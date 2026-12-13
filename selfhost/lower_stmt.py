@@ -466,6 +466,8 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             if pcv0 >= 0:
                 v = pcv0
         v = coerce(m, f, v, vty, ty2)
+        if ty2 == "unknown" and vty == IR_FLOAT:
+            vty = fn_vty(f, v)  # 装箱后是 unknown：按盒子的类型 retain / 释放。
         # stage0 impl_slots.cpp P3-1b：unknown/堆值流入「已升级的非堆槽」→
         # 特化失效回退 unknown（槽声明类型随之改动，记 slot_unknown）。之后
         # 本条 store 与所有后续写点都按 unknown 槽口径记账（retain/旧值释放/
@@ -480,7 +482,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         # 可能是 retained 过的堆指针（upgraded && slot_owned）→ 补 dec_unknown。
         upgraded: int = 0
         if ty2 == "unknown" and f.slot_unknown[s] == 1 and is_heap(vty) == 0 and \
-                vty != "unknown" and vty != "":
+                vty != "unknown" and vty != "" and f.ann_unknown[s] == 0:
             f.slot_ty[s] = vty
             ty2 = vty
             upgraded = 1

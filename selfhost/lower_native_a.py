@@ -18,3 +18,21 @@ def seq_len_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     if ty == "collections.deque":
         return e_call_rt(m, f, "pa_deque_len", IR_INT, [v])
     return e_call_rt(m, f, "pa_range_len", IR_INT, [v])
+
+
+def mod_scan_extra(st: Node, i: int, mod: str, name: str) -> int:
+    if mod != "sys" and mod != "json":
+        return 0
+    bind: str = name
+    if i < len(st.imp_names):
+        bind = st.imp_names[i]
+    if mod == "sys" and name == "argv":
+        mod_glob_add(bind, "list[str]")
+        return 1
+    if mod != "json" or (name != "parse" and name != "stringify"):
+        return 0
+    mod_glob_add(bind, "func(str) -> unknown" if name == "parse" else "func(unknown) -> str")
+    MOD_IMP_FN_N.append(bind)
+    MOD_IMP_FN_M.append(mod)
+    MOD_IMP_FN_F.append(name)
+    return 1

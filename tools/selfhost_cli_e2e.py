@@ -8,12 +8,10 @@ L5 拼合件的 full driver 前置 cli_main 分派）。本工具是 CLI 面的�
        seed asm   -O0      ：产出非空 .s；
        seed build -O0 -> 执行：stdout 逐字节 == C++ stage0 build -O0 产物；返回码相同；
        seed run   -O0      ：stdout/rc 与 C++ 参考一致。
-     纯 Python stdlib 模块 import（模块符号 pyadamas$<mod>$v$0$...）目前不在自举
-     单文件发射链内：CLI build/run 按设计 fail-closed rc=3，本工具记为 skipped_module
-     （不纳入 pass/fail；回退 C++ stage0 的显式信号），asm 输出仍计入。
+     纯 Python 模块按真实依赖闭包构建；仅 rc=3（依赖不支持）记 skipped_module。
   2) rejected 子集（seed canonical 拒绝）：check/build/run 都必须非零退出且 stderr 有诊断；
   3) CLI 元检查：--help/--version rc=0；deps --json 可被 json.loads 解析且含 compiler.version/target；
-     未知选项非零；-O2 fail-closed 非零（自举前端只实现 canonical -O0，回退层信号）。
+     未知选项非零；-O2 构建成功，-O3 明确拒绝，不允许默默降档。
 
 判定：accepted_pass >= --min-accepted（默认 20）且无 CLI 过程性失败 -> rc=0；
       accepted 中 build/run 成功但输出与 C++ 不一致的用例记为 divergences（单独列出，
@@ -29,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -101,6 +100,45 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
+def cimport_checks(seed, rt, work, meta):
+    """Check the installed ABI subset, including link replay on a warm cache."""
+    import selfhost_standalone as gate
+    root = Path(work) / "foreign bindings"
+    root.mkdir()
+    env = gate.install(root, Path(seed), Path(rt))
+    cache = root / "cache"
+    env.update(TMPDIR=str(root), PYADAMAS_MODCACHE=str(cache))
+    driver = root / "bin/pyadamas"
+    app = root / "app.py"
+    app.write_text("import linalg\nprint(linalg.dot([1.5, 2.0], [2.0, 3.0]))\n")
+    objects = []
+    for attempt in range(3):
+        if attempt == 2:
+            # Modify only the private installed copy. A declaration edit must invalidate the object.
+            with (root / "stdlib/cblas.cpya").open("a") as f:
+                f.write("\n# changed binding\n")
+        res = run([driver, "run", "-O2", app], cwd=root, env=env)
+        if res["rc"] or res["out"] != b"9.0\n":
+            break
+        objects.append({p: p.stat().st_mtime_ns for p in cache.glob("linalg-*/mod.o")})
+    meta("C 依赖缓存复用、重链与声明失效", len(objects) == 3 and bool(objects[0]) and
+         objects[0] == objects[1] and objects[1].keys() < objects[2].keys(), firstline(res["err"]))
+    for mode in ("check", "asm"):
+        res = run([driver, mode, "-O2", gate.BUFFERS], cwd=root, env=env)
+        meta("独立 C 绑定 " + mode, res["rc"] == 0 and (mode != "asm" or b"call compress2" in res["out"]),
+             firstline(res["err"]))
+    for what, expr in (("arity", "z.crc32(0)"), ("argument", "z.crc32(0, 1, 2)"),
+                       ("keyword", "z.crc32(0, b\"A\", len=1)"), ("member", "z.not_declared()")):
+        app.write_text(f"cimport zlib as z\n{expr}\n")
+        res = run([driver, "check", app], cwd=root, env=env)
+        meta("拒绝 C 绑定 " + what, res["rc"] == 2 and what.encode() in res["err"], firstline(res["err"]))
+    (root / "cblas.cpya").write_text('cmodule("cblas")\nlink("openblas")\n@extern("cblas_ddot")\n'
+                                      'def ddot(n: int) -> float: pass\n')
+    app.write_text("cimport cblas\nprint(cblas.ddot(1))\n")
+    res = run([driver, "check", app], cwd=root, env=env)
+    meta("拒绝本地同名 ABI 冲突", res["rc"] == 2 and b"ABI mismatch" in res["err"], firstline(res["err"]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="R72 自举前端 CLI 端到端验收")
     ap.add_argument("--seed", default=os.path.join(ROOT, "build", "seed", "seed"),
@@ -160,7 +198,7 @@ def main(argv=None):
         print("  FAIL [" + kind + "] " + name + ": " + detail)
 
     print("")
-    print("[0/4] CLI 元检查（--help/--version/deps --json/未知选项/-O2 fail-closed）...")
+    print("[0/4] CLI 元检查（--help/--version/deps --json/未知选项/-O2 构建/-O3 拒绝）...")
 
     def meta(name, cond, detail):
         if cond:
@@ -200,8 +238,27 @@ def main(argv=None):
          "rc=" + str(r["rc"]))
     r = run([seed, "build", "-O2", "-o", os.path.join(bin_dir, "o2"),
              os.path.join(cases_dir, "01_basics.py")], timeout=120, cwd=ROOT, env=env)
-    meta("-O2 fail-closed 非零且 stderr 有说明", r["rc"] != 0 and b"-O2" in r["err"],
-         "rc=" + str(r["rc"]) + " " + firstline(r["err"]))
+    o2 = os.path.join(bin_dir, "o2")
+    ref = run([stage0, "run", "-O2", os.path.join(cases_dir, "01_basics.py")], cwd=ROOT)
+    got = run([o2], cwd=ROOT, env=env) if not r["rc"] else r
+    meta("-O2 构建并运行", got["rc"] == ref["rc"] == 0 and got["out"] == ref["out"], firstline(got["err"]))
+    # 同一缓存中分别编译两档；再次编译同档位必须直接复用现有对象。
+    cache = mkdir(os.path.join(work, "cache-abi"))
+    modenv = dict(env, PYADAMAS_MODCACHE=cache)
+    stamps = []
+    for level in ("-O0", "-O2", "-O2"):
+        r = run([seed, "build", level, "-o", os.path.join(bin_dir, "csv"),
+                 os.path.join(cases_dir, "91_csv.py")], cwd=ROOT, env=modenv)
+        if r["rc"] != 0:
+            break
+        stamps.append({p: os.stat(p).st_mtime_ns for d, _, files in os.walk(cache)
+                       for p in [os.path.join(d, "mod.o")] if "mod.o" in files})
+    meta("模块缓存分档并复用", len(stamps) == 3 and bool(stamps[0]) and
+         stamps[0].items() < stamps[1].items() and stamps[1] == stamps[2], firstline(r["err"]))
+    cimport_checks(seed, rt, work, meta)
+    r = run([seed, "build", "-O3", "-o", os.path.join(bin_dir, "o3"),
+             os.path.join(cases_dir, "01_basics.py")], timeout=60, cwd=ROOT, env=env)
+    meta("-O3 明确拒绝", r["rc"] == 3 and b"-O3" in r["err"], firstline(r["err"]))
     asan_bin = os.path.join(bin_dir, "asan")
     r = run([seed, "build", "--asan", "-O0", "-o", asan_bin,
              os.path.join(cases_dir, "01_basics.py")], timeout=180, cwd=ROOT, env=env)

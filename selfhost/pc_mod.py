@@ -100,6 +100,8 @@ def cli_mod_stdlib_dir() -> str:
     # 随编译器分发的 stdlib/ 源码目录。搜索序：$PYADAMAS_STDLIB_DIR -> 编译器
     # 二进制同级/上若干级（build/<b>/seed 与安装布局 bin/ 两种）-> cwd/stdlib。
     v: str = cli_env("PYADAMAS_STDLIB_DIR")
+    if v == "":
+        v = cli_env("PYADAMAS_STDLIB")
     if v != "" and os.path.isdir(v):
         return v
     ed: str = os.path.dirname(cli_exe_path())
@@ -223,12 +225,13 @@ def cli_mod_refs(txt: str, self_name: str) -> list[str]:
     # 从 .s 文本取模块符号前缀（pyadamas$<enc(mod)>$v$0$...）：排除入口别名
     # （__entry__ = 单文件入口符号）与本模块。返回去重后的模块名列表。
     out: list[str] = []
-    parts: list[str] = txt.split("pyadamas$")
+    # 只认 import.module 发出的真实 ready 引用；常量池中的同名字符串不是依赖。
+    parts: list[str] = txt.split(chr(9) + "leaq pyadamas$")
     i: int = 1
     while i < len(parts):
         seg: str = parts[i]
-        mv: int = seg.find("$v$0$")
-        if mv > 0:
+        mv: int = seg.find("$v$0$ready(%rip)")
+        if mv > 0 and seg[0:mv].find(chr(10)) < 0:
             nm: str = cli_mod_decode(seg[0:mv])
             if len(nm) > 0 and nm != "__entry__" and nm != self_name:
                 j: int = 0
@@ -276,7 +279,21 @@ def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
     f = open(srcpath, "r")
     txt: str = f.read()
     f.close()
-    key: str = cli_hex64(cli_fnv_text(name + "\x1f" + cli_compiler_stamp() + "\x1f" + txt))
+    # 源路径、编译档位、进程级标签决策与工具链配置都是缓存输入。
+    settings: str = srcpath + chr(31) + OPT_CFG[3] + chr(31) + str(PROGRAM_TAGS[0])
+    for opt in ["TYPE_TAGS", "LANG_GAPS", "NO_RA", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
+                "FWD_GLOBAL", "CALL_LEA", "INT_TESTFUSE", "STG_FWD", "LEN_CMP",
+                "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE",
+                "AS", "CC", "CC_FLAGS"]:
+        settings += chr(31) + cli_env("PYADAMAS_" + opt)
+    # 即使命中缓存也要恢复该模块的 C 链接依赖；声明内容变化必须重编。
+    if txt.find("cimport") >= 0:
+        try:
+            settings += cabi_scan(parse_source(txt).kids, srcpath)
+        except ValueError as e:
+            cli_err(srcpath + ": " + str(e))
+            return ("", "", 2)
+    key: str = cli_hex64(cli_fnv_text(name + chr(31) + cli_compiler_stamp() + chr(31) + settings + chr(31) + txt))
     cd: str = cli_modcache_dir() + "/" + mangle_component(name) + "-" + key
     sp: str = cd + "/mod.s"
     op: str = cd + "/mod.o"
@@ -312,14 +329,14 @@ def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
     try:
         os.rename(to, op)
     except OSError:
-        return (to, ts, 0)
+        return (to, sp, 0)
     return (op, sp, 0)
 
 
 def cli_module_objects(entry_s: str, entry_dir: str) -> tuple[list[str], int]:
     # 入口 .s 的模块符号闭包：递归编译模块，返回链接用 .o 列表。
     # rc：0 ok / 3 模块链不支持（找不到源码、前端拒绝等 fail-closed 信号）
-    #     / 1 汇编等过程失败。
+    #     / 1 汇编等过程失败 / 4 需统一打开标签后重编（仅限进程内部）。
     f = open(entry_s, "r")
     txt: str = f.read()
     f.close()
@@ -351,6 +368,14 @@ def cli_module_objects(entry_s: str, entry_dir: str) -> tuple[list[str], int]:
                     "       stdlib .py modules and user .py files only (fall back to the C++" + CLI_NL +
                     "       stage0 driver for native/ext modules)")
             return ([], 3)
+        # lower 从 stdlib 读导出签名；同名本地文件不能沿用该签名参与链接。
+        rel: str = cli_mod_src_path(name)
+        if rel != "" and srcpath != os.path.realpath(cli_mod_stdlib_dir() + "/" + rel):
+            cli_err("local module shadows standard library interface: " + srcpath)
+            return ([], 3)
+        # rc=4 是内部重启信号：由 cli_compile_chain 统一开启标签后再编译。
+        if PROGRAM_TAGS[0] == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
+            return ([], 4)
         mo: tuple[str, str, int] = cli_mod_compile(name, srcpath)
         if mo[2] != 0:
             if mo[2] == 2:

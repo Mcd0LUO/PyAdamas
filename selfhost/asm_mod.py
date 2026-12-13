@@ -40,9 +40,8 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    if module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
-        # stage0：big 模块令 needs_dynamic_big=true → needs_unknown_index=true，
-        # 入口不发 pa_disable_unknown_index（未知域探针要查存活堆索引）。
+    # 索引开关是进程级的：外部模块可能用动态值探针，即使入口本身没有 unknown。
+    if (ASM_LINK_CLOSURE[0] == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
     emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", %rsi")

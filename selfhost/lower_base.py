@@ -630,6 +630,7 @@ class IrFn:
         # R59 m4-parity：堆槽「曾收到非堆/unknown 源」标记（stage0 slot_unknown）：
         # 覆盖释放与出口释放改用注册表 dec（rc_dec_unknown）。
         self.slot_unknown: list[int] = []
+        self.ann_unknown: list[int] = []  # 显式 object/Any 槽，不能按某一次标量写入定型
         self.slot_names: list[str] = []  # 槽号 -> 名字（查表用）
         self.slot_ids: list[int] = []
         self.blocks: list[BBlk] = []

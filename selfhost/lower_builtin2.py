@@ -827,6 +827,10 @@ def gen_instance_call_lower(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                             ci: Cls) -> int:
     # stage0 lower_call：静态类型是类实例的调用走 __call__ vcall
     # （先求值接收者，再按形参 coerce 求值实参；堆返回 push_temp）。
+    # classmethod 的 cls(...) 是类构造，不是实例 __call__。
+    cmv: int = cm_ctor_gen(m, f, env, n, fn0, ci)
+    if cmv >= 0:
+        return cmv
     if call_has_keywords(n) == 1:
         unsup("__call__ keyword argument")
     mi: int = cls_lk_find(ci, "__call__")
@@ -858,8 +862,7 @@ def gen_instance_call_lower(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     rty: str = ci.lk_rets[mi]
     slot: int = ci.lk_slots[mi]
     res: int = e_vcall(m, f, slot, rty, argv)
-    if is_heap(rty) == 1:
-        rc_temp_push(m, f, res)
+    rc_method_result(m, f, res, rty)
     return res
 
 
@@ -878,6 +881,8 @@ def instance_call_ret_ty(m: IrMod, env: Env, cnm: str) -> str:
     ci: int = cls_find(ty0)
     if ci < 0:
         return ""
+    if env.class_receiver != "" and cnm == env.class_receiver:
+        return ty0
     mi: int = cls_lk_find(CLASSES[ci], "__call__")
     if mi < 0:
         unsup("'" + ty0 + "' object is not callable")

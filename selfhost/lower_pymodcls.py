@@ -887,7 +887,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
     return argv
 
 
-def pymodcls_rc_ret(m: IrMod, f: IrFn, v: int, ret: str) -> None:
+def rc_method_result(m: IrMod, f: IrFn, v: int, ret: str) -> None:
     # stage0 def_heap：用户调用返回的确定堆值进临时栈并登记 fresh；unknown 走
     # 保守 RcTempUnknown（不进 fresh）。
     if ret == "unknown":
@@ -960,7 +960,7 @@ def pymodcls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         argv.append(more[i])
         i += 1
     res: int = e_vcall(m, f, PM_M_SLOT[row], ret, argv)
-    pymodcls_rc_ret(m, f, res, ret)
+    rc_method_result(m, f, res, ret)
     return res
 
 
@@ -985,7 +985,7 @@ def pymodcls_instance_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: 
         argv.append(more[i])
         i += 1
     res: int = e_vcall(m, f, PM_M_SLOT[row], ret, argv)
-    pymodcls_rc_ret(m, f, res, ret)
+    rc_method_result(m, f, res, ret)
     return res
 
 
@@ -1002,7 +1002,7 @@ def pymodcls_prop_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) 
               " return type not annotated (inference not modeled)")
     recv: int = gen_expr(m, f, env, n.kids[0])
     res: int = e_vcall(m, f, PM_M_SLOT[row], ret, [recv])
-    pymodcls_rc_ret(m, f, res, ret)
+    rc_method_result(m, f, res, ret)
     return res
 
 

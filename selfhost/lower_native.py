@@ -534,6 +534,8 @@ def mod_res_call_ret(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
     # 其余走 native 成员表。
     if mod == "asyncio":
         return asyncio_call_ret(m, env, n, member)
+    if mod == "json":
+        return json_ret(m, env, n, member)
     return mod_fn_ret_ty(mod, member)
 
 
@@ -560,13 +562,16 @@ def mod_resolve_attr(n: Node) -> int:
     if mod == "":
         return 0
     nm: str = n.head[11:len(n.head) - 1]
-    if mod_member_special(mod, nm) == 1:
+    if mod_member_special(mod, nm) == 1 and not (mod == "sys" and nm == "exc_info"):
         return 0
     while len(MOD_RES_M) > 0:
         MOD_RES_M.pop()
         MOD_RES_N.pop()
     MOD_RES_M.append(mod)
     MOD_RES_N.append(nm)
+    # 先更新 MOD_RES_*，不能让嵌套调用看到上一个成员。
+    if mod == "json" or (mod == "sys" and nm == "exc_info"):
+        return 1
     # R57 T-COV async：asyncio.run/sleep 是 lower 专路径（不是普通 native 表成员），
     # 这里返回 1 让 gen_call 走 mod_call 的 asyncio 分派。
     # R59 B07：asyncio 模块成员表（typecheck/call_modules.cpp + call_asyncio.cpp）；
@@ -675,7 +680,7 @@ def mod_scan_import_from(st: Node) -> None:
     i: int = 0
     while i < len(labels):
         nm: str = labels[i]
-        if mod_member_special(mod, nm) == 1:
+        if mod_scan_extra(st, i, mod, nm) == 1 or mod_member_special(mod, nm) == 1:
             i += 1
             continue
         if mod == "asyncio":
@@ -805,6 +810,8 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
     # R57 T-COV async：asyncio 专路径（run -> pa_asyncio_run，sleep -> pa_asyncio_sleep）。
     if mod == "asyncio":
         return gen_asyncio_call(m, f, env, n, member)
+    if mod == "json":
+        return json_call(m, f, env, n, member)
     if mod == "os.path" and member == "join":
         return mod_join_call(m, f, env, n)
     # R61 T-COV B04：operator.index/length_hint 与 os.makedirs 的调用点特化

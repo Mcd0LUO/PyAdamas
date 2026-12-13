@@ -20,8 +20,8 @@
 #  2) fn.has_handlers 用 ir_func_has_handlers（lower 交接优先，文本启发式兜底）；
 #     is_generator 用 rot_is_generator（gen.* 文本；canonical 路径生成器 IR 本就不支持）。
 #  3) slot_data_cache（后端优先 callee-saved 的分配提示）文本不可见，pa 侧不落文本；
-#     M2 判据是 IR 文本逐字节，不受影响。asm 侧 raw_data_base / callee-saved 偏好尚未
-#     接线：pa -O2 产物在命中本 pass 的用例上暂不可执行（待验清单见报告）。
+#     asm_sort.anal_raw_bases 从 field.get+16 与缓存槽写入重建裸基址位，
+#     asm_func.unchecked_address 据此省掉一次解引用；不改变 IR 文本。
 #  4) IndexStoreUnchecked 的 imm==1（kind0 已证）文本不可见：canonical/优化管线的
 #     index.set.unchecked 只由 ILV/BCE 克隆产生且恒 imm=1（C++ intloop_bce*.cpp 各处），
 #     这里按 imm=1 处理；降级器不直接发射该 op。
@@ -38,7 +38,7 @@ LPTR_STATS: list[int] = [0, 0, 0]
 
 # C++ lp_is_call_op 的文本 op 面（IrOp::Call/CallRt/CallExtern/CallPtr/CallDirect/
 # VCall/VCallStatic/SuperVCall/Setjmp；IR_ALL_OPS 里实际出现的只有这 5 个）。
-LPTR_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "setjmp"]
+LPTR_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "super.vcall", "setjmp"]
 
 # loopcfg::is_terminator（**只按 op 判**，不含 noreturn call.rt —— 与 bce_terminator 不同）。
 LPTR_TERM_OPS: list[str] = ["jump", "branch", "return", "gen.yield", "gen.await",

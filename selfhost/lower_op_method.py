@@ -632,15 +632,11 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     # 堆元素补 rc_inc + 登记临时栈（del 会释放容器那份引用），再删；insert 对
     # 堆值先 retain 再带元素种类调 pa_list_insert。
     ety14: str = container_elem_ty(rty)
-    # R74 cov：list[unknown] 的 insert 走通用预协定型路径（ety=unknown）。
-    # R74 模块链：list[unknown] 的 pop（queue.py 的 self._items.pop()）——
-    # 元素域未知时返回 unknown，运行时按注册表 retain/临时栈（stage0 同形）。
+    # list[unknown].pop 先保留结果并登记临时引用，之后才能删除容器中的原引用。
     if ety14 == "" and ty_is_list_ty(rty) == 1:
         ety14 = "unknown"
     if ety14 != "":
         if attr == "pop":
-            if ety14 == "unknown":
-                unsup("pop on list[unknown]")
             m_arity(attr, args, 0, 1)
             recv11: int = gen_expr(m, f, env, fn0.kids[0])
             idx11: int = -1

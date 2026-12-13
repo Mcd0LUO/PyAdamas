@@ -131,9 +131,20 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
                 else:
                     j = 0
             i += 1
+    # 线性扫描路径（生产档）：stage0 assign_slot_regs 把**所有**拿到寄存器的
+    # 浮点槽都放进 fp_promoted_slots（按槽号升序），数量可以超过 xmm8-15 的
+    # 个数——不同活跃区间的槽复用同一寄存器，掩码位按槽计而不是按寄存器计。
+    # 以前这里无条件截断到 8，槽号靠后的提升槽（如内联展开出来的累加器）
+    # 没有掩码位，调用点不 spill → 被调用者踩掉（236_fp_spill_call 的 tight
+    # 在 __main 里内联后复现）。频次路径（契约档）仍只提升前 8 个。
     kf: int = len(hot_s)
-    if kf > len(FP_SLOT_REGS):
+    if lin == 0 and kf > len(FP_SLOT_REGS):
         kf = len(FP_SLOT_REGS)
+    # 活跃掩码只有一个 64 位字；超出可表示范围的槽必须回到栈上，
+    # 不能给它们分配寄存器却遗漏调用点保护，或让位号回绕。
+    while kf > 64:
+        kf -= 1
+        f.slot_reg[hot_s[kf]] = ""
     if kf == 0:
         return
     fpidx: list[int] = neg_list(ns)
@@ -343,7 +354,7 @@ def fpslot_patch_skip(f: Func, bi: int, i: int) -> int:
     if i < 0 or i >= len(b.insts):
         return 0
     ins: Inst = b.insts[i]
-    if ins.op != "index.get":
+    if ins.op != "index.get" or vreg_tagged(f, ins.dst) == 1:
         return 0
     if len(ins.uses) > 0 and ins.uses[0] >= 0 and ins.uses[0] < len(f.vtypes):
         if f.vtypes[ins.uses[0]] == "str":

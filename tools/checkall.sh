@@ -1056,7 +1056,7 @@ gate_fixedpoint() {
         return 0
     fi
     mkdir -p "$SH_WORK" "$FIXEDPOINT_CACHE_DIR"
-    args=(--stage0 "$BIN" --rt-o "$rto" --fixedpoint --json "$SH_WORK/fixedpoint.json" \
+    args=(--stage0 "$BIN" --rt-o "$rto" --fixedpoint --standalone --json "$SH_WORK/fixedpoint.json" \
           --cache-dir "$FIXEDPOINT_CACHE_DIR")
     if [ "${CHECKALL_FIXEDPOINT_FRESH:-0}" = "1" ]; then args+=(--no-cache); fi
     if [ "${CHECKALL_FIXEDPOINT_FULL_EQUIV:-0}" = "1" ]; then args+=(--full-equiv); fi
@@ -1071,7 +1071,7 @@ gate_fixedpoint() {
         [ -z "$detail" ] && detail=$(grep -E '^RESULT:' "$log" | tail -1 | sed 's/^RESULT: //')
         [ -z "$detail" ] && detail="FAIL（P1!=P2 / 行为不等价；明细见 $log）"
         record "fixedpoint" "$(timer_end "$t0")" "$rc" "$detail" \
-            "bash tools/bootstrap_fixedpoint2.sh --stage0 $BIN --fixedpoint --no-cache"
+            "bash tools/bootstrap_fixedpoint2.sh --stage0 $BIN --fixedpoint --standalone --no-cache"
         return 0
     fi
     if grep -q 'cache hit' "$log"; then
@@ -1082,9 +1082,9 @@ gate_fixedpoint() {
         [ -z "$detail" ] && detail=$(grep -E '^RESULT:' "$log" | tail -1 | sed 's/^RESULT: //')
         [ -z "$detail" ] && detail="P1==P2 + stage2==stage3 + 行为等价"
     fi
-    grep -E '^  \[7\] fixed point|^      equiv:' "$log" | sed 's/^ */  /' | head -3
+    grep -E '^  \[7\] fixed point|^      equiv:|^(native|standalone) -O2 tests/run=|^pipe 295_' "$log" | sed 's/^ */  /' | head -6
     record "fixedpoint" "$(timer_end "$t0")" 0 "$detail" \
-        "bash tools/bootstrap_fixedpoint2.sh --stage0 $BIN --fixedpoint"
+        "bash tools/bootstrap_fixedpoint2.sh --stage0 $BIN --fixedpoint --standalone"
     rm -f "$log"
     return 0
 }
@@ -1264,6 +1264,8 @@ merge_classify() {
             selfhost/*)
                 TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1; TIER4_FIXEDPOINT=1
                 tier_why T4-ALL "$f" ;;
+            tests/selfhost/standalone_cases/*)
+                TIER4_FIXEDPOINT=1; tier_why T4-FIXPOINT "$f" ;;
             tests/selfhost/asm_cases/*|tests/selfhost/asm_neg_cases/*)
                 TIER4_CANON=1; tier_why T4-CANON "$f" ;;
             tests/selfhost/e2e_cases/*|tests/selfhost/e2e_neg_cases/*)
@@ -1273,7 +1275,7 @@ merge_classify() {
             tests/selfhost/*)
                 TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
                 tier_why T4-ALL "$f" ;;
-            tools/selfhost_splice.py|tools/bootstrap_fixedpoint2.sh)
+            tools/selfhost_splice.py|tools/bootstrap_fixedpoint2.sh|tools/selfhost_standalone.py|tools/pyadamas_selfhost.sh|tools/selfhost_fallback_matrix.py)
                 TIER4_FIXEDPOINT=1; tier_why T4-FIXPOINT "$f" ;;
             tools/selfhost_ast_diff.sh)
                 TIER4_AST=1; tier_why T4-AST "$f" ;;
@@ -1377,7 +1379,7 @@ merge_print_plan() {
         else
             echo "                 - P0 盲区守卫（p0_guard.py check）[无可用 seed：显式 SKIP；CHECKALL_P0_GUARD=1 现场构建] 触发：T4 自举改动"
         fi
-        [ "$TIER4_FIXEDPOINT" -eq 1 ] && echo "                 - fixed-point（bootstrap_fixedpoint2.sh --fixedpoint：P1==P2 + 行为等价；缓存命中 ~1s/冷跑 ~80-100s）触发：${TIER_WHY[T4-FIXPOINT]:-${TIER_WHY[T4-ALL]:-}}"
+        [ "$TIER4_FIXEDPOINT" -eq 1 ] && echo "                 - fixed-point（bootstrap_fixedpoint2.sh --fixedpoint --standalone：P1==P2 + 行为等价 + 无回退检查；缓存命中 ~1s/冷跑 ~80-100s）触发：${TIER_WHY[T4-FIXPOINT]:-${TIER_WHY[T4-ALL]:-}}"
     else
         echo "T4 selfhost    [跳过] 无 selfhost/ 或 tests/selfhost/ 改动"
     fi

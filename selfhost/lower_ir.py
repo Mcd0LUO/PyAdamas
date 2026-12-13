@@ -62,6 +62,7 @@ def fn_slot_new(f: IrFn, ty: str) -> int:
     f.slot_ty.append(ty)
     f.slot_owned.append(0)
     f.slot_unknown.append(0)
+    f.ann_unknown.append(0)
     f.slot_names.append("")
     f.slot_ids.append(len(f.slot_ty) - 1)
     return len(f.slot_ty) - 1
@@ -401,6 +402,13 @@ def e_vcall(m: IrMod, f: IrFn, slot: int, ty: str, args: list[int]) -> int:
                   rt_args(args) + ")")
 
 
+def e_super_vcall(m: IrMod, f: IrFn, cid: int, slot: int, ty: str,
+                  args: list[int]) -> int:
+    # stage0 ir.cpp SuperVCall：'%d = super[cid] %a[slot](%a, args...)'。
+    # a = args[0]（self）；运行期按对象动态 MRO 从 cid 之后找 slot 的实现。
+    return fn_def(m, f, ty, "super[" + str(cid) + "] " + vs(args[0]) + "[" +
+                  str(slot) + "](" + rt_args(args) + ")")
+
 def e_field_get(m: IrMod, f: IrFn, base: int, off: int, ty: str) -> int:
     return fn_def(m, f, ty, "field.get " + vs(base) + "+" + str(off))
 
@@ -708,6 +716,7 @@ class Env:
         self.idx: dict[str, int] = {}
         # R73 P0：显式标注名集合（for 目标重绑定下保持声明类型；stage0 口径）。
         self.ann: list[str] = []
+        self.class_receiver: str = ""  # 仅裸 @classmethod 的首个形参
 
     def find(self, name: str) -> int:
         j: int = self.idx.get(name, -1)
@@ -809,5 +818,3 @@ def tuple_elem_tys(t: str) -> list[str]:
     if t == "tuple" or len(t) == 7:
         return []
     return ty_split_top(t[6:len(t) - 1])
-
-

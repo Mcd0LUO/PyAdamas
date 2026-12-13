@@ -199,3 +199,30 @@ def asm_nn_window(f: Func, nn: list[int]) -> None:
             nn[v] = 1
         v += 1
     o2_nn_apply(f, nn, seed)
+
+def emit_nn_mulhi(st: EmitState, mode: int, sa: str, d: int, mg: list[int]) -> int:
+    hm: int = mg[1]
+    hs: int = mg[2]
+    # mulq 会改写 %rax（低半积）。取模要再减一次被除数，被除数本身就在
+    # %rax 时（上一条结果别名到 %rax 是常态，如 `(i % 5) % 3` 的内层）
+    # 必须先存进 %r9；否则 `movq %rax, %rax` 是空操作，减的是被破坏的
+    # 值（stage0 backend/div_const.cpp 的 src_is_rax 同判据，发射顺序同）。
+    src_is_rax: int = 0
+    if mode == DIV_MODE_MOD and sa == "%rax":
+        src_is_rax = 1
+        emit2(st, "movq", "%rax", "%r9")
+    lab: str = emit_ro_const64(st, hm)
+    emit1(st, "mulq", lab + "(%rip)")
+    if hs > 0:
+        emit_imm_i(st, "shrq", hs, "%rdx")
+    if mode != DIV_MODE_MOD:
+        emit2(st, "movq", "%rdx", "%rax")
+        return 1
+    emit_imm_i(st, "imulq", d, "%rdx")
+    if src_is_rax == 1:
+        emit2(st, "subq", "%rdx", "%r9")
+        emit2(st, "movq", "%r9", "%rax")
+    else:
+        emit2(st, "movq", sa, "%rax")
+        emit2(st, "subq", "%rdx", "%rax")
+    return 1

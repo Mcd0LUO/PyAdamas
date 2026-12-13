@@ -62,7 +62,7 @@ GROUPS = collections.OrderedDict([
              # （stage0 backend/regalloc_scan.cpp hot_fp / regalloc.cpp fp 掩码复刻）。
              "asm_o2_fpslot.py",
              # R63 B02：定宽整数（i8..u64）的 asm 发射（int_fixed.cpp 复刻；被 asm_emit_alu 调用）。
-             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
+             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm_data.py", "asm.py",
              # R73 模块编译链：模块 .s 发射（__pa_init/ready/roots/类导出；入口 main
              # 包装器原样移入）与模块模式状态（MOD_*）。asm.py 之后（函数运行时解析）。
              "asm_mod.py",
@@ -81,9 +81,11 @@ GROUPS = collections.OrderedDict([
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
               "lower_native2.py",
+              "lower_json.py",
               # R66 B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽 + *args
               # 变长模块函数接口/调用点打包；从 lower_pymod 尾段切出保 <=1200 行）。
               "lower_pymod.py", "lower_pymod_a.py", "lower_pymodimp.py", "lower_pymodcls.py",
+              "lower_cimport.py",
               # R57 T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
               # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
               # 依赖 lower_native（mod_* 表）与 lower_ir/lower_base 发射原语，被 lower_expr/

@@ -32,6 +32,8 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     pn: list[str] = ci.method_pnames[j]
     pt: list[str] = ci.method_ptys[j]
     env: Env = Env()
+    if len(pn) > 0 and is_class_factory_method(n) == 1:
+        env.class_receiver = pn[0]
     i: int = 0
     while i < len(pn):
         s: int = fn_slot_new(f, pt[i])

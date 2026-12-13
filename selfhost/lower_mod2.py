@@ -1014,6 +1014,7 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     mod_native_reset()
     pymod_reset()
     natcls_reset()
+    cabi_scan(body, srcpath)
     mod_scan_imports(body)
     pymod_scan_imports(body, srcpath)
     prescan_classes(m, body)

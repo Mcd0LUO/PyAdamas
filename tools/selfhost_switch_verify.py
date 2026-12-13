@@ -9,8 +9,12 @@
       （= M2/M4 的 canonical 口径；默认全量 tests/selfhost/asm_cases，--quick 取子集）
   [2] e2e/io：安装后 wrapper（bin/pyadamas）逐例 build+run，stdout+rc 与 CPython3 一致；
       统计走自举 / 走回退（回退由 wrapper stderr 的「回退 C++ stage0」标记识别）
-  [3] tests/run 抽样：wrapper build+run vs 纯 stage0 同档 build+run，stdout+rc 必须一致；
-      -O0 与 -O2（默认档）各一组；输出不一致且 stage0 自身重跑也不稳定 → 记 nondet 跳过
+  [3] tests/run 抽样：按 tests/run_tests.sh 的用例头开关构建（与
+      tools/selfhost_fallback_matrix.py 的 case_env 同源），默认安装 wrapper
+      （等价闸 + 自动回退）build+run vs 纯 stage0 同档 build+run，stdout+rc 必须一致。
+      自举/回退按 wrapper stderr 实际标记统计（回退含失败例并给出原因）；
+      wrapper/stage0 构建非零或超时一律列失败，不再记 skip/PASS。
+      输出不一致时两侧各自重跑一次，仍不稳定 → 记 nondet（不计 PASS）。
 
 退出码：0 全部 PASS；1 有用例失败；2 环境/参数错误。
 """
@@ -38,6 +42,10 @@ from selfhost_refs import (  # noqa: E402  (tools/ 同目录模块)
     contract_env as _refs_contract_env,
     pregen as _refs_pregen,
     seed_env as _refs_seed_env,
+)
+from selfhost_fallback_matrix import (  # noqa: E402  (用例头开关的唯一来源)
+    base_env as _matrix_base_env,
+    case_env as _matrix_case_env,
 )
 
 
@@ -327,38 +335,163 @@ def part_e2e(paths, quick, jobs):
             "failed_detail": details, "duration_s": round(time.time() - t0, 2)}, failed
 
 
-# ---- [3] tests/run 抽样：wrapper build+run vs 纯 stage0 同档 ----
+# ---- [3] tests/run 抽样：默认 wrapper（闸 + 回退）vs 纯 stage0 同档 ----
+
+
+def case_run_env(case):
+    """用例级编译/运行环境：先剥继承的 PYADAMAS_*，再套 tests/run_tests.sh 头开关。
+
+    开关映射直接复用 tools/selfhost_fallback_matrix.py 的 case_env（唯一来源），
+    避免验证器与矩阵口径漂移（只读文件头 8 行，含 type-tags/lang-gaps/...）。
+    """
+    env = _matrix_base_env()
+    extra, flags = _matrix_case_env(case)
+    env.update(extra)
+    return env, flags
+
+
+FALLBACK_MARK = "）→ 自动回退 C++ stage0"
+
+
+def fallback_reason(stderr):
+    """从默认 wrapper 的「自举路径不可用（原因）→ 自动回退」里取原因正文。"""
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
+    start = text.find("自举路径不可用（")
+    end = text.find(FALLBACK_MARK, start + 1) if start >= 0 else -1
+    if start < 0 or end <= start:
+        return ""
+    return text[start + len("自举路径不可用（"):end]
+
+
+def fallback_reason_tag(reason):
+    """把回退原因归成稳定短标签（用于计数；原文仍留在 fallback_detail）。"""
+    if not reason:
+        return "unknown"
+    if "自举 check 拒绝" in reason:
+        return "check_reject"
+    if "自举 check 崩溃" in reason:
+        return "check_crash"
+    if "自举编译器拒绝/不支持" in reason:
+        return "seed_reject"
+    if "自举产物汇编失败" in reason:
+        return "as_fail"
+    if "自举产物链接失败" in reason:
+        return "link_fail"
+    if "自举编译器产出为空 asm" in reason:
+        return "empty_asm"
+    if "自举 asm 与 stage0" in reason:
+        return "gate_mismatch"
+    if "自举只支持" in reason or "自举子集不支持" in reason or "自举未实现" in reason:
+        return "unsupported_mode"
+    if "找不到自举二进制" in reason:
+        return "env_missing_seed"
+    if "找不到 rt.o" in reason:
+        return "env_missing_rt"
+    if "缺少 as" in reason or "缺少 cc" in reason:
+        return "env_missing_tool"
+    if "输入不存在" in reason:
+        return "env_missing_input"
+    if "mktemp" in reason or "无法写出产物" in reason:
+        return "env_io"
+    return "other"
+
+
+def timed_out(proc):
+    """run() 的超时哨兵（CompletedProcess(124, b"", b"timeout")）。"""
+    return proc.returncode == 124 and proc.stderr == b"timeout"
 
 
 def sample_one(case, opt, paths, tmpdir):
+    """单例：默认安装 wrapper（等价闸 + 自动回退）vs 纯 stage0 同档，stdout+rc 一致。
+
+    kind: ok | mismatch | nondet | wrapper_fail | stage0_build_fail | run_timeout。
+    fallback 来自 wrapper stderr 的实际回退标记；reason 为回退原因短标签。
+    """
     name = os.path.basename(case)
     d = os.path.join(tmpdir, "%s-o%d" % (name, opt))
     os.makedirs(d, exist_ok=True)
     self_bin = os.path.join(d, "self.bin")
     s0_bin = os.path.join(d, "s0.bin")
     opt_args = [] if opt == 2 else ["-O%d" % opt]
-    p = run([paths["wrapper"], "build"] + opt_args + ["-o", self_bin, case], cwd=ROOT, timeout=180)
-    fell = wrapper_fell_back(p.stderr)
-    if p.returncode != 0:
-        return dict(name=name, kind="wrapper_fail", fallback=fell,
-                    detail="wrapper build rc=%d: %s" % (p.returncode, first_line(p.stderr)))
-    q = run([paths["stage0"], "build"] + opt_args + ["-o", s0_bin, case], cwd=ROOT, timeout=180)
-    if q.returncode != 0:
-        return dict(name=name, kind="stage0_build_fail")
-    r1 = run([self_bin], cwd=ROOT, timeout=120, stdin_data=b"")
-    r2 = run([s0_bin], cwd=ROOT, timeout=120, stdin_data=b"")
-    if r1.returncode == r2.returncode and r1.stdout == r2.stdout:
-        return dict(name=name, kind="ok", fallback=fell)
-    # 不一致：先排除运行时非确定性 —— 两侧各自重跑一次，任一不稳定即 nondet 跳过
-    #（tests/run 里有异步/计时类用例；并行验收负载下输出可能抖动）。
-    r1b = run([self_bin], cwd=ROOT, timeout=120, stdin_data=b"")
-    r2b = run([s0_bin], cwd=ROOT, timeout=120, stdin_data=b"")
-    if (r1b.returncode != r1.returncode or r1b.stdout != r1.stdout
-            or r2b.returncode != r2.returncode or r2b.stdout != r2.stdout):
-        return dict(name=name, kind="nondet")
-    return dict(name=name, kind="mismatch", fallback=fell,
-                detail="rc=%s/%s out=%r/%r" % (r1.returncode, r2.returncode,
-                                              tail_bytes(r1.stdout, 160), tail_bytes(r2.stdout, 160)))
+    env, flags = case_run_env(case)
+    info = dict(name=name, flags=flags, fallback=False, reason="", reason_text="")
+    for key, exe, fail in (("wrapper", self_bin, "wrapper_fail"),
+                           ("stage0", s0_bin, "stage0_build_fail")):
+        p = run([paths[key], "build"] + opt_args + ["-o", exe, case], cwd=ROOT, env=env, timeout=180)
+        if key == "wrapper" and wrapper_fell_back(p.stderr):
+            reason = fallback_reason(p.stderr)
+            info.update(fallback=True, reason=fallback_reason_tag(reason), reason_text=reason)
+        if timed_out(p):
+            return dict(info, kind=fail, fail_kind="build_timeout", detail=key + " build timeout")
+        if p.returncode != 0:
+            return dict(info, kind=fail, fail_kind=fail,
+                        detail="%s build rc=%d: %s" % (key, p.returncode, first_line(p.stderr)))
+        if not os.path.isfile(exe):
+            return dict(info, kind=fail, fail_kind="no_output", detail=key + " rc=0 但没有产物")
+
+    def execute(path):
+        return run([path], cwd=ROOT, env=env, timeout=120, stdin_data=b"")
+
+    first = None
+    for attempt in range(2):
+        r1, r2 = execute(self_bin), execute(s0_bin)
+        if timed_out(r1) or timed_out(r2):
+            return dict(info, kind="run_timeout", fail_kind="run_timeout",
+                        detail="self=%s stage0=%s" % (timed_out(r1), timed_out(r2)))
+        pair = (r1.returncode, r1.stdout, r2.returncode, r2.stdout)
+        if r1.returncode or r2.returncode:
+            break  # 两侧同时崩溃也不是 PASS；不能靠重跑进入 nondet。
+        if attempt and pair != first:
+            return dict(info, kind="nondet", detail="重跑不稳定")
+        if r1.stdout == r2.stdout:
+            return dict(info, kind="ok")
+        first = pair
+    return dict(info, kind="mismatch", detail="rc=%s/%s out=%r/%r" % (
+        r1.returncode, r2.returncode, tail_bytes(r1.stdout, 160), tail_bytes(r2.stdout, 160)))
+
+
+def summarize_sample_results(results):
+    """聚合单档结果；pass=交付一致（自举或回退），自举/回退按实际标记单列。"""
+    ok = [r for r in results if r["kind"] == "ok"]
+    mismatch = [r for r in results if r["kind"] == "mismatch"]
+    nondet = [r for r in results if r["kind"] == "nondet"]
+    # 新的未知 kind 也必须报失败，不能被归成 SKIP。
+    hard = [r for r in results if r["kind"] not in ("ok", "nondet", "mismatch")]
+    fallbacks = [r for r in results if r.get("fallback")]
+    # 「走自举」= 实际由自举产物跑过（含失败的 mismatch/nondet）；交付 PASS 另计。
+    selfhost = [r for r in results if not r.get("fallback")
+                and r["kind"] in ("ok", "mismatch", "nondet")]
+    selfhost_pass = [r for r in ok if not r.get("fallback")]
+    reasons = {}
+    for r in fallbacks:
+        tag = r.get("reason") or "unknown"
+        reasons[tag] = reasons.get(tag, 0) + 1
+    total = len(results)
+    fail = len(mismatch) + len(hard)
+    return {
+        "total": total,
+        "pass": len(ok),
+        "fail": fail,
+        "selfhost": len(selfhost),
+        "selfhost_pass": len(selfhost_pass),
+        "fallback": len(fallbacks),
+        "selfhost_ratio": round(float(len(selfhost)) / total, 4) if total else 0.0,
+        "fallback_ratio": round(float(len(fallbacks)) / total, 4) if total else 0.0,
+        "fallback_reasons": dict(sorted(reasons.items())),
+        "mismatch_cases": sorted(r["name"] for r in mismatch),
+        "mismatch_detail": {r["name"]: r.get("detail", "") for r in mismatch},
+        "fallback_cases": sorted(r["name"] for r in fallbacks),
+        "fallback_detail": {r["name"]: "%s: %s" % (r.get("reason") or "unknown",
+                                                      r.get("reason_text") or r.get("detail", ""))
+                            for r in fallbacks},
+        "build_fail_cases": sorted(r["name"] for r in hard),
+        "build_fail_detail": {r["name"]: "%s: %s" % (r.get("fail_kind", r["kind"]),
+                                                     r.get("detail", "")) for r in hard},
+        "skipped_or_other": sorted(r["name"] for r in nondet),
+        "other_detail": {r["name"]: r.get("detail", r["kind"]) for r in nondet},
+        "mode": "wrapper default (equivalence gate + auto fallback)",
+        "case_env": "tests/run_tests.sh run_test_extra_env via selfhost_fallback_matrix.case_env",
+    }
 
 
 def part_tests_run(paths, quick, jobs, target0=26):
@@ -380,20 +513,9 @@ def part_tests_run(paths, quick, jobs, target0=26):
                     results.append(fut.result())
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
-        ok = [r for r in results if r["kind"] == "ok"]
-        selfhost = sum(1 for r in ok if not r.get("fallback"))
-        fallback = sum(1 for r in ok if r.get("fallback"))
-        mism = sorted(r["name"] for r in results if r["kind"] == "mismatch")
-        other = sorted(r["name"] for r in results if r["kind"] in ("wrapper_fail", "stage0_build_fail", "nondet"))
-        mismatch_detail = {r["name"]: r.get("detail", "") for r in results if r["kind"] == "mismatch"}
-        other_detail = {r["name"]: r.get("detail", r["kind"]) for r in results
-                        if r["kind"] in ("wrapper_fail", "stage0_build_fail")}
         label = "-O%d" % opt
-        out[label] = {"total": len(picked), "pass": len(ok), "fail": len(mism),
-                      "selfhost": selfhost, "fallback": fallback,
-                      "mismatch_cases": mism, "mismatch_detail": mismatch_detail,
-                      "skipped_or_other": other, "other_detail": other_detail,
-                      "duration_s": round(time.time() - t0, 2)}
+        out[label] = summarize_sample_results(sorted(results, key=lambda r: r["name"]))
+        out[label]["duration_s"] = round(time.time() - t0, 2)
     return out
 
 
@@ -514,17 +636,25 @@ def main():
     if args.no_tests_run:
         say("[3/3] tests/run build+run 抽样：SKIP（--no-tests-run）")
     else:
-        say("[3/3] tests/run build+run 抽样（wrapper vs 纯 stage0 同档；stdout+rc 一致）")
+        say("[3/3] tests/run 抽样（默认 wrapper：等价闸 + 自动回退；vs 纯 stage0 同档；stdout+rc 一致）")
         d3 = part_tests_run(paths, args.quick, jobs, args.tests_run_target)
         report["results"]["tests_run_sample"] = d3
         for label in ("-O0", "-O2"):
             if label in d3:
                 s = d3[label]
-                say("      %s: %d/%d PASS（走自举 %d / 走回退 %d；skip=%d；%.1fs）" % (
+                say("      %s: %d/%d PASS（走自举 %d / 走回退 %d；失败 %d；nondet %d；%.1fs）" % (
                     label, s["pass"], s["total"], s["selfhost"], s["fallback"],
-                    len(s["skipped_or_other"]), s["duration_s"]))
+                    s["fail"], len(s["skipped_or_other"]), s["duration_s"]))
+                if s["fallback_reasons"]:
+                    say("      回退原因: " + ", ".join("%s=%d" % kv
+                                                    for kv in sorted(s["fallback_reasons"].items())))
                 if s["mismatch_cases"]:
-                    say("      FAIL %s: %s" % (label, ", ".join(s["mismatch_cases"][:10])))
+                    say("      FAIL %s mismatch: %s" % (label, ", ".join(s["mismatch_cases"][:10])))
+                if s["build_fail_cases"]:
+                    say("      FAIL %s build: %s" % (label, ", ".join(s["build_fail_cases"][:10])))
+                    for n, det in list(s["build_fail_detail"].items())[:3]:
+                        say("        %s: %s" % (n, det))
+                if s["fail"]:
                     ok = False
 
     report["results"]["ref_cache"] = (refpack.snapshot() if refpack is not None

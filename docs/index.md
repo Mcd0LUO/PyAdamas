@@ -38,6 +38,10 @@
 | [str-codepoints.md](str-codepoints.md) | 字符串码点语义 S1/S2 做了什么、S3 还剩什么？ | `runtime/rt_str.c` `src/lower/builtin/builtin.cpp` |
 | [stdlib-gaps.md](stdlib-gaps.md) | 51 个常用 CPython 模块哪些可用、哪些卡在编译器能力上？ | `stdlib/*.py` `src/driver/build.cpp` |
 | [self-hosting.md](self-hosting.md) | 自举铺路：三类语料实测缺口审计、Top 缺口排序、P0–P2 阶段计划与 fixed-point 验收口径 | `src/typecheck/` `stdlib/` `tools/` |
+| [R75 自举独立验收](arch/177-r75-standalone.md) | 如何区分默认回退、无 C++ 独立运行和固定点？791 例行为对照、反例与剩余阻塞 | `tools/selfhost_standalone.py` `tools/selfhost_switch_verify.py` |
+| [R76 自举模块链接](arch/178-r76-module-link.md) | 去掉 stage0 后能独立交付多少？模块闭包、类型标签、引用计数反例和后续缺口 | `selfhost/pc_mod.py` `tools/selfhost_standalone.py` |
+| [R77 自举 C 绑定](arch/179-r77-cimport.md) | 哪些 C 声明、数值和缓冲区调用能脱离 stage0？ABI 限制、模块缓存与完整语料结果 | `selfhost/lower_cimport.py` `selfhost/asm_data.py` `tools/selfhost_cli_e2e.py` |
+| [R78 类工厂与标准库](arch/180-r78-factories.md) | 继承工厂、归档、JSON、队列和异常回溯的独立运行结果与回退差异 | `selfhost/lower_methodargs.py` `selfhost/lower_json.py` `tools/selfhost_standalone.py` |
 | [nightly-summary.md](nightly-summary.md) | 2026-11-22/23 夜间迭代 + 白天语义审计的总账：模块化、性能两张表、向量化覆盖、bug 清单、剩余工作 | — |
 | [big-landing.md](big-landing.md) | 定宽大整数 `big` 怎么落地？静态/动态接入与剩余缺口 | `src/typecheck/` `runtime/rt_big.c` |
 | [testing.md](testing.md) | 全闸门怎么跑：checkall 三种模式、并行度、性能基线与并发安全 | `tools/checkall.sh` `tests/` |

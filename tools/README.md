@@ -41,7 +41,7 @@ tier 映射（路径 → 追加验证；自上而下匹配；**未命中任何�
 - T5 的 pin/realistic 轮数用 `CHECKALL_PIN_ROUNDS`（默认 15）；失败时汇总表后打印「失败项：…」清单。
 - **T4-FIXPOINT（R43）**：自举编译器源码（L5 拼合输入：`selfhost/*.py` 中的 lexer/parser/desugar/
   typecheck + lower/asm 段 + pa_compiler）、`tools/selfhost_splice.py`、`tools/bootstrap_fixedpoint2.sh`
-  改动 → 追加 `bootstrap_fixedpoint2.sh --fixedpoint`（P1==P2 逐字节 + stage2==stage3 + 行为等价抽样）。
+  改动 → 追加 `bootstrap_fixedpoint2.sh --fixedpoint --standalone`（含无回退双路径回归，见下）。
   指纹缓存目录 `CHECKALL_FIXEDPOINT_CACHE_DIR`（默认 `build/checkall/fixedpoint-cache`）；
   T5 固定 `CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1`（不吃缓存、全量等价）。
 - 单独 `--full` 保持旧语义（不含 net/自举/pin）；T5 只在 `--merge --full` 触发。
@@ -85,8 +85,8 @@ R42 达成 stage2 fixed-point（P1==P2 逐字节）后，R43 把它纳入常规�
 ```bash
 # 一条命令：L5 拼合件（按 selfhost/ 源码 sha 缓存）→ P1==P2 → stage2==stage3 → 行为等价
 bash tools/bootstrap_fixedpoint2.sh --fixedpoint               # 指纹缓存命中 ~1s；冷跑 ~93s
-bash tools/bootstrap_fixedpoint2.sh --fixedpoint --no-cache    # 强制全新证据（T5/发布用）
-bash tools/checkall.sh --fixedpoint                            # 同上（闸门口径，计入 PASS/FAIL 汇总）
+bash tools/bootstrap_fixedpoint2.sh --fixedpoint --standalone --no-cache  # 强制全新证据
+bash tools/checkall.sh --fixedpoint                            # 含独立验收；默认允许同指纹缓存
 bash tools/bootstrap_fixedpoint2.sh --selftest                 # harness 机制自检 7/7（不需要 L5）
 ```
 
@@ -108,6 +108,39 @@ bash tools/bootstrap_fixedpoint2.sh --selftest                 # harness 机制�
   + 全部 36 e2e），不吃缓存；
 - 缓存键 = 本脚本 sha + stage0/rt.o/L5 sha + mode/o-level/链接工具链版本 + 等价参数；**只缓存 verified**
   （失败每次重跑可见），`--inject-diff` 自测永不读写缓存。
+
+### 无回退验收（R78）
+
+`checkall.sh --fixedpoint` 及 T4/T5 的固定点步骤会传 `--standalone`，用当次构建的 stage1
+做两路 `-O2` 回归，不读取已安装 seed。默认检查 49 个 `tests/run` 程序、N 皇后、动态变量重绑定、
+跨模块标签、直接 C 缓冲区调用和继承类工厂；另测循环反例的 `--opt=pipe`。必测源码、标准库 `.py`、`.cpya`、
+C 胶水和测试器的指纹进入固定点缓存键。
+
+没有 stage0 时，包装器的 `build/run` 使用配套种子的 `build` 递归编译并链接依赖；原生 seed 也支持
+`-O0` 和 `-O2`。必须一起更新包装器、种子及 `stdlib/`。`as`、`cc` 和 `rt.o` 仍是必需品。
+安装中有 stage0 时，原等价闸和回退不变；仅设置 `PYADAMAS_NO_FALLBACK=1` 不代表不调用参考编译器。
+使用 C 绑定还需随安装保留声明与 `*_glue.c`，安装 zlib 开发头文件与 OpenBLAS、zlib 链接库。
+原生 `build` 默认 `-O0`，包装器默认 `-O2`，比较时请显式指定同档。
+
+```bash
+# 在私有目录装配，不启用；仅已有候选时可跳过第一步
+bash tools/selfhost_switch.sh --build --root build/r78-test --stage0 build/lead/pyadamas
+pkg=build/r78-test/artifacts
+python3 tools/selfhost_standalone.py --seed "$pkg/bin/pyadamas-selfhost" --rt-o "$pkg/bin/rt.o"
+# 全语料：另起 stage0 进程只给附加例提供参考输出，不给被测安装包提供 stage0
+python3 tools/selfhost_standalone.py --seed "$pkg/bin/pyadamas-selfhost" --rt-o "$pkg/bin/rt.o" \
+  --all --stage0 "$pkg/bin/pyadamas-stage0" --opt 2 --json build/r78-test/standalone.json
+# 正式交付路径（等价闸与回退照常）；0 表示两档均不抽样
+python3 tools/selfhost_switch_verify.py --artifacts "$pkg" --tests-run-target 0 --json build/r78-test/delivery.json
+# 冷/热缓存、声明失效和非法 ABI 检查（--work 用新目录；--asan 冒烟另外需要 rt_asan.o）
+PYADAMAS_RT_ASAN_O="$PWD/build/lead/rt_asan.o" python3 tools/selfhost_cli_e2e.py \
+  --seed "$pkg/bin/pyadamas-selfhost" --stage0 "$pkg/bin/pyadamas-stage0" --work build/r78-test/cli
+```
+
+`--all` 允许非必测例明确拒编（`reject` / `module_reject`）；汇编或链接失败、错值、运行错误、超时、
+参考失败或必测例失败均返回非零。用 `--opt 0` 测另一档，用 `--require-all` 要求每例独立通过。
+默认交付看 `selfhost_pass`、`fallback_reasons`，不要把含回退的 `pass` 当作独立覆盖率。
+详见 [R78 工厂与标准库](../docs/arch/180-r78-factories.md)、[R77 C 绑定](../docs/arch/179-r77-cimport.md)、[R76 模块链](../docs/arch/178-r76-module-link.md) 和 [R75 基线](../docs/arch/177-r75-standalone.md)。
 
 失败诊断：打印「哪一步失败」（[1/8] L5 拼合 / [2/8] stage1 构建 / [4/8] stage1 自编译被拒 /
 [6/8] stage2 自编译 / [7/8] fixed point / [9/9] 行为等价），P1!=P2 时给出 **首差行 + section/函数 +

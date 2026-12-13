@@ -52,7 +52,7 @@ GROUPS = [
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_o2_vec.py",
       "asm_o2_vec2.py",
-      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
+      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm_data.py", "asm.py",
       # R73 模块编译链：模块 .s 发射段（asm.py 之后；函数运行时解析）。
       "asm_mod.py",
       # R73：asm 组入口 main 尾段切出（保每段 <=1200 行）。
@@ -70,10 +70,12 @@ GROUPS = [
       "lower_native.py",
       "lower_native_a.py",
       "lower_native2.py",
+      "lower_json.py",
       "lower_pymod.py",
       "lower_pymod_a.py",
       "lower_pymodimp.py",
       "lower_pymodcls.py",
+      "lower_cimport.py",
       "lower_natcls.py",
       "lower_itertools.py",
       "lower_methodargs.py",
@@ -199,7 +201,10 @@ POST_SPLIT_EDITS = {
                      "缓存 -> 链接列表；fail-closed rc=3）；pc_cli.py build/run/check 接入"
                      "模块链（cli_link 改对象列表）、入口编译 mod_canon_begin()；"
                      "pa_compiler.compile_canonical 签名/主路径零改动（1200 行不变）",
-              "6528e052733c7d21"),
+              "R75: IR 快速加载支持 super 动态分派",
+              "R76: 自举 CLI 两档模块闭包、安装路径、标签协商与缓存隔离",
+              "R77: CLI 标准库 C 绑定链接、声明指纹与缓存热重链、IR 快加载",
+              "958883035d9e67f1"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -543,7 +548,11 @@ POST_SPLIT_EDITS = {
                "（lower_copy_range_idiom）+ delete_ops.cpp 的 clear_slot unknown/借用槽"
                "释放口径；线限切段后 rebuilt sha 更新",
                "R74 modules2: 8 个新段切分（lower_ir_a/native_a/pymod_a/op_a/op_method_a/call_c/builtin2_a/promote）+ 模块链余项",
-               "a1ff1bf96acbda2b"),
+               "R75: 保持显式 object/Any 槽动态类型、C3 线性化与沿实例动态 MRO 查找的 super 调用",
+               "R76: 返回注解嵌套洞、变长元组与跨模块标签模式",
+               "R77: 受限 .cpya 接口解析与外部调用、bytes(n)、文件方法与动态选项校验；lower_call 切段",
+               "R78: 类工厂和构造绑定、动态容器所有权、JSON、异常信息与文件定向打印",
+               "ee2071fdc88fd408"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -803,7 +812,11 @@ POST_SPLIT_EDITS = {
                "R75 M2: GENERIC_RTS 注册 pa_list_self_suffix（stage0 RtFn::ListSelfSuffix"
                " i3 普通 ABI；list_suffix 精化的 -O2 asm 发射口径）",
                "R74 modules2: asm 组新增段/编组调整",
-               "411d5f86827db892"),
+               "R75: 裸 list data 寻址、tag/寄存器类别融合保护、字典出口、除余、浮点调用活跃性、super 动态分派；asm_data 切段",
+               "R76: O2 动态下标和调用点标签、堆索引及整数实参活跃性",
+               "R77: SysV 标量、借用缓冲区的 call.extern 编组与 bytes 零填充",
+               "R78: tuple 堆字段、字典融合、类构造及 JSON/异常调用约定",
+               "18cc898f6aa5df0b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

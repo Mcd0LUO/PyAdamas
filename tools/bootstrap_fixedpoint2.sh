@@ -56,6 +56,7 @@
 #   --equiv-mode M       行为等价编译档：auto|native|canonical（默认 auto：先 canonical
 #                        失败回退 native，覆盖最广；见 pa_compiler 用法）
 #   --no-equiv           关闭行为等价回归
+#   --standalone         用当轮 stage1 跑无 C++ 双路径 -O2 守卫（checkall 默认开启）
 #   --cache-dir DIR      指纹缓存目录（默认 --fixedpoint 时 build/checkall/fixedpoint-cache；
 #                        空=不缓存）。命中时直接复用上次 verified 结论（~1s）。
 #   --no-cache           禁用指纹缓存（强制重跑；T5/发布闸门用）
@@ -84,6 +85,8 @@ RT_O=${BOOTSTRAP_RT_O:-}
 OLEVEL=-O2
 MODE=canonical
 AMALGAM=
+STANDALONE=0
+STANDALONE_FP=
 EXTRA_SRCS=()
 SMOKE_CASE="$ROOT/tests/selfhost/e2e_cases/rec_fact.py"
 CORPUS_DIR=
@@ -126,7 +129,7 @@ usage() {
   echo "        [--corpus DIR] [--corpus-limit N] [--cc-flags FLAGS]"
   echo "        [--work DIR] [--keep] [--json PATH] [--selftest] [--expect-not-ready] [--require-fixedpoint]"
   echo "        [--fixedpoint] [--full-equiv] [--equiv-e2e N] [--equiv-bench N] [--equiv-mode M] [--no-equiv]"
-  echo "        [--cache-dir DIR] [--no-cache] [--keep-on-fail] [--inject-diff p2|bin|equiv]"
+  echo "        [--standalone] [--cache-dir DIR] [--no-cache] [--keep-on-fail] [--inject-diff p2|bin|equiv]"
 }
 
 while [ $# -gt 0 ]; do
@@ -148,6 +151,7 @@ while [ $# -gt 0 ]; do
     --expect-not-ready) EXPECT_NOT_READY=1; shift ;;
     --require-fixedpoint) REQUIRE_FP=1; shift ;;
     --fixedpoint) FIXEDPOINT=1; shift ;;
+    --standalone) STANDALONE=1; shift ;;
     --full-equiv) FULL_EQUIV=1; shift ;;
     --equiv-e2e) [ $# -ge 2 ] || die "missing value for --equiv-e2e"; EQUIV_E2E=$2; shift 2 ;;
     --equiv-bench) [ $# -ge 2 ] || die "missing value for --equiv-bench"; EQUIV_BENCH=$2; shift 2 ;;
@@ -358,6 +362,7 @@ fixedpoint_fingerprint() {
   {
     echo "schema=r48-fixedpoint-2"
     echo "harness_sha=$(sha_of "$ROOT/tools/bootstrap_fixedpoint2.sh")"
+    echo "standalone=$STANDALONE:$STANDALONE_FP"
     echo "stage0_sha=$(sha_of "$STAGE0")"
     echo "rt_o_sha=$(sha_of "$RT_O")"
     echo "amalgam_sha=$AMALG_SHA"
@@ -987,6 +992,11 @@ amalgam_guard() { # when
 # 只缓存「verified」：失败必须每次重跑可见（不缓存失败，避免掩盖）；--no-cache 强制重跑。
 # 缓存命中时把上次的完整 JSON 复制到 --json 路径并打印摘要（~1s）。
 FP_CACHE_FILE=
+if [ "$STANDALONE" = 1 ]; then
+  STANDALONE_FP=$(python3 "$ROOT/tools/selfhost_standalone.py" --fingerprint) || failrun "standalone fingerprint failed"
+  [ -n "$STANDALONE_FP" ] || failrun "empty standalone fingerprint"
+  meta standalone.fingerprint "$STANDALONE_FP"
+fi
 # 注入自测永不读缓存（否则会被历史的 verified 命中掩盖，失败路径测不出来）。
 if [ -n "$CACHE_DIR" ] && [ -z "$INJECT_DIFF" ]; then
   FP_FP=$(fixedpoint_fingerprint)
@@ -1070,6 +1080,12 @@ meta s1_build.bytes "$S1_BYTES"
 meta s1_build.sha256 "$S1_SHA"
 meta s1_build.ms "$(( (B1 - B0) / 1000000 ))"
 meta s1_build.deterministic "$S1_DET"
+if [ "$STANDALONE" = 1 ]; then
+  say "      stage1: standalone + native -O2（不调用 stage0 参考或回退）"
+  python3 "$ROOT/tools/selfhost_standalone.py" --seed "$S1" --rt-o "$RT_O" --json "$WORK/standalone.json" ||
+    failrun "standalone -O2 regression: $WORK/standalone.json"
+  meta standalone.verified 1
+fi
 say ""
 
 # ==========================================================================

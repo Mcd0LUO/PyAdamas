@@ -830,7 +830,9 @@ def join_elem_ty(a: str, b: str) -> str:
         return a
     if a == "unknown" or b == "unknown":
         return "unknown"
-    if a == IR_FLOAT or b == IR_FLOAT:
+    # 只有数值可以提升为 float。与字符串或容器混合必须落到动态机器字，
+    # 否则字典以非拥有的 double 槽储存对象指针，且浮点读出时没有装箱。
+    if (a == IR_FLOAT and (b == IR_INT or b == IR_BOOL)) or (b == IR_FLOAT and (a == IR_INT or a == IR_BOOL)):
         return IR_FLOAT
     if ((a == IR_INT or a == IR_BOOL) and (b == IR_INT or b == IR_BOOL)):
         return IR_INT
@@ -1017,20 +1019,11 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
         gi += 1
         ekt: str = expr_type(m, env, kn)
         evt: str = expr_type(m, env, vn)
-        if ekt == IR_BOOL:
-            ekt = IR_INT
-        if evt == IR_BOOL:
-            evt = IR_INT
-        # R69 B02：float 键合法（stage0 dict[float, T] 字面量；key_kind=2）。
-        if ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT:
+        # 同质 bool 和 None 保留类型（JSON 描述符区分 bool/int 和 null）。
+        if ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT and ekt != IR_BOOL and ekt != IR_NONE:
             unsup("dict key type " + ekt)
-        # R38 heapval：值面放宽到堆类型（dict[str, 类] / list[...] / dict[...]）。
-        # R74 P0 deep_nest：unknown 值（模块级全局跨 list/dict 重赋值后类型
-        # join 成 unknown）也是合法值域 —— stage0 dict[str, unknown] 字面量
-        # （val_own=2，写点按注册表 retain）。此前 fail-closed 把这族拒绝在
-        # canonical 之外；own_kind_of/retain_elem_kind 的 unknown 分支已就绪。
-        if (evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and
-                evt != "unknown" and is_heap(evt) == 0):
+        if (evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and evt != IR_BOOL and
+                evt != IR_NONE and evt != "unknown" and is_heap(evt) == 0):
             unsup("dict value type " + evt)
         kt = ekt if seen == 0 else join_elem_ty(kt, ekt)
         vt = evt if seen == 0 else join_elem_ty(vt, evt)
@@ -1159,4 +1152,3 @@ def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
         if ni != 2:
             return "unknown"
     return cur
-

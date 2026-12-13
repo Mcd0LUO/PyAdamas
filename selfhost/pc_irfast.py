@@ -268,7 +268,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
         else:
             fail("unsupported IR op: " + body)
     elif oc == "c":
-        if op == "call.rt":
+        if op == "call.rt" or op == "call.extern":
             q: int = args.find("(")
             if q < 0:
                 fail("bad call.rt: " + raw)
@@ -328,7 +328,34 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
         else:
             fail("unsupported IR op: " + body)
     elif oc == "s":
-        if op == "store.slot":
+        if op[0:6] == "super[":
+            # '%d = super[cid] %self[slot](%self, %a...)'（唯一 non-'%d = 名字' 的
+            # 方括号形态；与 asm.parse_inst 的 super 分支同语义）。
+            lb8: int = op.find("[")
+            rb8: int = op.find("]")
+            if lb8 < 0 or rb8 < 0:
+                fail("bad super: " + raw)
+            ival = int(op[lb8 + 1:rb8])
+            lb9: int = args.find("[")
+            rb9: int = args.find("]")
+            if lb9 < 0 or rb9 < 0:
+                fail("bad super: " + raw)
+            sidx = int(args[lb9 + 1:rb9])
+            q8: int = args.find("(")
+            if q8 < 0:
+                fail("bad super: " + raw)
+            argtxt8: str = args[q8 + 1:]
+            i8: int = argtxt8.find(")")
+            if i8 >= 0:
+                argtxt8 = argtxt8[:i8]
+            uses.append(parse_vreg(args[:lb9]))
+            arg8: list[int] = irf_call_args(argtxt8)
+            j8: int = 0
+            while j8 < len(arg8):
+                uses.append(arg8[j8])
+                j8 += 1
+            op = "super.vcall"
+        elif op == "store.slot":
             c1: int = args.find(",")
             if c1 < 0:
                 fail("bad store.slot: " + raw)

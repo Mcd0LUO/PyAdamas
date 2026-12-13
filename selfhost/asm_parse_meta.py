@@ -216,6 +216,9 @@ class Func:
         # 由 asm_o2_fpslot.o2_fpslot_analyze 在 analyze_func 里填（-O0 恒空）。
         self.fp_slots: list[int] = []
         self.fp_masks: list[list[int]] = []
+        # R75 rawdata：list_data_ptr 提出的裸 data 指针基址（C++ Inst::raw_data_base
+        # 的文本重建；见 asm_sort.anal_raw_bases）。-O0 恒空。
+        self.raw_base: list[int] = []
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
         # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
         self.is_gen: int = 0

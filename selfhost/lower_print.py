@@ -60,11 +60,11 @@ def print_cls_ok(ty: str) -> int:
 
 
 def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # R49：sep=/end=/flush= 关键字（stage0 lower/print_call.cpp -O0 口径）；
-    # file= 未建模（fail-closed）。
+    # 文件目标优先求值，sep/end/flush 均使用同一文件槽（lower/print_call.cpp）。
     kw_sep: list[Node] = []
     kw_end: list[Node] = []
     kw_flush: list[Node] = []
+    kw_file: list[Node] = []
     i2: int = 0
     while i2 < len(n.groups):
         lab2: str = n.groups[i2].label
@@ -76,10 +76,28 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 kw_end.append(n.groups[i2].kids[0])
             elif kn2 == "flush":
                 kw_flush.append(n.groups[i2].kids[0])
+            elif kn2 == "file":
+                kw_file.append(n.groups[i2].kids[0])
             else:
                 unsup("print keyword argument " + kn2)
         i2 += 1
+    if len(kw_file) > 1 or len(kw_sep) > 1 or len(kw_end) > 1 or len(kw_flush) > 1:
+        unsup("duplicate print keyword")
+    if len(kw_file) > 0:
+        if len(kw_sep) > 0 and expr_type(m, env, kw_sep[0]) != IR_STR:
+            unsup("print file separator must be str")
+        if len(kw_end) > 0 and expr_type(m, env, kw_end[0]) != IR_STR:
+            unsup("print file end must be str")
     e_call_rt_void(m, f, "pa_print_lock", [])
+    # 只支持静态 file（open()/sys.stdout/stderr/stdin）。
+    fslot: int = -1
+    if len(kw_file) > 0:
+        fty: str = expr_type(m, env, kw_file[0])
+        if fty != IR_FILE:
+            unsup("print(file=...) 只支持 file 对象，得到 " + fty)
+        fv: int = gen_expr(m, f, env, kw_file[0])
+        fslot = fn_slot_new(f, IR_FILE)
+        store_tmp_slot(m, f, fslot, fv, IR_FILE)
     # sep 在参数前求值一次落槽（str 临时槽，函数出口 release_heap_slots 释放）。
     sep_slot: int = -1
     if len(kw_sep) > 0:
@@ -96,7 +114,16 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         flag: int = e_load_slot(m, f, first, IR_INT)
         e_branch(m, f, flag, done, need)
         fn_switch(f, need)
-        if sep_slot >= 0:
+        if fslot >= 0:
+            # stage0 before_item 的 file 分支：先 load 文件槽，再写 sep（或默认空格）。
+            fw: int = e_load_slot(m, f, fslot, IR_FILE)
+            if sep_slot >= 0:
+                e_call_rt_void(m, f, "pa_file_write",
+                               [fw, e_load_slot(m, f, sep_slot, IR_STR)])
+            else:
+                e_call_rt_void(m, f, "pa_file_write",
+                               [fw, e_const_str(m, f, intern_str(m, " "))])
+        elif sep_slot >= 0:
             e_call_rt_void(m, f, "pa_print_str", [e_load_slot(m, f, sep_slot, IR_STR)])
         else:
             e_call_rt_void(m, f, "pa_print_sep", [])
@@ -104,6 +131,12 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         fn_switch(f, done)
         v: int = gen_expr(m, f, env, args[i])
         aty: str = expr_type(m, env, args[i])
+        if fslot >= 0:
+            # stage0 print_value_to_file 的完整分派（写文件，不写 stdout）。
+            gen_print_val_file(m, f, v, aty, fslot)
+            e_store_slot(m, f, first, e_const_int(m, f, 0))
+            i += 1
+            continue
         if aty == IR_STR:
             e_call_rt_void(m, f, "pa_print_str", [v])
         elif aty == IR_INT:
@@ -212,18 +245,26 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         e_store_slot(m, f, first, e_const_int(m, f, 0))
         i += 1
     # end 在参数全部输出后才求值（然后才是 flush 求值/调用）。
-    if len(kw_end) > 0:
+    fw2: int = -1
+    if fslot >= 0:
+        fw2 = e_load_slot(m, f, fslot, IR_FILE)
+        if len(kw_end) > 0:
+            e_call_rt_void(m, f, "pa_file_write", [fw2, gen_expr(m, f, env, kw_end[0])])
+        else:
+            e_call_rt_void(m, f, "pa_file_write",
+                           [fw2, e_const_str(m, f, intern_str(m, "\n"))])
+    elif len(kw_end) > 0:
         ev: int = gen_expr(m, f, env, kw_end[0])
         e_call_rt_void(m, f, "pa_print_str", [ev])
     else:
         e_call_rt_void(m, f, "pa_print_end", [])
     if len(kw_flush) > 0:
         gen_expr(m, f, env, kw_flush[0])
-        skipf: int = 0
-        if kw_flush[0].kind == "LEAF" and kw_flush[0].head == "Constant(False)":
-            skipf = 1
-        if skipf == 0:
-            e_call_rt_void(m, f, "pa_print_flush", [])
+        if kw_flush[0].head != "Constant(False)":
+            if fslot >= 0:
+                e_call_rt_void(m, f, "pa_file_flush", [fw2])
+            else:
+                e_call_rt_void(m, f, "pa_print_flush", [])
     e_call_rt_void(m, f, "pa_print_unlock", [])
     return e_const_none(m, f)
 
@@ -583,6 +624,223 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     else:
         e_call_rt_void(m, f, "pa_print_str",
                        [e_const_str(m, f, intern_str(m, "]"))])
+
+
+# ── R78：print(..., file=f) 的文件定向打印 ───────────────────────────────
+# 逐条复刻 stage0 -O0 IR（lower/print.cpp print_value_to_file + print_seq.cpp
+# 的 to_file 分支）。两条硬约束：
+#   1) print_value_to_file 入口**无条件**发一次 load.slot（stage0 的
+#      `VReg f = load_slot(print_file_slot_, t_file())`）；默认分支随后再 load
+#      一次——两条 load 都必须在，逐字节对拍要求保留。
+#   2) file 槽在 gen_print 里求值一次落临时槽（store_tmp_slot：file 是堆类型，
+#      retain/读旧/写/dec 旧）。
+# 未建模的类型（u64/None/bytes/set/natcls/pymodcls/type[...]/异常 Optional）
+# 一律 unsup（fail-closed，绝不回落到 stdout 打印）。
+def print_write_f(m: IrMod, f: IrFn, sv: int, fslot: int) -> None:
+    # stage0：call_void(FileWrite, {load_slot(file_slot), s})（先 load 文件槽）。
+    e_call_rt_void(m, f, "pa_file_write",
+                   [e_load_slot(m, f, fslot, IR_FILE), sv])
+
+
+def print_const_f(m: IrMod, f: IrFn, s: str, fslot: int) -> None:
+    print_write_f(m, f, e_const_str(m, f, intern_str(m, s)), fslot)
+
+
+def gen_print_val_file(m: IrMod, f: IrFn, v: int, aty: str, fslot: int) -> None:
+    # stage0 print_value_to_file 的分派。
+    e_load_slot(m, f, fslot, IR_FILE)
+    if aty == IR_STR:
+        print_write_f(m, f, v, fslot)
+        return
+    if aty == IR_INT or aty == IR_BOOL or aty == IR_FLOAT:
+        # stage0 default → convert_to(v, ty, t_str())：标量走 convert 指令。
+        cv: int = explicit_convert(m, f, v, aty, IR_STR)
+        rc_temp_push(m, f, cv)
+        print_write_f(m, f, cv, fslot)
+        return
+    if is_fixed_wide_ty(aty) == 1 and aty != "u64":
+        cw: int = explicit_convert(m, f, v, aty, IR_STR)
+        rc_temp_push(m, f, cw)
+        print_write_f(m, f, cw, fslot)
+        return
+    if aty == "big":
+        bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
+        rc_temp_push(m, f, bs)
+        print_write_f(m, f, bs, fslot)
+        return
+    if aty == "complex":
+        cs: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [v])
+        rc_temp_push(m, f, cs)
+        print_write_f(m, f, cs, fslot)
+        return
+    if is_exc_name(aty) == 1:
+        es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
+        rc_temp_push(m, f, es)
+        print_write_f(m, f, es, fslot)
+        return
+    if aty == "unknown" or ty_union_domain(aty) == 1:
+        # stage0 convert_to(unknown→str) = pa_str_any + push_temp。
+        us: int = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
+        rc_temp_push(m, f, us)
+        print_write_f(m, f, us, fslot)
+        return
+    # Optional / 用户类 / 原生类 / 类型对象 / set / None / bytes / u64 的 file 分支
+    # 未建模：一律 fail-closed（unsup），绝不回落到 stdout。
+    if ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
+        gen_print_seq_file(m, f, v, aty, ty_is_tuple_ty(aty), fslot)
+        return
+    if ty_is_dict_ty(aty) == 1:
+        gen_print_dict_file(m, f, v, aty, fslot)
+        return
+    unsup("print(" + aty + ", file=...)")
+
+
+def gen_print_elem_file(m: IrMod, f: IrFn, ev: int, ety: str, fslot: int) -> None:
+    # stage0 print_elem(to_file=true)：str 走 ReprStr、unknown 走 ReprAny（都是
+    # 元素 repr 语义），类实例只用 __repr__，其余递归 print_value_to_file。
+    mode: str = print_elem_op(ety)
+    if mode == "repr":
+        rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
+        rc_temp_push(m, f, rs)
+        print_write_f(m, f, rs, fslot)
+        return
+    if mode == "any_repr":
+        rv: int = e_call_rt(m, f, "pa_repr_any", IR_STR, [ev])
+        rc_temp_push(m, f, rv)
+        print_write_f(m, f, rv, fslot)
+        return
+    gen_print_val_file(m, f, ev, ety, fslot)
+
+
+def gen_print_dict_file(m: IrMod, f: IrFn, v: int, aty: str, fslot: int) -> None:
+    # stage0 print_dict(to_file=true)：键/值都按 repr 语义。
+    ps: list[str] = ty_split_top(aty[5:len(aty) - 1])
+    if len(ps) != 2:
+        unsup("print(" + aty + ", file=...)")
+    kt: str = ps[0]
+    vt: str = ps[1]
+    if kt == "unknown" or vt == "unknown":
+        sun: int = e_call_rt(m, f, "pa_repr_dict_any", IR_STR, [v])
+        rc_temp_push(m, f, sun)
+        print_write_f(m, f, sun, fslot)
+        return
+    print_const_f(m, f, "{", fslot)
+    keys: int = e_call_rt(m, f, "pa_dict_keys", "list[" + kt + "]", [v])
+    rc_temp_push_borrowed(m, f, keys)
+    vals: int = e_call_rt(m, f, "pa_dict_values", "list[" + vt + "]", [v])
+    rc_temp_push_borrowed(m, f, vals)
+    print_file_items(m, f, fslot, keys, kt, vals, vt)
+    print_const_f(m, f, "}", fslot)
+
+
+def print_file_items(m: IrMod, f: IrFn, fslot: int, items: int, ety: str,
+                     values: int, vty: str) -> None:
+    # 序列与字典共用逗号和索引循环；values < 0 时没有字典值列。
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    nv: int = e_len(m, f, items)
+    cond: int = fn_new_block(f, "print.each.cond")
+    bodyb: int = fn_new_block(f, "print.each.body")
+    comma: int = fn_new_block(f, "print.each.comma")
+    elem: int = fn_new_block(f, "print.each.elem")
+    end: int = fn_new_block(f, "print.each.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    more_v: int = e_cmp(m, f, "lt", e_load_slot(m, f, idx, IR_INT), nv)
+    e_branch(m, f, more_v, bodyb, end)
+    fn_switch(f, bodyb)
+    nz_v: int = e_cmp(m, f, "gt", e_load_slot(m, f, idx, IR_INT), e_const_int(m, f, 0))
+    e_branch(m, f, nz_v, comma, elem)
+    fn_switch(f, comma)
+    print_const_f(m, f, ", ", fslot)
+    e_jump(m, f, elem)
+    fn_switch(f, elem)
+    ev: int = e_index_get(m, f, items, e_load_slot(m, f, idx, IR_INT), ety)
+    iv: int = e_load_slot(m, f, idx, IR_INT)
+    gen_print_elem_file(m, f, ev, ety, fslot)
+    if values >= 0:
+        print_const_f(m, f, ": ", fslot)
+        vv: int = e_index_get(m, f, values, iv, vty)
+        gen_print_elem_file(m, f, vv, vty, fslot)
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, idx, IR_INT), e_const_int(m, f, 1))
+    e_store_slot(m, f, idx, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+
+
+def gen_print_seq_file(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int,
+                       fslot: int) -> None:
+    # stage0 print_seq(to_file=true)：入口 load 已由 print_value_to_file 发过。
+    ets: list[str] = []
+    if is_tuple == 1:
+        ets = tuple_elem_tys(aty)
+    else:
+        ets = [list_inner_ty(aty)]
+    variadic: int = 0
+    empty_tuple: int = 0
+    if is_tuple == 1 and len(ets) == 2 and ets[1] == "...":
+        variadic = 1
+        ets = [ets[0]]
+    if is_tuple == 1 and len(ets) == 0:
+        empty_tuple = 1
+        ets = ["unknown"]
+    if len(ets) == 0:
+        unsup("print(" + aty + ", file=...)")
+    ety: str = ets[0]
+    hetero: int = 0
+    j0: int = 1
+    while j0 < len(ets):
+        if ets[j0] != ety:
+            hetero = 1
+        j0 += 1
+    if is_tuple == 1 and hetero == 1:
+        print_const_f(m, f, "(", fslot)
+        j1: int = 0
+        while j1 < len(ets):
+            if j1 > 0:
+                print_const_f(m, f, ", ", fslot)
+            ety1: str = ets[j1]
+            ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
+            if ety1 == IR_STR:
+                # stage0 异构 tuple：字符串元素直接 ReprStr + FileWrite。
+                rs1: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev1])
+                rc_temp_push(m, f, rs1)
+                print_write_f(m, f, rs1, fslot)
+            else:
+                # stage0：非字符串元素走 print_value_to_file（含入口 load）。
+                gen_print_val_file(m, f, ev1, ety1, fslot)
+            j1 += 1
+        if len(ets) == 1:
+            print_const_f(m, f, ",", fslot)
+        print_const_f(m, f, ")", fslot)
+        return
+    if print_elem_ok(ety) == 0:
+        unsup("print sequence element " + ety + ", file=...")
+    if is_tuple == 1:
+        print_const_f(m, f, "(", fslot)
+    else:
+        print_const_f(m, f, "[", fslot)
+    print_file_items(m, f, fslot, v, ety, -1, "")
+    if is_tuple == 1 and variadic == 1:
+        lv: int = e_len(m, f, v)
+        one: int = e_const_int(m, f, 1)
+        eqv: int = e_cmp(m, f, "eq", lv, one)
+        t1: int = fn_new_block(f, "print.tuple1")
+        tend: int = fn_new_block(f, "print.tuple.end")
+        e_branch(m, f, eqv, t1, tend)
+        fn_switch(f, t1)
+        print_const_f(m, f, ",", fslot)
+        e_jump(m, f, tend)
+        fn_switch(f, tend)
+        print_const_f(m, f, ")", fslot)
+        return
+    if is_tuple == 1 and len(ets) == 1 and empty_tuple == 0:
+        print_const_f(m, f, ",", fslot)
+    if is_tuple == 1:
+        print_const_f(m, f, ")", fslot)
+    else:
+        print_const_f(m, f, "]", fslot)
+
 # ── str/int 方法调用（复刻 stage0 lower/method/method_str.cpp 的 -O0 IR）───
 # pa_str_method(recv, op, a0, a1, a2)：操作码见 src/ir/ops.h 的 StrOp（序号必须
 # 与 runtime/rt_obj.c 一致）。这里只覆盖「静态返回标量/str、无关键字实参」的方法。

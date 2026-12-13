@@ -104,11 +104,8 @@ def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
                   " -> " + to_ty)
         v = pc
     return coerce(m, f, v, from_ty, to_ty)
-# ── R74 模块链：super() 方法调用（stage0 lower 的基类直调口径）───────────────
-# 只建模 `super().__init__(...)` / `super().<m>(...)` 形态（stdlib/configparser.py
-# 的 `super().__init__(None, strict=strict)`）：零参 super() 的接收者是当前类的
-# 直接基类（MRO[1]），方法按**基类实现**直接调用（不是 vtable 分派，避免回到
-# 派生类覆写）。实参绑定沿用 meth_bind_args（默认值/关键字）。
+
+# 零参 super()：按定义类的 C3 顺序静态绑定签名，按接收对象的 MRO 动态分派。
 def is_super_receiver(n: Node) -> int:
     if n.kind != "CALL":
         return 0
@@ -126,43 +123,83 @@ def is_super_receiver(n: Node) -> int:
         i += 1
     return 1
 
-def super_base_of(f: IrFn) -> int:
-    # 当前方法的类（形参 0 的静态类型）与其直接基类（MRO[1]）；-1 = 不可判定。
+def super_declaring(f: IrFn, attr: str) -> int:
+    # stage0 method_super.cpp：沿 owner 的 MRO 找 owner 之后**自己声明**该方法的
+    # 类（静态签名/槽号来源）。运行期分派仍按对象的动态 MRO（super.vcall +
+    # pa_super_lookup），所以 B.who 在 D 实例上会接着走 C.who 而不是 A.who。
     if len(f.param_ty) == 0:
         return -1
     cur: int = cls_find(f.param_ty[0])
     if cur < 0:
         return -1
-    if len(CLASSES[cur].mro) > 1:
-        return CLASSES[cur].mro[1]
-    return CLASSES[cur].base_cid
+    after: int = 0
+    k: int = 0
+    while k < len(CLASSES[cur].mro):
+        c: int = CLASSES[cur].mro[k]
+        if after == 0:
+            if c == cur:
+                after = 1
+            k += 1
+            continue
+        if cls_method_find(CLASSES[c], attr) >= 0:
+            return c
+        k += 1
+    return -1
 
 def super_method_ret_ty(m: IrMod, f: IrFn, fn0: Node) -> str:
-    b: int = super_base_of(f)
-    if b < 0:
-        return ""
     attr: str = fn0.head[11:len(fn0.head) - 1]
-    mi: int = cls_lk_find(CLASSES[b], attr)
-    if mi < 0:
+    cur: int = -1
+    if len(f.param_ty) > 0:
+        cur = cls_find(f.param_ty[0])
+    if cur >= 0 and CLASSES[cur].is_exc == 1 and attr == "__init__":
+        return IR_NONE
+    d: int = super_declaring(f, attr)
+    if d < 0:
         return ""
-    return CLASSES[b].lk_rets[mi]
+    j: int = cls_method_find(CLASSES[d], attr)
+    if j < 0:
+        return ""
+    return CLASSES[d].method_rets[j]
+
+def gen_super_exc_init_args(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # 富异常类的 super().__init__(...)：stage0 只求值实参（保留副作用），
+    # 不调用基异常（基异常没有真实方法表；字段已由构造路径初始化）。
+    args: list[Node] = maybe_grp(n, "args:")
+    i: int = 0
+    while i < len(args):
+        gen_expr(m, f, env, args[i])
+        i += 1
+    i = 0
+    while i < len(n.groups):
+        g: Group = n.groups[i]
+        if g.label[0:8] == "keyword ":
+            k: int = 0
+            while k < len(g.kids):
+                gen_expr(m, f, env, g.kids[k])
+                k += 1
+        i += 1
 
 def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    b: int = super_base_of(f)
-    if b < 0:
+    if len(f.param_ty) == 0:
         unsup("super() outside a class method")
+    cur: int = cls_find(f.param_ty[0])
+    if cur < 0:
+        unsup("super() outside a known class")
     attr: str = fn0.head[11:len(fn0.head) - 1]
-    mi: int = cls_lk_find(CLASSES[b], attr)
-    if mi < 0:
+    if CLASSES[cur].is_exc == 1 and attr == "__init__":
+        gen_super_exc_init_args(m, f, env, n)
+        return e_const_none(m, f)
+    d: int = super_declaring(f, attr)
+    if d < 0:
         unsup("super() has no method " + attr)
-    own_c: int = CLASSES[b].lk_owner[mi]
-    own_j: int = CLASSES[b].lk_own[mi]
-    oci: Cls = CLASSES[own_c]
-    fidx: int = oci.method_fidx[own_j]
-    if fidx < 0:
+    oci: Cls = CLASSES[d]
+    j: int = cls_method_find(oci, attr)
+    if j < 0:
+        unsup("super() has no method " + attr)
+    if oci.method_fidx[j] < 0:
         unsup("super() method not compiled: " + attr)
-    want0: list[str] = CLASSES[b].lk_ptys[mi]
-    pn0: list[str] = CLASSES[b].lk_pnames[mi]
+    want0: list[str] = oci.method_ptys[j]
+    pn0: list[str] = oci.method_pnames[j]
     want: list[str] = []
     pnames: list[str] = []
     k: int = 1
@@ -170,18 +207,21 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
         pnames.append(pn0[k])
         want.append(want0[k])
         k += 1
-    recv: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
     avs: list[int] = meth_bind_args(m, f, env, n, want, pnames,
-                                   oci.method_meta[own_j],
-                                   oci.method_defs[own_j],
-                                   meth_nposonly(oci.method_defs[own_j], 1))
+                                   oci.method_meta[j],
+                                   oci.method_defs[j],
+                                   meth_nposonly(oci.method_defs[j], 1))
+    recv: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
+    # stage0 lower_super_call：super 指令前把 owner 限定名与方法名做成 const.str
+    #（运行期 pa_super_lookup 按限定名定位 after 类）。
+    e_const_str(m, f, intern_str(m, CLASSES[cur].qual))
+    e_const_str(m, f, intern_str(m, attr))
     argv: list[int] = [recv]
     k = 0
     while k < len(avs):
         argv.append(avs[k])
         k += 1
-    rty: str = CLASSES[b].lk_rets[mi]
-    res: int = e_call_direct(m, f, fidx, rty, argv)
-    if is_heap(rty):
-        rc_temp_push(m, f, res)
+    rty: str = oci.method_rets[j]
+    res: int = e_super_vcall(m, f, cur, oci.method_slots[j], rty, argv)
+    rc_method_result(m, f, res, rty)
     return res

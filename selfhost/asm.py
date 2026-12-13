@@ -1,6 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：asm.py —— selfhost/asm.py 第 2/2 段（原行 711-1456，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 顺序契约：asm_func.py → asm_data.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # stage0 ir/rtfn.def 的分组：i1/i2/none 走普通 ABI（GENERIC_RTS）。pa_queue_new 在
@@ -913,10 +913,14 @@ def big_limbs(dec: str) -> list[int]:
     return out
 
 
+ASM_LINK_CLOSURE: list[int] = [0]
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     # R58 B13：与入口 pa_disable_unknown_index 判据同口径。
     if len(m.cls_names) != 0 or module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
+        st.unknown_index_on = 1
+    if ASM_LINK_CLOSURE[0] == 1 and (len(m.imports) > 0 or mod_is_entry() == 0):
         st.unknown_index_on = 1
     path: str = m.srcpath
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
@@ -1153,5 +1157,7 @@ def emit_module(m: Module) -> list[str]:
 # pa_file_fileno 是普通 ABI（%rdi.. 实参，返回值 %rax/%xmm0）。
 NATIVE_RT_PREFIXES += ["pa_subprocess_", "pa_popen_"]
 GENERIC_RTS += ["pa_str_wrap_list", "pa_file_fileno"]
-
-
+# R78：dict 计数器融合入口（stage0 RtFn::DictBump；普通 ABI：dict*/key/def/delta
+# 进 %rdi/%rsi/%rdx/%rcx，void 返回；str 键快入口 pa_dict_bump_str 在
+# asm_emit.gen_call_rt 的 _str 判定里，与 stage0 inline_strdict 同判据）。
+GENERIC_RTS.append("pa_dict_bump")

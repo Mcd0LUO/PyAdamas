@@ -55,7 +55,7 @@ IR_ALL_OPS: list[str] = [
     "branch", "jump", "return",
     # R47：`call` = 函数值间接调用（R46 pymod 后 canonical 路径新增；C++ IrOp::CallPtr）。
     # 补全集后 --opt=* 才能解析这些用例（默认路径本来就不经过 IR 模型，一直正常）。
-    "call.direct", "call.rt", "vcall", "call",
+    "call.direct", "call.rt", "call.extern", "vcall", "call", "super.vcall",
     # R46 pymod：canonical 路径的 `import.module mK` 模块接入指令（无 def/无 vreg
     # 操作数；R47 前 IR 框架不认识它，导致 --opt=* 在 5 个 stdlib_pymod 用例上
     # fail-closed。补进全集后这些用例能正常走 opt 链路（parse->emit 逐字节不变）。
@@ -155,6 +155,7 @@ class IRInst:
         # R72 M4：内联后指令**原函数下标**（-1 = 本函数）。只用于 traceback 的 .Ldbg
         # 表归因（stage0 Inst.debug_origin 同构）；IR dump 不打印 → 进程内池交接。
         self.origin: int = -1
+        self.rw_slot: int = -1  # DictTryGet 写槽号，文本 IR 不含此元数据
         self.uses: list[int] = []
 
 
@@ -331,50 +332,48 @@ def ir_parse_bb(tok: str) -> int:
 
 
 # IR 字面量转义（lower_mod.quote_ir 的逆/正变换）：只转义 " \\ NL TAB 四类；
-# 其余字符原样（stage0 的 \r 转义在 canonical 335 语料里不出现，见 check 工具）。
+# 其余**字节**原样（stage0 的 \r 转义在 canonical 335 语料里不出现）。按字节处理：
+# bytes 字面量的非 UTF-8 原始字节不能走码点索引（rt 的 0x80-0xFF 单字节不是合法 str 码点，
+# s[i] 会得到空串），否则 O2 的 IR 文本 roundtrip 会静默丢掉这些字节。
 def ir_escape(s: str) -> str:
-    out: str = ""
+    # 带 surrogateescape：plain Python harness 用该处理器读 IR（原始字节→U+DC80..U+DCFF）；pa 侧 encode 忽略实参。
+    bv: bytes = s.encode("utf-8", "surrogateescape")
+    out: list[int] = []
     i: int = 0
-    while i < len(s):
-        c: str = s[i]
-        if c == chr(34):
-            out += "\\" + chr(34)
-        elif c == "\\":
-            out += "\\\\"
-        elif c == NL:
-            out += "\\n"
-        elif c == chr(9):
-            out += "\\t"
+    while i < len(bv):
+        c: int = bv[i]
+        if c == 34 or c == 92 or c == 10 or c == 9:
+            out.append(92)
+            out.append(110 if c == 10 else (116 if c == 9 else c))
         else:
-            out += c
+            out.append(c)
         i += 1
-    return out
+    return bytes(out).decode("utf-8", "surrogateescape")
 
 
 def ir_unescape(raw: str) -> str:
-    out: str = ""
+    bv: bytes = raw.encode("utf-8", "surrogateescape")
+    out: list[int] = []
     i: int = 0
-    while i < len(raw):
-        c: str = raw[i]
-        if c == "\\" and i + 1 < len(raw):
-            nx: str = raw[i + 1]
-            if nx == "\\":
-                out += "\\"
-            elif nx == chr(34):
-                out += chr(34)
-            elif nx == "n":
-                out += NL
-            elif nx == "t":
-                out += chr(9)
-            elif nx == "r":
-                out += chr(13)
+    while i < len(bv):
+        c: int = bv[i]
+        if c == 92 and i + 1 < len(bv):
+            nx: int = bv[i + 1]
+            if nx == 92 or nx == 34:
+                out.append(nx)
+            elif nx == 110:
+                out.append(10)
+            elif nx == 116:
+                out.append(9)
+            elif nx == 114:
+                out.append(13)
             else:
-                raise ValueError("ir_model: unsupported IR string escape: \\" + nx)
+                raise ValueError("ir_model: unsupported IR string escape: \\" + chr(nx))
             i += 2
         else:
-            out += c
+            out.append(c)
             i += 1
-    return out
+    return bytes(out).decode("utf-8", "surrogateescape")
 
 
 # ── 指令解析 / 发射（dump_ir 的逐字节逆变换）────────────────────────────
@@ -456,11 +455,10 @@ def ir_parse_inst(raw: str) -> IRInst:
         raise ValueError("ir_model: empty IR op: " + raw)
     ins.op = rest[:k]
     tail: str = rest[k:]
-    if tail != "":
-        if tail[0] == " ":
-            ins.args = tail[1:]
-        else:
-            ins.args = tail
+    # 文本 super[cid] %a[slot](...) 省略了 .vcall，括号仍属于 args。
+    if ins.op == "super" and tail[0:1] == "[":
+        ins.op = "super.vcall"
+    ins.args = tail[1:] if tail[0:1] == " " else tail
     if ir_op_in(IR_ALL_OPS, ins.op) == 0:
         raise ValueError("ir_model: unknown IR op '" + ins.op + "': " + raw)
     ins.uses = ir_vregs_in(ins.args)
@@ -479,6 +477,7 @@ def ir_inst_set(ins: IRInst, dst: int, dash: int, op: str, args: str) -> None:
     ins.dash = dash
     ins.op = op
     ins.args = args
+    ins.rw_slot = -1
     ins.uses = ir_vregs_in(args)
 
 
@@ -490,6 +489,8 @@ def ir_inst_render(ins: IRInst) -> str:
         head = "_ = "
     if ins.args == "":
         return head + ins.op
+    if ins.op == "super.vcall":
+        return head + "super" + ins.args
     if ins.args[0] == "{":
         return head + ins.op + ins.args
     return head + ins.op + " " + ins.args
@@ -643,28 +644,24 @@ def ir_parse_string(ln: str, idx: int) -> IRString:
     sidx: int = ir_parse_int_text(ln[8:p], "string index")
     if sidx != idx:
         raise ValueError("ir_model: non-contiguous string index: " + ln)
-    q0: int = p + 3
-    j: int = q0 + 1
-    q1: int = -1
-    while j < len(ln):
-        if ln[j] == BS:
-            j += 2
-            continue
-        if ln[j] == chr(34):
-            q1 = j
-            break
+    # IR 字符串行可含任意 bytes，包括非法 UTF-8、NUL 和首字节转义。
+    # 标题和起始引号均为 ASCII；从 " = " 和开引号之后的首字节开始。
+    bv: bytes = ln.encode("utf-8", "surrogateescape")
+    start: int = p + 4
+    j: int = start
+    while j < len(bv) and bv[j] != 34:
+        if bv[j] == 92:
+            j += 1
         j += 1
-    if q1 < 0:
+    if j >= len(bv):
         raise ValueError("ir_model: unterminated IR string: " + ln)
-    pub: int = 0
-    tail: str = ln[q1 + 1:]
+    tail: str = bv[j + 1:].decode("utf-8", "surrogateescape")
     marker: str = " (pub "
-    if tail[0:len(marker)] != marker:
-        raise ValueError("ir_model: missing (pub N): " + ln)
-    if len(tail) < len(marker) + 2 or tail[len(tail) - 1] != ")":
+    if tail[0:len(marker)] != marker or tail[len(tail) - 1:] != ")":
         raise ValueError("ir_model: bad (pub N): " + ln)
-    pub = ir_parse_int_text(tail[len(marker):len(tail) - 1], "string pub")
-    return IRString(ir_unescape(ln[q0 + 1:q1]), pub)
+    pub: int = ir_parse_int_text(tail[len(marker):len(tail) - 1], "string pub")
+    raw: str = bv[start:j].decode("utf-8", "surrogateescape")
+    return IRString(ir_unescape(raw), pub)
 
 
 def ir_parse_class(ln: str, idx: int) -> IRClass:

@@ -141,8 +141,12 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
                 aty = expr_type(m, env, args[i])
                 av4 = gen_expr(m, f, env, args[i])
             m.expect = expw4
-            if aty != ci.init_ptys[i]:
-                if not (aty == IR_BOOL and ci.init_ptys[i] == IR_INT):
+            want: str = ci.init_ptys[i]
+            if aty != want:
+                # 和方法实参一致：object/Any 形参接收动态机器字，float 必须先装箱。
+                if want == "unknown" or (want == IR_FLOAT and (aty == IR_INT or aty == IR_BOOL)):
+                    av4 = coerce(m, f, av4, aty, want)
+                elif not (aty == IR_BOOL and want == IR_INT):
                     unsup("constructor argument type mismatch: " + ci.name)
             argv.append(av4)
             i += 1
@@ -151,4 +155,3 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         else:
             e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
     return obj
-

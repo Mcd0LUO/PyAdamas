@@ -592,7 +592,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i2 >= 0:
             argtxt = argtxt[:i2]
         uses = parse_call_args(argtxt)
-    elif op == "call.rt":
+    elif op == "call.rt" or op == "call.extern":
         t2: str = rest[len(op):]
         while t2 != "" and (t2[0] == " " or t2[0] == "\t"):
             t2 = t2[1:]
@@ -676,6 +676,35 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i6 >= 0:
             argtxt6 = argtxt6[:i6]
         uses = parse_call_args(argtxt6)
+    elif op[0:6] == "super[":
+        # '%d = super[cid] %self[slot](%self, %a...)'（stage0 IrOp::SuperVCall）。
+        # 运行期沿实例动态 MRO 找 cid 之后的实现；限定名/方法名由类元数据补。
+        t8: str = strip_ws(rest[5:])
+        lb8: int = find_sub(t8, "[")
+        rb8: int = find_sub(t8, "]")
+        if lb8 < 0 or rb8 < 0:
+            fail("bad super: " + raw)
+        ival = int(t8[lb8 + 1:rb8])
+        t9: str = strip_ws(t8[rb8 + 1:])
+        lb9: int = find_sub(t9, "[")
+        rb9: int = find_sub(t9, "]")
+        if lb9 < 0 or rb9 < 0:
+            fail("bad super: " + raw)
+        sidx = int(t9[lb9 + 1:rb9])
+        q8: int = find_sub(t9, "(")
+        if q8 < 0:
+            fail("bad super: " + raw)
+        argtxt8: str = t9[q8 + 1:]
+        i8: int = find_sub(argtxt8, ")")
+        if i8 >= 0:
+            argtxt8 = argtxt8[:i8]
+        uses.append(parse_vreg(t9[:lb9]))
+        arg8: list[int] = parse_call_args(argtxt8)
+        j8: int = 0
+        while j8 < len(arg8):
+            uses.append(arg8[j8])
+            j8 += 1
+        op = "super.vcall"
     elif op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
         # G15 零开销异常三个标记指令：无操作数；标签/调用在 gen_inst 发。
         pass

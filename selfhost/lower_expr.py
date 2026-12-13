@@ -288,7 +288,7 @@ def dict_val_ty(ty: str) -> str:
 
 def key_kind_of(t: str) -> int:
     # 哈希/比较类别：0 int/bool，1 str，2 float，3 其他（按机器字）。
-    if t == IR_INT or t == IR_BOOL:
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
         return 0
     if t == IR_STR:
         return 1
@@ -520,8 +520,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             return et
         if h[0:11] == "Attribute(.":
             attr: str = h[11:len(h) - 1]
+            ci_c: int = cabi_member(n, env, 0)
+            if ci_c >= 0:
+                return IR_INT
             # R71 B06：类对象值（type[C]）的 __name__ → 运行期类名。
-            if class_val_ty(m, env, n.kids[0]) != "" and attr == "__name__":
+            if attr == "__name__" and class_val_ty(m, env, n.kids[0]) != "":
                 return IR_STR
             # R45 网关：native 模块常量（math.pi/os.sep/sys.maxsize/...）。
             mv: int = mod_resolve_attr(n)
@@ -550,6 +553,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     return "list[str]"
+                if attr == "executable":
+                    return IR_STR
                 if attr == "stdout" or attr == "stderr" or attr == "stdin":
                     return IR_FILE
                 unsup("sys." + attr)
@@ -698,6 +703,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call func shape")
         fn0: Node = fk[0]
         if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+            cf_c: int = cabi_member(fn0, env, 1)
+            if cf_c >= 0:
+                return cabi_type(CABI_SIGS[cf_c][0])
             # R60 T-COV B04：itertools.chain.from_iterable（语法形态特判；先于
             # asyncio/natcls 的成员解析，避免对中间 Attribute 求类型）。
             if it_is_fromiter(fn0) == 1:
@@ -720,6 +728,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return tcall
             mv: int = mod_resolve_attr(fn0)
             if mv == 1:
+                if MOD_RES_M[0] == "json":
+                    return json_ret(m, env, n, MOD_RES_N[0])
                 rty: str = mod_fn_ret_ty(MOD_RES_M[0], MOD_RES_N[0])
                 if rty == "":
                     if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
@@ -771,6 +781,17 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "readlines":
                     return "list[str]"
                 if attr0 == "close" or attr0 == "flush":
+                    return IR_NONE
+                # R77 文件方法余项（返回类型与 lower_call.gen_file_misc 对齐）：
+                # tell/fileno/seek/truncate -> int；isatty/readable/writable/
+                # seekable -> bool；writelines -> None。
+                if (attr0 == "tell" or attr0 == "fileno" or attr0 == "seek" or
+                        attr0 == "truncate"):
+                    return IR_INT
+                if (attr0 == "isatty" or attr0 == "readable" or attr0 == "writable" or
+                        attr0 == "seekable"):
+                    return IR_BOOL
+                if attr0 == "writelines":
                     return IR_NONE
                 unsup("file method ." + attr0)
             if bty0 == "bytes" and attr0 == "decode":

@@ -359,25 +359,54 @@ def meth_ptlist(cn: str, mn: str, b: Node, pn: list[str], dc_synth: int) -> list
     return pt
 
 
+def is_class_factory_method(fn: Node) -> int:
+    decs: list[Node] = grp_all(fn, "decorator:")
+    if len(decs) == 1 and decs[0].head == "Name(classmethod)":
+        return 1
+    return 0
+
+
+def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int) -> list[int]:
+    # 绑定调用者给出的参数，跳过接收者；保留默认值和仅关键字参数。
+    owner: Cls = CLASSES[ci.lk_owner[mi]]
+    j: int = ci.lk_own[mi]
+    fn: Node = owner.method_defs[j]
+    want: list[str] = []
+    names: list[str] = []
+    k: int = 1
+    while k < len(ci.lk_pnames[mi]):
+        names.append(ci.lk_pnames[mi][k])
+        want.append(ci.lk_ptys[mi][k])
+        k += 1
+    return meth_bind_args(m, f, env, n, want, names, owner.method_meta[j], fn, meth_nposonly(fn, 1))
+
+
+def call_class_method(m: IrMod, f: IrFn, env: Env, n: Node, receiver: Node, ci: Cls, mi: int) -> int:
+    # 类名调用传实际类对象。它不是普通未绑定 C.m(self, ...) 的第一个实参。
+    if receiver.head != "Name(" + ci.name + ")" or fn_slot_find(f, ci.name) >= 0:
+        unsup("classmethod requires a class receiver")
+    owner: Cls = CLASSES[ci.lk_owner[mi]]
+    fi: int = owner.method_fidx[ci.lk_own[mi]]
+    if fi < 0:
+        unsup("classmethod called before definition")
+    receiver_v: int = gen_expr(m, f, env, receiver)
+    if fn_vty(f, receiver_v) != "type[" + ci.name + "]":
+        unsup("shadowed classmethod receiver")
+    argv: list[int] = [receiver_v]
+    for av in method_payload(m, f, env, n, ci, mi):
+        argv.append(av)
+    rt: str = ci.lk_rets[mi]
+    result: int = e_call_direct(m, f, fi, rt, argv)
+    rc_method_result(m, f, result, rt)
+    return result
+
+
 def meth_ctor_abi(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
                   obj: int) -> None:
     # __init__ 带默认值/仅关键字/*args/**kwargs 的构造实参绑定（stage0
     # lower_construct：obj.new/字段默认值之后 bind_args，再补 obj 调用）。
-    oci: Cls = CLASSES[ci.lk_owner[mi]]
-    oj: int = ci.lk_own[mi]
-    pa: list[str] = ci.lk_pnames[mi]
-    wa: list[str] = ci.lk_ptys[mi]
-    want: list[str] = []
-    pnames: list[str] = []
-    k: int = 1
-    while k < len(pa):
-        pnames.append(pa[k])
-        want.append(wa[k])
-        k += 1
     argv: list[int] = [obj]
-    avs: list[int] = meth_bind_args(m, f, env, n, want, pnames, oci.method_meta[oj],
-                                    oci.method_defs[oj],
-                                    meth_nposonly(oci.method_defs[oj], 1))
+    avs: list[int] = method_payload(m, f, env, n, ci, mi)
     k = 0
     while k < len(avs):
         argv.append(avs[k])
@@ -407,19 +436,8 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
                               mfull, oci.method_defs[own_j],
                               meth_nposonly(oci.method_defs[own_j], 0))
     else:
-        pa: list[str] = ci.lk_pnames[mi]
-        wa: list[str] = ci.lk_ptys[mi]
-        want: list[str] = []
-        pnames: list[str] = []
-        k: int = 1
-        while k < len(pa):
-            pnames.append(pa[k])
-            want.append(wa[k])
-            k += 1
         recv0: int = gen_expr(m, f, env, fn0.kids[0])
-        avs: list[int] = meth_bind_args(m, f, env, n, want, pnames,
-                                        oci.method_meta[own_j], oci.method_defs[own_j],
-                                        meth_nposonly(oci.method_defs[own_j], 1))
+        avs: list[int] = method_payload(m, f, env, n, ci, mi)
         argv.append(recv0)
         k = 0
         while k < len(avs):
@@ -438,6 +456,5 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
         res = e_call_direct(m, f, fidx, rty, argv)
     else:
         res = e_vcall(m, f, slot, rty, argv)
-    if is_heap(rty):
-        rc_temp_push(m, f, res)
+    rc_method_result(m, f, res, rty)
     return res

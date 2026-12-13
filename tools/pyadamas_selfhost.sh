@@ -273,6 +273,9 @@ first_err() {
   printf "%s" "$ln" | cut -c1-240
 }
 
+if [ "$MODE" = "check" ] && ! stage0_available; then
+  exec "$SELFHOST_BIN" check "-O$OPTLEVEL" "$SRC_ABS"
+fi
 if [ "$MODE" = "check" ]; then
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/pyadamas-sh-check.XXXXXX") || fallback "mktemp 失败" 2
   "$SELFHOST_BIN" check "$SRC_ABS" > "$TMP/chk.out" 2> "$TMP/chk.err"
@@ -300,44 +303,62 @@ CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PYADAMAS
 CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_LEN_CMP=0 PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0"
 CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_EXIT_DEC_ELIDE=0 PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0"
 CONTRACT_ENV="$CONTRACT_ENV CANON_IR_TEXT=1"
-if [ "$OPTLEVEL" = "2" ]; then
-  env $CONTRACT_ENV "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" --opt-level=2 > "$TMP/seed.out" 2> "$TMP/seed.err"
-else
-  env $CONTRACT_ENV "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" > "$TMP/seed.out" 2> "$TMP/seed.err"
-fi
-SH_RC=$?
-if [ "$SH_RC" -ne 0 ]; then
-  fallback "自举编译器拒绝/不支持 rc=$SH_RC（$(first_err "$TMP/seed.err")）" 2
-fi
-[ -s "$TMP/prog.s" ] || fallback "自举编译器产出为空 asm" 2
-
-# ---- 等价性闸（默认开）：自举 asm 必须与 stage0 同档「契约 env」逐字节一致 ----
-# pa（自举编译器）只保证在 canonical 契约 env 下与 stage0 同档 asm 逐字节一致
-#（-O0 见 tools/selfhost_asm_diff.sh，-O2 见 tools/selfhost_o2_asm_match.py 的 M2/M4 口径）。
-# 这里在交付产物前做一次 stage0 `asm` 对拍：一致才交付自举产物，不一致回退 ——
-# 避免「pa 接受了但建模不完整」的静默错值。TYPE_TAGS 故意不钉死：stage0 在生产里
-# 对含 isinstance 的程序按需开标签，pa 未建模标签路径 → 这类程序会因 asm 不一致回退。
-# 关闭闸门（只看自举接受/拒绝）：PYADAMAS_SELFHOST_UNGATED=1。
-if [ "${PYADAMAS_SELFHOST_UNGATED:-0}" != "1" ] && stage0_available; then
-  if env -i PATH="$PATH" $CONTRACT_ENV "$STAGE0_BIN" asm "-O$OPTLEVEL" "$SRC_ABS" > "$TMP/ref.s" 2> "$TMP/ref.err"; then
-    if ! cmp -s "$TMP/prog.s" "$TMP/ref.s"; then
-      fallback "自举 asm 与 stage0 -O$OPTLEVEL（契约 env）不一致：pa 未逐字节复刻该程序，为避免静默错值回退（PYADAMAS_SELFHOST_UNGATED=1 可关闭闸门）" 2
-    fi
+# 无 stage0 的独立安装：由 seed build 编译入口及依赖闭包。双编译器安装仍走
+# 原逐字节等价闸；仅验证入口汇编不能证明依赖与参考一致。
+if ! stage0_available; then
+  if [ "$MODE" = asm ]; then
+    env $CONTRACT_ENV "$SELFHOST_BIN" asm "-O$OPTLEVEL" "$SRC_ABS" 2> "$TMP/seed.err"
   else
-    fallback "stage0 契约参考 asm 发射失败（$(first_err "$TMP/ref.err")）" 2
+    env $CONTRACT_ENV PYADAMAS_RT_O="$RT_O" "$SELFHOST_BIN" build "-O$OPTLEVEL" \
+      -o "$TMP/prog.bin" "$SRC_ABS" > "$TMP/seed.out" 2> "$TMP/seed.err"
   fi
-fi
+  rc=$?
+  if [ "$MODE" = asm ] && [ "$rc" -eq 0 ]; then exit 0; fi
+  if [ "$rc" -ne 0 ]; then
+    # 保留 seed 原始诊断，区分入口拒绝、依赖拒绝、汇编和链接错误。
+    cat "$TMP/seed.err" >&2
+    exit "$rc"
+  fi
+else
+  if [ "$OPTLEVEL" = "2" ]; then
+    env $CONTRACT_ENV "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" --opt-level=2 > "$TMP/seed.out" 2> "$TMP/seed.err"
+  else
+    env $CONTRACT_ENV "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" > "$TMP/seed.out" 2> "$TMP/seed.err"
+  fi
+  SH_RC=$?
+  if [ "$SH_RC" -ne 0 ]; then
+    fallback "自举编译器拒绝/不支持 rc=$SH_RC（$(first_err "$TMP/seed.err")）" 2
+  fi
+  [ -s "$TMP/prog.s" ] || fallback "自举编译器产出为空 asm" 2
 
-if [ "$MODE" = "asm" ]; then
-  cat "$TMP/prog.s"
-  exit 0
-fi
+  # ---- 等价性闸（默认开）：自举 asm 必须与 stage0 同档「契约 env」逐字节一致 ----
+  # pa（自举编译器）只保证在 canonical 契约 env 下与 stage0 同档 asm 逐字节一致
+  #（-O0 见 tools/selfhost_asm_diff.sh，-O2 见 tools/selfhost_o2_asm_match.py 的 M2/M4 口径）。
+  # 这里在交付产物前做一次 stage0 `asm` 对拍：一致才交付自举产物，不一致回退 ——
+  # 避免「pa 接受了但建模不完整」的静默错值。TYPE_TAGS 故意不钉死：stage0 在生产里
+  # 对含 isinstance 的程序按需开标签，pa 未建模标签路径 → 这类程序会因 asm 不一致回退。
+  # 关闭闸门（只看自举接受/拒绝）：PYADAMAS_SELFHOST_UNGATED=1。
+  if [ "${PYADAMAS_SELFHOST_UNGATED:-0}" != "1" ] && stage0_available; then
+    if env -i PATH="$PATH" $CONTRACT_ENV "$STAGE0_BIN" asm "-O$OPTLEVEL" "$SRC_ABS" > "$TMP/ref.s" 2> "$TMP/ref.err"; then
+      if ! cmp -s "$TMP/prog.s" "$TMP/ref.s"; then
+        fallback "自举 asm 与 stage0 -O$OPTLEVEL（契约 env）不一致：pa 未逐字节复刻该程序，为避免静默错值回退（PYADAMAS_SELFHOST_UNGATED=1 可关闭闸门）" 2
+      fi
+    else
+      fallback "stage0 契约参考 asm 发射失败（$(first_err "$TMP/ref.err")）" 2
+    fi
+  fi
 
-if ! as --64 -o "$TMP/prog.o" "$TMP/prog.s" 2> "$TMP/as.err"; then
-  fallback "自举产物汇编失败（$(first_err "$TMP/as.err")）" 2
-fi
-if ! cc -O0 -o "$TMP/prog.bin" "$TMP/prog.o" "$RT_O" -lm -lpthread -ldl 2> "$TMP/cc.err"; then
-  fallback "自举产物链接失败（$(first_err "$TMP/cc.err")）" 2
+  if [ "$MODE" = "asm" ]; then
+    cat "$TMP/prog.s"
+    exit 0
+  fi
+
+  if ! as --64 -o "$TMP/prog.o" "$TMP/prog.s" 2> "$TMP/as.err"; then
+    fallback "自举产物汇编失败（$(first_err "$TMP/as.err")）" 2
+  fi
+  if ! cc -O0 -o "$TMP/prog.bin" "$TMP/prog.o" "$RT_O" -lm -lpthread -ldl 2> "$TMP/cc.err"; then
+    fallback "自举产物链接失败（$(first_err "$TMP/cc.err")）" 2
+  fi
 fi
 
 # 输出路径与 stage0 同义：build 默认 <src 去 .py>；run 默认临时文件（跑完删）。

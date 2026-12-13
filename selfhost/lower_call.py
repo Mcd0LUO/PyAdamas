@@ -10,6 +10,8 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         unsup("class " + ci.name + " has no method " + attr)
     own_c: int = ci.lk_owner[mi]
     own_j: int = ci.lk_own[mi]
+    if is_class_factory_method(CLASSES[own_c].method_defs[own_j]) == 1:
+        return call_class_method(m, f, env, n, fn0.kids[0], ci, mi)
     if meth_simple(CLASSES[own_c].method_meta[own_j]) == 0:
         return meth_call_abi(m, f, env, n, fn0, ci, mi)
     if call_has_keywords(n) == 1:
@@ -78,8 +80,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         res = e_call_direct(m, f, fidx, rty, argv)
     else:
         res = e_vcall(m, f, slot, rty, argv)
-    if is_heap(rty):
-        rc_temp_push(m, f, res)
+    rc_method_result(m, f, res, rty)
     return res
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 import_native.cpp：sys.exit(int|str|None|无参) → pa_sys_exit[_str]。
@@ -283,6 +284,25 @@ def open_newline_const(n: Node) -> int:
     unsup("open newline value")
     return 0
 
+def check_file_text_option(m: IrMod, f: IrFn, v: int, ty: str, what: str) -> None:
+    if v < 0 or ty == IR_STR or ty == IR_NONE:
+        return
+    if ty != "unknown" and ty != "object":
+        unsup("open " + what + " type " + ty)
+    # object 形参在运行期只允许 None（零字）或字符串。检查必须在 open 之前，
+    # 不能把未验证的动态机器字交给 pa_file_config 当字符串指针。
+    check: int = fn_new_block(f, "open.option.check")
+    bad: int = fn_new_block(f, "open.option.bad")
+    ok: int = fn_new_block(f, "open.option.ok")
+    e_branch(m, f, e_mov(m, f, v, IR_INT), check, ok)
+    fn_switch(f, check)
+    e_branch(m, f, e_call_rt(m, f, "pa_is_str", IR_BOOL, [v]), ok, bad)
+    fn_switch(f, bad)
+    mod_raise_type_msg(m, f, "TypeError", "open " + what + " must be str or None")
+    e_jump(m, f, ok)
+    fn_switch(f, ok)
+
+
 def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 builtin_misc.cpp::lower_builtin_misc(open)：位置实参按序求值，关键字按
     # 出现顺序求值（含被丢弃的 newline 值）；def(t_file)+push_temp；encoding/errors
@@ -371,24 +391,14 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     else:
         fdv = e_const_int(m, f, -1)
     nlv: int = e_const_int(m, f, nl)
+    check_file_text_option(m, f, bound[3], bty[3], "encoding")
+    check_file_text_option(m, f, bound[4], bty[4], "errors")
     v: int = e_call_rt(m, f, "pa_file_open", IR_FILE,
                        [pathv, fdv, mode, buffering, nlv, closefd])
     rc_temp_push_borrowed(m, f, v)
     if bound[3] >= 0 or bound[4] >= 0:
-        encv: int = 0
-        if bound[3] < 0:
-            encv = e_const_int(m, f, 0)
-        else:
-            if bty[3] != IR_STR and bty[3] != IR_NONE:
-                unsup("open encoding type " + bty[3])
-            encv = bound[3]
-        errv: int = 0
-        if bound[4] < 0:
-            errv = e_const_int(m, f, 0)
-        else:
-            if bty[4] != IR_STR and bty[4] != IR_NONE:
-                unsup("open errors type " + bty[4])
-            errv = bound[4]
+        encv: int = bound[3] if bound[3] >= 0 else e_const_int(m, f, 0)
+        errv: int = bound[4] if bound[4] >= 0 else e_const_int(m, f, 0)
         e_call_rt_void(m, f, "pa_file_config", [v, encv, errv])
     return v
 
@@ -438,6 +448,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if bty_ic != "":
         return gen_instance_call_lower(m, f, env, n, fn0, CLASSES[cls_find(bty_ic)])
     if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+        cf_c: int = cabi_member(fn0, env, 1)
+        if cf_c >= 0:
+            return cabi_call(m, f, env, n, cf_c)
         # R60 T-COV B04：itertools.chain.from_iterable（语法形态特判）。
         if it_is_fromiter(fn0) == 1:
             return it_fromiter_gen(m, f, env, n)
@@ -848,6 +861,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         atb: str = expr_type(m, env, argsb[0])
         if atb == "bytes":
             return gen_expr(m, f, env, argsb[0])
+        if len(argsb) == 1 and (atb == IR_INT or atb == IR_BOOL or atb == "u64"):
+            # 与 stage0 的 bytes(n) 一致：零填充，新堆值登记临时引用。
+            avzb: int = gen_expr(m, f, env, argsb[0])
+            avzb2: int = coerce(m, f, avzb, atb, IR_INT)
+            rvzb: int = e_call_rt(m, f, "pa_bytes_zeros", "bytes", [avzb2])
+            rc_temp_push_borrowed(m, f, rvzb)
+            return rvzb
         if atb != "list[int]" and atb != "list[bool]":
             unsup("bytes(" + atb + ")")
         gen_expr(m, f, env, argsb[0])
@@ -1103,95 +1123,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if cnm == "sum":
         # R73 B13：sum(iterable[, start])（实现见 lower_builtin3.gen_sum_call）。
         return gen_sum_call(m, f, env, n)
-    if cnm == "repr":
-        args7: list[Node] = maybe_grp(n, "args:")
-        if len(args7) != 1:
-            unsup("repr argument count")
-        rt7: str = expr_type(m, env, args7[0])
-        if ty_is_tuple_ty(rt7) == 1:
-            # R73 B17：repr(tuple) = str(tuple)（stage0 builtin_text.cpp tuple_text）。
-            rv7t: int = gen_expr(m, f, env, args7[0])
-            return tuple_repr_v(m, f, rv7t, rt7)
-        if pymodcls_by_ty(rt7) >= 0:
-            # R48：repr(模块类实例) → vcall __repr__。
-            return pymodcls_dunder_str(m, f, env, args7[0], rt7, "__repr__")
-        if rt7 == "unknown":
-            # R49：repr(unknown) → pa_repr_any（字符串带引号）。
-            rv7u: int = gen_expr(m, f, env, args7[0])
-            r7u: int = e_call_rt(m, f, "pa_repr_any", IR_STR, [rv7u])
-            rc_temp_push_borrowed(m, f, r7u)
-            return r7u
-        if rt7 == "big":
-            # R56 covunk：stage0 repr(big) = pa_big_str + push_temp（与 str 同形）。
-            rv7b: int = gen_expr(m, f, env, args7[0])
-            r7b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [rv7b])
-            rc_temp_push(m, f, r7b)
-            return r7b
-        if rt7[0:5] == "type[":
-            # R71 B06：repr(类对象) = pa_class_repr（stage0 convert_to ClassObj 分支）。
-            rv7k: int = gen_expr(m, f, env, args7[0])
-            r7k: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [rv7k])
-            rc_temp_push_borrowed(m, f, r7k)
-            return r7k
-        if rt7 == IR_INT or rt7 == IR_BOOL or rt7 == "u64" or rt7 == IR_FLOAT:
-            # R56 covunk：stage0 convert_to(标量→Str) = convert %v ; str + push_temp。
-            rv7n: int = gen_expr(m, f, env, args7[0])
-            r7n: int = explicit_convert(m, f, rv7n, rt7, IR_STR)
-            rc_temp_push(m, f, r7n)
-            return r7n
-        if lg_on() == 1 and (ty_is_list_ty(rt7) == 1 or ty_is_dict_ty(rt7) == 1 or
-                             rt7 == "bytes"):
-            # R59 m4-parity：lang_gaps 下静态容器/bytes 的 repr 走运行期探针
-            # （stage0 builtin_text.cpp 的 lang_gaps 分支；dataclass 合成 __repr__
-            # 的字段 repr 用）：list/dict → pa_repr_any，bytes → pa_repr_bytes。
-            rv7c: int = gen_expr(m, f, env, args7[0])
-            fn7: str = "pa_repr_any"
-            if rt7 == "bytes":
-                fn7 = "pa_repr_bytes"
-            r7c: int = e_call_rt(m, f, fn7, IR_STR, [rv7c])
-            rc_temp_push(m, f, r7c)
-            return r7c
-        lci7: int = cls_find(rt7)
-        if lg_on() == 1 and lci7 >= 0:
-            # R59 fix：repr(用户类实例) = vcall __repr__（stage0 expr_dunder.cpp；
-            # dataclass 合成使该槽必然存在；无 __repr__ 仍 fail-closed）。
-            mi7: int = cls_method_find(CLASSES[lci7], "__repr__")
-            if mi7 < 0:
-                unsup("repr on " + rt7 + " without __repr__")
-            rv7r: int = gen_expr(m, f, env, args7[0])
-            r7r: int = e_vcall(m, f, CLASSES[lci7].method_slots[mi7], IR_STR, [rv7r])
-            rc_temp_push(m, f, r7r)
-            return r7r
-        if ty_is_tuple_ty(rt7) == 1:
-            # stage0 builtin_text.cpp：repr(tuple) → tuple_text。
-            return gen_tuple_text(m, f, env, args7[0], rt7)
-        if rt7 != IR_STR:
-            unsup("repr on " + rt7)
-        rv7: int = gen_expr(m, f, env, args7[0])
-        r7: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [rv7])
-        rc_temp_push_borrowed(m, f, r7)
-        return r7
-    if cnm == "format":
-        # R37 G13：format(v[, spec]) → pa_fmt_*(v, spec)（def_heap：写槽 take）。
-        argsf: list[Node] = maybe_grp(n, "args:")
-        if len(argsf) == 1:
-            return format_one_arg(m, f, env, argsf[0])
-        if len(argsf) != 2:
-            unsup("format argument count")
-        atf: str = expr_type(m, env, argsf[0])
-        stf: str = expr_type(m, env, argsf[1])
-        if stf != IR_STR:
-            unsup("format spec type " + stf)
-        fnf: str = fmt_fn_for(atf)
-        vf: int = gen_expr(m, f, env, argsf[0])
-        sf: int = gen_expr(m, f, env, argsf[1])
-        rf: int = e_call_rt(m, f, fnf, IR_STR, [vf, sf])
-        rc_temp_push(m, f, rf)
-        return rf
-    if cnm == "ord":
-        argso: list[Node] = maybe_grp(n, "args:")
-        if len(argso) != 1:
-            unsup("ord argument count")
-        ato: str = expr_type(m, env, argso[0])
-        if ato != IR_STR:
-            unsup("ord(" + ato + ")")

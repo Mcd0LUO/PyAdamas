@@ -103,13 +103,15 @@ def pymod_alias_find(bind: str) -> str:
     return ""
 
 
-# ── 模块源码定位：模块表路径 + 仓库布局搜索 ──────────────────────────
-# src/driver/modules.cpp 的 stdlib 目录是**构建期**常量；自举编译器没有这份
-# 常量，只能按布局搜索：cwd/stdlib/<rel>，再从被编译源文件目录逐级向上找
-# <ancestor>/stdlib/<rel>（repo 根布局：tests/run/x.py -> 根/stdlib）。
+# CLI 查接口与编译依赖必须使用同一 stdlib；保留单文件 harness 的仓库布局搜索。
+PY_CLI_STDLIB: list[str] = [""]
+
 def pymod_root_candidates(srcpath: str) -> int:
     while len(PY_ROOTS) > 0:
         PY_ROOTS.pop()
+    if PY_CLI_STDLIB[0] != "":
+        PY_ROOTS.append(PY_CLI_STDLIB[0])
+        return 1
     PY_ROOTS.append("stdlib")
     d: str = pymod_dirname(srcpath)
     i: int = 0
@@ -239,6 +241,9 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
                 parts = tk2.kids
             else:
                 parts.append(tk2)
+            # tuple[T, ...] 是变长元组，不能退化为固定二元组（单元素 repr 需要尾逗号）。
+            if len(parts) == 2 and parts[1].kind == "LEAF" and parts[1].head == "Constant(Ellipsis)":
+                return "tuple[" + pymod_ann_ty(parts[0], mod) + ", ...]"
             txt: str = "tuple["
             i2: int = 0
             while i2 < len(parts):

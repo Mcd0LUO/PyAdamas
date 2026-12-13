@@ -430,8 +430,8 @@ def hole_infer_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 
-def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str]) -> None:
-    # 收集函数体里所有 return 表达式的窄类型（递归进入嵌套块，跳过嵌套函数/类）。
+def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str], deep: int) -> None:
+    # 收集函数体里所有 return 表达式的证据类型（递归进入嵌套块，跳过嵌套函数/类）。
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -441,7 +441,7 @@ def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str]) -> 
             continue
         if k == "BIN" and st.head == "Return":
             if len(st.kids) == 1:
-                out.append(hole_expr_ty(m, env, st.kids[0]))
+                out.append(hole_expr_ty_deep(m, env, st.kids[0]) if deep == 1 else hole_expr_ty(m, env, st.kids[0]))
             else:
                 out.append("")
         elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
@@ -449,10 +449,10 @@ def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str]) -> 
             while j < len(st.groups):
                 lab: str = st.groups[j].label
                 if lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or lab == "finally:":
-                    hole_scan_returns(m, env, st.groups[j].kids, out)
+                    hole_scan_returns(m, env, st.groups[j].kids, out, deep)
                 j += 1
             if k == "TRY":
-                hole_scan_returns(m, env, st.elsebody, out)
+                hole_scan_returns(m, env, st.elsebody, out, deep)
         i += 1
 
 
@@ -866,6 +866,11 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
                 if len(rg) > 0 and hole_is_bare_list(rg[0]) == 1:
                     bare_r[fi - 1] = 1
                     anymark = 1
+                # R76：返回注解里的**嵌套**洞（dict[str, list] / set / tuple[int, list]）
+                # 也走本段尾部的 ret_hole_fill（否则 anymark==0 直接早退，洞停在
+                # unknown，调用点把浮点元素当整数机器字，见 tests/run/202）。
+                if len(rg) > 0 and hole_ann_has(rg[0]) == 1:
+                    anymark = 1
         i += 1
     if anymark == 0:
         return
@@ -948,36 +953,7 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
                 if agree == 1 and m.fn_params[fi][pos] == "list[unknown]":
                     m.fn_params[fi] = hole_list_replace(m.fn_params[fi], pos, t)
             i += 1
-        i = 0
-        while i < len(fns):
-            st: Node = fns[i]
-            fi: int = fn_find(m, head_args(st.head))
-            if fi > 0 and bare_r[fi - 1] == 1:
-                env: Env = Env()
-                pn: list[str] = abi_param_names(st)
-                pt: list[str] = m.fn_params[fi - 1]
-                ai: int = 0
-                while ai < len(pn) and ai < len(pt):
-                    env.set(pn[ai], pt[ai])
-                    ai += 1
-                bstmts: list[Node] = grp(st, "body:")
-                hole_infer_locals(m, env, bstmts)
-                refine_empty_locals(m, env, bstmts, [])
-                rets: list[str] = []
-                hole_scan_returns(m, env, bstmts, rets)
-                if len(rets) > 0:
-                    t0: str = rets[0]
-                    ok: int = 0
-                    if t0 != "" and ty_is_list_ty(t0) == 1:
-                        ok = 1
-                        ri: int = 1
-                        while ri < len(rets):
-                            if rets[ri] != t0:
-                                ok = 0
-                            ri += 1
-                    if ok == 1:
-                        m.fn_rets[fi - 1] = t0
-            i += 1
+        ret_hole_fill(m, fns, bare_r)
         rnd += 1
 
 
@@ -1190,4 +1166,3 @@ def cls_cattr_global(m: IrMod, owner: Cls, name: str) -> int:
                   owner.class_attr_tys[di])
         owner.class_attr_gis[di] = gi
     return gi
-

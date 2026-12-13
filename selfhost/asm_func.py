@@ -1,6 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：asm_func.py —— selfhost/asm.py 第 1/2 段（原行 1-710，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 顺序契约：asm_func.py → asm_data.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
     emit1(st, "jne", slow)
@@ -61,19 +61,32 @@
     emit(st, done + ":")
     emit2(st, "movq", "%rax", d)
 
+def unchecked_address(st: EmitState, f: Func, ins: Inst) -> str:
+    # list_data_ptr 把 data 指针缓存在 int 槽，缓存命中时基址已经是 data，不能再解引用 +16。
+    base: int = ins.uses[0]
+    emit2(st, "movq", src_mop(f, st, base), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    if base >= 0 and base < len(f.raw_base) and f.raw_base[base] == 1:
+        return "(%rdi,%rsi,8)"
+    emit1(st, "movq", "16(%rdi), %rdx")
+    return "(%rdx,%rsi,8)"
+
 def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_unchecked_load（IDX_FAST=0 的通用路径）：
     # pa_list 布局 +0 len / +16 data，直接 data[idx]（调用方已证 bounds）。
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    emit1(st, "movq", "16(%rdi), %rdx")
+    addr: str = unchecked_address(st, f, ins)
     d: str = dst_mop(f, st, ins.dst)
     if is_fp_ty(ins.typ) == 1:
-        emit1(st, "movsd", "(%rdx,%rsi,8), %xmm0")
+        emit1(st, "movsd", addr + ", %xmm0")
         move_fp(st, d, "%xmm0")
         return
-    emit1(st, "movq", "(%rdx,%rsi,8), %rax")
+    emit1(st, "movq", addr + ", %rax")
     move_to(st, d, "%rax")
+    if opt2_on() == 1 and vreg_tagged(f, ins.dst) == 1:
+        # 裸 data 只有元素地址，没有种类和位图头；按值探测。
+        base: int = ins.uses[0]
+        raw: int = f.raw_base[base] if base >= 0 and base < len(f.raw_base) else 0
+        o2i_index_load_tag(st, f, ins, 0 if raw == 1 else 1)
 
 def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_load（opt<1）：pa_list_get(base, idx)。
@@ -110,13 +123,11 @@ def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
 # 0 <= idx < len 且 elem_kind==0、写入值是非堆标量 ⇒ 无需边界/种类检查，也无旧值 RC。
 # pa_list 布局：+0 len / +16 data；按值的静态类型选 movq/movsd 裸写。
 def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    emit1(st, "movq", "16(%rdi), %rdx")
+    addr: str = unchecked_address(st, f, ins)
     vop: str = src_mop(f, st, ins.uses[2])
     if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
         move_fp(st, "%xmm0", vop)
-        emit1(st, "movsd", "%xmm0, (%rdx,%rsi,8)")
+        emit1(st, "movsd", "%xmm0, " + addr)
         return
     # 大整数立即数（> 32 位）需要 movabsq；其余操作数经 %rax 统一落位。
     if vop != "" and vop[0] == "$":
@@ -127,7 +138,7 @@ def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", vop, "%rax")
     else:
         move_to(st, "%rax", vop)
-    emit1(st, "movq", "%rax, (%rdx,%rsi,8)")
+    emit1(st, "movq", "%rax, " + addr)
 
 def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops.cpp IrOp::Len（静态已知容器）：movq a,%rax; movq (%rax),%rax
@@ -209,6 +220,114 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst, keep_int_result: int, direct_fn
         emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", entry_ref(direct_fn) if direct_fn >= 0 else "*" + str(ins.ival * 8) + "(%r11)")
     if keep_int_result == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
+        d: str = dst_mop(f, st, ins.dst)
+        if is_fp_ty(dty) == 1:
+            move_fp(st, d, "%xmm0")
+        elif d != "%rax":
+            emit2(st, "movq", "%rax", d)
+
+def super_slot_name(m: Module, cid: int, slot: int) -> str:
+    # 槽 -> 方法名（pa_super_lookup 的 name 实参）。槽号在本模块按方法名全局
+    # 分配，但**调用 super().m() 的类不必自己声明 m**（如 E.tag 里的
+    # super().who()）——所以扫全模块各类的自有槽表，而不是只看 owner 类。
+    i: int = 0
+    while i < len(m.ns_names):
+        names: list[str] = m.ns_names[i]
+        slots: list[int] = m.ns_slots[i]
+        k: int = 0
+        while k < len(slots):
+            if slots[k] == slot:
+                return names[k]
+            k += 1
+        i += 1
+    fail("super.vcall: no class owns slot " + str(slot) + " (class c" + str(cid) + ")")
+    return ""
+
+def module_str_index(m: Module, s: str) -> int:
+    # .LstrK 池下标（lower 的 const.str 已把限定名/方法名驻留）。
+    i: int = 0
+    while i < len(m.strings):
+        if m.strings[i] == s:
+            return i
+        i += 1
+    fail("super.vcall: string not in pool: " + s)
+    return -1
+
+def gen_super_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # stage0 backend/call_abi.cpp gen_super_vcall：先 pa_super_lookup(self,
+    # owner_qualname, slot, name) 取实现地址，再按普通调用 ABI 间接调用。
+    # uses[0] = 查找用 self（也是实参 0）；uses[1:] = 实参表（首项同为 self）。
+    cid: int = ins.ival
+    slot: int = ins.sidx
+    if cid < 0 or cid >= len(m.cls_quals):
+        fail("super.vcall: class index out of range: " + str(cid))
+    if len(ins.uses) < 2:
+        fail("super.vcall: missing receiver")
+    qual: str = m.cls_quals[cid]
+    name: str = super_slot_name(m, cid, slot)
+    qi: int = module_str_index(m, qual)
+    ni: int = module_str_index(m, name)
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "leaq", ".Lstr" + str(qi) + "(%rip)", ARG_REGS[1])
+    emit2(st, "movq", "$" + str(slot), ARG_REGS[2])
+    emit2(st, "leaq", ".Lstr" + str(ni) + "(%rip)", ARG_REGS[3])
+    # 查找调用会顺手清 caller-saved 的 xmm8-15：-O2 提升到这些寄存器的浮点
+    # 实参在实参装填前必须先进栈副本（stage0 gen_super_vcall 的
+    # spill_fp_slots()/reload_fp_slots() 位置；-O0 无提升槽，零发射）。
+    k: int = 0
+    while k < len(f.fp_slots):
+        emit2(st, "movsd", f.slot_reg[f.fp_slots[k]], fpslot_smem(f, f.fp_slots[k]))
+        k += 1
+    emit1(st, "call", "pa_super_lookup")
+    emit2(st, "movq", "%rax", "%r11")
+    k = 0
+    while k < len(f.fp_slots):
+        emit2(st, "movsd", fpslot_smem(f, f.fp_slots[k]), f.slot_reg[f.fp_slots[k]])
+        k += 1
+    # 调用实参表 = uses[1:]（首项 self）；types[0] 给查找用 self 占位，
+    # uses[k]（k >= 2）对应 locs[k - 1]（stage0 in.args 的前缀口径）。
+    types: list[str] = []
+    types.append("unknown")
+    k = 2
+    while k < len(ins.uses):
+        u: int = ins.uses[k]
+        if u >= 0 and u < len(f.vtypes):
+            types.append(f.vtypes[u])
+        else:
+            types.append("")
+        k += 1
+    locs: list[list[int]] = classify_args(types)
+    k = 2
+    while k < len(ins.uses):
+        off: int = locs[k - 1][2]
+        if off >= 0:
+            s2: str = src_mop(f, st, ins.uses[k])
+            if s2 != "%r10":
+                emit2(st, "movq", s2, "%r10")
+            emit2(st, "movq", "%r10", str(off) + "(%rsp)")
+        k += 1
+    move_to(st, ARG_REGS[0], src_mop(f, st, ins.uses[1]))
+    k = 2
+    while k < len(ins.uses):
+        fp: int = locs[k - 1][0]
+        reg: int = locs[k - 1][1]
+        if reg >= 0:
+            s3: str = src_mop(f, st, ins.uses[k])
+            if fp == 1:
+                move_fp(st, "%xmm" + str(reg), s3)
+            else:
+                emit2(st, "movq", s3, ARG_REGS[reg])
+        k += 1
+    emit1(st, "xorl", "%r10d, %r10d")
+    if asm_type_tags() == 1:
+        emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", "$0", TLS_PTAG_LEN)
+    if ASM_OPT2[0] == 0:
+        # stage0 -O2 省掉间接调用前的 xorl %eax（opt_ < 2 门控，与 vcall 同）。
+        emit1(st, "xorl", "%eax, %eax")
+    emit1(st, "call", "*%r11")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
         d: str = dst_mop(f, st, ins.dst)
         if is_fp_ty(dty) == 1:
@@ -400,6 +519,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     elif ins.op == "vcall":
         if o2_try_guarded_vcall(st, m, f, ins) == 0:
             gen_vcall(st, f, ins, 0, -1)
+    elif ins.op == "super.vcall":
+        gen_super_vcall(st, m, f, ins)
     elif ins.op == "call.rt":
         # R63 M4 append：-O2 的 list.append 内联快路径（stage0 call_inst.cpp 的
         # ListAppend → backend/inline_containers.cpp gen_append_inline）；-O0 保持
@@ -408,6 +529,9 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             gen_append_o2(st, f, ins)
         else:
             gen_call_rt(st, m, f, ins)
+    elif ins.op == "call.extern":
+        # R77：C 直调（签名驱动的 SysV 标量编组；见 asm_data.py gen_call_extern）。
+        gen_call_extern(st, m, f, ins)
     elif ins.op == "list.new":
         gen_list_new(st, f, ins)
     elif ins.op == "tuple.new":
@@ -474,14 +598,22 @@ def can_fuse_store(f: Func, ins: Inst, nx: Inst) -> int:
         return 0
     if len(nx.uses) < 1 or nx.uses[0] != ins.dst:
         return 0
-    # R51 P3：unknown 结果不融合 —— 融合绕过 StoreSlot 的 tag 搬运
-    # （stage0 backend/fuse.cpp can_fuse 的同一判据；unknown vreg 一定带
-    # tag 字，所以 f.n_tag_words>0 等价于门控开）。
+    # R51 P3：unknown 结果/目标槽都不融合 —— 融合绕过 StoreSlot 的 tag 搬运
+    # 只检查源还不够：向 unknown 槽写具体类型也必须覆盖上一个值的 tag。
     if f.n_tag_words > 0 and ins.dst < len(f.vtypes) and ty_is_unknown(f.vtypes[ins.dst]) == 1:
+        return 0
+    if slot_tagged(f, nx.sidx) == 1:
         return 0
     s: int = nx.sidx
     if s < 0 or s >= f.n_named:
         return 0
+    # 值与目标槽的寄存器类不同（典型：入口把 const.int 0 写进提升到 xmm 的
+    # float 槽）时不能融合：融合会绕过 store_slot_checked 对「xmm 槽 + 立即数」
+    # 的 %rax 中转，直接发出非法的 `movq $imm, %xmmN`（stage0 can_fuse 同判据；
+    # 反例 563_float_slot_zero_init）。留给普通 StoreSlot 走 store_slot_checked。
+    if s < len(f.slot_ty) and ins.dst < len(f.vtypes):
+        if is_fp_ty(f.vtypes[ins.dst]) != is_fp_ty(f.slot_ty[s]):
+            return 0
     # -O0 只融合到已提升到寄存器的槽（can_fuse 的 opt_<1 判据）。
     # R61 M4：stage0 -O2 允许直接写变量栈槽（dst_loc = 槽内存），但 GC/异常
     # 展开要按槽地址读值的槽不能融合（backend/fuse.cpp can_fuse）。
@@ -843,355 +975,3 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         for w in f.scan_mask:
             emit(st, "\t.quad 0x" + hexpad16(w))
         emit(st, "\t.popsection")
-
-def asm_escape(s: str) -> str:
-    r: str = ""
-    i: int = 0
-    while i < len(s):
-        c: str = s[i]
-        if c == "\\":
-            r += "\\\\"
-        elif c == "\"":
-            r += "\\\""
-        elif c == "\n":
-            r += "\\n"
-        elif c == "\t":
-            r += "\\t"
-        else:
-            r += c
-        i += 1
-    return r
-
-def mul64(a: int, b: int) -> int:
-    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
-    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
-    r: list[int] = [0, 0, 0, 0]
-    i: int = 0
-    while i < 4:
-        j: int = 0
-        while j + i < 4:
-            r[i + j] += al[i] * bl[j]
-            j += 1
-        i += 1
-    carry: int = 0
-    i = 0
-    while i < 4:
-        v: int = r[i] + carry
-        r[i] = v & 0xFFFF
-        carry = v >> 16
-        i += 1
-    return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
-
-def lshr(h: int, k: int) -> int:
-    return (h >> k) & ((1 << (64 - k)) - 1)
-
-def str_hash(s: str) -> int:
-    h: int = 1469598103934665603
-    data: list[int] = u_utf8(s)
-    i: int = 0
-    while i < len(data):
-        c: int = data[i]
-        h = h ^ c
-        h = mul64(h, 1099511628211)
-        i += 1
-    h = h ^ lshr(h, 30)
-    h = mul64(h, -4658895280553007687)
-    h = h ^ lshr(h, 27)
-    h = mul64(h, -7723592293110705685)
-    h = h ^ lshr(h, 31)
-    if h == 0:
-        h = 1
-    return h
-
-def u_utf8(s: str) -> list[int]:
-    # R62 T-COV B05：按**字节**取串（s.encode()）：正常 UTF-8 串与 bytes 字面量的
-    # 非 UTF-8 原始字节都得到精确字节内容；stage0 侧常量池/哈希全是 std::string
-    # 字节口径（含 len/asm_escape/str_literal_hash）。
-    out: list[int] = []
-    bv: bytes = s.encode()
-    i: int = 0
-    while i < len(bv):
-        out.append(bv[i])
-        i += 1
-    return out
-
-def asm_escape_bytes(s: str) -> str:
-    data: list[int] = u_utf8(s)
-    out: str = ""
-    i: int = 0
-    while i < len(data):
-        c: int = data[i]
-        if c == 34:
-            out += chr(92) + chr(34)
-        elif c == 92:
-            out += chr(92) + chr(92)
-        elif c == 10:
-            out += chr(92) + "n"
-        elif c == 9:
-            out += chr(92) + "t"
-        elif c == 13:
-            out += chr(92) + "r"
-        elif c < 32 or c >= 127:
-            out += chr(92) + octal3(c)
-        else:
-            out += chr(c)
-        i += 1
-    return out
-
-def octal3(c: int) -> str:
-    out: str = ""
-    x: int = c
-    i: int = 0
-    while i < 3:
-        out = chr(48 + (x & 7)) + out
-        x = x >> 3
-        i += 1
-    return out
-
-def hex64(v: int) -> str:
-    digits: str = "0123456789abcdef"
-    out: str = ""
-    x: int = v
-    i: int = 0
-    while i < 16:
-        d: int = x & 15
-        out = digits[d] + out
-        x = lshr(x, 4)
-        i += 1
-    j: int = 0
-    while j < 15 and out[j] == "0":
-        j += 1
-    return "0x" + out[j:]
-
-def hexpad16(v: int) -> str:
-    digits: str = "0123456789abcdef"
-    x: int = v
-    out: str = ""
-    i: int = 0
-    while i < 16:
-        out = digits[x & 15] + out
-        x = lshr(x, 4)
-        i += 1
-    return out
-
-def q(s: str) -> str:
-    return "\t.quad " + s
-
-# ── R34 classself：类元数据（vtable / named slots / named fields / 稳定类 id）──
-def u_mul64_asm(a: int, b: int) -> int:
-    # pa 的 int 是 i64：64 位无符号乘用 16 位分肢做，避免有符号溢出。
-    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
-    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
-    r: list[int] = [0, 0, 0, 0]
-    i: int = 0
-    while i < 4:
-        j: int = 0
-        while j + i < 4:
-            r[i + j] += al[i] * bl[j]
-            j += 1
-        i += 1
-    carry: int = 0
-    i = 0
-    while i < 4:
-        v: int = r[i] + carry
-        r[i] = v & 0xFFFF
-        carry = v >> 16
-        i += 1
-    return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
-
-def fnv1a64_str(s: str) -> int:
-    # src/ir/module_symbols.cpp 的 fnv1a64：offset basis 1469598103934665603。
-    data: list[int] = u_utf8(s)
-    h: int = 1469598103934665603
-    i: int = 0
-    while i < len(data):
-        h = u_mul64_asm(h ^ data[i], 1099511628211)
-        i += 1
-    return h
-
-def ir_method_name(irname: str, cname: str) -> str:
-    pre: str = cname + "_"
-    if len(irname) <= len(pre) or irname[0:len(pre)] != pre:
-        fail("method func not owned by class " + cname + ": " + irname)
-    rest: str = irname[len(pre):]
-    r: int = rest.rfind("_")
-    if r <= 0 or r + 1 >= len(rest):
-        fail("bad method func name: " + irname)
-    i: int = r + 1
-    while i < len(rest):
-        c: str = rest[i]
-        if c < "0" or c > "9":
-            fail("bad method func suffix: " + irname)
-        i += 1
-    return rest[:r]
-
-def ir_method_name_opt(irname: str, cname: str) -> str:
-    # R55 cover2：ir_method_name 的非致命版本——函数名不属于 cname 时返回 ""
-    #（继承来的 vtable 槽指向基类实现，不是本类方法）。
-    pre: str = cname + "_"
-    if len(irname) <= len(pre) or irname[0:len(pre)] != pre:
-        return ""
-    rest: str = irname[len(pre):]
-    r: int = rest.rfind("_")
-    if r <= 0 or r + 1 >= len(rest):
-        return ""
-    i: int = r + 1
-    while i < len(rest):
-        c: str = rest[i]
-        if c < "0" or c > "9":
-            return ""
-        i += 1
-    return rest[:r]
-
-def ir_name_owned_by_ancestor(irname: str, cid: int) -> int:
-    # 继承 vtable 槽里的实现必须属于某个祖先类（R68：多继承按 MRO 表检查）。
-    if cid < 0 or cid >= len(CLASSES):
-        return 0
-    ms: list[int] = CLASSES[cid].mro
-    if len(ms) > 1:
-        k: int = 1
-        while k < len(ms):
-            if ir_method_name_opt(irname, CLASSES[ms[k]].name) != "":
-                return 1
-            k += 1
-        return 0
-    k = CLASSES[cid].base_cid
-    while k >= 0:
-        if ir_method_name_opt(irname, CLASSES[k].name) != "":
-            return 1
-        k = CLASSES[k].base_cid
-    return 0
-
-def ty_norm_asm(t: str) -> str:
-    # 去掉注解文本里的空白（dict[str, str] 与 dict[str,str] 同口径）。
-    out: str = ""
-    i: int = 0
-    while i < len(t):
-        c: str = t[i]
-        if c != " " and c != "\t":
-            out += c
-        i += 1
-    return out
-
-def field_heap_of(m: Module, t: str) -> int:
-    # 字段类型 -> ir_is_heap 位（1 = 已知堆指针）。canonical 子集外的类型
-    # 一律 fail-closed（float/bytes/unknown 字段的 dtor 口径未建模）。
-    tt: str = ty_norm_asm(ty_strip_optional(t))  # R63 B02：Optional[T] 按 T 定堆位
-    if tt == "int" or tt == "bool" or tt == "float":
-        # R39：float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
-        # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。
-        return 0
-    if tt == "str":
-        return 1
-    # R74 模块链：bytes/file 字段是 RC 堆指针（io.BytesIO.data / 文件对象字段；
-    # dtor/gcrel 口径与 str 同）。
-    if tt == "bytes" or tt == "file":
-        return 1
-    if tt == "big":
-        # R39 G10：big 字段是 8 字节 RC 堆指针（dtor/gcrel 口径与 str 同）。
-        return 1
-    if tt[0:5] == "list[" or tt[0:5] == "dict[" or tt[0:5] == "type[":
-        return 1
-    # R61 B01：unknown 域字段（object/Any 注解，或 None join 的隐式字段）：
-    # stage0 field_heap=2 —— 析构/GC 释放都走注册表 pa_rc_dec_unknown。
-    if tt == "unknown":
-        return 2
-    i: int = 0
-    while i < len(m.cls_names):
-        if m.cls_names[i] == tt:
-            return 1
-        i += 1
-    fail("class field type not modeled: " + t)
-    return 0
-
-# ── R57 T-COV async：gen.* 指令发射（stage0 backend/ops.cpp Gen* 分支）────────
-def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # backend/ops.cpp IrOp::GenNew：n_slots / resume / gcrel / frame_kind 四实参。
-    gi: int = ins.ival
-    if gi < 0 or gi >= len(m.gen_n_slots):
-        fail("gen.new: generator metadata missing (canonical lower side channel required)")
-    emit2(st, "movq", "$" + str(m.gen_n_slots[gi]), ARG_REGS[0])
-    emit2(st, "leaq", entry_ref(m.gen_resume[gi]) + "(%rip)", ARG_REGS[1])
-    emit2(st, "leaq", ".Lgengcrel" + str(gi) + "(%rip)", ARG_REGS[2])
-    emit2(st, "movq", "$" + str(m.gen_fk[gi]), ARG_REGS[3])
-    emit1(st, "call", "pa_gen_new")
-    move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
-def gen_gen_set(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # backend/ops.cpp IrOp::GenSetSlot：基址 %rax + 值暂存 %rcx -> 8*(10+slot)。
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
-    emit2(st, "movq", "%rcx", str(8 * (10 + ins.sidx)) + "(%rax)")
-
-def gen_gen_frame_field(st: EmitState, m: Module, f: Func, ins: Inst, off: int) -> None:
-    emit2(st, "movq", str(off) + "(%r15)", "%rax")
-    move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
-def gen_gen_take_exc(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    emit2(st, "movq", "64(%r15)", "%rax")
-    emit2(st, "movq", "$0", "64(%r15)")
-    move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
-def gen_gen_sent(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    emit2(st, "movq", "16(%r15)", "%rax")
-    move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
-def gen_gen_suspend(st: EmitState, m: Module, f: Func, ins: Inst, is_await: int) -> None:
-    # backend/ops.cpp GenYield/GenAwait：值 -> 24(%r15)，state -> 0(%r15)，
-    # 返回 0 前走尾声；await 额外置 status=3（运行时区分 yield/await）。
-    if len(ins.uses) > 0 and ins.uses[0] >= 0:
-        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
-    else:
-        emit2(st, "xorl", "%eax", "%eax")
-    emit2(st, "movq", "%rax", "24(%r15)")
-    emit2(st, "movq", "$" + str(ins.ival), "0(%r15)")
-    if is_await == 1:
-        emit2(st, "movq", "$3", "8(%r15)")
-    emit2(st, "xorl", "%eax", "%eax")
-    emit_epilogue(st, f)
-
-def gen_gen_rethrow(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    emit2(st, "movq", "%r15", ARG_REGS[0])
-    emit1(st, "call", "pa_coro_rethrow")
-    emit(st, "\tud2")
-
-def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    if len(ins.uses) > 0 and ins.uses[0] >= 0:
-        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
-        emit2(st, "movq", "%rax", "24(%r15)")
-    emit2(st, "movq", "$1", "8(%r15)")
-    emit2(st, "xorl", "%eax", "%eax")
-    emit_epilogue(st, f)
-
-def apply_gen_meta(m: Module) -> None:
-    # gen_flags：每函数 1 = resume（gen 帧 ABI）。
-    i: int = 0
-    while i < len(m.gen_flags):
-        if i < len(m.funcs) and m.gen_flags[i] == 1:
-            m.funcs[i].is_gen = 1
-        elif i < len(m.funcs) and m.gen_flags[i] == 2:
-            m.funcs[i].is_gen_wrapper = 1
-        i += 1
-    # gen_meta："<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."。
-    i = 0
-    while i < len(m.gen_meta):
-        parts: list[str] = m.gen_meta[i].split("|")
-        if len(parts) != 4:
-            fail("bad gen meta row: " + m.gen_meta[i])
-        m.gen_n_slots.append(int(parts[0]))
-        m.gen_resume.append(int(parts[1]))
-        m.gen_fk.append(int(parts[2]))
-        ks: list[int] = []
-        if parts[3] != "":
-            pairs: list[str] = parts[3].split(",")
-            k: int = 0
-            while k < len(pairs):
-                pb: list[str] = pairs[k].split(":")
-                ks.append(int(pb[0]))
-                ks.append(int(pb[1]))
-                k += 1
-        m.gen_kinds.append(ks)
-        i += 1
-
-# ── R59 B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
-# canonical splice 的 asm.py 裁尾）──────────────────────────────────────

@@ -1,0 +1,89 @@
+"""Unit checks for isolation and strict classification in the R75 guard."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import selfhost_standalone as gate
+
+
+class IndependentTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=gate.ROOT / "tools")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def test_environment_cannot_discover_repository_stage0(self):
+        poison = {"PYADAMAS_STAGE0_BIN": "/bin/true", "PYADAMAS_FORCE_STAGE0": "1",
+                  "GIT_DIR": str(gate.ROOT / ".git"), "CANON_IR_TEXT": "1"}
+        with patch.dict(os.environ, poison):
+            env = gate.install(self.root, Path("/bin/false"), Path("/bin/false"))
+        self.assertFalse(set(poison).intersection(env))
+        self.assertEqual(env["PYADAMAS_NO_FALLBACK"], "1")
+        self.assertFalse((self.root / "bin/pyadamas-stage0").exists())
+        rc, _, err, _, timeout = gate.matrix.run_cmd(
+            [self.root / "bin/pyadamas", "--version"], 5, self.root, env)
+        self.assertFalse(timeout)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("无 C++ stage0", err)
+
+    def test_checked_in_oracle_and_per_case_flags(self):
+        def execute(lane, src, opt, pkg, temp, env, stage0=None):
+            self.assertIn(lane, ("standalone", "native"))
+            self.assertIsNone(stage0)
+            self.assertEqual(env["PYADAMAS_TYPE_TAGS"], "1")
+            return "ok", 0, b"not the expected output"
+        with patch.object(gate, "run_lane", side_effect=execute) as m:
+            row = gate.check_case(gate.CORPUS / "331_type_tags_rc.py", 2, self.root, {}, None)
+        self.assertEqual(m.call_count, 2)
+        for lane in ("native", "standalone"):
+            self.assertEqual(row[lane]["state"], "mismatch")
+
+    def test_compiler_rejection_is_distinct_from_build_failures(self):
+        for lane in ("native", "standalone"):
+            for rc, err, expected in ((2, "unsupported", "reject"),
+                                      (3, "module rejected", "module_reject"),
+                                      (1, "assembler failed", "asm"),
+                                      (1, "link failed", "link"),
+                                      (1, "unknown", "compiler_error"),
+                                      (2, "uncaught IndexError", "compiler_error")):
+                with self.subTest(lane=lane, err=err), tempfile.TemporaryDirectory() as td, patch.object(
+                        gate.matrix, "run_cmd", return_value=(rc, b"", err, 1, False)) as cmd:
+                    state, _, _ = gate.run_lane(lane, gate.DISPATCH, 2, self.root, Path(td), {})
+                    self.assertEqual(state, expected)
+                    self.assertEqual(cmd.call_args.args[0][1:3], ["build", "-O2"])
+
+    def test_nested_crash_is_not_an_unsupported_feature(self):
+        for rc, expected in [(1, "reject"), (139, "compiler_error")]:
+            err = f"自举编译器拒绝/不支持 rc={rc}（error）"
+            with tempfile.TemporaryDirectory() as td, patch.object(
+                    gate.matrix, "run_cmd", return_value=(2, b"", err, 1, False)):
+                state, _, _ = gate.run_lane("standalone", gate.QUEENS, 2, self.root, Path(td), {})
+                self.assertEqual(state, expected)
+
+    def test_fingerprint_changes_on_guard_input_change(self):
+        other = self.root / "wrapper"
+        other.write_bytes(b"one")
+        with patch.object(gate, "WRAPPER", other):
+            before = gate.fingerprint()
+            other.write_bytes(b"two")
+            self.assertNotEqual(before, gate.fingerprint())
+
+    def test_foreign_binding_inputs_invalidate_fixedpoint(self):
+        files = set(gate.guard_inputs())
+        for name in ("stdlib/_shutilc.cpya", "stdlib/gzip_glue.c", "stdlib/zlib.cpya",
+                     "stdlib/cblas.cpya", "tests/run/cblas.cpya"):
+            self.assertIn(gate.ROOT / name, files)
+        for case in (gate.BUFFERS, gate.FACTORY):
+            self.assertIn(case, files)
+            self.assertTrue(gate.matrix.expected_stdout(str(case)))
+
+    def test_oracles_are_not_empty(self):
+        self.assertEqual(len(set(gate.REQUIRED)), len(gate.REQUIRED))
+        for name in gate.REQUIRED:
+            self.assertTrue(gate.matrix.expected_stdout(str(gate.CORPUS / name)), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

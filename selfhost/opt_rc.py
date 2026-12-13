@@ -29,10 +29,7 @@
 #      路径也不支持 yield）；version_bounds_affine 在语料命中 0（R57 实测），
 #      alt_entry_block 恒 0。两个门禁在 --opt=pipe 默认语料上不改变结果；
 #      非语料输入若出现生成器/ILV 第二入口，需补 lower/ilv 交接（风险已记报告）。
-#   4) CallRt 的 idx（DictTryGet 运行时直写帧槽）：text() 不打印 idx；DictTryGet
-#      只由 fuse_dict_tryget（#12/#15，pa 未移植）产生，canonical -O0 与单 pass
-#      oracle 输入都不含它。移植 dict_fuse 时必须给该指令补文本可表示形式，
-#      否则 rc_immortal 的数据流会漏掉「运行时写槽」清惰性那一步。
+#   4) DictTryGet 的写槽由融合时在 IRInst.rw_slot 交接，文本重解析后保守清除。
 #
 # 验证：tools/selfhost_rc_check.py 的 C++ 单 pass oracle（PYADAMAS_OPT_ORACLE=r/m）
 # 455/455 逐字节；opt_pipe 的 #27/#30 槽接上后 M2 逐字节进度 +2 槽。
@@ -99,6 +96,18 @@ RC_FIXED_INTS: list[str] = ["i8", "i16", "i32", "u8", "u16", "u32", "u64"]
 # call.rt 的运行时符号名（args 形如 "pa_rc_inc(%6)"；复用 opt_bce 的同口径解析）。
 def rc_rt_name(ins: IRInst) -> str:
     return bce_rt_name(ins)
+
+
+def rc_invalidate_write(ins: IRInst, cur: list[int]) -> None:
+    # DictTryGet 经指针把借用值写进槽。若错当初始空槽，会删掉命中分支的 retain。
+    if ins.rw_slot >= 0 and ins.rw_slot < len(cur):
+        cur[ins.rw_slot] = 0
+    elif rc_rt_name(ins) == "pa_dict_try_get" or rc_rt_name(ins) == "pa_dict_try_get_str":
+        # 文本反序列化没有槽号，宁可保留 RC。
+        s: int = 0
+        while s < len(cur):
+            cur[s] = 0
+            s += 1
 
 
 # C++ in.args.size()（canonical IR 的 call.rt 实参全是 vreg；文本按 % 扫描即个数）。
@@ -456,8 +465,8 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc) -> int:
                         cur[sl] = inert
                     ii += 1
                     continue
-                # 运行时直写帧槽的调用（DictTryGet，C++ CallRt idx>=0）在 canonical
-                # 文本里不可见且只由未移植的 fuse_dict_tryget 产生（文件头 4）。
+                if ins.op == "call.rt":
+                    rc_invalidate_write(ins, cur)
                 ii += 1
             s = 0
             while s < ns:
@@ -520,6 +529,8 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc) -> int:
                         cur[sl] = 0
                     ii += 1
                     continue
+            if x.op == "call.rt":
+                rc_invalidate_write(x, cur)
             if x.op == "call.rt" and rc_arg_count(x) == 1:
                 if ir_op_in(RC_ANY_RT, rc_rt_name(x)) == 1:
                     v: int = x.uses[0]

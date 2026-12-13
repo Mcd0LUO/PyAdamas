@@ -309,8 +309,30 @@ def pymod_fn_value(m: IrMod, f: IrFn, mod: str, member: str) -> int:
     return e_load_global(m, f, gi, fty)
 
 
+# ── R78：sys.exc_info（P4 块3 的 native 调用点）──────────────────────
+# stage0 对照：src/lower/module/import.cpp 的 native_fn（sys.exc_info →
+# RtFn::ExcInfo）+ src/typecheck/builtin_sigs.cpp 的 sys 签名（返回类型含
+# ClassObj，.pysig 注解语法表达不了）。-O0 IR 实测：无实参/关键字，
+#   %v = call.rt pa_exc_info() ; tuple[type[Exception], unknown, unknown]
+#   _ = call.rt pa_rc_temp(%v)
+# 即堆返回 +1 进临时栈，写槽按 retain（rc_temp_push_borrowed 口径）。
+EXC_INFO_TY: str = "tuple[type[Exception], unknown, unknown]"
+
+
+def exc_info_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    if call_has_keywords(n) == 1 or len(maybe_grp(n, "args:")) != 0:
+        unsup("sys.exc_info() takes no arguments")
+    v: int = e_call_rt(m, f, "pa_exc_info", EXC_INFO_TY, [])
+    rc_temp_push_borrowed(m, f, v)
+    return v
+
+
 def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
     # 非表成员的调用结果静态类型（expr_type 的 mod_resolve_attr==1 分支用）。
+    # R78：sys.exc_info() 的返回类型含 ClassObj，只能在这里给出（stage0
+    # typecheck/builtin_sigs.cpp 的 sys 分支同文本）。
+    if mod == "sys" and member == "exc_info":
+        return EXC_INFO_TY
     if mod == "operator":
         if member == "index" or member == "length_hint":
             return IR_INT
@@ -324,6 +346,9 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
 
 def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
     # 专路径分派：返回 -1 = 不命中（交回通用表路径）；否则返回结果 vreg。
+    # R78：sys.exc_info()（P4 块3；stage0 import.cpp native_fn → RtFn::ExcInfo）。
+    if mod == "sys" and member == "exc_info":
+        return exc_info_call(m, f, env, n)
     if mod == "operator":
         if member == "index":
             return op_index_call(m, f, env, n)

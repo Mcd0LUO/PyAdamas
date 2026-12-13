@@ -3,25 +3,6 @@
 # 顺序契约：asm_sort.py → asm_analysis.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# R72 M4：把 --opt 管线交接的指令 debug_origin 池按 (函数, 发射顺序) 贴到 asm 指令。
-# 池由 ir_dbg_origin_record 在末次 emit 前登记（IR 文本不可见）；-O0/无 opt 时池为空。
-def attach_dbg_origins(m: Module, f: Func) -> None:
-    pool: list[list[int]] = ir_dbg_origin_pool()
-    if len(pool) == 0:
-        return
-    if f.idx < 0 or f.idx >= len(pool):
-        fail("dbg origin pool: bad func index " + str(f.idx))
-    one: list[int] = pool[f.idx]
-    n: int = 0
-    for b in f.blocks:
-        for ins in b.insts:
-            if n >= len(one):
-                fail("dbg origin pool: func " + str(f.idx) + " too few entries")
-            ins.origin = one[n]
-            n += 1
-    if n != len(one):
-        fail("dbg origin pool: func " + str(f.idx) + " extra entries")
-
 def analyze_func(m: Module, f: Func) -> None:
     attach_dbg_origins(m, f)
     # R57 T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
@@ -67,11 +48,17 @@ def analyze_func(m: Module, f: Func) -> None:
     while i < nv:
         vt.append("")
         i += 1
+    has_data: int = 0
     for bb in f.blocks:
         for ins in bb.insts:
             if ins.dst >= 0:
                 vt[ins.dst] = ins.typ
+                if ins.op == "field.get" and ins.ival == 16 and ins.typ == "int":
+                    has_data = 1
     f.vtypes = vt
+    # --opt=pipe 也能产生裸指针，不能用发射档位猜测是否跑过 list_data_ptr。
+    if has_data == 1:
+        f.raw_base = anal_raw_bases(f)
     # R70 M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
     nn: list[int] = asm_nn_text(f, nv)
     nb: int = len(f.blocks)
@@ -484,6 +471,7 @@ def analyze_func(m: Module, f: Func) -> None:
     else:
         hot_s: list[int] = []
         hot_n: list[int] = []
+        ra2_freq_skip_runtime_write(f, hz)
         i = 0
         while i < f.n_named:
             if score[i] > 0:
@@ -553,7 +541,7 @@ def analyze_func(m: Module, f: Func) -> None:
     for bb in f.blocks:
         for ins in bb.insts:
             need: int = 0
-            if ins.op == "call.rt":
+            if ins.op == "call.rt" or ins.op == "call.extern":
                 need = 8 * (len(ins.uses) + 2)
             if ins.op == "call.direct":
                 # R59 m4-parity：P2 直调点 tag 数组紧跟栈实参之后（stage0
@@ -563,7 +551,10 @@ def analyze_func(m: Module, f: Func) -> None:
                 # R46：函数值间接调用（调用点 uses[0]=callee，其余是实参）；
                 # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
                 need = 8 * (len(ins.uses) - 1 + 2)
-            if ins.op == "vcall":
+                # 间接调用标签数组紧跟超出六个通用寄存器的栈实参。
+                if m.type_tags == 1 and len(ins.uses) > 9:
+                    need = 8 * (2 * (len(ins.uses) - 1) - 6)
+            if ins.op == "vcall" or ins.op == "super.vcall":
                 # R48：vcall 的 uses[0] 是接收者（stage0 IrOp::VCall 把 self 放在
                 # a，args 只含显式实参）→ outgoing_bytes = 8 * (args + 2)。
                 # 模块类方法调用点常带默认实参，出参区必须按 stage0 口径算。
@@ -757,7 +748,8 @@ def emit1(st: EmitState, mn: str, a: str) -> None:
 def move_to(st: EmitState, dst: str, src: str) -> None:
     if dst == src:
         return
-    if is_mem(dst) == 1 and is_mem(src) == 1:
+    # 常量物化和 StoreSlot 都可写提升后的浮点槽；x86 没有立即数到 xmm 的 movq。
+    if (is_mem(dst) == 1 and is_mem(src) == 1) or (len(src) > 0 and src[0] == "$" and fpslot_is_xmm(dst) == 1):
         emit2(st, "movq", src, "%rax")
         emit2(st, "movq", "%rax", dst)
         return

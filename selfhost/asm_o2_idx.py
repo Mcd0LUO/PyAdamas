@@ -63,12 +63,41 @@ def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, done + ":")
 
 def o2i_index_load_tag(st: EmitState, f: Func, ins: Inst, have_regs: int) -> None:
-    # backend/tag.cpp gen_index_load_tag：tags 关闭（canonical 契约 PYADAMAS_TYPE_TAGS=0）
-    # 时 vreg 不带 tag 字，C++ 首行 `if (!vreg_tagged(in.dst)) return;` 直接返回。
-    # pa 的 -O2 发射档只服务契约 env，故这里恒 no-op（不产生任何发射/标签）。
+    # P3 unknown 装载：热路径用容器种类和位图；冷路径 pa_list_get 已改写参数寄存器。
     if vreg_tagged(f, ins.dst) == 0:
         return
-    fail("index.get tagged element not modeled in -O2 emitter: " + ins.text)
+    tint: str = fresh_label(st, "ixlt_int")
+    theap: str = fresh_label(st, "ixlt_heap")
+    probe: str = fresh_label(st, "ixlt_probe")
+    done: str = fresh_label(st, "ixlt_done")
+    ty: str = f.vtypes[ins.uses[0]]
+    if have_regs == 1 and (ty[0:5] == "list[" or ty[0:6] == "tuple["):
+        emit2(st, "movq", "24(%rdi)", "%rax")
+        emit2(st, "testq", "%rax", "%rax")
+        emit1(st, "je", tint)
+        emit2(st, "cmpq", "$1", "%rax")
+        emit1(st, "je", theap)
+        emit2(st, "cmpq", "$4", "%rax")
+        emit1(st, "je", tint)
+        emit2(st, "movq", "32(%rdi)", "%rax")
+        emit2(st, "testq", "%rax", "%rax")
+        emit1(st, "je", probe)
+        emit2(st, "btq", "%rsi", "(%rax)")
+        emit1(st, "jc", theap)
+        emit1(st, "jmp", tint)
+    else:
+        emit1(st, "jmp", probe)
+    emit(st, tint + ":")
+    emit_tag_imm(st, f, ins.dst, 1)
+    emit1(st, "jmp", done)
+    emit(st, theap + ":")
+    emit_tag_imm(st, f, ins.dst, 5)
+    emit1(st, "jmp", done)
+    emit(st, probe + ":")
+    emit2(st, "movq", dst_mop(f, st, ins.dst), "%rdi")
+    emit1(st, "call", "pa_any_load_tag")
+    emit2(st, "movq", "%rax", tag_mem(f, ins.dst))
+    emit(st, done + ":")
 
 def gen_str_index_o2(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/inline_containers.cpp gen_str_index_inline（opt_>=1）：

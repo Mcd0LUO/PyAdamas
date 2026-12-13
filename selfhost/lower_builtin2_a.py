@@ -17,6 +17,32 @@ def builtin_name_free(m: IrMod, f: IrFn, nm: str) -> int:
         return 0
     return 1
 
+# R78：只在 classmethod 首参上调用真实的类对象构造器，不把普通实例当类。
+def cm_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls) -> int:
+    if env.class_receiver == "" or fn0.head != "Name(" + env.class_receiver + ")":
+        return -1
+    if ci.is_exc == 1 or len(f.params) == 0 or param_slot_stored(f, f.params[0]) == 1:
+        unsup("invalid or reassigned classmethod receiver")
+    # 真实类可能是继承工厂的子类。构造签名必须可由声明类确定。
+    for child in CLASSES:
+        if child.cid != ci.cid and mi_mro_has(child.mro, ci.cid) == 1:
+            if "__init__" in child.methods:
+                unsup("inherited classmethod with overridden constructor")
+    cls_v: int = gen_expr(m, f, env, fn0)
+    cls_t: int = e_mov(m, f, cls_v, "type[" + ci.name + "]")
+    ctor: int = e_call_rt(m, f, "pa_class_ctor", IR_INT, [cls_t])
+    mi: int = cls_lk_find(ci, "__init__")
+    avs: list[int] = []
+    if mi >= 0:
+        if is_class_factory_method(CLASSES[ci.lk_owner[mi]].method_defs[ci.lk_own[mi]]) == 1:
+            unsup("classmethod constructor")
+        avs = method_payload(m, f, env, n, ci, mi)
+    elif len(maybe_grp(n, "args:")) != 0 or call_has_keywords(n) == 1:
+        unsup("factory constructor takes no arguments")
+    res: int = e_call_ind(m, f, ctor, ci.name, avs)
+    rc_temp_push(m, f, res)
+    return res
+
 
 def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 builtin_seq.cpp enumerate：start 先求值，再物化源为 list，最后

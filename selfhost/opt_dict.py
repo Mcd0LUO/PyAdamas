@@ -43,10 +43,8 @@
 #
 # 依赖与拼接顺序（tools/selfhost_manifest.py 的 opt 组）：ir_model + ir_optmeta 之后、
 # opt_pipe.py 之前；只被 pa_compiler 的 --opt= 调用（默认路径零调用、产物逐字节不变）。
-# 后端注意（M2 [7]）：pa asm 发射器尚未注册 pa_dict_bump / pa_dict_try_get 的编组
-# （GENERIC_RTS 无该符号；DictTryGet 还需要 idx 对应的帧槽 leaq）——命中例走
-# --opt=pipe 时会在 asm 段 fail-closed。IR 文本层与单 pass oracle 可独立验证，
-# asm 编组留给后端轨补齐后 M2 才能整例通过。
+# R78：DictBump 走普通 ABI（asm_emit.py 选择 str 键快入口），DictTryGet
+# 独立编组见 asm_sort.py；后者还需把 idx 对应的栈槽地址传给运行时。
 
 # 统计：[transformed, 0, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
 DICT_BUMP_STATS: list[int] = [0, 0, 0, 0]
@@ -505,6 +503,10 @@ def dh_tryget_function(f: IRFunc) -> int:
         ir_inst_set(cont, cont.dst, cont.dash, "call.rt",
                     DH_RT_TRY_GET + "(" + dh_vs(cont.uses[0]) + ", " +
                     dh_vs(cont.uses[1]) + ")")
+        # R76：运行时把命中值写进槽指针（C++ Inst.idx）——canonical 文本看不见，
+        # 进程内交接给 rc_immortal_elide 的槽惰性数据流（否则该槽被当成恒惰性，
+        # 命中支里对载入值的 RcInc 会被误删 -> 借用值当拥有值 dec，double free）。
+        cont.rw_slot = s
         ir_inst_set(getx, getx.dst, 0, "load.slot", "s" + str(s))
         changed += 1
         bi += 1
@@ -902,4 +904,3 @@ def opt_dict_bump_report() -> str:
 def opt_dict_tryget_report() -> str:
     return ("opt=dict_tryget tryget=" + str(DICT_TRYGET_STATS[0]) + " count=" +
             str(DICT_TRYGET_STATS[1]) + " changed_funcs=" + str(DICT_TRYGET_STATS[3]))
-

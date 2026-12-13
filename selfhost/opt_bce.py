@@ -390,7 +390,7 @@ def bce_shape_inert_inst(ins: IRInst, vt: list[str], inert: list[int],
         if idx >= 0 and idx < nf and inert[idx] == 1:
             return 0
         return 1
-    if op == "vcall":
+    if op == "vcall" or op == "super.vcall":
         return 1
     if op == "store.global":
         return 1
@@ -814,4 +814,3 @@ def bce_lists_eq(a: list[int], b: list[int]) -> int:
             return 0
         i += 1
     return 1
-

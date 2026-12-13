@@ -117,6 +117,22 @@ def ra2_runtime_write(f: Func) -> list[int]:
     return w
 
 
+def ra2_freq_skip_runtime_write(f: Func, hz: list[int]) -> None:
+    # R75 dict：-O2 频次路径（契约 env PYADAMAS_NO_RA=1）同样不能提升运行时
+    # 直写槽（DictTryGet 的值出口由 pa_dict_try_get 直接写栈槽，提升后的寄存器
+    # 副本不会跟着更新 → 命中分支读回旧值）。生产档线性扫描（ra2_cand_slots）
+    # 一直排除这类槽；频次路径此前照抄 stage0 的同源缺口。只改 -O2 契约口径，
+    # -O0 canonical 逐字节不变（hz 在这里是「不提升」标记，仅频次路径消费）。
+    if ASM_OPT2[0] != 1 or f.is_gen == 1:
+        return
+    w: list[int] = ra2_runtime_write(f)
+    s: int = 0
+    while s < len(w):
+        if w[s] == 1:
+            hz[s] = 1
+        s += 1
+
+
 def ra2_cand_slots(f: Func, at: list[int], hz: list[int], want_fp: int) -> list[int]:
     # stage0 build_slot_liveness 候选集：非堆、非 unknown（含显式联合域）、非形参直通、
     # 非取地址、非 handler hazard、非运行时直写；整型池 / 浮点池分开（want_fp 选择）。

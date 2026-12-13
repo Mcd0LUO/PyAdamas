@@ -118,6 +118,9 @@
             return e_index_get(m, f, base, idx, et)
         if h[0:11] == "Attribute(.":
             attr: str = h[11:len(h) - 1]
+            ci_c: int = cabi_member(n, env, 0)
+            if ci_c >= 0:
+                return e_const_int(m, f, int(CABI_VALUES[ci_c]))
             # R45 网关：native 模块常量折叠（math.pi/os.sep/sys.maxsize/...）。
             mv: int = mod_resolve_attr(n)
             if mv == 1:
@@ -146,6 +149,9 @@
                 if attr == "argv":
                     # 借用全局 argv 列表（不进临时栈）。
                     return e_call_rt(m, f, "pa_sys_argv", "list[str]", [])
+                if attr == "executable":
+                    # 同 argv：运行时拥有该值，借用不入临时栈。
+                    return e_call_rt(m, f, "pa_sys_executable", IR_STR, [])
                 if attr == "stdout" or attr == "stderr" or attr == "stdin":
                     which: int = 1
                     if attr == "stderr":
@@ -160,7 +166,7 @@
             # R60 cov-class：类名接收者（`C.x`）在降级期分流（stage0
             # is_class_receiver 同口径：类名不是可求值的值）。
             # R71 B06：类对象值（type[C]）的 __name__ → pa_class_name_any。
-            if class_val_ty(m, env, n.kids[0]) != "" and attr == "__name__":
+            if attr == "__name__" and class_val_ty(m, env, n.kids[0]) != "":
                 rvg0: int = gen_expr(m, f, env, n.kids[0])
                 svg0: int = e_call_rt(m, f, "pa_class_name_any", IR_STR, [rvg0])
                 rc_temp_push_borrowed(m, f, svg0)
@@ -1003,6 +1009,11 @@ def retain_elem_kind(m: IrMod, f: IrFn, v: int, kind: int, vty: str) -> None:
     # stage0 retain_elem(v, kind)：kind 0 直返；堆源 rc_inc；unknown 源按注册表
     # retain（float 的 kind 4 非堆 → 不 retain）。
     if kind == 0:
+        return
+    # 先看 coerce 后真正写入的值；float → unknown 已装箱，原浮点类型
+    # 不能再决定所有权。临时栈清理后容器必须仍持有这份引用。
+    if kind == 2 and vty == IR_FLOAT and fn_vty(f, v) == "unknown":
+        rc_inc_unknown(m, f, v)
         return
     if is_heap(vty) == 1:
         rc_inc(m, f, v)

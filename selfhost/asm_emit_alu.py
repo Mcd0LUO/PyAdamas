@@ -297,7 +297,7 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
             t = 7
     emit_tag_imm(st, f, ins.dst, t)
     if v >= -2147483648 and v <= 2147483647:
-        emit2(st, "movq", "$" + str(v), d)
+        move_to(st, d, "$" + str(v))
     else:
         # backend/ops.cpp gen_const_int：大整数常量走 movabsq（emit_imm_hex 带 $）。
         emit1(st, "movabsq", "$" + hex64(v) + ", %rax")
@@ -646,19 +646,7 @@ def gen_div_const(st: EmitState, f: Func, ins: Inst, mode: int, sa: str, sb: str
     if a_nn == 1 and d > 0:
         mg: list[int] = udiv_magic_mulhi(d)
         if mg[0] == 1:
-            hm: int = mg[1]
-            hs: int = mg[2]
-            lab: str = emit_ro_const64(st, hm)
-            emit1(st, "mulq", lab + "(%rip)")
-            if hs > 0:
-                emit_imm_i(st, "shrq", hs, "%rdx")
-            if mode != DIV_MODE_MOD:
-                emit2(st, "movq", "%rdx", "%rax")
-                return 1
-            emit_imm_i(st, "imulq", d, "%rdx")
-            emit2(st, "movq", sa, "%rax")
-            emit2(st, "subq", "%rdx", "%rax")
-            return 1
+            return emit_nn_mulhi(st, mode, sa, d, mg)
     emit2(st, "movq", sa, "%r9")
     gen_div_const_emit(st, d, mode, a_nn)
     return 1

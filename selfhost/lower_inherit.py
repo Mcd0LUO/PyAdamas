@@ -182,20 +182,102 @@ def mi_mro_has(ms: list[int], c: int) -> int:
     return 0
 
 def cls_mro_build(ci: Cls) -> None:
-    # 简单线性化：DFS 左优先 + 去重（目标语料形态与 C3 同序；super() 未建模，
-    # 兼容 MRO 只在方法查找/vtable 合并里用）。基类在定义序 → 其 mro 已就绪。
+    # C3 线性化（stage0 typecheck/classdef.cpp 的 c3_merge 逐条对应）：
+    # merge([基类1.mro, 基类2.mro, ..., [基类1, 基类2, ...]])。基类在定义序 →
+    # 其 mro 已就绪。super() 的运行期查找按这条链（pa_super_lookup 走对象
+    # 元数据 MRO），所以菱形/多基类顺序必须与 CPython/stage0 一致。
     while len(ci.mro) > 0:
         ci.mro.pop()
-    ci.mro.append(ci.cid)
+    # 快路径：无基类 / 单继承不建 seqs（C3 在这两种形态下退化为直接前缀）。
+    if len(ci.bases) == 0:
+        ci.mro.append(ci.cid)
+        return
+    if len(ci.bases) == 1:
+        b0: int = ci.bases[0]
+        ci.mro.append(ci.cid)
+        if b0 >= 0 and b0 < len(CLASSES) and len(CLASSES[b0].mro) > 0:
+            k0: int = 0
+            while k0 < len(CLASSES[b0].mro):
+                ci.mro.append(CLASSES[b0].mro[k0])
+                k0 += 1
+        else:
+            ci.mro.append(b0)
+        return
+    seqs: list[list[int]] = []
     bi: int = 0
     while bi < len(ci.bases):
-        bm: list[int] = CLASSES[ci.bases[bi]].mro
-        k: int = 0
-        while k < len(bm):
-            if mi_mro_has(ci.mro, bm[k]) == 0:
-                ci.mro.append(bm[k])
-            k += 1
+        b: int = ci.bases[bi]
+        bm: list[int] = []
+        if b >= 0 and b < len(CLASSES) and len(CLASSES[b].mro) > 0:
+            k: int = 0
+            while k < len(CLASSES[b].mro):
+                bm.append(CLASSES[b].mro[k])
+                k += 1
+        else:
+            bm.append(b)
+        seqs.append(bm)
         bi += 1
+    kb: list[int] = []
+    bi = 0
+    while bi < len(ci.bases):
+        kb.append(ci.bases[bi])
+        bi += 1
+    seqs.append(kb)
+    linear: list[int] = []
+    if c3_merge(seqs, linear) == 0:
+        unsup("cannot create a consistent method resolution order for class " + ci.name)
+    ci.mro.append(ci.cid)
+    k = 0
+    while k < len(linear):
+        ci.mro.append(linear[k])
+        k += 1
+
+def c3_merge(seqs: list[list[int]], out: list[int]) -> int:
+    # stage0 c3_merge：每轮取「某个序列的表头、且不出现在任何序列尾部」的类。
+    # seqs 是可变副本（调用方已拷贝），本函数会原地弹出表头。
+    while 1:
+        any_left: int = 0
+        i: int = 0
+        while i < len(seqs):
+            if len(seqs[i]) > 0:
+                any_left = 1
+            i += 1
+        if any_left == 0:
+            return 1
+        picked: int = 0
+        i = 0
+        while i < len(seqs):
+            if len(seqs[i]) == 0:
+                i += 1
+                continue
+            cand: int = seqs[i][0]
+            in_tail: int = 0
+            j: int = 0
+            while j < len(seqs):
+                other: list[int] = seqs[j]
+                k: int = 1
+                while k < len(other):
+                    if other[k] == cand:
+                        in_tail = 1
+                        break
+                    k += 1
+                if in_tail == 1:
+                    break
+                j += 1
+            if in_tail == 1:
+                i += 1
+                continue
+            out.append(cand)
+            j = 0
+            while j < len(seqs):
+                other = seqs[j]
+                if len(other) > 0 and other[0] == cand:
+                    other.pop(0)
+                j += 1
+            picked = 1
+            break
+        if picked == 0:
+            return 0
 
 def mi_scan_prefix(ci: Cls) -> None:
     # 隐式字段扫描前的继承字段名表（布局定稿前的近似前缀；按 MRO 序去重）。

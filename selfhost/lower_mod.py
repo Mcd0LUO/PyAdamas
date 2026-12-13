@@ -74,7 +74,11 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 
 def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
     # R71 B06：表达式静态类型是类对象值（type[C]）时返回该文本；否则 ""。
-    # 只对安全的接收者形态求类型（Name 的类名/局部槽/全局），不做未知名字求值。
+    # 名字、元组下标（如 sys.exc_info()[0]）均可能得到已知类对象。
+    if n.head == "Subscript":
+        item_ty: str = expr_type(m, env, n)
+        if item_ty[0:5] == "type[":
+            return item_ty
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
         nm: str = head_args(n.head)
         if cls_find(nm) >= 0 and gfind(m, "__pyadamas$class$" + nm) >= 0:
@@ -279,7 +283,14 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if k == "LABELED":
         h: str = n.head
         if h == "AnnAssign":
-            ty: str = ann_ty(grp(n, "annotation:")[0])
+            ann: Node = grp(n, "annotation:")[0]
+            ty: str = ann_ty(ann)
+            tgw0: Node = grp(n, "target:")[0]
+            if ann.head == "Name(object)" or ann.head == "Name(Any)":
+                if tgw0.kind == "LEAF" and tgw0.head[0:5] == "Name(":
+                    dyn_slot: int = fn_slot_find(f, head_args(tgw0.head))
+                    if dyn_slot >= 0:
+                        f.ann_unknown[dyn_slot] = 1
             vals: list[Node] = maybe_grp(n, "value:")
             if len(vals) == 0:
                 return
@@ -295,7 +306,6 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vty0: str = ""
             exp0: str = m.expect
             m.expect = ty
-            tgw0: Node = grp(n, "target:")[0]
             want_lit: str = ""
             typed_lit: int = 0
             if tgw0.kind == "LEAF" and tgw0.head[0:5] == "Name(":
@@ -467,6 +477,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         unsup("statement " + n.head)
     if k == "LEAF":
+        if n.head[0:8] == "CImport ":
+            if mod_is_toplevel_label(f.label) == 0 or len(CABI_ALIASES) == 0:
+                unsup("cimport outside module scope")
+            return
         if n.head[0:7] == "Import ":
             # R45 网关：native 模块 import 只是名字声明，stage0 -O0 IR 不发指令
             #（语句级 mark vreg 空洞仍消耗一个，由 gen_stmt 统一分配）；别名/
@@ -516,6 +530,16 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         bnm = n.imp_names[j0]
                     coll_imp_add(bnm, nm0)
                     pass
+                elif mod0 == "json" and (nm0 == "parse" or nm0 == "stringify"):
+                    pass
+                elif mod0 == "sys" and nm0 == "argv":
+                    argname: str = nm0
+                    if j0 < len(n.imp_names):
+                        argname = n.imp_names[j0]
+                    argidx: int = gfind(m, argname)
+                    if argidx < 0 or mod_is_toplevel_label(f.label) == 0:
+                        unsup("sys.argv local import")
+                    store_global(m, f, argidx, e_call_rt(m, f, "pa_sys_argv", "list[str]", []))
                 elif mod0 == "os.path" and nm0 == "join":
                     pass
                 elif mod0 == "asyncio" and asyncio_imp_ty(nm0) != "":

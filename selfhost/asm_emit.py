@@ -270,6 +270,9 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_str_to_f64",
                         # R37 G7/G9：bytes 构造/解码、str 编码、u64 打印。
                         "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
+                        # R77：bytes(int) → 零填充缓冲（stage0 RtFn::BytesZeros；
+                        # 普通 ABI：i64 进 %rdi，bytes* 返回在 %rax）。
+                        "pa_bytes_zeros",
                         "pa_print_u64",
                         # R37 G14：list.pop / list.insert（普通 ABI 调用）。
                         "pa_list_del_index", "pa_list_insert",
@@ -957,18 +960,18 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt
-        # R37 G11：dict[str, 标量] 的取/写/存在性走 _str 快入口。
+        # R37 G11：dict[str, 标量] 的取/写/存在性/bump 走 _str 快入口。
         if (ins.rt == "pa_dict_get" or ins.rt == "pa_dict_set" or
                 ins.rt == "pa_dict_contains" or ins.rt == "pa_dict_get_or" or
-                ins.rt == "pa_dict_get_opt") and len(ins.uses) > 0:
+                ins.rt == "pa_dict_get_opt" or ins.rt == "pa_dict_bump") and len(ins.uses) > 0:
             aty0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
             if strdict_fast_shape(aty0) == 1:
                 if ins.rt == "pa_dict_get":
                     callee = "pa_dict_get_str"
                 elif ins.rt == "pa_dict_set":
                     callee = "pa_dict_set_str"
-                elif ins.rt == "pa_dict_get_or":
-                    callee = "pa_dict_get_or_str"
+                elif ins.rt == "pa_dict_get_or" or ins.rt == "pa_dict_bump":
+                    callee = "pa_dict_bump_str" if ins.rt == "pa_dict_bump" else "pa_dict_get_or_str"
                 elif ins.rt == "pa_dict_get_opt":
                     callee = "pa_dict_get_opt_str"
                 else:

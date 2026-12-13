@@ -985,17 +985,26 @@ def emit_indirect_ptag(st: EmitState, f: Func, ins: Inst) -> int:
     # stage0 call_inst.cpp gen_call：按**静态函数签名**每形参一字写 pa_ptag_in
     # 侧信道；含浮点形参 / 变参 / 实参个数不符则不传（清一对）。返回 1 =
     # 返回值的 tag 可读（签名返回 unknown 且无浮点，shim 重排不碰 %rdx）。
+    # R76：签名文本里的 `=?` 只是**默认值标记**（stage0 FuncInfo 的 pos 仍含该
+    # 形参），不能据此整体丢弃 tag 数组 —— 否则导入函数的默认形参调用
+    # （pprint.pprint(obj, indent=1, ...) 这类全员显式填充的间接调用）静默
+    # 回退 UNK，pprint 的 isinstance 分派把 tuple/set/bytes/bool/None 认成
+    # list/dict/str/int。布局判据对齐 stage0 call_ptag_words：变参/kwonly/
+    # kwargs 或实参个数 ≠ 位置形参个数才不传；浮点形参按去标记后的真实类型判。
     cty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     fpt: list[str] = ty_func_parts(cty)
     ret_tag: int = 0
-    if len(fpt) > 1 and cty.find("=?") < 0 and cty.find("**") < 0:
+    if len(fpt) > 1 and len(fpt) == len(ins.uses):
         fsig: int = 1
         kk: int = 0
         while kk < len(fpt) - 1:
-            if is_fp_ty(fpt[kk]) == 1:
+            pt: str = fpt[kk]
+            if len(pt) >= 2 and pt[len(pt) - 2:] == "=?":
+                pt = pt[:len(pt) - 2]
+            if pt[0:1] == "*" or is_fp_ty(pt) == 1:
                 fsig = 0
             kk += 1
-        if fsig == 1 and len(fpt) - 1 == len(ins.uses) - 1:
+        if fsig == 1:
             ptw: int = len(fpt) - 1
             nst: int = len(ins.uses) - 1 - 6
             if nst < 0:
@@ -1014,7 +1023,8 @@ def emit_indirect_ptag(st: EmitState, f: Func, ins: Inst) -> int:
             emit2(st, "leaq", str(kb) + "(%rsp)", "%r10")
             emit2(st, "movq", "%r10", TLS_PTAG_IN)
             emit2(st, "movq", "$" + str(ptw), TLS_PTAG_LEN)
-            if is_fp_ty(fpt[len(fpt) - 1]) == 0 and fpt[len(fpt) - 1] == "unknown":
+            rt: str = fpt[len(fpt) - 1]
+            if is_fp_ty(rt) == 0 and rt == "unknown":
                 ret_tag = 1
             return ret_tag
     emit2(st, "movq", "$0", TLS_PTAG_IN)
@@ -1058,3 +1068,78 @@ def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
     emit1(st, "call", ins.rt)
     emit(st, done + ":")
+
+# R72 M4：把 --opt 管线交接的指令 debug_origin 池按 (函数, 发射顺序) 贴到 asm 指令。
+# 池由 ir_dbg_origin_record 在末次 emit 前登记（IR 文本不可见）；-O0/无 opt 时池为空。
+def attach_dbg_origins(m: Module, f: Func) -> None:
+    pool: list[list[int]] = ir_dbg_origin_pool()
+    if len(pool) == 0:
+        return
+    if f.idx < 0 or f.idx >= len(pool):
+        fail("dbg origin pool: bad func index " + str(f.idx))
+    one: list[int] = pool[f.idx]
+    n: int = 0
+    for b in f.blocks:
+        for ins in b.insts:
+            if n >= len(one):
+                fail("dbg origin pool: func " + str(f.idx) + " too few entries")
+            ins.origin = one[n]
+            n += 1
+    if n != len(one):
+        fail("dbg origin pool: func " + str(f.idx) + " extra entries")
+
+def anal_raw_bases(f: Func) -> list[int]:
+    # R75 rawdata：重建 C++ Inst::raw_data_base（opt/loop_ptr.cpp 的裸 data 指针基址）。
+    # C++ -O2 的 list_data_ptr 把「list 对象的 data 指针」提到缓存槽，访问点基址改指
+    # 该裸指针并打 raw_data_base —— 后端因此**跳过**「从基址 +16 取 data」那一级。
+    # 文本 IR 不打印这个 flag（opt_lptr.py 文件头口径 3），asm 只能按可观测形状重建：
+    #   %d = field.get %list+16; store.slot s, %d; %p = load.slot s
+    #   ...  index.{get,set}.unchecked %p[...]
+    # 判据（双向，任一不满足即不认）：
+    #   1) field.get 偏移 = 16、结果与基址 vreg 类型分别是 int / "list[...]"；
+    #   2) 缓存槽声明类型 int，且**所有** store 的来源都是 (1) 的 field.get
+    #      （list_data_ptr 建的新槽只被自己的缓存序列写；其它写者说明不是裸指针）。
+    # -O0（canonical 契约）不跑 list_data_ptr → 位图恒空 → 发射逐字节不变。
+    nb: int = len(f.blocks)
+    ns: int = len(f.slot_ty)
+    nv: int = f.nv
+    fd: list[int] = zero_list(nv)
+    ok: list[int] = zero_list(ns)
+    bad: list[int] = zero_list(ns)
+    b: int = 0
+    while b < nb:
+        for ins in f.blocks[b].insts:
+            if ins.op == "field.get" and ins.ival == 16:
+                if ins.dst >= 0 and ins.dst < nv and ins.typ == "int":
+                    base: int = ins.uses[0]
+                    if base >= 0 and base < nv:
+                        bt: str = f.vtypes[base]
+                        if len(bt) > 5 and bt[0:5] == "list[":
+                            fd[ins.dst] = 1
+        b += 1
+    b = 0
+    while b < nb:
+        for ins in f.blocks[b].insts:
+            if ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < ns:
+                s: int = ins.sidx
+                src: int = ins.uses[0]
+                good: int = 0
+                if src >= 0 and src < nv and fd[src] == 1:
+                    if f.vtypes[src] == "int" and f.slot_ty[s] == "int":
+                        good = 1
+                if good == 1:
+                    ok[s] = 1
+                else:
+                    bad[s] = 1
+        b += 1
+    raw: list[int] = zero_list(nv)
+    b = 0
+    while b < nb:
+        for ins in f.blocks[b].insts:
+            if ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv:
+                s2: int = ins.sidx
+                if s2 >= 0 and s2 < ns and ok[s2] == 1 and bad[s2] == 0:
+                    if f.vtypes[ins.dst] == "int":
+                        raw[ins.dst] = 1
+        b += 1
+    return raw

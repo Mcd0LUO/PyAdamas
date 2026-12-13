@@ -198,12 +198,12 @@ def fuse_bin_value_use(f: Func, ins: Inst, nx: Inst) -> int:
             return 1
         return 0
     if nx.op == "call.direct":
-        k: int = 0
-        while k < len(nx.uses):
-            if nx.uses[k] == ins.dst:
-                return 1
-            k += 1
-        return 0
+        # 直调 tag 数组先于寄存器实参写入；动态 tag 的内存复制会借用 %rax。
+        # 若让算术结果只留在 %rax，会把 tag 当实参（pprint 的 level + 1）。
+        for v in nx.uses:
+            if vreg_tagged(f, v) == 1:
+                return 0
+        return 1 if ins.dst in nx.uses else 0
     if nx.op == "convert" and len(nx.uses) > 0 and nx.uses[0] == ins.dst:
         # R15：整数 Bin 结果只被紧邻的 str(int) 消费（快/慢路径都先搬实参）。
         if nx.typ == "str":
@@ -524,7 +524,7 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
             return 0
         return 1
     if op == "index.get.unchecked":
-        return 1
+        return 0 if vreg_tagged(f, ins.dst) == 1 else 1
     if op == "index.set.unchecked":
         if ins.ival != 1:
             return 0
@@ -540,9 +540,8 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
     if op == "slot.addr" or op == "jump" or op == "branch" or op == "return":
         return 1
     if op == "index.get":
-        if len(ins.uses) > 0 and m4_ty_of(f, ins.uses[0]) == "str":
-            return 0
-        return 1
+        # 带标签的下标装载可能调用 pa_any_load_tag，不能跨越它分配临时寄存器。
+        return 0 if m4_ty_of(f, ins.uses[0]) == "str" or ty_is_unknown(ins.typ) == 1 else 1
     if m4_is_binop(op) == 1:
         if ins.typ == "str":
             return 0
@@ -792,10 +791,6 @@ def m4_fp_temp_op_ok(f: Func, ins: Inst) -> int:
                 return 0
             return 1
         return 0
-    if op == "index.get":
-        if len(ins.uses) > 0 and m4_ty_of(f, ins.uses[0]) == "str":
-            return 0
-        return 1
     if len(op) > 3 and op[0:3] == "un.":
         return 1
     if m4_is_cmp_op(op) == 1 or op == "convert":
@@ -1064,6 +1059,8 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
     if ASM_OPT2[0] == 0 or fused_slot >= 0:
         return 0
     ins: Inst = b.insts[i]
+    if (ins.op == "index.get" or ins.op == "index.get.unchecked") and vreg_tagged(f, ins.dst) == 1:
+        return 0
     if i + 2 < len(b.insts):
         if fuse_bin_cmp_branch(f, ins, b.insts[i + 1], b.insts[i + 2]) == 1:
             st.dst_loc = "%rax"
