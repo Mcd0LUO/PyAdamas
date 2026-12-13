@@ -552,6 +552,12 @@ def intrin_ret_ty(cnm: str) -> str:
         return IR_NONE
     if cnm == "__pa_tb_frames":
         return "list[tuple[" + IR_STR + ", " + IR_INT + ", " + IR_STR + "]]"
+    # R74 模块链：weakref 底层原语（stage0 builtin_reflect；_weakref_new/get 结果
+    # 类型 unknown，_weakref_count 为 int）。
+    if cnm == "_weakref_new" or cnm == "_weakref_get":
+        return "unknown"
+    if cnm == "_weakref_count":
+        return IR_INT
     return ""
 
 def gen_intrin_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
@@ -618,5 +624,24 @@ def gen_intrin_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         mn: int = e_const_str(m, f, intern_str(m, "close"))
         e_call_rt_void(m, f, "pa_method_call0", [o0, mn])
         return e_const_none(m, f)
+    if cnm == "_weakref_new":
+        if len(args) < 1 or len(args) > 2:
+            unsup("_weakref_new() takes one or two arguments")
+        a0w: int = gen_expr(m, f, env, args[0])
+        sh: int = e_const_int(m, f, 1)
+        if len(args) == 2:
+            sh = gen_expr(m, f, env, args[1])
+            sh = coerce(m, f, sh, expr_type(m, env, args[1]), IR_INT)
+        rn: int = e_call_rt(m, f, "pa_weakref_new", "unknown", [a0w, sh])
+        rc_temp_push_unknown(m, f, rn)
+        fresh_add(f, rn)
+        return rn
+    if cnm == "_weakref_get" or cnm == "_weakref_count":
+        if len(args) != 1:
+            unsup(cnm + "() takes exactly one argument")
+        r0: int = gen_expr(m, f, env, args[0])
+        if cnm == "_weakref_count":
+            return e_call_rt(m, f, "pa_weakref_count", IR_INT, [r0])
+        return e_call_rt(m, f, "pa_weakref_get", "unknown", [r0])
     unsup("intrinsic " + cnm)
     return 0

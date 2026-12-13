@@ -338,6 +338,13 @@ GENERIC_RTS += ["pa_is_instance_of", "pa_repr_bytes"]
 GENERIC_RTS += ["pa_b64encode", "pa_b64decode", "pa_sha256_digest",
                 "pa_sha256_hex", "pa_str_capwords", "pa_any_dict_items",
                 "pa_tb_frames", "pa_exc_class_is_a", "pa_method_call0"]
+# R74 模块链：file 对象属性入口（stage0 RtFn::File*，普通 ABI：文件指针进 %rdi）。
+GENERIC_RTS += ["pa_file_name", "pa_file_mode", "pa_file_encoding",
+                "pa_file_errors", "pa_file_closed"]
+# R74 模块链：内建异常类当值 → 运行期类对象单例（stage0 RtFn::ExcClassObj）。
+GENERIC_RTS += ["pa_exc_class_obj"]
+# R74 模块链：weakref 底层原语（stage0 RtFn::WeakNew/WeakGet/WeakCount，普通 ABI）。
+GENERIC_RTS += ["pa_weakref_new", "pa_weakref_get", "pa_weakref_count"]
 # R59 m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
 GENERIC_RTS += ["pa_list_eq", "pa_dict_eq", "pa_any_index"]  # R69 qdebt: unknown 基座下标（stage0 RtFn::AnyIndex，普通 ABI）
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。

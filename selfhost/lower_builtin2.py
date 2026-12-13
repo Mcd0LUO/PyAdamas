@@ -44,12 +44,22 @@ def gen_type_value(m: IrMod, f: IrFn, nm: str) -> int:
 def unresolved_name_ty(m: IrMod, env: Env, nm: str) -> str:
     if type_value_name(nm) != "":
         return "type"
+    # R74 模块链：内建异常类在值位置（stage0 lang_gaps 的 ExcClassObj 分支；
+    # stdlib/calendar.py 的 `error: Any = ValueError`）。静态类型 type[<名>]。
+    if is_exc_name(nm) == 1:
+        return "type[" + nm + "]"
     unsup("unknown name " + nm)
     return ""
 
 def gen_unresolved_name(m: IrMod, f: IrFn, nm: str) -> int:
     if type_value_name(nm) != "":
         return gen_type_value(m, f, nm)
+    # R74 模块链：内建异常类当值 → 运行期按名字取类对象单例（+1，临时栈）。
+    if is_exc_name(nm) == 1:
+        ecv: int = e_const_str(m, f, intern_str(m, nm))
+        eco: int = e_call_rt(m, f, "pa_exc_class_obj", "type[" + nm + "]", [ecv])
+        rc_temp_push(m, f, eco)
+        return eco
     unsup("unknown name " + nm)
     return 0
 

@@ -316,6 +316,9 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
             return IR_INT
         if member == "setitem" or member == "delitem":
             return IR_NONE
+    # R74 模块链：random 的 rng 首参成员（类型信息在 mod_call_special 发射）。
+    if mod == "random" and (member == "getrandbits" or member == "randrange"):
+        return IR_INT
     return ""
 
 

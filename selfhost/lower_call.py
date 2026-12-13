@@ -381,6 +381,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # R60 T-COV B04：itertools.chain.from_iterable（语法形态特判）。
         if it_is_fromiter(fn0) == 1:
             return it_fromiter_gen(m, f, env, n)
+        # R74 模块链：super().<m>(...) → 基类实现直接调用（stdlib/configparser）。
+        if is_super_receiver(fn0.kids[0]) == 1:
+            return gen_super_method_call(m, f, env, n, fn0)
         ncg: int = natcls_callee_gen(m, f, env, n, fn0)
         if ncg >= 0:
             return ncg
@@ -708,6 +711,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if at9 == "big":
             # stage0 builtin_text.cpp：int(big) 是恒等（big 类型原样返回）。
             return gen_expr(m, f, env, args9[0])
+        # R74 模块链：int(unknown) → pa_any_to_i64（stage0 AnyToI64 解盒；
+        # stdlib/struct.py 的 int(code)）。
+        if at9 == "unknown" or at9 == "":
+            avu9: int = gen_expr(m, f, env, args9[0])
+            return e_call_rt(m, f, "pa_any_to_i64", IR_INT, [avu9])
         if at9 != IR_INT and at9 != IR_BOOL and at9 != IR_FLOAT:
             unsup("int() on " + at9)
         av9: int = gen_expr(m, f, env, args9[0])

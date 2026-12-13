@@ -213,6 +213,25 @@
             nci3: int = natcls_by_ty(natcls_strip_opt(bt3))
             if nci3 >= 0:
                 return natcls_attr_gen(m, f, env, n, nci3, attr)
+            # R74 模块链：file 对象属性读（stage0 push_temp 的 str 结果 = borrowed）。
+            if bt3 == IR_FILE:
+                fv0: int = gen_expr(m, f, env, n.kids[0])
+                if attr == "closed":
+                    return e_call_rt(m, f, "pa_file_closed", IR_BOOL, [fv0])
+                fsym: str = ""
+                if attr == "name":
+                    fsym = "pa_file_name"
+                elif attr == "mode":
+                    fsym = "pa_file_mode"
+                elif attr == "encoding":
+                    fsym = "pa_file_encoding"
+                elif attr == "errors":
+                    fsym = "pa_file_errors"
+                else:
+                    unsup("file attribute ." + attr)
+                fs: int = e_call_rt(m, f, fsym, IR_STR, [fv0])
+                rc_temp_push_borrowed(m, f, fs)
+                return fs
             # R69 B02：unknown 值域接收者的运行期属性读（stage0 expr_assign.cpp
             # 的 pa_dyn_get_attr 分支）：接收者先求值，名字常量，结果 unknown
             # 进临时栈（借用口径：调用结果 push_temp_unknown）。

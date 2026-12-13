@@ -104,3 +104,84 @@ def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
                   " -> " + to_ty)
         v = pc
     return coerce(m, f, v, from_ty, to_ty)
+# ── R74 模块链：super() 方法调用（stage0 lower 的基类直调口径）───────────────
+# 只建模 `super().__init__(...)` / `super().<m>(...)` 形态（stdlib/configparser.py
+# 的 `super().__init__(None, strict=strict)`）：零参 super() 的接收者是当前类的
+# 直接基类（MRO[1]），方法按**基类实现**直接调用（不是 vtable 分派，避免回到
+# 派生类覆写）。实参绑定沿用 meth_bind_args（默认值/关键字）。
+def is_super_receiver(n: Node) -> int:
+    if n.kind != "CALL":
+        return 0
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return 0
+    if fk[0].kind != "LEAF" or fk[0].head != "Name(super)":
+        return 0
+    if len(maybe_grp(n, "args:")) != 0:
+        return 0
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label[0:8] == "keyword ":
+            return 0
+        i += 1
+    return 1
+
+def super_base_of(f: IrFn) -> int:
+    # 当前方法的类（形参 0 的静态类型）与其直接基类（MRO[1]）；-1 = 不可判定。
+    if len(f.param_ty) == 0:
+        return -1
+    cur: int = cls_find(f.param_ty[0])
+    if cur < 0:
+        return -1
+    if len(CLASSES[cur].mro) > 1:
+        return CLASSES[cur].mro[1]
+    return CLASSES[cur].base_cid
+
+def super_method_ret_ty(m: IrMod, f: IrFn, fn0: Node) -> str:
+    b: int = super_base_of(f)
+    if b < 0:
+        return ""
+    attr: str = fn0.head[11:len(fn0.head) - 1]
+    mi: int = cls_lk_find(CLASSES[b], attr)
+    if mi < 0:
+        return ""
+    return CLASSES[b].lk_rets[mi]
+
+def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    b: int = super_base_of(f)
+    if b < 0:
+        unsup("super() outside a class method")
+    attr: str = fn0.head[11:len(fn0.head) - 1]
+    mi: int = cls_lk_find(CLASSES[b], attr)
+    if mi < 0:
+        unsup("super() has no method " + attr)
+    own_c: int = CLASSES[b].lk_owner[mi]
+    own_j: int = CLASSES[b].lk_own[mi]
+    oci: Cls = CLASSES[own_c]
+    fidx: int = oci.method_fidx[own_j]
+    if fidx < 0:
+        unsup("super() method not compiled: " + attr)
+    want0: list[str] = CLASSES[b].lk_ptys[mi]
+    pn0: list[str] = CLASSES[b].lk_pnames[mi]
+    want: list[str] = []
+    pnames: list[str] = []
+    k: int = 1
+    while k < len(pn0):
+        pnames.append(pn0[k])
+        want.append(want0[k])
+        k += 1
+    recv: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
+    avs: list[int] = meth_bind_args(m, f, env, n, want, pnames,
+                                   oci.method_meta[own_j],
+                                   oci.method_defs[own_j],
+                                   meth_nposonly(oci.method_defs[own_j], 1))
+    argv: list[int] = [recv]
+    k = 0
+    while k < len(avs):
+        argv.append(avs[k])
+        k += 1
+    rty: str = CLASSES[b].lk_rets[mi]
+    res: int = e_call_direct(m, f, fidx, rty, argv)
+    if is_heap(rty):
+        rc_temp_push(m, f, res)
+    return res

@@ -81,6 +81,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return container_elem_ty(rty)
         if attr == "insert":
             return IR_NONE
+    # R74 模块链：list[unknown].pop() 的结果静态类型 = unknown（stage0 元素域
+    # 未知时 index.get 的 IR 类型就是 unknown；queue.py 的 deque 后台列表）。
+    if ty_is_list_ty(rty) == 1 and attr == "pop":
+        return "unknown"
     # R57 T-COV：dict.items()/keys()/values()（stage0 method_containers 物化为
     # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
     if ty_is_dict_ty(rty) == 1:

@@ -385,8 +385,10 @@ def range_call_ty(m: IrMod, env: Env, n: Node) -> str:
     i: int = 0
     while i < len(args):
         at: str = expr_type(m, env, args[i])
-        if at != IR_INT and at != IR_BOOL:
-            unsup("range() 实参类型 " + at)
+        # R74 模块链：unknown 实参按 int 域直通（stage0 typecheck 允许 unknown，
+        # coerce(unknown→int) 是机器字直通；stdlib/calendar.py 的推导式循环）。
+        if at != IR_INT and at != IR_BOOL and at != "unknown":
+            unsup("range() 实参类型 " + at + " @line " + str(m.cur_line))
         i += 1
     return "range[int]"
 
@@ -611,5 +613,4 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     a = coerce(m, f, a, lt, rty)
     b = coerce(m, f, b, rt, rty)
     return e_bin_ty(m, f, kind, rty, a, b)
-
 

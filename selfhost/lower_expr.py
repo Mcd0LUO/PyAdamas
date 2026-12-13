@@ -589,6 +589,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr == "__name__":
                     return IR_STR
                 unsup("type attribute ." + attr)
+            # R74 模块链：file 对象属性（stage0 expr_assign 的 TyKind::File 分支；
+            # configparser.read_file 的 `src = f.name`）。
+            if bt2 == IR_FILE:
+                if attr == "closed":
+                    return IR_BOOL
+                if (attr == "name" or attr == "mode" or attr == "encoding" or
+                        attr == "errors"):
+                    return IR_STR
+                unsup("file attribute ." + attr)
             # R69 B02：unknown 值域（含显式联合）接收者的运行期属性读
             # （stage0 的 pa_dyn_get_attr 路径，结果静态类型 unknown）。
             if ty_union_domain(bt2) == 1:
@@ -693,6 +702,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # asyncio/natcls 的成员解析，避免对中间 Attribute 求类型）。
             if it_is_fromiter(fn0) == 1:
                 return it_fromiter_ret(m, env, n)
+            # R74 模块链：super().<m>(...) 的结果类型 = 基类实现的返回类型。
+            if is_super_receiver(fn0.kids[0]) == 1:
+                # expr_type 无当前函数上下文（基类查找要 f.param_ty）——语句位置
+                # 的结果类型不影响发射，按 unknown 放行（降级在 gen 侧按基类直调）。
+                return "unknown"
             asyrt: str = asyncio_attr_ret(m, env, n)
             if asyrt != "":
                 return asyrt
@@ -944,6 +958,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if lt0 == "bytes":
                     return "list[int]"
                 if ty_is_set_ty(lt0) == 1: return set_to_list_ty(lt0)
+                # R74 模块链：list(unknown) 静态类型 = list[unknown]（stage0 tc 同）。
+                if lt0 == "unknown":
+                    return "list[unknown]"
                 if lt0 == "collections.deque":
                 # R60 B04：list(deque) 的 tc 类型是 list[unknown]（IR 侧 vreg 文本 list[int]）。
                     return "list[unknown]"

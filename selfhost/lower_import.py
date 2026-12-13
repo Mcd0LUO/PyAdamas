@@ -174,6 +174,10 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
                 cnm: str = head_args(fk[0].head)
                 if ty_is_cls(cnm) == 1:
                     return cnm
+                # R74 模块链：返回 unknown 的内建原语当隐式字段初值（weakref.py
+                # 的 self._t = _weakref_new(obj) → stage0 字段类型 unknown）。
+                if intrin_ret_ty(cnm) == "unknown":
+                    return "unknown"
         unsup("implicit field " + ctx + " initializer call (非类构造未建模)")
     if k == "BIN" and n.head[0:11] == "Attribute(.":
         at: str = attr_self_name(n)
