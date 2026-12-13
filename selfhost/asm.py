@@ -266,7 +266,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             fi3 += 1
         m.nf_names.append(nf_names)
         m.nf_offs.append(nf_offs)
-        qual: str = "__main__." + cname
+        qual: str = mod_runtime_name() + "." + cname
         m.cls_quals.append(qual)
         m.cls_ids.append(fnv1a64_str(qual))
         tys: list[str] = src.cls_field_tys[i]
@@ -970,18 +970,22 @@ def emit_module(m: Module) -> list[str]:
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")
-    emit(st, ENTRY_SYM + "$roots:")
+    emit(st, mod_sym() + "$roots:")
     i = 0
     while i < len(m.globals):
         # 外部全局不在本模块的 GC 根表里（存储属于对方模块）。
         if extern_global_name(m.globals[i]) == 0:
             emit(st, q(global_sym(m, i)))
         i += 1
+    # R73：非入口模块的一次性初始化标志（.bss $ready；入口模块不发）。
+    asm_emit_module_ready(st)
     # R34：类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
     # 闭包池之前（backend/codegen.cpp 同一位置）。
     if len(m.cls_names) > 0:
         emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
         emit_class_meta(m, st)
+    # R73：非入口模块导出类 vtable/own_slots/方法别名（导入方继承/直调引用）。
+    asm_export_class_syms(m, st)
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     i = 0
     while i < len(m.funcs):
@@ -1006,7 +1010,12 @@ def emit_module(m: Module) -> list[str]:
     if m.has_del_class == 1:
         emit(st, "\t.data")
         emit(st, "\t.align 8")
-        emit(st, "\t.globl pa_has_del_classes")
+        # R73：多个被导入模块都可能有 __del__ 类；非入口发 weak 定义避免重复符号
+        # 链接失败（强定义仍优先，入口有 __del__ 时语义不变）。
+        if mod_is_entry() == 1:
+            emit(st, "\t.globl pa_has_del_classes")
+        else:
+            emit(st, "\t.weak pa_has_del_classes")
         emit(st, "pa_has_del_classes:")
         emit(st, "\t.quad 1")
     emit(st, "\t.section .rodata")
@@ -1099,56 +1108,12 @@ def emit_module(m: Module) -> list[str]:
         emit(st, "\t.long 0")
         emit(st, "\t.long 0")
         fi += 1
-    emit(st, "\t.text")
-    emit(st, "\t.globl main")
-    emit(st, "\t.type main, @function")
-    emit(st, "main:")
-    emit(st, "\t.cfi_startproc")
-    emit(st, "\tpushq %rbp")
-    emit(st, "\t.cfi_def_cfa_offset 16")
-    emit(st, "\t.cfi_offset %rbp, -16")
-    emit(st, "\tmovq %rsp, %rbp")
-    emit(st, "\t.cfi_def_cfa_register %rbp")
-    emit(st, "\tsubq $16, %rsp")
-    emit(st, "\tmovq %rdi, (%rsp)")
-    emit(st, "\tmovq %rsi, 8(%rsp)")
-    emit(st, "\tleaq " + ENTRY_SYM + "$roots(%rip), %rdi")
-    # R46：GC 根表只数本模块全局（stage0 local_global_count 跳过 external）。
-    local_n: int = 0
-    gi2: int = 0
-    while gi2 < len(m.globals):
-        if extern_global_name(m.globals[gi2]) == 0:
-            local_n += 1
-        gi2 += 1
-    emit(st, "\tmovq $" + str(local_n) + ", %rsi")
-    emit(st, "\tmovq %rbp, %rdx")
-    emit(st, "\tcall pa_gc_init")
-    emit(st, "\tcall pa_rc_stats_init")
-    if module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
-        # stage0：big 模块令 needs_dynamic_big=true → needs_unknown_index=true，
-        # 入口不发 pa_disable_unknown_index（未知域探针要查存活堆索引）。
-        emit(st, "\tcall pa_disable_unknown_index")
-    emit(st, "\tleaq .Lstrtab(%rip), %rdi")
-    emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", %rsi")
-    emit(st, "\tcall pa_register_literals")
-    emit(st, "\tcall pa_static_strs_init")
-    if m.has_named_classes == 1:
-        emit(st, "\tleaq .Lvtnamesreg(%rip), %rdi")
-        emit(st, "\tcall pa_dyn_register_meta")
-    emit(st, "\tleaq .Ldbgtab(%rip), %rdi")
-    emit(st, "\tcall pa_debug_register")
-    emit(st, "\tmovslq (%rsp), %rdi")
-    emit(st, "\tmovq 8(%rsp), %rsi")
-    emit(st, "\tcall pa_sys_set_args")
-    emit(st, "\taddq $16, %rsp")
-    emit(st, "\tcall " + entry_ref(0))
-    emit(st, "\tpopq %rbp")
-    emit(st, "\t.cfi_def_cfa %rsp, 8")
-    emit(st, "\tret")
-    emit(st, "\t.cfi_endproc")
-    emit(st, "\t.size main, .-main")
-    emit_eh_tables(st)
-    emit(st, "\t.section .note.GNU-stack,\"\",@progbits")
+    # R73：入口 main / 被导入模块 init 包装器分派（两者都在 asm_mod.py；
+    # 入口分支的发射文本与 R72 逐字节相同）。
+    if mod_is_entry() == 1:
+        asm_emit_main(st, m)
+    else:
+        asm_emit_module_init(st, m)
     return st.out
 
 

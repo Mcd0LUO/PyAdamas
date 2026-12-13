@@ -146,12 +146,16 @@ def emit_epilogue(st: EmitState, f: Func) -> None:
     emit(st, "\tret")
     emit(st, "\t.cfi_restore_state")
 
+
 def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
         rty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
         s: str = src_mop(f, st, ins.uses[0])
         if is_fp_ty(rty) == 1:
             emit2(st, "movsd", s, "%xmm0")
+        elif is_fp_ty(f.ret) == 1:
+            # R73 修：float 返回 + unknown vreg（slot 被放宽）按位搬进 %xmm0。
+            emit2(st, "movq", s, "%xmm0")
         elif s != "%rax":
             emit2(st, "movq", s, "%rax")
     else:
@@ -160,6 +164,7 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # 门控关/非 unknown 返回空操作）。
     emit_ret_tag(st, m, f, ins)
     emit_epilogue(st, f)
+
 
 def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_call_direct：按 SysV 分类（整型/浮点各自计数）。
@@ -439,26 +444,19 @@ GENERIC_RTS.append("pa_gen_close")
 GENERIC_RTS.append("pa_dyn_check")  # R62 qdebt P0：DynCheck (v,kind,cid) i3 普通 ABI、void
 
 def module_has_unknown_vreg(m: Module) -> int:
-    # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
-    # 只喂给 rc_*_unknown / 容器接收者，就必须保留存活堆索引（关索引后运行期
-    # 探针退化成堆链回扫）。本子集的 unknown vreg 来自 slot.addr（str 迭代
-    # 游标指针），出现即保留索引；canonical 语料无「无类 + unknown」用例。
-    # R46：**全局类型里出现 unknown** 也强制保留索引（stage0 的
-    # unknown_only_in_containers 对 func 形参/返回、容器元素域的 unknown 均
-    # 返回 false → needs_unknown_index）。纯 Python 模块函数值 extern 全局的
-    # 类型文本带 unknown 时（pprint.pformat 等）这一条决定入口是否发
-    # pa_disable_unknown_index。
+    # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg/全局都必须
+    # 保留存活堆索引（见下方两处判据）。R46：纯 Python 模块函数值 extern 全局
+    # 的类型文本带 unknown 时（pprint.pformat 等）也强制保留索引。
+    # （R73 行限：原 8 行注释压成 3 行，语义不变）
     gi: int = 0
     while gi < len(m.global_tys):
         if m.global_tys[gi].find("unknown") >= 0:
             return 1
         gi += 1
     for f in m.funcs:
-        # stage0 ir_module_needs_unknown_index：函数返回/形参/槽的静态类型经
-        # unknown_only_in_containers 判定 —— 任何位置出现 unknown（含
-        # dict[unknown, unknown]/list[unknown] 的元素域）都要保留索引。
-        # 此前只查裸 "unknown" vreg，导致局部 dict[unknown,unknown] 的模块
-        # 多发 pa_disable_unknown_index（IR 逐字节、asm 不逐字节）。
+        # stage0 ir_module_needs_unknown_index：函数返回/形参/槽静态类型经
+        # unknown_only_in_containers 判定 —— 任何位置出现 unknown（含容器元素域）
+        # 都要保留索引（此前只查裸 unknown vreg，局部 dict[unknown,unknown] 误关索引）。
         if f.ret.find("unknown") >= 0:
             return 1
         pi0: int = 0

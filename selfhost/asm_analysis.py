@@ -818,7 +818,7 @@ def global_sym(m: Module, idx: int) -> str:
     nm: str = m.globals[idx]
     # 类 ctor 包装的隐藏全局按 module_class_new_symbol 命名为 $n$<class>。
     if len(nm) > 15 and nm[0:15] == "__pyadamas$new$":
-        return ENTRY_SYM + "$n$" + nm[15:]
+        return mod_sym() + "$n$" + nm[15:]
     # R48：模块类 ctor extern 全局的 debug 名就是完整符号（原样使用）。
     if len(nm) >= 9 and nm[0:9] == "pyadamas$":
         return nm
@@ -827,7 +827,7 @@ def global_sym(m: Module, idx: int) -> str:
     dot: int = nm.rfind(".")
     if dot >= 0:
         return "pyadamas$" + mangle_component(nm[0:dot]) + "$v$0$g$" + nm[dot + 1:]
-    return ENTRY_SYM + "$g$" + nm
+    return mod_sym() + "$g$" + nm
 
 def mangle_component(s: str) -> str:
     # ir/module_symbols.cpp mangle_component 的复刻（单射编码；符号名口径）。
@@ -921,12 +921,28 @@ def f64_bits(txt: str) -> int:
     lo: int = mant & 4294967295
     return hi * 4294967296 + lo
 
+def is_gpr_opnd(opnd: str) -> int:
+    # 通用寄存器操作数（%rbx/%r12/...，不是 %xmmN）。
+    if len(opnd) < 2 or opnd[0] != "%":
+        return 0
+    if len(opnd) > 4 and opnd[0:4] == "%xmm":
+        return 0
+    return 1
+
+
 def move_fp(st: EmitState, dst: str, src: str) -> None:
     # backend/impl.cpp move_fp：mem→mem 必须经 %xmm0；xmm↔xmm 用 movapd。
+    # R73 修（canonical 质量债）：命名槽提升把 **unknown 槽**放到通用寄存器后，
+    # 浮点值经 move_fp 落该槽（dst/src 是 GPR）时 movsd 非法（gas: operand type
+    # mismatch）。GPR 侧只当「位模式容器」用：movq 原样搬（不改变位，语义同
+    # 内存槽的 movsd 往返）。
     if dst == src:
         return
     dre: int = len(dst) > 4 and dst[0:4] == "%xmm"
     sre: int = len(src) > 4 and src[0:4] == "%xmm"
+    if is_gpr_opnd(dst) == 1 or is_gpr_opnd(src) == 1:
+        emit2(st, "movq", src, dst)
+        return
     if dre == 0 and sre == 0:
         emit2(st, "movsd", src, "%xmm0")
         emit2(st, "movsd", "%xmm0", dst)

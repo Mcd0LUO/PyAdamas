@@ -933,7 +933,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)
-                    if f.label != "__pa_main":
+                    if mod_is_toplevel_label(f.label) == 0:
                         unsup("from-import " + mod0 + " member " + nm0 +
                               " (函数内常量导入未建模)")
                     gv: int = mod_const_emit(m, f, mod0, nm0)
@@ -941,7 +941,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     if gi0 < 0:
                         unsup("from-import " + mod0 + " member " + nm0)
                     store_global(m, f, gi0, gv)
-                elif f.label != "__pa_main":
+                elif mod_is_toplevel_label(f.label) == 0:
                     # 函数内 from-import 函数名：stage0 无 IR（编译期别名），接受。
                     pass
                 j0 += 1

@@ -605,7 +605,7 @@ def fn_name(m: Module, f: Func) -> str:
                 return rest
             i0 += 1
     if f.idx == 0:
-        return "__pa_main"
+        return mod_entry_fn_name()
     # backend/codegen.cpp debug_display_name：lambda 合成名在 '$' 截断前
     # 精确识别，显示 CPython 的 <lambda>；其它合成名保持旧口径。
     if find_sub(f.irname, "$lambda_") >= 0:
@@ -781,6 +781,10 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             emit2(st, "movq", "%rax", rec_off(f, 5))
             emit2(st, "leaq", rec_off(f, 0), "%rax")
             emit1(st, "movq", "%rax, %fs:pa_frame_top@tpoff")
+    if mod_is_entry() == 0 and f.idx == 0:
+        # R73：被导入模块 init 的序言先把本模块全局根表交给 GC（stage0
+        # backend/block.cpp emit_body_prologue 之后、递归栈检查之前）。
+        asm_emit_gc_add_roots(st, m)
     cold: str = ""
     ok: str = ""
     if f.self_rec == 1:

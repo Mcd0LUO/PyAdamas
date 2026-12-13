@@ -323,9 +323,10 @@ python3 tools/p0_guard.py selftest                                            # 
 口径见 `docs/arch/166-r72-selfhost-cli.md`。对 seed（stage0 编 L5 得到的自举二进制）验证用户 CLI：
 accepted 子集（tests/run 中 seed canonical 接受）`asm/build/run` 的 stdout/rc 与 C++ stage0 `build -O0`
 产物逐字节一致；rejected 子集 `check/build/run` 必须非零退出且有诊断；`deps --json` 可 `json.loads`；
-`--help`/`--version`/未知选项/`-O2` fail-closed/`--asan` 元检查。纯 Python stdlib 模块 import 的用例
-记为 `skipped_module`（自举只发单文件 .s，CLI 按设计 rc=3 回退 stage0）；build/run 成功但与 C++ 输出
-不一致的用例记为 `divergences`（canonical 语义面质量债，单独列出）。
+`--help`/`--version`/未知选项/`-O2` fail-closed/`--asan` 元检查。R73 起纯 Python stdlib 模块 import
+的用例走模块编译链 build+run（成功计入 accepted_pass，结果标 `module: true`）；只有模块链不支持时才
+记 `skipped_module`（CLI rc=3 回退 stage0 信号）；build/run 成功但与 C++ 输出不一致的用例记为
+`divergences`（canonical 语义面质量债，单独列出）。
 
 ```bash
 python3 tools/selfhost_cli_e2e.py --seed build/seed/seed --stage0 build/lead/pyadamas \
@@ -334,6 +335,28 @@ python3 tools/selfhost_cli_e2e.py --seed build/seed/seed --stage0 build/lead/pya
 
 - 退出码：0 = accepted_pass >= --min-accepted（默认 20）且无 CLI 过程性失败；1 = 未达标；2 = 环境/参数。
 - 典型耗时：~20s（240 例扫描 + 24 例 accepted + 3 例 rejected；共享机实测 20.2s）。
+## selfhost_module_e2e.py —— 自举模块编译链验收（R73）
+
+口径见 `docs/arch/171-r73-selfhost-modules.md`。对 R72 矩阵里「canonical 接受但链接失败」的用例
+（默认取 `build/r72-fallback/matrix.json` 的 `pa_link_fail_files`；缺省扫描语料里 asm 含
+`pyadamas$<mod>$v$0$` 模块符号且 canonical 接受的用例）：
+
+1. `seed build -O0` 出可执行（rc=3 = 模块链 fail-closed 回退信号，记 `unsupported`）；
+2. seed 产物与 C++ stage0 `build -O0` 产物的 stdout+rc 逐字节对拍；
+3. `--check-table` 校验 `selfhost/pc_mod.py` 的 `CLI_MOD_TABLE` 与 `src/driver/modules.cpp`
+   kModuleTable 里「登记了源文件」的条目一致（防模块表漂移）。
+
+```bash
+python3 tools/selfhost_module_e2e.py --seed build/seed/seed --stage0 build/lead/pyadamas \
+    --from-matrix build/r72-fallback/matrix.json --min-pass 20 --check-table \
+    --json build/selfhost-module-e2e.json
+```
+
+- 判定：`parity_ok >= --min-pass`（默认 20）且无过程性失败（build rc 既非 0 也非 3）且模块表无漂移 → rc=0；
+  build 成功但输出不一致记 `divergences`（单独列出，不影响达标判定但必须可见）。
+- 模块 `.o` 缓存：`$PYADAMAS_MODCACHE`（缺省 `$TMPDIR/pyadamas-sh-modcache`），键 = 模块名 +
+  编译器指纹 + 源文本内容哈希；R73 实测 98 例冷跑 ~5.4s / 热 ~1.7s（jobs=8）。
+
 
 ## prodbin_pipeline.py —— 生产二进制管线（T-PROD / 战役 M3 前哨，R56）
 

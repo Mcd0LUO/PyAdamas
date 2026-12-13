@@ -273,14 +273,20 @@ def cli_assemble(sp: str, op: str) -> int:
     return 0
 
 
-def cli_link(op: str, out: str, rt: str, asan: int) -> int:
+def cli_link(objs: list[str], out: str, rt: str, asan: int) -> int:
     # 与 src/driver/build.cpp link_program 的 cc 回退路径同口径（direct-ld 是
     # stage0 的启动开销优化；自举前端先只走 cc，产物语义不变）。
+    # R73：objs = 入口 .o + 模块 .o 列表（模块编译链，见 cli_module_objects）。
     san: str = ""
     if asan == 1:
         san = " -fsanitize=address"
+    ob: str = ""
+    i: int = 0
+    while i < len(objs):
+        ob = ob + " " + cli_shq(objs[i])
+        i += 1
     cmd: str = (cli_cc_cmd() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
-                cli_cc_flags() + " " + cli_shq(op) + " " + cli_shq(rt) + " -ldl -lm")
+                cli_cc_flags() + ob + " " + cli_shq(rt) + " -ldl -lm")
     w: int = os.system(cmd)
     if w != 0:
         cli_err("link failed" + CLI_NL + "       command: " + cmd)
@@ -292,6 +298,7 @@ def cli_link(op: str, out: str, rt: str, asan: int) -> int:
 
 def cli_compile_one(src: str, out_s: str) -> int:
     # 1 = 读文件失败（C++ E4005）；2 = 语言子集/语法不支持（legacy pa rc=2）。
+    mod_canon_begin()  # 入口单文件口径（清掉上一个模块编译的模式残留）
     if not os.path.isfile(src):
         sys.stderr.write(src + ": error: cannot open file" + CLI_NL)
         return 1
@@ -320,13 +327,15 @@ def cli_do_build(src: str, out: str, asan: int, tag: str) -> int:
     if rc != 0:
         cli_tmp_clean(td)
         return rc
+    # R73 模块编译链：入口 .s 里的 pyadamas$<mod>$v$0$ 模块符号闭包 -> 递归编译
+    # 模块 .o（缓存）。返回 rc=3 = 模块链不支持（fail-closed 回退 stage0 信号）。
+    objs: list[str] = []
     if cli_has_module_refs(td + "/prog.s") == 1:
-        cli_err("module imports are not supported by the selfhost build/run yet" + CLI_NL +
-                "       (the selfhost frontend emits single-file .s; pure-Python stdlib modules" + CLI_NL +
-                "        are compiled by the C++ stage0 driver). Use `asm` output or fall back to" + CLI_NL +
-                "        the C++ stage0 for this program.")
-        cli_tmp_clean(td)
-        return 3
+        mo: tuple[list[str], int] = cli_module_objects(td + "/prog.s", os.path.dirname(src))
+        if mo[1] != 0:
+            cli_tmp_clean(td)
+            return mo[1]
+        objs = mo[0]
     rt: str = cli_find_rt(asan)
     if rt == "":
         cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan == 1 else "") + ")" + CLI_NL +
@@ -336,7 +345,12 @@ def cli_do_build(src: str, out: str, asan: int, tag: str) -> int:
         return 1
     rc = cli_assemble(td + "/prog.s", td + "/prog.o")
     if rc == 0:
-        rc = cli_link(td + "/prog.o", out, rt, asan)
+        all_objs: list[str] = [td + "/prog.o"]
+        i: int = 0
+        while i < len(objs):
+            all_objs.append(objs[i])
+            i += 1
+        rc = cli_link(all_objs, out, rt, asan)
     cli_tmp_clean(td)
     return rc
 
@@ -434,10 +448,14 @@ def cli_cmd_run(args: list[str], start: int) -> int:
     if rc != 0:
         cli_tmp_clean(td)
         return rc
+    # R73 模块编译链（与 build 同口径；rc=3 = fail-closed 回退信号）。
+    objs: list[str] = []
     if cli_has_module_refs(td + "/prog.s") == 1:
-        cli_err("module imports are not supported by the selfhost run yet; fall back to the C++ stage0")
-        cli_tmp_clean(td)
-        return 3
+        mo: tuple[list[str], int] = cli_module_objects(td + "/prog.s", os.path.dirname(src))
+        if mo[1] != 0:
+            cli_tmp_clean(td)
+            return mo[1]
+        objs = mo[0]
     rt: str = cli_find_rt(asan)
     if rt == "":
         cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan == 1 else "") + ")")
@@ -445,7 +463,12 @@ def cli_cmd_run(args: list[str], start: int) -> int:
         return 1
     rc = cli_assemble(td + "/prog.s", td + "/prog.o")
     if rc == 0:
-        rc = cli_link(td + "/prog.o", td + "/prog.bin", rt, asan)
+        all_objs: list[str] = [td + "/prog.o"]
+        i: int = 0
+        while i < len(objs):
+            all_objs.append(objs[i])
+            i += 1
+        rc = cli_link(all_objs, td + "/prog.bin", rt, asan)
     if rc != 0:
         cli_tmp_clean(td)
         return rc
@@ -557,6 +580,10 @@ def cli_cmd_check(args: list[str], start: int) -> int:
         sys.stderr.write(src + ": error: " + str(e) + CLI_NL)
         sys.stderr.write("1 error" + CLI_NL)
         rc = 2
+    # R73：模块符号闭包也过一遍（模块源码解析->发射->汇编），fail-closed 同 build。
+    if rc == 0 and cli_has_module_refs(td + "/prog.s") == 1:
+        mo: tuple[list[str], int] = cli_module_objects(td + "/prog.s", os.path.dirname(src))
+        rc = mo[1]
     cli_tmp_clean(td)
     return rc
 

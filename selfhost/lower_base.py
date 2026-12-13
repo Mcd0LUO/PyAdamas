@@ -129,7 +129,7 @@ class Cls:
     def __init__(self, cid: int, name: str) -> None:
         self.cid: int = cid
         self.name: str = name
-        self.qual: str = "__main__." + name
+        self.qual: str = mod_runtime_name() + "." + name
         self.fields: list[str] = []
         self.field_tys: list[str] = []
         self.methods: list[str] = []
