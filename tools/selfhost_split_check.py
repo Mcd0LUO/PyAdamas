@@ -58,15 +58,16 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_ir_a.py", "lower_decl.py", "lower_decl_a.py", "lower_import.py", "lower_native.py",
-      "lower_native2.py",
-      "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py",
+     "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_ir_a.py", "lower_decl.py", "lower_decl_a.py", "lower_import.py", "lower_native.py",
+     "lower_native_a.py",
+     "lower_native2.py",
+     "lower_pymod.py", "lower_pymod_a.py", "lower_pymodimp.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py",
       # R68 T-COV B05：多继承段（自 lower_expr 切出 dataclass 展开段保行限）。
       "lower_inherit.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
-      "lower_op.py", "lower_op_a.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
+     "lower_op.py", "lower_op_a.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_op_method_a.py", "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-     "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
+     "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin2_a.py", "lower_builtin3.py", "lower_set.py",
      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
      # R66 B10：推导式表达式级降级（新增尾段）。
      "lower_comp.py",
@@ -442,8 +443,17 @@ POST_SPLIT_EDITS = {
                "（ret_slot 走 store_slot 所有权）+ 挂起点 handler 快照（suspend/rearm/close 块）"
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
-               "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
-               "c2c80446fa96f042"),
+              "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
+              "c2c80446fa96f042",
+              # R74 模块链：file 类型/sup_ty、tuple in、isinstance set、unknown not、
+              # 隐式字段 bytes 迭代证据、intrinsic（any_items/b64/sha256/capwords/
+              # tb_frames/weakref/exc_class_obj/method_call0/file 属性）、bytes 属性
+              # augassign、list[unknown].pop、list(unknown)/range(unknown)/int(unknown)、
+              # 异常类当值、file 属性、super() 基类直调、容器元素 promote_container +
+              # bind_coerce_ty（新增 lower_promote 段）、显式 list[unknown]/dict 注解不再
+              # 回填（struct SIGSEGV 修复）；lower_ir/lower_op/lower_native/lower_pymod/
+              # lower_op_method/lower_call/lower_builtin2 尾段切分保行限",
+              "8fd51df783153430"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -672,7 +682,11 @@ POST_SPLIT_EDITS = {
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
                "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
-               "6adeb1a26fe909e4"),
+              "6adeb1a26fe909e4",
+              # R74 模块链：GENERIC_RTS 增补 stdlib intrinsic rt 入口（b64/sha256/
+              # capwords/any_dict_items/tb_frames/exc_class_obj/method_call0/weakref/
+              # file 属性）与 class field heap（bytes/file）建模。",
+              "a7b29b3613d31cbd"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
