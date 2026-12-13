@@ -35,8 +35,12 @@ GROUPS = collections.OrderedDict([
              # INL_NN 稀疏表 + -O2 div-const 判据消费；-O0 零调用）。
              "asm_nn.py",
              # R64 M4 caller-saved 子轨：-O2 caller-saved 变量池（stage0 backend/regalloc_temp.cpp
-             # 的 must-clean 破坏分析 + %r11 分配；PYADAMAS_RA_CALLER 门控，默认关）。
+             # 的 must-clean 破坏分析 + %r11 分配；PYADAMAS_RA_CALLER 门控）。
              "asm_o2_ra.py",
+             # R74 M4 生产 RA：命名槽线性扫描（stage0 backend/regalloc_scan.cpp
+             # assign_slot_regs_linear 的整型池 + 浮点池；PYADAMAS_NO_RA 门控，
+             # 未设置 = 生产默认档，=1 = 旧频次路径/契约 env）。
+             "asm_o2_ra2.py",
              # R62 M4 devirt 子轨：-O2 守卫直调/叶子内联（stage0 backend/vcall_inline.cpp）
              "asm_o2_devirt.py",
              # R62 M4 下标子轨：-O2 checked 下标 get/set + str 下标内联快路径

@@ -475,59 +475,66 @@ def analyze_func(m: Module, f: Func) -> None:
             if wrote == 1 and readv == 1:
                 hz[s] = 1
             s += 1
-    hot_s: list[int] = []
-    hot_n: list[int] = []
-    i = 0
-    while i < f.n_named:
-        if score[i] > 0:
-            if hz[i] == 1:
-                i += 1
-                continue
-            # R62 M4：形参入口寄存器直通的槽不参与提升（stage0 regalloc_scan 同口径；
-            # 提升只会多付 push/pop，且实参寄存器里的原值才是 load 的真相）。
-            if f.pin_entry[i] != "":
-                i += 1
-                continue
-            t: str = f.slot_ty[i]
-            # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
-            # 全部进候选（int/bool/u64/i64/...）。
-            # R52 cover1：unknown 槽在 NO_RA=1 的按频次路径下 stage0 **会**提升
-            # （build_slot_liveness 的 unknown 排除只属于线性扫描；频次路径只排除
-            # 堆槽/取地址槽/handler hazard/浮点值槽）。提升后的 unknown 槽由
-            # gc_scan_registers 兜底登记。
-            if ty_is_heap(t) == 0 and is_fp_ty(t) == 0 and t != "":
-                hot_s.append(i)
-                hot_n.append(score[i])
-        i += 1
-    # 按 (score 降序, slot 升序) 插入排序
-    i = 1
-    while i < len(hot_s):
-        j = i
-        while j > 0:
-            a3: int = j - 1
-            swap2: int = 0
-            if hot_n[j] > hot_n[a3]:
-                swap2 = 1
-            elif hot_n[j] == hot_n[a3] and hot_s[j] < hot_s[a3]:
-                swap2 = 1
-            if swap2 == 1:
-                tn: int = hot_n[j]
-                hot_n[j] = hot_n[a3]
-                hot_n[a3] = tn
-                tsv: int = hot_s[j]
-                hot_s[j] = hot_s[a3]
-                hot_s[a3] = tsv
-                j -= 1
-            else:
-                j = 0
-        i += 1
-    k: int = len(hot_s)
-    if k > MAX_SLOT_REGS:
-        k = MAX_SLOT_REGS
-    i = 0
-    while i < k:
-        slot_reg[hot_s[i]] = SLOT_REGS[i]
-        i += 1
+    k: int = 0
+    # R74 M4 生产档 RA：PYADAMAS_NO_RA 未设置（stage0 默认）时走线性扫描
+    # （assign_slot_regs_linear 整型池）；设置 =1（契约 env / -O0 口径）保留频次路径。
+    if ASM_OPT2[0] == 1 and f.is_gen == 0 and ra2_linear_on() == 1:
+        slot_reg = ra2_int_slots(m, f, addr_taken, hz)
+        k = ra2_n_saved(slot_reg)
+    else:
+        hot_s: list[int] = []
+        hot_n: list[int] = []
+        i = 0
+        while i < f.n_named:
+            if score[i] > 0:
+                if hz[i] == 1:
+                    i += 1
+                    continue
+                # R62 M4：形参入口寄存器直通的槽不参与提升（stage0 regalloc_scan 同口径；
+                # 提升只会多付 push/pop，且实参寄存器里的原值才是 load 的真相）。
+                if f.pin_entry[i] != "":
+                    i += 1
+                    continue
+                t: str = f.slot_ty[i]
+                # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
+                # 全部进候选（int/bool/u64/i64/...）。
+                # R52 cover1：unknown 槽在 NO_RA=1 的按频次路径下 stage0 **会**提升
+                # （build_slot_liveness 的 unknown 排除只属于线性扫描；频次路径只排除
+                # 堆槽/取地址槽/handler hazard/浮点值槽）。提升后的 unknown 槽由
+                # gc_scan_registers 兜底登记。
+                if ty_is_heap(t) == 0 and is_fp_ty(t) == 0 and t != "":
+                    hot_s.append(i)
+                    hot_n.append(score[i])
+            i += 1
+        # 按 (score 降序, slot 升序) 插入排序
+        i = 1
+        while i < len(hot_s):
+            j = i
+            while j > 0:
+                a3: int = j - 1
+                swap2: int = 0
+                if hot_n[j] > hot_n[a3]:
+                    swap2 = 1
+                elif hot_n[j] == hot_n[a3] and hot_s[j] < hot_s[a3]:
+                    swap2 = 1
+                if swap2 == 1:
+                    tn: int = hot_n[j]
+                    hot_n[j] = hot_n[a3]
+                    hot_n[a3] = tn
+                    tsv: int = hot_s[j]
+                    hot_s[j] = hot_s[a3]
+                    hot_s[a3] = tsv
+                    j -= 1
+                else:
+                    j = 0
+            i += 1
+        k = len(hot_s)
+        if k > MAX_SLOT_REGS:
+            k = MAX_SLOT_REGS
+        i = 0
+        while i < k:
+            slot_reg[hot_s[i]] = SLOT_REGS[i]
+            i += 1
     f.slot_reg = slot_reg
     f.n_saved = k
     if f.is_gen == 1:

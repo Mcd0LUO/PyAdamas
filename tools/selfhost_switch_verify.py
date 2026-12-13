@@ -31,15 +31,14 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NL = chr(10)
 
-# canonical 契约 env：与 tools/selfhost_asm_diff.sh / tools/selfhost_o2_asm_match.py 同集
-#（M2/M4 的参考侧口径；关掉 stage0 后端优化开关，只保留 -O 档的 IR pass 链）。
-CONTRACT_ENV = {
-    "PYADAMAS_NO_RA": "1", "PYADAMAS_FWD_TEMP": "0", "PYADAMAS_SLOT_FWD": "0",
-    "PYADAMAS_FWD_GLOBAL": "0", "PYADAMAS_CALL_LEA": "0", "PYADAMAS_INT_TESTFUSE": "0",
-    "PYADAMAS_STG_FWD": "0", "PYADAMAS_LEN_CMP": "0", "PYADAMAS_IDX_FAST": "0",
-    "PYADAMAS_RA_SLOTALIAS": "0", "PYADAMAS_EXIT_DEC_ELIDE": "0",
-    "PYADAMAS_STR_INT_INLINE": "1", "PYADAMAS_I2S_RANGE": "0", "PYADAMAS_TYPE_TAGS": "0",
-}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from selfhost_refs import (  # noqa: E402  (tools/ 同目录模块)
+    CONTRACT_ENV, RefBuildError, RefError, RefPack,
+    clean_env as _refs_clean_env,
+    contract_env as _refs_contract_env,
+    pregen as _refs_pregen,
+    seed_env as _refs_seed_env,
+)
 
 
 def say(msg):
@@ -48,22 +47,15 @@ def say(msg):
 
 
 def clean_env():
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYADAMAS_")}
-    env["PYADAMAS_STDLIB"] = os.path.join(ROOT, "stdlib")
-    return env
+    return _refs_clean_env(ROOT)
 
 
 def contract_env():
-    env = clean_env()
-    env.update(CONTRACT_ENV)
-    env["CANON_IR_TEXT"] = "1"
-    return env
+    return _refs_contract_env(ROOT)
 
 
 def seed_env():
-    env = clean_env()
-    env["CANON_IR_TEXT"] = "1"
-    return env
+    return _refs_seed_env(ROOT)
 
 
 def sha256_file(path):
@@ -155,8 +147,8 @@ def subset(cases, target):
 # ---- [1] canonical -O0 逐字节 ----
 
 
-def canonical_one(case, paths, tmpdir):
-    """返回 (ok, kind, detail)；kind: ok | asm_diff | ir_diff | seed_fail | as_fail。"""
+def canonical_one(case, paths, tmpdir, refpack=None):
+    """返回 (ok, kind, detail)；kind: ok | asm_diff | ir_diff | seed_fail | as_fail | stage0_fail | stage0_ir_fail。"""
     name = os.path.basename(case)
     d = os.path.join(tmpdir, name)
     os.makedirs(d, exist_ok=True)
@@ -167,22 +159,29 @@ def canonical_one(case, paths, tmpdir):
     out_ir = out_s + ".ir"
     ref_s = os.path.join(d, "ref.s")
     ref_ir = os.path.join(d, "ref.ir")
-    q = run([paths["stage0"], "asm", "-O0", case], env=contract_env(), timeout=120)
-    if q.returncode != 0:
-        return False, "stage0_fail", first_line(q.stderr)
+    if refpack is not None:
+        try:
+            ref = refpack.get(case, opt=0, want_ir=True)
+        except RefBuildError as e:
+            return False, e.kind, e.detail
+        ref_asm, ref_ir_bytes = ref.asm, ref.ir or b""
+    else:
+        q = run([paths["stage0"], "asm", "-O0", case], env=contract_env(), timeout=120)
+        if q.returncode != 0:
+            return False, "stage0_fail", first_line(q.stderr)
+        r = run([paths["stage0"], "ir", "-O0", case], env=contract_env(), timeout=120)
+        if r.returncode != 0:
+            return False, "stage0_ir_fail", first_line(r.stderr)
+        ref_asm, ref_ir_bytes = q.stdout, r.stdout
     with open(ref_s, "wb") as f:
-        f.write(q.stdout)
-    r = run([paths["stage0"], "ir", "-O0", case], env=contract_env(), timeout=120)
-    if r.returncode != 0:
-        return False, "stage0_ir_fail", first_line(r.stderr)
+        f.write(ref_asm)
     with open(ref_ir, "wb") as f:
-        f.write(r.stdout)
+        f.write(ref_ir_bytes)
     mine = open(out_s, "rb").read()
-    ref = open(ref_s, "rb").read()
-    if mine != ref:
-        return False, "asm_diff", "%d vs %d bytes" % (len(mine), len(ref))
+    if mine != ref_asm:
+        return False, "asm_diff", "%d vs %d bytes" % (len(mine), len(ref_asm))
     if os.path.exists(out_ir):
-        if open(out_ir, "rb").read() != open(ref_ir, "rb").read():
+        if open(out_ir, "rb").read() != ref_ir_bytes:
             return False, "ir_diff", "asm 相同但中间 IR 不同"
     o = os.path.join(d, "mine.o")
     a = run(["as", "--64", "-o", o, out_s], env=clean_env(), timeout=120)
@@ -191,7 +190,7 @@ def canonical_one(case, paths, tmpdir):
     return True, "ok", ""
 
 
-def canonical_o2_one(case, paths, tmpdir):
+def canonical_o2_one(case, paths, tmpdir, refpack=None):
     """M4 口径信息项：pa -O2 asm vs stage0 -O2 asm（契约 env）。不参与 PASS/FAIL。"""
     name = os.path.basename(case)
     d = os.path.join(tmpdir, name)
@@ -200,13 +199,20 @@ def canonical_o2_one(case, paths, tmpdir):
     p = run([paths["seed"], "canonical", case, out_s, "--opt-level=2"], env=contract_env(), timeout=180)
     if p.returncode != 0:
         return False
-    q = run([paths["stage0"], "asm", "-O2", case], env=contract_env(), timeout=180)
-    if q.returncode != 0:
-        return False
-    return open(out_s, "rb").read() == q.stdout
+    if refpack is not None:
+        try:
+            ref_asm = refpack.get(case, opt=2, want_ir=False).asm
+        except RefBuildError:
+            return False
+    else:
+        q = run([paths["stage0"], "asm", "-O2", case], env=contract_env(), timeout=180)
+        if q.returncode != 0:
+            return False
+        ref_asm = q.stdout
+    return open(out_s, "rb").read() == ref_asm
 
 
-def part_canonical(paths, quick, jobs):
+def part_canonical(paths, quick, jobs, refpack=None):
     cases_dir = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
     cases = sorted(glob.glob(os.path.join(cases_dir, "*.py")))
     total_all = len(cases)
@@ -216,7 +222,7 @@ def part_canonical(paths, quick, jobs):
     results = []
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
-            futs = {ex.submit(canonical_one, c, paths, tmpdir): c for c in picked}
+            futs = {ex.submit(canonical_one, c, paths, tmpdir, refpack): c for c in picked}
             for fut in concurrent.futures.as_completed(futs):
                 results.append((futs[fut],) + fut.result())
     finally:
@@ -233,7 +239,7 @@ def part_canonical(paths, quick, jobs):
     return detail, failed
 
 
-def part_canonical_o2(paths, quick, jobs):
+def part_canonical_o2(paths, quick, jobs, refpack=None):
     cases_dir = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
     cases = sorted(glob.glob(os.path.join(cases_dir, "*.py")))
     picked = subset(cases, 48) if quick else cases
@@ -242,7 +248,7 @@ def part_canonical_o2(paths, quick, jobs):
     eq = 0
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
-            futs = [ex.submit(canonical_o2_one, c, paths, tmpdir) for c in picked]
+            futs = [ex.submit(canonical_o2_one, c, paths, tmpdir, refpack) for c in picked]
             for fut in concurrent.futures.as_completed(futs):
                 try:
                     if fut.result():
@@ -389,14 +395,48 @@ def part_tests_run(paths, quick, jobs, target0=26):
 
 def main():
     ap = argparse.ArgumentParser(description="自举切换产物验收（R72）")
-    ap.add_argument("--artifacts", required=True, help="安装布局目录（bin/ + manifest.json）")
-    ap.add_argument("--json", required=True, help="验收结果 JSON 输出路径")
+    ap.add_argument("--artifacts", help="安装布局目录（bin/ + manifest.json）")
+    ap.add_argument("--json", help="验收结果 JSON 输出路径")
     ap.add_argument("--quick", action="store_true", help="快速子集（canonical 48 例 + e2e/io 12 例 + 抽样）")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--no-tests-run", action="store_true", help="跳过 tests/run build+run 抽样")
     ap.add_argument("--tests-run-target", type=int, default=26,
                     help="tests/run 抽样目标例数（-O0；-O2 取一半；0 = 全量 767，验收/CI 用）")
+    # opt-in stage0 参考包（默认关闭；也可用 SELFHOST_SWITCH_REF_CACHE）
+    ap.add_argument("--cache", "--ref-cache", dest="ref_cache", default=None,
+                    help="stage0 参考包缓存目录（验证模式 opt-in；预生成模式同 --cache）")
+    # 直接 CLI 预生成模式（供 tools/selfhost_asm_diff.sh 消费；继承 shell 环境）
+    ap.add_argument("--stage0", help="预生成模式的 stage0 路径")
+    ap.add_argument("--cases", help="预生成模式：用例目录（顶层 *.py）")
+    ap.add_argument("--out", help="预生成模式：输出目录（<basename>.ir/.asm）")
+    ap.add_argument("--opt", type=int, default=0, choices=(0, 1, 2),
+                    help="预生成模式的优化档（默认 0）")
+    ap.add_argument("--names", choices=("basename", "stem"), default="basename",
+                    help="预生成命名：basename=foo.py.ir（默认），stem=foo.ir")
+    ap.add_argument("--timeout", type=int, default=120, help="预生成单次 stage0 超时秒")
     args = ap.parse_args()
+
+    if args.cases or args.out:
+        if not (args.stage0 and args.cases and args.out):
+            say("selfhost_switch_verify: 预生成模式需要 --stage0/--cases/--out 同时给出")
+            return 2
+        try:
+            summary = _refs_pregen(args.stage0, args.cases, args.out,
+                                   cache_dir=args.ref_cache, jobs=args.jobs,
+                                   opt=args.opt, names=args.names,
+                                   timeout=args.timeout)
+        except (RefError, OSError) as e:
+            say("selfhost_switch_verify: %s" % e)
+            return 2
+        for name, detail in sorted(summary["failed"].items()):
+            say("FAIL %s: %s" % (name, detail))
+        say("pregen: %d/%d ok → %s（cache=%s, jobs=%d, opt=%d, names=%s）" % (
+            summary["ok"], summary["cases"], summary["out_dir"],
+            summary["cache_dir"] or "-", summary["jobs"], summary["opt"], summary["names"]))
+        return 0 if summary["fail"] == 0 else 1
+
+    if not args.artifacts or not args.json:
+        ap.error("验证模式需要 --artifacts 与 --json（或 --stage0/--cases/--out 走预生成）")
 
     art_dir = os.path.abspath(args.artifacts)
     paths, manifest = load_artifacts(art_dir)
@@ -405,6 +445,19 @@ def main():
         say("selfhost_switch_verify: artifacts 与 manifest 漂移：" + "; ".join(drift))
         say("  （--build 之后被替换/篡改？重新 bash tools/selfhost_switch.sh --build）")
         return 2
+
+    ref_cache = args.ref_cache or os.environ.get("SELFHOST_SWITCH_REF_CACHE") or None
+    refpack = None
+    if ref_cache:
+        try:
+            refpack = RefPack(paths["stage0"], ref_cache, root=ROOT,
+                              env_mode="contract", timeout=180)
+        except RefError as e:
+            say("selfhost_switch_verify: 参考包不可用: %s" % e)
+            return 2
+        say("[ref] stage0 参考包启用：%s（stage0 sha256=%s..）" % (
+            refpack.cache_dir, refpack.snapshot()["stage0_sha256"][:16]))
+
     jobs = max(1, args.jobs)
     iso = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     report = {
@@ -425,16 +478,20 @@ def main():
     ok = True
 
     say("[1/3] canonical -O0 契约口径（seed canonical asm/IR vs stage0 -O0，逐字节）")
-    d1, failed1 = part_canonical(paths, args.quick, jobs)
+    d1, failed1 = part_canonical(paths, args.quick, jobs, refpack)
     report["results"]["canonical_o0"] = d1
     say("      %d/%d PASS（全量 %d 例；fail_kinds=%s；%.1fs）" % (
         d1["pass"], d1["total"], d1["total_all"], d1["fail_kinds"], d1["duration_s"]))
+    if refpack is not None:
+        st = refpack.snapshot()
+        say("      ref cache: hit=%d miss=%d built=%d uncacheable=%d corrupt=%d" % (
+            st["hit"], st["miss"], st["built"], st["uncacheable"], st["corrupt"]))
     if failed1:
         say("      FAIL: " + ", ".join(failed1[:20]))
         ok = False
 
     say("[1b] M4 口径信息项：seed -O2 canonical asm vs stage0 -O2 asm（契约 env；不参与 PASS/FAIL）")
-    d1b = part_canonical_o2(paths, args.quick, jobs)
+    d1b = part_canonical_o2(paths, args.quick, jobs, refpack)
     report["results"]["canonical_o2_m4_info"] = d1b
     say("      %d/%d 逐字节相同；%d 失配（M4 回归窗口内的预期差额；%.1fs）" % (
         d1b["equal"], d1b["total"], d1b["diff"], d1b["duration_s"]))
@@ -466,6 +523,8 @@ def main():
                     say("      FAIL %s: %s" % (label, ", ".join(s["mismatch_cases"][:10])))
                     ok = False
 
+    report["ref_cache"] = (refpack.snapshot() if refpack is not None
+                           else {"enabled": False})
     report["ok"] = ok
     os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
     tmp = args.json + ".tmp"
