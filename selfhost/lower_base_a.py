@@ -24,6 +24,77 @@ def ty_opt_strip(ty: str) -> str:
         return oi
     return ty
 
+def tuple_elem_kind(ts: list[str]) -> int:
+    # stage0 list_kind（Tuple 分支）：元素 unknown→3 / 堆→1 / 标量→0；不同→2。
+    k: int = 3
+    i: int = 0
+    while i < len(ts):
+        t: str = ts[i]
+        o: int = 3
+        if t != "" and t != "unknown":
+            if is_heap(t) == 1:
+                o = 1
+            else:
+                o = 0
+        if i == 0:
+            k = o
+        elif o != k:
+            return 2
+        i += 1
+    return k
+
+def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # stage0 convert_to 的元组元素级重建（build_seq_vregs(is_tuple=true)）：
+    # 同元数定长 tuple 且元素类型有差异时逐元素 index.get.unchecked → coerce →
+    # tuple.new；新元组自己持有元素引用（fresh 值延迟 take，堆值 retain）。
+    fe: list[str] = tuple_elem_tys(from_ty)
+    te: list[str] = tuple_elem_tys(to_ty)
+    if len(fe) != len(te) or len(fe) == 0:
+        return v
+    if fe[len(fe) - 1] == "..." or te[len(te) - 1] == "...":
+        # 变长元组（tuple[T, ...]）不做元素级重建（stage0 同口径：variadic 跳过）。
+        return v
+    differs: int = 0
+    i: int = 0
+    while i < len(fe):
+        if fe[i] != te[i]:
+            differs = 1
+        i += 1
+    if differs == 0:
+        return v
+    kind: int = tuple_elem_kind(te)
+    # stage0 build_seq_vregs 两遍：先逐元素取原值（vreg 类型 = 源元素类型），
+    # 再按目标元素类型 coerce + 所有权记账（IR 行序逐字节同 stage0）。
+    raw: list[int] = []
+    i: int = 0
+    while i < len(fe):
+        iv: int = e_const_int(m, f, i)
+        raw.append(e_index_get_unchecked(m, f, v, iv, fe[i]))
+        i += 1
+    vals: list[int] = []
+    fresh_vals: list[int] = []
+    i = 0
+    while i < len(fe):
+        ev: int = coerce(m, f, raw[i], fe[i], te[i])
+        if kind != 0:
+            if fresh_take(f, ev) == 1:
+                fresh_vals.append(ev)
+            else:
+                evt: str = fn_vty(f, ev)
+                if is_heap(evt) == 1:
+                    rc_inc(m, f, ev)
+                elif evt == "unknown" or evt == "":
+                    rc_inc_unknown(m, f, ev)
+        vals.append(ev)
+        i += 1
+    tv: int = e_tuple_new(m, f, vals, to_ty)
+    rc_temp_push(m, f, tv)
+    i = 0
+    while i < len(fresh_vals):
+        rc_temp_take(m, f, fresh_vals[i])
+        i += 1
+    return tv
+
 def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 Lowerer::coerce 的逐分支移植（src/lower/expr_convert.cpp:273）。
     # 顺序与 stage0 一致：数值标量 → 类指针 → 容器洞 → unknown 域（float
@@ -85,7 +156,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if ty_is_dict_ty(from_ty) == 1 and ty_is_dict_ty(to_ty) == 1:
         return v
     if ty_is_tuple_ty(from_ty) == 1 and ty_is_tuple_ty(to_ty) == 1:
-        return v
+        # stage0 convert_to 0.359：同元数、元素类型不同的定长 tuple 转换必须
+        # 逐元素重建（机器字直通会让 int 位模式冒充 double/big 指针）。
+        return tuple_convert(m, f, v, from_ty, to_ty)
     # ── unknown 域（stage0 convert_to 的进出）──
     # float 进 unknown 要装箱（CPYFLOAT 表示），unknown 出 float 要解盒；
     # 其余 unknown 与非数值目标之间是机器字直通（stage0 coerce 同口径）。

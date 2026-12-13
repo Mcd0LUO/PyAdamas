@@ -33,6 +33,15 @@ def infer_join(a: str, b: str) -> str:
     # bool→int 合法，槽类型归一为 int。
     if a == b:
         return a
+    # R74 p0-c：`x = None` 绑定的 None 是**弱类型**（stage0 typecheck：后续具体
+    # 类型赋值把变量重新定型/升级 —— `rv = None; if f: rv = s` 的槽与 expr 类型
+    # 都变 str）。不处理会让 `rv is None` 分支里的 print 按 None 域发射
+    # （261_is_none_msgs：打印 "None" 而不是 "x"）。反向（具体类型再赋 None）
+    # 保持已绑定类型（None 赋值合法但不是重定型）。
+    if a == IR_NONE:
+        return b
+    if b == IR_NONE:
+        return a
     if (a == IR_INT and b == IR_BOOL) or (a == IR_BOOL and b == IR_INT):
         return IR_INT
     # 其余保持已绑定类型：float 变量赋 int 字面量需要 coerce（annotated 场景）；

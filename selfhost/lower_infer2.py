@@ -124,7 +124,16 @@ def lh_collect_cands(stmts: list[Node], cands: list[list[str]]) -> None:
             if len(tg) == 1 and len(vg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
                 lk: str = lh_lit_kind(vg[0])
                 if lk != "":
-                    if st.head == "AnnAssign" or len(vg[0].kids) == 0:
+                    if st.head == "AnnAssign":
+                        # R74 p0-c：**只有裸容器注解**（`x: list = []`）是可按
+                        # 使用点回填的洞；`x: list[T]` / `list[object]` 是显式
+                        # 锁定元素域（stage0 typecheck 不回填 —— 实测
+                        # `a: list[object] = []; a.append(1)` 仍 list[unknown]），
+                        # 回填会让槽/append heap 口径漂移（自环 list RC 崩溃）。
+                        an: list[Node] = maybe_grp(st, "annotation:")
+                        if len(an) == 1 and an[0].kind == "LEAF":
+                            lh_cand_add(cands, st.line, head_args(tg[0].head), lk)
+                    elif len(vg[0].kids) == 0:
                         lh_cand_add(cands, st.line, head_args(tg[0].head), lk)
         if k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
             j: int = 0
@@ -646,4 +655,3 @@ def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
     if t == "":
         t = ast_ty
     return t
-
