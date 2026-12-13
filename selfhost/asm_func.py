@@ -3,6 +3,10 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
+        ai += 1
+    emit1(st, "jmp", finish)
+    emit(st, full + ":")
     emit1(st, "movq", "%fs:pa_list_inline_pool@tpoff, %rax")
     emit1(st, "testq", "%rax, %rax")
     emit(st, "jz " + slow)
