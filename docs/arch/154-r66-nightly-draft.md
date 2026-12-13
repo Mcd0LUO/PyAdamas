@@ -265,6 +265,10 @@ bash tools/selfhost_asm_diff.sh build/lead/pyadamas tests/selfhost/asm_cases --c
 关键约定：
 
 - **不修改 checkall**：nightly 是纯调用者；checkall 的 `--merge --full` 语义变化会直接反映到 nightly。
+- **P0 盲区守卫（R73）**：T4 自举改动命中时 checkall 可选跑 `tools/p0_guard.py check`
+  （11 个 P0 最小复现的 stage0 基线 / wrapper 回退等价 / 自举直编已知错值基线；有 seed 即跑 ~4–5s，
+  无 seed 显式 SKIP，`CHECKALL_P0_GUARD=1` 现场构建）。与 `nightly_selfhost.sh --matrix` 的
+  767 例矩阵/P0 趋势互补：前者钉单例三口径，后者看全量趋势。
 - **base 只做记录**：T5 固定跑全套、不按改动面裁剪，`--base` 主要用于日志/JSON 里写清「相对哪条基线」。
 - **环境透传**：`BUILD_JOBS`、`CHECKALL_STRICT_GIT`、`PYADAMAS_TEST_JOBS` 以及其余 `CHECKALL_*` 都由 nightly
   显式导出/继承给 checkall；`--jobs` 等价于 checkall 的 `--jobs`。

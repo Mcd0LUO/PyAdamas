@@ -246,6 +246,40 @@ python3 tools/selfhost_fallback_matrix.py summary  --work build/r72-fallback
   `lowering_divergence`（pa lower 自身语义不同）与 `contract_mask`（契约口径掩盖生产默认语义）。
 - 退出码：0 正常（矩阵差异是数据不是失败）；`fallback` 抽样有不等为 1；环境/参数错误 2。
 
+## p0_guard.py —— P0 正确性盲区回归守卫（R73）
+
+口径/背景见 `docs/arch/165-r72-fallback-matrix.md` §4/§5。R72 的 17 例 P0（`-O2` 档 20 例）是
+「自举 seed 接受且可运行、但 stdout+rc 与 C++ 不同」的**静默错值**——自动回退按定义不触发。
+本工具用 `tests/run` 里 11 个 P0 最小复现钉三条判据：
+
+1. **stage0 基线**：C++ `stage0 build -O<N>` 产物 stdout+rc == 用例内嵌 `# --- expect ---`；
+2. **wrapper 回退等价**：`tools/pyadamas_selfhost.sh build`（先自举、失败/不等价回退 C++）
+   产物 stdout+rc == stage0（`type-tags` 指令的 contract_mask 用例除外，见下）；
+3. **自举直编基线**：seed canonical `.s` + cc(rt.o) 产物与 stage0 比，等于基线表
+   `KNOWN_DIRECT_BAD` 里的已知错值 = KNOWN（盲区仍在但没变差）；清单缩小 = FIXED（可更新基线）；
+   既不同也不在基线 = FAIL（新 P0 / 行为漂移，必须复核）。
+
+```bash
+python3 tools/p0_guard.py check  --stage0 build/lead/pyadamas --seed build/seed/seed --rt-o build/lead/rt.o
+python3 tools/p0_guard.py direct --opt 0 --stage0 ... --seed ... --rt-o ...   # 只列直编已知错值清单
+python3 tools/p0_guard.py direct --opt 2 ...                                  # -O2 档口径（R72 §5）
+python3 tools/p0_guard.py wrapper ...                                         # 只验回退等价
+python3 tools/p0_guard.py list                                                # 用例/归因/是否可回退
+python3 tools/p0_guard.py selftest                                            # 首差/expect 解析离线自检
+```
+
+- 前置：本树 stage0 构建 + `bash tools/selfhost_seed.sh --stage0 build/lead/pyadamas --out build/seed --skip-split-check`。
+- 默认 opt 档 `-O0`（canonical 口径，对应 R72 §4 的 17 例）；`--opt 2` 对应 §5 的 pa -O2 管线。
+- **checkall 接入（可选 gate）**：T4 自举改动命中时，checkall 会调用 `p0_guard.py check`（`gate_p0_guard`）：
+  有可用 seed 即跑（实测 ~4–5s）；没有 seed 时显式 `[SKIP] p0-guard`，置 `CHECKALL_P0_GUARD=1` 会现场
+  用 `selfhost_seed.sh` 构建到 `build/checkall/p0-guard/seed`（~45s，之后复用）。
+- 已知边界（负结论）：`# pyadamas: type-tags` 指令用例（`type_tags_repr_unknown.py` /
+  `type_tags_rc_object.py`）**wrapper 不会回退**——wrapper 的等价闸在 `TYPE_TAGS=0` 契约 env 下比 asm，
+  源码没有 `isinstance` 时不触发按需类型标签，pa asm 与 C++ 契约 asm 逐字节相同 → 静默放行。
+  p0_guard 把这 2 例标成 KNOWN-NO-FALLBACK（只断言 wrapper == 直编，即同样错），并在 `check` 里计入
+  「不可回退」清单；这类盲区只能靠修 pa 或让 wrapper 感知用例级开关来消除。
+- 退出码：0 = 全部 PASS/KNOWN/FIXED；1 = 有 FAIL；2 = 环境/参数错误。
+
 ## selfhost_cli_e2e.py —— 自举前端用户 CLI 端到端验收（R72）
 
 口径见 `docs/arch/166-r72-selfhost-cli.md`。对 seed（stage0 编 L5 得到的自举二进制）验证用户 CLI：
