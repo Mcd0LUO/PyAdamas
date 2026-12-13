@@ -411,3 +411,29 @@ def ty_sort_desc_d(t: str, depth: int) -> str:
         return s
     # 定宽整数/类/bytes/unknown 等：stage0 default 编码 x（机器字比较）。
     return "x"
+
+
+def sorted_norm_ty(st: str) -> str:
+    # R73 B13：sorted(str)/sorted(unknown) 的排序输入类型 = stage0 seq_as_list
+    # 物化后的 list[str]/list[unknown]（其余类型原样）。
+    if st == IR_STR:
+        return "list[str]"
+    if st == "unknown":
+        return "list[unknown]"
+    return st
+
+
+def sorted_src_value(m: IrMod, f: IrFn, env: Env, arg: Node, st: str) -> int:
+    # sorted 输入求值：str/unknown 先物化成 list（新堆 list 进临时栈）；其余沿用
+    # lower_set.sorted_input_val（set → keys 列表）。
+    if st == IR_STR:
+        v: int = gen_expr(m, f, env, arg)
+        r: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
+        rc_temp_push_borrowed(m, f, r)
+        return r
+    if st == "unknown":
+        v2: int = gen_expr(m, f, env, arg)
+        r2: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [v2])
+        rc_temp_push_borrowed(m, f, r2)
+        return r2
+    return sorted_input_val(m, f, env, arg)

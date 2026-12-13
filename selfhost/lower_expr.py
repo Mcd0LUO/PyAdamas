@@ -896,6 +896,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if len(sd0) != 1:
                     unsup("sorted argument count")
                 std0: str = sorted_input_ty(m, env, sd0[0])
+                # R73 B13：sorted(str) → list[str]、sorted(unknown) → list[unknown]
+                #（stage0 seq_as_list 的物化口径；元素洞在运行时按 unknown 比较）。
+                if std0 == "unknown":
+                    return "list[unknown]"
+                if std0 == IR_STR:
+                    return "list[str]"
                 # R56 covunk：sorted 的结果类型 = 实参列表类型（元素 kind 按
                 # sorted_kind_ty 补第 2 实参）。
                 # R62 T-COV B17：tuple 入参（运行期同表示）结果类型 list[元素]。

@@ -322,7 +322,7 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                        "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
 
 # R49：unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
-GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set", "pa_repr_tuple"]
+GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set", "pa_repr_tuple", "pa_hash_value"]
 # R59 m4-parity：lang_gaps 运行期入口（stage0 RtFn -O0 普通 ABI 直调）：入口
 # 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
 GENERIC_RTS += ["pa_lang_gaps_enable", "pa_method_register"]

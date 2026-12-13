@@ -137,6 +137,11 @@ def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
 
 
 def gen_isinstance_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R73 B13：静态类型 unknown 的接收者走运行期标签探针
+    #（stage0 builtin_reflect.cpp 的 unknown 分支；实现见 lower_builtin3）。
+    iprobe: int = isinstance_unknown_probe(m, f, env, n)
+    if iprobe >= 0:
+        return iprobe
     r: int = isinstance_args(m, env, n)
     if r < 0:
         unsup("isinstance on non-static type domain")
@@ -746,9 +751,6 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
             unsup("type() of unmodeled type domain")
         return "type"
     if cnm == "id":
-        ida: list[Node] = maybe_grp(n, "args:")
-        if len(ida) != 1:
-            unsup("id argument count")
         return IR_INT
     if cnm == "tuple":
         return tuple_ctor_ret_ty(m, env, n)
@@ -804,6 +806,9 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     # R63 B02：定宽整数显式转换 cast_i8/…/cast_u64（stage0 builtin cast_*）。
     if cnm[0:4] == "cast":
         return cast_ir_ty(cnm)
+    mty: str = builtin_misc_ty_ext(m, env, n, cnm)
+    if mty != "":
+        return mty
     unsup("call to unknown function " + cnm)
     return ""
 
@@ -813,10 +818,6 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_isinstance_call(m, f, env, n)
     if cnm == "type":
         return gen_type_call(m, f, env, n)
-    if cnm == "id":
-        return gen_id_call(m, f, env, n)
-    if cnm == "tuple":
-        return gen_tuple_ctor(m, f, env, n)
     if cnm == "zip":
         return gen_zip_call(m, f, env, n)
     if cnm == "min":
@@ -841,6 +842,9 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_reversed_call(m, f, env, n)
     if cnm[0:4] == "cast":
         return gen_cast_call(m, f, env, n, cnm)
+    mex: int = gen_builtin_misc_ext(m, f, env, n, cnm)
+    if mex >= 0:
+        return mex
     unsup("call to unknown function " + cnm)
     return 0
 

@@ -1129,6 +1129,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args8) != 1:
             unsup("sorted argument count")
         st8: str = sorted_input_ty(m, env, args8[0])
+        # R73 B13：sorted(str)/sorted(unknown) 按 seq_as_list 物化后的类型排序。
+        st8n: str = sorted_norm_ty(st8)
         rev8: int = 0
         keyn8: Node = Node()
         hask8: int = 0
@@ -1157,14 +1159,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 else:
                     unsup("sorted reverse value")
             ig8 += 1
-        sv8: int = sorted_input_val(m, f, env, args8[0])
+        sv8: int = sorted_src_value(m, f, env, args8[0], st8)
         if hask8 == 1:
             # R62 T-COV B17：sorted(key=) —— 先按 key 建键表，再 pa_list_sorted_by。
-            et8: str = sk_seq_elem_ty(st8)
+            et8: str = sk_seq_elem_ty(st8n)
             if et8 == "":
                 unsup("sorted on " + st8)
-            out8: str = st8
-            if ty_is_list_ty(st8) == 0:
+            out8: str = st8n
+            if ty_is_list_ty(st8n) == 0:
                 out8 = "list[" + et8 + "]"
             kinfo8: list[str] = ["unknown", "unknown", "-1", "0"]
             sk_key_info(m, env, keyn8, et8, kinfo8)
@@ -1186,10 +1188,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return r8k
         kind8: int = 0
         keytxt8: str = ""
-        out8b: str = st8
-        if ty_is_list_ty(st8) == 1:
-            kind8 = sorted_kind_ty(st8)
-            keytxt8 = sorted_key_text(st8)
+        out8b: str = st8n
+        if ty_is_list_ty(st8n) == 1:
+            kind8 = sorted_kind_ty(st8n)
+            keytxt8 = sorted_key_text(st8n)
         elif ty_is_tuple_ty(st8) == 1:
             # R62 T-COV B17：sorted(tuple) —— stage0 seq_as_list 直接把 tuple
             # 交给 pa_sorted_list（运行期 tuple/list 同表示），结果 list[元素]。

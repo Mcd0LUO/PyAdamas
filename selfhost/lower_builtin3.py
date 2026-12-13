@@ -370,3 +370,156 @@ def type_attr_target(fn0: Node) -> str:
     if tb0.kind == "LEAF" and tb0.head[0:5] == "Name(":
         return type_value_name(head_args(tb0.head))
     return ""
+
+
+def isinstance_unknown_probe(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R73 B13：isinstance(unknown, 内建类型名) 的运行期标签探针（stage0
+    # builtin_reflect.cpp 的 unknown 分支；契约口径 PYADAMAS_TYPE_TAGS=0）。
+    # 返回 -1 = 不归此路径（调用方走静态折叠/fail-closed）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2:
+        return -1
+    if expr_type(m, env, args[0]) != "unknown":
+        return -1
+    tn: Node = args[1]
+    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
+        return -1
+    tag: str = head_args(tn.head)
+    fnp: str = ""
+    if tag == "str":
+        fnp = "pa_is_str"
+    elif tag == "list" or tag == "tuple":
+        fnp = "pa_is_seq"
+    elif tag == "dict":
+        fnp = "pa_is_dict"
+    elif tag == "complex":
+        fnp = "pa_is_complex"
+    elif tag == "float":
+        fnp = "pa_any_is_float"
+    if fnp == "":
+        return -1
+    obj: int = gen_expr(m, f, env, args[0])
+    return e_call_rt(m, f, fnp, IR_BOOL, [obj])
+def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
+    # R73 B13 余项：id()/tuple()/hash()/any()/all() 的静态结果类型（分派扩展；
+    # 由 lower_builtin2 的 builtin_misc_ty 在 fallback 前调用）。
+    if cnm == "id":
+        return IR_INT
+    if cnm == "tuple":
+        return tuple_ctor_ret_ty(m, env, n)
+    if cnm == "any" or cnm == "all":
+        return IR_BOOL
+    if cnm == "hash":
+        return IR_INT
+    return ""
+
+
+def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
+    # R73 B13 余项：id/tuple/hash/any/all 的降级分派（-1 = 不归此路径）。
+    if cnm == "id":
+        return gen_id_call(m, f, env, n)
+    if cnm == "tuple":
+        return gen_tuple_ctor(m, f, env, n)
+    if cnm == "any":
+        return gen_anyall_call(m, f, env, n, 1)
+    if cnm == "all":
+        return gen_anyall_call(m, f, env, n, 0)
+    if cnm == "hash":
+        return gen_hash_call(m, f, env, n)
+    return -1
+
+
+def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_reflect.cpp hash()：float → pa_hash_f64；int/bool →
+    # pa_hash_value(kind=0)、str → kind=1；unknown 动态探测 kind=-1。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("hash argument count")
+    at: str = expr_type(m, env, args[0])
+    av: int = gen_expr(m, f, env, args[0])
+    if at == IR_FLOAT:
+        return e_call_rt(m, f, "pa_hash_f64", IR_INT, [av])
+    kind: int = -1
+    if at == IR_INT or at == IR_BOOL:
+        kind = 0
+    elif at == IR_STR:
+        kind = 1
+    elif at != "unknown":
+        unsup("hash of " + at)
+    kk: int = e_const_int(m, f, kind)
+    return e_call_rt(m, f, "pa_hash_value", IR_INT, [kk, av])
+
+
+def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
+    # stage0 aggregate_reduce.cpp lower_anyall：短路迭代 any/all。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("any/all argument count")
+    seq_ty: str = expr_type(m, env, args[0])
+    elem_ty: str = seq_elem_ty_l(seq_ty)
+    conv: int = -1
+    if seq_ty == "bytes":
+        sv0: int = gen_expr(m, f, env, args[0])
+        conv = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [sv0])
+        rc_temp_push(m, f, conv)
+        seq_ty = "list[int]"
+        elem_ty = IR_INT
+    elif seq_ty == IR_STR:
+        sv1: int = gen_expr(m, f, env, args[0])
+        conv = e_call_rt(m, f, "pa_str_to_list", "list[str]", [sv1])
+        rc_temp_push(m, f, conv)
+        seq_ty = "list[str]"
+        elem_ty = IR_STR
+    if ty_is_range_ty(seq_ty) == 1 or generator_elem_ty(seq_ty) != "":
+        unsup("any/all on range/generator")
+    seq: int = -1
+    if conv >= 0:
+        seq = conv
+    else:
+        seq = gen_expr(m, f, env, args[0])
+    seq_slot: int = fn_slot_new(f, seq_ty)
+    e_store_slot(m, f, seq_slot, seq)
+    nv: int = e_len(m, f, seq)
+    n_slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, n_slot, nv)
+    idx_slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx_slot, e_const_int(m, f, 0))
+    result: int = fn_slot_new(f, IR_BOOL)
+    init: int = 0
+    if is_any == 0:
+        init = 1
+    e_store_slot(m, f, result, e_const_bool(m, f, init))
+    cond: int = fn_new_block(f, "anyall.cond")
+    body: int = fn_new_block(f, "anyall.body")
+    incr: int = fn_new_block(f, "anyall.incr")
+    stop: int = fn_new_block(f, "anyall.stop")
+    end: int = fn_new_block(f, "anyall.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    cv: int = e_load_slot(m, f, idx_slot, IR_INT)
+    nvv: int = e_load_slot(m, f, n_slot, IR_INT)
+    cc: int = e_cmp(m, f, "lt", cv, nvv)
+    e_branch(m, f, cc, body, end)
+    fn_switch(f, body)
+    sv: int = e_load_slot(m, f, seq_slot, seq_ty)
+    iv: int = e_load_slot(m, f, idx_slot, IR_INT)
+    ev: int = -1
+    if ty_is_dict_ty(seq_ty) == 1 or ty_is_set_ty(seq_ty) == 1:
+        ev = e_call_rt(m, f, "pa_dict_key_at", elem_ty, [sv, iv])
+    else:
+        ev = e_index_get(m, f, sv, iv, elem_ty)
+    if is_any == 1:
+        e_branch(m, f, ev, stop, incr)
+    else:
+        e_branch(m, f, ev, incr, stop)
+    fn_switch(f, stop)
+    e_store_slot(m, f, result, e_const_bool(m, f, is_any))
+    e_jump(m, f, end)
+    fn_switch(f, incr)
+    iv2: int = e_load_slot(m, f, idx_slot, IR_INT)
+    one: int = e_const_int(m, f, 1)
+    nv2: int = e_bin(m, f, "add", iv2, one)
+    e_store_slot(m, f, idx_slot, nv2)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    return e_load_slot(m, f, result, IR_BOOL)
