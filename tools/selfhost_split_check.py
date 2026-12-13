@@ -669,7 +669,12 @@ POST_SPLIT_EDITS = {
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
                "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
-               "6adeb1a26fe909e4"),
+               "R74 M4 向量化模板 D（asm_o2_vec.py 段内增补，无新段/无重排）：模板 D = "
+               "enumerate 序列归约（j 副本槽/取值副本槽判据 + kind/affine/base 守卫 "
+               "+ jvec 物化 + int 乘重建 + paddq 归约，SSE2 2-lane + AVX2 4-lane）；"
+               "逐字节复刻 stage0；-O0 零调用、canonical 674,953 行不变；M4 569->570"
+               "（+1，零新增失配）",
+               "632ff1e7eedae66b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
