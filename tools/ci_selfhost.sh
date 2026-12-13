@@ -349,7 +349,7 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 THRESH_JSON=$OUT/thresholds.json
 THRESH_OK=0
-if [ ${#FAILED[@]} -eq 0 ]; then
+if [ "$MATRIX" -eq 1 ] && [ ${#FAILED[@]} -eq 0 ]; then
   T=$(nowms)
   if CI_OUT="$OUT" CI_MATRIX_WORK="$MATRIX_WORK" CI_BASELINE="$BASELINE" \
      CI_MIN_ACCEPT_RATE="$MIN_ACCEPT_RATE" CI_MAX_P0="$MAX_P0" \
@@ -463,8 +463,10 @@ PY
     emit "[FAIL] selfhost-thresh（阈值超限；见 $THRESH_JSON）"
     FAILED+=(thresholds)
   fi
+elif [ "$MATRIX" -eq 0 ]; then
+  emit "[SKIP] selfhost-thresh（--no-matrix：不做阈值判定，本地快跑口径）"
 else
-  emit "[SKIP] selfhost-thresh（前置步骤失败或无矩阵数据）"
+  emit "[SKIP] selfhost-thresh（前置步骤失败）"
 fi
 
 # ══════════════════════════════════════════════════════════════════════
