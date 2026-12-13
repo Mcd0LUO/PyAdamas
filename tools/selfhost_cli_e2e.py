@@ -142,6 +142,8 @@ def main(argv=None):
     if os.path.isfile(rt):
         env["PYADAMAS_RT_O"] = rt
     env["TMPDIR"] = tmpdir
+    # R73 模块编译链：模块 .o 缓存（跨用例复用；大小/mtime+内容哈希为键）。
+    env["PYADAMAS_MODCACHE"] = mkdir(os.path.join(work, "modcache"))
 
     T0 = time.time()
     print("selfhost_cli_e2e: seed=" + seed)
@@ -150,7 +152,8 @@ def main(argv=None):
     print("                   rt.o=" + (rt if os.path.isfile(rt) else "<未找到>"))
     fails = []
     counts = dict(scan=0, candidates=0, accepted_pass=0, skipped_module=0,
-                  divergences=0, rejected_pass=0, meta_pass=0, meta_fail=0)
+                  module_pass=0, divergences=0, rejected_pass=0, meta_pass=0,
+                  meta_fail=0)
 
     def fail(kind, name, detail):
         fails.append(dict(kind=kind, case=name, detail=detail))
@@ -252,8 +255,42 @@ def main(argv=None):
             asm_text = af.read()
         asm_lines = asm_text.count(chr(10))
         if has_module_refs(asm_text):
-            skipped_module.append(name)
-            counts["skipped_module"] += 1
+            # R73：模块编译链（纯 Python stdlib/用户模块）已实现 -> 真正 build。
+            # rc=3 仍是显式 fail-closed 回退信号（模块链不支持的形态），记 skipped。
+            seed_bin = os.path.join(bin_dir, "m%03d.bin" % processed)
+            ref_bin = os.path.join(ref_dir, "m%03d.bin" % processed)
+            r = run([seed, "build", "-O0", "-o", seed_bin, base], timeout=600,
+                    cwd=ROOT, env=env)
+            if r["rc"] == 3:
+                skipped_module.append(dict(rel=name, err=firstline(r["err"])))
+                counts["skipped_module"] += 1
+                continue
+            if r["rc"] != 0:
+                fail("build-module", name, "rc=" + str(r["rc"]) + " " + firstline(r["err"]))
+                continue
+            rr = run([stage0, "build", "-O0", "-o", ref_bin, base], timeout=300, cwd=ROOT)
+            if rr["rc"] != 0:
+                fail("ref-build-module", name, firstline(rr["err"]))
+                continue
+            sr = run([seed_bin], timeout=120, cwd=ROOT, stdin_data=b"")
+            cr = run([ref_bin], timeout=120, cwd=ROOT, stdin_data=b"")
+            same_mod = (sr["rc"] == cr["rc"] and sr["out"] == cr["out"])
+            if same_mod:
+                accepted_pass.append(dict(rel=name, asm_lines=asm_lines,
+                                          out_bytes=len(sr["out"]), rc=sr["rc"],
+                                          module=True))
+                counts["accepted_pass"] += 1
+                counts["module_pass"] += 1
+                print("  ok   " + name + "（module chain；stdout=" + str(len(sr["out"])) +
+                      "B rc=" + str(sr["rc"]) + "）")
+            else:
+                divergences.append(dict(rel=name, module=True,
+                                        build_rc=[sr["rc"], cr["rc"]],
+                                        run_rc=[sr["rc"], cr["rc"]],
+                                        build_stdout_eq=same_mod,
+                                        run_stdout_eq=same_mod))
+                counts["divergences"] += 1
+                print("  DIFF " + name + "（module chain；stdout_eq=" + str(same_mod) + "）")
             continue
         seed_bin = os.path.join(bin_dir, "a%03d.bin" % processed)
         ref_bin = os.path.join(ref_dir, "a%03d.bin" % processed)
