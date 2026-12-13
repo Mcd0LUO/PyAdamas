@@ -628,6 +628,11 @@ def licm_function(f: IRFunc, n_globals: int) -> list[int]:
     # R61：C++ licm_function 对生成器函数整函数跳过（fn.is_generator）。
     if licm_is_generator(f) == 1:
         return [0, 0, 0, 0]
+    # R75：C++ 同一判据还包含 fn.has_handlers（老 setjmp try/finally 等没有 eh.*
+    # 标记、但 has_handlers=1 的函数整函数跳过 LICM）。真实标志优先（-O2 由
+    # lower_handler_flags 进程内交接），退化到文本口径（eh.* / setjmp+try.* 块名）。
+    if ir_func_has_handlers(f) == 1:
+        return [0, 0, 0, 0]
     # has_handlers：canonical IR 里出现 eh.* 即含保护区（C++ 直接跳过整函数）。
     b: int = 0
     while b < len(f.blocks):

@@ -862,7 +862,9 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
         ii: int = 0
         while ii < len(insts):
             op: str = insts[ii].op
-            if op == "eh.landing.pad" or op == "eh.end":
+            # R75 realign-exc：stage0 opt/forward.cpp prune_unreachable 的根集合补
+            # EhBegin（finally 正常出口整体不可达时，嵌套 try 的保护区要成组保留）。
+            if op == "eh.landing.pad" or op == "eh.end" or op == "eh.begin":
                 if reach[b] == 0:
                     reach[b] = 1
                     work.append(b)

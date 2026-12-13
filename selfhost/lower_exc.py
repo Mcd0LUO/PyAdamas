@@ -407,6 +407,9 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
                pf: int) -> None:
     # stage0 Lowerer::lower_try_zero_cost：外层只跑 finally；内层才分派
     # handler 和 else。landing pad 只做 EhLand + EhLeave + 水位清理。
+    # stage0：函数里只要有一条零开销 try，IR 函数就置 has_handlers（槽提升/
+    # 序言清零/循环优化的 hazard 门禁与老路径同口径；ifconv 等 pass 因此整函数跳过）。
+    f.has_handlers = 1
     hnames: list[str] = []
     hbodies: list[list[Node]] = []
     htypes: list[Node] = []

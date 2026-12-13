@@ -445,7 +445,7 @@ POST_SPLIT_EDITS = {
                "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
                "c2c80446fa96f042",
                "R75 realign-exc: 新增 lower_exc.py 段（stage0 lower/exc.cpp 异常展开重写移植：collect_zero_cost_tries 形状判定 + lower_try 分派 + lower_except_dispatch + lower_finally 双变体 + lower_try_zero_cost）；lower_raise/lower_stmt2 的 raise 重写与 emit_cleanup_exits 新口径；删除 early_fin_blocks/relocate_early_fin；lower_mod 异常段移出",
-               "2083d86dd19f85c3"),
+               "e24b1db1e66d4473"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
