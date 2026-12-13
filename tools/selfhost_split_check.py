@@ -619,8 +619,8 @@ POST_SPLIT_EDITS = {
                "运行时名取符号；非入口 pa_has_del_classes 发 weak。入口（canonical 572）"
                "发射文本逐字节不变；另修 canonical 质量债：move_fp 的 GPR 提升槽"
                "（unknown 槽）按位 movq、float 返回类型 + unknown vreg 的 %xmm0 位搬"
-               "（原 any_callback_float_ret 的 movsd 操作数类型错误）；gen_return 移入 "
-               "asm_sort.py 保 asm_emit <=1200 行",
+               "（原 any_callback_float_ret 的 movsd 操作数类型错误）；asm_emit 行限："
+               "压缩既有注释回 1198 行（不搬段）",
                "aa459e506e2d6569"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
