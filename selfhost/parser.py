@@ -61,6 +61,9 @@ class Node:
     # lineno；自举 AST 把多分支存在同一节点，canonical lower 需要它复刻 @行号）。
     # dump_node 不读，ast 输出仍逐字节一致。
     branch_lines: list[int]
+    # R74：exc_types 原为隐式字段（只在 __init__ 里赋值）。哨兵初值需要它是
+    # 已声明字段（隐式字段的类型推断只认字面量/形参/局部名，不认模块级全局名）。
+    exc_types: list[Node]
     def __init__(self) -> None:
         self.kind = ''
         self.head = ''
@@ -70,27 +73,32 @@ class Node:
         self.groups = []
         self.args_info = []
         self.defaults = []
-        self.kw_defaults = []
-        self.dec_exprs = []
-        self.imp_names = []
+        # R74 T-SPEED：只在「整体赋值」路径出现的四个列表字段（kw_defaults/
+        # dec_exprs/imp_names/elsebody/decorators，全 selfhost 无 .append）共享
+        # 同一个空列表哨兵：省掉每个 AST 节点的 5 次空列表分配（L5 自编译
+        # 一次 ~60 万节点 → ~300 万次分配）。读取侧只用 len/迭代/下标，语义
+        # 与各自新建空列表逐位相同；任何整表赋值都会替换掉哨兵。
+        self.kw_defaults = EMPTY_NODE_L
+        self.dec_exprs = EMPTY_NODE_L
+        self.imp_names = EMPTY_STR_L
         # R29 typecheck：语句物理行 / 形参注解 / try-else 体 / class 装饰器；
         # dump_node 不读这些字段，ast 输出仍逐字节一致。
         self.line = 0
         self.pannot = []
-        self.elsebody = []
-        self.decorators = []
+        self.elsebody = EMPTY_NODE_L
+        self.decorators = EMPTY_NODE_L
         # R31 typecheck：match case 的原始模式 token 文本（空格连接，typecheck 侧
         # 重新 lex 后做模式语义检查）。dump_node 不读，ast 输出仍逐字节一致。
-        self.patterns = []
-        self.pat_lines = []
-        self.branch_lines = []
+        self.patterns = EMPTY_STR_L
+        self.pat_lines = EMPTY_INT_L
+        self.branch_lines = EMPTY_INT_L
         # R36：float 字面量的全精度十进制文本（17 位有效数字，可精确回转）。
         # dump_node 不读，ast 输出不变；canonical lower 需要它生成 const.float。
         self.ftext = ''
         # R38 G15：try 的每个 except 子句的异常类型表达式（Name / Tuple）。
         # dump_node 不读（stage0 ast dump 也不显示 except 类型），ast 输出不变；
         # canonical lower 需要它生成 pa_exc_matches 的类型名。
-        self.exc_types = []
+        self.exc_types = EMPTY_NODE_L
         # R59 m4-parity：dataclass 合成方法标记（prescan 用：合成的 __eq__ 第二
         # 形参在 stage0 typecheck 里是 unknown 域）。dump_node 不读，ast 不变。
         self.dc_synth = 0
@@ -103,6 +111,33 @@ class ArgRec:
         self.name = ''
         self.kind = ''
         self.ann = Node()
+
+# R74 T-SPEED：Node 的只整体赋值的列表字段共享的只读空列表哨兵。
+# 必须在任何 Node() 调用之前初始化（模块顶层顺序在类定义之后、函数调用之前）。
+EMPTY_NODE_L: list[Node] = []
+EMPTY_STR_L: list[str] = []
+EMPTY_INT_L: list[int] = []
+
+# R74 T-SPEED：写时复制（COW）追加。带哨兵的字段用 push_* 追加：第一次
+# 追加时换成真正的单元素列表，之后原地 append。**不要**在这些字段上直接
+# 调 .append（会写穿到所有节点共享的哨兵）。
+def push_node(lst: list[Node], v: Node) -> list[Node]:
+    if lst is EMPTY_NODE_L:
+        return [v]
+    lst.append(v)
+    return lst
+
+def push_str(lst: list[str], v: str) -> list[str]:
+    if lst is EMPTY_STR_L:
+        return [v]
+    lst.append(v)
+    return lst
+
+def push_int(lst: list[int], v: int) -> list[int]:
+    if lst is EMPTY_INT_L:
+        return [v]
+    lst.append(v)
+    return lst
 
 def make_arg(name: str, kind: str) -> ArgRec:
     a: ArgRec = ArgRec()

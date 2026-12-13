@@ -178,7 +178,7 @@ class Parser:
 
     def parse_if(self) -> Node:
         n: Node = new_node('IF', 'If')
-        n.branch_lines.append(self.cur().line)
+        n.branch_lines = push_int(n.branch_lines, self.cur().line)
         self.adv()
         while True:
             cond: Node = self.parse_namedexpr()
@@ -187,7 +187,7 @@ class Parser:
             one_group(n, 'branch(test):', cond)
             add_group(n, 'body:', body)
             if self.at('elif'):
-                n.branch_lines.append(self.cur().line)
+                n.branch_lines = push_int(n.branch_lines, self.cur().line)
                 self.adv()
                 continue
             if self.at('else'):
@@ -254,7 +254,7 @@ class Parser:
                     self.adv()
                     ename = self.expect('NAME').text
             self.expect(':')
-            n.exc_types.append(etype)
+            n.exc_types = push_node(n.exc_types, etype)
             add_group(n, 'except ' + ename + ':', self.parse_suite())
         if self.at('else'):
             self.adv()
@@ -558,8 +558,8 @@ class Parser:
                     raise ValueError('unterminated case pattern')
                 pat_toks.append(self.cur().text)
                 self.adv()
-            n.patterns.append(' '.join(pat_toks))
-            n.pat_lines.append(case_line)
+            n.patterns = push_str(n.patterns, ' '.join(pat_toks))
+            n.pat_lines = push_int(n.pat_lines, case_line)
             guard: str = 'no'
             if self.at('if'):
                 self.adv()
