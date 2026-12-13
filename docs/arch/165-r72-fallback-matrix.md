@@ -263,12 +263,18 @@ R73 把 §4.1–§4.4 的最小复现、§5 的 -O2 档 3 例，以及同族的�
 seed = `tools/selfhost_seed.sh` 由同一 stage0 编 L5；命令见 §7）：
 
 - stage0 `-O0`：**11/11** 与 expect 全等（C++ 基线 PASS；新用例进套件后 **848 ran ok / 0 失败**）。
-- wrapper（`-O0`，自动回退）：**11/11** stdout+rc == stage0；其中 **9 例回退命中**，2 例
-  `type-tags` 指令用例**未回退**（KNOWN-NO-FALLBACK，输出 == 直编错值，见负结论 1）。
+- wrapper（`-O0`，自动回退）：**11/11** stdout+rc == stage0。回退命中 **6 例**（P0-1/2/3/4 +
+  装饰器 + 自环 RC）；bytes/float/divmod 的 3 例在 `-O0` 档直编本来就对、不需要回退；
+  2 例 `type-tags` 指令用例**未回退**（KNOWN-NO-FALLBACK，输出 == 直编错值，见负结论 1）。
+- wrapper（`-O2`，自动回退，另测）：**11/11** stdout+rc == stage0；回退命中 **9 例**，
+  仍余 2 例 `type-tags` 未回退。
 - 自举直编：`-O0` 档 **8 例** 命中已知错值基线、3 例（bytes/float/divmod）通过；
   `-O2` 档 **11/11** 命中已知错值基线（含 §5 新增 3 例）。
-- checkall 接入：T4 自举改动命中时 `gate_p0_guard`（有 seed 即跑 ~10–15s；无 seed 显式
+- checkall 接入：T4 自举改动命中时 `gate_p0_guard`（有 seed 即跑，实测 **4.32s**；无 seed 显式
   `[SKIP] p0-guard`，`CHECKALL_P0_GUARD=1` 现场构建 seed ~45s，之后复用）；T5 自举 lane 一并带上。
+  实测（本树，`--merge --light --base 58853a2f`，人为加一个 `selfhost/*.py` 未跟踪文件强制命中 T4）：
+  T4 五项 + p0-guard 全 PASS，汇总 `TOTAL 7:25.08`、`结果：全部通过`；无 T4 的同一改动面
+  （`--merge --light`）为 T0 only：`suite 848 ran ok / 0 失败`、`TOTAL 1:20.72`、全部通过。
 
 **负结论 1（结构性缺口）**：wrapper 的等价闸在 `TYPE_TAGS=0` 契约 env 下比 asm，**不能覆盖
 `# pyadamas: type-tags` 用例级开关的 2 例 contract_mask**：源码没有 `isinstance` 时 stage0

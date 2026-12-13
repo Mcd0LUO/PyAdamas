@@ -970,7 +970,7 @@ gate_selfhost_io() {
 #   ① stage0 -O0 输出 == 用例内嵌 expect（C++ 基线）；
 #   ② wrapper（先自举、失败/不等价回退 C++）== stage0（回退等价）；
 #   ③ 自举直编（seed canonical + cc）的已知错值清单只减不增（基线在 p0_guard.py）。
-# 触发：T4 自举改动命中；有可用 seed 即跑（~10-15s）。无 seed 时显式 SKIP，
+# 触发：T4 自举改动命中；有可用 seed 即跑（实测 ~4-5s）。无 seed 时显式 SKIP，
 # 置 CHECKALL_P0_GUARD=1 可现场构建 seed（~45s，复用 build/checkall/p0-guard/seed）。
 P0_GUARD_DIR=$ROOT/build/checkall/p0-guard
 p0_guard_seed() {
@@ -1370,7 +1370,7 @@ merge_print_plan() {
         [ "$TIER4_E2E" -eq 1 ]   && echo "                 - 端到端（selfhost_e2e.sh）                触发：${TIER_WHY[T4-E2E]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_IO" -eq 1 ]    && echo "                 - I/O e2e（selfhost_io_e2e.sh）            触发：${TIER_WHY[T4-IO]:-${TIER_WHY[T4-ALL]:-}}"
         if [ "${CHECKALL_P0_GUARD:-0}" = "1" ] || p0_guard_seed >/dev/null 2>&1; then
-            echo "                 - P0 盲区守卫（p0_guard.py check：stage0 基线 + wrapper 等价 + 直编已知错值基线；~10-15s）触发：T4 自举改动"
+            echo "                 - P0 盲区守卫（p0_guard.py check：stage0 基线 + wrapper 等价 + 直编已知错值基线；实测 ~4-5s）触发：T4 自举改动"
         else
             echo "                 - P0 盲区守卫（p0_guard.py check）[无可用 seed：显式 SKIP；CHECKALL_P0_GUARD=1 现场构建] 触发：T4 自举改动"
         fi

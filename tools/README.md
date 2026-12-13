@@ -271,7 +271,7 @@ python3 tools/p0_guard.py selftest                                            # 
 - 前置：本树 stage0 构建 + `bash tools/selfhost_seed.sh --stage0 build/lead/pyadamas --out build/seed --skip-split-check`。
 - 默认 opt 档 `-O0`（canonical 口径，对应 R72 §4 的 17 例）；`--opt 2` 对应 §5 的 pa -O2 管线。
 - **checkall 接入（可选 gate）**：T4 自举改动命中时，checkall 会调用 `p0_guard.py check`（`gate_p0_guard`）：
-  有可用 seed 即跑（~10–15s）；没有 seed 时显式 `[SKIP] p0-guard`，置 `CHECKALL_P0_GUARD=1` 会现场
+  有可用 seed 即跑（实测 ~4–5s）；没有 seed 时显式 `[SKIP] p0-guard`，置 `CHECKALL_P0_GUARD=1` 会现场
   用 `selfhost_seed.sh` 构建到 `build/checkall/p0-guard/seed`（~45s，之后复用）。
 - 已知边界（负结论）：`# pyadamas: type-tags` 指令用例（`type_tags_repr_unknown.py` /
   `type_tags_rc_object.py`）**wrapper 不会回退**——wrapper 的等价闸在 `TYPE_TAGS=0` 契约 env 下比 asm，

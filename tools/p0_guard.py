@@ -22,7 +22,6 @@ stdout+rc 与 C++ stage0 不同）+ §5（pa -O2 档另 5 例）。这 17/20 例
   --rt-o PATH     自举产物链接用的 rt.o（默认 seed/stage0 同目录）
   --opt {0,2}     优化档（默认 0）
   --only GLOB     只跑文件名匹配的用例（默认全部）
-  --jobs N        并行度（默认 8；日志按用例顺序汇总）
   --verbose       打印每条执行明细
   --json PATH     写结果 JSON
   --dump-known    direct 模式下打印可粘贴回本文件的已知错值基线表
@@ -53,6 +52,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+VERBOSE = False
 
 ROOT = Path(__file__).resolve().parent.parent
 CASE_DIR = ROOT / "tests" / "run"
@@ -221,6 +222,8 @@ def run_cmd(cmd, env_extra=None, timeout=300):
     env.setdefault("TMPDIR", str(ROOT / "build" / "tmp"))
     if env_extra:
         env.update(env_extra)
+    if VERBOSE:
+        print("    $ " + " ".join(str(c) for c in cmd), file=sys.stderr)
     p = subprocess.run(
         [str(c) for c in cmd],
         cwd=str(ROOT),
@@ -275,7 +278,7 @@ class LaneResult:
         self.note = note
 
 
-def stage0_lane(case: Path, opt: int, stage0: Path, want: str, env_extra, workdir: Path, verbose: bool) -> LaneResult:
+def stage0_lane(case: Path, opt: int, stage0: Path, want: str, env_extra, workdir: Path) -> LaneResult:
     name = case.stem
     exe = workdir / f"{name}.s0.o{opt}"
     rc, so, se = run_cmd([stage0, "build", f"-O{opt}", "-o", exe, case], env_extra)
@@ -304,8 +307,11 @@ def wrapper_lane(case: Path, opt: int, stage0: Path, seed: Path, rt_o: Path,
     if rc != 0 or not exe.exists():
         return LaneResult("FAIL", rc, decode(so), decode(se),
                           note="wrapper build 失败: " + decode(se).strip().splitlines()[-1][:200])
+    build_se = decode(se)
     rc, so, se = run_cmd([exe], env_extra)
-    return LaneResult("PASS", rc, decode(so), decode(se))
+    fell = "自动回退" in build_se
+    return LaneResult("PASS", rc, decode(so), build_se + decode(se),
+                      note="自举回退 C++ stage0" if fell else "自举直用（未触发回退）")
 
 
 def direct_lane(case: Path, opt: int, seed: Path, rt_o: Path, workdir: Path) -> LaneResult:
@@ -323,7 +329,7 @@ def direct_lane(case: Path, opt: int, seed: Path, rt_o: Path, workdir: Path) -> 
     return LaneResult("PASS", rc, decode(so), decode(se))
 
 
-def check_case(spec, opt, stage0, seed, rt_o, workdir, verbose):
+def check_case(spec, opt, stage0, seed, rt_o, workdir):
     case = CASE_DIR / spec["file"]
     name = spec["file"]
     want = parse_expect(case)
@@ -331,7 +337,7 @@ def check_case(spec, opt, stage0, seed, rt_o, workdir, verbose):
     row = {"file": name, "p0": spec["p0"], "area": spec["area"], "opt": opt,
            "fallback": spec["fallback"], "status": "SKIP", "lanes": {}, "diff": []}
 
-    s0 = stage0_lane(case, opt, stage0, want, env_extra, workdir, verbose)
+    s0 = stage0_lane(case, opt, stage0, want, env_extra, workdir)
     row["lanes"]["stage0"] = {"status": s0.status, "rc": s0.rc, "note": s0.note}
     if s0.status != "PASS":
         row["status"] = "FAIL"
@@ -478,6 +484,8 @@ def main(argv=None) -> int:
     ap.add_argument("--json")
     ap.add_argument("--dump-known", action="store_true")
     args = ap.parse_args(argv)
+    global VERBOSE
+    VERBOSE = args.verbose
 
     if args.mode == "list":
         return cmd_list(args)
@@ -489,17 +497,17 @@ def main(argv=None) -> int:
     if not stage0.exists():
         print(f"p0_guard: stage0 不存在: {stage0}", file=sys.stderr)
         return 2
-    seed = None if args.pa else discover_seed(args.seed)
     if args.pa:
-        pa = Path(args.pa).resolve()
-        if not pa.exists():
-            print(f"p0_guard: --pa 不存在: {pa}", file=sys.stderr)
+        seed = Path(args.pa).resolve()
+        if not seed.exists():
+            print(f"p0_guard: --pa 不存在: {seed}", file=sys.stderr)
             return 2
-        if pa.name.endswith(".sh"):
-            # wrapper 作为前端：统一成 seed 语义（wrapper build 会自行回退）
-            seed = Path(os.environ.get("PYADAMAS_SELFHOST_BIN", "")).resolve() if os.environ.get("PYADAMAS_SELFHOST_BIN") else discover_seed(args.seed)
-        else:
-            seed = pa
+        if seed.suffix == ".sh":
+            print("p0_guard: --pa 需要自举 seed 二进制（canonical 发射器）；"
+                  "wrapper 请用 check 模式（默认走 tools/pyadamas_selfhost.sh）", file=sys.stderr)
+            return 2
+    else:
+        seed = discover_seed(args.seed)
     if seed is None:
         print("p0_guard: 找不到自举 seed（--seed / $PYADAMAS_SELFHOST_BIN / build/selfhost-switch/... / build/seed/seed）",
               file=sys.stderr)
@@ -520,7 +528,7 @@ def main(argv=None) -> int:
         for spec in specs:
             if args.mode == "direct":
                 case = CASE_DIR / spec["file"]
-                s0 = stage0_lane(case, args.opt, stage0, parse_expect(case), case_env(case), workdir, args.verbose)
+                s0 = stage0_lane(case, args.opt, stage0, parse_expect(case), case_env(case), workdir)
                 d = direct_lane(case, args.opt, seed, rt_o, workdir)
                 known = KNOWN_DIRECT_BAD.get((spec["file"], args.opt))
                 row = {"file": spec["file"], "p0": spec["p0"], "area": spec["area"],
@@ -550,7 +558,7 @@ def main(argv=None) -> int:
                 rows.append(row)
             elif args.mode == "wrapper":
                 case = CASE_DIR / spec["file"]
-                s0 = stage0_lane(case, args.opt, stage0, parse_expect(case), case_env(case), workdir, args.verbose)
+                s0 = stage0_lane(case, args.opt, stage0, parse_expect(case), case_env(case), workdir)
                 w = wrapper_lane(case, args.opt, stage0, seed, rt_o, case_env(case), workdir)
                 row = {"file": spec["file"], "p0": spec["p0"], "area": spec["area"],
                        "opt": args.opt, "fallback": spec["fallback"], "status": "PASS",
@@ -569,7 +577,7 @@ def main(argv=None) -> int:
                         row["diff"].append("KNOWN_NO_FALLBACK：wrapper 未回退（契约口径掩蔽，符合基线）")
                 rows.append(row)
             else:
-                rows.append(check_case(spec, args.opt, stage0, seed, rt_o, workdir, args.verbose))
+                rows.append(check_case(spec, args.opt, stage0, seed, rt_o, workdir))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
