@@ -4,6 +4,11 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
+    # 之后调用（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
+    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
+    while len(OWNED_FLAT) > 0:
+        OWNED_FLAT.pop()
     while len(OWNED_OFF) > 0:
         OWNED_OFF.pop()
     i: int = 0
@@ -1190,10 +1195,3 @@ def cls_cattr_load(m: IrMod, f: IrFn, ci: Cls, name: str) -> int:
     ty: str = owner.class_attr_tys[di]
     if ty == "":
         # 非字面量类属性值延迟到类体求值点定型：方法体（先于类体求值编译）
-        # 引用它时类型还不知道 -> fail-closed。
-        unsup("class attribute type not inferred: " + owner.name + "." + name)
-    gi: int = cls_cattr_global(m, owner, name)
-    return e_load_global(m, f, gi, ty)
-
-
-def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> None:

@@ -155,7 +155,11 @@ def analyze_func(m: Module, f: Func) -> None:
                     lst.append(last.tgt)
                 if last.tgt2 >= 0 and last.tgt2 < nb:
                     lst.append(last.tgt2)
-            elif last.op == "return":
+            elif (last.op == "return" or last.op == "gen.yield" or
+                  last.op == "gen.await" or last.op == "gen.rethrow" or
+                  last.op == "gen.done"):
+                # stage0 regalloc.cpp succ：Return/GenYield/GenAwait/GenRethrow/
+                # GenDone 是终结指令（无 fallthrough 后继），其余指令落下一块。
                 pass
             else:
                 if b + 1 < nb:

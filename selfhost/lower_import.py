@@ -3,6 +3,13 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        # 引用它时类型还不知道 -> fail-closed。
+        unsup("class attribute type not inferred: " + owner.name + "." + name)
+    gi: int = cls_cattr_global(m, owner, name)
+    return e_load_global(m, f, gi, ty)
+
+
+def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> None:
     # 只建模「声明类自己写自己那份」。继承属性的 COW 写（子类建自己那份 +
     # __pa_cattr_own_<Cls>_<name> 标志）未建模 -> fail-closed。
     di: int = cls_cattr_decl(ci, name)
@@ -1188,9 +1195,3 @@ def cls_id_hash(s: str) -> int:
     # 末尾用 cast_u64→cast_i64 归一化符号（pyadamas 的 int 本就是 i64 位模式；
     # CPython 侧 shim 用同两内建做补码回绕，两边一致）。
     data: list[int] = u_utf8(s)
-    h: int = 1469598103934665603
-    i: int = 0
-    while i < len(data):
-        h = u_mul64(h ^ data[i], 1099511628211)
-        i += 1
-    return cast_i64(cast_u64(h))

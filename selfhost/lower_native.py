@@ -3,6 +3,12 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py → lower_native.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    h: int = 1469598103934665603
+    i: int = 0
+    while i < len(data):
+        h = u_mul64(h ^ data[i], 1099511628211)
+        i += 1
+    return cast_i64(cast_u64(h))
 # ── R45 网关：native 模块成员表（B03 from-import + B04 import 模块）──────────
 # 背景：canonical lower 此前只认 sys/time 的少量 native 成员，`import <module>` /
 # `from <module> import ...` 一律 fail-closed（R44 语料缺口 B04 179 / B03 41）。

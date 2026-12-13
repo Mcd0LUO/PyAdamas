@@ -132,6 +132,25 @@ def gen_value_ty(env: Env, e: Node) -> str:
                 return "u64"
             return IR_INT
         return ""
+    if e.kind == "CALL":
+        # R73 T-COV B08：yield 值的窄类型推断补内建调用（len/str/int/float/
+        # bool/abs）——stage0 typecheck 的内建返回类型口径。
+        fk0: list[Node] = maybe_grp(e, "func:")
+        if len(fk0) == 1 and fk0[0].kind == "LEAF" and fk0[0].head[0:5] == "Name(":
+            bn: str = head_args(fk0[0].head)
+            if bn == "len" or bn == "int":
+                return IR_INT
+            if bn == "str":
+                return IR_STR
+            if bn == "float":
+                return IR_FLOAT
+            if bn == "bool":
+                return IR_BOOL
+            if bn == "abs":
+                args0: list[Node] = maybe_grp(e, "args:")
+                if len(args0) == 1:
+                    return gen_value_ty(env, args0[0])
+        return ""
     if e.kind != "BIN":
         return ""
     h2: str = e.head
@@ -285,6 +304,13 @@ def gen_yields_collect(stmts: list[Node], out: list[Node]) -> None:
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
                 gen_yields_collect(og2, out)
+        elif k == "TRY" or k == "WITH":
+            # R73：try/except 与 with 体内的 yield（跨挂起 handler 已建模；
+            # 元素类型 join 要包含处理体/else 里的 yield）。
+            j3: int = 0
+            while j3 < len(st.groups):
+                gen_yields_collect(st.groups[j3].kids, out)
+                j3 += 1
         i += 1
 
 
@@ -309,12 +335,16 @@ def gen_infer_elem_ty(m: IrMod, n: Node, body: list[Node]) -> str:
 
 
 def gen_expr_ok(e: Node) -> int:
-    # 标量简单表达式 + 不含 yield（挂起只允许整句位置；send 语义下一波）。
-    if gen_expr_has_yield(e) == 1:
+    # R73 T-COV B08：生成器体内的表达式——不再按标量白名单收窄：表达式走
+    # gen_stmt_inner 的通用降级（与普通函数同一份代码，is_generator 只改水位/
+    # 清理口径）。yield 允许出现在任意子表达式（挂起/续跑由 spill 溢出处理）；
+    # await 在同步生成器里是语义错误，仍拒绝；嵌套作用域（lambda/推导式）
+    # 要独立的函数槽，也拒绝。
+    if gen_node_has_await(e) == 1:
         return 0
-    if async_simple_expr(e) == 1:
-        return 1
-    return 0
+    if e.kind == "LAMBDA" or e.kind == "LC" or e.kind == "SCGE" or e.kind == "DCMP":
+        return 0
+    return 1
 
 
 def gen_expr_has_yield(e: Node) -> int:
@@ -340,6 +370,29 @@ def gen_node_has_await(n: Node) -> int:
         ii: int = 0
         while ii < len(gk):
             if gen_node_has_await(gk[ii]) == 1:
+                return 1
+            ii += 1
+        j += 1
+    return 0
+
+
+def gen_try_has_susp(n: Node) -> int:
+    # try 子树里是否有 yield/await（嵌套 def/class/lambda 内部的属于别的作用域）。
+    if n.kind == "BIN" and (n.head == "Yield" or n.head == "YieldFrom" or n.head == "Await"):
+        return 1
+    if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
+        return 0
+    i: int = 0
+    while i < len(n.kids):
+        if gen_try_has_susp(n.kids[i]) == 1:
+            return 1
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        gk: list[Node] = n.groups[j].kids
+        ii: int = 0
+        while ii < len(gk):
+            if gen_try_has_susp(gk[ii]) == 1:
                 return 1
             ii += 1
         j += 1
@@ -439,11 +492,19 @@ def gen_stmt_ok(st: Node) -> int:
                     return 0
                 return gen_yfrom_src_ok(v.kids[0])
             return gen_expr_ok(v)
+        if h2 == "Raise" or h2 == "Assert":
+            # R73 T-COV B08：生成器体内的 raise/assert（非挂起；gen_stmt_inner
+            # 与普通函数同一份降级）。
+            return 1
+        if h2 == "Delete":
+            return 1
         if h2 == "Return":
-            # 生成器 return 值语义（yield from 的返回值）未建模：只允许裸 return。
+            # R73 T-COV：生成器 return 值（gen.done 带操作数）——stage0 的
+            # Return 值与裸 return 同一条 gen_finish 收尾，值类型由 gen_expr
+            # 定型；yield from 的委托返回值另说（此处只放行普通表达式）。
             if len(st.kids) == 0:
                 return 1
-            return 0
+            return gen_expr_ok(st.kids[0])
         return 0
     if k == "IF":
         j2: int = 0
@@ -466,6 +527,17 @@ def gen_stmt_ok(st: Node) -> int:
         og: list[Node] = maybe_grp(st, "orelse:")
         if len(og) > 0 and gen_block_ok(og) == 0:
             return 0
+        return 1
+    if k == "TRY":
+        # R73 T-COV B08：生成器体内的 try/except——finally 重放未建模（fail-closed）；
+        # 跨挂起的 handler 已由挂起点快照/suspend/rearm/close 建模（stage0 gen_suspend）。
+        if len(maybe_grp(st, "finally:")) > 0:
+            return 0
+        i3: int = 0
+        while i3 < len(st.groups):
+            if gen_block_ok(st.groups[i3].kids) == 0:
+                return 0
+            i3 += 1
         return 1
     if k == "FOR":
         tgs: list[Node] = maybe_grp(st, "target:")

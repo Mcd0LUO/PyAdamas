@@ -1102,6 +1102,9 @@ def sup_ty(t: str) -> int:
     # 字段都是 8 字节堆指针，间接调用路径已建模）。
     if t[0:5] == "func(":
         return 1
+    # R73：生成器/异步生成器/协程签名类型（RC 堆签名面，见 sig_heap_ok）。
+    if sig_heap_ok(t) == 1:
+        return 1
     if ty_is_list_ty(t) == 1:
         li: str = list_inner_ty(t)
         if sup_ty(li) == 1 or li == "unknown":
@@ -1192,8 +1195,3 @@ def lower_owned_pool_fill(m: IrMod) -> None:
     # R63 M4 RA：每函数基础槽的 slot_owned（stage0 backend 帧记录 owned 清单的
     # 直接输入；IR dump 不含）。口径 = IRFunction::new_slot 的「堆即 owned」默认，
     # 再按 finalize_param_borrows（只读堆形参）与 borrow.cpp（借用槽）置 0；
-    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
-    # 之后调用（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
-    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
-    while len(OWNED_FLAT) > 0:
-        OWNED_FLAT.pop()
