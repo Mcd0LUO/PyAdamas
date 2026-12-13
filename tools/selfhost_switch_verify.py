@@ -161,7 +161,7 @@ def canonical_one(case, paths, tmpdir):
     d = os.path.join(tmpdir, name)
     os.makedirs(d, exist_ok=True)
     out_s = os.path.join(d, "mine.s")
-    p = run([paths["seed"], "canonical", case, out_s], env=seed_env(), timeout=120)
+    p = run([paths["seed"], "canonical", case, out_s], env=contract_env(), timeout=120)
     if p.returncode != 0:
         return False, "seed_fail", first_line(p.stderr)
     out_ir = out_s + ".ir"
@@ -197,7 +197,7 @@ def canonical_o2_one(case, paths, tmpdir):
     d = os.path.join(tmpdir, name)
     os.makedirs(d, exist_ok=True)
     out_s = os.path.join(d, "mine_o2.s")
-    p = run([paths["seed"], "canonical", case, out_s, "--opt-level=2"], env=seed_env(), timeout=180)
+    p = run([paths["seed"], "canonical", case, out_s, "--opt-level=2"], env=contract_env(), timeout=180)
     if p.returncode != 0:
         return False
     q = run([paths["stage0"], "asm", "-O2", case], env=contract_env(), timeout=180)
