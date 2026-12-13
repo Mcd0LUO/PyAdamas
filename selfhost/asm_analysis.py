@@ -586,6 +586,10 @@ def analyze_func(m: Module, f: Func) -> None:
     # 有 store」，但**不是 owned**：IR 里唯一可观测差别是 owned 堆槽在每个出口都有
     # 释放序列 `%v = load.slot sN` 紧跟 `_ = call.rt pa_rc_dec(%v)`，borrow 槽没有。
     released: list[int] = zero_list(f.n_named)
+    # R75 realign-exc：堆槽出口释放用 pa_rc_dec_unknown 时 stage0 的
+    # slot_unknown 历史位为 1（帧记录 owned_unknown → orq $1：展开时按
+    # 注册表释放）。IR 文本里唯一可观测信号就是这个释放调用的选择。
+    released_unknown: list[int] = zero_list(f.n_named)
     for bb in f.blocks:
         insl: list[Inst] = bb.insts
         jr: int = 0
@@ -599,6 +603,8 @@ def analyze_func(m: Module, f: Func) -> None:
                 if a0.sidx >= 0 and a0.sidx < f.n_named and len(a1.uses) > 0:
                     if a1.uses[0] == a0.dst:
                         released[a0.sidx] = 1
+                        if a1.rt == "pa_rc_dec_unknown":
+                            released_unknown[a0.sidx] = 1
             jr += 1
     owned: list[int] = []
     owned_unknown: list[int] = []
@@ -628,7 +634,7 @@ def analyze_func(m: Module, f: Func) -> None:
         elif cls == 1:
             if ((param_slot[s] == 0 or has_store[s] == 1) and released[s] == 1):
                 owned.append(s)
-                owned_unknown.append(0)
+                owned_unknown.append(released_unknown[s])
         elif cls == 2:
             if has_store[s] == 1 and released[s] == 1:
                 owned.append(s)
