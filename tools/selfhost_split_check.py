@@ -50,6 +50,7 @@ GROUPS = [
       "asm_o2a.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_o2_vec.py",
+      "asm_o2_vec2.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
       # R73 模块编译链：模块 .s 发射段（asm.py 之后；函数运行时解析）。
       "asm_mod.py",
@@ -674,7 +675,11 @@ POST_SPLIT_EDITS = {
                "+ jvec 物化 + int 乘重建 + paddq 归约，SSE2 2-lane + AVX2 4-lane）；"
                "逐字节复刻 stage0；-O0 零调用、canonical 674,953 行不变；M4 569->570"
                "（+1，零新增失配）",
-               "632ff1e7eedae66b"),
+               "R74 M4 模板 E 新段：asm_o2_vec2.py（原地 map + 循环不变量下标广播"
+               "的 SSE2 2-lane 复刻；asm_o2_vec.py 保持 <=1200 行切出续段，无重排），"
+               "manifest 序 asm_o2_vec.py -> asm_o2_vec2.py -> asm_emit_alu.py；"
+               "M4 570->571（+1，零新增失配）",
+               "b7628dd4ebaeec0c"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
