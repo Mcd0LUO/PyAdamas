@@ -567,10 +567,17 @@ VReg Lowerer::lower_method_generator(Attribute& at, Call& c, VReg recv, TypePtr 
         // P3-1b：send 值进 unknown 域要装箱（float 裸位模式会被 gen.sent
         // 当整数，0.327 基线已存在）；同步 resume 内消费，调用方临时份够用。
         VReg sv = coerce(expr(*c.args[0]), tc_.type_of(c.args[0].get()), t_unknown());
+        // 未启动的生成器只接受 send(None)，但 unknown 域里 None 与整数 0 的
+        // 机器字都是 0：调用点按实参**静态类型**传 non_none 指示（确定不是
+        // None/Optional/unknown 时置 1），运行期才能拦住 send(0)。
+        TypePtr aty = tc_.type_of(c.args[0].get());
+        const bool maybe_none = !aty || aty->kind == TyKind::Unknown ||
+                                aty->kind == TyKind::None ||
+                                aty->kind == TyKind::Optional;
         Inst in;
         in.op = IrOp::CallRt;
         in.imm = static_cast<int64_t>(RtFn::GenSend);
-        in.args = {recv, sv};
+        in.args = {recv, sv, const_int(maybe_none ? 0 : 1)};
         VReg v = def(t_unknown(), std::move(in));
         v = retype(v, et);
         if (ir_is_heap(et)) push_temp(v);

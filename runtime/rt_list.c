@@ -2610,12 +2610,55 @@ static int unknown_kind_numeric(int64_t v, int64_t* i, double* d) {
     return 2;
 }
 
+/* rt_any.c 的 any_unknown_eq 也复用本函数（外部链接，未进 rt_internal.h）。 */
+int unknown_kind_value_eq(int64_t a, int64_t b, int depth);
+
+/* list 元素按其**所属列表的 elem_kind** 解释后比较：
+     4 = 全裸 double（机器字是 IEEE 位模式，不是指针）——按值比，NaN 不等、
+         +0.0 == -0.0；绝不能走 pa_unknown_is_heap 当指针探测；
+     0 = 裸 int——与 4 混比时按 docs/language.md:176 先提升成 double；
+     1/2/3 = 堆/未知——交给 unknown_kind_value_eq（Float 盒由它按值解出）。
+   同一对象短路只对非裸 double 生效（CPython 的 identity 短路）：裸 double
+   没有对象身份，两个同位的 NaN 不能因此算相等。 */
+static int list_elem_value_eq(int ka, int64_t a, int kb, int64_t b, int depth) {
+    if (ka != 4 && kb != 4 && a == b) return 1;
+    int64_t ai = 0, bi = 0;
+    double ad = 0.0, bd = 0.0;
+    int na, nb;
+    if (ka == 4) {
+        memcpy(&ad, &a, sizeof ad);
+        na = 2;
+    } else if (ka == 0) {
+        ai = a;
+        na = 1;
+    } else {
+        na = unknown_kind_numeric(a, &ai, &ad);
+    }
+    if (kb == 4) {
+        memcpy(&bd, &b, sizeof bd);
+        nb = 2;
+    } else if (kb == 0) {
+        bi = b;
+        nb = 1;
+    } else {
+        nb = unknown_kind_numeric(b, &bi, &bd);
+    }
+    if (na && nb) {
+        if (na == 2 || nb == 2)
+            return (na == 2 ? ad : (double)ai) == (nb == 2 ? bd : (double)bi);
+        return ai == bi;
+    }
+    if (ka == 4 || kb == 4) return 0;  /* 裸 double 与 str/list/big 等类型不同 */
+    return unknown_kind_value_eq(a, b, depth);
+}
+
 /* 未知/其它种类元素（静态类型推断不出，如混合容器 list[unknown]）的相等判定：
    运行时认出堆对象后按内容比 —— 与 0.422 的 dict key_kind=3 修复同一思路。
    覆盖数值（int 精确、int/float 混比按 double 提升，与 pa_any_cmp 同口径）、
-   str（按字节）与 big（按数值）；容器/类实例仍按同一性（与项目既有容器
+   str（按字节）与 big（按数值）；list/tuple 按内容递归（元素按 elem_kind
+   解释，见 list_elem_value_eq），dict/set 仍按同一性（与项目既有容器
    比较口径一致，也避免把 list == tuple 的跨类型语义误判成相等）。 */
-static int unknown_kind_value_eq(int64_t a, int64_t b, int depth) {
+int unknown_kind_value_eq(int64_t a, int64_t b, int depth) {
     if (a == b) return 1;
     if (depth > 32) return 0;  /* 自引用/深层容器防御（同 rt_any.c:732 的 any_unknown_eq） */
     /* 数值先归一：两个 int 精确比；任一侧是浮点盒就按 double 提升比。
@@ -2667,14 +2710,17 @@ static int unknown_kind_value_eq(int64_t a, int64_t b, int depth) {
        lower_container_eq），不靠这里的同一性；两边都落到 unknown 时
        本来也推不出种类，按内容比是更接近 CPython 的行为。 */
     if (ha->kind == PYADAMAS_RC_LIST && hb->kind == PYADAMAS_RC_LIST) {
-        /* 直接内联递归，用自己的 depth —— 不走 chain_* 是因为那些函数的
-           level 只按**链长**推进，而这里用的是单字符 'x' 链，level 不增长，
-           挡不住自引用容器（实测 ASan stack-overflow）。 */
+        /* 递归比较用自己的 depth —— 不走 chain_* 是因为那些函数的 level
+           只按**链长**推进，而这里用的是单字符 'x' 链，level 不增长，
+           挡不住自引用容器（实测 ASan stack-overflow）。元素按各自列表的
+           elem_kind 解释，见 list_elem_value_eq。 */
         PyAdamasList* la = (PyAdamasList*)(uintptr_t)a;
         PyAdamasList* lb = (PyAdamasList*)(uintptr_t)b;
         if (la->len != lb->len) return 0;
         for (int64_t i = 0; i < la->len; ++i)
-            if (!unknown_kind_value_eq(la->data[i], lb->data[i], depth + 1)) return 0;
+            if (!list_elem_value_eq((int)la->elem_kind, la->data[i],
+                                    (int)lb->elem_kind, lb->data[i], depth + 1))
+                return 0;
         return 1;
     }
     return 0;

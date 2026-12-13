@@ -108,9 +108,35 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
         // 省略 maxlen 时用 INT64_MIN 表示无界（见 rt_deque.c）。
         // 显式 0 代表零容量，不能再与省略共用。
         VReg maxlen = const_int(INT64_MIN);
+        // 显式传入的 maxlen：可证的非负常量直接用；否则运行期归一到 -1
+        //（显式 INT64_MIN 会与「省略」的哨兵撞车），交给 rt_deque.c 的构造
+        // 检查抛 ValueError。与 selfhost lower_itertools.it_maxlen_check 同形。
+        auto const_nonneg = [](Expr* e) {
+            auto* con = dynamic_cast<Constant*>(e);
+            return con && con->ck == Constant::CK::Int && con->i >= 0;
+        };
+        auto clamp_maxlen = [&](VReg v, Expr* e) -> VReg {
+            if (const_nonneg(e)) return v;
+            // v | (v >> 63)：非负不变，负值（含 INT64_MIN）变 -1。
+            VReg c63 = const_int(63);
+            Inst shr;
+            shr.op = IrOp::Bin;
+            shr.bop = BinKind::Shr;
+            shr.a = v;
+            shr.b = c63;
+            VReg shifted = def(t_int(), std::move(shr));
+            Inst orr;
+            orr.op = IrOp::Bin;
+            orr.bop = BinKind::BitOr;
+            orr.a = v;
+            orr.b = shifted;
+            return def(t_int(), std::move(orr));
+        };
         for (auto& kw : c.keywords) {
             if (kw.arg == "maxlen") {
-                maxlen = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_int());
+                maxlen = clamp_maxlen(
+                    coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_int()),
+                    kw.value.get());
             } else {
                 err(kw.value->line, kw.value->col,
                     pa_format("collections.deque() got an unexpected keyword argument '{}'",
@@ -123,7 +149,9 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
             return const_none();
         }
         if (c.args.size() == 2) {
-            maxlen = coerce(expr(*c.args[1]), tc_.type_of(c.args[1].get()), t_int());
+            maxlen = clamp_maxlen(
+                coerce(expr(*c.args[1]), tc_.type_of(c.args[1].get()), t_int()),
+                c.args[1].get());
         }
         if (!c.args.empty()) {
             TypePtr at = tc_.type_of(c.args[0].get());

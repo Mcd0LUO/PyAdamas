@@ -141,9 +141,9 @@ bool AsmGen::try_fuse_guarded_vcall_add(const Block& b, size_t pos) {
         for (const char* r : kCaller)
             if (lhs.find(r) != std::string::npos) return false;
     }
-    set_loc(call.line);
+    set_loc(call.line, call.debug_origin);
     if (!gen_guarded_vcall(call, true)) return false;
-    set_loc(add.line);
+    set_loc(add.line, add.debug_origin);
     comment(add.text() + " -> " + store.text());
     if (to_global) {
         emit2("addq", lhs, "%rax");

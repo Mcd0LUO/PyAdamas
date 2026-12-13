@@ -121,6 +121,10 @@ struct FuncInfo {
     // 之外的东西。不能只看 ret 是不是 Generator——返回生成器的普通函数
     // （工厂）也会是 Generator，但它们本身不是生成器函数。
     bool is_generator = false;
+    // 函数体语法预扫（不进嵌套 def/class）：含 yield / yield from。is_generator
+    // 要到函数体检查完才置位，而 return 语句检查发生在体检查期间——用它区分
+    // 「生成器完成值 R」与「工厂函数返回的 Generator 对象」。
+    bool body_has_yield = false;
     // async def：ret 存 Coroutine[结果]，async_result 是 return/await 看到的
     // 结果类型。两者分开是因为调用点需要前者、return 检查需要后者。
     bool is_async = false;

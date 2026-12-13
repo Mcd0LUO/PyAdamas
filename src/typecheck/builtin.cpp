@@ -236,7 +236,10 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                     err(c.line, c.col,
                         pa_format("sum() over non-numeric '{}'", type_name(e)));
                 // 定宽元素按 C 的整数提升累加到 int（避免 u8 的 255+1 静默回绕）。
-                TypePtr res = is_num(e) ? (is_fixed_int(e) ? t_int() : e) : t_int();
+                // bool 同理：默认起始值 0 是 int，sum([True, True]) 是 2 而不是 True
+                // （list/tuple/生成式同一口径；显式 bool start 经 promote 也得 int）。
+                TypePtr res = e;
+                if (!is_num(e) || is_fixed_int(e) || e->kind == TyKind::Bool) res = t_int();
                 // start 参数参与数值域提升：sum([], 0.5) 是 float。
                 if (a.size() > 1 && is_num(a[1])) res = promote(res, a[1]);
                 // 任一侧是 big 就整体按 big 累加（精确，不回绕）。

@@ -8,6 +8,9 @@
    子迭代对象按运行时 RC kind 分派：list/tuple（同表示）、range；其余明确报错。 */
 PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer) {
     PyAdamasList* out = pa_list_new(0, 2);
+    /* 摊平 float 时要新建 CPYFLOAT 盒（可能触发 GC），out 只在本帧局部
+       变量里，必须先挂根。 */
+    PA_PIN_SCOPE(out);
     for (int64_t i = 0; i < outer->len; ++i) {
         int64_t v = outer->data[i];
         if (!pa_unknown_is_heap(v))
@@ -15,6 +18,17 @@ PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
         if (h->kind == PYADAMAS_RC_LIST) {
             PyAdamasList* src = (PyAdamasList*)(uintptr_t)v;
+            /* list[float] 的元素是裸 double 位模式；摊平进动态列表（kind 2）
+               后会被当整数打印/比较。逐个重建 CPYFLOAT 盒再入表（盒的
+               rc=1 所有权直接转给 out，不额外 retain）。 */
+            if (src->elem_kind == 4) {
+                for (int64_t k = 0; k < src->len; ++k) {
+                    double d;
+                    memcpy(&d, &src->data[k], sizeof d);
+                    pa_list_append(out, pa_any_from_f64(d), 2);
+                }
+                continue;
+            }
             for (int64_t k = 0; k < src->len; ++k) {
                 int64_t e = src->data[k];
                 if (src->elem_kind == 1) pa_rc_inc((void*)(uintptr_t)e);
@@ -31,6 +45,7 @@ PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer) {
         }
         pa_raise_c("TypeError", "itertools.chain.from_iterable() got a non-iterable element");
     }
+    PA_PIN_RELEASE(out);
     return out;
 }
 
@@ -142,7 +157,7 @@ static void iter_perm_rec(PyAdamasList* pool, int64_t r, int64_t depth, int64_t*
 PyAdamasList* pa_itertools_permutations(PyAdamasList* pool, int64_t r,
                                         int64_t elem_kind) {
     int64_t n = pool->len;
-    if (r < 0) r = n;
+    if (r < 0) r = n;  /* -1 = 省略 r；显式负数在 stage0 lower 入口已拒绝 */
     PyAdamasList* out = pa_list_new(0, 1);
     if (r > n) return out;
     int64_t* used = (int64_t*)calloc((size_t)(n ? n : 1), sizeof(int64_t));
@@ -173,8 +188,9 @@ static void iter_comb_rec(PyAdamasList* pool, int64_t r, int64_t start, int64_t 
 
 PyAdamasList* pa_itertools_combinations(PyAdamasList* pool, int64_t r,
                                         int64_t elem_kind) {
+    if (r < 0) pa_raise_c("ValueError", "r must be non-negative");
     PyAdamasList* out = pa_list_new(0, 1);
-    if (r < 0 || r > pool->len) return out;
+    if (r > pool->len) return out;
     int64_t* cur = (int64_t*)malloc((size_t)(r ? r : 1) * sizeof(int64_t));
     if (!cur) panic_c("out of memory");
     pa_gc_pin(out);
@@ -186,8 +202,8 @@ PyAdamasList* pa_itertools_combinations(PyAdamasList* pool, int64_t r,
 
 PyAdamasList* pa_itertools_combinations_wr(PyAdamasList* pool, int64_t r,
                                            int64_t elem_kind) {
+    if (r < 0) pa_raise_c("ValueError", "r must be non-negative");
     PyAdamasList* out = pa_list_new(0, 1);
-    if (r < 0) return out;
     int64_t* cur = (int64_t*)malloc((size_t)(r ? r : 1) * sizeof(int64_t));
     if (!cur) panic_c("out of memory");
     pa_gc_pin(out);

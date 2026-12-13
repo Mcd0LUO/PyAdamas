@@ -174,7 +174,9 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         return t_unknown();
     }
     if (ot->kind == TyKind::Exception) {
-        if (a.attr == "args") return mk_tuple({t_str()});
+        /* e.args 是变长元组（长度运行期才知道）；定长 tuple[str] 会让
+           打印层按单元素补尾逗号，把多参异常印成 ('a',)。 */
+        if (a.attr == "args") return mk_tuple_rest(t_str());
         if (a.attr == "__cause__")
             return mk_optional(mk_exception("Exception"));
         // 内置异常的其它属性（OSError.errno、UnicodeError.code……）

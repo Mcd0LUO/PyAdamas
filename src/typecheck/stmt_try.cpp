@@ -220,8 +220,13 @@ void TypeChecker::stmt_raise(Raise& r) {
         if (r.exc) expr(*r.exc);
         if (r.cause) {
             auto ct = expr(*r.cause);
+            // 自定义异常类（pass-only）的实例在类型系统里是 Class（实例按
+            // 普通类建模），运行期降级成扁平异常值。直接当 cause 时按
+            // 异常子类放行；富异常实例没有扁平值表示，仍只接受 Exception。
+            bool flat_exc = ct && ct->kind == TyKind::Class && ct->cls &&
+                            ct->cls->is_exception_class && !ct->cls->is_rich_exception;
             if (!is_unknown(ct) && ct->kind != TyKind::None &&
-                ct->kind != TyKind::Exception)
+                ct->kind != TyKind::Exception && !flat_exc)
                 err(r.cause->line, r.cause->col,
                     "raise from requires an exception or None");
         }

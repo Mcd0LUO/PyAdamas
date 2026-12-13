@@ -40,8 +40,13 @@ bool int_inplace_div_on() {
 
 
 // ── 指令 ────────────────────────────────────────────────────
-void AsmGen::set_loc(int line) {
-    if (line <= 0 || line == cur_loc_line_ || !m_ || m_->source_path.empty()) return;
+void AsmGen::set_loc(int line, int origin) {
+    if (line <= 0 || !m_ || m_->source_path.empty()) return;
+    const int fi = (origin >= 0 && static_cast<size_t>(origin) < m_->funcs.size())
+                       ? origin
+                       : fi_;
+    if (line == cur_loc_line_ && !dbg_entries_.empty() && dbg_entries_.back().fi == fi)
+        return;
     cur_loc_line_ = line;
     // 行变化处放一个本地标签，运行时表把 PC 映射回 (函数, 行)。
     // to_chars 直写：每行两次 std::format 临时串免掉。
@@ -56,11 +61,11 @@ void AsmGen::set_loc(int line) {
     emit_.line_buf.append(buf, r2.ptr);
     emit_.line_buf += '\n';
     emit_raw(emit_.line_buf);
-    dbg_entries_.push_back({lab, fi_, line});
+    dbg_entries_.push_back({lab, fi, line});
 }
 
 void AsmGen::gen_inst(const Inst& in) {
-        set_loc(in.line);
+        set_loc(in.line, in.debug_origin);
         comment_inst(in);
         switch (in.op) {
             case IrOp::ConstInt: gen_const_int(in); break;

@@ -694,6 +694,98 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
     emit(st, "\t.cfi_endproc")
 
 
+def eh_scan_plan(st: EmitState, f: Func) -> int:
+    # stage0 codegen_eh.cpp prepare_eh_plan：预扫本函数的 EH 标记、按块/指令
+    # 发射顺序分配标签；eh_marks 记物理顺序，交给 eh_plan_split 切成不相交
+    # 半开区间（每段只归属最内层区域）。无 EH 标记返回 -1。
+    st.ehb = []
+    st.ehe = []
+    st.ehlp = []
+    eh_marks: list[str] = []
+    st.ehb_seq[0] = 0
+    st.ehe_seq[0] = 0
+    st.ehlp_seq[0] = 0
+    for b in f.blocks:
+        for ins in b.insts:
+            if ins.op == "eh.begin":
+                st.ehb.append(fresh_label(st, "ehB"))
+                eh_marks.append("0" + st.ehb[len(st.ehb) - 1])
+            elif ins.op == "eh.end":
+                st.ehe.append(fresh_label(st, "ehE"))
+                eh_marks.append("1" + st.ehe[len(st.ehe) - 1])
+            elif ins.op == "eh.landing.pad":
+                st.ehlp.append(fresh_label(st, "ehLP"))
+                eh_marks.append("2" + st.ehlp[len(st.ehlp) - 1])
+    if len(st.ehb) == 0:
+        return -1
+    if len(st.ehe) != len(st.ehb) or len(st.ehlp) != len(st.ehb):
+        fail("zero-cost EH: begin/end/landing-pad marker count mismatch")
+    eh_idx: int = len(st.eh_plan_func)
+    st.eh_plan_func.append(f_sym(f))
+    eh_plan_split(st, eh_marks)
+    return eh_idx
+
+
+def eh_plan_split(st: EmitState, marks: list[str]) -> None:
+    # stage0 codegen_eh.cpp prepare_eh_plan：marks 按物理顺序记 EH 标记，栈配
+    # begin/end、LP 按 end 顺序归属，再切成每段只含最内层区域的不相交半开区间。
+    reg_lp: list[str] = []
+    open: list[int] = []
+    ended: list[int] = []
+    ended_head: int = 0
+    i: int = 0
+    while i < len(marks):
+        tok: str = marks[i]
+        lb: str = tok[1:]
+        if tok[0:1] == "0":
+            reg_lp.append("")
+            open.append(len(reg_lp) - 1)
+        elif tok[0:1] == "1":
+            if len(open) == 0:
+                fail("zero-cost EH: eh.end without eh.begin")
+            ended.append(open[len(open) - 1])
+            open.pop()
+        else:
+            if ended_head >= len(ended):
+                fail("zero-cost EH: landing pad before eh.end")
+            reg_lp[ended[ended_head]] = lb
+            ended_head += 1
+        i += 1
+    if len(open) != 0:
+        fail("zero-cost EH: eh.begin without eh.end")
+    if ended_head != len(ended):
+        fail("zero-cost EH: eh.end without landing pad")
+    # 第二遍：按位置切段（第一遍已验证配对平衡）。
+    out_b: list[str] = []
+    out_e: list[str] = []
+    out_l: list[str] = []
+    open = []
+    seg: str = ""
+    nreg: int = 0
+    i = 0
+    while i < len(marks):
+        tok = marks[i]
+        lb = tok[1:]
+        if tok[0:1] == "0":
+            if len(open) > 0:
+                out_b.append(seg)
+                out_e.append(lb)
+                out_l.append(reg_lp[open[len(open) - 1]])
+            open.append(nreg)
+            nreg += 1
+            seg = lb
+        elif tok[0:1] == "1":
+            out_b.append(seg)
+            out_e.append(lb)
+            out_l.append(reg_lp[open[len(open) - 1]])
+            open.pop()
+            seg = lb
+        i += 1
+    st.eh_plan_beg.append(out_b)
+    st.eh_plan_end.append(out_e)
+    st.eh_plan_lp.append(out_l)
+
+
 def emit_eh_tables(st: EmitState) -> None:
     # stage0 backend/eh_emit.cpp emit_eh_lsda / emit_eh_dwref：所有函数的
     # .gcc_except_table + 每个 TU 一份 DW.ref 间接指针槽（text 发完之后）。

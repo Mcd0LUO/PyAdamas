@@ -75,7 +75,13 @@ void Lowerer::lower_raise(Raise& r) {
             cause = const_int(0);
         } else {
             cause = expr(*r.cause);
-            if (!ct || (ct->kind != TyKind::Exception && ct->kind != TyKind::Unknown))
+            // pass-only 自定义异常类实例静态类型是 Class，但这里的 expr()
+            // 走异常构造器路径，产出扁平异常值（PyAdamasExcValue），可直接
+            // 作为 cause。富异常实例没有扁平值表示，维持原诊断。
+            bool flat_exc = ct && ct->kind == TyKind::Class && ct->cls &&
+                            ct->cls->is_exception_class && !ct->cls->is_rich_exception;
+            if (!ct || (ct->kind != TyKind::Exception && ct->kind != TyKind::Unknown &&
+                        !flat_exc))
                 err(r.cause->line, r.cause->col,
                     "raise from requires an exception or None");
         }

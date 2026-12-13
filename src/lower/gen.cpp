@@ -152,13 +152,26 @@ VReg Lowerer::lower_yield_from(YieldFrom& y) {
     if (!vt || vt->kind == TyKind::Unknown || vt->kind == TyKind::Generator) {
         TypePtr styp = vt ? vt : t_unknown();
         TypePtr et = t_unknown();
-        if (vt && vt->kind == TyKind::Generator && !vt->sub.empty()) et = vt->sub[0];
+        // 完成值（R）与产出值（Y）是两回事：`yield from` 的结果是子生成器的
+        // return 值，不是它 yield 出来的元素。R 未知时按动态类型收。
+        TypePtr done_ty = t_unknown();
+        if (vt && vt->kind == TyKind::Generator) {
+            if (!vt->sub.empty()) et = vt->sub[0];
+            if (vt->sub.size() > 2 && vt->sub[2]) done_ty = vt->sub[2];
+        }
+        // send/throw 两条路共用一个结果槽：产出值与完成值不同型（或完成值
+        // 类型未知）时只能按 unknown 装，否则槽的 RC 释放会按错误类型解引用
+        // （`def inner(): yield 1; return "handled"` 的完成值是堆串）。
+        TypePtr slot_ty = (et && et->kind != TyKind::Unknown &&
+                           done_ty->kind != TyKind::Unknown && type_eq(et, done_ty))
+                              ? et
+                              : t_unknown();
         int sub_slot = new_temp_slot(styp);
         store_slot(sub_slot, sub);
         int ok_slot = new_temp_slot(t_int());
         store_slot(ok_slot, const_int(0));
         // 子生成器本次的结果：send/throw 两条路都写它，yield 和结束共用。
-        int ev_slot = new_temp_slot(et);
+        int ev_slot = new_temp_slot(slot_ty);
         // 待转发给子生成器的异常（PyAdamasException*，非堆对象）。throw
         // 分发把它写在这里，cond 看到非 0 就改走 GenThrowOpt。
         int exc_slot = new_temp_slot(t_int());
@@ -166,9 +179,13 @@ VReg Lowerer::lower_yield_from(YieldFrom& y) {
 
         // 调用返回的是新引用：入临时栈接管这个引用（与原来一致）。
         auto own_result = [&](VReg v) {
-            if (ir_is_heap(et)) push_temp(v);
-            else if (!et || et->kind == TyKind::Unknown)
+            if (slot_ty->kind != TyKind::Unknown) {
+                // 槽按产出值定型 ⇒ 完成值同型，两条路的 RC 口径一致。
+                if (ir_is_heap(et)) push_temp(v);
+            } else {
+                // 产出值与完成值可能不同型：只能按注册表探测（int/None 空操作）。
                 call_void(RtFn::RcTempUnknown, {v});
+            }
         };
         auto branch_ok = [&](int body, int end) {
             VReg ok = load_slot(ok_slot, t_int());
@@ -243,7 +260,7 @@ VReg Lowerer::lower_yield_from(YieldFrom& y) {
         switch_to(end);
         // 子生成器结束时 ev_slot 里是它的 return 值（send_opt/throw_opt
         // 已把所有权转移过来）。槽持有引用，直接借出即可。
-        return load_slot(ev_slot, et);
+        return load_slot(ev_slot, done_ty);
     }
 
     // 与 lower_for_seq 同口径的归一化（0.615）：range / deque / bytes 先物化成

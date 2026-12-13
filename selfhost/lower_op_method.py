@@ -311,7 +311,16 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             m_arity(attr, args, 1, 1)
             sv2: int = gen_expr(m, f, env, args[0])
             sv2 = coerce(m, f, sv2, expr_type(m, env, args[0]), "unknown")
-            rv2 = e_call_rt(m, f, "pa_gen_send", "unknown", [recv2, sv2])
+            # R70：未启动的生成器只接受 send(None)；unknown 域里 None 与整数 0
+            # 同为 0，所以按实参静态类型传 non_none 指示（对齐 stage0
+            # method_native.cpp 的 pa_gen_send 第三实参）。
+            saty: str = expr_type(m, env, args[0])
+            snn: int = 1
+            if (saty == "unknown" or saty == "None" or ty_opt_inner(saty) != ""
+                    or ty_union_domain(saty) == 1):
+                snn = 0
+            rv2 = e_call_rt(m, f, "pa_gen_send", "unknown",
+                            [recv2, sv2, e_const_int(m, f, snn)])
         elif attr == "close":
             # R61 T-COV B14：stage0 lower_method_generator 的 close() ——
             # call_void(GenClose, {recv}) + const.none 返回。

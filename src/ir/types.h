@@ -92,6 +92,11 @@ struct Inst {
     int32_t target2 = -1;
     // 生成指令对应的源码行（调试信息 / DWARF .loc）。0 = 无行信息。
     int32_t line = 0;
+    // 内联后代码的**原函数下标**（m.funcs）；-1 = 本函数自身。只用于
+    // traceback 的函数名归因：内联体里的 .Ldbg 行项必须指向被内联的
+    // 函数，而不是调用方（O2 叶帧显示 __pa_main 的根因）。嵌套内联保留
+    // 最内层（已有标记不覆盖）。放 line 后的 padding，不改变 Inst 大小。
+    int32_t debug_origin = -1;
 
     TypePtr ty;  // 结果类型；无结果时为 nullptr
     // Call：实参已按 unknown 域装箱（float -> CPYFLOAT），shim 需要先解盒。

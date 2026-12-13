@@ -67,6 +67,37 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
             return list_kind_filled(rt->sub[0]);
         return 2;
     };
+    // CPython 的 r / islice 边界是运行期 ValueError。这里只在**推不出非负**
+    // 时发检查：常量非负直接跳过，保证与自举 lower 的 IR/asm 逐字节口径不变
+    // （tools/selfhost_asm_diff.sh --canonical 对常量的 permutations/islice
+    // 用例逐字节对拍）。常量负数和动态值才插入比较 + 抛错块。
+    auto const_nonneg = [](Expr* e) {
+        auto* con = dynamic_cast<Constant*>(e);
+        return con && con->ck == Constant::CK::Int && con->i >= 0;
+    };
+    auto check_nonneg = [&](VReg v, const char* msg) {
+        Inst cmpi;
+        cmpi.op = IrOp::Cmp;
+        cmpi.cop = CmpKind::Lt;
+        cmpi.a = v;
+        cmpi.b = const_int(0);
+        VReg neg = def(t_bool(), std::move(cmpi));
+        int bad = new_block("iter.negative");
+        int ok = new_block("iter.nonneg");
+        Inst br;
+        br.op = IrOp::Branch;
+        br.a = neg;
+        br.target = bad;
+        br.target2 = ok;
+        emit(std::move(br));
+        switch_to(bad);
+        call_void(raise_rt(RtFn::Raise), {const_str("ValueError"), const_str(msg)});
+        Inst j;
+        j.op = IrOp::Jump;
+        j.target = ok;
+        emit(std::move(j));
+        switch_to(ok);
+    };
     if (member == "chain") {
         // 0.952：变长 —— 逐对折叠 IterChain（实参求值顺序保持从左到右）。
         if (c.args.size() < 2) {
@@ -100,9 +131,21 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         VReg stop = const_int(0);
         if (c.args.size() == 2) {
             stop = coerce(expr(*c.args[1]), tc_.type_of(c.args[1].get()), t_int());
+            if (!const_nonneg(c.args[1].get()))
+                check_nonneg(stop,
+                             "Indices for islice() must be None or an integer: "
+                             "0 <= x <= sys.maxsize.");
         } else {
             start = coerce(expr(*c.args[1]), tc_.type_of(c.args[1].get()), t_int());
             stop = coerce(expr(*c.args[2]), tc_.type_of(c.args[2].get()), t_int());
+            if (!const_nonneg(c.args[1].get()))
+                check_nonneg(start,
+                             "Indices for islice() must be None or an integer: "
+                             "0 <= x <= sys.maxsize.");
+            if (!const_nonneg(c.args[2].get()))
+                check_nonneg(stop,
+                             "Indices for islice() must be None or an integer: "
+                             "0 <= x <= sys.maxsize.");
         }
         TypePtr rt = tc_.type_of(&c);
         VReg v = call_runtime(RtFn::ListSlice, rt, {x, start, stop, const_int(1)});
@@ -143,8 +186,13 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         TypePtr rt = tc_.type_of(&c);
         VReg pool = expr(*c.args[0]);
         VReg r = const_int(-1);
-        if (c.args.size() > 1)
+        if (c.args.size() > 1) {
             r = coerce(expr(*c.args[1]), tc_.type_of(c.args[1].get()), t_int());
+            // permutations 用 -1 表示省略 r，运行期无法区分显式 -1；只在
+            // stage0 入口按表达式形态补检查（combinations 族由运行时校验）。
+            if (member == "permutations" && !const_nonneg(c.args[1].get()))
+                check_nonneg(r, "r must be non-negative");
+        }
         RtFn fn = member == "permutations"          ? RtFn::IterPermutations
                   : member == "combinations"        ? RtFn::IterCombinations
                                                     : RtFn::IterCombinationsWR;

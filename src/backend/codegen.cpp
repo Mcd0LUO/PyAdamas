@@ -26,6 +26,10 @@ static bool nanbox_compile_mode() {
 
 static std::string debug_display_name(const std::string& name0) {
     std::string name = name0;
+    // lambda 的脱糖合成名是 __pyadamas$lambda_N；在 '$' 处截断后只剩
+    // "__pyadamas"，会丢掉匿名函数身份。截断前精确识别 $lambda_，显示
+    // CPython 的 <lambda>；其它合成名（gen 等）保持原口径。
+    if (name.find("$lambda_") != std::string::npos) return "<lambda>";
     auto dollar = name.find('$');
     if (dollar != std::string::npos) name = name.substr(0, dollar);
     auto pos = name.rfind('_');
@@ -813,7 +817,7 @@ std::string AsmGen::gen(const IRModule& m) {
             for (size_t i = 0; i < m.cb_sigs.size(); ++i) {
                 emit_.out += pa_format("\t.align 8\n.Lcbtramp{}:\n", i);
                 // 跳板自成一段 CFI 区域。入口 CFA=rsp+8；下发 call 前会
-                // subq $8 补对齐，CFA 相应变成 rsp+16，返回前恢复。
+                // 预留溢出区并补对齐，CFA 相应变成 rsp+8+call_sub，返回前恢复。
                 if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
                 emit_.out += pa_format("\tmovq .Lcbslot{}(%rip), %r10\n", i);
                 // C 回调走真实 C ABI；闭包 +0 指向统一约定入口（第 i 个实参
@@ -822,7 +826,20 @@ std::string AsmGen::gen(const IRModule& m) {
                 //
                 // SysV：C 侧整型/浮点各自计数（%rdi… / %xmm0…）。
                 // Win64：C 侧按**位置**占寄存器（前 4 个：整数 rcx/rdx/r8/r9，
-                // 浮点 xmm0-3），宽度提升必须在同一位置的寄存器上做。
+                // 浮点 xmm0-3），第 5 个起在入口栈上；宽度提升按位置做。
+                const std::vector<CKind>& ps = m.cb_sigs[i].params;
+                const int np = static_cast<int>(ps.size());
+                const int nreg = kMaxIntArgs();
+                const int nstack = np > nreg ? np - nreg : 0;
+                // 统一约定只有 nreg 个实参寄存器，第 nreg 个起按位置落溢出区
+                // （emit_closure_shim 在那里读）。Win64 的溢出区在 32 字节
+                // 影子空间之上，所以统一从 out_base() 起算。call 前 rsp 必须
+                // 16 对齐，而入口 rsp ≡ 8 (mod 16)，故 sub 量取 ≡ 8 (mod 16)。
+                const int stack_area = out_base() + 8 * nstack;
+                const int call_sub = stack_area + ((8 - stack_area % 16) & 15);
+                emit_.out += pa_format("\tsubq ${}, %rsp\n", call_sub);
+                if (gnu_cfi())
+                    emit_.out += pa_format("\t.cfi_def_cfa_offset {}\n", 8 + call_sub);
                 if (target_abi().positional_args) {
                     static const char* const kP32[4] = {"%ecx", "%edx", "%r8d", "%r9d"};
                     static const char* const kP8[4] = {"%cl", "%dl", "%r8b", "%r9b"};
@@ -849,6 +866,41 @@ std::string AsmGen::gen(const IRModule& m) {
                         }
                         ++ci;
                     }
+                    // 第 5 个起从 C 的入口栈搬到统一约定的溢出区：
+                    // 源 = entry_rsp + 8(返回地址) + shadow + 8*(p-nreg)，
+                    // 换成当前 rsp（已下移 call_sub）相对；目标 = 溢出区
+                    // out_base() + 8*(p-nreg)。两者区间不重叠（call_sub 已含
+                    // 影子空间和全部溢出槽），%rax 只作搬运暂存。
+                    for (int p = nreg; p < np; ++p) {
+                        const CKind k = ps[static_cast<size_t>(p)];
+                        const int in_off = call_sub + 8 + out_base() + (p - nreg) * 8;
+                        const int out_off = out_base() + (p - nreg) * 8;
+                        emit_.out += pa_format("\tmovq {}(%rsp), %rax\n", in_off);
+                        switch (k) {
+                            case CKind::Int32:
+                                emit_.out += "\tmovslq %eax, %rax\n";
+                                break;
+                            case CKind::UInt32:
+                                emit_.out += "\tmovl %eax, %eax\n";
+                                break;
+                            case CKind::Bool:
+                            case CKind::UInt8:
+                                emit_.out += "\tmovzbl %al, %eax\n";
+                                break;
+                            case CKind::Int8:
+                                emit_.out += "\tmovsbq %al, %rax\n";
+                                break;
+                            case CKind::Int16:
+                                emit_.out += "\tmovswq %ax, %rax\n";
+                                break;
+                            case CKind::UInt16:
+                                emit_.out += "\tmovzwq %ax, %rax\n";
+                                break;
+                            default:
+                                break;  // Int/UInt64/Ptr/Float：整 64 位原样
+                        }
+                        emit_.out += pa_format("\tmovq %rax, {}(%rsp)\n", out_off);
+                    }
                 } else {
                     int gi = 0;
                     for (CKind k : m.cb_sigs[i].params) {
@@ -870,7 +922,7 @@ std::string AsmGen::gen(const IRModule& m) {
                     // 按位置重排到统一约定。C 侧两套寄存器独立计数：第 p 个
                     // 实参的整型源是第 gi(p) 个整型寄存器、浮点源是第 fi(p)
                     // 个 xmm 寄存器（gi/fi 各自只数本类别的实参）。目标恒为
-                    // 第 p 个整型实参寄存器。
+                    // 第 p 个整型实参寄存器；p >= nreg 时写统一约定的溢出区。
                     //
                     // **必须逆序搬移**：目标寄存器与整型源寄存器是同一组
                     // （%rdi/%rsi/...）。正序时先写的目标会覆盖后面还要用的
@@ -878,8 +930,6 @@ std::string AsmGen::gen(const IRModule& m) {
                     // %rdi 已经没了，%rsi 只能拿到垃圾。逆序时未处理位置
                     // q < p 的整型源下标 gi(q) <= q < p，而已写过的目标只有
                     // 下标 >= p 的寄存器，不会碰到它。
-                    const std::vector<CKind>& ps = m.cb_sigs[i].params;
-                    const int np = static_cast<int>(ps.size());
                     std::vector<int> isrc(static_cast<size_t>(np), -1);
                     std::vector<int> fsrc(static_cast<size_t>(np), -1);
                     gi = 0;
@@ -891,33 +941,36 @@ std::string AsmGen::gen(const IRModule& m) {
                             isrc[static_cast<size_t>(p)] = gi++;
                     }
                     for (int p = np - 1; p >= 0; --p) {
-                        if (p >= static_cast<int>(sizeof(kCbArgReg) / sizeof(kCbArgReg[0])))
-                            continue;  // 超过 6 个实参的栈上部分，既有实现不支持
-                        const int s = (fsrc[static_cast<size_t>(p)] >= 0)
-                                          ? fsrc[static_cast<size_t>(p)]
-                                          : isrc[static_cast<size_t>(p)];
-                        if (fsrc[static_cast<size_t>(p)] >= 0)
+                        const bool src_fp = fsrc[static_cast<size_t>(p)] >= 0;
+                        const int s = src_fp ? fsrc[static_cast<size_t>(p)]
+                                             : isrc[static_cast<size_t>(p)];
+                        if (p >= nreg) {
+                            // 第 7/8 个实参：C 侧仍按真实 ABI 在寄存器里，但
+                            // 统一约定的 nreg 个寄存器位已用完，按位置写进
+                            // 溢出区（逆序先做，避免后面的寄存器搬移改源）。
+                            const int off = out_base() + (p - nreg) * 8;
+                            if (src_fp)
+                                emit_.out += pa_format("\tmovq %xmm{}, {}(%rsp)\n", s, off);
+                            else
+                                emit_.out += pa_format("\tmovq {}, {}(%rsp)\n",
+                                                       kCbReg64[s], off);
+                        } else if (src_fp) {
                             emit_.out += pa_format("\tmovq %xmm{}, {}\n", s,
                                                    kCbArgReg[p]);
-                        else
+                        } else {
                             emit_.out += pa_format("\tmovq {}, {}\n", kCbReg64[s],
                                                    kCbArgReg[p]);
+                        }
                     }
                 }
                 emit_.out += "\txorl %eax, %eax\n";
-                // **必须先补 8 字节再 call。**
-                //
-                // 跳板由 C 当普通函数调用：入口 rsp ≡ 8 (mod 16)。它自己要
-                // 再发一次 call，按 ABI 要求 call 时 rsp ≡ 0，所以要先 subq $8。
-                //
-                // 漏掉这 8 字节时，被调方（PyAdamas 函数或 closure shim）在
-                // misaligned 栈上执行；gcc 15 的运行时函数用 movaps 溢出 xmm
-                // 直接 #GP。实测：112_callbacks.py、113_qsort.py 在 gcc 15 上
-                // Illegal instruction。
-                emit_.out += "\tsubq $8, %rsp\n";
-                if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 16\n";
+                // 溢出区与 16 字节对齐都在上面一次 subq 里预留；漏掉对齐时
+                // 被调方（PyAdamas 函数或 closure shim）在 misaligned 栈上
+                // 执行，gcc 15 的运行时函数用 movaps 溢出 xmm 直接 #GP
+                //（实测 112_callbacks.py、113_qsort.py 在 gcc 15 上 Illegal
+                // instruction）。call 时 rsp ≡ 0 (mod 16)。
                 emit_.out += "\tcall *(%r10)\n";
-                emit_.out += "\taddq $8, %rsp\n";
+                emit_.out += pa_format("\taddq ${}, %rsp\n", call_sub);
                 if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 8\n";
                 if (m.cb_sigs[i].ret == CKind::Float)
                     emit_.out += "\tmovq %rax, %xmm0\n";

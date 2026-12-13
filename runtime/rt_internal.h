@@ -1455,7 +1455,7 @@ void* pa_gen_new(int64_t n_slots, int64_t resume, int64_t release, int64_t kind)
 int64_t gen_run(void* g, int64_t sent, int* done);
 int64_t pa_gen_next(void* g);
 int64_t pa_gen_next_opt(void* g, int64_t* ok);
-int64_t pa_gen_send(void* g, int64_t sent);
+int64_t pa_gen_send(void* g, int64_t sent, int64_t non_none);
 int64_t pa_gen_send_opt(void* g, int64_t sent, int64_t* ok);
 /* gen.throw(exc)：在挂起点注入异常；已结束则把异常抛给调用方。 */
 int64_t pa_gen_throw(void* g, PyAdamasExcValue* exc);

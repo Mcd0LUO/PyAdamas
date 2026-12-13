@@ -191,7 +191,17 @@ int64_t pa_gen_next_opt(void* g, int64_t* ok) {
     return v;
 }
 
-int64_t pa_gen_send(void* g, int64_t sent) {
+int64_t pa_gen_send(void* g, int64_t sent, int64_t non_none) {
+    if (!g) pa_raise_c("TypeError", "'send' expects a generator");
+    /* CPython 协议：未启动（state==0 且未结束）的生成器只接受 send(None)。
+       原来直接把 sent 写进 p[2] 再 resume，`g.send(5)` 会静默启动并丢掉 5。
+
+       unknown 表示里 None 与整数 0 的机器字都是 0（legacy 口径），运行期
+       分不出 send(0) 与 send(None)：non_none 由调用点按实参**静态类型**给出
+       （非 None/Optional/unknown 即 1），保证 send(0) 也能在未启动时被拦下。 */
+    int64_t* p = (int64_t*)g;
+    if (!p[1] && p[0] == 0 && (non_none || !pa_any_is_none(sent)))
+        pa_raise_c("TypeError", "can't send non-None value to a just-started generator");
     int done = 0;
     int64_t v = gen_run(g, sent, &done);
     if (done) pa_raise_c("StopIteration", "");

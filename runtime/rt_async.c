@@ -283,7 +283,9 @@ void start_gather(PyAdamasAwait* w, void* waiter) {
         }
     }
     w->starting = 0;
-    if (w->remaining <= 0 && !w->done) finish_gather(w);
+    /* 首错（含启动期就发现的「重复 await」/类型错误）立即交付，不再等其余
+       子任务；其余子任务照常运行，结果在 g->done 早退路径里丢弃。 */
+    if (!w->done && (w->remaining <= 0 || w->exc)) finish_gather(w);
 }
 
 /* ── asyncio.timeout：到期向当前协程注入 TimeoutError ─────────── */
@@ -398,27 +400,23 @@ void* pa_asyncio_wait_for(void* aw, double secs) {
     return w;
 }
 
-/* 定时器到期：取消子任务，把 TimeoutError 交给等待者。消费定时器引用。 */
+/* 定时器到期：请求取消子任务，但先不交付 TimeoutError —— 要等子任务真正
+   结束（协程的 finally 里可能还有 await），清理完成后由 deliver_owned 的
+   kind 8 完成分支转交 TimeoutError。cancelled 标记这次超时。
+   消费定时器表持有的引用。 */
 static void wait_for_timeout(PyAdamasAwait* w) {
-    if (!w->done) {
-        w->done = 1;
+    if (!w->done && !w->cancelled) {
+        w->cancelled = 1;
         if (w->children && w->children->len > 0) {
             void* t = (void*)(uintptr_t)w->children->data[0];
             pa_rc_inc(t);
             cancel_chain(t);
             pa_rc_dec(t);
         }
-        if (w->children) {
-            pa_rc_dec(w->children);
-            w->children = NULL;
-        }
-        void* owned = pending_take(w);
-        void* a = (void*)w->waiter;
-        w->waiter = 0;
-        PyAdamasException* e = exc_new("TimeoutError", "operation timed out");
-        if (a) deliver_owned(a, w, 0, e, 1);
-        else w->exc = (int64_t)e;
-        if (owned) pa_rc_dec(owned);
+        /* 不 pending_take、不释放 children：w 仍由 loop_pending 和子任务的
+           waiter 引用保活，子任务结束时在 kind 8 完成分支统一收尾。
+           注意 cancel_chain 可能同步把子任务送达本对象（Future/sleep/fd
+           之类），那种情况下 w->done 已置位，本函数之后不得再碰 w 的字段。 */
     }
     pa_rc_dec(w);
 }
@@ -671,6 +669,13 @@ void deliver_owned(void* waiter, void* child, int64_t value, PyAdamasException* 
             pa_rc_dec(g->children);
             g->children = NULL;
         }
+        /* cancelled = 超时已触发、正在等子任务取消清理（见 wait_for_timeout）。
+           子任务终于结束：被取消 -> TimeoutError；取消被忽略而正常返回 ->
+           按 CPython 返回该值；清理里抛出其它异常 -> 原样上抛。 */
+        if (g->cancelled && exc && strcmp(exc->type, "CancelledError") == 0) {
+            exc_free(exc);
+            exc = exc_new("TimeoutError", "operation timed out");
+        }
         void* a = (void*)g->waiter;
         g->waiter = 0;
         if (a) deliver_owned(a, g, value, exc, value_kind);
@@ -713,8 +718,11 @@ void deliver_owned(void* waiter, void* child, int64_t value, PyAdamasException* 
         }
     }
     if (g->remaining > 0) --g->remaining;
-    int last = (g->remaining == 0);
-    if (last && !g->starting && !g->done) finish_gather(g);
+    /* 首错立即唤醒等待者（CPython gather 语义）；其余子任务继续跑、不取消，
+       g->children 继续持有它们，迟到结果在 g->done 早退路径里按 results 的
+       元素类别释放。启动期（starting）的错误留到 start_gather 收尾统一交付。 */
+    if (!g->starting && !g->done && (g->exc || g->remaining == 0))
+        finish_gather(g);
     pa_rc_dec(waiter);  // 消费 child 的 waiter 引用
 }
 
@@ -849,33 +857,90 @@ void pa_coro_rethrow(void* g) {
     exc_longjmp();
 }
 
-/* 触发所有到期定时器；返回是否触发过。 */
+/* 处理一个已从定时器表摘下的到期项（消费表持有的引用）。 */
+static void fire_one_timer(PyAdamasAwait* w) {
+    if (w->kind == 8) {
+        wait_for_timeout(w);
+        return;
+    }
+    if (w->kind == 9) {
+        timeout_fire(w);
+        return;
+    }
+    w->done = 1;
+    void* a = (void*)w->waiter;
+    w->waiter = 0;
+    if (a) deliver_owned(a, w, 0, NULL, 1);
+    pa_rc_dec(w);
+}
+
+/* 集中到期的临时数组：只在事件循环线程里用，容量按需增长，进程生命周期
+   内保留（最大 8 字节 × 峰值定时器数）。 */
+static int64_t* timer_scratch;
+static int64_t timer_scratch_cap;
+
+/* 触发所有到期定时器；返回是否触发过。
+ *
+ * 0.952/R70：集中到期不再逐项 list_take_at。旧实现每触发一个就 memmove
+ * 整个剩余数组，N 个同时到期是 O(N²)（P2 timers 探针：16000 个定时器
+ * 同时到期）。现在先做一次稳定分区（到期项在前、未到期在后，两组内都
+ * 保持原顺序，所以同 deadline 的触发顺序不变），顺序处理到期项，最后
+ * 整体压缩一次。处理期间仍允许回调按指针摘表（取消 sleep / timeout_exit）：
+ * 每项在起火前先清零槽位，尚未处理的项被回调摘掉后不会重复触发。 */
 int fire_due_timers(int64_t now) {
+    if (!loop_timers || loop_timers->len == 0) return 0;
+    int64_t n = loop_timers->len;
+    int64_t due = 0;
+    for (int64_t i = 0; i < n; ++i)
+        if (((PyAdamasAwait*)loop_timers->data[i])->deadline_ms <= now) ++due;
+    if (!due) return 0;
+    if (timer_scratch_cap < n) {
+        int64_t* p = (int64_t*)realloc(timer_scratch, sizeof(int64_t) * (size_t)n);
+        if (p) {
+            timer_scratch = p;
+            timer_scratch_cap = n;
+        }
+    }
+    if (!timer_scratch || timer_scratch_cap < n) {
+        /* 临时数组分配失败：回退旧逐项摘除路径（正确，但 O(N²)）。 */
+        int fired = 0;
+        int64_t i = 0;
+        while (i < loop_timers->len) {
+            PyAdamasAwait* w = (PyAdamasAwait*)loop_timers->data[i];
+            if (w->deadline_ms <= now) {
+                list_take_at(loop_timers, i);
+                fire_one_timer(w);
+                fired = 1;
+            } else {
+                ++i;
+            }
+        }
+        return fired;
+    }
+    int64_t* tmp = timer_scratch;
+    for (int64_t i = 0; i < n; ++i) tmp[i] = loop_timers->data[i];
+    int64_t wr = 0;
+    for (int64_t i = 0; i < n; ++i)
+        if (((PyAdamasAwait*)tmp[i])->deadline_ms <= now)
+            loop_timers->data[wr++] = tmp[i];
+    for (int64_t i = 0; i < n; ++i)
+        if (((PyAdamasAwait*)tmp[i])->deadline_ms > now)
+            loop_timers->data[wr++] = tmp[i];
     int fired = 0;
     int64_t i = 0;
     while (i < loop_timers->len) {
         PyAdamasAwait* w = (PyAdamasAwait*)loop_timers->data[i];
-        if (w->deadline_ms <= now) {
-            list_take_at(loop_timers, i);
-            if (w->kind == 8) {
-                wait_for_timeout(w);
-                fired = 1;
-                continue;
-            }
-            if (w->kind == 9) {
-                timeout_fire(w);
-                fired = 1;
-                continue;
-            }
-            w->done = 1;
-            void* a = (void*)w->waiter;
-            w->waiter = 0;
-            if (a) deliver_owned(a, w, 0, NULL, 1);
-            pa_rc_dec(w);
-            fired = 1;
-        } else {
-            ++i;
-        }
+        if (!w || w->deadline_ms > now) break;  /* 到期区结束 */
+        loop_timers->data[i] = 0;  /* 表引用转交给本函数：回调按指针搜索不再摘到它 */
+        ++i;
+        fire_one_timer(w);
+        fired = 1;
+    }
+    if (i > 0) {
+        int64_t rest = loop_timers->len - i;
+        memmove(&loop_timers->data[0], &loop_timers->data[i],
+                sizeof(int64_t) * (size_t)rest);
+        loop_timers->len = rest;
     }
     return fired;
 }

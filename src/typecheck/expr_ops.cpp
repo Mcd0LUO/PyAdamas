@@ -15,19 +15,19 @@ void TypeChecker::compare_type(CmpOp op, TypePtr l, TypePtr r, int line, int col
             return t && (t->kind == TyKind::List || t->kind == TyKind::Tuple ||
                          t->kind == TyKind::Dict || t->kind == TyKind::Set);
         };
-        // big 元素的比较已经支持（list/tuple 走按值比较，运行时 kind 4 / 链 'b'）。
-        // 仍然不支持的两类：
-        //   - dict/set 参与比较或作为 in 的右操作数：键哈希还没按值做；
-        //   - 有序比较（< <= > >=）的容器：元素级序比较还没实现。
+        // big 元素的比较已经支持：list/tuple 走按值链（'b'）；dict/set 的
+        // 键走 kind 9 按值哈希、值走同一条相等链，所以 ==/!= 也已按值实现
+        // （lower_container_eq → DictEq/SetEq，运行时 chain_dict_eq/chain_set_eq）。
+        // 仍然不支持的是有序比较（< <= > >=）。
         auto big_ok_container = [](const TypePtr& t) {
             return t && (t->kind == TyKind::List || t->kind == TyKind::Tuple);
         };
         auto bad_for_big = [&](const TypePtr& t) {
             if (!container(t) || !has_big_value(t)) return false;
-            // dict/set：只支持「作为 in 的右操作数」（键走 kind 9 按值哈希）；
-            // 两个容器之间的相等比较还没有按值实现。
+            // dict/set：in 走键哈希，==/!= 走逐项按值比较；只剩有序比较没实现。
             if (t->kind == TyKind::Dict || t->kind == TyKind::Set)
-                return op != CmpOp::In && op != CmpOp::NotIn;
+                return op != CmpOp::In && op != CmpOp::NotIn &&
+                       op != CmpOp::Eq && op != CmpOp::Ne;
             if (!big_ok_container(t)) return true;
             return op != CmpOp::Eq && op != CmpOp::Ne && op != CmpOp::In &&
                    op != CmpOp::NotIn;                          // 有序比较

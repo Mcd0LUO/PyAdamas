@@ -638,7 +638,7 @@ bool AsmGen::try_fuse_ord_index(const Block& b, size_t pos) {
     const MReg ir = mreg_from_name(arg_reg_i(1));
     const std::string slow = fresh_label("idxordslow");
     const std::string done = fresh_label("idxorddone");
-    set_loc(in.line);
+    set_loc(in.line, in.debug_origin);
     comment_inst(in);
     comment("ord(str[i]) -> fused char load");
     emit2(MOp::kMovq, src_mop(in.a), sr);
