@@ -1037,6 +1037,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         f.params.append(s)
         f.param_ty.append(pt[i])
         env.set(pn[i], pt[i])
+        env_ann_add(env, pn[i])
         i += 1
     # R69 qdebt：*args 形参槽的 **load.slot 表达式类型**是 tuple[T, ...]（stage0
     # load_slot(slot, expr_type)：typecheck 的 vararg 类型；槽本身仍按 list[T]

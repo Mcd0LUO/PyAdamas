@@ -842,11 +842,74 @@ def call_has_keywords(n: Node) -> int:
 # 证据细化；[None] * n / 调用结果等停在 list[unknown] 的**非洞**类型不能被
 # 细化（stage0 的 fill_hole 只填 fresh hole，narrow_none_placeholder 实测）。
 EMPTY_GLOB_NAMES: list[str] = []
+# R73 P0：空 list 全局收到冲突 append 证据 → 洞不可填（stage0 停止 list[unknown]）。
+MIXED_GLOB_NAMES: list[str] = []
 
 
 def empty_glob_reset() -> None:
     while len(EMPTY_GLOB_NAMES) > 0:
         EMPTY_GLOB_NAMES.pop()
+    for_hole_reset()
+    while len(MIXED_GLOB_NAMES) > 0:
+        MIXED_GLOB_NAMES.pop()
+
+
+def empty_glob_del(nm: str) -> None:
+    i: int = 0
+    while i < len(EMPTY_GLOB_NAMES):
+        if EMPTY_GLOB_NAMES[i] == nm:
+            EMPTY_GLOB_NAMES.pop(i)
+            return
+        i += 1
+
+
+def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
+    # R73 P0：模块级重复赋值的全局槽类型（stage0 hoist_globals 取收尾符号类型）。
+    # 兼容的小集合外一律退化成 unknown —— 语义等同 stage0 typecheck 把变量
+    # 类型提升为 unknown（`_ = str` 后 `_ = int` 等）。
+    if cur == "":
+        return vty
+    if cur == vty or vty == "":
+        return cur
+    if ann_name_has(m.mod_body, nm) == 1:
+        # R73 P0：显式标注全局的声明类型固定（stage0 typecheck 对标注变量
+        # 赋值走 coerce，槽类型不变；`g: float = 1.5; g = 2` 仍是 float）。
+        return cur
+    if cur == "unknown" or vty == "unknown":
+        return "unknown"
+    if (cur == IR_INT and vty == IR_BOOL) or (cur == IR_BOOL and vty == IR_INT):
+        return IR_INT
+    if ty_is_cls(cur) == 1 and ty_is_cls(vty) == 1:
+        return cur
+    if cur[0:5] == "func(" and vty[0:5] == "func(":
+        return cur
+    if idx_in_list(nm, EMPTY_GLOB_NAMES) >= 0:
+        return cur
+    if cur[0:5] == "list[" and vty[0:5] == "list[":
+        if cur[5:len(cur) - 1] == vty[5:len(vty) - 1]:
+            return cur
+    if cur[0:5] == "dict[" and vty[0:5] == "dict[":
+        if dict_key_ty(cur) == dict_key_ty(vty) and dict_val_ty(cur) == dict_val_ty(vty):
+            return cur
+    # R73 P0：只有标量域互斥（str/bytes vs int/float/bool，如 `_ = str` 后
+    # `_ = int`）才退化成 unknown；容器/类/func 冲突保持旧类型（stage0 拒绝
+    # 或走各自专路径，激进 unknown 会打断既有的 append/dict 降级）。
+    sc: int = 0
+    if (cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT or cur == IR_STR or
+            cur == "bytes"):
+        sc += 1
+    if (vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT or vty == IR_STR or
+            vty == "bytes"):
+        sc += 1
+    if sc == 2:
+        ni: int = 0
+        if cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT:
+            ni += 1
+        if vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT:
+            ni += 1
+        if ni != 2:
+            return "unknown"
+    return cur
 
 
 def empty_glob_add(nm: str) -> None:
@@ -858,12 +921,29 @@ def empty_glob_add(nm: str) -> None:
     EMPTY_GLOB_NAMES.append(nm)
 
 
+def mixed_glob_has(nm: str) -> int:
+    i: int = 0
+    while i < len(MIXED_GLOB_NAMES):
+        if MIXED_GLOB_NAMES[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+
+def mixed_glob_add(nm: str) -> None:
+    if mixed_glob_has(nm) == 1:
+        return
+    MIXED_GLOB_NAMES.append(nm)
+
+
 def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
     # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（stage0 typecheck 的
     # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
     if et == "" or et == "unknown":
         return
     if idx_in_list(m.globals_n[gi], EMPTY_GLOB_NAMES) < 0:
+        return
+    if mixed_glob_has(m.globals_n[gi]) == 1:
         return
     cur: str = m.globals_t[gi]
     if cur[0:5] != "list[":
@@ -873,10 +953,18 @@ def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
         m.globals_t[gi] = "list[" + et + "]"
         env.set(m.globals_n[gi], m.globals_t[gi])
         return
-    jt: str = infer_join(inner, et)
-    if jt != inner:
-        m.globals_t[gi] = "list[" + jt + "]"
+    # R73 P0：冲突证据（int 与 str 等不可 join）→ 洞保持 list[unknown]
+    # （stage0 fill_hole 遇多类型证据停止回填）；数值 int/float 仍按加宽归一。
+    if (inner == IR_INT or inner == IR_BOOL) and (et == IR_FLOAT):
+        m.globals_t[gi] = "list[" + IR_FLOAT + "]"
         env.set(m.globals_n[gi], m.globals_t[gi])
+        return
+    if (inner == IR_FLOAT) and (et == IR_INT or et == IR_BOOL):
+        return
+    if inner != et:
+        m.globals_t[gi] = "list[unknown]"
+        env.set(m.globals_n[gi], "list[unknown]")
+        mixed_glob_add(m.globals_n[gi])
 
 
 def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
@@ -917,7 +1005,10 @@ def refine_expr(m: IrMod, env: Env, n: Node) -> None:
                 if recv.kind == "LEAF" and recv.head[0:5] == "Name(":
                     gn: str = head_args(recv.head)
                     gi: int = gfind(m, gn)
-                    if gi >= 0 and m.globals_t[gi] == "list[unknown]":
+                    if (gi >= 0 and m.globals_t[gi][0:5] == "list[" and
+                            idx_in_list(m.globals_n[gi], EMPTY_GLOB_NAMES) >= 0):
+                        # R73 P0：空 list 洞的 append 证据链式收集（首条证据填完后
+                        # 仍要看到后续冲突证据 → 退化成 list[unknown]）。
                         attr: str = method_attr_name(fn0)
                         et: str = ""
                         if attr == "append" and len(args) >= 1:
@@ -1027,7 +1118,8 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
             tgf0: Node = grp(st, "target:")[0]
             if tgf0.kind == "LEAF" and tgf0.head[0:5] == "Name(":
                 gif0: int = gfind(m, head_args(tgf0.head))
-                if gif0 >= 0 and m.globals_t[gif0] == "unknown":
+                if (gif0 >= 0 and m.globals_t[gif0] == "unknown" and
+                        for_hole_has(head_args(tgf0.head)) == 1):
                     ityf0: str = expr_type(m, env, grp(st, "iter:")[0])
                     etyf0: str = ""
                     if ty_is_list_ty(ityf0) == 1:

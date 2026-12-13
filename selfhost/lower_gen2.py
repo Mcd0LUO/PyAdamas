@@ -422,6 +422,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         resume.params.append(s)
         resume.param_ty.append(pt[i])
         env.set(pn[i], pt[i])
+        env_ann_add(env, pn[i])
         i += 1
     hn: list[str] = []
     hoist_collect(body, hn)

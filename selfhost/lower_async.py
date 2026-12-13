@@ -4,6 +4,10 @@
 # 顺序契约：lower_mod2.py → lower_async.py → lower_async2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    return lower_module_ir(mod, srcpath)
+
+def lower_file_ir(path: str) -> str:
+    return lower_source_text(read_source(path), path)
 # ── R68 IR 内存交接（路线 B，docs/arch/156-r67-ir-handoff.md §5.1）──────────────
 # lower_module_ir 尾把本次 IrMod 存进本池，canonical 路径的 asm 侧用 irf_from_lower 直构
 # Module（跳过 IR 文本解析）。与 BIG_POOL 同机制（每次替旧值，batch 多文件不泄漏）；
@@ -685,6 +689,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         resume.params.append(s)
         resume.param_ty.append(pt[i])
         env.set(pn[i], pt[i])
+        env_ann_add(env, pn[i])
         i += 1
     hn: list[str] = []
     hoist_collect(body, hn)

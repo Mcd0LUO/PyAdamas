@@ -895,8 +895,8 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             # R59 T-COV cov-unk：list[unknown] 的 in —— stage0 compare_ops
             # 通用入口 ListContains(recv, value, key_kind=3)，运行期按元素
             # 实际种类做内容比较（未知种类不再退化成指针比较）。
-
-            v = coerce(m, f, v, lt, "unknown")
+            # R73 P0：value 已在 ety 分支上方按 ety 统一 coerce 过一次，
+            # 这里不再二次装箱（双重 pa_any_from_f64 让 NaN 同一性丢失）。
             flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                              [r, v, e_const_int(m, f, 3)])
         else:

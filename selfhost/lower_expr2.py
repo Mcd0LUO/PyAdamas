@@ -504,7 +504,13 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
             elif et == IR_FLOAT or ti == IR_FLOAT:
                 if et == IR_BOOL or ti == IR_BOOL:
                     unsup("list literal bool/float mix")
-                et = IR_FLOAT
+                # R73 P0：只有 int/float 数值组合归一为 float；float 与
+                # str/容器等异构组合按 stage0 typecheck join 退化成 unknown
+                #（此前一律 float，导致 [nan, 'x'] 推成 list[float]。
+                if (et == IR_INT and ti == IR_FLOAT) or (et == IR_FLOAT and ti == IR_INT):
+                    et = IR_FLOAT
+                else:
+                    et = "unknown"
             elif (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
                 et = IR_INT
             else:

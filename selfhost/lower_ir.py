@@ -706,6 +706,8 @@ class Env:
         self.names: list[str] = []
         self.tys: list[str] = []
         self.idx: dict[str, int] = {}
+        # R73 P0：显式标注名集合（for 目标重绑定下保持声明类型；stage0 口径）。
+        self.ann: list[str] = []
 
     def find(self, name: str) -> int:
         j: int = self.idx.get(name, -1)
