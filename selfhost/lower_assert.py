@@ -241,23 +241,48 @@ def ty_union_domain(t: str) -> int:
     return 0
 
 
+def ann_optional_of(t: str) -> str:
+    # stage0 mk_optional 的文本形态（已是 Optional/None 则保持）。
+    if t == IR_NONE or ty_opt_inner(t) != "":
+        return t
+    return t + " | None"
+
 def ann_union_join(l: str, r: str) -> str:
     # stage0 parse_annotation 的联合构造口径（typecheck/annotation.cpp VBAR +
-    # join.h）：数值塔 join（int|float→float、int|big→big、整型族→int）；同文本
-    # 折叠；合不了的保留联合（去重、声明序、"A | B" 空格口径）。
+    # join.h）：None 侧构 Optional；Optional 剥壳后 join 再包回；数值塔 join
+    # （仅双方都是数值时：int|float→float、int|big→big、整型族→int、复数吸收
+    # 数值）；同文本折叠；合不了的保留联合（去重、声明序、"A | B" 空格口径）。
     if l == r:
         return l
+    # R74 p0-c：`X | None` 是 Optional 构造，不能被数值塔的 big/complex 吸收
+    # （`big | None` 曾被折成 big → 全局声明类型变 big，Optional 打印分支/目标侧
+    # 剥壳全部失效；optional_numeric_convert 的 tgt-complex 同族）。
+    if l == IR_NONE:
+        return ann_optional_of(r)
+    if r == IR_NONE:
+        return ann_optional_of(l)
+    lo: str = ty_opt_inner(l)
+    ro: str = ty_opt_inner(r)
+    if lo != "" or ro != "":
+        l2: str = lo if lo != "" else l
+        r2: str = ro if ro != "" else r
+        return ann_optional_of(ann_union_join(l2, r2))
+    # 数值塔 join 只在双方都是数值域时成立（big/complex 不再吸收 str/容器/联合）。
+    ln: int = is_num_ty(l)
+    rn: int = is_num_ty(r)
+    if l == "complex" or r == "complex":
+        # complex 吸收所有数值塔成员（含 big；stage0 join.h 的 Complex 分支）。
+        if ln == 1 or rn == 1 or l == "big" or r == "big":
+            return "complex"
+    elif l == "big" or r == "big":
+        if ln == 1 or rn == 1:
+            return "big"
+    elif ln == 1 and rn == 1:
+        if l == "float" or r == "float":
+            return "float"
+        return "int"
     lm: list[str] = ty_union_split(l)
     rm: list[str] = ty_union_split(r)
-    if len(lm) == 1 and len(rm) == 1:
-        if l == "big" or r == "big":
-            return "big"
-        if l == "complex" or r == "complex":
-            return "complex"
-        if is_num_ty(l) == 1 and is_num_ty(r) == 1:
-            if l == "float" or r == "float":
-                return "float"
-            return "int"
     out: list[str] = []
     i: int = 0
     while i < len(lm):

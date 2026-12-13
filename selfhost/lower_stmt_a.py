@@ -3,6 +3,24 @@
 # 顺序契约：lower_stmt.py → lower_stmt_a.py → lower_stmt_z.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    m.cur_line = n.line
+    pushes_before_cond: int = f.rc_pushes
+    c: int = gen_expr(m, f, env, grp(n, "cond:")[0])
+    cty: str = expr_type(m, env, grp(n, "cond:")[0])
+    c = truth_val(m, f, env, c, cty)
+    e_branch(m, f, c, body, orelse)
+    fn_switch(f, body)
+    coro_loop_clean(m, f, loop_mark)
+    f.loops_end.append(end)
+    f.loops_cont.append(cond)
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    f.loops_ck.pop()
+    if not fn_term(f):
+        e_jump(m, f, cond)
+    fn_switch(f, orelse)
     coro_loop_clean(m, f, loop_mark)
     if len(og) > 0:
         gen_stmts(m, f, env, og)

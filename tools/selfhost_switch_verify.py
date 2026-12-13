@@ -177,11 +177,14 @@ def canonical_one(case, paths, tmpdir, refpack=None):
         f.write(ref_asm)
     with open(ref_ir, "wb") as f:
         f.write(ref_ir_bytes)
-    mine = open(out_s, "rb").read()
+    with open(out_s, "rb") as f:
+        mine = f.read()
     if mine != ref_asm:
         return False, "asm_diff", "%d vs %d bytes" % (len(mine), len(ref_asm))
     if os.path.exists(out_ir):
-        if open(out_ir, "rb").read() != ref_ir_bytes:
+        with open(out_ir, "rb") as f:
+            mine_ir = f.read()
+        if mine_ir != ref_ir_bytes:
             return False, "ir_diff", "asm 相同但中间 IR 不同"
     o = os.path.join(d, "mine.o")
     a = run(["as", "--64", "-o", o, out_s], env=clean_env(), timeout=120)
@@ -209,7 +212,8 @@ def canonical_o2_one(case, paths, tmpdir, refpack=None):
         if q.returncode != 0:
             return False
         ref_asm = q.stdout
-    return open(out_s, "rb").read() == ref_asm
+    with open(out_s, "rb") as f:
+        return f.read() == ref_asm
 
 
 def part_canonical(paths, quick, jobs, refpack=None):

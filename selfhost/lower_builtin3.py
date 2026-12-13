@@ -93,6 +93,27 @@ def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
 
 
 # ── R73 B13：sum(iterable[, start]) 的静态结果类型与降级（stage0 aggregate_reduce.cpp）──
+def agg_seq_ty(m: IrMod, env: Env, arg: Node) -> str:
+    # stage0 typecheck：空 list 字面量的元素域是洞（list[unknown]），聚合降级
+    # 按 tc_.type_of(args[0]) 取（aggregate_reduce.cpp lower_sum/lower_anyall）。
+    # 不能走 expr_type 的「空 list 无 expect → 默认 list[int]」近似：sum([], 0.5)
+    # 会让分派/槽类型漂移成 list[int]，与 stage0 的通用标量回路形态不同。
+    if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
+        return "list[unknown]"
+    return expr_type(m, env, arg)
+
+def gen_agg_seq(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
+    # 空 list 字面量实参按 typed literal list[unknown] 生成（与 enumerate/zip 的
+    # m.expect 口径一致），避免外层 expect 把它定型成具体元素域。
+    if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
+        ex: str = m.expect
+        m.expect = "list[unknown]"
+        v: int = gen_expr(m, f, env, arg)
+        m.expect = ex
+        return v
+    return gen_expr(m, f, env, arg)
+
+
 def sum_num_domain(et: str) -> str:
     # stage0 typecheck builtin.cpp sum：浮点域保持 float、big 保持 big；其余数值域
     # （int/bool/定宽）与非数值元素统一按 int 累加（C 整数提升口径）。
@@ -134,7 +155,7 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) < 1 or len(args) > 2:
         unsup("sum argument count")
     acc_ty: str = sum_builtin_ret_ty(m, env, n)
-    seq_ty: str = expr_type(m, env, args[0])
+    seq_ty: str = agg_seq_ty(m, env, args[0])
     et: str = seq_elem_ty_l(seq_ty)
     ints: int = 0
     floats: int = 0
@@ -144,7 +165,7 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if et == IR_FLOAT and acc_ty == IR_FLOAT:
             floats = 1
     if ints == 1 or floats == 1:
-        seqv: int = gen_expr(m, f, env, args[0])
+        seqv: int = gen_agg_seq(m, f, env, args[0])
         startv: int = -1
         if floats == 1:
             startv = e_const_float(m, f, 0.0)
@@ -159,16 +180,16 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             sym = "pa_list_sum_f64"
         return e_call_rt(m, f, sym, acc_ty, [seqv, startv])
     # 通用标量回路（stage0：临时槽 seq/n/idx/acc + sum.cond/body/incr/end 四块）。
-    seqv2: int = gen_expr(m, f, env, args[0])
+    seqv2: int = gen_agg_seq(m, f, env, args[0])
     seq_slot: int = fn_slot_new(f, seq_ty)
     # R74 cov：临时槽按 stage0 new_temp_slot + store_slot 的所有权口径（fresh
     # take / 非 fresh retain + 旧值释放）——裸 store 会与临时栈水位双释放。
     store_tmp_slot(m, f, seq_slot, seqv2, seq_ty)
     nv: int = e_len(m, f, seqv2)
     n_slot: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, n_slot, nv)
+    store_tmp_slot(m, f, n_slot, nv, IR_INT)
     idx_slot: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, idx_slot, e_const_int(m, f, 0))
+    store_tmp_slot(m, f, idx_slot, e_const_int(m, f, 0), IR_INT)
     acc_slot: int = fn_slot_new(f, acc_ty)
     startv2: int = 0
     if acc_ty == IR_FLOAT:
@@ -204,13 +225,13 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     else:
         cur: int = e_load_slot(m, f, acc_slot, acc_ty)
         addv: int = e_bin_ty(m, f, "add", acc_ty, cur, evc)
-        e_store_slot(m, f, acc_slot, addv)
+        store_tmp_slot(m, f, acc_slot, addv, acc_ty)
     e_jump(m, f, incr)
     fn_switch(f, incr)
     iv2: int = e_load_slot(m, f, idx_slot, IR_INT)
     one: int = e_const_int(m, f, 1)
     nv2: int = e_bin(m, f, "add", iv2, one)
-    e_store_slot(m, f, idx_slot, nv2)
+    store_tmp_slot(m, f, idx_slot, nv2, IR_INT)
     e_jump(m, f, cond)
     fn_switch(f, end)
     return e_load_slot(m, f, acc_slot, acc_ty)
@@ -418,7 +439,7 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("any/all argument count")
-    seq_ty: str = expr_type(m, env, args[0])
+    seq_ty: str = agg_seq_ty(m, env, args[0])
     elem_ty: str = seq_elem_ty_l(seq_ty)
     conv: int = -1
     if seq_ty == "bytes":
@@ -439,14 +460,16 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
     if conv >= 0:
         seq = conv
     else:
-        seq = gen_expr(m, f, env, args[0])
+        seq = gen_agg_seq(m, f, env, args[0])
     seq_slot: int = fn_slot_new(f, seq_ty)
-    e_store_slot(m, f, seq_slot, seq)
+    # stage0 new_temp_slot + store_slot：堆槽 fresh 值 take 转移（否则语句水位
+    # 残留 → 出口 fn_mark cleanup 与槽释放双 dec：any([]) rc139）。
+    store_tmp_slot(m, f, seq_slot, seq, seq_ty)
     nv: int = e_len(m, f, seq)
     n_slot: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, n_slot, nv)
+    store_tmp_slot(m, f, n_slot, nv, IR_INT)
     idx_slot: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, idx_slot, e_const_int(m, f, 0))
+    store_tmp_slot(m, f, idx_slot, e_const_int(m, f, 0), IR_INT)
     result: int = fn_slot_new(f, IR_BOOL)
     init: int = 0
     if is_any == 0:

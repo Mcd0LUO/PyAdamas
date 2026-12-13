@@ -387,6 +387,13 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     if aty == "bytes":
         e_call_rt_void(m, f, "pa_print_bytes", [v])
         return
+    if aty == "big":
+        # R74 p0-c：Optional/容器内层的 big（print(Optional[big]) 的 some 分支，
+        # stage0 print_value 的 Big → big_str + push_temp + print_str）。
+        bs2: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
+        rc_temp_push(m, f, bs2)
+        e_call_rt_void(m, f, "pa_print_str", [bs2])
+        return
     if aty == "complex":
         cv2: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [v])
         rc_temp_push(m, f, cv2)

@@ -462,7 +462,21 @@ POST_SPLIT_EDITS = {
                "+ 容器元素级加宽 promote_container（list/set→big）+ sum big/定宽槽所有权修复；\n"
                "accepted 458->466、IR 逐字节 372->374、asm 360->363（全量零回退）；\n"
                "线限再切：lower_base/lower_op/lower_op_method/lower_call 尾段挪入后继段",
-               "b95be2a071922c8a"),
+              "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
+               "R74 p0-c: lower_builtin3 聚合归约（sum/any/all）临时槽所有权口径修正——"
+               "堆槽 store 改走 store_tmp_slot（fresh 值 rc_temp_take；不 take 时语句水位"
+               "残留导致出口 fn_mark cleanup 与槽释放双 dec，sum([], 0.5)/any([]) rc139）；"
+               "sum/any/all 的空 list 字面量实参按 typed literal list[unknown] 定型；"
+               "lower_base_a 补 coerce 的 tuple 元素级转换（tuple_convert：定长同元数、元素"
+               "类型不同的逐元素 index.get.unchecked+coerce+tuple.new，修复 406）；"
+               "小分支修正：lower_infer2 列表洞证据只回填**裸容器注解**（显式 list[T]/"
+               "list[object] 锁定不再被 append 证据改写——自环 list RC 崩；lower_stmt "
+               "infer_join 的 None 弱类型重定型（rv=None 后 rv=s 槽/expr 变 str，261）；"
+               "lower_assert ann_union_join 的 X|None 保 Optional（big|None 等不再被数值塔吞）；"
+               "lower_print gen_print_val 补 big 内层打印（Optional[big] 的 some 分支）；"
+               "lower_stmt 的 None 弱类型重定型收窄到变量重绑定（仅 infer_targets，"
+               "不污染 chain/unpack 的通用 join）",
+               "09d4730579af7784"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

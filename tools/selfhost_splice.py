@@ -3,6 +3,9 @@
 
 子命令：
   gen      生成 L0/L1/L2/L3/L4/L5 单文件 + 每层 driver + 改名/校验清单（不调用 stage0）
+           R75 加速（opt-in）：--l5-only 只规划 L5；PYADAMAS_TRAIN_SPLICE_CACHE=DIR 时
+           按「输入文本 + 可见名映射」复用 rename 产物与 AST/token 双校验结果
+           （L5 最终拼合件的 AST/顶层重名/占位符/validations_ok 全局校验每轮照跑）。
   l5base   L5 基线回归（R41）：只构建 L5 一层，stage0 编 L5 -> tests/run tokens/ast/check
            100%（--canonical 加跑 asm_cases 的 IR/asm 逐字节、--check-diff 加跑反例语料）；
            比完整 stage1 快，供 L5 日常回归/合并前闸门使用。
@@ -55,6 +58,10 @@ CORPUS_DIR = os.path.join(ROOT, "tests", "run")
 NL = chr(10)
 Q = chr(34)
 
+# R75：多代理开发用的 opt-in 增量拼接缓存（默认关闭，见 RenameCache）。
+TRAIN_CACHE_ENV = "PYADAMAS_TRAIN_SPLICE_CACHE"
+TRAIN_CACHE_SCHEMA = "train-splice-rename/1"
+
 # R43：拼接顺序的单一事实来源（tools/selfhost_manifest.py；显式文件列表，禁止 glob）。
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
@@ -82,6 +89,123 @@ def write_text(path, text):
 
 def sha16(text):
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def script_fingerprint():
+    """拼接器实现指纹：本脚本 + manifest（改判据/改名实现即整体失效）。"""
+    h = hashlib.sha256()
+    for p in (os.path.abspath(__file__), os.path.join(TOOLS, "selfhost_manifest.py")):
+        try:
+            with open(p, "rb") as f:
+                h.update(f.read())
+        except OSError:
+            h.update(b"?")
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+class RenameCache:
+    """按「输入文本 + 可见名映射」复用 rename 产物与 AST/token 双校验结果。
+
+    opt-in：仅当环境变量 PYADAMAS_TRAIN_SPLICE_CACHE 指向目录时启用；默认不读不写。
+    键 = schema + 拼接器/解释器指纹 + 输入文本 sha256 + 可见名映射（有序）；
+    命中后仍校验 text2 的 sha256 与校验结论。L5 拼合件的最终 AST 解析 / 顶层重名 /
+    driver 占位符 / validations_ok 全局校验**每轮照跑**，缓存只复用 rename 这一段的
+    （确定且昂贵的）结果。
+    """
+
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        self.dir = os.path.join(self.root, "rename")
+        self.fingerprint = script_fingerprint()
+        self.pyver = sys.version.split()[0]
+        self.hits = 0
+        self.misses = 0
+        self.writes = 0
+        self.errors = 0
+
+    @classmethod
+    def from_env(cls):
+        root = (os.environ.get(TRAIN_CACHE_ENV) or "").strip()
+        if not root:
+            return None
+        try:
+            cache = cls(root)
+            os.makedirs(cache.dir, exist_ok=True)
+            return cache
+        except OSError as e:
+            sys.stderr.write("splice: WARN: 增量缓存不可用（" + TRAIN_CACHE_ENV + "=" +
+                             root + "）：" + str(e) + NL)
+            return None
+
+    def stats(self):
+        return dict(dir=self.root, hits=self.hits, misses=self.misses,
+                    writes=self.writes, errors=self.errors)
+
+    def _key(self, text, visible):
+        h = hashlib.sha256()
+        h.update((TRAIN_CACHE_SCHEMA + "\0").encode("utf-8"))
+        h.update((self.fingerprint + "\0").encode("ascii"))
+        h.update(("py=" + self.pyver + "\0").encode("utf-8"))
+        h.update(hashlib.sha256(
+            text.encode("utf-8", "surrogateescape")).digest())
+        for old, new in visible.items():
+            h.update(b"\0")
+            h.update(old.encode("utf-8", "surrogateescape"))
+            h.update(b"=")
+            h.update(new.encode("utf-8", "surrogateescape"))
+        return h.hexdigest()
+
+    def load(self, text, visible):
+        key = self._key(text, visible)
+        jp = os.path.join(self.dir, key + ".json")
+        tp = os.path.join(self.dir, key + ".py")
+        try:
+            with open(jp, "r", encoding="utf-8") as f:
+                doc = json.load(f)
+            if (doc.get("schema") != TRAIN_CACHE_SCHEMA or doc.get("key") != key or
+                    doc.get("fingerprint") != self.fingerprint or
+                    doc.get("py") != self.pyver):
+                return None
+            val = doc.get("validation") or {}
+            if not (val.get("ast_ok") and val.get("token_ok")):
+                return None
+            with open(tp, "r", encoding="utf-8", errors="surrogateescape") as f:
+                text2 = f.read()
+            if sha256_text(text2) != doc.get("text2_sha256"):
+                return None
+            self.hits += 1
+            return dict(text2=text2, edits=int(doc.get("edits") or 0), validation=val)
+        except (OSError, ValueError):
+            return None
+
+    def store(self, text, visible, text2, edits, validation):
+        if not (validation.get("ast_ok") and validation.get("token_ok")):
+            self.errors += 1
+            return
+        key = self._key(text, visible)
+        jp = os.path.join(self.dir, key + ".json")
+        tp = os.path.join(self.dir, key + ".py")
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+            tmp_t = tp + ".tmp." + str(os.getpid())
+            write_text(tmp_t, text2)
+            os.replace(tmp_t, tp)
+            doc = dict(schema=TRAIN_CACHE_SCHEMA, key=key,
+                       fingerprint=self.fingerprint, py=self.pyver,
+                       text_sha256=sha256_text(text),
+                       text2_sha256=sha256_text(text2),
+                       edits=edits, validation=validation)
+            tmp_j = jp + ".tmp." + str(os.getpid())
+            write_text(tmp_j, json.dumps(doc, ensure_ascii=False) + NL)
+            os.replace(tmp_j, jp)
+            self.writes += 1
+        except OSError:
+            self.errors += 1
 
 
 def run_bytes(cmd, timeout=300, cwd=None, env=None):
@@ -992,7 +1116,10 @@ def allocate_names(mods, reserved):
     by_key = {m["key"]: m for m in mods}
     for key in order:
         m = by_key[key]
-        ids = collect_identifiers(m["tree"])
+        # R75：identifiers 在 plan_layer 里每模块只算一次（allocate/bare-deps 复用）。
+        ids = m.get("identifiers")
+        if ids is None:
+            ids = collect_identifiers(m["tree"])
         local = collections.OrderedDict()
         records = []
         for name, meta in m["tops"].items():
@@ -1556,6 +1683,16 @@ def validate_rename(before, after, forward, label):
         inv[new] = old
         marks[old] = "<R:" + old + ">"
         marks[new] = "<R:" + old + ">"
+    if not inv:
+        # R75 快路径：无任何改名 ⇒ rename 是恒等变换；before==after 时 token 序列与
+        # AST 逐字节相同（比「tokenize 两遍 + ast dump 两遍」更强且确定）。L5 编译器段
+        # 不含改名，旧路径在这里对 87k 行文件做两次 ast.dump（实测占 L5 拼接大头）。
+        if before != after:
+            res["detail"] = "no renames but text changed"
+            return res
+        res["token_ok"] = True
+        res["ast_ok"] = True
+        return res
     ta = token_pairs(before)
     tb = token_pairs(after)
     na = [(t, marks.get(s, s) if t == tokenize.NAME else s) for (t, s) in ta]
@@ -1672,7 +1809,10 @@ def check_bare_deps(mods, layer_key):
     """自举拼合约定：层内模块可无 import 裸名互引；被引用名若被改名会静默断链。"""
     deps = LAYERS[layer_key].get("bare_deps") or {}
     by_key = {m["key"]: m for m in mods}
-    ids = {m["key"]: collect_identifiers(m["tree"]) for m in mods}
+    ids = {}
+    for m in mods:
+        got = m.get("identifiers")
+        ids[m["key"]] = got if got is not None else collect_identifiers(m["tree"])
     for user, targets in deps.items():
         if user not in by_key:
             continue
@@ -1687,7 +1827,7 @@ def check_bare_deps(mods, layer_key):
                                       " renamed it to " + final)
 
 
-def plan_layer(layer_key, mains):
+def plan_layer(layer_key, mains, cache=None):
     spec = LAYERS[layer_key]
     layer_files = set()
     for k in spec["modules"]:
@@ -1706,18 +1846,32 @@ def plan_layer(layer_key, mains):
                          desc=meta["desc"], orig_lines=orig_lines,
                          trim=trim_info, stripped_imports=strip_info, imports=imports,
                          text=stripped, tree=tree, tops=collect_tops(tree),
+                         identifiers=collect_identifiers(tree),
                          lines=len(stripped.split(NL))))
     reserved = driver_reserved_names(spec["driver"])
     allocate_names(mods, reserved)
     by_key = {m["key"]: m for m in mods}
     for m in mods:
         m["visible"] = effective_visible(m, by_key)
-        renamer = ModuleRenamer(m["text"], m["visible"])
-        m["text2"] = renamer.run(m["tree"])
-        m["edits"] = len(renamer.edits)
-        m["validation"] = validate_rename(m["text"], m["text2"], m["visible"], layer_key + "/" + m["key"])
+        label = layer_key + "/" + m["key"]
+        cached = cache.load(m["text"], m["visible"]) if cache is not None else None
+        if cached is not None:
+            m["text2"] = cached["text2"]
+            m["edits"] = cached["edits"]
+            m["validation"] = cached["validation"]
+            m["validation"]["label"] = label
+        else:
+            if cache is not None:
+                cache.misses += 1
+            renamer = ModuleRenamer(m["text"], m["visible"])
+            m["text2"] = renamer.run(m["tree"])
+            m["edits"] = len(renamer.edits)
+            m["validation"] = validate_rename(m["text"], m["text2"], m["visible"], label)
+            if cache is not None:
+                cache.store(m["text"], m["visible"], m["text2"], m["edits"],
+                            m["validation"])
         if not (m["validation"]["ast_ok"] and m["validation"]["token_ok"]):
-            raise SpliceError("rename validation failed for " + layer_key + "/" + m["key"] +
+            raise SpliceError("rename validation failed for " + label +
                               ": " + m["validation"]["detail"])
     check_bare_deps(mods, layer_key)
     driver_text = resolve_driver_text(spec["driver"], by_key)
@@ -1761,15 +1915,16 @@ def compact_layer(info, path, driver_path):
                             text=info["driver_text"]))
 
 
-def generate_all(work, mains, keep_driver_text=False):
+def generate_all(work, mains, keep_driver_text=False, layer_keys=None, cache=None):
     amal_dir = os.path.join(work, "amal")
     drv_dir = os.path.join(work, "drivers")
     os.makedirs(amal_dir, exist_ok=True)
     os.makedirs(drv_dir, exist_ok=True)
     layers = collections.OrderedDict()
     internal = collections.OrderedDict()
-    for layer_key in LAYERS:
-        info = plan_layer(layer_key, mains)
+    keys = list(layer_keys) if layer_keys else list(LAYERS)
+    for layer_key in keys:
+        info = plan_layer(layer_key, mains, cache)
         path = os.path.join(amal_dir, layer_key + ".py")
         write_text(path, info["text"])
         driver_path = os.path.join(drv_dir, info["driver_key"] + ".py")
@@ -2919,22 +3074,31 @@ def add_common_args(parser):
 def cmd_gen(args):
     work = args.work or tempfile.mkdtemp(prefix="splice-gen-")
     os.makedirs(work, exist_ok=True)
-    manifest, _internal = generate_all(work, args.mains)
+    cache = None if args.no_cache else RenameCache.from_env()
+    layer_keys = ["L5_full"] if args.l5_only else None
+    manifest, _internal = generate_all(work, args.mains, layer_keys=layer_keys,
+                                       cache=cache)
     ok, why = validations_ok(manifest)
     say("# selfhost splice gen")
     say("work = " + work)
-    for layer_key in LAYERS:
+    if args.l5_only:
+        say("layers = L5_full（--l5-only）")
+    for layer_key in manifest["layers"]:
         lay = manifest["layers"][layer_key]
         say("  %-12s %5d 行 顶层名=%-3d dup=%-4s 去重=%-2d %s" % (
             layer_key, lay["lines"], lay["top_count"], repr(lay["dup_tops"]),
             len(lay.get("dedupe") or []), lay["path"]))
-    for layer_key in LAYERS:
+    for layer_key in manifest["layers"]:
         for rec in manifest["layers"][layer_key].get("dedupe") or []:
             say("  去重 %-12s %s: %s:%d -> 保留 %s:%d（same_ast=%s alpha=%s%s）" % (
                 layer_key, rec["name"], rec["dropped_file"], rec["dropped_line"],
                 rec["winner_file"], rec["winner_line"], rec["same_ast"],
                 rec["alpha_equivalent"],
                 ",literal_only" if rec.get("literal_only") else ""))
+    if cache is not None:
+        st = cache.stats()
+        say("增量缓存: dir=%s hits=%d misses=%d writes=%d errors=%d" % (
+            st["dir"], st["hits"], st["misses"], st["writes"], st["errors"]))
     if args.json:
         write_text(args.json, json.dumps(manifest, indent=1, ensure_ascii=False) + NL)
     say("manifest = " + os.path.join(work, "manifest.json"))
@@ -3332,6 +3496,10 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd")
     gen = sub.add_parser("gen", help="生成 L0..L5 单文件 + driver + 校验/去重清单")
     add_common_args(gen)
+    gen.add_argument("--l5-only", action="store_true",
+                     help="只规划/生成 L5（多代理开发加速；L5 全局校验照跑）")
+    gen.add_argument("--no-cache", action="store_true",
+                     help="禁用 " + TRAIN_CACHE_ENV + " 增量 rename 缓存（强制新鲜）")
     l5b = sub.add_parser("l5base", help="L5 基线回归（stage0 编 L5 -> tokens/ast/check 100%%）")
     add_common_args(l5b)
     l5b.add_argument("--stage0", default="", help="stage0 编译器（默认 PYADAMAS_STAGE0 / build/lead/pyadamas）")

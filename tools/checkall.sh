@@ -932,6 +932,9 @@ gate_selfhost_canonical() {
     bash "$ROOT/tools/selfhost_asm_diff.sh" "$BIN" ${CHECKALL_CANON_CASE_DIR:-} --canonical \
         --run-sample "$SELFHOST_RUN_SAMPLE" > "$log" 2>&1
     rc=$?
+    # canonical 的 2 是契约/产物错误，不是 record 的可选平台 SKIP。
+    if [ "$rc" -eq 2 ]; then rc=1; fi
+    grep -F "selfhost_refs:" "$log" || true
     selfhost_record "selfhost-canonical" "$t0" "$rc" "$log" 'selfhost lower canonical:' \
         "bash tools/selfhost_asm_diff.sh $BIN --canonical --run-sample $SELFHOST_RUN_SAMPLE"
     return 0
@@ -1444,7 +1447,7 @@ merge_run() {
         rm -rf "$md"; mkdir -p "$md"
         while IFS= read -r c; do
             case "$c" in ''|'#'*) continue ;; esac
-            cp "$ROOT/tests/selfhost/asm_cases/$c" "$md/" 2>/dev/null || echo "[micro] 缺用例 $c" >&2
+            cp "$ROOT/tests/selfhost/asm_cases/$c" "$md/" || { echo "[micro] 缺用例 $c" >&2; exit 1; }
         done < "$ROOT/tests/gate/micro_cases.txt"
         micro_suite
         export SELFHOST_ASM_QL=1
@@ -1460,7 +1463,7 @@ merge_run() {
         rm -rf "$sd"; mkdir -p "$sd"
         while IFS= read -r c; do
             case "$c" in ''|'#'*) continue ;; esac
-            cp "$ROOT/tests/selfhost/asm_cases/$c" "$sd/" 2>/dev/null || echo "[smoke] 缺用例 $c" >&2
+            cp "$ROOT/tests/selfhost/asm_cases/$c" "$sd/" || { echo "[smoke] 缺用例 $c" >&2; exit 1; }
         done < "$ROOT/tests/gate/smoke_cases.txt"
         SUITE_LIST_FILE="$ROOT/tests/gate/smoke.list"
         DIFF_LIST_FILE="$ROOT/tests/gate/smoke.list"
@@ -1541,6 +1544,8 @@ t5_detail() {
     printf '%s' "$(printf '%s' "$d" | cut -c1-170)"
 }
 merge_run_t5() {
+    # 正式验收不复用开发用的参考包/拼合缓存。
+    unset PYADAMAS_TRAIN_REF_CACHE PYADAMAS_TRAIN_SPLICE_CACHE
     merge_resolve_base
     merge_classify
     if [ "$PLAN_ONLY" -eq 1 ]; then

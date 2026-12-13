@@ -165,13 +165,18 @@ def validate(home, rows, snapshot, log, args, lock):
         if run(["cmake", "-S", ".", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]):
             return "error", "configure failed"
     # micro/smoke intentionally omit gate_build in checkall.sh.
-    if mode in ("micro", "smoke"):
+    if mode in ("micro", "smoke") or not (slot / build / "pyadamas").is_file():
         if run(["cmake", "--build", build, "-j", str(args.build_jobs), "--target", "pyadamas"]):
             return "failed", "build failed"
     cmd = ["bash", "tools/checkall.sh", "--merge", "--base", base, "--jobs", str(args.jobs)]
     if mode != "merge":
         cmd.append("--" + mode)
     rc = run(cmd)
+    log.flush()
+    with open(log.name, errors="replace") as output:
+        for line in output:
+            if "回退 T0（= --quick 集合）" in line or line.startswith("[SKIP] selfhost-"):
+                return "error", line.strip()
     if git(slot, "rev-parse", "HEAD") != snapshot or git(slot, "status", "--porcelain"):
         return "error", "worker snapshot changed during validation"
     return ("failed", f"gate rc={rc}") if rc else ("passed", "")

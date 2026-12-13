@@ -25,7 +25,14 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
             if env.find(nm0) < 0:
                 env.set(nm0, ty)
             else:
-                env.set(nm0, infer_join(env.get(nm0), ty))
+                # R74 p0-c：`x = None` 绑定的 None 是**弱类型**（stage0 typecheck：
+                # 后续具体类型赋值把变量重新定型/升级 —— `rv = None; if f: rv = s`
+                # 的槽与 expr 类型都变 str）。只作用于变量重绑定（不污染通用 join：
+                # chain/unpack 等类型 join 的 None 语义与 stage0 join 不同）。
+                if env.get(nm0) == IR_NONE:
+                    env.set(nm0, ty)
+                else:
+                    env.set(nm0, infer_join(env.get(nm0), ty))
         j += 1
 
 def infer_join(a: str, b: str) -> str:
@@ -1188,21 +1195,3 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
-    m.cur_line = n.line
-    pushes_before_cond: int = f.rc_pushes
-    c: int = gen_expr(m, f, env, grp(n, "cond:")[0])
-    cty: str = expr_type(m, env, grp(n, "cond:")[0])
-    c = truth_val(m, f, env, c, cty)
-    e_branch(m, f, c, body, orelse)
-    fn_switch(f, body)
-    coro_loop_clean(m, f, loop_mark)
-    f.loops_end.append(end)
-    f.loops_cont.append(cond)
-    f.loops_ck.append(len(f.ck_kind))
-    gen_stmts(m, f, env, grp(n, "body:"))
-    f.loops_end.pop()
-    f.loops_cont.pop()
-    f.loops_ck.pop()
-    if not fn_term(f):
-        e_jump(m, f, cond)
-    fn_switch(f, orelse)
