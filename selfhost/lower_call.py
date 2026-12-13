@@ -705,6 +705,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # is_fixed_int(from) 分支发 Convert）。
             av10w: int = gen_expr(m, f, env, args10[0])
             return explicit_convert(m, f, av10w, at10, IR_FLOAT)
+        # R74 模块链：float(unknown) → pa_any_to_f64（stage0 builtin_text 的
+        # AnyToF64 解盒；stdlib/statistics.py 的 float(mu)）。
+        if at10 == "unknown" or at10 == "":
+            av10u: int = gen_expr(m, f, env, args10[0])
+            return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [av10u])
         if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
             # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
             if at10 != IR_STR:
@@ -839,6 +844,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pymodcls_by_ty(at11) >= 0:
             # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
+        # R74 模块链：str(本模块用户类实例) → stage0 convert_to 的 Class 分支
+        #（dunder_str：__str__ → __repr__ → class_default_str；stdlib/uuid.py 的
+        # str(UUID)）。发射形态与 print(类实例) 同一助手（lower_print）。
+        if print_cls_ok(at11) == 1:
+            av11p: int = gen_expr(m, f, env, args11[0])
+            return print_cls_str_v(m, f, av11p, at11, 0)
         if ty_is_tuple_ty(at11) == 1:
             # R73 B17：str(tuple) 与 repr(tuple) 相同（stage0 builtin_text.cpp）。
             sv11: int = gen_expr(m, f, env, args11[0])

@@ -63,7 +63,10 @@ GROUPS = collections.OrderedDict([
              "asm_mod.py",
              # R73：asm 组入口 main（sys.exit(main())）尾段切出保每段 <=1200 行。
              "asm_main.py"]),
-    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py",
+    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py",
+              # R74 模块链：注解解码表/ann_* 助手/sup_ty 类型面从 lower_ir 尾段
+              # 切出（模块源码注解面扩 file 等类型后触发行限）。
+              "lower_ir_a.py", "lower_decl.py",
               # R73：lower_decl 尾段（类属性读/存降级）切出保 <=1200 行。
               "lower_decl_a.py",
               "lower_import.py", "lower_native.py",
@@ -85,7 +88,10 @@ GROUPS = collections.OrderedDict([
               # R68 T-COV B05：多继承基类解析/MRO/布局基类/字段前缀/vtable 合并
               #（自 lower_expr 切出 dataclass 展开段保行限；放在 lower_expr 之前）。
               "lower_inherit.py",
-              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py", "lower_op_eq.py", "lower_print.py",
+              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py",
+              # R74 模块链：big/通用 compare/contains/truth/boolop/ifexp 从 lower_op
+              # 尾段切出（tuple in / isinstance set 后触发行限）。
+              "lower_op_a.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
               # R73：lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
               "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",

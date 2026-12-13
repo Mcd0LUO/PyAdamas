@@ -168,7 +168,12 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
                 cls_used_as_base(body, ci.name) == 0 and
                 cls_val_used_list(body, ci.name) == 0 and
                 len(ci.dec_nodes) == 0):
-            unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
+            # R74 模块链：不可达类在 stage0 仍有类定义（ctor 包装 + 类对象 +
+            # 类元数据，见实测 IR）——stdlib 里大量「只定义、本模块不构造」的
+            # 类（pprint.PrettyPrinter/io.StringIO/queue.LifoQueue/...) 此前
+            # 被此 fail-closed 拒绝。发射路径与可达类完全相同（module 导出
+            # 符号也照常），因此这里直接接受、继续按普通类降级。
+            pass
         CLASSES.append(ci)
         i += 1
     # R68 T-COV B05：MRO（基类在定义序，mro 已就绪）+ 布局基类定稿用的顺序。

@@ -959,6 +959,10 @@ def imp_hole_scan_stmts(stmts: list[Node], pn: list[str], pt: list[str],
                     tty = IR_STR
                 else:
                     tty = container_elem_ty(ity)
+                # R74 模块链：bytes 迭代元素是单字节 int（hashlib/hmac 的
+                # `for b in data: self.data.append(b)` 隐式字段洞证据）。
+                if ity == "bytes":
+                    tty = IR_INT
             tgs = maybe_grp(st, "target:")
             if len(tgs) == 1 and tgs[0].kind == "LEAF" and tgs[0].head[0:5] == "Name(":
                 imp_env_set(ns, ts, head_args(tgs[0].head), tty)

@@ -944,7 +944,8 @@ def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     # 函数内元组解包目标的类型推断（stage0 typecheck 逐元素定型）。
     ttys: list[str] = tuple_elem_tys(ty)
     if len(ttys) != len(tg.kids):
-        unsup("tuple unpack arity mismatch")
+        unsup("tuple unpack arity mismatch: " + str(len(ttys)) + " vs " +
+              str(len(tg.kids)) + " ty=" + ty)
     k: int = 0
     while k < len(tg.kids):
         ck: Node = tg.kids[k]

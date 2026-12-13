@@ -332,4 +332,15 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
             return op_setitem_call(m, f, env, n, 0)
     if mod == "os" and member == "makedirs":
         return os_makedirs_call(m, f, env, n)
+    if mod == "random" and member == "getrandbits":
+        # R74 模块链：stage0 import_native.cpp 的 randrange/getrandbits 手工装配
+        #（rt 签名带 rng 首参哨兵 0；stdlib/secrets.py 用它当随机源）。
+        ar: list[Node] = maybe_grp(n, "args:")
+        if len(ar) != 1:
+            unsup("random.getrandbits() takes exactly one argument")
+        atr: str = expr_type(m, f, env, ar[0])
+        kv: int = gen_expr(m, f, env, ar[0])
+        kv = coerce(m, f, kv, atr, IR_INT)
+        return e_call_rt(m, f, "pa_random_getrandbits", IR_INT,
+                         [e_const_int(m, f, 0), kv])
     return -1

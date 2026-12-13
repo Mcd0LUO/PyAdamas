@@ -1,0 +1,607 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_op_a.py —— R74 从 lower_op.py 尾段切出（原 lower_op.py 行 616-1215：
+# big 比较/通用 compare/contains/truth/boolop/ifexp；<=1200 行硬限，纯文本切片）。
+# 顺序契约：lower_expr.py → lower_op.py → lower_op_a.py → lower_print.py（各 harness
+# 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
+                    lt: str, rt: str) -> int:
+    # stage0 compare_ops：big/big、big/int 走 pa_big_cmp；big/float 用精确
+    # 混比 pa_big_cmp_f64（NaN=-2，序比较再与「!= -2」取 and）。
+    exp: str = m.expect
+    m.expect = ""
+    ct_a: str = lt
+    ct_b: str = rt
+    a: int = -1
+    b: int = -1
+    if is_u64_const_leaf(n.kids[0]) == 1 and lt == "u64":
+        ct_a = "big"
+        a = gen_big_value(m, f, env, n.kids[0])
+    else:
+        a = gen_expr(m, f, env, n.kids[0])
+    if is_u64_const_leaf(n.kids[1]) == 1 and rt == "u64":
+        ct_b = "big"
+        b = gen_big_value(m, f, env, n.kids[1])
+    else:
+        b = gen_expr(m, f, env, n.kids[1])
+    m.expect = exp
+    if lt == IR_FLOAT or rt == IR_FLOAT:
+        lb: int = 0
+        if lt == "big":
+            lb = 1
+        bv: int = -1
+        fv: int = -1
+        if lb == 1:
+            bv = a
+            fv = b
+        else:
+            bv = b
+            fv = a
+        cv: int = e_call_rt(m, f, "pa_big_cmp_f64", IR_INT, [bv, fv])
+        zero: int = e_const_int(m, f, 0)
+        if kind == "eq" or kind == "ne":
+            return e_cmp(m, f, kind, cv, zero)
+        ordk: str = kind
+        if lb == 0:
+            if kind == "lt":
+                ordk = "gt"
+            elif kind == "le":
+                ordk = "ge"
+            elif kind == "gt":
+                ordk = "lt"
+            elif kind == "ge":
+                ordk = "le"
+        c1: int = e_cmp(m, f, ordk, cv, zero)
+        neg2: int = e_const_int(m, f, -2)
+        c2: int = e_cmp(m, f, "ne", cv, neg2)
+        return e_bin_ty(m, f, "and", IR_BOOL, c1, c2)
+    a = coerce(m, f, a, ct_a, "big")
+    b = coerce(m, f, b, ct_b, "big")
+    cv2: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [a, b])
+    return e_cmp(m, f, kind, cv2, e_const_int(m, f, 0))
+
+
+
+
+def any_arith_code(op: str) -> int:
+    # stage0 expr_ops.cpp any_arith_op（与 runtime/rt_any.c 的 PA_ANY_ARITH 对应）。
+    if op == "+":
+        return 0
+    if op == "-":
+        return 1
+    if op == "*":
+        return 2
+    if op == "/":
+        return 3
+    if op == "//":
+        return 4
+    if op == "%":
+        return 5
+    unsup("unknown-domain arithmetic op " + op)
+    return -1
+
+
+def any_cmp_code(kind: str) -> int:
+    # stage0 compare_ops.cpp any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
+    if kind == "eq":
+        return 0
+    if kind == "ne":
+        return 1
+    if kind == "lt":
+        return 2
+    if kind == "le":
+        return 3
+    if kind == "gt":
+        return 4
+    if kind == "ge":
+        return 5
+    unsup("unknown-domain comparison op " + kind)
+    return -1
+
+
+def any_desc_of(t: str) -> int:
+    # stage0 lower/any_desc.h：静态域描述符（'x' 未知 / 'f' float / 's' str /
+    # 'b' big / 'i' int,bool,None / 'o' 其它堆）。
+    if t == "" or t == "unknown":
+        return 120
+    if t == IR_FLOAT:
+        return 102
+    if t == IR_STR:
+        return 115
+    if t == "big":
+        return 98
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
+        return 105
+    if is_heap(t) == 1:
+        return 111
+    return 105
+def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    if len(n.labels) != 1 or len(n.kids) != 2:
+        unsup("chained comparison")
+    op: str = n.labels[0]
+    # R57 T-COV：type(expr) == T / != T 的常量折叠（stage0 -O0 实测形态）：
+    # 先求值 expr（值丢弃）→ const.str(expr 静态类型名) + mov ; type →
+    # const.str(目标类型名) + mov ; type → 比较结果按名字相等直接 const bool。
+    if op == "==" or op == "!=":
+        tc0: Node = n.kids[0]
+        tc1: Node = n.kids[1]
+        if tc0.kind != "CALL":
+            tc0 = n.kids[1]
+            tc1 = n.kids[0]
+        fkg: list[Node] = maybe_grp(tc0, "func:")
+        if (tc0.kind == "CALL" and len(fkg) == 1 and fkg[0].kind == "LEAF" and
+                fkg[0].head == "Name(type)" and tc1.kind == "LEAF" and
+                tc1.head[0:5] == "Name(" and head_args(tc1.head) != "type"):
+            targ: list[Node] = maybe_grp(tc0, "args:")
+            if len(targ) != 1:
+                unsup("type argument count")
+            gen_expr(m, f, env, targ[0])
+            stt: str = expr_type(m, env, targ[0])
+            snt: str = ty_static_name(stt)
+            if snt == "":
+                unsup("type() of " + stt)
+            nmt: str = head_args(tc1.head)
+            if nmt != "int" and nmt != "str" and nmt != "float" and nmt != "bool" and nmt != "bytes" and nmt != "list" and nmt != "dict" and nmt != "tuple":
+                unsup("type() comparison with " + nmt)
+            e1: int = e_const_str(m, f, intern_str(m, snt))
+            fn_def(m, f, "type", "mov " + vs(e1))
+            e2: int = e_const_str(m, f, intern_str(m, nmt))
+            fn_def(m, f, "type", "mov " + vs(e2))
+            eqv: int = 0
+            if snt == nmt:
+                eqv = 1
+            if op == "!=":
+                eqv = 1 - eqv
+            return e_const_bool(m, f, eqv)
+    kind: str = ""
+    if op == "<":
+        kind = "lt"
+    elif op == "<=":
+        kind = "le"
+    elif op == ">":
+        kind = "gt"
+    elif op == ">=":
+        kind = "ge"
+    elif op == "==":
+        kind = "eq"
+    elif op == "!=":
+        kind = "ne"
+    elif op == "in" or op == "not in":
+        return gen_contains(m, f, env, n, op)
+    elif op == "is" or op == "is not":
+        return gen_identity_compare(m, f, env, n, op)
+    else:
+        unsup("comparison op " + op)
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    # R58 B13：type 对象比较（type(x) == int 等）按静态类型名常量折叠。
+    if lt == "type" or rt == "type":
+        if lt != "type" or rt != "type":
+            unsup("type comparison with " + lt + "/" + rt)
+        return gen_type_compare(m, f, env, n, kind)
+    if op == "==" or op == "!=":
+        return gen_eq_ne(m, f, env, n, kind)
+    # 以下只剩大小比较（< <= > >=）。stage0 lower_cmp_single 的顺序：
+    # dunder __lt__/__le__/__gt__/__ge__ → 容器编译期报错 → str/bytes →
+    # big → unknown 域 → 数值域。
+    dcv: int = gen_dunder_cmp(m, f, env, n, kind)
+    if dcv >= 0:
+        return dcv
+    # R37 G12：str 比较（< <= > >=）在 IR 里仍是 cmp.*（操作数是 str），
+    # 内容比较由后端（pa_str_cmp）完成；这里只放行类型。
+    if lt == IR_STR or rt == IR_STR:
+        if lt != IR_STR or rt != IR_STR:
+            unsup("comparison str with " + lt + "/" + rt)
+        a0: int = gen_expr(m, f, env, n.kids[0])
+        b0: int = gen_expr(m, f, env, n.kids[1])
+        return e_cmp(m, f, kind, a0, b0)
+    # R57 T-COV：bytes 比较（stage0 IR 同为 cmp.*，后端走 pa_bytes_cmp）。
+    if lt == "bytes" or rt == "bytes":
+        if lt != "bytes" or rt != "bytes":
+            unsup("comparison bytes with " + lt + "/" + rt)
+        ab0: int = gen_expr(m, f, env, n.kids[0])
+        bb0: int = gen_expr(m, f, env, n.kids[1])
+        return e_cmp(m, f, kind, ab0, bb0)
+    # 容器的大小比较：stage0 在 lower 期报 "ordering comparison on ... is not
+    # supported by the code generator yet" 并给常量；canonical 语料不会出现
+    # （stage0 自己就拒绝），这里 fail-closed。
+    if ty_is_list_ty(lt) == 1 or ty_is_list_ty(rt) == 1:
+        unsup("comparison list with " + lt + "/" + rt)
+    if ty_is_seq_ty(lt) == 1 or ty_is_seq_ty(rt) == 1:
+        unsup("tuple ordering comparison")
+    if ty_is_dict_ty(lt) == 1 or ty_is_dict_ty(rt) == 1:
+        unsup("dict ordering comparison")
+    if ty_is_set_ty(lt) == 1 or ty_is_set_ty(rt) == 1:
+        # R60 cov-set：set 的 </<=/>/>=（stage0 pa_set_cmp，mode Le/Lt/Ge/Gt）。
+        if ty_is_set_ty(lt) == 0 or ty_is_set_ty(rt) == 0:
+            unsup("comparison set with " + lt + "/" + rt)
+        return gen_set_compare(m, f, env, n, op, lt, rt)
+    if lt == "big" or rt == "big":
+        return gen_big_compare(m, f, env, n, kind, lt, rt)
+    if lt == "unknown" or rt == "unknown":
+        # stage0 compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
+        # （按运行期标签分派 int/boxed float/str 混比）。
+        cop: int = any_cmp_code(kind)
+        ca: int = gen_expr(m, f, env, n.kids[0])
+        cb: int = gen_expr(m, f, env, n.kids[1])
+        cv: int = e_const_int(m, f, cop)
+        cdl: int = e_const_int(m, f, any_desc_of(lt))
+        cdr: int = e_const_int(m, f, any_desc_of(rt))
+        return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [cv, ca, cb, cdl, cdr])
+    if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
+        unsup("comparison on non-int")
+    cty: str = IR_INT
+    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+        cty = IR_FLOAT
+    if lt == "u64" or rt == "u64":
+        if lt != "u64" or rt != "u64":
+            unsup("mixed u64/int comparison")
+        cty = "u64"
+    a: int = gen_expr(m, f, env, n.kids[0])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    a = coerce(m, f, a, lt, cty)
+    b = coerce(m, f, b, rt, cty)
+    return e_cmp(m, f, kind, a, b)
+
+
+def dict_key_ty(ty: str) -> str:
+    # "dict[str, int]" -> "str"（key 类型）；非 dict 返回空串。
+    if ty[0:5] != "dict[":
+        return ""
+    cpos: int = ty.find(",")
+    if cpos < 0:
+        return ""
+    return ty[5:cpos]
+
+
+def list_elem_ty_of(ty: str) -> str:
+    # "list[int]" -> "int"；非 list 返回空串。
+    if ty[0:5] != "list[":
+        return ""
+    return ty[5:len(ty) - 1]
+
+
+def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
+    # stage0 lower Compare(In/NotIn)：先求左值再求右值，容器是右操作数。
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    v: int = gen_expr(m, f, env, n.kids[0])
+    r: int = gen_expr(m, f, env, n.kids[1])
+    flag: int = -1
+    kty: str = dict_key_ty(rt)
+    ety: str = list_elem_ty_of(rt)
+    if kty != "":
+        v = coerce(m, f, v, lt, kty)
+        flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+    elif ty_is_set_ty(rt) == 1:
+        # R60 cov-set：`x in <set>` 走 pa_dict_contains（键按元素类型 coerce）。
+        setet: str = set_elem_ty(rt)
+        if setet != "unknown":
+            v = coerce(m, f, v, lt, setet)
+        flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+    elif ety != "":
+        v = coerce(m, f, v, lt, ety)
+        if ety == IR_INT or ety == IR_BOOL:
+            flag = e_call_rt(m, f, "pa_list_contains_i64", IR_BOOL, [r, v])
+        elif ety == IR_FLOAT:
+            flag = e_call_rt(m, f, "pa_list_contains_f64", IR_BOOL, [r, v])
+        elif ety == IR_STR:
+            flag = e_call_rt(m, f, "pa_list_contains_str", IR_BOOL, [r, v])
+        elif ety == "unknown":
+            # R59 T-COV cov-unk：list[unknown] 的 in —— stage0 compare_ops
+            # 通用入口 ListContains(recv, value, key_kind=3)，运行期按元素
+            # 实际种类做内容比较（未知种类不再退化成指针比较）。
+            # R73 P0：value 已在 ety 分支上方按 ety 统一 coerce 过一次，
+            # 这里不再二次装箱（双重 pa_any_from_f64 让 NaN 同一性丢失）。
+            flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
+                             [r, v, e_const_int(m, f, 3)])
+        else:
+            unsup("in list[" + ety + "]")
+    elif ty_is_tuple_ty(rt) == 1:
+        # R74 模块链：固定 tuple 的 `x in ("s", "p", "c")`（stdlib/struct.py）——
+        # stage0 compare_ops 对 Tuple 走通用 ListContains(r, v, key_kind(et))
+        #（同构元素；key_kind：0=int/bool、1=str、2=float、3=其它）。
+        tes: list[str] = tuple_elem_tys(rt)
+        if len(tes) == 0 or tes[len(tes) - 1] == "...":
+            unsup("in tuple[str, str, str]")
+        ck0: int = key_kind_of(tes[0])
+        ei0: int = 1
+        while ei0 < len(tes):
+            if key_kind_of(tes[ei0]) != ck0:
+                ck0 = 3
+                break
+            ei0 += 1
+        v = coerce(m, f, v, lt, tes[0])
+        flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
+                         [r, v, e_const_int(m, f, ck0)])
+    elif rt == IR_STR:
+        flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
+    elif ty_is_cls(rt) == 1 or pymodcls_is_ty(rt) == 1:
+        # R50：`x in <类实例>` → dunder __contains__ 的 vcall（stage0
+        # compare_ops.cpp 的 TyKind::Class 分支：实参 coerce 到形参类型、
+        # 返回类型必须是 bool）。
+        if iter_m_total(rt, "__contains__", 1) == 0:
+            unsup("in " + rt + " (no usable __contains__)")
+        wty: str = iter_m_param_ty(rt, "__contains__", 0)
+        if wty != "" and wty != "unknown":
+            v = coerce(m, f, v, lt, wty)
+        flag = e_vcall(m, f, iter_m_slot(rt, "__contains__"), IR_BOOL, [r, v])
+    elif rt == "unknown":
+        # R59 T-COV cov-unk：容器静态类型 unknown（多态退化的裸 unknown）→
+        # stage0 compare_ops 的 AnyContains 运行期分派（str/dict/set/list/
+        # tuple/range 都支持，非容器抛 TypeError）。
+        flag = e_call_rt(m, f, "pa_any_contains", IR_BOOL, [r, v])
+    else:
+        unsup("in " + rt)
+    if op == "not in":
+        flag = e_un_not(m, f, flag)
+    return flag
+
+
+def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
+    # int/bool 的真值就是值本身（stage0 truth_bool 对这两类不加 IR）。
+    if ty == IR_INT or ty == IR_BOOL:
+        return v
+    # float 真值：stage0 直接把 float vreg 交给 branch（0.0 假 / NaN 真由后端判）。
+    if ty == IR_FLOAT:
+        return v
+    # str 真值：stage0 truth_bool 对 str 不加 IR，branch 直接吃 str vreg；
+    # 后端对堆类型发 `cmpq $0, (%rax)`（测 +0 的 len），空串为假。
+    if ty == IR_STR:
+        return v
+    if (ty_is_list_ty(ty) == 1 or ty_is_dict_ty(ty) == 1 or
+            ty_is_tuple_ty(ty) == 1 or ty_is_set_ty(ty) == 1):
+        # R60 cov-set：list/tuple/dict/set 的静态真值 = 容器指针本身（后端按
+        # +0 的 len 探针判空；与 str 的 branch 直接吃 vreg 同口径）。
+        return v
+    if ty == "big":
+        # stage0 truth_bool：big → pa_big_truth（零为假）。
+        return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
+    # R60 T-COV B04：Optional 真值（re.Match | None 等）→ 运行期 pa_truth_unknown
+    #（stage0 truth_bool 的 Optional 分支）。
+    if len(ty) > 7 and ty[len(ty) - 7:len(ty)] == " | None":
+        return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
+    # R62 T-COV B18：unknown/未定型值的真值 → 运行期按标签判（stage0 truth_bool
+    # 的 Unknown 分支 → TruthAny：机器字可能是 int/空串/空容器/None）。
+    if ty == "unknown" or ty == "":
+        return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
+    unsup("truth value of " + ty)
+    return v
+
+
+def boolop_join_ty(a: str, b: str) -> str:
+    # stage0 typecheck join_into 的本子集移植（BoolOp 逐对 join 用）。
+    if a == b:
+        return a
+    if a == "unknown" or b == "unknown":
+        return "unknown"
+    an: int = 0
+    if a == IR_INT or a == IR_BOOL or a == IR_FLOAT or a == "big":
+        an = 1
+    bn: int = 0
+    if b == IR_INT or b == IR_BOOL or b == IR_FLOAT or b == "big":
+        bn = 1
+    if an == 1 and bn == 1:
+        if a == "big" or b == "big":
+            return "big"
+        if a == IR_FLOAT or b == IR_FLOAT:
+            return IR_FLOAT
+        return IR_INT
+    if ty_is_list_ty(a) == 1 and ty_is_list_ty(b) == 1:
+        ae: str = list_inner_ty(a)
+        be: str = list_inner_ty(b)
+        # 空 list 字面量的元素洞（unknown）与具体元素 join → 具体（fill_hole 口径）。
+        if ae == "unknown":
+            return b
+        if be == "unknown":
+            return a
+        return "list[" + boolop_join_ty(ae, be) + "]"
+    if ty_is_dict_ty(a) == 1 and ty_is_dict_ty(b) == 1:
+        ak: str = dict_key_ty(a)
+        bk: str = dict_key_ty(b)
+        av: str = dict_val_ty(a)
+        bv: str = dict_val_ty(b)
+        if ak == "unknown":
+            ak = bk
+        if bk == "unknown":
+            bk = ak
+        if av == "unknown":
+            av = bv
+        if bv == "unknown":
+            bv = av
+        return "dict[" + boolop_join_ty(ak, bk) + ", " + boolop_join_ty(av, bv) + "]"
+    if ty_is_set_ty(a) == 1 and ty_is_set_ty(b) == 1:
+        ae2: str = a[4:len(a) - 1]
+        be2: str = b[4:len(b) - 1]
+        if ae2 == "unknown":
+            return b
+        if be2 == "unknown":
+            return a
+        return "set[" + boolop_join_ty(ae2, be2) + "]"
+    if ty_is_tuple_ty(a) == 1 and ty_is_tuple_ty(b) == 1:
+        ea: list[str] = tuple_elem_tys(a)
+        eb: list[str] = tuple_elem_tys(b)
+        if len(ea) != len(eb):
+            return "unknown"
+        out: str = "tuple["
+        ei: int = 0
+        while ei < len(ea):
+            if ei > 0:
+                out += ", "
+            out += boolop_join_ty(ea[ei], eb[ei])
+            ei += 1
+        return out + "]"
+    # join(T, None) = Optional[T]（stage0 join.h）。
+    if a == IR_NONE or b == IR_NONE:
+        o: str = a
+        if b != IR_NONE:
+            o = b
+        if ty_opt_inner(o) != "":
+            return o
+        return o + " | None"
+    return "unknown"
+
+
+def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower_boolop 的逐块移植（src/lower/expr_ops.cpp:525）：join 类型是
+    # int/bool 时单槽；其余双槽（tmp 存操作数原值判真，tmp_out 存结果值）；
+    # 任一侧 big 时走单槽 + 逐操作数 coerce 的独立分支。
+    ty: str = expr_type(m, env, n)
+    op: str = head_args(n.head)
+    is_and: int = 0
+    if op == "and":
+        is_and = 1
+    elif op == "or":
+        is_and = 0
+    else:
+        unsup("boolop " + op)
+    two_slots: int = 1
+    if ty == IR_INT or ty == IR_BOOL:
+        two_slots = 0
+    tmp: int = fn_slot_new(f, ty)
+    if two_slots == 1:
+        f.borrow_slots.append(tmp)
+    tmp_out: int = tmp
+    if two_slots == 1:
+        tmp_out = fn_slot_new(f, ty)
+        f.borrow_slots.append(tmp_out)
+    tag: str = "and"
+    if is_and == 0:
+        tag = "or"
+    end: int = fn_new_block(f, tag + ".end")
+    has_big: int = 0
+    hbi: int = 0
+    while hbi < len(n.kids):
+        if expr_type(m, env, n.kids[hbi]) == "big":
+            has_big = 1
+        hbi += 1
+    if has_big == 1:
+        i0: int = 0
+        while i0 < len(n.kids):
+            vt0: str = expr_type(m, env, n.kids[i0])
+            v0: int = gen_expr(m, f, env, n.kids[i0])
+            e_store_slot(m, f, tmp, coerce(m, f, v0, vt0, ty))
+            if i0 + 1 == len(n.kids):
+                e_jump(m, f, end)
+            else:
+                rhs0: int = fn_new_block(f, tag + ".rhs")
+                bv0: int = truth_val(m, f, env, v0, vt0)
+                if is_and == 1:
+                    e_branch(m, f, bv0, rhs0, end)
+                else:
+                    e_branch(m, f, bv0, end, rhs0)
+                fn_switch(f, rhs0)
+            i0 += 1
+        fn_switch(f, end)
+        return e_load_slot(m, f, tmp, ty)
+    acc_ty: str = expr_type(m, env, n.kids[0])
+    acc: int = gen_expr(m, f, env, n.kids[0])
+    e_store_slot(m, f, tmp, acc)
+    if two_slots == 1:
+        if ty == IR_FLOAT:
+            e_store_slot(m, f, tmp_out, coerce(m, f, acc, acc_ty, ty))
+        elif acc_ty == IR_FLOAT and ty == "unknown":
+            # float 进 unknown 结果槽要装箱（CPYFLOAT），否则真值/重载按裸位模式。
+            bx: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [acc])
+            rc_temp_push_unknown(m, f, bx)
+            e_store_slot(m, f, tmp_out, bx)
+        else:
+            e_store_slot(m, f, tmp_out, acc)
+    i: int = 1
+    while i < len(n.kids):
+        load_ty: str = acc_ty
+        if ty == IR_FLOAT:
+            load_ty = ty
+        cur: int = e_load_slot(m, f, tmp, load_ty)
+        rhs: int = fn_new_block(f, tag + ".rhs")
+        nxt: int = end
+        if i + 1 < len(n.kids):
+            nxt = fn_new_block(f, tag + ".next")
+        bv: int = truth_val(m, f, env, cur, load_ty)
+        if is_and == 1:
+            e_branch(m, f, bv, rhs, nxt)
+        else:
+            e_branch(m, f, bv, nxt, rhs)
+        fn_switch(f, rhs)
+        v: int = gen_expr(m, f, env, n.kids[i])
+        acc_ty = expr_type(m, env, n.kids[i])
+        e_store_slot(m, f, tmp, v)
+        if two_slots == 1:
+            if ty == IR_FLOAT:
+                e_store_slot(m, f, tmp_out, coerce(m, f, v, acc_ty, ty))
+            elif acc_ty == IR_FLOAT and ty == "unknown":
+                bx2: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
+                rc_temp_push_unknown(m, f, bx2)
+                e_store_slot(m, f, tmp_out, bx2)
+            else:
+                e_store_slot(m, f, tmp_out, v)
+        e_jump(m, f, nxt)
+        if nxt == end:
+            i += 1
+            break
+        fn_switch(f, nxt)
+        i += 1
+    fn_switch(f, end)
+    return e_load_slot(m, f, tmp_out, ty)
+
+
+def ifexp_join(tb: str, to: str) -> str:
+    if tb == to:
+        return tb
+    if (tb == IR_INT or tb == IR_BOOL) and (to == IR_INT or to == IR_BOOL):
+        return IR_INT
+    if tb == IR_FLOAT or to == IR_FLOAT:
+        if tb == IR_BOOL or to == IR_BOOL:
+            unsup("ifexp bool/float mix")
+        return IR_FLOAT
+    unsup("ifexp branch types " + tb + " / " + to)
+    return IR_INT
+
+
+def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int:
+    t: str = expr_type(m, env, n)
+    if t == want:
+        return v
+    # bool 是 int 的子类型：stage0 的 coerce(bool→int) 在 -O0 IR 里是空操作。
+    if t == IR_BOOL and want == IR_INT:
+        return v
+    if t == IR_INT and want == IR_FLOAT:
+        return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
+    unsup("ifexp branch coerce " + t + " -> " + want)
+    return v
+
+
+def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower/expr_container.cpp lower_ifexp：先分配借槽（new_borrow_slot），
+    # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
+    # load.slot。块名与 stage0 完全一致（IR 逐字节契约的一部分）。
+    test: Node = grp(n, "test:")[0]
+    body: Node = grp(n, "body:")[0]
+    orelse: Node = grp(n, "orelse:")[0]
+    ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
+    tmp: int = fn_slot_new(f, ty)
+    # R42：ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
+    # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
+    # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
+    # 源码里 `x if cond else y` 的堆结果就是这个形态）。stage0 出口对借用槽
+    # 一条指令都不发（连 load/dec/清零都没有），这里与 stage0 对齐。
+    f.borrow_slots.append(tmp)
+    c: int = gen_expr(m, f, env, test)
+    c = truth_val(m, f, env, c, expr_type(m, env, test))
+    then_b: int = fn_new_block(f, "ifexp.then")
+    else_b: int = fn_new_block(f, "ifexp.else")
+    end_b: int = fn_new_block(f, "ifexp.end")
+    e_branch(m, f, c, then_b, else_b)
+    fn_switch(f, then_b)
+    bv: int = gen_expr(m, f, env, body)
+    bv = ifexp_coerce(m, f, env, body, bv, ty)
+    e_store_slot(m, f, tmp, bv)
+    e_jump(m, f, end_b)
+    fn_switch(f, else_b)
+    ov: int = gen_expr(m, f, env, orelse)
+    ov = ifexp_coerce(m, f, env, orelse, ov, ty)
+    e_store_slot(m, f, tmp, ov)
+    e_jump(m, f, end_b)
+    fn_switch(f, end_b)
+    return e_load_slot(m, f, tmp, ty)
