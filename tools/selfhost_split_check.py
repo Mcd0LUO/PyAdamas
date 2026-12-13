@@ -67,7 +67,10 @@ GROUPS = [
      # R66 B10：推导式表达式级降级（新增尾段）。
      "lower_comp.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
-     ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+     # R72：pc_cli.py = 自举编译器用户 CLI（build/run/asm/check/deps/--help）。
+     # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
+     # 两段，新段插在中间会把类体切断；与 tools/selfhost_manifest.py 的 pc 组同序）。
+     ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
 
 # R43 拆分迁移审计的**已知后置改动**白名单：组名 -> (原因, 重建内容 sha256[:16])。
@@ -121,7 +124,12 @@ POST_SPLIT_EDITS = {
                      "R69 IRHANDOFF 翻默认（A1 生产路径）：IRHANDOFF_ON 默认 0->1，"
                      "PYADAMAS_IR_HANDOFF=0 回退旧文本路径；CANON_IR_TEXT 保持默认 1（.ir 仍落盘）；"
                      "CANON_IR_TEXT=0 为生产形态 A2。默认路径产物与回退路径逐字节相同",
-                     "00d08fd07e489099"),
+                     "R72 CLI：pc 组新增 pc_cli.py（自举编译器用户 CLI：build/run/asm/check/deps/"
+                     "--help/--version；as/cc 走 os.system，rt.o/as/cc 可环境覆盖；-O1/-O2 与未知参数"
+                     "一律 fail-closed）；pa_compiler.py 的 main 改调 cli_main + cli_usage（原 usage "
+                     "文本移入新段、行限保持 1200）；L5 splice 的 full driver 前置 cli 分派并把 check "
+                     "探针改名 check_probe。canonical 发射路径零改动（572 逐字节不变）",
+                     "25ab4b4d5dcf1c45"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
