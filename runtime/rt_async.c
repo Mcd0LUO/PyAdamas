@@ -86,6 +86,9 @@ void free_attached_exception(void* payload, int64_t size) {
         PyAdamasExcValue* v = (PyAdamasExcValue*)payload;
         free(v->type);
         free(v->message);
+        /* 显式 cause 可成环；GC 清扫同样归还值自带的物理帧链。 */
+        pa_trace_free(v->trace);
+        pa_trace_free(v->trace_extra);
         v->type = NULL;
         v->message = NULL;
         return;

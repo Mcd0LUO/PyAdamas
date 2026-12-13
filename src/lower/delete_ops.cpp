@@ -11,11 +11,22 @@ void Lowerer::delete_target(Expr& target) {
     switch (target.kind) {
         case ExprKind::Name: {
             auto& n = static_cast<Name&>(target);
+            // 与 release_slots 一样只释放 owned 引用。先清槽，再运行可能重入的析构。
+            auto clear_slot = [&](int slot) {
+                const auto& fn = *st_->fn;
+                TypePtr ty = fn.slot_ty[slot];
+                VReg old = load_slot(slot, ty);
+                store_slot_raw(slot, const_int(0));
+                if (st_->borrow_slots.count(slot)) return;
+                if (!ty || ty->kind == TyKind::Unknown) {
+                    if (fn.slot_owned[slot]) rc_dec_unknown(old);
+                } else if (ir_is_heap(ty)) {
+                    if (fn.slot_unknown[slot]) rc_dec_unknown(old);
+                    else rc_dec(old);
+                }
+            };
             if (int cs = comp_slot(n.id); cs >= 0) {
-                TypePtr T = st_->fn->slot_ty[cs];
-                VReg old = load_slot(cs, T);
-                store_slot_raw(cs, const_int(0));
-                if (ir_is_heap(T)) rc_dec(old);
+                clear_slot(cs);
                 return;
             }
             if (is_cell(n.id) || is_env(n.id)) {
@@ -28,14 +39,12 @@ void Lowerer::delete_target(Expr& target) {
                 TypePtr T = mod_.globals[gi].ty;
                 VReg old = load_global(gi, T);
                 store_global_raw(gi, const_int(0));
-                if (ir_is_heap(T)) rc_dec(old);
+                if ((T && T->kind == TyKind::Unknown) || mod_.globals[gi].maybe_unknown)
+                    rc_dec_unknown(old);
+                else if (ir_is_heap(T)) rc_dec(old);
                 return;
             }
-            int slot = st_->slots[n.id];
-            TypePtr T = st_->fn->slot_ty[slot];
-            VReg old = load_slot(slot, T);
-            store_slot_raw(slot, const_int(0));
-            if (ir_is_heap(T)) rc_dec(old);
+            clear_slot(st_->slots[n.id]);
             return;
         }
         case ExprKind::Tuple:

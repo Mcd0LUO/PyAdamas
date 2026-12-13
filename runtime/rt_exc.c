@@ -14,77 +14,41 @@ PA_MT_TLS PyAdamasExcSave* exc_save_top;
 PA_MT_TLS void* current_exc_inst;  /* 富异常实例（有字段/方法），RC owned；0 = 普通异常 */
 PA_MT_TLS PyAdamasList* pending_exc_args;  /* 多参异常的可选 args 表（RC owned）；0=无 */
 
-/* 异常全局状态里的 GC 根。pending_exc_args（多参异常的 args 表）和
-   current_exc_inst（富异常实例）是 RC owned 的普通全局：它们不在临时值栈、
-   不在帧记录登记区、也不在寄存器里，major GC 的标记阶段看不见。raise
-   把它挂上、accept 才取走/释放；这中间只要有分配触发主收集，它就会被当成
-   垃圾清扫，accept 里再读就是 use-after-free（10 万次循环实测 SIGSEGV：
-   pa_exc_accept_value -> pa_rc_inc 打在已复用的堆块上，rdi 正是消息串内容）。
-   根表登记的是「槽的地址」，所以这两个指针之后的每次赋值都会被扫到。 */
-static void* exc_root_slots[2];
-static int exc_roots_ready;
-static void exc_gc_roots_ensure(void) {
-    if (exc_roots_ready) return;
-    exc_roots_ready = 1;
-    exc_root_slots[0] = (void*)&pending_exc_args;
-    exc_root_slots[1] = (void*)&current_exc_inst;
-    pa_gc_add_roots(exc_root_slots, 2);
-}
-
 /* 构造期根：多步构造出来的异常值，从「刚分配」到「交回调用方（临时栈/槽）」
    之间没有任何 GC 根。major GC 的根集合里不含 C 局部变量，而构造过程中还会
-   继续分配（args 列表、消息串、cause 递归调用），中途触发的主收集会把半成品
+   继续分配（args 列表等），中途触发的主收集会把半成品
    当垃圾清扫，函数返回的就是悬空指针。临时值栈本身是 GC 根，而且它接管的
    正是对象自带的那个引用：end 时取回，所有权原样交还调用方。 */
 static void exc_construct_begin(void* p) { pa_rc_temp(p); }
 static void exc_construct_end(void* p) { pa_rc_temp_take(p); }
 
-/* R70：显式 raise ... from 的 **cause 值身份**。
-   e->cause 只是按类型/消息重建的扁平异常；`e.__cause__ is cause` 要求取回
-   原始 PyAdamasExcValue。表项按扁平异常堆指针查，owned 一份 RC 引用，
-   exc_free 配对撤销；键不随协程/生成器切换失效。 */
-typedef struct ExcCauseId {
-    PyAdamasException* owner;
-    PyAdamasExcValue* value;   /* owned */
-    struct ExcCauseId* next;
-} ExcCauseId;
-static PA_MT_TLS ExcCauseId* exc_cause_ids;
+/* 展开记录也可存进 Future、挂起帧或 _Unwind 包装，不能只扫描 pending/current。
+   用记录自身串起所有已物化的值，插入、摘除都是 O(1)，不另分配身份表节点。
+   cause 只由原值持有，不递归复制（允许 raise e from e 和更长的环）。 */
+static PA_MT_TLS PyAdamasException* exc_value_roots;
 
-static PyAdamasExcValue* exc_cause_id_get(PyAdamasException* e) {
-    if (!e) return NULL;
-    for (ExcCauseId* n = exc_cause_ids; n; n = n->next)
-        if (n->owner == e) return n->value;
-    return NULL;
-}
-
-static void exc_cause_id_drop(PyAdamasException* e) {
-    ExcCauseId** p = &exc_cause_ids;
-    while (*p) {
-        if ((*p)->owner == e) {
-            ExcCauseId* n = *p;
-            *p = n->next;
-            pa_rc_dec(n->value);
-            free(n);
-            return;
-        }
-        p = &(*p)->next;
-    }
-}
-
-static void exc_cause_id_bind(PyAdamasException* e, PyAdamasExcValue* v) {
-    if (!e || !v) return;
-    for (ExcCauseId* n = exc_cause_ids; n; n = n->next) {
-        if (n->owner != e) continue;
-        if (n->value != v) { pa_rc_inc(v); pa_rc_dec(n->value); n->value = v; }
-        return;
-    }
-    ExcCauseId* n = (ExcCauseId*)malloc(sizeof(*n));
-    if (!n) panic_c("out of memory");
-    n->owner = e;
-    n->value = v;
+static void exc_bind_value(PyAdamasException* e, PyAdamasExcValue* v) {
     pa_rc_inc(v);
-    n->next = exc_cause_ids;
-    exc_cause_ids = n;
+    pa_gc_insert_barrier((int64_t)(uintptr_t)v);
+    e->value = v;
+    e->value_link = &exc_value_roots;
+    e->value_next = exc_value_roots;
+    if (e->value_next) e->value_next->value_link = &e->value_next;
+    exc_value_roots = e;
+}
+
+static void exc_drop_value(PyAdamasException* e) {
+    PyAdamasExcValue* v = e->value;
+    if (!v) return;
+    *e->value_link = e->value_next;
+    if (e->value_next) e->value_next->value_link = e->value_link;
+    e->value = NULL;
+    pa_rc_dec(v);
+}
+
+/* 进程退出时整堆按任意顺序清扫；必须在第一个值被清扫前摘掉这些边。 */
+void pa_exc_detach_values(void) {
+    while (exc_value_roots) exc_drop_value(exc_value_roots);
 }
 
 /* 只释放 target 之上（更内层）的帧：target 所在函数还要继续执行，
@@ -113,9 +77,8 @@ void pa_frame_unwind(PyAdamasFrame* target) {
 
 void exc_free(PyAdamasException* e) {
     if (!e) return;
-    exc_cause_id_drop(e);
+    exc_drop_value(e);
     pa_exc_trace_free(e);
-    exc_free(e->cause);
     pa_trace_free(e->trace);
     pa_trace_free(e->phys);
     pa_trace_free(e->phys_extra);
@@ -124,28 +87,31 @@ void exc_free(PyAdamasException* e) {
     free(e);
 }
 
-PyAdamasException* exc_new(const char* type, const char* msg) {
-    PyAdamasException* e = (PyAdamasException*)malloc(sizeof(PyAdamasException));
+static PyAdamasException* exc_new_len(const char* type, size_t tn, const char* msg, size_t mn) {
+    PyAdamasException* e = (PyAdamasException*)malloc(sizeof(*e));
     if (!e) panic_c("out of memory");
-    e->type = (char*)malloc(strlen(type) + 1);
-    e->message = (char*)malloc(strlen(msg) + 1);
+    *e = (PyAdamasException){.no_args = !msg};
+    e->type = (char*)malloc(tn + 1);
+    e->message = (char*)malloc(mn + 1);
     if (!e->type || !e->message) panic_c("out of memory");
-    strcpy(e->type, type);
-    strcpy(e->message, msg);
-    e->cause = NULL;
-    e->trace = NULL;
-    e->phys = NULL;
-    e->phys_extra = NULL;
-    e->handler_cfa = 0;
+    if (tn) memcpy(e->type, type, tn);
+    if (mn) memcpy(e->message, msg, mn);
+    e->type[tn] = e->message[mn] = 0;
     pa_exc_trace_alloc(e);
     return e;
+}
+
+PyAdamasException* exc_new(const char* type, const char* msg) {
+    /* 内部 C 错误用空消息表示无参；用户传入的空串走 exc_new_len 或原值。 */
+    return exc_new_len(type, strlen(type), *msg ? msg : NULL, strlen(msg));
 }
 
 PyAdamasException* exc_clone(PyAdamasException* e) {
     if (!e) return NULL;
     PyAdamasException* c = exc_new(e->type, e->message);
-    c->cause = exc_clone(e->cause);
-    exc_cause_id_bind(c, exc_cause_id_get(e));
+    c->no_args = e->no_args;
+    c->translated = e->translated;
+    if (e->value) exc_bind_value(c, e->value);
     c->trace = pa_trace_clone(e->trace);
     c->phys = pa_trace_clone(e->phys);
     c->phys_extra = pa_trace_clone(e->phys_extra);
@@ -308,8 +274,8 @@ PA_MT_TLS int pa_eh_depth;
 
 void pa_eh_enter(void) { ++pa_eh_depth; }
 void pa_eh_leave(void) {
-    /* 同帧直接跳转可绕开 exc_longjmp 和 pa_eh_throw。 */
-    if (pending_exc) pa_exc_unwind_handled();
+    /* 同帧直接跳转可绕开 exc_longjmp 和 pa_eh_throw。正常离开不需要展开。 */
+    if (__builtin_expect(pending_exc != NULL, 0)) pa_exc_unwind_handled();
     if (pa_eh_depth > 0) --pa_eh_depth;
 }
 
@@ -387,14 +353,13 @@ _Noreturn void exc_longjmp(void) {
         // 未捕获异常：打印完就退出。先把异常对象还掉 —— 进程马上要
         // exit，不还也不影响正确性，但 LeakSanitizer 会把它报成
         // Direct leak（ASan 实测 34_exception_chain / 39_match_advanced）。
-        exc_free(pending_exc);
-        pending_exc = NULL;
+        pa_eh_done();
+        pa_exc_clear();
         exit(1);
     }
     if (!handler_top) {
         exc_print_uncaught(pending_exc);
-        exc_free(pending_exc);
-        pending_exc = NULL;
+        pa_exc_clear();
         exit(1);
     }
     /* 跳过的帧不会再执行自己的出口清理：按记录把里面的堆引用释放掉。 */
@@ -617,6 +582,7 @@ void pa_handler_rearm(void* p) {
     unsuspend(h);  // 重新进保护区，之后由 leave/discard 归还
     h->prev = handler_top;
     h->mark = pa_rc_mark();
+    h->eh_depth_at_push = pa_eh_depth;
     h->frame = pa_frame_top;
     handler_top = h;
 }
@@ -670,13 +636,16 @@ int64_t pa_exc_matches(PyAdamasStr* want) {
 static PA_MT_TLS PyAdamasExcSave* exc_payload_roots;
 
 void pa_exc_mark_saved(void) {
+    /* TLS 旁路槽随当前 M 扫描；不把首次抛出线程的地址注册为全局根。 */
+    gc_mark((uintptr_t)current_exc_inst);
+    gc_mark((uintptr_t)pending_exc_args);
     for (PyAdamasExcSave* s = exc_payload_roots; s; s = s->root_next) {
         gc_mark((uintptr_t)s->inst);
         gc_mark((uintptr_t)s->args);
     }
-    /* R70：显式 cause 值由身份表 owned，major 的根集合必须看得见。 */
-    for (ExcCauseId* n = exc_cause_ids; n; n = n->next)
-        gc_mark((uintptr_t)n->value);
+    for (PyAdamasException* e = exc_value_roots; e; e = e->value_next)
+        gc_mark((uintptr_t)e->value);
+    if (pa_eh_current) pa_eh_mark_payload();
 }
 
 static void exc_begin_scope(void) {
@@ -839,10 +808,16 @@ void pa_exc_unwind(int64_t depth) {
 }
 
 void pa_exc_clear(void) {
-    exc_free(pending_exc);
+    PyAdamasException* e = pending_exc;
     pending_exc = NULL;
-    if (current_exc_inst) { pa_rc_dec(current_exc_inst); current_exc_inst = NULL; }
+    exc_free(e);
     if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
+    /* 富实例的析构可能重入，不能再看到旧的旁路槽。 */
+    if (current_exc_inst) {
+        void* inst = current_exc_inst;
+        current_exc_inst = NULL;
+        pa_rc_dec(inst);
+    }
 }
 
 PyAdamasStr* pa_exc_type_name(void) {
@@ -861,29 +836,19 @@ PyAdamasStr* pa_exc_message(void) {
     return str_new(m, (int64_t)strlen(m));
 }
 
+/* 与表驱动的同帧直跳共用：NULL 才表示未传实参。 */
+PyAdamasException* pa_raise_prep(PyAdamasStr* type, PyAdamasStr* msg) {
+    int64_t n = type ? type->len : 0;
+    if (n < 0 || n >= 128) panic_c("exception type name too long");
+    pa_exc_clear();
+    pending_exc = exc_new_len(type ? type->data : NULL, (size_t)n,
+                              msg ? msg->data : NULL, msg ? (size_t)msg->len : 0);
+    pa_trace_capture(pending_exc, PA_CAP_NEW);
+    return pending_exc;
+}
+
 void pa_raise(PyAdamasStr* type, PyAdamasStr* msg) {
-    char tn[128];
-    int64_t tn_len = type->len;
-    if (tn_len < 0 || tn_len >= (int64_t)sizeof(tn)) panic_c("exception type name too long");
-    memcpy(tn, type->data, (size_t)tn_len);
-    tn[tn_len] = '\0';
-    exc_free(pending_exc);
-    PyAdamasException* e = (PyAdamasException*)malloc(sizeof(PyAdamasException));
-    if (!e) panic_c("out of memory");
-    e->type = (char*)malloc((size_t)tn_len + 1);
-    e->message = (char*)malloc((size_t)msg->len + 1);
-    if (!e->type || !e->message) panic_c("out of memory");
-    memcpy(e->type, tn, (size_t)tn_len + 1);
-    memcpy(e->message, msg->data, (size_t)msg->len);
-    e->message[msg->len] = '\0';
-    e->cause = NULL;
-    e->trace = NULL;
-    e->phys = NULL;
-    e->phys_extra = NULL;
-    e->handler_cfa = 0;
-    pa_exc_trace_alloc(e);
-    pending_exc = e;
-    pa_trace_capture(e, PA_CAP_NEW);
+    pa_raise_prep(type, msg);
     exc_longjmp();
 }
 
@@ -892,28 +857,7 @@ void pa_raise(PyAdamasStr* type, PyAdamasStr* msg) {
    异步 __aexit__ 的异常分支就是：挂起前 push 的临时栈随挂起丢失，槽里的
    副本又因为 longjmp 永远走不到释放点，ASan 稳定报 224 字节（type+message）。 */
 void pa_raise_own(PyAdamasStr* ts, PyAdamasStr* ms) {
-    char tn[128];
-    int64_t tn_len = ts ? ts->len : 0;
-    if (tn_len < 0 || tn_len >= (int64_t)sizeof(tn)) panic_c("exception type name too long");
-    if (tn_len) memcpy(tn, ts->data, (size_t)tn_len);
-    tn[tn_len] = '\0';
-    exc_free(pending_exc);
-    PyAdamasException* e = (PyAdamasException*)malloc(sizeof(PyAdamasException));
-    if (!e) panic_c("out of memory");
-    e->type = (char*)malloc((size_t)tn_len + 1);
-    e->message = (char*)malloc((size_t)(ms ? ms->len : 0) + 1);
-    if (!e->type || !e->message) panic_c("out of memory");
-    memcpy(e->type, tn, (size_t)tn_len + 1);
-    if (ms && ms->len) memcpy(e->message, ms->data, (size_t)ms->len);
-    e->message[ms ? ms->len : 0] = '\0';
-    e->cause = NULL;
-    e->trace = NULL;
-    e->phys = NULL;
-    e->phys_extra = NULL;
-    e->handler_cfa = 0;
-    pa_exc_trace_alloc(e);
-    pending_exc = e;
-    pa_trace_capture(e, PA_CAP_NEW);
+    pa_raise_prep(ts, ms);
     /* 内容已经拷走，两个串的所有权在这里结束。 */
     if (ts) pa_rc_dec(ts);
     if (ms) pa_rc_dec(ms);
@@ -953,7 +897,7 @@ void pa_exc_reraise(void) {
 
 /* 运行时错误入口：固定类型名 + C 字符串消息。 */
 void pa_raise_c(const char* type, const char* msg) {
-    exc_free(pending_exc);
+    pa_exc_clear();
     pending_exc = exc_new(type, msg);
     pa_trace_capture(pending_exc, PA_CAP_NEW);
     exc_longjmp();
@@ -1091,28 +1035,14 @@ static char* join_args_cstr(PyAdamasList* args) {
 
 /* 抛多参异常：args 为字符串化实参列表。 */
 _Noreturn void pa_raise_args(PyAdamasStr* type, PyAdamasList* args) {
-    exc_gc_roots_ensure();
     char tn[128];
     int64_t tn_len = type->len;
     if (tn_len < 0 || tn_len >= (int64_t)sizeof(tn)) panic_c("exception type name too long");
     memcpy(tn, type->data, (size_t)tn_len); tn[tn_len] = '\0';
     char* msg = join_args_cstr(args);
-    exc_free(pending_exc);
-    PyAdamasException* e = (PyAdamasException*)malloc(sizeof(PyAdamasException));
-    if (!e) panic_c("out of memory");
-    e->type = (char*)malloc((size_t)tn_len + 1);
-    e->message = (char*)malloc(strlen(msg) + 1);
-    if (!e->type || !e->message) panic_c("out of memory");
-    memcpy(e->type, tn, (size_t)tn_len + 1);
-    strcpy(e->message, msg);
-    e->cause = NULL;
-    e->trace = NULL;
-    e->phys = NULL;
-    e->phys_extra = NULL;
-    e->handler_cfa = 0;
-    pa_exc_trace_alloc(e);
+    pa_exc_clear();
+    PyAdamasException* e = exc_new(tn, msg);
     free(msg);
-    if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
     if (args) { pa_rc_inc(args); pending_exc_args = args; }
     pending_exc = e;
     pa_trace_capture(e, PA_CAP_NEW);
@@ -1138,72 +1068,57 @@ PyAdamasExcValue* pa_exc_value_new_args(PyAdamasStr* type, PyAdamasList* args) {
     return v;
 }
 
+/* 返回一个独立的 owned 引用；绑定槽、sys.exc_info、挂起槽都不取走
+   展开记录的引用。也缓存首次观察的 C 错误，保证随后裸 raise 身份不变。 */
 PyAdamasExcValue* pa_exc_value_from_exc(PyAdamasException* e) {
     if (!e) return NULL;
-    PyAdamasExcValue* v = exc_value_alloc(e->type, e->message);
-    /* v 构造完了，但还没交回调用方；下面的 str_new / cause 递归都可能
-       在 rc_alloc 里触发主收集，先把 v 挂成根。 */
-    exc_construct_begin(v);
-    /* 多参异常：优先用 raise 时保留的 args 表重建 e.args；否则退化为单消息。 */
-    PyAdamasList* args = (e == current_exc && exc_save_top) ? exc_save_top->args
-                         : (e == pending_exc ? pending_exc_args : NULL);
-    if (args && args->len >= 1) {
-        for (int64_t i = 0; i < args->len; ++i) {
-            PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)args->data[i];
-            if (!s) continue;
-            pa_rc_inc(s);
-            pa_list_append(v->args, (int64_t)s, 2);
-        }
+    PyAdamasExcValue* v = e->value;
+    if (v && !e->translated) {
+        pa_rc_inc(v);
     } else {
-        PyAdamasStr* msg = str_new(e->message, (int64_t)strlen(e->message));
-        pa_list_append(v->args, (int64_t)msg, 2);
+        v = exc_value_alloc(e->type, e->message);
+        if (e->translated && e->value) {
+            /* PEP 479：原值转作新异常的显式原因。 */
+            v->cause = e->value;
+            pa_rc_inc(v->cause);
+            pa_gc_insert_barrier((int64_t)(uintptr_t)v->cause);
+            exc_drop_value(e);
+        }
+        exc_bind_value(e, v);  /* 在下面 str_new 可能触发 GC 前先挂根 */
+        PyAdamasList* args = (e == current_exc && exc_save_top) ? exc_save_top->args
+                             : (e == pending_exc ? pending_exc_args : NULL);
+        if (args && !e->translated) {
+            for (int64_t i = 0; i < args->len; ++i) {
+                PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)args->data[i];
+                if (!s) continue;
+                pa_rc_inc(s);
+                pa_list_append(v->args, (int64_t)s, 2);
+            }
+        } else if (!e->no_args) {
+            PyAdamasStr* msg = str_new(e->message, (int64_t)strlen(e->message));
+            pa_list_append(v->args, (int64_t)msg, 2);
+        }
+        e->translated = false;
     }
-    /* R70：显式 cause 优先取回身份表中的原始值对象（e.__cause__ is cause）。 */
-    PyAdamasExcValue* cid = exc_cause_id_get(e);
-    if (cid) { pa_rc_inc(cid); v->cause = cid; }
-    else if (e->cause) v->cause = pa_exc_value_from_exc(e->cause);
-    /* P4 块3：物理帧链随值搬运（finally 复制 / except as e / raise e 都经
-       这里）。克隆而非移动：源异常（current_exc）还要继续活到 ExcDone。 */
-    v->trace = pa_trace_clone(e->phys);
-    v->trace_extra = pa_trace_clone(e->phys_extra);
-    exc_construct_end(v);
+    if (pa_lang_gaps_rt) {
+        /* 展开记录和可多次抛出的同一值分别拥有物理帧链。 */
+        pa_trace_free(v->trace);
+        pa_trace_free(v->trace_extra);
+        v->trace = pa_trace_clone(e->phys);
+        v->trace_extra = pa_trace_clone(e->phys_extra);
+    }
     return v;
 }
 
 PyAdamasException* pa_exc_from_value(PyAdamasExcValue* v) {
-    exc_gc_roots_ensure();
-    if (!v) pa_raise_c("TypeError", "expected an exception instance");
-    if (v->magic != PYADAMAS_EXCVAL_MAGIC) pa_raise_c("TypeError", "expected an exception instance");
+    if (!v || v->magic != PYADAMAS_EXCVAL_MAGIC)
+        pa_raise_c("TypeError", "expected an exception instance");
     PyAdamasException* e = exc_new(v->type, v->message);
-    /* P4 块3：帧链搬回扁平异常（move：值对象不再持有）。raise e / finally
-       重抛后 traceback 延续原链；抛出漏斗按 VALUE 模式前插新帧。 */
+    exc_bind_value(e, v);
     e->phys = v->trace;
     v->trace = NULL;
     e->phys_extra = v->trace_extra;
     v->trace_extra = NULL;
-    /* 把 ExcValue 的 args 存下来，except as e 重建时能还原多参。 */
-    if (v->args && v->args->len >= 1) {
-        if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
-        pa_rc_inc(v->args);
-        pending_exc_args = v->args;
-    }
-    if (v->cause) {
-        /* 递归前把 pending_exc_args 摘下来，递归后装回去。
-         *
-         * 递归调用 pa_exc_from_value(v->cause) 会走到上面那段逻辑，把
-         * pending_exc_args 覆盖成内层的 args —— 外层刚 pa_rc_inc 的那份
-         * 引用就没人再指向它了（pending_exc_args 是它唯一的持有者）。
-         *
-         * ASan 实测 34_exception_chain：`raise RuntimeError(...) from e`
-         * 泄漏 45 字节（异常结构 32 + type 9 + message 4），栈指向 pa_raise。 */
-        PyAdamasList* saved_args = pending_exc_args;
-        pending_exc_args = NULL;
-        e->cause = pa_exc_from_value(v->cause);
-        if (pending_exc_args) pa_rc_dec(pending_exc_args);
-        pending_exc_args = saved_args;
-        /* R70：记住原始 cause 值，重建 __cause__ 时直接复用同一对象。 */
-        exc_cause_id_bind(e, v->cause);
-    }
     return e;
 }
 
@@ -1211,18 +1126,22 @@ PyAdamasException* pa_exc_from_value(PyAdamasExcValue* v) {
    traceback」，不抛。pa_raise_value_from（longjmp 路径）与零开销直接跳路径
    （rt_eh.c 的 pa_eh_raise_prep_value）共用同一份构造语义。 */
 PyAdamasException* pa_raise_value_from_prep(PyAdamasExcValue* v, PyAdamasExcValue* cause) {
-    exc_free(pending_exc);
+    /* ABI：0 省略（保留旧原因），1 显式 from None，其余为借用的值指针。 */
+    if ((uintptr_t)cause > 1 && cause->magic != PYADAMAS_EXCVAL_MAGIC)
+        pa_raise_c("TypeError", "exception causes must derive from BaseException");
+    pa_exc_clear();
     pending_exc = pa_exc_from_value(v);
     if (cause) {
-        /* R70：显式 cause 覆盖值自带的 cause。身份表先改绑（owned），再换扁平链；
-           转换期间的 pending_exc_args 必须原样恢复，否则 e.args 会变成 cause 的。 */
-        exc_cause_id_bind(pending_exc, cause);
-        PyAdamasList* saved_args = pending_exc_args;
-        pending_exc_args = NULL;
-        exc_free(pending_exc->cause);
-        pending_exc->cause = pa_exc_from_value(cause);
-        if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
-        pending_exc_args = saved_args;
+        PyAdamasExcValue* next = (uintptr_t)cause == 1 ? NULL : cause;
+        PyAdamasExcValue* old = v->cause;
+        if (next != old) {
+            if (next) {
+                pa_rc_inc(next);
+                pa_gc_insert_barrier((int64_t)(uintptr_t)next);
+            }
+            v->cause = next;
+            if (old) pa_rc_dec(old);
+        }
     }
     pa_trace_capture(pending_exc, PA_CAP_VALUE);
     return pending_exc;
@@ -1239,10 +1158,9 @@ void pa_raise_value(PyAdamasExcValue* v) { pa_raise_value_from(v, NULL); }
    只记录类名做 except 匹配；实例在 except as e 时取回。
    0.683：拆成 prep + 抛；prep 同时服务零开销直接跳路径（rt_eh.c）。 */
 PyAdamasException* pa_raise_instance_prep(void* inst, PyAdamasStr* type) {
-    exc_gc_roots_ensure();
+    pa_exc_clear();
     if (!inst) {
         /* 与 pa_raise_c 的构造逐项一致（正常 lowering 不会给 null，防御而已）。 */
-        exc_free(pending_exc);
         pending_exc = exc_new("TypeError", "exception instance is null");
         pa_trace_capture(pending_exc, PA_CAP_NEW);
         return pending_exc;
@@ -1250,15 +1168,12 @@ PyAdamasException* pa_raise_instance_prep(void* inst, PyAdamasStr* type) {
     char tn[128];
     int64_t n = type ? type->len : 0;
     if (n < 0 || n >= (int64_t)sizeof(tn)) {
-        exc_free(pending_exc);
         pending_exc = exc_new("ValueError", "exception type too long");
         pa_trace_capture(pending_exc, PA_CAP_NEW);
         return pending_exc;
     }
     if (n > 0) memcpy(tn, type->data, (size_t)n);
     tn[n] = 0;
-    exc_free(pending_exc);
-    if (current_exc_inst) pa_rc_dec(current_exc_inst);
     pa_rc_inc(inst);
     current_exc_inst = inst;
     pending_exc = exc_new(tn, "");
@@ -1296,7 +1211,7 @@ void pa_exc_reraise_value_if(PyAdamasExcValue* v) {
        （那会按 VALUE 模式再捕一条当前栈前插，重复帧）。直接搬值重抛，
        phys/phys_extra 原样延续，落地时按 handler 帧裁剪。门控关时两条路径
        逐字等价（phys/extra 恒 NULL，捕获本就是空操作）。 */
-    exc_free(pending_exc);
+    pa_exc_clear();
     pending_exc = pa_exc_from_value(v);
     exc_longjmp();
 }

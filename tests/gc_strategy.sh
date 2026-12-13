@@ -37,4 +37,67 @@ else
     head -3 "$tmp/err"
     fail=1
 fi
+
+# 已晋升的自环持有一个环外对象。major 清掉环后，del b 应还掉最后一份引用。
+# 两次执行分别覆盖小集合和超过 GC_INCR_MIN_SET 的分片清扫。
+cat > "$tmp/edge.py" <<'EOF'
+import sys
+
+class Box:
+    def __del__(self) -> None:
+        print("drop")
+
+class Link:
+    def __init__(self, b: Box) -> None:
+        self.b = b
+        self.peer: Link | None = None
+
+def churn(n: int) -> None:
+    for j in range(n):
+        a = ["x"]
+
+live: list[list[str]] = []
+if len(sys.argv) > 1:
+    for i in range(25000):
+        live.append(["abc", "xyz"])
+b = Box()
+x = Link(b)
+x.peer = x
+churn(60000)
+del x
+churn(350000)
+print(1)
+del b
+print(2, len(live))
+EOF
+"$BIN" build --rebuild -O2 -o "$tmp/edge" "$tmp/edge.py" || exit 1
+for strat in rc+gen rc+gen+incr; do
+    for size in 0 25000; do
+        args=()
+        if [ "$size" != 0 ]; then args+=(large); fi
+        expected=$(printf '1\ndrop\n2 %s' "$size")
+        for diag in plain stats; do
+            flags=()
+            if [ "$diag" = stats ]; then flags+=(PYADAMAS_GC_STATS=1 PYADAMAS_RC_STATS=1); fi
+            if ! out=$(env PYADAMAS_GC_STRATEGY="$strat" "${flags[@]}" "$tmp/edge" "${args[@]}" 2>"$tmp/err") ||
+               [ "$out" != "$expected" ]; then
+                echo "FAIL major edge $strat $size $diag: $out"
+                cat "$tmp/err"
+                exit 1
+            fi
+        done
+        # 入口统计与实际完成的回合必须相等；不能把时间数值作为断言。
+        if ! awk '
+            $1 == "[rc]" { for (i=1;i<=NF;i++) if ($i ~ /^gc_major=/) { split($i,a,"="); entered=a[2] } }
+            $1 == "[gcstats]" && $3 == "major" { done++ }
+            $1 == "[gcstats]" && $2 ~ /^strategy=/ { for (i=1;i<=NF;i++) if ($i ~ /^major=/) { split($i,a,"="); reported=a[2] } }
+            END { exit !(done > 0 && done == entered && done == reported) }
+        ' "$tmp/err"; then
+            echo "FAIL major accounting $strat $size"
+            cat "$tmp/err"
+            exit 1
+        fi
+        echo "ok major edge and accounting $strat $size"
+    done
+done
 exit $fail

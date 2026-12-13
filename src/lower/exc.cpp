@@ -142,30 +142,24 @@ bool Lowerer::exc_class_name(Expr& e, std::string& out) {
     return false;
 }
 
-void Lowerer::lower_try(Try& t) {
-    // 零开销异常（默认开启）：本函数被判成可接管的形状时，这条 try 走
-    // 新路径 —— 包括带 finally 的情形（lower_try_zero_cost 自己处理 finalbody）。
-    // 这一判断必须排在 finally 分派之前，否则带 finally 的 try 永远进不了新路径。
-    if (st_->zero_cost_tries.count(&t) != 0) {
-        lower_try_zero_cost(t);
-        return;
-    }
-    if (!t.finalbody.empty()) {
-        lower_finally(t);
-        return;
-    }
-    lower_try_core(t);
-}
-
-void Lowerer::lower_try_core(Try& t) {
-    if (t.handlers.empty()) {
+void Lowerer::lower_try(Try& t, bool inside_finally) {
+    // try/except/else/finally 等价于外层 try/finally 包住内层 try/except/else。
+    // 匹配结束后 handler 和 else 仍在外层保护区，调用、算术等异常也经过它。
+    const bool protect = !inside_finally && !t.finalbody.empty();
+    if (!protect && t.handlers.empty()) {
         stmts(t.body);
         stmts(t.orelse);
         return;
     }
-    // 零开销异常（默认开启）：这条 try 若被判成适合表驱动，就走新路径。
-    if (st_->zero_cost_tries.count(&t) != 0) {
-        lower_try_zero_cost(t);
+    if (st_->zero_cost_tries.count(&t)) {
+        lower_try_zero_cost(t, protect);
+        return;
+    }
+    // 局部 setjmp 回退也可能嵌套在表驱动区，raise 必须先由最近的 handler 接住。
+    int depth = std::exchange(st_->zc_raise_depth, 0);
+    if (protect) {
+        lower_finally(t);
+        st_->zc_raise_depth = depth;
         return;
     }
 
@@ -200,6 +194,11 @@ void Lowerer::lower_try_core(Try& t) {
 
     switch_to(land);
     call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
+    lower_except_dispatch(t, end, else_b);
+    st_->zc_raise_depth = depth;
+}
+
+void Lowerer::lower_except_dispatch(Try& t, int end, int else_b) {
     struct HBody {
         ExceptHandler* h;
         int block;
@@ -229,6 +228,7 @@ void Lowerer::lower_try_core(Try& t) {
         }
     }
     if (!bare) {
+        // 下一层不一定仍是表驱动；运行时按实际 handler 深度选择展开方式。
         call_void(RtFn::ExcReraise, {});
         end_unreachable();
     }
@@ -241,37 +241,60 @@ void Lowerer::lower_try_core(Try& t) {
         TypePtr slot_ty = rich
                               ? static_cast<TypePtr>(mk_class(const_cast<ClassInfo*>(rich)))
                               : static_cast<TypePtr>(mk_exception("Exception"));
-        VReg ev = call_runtime(rich ? RtFn::ExcAcceptInstance : RtFn::ExcAcceptValue,
-                               slot_ty, {});
         int shadow = -1;
         if (!hb.h->name.empty()) {
+            VReg ev = call_runtime(rich ? RtFn::ExcAcceptInstance : RtFn::ExcAcceptValue,
+                                   slot_ty, {});
             shadow = st_->fn->new_slot(slot_ty);
             comp_slots_.emplace_back();
             comp_slots_.back()[hb.h->name] = shadow;
             store_slot(shadow, ev);
+            rc_dec(ev);  // 槽已 retain，不留在可能跨越挂起点的临时栈上。
+        } else {
+            // 建立活动异常以支持裸重抛，不为未绑定的 except 构造值对象。
+            rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
         }
-        // 槽已经 retain 过；释放创建时的那一个引用。不能留在临时栈上：
-        // 协程里 except 体的 handler 水位在这之后，语句清理会越过它。
-        rc_dec(ev);
 
-        // except 体再抛异常时，也要先 ExcDone 再继续展开，避免
-        // current 异常上下文和 save 节点累积。
-        // except 体内部也走表驱动展开：`pa_eh_depth` 在这里仍然 > 0（保护区
-        // 还没退出），所以体里再抛的异常由 exc_longjmp 交给 _Unwind，展开器
-        // 会继续往外找 handler。**不能**在这里 push_handler/setjmp —— 那套是
-        // 旧路径的机制，和 _Unwind 混用会让帧记录与展开器状态不一致（实测表现
-        // 为 refcount 双重释放）。
-        //
-        // 只需要一条清理项：except 体若再抛异常，先 ExcDone 把当前异常上下文
-        // 收尾，再让展开继续。
-        {
-            FuncCtx::Cleanup done;
-            done.kind = FuncCtx::Cleanup::Kind::ExcDone;
-            st_->cleanups.push_back(done);
-            stmts(hb.h->body);
-            st_->cleanups.pop_back();
+        FuncCtx::Cleanup done;
+        done.kind = FuncCtx::Cleanup::Kind::ExcDone;
+        done.binding_slot = shadow;
+        st_->cleanups.push_back(done);
+        // 名称槽独立持有引用。保护 handler 体：即使在同帧被外层接住，也先
+        // 清掉槽再传播异常。先 Accept 后 push，故 landing 仍须配对 ExcDone。
+        int depth = st_->zc_raise_depth;
+        int hs = -1;
+        if (shadow >= 0) {
+            FuncCtx::Cleanup guard;
+            guard.kind = FuncCtx::Cleanup::Kind::Handler;
+            guard.handler_slot = hs = push_handler();
+            guard.land = new_block("except.cleanup");
+            int body = new_block("except.bound");
+            Inst br;
+            br.op = IrOp::Branch;
+            br.a = setjmp_handler(hs);
+            br.target = guard.land;
+            br.target2 = body;
+            emit(std::move(br));
+            switch_to(guard.land);
+            call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
+            store_slot(shadow, const_int(0));
+            call_void(RtFn::ExcDone, {});
+            call_void(RtFn::ExcReraise, {});
+            switch_to(body);
+            st_->cleanups.push_back(guard);
+            st_->zc_raise_depth = 0;
         }
-        if (shadow >= 0) comp_slots_.pop_back();
+        stmts(hb.h->body);
+        if (shadow >= 0) {
+            st_->zc_raise_depth = depth;
+            st_->cleanups.pop_back();
+            comp_slots_.pop_back();
+            if (!terminated()) {
+                call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
+                store_slot(shadow, const_int(0));
+            }
+        }
+        st_->cleanups.pop_back();
         if (!terminated()) {
             call_void(RtFn::ExcDone, {});
             Inst j;
@@ -321,7 +344,7 @@ void Lowerer::lower_finally(Try& t) {
             cf.loop_depth = st_->loop_cleanup_depth.back();
         }
         st_->cleanups.push_back(cf);
-        lower_try_core(t);
+        lower_try(t, true);
         st_->cleanups.pop_back();
         if (!terminated()) {
             call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
@@ -351,11 +374,9 @@ void Lowerer::lower_finally(Try& t) {
         switch_to(end);
         return;
     }
-    // 可挂起函数里 finally 体只编译一份：正常路径和异常 landing 都跳到 fin，
-    // 体内挂起点因此只有一套状态机。异常路径把待重抛异常转成堆上的异常值存进
-    // 帧槽，避免挂起期间全局 pending_exc 被调用方的 raise/clear 冲掉。
-    TypePtr exc_ty = mk_exception("Exception");
-    int pend_slot = new_temp_slot(exc_ty);
+    // 挂起点共用一套状态机。异常入口和 except 一样建立活动异常，交给
+    // exc_leave/enter 保存恢复；帧槽只记这次进入是否需要重抛。
+    int pend_slot = new_temp_slot(t_int());
     int body = new_block("finally.body");
     int land = new_block("finally.land");
     int fin = new_block("finally.fin");
@@ -385,7 +406,7 @@ void Lowerer::lower_finally(Try& t) {
         cf.loop_depth = st_->loop_cleanup_depth.back();
     }
     st_->cleanups.push_back(cf);
-    lower_try_core(t);
+    lower_try(t, true);
     st_->cleanups.pop_back();
     if (!terminated()) {
         call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
@@ -395,16 +416,27 @@ void Lowerer::lower_finally(Try& t) {
 
     switch_to(land);
     call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
-    VReg pv = call_runtime(RtFn::ExcTakeValue, exc_ty, {});
-    push_temp(pv);
-    store_slot(pend_slot, pv);
+    rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
+    store_slot(pend_slot, const_int(1));
     jump(fin);
 
     switch_to(fin);
+    FuncCtx::Cleanup done;
+    done.kind = FuncCtx::Cleanup::Kind::ExcDone;
+    done.pending_slot = pend_slot;
+    st_->cleanups.push_back(done);
     stmts(t.finalbody);
+    st_->cleanups.pop_back();
     if (!terminated()) {
-        call_void(RtFn::ExcReraiseValueIf, {load_slot(pend_slot, exc_ty)});
-        jump(end);
+        int rethrow = new_block("finally.rethrow");
+        Inst test;
+        test.op = IrOp::Branch;
+        test.a = load_slot(pend_slot, t_int());
+        test.target = rethrow;
+        test.target2 = end;
+        emit(std::move(test));
+        switch_to(rethrow);
+        call_void(RtFn::Reraise, {});
     }
     switch_to(end);
 }
@@ -447,7 +479,7 @@ void Lowerer::collect_zero_cost_tries(FunctionDef& f) {
     // 嵌套时内外层可以分别选择路径（codegen 侧同一函数的多条保护区合成一份 LSDA）。
     //
     // 排除条件：
-    //   - 带 else（要求 try 体正常结束后才执行，需要在保护区终点插跳转）；
+    //   - 提前离开 finally 保护区（内联 finally 的指令不能仍落在已离开的 LSDA 中）；
     //   - 体内有 with（with 可能抑制异常，语义上是 cleanup 不是 catch）；
     //   - 富异常实例 / 多参 raise（没有 _Unwind 版）。
     std::vector<Try*> all;
@@ -455,14 +487,23 @@ void Lowerer::collect_zero_cost_tries(FunctionDef& f) {
         if (s.kind == StmtKind::Try) all.push_back(&static_cast<Try&>(s));
     });
 
+    // 遍历顺序为外到内。除 finally 自己外，跨越它的早退所在的内层 try 也
+    // 不能在原地内联清理；不含早退的子区域仍可单独使用表驱动。
+    std::unordered_set<const Try*> under_finally;
     for (Try* tp : all) {
         Try& t = *tp;
-        // try-else 已支持（Z4）：try 体正常结束跳 else 块，异常路径不跳。
-
+        const bool protected_by_fin = !t.finalbody.empty() || under_finally.count(tp);
         bool bad = false;
         auto check = [&](Stmt& s) {
+            if (protected_by_fin && s.kind == StmtKind::Try)
+                under_finally.insert(&static_cast<Try&>(s));
             if (bad) return;
             switch (s.kind) {
+                case StmtKind::Return:
+                case StmtKind::Break:
+                case StmtKind::Continue:
+                    bad = protected_by_fin;
+                    break;
                 case StmtKind::Raise: {
                     auto& r = static_cast<Raise&>(s);
                     if (!r.exc) break;  // 裸 raise 由 pa_eh_reraise 支持
@@ -499,6 +540,7 @@ void Lowerer::collect_zero_cost_tries(FunctionDef& f) {
         };
         walk_stmt_tree(t.body, check);
         for (auto& hb : t.handlers) walk_stmt_tree(hb.body, check);
+        if (protected_by_fin) walk_stmt_tree(t.orelse, check);
         if (!bad) st_->zero_cost_tries.insert(&t);
     }
 }
@@ -507,17 +549,9 @@ void Lowerer::collect_zero_cost_tries(FunctionDef& f) {
 // 异常装回全局（与 longjmp 落地后逐项一致），然后 RcCleanup 复刻老路径
 // pa_handler_leave 的临时值水位清理；后面的 except 分发块与 old path 逐句
 // 相同（ExcMatches / ExcAcceptValue / ExcDone 一行不改）。
-void Lowerer::lower_try_zero_cost(Try& t) {
-    // finally 存在时：正常路径（含 handler 体正常结束）在 end 块跑一遍
-    // finalbody；异常路径（LP 里、handler 全不匹配）跑 finalbody 后重抛。
-    // 两条路径各内联一份 —— 与老路径非可挂起函数的做法一致。
-    const bool has_fin = !t.finalbody.empty();
-    // try-else：try 体正常结束后才执行 orelse，异常路径不执行。
-    // else 块在保护区之外（异常不可能跳到它），跑完再进 fin/end。
-    const int else_block = t.orelse.empty() ? -1 : new_block("try.else");
-    // finally 体单独一块：try 体正常结束、handler 体正常结束都跳到它，
-    // 跑完再进 end。这样 finalbody 只内联一份，不会因为 handler 正常结束
-    // 而重复执行（异常路径那份在 LP 里，见下）。
+void Lowerer::lower_try_zero_cost(Try& t, bool has_fin) {
+    // 外层只跑 finally；内层才分派 handler 和 else。
+    const int else_block = has_fin || t.orelse.empty() ? -1 : new_block("try.else");
     const int fin_block = has_fin ? new_block("try.finally") : -1;
     int body = new_block("try.body");
 
@@ -545,14 +579,8 @@ void Lowerer::lower_try_zero_cost(Try& t) {
         FuncCtx::Cleanup zc;
         zc.kind = FuncCtx::Cleanup::Kind::ZeroCostEh;
         zc.mark_slot = mark_slot;
-        // 早退（return/break/continue）也要跑 finally。
-        zc.body = has_fin ? &t.finalbody : nullptr;
         st_->cleanups.push_back(zc);
     }
-    // 记录 try 体内新增的 with 类清理项：异常路径（LP 里 handler 全不匹配）
-    // 需要逐个执行它们的 __exit__，任一个返回 True 就抑制异常（不重抛）。
-    // 这些项在 try 体降级结束后会被 pop，所以必须先拷贝出来。
-    // （with 清理项由 lower_with_item 在生成期间直接登记，见下）
     // 方案 A 第二步：只有「单个 handler、无 finally」的零开销 try 才建第二条
     // 入口。handler 类型不限制 —— 直接跳过去仍然走**同一条分发链**，
     // pa_exc_matches 的运行期匹配与正常落地逐句相同；不匹配时抛出的重抛
@@ -570,7 +598,8 @@ void Lowerer::lower_try_zero_cost(Try& t) {
     // has_with 恒 false：collect_zero_cost_tries 已把「体内 / handler 里带
     // with」的 try 排除在零开销路径之外（with 用 setjmp 保护 __exit__）。
     ++st_->zc_raise_depth;
-    stmts(t.body);
+    if (has_fin) lower_try(t, true);
+    else stmts(t.body);
     --st_->zc_raise_depth;
     // ZeroCostEh 清理项只服务于 try 体的早退，try 体降级完就撤掉 —— 否则
     // handler 体里的 return 也会触发它（那时已在保护区外，多调一次 EhLeave +
@@ -605,7 +634,7 @@ void Lowerer::lower_try_zero_cost(Try& t) {
     call_void(RtFn::RcCleanup, {load_slot(mark_slot, t_int())});
     Inst je;
     je.op = IrOp::Jump;
-    je.target = t.orelse.empty() ? (has_fin ? fin_block : end) : else_block;
+    je.target = has_fin ? fin_block : (else_block < 0 ? end : else_block);
     emit(std::move(je));
 
     // landing pad 入口：personality 把 GR0（%rax）设成展开包装指针。
@@ -676,152 +705,27 @@ void Lowerer::lower_try_zero_cost(Try& t) {
     call_void(RtFn::EhLeave, {});
     call_void(RtFn::RcCleanup, {load_slot(mark_slot, t_int())});
 
-    // except 分发链：与 lower_try_core 的 land 块逐句对应（HandlerLeave → 上面的
-    // RcCleanup；不匹配的 ExcReraise → _Unwind 版 EhRethrow，它会重启 phase 1，
-    // 所以内层不匹配时外层 handler 仍有机会接住）。
-    struct ZcHBody {
-        ExceptHandler* h;
-        int block;
-    };
-    std::vector<ZcHBody> bodies;
-    bool bare = false;
-    for (auto& h : t.handlers) {
-        int hb = new_block("except.body");
-        bodies.push_back({&h, hb});
-        if (bare) continue;
-        if (h.type) {
-            VReg m = lower_exc_match(*h.type);
-            int next = new_block("except.next");
-            Inst cb;
-            cb.op = IrOp::Branch;
-            cb.a = m;
-            cb.target = hb;
-            cb.target2 = next;
-            emit(std::move(cb));
-            switch_to(next);
-        } else {
-            bare = true;
-            Inst j;
-            j.op = IrOp::Jump;
-            j.target = hb;
-            emit(std::move(j));
-        }
-    }
-    if (!bare) {
-        // with 在 try 体内已被形状判定排除（见 collect_zero_cost_tries 的说明：
-        // with 用 setjmp 的 HandlerPush 保护 __exit__，与 _Unwind 混用不可靠）。
-        // 所以这里没有 with 清理项要跑。
-        if (has_fin) {
-            // 与 lower_finally 的异常 finally 段同口径（内联并列，见该处注释）。
-            rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
-            FuncCtx::Cleanup done;
-            done.kind = FuncCtx::Cleanup::Kind::ExcDone;
-            st_->cleanups.push_back(done);
-            stmts(t.finalbody);
-            st_->cleanups.pop_back();
-            if (!terminated()) {
-                call_void(RtFn::Reraise, {});
-                end_unreachable();
-            }
-        } else {
-            call_void(RtFn::EhRethrow, {});
-            end_unreachable();
-        }
+    if (!has_fin) {
+        lower_except_dispatch(t, end, else_block < 0 ? end : else_block);
+        return;
     }
 
-    for (auto& hb : bodies) {
-        switch_to(hb.block);
-        // 富异常（有字段/方法）的 except as e：取回真实例，类型是那个类；
-        // 否则照旧取扁平异常值。
-        const ClassInfo* rich = rich_exc_handler(hb.h);
-        TypePtr slot_ty = rich
-                              ? static_cast<TypePtr>(mk_class(const_cast<ClassInfo*>(rich)))
-                              : static_cast<TypePtr>(mk_exception("Exception"));
-        VReg ev = call_runtime(rich ? RtFn::ExcAcceptInstance : RtFn::ExcAcceptValue,
-                               slot_ty, {});
-        int shadow = -1;
-        if (!hb.h->name.empty()) {
-            shadow = st_->fn->new_slot(slot_ty);
-            comp_slots_.emplace_back();
-            comp_slots_.back()[hb.h->name] = shadow;
-            store_slot(shadow, ev);
-        }
-        // 槽已经 retain 过；释放创建时的那一个引用（与 lower_try_core 同）。
-        rc_dec(ev);
-        // except 体里 return/break/continue 也要先跑 finally（CPython：finally
-        // 在 return 之前执行）。注册一个只内联 finalbody 的清理项：此时已经
-        // 在外层 landing pad 里 EhLeave 过，不能再动 pa_eh_depth 与临时水位
-        // （那正是原来 ZeroCostEh 清理项在 handler 里导致双重释放的原因）。
-        // 先登记 ExcDone（内层先跑），再登记 FinallyBody：早退时 finally 先跑、
-        // 再收尾异常上下文。少了 ExcDone，except 体里 return/break/continue 会
-        // 让 ExcAcceptValue 压的 PyAdamasExcSave 与 current_exc 永久泄漏
-        // （与 lower_try_core 同款清理）。
-        {
-            FuncCtx::Cleanup done;
-            done.kind = FuncCtx::Cleanup::Kind::ExcDone;
-            st_->cleanups.push_back(done);
-        }
-        if (has_fin) {
-            FuncCtx::Cleanup fb;
-            fb.kind = FuncCtx::Cleanup::Kind::FinallyBody;
-            fb.body = &t.finalbody;
-            st_->cleanups.push_back(fb);
-        }
-        stmts(hb.h->body);
-        if (has_fin) st_->cleanups.pop_back();
-        st_->cleanups.pop_back();  // ExcDone
-        if (shadow >= 0) comp_slots_.pop_back();
-        if (terminated()) {
-            // except 体里 return/break/continue 是合法的：异常已经被这个 handler
-            // 接住并处理完，控制流正常离开。跳过 ExcDone 与跳到 end 的代码，
-            // 直接处理下一个 handler 体（它的块虽然不可达，但仍要生成，
-            // 因为分派链可能从别处跳进来）。
-            continue;
-        }
-        call_void(RtFn::ExcDone, {});
-        Inst jj;
-        jj.op = IrOp::Jump;
-        // 有 finally 时先跳 fin 块跑 finalbody（只跑一份，不在这里内联）；
-        // 没有 finally 直接进 end。
-        jj.target = has_fin ? fin_block : end;
-        emit(std::move(jj));
-    }
+    // 异常路径：先建立活动异常，允许 finally 自己捕获异常或裸重抛。
+    rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
+    FuncCtx::Cleanup done;
+    done.kind = FuncCtx::Cleanup::Kind::ExcDone;
+    st_->cleanups.push_back(done);
+    stmts(t.finalbody);
+    st_->cleanups.pop_back();
+    if (!terminated()) call_void(RtFn::Reraise, {});
 
-    // finally 结构（有 finally 时）：
-    //   try 体正常结束 / handler 体正常结束  ->  fin 块（跑 finalbody）-> end
-    //   LP 里没有 handler 接住              ->  fin 块（跑 finalbody）-> 重抛
-    // 用 fin 块而不是把 finalbody 内联两处，避免 handler 正常结束时重复执行。
-    // try-else：try 体正常结束后落到这里（异常路径不会跳进来）。
-    // 跑完 else 体再进 fin/end。
-    if (else_block >= 0) {
-        switch_to(else_block);
-        // else 体里的 return/break/continue 同样要先跑最后一段 finalbody。
-        if (has_fin) {
-            FuncCtx::Cleanup fb;
-            fb.kind = FuncCtx::Cleanup::Kind::FinallyBody;
-            fb.body = &t.finalbody;
-            st_->cleanups.push_back(fb);
-        }
-        stmts(t.orelse);
-        if (has_fin) st_->cleanups.pop_back();
-        if (!terminated()) {
-            Inst je2;
-            je2.op = IrOp::Jump;
-            je2.target = has_fin ? fin_block : end;
-            emit(std::move(je2));
-        }
-    }
-
-    if (has_fin) {
-        // 正常路径（try 体结束 / handler 体结束）落到这里：跑 finalbody 后进 end。
-        switch_to(fin_block);
-        stmts(t.finalbody);
-        if (!terminated()) {
-            Inst jf;
-            jf.op = IrOp::Jump;
-            jf.target = end;
-            emit(std::move(jf));
-        }
+    switch_to(fin_block);
+    stmts(t.finalbody);
+    if (!terminated()) {
+        Inst jf;
+        jf.op = IrOp::Jump;
+        jf.target = end;
+        emit(std::move(jf));
     }
 
     switch_to(end);

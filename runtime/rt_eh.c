@@ -30,8 +30,6 @@
 
 #include "rt_internal.h"
 
-
-void pa_exc_trace_alloc(PyAdamasException* e);
 #include <stddef.h>
 #include <unwind.h>
 
@@ -60,6 +58,14 @@ _Static_assert(_Alignof(PaEhExc) >= 16, "libgcc 要求展开对象 16 字节对�
    in_frame_release。M>1 并发模式下展开包装指针会跨 M 共享 —— A 线程的
    pa_eh_current 被 B 线程的 pa_eh_done() 清掉，A 的展开状态丢失。 */
 PA_MT_TLS void* pa_eh_current;
+
+/* 展开中可能通过帧析构进入 GC，旁路载荷这时不在全局槽里。
+   w->exc 持有的异常值已在 rt_exc.c 的值根链里。 */
+void pa_eh_mark_payload(void) {
+    PaEhExc* w = (PaEhExc*)pa_eh_current;
+    gc_mark((uintptr_t)w->inst);
+    gc_mark((uintptr_t)w->args);
+}
 
 /* personality 里的帧清理钩子（定义在 runtime/rt_personality.c，那里自包含，
    所以这里自己声明）。构造函数把它装成本文件的实现（见文件尾）。 */
@@ -172,6 +178,12 @@ int pa_eh_throw(PyAdamasException* e) {
 
     /* 走到这里说明没有 landing pad 被安装：没人接，或者展开器内部报错。
        成功时控制已经跳到 LP，本函数不会返回。 */
+    pending_exc = w->exc;
+    current_exc_inst = w->inst;
+    pending_exc_args = w->args;
+    w->exc = NULL;
+    w->inst = NULL;
+    w->args = NULL;
     if (rc == _URC_END_OF_STACK) {
 #ifdef PA_PERSONALITY_TRACE
         ++pa_dbg_eh_uncaught;
@@ -364,10 +376,8 @@ static _Noreturn void pa_eh_throw_or_exit(PyAdamasException* e) {
         exc_print_uncaught(pending_exc ? pending_exc : e);
         // 未捕获：打印后退出。异常对象和展开包装都还掉（见 rt_exc.c 的
         // 同一处理），否则 LeakSanitizer 会报 Direct leak。
-        if (pending_exc) {
-            exc_free(pending_exc);
-            pending_exc = NULL;
-        }
+        pa_eh_done();
+        pa_exc_clear();
         exit(1);
     }
     panic_c("pa_eh_throw: _Unwind_RaiseException 内部错误");
@@ -383,29 +393,7 @@ static _Noreturn void pa_eh_throw_or_exit(PyAdamasException* e) {
  * 跨帧（不同函数）的 raise 仍走 pa_eh_raise 的展开路径。 */
 PyAdamasException* pa_eh_raise_prep(PyAdamasStr* type, PyAdamasStr* msg,
                                     PyAdamasException** out_slot) {
-    char tn[128];
-    int64_t tn_len = type->len;
-    PyAdamasException* e;
-    if (tn_len < 0 || tn_len >= (int64_t)sizeof(tn)) panic_c("exception type name too long");
-    memcpy(tn, type->data, (size_t)tn_len);
-    tn[tn_len] = '\0';
-    exc_free(pending_exc);
-    e = (PyAdamasException*)malloc(sizeof(PyAdamasException));
-    if (!e) panic_c("out of memory");
-    e->type = (char*)malloc((size_t)tn_len + 1);
-    e->message = (char*)malloc((size_t)msg->len + 1);
-    if (!e->type || !e->message) panic_c("out of memory");
-    memcpy(e->type, tn, (size_t)tn_len + 1);
-    memcpy(e->message, msg->data, (size_t)msg->len);
-    e->message[msg->len] = '\0';
-    e->cause = NULL;
-    e->trace = NULL;
-    e->phys = NULL;
-    e->phys_extra = NULL;
-    e->handler_cfa = 0;
-    pa_exc_trace_alloc(e);
-    pending_exc = e;
-    pa_trace_capture(e, PA_CAP_NEW);
+    PyAdamasException* e = pa_raise_prep(type, msg);
     /* 直接跳路径的约定槽位：异常对象同时挂在这里，land_direct 从槽位取。
        槽位是只读借用槽，所有权仍归 pending_exc（GC 根），不会重复释放。 */
     *out_slot = e;
@@ -418,8 +406,7 @@ _Noreturn void pa_eh_raise(PyAdamasStr* type, PyAdamasStr* msg) {
     pa_eh_throw_or_exit(pa_eh_raise_prep(type, msg, &slot));
 }
 
-/* raise <异常值> / raise ... from ...：与 rt_exc.c 的 pa_raise_value_from 对应。
-   pa_exc_from_value 自己会登记异常载荷的 GC 根，这里只搬控制流。 */
+/* raise <异常值> / raise ... from ...：值根随展开记录移动，这里只搬控制流。 */
 /* 0.683（方案 A 第二步扩到值 raise）：只做构造/设全局/捕获 traceback，不抛。
  * 构造语义与 rt_exc.c 的 pa_raise_value_from_prep **同一份实现**（直接调用），
  * 保证「值 raise」与「raise ... from」的 cause 链、traceback 口径逐项一致。 */

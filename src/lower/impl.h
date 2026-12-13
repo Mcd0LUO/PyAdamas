@@ -281,7 +281,6 @@ void emit_rethrow_from_slots(int ts, int msgs);
     int push_handler();
     VReg setjmp_handler(int slot);
     VReg emit_exit_call(const FuncCtx::Cleanup& c, bool exceptional);
-    void lower_try_core(Try& t);
     void lower_finally(Try& t);
     VReg lower_exc_match(Expr& type);
     // except / raise 名字位置的异常类解析：内置异常名或本模块/导入的自定义
@@ -289,7 +288,7 @@ void emit_rethrow_from_slots(int ts, int msgs);
     bool exc_type_name(Expr& e, std::string& out);
     // except `RichExc as e` 是否富异常类（有字段/方法），是则返回那个类。
     const ClassInfo* rich_exc_handler(ExceptHandler* h);
-    VReg raise_exception(const std::string& type, VReg msg);
+    void lower_except_dispatch(Try& t, int end, int else_b);
     // ── 零开销异常（Z5，默认开启；--no-zero-cost-exc 可回退）─────
     // 在 AST 上逐个判定函数里的 try 是否适合表驱动路径，满足的收进
     // st_->zero_cost_tries 集合（可多条）。规则见 lower/exc.cpp 的实现注释。
@@ -297,7 +296,7 @@ void emit_rethrow_from_slots(int ts, int msgs);
     // 零开销 try 的降级：发 EhBegin/EhEnd 保护区 + EhLandingPad；landing pad
     // 取回异常后直接跳进现有的 except 分发块（ExcMatches/ExcAcceptValue/
     // ExcDone 一行不改）。
-    void lower_try_zero_cost(Try& t);
+    void lower_try_zero_cost(Try& t, bool has_fin = false);
     // 零开销 try 体里的 raise：把老 RtFn 映射到 _Unwind 版本；其余地方原样
     // 返回（老路径一个字都不变）。
     RtFn raise_rt(RtFn f) const;
@@ -317,7 +316,7 @@ void emit_rethrow_from_slots(int ts, int msgs);
     void lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool in_or = false,
                        std::unordered_set<std::string>* or_local = nullptr);
     void delete_target(Expr& target);
-    void lower_try(Try& t);
+    void lower_try(Try& t, bool inside_finally = false);
     void lower_raise(Raise& r);
     void lower_import(Import& im);
     void lower_import_from(ImportFrom& im);

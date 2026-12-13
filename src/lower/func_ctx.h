@@ -77,7 +77,7 @@ struct FuncCtx {
     std::vector<size_t> loop_cleanup_depth;    // 词法上活跃的清理动作，按从外到内排列。return/break/continue 和
     // 异常 landing 都从这里生成对应动作。
     struct Cleanup {
-        enum class Kind { With, AsyncWith, Finally, Handler, ExcDone, FileClose, LockRelease, TimeoutExit, TaskGroupCancel, SemRelease, ZeroCostEh, FinallyBody } kind;
+        enum class Kind { With, AsyncWith, Finally, Handler, ExcDone, FileClose, LockRelease, TimeoutExit, TaskGroupCancel, SemRelease, ZeroCostEh } kind;
         // With / Finally / Handler：handler 记录所在的槽
         int handler_slot = -1;
         // Handler/With/Finally：setjmp 非 0 时跳转的异常展开块
@@ -95,8 +95,9 @@ struct FuncCtx {
         std::vector<StmtPtr>* body = nullptr;
         // ZeroCostEh：零开销 try 的临时值水位槽（早退时要 RcCleanup 到它）。
         int mark_slot = -1;
-        // ZeroCostEh：早退时若有 finally，要把 finalbody 内联进来跑一遍。
-        // （body 字段复用上面的 Finally 定义）
+        // ExcDone：except as 持有槽；可挂起 finally 仅异常入口建立作用域。
+        int binding_slot = -1;
+        int pending_slot = -1;
         // finally 体词法上所属的循环：close 重放 break/continue 时恢复，
         // -1 表示不在循环里。
         int loop_brk = -1;
@@ -104,10 +105,6 @@ struct FuncCtx {
         size_t loop_depth = 0;
     };
     std::vector<Cleanup> cleanups;
-    // 早退路径（return/break/continue 穿过零开销 try）内联的 finally 体所在块。
-    // 这些块的 raise 必须物理上不在本函数 EH 区间内（LSDA 覆盖是代码位置），
-    // 所以不原地发射，而是先跳到独立块、函数降级结束后统一移到函数末尾。
-    std::vector<int> early_fin_blocks;
     // 函数内 import 的模块别名；模块顶层的别名在 Lowerer 的 mod_state_.module_aliases_。
     std::unordered_map<std::string, ModuleInfoPtr> modules;
     bool is_module_top = false;

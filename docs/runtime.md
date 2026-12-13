@@ -1072,7 +1072,8 @@ PC → (函数, 行号) 表的帧才打印；没有表（旧产物/无调试信�
 - **析构时机**：有 `__del__`（0.539）——RC 归零、调 dtor 之前经元数据 dunder 表调一次；
   `__del__` 里再触发另一个对象的析构时那一层的 `__del__` 会跳过（防重入）。GC 环清扫
   （`gc_free_body`）**不跑用户代码**，所以环里的 `__del__` 不会执行（与 CPython 的差异）。
-  没有弱引用。GC 默认是单线程分代收集；`PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD`
+  目标复活后保留已有弱引用；GC 清扫时在释放本体之前使指向垃圾对象的弱引用失效。
+  GC 默认是单线程分代收集；`PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD`
   可开增量标记与后台标记线程（opt-in，默认关，见「循环收集器」）。major 的**清扫**按
   集合规模分片（>= 20000 个对象时摊到后续 `rc_alloc`）；默认路径**标记仍同步做完**。
 
@@ -1100,7 +1101,7 @@ PC → (函数, 行号) 表的帧才打印；没有表（旧产物/无调试信�
 - minor：`alloc_since_gc >= young_threshold`（初始 2MB，即 `PYADAMAS_GC_THRESHOLD`）；之后按 Go pacer 公式
   重算 `Target = Live + (Live + roots)`（GOGC=100，`roots` = 临时栈字数），下限 2MB；
 - major：`alloc_since_major >= major_threshold`（初始 4×2MB = 8MB，之后 `old_bytes*2`，下限 8MB）。
-  上一轮 major 一个对象都没回收时阈值改成 `old_bytes*8`（最多 8 倍退避，防空扫；有回收就复位）。
+  连续两轮、三轮零回收的 major 分别将倍数从 2 提至 4、8（封顶），有回收就复位；下限仍为 8 MiB。
 
 **minor（trial-deletion）**：集合 = 新生代。
 
@@ -1112,8 +1113,9 @@ PC → (函数, 行号) 表的帧才打印；没有表（旧产物/无调试信�
 4. 清扫：垃圾对象先跑 `release`，把指向老对象的边攒进 `gc_pend`，本轮对象释放完再按正常 RC 处理这些边。
 
 **major（标记-清扫）**：集合 = 整堆（`heap_head` 链；IMMORTAL 对象在装配后显式标活，因为它们可能只被
-C 静态变量持有、不在任何根里）。根 = 全局根表、临时值栈、帧记录、`_setjmp` 存下的寄存器、
-`pa_vt_gc_scan`（挂起 vthread）。**默认路径标记一次同步做完**（`gc_drain`，实测 ~1.5ms），只把清扫按集合
+C 静态变量持有、不在任何根里）。根包括全局根表、活动/保存/展开中的异常值及载荷、临时值栈、帧记录、
+寄存器、停驻 worker 和挂起的 vthread。所有 major 在释放首个对象前统一交还垃圾指向存活对象和叶子的引用。
+**默认路径标记一次同步做完**（`gc_drain`），只把本体清扫按集合
 规模分片：集合 < `GC_INCR_MIN_SET`（20000）时直接同步清扫完（小集合分片反而更慢，打断分配路径缓存局部性）；
 大集合只启动 `gc_incr_state = 2`，真实清扫由后续每次 `rc_alloc` 按 `GC_SWEEP_BUDGET = 512` 推进，
 两次推进之间隔 `GC_INCR_STRIDE = 16` 次分配。分片期间 `gc_phase` 非 0：`pa_rc_dec` 只调计数或登记 `gc_pend`，
@@ -1165,7 +1167,9 @@ freelist 与 dict 缓冲池（否则 LeakSanitizer 会把这些纯缓存报成 D
 
 **诊断开关**：`PYADAMAS_GC_STATS=1` 打开 GC 诊断。入口 `pa_gc_init` 只读
 一次环境变量、缓存成全局 int，之后分配 / RC 热路径没有任何额外读写；关闭
-时 GC 仍走原来的单遍扫描路径。每轮收集往 stderr 打三行，退出时打汇总。
+时 GC 仍走原来的单遍扫描路径。每轮收集完成时往 stderr 打三行，退出时打汇总。
+`total_ms` 包含发起和各次推进的时间，不含分片之间的应用执行时间；`incremental_ms` 是其中分片推进的部分，不能重复相加。
+`max_ms` 是单轮累计工作时间的最大值，不是最大单次停顿；不计算独立后台线程的 CPU 时间。
 同一入口还读 `PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD` / `PYADAMAS_GC_BGSTATS` /
 `PYADAMAS_GC_DISABLE`；`PYADAMAS_GC_TIMING=1` 是每轮 `gc_collect` 现读，打印分段耗时。
 
@@ -1181,10 +1185,10 @@ freelist 与 dict 缓冲池（否则 LeakSanitizer 会把这些纯缓存报成 D
   字数（`setjmp` 存下的 callee-saved 寄存器，按机器字整段扫）、位图是否
   生效（`on` / `none` / `off(conservative)`）；
 - `cons_kept`：**没有精确根能到达、只在保守扫描阶段才被标活的对象**。诊断
-  模式先把全局、临时栈、已知堆槽这些精确根扫完并排空工作栈，再扫临时区 /
+  模式下，同步标记先把全局、临时栈、已知堆槽这些精确根扫完并排空工作栈，再扫临时区 /
   unknown 槽 / 寄存器；第二段新标上的对象就是「只靠保守根维持」的那批——
-  这是误报保留的直接度量，按临时区 / unknown 槽 / 寄存器分开计。它衡量
-  的是「整段扫描多留了多少垃圾」，不是「程序有没有 bug」。
+  按首次发现的根归因，包含真实借用，不能直接当成垃圾量。增量标记的 major 不做分段归因，
+  避免诊断提前排空标记栈；该模式的零值不表示没有保守根。
 
 **临时区扫描收窄**：`PyAdamasFrame` 的头是 **6 个字**（`prev`/`n`/`scan_base`/`scan_words`/
 `scan_mask`/`cfa`），槽地址数组从第 7 个字起。`scan_mask` 是临时区位图：bit i = 1 表示第 i 个字

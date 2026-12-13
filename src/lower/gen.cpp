@@ -39,8 +39,12 @@ void Lowerer::exc_leave() {
 }
 
 void Lowerer::gen_finish(VReg v, TypePtr vty) {
-    // 协程的返回值放进 out，由事件循环取走；生成器忽略。
-    if (v != kNoReg && ir_is_heap(vty)) rc_inc(v);
+    // out 持有完成值，直到 await / yield from 取走或生成器销毁。与 emit_yield
+    // 一样先接管动态值，再清掉临时栈和帧槽（可能是唯一的强引用）。
+    if (v != kNoReg) {
+        if (ir_is_heap(vty)) rc_inc(v);
+        else if (!vty || vty->kind == TyKind::Unknown) rc_inc_unknown(v);
+    }
     cleanup_gen_mark();
     release_slots();
     exc_leave();

@@ -794,6 +794,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::AnyContains: return "pa_any_contains";
         case RtFn::DynCallKw: return "pa_dyn_call_kw";
         case RtFn::SbAppend: return "pa_sb_append";
+        case RtFn::WeakCount: return "pa_weakref_count";
     }
     return "?";
 }

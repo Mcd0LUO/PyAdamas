@@ -1,15 +1,15 @@
 """weakref 最小切片（0.953）：class ref + __call__，底层走运行期旁表。
 
-支持：weakref.ref(obj)、r()（目标释放后返回 None）、ctor 后多 ref、ref 自身释放
-（dtor 从旁表摘链）。不做：WeakValueDictionary / WeakSet / finalize / WeakMethod。
+支持：weakref.ref(obj)、r()、getweakrefcount、WeakSet 和 WeakValueDictionary。
+不做：回调、finalize 和 WeakMethod。
 """
 
 
 class ref:
-    """弱引用：不持有目标，目标最后一个引用归零时自动失效。"""
+    """弱引用：不持有目标，目标最终释放时自动失效。"""
 
     def __init__(self, obj):
-        # _t 是目标 payload（int），由运行期旁表维护；不持有目标引用。
+        # _t 持有旁表节点，不持有目标；同一目标的普通 ref 共享节点。
         self._t = _weakref_new(obj)
 
     def __call__(self):
@@ -22,8 +22,13 @@ class ref:
 
 
 def getweakrefcount(obj):
-    # 简化：只报告「至少有一个 ref」的语义占到 0/1（CPython 是精确计数）。
-    return 0
+    return _weakref_count(obj)
+
+
+class _ContainerRef(ref):
+    # 容器条目相当于带清理回调的弱引用，不与普通 ref 共享。
+    def __init__(self, obj):
+        self._t = _weakref_new(obj, False)
 
 
 class WeakSet:
@@ -46,7 +51,8 @@ class WeakSet:
         self._refs = alive
 
     def add(self, obj):
-        self._refs.append(ref(obj))
+        if obj not in self:
+            self._refs.append(_ContainerRef(obj))
 
     def __contains__(self, obj):
         for r in self._refs:
@@ -112,10 +118,10 @@ class WeakValueDictionary:
     def __setitem__(self, k, v):
         i = self._idx(k)
         if i >= 0:
-            self._vs[i] = ref(v)
+            self._vs[i] = _ContainerRef(v)
         else:
             self._ks.append(k)
-            self._vs.append(ref(v))
+            self._vs.append(_ContainerRef(v))
 
     def __getitem__(self, k):
         i = self._idx(k)

@@ -114,9 +114,30 @@ void Lowerer::emit_cleanup_exits(size_t down_to) {
                 }
                 break;
             }
-            case FuncCtx::Cleanup::Kind::ExcDone:
+            case FuncCtx::Cleanup::Kind::ExcDone: {
+                if (c.binding_slot >= 0) store_slot(c.binding_slot, const_int(0));
+                int next = -1;
+                if (c.pending_slot >= 0) {
+                    int done = new_block("finally.done");
+                    next = new_block("finally.exit");
+                    Inst br;
+                    br.op = IrOp::Branch;
+                    br.a = load_slot(c.pending_slot, t_int());
+                    br.target = done;
+                    br.target2 = next;
+                    emit(std::move(br));
+                    switch_to(done);
+                }
                 call_void(RtFn::ExcDone, {});
+                if (next >= 0) {
+                    Inst j;
+                    j.op = IrOp::Jump;
+                    j.target = next;
+                    emit(std::move(j));
+                    switch_to(next);
+                }
                 break;
+            }
             case FuncCtx::Cleanup::Kind::FileClose:
                 call_void(RtFn::HandlerDiscard, {load_slot(c.handler_slot, t_int())});
                 call_void(RtFn::FileClose, {load_slot(c.mgr_slot, t_file())});
@@ -133,65 +154,10 @@ void Lowerer::emit_cleanup_exits(size_t down_to) {
                 call_void(RtFn::HandlerDiscard, {load_slot(c.handler_slot, t_int())});
                 call_void(RtFn::TaskGroupCancel, {load_slot(c.mgr_slot, t_unknown())});
                 break;
-            case FuncCtx::Cleanup::Kind::ZeroCostEh: {
-                // 零开销 try 的早退（return/break/continue 穿过保护区）：
-                // 1) 先退出表驱动展开区（pa_eh_leave，否则 pa_eh_depth 不归零，
-                //    之后抛出的异常会误走 _Unwind）；
-                // 2) 按水位清理临时值；
-                // 3) 有 finally 时内联跑一遍 finalbody —— 早退也必须执行它
-                //    （与 CPython 一致：finally 在 return 之前跑）。
-                //    注意顺序：先 EhLeave/清理，再跑 finalbody，最后才 return。
+            case FuncCtx::Cleanup::Kind::ZeroCostEh:
                 call_void(RtFn::EhLeave, {});
-                if (c.mark_slot >= 0)
-                    call_void(RtFn::RcCleanup, {load_slot(c.mark_slot, t_int())});
-                if (c.body) {
-                    // finalbody 里可能有 return/break/continue 跳出：
-                    // 与老路径 Finally 分支同样处理 —— 临时清空 cleanups，
-                    // 避免重入。
-                    //
-                    // zc_raise_depth 清零：早退路径已经 EhLeave 过，finalbody
-                    // 里的 raise 不再处于表驱动保护区。
-                    //
-                    // **不能原地内联**：raise 的指令位置若仍落在本函数
-                    // [eh.begin, eh.end) 的 LSDA 区间内，展开器会先命中本函数
-                    // 自己的 cleanup landing pad（LSDA 覆盖是代码位置，不是
-                    // 逻辑状态），于是 depth 被多减一次、调用方的 except 收不到
-                    // 新异常。这里改成跳到独立块 fin.early 发射 finalbody，
-                    // 函数降级结束后由 relocate_early_fin_blocks 把这些块移到
-                    // 函数末尾（所有 EH 区间之外），raise 就能正确展开给调用方。
-                    auto saved = st_->cleanups;
-                    st_->cleanups.resize(i - 1);
-                    int saved_raise_depth = st_->zc_raise_depth;
-                    st_->zc_raise_depth = 0;
-                    if (!terminated()) {
-                        int fin = new_block("fin.early");
-                        st_->early_fin_blocks.push_back(fin);
-                        Inst j;
-                        j.op = IrOp::Jump;
-                        j.target = fin;
-                        emit(std::move(j));
-                        switch_to(fin);
-                        stmts(*c.body);
-                    } else {
-                        stmts(*c.body);
-                    }
-                    st_->zc_raise_depth = saved_raise_depth;
-                    st_->cleanups = std::move(saved);
-                }
+                call_void(RtFn::RcCleanup, {load_slot(c.mark_slot, t_int())});
                 break;
-            }
-            case FuncCtx::Cleanup::Kind::FinallyBody: {
-                // 零开销 try 里 except 体自己的 finally 动作：此时已经在外层
-                // landing pad 里 EhLeave 过，不能再碰 pa_eh_depth / 水位，
-                // 只内联 finalbody（return/break/continue 前先跑它）。
-                if (c.body) {
-                    auto saved = st_->cleanups;
-                    st_->cleanups.resize(i - 1);
-                    stmts(*c.body);
-                    st_->cleanups = std::move(saved);
-                }
-                break;
-            }
             case FuncCtx::Cleanup::Kind::SemRelease:
                 call_void(RtFn::HandlerDiscard, {load_slot(c.handler_slot, t_int())});
                 call_void(RtFn::SemRelease, {load_slot(c.mgr_slot, t_unknown())});

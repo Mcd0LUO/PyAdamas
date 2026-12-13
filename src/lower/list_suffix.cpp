@@ -6,30 +6,13 @@
 // 否则每轮一次空表分配/销毁（~280 Ir）会吃掉大半收益。queue_sim Ir −33.4%
 // （1.531B → 1.020B，callgrind，-O2）。删 prologue 的 fail-closed 条件见下方注释。
 //
-// 降级后的形状（queue_sim 实测，跨两个块）：
-//   %m   = list.new{}                 ; rest = []（每轮新分配）
-//   %old = load.slot d
-//          store.slot d, %m
-//          call.rt pa_rc_dec(%old)
-//   %lo  = load.slot ..               ; 区间下界
-//   %hi  = load.slot ..               ; 区间上界
-//   %dr  = load.slot d
-//   %sr  = load.slot s
-//          call.rt pa_list_copy_range(%dr, %sr, %lo, %hi, ...)
-//          cmp.lt %lo, %hi; branch -> 两个目标都汇聚到 T
-//   T:   %a = load.slot d; call.rt pa_rc_inc(%a); %b = load.slot s;
-//        store.slot s, %a; call.rt pa_rc_dec(%b); jump T2
-// 改写：块 b 截断到 copy_range 之前，追加
-//   %sa = slot.addr s; call.rt pa_list_self_suffix(%sa, %lo, %hi); jump T2
-// 原 T 块变成不可达（保留原指令不影响语义，后续 DCE 清理）。
-//
-// 安全条件（fail-closed）：d 是 local owned list 槽，只在上述窗口内被读写；
-// s 是 local owned list 槽，全函数只有两条实写（新分配 + 上面那条自赋值），
-// 且所有 LoadSlot(s) 的消费都在只读白名单里（不得逃逸到别的槽/全局/容器/用户调用）。
+// 匹配 lower_copy_range_idiom 的两条边：非空区间先写 k=hi-1，空区间
+// 直接汇合到 src=rest。只有 k 不可观察、两个列表均无别名、且可以证明
+// lo>=0、hi<=len(src) 时才绕过它们。lo>hi 是空循环，后缀助手也清空。
+// 其它形状保留原 copy_range，尤其不能把逐项负下标和 IndexError 当切片。
 #include "lower/impl.h"
 #include <cstdlib>
-#include <cstdio>
-#include <unordered_set>
+#include <optional>
 #include "typecheck/types.h"
 
 namespace pyadamas {
@@ -48,318 +31,249 @@ bool is_list_slot(const IRFunction& fn, int idx) {
     const TypePtr& t = fn.slot_ty[static_cast<size_t>(idx)];
     return t && t->kind == TyKind::List;
 }
+
+bool unary_rt(const Inst& in, RtFn f, VReg v) {
+    return in.op == IrOp::CallRt && static_cast<RtFn>(in.imm) == f &&
+           in.args.size() == 1 && in.args[0] == v;
+}
+
+bool loads(const Inst& in, int slot) {
+    return in.op == IrOp::LoadSlot && in.idx.value == slot && in.dst != kNoReg;
+}
+
+// 只在看到候选时建立。按操作数计数，不能漏掉跨块消费、a/b/c、或同一调用
+// 的其它实参（例如 keep.append(src) 不是 src.append(value)）。
+struct SuffixProof {
+    const IRFunction& fn;
+    struct Use {
+        size_t count = 0;
+        const Inst* user = nullptr;
+        size_t block = 0;
+    };
+    std::vector<Use> uses;
+    std::vector<std::vector<size_t>> pred;
+
+    explicit SuffixProof(const IRFunction& f) : fn(f), uses(f.vreg_ty.size()), pred(f.blocks.size()) {
+        for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            for (const auto& in : fn.blocks[b].insts) {
+                auto add = [&](VReg v) {
+                    if (v != kNoReg) uses[v] = {uses[v].count + 1, &in, b};
+                };
+                add(in.a);
+                add(in.b);
+                add(in.c);
+                for (VReg v : in.args) add(v);
+                if (in.op == IrOp::Branch || in.op == IrOp::Jump)
+                    pred[static_cast<size_t>(in.target)].push_back(b);
+                if (in.op == IrOp::Branch) pred[static_cast<size_t>(in.target2)].push_back(b);
+            }
+        }
+    }
+
+    bool local_list(int slot) const {
+        if (!is_list_slot(fn, slot)) return false;
+        for (const auto& p : fn.params)
+            if (p.slot == slot) return false;
+        const auto n = static_cast<size_t>(slot);
+        return n < fn.slot_owned.size() && fn.slot_owned[n] &&
+               (n >= fn.slot_unknown.size() || !fn.slot_unknown[n]);
+    }
+
+    // 两端都必须直接接收新表。除了成对的临时栈记账，只允许这一条 store
+    // 消费新表；这样也能排除同一次求值绑定多个名字的情况。
+    bool fresh(const std::vector<Inst>& v, size_t st, int64_t heap, bool empty, size_t& mk) const {
+        if (st < 2 || st + 1 >= v.size()) return false;
+        const Inst& old = v[st - 1];
+        if (!loads(old, v[st].idx.value) || uses[old.dst].count != 1 ||
+            !unary_rt(v[st + 1], RtFn::RcDec, old.dst)) return false;
+        VReg m = v[st].a;
+        mk = st - 2;
+        if (mk >= 2 && unary_rt(v[mk], RtFn::RcTempTake, m) &&
+            unary_rt(v[mk - 1], RtFn::RcTemp, m)) mk -= 2;
+        return v[mk].op == IrOp::MakeList && v[mk].dst == m && v[mk].imm == heap &&
+               (!empty || v[mk].args.empty()) && uses[m].count == st - mk - 1;
+    }
+
+    // lo 是非负常量，或唯一前驱刚验证过 head > 0。
+    bool lower_bound(size_t b, const Inst& lo) const {
+        if (lo.op == IrOp::ConstInt) return lo.imm >= 0;
+        if (!b || lo.op != IrOp::LoadSlot || pred[b].size() != 1) return false;
+        const auto& p = fn.blocks[pred[b][0]].insts;
+        if (p.size() < 4) return false;
+        const auto& x = p[p.size() - 4];
+        const auto& zero = p[p.size() - 3];
+        const auto& cmp = p[p.size() - 2];
+        const auto& br = p.back();
+        if (!loads(x, lo.idx.value) || !x.ty || x.ty->kind != TyKind::Int ||
+            zero.op != IrOp::ConstInt || zero.imm != 0 || cmp.op != IrOp::Cmp ||
+            (cmp.cop != CmpKind::Gt && cmp.cop != CmpKind::Ge) ||
+            cmp.a != x.dst || cmp.b != zero.dst || br.op != IrOp::Branch ||
+            br.a != cmp.dst || br.target != static_cast<int>(b)) return false;
+        for (const auto& in : fn.blocks[b].insts) {
+            if (&in == &lo) break;
+            if (in.op == IrOp::StoreSlot && in.idx.value == lo.idx.value) return false;
+        }
+        return true;
+    }
+
+    // 对每条入边反向找 n = len(src)。中间只允许追加，若碰到 src 的
+    // 重新绑定（包括上轮的 src=rest），则旧长度不再安全。
+    bool upper_bound(size_t b, size_t pos, int s) const {
+        const Inst& hi = fn.blocks[b].insts[pos];
+        if (hi.op != IrOp::LoadSlot) return false;
+        std::vector<size_t> work{b};
+        std::vector<bool> seen(fn.blocks.size());
+        while (!work.empty()) {
+            size_t cur = work.back();
+            work.pop_back();
+            if (seen[cur]) continue;
+            seen[cur] = true;
+            const auto& v = fn.blocks[cur].insts;
+            bool found = false;
+            for (size_t j = cur == b ? pos : v.size(); j-- > 0;) {
+                if (v[j].op != IrOp::StoreSlot) continue;
+                if (v[j].idx.value == s) return false;
+                if (v[j].idx.value != hi.idx.value) continue;
+                if (j < 2 || !loads(v[j - 2], s) || v[j - 1].op != IrOp::Len ||
+                    v[j - 1].a != v[j - 2].dst || v[j].a != v[j - 1].dst) return false;
+                found = true;
+                break;
+            }
+            if (found) continue;
+            if (!cur || pred[cur].empty()) return false;
+            for (size_t p : pred[cur]) work.push_back(p);
+        }
+        return true;
+    }
+
+    // 只跳过精确的 kfinal → end / end 菱形，且没有别的边能进来。
+    bool diamond(size_t b, size_t i, int d, int s, size_t& end, int& k) const {
+        const auto& v = fn.blocks[b].insts;
+        if (i + 3 != v.size()) return false;
+        const auto& cmp = v[i + 1];
+        const auto& br = v[i + 2];
+        if (cmp.op != IrOp::Cmp || cmp.cop != CmpKind::Lt || cmp.a != v[i].args[2] ||
+            cmp.b != v[i].args[3] || br.op != IrOp::Branch || br.a != cmp.dst ||
+            uses[cmp.dst].count != 1) return false;
+        const auto set = static_cast<size_t>(br.target);
+        end = static_cast<size_t>(br.target2);
+        if (!set || !end || set == end || pred[set].size() != 1 || pred[end].size() != 2)
+            return false;
+        const auto& a = fn.blocks[set].insts;
+        if (a.size() != 4 || a[0].op != IrOp::ConstInt || a[0].imm != 1 ||
+            a[1].op != IrOp::Bin || a[1].bop != BinKind::Sub || a[1].a != cmp.b ||
+            a[1].b != a[0].dst || a[2].op != IrOp::StoreSlot || a[2].a != a[1].dst ||
+            a[3].op != IrOp::Jump || a[3].target != br.target2 ||
+            uses[a[0].dst].count != 1 || uses[a[1].dst].count != 1) return false;
+        k = a[2].idx.value;
+        const auto& kt = fn.slot_ty[static_cast<size_t>(k)];
+        if (!kt || kt->kind != TyKind::Int) return false;
+        const auto& t = fn.blocks[end].insts;
+        return t.size() == 6 && loads(t[0], d) && uses[t[0].dst].count == 2 &&
+               unary_rt(t[1], RtFn::RcInc, t[0].dst) && loads(t[2], s) &&
+               uses[t[2].dst].count == 1 && t[3].op == IrOp::StoreSlot && t[3].idx.value == s &&
+               t[3].a == t[0].dst && unary_rt(t[4], RtFn::RcDec, t[2].dst) &&
+               t[5].op == IrOp::Jump;
+    }
+
+    bool safe(size_t b, size_t i, size_t& mk, int& next) const {
+        // 限定复制参数窗口：lo、n、dst、src、heap。它们都是无副作用的
+        // 直接读取；更复杂的表达式不做猜测。
+        const auto& v = fn.blocks[b].insts;
+        if (i < 7 || v[i].args.size() != 5) return false;
+        const auto& lo = v[i - 5];
+        const auto& hi = v[i - 4];
+        const auto& dst = v[i - 3];
+        const auto& src = v[i - 2];
+        const auto& heap = v[i - 1];
+        if (lo.dst != v[i].args[2] || hi.dst != v[i].args[3] || dst.dst != v[i].args[0] ||
+            src.dst != v[i].args[1] || heap.dst != v[i].args[4] ||
+            dst.op != IrOp::LoadSlot || src.op != IrOp::LoadSlot || heap.op != IrOp::ConstInt ||
+            (heap.imm != 0 && heap.imm != 1 && heap.imm != 4)) return false;
+        const int d = dst.idx.value, s = src.idx.value;
+        if (s == d || !local_list(s) || !local_list(d) || !type_eq(src.ty, dst.ty)) return false;
+        const size_t st = i - 7;
+        if (v[st].op != IrOp::StoreSlot || v[st].idx.value != d ||
+            !fresh(v, st, heap.imm, true, mk)) return false;
+        size_t end;
+        int k;
+        if (!diamond(b, i, d, s, end, k) || !lower_bound(b, lo) || !upper_bound(b, i - 4, s))
+            return false;
+        next = fn.blocks[end].insts.back().target;
+
+        // src 只能由入口的新表和上面的赋值写入；dst 除本次分配、复制、
+        // 赋值与出口清理外不能读写。不能证明时连同 prologue 一起保留。
+        bool initialized = false;
+        for (size_t bb = 0; bb < fn.blocks.size(); ++bb) {
+            if (bb == end) continue;  // 整块已精确检查
+            const auto& ins = fn.blocks[bb].insts;
+            for (size_t j = 0; j < ins.size(); ++j) {
+                const auto& q = ins[j];
+                const int slot = q.idx.value;
+                if (q.op == IrOp::SlotAddr && (slot == s || slot == d || slot == k ||
+                    slot == hi.idx.value || (lo.op == IrOp::LoadSlot && slot == lo.idx.value)))
+                    return false;
+                if (q.op == IrOp::LoadSlot && slot == k) return false;  // k 末值可见
+                if (slot != s && slot != d) continue;
+                if (q.op == IrOp::StoreSlot) {
+                    if (&q == &v[st]) continue;
+                    const auto* z = def_of(fn, q.a);
+                    if (ins.back().op == IrOp::Return && z && z->op == IrOp::ConstInt && !z->imm)
+                        continue;
+                    size_t init;
+                    if (slot != s || bb != 0 || initialized || !fresh(ins, j, heap.imm, false, init))
+                        return false;
+                    initialized = true;
+                }
+                if (q.op != IrOp::LoadSlot) continue;
+                const auto& use = uses[q.dst];
+                if (use.count != 1 || use.block != bb) return false;
+                const Inst& u = *use.user;
+                if (unary_rt(u, RtFn::RcDec, q.dst)) continue;
+                if (&q == &dst || &q == &src) continue;
+                if (slot != s) return false;
+                if ((u.op == IrOp::Len || u.op == IrOp::IndexLoad ||
+                     u.op == IrOp::IndexLoadUnchecked) && u.a == q.dst) continue;
+                if (u.op == IrOp::CallRt && static_cast<RtFn>(u.imm) == RtFn::ListAppend &&
+                    u.args.size() == 3 && u.args[0] == q.dst) {
+                    const Inst* kind = def_of(fn, u.args[2]);
+                    if (kind && kind->op == IrOp::ConstInt && kind->imm == heap.imm) continue;
+                }
+                return false;
+            }
+        }
+        return initialized;
+    }
+};
 }  // namespace
 
 void list_suffix_refine(IRFunction& fn, bool enabled) {
-    if (!enabled) return;
+    // 只在显式跳转能覆盖全部入边的普通函数上证明区间。
+    if (!enabled || fn.has_handlers || !fn.eh_regions.empty() || fn.is_generator) return;
+    std::optional<SuffixProof> proof;
     for (size_t b = 0; b < fn.blocks.size(); ++b) {
         auto& ins = fn.blocks[b].insts;
         for (size_t i = 0; i < ins.size(); ++i) {
-            if (ins[i].op != IrOp::CallRt) continue;
-            if (static_cast<RtFn>(ins[i].imm) != RtFn::ListCopyRange) continue;
-            if (ins[i].args.size() != 5) continue;
-            const VReg dst_load = ins[i].args[0], src_load = ins[i].args[1];
-            const VReg lo = ins[i].args[2], hi = ins[i].args[3];
-            int d = -1, s = -1;
-            for (size_t j = 0; j < i; ++j) {
-                if (ins[j].op != IrOp::LoadSlot || ins[j].dst == kNoReg) continue;
-                if (ins[j].dst == dst_load) d = ins[j].idx.value;
-                if (ins[j].dst == src_load) s = ins[j].idx.value;
-            }
-            if (d < 0 || s < 0 || d == s) continue;
-            if (!is_list_slot(fn, d) || !is_list_slot(fn, s)) continue;
-            if (d >= static_cast<int>(fn.slot_owned.size()) || !fn.slot_owned[static_cast<size_t>(d)])
+            if (ins[i].op != IrOp::CallRt || static_cast<RtFn>(ins[i].imm) != RtFn::ListCopyRange)
                 continue;
-            if (s >= static_cast<int>(fn.slot_owned.size()) || !fn.slot_owned[static_cast<size_t>(s)])
-                continue;
-            // d 的窗口：store.slot d, %m（%m = 空 list.new），前后配 old load/dec。
-            bool d_prologue = false;
-            size_t store_pos = 0;
-            for (size_t k = i; k-- > 0;) {
-                if (ins[k].op != IrOp::StoreSlot || ins[k].idx.value != d) continue;
-                const Inst* m = def_of(fn, ins[k].a);
-                if (!m || m->op != IrOp::MakeList || !m->args.empty()) continue;
-                if (k < 1 || k < 2) continue;
-                if (ins[k - 1].op != IrOp::LoadSlot || ins[k - 1].idx.value != d) continue;
-                if (k + 1 >= ins.size() || ins[k + 1].op != IrOp::CallRt) continue;
-                {
-                    const RtFn df = static_cast<RtFn>(ins[k + 1].imm);
-                    if ((df != RtFn::RcDec && df != RtFn::RcDecUnknown) ||
-                        ins[k + 1].args.size() != 1 || ins[k + 1].args[0] != ins[k - 1].dst)
-                        continue;
-                }
-                d_prologue = true;
-                store_pos = k;
-                break;
-            }
-            if (!d_prologue) continue;
-            (void)store_pos;
-            // s 的唯一性：全函数两条实写（新分配 + T 块自赋值）。
-            std::vector<int64_t> s_stores;
-            for (const auto& bb : fn.blocks)
-                for (const auto& in : bb.insts)
-                    if (in.op == IrOp::StoreSlot && in.idx.value == s) {
-                        const Inst* z = def_of(fn, in.a);
-                        const bool exit_zero = z && z->op == IrOp::ConstInt && z->imm == 0;
-                        if (!exit_zero) s_stores.push_back(in.a);
-                    }
-            if (s_stores.size() != 2) continue;
-            bool s_fresh = false, s_self = false;
-            for (VReg v : s_stores) {
-                const Inst* df = def_of(fn, v);
-                if (!df) continue;
-                if (df->op == IrOp::MakeList ||
-                    (df->op == IrOp::CallRt && static_cast<RtFn>(df->imm) == RtFn::ListNew))
-                    s_fresh = true;
-                else
-                    s_self = true;  // 自赋值那条来自 load.slot d 的 inc，下面用 T 块形状确认
-            }
-            if (!s_fresh || !s_self) continue;
-            // s 不得取地址、不得逃逸。
-            bool s_ok = true;
-            for (const auto& bb : fn.blocks) {
-                for (const auto& in : bb.insts) {
-                    if (in.op == IrOp::SlotAddr && in.idx.value == s) s_ok = false;
-                    if (in.op == IrOp::StoreSlot && in.idx.value == s) continue;
-                    if (in.op == IrOp::LoadSlot && in.idx.value == s) {
-                        const VReg v = in.dst;
-                        if (v == kNoReg) { s_ok = false; continue; }
-                        for (const auto& u : bb.insts) {
-                            bool uses = (u.a == v || u.b == v || u.c == v);
-                            for (VReg r : u.args) uses = uses || (r == v);
-                            if (!uses) continue;
-                            switch (u.op) {
-                                case IrOp::IndexLoad:
-                                case IrOp::IndexLoadUnchecked:
-                                case IrOp::Len:
-                                case IrOp::Mov:
-                                    break;
-                                case IrOp::CallRt: {
-                                    const RtFn f = static_cast<RtFn>(u.imm);
-                                    if (f == RtFn::ListAppend || f == RtFn::ListExtend ||
-                                        f == RtFn::ListContains || f == RtFn::ListCount ||
-                                        f == RtFn::ListGet || f == RtFn::ListSumI64 ||
-                                        f == RtFn::ListSumF64 || f == RtFn::ListCopyRange ||
-                                        f == RtFn::RcInc || f == RtFn::RcDec)
-                                        break;
-                                    s_ok = false;
-                                    break;
-                                }
-                                default:
-                                    s_ok = false;
-                                    break;
-                            }
-                        }
-                    }
-                }
-            }
-            if (!s_ok) continue;
-            // copy_range 之后的控制流：Jump 或 Branch 两目标汇聚到同一 T。
-            size_t nxt = i + 1;
-            while (nxt < ins.size() && ins[nxt].op == IrOp::Cmp) ++nxt;
-            if (nxt >= ins.size()) continue;
-            std::vector<int> cands;
-            auto push_cand = [&](int t) {
-                if (t < 0 || t >= static_cast<int>(fn.blocks.size())) return;
-                const auto& bi = fn.blocks[static_cast<size_t>(t)].insts;
-                if (bi.size() == 1 && bi[0].op == IrOp::Jump) cands.push_back(bi[0].target);
-                else cands.push_back(t);
-            };
-            if (ins[nxt].op == IrOp::Jump) {
-                push_cand(ins[nxt].target);
-            } else if (ins[nxt].op == IrOp::Branch) {
-                push_cand(ins[nxt].target);
-                push_cand(ins[nxt].target2);
-            } else {
-                continue;
-            }
-            int T = -1, T2 = -1;
-            for (int cand : cands) {
-                if (cand < 0 || cand >= static_cast<int>(fn.blocks.size())) continue;
-                auto& ti = fn.blocks[static_cast<size_t>(cand)].insts;
-                if (ti.size() < 6) continue;
-                if (ti[0].op != IrOp::LoadSlot || ti[0].idx.value != d || ti[0].dst == kNoReg)
-                    continue;
-                const VReg a = ti[0].dst;
-                if (ti[1].op != IrOp::CallRt || static_cast<RtFn>(ti[1].imm) != RtFn::RcInc ||
-                    ti[1].args.size() != 1 || ti[1].args[0] != a)
-                    continue;
-                if (ti[2].op != IrOp::LoadSlot || ti[2].idx.value != s || ti[2].dst == kNoReg)
-                    continue;
-                const VReg bv = ti[2].dst;
-                if (ti[3].op != IrOp::StoreSlot || ti[3].idx.value != s || ti[3].a != a) continue;
-                if (ti[4].op != IrOp::CallRt || static_cast<RtFn>(ti[4].imm) != RtFn::RcDec ||
-                    ti[4].args.size() != 1 || ti[4].args[0] != bv)
-                    continue;
-                if (ti[5].op != IrOp::Jump) continue;
-                T = cand;
-                T2 = ti[5].target;
-                break;
-            }
-            if (T < 0 || T2 < 0 || T2 >= static_cast<int>(fn.blocks.size())) continue;
-            // d 的其余使用必须在窗口内（b 块 copy_range 之前 / T 块 / 出口清零）。
-            bool d_ok = true;
-            for (size_t bb = 0; bb < fn.blocks.size() && d_ok; ++bb) {
-                for (size_t k = 0; k < fn.blocks[bb].insts.size() && d_ok; ++k) {
-                    const Inst& q = fn.blocks[bb].insts[k];
-                    if (q.op == IrOp::SlotAddr && q.idx.value == d) { d_ok = false; break; }
-                    const bool touches = ((q.op == IrOp::LoadSlot || q.op == IrOp::StoreSlot) &&
-                                          q.idx.value == d);
-                    if (!touches) continue;
-                    const bool in_b = (bb == b && k < i);
-                    const bool in_T = (bb == static_cast<size_t>(T));
-                    if (!in_b && !in_T) {
-                        // 出口清理：store.slot d, 0 或 load.slot d 只喂给 dec/dec_unknown。
-                        if (q.op == IrOp::StoreSlot) {
-                            const Inst* z = def_of(fn, q.a);
-                            if (z && z->op == IrOp::ConstInt && z->imm == 0) continue;
-                        } else {
-                            bool only_dec = q.dst != kNoReg;
-                            for (const auto& u : fn.blocks[bb].insts) {
-                                bool uses = (u.args.size() == 1 && u.args[0] == q.dst);
-                                if (!uses) continue;
-                                const RtFn df = static_cast<RtFn>(u.imm);
-                                if (u.op != IrOp::CallRt ||
-                                    (df != RtFn::RcDec && df != RtFn::RcDecUnknown))
-                                    only_dec = false;
-                            }
-                            if (only_dec) continue;
-                        }
-                        d_ok = false;
-                        break;
-                    }
-                }
-            }
-            if (!d_ok) continue;
-            // d 的 prologue（`%m = list.new{}` + load/store/dec）在改写后成为纯开销：
-            // T 块被跳过、d 只在出口 dec。满足以下条件时连同 prologue 一起删掉
-            // （fail-closed，任一不满足就保留原 prologue，至少不劣化）：
-            //   1) 位置紧邻：MakeList, load d, store d, dec(old) 四条连续；
-            //   2) %m 只被这条 store 使用（删掉后无悬空 def）；
-            //   3) old 只被紧邻的 dec 使用；
-            //   4) d 全函数只有两类写：本 prologue、出口 store 常量 0；
-            //   5) 出口清理含 `load.slot d → rc_dec`（d 的最终值仍被释放）。
-            // 满足时 d 从入口保持 slot 初值 0，出口 dec(0) 无副作用。
-            // prologue 形态（可删；其余形态 fail-closed 不删）：
-            //   普通：MakeList, load d, store d, dec(old)                    （4 条）
-            //   早期降级：MakeList, rc_temp(%m), rc_temp_take(%m), load d,
-            //             store d, dec(old)                                 （6 条）
-            //   rc_temp/rc_temp_take 是表达式临时栈的成对 push/take（净作用为零）。
-            size_t mk = 0;
-            bool mk_found = false;
-            bool erase_prologue = false;
-            if (store_pos >= 2) {
-                const VReg mv = ins[store_pos].a;
-                for (size_t q = store_pos; q-- > 0;)
-                    if (ins[q].dst == mv) { mk = q; mk_found = true; break; }
-                if (mk_found && mk < store_pos - 1) {
-                    const VReg ov = ins[store_pos - 1].dst;
-                    int64_t temp_push = 0, temp_take = 0;
-                    bool span_ok = ins[mk].op == IrOp::MakeList && ins[mk].args.empty();
-                    for (size_t q = mk + 1; q <= store_pos + 1 && span_ok; ++q) {
-                        const Inst& t = ins[q];
-                        if (q == store_pos - 1) {
-                            span_ok = t.op == IrOp::LoadSlot && t.idx.value == d;
-                        } else if (q == store_pos) {
-                            span_ok = t.op == IrOp::StoreSlot && t.idx.value == d && t.a == mv;
-                        } else if (q == store_pos + 1) {
-                            span_ok = t.op == IrOp::CallRt && t.args.size() == 1 &&
-                                      t.args[0] == ov &&
-                                      (static_cast<RtFn>(t.imm) == RtFn::RcDec ||
-                                       static_cast<RtFn>(t.imm) == RtFn::RcDecUnknown);
-                        } else if (t.op == IrOp::CallRt && t.args.size() == 1 &&
-                                   t.args[0] == mv) {
-                            if (static_cast<RtFn>(t.imm) == RtFn::RcTemp) ++temp_push;
-                            else if (static_cast<RtFn>(t.imm) == RtFn::RcTempTake) ++temp_take;
-                            else span_ok = false;
-                        } else {
-                            span_ok = false;
-                        }
-                    }
-                    span_ok = span_ok && temp_push == temp_take && temp_push <= 2;
-                    if (span_ok) {
-                        auto count_uses = [&](VReg v) {
-                            int64_t n = 0;
-                            for (const auto& bb : fn.blocks)
-                                for (const auto& in : bb.insts) {
-                                    bool uses = (in.a == v || in.b == v || in.c == v);
-                                    for (VReg r : in.args) uses = uses || (r == v);
-                                    if (uses) ++n;
-                                }
-                            return n;
-                        };
-                        /// mv：每条 temp 调用一次 + store 一次；ov：只有末尾 dec 一次。
-                        span_ok = count_uses(mv) == temp_push + temp_take + 1 &&
-                                  count_uses(ov) == 1;
-                    }
-                    erase_prologue = span_ok;
-                }
-            }
-            if (erase_prologue) {
-                // 删 prologue 后 d 在整个循环里恒为 slot 初值 0，所以除以下读取外
-                // 不允许 d 的任何读取（否则会读到错误值）：
-                //   - prologue 自己的旧值读取（k == store_pos-1，随 prologue 一起删）；
-                //   - copy_range 的 dst 实参读取（随 copy_range 一起被截断）；
-                //   - T 块（改写后不可达）；
-                //   - 出口清理 `load.slot d → rc_dec`（释放 d 的最终值恒为 0）。
-                // 写必须只有本 prologue + 出口 store 常量 0。
-                int64_t d_stores = 0;
-                bool exit_dec = false;
-                for (size_t bb = 0; bb < fn.blocks.size(); ++bb) {
-                    const auto& bi = fn.blocks[bb].insts;
-                    for (size_t k = 0; k < bi.size(); ++k) {
-                        const Inst& q = bi[k];
-                        if (q.op == IrOp::StoreSlot && q.idx.value == d) {
-                            ++d_stores;
-                            if (bb == b && k == store_pos) continue;
-                            const Inst* z = def_of(fn, q.a);
-                            if (!(z && z->op == IrOp::ConstInt && z->imm == 0))
-                                erase_prologue = false;
-                        } else if (q.op == IrOp::LoadSlot && q.idx.value == d &&
-                                   q.dst != kNoReg) {
-                            if (bb == static_cast<size_t>(T)) continue;
-                            if (bb == b && k == store_pos - 1) continue;
-                            if (bb == b && k < i && q.dst == dst_load) continue;
-                            if (bb != b) {
-                                bool only_dec = true;
-                                for (const auto& u : bi) {
-                                    bool uses = (u.args.size() == 1 && u.args[0] == q.dst);
-                                    if (!uses) continue;
-                                    if (u.op != IrOp::CallRt ||
-                                        (static_cast<RtFn>(u.imm) != RtFn::RcDec &&
-                                         static_cast<RtFn>(u.imm) != RtFn::RcDecUnknown))
-                                        only_dec = false;
-                                }
-                                if (only_dec) exit_dec = true;
-                                else erase_prologue = false;
-                                continue;
-                            }
-                            erase_prologue = false;
-                        }
-                    }
-                }
-                if (d_stores != 2 || !exit_dec) erase_prologue = false;
-            }
-            size_t cut = i;
-            if (erase_prologue) {
-                const size_t erased = store_pos - mk + 2;
-                ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(mk),
-                          ins.begin() + static_cast<std::ptrdiff_t>(store_pos + 2));
-                cut = i - erased;
-            }
-            // 改写。
-            ins.resize(cut);
+            if (!proof) proof.emplace(fn);
+            size_t mk;
+            int next;
+            if (!proof->safe(b, i, mk, next)) continue;
+            const auto& args = ins[i].args;
             VReg rv = static_cast<VReg>(fn.vreg_ty.size());
-            fn.vreg_ty.push_back(fn.slot_ty[static_cast<size_t>(s)]);
+            fn.vreg_ty.push_back(fn.slot_ty[static_cast<size_t>(ins[i - 2].idx.value)]);
             fn.vreg_nonneg.push_back(0);
             Inst call;
             call.op = IrOp::CallRt;
             call.imm = static_cast<int64_t>(RtFn::ListSelfSuffix);
-            call.args = {src_load, lo, hi};
+            call.args = {args[1], args[2], args[3]};
             call.dst = rv;
             Inst jmp;
             jmp.op = IrOp::Jump;
-            jmp.target = T2;
+            jmp.target = next;
+            ins.resize(i);
+            ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(mk), ins.end() - 5);
             ins.push_back(call);
             ins.push_back(jmp);
             fn.rebuild_use_def();

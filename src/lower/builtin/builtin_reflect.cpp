@@ -290,19 +290,24 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
 
     // weakref 最小切片（0.953）：stdlib/weakref.py 的底层原语。
     if (name == "_weakref_new") {
-        if (c.args.size() != 1) {
-            err(c.line, c.col, "_weakref_new() takes exactly one argument");
+        if (c.args.empty() || c.args.size() > 2) {
+            err(c.line, c.col, "_weakref_new() takes one or two arguments");
             return const_int(0);
         }
         VReg target = expr(*c.args[0]);
-        return call_runtime(RtFn::WeakNew, t_int(), {target});
+        VReg shared = c.args.size() == 2 ? expr(*c.args[1]) : const_int(1);
+        // 旁表节点是有所有权的堆值，不是整数；字段必须能在 ref 销毁时释放它。
+        VReg node = call_runtime(RtFn::WeakNew, t_unknown(), {target, shared});
+        push_temp_any_heap(node);
+        return node;
     }
-    if (name == "_weakref_get") {
+    if (name == "_weakref_get" || name == "_weakref_count") {
         if (c.args.size() != 1) {
-            err(c.line, c.col, "_weakref_get() takes exactly one argument");
+            err(c.line, c.col, name + "() takes exactly one argument");
             return const_int(0);
         }
         VReg r = expr(*c.args[0]);
+        if (name == "_weakref_count") return call_runtime(RtFn::WeakCount, t_int(), {r});
         return call_runtime(RtFn::WeakGet, t_unknown(), {r});
     }
     if (name == "id") {
