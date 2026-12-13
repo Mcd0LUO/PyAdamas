@@ -198,11 +198,13 @@ def emit_yield_v(m: IrMod, f: IrFn, v: int, vt: str) -> int:
         rc_inc_unknown(m, f, v)
     exc_leave_coro(m, f)
     cleanup_gen_mark(m, f)
+    gen_suspend_handlers(m, f)
     sid: int = f.gen_state_next
     f.gen_state_next += 1
     cont: int = fn_new_block(f, "g.resume")
     f.gen_states.append(sid)
     f.gen_cont.append(cont)
+    gen_snap_capture(f)
     fn_emit(m, f, "gen.yield", "gen.yield " + vs(v) + ", state=" + str(sid))
     fn_switch(f, cont)
     return fn_def(m, f, "unknown", "gen.sent")
@@ -410,6 +412,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     resume.gen_kind = 1
     # stage0 的 state id 从 1 起（0 保留给「未启动」的隐式状态）。
     resume.gen_state_next = 1
+    gen_state_snap_init(resume)
     entry: int = fn_new_block(resume, "g.entry")
     start: int = fn_new_block(resume, "g.start")
     fn_switch(resume, start)
@@ -480,7 +483,11 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         i += 1
     if not fn_term(resume):
         gen_finish(m, resume, -1, "")
-    # close 路径（子集无 with/try/finally 清理块）：统一 close.default。
+    # close 路径：有 handler 快照的挂起点先生成 g.close 块（stage0 同序），
+    # 再统一 close.default。
+    close_blocks: list[int] = []
+    close_states: list[int] = []
+    gen_close_handler_blocks(m, resume, close_blocks, close_states)
     close_default: int = fn_new_block(resume, "g.close.default")
     fn_switch(resume, close_default)
     cleanup_gen_mark(m, resume)
@@ -502,38 +509,17 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     fn_switch(resume, after_close)
     exc_v: int = fn_def(m, resume, IR_INT, "gen.exc")
     e_branch(m, resume, exc_v, throw_disp, normal_disp)
-    # 正常恢复分发：state == id -> 续跑块，否则落到下一个 g.disp。
-    cur: int = normal_disp
-    i = 0
-    while i < len(resume.gen_states):
-        fn_switch(resume, cur)
-        cid: int = e_const_int(m, resume, resume.gen_states[i])
-        cc: int = e_cmp(m, resume, "eq", st_v, cid)
-        nextb: int = fn_new_block(resume, "g.disp")
-        e_branch(m, resume, cc, resume.gen_cont[i], nextb)
-        cur = nextb
-        i += 1
+    # 正常恢复分发：state == id -> （有 handler 快照先重挂）续跑块。
+    cur: int = gen_dispatch_norm(m, resume, st_v, normal_disp)
     fn_switch(resume, cur)
     e_jump(m, resume, start)
-    # 异常注入分发：生成器的 throw() 在挂起点重抛（本子集无 handler 重挂）。
-    tcur: int = throw_disp
-    i = 0
-    while i < len(resume.gen_states):
-        fn_switch(resume, tcur)
-        cid2: int = e_const_int(m, resume, resume.gen_states[i])
-        cc2: int = e_cmp(m, resume, "eq", st_v, cid2)
-        arm: int = fn_new_block(resume, "g.throw.arm")
-        nxt: int = fn_new_block(resume, "g.throw.disp")
-        e_branch(m, resume, cc2, arm, nxt)
-        fn_switch(resume, arm)
-        fn_emit(m, resume, "gen.rethrow", "gen.rethrow")
-        tcur = nxt
-        i += 1
+    # 异常注入分发：重挂 handler 后在各挂起点重抛。
+    tcur: int = gen_dispatch_throw(m, resume, st_v, throw_disp)
     fn_switch(resume, tcur)
     fn_emit(m, resume, "gen.rethrow", "gen.rethrow")
-    # close 分发：本子集无 close 清理块，直接落 close.default。
-    fn_switch(resume, close_disp)
-    e_jump(m, resume, close_default)
+    # close 分发：有 handler 快照的挂起点走 g.close 块。
+    gen_dispatch_close(m, resume, st_v, close_disp, close_states, close_blocks,
+                       close_default)
     # 创建包装：槽表与 resume 完全一致（stage0 cw->params/cw->slot_ty 拷贝）。
     i = 0
     while i < len(resume.slot_ty):

@@ -322,8 +322,6 @@ def async_check_stmt(st: Node) -> None:
         # 走 stage0 对可挂起函数固定的老 setjmp 路径。
         if len(maybe_grp(st, "finally:")) > 0:
             async_unsup()
-        if async_subtree_has_await(st) == 1:
-            async_unsup()
         i = 0
         while i < len(st.groups):
             g3: Group = st.groups[i]
@@ -375,8 +373,10 @@ def async_subtree_has_await(n: Node) -> int:
 
 def async_body_ok(n: Node) -> None:
     # async def 的最小可用子集校验（fail-closed 统一报 "async function"）。
+    # R73 T-COV：协程返回 RC 堆值（str/容器/实例）已由 gen_finish 的堆返回值
+    # 交接（rc_inc + gen.done 带操作数）覆盖，放行堆返回。
     r: str = ret_ty(n)
-    if async_scalar_ty(r) == 0:
+    if async_scalar_ty(r) == 0 and is_heap(r) == 0:
         async_unsup()
     i: int = 0
     while i < len(n.args_info):
@@ -455,11 +455,13 @@ def gen_await(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_inc_unknown(m, f, wv)
     exc_leave_coro(m, f)
     cleanup_gen_mark(m, f)
+    gen_suspend_handlers(m, f)
     sid: int = f.gen_state_next
     f.gen_state_next += 1
     cont: int = fn_new_block(f, "g.await")
     f.gen_states.append(sid)
     f.gen_cont.append(cont)
+    gen_snap_capture(f)
     fn_emit(m, f, "gen.await", "gen.await " + vs(wv) + ", state=" + str(sid))
     fn_switch(f, cont)
     sent: int = fn_def(m, f, rt, "gen.sent")
@@ -655,6 +657,209 @@ def task_future_attr_ret(m: IrMod, env: Env, n: Node) -> str:
     if ty_is_future_ty(bt) == 1:
         return task_future_method_ret_ty(at)
     return ""
+# ── R73 T-COV B07/B08：挂起点 handler 快照（stage0 gen_suspend.cpp close/arm）──
+# 每 resume 函数（按 f.idx）每个挂起点（按 gen_states 下标）的编译期 cleanup 栈
+# handler 项快照：handler 槽 + 该 try 的 landing pad 块。挂起时 handler 记录从
+# 运行期链上摘下（gen.await/gen.yield 前的 exc_leave），续跑时要按原顺序重新压栈
+# 并重新 setjmp（jmp_buf 属于已经返回的旧 resume 帧）；close 路径要把这些记录
+# free 掉。池按函数下标索引，编译函数头重建对应项。
+GEN_STATE_HS: list[list[list[int]]] = []
+GEN_STATE_HL: list[list[list[int]]] = []
+
+
+def gen_state_snap_init(f: IrFn) -> None:
+    while len(GEN_STATE_HS) <= f.idx:
+        GEN_STATE_HS.append([])
+        GEN_STATE_HL.append([])
+    GEN_STATE_HS[f.idx] = []
+    GEN_STATE_HL[f.idx] = []
+
+
+def gen_snap_grow(f: IrFn) -> None:
+    while len(GEN_STATE_HS) <= f.idx:
+        GEN_STATE_HS.append([])
+        GEN_STATE_HL.append([])
+
+
+def gen_snap_slot_of(text: str, slot: int) -> int:
+    # "load.slot sN" 的槽号是否等于 slot（避免 s1/s10 前缀误配）。
+    p: int = text.find("load.slot s")
+    if p < 0:
+        return 0
+    q: int = p + 11
+    num: int = 0
+    got: int = 0
+    while q < len(text) and text[q] >= "0" and text[q] <= "9":
+        num = num * 10 + (ord(text[q]) - 48)
+        got = 1
+        q += 1
+    if got == 0:
+        return 0
+    if num == slot:
+        return 1
+    return 0
+
+
+def gen_snap_land(f: IrFn, slot: int) -> int:
+    # handler 槽对应 setjmp 的 landing pad：`%h = load.slot sN; %sj = setjmp %h;
+    # branch %sj, bbLAND, bbBODY` 三元组 -> 返回 bbLAND；找不到返回 -1。
+    b: int = 0
+    while b < len(f.blocks):
+        ins: list[Rec] = f.blocks[b].insts
+        j: int = 0
+        while j + 1 < len(ins):
+            r: Rec = ins[j]
+            if r.op == "setjmp" and j >= 1:
+                pv: Rec = ins[j - 1]
+                if pv.op == "load.slot" and gen_snap_slot_of(pv.text, slot) == 1:
+                    bt: str = ins[j + 1].text
+                    if bt[0:7] == "branch ":
+                        p1: int = bt.find(", bb")
+                        if p1 >= 0:
+                            return ir_int_at(bt, p1 + 4)
+            j += 1
+        b += 1
+    return -1
+
+
+def gen_suspend_handlers(m: IrMod, f: IrFn) -> None:
+    # stage0 gen.cpp emit_yield/suspend_on_awaitable：挂起前把 handler 记录从
+    # 运行期全局链上按内到外摘下（resume 帧已返回，longjmp 进去是野跳）；续跑
+    # 时由 g.arm 重挂 + 重新 setjmp。
+    i: int = len(f.ck_kind) - 1
+    while i >= 0:
+        if f.ck_kind[i] == "handler":
+            e_call_rt_void(m, f, "pa_handler_suspend", [e_load_slot(m, f, f.ck_slot[i], IR_INT)])
+        i -= 1
+
+
+def gen_snap_capture(f: IrFn) -> None:
+    # 挂起点成立时快照当前 cleanup 栈里的 handler 项（stage0 gs.cleanups 口径）。
+    gen_snap_grow(f)
+    hs: list[int] = []
+    hl: list[int] = []
+    i: int = 0
+    while i < len(f.ck_kind):
+        if f.ck_kind[i] == "handler":
+            hs.append(f.ck_slot[i])
+            hl.append(gen_snap_land(f, f.ck_slot[i]))
+        i += 1
+    GEN_STATE_HS[f.idx].append(hs)
+    GEN_STATE_HL[f.idx].append(hl)
+
+
+def gen_snap_hs(f: IrFn, i: int) -> list[int]:
+    gen_snap_grow(f)
+    if i < len(GEN_STATE_HS[f.idx]):
+        return GEN_STATE_HS[f.idx][i]
+    return []
+
+
+def gen_snap_hl(f: IrFn, i: int) -> list[int]:
+    gen_snap_grow(f)
+    if i < len(GEN_STATE_HL[f.idx]):
+        return GEN_STATE_HL[f.idx][i]
+    return []
+
+
+def gen_close_handler_blocks(m: IrMod, f: IrFn, close_blocks: list[int],
+                             close_states: list[int]) -> None:
+    # stage0 gen_suspend.cpp close 路径（handler 子集）：有 handler 快照的挂起点
+    # 生成 g.close 块——按快照逆序 free handler 记录，再走统一收尾（水位/帧槽/
+    # 异常上下文/gen.done）。块/指令顺序与 stage0 同序（影响 vreg 编号）。
+    i: int = 0
+    while i < len(f.gen_states):
+        hs: list[int] = gen_snap_hs(f, i)
+        if len(hs) > 0:
+            cb: int = fn_new_block(f, "g.close")
+            fn_switch(f, cb)
+            j: int = len(hs) - 1
+            while j >= 0:
+                e_call_rt_void(m, f, "pa_handler_free", [e_load_slot(m, f, hs[j], IR_INT)])
+                j -= 1
+            cleanup_gen_mark(m, f)
+            release_heap_slots(m, f)
+            exc_leave_coro(m, f)
+            fn_emit(m, f, "gen.done", "gen.done")
+            close_blocks.append(cb)
+            close_states.append(f.gen_states[i])
+        i += 1
+
+
+def gen_arm_handlers(m: IrMod, f: IrFn, hs: list[int], hl: list[int],
+                     next_name: str) -> None:
+    # stage0 g.arm 块：按快照顺序 HandlerRearm + 重新 setjmp（分支失败即 longjmp
+    # 回本帧的 landing pad），全部重挂后由调用方 jump 续跑/重抛。
+    j: int = 0
+    while j < len(hs):
+        e_call_rt_void(m, f, "pa_handler_rearm", [e_load_slot(m, f, hs[j], IR_INT)])
+        sj: int = e_setjmp_handler(m, f, hs[j])
+        nb: int = fn_new_block(f, next_name)
+        e_branch(m, f, sj, hl[j], nb)
+        fn_switch(f, nb)
+        j += 1
+
+
+def gen_dispatch_norm(m: IrMod, f: IrFn, st_v: int, cur: int) -> int:
+    # 正常恢复分发：state == id -> （有 handler 快照时先进 g.arm 重挂）续跑块。
+    i: int = 0
+    while i < len(f.gen_states):
+        fn_switch(f, cur)
+        cid: int = e_const_int(m, f, f.gen_states[i])
+        cc: int = e_cmp(m, f, "eq", st_v, cid)
+        hs: list[int] = gen_snap_hs(f, i)
+        target: int = f.gen_cont[i]
+        if len(hs) > 0:
+            target = fn_new_block(f, "g.arm")
+        nextb: int = fn_new_block(f, "g.disp")
+        e_branch(m, f, cc, target, nextb)
+        if len(hs) > 0:
+            fn_switch(f, target)
+            gen_arm_handlers(m, f, hs, gen_snap_hl(f, i), "g.arm.next")
+            e_jump(m, f, f.gen_cont[i])
+        cur = nextb
+        i += 1
+    return cur
+
+
+def gen_dispatch_throw(m: IrMod, f: IrFn, st_v: int, tcur: int) -> int:
+    # 异常注入分发：先重挂 handler 再 rethrow（throw()/await 失败落到挂起点的
+    # try/except 要能抓到）。
+    i: int = 0
+    while i < len(f.gen_states):
+        fn_switch(f, tcur)
+        cid: int = e_const_int(m, f, f.gen_states[i])
+        cc: int = e_cmp(m, f, "eq", st_v, cid)
+        arm: int = fn_new_block(f, "g.throw.arm")
+        nextb: int = fn_new_block(f, "g.throw.disp")
+        e_branch(m, f, cc, arm, nextb)
+        fn_switch(f, arm)
+        gen_arm_handlers(m, f, gen_snap_hs(f, i), gen_snap_hl(f, i), "g.throw.arm.next")
+        fn_emit(m, f, "gen.rethrow", "gen.rethrow")
+        tcur = nextb
+        i += 1
+    return tcur
+
+
+def gen_dispatch_close(m: IrMod, f: IrFn, st_v: int, close_disp: int,
+                       close_states: list[int], close_blocks: list[int],
+                       close_default: int) -> None:
+    # close 分发：state == id -> 该挂起点的 g.close 块，否则落 close.default。
+    fn_switch(f, close_disp)
+    ccur: int = close_disp
+    i: int = 0
+    while i < len(close_states):
+        fn_switch(f, ccur)
+        cid: int = e_const_int(m, f, close_states[i])
+        cc: int = e_cmp(m, f, "eq", st_v, cid)
+        nextb: int = fn_new_block(f, "g.close.disp")
+        e_branch(m, f, cc, close_blocks[i], nextb)
+        ccur = nextb
+        i += 1
+    fn_switch(f, ccur)
+    e_jump(m, f, close_default)
+
+
 def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node],
                       pn: list[str], pt: list[str]) -> None:
     # stage0 compile_suspendable_function 的最小协程版：先 append resume（fidx，
@@ -673,6 +878,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     resume.gen_async_result = art
     # stage0 的 state id 从 1 起（0 保留给「未启动」的隐式状态）。
     resume.gen_state_next = 1
+    gen_state_snap_init(resume)
     entry: int = fn_new_block(resume, "g.entry")
     start: int = fn_new_block(resume, "g.start")
     fn_switch(resume, start)
@@ -721,7 +927,11 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     spill_across_suspends(m, resume)
     if not fn_term(resume):
         gen_finish(m, resume, -1, "")
-    # close 路径（本子集无 with/try/finally 清理块）：统一 close.default。
+    # close 路径：有 handler 快照的挂起点先生成 g.close 块（stage0 同序），
+    # 再统一 close.default。
+    close_blocks: list[int] = []
+    close_states: list[int] = []
+    gen_close_handler_blocks(m, resume, close_blocks, close_states)
     close_default: int = fn_new_block(resume, "g.close.default")
     fn_switch(resume, close_default)
     cleanup_gen_mark(m, resume)
@@ -743,38 +953,17 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     fn_switch(resume, after_close)
     exc_v: int = fn_def(m, resume, IR_INT, "gen.exc")
     e_branch(m, resume, exc_v, throw_disp, normal_disp)
-    # 正常恢复分发：state == id -> 续跑块，否则落到下一个 g.disp。
-    cur: int = normal_disp
-    i = 0
-    while i < len(resume.gen_states):
-        fn_switch(resume, cur)
-        cid: int = e_const_int(m, resume, resume.gen_states[i])
-        cc: int = e_cmp(m, resume, "eq", st_v, cid)
-        nextb: int = fn_new_block(resume, "g.disp")
-        e_branch(m, resume, cc, resume.gen_cont[i], nextb)
-        cur = nextb
-        i += 1
+    # 正常恢复分发：state == id -> （有 handler 快照先重挂）续跑块。
+    cur: int = gen_dispatch_norm(m, resume, st_v, normal_disp)
     fn_switch(resume, cur)
     e_jump(m, resume, start)
-    # 异常注入分发：挂起点重抛（本子集无 handler 重挂/委托）。
-    tcur: int = throw_disp
-    i = 0
-    while i < len(resume.gen_states):
-        fn_switch(resume, tcur)
-        cid2: int = e_const_int(m, resume, resume.gen_states[i])
-        cc2: int = e_cmp(m, resume, "eq", st_v, cid2)
-        arm: int = fn_new_block(resume, "g.throw.arm")
-        nxt: int = fn_new_block(resume, "g.throw.disp")
-        e_branch(m, resume, cc2, arm, nxt)
-        fn_switch(resume, arm)
-        fn_emit(m, resume, "gen.rethrow", "gen.rethrow")
-        tcur = nxt
-        i += 1
+    # 异常注入分发：重挂 handler 后在各挂起点重抛。
+    tcur: int = gen_dispatch_throw(m, resume, st_v, throw_disp)
     fn_switch(resume, tcur)
     fn_emit(m, resume, "gen.rethrow", "gen.rethrow")
-    # close 分发：本子集无 close 清理块，直接落 close.default。
-    fn_switch(resume, close_disp)
-    e_jump(m, resume, close_default)
+    # close 分发：有 handler 快照的挂起点走 g.close 块。
+    gen_dispatch_close(m, resume, st_v, close_disp, close_states, close_blocks,
+                       close_default)
     # 创建包装：槽表与 resume 完全一致（stage0 cw->params/cw->slot_ty 拷贝）。
     i = 0
     while i < len(resume.slot_ty):
@@ -841,7 +1030,7 @@ def async_method_body_ok(ci: Cls, j: int) -> None:
     # 模块级协程同一白名单；任何未建模形态 fail-closed 到 "async function"。
     body: list[Node] = grp(ci.method_defs[j], "body:")
     rt: str = coroutine_inner(ci.method_rets[j])
-    if async_scalar_ty(rt) == 0:
+    if async_scalar_ty(rt) == 0 and is_heap(rt) == 0:
         async_unsup()
     i: int = 1
     while i < len(ci.method_ptys[j]):
@@ -900,17 +1089,22 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if rv0 >= 0 and f.gen_async_result != "":
             rv0 = coerce(m, f, rv0, rty0, f.gen_async_result)
             rty0 = f.vtypes[rv0]
-    emit_cleanup_exits(m, f, env, 0)
     if f.gen_kind == 1:
         # R73 T-COV B08：同步生成器 return 值（stage0 lower Return 的生成器分支）
-        # ——不占帧槽、不 coerce，直接 gen_finish(v, vreg_ty(v))。
+        # ——先跑清理、不占帧槽、不 coerce，直接 gen_finish(v, vreg_ty(v))。
+        emit_cleanup_exits(m, f, env, 0)
         gen_finish(m, f, rv0, rty0)
         return
     # 协程：返回值要送到 await 处；清理里可能有 await（vreg 不跨挂起），
-    # 先落帧槽再清理、再装回（stage0 同序）。
+    # 先落帧槽、再跑清理、最后装回（stage0 lower Return 的协程分支同序）。
+    rs0: int = -1
     if rv0 >= 0:
-        rs0: int = fn_slot_new(f, rty0)
-        e_store_slot(m, f, rs0, rv0)
+        rs0 = fn_slot_new(f, rty0)
+        # stage0 new_temp_slot + store_slot：堆返回值的槽要 retain/覆盖释放
+        #（const.str 等借用值也必须 inc，否则下一轮覆盖 dec 会少一份）。
+        store_tmp_slot(m, f, rs0, rv0, rty0)
+    emit_cleanup_exits(m, f, env, 0)
+    if rs0 >= 0:
         rv0 = e_load_slot(m, f, rs0, rty0)
     gen_finish(m, f, rv0, rty0)
 

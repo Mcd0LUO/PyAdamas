@@ -417,6 +417,16 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
     if en != "":
         s0: int = e_const_str(m, f, intern_str(m, en))
         return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s0])
+    # R73 T-COV B07：模块表里的**内置异常别名**（asyncio.TimeoutError /
+    # CancelledError 是内置异常的同义词，stage0 builtin_sigs.cpp 挂进模块表）；
+    # except mod.Exc 落到同名内置异常的 pa_exc_matches。
+    if e.kind == "BIN" and e.head[0:11] == "Attribute(.":
+        mod1: str = mod_node_module(e.kids[0])
+        if mod1 == "asyncio":
+            at1: str = e.head[11:len(e.head) - 1]
+            if is_exc_name(at1) == 1:
+                s1: int = e_const_str(m, f, intern_str(m, at1))
+                return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s1])
     if e.kind != "LEAF" or e.head[0:5] != "Name(":
         unsup("except requires a built-in exception name")
     nm: str = head_args(e.head)
