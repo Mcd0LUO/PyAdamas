@@ -1100,14 +1100,8 @@ def sup_ty(t: str) -> int:
     # 字段都是 8 字节堆指针，间接调用路径已建模）。
     if t[0:5] == "func(":
         return 1
-    # R73 T-COV B08/B07：生成器/异步生成器/协程值类型是 RC 堆签名类型
-    #（stage0 traits_of(Generator/Coroutine).heap = true）；形参/字段/返回
-    # 只声明/传递时不涉及值面建模，允许进 lower（值面由 yield/await 路径管）。
-    if t == "generator" or t[0:10] == "generator[":
-        return 1
-    if t == "asyncgen" or t[0:11] == "asyncgen[":
-        return 1
-    if t == "coroutine" or t[0:10] == "coroutine[":
+    # R73：生成器/异步生成器/协程签名类型（RC 堆签名面，见 sig_heap_ok）。
+    if sig_heap_ok(t) == 1:
         return 1
     if ty_is_list_ty(t) == 1:
         li: str = list_inner_ty(t)

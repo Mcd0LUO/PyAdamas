@@ -399,7 +399,11 @@ POST_SPLIT_EDITS = {
                "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表）。L5 自编译同窗口 A/B（2 轮交错 min）：同输入 65,037.5->57,971.9 ms（-7.07s/-10.9%），生产形态 -6.12s/-9.41%；同输入产物 .s 逐字节相同",
                "R71 T-SPEED: Env.find 查表缓存（lower_ir.py 仅 Env 类：idx dict + 下标/名字校验，set 新名同步；行数 1188->1194）。同输入 A/B（2 轮 min）：57,593.5->56,667.9 ms（-0.93s/-1.6%；r1 -1.61s）；同输入 .s 逐字节相同",
                "运行时审计：迭代参数检查、零次 product、deque 显式上限、生成器 send 标志与异常变长 args",
-               "f62d7094c4056698"),
+               "R73 T-COV B07/B08: 生成器 return/raise/try 检测与任意屈服位置 + 协程堆返回"
+               "（ret_slot 走 store_slot 所有权）+ 挂起点 handler 快照（suspend/rearm/close 块）"
+               "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
+               "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
+               "24dbb1efacdd1d74"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -597,7 +601,10 @@ POST_SPLIT_EDITS = {
                "表项 .Lfnname 引 origin（asm.py）；origin 为 dataclass 必需字段（自举 dataclass"
                "展开只收字面量默认值），Inst 构造点显式传 -1；canonical -O0 零调用产物逐字节不变；"
                "M4 278/572 -> 567/572（99.1%，零新增失配）",
-               "4017a255fe8c21d9"),
+               "R73 T-COV B07/B08: 挂起点 handler rt（pa_handler_suspend/rearm/free）与"
+               "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
+               "口径修正（与 stage0 regalloc.cpp succ 同口径）",
+               "32623f9c90f327c1"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

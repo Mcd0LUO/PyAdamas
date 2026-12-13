@@ -304,6 +304,13 @@ def gen_yields_collect(stmts: list[Node], out: list[Node]) -> None:
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
                 gen_yields_collect(og2, out)
+        elif k == "TRY" or k == "WITH":
+            # R73：try/except 与 with 体内的 yield（跨挂起 handler 已建模；
+            # 元素类型 join 要包含处理体/else 里的 yield）。
+            j3: int = 0
+            while j3 < len(st.groups):
+                gen_yields_collect(st.groups[j3].kids, out)
+                j3 += 1
         i += 1
 
 
@@ -522,11 +529,9 @@ def gen_stmt_ok(st: Node) -> int:
             return 0
         return 1
     if k == "TRY":
-        # R73 T-COV B08：生成器体内的 try/except——只放行「保护区/处理体不含
-        # 挂起」的形态（跨挂起的 handler 快照/close 重放未建模，保持 fail-closed）。
+        # R73 T-COV B08：生成器体内的 try/except——finally 重放未建模（fail-closed）；
+        # 跨挂起的 handler 已由挂起点快照/suspend/rearm/close 建模（stage0 gen_suspend）。
         if len(maybe_grp(st, "finally:")) > 0:
-            return 0
-        if gen_try_has_susp(st) == 1:
             return 0
         i3: int = 0
         while i3 < len(st.groups):

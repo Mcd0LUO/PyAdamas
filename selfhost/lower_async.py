@@ -59,6 +59,19 @@ def lower_gen_func_flags() -> list[int]:
 # 形态下活值都在帧槽（局部变量），续跑块 live-in 为空，不需要 spill。
 
 
+def sig_heap_ok(t: str) -> int:
+    # R73 T-COV B08/B07：生成器/异步生成器/协程值类型是 RC 堆签名类型
+    #（stage0 traits_of(Generator/Coroutine).heap = true）；形参/字段/返回
+    # 只声明/传递时不涉及值面建模，允许进 lower（值面由 yield/await 路径管）。
+    if t == "generator" or t[0:10] == "generator[":
+        return 1
+    if t == "asyncgen" or t[0:11] == "asyncgen[":
+        return 1
+    if t == "coroutine" or t[0:10] == "coroutine[":
+        return 1
+    return 0
+
+
 def async_unsup() -> None:
     # 归桶口径：未建模的 async 形态保持 R56 首错文本（corpus_gaps B07 规则）。
     unsup("async function")

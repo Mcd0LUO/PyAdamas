@@ -321,6 +321,28 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                 snn = 0
             rv2 = e_call_rt(m, f, "pa_gen_send", "unknown",
                             [recv2, sv2, e_const_int(m, f, snn)])
+        elif attr == "throw":
+            # R73 T-COV B08：stage0 lower_method_generator 的 throw() ——
+            # throw(ExcClass) 等价于 throw(ExcClass())（ExcValueNew 0 参），
+            # 其余实参按 unknown 域 coerce；call.rt pa_gen_throw(recv, exc)。
+            m_arity(attr, args, 1, 1)
+            cn2: str = ""
+            a0: Node = args[0]
+            if a0.kind == "LEAF" and a0.head[0:5] == "Name(":
+                nm2: str = head_args(a0.head)
+                if is_exc_name(nm2) == 1:
+                    cn2 = nm2
+                else:
+                    cix2: int = cls_find(nm2)
+                    if cix2 >= 0 and CLASSES[cix2].is_exc == 1:
+                        cn2 = CLASSES[cix2].name
+            ev2: int = -1
+            if cn2 != "":
+                ev2 = gen_exc_value(m, f, env, a0, cn2)
+            else:
+                ev2 = gen_expr(m, f, env, a0)
+                ev2 = coerce(m, f, ev2, expr_type(m, env, a0), "unknown")
+            rv2 = e_call_rt(m, f, "pa_gen_throw", "unknown", [recv2, ev2])
         elif attr == "close":
             # R61 T-COV B14：stage0 lower_method_generator 的 close() ——
             # call_void(GenClose, {recv}) + const.none 返回。

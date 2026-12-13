@@ -1180,3 +1180,4 @@ GENERIC_RTS += [
     "pa_queue_put", "pa_queue_get", "pa_queue_qsize", "pa_queue_empty",
     "pa_queue_full", "pa_queue_join", "pa_queue_task_done",
     "pa_queue_put_nowait", "pa_queue_get_nowait", "pa_gen_next", "pa_gen_send",
+    "pa_gen_throw", "pa_handler_rearm", "pa_handler_free", "pa_handler_suspend",

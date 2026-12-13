@@ -341,8 +341,6 @@ GENERIC_RTS.append("pa_raise_args")
 # 普通 ABI 两整型实参，返回堆指针在 %rax）。
 GENERIC_RTS += ["pa_closure_new", "pa_handler_push"]
 GENERIC_RTS += ["pa_handler_leave", "pa_handler_discard"]
-# R73 T-COV B07/B08：可挂起函数跨挂起 handler 重挂/close 释放（stage0 gen_suspend.cpp）
-GENERIC_RTS += ["pa_handler_rearm", "pa_handler_free", "pa_handler_suspend"]
 GENERIC_RTS += ["pa_exc_clear", "pa_exc_reraise"]
 # R50 With：landing pad 里 __exit__ 的异常上下文实参（() -> str*，普通 ABI）。
 GENERIC_RTS += ["pa_exc_type_name", "pa_exc_message"]

@@ -104,14 +104,18 @@ def gen_infer_elem_ty_env(m: IrMod, env: Env, body: list[Node]) -> str:
         elif len(y.kids) > 0:
             t2 = gen_value_ty(env, y.kids[0])
             if t2 == "":
-                return ""
+                # R73 T-COV B08：yield 值定不出类型 -> stage0 typecheck 的 join 口径
+                # 是 unknown（生成器元素类型 generator[unknown]），不再整函数放弃。
+                t2 = "unknown"
         if out == "":
             out = t2
         else:
             j2: str = gen_join_elem(out, t2)
             if j2 == "":
-                return ""
-            out = j2
+                # 不可 join（如 int + str）：stage0 join = unknown。
+                out = "unknown"
+            else:
+                out = j2
         i += 1
     return out
 
@@ -600,7 +604,7 @@ def gen_method_rt(m: IrMod, label: str, b: Node, rt: str, asy_m: int) -> list[st
 def gen_method_ret_ty2(attr: str, bty: str) -> str:
     # R61 T-COV B14：生成器对象方法调用的静态结果类型（stage0 lower_method_generator）：
     # __next__/send → 元素类型；close → None；其余 fail-closed。
-    if attr == "__next__" or attr == "send":
+    if attr == "__next__" or attr == "send" or attr == "throw":
         return generator_elem_ty(bty)
     if attr == "close":
         return IR_NONE
