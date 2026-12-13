@@ -204,10 +204,9 @@ def cli_tmp_clean(td: str) -> None:
 
 
 def cli_exe_path() -> str:
-    x: str = sys.executable
-    if x == "":
-        x = sys.argv[0]
-    return x
+    # 自举 lower 不建模 sys.executable（pa 子集只支持 sys.argv/exit/std*），用 argv[0]；
+    # 发布包把 rt.o 放在二进制同目录时 dirname(argv[0]) 即可命中。
+    return sys.argv[0]
 
 
 def cli_find_obj(envs: list[str], names: list[str]) -> str:
@@ -321,6 +320,13 @@ def cli_do_build(src: str, out: str, asan: int, tag: str) -> int:
     if rc != 0:
         cli_tmp_clean(td)
         return rc
+    if cli_has_module_refs(td + "/prog.s") == 1:
+        cli_err("module imports are not supported by the selfhost build/run yet" + CLI_NL +
+                "       (the selfhost frontend emits single-file .s; pure-Python stdlib modules" + CLI_NL +
+                "        are compiled by the C++ stage0 driver). Use `asm` output or fall back to" + CLI_NL +
+                "        the C++ stage0 for this program.")
+        cli_tmp_clean(td)
+        return 3
     rt: str = cli_find_rt(asan)
     if rt == "":
         cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan == 1 else "") + ")" + CLI_NL +
@@ -428,6 +434,10 @@ def cli_cmd_run(args: list[str], start: int) -> int:
     if rc != 0:
         cli_tmp_clean(td)
         return rc
+    if cli_has_module_refs(td + "/prog.s") == 1:
+        cli_err("module imports are not supported by the selfhost run yet; fall back to the C++ stage0")
+        cli_tmp_clean(td)
+        return 3
     rt: str = cli_find_rt(asan)
     if rt == "":
         cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan == 1 else "") + ")")
@@ -451,6 +461,27 @@ def cli_emit_to_stdout(sp: str) -> int:
     txt: str = f.read()
     f.close()
     sys.stdout.write(txt)
+    return 0
+
+
+def cli_has_module_refs(sp: str) -> int:
+    # 纯 Python stdlib 模块（ModuleKind::Python）的成员是 extern 全局符号
+    # pyadamas$<mod>$v$0$...；入口模块自己的符号带别名前缀 _1_1entry_1_1（首字符 _）。
+    # 自举前端目前只发射单文件 .s（模块编译链在 C++ 驱动里），build/run 遇到
+    # 模块符号必须 fail-closed（rc=3）让上层回退 stage0，不能静默链出半成品。
+    f = open(sp, "r")
+    txt: str = f.read()
+    f.close()
+    parts: list[str] = txt.split("pyadamas$")
+    i: int = 1
+    while i < len(parts):
+        seg: str = parts[i]
+        if len(seg) > 0:
+            c: str = seg[0:1]
+            if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z"):
+                if seg.find("$v$0$") >= 1:
+                    return 1
+        i += 1
     return 0
 
 
