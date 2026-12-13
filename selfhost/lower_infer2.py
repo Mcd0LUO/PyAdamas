@@ -113,6 +113,19 @@ def lh_cand_add(cands: list[list[str]], line: int, name: str, kind: str) -> None
     cands.append(row)
 
 
+def lh_ann_explicit_unknown(n: Node) -> int:
+    # R74 P0：显式 list[object]/list[Any]/list[unknown] 的空字面量元素 unknown 是
+    # stage0 typecheck 的已定型类型（不是待填洞）。只看语法形态，避免候选收集阶段
+    # 提前解码注解（dict[...] 的 Tuple 子节点会让 ann_ty fail-closed）。
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        a: Node = n.kids[1]
+        if a.kind == "LEAF" and a.head[0:5] == "Name(":
+            nm: str = head_args(a.head)
+            if nm == "object" or nm == "Any" or nm == "unknown":
+                return 1
+    return 0
+
+
 def lh_collect_cands(stmts: list[Node], cands: list[list[str]]) -> None:
     i: int = 0
     while i < len(stmts):
@@ -124,7 +137,14 @@ def lh_collect_cands(stmts: list[Node], cands: list[list[str]]) -> None:
             if len(tg) == 1 and len(vg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
                 lk: str = lh_lit_kind(vg[0])
                 if lk != "":
-                    if st.head == "AnnAssign" or len(vg[0].kids) == 0:
+                    add: int = 0
+                    if st.head == "AnnAssign":
+                        av: list[Node] = maybe_grp(st, "annotation:")
+                        if len(av) != 1 or lh_ann_explicit_unknown(av[0]) == 0:
+                            add = 1
+                    elif len(vg[0].kids) == 0:
+                        add = 1
+                    if add == 1:
                         lh_cand_add(cands, st.line, head_args(tg[0].head), lk)
         if k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
             j: int = 0
@@ -646,4 +666,3 @@ def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
     if t == "":
         t = ast_ty
     return t
-
