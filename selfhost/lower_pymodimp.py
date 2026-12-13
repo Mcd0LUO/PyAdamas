@@ -82,7 +82,7 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> int:
         kind: int = PY_FROM_KIND[r]
         mem: str = PY_FROM_MEM[r]
         ty: str = PY_FROM_TY[r]
-        if f.label != "__pa_main":
+        if mod_is_toplevel_label(f.label) == 0:
             # R66 B03：函数内 from-import 绑定是局部槽（stage0 实测有初始化 IR；
             # 此前按「编译期别名、无 IR」跳过，导致绑定名调用找不到槽）。
             pymod_from_slot_bind(m, f, nm, ty, mod0, mem)

@@ -57,7 +57,10 @@ GROUPS = collections.OrderedDict([
              # （stage0 backend/regalloc_scan.cpp hot_fp / regalloc.cpp fp 掩码复刻）。
              "asm_o2_fpslot.py",
              # R63 B02：定宽整数（i8..u64）的 asm 发射（int_fixed.cpp 复刻；被 asm_emit_alu 调用）。
-             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
+             # R73 模块编译链：模块 .s 发射（__pa_init/ready/roots/类导出；入口 main
+             # 包装器原样移入）与模块模式状态（MOD_*）。asm.py 之后（函数运行时解析）。
+             "asm_mod.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
@@ -133,7 +136,10 @@ GROUPS = collections.OrderedDict([
               # R66 B10：推导式（LC/SetComp/DictComp）表达式级降级（stage0
               # lower/comp.cpp 同步最小分支复刻）；lower 组尾（依赖前面各段的
               # expr_type/gen_expr/容器/RC 助手，函数调用在模块加载后）。
-              "lower_comp.py"]),
+              "lower_comp.py",
+              # R73 模块编译链：被导入模块的 lower 分支（__pa_init/None/模块名/出口
+              # 清理分派/顶层判定；lower 组尾，函数运行时解析）。
+              "lower_modmode.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。
@@ -164,7 +170,10 @@ GROUPS = collections.OrderedDict([
     # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
     # 两段，新段插在中间会把类体切断）；函数体对 compile_canonical 的调用在运行时
     # 解析（pa_compiler.py 在后），模块加载期无前向依赖。
-    ("pc", ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+    # R73 模块编译链：pc_mod.py = 纯 Python stdlib/用户模块的编译驱动（入口 .s 扫
+    # 模块符号 -> 递归模块模式发射/汇编/缓存 -> 链接列表）。排在 pc_cli.py 之后
+    # （CLI 调用其函数在运行时解析），且不得插进 pc_native->pa_compiler 的类体。
+    ("pc", ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ desugar + asm（段尾 main 裁掉）+ lower + ir + opt + pc（含 main）。

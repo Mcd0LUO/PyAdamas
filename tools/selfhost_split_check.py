@@ -50,7 +50,9 @@ GROUPS = [
       "asm_o2a.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_o2_vec.py",
-      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
+      # R73 模块编译链：模块 .s 发射段（asm.py 之后；函数运行时解析）。
+      "asm_mod.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
@@ -65,12 +67,15 @@ GROUPS = [
      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
      # R66 B10：推导式表达式级降级（新增尾段）。
-     "lower_comp.py"]),
+     "lower_comp.py",
+     # R73 模块编译链：被导入模块的 lower 分支（lower 组尾）。
+     "lower_modmode.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      # R72：pc_cli.py = 自举编译器用户 CLI（build/run/asm/check/deps/--help）。
      # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
      # 两段，新段插在中间会把类体切断；与 tools/selfhost_manifest.py 的 pc 组同序）。
-     ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+     # R73 模块编译链：pc_mod.py（模块符号闭包 -> 递归模块模式发射/汇编/缓存）。
+     ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
 
 # R43 拆分迁移审计的**已知后置改动**白名单：组名 -> (原因, 重建内容 sha256[:16])。
@@ -131,7 +136,12 @@ POST_SPLIT_EDITS = {
                      "一律 fail-closed）；pa_compiler.py 的 main 改调 cli_main + cli_usage（原 usage "
                      "文本移入新段、行限保持 1200）；L5 splice 的 full driver 前置 cli 分派并把 check "
                      "探针改名 check_probe。canonical 发射路径零改动（572 逐字节不变）",
-               "d68a08b7fc9091ba"),
+                     "R73 模块编译链：pc 组新增 pc_mod.py 段（纯 Python stdlib/用户模块："
+                     "入口 .s 模块符号闭包 -> 递归模块模式 canonical 发射 -> as -> 内容哈希"
+                     "缓存 -> 链接列表；fail-closed rc=3）；pc_cli.py build/run/check 接入"
+                     "模块链（cli_link 改对象列表）、入口编译 mod_canon_begin()；"
+                     "pa_compiler.compile_canonical 签名/主路径零改动（1200 行不变）",
+               "c3dd51259f2b5c7a"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -399,7 +409,12 @@ POST_SPLIT_EDITS = {
                "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表）。L5 自编译同窗口 A/B（2 轮交错 min）：同输入 65,037.5->57,971.9 ms（-7.07s/-10.9%），生产形态 -6.12s/-9.41%；同输入产物 .s 逐字节相同",
                "R71 T-SPEED: Env.find 查表缓存（lower_ir.py 仅 Env 类：idx dict + 下标/名字校验，set 新名同步；行数 1188->1194）。同输入 A/B（2 轮 min）：57,593.5->56,667.9 ms（-0.93s/-1.6%；r1 -1.61s）；同输入 .s 逐字节相同",
                "运行时审计：迭代参数检查、零次 product、deque 显式上限、生成器 send 标志与异常变长 args",
-               "f62d7094c4056698"),
+               "R73 模块编译链：新增 lower_modmode.py 段（被导入模块的 lower 分支："
+               "__pa_init/None、__name__=模块名、lang_gaps 门控只入口、出口清理分派、"
+               "顶层作用域判定 mod_is_toplevel_label）；lower_mod2 顶层函数入口走 mod_* "
+               "助手；lower_base/lower_op 类限定名/类 id 用模块运行时名；"
+               "入口单文件口径 IR 逐字节不变",
+               "786f1a6373c2aad6"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -597,7 +612,16 @@ POST_SPLIT_EDITS = {
                "表项 .Lfnname 引 origin（asm.py）；origin 为 dataclass 必需字段（自举 dataclass"
                "展开只收字面量默认值），Inst 构造点显式传 -1；canonical -O0 零调用产物逐字节不变；"
                "M4 278/572 -> 567/572（99.1%，零新增失配）",
-               "4017a255fe8c21d9"),
+               "R73 模块编译链：新增 asm_mod.py 段（模块 .s 的 init 包装器/ready 符号/"
+               "类 vtable·own_slots·方法别名导出/__pa_init 序言 pa_gc_add_roots；入口 main "
+               "包装器从 asm.py 尾段原样移入）；asm_parse_meta 增 MOD_* 模块模式状态与 "
+               "mod_* 助手；asm_analysis.global_sym/asm.build_class_meta 按 MOD_SYM/模块"
+               "运行时名取符号；非入口 pa_has_del_classes 发 weak。入口（canonical 572）"
+               "发射文本逐字节不变；另修 canonical 质量债：move_fp 的 GPR 提升槽"
+               "（unknown 槽）按位 movq、float 返回类型 + unknown vreg 的 %xmm0 位搬"
+               "（原 any_callback_float_ret 的 movsd 操作数类型错误）；gen_return 移入 "
+               "asm_sort.py 保 asm_emit <=1200 行",
+               "aa459e506e2d6569"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

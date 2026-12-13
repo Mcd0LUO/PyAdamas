@@ -21,6 +21,68 @@ from dataclasses import dataclass
 import sys
 
 ENTRY_SYM: str = "pyadamas$_1_1entry_1_1$v$0"
+# ── R73 模块模式（多模块编译链：模块 .s 发射 + 驱动）────────────────────
+# MOD_NAME[0] = 本模块运行时名（__name__ 值 / 类限定名前缀）；入口 = "__main__"。
+# MOD_ENTRY[0] = 1 入口模块（main + 进程级初始化）；0 = 被导入模块（init/ready）。
+# MOD_SYM[0] = 本模块符号前缀（入口 = ENTRY_SYM；非入口 = pyadamas$<enc>/$v$0）。
+# 默认值 = canonical 单文件口径（未调 mod_mode_set 时产物逐字节不变）。
+MOD_NAME: list[str] = ["__main__"]
+MOD_ENTRY: list[int] = [1]
+MOD_SYM: list[str] = [ENTRY_SYM]
+
+
+def mod_mode_set(name: str, is_entry: int) -> None:
+    # 一次编译一个模块：lower 与 asm 共用这份状态。入口必须回到 ENTRY_SYM
+    # （canonical 发射路径零改动）；非入口 = module_symbol_prefix(name) 口径。
+    MOD_NAME[0] = name
+    MOD_ENTRY[0] = is_entry
+    if is_entry == 1:
+        MOD_SYM[0] = ENTRY_SYM
+    else:
+        MOD_SYM[0] = module_prefix(name)
+
+
+def mod_runtime_name() -> str:
+    return MOD_NAME[0]
+
+
+def mod_is_entry() -> int:
+    return MOD_ENTRY[0]
+
+
+def mod_sym() -> str:
+    return MOD_SYM[0]
+
+
+def mod_entry_fn_name() -> str:
+    # 模块顶层函数名：入口 __pa_main（返回 int）/ 被导入模块 __pa_init（返回 None）。
+    if MOD_ENTRY[0] == 1:
+        return "__pa_main"
+    return "__pa_init"
+
+
+def mod_entry_ret_ty() -> str:
+    if MOD_ENTRY[0] == 1:
+        return "int"
+    return "None"
+
+
+# R73：下一次 compile_canonical 的模块名（空 = 入口单文件口径）。canonical 入口
+# 在函数开头 mod_canon_begin() 重设模式，batch/多模块编译不泄漏。
+MOD_PENDING: list[str] = [""]
+
+
+def mod_pending_set(name: str) -> None:
+    MOD_PENDING[0] = name
+
+
+def mod_canon_begin() -> None:
+    if MOD_PENDING[0] == "":
+        mod_mode_set("__main__", 1)
+    else:
+        mod_mode_set(MOD_PENDING[0], 0)
+
+
 # R34 classself：本模块的类名（class 行解析后填入；项类型=类实例，堆类型）。
 CLASS_TYPE_NAMES: list[str] = []
 # x86-64 SysV 的 callee-saved 提升池（common/target_abi.h 的 kCalleePool）。

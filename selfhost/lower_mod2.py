@@ -1038,43 +1038,22 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # R62 T-COV B18：全局/类字段的 AugAssign 槽加宽先于任何 lowering（stage0 的
     # typecheck 在全量 lower 之前把槽定稿）。
     aug_prescan_module(m, body)
-    f0: IrFn = IrFn(0, "__pa_main", IR_INT)
+    # R73 模块模式：入口 __pa_main(int) / 被导入模块 __pa_init(None)（mod_* 助手）。
+    f0: IrFn = IrFn(0, mod_entry_fn_name(), mod_entry_ret_ty())
     m.funcs.append(f0)
     fn_new_block(f0, "entry")
     fn_switch(f0, 0)
     f0.fn_mark = fn_alloc(f0)  # fn_mark（入口水位 mark 的 vreg %0）
     # R59 m4-parity：lang_gaps 运行期门控（stage0 lower.cpp：入口模块体首发，
-    # 早于 __name__/__file__ 与任何用户代码/import）。
-    if lg_on() == 1:
-        e_call_rt_void(m, f0, "pa_lang_gaps_enable", [])
+    # 早于 __name__/__file__ 与任何用户代码/import；非入口模块不发）。
+    mod_lang_gaps_enable(m, f0)
     gi_name: int = gadd(m, "__name__", IR_STR)
-    store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, "__main__")))
+    store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, mod_runtime_name())))
     gi_file: int = gadd(m, "__file__", IR_STR)
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
     gen_stmts(m, f0, env, body)
-    if not fn_term(f0):
-        retv: int = e_const_int(m, f0, 0)
-        if f0.rc_pushes > 0 and f0.fn_mark >= 0:
-            rc_cleanup(m, f0, f0.fn_mark)
-            f0.fn_mark_used = 1
-        # stage0 emit_return（is_entry 分支）：先 release_slots（模块级 except-as
-        # 的 shadow 槽是堆类型，出口要 load/dec/清零），再 vt_shutdown/全局释放。
-        record_early_site(m, f0)
-        release_heap_slots(m, f0)
-        e_call_rt_void(m, f0, "pa_vt_shutdown", [])
-        release_globals(m, f0)
-        e_call_rt_void(m, f0, "pa_gc_shutdown", [])
-        e_call_rt_void(m, f0, "pa_rc_shutdown", [])
-        e_return(m, f0, retv)
-    if f0.fn_mark_used == 1:
-        # __pa_main 的入口 mark 行号为 0（IR dump 里 `; int` 不带 @N）。
-        r1: Rec = Rec()
-        r1.op = "call.rt"
-        r1.text = vs(f0.fn_mark) + " = call.rt pa_rc_mark()"
-        r1.dst = f0.fn_mark
-        r1.typ = IR_INT
-        r1.line = 0
-        f0.blocks[0].insts.insert(0, r1)
+    # stage0 emit_return：exit 清理（release_slots 恒做；shutdown/全局释放只在入口）。
+    mod_entry_tail(m, f0)
     # R39 G10：big 字面量池（IR dump 不含）供 asm canonical 路径取用。
     while len(BIG_POOL) > 0:
         BIG_POOL.pop()
