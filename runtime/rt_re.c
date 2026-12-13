@@ -1317,6 +1317,33 @@ static int fold_eq(int a, int b) {
     return a == b;
 }
 
+// UTF-8 字符的字节长度。字符串是合法 UTF-8：首字节定长；续字节/越界/
+// 残缺序列退回 1 字节 —— 字节类引擎（[^a] 之类）可能让匹配停在字符中间，
+// 此时按 1 字节前进，既不死循环也不跳过后续字节。
+static int re_utf8_step(const unsigned char* s, int64_t pos, int64_t len) {
+    if (pos < 0 || pos >= len) return 1;
+    unsigned char b = s[pos];
+    int n;
+    if (b < 0x80) return 1;
+    if (b >= 0xC2 && b <= 0xDF) n = 2;
+    else if (b >= 0xE0 && b <= 0xEF) n = 3;
+    else if (b >= 0xF0 && b <= 0xF4) n = 4;
+    else return 1;
+    if (pos + n > len) return 1;
+    for (int i = 1; i < n; ++i)
+        if ((s[pos + i] & 0xC0) != 0x80) return 1;
+    return n;
+}
+
+// pos 之前最近的字符边界（>= floor）。. 的回溯候选只能是字符边界，
+// 不能从续字节开始消费。
+static int64_t re_utf8_prev(const unsigned char* s, int64_t pos, int64_t floor) {
+    if (pos <= floor) return floor;
+    int64_t q = pos - 1;
+    while (q > floor && (s[q] & 0xC0) == 0x80) --q;
+    return q;
+}
+
 // 单指令「消费型」字节码：只吃一个字节，不碰 caps/pos 之外的状态。
 static int is_consumer(const ReInst* in) {
     return in->op == RE_CHAR || in->op == RE_CLASS || in->op == RE_ANY;
@@ -1428,8 +1455,9 @@ static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int p
             while (e < len && s[e] == ch) e++;
         }
     } else {
+        // RE_ANY = 一个字符（可能是多字节 UTF-8），不是一字节。
         int dotall = bi->flags & RE_S;
-        while (e < len && (dotall || s[e] != '\n')) e++;
+        while (e < len && (dotall || s[e] != '\n')) e += re_utf8_step(s, e, len);
     }
     // 步数上限是「兜底 runaway 回溯」的护栏：线性扫描也要按扫描字节数
     // 一次性记入，否则超长 subject 上原本会触发 RuntimeError 的场景会
@@ -1444,7 +1472,9 @@ static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int p
         // 匹配，Y 必然吃掉一个字节），先把「Y 不可能匹配」的回溯点整段
         // 跳过，剩下的交给逐位 run——只跳过必然失败的尝试。
         int64_t k0 = -1;
-        if (after + 1 < g->n && is_consumer(&g->code[after]) &&
+        // . 体循环的回溯点是字符边界，按字节比较的 k0 可能把这些点裁掉，
+        // 所以 ANY 体关闭这条剪枝（ASCII 场景只是退回逐位回溯）。
+        if (bi->op != RE_ANY && after + 1 < g->n && is_consumer(&g->code[after]) &&
             (g->code[after + 1].op == RE_MATCH || g->code[after + 1].op == RE_MATCH_TOP)) {
             const ReInst* yi = &g->code[after];
             while (e >= p) {
@@ -1459,16 +1489,20 @@ static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int p
                 e--;
             }
         }
-        for (int64_t k = e; k >= p && k >= k0; --k) {
+        for (int64_t k = e;;) {
             c->pos = k;
             if (run(g, after, c)) return 1;
             if (c->err) return 0;
+            if (k <= p || (k0 >= 0 && k <= k0)) break;
+            k = bi->op == RE_ANY ? re_utf8_prev(s, k, p) : k - 1;
         }
     } else {
-        for (int64_t k = p; k <= e; ++k) {
+        for (int64_t k = p;;) {
             c->pos = k;
             if (run(g, after, c)) return 1;
             if (c->err) return 0;
+            if (k >= e) break;
+            k += bi->op == RE_ANY ? re_utf8_step(s, k, len) : 1;
         }
     }
     c->pos = p;
@@ -1498,7 +1532,8 @@ static int run(ReProg* g, int pc, ReCtx* c) {
             case RE_ANY:
                 if (c->pos >= c->len) return 0;
                 if (!(in->flags & RE_S) && c->s[c->pos] == '\n') return 0;
-                c->pos++;
+                // . 吃一个完整字符（CPython 口径）：按 UTF-8 首字节跨过整段。
+                c->pos += re_utf8_step(c->s, c->pos, c->len);
                 pc++;
                 break;
             case RE_CLASS:
@@ -1786,10 +1821,11 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
             }
             if (c.err) pa_raise_c("RuntimeError", "regex step limit exceeded");
         }
-        ++start;
+        start += re_utf8_step(s, start, len);
         if (start > len) return 0;
     }
-    for (int64_t s0 = start; s0 <= len; ++s0) {
+    // 搜索起点只落在字符边界上：. 从续字节开始会消费掉「半个字符」。
+    for (int64_t s0 = start; s0 <= len; s0 += re_utf8_step(s, s0, len)) {
         if (an->first_kind == 2) {
             if (s0 > 0) return 0;  // 只有 pos 0 可能
         } else if (an->first_kind == 3) {
@@ -1803,7 +1839,8 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
             if (mode != 0) {
                 if (!((fb[s[s0] >> 3] >> (s[s0] & 7)) & 1)) return 0;
             } else {
-                while (s0 < len && !((fb[s[s0] >> 3] >> (s[s0] & 7)) & 1)) s0++;
+                while (s0 < len && !((fb[s[s0] >> 3] >> (s[s0] & 7)) & 1))
+                    s0 += re_utf8_step(s, s0, len);
                 if (s0 > len) break;
             }
         }
@@ -1889,14 +1926,27 @@ static PyAdamasStr* group_str(PyAdamasMatch* m, int64_t n) {
     return str_new(m->text->data + a, b - a);
 }
 
+// caps 内部按字节存；对外 API（start/end/span）按码点报告。未参与的分组
+// 保持 -1，越界偏移夹到串长。字符串切片仍按字节（group_str 不变）。
+// 纯 ASCII（pub == len）时字节下标即码点下标，O(1)：长文本 finditer 逐个
+// 取 start 不会退化成 O(n²)。非 ASCII 交给 str_count_cp（与 rt_str.c 的
+// cp_index_of 同口径，批量跳过 ASCII 段）。
+static int64_t byte_to_char(PyAdamasStr* text, int64_t off) {
+    if (off < 0) return off;
+    if (!text) return 0;
+    if (off > text->len) off = text->len;
+    if (text->pub == text->len) return off;
+    return str_count_cp(text->data, off);
+}
+
 static int64_t group_start(PyAdamasMatch* m, int64_t n) {
     if (!m || n < 0 || n > m->ngroups) return -1;
-    return m->caps[2 * n];
+    return byte_to_char(m->text, m->caps[2 * n]);
 }
 
 static int64_t group_end(PyAdamasMatch* m, int64_t n) {
     if (!m || n < 0 || n > m->ngroups) return -1;
-    return m->caps[2 * n + 1];
+    return byte_to_char(m->text, m->caps[2 * n + 1]);
 }
 
 int64_t pa_re_compile(PyAdamasStr* pat, int64_t flags) {
@@ -2044,6 +2094,15 @@ static void buf_add(ReBuf* b, const char* p, size_t n) {
 }
 
 static void buf_ch(ReBuf* b, char c) { buf_add(b, &c, 1); }
+
+// 空匹配推进：跳过一个完整字符（不是一字节）。out 非空时把跳过的字节
+// 原样写出去（sub 的「未匹配文本」）；到末尾返回 len + 1 结束循环。
+static int64_t re_skip_char(PyAdamasStr* text, int64_t pos, ReBuf* out) {
+    if (pos >= text->len) return pos + 1;
+    int64_t n = re_utf8_step((const unsigned char*)text->data, pos, text->len);
+    if (out) buf_add(out, text->data + pos, (size_t)n);
+    return pos + n;
+}
 
 // finditer/findall 的下一轮：must_advance=1 表示上一轮是空匹配，本轮
 // 同位置的空匹配要拒绝（CPython 3.7+）。
@@ -2283,8 +2342,8 @@ int64_t pa_re_sub_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, in
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            if (caps[1] < text->len) buf_ch(&b, text->data[caps[1]]);
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
+            pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
         }
@@ -2317,8 +2376,8 @@ int64_t pa_re_sub(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int64
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            if (caps[1] < text->len) buf_ch(&b, text->data[caps[1]]);
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
+            pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
         }
@@ -2357,8 +2416,8 @@ int64_t pa_re_subn_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, i
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            if (caps[1] < text->len) buf_ch(&b, text->data[caps[1]]);
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
+            pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
         }
@@ -2391,8 +2450,8 @@ int64_t pa_re_subn(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int6
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            if (caps[1] < text->len) buf_ch(&b, text->data[caps[1]]);
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
+            pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
         }
@@ -2427,8 +2486,8 @@ int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int6
         pa_rc_dec(m);
         done++;
         if (caps[1] == caps[0]) {
-            if (caps[1] < text->len) buf_ch(&b, text->data[caps[1]]);
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
+            pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
         }
@@ -2466,7 +2525,8 @@ int64_t pa_re_split_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t maxsplit, i
         done++;
         last = caps[1];
         if (caps[1] == caps[0]) {
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符（split 的下一段从 last 起含该字符）。
+            pos = re_skip_char(text, caps[1], NULL);
         } else {
             pos = caps[1];
         }
@@ -2500,7 +2560,8 @@ int64_t pa_re_split(PyAdamasRegex* re, PyAdamasStr* text, int64_t maxsplit) {
         done++;
         last = caps[1];
         if (caps[1] == caps[0]) {
-            pos = caps[1] + 1;
+            // 空匹配后跳过一个完整字符（split 的下一段从 last 起含该字符）。
+            pos = re_skip_char(text, caps[1], NULL);
         } else {
             pos = caps[1];
         }

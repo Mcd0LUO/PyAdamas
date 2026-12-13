@@ -4,7 +4,8 @@
 /* ── f-string 格式化 ─────────────────────────────────────────── */
 
 typedef struct {
-    char fill;
+    char fill[4];     /* 填充字符的 UTF-8 字节；fill_len 字节 = 恰好一个码点 */
+    int fill_len;
     char align;   /* < > ^ = */
     char sign;    /* + - 空格 或 0 */
     char type;
@@ -16,7 +17,8 @@ typedef struct {
 } PyAdamasFmt;
 
 static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
-    f->fill = ' ';
+    f->fill[0] = ' ';
+    f->fill_len = 1;
     f->align = is_str ? '<' : '>';
     f->sign = 0;
     f->type = 0;
@@ -29,12 +31,22 @@ static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
     int n = spec ? (int)spec->len : 0;
     int i = 0;
     int explicit_align = 0;
-    if (i + 1 < n && (p[i + 1] == '<' || p[i + 1] == '>' || p[i + 1] == '^' ||
-                      p[i + 1] == '=')) {
-        f->fill = p[i];
-        f->align = p[i + 1];
+    /* fill 是「一个字符」而不是「一个字节」（f"{s:中>7}" 的填充是 3 字节
+       的码点）：先解码一个完整码点，再要求它后面紧跟对齐符。非法/截断的
+       UTF-8 按 1 字节兜底，与旧行为一致。 */
+    int fill_len = 0;
+    if (spec && i < n) {
+        (void)str_cp_at(spec, i, &fill_len);
+        if (fill_len < 1 || fill_len > 4) fill_len = 1;
+    }
+    if (fill_len > 0 && i + fill_len < n &&
+        (p[i + fill_len] == '<' || p[i + fill_len] == '>' ||
+         p[i + fill_len] == '^' || p[i + fill_len] == '=')) {
+        memcpy(f->fill, p + i, (size_t)fill_len);
+        f->fill_len = fill_len;
+        f->align = p[i + fill_len];
         explicit_align = 1;
-        i += 2;
+        i += fill_len + 1;
     } else if (i < n && (p[i] == '<' || p[i] == '>' || p[i] == '^' || p[i] == '=')) {
         f->align = p[i];
         explicit_align = 1;
@@ -46,7 +58,8 @@ static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
         i++;
     }
     if (i < n && p[i] == '0') {
-        f->fill = '0';
+        f->fill[0] = '0';
+        f->fill_len = 1;
         if (!explicit_align) f->align = '=';
         i++;
     }
@@ -67,56 +80,63 @@ static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
 
 /* prefix 是 '#' 交替形式的前缀（"0x" / "0o" / "0b"）：零填充必须插在
    前缀**之后**（Python 的 `format(255, '#08x')` 是 '0x0000ff'），所以
-   它不能简单拼进 body。 */
+   它不能简单拼进 body。
+   body_bytes 是 body 的字节数，body_units 是它占的「字符」数：数值 body
+   全 ASCII 时两者相等；str 用码点数（pub），填充字符本身也可能多字节，
+   所以宽度按字符算、输出按字节写。 */
 static PyAdamasStr* fmt_pad_parts(const char* sign, const char* prefix,
-                                  const char* body, const PyAdamasFmt* f) {
-    size_t sl = sign ? 1 : 0;
-    size_t pl = prefix ? strlen(prefix) : 0;
-    size_t bl = strlen(body);
-    size_t total = sl + pl + bl;
+                                  const char* body, int64_t body_bytes,
+                                  int64_t body_units, const PyAdamasFmt* f) {
+    const int64_t sl = sign ? 1 : 0;
+    const int64_t pl = prefix ? (int64_t)strlen(prefix) : 0;
+    const int64_t bl = body_bytes;
+    const int64_t total_units = sl + pl + body_units;
+    const int64_t fill_len = f->fill_len > 0 ? f->fill_len : 1;
     char* out;
-    if (f->width <= (int)total) {
-        out = (char*)malloc(total + 1);
+    if ((int64_t)f->width <= total_units) {
+        out = (char*)malloc((size_t)(sl + pl + bl) + 1);
         if (!out) panic_c("out of memory");
-        if (sl) out[0] = *sign;
-        if (pl) memcpy(out + sl, prefix, pl);
-        memcpy(out + sl + pl, body, bl);
-        out[total] = '\0';
-        PyAdamasStr* s = str_new(out, (int64_t)total);
+        char* q = out;
+        if (sl) *q++ = *sign;
+        if (pl) { memcpy(q, prefix, (size_t)pl); q += pl; }
+        if (bl > 0) memcpy(q, body, (size_t)bl);
+        q += bl;
+        *q = '\0';
+        PyAdamasStr* s = str_new(out, (int64_t)(q - out));
         free(out);
         return s;
     }
-    int pad = f->width - (int)total;
-    out = (char*)malloc((size_t)f->width + 1);
+    const int64_t pad = (int64_t)f->width - total_units;
+    out = (char*)malloc((size_t)(sl + pl + bl + pad * fill_len) + 1);
     if (!out) panic_c("out of memory");
     char* q = out;
     if (f->align == '>') {
-        for (int i = 0; i < pad; ++i) *q++ = f->fill;
+        for (int64_t i = 0; i < pad; ++i) { memcpy(q, f->fill, (size_t)fill_len); q += fill_len; }
         if (sl) *q++ = *sign;
-        if (pl) { memcpy(q, prefix, pl); q += pl; }
-        memcpy(q, body, bl);
+        if (pl) { memcpy(q, prefix, (size_t)pl); q += pl; }
+        if (bl > 0) memcpy(q, body, (size_t)bl);
         q += bl;
     } else if (f->align == '^') {
-        int left = pad / 2;
-        int right = pad - left;
-        for (int i = 0; i < left; ++i) *q++ = f->fill;
+        const int64_t left = pad / 2;
+        const int64_t right = pad - left;
+        for (int64_t i = 0; i < left; ++i) { memcpy(q, f->fill, (size_t)fill_len); q += fill_len; }
         if (sl) *q++ = *sign;
-        if (pl) { memcpy(q, prefix, pl); q += pl; }
-        memcpy(q, body, bl);
+        if (pl) { memcpy(q, prefix, (size_t)pl); q += pl; }
+        if (bl > 0) memcpy(q, body, (size_t)bl);
         q += bl;
-        for (int i = 0; i < right; ++i) *q++ = f->fill;
+        for (int64_t i = 0; i < right; ++i) { memcpy(q, f->fill, (size_t)fill_len); q += fill_len; }
     } else if (f->align == '=') {
         if (sl) *q++ = *sign;
-        if (pl) { memcpy(q, prefix, pl); q += pl; }
-        for (int i = 0; i < pad; ++i) *q++ = f->fill;
-        memcpy(q, body, bl);
+        if (pl) { memcpy(q, prefix, (size_t)pl); q += pl; }
+        for (int64_t i = 0; i < pad; ++i) { memcpy(q, f->fill, (size_t)fill_len); q += fill_len; }
+        if (bl > 0) memcpy(q, body, (size_t)bl);
         q += bl;
     } else {
         if (sl) *q++ = *sign;
-        if (pl) { memcpy(q, prefix, pl); q += pl; }
-        memcpy(q, body, bl);
+        if (pl) { memcpy(q, prefix, (size_t)pl); q += pl; }
+        if (bl > 0) memcpy(q, body, (size_t)bl);
         q += bl;
-        for (int i = 0; i < pad; ++i) *q++ = f->fill;
+        for (int64_t i = 0; i < pad; ++i) { memcpy(q, f->fill, (size_t)fill_len); q += fill_len; }
     }
     *q = '\0';
     PyAdamasStr* s = str_new(out, (int64_t)(q - out));
@@ -125,7 +145,8 @@ static PyAdamasStr* fmt_pad_parts(const char* sign, const char* prefix,
 }
 
 static PyAdamasStr* fmt_pad(const char* sign, const char* body, const PyAdamasFmt* f) {
-    return fmt_pad_parts(sign, NULL, body, f);
+    const int64_t n = (int64_t)strlen(body);
+    return fmt_pad_parts(sign, NULL, body, n, n, f);
 }
 
 static void fmt_uint(uint64_t v, unsigned base, int upper, char* out) {
@@ -222,7 +243,8 @@ static PyAdamasStr* fmt_int_mag(uint64_t mag, char sign, PyAdamasFmt* fp) {
         else if (f.type == 'x') prefix = "0x";
         else if (f.type == 'X') prefix = "0X";
     }
-    return fmt_pad_parts(sign ? &sign : NULL, prefix, body, &f);
+    return fmt_pad_parts(sign ? &sign : NULL, prefix, body,
+                         (int64_t)strlen(body), (int64_t)strlen(body), &f);
 }
 
 /* 最常见的 format(x, "d") / format(x) / f"{x:d}" —— 说明符是空的或只有
@@ -238,6 +260,10 @@ PyAdamasStr* pa_fmt_i64(int64_t v, PyAdamasStr* spec) {
     if (fmt_spec_plain_d(spec)) return pa_str_from_i64(v);
     PyAdamasFmt f;
     fmt_parse(spec, &f, 0);
+    /* 整数配浮点显示类型（format(7, ".2f")）：按 CPython 转 double 再格式化。 */
+    if (f.type == 'f' || f.type == 'F' || f.type == 'e' || f.type == 'E' ||
+        f.type == 'g' || f.type == 'G' || f.type == '%')
+        return pa_fmt_f64((double)v, spec);
     if (f.type && f.type != 'd' && f.type != 'b' && f.type != 'o' && f.type != 'x' &&
         f.type != 'X' && f.type != 'n')
         pa_raise_c("ValueError", "Invalid format specifier for int");
@@ -262,6 +288,10 @@ PyAdamasStr* pa_fmt_u64(uint64_t v, PyAdamasStr* spec) {
     if (fmt_spec_plain_d(spec)) return pa_str_from_u64(v);
     PyAdamasFmt f;
     fmt_parse(spec, &f, 0);
+    /* 同 pa_fmt_i64：整数（含 u64）配浮点显示类型转 double。 */
+    if (f.type == 'f' || f.type == 'F' || f.type == 'e' || f.type == 'E' ||
+        f.type == 'g' || f.type == 'G' || f.type == '%')
+        return pa_fmt_f64((double)v, spec);
     if (f.type && f.type != 'd' && f.type != 'b' && f.type != 'o' && f.type != 'x' &&
         f.type != 'X' && f.type != 'n')
         pa_raise_c("ValueError", "Invalid format specifier for int");
@@ -338,17 +368,19 @@ PyAdamasStr* pa_big_fmt(PyAdamasBig* v, PyAdamasStr* spec) {
         else if (f.type == 'x') prefix = "0x";
         else if (f.type == 'X') prefix = "0X";
     }
-    return fmt_pad_parts(sign ? &sign : NULL, prefix, body, &f);
+    return fmt_pad_parts(sign ? &sign : NULL, prefix, body,
+                         (int64_t)strlen(body), (int64_t)strlen(body), &f);
 }
 
 PyAdamasStr* pa_fmt_bool(int64_t v, PyAdamasStr* spec) {
     PyAdamasFmt f;
     fmt_parse(spec, &f, 0);
     if (f.type && f.type != 's' && f.type != 'd' && f.type != 'b' && f.type != 'o' &&
-        f.type != 'x' && f.type != 'X' && f.type != 'n')
+        f.type != 'x' && f.type != 'X' && f.type != 'n' && f.type != 'f' &&
+        f.type != 'F' && f.type != 'e' && f.type != 'E' && f.type != 'g' &&
+        f.type != 'G' && f.type != '%')
         pa_raise_c("ValueError", "Invalid format specifier for bool");
-    if (f.type == 'd' || f.type == 'b' || f.type == 'o' || f.type == 'x' ||
-        f.type == 'X' || f.type == 'n')
+    if (f.type && f.type != 's')
         return pa_fmt_i64(v ? 1 : 0, spec);
     PyAdamasFmt sf = f;
     sf.align = f.align == '>' ? '<' : f.align;
@@ -364,9 +396,16 @@ PyAdamasStr* pa_fmt_f64(double v, PyAdamasStr* spec) {
         pa_raise_c("ValueError", "Invalid format specifier for float");
     char sign = 0;
     double mag = v;
-    if (mag < 0) {
+    /* 用符号位而不是 mag < 0：-0.0 与 0.0 相等，靠大小判负会漏掉负零，
+       于是 '+.1f' 变成 '+-0.0'、'08.2f' 变成 '000-0.00'。nan 按 CPython
+       不带符号位（format(-nan, '+') == '+nan'）。 */
+    if (isnan(v)) {
+        mag = fabs(v);
+        if (f.sign == '+') sign = '+';
+        else if (f.sign == ' ') sign = ' ';
+    } else if (signbit(v)) {
         sign = '-';
-        mag = -mag;
+        mag = -v;
     } else if (f.sign == '+') {
         sign = '+';
     } else if (f.sign == ' ') {
@@ -419,13 +458,20 @@ PyAdamasStr* pa_fmt_str(PyAdamasStr* v, PyAdamasStr* spec) {
     fmt_parse(spec, &f, 1);
     if (f.type && f.type != 's')
         pa_raise_c("ValueError", "Invalid format specifier for str");
+    /* 宽度与精度按「字符」算：str 的 pub 是码点数（bytes 的 pub == len）。
+       精度截断也要落在码点边界上，否则 "中文abc" 的 .2 会切出半个 中。 */
+    int64_t units = v ? v->pub : 0;
+    if (v && units < 0) units = str_count_cp(v->data, v->len);
     int64_t n = v ? v->len : 0;
-    if (f.prec >= 0 && n > f.prec) n = f.prec;
+    if (f.prec >= 0 && units > f.prec) {
+        units = f.prec;
+        n = str_cp_to_byte(v, units);
+    }
     char* body = (char*)malloc((size_t)n + 1);
     if (!body) panic_c("out of memory");
     if (n > 0) memcpy(body, v->data, (size_t)n);
     body[n] = '\0';
-    PyAdamasStr* out = fmt_pad(NULL, body, &f);
+    PyAdamasStr* out = fmt_pad_parts(NULL, NULL, body, n, units, &f);
     free(body);
     return out;
 }

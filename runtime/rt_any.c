@@ -21,6 +21,10 @@
 
 #include <math.h>
 
+/* rt_list.c：unknown 域按值判等（元素按各自列表的 elem_kind 解释）。
+   未在 rt_internal.h 导出——只有本文件的 any_unknown_eq 复用。 */
+int unknown_kind_value_eq(int64_t a, int64_t b, int depth);
+
 /* 动态算术/比较的操作码：与 src/lower_expr_ops.cpp 里的常量逐字对应。 */
 enum {
     PA_ANY_ADD = 0,
@@ -760,8 +764,9 @@ int64_t pa_any_neg(int64_t v, int64_t dv) {
    与 CPython 一致），str 用字节序 cmp，其它堆对象只支持 ==/!=（按同一性，
    与项目既有的容器比较口径一致）。返回 0/1。 */
 /* 未知域（desc != 具体种类）的相等判定：运行时认出堆对象后按内容比。
-   覆盖 str（字节）、big（数值）、list/tuple（长度 + 逐元素递归，未知元素递归用本函数）；
-   dict/set/类实例保持同一性（与既有容器比较口径一致）。
+   覆盖 str（字节）、big（数值）、list/tuple（长度 + 逐元素递归；元素按
+   各自列表的 elem_kind 交给 rt_list.c 的 unknown_kind_value_eq，裸 double
+   按 IEEE 值比、跨 int/float 提升）；dict/set 保持同一性（与既有容器比较口径一致）。
    注意：运行时无法区分 list 与 tuple（头 kind 都是 LIST），未知域下 [..] == (..)
    的跨类型语义会按内容判等 —— 已知保守性缺口，静态类型已知时由 lowerer 提前定。 */
 static int any_unknown_eq(int64_t a, int64_t b, int depth) {
@@ -784,12 +789,10 @@ static int any_unknown_eq(int64_t a, int64_t b, int depth) {
     if (ha->kind == PYADAMAS_RC_BIGINT && hb->kind == PYADAMAS_RC_BIGINT)
         return pa_big_cmp((PyAdamasBig*)a, (PyAdamasBig*)b) == 0;
     if (ha->kind == PYADAMAS_RC_LIST && hb->kind == PYADAMAS_RC_LIST) {
-        PyAdamasList* la = (PyAdamasList*)a;
-        PyAdamasList* lb = (PyAdamasList*)b;
-        if (la->len != lb->len) return 0;
-        for (int64_t i = 0; i < la->len; ++i)
-            if (!any_unknown_eq(la->data[i], lb->data[i], depth + 1)) return 0;
-        return 1;
+        /* 复用 rt_list.c 的按值判等：元素按各自列表的 elem_kind 解释
+           （4 = 裸 double 按 IEEE 值比，不做指针探测；跨 int/float 先提升），
+           嵌套 list 的递归与深度限制也在那边完成。 */
+        return unknown_kind_value_eq(a, b, depth);
     }
     return 0;
 }

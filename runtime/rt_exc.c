@@ -39,6 +39,54 @@ static void exc_gc_roots_ensure(void) {
 static void exc_construct_begin(void* p) { pa_rc_temp(p); }
 static void exc_construct_end(void* p) { pa_rc_temp_take(p); }
 
+/* R70：显式 raise ... from 的 **cause 值身份**。
+   e->cause 只是按类型/消息重建的扁平异常；`e.__cause__ is cause` 要求取回
+   原始 PyAdamasExcValue。表项按扁平异常堆指针查，owned 一份 RC 引用，
+   exc_free 配对撤销；键不随协程/生成器切换失效。 */
+typedef struct ExcCauseId {
+    PyAdamasException* owner;
+    PyAdamasExcValue* value;   /* owned */
+    struct ExcCauseId* next;
+} ExcCauseId;
+static PA_MT_TLS ExcCauseId* exc_cause_ids;
+
+static PyAdamasExcValue* exc_cause_id_get(PyAdamasException* e) {
+    if (!e) return NULL;
+    for (ExcCauseId* n = exc_cause_ids; n; n = n->next)
+        if (n->owner == e) return n->value;
+    return NULL;
+}
+
+static void exc_cause_id_drop(PyAdamasException* e) {
+    ExcCauseId** p = &exc_cause_ids;
+    while (*p) {
+        if ((*p)->owner == e) {
+            ExcCauseId* n = *p;
+            *p = n->next;
+            pa_rc_dec(n->value);
+            free(n);
+            return;
+        }
+        p = &(*p)->next;
+    }
+}
+
+static void exc_cause_id_bind(PyAdamasException* e, PyAdamasExcValue* v) {
+    if (!e || !v) return;
+    for (ExcCauseId* n = exc_cause_ids; n; n = n->next) {
+        if (n->owner != e) continue;
+        if (n->value != v) { pa_rc_inc(v); pa_rc_dec(n->value); n->value = v; }
+        return;
+    }
+    ExcCauseId* n = (ExcCauseId*)malloc(sizeof(*n));
+    if (!n) panic_c("out of memory");
+    n->owner = e;
+    n->value = v;
+    pa_rc_inc(v);
+    n->next = exc_cause_ids;
+    exc_cause_ids = n;
+}
+
 /* 只释放 target 之上（更内层）的帧：target 所在函数还要继续执行，
    它的槽由自己正常退出时释放。先清空槽再 dec，析构里如果重入到用户
    代码也不会二次释放同一份引用。 */
@@ -65,6 +113,7 @@ void pa_frame_unwind(PyAdamasFrame* target) {
 
 void exc_free(PyAdamasException* e) {
     if (!e) return;
+    exc_cause_id_drop(e);
     pa_exc_trace_free(e);
     exc_free(e->cause);
     pa_trace_free(e->trace);
@@ -96,6 +145,7 @@ PyAdamasException* exc_clone(PyAdamasException* e) {
     if (!e) return NULL;
     PyAdamasException* c = exc_new(e->type, e->message);
     c->cause = exc_clone(e->cause);
+    exc_cause_id_bind(c, exc_cause_id_get(e));
     c->trace = pa_trace_clone(e->trace);
     c->phys = pa_trace_clone(e->phys);
     c->phys_extra = pa_trace_clone(e->phys_extra);
@@ -624,6 +674,9 @@ void pa_exc_mark_saved(void) {
         gc_mark((uintptr_t)s->inst);
         gc_mark((uintptr_t)s->args);
     }
+    /* R70：显式 cause 值由身份表 owned，major 的根集合必须看得见。 */
+    for (ExcCauseId* n = exc_cause_ids; n; n = n->next)
+        gc_mark((uintptr_t)n->value);
 }
 
 static void exc_begin_scope(void) {
@@ -1105,7 +1158,10 @@ PyAdamasExcValue* pa_exc_value_from_exc(PyAdamasException* e) {
         PyAdamasStr* msg = str_new(e->message, (int64_t)strlen(e->message));
         pa_list_append(v->args, (int64_t)msg, 2);
     }
-    if (e->cause) v->cause = pa_exc_value_from_exc(e->cause);
+    /* R70：显式 cause 优先取回身份表中的原始值对象（e.__cause__ is cause）。 */
+    PyAdamasExcValue* cid = exc_cause_id_get(e);
+    if (cid) { pa_rc_inc(cid); v->cause = cid; }
+    else if (e->cause) v->cause = pa_exc_value_from_exc(e->cause);
     /* P4 块3：物理帧链随值搬运（finally 复制 / except as e / raise e 都经
        这里）。克隆而非移动：源异常（current_exc）还要继续活到 ExcDone。 */
     v->trace = pa_trace_clone(e->phys);
@@ -1145,6 +1201,8 @@ PyAdamasException* pa_exc_from_value(PyAdamasExcValue* v) {
         e->cause = pa_exc_from_value(v->cause);
         if (pending_exc_args) pa_rc_dec(pending_exc_args);
         pending_exc_args = saved_args;
+        /* R70：记住原始 cause 值，重建 __cause__ 时直接复用同一对象。 */
+        exc_cause_id_bind(e, v->cause);
     }
     return e;
 }
@@ -1156,8 +1214,15 @@ PyAdamasException* pa_raise_value_from_prep(PyAdamasExcValue* v, PyAdamasExcValu
     exc_free(pending_exc);
     pending_exc = pa_exc_from_value(v);
     if (cause) {
+        /* R70：显式 cause 覆盖值自带的 cause。身份表先改绑（owned），再换扁平链；
+           转换期间的 pending_exc_args 必须原样恢复，否则 e.args 会变成 cause 的。 */
+        exc_cause_id_bind(pending_exc, cause);
+        PyAdamasList* saved_args = pending_exc_args;
+        pending_exc_args = NULL;
         exc_free(pending_exc->cause);
         pending_exc->cause = pa_exc_from_value(cause);
+        if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
+        pending_exc_args = saved_args;
     }
     pa_trace_capture(pending_exc, PA_CAP_VALUE);
     return pending_exc;

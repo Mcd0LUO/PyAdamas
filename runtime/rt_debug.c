@@ -82,7 +82,12 @@ static _Unwind_Reason_Code pa_trace_walk_cb(struct _Unwind_Context* ctx, void* a
     if (!ip) return _URC_END_OF_STACK;
     const char *file, *func;
     int32_t line;
-    if (pa_debug_lookup_pc(ip, &file, &func, &line)) {
+    /* 最内层帧的返回地址可能正好落在函数结束哨兵（func == NULL）上：
+       raise/call 是函数最后一条指令时，ip 指向哨兵，而 ip-1 才是调用点。
+       采集时就按「ip 或 ip-1 任一可查」收帧，否则该帧在打印前就被丢掉，
+       pa_print_traceback 的 ip-1 回退根本没机会执行（trace_raise 缺 inner）。 */
+    if (pa_debug_lookup_pc(ip, &file, &func, &line) ||
+        pa_debug_lookup_pc(ip - 1, &file, &func, &line)) {
         w->pcs[w->n++] = ip;
         if (w->n == PA_TRACE_MAX) return _URC_END_OF_STACK;
     }
@@ -101,18 +106,14 @@ void pa_print_traceback(void) {
         // 0.494: 返回地址归因用 ip-1（与抛出点捕获同口径）。LdbgEnd 哨兵紧跟
         // call 指令时，ip 正好落在哨兵上（func == NULL → 查不到），旧写法只能
         // 回落到函数起点项，traceback 就显示 line 0。
-        // 先试 ip（内联后 ip 正好命中内联点的 .Ldbg，函数名与行号都准），
-        // 再退回 ip-1（LdbgEnd 哨兵紧跟 call 时 ip 落在哨兵上）。
-        const char *file2, *func2;
-        int32_t line2 = 0;
-        if (pa_debug_lookup_pc(w.pcs[i], &file2, &func2, &line2) && line2 > 0) {
-            file = file2;
-            func = func2;
-            line = line2;
+        // 先试 ip-1：返回地址的前一字节落在 call 指令内，行号就是调用行。
+        // 若先试 ip，call 的下一条指令紧接新的 .Ldbg（换行）时会误取下一行；
+        // 内联体里的调用同理。ip-1 没有有效行（LdbgEnd 哨兵等）再回退 ip。
+        if (pa_debug_lookup_pc(w.pcs[i] - 1, &file, &func, &line) && line > 0) {
             fprintf(stderr, "  File \"%s\", line %d, in %s\n", file, (int)line, func);
             continue;
         }
-        if (pa_debug_lookup_pc(w.pcs[i] - 1, &file, &func, &line))
+        if (pa_debug_lookup_pc(w.pcs[i], &file, &func, &line) && line > 0)
             fprintf(stderr, "  File \"%s\", line %d, in %s\n", file, (int)line, func);
     }
 }

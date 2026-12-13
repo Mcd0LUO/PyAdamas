@@ -546,22 +546,56 @@ PyAdamasStr* pa_file_read(PyAdamasFile* f, int64_t n) {
     }
     char* out = NULL;
     int64_t len = 0, cap = 0;
-    while (n < 0 || len < n) {
-        if (f->dpos >= f->dlen && !file_fill(f)) break;
-        int64_t avail = f->dlen - f->dpos;
-        int64_t take = (n < 0 || avail <= n - len) ? avail : n - len;
-        if (len + take > cap) {
-            int64_t ncap = cap ? cap : 8192;
-            while (ncap < len + take) ncap *= 2;
-            char* nb = (char*)realloc(out, (size_t)ncap);
-            if (!nb) panic_c("out of memory");
-            out = nb;
-            cap = ncap;
+    if (n < 0) {
+        for (;;) {
+            if (f->dpos >= f->dlen && !file_fill(f)) break;
+            int64_t take = f->dlen - f->dpos;
+            if (len + take > cap) {
+                int64_t ncap = cap ? cap : 8192;
+                while (ncap < len + take) ncap *= 2;
+                char* nb = (char*)realloc(out, (size_t)ncap);
+                if (!nb) panic_c("out of memory");
+                out = nb;
+                cap = ncap;
+            }
+            memcpy(out + len, f->dbuf + f->dpos, (size_t)take);
+            f->dpos += take;
+            f->text_off += take;
+            len += take;
         }
-        memcpy(out + len, f->dbuf + f->dpos, (size_t)take);
-        f->dpos += take;
-        f->text_off += take;
-        len += take;
+    } else {
+        /* CPython 文本模式 read(n) 的 n 是**码点数**（二进制模式仍是字节数）。
+           text_off 仍按解码后的 UTF-8 字节累计，tell/seek 的往返口径不变。
+           字符可能跨 file_fill 的块边界：块尾只到前导字节时用 pend 记住还差
+           几个续字节，继续从下一块补满，绝不把半截字符交给调用方。 */
+        int64_t chars = 0, pend = 0;
+        for (;;) {
+            if (chars >= n && pend == 0) break;
+            if (f->dpos >= f->dlen && !file_fill(f)) break;
+            int64_t avail = f->dlen - f->dpos;
+            if (len + avail > cap) {
+                int64_t ncap = cap ? cap : 8192;
+                while (ncap < len + avail) ncap *= 2;
+                char* nb = (char*)realloc(out, (size_t)ncap);
+                if (!nb) panic_c("out of memory");
+                out = nb;
+                cap = ncap;
+            }
+            while (f->dpos < f->dlen) {
+                unsigned char c = (unsigned char)f->dbuf[f->dpos];
+                if ((c & 0xC0) == 0x80) {
+                    if (pend > 0) --pend;
+                } else {
+                    if (pend > 0) pend = 0; /* 上一个字符被截断，按边界处理 */
+                    if (chars >= n) break;
+                    ++chars;
+                    pend = (int64_t)str_seq_len(c) - 1;  /* 续字节归入前导的码点 */
+                }
+                out[len++] = (char)c;
+                ++f->dpos;
+                ++f->text_off;
+            }
+        }
     }
     PyAdamasStr* s = str_new(out ? out : "", len);
     free(out);
@@ -595,8 +629,9 @@ PyAdamasStr* pa_file_readline(PyAdamasFile* f, int64_t size) {
     }
     char* buf = NULL;
     int64_t len = 0, cap = 0;
+    int64_t chars = 0, pend = 0;
     for (;;) {
-        if (size >= 0 && len >= size) break;
+        if (size >= 0 && chars >= size && pend == 0) break;
         int c = file_takec(f);
         if (c < 0) break;
         if (len + 1 > cap) {
@@ -607,6 +642,13 @@ PyAdamasStr* pa_file_readline(PyAdamasFile* f, int64_t size) {
             cap = ncap;
         }
         buf[len++] = (char)c;
+        if ((c & 0xC0) == 0x80) {
+            if (pend > 0) --pend;
+        } else {
+            if (pend > 0) pend = 0;
+            ++chars;
+            pend = (int64_t)str_seq_len((unsigned char)c) - 1;
+        }
         if (c == '\n') break;
     }
     PyAdamasStr* s = str_new(buf ? buf : "", len);
@@ -638,7 +680,7 @@ PyAdamasList* pa_file_readlines(PyAdamasFile* f, int64_t hint) {
         // 就是真实泄漏（ASan detect_leaks 实测 174_gc_construct_roots 漏
         // 10MB / 10 万行）。
         pa_list_append(out, (int64_t)line, 2);
-        total += line->len;
+        total += line->pub;  /* CPython 的 hint 是字符数，不是字节数 */
         if (hint > 0 && total >= hint) break;
     }
     pa_gc_unpin(out);

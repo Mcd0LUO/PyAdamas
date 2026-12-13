@@ -306,6 +306,11 @@ size_t gc_conservative_count;
    释放」，防止同一对象重复入 pend（收尾会二次释放）。仅 gc_incr_mark_on 时
    使用；flag-off  legacy 路径不置位。收尾清空 marked 时一并清除。 */
 #define PYADAMAS_RC_DEFER 32
+/* **__del__ 已调用**（R70，marked 的空闲 bit 0x80）：实例首次归零释放时置位，
+   之后即使被 __del__ 复活、再次归零也不再调用用户析构（CPython 口径：析构
+   至多一次）。GC 清 marked 时必须保留这一位（增量收尾、major 装配、
+   全量收尾三处都按掩码清除）。释放回池后由下一次分配的 marked 初始化清掉。 */
+#define PYADAMAS_RC_DEL_CALLED 128
 
 /* ── 分代收集状态（分配热路径和 rc_link 都要用） ──────────────
    young_buf 是上次收集后分配、还没晋升的对象；marked 高位是它在数组里
@@ -2556,7 +2561,9 @@ int64_t pa_rc_inc_unknown(int64_t v) {
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     if (h->rc == PYADAMAS_RC_IMMORTAL) return 1;
     if (gc_sweeping) {
-        if (h->marked) h->rc++;
+        /* R70：DEL_CALLED 是新加的非 GC 位，清扫期「marked 判真 = 本轮活」
+           的口径不能因此改变。 */
+        if (h->marked & (uint8_t)~PYADAMAS_RC_DEL_CALLED) h->rc++;
         return 1;
     }
     if (h->rc <= 0) return 1;
@@ -3415,6 +3422,35 @@ static void rc_release_zeroed(PyAdamasRc* h, void* p) {
         str_sso_free_fast(h);
         return;
     }
+    /* R70：__del__ 的保活引用与「至多一次析构」。归零释放到这里时 rc==0，
+       直接交给用户 __del__ 会让其中的 retain（alias=self / append(self)）
+       命中 freed 检测。先补一份临时引用（0→1）再调用，返回后撤掉：仍有引用
+       ⇒ 已复活，保持堆链/索引登记，不跑字段 dtor、不回池、不计 free 统计。
+       DEL_CALLED 调用前置位，复活对象再次归零不再进用户析构。原子/普通模式
+       分别读写；复活早退同样回退深度闸计数并尝试排空。 */
+    int depth_held = 0;
+    if (h->kind == PYADAMAS_RC_INSTANCE && pa_has_del_classes &&
+        !(h->marked & PYADAMAS_RC_DEL_CALLED) && !pa_in_user_del &&
+        pa_instance_dunder_fn(p, 3) != NULL) {
+        if (dtor) { rc_destroy_depth++; depth_held = 1; }
+        h->marked |= PYADAMAS_RC_DEL_CALLED;
+        int is_atomic = pa_rc_atomic_enabled;
+        if (is_atomic) __atomic_store_n(&h->rc, 1, __ATOMIC_SEQ_CST);
+        else h->rc = 1;
+        pa_instance_call_del(p);
+        int64_t after = is_atomic
+                            ? (int64_t)__atomic_sub_fetch(&h->rc, 1, __ATOMIC_SEQ_CST)
+                            : (int64_t)--h->rc;
+        if (after > 0) {
+            if (depth_held) {
+                rc_destroy_depth--;
+                if (__builtin_expect(rc_destroy_depth == 0 && !rc_drain_active &&
+                                         rc_trash_len != 0, 0))
+                    rc_destroy_drain();
+            }
+            return;
+        }
+    }
     // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
     if (mstat_on > 0) {
         int msl = mstat_slot();
@@ -3471,12 +3507,11 @@ static void rc_release_zeroed(PyAdamasRc* h, void* p) {
     // 释放里绝大多数是字符串，每次省一次 61 条指令的函数调用。
     /* R54：dtor 级联深度只统计「带 dtor 的对象」——只有它们会再 dec
        子对象。深度闸命中时由上面的 pa_rc_dec_slow 压栈，不走到这里。 */
-    if (dtor) rc_destroy_depth++;
-    if (pa_has_del_classes && h->kind == PYADAMAS_RC_INSTANCE) pa_instance_call_del(p);
+    if (dtor && !depth_held) rc_destroy_depth++;
     if (!(h->marked & PYADAMAS_RC_UNTRACKED)) rc_unlink(h);
     else untracked_index_del(h);   /* R24：untracked 的配对撤销，见上方列表快路径 */
+    if (dtor) dtor(p);
     if (dtor) {
-        dtor(p);
         rc_destroy_depth--;
         /* 深度回到 0：把闸前压下的对象在本帧（仍是原来那个最外层释放
            调用）里迭代排空，池回收放在其后 —— 与递归版「子先于父回池」
@@ -4896,7 +4931,8 @@ static void gc_incr_finish(void) {
     for (size_t i = 0; i < gc_set_len; ++i) {
         PyAdamasRc* h = gc_set[i];
         if (!h) continue;
-        h->marked = 0;
+        /* R70：保留 __del__ 已调用位（存活对象可能已析构过并被复活）。 */
+        h->marked = (uint8_t)(h->marked & PYADAMAS_RC_DEL_CALLED);
         live_bytes += h->size + PYADAMAS_RC_HDR;
     }
     old_bytes = live_bytes;
@@ -5320,7 +5356,9 @@ static void gc_collect_body(int major) {
         gc_reserve_set(gc_tracked_count);
         gc_set_len = 0;
         for (PyAdamasRc* h = heap_head; h; h = h->next) {
-            h->marked = PYADAMAS_RC_YOUNG;
+            /* R70：保留 __del__ 已调用位。 */
+            h->marked = (uint8_t)(PYADAMAS_RC_YOUNG |
+                                 (h->marked & PYADAMAS_RC_DEL_CALLED));
             gc_set_buf[gc_set_len++] = h;
         }
         young_len = 0;
@@ -5571,7 +5609,8 @@ static void gc_collect_body(int major) {
     for (size_t i = 0; i < gc_set_len; ++i) {
         PyAdamasRc* h = gc_set[i];
         if (!h) continue;
-        h->marked = 0;
+        /* R70：保留 __del__ 已调用位，复活对象再次归零时不再进用户析构。 */
+        h->marked = (uint8_t)(h->marked & PYADAMAS_RC_DEL_CALLED);
         old_bytes += h->size + PYADAMAS_RC_HDR;
     }
     // 7. 清扫期攒下的老对象引用，现在按正常 RC 释放（可能级联）。

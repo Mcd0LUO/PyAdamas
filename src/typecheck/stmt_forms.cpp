@@ -475,6 +475,15 @@ void TypeChecker::stmt_return(Return& r) {
         }
         if (cur_fn_->ret_declared) {
             TypePtr want = cur_fn_->is_async ? cur_fn_->async_result : cur_fn_->ret;
+            // 生成器体里的 `return` 是函数体的**完成值**（外层 yield from 取走
+            // 的那份），不是调用生成器得到的 Generator 对象：只有**确实是生成器
+            // 函数**（函数体语法预扫含 yield，不进嵌套作用域）才按 R 检查；
+            // 工厂函数 `def f() -> Generator[...]: return 123` 仍按 Generator
+            // 检查，不能吞掉正常诊断。R 未收敛（Generator[Y] / Generator[Y,S]）
+            // 时完成值按动态类型放行。
+            if (!cur_fn_->is_async && want && want->kind == TyKind::Generator &&
+                cur_fn_->body_has_yield)
+                want = (want->sub.size() > 2 && want->sub[2]) ? want->sub[2] : t_unknown();
             // return {}：空字面量的洞按声明返回类型填。
             if (vt && ty_contains_hole(vt, 0)) fill_holes_recursive(vt, want, 0);
             bool lit_ok = r.value && (is_fixed_int(want) || want->kind == TyKind::Big) &&

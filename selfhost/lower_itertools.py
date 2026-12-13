@@ -179,7 +179,8 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
             elems2.append(it_elem_of(expr_type(m, env, args[i])))
             i += 1
         rn: int = it_kw_repeat(n)
-        # stage0：只有 repeat > 1 才把元素列重复 N 份（repeat=0/1 原样）。
+        # stage0（repeat_n != 1 才展开）：repeat=0 结果元组为空（[()]），
+        # repeat=1 原样；只有 >1 才把元素列重复 N 份。
         rep: list[str] = []
         r: int = 0
         while r < rn:
@@ -188,7 +189,7 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
                 rep.append(elems2[i])
                 i += 1
             r += 1
-        if rn <= 1:
+        if rn == 1:
             rep = elems2
         txt: str = "tuple[" + it_csv_ty(rep) + "]"
         return "list[" + txt + "]"
@@ -305,6 +306,44 @@ def it_tuple_elem_kind(fields: list[str]) -> int:
     return it_merge_kinds(ks)
 
 
+def it_const_nonneg(n: Node) -> int:
+    # stage0 const_nonneg：Constant(CK::Int) 且 i >= 0。bool/float/str 与
+    # UnaryOp（-2 这类）都不算「常量非负」，要发运行期检查。
+    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
+        return 0
+    txt: str = leaf_name(n)
+    if txt == "True" or txt == "False":
+        return 0
+    if const_kind(txt) != "int":
+        return 0
+    return int(txt) >= 0
+
+
+def it_check_nonneg(m: IrMod, f: IrFn, v: int, msg: str) -> None:
+    # stage0 check_nonneg：const.int 0 → cmp.lt → branch(iter.negative, iter.nonneg)
+    # → pa_raise/pa_eh_raise（noreturn，jump 被丢弃）→ 落点 iter.nonneg。
+    z: int = e_const_int(m, f, 0)
+    neg: int = e_cmp(m, f, "lt", v, z)
+    bad: int = fn_new_block(f, "iter.negative")
+    ok: int = fn_new_block(f, "iter.nonneg")
+    e_branch(m, f, neg, bad, ok)
+    fn_switch(f, bad)
+    mod_raise_type_msg(m, f, "ValueError", msg)
+    e_jump(m, f, ok)
+    fn_switch(f, ok)
+
+
+def it_maxlen_check(m: IrMod, f: IrFn, v: int, n: Node) -> int:
+    # stage0 lower/import_stdlib_coll.cpp 的 deque 显式 maxlen 归一（两处调用点）：
+    # 可证非负常量直接用；否则 v | (v >> 63)，负值（含 INT64_MIN，会与「省略」
+    # 哨兵撞车）变 -1，交给 rt_deque.c 的构造检查抛 ValueError。
+    if it_const_nonneg(n) == 1:
+        return v
+    c63: int = e_const_int(m, f, 63)
+    sh: int = e_bin(m, f, "shr", v, c63)
+    return e_bin(m, f, "or", v, sh)
+
+
 # ── IR 生成（stage0 import_native_iter.cpp 的 -O0 形态）───────────────
 def it_pack_seqs(m: IrMod, f: IrFn, env: Env, args: list[Node]) -> int:
     # 借用表 list[unknown]：pa_list_new(0,0) + 逐实参 pa_list_append(seqs, v, 0)。
@@ -367,11 +406,23 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         if len(args) == 2:
             stop = coerce(m, f, gen_expr(m, f, env, args[1]),
                           expr_type(m, env, args[1]), IR_INT)
+            if it_const_nonneg(args[1]) == 0:
+                it_check_nonneg(m, f, stop,
+                                "Indices for islice() must be None or an integer: "
+                                "0 <= x <= sys.maxsize.")
         else:
             start = coerce(m, f, gen_expr(m, f, env, args[1]),
                            expr_type(m, env, args[1]), IR_INT)
             stop = coerce(m, f, gen_expr(m, f, env, args[2]),
                           expr_type(m, env, args[2]), IR_INT)
+            if it_const_nonneg(args[1]) == 0:
+                it_check_nonneg(m, f, start,
+                                "Indices for islice() must be None or an integer: "
+                                "0 <= x <= sys.maxsize.")
+            if it_const_nonneg(args[2]) == 0:
+                it_check_nonneg(m, f, stop,
+                                "Indices for islice() must be None or an integer: "
+                                "0 <= x <= sys.maxsize.")
         step: int = e_const_int(m, f, 1)
         v: int = e_call_rt(m, f, "pa_list_slice", ret, [xs, start, stop, step])
         rc_temp_push_borrowed(m, f, v)
@@ -393,6 +444,8 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             fields.append(it_elem_of(expr_type(m, env, args[i])))
             i += 1
         rn: int = it_kw_repeat(n)
+        # stage0（repeat_n != 1 才展开）：repeat=0 结果元组为空（[()]），
+        # repeat=1 原样；只有 >1 才把元素列重复 N 份。
         rep: list[str] = []
         r: int = 0
         while r < rn:
@@ -401,7 +454,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
                 rep.append(fields[i])
                 i += 1
             r += 1
-        if rn <= 1:
+        if rn == 1:
             rep = fields
         seqs: int = it_pack_seqs(m, f, env, args)
         kv2: int = e_const_int(m, f, it_tuple_elem_kind(rep))
@@ -422,6 +475,10 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         if len(args) > 1:
             rv = coerce(m, f, gen_expr(m, f, env, args[1]),
                         expr_type(m, env, args[1]), IR_INT)
+            # stage0：permutations 的 -1 是「省略 r」哨兵，显式负数在入口
+            # 检查（combinations 族由运行时 pa_raise 校验，此处不发）。
+            if member == "permutations" and it_const_nonneg(args[1]) == 0:
+                it_check_nonneg(m, f, rv, "r must be non-negative")
         et: str = it_elem_of(expr_type(m, env, args[0]))
         kv3: int = e_const_int(m, f, it_tuple_elem_kind([et]))
         sym: str = "pa_itertools_permutations"

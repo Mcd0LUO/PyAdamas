@@ -211,7 +211,7 @@ void AsmGen::gen_block(const Block& b) {
             // fused_slot 的设置条件），紧跟的 load.slot 同槽 → 别名到 %rax，
             // 省掉一次槽装载。值的唯一使用点是紧邻的 Cmp（已在校验时确认）。
             if (i == fwd_load_at) {
-                set_loc(in.line);
+                set_loc(in.line, in.debug_origin);
                 comment_inst(in);
                 alias_[in.dst] = "%rax";
                 ++i;
@@ -220,7 +220,7 @@ void AsmGen::gen_block(const Block& b) {
 
             cur_pos_ = static_cast<int>(i);
             if (i == forwarded_load) {
-                set_loc(in.line);
+                set_loc(in.line, in.debug_origin);
                 comment_inst(in);
                 if (forward_to_receiver) alias_[in.dst] = arg_reg_i(0);
                 ++i;
@@ -282,7 +282,7 @@ void AsmGen::gen_block(const Block& b) {
                     (b1.kind == MOperandKind::Reg || b1.kind == MOperandKind::Mem) &&
                     b0.text == b1.text;
                 if (bin_ok && base_ok && pair_load_ok(l0) && pair_load_ok(l1)) {
-                    set_loc(l0.line);
+                    set_loc(l0.line, l0.debug_origin);
                     comment_inst(l0);
                     comment("idx bin pair -> mem operands (fused)");
                     // 第一条：只发「基址 → data 指针」取址，元素装载不发
@@ -313,7 +313,7 @@ void AsmGen::gen_block(const Block& b) {
             if (i + 1 < b.insts.size()) {
                 size_t lb_j = 0;
                 if (fuse_load_bin_mem(i, &lb_j)) {
-                    set_loc(in.line);
+                    set_loc(in.line, in.debug_origin);
                     comment_inst(in);
                     comment("idx load -> bin mem operand (fused)");
                     idx_fast_flags_ |= kIdxMemBinPending;
@@ -353,7 +353,7 @@ void AsmGen::gen_block(const Block& b) {
                 if (zt_kind != 0) {
                     const Inst& cmp = b.insts[i + 1];
                     const Inst& br = b.insts[i + 2];
-                    set_loc(in.line);
+                    set_loc(in.line, in.debug_origin);
                     comment_inst(in);
                     const bool eq = cmp.cop == CmpKind::Eq;
                     MOp jcc = MOp::kJe, inv_jcc = MOp::kJne;
@@ -523,7 +523,7 @@ void AsmGen::gen_block(const Block& b) {
             // 值只在相邻两条指令之间活着，消费者读到的是全局本身。
             if (fused_slot < 0 && fused_global < 0 && dst_loc_.empty() && fwd_global_on() &&
                 i + 1 < b.insts.size() && can_fuse_load_global_direct(in, b.insts[i + 1])) {
-                set_loc(in.line);
+                set_loc(in.line, in.debug_origin);
                 comment_inst(in);
                 comment("load.global -> direct operand (fwd)");
                 alias_[in.dst] = global_mop(in.idx);

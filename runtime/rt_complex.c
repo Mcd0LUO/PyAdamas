@@ -52,6 +52,12 @@ int64_t pa_complex_eq(PyAdamasComplex* a, PyAdamasComplex* b) {
 int64_t pa_complex_truth(PyAdamasComplex* a) { return a->re != 0.0 || a->im != 0.0; }
 
 static void complex_part(char* buf, size_t n, double v) {
+    /* 负零先按符号位拦下：v == 0.0 时整数化会把它写成 "0"，丢掉 '-'；
+       CPython 的 repr(complex(-0.0, -0.0)) 是 "(-0-0j)"。 */
+    if (v == 0.0 && signbit(v)) {
+        snprintf(buf, n, "-0");
+        return;
+    }
     if (v == (double)(int64_t)v && v > -1e15 && v < 1e15)
         snprintf(buf, n, "%lld", (long long)v);
     else
@@ -62,9 +68,12 @@ PyAdamasStr* pa_complex_str(PyAdamasComplex* a) {
     char re[64], im[64], buf[160];
     complex_part(re, sizeof re, a->re);
     complex_part(im, sizeof im, a->im);
-    if (a->re == 0.0) {
+    /* 实部省略的条件是 +0.0（CPython：-0.0 要显示 "(-0+...j)"）；虚部
+       的符号按符号位取，-0.0 也要显示 "-0"，nan 不计符号位。 */
+    const int im_neg = signbit(a->im) && !isnan(a->im);
+    if (a->re == 0.0 && !signbit(a->re)) {
         snprintf(buf, sizeof buf, "%sj", im);
-    } else if (a->im < 0.0) {
+    } else if (im_neg) {
         snprintf(buf, sizeof buf, "(%s%sj)", re, im);
     } else {
         snprintf(buf, sizeof buf, "(%s+%sj)", re, im);

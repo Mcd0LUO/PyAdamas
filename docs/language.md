@@ -443,7 +443,8 @@ print(next(g), next(g)) # 0 1
 
 `x = yield v` 里 `x` 的静态类型默认是 unknown。函数返回类型写成
 `Generator[Y, S, R]`（`typing` 不用导入，裸名即可）后：`yield` 表达式的类型是
-`S`，`.send(v)` 按 `S` 检查实参并返回 `Y`；`R` 目前只做记录，
+`S`，`.send(v)` 按 `S` 检查实参并返回 `Y`；`R` 是生成器完成时 `return` 的值类型，
+也是委托该生成器的 `yield from` 表达式的类型。未指定 `R` 时可从函数体推断。
 `StopIteration.value` 不参与类型检查。只写 `Generator[Y]` 时 `send` 不检查。
 `AsyncGenerator` 仍只接受一个参数。
 
@@ -1293,9 +1294,9 @@ class MyError(ValueError):
 raise MyError("bad")
 ```
 
-`raise X from cause` 记录 `__cause__`（`e.__cause__` 是异常值或 None）；
+`raise X from cause` 保留显式原因对象的身份；原因的参数不会替换 `X` 自己的 `args`。
 `raise ... from None` 清空原因。未捕获异常会打印函数级 traceback（文件:行
-+ 函数名）；异常值本身仍没有 traceback 对象，`args` 只保存消息。
++ 函数名）；异常值本身仍没有 traceback 对象。多参数构造时 `args` 按顺序保存各参数的字符串表示。
 `finally` 在正常、异常、`return`、`break`、`continue` 路径都会执行；
 `finally` 体内跳出 finally 的 `return` / `break` / `continue` 也支持：
 跳出路径会内联一份 finalbody，最终返回值/跳转以 finally 里的为准，

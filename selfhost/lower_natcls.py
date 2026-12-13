@@ -598,7 +598,8 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
                 unsup("collections.deque() 关键字形态")
             kat2: str = expr_type(m, env, kvn2[0])
             kav2: int = gen_expr(m, f, env, kvn2[0])
-            maxlen = coerce(m, f, kav2, kat2, IR_INT)
+            # 显式 maxlen：可证非负常量直接用，否则归一到 -1（见 it_maxlen_check）。
+            maxlen = it_maxlen_check(m, f, coerce(m, f, kav2, kat2, IR_INT), kvn2[0])
         ig += 1
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 2:
@@ -606,7 +607,7 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
     if len(args) == 2:
         a1ty: str = expr_type(m, env, args[1])
         a1v: int = gen_expr(m, f, env, args[1])
-        maxlen = coerce(m, f, a1v, a1ty, IR_INT)
+        maxlen = it_maxlen_check(m, f, coerce(m, f, a1v, a1ty, IR_INT), args[1])
     if len(args) == 0:
         v0: int = e_call_rt(m, f, "pa_deque_new", ret, [maxlen])
         natcls_push_ret(m, f, v0, ret)

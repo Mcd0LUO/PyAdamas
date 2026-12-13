@@ -229,10 +229,13 @@ FuncInfoPtr TypeChecker::build_sig(FunctionDef& f) {
         info->ret_declared = f.returns != nullptr;
         info->ret_ann_unknown = pyadamas::annotation_spells_any(f.returns.get());
         info->is_async = f.is_async;
+        // 语法预扫一次：异步生成器要在前向引用时定型；同步函数的 return
+        // 检查也要在体检查期间知道「这确实是生成器函数」（见 stmt_return）。
+        info->body_has_yield = body_has_yield(f.body);
         if (f.is_async) {
             // 先按语法扫一遍 yield：前向引用时也要把异步生成器标成
             // AsyncGenerator，而不是 Coroutine。
-            if (body_has_yield(f.body)) {
+            if (info->body_has_yield) {
                 TypePtr gen = (info->ret && info->ret->kind == TyKind::AsyncGenerator)
                                   ? info->ret
                                   : nullptr;

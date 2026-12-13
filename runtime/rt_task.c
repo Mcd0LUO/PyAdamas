@@ -96,9 +96,25 @@ int64_t pa_asyncio_task_cancel(void* t) {
     PyAdamasAwait* w = (PyAdamasAwait*)t;
     if (w->done) return 0;
     if (!w->task_coro && w->driver_gen) {
-        // 等待对象型 Task：完成自己并沿等待链传播取消。
+        // 等待对象型 Task：沿等待链传播取消。
         void* sub = (void*)w->driver_gen;
         pa_rc_inc(sub);
+        int64_t sub_kind = is_await_obj(sub) ? ((PyAdamasAwait*)sub)->kind : 0;
+        /* 子对象取消后会把结果送回本 Task 的 waiters 时，只请求取消、不立即
+           标完成：子对象是协程型 Task 时，要等它真正跑完 finally 清理。
+           wait_for 超时依赖这一点（超时后等清理结束再抛 TimeoutError）。
+           旧实现此处立刻交付 CancelledError，清理只能留到之后。
+           异步生成器驱动对象（kind 4）不响应 cancel_chain，若在此等它，
+           Task 永远不会完成，保留旧的立即完成语义。 */
+        int defer = (sub_kind == 1 || sub_kind == 2 || sub_kind == 3 ||
+                     sub_kind == 5 || sub_kind == 6 || sub_kind == 8);
+        if (defer) {
+            w->cancelled = 1;
+            cancel_chain(sub);
+            pa_rc_dec(sub);
+            return 1;
+        }
+        // 等待对象型 Task：完成自己并沿等待链传播取消。
         w->done = 1;
         w->cancelled = 1;
         PyAdamasException* e = exc_new("CancelledError", "");

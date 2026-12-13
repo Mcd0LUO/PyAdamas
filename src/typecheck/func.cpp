@@ -541,6 +541,11 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
             // 推导出的 yield 上界补；否则调用得到 Generator[yield 上界]。
             TypePtr elem = nullptr;
             for (auto& y : yields) elem = elem ? join(elem, y) : y;
+            // 完成值（R）从 return 语句的上界推：`yield from` 取走的正是它，
+            // 不是产出值 Y（gen_upper：`yield 1; return "handled"` 的完成值是
+            // str，原来整条链按 Y 的 int 处理）。没有可推的 return 值就保持
+            // unknown —— 与 language.md「没有 R 的地方保留动态类型」一致。
+            TypePtr rty = (inferred && !is_unknown(inferred)) ? inferred : nullptr;
             TypePtr gen = (info->ret_declared && info->ret &&
                            info->ret->kind == TyKind::Generator)
                               ? info->ret
@@ -549,9 +554,18 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
                 if (gen->sub.empty()) gen->sub.push_back(elem ? elem : t_unknown());
                 else if (!gen->sub[0] || gen->sub[0]->kind == TyKind::Unknown)
                     gen->sub[0] = elem ? elem : t_unknown();
+                // 标注只写 Y（Generator[Y] / Generator[Y, S]）时补上 R 位置。
+                if (rty) {
+                    while (gen->sub.size() < 2) gen->sub.push_back(t_unknown());
+                    if (gen->sub.size() == 2) gen->sub.push_back(rty);
+                    else if (!gen->sub[2] || gen->sub[2]->kind == TyKind::Unknown)
+                        gen->sub[2] = rty;
+                }
                 info->ret = gen;
             } else {
-                info->ret = mk_generator(elem ? elem : t_unknown());
+                // mk_generator(Y, S, R)：补 R 时 S 位用 unknown 占位（send 不检查）。
+                info->ret = mk_generator(elem ? elem : t_unknown(),
+                                         rty ? t_unknown() : nullptr, rty);
             }
             info->is_generator = true;
         } else if (!info->ret_declared) {

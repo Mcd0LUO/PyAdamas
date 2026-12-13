@@ -331,8 +331,10 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
                 elems.push_back(elem_of(a[i]));
             }
             // repeat=N：元素元组变长 N 倍（CPython：product(*its, repeat=N)
-            // 等价于对 each 输入重复 N 次的笛卡尔积）。
-            if (repeat_n > 1) {
+            // 等价于对 each 输入重复 N 次的笛卡尔积）。N=0 时结果元组为空
+            // （product(p, repeat=0) == [()]），不能保留单元素形状 —— 否则
+            // 静态打印会按 tuple[E] 的尾逗号规则输出 "(,)"。
+            if (repeat_n != 1) {
                 std::vector<TypePtr> rep;
                 rep.reserve(elems.size() * static_cast<size_t>(repeat_n));
                 for (int64_t r = 0; r < repeat_n; ++r)

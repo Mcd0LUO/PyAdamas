@@ -73,13 +73,15 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             line(pa_format("jne {}", slow));
             line(pa_format("jmp {}", entry_ref(fi)));
             line(slow + ":");
-            line("subq $8, %rsp");
-            if (gnu_cfi()) line(".cfi_def_cfa_offset 16");
+            // Win64 的 call 必须预留 32B 影子空间；SysV out_base=0，产物逐字节不变。
+            const int fast_pad = 8 + out_base();
+            line(pa_format("subq ${}, %rsp", fast_pad));
+            if (gnu_cfi()) line(pa_format(".cfi_def_cfa_offset {}", 8 + fast_pad));
             line(pa_format("call {}", entry_ref(fi)));
-            line("movq %rax, %rdi");
+            line(std::string("movq %rax, ") + arg_reg_i(0));
             line("call pa_any_to_f64");
             line("movq %xmm0, %rax");
-            line("addq $8, %rsp");
+            line(pa_format("addq ${}, %rsp", fast_pad));
             if (gnu_cfi()) {
                 line(".cfi_def_cfa_offset 8");
                 line(".cfi_endproc");
@@ -95,7 +97,8 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             if (l.stack_off >= 0) ++nstack;
         const int spill = 8 * n;
         const int stack_bytes = 8 * nstack;
-        int tmp = ((spill + stack_bytes + 15) & ~15);
+        // Win64 的出参栈在 32B 影子空间之上；out_base 是 16 的倍数，不破坏对齐。
+        int tmp = ((spill + out_base() + stack_bytes + 15) & ~15);
         while (((8 - tmp + spill) & 15) != 0) tmp += 8;
         // 0.864：多留 32 字节本地槽（%r10 / argbox / boxret），32 是 16 的倍数，
         // 不破坏上面的对齐约束。
@@ -126,6 +129,7 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         }
         // 2) 若调用点按 unknown 域装箱了 float 实参，先逐槽解盒成 double 位模式。
         int fpad = (16 - ((8 - tmp) & 15)) & 15;
+        const int spad = out_base() + fpad;  // 辅助调用前同样要预留影子空间
         bool any_fp_arg = false;
         for (int i = 0; i < n; ++i)
             if (locs[static_cast<size_t>(i)].fp) any_fp_arg = true;
@@ -134,25 +138,24 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             line(pa_format("movq {}(%rsp), %rax", tmp - 16));
             line("testq %rax, %rax");
             line(pa_format("je {}", skip));
-            if (fpad > 0) line(pa_format("subq ${}, %rsp", fpad));
+            if (spad > 0) line(pa_format("subq ${}, %rsp", spad));
             for (int i = 0; i < n; ++i) {
                 if (!locs[static_cast<size_t>(i)].fp) continue;
-                line(pa_format("movq {}(%rsp), %rdi", fpad + 8 * i));
+                line(pa_format("movq {}(%rsp), {}", spad + 8 * i, arg_reg_i(0)));
                 line("call pa_dyn_unbox_f64");
-                line(pa_format("movsd %xmm0, {}(%rsp)", fpad + 8 * i));
+                line(pa_format("movsd %xmm0, {}(%rsp)", spad + 8 * i));
             }
-            if (fpad > 0) line(pa_format("addq ${}, %rsp", fpad));
+            if (spad > 0) line(pa_format("addq ${}, %rsp", spad));
             line(pa_format("{}:", skip));
         }
         // 3) 按真实 ABI 重排到寄存器与栈传参区；恢复闭包 env 指针。
         line(pa_format("movq {}(%rsp), %r10", tmp - 24));
-        int sslot = 0;
         for (int i = 0; i < n; ++i) {
             const auto& l = locs[static_cast<size_t>(i)];
             if (l.stack_off >= 0) {
                 line(pa_format("movq {}(%rsp), %rax", 8 * i));
-                line(pa_format("movq %rax, {}(%rsp)", spill + sslot * 8));
-                ++sslot;
+                // l.stack_off 已含 out_base：Win64 在影子空间之上；SysV 值与旧 sslot 相同。
+                line(pa_format("movq %rax, {}(%rsp)", spill + l.stack_off));
                 continue;
             }
             if (l.fp) {
@@ -175,7 +178,7 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             line(pa_format("movq {}(%rsp), %r10", tmp - 8));
             line("testq %r10, %r10");
             line("je .Lshimraw" + pa_format("{}", fi));
-            int bpad = (16 - ((8 - tmp) & 15)) & 15;
+            int bpad = out_base() + ((16 - ((8 - tmp) & 15)) & 15);
             if (bpad > 0) line(pa_format("subq ${}, %rsp", bpad));
             line("call pa_any_from_f64");
             if (bpad > 0) line(pa_format("addq ${}, %rsp", bpad));
@@ -192,8 +195,8 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             line(pa_format("movq {}(%rsp), %r10", tmp - 32));
             line("testq %r10, %r10");
             line(pa_format("je {}", skip));
-            line("movq %rax, %rdi");
-            int rpad = (16 - ((8 - tmp) & 15)) & 15;
+            line(std::string("movq %rax, ") + arg_reg_i(0));
+            int rpad = out_base() + ((16 - ((8 - tmp) & 15)) & 15);
             if (rpad > 0) line(pa_format("subq ${}, %rsp", rpad));
             line("call pa_any_to_f64");
             if (rpad > 0) line(pa_format("addq ${}, %rsp", rpad));

@@ -199,7 +199,7 @@
                 if attr == "args":
                     # ExcValueArgs 返回借用元组（stage0 call_runtime 不进临时栈）。
                     rva: int = gen_expr(m, f, env, n.kids[0])
-                    return e_call_rt(m, f, "pa_exc_value_args", "tuple[str]", [rva])
+                    return e_call_rt(m, f, "pa_exc_value_args", "tuple[str, ...]", [rva])
                 if attr == "__cause__":
                     rvc: int = gen_expr(m, f, env, n.kids[0])
                     return e_call_rt(m, f, "pa_exc_value_cause", IR_EXC_OPT, [rvc])

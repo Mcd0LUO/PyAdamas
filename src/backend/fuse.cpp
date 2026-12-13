@@ -373,7 +373,7 @@ bool AsmGen::try_forward_global_across_rc(const Block& b, size_t at, size_t& loa
     if (!is_mem_operand(src) || src != mem(store.a) || alias_.contains(store.a)) return false;
     const std::string dst = receiver ? arg_reg_i(0) : mem(load.dst);
     if (!receiver && !is_mem_operand(dst)) return false;
-    set_loc(dec.line);
+    set_loc(dec.line, dec.debug_origin);
     comment(dec.text() + " -> conditional global forwarding");
     gen_rc_dec(dec, src, dst, load.idx);
     load_pos = pos;
@@ -895,7 +895,7 @@ bool AsmGen::can_fuse_len_cmp_direct(const Inst& in, const Inst& nx) const {
 
 bool AsmGen::try_emit_len_cmp_fwd(const Inst& in, const Inst& nx) {
     if (!can_fuse_len_cmp_direct(in, nx)) return false;
-    set_loc(in.line);
+    set_loc(in.line, in.debug_origin);
     comment_inst(in);
     comment("len -> direct operand (fwd)");
     const MOperand& base = src_mop(in.a);

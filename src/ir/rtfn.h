@@ -308,7 +308,7 @@ enum class RtFn : uint16_t {
     SysSetRecursionLimit,  // (i64 n) -> i64   sys.setrecursionlimit(n)，返回旧值
     GenNext,      // (gen*) -> i64  取下一个值；结束抛 StopIteration
     GenNextOpt,   // (gen*, i64* ok) -> i64  结束时不抛，写 ok=0
-    GenSend,      // (gen*, i64 sent) -> i64
+    GenSend,      // (gen*, i64 sent, i64 non_none) -> i64  non_none：实参静态非 None
     GenSendOpt,   // (gen*, i64 sent, i64* ok) -> i64  yield from 用
     GenThrow,     // (gen*, excval*) -> i64  gen.throw(exc)
     GenThrowOpt,  // (gen*, exc*, i64* ok) -> i64  yield from 转发 throw 用

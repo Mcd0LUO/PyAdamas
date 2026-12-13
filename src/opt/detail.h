@@ -68,7 +68,7 @@ struct InlineFacts {
 };
 InlineFacts analyze_callee(const IRFunction& callee);
 void inline_at(IRFunction& fn, size_t bi, size_t ii, const IRFunction& callee,
-               const Inst& call, const InlineFacts& facts);
+               const Inst& call, const InlineFacts& facts, int debug_origin = -1);
 // INLINE_OPT P3：纯标量自递归单层展开（严格界）。见 opt/inline.cpp。
 // layer=1 为原单层展开；layer=2 是 R52 实验的「再展开一层」（界放宽，只命中
 // 已单层展开过的 fib 形状；默认层数 1 时行为/产物与改动前逐字节相同）。

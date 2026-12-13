@@ -201,6 +201,16 @@ int dict_key_eq(int64_t kind, int64_t a, int64_t b) {
     return 0;
 }
 
+/* 跨键种类的键比较（两个表的 key_kind 不同）：raw(3) 覆盖堆字符串与类实例，
+   raw-or-big(9) 再覆盖 BigInt 与同值裸整数。后者只在至少一侧声明了 big
+   键域时启用，避免把普通整数键误当堆指针探针。 */
+static int dict_key_eq_cross(PyAdamasDict* a, PyAdamasDict* b, int64_t x, int64_t y) {
+    if (dict_key_eq(3, x, y)) return 1;
+    if (a->key_kind != DICT_KEY_RAW_OR_BIG && b->key_kind != DICT_KEY_RAW_OR_BIG)
+        return 0;
+    return dict_key_eq(DICT_KEY_RAW_OR_BIG, x, y);
+}
+
 /* 类 key：__hash__ / __eq__ 的 vtable 槽在编译期分配好，槽里是生成的
    普通方法（self 在 %rdi，__eq__ 的 other 在 %rsi）。只有类同时实现了
    两个 dunder 时调用方才会把槽号传进来。 */
@@ -338,6 +348,26 @@ static int64_t dict_place_slot(PyAdamasDict* d, int64_t hash) {
         if (slot == DICT_IDX_TOMB && tomb < 0) tomb = i;
         i = (i + 1) & mask;
     }
+}
+
+/* 清空索引表：只清活项占用的槽。icap 远大于 len 时逐项探测回自己的槽，
+   避免每次 clear 都 memset 峰值容量（P2 clear_peak：65536 槽的表清空后
+   反复插一项再清空，每一轮都按历史峰值清 256 KiB）。要求 itomb == 0：
+   墓碑没有登记的坐标，有墓碑时退回整表清零。槽链完整，探测必命中；
+   order 容量 >= len，清空前可以当临时数组存槽位（随后 ord_len 归零）。 */
+static void dict_index_clear_sparse(PyAdamasDict* d) {
+    int64_t mask = d->icap - 1;
+    int64_t n = 0;
+    for (int32_t e = d->head; e >= 0; e = d->entries[e].next) {
+        int64_t s = (int64_t)((uint64_t)d->entries[e].hash & (uint64_t)mask);
+        int64_t steps = 0;
+        while (d->index[s] == DICT_IDX_TOMB || dict_idx_entry(d->index[s]) != e) {
+            if (++steps > d->icap) panic_c("dict index corrupted");
+            s = (s + 1) & mask;
+        }
+        d->order[n++] = (int32_t)s;
+    }
+    for (int64_t i = 0; i < n; ++i) d->index[d->order[i]] = 0;
 }
 
 /* 重建索引表：顺着插入顺序链表扫存活项，顺带清掉墓碑。 */
@@ -1009,14 +1039,17 @@ int64_t chain_dict_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, in
        比键（它先做堆指针探测再按内容比，任何组合都不会越界解引用）。
        代价：跨种类比较是 n²，但它只发生在「两边 key_kind 不同」的罕见场景，
        同种类（绝大多数）仍走原来的哈希查表。 */
-    const int cross_kind = (b->key_kind != 3 && a->key_kind != b->key_kind);
+    /* 另外 a 是 big 键域（9）、b 是裸域（3）时也走线性比对：b 的哈希按
+       指针算，查不到同值但不同地址的 BigInt。 */
+    const int cross_kind = (b->key_kind != 3 && a->key_kind != b->key_kind) ||
+                           (a->key_kind == DICT_KEY_RAW_OR_BIG && b->key_kind == 3);
     for (int32_t i = a->head; i >= 0; i = a->entries[i].next) {
         PyAdamasDictEntry ae = a->entries[i];
         int64_t e;
         if (cross_kind) {
             e = -1;
             for (int32_t j = b->head; j >= 0; j = b->entries[j].next) {
-                if (dict_key_eq(3, ae.key, b->entries[j].key)) { e = j; break; }
+                if (dict_key_eq_cross(a, b, ae.key, b->entries[j].key)) { e = j; break; }
             }
         } else {
             e = dict_lookup(b, ae.key, dict_hash_key_inline(b, ae.key));
@@ -1050,7 +1083,9 @@ int64_t chain_set_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, int
        dict_lookup 内部的键比较都按 b 的种类解释键）。所以只有 b 的种类
        能安全解释 a 的键时才查；b 是 raw(3) 走运行期探针，安全；
        其余情况种类必须一致，否则返回 0（既不崩，也符合「种类不同必不等」）。 */
-    const int cross_kind = (b->key_kind != 3 && a->key_kind != b->key_kind);
+    /* 同 chain_dict_eq：a 是 big 键域（9）而 b 是裸域（3）时也必须线性比。 */
+    const int cross_kind = (b->key_kind != 3 && a->key_kind != b->key_kind) ||
+                           (a->key_kind == DICT_KEY_RAW_OR_BIG && b->key_kind == 3);
     for (int32_t i = a->head; i >= 0; i = a->entries[i].next) {
         int64_t k = a->entries[i].key;
         if (cross_kind) {
@@ -1058,7 +1093,7 @@ int64_t chain_set_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, int
                改成 raw(3) 模式的线性比对。 */
             int found = 0;
             for (int32_t j = b->head; j >= 0; j = b->entries[j].next)
-                if (dict_key_eq(3, k, b->entries[j].key)) { found = 1; break; }
+                if (dict_key_eq_cross(a, b, k, b->entries[j].key)) { found = 1; break; }
             if (!found) return 0;
         } else if (dict_lookup(b, k, dict_hash_key_inline(b, k)) < 0) {
             return 0;
@@ -1350,26 +1385,44 @@ void pa_dict_remove(PyAdamasDict* d, int64_t key, int64_t missing_ok) {
 int64_t pa_dict_version(PyAdamasDict* d) { return d ? d->version : 0; }
 
 void pa_dict_clear(PyAdamasDict* d) {
-    // 0.302：纯标量的 unknown dict 同样跳过链游（判定同 dict_destroy）。
-    if (!(d->key_own == 0 && d->val_own == 0) &&
-        !(d->key_own == 2 && d->val_own == 2 && !d->saw_heap)) {
-        for (int32_t i = d->head; i >= 0; i = d->entries[i].next) {
-            PyAdamasDictEntry e = d->entries[i];
-            pa_own_dec(d->key_own, e.key);
-            pa_own_dec(d->val_own, e.val);
-        }
+    if (d->len == 0 && d->itomb == 0) {
+        d->saw_heap = 0;
+        return;
     }
-    // 清空后是空表：sticky 标志归零，后续写入重新探针。
+    /* P2 clear_peak + 重入边界：先把表摘成空表，再 dec 键值引用。
+       - 稀疏时只清活项占用的索引槽；峰值容量保留（不 free/realloc），
+         大表清空后反复填一小项不会每轮 memset 整张索引。
+       - __del__ 里重入本表（读 len / 插新项）看到的是空表；新项从 nent
+         或旧空闲链取槽，不会覆盖下面遍历的旧链（next 先读再 dec）。
+       - 纯标量没有 RC 也没有回调，沿用旧快路径（nent/free_head 归零）；
+         其余保留 nent，旧项遍历完再挂空闲链，避免每次清空 O(nent) 重建。 */
+    const int no_rc = (d->key_own == 0 && d->val_own == 0) ||
+                      (d->key_own == 2 && d->val_own == 2 && !d->saw_heap);
+    const int32_t old_head = d->head;
+    if ((int64_t)d->len * 16 <= d->icap && d->itomb == 0)
+        dict_index_clear_sparse(d);
+    else
+        memset(d->index, 0, sizeof(int32_t) * (size_t)d->icap);
     d->saw_heap = 0;
     d->version++;
     d->len = 0;
     d->ord_len = 0;
-    d->nent = 0;
     d->itomb = 0;
-    d->free_head = -1;
     d->head = -1;
     d->tail = -1;
-    memset(d->index, 0, sizeof(int32_t) * (size_t)d->icap);
+    if (no_rc) {
+        d->nent = 0;
+        d->free_head = -1;
+        return;
+    }
+    for (int32_t e = old_head; e >= 0; ) {
+        int32_t next = d->entries[e].next;
+        pa_own_dec(d->key_own, d->entries[e].key);
+        pa_own_dec(d->val_own, d->entries[e].val);
+        d->entries[e].key = d->free_head;
+        d->free_head = e;
+        e = next;
+    }
 }
 
 /* `d[k] = d.get(k, def) + delta` 的融合版本。

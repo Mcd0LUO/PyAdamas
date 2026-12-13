@@ -889,15 +889,13 @@ S1 之后、S2 之前：`len("中文")==2` 但 `"中文"[0]` 仍是第一个字�
 | 游标「临时槽」 | 每个顺序迭代点分配**一对相邻 int64 槽**并取地址（`SlotAddr`），保证不被寄存器提升；运行时按 `PyAdamasStrCursor*` 读写 | `SlotAddr` 已经存在；取过地址的槽优化遍本来就不搬 |
 | 字面量 `\xNN` | str 编成 UTF-8、bytes 保持原始字节；bytes 的 `\u/\U/\N` 报错 | 设计稿 §7.4 |
 
-### 8.2 未做清单（S3）
+### 8.2 S3 进展与剩余边界
 
-- `find/index/rfind/count` 的 **start/end 参数**已按码点换算（S2 顺手做了），但
-  `re` 的 `Match.start/end/span`、`finditer/findall` 位置仍是字节下标；
-- 格式化宽度：`pa_fmt_str` / `fmt_pad` / printf 风格 `%` 宽度与精度仍按字节；
-- `re`：点号 `.` / 字符类 / 起点仍按字节步进（`re.findall(".", "中文")` 仍给 6 个
-  乱匹配）；
-- 文件 I/O：`read(n)` / `readline(size)` / `readlines(hint)` / `tell` / `seek` 的
-  文本模式单位仍是字节；`write(s)` 返回字节数；
+- `find/index/rfind/count` 的 start/end 参数和 `re` 的 `Match.start/end/span` 使用码点下标。
+  正则内部捕获区间仍以字节存储；`.`、搜索起点与空匹配推进按字符处理。字符类和定长后顾仍有字节语义限制。
+- 字符串格式化的宽度、精度和填充按码点计算，不是终端显示列宽。
+- 文本 `read(n)` / `readline(size)` / `readlines(hint)` 和 `write(s)` 返回的计数按字符；
+  `tell` / `seek` 保留位置往返语义，不能把位置当作字符下标。二进制读写仍按字节。
 - `repr()` 对不可打印 Unicode 不转 `\uNNNN`（与改动前一致）；
 - 非 ASCII 大小写映射与 Unicode 字符类别（`"中".isalpha()` 仍 `False`）；
 - `str.strip()` 默认空白仍只认 ASCII 六种。

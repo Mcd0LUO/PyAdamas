@@ -572,10 +572,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if nat_attr != "":
                 return nat_attr
             # R57 R-COV：异常值的内置属性（stage0 lower/expr_assign.cpp）：
-            # args → tuple[str]，__cause__ → Exception | None。
+            # args → tuple[str, ...]（变长），__cause__ → Exception | None。
             if is_exc_value_ty(bt2) == 1:
                 if attr == "args":
-                    return "tuple[str]"
+                    return "tuple[str, ...]"
                 if attr == "__cause__":
                     return IR_EXC_OPT
                 unsup("exception attribute ." + attr)

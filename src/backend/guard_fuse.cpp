@@ -315,7 +315,7 @@ void AsmGen::emit_guard_chain(const IRFunction& f, const GuardChainPlan& p) {
             auto it = def_idx.find(r);
             if (it != def_idx.end()) materialize(it->second);
         }
-        set_loc(in.line);
+        set_loc(in.line, in.debug_origin);
         const MOperand loc = loc_of(di);
         switch (in.op) {
             case IrOp::ConstInt:
@@ -410,7 +410,7 @@ void AsmGen::emit_guard_chain(const IRFunction& f, const GuardChainPlan& p) {
         const Block& cb = f.blocks[static_cast<size_t>(p.checks[ci])];
         const Inst& cm = cb.insts[0];
         cur_block_ = p.checks[ci];
-        set_loc(cm.line);
+        set_loc(cm.line, cm.debug_origin);
         // 先物化持久值（可能内部用掉 %rax），再物化唯一的瞬态操作数。
         for (int pass = 0; pass < 2; ++pass) {
             VReg ops[2] = {cm.a, cm.b};

@@ -62,12 +62,18 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
     }
     if (kind == 3) {
         int k = (int)l->elem_kind;
-        if (k != 0 && k != 4)
+        /* kind 3 = 未定型空表（见 pa_list_prep：首个写入才定型），对任何
+           标注元素域都合法；已定型为空表（0/4）但域不符，或非法地带着
+           元素的 kind 3，仍然拒绝。 */
+        if (k != 0 && k != 4 && !(k == 3 && l->len == 0))
             pa_raise_c("TypeError", "dynamic list element kind does not match the annotated scalar type");
         return;
     }
     if (kind == 4) {
-        if ((int)l->elem_kind != 1)
+        int k = (int)l->elem_kind;
+        /* 同上：未定型空表可直接写进 list[类/str/容器]；已定型的标量域
+           （0/4）与非空表不放行。 */
+        if (k != 1 && !(k == 3 && l->len == 0))
             pa_raise_c("TypeError", "dynamic list element kind does not match the annotated heap type");
         return;
     }

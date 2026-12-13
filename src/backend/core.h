@@ -289,8 +289,11 @@ private:
     bool frame_rec_ = false;
     // DWARF 行号：当前已发出的 .loc 行，切函数/切行时更新。
     int cur_loc_line_ = 0;
-    // 生成指令前按需要发出 .loc；line<=0 或未变化时不动。
-    void set_loc(int line);
+    // 生成指令前按需要发出 .loc；line<=0 或 (line, 来源 fi) 未变化时不动。
+    // 来源 fi 直接取 dbg_entries_ 尾项（每次写都同步 push；block.cpp 切函数
+    // 时已重置 cur_loc_line_），不再单存字段，避免 AsmGen 字段数超限。
+    // origin < 0 表示本函数自身（fi_）。
+    void set_loc(int line, int origin = -1);
     // 运行时 traceback 用的 PC → (函数, 行号) 表的一项。
     struct DbgEntry {
         std::string label;  // .LdbgN / .LdbgEndN

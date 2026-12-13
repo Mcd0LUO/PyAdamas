@@ -226,7 +226,7 @@ static void release_inlined_slots_at_returns(IRFunction& fn,
 // 克隆块，入口指令并进调用块本身——这样 O2 的跳转消除能把入口跳转、
 // 单返回块到 cont 的跳转全部折成顺序下落。
 void inline_at(IRFunction& fn, size_t bi, size_t ii, const IRFunction& callee,
-               const Inst& call, const InlineFacts& facts) {
+               const Inst& call, const InlineFacts& facts, int debug_origin) {
     const int nb = static_cast<int>(callee.blocks.size());
     const int ns = static_cast<int>(callee.slot_ty.size());
     const size_t insert_at = bi + 1;
@@ -391,6 +391,9 @@ void inline_at(IRFunction& fn, size_t bi, size_t ii, const IRFunction& callee,
         if (src.op == IrOp::LoadSlot && src.dst != kNoReg && reg_subst.contains(src.dst))
             return;
         Inst ins = src;
+        // 内联体的指令标记来源函数（嵌套时保留最内层已有标记），
+        // traceback 才能把叶帧归到被内联函数而不是调用方。
+        if (ins.debug_origin < 0) ins.debug_origin = debug_origin;
         ins.a = mv(src.a);
         ins.b = mv(src.b);
         ins.c = mv(src.c);
@@ -713,7 +716,7 @@ bool inline_calls_in_function(IRModule& m, IRFunction& fn, int fi,
                     std::fprintf(stderr, "[inline] %s -> %s (n=%d sites=%d growth=%d)\n",
                                  callee.name.c_str(), fn.name.c_str(), n, sites + 1,
                                  growth + n + 2);
-                inline_at(fn, bi, ii, callee, call, facts);
+                inline_at(fn, bi, ii, callee, call, facts, cidx);
                 growth += n + 2;
                 ++sites;
                 did = true;

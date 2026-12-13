@@ -597,6 +597,10 @@ def fn_name(m: Module, f: Func) -> str:
             i0 += 1
     if f.idx == 0:
         return "__pa_main"
+    # backend/codegen.cpp debug_display_name：lambda 合成名在 '$' 截断前
+    # 精确识别，显示 CPython 的 <lambda>；其它合成名保持旧口径。
+    if find_sub(f.irname, "$lambda_") >= 0:
+        return "<lambda>"
     # backend/codegen.cpp debug_display_name：IR 函数名在 '$' 处截断，再去掉
     # 末尾的 "_<数字>" 实例后缀（方法名因此是 <Class>_<method> 形式）。
     nm: str = f.irname
@@ -626,31 +630,9 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     if peel[0] == 0:
         o2_layout_plan(m, f)
     EMIT_BLK[0] = -1
-    # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
-    #（stage0 codegen_eh.cpp prepare_eh_plan），一个函数合成一份 LSDA 计划。
-    st.ehb = []
-    st.ehe = []
-    st.ehlp = []
-    st.ehb_seq[0] = 0
-    st.ehe_seq[0] = 0
-    st.ehlp_seq[0] = 0
-    for b in f.blocks:
-        for ins in b.insts:
-            if ins.op == "eh.begin":
-                st.ehb.append(fresh_label(st, "ehB"))
-            elif ins.op == "eh.end":
-                st.ehe.append(fresh_label(st, "ehE"))
-            elif ins.op == "eh.landing.pad":
-                st.ehlp.append(fresh_label(st, "ehLP"))
-    eh_idx: int = -1
-    if len(st.ehb) > 0:
-        if len(st.ehe) != len(st.ehb) or len(st.ehlp) != len(st.ehb):
-            fail("zero-cost EH: begin/end/landing-pad marker count mismatch")
-        eh_idx = len(st.eh_plan_func)
-        st.eh_plan_func.append(f_sym(f))
-        st.eh_plan_beg.append(st.ehb)
-        st.eh_plan_end.append(st.ehe)
-        st.eh_plan_lp.append(st.ehlp)
+    # 零开销异常（Z2-b2）：预扫 EH 标记并生成 LSDA 计划（stage0
+    # codegen_eh.cpp prepare_eh_plan；切段见 asm.py 的 eh_scan_plan）。
+    eh_idx: int = eh_scan_plan(st, f)
     emit(st, "")
     emit(st, "# ---- " + f.irname + " (" + f.ret + ") ----")
     emit(st, "\t.p2align 5")

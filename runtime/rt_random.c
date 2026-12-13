@@ -263,7 +263,9 @@ PyAdamasStr* pa_random_randbytes(int64_t n) {
 }
 
 int64_t pa_random_getrandbits(PyAdamasRandom* r, int64_t k) {
-    if (k <= 0) pa_raise_c("ValueError", "number of bits must be greater than zero");
+    /* CPython 只拒绝负数：getrandbits(0) 返回 0 且一个 32 位字都不抽
+       （mt_getrandbits 的 k<=0 分支），后续序列不推进。 */
+    if (k < 0) pa_raise_c("ValueError", "number of bits must be greater than zero");
     /* 与 CPython 同一算法、同一消耗：抽取的字数逐字对齐，所以后续序列
        不漂。PyAdamas 没有无符号/大整数，k>63 时只保留低 63 位（非负）——
        128 位的 uuid4 因此是 63 位随机（字符串仍是合法 32 位 hex，只是熵

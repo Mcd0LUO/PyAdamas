@@ -706,6 +706,11 @@ TypePtr TypeChecker::expr(Expr& e) {
                     return t_unknown();
                 }
                 TypePtr elem = t_unknown();
+                // `yield from` 表达式的值：委托生成器时是子生成器的**完成值**
+                // （Generator[Y, S, R] 的 R），不是产出值 Y；没有 R 时静态不可知。
+                // 原来一律返回 unknown，lower 又按 Y 处理，于是
+                // `r = yield from inner()` 把 return 值当成 yield 元素类型。
+                TypePtr result = t_unknown();
                 if (vt) {
                     switch (vt->kind) {
                         case TyKind::Unknown:
@@ -713,6 +718,9 @@ TypePtr TypeChecker::expr(Expr& e) {
                             break;
                         case TyKind::Generator:
                             elem = vt->sub.empty() ? t_unknown() : vt->sub[0];
+                            if (vt->sub.size() > 2 && vt->sub[2] &&
+                                vt->sub[2]->kind != TyKind::Unknown)
+                                result = vt->sub[2];
                             break;
                         case TyKind::List:
                         case TyKind::Tuple:
@@ -746,7 +754,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                     }
                 }
                 if (yields_) yields_->push_back(elem);
-                return t_unknown();
+                return result;
             }
             case ExprKind::Comprehension:
                 return t_unknown();
