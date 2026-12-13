@@ -440,7 +440,8 @@ POST_SPLIT_EDITS = {
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
                "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
-               "c2c80446fa96f042"),
+               "R74 P0-a: 类装饰器类对象绑定顺序（classdeco 全局先绑类对象、装饰器链结果存 class 全局；139/class_decorator_name 输出==C++）+ 局部容器洞显式 list[object]/Any/unknown 元素不按使用点证据细化（下推 infer2 候选排除 + 切片赋值元素证据取右值元素类型；204/188/487/list_self_ref_rc/inline_dict_smoke 输出==C++，204 IR+asm 逐字节）+ canonical 572/572 不变",
+               "a7d99ea028c66f71"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
