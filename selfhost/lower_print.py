@@ -75,6 +75,11 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         elif aty == "bytes":
             # stage0 print_value：bytes → pa_print_bytes(v)。
             e_call_rt_void(m, f, "pa_print_bytes", [v])
+        elif aty[0:5] == "type[":
+            # R71 B06：类对象打印 = pa_class_repr（stage0 print_value ClassObj 分支）。
+            cs0: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [v])
+            rc_temp_push_borrowed(m, f, cs0)
+            e_call_rt_void(m, f, "pa_print_str", [cs0])
         elif aty == "unknown" or ty_union_domain(aty) == 1:
             # R48：unknown 域动态打印（stage0 print_value 的 pa_print_any）。
             e_call_rt_void(m, f, "pa_print_any", [v])

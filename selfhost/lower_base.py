@@ -192,6 +192,9 @@ class Cls:
         self.class_attrs: list[str] = []
         self.class_attr_tys: list[str] = []
         self.class_attr_gis: list[int] = []
+        # R71 B06：类对象值模型。dec_nodes = 类装饰器表达式（stage0
+        # need_class_obj 的装饰器分支；类定义点从下到上应用）。
+        self.dec_nodes: list[Node] = []
         # 继承后的方法查找表：base 的已解析项 + 本类覆盖项。lk_own 指向声明类
         # methods 里的下标，lk_owner 是声明类在 CLASSES 里的下标（直接调用用）。
         self.lk_names: list[str] = []

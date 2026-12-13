@@ -159,6 +159,12 @@
                 unsup("time." + attr)
             # R60 cov-class：类名接收者（`C.x`）在降级期分流（stage0
             # is_class_receiver 同口径：类名不是可求值的值）。
+            # R71 B06：类对象值（type[C]）的 __name__ → pa_class_name_any。
+            if class_val_ty(m, env, n.kids[0]) != "" and attr == "__name__":
+                rvg0: int = gen_expr(m, f, env, n.kids[0])
+                svg0: int = e_call_rt(m, f, "pa_class_name_any", IR_STR, [rvg0])
+                rc_temp_push_borrowed(m, f, svg0)
+                return svg0
             rc3: Node = n.kids[0]
             if rc3.kind == "LEAF" and rc3.head[0:5] == "Name(":
                 cn3: str = head_args(rc3.head)

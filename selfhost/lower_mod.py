@@ -423,6 +423,103 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             e_jump(m, f, end)
     fn_switch(f, end)
 
+# ── R71 B06：类对象值模型（stage0 need_class_obj / ClassObj 值面）──────────
+def cls_val_used_list(ns: list[Node], cname: str) -> int:
+    i: int = 0
+    while i < len(ns):
+        if cls_val_used(ns[i], cname) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def cls_val_used(n: Node, cname: str) -> int:
+    # 类名在**值位置**出现 = stage0 typecheck 的 value_used（need_class_obj）。
+    # 跳过注解组（类型注解里的类名不是值）与 class 的基类表（cls_used_as_base 口径）。
+    if n.kind == "LEAF" and n.head == "Name(" + cname + ")":
+        return 1
+    if n.kind == "CLASSDEF":
+        return cls_val_used_list(grp(n, "body:"), cname)
+    i: int = 0
+    while i < len(n.groups):
+        lab: str = n.groups[i].label
+        if lab[0:11] == "annotation:" or lab[0:8] == "returns:":
+            i += 1
+            continue
+        if cls_val_used_list(n.groups[i].kids, cname) == 1:
+            return 1
+        i += 1
+    return cls_val_used_list(n.kids, cname)
+
+
+def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # 类装饰器：stage0 class_lower 的 need_class_obj 分支——类对象构造后按
+    # 从下到上顺序调用装饰器，结果经隐藏全局 __pyadamas$classdeco$C 回写类值。
+    cn: str = head_args(n.head)
+    ci0: int = cls_find(cn)
+    if ci0 < 0 or len(CLASSES[ci0].dec_nodes) == 0:
+        return
+    cgi: int = gfind(m, "__pyadamas$class$" + cn)
+    if cgi < 0:
+        unsup("class global missing: " + cn)
+    dgi: int = gadd(m, "__pyadamas$classdeco$" + cn, "unknown")
+    decs: list[Node] = CLASSES[ci0].dec_nodes
+    i: int = len(decs) - 1
+    while i >= 0:
+        dn: Node = decs[i]
+        fi: int = -1
+        if dn.kind == "LEAF" and dn.head[0:5] == "Name(":
+            fi = fn_find(m, head_args(dn.head))
+        if fi <= 0:
+            unsup("class decorator must be a module-level function")
+        # stage0 逐个求值装饰器表达式（加载函数值；call.direct 后该 vreg 不再用）。
+        gen_expr(m, f, env, dn)
+        arg0: int = e_load_global(m, f, dgi, "unknown")
+        rty: str = "unknown"
+        if fi - 1 < len(m.fn_rets) and m.fn_rets[fi - 1] != "":
+            rty = m.fn_rets[fi - 1]
+        res: int = e_call_direct(m, f, m.fn_expected[fi - 1], rty, [arg0])
+        rc_temp_push_unknown(m, f, res)
+        store_global_src(m, f, dgi, res, "unknown")
+        i -= 1
+    val: int = e_load_global(m, f, dgi, "unknown")
+    store_global_src(m, f, cgi, val, "unknown")
+
+
+def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
+    # R71 B06：表达式静态类型是类对象值（type[C]）时返回该文本；否则 ""。
+    # 只对安全的接收者形态求类型（Name 的类名/局部槽/全局），不做未知名字求值。
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nm: str = head_args(n.head)
+        if cls_find(nm) >= 0 and gfind(m, "__pyadamas$class$" + nm) >= 0:
+            return "type[" + nm + "]"
+        t: str = ""
+        vi: int = env.find(nm)
+        if vi >= 0:
+            t = env.tys[vi]
+        else:
+            gi: int = gfind(m, nm)
+            if gi >= 0:
+                t = m.globals_t[gi]
+        if t != "":
+            t = ty_opt_strip(t)
+            if t[0:5] == "type[":
+                return t
+    return ""
+
+
+def class_ref_name(m: IrMod, env: Env, n: Node) -> str:
+    # R71 B06：issubclass 目标的用户类名（静态类名或类对象值）；"" = 非用户类。
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nm: str = head_args(n.head)
+        if cls_find(nm) >= 0:
+            return nm
+    cvt: str = class_val_ty(m, env, n)
+    if cvt != "":
+        return cvt[5:len(cvt) - 1]
+    return ""
+
+
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 语句级临时栈水位（stage0 lower/stmt.cpp）：先分配 mark vreg；语句结束若
     # 临时栈净 push 数变了才发 %m = call.rt pa_rc_mark() + cleanup(m)，否则删。
@@ -879,6 +976,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     if k == "CLASSDEF":
         gen_classdef(m, f, env, n)
+        gen_class_decos(m, f, env, n)
         return
     unsup("statement kind " + k)
 

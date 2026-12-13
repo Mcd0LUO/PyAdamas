@@ -94,6 +94,12 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             cai2: int = cb_attr_find(m, nm)
             if cai2 >= 0:
                 return e_load_global(m, f, m.cb_attr_gis[cai2], m.cb_attr_tys[cai2])
+            # R71 B06：类名在值位置 → 类定义点写好的运行期类对象单例。
+            if cls_find(nm) >= 0:
+                cgi2: int = gfind(m, "__pyadamas$class$" + nm)
+                if cgi2 < 0:
+                    unsup("class value not modeled: " + nm)
+                return e_load_global(m, f, cgi2, "type[" + nm + "]")
             gi: int = gfind(m, nm)
             if gi >= 0:
                 return e_load_global(m, f, gi, m.globals_t[gi])

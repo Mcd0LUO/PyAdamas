@@ -109,6 +109,10 @@ GENERIC_RTS.append("pa_str_eq_unknown")
 # R60 cov-eq：str/bytes 的 % 格式化（stage0 RtFn::StrPercentFormat，4 实参：
 # pat、实参 list/tuple、元素描述串、bytes 标志；返回新堆 str/bytes）。
 GENERIC_RTS.append("pa_percent_format")
+# R71 B06：类对象值面 —— 类名/类 repr 的普通 ABI 直调（stage0 RtFn::
+# ClassNameAny / ClassRepr；%rdi 实参、%rax 返回 str*）。
+GENERIC_RTS.append("pa_class_name_any")
+GENERIC_RTS.append("pa_class_repr")
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +

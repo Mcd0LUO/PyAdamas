@@ -374,8 +374,13 @@ POST_SPLIT_EDITS = {
                "FuncInfo.ret=null：IRFunction.ret（ABI）=unknown、类型文本/调用点类型=None"
                "（IrMod.fn_ret_null 标记 + infer_returns_mod/gen_finalize_y/fn_fty 三处口径）；"
                "另：inc_params 的 unknown 域判定纳入显式联合（TyKind::Unknown）；"
-               "262 IR+asm 逐字节、corpus IR 341->342",
-               "2bfa1d6735aff0bb"),
+              "262 IR+asm 逐字节、corpus IR 341->342",
+               "R71 B06: 类对象值模型 —— need_class_obj（类名值位置 cls_val_used）、"
+               "class 装饰器应用（gen_class_decos/__pyadamas$classdeco$）、ClassObj 值面"
+               "（type[C] 槽/全局签名、__name__→pa_class_name_any、print/str/repr→"
+               "pa_class_repr、类值构造、类目标 isinstance/issubclass 折叠；"
+               "lower_call 尾段切至 lower_call_a 保 <=1200 行）；accepted 423->425",
+               "e09c56ec8e34f856"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
