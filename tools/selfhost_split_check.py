@@ -683,7 +683,10 @@ POST_SPLIT_EDITS = {
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
                "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
-               "6adeb1a26fe909e4"),
+               "R74 P0 optional_numeric_convert: pa_complex_new 按 stage0 GenRtF2 编组"
+               "（两个 double 实参进 %xmm0/%xmm1，返回 complex* 在 %rax）；此前只注册"
+               "GENERIC_RTS 走整型 ABI -> complex 构造值错（(2+0j) 变 5.99e-315j）",
+               "638deb82ddea022d"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
