@@ -557,7 +557,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         if fuse_code == 0 and o2_ord_fuse(st, f, b, i) == 1:
             i += 2
             continue
-        set_loc(st, f, ins.line)
+        set_loc(st, f, ins.line, ins.origin)
         comment(st, ins.text)
         o_start: int = len(st.out)
         gen_inst(st, m, f, ins)
@@ -646,6 +646,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, sym + ":")
     emit(st, "\t.cfi_startproc")
     st.cur_loc = 0
+    st.cur_fi = -1
     if eh_idx >= 0:
         # personality / LSDA 必须落在 .cfi_startproc 与 .cfi_endproc 之间；
         # 空计划（老 setjmp 路径函数）一个字节不发。

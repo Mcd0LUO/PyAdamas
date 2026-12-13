@@ -121,7 +121,9 @@ POST_SPLIT_EDITS = {
                      "R69 IRHANDOFF 翻默认（A1 生产路径）：IRHANDOFF_ON 默认 0->1，"
                      "PYADAMAS_IR_HANDOFF=0 回退旧文本路径；CANON_IR_TEXT 保持默认 1（.ir 仍落盘）；"
                      "CANON_IR_TEXT=0 为生产形态 A2。默认路径产物与回退路径逐字节相同",
-                     "00d08fd07e489099"),
+                     "R72 M4 debug_origin：pc_irfast 的 Inst 构造点显式传 origin=-1"
+                     "（asm 侧由 opt 管线进程内池回填；IR 文本不可见）",
+                     "95a2ee47a80d7513"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -581,7 +583,13 @@ POST_SPLIT_EDITS = {
                "（type[C] 值面 print/str/repr/__name__ 与 isinstance 类目标）；"
                "accepted 423->425",
                "运行时审计：嵌套 EH 按栈配对切分 LSDA 区间，保留 lambda 调试名",
-               "fabc8c580a1f73e5"),
+               "R72 M4 debug_origin 交接：IRInst.origin 字段 + opt_inline 克隆传播 + "
+               "unr_inst/rot_clone_inst 保留 + 末次 emit 前进程内池登记（ir_optmeta）+ "
+               "asm_analysis.attach_dbg_origins 消费 + set_loc 去重按 (line, origin)、"
+               "表项 .Lfnname 引 origin（asm.py）；origin 为 dataclass 必需字段（自举 dataclass"
+               "展开只收字面量默认值），Inst 构造点显式传 -1；canonical -O0 零调用产物逐字节不变；"
+               "M4 278/572 -> 567/572（99.1%，零新增失配）",
+               "4017a255fe8c21d9"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

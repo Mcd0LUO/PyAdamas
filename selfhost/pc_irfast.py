@@ -162,7 +162,7 @@ def irf_index_set_store(raw: str, typ: str, line: int) -> Inst:
         uses2.append(parse_vreg(r2[:lb]))
         uses2.append(parse_vreg(r2[lb + 1:rb]))
         uses2.append(val)
-        return Inst(raw, "index.set", -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line)
+        return Inst(raw, "index.set", -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     if raw[0:20] == "index.set.unchecked ":
         r2u: str = raw[20:]
         lbu: int = r2u.find("[")
@@ -177,9 +177,9 @@ def irf_index_set_store(raw: str, typ: str, line: int) -> Inst:
         usesu.append(parse_vreg(r2u[:lbu]))
         usesu.append(parse_vreg(r2u[lbu + 1:rbu]))
         usesu.append(valu)
-        return Inst(raw, "index.set.unchecked", -1, usesu, -1, -1, 0, -1, -1, "", -1, typ, line)
+        return Inst(raw, "index.set.unchecked", -1, usesu, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     fail("bad index.set: " + raw)
-    return Inst(raw, "index.set", -1, [], -1, -1, 0, -1, -1, "", -1, typ, line)
+    return Inst(raw, "index.set", -1, [], -1, -1, 0, -1, -1, "", -1, typ, line, -1)
 
 
 def irf_field_set_store(raw: str, typ: str, line: int) -> Inst:
@@ -196,7 +196,7 @@ def irf_field_set_store(raw: str, typ: str, line: int) -> Inst:
     usesf.append(parse_vreg(lhs[:plf]))
     usesf.append(parse_vreg(f2[eqf + 3:]))
     return Inst(raw, "field.set", -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
-                "", -1, typ, line)
+                "", -1, typ, line, -1)
 
 
 def irf_inst(raw: str, typ: str, line: int) -> Inst:
@@ -256,7 +256,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
                 while pi < len(parts):
                     uses.append(parse_vreg(irf_trim_ws(parts[pi])))
                     pi += 1
-            return Inst(raw, opn, dst, uses, -1, -1, 0, -1, -1, "", -1, typ, line)
+            return Inst(raw, opn, dst, uses, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     oc: str = op[0]
     if oc == "l":
         if op == "load.slot":
@@ -483,7 +483,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             fail("unsupported IR op: " + body)
     else:
         fail("unsupported IR op: " + body)
-    return Inst(raw, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
+    return Inst(raw, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line, -1)
 
 
 def irf_slots(rest3: str) -> list[str]:

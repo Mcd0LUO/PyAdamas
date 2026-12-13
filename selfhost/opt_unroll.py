@@ -111,8 +111,7 @@ class UnrPlan:
 
 
 # i64 回绕（C++ int64_t）：用「低 63 位 + 第 63 位」构造，两种运行时一致 ——
-# 编译版 pa 的 int 本就是 i64（加减乘原生回绕），plain Python 是任意精度；显式回绕
-# 让同一份源码在两边得到逐位相同的常量值。
+# 编译版 pa 的 int 本就是 i64（加减乘原生回绕），plain Python 是任意精度；显式回绕让同一份源码在两边得到逐位相同的常量值。
 def unr_wrap64(x: int) -> int:
     lo: int = x & 9223372036854775807
     hi: int = (x >> 63) & 1
@@ -163,7 +162,7 @@ def unr_cond(kind: str, cur: int, bound: int) -> int:
     return 0
 
 
-def unr_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int) -> IRInst:
+def unr_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int, origin: int = -1) -> IRInst:
     ins: IRInst = IRInst()
     ins.dst = dst
     ins.dash = dash
@@ -171,6 +170,8 @@ def unr_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int) -> IR
     ins.args = args
     ins.typ = typ
     ins.line = line
+    # R72 M4：C++ unroll 的 `Inst in = s` 拷贝保留 debug_origin（IV 装载改 const 也保留）。
+    ins.origin = origin
     ins.uses = ir_vregs_in(args)
     return ins
 
@@ -1000,7 +1001,7 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
                     if d2 >= 0 and d2 < nv_orig:
                         if vm[d2] >= 0:
                             d2 = vm[d2]
-                    out_insts.append(unr_inst("const.int", d2, 0, str(pl.vals[k]), s.typ, s.line))
+                    out_insts.append(unr_inst("const.int", d2, 0, str(pl.vals[k]), s.typ, s.line, s.origin))
                     continue
                 ins: IRInst = ir_inst_clone(s)
                 if ins.dst >= 0 and ins.dst < nv_orig:

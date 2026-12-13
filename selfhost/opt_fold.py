@@ -745,6 +745,7 @@ def opt_chain_text(text: str, spec: str) -> str:
                 raise ValueError("unknown pa opt pass in chain: " + p)
             ir_run_pass(m, p)
         i += 1
+    ir_dbg_origin_record(m)
     return ir_emit_text(m)
 
 
@@ -757,6 +758,7 @@ def opt_pipeline_text(text: str) -> str:
     opt_pass_licm(m)
     opt_pass_ilv(m)
     opt_pass_bce(m)
+    ir_dbg_origin_record(m)
     return ir_emit_text(m)
 
 

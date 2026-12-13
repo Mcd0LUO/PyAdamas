@@ -3,7 +3,27 @@
 # 顺序契约：asm_sort.py → asm_analysis.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+# R72 M4：把 --opt 管线交接的指令 debug_origin 池按 (函数, 发射顺序) 贴到 asm 指令。
+# 池由 ir_dbg_origin_record 在末次 emit 前登记（IR 文本不可见）；-O0/无 opt 时池为空。
+def attach_dbg_origins(m: Module, f: Func) -> None:
+    pool: list[list[int]] = ir_dbg_origin_pool()
+    if len(pool) == 0:
+        return
+    if f.idx < 0 or f.idx >= len(pool):
+        fail("dbg origin pool: bad func index " + str(f.idx))
+    one: list[int] = pool[f.idx]
+    n: int = 0
+    for b in f.blocks:
+        for ins in b.insts:
+            if n >= len(one):
+                fail("dbg origin pool: func " + str(f.idx) + " too few entries")
+            ins.origin = one[n]
+            n += 1
+    if n != len(one):
+        fail("dbg origin pool: func " + str(f.idx) + " extra entries")
+
 def analyze_func(m: Module, f: Func) -> None:
+    attach_dbg_origins(m, f)
     # R57 T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
     # R51：P3 shadow tag 门控（模块级，首次调用时算一次）。
     tags_on(m)
@@ -729,15 +749,24 @@ def move_to(st: EmitState, dst: str, src: str) -> None:
 def comment(st: EmitState, s: str) -> None:
     emit(st, "\t# " + s)
 
-def set_loc(st: EmitState, f: Func, line: int) -> None:
-    if line <= 0 or line == st.cur_loc:
+def set_loc(st: EmitState, f: Func, line: int, origin: int) -> None:
+    # stage0 backend/ops.cpp set_loc 同口径：来源 fi 取 origin（<0 = 本函数），
+    # 去重键 = (line, fi)；表项 fi 也写 origin（内联体归因到被内联函数）。
+    if line <= 0:
+        return
+    fi: int = f.idx
+    if origin >= 0:
+        fi = origin
+    if line == st.cur_loc and fi == st.cur_fi:
         return
     st.cur_loc = line
+    st.cur_fi = fi
     lab: str = ".Ldbg" + str(st.dbgseq[0])
     st.dbgseq[0] += 1
     emit(st, lab + ":")
     emit(st, "\t.loc 1 " + str(line))
     st.rec_fn.append(f.idx)
+    st.rec_origin.append(fi)
     st.rec_label.append(lab)
     st.rec_line.append(line)
 

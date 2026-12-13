@@ -79,6 +79,9 @@ class Inst:
     func: int
     typ: str
     line: int
+    # R72 M4：内联来源函数下标（IR 文本不可见，由 opt 管线进程内池交接；-1 = 本函数）。
+    # 必须显式给（dataclass 字段默认值在自举 dataclass 展开里只收字面量，-1 是非字面量）。
+    origin: int
 
 
 class Block:
@@ -301,9 +304,11 @@ class EmitState:
         self.eh_plan_end: list[list[str]] = []
         self.eh_plan_lp: list[list[str]] = []
         self.rec_fn: list[int] = []
+        self.rec_origin: list[int] = []
         self.rec_label: list[str] = []
         self.rec_line: list[int] = []
         self.cur_loc: int = 0
+        self.cur_fi: int = -1
         self.dst_loc: str = ""
         self.cur_pos: int = 0
         # R60 T-SPEED：块内 vreg 状态改「世代戳」惰性失效——emit_block 每块只

@@ -1090,7 +1090,7 @@ def emit_module(m: Module) -> list[str]:
         while ri < len(st.rec_fn):
             if st.rec_fn[ri] == fi:
                 emit(st, q(st.rec_label[ri]))
-                emit(st, q(".Lfnname" + str(fi)))
+                emit(st, q(".Lfnname" + str(st.rec_origin[ri])))
                 emit(st, "\t.long " + str(st.rec_line[ri]))
                 emit(st, "\t.long 0")
             ri += 1
