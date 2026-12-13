@@ -18,7 +18,7 @@
 #   L5_full.py / seed / rt.o（+ rt_asan.o，若 stage0 同目录存在）/ manifest.json
 #   --verify 追加：P1.s / P2.s / stage2 / stage3
 #
-# R72 CLI（docs/arch/164-r72-selfhost-cli.md）：seed 同时是用户前端（build/run/asm/
+# R72 CLI（docs/arch/166-r72-selfhost-cli.md）：seed 同时是用户前端（build/run/asm/
 # check/deps/--help）；rt.o 放在 seed 同目录后 `seed build/run` 默认可定位运行时。
 #
 # 用法：bash tools/selfhost_seed.sh [--dry-run|--verify] [选项]

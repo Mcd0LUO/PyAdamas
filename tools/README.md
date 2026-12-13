@@ -152,7 +152,7 @@ bash tools/selfhost_seed.sh --verify --no-rebuild  # 复用已有 L5/seed 直接
   `seed --help` / `seed deps --json`（自举前端默认经编译器同目录定位运行时对象）。
 - 判据：seed = stage0 -O2 编 L5（即 `bootstrap_fixedpoint2.sh` 的 stage1）；`--verify` 断言 P1==P2（asm 逐字节）
   + stage2==stage3（二进制逐字节），与 bfp2 主/次判据同口径。
-- R72 起 seed 同时是用户前端（`build/run/asm/check/deps/--help`；见 `docs/arch/164-r72-selfhost-cli.md`）。
+- R72 起 seed 同时是用户前端（`build/run/asm/check/deps/--help`；见 `docs/arch/166-r72-selfhost-cli.md`）。
 - manifest 记录 stage0/rt.o/L5/seed/P1/P2/stage2/stage3 的 sha256、版本、host、命令；L5 绝对路径进产物
   （跨机器复现需固定路径，见文档 §6）。
 - 退出码：0 成功/固定点成立；1 校验失败；2 环境/参数/构建错误。
@@ -236,7 +236,7 @@ python3 tools/selfhost_fallback_matrix.py summary  --work build/r72-fallback
 
 ## selfhost_cli_e2e.py —— 自举前端用户 CLI 端到端验收（R72）
 
-口径见 `docs/arch/164-r72-selfhost-cli.md`。对 seed（stage0 编 L5 得到的自举二进制）验证用户 CLI：
+口径见 `docs/arch/166-r72-selfhost-cli.md`。对 seed（stage0 编 L5 得到的自举二进制）验证用户 CLI：
 accepted 子集（tests/run 中 seed canonical 接受）`asm/build/run` 的 stdout/rc 与 C++ stage0 `build -O0`
 产物逐字节一致；rejected 子集 `check/build/run` 必须非零退出且有诊断；`deps --json` 可 `json.loads`；
 `--help`/`--version`/未知选项/`-O2` fail-closed/`--asan` 元检查。纯 Python stdlib 模块 import 的用例

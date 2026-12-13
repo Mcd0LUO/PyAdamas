@@ -6,7 +6,7 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 #
-# R72 CLI（docs/arch/164-r72-selfhost-cli.md）：让 seed（stage0 编 L5 得到的自举二进制）
+# R72 CLI（docs/arch/166-r72-selfhost-cli.md）：让 seed（stage0 编 L5 得到的自举二进制）
 # 能当 pyadamas 前端用：
 #   build [-O0] [-o out] [--asan] <src.py>    canonical 发射 .s -> as/cc 链出可执行
 #   run   [-O0] [--asan] <src.py> [args...]   编译到临时目录 -> 执行 -> 透传返回码
