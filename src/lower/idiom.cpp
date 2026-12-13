@@ -72,7 +72,8 @@ bool Lowerer::lower_copy_range_idiom(For& f, Call& c) {
     // ── 发射 ─────────────────────────────────────────────────
     // 求值顺序与循环一致：range 实参先算，dst/src 在「体」里才读。
     VReg lo = c.args.size() >= 2 ? expr(*c.args[0]) : const_int(0);
-    VReg hi = expr(*c.args.back());
+    // 三实参形式末项是已验证的常量步长，终点仍是第二项。
+    VReg hi = expr(*c.args[c.args.size() == 1 ? 0 : 1]);
     VReg dv = expr(dst);
     VReg sv = expr(src);
     // heap 参数 = 源元素静态种类，和 append 降级点的 heap_arg 同口径

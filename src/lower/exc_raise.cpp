@@ -10,98 +10,50 @@ namespace pyadamas {
 // exc_raise.cpp —— raise 降级（0.791 从 exc.cpp 拆出）
 
 void Lowerer::lower_raise(Raise& r) {
-    // raise 是退出路径，和 return / break / continue 一样必须先跑完活跃清理
-    // （except 块的 ExcDone、with 的 __exit__、finally 等）。
-    //
-    // 原来这里直接 call_void(Reraise) 就 return 了 —— 于是 `except ...: raise`
-    // 跳过 ExcDone，pa_exc_accept_value 压的 PyAdamasExcSave 节点永远不释放。
-    // ASan 实测 32_exception_value 泄漏 16 字节（正好 sizeof(PyAdamasExcSave)），
-    // 运行时计数也印证：accept=6 done=5 reraise=0。
+    // 显式和隐式异常都由保护区展开；在 raise 处抢跑 finally 会跳过内层匹配。
     if (!r.exc) {
         if (r.cause) {
             err(r.line, r.col, "'raise from' requires an exception");
             return;
         }
-        // **不能在这里跑 emit_cleanup_exits**：裸 `raise` 重抛的正是
-        // `current_exc`，而清理项里的 ExcDone 会把它 free 掉，于是运行时
-        // 报 "No active exception to reraise"（实测 119_gen_except_suspend）。
-        //
-        // save 节点的释放交给 pa_exc_reraise 自己在 longjmp 前做 ——
-        // 那里能安全地恢复 current_exc 到外层值。
-        //
-        // 但 handler 体里登记的内联 finally 体还是要跑（`except E: raise` 也要
-        // 走 finally，CPython 如此）。只跑 FinallyBody，绝不碰 ExcDone ——
-        // 前者不涉及 current_exc，后者会把它 free 掉。
-        int inner_fin = -1;
-        for (size_t i = 0; i < st_->cleanups.size(); ++i)
-            if (st_->cleanups[i].kind == FuncCtx::Cleanup::Kind::FinallyBody)
-                inner_fin = static_cast<int>(i);
-        if (inner_fin >= 0) {
-            const size_t idx = static_cast<size_t>(inner_fin);
-            auto* fbody = st_->cleanups[idx].body;
-            if (fbody) {
-                auto saved = st_->cleanups;
-                st_->cleanups.resize(idx);
-                stmts(*fbody);
-                st_->cleanups = std::move(saved);
-            }
-        }
         call_void(raise_rt(RtFn::Reraise), {});
         return;
     }
-    // 显式 `raise X` 在 **except/handler 体里**要先跑一遍待处理的 finally 体。
-    //
-    // 结构化的 finally 只覆盖「try 保护区里抛出来」的情况：进入 handler 时
-    // 已经 pa_eh_leave 出了保护区，handler 体里再 raise 就不会经过本 try 的
-    // landing pad 了。所以 handler 体降级时会给 `Cleanup::FinallyBody` 登记一份
-    // 内联的 finally 体（return/break/continue 靠它跑），raise 也必须用它，
-    // 否则 `except E: raise OtherError()` 会跳过 finally。
-    //
-    // 只在「确实登记了 FinallyBody」时才跑：普通 try 体里的 raise 由结构化
-    // 展开自己跑 finally，这里再跑一次就会打印两遍（实测过）。
-    // 只跑到**最内层那一份** FinallyBody 为止：更外层的 try 还在保护区里，
-    // 它们的 finally 会由结构化展开自己跑，这里顺手跑掉就会打印两遍
-    // （嵌套形态实测过：C-outer-fin 出现两次）。
-    int inner_fin = -1;
-    for (size_t i = 0; i < st_->cleanups.size(); ++i)
-        if (st_->cleanups[i].kind == FuncCtx::Cleanup::Kind::FinallyBody)
-            inner_fin = static_cast<int>(i);
-    if (inner_fin >= 0) emit_cleanup_exits(static_cast<size_t>(inner_fin));
 
-    VReg cause = kNoReg;
-    if (r.cause) {
+    // 先求异常对象，再求 cause；任一表达式抛出时都由同一条展开路径处理。
+    auto lower_cause = [&]() -> VReg {
+        if (!r.cause) return const_int(0);
         TypePtr ct = tc_.type_of(r.cause.get());
-        if (ct && ct->kind == TyKind::None) {
-            cause = const_int(0);
-        } else {
-            cause = expr(*r.cause);
-            // pass-only 自定义异常类实例静态类型是 Class，但这里的 expr()
-            // 走异常构造器路径，产出扁平异常值（PyAdamasExcValue），可直接
-            // 作为 cause。富异常实例没有扁平值表示，维持原诊断。
-            bool flat_exc = ct && ct->kind == TyKind::Class && ct->cls &&
-                            ct->cls->is_exception_class && !ct->cls->is_rich_exception;
-            if (!ct || (ct->kind != TyKind::Exception && ct->kind != TyKind::Unknown &&
-                        !flat_exc))
-                err(r.cause->line, r.cause->col,
-                    "raise from requires an exception or None");
-        }
-    }
+        VReg cause = expr(*r.cause);
+        // 显式 None 清除旧 cause，不能与省略 from（保留）混用。
+        if (ct && ct->kind == TyKind::None) return const_int(1);
+        bool flat_exc = ct && ct->kind == TyKind::Class && ct->cls &&
+                        ct->cls->is_exception_class && !ct->cls->is_rich_exception;
+        if (!ct || (ct->kind != TyKind::Exception && ct->kind != TyKind::Unknown &&
+                    !flat_exc))
+            err(r.cause->line, r.cause->col, "raise from requires an exception or None");
+        return cause;
+    };
     TypePtr xt = tc_.type_of(r.exc.get());
 
     // 富异常（自定义异常类有字段/方法）：构造真实例后抛实例。
-
     if (xt && xt->kind == TyKind::Class && xt->cls && xt->cls->is_rich_exception) {
-
         VReg inst = expr(*r.exc);
-
+        if (r.cause) (void)lower_cause();
         call_void(RtFn::RaiseInstance, {inst, const_str(xt->cls->name)});
         return;
-
     }
 
-    if (xt && xt->kind == TyKind::Exception) {
+    // pass-only 实例和类名的静态类型都可能是 Class。裸类名、直接构造
+    // （包括 lib.Error(...)）仍走以下按注册名抛出路径；实例变量则传值。
+    std::string type;
+    Expr& e = *r.exc;
+    Expr& ctor_name = e.kind == ExprKind::Call ? *static_cast<Call&>(e).func : e;
+    const bool flat_value = xt && xt->kind == TyKind::Class && xt->cls &&
+                            xt->cls->is_exception_class && !exc_type_name(ctor_name, type);
+    if ((xt && xt->kind == TyKind::Exception) || flat_value) {
         VReg v = expr(*r.exc);
-        call_void(raise_rt(RtFn::RaiseValueFrom), {v, cause == kNoReg ? const_int(0) : cause});
+        call_void(raise_rt(RtFn::RaiseValueFrom), {v, lower_cause()});
         return;
     }
     // P4（lang_gaps）：异常类对象值当 raise 目标（E = ValueError; raise E）。
@@ -121,7 +73,7 @@ void Lowerer::lower_raise(Raise& r) {
             mk.args = {cls, const_int(0)};
             std::string en = inner->kind == TyKind::Exception ? inner->name : icls->name;
             VReg v = def_heap(mk_exception(en), std::move(mk));
-            call_void(raise_rt(RtFn::RaiseValueFrom), {v, cause == kNoReg ? const_int(0) : cause});
+            call_void(raise_rt(RtFn::RaiseValueFrom), {v, lower_cause()});
             return;
         }
         if (icls && icls->is_exception_class && icls->is_rich_exception &&
@@ -132,13 +84,12 @@ void Lowerer::lower_raise(Raise& r) {
             ctor.col = r.col;
             ctor.func = std::make_unique<Name>(icls->name);
             VReg inst = lower_construct(ctor, class_state_.classes_[icls->name]);
+            if (r.cause) (void)lower_cause();
             call_void(RtFn::RaiseInstance, {inst, const_str(icls->name)});
             return;
         }
     }
-    std::string type;
     VReg msg = kNoReg;
-    Expr& e = *r.exc;
     if (e.kind == ExprKind::Name) {
         if (!exc_type_name(e, type)) {
             err(e.line, e.col, "raise requires an exception name or instance");
@@ -182,7 +133,16 @@ void Lowerer::lower_raise(Raise& r) {
                 retain_elem(sm, 1);
                 call_void(RtFn::ListAppend, {arglist, sm, const_int(1)});
             }
-            call_void(RtFn::RaiseArgs, {const_str(type), arglist});
+            if (r.cause) {
+                Inst in;
+                in.op = IrOp::CallRt;
+                in.imm = static_cast<int64_t>(RtFn::ExcValueNewArgs);
+                in.args = {const_str(type), arglist};
+                VReg v = def_heap(mk_exception(type), std::move(in));
+                call_void(raise_rt(RtFn::RaiseValueFrom), {v, lower_cause()});
+            } else {
+                call_void(RtFn::RaiseArgs, {const_str(type), arglist});
+            }
             return;
         }
         if (!c.args.empty()) {
@@ -201,14 +161,14 @@ void Lowerer::lower_raise(Raise& r) {
         err(e.line, e.col, "raise requires a built-in exception name");
         return;
     }
-    if (msg == kNoReg) msg = const_str("");
-    if (cause != kNoReg) {
+    if (msg == kNoReg) msg = const_int(0);
+    if (r.cause) {
         Inst in;
         in.op = IrOp::CallRt;
         in.imm = static_cast<int64_t>(RtFn::ExcValueNew);
-        in.args = {const_str(type), const_int(0)};
+        in.args = {const_str(type), msg};
         VReg v = def_heap(mk_exception(type), std::move(in));
-        call_void(raise_rt(RtFn::RaiseValueFrom), {v, cause});
+        call_void(raise_rt(RtFn::RaiseValueFrom), {v, lower_cause()});
         return;
     }
     call_void(raise_rt(RtFn::Raise), {const_str(type), msg});

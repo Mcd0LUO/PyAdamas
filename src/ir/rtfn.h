@@ -767,7 +767,7 @@ enum class RtFn : uint16_t {
     FloatFromHex,          // (str*) -> f64  float.fromhex()
     BytesFromHex,          // (str*) -> str*  bytes.fromhex()
     SetCmp,                // (set, set, op) -> bool  子集/真子集比较
-    WeakNew,               // (payload) -> ref*  weakref.ref(obj)
+    WeakNew,               // (payload, shared) -> ref*  weakref.ref(obj)
     WeakGet,               // (ref*) -> payload|0  弱引用读取
     JsonDumpsAny,          // (value, indent) -> str*  动态 JSON 序列化
     AnyAsList,             // (value) -> list*  任意 iterable 物化
@@ -788,5 +788,6 @@ enum class RtFn : uint16_t {
     DynCallKw,             // (obj, name str*, npos, nkw, vals list*, kwnames str*) -> unknown
                            // 动态方法调用 + 关键字实参：按原生方法的形参名表重排后直调
     SbAppend,              // (builder*, str* v, i64 unused) -> void  R30：str builder 追加
+    WeakCount,             // (payload) -> i64  存活的弱引用数
 };
 #include "ir/rtfn_names.h"

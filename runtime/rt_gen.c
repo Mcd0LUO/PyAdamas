@@ -22,6 +22,9 @@ void pa_exc_pep479(PyAdamasException* e, const char* msg) {
     free(e->message);
     e->type = ty;
     e->message = ms;
+    /* 下一次观察要得到 RuntimeError，不能再返回原来的 StopIteration。 */
+    e->no_args = false;
+    e->translated = true;
 }
 
 /* 帧负载：

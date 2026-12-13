@@ -202,9 +202,11 @@ void prune_unreachable(IRFunction& fn) {
     // 第一条指令上。try 体以 raise/return 收尾、且所有 handler 体也都 return 时，
     // 这个块在 CFG 上没有任何前驱（唯一入口那条 Jump 来自已终止的块，会被
     // 删掉），但它承载的标记不能丢 —— 丢了 codegen 就会报 begin/end 数量不匹配。
+    // finally 的正常出口也可能整体不可达（所有分支都早退）。该副本里的
+    // 嵌套 try 必须成组保留，不能只剩下终点和 landing pad。
     for (int b = 0; b < static_cast<int>(nb); ++b)
         for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
-            if (in.op == IrOp::EhLandingPad || in.op == IrOp::EhEnd) {
+            if (in.op == IrOp::EhBegin || in.op == IrOp::EhEnd || in.op == IrOp::EhLandingPad) {
                 if (!reach[static_cast<size_t>(b)]) {
                     reach[static_cast<size_t>(b)] = 1;
                     work.push_back(b);

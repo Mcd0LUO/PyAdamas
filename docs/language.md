@@ -684,7 +684,7 @@ fd 读写和线程安全的事件循环未支持；Future 回调是同步调用�
   精确计数；GC 会保守扫描、把不可达对象回收，但「指向仍有其它根的对象」
   的计数可能虚高，要到后续轮次才回收。这是「宁可延迟回收，不可误收」的
   取舍。
-- 有可选的 `__del__`（0.539 起，见「`__del__`」小节），但没有 `weakref` 或手动释放；除 `__del__` 的调用时机外，对象什么时候真正释放不可观察。
+- 有可选的 `__del__`（见「`__del__`」小节）和基础弱引用 `weakref.ref`、`getweakrefcount`、`WeakSet`、`WeakValueDictionary`；无手动释放。RC 归零时先判断 `__del__` 是否复活了对象，确认死亡后才使弱引用失效。
   GC 默认是 stop-the-world 的分代收集（minor trial-deletion + major 标记-清扫），根由帧记录登记；增量标记（`PYADAMAS_GC_INCR_MARK`）与后台标记线程（`PYADAMAS_GC_THREAD`）是 opt-in 开关，默认关（见 [experiment-switches.md](experiment-switches.md)）。
 
 ### 字典与集合
@@ -880,7 +880,7 @@ class Config:
 
 不支持：给实例上的类属性赋值（`obj.x = v` 会要求新建实例属性，而对象
 布局是编译期定死的）、`super(C, self)`。`__init__` 之外的构造协议
-（`__new__`）也没有；弱引用未建模（`__del__` 已支持，见「`__del__`」小节）。
+（`__new__`）也没有；弱引用不支持回调、`finalize` 和 `WeakMethod`。
 
 类本身可以当值用：`f = Point`、传参、`f.__name__`、`print(f)`、
 `isinstance(x, f)` 都支持，类名在运行期是一个类对象单例；导入类也可
@@ -1294,7 +1294,8 @@ class MyError(ValueError):
 raise MyError("bad")
 ```
 
-`raise X from cause` 保留显式原因对象的身份；原因的参数不会替换 `X` 自己的 `args`。
+内置和扁平异常值在 `raise e`、`except ... as` 和裸重抛之间保留身份；无参异常的 `args` 为空，显式传入空串则有一个参数。
+`raise X from cause` 保留显式原因对象的身份；省略 `from` 保留原原因，原因的参数不会替换 `X` 自己的 `args`。
 `raise ... from None` 清空原因。未捕获异常会打印函数级 traceback（文件:行
 + 函数名）；异常值本身仍没有 traceback 对象。多参数构造时 `args` 按顺序保存各参数的字符串表示。
 `finally` 在正常、异常、`return`、`break`、`continue` 路径都会执行；

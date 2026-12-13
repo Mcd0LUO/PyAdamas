@@ -650,7 +650,13 @@ typedef struct PyAdamasTraceFrame {
 typedef struct PyAdamasException {
     char* type;     /* 异常名，如 "ValueError" / 自定义异常类名 */
     char* message;  /* 可以为空串，不能为 NULL */
-    struct PyAdamasException* cause;  /* raise ... from，owned */
+    /* 值一旦存在就按身份传递，args/cause 只在该值里保存。带值的展开记录
+       自身构成 GC 根链；无值的 C 错误直到首次观察才物化。 */
+    struct PyAdamasExcValue* value;  /* owned */
+    struct PyAdamasException* value_next;
+    struct PyAdamasException** value_link;
+    bool no_args;      /* 没有消息实参，区别于显式空串 */
+    bool translated;   /* PEP 479 转换后 value 是原 StopIteration，待成为 cause */
     /* 生成器/协程逃出的逻辑帧（最外层在前），malloc 链表。 */
     struct PyAdamasTraceFrame* trace;
     /* P4 块3（lang_gaps 运行期门控）：抛出漏斗捕获的物理帧链（最外层在前）。
@@ -983,6 +989,7 @@ extern PA_MT_TLS PyAdamasList* pending_exc_args;
    退出（与 rt_exc.c 的 exc_longjmp 无 handler 分支同一收尾，但这里不做，
    留给上层决定）。 */
 int pa_eh_throw(PyAdamasException* e);
+void pa_eh_mark_payload(void);
 
 /* 表驱动展开（--zero-cost-exc）的进入/离开标记：生成代码在零开销 try 的
    保护区入口/出口调用。> 0 时 exc_longjmp 改走 _Unwind，而不是 longjmp。 */
@@ -1341,13 +1348,14 @@ void pa_rc_shutdown(void);
 void pa_register_literals(void** objs, int64_t n);
 int64_t pa_tuple_inline_finish(int64_t base);
 
-/* weakref：目标最后一个引用归零时调用（参数是 payload 指针）。 */
+/* weakref：确认目标死亡（排除 __del__ 复活）后调用，参数是 payload 指针。 */
 extern void (*pa_weak_hook)(void*);
 
-/* weakref 最小切片（0.953）：创建/读取 + 自检。 */
+/* weakref：创建/读取/计数 + 自检。 */
 void pa_weakref_enable(void);
-int64_t pa_weakref_new(int64_t payload);
+int64_t pa_weakref_new(int64_t payload, int64_t shared);
 int64_t pa_weakref_get(int64_t refobj);
+int64_t pa_weakref_count(int64_t payload);
 void pa_weakref_selftest(void);
 void closure_destroy(void* p);
 void closure_gc_release(void* p);
@@ -1391,6 +1399,7 @@ PyAdamasStr* pa_str_from_cstr(const char* p);
 PyAdamasStr* pa_str_from_cstr_opt(const char* p);
 void exc_free(PyAdamasException* e);
 PyAdamasException* exc_new(const char* type, const char* msg);
+PyAdamasException* pa_raise_prep(PyAdamasStr* type, PyAdamasStr* msg);
 PyAdamasException* exc_clone(PyAdamasException* e);
 const char* exc_parent(const char* name);
 int exc_is_a(const char* child, const char* want);
@@ -1426,6 +1435,7 @@ void pa_exc_done(void);
 void pa_exc_unwind_handled(void);
 void pa_exc_prepare_reraise(void);
 void pa_exc_mark_saved(void);
+void pa_exc_detach_values(void);
 // 生成器/协程 resume 的异常上下文切换：进入时把调用方的 current_exc /
 // exc_save_top 压栈并装上本帧保存的；挂起/退出时反过来。token 是进入时
 // 的栈深度，leave 只弹到它（没压过就什么也不弹）。

@@ -205,12 +205,12 @@ void Lowerer::stmt(Stmt& s) {
                 mark_comp(r.value.get());
                 VReg v = r.value ? expr(*r.value) : kNoReg;
                 gen_state_.comp_ctx_node_ = nullptr;
-                if (st_->is_coroutine && !st_->is_async_generator) {
+                if (!st_->is_async_generator && (st_->is_coroutine || !st_->cleanups.empty())) {
                     // 协程的返回值要送到 await 处（或 asyncio.run）。
                     if (v != kNoReg && st_->async_result)
                         v = coerce(v, vreg_ty(v), st_->async_result);
-                    // 清理里可能有 await（async with 的 __aexit__）：
-                    // vreg 不跨挂起，返回值先落帧槽。
+                    // 清理可能挂起，也可能释放返回值的属主（except as e: return e）。
+                    // 帧槽先接管，交给 await 或 yield from 时再由 gen_finish 取走。
                     int ret_slot = -1;
                     TypePtr rty = v != kNoReg ? vreg_ty(v) : nullptr;
                     if (v != kNoReg) {

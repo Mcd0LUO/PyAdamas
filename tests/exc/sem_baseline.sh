@@ -2,7 +2,8 @@
 # tests/exc/sem_baseline.sh —— 异常语义回归基线（setjmp 路径 vs 表驱动路径的对照）
 #
 # 用法:
-#   bash tests/exc/sem_baseline.sh              # 跑默认的 42 个异常相关用例
+#   bash tests/exc/sem_baseline.sh              # 跑异常相关用例
+#   bash tests/exc/sem_baseline.sh --no-zero-cost-exc  # 强制回退 setjmp
 #   bash tests/exc/sem_baseline.sh -v           # 失败时额外打印 output diff
 #   PYADAMAS_BIN=/path/to/pyadamas bash tests/exc/sem_baseline.sh
 #
@@ -15,7 +16,7 @@
 #   所以本基线只覆盖 tests/run。
 #
 # 约束:
-#   - 只跑过滤后的子集（42 个），串行，< 2 分钟；不跑 tests/run_tests.sh 全量；
+#   - 只跑过滤后的子集，串行；不跑 tests/run_tests.sh 全量；
 #   - 只用现成的 build/dev/pyadamas，不触发 cmake/ninja；
 #   - 编译产物、期望输出、diff 全部落在 mktemp -d 目录，跑完删除，不碰 build/；
 #   - 输出不含时间戳/随机数/临时路径，重复运行逐字节一致；
@@ -27,16 +28,18 @@ set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 PY=${PYADAMAS_BIN:-$ROOT/build/dev/pyadamas}
 VERBOSE=0
+EH_FLAGS=()
 
 for arg in "$@"; do
     case "$arg" in
         -v|--verbose) VERBOSE=1 ;;
+        --no-zero-cost-exc) EH_FLAGS+=("$arg") ;;
         -h|--help)
             sed -n '2,24p' "${BASH_SOURCE[0]}"
             exit 0
             ;;
         *)
-            echo "usage: bash tests/exc/sem_baseline.sh [-v]" >&2
+            echo "usage: bash tests/exc/sem_baseline.sh [-v] [--no-zero-cost-exc]" >&2
             exit 2
             ;;
     esac
@@ -57,10 +60,13 @@ CASES=(
     # 2.1 try/except/else/finally 主干、raise、异常对象/链
     22_exception
     20_with
-    159_exc_multi
+    155_exc_value
     32_exception_value
     34_exception_chain
-    157_rich_exc
+    exception_value_roundtrip
+    exc_finally_flow
+    exc_finally_suspend
+    exc_binding_cleanup
     153_traceback
     # 2.6/2.5 帧展开资源回收、handler 寄存器 hazard
     92_exc_inline_rc
@@ -97,7 +103,7 @@ CASES=(
     66_genexpr
     73_lazy_gen_range
     74_range_object
-    77_functools
+    77_functools_misc
     91_csv
     126_decorated_slots
     145_collections_deque
@@ -113,13 +119,13 @@ run_one() {
     local rc=0
 
     if command -v timeout >/dev/null 2>&1; then
-        if ( cd "$WORK" && timeout 120 "$PY" run --rebuild -o "$prog" "$src" ) >"$out" 2>&1; then
+        if ( cd "$WORK" && timeout 120 "$PY" run --rebuild "${EH_FLAGS[@]}" -o "$prog" "$src" ) >"$out" 2>&1; then
             rc=0
         else
             rc=$?
         fi
     else
-        if ( cd "$WORK" && "$PY" run --rebuild -o "$prog" "$src" ) >"$out" 2>&1; then
+        if ( cd "$WORK" && "$PY" run --rebuild "${EH_FLAGS[@]}" -o "$prog" "$src" ) >"$out" 2>&1; then
             rc=0
         else
             rc=$?
