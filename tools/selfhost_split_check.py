@@ -681,7 +681,13 @@ POST_SPLIT_EDITS = {
                 "第二参钉成 unknown）",
                 "R63 B02: assert 的 msg 存 group `msg:`（AST dump 只打 test，与 stage0 "
                 "ast_dump 同形；降级期 lower_assert 求值 msg 转 str）",
-                "7a86651d49b9255e"),
+                "R74 T-SPEED: Node 的 9 个「只在整体赋值路径出现/只有少量 append」的"
+                "列表字段共享空列表哨兵（EMPTY_NODE_L/EMPTY_STR_L/EMPTY_INT_L）+ "
+                "push_* 写时复制追加（patterns/pat_lines/branch_lines/exc_types 的"
+                "append 改 COW）；exc_types 补显式字段声明（隐式字段初值推断只认"
+                "字面量/形参/局部名）。L5 自编译一次省 ~500 万次空列表分配；产物逐字节不变",
+                "7a86651d49b9255e",
+                "8c859de65bebdd33"),
 }
 
 
