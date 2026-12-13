@@ -192,6 +192,338 @@ def vec_e_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str,
     emit(st, tail + ":")
 
 
+# ── 模板 F（R74 M4）：双 list 点积归约（SSE2 2-lane + AVX2 4-lane unroll4 +
+# AVX-512 8-lane 三段）──
+# stage0 形态（for_zip 的 dot/enumerate 内联形）：while 形状体块恰 15 条
+#   load.slot j / index.get A[j] / index.get B[j] / store.slot t1 / store.slot t2 /
+#   load.slot acc / load.slot t1 / load.slot t2 / bin.mul(t1,t2) /
+#   bin.add(acc,mul) / store.slot acc / load.slot j / bin.add(j,1) /
+#   store.slot j / jump(cond)；
+# cond 块恰 3 条 load.slot(j) / cmp.lt(j,n) / branch(body,end)。
+# 两个 list 键都来自跨块值/循环外 list.new（coef=1/off=0）；t1/t2 是体局部
+# 临时槽（单写、读在写后、循环外无读）；acc 是 int 归约槽。AVX2 段因归纳变量
+# 不参与算术（need_j=false）而启用 4 组多累加器展开（额外 ymm5/ymm6/ymm8）。
+# 发射逐字节复刻 stage0：kind 守卫 ×2、仿射守卫 ×2、基址 data 常驻
+# %rdi/%rdx、别名判等守卫、acc 前值装载 %xmm7；9 个 fresh label 按 stage0 分配
+# 序 tail/vec/4e/8/exit512/exit/4/4u/fold。寄存器按规划器确定性推出：
+#   SEQ1=xmm0 / SEQ2=xmm1（has_int_mul）、IACC=xmm7、HSCR=xmm2、
+#   Load dst=xmm3/xmm4、Mul dst=xmm3；AVX2 展开额外累加器 xmm5/xmm6/xmm8。
+
+def vec_f_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str, am: str,
+               bm: list[str], km: list[str], prov: list[str]) -> None:
+    tail: str = fresh_label(st, "vecttail")
+    vec: str = fresh_label(st, "vectvec")
+    a4e: str = fresh_label(st, "vect4e")
+    l8: str = fresh_label(st, "vect8")
+    exit512: str = fresh_label(st, "vectexit512")
+    vexit: str = fresh_label(st, "vectexit")
+    l4: str = fresh_label(st, "vect4")
+    l4u: str = fresh_label(st, "vect4u")
+    lfold: str = fresh_label(st, "vectfold")
+    emit(st, "\t# VECT generic loop (PYADAMAS_VECT): SSE2 2-lane map/reduction")
+    emit2(st, "leaq", "1(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jge", tail)
+    emit2(st, "testq", jm, jm)
+    emit1(st, "js", tail)
+    i: int = 0
+    while i < 2:
+        orr: str = vec_prov_load2(st, km[i], prov)
+        emit2(st, "cmpq", "$0", "24(" + orr + ")")
+        emit1(st, "jne", tail)
+        i += 1
+    vec_e_affine_guard(st, bm[0], 1, 0, n_op, tail, prov)
+    vec_e_affine_guard(st, bm[1], 1, 0, n_op, tail, prov)
+    orr = vec_prov_load2(st, bm[0], prov)
+    emit2(st, "movq", "16(" + orr + ")", "%rdi")
+    orr = vec_prov_load2(st, bm[1], prov)
+    emit2(st, "movq", "16(" + orr + ")", "%rdx")
+    orr = vec_prov_load2(st, km[0], prov)
+    emit2(st, "cmpq", km[1], orr)
+    emit1(st, "je", tail)
+    emit2(st, "movq", am, "%xmm7")
+    # ── AVX-512 8-lane（运行时派发；失败/无 AVX512 → 4e 入口）──
+    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, 运行时派发 pa_cpu_avx512")
+    emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
+    emit1(st, "je", a4e)
+    emit2(st, "leaq", "7(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jge", a4e)
+    emit(st, "\tvpxorq %ymm2, %ymm2, %ymm2")
+    emit(st, "\tvinserti128 $1, %xmm2, %ymm7, %ymm7")
+    emit(st, "\tvinserti64x4 $1, %ymm2, %zmm7, %zmm7")
+    emit(st, l8 + ":")
+    emit2(st, "vmovupd", "0(%rdi," + jm + ",8)", "%zmm3")
+    emit2(st, "vmovupd", "0(%rdx," + jm + ",8)", "%zmm4")
+    emit(st, "\tvmovdqa64 %zmm4, %zmm0")
+    emit(st, "\tvpsrlq $32, %zmm0, %zmm0")
+    emit(st, "\tvpmuludq %zmm3, %zmm0, %zmm0")
+    emit(st, "\tvmovdqa64 %zmm3, %zmm1")
+    emit(st, "\tvpsrlq $32, %zmm1, %zmm1")
+    emit(st, "\tvpmuludq %zmm4, %zmm1, %zmm1")
+    emit(st, "\tvpaddq %zmm1, %zmm0, %zmm0")
+    emit(st, "\tvpsllq $32, %zmm0, %zmm0")
+    emit(st, "\tvpmuludq %zmm4, %zmm3, %zmm3")
+    emit(st, "\tvpaddq %zmm0, %zmm3, %zmm3")
+    emit(st, "\tvpaddq %zmm3, %zmm7, %zmm7")
+    emit2(st, "addq", "$8", jm)
+    emit2(st, "leaq", "7(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jl", l8)
+    emit(st, "\tvextracti64x4 $1, %zmm7, %ymm2")
+    emit(st, "\tvpaddq %ymm2, %ymm7, %ymm7")
+    emit(st, "\tvextracti128 $1, %ymm7, %xmm2")
+    emit(st, "\tvpaddq %xmm2, %xmm7, %xmm7")
+    emit(st, "\tvzeroupper")
+    emit1(st, "jmp", exit512)
+    # ── AVX2 4-lane（4 组多累加器展开 + 收尾单组；无 AVX2 → SSE2 入口）──
+    emit(st, a4e + ":")
+    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, 运行时派发 pa_cpu_avx2")
+    emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
+    emit1(st, "je", vec)
+    emit2(st, "leaq", "3(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jge", vec)
+    emit(st, "\tvpxor %xmm2, %xmm2, %xmm2")
+    emit(st, "\tvinserti128 $1, %xmm2, %ymm7, %ymm7")
+    emit2(st, "leaq", "15(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jge", l4)
+    emit(st, "\tvpxor %xmm5, %xmm5, %xmm5")
+    emit(st, "\tvpxor %xmm6, %xmm6, %xmm6")
+    emit(st, "\tvpxor %xmm8, %xmm8, %xmm8")
+    emit(st, l4u + ":")
+    vec_f_avx2_grp(st, jm, 0, "%ymm7")
+    vec_f_avx2_grp(st, jm, 32, "%ymm5")
+    vec_f_avx2_grp(st, jm, 64, "%ymm6")
+    vec_f_avx2_grp(st, jm, 96, "%ymm8")
+    emit2(st, "addq", "$16", jm)
+    emit2(st, "leaq", "15(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jl", l4u)
+    emit(st, "\tvpaddq %ymm5, %ymm7, %ymm7")
+    emit(st, "\tvpaddq %ymm6, %ymm7, %ymm7")
+    emit(st, "\tvpaddq %ymm8, %ymm7, %ymm7")
+    emit2(st, "leaq", "3(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jge", lfold)
+    emit(st, l4 + ":")
+    vec_f_avx2_grp(st, jm, 0, "%ymm7")
+    emit2(st, "addq", "$4", jm)
+    emit2(st, "leaq", "3(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jl", l4)
+    emit(st, lfold + ":")
+    emit(st, "\tvextracti128 $1, %ymm7, %xmm2")
+    emit(st, "\tvpaddq %xmm2, %xmm7, %xmm7")
+    emit(st, "\tvzeroupper")
+    emit1(st, "jmp", vexit)
+    # ── SSE2 2-lane 循环 + 公共出口 ──
+    emit(st, vec + ":")
+    emit2(st, "movupd", "0(%rdi," + jm + ",8)", "%xmm3")
+    emit2(st, "movupd", "0(%rdx," + jm + ",8)", "%xmm4")
+    emit2(st, "movapd", "%xmm4", "%xmm0")
+    emit2(st, "psrlq", "$32", "%xmm0")
+    emit2(st, "pmuludq", "%xmm3", "%xmm0")
+    emit2(st, "movapd", "%xmm3", "%xmm1")
+    emit2(st, "psrlq", "$32", "%xmm1")
+    emit2(st, "pmuludq", "%xmm4", "%xmm1")
+    emit2(st, "paddq", "%xmm1", "%xmm0")
+    emit2(st, "psllq", "$32", "%xmm0")
+    emit2(st, "pmuludq", "%xmm4", "%xmm3")
+    emit2(st, "paddq", "%xmm0", "%xmm3")
+    emit2(st, "paddq", "%xmm3", "%xmm7")
+    emit2(st, "addq", "$2", jm)
+    emit2(st, "leaq", "1(" + jm + ")", "%rax")
+    emit2(st, "cmpq", n_op, "%rax")
+    emit1(st, "jl", vec)
+    emit(st, vexit + ":")
+    emit(st, exit512 + ":")
+    emit2(st, "movhlps", "%xmm7", "%xmm2")
+    emit2(st, "paddq", "%xmm2", "%xmm7")
+    emit2(st, "movq", "%xmm7", "%rax")
+    emit2(st, "movq", "%rax", am)
+    emit1(st, "jmp", block_label(f.idx, cond_bi))
+    emit(st, tail + ":")
+
+
+def vec_f_avx2_grp(st: EmitState, jm: str, disp: int, acc: str) -> None:
+    # AVX2 4-lane 组体（一组 = 4 个元素的双 list 乘 + 归约到该组累加器）。
+    d: str = str(disp)
+    emit2(st, "vmovupd", d + "(%rdi," + jm + ",8)", "%ymm3")
+    emit2(st, "vmovupd", d + "(%rdx," + jm + ",8)", "%ymm4")
+    emit(st, "\tvmovdqa %ymm4, %ymm0")
+    emit(st, "\tvpsrlq $32, %ymm0, %ymm0")
+    emit(st, "\tvpmuludq %ymm3, %ymm0, %ymm0")
+    emit(st, "\tvmovdqa %ymm3, %ymm1")
+    emit(st, "\tvpsrlq $32, %ymm1, %ymm1")
+    emit(st, "\tvpmuludq %ymm4, %ymm1, %ymm1")
+    emit(st, "\tvpaddq %ymm1, %ymm0, %ymm0")
+    emit(st, "\tvpsllq $32, %ymm0, %ymm0")
+    emit(st, "\tvpmuludq %ymm4, %ymm3, %ymm3")
+    emit(st, "\tvpaddq %ymm0, %ymm3, %ymm3")
+    emit(st, "\tvpaddq %ymm3, " + acc + ", " + acc)
+
+
+def o2_vec_try_f(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    # 返回 1 = 已发射向量前奏 + tail 标签；0 = 零字节。
+    if vec_c_func_gate_ok(m, f) == 0:
+        return 0
+    ins: list[Inst] = b.insts
+    if len(ins) != 15:
+        return 0
+    if ins[0].op != "load.slot" or ins[1].op != "index.get" or ins[2].op != "index.get":
+        return 0
+    if ins[3].op != "store.slot" or ins[4].op != "store.slot":
+        return 0
+    if ins[5].op != "load.slot" or ins[6].op != "load.slot" or ins[7].op != "load.slot":
+        return 0
+    if ins[8].op != "bin.mul" or ins[9].op != "bin.add":
+        return 0
+    if ins[10].op != "store.slot" or ins[11].op != "load.slot":
+        return 0
+    if ins[12].op != "bin.add" or ins[13].op != "store.slot" or ins[14].op != "jump":
+        return 0
+    if len(ins[1].uses) != 2 or len(ins[2].uses) != 2:
+        return 0
+    if len(ins[8].uses) != 2 or len(ins[9].uses) != 2 or len(ins[12].uses) != 2:
+        return 0
+    if len(ins[3].uses) != 1 or len(ins[4].uses) != 1 or len(ins[10].uses) != 1:
+        return 0
+    if len(ins[13].uses) != 1:
+        return 0
+    j_slot: int = ins[0].sidx
+    t1: int = ins[3].sidx
+    t2: int = ins[4].sidx
+    acc_slot: int = ins[5].sidx
+    if j_slot < 0 or t1 < 0 or t2 < 0 or acc_slot < 0:
+        return 0
+    if j_slot >= f.n_named or t1 >= f.n_named or t2 >= f.n_named or acc_slot >= f.n_named:
+        return 0
+    if j_slot == t1 or j_slot == t2 or t1 == t2:
+        return 0
+    if acc_slot == j_slot or acc_slot == t1 or acc_slot == t2:
+        return 0
+    if ins[1].uses[1] != ins[0].dst or ins[2].uses[1] != ins[0].dst:
+        return 0
+    if ins[3].uses[0] != ins[1].dst or ins[4].uses[0] != ins[2].dst:
+        return 0
+    if ins[6].sidx != t1 or ins[7].sidx != t2:
+        return 0
+    if ins[10].sidx != acc_slot or ins[11].sidx != j_slot or ins[13].sidx != j_slot:
+        return 0
+    if ins[8].uses[0] != ins[6].dst or ins[8].uses[1] != ins[7].dst:
+        return 0
+    if ins[9].uses[0] != ins[5].dst or ins[9].uses[1] != ins[8].dst:
+        return 0
+    if ins[10].uses[0] != ins[9].dst:
+        return 0
+    if ins[12].uses[0] != ins[11].dst:
+        return 0
+    sp: list[int] = vec_find_def(f, ins[12].uses[1])
+    if len(sp) == 0:
+        return 0
+    if f.blocks[sp[0]].insts[sp[1]].op != "const.int":
+        return 0
+    if f.blocks[sp[0]].insts[sp[1]].ival != 1:
+        return 0
+    if ins[13].uses[0] != ins[12].dst:
+        return 0
+    if f.slot_ty[j_slot] != "int" or f.slot_ty[acc_slot] != "int":
+        return 0
+    if f.slot_ty[t1] != "int" or f.slot_ty[t2] != "int":
+        return 0
+    cond_bi: int = ins[14].tgt
+    if cond_bi < 0 or cond_bi >= len(f.blocks) or cond_bi == bi:
+        return 0
+    cins: list[Inst] = f.blocks[cond_bi].insts
+    if len(cins) != 3:
+        return 0
+    if cins[0].op != "load.slot" or cins[0].sidx != j_slot:
+        return 0
+    if cins[1].op != "cmp.lt" or len(cins[1].uses) != 2:
+        return 0
+    if cins[1].uses[0] != cins[0].dst:
+        return 0
+    if cins[2].op != "branch" or len(cins[2].uses) != 1:
+        return 0
+    if cins[2].uses[0] != cins[1].dst or cins[2].tgt != bi:
+        return 0
+    jm: str = slot_mop(f, j_slot)
+    if len(jm) == 0 or jm[0] != "%" or jm == "%rax":
+        return 0
+    am: str = slot_mop(f, acc_slot)
+    if len(am) == 0 or am[0] != "%":
+        return 0
+    if vec_func_slot_addressed(f, j_slot) != 0:
+        return 0
+    if vec_func_slot_addressed(f, acc_slot) != 0:
+        return 0
+    if vec_func_slot_addressed(f, t1) != 0 or vec_func_slot_addressed(f, t2) != 0:
+        return 0
+    sc: list[int] = vec_d_slot_scan(f, j_slot, bi, cond_bi)
+    if sc[0] != 1 or sc[3] != 13:
+        return 0
+    sc = vec_d_slot_scan(f, t1, bi, cond_bi)
+    if sc[0] != 1 or sc[3] != 3 or sc[1] != 1 or sc[4] != 6 or sc[2] != 0:
+        return 0
+    sc = vec_d_slot_scan(f, t2, bi, cond_bi)
+    if sc[0] != 1 or sc[3] != 4 or sc[1] != 1 or sc[4] != 7 or sc[2] != 0:
+        return 0
+    sc = vec_d_slot_scan(f, acc_slot, bi, cond_bi)
+    if sc[0] != 1 or sc[3] != 10 or sc[1] != 1 or sc[4] != 5:
+        return 0
+    # 两个 list：类型 list[int]、唯一确定义在循环外、键 "v<vreg>" 字节序排序。
+    la: int = ins[1].uses[0]
+    lb: int = ins[2].uses[0]
+    if la < 0 or la >= len(f.vtypes) or lb < 0 or lb >= len(f.vtypes):
+        return 0
+    if la == lb:
+        return 0
+    if f.vtypes[la] != "list[int]" or f.vtypes[lb] != "list[int]":
+        return 0
+    lpa: list[int] = vec_find_def(f, la)
+    if len(lpa) == 0 or lpa[0] == bi or lpa[0] == cond_bi:
+        return 0
+    lpb: list[int] = vec_find_def(f, lb)
+    if len(lpb) == 0 or lpb[0] == bi or lpb[0] == cond_bi:
+        return 0
+    a_mop: str = src_mop(f, st, la)
+    b_mop: str = src_mop(f, st, lb)
+    if len(a_mop) == 0 or len(b_mop) == 0:
+        return 0
+    if vec_scratch_unsafe(a_mop) != 0 or vec_scratch_unsafe(b_mop) != 0:
+        return 0
+    # n：唯一定义且在循环外；load.slot 来源在循环内不写。
+    n_v: int = cins[1].uses[1]
+    np2: list[int] = vec_find_def(f, n_v)
+    if len(np2) == 0:
+        return 0
+    if np2[0] == bi or np2[0] == cond_bi:
+        return 0
+    nd: Inst = f.blocks[np2[0]].insts[np2[1]]
+    if nd.op == "load.slot":
+        if vec_block_stores_slot(f, bi, nd.sidx) != 0:
+            return 0
+        if vec_block_stores_slot(f, cond_bi, nd.sidx) != 0:
+            return 0
+    n_op: str = src_mop(f, st, n_v)
+    if vec_scratch_unsafe(n_op) != 0:
+        return 0
+    # lists 序 = std::map 键 "v<vreg>" 字节序；bases 序 = 访问序 A/B。
+    ks: list[str] = ["v" + str(la), "v" + str(lb)]
+    ms: list[str] = [a_mop, b_mop]
+    if vec_str2_less(ks[1], ks[0]) == 1:
+        ks[0] = "v" + str(lb)
+        ks[1] = "v" + str(la)
+        ms[0] = b_mop
+        ms[1] = a_mop
+    bm: list[str] = [a_mop, b_mop]
+    prov: list[str] = ["", ""]
+    vec_f_emit(st, f, cond_bi, jm, n_op, am, bm, ms, prov)
+    return 1
+
+
 def o2_vec_try_e(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # 返回 1 = 已发射向量前奏 + tail 标签；0 = 零字节。
     if vec_c_func_gate_ok(m, f) == 0:
@@ -437,6 +769,8 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 1
     if o2_vec_try_e(st, m, f, b, bi) == 1:  # R74 M4：模板 E（原地 map + 不变量下标广播）
         return 1
+    if o2_vec_try_f(st, m, f, b, bi) == 1:  # R74 M4：模板 F（双 list 点积归约；RA 另族）
+        return 1
     if f.is_gen != 0 or f.is_gen_wrapper != 0:
         return 0
     if m.tags_on == 1 or asm_type_tags() == 1:
@@ -559,5 +893,4 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 0
     vec_emit_a(st, f, cond_bi, jm, am, n_op, inv_kind, inv_val, inv_mop)
     return 1
-
 
