@@ -543,7 +543,7 @@ POST_SPLIT_EDITS = {
                "（lower_copy_range_idiom）+ delete_ops.cpp 的 clear_slot unknown/借用槽"
                "释放口径；线限切段后 rebuilt sha 更新",
                "R74 modules2: 8 个新段切分（lower_ir_a/native_a/pymod_a/op_a/op_method_a/call_c/builtin2_a/promote）+ 模块链余项",
-               "f9bd8d825563e5e0"),
+               "a1ff1bf96acbda2b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
