@@ -1106,6 +1106,11 @@ def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
     # 挡掉（C++ 会换成具体类型）。
     if cur == "None":
         return vty
+    if vty == "None":
+        # stage0 declare：assigning_none 在换型/join 之前直返（保持已有类型；
+        # 只清空不回写）。此前把它当容器族冲突 -> unknown，72_sorted_key 的
+        # t=(1,) 后 t=None 让 tuple 全局退化成 unknown（repr 变 [1]）。
+        return cur
     if cur == "unknown":
         return vty
     if vty == "unknown":

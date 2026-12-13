@@ -452,8 +452,9 @@ POST_SPLIT_EDITS = {
                "（None/unknown → 新类型；容器族冲突/容器 vs 非容器 → unknown），"
                "mod_assign_join/container_family 从 lower_op_method 尾段挪入 lower_set"
                "（1200 行硬限）；dict 字面量值域放开 unknown（dict[str, unknown]"
-               " val_own=2 的写点注册表 retain）",
-               "08e18ed8f351ab69"),
+               " val_own=2 的写点注册表 retain）；None 赋值按 stage0 assigning_none"
+               " 保持已有类型（修 72_sorted_key tuple 全局被误退化成 unknown）",
+               "6f2b94650fed0e2b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
