@@ -113,6 +113,10 @@ GENERIC_RTS.append("pa_percent_format")
 # ClassNameAny / ClassRepr；%rdi 实参、%rax 返回 str*）。
 GENERIC_RTS.append("pa_class_name_any")
 GENERIC_RTS.append("pa_class_repr")
+# R73 B13：itertools.chain.from_iterable 的运行期入口（stage0 RtFn::ChainFromIterable，
+# 普通 ABI：list* -> list*）。lower_itertools 早已发射该调用，asm 侧漏注册导致
+# canonical 前端 IR 通过、发射期 fail-closed（unsupported call.rt）。
+GENERIC_RTS.append("pa_iter_chain_from_iterable")
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +
