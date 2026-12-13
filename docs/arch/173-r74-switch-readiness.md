@@ -15,11 +15,12 @@
    （CI 全量、nightly、回滚演练、双前端包都实跑 PASS），但**用户面三块硬差距**（P0 盲区、覆盖、性能）与
    **发布默认/真 runner/连续夜间证据**未清。
 2. **四条阻断（按强度）**：
-   - **P0 盲区 13 例**（回退不覆盖的静默错值/崩溃；3 SIGSEGV + 5 rc=1 + 5 输出差异）——正确性硬门；
+   - **P0 盲区 13 例**（ungated/直编口径的静默错值/崩溃；3 SIGSEGV + 5 rc=1 + 5 输出差异）——正确性硬门。
+     **本轮实测补充**：这 13 例经**带闸 wrapper** 全部 **13/13 自动回退**、输出与 stage0 一致（§4.3.1），即"默认=wrapper+闸"方案下正确性有兜底；但这也意味着**闸不能关**、**不能宣称自举语义等价**、且这 13 例永久占用回退（编译成本+覆盖不升），所以仍是翻默认前必须清零的硬门；
    - **G2 覆盖**：ungated canonical 接受 **458/778（58.87%）**、可运行 **360/778（46.27%）**；经等价性闸后
      wrapper **实际自举接管 -O0 275/778（35.4%）、-O2 176/778（22.6%）**，其余回退——覆盖硬门；
    - **G3 性能**：contract env asm 逐字节 **3/12**、生产 env **0/9**；wrapper 交付的 fib/mandelbrot **1.12/1.36×**
-     （>≤1.10 目标），ungated matmul/nbody **2.90/4.66×**，**nqueens 自举 -O2 SIGSEGV（rc=-11）**——产品门 + 一票否决硬门；
+     （>≤1.10 目标），ungated matmul/nbody **2.90/4.66×**，**nqueens 自举 -O2 SIGSEGV（rc=-11；wrapper 下回退）**——产品门 + 一票否决硬门；
    - **G4/G5 工程门**：发布链默认仍是单 C++ 前端、CLI `--asan` 在安装布局缺 `rt_asan.o`（meta 5/6）、
      无真 GitHub runner 证据、nightly 只有 **1 次**实跑（G5 要求 ≥7 晚）。
 3. **工程通道已可验收（本轮实跑）**：`ci_selfhost.sh --full` **PASS 186 s**（五步全绿 + 产物 9.4 MB）；
@@ -155,7 +156,7 @@
 - 失败 pa 尝试浪费耗时：median **48 ms**、p95 **538 ms**、max **690 ms**、合计 **10.9 s / 64 例**。
   （R72 小例矩阵中位 20–25 ms；本树样本含更多大例，上界与 168 号「大例 ~0.43 s」同量级。）
 
-### 4.3 P0 盲区 13 例（回退不覆盖；`bugs` 子命令串行复核）
+### 4.3 P0 盲区 13 例（ungated 口径；`bugs` 子命令串行复核）
 
 | # | 用例 | pa rc | 首差（C++ → pa） | 归因 |
 |---|---|---|---|---|
@@ -176,9 +177,27 @@
 - 严重度：**SIGSEGV 3**（204/406/list_self_ref）+ **未捕获异常 rc=1 5**（239/263/46/506/deep_nest）+
   **静默输出差异 5**（139/261/283/class_decorator_name/optional_numeric）。
 - 13 例 **contract_mask=0**（R73 已修），全部为 lowering_divergence，`ir_contract_identical=false`：
-  契约 -O0 IR 也不逐字节 → 等价性闸不会放行到用户，但**当前它们走的是「自举接受且可运行」路径**（ungated 才会错值；
-  gated wrapper 会因 asm 不一致回退——**这 13 例是「不走 wrapper 时」的盲区，也是 P0 清单必须清零/冻结的理由**）。
+  契约 -O0 IR 也不逐字节 → 带闸 wrapper 会因 asm 不一致回退（**这 13 例是「不走 wrapper / 关闸 / 直编」时的盲区**，
+  也是 P0 清单必须清零的理由——修好后才能撤闸或宣称语义等价，并释放回退成本）。
 - 与 R73 末数字完全一致（13 例；172 号 §0），无回归、无改善。
+
+### 4.3.1 带闸 wrapper 对 13 例的兜底实测（本轮新增）
+
+`selfhost_switch.sh --build` 装配的安装布局 wrapper（`sw/artifacts/bin/pyadamas`）对上述 **13/13** 逐例
+`build -O0` + 运行，并与纯 stage0 同档产物比 stdout：
+
+```text
+fallback=13/13  output_same=13/13  bad:（空）
+139_class_decorator … optional_numeric_convert 逐例：wrap_rc=0 fallback=1 output=SAME
+```
+
+- 结论：**lowering_divergence 类 P0 全部被等价性闸挡住并回退**（`ir_contract_identical=false` ⇒ asm 不一致 ⇒ 回退），
+  默认=wrapper+闸时不会把这些错值交付用户；nqueens 自举 -O2 同样在 wrapper 下回退（§5.2 表 `wrapper 路径=回退`）。
+- 但这**不是**「P0 可以不清零」的理由：
+  ① 闸一旦被关（`PYADAMAS_SELFHOST_UNGATED=1`）、被绕（直编/`asm` 模式/第三方 harness）或未来为降编译成本放宽，
+     这些用例立即变成静默错值/崩溃；
+  ② 每例都永久占用一次「seed 发射 + 闸比对 + 回退 + stage0 重编」的编译成本；
+  ③ 它们全部 `ir_contract_identical=false`，说明 pa lowering 语义仍未对齐，是 M1/M4 收敛的直接缺口。
 
 ### 4.4 判定
 
@@ -321,10 +340,11 @@ G3-compile（编译墙钟 ≤1.5×；引用 168：当前 bench 2.31× / tests-ru
 
 ### 8.2 精确剩余清单（翻默认前必须全部关闭或显式冻结）
 
-**A. 正确性（硬门，不可冻结）**
-- [ ] **P0 13 例清零**（§4.3；3 SIGSEGV + 5 rc=1 + 5 静默错值）。优先级：SIGSEGV 3 例 > 未捕获异常 5 例 >
-      静默差异 5 例；其中 139/class_decorator 两例同族，可一起修。
-- [ ] **nqueens 自举 -O2 SIGSEGV**（§5.2，rc=-11）与 nqueens asm parity（1838 vs 2749 行）。
+**A. 正确性（硬门，不可冻结；对「带闸默认」是兜底成本，对「去闸/语义等价」是阻断）**
+- [ ] **P0 13 例清零**（§4.3；3 SIGSEGV + 5 rc=1 + 5 静默错值）。本轮已实测带闸 wrapper **13/13 回退且输出 == stage0**（§4.3.1），
+      所以它们**不是**「默认切换后必错」的阻断；阻断在于：不修就不能撤闸/降编译成本、不能宣称语义等价，且覆盖与 G3-compile 永久受损。
+      优先级：SIGSEGV 3 例 > 未捕获异常 5 例 > 静默差异 5 例；其中 139/class_decorator 两例同族，可一起修。
+- [ ] **nqueens 自举 -O2 SIGSEGV**（§5.2，rc=-11；wrapper 下回退）与 nqueens asm parity（1838 vs 2749 行）——G3-structural/去闸硬门。
 - [ ] `mixed_list_nan_identity` 的 -O2 直编已 fail-closed（REJECT），确认这是**可接受的产品行为**（不再静默错值）后更新基线。
 
 **B. 覆盖（硬门）**
@@ -361,7 +381,7 @@ G3-compile（编译墙钟 ≤1.5×；引用 168：当前 bench 2.31× / tests-ru
 |---|---|---|---|
 | 1 | **翻默认前端**（发布包 `bin/pyadamas` = 自举薄驱动，C++ 降为 `bin/pyadamas-stage0`） | 用户可见行为变更（覆盖 58.87% 之外全靠回退；性能最差超阈） | **暂不批**；等 A/B/C 关闭 |
 | 2 | **G3 子门口径**（asm/runtime/structural/compile；≤1.10 / ≤1.5×） | 决定「性能算不算达标」的判据，牵涉产品取舍 | R74 由 lead 拍板（168 §5.3 草案） |
-| 3 | **P0 处置**：全部修完 vs 显式冻结清单 + 用户风险接受 | 静默错值/崩溃是产品风险，不能由工程侧默认接受 | 建议**不冻结**，清零后再翻 |
+| 3 | **P0 处置**：全部修完 vs 显式冻结清单 + 用户风险接受 | 带闸默认下 13/13 已被回退（本树实测），但「冻结」= 接受闸永久存在、编译成本与覆盖损失；直编/去闸场景仍是静默错值 | 建议**不冻结**，清零后再翻（或明确批准「带闸默认 + 永久回退成本」） |
 | 4 | **nqueens SIGSEGV**（回退兜底 vs 修自举 -O2） | 正确性一票否决项；若接受回退，需要显式记录编译期成本 | 建议修（G3/C 项一部分） |
 | 5 | **版本/CHANGELOG 策略** | AGENTS.md 规定 CHANGELOG 只由 lead 写、代理不改版本号 | lead 在翻转 PR 统一处理 |
 | 6 | **跨机回退 rt.o 限制**（接受限制 vs 改 src） | 改 src 属编译器行为代码，超出本轮/本任务文件范围 | 先按「同路径可回退」发布并在文档标注 |
@@ -496,6 +516,16 @@ python3 tools/p0_guard.py check --stage0 build/r74-switch-gate/pyadamas \
   --seed $S/bin/pyadamas-selfhost --rt-o $S/bin/rt.o --opt 0   # 本树 9/11（见 §3.2）
 python3 tools/p0_guard.py check --stage0 build/r74-switch-gate/pyadamas \
   --seed $S/bin/pyadamas-selfhost --rt-o $S/bin/rt.o --opt 2   # 本树 8/11（见 §3.2）
+
+# P0 13 例经带闸 wrapper 的兜底（§4.3.1；期望 fallback=13/13、output_same=13/13）
+for n in 139_class_decorator 204_list_buf_pool 239_p3_minor 261_is_none_msgs 263_p3_call_tag \
+         283_simd 406_tuple_element_convert 46_simd_reduce 506_file_io class_decorator_name \
+         deep_nest_destroy list_self_ref_rc optional_numeric_convert; do
+  $S/bin/pyadamas build -O0 -o /tmp/$n.w tests/run/$n.py 2>/tmp/$n.err
+  $S/bin/pyadamas-stage0 build -O0 -o /tmp/$n.s0 tests/run/$n.py 2>/dev/null
+  /tmp/$n.w >/tmp/$n.w.out 2>/dev/null; /tmp/$n.s0 >/tmp/$n.s0.out 2>/dev/null
+  echo "$n fallback=$(grep -c 自动回退 /tmp/$n.err) $(cmp -s /tmp/$n.w.out /tmp/$n.s0.out && echo SAME || echo DIFF)"
+done
 ```
 
 ### 10.3 G2
@@ -567,6 +597,7 @@ python3 tools/check_doc_numbers.py
 | fixed-point（冷跑） | `build/r74-switch-gate/fp.json`、`build/r74-switch-gate/fixedpoint.log` | P1==P2 5,759,737 行；stage2==stage3；equiv 16/16 |
 | 全量切换验收 | `build/r74-switch-gate/verify-full.json`、`verify-full2.log` | canonical 572/572；M4 569/572；e2e/io 46/46；tests/run 775/778×2 |
 | p0_guard | `build/r74-switch-gate/p0guard.log` | -O0 9/11、-O2 8/11（工具/基线滞后） |
+| P0 带闸兜底 | `build/r74-switch-gate/p0wrap/` | 13/13 自动回退、输出 13/13 == stage0 |
 | 覆盖矩阵 | `build/r74-switch-gate/fb/{matrix,fallback,bugs}.json` | 778/458/360/98/320；fallback 64/64；P0 13 |
 | G3 asm parity | `build/r74-switch-gate/pa-o2/results/bench.{json,md}` | o2_ir_eq 7、o2_asm_eq 3、output_same_all |
 | G3 A/B（附录 A） | `build/r74-switch-gate/g3/ab.json`、`probe2.log` | fib 1.12/1.13、mandelbrot 1.36/1.34、matmul 2.90、nbody 4.66、nqueens SIGSEGV |
