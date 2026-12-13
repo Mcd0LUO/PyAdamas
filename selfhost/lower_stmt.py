@@ -79,6 +79,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     if lhv2 != "" and lh_lit_ok(lh_lit_kind(vals[0]), ty2, lhv2) == 1:
                         ty2 = lhv2
             infer_targets(m, env, st, ty2)
+            # R74 P0 283：下标写目标的容器元素槽加宽（stage0 stmt_assign ->
+            # assign(subscript) 的 merge_elem/widen_slot；普通赋值也要建模）。
+            sub_assign_widen(m, env, st, ty2)
             return
         if h[0:10] == "AugAssign(":
             # augassign 不引入新名字：目标必须已在 env（局部）或全局表里。
@@ -647,6 +650,33 @@ def aug_widen_container(cty: str, vt: str) -> str:
             return "dict[" + kt + ", " + nwv + "]"
         return ""
     return ""
+
+
+def sub_assign_widen(m: IrMod, env: Env, st: Node, vt: str) -> None:
+    # R74 P0 283：普通赋值（非 AugAssign）的下标写目标同样会把容器元素槽加宽：
+    # stage0 typecheck stmt_assign -> assign(subscript, vt) 的 merge_elem ->
+    # widen_slot（c[1] = 0.5 使 list[int] -> list[float]，字面量 c = [0,0,0,0]
+    # 因共享 Type 对象随后按 list[float] 发射）。此前只对 AugAssign 建模。
+    if vt == "" or vt == "unknown":
+        return
+    tg: Node = Node()
+    j: int = 0
+    while j < len(st.groups):
+        if st.groups[j].label == "target:":
+            tg = st.groups[j].kids[0]
+        j += 1
+    if tg.kind != "BIN" or tg.head != "Subscript" or len(tg.kids) != 2:
+        return
+    base: Node = tg.kids[0]
+    if base.kind != "LEAF" or base.head[0:5] != "Name(":
+        return
+    nm: str = head_args(base.head)
+    vi: int = env.find(nm)
+    if vi < 0:
+        return
+    nw: str = aug_widen_container(env.tys[vi], vt)
+    if nw != "" and nw != env.tys[vi]:
+        env.set(nm, nw)
 
 def aug_widen_global(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
     # 模块级 AugAssign 的全局槽加宽（env 与 m.globals_t 同步）。

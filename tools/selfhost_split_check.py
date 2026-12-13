@@ -442,7 +442,21 @@ POST_SPLIT_EDITS = {
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
                "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
                "R74 P0-a: 类装饰器类对象绑定顺序（classdeco 全局先绑类对象、装饰器链结果存 class 全局；139/class_decorator_name 输出==C++）+ 局部容器洞显式 list[object]/Any/unknown 元素不按使用点证据细化（下推 infer2 候选排除 + 切片赋值元素证据取右值元素类型；204/188/487/list_self_ref_rc/inline_dict_smoke 输出==C++，204 IR+asm 逐字节）+ canonical 572/572 不变",
-               "a7d99ea028c66f71"),
+               "R74 P0 with: FileClose landing pad 改为 stage0 口径（pa_file_close 后直接"
+               " pa_exc_reraise + unreachable；删去套的 suppress branch/pa_reraise，"
+               "修 506_file_io with 异常路径 No active exception to reraise）；"
+               "R74 P0 263: gen_list_typed_literal 的 float→unknown 装盒元素在装盒后"
+               " rty 记 unknown（fresh 盒由容器 rc_temp_take 转移所有权；此前漏 take"
+               " 导致临时栈+容器双释放）；"
+               "R74 P0 283: 普通赋值下标写目标的容器元素槽加宽（sub_assign_widen +"
+               " inf_collect_locals 同口径；c[1]=0.5 使 list[int]→list[float]）；"
+               "R74 P0 deep_nest: 模块级全局重复赋值的 join 按 stage0 declare 口径"
+               "（None/unknown → 新类型；容器族冲突/容器 vs 非容器 → unknown），"
+               "mod_assign_join/container_family 从 lower_op_method 尾段挪入 lower_set"
+               "（1200 行硬限）；dict 字面量值域放开 unknown（dict[str, unknown]"
+               " val_own=2 的写点注册表 retain）；None 赋值按 stage0 assigning_none"
+               " 保持已有类型（修 72_sorted_key tuple 全局被误退化成 unknown）",
+               "908121d7cc2eddb8"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -685,7 +699,10 @@ POST_SPLIT_EDITS = {
                "多累加器 + AVX-512 8-lane 三段）；for_zip 的 VECT 块与 stage0 逐字节"
                "一致，但该例仍差 -O2 RA caller-saved 族（movq %rax,%r9 vs 落栈），"
                "M4 保持 571/572（零新增失配）",
-               "a02b56a5802403e2"),
+               "R74 P0 optional_numeric_convert: pa_complex_new 按 stage0 GenRtF2 编组"
+               "（两个 double 实参进 %xmm0/%xmm1，返回 complex* 在 %rax）；此前只注册"
+               "GENERIC_RTS 走整型 ABI -> complex 构造值错（(2+0j) 变 5.99e-315j）",
+               "b27d837505228dbe"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

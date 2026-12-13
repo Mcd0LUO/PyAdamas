@@ -133,6 +133,20 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 else:
                     vt: str = inf_ty_safe(m, env, vg[0])
                     inf_env_set_opt(env, head_args(tg2[0].head), vt)
+            elif (len(tg2) == 1 and len(vg) == 1 and tg2[0].kind == "BIN" and
+                    tg2[0].head == "Subscript" and len(tg2[0].kids) == 2):
+                # R74 P0 283：下标写目标的容器元素槽加宽（stage0 merge_elem/
+                # widen_slot）：c[1] = 0.5 使局部 c 的窄类型 list[int] ->
+                # list[float]，调用点实参证据随之更新。
+                vt2: str = inf_ty_safe(m, env, vg[0])
+                if vt2 != "" and vt2 != "unknown":
+                    base2: Node = tg2[0].kids[0]
+                    if base2.kind == "LEAF" and base2.head[0:5] == "Name(":
+                        vi2: int = env.find(head_args(base2.head))
+                        if vi2 >= 0:
+                            nw2: str = aug_widen_container(env.tys[vi2], vt2)
+                            if nw2 != "" and nw2 != env.tys[vi2]:
+                                env.set(head_args(base2.head), nw2)
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
             # R60 T-COV B04：函数体内 from-import collections 构造型成员。
             inf_coll_bind(env, st)

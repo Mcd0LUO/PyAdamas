@@ -847,6 +847,19 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             if dbf != "%rax":
                 emit2(st, "movq", "%rax", dbf)
         return
+    if ins.rt == "pa_complex_new":
+        # R74 P0 optional_numeric_convert：stage0 call_rt.cpp 把 ComplexNew 归到
+        # GenRtF2（两个 double 实参进 %xmm0/%xmm1，返回 complex* 在 %rax）。
+        # 此前只注册进 GENERIC_RTS，走普通整型 ABI（%rdi/%rsi）-> 运行期把
+        # double 位模式当整数读，构造出 7.29e-304j 之类的错值。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit2(st, "movsd", src_mop(f, st, ins.uses[1]), "%xmm1")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dcn: str = dst_mop(f, st, ins.dst)
+            if dcn != "%rax":
+                emit2(st, "movq", "%rax", dcn)
+        return
     if ins.rt == "pa_big_cmp_f64":
         # backend GenRtI1F1：实参 0 big* 走 %rdi，实参 1 double 走 %xmm0；
         # 返回值 int64 在 %rax。

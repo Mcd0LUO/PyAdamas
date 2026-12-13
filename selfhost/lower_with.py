@@ -320,17 +320,11 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
     if kind == "file":
-        # stage0 的 landing pad 对 FileClose 同样发 const.bool(false) + branch
-        #（抑制分支是死代码但指令照发），rethrow 走新的裸重抛 pa_reraise。
-        keepf: int = with_emit_file_close(m, f, ms)
-        suppress_f: int = fn_new_block(f, "with.suppress")
-        rethrow_f: int = fn_new_block(f, "with.rethrow")
-        e_branch(m, f, keepf, suppress_f, rethrow_f)
-        fn_switch(f, suppress_f)
-        e_call_rt_void(m, f, "pa_exc_done", [])
-        e_jump(m, f, endb)
-        fn_switch(f, rethrow_f)
-        e_call_rt_void(m, f, "pa_reraise", [])
+        # stage0 FileClose landing pad：pa_file_close（返回值只发不用，不发
+        # branch）+ 直接 pa_exc_reraise（pending_exc 重抛；不是活跃异常域的
+        # pa_reraise，后者会报 "No active exception to reraise"）。
+        with_emit_file_close(m, f, ms)
+        e_call_rt_void(m, f, "pa_exc_reraise", [])
         end_unreachable(f)
     else:
         keep: int = with_emit_exit_call(m, f, ms, int(info[3]), info[4], int(info[5]), 1)
