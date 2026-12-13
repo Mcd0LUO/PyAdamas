@@ -124,7 +124,24 @@ def lh_collect_cands(stmts: list[Node], cands: list[list[str]]) -> None:
             if len(tg) == 1 and len(vg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
                 lk: str = lh_lit_kind(vg[0])
                 if lk != "":
-                    if st.head == "AnnAssign" or len(vg[0].kids) == 0:
+                    # R74 模块链：**显式**容器注解（list[unknown]/dict[unknown, unknown]）
+                    # 是 stage0 的 t_unknown() 全局单例（fill_hole 显式跳过），不能按使用点
+                    # 证据回填；只有裸 `list`/`dict` 注解（fresh_hole）或无注解的空字面量
+                    # 才是可回填的洞。此前把 struct.py 的 `vals: list[unknown] = []` 按
+                    # append 证据细化成 list[bytes]，bool 追加按 bytes 元素 retain（对裸 1
+                    # 做 rc_inc）→ 退出释放时 list_destroy 段错误。
+                    addc: int = 0
+                    if st.head == "Assign":
+                        if len(vg[0].kids) == 0:
+                            addc = 1
+                    else:
+                        ag0: list[Node] = maybe_grp(st, "annotation:")
+                        if (len(ag0) == 1 and ag0[0].kind == "LEAF" and
+                                ag0[0].head[0:5] == "Name("):
+                            anm0: str = head_args(ag0[0].head)
+                            if anm0 == "list" or anm0 == "dict":
+                                addc = 1
+                    if addc == 1:
                         lh_cand_add(cands, st.line, head_args(tg[0].head), lk)
         if k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
             j: int = 0
@@ -646,4 +663,3 @@ def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
     if t == "":
         t = ast_ty
     return t
-
