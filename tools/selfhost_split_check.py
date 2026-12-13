@@ -72,7 +72,9 @@ GROUPS = [
       # R75 realign-exc：异常展开重写移植段（lower_exc.py；stage0 lower/exc.cpp）。
       "lower_exc.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
-     "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
+     "lower_borrow.py",
+     # R75 M2：list_suffix（B2 后缀原地收缩）精化移植段（新增尾段）。
+     "lower_listsuffix.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
      # R66 B10：推导式表达式级降级（新增尾段）。
      "lower_comp.py",
      # R73 模块编译链：被导入模块的 lower 分支（lower 组尾）。
@@ -489,7 +491,12 @@ POST_SPLIT_EDITS = {
               "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
                "R75 realign-misc: weakref 底层原语移植（_weakref_new 1/2 实参、_weakref_get/_weakref_count 在 lower_builtin3 段尾降级 + 静态类型；gen_finish 的 unknown 完成值 rc_inc_unknown 交接，stage0 src/lower/gen.cpp 同口径）",
                "R75 realign-exc: 新增 lower_exc.py 段（stage0 lower/exc.cpp 异常展开重写移植：collect_zero_cost_tries 形状判定 + lower_try 分派 + lower_except_dispatch + lower_finally 双变体 + lower_try_zero_cost）；lower_raise/lower_stmt2 的 raise 重写与 emit_cleanup_exits 新口径；删除 early_fin_blocks/relocate_early_fin；lower_mod 异常段移出",
-               "c49556fcf26023b7"),
+               "R75 M2: 新增 lower_listsuffix.py 段（stage0 lower/list_suffix.cpp 的 B2"
+               " 唯一持有者 list 后缀原地收缩精化移植，-O2 lowering 后置；canonical"
+               " 零调用）+ lower_fill.py 追加 for 形态切片拷贝惯用法"
+               "（lower_copy_range_idiom）+ delete_ops.cpp 的 clear_slot unknown/借用槽"
+               "释放口径；线限切段后 rebuilt sha 更新",
+               "2f63d161f275e7d6"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -746,7 +753,9 @@ POST_SPLIT_EDITS = {
               "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
                "R75 realign-misc: GENERIC_RTS 补 pa_weakref_new/pa_weakref_get/pa_weakref_count（stage0 call_rt.cpp 的 i2/i1 普通 ABI 分组同口径）",
                "R75 realign-exc: frame-record owned_unknown 推导补 slot_unknown 历史位（堆槽出口释放为 pa_rc_dec_unknown 时 → orq $1）",
-               "0199f4dbed2a6cd9"),
+               "R75 M2: GENERIC_RTS 注册 pa_list_self_suffix（stage0 RtFn::ListSelfSuffix"
+               " i3 普通 ABI；list_suffix 精化的 -O2 asm 发射口径）",
+               "233f1c5eb28d1ce2"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

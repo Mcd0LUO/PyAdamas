@@ -374,6 +374,9 @@ GENERIC_RTS += ["pa_range_first", "pa_range_stop"]
 GENERIC_RTS += ["pa_range_step", "pa_range_to_list"]
 GENERIC_RTS += ["pa_dict_get_or", "pa_list_inplace_repeat"]
 GENERIC_RTS.append("pa_list_copy_range")
+# R75 M2：list 后缀原地收缩（stage0 RtFn::ListSelfSuffix，i3：list* 实参 +
+# lo/hi 两 int 进 %rdi/%rsi/%rdx；void 返回，dst 仅 IR 记账不落寄存器）。
+GENERIC_RTS.append("pa_list_self_suffix")
 # R61 T-COV B15：动态元素写入（pa_list_prep 定型）/ bytes 下标与切片（普通 ABI）。
 GENERIC_RTS += ["pa_list_prep", "pa_bytes_at", "pa_bytes_slice"]
 GENERIC_RTS.append("pa_any_setindex")
@@ -1192,7 +1195,3 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
     emit2(st, "movq", "$" + str(n), "32(%rax)")
     ai = 0
     while ai < n:
-        emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
-        ai += 1
-    emit1(st, "jmp", finish)
-    emit(st, full + ":")

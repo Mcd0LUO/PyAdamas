@@ -14,6 +14,10 @@ def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         # stage0 lower_for_range/range_obj：range 循环变量必须是名字。
         unsup("for-loop variable must be a name for range()")
+    # 切片拷贝惯用法：for k in range(lo,hi): dst.append(src[k]) → 一次批量
+    # 拷贝（stage0 lower_for_range 在参数求值之前尝试）。匹配失败不留痕迹。
+    if lower_copy_range_idiom(m, f, env, n, tg, args) == 1:
+        return
     step: int = 1
     neg: int = 0
     dyn: int = 0

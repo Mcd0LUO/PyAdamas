@@ -332,15 +332,34 @@ def for_target_infer_globals(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     unsup("non-name for target")
 
 def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
-    # stage0 delete_target(Name)：先 load 旧值 → store 0 → 堆类型 rc_dec 旧值。
+    # stage0 delete_target(Name) 的 clear_slot：先 load 旧值 → store 0，再按
+    # 所有权判据释放旧值（R75 外部审计批次：unknown 槽按 owned 判、堆槽按
+    # slot_unknown 走注册表 dec；借用槽（borrow_slots）不释放）。
     s: int = fn_slot_find(f, nm)
     if s >= 0:
         ty: str = f.slot_ty[s]
         old: int = e_load_slot(m, f, s, ty)
         z0: int = e_const_int(m, f, 0)
         e_store_slot(m, f, s, z0)
+        # R75：BoolOp 借用槽（stage0 st_->borrow_slots）不持有引用，不释放。
+        bs: int = 0
+        k: int = 0
+        while k < len(f.borrow_slots):
+            if f.borrow_slots[k] == s:
+                bs = 1
+            k += 1
+        if bs == 1:
+            return
+        if ty == "unknown":
+            # stage0：!ty || TyKind::Unknown —— owned 才释放，走注册表 dec。
+            if s < len(f.slot_owned) and f.slot_owned[s] == 1:
+                rc_dec_unknown(m, f, old)
+            return
         if is_heap(ty) == True:
-            rc_dec(m, f, old)
+            if s < len(f.slot_unknown) and f.slot_unknown[s] != 0:
+                rc_dec_unknown(m, f, old)
+            else:
+                rc_dec(m, f, old)
         return
     gi: int = gfind(m, nm)
     if gi < 0:
@@ -349,7 +368,11 @@ def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
     oldg: int = e_load_global(m, f, gi, gty)
     zg: int = e_const_int(m, f, 0)
     e_store_global_raw(m, f, gi, zg)
-    if is_heap(gty) == True:
+    # stage0：T==Unknown || globals[gi].maybe_unknown 走注册表 dec。selfhost 的
+    # IrMod 未建模 maybe_unknown（既有缺口），只能按 unknown 类型判。
+    if gty == "unknown":
+        rc_dec_unknown(m, f, oldg)
+    elif is_heap(gty) == True:
         rc_dec(m, f, oldg)
 
 def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:

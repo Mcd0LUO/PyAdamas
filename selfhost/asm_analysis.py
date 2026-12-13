@@ -1195,7 +1195,3 @@ def idx_store_val_kind(ty: str) -> int:
     if ty == IR_FLOAT:
         return 4
     if ty == "" or ty == "unknown":
-        return 2
-    if ty_is_heap(ty) == 1:
-        return 1
-    return 0

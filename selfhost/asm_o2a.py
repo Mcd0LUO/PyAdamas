@@ -4,6 +4,10 @@
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        return 2
+    if ty_is_heap(ty) == 1:
+        return 1
+    return 0
 def container_elem_kind(ty: str) -> int:
     # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
     t: str = ty

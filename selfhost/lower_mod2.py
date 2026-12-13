@@ -1131,7 +1131,8 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
             GEN_FUNC_POOL[grf + 1] = 2
         i += 1
     # R61 M2：-O2 lowering 后置精化（stage0 finalize_borrow_slots 的
-    # str_iadd_refine；R62 追加 borrow_opt 移植；list_suffix/join_own 仍未移植）。
+    # str_iadd_refine；R62 追加 borrow_opt 移植；R75 追加 list_suffix 移植；
+    # join_own 仍未移植）。
     # stage0 只对「可挂起函数之外」的函数跑该遍（gen.cpp 的 resume 体只做
     # release_slots），这里按 is_coro==0 同口径；入口 __pa_main 也跑。
     if lower_opt_level() >= 2:
@@ -1140,6 +1141,14 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
             if m.funcs[i].is_coro == 0:
                 str_iadd_refine_fn(m.funcs[i])
             i += 1
+        # R75 M2：list_suffix.cpp 唯一持有者 list 后缀原地收缩（stage0
+        # finalize_borrow_slots 的位置：str_iadd 之后、borrow 之前；本块只在
+        # -O2 lowering 进入，canonical(-O0) 路径零调用、产物逐字节不变）。
+        if lower_list_suffix_on() == 1:
+            i = 0
+            while i < len(m.funcs):
+                list_suffix_refine_fn(m.funcs[i])
+                i += 1
         # R62 M2：borrow.cpp 只读借用槽细化（同 stage0 finalize_borrow_slots 的
         # 位置：str_iadd 之后；删 store 形状 inc/old-load/dec 与出口 load/dec，
         # 保留清零 store；PARAM 根之外的候选 fail-closed，见 lower_borrow.py 头注释）。
