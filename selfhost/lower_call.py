@@ -706,6 +706,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("next() on " + gtn)
     if cnm == "int":
         args9: list[Node] = maybe_grp(n, "args:")
+        if len(args9) == 2:
+            # stage0 builtin_text.cpp：int(str, base) → pa_str_to_i64(s, base)；
+            # 首参非 str 由 typecheck 报错，这里 fail-closed（先求值 s 再 base）。
+            at9b: str = expr_type(m, env, args9[0])
+            if at9b != IR_STR:
+                unsup("int(x, base) requires a string first argument")
+            av9b: int = gen_expr(m, f, env, args9[0])
+            bt9: str = expr_type(m, env, args9[1])
+            bv9: int = gen_expr(m, f, env, args9[1])
+            bv9 = coerce(m, f, bv9, bt9, IR_INT)
+            return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av9b, bv9])
         if len(args9) != 1:
             unsup("int argument count")
         at9: str = expr_type(m, env, args9[0])
@@ -874,6 +885,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
             rc_temp_push_borrowed(m, f, rvu)
             return rvu
+        if ty_is_tuple_ty(at11) == 1:
+            # stage0 builtin_text.cpp：str(tuple) 与 repr(tuple) 同形 → tuple_text。
+            return gen_tuple_text(m, f, env, args11[0], at11)
         # R62 T-COV B18：定宽 u64 的 str()（stage0 convert_to U64→Str：IR 是
         # convert 到 str，asm 侧 gen_convert 走 pa_str_from_u64）。
         if (at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and
@@ -1070,6 +1084,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r7r: int = e_vcall(m, f, CLASSES[lci7].method_slots[mi7], IR_STR, [rv7r])
             rc_temp_push(m, f, r7r)
             return r7r
+        if ty_is_tuple_ty(rt7) == 1:
+            # stage0 builtin_text.cpp：repr(tuple) → tuple_text（同构标量快路径
+            # 为 pa_repr_tuple，空元组为 "(" + ")" 拼接）。
+            return gen_tuple_text(m, f, env, args7[0], rt7)
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])

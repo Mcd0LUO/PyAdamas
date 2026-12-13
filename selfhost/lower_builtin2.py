@@ -736,6 +736,154 @@ def zip_arg_elem_ty(m: IrMod, env: Env, arg: Node) -> str:
     return seq_elem_ty_l(expr_type(m, env, arg))
 
 
+# ── R73 B13：tuple 的文本表示（repr/str）、tuple() 构造与 id() ─────────────
+def tuple_scalar_kind(et: str) -> int:
+    # stage0 builtin_text.cpp tuple_text 的 scalar_kind：int/float/str/bool/None。
+    if et == IR_INT:
+        return 0
+    if et == IR_FLOAT:
+        return 1
+    if et == IR_STR:
+        return 2
+    if et == IR_BOOL:
+        return 3
+    if et == IR_NONE:
+        return 4
+    return -1
+
+
+def tuple_text_concat(m: IrMod, f: IrFn, a: int, b: int) -> int:
+    # stage0 tuple_repr_any 的 concat：pa_str_concat + push_temp（拥有新串）。
+    s: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [a, b])
+    rc_temp_push(m, f, s)
+    return s
+
+
+def gen_tuple_text(m: IrMod, f: IrFn, env: Env, arg: Node, tt: str) -> int:
+    # stage0 tuple_text：同构标量元素 → pa_repr_tuple(v, kind) 快路径；空元组
+    # → "(" 与 ")" 的 pa_str_concat；异构/非标量元素未建模（fail-closed）。
+    ets: list[str] = tuple_elem_tys(tt)
+    if len(ets) == 2 and ets[1] == "...":
+        v0: str = ets[0]
+        k0: int = tuple_scalar_kind(v0)
+        if k0 < 0:
+            unsup("repr() of a variadic tuple with element type '" + v0 + "'")
+        tv0: int = gen_expr(m, f, env, arg)
+        r0: int = e_call_rt(m, f, "pa_repr_tuple", IR_STR,
+                            [tv0, e_const_int(m, f, k0)])
+        rc_temp_push(m, f, r0)
+        return r0
+    if len(ets) == 0:
+        c0: int = e_const_str(m, f, intern_str(m, "("))
+        c1: int = e_const_str(m, f, intern_str(m, ")"))
+        return tuple_text_concat(m, f, c0, c1)
+    et: str = ets[0]
+    same: int = 1
+    i: int = 1
+    while i < len(ets):
+        if ets[i] != et:
+            same = 0
+        i += 1
+    if same == 0:
+        unsup("repr() of a heterogeneous tuple")
+    k: int = tuple_scalar_kind(et)
+    if k < 0:
+        unsup("repr() of tuple with element type '" + et + "'")
+    tv: int = gen_expr(m, f, env, arg)
+    r: int = e_call_rt(m, f, "pa_repr_tuple", IR_STR, [tv, e_const_int(m, f, k)])
+    rc_temp_push(m, f, r)
+    return r
+
+
+def gen_id_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_reflect.cpp id()：先求值；float 走 pa_hash_f64（位模式哈希），
+    # 其余值 retype 成 int（IR 只有 mov 改类型，无堆操作）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("id argument count")
+    t0: str = expr_type(m, env, args[0])
+    v0: int = gen_expr(m, f, env, args[0])
+    if t0 == IR_FLOAT:
+        return e_call_rt(m, f, "pa_hash_f64", IR_INT, [v0])
+    return e_mov(m, f, v0, IR_INT)
+
+
+def tuple_ctor_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+    # stage0 typecheck builtin.cpp：tuple()/tuple(x) 的静态类型
+    # （空 = tuple[]；否则 tuple[元素, ...]）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 1:
+        unsup("tuple argument count")
+    if len(args) == 0:
+        return "tuple[]"
+    t0: str = expr_type(m, env, args[0])
+    if t0 == IR_STR:
+        return "tuple[str, ...]"
+    if t0 == "bytes":
+        return "tuple[int, ...]"
+    if ty_is_list_ty(t0) == 1:
+        return "tuple[" + list_inner_ty(t0) + ", ...]"
+    if ty_is_tuple_ty(t0) == 1:
+        return "tuple[" + seq_elem_ty_l(t0) + ", ...]"
+    if ty_is_set_ty(t0) == 1:
+        return "tuple[" + set_elem_ty(t0) + ", ...]"
+    if ty_is_range_ty(t0) == 1 or t0 == "collections.deque":
+        return "tuple[int, ...]"
+    ult: str = user_iter_list_ty(t0)
+    if ult != "":
+        return "tuple[" + list_inner_ty(ult) + ", ...]"
+    if generator_elem_ty(t0) != "":
+        return "tuple[" + generator_elem_ty(t0) + ", ...]"
+    unsup("tuple(" + t0 + ")")
+    return ""
+
+
+def gen_tuple_ctor(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_container.cpp 的 list/tuple 构造：seq_as_list 后 retype 成
+    # tuple 类型（tuple 与 list 同表示）；list/tuple 来源复制一份，其余来源
+    # （str/bytes/set/range/生成器/用户可迭代）物化后 retype。
+    args: list[Node] = maybe_grp(n, "args:")
+    rty: str = tuple_ctor_ret_ty(m, env, n)
+    if len(args) == 0:
+        tv0: int = e_tuple_new(m, f, [], rty)
+        rc_temp_push(m, f, tv0)
+        return tv0
+    t0: str = expr_type(m, env, args[0])
+    if t0 == IR_STR:
+        av: int = gen_expr(m, f, env, args[0])
+        rv: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [av])
+        rc_temp_push_borrowed(m, f, rv)
+        return e_mov(m, f, rv, rty)
+    if t0 == "bytes":
+        avb: int = gen_expr(m, f, env, args[0])
+        rvb: int = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [avb])
+        rc_temp_push_borrowed(m, f, rvb)
+        return e_mov(m, f, rvb, rty)
+    if ty_is_set_ty(t0) == 1:
+        avs: int = gen_expr(m, f, env, args[0])
+        ets: str = set_elem_ty(t0)
+        rvs: int = e_call_rt(m, f, "pa_dict_keys", "list[" + ets + "]", [avs])
+        rc_temp_push_borrowed(m, f, rvs)
+        return e_mov(m, f, rvs, rty)
+    if ty_is_list_ty(t0) == 1 or ty_is_tuple_ty(t0) == 1:
+        avl: int = gen_expr(m, f, env, args[0])
+        rvl: int = e_call_rt(m, f, "pa_list_copy", rty, [avl])
+        rc_temp_push_borrowed(m, f, rvl)
+        return rvl
+    if ty_is_range_ty(t0) == 1 or t0 == "collections.deque":
+        rvr: int = builtin_list_seq(m, f, env, args[0], t0)
+        return e_mov(m, f, rvr, rty)
+    ult: str = user_iter_list_ty(t0)
+    if ult != "":
+        rvu: int = user_iter_to_list(m, f, env, args[0], t0)
+        return e_mov(m, f, rvu, rty)
+    if generator_elem_ty(t0) != "":
+        rvg: int = gen_to_list_v(m, f, env, args[0])
+        return e_mov(m, f, rvg, rty)
+    unsup("tuple(" + t0 + ")")
+    return 0
+
+
 def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     irt: str = instance_call_ret_ty(m, env, cnm)
     if irt != "":
@@ -751,6 +899,13 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         if ty_tag_name(expr_type(m, env, args[0])) == "":
             unsup("type() of unmodeled type domain")
         return "type"
+    if cnm == "id":
+        ida: list[Node] = maybe_grp(n, "args:")
+        if len(ida) != 1:
+            unsup("id argument count")
+        return IR_INT
+    if cnm == "tuple":
+        return tuple_ctor_ret_ty(m, env, n)
     if cnm == "zip":
         args: list[Node] = maybe_grp(n, "args:")
         if len(args) == 1 and args[0].kind == "BIN" and args[0].head == "Starred":
@@ -812,6 +967,10 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_isinstance_call(m, f, env, n)
     if cnm == "type":
         return gen_type_call(m, f, env, n)
+    if cnm == "id":
+        return gen_id_call(m, f, env, n)
+    if cnm == "tuple":
+        return gen_tuple_ctor(m, f, env, n)
     if cnm == "zip":
         return gen_zip_call(m, f, env, n)
     if cnm == "min":
