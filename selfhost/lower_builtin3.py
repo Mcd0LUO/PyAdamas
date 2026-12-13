@@ -3,6 +3,28 @@
 # 顺序契约：lower_builtin2.py → lower_builtin3.py → lower_expr.py。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译。
 # ── R43-SPLIT-HEADER 结束 ──
+    ty: str = "list[tuple[int, " + se[0] + "]]"
+    v: int = -1
+    if len(args) == 2:
+        v = e_call_rt(m, f, "pa_enumerate_list_start", ty, [x, estart])
+    else:
+        v = e_call_rt(m, f, "pa_enumerate_list", ty, [x])
+    rc_temp_push_borrowed(m, f, v)
+    return v
+
+def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_seq.cpp reversed：源物化成 list 后 pa_list_reversed
+    # （类 __reversed__ / deque 分支未建模 → fail-closed）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("reversed() takes exactly one argument")
+    se: list[str] = [""]
+    # 空 list 字面量实参保持元素洞 list[unknown]（与 enumerate/zip 同口径）。
+    x: int = zip_seq_lower(m, f, env, args[0], se)
+    ty: str = "list[" + se[0] + "]"
+    v: int = e_call_rt(m, f, "pa_list_reversed", ty, [x])
+    rc_temp_push_borrowed(m, f, v)
+    return v
 
 def for_pair_target_tys(m: IrMod, env: Env, iter_n: Node, ity: str) -> list[str]:
     # for <2 名元组目标> in enumerate/zip(...) 的逐元素静态类型（探测用；

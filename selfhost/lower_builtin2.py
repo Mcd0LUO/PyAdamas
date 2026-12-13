@@ -108,12 +108,32 @@ def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
         return -1
     ty: str = expr_type(m, env, args[0])
     tn: Node = args[1]
-    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
-        return -1
-    tag: str = head_args(tn.head)
-    if type_value_name(tag) == "":
-        return -1
-    return isinstance_static_ok(ty, tag)
+    if tn.kind == "LEAF" and tn.head[0:5] == "Name(":
+        tag: str = head_args(tn.head)
+        tci: int = cls_find(tag)
+        if tci >= 0:
+            # R71 B06：用户类目标（stage0 按类 id/MRO 静态折叠）。
+            if ty == tag:
+                return 1
+            if ty == "unknown":
+                return -1
+            tci2: int = cls_find(ty)
+            if tci2 >= 0 and mi_mro_has(CLASSES[tci2].mro, tci) == 1:
+                return 1
+            return 0
+        # 变量形式的类对象值（静态类型 type[C]）同样按目标类折叠。
+        cvt: str = ty_opt_strip(expr_type(m, env, tn))
+        if cvt[0:5] == "type[":
+            cnv: str = cvt[5:len(cvt) - 1]
+            if ty == cnv:
+                return 1
+            if ty == "unknown":
+                return -1
+            return 0
+        if type_value_name(tag) == "":
+            return -1
+        return isinstance_static_ok(ty, tag)
+    return -1
 
 
 def gen_isinstance_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -1175,25 +1195,3 @@ def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         m.expect = ex0
     else:
         x = seq_as_list_lower(m, f, env, args[0], se)
-    ty: str = "list[tuple[int, " + se[0] + "]]"
-    v: int = -1
-    if len(args) == 2:
-        v = e_call_rt(m, f, "pa_enumerate_list_start", ty, [x, estart])
-    else:
-        v = e_call_rt(m, f, "pa_enumerate_list", ty, [x])
-    rc_temp_push_borrowed(m, f, v)
-    return v
-
-def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 builtin_seq.cpp reversed：源物化成 list 后 pa_list_reversed
-    # （类 __reversed__ / deque 分支未建模 → fail-closed）。
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) != 1:
-        unsup("reversed() takes exactly one argument")
-    se: list[str] = [""]
-    # 空 list 字面量实参保持元素洞 list[unknown]（与 enumerate/zip 同口径）。
-    x: int = zip_seq_lower(m, f, env, args[0], se)
-    ty: str = "list[" + se[0] + "]"
-    v: int = e_call_rt(m, f, "pa_list_reversed", ty, [x])
-    rc_temp_push_borrowed(m, f, v)
-    return v

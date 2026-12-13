@@ -4,6 +4,10 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        s: int = 0
+        while s < len(of.slot_ty):
+            own: int = 0
+            if is_heap(of.slot_ty[s]) == 1:
                 own = 1
             if s < len(of.slot_owned) and of.slot_owned[s] == 1:
                 own = 1
@@ -1192,7 +1196,3 @@ def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> 
         unsup("class attribute assignment to inherited " + ci.name + "." + name)
     ty: str = ci.class_attr_tys[di]
     if ty == "":
-        # 首次（类体）求值：值静态类型即类属性类型（stage0 typecheck 同口径）。
-        ci.class_attr_tys[di] = vty
-        ty = vty
-    v = coerce(m, f, v, vty, ty)

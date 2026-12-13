@@ -447,6 +447,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("time." + attr + "()")
         # R63 B02：Optional[T] 接收者的方法分派按内层 T（值面窄化口径）。
         bty4: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
+        # R71 B06：类对象值接收者（type[C]）按类接收者分派（stage0
+        # expr_assign.cpp 的 ClassObj 分支：ot = ot->sub[0] 后走类方法路径）。
+        if bty4[0:5] == "type[" and len(bty4) > 6 and bty4[len(bty4) - 1] == "]":
+            bty4 = bty4[5:len(bty4) - 1]
         # R59 B07：Task/Future 的最小方法集（done/cancel/cancelled；stage0
         # lower_method_task/future 的 call_runtime 形态）。其余属性保持 fail-closed。
         attr_cf: str = fn0.head[11:len(fn0.head) - 1]
@@ -587,6 +591,20 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("from-import " + cnm + " 不可调用 (常量)")
     if cls_find(cnm) >= 0:
         return gen_construct(m, f, env, CLASSES[cls_find(cnm)], n)
+    # R71 B06：类对象值当构造器（静态类型 type[C]）——仍是原类直接构造
+    # （stage0 lower/call.cpp 的 ClassObj 分支：静态类型已知，直接 obj.new）。
+    if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
+        bty_cv0: str = ""
+        gvi: int = gfind(m, cnm)
+        if gvi >= 0:
+            bty_cv0 = m.globals_t[gvi]
+        svi: int = fn_slot_find(f, cnm)
+        if svi >= 0:
+            bty_cv0 = f.slot_ty[svi]
+        if bty_cv0[0:5] == "type[" and len(bty_cv0) > 6 and bty_cv0[len(bty_cv0) - 1] == "]":
+            cnv0: str = bty_cv0[5:len(bty_cv0) - 1]
+            if cls_find(cnv0) >= 0:
+                return gen_construct(m, f, env, CLASSES[cls_find(cnv0)], n)
     # R38 G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
     if cnm == "open":
         return gen_open(m, f, env, n)
@@ -838,6 +856,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r11b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av11b])
             rc_temp_push(m, f, r11b)
             return r11b
+        if at11[0:5] == "type[":
+            # R71 B06：str(类对象) = pa_class_repr（stage0 convert_to ClassObj 分支）。
+            av11c: int = gen_expr(m, f, env, args11[0])
+            r11c: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [av11c])
+            rc_temp_push_borrowed(m, f, r11c)
+            return r11c
         if pymodcls_by_ty(at11) >= 0:
             # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
@@ -1011,6 +1035,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r7b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [rv7b])
             rc_temp_push(m, f, r7b)
             return r7b
+        if rt7[0:5] == "type[":
+            # R71 B06：repr(类对象) = pa_class_repr（stage0 convert_to ClassObj 分支）。
+            rv7k: int = gen_expr(m, f, env, args7[0])
+            r7k: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [rv7k])
+            rc_temp_push_borrowed(m, f, r7k)
+            return r7k
         if rt7 == IR_INT or rt7 == IR_BOOL or rt7 == "u64" or rt7 == IR_FLOAT:
             # R56 covunk：stage0 convert_to(标量→Str) = convert %v ; str + push_temp。
             rv7n: int = gen_expr(m, f, env, args7[0])
@@ -1156,42 +1186,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             et8t: str = sk_seq_elem_ty(st8)
             if et8t == "":
                 unsup("sorted on " + st8)
-            kind8 = seq_sort_kind(et8t)
-            keytxt8 = seq_sort_desc(et8t)
-            out8b = "list[" + et8t + "]"
-        else:
-            unsup("sorted on " + st8)
-        if kind8 < 0:
-            unsup("sorted on " + st8)
-        # stage0 的 pa_sorted_list 第 2 实参 = 元素 kind（见 sorted_kind_ty）；
-        # reverse=True 是排序后再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
-        kindv8: int = e_const_int(m, f, kind8)
-        key8: int = e_const_str(m, f, intern_str(m, keytxt8))
-        r8: int = e_call_rt(m, f, "pa_sorted_list", out8b, [sv8, kindv8, key8])
-        rc_temp_push_borrowed(m, f, r8)
-        if rev8 == 1:
-            e_call_rt_void(m, f, "pa_list_reverse", [r8])
-        return r8
-    fi: int = fn_find(m, cnm)
-    if fi <= 0:
-        # R57 R-COV：函数值间接调用（局部/全局变量持有 func(...) -> R；
-        # stage0 的 IR 形态 = %r = call %callee(args)）。按名直调优先（fn_find）。
-        vfty2: str = value_func_ty(m, env, cnm)
-        if vfty2 != "":
-            fparts2: list[str] = ty_func_parts(vfty2)
-            if len(fparts2) < 1:
-                unsup("call of non-function value " + cnm)
-            wantf: list[str] = fparts2[0:len(fparts2) - 1]
-            retf: str = fparts2[len(fparts2) - 1]
-            return gen_indirect_value_call(m, f, env, n, fn0, cnm, wantf, retf)
-        # R59 T-COV cov-unk：未知签名的函数值（形参退化成 unknown 的回调/
-        # 装饰器链）→ 动态调用（stage0 lower_call 的 !info 通用路径）。
-        if name_val_ty(m, env, cnm) == "unknown":
-            return gen_dyn_unknown_call(m, f, env, n, fn0)
-        return gen_builtin_misc(m, f, env, n, cnm)
-    ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
-    if ind_res != -2:
-        return ind_res
-    # R62 T-COV B12/B13：完整实参绑定（关键字/默认值/*args/**kwargs 打包；
-    # 实现见 lower_call2.gen_call_bind，与 stage0 src/lower/call.cpp 同口径）。
-    return gen_call_bind(m, f, env, n, fn0, fi, cnm)

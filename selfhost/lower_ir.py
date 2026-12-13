@@ -1195,7 +1195,3 @@ def lower_owned_pool_fill(m: IrMod) -> None:
     while i < len(m.funcs):
         OWNED_OFF.append(len(OWNED_FLAT))
         of: IrFn = m.funcs[i]
-        s: int = 0
-        while s < len(of.slot_ty):
-            own: int = 0
-            if is_heap(of.slot_ty[s]) == 1:

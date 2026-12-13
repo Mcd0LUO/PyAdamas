@@ -290,6 +290,22 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         cid: int = e_const_int(m, f, cls_id_hash("__main__." + nm))
         return e_call_rt(m, f, "pa_is_instance_of", IR_BOOL, [v, cid])
     else:
+        # R71 B06：变量形式的类对象值（静态类型 type[C]）目标按类折叠
+        # （stage0 的 ClassObj 目标分支：静态已知时 const bool）。
+        cvt9: str = class_val_ty(m, env, tn)
+        if cvt9 != "":
+            cnv9: str = cvt9[5:len(cvt9) - 1]
+            if st == cnv9:
+                return e_const_bool(m, f, 1)
+            if st != "unknown" and cls_find(st) >= 0:
+                tci9: int = cls_find(st)
+                if mi_mro_has(CLASSES[tci9].mro, cls_find(cnv9)) == 1:
+                    return e_const_bool(m, f, 1)
+            if st == "unknown":
+                v9: int = gen_expr(m, f, env, ia[0])
+                cid9: int = e_const_int(m, f, cls_id_hash("__main__." + cnv9))
+                return e_call_rt(m, f, "pa_is_instance_of", IR_BOOL, [v9, cid9])
+            return e_const_bool(m, f, 0)
         unsup("isinstance target " + nm)
     if tgt == "" and hit == 0:
         # R60 cov-exc2：静态类型已定型（异常值/类实例/None/函数值/...）却不属于

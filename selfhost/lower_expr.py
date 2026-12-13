@@ -60,7 +60,10 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
                 ci.base_cid = ci.bases[0]
                 ci.base_name = CLASSES[ci.base_cid].name
         if len(st.dec_exprs) > 0:
-            unsup("class decorator")
+            # R71 B06：类装饰器（运行期类对象当值传给装饰器；应用点 =
+            # gen_class_decos，类对象构造之后）。dataclass 装饰器已由
+            # dc_expand_module 消解（dec_exprs 清空）。
+            ci.dec_nodes = st.dec_exprs
         bs: list[Node] = grp(st, "body:")
         j = 0
         while j < len(bs):
@@ -162,7 +165,9 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
             # is_rich_exception）：走普通类布局 + RaiseInstance/接受实例。
             ci.rich = 1
         if (cls_node_used_list(body, ci.name) == 0 and
-                cls_used_as_base(body, ci.name) == 0):
+                cls_used_as_base(body, ci.name) == 0 and
+                cls_val_used_list(body, ci.name) == 0 and
+                len(ci.dec_nodes) == 0):
             unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
         CLASSES.append(ci)
         i += 1
@@ -342,6 +347,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cst: str = comp_slot_ty_find(nm)
             if cst != "":
                 return cst
+            # R71 B06：类名在值位置 = 运行期类对象单例（静态类型 type[C]）。
+            # 类名全局槽在 setup_globals 里的类型文本就是 C；env 里该名字的类型
+            # 也是 C 时按类值口径返回（同名局部变量类型不同则按普通名字）。
+            if cls_find(nm) >= 0:
+                vi0: int = env.find(nm)
+                if vi0 < 0 or env.tys[vi0] == nm:
+                    return "type[" + nm + "]"
             vi: int = env.find(nm)
             if vi >= 0:
                 return env.tys[vi]
@@ -503,6 +515,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             return et
         if h[0:11] == "Attribute(.":
             attr: str = h[11:len(h) - 1]
+            # R71 B06：类对象值（type[C]）的 __name__ → 运行期类名。
+            if class_val_ty(m, env, n.kids[0]) != "" and attr == "__name__":
+                return IR_STR
             # R45 网关：native 模块常量（math.pi/os.sep/sys.maxsize/...）。
             mv: int = mod_resolve_attr(n)
             if mv == 1:
@@ -724,6 +739,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_FLOAT
                 unsup("time." + attr0 + "()")
             bty0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))  # R63 B02
+            # R71 B06：类对象值接收者（type[C]）按类接收者取方法返回类型。
+            if bty0[0:5] == "type[" and len(bty0) > 6 and bty0[len(bty0) - 1] == "]":
+                bty0 = bty0[5:len(bty0) - 1]
             if bty0 == IR_FILE:
                 if attr0 == "write":
                     return IR_INT
@@ -779,6 +797,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cnm: str = head_args(fn0.head)
             if cls_find(cnm) >= 0:
                 return cnm
+            # R71 B06：类对象值当构造器（静态类型 type[C]）的构造结果类型 = C。
+            cvt0: str = class_val_ty(m, env, fn0)
+            if cvt0 != "":
+                return cvt0[5:len(cvt0) - 1]
             # R45 网关：from <native> import <fn> 之后的名字调用。
             if mod_resolve_call_name(cnm) == 1:
                 # R59 B07：from-import 绑定名调用的结果类型（asyncio 成员走

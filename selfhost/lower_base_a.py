@@ -183,6 +183,11 @@ def sup_ty_extra(t: str) -> int:
         return 1
     if t == "range" or t[0:6] == "range[":
         return 1
+    # R71 B06：类对象值类型 type[C]（stage0 ClassObj[mk_class(cls)] 签名面；
+    # 机器表示 = 运行期类对象指针，8 字节堆值）。
+    if t[0:5] == "type[" and len(t) > 6 and t[len(t) - 1] == "]":
+        if cls_find(t[5:len(t) - 1]) >= 0:
+            return 1
     return 0
 
 

@@ -1195,17 +1195,3 @@ def lower_source_text(src: str, srcpath: str) -> str:
 def lower_file_ir(path: str) -> str:
     return lower_source_text(read_source(path), path)
 
-# ── R68 IR 内存交接（路线 B，docs/arch/156-r67-ir-handoff.md §5.1）──────────────
-# lower_module_ir 尾把本次 IrMod 存进本池，canonical 路径的 asm 侧用 irf_from_lower 直构
-# Module（跳过 IR 文本解析）。与 BIG_POOL 同机制（每次替旧值，batch 多文件不泄漏）；
-# 默认路径（交接关）dump_ir/返回值逐字节不变，仅多存一个池引用。
-# 注：本段是 lower.py 的行序切片（文件首行不是顶层边界），池声明放文件尾（顶层）。
-LOWER_IRMOD_POOL: list[IrMod] = []
-LOWER_HANDOFF_SKIP: list[int] = [0]
-
-def lower_irmod_pool() -> IrMod:
-    return LOWER_IRMOD_POOL[0]
-
-def lower_handoff_set(v: int) -> None:
-    # 1 = 交接且 .ir 不落盘：lower_module_ir 跳 dump_ir 文本装配（省 29MB join），返回空串。
-    LOWER_HANDOFF_SKIP[0] = v

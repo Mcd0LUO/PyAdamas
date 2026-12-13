@@ -1127,6 +1127,16 @@ def gen_issubclass(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("issubclass argument count")
     k1: str = pymodcls_ref_key(args[0])
     k2: str = pymodcls_ref_key(args[1])
+    # R71 B06：用户类对象目标（静态 class / 类对象值）按 MRO 常量折叠。
+    u1: str = class_ref_name(m, env, args[0])
+    u2: str = class_ref_name(m, env, args[1])
+    if u1 != "" and u2 != "":
+        if u1 == u2:
+            return e_const_bool(m, f, 1)
+        c1i: int = cls_find(u1)
+        c2i: int = cls_find(u2)
+        if c1i >= 0 and c2i >= 0:
+            return e_const_bool(m, f, mi_mro_has(CLASSES[c1i].mro, c2i))
     if k1 == "" or k2 == "":
         unsup("issubclass 参数未建模（非模块类）")
     return e_const_bool(m, f, pymodcls_issubclass(k1, k2))

@@ -380,7 +380,13 @@ POST_SPLIT_EDITS = {
                "联合全局 IR 声明类型归一 unknown（finalize_globals 移入 lower_borrow）、"
                "合成 ctor 泄漏 EarlyReleaseSite 复刻、store_field retain_for_store 口径；"
                "lower_ir/lower_mod2 行限回收（1201/1211 -> 1197/1196）",
-               "29e2117a850ad44b"),
+              "262 IR+asm 逐字节、corpus IR 341->342",
+               "R71 B06: 类对象值模型 —— need_class_obj（类名值位置 cls_val_used）、"
+               "class 装饰器应用（gen_class_decos/__pyadamas$classdeco$）、ClassObj 值面"
+               "（type[C] 槽/全局签名、__name__→pa_class_name_any、print/str/repr→"
+               "pa_class_repr、类值构造、类目标 isinstance/issubclass 折叠；"
+               "lower_call 尾段切至 lower_call_a 保 <=1200 行）；accepted 423->425",
+               "44cc0f2186c3bb77"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

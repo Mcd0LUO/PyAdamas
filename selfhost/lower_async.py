@@ -4,6 +4,20 @@
 # 顺序契约：lower_mod2.py → lower_async.py → lower_async2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+# ── R68 IR 内存交接（路线 B，docs/arch/156-r67-ir-handoff.md §5.1）──────────────
+# lower_module_ir 尾把本次 IrMod 存进本池，canonical 路径的 asm 侧用 irf_from_lower 直构
+# Module（跳过 IR 文本解析）。与 BIG_POOL 同机制（每次替旧值，batch 多文件不泄漏）；
+# 默认路径（交接关）dump_ir/返回值逐字节不变，仅多存一个池引用。
+# 注：本段是 lower.py 的行序切片（文件首行不是顶层边界），池声明放文件尾（顶层）。
+LOWER_IRMOD_POOL: list[IrMod] = []
+LOWER_HANDOFF_SKIP: list[int] = [0]
+
+def lower_irmod_pool() -> IrMod:
+    return LOWER_IRMOD_POOL[0]
+
+def lower_handoff_set(v: int) -> None:
+    # 1 = 交接且 .ir 不落盘：lower_module_ir 跳 dump_ir 文本装配（省 29MB join），返回空串。
+    LOWER_HANDOFF_SKIP[0] = v
 # R57 T-COV async：生成器/协程元数据池（gen.new 的 n_slots/resume/frame_kind
 # 与 gcrel 槽种类；每生成器一行 "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."）。
 GEN_META_POOL: list[str] = []
