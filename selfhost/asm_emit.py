@@ -322,7 +322,6 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                        "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
 
 # R49：unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
-# R73 B13：tuple 的 repr/str 快路径 pa_repr_tuple(list*, kind) -> str*。
 GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set", "pa_repr_tuple"]
 # R59 m4-parity：lang_gaps 运行期入口（stage0 RtFn -O0 普通 ABI 直调）：入口
 # 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
@@ -836,7 +835,6 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             ins.rt == "pa_float_as_integer_ratio" or ins.rt == "pa_hash_f64"):
         # R61 T-COV B14：stage0 GenRtF1 —— 单 double 实参进 %xmm0；返回值
         # （bool/str*/tuple*/int64）在 %rax（dst 类型不是浮点）。
-        # R73 B13：id(float) 的 pa_hash_f64 同属 GenRtF1。
         emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
         emit1(st, "call", ins.rt)
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:

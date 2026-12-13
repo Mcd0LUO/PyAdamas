@@ -613,19 +613,22 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if cnm == "range":
         return gen_range_call(m, f, env, n)
     if cnm == "type":
-        # R57 R-COV：type(e)（stage0 builtin_reflect.cpp 的异常分支）：
-        # ev = expr(e); s = call.rt pa_exc_value_type_name(ev); rc_temp(s);
-        # 返回 mov s → "type"（retype 到 TypeObj）。
+        # R57 R-COV：type(e)（stage0 builtin_reflect.cpp 异常分支）：pa_exc_value_type_name + mov。
         argst: list[Node] = maybe_grp(n, "args:")
         if len(argst) != 1:
             unsup("type argument count")
         tty: str = expr_type(m, env, argst[0])
-        if is_exc_value_ty(tty) != 1:
+        if is_exc_value_ty(tty) == 1:
+            evt: int = gen_expr(m, f, env, argst[0])
+            stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
+            rc_temp_push(m, f, stv)
+            return e_mov(m, f, stv, "type")
+        # R73 B13：非异常值 → const.str(类型名) + mov；类/未建模域 fail-closed。
+        tnv: str = ty_tag_name(tty)
+        if tnv == "":
             unsup("type() on " + tty)
-        evt: int = gen_expr(m, f, env, argst[0])
-        stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
-        rc_temp_push(m, f, stv)
-        return e_mov(m, f, stv, "type")
+        gen_expr(m, f, env, argst[0])
+        return gen_type_value(m, f, tnv)
     if cnm == "len_bytes":
         # R39：len_bytes(str/bytes) → pa_len_bytes（UTF-8 字节数，O(1)）。
         args4b: list[Node] = maybe_grp(n, "args:")
@@ -1015,20 +1018,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return explicit_convert(m, f, rvr, IR_FLOAT, IR_INT)
         return rvr
     if cnm == "sum":
-        args6: list[Node] = maybe_grp(n, "args:")
-        if len(args6) != 1:
-            unsup("sum argument count")
-        st6: str = expr_type(m, env, args6[0])
-        if st6 == "list[int]":
-            sv6: int = gen_expr(m, f, env, args6[0])
-            zero6: int = e_const_int(m, f, 0)
-            return e_call_rt(m, f, "pa_list_sum_i64", IR_INT, [sv6, zero6])
-        if st6 == "list[float]":
-            # R56 covunk：stage0 sum(list[float]) → pa_list_sum_f64(list, 0.0)。
-            sv6f: int = gen_expr(m, f, env, args6[0])
-            zero6f: int = e_const_float(m, f, 0.0)
-            return e_call_rt(m, f, "pa_list_sum_f64", IR_FLOAT, [sv6f, zero6f])
-        unsup("sum on " + st6)
+        # R73 B13：sum(iterable[, start])（实现见 lower_builtin3.gen_sum_call；
+        # 1 参 list[int]/list[float] 的 IR 与此前完全一致）。
+        return gen_sum_call(m, f, env, n)
     if cnm == "repr":
         args7: list[Node] = maybe_grp(n, "args:")
         if len(args7) != 1:
