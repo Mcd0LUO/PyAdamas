@@ -450,8 +450,10 @@ POST_SPLIT_EDITS = {
                "list[object] 锁定不再被 append 证据改写——自环 list RC 崩；lower_stmt "
                "infer_join 的 None 弱类型重定型（rv=None 后 rv=s 槽/expr 变 str，261）；"
                "lower_assert ann_union_join 的 X|None 保 Optional（big|None 等不再被数值塔吞）；"
-               "lower_print gen_print_val 补 big 内层打印（Optional[big] 的 some 分支）",
-               "2f801199423d4c71"),
+               "lower_print gen_print_val 补 big 内层打印（Optional[big] 的 some 分支）；"
+               "lower_stmt 的 None 弱类型重定型收窄到变量重绑定（仅 infer_targets，"
+               "不污染 chain/unpack 的通用 join）",
+               "780068f76761ec26"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

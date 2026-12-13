@@ -25,22 +25,20 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
             if env.find(nm0) < 0:
                 env.set(nm0, ty)
             else:
-                env.set(nm0, infer_join(env.get(nm0), ty))
+                # R74 p0-c：`x = None` 绑定的 None 是**弱类型**（stage0 typecheck：
+                # 后续具体类型赋值把变量重新定型/升级 —— `rv = None; if f: rv = s`
+                # 的槽与 expr 类型都变 str）。只作用于变量重绑定（不污染通用 join：
+                # chain/unpack 等类型 join 的 None 语义与 stage0 join 不同）。
+                if env.get(nm0) == IR_NONE:
+                    env.set(nm0, ty)
+                else:
+                    env.set(nm0, infer_join(env.get(nm0), ty))
         j += 1
 
 def infer_join(a: str, b: str) -> str:
     # typecheck 的变量类型在一次绑定后固定（int→float 重绑定被 typecheck 拒绝）；
     # bool→int 合法，槽类型归一为 int。
     if a == b:
-        return a
-    # R74 p0-c：`x = None` 绑定的 None 是**弱类型**（stage0 typecheck：后续具体
-    # 类型赋值把变量重新定型/升级 —— `rv = None; if f: rv = s` 的槽与 expr 类型
-    # 都变 str）。不处理会让 `rv is None` 分支里的 print 按 None 域发射
-    # （261_is_none_msgs：打印 "None" 而不是 "x"）。反向（具体类型再赋 None）
-    # 保持已绑定类型（None 赋值合法但不是重定型）。
-    if a == IR_NONE:
-        return b
-    if b == IR_NONE:
         return a
     if (a == IR_INT and b == IR_BOOL) or (a == IR_BOOL and b == IR_INT):
         return IR_INT
