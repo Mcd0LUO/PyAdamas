@@ -597,7 +597,12 @@ POST_SPLIT_EDITS = {
                "表项 .Lfnname 引 origin（asm.py）；origin 为 dataclass 必需字段（自举 dataclass"
                "展开只收字面量默认值），Inst 构造点显式传 -1；canonical -O0 零调用产物逐字节不变；"
                "M4 278/572 -> 567/572（99.1%，零新增失配）",
-               "4017a255fe8c21d9"),
+               "R73 T-SPEED find_sub 去切片化：原实现每步切 s[i:i+n] 再整体比较"
+               "（每次试探一次堆分配；analyze 相 asm_nn 的块名扫描按 store.slot×块 反复调用，"
+               "L5 自编译 analyze 11.0s->3.5s）；改为首字符命中后逐字符比较（单字符比较走"
+               "运行期驻留表、零分配），语义与切片整体比较逐位相同；canonical 572 例 IR/asm"
+               "零 delta、L5 asm 逐字节不变",
+               "618a7313ce8afa10"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
