@@ -440,7 +440,13 @@ POST_SPLIT_EDITS = {
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
                "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
-               "c2c80446fa96f042"),
+               "R74 P0 with: FileClose landing pad 改为 stage0 口径（pa_file_close 后直接"
+               " pa_exc_reraise + unreachable；删去套的 suppress branch/pa_reraise，"
+               "修 506_file_io with 异常路径 No active exception to reraise）；"
+               "R74 P0 263: gen_list_typed_literal 的 float→unknown 装盒元素在装盒后"
+               " rty 记 unknown（fresh 盒由容器 rc_temp_take 转移所有权；此前漏 take"
+               " 导致临时栈+容器双释放）",
+               "ab1015768477dc39"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

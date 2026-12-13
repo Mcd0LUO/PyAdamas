@@ -619,7 +619,13 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
                 ev = e_call_rt(m, f, "pa_any_from_f64", "unknown", [ev])
                 rc_temp_push_unknown(m, f, ev)
                 fresh_add(f, ev)
-            rty = ety
+                # 装盒后 vreg 的静态类型是 unknown（不是 float）：所有权分类必须
+                # 走 unknown 域才能命中 fresh_take → 容器构造后的 rc_temp_take。
+                # R74 P0 263：此前停在 ety=float，fresh 盒既没 take 也没 retain，
+                # 临时栈与容器各释放一次 -> 运行期 rc double-free。
+                rty = "unknown"
+            else:
+                rty = ety
         else:
             ev = coerce(m, f, ev, ety, et)
             if ety == "unknown":
