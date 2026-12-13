@@ -609,6 +609,13 @@ def pick_samples(matrix, want):
     return picked[:want]
 
 
+def pick_link_samples(matrix, want):
+    '挑「C++ 接受、pa canonical 接受但链接失败」样本（回退触发点必须在链接阶段）。'
+    pool = sorted([c for c in matrix['cases'] if c['status'] == 'pa_link_fail'],
+                  key=lambda c: c['file'])
+    return pool[:want]
+
+
 def fallback_driver(cfg, name, src, work, keep=False):
     '自动回退驱动（生产语义）：先 pa canonical+link；任一步失败/超时 -> 回退 stage0 build。'
     d = os.path.join(work, 'fallback', name)
@@ -710,26 +717,34 @@ def cmd_fallback(args):
         if not os.path.isfile(p):
             say('fallback: ' + label + ' 不存在: ' + p)
             return 2
-    samples = pick_samples(matrix, args.samples)
+    corpus_dir = os.path.abspath(args.corpus)
+    if not os.path.isdir(corpus_dir) and matrix['meta'].get('corpus'):
+        corpus_dir = matrix['meta']['corpus']
+    samples = [(c, 'reject') for c in pick_samples(matrix, args.samples)]
     if len(samples) < args.samples:
-        say('[fallback] 注意：可用样本 %d < 目标 %d' % (len(samples), args.samples))
-    say('[fallback] 样本 %d（覆盖桶 %d）'
-        % (len(samples), len(set(c['pa']['bucket'] for c in samples))))
+        say('[fallback] 注意：可用 reject 样本 %d < 目标 %d' % (len(samples), args.samples))
+    link_samples = [(c, 'link_fail') for c in pick_link_samples(matrix, args.link_samples)]
+    say('[fallback] 样本 %d（reject %d 覆盖桶 %d + link_fail %d）'
+        % (len(samples) + len(link_samples), len(samples),
+           len(set(c['pa']['bucket'] for (c, _g) in samples)), len(link_samples)))
     t0 = time.perf_counter()
     recs = []
     done = [0]
-    def task(c):
-        src = os.path.join(os.path.abspath(args.corpus), c['file'])
+    total = len(samples) + len(link_samples)
+    def task(item):
+        c, group = item
+        src = os.path.join(corpus_dir, c['file'])
         rec = fallback_driver(cfg, c['file'], src, work, keep=args.keep)
         rec['bucket'] = c['pa']['bucket']
         rec['detail'] = c['pa']['detail']
+        rec['group'] = group
         with LANG:
             done[0] += 1
-            if done[0] % 10 == 0 or done[0] == len(samples):
-                say('[fallback] %d/%d (%.1fs)' % (done[0], len(samples), time.perf_counter() - t0))
+            if done[0] % 10 == 0 or done[0] == total:
+                say('[fallback] %d/%d (%.1fs)' % (done[0], total, time.perf_counter() - t0))
         return rec
     with ThreadPoolExecutor(max_workers=args.jobs) as ex:
-        recs = list(ex.map(task, samples))
+        recs = list(ex.map(task, samples + link_samples))
     recs.sort(key=lambda r: r['file'])
     npass = sum(1 for r in recs if r['pass'])
     nfail = len(recs) - npass
@@ -744,10 +759,14 @@ def cmd_fallback(args):
         if not wasted:
             return 0
         return wasted[min(len(wasted) - 1, int(len(wasted) * p))]
+    group_counts = {}
+    for r in recs:
+        group_counts[r['group']] = group_counts.get(r['group'], 0) + 1
     summary = dict(
         samples=len(recs),
         pass_count=npass,
         fail_count=nfail,
+        groups=group_counts,
         buckets=sorted(set(r['bucket'] for r in recs)),
         triggers=triggers,
         wasted_ms=dict(min=(wasted[0] if wasted else 0), median=pct(0.5),
@@ -767,6 +786,7 @@ def cmd_fallback(args):
     write_text(jpath, json.dumps(out, ensure_ascii=False, indent=1) + NL)
     say('[fallback] 结果：%d/%d 通过（回退产物 stdout+rc == 纯 C++）' % (npass, len(recs)))
     say('[fallback] 触发分布：' + ', '.join('%s=%d' % (k, v) for (k, v) in sorted(triggers.items())))
+    say('[fallback] 分组：' + ', '.join('%s=%d' % (k, v) for (k, v) in sorted(group_counts.items())))
     say('[fallback] 覆盖桶：' + ' '.join(summary['buckets']))
     say('[fallback] 失败 pa 尝试浪费耗时：median=%dms p95=%dms max=%dms total=%.1fs'
         % (summary['wasted_ms']['median'], summary['wasted_ms']['p95'],
@@ -776,6 +796,177 @@ def cmd_fallback(args):
             say('  FAIL ' + r['file'] + ' :: ' + str(r))
     say('[fallback] 产物：' + jpath)
     return 0 if nfail == 0 else 1
+
+
+# ---------------------------------------------------------------- bugs triage（P0 清单）
+# 与 tools/selfhost_asm_diff.sh / corpus_gaps 同口径的 canonical 契约 ENV：
+# 用于回答「pa canonical 的目标语义 = contract -O0（TYPE_TAGS=0 等）」这一前提是否
+# 掩盖了生产默认（-O2 自动按需开标签等）下的语义差异。
+CONTRACT_ENV = {
+    'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
+    'PYADAMAS_FWD_GLOBAL': '0', 'PYADAMAS_CALL_LEA': '0', 'PYADAMAS_INT_TESTFUSE': '0',
+    'PYADAMAS_STG_FWD': '0', 'PYADAMAS_LEN_CMP': '0', 'PYADAMAS_IDX_FAST': '0',
+    'PYADAMAS_RA_SLOTALIAS': '0', 'PYADAMAS_EXIT_DEC_ELIDE': '0',
+    'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0', 'PYADAMAS_TYPE_TAGS': '0',
+}
+
+
+def same_text_file(a, b):
+    try:
+        return open(a, 'rb').read() == open(b, 'rb').read()
+    except OSError:
+        return False
+
+
+def verify_one(cfg, name, src, d):
+    '串行复核单个 P0 候选：pa 产物 vs 纯 C++ 产物 + contract 口径归因。'
+    os.makedirs(d, exist_ok=True)
+    env = dict(cfg['base_env'])
+    cenv_case, flags = case_env(src)
+    env.update(cenv_case)
+    penv = dict(env)
+    penv['CANON_IR_TEXT'] = '1'
+    pa_s = os.path.join(d, 'pa.s')
+    pa_bin = os.path.join(d, 'pa.bin')
+    s0_bin = os.path.join(d, 's0.bin')
+    rec = dict(file=name, flags=flags, pa_canon_rc=None, pa_link_rc=None,
+               s0_build_rc=None, pa_deterministic=None, s0_deterministic=None,
+               first_diff=None, family='', ir_contract_identical=None,
+               contract_build_rc=None, contract_behavior_same_as_pa=None,
+               contract_behavior_matches_expected=None, pa_expected_ok=None,
+               s0_expected_ok=None, pa_rc=None, s0_rc=None, note='')
+    rc, _o, err, _ms, _t = run_cmd([cfg['seed'], src, pa_s, '--mode=canonical'],
+                                   cfg['compile_timeout'], ROOT, penv)
+    rec['pa_canon_rc'] = rc
+    if rc != 0:
+        rec['family'] = 'pa_reject'
+        rec['note'] = first_line(err)
+        return rec
+    lrc, _o2, lerr, _m2, _t2 = run_cmd(
+        ['cc', '-O0', '-o', pa_bin, pa_s, cfg['rt_o'], '-lm', '-lpthread', '-ldl'],
+        cfg['compile_timeout'], ROOT, env)
+    rec['pa_link_rc'] = lrc
+    rc2, _o3, err2, _m3, _t3 = run_cmd([cfg['stage0'], 'build', '-O2', '-o', s0_bin, src],
+                                       cfg['compile_timeout'], ROOT, env)
+    rec['s0_build_rc'] = rc2
+    exp = expected_stdout(src)
+    exp_b = exp.encode('utf-8', 'surrogateescape') if exp is not None else None
+    pa_out = s0_out = b''
+    pa_runs = []
+    s0_runs = []
+    if lrc == 0:
+        for _i in range(3):
+            r = run_prog(pa_bin, os.path.join(d, 'run-pa'), env, cfg['run_timeout'])
+            pa_runs.append((r[0], sha16(r[1]), len(r[1])))
+            pa_out = r[1]
+        rec['pa_rc'] = pa_runs[0][0]
+        rec['pa_deterministic'] = len(set(pa_runs)) == 1
+        rec['pa_expected_ok'] = (exp_b is not None and pa_out == exp_b)
+    if rc2 == 0:
+        for _i in range(3):
+            r = run_prog(s0_bin, os.path.join(d, 'run-s0'), env, cfg['run_timeout'])
+            s0_runs.append((r[0], sha16(r[1]), len(r[1])))
+            s0_out = r[1]
+        rec['s0_rc'] = s0_runs[0][0]
+        rec['s0_deterministic'] = len(set(s0_runs)) == 1
+        rec['s0_expected_ok'] = (exp_b is not None and s0_out == exp_b)
+    if lrc == 0 and rc2 == 0:
+        la = s0_out.decode('utf-8', 'replace').split(NL)
+        lb = pa_out.decode('utf-8', 'replace').split(NL)
+        i = 0
+        while i < len(la) and i < len(lb) and la[i] == lb[i]:
+            i += 1
+        rec['first_diff'] = dict(line=i + 1,
+                                 s0=(la[i] if i < len(la) else '<eof>')[:200],
+                                 pa=(lb[i] if i < len(lb) else '<eof>')[:200],
+                                 s0_rc=s0_runs[0][0], pa_rc=pa_runs[0][0])
+        with open(os.path.join(d, 's0.stdout'), 'wb') as f:
+            f.write(s0_out)
+        with open(os.path.join(d, 'pa.stdout'), 'wb') as f:
+            f.write(pa_out)
+    # contract 口径归因：contract -O0 IR 与 pa .ir 是否逐字节；contract build 行为是否等于 pa
+    cenv = dict(env)
+    cenv.update(CONTRACT_ENV)
+    ref_ir = os.path.join(d, 'ref.ir')
+    rc4, _o4, _e4, _m4, _t4 = run_cmd([cfg['stage0'], 'ir', '-O0', src],
+                                      cfg['compile_timeout'], ROOT, cenv, stdout_path=ref_ir)
+    pa_ir = pa_s + '.ir'
+    rec['ir_contract_identical'] = (rc4 == 0 and os.path.isfile(pa_ir)
+                                    and same_text_file(ref_ir, pa_ir)) if os.path.isfile(pa_ir) else None
+    cbin = os.path.join(d, 'contract.bin')
+    rc5, _o5, _e5, _m5, _t5 = run_cmd([cfg['stage0'], 'build', '-O2', '-o', cbin, src],
+                                      cfg['compile_timeout'], ROOT, cenv)
+    rec['contract_build_rc'] = rc5
+    if rc5 == 0 and lrc == 0:
+        r = run_prog(cbin, os.path.join(d, 'run-c'), cenv, cfg['run_timeout'])
+        c_out = r[1]
+        rec['contract_behavior_same_as_pa'] = (c_out == pa_out and r[0] == rec['pa_rc'])
+        rec['contract_behavior_matches_expected'] = (exp_b is not None and c_out == exp_b)
+    # 归因族
+    if lrc == 0 and rc2 == 0:
+        if rec.get('contract_behavior_same_as_pa'):
+            rec['family'] = 'contract_mask'
+        elif rec.get('contract_behavior_matches_expected'):
+            rec['family'] = 'lowering_divergence'
+        else:
+            rec['family'] = 'mixed'
+    elif lrc != 0:
+        rec['family'] = 'link_fail'
+    else:
+        rec['family'] = 's0_reject'
+    return rec
+
+
+def cmd_bugs(args):
+    work = os.path.abspath(args.work)
+    mpath = os.path.join(work, 'matrix.json')
+    if not os.path.isfile(mpath):
+        say('bugs: 缺 matrix.json: ' + mpath)
+        return 2
+    matrix = json.loads(read_text(mpath))
+    meta = matrix['meta']
+    stage0 = os.path.abspath(args.stage0 or meta['stage0'])
+    seed = os.path.abspath(args.seed or meta['seed'])
+    rt_o = os.path.abspath(args.rt_o or meta['rt_o'])
+    cfg = dict(stage0=stage0, seed=seed, rt_o=rt_o,
+               run_timeout=args.run_timeout, compile_timeout=args.compile_timeout,
+               base_env=base_env())
+    corpus = args.corpus or meta.get('corpus') or os.path.join(ROOT, 'tests', 'run')
+    cands = [c for c in matrix['cases'] if c['p0_candidate']]
+    say('[bugs] P0 候选 %d（串行复核，避免 /tmp 固定路径并行干扰）' % len(cands))
+    outdir = os.path.join(work, 'bugs')
+    recs = []
+    for c in cands:
+        src = os.path.join(corpus, c['file'])
+        d = os.path.join(outdir, c['file'])
+        rec = verify_one(cfg, c['file'], src, d)
+        recs.append(rec)
+        say('  %-36s %-22s ir_contract=%-5s pa_rc=%-4s s0_rc=%-4s'
+            % (c['file'], rec['family'], str(rec['ir_contract_identical']),
+               str(rec['pa_rc']), str(rec['s0_rc'])))
+        if rec['first_diff']:
+            say('       首差 L%s: C++=%r  pa=%r'
+                % (rec['first_diff']['line'], rec['first_diff']['s0'], rec['first_diff']['pa']))
+    fam = {}
+    for r in recs:
+        fam[r['family']] = fam.get(r['family'], 0) + 1
+    summary = dict(candidates=len(recs), families=fam,
+                   contract_masked=[r['file'] for r in recs if r['family'] == 'contract_mask'],
+                   lowering=[r['file'] for r in recs if r['family'] == 'lowering_divergence'],
+                   link_fail=[r['file'] for r in recs if r['family'] == 'link_fail'])
+    out = dict(meta=dict(generated_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                         stage0=stage0, seed=seed, stage0_sha16=sha16_file(stage0),
+                         seed_sha16=sha16_file(seed),
+                         rule=('P0 候选 = pa canonical+link 接受、可运行、stdout+rc 与 stage0 build -O2 不同，'
+                               '且 C++ 与用例 expect 一致；family: contract_mask=contract -O0 IR 逐字节相同且',
+                               ' contract build 行为==pa（生产默认语义被契约口径掩盖）；lowering_divergence=',
+                               ' contract build 行为==C++（pa lower 自身语义不同）')),
+               summary=summary, cases=recs)
+    jpath = os.path.join(work, 'bugs.json')
+    write_text(jpath, json.dumps(out, ensure_ascii=False, indent=1) + NL)
+    say('[bugs] 族分布：' + ', '.join('%s=%d' % (k, v) for (k, v) in sorted(fam.items())))
+    say('[bugs] 产物：' + jpath)
+    return 0
 
 
 def cmd_summary(args):
@@ -825,10 +1016,20 @@ def main(argv):
     f.add_argument('--corpus', default=os.path.join(ROOT, 'tests', 'run'))
     f.add_argument('--work', default=os.path.join(ROOT, 'build', 'r72-fallback'))
     f.add_argument('--samples', type=int, default=48)
+    f.add_argument('--link-samples', type=int, default=0,
+                   help='额外抽「canonical 接受但链接失败」样本数（默认 0）')
     f.add_argument('--jobs', type=int, default=8)
     f.add_argument('--run-timeout', type=int, default=20)
     f.add_argument('--compile-timeout', type=int, default=120)
     f.add_argument('--keep', action='store_true')
+    b = sub.add_parser('bugs', help='P0 候选串行复核 + contract 口径归因')
+    b.add_argument('--stage0', default='')
+    b.add_argument('--seed', default='')
+    b.add_argument('--rt-o', default='')
+    b.add_argument('--corpus', default='')
+    b.add_argument('--work', default=os.path.join(ROOT, 'build', 'r72-fallback'))
+    b.add_argument('--run-timeout', type=int, default=20)
+    b.add_argument('--compile-timeout', type=int, default=120)
     s = sub.add_parser('summary', help='重印汇总')
     s.add_argument('--work', default=os.path.join(ROOT, 'build', 'r72-fallback'))
     args = ap.parse_args(argv)
@@ -838,6 +1039,8 @@ def main(argv):
         return cmd_matrix(args)
     if args.cmd == 'fallback':
         return cmd_fallback(args)
+    if args.cmd == 'bugs':
+        return cmd_bugs(args)
     if args.cmd == 'summary':
         return cmd_summary(args)
     ap.print_help()
