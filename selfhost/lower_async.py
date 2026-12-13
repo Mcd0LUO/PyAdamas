@@ -900,6 +900,14 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if rv0 >= 0 and f.gen_async_result != "":
             rv0 = coerce(m, f, rv0, rty0, f.gen_async_result)
             rty0 = f.vtypes[rv0]
+    emit_cleanup_exits(m, f, env, 0)
+    if f.gen_kind == 1:
+        # R73 T-COV B08：同步生成器 return 值（stage0 lower Return 的生成器分支）
+        # ——不占帧槽、不 coerce，直接 gen_finish(v, vreg_ty(v))。
+        gen_finish(m, f, rv0, rty0)
+        return
+    # 协程：返回值要送到 await 处；清理里可能有 await（vreg 不跨挂起），
+    # 先落帧槽再清理、再装回（stage0 同序）。
     if rv0 >= 0:
         rs0: int = fn_slot_new(f, rty0)
         e_store_slot(m, f, rs0, rv0)
