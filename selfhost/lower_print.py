@@ -122,6 +122,11 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
             rc_temp_push(m, f, bs)
             e_call_rt_void(m, f, "pa_print_str", [bs])
+        elif aty == "complex":
+            # R73 B17：stage0 print_value 的 Complex 分支（pa_complex_str）。
+            cs: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [v])
+            rc_temp_push(m, f, cs)
+            e_call_rt_void(m, f, "pa_print_str", [cs])
         elif ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
             gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
         elif ty_is_dict_ty(aty) == 1:
@@ -297,6 +302,13 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
             pce: int = print_cls_str_v(m, f, ev, ety, 1)
             e_call_rt_void(m, f, "pa_print_str", [pce])
             return
+        if ety == "complex":
+            # R73 B17：容器元素里的 complex（stage0 print_elem → print_value 的
+            # TyKind::Complex 分支）。
+            pce2: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [ev])
+            rc_temp_push(m, f, pce2)
+            e_call_rt_void(m, f, "pa_print_str", [pce2])
+            return
     if mode == "repr":
         # CPython 打印容器用元素 repr：字符串带引号。
         rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
@@ -343,6 +355,8 @@ def print_elem_ok(ety: str) -> int:
         return 1
     if print_cls_ok(ety) == 1:
         return 1
+    if ety == "complex":
+        return 1
     return 0
 
 
@@ -372,6 +386,11 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
         return
     if aty == "bytes":
         e_call_rt_void(m, f, "pa_print_bytes", [v])
+        return
+    if aty == "complex":
+        cv2: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [v])
+        rc_temp_push(m, f, cv2)
+        e_call_rt_void(m, f, "pa_print_str", [cv2])
         return
     if ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
         gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))

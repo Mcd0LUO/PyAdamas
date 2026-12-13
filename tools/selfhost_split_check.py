@@ -50,16 +50,23 @@ GROUPS = [
       "asm_o2a.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_o2_vec.py",
-      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
+      # R73：asm 组入口 main 尾段切出保 <=1200 行。
+      "asm_main.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+      "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py",
+      # R73：lower_decl 尾段（类属性读/存降级）切出保 <=1200 行。
+      "lower_decl_a.py",
+      "lower_import.py", "lower_native.py",
       "lower_native2.py",
       "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py",
       # R68 T-COV B05：多继承段（自 lower_expr 切出 dataclass 展开段保行限）。
       "lower_inherit.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
-      "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
+      "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py",
+      # R73：lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
+      "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
@@ -399,7 +406,13 @@ POST_SPLIT_EDITS = {
                "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表）。L5 自编译同窗口 A/B（2 轮交错 min）：同输入 65,037.5->57,971.9 ms（-7.07s/-10.9%），生产形态 -6.12s/-9.41%；同输入产物 .s 逐字节相同",
                "R71 T-SPEED: Env.find 查表缓存（lower_ir.py 仅 Env 类：idx dict + 下标/名字校验，set 新名同步；行数 1188->1194）。同输入 A/B（2 轮 min）：57,593.5->56,667.9 ms（-0.93s/-1.6%；r1 -1.61s）；同输入 .s 逐字节相同",
                "运行时审计：迭代参数检查、零次 product、deque 显式上限、生成器 send 标志与异常变长 args",
-               "f62d7094c4056698"),
+               "R73 cov-m1: B17 用户类 print/repr 面（lower_print）、B12 dataclass 字面量默认值"
+               "（lower_inherit dc_init_node + lower_methodargs meth_meta 合成 FUNCDEF 默认标记）、"
+               "B17 repr/str(tuple)（lower_call_b）、complex 值面（lower_base_a coerce + lower_print）、"
+               "类方法体内嵌套 def/lambda 按编译序占槽（lower_decl）与 int(str,base)/float(定宽)/"
+               "abs(big)/cast_i64(big) 降级（lower_call）；另：lower_decl 尾段切出 lower_decl_a.py、"
+               "lower_call 头部切出 lower_call_b.py 保每段 <=1200 行。accepted 425 -> 433",
+               "724f8c6792f77653"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -597,7 +610,10 @@ POST_SPLIT_EDITS = {
                "表项 .Lfnname 引 origin（asm.py）；origin 为 dataclass 必需字段（自举 dataclass"
                "展开只收字面量默认值），Inst 构造点显式传 -1；canonical -O0 零调用产物逐字节不变；"
                "M4 278/572 -> 567/572（99.1%，零新增失配）",
-               "4017a255fe8c21d9"),
+               "R73 cov-m1: B13 pa_iter_chain_from_iterable / B17 pa_repr_tuple、"
+               "pa_complex_new、pa_complex_str 普通 ABI 注册（GENERIC_RTS）；"
+               "另：asm 组入口 main 尾段切出 asm_main.py 保每段 <=1200 行",
+               "4586ea21c3c340ca"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

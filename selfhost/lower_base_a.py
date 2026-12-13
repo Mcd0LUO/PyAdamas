@@ -119,6 +119,20 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         unsup("coerce " + from_ty + " -> big @line " + str(m.cur_line))
     if from_ty == "big":
         return big_to(m, f, v, to_ty)
+    # R73 B17：complex 不是机器字直通（16 字节堆对象）。目标 complex 时
+    # int/bool/float → pa_complex_new(float(v), 0.0)（stage0 convert_to 的
+    # TyKind::Complex 分支；def_heap = fresh，进临时栈）。
+    if to_ty == "complex":
+        if from_ty == "complex":
+            return v
+        cf: int = coerce(m, f, v, from_ty, IR_FLOAT)
+        cr: int = e_call_rt(m, f, "pa_complex_new", "complex",
+                            [cf, e_const_float(m, f, 0.0)])
+        rc_temp_push(m, f, cr)
+        return cr
+    if from_ty == "complex" and to_ty == IR_BOOL:
+        # stage0 convert_to：complex → bool 走 pa_complex_truth。
+        return e_call_rt(m, f, "pa_complex_truth", IR_BOOL, [v])
     # ── Optional 剥壳（stage0：from 侧先剥，再 to 侧；None 字面量不剥）──
     fo: str = ty_opt_inner(from_ty)
     if fo != "":

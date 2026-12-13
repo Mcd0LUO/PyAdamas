@@ -3,53 +3,6 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
-    # R58 T-COV strict：没有 __init__ 的类带实参实例化 —— stage0 typecheck
-    # 报 "'C' takes no arguments (no __init__)"；canonical 路径以前静默丢参。
-    # CPython 是 TypeError，静默丢参会算出错值（tests/strict/s04_no_init_args.py）。
-    if ci.init_slot < 0 and len(maybe_grp(n, "args:")) > 0:
-        raise ValueError("'" + ci.name + "' takes no arguments (no __init__)")
-    obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
-    # R60 cov-class：字段默认值 + 隐式字段遮蔽类属性（stage0 lower_construct
-    # 在 obj.new 之后、__init__ 之前求值；默认值顺序 = 基类链 root→derived）。
-    gen_field_defaults(m, f, ci, obj, env)
-    gen_shadow_fields(m, f, ci, obj)
-    if ci.init_slot >= 0:
-        mi: int = cls_lk_find(ci, "__init__")
-        if meth_simple(ci.init_meta) == 0:
-            meth_ctor_abi(m, f, env, n, ci, mi, obj)
-            return obj
-        if call_has_keywords(n) == 1:
-            unsup("constructor keyword argument")
-        args: list[Node] = maybe_grp(n, "args:")
-        if len(args) != len(ci.init_ptys):
-            unsup("constructor argument count mismatch: " + ci.name)
-        argv: list[int] = [obj]
-        i: int = 0
-        while i < len(args):
-            # R39：构造实参里的空 list 字面量按 __init__ 形参类型定型。
-            expw4: str = m.expect
-            m.expect = ci.init_ptys[i]
-            aty: str = ""
-            av4: int = -1
-            if ci.init_ptys[i] == "big":
-                aty = "big"
-                av4 = gen_big_value(m, f, env, args[i])
-            else:
-                aty = expr_type(m, env, args[i])
-                av4 = gen_expr(m, f, env, args[i])
-            m.expect = expw4
-            if aty != ci.init_ptys[i]:
-                if not (aty == IR_BOOL and ci.init_ptys[i] == IR_INT):
-                    unsup("constructor argument type mismatch: " + ci.name)
-            argv.append(av4)
-            i += 1
-        if ci.init_fidx >= 0:
-            e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
-        else:
-            e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
-    return obj
-
 def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                         ci: Cls, attr: str) -> int:
     mi: int = cls_lk_find(ci, attr)
@@ -885,6 +838,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pymodcls_by_ty(at11) >= 0:
             # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
+        if ty_is_tuple_ty(at11) == 1:
+            # R73 B17：str(tuple) 与 repr(tuple) 相同（stage0 builtin_text.cpp）。
+            sv11: int = gen_expr(m, f, env, args11[0])
+            return tuple_repr_v(m, f, sv11, at11)
         nscg: int = natcls_str_conv_gen(m, f, env, args11[0], at11)
         if nscg >= 0:
             return nscg
@@ -1045,6 +1002,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args7) != 1:
             unsup("repr argument count")
         rt7: str = expr_type(m, env, args7[0])
+        if ty_is_tuple_ty(rt7) == 1:
+            # R73 B17：repr(tuple) = str(tuple)（stage0 builtin_text.cpp tuple_text）。
+            rv7t: int = gen_expr(m, f, env, args7[0])
+            return tuple_repr_v(m, f, rv7t, rt7)
         if pymodcls_by_ty(rt7) >= 0:
             # R48：repr(模块类实例) → vcall __repr__。
             return pymodcls_dunder_str(m, f, env, args7[0], rt7, "__repr__")
