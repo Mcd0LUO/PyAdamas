@@ -527,8 +527,8 @@ def main():
                     say("      FAIL %s: %s" % (label, ", ".join(s["mismatch_cases"][:10])))
                     ok = False
 
-    report["ref_cache"] = (refpack.snapshot() if refpack is not None
-                           else {"enabled": False})
+    report["results"]["ref_cache"] = (refpack.snapshot() if refpack is not None
+                                      else {"enabled": False})
     report["ok"] = ok
     os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
     tmp = args.json + ".tmp"

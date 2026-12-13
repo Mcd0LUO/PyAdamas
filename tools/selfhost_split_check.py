@@ -148,7 +148,14 @@ POST_SPLIT_EDITS = {
                      "缓存 -> 链接列表；fail-closed rc=3）；pc_cli.py build/run/check 接入"
                      "模块链（cli_link 改对象列表）、入口编译 mod_canon_begin()；"
                      "pa_compiler.compile_canonical 签名/主路径零改动（1200 行不变）",
-               "6528e052733c7d21"),
+              "6528e052733c7d21"),
+    # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
+    # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
+    "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
+                  "_weakref_count（stage0 typecheck/builtin.cpp 与 is_builtin_callable 登记）；"
+                  "tc_main.builtin_ty 补 _weakref_count -> int（_weakref_new/_weakref_get 的"
+                  "unknown 返回由默认域覆盖）",
+                  "d065f94fb00df435"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -476,7 +483,9 @@ POST_SPLIT_EDITS = {
                "lower_print gen_print_val 补 big 内层打印（Optional[big] 的 some 分支）；"
                "lower_stmt 的 None 弱类型重定型收窄到变量重绑定（仅 infer_targets，"
                "不污染 chain/unpack 的通用 join）",
-               "09d4730579af7784"),
+              "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
+               "R75 realign-misc: weakref 底层原语移植（_weakref_new 1/2 实参、_weakref_get/_weakref_count 在 lower_builtin3 段尾降级 + 静态类型；gen_finish 的 unknown 完成值 rc_inc_unknown 交接，stage0 src/lower/gen.cpp 同口径）",
+               "3826e4e6c6565221"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -730,7 +739,9 @@ POST_SPLIT_EDITS = {
                "asm_o2_ra.py caller 池生产档默认开",
                "R74 T-COV: GENERIC_RTS 注册 file 方法余项/pa_range_contains/pa_any_to_big\n"
                "（普通 ABI 直调；canonical 契约档产物逐字节不变）",
-               "3f24e8d06adb93e8"),
+              "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
+               "R75 realign-misc: GENERIC_RTS 补 pa_weakref_new/pa_weakref_get/pa_weakref_count（stage0 call_rt.cpp 的 i2/i1 普通 ABI 分组同口径）",
+               "e726c04b511ba6dc"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

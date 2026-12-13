@@ -21,7 +21,7 @@ class ref:
         return v
 
 
-def getweakrefcount(obj):
+def getweakrefcount(obj) -> int:
     return _weakref_count(obj)
 
 

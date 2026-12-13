@@ -162,6 +162,11 @@ def builtin_names() -> list[str]:
     names.append('Warning')
     names.append('DeprecationWarning')
     names.append('UserWarning')
+    # R75：weakref 底层原语（stage0 typecheck/builtin.cpp 与 is_builtin_callable
+    # 的 _weakref_new/_weakref_get/_weakref_count 登记）。
+    names.append('_weakref_new')
+    names.append('_weakref_get')
+    names.append('_weakref_count')
     return names
 
 

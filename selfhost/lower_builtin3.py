@@ -387,6 +387,12 @@ def gen_tuple_ctor(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     # R73 B13 余项：id()/tuple()/hash()/any()/all() 的静态结果类型（分派扩展；
     # 由 lower_builtin2 的 builtin_misc_ty 在 fallback 前调用）。
+    # R75：weakref 底层原语（stage0 builtin_reflect.cpp 的 _weakref_new 1/2 实参、
+    # _weakref_get/_weakref_count 单实参）。
+    if cnm == "_weakref_new" or cnm == "_weakref_get":
+        return "unknown"
+    if cnm == "_weakref_count":
+        return IR_INT
     if cnm == "id":
         return IR_INT
     if cnm == "tuple":
@@ -400,6 +406,12 @@ def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
 
 def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     # R73 B13 余项：id/tuple/hash/any/all 的降级分派（-1 = 不归此路径）。
+    if cnm == "_weakref_new":
+        return gen_weakref_new(m, f, env, n)
+    if cnm == "_weakref_get":
+        return gen_weakref_get(m, f, env, n)
+    if cnm == "_weakref_count":
+        return gen_weakref_count(m, f, env, n)
     if cnm == "id":
         return gen_id_call(m, f, env, n)
     if cnm == "tuple":
@@ -411,6 +423,42 @@ def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     if cnm == "hash":
         return gen_hash_call(m, f, env, n)
     return -1
+
+
+# ── R75：weakref 底层原语（stage0 src/lower/builtin/builtin_reflect.cpp）──
+# r75-ext-audit 把 WeakNew 改成两实参（payload, shared）、新增 WeakCount；
+# _weakref_new 的结果是旁表节点（有所有权的堆值，静态类型 unknown），按
+# push_temp_any_heap 口径发 pa_rc_temp_unknown 并登记 fresh（容器 take 可接管）。
+def gen_weakref_new(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 2:
+        unsup("_weakref_new() takes one or two arguments")
+    tv: int = gen_expr(m, f, env, args[0])
+    sv: int = -1
+    if len(args) == 2:
+        sv = gen_expr(m, f, env, args[1])
+    else:
+        sv = e_const_int(m, f, 1)
+    rv: int = e_call_rt(m, f, "pa_weakref_new", "unknown", [tv, sv])
+    rc_temp_push_unknown(m, f, rv)
+    fresh_add(f, rv)
+    return rv
+
+
+def gen_weakref_get(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("_weakref_get() takes exactly one argument")
+    r: int = gen_expr(m, f, env, args[0])
+    return e_call_rt(m, f, "pa_weakref_get", "unknown", [r])
+
+
+def gen_weakref_count(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("_weakref_count() takes exactly one argument")
+    r: int = gen_expr(m, f, env, args[0])
+    return e_call_rt(m, f, "pa_weakref_count", IR_INT, [r])
 
 
 def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:

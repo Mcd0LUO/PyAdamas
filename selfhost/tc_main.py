@@ -328,6 +328,10 @@
             return Ty('str')
         if fname == 'divmod':
             return t_tuple([Ty('int'), Ty('int')])
+        # R75：weakref 底层原语。_weakref_new 返回旁表节点（unknown 堆值，不再
+        # 是旧版的 int）；_weakref_count 返回存活弱引用数 int。
+        if fname == '_weakref_count':
+            return Ty('int')
         if fname == 'round' or fname == 'pow':
             if len(arg_tys) > 0 and arg_tys[0].k == 'float':
                 return Ty('float')

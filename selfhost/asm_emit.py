@@ -394,6 +394,9 @@ GENERIC_RTS.append("pa_big_pow_mod")
 # int/void 返回在 %rax）。pa_asyncio_sleep 走浮点编组，单独分支。
 GENERIC_RTS += ["pa_exc_enter", "pa_exc_leave"]
 GENERIC_RTS.append("pa_truth_unknown")
+# R75：weakref 旁表入口（stage0 RtFn::WeakNew 2 实参 / WeakGet / WeakCount 1 实参，
+# 普通 ABI：实参 %rdi.. 按序、返回值 %rax；模块模式编译 stdlib/weakref.py 时直调）。
+GENERIC_RTS += ["pa_weakref_new", "pa_weakref_get", "pa_weakref_count"]
 GENERIC_RTS.append("pa_asyncio_run")
 
 # R57 T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）的 rt 入口 ——

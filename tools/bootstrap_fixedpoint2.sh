@@ -59,6 +59,11 @@
 #   --cache-dir DIR      指纹缓存目录（默认 --fixedpoint 时 build/checkall/fixedpoint-cache；
 #                        空=不缓存）。命中时直接复用上次 verified 结论（~1s）。
 #   --no-cache           禁用指纹缓存（强制重跑；T5/发布闸门用）
+#   PYADAMAS_TRAIN_SPLICE_CACHE=DIR
+#                        可选：selfhost_splice 增量 rename 缓存目录（多代理开发用）。
+#                        仅 --fixedpoint、且未 --no-cache/未强制 fresh 时接入：L5 只规划
+#                        L5 层（--l5-only），rename 的 text2/AST+token 双校验按输入复用；
+#                        L5 最终拼合件仍每轮做 AST/顶层重名/validations_ok 全局校验。
 #   --keep-on-fail       失败时保留 work 目录（--fixedpoint 默认开，便于定位首差）
 #   --inject-diff X      !! 仅失败路径自测，不产生可信证据：
 #                        p2=P1/P2 注入一行差异；bin=stage3 注入一个字节；
@@ -156,6 +161,14 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# R75：opt-in 增量拼接缓存（多代理开发）。必须在本脚本「清空继承的 PYADAMAS_*」之前
+# 捕获；接入条件 = 变量非空 且 非 --no-cache（T5/CHECKALL_FIXEDPOINT_FRESH 均走 --no-cache）。
+TRAIN_SPLICE_CACHE=${PYADAMAS_TRAIN_SPLICE_CACHE:-}
+TRAIN_CACHE_ACTIVE=0
+if [ -n "$TRAIN_SPLICE_CACHE" ] && [ "$NO_CACHE" = "0" ]; then
+  TRAIN_CACHE_ACTIVE=1
+fi
 
 case "$MODE" in
   canonical|native|auto) ;;
@@ -307,6 +320,8 @@ meta gate.equiv_e2e "$EQUIV_E2E"
 meta gate.equiv_bench "$EQUIV_BENCH"
 meta cache.dir "$CACHE_DIR"
 meta cache.enabled "$([ -n "$CACHE_DIR" ] && echo 1 || echo 0)"
+meta l5.train_splice_cache "$TRAIN_SPLICE_CACHE"
+meta l5.train_splice_active "$TRAIN_CACHE_ACTIVE"
 if [ -n "$INJECT_DIFF" ]; then
   say "!! --inject-diff $INJECT_DIFF：仅失败路径自测，结果不写缓存、不产生可信证据"
   meta inject.mode "$INJECT_DIFF"
@@ -370,9 +385,24 @@ if [ "$FIXEDPOINT" = "1" ] && [ "$SELFTEST" = "0" ] && [ -z "$AMALGAM" ]; then
     L5_CACHE_HIT=1
     say "  L5 : 命中指纹缓存 $AMALGAM"
   else
-    say "  L5 : selfhost_splice gen（整个自举编译器拼合件；指纹 $L5_FP）"
+    L5_ONLY=0
+    [ "$TRAIN_CACHE_ACTIVE" = "1" ] && L5_ONLY=1
+    say "  L5 : selfhost_splice gen（整个自举编译器拼合件；指纹 $L5_FP；L5-only=$L5_ONLY；增量缓存=$TRAIN_CACHE_ACTIVE）"
+    if [ "$TRAIN_CACHE_ACTIVE" = "1" ]; then
+      say "  L5 : 增量 rename 缓存 $TRAIN_SPLICE_CACHE"
+    fi
+    GEN_ARGS=(gen --work "$WORK/l5gen")
+    [ "$L5_ONLY" = "1" ] && GEN_ARGS+=(--l5-only)
+    meta l5.only "$L5_ONLY"
     L5_T0=$(now_ns)
-    if ! python3 "$ROOT/tools/selfhost_splice.py" gen --work "$WORK/l5gen" > "$WORK/l5gen.log" 2>&1; then
+    if [ "$TRAIN_CACHE_ACTIVE" = "1" ]; then
+      PYADAMAS_TRAIN_SPLICE_CACHE="$TRAIN_SPLICE_CACHE" python3 "$ROOT/tools/selfhost_splice.py" "${GEN_ARGS[@]}" > "$WORK/l5gen.log" 2>&1
+      L5_GEN_RC=$?
+    else
+      python3 "$ROOT/tools/selfhost_splice.py" "${GEN_ARGS[@]}" > "$WORK/l5gen.log" 2>&1
+      L5_GEN_RC=$?
+    fi
+    if [ "$L5_GEN_RC" -ne 0 ]; then
       tail -6 "$WORK/l5gen.log" >&2
       failrun "L5 拼合失败（tools/selfhost_splice.py gen）：selfhost/ 的 AST/token 校验未通过，fixed-point 无法验证；日志 $WORK/l5gen.log"
     fi

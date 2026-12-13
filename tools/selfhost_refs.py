@@ -327,6 +327,13 @@ class RefPack:
                     shutil.rmtree(p, ignore_errors=True)
             except OSError:
                 pass
+        # 目录交换中途崩溃可能留下 <key>.old-<id>；按龄清理（不影响新鲜 entry）。
+        for p in glob.glob(os.path.join(self._refs_dir, "*", "*.old-*")):
+            try:
+                if now - os.path.getmtime(p) > max_age:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
 
     def _entry_dir(self, key):
         return os.path.join(self._refs_dir, key[:2], key)
