@@ -564,6 +564,28 @@ def e_call_value(m: IrMod, f: IrFn, callee: int, ty: str, args: list[int]) -> in
     return v
 
 
+def sorted_key_text(ty: str) -> str:
+    # R56 covunk / R73 B13：pa_sorted_list 第 3 实参 = 元素类型的运行期比较描述串。
+    # stage0 sort_desc 口径：只有元素 sort_kind==4（big/tuple/list）才有描述串，
+    # 标量/类/unknown（kind 0/1/2/3/5/6）一律 ""。
+    et: str = list_inner_ty(ty)
+    if et == "big":
+        return "b"
+    if ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
+        td: str = ty_sort_desc(et)
+        if td == "":
+            unsup("sorted on " + ty + " (element type descriptor)")
+        return td
+    return ""
+
+
+def ty_sort_desc(t: str) -> str:
+    # pa_sorted_list 描述串的单类型编码（stage0 expr_ops_eq.cpp append_sort_desc
+    # 逐条移植）：i/f/s 标量、u = u64 无符号、b = big、l+子 = list/变长 tuple、
+    # t+arity+逐位置 = 定长 tuple、x = 机器字（unknown/类/其它）。"" = 预算超限。
+    return ty_sort_desc_d(t, 0)
+
+
 def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     # R56 covunk：内建 pow 的静态结果类型（stage0 typecheck 口径）：
     # 任一实参 big → big；2 参含 float → float；其余 int。

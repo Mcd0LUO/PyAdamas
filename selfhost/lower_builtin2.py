@@ -7,7 +7,6 @@
 # 类型名当值（stage0 typecheck 的 type 对象子集）：只建模标量/内建容器类型名。
 TYPE_VALUE_NAMES: list[str] = ["int", "bool", "float", "str", "bytes", "object",
                                "list", "dict", "tuple"]
-
 def type_value_name(nm: str) -> str:
     i: int = 0
     while i < len(TYPE_VALUE_NAMES):
@@ -15,7 +14,6 @@ def type_value_name(nm: str) -> str:
             return nm
         i += 1
     return ""
-
 def ty_tag_name(ty: str) -> str:
     # IR 静态类型 -> 运行期 type 对象的名字串（stage0 TyKind -> RTTI 名）。
     if ty == IR_INT or ty == "u64":
@@ -39,25 +37,21 @@ def ty_tag_name(ty: str) -> str:
     if ty_is_tuple_ty(ty) == 1:
         return "tuple"
     return ""
-
 def gen_type_value(m: IrMod, f: IrFn, nm: str) -> int:
     # 类型名当值：stage0 发 const.str(名字) + mov -> type（与 type(x) 同形）。
     v: int = e_const_str(m, f, intern_str(m, nm))
     return e_mov(m, f, v, "type")
-
 def unresolved_name_ty(m: IrMod, env: Env, nm: str) -> str:
     if type_value_name(nm) != "":
         return "type"
     unsup("unknown name " + nm)
     return ""
 
-
 def gen_unresolved_name(m: IrMod, f: IrFn, nm: str) -> int:
     if type_value_name(nm) != "":
         return gen_type_value(m, f, nm)
     unsup("unknown name " + nm)
     return 0
-
 
 def isinstance_static_ok(ty: str, tag: str) -> int:
     # 返回 -1 = 静态域未建模（fail-closed）；否则 0/1 = stage0 常量折叠结果
@@ -100,7 +94,6 @@ def isinstance_static_ok(ty: str, tag: str) -> int:
         return 0
     return -1
 
-
 def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
     # 校验并返回折叠结果；-1 = 不折叠（调用方 fail-closed）。
     args: list[Node] = maybe_grp(n, "args:")
@@ -135,7 +128,6 @@ def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
         return isinstance_static_ok(ty, tag)
     return -1
 
-
 def gen_isinstance_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R73 B13：静态类型 unknown 的接收者走运行期标签探针
     #（stage0 builtin_reflect.cpp 的 unknown 分支；实现见 lower_builtin3）。
@@ -148,7 +140,6 @@ def gen_isinstance_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 常量折叠后**不求值实参**（实测 print(isinstance(f(), int)) 无调用指令）。
     return e_const_bool(m, f, r)
 
-
 def gen_type_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
@@ -159,7 +150,6 @@ def gen_type_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0：先求值操作数（副作用保留），再 const.str(类型名) + mov。
     gen_expr(m, f, env, args[0])
     return gen_type_value(m, f, tn)
-
 
 def type_name_of_expr(m: IrMod, env: Env, n: Node) -> str:
     # type(x) 或类型名当值 的静态类型名；其余返回 ""。
@@ -173,7 +163,6 @@ def type_name_of_expr(m: IrMod, env: Env, n: Node) -> str:
                 if len(args) == 1:
                     return ty_tag_name(expr_type(m, env, args[0]))
     return ""
-
 
 def gen_type_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     # stage0：两个 type 操作数先各自求值，比较按静态类型名折叠成 const bool。
@@ -191,7 +180,6 @@ def gen_type_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     if kind == "ne":
         return e_const_bool(m, f, 1 - eq)
     return e_const_bool(m, f, eq)
-
 
 def seq_elem_ty_l(ty: str) -> str:
     if ty == IR_STR:
@@ -231,7 +219,6 @@ def seq_elem_ty_l(ty: str) -> str:
         return "unknown"
     unsup("iterable type " + ty)
     return ""
-
 
 def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int:
     # stage0 seq_as_list：先求值，再按静态种类物化（str/bytes/dict/range）；
@@ -281,7 +268,6 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
     unsup("cannot iterate in builtin: " + ty)
     return v
 
-
 def gen_zip_keywords(m: IrMod, f: IrFn, n: Node) -> None:
     ig: int = 0
     while ig < len(n.groups):
@@ -298,7 +284,6 @@ def gen_zip_keywords(m: IrMod, f: IrFn, n: Node) -> None:
             e_const_bool(m, f, 0)
         ig += 1
 
-
 def zip_seq_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int:
     # 空 list 字面量作 zip 实参时 stage0 保持元素洞 list[unknown]（typed literal）。
     if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
@@ -308,7 +293,6 @@ def zip_seq_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int
         m.expect = ex
         return v
     return seq_as_list_lower(m, f, env, arg, out)
-
 
 def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     gen_zip_keywords(m, f, n)
@@ -364,7 +348,6 @@ def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     rc_temp_push_borrowed(m, f, v)
     return v
 
-
 def gen_divmod_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 2:
@@ -393,7 +376,6 @@ def gen_divmod_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     rc_temp_push(m, f, v)
     return v
 
-
 def divmod_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 2:
@@ -406,7 +388,6 @@ def divmod_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     elif at == IR_FLOAT or bt == IR_FLOAT:
         unsup("divmod on float")
     return "tuple[" + et + ", " + et + "]"
-
 
 def minmax_args(m: IrMod, env: Env, n: Node) -> int:
     # 校验 min/max 形态：返回 1 = key=len 路径，0 = 普通路径；-1 = 不建模。
@@ -435,7 +416,6 @@ def minmax_args(m: IrMod, env: Env, n: Node) -> int:
         return 1
     return 0
 
-
 def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     kind: int = minmax_args(m, env, n)
     if kind < 0:
@@ -455,7 +435,6 @@ def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         return e
     # 多实参：数值提升（big 吸收；任一 float → float；bool/int → int）；同质 str。
     return minmax_multi_ret_ty(m, env, n)
-
 
 def build_sort_keys_len(m: IrMod, f: IrFn, x: int, se: str) -> int:
     # stage0 build_sort_keys 的 key=len 分支（键表 list[int]）。
@@ -488,7 +467,6 @@ def build_sort_keys_len(m: IrMod, f: IrFn, x: int, se: str) -> int:
     e_jump(m, f, cond)
     fn_switch(f, end)
     return keys
-
 
 def minmax_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int, ty: str) -> int:
     if ty == IR_INT or ty == IR_BOOL:
@@ -714,6 +692,11 @@ def type_attr_call_ty(m: IrMod, env: Env, fn0: Node, n: Node) -> str:
     unsup("unbound method '" + tname + "." + attr + "()'")
     return ""
 
+
+def zip_arg_elem_ty(m: IrMod, env: Env, arg: Node) -> str:
+    if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
+        return "unknown"
+    return seq_elem_ty_l(expr_type(m, env, arg))
 
 def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     irt: str = instance_call_ret_ty(m, env, cnm)
@@ -1016,6 +999,43 @@ def instance_call_type(m: IrMod, env: Env, f: IrFn, fn0: Node) -> str:
     return ""
 
 
+
+def type_attr_target(fn0: Node) -> str:
+    # 类型名方法调用的接收者类型名（int/float/bytes）；"" = 不归此路径。
+    tb0: Node = fn0.kids[0]
+    if tb0.kind == "LEAF" and tb0.head[0:5] == "Name(":
+        return type_value_name(head_args(tb0.head))
+    return ""
+
+
+def isinstance_unknown_probe(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R73 B13：isinstance(unknown, 内建类型名) 的运行期标签探针（stage0
+    # builtin_reflect.cpp 的 unknown 分支；契约口径 PYADAMAS_TYPE_TAGS=0）。
+    # 返回 -1 = 不归此路径（调用方走静态折叠/fail-closed）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2:
+        return -1
+    if expr_type(m, env, args[0]) != "unknown":
+        return -1
+    tn: Node = args[1]
+    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
+        return -1
+    tag: str = head_args(tn.head)
+    fnp: str = ""
+    if tag == "str":
+        fnp = "pa_is_str"
+    elif tag == "list" or tag == "tuple":
+        fnp = "pa_is_seq"
+    elif tag == "dict":
+        fnp = "pa_is_dict"
+    elif tag == "complex":
+        fnp = "pa_is_complex"
+    elif tag == "float":
+        fnp = "pa_any_is_float"
+    if fnp == "":
+        return -1
+    obj: int = gen_expr(m, f, env, args[0])
+    return e_call_rt(m, f, fnp, IR_BOOL, [obj])
 
 # ── R60 B13：bool()/hex()/oct()/bin() 内建调用（stage0 builtin_text.cpp）────
 def gen_to_bool(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:

@@ -359,47 +359,6 @@ def gen_tuple_ctor(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     unsup("tuple(" + t0 + ")")
     return 0
 
-def zip_arg_elem_ty(m: IrMod, env: Env, arg: Node) -> str:
-    if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
-        return "unknown"
-    return seq_elem_ty_l(expr_type(m, env, arg))
-
-def type_attr_target(fn0: Node) -> str:
-    # 类型名方法调用的接收者类型名（int/float/bytes）；"" = 不归此路径。
-    tb0: Node = fn0.kids[0]
-    if tb0.kind == "LEAF" and tb0.head[0:5] == "Name(":
-        return type_value_name(head_args(tb0.head))
-    return ""
-
-
-def isinstance_unknown_probe(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # R73 B13：isinstance(unknown, 内建类型名) 的运行期标签探针（stage0
-    # builtin_reflect.cpp 的 unknown 分支；契约口径 PYADAMAS_TYPE_TAGS=0）。
-    # 返回 -1 = 不归此路径（调用方走静态折叠/fail-closed）。
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) != 2:
-        return -1
-    if expr_type(m, env, args[0]) != "unknown":
-        return -1
-    tn: Node = args[1]
-    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
-        return -1
-    tag: str = head_args(tn.head)
-    fnp: str = ""
-    if tag == "str":
-        fnp = "pa_is_str"
-    elif tag == "list" or tag == "tuple":
-        fnp = "pa_is_seq"
-    elif tag == "dict":
-        fnp = "pa_is_dict"
-    elif tag == "complex":
-        fnp = "pa_is_complex"
-    elif tag == "float":
-        fnp = "pa_any_is_float"
-    if fnp == "":
-        return -1
-    obj: int = gen_expr(m, f, env, args[0])
-    return e_call_rt(m, f, fnp, IR_BOOL, [obj])
 def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     # R73 B13 余项：id()/tuple()/hash()/any()/all() 的静态结果类型（分派扩展；
     # 由 lower_builtin2 的 builtin_misc_ty 在 fallback 前调用）。
