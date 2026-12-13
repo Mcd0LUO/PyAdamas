@@ -426,7 +426,8 @@ def build_meta(cfg):
         run_timeout=cfg['run_timeout'],
         compile_timeout=cfg['compile_timeout'],
         env_policy='base env 剥离 PYADAMAS_*；用例级开关镜像 tests/run_tests.sh run_test_extra_env（文件头 8 行）',
-        accept_def='C++ 接受=stage0 build -O2 rc0；pa 接受=seed --mode=canonical rc0 且 cc 链接成功',
+        accept_def='C++ 接受=stage0 build -O2 rc0；pa 接受=seed --mode=canonical rc0，可运行=再 cc 链接成功',
+        pa_extra=list(cfg.get('pa_extra', [])),
         run_cwd=cfg['rundir'],
     )
     man = os.path.join(os.path.dirname(os.path.abspath(cfg['seed'])), 'manifest.json')
