@@ -64,7 +64,9 @@ GROUPS = [
       # R68 T-COV B05：多继承段（自 lower_expr 切出 dataclass 展开段保行限）。
       "lower_inherit.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
-      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
+      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+      # R75 realign-exc：异常展开重写移植段（lower_exc.py；stage0 lower/exc.cpp）。
+      "lower_exc.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",

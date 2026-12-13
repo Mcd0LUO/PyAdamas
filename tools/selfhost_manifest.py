@@ -89,6 +89,9 @@ GROUPS = collections.OrderedDict([
               "lower_op_method.py",
               # R73：lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
               "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+              # R75 realign-exc：stage0 lower/exc.cpp 异常展开重写的移植段（try/except/finally
+              # 降级 + collect_zero_cost_tries 形状判定；selfhost_split_check 同步登记）。
+              "lower_exc.py",
               # R63 B02：assert 语句降级（stage0 lower/exc.cpp lower_assert）。
               "lower_assert.py",
               "lower_stmt2.py",

@@ -666,9 +666,10 @@ class IrFn:
         self.owned_false: list[int] = []
         # G15 异常处理（lower/exc.cpp 的 FuncCtx::Cleanup 编译期栈）：
         # 每项 = [kind, mark_slot, body]；kind：
-        #   "zc"   零开销 try 的保护区清理（早退：EhLeave + RcCleanup + finalbody）
+        #   "zc"   零开销 try 的保护区清理（早退：EhLeave + RcCleanup）
         #   "done" except 体的 ExcDone（早退/raise 前收尾异常上下文）
-        #   "fin"  except 体里内联的 finally 体（早退/raise 时先跑它）
+        #   "finally" setjmp finally 的清理（HandlerDiscard + 内联 finalbody）
+        #   "handler" 老 setjmp try / except 绑定守卫的 HandlerDiscard
         self.ck_kind: list[str] = []
         self.ck_slot: list[int] = []
         self.ck_body: list[list[Node]] = []
@@ -681,9 +682,9 @@ class IrFn:
         self.ck_nargs: list[int] = []
         # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
         self.zc_depth: int = 0
-        # R55 cover2：零开销 finally 早退路径的独立块（stage0 early_fin_blocks）：
-        # 函数体降级结束后整体挪到函数末尾（EH 区间之外），再重编块下标。
-        self.early_fin_blocks: list[int] = []
+        # R75：词法上包住当前 try 的 finally 层数（stage0 collect_zero_cost_tries
+        # 的 under_finally 集合口径：pf = 自带 finally 或本计数 > 0）。
+        self.under_fin: int = 0
         # R50 legacy setjmp：函数里出现过 HandlerPush（老 try 路径/with）。
         # stage0 backend 在 -O0 只把它用于 regalloc 的 handler-hazard 判据
         # （保护区内写过的槽不提升到 callee-saved 寄存器）；IR dump 不含该
