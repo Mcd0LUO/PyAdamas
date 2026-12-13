@@ -102,7 +102,6 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     if is_heap(rty):
         rc_temp_push(m, f, res)
     return res
-
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 import_native.cpp：sys.exit(int|str|None|无参) → pa_sys_exit[_str]。
     ig: int = 0
@@ -148,7 +147,6 @@ def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) > 0:
         unsup("time.perf_counter argument count")
     return e_call_rt(m, f, "pa_time_perf_counter", IR_FLOAT, [])
-
 def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # stage0 method_misc.cpp：file.write(str|unknown) → recv → 实参 → pa_file_write。
     ig: int = 0
@@ -623,7 +621,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
             rc_temp_push(m, f, stv)
             return e_mov(m, f, stv, "type")
-        # R73 B13：非异常值 → const.str(类型名) + mov；类/未建模域 fail-closed。
+        # R73 B13：非异常值 → const.str(类型名) + mov（类/未建模域 fail-closed）。
         tnv: str = ty_tag_name(tty)
         if tnv == "":
             unsup("type() on " + tty)
@@ -970,6 +968,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         av5: int = gen_expr(m, f, env, args5[0])
         if at5 == IR_FLOAT:
             return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
+        if at5 == "big":
+            return big_abs_call(m, f, av5)
         if at5 != IR_INT and at5 != IR_BOOL:
             unsup("abs on " + at5)
         return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
@@ -1018,8 +1018,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return explicit_convert(m, f, rvr, IR_FLOAT, IR_INT)
         return rvr
     if cnm == "sum":
-        # R73 B13：sum(iterable[, start])（实现见 lower_builtin3.gen_sum_call；
-        # 1 参 list[int]/list[float] 的 IR 与此前完全一致）。
+        # R73 B13：sum(iterable[, start])（实现见 lower_builtin3.gen_sum_call）。
         return gen_sum_call(m, f, env, n)
     if cnm == "repr":
         args7: list[Node] = maybe_grp(n, "args:")
@@ -1077,8 +1076,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rc_temp_push(m, f, r7r)
             return r7r
         if ty_is_tuple_ty(rt7) == 1:
-            # stage0 builtin_text.cpp：repr(tuple) → tuple_text（同构标量快路径
-            # 为 pa_repr_tuple，空元组为 "(" + ")" 拼接）。
+            # stage0 builtin_text.cpp：repr(tuple) → tuple_text。
             return gen_tuple_text(m, f, env, args7[0], rt7)
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
@@ -1087,8 +1085,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push_borrowed(m, f, r7)
         return r7
     if cnm == "format":
-        # R37 G13：format(v, spec) → pa_fmt_*(v, spec)（def_heap：写槽 take）。
+        # R37 G13：format(v[, spec]) → pa_fmt_*(v, spec)（def_heap：写槽 take）。
         argsf: list[Node] = maybe_grp(n, "args:")
+        if len(argsf) == 1:
+            return format_one_arg(m, f, env, argsf[0])
         if len(argsf) != 2:
             unsup("format argument count")
         atf: str = expr_type(m, env, argsf[0])

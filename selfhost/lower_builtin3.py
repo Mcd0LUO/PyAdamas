@@ -523,3 +523,51 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
     e_jump(m, f, cond)
     fn_switch(f, end)
     return e_load_slot(m, f, result, IR_BOOL)
+def big_abs_call(m: IrMod, f: IrFn, av: int) -> int:
+    # stage0 builtin_misc.cpp：abs(big) = pa_big_abs（新堆值，进临时栈）。
+    rv: int = e_call_rt(m, f, "pa_big_abs", "big", [av])
+    rc_temp_push(m, f, rv)
+    return rv
+
+
+def minmax_big_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int) -> int:
+    # stage0 lower_cmp_single 的 big 分支：pa_big_cmp(cand, cur) 后与 0 比较。
+    cv: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [ev, cur])
+    z: int = e_const_int(m, f, 0)
+    if is_min == 1:
+        return e_cmp(m, f, "lt", cv, z)
+    return e_cmp(m, f, "gt", cv, z)
+def minmax_multi_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+    # stage0 typecheck min/max 多实参：join 提升；big 吸收其它数值域。
+    args: list[Node] = maybe_grp(n, "args:")
+    acc: str = ""
+    i: int = 0
+    while i < len(args):
+        at: str = expr_type(m, env, args[i])
+        if at == IR_BOOL:
+            at = IR_INT
+        if at != IR_INT and at != IR_FLOAT and at != IR_STR and at != "big":
+            unsup("min/max argument type " + at)
+        if acc == "":
+            acc = at
+        elif acc == "big" or at == "big":
+            acc = "big"
+        elif acc == at:
+            pass
+        elif acc == IR_INT and at == IR_FLOAT:
+            acc = IR_FLOAT
+        elif acc == IR_FLOAT and at == IR_INT:
+            pass
+        else:
+            unsup("min/max argument type mix")
+        i += 1
+    return acc
+def format_one_arg(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
+    # stage0 builtin_text.cpp：format(big) 无 spec → convert_to Big→Str（pa_big_str）。
+    at: str = expr_type(m, env, arg)
+    if at != "big":
+        unsup("format() with one argument on " + at)
+    av: int = gen_expr(m, f, env, arg)
+    rv: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av])
+    rc_temp_push(m, f, rv)
+    return rv

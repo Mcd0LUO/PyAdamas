@@ -453,27 +453,8 @@ def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         if e == "unknown":
             unsup("min/max on unknown element domain")
         return e
-    # 多实参：数值提升（任一 float → float；bool/int → int）；同质 str。
-    acc: str = ""
-    i: int = 0
-    while i < len(args):
-        at: str = expr_type(m, env, args[i])
-        if at == IR_BOOL:
-            at = IR_INT
-        if at != IR_INT and at != IR_FLOAT and at != IR_STR:
-            unsup("min/max argument type " + at)
-        if acc == "":
-            acc = at
-        elif acc == at:
-            pass
-        elif acc == IR_INT and at == IR_FLOAT:
-            acc = IR_FLOAT
-        elif acc == IR_FLOAT and at == IR_INT:
-            pass
-        else:
-            unsup("min/max argument type mix")
-        i += 1
-    return acc
+    # 多实参：数值提升（big 吸收；任一 float → float；bool/int → int）；同质 str。
+    return minmax_multi_ret_ty(m, env, n)
 
 
 def build_sort_keys_len(m: IrMod, f: IrFn, x: int, se: str) -> int:
@@ -527,8 +508,7 @@ def minmax_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int, ty: str) -> in
         if is_min == 1:
             return e_cmp(m, f, "lt", ev, cur)
         return e_cmp(m, f, "gt", ev, cur)
-    unsup("min/max compare on " + ty)
-    return 0
+    return minmax_big_cmp(m, f, is_min, ev, cur)
 
 
 def gen_minmax_key(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
