@@ -1,0 +1,107 @@
+name: selfhost-ci
+
+# R73：自举前端 CI lane（advisory / 非阻塞）——seed 构建 → 切换验收 → 回退矩阵阈值 → artifact。
+# 设计/阈值/artifact 口径：docs/arch/169-r73-ci-rollback.md；一键本地命令：tools/ci_selfhost.sh。
+#
+# 为什么非阻塞：自举前端还没翻默认（R72 结论：用户面 canonical 接受 55.4% / 可运行 42.6%，
+# 162 号 G2/G3 硬门未达），让它在 PR 上「红」会挡住主线的正确性/性能工作；本 lane 的职责是
+# 先攒趋势与可复现 artifact，等 M1/M4 达标再升级为 required check。
+# 因此 job 级 continue-on-error: true：失败不挡合并，但结论、日志、artifact 全量保留。
+#
+# 依赖：ubuntu-latest 自带 python3/g++/as/cc/ld/cmake；只需补 ninja-build。
+#       若更换 runner 镜像导致 python3/cmake 缺失，把「安装依赖」改成 apt-get 安装对应包即可。
+#       本地等价命令（已建好 stage0 后）：bash tools/ci_selfhost.sh --stage0 build/lead/pyadamas
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'selfhost/**'
+      - 'tools/selfhost*'
+      - 'tools/ci_selfhost.sh'
+      - 'tools/pyadamas_selfhost.sh'
+      - 'tests/selfhost/**'
+      - 'src/**'
+      - 'runtime/**'
+      - '.github/workflows/selfhost.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'selfhost/**'
+      - 'tools/selfhost*'
+      - 'tools/ci_selfhost.sh'
+      - 'tools/pyadamas_selfhost.sh'
+      - 'tests/selfhost/**'
+      - 'src/**'
+      - 'runtime/**'
+      - '.github/workflows/selfhost.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selfhost-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selfhost-gate:
+    # advisory：非阻塞（见文件头注释）；gate 结论看 tools/ci_selfhost.sh 退出码 + manifest.json。
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          python3 --version
+          cmake --version | head -1
+          g++ --version | head -1
+
+      - name: 构建 C++ stage0（自举的种子）
+        run: |
+          mkdir -p build/tmp
+          cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/lead -j"$(nproc)"
+          ./build/lead/pyadamas --version
+
+      - name: 自举前端 CI 闸门（seed / 验收 / 矩阵阈值 / artifact）
+        id: gate
+        env:
+          TMPDIR: ${{ github.workspace }}/build/tmp
+        run: |
+          bash tools/ci_selfhost.sh \
+            --stage0 build/lead/pyadamas \
+            --out build/ci-selfhost/run \
+            --root build/ci-selfhost/state \
+            --jobs 4
+
+      - name: 摘要（manifest 关键数字进 job summary）
+        if: always()
+        run: |
+          MAN=build/ci-selfhost/run/manifest.json
+          if [ -f "$MAN" ]; then
+            bash tools/ci_selfhost.sh --summary "$MAN" >> "$GITHUB_STEP_SUMMARY" || true
+          else
+            echo 'manifest.json 未生成（seed 构建或前置步骤失败）' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 上传 artifact（manifest + seed 包 + 日志，advisory 证据）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyadamas-selfhost-ci
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/ci-selfhost/run/manifest.json
+            build/ci-selfhost/run/thresholds.json
+            build/ci-selfhost/run/verify.json
+            build/ci-selfhost/run/pyadamas-selfhost-*.tar.gz
+            build/ci-selfhost/run/ci.log
+            build/ci-selfhost/run/matrix.json
+

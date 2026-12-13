@@ -2,6 +2,12 @@ name: release
 
 # 打 tag（v*）自动构建并发布 GitHub Release；也可在 Actions 页面手动触发。
 # 构建在 ubuntu-latest 上完成（glibc 与本地不同，但二进制是动态链接，产物带 RELEASE.txt 说明依赖）。
+#
+# R73：附加「自举 seed 构建 + 快速验收 + artifact 上传 + 非阻塞 gate」（advisory）。
+#   口径 docs/arch/169-r73-ci-rollback.md；本地一键 CI 闸门 tools/ci_selfhost.sh。
+#   为什么非阻塞：自举前端尚未翻默认（R72：canonical 接受 55.4% / 可运行 42.6%，162 号 G2/G3 硬门未达），
+#   发布链不能因它失败；seed 构建/快速验收失败只在 job 里标黄，release 包仍按单 C++ 前端产出。
+#   等自举翻默认时，把「打包」改成 --with-selfhost（双前端布局）并把该 job 升为 required。
 on:
   push:
     tags: ['v*']
@@ -38,6 +44,58 @@ jobs:
           for t in tests/run/fib.py tests/run/operator_setitem_delitem.py tests/run/time_struct_time.py; do
             [ -f "$t" ] && ./build/rel/pyadamas run "$t" >/dev/null || echo "skip $t"
           done
+
+      # ── R73 自举 seed：构建 + 快速验收（advisory，非阻塞）────────────────
+      - name: 构建自举 seed（advisory，非阻塞）
+        id: selfhost_seed
+        continue-on-error: true
+        env:
+          TMPDIR: ${{ github.workspace }}/build/tmp
+        run: |
+          mkdir -p build/tmp
+          bash tools/selfhost_switch.sh --build \
+            --stage0 build/rel/pyadamas \
+            --root build/ci-selfhost/state
+
+      - name: 自举快速验收（advisory gate，非阻塞）
+        id: selfhost_verify
+        if: steps.selfhost_seed.outcome == 'success'
+        continue-on-error: true
+        env:
+          TMPDIR: ${{ github.workspace }}/build/tmp
+        run: |
+          bash tools/selfhost_switch.sh --verify --quick \
+            --stage0 build/rel/pyadamas \
+            --root build/ci-selfhost/state \
+            --jobs 4
+
+      - name: 自举 seed 摘要（advisory；供发布记录追溯）
+        if: always()
+        run: |
+          SUM=$GITHUB_STEP_SUMMARY
+          echo '## 自举 seed（advisory，非阻塞）' >> "$SUM"
+          echo '' >> "$SUM"
+          echo "- seed 构建: ${{ steps.selfhost_seed.outcome }}" >> "$SUM"
+          echo "- 快速验收: ${{ steps.selfhost_verify.outcome }}" >> "$SUM"
+          MAN=build/ci-selfhost/state/artifacts/manifest.json
+          if [ -f "$MAN" ]; then
+            bash tools/ci_selfhost.sh --summary "$MAN" >> "$SUM" || true
+          fi
+
+      - name: 上传自举 seed artifact（advisory）
+        if: always() && steps.selfhost_seed.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyadamas-selfhost-seed-${{ github.ref_name }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/ci-selfhost/state/artifacts/bin/pyadamas
+            build/ci-selfhost/state/artifacts/bin/pyadamas-selfhost
+            build/ci-selfhost/state/artifacts/bin/pyadamas-stage0
+            build/ci-selfhost/state/artifacts/bin/rt.o
+            build/ci-selfhost/state/artifacts/manifest.json
+            build/ci-selfhost/state/artifacts/sha256sums.txt
 
       - name: 打包（含解包自检 + sha256）
         run: bash tools/make_release.sh build/rel

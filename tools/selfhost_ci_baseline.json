@@ -1,0 +1,37 @@
+{
+ "schema": "pyadamas-ci-selfhost-baseline/1",
+ "measured_head": "58853a2f",
+ "measured_at": "2026-12-13T10:35:51+08:00",
+ "corpus": "tests/run",
+ "total": 767,
+ "verify": {
+  "canonical_o0_pass": 48,
+  "canonical_o0_total": 48
+ },
+ "matrix": {
+  "total": 767,
+  "stage0_accept": 767,
+  "stage0_reject": 0,
+  "pa_accept": 327,
+  "pa_link_fail": 98,
+  "pa_canonical_accept": 425,
+  "pa_canonical_accept_rate": 55.41,
+  "pa_accept_rate": 42.63,
+  "pa_reject": 342,
+  "parity_same": 310,
+  "parity_diff": 17,
+  "p0_candidates": 17
+ },
+ "fallback": {
+  "samples": 32,
+  "fail_count": 0
+ },
+ "bugs": {
+  "candidates": 17
+ },
+ "thresholds": {
+  "min_accept_rate": 54.41,
+  "max_p0": 17,
+  "max_stage0_reject": 0
+ }
+}

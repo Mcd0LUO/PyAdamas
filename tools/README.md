@@ -225,6 +225,44 @@ bash tools/nightly_selfhost.sh --strict-matrix   # P0 超过基线则判失败
 
 产物 `build/nightly/selfhost/run-<ts>/{lane.log,result.json}` + `latest`；退出码 0/1/2。详见 154 号文档。
 
+## ci_selfhost.sh —— 自举前端 CI 闸门（R73）
+
+口径/背景见 `docs/arch/169-r73-ci-rollback.md`。把「seed 构建 → 切换验收 → 回退矩阵阈值 → artifact manifest」
+固化成**本地/CI 通用一条命令**（复用 `selfhost_switch.sh` / `selfhost_fallback_matrix.py`）；不改 src/runtime/selfhost。
+产物写 `--out`（默认 `build/ci-selfhost/run-<ts>`），state root 默认 `build/ci-selfhost/state`。
+
+```bash
+bash tools/ci_selfhost.sh --dry-run                       # 只打印计划（零写盘、零构建）
+bash tools/ci_selfhost.sh --stage0 build/lead/pyadamas     # quick 验收 + 矩阵阈值 + 打包（~113s / 96 核）
+bash tools/ci_selfhost.sh --no-matrix                      # 只 seed + quick verify（本地快跑）
+bash tools/ci_selfhost.sh --full                           # canonical 全量 572 例验收
+bash tools/ci_selfhost.sh --update-baseline                # 用实测刷新阈值基线（随 PR 提交）
+bash tools/ci_selfhost.sh --summary build/ci-selfhost/run/manifest.json   # 渲染 CI job summary
+```
+
+- 五步：`selfhost_switch --build` → `--verify [--quick]` → matrix/fallback/bugs → 阈值 → manifest+tar。
+- 阈值（基线 `tools/selfhost_ci_baseline.json`）：canonical 接受率 / P0 只降不升 / stage0 拒绝 0 /
+  fallback parity 100% / P0 候选复核完成；`--update-baseline` 本地手动刷基线，CI 只读。
+- 产物：`manifest.json`（schema `pyadamas-ci-selfhost/1`）+ `pyadamas-selfhost-<head>.tar.gz`
+  （bin/pyadamas + pyadamas-selfhost + pyadamas-stage0 + rt.o + stdlib/ + manifest）+ 矩阵/验收 json + ci.log。
+- 退出码 0 全过 / 1 闸门失败 / 2 环境参数错误；`--dry-run` 零副作用；同一 `--root` 用 flock 互斥。
+
+## selfhost_rollback_drill.sh —— 自举前端回滚四层演练（R73）
+
+口径/背景见 `docs/arch/169-r73-ci-rollback.md` §5。安装双前端包 → 坏 seed 强制失败自动回退（产物 stdout+rc == 纯 stage0）
+→ `PYADAMAS_NO_FALLBACK=1` fail-closed → 四层回滚（FORCE_STAGE0 / `--enable`+`--disable` / 换回
+`bin/pyadamas-stage0` / revert 提交）；第 4 层用 `--out` 下**临时 git 仓库**，不触碰主树。
+
+```bash
+bash tools/selfhost_rollback_drill.sh --dry-run            # 只打印计划（零写盘）
+bash tools/selfhost_rollback_drill.sh --root build/selfhost-switch --no-build   # 复用已构建 artifacts
+bash tools/selfhost_rollback_drill.sh --cases 'arith_basic rec_fact'             # 换用例集
+```
+
+- 产物 `build/rollback-drill/run-<ts>/{drill.txt,drill.json,cases.tsv,install/,runs/,oracle/,revert-repo/}`。
+- 本机实跑 PASS 13.7s（10 层全 PASS、60 条逐用例断言 0 失败）；退出码 0/1/2。
+- 要求 `--root` 未启用（无 current/env），避免关掉用户当前通道；回退侧 stage0 沿用编译期 rt.o 绝对路径（R72 已知限制）。
+
 ## selfhost_fallback_matrix.py —— 自举默认+自动回退覆盖矩阵 / 回退演练 / P0 清单（R72）
 
 口径/背景见 `docs/arch/165-r72-fallback-matrix.md`。只读分析：不构建 stage0、不改 selfhost/ 与编译器行为；
