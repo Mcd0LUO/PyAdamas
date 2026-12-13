@@ -232,10 +232,11 @@ fallback=13/13  output_same=13/13  bad:（空）
 | nbody | 回退 | 1.134 | **4.658** | VECT 未移植 |
 | nqueens | 回退 | 1.049 | **SIGSEGV（rc=-11，stdout 空）** | **一票否决硬门** |
 
-- 读法：wrapper 交付面中位在本窗口约 **1.11×**、最差 **1.36×**——**超过 ≤1.10 目标**；且中位被 3/6 回退拉低，
+- 读法：wrapper 交付面 6 例中位 **1.12×**、最差 **1.36×**——**超过 ≤1.10 目标**；且中位被 3/6 回退拉低，
   一旦覆盖提升、回退减少，用户面会向 ungated 的 **2.9–4.7×** 退化。
-- 跨次漂移：同一脚本在 loadavg 33 的窗口另跑一次（rounds 5）得 fib 1.18/1.26、mandelbrot 1.83/1.90、
-  matmul 3.47、nbody 2.78——**绝对值在共享机上有 ±30% 级漂移**，方向与 168 一致；只作量级结论，不作精确回归判据。
+- 跨次漂移：同一脚本在 loadavg 33 的窗口另跑一次（rounds 5）得 fib wrapper/seed **1.21/1.12**、
+  mandelbrot **1.90/1.83**、matmul seed 3.47、nbody seed 2.78——**绝对值在共享机上有 ±30% 级漂移**，
+  方向与 168 一致；只作量级结论，不作精确回归判据。
 - 168 号（引用）主表：ungated 8 例可测 **中位 1.49× / 最差 4.15×（nbody）**；wrapper 12 例 **中位 1.01× / 最差 1.71×**
   （中位达标是 75% 回退的副产品）；归因：**VECT 未移植**（matmul/nbody/spectral 3.47/4.17/2.53×）、
   **RA 未移植**（fib 1.23/mandelbrot 1.68×）、其余后端开关 ≤1.2×。
@@ -260,8 +261,7 @@ G3-compile（编译墙钟 ≤1.5×；引用 168：当前 bench 2.31× / tests-ru
 | 模块链（`import` 纯 Python stdlib） | **module_pass=1**（`106_textwrap`，R73 模块链生效） |
 | 跳过（模块源码本身被自举前端拒绝） | 8（`skipped_module`，fail-closed 回退信号） |
 | 语义分歧 | **1**（`139_class_decorator`，即 §4.3 P0 #1；canonical 语义债，非 CLI 过程失败） |
-| meta 元检查 | **5/6**：`--help` / `--version` / `deps --json` / 未知选项非零 / `-O2` fail-closed 全 PASS；
-| | **`--asan build+run` FAIL**：`cannot locate runtime object (rt.o/rt_asan.o)`（安装布局未带 `rt_asan.o`） |
+| meta 元检查 | **5/6**：`--help` / `--version` / `deps --json` / 未知选项非零 / `-O2` fail-closed 全 PASS；**`--asan build+run` FAIL**：`cannot locate runtime object (rt.o/rt_asan.o)`（安装布局未带 `rt_asan.o`） |
 | 总判定 | `RESULT: FAIL`（fails=1，来自 139 分歧）——与 R72 的 24/24+6/6 相比，**新增 1 个真实布局缺口（--asan）** |
 
 - `--asan` 缺口原因：`selfhost_switch.sh --build` 装配 artifacts 只复制 `rt.o`；`--asan` 需要 `rt_asan.o`。
@@ -353,7 +353,7 @@ G3-compile（编译墙钟 ≤1.5×；引用 168：当前 bench 2.31× / tests-ru
 
 **C. 性能（产品门）**
 - [ ] **RA 移植**（线性扫描 + caller-saved）：目标 fib/mandelbrot 1.12/1.36 → ~1.0（168 估 4–8 h）。
-- [ ] **VECT 移植**（benchmark 形状循环向量化）：matmul/nbody/spectral 2.90/4.66/— → ~1.0（168 估 16–32 h）。
+- [ ] **VECT 移植**（benchmark 形状循环向量化）：matmul/nbody 2.90/4.66（spectral 引用 168 ≈2.97）→ ~1.0（168 估 16–32 h）。
 - [ ] G3 四子门判据写死（168 §5.3），并把 nqueens 正确性作为 G3 一票否决。
 - [ ] 编译期门控成本（引用 168：bench 2.31×、tests-run 中位 2.0×）——默翻后用户可感知，需缓存或降频。
 
@@ -379,7 +379,7 @@ G3-compile（编译墙钟 ≤1.5×；引用 168：当前 bench 2.31× / tests-ru
 
 | # | 批准项 | 为什么必须人工 | 建议 |
 |---|---|---|---|
-| 1 | **翻默认前端**（发布包 `bin/pyadamas` = 自举薄驱动，C++ 降为 `bin/pyadamas-stage0`） | 用户可见行为变更（覆盖 58.87% 之外全靠回退；性能最差超阈） | **暂不批**；等 A/B/C 关闭 |
+| 1 | **翻默认前端**（发布包 `bin/pyadamas` = 自举薄驱动，C++ 降为 `bin/pyadamas-stage0`） | 用户可见行为变更（实际自举接管仅 35.4%（-O0）/ 22.6%（-O2），其余回退；性能最差超阈） | **暂不批**；等 A/B/C 关闭 |
 | 2 | **G3 子门口径**（asm/runtime/structural/compile；≤1.10 / ≤1.5×） | 决定「性能算不算达标」的判据，牵涉产品取舍 | R74 由 lead 拍板（168 §5.3 草案） |
 | 3 | **P0 处置**：全部修完 vs 显式冻结清单 + 用户风险接受 | 带闸默认下 13/13 已被回退（本树实测），但「冻结」= 接受闸永久存在、编译成本与覆盖损失；直编/去闸场景仍是静默错值 | 建议**不冻结**，清零后再翻（或明确批准「带闸默认 + 永久回退成本」） |
 | 4 | **nqueens SIGSEGV**（回退兜底 vs 修自举 -O2） | 正确性一票否决项；若接受回退，需要显式记录编译期成本 | 建议修（G3/C 项一部分） |
@@ -394,7 +394,9 @@ G3-compile（编译墙钟 ≤1.5×；引用 168：当前 bench 2.31× / tests-ru
 # 2) 构建 + 全量验收（在发布树）
 bash tools/selfhost_switch.sh --stage0 build/<b>/pyadamas --root build/<b>/sw --build
 bash tools/selfhost_switch.sh --root build/<b>/sw --verify --tests-run-target 0 --jobs 12
-python3 tools/p0_guard.py check --opt 0 && python3 tools/p0_guard.py check --opt 2
+S=build/<b>/sw/artifacts
+python3 tools/p0_guard.py check --stage0 build/<b>/pyadamas --seed $S/bin/pyadamas-selfhost --rt-o $S/bin/rt.o --opt 0
+python3 tools/p0_guard.py check --stage0 build/<b>/pyadamas --seed $S/bin/pyadamas-selfhost --rt-o $S/bin/rt.o --opt 2
 bash tools/ci_selfhost.sh --full --stage0 build/<b>/pyadamas --out build/<b>/ci-final --root build/<b>/ci-state
 # 3) 双前端发布包 + 解包自检（新 cwd、不设环境变量）
 bash tools/make_release.sh build/<b> --with-selfhost=build/<b>/sw/artifacts
@@ -425,7 +427,7 @@ bash tools/selfhost_rollback_drill.sh --root build/<b>/sw --no-build
 | `.github/workflows/selfhost.yml` | job 级 `continue-on-error: true`（advisory） | 去掉 `continue-on-error`，加入 required checks | 真 runner 一次全绿 + 耗时实测 |
 | `.github/workflows/release.yml` | seed 步骤 `continue-on-error: true`；包仍单 C++ | seed 步骤 blocking；release 用 `--with-selfhost` 打双前端 | 发布 job 全绿 + 包自检 |
 | `tools/selfhost_ci_baseline.json` | 767 例 / 425 接受 / P0 17（R73 值） | `--update-baseline` 刷到 778 / 458（58.87%）/ P0 13；P0 清零后再刷 0 | `ci_selfhost.sh --full` 阈值 5/5 |
-| `tools/p0_guard.py` | `direct_lane` 不带用例 env；`KNOWN_DIRECT_BAD` 未跟 R73 修复 | ① `direct_lane(..., env_extra)`；② wrapper 对比对象改为「带 env 的 stage0 oracle」；③ 基线删 4 个 FIXED、把 2 个 type-tags 记为 PASS、`mixed -O2` 记为 REJECT/IMPROVED；④ REJECT/CC_FAIL 单列不判 FAIL | `check --opt 0` / `--opt 2` 均 11/11 |
+| `tools/p0_guard.py` | `direct_lane` 不带用例 env；`KNOWN_DIRECT_BAD` 未跟 R73 修复 | ① `direct_lane(..., env_extra)`；② wrapper 对比对象改为「带 env 的 stage0 oracle」；③ 基线删掉已 FIXED 的条目（-O0 4 个 / -O2 3 个）、把 2 个 type-tags 记为 PASS、`mixed -O2` 记为 REJECT/IMPROVED；④ REJECT/CC_FAIL 单列不判 FAIL | `check --opt 0` / `--opt 2` 均 11/11 |
 | `tools/selfhost_switch.sh` / `selfhost_seed.sh` | 装配 artifacts 只复制 `rt.o` | 存在 `rt_asan.o` 时一并装配进 artifacts/发布包（`--asan` 可用）；若未构建 asan runtime → `--asan` 显式回退 stage0 | `selfhost_cli_e2e.py` meta 6/6 |
 | `docs/self-hosting.md`、`README`、`docs/index.md` | 单前端说明 | 补「双前端 + 自动回退 + 四层回滚 + 闸的语义」 | `check_docs_links.py` 通过 |
 | `CHANGELOG.md` / 版本 | 0.952，R73 由 lead 写 | **只由 lead 改**：新增「默认前端切换」条目 + 版本策略（stage0 单一事实来源 + manifest seed sha） | lead review |
@@ -447,7 +449,9 @@ bash tools/bootstrap_fixedpoint2.sh --fixedpoint --stage0 build/<b>/pyadamas --n
 
 # G1
 bash tools/selfhost_switch.sh --root build/<b>/sw --verify --tests-run-target 0 --jobs 12
-python3 tools/p0_guard.py check --opt 0 && python3 tools/p0_guard.py check --opt 2
+S=build/<b>/sw/artifacts
+python3 tools/p0_guard.py check --stage0 build/<b>/pyadamas --seed $S/bin/pyadamas-selfhost --rt-o $S/bin/rt.o --opt 0
+python3 tools/p0_guard.py check --stage0 build/<b>/pyadamas --seed $S/bin/pyadamas-selfhost --rt-o $S/bin/rt.o --opt 2
 
 # G2
 python3 tools/selfhost_fallback_matrix.py matrix --stage0 build/<b>/pyadamas \
@@ -542,6 +546,7 @@ python3 tools/selfhost_fallback_matrix.py bugs --work $W
 ### 10.4 G3
 
 ```bash
+S=$PWD/build/r74-switch-gate/sw/artifacts
 # 12 基准 asm parity（契约 env；生产 env 另用 stage0 asm -O2 逐例 cmp，见 §5.1）
 python3 tools/pa_o2_e2e.py bench --stage0 build/r74-switch-gate/pyadamas \
   --work build/r74-switch-gate/pa-o2 --rounds 5 --no-callgrind --hybrid
