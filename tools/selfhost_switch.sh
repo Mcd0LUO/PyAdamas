@@ -49,6 +49,7 @@ JOBS=${PYADAMAS_SWITCH_JOBS:-8}
 INSTALL_DIR=""
 ENABLE_TARGET=""
 SKIP_TESTS_RUN=0
+TESTS_RUN_TARGET=""
 
 say() { echo "$*"; }
 die() { echo "selfhost_switch: $*" >&2; exit 2; }
@@ -77,6 +78,7 @@ tools/selfhost_switch.sh —— 自举编译器切换开关（R72 Phase 1/2）
   --rt-o PATH            stage0 的 rt.o（默认 stage0 同目录）
   --force                --install 目标非空时覆盖（危险；会先删目标目录）
   --no-tests-run         --verify 跳过 tests/run build+run 抽样
+  --tests-run-target N   --verify 的 tests/run 抽样目标例数（-O0 取 N、-O2 取 N/2；0=全量）
   --dry-run              只打印计划，不写盘
 
 布局（--install DIR）：
@@ -107,6 +109,8 @@ while [ $# -gt 0 ]; do
     --rt-o) [ $# -ge 2 ] || die "missing value: --rt-o"; RT_O=$2; shift 2 ;;
     --force) FORCE=1; shift ;;
     --no-tests-run) SKIP_TESTS_RUN=1; shift ;;
+    --tests-run-target) [ $# -ge 2 ] || die "missing value: --tests-run-target"; TESTS_RUN_TARGET=$2; shift 2 ;;
+    --tests-run-target=*) TESTS_RUN_TARGET=${1#--tests-run-target=}; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1（--help 看用法）" ;;
@@ -559,6 +563,7 @@ action_verify() {
   local extra=""
   [ "$QUICK" = "1" ] && extra="$extra --quick"
   [ "$SKIP_TESTS_RUN" = "1" ] && extra="$extra --no-tests-run"
+  [ -n "$TESTS_RUN_TARGET" ] && extra="$extra --tests-run-target $TESTS_RUN_TARGET"
   python3 "$VERIFY_PY" --artifacts "$ARTIFACTS" --json "$VERIFY_JSON" --jobs "$JOBS" $extra
   return $?
 }

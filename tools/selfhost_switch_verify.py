@@ -351,12 +351,12 @@ def sample_one(case, opt, paths, tmpdir):
                                               tail_bytes(r1.stdout, 160), tail_bytes(r2.stdout, 160)))
 
 
-def part_tests_run(paths, quick, jobs):
+def part_tests_run(paths, quick, jobs, target0=26):
     cases = sorted(glob.glob(os.path.join(ROOT, "tests", "run", "*.py")))
     specs = []
-    for opt, target in ((0, 26), (2, 13)):
+    for opt, target in ((0, target0), (2, target0 // 2 if target0 else 0)):
         if quick:
-            target = max(4, target // 2)
+            target = max(4, target // 2) if target else 0
         specs.append((opt, subset(cases, target)))
     out = {}
     for opt, picked in specs:
@@ -394,6 +394,8 @@ def main():
     ap.add_argument("--quick", action="store_true", help="快速子集（canonical 48 例 + e2e/io 12 例 + 抽样）")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--no-tests-run", action="store_true", help="跳过 tests/run build+run 抽样")
+    ap.add_argument("--tests-run-target", type=int, default=26,
+                    help="tests/run 抽样目标例数（-O0；-O2 取一半；0 = 全量 767，验收/CI 用）")
     args = ap.parse_args()
 
     art_dir = os.path.abspath(args.artifacts)
@@ -452,7 +454,7 @@ def main():
         say("[3/3] tests/run build+run 抽样：SKIP（--no-tests-run）")
     else:
         say("[3/3] tests/run build+run 抽样（wrapper vs 纯 stage0 同档；stdout+rc 一致）")
-        d3 = part_tests_run(paths, args.quick, jobs)
+        d3 = part_tests_run(paths, args.quick, jobs, args.tests_run_target)
         report["results"]["tests_run_sample"] = d3
         for label in ("-O0", "-O2"):
             if label in d3:

@@ -171,7 +171,19 @@ USAGE
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
+  -V|--version)
+    # 版本号是单一事实来源（C++ stage0 的 deps/CMake），自举二进制没有独立版本；
+    # 直接透传给 stage0，不打印「回退」说明（这不是失败路径）。
+    if stage0_available; then exec "$STAGE0_BIN" "${ORIG[@]}"; fi
+    echo "pyadamas-selfhost（无 C++ stage0 可查询版本；用 manifest.json 的 seed/stage0 sha 追溯）" >&2
+    exit 2 ;;
 esac
+
+if [ $# -eq 0 ]; then
+  # 裸调用：stage0 会打印 usage（rc=2）。透传以保持逐字节一致，不打印回退说明。
+  if stage0_available; then exec "$STAGE0_BIN"; fi
+  usage; exit 2
+fi
 
 if [ "${PYADAMAS_FORCE_STAGE0:-0}" = "1" ] || [ "${PYADAMAS_SELFHOST:-1}" = "0" ]; then
   force_stage0
