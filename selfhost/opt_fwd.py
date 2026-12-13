@@ -862,7 +862,10 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
         ii: int = 0
         while ii < len(insts):
             op: str = insts[ii].op
-            if op == "eh.landing.pad" or op == "eh.end":
+            # R75 forward.cpp：finally 的正常出口也可能整体不可达（所有分支都
+            # 早退）——该副本里的嵌套 try 必须成组保留，不能只剩终点和 landing
+            # pad，所以 eh.begin 与 eh.end/eh.landing.pad 一样作为可达种子。
+            if op == "eh.begin" or op == "eh.landing.pad" or op == "eh.end":
                 if reach[b] == 0:
                     reach[b] = 1
                     work.append(b)

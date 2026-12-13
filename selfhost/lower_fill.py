@@ -359,3 +359,120 @@ def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_jump(m, f, end)
     fn_switch(f, end)
     return 1
+
+
+def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                           args: list[Node]) -> int:
+    # stage0 lower/idiom.cpp lower_copy_range_idiom（for 形态切片拷贝惯用法）：
+    #     for k in range(lo, hi): dst.append(src[k])
+    # → 一次 pa_list_copy_range + 循环变量终值菱形（kfinal 块写 k=hi-1）。
+    # 匹配失败返回 0（不发射任何 IR），调用点退回通用 for-range 降级。
+    # 与 stage0 的逐字节契约：块创建顺序 kfinal→end、vreg 分配序（lo、hi、
+    # dst、src、heap、cmp、1、sub）、行号（lo/hi 取 range 行，其余取 body 行）。
+    og: list[Node] = maybe_grp(n, "orelse:")
+    if len(og) != 0:
+        return 0
+    body: list[Node] = grp(n, "body:")
+    if len(body) != 1:
+        return 0
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        return 0
+    kid: str = head_args(tg.head)
+    if len(args) < 1 or len(args) > 3:
+        return 0
+    if len(args) == 3:
+        # 步长必须是整型/布尔常量 1（stage0 as_const 口径）。
+        if is_const_int_node(args[2]) == 0:
+            return 0
+        if const_int_node(args[2]) != 1:
+            return 0
+    stmt0: Node = body[0]
+    if stmt0.kind != "BIN" or stmt0.head != "ExprStmt" or len(stmt0.kids) != 1:
+        return 0
+    call: Node = stmt0.kids[0]
+    if call.kind != "CALL":
+        return 0
+    cargs: list[Node] = maybe_grp(call, "args:")
+    if len(cargs) != 1:
+        return 0
+    if len(call.groups) > 2:
+        return 0
+    fk: list[Node] = grp(call, "func:")
+    if len(fk) != 1:
+        return 0
+    fn0: Node = fk[0]
+    if fn0.kind != "BIN" or fn0.head[0:11] != "Attribute(.":
+        return 0
+    if fn0.head[11:len(fn0.head) - 1] != "append":
+        return 0
+    recv: Node = fn0.kids[0]
+    if recv.kind != "LEAF" or recv.head[0:5] != "Name(":
+        return 0
+    dst_nm: str = head_args(recv.head)
+    sub: Node = cargs[0]
+    if sub.kind != "BIN" or sub.head != "Subscript" or len(sub.kids) != 2:
+        return 0
+    sv: Node = sub.kids[0]
+    sx: Node = sub.kids[1]
+    if sv.kind != "LEAF" or sv.head[0:5] != "Name(":
+        return 0
+    if sx.kind != "LEAF" or sx.head[0:5] != "Name(":
+        return 0
+    src_nm: str = head_args(sv.head)
+    if head_args(sx.head) != kid:
+        return 0
+    if dst_nm == kid or src_nm == kid:
+        return 0
+    # 静态类型：两侧都是 list（append 内置、下标是列表读）。
+    dt: str = expr_type(m, env, recv)
+    st: str = expr_type(m, env, sv)
+    if ty_is_list_ty(dt) != 1 or ty_is_list_ty(st) != 1:
+        return 0
+    # 语义护栏（stage0 同口径）：不在清理栈里、k 是普通局部槽。
+    if len(f.ck_kind) != 0:
+        return 0
+    if gfind(m, kid) >= 0:
+        return 0
+    if fn_slot_find(f, kid) < 0:
+        return 0
+    if name_in_list(f.cell_names, kid) == 1:
+        return 0
+    if name_in_list(f.caps, kid) == 1:
+        return 0
+    if comp_slot_find(kid) >= 0:
+        return 0
+    # ── 发射（stage0 逐字节：vreg 序 lo→hi→dv→sv→heap→cmp→1→sub）──
+    lo: int = 0
+    if len(args) >= 2:
+        lo = gen_expr(m, f, env, args[0])
+    else:
+        lo = e_const_int(m, f, 0)
+    hi_node: Node = args[0]
+    if len(args) > 1:
+        hi_node = args[1]
+    hi: int = gen_expr(m, f, env, hi_node)
+    dv: int = gen_expr(m, f, env, recv)
+    svv: int = gen_expr(m, f, env, sv)
+    # heap 参数 = 源元素静态种类（append 降级点的 heap_arg 同口径）：
+    # 0 非堆 / 1 堆 / 2 unknown / 4 float。
+    et: str = container_elem_ty(st)
+    heap: int = 0
+    if et == "" or et == "unknown":
+        heap = 2
+    elif et == IR_FLOAT:
+        heap = 4
+    elif is_heap(et) == True:
+        heap = 1
+    hv: int = e_const_int(m, f, heap)
+    e_call_rt_void(m, f, "pa_list_copy_range", [dv, svv, lo, hi, hv])
+    setblk: int = fn_new_block(f, "copyrange.kfinal")
+    endblk: int = fn_new_block(f, "copyrange.end")
+    cc: int = e_cmp(m, f, "lt", lo, hi)
+    e_branch(m, f, cc, setblk, endblk)
+    fn_switch(f, setblk)
+    c1: int = e_const_int(m, f, 1)
+    sb: int = e_bin(m, f, "sub", hi, c1)
+    gen_assign_to(m, f, env, tg, sb, IR_INT)
+    e_jump(m, f, endblk)
+    fn_switch(f, endblk)
+    return 1
