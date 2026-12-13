@@ -21,6 +21,8 @@
 #   PYADAMAS_DIFF_BASE  --merge 的 diff 基线（等价 --base；优先级低于 --base）
 #   CHECKALL_SELFHOST_RUN_SAMPLE  T4 canonical 的 run-ok 抽样（默认 5，每 5 例跑 1 例）
 #   CHECKALL_FIXEDPOINT_CACHE_DIR T4/T5 stage2 fixed-point 的指纹缓存目录
+#   CHECKALL_P0_GUARD=1          T4 自举改动命中时构建/复用 seed 并跑 P0 盲区守卫
+#                                （tools/p0_guard.py check；默认仅有现成 seed 时才跑）
 #                                 （默认 build/checkall/fixedpoint-cache；命中 ~1s 复用 verified）
 #   CHECKALL_FIXEDPOINT_FRESH=1   fixed-point 闸门不读缓存（强制重跑；T5 固定启用）
 #   CHECKALL_FIXEDPOINT_FULL_EQUIV=1  行为等价用全量（12 基准 + 全部 e2e；T5 固定启用）
@@ -961,6 +963,73 @@ gate_selfhost_io() {
     return 0
 }
 
+# ── T4-P0：P0 正确性盲区守卫（R73，可选 gate）────────────────────────────
+# docs/arch/165 §4/§5 的 17 例（-O2 档 20 例）是「pa 接受且可运行、但
+# stdout+rc 与 C++ 不同」的静默错值，自动回退按定义不触发。tools/p0_guard.py
+# 用 tests/run 里的 11 个 P0 最小复现钉三条：
+#   ① stage0 -O0 输出 == 用例内嵌 expect（C++ 基线）；
+#   ② wrapper（先自举、失败/不等价回退 C++）== stage0（回退等价）；
+#   ③ 自举直编（seed canonical + cc）的已知错值清单只减不增（基线在 p0_guard.py）。
+# 触发：T4 自举改动命中；有可用 seed 即跑（~10-15s）。无 seed 时显式 SKIP，
+# 置 CHECKALL_P0_GUARD=1 可现场构建 seed（~45s，复用 build/checkall/p0-guard/seed）。
+P0_GUARD_DIR=$ROOT/build/checkall/p0-guard
+p0_guard_seed() {
+    local c
+    for c in "${PYADAMAS_SELFHOST_BIN:-}" \
+             "$ROOT/build/selfhost-switch/artifacts/bin/pyadamas-selfhost" \
+             "$ROOT/build/selfhost-switch/current/bin/pyadamas-selfhost" \
+             "$ROOT/build/seed/seed" \
+             "$P0_GUARD_DIR/seed/seed"; do
+        [ -n "$c" ] && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
+    done
+    return 1
+}
+gate_p0_guard() {
+    local t0 rc log seed rto
+    t0=$(timer_start)
+    log=$(mktemp /tmp/checkall-p0guard.XXXXXX)
+    echo "──── [T4-P0] P0 正确性盲区守卫（stage0 -O0 vs 自举直编/wrapper；tests/run 11 例）────"
+    rto=$(dirname "$BIN")/rt.o
+    if [ ! -f "$rto" ]; then
+        echo "  SKIP: 缺 stage0 runtime 对象 $rto"
+        record "p0-guard" "$(timer_end "$t0")" 2 "SKIP: 缺 rt.o"
+        rm -f "$log"
+        return 0
+    fi
+    if ! seed=$(p0_guard_seed); then
+        if [ "${CHECKALL_P0_GUARD:-0}" = "1" ]; then
+            echo "  构建自举 seed（selfhost_seed.sh --out $P0_GUARD_DIR/seed；约 45s）…"
+            mkdir -p "$P0_GUARD_DIR"
+            if ! bash "$ROOT/tools/selfhost_seed.sh" --stage0 "$BIN" --rt-o "$rto" \
+                    --out "$P0_GUARD_DIR/seed" --skip-split-check > "$log" 2>&1; then
+                echo "  ── seed 构建失败（末 15 行）──"
+                tail -15 "$log" | sed 's/^/    /'
+                record "p0-guard" "$(timer_end "$t0")" 1 "FAIL: seed 构建失败（$log）" \
+                    "CHECKALL_P0_GUARD=1 bash tools/checkall.sh --merge"
+                return 0
+            fi
+            seed="$P0_GUARD_DIR/seed/seed"
+        else
+            echo "  SKIP: 未设 CHECKALL_P0_GUARD=1 且无可用自举 seed"
+            echo "        构建: bash tools/selfhost_seed.sh --stage0 $BIN --out $P0_GUARD_DIR/seed"
+            record "p0-guard" "$(timer_end "$t0")" 2 "SKIP: 无 seed（CHECKALL_P0_GUARD=1 可现场构建）"
+            rm -f "$log"
+            return 0
+        fi
+    fi
+    python3 "$ROOT/tools/p0_guard.py" check --stage0 "$BIN" --seed "$seed" --rt-o "$rto" \
+        > "$log" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "  ── p0-guard 失败输出（末 30 行）──"
+        tail -30 "$log" | sed 's/^/    /'
+        echo "    完整日志：$log"
+    fi
+    selfhost_record "p0-guard" "$t0" "$rc" "$log" '结论：' \
+        "python3 tools/p0_guard.py check --stage0 $BIN --seed <auto>"
+    return 0
+}
+
 # ── T4-FIXPOINT：stage2 fixed-point 闸门（R43）────────────────────────────
 # 判据（R42 已达成的固定点，改动必须保持）：
 #   * P1 == P2：stage1(自举源码) 与 stage2(自举源码) 的 asm **逐字节相同**
@@ -1300,6 +1369,11 @@ merge_print_plan() {
         [ "$TIER4_CANON" -eq 1 ] && echo "                 - canonical IR/asm（selfhost_asm_diff.sh，run-ok 每 $SELFHOST_RUN_SAMPLE 例 1 例）触发：${TIER_WHY[T4-CANON]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_E2E" -eq 1 ]   && echo "                 - 端到端（selfhost_e2e.sh）                触发：${TIER_WHY[T4-E2E]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_IO" -eq 1 ]    && echo "                 - I/O e2e（selfhost_io_e2e.sh）            触发：${TIER_WHY[T4-IO]:-${TIER_WHY[T4-ALL]:-}}"
+        if [ "${CHECKALL_P0_GUARD:-0}" = "1" ] || p0_guard_seed >/dev/null 2>&1; then
+            echo "                 - P0 盲区守卫（p0_guard.py check：stage0 基线 + wrapper 等价 + 直编已知错值基线；~10-15s）触发：T4 自举改动"
+        else
+            echo "                 - P0 盲区守卫（p0_guard.py check）[无可用 seed：显式 SKIP；CHECKALL_P0_GUARD=1 现场构建] 触发：T4 自举改动"
+        fi
         [ "$TIER4_FIXEDPOINT" -eq 1 ] && echo "                 - fixed-point（bootstrap_fixedpoint2.sh --fixedpoint：P1==P2 + 行为等价；缓存命中 ~1s/冷跑 ~80-100s）触发：${TIER_WHY[T4-FIXPOINT]:-${TIER_WHY[T4-ALL]:-}}"
     else
         echo "T4 selfhost    [跳过] 无 selfhost/ 或 tests/selfhost/ 改动"
@@ -1416,6 +1490,10 @@ merge_run() {
     [ "$TIER4_CANON" -eq 1 ] && gate_selfhost_canonical
     [ "$TIER4_E2E" -eq 1 ] && gate_selfhost_e2e
     [ "$TIER4_IO" -eq 1 ] && gate_selfhost_io
+    # T4-P0：自举相关改动 → P0 盲区守卫（有 seed 即跑；无 seed 显式 SKIP/按需构建）
+    if [ "$TIER4_AST" -eq 1 ] || [ "$TIER4_CHECK" -eq 1 ] || [ "$TIER4_CANON" -eq 1 ] || [ "$TIER4_E2E" -eq 1 ] || [ "$TIER4_IO" -eq 1 ]; then
+        gate_p0_guard
+    fi
     # T4-FIXPOINT：自举编译器源码（L5 输入）改动 → 必须保持 stage2 fixed-point（缓存可命中）
     [ "$TIER4_FIXEDPOINT" -eq 1 ] && gate_fixedpoint
     return 0
@@ -1428,7 +1506,7 @@ merge_run() {
 # CHECKALL_T5_SEQ=1 回退到旧串行行为（排障/对照）。
 T5_LANES=(
   "gate_suite|suite gate_difftest|difftest"
-  "gate_selfhost_ast|selfhost-ast gate_selfhost_check|selfhost-check gate_selfhost_canonical|selfhost-canonical gate_selfhost_e2e|selfhost-e2e gate_selfhost_io|selfhost-io"
+  "gate_selfhost_ast|selfhost-ast gate_selfhost_check|selfhost-check gate_selfhost_canonical|selfhost-canonical gate_selfhost_e2e|selfhost-e2e gate_selfhost_io|selfhost-io gate_p0_guard|p0-guard"
   "gate_fixedpoint|fixedpoint"
   "gate_cache_key|cache_key gate_bench_modes|bench-12x4 gate_vect|vect-variants"
   "gate_size|check_size gate_binary_size|binary_size gate_win64|win64_target gate_avx512|avx512_vect gate_mn|mn_skeleton gate_git|git-status compare_perf|perf-baseline gate_pin_realistic|pin-realistic"
@@ -1507,6 +1585,7 @@ merge_run_t5() {
         gate_selfhost_canonical
         gate_selfhost_e2e
         gate_selfhost_io
+        gate_p0_guard
         CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1 gate_fixedpoint
         gate_cache_key
         gate_bench_modes

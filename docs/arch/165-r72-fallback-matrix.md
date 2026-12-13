@@ -232,6 +232,56 @@ print(isinstance(o, int))
 
 **严重度**：SIGSEGV 5、未捕获异常 rc=1 5、静默输出差异 7（其中 2 例输出跨次不确定 = 读未初始化/指针泄漏）。**这 17 例在 C++ 编译器 T5/suite 里全绿**（因为跑的是 C++ 产物），切默认后才会暴露。
 
+### 4.6 R73 回归守卫与基线（11 个最小复现 + 三条判据）
+
+R73 把 §4.1–§4.4 的最小复现、§5 的 -O2 档 3 例，以及同族的装饰器/RC 形态落成 `tests/run/`
+**11 个不编号用例**（套件 837 → 848），并加 `tools/p0_guard.py` 做持续检查。用例表与直编实测首差：
+
+| # | 用例 | 对应 P0 | 直编 -O0 | 直编 -O2 |
+|---|---|---|---|---|
+| 1 | `for_rebind_float_annotation.py` | P0-1 | 静默错值 L1 `1.0`→`1` | 同左 |
+| 2 | `nested_list_literal_eq.py` | P0-2 | L1 `nested-eq True`→`False` | 同左 |
+| 3 | `mixed_list_nan_identity.py` | P0-3 | L1 `True 1 0`→`False 0 ` + rc 0→1 | 同左 |
+| 4 | `isinstance_object_value.py` | P0-4 | L1 `True`→`False` | 同左 |
+| 5 | `class_decorator_name.py` | #1（139 族） | L2 `Box`→`None` | 同左 |
+| 6 | `type_tags_repr_unknown.py` | #6（329 族） | L1 `None`→`0` | 同左 |
+| 7 | `type_tags_rc_object.py` | #7（331 族） | L1 `(7, 8)`→`[7, 8]` | 同左 |
+| 8 | `bytes_methods_edge.py` | §5 bytes | **PASS** | L2 `False`→`True` |
+| 9 | `float_methods_hex_isinteger.py` | §5 float | **PASS** | L5 `True`→`False` |
+| 10 | `nonneg_divmod_small.py` | §5 div/mod | **PASS** | L2 `prop 51`→`prop -13` |
+| 11 | `list_self_ref_rc.py` | #3/#8（204/487 族） | rc 139、stdout 空 | 同左 |
+
+`p0_guard.py` 三条判据（`check` 子命令）：
+
+1. **stage0 基线**：`stage0 build -O<N>` 产物 stdout+rc 与用例内嵌 `# --- expect ---` 全等；
+2. **wrapper 回退等价**：`tools/pyadamas_selfhost.sh build`（先自举、失败/不等价回退 C++）产物 == stage0；
+3. **直编已知错值基线**：seed canonical `.s` + cc(rt.o) 产物 == stage0 为 PASS；与 `KNOWN_DIRECT_BAD`
+   基线一致为 KNOWN（盲区未变差）；相等为 FIXED（清单缩小，可更新基线）；既不同也不在基线为 FAIL
+   （新 P0 / 行为漂移）。`--opt 2` 覆盖 §5 的 pa -O2 管线。
+
+本树实跑（2026-12-13，分支 `r73-tests-p0`，基线 `58853a2f`；stage0 = 本树 Release 构建，
+seed = `tools/selfhost_seed.sh` 由同一 stage0 编 L5；命令见 §7）：
+
+- stage0 `-O0`：**11/11** 与 expect 全等（C++ 基线 PASS；新用例进套件后 **848 ran ok / 0 失败**）。
+- wrapper（`-O0`，自动回退）：**11/11** stdout+rc == stage0；其中 **9 例回退命中**，2 例
+  `type-tags` 指令用例**未回退**（KNOWN-NO-FALLBACK，输出 == 直编错值，见负结论 1）。
+- 自举直编：`-O0` 档 **8 例** 命中已知错值基线、3 例（bytes/float/divmod）通过；
+  `-O2` 档 **11/11** 命中已知错值基线（含 §5 新增 3 例）。
+- checkall 接入：T4 自举改动命中时 `gate_p0_guard`（有 seed 即跑 ~10–15s；无 seed 显式
+  `[SKIP] p0-guard`，`CHECKALL_P0_GUARD=1` 现场构建 seed ~45s，之后复用）；T5 自举 lane 一并带上。
+
+**负结论 1（结构性缺口）**：wrapper 的等价闸在 `TYPE_TAGS=0` 契约 env 下比 asm，**不能覆盖
+`# pyadamas: type-tags` 用例级开关的 2 例 contract_mask**：源码没有 `isinstance` 时 stage0
+不会按需开标签，pa asm 与 C++ 契约 asm 逐字节相同 → 不触发回退，静默错值照旧。即 §4.4 的
+contract_mask 在「回退兜底」上无解，只能修 pa 或让 wrapper 感知用例级开关。
+
+**负结论 2（默认 gate 覆盖不到 -O2 面）**：bytes/float/divmod 3 例在 `-O0` canonical 口径下本来就
+通过，只有 pa `--opt-level=2` 管线错；`p0_guard.py check` 默认 `-O0` 抓不到这类回退，必须显式
+`--opt 2`（与 §5「pa -O2 是独立正确性面」一致）。
+
+**基线维护**：`python3 tools/p0_guard.py direct --opt <N> --dump-known` 生成 `KNOWN_DIRECT_BAD`
+条目；P0 修掉后对应条目打印 FIXED（清单缩小），复核后删条目并更新本节数字；新增/漂移打印 FAIL。
+
 ## 5. 附：pa `-O2` 档口径的矩阵变化（`--opt-level=2`，M4 标准调用）
 
 回退链若按 M4 口径给 seed 传 `--opt-level=2`（`tools/selfhost_o2_asm_match.py` 的调用形态），同一套矩阵重跑（`--pa-extra='--opt-level=2'`，本树 15–20s）得到：
@@ -291,6 +341,12 @@ python3 tools/selfhost_fallback_matrix.py bugs --work build/r72-fallback
 
 # 5) 与 R71 工具对账（应得 accepted=425 / rejected=340 / stage0_skip=2）
 python3 tools/selfhost_corpus_report.py build/r72-fallback-matrix/pyadamas tests/run
+
+# 6) R73：P0 盲区回归守卫（11 个 tests/run 最小复现；需上一步的 stage0 + seed + rt.o）
+python3 tools/p0_guard.py check --stage0 build/r72-fallback-matrix/pyadamas     --seed build/r72-fallback-matrix/seed/seed --rt-o build/r72-fallback-matrix/rt.o
+python3 tools/p0_guard.py direct --opt 2 --stage0 ... --seed ... --rt-o ...   # -O2 档口径（§5）
+python3 tools/p0_guard.py list                                              # 用例/归因/是否可回退
+bash tools/checkall.sh --merge --light --base 58853a2f                        # T4 自举 diff 命中时的可选 gate
 ```
 
 产物（不提交，`.gitignore` 的 `build/` 下）：
@@ -305,3 +361,4 @@ python3 tools/selfhost_corpus_report.py build/r72-fallback-matrix/pyadamas tests
 - `tools/selfhost_fallback_matrix.py`（新增，~1060 行）：`matrix` / `fallback` / `bugs` / `summary` 四个子命令；只读分析，不构建 stage0、不改 selfhost/、不改编译器行为。
 - 本文档：矩阵口径/数字、回退覆盖结论、P0 清单（3 个详细最小复现 + 1 个契约口径类 + 17 例全表）、-O2 档变体、剩余风险。
 - 数据：`build/r72-fallback/{matrix,fallback,bugs}.json`（另有 `matrix-summary.txt`）；`build/r72-fallback-opt2/matrix.json`。
+- R73 增补：`tests/run/` 的 11 个 P0 最小复现（不编号；含 §4.1–§4.4 的 3 个详细复现 + bytes/float/divmod + 装饰器/RC/type-tags）、`tools/p0_guard.py`（check/direct/wrapper/list/selftest）、checkall `gate_p0_guard`（T4 自举改动命中时的可选 gate；`CHECKALL_P0_GUARD=1` 现场构建 seed）；本节 §4.6 记录 848 ran ok 与两条负结论。
