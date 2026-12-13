@@ -97,10 +97,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == "unknown" and to_ty == IR_FLOAT:
             return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [v])
         if to_ty == "big":
-            # R67 B02 负结论：unknown → big 需要 stage0 的 pa_any_to_big（动态
-            # i64/f64/str 分派），但 selfhost asm 侧未注册该 rt 名（asm_* 属另一
-            # 轨），lower 侧单点发射会在 asm 阶段 fail —— 保持 fail-closed。
-            unsup("coerce " + from_ty + " -> big")
+            # R74 cov：unknown → big = stage0 AnyToBig（运行期按 i64/f64/str 标签
+            # 分派）→ push_temp + fresh（def_heap + push_temp 同口径）。
+            ab: int = e_call_rt(m, f, "pa_any_to_big", "big", [v])
+            rc_temp_push(m, f, ab)
+            return ab
         return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
     if to_ty == "big":

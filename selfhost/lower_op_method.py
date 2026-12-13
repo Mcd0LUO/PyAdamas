@@ -81,6 +81,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return container_elem_ty(rty)
         if attr == "insert":
             return IR_NONE
+    # R74 cov：list[unknown]（元素洞）的 insert 不分元素类型（返回值恒 None，
+    # 元素所有权交运行期 pa_list_prep 定型）。
+    if ty_is_list_ty(rty) == 1 and list_inner_ty(rty) == "unknown" and attr == "insert":
+        return IR_NONE
     # R57 T-COV：dict.items()/keys()/values()（stage0 method_containers 物化为
     # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
     if ty_is_dict_ty(rty) == 1:
@@ -624,8 +628,13 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     # 堆元素补 rc_inc + 登记临时栈（del 会释放容器那份引用），再删；insert 对
     # 堆值先 retain 再带元素种类调 pa_list_insert。
     ety14: str = container_elem_ty(rty)
+    # R74 cov：list[unknown] 的 insert 走通用预协定型路径（ety=unknown）。
+    if ety14 == "" and ty_is_list_ty(rty) == 1 and list_inner_ty(rty) == "unknown":
+        ety14 = "unknown"
     if ety14 != "":
         if attr == "pop":
+            if ety14 == "unknown":
+                unsup("pop on list[unknown]")
             m_arity(attr, args, 0, 1)
             recv11: int = gen_expr(m, f, env, fn0.kids[0])
             idx11: int = -1
@@ -656,9 +665,11 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             vv12: int = gen_expr(m, f, env, args[1])
             m.expect = exp12
             vv12 = coerce(m, f, vv12, vt12, ety14)
-            if is_heap(ety14) == 1:
-                retain_elem(m, f, vv12)
-            kd12: int = e_const_int(m, f, own_kind_of(ety14))
+            # stage0：move_fresh → store_list_elem（pa_list_prep/retain）→
+            # ListInsert(..., heap_arg(et))。
+            owned12: int = take_owned_fresh(m, f, vv12, ety14, vt12)
+            store_list_elem_pa(m, f, recv12, rty, vv12, vt12, owned12)
+            kd12: int = e_const_int(m, f, heap_arg_of(ety14))
             e_call_rt_void(m, f, "pa_list_insert", [recv12, idx12, vv12, kd12])
             return e_const_none(m, f)
     # R55 cover2：list.clear() / dict.clear()（stage0 method_containers.cpp）：
@@ -685,6 +696,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         seq_is_list = 1
         if seq_et == "" and list_inner_ty(rty) == "unknown":
             seq_et = "unknown"
+        # R74 cov：list[big] 的 index/count/remove/sort（key_kind 4 = big 按值比较）。
+        if seq_et == "" and list_inner_ty(rty) == "big":
+            seq_et = "big"
     if seq_et == "" and ty_is_tuple_ty(rty) == 1:
         tes_l: list[str] = tuple_elem_tys(rty)
         if len(tes_l) > 0 and tes_l[0] != "...":

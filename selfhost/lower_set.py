@@ -34,7 +34,8 @@ def set_literal_elem_ty(m: IrMod, env: Env, n: Node) -> str:
     et: str = IR_INT
     if len(n.kids) > 0:
         et = expr_type(m, env, n.kids[0])
-        if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and et != "unknown":
+        # R74 cov：big 元素（`{1180591620717411303424}`）与 stage0 SetExpr join 同口径。
+        if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and et != "unknown" and et != "big":
             if (ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and
                     ty_is_tuple_ty(et) != 1 and ty_is_set_ty(et) != 1 and et[0:5] != "func("):
                 unsup("set literal element type " + et)

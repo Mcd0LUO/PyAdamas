@@ -907,6 +907,19 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_assign_to(m, f, env, tg, rbig, rty1)
         return
     if tty != IR_INT:
+        # R74 cov：定宽整数目标（i8..u64）与 int 同走数值域 tail —— 两侧
+        # coerce 到目标类型（定宽发 Convert）、Bin 结果类型 = 目标类型
+        # （stage0 stmt_assign.cpp：is_int_kind(ty) 的通用分支）。
+        if tty == "u64" or is_fixed_wide_ty(tty) == 1:
+            if is_num_ty(vty) == 0 and vty != "unknown":
+                unsup("augassign rhs type " + vty)
+            cur2: int = gen_expr(m, f, env, tg)
+            rv2: int = gen_expr(m, f, env, val)
+            cur2 = coerce(m, f, cur2, tty, tty)
+            rv2 = coerce(m, f, rv2, vty, tty)
+            r2: int = e_bin_ty(m, f, aug_bin_kind(op), tty, cur2, rv2)
+            gen_assign_to(m, f, env, tg, r2, tty)
+            return
         unsup("augassign on " + tty)
     if vty != IR_INT and vty != IR_BOOL and vty != "unknown":
         unsup("augassign rhs type " + vty)

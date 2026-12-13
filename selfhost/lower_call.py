@@ -162,6 +162,66 @@ def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
     return e_const_none(m, f)
 
 
+def gen_file_misc(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    # R74 cov：file 方法余项（stage0 method_misc.cpp::lower_method_file）：
+    # tell/fileno/seek/truncate/isatty/readable/writable/seekable/writelines。
+    args: list[Node] = maybe_grp(n, "args:")
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    if attr == "tell" or attr == "fileno":
+        if len(args) != 0:
+            unsup("file." + attr + " argument count")
+        rtn: str = "pa_file_tell"
+        if attr == "fileno":
+            rtn = "pa_file_fileno"
+        return e_call_rt(m, f, rtn, IR_INT, [recv])
+    if attr == "seek":
+        if len(args) < 1 or len(args) > 2:
+            unsup("file.seek argument count")
+        ot: str = expr_type(m, env, args[0])
+        ov: int = gen_expr(m, f, env, args[0])
+        ov = coerce(m, f, ov, ot, IR_INT)
+        wv: int = 0
+        if len(args) > 1:
+            wt: str = expr_type(m, env, args[1])
+            wv = gen_expr(m, f, env, args[1])
+            wv = coerce(m, f, wv, wt, IR_INT)
+        else:
+            wv = e_const_int(m, f, 0)
+        return e_call_rt(m, f, "pa_file_seek", IR_INT, [recv, ov, wv])
+    if attr == "truncate":
+        if len(args) > 1:
+            unsup("file.truncate argument count")
+        sv: int = e_const_int(m, f, -1)
+        if len(args) == 1:
+            st: str = expr_type(m, env, args[0])
+            sv = gen_expr(m, f, env, args[0])
+            sv = coerce(m, f, sv, st, IR_INT)
+        return e_call_rt(m, f, "pa_file_truncate", IR_INT, [recv, sv])
+    if (attr == "isatty" or attr == "readable" or attr == "writable" or
+            attr == "seekable"):
+        if len(args) != 0:
+            unsup("file." + attr + " argument count")
+        rfn: str = "pa_file_isatty"
+        if attr == "readable":
+            rfn = "pa_file_readable"
+        elif attr == "writable":
+            rfn = "pa_file_writable"
+        elif attr == "seekable":
+            rfn = "pa_file_seekable"
+        return e_call_rt(m, f, rfn, IR_BOOL, [recv])
+    if attr == "writelines":
+        if len(args) != 1:
+            unsup("file.writelines argument count")
+        lt: str = expr_type(m, env, args[0])
+        if ty_is_list_ty(lt) == 0 and ty_is_tuple_ty(lt) == 0:
+            unsup("file.writelines(" + lt + ")")
+        lv: int = gen_expr(m, f, env, args[0])
+        e_call_rt_void(m, f, "pa_file_writelines", [recv, lv])
+        return e_const_none(m, f)
+    unsup("file method ." + attr)
+    return e_const_int(m, f, 0)
+
+
 OPEN_PARAMS: list[str] = ["file", "mode", "buffering", "encoding", "errors",
                           "newline", "closefd", "opener"]
 
@@ -417,7 +477,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return gen_file_read(m, f, env, n, fn0, attr)
             if attr == "close" or attr == "flush":
                 return gen_file_close(m, f, env, n, fn0, attr)
-            unsup("file method ." + attr)
+            return gen_file_misc(m, f, env, n, fn0, attr)
         if bty4 == "bytes" and attr == "decode":
             # stage0：recv 先求值，encoding/errors 实参照常求值后丢弃，
             # pa_bytes_decode 只吃接收者。

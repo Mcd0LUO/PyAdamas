@@ -838,9 +838,12 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
         cty = IR_FLOAT
     if lt == "u64" or rt == "u64":
-        if lt != "u64" or rt != "u64":
-            unsup("mixed u64/int comparison")
-        cty = "u64"
+        # R74 cov：u64 与其它整数比较按 stage0 int_promote 统一到提升类型
+        # （同宽 signed+unsigned → unsigned；u64 恒为 64 位 → 较窄侧升 u64）。
+        if is_fp_ty_l(lt) == 0 and is_fp_ty_l(rt) == 0:
+            cty = int_promote_ty(lt, rt)
+        else:
+            cty = IR_FLOAT
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
     a = coerce(m, f, a, lt, cty)
@@ -900,8 +903,21 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                              [r, v, e_const_int(m, f, 3)])
         else:
-            unsup("in list[" + ety + "]")
+            # R74 cov: stage0 compare_ops 的 List/Tuple 通用入口 —— 元素类型
+            # 没有特化入口时（big/用户类/容器等）发 ListContains(recv, value,
+            # key_kind)（key_kind: 0 int/bool、1 str、2 float、4 big、3 其它）。
+            flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
+                             [r, v, e_const_int(m, f, seq_cmp_kind(ety))])
+    elif ty_is_range_ty(rt) == 1:
+        # R74 cov: `x in range(...)` → stage0 compare_ops 的 RangeContains(r, l)。
+        v = coerce(m, f, v, lt, IR_INT)
+        flag = e_call_rt(m, f, "pa_range_contains", IR_BOOL, [r, v])
     elif rt == IR_STR:
+        flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
+    elif rt == "bytes":
+        # R74 cov: bytes 与 str 同走 StrContains（stage0 Str/Bytes 同分支）。
+        if lt != IR_STR and lt != "bytes" and lt != "unknown":
+            unsup("in bytes with " + lt)
         flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
     elif ty_is_cls(rt) == 1 or pymodcls_is_ty(rt) == 1:
         # R50：`x in <类实例>` → dunder __contains__ 的 vcall（stage0
