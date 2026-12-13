@@ -410,7 +410,12 @@ POST_SPLIT_EDITS = {
                "isinstance 的 unknown 值域内建目标在 type_tags 档改发运行期"
                "pa_any_type_is(v, tag, code)（lower_op.tt_type_code）；契约档"
                "（TYPE_TAGS=0）产物逐字节不变",
-               "7ed1c3812c7450c3"),
+               "7ed1c3812c7450c3",
+               "R73 P0 mixed: 模块级空 dict 洞细化后重跑 for-target 全局退化"
+               "（lower_mod.for_fix_after_refine + lower_mod2.setup_globals 接线；"
+               "stage0 是「先回填洞、后 hoist_globals」，此前顺序相反导致循环变量"
+               "全局停在旧具体类型 -> inline_dict_smoke SIGSEGV）",
+               "444ca9d99a19f72b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

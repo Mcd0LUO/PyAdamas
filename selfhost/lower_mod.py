@@ -1112,3 +1112,41 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         r0.typ = IR_INT
         r0.line = n.line
         f.blocks[0].insts.insert(0, r0)
+
+
+def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:
+    # R73 P0：模块级空 dict 的键/值洞在 refine_empty_globals 之后才定型，
+    # 而 for-target 全局的类型退化在 infer_module_globals 期间按**未细化**口径
+    # 已算过（stage0 typecheck 是「先回填洞、后 hoist_globals」，顺序相反）。
+    # 这里按细化后的可迭代类型重跑 for-target 登记：只把已具体化的冲突类型
+    # 退化成 unknown（stage0 declare 同口径），其它全局不动。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "FOR":
+            tgf: Node = grp(st, "target:")[0]
+            itf: Node = grp(st, "iter:")[0]
+            ftyf: str = ""
+            try:
+                ityf: str = expr_type(m, env, itf)
+                if ty_is_dict_ty(ityf) == 1 or ty_is_set_ty(ityf) == 1:
+                    ftyf = keyed_elem_ty(ityf)
+                elif ty_is_list_ty(ityf) == 1:
+                    ftyf = list_inner_ty(ityf)
+                elif ty_is_tuple_ty(ityf) == 1:
+                    ftyf = tuple_iter_elem_ty(ityf)
+            except ValueError:
+                ftyf = ""
+            if ftyf != "":
+                for_target_infer_globals(m, env, tgf, ftyf)
+            j: int = 0
+            while j < len(st.groups):
+                for_fix_after_refine(m, st.groups[j].kids, env)
+                j += 1
+        elif k == "IF" or k == "WHILE" or k == "TRY" or k == "WITH":
+            j2: int = 0
+            while j2 < len(st.groups):
+                for_fix_after_refine(m, st.groups[j2].kids, env)
+                j2 += 1
+        i += 1
