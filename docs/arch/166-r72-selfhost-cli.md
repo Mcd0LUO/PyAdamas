@@ -18,8 +18,10 @@
    拆分契约/行限过。
 3. **三条显式 fail-closed 边界（回退 C++ stage0 的信号，不静默）**：
    * `-O1/-O2/-O3` → rc=3（自举前端只实现 canonical -O0；-O2 管线未就绪）；
-   * 纯 Python stdlib 模块 import（asm 出现 `pyadamas$<mod>$v$0$` 模块符号）→ build/run rc=3
-     （自举前端目前只发射单文件 .s，模块编译链在 C++ 驱动；模块对象流水线是后续工作）；
+   * 纯 Python stdlib 模块 import（asm 出现 `pyadamas$<mod>$v$0$` 模块符号）→ **R72 时** rc=3
+     （自举前端只发射单文件 .s；模块编译链在 C++ 驱动）。**R73 已补模块编译链**
+     （见 [168](168-r73-selfhost-modules.md)）：build/run 递归编译模块 .s→.o 并链接；
+     rc=3 现在只在「模块源码被自举前端拒绝 / 找不到源码」时出现（fail-closed 回退信号）；
    * 未知选项/参数 → rc=2（122 §4 B1 的静默忽略教训）。
 4. **发现一处 canonical 语义面质量债（非本 CLI 引入）**：`tests/run/139_class_decorator.py`
    seed canonical 接受、但产物运行输出与 C++ stage0 不同（类装饰器未生效：打印 None 而不是
