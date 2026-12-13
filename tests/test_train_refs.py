@@ -258,6 +258,10 @@ class IntegrityTests(_Base):
         self.assertEqual(self.calls(), 4)
         self.assertEqual(p.snapshot()["uncacheable"], 2)
 
+    def test_inline_import_not_cached(self):
+        for text in ("x = 0; import sibling", "if True: from sibling import y"):
+            self.assertTrue(refs.detect_imports(text))
+
     def test_corrupt_blob_is_repaired(self):
         case = self.case("a.py", "x = 1" + chr(10))
         p = self.pack()

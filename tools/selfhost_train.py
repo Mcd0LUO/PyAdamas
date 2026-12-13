@@ -75,11 +75,12 @@ def submit(db, args):
         print(json.dumps(receipt, ensure_ascii=False))
 
 
-def claim(db, limit):
+def claim(db, limit, scope):
     # A new arrival must never change the membership of a running snapshot.
     with db:
         db.execute("BEGIN IMMEDIATE")
-        first = db.execute("SELECT * FROM tickets WHERE state='queued' ORDER BY id LIMIT 1").fetchone()
+        first = db.execute("SELECT * FROM tickets WHERE state='queued' AND " + scope +
+                           " ORDER BY id LIMIT 1").fetchone()
         if not first:
             return []
         rows = db.execute("SELECT * FROM tickets WHERE state='queued' AND base=? AND mode=? "
@@ -128,11 +129,11 @@ def check_slot(slot, snapshot):
         git(slot, "switch", "--quiet", "--detach", snapshot)
 
 
-def execute(cmd, cwd, env, log, timeout, lock):
+def execute(cmd, cwd, env, log, timeout, locks):
     print("+", *cmd, file=log, flush=True)
     start = time.monotonic()
     with sp.Popen(cmd, cwd=cwd, env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT,
-                  pass_fds=(lock.fileno(),), start_new_session=True) as child:
+                  pass_fds=locks, start_new_session=True) as child:
         try:
             rc = child.wait(timeout=timeout)
         except BaseException:
@@ -144,14 +145,14 @@ def execute(cmd, cwd, env, log, timeout, lock):
     return rc
 
 
-def validate(home, rows, snapshot, log, args, lock):
-    slot = home / "worker"
+def validate(home, rows, snapshot, log, args, locks):
+    slot = home / ("fast-worker" if args.lane == "fast" else "worker")
     check_slot(slot, snapshot)
     mode, base = rows[0]["mode"], rows[0]["base"]
     # Never inherit an agent’s filter, binary override, quick flags or partial list.
     env = {k: v for k, v in os.environ.items() if not k.startswith(
         ("PYADAMAS_", "SELFHOST_", "CHECKALL_", "GIT_", "CANON_", "SUITE_"))}
-    tmp = home / "tmp"
+    tmp = home / ("fast-tmp" if args.lane == "fast" else "tmp")
     tmp.mkdir(exist_ok=True)
     env.update(BUILD_JOBS=str(args.build_jobs), SELFHOST_ASM_JOBS=str(args.jobs),
                PYADAMAS_TEST_JOBS=str(args.jobs), TMPDIR=str(tmp), PYTHONDONTWRITEBYTECODE="1")
@@ -159,8 +160,10 @@ def validate(home, rows, snapshot, log, args, lock):
         env["PYADAMAS_TRAIN_REF_CACHE"] = str(home / "refs")
         env["PYADAMAS_TRAIN_SPLICE_CACHE"] = str(home / "splice")
     build = "build/lead"
+
     def run(cmd):
-        return execute(cmd, slot, env, log, args.timeout, lock)
+        return execute(cmd, slot, env, log, args.timeout, locks)
+
     if not (slot / build / "build.ninja").is_file():
         if run(["cmake", "-S", ".", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]):
             return "error", "configure failed"
@@ -173,16 +176,25 @@ def validate(home, rows, snapshot, log, args, lock):
         cmd.append("--" + mode)
     rc = run(cmd)
     log.flush()
+    skipped = set()
+    required = {"build", "suite", "difftest", "fixedpoint", "micro-suite"}
     with open(log.name, errors="replace") as output:
         for line in output:
-            if "回退 T0（= --quick 集合）" in line or line.startswith("[SKIP] selfhost-"):
+            if "回退 T0（= --quick 集合）" in line:
                 return "error", line.strip()
+            if line.startswith("[SKIP] ") and len(line.split()) >= 2:
+                name = line.split()[1]
+                if name in required or name.startswith("selfhost-"):
+                    return "error", line.strip()
+                skipped.add(name)
     if git(slot, "rev-parse", "HEAD") != snapshot or git(slot, "status", "--porcelain"):
         return "error", "worker snapshot changed during validation"
-    return ("failed", f"gate rc={rc}") if rc else ("passed", "")
+    if rc:
+        return "failed", f"gate rc={rc}"
+    return "passed", "SKIP: " + ", ".join(sorted(skipped)) if skipped else ""
 
 
-def batch(db, home, rows, args, lock, parent=None):
+def batch(db, home, rows, args, locks, parent=None):
     mode, base = rows[0]["mode"], rows[0]["base"]
     ids = [r["id"] for r in rows]
     started = time.monotonic()
@@ -201,7 +213,7 @@ def batch(db, home, rows, args, lock, parent=None):
             with db:
                 db.execute("UPDATE runs SET snapshot=?,tree=? WHERE id=?", (snapshot, tree, rid))
             print(f"base={base} snapshot={snapshot} tree={tree}", file=log)
-            state, detail = validate(home, rows, snapshot, log, args, lock)
+            state, detail = validate(home, rows, snapshot, log, args, locks)
         except Conflict as exc:
             state, detail = "conflict", str(exc)
         except (OSError, RuntimeError, sp.TimeoutExpired) as exc:
@@ -217,42 +229,51 @@ def batch(db, home, rows, args, lock, parent=None):
     print(f"run={rid} {state} {elapsed}s {detail[:180]}", flush=True)
     if split:
         mid = len(rows) // 2
-        left = batch(db, home, rows[:mid], args, lock, rid)
-        right = batch(db, home, rows[mid:], args, lock, rid)
+        left = batch(db, home, rows[:mid], args, locks, rid)
+        right = batch(db, home, rows[mid:], args, locks, rid)
         if left and right:
             print(f"run={rid}: 两半分别通过，组合仍未通过，检查交互或不稳定用例", flush=True)
     return state == "passed"
 
 
-def recover(db):
+def recover(db, scope):
     with db:
-        db.execute("UPDATE runs SET state='interrupted', finished=? WHERE state='running'", (time.time(),))
-        db.execute("UPDATE tickets SET state='queued',batch=NULL WHERE state='running'")
+        db.execute("UPDATE runs SET state='interrupted', finished=? WHERE state='running' AND " + scope,
+                   (time.time(),))
+        db.execute("UPDATE tickets SET state='queued',batch=NULL WHERE state='running' AND " + scope)
 
 
 def worker(db, home, args):
-    with (home / "worker.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("已有验证进程；submit/status 不需要取得此锁") from None
-        # One writer owns the stable checkout and incremental Ninja state.
-        recover(db)
+    # Two optional lanes allow latency-sensitive probes during a long fixed-point run.
+    # The simple all-in-one drain takes both locks, including during crash recovery.
+    scope = {"fast": "mode IN ('micro','smoke')", "gate": "mode IN ('merge','full')", "all": "1"}[args.lane]
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for lane, name in (("gate", "worker.lock"), ("fast", "fast-worker.lock")):
+            if args.lane not in (lane, "all"):
+                continue
+            lock = stack.enter_context((home / name).open("a"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(f"{lane} 已有验证进程；submit/status 可继续使用") from None
+            locks.append(lock.fileno())
+        recover(db, scope)
         ok = True
         try:
             while True:
-                rows = claim(db, args.batch_size)
+                rows = claim(db, args.batch_size, scope)
                 if not rows:
                     if not args.watch:
                         break
                     time.sleep(1)
                     continue
-                if not batch(db, home, rows, args, lock):
+                if not batch(db, home, rows, args, tuple(locks)):
                     ok = False
                 if args.once:
                     break
         finally:
-            recover(db)
+            recover(db, scope)
     return 0 if ok else 1
 
 
@@ -262,6 +283,8 @@ def status(db, home, args):
     for run in runs:
         run["members"] = json.loads(run["members"])
         run["log"] = str(home / f"run-{run['id']}.log")
+        if run["state"] == "running":
+            run["elapsed"] = round(time.time() - run["started"], 2)
     base = dict(db.execute("SELECT key,value FROM config")).get("base")
     if args.json:
         print(json.dumps(dict(base=base, tickets=tickets, runs=runs), ensure_ascii=False))
@@ -271,8 +294,9 @@ def status(db, home, args):
         print(f"ticket {t['id']:4} {t['state']:12} {t['mode']:6} {t['tip'][:12]} "
               f"run={t['batch']} {t['label']}")
     for r in runs:
+        duration = "-" if r["elapsed"] is None else f"{r['elapsed']}s"
         print(f"run {r['id']:7} {r['state']:12} {r['mode']:6} tickets={r['members']} "
-              f"parent={r['parent']} {r['elapsed']}s {r['detail'] or ''}")
+              f"parent={r['parent']} {duration} {(r['snapshot'] or '-')[:12]} {r['detail'] or ''}")
 
 
 def verify(db, args):
@@ -287,7 +311,7 @@ def verify(db, args):
     rev = resolve(args.rev)
     if git(".", "merge-base", rev, base) != base or git(".", "rev-parse", rev + "^{tree}") != row["tree"]:
         raise RuntimeError("目标提交与验证快照的树或祖先不符；请重新排队")
-    print(f"verified mode={row['mode']} base={base} tree={row['tree']} rev={rev}")
+    print(f"verified mode={row['mode']} base={base} tree={row['tree']} rev={rev} {row['detail']}")
 
 
 def positive(s):
@@ -310,6 +334,8 @@ def main():
     group = w.add_mutually_exclusive_group()
     group.add_argument("--once", action="store_true")
     group.add_argument("--watch", action="store_true")
+    w.add_argument("--lane", choices=("all", "fast", "gate"), default="all",
+                   help="optional independent workers: fast=micro/smoke, gate=merge/full")
     w.add_argument("--batch-size", type=positive, default=4)
     w.add_argument("--split", action="store_true", help="diagnose failed batches by bisection (never full)")
     w.add_argument("--jobs", type=positive, default=8)

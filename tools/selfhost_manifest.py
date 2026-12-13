@@ -108,6 +108,9 @@ GROUPS = collections.OrderedDict([
               # R50 with1：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
               # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前。
               "lower_with.py",
+              # R75 realign-exc：stage0 lower/exc.cpp 异常展开重写的移植段（try/except/finally
+              # 降级 + collect_zero_cost_tries 形状判定；selfhost_split_check 同步登记）。
+              "lower_exc.py",
               "lower_mod.py", "lower_mod_a.py", "lower_mod2.py",
               # R57 T-COV async/await 最小协程子集（新增段：gen.* 状态机/asyncio
               # run+sleep/gen 元数据侧通道；顺序契约见文件头）。

@@ -67,7 +67,8 @@ CONTRACT_ENV = {
 # 编译语义相关的环境变量：PYADAMAS_* 全部 + 显式 IR 文本开关。
 _ENV_EXTRA = ("CANON_IR_TEXT",)
 
-_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+", re.MULTILINE)
+# Also cover inline suites, semicolon-separated imports and line continuations.
+_IMPORT_RE = re.compile(r"\b(?:import|from)\b")
 _DYNAMIC_IMPORT_RE = re.compile(r"__import__\s*\(|\bimportlib\b")
 
 
@@ -367,7 +368,8 @@ class RefPack:
     # -- 键 --
 
     def _source(self, case):
-        path = os.path.realpath(os.path.abspath(case))
+        # Pass the same spelling to stage0 as the ordinary harness, even for symlinks.
+        path = os.path.abspath(case)
         with open(path, "rb") as f:
             source = f.read()
         imports = detect_imports(source)

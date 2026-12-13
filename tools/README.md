@@ -2,6 +2,8 @@
 
 这些脚本不参与编译器构建，只服务「改代码 -> 验证 -> 量收益」这个循环。
 
+多工作树并行自举时，优先使用 [自举验证队列](../docs/selfhost-train.md)：`python3 tools/selfhost_train.py` 提交候选、批量执行下方闸门并核验结果，开发者无需各自等全套。
+
 ## checkall.sh —— 一键闸门（R39：--merge 分层；--quick / --full 保留）
 
 R39 起**日常合并**用 `bash tools/checkall.sh --merge`：它用 `git diff --name-only` 看「相对基线改了什么」，

@@ -4,8 +4,10 @@
 子命令：
   gen      生成 L0/L1/L2/L3/L4/L5 单文件 + 每层 driver + 改名/校验清单（不调用 stage0）
            R75 加速（opt-in）：--l5-only 只规划 L5；PYADAMAS_TRAIN_SPLICE_CACHE=DIR 时
-           按「输入文本 + 可见名映射」复用 rename 产物与 AST/token 双校验结果
-           （L5 最终拼合件的 AST/顶层重名/占位符/validations_ok 全局校验每轮照跑）。
+           按「输入文本 + 可见名映射」复用 rename 产物与 AST/token 双校验结果，并按
+           「源文件内容 sha + 层内文件集合」复用预处理段（module_source/dedupe/
+           strip_imports/tops/identifiers）。L5 最终拼合件的 AST/顶层重名/占位符/
+           validations_ok 全局校验每轮照跑；默认（未设该变量）完全走原路径。
   l5base   L5 基线回归（R41）：只构建 L5 一层，stage0 编 L5 -> tests/run tokens/ast/check
            100%（--canonical 加跑 asm_cases 的 IR/asm 逐字节、--check-diff 加跑反例语料）；
            比完整 stage1 快，供 L5 日常回归/合并前闸门使用。
@@ -121,11 +123,15 @@ class RenameCache:
     def __init__(self, root):
         self.root = os.path.abspath(root)
         self.dir = os.path.join(self.root, "rename")
+        self.prep_dir = os.path.join(self.root, "prep")
         self.fingerprint = script_fingerprint()
         self.pyver = sys.version.split()[0]
         self.hits = 0
         self.misses = 0
         self.writes = 0
+        self.prep_hits = 0
+        self.prep_misses = 0
+        self.prep_writes = 0
         self.errors = 0
 
     @classmethod
@@ -136,6 +142,7 @@ class RenameCache:
         try:
             cache = cls(root)
             os.makedirs(cache.dir, exist_ok=True)
+            os.makedirs(cache.prep_dir, exist_ok=True)
             return cache
         except OSError as e:
             sys.stderr.write("splice: WARN: 增量缓存不可用（" + TRAIN_CACHE_ENV + "=" +
@@ -144,7 +151,9 @@ class RenameCache:
 
     def stats(self):
         return dict(dir=self.root, hits=self.hits, misses=self.misses,
-                    writes=self.writes, errors=self.errors)
+                    writes=self.writes, prep_hits=self.prep_hits,
+                    prep_misses=self.prep_misses, prep_writes=self.prep_writes,
+                    errors=self.errors)
 
     def _key(self, text, visible):
         h = hashlib.sha256()
@@ -167,6 +176,8 @@ class RenameCache:
         try:
             with open(jp, "r", encoding="utf-8") as f:
                 doc = json.load(f)
+            if not isinstance(doc, dict):
+                return None
             if (doc.get("schema") != TRAIN_CACHE_SCHEMA or doc.get("key") != key or
                     doc.get("fingerprint") != self.fingerprint or
                     doc.get("py") != self.pyver):
@@ -180,7 +191,7 @@ class RenameCache:
                 return None
             self.hits += 1
             return dict(text2=text2, edits=int(doc.get("edits") or 0), validation=val)
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
     def store(self, text, visible, text2, edits, validation):
@@ -204,6 +215,106 @@ class RenameCache:
             write_text(tmp_j, json.dumps(doc, ensure_ascii=False) + NL)
             os.replace(tmp_j, jp)
             self.writes += 1
+        except OSError:
+            self.errors += 1
+
+    # ---- 预处理段缓存（module_source/dedupe + strip_imports + tops/identifiers）----
+    # 键含每个源文件内容的 sha256 + 层内文件集合 + mains + 拼接器指纹；命中只复用
+    # 纯函数结果，L5 最终拼合件的 AST/顶层重名/validations_ok 仍在 plan_layer 末尾
+    # 全量重算（不缓存整层/不跳过全局校验）。
+
+    def _prep_key(self, meta, mains, layer_files):
+        # 读盘取指纹（load 路径用）；写入路径必须用 module_source 读到的同一批内容
+        # 计算 key（见 store_prep(snap=...)），避免构建中源文件变更污染缓存。
+        snap = {}
+        for f in module_files(meta):
+            try:
+                with open(os.path.join(SELFHOST, f), "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                return None
+            snap[f] = hashlib.sha256(data).hexdigest()
+        return self._key_from_snap(meta, mains, layer_files, snap)
+
+    def _key_from_snap(self, meta, mains, layer_files, snap):
+        files = module_files(meta)
+        h = hashlib.sha256()
+        h.update(("prep/" + TRAIN_CACHE_SCHEMA + "\0").encode("utf-8"))
+        h.update((self.fingerprint + "\0").encode("ascii"))
+        h.update(("py=" + self.pyver + "\0").encode("utf-8"))
+        h.update(("mains=" + mains + "\0").encode("utf-8"))
+        for f in files:
+            sha = snap.get(f)
+            if sha is None:
+                return None
+            h.update(f.encode("utf-8", "surrogateescape"))
+            h.update(b"\0")
+            h.update(bytes.fromhex(sha))
+        for f in sorted(layer_files):
+            h.update(b"L\0")
+            h.update(f.encode("utf-8", "surrogateescape"))
+        return h.hexdigest()
+
+    def load_prep(self, meta, mains, layer_files):
+        key = self._prep_key(meta, mains, layer_files)
+        if key is None:
+            return None
+        jp = os.path.join(self.prep_dir, key + ".json")
+        tp = os.path.join(self.prep_dir, key + ".py")
+        try:
+            with open(jp, "r", encoding="utf-8") as f:
+                doc = json.load(f)
+            if not isinstance(doc, dict):
+                return None
+            if (doc.get("schema") != TRAIN_CACHE_SCHEMA or doc.get("key") != key or
+                    doc.get("fingerprint") != self.fingerprint or
+                    doc.get("py") != self.pyver or doc.get("mains") != mains):
+                return None
+            with open(tp, "r", encoding="utf-8", errors="surrogateescape") as f:
+                text = f.read()
+            if sha256_text(text) != doc.get("text_sha256"):
+                return None
+            imports = collections.OrderedDict()
+            for local, pair in doc.get("imports") or []:
+                imports[local] = (pair[0], pair[1])
+            tops = collections.OrderedDict()
+            for name, info in doc.get("tops") or []:
+                tops[name] = dict(kind=info["kind"], line=int(info["line"]))
+            self.prep_hits += 1
+            return dict(text=text, orig_lines=int(doc.get("orig_lines") or 0),
+                        trim=doc.get("trim"),
+                        stripped_imports=doc.get("stripped_imports") or [],
+                        imports=imports, tops=tops,
+                        identifiers=set(doc.get("identifiers") or []))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def store_prep(self, meta, mains, layer_files, prep, snap=None):
+        if snap is None:
+            key = self._prep_key(meta, mains, layer_files)
+        else:
+            key = self._key_from_snap(meta, mains, layer_files, snap)
+        if key is None:
+            return
+        jp = os.path.join(self.prep_dir, key + ".json")
+        tp = os.path.join(self.prep_dir, key + ".py")
+        try:
+            os.makedirs(self.prep_dir, exist_ok=True)
+            tmp_t = tp + ".tmp." + str(os.getpid())
+            write_text(tmp_t, prep["text"])
+            os.replace(tmp_t, tp)
+            doc = dict(schema=TRAIN_CACHE_SCHEMA, key=key,
+                       fingerprint=self.fingerprint, py=self.pyver, mains=mains,
+                       text_sha256=sha256_text(prep["text"]),
+                       orig_lines=prep["orig_lines"], trim=prep["trim"],
+                       stripped_imports=prep["stripped_imports"],
+                       imports=[[k, list(v)] for k, v in prep["imports"].items()],
+                       tops=[[k, v] for k, v in prep["tops"].items()],
+                       identifiers=sorted(prep["identifiers"]))
+            tmp_j = jp + ".tmp." + str(os.getpid())
+            write_text(tmp_j, json.dumps(doc, ensure_ascii=False) + NL)
+            os.replace(tmp_j, jp)
+            self.prep_writes += 1
         except OSError:
             self.errors += 1
 
@@ -1733,14 +1844,21 @@ def trim_keep_entry_text(text):
     return text
 
 
-def module_source(meta, mains):
+def module_source(meta, mains, snap=None):
     """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 manifest 显式顺序拼接。
 
     编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），必须保留原始文本
     顺序，不能逐文件独立改名；拆分边界重复绑定由 dedupe_shadowed 去重（R41）。
     R43：拆分段可能从类体中间开始（不是独立可解析单元），因此多段模块的入口尾
     裁剪在文本层完成（selfhost_manifest.cut_tail_main，与 trim_entry 语义相同）。
+    R75：snap（可选 dict）记录本次实际读取的每个文件内容 sha256，供增量缓存以
+    「与 prep 内容同源」的指纹落盘（避免读完后再读盘取指纹的竞态污染）。
     """
+    def note(name, text):
+        if snap is not None:
+            snap[name] = sha256_text(text)
+        return text
+
     if "files" in meta:
         parts = []
         cuts = []
@@ -1755,7 +1873,7 @@ def module_source(meta, mains):
                 joined = ""
                 while fi < len(meta["files"]):
                     tf = meta["files"][fi]
-                    t = read_text(os.path.join(SELFHOST, tf))
+                    t = note(tf, read_text(os.path.join(SELFHOST, tf)))
                     total += len(t.split(NL))
                     joined += t
                     fi += 1
@@ -1767,7 +1885,7 @@ def module_source(meta, mains):
                                                    mode="drop-entry-join")))
                 parts.append(t2)
                 break
-            t = read_text(os.path.join(SELFHOST, f))
+            t = note(f, read_text(os.path.join(SELFHOST, f)))
             total += len(t.split(NL))
             if f in meta.get("cut_main", []):
                 if mains == "keep":
@@ -1797,7 +1915,7 @@ def module_source(meta, mains):
                                  cuts=cuts, files=list(meta["files"]),
                                  dedupe=dedupe)
     path = os.path.join(SELFHOST, meta["file"])
-    orig = read_text(path)
+    orig = note(meta["file"], read_text(path))
     if mains == "keep":
         trimmed, trim_info = trim_keep_mains(orig, meta["file"])
     else:
@@ -1836,17 +1954,40 @@ def plan_layer(layer_key, mains, cache=None):
     mods = []
     for mk in spec["modules"]:
         meta = MODULES[mk]
-        trimmed, orig_lines, trim_info = module_source(meta, mains)
-        stripped, strip_info, imports = strip_layer_imports(trimmed, layer_files)
-        tree = ast.parse(stripped)
+        prep = cache.load_prep(meta, mains, layer_files) if cache is not None else None
+        if prep is not None:
+            # 命中：text/tops/identifiers 与 module_source 的结果逐字节相同（键含文件 sha）。
+            stripped = prep["text"]
+            orig_lines = prep["orig_lines"]
+            trim_info = prep["trim"]
+            strip_info = prep["stripped_imports"]
+            imports = prep["imports"]
+            tops = prep["tops"]
+            identifiers = prep["identifiers"]
+            tree = None  # rename 未命中时才按需解析
+        else:
+            if cache is not None:
+                cache.prep_misses += 1
+            snap = {} if cache is not None else None
+            trimmed, orig_lines, trim_info = module_source(meta, mains, snap)
+            stripped, strip_info, imports = strip_layer_imports(trimmed, layer_files)
+            tree = ast.parse(stripped)
+            tops = collect_tops(tree)
+            identifiers = collect_identifiers(tree)
+            if cache is not None:
+                cache.store_prep(meta, mains, layer_files,
+                                 dict(text=stripped, orig_lines=orig_lines,
+                                      trim=trim_info, stripped_imports=strip_info,
+                                      imports=imports, tops=tops,
+                                      identifiers=identifiers), snap=snap)
         mfiles = module_files(meta)
         mods.append(dict(key=mk, file=meta.get("file") or "+".join(mfiles),
                          files=mfiles, tag=meta["tag"],
                          path=os.path.join(SELFHOST, mfiles[0]),
                          desc=meta["desc"], orig_lines=orig_lines,
                          trim=trim_info, stripped_imports=strip_info, imports=imports,
-                         text=stripped, tree=tree, tops=collect_tops(tree),
-                         identifiers=collect_identifiers(tree),
+                         text=stripped, tree=tree, tops=tops,
+                         identifiers=identifiers,
                          lines=len(stripped.split(NL))))
     reserved = driver_reserved_names(spec["driver"])
     allocate_names(mods, reserved)
@@ -1863,6 +2004,8 @@ def plan_layer(layer_key, mains, cache=None):
         else:
             if cache is not None:
                 cache.misses += 1
+            if m["tree"] is None:
+                m["tree"] = ast.parse(m["text"])
             renamer = ModuleRenamer(m["text"], m["visible"])
             m["text2"] = renamer.run(m["tree"])
             m["edits"] = len(renamer.edits)
@@ -3097,8 +3240,9 @@ def cmd_gen(args):
                 ",literal_only" if rec.get("literal_only") else ""))
     if cache is not None:
         st = cache.stats()
-        say("增量缓存: dir=%s hits=%d misses=%d writes=%d errors=%d" % (
-            st["dir"], st["hits"], st["misses"], st["writes"], st["errors"]))
+        say("增量缓存: dir=%s rename(h=%d/m=%d/w=%d) prep(h=%d/m=%d/w=%d) errors=%d" % (
+            st["dir"], st["hits"], st["misses"], st["writes"],
+            st["prep_hits"], st["prep_misses"], st["prep_writes"], st["errors"]))
     if args.json:
         write_text(args.json, json.dumps(manifest, indent=1, ensure_ascii=False) + NL)
     say("manifest = " + os.path.join(work, "manifest.json"))
