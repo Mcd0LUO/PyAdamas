@@ -50,12 +50,18 @@ def dc_module_has_dataclass(body: list[Node]) -> int:
 
 def dc_init_node(st: Node, bs: list[Node]) -> Node:
     # 合成 __init__(self, f1: T1, ...) 体 = self.f1 = f1 ...（字段声明序）。
+    # R73 B12：字面量默认值字段的形参带默认值（stage0 typecheck/dataclass.cpp
+    # 的 fn->args.defaults：默认值是字段 AnnAssign 的初值字面量；构造点由
+    # bind_args 补齐）。非字面量默认值保持 fail-closed（stage0 也拒绝，除非
+    # 能编译期折叠——本段不做折叠）。
     fn: Node = new_node("FUNCDEF", "FunctionDef(__init__)")
     fn.line = st.line
     fn.args_info.append(make_arg("self", "arg"))
     fn.pannot.append(Node())
     fnames: list[str] = []
     anns: list[Node] = []
+    defs: list[Node] = []
+    ndef: int = 0
     j: int = 0
     while j < len(bs):
         b: Node = bs[j]
@@ -65,6 +71,17 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
                 unsup("dataclass field target")
             fnames.append(head_args(tg.head))
             anns.append(grp(b, "annotation:")[0])
+            vg: list[Node] = maybe_grp(b, "value:")
+            if len(vg) > 0:
+                dv: Node = vg[0]
+                if dv.kind == "LEAF" and dv.head[0:9] == "Constant(":
+                    defs.append(dv)
+                    ndef += 1
+                else:
+                    unsup("dataclass field " + head_args(tg.head) +
+                          " default is not a literal constant")
+            else:
+                defs.append(Node())
         j += 1
     k: int = 0
     while k < len(fnames):
@@ -75,6 +92,18 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
         k += 1
     fn.params = format_params(fn.args_info)
     one_group(fn, "returns:", new_node("LEAF", "Constant(None)"))
+    # 默认值只允许尾随字段（CPython：non-default argument follows default
+    # argument 是 TypeError；stage0 dataclass.cpp 同样 reject）。
+    seen_def: int = 0
+    k2: int = 0
+    while k2 < len(fnames):
+        dv2: Node = defs[k2]
+        if dv2.kind != "":
+            seen_def = 1
+            fn.defaults.append(dv2)
+        elif seen_def == 1:
+            unsup("dataclass non-default field " + fnames[k2] + " after default")
+        k2 += 1
     body2: list[Node] = []
     k = 0
     while k < len(fnames):
