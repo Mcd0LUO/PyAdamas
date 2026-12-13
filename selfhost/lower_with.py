@@ -344,3 +344,70 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         e_call_rt_void(m, f, "pa_reraise", [])
         end_unreachable(f)
     fn_switch(f, endb)
+
+def sorted_key_text(ty: str) -> str:
+    # R56 covunk / R73 B13：pa_sorted_list 第 3 实参 = 元素类型的运行期比较描述串。
+    # stage0 sort_desc 口径：只有元素 sort_kind==4（big/tuple/list）才有描述串，
+    # 标量/类/unknown（kind 0/1/2/3/5/6）一律 ""。
+    et: str = list_inner_ty(ty)
+    if et == "big":
+        return "b"
+    if ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
+        td: str = ty_sort_desc(et)
+        if td == "":
+            unsup("sorted on " + ty + " (element type descriptor)")
+        return td
+    return ""
+
+
+def ty_sort_desc(t: str) -> str:
+    # pa_sorted_list 描述串的单类型编码（stage0 expr_ops_eq.cpp append_sort_desc
+    # 逐条移植）：i/f/s 标量、u = u64 无符号、b = big、l+子 = list/变长 tuple、
+    # t+arity+逐位置 = 定长 tuple、x = 机器字（unknown/类/其它）。"" = 预算超限。
+    return ty_sort_desc_d(t, 0)
+
+
+def ty_sort_desc_d(t: str, depth: int) -> str:
+    if depth > 12:
+        return ""
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
+        return "i"
+    if t == "u64":
+        return "u"
+    if t == IR_FLOAT:
+        return "f"
+    if t == IR_STR:
+        return "s"
+    if t == "big":
+        return "b"
+    if ty_is_list_ty(t) == 1:
+        inner: str = list_inner_ty(t)
+        if inner == "":
+            inner = "unknown"
+        sub: str = ty_sort_desc_d(inner, depth + 1)
+        if sub == "":
+            return ""
+        return "l" + sub
+    if ty_is_tuple_ty(t) == 1:
+        ets: list[str] = tuple_elem_tys(t)
+        if len(ets) == 2 and ets[1] == "...":
+            # 变长 tuple：stage0 按 list 形态编码（'l' + 元素描述）。
+            sub2: str = ty_sort_desc_d(ets[0], depth + 1)
+            if sub2 == "":
+                return ""
+            return "l" + sub2
+        if len(ets) == 0:
+            # 裸/空 tuple：stage0 按变长形态（'l' + unknown 的 'x'）。
+            return "lx"
+        # stage0 backend：tuple 描述串 = "t" + 元素个数（1 字节原始值）+ 各元素描述。
+        s: str = "t" + chr(len(ets))
+        i: int = 0
+        while i < len(ets):
+            d: str = ty_sort_desc_d(ets[i], depth + 1)
+            if d == "":
+                return ""
+            s += d
+            i += 1
+        return s
+    # 定宽整数/类/bytes/unknown 等：stage0 default 编码 x（机器字比较）。
+    return "x"
