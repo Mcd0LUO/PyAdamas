@@ -36,7 +36,7 @@ def ann_text(node):
 
 
 def main():
-    paths = sys.argv[1:] or ["selfhost/lexer.py"]
+    paths = sys.argv[1:] or ["src/frontend/lexer.py"]
     total = collections.Counter()
     for path in paths:
         with open(path, "r", encoding="utf-8") as f:

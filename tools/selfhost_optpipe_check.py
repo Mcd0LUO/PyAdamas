@@ -36,6 +36,7 @@
 #   python3 tools/selfhost_optpipe_check.py --no-run --m2-attr --m2-attr-json /tmp/m2.json
 #                                                          # R60：M2 差归因（[8]）
 # 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。产物写临时目录（--keep 保留）。
+from compiler_layout import source_path
 import argparse
 import concurrent.futures
 import os
@@ -245,7 +246,7 @@ def build_pa(stage0, work):
 def exec_ref_modules():
     ns = {}
     for f in ['ir_model.py', 'ir_optmeta.py', 'opt_licm.py', 'opt_bce.py', 'opt_ifconv.py']:
-        path = os.path.join(ROOT, 'selfhost', f)
+        path = source_path(f)
         with open(path, 'r', encoding='utf-8') as fh:
             src = fh.read()
         exec(compile(src, f, 'exec'), ns)
@@ -583,7 +584,7 @@ def one_case(args):
 def main():
     ap = argparse.ArgumentParser(description='R56 T-OPT：pa -O2 管线框架 + ifconv 一键验证')
     ap.add_argument('--stage0', default=os.environ.get('PYADAMAS_STAGE0', ''))
-    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'selfhost', 'asm_cases'))
+    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'compiler', 'asm_cases'))
     ap.add_argument('--work', default='')
     ap.add_argument('--jobs', type=int, default=10)
     ap.add_argument('--oracle', default='', help='已构建的 C++ ifconv oracle 编译器路径')

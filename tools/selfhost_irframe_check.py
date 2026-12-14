@@ -20,6 +20,7 @@
 #   python3 tools/selfhost_irframe_check.py --opt-ab           # 加 opt_fold 迁移口径
 #   PYADAMAS_STAGE0=/path/pyadamas python3 tools/selfhost_irframe_check.py
 # 退出码：0 全绿；1 有差异；2 环境/构建失败。产物写临时目录（--keep 保留）。
+from compiler_layout import source_path
 import argparse
 import concurrent.futures
 import os
@@ -178,7 +179,7 @@ def exec_ir_modules(paths):
 
 
 def plain_roundtrip(ir_files):
-    ns = exec_ir_modules([os.path.join(ROOT, "selfhost", "ir_model.py")])
+    ns = exec_ir_modules([source_path("ir_model.py")])
     parse = ns["ir_parse_text"]
     emit = ns["ir_emit_text"]
     nfuncs = 0
@@ -356,7 +357,7 @@ def main():
     ap = argparse.ArgumentParser(description="R45 irframe 一键验证（结构化 IR parse->emit 逐字节保真）")
     ap.add_argument("--stage0", default=os.environ.get("PYADAMAS_STAGE0") or
                     os.environ.get("SELFHOST_IRFRAME_STAGE0"))
-    ap.add_argument("--cases", default=os.path.join(ROOT, "tests", "selfhost", "asm_cases"))
+    ap.add_argument("--cases", default=os.path.join(ROOT, "tests", "compiler", "asm_cases"))
     ap.add_argument("--work", default="")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--reps", type=int, default=3, help="编译版计时重复次数（取最好值）")
@@ -478,8 +479,8 @@ def main():
             (len(res), len(res), len(pa_ir_files), len(pa_ir_files)))
         # ── [5] opt_fold 迁移口径（可选）──
         if a.opt_ab:
-            ns2 = exec_ir_modules([os.path.join(ROOT, "selfhost", "ir_model.py"),
-                                   os.path.join(ROOT, "selfhost", "opt_fold.py")])
+            ns2 = exec_ir_modules([source_path("ir_model.py"),
+                                   source_path("opt_fold.py")])
             case_by_name = {}
             for src in cases:
                 case_by_name[os.path.splitext(os.path.basename(src))[0]] = src

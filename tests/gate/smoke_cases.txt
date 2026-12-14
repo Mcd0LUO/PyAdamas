@@ -1,4 +1,4 @@
-# smoke canonical 用例（tests/selfhost/asm_cases 下文件名，每行一个）。
+# smoke canonical 用例（tests/compiler/asm_cases 下文件名，每行一个）。
 while_sum.py
 for_enumerate.py
 for_dict_int.py

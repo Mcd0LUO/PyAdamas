@@ -14,7 +14,8 @@
 # 用法：
 #   python3 tools/pc_irfast_check.py                          # 合成语料 + selfhost 全量源快扫等价
 #   python3 tools/pc_irfast_check.py --ir /tmp/x/L5.s.ir --reps 3
-#   python3 tools/pc_irfast_check.py --src tests/selfhost/asm_cases/*.py   # 由 shell 展开
+#   python3 tools/pc_irfast_check.py --src tests/compiler/asm_cases/*.py   # 由 shell 展开
+from compiler_layout import source_path
 import argparse
 import glob
 import os
@@ -46,7 +47,7 @@ def load_ns():
     if it >= 0:
         src = src[:it]
     ns = {"__name__": "pc_irfast_check",
-          "__file__": os.path.join(ROOT, "selfhost", "pa_compiler.py")}
+          "__file__": source_path("pa_compiler.py")}
     exec(compile(src, "L5_splice.py", "exec"), ns)
 
     def len_bytes_cpython(s):
@@ -356,7 +357,7 @@ def cmp_from_lower(ns, label, srcpath):
 
 def from_lower_corpus(args):
     """--from-lower 默认语料：572 asm_cases + 20 tests/run +（可选）L5 拼合件。"""
-    files = sorted(glob.glob(os.path.join(ROOT, "tests", "selfhost", "asm_cases", "*.py")))
+    files = sorted(glob.glob(os.path.join(ROOT, "tests", "compiler", "asm_cases", "*.py")))
     files += sorted(glob.glob(os.path.join(ROOT, "tests", "run", "*.py")))[:20]
     if args.l5:
         files.append(args.l5)
@@ -370,7 +371,7 @@ def main(argv=None):
     ap.add_argument("--ir", action="append", default=[], metavar="PATH",
                     help="真实 IR 文本文件（可多次；逐字段比对 + 计时）")
     ap.add_argument("--src", action="append", default=[], metavar="PATH",
-                    help="源码文件（可多次；缺省 = <repo>/selfhost/*.py）")
+                    help="源码文件（可多次；缺省 = <repo>/src/*/*.py）")
     ap.add_argument("--reps", type=int, default=1, help="IR 计时取最小轮数（默认 1）")
     ap.add_argument("--quiet", action="store_true")
     # R68：同一源码下 irf_from_lower(lower 池) 与 irf_load_module(文本) 的 Module 全字段比对
@@ -399,7 +400,7 @@ def main(argv=None):
     # [3] 源文本快扫（canonical 活字段）
     srcs = list(args.src)
     if not srcs:
-        srcs = sorted(glob.glob(os.path.join(ROOT, "selfhost", "*.py")))
+        srcs = sorted(glob.glob(os.path.join(ROOT, "src", "*", "*.py")))
     nsrc = 0
     for p in srcs:
         if not os.path.isfile(p):

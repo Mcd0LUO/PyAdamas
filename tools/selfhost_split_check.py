@@ -25,7 +25,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SELFHOST = os.path.join(ROOT, "selfhost")
+from compiler_layout import source_path
+SELFHOST = os.path.join(ROOT, "src")
 NL = chr(10)
 
 # 段头块标记（R43 与 R39；校验时两种都整块删除）。
@@ -966,7 +967,7 @@ def main():
         cat = []
         total = 0
         for name in parts:
-            path = os.path.join(SELFHOST, name)
+            path = source_path(name)
             if not os.path.isfile(path):
                 print("FAIL: missing " + path, file=sys.stderr)
                 return 2

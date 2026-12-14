@@ -23,7 +23,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SELFHOST = os.path.join(ROOT, "selfhost")
+SELFHOST = os.path.join(ROOT, "src")
 # R43/R44：拼接顺序的唯一来源 = tools/selfhost_manifest.py（--emit compiler；
 # R44 optspike 的 opt_fold.py 已注册为 manifest 的 "opt" 组，排在 pc 段之前）。
 MANIFEST = os.path.join(ROOT, "tools", "selfhost_manifest.py")
@@ -180,7 +180,7 @@ def summarize(title, results):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage0", default=os.environ.get("SELFHOST_OPTSPIKE_STAGE0") or os.environ.get("PYADAMAS_BIN"))
-    ap.add_argument("--cases", default=os.path.join(ROOT, "tests", "selfhost", "asm_cases"))
+    ap.add_argument("--cases", default=os.path.join(ROOT, "tests", "compiler", "asm_cases"))
     ap.add_argument("--corpus", default=os.path.join(ROOT, "tests", "run"))
     ap.add_argument("--work", default="")
     ap.add_argument("--jobs", type=int, default=8)

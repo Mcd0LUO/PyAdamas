@@ -13,13 +13,11 @@
 
 ## 提交流程
 
-没有 CI，全靠本地。推荐顺序：
+本地建议按以下顺序验证；CI 也使用相同的原生编译器入口。
 
 ```bash
 cmake --preset dev && cmake --build --preset dev && ctest --preset dev
-python3 tests/diff/run_diff.py --seeds 3
-# 如果动了类型检查：
-#   跑一次标准库基线（见 docs/compatibility.md）
+bash tools/checkall.sh --merge
 ```
 
 提交信息用一句话说清「改了什么、为什么」，不需要套格式。

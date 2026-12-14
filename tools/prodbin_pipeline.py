@@ -20,7 +20,7 @@
 
 子命令：
   build      生成 L5、构建 pa_bin / pa_bin_o0、记录元数据（JSON）
-  canonical  canonical 语料（tests/selfhost/asm_cases，默认 417）对拍 stage0 -O0 ref
+  canonical  canonical 语料（tests/compiler/asm_cases，默认 417）对拍 stage0 -O0 ref
   selfapply  自举链 P1/P2/stage2/stage3 + fixed-point 判据 + 行为等价 + 生产缺口量测
   speed      编译速度：canonical 全量（串行/并行）、L5 自编译（pa_bin vs -O0 对照）
   all        build + canonical + selfapply + speed（一步复现全部数据）
@@ -44,8 +44,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
-ASM_CASES = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
-E2E_CASES = os.path.join(ROOT, "tests", "selfhost", "e2e_cases")
+ASM_CASES = os.path.join(ROOT, "tests", "compiler", "asm_cases")
+E2E_CASES = os.path.join(ROOT, "tests", "compiler", "e2e_cases")
 DEFAULT_WORK = os.environ.get("PYADAMAS_PRODBIN_WORK", "/tmp/prodbin")
 
 # 与 tools/selfhost_splice.py STAGE0_CONTRACT_ENV / tools/selfhost_asm_diff.sh 的 ref 契约一致
@@ -813,7 +813,7 @@ def cmd_speed(args):
     if base_name in results:
         base_ms = results[base_name]["canonical_seq"]["wall_ms"]
     say("")
-    say("  编译速度口径（同机同窗口；canonical = tests/selfhost/asm_cases）")
+    say("  编译速度口径（同机同窗口；canonical = tests/compiler/asm_cases）")
     say("  binary      canonical_seq  canonical_batch  canonical_par  L5_self")
     for name, _p in bins:
         r = results[name]

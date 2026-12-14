@@ -59,8 +59,8 @@ import prodbin_pipeline as pb  # noqa: E402  只复用 run/clean_env/file_meta/l
 NL = chr(10)
 TAB = chr(9)
 SCHEMA = "r61-m3-o2-fixedpoint/2"
-ASM_CASES = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
-E2E_CASES = os.path.join(ROOT, "tests", "selfhost", "e2e_cases")
+ASM_CASES = os.path.join(ROOT, "tests", "compiler", "asm_cases")
+E2E_CASES = os.path.join(ROOT, "tests", "compiler", "e2e_cases")
 RUN_CASES = os.path.join(ROOT, "tests", "run")
 SMALL_CASE = os.path.join(ASM_CASES, "while_sum.py")
 DEFAULT_WORK = os.environ.get("PYADAMAS_M3_WORK", "/tmp/m3-o2-fixedpoint")

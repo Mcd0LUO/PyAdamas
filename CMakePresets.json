@@ -8,56 +8,30 @@
   "configurePresets": [
     {
       "name": "dev",
-      "displayName": "pyadamas dev (Debug + Ninja)",
+      "displayName": "Native dev (Ninja)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/dev",
+      "binaryDir": "${sourceDir}/build/native",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS_DEBUG": "-g -Og",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_BUILD_TYPE": "Debug"
       }
     },
     {
       "name": "release",
-      "displayName": "pyadamas release (Release -O2 + Ninja)",
+      "displayName": "Native release (Ninja)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/release",
+      "binaryDir": "${sourceDir}/build/native-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
-      }
-    },
-    {
-      "name": "release-o2",
-      "displayName": "pyadamas release -O2 (编译时间优先；默认构建仍 -O3、产物行为不变；R19 同窗口重测与切换提案见 docs/compile-speed.md §18)",
-      "inherits": "release",
-      "binaryDir": "${sourceDir}/build/release-o2",
-      "cacheVariables": {
-        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG"
-      }
-    },
-    {
-      "name": "release-pch",
-      "displayName": "pyadamas release + PCH (冷构建 J<=8：R21 同窗口 J=8 墙钟 −3.3%~−4.9%；默认构建不变)",
-      "inherits": "release",
-      "binaryDir": "${sourceDir}/build/release-pch",
-      "cacheVariables": {
-        "PYADAMAS_PCH": "ON",
-        "PYADAMAS_PCH_PROJECT": "ON",
-        "PYADAMAS_USE_CCACHE": "OFF"
+        "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
       "name": "asan",
-      "displayName": "pyadamas asan (Debug + ASan/UBSan)",
-      "inherits": "dev",
-      "binaryDir": "${sourceDir}/build/asan",
+      "displayName": "Native asan (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/native-asan",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g -Og",
-        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g -Og",
-        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+        "CMAKE_BUILD_TYPE": "Release",
+        "PYADAMAS_RT_VARIANTS_ALL": "ON"
       }
     }
   ],
@@ -65,27 +39,17 @@
     {
       "name": "dev",
       "configurePreset": "dev",
-      "jobs": 18
+      "jobs": 8
     },
     {
       "name": "release",
       "configurePreset": "release",
-      "jobs": 18
-    },
-    {
-      "name": "release-o2",
-      "configurePreset": "release-o2",
-      "jobs": 8
-    },
-    {
-      "name": "release-pch",
-      "configurePreset": "release-pch",
       "jobs": 8
     },
     {
       "name": "asan",
       "configurePreset": "asan",
-      "jobs": 18
+      "jobs": 8
     }
   ],
   "testPresets": [

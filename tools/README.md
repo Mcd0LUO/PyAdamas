@@ -1,8 +1,8 @@
 # tools —— 开发基础设施
 
-这些脚本不参与编译器构建，只服务「改代码 -> 验证 -> 量收益」这个循环。
+当前主线用 [离线引导](../bootstrap/README.md) 构建 `src/`。`selfhost_manifest.py`、`compiler_layout.py`、`selfhost_splice.py` 是构建依赖。`checkall.sh --quick` 用于日常小回归，`--merge` 覆盖两档全量、行为对照和固定点；`--light` 仅跳过固定点。`make_release.sh build/native` 生成并验证独立包。
 
-多工作树并行自举时，优先使用 [自举验证队列](../docs/selfhost-train.md)：`python3 tools/selfhost_train.py` 提交候选、批量执行下方闸门并核验结果，开发者无需各自等全套。
+**以下为原 C++ 时代的工具记录。** 旧功能选项、性能数值及 T0–T5 分类不是原生入口的承诺；需要复现实验时请在 `cpp-final` 或 `selfhost-r89` 的独立工作树使用对应工具。详见 [正式交接记录](../docs/arch/193-native-handoff.md)。
 
 ## checkall.sh —— 一键闸门（R39：--merge 分层；--quick / --full 保留）
 

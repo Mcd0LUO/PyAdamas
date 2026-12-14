@@ -14,7 +14,7 @@
   all      build + profile + batch
 
 语料：bench = bench/compare 12 基准；run = tests/run（默认按 --run-sample 抽样 accepted 例）；
-      asm = tests/selfhost/asm_cases（canonical 455 例）。
+      asm = tests/compiler/asm_cases（canonical 455 例）。
 
 用法：
   python3 tools/pa_speed_profile.py all --work /tmp/paspeed
@@ -32,7 +32,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
-ASM_CASES = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
+ASM_CASES = os.path.join(ROOT, "tests", "compiler", "asm_cases")
 RUN_CASES = os.path.join(ROOT, "tests", "run")
 BENCH_CASES = os.path.join(ROOT, "bench", "compare")
 

@@ -18,7 +18,8 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SELFHOST = os.path.join(ROOT, "selfhost")
+from compiler_layout import source_path
+SELFHOST = os.path.join(ROOT, "src")
 NL = chr(10)
 
 # 显式顺序（与各拆分段文件头的「顺序契约」一致，禁止 glob/排序依赖）。
@@ -230,7 +231,7 @@ def group_files(name):
 
 
 def group_paths(name, selfhost=SELFHOST):
-    return [os.path.join(selfhost, f) for f in group_files(name)]
+    return [source_path(f, selfhost) for f in group_files(name)]
 
 
 def read_text(path):
@@ -266,7 +267,7 @@ def cut_tail_main(text):
 def group_text(name, cut_main=False):
     parts = []
     for f in group_files(name):
-        text = read_text(os.path.join(SELFHOST, f))
+        text = read_text(source_path(f))
         if cut_main:
             text = cut_tail_main(text)
         parts.append(ensure_nl(text))
@@ -306,7 +307,7 @@ def asm_ir_text():
 
 
 def frontend_text():
-    return read_text(os.path.join(SELFHOST, "frontend.py"))
+    return read_text(source_path("frontend.py"))
 
 
 # R43 段头块标记（与 tools/selfhost_split_check.py 一致）。
@@ -332,7 +333,7 @@ def strip_split_headers(text):
 
 def group_plain_text(name):
     """整组拼接后剥掉 R43 段头 = 拆分前的原文件（逐字节；行号与原文一致）。"""
-    return "".join(strip_split_headers(read_text(os.path.join(SELFHOST, f)))
+    return "".join(strip_split_headers(read_text(source_path(f)))
                    for f in group_files(name))
 
 
@@ -390,7 +391,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.group:
         for f in group_files(args.group):
-            print(os.path.join("selfhost", f))
+            print(os.path.relpath(source_path(f), ROOT))
         return 0
     if args.emit:
         text = (compiler_text(args.extra_src) if args.emit == "compiler"

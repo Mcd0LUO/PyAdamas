@@ -2,7 +2,7 @@
 # tools/selfhost_asm_diff.sh —— 后端自举对拍（R29 IR->asm / R30 canonical 全链）
 #
 # 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir] [--canonical] [--run-sample N]
-#   默认 pyadamas=build/lead/pyadamas，case_dir=tests/selfhost/asm_cases
+#   默认 pyadamas=build/lead/pyadamas，case_dir=tests/compiler/asm_cases
 #   --run-sample N  每 N 个用例做 1 次「与 CPython 运行等价」检查（默认 1=全查）。
 #                   R39：--merge 的 T4 canonical 用 5——canonical 的真正判据是 IR/asm
 #                   逐字节，run-ok 只是语料自检；抽样不改变失败判据（任一 run 不一致仍红）。
@@ -58,7 +58,7 @@ case "$RUN_SAMPLE" in
   ''|*[!0-9]*|0) echo "selfhost_asm_diff: --run-sample 需要正整数（收到 '$RUN_SAMPLE'）" >&2; exit 2 ;;
 esac
 PYADAMAS=${POS[0]:-$ROOT/build/lead/pyadamas}
-CASE_DIR=${POS[1]:-$ROOT/tests/selfhost/asm_cases}
+CASE_DIR=${POS[1]:-$ROOT/tests/compiler/asm_cases}
 if [ "$MODE" = "corpus" ] && [ ${#POS[@]} -lt 2 ]; then
   CASE_DIR=$ROOT/tests/run
 fi

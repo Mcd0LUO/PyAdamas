@@ -24,6 +24,7 @@ build 成功但输出不一致记 divergences（单独列出，属 canonical 语
 
 退出码：0 = 达标；1 = 未达标；2 = 环境/参数错误。
 """
+from compiler_layout import source_path
 import argparse
 import hashlib
 import json
@@ -121,7 +122,7 @@ def check_table():
         name, _kind, source, _deps = m.group(1), m.group(2), m.group(3), m.group(4)
         if source != "":
             want.append(name + "|" + source)
-    py = read_text(os.path.join(ROOT, "selfhost", "pc_mod.py"))
+    py = read_text(source_path("pc_mod.py"))
     got = re.findall(r'^    "([^"]+\|[^"]+)",$', py, re.M)
     only_cpp = [x for x in want if x not in got]
     only_py = [x for x in got if x not in want]

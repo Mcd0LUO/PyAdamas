@@ -16,7 +16,7 @@
           （read/frontend/lower/irwrite/irparse/asmmeta/analyze/emit/join/write），
           plain 与 prof 交错多轮取 min；--dump 追加「dump_ir 文本装配」与「irparse 中
           逐指令解析」计时变体（收益分解用）。
-  corpus  572 个 tests/selfhost/asm_cases 的语料级相分布（委托 pa_speed_profile.py）。
+  corpus  572 个 tests/compiler/asm_cases 的语料级相分布（委托 pa_speed_profile.py）。
   all     l5 + corpus。
 
 R69 起 `--handoff` 的默认口径随生产开关翻转：A1 = 不设环境变量的生产默认（交接 + .ir
@@ -36,7 +36,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
-ASM_CASES = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
+ASM_CASES = os.path.join(ROOT, "tests", "compiler", "asm_cases")
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import prodbin_pipeline as pp  # noqa: E402

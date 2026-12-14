@@ -35,7 +35,7 @@
 #   --mode MODE          pa_compiler 发射模式：canonical|native|auto（默认 canonical = L5 验收口径）
 #   --amalgam PATH       直接用预拼接的编译器源码（L5 全量拼接产物；默认按 R39 显式文件列表本地拼接）
 #   --extra-src PATH     追加一个编译器源文件（可重复；拼在 lower 段之后、pa_compiler 之前）
-#   --smoke-case PATH    功能冒烟用例（默认 tests/selfhost/e2e_cases/rec_fact.py）
+#   --smoke-case PATH    功能冒烟用例（默认 tests/compiler/e2e_cases/rec_fact.py）
 #   --corpus DIR         fixed-point 达成后的差分语料目录（可选，默认不跑）
 #   --corpus-limit N     差分语料上限（默认 8）
 #   --cc-flags FLAGS     as+cc 链接的额外 flags（默认 -O0）
@@ -82,13 +82,13 @@ TAB='	'
 
 STAGE0=${BOOTSTRAP_STAGE0:-}
 RT_O=${BOOTSTRAP_RT_O:-}
-OLEVEL=-O2
+OLEVEL=-O0
 MODE=canonical
 AMALGAM=
 STANDALONE=0
 STANDALONE_FP=
 EXTRA_SRCS=()
-SMOKE_CASE="$ROOT/tests/selfhost/e2e_cases/rec_fact.py"
+SMOKE_CASE="$ROOT/tests/compiler/e2e_cases/rec_fact.py"
 CORPUS_DIR=
 CORPUS_LIMIT=8
 CC_FLAGS=-O0
@@ -224,18 +224,9 @@ for tool in cc as python3 sha256sum diff cmp wc cut head grep readlink; do
 done
 [ -f "$SMOKE_CASE" ] || die "smoke case not found: $SMOKE_CASE"
 
-if [ -z "$STAGE0" ]; then
-  GIT_COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-  cand="$ROOT/build/lead/pyadamas"
-  if [ -x "$cand" ]; then STAGE0=$cand; fi
-  if [ -z "$STAGE0" ] && [ -n "$GIT_COMMON" ]; then
-    main_root=$(cd "$GIT_COMMON/.." && pwd)
-    cand="$main_root/build/lead/pyadamas"
-    if [ -x "$cand" ]; then STAGE0=$cand; fi
-  fi
-  [ -n "$STAGE0" ] || STAGE0="$ROOT/build/lead/pyadamas"
-fi
-[ -x "$STAGE0" ] || die "stage0 not executable: $STAGE0（stage0 是 C++ 构建产物，本脚本不构建它）"
+# Never discover a compiler through another worktree or an old C++ build.
+STAGE0=${STAGE0:-"$ROOT/build/native/pyadamas"}
+[ -x "$STAGE0" ] || die "build the native compiler first or specify --stage0: $STAGE0"
 case "$STAGE0" in
   /*) ;;
   *) STAGE0=$(cd "$(dirname "$STAGE0")" && pwd)/$(basename "$STAGE0") ;;
@@ -346,13 +337,14 @@ sys.path.insert(0, '$ROOT/tools')
 import selfhost_manifest as m
 for g in m.COMPILER_GROUPS:
     for f in m.group_files(g):
-        print(f)
+        print(m.source_path(f))
 ")
   {
     sha_of "$ROOT/tools/selfhost_splice.py"
     sha_of "$ROOT/tools/selfhost_manifest.py"
+    sha_of "$ROOT/tools/compiler_layout.py"
     for f in $files; do
-      sha_of "$ROOT/selfhost/$f"
+      sha_of "$f"
     done
   } | sha256sum | cut -d' ' -f1
 }
@@ -787,7 +779,7 @@ PY
 run_selftest() {
   local st=$WORK/selftest fails=0
   mkdir -p "$st"
-  local probe=$ROOT/tests/selfhost/asm_cases/while_sum.py
+  local probe=$ROOT/tests/compiler/asm_cases/while_sum.py
   [ -f "$probe" ] || probe=$SMOKE_CASE
   say "[selftest] harness 机制自检（不产生 fixed-point 证据）"
   say "  probe: $probe"
@@ -1476,9 +1468,9 @@ if [ "$NOT_READY" = "0" ]; then
     else
       meta equiv.skipped 0
       EQ_T0=$(now_ns)
-      # 9a) 自举 e2e 语料（tests/selfhost/e2e_cases，pa 编译器子集；按上限等距抽样）
-      if [ "$EQUIV_E2E" -gt 0 ] && [ -d "$ROOT/tests/selfhost/e2e_cases" ]; then
-        EQ_FILES=( "$ROOT"/tests/selfhost/e2e_cases/*.py )
+      # 9a) 自举 e2e 语料（tests/compiler/e2e_cases，pa 编译器子集；按上限等距抽样）
+      if [ "$EQUIV_E2E" -gt 0 ] && [ -d "$ROOT/tests/compiler/e2e_cases" ]; then
+        EQ_FILES=( "$ROOT"/tests/compiler/e2e_cases/*.py )
         if [ -e "${EQ_FILES[0]:-}" ]; then
           EQ_TOTAL_FILES=${#EQ_FILES[@]}
           EQ_LIMIT=$EQUIV_E2E

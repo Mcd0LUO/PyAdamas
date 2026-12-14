@@ -31,6 +31,7 @@
 #   python3 tools/selfhost_rotate_check.py --no-run --no-m2 # 快速（只 IR 口径）
 # 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。产物写临时目录（--keep 保留）。
 # R57c：oracle 构建补丁只存在于临时 worktree（验证后删除、不提交）。
+from compiler_layout import source_path
 import argparse
 import concurrent.futures
 import os
@@ -112,7 +113,7 @@ def build_pa(stage0, work):
 def exec_ref_modules():
     ns = {}
     for f in ['ir_model.py', 'ir_optmeta.py', 'opt_rotate.py']:
-        path = os.path.join(ROOT, 'selfhost', f)
+        path = source_path(f)
         with open(path, 'r', encoding='utf-8') as fh:
             src = fh.read()
         exec(compile(src, f, 'exec'), ns)
@@ -322,7 +323,7 @@ def structural_bad(ns, text):
 def main():
     ap = argparse.ArgumentParser(description='R57c T-OPT：循环旋转（C++ loop_rotate）一键验证')
     ap.add_argument('--stage0', default=os.environ.get('PYADAMAS_STAGE0', ''))
-    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'selfhost', 'asm_cases'))
+    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'compiler', 'asm_cases'))
     ap.add_argument('--work', default='')
     ap.add_argument('--jobs', type=int, default=10)
     ap.add_argument('--oracle', default=os.environ.get('PYADAMAS_ROTATE_ORACLE', ''),

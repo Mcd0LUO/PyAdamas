@@ -14,18 +14,18 @@
 #      （证明用例本身是合法 pa；SELFHOST_E2E_STAGE0=0 可关）。
 #      R30 起链接 stage0 runtime（rt.o，位于 stage0 pyadamas 同目录）：
 #      native 后端直接调用 runtime 的 pa_str_*/pa_list_*/pa_print_* 导出符号。
-#   3) 负例（tests/selfhost/e2e_neg_cases/）：必须 exit 2、stderr 有 "pa_compiler:" 且不产出 .s
+#   3) 负例（tests/compiler/e2e_neg_cases/）：必须 exit 2、stderr 有 "pa_compiler:" 且不产出 .s
 #      （fail-closed：不支持的结构绝不静默生成 asm）。
 #   4) 汇总：用例通过表 + 各段耗时（parse/lower/emit）与 cc/run 耗时。
 #
 # 用法：bash tools/selfhost_e2e.sh [pyadamas] [case_glob]
-#   默认 pyadamas=build/lead/pyadamas，case=tests/selfhost/e2e_cases/*.py
+#   默认 pyadamas=build/lead/pyadamas，case=tests/compiler/e2e_cases/*.py
 # 退出码：全部通过 0；有失败 1；环境缺失 2。
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PYADAMAS=${1:-$ROOT/build/lead/pyadamas}
-CASE_GLOB=${2:-$ROOT/tests/selfhost/e2e_cases/*.py}
+CASE_GLOB=${2:-$ROOT/tests/compiler/e2e_cases/*.py}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-e2e.XXXXXX") || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
@@ -164,7 +164,7 @@ done
 neg_pass=0
 neg_fail=0
 neg_failed=""
-NEG_DIR="$ROOT/tests/selfhost/e2e_neg_cases"
+NEG_DIR="$ROOT/tests/compiler/e2e_neg_cases"
 if [ -d "$NEG_DIR" ]; then
   for f in "$NEG_DIR"/*.py; do
     name=$(basename "$f")

@@ -2,7 +2,7 @@
 """tools/selfhost_o2_asm_match.py —— M4 口径：pa -O2 asm 与 stage0 -O2 asm 逐字节匹配率（R62）。
 
 判据（docs/arch/140-r61-m4-ra.md / 145-r62-m4-layout.md 的测量口径）：
-  对 tests/selfhost/asm_cases 的每个用例，
+  对 tests/compiler/asm_cases 的每个用例，
     stage0: <stage0> asm -O2 <abs case>  → 参考 .s
     pa:     <pa> <abs case> <out.s> --mode=canonical --opt-level=2
   两侧都在 contract env（canonical -O0 简化开关，见 tools/selfhost_optpipe_check.py
@@ -115,7 +115,7 @@ def main():
     ap.add_argument("--stage0", default="")
     ap.add_argument("--pa", default="")
     ap.add_argument("--work", default="/tmp/selfhost-o2-asm-match")
-    ap.add_argument("--cases", default=os.path.join(ROOT, "tests", "selfhost", "asm_cases"))
+    ap.add_argument("--cases", default=os.path.join(ROOT, "tests", "compiler", "asm_cases"))
     ap.add_argument("--jobs", type=int, default=16)
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--list", action="store_true")

@@ -1,4 +1,4 @@
-# micro 闸门 canonical 用例（tests/selfhost/asm_cases，每行一个；目标 <5s）。
+# micro 闸门 canonical 用例（tests/compiler/asm_cases，每行一个；目标 <5s）。
 while_sum.py
 for_enumerate.py
 cov_eq_container.py

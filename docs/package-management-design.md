@@ -44,7 +44,7 @@
 | 不回答 | 具体代码结构、CLI 参数最终拼写、注册表服务端实现、UI/文档站；也不写任何实现代码 |
 | 约定 | 文中出现的命令名 / 配置字段名 / 文件名为**示意**，最终拼写由实现决定；格式块是规格草案，不是实现代码 |
 | 读者 | 需要拍板方向的人（用户/lead），以及后续实现者 |
-| 依赖的既有文档 | [architecture.md](architecture.md)（不做运行期模块对象）、[language.md](language.md#L833-L846)（import 语义）、[ir/module.h](../src/ir/module.h)（跨模块接口）、[driver/build.cpp](../src/driver/build.cpp)（模块图与缓存）、[roadmap.md](roadmap.md)（已知缺口：无增量重编、缺包管理） |
+| 依赖的既有文档 | [architecture.md](architecture.md)（不做运行期模块对象）、[language.md](language.md#L833-L846)（import 语义）、`cpp-final:src/ir/module.h`（跨模块接口）、`cpp-final:src/driver/build.cpp`（模块图与缓存）、[roadmap.md](roadmap.md)（已知缺口：无增量重编、缺包管理） |
 
 术语约定见附录 C。本文用「包（package）」指**分发的单位**，「模块（module）」指**`import` 的单位**，两者不必然一一对应（一个包可以提供多个模块）。
 
@@ -1342,4 +1342,3 @@ dep libbar libfoo path="../libfoo"
 布局取路径；`resolve_lock()` 是唯一写锁入口，P2 的 MVS 替换版本选择、把 `dep … path=`
 扩成 `req=` 即可（diff 已是逐字段粒度，`update <pkg>` 可只改指定行）；`[aliases]` 已有表头与
 P2 报错，打开即可；锁派生的 map 与 `deps --json` 同 schema，未来 `deps` 可直接消费锁。
-

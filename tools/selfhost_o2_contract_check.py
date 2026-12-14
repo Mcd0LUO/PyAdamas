@@ -24,7 +24,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOT_READY = "not ready"
-DEFAULT_SRC = os.path.join(ROOT, "tests", "selfhost", "asm_cases", "while_sum.py")
+DEFAULT_SRC = os.path.join(ROOT, "tests", "compiler", "asm_cases", "while_sum.py")
 
 
 def say(msg=""):

@@ -31,6 +31,7 @@
 # 其余已能 ACCEPT）；R61 若要当回归基线需按新子族重造。
 #
 # 退出码：0=正常；1=--repro 有归因不符；2=环境问题（stage0/corpus 缺失、pa_compiler 构建失败）。
+from compiler_layout import source_path
 import argparse
 import ast
 import concurrent.futures
@@ -43,7 +44,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SELFHOST_DIR = os.path.join(ROOT, 'selfhost')
+SELFHOST_DIR = os.path.join(ROOT, "src")
 DEFAULT_STAGE0 = os.path.join(ROOT, 'build', 'lead', 'pyadamas')
 DEFAULT_CORPUS = os.path.join(ROOT, 'tests', 'run')
 DEFAULT_WORK = os.path.join(ROOT, 'build', 'r44-corpus-gaps')
@@ -155,7 +156,7 @@ def splice_source():
         return src, 'manifest（' + str(segs) + ' 段）'
     parts = []
     for name in LEGACY_SPLICE_ORDER:
-        path = os.path.join(SELFHOST_DIR, name)
+        path = source_path(name)
         if not os.path.isfile(path):
             sys.stderr.write('selfhost 拼接缺文件: ' + path + NL)
             sys.exit(2)

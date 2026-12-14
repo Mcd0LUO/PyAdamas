@@ -19,6 +19,7 @@
 #   python3 tools/selfhost_ilv_check.py --oracle PATH        # + [4][6]
 #   python3 tools/selfhost_ilv_check.py --build-oracle       # 临时构建 oracle 后 + [4][6]
 # 退出码：0 全绿；1 有差异；2 环境/构建错误。工作目录默认临时（--keep 保留）。
+from compiler_layout import source_path
 import argparse
 import concurrent.futures
 import os
@@ -91,7 +92,7 @@ def build_pa(stage0, work):
 def exec_ref():
     ns = {}
     for f in ['ir_model.py', 'opt_fold.py', 'opt_licm.py', 'opt_bce.py', 'opt_ilv.py']:
-        path = os.path.join(ROOT, 'selfhost', f)
+        path = source_path(f)
         with open(path, 'r', encoding='utf-8') as fh:
             exec(compile(fh.read(), f, 'exec'), ns)
     return ns
@@ -293,7 +294,7 @@ def main():
     ap.add_argument('--stage0', default=os.environ.get('PYADAMAS_STAGE0', ''))
     ap.add_argument('--oracle', default='', help='已构建的 C++ 受控链 oracle 编译器路径')
     ap.add_argument('--build-oracle', action='store_true', help='临时 worktree 构建 oracle')
-    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'selfhost', 'asm_cases'))
+    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'compiler', 'asm_cases'))
     ap.add_argument('--bench', default=os.path.join(ROOT, 'bench', 'compare'))
     ap.add_argument('--corpus', default=os.path.join(ROOT, 'tests', 'run'))
     ap.add_argument('--no-corpus', action='store_true')

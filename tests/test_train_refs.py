@@ -459,11 +459,11 @@ class PregenTests(_Base):
 
 
 STAGE0_REAL = os.path.join(ROOT, "build", "lead", "pyadamas")
-REAL_CASE = os.path.join(ROOT, "tests", "selfhost", "asm_cases", "params_add.py")
+REAL_CASE = os.path.join(ROOT, "tests", "compiler", "asm_cases", "params_add.py")
 
 
 @unittest.skipUnless(os.access(STAGE0_REAL, os.X_OK) and os.path.exists(REAL_CASE),
-                     "需要 build/lead/pyadamas 与 tests/selfhost/asm_cases/params_add.py")
+                     "需要 build/lead/pyadamas 与 tests/compiler/asm_cases/params_add.py")
 class RealStage0Tests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="refs-real-")

@@ -4,7 +4,7 @@
 背景：M2 的 85.7% 口径只有 IR 文本逐字节（pa --opt=pipe 的 .ir == stage0 ir -O2），
 不等于「拿得到优化 asm / 优化二进制」。本工具验证端到端：
 
-  corpus  对 canonical 语料（tests/selfhost/asm_cases）逐例跑
+  corpus  对 canonical 语料（tests/compiler/asm_cases）逐例跑
           pa <src> <out.s> --mode=canonical [-O0 | --opt-level=2]：
           * 是否真的产出 asm（fail-closed 归因：IR 模型/asm rt 表/lower 覆盖）；
           * -O0 与 -O2 的 IR/asm 是否与 stage0 参考逐字节（contract env）；
@@ -656,7 +656,7 @@ def main():
     ap.add_argument('--json', default='', help='JSON 路径（默认 <work>/results/<mode>.json）')
     ap.add_argument('--md', default='', help='Markdown 路径（默认 <work>/results/<mode>.md）')
     ap.add_argument('--jobs', type=int, default=12, help='编译/对拍并行度（默认 12）')
-    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'selfhost', 'asm_cases'),
+    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'compiler', 'asm_cases'),
                     help='canonical 语料目录')
     ap.add_argument('--bench', default=os.path.join(ROOT, 'bench', 'compare'),
                     help='基准目录（默认 bench/compare）')

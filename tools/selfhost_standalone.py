@@ -2,7 +2,7 @@
 """R75: validate the actual no-stage0 distribution AND the native seed.
 
 Default: fixed P0 set; combined output/rc must match checked-in expectations. No C++.
---all: also compare tests/run with a separate stage0 oracle. Report unsupported
+--all: use checked-in expectations, or an explicit external oracle for additional cases. Report unsupported
 cases separately; --require-all also fails on every coverage gap.
 """
 import argparse
@@ -24,15 +24,15 @@ ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "tools/pyadamas_selfhost.sh"
 CORPUS = ROOT / "tests/run"
 QUEENS = ROOT / "bench/compare/nqueens.py"
-REBIND = ROOT / "tests/selfhost/standalone_cases/object_rebind.py"
-DISPATCH = ROOT / "tests/selfhost/standalone_cases/module_tag_dispatch.py"
-BUFFERS = ROOT / "tests/selfhost/standalone_cases/cimport_buffers.py"
-FACTORY = ROOT / "tests/selfhost/standalone_cases/class_factory.py"
-THREAD = ROOT / "tests/selfhost/standalone_cases/thread_capture.py"
-REFLECT = ROOT / "tests/selfhost/standalone_cases/field_reflection.py"
-ADAPTER = ROOT / "tests/selfhost/standalone_cases/dynamic_adapter.py"
-ASYNC_ITERATION = ROOT / "tests/selfhost/standalone_cases/async_iteration.py"
-BOUND_RECEIVER = ROOT / "tests/selfhost/standalone_cases/bound_receiver.py"
+REBIND = ROOT / "tests/compiler/standalone_cases/object_rebind.py"
+DISPATCH = ROOT / "tests/compiler/standalone_cases/module_tag_dispatch.py"
+BUFFERS = ROOT / "tests/compiler/standalone_cases/cimport_buffers.py"
+FACTORY = ROOT / "tests/compiler/standalone_cases/class_factory.py"
+THREAD = ROOT / "tests/compiler/standalone_cases/thread_capture.py"
+REFLECT = ROOT / "tests/compiler/standalone_cases/field_reflection.py"
+ADAPTER = ROOT / "tests/compiler/standalone_cases/dynamic_adapter.py"
+ASYNC_ITERATION = ROOT / "tests/compiler/standalone_cases/async_iteration.py"
+BOUND_RECEIVER = ROOT / "tests/compiler/standalone_cases/bound_receiver.py"
 EXTRA = (QUEENS, REBIND, DISPATCH, BUFFERS, FACTORY, THREAD, REFLECT, ADAPTER,
          ASYNC_ITERATION, BOUND_RECEIVER)
 REQUIRED = (
@@ -294,7 +294,7 @@ def first_diff(expected, actual):
     return f"line {i+1}: expected {line(a)}, got {line(b)}"
 
 
-def run_lane(lane, src, opt, package, directory, env, stage0=None):
+def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=False):
     work = directory / lane
     work.mkdir()
     exe, asm = work / "program", work / "program.s"
@@ -332,7 +332,7 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None):
     (work / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
     (work / "README.md").symlink_to(ROOT / "README.md")
     # The checked-in expect blocks follow run_tests.sh (2>&1), including shutdown errors.
-    fixed = src.name in REQUIRED or src in EXTRA
+    fixed = golden or src.name in REQUIRED or src in EXTRA
     rc, out, err, _, truncated, timed = matrix.run_prog(
         str(exe), str(work), env, 20, merge_stderr=fixed)
     if timed or truncated or rc:
@@ -347,7 +347,7 @@ def check_case(src, opt, package, env, stage0):
     # into the corpus. An explicit per-case environment still takes priority.
     extra = {"TZ": "CST-8", **extra}
     result = {"file": src.name, "opt": opt, "flags": flags}
-    mandatory = src.name in REQUIRED or src in EXTRA
+    mandatory = src.name in REQUIRED or src in EXTRA or stage0 is None
     with tempfile.TemporaryDirectory(dir=package) as td:
         work = Path(td)
         if mandatory:
@@ -365,7 +365,8 @@ def check_case(src, opt, package, env, stage0):
         if opt == 2 and src.name == "295_intloop_thread.py":
             lanes.append("pipe")  # optimized IR with the default emitter
         for lane in lanes:
-            state, rc, data = run_lane(lane, src, opt, package, work, {**env, **extra})
+            state, rc, data = run_lane(lane, src, opt, package, work,
+                                       {**env, **extra}, golden=mandatory)
             if state == "ok":
                 if expected is None:
                     state, data = "uncompared", "reference unavailable"
@@ -395,13 +396,13 @@ def main():
     if not args.seed or not args.rt_o or args.jobs < 1:
         ap.error("need --seed, --rt-o and positive --jobs")
     full = args.all or args.require_all
-    if full and not args.stage0:
-        ap.error("full coverage needs --stage0 as separate reference")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     cases = [CORPUS / name for name in REQUIRED] + list(EXTRA)
     if full:
         cases += sorted(f for f in CORPUS.glob("*.py") if f.name not in REQUIRED)
-    ref = args.stage0.resolve() if full else None
+        if len(cases) - len(EXTRA) < 791:
+            ap.error("incomplete tests/run corpus (R89 requires at least 791 programs)")
+    ref = args.stage0.resolve() if full and args.stage0 else None
     rows, failures = [], 0
     with tempfile.TemporaryDirectory(prefix="pa-independent-") as td:
         pkg = Path(td).resolve()

@@ -40,7 +40,7 @@ elif [ -x "$ROOT/build/dev/pyadamas" ]; then
 else
   COMPILER=$ROOT/build/lead/pyadamas
 fi
-SRC=$ROOT/selfhost/lexer.py
+SRC=$ROOT/src/frontend/lexer.py
 if [ -z "$CORPUS" ]; then CORPUS=$ROOT/tests/run; fi
 if [ ! -x "$COMPILER" ]; then
   echo "stage0 compiler not found/executable: $COMPILER" >&2

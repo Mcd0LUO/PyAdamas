@@ -31,6 +31,7 @@
 # oracle 构建手法与 R52–R57 单 pass oracle 一致：临时 git worktree（--detach 基线 HEAD）
 # + 内联 env 门控补丁（PYADAMAS_OPT_ORACLE）+ ccache 构建，验证后删除，**不构建/不修改
 # build/lead**（只用现成 stage0 探针）。
+from compiler_layout import source_path
 import argparse
 import concurrent.futures
 import os
@@ -112,7 +113,7 @@ def build_pa(stage0, work):
 def exec_ref_modules():
     ns = {}
     for f in ['ir_model.py', 'ir_optmeta.py', 'opt_bce.py', 'opt_rc.py']:
-        path = os.path.join(ROOT, 'selfhost', f)
+        path = source_path(f)
         with open(path, 'r', encoding='utf-8') as fh:
             src = fh.read()
         exec(compile(src, f, 'exec'), ns)
@@ -345,7 +346,7 @@ def one_case(args):
 def main():
     ap = argparse.ArgumentParser(description='R57c T-OPT：rc_redundant_pairs/rc_immortal_elide 一键验证')
     ap.add_argument('--stage0', default=os.environ.get('PYADAMAS_STAGE0', ''))
-    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'selfhost', 'asm_cases'))
+    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'compiler', 'asm_cases'))
     ap.add_argument('--work', default='')
     ap.add_argument('--jobs', type=int, default=10)
     ap.add_argument('--oracle', default='', help='已构建的 C++ rc 单 pass oracle 编译器路径')

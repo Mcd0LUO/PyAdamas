@@ -1,7 +1,7 @@
 # 诊断码表与 --json-diagnostics 契约
 
 本文是**机读诊断**的唯一入口：码怎么分族、JSON 契约是什么、加新码要动哪几处。
-实现在 [src/driver/util.h](../src/driver/util.h)（发射器与短表）、[src/driver/util.cpp](../src/driver/util.cpp)，
+实现在 `cpp-final:src/driver/util.h`（发射器与短表）、`cpp-final:src/driver/util.cpp`，
 验收锚点在 [tests/diag_json.sh](../tests/diag_json.sh)。
 
 ## 1. 一句话
@@ -78,7 +78,7 @@
 
 ## 4. 如何加新码
 
-1. **登记**：在 [src/driver/util.h](../src/driver/util.h) 顶部的短表里加一行（范围/含义）。
+1. **登记**：在 `cpp-final:src/driver/util.h` 顶部的短表里加一行（范围/含义）。
    没有登记表的码不允许出现在 `src/` 里。
 2. **填在发射点**（消息文本一个字都不改，code 只进 JSON）：
    - 有源码位置：`report(path, source, line, col, msg, "E4004")` 或 `report_no_snippet(...)`；
@@ -117,6 +117,6 @@ P2-5 收口时（2026-12-09）实测：范围内 **78 个**错误发射调用点
 
 ## 7. 相关
 
-- 发射器与短表：[src/driver/util.h](../src/driver/util.h)、[src/driver/util.cpp](../src/driver/util.cpp)
+- 发射器与短表：`cpp-final:src/driver/util.h`、`cpp-final:src/driver/util.cpp`
 - 验收脚本：[tests/diag_json.sh](../tests/diag_json.sh)
 - 架构背景：[arch/00-overview.md](arch/00-overview.md)（P1-3 诊断 JSON）

@@ -35,7 +35,7 @@
 #   --root DIR       selfhost 切换状态目录（默认 <out>/switch；要求未启用：无 current/env）
 #   --stage0 PATH    C++ stage0（默认 PYADAMAS_STAGE0 → build/lead/pyadamas → 主树 build/lead/pyadamas）
 #   --rt-o PATH      stage0 的 rt.o（默认 stage0 同目录 rt.o）
-#   --cases LIST     用例名（空格分隔，tests/selfhost/e2e_cases 下无 .py 后缀）
+#   --cases LIST     用例名（空格分隔，tests/compiler/e2e_cases 下无 .py 后缀）
 #   --no-build       artifacts 缺失时直接报错（默认自动 --build）
 #   --no-failclosed  跳过 NO_FALLBACK fail-closed 断言
 #   --dry-run        只打印计划，不写盘、不构建
@@ -51,7 +51,7 @@ STATE_ROOT=""
 STAGE0=${PYADAMAS_STAGE0:-}
 RT_O=${BOOTSTRAP_RT_O:-}
 CASES=${DRILL_CASES:-"arith_basic control_if func_basic rec_fact list_bubble_sort str_basic"}
-CASES_SRC=$ROOT/tests/selfhost/e2e_cases
+CASES_SRC=$ROOT/tests/compiler/e2e_cases
 NO_BUILD=0
 FAILCLOSED=1
 DRY_RUN=0
@@ -118,7 +118,7 @@ plan() {
   say "  out         : $OUT"
   say "  state root  : $STATE_ROOT（要求未启用：无 current/env）"
   say "  双前端包    : $INSTALL（selfhost_switch.sh --install）"
-  say "  用例        : $CASES（tests/selfhost/e2e_cases，每个跑 -O0 + 默认 -O2）"
+  say "  用例        : $CASES（tests/compiler/e2e_cases，每个跑 -O0 + 默认 -O2）"
   say "  [1/6] 安装双前端包 + 安装后冒烟"
   say "  [2/6] oracle = 包内纯 C++ stage0（bin/pyadamas-stage0）build/run 输出"
   say "  [3/6] 强制自举失败（坏 seed 退出 3）→ 自动回退输出 == oracle；NO_FALLBACK=1 fail-closed；FORCE_STAGE0=1"

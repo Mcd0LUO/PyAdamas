@@ -1,6 +1,6 @@
 # PyAdamas
 
-用 C++23 写的 Python 语法外壳编译器。**词法 → AST → 类型检查 → IR → x86-64 汇编 → 可执行文件**，整条链路自己实现，不生成 C。
+用 PyAdamas 自身实现的原生编译器，采用 Python 风格语法。**词法 → AST → 类型检查 → IR → x86-64 汇编 → 可执行文件**，整条链路自己实现，不生成 C。
 
 目标不是兼容 CPython，而是借 Python 的语法做一门静态类型的编译型语言：类型在编译期定死，值不装箱，调用就是一条 `call`。
 
@@ -14,11 +14,11 @@ print(fib(30))
 ```
 
 ```bash
-$ cmake --preset dev && cmake --build --preset dev && ./build/dev/pyadamas run hello.py
+$ cmake --preset dev && cmake --build --preset dev && ./build/native/pyadamas run hello.py
 832040
 ```
 
-性能对比不把倍数写死在 README：逐用例结果按日期存档在 [bench/compare/](bench/compare/)（最新一份 [RESULTS-0.951.md](bench/compare/RESULTS-0.951.md) 生成于 2026-12-07，HEAD `d88fac8`；口径：Release `-O2`、每例 `--rebuild`、每种实现 5 次取最小值，机器与 Python 版本见文件头；12 个基准相对 CPython 5.69×–73.17×，输出与 CPython / Go / C++ 逐字节一致）。历史对照不是验收门槛，日常回归看 `tools/checkall.sh --perf` 的指令数基线，绝对耗时随机器和负载浮动。代价是类型要在编译期定下来：写了标注的变量不能改类型，`x: int = 1` 之后再 `x = "s"` 会被拒。
+性能对比不把倍数写死在 README：逐用例结果按日期存档在 [bench/compare/](bench/compare/)（最新一份 [RESULTS-0.951.md](bench/compare/RESULTS-0.951.md) 生成于 2026-12-07，HEAD `d88fac8`；口径：Release `-O2`、每例 `--rebuild`、每种实现 5 次取最小值，机器与 Python 版本见文件头；12 个基准相对 CPython 5.69×–73.17×，输出与 CPython / Go / C++ 逐字节一致）。历史对照不是验收门槛，绝对耗时随机器和负载浮动。代价是类型要在编译期定下来：写了标注的变量不能改类型，`x: int = 1` 之后再 `x = "s"` 会被拒。
 
 类和字段也一样：布局在编译期定死，属性访问退化成一条固定偏移的 `movq`。
 
@@ -37,55 +37,28 @@ class Point:
 
 ## 构建
 
+主线采用离线自举：固定的 R89 种子编译 `src/`，C11 编译器构建运行时。支持 Linux x86-64；需要 CMake 3.28+、Ninja、Python 3.10+（含 `lzma`）、`cc` 和 binutils。无需安装 C++ 编译器或联网。
+
 ```bash
-cmake --preset dev                 # Debug + Ninja → build/dev/pyadamas
-cmake --build --preset dev
-cmake --preset release             # Release      → build/release/pyadamas
-cmake --build --preset release
-ctest --preset dev                 # 9 项：套件 / opt 档位 / 缓存 / 包 / 导入检查 / traceback / GC 等（见 docs/testing.md）
+bash bootstrap/bootstrap.sh
+export PATH="$PWD/build/native:$PATH"
+pyadamas --version
+ctest --test-dir build/native --output-on-failure
 ```
 
-需要 CMake 3.28+、Ninja、g++ 13+（`<format>`、`<expected>`、`std::unreachable`）。`build/dev/compile_commands.json` 会生成给 clangd/IDE。编译器本身的运行时间只有十几毫秒，所以 dev 用 Debug；只有跑分才需要 release。模块缓存各自在 `build/<preset>/modcache`，清缓存用 `cmake --build build/dev --target clean-modcache`。
+也可用 `cmake --preset dev && cmake --build --preset dev`。默认 `dev` 产物在 `build/native/`，`release` 在 `build/native-release/`。已有构建更新用 `cmake --build build/native`，不要在旧 C++ 构建目录上重配。种子的来源和验证方法见 [bootstrap](bootstrap/README.md)。
 
 ## 用法
 
 ```bash
-pyadamas check    script.py   # 词法 + 语法 + 类型检查
-pyadamas check --syntax script.py   # 只做词法/语法
-pyadamas types    script.py   # 打印顶层名字的推断类型
-pyadamas ast      script.py   # 打印语法树
-pyadamas tokens   script.py   # 打印 token 流
-pyadamas ir       script.py   # 打印降级后的 IR
-pyadamas asm      script.py   # 打印生成的汇编
-pyadamas build    script.py [-o out]   # 编译链接成可执行文件
-pyadamas cdecl    header.h -o out.cpya # 从头文件子集生成 .cpya 声明
-pyadamas run      script.py   # 编译、链接并运行（产物是临时文件，跑完即删）
+pyadamas check script.py
+pyadamas build -O0 -o /tmp/hello script.py
+pyadamas run -O2 script.py
+pyadamas asm -O2 script.py
+pyadamas deps --json script.py
 ```
 
-生成代码优化等级：`-O0` 基础；`-O1` 只开降级/后端的选择性快路径（下标内联、
-槽融合、浮点槽提升、循环免检查（含 `for k in range(len(a))` 的 `a[k]`）、块内临时寄存器），
-**不跑 IR 优化**；`-O2`（默认）在 `-O1` 之上跑 IR 优化（常量折叠/DCE、静态小函数内联、
-静态调用直接化、循环不变量外提、槽载入前移、if→累加器转换、循环旋转、
-跨块公共子表达式消除、RC 冗余配对删除、全局提升、字典融合），后端另有跳转消除、
-call 前 eax 清零裁剪、序言清零裁剪、函数入口与循环头 32 字节对齐，并默认开启
-AVX2 自动向量化（当前 12 个对比基准里 5 个命中，见 [vectorization-coverage.md](docs/vectorization-coverage.md)）。
-`--fast-math` 仍解析并参与模块缓存键，但当前不改变生成代码（float `sum` 一律走运行时
-的补偿求和，与 CPython 3.12+ 对齐）。模块缓存按等级和 fast-math 区分。
-
-`-O3`（0.847/0.849）在 `-O2` 之上默认打开四类实测非负的 opt-in 优化：`inline_opt`（内联/devirt
-深化）、`borrow_opt`（只读借用槽免每轮 inc/dec）、`str_iadd`（`s = s + t` 唯一所有者原地
-追加）、`list_suffix`（唯一持有者 list 的后缀原地收缩）；显式 `PYADAMAS_INLINE_OPT=0` / `PYADAMAS_BORROW_OPT=0` / `PYADAMAS_STR_IADD=0` / `PYADAMAS_LIST_SUFFIX=0` 仍可逐项关。
-`RA_OPT` 与 `loop_opt` bit2 实测混合/负收益，不进 `-O3`，需要时用对应环境变量显式开。
-默认仍是 `-O2`；模块缓存按等级和这些开关区分（清单行 `striadd`）。
-
-
-`build` 默认把 DWARF 行号（`.file`/`.loc`）和 CFI（`.cfi_*` → `.eh_frame`）写进生成汇编；`addr2line -e prog -f <addr>` 或 `readelf --debug-dump=decodedline prog` 能把机器码映射回源码行。生成函数没有帧指针：`gdb`、libgcc 的展开器和运行时自己的未捕获异常回溯都靠 CFI 逐帧还原。未捕获异常会打印函数级 `Traceback (most recent call last)`（普通帧带文件:行，生成器/协程逻辑帧追加函数名）。中间汇编不靠环境变量保留：要看某个模块的汇编用 `pyadamas asm`，模块缓存的 `mod.s` 留在 `build/<preset>/modcache/<模块>/mod.s`（缓存根可用 `PYADAMAS_CACHE_DIR` 覆盖，见 [development.md](docs/development.md)）。出错时输出带源码行和插入符：
-
-```
-bad.py:1:7: error: expected parameter name, found ':'
-      1 | def f(:
-        |       ^
-```
+正式驱动支持 `-O0` 和 `-O2`，不再回退。`check` 检查当前编译器的可编译性，不是历史前端的语法扫描模式。旧驱动专有命令（如 `types`、`tokens`、`ir`、`cdecl`）不在当前 CLI 契约内。旧实现保存在 `archive/cpp-compiler` 分支和 `cpp-final` 标签。
 
 ## 现在能做什么
 
@@ -99,36 +72,18 @@ bad.py:1:7: error: expected parameter name, found ':'
 
 ```
 src/
-  common/token.h  syntax/lexer.h        词法：记号定义、缩进敏感分析器
-  common/ast.h    syntax/parser.cpp     语法：AST 节点、递归下降解析器
-  syntax/desugar.cpp             lambda 脱糖成合成嵌套 def
-  typecheck*.cpp          类型：规则、推断、内置函数表（按语句/表达式/调用/内置拆分）
-  ir/ir.h     lower*.cpp     IR：三地址码、AST → IR 降级（按语句/表达式/调用/内置/方法/打印/推导式/导入/匹配/生成器拆分）
-  opt*.cpp                O2 优化：折叠/内联/LICM/下标版本化/循环旋转/跨块 CSE
-  codegen*.cpp            x86-64：寄存器分配、基本块、指令选择、调用
-  main.cpp                CLI 分派与前端入口
-  driver/build.cpp        多模块解析、增量缓存、汇编与链接
-runtime/
-  rt_internal.h           运行时内部接口：类型、全局状态、内部函数声明
-  rt_core.c rt_exc.c      引用计数/GC/闭包、异常与 handler 栈
-  rt_gen.c rt_agen.c      生成器帧、异步生成器驱动
-  rt_async.c rt_task.c    事件循环/协程、Task 与 Future、fd 等待
-  rt_str.c rt_list.c      字符串/字符串方法、列表/排序/归约
-  rt_dict.c rt_slice.c    字典/集合、查找/切片/range
-  rt_class.c rt_complex.c 对象布局/类型检查、复数
-  rt_math.c rt_format.c   math/sys/panic、f-string 格式化与 repr
-  rt_file.c               文件对象与文本编码
-  rt_random.c rt_os.c     MT19937、目录/环境
-  rt_subprocess.c         子进程 run
-  rt_time.c               时间与 sleep
-  rt_stdlib.c             itertools/collections
-  rt_functools.c          functools.reduce 与回调跳板
-  rt_json.c               json dumps/loads
-  rt_re.c                 re 回溯 VM、Pattern/Match
-  rt_debug.c              调试表注册与未捕获异常 traceback
-tests/                    正例 / 反例 / 运行 / 差分 / 模块 / 基准
-docs/                     设计与参考文档（旧文档在 docs/archive/）
-tools/                    工具脚本（差分 / 基准 / 同步 / IR dump）
+  frontend/         词法、语法和脱糖
+  typecheck/        类型分析
+  ir/               中间表示、元数据
+  lower/            语义降级、模块与外部调用
+  opt/              优化遍
+  backend/          x86-64 发射、ABI 与寄存器分配
+  driver/           CLI、编译与链接
+bootstrap/          固定种子、校验和离线构建
+runtime/            C11 运行时
+stdlib/             标准库与接口声明
+tests/compiler/     自举、独立行为与规范输出夹具
+tools/              拼合、测试、发布等辅助脚本
 ```
 
 ## 设计要点
@@ -163,32 +118,13 @@ tools/                    工具脚本（差分 / 基准 / 同步 / IR dump）
 
 ## 验证
 
-| 组 | 数量 | 内容 |
-|---|---|---|
-| `tests/*.py` | 13（`ls tests/*.py \| wc -l`） | 前端正例，`check` 必须通过；13 个文件累计 40 函数 / 279 语句 / 1253 表达式（2026-11-27 按 `pyadamas check` 输出求和） |
-| `tests/fail/*.py` | 107（`ls tests/fail/*.py \| wc -l`） | 反例，必须报出首行 `# expect:` 指定的错 |
-| `tests/run/*.py` | 585（`ls tests/run/*.py \| wc -l`） | 编译 + 运行，输出与文件末尾的 `# --- expect ---` 逐行比对 |
-| `tests/unsupported/*.py` | 1（`ls tests/unsupported/*.py \| wc -l`） | `check` 必须打「没建模」标记，且 `build` 必须拒绝 |
-| `tests/strict/*.py` | 19（`ls tests/strict/*.py \| wc -l`） | 错误只在降级/构建期出现（`check` 看不到），必须 `build` 拒绝并给出指定消息 |
-| `tests/diff/` | 7 个生成器（`generators.py` 的 `GENERATOR_NAMES`） | 随机程序与 CPython 比 stdout；默认 `--seeds 3` 共 840 个程序（每种子 280），本轮未重跑 |
-| `tools/difftest.sh` | 584 个用例 / 1 个 BUILDFAIL（2026-12-06；521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因） | `tests/run` 的 -O0/-O2 输出自差分；自动跳过 `*_perf`，`PYADAMAS_TEST_JOBS` 调并行度 |
-| `tests/modules/` | 57 个目录（`find tests/modules -mindepth 1 -maxdepth 1 -type d \| wc -l`） | 多模块编译 + 运行 + 二次构建缓存命中 |
-| `tests/bench/` | 用例集 | 标准库与 RC/GC 基准：同一用例分别用 PyAdamas 与 CPython 跑，`python3 tests/bench/run_bench.py` |
-| 零开销异常 | `tests/exc/` 4 套夹具 | `z1_rt` 116 项断言、`z2_codegen` 99 项断言、`z2_rt`、`sem_baseline.sh`（默认 42 个用例）；`tools/lsda_ref/` 做 LSDA 字节交叉校验。表驱动 try 不出现 `_setjmp`；生成器/协程/异步生成器、`with` 在 `try` 内、Win64、富异常实例/多参 `raise` 仍走 setjmp（`--no-zero-cost-exc` 可整体回退） |
-| 内存验收 | — | 16MB 地址空间限制下跑拼接 / 对象 / 闭包 / 容器 / 切片 / 删除 / 推导式 / 变长实参 / `with` / 装饰器 / 异常展开 / 生成器 / `yield from` / 协程 / Task / Future / fd 等待 / 异步生成器 / 异步推导式 / 环 / unknown 泄漏 |
-
 ```bash
-ctest --preset dev
-bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + difftest + check_size
-./build/dev/pyadamas build -o /tmp/run_diff.prog tests/diff/run_diff.py
-/tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
+bash tools/checkall.sh --quick       # 布局、CTest、拼合缓存与独立核心语料
+bash tools/checkall.sh --merge       # 上述检查、IR/汇编、双档全量和自举固定点
+bash tools/checkall.sh --fixedpoint  # 只验证自举固定点
 ```
 
-本轮闸门记录（2026-12-07，0.951 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL 约 **1:22**（quick 子集：套件 **212 ran ok / 0 失败**、difftest **150 个用例 / 0 不一致**；check_size / win64_target / mn_skeleton 均 PASS；`avx512_vect` 的指令数比对在本机记 SKIP —— `perf_event_paranoid=4`，见 [docs/testing.md](docs/testing.md)）。**全量套件**：**659 ran ok / 0 失败**（0.951 修好了 487/488/503、tarfile 组、521、dict/set 相等、`len()` 段错误）；全量 difftest **596 / 0**；全量 ASan **659 / 0 报告**；`ctest` **12 项全过**。
-
-前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-12-07，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default **504/626**、old **506/626**、imports 173/626。default/old 比 0.951 各少 1，是「未标注变量 int↔float 不许换表示」这条语义收紧的代价（新增失败仅 `ctypes/util.py`）。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
-
-ASan/UBSan/LSan：最近一次全量记录是 0.699 的 602 rc=0（0 处 sanitizer/leak 报告，见 CHANGELOG）；本轮只跑 `--quick`，未跑全量 ASan。16MB `RLIMIT_AS` 内存验收的用例面与历史结果见 [docs/compatibility.md](docs/compatibility.md) 的验证一节，本轮未复跑。
+完整运行语料按文件末尾的期望输出和用例声明的语言选项核验；程序运行与独立封装均不得借用旧编译器。固定点要求两次自应用的汇编和链接产物逐字节相同，并核对行为。当前范围和迁移前后的等待成本见 [正式交接记录](docs/arch/193-native-handoff.md)。
 
 ## 文档
 

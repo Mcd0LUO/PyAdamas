@@ -30,7 +30,7 @@
     L1 是裸 ast 层，desugar-scope 的 53 例差异是预期）。
   * R40 L5：整个自举编译器（前端 L4 + lower 三段 + asm 四段 + pa_compiler 驱动）；
     compiler 段作为单一拼合单元（段间裸名互引），基线口径 = stage0 编 L5 后 canonical
-    对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/selfhost/asm_cases）。
+    对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/compiler/asm_cases）。
   * R41 L5 去重：R39 拆分在段边界复制了 6 组共享顶层绑定，原拼接依赖「后定义覆盖」；
     pa 编译器不建模重名，故 dedupe_shadowed 在拼接期确定性删除被覆盖的死绑定
     （保留最后一份 = 原语义；AST 自校验 + 加载期读取扫描，fail-closed）。L5 顶层重名
@@ -54,7 +54,17 @@ import time
 import tokenize
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SELFHOST = os.path.join(ROOT, "selfhost")
+from compiler_layout import source_path as layout_path
+
+
+def source_path(name):
+    # Standalone tooling can supply a flat, private snapshot instead of src/.
+    if SELFHOST != os.path.join(ROOT, "src"):
+        return os.path.join(SELFHOST, name)
+    return layout_path(name, SELFHOST)
+
+
+SELFHOST = os.path.join(ROOT, "src")
 TOOLS = os.path.join(ROOT, "tools")
 CORPUS_DIR = os.path.join(ROOT, "tests", "run")
 NL = chr(10)
@@ -100,7 +110,7 @@ def sha256_text(text):
 def script_fingerprint():
     """拼接器实现指纹：本脚本 + manifest（改判据/改名实现即整体失效）。"""
     h = hashlib.sha256()
-    for p in (os.path.abspath(__file__), os.path.join(TOOLS, "selfhost_manifest.py")):
+    for p in (os.path.abspath(__file__), os.path.join(TOOLS, "selfhost_manifest.py"), os.path.join(TOOLS, "compiler_layout.py")):
         try:
             with open(p, "rb") as f:
                 h.update(f.read())
@@ -229,7 +239,7 @@ class RenameCache:
         snap = {}
         for f in module_files(meta):
             try:
-                with open(os.path.join(SELFHOST, f), "rb") as fh:
+                with open(source_path(f), "rb") as fh:
                     data = fh.read()
             except OSError:
                 return None
@@ -1873,7 +1883,7 @@ def module_source(meta, mains, snap=None):
                 joined = ""
                 while fi < len(meta["files"]):
                     tf = meta["files"][fi]
-                    t = note(tf, read_text(os.path.join(SELFHOST, tf)))
+                    t = note(tf, read_text(source_path(tf)))
                     total += len(t.split(NL))
                     joined += t
                     fi += 1
@@ -1885,7 +1895,7 @@ def module_source(meta, mains, snap=None):
                                                    mode="drop-entry-join")))
                 parts.append(t2)
                 break
-            t = note(f, read_text(os.path.join(SELFHOST, f)))
+            t = note(f, read_text(source_path(f)))
             total += len(t.split(NL))
             if f in meta.get("cut_main", []):
                 if mains == "keep":
@@ -1914,7 +1924,7 @@ def module_source(meta, mains, snap=None):
         return text, total, dict(mode="multi-file", start_line=0,
                                  cuts=cuts, files=list(meta["files"]),
                                  dedupe=dedupe)
-    path = os.path.join(SELFHOST, meta["file"])
+    path = source_path(meta["file"])
     orig = note(meta["file"], read_text(path))
     if mains == "keep":
         trimmed, trim_info = trim_keep_mains(orig, meta["file"])
@@ -1983,7 +1993,7 @@ def plan_layer(layer_key, mains, cache=None):
         mfiles = module_files(meta)
         mods.append(dict(key=mk, file=meta.get("file") or "+".join(mfiles),
                          files=mfiles, tag=meta["tag"],
-                         path=os.path.join(SELFHOST, mfiles[0]),
+                         path=source_path(mfiles[0]),
                          desc=meta["desc"], orig_lines=orig_lines,
                          trim=trim_info, stripped_imports=strip_info, imports=imports,
                          text=stripped, tree=tree, tops=tops,
@@ -2597,7 +2607,7 @@ def stage0_contract_env():
 
 
 def canon_corpus_files(limit):
-    files = sorted(glob.glob(os.path.join(ROOT, "tests", "selfhost", "asm_cases", "*.py")))
+    files = sorted(glob.glob(os.path.join(ROOT, "tests", "compiler", "asm_cases", "*.py")))
     if limit and limit > 0:
         files = files[:limit]
     return files
@@ -3031,7 +3041,7 @@ def build_markdown(summary):
                          "/" + str(c["ref"]) +
                          ("（100%）" if c["bad"] == 0 else "；bad=" + str(c["bad"])) +
                          " |")
-        lines.append("| L5 canonical（tests/selfhost/asm_cases） | ref_ok=" +
+        lines.append("| L5 canonical（tests/compiler/asm_cases） | ref_ok=" +
                      str(lc5["ref_ok"]) + "/" + str(lc5["files"]) +
                      "；accepted=" + str(lc5["accepted"]) + "；ir=" + str(lc5["ir_ok"]) +
                      "；asm=" + str(lc5["asm_ok"]) + " |")
@@ -3310,7 +3320,7 @@ def cmd_l5base(args):
             " " + f["error"])
     l5 = dict(counts=None, check_diff=None)
     if args.canonical:
-        say("  canonical（tests/selfhost/asm_cases：IR/asm 逐字节）...")
+        say("  canonical（tests/compiler/asm_cases：IR/asm 逐字节）...")
         canon = l5_canonical_baseline(stage0, exe, work, args.corpus_limit, jobs)
         l5["counts"] = canon["counts"]
         lc = l5["counts"]
@@ -3650,7 +3660,7 @@ def main(argv):
     l5b.add_argument("--corpus-limit", type=int, default=0, help="0=全语料（默认）")
     l5b.add_argument("--jobs", type=int, default=8, help="语料对拍并发数（默认 8）")
     l5b.add_argument("--canonical", action="store_true",
-                     help="加跑 canonical 全链（tests/selfhost/asm_cases，IR/asm 逐字节）")
+                     help="加跑 canonical 全链（tests/compiler/asm_cases，IR/asm 逐字节）")
     l5b.add_argument("--check-diff", action="store_true",
                      help="加跑 check 扩展语料差分（tests/run+fail+strict）")
     st1 = sub.add_parser("stage1", help="分层 stage1 验收")

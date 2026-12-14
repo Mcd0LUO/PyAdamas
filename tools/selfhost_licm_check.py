@@ -26,6 +26,7 @@
 #   python3 tools/selfhost_licm_check.py --oracle PATH    # 用已构建的 oracle 编译器
 #   python3 tools/selfhost_licm_check.py --no-corpus --no-run    # 快速（只 IR 口径）
 # 退出码：0 全绿；1 有差异；2 环境/构建错误。产物写临时目录（--keep 保留）。
+from compiler_layout import source_path
 import argparse
 import concurrent.futures
 import os
@@ -302,7 +303,7 @@ def gen_oracle_ir(oracle, cases, outdir, jobs):
 def exec_ref_modules(extra):
     ns = {}
     for f in ['ir_model.py', 'opt_fold.py', 'opt_licm.py'] + extra:
-        path = os.path.join(ROOT, 'selfhost', f)
+        path = source_path(f)
         with open(path, 'r', encoding='utf-8') as fh:
             src = fh.read()
         exec(compile(src, f, 'exec'), ns)
@@ -445,7 +446,7 @@ def summarize(title, results):
 def main():
     ap = argparse.ArgumentParser(description='R46 selfhost LICM（tier C）一键验证')
     ap.add_argument('--stage0', default=os.environ.get('PYADAMAS_STAGE0'))
-    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'selfhost', 'asm_cases'))
+    ap.add_argument('--cases', default=os.path.join(ROOT, 'tests', 'compiler', 'asm_cases'))
     ap.add_argument('--corpus', default=os.path.join(ROOT, 'tests', 'run'))
     ap.add_argument('--work', default='')
     ap.add_argument('--jobs', type=int, default=8)

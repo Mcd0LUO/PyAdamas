@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # tools/selfhost_l5_accept.sh -- L5 接受语料回归（pa_compiler canonical 必须接受 + 运行等价）
 #
-# 背景：canonical 逐字节语料（tests/selfhost/asm_cases）只收「pa 产物与 stage0 -O0
+# 背景：canonical 逐字节语料（tests/compiler/asm_cases）只收「pa 产物与 stage0 -O0
 # 逐字节」的用例；@dataclass 展开在 stage0 还带 lang_gaps / typecheck-expand 机制
 # （__repr__/__eq__/pa_method_register/import.module），pa 只建模构造语义（__init__），
 # 产物必然不同 → 不能进 asm_cases。本 harness 只卡「pc canonical 接受 + 链接运行与
 # CPython 逐字节一致」，用来在 L5 缺口逐项修复时防止已支持形态回退。
 #
 # 用法：bash tools/selfhost_l5_accept.sh [pyadamas] [case_dir]
-#   默认 pyadamas=build/lead/pyadamas、case_dir=tests/selfhost/l5_accept_cases
+#   默认 pyadamas=build/lead/pyadamas、case_dir=tests/compiler/l5_accept_cases
 # 退出码：0 = 全部接受且运行等价；1 = 有用例失败；2 = 环境问题（stage0/rt.o 缺失、
 #         pa_compiler 构建失败）。
 # 说明：不构建 C++ 编译器；pa_compiler 由 stage0 现场构建（拼接顺序契约同
@@ -16,7 +16,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PYADAMAS=${1:-$ROOT/build/lead/pyadamas}
-CASE_DIR=${2:-$ROOT/tests/selfhost/l5_accept_cases}
+CASE_DIR=${2:-$ROOT/tests/compiler/l5_accept_cases}
 if [ ! -x "$PYADAMAS" ]; then
   echo "selfhost_l5_accept: stage0 compiler not found: $PYADAMAS" >&2
   exit 2

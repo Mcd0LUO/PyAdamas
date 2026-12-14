@@ -40,7 +40,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SELFHOST = os.path.join(ROOT, "selfhost")
+SELFHOST = os.path.join(ROOT, "src")
 PC_PREFIX = "pa_compiler: "
 # R43：模块拼接顺序来自 tools/selfhost_manifest.py；module-build 用的整模块文件在 work 下生成。
 if SELFHOST not in sys.path:

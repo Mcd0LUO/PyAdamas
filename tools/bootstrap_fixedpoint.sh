@@ -12,7 +12,7 @@
 #   [2/4] s1_functional pa_stage0 编译 pa 用例 -> .s -> cc -O0 + rt.o -> 运行；stdout/退出码
 #                       与 CPython、以及 stage0 编译产物分别对比；.s 两次发射确定性
 #   [3/4] s1_canonical  pa_stage0 --mode=canonical 的 IR/asm 与 stage0 ir/asm -O0 逐字节对比
-#                       （fixed-point 的产物确定性前置；tests/selfhost/asm_cases 的 int 用例）
+#                       （fixed-point 的产物确定性前置；tests/compiler/asm_cases 的 int 用例）
 #   [4/4] s2_selfapply  stage1 编译自身（native/canonical/auto）+ selfhost 逐模块探针 + 缺口普查
 #
 # 产物：
@@ -217,7 +217,7 @@ say "[2/4] s1_functional: stage1 -> .s -> cc -O0 + rt.o -> run; diff vs CPython 
 STAGE_T0=$(now_ns)
 CASES=()
 shopt -s nullglob
-for f in "$ROOT"/tests/selfhost/e2e_cases/*.py; do CASES+=("$f"); done
+for f in "$ROOT"/tests/compiler/e2e_cases/*.py; do CASES+=("$f"); done
 # 末尾追加 R30 真语料扫描中 accepted 的 tests/run 文件（README §4：4 个，输出与 CPython 逐字节）
 for f in "$ROOT"/tests/run/455_divconst_pow2.py "$ROOT"/tests/run/514_masked_outer.py "$ROOT"/tests/run/52_range_bounds.py "$ROOT"/tests/run/contract_typed_ok.py; do
   if [ -f "$f" ]; then CASES+=("$f"); fi
@@ -353,7 +353,7 @@ say ""
 # ========================================================================
 say "[3/4] s1_canonical: pa_stage0 --mode=canonical IR/asm vs stage0 -O0 (byte-identical)"
 STAGE_T0=$(now_ns)
-CANON_DIR=$ROOT/tests/selfhost/asm_cases
+CANON_DIR=$ROOT/tests/compiler/asm_cases
 CANON_SKIP=0
 CANON_SKIP_REASON=
 echo "name${TAB}ir_equal${TAB}asm_equal${TAB}asm_lines${TAB}asm_sha256${TAB}ir_diff_lines${TAB}asm_diff_lines${TAB}first_diff${TAB}emit_ms${TAB}err" > "$RES/s1_canonical.tsv"
@@ -517,7 +517,7 @@ mod_total=0; mod_rej=0
 for m in $SELF_MODULES; do
   if [ "$m" = "pa_compiler" ]; then
     # pa_compiler 不是独立可编译单元（无 import 的拼接段）；保留 fail-closed 探针。
-    f=$ROOT/selfhost/pa_compiler.py
+    f=$ROOT/src/driver/pa_compiler.py
   else
     f=$MODPROBE/$m.py
   fi

@@ -6,7 +6,7 @@
 
 三段：
   [1] canonical -O0：seed canonical asm/IR 与 stage0 -O0「契约 env」逐字节对拍
-      （= M2/M4 的 canonical 口径；默认全量 tests/selfhost/asm_cases，--quick 取子集）
+      （= M2/M4 的 canonical 口径；默认全量 tests/compiler/asm_cases，--quick 取子集）
   [2] e2e/io：安装后 wrapper（bin/pyadamas）逐例 build+run，stdout+rc 与 CPython3 一致；
       统计走自举 / 走回退（回退由 wrapper stderr 的「回退 C++ stage0」标记识别）
   [3] tests/run 抽样：按 tests/run_tests.sh 的用例头开关构建（与
@@ -225,7 +225,7 @@ def canonical_o2_one(case, paths, tmpdir, refpack=None):
 
 
 def part_canonical(paths, quick, jobs, refpack=None):
-    cases_dir = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
+    cases_dir = os.path.join(ROOT, "tests", "compiler", "asm_cases")
     cases = sorted(glob.glob(os.path.join(cases_dir, "*.py")))
     total_all = len(cases)
     picked = subset(cases, 48) if quick else cases
@@ -252,7 +252,7 @@ def part_canonical(paths, quick, jobs, refpack=None):
 
 
 def part_canonical_o2(paths, quick, jobs, refpack=None):
-    cases_dir = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
+    cases_dir = os.path.join(ROOT, "tests", "compiler", "asm_cases")
     cases = sorted(glob.glob(os.path.join(cases_dir, "*.py")))
     picked = subset(cases, 48) if quick else cases
     t0 = time.time()
@@ -298,8 +298,8 @@ def e2e_one(case, args, paths, tmpdir):
 
 
 def part_e2e(paths, quick, jobs):
-    e2e_dir = os.path.join(ROOT, "tests", "selfhost", "e2e_cases")
-    io_dir = os.path.join(ROOT, "tests", "selfhost", "io_cases")
+    e2e_dir = os.path.join(ROOT, "tests", "compiler", "e2e_cases")
+    io_dir = os.path.join(ROOT, "tests", "compiler", "io_cases")
     e2e = sorted(glob.glob(os.path.join(e2e_dir, "*.py")))
     io = sorted(glob.glob(os.path.join(io_dir, "*.py")))
     if quick:

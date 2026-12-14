@@ -4,7 +4,7 @@
 # 流程（与 tools/selfhost_e2e.sh 同口径，用例集独立）：
 #   1) 拼接 selfhost/{parser,asm_parse,asm_analysis,asm_emit,asm,lower_base,lower_expr,lower_stmt,pa_compiler}.py
 #      -> stage0 编译成 pa_compiler（唯一构建者；顺序契约见各拆分段文件头）。
-#   2) 对 tests/selfhost/io_cases/*.py 逐例：native 编译 -> cc 链接 -> 运行（带 <case>.args 的实参），
+#   2) 对 tests/compiler/io_cases/*.py 逐例：native 编译 -> cc 链接 -> 运行（带 <case>.args 的实参），
 #      stdout + 退出码与 CPython 3 逐字节/逐值比对；两次发射 .s 逐字节（确定性）。
 #   3) --mode=auto：canonical 拒绝时回退 native，产物 .s 与 native 逐字节相同、运行结果相同。
 #   4) --mode=canonical：R37 起 canonical 子集含 import sys / ord / chr / str 下标与切片 /
@@ -26,7 +26,7 @@ if [ -z "$PYADAMAS" ]; then
     PYADAMAS=/src/luo-proj/pyadamas/build/lead/pyadamas
   fi
 fi
-CASES=$ROOT/tests/selfhost/io_cases
+CASES=$ROOT/tests/compiler/io_cases
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-io.XXXXXX") || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
