@@ -451,21 +451,28 @@ def bce_shape_inert(m: IRModule) -> list[int]:
 # 单函数 R22 while-BCE（C++ loop_bound_bce_function 逐条对应）。
 # 返回 [changed, removed, loops]：removed = index.get → index.get.unchecked 的条数，
 # loops = 命中的候选循环数。任何一条证明缺证据就放弃该循环（保守方向 = 少改）。
+def bce_candidate(f: IRFunc) -> int:
+    # Bounds elimination needs both a supported header and a checked load.
+    # Keep the full proof below: these are necessary, not sufficient.
+    if len(f.blocks) < 3:
+        return 0
+    header: int = 0
+    load: int = 0
+    for block in f.blocks:
+        insts: list[IRInst] = block.insts
+        n: int = len(insts)
+        if n >= 3 and insts[n-1].op == "branch" and insts[n-2].op == "cmp.lt":
+            header = 1
+        for ins in insts:
+            if ins.op == "eh.begin" or ins.op == "eh.end" or ins.op == "eh.landing.pad":
+                return 0
+            if ins.op == "index.get" and len(ins.uses) >= 2:
+                load = 1
+    return header * load
+
+
 def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
     nb: int = len(f.blocks)
-    if nb < 3:
-        return [0, 0, 0]
-    # has_handlers / eh_regions：canonical IR 出现 eh.* 即含保护区（C++ 整函数跳过）。
-    bi: int = 0
-    while bi < nb:
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            op: str = insts[ii].op
-            if op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
-                return [0, 0, 0]
-            ii += 1
-        bi += 1
     cfg: tuple[list[list[int]], list[list[int]], list[int]] = bce_cfg(f)
     pred: list[list[int]] = cfg[1]
     reach: list[int] = cfg[2]
@@ -762,12 +769,20 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
 # 模块级 pass 入口（ir_run_pass 的 "bce" dispatch；返回 4 元组口径与框架一致：
 # [removed, loops, 0, changed_funcs]）。
 def opt_pass_bce(m: IRModule) -> list[int]:
+    eligible: list[int] = []
+    for fn in m.funcs:
+        eligible.append(bce_candidate(fn))
+    if 1 not in eligible:
+        return [0, 0, 0, 0]
     shape_inert: list[int] = bce_shape_inert(m)
     removed: int = 0
     loops: int = 0
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
+        if eligible[fi] == 0:
+            fi += 1
+            continue
         r: list[int] = bce_loop_bound_function(m.funcs[fi], shape_inert)
         if r[0] == 1:
             changed_funcs += 1

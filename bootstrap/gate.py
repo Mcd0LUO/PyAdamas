@@ -84,6 +84,7 @@ def options(argv):
     p.add_argument("--base", help="validate the named Git baseline; never filters the full suite")
     p.add_argument("--plan", action="store_true")
     p.add_argument("--history-dir", type=Path, help="use prior coverage times for work order (default: build directory)")
+    p.add_argument("--linker", choices=["lld"], help="use ld.lld only for the two program-test lanes")
     p.add_argument("--integrated-as", action="store_true", help="use Clang integrated assembler in L5 proof")
     proof = p.add_mutually_exclusive_group()
     proof.add_argument("--units", action="store_true", help="explicit production proof instead of whole-L5 proof")
@@ -96,6 +97,8 @@ def options(argv):
         args.mode = "case"
     elif args.mode is None:
         args.mode = "merge" if args.merge or explicit_proof else "smoke"
+    if args.linker and args.mode in ("dev", "fixedpoint"):
+        p.error("--linker requires program tests")
     if args.mode == "dev" and (args.no_build or args.merge):
         p.error("--dev only builds; do not combine with --merge or --no-build")
     if args.mode == "full":
@@ -170,6 +173,8 @@ def tasks(args, directory):
         flags = ["--subset", mode]
     if args.case:
         flags = [item for name in args.case for item in ("--case", name)]
+    if args.linker:
+        flags.extend(["--linker", args.linker])
     if census:
         oracle = min(n, max(1, min(8, remaining//4)))
         yield Lane("oracle", oracle, (py, "bootstrap/check_cases.py", directory, str(oracle)))
@@ -240,6 +245,8 @@ def check_report(task, report, candidate, runtime, mode):
     else:
         if report["seed_sha256"] != candidate or report["rt_sha256"] != runtime or report["failures"]:
             raise ValueError("inconsistent candidate or failed cases")
+        if "--linker" in task.command and report.get("linker") != "lld":
+            raise ValueError("missing LLD selection in corpus report")
         if report["opt"] != int(task.name[1]):
             raise ValueError("wrong optimization level")
         if mode in ("merge", "light", "full"):
@@ -308,6 +315,7 @@ def verify(args, directory, lanes):
         env.pop(key, None)
     timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
     timings["requested_jobs"] = getattr(args, "requested_jobs", args.jobs)
+    timings["corpus_linker"] = args.linker or "default"
     timings["planned_generations"] = {lane.name: 1 if lane.name == "selfbuild" else 3
                              for lane in lanes if lane.name in ("selfbuild", "units", "l5")}
     masks = lane_masks(lanes, args.jobs)

@@ -517,7 +517,7 @@ mod_total=0; mod_rej=0
 for m in $SELF_MODULES; do
   if [ "$m" = "pa_compiler" ]; then
     # pa_compiler 不是独立可编译单元（无 import 的拼接段）；保留 fail-closed 探针。
-    f=$ROOT/src/driver/pa_compiler.py
+    f=$ROOT/src/driver/compiler.py
   else
     f=$MODPROBE/$m.py
   fi

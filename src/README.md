@@ -2,6 +2,8 @@
 
 源码按 `frontend → typecheck → ir / lower → opt → backend → driver` 分区。这里的次序描述职责，**不是拼合顺序**。文件保留原分片正文与逻辑名称；相邻分片可能跨越类体或函数体，不能把它们当作可独立导入的 Python 模块。
 
+文件名不重复目录的层前缀，例如 `opt/rotate.py`、`lower/expr.py` 和 `driver/cli.py`。拼合清单和历史注释中的 `opt_rotate.py` 等是稳定逻辑 ID，不是物理路径。通过 `tools/compiler_layout.py` 统一解析；不同目录下允许同名，禁止依文件名全局搜索来决定拼合顺序。
+
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。
 - `bash tests/check_size.sh`：验证文件覆盖、分片上限、历史声明次序和签名。

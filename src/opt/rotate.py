@@ -56,70 +56,37 @@ def rot_is_generator(f: IRFunc) -> int:
         bi += 1
     return 0
 
-
-# C++ cfg_has_cycle：Kahn 拓扑判环（空块/非终止符块顺序贯穿到下一块的口径）。
-def rot_cfg_has_cycle(f: IRFunc) -> int:
-    nb: int = len(f.blocks)
-    if nb < 2:
-        return 0
-    indeg: list[int] = ir_zero_list(nb)
-    succ1: list[int] = ir_minus_list(nb)
-    succ2: list[int] = ir_minus_list(nb)
+# Decode terminators once per immutable CFG. A successful rotation inserts
+# a latch and renumbers targets; the caller discards this entire index.
+def rot_index(f: IRFunc, nb: int) -> tuple[list[int], list[int], list[list[int]]]:
+    one: list[int] = ir_minus_list(nb)
+    two: list[int] = ir_minus_list(nb)
+    pred: list[list[int]] = []
+    for block in f.blocks:
+        pred.append([])
     b: int = 0
     while b < nb:
         insts: list[IRInst] = f.blocks[b].insts
         if len(insts) == 0:
+            # Empty blocks supply an outside predecessor but stop rot_reach.
             if b + 1 < nb:
-                rot_note_succ(succ1, succ2, indeg, nb, b, b + 1)
-            b += 1
-            continue
-        last: IRInst = insts[len(insts) - 1]
-        if last.op == "jump":
-            rot_note_succ(succ1, succ2, indeg, nb, b, ir_parse_bb(last.args))
-        elif last.op == "branch":
-            tg: list[int] = ir_inst_bb_targets(last)
-            rot_note_succ(succ1, succ2, indeg, nb, b, tg[0])
-            rot_note_succ(succ1, succ2, indeg, nb, b, tg[1])
-        elif rot_no_fall(last.op) == 0:
-            if b + 1 < nb:
-                rot_note_succ(succ1, succ2, indeg, nb, b, b + 1)
+                pred[b + 1].append(b)
+        else:
+            last: IRInst = insts[len(insts) - 1]
+            if last.op == "jump":
+                one[b] = ir_parse_bb(last.args)
+            elif last.op == "branch":
+                tg: list[int] = ir_inst_bb_targets(last)
+                one[b] = tg[0]
+                two[b] = tg[1]
+            elif rot_no_fall(last.op) == 0:
+                one[b] = b + 1
+            if one[b] >= 0 and one[b] < nb:
+                pred[one[b]].append(b)
+            if two[b] >= 0 and two[b] < nb and two[b] != one[b]:
+                pred[two[b]].append(b)
         b += 1
-    work: list[int] = []
-    b = 0
-    while b < nb:
-        if indeg[b] == 0:
-            work.append(b)
-        b += 1
-    seen: int = 0
-    while len(work) > 0:
-        b = work[len(work) - 1]
-        work.pop()
-        seen += 1
-        k: int = 0
-        while k < 2:
-            s: int = succ1[b]
-            if k == 1:
-                s = succ2[b]
-            k += 1
-            if s < 0:
-                continue
-            indeg[s] -= 1
-            if indeg[s] == 0:
-                work.append(s)
-    if seen < nb:
-        return 1
-    return 0
-
-
-def rot_note_succ(succ1: list[int], succ2: list[int], indeg: list[int], nb: int,
-                  src: int, tgt: int) -> None:
-    if tgt < 0 or tgt >= nb:
-        return
-    if succ1[src] < 0:
-        succ1[src] = tgt
-    else:
-        succ2[src] = tgt
-    indeg[tgt] += 1
+    return (one, two, pred)
 
 
 def rot_visit(reach: list[int], stack: list[int], t: int, nb: int) -> None:
@@ -127,98 +94,59 @@ def rot_visit(reach: list[int], stack: list[int], t: int, nb: int) -> None:
         reach[t] = 1
         stack.append(t)
 
-
-# 从 h 可达的块（C++ rotate_one_loop 的 DFS；空块在其中不产生边）。
-def rot_reach(f: IRFunc, h: int, nb: int) -> list[int]:
+def rot_reach(one: list[int], two: list[int], h: int, nb: int) -> list[int]:
     reach: list[int] = ir_zero_list(nb)
     reach[h] = 1
     stack: list[int] = [h]
     while len(stack) > 0:
-        b: int = stack[len(stack) - 1]
-        stack.pop()
-        if b < 0 or b >= nb:
-            continue
-        insts: list[IRInst] = f.blocks[b].insts
-        if len(insts) == 0:
-            continue
-        last: IRInst = insts[len(insts) - 1]
-        if last.op == "jump":
-            rot_visit(reach, stack, ir_parse_bb(last.args), nb)
-        elif last.op == "branch":
-            tg: list[int] = ir_inst_bb_targets(last)
-            rot_visit(reach, stack, tg[0], nb)
-            rot_visit(reach, stack, tg[1], nb)
-        elif rot_no_fall(last.op) == 0:
-            rot_visit(reach, stack, b + 1, nb)
+        b: int = stack.pop()
+        rot_visit(reach, stack, one[b], nb)
+        rot_visit(reach, stack, two[b], nb)
     return reach
 
 
-# 头块必须有循环外的前驱（真正的入口边）；否则它只是上一轮旋转加出来的 latch。
-def rot_has_outside_pred(f: IRFunc, h: int, reach: list[int], nb: int) -> int:
-    b: int = 0
-    while b < nb:
-        if reach[b] == 1:
-            b += 1
-            continue
-        insts: list[IRInst] = f.blocks[b].insts
-        if len(insts) == 0:
-            if b + 1 == h:
-                return 1
-            b += 1
-            continue
-        last: IRInst = insts[len(insts) - 1]
-        if last.op == "jump":
-            if ir_parse_bb(last.args) == h:
-                return 1
-        elif last.op == "branch":
-            tg: list[int] = ir_inst_bb_targets(last)
-            if tg[0] == h or tg[1] == h:
-                return 1
-        elif rot_no_fall(last.op) == 0:
-            if b + 1 == h:
-                return 1
-        b += 1
-    return 0
-
-
-# 唯一回边：返回 B（循环体内唯一以 jump 头块结尾的块）；-1 = 没有，-2 = 多条。
-def rot_find_backedge(f: IRFunc, h: int, reach: list[int], nb: int) -> int:
-    B: int = -1
-    b: int = 0
-    while b < nb:
-        if b != h and reach[b] == 1:
+def rot_backedge(f: IRFunc, h: int, incoming: list[int], reach: list[int], relaxed: int) -> int:
+    latch: int = -1
+    outside: int = 0
+    for b in incoming:
+        if reach[b] == 0:
+            outside = 1
+        elif b != h:
             insts: list[IRInst] = f.blocks[b].insts
-            if len(insts) > 0:
-                last: IRInst = insts[len(insts) - 1]
-                if last.op == "jump" and ir_parse_bb(last.args) == h:
-                    if B >= 0:
-                        return -2
-                    B = b
-        b += 1
-    return B
+            if len(insts) > 0 and insts[len(insts)-1].op == "jump":
+                if latch >= 0:
+                    return -1
+                latch = b
+            elif relaxed == 1:
+                return -1
+    if outside == 0:
+        return -1
+    # Preserve the relaxed policy: a reachable jump immediately before
+    # the header counts as another entry even if it targets another block.
+    if relaxed == 1 and reach[h-1] == 1:
+        prev: list[IRInst] = f.blocks[h-1].insts
+        if len(prev) > 0 and prev[len(prev)-1].op == "jump":
+            return -1
+    return latch
 
 
-# 头块里 cmp 之前定义的 vreg 不能在别的块被使用（clone 版只在入口执行一次）。
 def rot_external_use(f: IRFunc, h: int, hi: list[IRInst], nb: int) -> int:
+    # Test all local definitions against a single walk of external uses.
+    defs: dict[int, int] = {}
     k: int = 0
     while k + 1 < len(hi):
         dv: int = hi[k].dst
         if dv >= 0:
-            b: int = 0
-            while b < nb:
-                if b != h:
-                    insts: list[IRInst] = f.blocks[b].insts
-                    ii: int = 0
-                    while ii < len(insts):
-                        ud: list[int] = insts[ii].uses
-                        j: int = 0
-                        while j < len(ud):
-                            if ud[j] == dv:
-                                return 1
-                            j += 1
-                        ii += 1
-                b += 1
+            defs[dv] = 1
         k += 1
+    b: int = 0
+    while b < nb:
+        if b != h:
+            for inst in f.blocks[b].insts:
+                for use in inst.uses:
+                    if use in defs:
+                        return 1
+        b += 1
     return 0
 
 
@@ -280,6 +208,7 @@ def rot_bump_inst(ins: IRInst, at: int) -> None:
 # C++ rotate_one_loop：找到一个可旋转循环就变换并返回 1（一次只转一个循环）。
 def rot_one_loop(f: IRFunc, relaxed: int) -> int:
     nb: int = len(f.blocks)
+    (one, two, pred) = rot_index(f, nb)
     h: int = 1
     while h < nb:
         ho: int = h
@@ -298,61 +227,41 @@ def rot_one_loop(f: IRFunc, relaxed: int) -> int:
             continue
         if cmp.dst != cond:
             continue
-        # 从头块可达的块才算循环体；前置块也有「jump 头块」，那是入口边。
-        reach: list[int] = rot_reach(f, ho, nb)
-        if rot_has_outside_pred(f, ho, reach, nb) == 0:
+        # A loop must have distinct outside and backedge predecessors.
+        if len(pred[ho]) < 2:
             continue
-        B: int = rot_find_backedge(f, ho, reach, nb)
+        has_jump: int = 0
+        for src in pred[ho]:
+            tail: list[IRInst] = f.blocks[src].insts
+            if len(tail) > 0 and tail[len(tail)-1].op == "jump":
+                has_jump = 1
+                break
+        if has_jump == 0:
+            continue
+        reach: list[int] = rot_reach(one, two, ho, nb)
+        B: int = rot_backedge(f, ho, pred[ho], reach, relaxed)
         if B < 0:
             continue
-        tg: list[int] = ir_inst_bb_targets(br)
         if relaxed == 0:
             # 旧形状：头块两个后继里必须有一个就是回边块 B（单块循环体 while）。
             E: int = -1
-            if tg[0] == B:
-                E = tg[1]
-            elif tg[1] == B:
-                E = tg[0]
+            if one[ho] == B:
+                E = two[ho]
+            elif two[ho] == B:
+                E = one[ho]
             else:
                 continue
             if E == ho or E == B:
                 continue
         else:
             # 通用形状：后继不能是头块自己；循环体内除唯一回边外不能再有其它边进头块。
-            if tg[0] == ho or tg[1] == ho:
-                continue
-            if rot_other_entry(f, ho, reach, nb) == 1:
+            if one[ho] == ho or two[ho] == ho:
                 continue
         # 头块 cmp 之前定义的 vreg 不能在别的块被使用。
         if rot_external_use(f, ho, hi, nb) == 1:
             continue
         rot_apply_latch(f, ho, B, hi, nb)
         return 1
-    return 0
-
-
-# 通用形状的「其它入口边」判据（C++ other_entry：continue 直接跳头块/顺序贯穿都算）。
-def rot_other_entry(f: IRFunc, h: int, reach: list[int], nb: int) -> int:
-    b: int = 0
-    while b < nb:
-        if b == h or reach[b] == 0:
-            b += 1
-            continue
-        insts: list[IRInst] = f.blocks[b].insts
-        if len(insts) == 0:
-            if b + 1 == h:
-                return 1
-            b += 1
-            continue
-        last: IRInst = insts[len(insts) - 1]
-        if last.op == "branch":
-            tg: list[int] = ir_inst_bb_targets(last)
-            if tg[0] == h or tg[1] == h:
-                return 1
-        elif rot_no_fall(last.op) == 0:
-            if b + 1 == h:
-                return 1
-        b += 1
     return 0
 
 
@@ -410,7 +319,7 @@ def rot_function(f: IRFunc, relaxed: int) -> int:
         return 0
     if rot_is_generator(f) == 1:
         return 0
-    if rot_cfg_has_cycle(f) == 0:
+    if len(f.blocks) < 2:
         return 0
     any: int = 0
     i: int = 0

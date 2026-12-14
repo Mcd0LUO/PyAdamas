@@ -58,6 +58,50 @@ class CodegenTests(unittest.TestCase):
         self.env = dict(build.environment(COMPILER.parent), PYADAMAS_CODEGEN_TRACE="1",
                         CANON_IR_TEXT="1")
 
+    def test_lld_is_link_only(self):
+        self.src.write_text("print(42)\n")
+        exe = self.root / "program"
+        cmd = [COMPILER, "build", "-O0", "-o", exe, self.src]
+        bad = subprocess.run(cmd, env=dict(self.env, PYADAMAS_LINKER="unknown"),
+                             cwd=self.root, capture_output=True, timeout=30)
+        self.assertEqual(bad.returncode, 2)
+        self.assertNotIn(b"assembler failed", bad.stderr)
+        self.assertFalse(exe.exists())
+        if not shutil.which("ld.lld"):
+            return
+        shim = self.root / "cc-check"
+        shim.write_text("#!/bin/sh\nset -eu\nprintf '%s\\n' \"$@\" > flags\nexec cc \"$@\"\n")
+        shim.chmod(0o755)
+        env = dict(self.env, PYADAMAS_LINKER="lld", PYADAMAS_CC=str(shim))
+        subprocess.run(cmd, env=env, cwd=self.root, check=True, timeout=30)
+        flags = (self.root / "flags").read_text().splitlines()
+        self.assertIn("-fuse-ld=lld", flags)
+        self.assertIn("-Wl,--threads=1", flags)
+        self.assertEqual(subprocess.check_output([exe], timeout=20), b"42\n")
+        # A trivial binary can work even if LLD lays out the LSDA below text.
+        src = build.ROOT / "tests/run/122_gen_throw.py"
+        subprocess.run([*cmd[:-1], src], env=env, cwd=self.root, check=True, timeout=30)
+        self.assertEqual(subprocess.check_output([exe], timeout=20),
+                         subprocess.check_output([sys.executable, src], timeout=20))
+
+    def test_loop_cfg_after_multiple_edits(self):
+        # More than one dominator word; multiple latches, an early exit and
+        # a no-loop follower. Repeated rotations must discard stale edges.
+        body = "".join(f"        if i == {n}:\n            result += {n}\n" for n in range(70))
+        self.src.write_text(
+            "def calc(n: int) -> int:\n    result: int = 0\n    i: int = 0\n"
+            "    while i < n:\n        i += 1\n        if i % 5 == 0:\n            continue\n" + body +
+            "        j: int = 0\n        while j < 3:\n            result += n * 3 + j\n"
+            "            j += 1\n            if i == 3:\n                break\n"
+            "    for k in range(n):\n        result += k * 2\n    return result\n"
+            "def after(x: int) -> int:\n    return x + 1\nprint(after(calc(80)), calc(0))\n")
+        expected = subprocess.check_output([sys.executable, self.src], timeout=15)
+        for level in ("-O0", "-O2"):
+            exe = self.root / ("program" + level)
+            subprocess.run([COMPILER, "build", level, "-o", exe, self.src], env=self.env,
+                           cwd=self.root, check=True, timeout=60, capture_output=True)
+            self.assertEqual(subprocess.check_output([exe], timeout=20), expected)
+
     def test_resident_isolation_and_recovery(self):
         # A failed request, an imported module and an O2 build must not
         # affect the next O0 program. Each result is checked against exec.

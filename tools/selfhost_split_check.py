@@ -231,7 +231,9 @@ POST_SPLIT_EDITS = {
               "R97: 按顶层声明并行词法和语法分析、顺序恢复语法树",
               "0bb58cefa28f7b52",
               "R100: 隔离常驻构建与逐请求状态返回",
-              "5721064ac931e1e7"),
+              "5721064ac931e1e7",
+              "R101: 可选的最终 LLD 链接（不影响汇编参数）",
+              "aa4979a2aefbb312"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"

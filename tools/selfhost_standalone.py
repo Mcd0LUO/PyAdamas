@@ -423,6 +423,10 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
     (work / "README.md").symlink_to(ROOT / "README.md")
     # The checked-in expect blocks follow run_tests.sh (2>&1), including shutdown errors.
     fixed = golden or src.name in REQUIRED or src in EXTRA
+    # Linker selection is a build setting, not an input to the tested program.
+    if "PYADAMAS_LINKER" in env:
+        env = env.copy()
+        env.pop("PYADAMAS_LINKER")
     with execution_guard(src, timing_cpu):
         rc, out, err, _, truncated, timed = matrix.run_prog(
             str(exe), str(work), env, 20, merge_stderr=fixed)
@@ -478,6 +482,7 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     ap.add_argument("--json", type=Path)
     ap.add_argument("--history", type=Path, help="prior successful same-opt report for ordering only")
     ap.add_argument("--opt", type=int, choices=(0, 2), default=2)
+    ap.add_argument("--linker", choices=["lld"])
     ap.add_argument("--all", action="store_true", help="include full tests/run coverage census")
     ap.add_argument("--require-all", action="store_true", help="fail on unsupported tests/run cases too")
     ap.add_argument("--fingerprint", action="store_true")
@@ -500,6 +505,10 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     with tempfile.TemporaryDirectory(prefix="pa-independent-") as td:
         pkg = Path(td).resolve()
         env = install(pkg, args.seed, args.rt_o)
+        if args.linker:
+            if not shutil.which("ld.lld", path=env.get("PATH")):
+                ap.error("--linker lld requires ld.lld in PATH")
+            env["PYADAMAS_LINKER"] = args.linker
         order, strategy = schedule_cases(cases, args.opt, args.history, args.jobs)
         queue = deque(order)
         print(f"O{args.opt} schedule={strategy} cases={len(order)}", flush=True)
@@ -534,7 +543,7 @@ def main(argv=None, *, slots=None, timing_cpu=None):
                     failures += 1
                     print(f"FAIL {src.name} {lane} {entry['state']} rc={entry['rc']} {entry['detail']}", flush=True)
     rows = [completed[src] for src in cases]
-    report = dict(opt=args.opt, schedule=strategy, cases=rows, failures=failures, fingerprint=fingerprint(),
+    report = dict(opt=args.opt, schedule=strategy, linker=args.linker or "default", cases=rows, failures=failures, fingerprint=fingerprint(),
                   seed_sha256=hashlib.sha256(args.seed.read_bytes()).hexdigest(),
                   rt_sha256=hashlib.sha256(args.rt_o.read_bytes()).hexdigest())
     by_name = {row["file"]: row for row in rows}

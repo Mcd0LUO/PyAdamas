@@ -144,6 +144,7 @@ def cli_help_lines() -> list[str]:
         "  PYADAMAS_RT_O / PYADAMAS_RT_ASAN_O  运行时对象（rt.o / rt_asan.o）路径；缺省找编译器同目录",
         "  PYADAMAS_AS / PYADAMAS_CC           汇编器/链接器命令（缺省 as / cc）",
         "  PYADAMAS_CC_FLAGS                   as/cc 共用的额外 flag（与 C++ 驱动同义）",
+        "  PYADAMAS_LINKER=lld                仅最终链接使用 PATH 中的 ld.lld（单线程；默认由 cc 决定）",
         "  PYADAMAS_CODEGEN_JOBS               Linux 单体 -O0 后端进程数（1–8，默认 1）",
         "  PYADAMAS_PARALLEL_PARSE=1           大文件并行词法和语法分析（共享进程预算）",
         "  PYADAMAS_PARALLEL_LOWER=1           并行降级大型模块的独立函数和方法（复用进程预算）",
@@ -286,7 +287,7 @@ def cli_assemble(sp: str, op: str) -> int:
     return 0
 
 
-def cli_link(objs: list[str], out: str, rt: str, asan: int) -> int:
+def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
     # 与 src/driver/build.cpp link_program 的 cc 回退路径同口径（direct-ld 是
     # stage0 的启动开销优化；自举前端先只走 cc，产物语义不变）。
     # R73：objs = 入口 .o + 模块 .o 列表（模块编译链，见 cli_module_objects）。
@@ -309,9 +310,28 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int) -> int:
     for lib in CABI_LINKS:
         if lib[0:2] == "-l":
             ob += " " + cli_shq(lib)
+    # Keep compiler driver startup files, ABI flags and runtime libraries.
+    # Do not send linker-only options to assembly or the module cache.
+    linker: str = cli_env("PYADAMAS_LINKER")
+    link_flags: str = ""
+    if linker != "":
+        if linker != "lld" or cli_cc_flags().find("-fuse-ld=") >= 0:
+            cli_err("PYADAMAS_LINKER expects lld and no conflicting -fuse-ld flag")
+            return 2
+        # Current rt_personality bounds its reverse TType lookup by the
+        # function start. LLD normally puts the LSDA before text; place the
+        # read-only exception table after text, as in the GNU default layout.
+        layout: str = td + "/exceptions.ld"
+        script = open(layout, "w")
+        script.write("SECTIONS { .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) } }" + CLI_NL)
+        script.write("INSERT AFTER .text;" + CLI_NL)
+        script.close()
+        link_flags = " -fuse-ld=lld -Wl,--threads=1 -Xlinker -T -Xlinker " + cli_shq(layout)
     cmd: str = (cli_cc_cmd() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
-                cli_cc_flags() + ob + " " + cli_shq(rt) + " -ldl -lm -lpthread")
+                cli_cc_flags() + link_flags + ob + " " + cli_shq(rt) + " -ldl -lm -lpthread")
     w: int = os.system(cmd)
+    if linker == "lld":
+        cli_rm(layout)
     if w != 0:
         cli_err("link failed" + CLI_NL + "       command: " + cmd)
         return 1
@@ -383,7 +403,7 @@ def cli_do_build(src: str, out: str, asan: int, td: str) -> int:
         while i < len(objs):
             all_objs.append(objs[i])
             i += 1
-        rc = cli_link(all_objs, out, rt, asan)
+        rc = cli_link(all_objs, out, rt, asan, td)
     return rc
 
 

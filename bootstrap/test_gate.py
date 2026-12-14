@@ -91,6 +91,19 @@ class GateTests(unittest.TestCase):
     def plan(*flags):
         return {x.name:x for x in gate.tasks(gate.options(list(flags)), Path("b"))}
 
+    def test_directory_names_and_linker_scope(self):
+        import compiler_layout as layout
+        for logical, rel in [("opt_rotate.py", "opt/rotate.py"), ("lower_expr.py", "lower/expr.py"),
+                             ("tc_expr.py", "typecheck/expr.py"), ("asm_emit.py", "backend/emit.py"),
+                             ("ir_model.py", "ir/model.py"), ("pc_cli.py", "driver/cli.py"),
+                             ("parser_atom.py", "frontend/atom.py"), ("opt_and.py", "opt/and_chain.py")]:
+            self.assertEqual(Path(layout.source_path(logical)), layout.SRC / rel)
+            self.assertTrue((layout.SRC / rel).is_file())
+        plan = self.plan("--merge", "--linker", "lld")
+        self.assertEqual({k for k,t in plan.items() if "--linker" in t.command}, {"O0", "O2"})
+        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            gate.options(["--dev", "--linker", "lld"])
+
     def test_build_scope(self):
         for mode in ("dev", "micro", "case"):
             self.assertEqual(gate.build_targets(mode), ["compiler"])
