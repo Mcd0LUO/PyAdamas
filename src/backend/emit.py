@@ -3,10 +3,7 @@
 # 顺序契约：asm_emit_alu.py → asm_emit.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-    if aty == "u64":
-        emit1(st, CMP_SETCC_U[ins.ival], "%al")
-    else:
-        emit1(st, CMP_SETCC[ins.ival], "%al")
+    emit1(st, CMP_SETCC_U[ins.ival] if aty == "u64" else CMP_SETCC[ins.ival], "%al")
     emit2(st, "movzbq", "%al", "%rax")
     move_to(st, d, "%rax")
 

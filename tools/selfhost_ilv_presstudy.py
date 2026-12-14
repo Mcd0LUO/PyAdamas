@@ -30,7 +30,7 @@
 #   python3 tools/selfhost_ilv_presstudy.py --oracle PATH         # 用已构建 oracle
 #   python3 tools/selfhost_ilv_presstudy.py --no-build --corpus   # 只看命中（含 tests/run 739）
 # 退出码：0 数据齐全；1 口径判定失败（前置链不等 / A-B stdout 不一致）；2 环境错误。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -222,12 +222,7 @@ def collect_cases(corpus):
 
 
 def exec_ref_modules():
-    ns = {}
-    for f in ['ir_model.py', 'opt_fold.py', 'opt_licm.py', 'opt_bce.py']:
-        path = source_path(f)
-        with open(path, 'r', encoding='utf-8') as fh:
-            exec(compile(fh.read(), f, 'exec'), ns)
-    return ns
+    return load_ir_reference(['opt_fold.py', 'opt_licm.py', 'opt_bce.py'])
 
 
 def scan(oracle, label, files, jobs):

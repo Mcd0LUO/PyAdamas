@@ -867,19 +867,8 @@ def op_bin_tok_of(member: str) -> str:
 
 
 def op_cmp_label_of(member: str) -> str:
-    if member == "eq":
-        return "=="
-    if member == "ne":
-        return "!="
-    if member == "lt":
-        return "<"
-    if member == "le":
-        return "<="
-    if member == "gt":
-        return ">"
-    if member == "ge":
-        return ">="
-    return ""
+    i: int = relation_kind(member)
+    return RELATIONS[i].token if i >= 0 else ""
 
 
 def operator_special_member(nm: str) -> int:

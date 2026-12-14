@@ -284,12 +284,6 @@ def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
             i += 1
     return nbits
 
-# stage0 backend/core.h CMP 算子反条件表（CmpKind 顺序 Lt/Le/Gt/Ge/Eq/Ne，
-# 与 asm_emit_alu.py 的 CMP_JCC/CMP_JCC_U 同序）。
-CMP_JCC_INV: list[str] = ["jge", "jg", "jle", "jl", "jne", "je"]
-CMP_JCC_INV_U: list[str] = ["jae", "ja", "jbe", "jb", "jne", "je"]
-
-
 def opt2_on() -> int:
     return ASM_OPT2[0]
 
@@ -325,22 +319,11 @@ def next_block_is(f: Func, tgt: int) -> int:
 def o2_emit_cmp_branch_int(st: EmitState, f: Func, br: Inst, is_u64: int, ival: int) -> None:
     # stage0 -O2 落点省跳（backend/fuse.cpp gen_cmp_branch 末段）。
     if next_block_is(f, br.tgt) == 1:
-        if is_u64 == 1:
-            emit1(st, CMP_JCC_INV_U[ival], block_label(f.idx, br.tgt2))
-        else:
-            emit1(st, CMP_JCC_INV[ival], block_label(f.idx, br.tgt2))
+        emit1(st, CMP_INV_U[ival] if is_u64 == 1 else CMP_INV[ival], block_label(f.idx, br.tgt2))
         return
-    if next_block_is(f, br.tgt2) == 1:
-        if is_u64 == 1:
-            emit1(st, CMP_JCC_U[ival], block_label(f.idx, br.tgt))
-        else:
-            emit1(st, CMP_JCC[ival], block_label(f.idx, br.tgt))
-        return
-    if is_u64 == 1:
-        emit1(st, CMP_JCC_U[ival], block_label(f.idx, br.tgt))
-    else:
-        emit1(st, CMP_JCC[ival], block_label(f.idx, br.tgt))
-    emit1(st, "jmp", block_label(f.idx, br.tgt2))
+    emit1(st, CMP_JCC_U[ival] if is_u64 == 1 else CMP_JCC[ival], block_label(f.idx, br.tgt))
+    if next_block_is(f, br.tgt2) == 0:
+        emit1(st, "jmp", block_label(f.idx, br.tgt2))
 
 
 def o2_emit_cmp_branch_fp_tail(st: EmitState, f: Func, br: Inst, kind: int,

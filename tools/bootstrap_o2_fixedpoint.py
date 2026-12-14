@@ -10,7 +10,7 @@ B2 的 asm pa_dict_try_get 已由 R60 m2-dictasm 修复）。本脚本只改 too
 命名（P1b/P2b 与 bfp2 的 P1/P2 区分开）：
   stage0     C++ -O2 编译器（默认 build/lead/pyadamas，只读）
   L5         tools/selfhost_splice.py gen 生成的自举编译器拼合件（生产 shape，含 -O2 driver 入口）
-  L5_safe    同 L5，另把 PIPE_PA 的 #11 dict_bump / #12+#15 dict_tryget 三槽置空
+  L5_safe    同 L5，另把 PIPE_SLOTS 的 #11 dict_bump / #12+#15 dict_tryget 三槽置空
              （27 pass 可发射控制链；只作 safe 链回归对照，不是 full 口径）
   P1b        stage0 build -O2 L5            —— 生产二进制候选（= prodbin 的 pa_bin）
   P1b_safe   stage0 build -O2 L5_safe       —— safe 控制链的 P1b 参考
@@ -44,6 +44,7 @@ B2 的 asm pa_dict_try_get 已由 R60 m2-dictasm 修复）。本脚本只改 too
   快速回归：--no-build-det（省 1 次构建）或不带 --det-full（G3 用小用例口径）。
 """
 import argparse
+import ast
 import glob
 import json
 import os
@@ -70,10 +71,37 @@ TIME_BIN = "/usr/bin/time"
 O2_FLAG = "--opt-level=2"
 O2_EXTRA = "--opt-report"
 # safe 控制链只关 3 个 dict 融合槽（#11/#12/#15）的 PIPE 文本锚点（生产 L5 上的确定性替换）。
-PIPE_ANCHOR1 = '    "forward_global_loads", "dict_bump", "dict_tryget",'
-PIPE_REPL1 = '    "forward_global_loads", "", "",'
-PIPE_ANCHOR2 = '    "ifconv", "gpromote", "dict_tryget",'
-PIPE_REPL2 = '    "ifconv", "gpromote", "",'
+SAFE_PASSES = {"fuse_dict_bump": "dict_bump",
+               "fuse_dict_tryget": "dict_tryget",
+               "fuse_dict_tryget#2": "dict_tryget"}
+
+
+def disable_dict_slots(data):
+    """Edit only implementation literals; validate the named reference slots."""
+    # The complete L5 driver is large. Parse just the declaration, not the
+    # rest of the compiler, and leave all unrelated bytes untouched.
+    start = data.find(b"PIPE_SLOTS:")
+    if start < 0 or data.count(b"PIPE_SLOTS:") != 1:
+        raise SystemExit("expected one PIPE_SLOTS declaration")
+    end = data.find(b"\n]", start)
+    if end < 0:
+        raise SystemExit("unterminated PIPE_SLOTS declaration")
+    lines = data[start:end+2].splitlines(keepends=True)
+    node = ast.parse(b"".join(lines)).body[0]
+    seen = set()
+    for slot in node.value.elts:
+        ref, impl, _gate = slot.args
+        name = ast.literal_eval(ref)
+        if name not in SAFE_PASSES:
+            continue
+        if name in seen or ast.literal_eval(impl) != SAFE_PASSES[name] or impl.lineno != impl.end_lineno:
+            raise SystemExit(f"inconsistent dictionary slot {name}")
+        seen.add(name)
+        line = lines[impl.lineno-1]
+        lines[impl.lineno-1] = line[:impl.col_offset] + b'""' + line[impl.end_col_offset:]
+    if seen != SAFE_PASSES.keys():
+        raise SystemExit("incomplete dictionary slot set")
+    return data[:start] + b"".join(lines) + data[end+2:]
 
 
 def say(msg=""):
@@ -251,12 +279,7 @@ def make_safe_cap(wp):
         if n != 1:
             raise SystemExit("[gen] L5 缺生产 -O2 driver 入口（R61 B1）：" + what
                              + " count=" + str(n) + "（tools/selfhost_splice.py full driver 变更？）")
-    n1 = data.count(PIPE_ANCHOR1.encode("utf-8"))
-    n2 = data.count(PIPE_ANCHOR2.encode("utf-8"))
-    if n1 != 1 or n2 != 1:
-        raise SystemExit("safe-cap PIPE anchor count=" + str(n1) + "/" + str(n2))
-    safe = data.replace(PIPE_ANCHOR1.encode("utf-8"), PIPE_REPL1.encode("utf-8"))
-    safe = safe.replace(PIPE_ANCHOR2.encode("utf-8"), PIPE_REPL2.encode("utf-8"))
+    safe = disable_dict_slots(data)
     pb.write_bytes(wp["l5safe"], safe)
     meta = dict(
         source=pb.file_meta(wp["l5"]),
@@ -264,8 +287,7 @@ def make_safe_cap(wp):
         delta_safe=len(safe) - len(data),
         production_driver=dict(scan_emit_flags=data.count(b"def scan_emit_flags("),
                                opt_cli_parse=data.count(b"elif opt_cli_parse(a) == 1:")),
-        patch=dict(pipe_slots_cleared=3,
-                   pipe_anchor1=PIPE_ANCHOR1.strip(), pipe_anchor2=PIPE_ANCHOR2.strip()),
+        patch=dict(pipe_slots_cleared=len(SAFE_PASSES), slots=SAFE_PASSES),
     )
     say("[gen] L5（生产入口）: " + str(meta["source"]["bytes"]) + "B sha256="
         + meta["source"]["sha256"][:16] + "；safe 控制链: " + str(meta["safe"]["bytes"]) + "B (+"

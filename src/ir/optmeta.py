@@ -1,16 +1,3 @@
-def ir_run_pipeline(m: IRModule) -> list[int]:
-    acc: list[int] = ir_zero_list(4)
-    i: int = 0
-    while i < len(IR_PASS_ORDER):
-        r: list[int] = ir_run_pass(m, IR_PASS_ORDER[i])
-        k: int = 0
-        while k < 4:
-            acc[k] += r[k]
-            k += 1
-        i += 1
-    return acc
-
-
 def ir_stats_text(name: str, st: list[int]) -> str:
     return ("opt=" + name + " folded=" + str(st[0]) + " branch_folded=" + str(st[1]) +
             " deleted=" + str(st[2]) + " changed_funcs=" + str(st[3]))

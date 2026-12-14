@@ -1,92 +1,48 @@
-# ── R56 optpipe：pa 侧 -O2 管线框架（pass 顺序表 / 注册 / 报告 / fail-closed）──
-#
-# 目标（docs/arch/120-selfhost-replace-cpp-plan.md M2）：C++ 生产 -O2 的 pass 顺序由
-# src/opt/opt.cpp 的 PASS ORDER CONTRACT（PASS-ORDER-BEGIN/END 注释块，tools/check_pass_order.py
-# 校验）固定；pa 要逐字节复现 stage0 -O2，就必须按**同一相对顺序**执行同一批 pass。
-# 本文件把该契约落成 pa 侧唯一顺序表 + 管线驱动：
-#
-#   PIPE_SLOT   C++ 槽号（1..N，与 opt.cpp 注释表一一对应；重复调度各占一槽）
-#   PIPE_CPP    该槽在 C++ 侧的名字（注释表 / opt_stats 名）
-#   PIPE_PA     该槽对应的 pa pass 名（"" = 尚未移植，M2 缺口）
-#   PIPE_GATE   该槽的门控说明（默认开/默认关/loop_opt 位/opt-in env；"" = 无条件）
-#
-# 执行语义：
-#   * 管线 = 按 PIPE_SLOT 升序执行 PIPE_PA 非空的槽（C++ 相对顺序不变）；未移植槽
-#     **跳过并记录**（opt_pipe_missing），不会静默假装 -O2 完整。
-#   * 门控默认关的槽（tailr1 / inline_tuple_load / devirt 族）在 pa 侧没有对应 pass
-#     时不需要实现——默认产物不含它们；标 "default-off" 便于 M2 对账。
-#   * fail-closed：未知 pass 名 / 未注册 pass / pass 抛 ValueError 一律向上传播，
-#     pa_compiler 捕获后 exit 2（不产出 .s），绝不静默跳过。
-#   * `--opt-strict`：若本次管线仍缺任何**默认开**的 C++ 槽则直接报错退出（M2 判据
-#     未达成时不允许把 pa --opt-level=2 当成 stage0 -O2 的等价物）。
-#
-# 与旧 `--opt=all` 的关系：all 保留 R44-R50 的 5-pass 旧语义
-# （fold -> inline -> licm -> ilv -> bce），避免旧 harness（licm/bce/ilv/inline check）
-# 的 --opt=all 判据漂移；新管线走 --opt=pipe / --opt-level=2。
-#
-# 拼接顺序（tools/selfhost_manifest.py 的 opt 组）：放在 opt_inline.py 之后、pc 之前；
-# 运行时函数在整模块加载后才被 pa_compiler 调用（依赖 opt_*.py 的 pass 函数与 ir_model API）。
+# One row per historical slot. A tilde denotes work covered by a different
+# pass; an empty implementation is a real gap, not a no-op. Gate labels
+# affect strict gap diagnostics, not the order of implemented passes.
+class PipelineSlot:
+    def __init__(self, reference: str, implementation: str, gate: str) -> None:
+        self.reference: str = reference
+        self.implementation: str = implementation
+        self.gate: str = gate
 
-# 统计口径：每 pass 返回 list，**最后一元素 = changed_funcs**（fold/inline/licm/ilv/bce/
-# ifconv 六者统一）；管线只消费最后一元素与指令数增量。
 
-# C++ PASS ORDER CONTRACT 的完整槽位表（src/opt/opt.cpp 注释表 R55 版；34 槽 =
-# R54 的 33 槽 + R55 在 #28 追加的 parity_fuse）。
-# 每槽三元组 (cpp_name, pa_name, gate)。
-PIPE_CPP: list[str] = [
-    "inline#1", "rewrite_direct_calls", "inline#2", "tailr1", "self_unroll",
-    "exc_direct", "licm", "forward_slot_loads#1", "unroll_const_loops",
-    "forward_global_loads", "fuse_dict_bump", "fuse_dict_tryget",
-    "if_convert_accumulators#1", "promote_globals_in_loops", "fuse_dict_tryget#2",
-    "if_convert_accumulators#2", "version_bounds_function",
-    "rotate_loops_function#1", "forward_slot_loads#2", "cse#1",
-    "dedup_block_loads", "cse#2", "thread_jump_blocks", "version_bounds_affine",
-    "loop_bound_bce", "rotate_loops_function#2", "rc_redundant_pairs",
-    "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide",
-    "inline_tuple_load", "list_data_ptr", "and_chain", "arg_hoist",
-]
-
-# pa 侧对应 pass 名："" = M2 缺口；"~name" = 已被前一槽的 pa pass 覆盖（不重复调用）。
-# 说明：inline 覆盖 C++ #1/#2/#3 三段（opt_inline.py 的内部链与受控链 oracle 'n' 同口径，
-#       所以 #2/#3 标 ~inline）；bce 目前只覆盖 C++ #25 的 R22 while-BCE 子遍
-#       （dual_iv/shift 变体未移植）；ilv 对应 C++ #24 version_bounds_affine
-#       （canonical 语料命中 0，但顺序位保留）。
-# R57 T-OPT：新增 forward_slot_loads（#8/#19 两次调度）与 forward_global_loads（#10）。
-# R57c T-OPT：新增 rc_redundant_pairs（#27）与 rc_immortal_elide（#30，含 rc_mark_elide）。
-# 默认 -O2 产物口径（C++ 默认：SLOT_COPY/WIDE 开、SLOT_XBLOCK 关）。
-# R57c T-OPT：rotate_loops_function #1（旧形状，BCE/ILV 之前）与 #2（通用形状，
-# BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
-# R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
-# 5 例为 inline env_slot 文本不可见既有差，R61 lower->IR 闭包形态交接后该族已消除）。
-# R59：unroll/gpromote/dict/vbounds/lptr/and/arghoist 全接通（槽位见 PIPE_CPP）。
-# R60 P0：thread_jump_blocks（槽 #23）移植（opt_jump.py）；loop_opt 门控口径按
-#         src/main.cpp:493 的 -O2 默认 loop_opt=3 修正（&1/&2 默认开、&4 默认关，见 §门控）。
-PIPE_PA: list[str] = [
-    "inline", "~inline", "~inline", "", "self_unroll",
-    "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops",
-    "forward_global_loads", "dict_bump", "dict_tryget",
-    "ifconv", "gpromote", "dict_tryget",
-    "ifconv", "vbounds",
-    "rotate_old", "forward_slot_loads", "cse",
-    "", "", "thread_jump_blocks", "ilv",
-    "bce", "rotate_relaxed", "rc_redundant_pairs",
-    "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide",
-    "", "list_data_ptr", "and_chain", "arg_hoist",
-]
-
-# 门控（默认关的槽在 pa 侧不需要实现才能对齐默认 -O2 产物）。
-# R60 口径修正：C++ -O2 默认 loop_opt = 3（src/main.cpp:493），所以 "loop_opt&1"
-# （thread_jump_blocks）与 "loop_opt&2"（version_bounds_affine / loop_bound_bce）
-# **默认开**，"loop_opt&4"（dedup_block_loads / cse#2）默认关 —— R59 文档/工具把
-# 3 个 loop_opt 槽一律当默认关是误判（docs/arch/133 §5）。
-PIPE_GATE: list[str] = [
-    "", "", "", "default-off", "",
-    "default-off", "", "", "", "",
-    "", "", "", "", "",
-    "", "", "", "", "",
-    "loop_opt&4", "loop_opt&4", "", "loop_opt&2", "loop_opt&2",
-    "", "", "", "", "",
-    "default-off", "", "", "",
+PIPE_SLOTS: list[PipelineSlot] = [
+    PipelineSlot("inline#1", "inline", ""),
+    PipelineSlot("rewrite_direct_calls", "~inline", ""),
+    PipelineSlot("inline#2", "~inline", ""),
+    PipelineSlot("tailr1", "", "default-off"),
+    PipelineSlot("self_unroll", "self_unroll", ""),
+    PipelineSlot("exc_direct", "exc_direct", "default-off"),
+    PipelineSlot("licm", "licm", ""),
+    PipelineSlot("forward_slot_loads#1", "forward_slot_loads", ""),
+    PipelineSlot("unroll_const_loops", "unroll_const_loops", ""),
+    PipelineSlot("forward_global_loads", "forward_global_loads", ""),
+    PipelineSlot("fuse_dict_bump", "dict_bump", ""),
+    PipelineSlot("fuse_dict_tryget", "dict_tryget", ""),
+    PipelineSlot("if_convert_accumulators#1", "ifconv", ""),
+    PipelineSlot("promote_globals_in_loops", "gpromote", ""),
+    PipelineSlot("fuse_dict_tryget#2", "dict_tryget", ""),
+    PipelineSlot("if_convert_accumulators#2", "ifconv", ""),
+    PipelineSlot("version_bounds_function", "vbounds", ""),
+    PipelineSlot("rotate_loops_function#1", "rotate_old", ""),
+    PipelineSlot("forward_slot_loads#2", "forward_slot_loads", ""),
+    PipelineSlot("cse#1", "cse", ""),
+    PipelineSlot("dedup_block_loads", "", "loop_opt&4"),
+    PipelineSlot("cse#2", "", "loop_opt&4"),
+    PipelineSlot("thread_jump_blocks", "thread_jump_blocks", ""),
+    PipelineSlot("version_bounds_affine", "ilv", "loop_opt&2"),
+    PipelineSlot("loop_bound_bce", "bce", "loop_opt&2"),
+    PipelineSlot("rotate_loops_function#2", "rotate_relaxed", ""),
+    PipelineSlot("rc_redundant_pairs", "rc_redundant_pairs", ""),
+    PipelineSlot("parity_fuse", "parity_fuse", ""),
+    PipelineSlot("rc_unknown_specialize", "rc_unknown_specialize", ""),
+    PipelineSlot("rc_immortal_elide", "rc_immortal_elide", ""),
+    PipelineSlot("inline_tuple_load", "", "default-off"),
+    PipelineSlot("list_data_ptr", "list_data_ptr", ""),
+    PipelineSlot("and_chain", "and_chain", ""),
+    PipelineSlot("arg_hoist", "arg_hoist", ""),
 ]
 
 # fold_dce 不在 PASS-ORDER 表里（C++ 走 opt_stats_observe，首尾各一次，见 opt.cpp 注 1）：
@@ -144,15 +100,15 @@ def opt_pipe_plan(strict: int) -> list[str]:
     plan.append("fold")
     tail_done: int = 0
     i: int = 0
-    while i < len(PIPE_CPP):
-        pa: str = PIPE_PA[i]
+    while i < len(PIPE_SLOTS):
+        pa: str = PIPE_SLOTS[i].implementation
         if pa != "" and opt_pipe_covered(pa) == 0:
             plan.append(pa)
-        elif strict == 1 and opt_pipe_gate_default_on(PIPE_GATE[i]) == 1 and pa == "":
+        elif strict == 1 and opt_pipe_gate_default_on(PIPE_SLOTS[i].gate) == 1 and pa == "":
             raise ValueError("pa -O2 管线缺 C++ 槽 #" + str(i + 1) + " " +
-                             PIPE_CPP[i] + "（--opt-strict 拒绝假装 -O2）")
+                             PIPE_SLOTS[i].reference + "（--opt-strict 拒绝假装 -O2）")
         # C++ 第二次 fold_stats() 的位置：and_chain 槽之后、arg_hoist 之前。
-        if PIPE_CPP[i] == PIPE_FOLD_TAIL_AFTER:
+        if PIPE_SLOTS[i].reference == PIPE_FOLD_TAIL_AFTER:
             plan.append("fold")
             tail_done = 1
         i += 1
@@ -166,10 +122,10 @@ def opt_pipe_plan(strict: int) -> list[str]:
 def opt_pipe_missing() -> list[str]:
     out: list[str] = []
     i: int = 0
-    while i < len(PIPE_CPP):
-        if PIPE_PA[i] == "" and opt_pipe_gate_default_on(PIPE_GATE[i]) == 1:
+    while i < len(PIPE_SLOTS):
+        if PIPE_SLOTS[i].implementation == "" and opt_pipe_gate_default_on(PIPE_SLOTS[i].gate) == 1:
             out.append(str(i + 1))
-            out.append(PIPE_CPP[i])
+            out.append(PIPE_SLOTS[i].reference)
         i += 1
     return out
 
@@ -241,27 +197,7 @@ def lower_sync_opt_level() -> None:
 # elif 链调用；返回 1 = 已识别并写入 OPT_CFG，0 = 不是 --opt* 选项）。未知 --opt=<名> 不
 # 在此 fail-closed：统一交给 opt_apply 的 pass 名校验（与旧行为一致，错误路径只有一条）。
 def opt_cli_parse(arg: str) -> int:
-    if arg == "--opt=fold":
-        OPT_CFG[0] = "fold"
-        return 1
-    if arg == "--opt=inline":
-        OPT_CFG[0] = "inline"
-        return 1
-    if arg == "--opt=licm":
-        OPT_CFG[0] = "licm"
-        return 1
-    if arg == "--opt=ilv":
-        OPT_CFG[0] = "ilv"
-        return 1
-    if arg == "--opt=bce":
-        OPT_CFG[0] = "bce"
-        return 1
-    if arg == "--opt=ifconv":
-        OPT_CFG[0] = "ifconv"
-        return 1
-    if arg == "--opt=all":
-        OPT_CFG[0] = "all"
-        return 1
+    # Ordinary names and comma chains share the generic --opt= handler below.
     if arg == "--opt=pipe":
         # R61 M2：pipe = 完整 -O2 口径，lowering 同 stage0 -O2 分档（unchecked 标记等）。
         OPT_CFG[0] = "pipe"

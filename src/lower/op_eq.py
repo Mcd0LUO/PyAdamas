@@ -536,20 +536,8 @@ def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     rci: int = cls_find(rt)
     if lci < 0 and rci < 0 and pymodcls_by_ty(lt) < 0 and pymodcls_by_ty(rt) < 0:
         return -1
-    fwd: str = ""
-    rev: str = ""
-    if kind == "lt":
-        fwd = "__lt__"
-        rev = "__gt__"
-    elif kind == "le":
-        fwd = "__le__"
-        rev = "__ge__"
-    elif kind == "gt":
-        fwd = "__gt__"
-        rev = "__lt__"
-    else:
-        fwd = "__ge__"
-        rev = "__le__"
+    fwd: str = "__" + kind + "__"
+    rev: str = "__" + reflected_kind(kind) + "__"
     d1: int = gen_dunder_cmp_side(m, f, env, n, lt, rt, fwd, 0)
     if d1 >= 0:
         return d1

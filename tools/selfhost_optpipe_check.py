@@ -36,7 +36,7 @@
 #   python3 tools/selfhost_optpipe_check.py --no-run --m2-attr --m2-attr-json /tmp/m2.json
 #                                                          # R60：M2 差归因（[8]）
 # 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。产物写临时目录（--keep 保留）。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -244,13 +244,7 @@ def build_pa(stage0, work):
 
 
 def exec_ref_modules():
-    ns = {}
-    for f in ['ir_model.py', 'ir_optmeta.py', 'opt_licm.py', 'opt_bce.py', 'opt_ifconv.py']:
-        path = source_path(f)
-        with open(path, 'r', encoding='utf-8') as fh:
-            src = fh.read()
-        exec(compile(src, f, 'exec'), ns)
-    return ns
+    return load_ir_reference(['ir_optmeta.py', 'opt_licm.py', 'opt_bce.py', 'opt_ifconv.py'])
 
 
 def structural_bad(ns, text):

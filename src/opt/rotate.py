@@ -25,12 +25,7 @@ ROT_NO_FALL: list[str] = ["return", "gen.yield", "gen.await", "gen.rethrow", "ge
 
 
 def rot_is_cmp(ins: IRInst) -> int:
-    o: str = ins.op
-    if o == "cmp.lt" or o == "cmp.le" or o == "cmp.gt":
-        return 1
-    if o == "cmp.ge" or o == "cmp.eq" or o == "cmp.ne":
-        return 1
-    return 0
+    return 1 if relation_ir(ins.op) >= 0 else 0
 
 
 def rot_no_fall(op: str) -> int:

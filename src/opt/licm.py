@@ -61,8 +61,6 @@ LICM_RAISE_OPS: list[str] = ["index.get", "index.set", "bin.div", "bin.floordiv"
 # ConstBig/FuncAddr；ConstStr 是堆值但常量字符串不可变，C++ 同样外提）。
 LICM_CONST_OPS: list[str] = ["const.int", "const.float", "const.str", "const.none",
                              "const.big", "func.addr"]
-LICM_CMP_OPS: list[str] = ["cmp.lt", "cmp.le", "cmp.gt", "cmp.ge", "cmp.eq",
-                           "cmp.ne"]
 LICM_UN_OPS: list[str] = ["un.neg", "un.pos", "un.bitnot", "un.not"]
 LICM_SAFE_INT_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
                                  "bin.or", "bin.xor"]
@@ -376,7 +374,7 @@ def licm_hoistable(ins: IRInst, h: int, body: list[int], dom: list[list[int]],
     if ir_op_in(LICM_CONST_OPS, op) == 1:
         return 1
     vs: list[int] = ins.uses
-    if ir_op_in(LICM_CMP_OPS, op) == 1:
+    if relation_ir(op) >= 0:
         if len(vs) != 2:
             return 0
         if licm_operand_ok(vs[0], hoisted_dst, multi_def, def_block, body, dom, h) == 0:

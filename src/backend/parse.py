@@ -374,23 +374,59 @@ def parse_params(txt: str) -> list[Param]:
     return res
 
 
-# CMP 种类：lt le gt ge eq ne
-CMP_NAMES: list[str] = ["lt", "le", "gt", "ge", "eq", "ne"]
-CMP_JCC: list[str] = ["jl", "jle", "jg", "jge", "je", "jne"]
-CMP_INV: list[str] = ["jge", "jg", "jle", "jl", "jne", "je"]
-CMP_SETCC: list[str] = ["setl", "setle", "setg", "setge", "sete", "setne"]
-# G9：u64 比较走无符号条件码（stage0 TyKind::U64 的 gen_cmp）。
-CMP_SETCC_U: list[str] = ["setb", "setbe", "seta", "setae", "sete", "setne"]
-CMP_JCC_U: list[str] = ["jb", "jbe", "ja", "jae", "je", "jne"]
+# Target-specific condition suffixes. Negation and operand reflection
+# are different operations. FP unordered handling stays in the FP emitter.
+class X64Condition:
+    def __init__(self, kind: str, signed: str, unsigned: str, negated: str, negated_u: str) -> None:
+        self.kind: str = kind
+        self.signed: str = signed
+        self.unsigned: str = unsigned
+        self.negated: str = negated
+        self.negated_u: str = negated_u
+
+
+X64_INT_CONDITIONS: list[X64Condition] = [
+    X64Condition("lt", "l",  "b",  "ge", "ae"),
+    X64Condition("le", "le", "be", "g",  "a"),
+    X64Condition("gt", "g",  "a",  "le", "be"),
+    X64Condition("ge", "ge", "ae", "l",  "b"),
+    X64Condition("eq", "e",  "e",  "ne", "ne"),
+    X64Condition("ne", "ne", "ne", "e",  "e"),
+]
+
+
+# Materialize historical instruction tables once. Only this target layer
+# knows x86 suffixes; descriptor order does not have to match relation IDs.
+CMP_NAMES: list[str] = []
+CMP_JCC: list[str] = []
+CMP_INV: list[str] = []
+CMP_SETCC: list[str] = []
+CMP_SETCC_U: list[str] = []
+CMP_JCC_U: list[str] = []
+CMP_INV_U: list[str] = []
+
+
+def init_x64_conditions() -> None:
+    for rel in RELATIONS:
+        CMP_NAMES.append(rel.kind)
+        for cc in X64_INT_CONDITIONS:
+            if rel.kind == cc.kind:
+                CMP_JCC.append("j" + cc.signed)
+                CMP_INV.append("j" + cc.negated)
+                CMP_SETCC.append("set" + cc.signed)
+                CMP_SETCC_U.append("set" + cc.unsigned)
+                CMP_JCC_U.append("j" + cc.unsigned)
+                CMP_INV_U.append("j" + cc.negated_u)
+        if len(CMP_JCC) != len(CMP_NAMES):
+            raise ValueError("missing or duplicate x86 condition: " + rel.kind)
+
+
+init_x64_conditions()
+
 
 
 def cmp_kind(op: str) -> int:
-    i: int = 0
-    while i < len(CMP_NAMES):
-        if op == "cmp." + CMP_NAMES[i]:
-            return i
-        i += 1
-    return -1
+    return relation_ir(op)
 
 
 def bin_kind(op: str) -> int:

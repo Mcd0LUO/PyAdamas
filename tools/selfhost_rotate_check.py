@@ -31,7 +31,7 @@
 #   python3 tools/selfhost_rotate_check.py --no-run --no-m2 # 快速（只 IR 口径）
 # 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。产物写临时目录（--keep 保留）。
 # R57c：oracle 构建补丁只存在于临时 worktree（验证后删除、不提交）。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -111,13 +111,7 @@ def build_pa(stage0, work):
 
 
 def exec_ref_modules():
-    ns = {}
-    for f in ['ir_model.py', 'ir_optmeta.py', 'opt_rotate.py']:
-        path = source_path(f)
-        with open(path, 'r', encoding='utf-8') as fh:
-            src = fh.read()
-        exec(compile(src, f, 'exec'), ns)
-    return ns
+    return load_ir_reference(['ir_optmeta.py', 'opt_rotate.py'])
 
 
 # ── C++ rotate 单 pass oracle（临时 worktree + 内联 env 门控；验证后删除、不提交）──

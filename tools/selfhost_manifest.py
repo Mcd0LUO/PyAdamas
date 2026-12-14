@@ -24,6 +24,7 @@ NL = chr(10)
 
 # 显式顺序（与各拆分段文件头的「顺序契约」一致，禁止 glob/排序依赖）。
 GROUPS = collections.OrderedDict([
+    ("shared", ["shared_compare.py"]),
     ("lexer", ["lexer.py"]),
     ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
     ("desugar", ["desugar.py", "desugar_class.py"]),
@@ -195,7 +196,7 @@ GROUPS = collections.OrderedDict([
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     # R57c：追加 opt_rc.py（C++ src/opt/rc.cpp 的 rc_redundant_pairs/rc_immortal_elide；
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
-    ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
+    ("opt", ["opt_registry.py", "opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_unroll.py",
              "opt_dict.py", "opt_rotate.py", "opt_rc.py", "opt_parity.py", "opt_exc.py",
              "opt_gpromote.py", "opt_vbounds.py", "opt_cse.py", "opt_lptr.py", "opt_and.py",
@@ -276,9 +277,21 @@ def cut_tail_main(text):
             return NL.join(lines[:i]) + NL
     return text
 
+def load_ir_reference(parts=()):
+    """One fresh Python oracle per call. Keep pass prerequisites explicit."""
+    namespace = {}
+    for logical in (*group_files("shared"), "ir_model.py", *parts):
+        exec(compile(read_text(source_path(logical)), logical, "exec"), namespace)
+    return namespace
 
-def group_text(name, cut_main=False):
+
+
+def group_text(name, cut_main=False, *, standalone=True):
+    # A standalone parser, IR harness or assembler needs its vocabulary.
+    # A complete compiler links it just once, before its first consumer.
     parts = []
+    if standalone and name in ("parser", "asm", "ir"):
+        parts.append(group_text("shared"))
     for f in group_files(name):
         text = read_text(source_path(f))
         if cut_main:
@@ -309,13 +322,13 @@ def stage_jobs_abi(directory):
 
 
 def compiler_text(extra_srcs=None, *, native=True):
-    parts = []
+    parts = [group_text("shared")]
     for name in COMPILER_GROUPS:
         if name == "pc" and extra_srcs:
             # --extra-src 契约（bootstrap_fixedpoint2）：插在 lower 与 pc 之间，裁尾 main。
             for p in extra_srcs:
                 parts.append(ensure_nl(cut_tail_main(read_text(p))))
-        text = group_text(name, cut_main=(name in ("parser", "asm")))
+        text = group_text(name, cut_main=(name in ("parser", "asm")), standalone=False)
         parts.append(ensure_nl(strip_import_lines(text, COMPILER_STRIP_IMPORTS.get(name, ()))))
     return native_source("".join(parts)) if native else "".join(parts)
 

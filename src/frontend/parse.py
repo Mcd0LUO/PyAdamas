@@ -933,10 +933,7 @@ class Parser:
         while True:
             k: str = self.cur().kind
             op: str = ''
-            if k == '<' or k == '<=' or k == '>' or k == '>=':
-                op = k
-                self.adv()
-            elif k == '==' or k == '!=':
+            if relation_token(k) >= 0:
                 op = k
                 self.adv()
             elif k == 'in':

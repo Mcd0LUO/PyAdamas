@@ -375,7 +375,8 @@ MODULES = collections.OrderedDict([
     ("lexer", dict(file="lexer.py", tag="tok",
                    desc="独立词法模块（read_source / utf8_char / Lexer）")),
     # R43：parser/desugar/typecheck 全部按 manifest 显式顺序多段拼接（纯文本原行序）。
-    ("parser", dict(files=selfhost_manifest.group_files("parser"), tag="psr",
+    ("parser", dict(files=selfhost_manifest.group_files("shared") +
+                          selfhost_manifest.group_files("parser"), tag="psr",
                     cut_main=["parser_atom.py"],
                     desc="语法模块（内置 Tok/Lexer + parser + ast dump；R43 三段拼接）")),
     ("desugar", dict(files=selfhost_manifest.group_files("desugar"), tag="dsg",

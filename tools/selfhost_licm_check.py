@@ -26,7 +26,7 @@
 #   python3 tools/selfhost_licm_check.py --oracle PATH    # 用已构建的 oracle 编译器
 #   python3 tools/selfhost_licm_check.py --no-corpus --no-run    # 快速（只 IR 口径）
 # 退出码：0 全绿；1 有差异；2 环境/构建错误。产物写临时目录（--keep 保留）。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -301,13 +301,7 @@ def gen_oracle_ir(oracle, cases, outdir, jobs):
 
 # ── plain Python 框架参考实现 ──────────────────────────────────────
 def exec_ref_modules(extra):
-    ns = {}
-    for f in ['ir_model.py', 'opt_fold.py', 'opt_licm.py'] + extra:
-        path = source_path(f)
-        with open(path, 'r', encoding='utf-8') as fh:
-            src = fh.read()
-        exec(compile(src, f, 'exec'), ns)
-    return ns
+    return load_ir_reference(['opt_fold.py', 'opt_licm.py'] + extra)
 
 
 def ref_licm(ns, text):

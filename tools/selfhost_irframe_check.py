@@ -20,7 +20,7 @@
 #   python3 tools/selfhost_irframe_check.py --opt-ab           # 加 opt_fold 迁移口径
 #   PYADAMAS_STAGE0=/path/pyadamas python3 tools/selfhost_irframe_check.py
 # 退出码：0 全绿；1 有差异；2 环境/构建失败。产物写临时目录（--keep 保留）。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -169,17 +169,8 @@ def gen_stage0_ir(stage0, cases, outdir, jobs):
         return list(pool.map(one, cases))
 
 
-def exec_ir_modules(paths):
-    ns = {}
-    for p in paths:
-        with open(p, "r", encoding="utf-8") as f:
-            src = f.read()
-        exec(compile(src, os.path.basename(p), "exec"), ns)
-    return ns
-
-
 def plain_roundtrip(ir_files):
-    ns = exec_ir_modules([source_path("ir_model.py")])
+    ns = load_ir_reference()
     parse = ns["ir_parse_text"]
     emit = ns["ir_emit_text"]
     nfuncs = 0
@@ -479,8 +470,7 @@ def main():
             (len(res), len(res), len(pa_ir_files), len(pa_ir_files)))
         # ── [5] opt_fold 迁移口径（可选）──
         if a.opt_ab:
-            ns2 = exec_ir_modules([source_path("ir_model.py"),
-                                   source_path("opt_fold.py")])
+        ns2 = load_ir_reference(["opt_fold.py"])
             case_by_name = {}
             for src in cases:
                 case_by_name[os.path.splitext(os.path.basename(src))[0]] = src

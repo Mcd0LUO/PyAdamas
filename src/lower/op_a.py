@@ -49,14 +49,7 @@ def big_compare_values(m: IrMod, f: IrFn, kind: str, a: int, b: int,
             return e_cmp(m, f, kind, cv, zero)
         ordk: str = kind
         if lb == 0:
-            if kind == "lt":
-                ordk = "gt"
-            elif kind == "le":
-                ordk = "ge"
-            elif kind == "gt":
-                ordk = "lt"
-            elif kind == "ge":
-                ordk = "le"
+            ordk = reflected_kind(kind)
         c1: int = e_cmp(m, f, ordk, cv, zero)
         neg2: int = e_const_int(m, f, -2)
         c2: int = e_cmp(m, f, "ne", cv, neg2)
@@ -115,18 +108,9 @@ def any_big_desc(t: str) -> int:
 
 def any_cmp_code(kind: str) -> int:
     # stage0 compare_ops.cpp any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
-    if kind == "eq":
-        return 0
-    if kind == "ne":
-        return 1
-    if kind == "lt":
-        return 2
-    if kind == "le":
-        return 3
-    if kind == "gt":
-        return 4
-    if kind == "ge":
-        return 5
+    i: int = relation_kind(kind)
+    if i >= 0:
+        return RELATIONS[i].dynamic
     unsup("unknown-domain comparison op " + kind)
     return -1
 
@@ -313,28 +297,27 @@ def dunder_unary_ret(name: str, t: str) -> str:
 def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # The original (uncoerced) right value becomes the next left operand.
     # Only a true comparison reaches the block evaluating the next operand.
-    ops: list[str] = ["<", "<=", ">", ">=", "==", "!="]
-    kinds: list[str] = ["lt", "le", "gt", "ge", "eq", "ne"]
     end: int = fn_new_block(f, "compare.end")
     result: int = fn_slot_new(f, IR_BOOL)
     lt: str = expr_type(m, env, n.kids[0])
     a: int = gen_expr(m, f, env, n.kids[0])
     for i in range(len(n.labels)):
-        pos: int = idx_in_list(n.labels[i], ops)
+        pos: int = relation_token(n.labels[i])
         if pos < 0:
             unsup("comparison chain operator " + n.labels[i])
+        scalar: str = RELATIONS[pos].kind
         rt: str = expr_type(m, env, n.kids[i + 1])
         b: int = gen_expr(m, f, env, n.kids[i + 1])
         hit: int = -1
         if lt == IR_STR and rt == IR_STR:
-            hit = e_cmp(m, f, kinds[pos], a, b)
+            hit = e_cmp(m, f, scalar, a, b)
         elif lt == "big" or rt == "big":
-            hit = big_compare_values(m, f, kinds[pos], a, b, lt, rt)
+            hit = big_compare_values(m, f, scalar, a, b, lt, rt)
         elif lt == "unknown" or rt == "unknown":
             # R89：链式比较里任一侧 unknown（典型形态：`(yield x) < 5 < 6`
             # 的 send 值静态类型未知）——按运行期标签分派（stage0 的
             # lower_cmp_single 的 unknown 分支：pa_any_cmp(cop, l, r, desc*)).
-            cop: int = any_cmp_code(kinds[pos])
+            cop: int = any_cmp_code(scalar)
             cdl: int = e_const_int(m, f, any_desc_of(lt))
             cdr: int = e_const_int(m, f, any_desc_of(rt))
             hit = e_call_rt(m, f, "pa_any_cmp", IR_BOOL,
@@ -343,7 +326,7 @@ def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             ty: str = int_promote_ty(lt, rt)
             if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
                 ty = IR_FLOAT
-            hit = e_cmp(m, f, kinds[pos], coerce(m, f, a, lt, ty), coerce(m, f, b, rt, ty))
+            hit = e_cmp(m, f, scalar, coerce(m, f, a, lt, ty), coerce(m, f, b, rt, ty))
         else:
             unsup("comparison chain " + lt + " / " + rt)
         e_store_slot(m, f, result, hit)
@@ -398,25 +381,14 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if op == "!=":
                 eqv = 1 - eqv
             return e_const_bool(m, f, eqv)
-    kind: str = ""
-    if op == "<":
-        kind = "lt"
-    elif op == "<=":
-        kind = "le"
-    elif op == ">":
-        kind = "gt"
-    elif op == ">=":
-        kind = "ge"
-    elif op == "==":
-        kind = "eq"
-    elif op == "!=":
-        kind = "ne"
-    elif op == "in" or op == "not in":
+    if op == "in" or op == "not in":
         return gen_contains(m, f, env, n, op)
-    elif op == "is" or op == "is not":
+    if op == "is" or op == "is not":
         return gen_identity_compare(m, f, env, n, op)
-    else:
+    pos: int = relation_token(op)
+    if pos < 0:
         unsup("comparison op " + op)
+    kind: str = RELATIONS[pos].kind
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
     # R58 B13：type 对象比较（type(x) == int 等）按静态类型名常量折叠。

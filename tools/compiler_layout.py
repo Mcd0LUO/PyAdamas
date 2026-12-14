@@ -9,7 +9,7 @@ SRC = ROOT / "src"
 # Files on disk are already namespaced by their directory. Avoid keywords
 # and names that would shadow stdlib modules on a direct script path.
 _PREFIX = {"backend": "asm_", "driver": "pc_", "frontend": "parser_",
-           "typecheck": "tc_", "ir": "ir_", "lower": "lower_", "opt": "opt_"}
+           "typecheck": "tc_", "ir": "ir_", "lower": "lower_", "opt": "opt_", "shared": "shared_"}
 _FILENAME = {
     "pa_compiler.py": "compiler.py",
     "opt_and.py": "and_chain.py",
@@ -36,7 +36,7 @@ def source_path(name, root=SRC):
         group = "typecheck"
     elif name.startswith(("pa_compiler", "pc_")):
         group = "driver"
-    elif name.startswith(("opt_", "ir_", "lower_")):
+    elif name.startswith(("opt_", "ir_", "lower_", "shared_")):
         group = name.split("_", 1)[0]
     elif name.startswith(("parser", "desugar", "lexer", "frontend")):
         group = "frontend"

@@ -53,7 +53,6 @@ IR_ALL_OPS: list[str] = [
     "bin.add", "bin.sub", "bin.mul", "bin.div", "bin.floordiv", "bin.mod",
     "bin.pow", "bin.and", "bin.or", "bin.xor", "bin.shl", "bin.shr",
     "un.neg", "un.pos", "un.bitnot", "un.not",
-    "cmp.lt", "cmp.le", "cmp.gt", "cmp.ge", "cmp.eq", "cmp.ne",
     "branch", "jump", "return",
     # R47：`call` = 函数值间接调用（R46 pymod 后 canonical 路径新增；C++ IrOp::CallPtr）。
     # 补全集后 --opt=* 才能解析这些用例（默认路径本来就不经过 IR 模型，一直正常）。
@@ -85,6 +84,8 @@ IR_ALL_OPS: list[str] = [
     "gen.new", "gen.set", "gen.state", "gen.closing", "gen.sent", "gen.yield",
     "gen.await", "gen.exc", "gen.take.exc", "gen.rethrow", "gen.done",
 ]
+for relation in RELATIONS:
+    IR_ALL_OPS.append(relation.ir)
 
 # DCE 纯指令白名单（R44 opt_fold.OPT_PURE 迁入：C++ optdetail::inst_is_pure 的
 # int 标量子集；不收 const.str/field.get/index.get.unchecked/ptr.load/load.extern/
@@ -92,10 +93,11 @@ IR_ALL_OPS: list[str] = [
 IR_PURE_OPS: list[str] = [
     "const.int", "const.float", "const.none", "mov", "load.slot",
     "load.global", "func.addr", "un.neg", "un.bitnot", "un.not",
-    "cmp.eq", "cmp.ne", "cmp.lt", "cmp.le", "cmp.gt", "cmp.ge",
     "bin.add", "bin.sub", "bin.mul", "bin.and", "bin.or", "bin.xor",
     "len",
 ]
+for pure_relation in RELATIONS:
+    IR_PURE_OPS.append(pure_relation.ir)
 
 # int 常量折叠安全集（C++ bin_is_safe_int 同集；除零/取模在 may_raise 判据前保守不做）。
 IR_BIN_INT_OPS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
@@ -106,19 +108,6 @@ IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 # R57：优化元信息交接池在 ir_optmeta.py（ir 组第二段，拼接在 ir_model 之后并置
 # IR_OPT_META_READY=1）。本文件单独 exec 的工具里 ready=0 -> parse 跳过 apply。
 IR_OPT_META_READY: int = 0
-
-# pass 注册表（顺序 = 执行顺序；新 pass 在此追加 + ir_run_pass 加 dispatch 分支）。
-# R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。
-# R47：新增 BCE（selfhost/opt_bce.py，C++ intloop_bce.cpp 的 R22 while-BCE 移植）。
-# R49：新增 ILV（selfhost/opt_ilv.py，C++ version_bounds_affine 移植）。
-# R50：新增 inline（selfhost/opt_inline.py，C++ inline#1/rewrite_direct_calls/inline#2 链）。
-# R56：新增 ifconv（selfhost/opt_ifconv.py，C++ if_convert_accumulators 移植）。
-# R57c：新增 rotate_old/rotate_relaxed + rc_redundant_pairs/rc_immortal_elide
-# （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
-# R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
-# R59：新增 unroll(#9)/gpromote(#14)/dict(#11,#12,#15)/vbounds(#17)/cse(#20)/lptr(#32)/and(#33)/arghoist(#34)。
-# R60 P0：新增 thread_jump_blocks（C++ intloop.cpp #23，loop_opt&1 默认开；opt_jump.py）。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "cse", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist", "thread_jump_blocks"]
 
 class IRGlobal:
     def __init__(self, name: str, ty: str) -> None:
@@ -1125,68 +1114,3 @@ def ir_string_text(m: IRModule, idx: int) -> str:
     if idx < 0 or idx >= len(m.strings):
         raise ValueError("ir_model: string index out of range: #" + str(idx))
     return m.strings[idx].text
-
-
-# ── pass 注册 / 驱动（R45 起；tier C/D pass 按此接入）────────────────────
-# 注册 = 在 IR_PASS_ORDER 追加名字 + 在 ir_run_pass 加 dispatch；pass 函数返回
-# [folded, branch_folded, deleted, changed_funcs] 增量（无对应概念填 0）。
-
-
-def ir_pass_registered(name: str) -> int:
-    return ir_op_in(IR_PASS_ORDER, name)
-
-
-def ir_run_pass(m: IRModule, name: str) -> list[int]:
-    if name == "fold":
-        return opt_pass_fold(m)
-    if name == "inline":
-        return opt_pass_inline(m)
-    if name == "self_unroll":
-        return opt_pass_self_unroll(m)
-    if name == "exc_direct":
-        return opt_pass_exc_direct(m)
-    if name == "licm":
-        return opt_pass_licm(m)
-    if name == "forward_slot_loads":
-        return opt_pass_forward_slot_loads(m)
-    if name == "unroll_const_loops":
-        return opt_pass_unroll_const_loops(m)
-    if name == "forward_global_loads":
-        return opt_pass_forward_global_loads(m)
-    if name == "dict_bump":
-        return opt_pass_dict_bump(m)
-    if name == "dict_tryget":
-        return opt_pass_dict_tryget(m)
-    if name == "cse":  # R59：C++ 槽 #20 cse#1（#22 cse#2 是 LOOP_OPT 门控）
-        return opt_pass_cse(m)
-    if name == "thread_jump_blocks":  # R60 P0：C++ 槽 #23（loop_opt&1 默认开）
-        return opt_pass_thread_jump_blocks(m)
-    if name == "rotate_old":
-        return opt_pass_rotate_old(m)
-    if name == "rotate_relaxed":
-        return opt_pass_rotate_relaxed(m)
-    if name == "ifconv":
-        return opt_pass_ifconv(m)
-    if name == "gpromote":
-        return opt_pass_gpromote(m)
-    if name == "vbounds":
-        return opt_pass_vbounds(m)
-    if name == "ilv":
-        return opt_pass_ilv(m)
-    if name == "bce":
-        return opt_pass_bce(m)
-    if name == "rc_redundant_pairs":
-        return opt_pass_rc_redundant_pairs(m)
-    if name == "parity_fuse":
-        return opt_pass_parity_fuse(m)
-    if name == "rc_unknown_specialize":
-        return opt_pass_rc_unknown_specialize(m)
-    if name == "rc_immortal_elide":
-        return opt_pass_rc_immortal_elide(m)
-    if name == "list_data_ptr":
-        return opt_pass_list_data_ptr(m)
-    if name == "and_chain":
-        return opt_pass_and_chain(m)
-    if name == "arg_hoist":
-        return opt_pass_arg_hoist(m)
-    raise ValueError("ir_model: unknown IR pass: " + name)

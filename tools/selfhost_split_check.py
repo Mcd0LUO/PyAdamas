@@ -608,7 +608,9 @@ POST_SPLIT_EDITS = {
                "R96: 独立函数及类方法预降级、范围收尾与参数证据剪枝",
                "d157bac9998a52d5",
                "R100: 按编译模块重置挂起的引用释放记录",
-               "02b345f910f05f96"),
+               "02b345f910f05f96",
+              "R104: 统一标量比较契约，目标层按语义选择条件码",
+              "7d9113d12908d002"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -894,7 +896,9 @@ POST_SPLIT_EDITS = {
                "R94: 按块边界构造活跃区间、复用槽地址及分块发射",
                "c906448fac1754ed",
                "R95: 按整函数产生独立正文、调试和异常表并重定位序号",
-               "dcf4002085ced1d8"),
+               "dcf4002085ced1d8",
+              "R104: 统一标量比较契约，目标层按语义选择条件码",
+              "86b2c536c5124266"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -915,7 +919,9 @@ POST_SPLIT_EDITS = {
                 "R79: 模式字面量引号及守卫表达式",
                 "R86: 分离导入原名与本地别名",
                 "R89: 模板字符串标志与插值源码",
-                "4c9cfffba6fa3f59"),
+                "4c9cfffba6fa3f59",
+              "R104: 统一标量比较契约，目标层按语义选择条件码",
+              "81b150ee26437cc0"),
 }
 
 

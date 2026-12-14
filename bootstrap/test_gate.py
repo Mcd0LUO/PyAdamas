@@ -91,18 +91,14 @@ class GateTests(unittest.TestCase):
     def plan(*flags):
         return {x.name:x for x in gate.tasks(gate.options(list(flags)), Path("b"))}
 
-    def test_directory_names_and_linker_scope(self):
-        import compiler_layout as layout
-        for logical, rel in [("opt_rotate.py", "opt/rotate.py"), ("lower_expr.py", "lower/expr.py"),
-                             ("tc_expr.py", "typecheck/expr.py"), ("asm_emit.py", "backend/emit.py"),
-                             ("ir_model.py", "ir/model.py"), ("pc_cli.py", "driver/cli.py"),
-                             ("parser_atom.py", "frontend/atom.py"), ("opt_and.py", "opt/and_chain.py")]:
-            self.assertEqual(Path(layout.source_path(logical)), layout.SRC / rel)
-            self.assertTrue((layout.SRC / rel).is_file())
-        plan = self.plan("--merge", "--linker", "lld")
-        self.assertEqual({k for k,t in plan.items() if "--linker" in t.command}, {"O0", "O2"})
-        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            gate.options(["--dev", "--linker", "lld"])
+    def test_source_paths_resolve_in_their_own_layer(self):
+        # A basename lookup used to alias files such as the two expr.py
+        # fragments. Check disjoint resolution, not a list of file renames.
+        from compiler_layout import source_path
+        lower = Path(source_path("lower_expr.py"))
+        check = Path(source_path("tc_expr.py"))
+        self.assertNotEqual(lower, check)
+        self.assertTrue(lower.is_file() and check.is_file())
 
     def test_overlapped_build_and_resident_scope(self):
         plan = self.plan("--merge", "--resident", "--jobs", "32")
@@ -113,12 +109,15 @@ class GateTests(unittest.TestCase):
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             gate.options(["--release", "--resident"])
 
-    def test_link_plan_requires_explicit_compatible_toolchain(self):
-        for args in (["--merge"], ["--release", "--linker", "lld"]):
+    def test_program_link_options_do_not_leak_to_other_lanes(self):
+        for flags in (["--linker", "lld"], ["--linker", "lld", "--link-plan"]):
+            plan = self.plan("--merge", *flags)
+            for option in flags:
+                self.assertEqual({k for k,t in plan.items() if option in t.command}, {"O0", "O2"})
+        for args in (["--merge", "--link-plan"], ["--release", "--linker", "lld", "--link-plan"],
+                     ["--dev", "--linker", "lld"]):
             with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-                gate.options([*args, "--link-plan"])
-        plan = self.plan("--merge", "--linker", "lld", "--link-plan")
-        self.assertEqual({k for k, task in plan.items() if "--link-plan" in task.command}, {"O0", "O2"})
+                gate.options(args)
 
     def test_build_scope(self):
         for mode in ("dev", "micro", "case"):

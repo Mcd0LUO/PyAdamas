@@ -19,7 +19,7 @@
 #   python3 tools/selfhost_ilv_check.py --oracle PATH        # + [4][6]
 #   python3 tools/selfhost_ilv_check.py --build-oracle       # 临时构建 oracle 后 + [4][6]
 # 退出码：0 全绿；1 有差异；2 环境/构建错误。工作目录默认临时（--keep 保留）。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -90,12 +90,7 @@ def build_pa(stage0, work):
 
 
 def exec_ref():
-    ns = {}
-    for f in ['ir_model.py', 'opt_fold.py', 'opt_licm.py', 'opt_bce.py', 'opt_ilv.py']:
-        path = source_path(f)
-        with open(path, 'r', encoding='utf-8') as fh:
-            exec(compile(fh.read(), f, 'exec'), ns)
-    return ns
+    return load_ir_reference(['opt_fold.py', 'opt_licm.py', 'opt_bce.py', 'opt_ilv.py'])
 
 
 def case_sources(d):

@@ -31,7 +31,7 @@
 # oracle 构建手法与 R52–R57 单 pass oracle 一致：临时 git worktree（--detach 基线 HEAD）
 # + 内联 env 门控补丁（PYADAMAS_OPT_ORACLE）+ ccache 构建，验证后删除，**不构建/不修改
 # build/lead**（只用现成 stage0 探针）。
-from compiler_layout import source_path
+from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
 import os
@@ -111,13 +111,7 @@ def build_pa(stage0, work):
 
 
 def exec_ref_modules():
-    ns = {}
-    for f in ['ir_model.py', 'ir_optmeta.py', 'opt_bce.py', 'opt_rc.py']:
-        path = source_path(f)
-        with open(path, 'r', encoding='utf-8') as fh:
-            src = fh.read()
-        exec(compile(src, f, 'exec'), ns)
-    return ns
+    return load_ir_reference(['ir_optmeta.py', 'opt_bce.py', 'opt_rc.py'])
 
 
 def structural_bad(ns, text):
