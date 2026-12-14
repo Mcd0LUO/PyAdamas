@@ -312,6 +312,7 @@ def build_pa_compiler(work, stage0):
     # -> asm_emit -> asm.py -> lower_base -> lower_expr -> lower_stmt -> pa_compiler.py
     # R43：拼接顺序来自 tools/selfhost_manifest.py（--emit compiler，显式文件列表）。
     src = os.path.join(work, "pa_compiler_src.py")
+    MF.stage_jobs_abi(work)
     write(src, MF.compiler_text())
     exe = os.path.join(work, "pa_compiler")
     t0 = time.time()

@@ -16,6 +16,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import selfhost_splice as splice
 
+import selfhost_manifest as manifest
+
+JOBS_ABI = Path(manifest.JOBS_ABI)
 
 @dataclass(frozen=True)
 class Unit:
@@ -189,7 +192,7 @@ def plan(count, workers=10):
     children = {}
     digest = hashlib.sha256()
     for tree, lines in sources(workers):
-        digest.update("".join(lines).encode())
+        digest.update(manifest.native_source("".join(lines)).encode())
         cursor = 0
         interface = lines.copy()
         slots_by_line = {}
@@ -275,5 +278,5 @@ def plan(count, workers=10):
             elif not index or owner or name in needed:
                 imports.append(name)
                 parts.append(stub)
-        units.append(Unit(index, "".join(parts).encode(), tuple(owned), tuple(imports)))
+        units.append(Unit(index, manifest.native_source("".join(parts)).encode(), tuple(owned), tuple(imports)))
     return units, digest.hexdigest()

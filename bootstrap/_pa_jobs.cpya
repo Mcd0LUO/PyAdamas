@@ -1,0 +1,17 @@
+cmodule("_pa_jobs")
+@extern("fork")
+def spawn() -> int32: pass
+@extern("waitpid")
+def reap(pid: int32, status: ptr, flags: int32) -> int32: pass
+@extern("_exit")
+def finish(code: int32) -> None: pass
+@extern("memfd_create")
+def scratch(name: str, flags: int32) -> int32: pass
+@extern("close")
+def release(fd: int32) -> int32: pass
+@extern("pipe")
+def channel(pair: ptr) -> int32: pass
+@extern("write")
+def send(fd: int32, data: ptr, size: int) -> int: pass
+@extern("read")
+def receive(fd: int32, data: ptr, size: int) -> int: pass

@@ -54,7 +54,7 @@ def run(cmd, cwd=None, timeout=60):
 
 def build_pa(stage0, work):
     src = os.path.join(work, "pa_compiler_src.py")
-    p = subprocess.run([sys.executable, MANIFEST, "--emit", "compiler"],
+    p = subprocess.run([sys.executable, MANIFEST, "--emit", "compiler", "--abi-dir", work],
                        capture_output=True, timeout=300)
     if p.returncode != 0:
         say("[build] selfhost_manifest --emit compiler FAILED")

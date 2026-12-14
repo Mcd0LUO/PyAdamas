@@ -65,13 +65,13 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
 def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> None:
     # backend/inline_containers.cpp gen_tuple_inline：ITUPLE 默认开时 imm==0 的
     # 内联池快路径。标签分配顺序必须与 stage0 一致（slow/full/finish/done）。
-    slow: str = ".Ltupslow_" + str(st.lc[0])
+    slow: str = ".Ltupslow_" + asm_number(st, st.lc[0], 0)
     st.lc[0] += 1
-    full: str = ".Ltupfull_" + str(st.lc[0])
+    full: str = ".Ltupfull_" + asm_number(st, st.lc[0], 0)
     st.lc[0] += 1
-    finish: str = ".Ltupfinish_" + str(st.lc[0])
+    finish: str = ".Ltupfinish_" + asm_number(st, st.lc[0], 0)
     st.lc[0] += 1
-    done: str = ".Ltupdone_" + str(st.lc[0])
+    done: str = ".Ltupdone_" + asm_number(st, st.lc[0], 0)
     st.lc[0] += 1
     ai: int = 0
     while ai < n:
@@ -1001,7 +1001,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         # personality / LSDA 必须落在 .cfi_startproc 与 .cfi_endproc 之间；
         # 空计划（老 setjmp 路径函数）一个字节不发。
         emit(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
-        emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + str(eh_idx))
+        emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + asm_number(st, eh_idx, 2))
     if fn_ptag_words(m, f) > 0:
         # P3-1b：直调 tag ABI 双入口 gadget（stage0 backend/block.cpp：
         # emit_ptag_entry 在 cfi/EH 之后、帧序言之前）。

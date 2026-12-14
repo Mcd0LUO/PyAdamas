@@ -19,6 +19,14 @@ sys.path.insert(0, str(ROOT / "tools"))
 import selfhost_standalone as standalone
 
 
+def reference_workers(budget):
+    # Full L5 has a separate stage1 guard. Avoid multiplying this budget
+    # into the production partitions or short-program lanes.
+    if budget >= 24 and build.worker_limit() >= 12:
+        return 4
+    return 1
+
+
 def run_reference(cmd, env, ready):
     """Signal after L5 validation, not after the three full generations."""
     reader, writer = os.pipe()
@@ -86,7 +94,8 @@ def tasks(args, directory):
     production = proof and (args.units or args.both)
     reference = proof and not args.units
     # A stage1 guard can run concurrently with each proof. Reserve its slots.
-    old = min(n, 3) if reference else 0
+    parallel = reference_workers(n) if reference and full else 1
+    old = min(n, parallel + 2) if reference else 0
     limit = n - old if n > old else n
     workers = min(build.worker_limit(), max(1, (limit+1)//2)) if production else 0
     guards = min(8, max(1, limit//6)) if production else 0
@@ -108,6 +117,8 @@ def tasks(args, directory):
     if mode not in ("micro", "case"):
         yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
         yield Lane("ctest", 1, ("ctest", "--test-dir", directory, "--no-tests=error", "--output-on-failure"))
+        if full and n >= 4:
+            yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
         for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
@@ -204,7 +215,7 @@ def core_groups(allowed):
 
 
 def lane_masks(lanes, budget):
-    # The serial L5 parser and compiler form the critical path. On large
+    # The L5 frontend and its ordered backend merge are on the critical path.
     # machines keep both SMT siblings away from the other, scalable lanes.
     reserve = next((lane.jobs for lane in lanes if lane.name == "l5"), 0)
     if not reserve or budget < 12 or len(lanes) < 2 or os.getenv("CHECKALL_AFFINITY") == "0":
@@ -287,8 +298,9 @@ def verify(args, directory, lanes):
             else:
                 local = env
                 if task.name == "l5":
-                    local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-1)),
-                                 CHECKALL_EQ_JOBS=str(task.jobs))
+                    workers = max(1, task.jobs - 2)
+                    local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-workers)),
+                                 CHECKALL_CODEGEN_JOBS=str(workers), CHECKALL_EQ_JOBS=str(task.jobs))
                 if task.name == "l5" and defer:
                     rc = run_reference(cmd, local, ready)
                 else:

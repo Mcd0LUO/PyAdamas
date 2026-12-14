@@ -161,7 +161,7 @@ def big_list(n: int) -> list[int]:
 def fresh_label(st: EmitState, tag: str) -> str:
     n: int = st.lc[0]
     st.lc[0] += 1
-    return ".L" + tag + "_" + str(n)
+    return ".L" + tag + "_" + asm_number(st, n, 0)
 
 
 def inst_uses(ins: Inst) -> list[int]:

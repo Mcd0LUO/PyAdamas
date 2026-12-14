@@ -41,7 +41,7 @@ def load_ns():
     if TOOLS not in sys.path:
         sys.path.insert(0, TOOLS)
     import selfhost_manifest as mf
-    src = mf.compiler_text()
+    src = mf.compiler_text(native=False)
     tail = "sys.exit(main())"
     it = src.rfind(tail)
     if it >= 0:

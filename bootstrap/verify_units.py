@@ -77,6 +77,7 @@ def plan(work, jobs):
     tasks, digest, seconds = parallel.plan(18, jobs)
     inputs = work / "inputs"
     inputs.mkdir()
+    (inputs / "_pa_jobs.cpya").write_bytes(parallel.units.JOBS_ABI.read_bytes())
     for u in tasks:
         (inputs / f"unit-{u.index:03}.py").write_bytes(u.source)
     return tasks, digest, seconds

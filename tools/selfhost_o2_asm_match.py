@@ -93,7 +93,7 @@ def build_pa(stage0, work):
     os.makedirs(bin_dir, exist_ok=True)
     src = os.path.join(work, "pa_compiler_src.py")
     mf = os.path.join(ROOT, "tools", "selfhost_manifest.py")
-    p = subprocess.run([sys.executable, mf, "--emit", "compiler"], capture_output=True, cwd=ROOT)
+    p = subprocess.run([sys.executable, mf, "--emit", "compiler", "--abi-dir", work], capture_output=True, cwd=ROOT)
     if p.returncode != 0:
         say("[build] selfhost_manifest --emit compiler 失败")
         say(first_line(p.stderr))

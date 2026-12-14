@@ -46,6 +46,7 @@ def build_compiler(stage0, tmp):
     sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import selfhost_manifest as MF  # noqa: E402
     src = os.path.join(tmp, 'pa_compiler_src.py')
+    MF.stage_jobs_abi(tmp)
     with open(src, 'w') as f:
         f.write(MF.compiler_text())
     exe = os.path.join(tmp, 'pa_compiler')

@@ -136,6 +136,19 @@ EQ_JOBS=${CHECKALL_EQ_JOBS:-1}
 # Never export this threshold to user programs, the oracle or the stage1 guard.
 SELF_GC_MB=${CHECKALL_SELF_GC_MB:-2048}
 [[ $SELF_GC_MB =~ ^[1-9][0-9]*$ ]] || die "invalid CHECKALL_SELF_GC_MB"
+# Only the three whole-compiler invocations receive this setting. Require
+# a real worker report, not merely an option accepted by an old compiler.
+CODEGEN_JOBS=${CHECKALL_CODEGEN_JOBS:-1}
+[[ $CODEGEN_JOBS =~ ^[1-8]$ ]] || die "invalid CHECKALL_CODEGEN_JOBS"
+record_workers() {
+  local phase=$1 log=$2 evidence
+  if [ "$CODEGEN_JOBS" -gt 1 ]; then
+    evidence=$(grep -E "^parallel codegen: $CODEGEN_JOBS workers, [1-9][0-9]* functions, weighted=[0-9]+$" "$log") || failrun "missing parallel codegen proof: $phase"
+    say "      $phase: $evidence"
+    meta "$phase.codegen_trace" "$evidence"
+  fi
+  meta "$phase.codegen_jobs" "$CODEGEN_JOBS"
+}
 now_ns() { date +%s%N; }
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 first_line() { head -1 "$1" 2>/dev/null | cut -c1-220; }
@@ -370,6 +383,7 @@ for g in m.COMPILER_GROUPS:
     sha_of "$ROOT/tools/selfhost_splice.py"
     sha_of "$ROOT/tools/selfhost_manifest.py"
     sha_of "$ROOT/tools/compiler_layout.py"
+    sha_of "$ROOT/bootstrap/_pa_jobs.cpya"
     for f in $files; do
       sha_of "$f"
     done
@@ -383,6 +397,8 @@ fixedpoint_fingerprint() {
     echo "harness_sha=$(sha_of "$ROOT/tools/bootstrap_fixedpoint2.sh")"
     sha_of "$ROOT/bootstrap/verify_reject.py"
     echo "gc_mb=$SELF_GC_MB"
+    echo "jobs=$CODEGEN_JOBS"
+    sha_of "$ROOT/bootstrap/_pa_jobs.cpya"
     sha_of "$SMOKE_CASE"
     for f in "$ROOT"/tests/compiler/e2e_cases/*.py "$ROOT"/bench/compare/*.py; do
       [ ! -f "$f" ] || sha_of "$f"
@@ -1056,6 +1072,8 @@ else
   for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && add_src_row "$e"; done
   meta amalgam.prebuilt 0
 fi
+cp "$ROOT/bootstrap/_pa_jobs.cpya" "$AMALG_DIR/_pa_jobs.cpya" || failrun "cannot stage process declarations"
+JOBS_ABI_SHA=$(sha_of "$ROOT/bootstrap/_pa_jobs.cpya")
 AMALG_LINES=$(wc -l < "$SRC")
 AMALG_BYTES=$(wc -c < "$SRC")
 AMALG_SHA=$(sha_of "$SRC")
@@ -1071,6 +1089,7 @@ SRC_REAL=$(readlink -f "$SRC" 2>/dev/null || echo "$SRC")
 amalgam_guard() { # when
   local now
   now=$(sha_of "$SRC")
+  [ "$(sha_of "$AMALG_DIR/_pa_jobs.cpya")" = "$JOBS_ABI_SHA" ] || failrun "process declarations changed"
   if [ "$now" != "$AMALG_SHA" ]; then
     failrun "源路径契约破坏：amalgam 内容在 $1 期间改变（$AMALG_SHA -> $now）：P1/P2 不再可比"
   fi
@@ -1140,11 +1159,12 @@ STAGE_T0=$(now_ns)
 S1=$BIN_DIR/stage1
 rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
 B0=$(now_ns)
-PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
+PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
   head -20 "$WORK/s1_build.err" >&2
   failrun "stage0 build of amalgamated compiler failed"
 }
 B1=$(now_ns)
+record_workers s1_build "$WORK/s1_build.err"
 S1_BYTES=$(wc -c < "$BIN_DIR/stage1")
 S1_SHA=$(sha_of "$BIN_DIR/stage1")
 say "      stage1: ${S1_BYTES}B sha256=${S1_SHA:0:16}... build=$(( (B1 - B0) / 1000000 ))ms"
@@ -1156,7 +1176,7 @@ else
   # 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
   rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
   B2=$(now_ns)
-  PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
+  PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
   B3=$(now_ns)
   S1_REBUILD_SHA=$(sha_of "$BIN_DIR/stage1")
   S1_DET=0
@@ -1298,14 +1318,14 @@ probe_emit() { # id mode out
   local id=$1 md=$2 out=$3 t0 t1 rc bytes det=0 state err
   rm -f "$out" "$out.b"
   t0=$(now_ns)
-  PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out" "--mode=$md" 2> "$WORK/probe.err"
+  PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out" "--mode=$md" 2> "$WORK/probe.err"
   rc=$?
   t1=$(now_ns)
   state=$(classify_state "$rc" "$out")
   bytes=0; [ -f "$out" ] && bytes=$(wc -c < "$out")
   err=; [ "$state" != "accepted" ] && err=$(first_line "$WORK/probe.err")
   if [ "$state" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
-    PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
+    PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
     cmp -s "$out" "$out.b" && det=1
     rm -f "$out.b"
   fi
@@ -1320,6 +1340,7 @@ probe_emit "self:$MODE" "$MODE" "$P1"
 P1_RC=$PROBE_RC; P1_STATE=$PROBE_STATE; P1_ERR=$PROBE_ERR; P1_BYTES=$PROBE_BYTES; P1_DET=$PROBE_DET
 amalgam_guard "[4/8] P1 后"
 meta s1_selfapply.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
+if [ "$P1_STATE" = accepted ]; then record_workers s1_selfapply "$WORK/probe.err"; fi
 [ "$FIXEDPOINT" = "1" ] && [ "$P1_STATE" = "accepted" ] && P1_DET=-1
 say "      self:$MODE rc=$P1_RC state=$P1_STATE asm_bytes=$P1_BYTES deterministic=$P1_DET"
 if [ "$P1_ERR" != "" ]; then say "      first error: $P1_ERR"; fi
@@ -1401,14 +1422,14 @@ if [ "$NOT_READY" = "0" ]; then
   say "[6/8] stage2 self-apply (mode=$MODE) -> P2"
   STAGE_T0=$(now_ns)
   amalgam_guard "[6/8] P2 前"
-  PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
+  PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
   P2_RC=$?
   P2_STATE=$(classify_state "$P2_RC" "$P2")
   P2_BYTES=0; [ -f "$P2" ] && P2_BYTES=$(wc -c < "$P2")
   P2_ERR=; [ "$P2_STATE" != "accepted" ] && P2_ERR=$(first_line "$WORK/p2.err")
   P2_DET=0
   if [ "$P2_STATE" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
-    PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
+    PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
     cmp -s "$P2" "$GEN/P2b.s" && P2_DET=1
   fi
   [ "$FIXEDPOINT" = "1" ] && [ "$P2_STATE" = "accepted" ] && P2_DET=-1
@@ -1427,6 +1448,7 @@ if [ "$NOT_READY" = "0" ]; then
   meta s2_selfapply.state "$P2_STATE"
   meta s2_selfapply.first_error "$P2_ERR"
   meta s2_selfapply.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
+  if [ "$P2_STATE" = accepted ]; then record_workers s2_selfapply "$WORK/p2.err"; fi
   if [ "$P2_STATE" != "accepted" ]; then
     failrun "stage2 自编译失败（state=$P2_STATE rc=$P2_RC）：stage1 产物链接出的编译器无法编译编译器源码"
   fi

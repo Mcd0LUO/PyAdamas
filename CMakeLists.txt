@@ -64,7 +64,7 @@ set(binary "${CMAKE_BINARY_DIR}/pyadamas")
 option(PYADAMAS_SERIAL_BOOTSTRAP "Use the original whole-program reference build" OFF)
 set(PYADAMAS_BOOTSTRAP_JOBS 0 CACHE STRING "Concurrent seed processes (0: automatic, max 19)")
 set(bootstrap_deps ${compiler_sources} "${seed_input}" "${bootstrap}"
-    bootstrap/units.py bootstrap/parallel.py bootstrap/objects.py "${seed_lock}"
+    bootstrap/_pa_jobs.cpya bootstrap/units.py bootstrap/parallel.py bootstrap/objects.py "${seed_lock}"
     tools/compiler_layout.py tools/selfhost_manifest.py tools/selfhost_splice.py)
 set(bootstrap_cmd "${Python3_EXECUTABLE}" "${bootstrap}" --build-dir "${CMAKE_BINARY_DIR}"
     --seed-revision "${PYADAMAS_SEED_REVISION}" --seed "${seed_input}" --cc "${CMAKE_C_COMPILER}")

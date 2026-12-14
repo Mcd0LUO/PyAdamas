@@ -2102,6 +2102,8 @@ def plan_layer(layer_key, mains, cache=None):
         if "@" + mk + "." in spliced:
             raise SpliceError("unresolved driver placeholder in " + layer_key + ": " + mk)
     tree = ast.parse(spliced)
+    if layer_key == "L5_full":
+        spliced = selfhost_manifest.native_source(spliced)
     names = top_name_list(tree)
     counts = collections.Counter(names)
     dup = sorted([name for name, cnt in counts.items() if cnt > 1])
@@ -2140,6 +2142,8 @@ def _write_layer(layer_key, info, amal_dir, drv_dir, keep_driver_text):
     write_text(path, info["text"])
     driver_path = os.path.join(drv_dir, info["driver_key"] + ".py")
     write_text(driver_path, info["driver_text"])
+    if layer_key == "L5_full":
+        selfhost_manifest.stage_jobs_abi(amal_dir)
     row = compact_layer(info, path, driver_path)
     if not keep_driver_text:
         row["driver"].pop("text", None)
@@ -2412,6 +2416,7 @@ def build_pa_compiler(stage0, work):
     # parser → asm → lower → pc，禁止 glob 排序；parser/asm 段尾 main 裁掉）。
     src = selfhost_manifest.compiler_text()
     src_path = os.path.join(work, "pa_compiler_src.py")
+    selfhost_manifest.stage_jobs_abi(work)
     write_text(src_path, src)
     exe = os.path.join(work, "pa_compiler")
     t0 = time.time()

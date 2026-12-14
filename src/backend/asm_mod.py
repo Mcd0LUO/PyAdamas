@@ -5,8 +5,7 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
-def emit_module(m: Module) -> list[str]:
-    st: EmitState = EmitState(0)
+def emit_module_head(st: EmitState, m: Module) -> None:
     # R58 B13：与入口 pa_disable_unknown_index 判据同口径。
     if len(m.cls_names) != 0 or module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
         st.unknown_index_on = 1
@@ -214,33 +213,25 @@ def emit_module(m: Module) -> list[str]:
         emit_class_dynwrappers(m, st)
     if len(m.cls_names) > 0:
         emit_class_dtors(m, st)
+
+def emit_body_span(st: EmitState, m: Module, lo: int, hi: int) -> list[str]:
     # Spill insertion only looks back into the current function. Compact
     # completed lines between functions; both consumers join with LF.
     chunks: list[str] = []
-    for f in m.funcs:
-        emit_func(st, m, f)
+    ix: int = lo
+    while ix < hi:
+        emit_func(st, m, m.funcs[ix])
+        ix += 1
         if len(st.out) >= 16384:
             chunks.append("\n".join(st.out))
             st.out.clear()
-    i = 0
-    while i < len(m.funcs):
-        # R57 T-COV async：resume 函数没有闭包 shim（不可作为函数值调用）。
-        if m.funcs[i].is_gen == 0:
-            emit_closure_shim(st, m.funcs[i], i)
-        i += 1
-    # R89：C 回调跳板（call.extern 的回调实参在 emit_func 期间登记）。
-    emit_callback_trampolines(st)
-    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-    emit(st, "\t.align 8")
-    emit(st, ".Ldbgtab:")
-    emit(st, q(".Ldbfile"))
-    emit(st, q(".Ldbg_entries"))
-    emit(st, q(str(2 * len(m.funcs) + len(st.rec_line))))
-    emit(st, ".Ldbg_entries:")
+    return chunks
+
+def emit_debug_span(st: EmitState, lo: int, hi: int) -> None:
     # emit_func appends debug records in function order. Consume each exactly once.
     ri: int = 0
-    fi: int = 0
-    while fi < len(m.funcs):
+    fi: int = lo
+    while fi < hi:
         emit(st, q(".LdbgStart" + str(fi)))
         emit(st, q(".Lfnname" + str(fi)))
         emit(st, "\t.long 0")
@@ -258,12 +249,41 @@ def emit_module(m: Module) -> list[str]:
         fi += 1
     if ri != len(st.rec_fn):
         unsup("out-of-order debug locations")
+
+def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> None:
+    i: int = 0
+    while i < len(m.funcs):
+        # R57 T-COV async：resume 函数没有闭包 shim（不可作为函数值调用）。
+        if m.funcs[i].is_gen == 0:
+            emit_closure_shim(st, m.funcs[i], i)
+        i += 1
+    # R89：C 回调跳板（call.extern 的回调实参在 emit_func 期间登记）。
+    emit_callback_trampolines(st)
+    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
+    emit(st, "\t.align 8")
+    emit(st, ".Ldbgtab:")
+    emit(st, q(".Ldbfile"))
+    emit(st, q(".Ldbg_entries"))
+    emit(st, q(str(2 * len(m.funcs) + count)))
+    emit(st, ".Ldbg_entries:")
+    if len(rows) == 0:
+        emit_debug_span(st, 0, len(m.funcs))
+    else:
+        for part in rows:
+            emit(st, part)
     # R73：入口 main / 被导入模块 init 包装器分派（两者都在 asm_mod.py；
     # 入口分支的发射文本与 R72 逐字节相同）。
     if mod_is_entry() == 1:
         asm_emit_main(st, m)
     else:
         asm_emit_module_init(st, m)
+
+def emit_module(m: Module) -> list[str]:
+    st: EmitState = EmitState(0)
+    emit_module_head(st, m)
+    chunks: list[str] = emit_body_span(st, m, 0, len(m.funcs))
+    rows: list[str] = []
+    emit_module_tail(st, m, rows, len(st.rec_line))
     if len(chunks) == 0:
         return st.out
     if len(st.out) > 0:
@@ -355,7 +375,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
     # 索引开关是进程级的：外部模块可能用动态值探针，即使入口本身没有 unknown。
-    if (ASM_LINK_CLOSURE[0] == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
+    if st.span_needs_index == 0 and (ASM_LINK_CLOSURE[0] == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
     emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", %rsi")

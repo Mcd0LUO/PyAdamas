@@ -174,7 +174,12 @@ def splice_source():
 
 def build_pa_compiler(stage0, work, rebuild):
     src_text, splice_how = splice_source()
-    src_sha = sha16_text(src_text)
+    if "cimport _pa_jobs as pa_jobs" in src_text:
+        import selfhost_manifest
+        selfhost_manifest.stage_jobs_abi(work)
+        src_sha = sha16_text(src_text + read_text(selfhost_manifest.JOBS_ABI))
+    else:
+        src_sha = sha16_text(src_text)
     src_path = os.path.join(work, 'pa_compiler_src.py')
     exe = os.path.join(work, 'pa_compiler')
     meta_path = os.path.join(work, 'pc_meta.json')

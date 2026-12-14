@@ -975,14 +975,14 @@ def eh_plan_split(st: EmitState, marks: list[str]) -> None:
     st.eh_plan_lp.append(out_l)
 
 
-def emit_eh_tables(st: EmitState) -> None:
+def emit_eh_rows(st: EmitState) -> None:
     # stage0 backend/eh_emit.cpp emit_eh_lsda / emit_eh_dwref：所有函数的
     # .gcc_except_table + 每个 TU 一份 DW.ref 间接指针槽（text 发完之后）。
     # 本子集只走「catch-all 形态」：ttype=0x9b + TType null 项 + filter=1。
     n: int = 0
     while n < len(st.eh_plan_func):
         fsym: str = st.eh_plan_func[n]
-        nstr: str = str(n)
+        nstr: str = asm_number(st, n, 2)
         emit(st, "")
         emit(st, "# ---- LSDA " + nstr + "：catch-all 形态（ttype=0x9b + TType null 项 + filter=1） ----")
         emit(st, "\t.section .gcc_except_table,\"a\",@progbits")
@@ -1017,7 +1017,12 @@ def emit_eh_tables(st: EmitState) -> None:
         emit(st, "\t.long 0")
         emit(st, ".LLSDATT" + nstr + ":")
         n += 1
-    if len(st.eh_plan_func) > 0:
+
+def emit_eh_tables(st: EmitState) -> None:
+    emit_eh_rows(st)
+    for rows in st.parallel_eh:
+        emit(st, rows)
+    if len(st.eh_plan_func) > 0 or len(st.parallel_eh) > 0:
         emit(st, "")
         emit(st, "# ---- personality 间接指针槽（0x9b 要求；每个 TU 只发一次）----")
         emit(st, "\t.section .data.rel.local,\"aw\",@progbits")

@@ -268,6 +268,7 @@ class Module:
                  funcs: list[Func]) -> None:
         self.globals: list[str] = globals_
         self.strings: list[str] = strings
+        self.span_weights: list[int] = []
         self.pubs: list[int] = pubs
         # R39 G10：big 字面量十进制池（IR dump 不含该表，canonical 路径由
         # lower_big_pool() 在进程内传入；ir 模式为空 → const.big fail-closed）。
@@ -361,7 +362,10 @@ class EmitState:
         self.out: list[str] = []
         # R58 B13：模块是否维护存活堆索引（stage0 !disable_unknown_index_）——
         # 内联元组快路径据此决定 pa_tuple_inline_finish 补登记还是裸 leaq。
+        self.span_needs_index: int = 0
         self.unknown_index_on: int = 0
+        self.relocate: int = 0
+        self.parallel_eh: list[str] = []
         self.lc: list[int] = [0]
         self.dbgseq: list[int] = [0]
         # G15 零开销异常：当前函数的保护区标签（stage0 prepare_eh_plan 在
@@ -406,6 +410,14 @@ class EmitState:
             self.cv_gen.append(-1)
             self.cv_str.append("")
             i += 1
+
+
+# Numeric fixups are emitted only by private parallel workers: local
+# labels, debug records and exception tables use separate counters.
+def asm_number(st: EmitState, n: int, domain: int) -> str:
+    if st.relocate == 0:
+        return str(n)
+    return chr(1) + str(3 * n + domain) + chr(2)
 
 
 def new_state(nv: int) -> EmitState:

@@ -14,28 +14,28 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     check: int = is_str_ty(f, v)
     emit2(st, "movq", src_mop(f, st, v), "%rdi")
     emit(st, "\ttestq %rdi, %rdi")
-    emit(st, "\tje .Ldecslow_" + str(slow))
+    emit(st, "\tje .Ldecslow_" + asm_number(st, slow, 0))
     emit(st, "\tcmpl $0, pa_gc_phase_fast(%rip)")
-    emit(st, "\tjne .Ldecslow_" + str(slow))
+    emit(st, "\tjne .Ldecslow_" + asm_number(st, slow, 0))
     emit(st, "\tmovl -16(%rdi), %eax")
     if check == 1:
         emit(st, "\tcmpl $0x80000000, %eax")
-        emit(st, "\tje .Ldecdone_" + str(done))
+        emit(st, "\tje .Ldecdone_" + asm_number(st, done, 0))
         emit(st, "\tcmpl $1, %eax")
-        emit(st, "\tjle .Ldecslow_" + str(slow))
+        emit(st, "\tjle .Ldecslow_" + asm_number(st, slow, 0))
         emit(st, "\tsubl $1, %eax")
         emit(st, "\tmovl %eax, -16(%rdi)")
-        emit(st, "\tjmp .Ldecdone_" + str(done))
+        emit(st, "\tjmp .Ldecdone_" + asm_number(st, done, 0))
     else:
         emit(st, "\tsubl $1, %eax")
-        emit(st, "\tjle .Ldecle1_" + str(decle1))
+        emit(st, "\tjle .Ldecle1_" + asm_number(st, decle1, 0))
         emit(st, "\tmovl %eax, -16(%rdi)")
-        emit(st, "\tjmp .Ldecdone_" + str(done))
-        emit(st, ".Ldecle1_" + str(decle1) + ":")
-        emit(st, "jo .Ldecdone_" + str(done))
-    emit(st, ".Ldecslow_" + str(slow) + ":")
+        emit(st, "\tjmp .Ldecdone_" + asm_number(st, done, 0))
+        emit(st, ".Ldecle1_" + asm_number(st, decle1, 0) + ":")
+        emit(st, "jo .Ldecdone_" + asm_number(st, done, 0))
+    emit(st, ".Ldecslow_" + asm_number(st, slow, 0) + ":")
     emit(st, "\tcall pa_rc_dec_slow")
-    emit(st, ".Ldecdone_" + str(done) + ":")
+    emit(st, ".Ldecdone_" + asm_number(st, done, 0) + ":")
 
 # ── R57 T-COV async：生成器/协程元数据装配（canonical 侧通道）────────────
 # ── 指令发射 ─────────────────────────────────────────────────
@@ -81,15 +81,15 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             st.lc[0] += 1
             emit1(st, "movabsq", "$0x8000000000000000, %rcx")
             emit2(st, "cmpq", "%rcx", "%rax")
-            emit1(st, "jne", ".Lf2iok_" + str(ok))
+            emit1(st, "jne", ".Lf2iok_" + asm_number(st, ok, 0))
             move_fp(st, "%xmm0", sa2)
             emit1(st, "cvtsi2sdq", "%rcx, %xmm1")
             emit2(st, "ucomisd", "%xmm1", "%xmm0")
-            emit1(st, "jp", ".Lf2inan_" + str(nanp))
-            emit1(st, "je", ".Lf2iok_" + str(ok))
-            emit(st, ".Lf2inan_" + str(nanp) + ":")
+            emit1(st, "jp", ".Lf2inan_" + asm_number(st, nanp, 0))
+            emit1(st, "je", ".Lf2iok_" + asm_number(st, ok, 0))
+            emit(st, ".Lf2inan_" + asm_number(st, nanp, 0) + ":")
             emit1(st, "call", "pa_int_from_f64_check")
-            emit(st, ".Lf2iok_" + str(ok) + ":")
+            emit(st, ".Lf2iok_" + asm_number(st, ok, 0) + ":")
             emit2(st, "movq", "%rax", d)
             return
         # 非浮点源（bool→int）：机器字直通。
@@ -127,16 +127,16 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             st.lc[0] += 1
             emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
             emit2(st, "cmpq", "$10", "%rdi")
-            emit1(st, "jae", ".Li2sslow_" + str(slow))
+            emit1(st, "jae", ".Li2sslow_" + asm_number(st, slow, 0))
             emit1(st, "leaq", "pa_char_tab+384(%rip), %r10")
             emit2(st, "movq", "(%r10,%rdi,8)", "%rax")
-            emit1(st, "jmp", ".Li2sdone_" + str(done))
-            emit(st, ".Li2sslow_" + str(slow) + ":")
+            emit1(st, "jmp", ".Li2sdone_" + asm_number(st, done, 0))
+            emit(st, ".Li2sslow_" + asm_number(st, slow, 0) + ":")
             if from_ty == "u64":
                 emit1(st, "call", "pa_str_from_u64")
             else:
                 emit1(st, "call", "pa_str_from_i64")
-            emit(st, ".Li2sdone_" + str(done) + ":")
+            emit(st, ".Li2sdone_" + asm_number(st, done, 0) + ":")
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
@@ -517,7 +517,7 @@ def udiv_magic_mulhi(d: int) -> list[int]:
 
 def emit_ro_const64(st: EmitState, v: int) -> str:
     # backend/impl.cpp emit_ro_const64：标签号与 fresh_label 共用一个计数器。
-    lab: str = ".Ldivm_" + str(st.lc[0])
+    lab: str = ".Ldivm_" + asm_number(st, st.lc[0], 0)
     st.lc[0] += 1
     emit(st, "\t.pushsection .rodata")
     emit(st, "\t.align 8")
@@ -828,20 +828,20 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
             st.lc[0] += 1
             nz: int = st.lc[0]
             st.lc[0] += 1
-            emit1(st, "jp", ".Lfmod_" + str(done))
-            emit1(st, "jne", ".Lfmodnz_" + str(nz))
+            emit1(st, "jp", ".Lfmod_" + asm_number(st, done, 0))
+            emit1(st, "jne", ".Lfmodnz_" + asm_number(st, nz, 0))
             emit2(st, "movq", "%xmm1", "%rdx")
             emit1(st, "movabsq", "$0x8000000000000000, %rax")
             emit2(st, "andq", "%rdx", "%rax")
             emit2(st, "movq", "%rax", "%xmm0")
-            emit1(st, "jmp", ".Lfmod_" + str(done))
-            emit(st, ".Lfmodnz_" + str(nz) + ":")
+            emit1(st, "jmp", ".Lfmod_" + asm_number(st, done, 0))
+            emit(st, ".Lfmodnz_" + asm_number(st, nz, 0) + ":")
             emit2(st, "movq", "%xmm0", "%rax")
             emit2(st, "movq", "%xmm1", "%rdx")
             emit2(st, "xorq", "%rdx", "%rax")
-            emit1(st, "jns", ".Lfmod_" + str(done))
+            emit1(st, "jns", ".Lfmod_" + asm_number(st, done, 0))
             emit2(st, "addsd", "%xmm1", "%xmm0")
-            emit(st, ".Lfmod_" + str(done) + ":")
+            emit(st, ".Lfmod_" + asm_number(st, done, 0) + ":")
             move_fp(st, d, "%xmm0")
             return
         if bop == BIN_POW:

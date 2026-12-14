@@ -224,6 +224,19 @@ COMPILER_STRIP_IMPORTS = {"desugar": ("from parser import",)}
 MAIN_MARK = 'def main() -> int:'
 
 
+# A native-only declaration is kept as a comment through CPython AST
+# validation. Expand exactly one complete line, without changing line numbers.
+JOBS_ABI = os.path.join(ROOT, "bootstrap", "_pa_jobs.cpya")
+JOBS_IMPORT = "cimport _pa_jobs as pa_jobs"
+
+
+def native_source(text):
+    marker = NL + "#" + JOBS_IMPORT + NL
+    if text.count(marker) > 1:
+        raise ValueError("duplicate process binding")
+    return text.replace(marker, NL + JOBS_IMPORT + NL)
+
+
 def group_files(name):
     if name not in GROUPS:
         raise KeyError("unknown selfhost group: " + name)
@@ -290,7 +303,12 @@ def strip_import_lines(text, prefixes):
     return NL.join(out)
 
 
-def compiler_text(extra_srcs=None):
+def stage_jobs_abi(directory):
+    import shutil
+    shutil.copyfile(JOBS_ABI, os.path.join(directory, "_pa_jobs.cpya"))
+
+
+def compiler_text(extra_srcs=None, *, native=True):
     parts = []
     for name in COMPILER_GROUPS:
         if name == "pc" and extra_srcs:
@@ -299,7 +317,7 @@ def compiler_text(extra_srcs=None):
                 parts.append(ensure_nl(cut_tail_main(read_text(p))))
         text = group_text(name, cut_main=(name in ("parser", "asm")))
         parts.append(ensure_nl(strip_import_lines(text, COMPILER_STRIP_IMPORTS.get(name, ()))))
-    return "".join(parts)
+    return native_source("".join(parts)) if native else "".join(parts)
 
 
 def asm_ir_text():
@@ -387,6 +405,7 @@ def main(argv=None):
     ap.add_argument("--emit-modules", metavar="DIR", help="生成 module-build 用的整模块文件")
     ap.add_argument("--extra-src", action="append", default=[], metavar="PATH",
                     help="--emit compiler 时在 lower 与 pc 之间插入的额外源码（裁尾 main）")
+    ap.add_argument("--abi-dir", help="在编译器源码同目录写入 Linux 进程声明")
     ap.add_argument("--list", action="store_true", help="列出所有组及文件")
     args = ap.parse_args(argv)
     if args.group:
@@ -396,6 +415,8 @@ def main(argv=None):
     if args.emit:
         text = (compiler_text(args.extra_src) if args.emit == "compiler"
                 else asm_ir_text())
+        if args.emit == "compiler" and args.abi_dir:
+            stage_jobs_abi(args.abi_dir)
         sys.stdout.write(text)
         return 0
     if args.emit_modules:

@@ -1117,11 +1117,14 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         cim += 1
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
+    jobs: int = pc_worker_count(m)
+    if src.find(chr(1)) >= 0:
+        jobs = 1
+    if HANDOFF_MODE[0] == 1:
+        irf_prepare_bodies(m, lower_irmod_pool(), jobs)
     mark_env_funcs(m)
     apply_gen_meta(m)
-    for f in m.funcs:
-        analyze_func(m, f)
-    txt: str = "\n".join(emit_module(m)) + "\n"
+    txt: str = pc_generate_module(m, jobs)
     fo = open(outpath, "w")
     fo.write(txt)
     fo.close()

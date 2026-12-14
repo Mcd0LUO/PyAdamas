@@ -733,7 +733,7 @@ def set_loc(st: EmitState, f: Func, line: int, origin: int) -> None:
         return
     st.cur_loc = line
     st.cur_fi = fi
-    lab: str = ".Ldbg" + str(st.dbgseq[0])
+    lab: str = ".Ldbg" + asm_number(st, st.dbgseq[0], 1)
     st.dbgseq[0] += 1
     emit(st, lab + ":")
     emit(st, "\t.loc 1 " + str(line))
@@ -743,7 +743,7 @@ def set_loc(st: EmitState, f: Func, line: int, origin: int) -> None:
     st.rec_line.append(line)
 
 def emit_dbg_line(st: EmitState, fnidx: int, line: int) -> None:
-    lab: str = ".Ldbg" + str(st.dbgseq[0])
+    lab: str = ".Ldbg" + asm_number(st, st.dbgseq[0], 1)
     st.dbgseq[0] += 1
     emit(st, lab + ":")
     emit(st, "\t.loc 1 " + str(line))

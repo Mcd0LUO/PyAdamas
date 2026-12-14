@@ -57,7 +57,7 @@ SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0
 export CANON_IR_TEXT=1
 # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
 echo "[build] pa_compiler = selfhost_manifest --emit compiler (amalgamation)"
-python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
+python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler --abi-dir "$TMP" > "$TMP/pa_compiler_src.py" || exit 2
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
   echo "selfhost_io_e2e: pa_compiler build failed:" >&2
   head -20 "$TMP/build.err" >&2

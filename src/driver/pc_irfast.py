@@ -41,6 +41,64 @@ CANON_IR_TEXT_ENV_READ: list[int] = [0]
 HANDOFF_MODE: list[int] = [0]
 
 
+def irf_blocks(f: IrFn) -> list[Block]:
+    blocks: list[Block] = []
+    bi: int = 0
+    while bi < len(f.blocks):
+        b: BBlk = f.blocks[bi]
+        insts: list[Inst] = []
+        ii: int = 0
+        while ii < len(b.insts):
+            r: Rec = b.insts[ii]
+            # dump_ir 的 note 判据（= 文本路径解析出的 typ/line）。
+            ntyp: str = ""
+            if r.dst >= 0 and r.typ != "":
+                ntyp = r.typ
+            nline: int = 0
+            if r.line > 0:
+                nline = r.line
+            insts.append(irf_inst(r.text, ntyp, nline))
+            ii += 1
+        blocks.append(Block(bi, b.name, insts))
+        bi += 1
+    return blocks
+
+
+def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
+    # Parent-side mark_env_funcs needs both the code reference and every
+    # store in the referenced closure. Keep those whole functions eager.
+    # Classless modules need complete type information for the entry stub.
+    if len(m.cls_names) == 0 or jobs <= 1:
+        idx: int = 0
+        while idx < len(im.funcs):
+            m.funcs[idx].blocks = irf_blocks(im.funcs[idx])
+            idx += 1
+        return
+    eager: list[int] = [0] * len(im.funcs)
+    i: int = 0
+    for fn in im.funcs:
+        weight: int = 8
+        for b in fn.blocks:
+            weight += len(b.insts)
+            for r in b.insts:
+                if r.text.find("func.code ") >= 0:
+                    edge: Inst = irf_inst(r.text, "", 0)
+                    if edge.op == "func.code":
+                        if edge.tgt < 0 or edge.tgt >= len(im.funcs):
+                            fail("func.code target out of range: f" + str(edge.tgt))
+                        eager[i] = 1
+                        eager[edge.tgt] = 1
+                if m.type_tags == 0 and r.text.find("call.rt pa_any_") >= 0:
+                    eager[i] = 1
+        m.span_weights.append(weight)
+        i += 1
+    i = 0
+    while i < len(eager):
+        if eager[i] == 1:
+            m.funcs[i].blocks = irf_blocks(im.funcs[i])
+        i += 1
+
+
 def ir_handoff_on() -> int:
     # 懒读一次环境变量（与 asm_o2_ra 的 RA_CALLER 同机制；默认开，=0 回退）。
     if IRHANDOFF_ENV_READ[0] == 1:
@@ -861,7 +919,7 @@ def irf_load_module(text: str) -> Module:
 #     （文本路径的唯一信息来源），逐指令解析照付（路线 B 的已知成本，见 156 §4.2）；
 #   type_tags/ASM_TYPE_TAGS ← lower_lang_gaps()（irf_load_module 的隐藏副作用）；
 #   cls_names/nfields/vtables ← CLASSES（dump_ir 的 class 行同源）。
-def irf_from_lower(im: IrMod) -> Module:
+def irf_module_header(im: IrMod) -> Module:
     globals_: list[str] = []
     globals_tys: list[str] = []
     i: int = 0
@@ -885,30 +943,8 @@ def irf_from_lower(im: IrMod) -> Module:
         while pi < len(f.params):
             params.append(Param(f.params[pi], f.param_ty[pi]))
             pi += 1
-        slot_ty: list[str] = []
-        si: int = 0
-        while si < len(f.slot_ty):
-            slot_ty.append(f.slot_ty[si])
-            si += 1
+        slot_ty: list[str] = f.slot_ty[:]
         blocks: list[Block] = []
-        bi: int = 0
-        while bi < len(f.blocks):
-            b: BBlk = f.blocks[bi]
-            insts: list[Inst] = []
-            ii: int = 0
-            while ii < len(b.insts):
-                r: Rec = b.insts[ii]
-                # dump_ir 的 note 判据（= 文本路径解析出的 typ/line）。
-                ntyp: str = ""
-                if r.dst >= 0 and r.typ != "":
-                    ntyp = r.typ
-                nline: int = 0
-                if r.line > 0:
-                    nline = r.line
-                insts.append(irf_inst(r.text, ntyp, nline))
-                ii += 1
-            blocks.append(Block(bi, b.name, insts))
-            bi += 1
         funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks))
         fi += 1
     m: Module = Module(globals_, strings, pubs, funcs)
@@ -937,10 +973,20 @@ def irf_from_lower(im: IrMod) -> Module:
     return m
 
 
+def irf_from_lower(im: IrMod) -> Module:
+    # Keep the standalone IR handoff API fully decoded.
+    m: Module = irf_module_header(im)
+    i: int = 0
+    while i < len(im.funcs):
+        m.funcs[i].blocks = irf_blocks(im.funcs[i])
+        i += 1
+    return m
+
+
 def ir_handoff_take(irtxt: str, irpath: str) -> Module:
     # canonical 的 IR 交接点：1 = 从 lower 池直构 Module；0 = 文本快加载（旧路径回退旧解析）。
     if HANDOFF_MODE[0] == 1:
-        return irf_from_lower(lower_irmod_pool())
+        return irf_module_header(lower_irmod_pool())
     if PC_IRFAST_ON == 1:
         return irf_load_module(irtxt)
     return parse_ir(irpath)

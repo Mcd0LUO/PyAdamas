@@ -122,13 +122,13 @@ if [ "${SELFHOST_CANON_SINGLE:-0}" = "1" ] && [ -x "${SELFHOST_PA_REUSE:-/nonexi
 elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
   echo "[build] pa compiler canonical = selfhost_manifest --emit compiler（parser+asm+lower+pc）"
-  python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
+  python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler --abi-dir "$TMP" > "$TMP/pa_compiler_src.py" || exit 2
   # R60：pa_compiler 构建缓存（源码/pyadamas 指纹命中直接复用；冷构 12-15s 是
   # 每次 canonical/micro 闸门的主要固定开销）。
   PC_CACHE=${SELFHOST_PA_CACHE_DIR:-$ROOT/build/selfhost/pa-cache}
   mkdir -p "$PC_CACHE" 2>/dev/null || true
   # 同一 stage0 可以重新链接不同的 rt.o。不能让旧运行库的编译器验证新候选。
-  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; sha256sum "$PYADAMAS" "$(dirname "$PYADAMAS")/rt.o" 2>/dev/null;
+  PC_KEY=$( (cat "$TMP/pa_compiler_src.py" "$TMP/_pa_jobs.cpya"; sha256sum "$PYADAMAS" "$(dirname "$PYADAMAS")/rt.o" 2>/dev/null;
              env | LC_ALL=C sort | grep -E '^(PYADAMAS_|CANON_)') | sha256sum | cut -d' ' -f1)
   PC_CACHED="$PC_CACHE/pa_compiler_$PC_KEY"
   if [ -d "$PC_CACHE" ]; then

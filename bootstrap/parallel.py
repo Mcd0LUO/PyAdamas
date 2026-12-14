@@ -32,7 +32,7 @@ def write_atomic(path, text):
 
 def fingerprint(seed_sha, assembler, count):
     h = hashlib.sha256(f"R90-abi-v1:{seed_sha}:{count}".encode())
-    for path in [assembler, Path(__file__), Path(units.__file__), Path(objects.__file__)]:
+    for path in [assembler, Path(__file__), Path(units.__file__), Path(objects.__file__), units.JOBS_ABI]:
         h.update(bytes.fromhex(sha(path)))
     return h.digest()
 
@@ -66,6 +66,8 @@ class Build:
             work = Path(stage)
             source = work / (name + ".py")
             source.write_bytes(unit.source)
+            if b"cimport _pa_jobs as pa_jobs" in unit.source:
+                shutil.copyfile(units.JOBS_ABI, work / "_pa_jobs.cpya")
             # Relative input names avoid embedding temporary paths in the ELF.
             assembly = work / "native.s"
             subprocess.run([self.seed, source.name, assembly.name, "--mode=canonical"],

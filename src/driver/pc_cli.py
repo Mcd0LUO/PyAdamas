@@ -24,6 +24,7 @@
 
 import os
 import sys
+#cimport _pa_jobs as pa_jobs
 
 CLI_NL: str = chr(10)
 
@@ -142,6 +143,8 @@ def cli_help_lines() -> list[str]:
         "  PYADAMAS_RT_O / PYADAMAS_RT_ASAN_O  运行时对象（rt.o / rt_asan.o）路径；缺省找编译器同目录",
         "  PYADAMAS_AS / PYADAMAS_CC           汇编器/链接器命令（缺省 as / cc）",
         "  PYADAMAS_CC_FLAGS                   as/cc 共用的额外 flag（与 C++ 驱动同义）",
+        "  PYADAMAS_CODEGEN_JOBS               Linux 单体 -O0 后端进程数（1–8，默认 1）",
+        "  PYADAMAS_CODEGEN_TRACE=1            记录实际并行进程、函数与延迟解码数",
         "  PYADAMAS_VERSION                    deps --json 的版本覆盖（缺省按 CHANGELOG.md 首条版本）",
         "  PYADAMAS_STDLIB_DIR                 标准库 .py、受支持的 .cpya 声明及配套 C 源文件目录",
         "  TMPDIR                              run/build 临时目录的父目录（缺省 /tmp）",
@@ -697,3 +700,221 @@ def cli_main(args: list[str]) -> int:
     if len(cmd) > 0 and cmd[0:1] == "-":
         return cli_unknown_opt(cmd)
     return -1
+
+# R95: fork only from the single-threaded, canonical compiler. The workers
+# inherit one read-only IR snapshot; no reparse, additional modules or links.
+def pc_worker_count(m: Module) -> int:
+    requested: str = cli_env("PYADAMAS_CODEGEN_JOBS")
+    if requested == "" or requested == "1":
+        return 1
+    if requested not in ["2", "3", "4", "5", "6", "7", "8"]:
+        raise ValueError("PYADAMAS_CODEGEN_JOBS must be 1..8")
+    if OPT_CFG[0] != "" or ASM_OPT2[0] != 0 or mod_is_entry() == 0:
+        return 1
+    if len(m.gen_meta) > 0 or len(m.imports) > 0 or len(m.funcs) < int(requested):
+        return 1
+    if cli_env("PYADAMAS_GC_THREAD") != "" or cli_env("PYADAMAS_VT_M") != "":
+        return 1
+    for sig in CABI_SIGS:
+        if sig.find("C") >= 0:
+            return 1
+    if not os.path.isdir("/proc/self/fd"):
+        return 1
+    return int(requested)
+
+def pc_span_bounds(m: Module, n: int) -> list[int]:
+    # Split on whole functions by IR instruction count, never by source lines.
+    weights: list[int] = []
+    total: int = 0
+    for fn in m.funcs:
+        weight: int = 8
+        if len(m.span_weights) > 0:
+            weight = m.span_weights[fn.idx]
+        else:
+            for block in fn.blocks:
+                weight += len(block.insts)
+        weights.append(weight)
+        total += weight
+    cuts: list[int] = [0]
+    pos: int = 0
+    consumed: int = 0
+    while len(cuts) < n:
+        target: int = total * len(cuts) // n
+        limit: int = len(weights) - n + len(cuts)
+        while pos < limit and (pos == cuts[len(cuts) - 1] or consumed < target):
+            consumed += weights[pos]
+            pos += 1
+        cuts.append(pos)
+    cuts.append(len(weights))
+    return cuts
+
+def pc_adjust_labels(text: str, base: list[int]) -> str:
+    # Decode only marked numeric fields. No regexp over labels, literals or
+    # comments; assembled function names, IDs and block numbers stay global.
+    if text.find(chr(1)) < 0:
+        return text
+    fields: list[str] = text.split(chr(1))
+    i: int = 1
+    while i < len(fields):
+        field: str = fields[i]
+        sep: int = field.find(chr(2))
+        if sep < 1:
+            raise ValueError("invalid assembly relocation")
+        packed: int = int(field[:sep])
+        fields[i] = str(base[packed % 3] + packed // 3) + field[sep + 1:]
+        i += 1
+    return "".join(fields)
+
+def pc_span_path(fd: int) -> str:
+    return "/proc/self/fd/" + str(fd)
+
+def pc_span_save(fd: int, text: str) -> None:
+    data: bytes = text.encode()
+    if len(data) > 0 and pa_jobs.send(fd, data, len(data)) != len(data):
+        pa_jobs.finish(5)
+
+def pc_span_worker(m: Module, st: EmitState, lo: int, hi: int, before: int, after: int, files: list[int], at: int) -> int:
+    base: list[int] = [st.lc[0], st.dbgseq[0], 0, 0]
+    local: EmitState = EmitState(0)
+    local.unknown_index_on = st.unknown_index_on
+    if before >= 0:
+        local.relocate = 1
+    else:
+        local.lc[0] = base[0]
+        local.dbgseq[0] = base[1]
+    i: int = lo
+    while i < hi:
+        if len(m.span_weights) > 0 and len(m.funcs[i].blocks) == 0:
+            m.funcs[i].blocks = irf_blocks(lower_irmod_pool().funcs[i])
+        if len(m.cls_names) > 0:
+            analyze_func(m, m.funcs[i])
+        i += 1
+    chunks: list[str] = emit_body_span(local, m, lo, hi)
+    if len(local.cb_sigs) > 0:
+        return 2
+    if len(local.out) > 0:
+        chunks.append(CLI_NL.join(local.out))
+        local.out.clear()
+    # One short message per span carries the prefix sum. All expensive
+    # analysis/emission happens before this wait. A failed peer closes its pipe.
+    # Class methods can require the live-object index even when signatures
+    # alone do not. OR the original predicates over all decoded spans.
+    needs_index: int = 0
+    if module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
+        needs_index = 1
+    next_base: list[int] = [local.lc[0], local.dbgseq[0], len(local.eh_plan_func), needs_index]
+    if before >= 0:
+        if pa_jobs.receive(before, base, 32) != 32:
+            return 3
+        pa_jobs.release(before)
+        next_base[0] += base[0]
+        next_base[1] += base[1]
+        next_base[2] += base[2]
+        next_base[3] = needs_index | base[3]
+    if pa_jobs.send(after, next_base, 32) != 32:
+        return 4
+    pa_jobs.release(after)
+    # The prefix is now known, so debug and LSDA records can be fixed up
+    # in parallel with other spans, before transferring to the parent.
+    emit_debug_span(local, lo, hi)
+    pc_span_save(files[at+1], pc_adjust_labels(CLI_NL.join(local.out), base))
+    local.out.clear()
+    emit_eh_rows(local)
+    pc_span_save(files[at+2], pc_adjust_labels(CLI_NL.join(local.out), base))
+    for part in chunks:
+        pc_span_save(files[at], pc_adjust_labels(part, base) + CLI_NL)
+    return 0
+
+def pc_parallel_module(m: Module, count: int) -> str:
+    tags_on(m)
+    st: EmitState = EmitState(0)
+    emit_module_head(st, m)
+    cuts: list[int] = pc_span_bounds(m, count)
+    files: list[int] = []
+    children: list[int] = []
+    prev_fd: int = -1
+    totals: list[int] = [0, 0, 0, 0]
+    ok: int = 1
+    i: int = 0
+    while i < count * 3:
+        fd: int = pa_jobs.scratch("pyadamas-codegen", 1)
+        if fd < 0:
+            ok = 0
+            break
+        files.append(fd)
+        i += 1
+    i = 0
+    while ok == 1 and i < count:
+        # Linux x86-64: pipe writes two native 32-bit ints into one i64.
+        pair: list[int] = [0]
+        if pa_jobs.channel(pair) != 0:
+            ok = 0
+            break
+        rd: int = pair[0] & 4294967295
+        wr: int = pair[0] >> 32
+        pid: int = pa_jobs.spawn()
+        if pid == 0:
+            pa_jobs.release(rd)
+            rc: int = pc_span_worker(m, st, cuts[i], cuts[i+1], prev_fd, wr, files, 3*i)
+            pa_jobs.finish(rc)
+            return ""
+        pa_jobs.release(wr)
+        if prev_fd >= 0:
+            pa_jobs.release(prev_fd)
+        prev_fd = rd
+        if pid < 0:
+            ok = 0
+            break
+        children.append(pid)
+        i += 1
+    if prev_fd >= 0:
+        if ok == 1 and pa_jobs.receive(prev_fd, totals, 32) != 32:
+            ok = 0
+        pa_jobs.release(prev_fd)
+    for child in children:
+        status: list[int] = [0]
+        if pa_jobs.reap(child, status, 0) != child or status[0] != 0:
+            ok = 0
+    chunks: list[str] = []
+    rows: list[str] = []
+    if ok == 1:
+        chunks.append(CLI_NL.join(st.out))
+        st.out.clear()
+        i = 0
+        while i < count:
+            text: str = read_ir_text(pc_span_path(files[3*i]))
+            table: str = read_ir_text(pc_span_path(files[3*i+1]))
+            eh: str = read_ir_text(pc_span_path(files[3*i+2]))
+            if len(text) == 0 or text[len(text)-1] != CLI_NL or len(table) == 0:
+                ok = 0
+                break
+            chunks.append(text[:len(text)-1])
+            rows.append(table)
+            if len(eh) > 0:
+                st.parallel_eh.append(eh)
+            i += 1
+    for handle in files:
+        pa_jobs.release(handle)
+    if ok == 0:
+        cli_err("parallel code generation failed")
+        sys.exit(1)
+    st.lc[0] = totals[0]
+    st.dbgseq[0] = totals[1]
+    st.span_needs_index = totals[3]
+    emit_module_tail(st, m, rows, totals[1])
+    chunks.append(CLI_NL.join(st.out))
+    if cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
+        sys.stderr.write("parallel codegen: " + str(count) + " workers, " + str(len(m.funcs)) + " functions, weighted=" + str(len(m.span_weights)) + CLI_NL)
+    return CLI_NL.join(chunks) + CLI_NL
+
+def pc_generate_module(m: Module, jobs: int) -> str:
+    if jobs > 1:
+        # A classless module must know the full vreg type table before
+        # deciding whether its entry can disable the unknown index.
+        if len(m.cls_names) == 0:
+            for af in m.funcs:
+                analyze_func(m, af)
+        return pc_parallel_module(m, jobs)
+    for fn in m.funcs:
+        analyze_func(m, fn)
+    return CLI_NL.join(emit_module(m)) + CLI_NL

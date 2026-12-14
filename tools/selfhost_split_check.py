@@ -221,7 +221,9 @@ POST_SPLIT_EDITS = {
               "R89: 结构布局元数据与快速字段解析",
               "d11b79d592d2846d",
               "R89 全覆盖：跨模块继承、动态实参元数据及调用栈",
-              "b321c606e6a7316b"),
+              "b321c606e6a7316b",
+              "R95: 独立进程并行解码、分片及有序收集",
+              "fdb631c02c6ff741"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -872,7 +874,9 @@ POST_SPLIT_EDITS = {
                "R93: 静态汇编行复用与合并寄存器类型扫描",
                "3acd01b0f95c3ef6",
                "R94: 按块边界构造活跃区间、复用槽地址及分块发射",
-               "c906448fac1754ed"),
+               "c906448fac1754ed",
+               "R95: 按整函数产生独立正文、调试和异常表并重定位序号",
+               "dcf4002085ced1d8"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -171,7 +171,7 @@ say ""
 say "[1/4] s1_build: amalgamate per tools/selfhost_manifest.py --emit compiler（parser+asm+lower+pc）"
 STAGE_T0=$(now_ns)
 AMALG=$WORK/pa_compiler_src.py
-python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$AMALG" || failrun "amalgamation failed"
+python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler --abi-dir "$WORK" > "$AMALG" || failrun "amalgamation failed"
 STAGE_T1=$(now_ns)
 AMALG_MS=$(( (STAGE_T1 - STAGE_T0) / 1000000 ))
 AMALG_LINES=$(wc -l < "$AMALG")
