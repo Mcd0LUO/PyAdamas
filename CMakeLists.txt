@@ -146,10 +146,19 @@ foreach(part ${PYADAMAS_RT_PARTS})
   )
   list(APPEND PYADAMAS_RT_OBJS "${rt_obj}")
 endforeach()
+# Optional GNU ld partial link: coalesce the read-only inputs once, not on
+# every short program link. Keep normal section granularity for size builds.
+option(PYADAMAS_COMPACT_RT "Merge runtime code and read-only sections for faster links" OFF)
+set(_rt_script)
+set(_rt_layout)
+if(PYADAMAS_COMPACT_RT)
+  set(_rt_script "${CMAKE_SOURCE_DIR}/bootstrap/compact_rt.ld")
+  set(_rt_layout -T "${_rt_script}")
+endif()
 add_custom_command(
   OUTPUT "${PYADAMAS_RT_OBJ}"
-  COMMAND ${CMAKE_LINKER} -r -o "${PYADAMAS_RT_OBJ}" ${PYADAMAS_RT_OBJS}
-  DEPENDS ${PYADAMAS_RT_OBJS}
+  COMMAND ${CMAKE_LINKER} -r ${_rt_layout} -o "${PYADAMAS_RT_OBJ}" ${PYADAMAS_RT_OBJS}
+  DEPENDS ${PYADAMAS_RT_OBJS} ${_rt_script}
   COMMENT "Combining pyadamas runtime rt.o"
   VERBATIM
 )

@@ -83,6 +83,7 @@ def options(argv):
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--base", help="validate the named Git baseline; never filters the full suite")
     p.add_argument("--plan", action="store_true")
+    p.add_argument("--history-dir", type=Path, help="use prior coverage times for work order (default: build directory)")
     p.add_argument("--integrated-as", action="store_true", help="use Clang integrated assembler in L5 proof")
     proof = p.add_mutually_exclusive_group()
     proof.add_argument("--units", action="store_true", help="explicit production proof instead of whole-L5 proof")
@@ -158,6 +159,8 @@ def tasks(args, directory):
         yield Lane("ctest", 1, ("ctest", "--test-dir", directory, "--no-tests=error", "--output-on-failure"))
         if mode in ("merge", "full") and n >= 4:
             yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
+        if mode in ("merge", "full"):
+            yield Lane("test_profile_short", 1, (py, "bootstrap/test_profile_short.py"))
         for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
@@ -173,8 +176,9 @@ def tasks(args, directory):
     # Elastic lanes consume the free slots, including slots released by other lanes.
     for opt in (2, 0):
         prefix = "coverage" if census else mode
+        hints = ["--history", (args.history_dir or directory) / f"coverage-{opt}.json"] if census else []
         yield Lane(f"O{opt}", 0, (py, "tools/selfhost_standalone.py", "--seed", compiler,
-                   "--rt-o", rt, "--jobs", str(min(n, 32)), "--opt", str(opt), *flags), f"{prefix}-{opt}.json")
+                   "--rt-o", rt, "--jobs", str(min(n, 32)), "--opt", str(opt), *flags, *hints), f"{prefix}-{opt}.json")
 
 
 def schedule(lanes, budget, invoke, slots):
@@ -281,10 +285,10 @@ def lane_masks(lanes, budget):
 
 
 def proof_budget(args):
-    # The two self-host chains, their independent guards and both corpus lanes
-    # share one memory bus. Use physical cores plus a fraction of SMT siblings
-    # to cover link and process waits. --jobs is always a hard upper bound.
-    if not args.both or args.jobs < 24 or os.getenv("CHECKALL_AFFINITY") == "0":
+    # Reserve headroom for process creation and links on SMT machines. Both
+    # full corpus lanes share slots, also when no dual proof is requested.
+    census = args.mode in ("merge", "light")
+    if not (args.both or census) or args.jobs < 24 or os.getenv("CHECKALL_AFFINITY") == "0":
         return args.jobs
     allowed = os.sched_getaffinity(0)
     cores = len(core_groups(allowed))
@@ -411,7 +415,7 @@ def main(argv):
     args.requested_jobs = args.jobs
     args.jobs = proof_budget(args)
     if args.jobs != args.requested_jobs:
-        print(f"Dual proof: {args.jobs} slots (requested ceiling {args.requested_jobs})", flush=True)
+        print(f"Shared budget: {args.jobs} slots (requested ceiling {args.requested_jobs})", flush=True)
     lanes = list(tasks(args, directory))
     print(f"Native gate: {args.mode}; build={directory}; jobs={args.jobs}", flush=True)
     build_cmd = ["cmake", "--build", directory, "-j", str(args.jobs)]

@@ -143,6 +143,20 @@ class GateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.check_report(self.plan("--full")["units"], doc, "c", "r", "full")
 
+    def test_merge_budget_and_hints(self):
+        args = gate.options(["--merge", "--jobs", "48", "--history-dir", "prior"])
+        with patch.dict(os.environ, CHECKALL_AFFINITY="1"), patch.object(
+                gate.os, "sched_getaffinity", return_value=set(range(48))), patch.object(
+                gate, "core_groups", return_value=[{i, i+24} for i in range(24)]):
+            self.assertEqual(gate.proof_budget(args), 32)
+            args.jobs = 12
+            self.assertEqual(gate.proof_budget(args), 12)
+        for task in gate.tasks(args, Path("b")):
+            if task.name in ("O0", "O2"):
+                self.assertIn(Path("prior")/f"coverage-{task.name[1]}.json", task.command)
+                self.assertIn("--require-all", task.command)
+        self.assertNotIn("--history", self.plan("--micro")["O2"].command)
+
     def test_dual_proof_budget(self):
         args = gate.options(["--full", "--both", "--jobs", "48"])
         with patch.dict(os.environ, CHECKALL_AFFINITY="1"), patch.object(

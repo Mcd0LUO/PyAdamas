@@ -58,6 +58,58 @@ class CodegenTests(unittest.TestCase):
         self.env = dict(build.environment(COMPILER.parent), PYADAMAS_CODEGEN_TRACE="1",
                         CANON_IR_TEXT="1")
 
+    def test_resident_isolation_and_recovery(self):
+        # A failed request, an imported module and an O2 build must not
+        # affect the next O0 program. Each result is checked against exec.
+        src = self.root / "text with spaces.py"
+        src.write_text("print(42)\n")
+        other = build.ROOT / "tests/run/54_stdlib.py"
+        invalid = self.root / "bad.py"
+        invalid.write_text("def broken(\n")
+        env = dict(self.env, PYADAMAS_MODCACHE=str(self.root / "cache"))
+        requests = [("-O0", src), ("-O2", other), ("-O2", invalid), ("-O0", src)]
+        writes, codes = [], []
+        for i, (level, case) in enumerate(requests):
+            dest = self.root / f"ref{i}"
+            proc = subprocess.run([COMPILER, "build", level, "-o", dest, case], env=env,
+                                  cwd=self.root, capture_output=True, timeout=60)
+            codes.append(str(proc.returncode))
+            writes.append(f"{level}\t{case}\t{self.root / str(i)}\n")
+        self.assertEqual(codes, ["0", "0", "2", "0"])
+        p = subprocess.run([COMPILER, "build-batch"], input="invalid\n"+"".join(writes),
+                           text=True, cwd=self.root, env=env, capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(p.stdout.splitlines(), ["2", *codes])
+        for i in (0, 1, 3):
+            self.assertTrue((self.root/str(i)).read_bytes() == (self.root/f"ref{i}").read_bytes())
+        self.assertFalse((self.root/"2").exists())
+        self.assertEqual(subprocess.check_output([self.root/"3"], timeout=20), b"42\n")
+
+    def test_batch_rejects_threaded_parent(self):
+        p = subprocess.run([COMPILER, "build-batch"], input=b"", capture_output=True,
+                           env=dict(self.env, PYADAMAS_VT_M="2"), timeout=15)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(b"single-threaded", p.stderr)
+
+    def test_imported_ctor_sites_do_not_escape_across_tag_restart(self):
+        # At O0 a pending synthetic ctor site from the last cold import
+        # used to append another unknown release to the recompiled wlen.
+        src = build.ROOT / "tests/run/518_stdlib_b.py"
+        for wrapper in (False, True):
+            work = self.root / str(wrapper)
+            work.mkdir()
+            env = dict(self.env, PYADAMAS_MODCACHE=str(work/"modules"),
+                       PYADAMAS_SELFHOST_BIN=str(COMPILER))
+            cmd = ["bash", build.ROOT/"tools/pyadamas_selfhost.sh"] if wrapper else [COMPILER]
+            binaries = []
+            for tag in ("cold", "warm"):
+                exe = work/tag
+                subprocess.run([*cmd, "build", "-O0", "-o", exe, src], cwd=work, env=env,
+                               check=True, capture_output=True, timeout=120)
+                binaries.append(exe.read_bytes())
+            self.assertTrue(list((work/"modules").glob("*/mod.o")))
+            self.assertTrue(binaries[0] == binaries[1], f"cold/warm mismatch: wrapper={wrapper}")
+
     def generate(self, jobs, *, parallel=True, extra=None, flags=()):
         self.out.unlink(missing_ok=True)
         env = dict(self.env, PYADAMAS_CODEGEN_JOBS=str(jobs))

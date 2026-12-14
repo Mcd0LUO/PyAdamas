@@ -14,6 +14,25 @@ class IndependentTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
+    def test_history_is_advisory_and_order_only(self):
+        import json
+        a, b = self.root/"a.py", self.root/"b.py"
+        a.write_text("# large source")
+        b.write_text("#")
+        history = self.root/"prior.json"
+        cases = [a, b]
+        rows = [dict(file=a.name, seconds=1), dict(file=b.name, seconds=4)]
+        doc = dict(failures=0, opt=2, cases=rows)
+        self.assertEqual(gate.schedule_cases(cases, 2, history, 1), (cases, "source"))
+        history.write_text(json.dumps(doc))
+        self.assertEqual(gate.schedule_cases(cases, 2, history, 1), ([b, a], "history-head"))
+        self.assertEqual(gate.schedule_cases(cases, 0, history, 1), (cases, "source"))
+        for invalid in ("{", json.dumps(dict(doc, failures=1)), json.dumps(dict(doc, cases=rows[:1])),
+                        json.dumps(dict(doc, cases=rows + rows)),
+                        json.dumps(dict(doc, cases=[rows[0], dict(rows[1], seconds="nan")]))):
+            history.write_text(invalid)
+            self.assertEqual(gate.schedule_cases(cases, 2, history, 1), ([a, b], "source"))
+
     def test_execution_guard_locks_only_while_running(self):
         import fcntl
         for name in ("276_urllib_basic.py", "180_codepoint_perf.py"):

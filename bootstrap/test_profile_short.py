@@ -15,6 +15,19 @@ def stream(events):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_nested_pass_accounting(self):
+        trace = (b"@pa-phase opt 1\n@pa-pass 0 2 fold 9 2 3 24 18\n"
+                 b"@pa-pass 1 2 fold 7 1 0 18 18\n@pa-phase ir_output 22\n")
+        records = profile.pass_records(trace * 2, {"opt": 42})
+        totals = profile.aggregate_passes([dict(passes=records)])["fold"]
+        self.assertEqual(totals, dict(calls=4, ns=32, scans_ns=6, changed_funcs=6,
+                                      unchanged_calls=2, inst_delta=-12))
+        self.assertEqual(profile.pass_records(b"", {}), [])
+        for bad in (trace, trace.replace(b"1 2 fold", b"0 2 fold"),
+                    trace.replace(b"1 2 fold", b"1 3 fold"), b""):
+            with self.assertRaises(ValueError):
+                profile.pass_records(bad, {"opt": 18 if bad == trace else 50})
+
     def test_cold_module_and_reuse(self):
         for cache in ("hit", "miss"):
             extra = [] if cache == "hit" else CANON + ["assemble", "dependencies"]

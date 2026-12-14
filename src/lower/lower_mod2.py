@@ -891,6 +891,13 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     return lower_finish_module(m, env, f0, mod.kids)
 
 def lower_prepare_module(mod: Node, srcpath: str) -> tuple[IrMod, Env, IrFn]:
+    # Constructor sites belong to this module only. A cold import may have
+    # left a pending site; the next module can reuse the same function IDs.
+    LEAK_BLOCKS.clear()
+    LEAK_OWNED.clear()
+    EARLY_BLOCKS.clear()
+    EARLY_FNS.clear()
+    EARLY_OWNED.clear()
     if mod.kind != "SEQ" or mod.head != "Module":
         unsup("module AST shape")
     # R58 T-COV strict：stage0 typecheck 期拒绝的语义错误在 canonical 路径

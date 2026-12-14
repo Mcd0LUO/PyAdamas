@@ -58,6 +58,19 @@ MARKS = {
 }
 
 
+# These measurements are nested in opt, not additional wall-clock phases.
+PASS_MARKS = {
+    "before: int = opt_pipe_insts(m)": "profile_scan: int = time.perf_counter_ns()",
+    "r: list[int] = ir_run_pass(m, name)": "profile_start: int = time.perf_counter_ns()",
+    "after: int = opt_pipe_insts(m)": "profile_stop: int = time.perf_counter_ns()",
+    "ch: int = 0": "profile_end: int = time.perf_counter_ns()",
+    "PIPE_STATS[0] += 1": (
+        'sys.stderr.write("@pa-pass " + str(i) + " " + str(len(plan)) + " " + name + " " + '
+        'str(profile_stop - profile_start) + " " + str(profile_start - profile_scan + profile_end - profile_stop) + '
+        '" " + str(ch) + " " + str(before) + " " + str(after) + chr(10))'),
+}
+
+
 def mark(name, indent="    "):
     return f'{indent}sys.stderr.write("@pa-phase {name} " + str(time.perf_counter_ns()) + chr(10))\n'
 
@@ -74,6 +87,9 @@ def instrument(tasks):
             elif line.strip() and not line.startswith((" ", "#")):
                 current = ""
             body = line.strip()
+            if current == "opt_pipe_run" and body in PASS_MARKS:
+                counts[body] += 1
+                lines.append("        " + PASS_MARKS[body] + "\n")
             if body == "sys.exit(main())":
                 lines.extend(["profile_rc: int = main()\n", mark("exit", ""),
                               "sys.exit(profile_rc)\n"])
@@ -86,10 +102,47 @@ def instrument(tasks):
             lines.append(line)
         result.append(replace(task, source="".join(lines).encode()))
     expected = [(fn, anchor) for fn, entries in MARKS.items() for anchor in entries]
-    for key in expected + ["exit"]:
+    for key in expected + list(PASS_MARKS) + ["exit"]:
         if counts[key] != 1:
             raise ValueError(f"profile anchor {key}: expected once, found {counts[key]}")
     return result
+
+
+def pass_records(stderr, phases):
+    """Keep repeated slots and multiple compiled modules separate; reject gaps."""
+    records = []
+    expected = None
+    for line in stderr.splitlines():
+        if line.startswith(PREFIX):
+            if expected is not None and (not expected or slot != expected):
+                raise ValueError("incomplete pass trace")
+            if line.startswith(b"@pa-phase opt "):
+                expected, slot = 0, 0
+            else:
+                expected = None
+        elif line.startswith(b"@pa-pass "):
+            _, index, count, name, elapsed, scans, changed, before, after = line.split()
+            if (expected is None or int(index) != slot or expected not in (0, int(count))
+                    or min(map(int, (elapsed, scans, changed, before, after))) < 0):
+                raise ValueError("invalid pass trace")
+            expected = int(count)
+            records.append(dict(slot=slot, name=name.decode(), ns=int(elapsed), scans_ns=int(scans),
+                                changed_funcs=int(changed), before=int(before), after=int(after)))
+            slot += 1
+    if (expected is not None or bool(records) != ("opt" in phases)
+            or sum(p["ns"] + p["scans_ns"] for p in records) > phases.get("opt", 0)):
+        raise ValueError("inconsistent pass time")
+    return records
+
+
+def aggregate_passes(rows):
+    by_name = {}
+    for row in rows:
+        for p in row.get("passes", []):
+            agg = by_name.setdefault(p["name"], Counter())
+            agg.update(calls=1, ns=p["ns"], scans_ns=p["scans_ns"], changed_funcs=p["changed_funcs"],
+                       unchanged_calls=int(p["changed_funcs"] == 0), inst_delta=p["after"]-p["before"])
+    return dict(sorted(by_name.items(), key=lambda item: -item[1]["ns"]))
 
 
 def prepare(base, dest, jobs):
@@ -216,6 +269,7 @@ def measure(pkg, common, src, lane, opt, repeats, reverse, entry_obj):
                 begin, end, stderr = compile_one(driver, src, exe, opt, pkg, local)
                 if kind == "probe":
                     phases, counts = split_build(stderr, begin, end, opt)
+                    passes = pass_records(stderr, phases)
                     total = end - begin
                 else:
                     baseline = end - begin
@@ -227,7 +281,7 @@ def measure(pkg, common, src, lane, opt, repeats, reverse, entry_obj):
             result.append(dict(file=src.name, lane=lane, opt=opt, flags=flags, iteration=i,
                                cache="fresh" if i == 0 else "reuse", probe_first=timed_first,
                                binary_sha256=hashes[0], build_ns=total, baseline_ns=baseline,
-                               phases_ns=phases, counts=counts, run_ns=wall))
+                               phases_ns=phases, counts=counts, passes=passes, run_ns=wall))
         if entry_obj:
             # A separate, untimed build: link wrappers do not touch the measured ELF.
             diag = root / "entry"
@@ -316,7 +370,8 @@ def main():
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             rows = [row for chunk in pool.map(sample, enumerate(groups)) for row in chunk]
     summary = summarize(rows)
-    report = dict(schema=1, identity=identity, cpus=sorted(os.sched_getaffinity(0)), jobs=args.jobs,
+    passes = aggregate_passes(rows)
+    report = dict(schema=2, passes=passes, identity=identity, cpus=sorted(os.sched_getaffinity(0)), jobs=args.jobs,
                   repeat=args.repeat, cases=[s.name for s in cases], summary=summary, rows=rows,
                   entry_sha256=parallel.sha(build.BOOT/"profile_entry.c") if args.entry else None,
                   inputs={s.name:parallel.sha(s) for s in cases},
@@ -326,6 +381,8 @@ def main():
     args.json.parent.mkdir(exist_ok=True, parents=True)
     parallel.write_atomic(args.json, json.dumps(report, indent=2)+"\n")
     print(json.dumps(summary, indent=2))
+    if passes:
+        print("Top passes by elapsed ns:", json.dumps(dict(list(passes.items())[:5])))
 
 
 if __name__ == "__main__":

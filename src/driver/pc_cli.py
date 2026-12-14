@@ -126,6 +126,7 @@ def cli_help_lines() -> list[str]:
         "",
         "commands:",
         "  build [-O0|-O2] [-o out] [--asan] <src.py>   编译并链接成可执行文件（缺省输出 = src 去 .py）",
+        "  build-batch   常驻批编译：每行 -O0 或 -O2、源文件、输出路径（Tab 分隔），逐行返回状态码",
         "  run   [-O0|-O2] [--asan] <src.py> [args...]  编译、链接并运行（程序参数原样透传；返回码透传）",
         "  asm   [-O0|-O2] [-o out.s] <src.py>          输出 canonical 汇编（缺省 stdout）",
         "  check [-O0|-O2] <src.py>                     可编译性检查：不支持的结构 -> 非零退出 + 诊断",
@@ -665,12 +666,69 @@ def cli_cmd_deps(args: list[str], start: int) -> int:
 
 # ── 顶层分派 ───────────────────────────────────────────────────────────
 
+# Keep a pristine driver alive. Each request forks before setting flags or
+# loading any module: even a rejected build cannot poison the next request.
+def cli_batch_one(fields: list[str]) -> int:
+    if len(fields) != 3 or fields[0] not in ["-O0", "-O2"]:
+        return 2
+    if fields[1] == "" or fields[2] == "" or fields[1].startswith("-"):
+        return 2
+    for value in fields:
+        if value.find(chr(0)) >= 0:
+            return 2
+    pid: int = pa_jobs.spawn()
+    if pid < 0:
+        cli_err("cannot fork build worker")
+        return 1
+    if pid == 0:
+        # Only the supervisor owns the input stream and status channel.
+        pa_jobs.release(0)
+        if pa_jobs.redirect(2, 1) < 0:
+            pa_jobs.finish(1)
+            return 1
+        request: list[str] = [sys.argv[0], "build", fields[0], "-o", fields[2], fields[1]]
+        rc: int = cli_main(request)
+        sys.stderr.flush()
+        pa_jobs.finish(rc)
+        return rc
+    status: list[int] = [0]
+    if pa_jobs.reap(pid, status, 0) != pid:
+        cli_err("cannot reap build worker")
+        return 1
+    return cli_sys_rc(status[0])
+
+
+def cli_build_batch() -> int:
+    if cli_env("PYADAMAS_GC_THREAD") != "" or cli_env("PYADAMAS_VT_M") != "":
+        cli_err("build-batch requires a single-threaded compiler")
+        return 2
+    failed: int = 0
+    while True:
+        line: str = sys.stdin.readline()
+        if line == "":
+            break
+        if line.endswith(CLI_NL):
+            line = line[:len(line) - 1]
+        if line.endswith(chr(13)):
+            line = line[:len(line) - 1]
+        rc: int = cli_batch_one(line.split(chr(9)))
+        if rc != 0:
+            failed = 1
+        sys.stdout.write(str(rc) + CLI_NL)
+        sys.stdout.flush()
+    return failed
+
+
 def cli_main(args: list[str]) -> int:
     # 返回 >=0：本函数已处理（main 直接返回该 rc）；返回 -1：不是 CLI 子命令，
     # 让位给 legacy pa_compiler 路径（<src> <out> [--mode=...] / batch / 探针模式）。
     if len(args) < 2:
         return cli_usage()
     cmd: str = args[1]
+    if cmd == "build-batch":
+        if len(args) != 2:
+            return cli_usage()
+        return cli_build_batch()
     if cmd == "--help" or cmd == "-h":
         cli_write_lines(cli_help_lines())
         return 0

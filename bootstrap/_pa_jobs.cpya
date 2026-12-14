@@ -15,3 +15,5 @@ def channel(pair: ptr) -> int32: pass
 def send(fd: int32, data: ptr, size: int) -> int: pass
 @extern("read")
 def receive(fd: int32, data: ptr, size: int) -> int: pass
+@extern("dup2")
+def redirect(oldfd: int32, newfd: int32) -> int32: pass
