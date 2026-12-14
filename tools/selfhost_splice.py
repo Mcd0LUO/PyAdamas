@@ -38,6 +38,7 @@
 """
 import argparse
 import ast
+import gc
 import collections
 import concurrent.futures
 import copy
@@ -1103,7 +1104,7 @@ def _literal_dump(node):
     return _ast_dump(n2)
 
 
-def dedupe_shadowed_tops(text, files, parts, where):
+def dedupe_shadowed_tops(text, files, parts, where, parsed=None):
     """删除被后续同名定义覆盖的顶层绑定（保留最后一份 = 原「后定义覆盖」语义）。
 
     仅对声明 dedupe_shadowed 的多文件拼合段调用；返回 (新文本, 记录列表)。
@@ -1116,7 +1117,7 @@ def dedupe_shadowed_tops(text, files, parts, where):
     owners = _line_owners(files, parts)
     tree = ast.parse(text)
     dropped = shadowed_bindings(tree, owners, where)
-    return _drop_shadowed(text, tree, dropped, where)
+    return _drop_shadowed(text, tree, dropped, where, parsed)
 
 
 def shadowed_bindings(tree, owners, where):
@@ -1174,8 +1175,10 @@ def shadowed_bindings(tree, owners, where):
     return dropped
 
 
-def _drop_shadowed(text, tree, dropped, where):
+def _drop_shadowed(text, tree, dropped, where, parsed=None):
     if not dropped:
+        if parsed is not None:
+            parsed.append(tree)
         return text, []
     drop_lines = set()
     loser_ids = set(id(n) for n, _r in dropped)
@@ -1188,17 +1191,23 @@ def _drop_shadowed(text, tree, dropped, where):
     expected = ast.Module(
         body=[n for n in tree.body if id(n) not in loser_ids], type_ignores=[])
     new_tree = ast.parse(new_text)
-    if _ast_dump(expected) != _ast_dump(new_tree):
+    # Avoid formatting two huge Python source trees on hosts with structural comparison.
+    same = (ast.compare(expected, new_tree) if hasattr(ast, "compare") else
+            _ast_dump(expected) == _ast_dump(new_tree))
+    if not same:
         raise SpliceError("dedupe: AST mismatch after dropping shadowed tops (" +
                           where + ")")
     records = [rec for _n, rec in sorted(dropped,
                                             key=lambda nr: nr[1]["dropped_line"])]
+    if parsed is not None:
+        parsed.append(new_tree)
     return new_text, records
 
 
-def strip_layer_imports(text, layer_files):
+def strip_layer_imports(text, layer_files, tree=None):
     """去掉指向同层模块的 from-import 行（同文件内名字直接可见）。"""
-    tree = ast.parse(text)
+    if tree is None:
+        tree = ast.parse(text)
     drop_nodes = []
     imports = collections.OrderedDict()
     for node in tree.body:
@@ -1864,7 +1873,7 @@ def trim_keep_entry_text(text):
     return text
 
 
-def module_source(meta, mains, snap=None):
+def module_source(meta, mains, snap=None, parsed=None):
     """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 manifest 显式顺序拼接。
 
     编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），必须保留原始文本
@@ -1930,7 +1939,7 @@ def module_source(meta, mains, snap=None):
         dedupe = []
         if meta.get("dedupe_shadowed"):
             text, dedupe = dedupe_shadowed_tops(
-                text, list(meta["files"]), parts, "+".join(meta["files"]))
+                text, list(meta["files"]), parts, "+".join(meta["files"]), parsed)
         return text, total, dict(mode="multi-file", start_line=0,
                                  cuts=cuts, files=list(meta["files"]),
                                  dedupe=dedupe)
@@ -1989,9 +1998,13 @@ def plan_layer(layer_key, mains, cache=None):
             if cache is not None:
                 cache.prep_misses += 1
             snap = {} if cache is not None else None
-            trimmed, orig_lines, trim_info = module_source(meta, mains, snap)
-            stripped, strip_info, imports = strip_layer_imports(trimmed, layer_files)
-            tree = ast.parse(stripped)
+            # Reuse only the exact AST of this invocation, never a prior verdict.
+            parsed = []
+            trimmed, orig_lines, trim_info = module_source(meta, mains, snap, parsed)
+            tree = parsed[0] if parsed else ast.parse(trimmed)
+            stripped, strip_info, imports = strip_layer_imports(trimmed, layer_files, tree)
+            if stripped != trimmed:
+                tree = ast.parse(stripped)
             tops = collect_tops(tree)
             identifiers = collect_identifiers(tree)
             if cache is not None:
@@ -3694,7 +3707,15 @@ def main(argv):
     args = ap.parse_args(argv)
     try:
         if args.cmd == "gen":
-            return cmd_gen(args)
+            # ASTs live until the end of this one-shot command. Do not repeatedly
+            # rescan the whole growing graph in the cyclic collector.
+            enabled = gc.isenabled()
+            try:
+                gc.disable()
+                return cmd_gen(args)
+            finally:
+                if enabled:
+                    gc.enable()
         if args.cmd == "l5base":
             return cmd_l5base(args)
         return cmd_stage1(args)

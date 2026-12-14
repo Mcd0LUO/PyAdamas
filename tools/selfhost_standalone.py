@@ -343,8 +343,16 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
         driver = stage0 if lane == "reference" else bindir / (
             "pyadamas-selfhost" if lane == "native" else "pyadamas")
         commands = [("reject", [driver, "build", f"-O{opt}", "-o", exe, src])]
+    # Dependencies are reusable within this freshly installed package only.
+    # The entry itself is built and executed for every program and both lanes.
+    compiler_env = env
+    if lane in ("native", "standalone"):
+        options = sorted((k, v) for k, v in env.items() if k.startswith("PYADAMAS_"))
+        key = hashlib.sha256(json.dumps(options).encode()).hexdigest()
+        cache = package / "modules" / lane / str(opt) / key
+        compiler_env = dict(env, PYADAMAS_MODCACHE=str(cache))
     for phase, cmd in commands:
-        rc, _, err, _, timeout = matrix.run_cmd(cmd, 120, ROOT if lane == "reference" else package, env)
+        rc, _, err, _, timeout = matrix.run_cmd(cmd, 120, ROOT if lane == "reference" else package, compiler_env)
         if timeout or rc < 0 or rc >= 124:
             return "compiler_error", rc, err[:300]
         if rc:

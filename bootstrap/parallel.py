@@ -93,7 +93,7 @@ def validate_objects(records):
         raise ValueError("bootstrap class ABI differs between compilation units")
 
 
-def generate(build, seed, seed_sha, jobs, count, env):
+def plan(count, jobs):
     start = time.monotonic()
     # Avoid repeated full-heap scans during this short-lived planning pass.
     enabled = gc.isenabled()
@@ -103,10 +103,16 @@ def generate(build, seed, seed_sha, jobs, count, env):
     finally:
         if enabled:
             gc.enable()
+    return tasks, digest, time.monotonic()-start
+
+
+def generate(build, seed, seed_sha, jobs, count, env, inputs):
+    tasks, digest, plan_seconds = inputs
     assembler = Path(shutil.which("as") or "as").resolve(strict=True)
     root = build / "bootstrap/objects"
     root.mkdir(exist_ok=True, parents=True)
-    env = dict(env, CANON_IR_TEXT="0", PYADAMAS_IR_HANDOFF="1")
+    # Most of the syntax graph stays live for this short process.
+    env = dict(env, CANON_IR_TEXT="0", PYADAMAS_IR_HANDOFF="1", PYADAMAS_GC_THRESHOLD_MB="512")
     ctx = Build(root, seed, assembler, env, fingerprint(seed_sha, assembler, count), len(tasks))
     planned = time.monotonic()
     # Each adapter scans several MB of assembly. Processes also isolate the
@@ -116,7 +122,7 @@ def generate(build, seed, seed_sha, jobs, count, env):
         results = list(pool.map(ctx.compile, tasks))
     validate_objects(results)
     return dict(source_sha256=digest, seed_sha256=seed_sha, units=results,
-                jobs=jobs, hits=sum(r["hit"] for r in results), plan_seconds=planned-start,
+                jobs=jobs, hits=sum(r["hit"] for r in results), plan_seconds=plan_seconds,
                 object_seconds=time.monotonic()-planned)
 
 

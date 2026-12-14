@@ -303,35 +303,12 @@ MOD_GLOB_T: list[str] = []
 
 def mod_row_parts(row: str) -> list[str]:
     # 按 '|' 切行（表内字段不含 '|'；字符串值里的 | 已在生成时排除）。
-    parts: list[str] = []
-    cur: str = ""
-    i: int = 0
-    while i < len(row):
-        c: str = row[i]
-        if c == "|":
-            parts.append(cur)
-            cur = ""
-        else:
-            cur += c
-        i += 1
-    parts.append(cur)
-    return parts
+    return row.split("|")
 
 
 def mod_split(s: str, sep: str) -> list[str]:
-    out: list[str] = []
-    cur: str = ""
-    i: int = 0
-    while i < len(s):
-        c: str = s[i]
-        if c == sep:
-            out.append(cur)
-            cur = ""
-        else:
-            cur += c
-        i += 1
-    out.append(cur)
-    return out
+    # All module-table separators are single characters.
+    return s.split(sep)
 
 
 def mod_csv(s: str) -> list[str]:

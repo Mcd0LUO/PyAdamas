@@ -290,16 +290,7 @@ SEALED_CIDS: list[int] = []
 CLASS_MAP: dict[str, int] = {}
 
 def cls_find(name: str) -> int:
-    ci: int = CLASS_MAP.get(name, -1)
-    if ci >= 0 and ci < len(CLASSES) and CLASSES[ci].name == name:
-        return ci
-    i: int = 0
-    while i < len(CLASSES):
-        if CLASSES[i].name == name:
-            CLASS_MAP[name] = i
-            return i
-        i += 1
-    return -1
+    return CLASS_MAP.get(name, -1)
 
 def slot_for(name: str) -> int:
     i: int = 0
@@ -508,6 +499,7 @@ def cls_build_lk(ci: Cls) -> None:
         j += 1
 
 def cls_clear() -> None:
+    CLASS_MAP.clear()
     while len(CLASSES) > 0:
         CLASSES.pop()
     while len(CLASS_TYS) > 0:
@@ -563,24 +555,20 @@ def grp_all(n: Node, label: str) -> list[Node]:
 
 # ── 64 位无符号辅助（pa 的 int 是 i64；用 16 位分肢避免有符号溢出）──────────
 def u_mul64(a: int, b: int) -> int:
-    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
-    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
-    r: list[int] = [0, 0, 0, 0]
-    i: int = 0
-    while i < 4:
-        j: int = 0
-        while j + i < 4:
-            r[i + j] += al[i] * bl[j]
-            j += 1
-        i += 1
-    carry: int = 0
-    i = 0
-    while i < 4:
-        v: int = r[i] + carry
-        r[i] = v & 0xFFFF
-        carry = v >> 16
-        i += 1
-    return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
+    # The low four base-2^16 digits suffice. Each partial sum fits signed i64.
+    a0: int = a & 65535
+    a1: int = (a >> 16) & 65535
+    a2: int = (a >> 32) & 65535
+    a3: int = (a >> 48) & 65535
+    b0: int = b & 65535
+    b1: int = (b >> 16) & 65535
+    b2: int = (b >> 32) & 65535
+    b3: int = (b >> 48) & 65535
+    p0: int = a0 * b0
+    p1: int = (p0 >> 16) + a1 * b0 + a0 * b1
+    p2: int = (p1 >> 16) + a2 * b0 + a1 * b1 + a0 * b2
+    p3: int = (p2 >> 16) + a3 * b0 + a2 * b1 + a1 * b2 + a0 * b3
+    return (p0 & 65535) | ((p1 & 65535) << 16) | ((p2 & 65535) << 32) | ((p3 & 65535) << 48)
 
 def u_lshr(h: int, k: int) -> int:
     return (h >> k) & ((1 << (64 - k)) - 1)
@@ -598,7 +586,7 @@ def u_utf8(s: str) -> list[int]:
 
 def u_hash(s: str) -> int:
     # std::hash<std::string> = libstdc++ _Hash_bytes(data, len, 0xc70f6907)
-    data: list[int] = u_utf8(s)
+    data: bytes = s.encode()
     n: int = len(data)
     h: int = MUR_SEED ^ u_mul64(n, MUR_M)
     i: int = 0
@@ -981,19 +969,26 @@ class IrMod:
         self.cb_attr_gis: list[int] = []
         self.cb_attr_tys: list[str] = []
         self.gmap: dict[str, int] = {}
+        self.global_cursor: int = 0
         self.smap: dict[str, int] = {}
 
+def reset_globals(m: IrMod) -> None:
+    m.globals_n = []
+    m.globals_t = []
+    m.gmap = {}
+    m.global_cursor = 0
+
 def gfind(m: IrMod, name: str) -> int:
-    gi: int = m.gmap.get(name, -1)
-    if gi >= 0 and gi < len(m.globals_n) and m.globals_n[gi] == name:
-        return gi
-    i: int = 0
+    # Inference appends globals directly. Index each new suffix once,
+    # retaining the first binding when temporary names are repeated.
+    i: int = m.global_cursor
     while i < len(m.globals_n):
-        if m.globals_n[i] == name:
-            m.gmap[name] = i
-            return i
+        key: str = m.globals_n[i]
+        if m.gmap.get(key, -1) < 0:
+            m.gmap[key] = i
         i += 1
-    return -1
+    m.global_cursor = i
+    return m.gmap.get(name, -1)
 
 def gadd(m: IrMod, name: str, ty: str) -> int:
     gi: int = gfind(m, name)
@@ -1002,18 +997,13 @@ def gadd(m: IrMod, name: str, ty: str) -> int:
     m.globals_n.append(name)
     m.globals_t.append(ty)
     m.gmap[name] = len(m.globals_n) - 1
+    m.global_cursor = len(m.globals_n)
     return len(m.globals_n) - 1
 
 def intern_str(m: IrMod, s: str) -> int:
     si: int = m.smap.get(s, -1)
-    if si >= 0 and si < len(m.strings) and m.str_bytes[si] == 0 and m.strings[si] == s:
+    if si >= 0:
         return si
-    i: int = 0
-    while i < len(m.strings):
-        if m.str_bytes[i] == 0 and m.strings[i] == s:
-            m.smap[s] = i
-            return i
-        i += 1
     m.strings.append(s)
     m.str_bytes.append(0)
     m.smap[s] = len(m.strings) - 1

@@ -103,36 +103,34 @@ def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
             if ins.dst >= 0 and ins.dst < nv:
                 d_op[ins.dst] = ins.op
                 d_si[ins.dst] = ins.sidx
+    # Gather the three independent witnesses per slot once. Looking through
+    # every block for each candidate store is quadratic in large dispatchers.
     ctr: list[int] = zero_list(f.n_named)
     for bb in f.blocks:
+        in_range: int = bb.name.find("for.")
         for ins in bb.insts:
-            if (ins.op != "store.slot" or ins.sidx < 0 or ins.sidx >= f.n_named or
-                    len(ins.uses) == 0 or f.cdef_val[ins.uses[0]] < 0):
+            if (ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < f.n_named and
+                    len(ins.uses) > 0 and f.cdef_val[ins.uses[0]] >= 0):
+                ctr[ins.sidx] = ctr[ins.sidx] | 1
+            if in_range < 0:
                 continue
-            c: int = ins.sidx
-            inc: int = 0
-            cond: int = 0
-            for b2 in f.blocks:
-                nm2: str = b2.name
-                if find_sub(nm2, "for.") < 0:
-                    continue
-                for in2 in b2.insts:
-                    if in2.op == "bin.add" and len(in2.uses) > 1:
-                        u_a: int = in2.uses[0]
-                        u_b: int = in2.uses[1]
-                        if f.cdef_val[u_a] == 1 and u_b < nv and d_op[u_b] == "load.slot" and d_si[u_b] == c:
-                            inc = 1
-                        elif f.cdef_val[u_b] == 1 and u_a < nv and d_op[u_a] == "load.slot" and d_si[u_a] == c:
-                            inc = 1
-                    if (in2.op == "cmp.lt" and len(in2.uses) > 0 and in2.uses[0] < nv and
-                            d_op[in2.uses[0]] == "load.slot" and d_si[in2.uses[0]] == c):
-                        cond = 1
-            if inc == 1 and cond == 1:
-                ctr[c] = 1
+            if ins.op == "bin.add" and len(ins.uses) > 1:
+                u_a: int = ins.uses[0]
+                u_b: int = ins.uses[1]
+                if (f.cdef_val[u_a] == 1 and u_b < nv and d_op[u_b] == "load.slot" and
+                        d_si[u_b] >= 0 and d_si[u_b] < f.n_named):
+                    ctr[d_si[u_b]] = ctr[d_si[u_b]] | 2
+                if (f.cdef_val[u_b] == 1 and u_a < nv and d_op[u_a] == "load.slot" and
+                        d_si[u_a] >= 0 and d_si[u_a] < f.n_named):
+                    ctr[d_si[u_a]] = ctr[d_si[u_a]] | 2
+            if ins.op == "cmp.lt" and len(ins.uses) > 0:
+                v_cmp: int = ins.uses[0]
+                if v_cmp < nv and d_op[v_cmp] == "load.slot" and d_si[v_cmp] >= 0 and d_si[v_cmp] < f.n_named:
+                    ctr[d_si[v_cmp]] = ctr[d_si[v_cmp]] | 4
     for bb in f.blocks:
         for ins in bb.insts:
             if (ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv and
-                    ins.sidx >= 0 and ins.sidx < f.n_named and ctr[ins.sidx] == 1):
+                    ins.sidx >= 0 and ins.sidx < f.n_named and ctr[ins.sidx] == 7):
                 seed[ins.dst] = 1
     return seed
 

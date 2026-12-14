@@ -2,7 +2,6 @@
 The independent whole-L5 oracle remains in tools/bootstrap_fixedpoint2.sh.
 """
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-import gc
 import hashlib
 import json
 from multiprocessing import get_context
@@ -18,7 +17,6 @@ import build
 import objects
 import verify_reject
 import parallel
-import units
 
 ROOT = build.ROOT
 SMOKE = ROOT / "tests/compiler/e2e_cases/rec_fact.py"
@@ -76,19 +74,12 @@ def compile_one(task):
 
 
 def plan(work, jobs):
-    start = time.monotonic()
-    enabled = gc.isenabled()
-    try:
-        gc.disable()
-        tasks, digest = units.plan(18, jobs)
-    finally:
-        if enabled:
-            gc.enable()
+    tasks, digest, seconds = parallel.plan(18, jobs)
     inputs = work / "inputs"
     inputs.mkdir()
     for u in tasks:
         (inputs / f"unit-{u.index:03}.py").write_bytes(u.source)
-    return tasks, digest, time.monotonic()-start
+    return tasks, digest, seconds
 
 
 def generation(work, tasks, jobs, number, parent, runtime, env):
@@ -96,7 +87,7 @@ def generation(work, tasks, jobs, number, parent, runtime, env):
     stage = work / f"stage{number}"
     stage.mkdir()
     (stage / "rt.o").symlink_to(runtime)
-    local = dict(env, PYADAMAS_MODCACHE=str(stage / "modules"))
+    local = dict(env, PYADAMAS_GC_THRESHOLD_MB="512", PYADAMAS_MODCACHE=str(stage / "modules"))
     args = [(unit, len(tasks), parent, stage, number, local) for unit in tasks]
     with ProcessPoolExecutor(max_workers=min(jobs, len(tasks)), mp_context=get_context("fork")) as pool:
         records = list(pool.map(compile_one, args))

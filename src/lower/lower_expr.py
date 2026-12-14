@@ -238,6 +238,8 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
         if mod_is_entry() == 0 and len(ci.dec_nodes) == 0:
             ci.need_class_obj = (cls_used_as_base(body, ci.name) == 1 or
                                  cls_val_used_list(body, ci.name) == 1)
+        if CLASS_MAP.get(ci.name, -1) < 0:
+            CLASS_MAP[ci.name] = len(CLASSES)
         CLASSES.append(ci)
         i += 1
     # R68 T-COV B05：MRO（基类在定义序，mro 已就绪）+ 布局基类定稿用的顺序。

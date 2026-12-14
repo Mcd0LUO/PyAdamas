@@ -26,7 +26,7 @@ def emit_module(m: Module) -> list[str]:
         emit(st, "\t.long 0")
         emit(st, ".Lstr" + str(i) + ":")
         emit(st, q(str(m.pubs[i])))
-        nb: int = len(u_utf8(s))
+        nb: int = len(s.encode())
         emit(st, q(str(nb)))
         hv: int = str_hash(s)
         if nb > 7:

@@ -38,7 +38,7 @@ def analyze_func(m: Module, f: Func) -> None:
                 lit: str = m.strings[ins.sidx]
                 if ins.typ != "bytes":
                     ctxt[ins.dst] = lit
-                    clen[ins.dst] = len(u_utf8(lit))
+                    clen[ins.dst] = len(lit.encode())
     f.cstr_txt = ctxt
     f.cstr_len = clen
     vt: list[str] = []
@@ -73,10 +73,13 @@ def analyze_func(m: Module, f: Func) -> None:
     nw: int = (nv + 31) >> 5
     blk_use: list[list[int]] = []
     blk_def: list[list[int]] = []
+    active_words: list[list[int]] = []
     b: int = 0
     while b < nb:
         blk_use.append(zero_list(nw))
         blk_def.append(zero_list(nw))
+        used_words: list[int] = []
+        active_words.append(used_words)
         b += 1
     pos: int = 0
     b = 0
@@ -93,6 +96,8 @@ def analyze_func(m: Module, f: Func) -> None:
                 uw: int = u >> 5
                 um: int = 1 << (u & 31)
                 if (db[uw] & um) == 0:
+                    if ub[uw] == 0:
+                        active_words[b].append(uw)
                     ub[uw] = ub[uw] | um
             if ins.dst >= 0:
                 def_pos[ins.dst] = pos
@@ -158,52 +163,36 @@ def analyze_func(m: Module, f: Func) -> None:
                     lst.append(b + 1)
         succ.append(lst)
         b += 1
-    # 块级活跃性不动点（位图；逐块原地更新，未变化的块不重写）
-    live_in: list[list[int]] = []
+    # Backward monotone data flow. A word enters the per-block work list
+    # only on its first nonzero live-in bit. The def mask never changes.
+    live_in: list[list[int]] = blk_use
     live_out: list[list[int]] = []
     b = 0
     while b < nb:
-        live_in.append(zero_list(nw))
         live_out.append(zero_list(nw))
         b += 1
     chg: int = 1
     guard: int = 0
-    outw: list[int] = zero_list(nw)
-    innw: list[int] = zero_list(nw)
     while chg == 1 and guard < 4000:
         guard += 1
         chg = 0
         b = nb - 1
         while b >= 0:
-            w: int = 0
-            while w < nw:
-                outw[w] = 0
-                w += 1
-            for sc in succ[b]:
-                sl: list[int] = live_in[sc]
-                w = 0
-                while w < nw:
-                    outw[w] = outw[w] | sl[w]
-                    w += 1
-            same: int = 1
-            ub2: list[int] = blk_use[b]
-            db2: list[int] = blk_def[b]
             lin: list[int] = live_in[b]
             lout: list[int] = live_out[b]
-            w = 0
-            while w < nw:
-                iw: int = ub2[w] | (outw[w] & (FULL32 ^ db2[w]))
-                innw[w] = iw
-                if outw[w] != lout[w] or iw != lin[w]:
-                    same = 0
-                w += 1
-            if same == 0:
-                w = 0
-                while w < nw:
-                    lin[w] = innw[w]
-                    lout[w] = outw[w]
-                    w += 1
-                chg = 1
+            db2: list[int] = blk_def[b]
+            for sc in succ[b]:
+                sl: list[int] = live_in[sc]
+                for w in active_words[sc]:
+                    ow: int = lout[w] | sl[w]
+                    if ow != lout[w]:
+                        lout[w] = ow
+                        iw: int = lin[w] | (ow & (FULL32 ^ db2[w]))
+                        if iw != lin[w]:
+                            if lin[w] == 0:
+                                active_words[b].append(w)
+                            lin[w] = iw
+                            chg = 1
             b -= 1
     # 精确 live interval（位图按位扫；mark_live_bits 与逐 vreg 扫描同值）
     live_first: list[int] = big_list(nv)
@@ -283,59 +272,48 @@ def analyze_func(m: Module, f: Func) -> None:
         order.append(i2)
         i2 += 1
     std_sort_ranges(order, rs_s, rs_e)
-    rs_v2: list[int] = []
-    rs_s2: list[int] = []
-    rs_e2: list[int] = []
-    i2 = 0
-    while i2 < len(order):
-        k2: int = order[i2]
-        rs_v2.append(rs_v[k2])
-        rs_s2.append(rs_s[k2])
-        rs_e2.append(rs_e[k2])
-        i2 += 1
-    rs_v = rs_v2
-    rs_s = rs_s2
-    rs_e = rs_e2
+    # Sorted starts are unchanged. Release in lexicographic (end, slot)
+    # order; the free stack must see exactly the original tie breaking.
     slots: list[int] = zero_list(nv)
     nslots: int = 0
-    act_end: list[int] = []
-    act_slot: list[int] = []
+    stride: int = nv + 1
+    active: list[int] = []
     free: list[int] = []
-    r: int = 0
-    while r < len(rs_v):
-        start2: int = rs_s[r]
-        while 1 == 1:
-            mi: int = -1
-            me: int = BIG
-            ms: int = 0
-            j2: int = 0
-            while j2 < len(act_end):
-                better: int = 0
-                if act_end[j2] < me:
-                    better = 1
-                elif act_end[j2] == me and act_slot[j2] < ms:
-                    better = 1
-                if better == 1:
-                    me = act_end[j2]
-                    ms = act_slot[j2]
-                    mi = j2
-                j2 += 1
-            if mi < 0 or me >= start2:
-                break
-            free.append(ms)
-            act_end.pop(mi)
-            act_slot.pop(mi)
+    for r in order:
+        boundary: int = rs_s[r] * stride
+        while len(active) > 0 and active[0] < boundary:
+            free.append(active[0] % stride)
+            tail_key: int = active.pop()
+            if len(active) > 0:
+                hole: int = 0
+                while hole * 2 + 1 < len(active):
+                    child: int = hole * 2 + 1
+                    if child + 1 < len(active) and active[child + 1] < active[child]:
+                        child += 1
+                    if active[child] >= tail_key:
+                        break
+                    active[hole] = active[child]
+                    hole = child
+                active[hole] = tail_key
         s: int = 0
         if len(free) > 0:
-            s = free[len(free) - 1]
-            free.pop()
+            s = free.pop()
         else:
             s = nslots
             nslots += 1
         slots[rs_v[r]] = s
-        act_end.append(rs_e[r])
-        act_slot.append(s)
-        r += 1
+        # Whole-function intervals can never become free during this sweep.
+        if rs_e[r] < total_pos:
+            key: int = rs_e[r] * stride + s
+            pos2: int = len(active)
+            active.append(key)
+            while pos2 > 0:
+                parent: int = (pos2 - 1) >> 1
+                if active[parent] <= key:
+                    break
+                active[pos2] = active[parent]
+                pos2 = parent
+            active[pos2] = key
     if len(dead) > 0:
         sent: int = nslots
         nslots += 1

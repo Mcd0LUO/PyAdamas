@@ -130,6 +130,12 @@ FP_CACHE_FILE=
 die() { echo "bootstrap_fixedpoint2: $*" >&2; exit 2; }
 failrun() { echo "bootstrap_fixedpoint2: $*" >&2; exit 1; }
 say() { echo "$*"; }
+EQ_JOBS=${CHECKALL_EQ_JOBS:-1}
+[[ $EQ_JOBS =~ ^[1-9][0-9]*$ ]] || die "invalid CHECKALL_EQ_JOBS"
+# A complete compiler AST survives until codegen. Avoid tracing it repeatedly.
+# Never export this threshold to user programs, the oracle or the stage1 guard.
+SELF_GC_MB=${CHECKALL_SELF_GC_MB:-2048}
+[[ $SELF_GC_MB =~ ^[1-9][0-9]*$ ]] || die "invalid CHECKALL_SELF_GC_MB"
 now_ns() { date +%s%N; }
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 first_line() { head -1 "$1" 2>/dev/null | cut -c1-220; }
@@ -376,6 +382,11 @@ fixedpoint_fingerprint() {
     echo "schema=r48-fixedpoint-2"
     echo "harness_sha=$(sha_of "$ROOT/tools/bootstrap_fixedpoint2.sh")"
     sha_of "$ROOT/bootstrap/verify_reject.py"
+    echo "gc_mb=$SELF_GC_MB"
+    sha_of "$SMOKE_CASE"
+    for f in "$ROOT"/tests/compiler/e2e_cases/*.py "$ROOT"/bench/compare/*.py; do
+      [ ! -f "$f" ] || sha_of "$f"
+    done
     sha_of "$ROOT/bootstrap/seed.lock"
     echo "standalone=$STANDALONE:$STANDALONE_FP"
     echo "stage0_sha=$(sha_of "$STAGE0")"
@@ -563,6 +574,44 @@ equiv_entry() { # kind name src：stage1/stage2 各编译一次 → 链接运行
     diff "$GEN/eq_r1.out" "$GEN/eq_r2.out" 2>/dev/null | head -6 | sed 's/^/      /'
   fi
   return 0
+}
+
+# Per-case state lives in a subshell and a private directory. Only the parent
+# appends rows, in the same deterministic order as the serial traversal.
+EQ_PIDS=()
+EQ_DIRS=()
+equiv_flush() {
+  local pid dir rc=0 t ok rej diff skip adiff
+  for pid in "${EQ_PIDS[@]}"; do
+    wait "$pid" || rc=1
+  done
+  [ "$rc" = 0 ] || failrun "behavior comparison worker failed"
+  for dir in "${EQ_DIRS[@]}"; do
+    read -r t ok rej diff skip adiff < "$dir/counts" || failrun "missing behavior comparison counts"
+    [ "$t" = 1 ] && [ "$(wc -l < "$dir/equiv.tsv")" = 1 ] || failrun "missing behavior comparison row"
+    cat "$dir/equiv.tsv" >> "$RESULTS/equiv.tsv" || failrun "cannot append behavior comparison"
+    EQ_TOTAL=$((EQ_TOTAL + t)); EQ_COMPARED=$((EQ_COMPARED + ok))
+    EQ_REJECTED=$((EQ_REJECTED + rej)); EQ_DIFF=$((EQ_DIFF + diff))
+    EQ_SKIP=$((EQ_SKIP + skip)); EQ_ASM_DIFF=$((EQ_ASM_DIFF + adiff))
+  done
+  EQ_PIDS=(); EQ_DIRS=()
+}
+
+equiv_submit() {
+  if [ "$EQ_JOBS" = 1 ]; then
+    equiv_entry "$@"
+    return
+  fi
+  local dir="$WORK/eq-$1-$2"
+  mkdir -p "$dir/gen" || failrun "cannot create comparison directory"
+  (
+    WORK=$dir; GEN=$dir/gen; RESULTS=$dir
+    EQ_TOTAL=0; EQ_COMPARED=0; EQ_REJECTED=0; EQ_DIFF=0; EQ_SKIP=0; EQ_ASM_DIFF=0
+    equiv_entry "$@" || exit 1
+    echo "$EQ_TOTAL $EQ_COMPARED $EQ_REJECTED $EQ_DIFF $EQ_SKIP $EQ_ASM_DIFF" > "$dir/counts"
+  ) &
+  EQ_PIDS+=("$!"); EQ_DIRS+=("$dir")
+  if [ "${#EQ_PIDS[@]}" -ge "$EQ_JOBS" ]; then equiv_flush; fi
 }
 
 # 差异定位（asm 级）：首差行 / 所在 section 与函数 / diff 行数 / 是否仅路径相关。
@@ -1080,7 +1129,7 @@ STAGE_T0=$(now_ns)
 S1=$BIN_DIR/stage1
 rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
 B0=$(now_ns)
-PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
+PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
   head -20 "$WORK/s1_build.err" >&2
   failrun "stage0 build of amalgamated compiler failed"
 }
@@ -1096,7 +1145,7 @@ else
   # 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
   rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
   B2=$(now_ns)
-  PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
+  PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
   B3=$(now_ns)
   S1_REBUILD_SHA=$(sha_of "$BIN_DIR/stage1")
   S1_DET=0
@@ -1238,14 +1287,14 @@ probe_emit() { # id mode out
   local id=$1 md=$2 out=$3 t0 t1 rc bytes det=0 state err
   rm -f "$out" "$out.b"
   t0=$(now_ns)
-  "$S1" "$SRC" "$out" "--mode=$md" 2> "$WORK/probe.err"
+  PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out" "--mode=$md" 2> "$WORK/probe.err"
   rc=$?
   t1=$(now_ns)
   state=$(classify_state "$rc" "$out")
   bytes=0; [ -f "$out" ] && bytes=$(wc -c < "$out")
   err=; [ "$state" != "accepted" ] && err=$(first_line "$WORK/probe.err")
   if [ "$state" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
-    "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
+    PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
     cmp -s "$out" "$out.b" && det=1
     rm -f "$out.b"
   fi
@@ -1341,14 +1390,14 @@ if [ "$NOT_READY" = "0" ]; then
   say "[6/8] stage2 self-apply (mode=$MODE) -> P2"
   STAGE_T0=$(now_ns)
   amalgam_guard "[6/8] P2 前"
-  "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
+  PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
   P2_RC=$?
   P2_STATE=$(classify_state "$P2_RC" "$P2")
   P2_BYTES=0; [ -f "$P2" ] && P2_BYTES=$(wc -c < "$P2")
   P2_ERR=; [ "$P2_STATE" != "accepted" ] && P2_ERR=$(first_line "$WORK/p2.err")
   P2_DET=0
   if [ "$P2_STATE" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
-    "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
+    PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
     cmp -s "$P2" "$GEN/P2b.s" && P2_DET=1
   fi
   [ "$FIXEDPOINT" = "1" ] && [ "$P2_STATE" = "accepted" ] && P2_DET=-1
@@ -1505,6 +1554,7 @@ if [ "$NOT_READY" = "0" ]; then
       meta equiv.skipped 1
     else
       meta equiv.skipped 0
+      guard_wait || failrun "standalone -O2 regression: $WORK/standalone.json"
       EQ_T0=$(now_ns)
       # 9a) 自举 e2e 语料（tests/compiler/e2e_cases，pa 编译器子集；按上限等距抽样）
       if [ "$EQUIV_E2E" -gt 0 ] && [ -d "$ROOT/tests/compiler/e2e_cases" ]; then
@@ -1517,12 +1567,12 @@ if [ "$NOT_READY" = "0" ]; then
           while [ "$EQ_K" -lt "$EQ_LIMIT" ]; do
             EQ_IDX=$(( EQ_K * EQ_TOTAL_FILES / EQ_LIMIT ))
             EQ_F=${EQ_FILES[$EQ_IDX]}
-            equiv_entry e2e "$(basename "$EQ_F" .py)" "$EQ_F"
+            equiv_submit e2e "$(basename "$EQ_F" .py)" "$EQ_F"
             EQ_K=$((EQ_K + 1))
           done
         fi
       fi
-      # 9b) 12 基准抽样（pa 编译器只支持子集：不支持的记 skip，不掩盖为 fail）
+      # 9b) 12 基准抽样（pa 编译器只支持子集：原生拒绝必须再经种子及两代一致性检查）
       if [ "$EQUIV_BENCH" -gt 0 ]; then
         # 顺序 = 轻量抽样优先级：pa 子集内可编译的 4 个基准排前 → --fixedpoint 默认 4/12
         # 抽样即可覆盖全部「可编译」基准；T5 --full-equiv 仍是 12 个逐个尝试（不支持的 skip）。
@@ -1536,10 +1586,11 @@ if [ "$NOT_READY" = "0" ]; then
           EQ_IDX=$EQ_K
           EQ_N=${EQ_BENCH[$EQ_IDX]}
           EQ_F=$ROOT/bench/compare/$EQ_N.py
-          [ -f "$EQ_F" ] && equiv_entry bench "$EQ_N" "$EQ_F"
+          [ -f "$EQ_F" ] && equiv_submit bench "$EQ_N" "$EQ_F"
           EQ_K=$((EQ_K + 1))
         done
       fi
+      equiv_flush
       meta equiv.ms "$(( ($(now_ns) - EQ_T0) / 1000000 ))"
       say "      equiv: total=$EQ_TOTAL compared=$EQ_COMPARED diff=$EQ_DIFF skip=$EQ_SKIP asm_diff=$EQ_ASM_DIFF"
       meta equiv.total "$EQ_TOTAL"

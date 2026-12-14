@@ -35,11 +35,15 @@ def inf_fn_fty(m: IrMod, fi: int, rf: str) -> str:
 
 def inf_env_copy(src: Env) -> Env:
     out: Env = Env()
-    i: int = 0
-    while i < len(src.names):
-        out.names.append(src.names[i])
-        out.tys.append(src.tys[i])
-        i += 1
+    out.names = src.names[:]
+    out.tys = src.tys[:]
+    # The source and copy share one immutable prefix. Later writes are local.
+    # Nested copies duplicate just the small overlay, not every module global.
+    if len(src.prefix) == 0:
+        src.prefix = src.idx
+        src.idx = {}
+    out.prefix = src.prefix
+    out.idx = src.idx.copy()
     return out
 
 
@@ -1174,10 +1178,7 @@ def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
     inf_fill_unknown(m)
     infer_sync_class_tables(m)
     # 清空推断期临时全局表：setup_globals 会按 stage0 口径重建。
-    while len(m.globals_n) > 0:
-        m.globals_n.pop()
-    while len(m.globals_t) > 0:
-        m.globals_t.pop()
+    reset_globals(m)
 
 
 def sup_ty_final(t: str) -> int:

@@ -256,8 +256,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                         infer_stmts(m, env, st.groups[gi].kids)
                         vix: int = env.find(hn)
                         if vix >= 0:
-                            env.names.pop(vix)
-                            env.tys.pop(vix)
+                            env.drop_at(vix)
                 else:
                     infer_stmts(m, env, st.groups[gi].kids)
             elif lab == "finally:":

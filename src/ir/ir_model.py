@@ -256,29 +256,22 @@ def ir_digits_end(s: str, i: int) -> int:
 
 def ir_split_ws(s: str) -> list[str]:
     out: list[str] = []
-    cur: str = ""
+    start: int = 0
     i: int = 0
     while i < len(s):
         c: str = s[i]
         if c == " " or c == "\t":
-            if cur != "":
-                out.append(cur)
-                cur = ""
-        else:
-            cur += c
+            if start < i:
+                out.append(s[start:i])
+            start = i + 1
         i += 1
-    if cur != "":
-        out.append(cur)
+    if start < i:
+        out.append(s[start:i])
     return out
 
 
 def ir_zero_list(n: int) -> list[int]:
-    res: list[int] = []
-    i: int = 0
-    while i < n:
-        res.append(0)
-        i += 1
-    return res
+    return [0] * n
 
 
 def ir_minus_list(n: int) -> list[int]:
@@ -547,7 +540,7 @@ def ir_inst_is(ins: IRInst, op: str) -> int:
 # 顶层逗号切分（尊重 [] 与 () 嵌套）：slot 类型/参数/操作数列表共用。
 def ir_split_top_commas(s: str) -> list[str]:
     out: list[str] = []
-    cur: str = ""
+    start: int = 0
     depth: int = 0
     i: int = 0
     while i < len(s):
@@ -557,13 +550,12 @@ def ir_split_top_commas(s: str) -> list[str]:
         elif c == "]" or c == ")":
             depth -= 1
         if c == "," and depth == 0:
-            out.append(ir_strip(cur))
-            cur = ""
-        else:
-            cur += c
+            out.append(ir_strip(s[start:i]))
+            start = i + 1
         i += 1
-    if ir_strip(cur) != "":
-        out.append(ir_strip(cur))
+    tail: str = ir_strip(s[start:i])
+    if tail != "":
+        out.append(tail)
     return out
 
 

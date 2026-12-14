@@ -768,22 +768,27 @@ class Env:
         self.names: list[str] = []
         self.tys: list[str] = []
         self.idx: dict[str, int] = {}
+        self.prefix: dict[str, int] = {}
         # R73 P0：显式标注名集合（for 目标重绑定下保持声明类型；stage0 口径）。
         self.ann: list[str] = []
         self.class_receiver: str = ""  # 仅裸 @classmethod 的首个形参
         self.declared_globals: list[str] = []  # 匹配成功后判定写回目的地
 
     def find(self, name: str) -> int:
-        j: int = self.idx.get(name, -1)
-        if j >= 0 and j < len(self.names) and self.names[j] == name:
-            return j
-        i: int = 0
+        # -1 is a removal tombstone; -2 means consult the shared prefix.
+        local: int = self.idx.get(name, -2)
+        if local != -2:
+            return local
+        return self.prefix.get(name, -1)
+
+    def drop_at(self, i: int) -> None:
+        # Keep the lookup index complete, including after except-as cleanup.
+        self.idx[self.names[i]] = -1
+        self.names.pop(i)
+        self.tys.pop(i)
         while i < len(self.names):
-            if self.names[i] == name:
-                self.idx[name] = i
-                return i
+            self.idx[self.names[i]] = i
             i += 1
-        return -1
 
     def get(self, name: str) -> str:
         i: int = self.find(name)

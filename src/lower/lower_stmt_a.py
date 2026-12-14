@@ -10,8 +10,7 @@ def narrow_pop(env: Env, nm: str, st: list[str]) -> None:
         return
     vi: int = env.find(nm)
     if vi >= 0:
-        env.names.pop(vi)
-        env.tys.pop(vi)
+        env.drop_at(vi)
 def rebinds_optional(m: IrMod, env: Env, body: list[Node], nm: str, ty: str) -> int:
     # Only a single unconditional store to this local can prove the join.
     if nm == "" or env.find(nm) < 0 or len(body) != 1 or body[0].head != "Assign":

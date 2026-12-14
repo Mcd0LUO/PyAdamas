@@ -85,6 +85,34 @@ def worker_limit():
     return max(1, min(19, len(os.sched_getaffinity(0)), (available - 2**31) // (800 << 20)))
 
 
+def unpack_timed(source, target, elapsed):
+    start = time.monotonic()
+    unpack(source, target)
+    elapsed.value = time.monotonic() - start
+
+
+def prepare(source, target, jobs):
+    """Plan sources while verifying the seed. No objects before a successful join."""
+    from multiprocessing import get_context
+    import parallel
+    start = time.monotonic()
+    if jobs <= 1:
+        unpack(source, target)
+        seconds = time.monotonic() - start
+        return parallel.plan(18, 1), seconds
+    ctx = get_context("fork")
+    elapsed = ctx.RawValue("d")
+    child = ctx.Process(target=unpack_timed, args=(source, target, elapsed))
+    child.start()
+    try:
+        inputs = parallel.plan(18, jobs - 1)
+    finally:
+        child.join()
+    if child.exitcode != 0 or not os.access(target, os.X_OK):
+        raise SystemExit("offline seed verification failed; no compiler was run")
+    return inputs, elapsed.value
+
+
 def main():
     import parallel
     parser = argparse.ArgumentParser(description=__doc__)
@@ -110,11 +138,13 @@ def main():
             start = time.monotonic()
             with tempfile.TemporaryDirectory(dir=build) as tmp:
                 seed = Path(tmp) / "seed"
-                unpack(args.seed, seed)
+                jobs = args.jobs or worker_limit()
+                inputs, unpack_seconds = prepare(args.seed, seed, jobs)
                 ready = time.monotonic()
                 record = parallel.generate(build, seed, seed_info()["seed_sha256"],
-                                           args.jobs or worker_limit(), 18, env)
-            record["unpack_seconds"] = ready - start
+                                           jobs, 18, env, inputs)
+            record["unpack_seconds"] = unpack_seconds
+            record["prepare_seconds"] = ready - start
             parallel.write_atomic(manifest, json.dumps(record, indent=2) + "\n")
             print(f"native objects: {record['hits']}/{len(record['units'])} cached, "
                   f"{record['jobs']} workers, {time.monotonic()-start:.2f}s")

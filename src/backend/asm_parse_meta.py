@@ -171,6 +171,7 @@ class Func:
         self.blocks: list[Block] = blocks
         # ── 分析结果 ──
         self.nv: int = 0
+        self.vec_eh: int = -1  # computed only on the final, immutable block graph
         self.vtypes: list[str] = []
         # R37 G12：const.str vreg 的字面量文本与 UTF-8 字节长度（-1 = 非 const.str）。
         # 用于 backend/ops_cmp.cpp cmp_strconst_operand 的字面量特化判据。
@@ -435,32 +436,7 @@ def split_ws(s: str) -> list[str]:
 
 
 def find_sub(s: str, sub: str) -> int:
-    # R73 T-SPEED：原实现每步切一片 s[i:i+n] 再整体比较（每次试探一次堆分配 +
-    # len/sub 前缀拷贝；-O0 canonical 的 analyze 相里 asm_nn 的块名扫描按
-    # (store.slot × 块) 反复调用 → 分配/GC 热点）。改成首字符命中后逐字符比较：
-    # 单字符比较走运行期单字符驻留表（无分配），语义与「切片整体比较」逐位相同。
-    n: int = len(sub)
-    m: int = len(s)
-    if n == 0:
-        return 0
-    if n > m:
-        return -1
-    c0: str = sub[0]
-    i: int = 0
-    while i + n <= m:
-        if s[i] == c0:
-            ok: int = 1
-            j: int = 1
-            while j < n:
-                if s[i + j] != sub[j]:
-                    ok = 0
-                    j = n
-                else:
-                    j += 1
-            if ok == 1:
-                return i
-        i += 1
-    return -1
+    return s.find(sub)
 
 
 def strip_end(s: str, suffix: str) -> str:
@@ -1001,13 +977,7 @@ def imp_src_sort(ns: list[str]) -> list[str]:
 
 
 def word_copy(src: list[int]) -> list[int]:
-    # R60 T-SPEED：位图字列表拷贝（live interval 的 cur 用）。
-    out: list[int] = []
-    i: int = 0
-    while i < len(src):
-        out.append(src[i])
-        i += 1
-    return out
+    return src[:]
 
 
 def mark_live_bits(curw: list[int], live_first: list[int], live_last: list[int], p: int) -> None:

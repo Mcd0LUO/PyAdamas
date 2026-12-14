@@ -175,6 +175,32 @@ def check_report(task, report, candidate, runtime, mode):
                     raise ValueError(f"failed case {row['file']}")
 
 
+def core_groups(allowed):
+    """Group only CPUs in the caller's affinity. Never assume adjacent SMT IDs."""
+    groups = {}
+    try:
+        for cpu in sorted(allowed):
+            key = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list").read_text().strip()
+            groups.setdefault(key, set()).add(cpu)
+    except OSError:
+        return []
+    return list(groups.values())
+
+
+def lane_masks(lanes, budget):
+    # The serial L5 parser and compiler form the critical path. On large
+    # machines keep both SMT siblings away from the other, scalable lanes.
+    reserve = next((lane.jobs for lane in lanes if lane.name == "l5"), 0)
+    if not reserve or budget < 12 or len(lanes) < 2 or os.getenv("CHECKALL_AFFINITY") == "0":
+        return {}
+    allowed = os.sched_getaffinity(0)
+    groups = core_groups(allowed)
+    if len(groups) < 4 * reserve:
+        return {}
+    dedicated = set().union(*groups[-reserve:])
+    return {lane.name: dedicated if lane.name == "l5" else allowed - dedicated for lane in lanes}
+
+
 def verify(args, directory, lanes):
     start = time.monotonic()
     candidate = sha(directory / "pyadamas")
@@ -185,8 +211,25 @@ def verify(args, directory, lanes):
     for key in ("PYADAMAS_SELFHOST_BIN", "PYADAMAS_STAGE0_BIN", "PYADAMAS_FORCE_STAGE0"):
         env.pop(key, None)
     timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
+    masks = lane_masks(lanes, args.jobs)
+    timings["l5_cpus"] = sorted(masks.get("l5", ()))
     slots = threading.Semaphore(0)
     def invoke(task):
+        if not masks:
+            return run_lane(task)
+        # Linux affinity applies to the calling worker thread and its children.
+        previous = os.sched_getaffinity(0)
+        try:
+            try:
+                os.sched_setaffinity(0, masks[task.name])
+            except OSError:
+                return run_lane(task)
+            return run_lane(task)
+        finally:
+            if os.sched_getaffinity(0) != previous:
+                os.sched_setaffinity(0, previous)
+
+    def run_lane(task):
         t0 = time.monotonic()
         cmd = list(task.command)
         label = str(task.jobs) if task.jobs else "shared"
@@ -198,7 +241,10 @@ def verify(args, directory, lanes):
             if not task.jobs:
                 rc = standalone.main(list(map(str, cmd[2:])), slots=slots)
             else:
-                local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-1))) if task.name=="l5" else env
+                local = env
+                if task.name == "l5":
+                    local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-1)),
+                                 CHECKALL_EQ_JOBS=str(task.jobs))
                 rc = subprocess.run(cmd, env=local, cwd=ROOT).returncode
             if task.report and not rc:
                 try:

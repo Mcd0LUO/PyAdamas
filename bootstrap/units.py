@@ -25,7 +25,7 @@ class Unit:
     imports: tuple[str, ...]  # bodyless signatures; link by name, not local ordinals
 
 
-def _declarations(block):
+def _declarations(block, offset):
     """Parse an isolated run of whole definitions, retain only interface ASTs.
 
     Function bodies are copied from the original bytes. After parsing, only
@@ -39,6 +39,7 @@ def _declarations(block):
             for m in node.body:
                 if isinstance(m, ast.FunctionDef) and m.name != "__init__":
                     m.body = [s for s in m.body if isinstance(s, ast.FunctionDef)]
+    ast.increment_lineno(tree, offset)
     return tree.body
 
 
@@ -55,13 +56,14 @@ def compiler_tree(text, workers):
     blocks = [text[a:b] for a,b in zip(starts, starts[1:] + [len(text)])]
     body = []
     offset = 0
+    offsets = []
+    for block in blocks:
+        offsets.append(offset)
+        offset += block.count("\n")
     try:
         with ProcessPoolExecutor(min(10, workers), mp_context=get_context("fork")) as pool:
-            for block, nodes in zip(blocks, pool.map(_declarations, blocks)):
-                for node in nodes:
-                    ast.increment_lineno(node, offset)
+            for nodes in pool.map(_declarations, blocks, offsets):
                 body.extend(nodes)
-                offset += block.count("\n")
     except SyntaxError:
         return ast.parse(text)
     return ast.Module(body=body, type_ignores=[])

@@ -180,14 +180,13 @@ def licm_dom(succ: list[list[int]], pred: list[list[int]], reach: list[int],
     dom: list[list[int]] = []
     b: int = 0
     while b < nb:
-        w: list[int] = ir_zero_list(nw)
+        w: list[int] = []
         if reach[b] == 1:
-            k: int = 0
-            while k < nw:
-                w[k] = -1
-                k += 1
+            w = [-1] * nw
             if tail != 0:
                 w[nw - 1] = (1 << tail) - 1
+        else:
+            w = ir_zero_list(nw)
         dom.append(w)
         b += 1
     if nb == 0:
@@ -202,14 +201,8 @@ def licm_dom(succ: list[list[int]], pred: list[list[int]], reach: list[int],
         while b < nb:
             if reach[b] == 1:
                 nd: list[int] = []
-                k = 0
-                while k < nw:
-                    nd.append(-1)
-                    k += 1
-                if tail != 0:
-                    nd[nw - 1] = (1 << tail) - 1
                 first: int = 1
-                k = 0
+                k: int = 0
                 while k < len(pred[b]):
                     p: int = pred[b][k]
                     if reach[p] == 1:
@@ -222,6 +215,10 @@ def licm_dom(succ: list[list[int]], pred: list[list[int]], reach: list[int],
                                 nd[wi] = nd[wi] & dom[p][wi]
                                 wi += 1
                     k += 1
+                if first == 1:
+                    nd = [-1] * nw
+                    if tail != 0:
+                        nd[nw - 1] = (1 << tail) - 1
                 nd[b >> 6] = nd[b >> 6] | (1 << (b & 63))
                 if ir_lists_eq(nd, dom[b]) == 0:
                     dom[b] = nd
@@ -741,12 +738,7 @@ def opt_licm_report() -> str:
 
 # 内部小工具（ir_model 未导出；只本文件用）。
 def ir_clone_ints(src: list[int]) -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(src):
-        out.append(src[i])
-        i += 1
-    return out
+    return src[:]
 
 
 def ir_lists_eq(a: list[int], b: list[int]) -> int:

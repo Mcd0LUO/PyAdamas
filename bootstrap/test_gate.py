@@ -13,6 +13,55 @@ import verify_units as proof
 
 
 class GateTests(unittest.TestCase):
+    def test_core_groups_do_not_split_siblings(self):
+        lanes = [gate.Lane("l5", 3, ()), gate.Lane("units", 8, ()), gate.Lane("O2", 0, ())]
+        groups = [{i, i + 16} for i in range(16)]
+        allowed = set().union(*groups)
+        with patch.dict(os.environ, CHECKALL_AFFINITY="1"), patch.object(
+                gate.os, "sched_getaffinity", return_value=allowed), patch.object(
+                gate, "core_groups", return_value=groups):
+            self.assertFalse(gate.lane_masks(lanes, 4))
+            masks = gate.lane_masks(lanes, 24)
+            self.assertEqual(masks["units"], masks["O2"])
+            self.assertEqual(masks["l5"] | masks["units"], allowed)
+            self.assertFalse(masks["l5"] & masks["units"])
+            for pair in groups:
+                self.assertTrue(pair <= masks["l5"] or pair <= masks["units"])
+
+    def test_module_cache_scope(self):
+        st = gate.standalone
+        with tempfile.TemporaryDirectory() as td, patch.object(st.matrix, "run_cmd",
+                return_value=(2,b"","unsupported",0,False)) as cmd:
+            pkg = Path(td)
+            def cache(lane, opt, **flags):
+                with tempfile.TemporaryDirectory(dir=td) as wd:
+                    st.run_lane(lane, st.DISPATCH, opt, pkg, Path(wd), flags)
+                return Path(cmd.call_args.args[3]["PYADAMAS_MODCACHE"])
+            original = cache("native", 2)
+            self.assertIn(pkg, original.parents)
+            self.assertEqual(original, cache("native", 2))
+            self.assertNotEqual(original, cache("standalone", 2))
+            self.assertNotEqual(original, cache("native", 0))
+            self.assertNotEqual(original, cache("native", 2, PYADAMAS_TYPE_TAGS="1"))
+
+    def test_program_status_limits_and_fallback(self):
+        matrix = gate.standalone.matrix
+        with tempfile.TemporaryDirectory() as td:
+            helper = Path(td) / "fixture"
+            def run(script, seconds=3):
+                helper.write_text("#!/bin/sh\n" + script + "\n")
+                helper.chmod(0o700)
+                return matrix.run_prog(str(helper), td, os.environ.copy(), seconds, cap_mb=1)
+            for guard in (matrix.PRLIMIT, None):
+                with patch.object(matrix, "PRLIMIT", guard):
+                    rc, out, err, _, clipped, timed = run("echo ok; echo issue >&2; exit 7")
+                    self.assertEqual((rc,out,err,clipped,timed), (7,b"ok\n","issue\n",False,False))
+                    limited = run("exec head -c 1200000 /dev/zero")
+                    self.assertTrue(limited[4])
+                    self.assertEqual(len(limited[1]), 1024*1024)
+            timeout = run("exec sleep 5", 0.05)
+            self.assertEqual((timeout[0], timeout[5]), (124,True))
+
     def test_tiers(self):
         st = gate.standalone
         micro = set(st.select_cases(subset="micro"))

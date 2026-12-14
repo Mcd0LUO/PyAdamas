@@ -58,6 +58,8 @@ def vec_func_slot_addressed(f: Func, slot: int) -> int:
 
 def vec_func_has_eh(f: Func) -> int:
     # 零开销 EH 保护区函数保守跳过（stage0 本模板 A 的语料里不出现）。
+    if f.vec_eh >= 0:
+        return f.vec_eh
     b: int = 0
     while b < len(f.blocks):
         insts: list[Inst] = f.blocks[b].insts
@@ -65,9 +67,11 @@ def vec_func_has_eh(f: Func) -> int:
         while i < len(insts):
             op: str = insts[i].op
             if op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
+                f.vec_eh = 1
                 return 1
             i += 1
         b += 1
+    f.vec_eh = 0
     return 0
 
 

@@ -43,6 +43,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -200,44 +201,45 @@ def run_cmd(argv, timeout, cwd, env, stdout_path=None):
     return rc, out, err, ms, timed
 
 
+PRLIMIT = shutil.which("prlimit")
+
+
 def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
     '默认分流；固定期望测试可按 run_tests.sh 的 2>&1 顺序合流。'
     os.makedirs(cwd, exist_ok=True)
-    tag = hashlib.sha256(binary.encode('utf-8', 'surrogateescape')).hexdigest()[:12] + '-' + str(os.getpid())
-    outp = os.path.join(cwd, '.run-' + tag + '.out')
-    errp = os.path.join(cwd, '.run-' + tag + '.err')
-    rcp = os.path.join(cwd, '.run-' + tag + '.rc')
-    redirect = '2>&1' if merge_stderr else '2>"$3"'
-    cmd = ('ulimit -f ' + str(int(cap_mb) * 1024) + ' 2>/dev/null; '
-           'timeout -k 2 ' + str(int(timeout)) + ' "$1" >"$2" ' + redirect + '; '
-           'printf "%s" "$?" > "$4"')
+    # One exec wrapper instead of the shell + timeout + a separate status file.
+    # Set RLIMIT_FSIZE in the child only. preexec_fn is unsafe with a thread pool.
+    cap = int(cap_mb) * 1024 * 1024
+    if PRLIMIT:
+        args = [PRLIMIT, f"--fsize={cap}:{cap}", "--", binary]
+    else:
+        args = ["bash", "-c", 'ulimit -f "$1" && exec "$2"', "--", str(cap // 1024), binary]
     t0 = time.perf_counter()
     timed = False
     try:
-        subprocess.run(['bash', '-c', cmd, '--', binary, outp, errp, rcp],
-                       cwd=cwd, env=env, timeout=int(timeout) + 20)
-        with open(rcp, 'r') as f:
-            rc_text = f.read().strip()
-        rc = int(rc_text) if rc_text.lstrip('-').isdigit() else 125
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        rc = 124
-        timed = True
+        with tempfile.TemporaryFile(dir=cwd) as stdout, tempfile.TemporaryFile(dir=cwd) as stderr:
+            with subprocess.Popen(args, cwd=cwd, env=env, stdout=stdout, start_new_session=True,
+                                  stderr=subprocess.STDOUT if merge_stderr else stderr) as proc:
+                try:
+                    rc = proc.wait(timeout=timeout)
+                    if rc < 0:
+                        rc = 128 - rc
+                except subprocess.TimeoutExpired:
+                    timed = True
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+                    rc = 124
+            stdout.seek(0)
+            stderr.seek(0)
+            out = stdout.read(cap)
+            err = stderr.read(16384).decode("utf-8", "replace")[:4096]
+    except OSError as exc:
+        rc, out, err = 127, b"", str(exc)
     ms = int((time.perf_counter() - t0) * 1000.0)
-    try:
-        with open(outp, 'rb') as f:
-            out = f.read()
-    except OSError:
-        out = b''
-    try:
-        err = read_text(errp)[:4096]
-    except OSError:
-        err = ''
-    for p in (outp, errp, rcp):
-        try:
-            os.remove(p)
-        except OSError:
-            pass
-    return rc, out, err, ms, len(out) >= cap_mb * 1024 * 1024, timed
+    return rc, out, err, ms, len(out) >= cap, timed
 
 
 def run_text_list(argv, timeout=30):

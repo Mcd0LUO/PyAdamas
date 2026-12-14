@@ -161,8 +161,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         else:
                             env.set(hnm, btm)
                             infer_module_globals(m, st.groups[jt].kids, env)
-                            env.names.pop(len(env.names) - 1)
-                            env.tys.pop(len(env.tys) - 1)
+                            env.drop_at(len(env.names) - 1)
                     else:
                         infer_module_globals(m, st.groups[jt].kids, env)
                 elif labt == "finally:":
@@ -929,10 +928,7 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     inf_globals_narrow(m, body, gty_lh)
     infer_param_use_holes(m, gty_lh)
     infer_local_holes(m, body, gty_lh)
-    while len(m.globals_n) > 0:
-        m.globals_n.pop()
-    while len(m.globals_t) > 0:
-        m.globals_t.pop()
+    reset_globals(m)
     # R60：调用点返回类型快照同步 + 生成器元素类型 refine（必须在所有形参/返回
     # 洞填充之后、infer_validate 之前定稿）。
     gen_finalize_y(m)

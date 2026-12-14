@@ -318,8 +318,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             else:
                 vi2: int = env.find(hnames[hi])
                 if vi2 >= 0:
-                    env.names.pop(vi2)
-                    env.tys.pop(vi2)
+                    env.drop_at(vi2)
             f.slot_names[shadow] = ""
             if hide_slot >= 0:
                 f.slot_names[hide_slot] = hnames[hi]

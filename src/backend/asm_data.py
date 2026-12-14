@@ -103,31 +103,28 @@ def asm_escape(s: str) -> str:
     return r
 
 def mul64(a: int, b: int) -> int:
-    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
-    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
-    r: list[int] = [0, 0, 0, 0]
-    i: int = 0
-    while i < 4:
-        j: int = 0
-        while j + i < 4:
-            r[i + j] += al[i] * bl[j]
-            j += 1
-        i += 1
-    carry: int = 0
-    i = 0
-    while i < 4:
-        v: int = r[i] + carry
-        r[i] = v & 0xFFFF
-        carry = v >> 16
-        i += 1
-    return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
+    # The low four base-2^16 digits suffice. Each partial sum fits signed i64.
+    a0: int = a & 65535
+    a1: int = (a >> 16) & 65535
+    a2: int = (a >> 32) & 65535
+    a3: int = (a >> 48) & 65535
+    b0: int = b & 65535
+    b1: int = (b >> 16) & 65535
+    b2: int = (b >> 32) & 65535
+    b3: int = (b >> 48) & 65535
+    p0: int = a0 * b0
+    p1: int = (p0 >> 16) + a1 * b0 + a0 * b1
+    p2: int = (p1 >> 16) + a2 * b0 + a1 * b1 + a0 * b2
+    p3: int = (p2 >> 16) + a3 * b0 + a2 * b1 + a1 * b2 + a0 * b3
+    return (p0 & 65535) | ((p1 & 65535) << 16) | ((p2 & 65535) << 32) | ((p3 & 65535) << 48)
+
 
 def lshr(h: int, k: int) -> int:
     return (h >> k) & ((1 << (64 - k)) - 1)
 
 def str_hash(s: str) -> int:
     h: int = 1469598103934665603
-    data: list[int] = u_utf8(s)
+    data: bytes = s.encode()
     i: int = 0
     while i < len(data):
         c: int = data[i]
@@ -156,7 +153,7 @@ def u_utf8(s: str) -> list[int]:
     return out
 
 def asm_escape_bytes(s: str) -> str:
-    data: list[int] = u_utf8(s)
+    data: bytes = s.encode()
     out: str = ""
     i: int = 0
     while i < len(data):

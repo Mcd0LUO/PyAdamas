@@ -147,30 +147,15 @@ def std_sort_ranges(idx: list[int], s: list[int], e: list[int]) -> None:
     srt_introsort_loop(idx, s, e, 0, n, 2 * lg)
     srt_final_insertion_sort(idx, s, e, 0, n)
 def zero_list(n: int) -> list[int]:
-    r: list[int] = []
-    i: int = 0
-    while i < n:
-        r.append(0)
-        i += 1
-    return r
+    return [0] * n
 
 
 def neg_list(n: int) -> list[int]:
-    r: list[int] = []
-    i: int = 0
-    while i < n:
-        r.append(-1)
-        i += 1
-    return r
+    return [-1] * n
 
 
 def big_list(n: int) -> list[int]:
-    r: list[int] = []
-    i: int = 0
-    while i < n:
-        r.append(BIG)
-        i += 1
-    return r
+    return [BIG] * n
 
 
 def fresh_label(st: EmitState, tag: str) -> str:
