@@ -86,106 +86,110 @@ def ir_run_pipeline(m: IRModule) -> list[int]:
     return acc
 
 
-def opt_apply(text: str, name: str) -> str:
-    if ir_find_char(name, ",", 0) >= 0:
-        return opt_chain_text(text, name)
-    if name == "all":
-        return opt_pipeline_text(text)
+# Run a request on an already constructed IR module. A true return means
+# the selection has the historical cross-function debug-origin contract.
+def opt_run_module(m: IRModule, name: str, strict: int, report: int) -> int:
     if name == "pipe":
-        strict: int = 1 if OPT_CFG[2] == "1" else 0
-        report: int = 1 if OPT_CFG[1] == "1" else 0
-        return opt_pipe_text(text, strict, report)
-    # These two passes have only ever been pipeline/chain operations.
+        opt_pipe_run(m, opt_pipe_plan(strict), report)
+        return 1
+    if ir_find_char(name, ",", 0) >= 0:
+        opt_run_chain(m, name)
+        return 1
+    if name == "all":
+        opt_pass_fold(m)
+        opt_pass_inline(m)
+        opt_pass_licm(m)
+        opt_pass_ilv(m)
+        opt_pass_bce(m)
+        return 1
+    # Pipeline-only passes are not standalone options. Standalone ILV
+    # includes LICM, unlike an explicit comma-separated chain.
     if name in ["unroll_const_loops", "vbounds"] or ir_pass_registered(name) == 0:
         raise ValueError("unknown pa opt pass: " + name)
-    # The historical single-pass ILV entry runs LICM first. A chain does not.
     if name == "ilv":
-        return opt_ilv_text(text)
-    m: IRModule = ir_parse_text(text)
+        opt_pass_licm(m)
     ir_run_pass(m, name)
+    return 0
+
+
+def opt_apply(text: str, name: str) -> str:
+    m: IRModule = ir_parse_text(text)
+    strict: int = 1 if OPT_CFG[2] == "1" else 0
+    report: int = 1 if OPT_CFG[1] == "1" else 0
+    opt_run_module(m, name, strict, report)
     return ir_emit_text(m)
 
 
-# Chains parse and emit once, retaining the requested pass order.
-def opt_chain_text(text: str, spec: str) -> str:
-    m: IRModule = ir_parse_text(text)
-    parts: list[str] = ir_split_top_commas(spec)
-    i: int = 0
-    while i < len(parts):
-        p: str = ir_strip(parts[i])
+def opt_run_chain(m: IRModule, spec: str) -> None:
+    for part in ir_split_top_commas(spec):
+        p: str = ir_strip(part)
         if p != "":
             if ir_pass_registered(p) == 0:
                 raise ValueError("unknown pa opt pass in chain: " + p)
             ir_run_pass(m, p)
-        i += 1
-    ir_dbg_origin_record(m)
-    return ir_emit_text(m)
 
 
-# 组合管线：一次 parse，fold -> licm -> ilv -> bce（与 C++ 固定 pass 相对顺序一致；
-# 四个 pass 都只经框架 API 改写）。
-def opt_pipeline_text(text: str) -> str:
+def opt_chain_text(text: str, spec: str) -> str:
     m: IRModule = ir_parse_text(text)
-    opt_pass_fold(m)
-    opt_pass_inline(m)
-    opt_pass_licm(m)
-    opt_pass_ilv(m)
-    opt_pass_bce(m)
-    ir_dbg_origin_record(m)
+    opt_run_chain(m, spec)
     return ir_emit_text(m)
 
 
-def opt_report() -> str:
-    if ir_find_char(OPT_CFG[0], ",", 0) >= 0:
-        return "opt=chain " + OPT_CFG[0]
-    if OPT_CFG[0] == "licm":
+def opt_pipeline_text(text: str) -> str:
+    return opt_apply(text, "all")
+
+
+def opt_report(name: str) -> str:
+    if ir_find_char(name, ",", 0) >= 0:
+        return "opt=chain " + name
+    if name == "licm":
         return opt_licm_report()
-    if OPT_CFG[0] == "ilv":
+    if name == "ilv":
         return opt_ilv_report()
-    if OPT_CFG[0] == "bce":
+    if name == "bce":
         return opt_bce_report()
-    if OPT_CFG[0] == "inline":
+    if name == "inline":
         return opt_inline_report()
-    if OPT_CFG[0] == "self_unroll":
+    if name == "self_unroll":
         return opt_selfun_report()
-    if OPT_CFG[0] == "exc_direct":
+    if name == "exc_direct":
         return opt_exc_report()
-    if OPT_CFG[0] == "all":
+    if name == "all":
         return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_inline_report() +
                 chr(10) + opt_licm_report() + chr(10) + opt_ilv_report() +
                 chr(10) + opt_bce_report())
-    if OPT_CFG[0] == "ifconv":
+    if name == "ifconv":
         return opt_ifconv_report()
-    if OPT_CFG[0] == "gpromote":
+    if name == "gpromote":
         return opt_gpromote_report()
-    if OPT_CFG[0] == "forward_slot_loads":
+    if name == "forward_slot_loads":
         return opt_fwd_report()
-    if OPT_CFG[0] == "forward_global_loads":
+    if name == "forward_global_loads":
         return opt_fwg_report()
-    if OPT_CFG[0] == "dict_bump":
+    if name == "dict_bump":
         return opt_dict_bump_report()
-    if OPT_CFG[0] == "dict_tryget":
+    if name == "dict_tryget":
         return opt_dict_tryget_report()
-    if OPT_CFG[0] == "rotate_old" or OPT_CFG[0] == "rotate_relaxed":
+    if name == "rotate_old" or name == "rotate_relaxed":
         return opt_rotate_report()
-    if OPT_CFG[0] == "rc_redundant_pairs":
+    if name == "rc_redundant_pairs":
         return opt_rc_pair_report()
-    if OPT_CFG[0] == "parity_fuse":
+    if name == "parity_fuse":
         return opt_parity_report()
-    if OPT_CFG[0] == "rc_unknown_specialize":
+    if name == "rc_unknown_specialize":
         return opt_rc_unknown_report()
-    if OPT_CFG[0] == "rc_immortal_elide":
+    if name == "rc_immortal_elide":
         return opt_rc_immortal_report()
-    if OPT_CFG[0] == "list_data_ptr":
+    if name == "list_data_ptr":
         return opt_lptr_report()
-    if OPT_CFG[0] == "and_chain":
+    if name == "and_chain":
         return opt_and_report()
-    if OPT_CFG[0] == "arg_hoist":
+    if name == "arg_hoist":
         return opt_arg_report()
-    if OPT_CFG[0] == "cse":
+    if name == "cse":
         return opt_cse_report()
-    if OPT_CFG[0] == "thread_jump_blocks":
+    if name == "thread_jump_blocks":
         return opt_jump_report()
-    if OPT_CFG[0] == "pipe":
+    if name == "pipe":
         return opt_pipe_report()
-    return ir_stats_text(OPT_CFG[0], OPT_STATS)
+    return ir_stats_text(name, OPT_STATS)

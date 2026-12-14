@@ -1015,6 +1015,11 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
 # R44 optspike：--opt=fold 时在 lower 之后、asm 解析之前插一个 IR 文本 -> IR 文本的
 # fold+DCE pass（selfhost/opt_fold.py）。默认关：OPT_CFG[0] == "" 时零调用、产物逐字节不变。
 def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
+    return pc_compile_file(ModuleContext(BuildContext(), ""), srcpath, outpath, stats)
+
+
+def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool) -> int:
+    pc_begin_file(ctx)
     t0: float = time.perf_counter()
     src: str = read_source(srcpath)
     mod: Node = pc_parse_source(src)
@@ -1022,27 +1027,23 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # map-filter/slice/big 折叠；desugar 组已并入 manifest 的 compiler 拼接）。
     desugar_module(mod, 0)  # R64：只做语法级脱糖；dataclass 归 lower 的类语义
     t1: float = time.perf_counter()
-    lower_sync_opt_level()  # R61 M2：OPT_CFG[3] → lowering 档位（--opt=pipe 等，须在 lower 前）
-    ir_handoff_begin()  # R68/R69：PYADAMAS_IR_HANDOFF/CANON_IR_TEXT → 交接与 .ir 落盘决策（每次重设；默认交接开）
-    irtxt: str = pc_lower_module(mod, srcpath, src)
-    irtxt = irf_finish_lower(irtxt)
-    optimized: list[IRModule] = []
-    if OPT_CFG[0] != "":
-        # R57 T-OPT：把 lower 的每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers
-        # 交给 IR 框架（ir_optmeta.py）：新 vreg 编号从 C++ fn.vreg_ty.size() 起；
-        # pass 的 handler 门禁与 C++ 逐函数一致（for 迭代老 setjmp 路径不置位）。
-        # R61：env_slot/cells（闭包形态，can_inline/rewrite_direct_calls 判据）同机制交接。
-        ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes(), lower_env_slots(), lower_cell_flags())
-        INL_OBSERVABLE_FRAMES[0] = 1 if lg_on() == 1 and irtxt.find("pa_exc_info(") >= 0 else 0
-        irtxt = irf_optimize(irtxt, optimized)
+    lower_sync_opt_level(ctx.build.level)
+    lowered: IrMod = pc_lower_module(mod, srcpath, src, ctx)
+    irtxt: str = ""
+    if ctx.transfer == PC_TEXT or ctx.build.emit_ir == 1:
+        irtxt = dump_ir(lowered)
+    if ctx.build.passes != "":
+        irtxt = irf_optimize(ctx, lowered, irtxt)
     irpath: str = outpath + ".ir"
-    if canon_ir_text_on() == 1:  # R68：CANON_IR_TEXT=0 时生产路径不落 .ir（默认 1 保契约）
+    if ctx.build.emit_ir == 1:
         fi = open(irpath, "w")
         fi.write(irtxt)
         fi.close()
     t2: float = time.perf_counter()
     # R59 T-SPEED：IR 文本快加载/源文本快扫在 pc_irfast.py（PC_IRFAST_ON=0 回退旧路径；.ir 仍照写）
-    m: Module = ir_handoff_take(irtxt, irpath, optimized)
+    m: Module = ir_handoff_take(ctx, lowered, irtxt, irpath)
+    m.env_slots = ctx.env_slots
+    m.debug_origins = ctx.origins
     # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
     m.bigs = lower_big_pool()
     # R46：IR dump 不含 imports 表，由 lower 的 pymod 管线在进程内交出
@@ -1122,17 +1123,17 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     jobs: int = pc_worker_count(m)
     if src.find(chr(1)) >= 0:
         jobs = 1
-    if HANDOFF_MODE[0] == 1:
-        irf_prepare_bodies(m, lower_irmod_pool(), jobs)
+    if ctx.transfer == PC_LOWERED:
+        irf_prepare_bodies(m, lowered, jobs)
     mark_env_funcs(m)
     apply_gen_meta(m)
-    txt: str = pc_generate_module(m, jobs)
+    txt: str = pc_generate_module(m, jobs, lowered)
     fo = open(outpath, "w")
     fo.write(txt)
     fo.close()
     t3: float = time.perf_counter()
-    if OPT_CFG[0] != "":
-        sys.stderr.write(opt_report() + chr(10))
+    if ctx.build.passes != "":
+        sys.stderr.write(opt_report(ctx.build.passes) + chr(10))
     if stats:
         pu: int = int((t1 - t0) * 1000000.0 + 0.5)
         lu: int = int((t2 - t1) * 1000000.0 + 0.5)

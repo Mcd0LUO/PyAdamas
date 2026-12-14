@@ -176,20 +176,18 @@ def opt_pipe_text(text: str, strict: int, report: int) -> str:
     m: IRModule = ir_parse_text(text)
     plan: list[str] = opt_pipe_plan(strict)
     opt_pipe_run(m, plan, report)
-    # R72 M4：把每指令 debug_origin 按发射顺序登记进进程内池（asm 侧消费）。
-    ir_dbg_origin_record(m)
     return ir_emit_text(m)
 
 
 # R61 M2：把 --opt* 解析出的 lowering 档位（OPT_CFG[3]）同步给 lower（LOWER_CFG）。
 # pa_compiler 在 lower_module_ir 之前调用；默认 "0" = stage0 `ir -O0` 口径（零回归）。
-def lower_sync_opt_level() -> None:
+def lower_sync_opt_level(level: str) -> None:
     lv: int = 0
-    if OPT_CFG[3] == "2":
+    if level == "2":
         lv = 2
-    elif OPT_CFG[3] == "1":
+    elif level == "1":
         lv = 1
-    elif OPT_CFG[3] == "3":
+    elif level == "3":
         lv = 3
     lower_set_opt_level(lv)
 

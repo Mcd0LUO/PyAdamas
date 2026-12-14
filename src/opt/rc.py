@@ -191,7 +191,7 @@ def rc_str_index(ins: IRInst) -> int:
 def rc_char_tab_const(m: IRModule, idx: int) -> int:
     if idx < 0 or idx >= len(m.strings):
         return 0
-    if ir_str_is_bytes(idx) == 1:
+    if ir_str_is_bytes(m, idx) == 1:
         return 0
     t: str = m.strings[idx].text
     if len(t) != 1:

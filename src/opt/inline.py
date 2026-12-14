@@ -1126,11 +1126,9 @@ def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
 # 模块级 pass 入口（ir_pass_pipeline 的 "inline" dispatch）：固定链 = inline#1 ->
 # rewrite_direct_calls -> inline#2（与 C++ 固定顺序一致；self_unroll 是独立 pass）。
 # 返回增量 [sites, rewrites, changed_funcs]。
-# Tracebacks expose physical call frames. Do not collapse those calls.
-INL_OBSERVABLE_FRAMES: list[int] = [0]
-
 def opt_pass_inline(m: IRModule) -> list[int]:
-    if INL_OBSERVABLE_FRAMES[0] == 1:
+    # Physical call frames can be observable in a traceback.
+    if m.observable_frames == 1:
         return [0, 0, 0]
     while len(INL_OWNED) > 0:
         INL_OWNED.pop()

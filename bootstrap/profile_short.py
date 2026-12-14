@@ -31,12 +31,12 @@ MARKS = {
     "main": {"args: list[str] = sys.argv": "driver"},
     "parse_source": {"return Parser(toks).parse()": "parse"},
     "cli_do_build": {"rt: str = cli_find_rt(asan)": "driver"},
-    "compile_canonical": {
+    "pc_compile_file": {
         "src: str = read_source(srcpath)": "read",
         "mod: Node = pc_parse_source(src)": "lex",
         "desugar_module(mod, 0)": "desugar",
-        "lower_sync_opt_level()": "check",
-        "ir_set_opt_meta(": "opt",
+        "lower_sync_opt_level(": "check",
+        "irtxt = irf_optimize(": "opt",
         "irpath: str = outpath": "ir_output",
         "m: Module = ir_handoff_take(": "backend_prep",
         "txt: str = pc_generate_module(": "emit",

@@ -1005,7 +1005,7 @@ def lower_restore_body(m: IrMod, fn: IrFn) -> None:
     fn.wire_weight = int(parts[1])
     fn.wire = parts[2]
     # Global facts, captures, loop metadata and dump output need eager IR.
-    if (LOWER_HANDOFF_SKIP[0] == 0 or len(CLASSES) == 0 or
+    if (m.lazy_bodies == 0 or len(CLASSES) == 0 or
             fn.wire.find(chr(3) + "call" + chr(3)) >= 0 or fn.wire.find("store.global") >= 0 or
             fn.wire.find("global.addr") >= 0 or fn.wire.find("func.code") >= 0 or
             fn.wire.find("call.rt pa_any_") >= 0 or fn.wire.find("for.gen.body") >= 0 or

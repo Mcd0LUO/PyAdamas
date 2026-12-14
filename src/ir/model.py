@@ -105,10 +105,6 @@ IR_BIN_INT_OPS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
 # int 一元折叠（un.pos 由 lower 理平、不在 IR；保留判据表供扩展）。
 IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 
-# R57：优化元信息交接池在 ir_optmeta.py（ir 组第二段，拼接在 ir_model 之后并置
-# IR_OPT_META_READY=1）。本文件单独 exec 的工具里 ready=0 -> parse 跳过 apply。
-IR_OPT_META_READY: int = 0
-
 class IRGlobal:
     def __init__(self, name: str, ty: str) -> None:
         self.name: str = name
@@ -182,6 +178,8 @@ class IRModule:
         self.funcs: list[IRFunc] = []
         # 头部 "; globals: N" 的原值（parse 校验 N == len(globals)，emit 用 len）。
         self.hdr_globals: int = 0
+        self.str_bytes: list[int] = []
+        self.observable_frames: int = 0
 
 
 class IRUseDef:
@@ -809,9 +807,6 @@ def ir_parse_text(text: str) -> IRModule:
     if m.hdr_globals != len(m.globals):
         raise ValueError("ir_model: header globals count mismatch: " + str(m.hdr_globals)
                          + " vs " + str(len(m.globals)))
-    # R57：装 lower 交来的每函数优化元信息（ir_optmeta.py；未拼接时跳过）。
-    if IR_OPT_META_READY == 1:
-        ir_apply_opt_meta(m)
     return m
 
 

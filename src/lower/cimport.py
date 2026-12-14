@@ -489,7 +489,7 @@ def cabi_function(alias: str, st: Node) -> None:
     CABI_RETS[len(CABI_NAMES) - 1] = ret_struct
 
 
-def cabi_decls(name: str, alias: str, txt: str, cpyadir: str) -> str:
+def cabi_decls(name: str, alias: str, txt: str, cpyadir: str, link_args: list[str]) -> str:
     links: str = ""
     tree: Node = parse_source(txt)
     if len(tree.kids) == 0:
@@ -570,8 +570,8 @@ def cabi_decls(name: str, alias: str, txt: str, cpyadir: str) -> str:
                 unsup("cimport link " + str(st.head))
             larg: str = cabi_link_arg(cabi_resolve_link_file(link, cpyadir))
             links += "|" + larg
-            if larg not in CABI_LINKS:
-                CABI_LINKS.append(larg)
+            if larg not in link_args:
+                link_args.append(larg)
         elif st.kind == "FUNCDEF":
             cabi_function(alias, st)
         elif st.kind == "CLASSDEF":
@@ -632,7 +632,7 @@ def cabi_decls(name: str, alias: str, txt: str, cpyadir: str) -> str:
     return links
 
 
-def cabi_load(name: str, alias: str, srcpath: str) -> str:
+def cabi_load(name: str, alias: str, srcpath: str, link_args: list[str]) -> str:
     sd: str = PY_CLI_STDLIB[0]
     local: str = pymod_dirname(srcpath)
     if local == "":
@@ -645,7 +645,7 @@ def cabi_load(name: str, alias: str, srcpath: str) -> str:
             unsup("cimport " + name)
         txt: str = read_source(local_path)
         CABI_ALIASES.append(alias)
-        cabi_decls(name, alias, txt, local)
+        cabi_decls(name, alias, txt, local, link_args)
         return txt
     if sd == "" or name not in CABI_MODULES or alias in CABI_ALIASES:
         unsup("cimport " + name)
@@ -656,16 +656,16 @@ def cabi_load(name: str, alias: str, srcpath: str) -> str:
     CABI_ALIASES.append(alias)
     override: str = local + "/" + name + ".cpya"
     if local == sd or pymod_is_file(override) == 0 or read_source(override) == txt:
-        cabi_decls(name, alias, txt, sd)
+        cabi_decls(name, alias, txt, sd, link_args)
         return txt
     # 允许项目自带标准接口的子集。只暴露本地声明的成员；符号、ABI 和链接项必须吻合。
     if name != "cblas":
         unsup("cimport local glue override " + name)
     start: int = len(CABI_NAMES)
-    links: str = cabi_decls(name, "@" + alias, txt, sd)
+    links: str = cabi_decls(name, "@" + alias, txt, sd, link_args)
     mid: int = len(CABI_NAMES)
     local_txt: str = read_source(override)
-    if cabi_decls(name, alias, local_txt, local) != links:
+    if cabi_decls(name, alias, local_txt, local, link_args) != links:
         unsup("cimport local link mismatch " + name)
     i: int = mid
     while i < len(CABI_NAMES):
@@ -678,7 +678,7 @@ def cabi_load(name: str, alias: str, srcpath: str) -> str:
     return txt + chr(31) + local_txt
 
 
-def cabi_scan(body: list[Node], srcpath: str) -> str:
+def cabi_scan(body: list[Node], srcpath: str, link_args: list[str]) -> str:
     # 别名和签名仅属当前编译单元。返回声明内容，用于模块对象的缓存键。
     while len(CABI_NAMES) > 0:
         CABI_NAMES.pop()
@@ -705,7 +705,7 @@ def cabi_scan(body: list[Node], srcpath: str) -> str:
                 if i + 1 < len(parts) and parts[i] == "as":
                     alias = parts[i + 1]
                     i += 2
-                inputs += chr(31) + cabi_load(name, alias, srcpath)
+                inputs += chr(31) + cabi_load(name, alias, srcpath, link_args)
     return inputs
 
 

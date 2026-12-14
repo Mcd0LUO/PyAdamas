@@ -258,29 +258,24 @@ def cli_modcache_dir() -> str:
     return cli_tmp_base() + "/pyadamas-sh-modcache"
 
 
-def cli_compile_module(src: str, out_s: str, modname: str) -> int:
-    # 模块模式 canonical 发射：mod_pending_set 让 compile_canonical 走
-    # __pa_init / pyadamas$<enc>$v$0$ 前缀口径（入口单文件口径零改动）。
-    mod_pending_set(modname)
-    mod_canon_begin()
+def cli_compile_module(src: str, out_s: str, modname: str, build: BuildContext) -> int:
     rc: int = 0
     try:
-        rc = compile_canonical(src, out_s, False)
+        rc = pc_compile_file(ModuleContext(build, modname), src, out_s, False)
     except ValueError as e:
         sys.stderr.write(src + ": error: " + str(e) + CLI_NL)
         rc = 2
-    mod_pending_set("")
     return rc
 
 
-def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
+def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
     # 编译单个模块 -> (.o, .s, rc)。rc：0 ok / 2 前端拒绝 / 1 汇编失败。
     # 缓存键 = 模块名 + 编译器指纹 + 源文本内容哈希（内容摘要口径；mtime 不可信）。
     f = open(srcpath, "r")
     txt: str = f.read()
     f.close()
     # 源路径、编译档位、进程级标签决策与工具链配置都是缓存输入。
-    settings: str = srcpath + chr(31) + OPT_CFG[3] + chr(31) + str(PROGRAM_TAGS[0])
+    settings: str = srcpath + chr(31) + build.level + chr(31) + str(build.tags)
     # 线程隔离按环境变量是否存在判定，不能把显式空串与缺省共用缓存。
     settings += chr(31) + str(vt_isolated())
     for opt in ["TYPE_TAGS", "LANG_GAPS", "NO_RA", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
@@ -291,7 +286,7 @@ def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
     # 即使命中缓存也要恢复该模块的 C 链接依赖；声明内容变化必须重编。
     if txt.find("cimport") >= 0:
         try:
-            settings += cabi_scan(parse_source(txt).kids, srcpath)
+            settings += cabi_scan(parse_source(txt).kids, srcpath, build.links)
         except ValueError as e:
             cli_err(srcpath + ": " + str(e))
             return ("", "", 2)
@@ -319,16 +314,16 @@ def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
             if os.path.isfile(sp) and os.path.isfile(op):
                 pa_jobs.release(fd)
                 return (op, sp, 0)
-    result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, sp, op)
+    result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, sp, op, build)
     if fd >= 0:
         pa_jobs.release(fd)
     return result
 
 
-def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str) -> tuple[str, str, int]:
+def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: BuildContext) -> tuple[str, str, int]:
     ts: str = cd + "/mod.tmp." + str(os.getpid()) + ".s"
     to: str = cd + "/mod.tmp." + str(os.getpid()) + ".o"
-    rc: int = cli_compile_module(srcpath, ts, name)
+    rc: int = cli_compile_module(srcpath, ts, name, build)
     if rc != 0:
         cli_rm(ts)
         cli_rm(ts + ".ir")
@@ -352,7 +347,7 @@ def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str) -> tuple
     return (op, sp, 0)
 
 
-def cli_module_objects(entry_s: str, entry_dir: str) -> tuple[list[str], int]:
+def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tuple[list[str], int]:
     # 入口 .s 的模块符号闭包：递归编译模块，返回链接用 .o 列表。
     # rc：0 ok / 3 模块链不支持（找不到源码、前端拒绝等 fail-closed 信号）
     #     / 1 汇编等过程失败 / 4 需统一打开标签后重编（仅限进程内部）。
@@ -393,9 +388,9 @@ def cli_module_objects(entry_s: str, entry_dir: str) -> tuple[list[str], int]:
             cli_err("local module shadows standard library interface: " + srcpath)
             return ([], 3)
         # rc=4 是内部重启信号：由 cli_compile_chain 统一开启标签后再编译。
-        if PROGRAM_TAGS[0] == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
+        if build.tags == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
             return ([], 4)
-        mo: tuple[str, str, int] = cli_mod_compile(name, srcpath)
+        mo: tuple[str, str, int] = cli_mod_compile(name, srcpath, build)
         if mo[2] != 0:
             if mo[2] == 2:
                 cli_err("module '" + name + "' (" + srcpath + ") rejected by the selfhost" + CLI_NL +

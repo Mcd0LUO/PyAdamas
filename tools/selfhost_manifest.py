@@ -180,10 +180,8 @@ GROUPS = collections.OrderedDict([
               # 绑定统一入口（bind_args 两遍序）——lower 组尾（纯新增段）。
               "lower_promote.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
-    # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
-    # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。
-    # R57 T-OPT：ir_optmeta.py = lower -> IR 框架的进程内优化元信息交接（vreg 尺寸/
-    # has_handlers/后续 rc immortal 知识），拼接在 ir_model 之后并置 IR_OPT_META_READY。
+    # CFG/use-def/字符串池）。ir_optmeta 只给本次编译构造的 IR 附加寄存器、
+    # 闭包和字符串元信息。优化遍入口属于 opt_registry，顺序 lower → ir → opt → pc。
     ("ir", ["ir_model.py", "ir_optmeta.py"]),
     # R44 optspike + R45 irframe + R46 tier C + R47 BCE + R49 ILV + R50 inline：IR 文本 ->
     # IR 文本优化 pass（opt-in，默认关；opt_fold.py 是门控入口，opt_licm.py 是 LICM，

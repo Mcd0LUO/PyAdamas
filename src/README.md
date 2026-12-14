@@ -5,6 +5,8 @@
 文件名不重复目录的层前缀，例如 `opt/rotate.py`、`lower/expr.py` 和 `driver/cli.py`。拼合清单和历史注释中的 `opt_rotate.py` 等是稳定逻辑 ID，不是物理路径。通过 `tools/compiler_layout.py` 统一解析；不同目录下允许同名，禁止依文件名全局搜索来决定拼合顺序。
 共享标量比较规则位于 `shared/compare.py`；目标条件码属于 `backend/parse.py`。优化器入口与调度分别在 `opt/registry.py`、`opt/pipe.py`，不在 IR 数据模型中。边界和兼容规则见 [R104](../docs/arch/208-r104-compiler-contracts.md)。
 
+一次程序构建与一次文件编译使用不同的上下文。选择新状态的归属、处理依赖重启或跨阶段交接时，先看 [R105 生命周期说明](../docs/arch/209-r105-compilation-context.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

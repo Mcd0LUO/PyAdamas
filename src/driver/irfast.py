@@ -27,18 +27,6 @@ PC_IRFAST_ON: int = 1
 IRF_NL: str = chr(10)
 IRF_TAB: str = chr(9)
 
-# ── R68 IR 内存交接（路线 B，docs/arch/156-r67-ir-handoff.md §5.1）────────────
-# R69 起默认开（A1 生产路径）：canonical 路径用 lower 的进程内 IrMod 直构 asm Module
-# （irf_from_lower；跳过 IR 文本解析层），产物逐字节不变；PYADAMAS_IR_HANDOFF=0 回退
-# 旧文本路径（irf_load_module）。
-# R70：生产默认 A2 —— CANON_IR_TEXT 默认 0（不写 <out>.ir）；需要 .ir 判据的
-# harness/工具显式 CANON_IR_TEXT=1（见 tools/* 的 R70 改动）。
-# HANDOFF_MODE 每次 compile_canonical 开头由 ir_handoff_begin 重设（batch 不泄漏）。
-IRHANDOFF_ON: list[int] = [1]
-IRHANDOFF_ENV_READ: list[int] = [0]
-CANON_IR_TEXT_ON: list[int] = [0]
-CANON_IR_TEXT_ENV_READ: list[int] = [0]
-HANDOFF_MODE: list[int] = [0]
 
 
 def irf_materialize(im: IrMod, idx: int) -> list[Block]:
@@ -129,47 +117,6 @@ def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
         i += 1
 
 
-def ir_handoff_on() -> int:
-    # 懒读一次环境变量（与 asm_o2_ra 的 RA_CALLER 同机制；默认开，=0 回退）。
-    if IRHANDOFF_ENV_READ[0] == 1:
-        return IRHANDOFF_ON[0]
-    IRHANDOFF_ENV_READ[0] = 1
-    v = os.getenv("PYADAMAS_IR_HANDOFF")
-    if v != None:
-        if v == "0":
-            IRHANDOFF_ON[0] = 0
-    return IRHANDOFF_ON[0]
-
-
-def canon_ir_text_on() -> int:
-    # .ir 落盘契约开关（CANON_IR_TEXT）：R70 生产默认 0（不写 .ir）；
-    # 需要 .ir 判据的 harness/工具显式 CANON_IR_TEXT=1（两向都认）。
-    if CANON_IR_TEXT_ENV_READ[0] == 1:
-        return CANON_IR_TEXT_ON[0]
-    CANON_IR_TEXT_ENV_READ[0] = 1
-    v = os.getenv("CANON_IR_TEXT")
-    if v != None:
-        if v == "0":
-            CANON_IR_TEXT_ON[0] = 0
-        elif v == "1":
-            CANON_IR_TEXT_ON[0] = 1
-    return CANON_IR_TEXT_ON[0]
-
-
-def ir_handoff_begin() -> None:
-    # compile_canonical 的交接决策（每次 compile 重设，batch 不泄漏）：
-    # 生效条件 = 快路径开 + 交接开关开 + 无 IR 文本优化管线（--opt=* 在文本域，需要文本）。
-    h: int = 0
-    if PC_IRFAST_ON == 1 and ir_handoff_on() == 1 and OPT_CFG[0] == "":
-        h = 1
-    if (PC_IRFAST_ON == 1 and ir_handoff_on() == 1 and OPT_CFG[0] == "pipe" and
-            canon_ir_text_on() == 0):
-        h = 2
-    HANDOFF_MODE[0] = h
-    if h != 0 and canon_ir_text_on() == 0:
-        lower_handoff_set(1)
-    else:
-        lower_handoff_set(0)
 
 
 # ── 小工具（C 级原语；与 asm_parse_meta 的 find_sub/split_ws 语义对齐）──────────
@@ -1049,30 +996,25 @@ def irf_opt_input(im: IrMod) -> IRModule:
                 insts.append(ins)
             blocks.append(IRBlock(len(blocks), b.name, insts))
         m.funcs.append(IRFunc(len(m.funcs), f.label, f.ret, params, f.slot_ty[:], blocks))
-    ir_apply_opt_meta(m)
     return m
 
 
-def irf_finish_lower(text: str) -> str:
-    # lang-gaps is determined during lowering, not at ir_handoff_begin.
-    # Its traceback guard must inspect the complete current module before
-    # inline decisions. Never consult the previous module's language mode.
-    if HANDOFF_MODE[0] == 2 and lg_on() == 1:
-        HANDOFF_MODE[0] = 0
-        return dump_ir(lower_irmod_pool())
-    return text
+def irf_optimize(ctx: ModuleContext, im: IrMod, text: str) -> str:
+    # Only the driver attaches non-text metadata. Parsing arbitrary text must
+    # never pick up a previous compilation's vreg bounds or closure flags.
+    m: IRModule = irf_opt_input(im) if ctx.transfer == PC_OPTIMIZED else ir_parse_text(text)
+    ctx.env_slots = lower_env_slots()
+    ir_apply_opt_meta(m, lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes(),
+                      ctx.env_slots, lower_cell_flags())
+    if ctx.language_gaps == 1 and text.find("pa_exc_info(") >= 0:
+        m.observable_frames = 1
+    if opt_run_module(m, ctx.build.passes, ctx.build.strict, ctx.build.report) == 1:
+        ctx.origins = ir_collect_origins(m)
+    if ctx.transfer == PC_OPTIMIZED:
+        ctx.optimized.append(m)
+        return ""
+    return ir_emit_text(m)
 
-
-def irf_optimize(text: str, result: list[IRModule]) -> str:
-    if HANDOFF_MODE[0] != 2:
-        return opt_apply(text, OPT_CFG[0])
-    m: IRModule = irf_opt_input(lower_irmod_pool())
-    strict: int = 1 if OPT_CFG[2] == "1" else 0
-    report: int = 1 if OPT_CFG[1] == "1" else 0
-    opt_pipe_run(m, opt_pipe_plan(strict), report)
-    ir_dbg_origin_record(m)
-    result.append(m)
-    return ""
 
 
 def irf_opt_output(ir: IRModule) -> Module:
@@ -1112,12 +1054,11 @@ def irf_opt_output(ir: IRModule) -> Module:
     return m
 
 
-def ir_handoff_take(irtxt: str, irpath: str, optimized: list[IRModule]) -> Module:
-    if HANDOFF_MODE[0] == 2:
-        return irf_opt_output(optimized[0])
-    # canonical 的 IR 交接点：1 = 从 lower 池直构 Module；0 = 文本快加载（旧路径回退旧解析）。
-    if HANDOFF_MODE[0] == 1:
-        return irf_module_header(lower_irmod_pool())
+def ir_handoff_take(ctx: ModuleContext, im: IrMod, irtxt: str, irpath: str) -> Module:
+    if ctx.transfer == PC_OPTIMIZED:
+        return irf_opt_output(ctx.optimized.pop())
+    if ctx.transfer == PC_LOWERED:
+        return irf_module_header(im)
     if PC_IRFAST_ON == 1:
         return irf_load_module(irtxt)
     return parse_ir(irpath)

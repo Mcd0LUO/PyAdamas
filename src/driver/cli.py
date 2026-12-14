@@ -289,7 +289,7 @@ def cli_assemble(sp: str, op: str) -> int:
     return 0
 
 
-def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
+def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str, build: BuildContext) -> int:
     # 与 src/driver/build.cpp link_program 的 cc 回退路径同口径（direct-ld 是
     # stage0 的启动开销优化；自举前端先只走 cc，产物语义不变）。
     # R73：objs = 入口 .o + 模块 .o 列表（模块编译链，见 cli_module_objects）。
@@ -304,12 +304,12 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
     # 链接项：路径/'.c' 原样给链接器（C++ normalize_link_arg 口径），
     # Resolve bundled glue beside the installed declarations, independent of cwd.
     # Object and source arguments must precede the libraries they reference.
-    for item in CABI_LINKS:
+    for item in build.links:
         if item in CABI_GLUE:
             ob += " " + cli_shq(PY_CLI_STDLIB[0] + "/" + item)
         elif item[0:2] != "-l":
             ob += " " + cli_shq(item)
-    for lib in CABI_LINKS:
+    for lib in build.links:
         if lib[0:2] == "-l":
             ob += " " + cli_shq(lib)
     # Keep compiler driver startup files, ABI flags and runtime libraries.
@@ -323,7 +323,7 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
         # An isolated corpus package can preflight the plain GCC/LLD link
         # once. Runtime, user objects and output always belong to this build.
         plan: str = cli_env("PYADAMAS_LINK_PLAN")
-        if (plan != "" and asan == 0 and len(CABI_LINKS) == 0 and
+        if (plan != "" and asan == 0 and len(build.links) == 0 and
                 cli_env("PYADAMAS_CC") == "" and cli_cc_flags() == ""):
             direct: str = ("exec ld.lld -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
                            ob + " " + cli_shq(rt) + " " + cli_shq("@" + plan + "/post"))
@@ -353,15 +353,14 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
 
 # ── 编译入口（canonical 发射；错误口径与 C++ 版近似）───────────────────
 
-def cli_compile_one(src: str, out_s: str) -> int:
+def cli_compile_one(src: str, out_s: str, build: BuildContext) -> int:
     # 1 = 读文件失败（C++ E4005）；2 = 语言子集/语法不支持（legacy pa rc=2）。
-    mod_canon_begin()  # 入口单文件口径（清掉上一个模块编译的模式残留）
     if not os.path.isfile(src):
         sys.stderr.write(src + ": error: cannot open file" + CLI_NL)
         return 1
     rc: int = 0
     try:
-        rc = compile_canonical(src, out_s, False)
+        rc = pc_compile_file(ModuleContext(build, ""), src, out_s, False)
     except ValueError as e:
         sys.stderr.write(src + ": error: " + str(e) + CLI_NL)
         sys.stderr.write("1 error" + CLI_NL)
@@ -378,28 +377,27 @@ def cli_default_out(src: str) -> str:
     return src
 
 
-def cli_compile_chain(src: str, sp: str) -> tuple[list[str], int]:
-    # 先按入口编译。若传递依赖首次要求标签 ABI，重编一次整个闭包，不能混用两种对象。
-    while len(CABI_LINKS) > 0:
-        CABI_LINKS.pop()
+def cli_compile_chain(src: str, sp: str, build: BuildContext) -> tuple[list[str], int]:
+    # A tag restart is a new dependency traversal. Discard partial links.
     idir: str = os.path.dirname(os.path.realpath(src))
-    rc: int = cli_compile_one(src, sp)
+    rc: int = cli_compile_one(src, sp, build)
     if rc != 0:
         return ([], rc)
-    PROGRAM_TAGS[0] = TYPE_TAGS[0]
-    mo: tuple[list[str], int] = cli_module_objects(sp, idir)
+    mo: tuple[list[str], int] = cli_module_objects(sp, idir, build)
     if mo[1] != 4:
         return mo
-    PROGRAM_TAGS[0] = 1
-    rc = cli_compile_one(src, sp)
+    build.links.clear()
+    build.tags = 1
+    rc = cli_compile_one(src, sp, build)
     if rc != 0:
         return ([], rc)
-    return cli_module_objects(sp, idir)
+    return cli_module_objects(sp, idir, build)
 
 
 def cli_do_build(src: str, out: str, asan: int, td: str) -> int:
     # build / run 共用相同的入口和依赖编译配置；调用方管理临时目录。
-    mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s")
+    build: BuildContext = BuildContext()
+    mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s", build)
     if mo[1] != 0:
         return mo[1]
     objs: list[str] = mo[0]
@@ -416,7 +414,7 @@ def cli_do_build(src: str, out: str, asan: int, td: str) -> int:
         while i < len(objs):
             all_objs.append(objs[i])
             i += 1
-        rc = cli_link(all_objs, out, rt, asan, td)
+        rc = cli_link(all_objs, out, rt, asan, td, build)
     return rc
 
 
@@ -558,9 +556,9 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
                 "usage: pyadamas asm [-O0|-O2] [-o out.s] <src.py>")
         return 2
     if out != "":
-        return cli_compile_one(src, out)
+        return cli_compile_one(src, out, BuildContext())
     td: str = cli_tmp_dir("asm")
-    rc: int = cli_compile_one(src, td + "/prog.s")
+    rc: int = cli_compile_one(src, td + "/prog.s", BuildContext())
     if rc == 0:
         rc = cli_emit_to_stdout(td + "/prog.s")
     cli_tmp_clean(td)
@@ -599,7 +597,7 @@ def cli_cmd_check(args: list[str], start: int) -> int:
         sys.stderr.write(src + ": error: cannot open file" + CLI_NL)
         return 1
     td: str = cli_tmp_dir("check")
-    mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s")
+    mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s", BuildContext())
     # 只返回成功解析全部依赖、完成标签 ABI 重试后的入口，不另行编译。
     rc: int = mo[1]
     if rc == 0 and emit_entry:
@@ -772,7 +770,6 @@ def cli_main(args: list[str]) -> int:
         PY_CLI_STDLIB[0] = cli_mod_stdlib_dir()
         if PY_CLI_STDLIB[0] != "":
             PY_CLI_STDLIB[0] = os.path.realpath(PY_CLI_STDLIB[0])
-        PROGRAM_TAGS[0] = 0
         ASM_LINK_CLOSURE[0] = 1 if cmd != "asm" else 0
         EXIT_DEC_DEFAULT[0] = 1 if cmd == "build" or cmd == "run" else 0
     if cmd == "build":
@@ -870,7 +867,7 @@ def pc_span_save(fd: int, text: str) -> None:
     if len(data) > 0 and pa_jobs.send(fd, data, len(data)) != len(data):
         pa_jobs.finish(5)
 
-def pc_span_worker(m: Module, st: EmitState, lo: int, hi: int, before: int, after: int, files: list[int], at: int) -> int:
+def pc_span_worker(m: Module, st: EmitState, lo: int, hi: int, before: int, after: int, files: list[int], at: int, lowered: IrMod) -> int:
     base: list[int] = [st.lc[0], st.dbgseq[0], 0, 0]
     local: EmitState = EmitState(0)
     local.unknown_index_on = st.unknown_index_on
@@ -882,7 +879,7 @@ def pc_span_worker(m: Module, st: EmitState, lo: int, hi: int, before: int, afte
     i: int = lo
     while i < hi:
         if len(m.span_weights) > 0 and len(m.funcs[i].blocks) == 0:
-            m.funcs[i].blocks = irf_materialize(lower_irmod_pool(), i)
+            m.funcs[i].blocks = irf_materialize(lowered, i)
         if len(m.cls_names) > 0:
             analyze_func(m, m.funcs[i])
         i += 1
@@ -922,7 +919,7 @@ def pc_span_worker(m: Module, st: EmitState, lo: int, hi: int, before: int, afte
         pc_span_save(files[at], pc_adjust_labels(part, base) + CLI_NL)
     return 0
 
-def pc_parallel_module(m: Module, count: int) -> str:
+def pc_parallel_module(m: Module, count: int, lowered: IrMod) -> str:
     tags_on(m)
     st: EmitState = EmitState(0)
     emit_module_head(st, m)
@@ -952,7 +949,7 @@ def pc_parallel_module(m: Module, count: int) -> str:
         pid: int = pa_jobs.spawn()
         if pid == 0:
             pa_jobs.release(rd)
-            rc: int = pc_span_worker(m, st, cuts[i], cuts[i+1], prev_fd, wr, files, 3*i)
+            rc: int = pc_span_worker(m, st, cuts[i], cuts[i+1], prev_fd, wr, files, 3*i, lowered)
             pa_jobs.finish(rc)
             return ""
         pa_jobs.release(wr)
@@ -1004,14 +1001,14 @@ def pc_parallel_module(m: Module, count: int) -> str:
         sys.stderr.write("parallel codegen: " + str(count) + " workers, " + str(len(m.funcs)) + " functions, weighted=" + str(len(m.span_weights)) + CLI_NL)
     return CLI_NL.join(chunks) + CLI_NL
 
-def pc_generate_module(m: Module, jobs: int) -> str:
+def pc_generate_module(m: Module, jobs: int, lowered: IrMod) -> str:
     if jobs > 1:
         # A classless module must know the full vreg type table before
         # deciding whether its entry can disable the unknown index.
         if len(m.cls_names) == 0:
             for af in m.funcs:
                 analyze_func(m, af)
-        return pc_parallel_module(m, jobs)
+        return pc_parallel_module(m, jobs, lowered)
     for fn in m.funcs:
         analyze_func(m, fn)
     return CLI_NL.join(emit_module(m)) + CLI_NL
@@ -1125,14 +1122,17 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
     for handle2 in files:
         pa_jobs.release(handle2)
 
-def pc_lower_module(mod: Node, srcpath: str, src: str) -> str:
-    (m, env, f0) = lower_prepare_module(mod, srcpath)
+def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
+    (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links)
+    pc_select_transfer(ctx)
+    if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0:
+        m.lazy_bodies = 1
     jobs: int = 1
-    if cli_env("PYADAMAS_PARALLEL_LOWER") == "1" and HANDOFF_MODE[0] == 1 and lower_opt_level() == 0:
+    if cli_env("PYADAMAS_PARALLEL_LOWER") == "1" and ctx.transfer == PC_LOWERED and lower_opt_level() == 0:
         jobs = pc_requested_workers()
     if jobs > 1 and src.find(chr(1)) < 0 and src.find(chr(2)) < 0 and src.find(chr(3)) < 0 and src.find(chr(4)) < 0 and src.find(chr(5)) < 0:
         pc_lower_dispatch(m, env, f0, mod.kids, jobs)
-    result: str = lower_finish_module(m, env, f0, mod.kids)
+    lower_finish_module(m, env, f0, mod.kids)
     if m.lowered > 0 and cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
         sys.stderr.write("parallel lower: " + str(jobs) + " workers, " + str(m.lowered) + " functions" + CLI_NL)
-    return result
+    return m

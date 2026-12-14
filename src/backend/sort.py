@@ -534,11 +534,11 @@ def mark_env_funcs(m: Module) -> None:
                     # 下标交接；生成器包装/嵌套生成器的形参常是 unknown，文本推断
                     # 会与 unknown 形参槽歧义）。只有通道缺失（.ir 文本外部解析）
                     # 时才退回唯一候选推断。
-                    if t < len(IR_ENV_SLOTS) and IR_ENV_SLOTS[t] >= 0:
-                        if IR_ENV_SLOTS[t] >= tf.n_named:
+                    if t < len(m.env_slots) and m.env_slots[t] >= 0:
+                        if m.env_slots[t] >= tf.n_named:
                             fail("func.code target env slot out of range: f" + str(t))
                         tf.has_env = 1
-                        tf.env_slot = IR_ENV_SLOTS[t]
+                        tf.env_slot = m.env_slots[t]
                         ii += 1
                         continue
                     # env 槽不一定是最后一个槽：stage0 compile_function_body 先分配
@@ -1102,7 +1102,7 @@ def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
 # R72 M4：把 --opt 管线交接的指令 debug_origin 池按 (函数, 发射顺序) 贴到 asm 指令。
 # 池由 ir_dbg_origin_record 在末次 emit 前登记（IR 文本不可见）；-O0/无 opt 时池为空。
 def attach_dbg_origins(m: Module, f: Func) -> None:
-    pool: list[list[int]] = ir_dbg_origin_pool()
+    pool: list[list[int]] = m.debug_origins
     if len(pool) == 0:
         return
     if f.idx < 0 or f.idx >= len(pool):

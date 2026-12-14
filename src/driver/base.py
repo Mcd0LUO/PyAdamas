@@ -582,3 +582,53 @@ def pc_parse_source(src: str) -> Node:
                     sys.stderr.write("parallel parse: " + str(jobs) + " processes, " + str(len(tree.kids)) + " statements" + chr(10))
                 return tree
     return parse_source(src)
+
+
+# The lifetime of a build is the entry and its transitive imports. Cache
+# probes and cold compilation must contribute to the same ordered link set.
+class BuildContext:
+    def __init__(self) -> None:
+        self.tags: int = 0
+        self.links: list[str] = []
+        self.passes: str = OPT_CFG[0]
+        self.report: int = 1 if OPT_CFG[1] == "1" else 0
+        self.strict: int = 1 if OPT_CFG[2] == "1" else 0
+        self.level: str = OPT_CFG[3]
+        self.handoff: int = 0 if os.getenv("PYADAMAS_IR_HANDOFF") == "0" else 1
+        self.emit_ir: int = 1 if os.getenv("CANON_IR_TEXT") == "1" else 0
+
+
+PC_TEXT: int = 0
+PC_LOWERED: int = 1
+PC_OPTIMIZED: int = 2
+
+
+# Never reuse this object across files or an ABI restart. Language mode is
+# only known after lower_prepare_module has inspected this module.
+class ModuleContext:
+    def __init__(self, build: BuildContext, name: str) -> None:
+        self.build: BuildContext = build
+        self.name: str = name
+        self.language_gaps: int = 0
+        self.transfer: int = PC_TEXT
+        self.optimized: list[IRModule] = []
+        self.env_slots: list[int] = []
+        self.origins: list[list[int]] = []
+
+
+def pc_begin_file(ctx: ModuleContext) -> None:
+    if ctx.name == "":
+        mod_mode_set("__main__", 1)
+    else:
+        mod_mode_set(ctx.name, 0)
+
+
+def pc_select_transfer(ctx: ModuleContext) -> None:
+    ctx.language_gaps = lg_on()
+    if ctx.name == "":
+        ctx.build.tags = lower_type_tags()
+    if PC_IRFAST_ON == 1 and ctx.build.handoff == 1:
+        if ctx.build.passes == "":
+            ctx.transfer = PC_LOWERED
+        elif ctx.build.passes == "pipe" and ctx.build.emit_ir == 0 and ctx.language_gaps == 0:
+            ctx.transfer = PC_OPTIMIZED

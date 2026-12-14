@@ -887,10 +887,15 @@ def cov_precheck_module(mod: Node) -> None:
 
 # ── 入口 ───────────────────────────────────────────────────────────
 def lower_module_ir(mod: Node, srcpath: str) -> str:
-    (m, env, f0) = lower_prepare_module(mod, srcpath)
-    return lower_finish_module(m, env, f0, mod.kids)
+    links: list[str] = []
+    (m, env, f0) = lower_prepare_module(mod, srcpath, 0, links)
+    lower_finish_module(m, env, f0, mod.kids)
+    while len(LOWER_IRMOD_POOL) > 0:
+        LOWER_IRMOD_POOL.pop()
+    LOWER_IRMOD_POOL.append(m)
+    return dump_ir(m)
 
-def lower_prepare_module(mod: Node, srcpath: str) -> tuple[IrMod, Env, IrFn]:
+def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list[str]) -> tuple[IrMod, Env, IrFn]:
     # Constructor sites belong to this module only. A cold import may have
     # left a pending site; the next module can reuse the same function IDs.
     LEAK_BLOCKS.clear()
@@ -907,7 +912,7 @@ def lower_prepare_module(mod: Node, srcpath: str) -> tuple[IrMod, Env, IrFn]:
     body: list[Node] = mod.kids
     # R59 m4-parity：lang_gaps 触发判定必须在 prescan（dc_expand 消解 dataclasses
     # import）与 mod_scan（绑定全局）之前。
-    lg_setup(body, srcpath)
+    lg_setup(body, srcpath, program_tags)
     cls_clear()
     # R89：值类型 struct 声明先建布局表（注解/构造/字段/sizeof 共用）。
     struct_prescan(body)
@@ -917,7 +922,7 @@ def lower_prepare_module(mod: Node, srcpath: str) -> tuple[IrMod, Env, IrFn]:
     dyn_box_reset()
     natcls_reset()
     cpy_scan(body)
-    cabi_scan(body, srcpath)
+    cabi_scan(body, srcpath, links)
     mod_scan_imports(body)
     pymod_scan_imports(body, srcpath)
     prescan_classes(m, body)
@@ -970,7 +975,7 @@ def lower_prepare_module(mod: Node, srcpath: str) -> tuple[IrMod, Env, IrFn]:
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
     return (m, env, f0)
 
-def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> str:
+def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     gen_stmts(m, f0, env, body)
     for wrapper in m.vt_wrappers:
         if wrapper.idx != len(m.funcs):
@@ -1093,13 +1098,6 @@ def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> str:
     # R68 M4：采集每函数基础槽 slot_unknown 与基础 vreg maybe-pointer 历史位
     #（帧记录 scan 清单 / 临时区扫描位图的 stage0 进程内元数据，见 lower_base_a）。
     lower_meta_pools_fill(m)
-    # R68 IR 内存交接：本次 IrMod 存池（替旧值）；交接+.ir 不落盘时跳过 dump_ir 文本装配。
-    while len(LOWER_IRMOD_POOL) > 0:
-        LOWER_IRMOD_POOL.pop()
-    LOWER_IRMOD_POOL.append(m)
-    if LOWER_HANDOFF_SKIP[0] == 1:
-        return ""
-    return dump_ir(m)
 
 def lower_source_text(src: str, srcpath: str) -> str:
     mod: Node = parse_source(src)

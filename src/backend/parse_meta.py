@@ -67,22 +67,6 @@ def mod_entry_ret_ty() -> str:
     return "None"
 
 
-# R73：下一次 compile_canonical 的模块名（空 = 入口单文件口径）。canonical 入口
-# 在函数开头 mod_canon_begin() 重设模式，batch/多模块编译不泄漏。
-MOD_PENDING: list[str] = [""]
-
-
-def mod_pending_set(name: str) -> None:
-    MOD_PENDING[0] = name
-
-
-def mod_canon_begin() -> None:
-    if MOD_PENDING[0] == "":
-        mod_mode_set("__main__", 1)
-    else:
-        mod_mode_set(MOD_PENDING[0], 0)
-
-
 # R34 classself：本模块的类名（class 行解析后填入；项类型=类实例，堆类型）。
 CLASS_TYPE_NAMES: list[str] = []
 # x86-64 SysV 的 callee-saved 提升池（common/target_abi.h 的 kCalleePool）。
@@ -269,6 +253,8 @@ class Module:
         self.globals: list[str] = globals_
         self.strings: list[str] = strings
         self.span_weights: list[int] = []
+        self.env_slots: list[int] = []
+        self.debug_origins: list[list[int]] = []
         self.pubs: list[int] = pubs
         # R39 G10：big 字面量十进制池（IR dump 不含该表，canonical 路径由
         # lower_big_pool() 在进程内传入；ir 模式为空 → const.big fail-closed）。

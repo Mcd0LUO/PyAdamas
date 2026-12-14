@@ -835,7 +835,6 @@ def gen_issubclass(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 CABI_MODULES: list[str] = ["_curlc", "_tempfilec", "_shutilc", "zlib", "cblas"]
 CABI_LIBS: list[str] = ["curl", "z", "openblas"]
 CABI_GLUE: list[str] = ["curl_glue.c", "tempfile_glue.c", "shutil_glue.c", "gzip_glue.c"]
-CABI_LINKS: list[str] = []
 CABI_ALIASES: list[str] = []
 CABI_NAMES: list[str] = []
 CABI_SIGS: list[str] = []

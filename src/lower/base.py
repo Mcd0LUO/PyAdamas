@@ -977,6 +977,7 @@ class IrMod:
         self.smap: dict[str, int] = {}
         self.packets: list[str] = []
         self.lowered: int = 0
+        self.lazy_bodies: int = 0  # allow deferred decode only for in-memory O0
         self.lower_lanes: list[int] = []
         self.lower_rank: int = -1
         self.lower_count: int = 0
