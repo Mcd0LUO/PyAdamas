@@ -424,6 +424,7 @@ if [ "$FIXEDPOINT" = "1" ] && [ "$SELFTEST" = "0" ] && [ -z "$AMALGAM" ]; then
       say "  L5 : 增量 rename 缓存 $TRAIN_SPLICE_CACHE"
     fi
     GEN_ARGS=(gen --work "$WORK/l5gen")
+    if [ "$EQ_JOBS" -ge 2 ]; then GEN_ARGS+=(--parallel-layers); fi
     [ "$L5_ONLY" = "1" ] && GEN_ARGS+=(--l5-only)
     meta l5.only "$L5_ONLY"
     L5_T0=$(now_ns)

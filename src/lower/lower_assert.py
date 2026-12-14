@@ -212,7 +212,10 @@ def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 def ty_union_split(t: str) -> list[str]:
     # R69 B02：顶层 " | " 切分（尊重 [] () {} 嵌套，与 ann_split_bar 同口径）。
     out: list[str] = []
-    cur: str = ""
+    if t.find(" | ") < 0:
+        out.append(t)
+        return out
+    first: int = 0
     depth: int = 0
     i: int = 0
     n: int = len(t)
@@ -223,13 +226,12 @@ def ty_union_split(t: str) -> list[str]:
         elif c == "]" or c == ")" or c == "}":
             depth -= 1
         if c == " " and depth == 0 and i + 2 < n and t[i + 1] == "|" and t[i + 2] == " ":
-            out.append(cur)
-            cur = ""
+            out.append(t[first:i])
             i += 3
+            first = i
             continue
-        cur += c
         i += 1
-    out.append(cur)
+    out.append(t[first:])
     return out
 
 
@@ -238,7 +240,7 @@ def ty_union_domain(t: str) -> int:
     # Optional，有独立分派，不算）。
     if t == "unknown":
         return 1
-    if t.find(" | None") >= 0:
+    if t.find(" | ") < 0 or t.find(" | None") >= 0:
         return 0
     if len(ty_union_split(t)) > 1:
         return 1

@@ -72,6 +72,16 @@ class RenameCacheTest(unittest.TestCase):
             f.write("# corrupt\n")
         self.assertIsNone(self.cache.load(text, vis))
 
+    def test_identity_checks_nested_statements(self):
+        text = "def f(x):\n    while x:\n        x = x - 1\n    return x\n"
+        self.assertEqual(S.ModuleRenamer(text, {"f":"f"}).run(ast.parse(text)), text)
+        if hasattr(ast, "Match"):
+            for wrapper in ("if x:\n    pass\nelse:\n", "try:\n    pass\nfinally:\n",
+                            "try:\n    pass\nexcept Exception:\n", "def f(x):\n"):
+                bad = wrapper + "    match x:\n        case 1: pass\n"
+                with self.assertRaisesRegex(S.SpliceError, "unsupported statement Match"):
+                    S.ModuleRenamer(bad, {}).run(ast.parse(bad))
+
     def test_identity_fast_path(self):
         text = "z = 3\n"
         vis = collections.OrderedDict([("z", "z")])

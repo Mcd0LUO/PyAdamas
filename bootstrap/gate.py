@@ -201,6 +201,19 @@ def lane_masks(lanes, budget):
     return {lane.name: dedicated if lane.name == "l5" else allowed - dedicated for lane in lanes}
 
 
+def proof_budget(args):
+    # The two self-host chains, their independent guards and both corpus lanes
+    # share one memory bus. Use physical cores plus a fraction of SMT siblings
+    # to cover link and process waits. --jobs is always a hard upper bound.
+    if not args.both or args.jobs < 24 or os.getenv("CHECKALL_AFFINITY") == "0":
+        return args.jobs
+    allowed = os.sched_getaffinity(0)
+    cores = len(core_groups(allowed))
+    if cores < 12:
+        return args.jobs
+    return min(args.jobs, cores + (len(allowed) - cores) // 3)
+
+
 def verify(args, directory, lanes):
     start = time.monotonic()
     candidate = sha(directory / "pyadamas")
@@ -211,6 +224,7 @@ def verify(args, directory, lanes):
     for key in ("PYADAMAS_SELFHOST_BIN", "PYADAMAS_STAGE0_BIN", "PYADAMAS_FORCE_STAGE0"):
         env.pop(key, None)
     timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
+    timings["requested_jobs"] = getattr(args, "requested_jobs", args.jobs)
     masks = lane_masks(lanes, args.jobs)
     timings["l5_cpus"] = sorted(masks.get("l5", ()))
     slots = threading.Semaphore(0)
@@ -284,6 +298,10 @@ def main(argv):
     if args.base:
         subprocess.run(["git", "rev-parse", "--verify", "--end-of-options", args.base+"^{commit}"],
                        check=True, stdout=subprocess.DEVNULL)
+    args.requested_jobs = args.jobs
+    args.jobs = proof_budget(args)
+    if args.jobs != args.requested_jobs:
+        print(f"Dual proof: {args.jobs} slots (requested ceiling {args.requested_jobs})", flush=True)
     lanes = list(tasks(args, directory))
     print(f"Native gate: {args.mode}; build={directory}; jobs={args.jobs}", flush=True)
     if args.plan:

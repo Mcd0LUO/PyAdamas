@@ -863,13 +863,14 @@ def cov_missing_return(n: Node, body: list[Node]) -> None:
         return
     if cov_ret_skip(rets[0]) == 1:
         return
-    if cov_has_yield_block(body) == 1:
-        return
-    if cov_hard_block(body) == 1:
+    # Cheap statement-only checks before the recursive yield search.
+    if cov_term_block(body) == 1:
         return
     if cov_stub_block(body) == 1:
         return
-    if cov_term_block(body) == 1:
+    if cov_hard_block(body) == 1:
+        return
+    if cov_has_yield_block(body) == 1:
         return
     nm: str = head_args(n.head)
     raise ValueError("'" + nm + "' may not return a value on all paths")

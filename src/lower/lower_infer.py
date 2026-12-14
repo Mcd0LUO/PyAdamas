@@ -886,6 +886,8 @@ def inf_hole_fill_ok(hole: str, ty: str) -> int:
 
 def infer_params_mod(m: IrMod, gty: Env) -> int:
     infer_ev_reset()
+    if inf_needs_call_evidence(m) == 0:
+        return 0
     infer_params_scope(m, gty, m.mod_body)
     ch: int = 0
     i: int = 0

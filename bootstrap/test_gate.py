@@ -90,6 +90,20 @@ class GateTests(unittest.TestCase):
             if "--both" in opt:
                 self.assertIn("--full", plan["units"].command)
 
+    def test_dual_proof_budget(self):
+        args = gate.options(["--full", "--both", "--jobs", "48"])
+        with patch.dict(os.environ, CHECKALL_AFFINITY="1"), patch.object(
+                gate.os, "sched_getaffinity", return_value=set(range(48))), patch.object(
+                gate, "core_groups", return_value=[{i, i+24} for i in range(24)]) as topology:
+            self.assertEqual(gate.proof_budget(args), 32)
+            args.both = False
+            self.assertEqual(gate.proof_budget(args), 48)
+            args.both, args.jobs = True, 25
+            self.assertEqual(gate.proof_budget(args), 25)
+            topology.return_value = []
+            args.jobs = 48
+            self.assertEqual(gate.proof_budget(args), 48)
+
     def test_schedule_low_capacity_and_failures(self):
         for n in (1,2,4,12,48):
             plan = list(gate.tasks(gate.options(["--jobs", str(n), "--both"]), Path("b")))

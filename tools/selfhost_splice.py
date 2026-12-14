@@ -1748,7 +1748,31 @@ class ModuleRenamer:
             return
         raise SpliceError("rename: unsupported statement " + type(node).__name__)
 
+    # With no substitutions, expression visits and scope tables cannot
+    # produce edits. Still reject every statement form unsupported below.
+    _identity_stmts = frozenset((ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+        ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor, ast.While,
+        ast.If, ast.With, ast.AsyncWith, ast.Raise, ast.Return, ast.Expr, ast.Assert,
+        ast.Delete, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom,
+        ast.Global, ast.Nonlocal, *TRY_TYPES))
+
+    def check_identity(self, body):
+        for node in body:
+            if type(node) not in self._identity_stmts:
+                raise SpliceError("rename: unsupported statement " + type(node).__name__)
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.If, *TRY_TYPES)):
+                self.check_identity(node.orelse)
+            if isinstance(node, TRY_TYPES):
+                for h in node.handlers:
+                    self.check_identity(h.body)
+                self.check_identity(node.finalbody)
+            if hasattr(node, "body"):
+                self.check_identity(node.body)
+
     def run(self, tree):
+        if not self.map:
+            self.check_identity(tree.body)
+            return NL.join(self.lines)
         for node in tree.body:
             self.visit_stmt(node)
         return self.apply()
@@ -1847,6 +1871,9 @@ def validate_rename(before, after, forward, label):
     tree_a = ast.parse(before)
     tree_b = ast.parse(after)
     tree_b2 = InverseRenamer(inv).visit(tree_b)
+    if hasattr(ast, "compare") and ast.compare(tree_a, tree_b2):
+        res["ast_ok"] = True
+        return res
     da = ast.dump(tree_a, include_attributes=False)
     db = ast.dump(tree_b2, include_attributes=False)
     if da != db:
@@ -2091,7 +2118,24 @@ def compact_layer(info, path, driver_path):
                             text=info["driver_text"]))
 
 
-def generate_all(work, mains, keep_driver_text=False, layer_keys=None, cache=None):
+def _write_layer(layer_key, info, amal_dir, drv_dir, keep_driver_text):
+    path = os.path.join(amal_dir, layer_key + ".py")
+    write_text(path, info["text"])
+    driver_path = os.path.join(drv_dir, info["driver_key"] + ".py")
+    write_text(driver_path, info["driver_text"])
+    row = compact_layer(info, path, driver_path)
+    if not keep_driver_text:
+        row["driver"].pop("text", None)
+    return row
+
+
+def _gen_small_layers(keys, mains, amal_dir, drv_dir):
+    # Return only the compact rows, never pickle ASTs or cache verdicts.
+    return {key: _write_layer(key, plan_layer(key, mains), amal_dir, drv_dir, False)
+            for key in keys}
+
+
+def generate_all(work, mains, keep_driver_text=False, layer_keys=None, cache=None, parallel_gen=False):
     amal_dir = os.path.join(work, "amal")
     drv_dir = os.path.join(work, "drivers")
     os.makedirs(amal_dir, exist_ok=True)
@@ -2099,16 +2143,21 @@ def generate_all(work, mains, keep_driver_text=False, layer_keys=None, cache=Non
     layers = collections.OrderedDict()
     internal = collections.OrderedDict()
     keys = list(layer_keys) if layer_keys else list(LAYERS)
-    for layer_key in keys:
-        info = plan_layer(layer_key, mains, cache)
-        path = os.path.join(amal_dir, layer_key + ".py")
-        write_text(path, info["text"])
-        driver_path = os.path.join(drv_dir, info["driver_key"] + ".py")
-        write_text(driver_path, info["driver_text"])
-        internal[layer_key] = info
-        layers[layer_key] = compact_layer(info, path, driver_path)
-        if not keep_driver_text:
-            layers[layer_key]["driver"].pop("text", None)
+    if parallel_gen and not cache and not keep_driver_text and keys == list(LAYERS) and keys[-1] == "L5_full":
+        # The small layers have distinct drivers. The caller joins the worker
+        # and checks every layer before publishing a single manifest.
+        import multiprocessing
+        with concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+            earlier = pool.submit(_gen_small_layers, keys[:-1], mains, amal_dir, drv_dir)
+            last = keys[-1]
+            current = _write_layer(last, plan_layer(last, mains), amal_dir, drv_dir, False)
+            layers.update(earlier.result())
+            layers[last] = current
+    else:
+        for layer_key in keys:
+            info = plan_layer(layer_key, mains, cache)
+            internal[layer_key] = info
+            layers[layer_key] = _write_layer(layer_key, info, amal_dir, drv_dir, keep_driver_text)
     manifest = dict(
         schema="r37-splice/1",
         generated_at=iso_now(),
@@ -3253,7 +3302,7 @@ def cmd_gen(args):
     cache = None if args.no_cache else RenameCache.from_env()
     layer_keys = ["L5_full"] if args.l5_only else None
     manifest, _internal = generate_all(work, args.mains, layer_keys=layer_keys,
-                                       cache=cache)
+                                       cache=cache, parallel_gen=args.parallel_layers)
     ok, why = validations_ok(manifest)
     say("# selfhost splice gen")
     say("work = " + work)
@@ -3675,6 +3724,8 @@ def main(argv):
     add_common_args(gen)
     gen.add_argument("--l5-only", action="store_true",
                      help="只规划/生成 L5（多代理开发加速；L5 全局校验照跑）")
+    gen.add_argument("--parallel-layers", action="store_true",
+                     help="validate smaller layers concurrently with L5 in gen mode")
     gen.add_argument("--no-cache", action="store_true",
                      help="禁用 " + TRAIN_CACHE_ENV + " 增量 rename 缓存（强制新鲜）")
     l5b = sub.add_parser("l5base", help="L5 基线回归（stage0 编 L5 -> tokens/ast/check 100%%）")

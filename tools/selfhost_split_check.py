@@ -586,7 +586,9 @@ POST_SPLIT_EDITS = {
                "R90: 按模块维护函数首项与重名计数索引",
                "5e2a0a45e8db9ca3",
                "R92: 作用域快照、全局与类索引、模块表和哈希扫描",
-               "34b612d57deac675"),
+               "34b612d57deac675",
+               "R93: 按候选启动推断、联合类型切片及返回检查",
+               "0a2f513a59dc07dc"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -866,7 +868,9 @@ POST_SPLIT_EDITS = {
                "R90: 调试行记录按函数顺序线性发射",
                "70d3fb2eb39a913e",
                "R92: 线性窗口、稀疏活跃传播、堆式槽回收和向量门控",
-               "a56d87dab5f27e1b"),
+               "a56d87dab5f27e1b",
+               "R93: 静态汇编行复用与合并寄存器类型扫描",
+               "3acd01b0f95c3ef6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

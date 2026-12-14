@@ -575,8 +575,22 @@ def lh_env_fors(m: IrMod, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 
+# Only these parameter slots can be changed by infer_params_mod. Keep
+# the same full scan for all calls if even one slot is refinable.
+def inf_needs_call_evidence(m: IrMod) -> int:
+    for params in m.fn_params:
+        for t in params:
+            if inf_is_hole_ty(t) == 1 or t == "generator[unknown]":
+                return 1
+    return 0
+
+
 def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
                  stmts: list[Node], ret_ty: str, src: str) -> None:
+    cands: list[list[str]] = []
+    lh_collect_cands(stmts, cands)
+    if len(cands) == 0:
+        return
     env: Env = inf_env_copy(gty)
     k: int = 0
     while k < len(pn) and k < len(pt):
@@ -584,10 +598,6 @@ def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
         k += 1
     inf_collect_locals(m, env, stmts)
     lh_env_fors(m, env, stmts)
-    cands: list[list[str]] = []
-    lh_collect_cands(stmts, cands)
-    if len(cands) == 0:
-        return
     gnames: list[str] = []
     collect_global_names(stmts, gnames)
     filled: list[int] = []

@@ -25,34 +25,16 @@ def analyze_func(m: Module, f: Func) -> None:
                     nv = u + 1
     f.nv = nv
     # R37 G12：const.str vreg 表（backend/regalloc.cpp vreg_const_str_ 的 -O0 子集）
-    ctxt: list[str] = []
-    clen: list[int] = []
-    i0: int = 0
-    while i0 < nv:
-        ctxt.append("")
-        clen.append(-1)
-        i0 += 1
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op == "const.str" and ins.dst >= 0 and ins.dst < nv:
-                lit: str = m.strings[ins.sidx]
-                if ins.typ != "bytes":
-                    ctxt[ins.dst] = lit
-                    clen[ins.dst] = len(lit.encode())
-    f.cstr_txt = ctxt
-    f.cstr_len = clen
-    vt: list[str] = []
+    ctxt: list[str] = [""] * nv
+    clen: list[int] = neg_list(nv)
+    vt: list[str] = [""] * nv
     use_count: list[int] = zero_list(nv)
     def_pos: list[int] = neg_list(nv)
     def_count: list[int] = zero_list(nv)
     def_block: list[int] = neg_list(nv)
     first_use: list[int] = big_list(nv)
     last_use: list[int] = neg_list(nv)
-    vtypes: list[str] = []
     i: int = 0
-    while i < nv:
-        vt.append("")
-        i += 1
     has_data: int = 0
     for bb in f.blocks:
         for ins in bb.insts:
@@ -60,6 +42,12 @@ def analyze_func(m: Module, f: Func) -> None:
                 vt[ins.dst] = ins.typ
                 if ins.op == "field.get" and ins.ival == 16 and ins.typ == "int":
                     has_data = 1
+                elif ins.op == "const.str" and ins.typ != "bytes":
+                    lit: str = m.strings[ins.sidx]
+                    ctxt[ins.dst] = lit
+                    clen[ins.dst] = len(lit.encode())
+    f.cstr_txt = ctxt
+    f.cstr_len = clen
     f.vtypes = vt
     # --opt=pipe 也能产生裸指针，不能用发射档位猜测是否跑过 list_data_ptr。
     if has_data == 1:
@@ -731,7 +719,10 @@ def emit(st: EmitState, s: str) -> None:
     st.out.append(s)
 
 def emit2(st: EmitState, mn: str, a: str, b: str) -> None:
-    st.out.append("\t" + mn + " " + a + ", " + b)
+    if mn == "movq":
+        st.out.append("\tmovq " + a + ", " + b)
+    else:
+        st.out.append("\t" + mn + " " + a + ", " + b)
 
 def emit1(st: EmitState, mn: str, a: str) -> None:
     st.out.append("\t" + mn + " " + a)
