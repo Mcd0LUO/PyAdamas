@@ -575,8 +575,34 @@ def lh_env_fors(m: IrMod, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 
-# Only these parameter slots can be changed by infer_params_mod. Keep
-# the same full scan for all calls if even one slot is refinable.
+
+# A call can contribute evidence only for a refinable parameter. Retain
+# environments along the whole ancestor path when any nested call qualifies.
+def inf_call_target(m: IrMod, fi: int) -> int:
+    for t in m.fn_params[fi-1]:
+        if inf_is_hole_ty(t) == 1 or t == "generator[unknown]":
+            return 1
+    return 0
+
+def inf_contains_target(m: IrMod, n: Node) -> int:
+    if n.kind == "CLASSDEF":
+        return 0
+    if n.kind == "CALL" or (n.kind == "LABELED" and n.head == "Call"):
+        refs: list[Node] = maybe_grp(n, "func:")
+        if len(refs) == 1 and refs[0].kind == "LEAF" and refs[0].head[0:5] == "Name(":
+            fi: int = fn_find(m, head_args(refs[0].head))
+            if fi > 0 and inf_call_target(m, fi) == 1:
+                return 1
+    for child in n.kids:
+        if inf_contains_target(m, child) == 1:
+            return 1
+    for g in n.groups:
+        for part in g.kids:
+            if inf_contains_target(m, part) == 1:
+                return 1
+    return 0
+
+# No refinable parameter means no evidence pass at all.
 def inf_needs_call_evidence(m: IrMod) -> int:
     for params in m.fn_params:
         for t in params:

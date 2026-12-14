@@ -788,6 +788,10 @@ class IrFn:
         self.cur: int = 0
         self.nv: int = 0
         self.vtypes: list[str] = []
+        self.wire: str = ""
+        self.literal_ids: list[int] = []
+        self.big_ids: list[int] = []
+        self.wire_weight: int = 0
         # R70 M4：每 vreg 非负打标（stage0 IRFunction::vreg_nonneg 的 lower 期口径；
         # fn_def 按 nonneg_of 规则逐条填，fn_alloc 补 0）。div-const 判据经进程内
         # 池交给 asm（lower_base_a 的 NN 池；IR 文本不变）。
@@ -971,6 +975,11 @@ class IrMod:
         self.gmap: dict[str, int] = {}
         self.global_cursor: int = 0
         self.smap: dict[str, int] = {}
+        self.packets: list[str] = []
+        self.lowered: int = 0
+        self.lower_lanes: list[int] = []
+        self.lower_rank: int = -1
+        self.lower_count: int = 0
 
 def reset_globals(m: IrMod) -> None:
     m.globals_n = []

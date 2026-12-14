@@ -1148,7 +1148,7 @@ def devirt_irmod(m: IrMod) -> None:
     fi: int = 0
     while fi < len(m.funcs):
         f: IrFn = m.funcs[fi]
-        if f.is_coro == 0 and f.gen_kind == 0:
+        if len(f.blocks) > 0 and f.is_coro == 0 and f.gen_kind == 0:
             (flat, didx) = devirt_defs(f)
             bi: int = 0
             while bi < len(f.blocks):

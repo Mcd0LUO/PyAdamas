@@ -887,6 +887,10 @@ def cov_precheck_module(mod: Node) -> None:
 
 # ── 入口 ───────────────────────────────────────────────────────────
 def lower_module_ir(mod: Node, srcpath: str) -> str:
+    (m, env, f0) = lower_prepare_module(mod, srcpath)
+    return lower_finish_module(m, env, f0, mod.kids)
+
+def lower_prepare_module(mod: Node, srcpath: str) -> tuple[IrMod, Env, IrFn]:
     if mod.kind != "SEQ" or mod.head != "Module":
         unsup("module AST shape")
     # R58 T-COV strict：stage0 typecheck 期拒绝的语义错误在 canonical 路径
@@ -957,6 +961,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, mod_runtime_name())))
     gi_file: int = gadd(m, "__file__", IR_STR)
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
+    return (m, env, f0)
+
+def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> str:
     gen_stmts(m, f0, env, body)
     for wrapper in m.vt_wrappers:
         if wrapper.idx != len(m.funcs):

@@ -65,6 +65,7 @@ class CodegenTests(unittest.TestCase):
         p = subprocess.run([COMPILER, self.src, self.out, "--mode=canonical", *flags],
                            cwd=self.root, env=env, capture_output=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.trace = p.stderr
         if parallel:
             self.assertIn(f"parallel codegen: {jobs} workers,".encode(), p.stderr)
         else:
@@ -72,7 +73,8 @@ class CodegenTests(unittest.TestCase):
         data = self.out.read_bytes()
         self.assertNotIn(b"\x01", data)
         self.assertNotIn(b"\x02", data)
-        return data, self.out.with_suffix(".s.ir").read_bytes()
+        ir = self.out.with_suffix(".s.ir")
+        return data, ir.read_bytes() if ir.exists() else None
 
     def test_function_order_and_offsets(self):
         reference = self.generate(1, parallel=False)
@@ -101,6 +103,40 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(ref, self.generate(4, parallel=False, extra={"PYADAMAS_VT_M":"1"}))
         self.assertEqual(self.generate(1, parallel=False, flags=("--opt=pipe",)),
                          self.generate(4, parallel=False, flags=("--opt=pipe",)))
+
+    def test_parallel_lower(self):
+        # The entry mark of each method depends on the previous method’s
+        # last line. Exercise a ctor call both before and after registration.
+        methods = """class Wrap:
+    def __init__(self, s: str) -> None:
+        self.s = s
+    def first(self) -> str:
+        return "one" + self.s
+    def second(self) -> str:
+        return self.first() + "two"
+"""
+        defs = "".join(f'def do_{i}(n: int) -> str:\n    return Wrap("a{i%5}" + str(n)).second()\n'
+                       for i in range(72))
+        self.src.write_text(SOURCE + methods + defs + "print(do_71(4))\n")
+        expected = self.generate(1, parallel=False)
+        for jobs in (2, 4):
+            with self.subTest(jobs=jobs):
+                actual = self.generate(jobs, extra={"PYADAMAS_PARALLEL_LOWER": "1"})
+                self.assertIn(f"parallel lower: {jobs} workers,".encode(), self.trace)
+                self.assertEqual(expected, actual)
+        # Production does not write textual IR: cover direct packet decoding.
+        self.out.with_suffix(".s.ir").unlink()
+        data, ir = self.generate(3, extra={"CANON_IR_TEXT":"0", "PYADAMAS_PARALLEL_LOWER":"1"})
+        self.assertIn(b"parallel lower: 3 workers,", self.trace)
+        self.assertIsNone(ir)
+        self.assertEqual(expected[0], data)
+
+    def test_parallel_lower_unsafe_global(self):
+        defs = "".join(f"def value_{i}() -> int:\n    return {i}\n" for i in range(66))
+        self.src.write_text(defs + "x: int = 1\ndef change() -> None:\n    global x\n    x = 4\nchange()\nprint(x)\n")
+        expected = self.generate(1, parallel=False)
+        self.assertEqual(expected, self.generate(3, extra={"PYADAMAS_PARALLEL_LOWER":"1"}))
+        self.assertNotIn(b"parallel lower:", self.trace)
 
     def test_no_partial_output_on_failure(self):
         env = dict(self.env, PYADAMAS_CODEGEN_JOBS="4")

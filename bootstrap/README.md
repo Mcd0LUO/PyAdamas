@@ -14,6 +14,7 @@ cmake --build build/native
 - 默认走**分区自编**：所选原生种子并行编译 19 个独立输入（入口 + 18 个函数单元），同时由 C 工具链构建 `rt.o`。入口是全局变量、初始化和虚表的唯一所有者。跨单元按稳定符号链接，布局指纹不一致时构建失败。编译和版本检查成功后才替换正式编译器。
 - `PYADAMAS_BOOTSTRAP_JOBS` 是 CMake 变量，控制种子进程并发（0 自动，1–19 手动）；它独立于 `cmake --build ... -j`。机器资源受限时可用 `bash bootstrap/bootstrap.sh -DPYADAMAS_BOOTSTRAP_JOBS=4`。工作队列并发度不会改变分区编号或链接顺序。
 - 单体编译可显式设置 `PYADAMAS_CODEGEN_JOBS=4`（默认串行，Linux x86-64，适用 `-O0`），用 `PYADAMAS_CODEGEN_TRACE=1` 确认实际并行。它与 19 单元的 `PYADAMAS_BOOTSTRAP_JOBS` 独立。手工导出编译器单体时给 `tools/selfhost_manifest.py --emit compiler` 加 `--abi-dir` 指向源码所在目录。详见 [R95 使用范围及证明](../docs/arch/199-r95-parallel-codegen.md)。
+- 在上述后端进程数基础上，另设 `PYADAMAS_PARALLEL_LOWER=1` 可对符合条件的大型单体并行生成函数和类方法的 IR。两阶段复用同一并发预算，不改变普通程序默认值。详见 [R96 使用与复测记录](../docs/arch/200-r96-parallel-lowering.md)。
 - `-DPYADAMAS_SERIAL_BOOTSTRAP=ON` 显式选择原有单体 L5 路径，建议在另一个构建目录使用。默认路径不自动回退；这是对照选项，不是损坏缓存的解法。
 - 构建目录的 `bootstrap/build.json` 保存产物指纹；`bootstrap/objects.json` 保存本轮对象构建计划、耗时、命中和类布局摘要。无需手工清缓存；在新目录构建才能测量真正的冷启动。详见 [R90 架构与成本](../docs/arch/194-r90-compiler-units.md)。
 - `PYADAMAS_BUILD_DIR` 可指定构建目录，`BUILD_JOBS` 控制并发。仓库外运行请用 `cmake --install build/native --prefix /absolute/path`，或设置 `PYADAMAS_STDLIB_DIR` 指向本仓库的 `stdlib/`。

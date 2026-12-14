@@ -22,6 +22,8 @@ import selfhost_standalone as standalone
 def reference_workers(budget):
     # Full L5 has a separate stage1 guard. Avoid multiplying this budget
     # into the production partitions or short-program lanes.
+    if budget >= 32 and build.worker_limit() >= 16:
+        return 6
     if budget >= 24 and build.worker_limit() >= 12:
         return 4
     return 1
@@ -216,13 +218,13 @@ def core_groups(allowed):
 
 def lane_masks(lanes, budget):
     # The L5 frontend and its ordered backend merge are on the critical path.
-    # machines keep both SMT siblings away from the other, scalable lanes.
+    # Reserve whole cores, but leave at least two thirds to scalable lanes.
     reserve = next((lane.jobs for lane in lanes if lane.name == "l5"), 0)
     if not reserve or budget < 12 or len(lanes) < 2 or os.getenv("CHECKALL_AFFINITY") == "0":
         return {}
     allowed = os.sched_getaffinity(0)
     groups = core_groups(allowed)
-    if len(groups) < 4 * reserve:
+    if len(groups) < 3 * reserve:
         return {}
     dedicated = set().union(*groups[-reserve:])
     return {lane.name: dedicated if lane.name == "l5" else allowed - dedicated for lane in lanes}

@@ -664,7 +664,22 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # func.addr 静态闭包 + store_global 的 RC 口径）。
         if ft_has_lru_decorator(n) == 1:
             decor_rebound_add(nm)
-        compile_fn(m, n, fi, 0, [], [])
+        if len(m.lower_lanes) > fi and m.lower_lanes[fi] != 0:
+            # Walk declarations in source order in every child. A skipped
+            # function still occupies its global index and consumes any
+            # pending constructor-release sites. No class body is skipped.
+            if m.lower_lanes[fi] == 1:
+                lower_skip_fn(m, IrFn(fidx, nm, m.fn_rets[fi-1]))
+            else:
+                packet_state: list[int] = lower_start_packet(m)
+                compile_fn(m, n, fi, 0, [], [])
+                lower_end_packet(m, packet_state)
+            return
+        if len(m.packets) > fidx and m.packets[fidx] != "":
+            restored: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_rets[fi - 1])
+            lower_restore_body(m, restored)
+        else:
+            compile_fn(m, n, fi, 0, [], [])
         fv: int = e_func_addr(m, f, fidx, fty)
         gi: int = gfind(m, nm)
         if gi < 0:
@@ -785,6 +800,8 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
     hn = local_without_nonlocals(body, hn)
     gnames: list[str] = []
     collect_global_names(body, gnames)
+    if m.lower_count > 0 and len(gnames) != 0:
+        unsup("parallel body declares globals")
     env.declared_globals = gnames
     if len(gnames) > 0:
         hn2: list[str] = []
@@ -883,3 +900,169 @@ def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:
                 for_fix_after_refine(m, st.groups[j2].kids, env)
                 j2 += 1
         i += 1
+
+# R96. Workers own a frozen declaration snapshot. Transfer the original
+# Rec fields, not a dump/reparse: hidden slot, ownership and vreg facts
+# never appear in textual IR. Control separators are checked before use.
+def lower_pack_ints(xs: list[int]) -> str:
+    values: list[str] = []
+    for x in xs:
+        values.append(str(x))
+    return ",".join(values)
+
+def lower_unpack_ints(text: str) -> list[int]:
+    out: list[int] = []
+    if text != "":
+        for field in text.split(","):
+            out.append(int(field))
+    return out
+
+def lower_pack_body(m: IrMod, fn: IrFn, dyn: int) -> str:
+    sep: str = chr(4)
+    fields: list[str] = [str(m.cur_line), str(m.expr_line), str(fn.has_handlers),
+        lower_pack_ints(fn.params), sep.join(fn.param_ty), sep.join(fn.slot_ty),
+        lower_pack_ints(fn.slot_owned), lower_pack_ints(fn.slot_unknown),
+        lower_pack_ints(fn.param_stored), lower_pack_ints(fn.borrow_slots),
+        lower_pack_ints(fn.owned_false), sep.join(fn.vtypes), lower_pack_ints(fn.vnn),
+        str(fn.nv), str(len(m.strings)), str(len(m.bigs)), sep.join(DYN_BOX_SITES[dyn:])]
+    i: int = 0
+    while i < len(m.strings):
+        if m.strings[i].find(chr(3)) >= 0 or m.strings[i].find(chr(5)) >= 0:
+            return ""
+        fields.append(str(m.str_bytes[i]) + m.strings[i])
+        i += 1
+    for dec in m.bigs:
+        fields.append(dec)
+    header: str = chr(3).join(fields)
+    fields.clear()
+    weight: int = 0
+    for block in fn.blocks:
+        weight += len(block.insts)
+        fields.append(block.name)
+        fields.append(str(len(block.insts)))
+        for r in block.insts:
+            fields.append(r.op)
+            fields.append(r.text)
+            fields.append(str(r.dst))
+            fields.append(r.typ)
+            fields.append(str(r.line))
+    wire: str = header + chr(5) + str(weight) + chr(5) + chr(3).join(fields)
+    if wire.find(chr(1)) >= 0 or wire.find(chr(2)) >= 0:
+        return ""
+    return wire
+
+def lower_remap_literal(text: str, indices: list[int]) -> str:
+    off: int = text.find("#") + 1
+    if off <= 0:
+        unsup("missing literal reference")
+    return text[:off] + str(indices[int(text[off:])])
+
+def lower_restore_body(m: IrMod, fn: IrFn) -> None:
+    parts: list[str] = m.packets[fn.idx].split(chr(5))
+    m.packets[fn.idx] = ""
+    m.lowered += 1
+    fields: list[str] = parts[0].split(chr(3))
+    sep: str = chr(4)
+    m.cur_line = int(fields[0])
+    m.expr_line = int(fields[1])
+    fn.has_handlers = int(fields[2])
+    fn.params = lower_unpack_ints(fields[3])
+    if fields[4] != "":
+        fn.param_ty = fields[4].split(sep)
+    if fields[5] != "":
+        fn.slot_ty = fields[5].split(sep)
+    fn.slot_owned = lower_unpack_ints(fields[6])
+    fn.slot_unknown = lower_unpack_ints(fields[7])
+    fn.param_stored = lower_unpack_ints(fields[8])
+    fn.borrow_slots = lower_unpack_ints(fields[9])
+    fn.owned_false = lower_unpack_ints(fields[10])
+    fn.vtypes = fields[11].split(sep)
+    fn.vnn = lower_unpack_ints(fields[12])
+    fn.nv = int(fields[13])
+    if len(fn.vtypes) != fn.nv or len(fn.params) != len(fn.param_ty):
+        unsup("invalid parallel function metadata")
+    m.funcs.append(fn)
+    LEAK_BLOCKS.clear()
+    LEAK_OWNED.clear()
+    strings: list[int] = []
+    bigs: list[int] = []
+    pos: int = 17
+    while len(strings) < int(fields[14]):
+        item: str = fields[pos]
+        if item[0] == "0":
+            strings.append(intern_str(m, item[1:]))
+        else:
+            strings.append(intern_bytes(m, item[1:]))
+        pos += 1
+    while len(bigs) < int(fields[15]):
+        bigs.append(intern_big(m, fields[pos]))
+        pos += 1
+    if fields[16] != "":
+        for note in fields[16].split(sep):
+            DYN_BOX_SITES.append(note)
+    fn.literal_ids = strings
+    fn.big_ids = bigs
+    fn.wire_weight = int(parts[1])
+    fn.wire = parts[2]
+    # Global facts, captures, loop metadata and dump output need eager IR.
+    if (LOWER_HANDOFF_SKIP[0] == 0 or len(CLASSES) == 0 or
+            fn.wire.find(chr(3) + "call" + chr(3)) >= 0 or fn.wire.find("store.global") >= 0 or
+            fn.wire.find("global.addr") >= 0 or fn.wire.find("func.code") >= 0 or
+            fn.wire.find("call.rt pa_any_") >= 0 or fn.wire.find("for.gen.body") >= 0 or
+            fn.wire.find("for.iter.fetch") >= 0):
+        lower_load_blocks(fn)
+
+def lower_load_blocks(fn: IrFn) -> None:
+    fields: list[str] = fn.wire.split(chr(3))
+    fn.wire = ""
+    fn.wire_weight = 0
+    pos: int = 0
+    while pos < len(fields):
+        b: BBlk = BBlk(fields[pos])
+        count: int = int(fields[pos+1])
+        pos += 2
+        while len(b.insts) < count:
+            r: Rec = Rec()
+            r.op = fields[pos]
+            r.text = fields[pos+1]
+            r.dst = int(fields[pos+2])
+            r.typ = fields[pos+3]
+            r.line = int(fields[pos+4])
+            if r.op == "const.str":
+                r.text = lower_remap_literal(r.text, fn.literal_ids)
+            elif r.op == "const.big":
+                r.text = lower_remap_literal(r.text, fn.big_ids)
+            b.insts.append(r)
+            pos += 5
+        fn.blocks.append(b)
+    if pos != len(fields):
+        unsup("invalid parallel IR packet")
+
+
+def lower_skip_fn(m: IrMod, stub: IrFn) -> None:
+    m.funcs.append(stub)
+    LEAK_BLOCKS.clear()
+    LEAK_OWNED.clear()
+
+def lower_start_packet(m: IrMod) -> list[int]:
+    m.strings = []
+    m.smap = {}
+    m.str_bytes = []
+    m.bigs = []
+    return [len(m.globals_n), len(SLOT_NAMES), len(m.funcs), len(EARLY_FNS), len(DYN_BOX_SITES),
+            len(FT_W_KIND), len(PY_IMPORT_POOL), len(m.fn_names), len(FNVAL_DEF_N)]
+
+def lower_end_packet(m: IrMod, state: list[int]) -> None:
+    before: int = state[2]
+    if (len(m.funcs) != before + 1 or len(m.globals_n) != state[0] or len(SLOT_NAMES) != state[1] or
+            len(FT_W_KIND) != state[5] or len(PY_IMPORT_POOL) != state[6] or
+            len(m.fn_names) != state[7] or len(FNVAL_DEF_N) != state[8]):
+        unsup("parallel function changed declarations")
+    fn: IrFn = m.funcs[before]
+    if len(fn.cell_names) != 0 or fn.env_slot >= 0 or len(m.vt_wrappers) != 0:
+        unsup("parallel function requires module wrappers")
+    fixup_early_range(m, state[3])
+    data: str = lower_pack_body(m, fn, state[4])
+    if data == "":
+        unsup("invalid parallel IR")
+    m.packets[before] = data

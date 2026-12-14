@@ -24,6 +24,17 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         mret = cls_method_ret_inferred(ci, j)
     f: IrFn = IrFn(fi, label, mret)
     f.is_method = 1
+    state: list[int] = []
+    if m.lower_count > 0:
+        # Method entry marks inherit the preceding method’s final line.
+        # Keep a class together; the enclosing class statement resets it.
+        if cls_find(ci.name) % m.lower_count != m.lower_rank:
+            lower_skip_fn(m, f)
+            return
+        state = lower_start_packet(m)
+    elif len(m.packets) > fi and m.packets[fi] != "":
+        lower_restore_body(m, f)
+        return
     m.funcs.append(f)
     # R71 qdebt：同 compile_fn，接管 ctor 泄漏的 release 站点。
     consume_leaks(m, f)
@@ -52,6 +63,8 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     hoist_collect(body, hn)
     gnames: list[str] = []
     collect_global_names(body, gnames)
+    if m.lower_count > 0 and len(gnames) != 0:
+        unsup("parallel body declares globals")
     if len(gnames) > 0:
         hn2: list[str] = []
         ig: int = 0
@@ -121,6 +134,8 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     # 过的临时值仍需要入口水位 mark。
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         insert_fn_mark(f, entry_line)
+    if len(state) > 0:
+        lower_end_packet(m, state)
 
 # ── R60 cov-class：字段默认值 / 隐式字段遮蔽类属性 / 类体求值 ─────────────
 def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:

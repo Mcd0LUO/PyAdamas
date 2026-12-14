@@ -41,6 +41,36 @@ CANON_IR_TEXT_ENV_READ: list[int] = [0]
 HANDOFF_MODE: list[int] = [0]
 
 
+def irf_materialize(im: IrMod, idx: int) -> list[Block]:
+    fn: IrFn = im.funcs[idx]
+    if fn.wire == "":
+        return irf_blocks(fn)
+    # Pure spans cannot affect global facts or need call rewriting. Decode
+    # their original instruction text directly without rebuilding Rec objects.
+    fields: list[str] = fn.wire.split(chr(3))
+    pos: int = 0
+    blocks: list[Block] = []
+    while pos < len(fields):
+        name: str = fields[pos]
+        count: int = int(fields[pos+1])
+        pos += 2
+        insts: list[Inst] = []
+        while len(insts) < count:
+            text: str = fields[pos+1]
+            if fields[pos] == "const.str":
+                text = lower_remap_literal(text, fn.literal_ids)
+            elif fields[pos] == "const.big":
+                text = lower_remap_literal(text, fn.big_ids)
+            typ: str = fields[pos+3]
+            if fields[pos+2] == "-1":
+                typ = ""
+            line: int = int(fields[pos+4])
+            insts.append(irf_inst(text, typ, line if line > 0 else 0))
+            pos += 5
+        blocks.append(Block(len(blocks), name, insts))
+    return blocks
+
+
 def irf_blocks(f: IrFn) -> list[Block]:
     blocks: list[Block] = []
     bi: int = 0
@@ -71,13 +101,13 @@ def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
     if len(m.cls_names) == 0 or jobs <= 1:
         idx: int = 0
         while idx < len(im.funcs):
-            m.funcs[idx].blocks = irf_blocks(im.funcs[idx])
+            m.funcs[idx].blocks = irf_materialize(im, idx)
             idx += 1
         return
     eager: list[int] = [0] * len(im.funcs)
     i: int = 0
     for fn in im.funcs:
-        weight: int = 8
+        weight: int = 8 + fn.wire_weight
         for b in fn.blocks:
             weight += len(b.insts)
             for r in b.insts:
@@ -95,7 +125,7 @@ def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
     i = 0
     while i < len(eager):
         if eager[i] == 1:
-            m.funcs[i].blocks = irf_blocks(im.funcs[i])
+            m.funcs[i].blocks = irf_materialize(im, i)
         i += 1
 
 

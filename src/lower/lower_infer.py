@@ -154,8 +154,8 @@ def inf_fn_find_node(m: IrMod, st: Node) -> int:
     # 导致闭包工厂的返回类型推不出来（调用点退化成 indirect call）。def/lambda
     # 的合成行来自各自表达式行，名字+行在源文件内唯一。
     nm: str = head_args(st.head)
-    i: int = 0
-    while i < len(m.fn_names):
+    i: int = fn_find(m, nm) - 1
+    while i >= 0 and i < len(m.fn_names):
         if m.fn_names[i] == nm and m.fn_lines[i] == st.line:
             return i + 1
         i += 1
@@ -560,8 +560,7 @@ def infer_ev_add(fi: int, pos: int, ty: str) -> None:
     EV_TY.append(ty)
 
 
-def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node],
-                         local_fis: list[int], local_names: list[str]) -> None:
+def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node]) -> None:
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -571,7 +570,7 @@ def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node],
         if st.kind == "LABELED" and st.head == "Assign":
             vs: list[Node] = maybe_grp(st, "value:")
             if len(vs) == 1 and decor_apply_shape(vs[0]) == 1:
-                inf_scan_calls_node(m, env, vs[0], local_fis, local_names)
+                inf_scan_calls_node(m, env, vs[0])
                 tg: list[Node] = maybe_grp(st, "target:")
                 if (len(tg) == 1 and tg[0].kind == "LEAF" and
                         tg[0].head[0:5] == "Name("):
@@ -580,7 +579,7 @@ def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node],
                         env.set(head_args(tg[0].head), vt)
                 i += 1
                 continue
-        inf_scan_calls_node(m, env, st, local_fis, local_names)
+        inf_scan_calls_node(m, env, st)
         i += 1
 
 
@@ -599,29 +598,27 @@ def decor_call_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     return inf_ty_safe(m, env, n)
 
 
-def inf_scan_calls_node(m: IrMod, env: Env, n: Node,
-                        local_fis: list[int], local_names: list[str]) -> None:
+def inf_scan_calls_node(m: IrMod, env: Env, n: Node) -> None:
     if n.kind == "FUNCDEF" or n.kind == "CLASSDEF":
         return
     # 生成器表达式的合成调用也是类型证据，特别是 list[float] 不能当 list[unknown] 读取。
     if n.kind == "CALL" or (n.kind == "LABELED" and n.head == "Call" and desugar_call_ok(n) == 1):
-        inf_scan_one_call(m, env, n, local_fis, local_names)
+        inf_scan_one_call(m, env, n)
     i: int = 0
     while i < len(n.kids):
-        inf_scan_calls_node(m, env, n.kids[i], local_fis, local_names)
+        inf_scan_calls_node(m, env, n.kids[i])
         i += 1
     j: int = 0
     while j < len(n.groups):
         gk: list[Node] = n.groups[j].kids
         ii: int = 0
         while ii < len(gk):
-            inf_scan_calls_node(m, env, gk[ii], local_fis, local_names)
+            inf_scan_calls_node(m, env, gk[ii])
             ii += 1
         j += 1
 
 
-def inf_scan_one_call(m: IrMod, env: Env, n: Node,
-                      local_fis: list[int], local_names: list[str]) -> None:
+def inf_scan_one_call(m: IrMod, env: Env, n: Node) -> None:
     fk: list[Node] = maybe_grp(n, "func:")
     if len(fk) != 1:
         return
@@ -629,15 +626,9 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node,
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
         return
     cnm: str = head_args(fn0.head)
-    fi: int = -1
-    i: int = 0
-    while i < len(local_names):
-        if local_names[i] == cnm:
-            fi = local_fis[i]
-        i += 1
-    if fi < 0:
-        fi = fn_find(m, cnm)
-    if fi <= 0:
+    # Nested definitions use the same first name binding as fn_find.
+    fi: int = fn_find(m, cnm)
+    if fi <= 0 or inf_call_target(m, fi) == 0:
         return
     # R63 T-COV B12：关键字实参按形参名记证据（此前任何关键字都把整个调用点
     # 判为坏证据，suffix("hi") 的位置证据会被 render(..., tag="?") 一起废掉）。
@@ -699,29 +690,16 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node,
 
 
 def infer_params_scope(m: IrMod, parent_env: Env, stmts: list[Node]) -> None:
-    # 为一个作用域收集调用证据：本作用域直接声明的嵌套 def 表 + 全局函数。
-    local_names: list[str] = []
-    local_fis: list[int] = []
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        if st.kind == "FUNCDEF":
-            nm: str = head_args(st.head)
-            fi: int = fn_find(m, nm)
-            if fi > 0:
-                local_names.append(nm)
-                local_fis.append(fi)
-        i += 1
     env: Env = inf_env_copy(parent_env)
     inf_collect_locals(m, env, stmts)
-    inf_scan_calls_scope(m, env, stmts, local_fis, local_names)
-    i = 0
+    inf_scan_calls_scope(m, env, stmts)
+    i: int = 0
     while i < len(stmts):
         st = stmts[i]
         if st.kind == "FUNCDEF":
             nm2: str = head_args(st.head)
             fi2: int = fn_find(m, nm2)
-            if fi2 > 0:
+            if fi2 > 0 and inf_contains_target(m, st) == 1:
                 cenv: Env = inf_env_copy(env)
                 pn: list[str] = abi_param_names(st)
                 pt: list[str] = m.fn_params[fi2 - 1]

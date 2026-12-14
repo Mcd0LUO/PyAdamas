@@ -1024,7 +1024,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     t1: float = time.perf_counter()
     lower_sync_opt_level()  # R61 M2：OPT_CFG[3] → lowering 档位（--opt=pipe 等，须在 lower 前）
     ir_handoff_begin()  # R68/R69：PYADAMAS_IR_HANDOFF/CANON_IR_TEXT → 交接与 .ir 落盘决策（每次重设；默认交接开）
-    irtxt: str = lower_module_ir(mod, srcpath)
+    irtxt: str = pc_lower_module(mod, srcpath, src)
     if OPT_CFG[0] != "":
         # R57 T-OPT：把 lower 的每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers
         # 交给 IR 框架（ir_optmeta.py）：新 vreg 编号从 C++ fn.vreg_ty.size() 起；

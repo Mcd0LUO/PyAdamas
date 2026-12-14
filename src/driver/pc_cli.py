@@ -144,7 +144,8 @@ def cli_help_lines() -> list[str]:
         "  PYADAMAS_AS / PYADAMAS_CC           汇编器/链接器命令（缺省 as / cc）",
         "  PYADAMAS_CC_FLAGS                   as/cc 共用的额外 flag（与 C++ 驱动同义）",
         "  PYADAMAS_CODEGEN_JOBS               Linux 单体 -O0 后端进程数（1–8，默认 1）",
-        "  PYADAMAS_CODEGEN_TRACE=1            记录实际并行进程、函数与延迟解码数",
+        "  PYADAMAS_PARALLEL_LOWER=1           并行降级大型模块的独立函数和方法（复用进程预算）",
+        "  PYADAMAS_CODEGEN_TRACE=1            记录实际降级与发射进程数、函数数",
         "  PYADAMAS_VERSION                    deps --json 的版本覆盖（缺省按 CHANGELOG.md 首条版本）",
         "  PYADAMAS_STDLIB_DIR                 标准库 .py、受支持的 .cpya 声明及配套 C 源文件目录",
         "  TMPDIR                              run/build 临时目录的父目录（缺省 /tmp）",
@@ -703,15 +704,13 @@ def cli_main(args: list[str]) -> int:
 
 # R95: fork only from the single-threaded, canonical compiler. The workers
 # inherit one read-only IR snapshot; no reparse, additional modules or links.
-def pc_worker_count(m: Module) -> int:
+def pc_requested_workers() -> int:
     requested: str = cli_env("PYADAMAS_CODEGEN_JOBS")
     if requested == "" or requested == "1":
         return 1
     if requested not in ["2", "3", "4", "5", "6", "7", "8"]:
         raise ValueError("PYADAMAS_CODEGEN_JOBS must be 1..8")
     if OPT_CFG[0] != "" or ASM_OPT2[0] != 0 or mod_is_entry() == 0:
-        return 1
-    if len(m.gen_meta) > 0 or len(m.imports) > 0 or len(m.funcs) < int(requested):
         return 1
     if cli_env("PYADAMAS_GC_THREAD") != "" or cli_env("PYADAMAS_VT_M") != "":
         return 1
@@ -721,6 +720,12 @@ def pc_worker_count(m: Module) -> int:
     if not os.path.isdir("/proc/self/fd"):
         return 1
     return int(requested)
+
+def pc_worker_count(m: Module) -> int:
+    requested: int = pc_requested_workers()
+    if len(m.gen_meta) > 0 or len(m.imports) > 0 or len(m.funcs) < requested:
+        return 1
+    return requested
 
 def pc_span_bounds(m: Module, n: int) -> list[int]:
     # Split on whole functions by IR instruction count, never by source lines.
@@ -785,7 +790,7 @@ def pc_span_worker(m: Module, st: EmitState, lo: int, hi: int, before: int, afte
     i: int = lo
     while i < hi:
         if len(m.span_weights) > 0 and len(m.funcs[i].blocks) == 0:
-            m.funcs[i].blocks = irf_blocks(lower_irmod_pool().funcs[i])
+            m.funcs[i].blocks = irf_materialize(lower_irmod_pool(), i)
         if len(m.cls_names) > 0:
             analyze_func(m, m.funcs[i])
         i += 1
@@ -918,3 +923,124 @@ def pc_generate_module(m: Module, jobs: int) -> str:
     for fn in m.funcs:
         analyze_func(m, fn)
     return CLI_NL.join(emit_module(m)) + CLI_NL
+
+def pc_lower_worker(m: IrMod, env: Env, f0: IrFn, body: list[Node], batch: list[int], fd: int) -> int:
+    m.packets = [""] * m.fn_scan_count
+    for idx in batch:
+        m.lower_lanes[idx] = 2
+    gen_stmts(m, f0, env, body)
+    for fi in batch:
+        if m.packets[m.fn_expected[fi-1]] == "":
+            return 2
+    i: int = 1
+    while i < len(m.packets):
+        if m.packets[i] != "":
+            pc_span_save(fd, str(i) + chr(2) + m.packets[i] + chr(1))
+        i += 1
+    return 0
+
+def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int) -> None:
+    if jobs < 2 or len(m.fn_names) < 64 or len(m.fn_names) != len(PRECOMP_PARENT):
+        return
+    lanes: list[list[int]] = []
+    weights: list[int] = [0] * jobs
+    while len(lanes) < jobs:
+        lanes.append([])
+    for n in body:
+        if n.kind == "FUNCDEF":
+            fi: int = fn_find(m, head_args(n.head))
+            if fi < 1 or m.fn_lines[fi-1] != n.line or m.fn_async[fi-1] != 0:
+                return
+            if fi < len(PRECOMP_PARENT) and PRECOMP_PARENT[fi] == fi:
+                continue
+            if ft_has_lru_decorator(n) != 0 or cm_func_has(fi) != 0:
+                return
+            target: int = 0
+            j: int = 1
+            while j < jobs:
+                if weights[j] < weights[target]:
+                    target = j
+                j += 1
+            size: int = 8 + len(grp(n, "body:"))
+            if fi < len(m.fn_lines) and m.fn_lines[fi] > n.line:
+                size += m.fn_lines[fi] - n.line
+            weights[target] += size
+            lanes[target].append(fi)
+    for lane in lanes:
+        if len(lane) == 0:
+            return
+    children: list[int] = []
+    files: list[int] = []
+    m.lower_lanes = [0] * (len(m.fn_names) + 1)
+    for group in lanes:
+        for idx in group:
+            m.lower_lanes[idx] = 1
+    for batch in lanes:
+        fd: int = pa_jobs.scratch("pyadamas-lower", 1)
+        if fd < 0:
+            break
+        files.append(fd)
+        pid: int = pa_jobs.spawn()
+        if pid == 0:
+            m.lower_rank = len(children)
+            m.lower_count = jobs
+            rc: int = 2
+            try:
+                rc = pc_lower_worker(m, env, f0, body, batch, fd)
+            except ValueError:
+                rc = 2
+            pa_jobs.finish(rc)
+            return
+        if pid < 0:
+            break
+        children.append(pid)
+    ok: int = 1
+    if len(children) != jobs:
+        ok = 0
+    for child in children:
+        status: list[int] = [0]
+        if pa_jobs.reap(child, status, 0) != child or status[0] != 0:
+            ok = 0
+            if cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
+                sys.stderr.write("lower fallback status=" + str(status[0]) + CLI_NL)
+    if ok == 1:
+        # Reject incomplete, duplicated or out-of-range results before
+        # publishing any body. Failed speculation reruns in source order.
+        m.packets = [""] * m.fn_scan_count
+        for handle in files:
+            payload: str = read_ir_text(pc_span_path(handle))
+            if len(payload) == 0 or payload[len(payload)-1] != chr(1):
+                ok = 0
+                break
+            for packet in payload.split(chr(1)):
+                if packet != "":
+                    split: int = packet.find(chr(2))
+                    if split < 1 or split + 1 >= len(packet):
+                        ok = 0
+                        break
+                    key: int = int(packet[:split])
+                    if key <= 0 or key >= len(m.packets) or m.packets[key] != "":
+                        ok = 0
+                        break
+                    m.packets[key] = packet[split+1:]
+        for batch2 in lanes:
+            for fn_i in batch2:
+                if m.packets[m.fn_expected[fn_i-1]] == "":
+                    ok = 0
+        if ok == 0:
+            m.packets.clear()
+    m.lower_lanes.clear()
+    for handle2 in files:
+        pa_jobs.release(handle2)
+
+def pc_lower_module(mod: Node, srcpath: str, src: str) -> str:
+    (m, env, f0) = lower_prepare_module(mod, srcpath)
+    jobs: int = 1
+    if cli_env("PYADAMAS_PARALLEL_LOWER") == "1" and HANDOFF_MODE[0] == 1 and lower_opt_level() == 0:
+        jobs = pc_requested_workers()
+    if jobs > 1 and src.find(chr(1)) < 0 and src.find(chr(2)) < 0 and src.find(chr(3)) < 0 and src.find(chr(4)) < 0 and src.find(chr(5)) < 0:
+        pc_lower_dispatch(m, env, f0, mod.kids, jobs)
+    result: str = lower_finish_module(m, env, f0, mod.kids)
+    if m.lowered > 0 and cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
+        sys.stderr.write("parallel lower: " + str(jobs) + " workers, " + str(m.lowered) + " functions" + CLI_NL)
+    return result

@@ -223,7 +223,9 @@ POST_SPLIT_EDITS = {
               "R89 全覆盖：跨模块继承、动态实参元数据及调用栈",
               "b321c606e6a7316b",
               "R95: 独立进程并行解码、分片及有序收集",
-              "fdb631c02c6ff741"),
+              "fdb631c02c6ff741",
+              "R96: 分进程预降级调度、独立结果直接交接和顺序合并",
+              "0d83ae2c3518a2b4"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -590,7 +592,9 @@ POST_SPLIT_EDITS = {
                "R92: 作用域快照、全局与类索引、模块表和哈希扫描",
                "34b612d57deac675",
                "R93: 按候选启动推断、联合类型切片及返回检查",
-               "0a2f513a59dc07dc"),
+               "0a2f513a59dc07dc",
+               "R96: 独立函数及类方法预降级、范围收尾与参数证据剪枝",
+               "d157bac9998a52d5"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

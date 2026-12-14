@@ -936,7 +936,10 @@ def consume_leaks(m: IrMod, f: IrFn) -> None:
 
 
 def fixup_early_releases(m: IrMod) -> None:
-    i: int = 0
+    fixup_early_range(m, 0)
+
+def fixup_early_range(m: IrMod, start: int) -> None:
+    i: int = start
     while i < len(EARLY_BLOCKS):
         fi: int = EARLY_FNS[i]
         b: int = EARLY_BLOCKS[i]
@@ -992,9 +995,9 @@ def fixup_early_releases(m: IrMod) -> None:
                 insts.append(extra[j])
                 j += 1
             insts.append(ret)
-    while len(EARLY_BLOCKS) > 0:
+    while len(EARLY_BLOCKS) > start:
         EARLY_BLOCKS.pop()
-    while len(EARLY_FNS) > 0:
+    while len(EARLY_FNS) > start:
         EARLY_FNS.pop()
-    while len(EARLY_OWNED) > 0:
+    while len(EARLY_OWNED) > start:
         EARLY_OWNED.pop()
