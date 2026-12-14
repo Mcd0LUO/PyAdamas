@@ -138,6 +138,53 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(expected, self.generate(3, extra={"PYADAMAS_PARALLEL_LOWER":"1"}))
         self.assertNotIn(b"parallel lower:", self.trace)
 
+    def test_parser_spans_and_link(self):
+        # Unicode, f-string expressions, defaults, floats, lambdas, exceptions
+        # and nested definitions must survive transfer with original lines.
+        rows = [SOURCE]
+        for i in range(330):
+            rows.append(f'def text_{i}(n: int, msg: str = "例{i}") -> str:\n'
+                        '    value: float = 1.25\n    if n < 0:\n        return "empty"\n'
+                        '    return msg + f"={n}"\n')
+        rows.extend(['def wrap(n: int) -> int:\n    def plus(v: int) -> int:\n        return v + n\n    return plus(5)\n',
+                     'print(text_244(6), wrap(9))\n'])
+        self.src.write_text("".join(rows))
+        reference = self.generate(1, parallel=False)
+        actual = self.generate(4, extra={"PYADAMAS_PARALLEL_PARSE":"1", "PYADAMAS_PARALLEL_LOWER":"1"})
+        self.assertIn(b"parallel parse: 4 processes,", self.trace)
+        self.assertIn(b"parallel lower: 4 workers,", self.trace)
+        self.assertEqual(reference, actual)
+        if not shutil.which("clang"):
+            return
+        driver = build.ROOT / "bootstrap/span_assembler.py"
+        args = [sys.executable, driver, "--jobs", "3", "-o", "out.o", self.out]
+        expected = subprocess.check_output([sys.executable, self.src], timeout=15)
+        for option, objects in [([], ["out.o"]), (["--parts"], ["out.o.0", "out.o.1", "out.o.2"])]:
+            subprocess.run(args + option, cwd=self.root, check=True, timeout=30)
+            subprocess.run(["cc", "-o", "program", *objects, COMPILER.parent / "rt.o",
+                            "-lm", "-ldl", "-lpthread"], cwd=self.root, check=True, timeout=30)
+            self.assertEqual(subprocess.check_output([self.root / "program"], timeout=15), expected)
+
+    def test_false_boundary_and_original_diagnostics(self):
+        # The only candidate after the midpoint lies inside a string.
+        prefix = ("#" + "x" * 400 + "\n") * 90
+        block = 's: str = """start\ndef fake():\nend"""\nprint(s)\n'
+        self.src.write_text(SOURCE + prefix + block)
+        baseline = self.generate(1, parallel=False)
+        self.assertEqual(baseline, self.generate(2, extra={"PYADAMAS_PARALLEL_PARSE":"1"}))
+        self.assertNotIn(b"parallel parse:", self.trace)
+        self.src.write_text(prefix + "def broken(x: int) -> int:\n    return (x +\n")
+        errors = []
+        for jobs in (1, 2):
+            self.out.unlink(missing_ok=True)
+            env = dict(self.env, PYADAMAS_PARALLEL_PARSE="1", PYADAMAS_CODEGEN_JOBS=str(jobs))
+            result = subprocess.run([COMPILER, self.src, self.out, "--mode=canonical"],
+                                    env=env, cwd=self.root, capture_output=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.out.exists())
+            errors.append((result.returncode, result.stderr))
+        self.assertEqual(*errors)
+
     def test_no_partial_output_on_failure(self):
         env = dict(self.env, PYADAMAS_CODEGEN_JOBS="4")
         # With only a few spare descriptors allocation cannot complete.

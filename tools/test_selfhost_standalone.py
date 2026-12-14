@@ -14,6 +14,23 @@ class IndependentTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
+    def test_execution_guard_locks_only_while_running(self):
+        import fcntl
+        for name in ("276_urllib_basic.py", "180_codepoint_perf.py"):
+            src = self.root / name
+            src.touch()
+            previous = os.sched_getaffinity(0)
+            with src.open("rb") as other:
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    with gate.execution_guard(src, min(previous)):
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if name.startswith("180"):
+                            self.assertEqual(os.sched_getaffinity(0), {min(previous)})
+                        raise RuntimeError("interrupted")
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(os.sched_getaffinity(0), previous)
+
     def test_environment_cannot_discover_repository_stage0(self):
         poison = {"PYADAMAS_STAGE0_BIN": "/bin/true", "PYADAMAS_FORCE_STAGE0": "1",
                   "GIT_DIR": str(gate.ROOT / ".git"), "CANON_IR_TEXT": "1"}
@@ -41,7 +58,7 @@ class IndependentTest(unittest.TestCase):
                          (0, b"one\ntwo\nthree\n", "", False, False))
 
     def test_checked_in_oracle_and_per_case_flags(self):
-        def execute(lane, src, opt, pkg, temp, env, stage0=None, *, golden=False):
+        def execute(lane, src, opt, pkg, temp, env, stage0=None, *, golden=False, timing_cpu=None):
             self.assertTrue(golden)
             self.assertIn(lane, ("standalone", "native"))
             self.assertIsNone(stage0)

@@ -144,6 +144,7 @@ def cli_help_lines() -> list[str]:
         "  PYADAMAS_AS / PYADAMAS_CC           汇编器/链接器命令（缺省 as / cc）",
         "  PYADAMAS_CC_FLAGS                   as/cc 共用的额外 flag（与 C++ 驱动同义）",
         "  PYADAMAS_CODEGEN_JOBS               Linux 单体 -O0 后端进程数（1–8，默认 1）",
+        "  PYADAMAS_PARALLEL_PARSE=1           大文件并行词法和语法分析（共享进程预算）",
         "  PYADAMAS_PARALLEL_LOWER=1           并行降级大型模块的独立函数和方法（复用进程预算）",
         "  PYADAMAS_CODEGEN_TRACE=1            记录实际降级与发射进程数、函数数",
         "  PYADAMAS_VERSION                    deps --json 的版本覆盖（缺省按 CHANGELOG.md 首条版本）",

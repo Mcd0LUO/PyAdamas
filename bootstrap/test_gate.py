@@ -28,6 +28,16 @@ class GateTests(unittest.TestCase):
             for pair in groups:
                 self.assertTrue(pair <= masks["l5"] or pair <= masks["units"])
 
+    def test_no_smt_competitor_for_timing_program(self):
+        groups = [{i, i+24} for i in range(16)]
+        pool = set().union(*groups)
+        masks = {"O0":pool, "O2":pool, "units":pool, "l5":{20,44}}
+        with patch.object(gate, "core_groups", return_value=groups):
+            self.assertIsNone(gate.reserve_timing_core(masks, "micro"))
+            self.assertEqual(gate.reserve_timing_core(masks, "full"), 0)
+            self.assertFalse(set().union(*masks.values()) & {0,24})
+            self.assertEqual(masks["O2"], pool - {0,24})
+
     def test_module_cache_scope(self):
         st = gate.standalone
         with tempfile.TemporaryDirectory() as td, patch.object(st.matrix, "run_cmd",

@@ -153,7 +153,9 @@ POST_SPLIT_EDITS = {
                   "R87: 复制浮点字面量的原始精度文本",
                   "7941d501d44168b8",
                   "R89 全覆盖：装饰器语义与函数值重绑定",
-                  "1d18752ff523c2ab"),
+                  "1d18752ff523c2ab",
+                  "R97: 按实际使用收集数据类导入，延迟调用注解查询",
+                  "a479eec5dbac3d23"),
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
@@ -225,7 +227,9 @@ POST_SPLIT_EDITS = {
               "R95: 独立进程并行解码、分片及有序收集",
               "fdb631c02c6ff741",
               "R96: 分进程预降级调度、独立结果直接交接和顺序合并",
-              "0d83ae2c3518a2b4"),
+              "0d83ae2c3518a2b4",
+              "R97: 按顶层声明并行词法和语法分析、顺序恢复语法树",
+              "0bb58cefa28f7b52"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"

@@ -6,6 +6,8 @@ Default: fixed P0 set; combined output/rc must match checked-in expectations. No
 cases separately; --require-all also fails on every coverage gap.
 """
 import argparse
+from contextlib import contextmanager
+import fcntl
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
@@ -329,7 +331,29 @@ def first_diff(expected, actual):
     return f"line {i+1}: expected {line(a)}, got {line(b)}"
 
 
-def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=False):
+@contextmanager
+def execution_guard(src, timing_cpu=None):
+    # Independent invocations (including stage guards) must not overlap
+    # the lifetime of the same 18326 server. Distinct opens of the same
+    # read-only file also serialize the O0/O2 thread pools in one process.
+    timed = src.name == "180_codepoint_perf.py"
+    if not timed and src.name != "276_urllib_basic.py":
+        yield
+        return
+    with src.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not timed or timing_cpu is None:
+            yield
+            return
+        previous = os.sched_getaffinity(0)
+        try:
+            os.sched_setaffinity(0, {timing_cpu})
+            yield
+        finally:
+            os.sched_setaffinity(0, previous)
+
+
+def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=False, timing_cpu=None):
     work = directory / lane
     work.mkdir()
     exe, asm = work / "program", work / "program.s"
@@ -376,14 +400,15 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
     (work / "README.md").symlink_to(ROOT / "README.md")
     # The checked-in expect blocks follow run_tests.sh (2>&1), including shutdown errors.
     fixed = golden or src.name in REQUIRED or src in EXTRA
-    rc, out, err, _, truncated, timed = matrix.run_prog(
-        str(exe), str(work), env, 20, merge_stderr=fixed)
+    with execution_guard(src, timing_cpu):
+        rc, out, err, _, truncated, timed = matrix.run_prog(
+            str(exe), str(work), env, 20, merge_stderr=fixed)
     if timed or truncated or rc:
         return "runtime_error", rc, (out.decode(errors="replace") if fixed else err)[:300]
     return "ok", rc, out
 
 
-def check_case(src, opt, package, env, stage0):
+def check_case(src, opt, package, env, stage0, timing_cpu=None):
     extra, flags = matrix.case_env(str(src))
     # The checked-in localtime expectations use UTC+08:00. Bootstrap builds
     # export TZ=UTC for deterministic compiler output; do not let that leak
@@ -400,7 +425,7 @@ def check_case(src, opt, package, env, stage0):
             expected = want.encode()
         else:
             state, rc, expected = run_lane("reference", src, opt, package, work,
-                                            {**matrix.base_env(), **extra}, stage0)
+                                            {**matrix.base_env(), **extra}, stage0, timing_cpu=timing_cpu)
             if state != "ok":
                 result["reference"] = {"state": state, "rc": rc, "detail": expected}
                 expected = None
@@ -409,7 +434,7 @@ def check_case(src, opt, package, env, stage0):
             lanes.append("pipe")  # optimized IR with the default emitter
         for lane in lanes:
             state, rc, data = run_lane(lane, src, opt, package, work,
-                                       {**env, **extra}, golden=mandatory)
+                                       {**env, **extra}, golden=mandatory, timing_cpu=timing_cpu)
             if state == "ok":
                 if expected is None:
                     state, data = "uncompared", "reference unavailable"
@@ -421,7 +446,7 @@ def check_case(src, opt, package, env, stage0):
     return result
 
 
-def main(argv=None, *, slots=None):
+def main(argv=None, *, slots=None, timing_cpu=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--seed", type=Path)
     ap.add_argument("--rt-o", type=Path)
@@ -456,7 +481,7 @@ def main(argv=None, *, slots=None):
                 slots.acquire()
             try:
                 started = time.monotonic()
-                row = check_case(src, args.opt, pkg, env, ref)
+                row = check_case(src, args.opt, pkg, env, ref, timing_cpu)
                 row["seconds"] = time.monotonic() - started
                 return row
             finally:

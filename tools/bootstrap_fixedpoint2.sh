@@ -149,8 +149,19 @@ record_workers() {
     evidence=$(grep -E "^parallel lower: $CODEGEN_JOBS workers, [1-9][0-9]* functions$" "$log") || failrun "missing parallel lower proof: $phase"
     say "      $phase: $evidence"
     meta "$phase.lower_trace" "$evidence"
+    evidence=$(grep -E "^parallel parse: $CODEGEN_JOBS processes, [1-9][0-9]* statements$" "$log") || failrun "missing parallel parser proof: $phase"
+    say "      $phase: $evidence"
+    meta "$phase.parse_trace" "$evidence"
   fi
   meta "$phase.codegen_jobs" "$CODEGEN_JOBS"
+}
+record_assembler() {
+  local phase=$1 log=$2 evidence
+  if [ "$FP_AS" = clang ] && [ "$CODEGEN_JOBS" -gt 1 ]; then
+    evidence=$(grep -E "^parallel assembler: $CODEGEN_JOBS jobs, [1-9][0-9]* functions, " "$log") || failrun "missing assembler proof: $phase"
+    say "      $phase: $evidence"
+    meta "$phase.assembler_trace" "$evidence"
+  fi
 }
 now_ns() { date +%s%N; }
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -259,6 +270,9 @@ done
 [ -f "$SMOKE_CASE" ] || die "smoke case not found: $SMOKE_CASE"
 if [ "$FP_AS" = clang ]; then
   command -v clang >/dev/null || die "--integrated-as requires clang"
+  if [ "$CODEGEN_JOBS" -gt 1 ]; then
+    command -v ld >/dev/null || die "span assembly requires ld"
+  fi
 fi
 
 # Never discover a compiler through another worktree or an old C++ build.
@@ -276,7 +290,9 @@ esac
 # 目录"调用则可能静默改变类型检查/产物。harness 的所有 stage0 调用固定 cd 到 $ROOT，
 # 使「同一输入 ⇒ 同一产物」不依赖调用者的 cwd（根因修复属 src/，需另轮 T1/full 闸门）。
 stage0_run() { # 参数原样传给 stage0（在 $ROOT 下执行）
-  if [ "$FP_AS" = clang ] && [ "$1" = build ]; then
+  if [ "$FP_AS" = clang ] && [ "$1" = build ] && [ "$CODEGEN_JOBS" -gt 1 ]; then
+    ( cd "$ROOT" && PYADAMAS_CC=clang PYADAMAS_AS="python3 bootstrap/span_assembler.py --jobs $CODEGEN_JOBS" "$STAGE0" "$@" )
+  elif [ "$FP_AS" = clang ] && [ "$1" = build ]; then
     ( cd "$ROOT" && PYADAMAS_CC=clang PYADAMAS_CC_FLAGS=-fintegrated-as "$STAGE0" "$@" )
   else
     ( cd "$ROOT" && "$STAGE0" "$@" )
@@ -401,6 +417,10 @@ fixedpoint_fingerprint() {
     sha_of "$ROOT/bootstrap/verify_reject.py"
     echo "gc_mb=$SELF_GC_MB"
     echo "jobs=$CODEGEN_JOBS"
+    if [ "$FP_AS" = clang ] && [ "$CODEGEN_JOBS" -gt 1 ]; then
+      sha_of "$ROOT/bootstrap/span_assembler.py"
+      ld --version
+    fi
     sha_of "$ROOT/bootstrap/_pa_jobs.cpya"
     sha_of "$SMOKE_CASE"
     for f in "$ROOT"/tests/compiler/e2e_cases/*.py "$ROOT"/bench/compare/*.py; do
@@ -512,14 +532,19 @@ meta selftest "$SELFTEST"
 ASSEMBLE_ERR=0
 LINK_ERR=0
 assemble_and_link() {
-  local in=$1 out=$2
+  local in=$1 out=$2 i
+  local -a objects=("$GEN/prog.o")
   ASSEMBLE_ERR=0; LINK_ERR=0
-  if [ "$FP_AS" = clang ]; then
+  if [ "$FP_AS" = clang ] && [ "$CODEGEN_JOBS" -gt 1 ] && [ "${3:-}" = compiler ]; then
+    python3 "$ROOT/bootstrap/span_assembler.py" --parts --jobs "$CODEGEN_JOBS" -o "$GEN/prog.o" "$in" 2> "$GEN/as.err" || { ASSEMBLE_ERR=1; return 1; }
+    objects=()
+    for ((i=0; i<CODEGEN_JOBS; i++)); do objects+=("$GEN/prog.o.$i"); done
+  elif [ "$FP_AS" = clang ]; then
     clang -c -integrated-as -x assembler -o "$GEN/prog.o" "$in" 2> "$GEN/as.err" || { ASSEMBLE_ERR=1; return 1; }
   elif ! as --64 -o "$GEN/prog.o" "$in" 2> "$GEN/as.err"; then
     ASSEMBLE_ERR=1; return 1
   fi
-  if ! cc $CC_FLAGS -o "$GEN/prog.bin" "$GEN/prog.o" "$RT_O" -lm -lpthread -ldl 2> "$GEN/cc.err"; then LINK_ERR=1; return 1; fi
+  if ! cc $CC_FLAGS -o "$GEN/prog.bin" "${objects[@]}" "$RT_O" -lm -lpthread -ldl 2> "$GEN/cc.err"; then LINK_ERR=1; return 1; fi
   cp "$GEN/prog.bin" "$out" || return 1
   return 0
 }
@@ -1162,12 +1187,13 @@ STAGE_T0=$(now_ns)
 S1=$BIN_DIR/stage1
 rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
 B0=$(now_ns)
-PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
+PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
   head -20 "$WORK/s1_build.err" >&2
   failrun "stage0 build of amalgamated compiler failed"
 }
 B1=$(now_ns)
 record_workers s1_build "$WORK/s1_build.err"
+record_assembler s1_build "$WORK/s1_build.err"
 S1_BYTES=$(wc -c < "$BIN_DIR/stage1")
 S1_SHA=$(sha_of "$BIN_DIR/stage1")
 say "      stage1: ${S1_BYTES}B sha256=${S1_SHA:0:16}... build=$(( (B1 - B0) / 1000000 ))ms"
@@ -1179,7 +1205,7 @@ else
   # 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
   rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
   B2=$(now_ns)
-  PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
+  PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
   B3=$(now_ns)
   S1_REBUILD_SHA=$(sha_of "$BIN_DIR/stage1")
   S1_DET=0
@@ -1321,14 +1347,14 @@ probe_emit() { # id mode out
   local id=$1 md=$2 out=$3 t0 t1 rc bytes det=0 state err
   rm -f "$out" "$out.b"
   t0=$(now_ns)
-  PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out" "--mode=$md" 2> "$WORK/probe.err"
+  PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out" "--mode=$md" 2> "$WORK/probe.err"
   rc=$?
   t1=$(now_ns)
   state=$(classify_state "$rc" "$out")
   bytes=0; [ -f "$out" ] && bytes=$(wc -c < "$out")
   err=; [ "$state" != "accepted" ] && err=$(first_line "$WORK/probe.err")
   if [ "$state" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
-    PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
+    PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
     cmp -s "$out" "$out.b" && det=1
     rm -f "$out.b"
   fi
@@ -1388,7 +1414,8 @@ BIN_EQ=0; FP_EQ=0; CORPUS_DIFF=0; CORPUS_TOTAL=0; CORPUS_COMPARED=0; CORPUS_RUN_
 if [ "$NOT_READY" = "0" ]; then
   say "[5/8] stage2 = as+cc(P1 + rt.o)"
   STAGE_T0=$(now_ns)
-  assemble_and_link "$P1" "$S2" || failrun "stage2 link failed (as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err"))"
+  assemble_and_link "$P1" "$S2" compiler || failrun "stage2 link failed (as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err"))"
+  record_assembler s2_build "$GEN/as.err"
   S2_BYTES=$(wc -c < "$S2")
   S2_SHA=$(sha_of "$S2")
   "$S2" 2> "$WORK/s2_usage.err" > /dev/null
@@ -1425,14 +1452,14 @@ if [ "$NOT_READY" = "0" ]; then
   say "[6/8] stage2 self-apply (mode=$MODE) -> P2"
   STAGE_T0=$(now_ns)
   amalgam_guard "[6/8] P2 前"
-  PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
+  PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
   P2_RC=$?
   P2_STATE=$(classify_state "$P2_RC" "$P2")
   P2_BYTES=0; [ -f "$P2" ] && P2_BYTES=$(wc -c < "$P2")
   P2_ERR=; [ "$P2_STATE" != "accepted" ] && P2_ERR=$(first_line "$WORK/p2.err")
   P2_DET=0
   if [ "$P2_STATE" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
-    PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
+    PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
     cmp -s "$P2" "$GEN/P2b.s" && P2_DET=1
   fi
   [ "$FIXEDPOINT" = "1" ] && [ "$P2_STATE" = "accepted" ] && P2_DET=-1
@@ -1511,7 +1538,8 @@ if [ "$NOT_READY" = "0" ]; then
   fp_row P2 "$P2" "$(wc -l < "$P2")" "$(wc -c < "$P2")" "$(sha_of "$P2")" "$([ "$FP_EQ" = "1" ] && echo equal || echo differ)"
   # 次口径：stage3 = as+cc(P2)，用与 stage2 相同的固定中间路径，比较二进制
   STAGE_T0=$(now_ns)
-  assemble_and_link "$P2" "$STAGE3" || failrun "stage3 link failed (as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err"))"
+  assemble_and_link "$P2" "$STAGE3" compiler || failrun "stage3 link failed (as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err"))"
+  record_assembler s3_build "$GEN/as.err"
   if [ "$INJECT_DIFF" = "bin" ]; then
     printf 'X' >> "$STAGE3"
     say "      !! --inject-diff bin：已向 stage3 注入一个字节（仅失败路径自测，证据不可信）"

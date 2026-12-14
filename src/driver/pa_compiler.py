@@ -1017,7 +1017,7 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
 def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     t0: float = time.perf_counter()
     src: str = read_source(srcpath)
-    mod: Node = parse_source(src)
+    mod: Node = pc_parse_source(src)
     # R64：与 stage0 同序做语法层脱糖（AST -> AST：lambda/genexp/推导式/装饰器/
     # map-filter/slice/big 折叠；desugar 组已并入 manifest 的 compiler 拼接）。
     desugar_module(mod, 0)  # R64：只做语法级脱糖；dataclass 归 lower 的类语义

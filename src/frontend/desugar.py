@@ -520,6 +520,8 @@ def args_bind(args_info: list[ArgRec], n: str) -> bool:
     return False
 
 def expr_binds(e: Node, n: str) -> bool:
+    if len(e.kids) == 0 and len(e.groups) == 0:
+        return False
     c: str = node_class(e)
     if c == 'NamedExpr':
         tgt: Node = e.kids[0]
@@ -775,7 +777,9 @@ def dc0_collect_imports(m: Node) -> None:
 def dc0_scan_names(n: Node, out: list[str]) -> None:
     # 收集裸名引用（导入语句的 labels/imp_names 不算 Name 引用）。
     if n.kind == 'LEAF':
-        if n.head.startswith('Name('):
+        # Only these two imports can be elided below. Do not build a
+        # quadratic unique-name list for every identifier in the module.
+        if n.head == "Name(field)" or n.head == "Name(asdict)":
             nm: str = name_of(n)
             if dc0_has_str(out, nm) == 0:
                 out.append(nm)

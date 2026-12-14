@@ -19,6 +19,20 @@ sys.path.insert(0, str(ROOT / "tools"))
 import selfhost_standalone as standalone
 
 
+def reserve_timing_core(masks, mode):
+    # Only large full proofs already pinned by lane_masks reserve an
+    # extra core. Remove both SMT siblings from every ordinary lane.
+    if mode != "full" or not masks or "O0" not in masks or "O2" not in masks:
+        return None
+    siblings = core_groups(masks["O0"])
+    if len(siblings) < 12:
+        return None
+    core = siblings[0]
+    for lane, cpus in masks.items():
+        masks[lane] = cpus - core
+    return min(core)
+
+
 def reference_workers(budget):
     # Full L5 has a separate stage1 guard. Avoid multiplying this budget
     # into the production partitions or short-program lanes.
@@ -255,6 +269,8 @@ def verify(args, directory, lanes):
     timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
     timings["requested_jobs"] = getattr(args, "requested_jobs", args.jobs)
     masks = lane_masks(lanes, args.jobs)
+    timing_cpu = reserve_timing_core(masks, args.mode)
+    timings["timing_cpu"] = timing_cpu
     timings["l5_cpus"] = sorted(masks.get("l5", ()))
     slots = threading.Semaphore(0)
     # In large fresh dual proofs the single-process splice otherwise runs
@@ -296,7 +312,7 @@ def verify(args, directory, lanes):
                 path = Path(tmp) / task.report
                 cmd.extend(["--json", path])
             if not task.jobs:
-                rc = standalone.main(list(map(str, cmd[2:])), slots=slots)
+                rc = standalone.main(list(map(str, cmd[2:])), slots=slots, timing_cpu=timing_cpu)
             else:
                 local = env
                 if task.name == "l5":

@@ -38,9 +38,10 @@
             for d in pre:
                 out.append(d)
             aliases: list[Node] = []
-            if not class_body and node_class(s) == 'FunctionDef':
+            cls: str = node_class(s)
+            if not class_body and cls == 'FunctionDef':
                 self.unknown_decorators(s, aliases)
-            if node_class(s) == 'ClassDef':
+            if cls == 'ClassDef':
                 self.global_enum_aliases(s, aliases)
             out.append(s)
             for a in aliases:
@@ -580,37 +581,33 @@
         func: Node = funcs[0]
         self.desugar_expr(func, pre)
         args: list[Node] = group_kids(e, 'args:')
-        fd: Node = empty_node()
+        # An annotation lookup is only observable for a lambda argument.
+        fun_name: str = ""
         if node_class(func) == 'Name':
-            nm: str = name_of(func)
-            if nm in self.defs:
-                fd = self.defs[nm]
+            fun_name = name_of(func)
         i: int = 0
         while i < len(args):
             arg: Node = args[i]
-            if not is_empty(fd) and node_class(arg) == 'Lambda':
-                ann: Node = self.callee_param_annotation(fd, i)
+            if arg.kind == "LAMBDA" and fun_name in self.defs:
+                ann: Node = self.callee_param_annotation(self.defs[fun_name], i)
                 if not is_empty(ann):
                     self.pending = callable_param_clones(ann)
             self.desugar_expr(arg, pre)
             self.pending = []
             i += 1
-        for g in e.groups:
-            if g.label.startswith('keyword'):
-                for k in g.kids:
-                    self.desugar_expr(k, pre)
         has_kw: bool = False
         for g in e.groups:
             if g.label.startswith('keyword'):
                 has_kw = True
+                for k in g.kids:
+                    self.desugar_expr(k, pre)
         if has_kw or len(args) != 2:
             return
         is_map: bool = False
         is_filter: bool = False
-        if node_class(func) == 'Name':
-            fnm: str = name_of(func)
-            is_map = self.allow_map and fnm == 'map'
-            is_filter = self.allow_filter and fnm == 'filter'
+        if fun_name != "":
+            is_map = self.allow_map and fun_name == 'map'
+            is_filter = self.allow_filter and fun_name == 'filter'
         if not is_map and not is_filter:
             return
         a0: Node = args[0]

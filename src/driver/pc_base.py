@@ -375,3 +375,210 @@ AREGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
 FREGS: list[str] = ["%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7"]
 
 
+# R97: sparse syntax transfer. Line numbers are global; no desugaring,
+# symbol binding or synthetic name allocation occurs in the workers.
+def pc_tree_write(nodes: list[Node], fields: list[str]) -> None:
+    fields.append(str(len(nodes)))
+    for n in nodes:
+        fields.append(n.kind)
+        fields.append(n.head)
+        # 1: children, 2: labeled groups, 4: uncommon fields.
+        flags: int = 0
+        if len(n.kids) != 0:
+            flags = 1
+        if len(n.groups) != 0:
+            flags += 2
+        if (len(n.labels) or n.params != "" or len(n.args_info) or len(n.defaults) or len(n.kw_defaults) or
+                len(n.pannot) or len(n.imp_names) or len(n.elsebody) or len(n.exc_types) or len(n.decorators) or
+                len(n.dec_exprs) or len(n.branch_lines) or len(n.pat_lines) or len(n.patterns) or n.ftext != ""):
+            flags += 4
+        fields.append(str(n.line * 8 + flags))
+        if flags & 1:
+            pc_tree_write(n.kids, fields)
+        if flags & 2:
+            fields.append(str(len(n.groups)))
+            for g in n.groups:
+                fields.append(g.label)
+                pc_tree_write(g.kids, fields)
+        if flags & 4:
+            fields.append(n.params)
+            fields.append(n.ftext)
+            pc_tree_strings(n.labels, fields)
+            pc_tree_strings(n.imp_names, fields)
+            pc_tree_strings(n.patterns, fields)
+            fields.append(lower_pack_ints(n.pat_lines))
+            fields.append(lower_pack_ints(n.branch_lines))
+            fields.append(str(len(n.args_info)))
+            for a in n.args_info:
+                fields.append(a.name)
+                fields.append(a.kind)
+                pc_tree_write([a.ann], fields)
+            # Function pannot aliases argument annotations. Class decorator
+            # expressions are likewise shared by the two parser views.
+            if len(n.pannot) != 0 and len(n.pannot) != len(n.args_info):
+                raise ValueError("unusual parameter annotation layout")
+            fields.append(str(len(n.pannot)))
+            pc_tree_write(n.defaults, fields)
+            pc_tree_write(n.kw_defaults, fields)
+            pc_tree_write(n.elsebody, fields)
+            pc_tree_write(n.exc_types, fields)
+            pc_tree_write(n.decorators, fields)
+
+def pc_tree_strings(items: list[str], fields: list[str]) -> None:
+    fields.append(str(len(items)))
+    for item in items:
+        fields.append(item)
+
+def pc_tree_text(data: list[str], cursor: list[int]) -> list[str]:
+    lo: int = cursor[0] + 1
+    cursor[0] = lo + int(data[lo - 1])
+    return data[lo:cursor[0]]
+
+def pc_tree_read(data: list[str], cursor: list[int]) -> list[Node]:
+    nodes: list[Node] = []
+    count: int = int(data[cursor[0]])
+    cursor[0] += 1
+    while len(nodes) < count:
+        pos: int = cursor[0]
+        n: Node = new_node(data[pos], data[pos+1])
+        code: int = int(data[pos+2])
+        n.line = code // 8
+        cursor[0] = pos + 3
+        if code & 1:
+            n.kids = pc_tree_read(data, cursor)
+        if code & 2:
+            groups: int = int(data[cursor[0]])
+            cursor[0] += 1
+            while len(n.groups) < groups:
+                label: str = data[cursor[0]]
+                cursor[0] += 1
+                add_group(n, label, pc_tree_read(data, cursor))
+        if code & 4:
+            n.params = data[cursor[0]]
+            n.ftext = data[cursor[0]+1]
+            cursor[0] += 2
+            n.labels = pc_tree_text(data, cursor)
+            n.imp_names = pc_tree_text(data, cursor)
+            n.patterns = pc_tree_text(data, cursor)
+            n.pat_lines = lower_unpack_ints(data[cursor[0]])
+            n.branch_lines = lower_unpack_ints(data[cursor[0]+1])
+            argc: int = int(data[cursor[0]+2])
+            cursor[0] += 3
+            while len(n.args_info) < argc:
+                a: ArgRec = make_arg(data[cursor[0]], data[cursor[0]+1])
+                cursor[0] += 2
+                a.ann = pc_tree_read(data, cursor)[0]
+                n.args_info.append(a)
+            na: int = int(data[cursor[0]])
+            cursor[0] += 1
+            while len(n.pannot) < na:
+                n.pannot.append(n.args_info[len(n.pannot)].ann)
+            n.defaults = pc_tree_read(data, cursor)
+            n.kw_defaults = pc_tree_read(data, cursor)
+            n.elsebody = pc_tree_read(data, cursor)
+            n.exc_types = pc_tree_read(data, cursor)
+            n.decorators = pc_tree_read(data, cursor)
+            n.dec_exprs = n.decorators
+        nodes.append(n)
+    return nodes
+
+def pc_parse_segment(rows: list[str], lo: int, hi: int) -> Node:
+    text: str = chr(10).join(rows[lo:hi])
+    if hi < len(rows):
+        text += chr(10)
+    lex: Lexer = Lexer(text)
+    lex.line = lo + 1
+    lex.tok_line = lo + 1
+    tokens: list[Tok] = lex.run()
+    if lex.paren != 0 or (hi < len(rows) and not lex.line_start):
+        raise ValueError("continuation across parser boundary")
+    return Parser(tokens).parse()
+
+def pc_parse_child(rows: list[str], lo: int, hi: int, fd: int) -> int:
+    tree: Node = pc_parse_segment(rows, lo, hi)
+    values: list[str] = []
+    pc_tree_write(tree.kids, values)
+    values.append(str(len(values)))
+    pc_span_save(fd, chr(1).join(values))
+    return 0
+
+def pc_try_parse(src: str, jobs: int) -> Node:
+    # A cut is provisional: a continued expression, open string, decorator
+    # or syntax error forces a full parse for the original diagnostic.
+    rows: list[str] = src.split(chr(10))
+    cuts: list[int] = [0]
+    while len(cuts) < jobs:
+        # Stagger completion so decoding overlaps later lexers. The first
+        # segment stays in this process and needs no tree transfer.
+        k: int = len(cuts)
+        line: int = len(rows) * k // jobs
+        if jobs >= 4:
+            line = len(rows) * (2 * k * jobs + k * k) // (3 * jobs * jobs)
+            if k == 1:
+                line = len(rows) // jobs
+        if line <= cuts[len(cuts)-1]:
+            return Node()
+        while line < len(rows) and rows[line][:4] != "def " and rows[line][:6] != "class ":
+            line += 1
+        if line >= len(rows):
+            return Node()
+        cuts.append(line)
+    cuts.append(len(rows))
+    files: list[int] = []
+    children: list[int] = []
+    i: int = 1
+    while i < jobs:
+        fd: int = pa_jobs.scratch("pyadamas-parse", 1)
+        if fd < 0:
+            break
+        files.append(fd)
+        pid: int = pa_jobs.spawn()
+        if pid == 0:
+            rc: int = 2
+            try:
+                rc = pc_parse_child(rows, cuts[i], cuts[i+1], fd)
+            except ValueError:
+                rc = 2
+            pa_jobs.finish(rc)
+            return Node()
+        if pid < 0:
+            break
+        children.append(pid)
+        i += 1
+    root: Node = Node()
+    if len(children) == jobs-1:
+        try:
+            root = pc_parse_segment(rows, 0, cuts[1])
+        except ValueError:
+            root = Node()
+    i = 0
+    for child in children:
+        status: list[int] = [0]
+        if pa_jobs.reap(child, status, 0) != child or status[0] != 0:
+            root = Node()
+        if root.head == "Module":
+            fields: list[str] = read_ir_text(pc_span_path(files[i])).split(chr(1))
+            # A literal containing the separator changes the field count.
+            if len(fields) < 2 or fields[len(fields)-1] != str(len(fields)-1):
+                root = Node()
+            else:
+                cursor: list[int] = [0]
+                for statement in pc_tree_read(fields, cursor):
+                    root.kids.append(statement)
+                if cursor[0] != len(fields)-1:
+                    root = Node()
+        i += 1
+    for handle in files:
+        pa_jobs.release(handle)
+    return root
+
+def pc_parse_source(src: str) -> Node:
+    if cli_env("PYADAMAS_PARALLEL_PARSE") == "1" and len(src) >= 32768:
+        jobs: int = pc_requested_workers()
+        if jobs > 1:
+            tree: Node = pc_try_parse(src, jobs)
+            if tree.head == "Module":
+                if cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
+                    sys.stderr.write("parallel parse: " + str(jobs) + " processes, " + str(len(tree.kids)) + " statements" + chr(10))
+                return tree
+    return parse_source(src)
