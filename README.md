@@ -121,9 +121,12 @@ tools/              拼合、测试、发布等辅助脚本
 ## 验证
 
 ```bash
-bash tools/checkall.sh --quick       # 布局、CTest、拼合缓存与独立核心语料
-bash tools/checkall.sh --merge       # 上述检查、IR/汇编、双档全量和自举固定点
-bash tools/checkall.sh --fixedpoint  # 只验证自举固定点
+bash tools/checkall.sh --dev         # 只构建编译器与本机运行库
+bash tools/checkall.sh               # 默认双档冒烟，不额外自编
+bash tools/checkall.sh --case 122_gen_throw.py  # 指定用例
+bash tools/checkall.sh --merge       # 一次生产自编及冒烟 + 完整双档和规范对照
+bash tools/checkall.sh --release     # 发布：完整双档 + 两条三代冷固定点
+bash tools/checkall.sh --fixedpoint  # 只排查单体固定点
 ```
 
 完整运行语料按文件末尾的期望输出和用例声明的语言选项核验；程序运行与独立封装均不得借用旧编译器。固定点要求两次自应用的汇编和链接产物逐字节相同，并核对行为。当前范围和迁移前后的等待成本见 [正式交接记录](docs/arch/193-native-handoff.md)。
@@ -139,7 +142,7 @@ bash tools/checkall.sh --fixedpoint  # 只验证自举固定点
 | [docs/codegen.md](docs/codegen.md) | 栈帧、调用约定、指令选择、汇编坑 |
 | [docs/runtime.md](docs/runtime.md) | 对象布局、运行时函数表、内存模型 |
 | [docs/compatibility.md](docs/compatibility.md) | 与 CPython 的差异、验证手段与基线 |
-| [docs/testing.md](docs/testing.md) | 全闸门怎么跑：checkall 三种模式、并行度、性能基线 |
+| [docs/testing.md](docs/testing.md) | 全闸门怎么跑：原生验证分级、并行度、性能基线 |
 | [docs/development.md](docs/development.md) | 构建、测试、调试、扩展 checklist |
 | [docs/roadmap.md](docs/roadmap.md) | 当前状态、下一步、技术债 |
 | [docs/next-round-plan.md](docs/next-round-plan.md) | 当前轮路线图（0.72x 起）；能力面剩余项在 §3 |

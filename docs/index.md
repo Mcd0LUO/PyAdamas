@@ -57,6 +57,7 @@
 | [R95 单体并行后端](arch/199-r95-parallel-codegen.md) | 函数级有序并行、自编串并行对照、回退与三代验收。 |
 | [R96 函数与方法并行降级](arch/200-r96-parallel-lowering.md) | 同版本四组对照、双链实际进程证据与两条失败项复测。 |
 | [R97 并行前端、汇编和用例隔离](arch/201-r97-parallel-front-assembly.md) | 同一模块解析与链接分工、计时与 HTTP 稳定性、首轮全绿及前端实测边界。 |
+| [R98 原生验收分级与旧工具清理](arch/202-r98-native-gates.md) | 开发零额外自编、合并单次自编、发布双链，及下轮实测依据。 |
 | [原生编译器交接与开发成本](arch/193-native-handoff.md) | C++ 归档、固定种子离线构建、测试与性能复现。 |
 | [R89 原生全覆盖](arch/192-r89-full-native.md) | 两档原生和独立包装器均为 791/791；在 732 项基础上新增 59 项，零退化，冷自举验证通过。 |
 | [R89 原生覆盖与固定点](arch/191-r89-native.md) | R88 禁回退自编，两档独立 732/791（+39，−0）；生成器、闭包、结构体、动态库和方法装饰；冷固定点复验。 |
@@ -65,7 +66,7 @@
 | [R86 三组独立覆盖](arch/188-r86-batch.md) | 模块桥接、函数字段、闭包捕获与数据类；106 项逐例验收 | `tools/selfhost_standalone.py` |
 | [nightly-summary.md](nightly-summary.md) | 2026-11-22/23 夜间迭代 + 白天语义审计的总账：模块化、性能两张表、向量化覆盖、bug 清单、剩余工作 | — |
 | [big-landing.md](big-landing.md) | 定宽大整数 `big` 怎么落地？静态/动态接入与剩余缺口 | `src/typecheck/` `runtime/rt_big.c` |
-| [testing.md](testing.md) | 全闸门怎么跑：checkall 三种模式、并行度、性能基线与并发安全 | `tools/checkall.sh` `tests/` |
+| [testing.md](testing.md) | 全闸门怎么跑：原生验收分级、并行度、性能基线与并发安全 | `tools/checkall.sh` `tests/` |
 | [next-round-plan.md](next-round-plan.md) | 当前轮路线图（0.72x 起）：从哪继续、每项怎么验收、每轮闸门（0.471–0.518 轮次已归档） | — |
 | [package-management-design.md](package-management-design.md) | 包管理要解决什么、先行者机制对照、候选设计与六阶段路线；**实现留在本仓库，不单开项目** | `src/driver/` `src/main.cpp` |
 | [archive/README.md](archive/README.md) | 已轮转出去的旧文档索引 | — |

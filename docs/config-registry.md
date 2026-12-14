@@ -1,12 +1,7 @@
 # 编译器侧配置注册表（P1-2 前半）
 
-把 `src/` 里散落的 `PYADAMAS_*` 环境变量收敛成一张可校验的注册表：
-
-- **单一事实源**：[`tools/config_registry.def`](../tools/config_registry.def)
-- **派生清单**：[`tools/gen_config_registry.py`](../tools/gen_config_registry.py)（JSON / C++ 头）
-- **一致性校验**：[`tools/check_config_registry.py`](../tools/check_config_registry.py)
-
-本轮只建表、生成、校验，**不接线到编译器**（不改 `main.cpp` / `build_cache.cpp`）。
+> 归档说明：本页描述旧 C++ 编译器，不适用于原生主线。生成器与静态检查器已移除，复现实验请在 `cpp-final` 的独立工作树中运行。
+> [配置记录](../tools/config_registry.def) 仅保留为历史缓存键测试的输入。当前基础设施见 [离线引导](../bootstrap/README.md)。
 
 ## 口径
 

@@ -19,10 +19,9 @@ jobs:
           fetch-depth: 0
       - name: Install build prerequisites
         run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Build, check both optimization levels and verify fixed point
+      - name: Build, self-compile once and check both optimization levels
         env:
           CXX: /nonexistent-compiler
-          CHECKALL_FIXEDPOINT_FRESH: 1
         run: bash tools/checkall.sh --merge --jobs 4
       - uses: actions/upload-artifact@v4
         if: always()
@@ -32,4 +31,5 @@ jobs:
           path: |
             build/native/bootstrap/build.json
             build/native/coverage-*.json
-            build/native/fixedpoint.json
+            build/native/selfbuild.json
+            build/native/gate-merge.json

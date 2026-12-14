@@ -20,9 +20,8 @@ import selfhost_standalone as standalone
 
 
 def reserve_timing_core(masks, mode):
-    # Only large full proofs already pinned by lane_masks reserve an
-    # extra core. Remove both SMT siblings from every ordinary lane.
-    if mode != "full" or not masks or "O0" not in masks or "O2" not in masks:
+    # Both merge and release run the complete timing-sensitive corpus.
+    if mode not in ("merge", "full", "light") or "O0" not in masks or "O2" not in masks:
         return None
     siblings = core_groups(masks["O0"])
     if len(siblings) < 12:
@@ -69,11 +68,16 @@ class Lane:
 
 def options(argv):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--merge", action="store_true", help="normal acceptance, or combine with a tier")
+    p.add_argument("--merge", action="store_true", help="one fresh self-build + full behavior checks (unless a tier is specified)")
     group = p.add_mutually_exclusive_group()
-    for name in ("micro", "smoke", "quick", "fixedpoint", "full"):
-        group.add_argument("--" + name, dest="mode", action="store_const", const=name)
-    group.add_argument("--light", "--no-fixedpoint", dest="mode", action="store_const", const="light")
+    group.add_argument("--dev", dest="mode", action="store_const", const="dev", help="build the compiler only")
+    for name in ("micro", "smoke", "quick", "fixedpoint"):
+        group.add_argument("--" + name, dest="mode", action="store_const", const=name,
+                           help="default: short behavior checks, no self-build" if name == "smoke" else None)
+    group.add_argument("--full", "--release", dest="mode", action="store_const", const="full",
+                       help="full corpus and both cold three-generation proofs")
+    group.add_argument("--light", "--no-fixedpoint", dest="mode", action="store_const", const="light",
+                       help="full behavior checks without self-building")
     group.add_argument("--case", action="append", metavar="PROGRAM.py", help="target a case in both modes")
     p.add_argument("--jobs", type=int, default=int(os.getenv("BUILD_JOBS", len(os.sched_getaffinity(0)))))
     p.add_argument("--no-build", action="store_true")
@@ -86,7 +90,17 @@ def options(argv):
     args = p.parse_args(argv)
     if args.jobs < 1:
         p.error("--jobs must be positive")
-    args.mode = "case" if args.case else (args.mode or "merge")
+    explicit_proof = args.both or args.units or args.integrated_as
+    if args.case:
+        args.mode = "case"
+    elif args.mode is None:
+        args.mode = "merge" if args.merge or explicit_proof else "smoke"
+    if args.mode == "dev" and (args.no_build or args.merge):
+        p.error("--dev only builds; do not combine with --merge or --no-build")
+    if args.mode == "full":
+        if args.units:
+            p.error("release requires both proofs; use --fixedpoint --units for a single chain")
+        args.both = True
     if args.mode not in ("merge", "full", "fixedpoint") and (args.both or args.units or args.integrated_as):
         p.error("fixed-point options require merge, full or fixedpoint")
     if args.integrated_as and args.units:
@@ -104,8 +118,13 @@ def tasks(args, directory):
     mode = args.mode
     py = sys.executable
     compiler, rt = directory / "pyadamas", directory / "rt.o"
-    proof = mode in ("merge", "full", "fixedpoint")
+    if mode == "dev":
+        return
     full = mode == "full"
+    # Explicit proof switches retain the historical proof paths. A normal
+    # merge proves the candidate can rebuild itself, not a fixed point.
+    proof = full or mode == "fixedpoint" or args.both or args.units or args.integrated_as
+    single = mode == "merge" and not proof
     fresh = full or os.getenv("CHECKALL_FIXEDPOINT_FRESH") == "1"
     production = proof and (args.units or args.both)
     reference = proof and not args.units
@@ -117,6 +136,10 @@ def tasks(args, directory):
     guards = min(8, max(1, limit//6)) if production else 0
     if production:
         workers = min(workers, max(1, limit - guards))
+    if single:
+        workers = min(build.worker_limit(), max(1, n // 2))
+        yield Lane("selfbuild", workers, (py, "bootstrap/verify_units.py", directory,
+                   "--single", "--jobs", str(workers)), "selfbuild.json")
     remaining = n - old - workers - guards
     if reference:
         flags = (["--full-equiv"] if full else []) + (["--no-cache"] if fresh else [])
@@ -133,7 +156,7 @@ def tasks(args, directory):
     if mode not in ("micro", "case"):
         yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
         yield Lane("ctest", 1, ("ctest", "--test-dir", directory, "--no-tests=error", "--output-on-failure"))
-        if full and n >= 4:
+        if mode in ("merge", "full") and n >= 4:
             yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
         for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
@@ -181,7 +204,16 @@ def sha(path):
 
 
 def check_report(task, report, candidate, runtime, mode):
-    if task.name in ("units", "l5"):
+    if task.name == "selfbuild":
+        stages = report["stages"]
+        if (report["kind"] != "single-selfbuild" or report["stage0_sha256"] != candidate
+                or report["rt_o_sha256"] != runtime or report["cache"] != {"enabled": 0, "hit": 0}
+                or len(stages) != 1 or stages[0]["parent_sha256"] != candidate
+                or [u["unit"] for u in stages[0]["units"]] != list(range(19))
+                or not stages[0]["sha256"] or not report["smoke_matches_cpython"]
+                or report["verdict"] != {"result": "selfbuilt"} or "fixedpoint" in report):
+            raise ValueError("incomplete single-generation evidence")
+    elif task.name in ("units", "l5"):
         if (report["stage0_sha256"] != candidate or report["rt_o_sha256"] != runtime or
                 report["verdict"]["result"] != "verified" or not report["fixedpoint"]["p1_p2_equal"]
                 or not report["fixedpoint"]["binaries_equal"] or not report["standalone"]["verified"]
@@ -234,9 +266,13 @@ def lane_masks(lanes, budget):
     # The L5 frontend and its ordered backend merge are on the critical path.
     # Reserve whole cores, but leave at least two thirds to scalable lanes.
     reserve = next((lane.jobs for lane in lanes if lane.name == "l5"), 0)
-    if not reserve or budget < 12 or len(lanes) < 2 or os.getenv("CHECKALL_AFFINITY") == "0":
+    if budget < 12 or len(lanes) < 2 or os.getenv("CHECKALL_AFFINITY") == "0":
         return {}
     allowed = os.sched_getaffinity(0)
+    if not reserve:
+        if not any(lane.name == "oracle" for lane in lanes):
+            return {}
+        return {lane.name: allowed for lane in lanes}
     groups = core_groups(allowed)
     if len(groups) < 3 * reserve:
         return {}
@@ -268,6 +304,8 @@ def verify(args, directory, lanes):
         env.pop(key, None)
     timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
     timings["requested_jobs"] = getattr(args, "requested_jobs", args.jobs)
+    timings["planned_generations"] = {lane.name: 1 if lane.name == "selfbuild" else 3
+                             for lane in lanes if lane.name in ("selfbuild", "units", "l5")}
     masks = lane_masks(lanes, args.jobs)
     timing_cpu = reserve_timing_core(masks, args.mode)
     timings["timing_cpu"] = timing_cpu
@@ -355,6 +393,15 @@ def verify(args, directory, lanes):
     return int(bool(failed))
 
 
+def build_targets(mode):
+    # Do not cross-compile optional Windows runtimes for local iterations.
+    if mode in ("dev", "case", "micro", "fixedpoint"):
+        return ["compiler"]
+    if mode in ("smoke", "quick"):
+        return ["native_checks"]
+    return []  # Full behavior and release gates build every default target.
+
+
 def main(argv):
     args = options(argv)
     directory = Path(os.environ.get("PYADAMAS_BUILD_DIR", "build/native")).resolve()
@@ -367,16 +414,22 @@ def main(argv):
         print(f"Dual proof: {args.jobs} slots (requested ceiling {args.requested_jobs})", flush=True)
     lanes = list(tasks(args, directory))
     print(f"Native gate: {args.mode}; build={directory}; jobs={args.jobs}", flush=True)
+    build_cmd = ["cmake", "--build", directory, "-j", str(args.jobs)]
+    targets = build_targets(args.mode)
+    if targets:
+        build_cmd += ["--target", *targets]
     if args.plan:
         if not args.no_build:
-            print("configure + build")
+            print("configure + build", ", ".join(targets) or "default targets")
         for task in lanes:
             print(task.name, task.jobs or "shared", *task.command)
         return 0
     if not args.no_build:
         subprocess.run(["cmake", "-S", ".", "-B", directory, "-G", "Ninja",
                         "-DCMAKE_BUILD_TYPE=Release"], check=True)
-        subprocess.run(["cmake", "--build", directory, "-j", str(args.jobs)], check=True)
+        subprocess.run(build_cmd, check=True)
+    if args.mode == "dev":
+        return 0
     return verify(args, directory, lanes)
 
 

@@ -170,7 +170,7 @@ def compare(src, first, second, runtime, env, work):
         return dict(name=src.stem, result="equal", asm_equal=True, out_equal=True, rc_equal=True)
 
 
-def verify(directory, work, jobs, guards, full, output):
+def verify(directory, work, jobs, guards, full, output, *, single=False):
     started = time.monotonic()
     runtime = directory / "rt.o"
     parent = directory / "pyadamas"
@@ -186,6 +186,22 @@ def verify(directory, work, jobs, guards, full, output):
                   rt_o_sha256=parallel.sha(runtime), source_sha256=digest,
                   cache={"enabled":0, "hit":0}, plan_seconds=plan_sec, stages=[])
     stage1, r1 = generation(work, tasks, jobs, 1, parent, runtime, env)
+    if single:
+        # Run the freshly linked compiler, not just --version. The merge
+        # gate separately checks both opt levels on the frozen candidate.
+        assembly = emit(stage1, SMOKE, work / "smoke.s", env)
+        reference = subprocess.run([sys.executable, SMOKE], cwd=work, capture_output=True,
+                                   env=env, timeout=30, check=True)
+        if execute(assembly, runtime, env) != (reference.returncode, reference.stdout):
+            raise ValueError("self-built compiler smoke differs from CPython")
+        if (parallel.sha(parent) != meta["binary_sha256"] or parallel.sha(runtime) != result["rt_o_sha256"]
+                or parallel.sha(stage1) != r1["sha256"]):
+            raise ValueError("self-build inputs or output changed")
+        result.update(kind="single-selfbuild", stages=[r1], smoke_matches_cpython=True,
+                      verdict={"result":"selfbuilt"}, seconds=time.monotonic()-started)
+        parallel.write_atomic(output, json.dumps(result, indent=2)+"\n")
+        print(f"Fresh self-build and CPython smoke passed in {result['seconds']:.2f}s (not a fixed point)")
+        return
     guard_log = output.with_name(output.stem+"-standalone.json")
     cmd = [sys.executable, ROOT / "tools/selfhost_standalone.py", "--seed", stage1,
            "--rt-o", runtime, "--jobs", str(guards), "--json", guard_log]
@@ -227,11 +243,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--jobs", type=int, required=True)
-    parser.add_argument("--guards", type=int, required=True)
+    parser.add_argument("--guards", type=int, default=1)
     parser.add_argument("--json", type=Path, required=True)
-    parser.add_argument("--full", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true")
+    mode.add_argument("--single", action="store_true", help="one cold generation and an executable smoke check")
     args = parser.parse_args()
     if min(args.jobs, args.guards) < 1:
         parser.error("positive worker counts required")
     with tempfile.TemporaryDirectory(prefix="pa-cold-fp-") as tmp:
-        verify(args.directory.resolve(), Path(tmp), args.jobs, args.guards, args.full, args.json.resolve())
+        verify(args.directory.resolve(), Path(tmp), args.jobs, args.guards, args.full, args.json.resolve(), single=args.single)

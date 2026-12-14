@@ -136,7 +136,6 @@ R39 起：`--merge` 对 codegen 改动（T1）自动跑**全量** difftest；run
 | `tools/frontend_baseline.sh` | **前端基线四口径**（syntax/default/old/imports） | `bash tools/frontend_baseline.sh` |
 | `tools/abbench.sh` | A/B 性能（独立 worktree + 交替测量 + 中位数） | `bash tools/abbench.sh HEAD realistic 11` |
 | `tools/quickbench.sh` | 单版本回归计时（最好 N 次） | `bash tools/quickbench.sh build/lead` |
-| `tools/opt_stats.sh` | 优化遍统计（哪些遍真正改了 IR） | `bash tools/opt_stats.sh` |
 | `tools/flagbench.sh` | 编译选项矩阵 | `bash tools/flagbench.sh` |
 | `tools/decexpect.py` / `tools/decfuzz.py` | 决策/边界小工具 | 见 `tools/README.md` |
 | `tools/codon_cmp.py` | 与 Codon 对比 | 见 `tools/README.md` |

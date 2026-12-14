@@ -13,12 +13,7 @@
 
 ## 提交流程
 
-本地建议按以下顺序验证；CI 也使用相同的原生编译器入口。
-
-```bash
-cmake --preset dev && cmake --build --preset dev && ctest --preset dev
-bash tools/checkall.sh --merge
-```
+日常迭代按需执行 `bash tools/checkall.sh --dev` 或无参数冒烟。合并前运行一次 `bash tools/checkall.sh --merge`，由它统一构建并执行检查，不必再预先跑一次 CTest。发布用 `--release`。见[原生验收分级](docs/testing.md)。
 
 提交信息用一句话说清「改了什么、为什么」，不需要套格式。
 

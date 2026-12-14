@@ -309,6 +309,8 @@ if(BUILD_TESTING)
         COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/122_gen_throw.py")
     set_tests_properties(pyadamas_compiler_smoke PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    # Native smoke needs its executables, not the optional cross runtimes.
+    add_custom_target(native_checks DEPENDS compiler dyn_meta_test nanbox_test list_self_suffix_test)
 endif()
 
 add_custom_target(clean-modcache

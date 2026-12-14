@@ -87,18 +87,61 @@ class GateTests(unittest.TestCase):
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             gate.options(["--merge", "--full", "--case", "program.py"])
 
+    @staticmethod
+    def plan(*flags):
+        return {x.name:x for x in gate.tasks(gate.options(list(flags)), Path("b"))}
+
+    def test_build_scope(self):
+        for mode in ("dev", "micro", "case"):
+            self.assertEqual(gate.build_targets(mode), ["compiler"])
+        self.assertEqual(gate.build_targets("smoke"), ["native_checks"])
+        for mode in ("merge", "full"):
+            self.assertEqual(gate.build_targets(mode), [])
+
+    def test_tier_boundaries(self):
+        self.assertEqual(self.plan("--dev"), {})
+        self.assertEqual(self.plan(), self.plan("--smoke"))
+        for flags in ([], ["--micro"], ["--quick"], ["--merge", "--light"]):
+            self.assertFalse({"l5", "units", "selfbuild"} & self.plan(*flags).keys())
+        merge = self.plan("--merge")
+        self.assertFalse({"l5", "units"} & merge.keys())
+        self.assertIn("--single", merge["selfbuild"].command)
+        self.assertEqual(merge["selfbuild"].report, "selfbuild.json")
+        self.assertEqual(self.plan("--release"), self.plan("--merge", "--full", "--both"))
+        for bad in (["--dev", "--no-build"], ["--dev", "--merge"], ["--release", "--units"],
+                    ["--light", "--integrated-as"], ["--release", "--smoke"]):
+            with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                gate.options(bad)
+
     def test_no_silent_downgrade(self):
-        for opt in (["--merge"], ["--merge", "--full"], ["--both", "--full"]):
-            plan = {x.name:x for x in gate.tasks(gate.options(opt), Path("b"))}
+        for opt in (["--merge"], ["--merge", "--full"], ["--both", "--full"], ["--release"], ["--light"]):
+            plan = self.plan(*opt)
             for key in ("O0", "O2"):
                 self.assertIn("--require-all", plan[key].command)
             self.assertIn("oracle", plan)
-            self.assertIn("--standalone", plan["l5"].command)
-            if "--full" in opt:
+            if "--full" in opt or "--release" in opt:
+                self.assertIn("--standalone", plan["l5"].command)
                 self.assertIn("--no-cache", plan["l5"].command)
                 self.assertIn("--full-equiv", plan["l5"].command)
-            if "--both" in opt:
                 self.assertIn("--full", plan["units"].command)
+                self.assertNotIn("selfbuild", plan)
+        self.assertIn("--standalone", self.plan("--merge", "--integrated-as")["l5"].command)
+        self.assertIn("units", self.plan("--fixedpoint", "--units"))
+
+    def test_single_is_not_a_proof(self):
+        lane = self.plan("--merge")["selfbuild"]
+        stage = dict(parent_sha256="c", sha256="s", units=[dict(unit=i) for i in range(19)])
+        doc = dict(kind="single-selfbuild", stage0_sha256="c", rt_o_sha256="r",
+                   verdict={"result":"selfbuilt"}, smoke_matches_cpython=True, stages=[stage],
+                   cache=dict(enabled=0,hit=0))
+        gate.check_report(lane,doc,"c","r","merge")
+        for change in (dict(stages=[]),dict(stages=[stage,stage]),dict(stages=[dict(stage,units=[])]),
+                       dict(smoke_matches_cpython=False),dict(fixedpoint=True),dict(cache=dict(enabled=0,hit=1)),
+                       dict(stages=[dict(stage,parent_sha256="x")]),dict(rt_o_sha256="x")):
+            with self.assertRaises(ValueError):
+                gate.check_report(lane, {**doc, **change}, "c", "r", "merge")
+        with self.assertRaises(ValueError):
+            gate.check_report(self.plan("--full")["units"], doc, "c", "r", "full")
 
     def test_dual_proof_budget(self):
         args = gate.options(["--full", "--both", "--jobs", "48"])

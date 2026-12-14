@@ -1,6 +1,6 @@
 # tools —— 开发基础设施
 
-当前主线用 [离线引导](../bootstrap/README.md) 构建 `src/`。`selfhost_manifest.py`、`compiler_layout.py`、`selfhost_splice.py` 是构建依赖。`checkall.sh --quick` 用于日常小回归，`--merge` 覆盖两档全量、行为对照和固定点；`--light` 仅跳过固定点。`make_release.sh build/native` 生成并验证独立包。
+主线使用[离线引导](../bootstrap/README.md)。`selfhost_manifest.py`、`compiler_layout.py`、`selfhost_splice.py` 是构建依赖。`checkall.sh --dev` 只构建，裸命令默认冒烟，`--merge` 一次自编加双档全语料，`--release` 额外要求双链冷固定点。`nightly_t5.sh` 也只调用一次原生门禁，不再另建旧驱动。见[现行测试指南](../docs/testing.md)。
 
 **以下为原 C++ 时代的工具记录。** 旧功能选项、性能数值及 T0–T5 分类不是原生入口的承诺；需要复现实验时请在 `cpp-final` 或 `selfhost-r89` 的独立工作树使用对应工具。详见 [正式交接记录](../docs/arch/193-native-handoff.md)。
 
@@ -254,62 +254,6 @@ bash tools/selfhost_switch.sh --build --dry-run        # 只打印计划，不�
 [2] e2e/io（安装布局 wrapper build+run vs CPython3，统计走自举/走回退）；
 [3] tests/run build+run 抽样（wrapper vs 纯 stage0 同档，stdout+rc 必须一致；非确定性用例两侧重跑排除）。
 验收全量口径（本树 2026-12-13）：canonical 572/572、e2e/io 46/46、tests/run 767 例 -O0/-O2 各 764 PASS / 0 不一致。
-
-## make_release.sh --with-selfhost —— 双前端发布布局（R72）
-
-`bash tools/make_release.sh [构建目录] --with-selfhost[=DIR]`：发布包内 `bin/pyadamas` 是自举薄驱动，
-另带 `bin/pyadamas-selfhost`（seed）、`bin/pyadamas-stage0`（回退）、`bin/rt.o`、`manifest.json`；
-`DIR` 默认 `build/selfhost-switch/artifacts`。不带 flag 时行为与切换前完全一致（单 C++ 前端包）。
-
-## nightly_selfhost.sh —— 自举前端夜间闸门（R73）
-
-把「seed 构建 + 切换验收 + 回退矩阵/P0 趋势」固化成可每夜跑的独立闸门；nightly_t5.sh 以 `NIGHTLY_SELFHOST=1` 调用（`--lane` 输出 `[PASS]`/`[FAIL]` 行），也可单独 cron。
-
-```bash
-bash tools/nightly_selfhost.sh --quick --matrix   # seed 构建 + 快速验收 + 矩阵/P0（~90s）
-bash tools/nightly_selfhost.sh --lane            # checkall 风格 gate 行（nightly 集成用）
-bash tools/nightly_selfhost.sh --strict-matrix   # P0 超过基线则判失败
-```
-
-产物 `build/nightly/selfhost/run-<ts>/{lane.log,result.json}` + `latest`；退出码 0/1/2。详见 154 号文档。
-
-## ci_selfhost.sh —— 自举前端 CI 闸门（R73）
-
-口径/背景见 `docs/arch/169-r73-ci-rollback.md`。把「seed 构建 → 切换验收 → 回退矩阵阈值 → artifact manifest」
-固化成**本地/CI 通用一条命令**（复用 `selfhost_switch.sh` / `selfhost_fallback_matrix.py`）；不改 src/runtime/selfhost。
-产物写 `--out`（默认 `build/ci-selfhost/run-<ts>`），state root 默认 `build/ci-selfhost/state`。
-
-```bash
-bash tools/ci_selfhost.sh --dry-run                       # 只打印计划（零写盘、零构建）
-bash tools/ci_selfhost.sh --stage0 build/lead/pyadamas     # quick 验收 + 矩阵阈值 + 打包（~113s / 96 核）
-bash tools/ci_selfhost.sh --no-matrix                      # 只 seed + quick verify（本地快跑）
-bash tools/ci_selfhost.sh --full                           # canonical 全量 572 例验收
-bash tools/ci_selfhost.sh --update-baseline                # 用实测刷新阈值基线（随 PR 提交）
-bash tools/ci_selfhost.sh --summary build/ci-selfhost/run/manifest.json   # 渲染 CI job summary
-```
-
-- 五步：`selfhost_switch --build` → `--verify [--quick]` → matrix/fallback/bugs → 阈值 → manifest+tar。
-- 阈值（基线 `tools/selfhost_ci_baseline.json`）：canonical 接受率 / P0 只降不升 / stage0 拒绝 0 /
-  fallback parity 100% / P0 候选复核完成；`--update-baseline` 本地手动刷基线，CI 只读。
-- 产物：`manifest.json`（schema `pyadamas-ci-selfhost/1`）+ `pyadamas-selfhost-<head>.tar.gz`
-  （bin/pyadamas + pyadamas-selfhost + pyadamas-stage0 + rt.o + stdlib/ + manifest）+ 矩阵/验收 json + ci.log。
-- 退出码 0 全过 / 1 闸门失败 / 2 环境参数错误；`--dry-run` 零副作用；同一 `--root` 用 flock 互斥。
-
-## selfhost_rollback_drill.sh —— 自举前端回滚四层演练（R73）
-
-口径/背景见 `docs/arch/169-r73-ci-rollback.md` §5。安装双前端包 → 坏 seed 强制失败自动回退（产物 stdout+rc == 纯 stage0）
-→ `PYADAMAS_NO_FALLBACK=1` fail-closed → 四层回滚（FORCE_STAGE0 / `--enable`+`--disable` / 换回
-`bin/pyadamas-stage0` / revert 提交）；第 4 层用 `--out` 下**临时 git 仓库**，不触碰主树。
-
-```bash
-bash tools/selfhost_rollback_drill.sh --dry-run            # 只打印计划（零写盘）
-bash tools/selfhost_rollback_drill.sh --root build/selfhost-switch --no-build   # 复用已构建 artifacts
-bash tools/selfhost_rollback_drill.sh --cases 'arith_basic rec_fact'             # 换用例集
-```
-
-- 产物 `build/rollback-drill/run-<ts>/{drill.txt,drill.json,cases.tsv,install/,runs/,oracle/,revert-repo/}`。
-- 本机实跑 PASS 13.7s（10 层全 PASS、60 条逐用例断言 0 失败）；退出码 0/1/2。
-- 要求 `--root` 未启用（无 current/env），避免关掉用户当前通道；回退侧 stage0 沿用编译期 rt.o 绝对路径（R72 已知限制）。
 
 ## selfhost_fallback_matrix.py —— 自举默认+自动回退覆盖矩阵 / 回退演练 / P0 清单（R72）
 
@@ -589,33 +533,6 @@ python3 tools/ir_handoff_probe.py corpus --handoff --work /tmp/r68ih --reps 2
 - `corpus`：572 个 `tests/selfhost/asm_cases` 语料级相分布（委托 `pa_speed_profile.py profile`）。
 - 结果 JSON：`<work>/results/l5_handoff.json`、`<work>/results/profile_asm.json`；输出与 JSON 都记 loadavg。
 
-## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
-
-PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
-J=8 反而 +42%（PCH 串行构建 + 内存争抢）。默认构建不受影响（PCH=OFF）。
-
-```bash
-bash tools/build_pch.sh                # build/pch，-j min(nproc,5)
-bash tools/build_pch.sh -j 4           # 指定并行度（J>6 会警告净亏）
-bash tools/build_pch.sh /tmp/build-pch # 指定构建目录
-cmake --preset release-pch && cmake --build --preset release-pch   # 等价 preset
-```
-
-注意：PCH 与 ccache 互斥（PCH 编译 100% uncacheable），脚本内 ccache 默认关；
-pch_project.h 里的项目头一改整份 PCH 失效。数据与复现命令见 docs/compile-speed.md §16。
-
-## tu_time_report.py —— TU 编译时间排行（.ninja_log，只读）
-
-回答「clean build 的 CPU 花在哪些 TU」「Top10 占多少」，为编译速度立项提供可复现基线。
-
-```bash
-python3 tools/tu_time_report.py                    # 默认 build/lead
-python3 tools/tu_time_report.py build/release --top 25
-```
-
-口径：ninja `.ninja_log` 每个构建边的 start/end（同一 output 取最近一次构建）× `compile_commands.json`
-的当前源文件集合；多租户下绝对值会漂移，比较不同提交请用同一构建目录的相邻 clean 构建。
-
 ## ccache_wrapper.sh —— CMake launcher：跨 worktree 共享 ccache（R37b）
 
 `CMAKE_{C,CXX}_COMPILER_LAUNCHER` 默认指向本脚本：补 `CCACHE_BASEDIR`/`NOHASHDIR`/
@@ -784,43 +701,6 @@ cp /tmp/od.cand.base /tmp/od.copy
 python3 tools/pin_ab.py 61 auto BASE=/tmp/od.cand.base CAND=/tmp/od.cand COPY=/tmp/od.copy
 ```
 
-## irdump.cpp —— 枚举编号对照
-
-把 IR 日志里的数字对回名字。**调试优化遍时最耗时的就是这个动作**，
-实测踩过的坑：
-
-- 日志打出 `op=36`，不知道那是 `call.rt`（`IrOp` 是 `uint8_t` 枚举，
-  日志里只有数值）；
-- 日志打出 `rt=58`，以为是 `RcMark`，实际是 `pa_rc_inc`（`RtFn` 有 528 项，
-  靠数枚举位置必然出错）；
-- 块号连续不等于 CFG 连续（内联后 `for.body` 会 branch 到很远的块），
-  只看块号会漏掉循环体里的指令。
-
-```bash
-g++ -std=c++23 -I src tools/irdump.cpp -o /tmp/irdump
-
-/tmp/irdump ops            # 全部 IrOp（60 项）
-/tmp/irdump rt             # 全部 RtFn（528 项）
-/tmp/irdump op 36          # 查 IrOp 36 附近
-/tmp/irdump rt 58 79       # 查 RtFn 58 / 79 附近
-```
-
-```
-$ /tmp/irdump op 36
-=== IrOp: 36 附近 ===
-  35  call
-  36  call.rt   <== 命中
-  37  call.extern
-
-$ /tmp/irdump rt 58
-=== RtFn: 58 附近 ===
-  57  pa_panic_overflow
-  58  pa_rc_inc   <== 命中
-  59  pa_rc_dec
-```
-
-不放进 CMake 是刻意的：它是开发期辅助工具，不该影响主构建的依赖图。
-
 ## sync-server.sh —— 同步到开发服务器
 
 本地改完推服务器上编译验证。rsync 前按排除表过滤，**构建产物一律不传**：
@@ -837,16 +717,6 @@ tools/sync-server.sh --build      # 推送后顺带在服务器上增量构建 +
 ```
 
 目标与密钥可覆盖：`PYADAMAS_SYNC_TARGET=user@host:/path`、`PYADAMAS_SYNC_KEY=~/.ssh/key`。
-
-## split_class.py —— 拆超大源文件
-
-把一个 header-only 的类拆成 `.h`（声明）+ `.cpp`（定义）。保留规则是「宁可少拆，
-不可拆错」：函数体与签名同行、函数体不超过 4 行、模板成员一律留在头里
-（这几类多在热路径，跨 TU 无法内联）。
-
-```bash
-python3 tools/split_class.py <src.h> <ClassName> <out.h> <out.cpp>
-```
 
 ## audit_dict_writes.py —— needs_dict 写/读审计（P2-2 S0）
 
@@ -938,17 +808,3 @@ swap=8GB
 
 只有 `memory=6GB` 没有 swap 时，WSL 顶满后宿主机只剩 1.4GB，服务直接卡死，
 必须 `wsl --shutdown` 才能恢复。
-
-## incbuild.sh —— 自举增量构建验证 / 数据表（R28）
-
-守模块级增量语义（改一行只重编 1 模块；改接口只失效该模块 + 直接导入方；缓存
-命中 vs 全量重编产物逐字节一致；换编译器后产物按工具链分桶共存），并现场生成
-N 模块链语料输出墙钟/重编数数据表。
-
-```bash
-bash tools/incbuild.sh check                       # 21 条语义断言（默认 build/lead/pyadamas）
-bash tools/incbuild.sh bench --modules 40 --funcs 36 --iters 5   # 数据表
-bash tools/incbuild.sh check --pyadamas build/inc/pyadamas
-```
-
-背景/实测见 [docs/arch/69-r28-incbuild.md](../docs/arch/69-r28-incbuild.md)。

@@ -1,8 +1,5 @@
-# pyadamas 编译器侧 PYADAMAS_* 配置注册表（P1-2 前半）
-#
-# 事实源：src/ 里出现的全部 PYADAMAS_* 标识符（实测 91 个）。只在 .def 里登记一次；
-# tools/check_config_registry.py 会反向扫描 src/ 校验 100% 覆盖，防止新开关只写 getenv 不登记。
-#
+# 旧 C++ 缓存键回归的历史输入（tests/cache_key_test.sh）。
+# 不再用于当前原生编译器的开关登记或生成。
 # 格式：'|' 分隔 8 列；首尾空白忽略；空文档锚点写 '-'。
 #   name | kind | category | default | codegen | cache | doc | purpose
 #
@@ -26,9 +23,6 @@
 # doc:            文档锚点（仓库相对路径，可 '-'）
 # purpose:        一句话用途，不含 '|'
 #
-# 新增开关流程：先在代码里读 getenv → 在 .def 追加一行 → affects codegen 的必须同时进
-# build_cache.cpp 缓存键（否则 checker 报漏键，或在 .def 显式写 cache=gap 并给出理由）→ 跑
-#   python3 tools/check_config_registry.py
 
 PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
 PYADAMAS_AND_FUSE | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32/R33 短路 and 链急切求值融合：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」，消掉数据相关分支。R32 单独开负收益（nqueens 墙钟 +28%）；R33 配套仿射指针（AFFINE_PTR）+ 装载→Bin 内存操作数融合后转正，默认开，=0 逐字节回退

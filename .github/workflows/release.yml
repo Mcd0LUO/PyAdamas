@@ -30,11 +30,11 @@ jobs:
           cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/rel -j"$(nproc)"
 
-      - name: Verify native compiler
+      - name: Verify both cold compiler fixed points and full corpus
         env:
           PYADAMAS_BUILD_DIR: build/rel
           CHECKALL_FIXEDPOINT_FRESH: 1
-        run: bash tools/checkall.sh --merge --no-build --jobs 4
+        run: bash tools/checkall.sh --release --no-build --jobs 4
 
       - name: 打包（含解包自检 + sha256）
         run: bash tools/make_release.sh build/rel
