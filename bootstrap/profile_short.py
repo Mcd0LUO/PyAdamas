@@ -51,6 +51,8 @@ MARKS = {
     },
     "cli_mod_compile": {
         "return (op, sp, 0)": "hit",
+    },
+    "cli_mod_publish": {
         "rc: int = cli_compile_module(": "miss",
     },
     "cli_assemble": {"w: int = os.system(cmd)": "assemble", "if w != 0:": "dependencies"},
@@ -96,15 +98,16 @@ def instrument(tasks):
                 counts["exit"] += 1
                 continue
             for anchor, name in MARKS.get(current, {}).items():
-                if body.startswith(anchor) and (name != "hit" or line.startswith("        ")):
+                if body.startswith(anchor):
                     counts[current, anchor] += 1
                     lines.append(mark(name, line[:len(line)-len(line.lstrip())]))
             lines.append(line)
         result.append(replace(task, source="".join(lines).encode()))
     expected = [(fn, anchor) for fn, entries in MARKS.items() for anchor in entries]
     for key in expected + list(PASS_MARKS) + ["exit"]:
-        if counts[key] != 1:
-            raise ValueError(f"profile anchor {key}: expected once, found {counts[key]}")
+        need = 2 if key == ("cli_mod_compile", "return (op, sp, 0)") else 1
+        if counts[key] != need:
+            raise ValueError(f"profile anchor {key}: expected {need}, found {counts[key]}")
     return result
 
 

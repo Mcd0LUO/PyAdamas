@@ -37,6 +37,8 @@
 import argparse
 import hashlib
 import json
+import math
+import select
 import os
 import re
 import shutil
@@ -204,6 +206,25 @@ def run_cmd(argv, timeout, cwd, env, stdout_path=None):
 PRLIMIT = shutil.which("prlimit")
 
 
+def wait_program(proc, timeout):
+    """Wait for the child itself, not stdout EOF or a backoff timer."""
+    if timeout is None or not hasattr(os, "pidfd_open"):
+        return proc.wait(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    try:
+        fd = os.pidfd_open(proc.pid)
+        try:
+            watcher = select.poll()
+            watcher.register(fd, select.POLLIN)
+            watcher.poll(max(0, math.ceil(1000 * (deadline - time.monotonic()))))
+        finally:
+            os.close(fd)
+    except OSError:
+        # Older kernels, container restrictions or descriptor pressure.
+        pass
+    return proc.wait(timeout=max(0, deadline - time.monotonic()))
+
+
 def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
     '默认分流；固定期望测试可按 run_tests.sh 的 2>&1 顺序合流。'
     os.makedirs(cwd, exist_ok=True)
@@ -221,7 +242,7 @@ def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
             with subprocess.Popen(args, cwd=cwd, env=env, stdout=stdout, start_new_session=True,
                                   stderr=subprocess.STDOUT if merge_stderr else stderr) as proc:
                 try:
-                    rc = proc.wait(timeout=timeout)
+                    rc = wait_program(proc, timeout)
                     if rc < 0:
                         rc = 128 - rc
                 except subprocess.TimeoutExpired:

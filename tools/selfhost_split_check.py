@@ -233,7 +233,9 @@ POST_SPLIT_EDITS = {
               "R100: 隔离常驻构建与逐请求状态返回",
               "5721064ac931e1e7",
               "R101: 可选的最终 LLD 链接（不影响汇编参数）",
-              "aa4979a2aefbb312"),
+              "aa4979a2aefbb312",
+              "R102: 逐键模块单生产者及已预检的 LLD 链接计划",
+              "3e0230c625e2e3db"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"

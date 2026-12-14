@@ -89,6 +89,19 @@ class IndependentTest(unittest.TestCase):
         for lane in ("native", "standalone"):
             self.assertEqual(row[lane]["state"], "mismatch")
 
+    def test_program_wait_exit_timeout_and_fallback(self):
+        binary = self.root / "fixture"
+        binary.write_text("#!/bin/sh\nexit 7\n")
+        binary.chmod(0o755)
+        def run(timeout):
+            return gate.matrix.run_prog(str(binary), str(self.root), dict(os.environ), timeout)
+        self.assertEqual(run(5)[0], 7)
+        with patch.object(os, "pidfd_open", create=True, side_effect=OSError):
+            self.assertEqual(run(5)[0], 7)
+        binary.write_text("#!/bin/sh\nexec python3 -c 'import signal;signal.pause()'\n")
+        rc, _, _, _, _, timed = run(0.2)
+        self.assertEqual((rc, timed), (124, True))
+
     def test_compiler_rejection_is_distinct_from_build_failures(self):
         for lane in ("native", "standalone"):
             for rc, err, expected in ((2, "unsupported", "reject"),

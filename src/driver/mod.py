@@ -309,6 +309,23 @@ def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
     if not os.path.isdir(cd):
         cli_err("cannot create module cache directory: " + cd)
         return ("", "", 1)
+    # One producer per cache key. The directory already exists; a lock on
+    # its inode cannot be orphaned by a crash or by an atomic file rename.
+    # Linux O_DIRECTORY | O_CLOEXEC. Unsupported filesystems keep the old
+    # concurrent temporary-file path. No nested dependency is built here.
+    fd: int = pa_jobs.open_directory(cd, 589824)
+    if fd >= 0:
+        if pa_jobs.lock_directory(fd, 2) == 0:
+            if os.path.isfile(sp) and os.path.isfile(op):
+                pa_jobs.release(fd)
+                return (op, sp, 0)
+    result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, sp, op)
+    if fd >= 0:
+        pa_jobs.release(fd)
+    return result
+
+
+def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str) -> tuple[str, str, int]:
     ts: str = cd + "/mod.tmp." + str(os.getpid()) + ".s"
     to: str = cd + "/mod.tmp." + str(os.getpid()) + ".o"
     rc: int = cli_compile_module(srcpath, ts, name)

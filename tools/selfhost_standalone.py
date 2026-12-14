@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 
+import link_plan
+import resident_build
 import selfhost_fallback_matrix as matrix
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,6 +315,8 @@ def schedule_cases(cases, opt, history, jobs):
 
 
 def guard_inputs():
+    yield Path(link_plan.__file__)
+    yield Path(resident_build.__file__)
     yield from (Path(__file__), Path(matrix.__file__), WRAPPER, *EXTRA)
     yield from (CORPUS / name for name in REQUIRED)
     yield from sorted(CORPUS.glob("*.cpya"))
@@ -376,7 +380,7 @@ def execution_guard(src, timing_cpu=None):
             os.sched_setaffinity(0, previous)
 
 
-def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=False, timing_cpu=None):
+def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=False, timing_cpu=None, pool=None):
     work = directory / lane
     work.mkdir()
     exe, asm = work / "program", work / "program.s"
@@ -399,7 +403,10 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
         cache = package / "modules" / lane / str(opt) / key
         compiler_env = dict(env, PYADAMAS_MODCACHE=str(cache))
     for phase, cmd in commands:
-        rc, _, err, _, timeout = matrix.run_cmd(cmd, 120, ROOT if lane == "reference" else package, compiler_env)
+        if pool is not None and lane in ("native", "standalone"):
+            rc, err, timeout = pool.build(driver, compiler_env, opt, src, exe, 120)
+        else:
+            rc, _, err, _, timeout = matrix.run_cmd(cmd, 120, ROOT if lane == "reference" else package, compiler_env)
         if timeout or rc < 0 or rc >= 124:
             return "compiler_error", rc, err[:300]
         if rc:
@@ -427,6 +434,7 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
     if "PYADAMAS_LINKER" in env:
         env = env.copy()
         env.pop("PYADAMAS_LINKER")
+        env.pop("PYADAMAS_LINK_PLAN", None)
     with execution_guard(src, timing_cpu):
         rc, out, err, _, truncated, timed = matrix.run_prog(
             str(exe), str(work), env, 20, merge_stderr=fixed)
@@ -435,7 +443,7 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
     return "ok", rc, out
 
 
-def check_case(src, opt, package, env, stage0, timing_cpu=None):
+def check_case(src, opt, package, env, stage0, timing_cpu=None, pool=None):
     extra, flags = matrix.case_env(str(src))
     # The checked-in localtime expectations use UTC+08:00. Bootstrap builds
     # export TZ=UTC for deterministic compiler output; do not let that leak
@@ -460,8 +468,11 @@ def check_case(src, opt, package, env, stage0, timing_cpu=None):
         if opt == 2 and src.name == "295_intloop_thread.py":
             lanes.append("pipe")  # optimized IR with the default emitter
         for lane in lanes:
+            # Flagged cases retain the exact per-case compiler environment and
+            # direct startup, including threaded runtime settings.
+            use = {"pool": pool} if pool is not None and not flags else {}
             state, rc, data = run_lane(lane, src, opt, package, work,
-                                       {**env, **extra}, golden=mandatory, timing_cpu=timing_cpu)
+                                       {**env, **extra}, golden=mandatory, timing_cpu=timing_cpu, **use)
             if state == "ok":
                 if expected is None:
                     state, data = "uncompared", "reference unavailable"
@@ -483,12 +494,16 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     ap.add_argument("--history", type=Path, help="prior successful same-opt report for ordering only")
     ap.add_argument("--opt", type=int, choices=(0, 2), default=2)
     ap.add_argument("--linker", choices=["lld"])
+    ap.add_argument("--link-plan", action="store_true", help="try a preflighted isolated LLD plan")
+    ap.add_argument("--resident", action="store_true", help="reuse isolated build-batch supervisors for unflagged cases")
     ap.add_argument("--all", action="store_true", help="include full tests/run coverage census")
     ap.add_argument("--require-all", action="store_true", help="fail on unsupported tests/run cases too")
     ap.add_argument("--fingerprint", action="store_true")
     ap.add_argument("--subset", choices=("micro", "smoke"))
     ap.add_argument("--case", action="append", default=[])
     args = ap.parse_args(argv)
+    if args.link_plan and args.linker != "lld":
+        ap.error("--link-plan requires --linker lld")
     if args.fingerprint:
         print(fingerprint())
         return 0
@@ -509,6 +524,10 @@ def main(argv=None, *, slots=None, timing_cpu=None):
             if not shutil.which("ld.lld", path=env.get("PATH")):
                 ap.error("--linker lld requires ld.lld in PATH")
             env["PYADAMAS_LINKER"] = args.linker
+        if args.link_plan:
+            plan = link_plan.prepare(pkg, env)
+            if plan is not None:
+                env["PYADAMAS_LINK_PLAN"] = str(plan)
         order, strategy = schedule_cases(cases, args.opt, args.history, args.jobs)
         queue = deque(order)
         print(f"O{args.opt} schedule={strategy} cases={len(order)}", flush=True)
@@ -521,14 +540,14 @@ def main(argv=None, *, slots=None, timing_cpu=None):
                 # the longest job while a rotating subset runs shorter cases.
                 src = queue.popleft()
                 started = time.monotonic()
-                row = check_case(src, args.opt, pkg, env, ref, timing_cpu)
+                row = check_case(src, args.opt, pkg, env, ref, timing_cpu, supervisors if args.resident else None)
                 row["seconds"] = time.monotonic() - started
                 return src, row
             finally:
                 if slots is not None:
                     slots.release()
         completed = {}
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        with resident_build.Supervisors(pkg) as supervisors, ThreadPoolExecutor(max_workers=args.jobs) as pool:
             pending = [pool.submit(check) for _ in cases]
             for future in as_completed(pending):
                 src, row = future.result()
@@ -546,6 +565,10 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     report = dict(opt=args.opt, schedule=strategy, linker=args.linker or "default", cases=rows, failures=failures, fingerprint=fingerprint(),
                   seed_sha256=hashlib.sha256(args.seed.read_bytes()).hexdigest(),
                   rt_sha256=hashlib.sha256(args.rt_o.read_bytes()).hexdigest())
+    report["link_plan"] = "PYADAMAS_LINK_PLAN" in env
+    if args.resident:
+        report["resident"] = dict(supervisors.stats)
+        report["resident"]["direct"] = 2 * len(cases) - supervisors.stats["requests"]
     by_name = {row["file"]: row for row in rows}
     for lane in ("native", "standalone"):
         counts = Counter(row[lane]["state"] for src, row in zip(cases, rows) if src.parent == CORPUS)

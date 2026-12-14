@@ -58,6 +58,39 @@ class CodegenTests(unittest.TestCase):
         self.env = dict(build.environment(COMPILER.parent), PYADAMAS_CODEGEN_TRACE="1",
                         CANON_IR_TEXT="1")
 
+    def test_single_module_producer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        src = build.ROOT / "tests/run/54_stdlib.py"
+        cache = self.root / "modules"
+        wrapper = self.root / "count-as"
+        wrapper.write_text('#!/bin/sh\ncase "$5" in */mod.tmp.*.s) echo m >> "$COUNTS";; esac\nexec as "$@"\n')
+        wrapper.chmod(0o755)
+        counts = self.root / "asm-count"
+        env = dict(self.env, PYADAMAS_AS=str(wrapper), PYADAMAS_MODCACHE=str(cache), COUNTS=str(counts))
+        def build_one(i):
+            exe = self.root / f"test-{i}"
+            subprocess.run([COMPILER,"build","-O0","-o",exe,src], env=env, cwd=self.root,
+                           check=True, capture_output=True, timeout=60)
+            return exe.read_bytes()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            images = list(pool.map(build_one, range(3)))
+        self.assertTrue(images[0] == images[1] == images[2])
+        produced = len(list(cache.glob("*/mod.o")))
+        self.assertGreater(produced, 0)
+        self.assertEqual(produced, len(counts.read_text().splitlines()))
+
+    def test_nested_preheader_word_boundary(self):
+        # Multiple sequential preheaders and > 1 word of dominator bits.
+        body = "".join(f"    if n > {k}:\n        a += {k}\n" for k in range(31))
+        body += "".join(f"    for j in range(n):\n        a += j * (n + {k})\n" for k in range(12))
+        self.src.write_text("def loops(n: int) -> int:\n    a: int = 0\n" + body +
+                            "    return a\nprint(loops(0), loops(7), loops(42))\n")
+        expected = subprocess.check_output([sys.executable, self.src], timeout=10)
+        exe = self.root / "nested"
+        subprocess.run([COMPILER,"build","-O2","-o",exe,self.src], env=self.env, cwd=self.root,
+                       check=True, timeout=60, capture_output=True)
+        self.assertEqual(subprocess.check_output([exe], timeout=20), expected)
+
     def test_lld_is_link_only(self):
         self.src.write_text("print(42)\n")
         exe = self.root / "program"

@@ -617,6 +617,46 @@ def licm_hoist_loop(f: IRFunc, h: int, body: list[int], dom: list[list[int]],
 
 
 # 单函数 LICM（C++ licm_function 逐条对应）。返回 [changed, hoisted, preheaders, loops]。
+# Splitting every external edge to a non-entry loop header preserves
+# dominance between old blocks. The new preheader has exactly the strict
+# dominators of h plus itself. It dominates h and every block h dominated.
+def licm_split_entry(f: IRFunc, h: int, body: list[int], pred: list[list[int]],
+                     dom: list[list[int]]) -> int:
+    p: int = len(dom)
+    if h == 0 or p != len(f.blocks) - 1 or licm_dom_has(dom, h, h) == 0:
+        return 0
+    # Appending after a non-terminator also creates a fallthrough edge.
+    tail: list[IRInst] = f.blocks[p - 1].insts
+    if len(tail) == 0 or licm_terminator(tail[len(tail)-1].op) == 0:
+        return 0
+    inner: list[int] = []
+    outer: list[int] = []
+    for src in pred[h]:
+        if body[src] == 0:
+            outer.append(src)
+        else:
+            # An unredirected side entry invalidates the split-edge proof.
+            if licm_dom_has(dom, src, src) == 1 and licm_dom_has(dom, src, h) == 0:
+                return 0
+            inner.append(src)
+    if len(outer) == 0:
+        return 0
+    inner.append(p)
+    pred[h] = inner
+    pred.append(outer)
+    word: int = p >> 6
+    bit: int = 1 << (p & 63)
+    for row in dom:
+        if len(row) == word:
+            row.append(0)
+        if ((row[h >> 6] >> (h & 63)) & 1) != 0:
+            row[word] = row[word] | bit
+    fresh: list[int] = ir_clone_ints(dom[h])
+    fresh[h >> 6] = fresh[h >> 6] ^ (1 << (h & 63))
+    dom.append(fresh)
+    return 1
+
+
 def licm_function(f: IRFunc, n_globals: int) -> list[int]:
     # R61：C++ licm_function 对生成器函数整函数跳过（fn.is_generator）。
     if licm_is_generator(f) == 1:
@@ -674,10 +714,10 @@ def licm_function(f: IRFunc, n_globals: int) -> list[int]:
                 hoisted_total += r[1]
                 pre_total += 1
                 loops_total += 1
-                # 支配集重算（= C++ extend_dom_for_preheader 的等价结果）。
-                cfg2: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
-                pred = cfg2[1]
-                dom = licm_dom(cfg2[0], cfg2[1], cfg2[2], len(f.blocks))
+                if licm_split_entry(f, h, body, pred, dom) == 0:
+                    cfg2: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
+                    pred = cfg2[1]
+                    dom = licm_dom(cfg2[0], cfg2[1], cfg2[2], len(f.blocks))
                 # 循环体扩展：p 在 loop i 体内 ⇔ i != h 且 loop i 体含 h（C++ 同）。
                 i: int = 0
                 while i < nb0:

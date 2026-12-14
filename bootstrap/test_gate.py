@@ -104,6 +104,22 @@ class GateTests(unittest.TestCase):
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             gate.options(["--dev", "--linker", "lld"])
 
+    def test_overlapped_build_and_resident_scope(self):
+        plan = self.plan("--merge", "--resident", "--jobs", "32")
+        self.assertEqual(plan["remaining_targets"].jobs, 6)
+        self.assertEqual({k for k,t in plan.items() if "--resident" in t.command}, {"O0", "O2"})
+        for flags in (["--no-build"], ["--jobs", "4"], ["--full"]):
+            self.assertNotIn("remaining_targets", self.plan("--merge", *flags))
+        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            gate.options(["--release", "--resident"])
+
+    def test_link_plan_requires_explicit_compatible_toolchain(self):
+        for args in (["--merge"], ["--release", "--linker", "lld"]):
+            with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                gate.options([*args, "--link-plan"])
+        plan = self.plan("--merge", "--linker", "lld", "--link-plan")
+        self.assertEqual({k for k, task in plan.items() if "--link-plan" in task.command}, {"O0", "O2"})
+
     def test_build_scope(self):
         for mode in ("dev", "micro", "case"):
             self.assertEqual(gate.build_targets(mode), ["compiler"])

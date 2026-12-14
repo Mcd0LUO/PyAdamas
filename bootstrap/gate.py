@@ -85,6 +85,8 @@ def options(argv):
     p.add_argument("--plan", action="store_true")
     p.add_argument("--history-dir", type=Path, help="use prior coverage times for work order (default: build directory)")
     p.add_argument("--linker", choices=["lld"], help="use ld.lld only for the two program-test lanes")
+    p.add_argument("--link-plan", action="store_true", help="preflight LLD command reuse in isolated program packages")
+    p.add_argument("--resident", action="store_true", help="reuse compiler supervisors only in program-test lanes")
     p.add_argument("--integrated-as", action="store_true", help="use Clang integrated assembler in L5 proof")
     proof = p.add_mutually_exclusive_group()
     proof.add_argument("--units", action="store_true", help="explicit production proof instead of whole-L5 proof")
@@ -97,6 +99,10 @@ def options(argv):
         args.mode = "case"
     elif args.mode is None:
         args.mode = "merge" if args.merge or explicit_proof else "smoke"
+    if args.link_plan and (args.linker != "lld" or args.mode == "full"):
+        p.error("--link-plan requires --linker lld outside release")
+    if args.resident and args.mode in ("dev", "full", "fixedpoint"):
+        p.error("--resident is a development/merge option; release always uses fresh drivers")
     if args.linker and args.mode in ("dev", "fixedpoint"):
         p.error("--linker requires program tests")
     if args.mode == "dev" and (args.no_build or args.merge):
@@ -129,6 +135,11 @@ def tasks(args, directory):
     # merge proves the candidate can rebuild itself, not a fixed point.
     proof = full or mode == "fixedpoint" or args.both or args.units or args.integrated_as
     single = mode == "merge" and not proof
+    if overlap_build(args):
+        # Complete the entire default target set after native prerequisites.
+        # Charge the cross-runtime sub-build to the shared budget.
+        aux = min(8, max(3, n // 5))
+        yield Lane("remaining_targets", aux, ("cmake", "--build", directory, "-j", "2"))
     fresh = full or os.getenv("CHECKALL_FIXEDPOINT_FRESH") == "1"
     production = proof and (args.units or args.both)
     reference = proof and not args.units
@@ -164,6 +175,7 @@ def tasks(args, directory):
             yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
         if mode in ("merge", "full"):
             yield Lane("test_profile_short", 1, (py, "bootstrap/test_profile_short.py"))
+            yield Lane("test_resident_build", 1, (py, "tools/test_resident_build.py"))
         for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
@@ -173,6 +185,10 @@ def tasks(args, directory):
         flags = ["--subset", mode]
     if args.case:
         flags = [item for name in args.case for item in ("--case", name)]
+    if args.link_plan:
+        flags.append("--link-plan")
+    if args.resident:
+        flags.append("--resident")
     if args.linker:
         flags.extend(["--linker", args.linker])
     if census:
@@ -247,6 +263,11 @@ def check_report(task, report, candidate, runtime, mode):
             raise ValueError("inconsistent candidate or failed cases")
         if "--linker" in task.command and report.get("linker") != "lld":
             raise ValueError("missing LLD selection in corpus report")
+        if "--resident" in task.command:
+            resident = report["resident"]
+            wanted = 2 * sum(not row["flags"] for row in report["cases"])
+            if resident.get("requests", 0) != wanted or (wanted and not resident.get("starts")):
+                raise ValueError("missing or inconsistent resident compiler evidence")
         if report["opt"] != int(task.name[1]):
             raise ValueError("wrong optimization level")
         if mode in ("merge", "light", "full"):
@@ -316,6 +337,8 @@ def verify(args, directory, lanes):
     timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
     timings["requested_jobs"] = getattr(args, "requested_jobs", args.jobs)
     timings["corpus_linker"] = args.linker or "default"
+    timings["resident"] = args.resident
+    timings["link_plan_requested"] = args.link_plan
     timings["planned_generations"] = {lane.name: 1 if lane.name == "selfbuild" else 3
                              for lane in lanes if lane.name in ("selfbuild", "units", "l5")}
     masks = lane_masks(lanes, args.jobs)
@@ -365,6 +388,8 @@ def verify(args, directory, lanes):
                 rc = standalone.main(list(map(str, cmd[2:])), slots=slots, timing_cpu=timing_cpu)
             else:
                 local = env
+                if task.name == "remaining_targets":
+                    local = dict(env, JOBS=str(task.jobs - 1))
                 if task.name == "l5":
                     workers = max(1, task.jobs - 2)
                     local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-workers)),
@@ -405,6 +430,11 @@ def verify(args, directory, lanes):
     return int(bool(failed))
 
 
+def overlap_build(args):
+    # Keep release ordering intact. Tiny budgets are better used serially.
+    return args.mode == "merge" and not args.no_build and args.jobs >= 12
+
+
 def build_targets(mode):
     # Do not cross-compile optional Windows runtimes for local iterations.
     if mode in ("dev", "case", "micro", "fixedpoint"):
@@ -427,7 +457,7 @@ def main(argv):
     lanes = list(tasks(args, directory))
     print(f"Native gate: {args.mode}; build={directory}; jobs={args.jobs}", flush=True)
     build_cmd = ["cmake", "--build", directory, "-j", str(args.jobs)]
-    targets = build_targets(args.mode)
+    targets = ["native_checks"] if overlap_build(args) else build_targets(args.mode)
     if targets:
         build_cmd += ["--target", *targets]
     if args.plan:

@@ -318,6 +318,17 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
         if linker != "lld" or cli_cc_flags().find("-fuse-ld=") >= 0:
             cli_err("PYADAMAS_LINKER expects lld and no conflicting -fuse-ld flag")
             return 2
+        # An isolated corpus package can preflight the plain GCC/LLD link
+        # once. Runtime, user objects and output always belong to this build.
+        plan: str = cli_env("PYADAMAS_LINK_PLAN")
+        if (plan != "" and asan == 0 and len(CABI_LINKS) == 0 and
+                cli_env("PYADAMAS_CC") == "" and cli_cc_flags() == ""):
+            direct: str = ("ld.lld -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
+                           ob + " " + cli_shq(rt) + " " + cli_shq("@" + plan + "/post"))
+            if os.system(direct) != 0:
+                cli_err("link failed" + CLI_NL + "       command: " + direct)
+                return 1
+            return 0
         # Current rt_personality bounds its reverse TType lookup by the
         # function start. LLD normally puts the LSDA before text; place the
         # read-only exception table after text, as in the GNU default layout.
