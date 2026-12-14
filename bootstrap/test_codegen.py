@@ -223,6 +223,16 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(ref, self.generate(2))
         self.assertEqual(ref, self.generate(2, extra={"PYADAMAS_IR_HANDOFF":"0"}))
 
+        # Rotation can reorder blocks without updating .number; compare
+        # the existing integer loop against canonical text numbering.
+        self.src = build.ROOT / "tests/run/293_intloop.py"
+        flags = ("--opt-level=2",)
+        expected, _ = self.generate(1, parallel=False, flags=flags)
+        self.out.with_suffix(".s.ir").unlink()
+        direct, ir = self.generate(1, parallel=False, flags=flags, extra={"CANON_IR_TEXT":"0"})
+        self.assertIsNone(ir)
+        self.assertTrue(direct == expected, "O2 memory and text handoff differ")
+
     def test_hidden_index_in_class_bodies(self):
         self.src.write_text((build.ROOT / "tests/run/40_mro_super.py").read_text())
         self.assertEqual(self.generate(1, parallel=False), self.generate(3))

@@ -200,9 +200,9 @@ def opt_pipe_run(m: IRModule, plan: list[str], report: int) -> list[int]:
         name: str = plan[i]
         if ir_pass_registered(name) == 0:
             raise ValueError("opt_pipe: pass not registered: " + name)
-        before: int = opt_pipe_insts(m)
+        before: int = opt_pipe_insts(m) if report == 1 else 0
         r: list[int] = ir_run_pass(m, name)
-        after: int = opt_pipe_insts(m)
+        after: int = opt_pipe_insts(m) if report == 1 else 0
         ch: int = 0
         if len(r) > 0:
             ch = r[len(r) - 1]

@@ -1025,6 +1025,8 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     lower_sync_opt_level()  # R61 M2：OPT_CFG[3] → lowering 档位（--opt=pipe 等，须在 lower 前）
     ir_handoff_begin()  # R68/R69：PYADAMAS_IR_HANDOFF/CANON_IR_TEXT → 交接与 .ir 落盘决策（每次重设；默认交接开）
     irtxt: str = pc_lower_module(mod, srcpath, src)
+    irtxt = irf_finish_lower(irtxt)
+    optimized: list[IRModule] = []
     if OPT_CFG[0] != "":
         # R57 T-OPT：把 lower 的每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers
         # 交给 IR 框架（ir_optmeta.py）：新 vreg 编号从 C++ fn.vreg_ty.size() 起；
@@ -1032,7 +1034,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         # R61：env_slot/cells（闭包形态，can_inline/rewrite_direct_calls 判据）同机制交接。
         ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes(), lower_env_slots(), lower_cell_flags())
         INL_OBSERVABLE_FRAMES[0] = 1 if lg_on() == 1 and irtxt.find("pa_exc_info(") >= 0 else 0
-        irtxt = opt_apply(irtxt, OPT_CFG[0])
+        irtxt = irf_optimize(irtxt, optimized)
     irpath: str = outpath + ".ir"
     if canon_ir_text_on() == 1:  # R68：CANON_IR_TEXT=0 时生产路径不落 .ir（默认 1 保契约）
         fi = open(irpath, "w")
@@ -1040,7 +1042,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         fi.close()
     t2: float = time.perf_counter()
     # R59 T-SPEED：IR 文本快加载/源文本快扫在 pc_irfast.py（PC_IRFAST_ON=0 回退旧路径；.ir 仍照写）
-    m: Module = ir_handoff_take(irtxt, irpath)  # R68：交接开时由 lower 池直构；否则等价旧路径
+    m: Module = ir_handoff_take(irtxt, irpath, optimized)
     # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
     m.bigs = lower_big_pool()
     # R46：IR dump 不含 imports 表，由 lower 的 pymod 管线在进程内交出

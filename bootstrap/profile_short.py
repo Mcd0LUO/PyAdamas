@@ -89,6 +89,13 @@ def instrument(tasks):
             elif line.strip() and not line.startswith((" ", "#")):
                 current = ""
             body = line.strip()
+            # Production skips diagnostic counting unless the pass log was
+            # requested. Count in the isolated probe even without a log.
+            if current == "opt_pipe_run" and body.endswith(" if report == 1 else 0"):
+                stripped = body.removesuffix(" if report == 1 else 0")
+                if stripped in PASS_MARKS:
+                    line = line.replace(body, stripped)
+                    body = stripped
             if current == "opt_pipe_run" and body in PASS_MARKS:
                 counts[body] += 1
                 lines.append("        " + PASS_MARKS[body] + "\n")

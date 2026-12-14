@@ -162,8 +162,11 @@ def ir_handoff_begin() -> None:
     h: int = 0
     if PC_IRFAST_ON == 1 and ir_handoff_on() == 1 and OPT_CFG[0] == "":
         h = 1
+    if (PC_IRFAST_ON == 1 and ir_handoff_on() == 1 and OPT_CFG[0] == "pipe" and
+            canon_ir_text_on() == 0):
+        h = 2
     HANDOFF_MODE[0] = h
-    if h == 1 and canon_ir_text_on() == 0:
+    if h != 0 and canon_ir_text_on() == 0:
         lower_handoff_set(1)
     else:
         lower_handoff_set(0)
@@ -1013,7 +1016,105 @@ def irf_from_lower(im: IrMod) -> Module:
     return m
 
 
-def ir_handoff_take(irtxt: str, irpath: str) -> Module:
+# Only the canonical O2 pipeline can bypass both text boundaries. Keep the
+# text path for explicit IR, pass chains and source-sensitive language gaps.
+def irf_opt_input(im: IrMod) -> IRModule:
+    m: IRModule = IRModule()
+    m.hdr_globals = len(im.globals_n)
+    i: int = 0
+    while i < m.hdr_globals:
+        m.globals.append(IRGlobal(im.globals_n[i], im.globals_t[i]))
+        i += 1
+    i = 0
+    while i < len(im.strings):
+        m.strings.append(IRString(im.strings[i], pool_pub_len(im, i)))
+        i += 1
+    for cl in CLASSES:
+        m.classes.append(IRClass(len(m.classes), cl.name, len(cl.fields), cl.vtable[:]))
+    for f in im.funcs:
+        params: list[IRParam] = []
+        i = 0
+        while i < len(f.params):
+            params.append(IRParam(f.params[i], f.param_ty[i]))
+            i += 1
+        blocks: list[IRBlock] = []
+        for b in f.blocks:
+            insts: list[IRInst] = []
+            for r in b.insts:
+                ins: IRInst = ir_parse_inst(r.text)
+                if r.dst >= 0:
+                    ins.typ = r.typ
+                if r.line > 0:
+                    ins.line = r.line
+                insts.append(ins)
+            blocks.append(IRBlock(len(blocks), b.name, insts))
+        m.funcs.append(IRFunc(len(m.funcs), f.label, f.ret, params, f.slot_ty[:], blocks))
+    ir_apply_opt_meta(m)
+    return m
+
+
+def irf_finish_lower(text: str) -> str:
+    # lang-gaps is determined during lowering, not at ir_handoff_begin.
+    # Its traceback guard must inspect the complete current module before
+    # inline decisions. Never consult the previous module's language mode.
+    if HANDOFF_MODE[0] == 2 and lg_on() == 1:
+        HANDOFF_MODE[0] = 0
+        return dump_ir(lower_irmod_pool())
+    return text
+
+
+def irf_optimize(text: str, result: list[IRModule]) -> str:
+    if HANDOFF_MODE[0] != 2:
+        return opt_apply(text, OPT_CFG[0])
+    m: IRModule = irf_opt_input(lower_irmod_pool())
+    strict: int = 1 if OPT_CFG[2] == "1" else 0
+    report: int = 1 if OPT_CFG[1] == "1" else 0
+    opt_pipe_run(m, opt_pipe_plan(strict), report)
+    ir_dbg_origin_record(m)
+    result.append(m)
+    return ""
+
+
+def irf_opt_output(ir: IRModule) -> Module:
+    names: list[str] = []
+    types: list[str] = []
+    strings: list[str] = []
+    pubs: list[int] = []
+    funcs: list[Func] = []
+    for g in ir.globals:
+        names.append(g.name)
+        types.append(irf_join_toks(g.ty))
+    for s in ir.strings:
+        strings.append(s.text)
+        pubs.append(s.pub)
+    for f in ir.funcs:
+        params: list[Param] = []
+        for p in f.params:
+            params.append(Param(p.slot, p.ty))
+        blocks: list[Block] = []
+        for b in f.blocks:
+            insts: list[Inst] = []
+            for ins in b.insts:
+                ty: str = ins.typ if ins.dst >= 0 else ""
+                insts.append(irf_inst(ir_inst_render(ins), ty, ins.line))
+            # Layout and rotations can leave stale .number fields. The
+            # canonical emitter always numbers blocks and functions by order.
+            blocks.append(Block(len(blocks), b.name, insts))
+        funcs.append(Func(len(funcs), f.label, f.ret, params, f.slot_tys[:], blocks))
+    m: Module = Module(names, strings, pubs, funcs)
+    m.type_tags = lower_type_tags()
+    ASM_TYPE_TAGS[0] = m.type_tags
+    m.global_tys = types
+    for c in ir.classes:
+        m.cls_names.append(c.name)
+        m.cls_nfields.append(c.nfields)
+        m.cls_vtables.append(c.vtable[:])
+    return m
+
+
+def ir_handoff_take(irtxt: str, irpath: str, optimized: list[IRModule]) -> Module:
+    if HANDOFF_MODE[0] == 2:
+        return irf_opt_output(optimized[0])
     # canonical 的 IR 交接点：1 = 从 lower 池直构 Module；0 = 文本快加载（旧路径回退旧解析）。
     if HANDOFF_MODE[0] == 1:
         return irf_module_header(lower_irmod_pool())

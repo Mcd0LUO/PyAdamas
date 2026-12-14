@@ -280,6 +280,8 @@ def cli_assemble(sp: str, op: str) -> int:
         cmd: str = cli_cc_cmd() + " -c -o " + cli_shq(op) + " " + cli_shq(sp) + flags
     else:
         cmd = cli_as_cmd() + " --64 -c -o " + cli_shq(op) + " " + cli_shq(sp)
+        if cli_env("PYADAMAS_AS") == "":
+            cmd = "exec " + cmd
     w: int = os.system(cmd)
     if w != 0:
         cli_err("assembler failed" + CLI_NL + "       command: " + cmd)
@@ -323,7 +325,7 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int, td: str) -> int:
         plan: str = cli_env("PYADAMAS_LINK_PLAN")
         if (plan != "" and asan == 0 and len(CABI_LINKS) == 0 and
                 cli_env("PYADAMAS_CC") == "" and cli_cc_flags() == ""):
-            direct: str = ("ld.lld -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
+            direct: str = ("exec ld.lld -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
                            ob + " " + cli_shq(rt) + " " + cli_shq("@" + plan + "/post"))
             if os.system(direct) != 0:
                 cli_err("link failed" + CLI_NL + "       command: " + direct)
