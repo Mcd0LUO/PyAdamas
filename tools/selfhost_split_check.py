@@ -582,7 +582,9 @@ POST_SPLIT_EDITS = {
                "R89: 生成器委托与捕获、方法绑定、结构体、类型收窄和原生调用",
                "447992b06cc7e9ae",
                "R89 全覆盖：布局与回调、装饰器、模块类、闭包与异常",
-               "741269fe97aac51d"),
+               "741269fe97aac51d",
+               "R90: 按模块维护函数首项与重名计数索引",
+               "5e2a0a45e8db9ca3"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -858,7 +860,9 @@ POST_SPLIT_EDITS = {
                "R89: 布局字段寻址、动态 C 调用、生成器及模板接口",
                "db432bef0785685e",
                "R89 全覆盖：结构体按值调用、指针、回调桥及虚方法槽",
-               "c52a972cc1e6faf4"),
+               "c52a972cc1e6faf4",
+               "R90: 调试行记录按函数顺序线性发射",
+               "70d3fb2eb39a913e"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

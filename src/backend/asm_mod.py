@@ -231,25 +231,27 @@ def emit_module(m: Module) -> list[str]:
     emit(st, q(".Ldbg_entries"))
     emit(st, q(str(2 * len(m.funcs) + len(st.rec_line))))
     emit(st, ".Ldbg_entries:")
+    # emit_func appends debug records in function order. Consume each exactly once.
+    ri: int = 0
     fi: int = 0
     while fi < len(m.funcs):
         emit(st, q(".LdbgStart" + str(fi)))
         emit(st, q(".Lfnname" + str(fi)))
         emit(st, "\t.long 0")
         emit(st, "\t.long 0")
-        ri: int = 0
-        while ri < len(st.rec_fn):
-            if st.rec_fn[ri] == fi:
-                emit(st, q(st.rec_label[ri]))
-                emit(st, q(".Lfnname" + str(st.rec_origin[ri])))
-                emit(st, "\t.long " + str(st.rec_line[ri]))
-                emit(st, "\t.long 0")
+        while ri < len(st.rec_fn) and st.rec_fn[ri] == fi:
+            emit(st, q(st.rec_label[ri]))
+            emit(st, q(".Lfnname" + str(st.rec_origin[ri])))
+            emit(st, "\t.long " + str(st.rec_line[ri]))
+            emit(st, "\t.long 0")
             ri += 1
         emit(st, q(".LdbgEnd" + str(fi)))
         emit(st, "\t.quad 0")
         emit(st, "\t.long 0")
         emit(st, "\t.long 0")
         fi += 1
+    if ri != len(st.rec_fn):
+        unsup("out-of-order debug locations")
     # R73：入口 main / 被导入模块 init 包装器分派（两者都在 asm_mod.py；
     # 入口分支的发射文本与 R72 逐字节相同）。
     if mod_is_entry() == 1:

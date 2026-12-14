@@ -20,25 +20,38 @@ OBJ_DIR=${OBJ_DIR:-$ROOT/build/lead/win64_rt}
 OUT=${OUT:-$ROOT/build/lead/rt_win64_full.a}
 AR=${AR:-x86_64-w64-mingw32-ar}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 8)}
-if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
+if [ "$JOBS" -gt 16 ]; then JOBS=16; fi
 mkdir -p "$OBJ_DIR"
 # 头文件时间戳：任何 runtime/*.h 比对象新都要重编（0.852：只比 .c 会让陈旧对象带上旧声明，
 # 例如 __thread 与普通全局混用 → mingw 链接 undefined reference）。
 NEWEST_H=""
+# Reuse MinGW's expensive Windows headers, not prebuilt objects. Only force
+# the prefix where the source already includes it as its first directive.
+PCH="$OBJ_DIR/runtime-prefix.h"
+printf '#include "rt_internal.h"\n' > "$PCH"
+run_cc -O2 -I"$SRC_DIR" -I"$SRC_DIR/win_shim" -x c-header -o "$PCH.gch" "$PCH"
+export PCH
 compile_one() {
     local src=$1
     local name obj
     name=$(basename "$src" .c)
     obj="$OBJ_DIR/$name.o"
     if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && { [ -z "$NEWEST_H" ] || [ "$obj" -nt "$NEWEST_H" ]; }; then return 0; fi
-    run_cc -O2 -I"$SRC_DIR" -I"$SRC_DIR/win_shim" -c "$src" -o "$obj"
+    local line prefix=()
+    while IFS= read -r line; do
+        if [[ $line == *'#'* ]]; then
+            if [[ $line == '#include "rt_internal.h"' ]]; then prefix=(-include "$PCH"); fi
+            break
+        fi
+    done < "$src"
+    run_cc -O2 -I"$SRC_DIR" -I"$SRC_DIR/win_shim" "${prefix[@]}" -c "$src" -o "$obj"
 }
 NEWEST_H=$(find "$SRC_DIR" "$SRC_DIR/win_shim" -name "*.h" -printf "%T@ %p\n" 2>/dev/null | sort -rn | head -1 | cut -d" " -f2-)
 export -f compile_one run_cc
 export CC LAUNCHER SRC_DIR OBJ_DIR NEWEST_H
-find "$SRC_DIR" -maxdepth 1 -name '*.c' -print0 | xargs -0 -P "$JOBS" -I{} bash -c 'compile_one "$@"' _ {}
-# POSIX 兼容垫片（lstat/uname/getuid/urandom/opendir）单独编成一个对象。
-run_cc -O2 -I"$SRC_DIR" -I"$SRC_DIR/win_shim" -c "$SRC_DIR/win_shim/win_shim.c" -o "$OBJ_DIR/win_shim.o"
+# Start expensive translation units and the compatibility shim in the same pool.
+printf '%s\0' "$SRC_DIR"/*.c "$SRC_DIR/win_shim/win_shim.c" |
+    xargs -0 -P "$JOBS" -n1 bash -c 'compile_one "$1"' _
 objs=("$OBJ_DIR"/*.o)
 rm -f "$OUT"
 "$AR" rcs "$OUT" "${objs[@]}"

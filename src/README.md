@@ -7,4 +7,6 @@
 - `bash tests/check_size.sh`：验证文件覆盖、分片上限、历史声明次序和签名。
 - `bash bootstrap/bootstrap.sh`：用固定种子构建；此后使用 `cmake --build build/native`。
 
-迁移前的分片记录见 `git show selfhost-r89:selfhost/README.md`，原 C++ 版本见 `git show cpp-final:src/main.cpp`。迁移没有改变编译器语言语义，目前仍拼合为一个 L5 编译单元，尚非独立模块增量编译。
+迁移前的分片记录见 `git show selfhost-r89:selfhost/README.md`，原 C++ 版本见 `git show cpp-final:src/main.cpp`。
+
+R90 默认引导按完整函数和共享类接口构建对象，不再把单一 L5 文件作为唯一编译输入。源码顺序和逻辑作用域仍来自同一份清单。新编译器辅助函数需要标注签名；实例字段请在类体或构造器中显式声明。串行参考路径与固定点仍验证完整 L5，详见 [分区自编](../docs/arch/194-r90-compiler-units.md)。

@@ -54,31 +54,81 @@ def splice(work, env):
     return work / "amal/L5_full.py"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--seed", type=Path, default=BOOT / seed_info()["seed_file"])
-    args = parser.parse_args()
-    build = args.build_dir.resolve()
-    if not (build / "rt.o").is_file():
-        raise SystemExit("Missing rt.o; build the pyadamas_rt target first")
-    env = environment(build)
+def serial(build, source_seed, env):
+    """One original translation unit, selected explicitly for reference tests."""
     env["PYADAMAS_TRAIN_SPLICE_CACHE"] = str(build / "bootstrap/cache")
     start = time.monotonic()
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         seed = Path(tmp) / "seed"
-        unpack(args.seed, seed)
+        unpack(source_seed, seed)
         source = splice(build / "bootstrap", env)
         candidate = Path(tmp) / "pyadamas"
         compiled = time.monotonic()
         subprocess.run([seed, "build", "-O0", "-o", candidate, source], cwd=ROOT, env=env, check=True)
         subprocess.run([candidate, "--version"], cwd=ROOT, env=env, check=True)
         candidate.replace(build / "pyadamas")
-    stats = {"prepare_seconds": compiled - start, "compiler_seconds": time.monotonic() - compiled,
-             "seed_sha256": seed_info()["seed_sha256"],
-             "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-             "binary_sha256": hashlib.sha256((build / "pyadamas").read_bytes()).hexdigest()}
-    (build / "bootstrap/build.json").write_text(json.dumps(stats, indent=2) + "\n")
+    return {"mode": "serial", "prepare_seconds": compiled - start,
+            "compiler_seconds": time.monotonic() - compiled,
+            "seed_sha256": seed_info()["seed_sha256"],
+            "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+
+
+def worker_limit():
+    # The root, pool and large dispatchers need more memory than ordinary units.
+    available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    try:
+        cg = Path("/sys/fs/cgroup")
+        free = int((cg / "memory.max").read_text()) - int((cg / "memory.current").read_text())
+        available = min(available, free)
+    except (OSError, ValueError):
+        pass
+    return max(1, min(19, len(os.sched_getaffinity(0)), (available - 2**31) // (800 << 20)))
+
+
+def main():
+    import parallel
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, required=True)
+    parser.add_argument("--seed", type=Path, default=BOOT / seed_info()["seed_file"])
+    parser.add_argument("--phase", choices=("objects", "link", "all", "serial"), default="all")
+    parser.add_argument("--jobs", type=int, default=0, help="concurrent compiler workers; 0 = automatic")
+    parser.add_argument("--cc", default="cc")
+    args = parser.parse_args()
+    if not 0 <= args.jobs <= 19:
+        parser.error("--jobs must be between 0 and 19")
+    build = args.build_dir.resolve()
+    work = build / "bootstrap"
+    work.mkdir(exist_ok=True, parents=True)
+    if args.phase != "objects" and not (build / "rt.o").is_file():
+        raise SystemExit("Missing rt.o; build the pyadamas_rt target first")
+    env = environment(build)
+    manifest = work / "objects.json"
+    if args.phase == "serial":
+        stats = serial(build, args.seed, env)
+    else:
+        if args.phase != "link":
+            start = time.monotonic()
+            with tempfile.TemporaryDirectory(dir=build) as tmp:
+                seed = Path(tmp) / "seed"
+                unpack(args.seed, seed)
+                ready = time.monotonic()
+                record = parallel.generate(build, seed, seed_info()["seed_sha256"],
+                                           args.jobs or worker_limit(), 18, env)
+            record["unpack_seconds"] = ready - start
+            parallel.write_atomic(manifest, json.dumps(record, indent=2) + "\n")
+            print(f"native objects: {record['hits']}/{len(record['units'])} cached, "
+                  f"{record['jobs']} workers, {time.monotonic()-start:.2f}s")
+            if args.phase == "objects":
+                return
+        start = time.monotonic()
+        record = json.loads(manifest.read_bytes())
+        if record["seed_sha256"] != seed_info()["seed_sha256"]:
+            raise SystemExit("incompatible object seed")
+        parallel.link(build, record, env, args.cc)
+        stats = {k:v for k,v in record.items() if k != "units"}
+        stats.update(mode="partitioned", link_seconds=time.monotonic()-start, units=len(record["units"]))
+    stats["binary_sha256"] = parallel.sha(build / "pyadamas")
+    parallel.write_atomic(work / "build.json", json.dumps(stats, indent=2) + "\n")
     print(json.dumps(stats))
 
 

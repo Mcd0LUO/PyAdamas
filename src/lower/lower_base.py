@@ -935,6 +935,10 @@ class IrMod:
         self.srcpath: str = srcpath
         self.cur_line: int = 0
         self.fn_names: list[str] = []     # 顶层函数名（按 fidx-1 索引）
+        # Grow the per-module index lazily: imports may append hidden functions.
+        self.fn_indexed: int = 0
+        self.fn_first: dict[str, int] = {}
+        self.fn_counts: dict[str, int] = {}
         self.fn_params: list[list[str]] = []
         self.fn_rets: list[str] = []
         # R60：调用点静态返回类型快照（stage0 typecheck 第一阶段口径；生成器

@@ -49,6 +49,7 @@
 | [R83 默认多模块链接](arch/185-r83-checked-modules.md) | 逐模块等价检查、隔离缓存、默认接管与回退诊断 | `tools/pyadamas_selfhost.sh` `tools/selfhost_switch_verify.py` |
 | [R84 完整入口与优化档](arch/186-r84-closure-entry.md) | 闭包入口逐字节核验、模块方法分派、带标签列表追加、增量自动摘要 | `tools/selfhost_delta.py` `tools/pyadamas_selfhost.sh` |
 | [R85 自举构建与行为验收](arch/187-r85-behavior.md) | 默认单次构建、可选严格对拍、运行结果对照、独立覆盖 | `tools/pyadamas_selfhost.sh` `tools/selfhost_switch_verify.py` |
+| [R90 分区自编与等待成本](arch/194-r90-compiler-units.md) | 冷启动、接口分区、缓存失效、串行对照和完整性验收。 |
 | [原生编译器交接与开发成本](arch/193-native-handoff.md) | C++ 归档、固定种子离线构建、测试与性能复现。 |
 | [R89 原生全覆盖](arch/192-r89-full-native.md) | 两档原生和独立包装器均为 791/791；在 732 项基础上新增 59 项，零退化，冷自举验证通过。 |
 | [R89 原生覆盖与固定点](arch/191-r89-native.md) | R88 禁回退自编，两档独立 732/791（+39，−0）；生成器、闭包、结构体、动态库和方法装饰；冷固定点复验。 |

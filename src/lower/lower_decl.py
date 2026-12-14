@@ -479,30 +479,31 @@ def fn_pnames_of(m: IrMod, fi: int) -> list[str]:
     # R62 T-COV B12：函数 ABI 形参名（按 fn_nodes 现算，不占 IrMod 字段）。
     return abi_param_names(m.fn_nodes[fi - 1])
 # ── 顶层函数表 ──────────────────────────────────────────────────────
+def fn_index_update(m: IrMod) -> None:
+    # fn_names is append-only. Preserve one-based first occurrence and duplicates.
+    while m.fn_indexed < len(m.fn_names):
+        nm: str = m.fn_names[m.fn_indexed]
+        m.fn_indexed += 1
+        count: int = m.fn_counts.get(nm, 0)
+        if count == 0:
+            m.fn_first[nm] = m.fn_indexed
+        m.fn_counts[nm] = count + 1
+
+
 def fn_find(m: IrMod, name: str) -> int:
-    i: int = 0
-    while i < len(m.fn_names):
-        if m.fn_names[i] == name:
-            return i + 1
-        i += 1
-    return -1
+    fn_index_update(m)
+    return m.fn_first.get(name, -1)
 
 
 def fn_name_count(m: IrMod, name: str) -> int:
-    # 同名 def 的个数（不同作用域/分支允许重名；>1 时绑定不是单一已知目标）。
-    n: int = 0
-    i: int = 0
-    while i < len(m.fn_names):
-        if m.fn_names[i] == name:
-            n += 1
-        i += 1
-    return n
+    fn_index_update(m)
+    return m.fn_counts.get(name, 0)
 
 
 def fn_find_at(m: IrMod, name: str, idx: int) -> int:
-    # R56 T-COV-2：按「名字 + 预期函数下标」找函数表项。嵌套 def 允许不同作用域
-    # 重名（pick_2/pick_3），编译顺序（= m.funcs 当前长度）唯一确定是哪一项。
-    i: int = 0
+    i: int = fn_find(m, name) - 1
+    if i < 0:
+        return -1
     while i < len(m.fn_names):
         if m.fn_names[i] == name and m.fn_expected[i] == idx:
             return i + 1

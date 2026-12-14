@@ -39,6 +39,54 @@ else()
   set(PYADAMAS_RT_WERROR "")
 endif()
 
+# The pinned seed is a native program; this project never enables CXX.
+set(PYADAMAS_SEED "" CACHE FILEPATH "Explicit offline R89 compiler (checked against bootstrap/seed.lock)")
+if(PYADAMAS_SEED)
+    set(seed_input "${PYADAMAS_SEED}")
+else()
+    set(seed_input "${CMAKE_SOURCE_DIR}/bootstrap/seeds/linux-x86_64.xz")
+endif()
+file(GLOB_RECURSE compiler_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.py")
+set(bootstrap "${CMAKE_SOURCE_DIR}/bootstrap/build.py")
+set(binary "${CMAKE_BINARY_DIR}/pyadamas")
+option(PYADAMAS_SERIAL_BOOTSTRAP "Use the original whole-program reference build" OFF)
+set(PYADAMAS_BOOTSTRAP_JOBS 0 CACHE STRING "Concurrent seed processes (0: automatic, max 19)")
+set(bootstrap_deps ${compiler_sources} "${seed_input}" "${bootstrap}"
+    bootstrap/units.py bootstrap/parallel.py bootstrap/objects.py bootstrap/seed.lock
+    tools/compiler_layout.py tools/selfhost_manifest.py tools/selfhost_splice.py)
+set(bootstrap_cmd "${Python3_EXECUTABLE}" "${bootstrap}" --build-dir "${CMAKE_BINARY_DIR}"
+    --seed "${seed_input}" --cc "${CMAKE_C_COMPILER}")
+if(PYADAMAS_SERIAL_BOOTSTRAP)
+    set(phase serial)
+else()
+    # The assembler needs the seed, not rt.o. Build C and bootstrap units in parallel.
+    set(objects "${CMAKE_BINARY_DIR}/bootstrap/objects.json")
+    # Let Ninja notice removed cache members, even if the manifest survived.
+    set(unit_outputs "")
+    foreach(i RANGE 0 18)
+        string(CONCAT padded "00" "${i}")
+        string(LENGTH "${padded}" width)
+        math(EXPR first "${width} - 3")
+        string(SUBSTRING "${padded}" ${first} 3 id)
+        set(unit "${CMAKE_BINARY_DIR}/bootstrap/objects/unit-${id}")
+        list(APPEND unit_outputs "${unit}/code.o" "${unit}/record.json" "${unit}/unit-${id}.py")
+    endforeach()
+    add_custom_command(
+        OUTPUT "${objects}"
+        BYPRODUCTS ${unit_outputs}
+        COMMAND ${bootstrap_cmd} --phase objects --jobs "${PYADAMAS_BOOTSTRAP_JOBS}"
+        DEPENDS ${bootstrap_deps}
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Compiling native bootstrap units"
+        VERBATIM)
+    set(bootstrap_deps "${objects}")
+    set(phase link)
+    # Give the longest task a head start instead of queueing behind all rt_*.o.
+    add_custom_target(bootstrap_objects ALL DEPENDS "${objects}")
+endif()
+
+# Keep capacity for the compiler planner while the runtime objects are queued.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS pyadamas_runtime=7)
 set(PYADAMAS_RT_PARTS core exc eh gen async task fd agen str list dict slice class math complex buffer format file random os subprocess time stdlib json re functools datetime deque hash debug personality diag cpy cffi vthread any lang big del templ net dyn)
 # add_custom_command 不会自动继承 CMAKE_<LANG>_COMPILER_LAUNCHER；
 # 手动把 ccache 之类的 launcher 接到运行时编译上（未设置时展开为空，行为不变）。
@@ -74,6 +122,7 @@ foreach(part ${PYADAMAS_RT_PARTS})
   # 照旧把这些段并进 .text/.data，功能零变化。
   add_custom_command(
     OUTPUT "${rt_obj}"
+    JOB_POOL pyadamas_runtime
     COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -O2 -Wall -Wextra ${PYADAMAS_RT_WERROR} ${rt_fp}
             ${PYADAMAS_RT_TLS} -ffunction-sections -fdata-sections ${rt_fortify}
             -I "${CMAKE_SOURCE_DIR}/runtime"
@@ -209,26 +258,15 @@ if(PYADAMAS_RT_VARIANTS_ALL)
     add_custom_target(runtime_variants ALL DEPENDS pyadamas_rt_debug pyadamas_rt_asan)
 endif()
 
-# The pinned seed is a native program; this project never enables CXX.
-set(PYADAMAS_SEED "" CACHE FILEPATH "Explicit offline R89 compiler (checked against bootstrap/seed.lock)")
-if(PYADAMAS_SEED)
-    set(seed_input "${PYADAMAS_SEED}")
-else()
-    set(seed_input "${CMAKE_SOURCE_DIR}/bootstrap/seeds/linux-x86_64.xz")
-endif()
-file(GLOB_RECURSE compiler_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.py")
-set(bootstrap "${CMAKE_SOURCE_DIR}/bootstrap/build.py")
-set(binary "${CMAKE_BINARY_DIR}/pyadamas")
 add_custom_command(
     OUTPUT "${binary}"
-    COMMAND "${Python3_EXECUTABLE}" "${bootstrap}" --build-dir "${CMAKE_BINARY_DIR}" --seed "${seed_input}"
-    DEPENDS ${compiler_sources} "${PYADAMAS_RT_OBJ}" "${seed_input}" "${bootstrap}"
-            bootstrap/seed.lock tools/compiler_layout.py tools/selfhost_manifest.py tools/selfhost_splice.py
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/bootstrap/build.json"
+    COMMAND ${bootstrap_cmd} --phase "${phase}"
+    DEPENDS ${bootstrap_deps} "${PYADAMAS_RT_OBJ}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building pyadamas with pinned native seed"
+    COMMENT "Building native pyadamas (${phase})"
     VERBATIM)
 add_custom_target(compiler ALL DEPENDS "${binary}")
-add_dependencies(compiler pyadamas_rt)
 install(PROGRAMS "${binary}" DESTINATION bin)
 install(FILES "${PYADAMAS_RT_OBJ}" DESTINATION bin)
 install(DIRECTORY stdlib DESTINATION lib/pyadamas PATTERN "__pycache__" EXCLUDE)

@@ -1115,6 +1115,12 @@ def dedupe_shadowed_tops(text, files, parts, where):
     加载期被读到，条件 2 排除了这种情况，故删除不改变任何可观察行为。"""
     owners = _line_owners(files, parts)
     tree = ast.parse(text)
+    dropped = shadowed_bindings(tree, owners, where)
+    return _drop_shadowed(text, tree, dropped, where)
+
+
+def shadowed_bindings(tree, owners, where):
+    """Validate load-time safety once; share it with the native object planner."""
     grouped = collections.OrderedDict()
     for name, node, kind in top_binding_nodes(tree):
         grouped.setdefault(name, []).append((node, kind))
@@ -1165,6 +1171,10 @@ def dedupe_shadowed_tops(text, files, parts, where):
                     rec["literal_diff"] = sorted(
                         _constants(loser) ^ _constants(winner))[:6]
             dropped.append((loser, rec))
+    return dropped
+
+
+def _drop_shadowed(text, tree, dropped, where):
     if not dropped:
         return text, []
     drop_lines = set()

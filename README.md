@@ -48,6 +48,8 @@ ctest --test-dir build/native --output-on-failure
 
 也可用 `cmake --preset dev && cmake --build --preset dev`。默认 `dev` 产物在 `build/native/`，`release` 在 `build/native-release/`。已有构建更新用 `cmake --build build/native`，不要在旧 C++ 构建目录上重配。种子的来源和验证方法见 [bootstrap](bootstrap/README.md)。
 
+默认构建已启用 [R90 分区自编](docs/arch/194-r90-compiler-units.md)。普通函数体修改只会重编受影响的单元；需要比对时可在另一个构建目录使用 `-DPYADAMAS_SERIAL_BOOTSTRAP=ON`。
+
 ## 用法
 
 ```bash
