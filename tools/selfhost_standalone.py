@@ -7,7 +7,8 @@ cases separately; --require-all also fails on every coverage gap.
 """
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
 import hashlib
 import json
 import os
@@ -252,6 +253,40 @@ REQUIRED = (
 )
 
 
+# Fast feedback is explicit and cannot be combined with the coverage census.
+MICRO = ("190_nonneg_divmod.py", "231_float_dict.py", "40_mro_super.py",
+         "63_bytes.py", "callable_lambda_infer.py", "122_gen_throw.py")
+SMOKE = MICRO + ("295_intloop_thread.py", "331_type_tags_rc.py", "42_match_corners.py",
+                 "499_dunder_dispatch.py", "func_type_arrow.py", "54_stdlib.py",
+                 "257_dynattr_cross.py", "match_literal_edges.py")
+
+
+def select_cases(full=False, subset=None, names=()):
+    if sum(map(bool, (full, subset, names))) > 1:
+        raise ValueError("full coverage and subsets are mutually exclusive")
+    if names:
+        available = {p.name: p for p in [*CORPUS.glob("*.py"), *EXTRA]}
+        missing = set(names) - available.keys()
+        if missing:
+            raise ValueError(f"unknown test programs: {sorted(missing)}")
+        return [available[name] for name in dict.fromkeys(names)]
+    if subset:
+        chosen = MICRO if subset == "micro" else SMOKE
+        return [CORPUS / name for name in chosen] + ([] if subset == "micro" else list(EXTRA))
+    cases = [CORPUS / name for name in REQUIRED] + list(EXTRA)
+    if full:
+        cases += sorted(f for f in CORPUS.glob("*.py") if f.name not in REQUIRED)
+        if len(cases) - len(EXTRA) < 791:
+            raise ValueError("incomplete tests/run corpus (R89 requires at least 791 programs)")
+    return cases
+
+
+def cost(src):
+    # Imports expand the compilation graph. Start these and large inputs early.
+    data = src.read_bytes()
+    return len(data) + 4096 * data.count(b"import ")
+
+
 def guard_inputs():
     yield from (Path(__file__), Path(matrix.__file__), WRAPPER, *EXTRA)
     yield from (CORPUS / name for name in REQUIRED)
@@ -378,7 +413,7 @@ def check_case(src, opt, package, env, stage0):
     return result
 
 
-def main():
+def main(argv=None, *, slots=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--seed", type=Path)
     ap.add_argument("--rt-o", type=Path)
@@ -389,7 +424,9 @@ def main():
     ap.add_argument("--all", action="store_true", help="include full tests/run coverage census")
     ap.add_argument("--require-all", action="store_true", help="fail on unsupported tests/run cases too")
     ap.add_argument("--fingerprint", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--subset", choices=("micro", "smoke"))
+    ap.add_argument("--case", action="append", default=[])
+    args = ap.parse_args(argv)
     if args.fingerprint:
         print(fingerprint())
         return 0
@@ -397,30 +434,42 @@ def main():
         ap.error("need --seed, --rt-o and positive --jobs")
     full = args.all or args.require_all
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    cases = [CORPUS / name for name in REQUIRED] + list(EXTRA)
-    if full:
-        cases += sorted(f for f in CORPUS.glob("*.py") if f.name not in REQUIRED)
-        if len(cases) - len(EXTRA) < 791:
-            ap.error("incomplete tests/run corpus (R89 requires at least 791 programs)")
+    try:
+        cases = select_cases(full, args.subset, args.case)
+    except ValueError as exc:
+        ap.error(str(exc))
     ref = args.stage0.resolve() if full and args.stage0 else None
-    rows, failures = [], 0
+    failures = 0
     with tempfile.TemporaryDirectory(prefix="pa-independent-") as td:
         pkg = Path(td).resolve()
         env = install(pkg, args.seed, args.rt_o)
         def check(src):
-            return check_case(src, args.opt, pkg, env, ref)
+            if slots is not None:
+                slots.acquire()
+            try:
+                started = time.monotonic()
+                row = check_case(src, args.opt, pkg, env, ref)
+                row["seconds"] = time.monotonic() - started
+                return row
+            finally:
+                if slots is not None:
+                    slots.release()
+        completed = {}
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for src, row in zip(cases, pool.map(check, cases)):
-                rows.append(row)
+            pending = {pool.submit(check, src): src for src in sorted(cases, key=cost, reverse=True)}
+            for future in as_completed(pending):
+                src, row = pending[future], future.result()
+                completed[src] = row
                 for lane in ("standalone", "native", "pipe", "reference"):
                     if lane not in row or row[lane]["state"] == "ok":
                         continue
                     entry = row[lane]
-                    if (not args.require_all and src.name not in REQUIRED and src not in EXTRA
+                    if (args.all and not args.require_all and src.name not in REQUIRED and src not in EXTRA
                             and lane != "reference" and entry["state"] in ("reject", "module_reject")):
                         continue
                     failures += 1
                     print(f"FAIL {src.name} {lane} {entry['state']} rc={entry['rc']} {entry['detail']}", flush=True)
+    rows = [completed[src] for src in cases]
     report = dict(opt=args.opt, cases=rows, failures=failures, fingerprint=fingerprint(),
                   seed_sha256=hashlib.sha256(args.seed.read_bytes()).hexdigest(),
                   rt_sha256=hashlib.sha256(args.rt_o.read_bytes()).hexdigest())
@@ -428,9 +477,9 @@ def main():
     for lane in ("native", "standalone"):
         counts = Counter(row[lane]["state"] for src, row in zip(cases, rows) if src.parent == CORPUS)
         report[lane] = counts
-        extra = ", ".join(f"{src.stem}={by_name[src.name][lane]['state']}" for src in EXTRA)
+        extra = ", ".join(f"{src.stem}={by_name[src.name][lane]['state']}" for src in EXTRA if src.name in by_name)
         print(f"{lane} -O{args.opt} tests/run={sum(counts.values())} {dict(counts)}; {extra}")
-    if args.opt == 2:
+    if args.opt == 2 and "295_intloop_thread.py" in by_name:
         print("pipe 295_intloop_thread=" + by_name["295_intloop_thread.py"]["pipe"]["state"])
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)

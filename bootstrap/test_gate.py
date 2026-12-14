@@ -1,0 +1,96 @@
+"""Gate invariants. No real corpus builds or compiler generations in these tests."""
+import contextlib
+from io import StringIO
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import gate
+import verify_units as proof
+
+
+class GateTests(unittest.TestCase):
+    def test_tiers(self):
+        st = gate.standalone
+        micro = set(st.select_cases(subset="micro"))
+        smoke = set(st.select_cases(subset="smoke"))
+        all_cases = st.select_cases(True)
+        self.assertTrue(micro < smoke < set(all_cases))
+        self.assertGreaterEqual(len(all_cases), 801)
+        self.assertEqual(len(all_cases), len(set(all_cases)))
+        with self.assertRaises(ValueError):
+            st.select_cases(True, "micro")
+        with self.assertRaises(ValueError):
+            st.select_cases(names=["../bad.py"])
+        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            gate.options(["--merge", "--full", "--case", "program.py"])
+
+    def test_no_silent_downgrade(self):
+        for opt in (["--merge"], ["--merge", "--full"], ["--both", "--full"]):
+            plan = {x.name:x for x in gate.tasks(gate.options(opt), Path("b"))}
+            for key in ("O0", "O2"):
+                self.assertIn("--require-all", plan[key].command)
+            self.assertIn("oracle", plan)
+            self.assertIn("--standalone", plan["l5"].command)
+            if "--full" in opt:
+                self.assertIn("--no-cache", plan["l5"].command)
+                self.assertIn("--full-equiv", plan["l5"].command)
+            if "--both" in opt:
+                self.assertIn("--full", plan["units"].command)
+
+    def test_schedule_low_capacity_and_failures(self):
+        for n in (1,2,4,12,48):
+            plan = list(gate.tasks(gate.options(["--jobs", str(n), "--both"]), Path("b")))
+            slots = threading.Semaphore(0)
+            def run(lane):
+                if not lane.jobs:
+                    self.assertTrue(slots.acquire(timeout=3))
+                    slots.release()
+                return lane.name == "l5"
+            completed = list(gate.schedule(plan, n, run, slots))
+            self.assertEqual(sorted(t.name for t,rc in completed), sorted(t.name for t in plan))
+            self.assertEqual([t.name for t,rc in completed if rc], ["l5"])
+
+    def test_full_stream_comparison(self):
+        with tempfile.TemporaryDirectory() as td:
+            a,b = Path(td)/"a",Path(td)/"b"
+            data = b"equal" * 220000
+            a.write_bytes(data)
+            b.write_bytes(data)
+            proof.require_same(a,b,"raw")
+            for wrong in (b"", data[:-1], data+b"x", data[:-1]+b"x"):
+                b.write_bytes(wrong)
+                with self.assertRaisesRegex(ValueError,"differs at byte"):
+                    proof.require_same(a,b,"raw")
+            a.write_bytes(b"")
+            b.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError,"empty"):
+                proof.require_same(a,b,"raw")
+
+    def test_untrusted_or_missing_reports(self):
+        lane = gate.Lane("O2", 1, ())
+        doc = dict(seed_sha256="c", rt_sha256="r", opt=2, failures=0, cases=[])
+        for change in (dict(seed_sha256="x"), dict(rt_sha256="x"), dict(failures=1), dict(opt=0), {}):
+            with self.assertRaises(ValueError):
+                gate.check_report(lane, {**doc, **change}, "c", "r", "merge")
+
+    def test_no_cache_or_missing_comparison(self):
+        lane = gate.Lane("l5", 1, ())
+        rows = [dict(name=p.stem, result="equal") for p in proof.examples(False)]
+        doc = dict(stage0_sha256="c", rt_o_sha256="r", verdict={"result":"verified"},
+                   fixedpoint=dict(p1_p2_equal=True,binaries_equal=True), standalone=dict(verified=1),
+                   equiv=dict(total=16,compared=16,diff=0,skip=0),tables={"equiv":rows},
+                   cache=dict(enabled=0,hit=0))
+        with patch.dict(os.environ, CHECKALL_FIXEDPOINT_FRESH="1"):
+            gate.check_report(lane,doc,"c","r","merge")
+            for change in (dict(cache=dict(enabled=0,hit=1)), dict(tables={"equiv":rows[:-1]}),
+                           dict(fixedpoint=dict(p1_p2_equal=False,binaries_equal=True))):
+                with self.assertRaises(ValueError):
+                    gate.check_report(lane,{**doc,**change},"c","r","merge")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,4 +21,6 @@ cmake --build build/native
 
 `CHECKALL_FIXEDPOINT_FRESH=1 bash tools/checkall.sh --merge` 执行实际运行、规范产物、失败路径以及无缓存自举。分片顺序检查需要 Git 历史；源代码快照能独立构建，但完整历史对拍应在完整克隆运行。`--stage0` 是旧脚本的参数名，此处传入的是新构建的原生二进制。
 
+日常开发可以用 `bash tools/checkall.sh --micro` 或 `--case 文件名.py` 快速定位问题；它们不代表完整验收。轮末 `bash tools/checkall.sh --merge --full --both` 同时要求单体与分区冷固定点。详见 [原生验收与计时口径](../docs/arch/195-r91-acceptance.md)。
+
 要升级种子，先用现有种子构建候选并保留版本和指纹，跑双档独立语料和三代固定点，再单独评审、更新压缩包及锁文件；不得把未验证的输出自动提升成下一轮种子。旧种子和源码分别保存在 `bootstrap-r89` 和 `selfhost-r89` 标签。没有现成 Linux 种子的平台仍需先移植引导程序。

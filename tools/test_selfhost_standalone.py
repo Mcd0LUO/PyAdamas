@@ -17,16 +17,19 @@ class IndependentTest(unittest.TestCase):
     def test_environment_cannot_discover_repository_stage0(self):
         poison = {"PYADAMAS_STAGE0_BIN": "/bin/true", "PYADAMAS_FORCE_STAGE0": "1",
                   "GIT_DIR": str(gate.ROOT / ".git"), "CANON_IR_TEXT": "1"}
+        driver = self.root / "reject"
+        driver.write_text("#!/bin/sh\necho isolated-driver >&2\nexit 37\n")
+        driver.chmod(0o700)
         with patch.dict(os.environ, poison):
-            env = gate.install(self.root, Path("/bin/false"), Path("/bin/false"))
+            env = gate.install(self.root, driver, Path("/bin/false"))
         self.assertFalse(set(poison).intersection(env))
         self.assertEqual(env["PYADAMAS_NO_FALLBACK"], "1")
         self.assertFalse((self.root / "bin/pyadamas-stage0").exists())
         rc, _, err, _, timeout = gate.matrix.run_cmd(
             [self.root / "bin/pyadamas", "--version"], 5, self.root, env)
         self.assertFalse(timeout)
-        self.assertNotEqual(rc, 0)
-        self.assertIn("无 C++ stage0", err)
+        self.assertEqual(rc, 37)
+        self.assertEqual(err.strip(), "isolated-driver")
 
     def test_fixed_output_preserves_interleaved_diagnostics(self):
         prog = self.root / "mixed"
@@ -38,7 +41,8 @@ class IndependentTest(unittest.TestCase):
                          (0, b"one\ntwo\nthree\n", "", False, False))
 
     def test_checked_in_oracle_and_per_case_flags(self):
-        def execute(lane, src, opt, pkg, temp, env, stage0=None):
+        def execute(lane, src, opt, pkg, temp, env, stage0=None, *, golden=False):
+            self.assertTrue(golden)
             self.assertIn(lane, ("standalone", "native"))
             self.assertIsNone(stage0)
             self.assertEqual(env["PYADAMAS_TYPE_TAGS"], "1")

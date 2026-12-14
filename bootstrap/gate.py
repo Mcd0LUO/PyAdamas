@@ -1,0 +1,257 @@
+"""Run native verification lanes on one frozen candidate; never promote a subset verdict."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import threading
+import subprocess
+import sys
+import tempfile
+import time
+
+import build
+
+ROOT = build.ROOT
+sys.path.insert(0, str(ROOT / "tools"))
+import selfhost_standalone as standalone
+
+
+@dataclass(frozen=True)
+class Lane:
+    name: str
+    jobs: int
+    command: tuple
+    report: str = ""
+
+
+def options(argv):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--merge", action="store_true", help="normal acceptance, or combine with a tier")
+    group = p.add_mutually_exclusive_group()
+    for name in ("micro", "smoke", "quick", "fixedpoint", "full"):
+        group.add_argument("--" + name, dest="mode", action="store_const", const=name)
+    group.add_argument("--light", "--no-fixedpoint", dest="mode", action="store_const", const="light")
+    group.add_argument("--case", action="append", metavar="PROGRAM.py", help="target a case in both modes")
+    p.add_argument("--jobs", type=int, default=int(os.getenv("BUILD_JOBS", len(os.sched_getaffinity(0)))))
+    p.add_argument("--no-build", action="store_true")
+    p.add_argument("--base", help="validate the named Git baseline; never filters the full suite")
+    p.add_argument("--plan", action="store_true")
+    p.add_argument("--integrated-as", action="store_true", help="use Clang integrated assembler in L5 proof")
+    proof = p.add_mutually_exclusive_group()
+    proof.add_argument("--units", action="store_true", help="explicit production proof instead of whole-L5 proof")
+    proof.add_argument("--both", action="store_true", help="require both independent fixed points")
+    args = p.parse_args(argv)
+    if args.jobs < 1:
+        p.error("--jobs must be positive")
+    args.mode = "case" if args.case else (args.mode or "merge")
+    if args.mode not in ("merge", "full", "fixedpoint") and (args.both or args.units or args.integrated_as):
+        p.error("fixed-point options require merge, full or fixedpoint")
+    if args.integrated_as and args.units:
+        p.error("--integrated-as applies only to whole-L5 verification")
+    if args.case:
+        try:
+            standalone.select_cases(names=args.case)
+        except ValueError as e:
+            p.error(str(e))
+    return args
+
+
+def tasks(args, directory):
+    n = args.jobs
+    mode = args.mode
+    py = sys.executable
+    compiler, rt = directory / "pyadamas", directory / "rt.o"
+    proof = mode in ("merge", "full", "fixedpoint")
+    full = mode == "full"
+    fresh = full or os.getenv("CHECKALL_FIXEDPOINT_FRESH") == "1"
+    production = proof and (args.units or args.both)
+    reference = proof and not args.units
+    # A stage1 guard can run concurrently with each proof. Reserve its slots.
+    old = min(n, 3) if reference else 0
+    limit = n - old if n > old else n
+    workers = min(build.worker_limit(), max(1, (limit+1)//2)) if production else 0
+    guards = min(8, max(1, limit//6)) if production else 0
+    if production:
+        workers = min(workers, max(1, limit - guards))
+    remaining = n - old - workers - guards
+    if reference:
+        flags = (["--full-equiv"] if full else []) + (["--no-cache"] if fresh else [])
+        if args.integrated_as:
+            flags.append("--integrated-as")
+        yield Lane("l5", old, ("bash", "tools/bootstrap_fixedpoint2.sh", "--stage0", compiler,
+                  "--rt-o", rt, "--fixedpoint", "--standalone", *flags), "fixedpoint.json")
+    if production:
+        yield Lane("units", min(n, workers+guards), (py, "bootstrap/verify_units.py", directory,
+                   "--jobs", str(workers), "--guards", str(guards),
+                   *(["--full"] if full else [])), "fixedpoint-units.json")
+    if mode == "fixedpoint":
+        return
+    if mode not in ("micro", "case"):
+        yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
+        yield Lane("ctest", 1, ("ctest", "--test-dir", directory, "--no-tests=error", "--output-on-failure"))
+        for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
+                     "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
+            yield Lane(Path(test).stem, 1, (py, test))
+    census = mode in ("light", "merge", "full")
+    flags = ["--require-all"] if census else []
+    if mode in ("micro", "smoke"):
+        flags = ["--subset", mode]
+    if args.case:
+        flags = [item for name in args.case for item in ("--case", name)]
+    if census:
+        oracle = min(n, max(1, min(8, remaining//4)))
+        yield Lane("oracle", oracle, (py, "bootstrap/check_cases.py", directory, str(oracle)))
+    # Elastic lanes consume the free slots, including slots released by other lanes.
+    for opt in (2, 0):
+        prefix = "coverage" if census else mode
+        yield Lane(f"O{opt}", 0, (py, "tools/selfhost_standalone.py", "--seed", compiler,
+                   "--rt-o", rt, "--jobs", str(min(n, 32)), "--opt", str(opt), *flags), f"{prefix}-{opt}.json")
+
+
+def schedule(lanes, budget, invoke, slots):
+    pending = list(lanes)
+    active = {}
+    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        while pending or active:
+            for task in pending.copy():
+                if task.jobs <= budget and (task.jobs or not any(x.jobs for x in pending)):
+                    budget -= task.jobs
+                    active[pool.submit(invoke, task)] = task
+                    pending.remove(task)
+            if not pending and budget:
+                slots.release(budget)
+                budget = 0
+            if not active:
+                raise ValueError("invalid job budget")
+            finished, _ = wait(active, return_when=FIRST_COMPLETED)
+            for f in finished:
+                task = active.pop(f)
+                budget += task.jobs
+                yield task, f.result()
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_report(task, report, candidate, runtime, mode):
+    if task.name in ("units", "l5"):
+        if (report["stage0_sha256"] != candidate or report["rt_o_sha256"] != runtime or
+                report["verdict"]["result"] != "verified" or not report["fixedpoint"]["p1_p2_equal"]
+                or not report["fixedpoint"]["binaries_equal"] or not report["standalone"]["verified"]
+                or report["equiv"]["diff"] or report["equiv"]["skip"]
+                or report["equiv"]["compared"] + report["equiv"].get("rejected", 0) != report["equiv"]["total"]
+                or report["equiv"]["total"] < (48 if mode == "full" else 16)):
+            raise ValueError("incomplete fixed-point evidence")
+        from verify_units import examples
+        rows = report["tables"]["equiv"]
+        expected = [p.stem for p in examples(mode == "full")]
+        required = {p.stem for p in examples(False)}
+        if ([r["name"] for r in rows] != expected or len(rows) != report["equiv"]["total"]
+                or sum(r["result"] == "equal" for r in rows) != report["equiv"]["compared"]
+                or any(r["result"] != "equal" and (r["name"] in required or
+                       r["result"] != "verified_rejection") for r in rows)):
+            raise ValueError("incomplete program or rejection comparison")
+        if (mode == "full" or os.getenv("CHECKALL_FIXEDPOINT_FRESH") == "1") and (
+                report["cache"]["enabled"] or report["cache"]["hit"]):
+            raise ValueError("cold proof used a cache")
+    else:
+        if report["seed_sha256"] != candidate or report["rt_sha256"] != runtime or report["failures"]:
+            raise ValueError("inconsistent candidate or failed cases")
+        if report["opt"] != int(task.name[1]):
+            raise ValueError("wrong optimization level")
+        if mode in ("merge", "light", "full"):
+            expected = [p.name for p in standalone.select_cases(True)]
+            if [r["file"] for r in report["cases"]] != expected:
+                raise ValueError("incomplete corpus")
+            for row in report["cases"]:
+                lanes = ["native", "standalone"]
+                if report["opt"] == 2 and row["file"] == "295_intloop_thread.py":
+                    lanes.append("pipe")
+                if any(row[lane]["state"] != "ok" for lane in lanes):
+                    raise ValueError(f"failed case {row['file']}")
+
+
+def verify(args, directory, lanes):
+    start = time.monotonic()
+    candidate = sha(directory / "pyadamas")
+    runtime = sha(directory / "rt.o")
+    if candidate != json.loads((directory / "bootstrap/build.json").read_bytes())["binary_sha256"]:
+        raise ValueError("compiler hash does not match build manifest")
+    env = dict(os.environ, PYADAMAS_NO_FALLBACK="1", PYTHONUNBUFFERED="1")
+    for key in ("PYADAMAS_SELFHOST_BIN", "PYADAMAS_STAGE0_BIN", "PYADAMAS_FORCE_STAGE0"):
+        env.pop(key, None)
+    timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
+    slots = threading.Semaphore(0)
+    def invoke(task):
+        t0 = time.monotonic()
+        cmd = list(task.command)
+        label = str(task.jobs) if task.jobs else "shared"
+        print(f"+{t0-start:.2f}s start {task.name} ({label} slots)", flush=True)
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".gate-") as tmp:
+            if task.report:
+                path = Path(tmp) / task.report
+                cmd.extend(["--json", path])
+            if not task.jobs:
+                rc = standalone.main(list(map(str, cmd[2:])), slots=slots)
+            else:
+                local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-1))) if task.name=="l5" else env
+                rc = subprocess.run(cmd, env=local, cwd=ROOT).returncode
+            if task.report and not rc:
+                try:
+                    check_report(task, json.loads(path.read_bytes()), candidate, runtime, args.mode)
+                except (KeyError, TypeError, ValueError, OSError) as exc:
+                    print(f"{task.name}: invalid report: {exc}", file=sys.stderr)
+                    rc = 1
+            if task.report:
+                for report in Path(tmp).glob("*.json"):
+                    name = "failed-"+report.name if rc else report.name
+                    report.replace(directory / name)
+        end = time.monotonic()
+        return dict(rc=rc, start=t0-start, seconds=end-t0, end=end-start, jobs=task.jobs)
+    rows = timings["lanes"]
+    for task, row in schedule(lanes, args.jobs, invoke, slots):
+        rows[task.name] = row
+        status = "FAIL" if row["rc"] else "ok"
+        print(f"+{row['end']:.2f}s {status} {task.name}: {row['seconds']:.2f}s", flush=True)
+    failed = [k for k,v in rows.items() if v["rc"]]
+    if candidate != sha(directory/"pyadamas") or runtime != sha(directory/"rt.o"):
+        failed.append("candidate_changed")
+    timings.update(seconds=time.monotonic()-start, failures=failed)
+    if args.both:
+        timings["production_done"] = max(r["end"] for name,r in rows.items() if name != "l5")
+    name = "gate-" + args.mode + ".json"
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as tmp:
+        json.dump(timings, tmp, indent=2)
+        tmp.write("\n")
+    os.replace(tmp.name, directory / name)
+    print(f"Native gate: {timings['seconds']:.2f}s; failed={failed}; {directory / name}")
+    return int(bool(failed))
+
+
+def main(argv):
+    args = options(argv)
+    directory = Path(os.environ.get("PYADAMAS_BUILD_DIR", "build/native")).resolve()
+    if args.base:
+        subprocess.run(["git", "rev-parse", "--verify", "--end-of-options", args.base+"^{commit}"],
+                       check=True, stdout=subprocess.DEVNULL)
+    lanes = list(tasks(args, directory))
+    print(f"Native gate: {args.mode}; build={directory}; jobs={args.jobs}", flush=True)
+    if args.plan:
+        if not args.no_build:
+            print("configure + build")
+        for task in lanes:
+            print(task.name, task.jobs or "shared", *task.command)
+        return 0
+    if not args.no_build:
+        subprocess.run(["cmake", "-S", ".", "-B", directory, "-G", "Ninja",
+                        "-DCMAKE_BUILD_TYPE=Release"], check=True)
+        subprocess.run(["cmake", "--build", directory, "-j", str(args.jobs)], check=True)
+    return verify(args, directory, lanes)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

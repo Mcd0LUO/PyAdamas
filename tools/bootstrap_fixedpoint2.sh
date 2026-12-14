@@ -87,6 +87,16 @@ MODE=canonical
 AMALGAM=
 STANDALONE=0
 STANDALONE_FP=
+GUARD_PID=
+FP_AS=as
+guard_wait() {
+  if [ -n "$GUARD_PID" ]; then
+    local rc=0
+    wait "$GUARD_PID" || rc=$?
+    GUARD_PID=
+    return "$rc"
+  fi
+}
 EXTRA_SRCS=()
 SMOKE_CASE="$ROOT/tests/compiler/e2e_cases/rec_fact.py"
 CORPUS_DIR=
@@ -113,6 +123,7 @@ NO_CACHE=0
 KEEP_ON_FAIL=0
 INJECT_DIFF=
 EQ_TOTAL=0; EQ_COMPARED=0; EQ_DIFF=0; EQ_SKIP=0; EQ_ASM_DIFF=0
+EQ_REJECTED=0
 FP_FP=
 FP_CACHE_FILE=
 
@@ -129,7 +140,7 @@ usage() {
   echo "        [--corpus DIR] [--corpus-limit N] [--cc-flags FLAGS]"
   echo "        [--work DIR] [--keep] [--json PATH] [--selftest] [--expect-not-ready] [--require-fixedpoint]"
   echo "        [--fixedpoint] [--full-equiv] [--equiv-e2e N] [--equiv-bench N] [--equiv-mode M] [--no-equiv]"
-  echo "        [--standalone] [--cache-dir DIR] [--no-cache] [--keep-on-fail] [--inject-diff p2|bin|equiv]"
+  echo "        [--integrated-as] [--standalone] [--cache-dir DIR] [--no-cache] [--keep-on-fail] [--inject-diff p2|bin|equiv]"
 }
 
 while [ $# -gt 0 ]; do
@@ -152,6 +163,7 @@ while [ $# -gt 0 ]; do
     --require-fixedpoint) REQUIRE_FP=1; shift ;;
     --fixedpoint) FIXEDPOINT=1; shift ;;
     --standalone) STANDALONE=1; shift ;;
+    --integrated-as) FP_AS=clang; shift ;;
     --full-equiv) FULL_EQUIV=1; shift ;;
     --equiv-e2e) [ $# -ge 2 ] || die "missing value for --equiv-e2e"; EQUIV_E2E=$2; shift 2 ;;
     --equiv-bench) [ $# -ge 2 ] || die "missing value for --equiv-bench"; EQUIV_BENCH=$2; shift 2 ;;
@@ -223,6 +235,9 @@ for tool in cc as python3 sha256sum diff cmp wc cut head grep readlink; do
   command -v "$tool" > /dev/null 2>&1 || die "missing required tool: $tool"
 done
 [ -f "$SMOKE_CASE" ] || die "smoke case not found: $SMOKE_CASE"
+if [ "$FP_AS" = clang ]; then
+  command -v clang >/dev/null || die "--integrated-as requires clang"
+fi
 
 # Never discover a compiler through another worktree or an old C++ build.
 STAGE0=${STAGE0:-"$ROOT/build/native/pyadamas"}
@@ -239,7 +254,11 @@ esac
 # 目录"调用则可能静默改变类型检查/产物。harness 的所有 stage0 调用固定 cd 到 $ROOT，
 # 使「同一输入 ⇒ 同一产物」不依赖调用者的 cwd（根因修复属 src/，需另轮 T1/full 闸门）。
 stage0_run() { # 参数原样传给 stage0（在 $ROOT 下执行）
-  ( cd "$ROOT" && "$STAGE0" "$@" )
+  if [ "$FP_AS" = clang ] && [ "$1" = build ]; then
+    ( cd "$ROOT" && PYADAMAS_CC=clang PYADAMAS_CC_FLAGS=-fintegrated-as "$STAGE0" "$@" )
+  else
+    ( cd "$ROOT" && "$STAGE0" "$@" )
+  fi
 }
 if [ -z "$RT_O" ]; then RT_O=$(dirname "$STAGE0")/rt.o; fi
 [ -f "$RT_O" ] || die "stage0 runtime object not found: $RT_O（用 --rt-o 指定）"
@@ -250,6 +269,7 @@ if [ "$WORK_GIVEN" = "0" ]; then
   # 失败保留（--keep-on-fail，--fixedpoint 默认开）：诊断 P1/P2 首差/行为差异时需要 work。
   cleanup_work() {
     local rc=$?
+    guard_wait || :
     [ "$KEEP" = "1" ] && return 0
     if [ "$KEEP_ON_FAIL" = "1" ] && [ "$rc" -ne 0 ] && [ -d "$WORK" ]; then
       say "（失败：保留 work 目录供诊断：$WORK）" >&2
@@ -271,6 +291,7 @@ else
     /*) ;;
     *) WORK=$(cd "$WORK" && pwd) || die "cannot resolve work dir to absolute path: $WORK" ;;
   esac
+  trap 'guard_wait || :' EXIT
 fi
 if [ -z "$JSON_PATH" ]; then JSON_PATH=${TMPDIR:-/tmp}/bootstrap_fixedpoint2.json; fi
 RESULTS=$WORK/results
@@ -354,6 +375,8 @@ fixedpoint_fingerprint() {
   {
     echo "schema=r48-fixedpoint-2"
     echo "harness_sha=$(sha_of "$ROOT/tools/bootstrap_fixedpoint2.sh")"
+    sha_of "$ROOT/bootstrap/verify_reject.py"
+    sha_of "$ROOT/bootstrap/seed.lock"
     echo "standalone=$STANDALONE:$STANDALONE_FP"
     echo "stage0_sha=$(sha_of "$STAGE0")"
     echo "rt_o_sha=$(sha_of "$RT_O")"
@@ -362,6 +385,7 @@ fixedpoint_fingerprint() {
     echo "o_level=$OLEVEL"
     echo "cc_flags=$CC_FLAGS"
     echo "cc_version=$(cc --version 2>/dev/null | head -1)"
+    echo "assembly_driver=$FP_AS:$($FP_AS --version | head -1)"
     echo "as_version=$(as --version 2>/dev/null | head -1)"
     echo "host_arch=$(uname -srm)"
     echo "fixedpoint=$FIXEDPOINT"
@@ -436,6 +460,7 @@ meta git_dirty_files "$(git -C "$ROOT" status --porcelain 2>/dev/null | wc -l)"
 meta work_dir "$WORK"
 meta json_path "$JSON_PATH"
 meta env_unset "$(echo "$ENV_UNSET" | cut -c2-)"
+meta assembly_driver "$FP_AS"
 meta smoke_case "$SMOKE_CASE"
 meta selftest "$SELFTEST"
 
@@ -448,7 +473,11 @@ LINK_ERR=0
 assemble_and_link() {
   local in=$1 out=$2
   ASSEMBLE_ERR=0; LINK_ERR=0
-  if ! as --64 -o "$GEN/prog.o" "$in" 2> "$GEN/as.err"; then ASSEMBLE_ERR=1; return 1; fi
+  if [ "$FP_AS" = clang ]; then
+    clang -c -integrated-as -x assembler -o "$GEN/prog.o" "$in" 2> "$GEN/as.err" || { ASSEMBLE_ERR=1; return 1; }
+  elif ! as --64 -o "$GEN/prog.o" "$in" 2> "$GEN/as.err"; then
+    ASSEMBLE_ERR=1; return 1
+  fi
   if ! cc $CC_FLAGS -o "$GEN/prog.bin" "$GEN/prog.o" "$RT_O" -lm -lpthread -ldl 2> "$GEN/cc.err"; then LINK_ERR=1; return 1; fi
   cp "$GEN/prog.bin" "$out" || return 1
   return 0
@@ -500,8 +529,14 @@ equiv_entry() { # kind name src：stage1/stage2 各编译一次 → 链接运行
   rm -f "$GEN/eq1.s" "$GEN/eq2.s"
   "$S1" "$src" "$GEN/eq1.s" "--mode=$EQUIV_MODE" 2> "$GEN/eq1.err"; r1=$?
   if [ "$r1" != "0" ] || [ ! -s "$GEN/eq1.s" ]; then
-    EQ_SKIP=$((EQ_SKIP + 1))
-    equiv_row "$kind" "$name" skip_s1 0 0 0 "$(first_line "$GEN/eq1.err")"
+    if [ "$r1" = 2 ] && [ ! -e "$GEN/eq1.s" ] &&
+       python3 "$ROOT/bootstrap/verify_reject.py" "$src" "$EQUIV_MODE" "$S1" "$S2"; then
+      EQ_REJECTED=$((EQ_REJECTED + 1))
+      equiv_row "$kind" "$name" verified_rejection 0 0 1 "$(first_line "$GEN/eq1.err")"
+    else
+      EQ_DIFF=$((EQ_DIFF + 1))
+      equiv_row "$kind" "$name" compile_s1_fail 0 0 0 "$(first_line "$GEN/eq1.err")"
+    fi
     return 0
   fi
   "$S2" "$src" "$GEN/eq2.s" "--mode=$EQUIV_MODE" 2> "$GEN/eq2.err"; r2=$?
@@ -1016,6 +1051,10 @@ PY
 import json
 import sys
 d = json.load(open(sys.argv[1], encoding='utf-8'))
+d["cache"]["hit"] = 1
+with open(sys.argv[1], "w", encoding="utf-8") as cached_copy:
+    json.dump(d, cached_copy, indent=2)
+    cached_copy.write("\n")
 v = d.get('verdict') or {}
 fp = d.get('fixedpoint') or {}
 s1 = d.get('s1_build') or {}
@@ -1074,9 +1113,8 @@ meta s1_build.ms "$(( (B1 - B0) / 1000000 ))"
 meta s1_build.deterministic "$S1_DET"
 if [ "$STANDALONE" = 1 ]; then
   say "      stage1: standalone + native -O2（不调用 stage0 参考或回退）"
-  python3 "$ROOT/tools/selfhost_standalone.py" --seed "$S1" --rt-o "$RT_O" --json "$WORK/standalone.json" ||
-    failrun "standalone -O2 regression: $WORK/standalone.json"
-  meta standalone.verified 1
+  python3 "$ROOT/tools/selfhost_standalone.py" --seed "$S1" --rt-o "$RT_O" --jobs "${CHECKALL_GUARD_JOBS:-6}" --json "$WORK/standalone.json" &
+  GUARD_PID=$!
 fi
 say ""
 
@@ -1506,6 +1544,7 @@ if [ "$NOT_READY" = "0" ]; then
       say "      equiv: total=$EQ_TOTAL compared=$EQ_COMPARED diff=$EQ_DIFF skip=$EQ_SKIP asm_diff=$EQ_ASM_DIFF"
       meta equiv.total "$EQ_TOTAL"
       meta equiv.compared "$EQ_COMPARED"
+      meta equiv.rejected "$EQ_REJECTED"
       meta equiv.diff "$EQ_DIFF"
       meta equiv.skip "$EQ_SKIP"
       meta equiv.asm_diff "$EQ_ASM_DIFF"
@@ -1516,6 +1555,10 @@ fi
 # ==========================================================================
 # 汇总 verdict + JSON
 # ==========================================================================
+if [ "$STANDALONE" = 1 ]; then
+  guard_wait || failrun "standalone -O2 regression: $WORK/standalone.json"
+  meta standalone.verified 1
+fi
 RESULT=failed
 EXIT_CODE=1
 if [ "$NOT_READY" = "1" ]; then
@@ -1560,7 +1603,7 @@ if [ "$NOT_READY" = "0" ]; then
   fi
   [ -n "$CORPUS_DIR" ] && say "  [8] corpus           : total=$CORPUS_TOTAL compared=$CORPUS_COMPARED diff=$CORPUS_DIFF run_diff=$CORPUS_RUN_DIFF"
   if [ "$EQUIV" = "1" ]; then
-    say "  [9] behavior equiv   : total=$EQ_TOTAL compared=$EQ_COMPARED diff=$EQ_DIFF skip=$EQ_SKIP asm_diff=$EQ_ASM_DIFF"
+    say "  [9] behavior equiv   : total=$EQ_TOTAL compared=$EQ_COMPARED rejected=$EQ_REJECTED diff=$EQ_DIFF skip=$EQ_SKIP asm_diff=$EQ_ASM_DIFF"
   fi
 else
   say "  [3] stage1 smoke     : mode=$SMOKE_MODE stdout_ok=$SMOKE_OUT_OK"
