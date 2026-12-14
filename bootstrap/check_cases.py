@@ -66,7 +66,7 @@ def main():
     env = dict(build.environment(directory), CANON_IR_TEXT="1", **CONTRACT)
     with tempfile.TemporaryDirectory() as td, ThreadPoolExecutor(int(sys.argv[2])) as pool:
         seed = Path(td) / "seed"
-        build.unpack(build.BOOT / build.seed_info()["seed_file"], seed)
+        build.unpack_reference(seed)
         def check(src):
             replay(src, directory / "pyadamas", seed, directory / "rt.o", env)
         for name, minimum in [("e2e_neg", 26), ("io_neg", 3), ("e2e", 36), ("io", 10), ("asm", 572)]:

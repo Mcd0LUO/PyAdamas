@@ -976,10 +976,6 @@ def imp_src_sort(ns: list[str]) -> list[str]:
     return out
 
 
-def word_copy(src: list[int]) -> list[int]:
-    return src[:]
-
-
 def mark_live_bits(curw: list[int], live_first: list[int], live_last: list[int], p: int) -> None:
     # R60 T-SPEED：位图里置位的 vreg 逐个更新 live interval（与逐 vreg 扫描同值）。
     w: int = 0
@@ -1002,11 +998,16 @@ def mark_live_bits(curw: list[int], live_first: list[int], live_last: list[int],
 def build_mop_cache(f: Func) -> None:
     # R60 T-SPEED：analyze 末尾一次性生成全部 vreg/命名槽的 mop 文本。
     # 口径与 slot_mop/vreg_mop 的原公式逐字节一致（gen 函数命名槽在 %r15 堆帧）。
-    mv: list[str] = []
+    # Multiple vregs may occupy the same stack slot. Keep the per-vreg
+    # vector for later register promotion, share the immutable operands.
+    homes: list[str] = []
     v: int = 0
-    while v < f.nv:
-        mv.append(str(f.out_bytes + 8 * (f.n_named + f.vreg_slot[v])) + "(%rsp)")
+    while v < f.n_vreg_slots:
+        homes.append(str(f.out_bytes + 8 * (f.n_named + v)) + "(%rsp)")
         v += 1
+    mv: list[str] = []
+    for home in f.vreg_slot:
+        mv.append(homes[home])
     f.mop_vreg = mv
     ms: list[str] = []
     s: int = 0

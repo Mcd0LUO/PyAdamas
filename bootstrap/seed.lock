@@ -1,4 +1,4 @@
-# R89 verified offline bootstrap, Linux x86-64
-seed_commit=1b65de5b4b01101aeaaf0ca4b9e5be406b46bdd0
-seed_sha256=74dc8fb5b976f0df9d791a9a78f2cf1dfb9c9ed99bbeb2037e8c96d3099c5d04
-seed_file=seeds/linux-x86_64.xz
+# R93 verified offline bootstrap, Linux x86-64
+seed_commit=ec90181679f5ff7fb05454207a0a22ec7fef18ab
+seed_sha256=b9120ecb17507dd61565f161452d616f719fcc05fda81274bdcd0311076438cc
+seed_file=seeds/r93-linux-x86_64.xz

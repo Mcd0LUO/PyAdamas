@@ -388,6 +388,8 @@ fixedpoint_fingerprint() {
       [ ! -f "$f" ] || sha_of "$f"
     done
     sha_of "$ROOT/bootstrap/seed.lock"
+    sha_of "$ROOT/bootstrap/r89.lock"
+    sha_of "$ROOT/bootstrap/build.py"
     echo "standalone=$STANDALONE:$STANDALONE_FP"
     echo "stage0_sha=$(sha_of "$STAGE0")"
     echo "rt_o_sha=$(sha_of "$RT_O")"
@@ -448,6 +450,14 @@ if [ "$FIXEDPOINT" = "1" ] && [ "$SELFTEST" = "0" ] && [ -z "$AMALGAM" ]; then
   fi
   meta l5.auto 1
   meta l5.cache_hit "$L5_CACHE_HIT"
+fi
+
+# Internal gate notification. The compiler and guard never inherit the pipe.
+if [ -n "${CHECKALL_SPLICE_FD:-}" ]; then
+  [[ $CHECKALL_SPLICE_FD =~ ^[0-9]+$ ]] && [ "$CHECKALL_SPLICE_FD" -gt 2 ] || die "bad splice descriptor"
+  printf 1 >&"$CHECKALL_SPLICE_FD" || failrun "cannot notify gate"
+  exec {CHECKALL_SPLICE_FD}>&-
+  unset CHECKALL_SPLICE_FD
 fi
 
 STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)

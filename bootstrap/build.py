@@ -1,4 +1,4 @@
-"""Build the compiler offline from the archived R89 seed and the C runtime."""
+"""Build offline with the selected verified native seed and the C runtime."""
 import argparse
 import hashlib
 import json
@@ -15,23 +15,34 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOT = ROOT / "bootstrap"
 
 
-def seed_info():
-    lines = (BOOT / "seed.lock").read_text().splitlines()
+SEED_LOCKS = {"R93": "seed.lock", "R89": "r89.lock"}
+REFERENCE = "R89"  # Historical canonical and refusal oracle, not the rolling seed.
+
+
+def seed_info(revision="R93"):
+    lines = (BOOT / SEED_LOCKS[revision]).read_text().splitlines()
     return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
 
 
-def unpack(source, target):
-    # Verify the bytes actually executed, including when the user supplies a raw seed.
+def unpack_reference(target):
+    pin = seed_info(REFERENCE)
+    unpack(BOOT / pin["seed_file"], target, pin["seed_sha256"])
+
+
+def unpack(source, target, expected=None):
+    # The selector is explicit. Never trust a different revision on failure.
+    if expected is None:
+        expected = seed_info()["seed_sha256"]
     if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise SystemExit("R89 bootstrap requires Linux x86-64")
+        raise SystemExit("native bootstrap requires Linux x86-64")
     opener = lzma.open if source.suffix == ".xz" else open
     digest = hashlib.sha256()
     with opener(source, "rb") as src, target.open("xb") as dst:
         while block := src.read(1024 * 1024):
             digest.update(block)
             dst.write(block)
-    if digest.hexdigest() != seed_info()["seed_sha256"]:
-        raise SystemExit("R89 seed digest mismatch; refusing to execute")
+    if digest.hexdigest() != expected:
+        raise SystemExit("bootstrap seed digest mismatch; refusing to execute")
     target.chmod(0o755)
 
 
@@ -54,13 +65,13 @@ def splice(work, env):
     return work / "amal/L5_full.py"
 
 
-def serial(build, source_seed, env):
+def serial(build, source_seed, env, expected):
     """One original translation unit, selected explicitly for reference tests."""
     env["PYADAMAS_TRAIN_SPLICE_CACHE"] = str(build / "bootstrap/cache")
     start = time.monotonic()
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         seed = Path(tmp) / "seed"
-        unpack(source_seed, seed)
+        unpack(source_seed, seed, expected)
         source = splice(build / "bootstrap", env)
         candidate = Path(tmp) / "pyadamas"
         compiled = time.monotonic()
@@ -69,7 +80,7 @@ def serial(build, source_seed, env):
         candidate.replace(build / "pyadamas")
     return {"mode": "serial", "prepare_seconds": compiled - start,
             "compiler_seconds": time.monotonic() - compiled,
-            "seed_sha256": seed_info()["seed_sha256"],
+            "seed_sha256": expected,
             "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
 
 
@@ -85,24 +96,24 @@ def worker_limit():
     return max(1, min(19, len(os.sched_getaffinity(0)), (available - 2**31) // (800 << 20)))
 
 
-def unpack_timed(source, target, elapsed):
+def unpack_timed(source, target, elapsed, expected):
     start = time.monotonic()
-    unpack(source, target)
+    unpack(source, target, expected)
     elapsed.value = time.monotonic() - start
 
 
-def prepare(source, target, jobs):
+def prepare(source, target, jobs, expected):
     """Plan sources while verifying the seed. No objects before a successful join."""
     from multiprocessing import get_context
     import parallel
     start = time.monotonic()
     if jobs <= 1:
-        unpack(source, target)
+        unpack(source, target, expected)
         seconds = time.monotonic() - start
         return parallel.plan(18, 1), seconds
     ctx = get_context("fork")
     elapsed = ctx.RawValue("d")
-    child = ctx.Process(target=unpack_timed, args=(source, target, elapsed))
+    child = ctx.Process(target=unpack_timed, args=(source, target, elapsed, expected))
     child.start()
     try:
         inputs = parallel.plan(18, jobs - 1)
@@ -117,11 +128,15 @@ def main():
     import parallel
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--seed", type=Path, default=BOOT / seed_info()["seed_file"])
+    parser.add_argument("--seed-revision", choices=SEED_LOCKS, default="R93")
+    parser.add_argument("--seed", type=Path)
     parser.add_argument("--phase", choices=("objects", "link", "all", "serial"), default="all")
     parser.add_argument("--jobs", type=int, default=0, help="concurrent compiler workers; 0 = automatic")
     parser.add_argument("--cc", default="cc")
     args = parser.parse_args()
+    pin = seed_info(args.seed_revision)
+    expected = pin["seed_sha256"]
+    source_seed = args.seed or BOOT / pin["seed_file"]
     if not 0 <= args.jobs <= 19:
         parser.error("--jobs must be between 0 and 19")
     build = args.build_dir.resolve()
@@ -132,17 +147,17 @@ def main():
     env = environment(build)
     manifest = work / "objects.json"
     if args.phase == "serial":
-        stats = serial(build, args.seed, env)
+        stats = serial(build, source_seed, env, expected)
     else:
         if args.phase != "link":
             start = time.monotonic()
             with tempfile.TemporaryDirectory(dir=build) as tmp:
                 seed = Path(tmp) / "seed"
                 jobs = args.jobs or worker_limit()
-                inputs, unpack_seconds = prepare(args.seed, seed, jobs)
+                inputs, unpack_seconds = prepare(source_seed, seed, jobs, expected)
                 ready = time.monotonic()
-                record = parallel.generate(build, seed, seed_info()["seed_sha256"],
-                                           jobs, 18, env, inputs)
+                record = parallel.generate(build, seed, expected, jobs, 18, env, inputs)
+            record["seed_revision"] = args.seed_revision
             record["unpack_seconds"] = unpack_seconds
             record["prepare_seconds"] = ready - start
             parallel.write_atomic(manifest, json.dumps(record, indent=2) + "\n")
@@ -152,11 +167,13 @@ def main():
                 return
         start = time.monotonic()
         record = json.loads(manifest.read_bytes())
-        if record["seed_sha256"] != seed_info()["seed_sha256"]:
+        if record["seed_sha256"] != expected:
             raise SystemExit("incompatible object seed")
         parallel.link(build, record, env, args.cc)
         stats = {k:v for k,v in record.items() if k != "units"}
         stats.update(mode="partitioned", link_seconds=time.monotonic()-start, units=len(record["units"]))
+    stats["seed_revision"] = args.seed_revision
+    stats["seed_commit"] = pin["seed_commit"]
     stats["binary_sha256"] = parallel.sha(build / "pyadamas")
     parallel.write_atomic(work / "build.json", json.dumps(stats, indent=2) + "\n")
     print(json.dumps(stats))

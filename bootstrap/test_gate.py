@@ -104,6 +104,16 @@ class GateTests(unittest.TestCase):
             args.jobs = 48
             self.assertEqual(gate.proof_budget(args), 48)
 
+    def test_splice_barrier(self):
+        import sys
+        # Release workers on success and early failure; propagate the exit code.
+        for script, code in [("import sys;sys.exit(7)", 7),
+                             ("import os;os.write(int(os.environ['CHECKALL_SPLICE_FD']), b'1')", 0)]:
+            with self.subTest(code=code):
+                ready = threading.Event()
+                self.assertEqual(gate.run_reference([sys.executable, "-c", script], {}, ready), code)
+                self.assertTrue(ready.is_set())
+
     def test_schedule_low_capacity_and_failures(self):
         for n in (1,2,4,12,48):
             plan = list(gate.tasks(gate.options(["--jobs", str(n), "--both"]), Path("b")))

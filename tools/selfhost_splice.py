@@ -792,8 +792,20 @@ def collect_tops(tree):
 
 
 def collect_identifiers(tree):
+    # DFS over AST fields. No breadth-first queue holding entire subtrees;
+    # walk the same fields as ast.iter_child_nodes, including list elements.
     ids = set()
-    for node in ast.walk(tree):
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        for field in node._fields:
+            value = getattr(node, field, None)
+            if isinstance(value, ast.AST):
+                pending.append(value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        pending.append(item)
         if isinstance(node, ast.Name):
             ids.add(node.id)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -958,13 +970,13 @@ def _def_header_pure(node):
 class _LoadScanner(ast.NodeVisitor):
     """模块加载期（top-level 顺序执行）会读到的 Name Load；跳过函数/方法体。"""
 
-    def __init__(self, name):
-        self.name = name
-        self.hit = False
+    def __init__(self):
+        self.loads = set()
 
     def visit_Name(self, node):
-        if isinstance(node.ctx, ast.Load) and node.id == self.name:
-            self.hit = True
+        if isinstance(node.ctx, ast.Load):
+            self.loads.add(node.id)
+
 
     def _visit_def_header(self, node):
         for d in node.decorator_list:
@@ -1126,6 +1138,9 @@ def shadowed_bindings(tree, owners, where):
     for name, node, kind in top_binding_nodes(tree):
         grouped.setdefault(name, []).append((node, kind))
     dropped = []
+    # Overlapping definition intervals share header scans. Only inspect
+    # statements that are strictly inside at least one such interval.
+    loads = {}
     for name, defs in grouped.items():
         if len(defs) < 2:
             continue
@@ -1141,9 +1156,11 @@ def shadowed_bindings(tree, owners, where):
                 if st is loser or st is winner:
                     continue
                 if _node_end_line(loser) < st.lineno and st.end_lineno < winner.lineno:
-                    sc = _LoadScanner(name)
-                    sc.visit(st)
-                    if sc.hit:
+                    if st not in loads:
+                        sc = _LoadScanner()
+                        sc.visit(st)
+                        loads[st] = sc.loads
+                    if name in loads[st]:
                         unsafe.append(st.lineno)
             if unsafe:
                 raise SpliceError(

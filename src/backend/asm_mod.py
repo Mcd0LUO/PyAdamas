@@ -214,8 +214,14 @@ def emit_module(m: Module) -> list[str]:
         emit_class_dynwrappers(m, st)
     if len(m.cls_names) > 0:
         emit_class_dtors(m, st)
+    # Spill insertion only looks back into the current function. Compact
+    # completed lines between functions; both consumers join with LF.
+    chunks: list[str] = []
     for f in m.funcs:
         emit_func(st, m, f)
+        if len(st.out) >= 16384:
+            chunks.append("\n".join(st.out))
+            st.out.clear()
     i = 0
     while i < len(m.funcs):
         # R57 T-COV async：resume 函数没有闭包 shim（不可作为函数值调用）。
@@ -258,7 +264,11 @@ def emit_module(m: Module) -> list[str]:
         asm_emit_main(st, m)
     else:
         asm_emit_module_init(st, m)
-    return st.out
+    if len(chunks) == 0:
+        return st.out
+    if len(st.out) > 0:
+        chunks.append("\n".join(st.out))
+    return chunks
 
 
 # R64 T-COV：subprocess 模块 rt 入口。pa_subprocess_run 是混合整型/浮点实参的

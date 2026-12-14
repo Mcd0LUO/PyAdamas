@@ -19,6 +19,22 @@ sys.path.insert(0, str(ROOT / "tools"))
 import selfhost_standalone as standalone
 
 
+def run_reference(cmd, env, ready):
+    """Signal after L5 validation, not after the three full generations."""
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb", buffering=0) as notify:
+        try:
+            proc = subprocess.Popen(cmd, cwd=ROOT, pass_fds=(writer,),
+                                    env=dict(env, CHECKALL_SPLICE_FD=str(writer)))
+        finally:
+            os.close(writer)
+        with proc:
+            # EOF on early failure also releases the other independent lanes.
+            notify.read(1)
+            ready.set()
+            return proc.wait()
+
+
 @dataclass(frozen=True)
 class Lane:
     name: str
@@ -228,7 +244,21 @@ def verify(args, directory, lanes):
     masks = lane_masks(lanes, args.jobs)
     timings["l5_cpus"] = sorted(masks.get("l5", ()))
     slots = threading.Semaphore(0)
+    # In large fresh dual proofs the single-process splice otherwise runs
+    # against 19 compiler jobs. Only defer the memory-heavy lanes, not the
+    # oracle or tool checks. All waits are included in the gate clock.
+    defer = args.both and args.mode == "full" and args.jobs >= 16 and any(t.name == "l5" for t in lanes)
+    ready = threading.Event()
     def invoke(task):
+        if defer and task.name in ("units", "O0", "O2"):
+            ready.wait()
+        try:
+            return pinned(task)
+        finally:
+            if task.name == "l5":
+                ready.set()
+
+    def pinned(task):
         if not masks:
             return run_lane(task)
         # Linux affinity applies to the calling worker thread and its children.
@@ -259,7 +289,10 @@ def verify(args, directory, lanes):
                 if task.name == "l5":
                     local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-1)),
                                  CHECKALL_EQ_JOBS=str(task.jobs))
-                rc = subprocess.run(cmd, env=local, cwd=ROOT).returncode
+                if task.name == "l5" and defer:
+                    rc = run_reference(cmd, local, ready)
+                else:
+                    rc = subprocess.run(cmd, env=local, cwd=ROOT).returncode
             if task.report and not rc:
                 try:
                     check_report(task, json.loads(path.read_bytes()), candidate, runtime, args.mode)

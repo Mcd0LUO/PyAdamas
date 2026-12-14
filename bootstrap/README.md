@@ -8,9 +8,10 @@ bash bootstrap/bootstrap.sh
 cmake --build build/native
 ```
 
-- `seed.lock` 记录已验收 R89 的源码提交和解压后 SHA-256；`seeds/linux-x86_64.xz` 是压缩的本地种子，不随应用包分发。无网络下载。
-- `build.py` 在私有临时目录解压、逐块核验后才设置可执行权限。校验失败即中止；`-DPYADAMAS_SEED=/absolute/path` 可指定相同指纹的裸二进制或 `.xz`。哈希保护完整性，不替代对源码树和发布者的信任。
-- 默认走**分区自编**：R89 原生种子并行编译 19 个独立输入（入口 + 18 个函数单元），同时由 C 工具链构建 `rt.o`。入口是全局变量、初始化和虚表的唯一所有者。跨单元按稳定符号链接，布局指纹不一致时构建失败。编译和版本检查成功后才替换正式编译器。
+- 默认 [R93 锁](seed.lock) 对应 `seeds/r93-linux-x86_64.xz`，保存已验收的分区自编产物。原 [R89 锁](r89.lock) 和 `seeds/linux-x86_64.xz` 独立保留，作为规范 IR、汇编和拒绝诊断的历史对照。两者都不联网下载或随应用包分发。
+- `build.py` 在私有临时目录解压、逐块核验后才设置可执行权限。校验失败即中止；`-DPYADAMAS_SEED=/absolute/path` 指定的裸二进制或 `.xz` 必须符合选中的锁。哈希保护完整性，不替代对源码树和发布者的信任。
+- 显式回退：`PYADAMAS_BUILD_DIR=build/reference-r89 bash bootstrap/bootstrap.sh -DPYADAMAS_SEED_REVISION=R89`。切回默认种子时指定 `-DPYADAMAS_SEED_REVISION=R93`；如曾指定自定义种子，另传 `-DPYADAMAS_SEED=` 清空旧路径。构建报告记录版本、提交与实际种子摘要。详见 [R94 交叉验证](../docs/arch/198-r94-seed.md)。
+- 默认走**分区自编**：所选原生种子并行编译 19 个独立输入（入口 + 18 个函数单元），同时由 C 工具链构建 `rt.o`。入口是全局变量、初始化和虚表的唯一所有者。跨单元按稳定符号链接，布局指纹不一致时构建失败。编译和版本检查成功后才替换正式编译器。
 - `PYADAMAS_BOOTSTRAP_JOBS` 是 CMake 变量，控制种子进程并发（0 自动，1–19 手动）；它独立于 `cmake --build ... -j`。机器资源受限时可用 `bash bootstrap/bootstrap.sh -DPYADAMAS_BOOTSTRAP_JOBS=4`。工作队列并发度不会改变分区编号或链接顺序。
 - `-DPYADAMAS_SERIAL_BOOTSTRAP=ON` 显式选择原有单体 L5 路径，建议在另一个构建目录使用。默认路径不自动回退；这是对照选项，不是损坏缓存的解法。
 - 构建目录的 `bootstrap/build.json` 保存产物指纹；`bootstrap/objects.json` 保存本轮对象构建计划、耗时、命中和类布局摘要。无需手工清缓存；在新目录构建才能测量真正的冷启动。详见 [R90 架构与成本](../docs/arch/194-r90-compiler-units.md)。

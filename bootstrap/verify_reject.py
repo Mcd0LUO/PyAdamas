@@ -11,7 +11,7 @@ def check(src, mode, first, second):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         reference = work / "seed"
-        build.unpack(build.BOOT / build.seed_info()["seed_file"], reference)
+        build.unpack_reference(reference)
         env = build.environment(work)
         expected = None
         for i, compiler in enumerate((reference, first, second)):

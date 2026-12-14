@@ -37,7 +37,7 @@ class Point:
 
 ## 构建
 
-主线采用离线自举：固定的 R89 种子编译 `src/`，C11 编译器构建运行时。支持 Linux x86-64；需要 CMake 3.28+、Ninja、Python 3.10+（含 `lzma`）、`cc` 和 binutils。无需安装 C++ 编译器或联网。
+主线采用离线自举：默认使用已验收的 R93 种子编译 `src/`，R89 保留作[独立对照和回退](bootstrap/README.md)，C11 编译器构建运行时。支持 Linux x86-64；需要 CMake 3.28+、Ninja、Python 3.10+（含 `lzma`）、`cc` 和 binutils。无需安装 C++ 编译器或联网。
 
 ```bash
 bash bootstrap/bootstrap.sh

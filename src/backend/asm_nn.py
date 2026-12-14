@@ -96,6 +96,14 @@ def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
     # cmp.lt；for.incr 块里 const 1 与 load.slot C 相加（增量）。块名是 lower
     # 保留的（while/其它循环没有 for.* 名），据此排除 while 计数器。
     seed: list[int] = zero_list(nv)
+    # Neither the increment nor comparison witness can occur elsewhere.
+    has_range: int = 0
+    for block in f.blocks:
+        if block.name.find("for.") >= 0:
+            has_range = 1
+            break
+    if has_range == 0:
+        return seed
     d_op: list[str] = [""] * nv
     d_si: list[int] = neg_list(nv)
     for bb in f.blocks:

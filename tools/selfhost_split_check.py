@@ -870,7 +870,9 @@ POST_SPLIT_EDITS = {
                "R92: 线性窗口、稀疏活跃传播、堆式槽回收和向量门控",
                "a56d87dab5f27e1b",
                "R93: 静态汇编行复用与合并寄存器类型扫描",
-               "3acd01b0f95c3ef6"),
+               "3acd01b0f95c3ef6",
+               "R94: 按块边界构造活跃区间、复用槽地址及分块发射",
+               "c906448fac1754ed"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

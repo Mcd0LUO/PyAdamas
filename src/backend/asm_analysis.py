@@ -36,24 +36,8 @@ def analyze_func(m: Module, f: Func) -> None:
     last_use: list[int] = neg_list(nv)
     i: int = 0
     has_data: int = 0
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.dst >= 0:
-                vt[ins.dst] = ins.typ
-                if ins.op == "field.get" and ins.ival == 16 and ins.typ == "int":
-                    has_data = 1
-                elif ins.op == "const.str" and ins.typ != "bytes":
-                    lit: str = m.strings[ins.sidx]
-                    ctxt[ins.dst] = lit
-                    clen[ins.dst] = len(lit.encode())
-    f.cstr_txt = ctxt
-    f.cstr_len = clen
-    f.vtypes = vt
-    # --opt=pipe 也能产生裸指针，不能用发射档位猜测是否跑过 list_data_ptr。
-    if has_data == 1:
-        f.raw_base = anal_raw_bases(f)
-    # R70 M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
-    nn: list[int] = asm_nn_text(f, nv)
+    cdef: list[int] = neg_list(nv)
+    rc_marks: list[int] = zero_list(nv)
     nb: int = len(f.blocks)
     block_start: list[int] = zero_list(nb)
     # R60 T-SPEED：块级活跃性用 32 位字位图（每字 32 个 vreg）——不动点与
@@ -88,6 +72,20 @@ def analyze_func(m: Module, f: Func) -> None:
                         active_words[b].append(uw)
                     ub[uw] = ub[uw] | um
             if ins.dst >= 0:
+                vt[ins.dst] = ins.typ
+                if ins.op == "field.get" and ins.ival == 16 and ins.typ == "int":
+                    has_data = 1
+                elif ins.op == "const.str" and ins.typ != "bytes":
+                    lit: str = m.strings[ins.sidx]
+                    ctxt[ins.dst] = lit
+                    clen[ins.dst] = len(lit.encode())
+                if ins.op == "call.rt" and ins.rt == "pa_rc_mark":
+                    rc_marks[ins.dst] = 1
+                # Only the first definition can be a unique constant.
+                if def_count[ins.dst] != 0:
+                    cdef[ins.dst] = -1
+                elif ins.op == "const.int":
+                    cdef[ins.dst] = ins.ival
                 def_pos[ins.dst] = pos
                 def_block[ins.dst] = b
                 def_count[ins.dst] += 1
@@ -100,12 +98,14 @@ def analyze_func(m: Module, f: Func) -> None:
     f.def_count = def_count
     f.def_pos = def_pos
     f.def_block = def_block
-    # R48 P0：整函数唯一的 const.int 定义值（stage0 vreg_def_inst：dup 则不可用）。
-    cdef: list[int] = neg_list(nv)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv and def_count[ins.dst] == 1:
-                cdef[ins.dst] = ins.ival
+    f.cstr_txt = ctxt
+    f.cstr_len = clen
+    f.vtypes = vt
+    # --opt=pipe 也能产生裸指针，不能用发射档位猜测是否跑过 list_data_ptr。
+    if has_data == 1:
+        f.raw_base = anal_raw_bases(f)
+    # R70 M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
+    nn: list[int] = asm_nn_text(f, nv)
     f.cdef_val = cdef
     # R66/R70 M4：for-range 非负窗口位 + -O2 lower/inline nn 交接池消费（asm_nn）。
     asm_nn_window(f, nn)
@@ -113,13 +113,16 @@ def analyze_func(m: Module, f: Func) -> None:
     f.first_use = first_use
     f.last_use = last_use
     cross_block: list[int] = zero_list(nv)
-    b = 0
-    while b < nb:
-        for ins in f.blocks[b].insts:
-            for u in ins.uses:
-                if def_pos[u] >= 0 and def_block[u] != b:
-                    cross_block[u] = 1
-        b += 1
+    # Instructions have consecutive positions within a block. A use outside
+    # the defining block exists iff either endpoint lies outside its range.
+    vcb: int = 0
+    while vcb < nv:
+        owner: int = def_block[vcb]
+        if owner >= 0 and last_use[vcb] >= 0:
+            first_pos: int = block_start[owner]
+            if first_use[vcb] < first_pos or last_use[vcb] >= first_pos + len(f.blocks[owner].insts):
+                cross_block[vcb] = 1
+        vcb += 1
     f.cross_block = cross_block
     # 后继边
     succ: list[list[int]] = []
@@ -182,39 +185,17 @@ def analyze_func(m: Module, f: Func) -> None:
                             lin[w] = iw
                             chg = 1
             b -= 1
-    # 精确 live interval（位图按位扫；mark_live_bits 与逐 vreg 扫描同值）
-    live_first: list[int] = big_list(nv)
-    live_last: list[int] = neg_list(nv)
+    # The reverse instruction sweep only contributed explicit uses and the
+    # two block boundaries. live_in = use | (live_out & ~def) already holds
+    # after every union above, including the last iteration of a loop.
+    live_first: list[int] = first_use[:]
+    live_last: list[int] = last_use[:]
     b = 0
     while b < nb:
-        curw: list[int] = word_copy(live_out[b])
-        insts2: list[Inst] = f.blocks[b].insts
         bstart: int = block_start[b]
-        blen: int = len(insts2)
-        mark_live_bits(curw, live_first, live_last, bstart + blen - 1)
-        k: int = blen - 1
-        while k >= 0:
-            ins: Inst = insts2[k]
-            p: int = bstart + k
-            if ins.dst >= 0:
-                curw[ins.dst >> 5] = curw[ins.dst >> 5] & (FULL32 ^ (1 << (ins.dst & 31)))
-            for u in ins.uses:
-                curw[u >> 5] = curw[u >> 5] | (1 << (u & 31))
-                if p < live_first[u]:
-                    live_first[u] = p
-                if p > live_last[u]:
-                    live_last[u] = p
-            k -= 1
-        mark_live_bits(curw, live_first, live_last, bstart)
+        mark_live_bits(live_out[b], live_first, live_last, bstart + len(f.blocks[b].insts) - 1)
+        mark_live_bits(live_in[b], live_first, live_last, bstart)
         b += 1
-    # 线性扫描分配 vreg 栈槽
-    # RcMark 水位 vreg（dst 是 call.rt pa_rc_mark）独占全函数区间：backend
-    # regalloc.cpp 的 collect_rc_marks + assign_vreg_slots 同口径。
-    rc_marks: list[int] = zero_list(nv)
-    for bb in f.blocks:
-        for ins0 in bb.insts:
-            if ins0.op == "call.rt" and ins0.rt == "pa_rc_mark" and ins0.dst >= 0 and ins0.dst < nv:
-                rc_marks[ins0.dst] = 1
     rs_v: list[int] = []
     rs_s: list[int] = []
     rs_e: list[int] = []

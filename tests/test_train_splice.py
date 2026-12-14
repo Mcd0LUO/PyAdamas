@@ -82,6 +82,15 @@ class RenameCacheTest(unittest.TestCase):
                 with self.assertRaisesRegex(S.SpliceError, "unsupported statement Match"):
                     S.ModuleRenamer(bad, {}).run(ast.parse(bad))
 
+    def test_overlapping_shadow_intervals(self):
+        text = ("def one(): pass\ndef two(): pass\ndef middle(x=two): pass\n"
+                "def one(): pass\ndef two(): pass\n")
+        owners = ["unit"] * 8
+        with self.assertRaisesRegex(S.SpliceError, "two is read at module load"):
+            S.shadowed_bindings(ast.parse(text), owners, "example")
+        safe = ast.parse(text.replace("middle(x=two): pass", "middle(): return two"))
+        self.assertEqual(len(S.shadowed_bindings(safe, owners, "example")), 2)
+
     def test_identity_fast_path(self):
         text = "z = 3\n"
         vis = collections.OrderedDict([("z", "z")])
