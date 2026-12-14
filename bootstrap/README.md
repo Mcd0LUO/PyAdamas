@@ -27,4 +27,6 @@ cmake --build build/native
 
 发布 `--release`（等价 `--merge --full --both`）强制两条独立冷链；单链排查用 `--fixedpoint` 或 `--fixedpoint --units`。分片顺序检查需要 Git 历史。详见 [分级和计时](../docs/arch/202-r98-native-gates.md) 和 [原生验收](../docs/testing.md)。
 
+短程序计时独立于门禁。`python3 bootstrap/profile_short.py --prepare --probe build/phase-probe --entry --json build/phase-first.json` 构建隔离探针，默认对微验六例做双档双入口配对。见 [R99 测量口径](../docs/arch/203-r99-short-profile.md)。
+
 要升级种子，先用现有种子构建候选并保留版本和指纹，跑双档独立语料和三代固定点，再单独评审、更新压缩包及锁文件；不得把未验证的输出自动提升成下一轮种子。旧种子和源码分别保存在 `bootstrap-r89` 和 `selfhost-r89` 标签。没有现成 Linux 种子的平台仍需先移植引导程序。
