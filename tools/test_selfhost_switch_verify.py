@@ -12,6 +12,7 @@
 """
 
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -316,6 +317,120 @@ class SampleTest(unittest.TestCase):
         self.assertEqual(o2["total"], 2)
         self.assertEqual(o2["pass"], 1)
         self.assertEqual(o2["fail"], 1)
+
+
+class CheckedModulesTest(unittest.TestCase):
+    """Drive the real wrapper; only the two compilers are stand-ins."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="checked modules ")
+        self.addCleanup(tmp.cleanup)
+        self.d = d = Path(tmp.name)
+        self.driver = d / "bin" / "pyadamas"
+        self.driver.parent.mkdir()
+        shutil.copy2(Path(HERE) / "pyadamas_selfhost.sh", self.driver)
+        (d / "bin/rt.o").write_bytes(b"")
+        self.src = d / "main.py"
+        self.src.touch()
+        # The real assembler and linker must consume the seed assembly, not
+        # either deliberately invalid cached object. Two names in reverse order.
+        fake = r'''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+mode = sys.argv[1]
+src = Path(sys.argv[-1])
+case = src.read_text()
+entry = """.text
+.globl main
+main:
+    leaq pyadamas$root$v$0$ready(%rip), %rdi
+    jmp leaf_value
+"""
+if mode == "asm":
+    sys.stdout.write(entry)
+elif mode == "build" and "-c" not in sys.argv:
+    print("reference fallback")
+    sys.exit(0)
+else:
+    seed = mode == "check"
+    if seed:
+        assert "--emit-entry" in sys.argv
+        sys.stdout.write(entry + ("# closure" if case == "closure" else ""))
+    assert seed or (mode == "build" and "-c" in sys.argv and "--rebuild" in sys.argv)
+    cache = Path(os.environ["PYADAMAS_MODCACHE" if seed else "PYADAMAS_CACHE_DIR"])
+    def emit(name, text, key="hash"):
+        sub = cache / (name + ("-" if seed else "-v0-") + key)
+        sub.mkdir(parents=True)
+        (sub / "mod.s").write_text(text)
+        (sub / "mod.o").write_bytes(b"not an object")
+    if not seed:
+        suffix = {"entry": "# changed", "closure": "# closure"}.get(case, "")
+        emit("_1_1entry_1_1", entry + suffix)
+    if seed and case == "reject":
+        sys.exit(2)
+    emit("root", ".globl pyadamas$root$v$0$ready\npyadamas$root$v$0$ready:\n .quad leaf_value\n")
+    if not seed or case != "missing":
+        text = ".globl leaf_value\nleaf_value:\n xor %eax,%eax\n ret\n"
+        if seed and case == "diff":
+            text += "# changed"
+        emit("other" if seed and case == "rename" else "leaf", text)
+        if seed and case == "duplicate":
+            emit("leaf", text, "second")
+'''
+        for name in ("pyadamas-selfhost", "pyadamas-stage0"):
+            write_exec(d / "bin" / name, fake)
+
+    def build(self, case, strict=True):
+        self.src.write_text(case)
+        env = dict(PATH=os.environ["PATH"], TMPDIR=str(self.d),
+                   PYADAMAS_SELFHOST_STRICT="1", PYADAMAS_NO_FALLBACK=str(int(strict)))
+        return subprocess.run([self.driver, "build", "-o", self.d / "out", self.src],
+                              env=env, capture_output=True, timeout=15)
+
+    def test_links_only_checked_assembly(self):
+        for case in ("match", "closure"):
+            p = self.build(case)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            subprocess.run([self.d / "out"], check=True, timeout=5)
+
+    def test_default_builds_once_without_reference_or_rerunning_failure(self):
+        marker = self.d / "actions"
+        seed = self.d / "bin/pyadamas-selfhost"
+        ref = self.d / "bin/pyadamas-stage0"
+        write_exec(ref, "#!/bin/sh\necho reference >> actions\nexit 99\n")
+        write_exec(seed, """#!/bin/sh
+set -eu
+echo "$1" >> actions
+test "$1" = build
+while [ "$1" != -o ]; do shift; done
+printf '%s\\n' '#!/bin/sh' 'echo ran >> actions' 'exit 7' > "$2"
+chmod +x "$2"
+""")
+        p = subprocess.run([self.driver, "run", self.src], cwd=self.d,
+                           env=dict(PATH=os.environ["PATH"]), capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, 7, p.stderr)
+        self.assertEqual(marker.read_text().splitlines(), ["build", "ran"])
+
+    def test_default_build_failure_still_honors_fallback_policy(self):
+        write_exec(self.d / "bin/pyadamas-selfhost", "#!/bin/sh\nexit 2\n")
+        for strict in (True, False):
+            p = subprocess.run([self.driver, "build", self.src], cwd=self.d,
+                               env=dict(PATH=os.environ["PATH"], PYADAMAS_NO_FALLBACK=str(int(strict))),
+                               capture_output=True, timeout=15)
+            self.assertEqual(p.returncode, 2 if strict else 0, p.stderr)
+            self.assertEqual(p.stdout, b"" if strict else b"reference fallback\n")
+
+    def test_dependency_gate_fails_closed(self):
+        for case in ("entry", "missing", "rename", "duplicate", "diff", "reject"):
+            with self.subTest(case=case):
+                p = self.build(case)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertFalse((self.d / "out").exists())
+                p = self.build(case, strict=False)
+                self.assertEqual((p.returncode, p.stdout), (0, b"reference fallback\n"))
+                tag = v.fallback_reason_tag(v.fallback_reason(p.stderr))
+                self.assertEqual(tag, "module_reject" if case == "reject" else "module_mismatch")
+                self.assertFalse(list(self.d.glob("pyadamas-sh.*")))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,110 @@
 # 顺序契约：lower_async.py → lower_async2.py → lower_gen.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+
+def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    rv0: int = -1
+    rty0: str = ""
+    if len(n.kids) > 0:
+        rv0 = gen_expr(m, f, env, n.kids[0])
+        rty0 = f.vtypes[rv0]
+        if rv0 >= 0 and f.gen_async_result != "":
+            rv0 = coerce(m, f, rv0, rty0, f.gen_async_result)
+            rty0 = f.vtypes[rv0]
+    if f.gen_kind == 1:
+        # R73 T-COV B08：同步生成器 return 值（stage0 lower Return 的生成器分支）
+        # ——先跑清理、不 coerce，直接 gen_finish(v, vreg_ty(v))。
+        # R89：清理非空时不能直接跑——`except E as e: return e` 的清理会先
+        # 释放 e，随后 gen_finish 的 rc_inc 打在已释放对象上
+        # （exc_binding_cleanup）。按 stage0 的 (is_coroutine ||
+        # !cleanups.empty()) 分支：返回值先落临时帧槽接管一份引用，跑完
+        # 清理再装回交给 gen_finish。
+        if rv0 >= 0 and len(f.ck_kind) > 0:
+            rt1: str = rty0
+            if rt1 == "":
+                rt1 = "unknown"
+            rs1: int = fn_slot_new(f, rt1)
+            if is_heap(rt1) == 1:
+                store_tmp_slot(m, f, rs1, rv0, rt1)
+            elif rt1 == "unknown":
+                old1: int = e_load_slot(m, f, rs1, rt1)
+                rc_inc_unknown(m, f, rv0)
+                e_store_slot(m, f, rs1, rv0)
+                rc_dec_unknown(m, f, old1)
+                f.slot_owned[rs1] = 1
+            else:
+                e_store_slot(m, f, rs1, rv0)
+            emit_cleanup_exits(m, f, env, 0)
+            gen_finish(m, f, e_load_slot(m, f, rs1, rt1), rt1)
+            return
+        emit_cleanup_exits(m, f, env, 0)
+        gen_finish(m, f, rv0, rty0)
+        return
+    if f.gen_kind == 3:  # 异步生成器：return 值只求值，gen_finish 不带操作数
+        emit_cleanup_exits(m, f, env, 0)
+        gen_finish(m, f, -1, "")
+        return
+    # 协程：返回值要送到 await 处；清理里可能有 await（vreg 不跨挂起），
+    # 先落帧槽、再跑清理、最后装回（stage0 lower Return 的协程分支同序）。
+    rs0: int = -1
+    if rv0 >= 0:
+        rs0 = fn_slot_new(f, rty0)
+        # stage0 new_temp_slot + store_slot：堆返回值的槽要 retain/覆盖释放
+        #（const.str 等借用值也必须 inc，否则下一轮覆盖 dec 会少一份）。
+        store_tmp_slot(m, f, rs0, rv0, rty0)
+    emit_cleanup_exits(m, f, env, 0)
+    if rs0 >= 0:
+        rv0 = e_load_slot(m, f, rs0, rty0)
+    gen_finish(m, f, rv0, rty0)
+def bind_nested_async(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
+                      fidx: int) -> None:
+    # R89：嵌套 async def（装饰器工厂里的 async wrapper 等）= resume/创建包装
+    # 两个函数槽 + 闭包捕获（与嵌套同步 def、嵌套生成器同口径：捕获名字按
+    # child_cap_names 建 cell，闭包 env 由 wrapper 的 %r10 写进帧槽）。
+    ck: int = f.child_cap_cur
+    f.child_cap_cur = ck + 1
+    caps: list[str] = []
+    captys: list[str] = []
+    if ck >= 0 and ck < len(f.child_cap_names):
+        caps = f.child_cap_names[ck]
+        captys = f.child_cap_tys[ck]
+    if ty_is_asyncgen(m.fn_rets[fi - 1]) == 1:
+        unsup("nested async function")
+    compile_coro_pair(m, nm + "_" + str(fidx), fidx, m.fn_rets[fi - 1],
+                      grp(n, "body:"), arg_pos_params(n), m.fn_params[fi - 1],
+                      2, caps, captys)
+    bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps)
+
+
+def gen_funcdef_async_hook(m: IrMod, f: IrFn, n: Node, nm: str,
+                           fi: int, fidx: int) -> None:
+    if f.idx != 0:
+        if async_genexpr_def(n) == 1:
+            bind_async_genexpr(m, f, n, nm, fi, fidx)
+            return
+        bind_nested_async(m, f, n, nm, fi, fidx)
+        return
+    if ty_is_asyncgen(m.fn_rets[fi - 1]) == 1:
+        compile_asyncgen_fn(m, n, fi)
+    else:
+        compile_async_fn(m, n, fi)
+    afty: str = fn_fty(m, fi)
+    afv: int = e_func_addr(m, f, fidx + 1, afty)
+    agi: int = gfind(m, nm)
+    if agi < 0:
+        unsup("function global not found: " + nm)
+    store_global(m, f, agi, afv)
+
+
+def asyncio_attr_try(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    # asyncio.<member>(...) 调用分派：返回 vreg；非 asyncio attribute 返回 -2。
+    if fn0.kind != "BIN" or fn0.head[0:11] != "Attribute(.":
+        return -2
+    amod: str = mod_node_module(fn0.kids[0])
+    if amod != "asyncio":
+        return -2
+    return gen_asyncio_call(m, f, env, n, fn0.head[11:len(fn0.head) - 1])
 # ── R60 T-COV covasync3：asyncio 原语实例方法表（stage0 lower/method/ ──
 # method_native.cpp 的 AsyncEvent/AsyncLock/AsyncQueue/AsyncSemaphore 分支；
 # 类型文本 = typecheck 的 coroutine/task/future/[None] 口径）。
@@ -42,6 +146,8 @@ def ann_async_sub_ty(base: Node, arg: Node) -> str:
         return ""
     bn: str = head_args(base.head)
     if bn == "Coroutine":
+        if arg.kind != "SEQ":
+            return mk_coro_ty(ann_ty(arg))
         if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 3:
             unsup("annotation Coroutine shape")
         return mk_coro_ty(ann_ty(arg.kids[2]))
@@ -614,3 +720,64 @@ def coro_stop_load(m: IrMod, f: IrFn, stop: int, slot: int) -> int:
     if slot < 0:
         return stop
     return e_load_slot(m, f, slot, IR_INT)
+# ── R59 T-COV B08：生成器（yield）最小子集 ──────────────────────────────
+# stage0 把「含 yield 的 def」降级成「resume 状态机 + 创建包装」两个函数
+#（src/lower/gen_suspend.cpp compile_suspendable_function，frame_kind=0），
+# 挂起点发 gen.yield（src/lower/gen.cpp emit_yield），创建包装发 gen.new/gen.set。
+# 生成器帧 ABI 与 R57 协程同一条（asm 侧 covasync2 已建模），本段只补 lower 侧。
+# 子集边界（其余一律按既有「expr bin Yield」文本 fail-closed，保持 corpus B08 归桶）：
+#   * 仅模块级 def；body 必须含 yield；参数限标量域（int/bool/float/u64/None）且已注解；
+#   * 返回注解必须是 Generator[Y, ...] / Generator[Y]（ann_ty 已解码成 generator[Y]），
+#     Y 限 int/bool/float/None/u64/str；
+#   * body 只允许：yield 表达式语句（挂起值可任意表达式，挂起位置只此一种）、
+#     标量简单表达式语句、单名标量赋值/标注赋值、`return`（无值）、`pass`、if/else；
+#     不含 while/for/yield from（子集外 → yield 处正常 fail-closed）、try/with/raise/
+#     delete/match/嵌套 def/class/global/async；
+#   * 生成器帧槽限标量域（堆帧槽释放口径未建模时 fail-closed）。
+
+
+def gen_unsup(msg: str) -> None:
+    # 已判定为生成器但形态超出子集：文本前缀保留 corpus_gaps B08 归桶口径。
+    unsup("expr bin Yield (generator subset: " + msg + ")")
+
+
+# R80：close 重放深度（0=正常降级；1=正在发射 g.close 的 finally 重放）。
+# close 通过重放 finally 体清理；体里还有挂起点时 CPython 报 RuntimeError
+# "generator ignored GeneratorExit"，而不是真的再挂起一次（stage0 gen.cpp
+# reject_suspend_in_close）。用全局计数而不是 IrFn 新字段：字段定义在
+# lower_base.py（本段不拥有），全局在单线程编译里等价。
+GEN_CLOSE_REPLAY: list[int] = [0]
+
+
+
+
+def gen_decl_elem_ty(rtx: str) -> str:
+    # generator[Y] -> Y（只认标量/str/None 元素面；非生成器/复杂元素面返回 ""）。
+    if len(rtx) < 12:
+        return ""
+    if rtx[0:10] != "generator[":
+        return ""
+    if rtx[len(rtx) - 1:len(rtx)] != "]":
+        return ""
+    inner: str = rtx[10:len(rtx) - 1]
+    if inner == "":
+        return ""
+    if inner == IR_STR:
+        return inner
+    if inner == "unknown":
+        return inner
+    if async_scalar_ty(inner) == 1:
+        return inner
+    # R89：生成器元素也可以是函数值（推导式里的 lambda 合成生成器直接 yield
+    # 闭包；[lambda: ... for ...] 形态）。函数值在帧槽里是堆指针，跨挂起由
+    # 帧注册表持有，与普通堆槽同口径。
+    if inner[0:5] == "func(":
+        return inner
+    # R89：生成器元素也可以是容器（dict 推导式合成生成器 yield (k, v) 元组，
+    # 以及内层按 list/set 推导式合成的情形）。元素面仍按 sup_ty_final 收窄，
+    # 不支持的容器元素继续 fail-closed。
+    if (ty_is_tuple_ty(inner) == 1 or ty_is_list_ty(inner) == 1 or
+            ty_is_dict_ty(inner) == 1 or ty_is_set_ty(inner) == 1):
+        if sup_ty_final(inner) == 1:
+            return inner
+    return ""

@@ -325,6 +325,16 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
         is_not = 1
     # 静态折叠：另一侧确定是 None 字面量、这侧确定不是 None（数值/布尔域，
     # None 与 0 同形的冲突只在这些类型上）。判据 = C++ ty_num_none_ambiguous。
+    # Optional[int]（C 指针的 PyAdamas 形态）：None 就是 0（C++
+    # ty_num_none_ambiguous 口径——可选整数的 None 与 0 同形，可比较）。
+    if rt == IR_NONE and ty_opt_inner(lt) == IR_INT:
+        a0 = cmp_as_bits(m, f, a0, lt)
+        return e_cmp(m, f, "ne" if is_not else "eq", a0,
+                     e_const_int(m, f, 0))
+    if lt == IR_NONE and ty_opt_inner(rt) == IR_INT:
+        b0 = cmp_as_bits(m, f, b0, rt)
+        return e_cmp(m, f, "ne" if is_not else "eq", b0,
+                     e_const_int(m, f, 0))
     fold: int = 0
     if rt == IR_NONE and is_num_ty(lt) == 1:
         fold = 1
@@ -402,6 +412,14 @@ def e_vcall(m: IrMod, f: IrFn, slot: int, ty: str, args: list[int]) -> int:
                   rt_args(args) + ")")
 
 
+def e_vcall_static(m: IrMod, f: IrFn, slot: int, ty: str, recv: int,
+                   args: list[int]) -> int:
+    # stage0 IrOp::VCallStatic：self 只用于 vtable 解析，不进实参（静态方法在
+    # 实例上调用时按运行期类解析实现；stage0 backend 的 vcall.static）。
+    return fn_def(m, f, ty, "vcall.static " + vs(recv) + "[" + str(slot) + "](" +
+                  rt_args(args) + ")")
+
+
 def e_super_vcall(m: IrMod, f: IrFn, cid: int, slot: int, ty: str,
                   args: list[int]) -> int:
     # stage0 ir.cpp SuperVCall：'%d = super[cid] %a[slot](%a, args...)'。
@@ -454,6 +472,37 @@ def rc_inc(m: IrMod, f: IrFn, v: int) -> None:
 
 def rc_dec(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_dec", [v])
+
+
+# R89：程序退出时的全局根释放口径（stage0 lower/impl_slots.cpp
+# release_globals）：默认发 pa_rc_dec_exit —— 实例对象交给紧随其后的
+# pa_gc_shutdown「整堆皆垃圾」清扫，不逐个 RC 级联（有 __del__ 的类由运行期
+# 回退逐对象路径）。PYADAMAS_EXIT_DEC_ELIDE=0 时退回 pa_rc_dec（canonical/
+# 自举对拍脚本统一设 0，保证两边确定性形态一致）。
+EXIT_DEC_ELIDE_CACHE: list[int] = [-1]
+EXIT_DEC_DEFAULT: list[int] = [0]  # Low-level canonical IR keeps explicit release calls.
+
+
+def exit_dec_elide_on() -> int:
+    if EXIT_DEC_ELIDE_CACHE[0] < 0:
+        # 不写 `v: str` 注解：os.getenv 返回 str | None，注解成 str 会把 None
+        # 的指针当字符串传入比较（实测段错误）。让推断给出 Optional，再收窄。
+        v = os.getenv("PYADAMAS_EXIT_DEC_ELIDE")
+        if v == None:
+            EXIT_DEC_ELIDE_CACHE[0] = EXIT_DEC_DEFAULT[0]
+        else:
+            # Optional[str] 先显式收窄成 str 再比字面量（与 lower_import.tt_env /
+            # lower_listsuffix 同口径；optstr 直接 == 字面量会走指针比较）。
+            v2: str = v
+            if v2 == "0":
+                EXIT_DEC_ELIDE_CACHE[0] = 0
+            else:
+                EXIT_DEC_ELIDE_CACHE[0] = 1
+    return EXIT_DEC_ELIDE_CACHE[0]
+
+
+def rc_dec_exit(m: IrMod, f: IrFn, v: int) -> None:
+    e_call_rt_void(m, f, "pa_rc_dec_exit", [v])
 
 
 def store_global(m: IrMod, f: IrFn, gi: int, v: int) -> None:
@@ -526,7 +575,10 @@ def release_globals(m: IrMod, f: IrFn) -> None:
             gi += 1
             continue
         if is_heap(ty):
-            rc_dec(m, f, e_load_global(m, f, gi, ty))
+            if exit_dec_elide_on() == 1:
+                rc_dec_exit(m, f, e_load_global(m, f, gi, ty))
+            else:
+                rc_dec(m, f, e_load_global(m, f, gi, ty))
         gi += 1
 
 
@@ -588,6 +640,8 @@ def e_bin_ty(m: IrMod, f: IrFn, op: str, ty: str, a: int, b: int) -> int:
 
 
 def e_index_get(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
+    if fn_vty(f, base) == "bytes" and ty == IR_INT:
+        return e_call_rt(m, f, "pa_bytes_at", IR_INT, [base, idx])
     return fn_def(m, f, ty, "index.get " + vs(base) + "[" + vs(idx) + "]")
 
 

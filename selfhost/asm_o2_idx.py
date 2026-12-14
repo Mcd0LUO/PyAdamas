@@ -83,7 +83,8 @@ def o2i_index_load_tag(st: EmitState, f: Func, ins: Inst, have_regs: int) -> Non
         emit2(st, "testq", "%rax", "%rax")
         emit1(st, "je", probe)
         emit2(st, "btq", "%rsi", "(%rax)")
-        emit1(st, "jc", theap)
+        # stage0 index/tag 的 jc 走 emit_jmp 文本兜底（未知助记符 → 列 0 Raw，无 tab）。
+        emit(st, "jc " + theap)
         emit1(st, "jmp", tint)
     else:
         emit1(st, "jmp", probe)

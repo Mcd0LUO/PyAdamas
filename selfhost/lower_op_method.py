@@ -112,6 +112,9 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
     # 未知时 index.get 的 IR 类型就是 unknown；queue.py 的 deque 后台列表）。
     if ty_is_list_ty(rty) == 1 and attr == "pop":
         return "unknown"
+    # R89：list.append/clear 返回 None（绑定值包装的 Return 定型也要走这里）。
+    if ty_is_list_ty(rty) == 1 and (attr == "append" or attr == "clear"):
+        return IR_NONE
     # R57 T-COV：dict.items()/keys()/values()（stage0 method_containers 物化为
     # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
     if ty_is_dict_ty(rty) == 1:
@@ -326,6 +329,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             if (attr == "sort" and ty_is_list_ty(rty) == 1 and
                     (lab == "keyword reverse:" or lab == "keyword key:")):
                 pass
+            elif ty_union_domain(rty) == 1:
+                # unknown 接收者的动态方法调用：关键字由运行期
+                # pa_dyn_call_kw 按原生方法形参名表绑定（见 dyn_method_call）。
+                pass
             elif attr != "update" or ty_is_dict_ty(rty) == 0:
                 unsup("method keyword argument")
         ig += 1
@@ -500,6 +507,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             op4: int = 14
             if attr == "endswith":
                 op4 = 15
+            # R86：定长 tuple 实参按逐项 str 方法 + 布尔或展开（空 tuple → False）。
+            if ty_is_tuple_ty(ty_opt_strip(expr_type(m, env, args[0]))) == 1:
+                return str_affix_tuple(m, f, env, fn0, args, ret, op4, attr)
             recv7: int = gen_expr(m, f, env, fn0.kids[0])
             pfx: int = m_arg_str(m, f, env, args, 0, attr)
             return emit_str_method(m, f, recv7, op4, ret, pfx, -1, -1)
@@ -797,6 +807,50 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             if ty_is_list_ty(oty_e) == 1 or ty_is_tuple_ty(oty_e) == 1:
                 e_call_rt_void(m, f, "pa_list_extend", [recve, other_e])
                 return e_const_none(m, f)
+            # stage0 method_containers.cpp list.extend：任意 iterable 都接受；
+            # str/bytes/dict/set/range/生成器先按 value_as_list 物化成 list，
+            # 用户类可迭代对象走 user_iter_to_list_v（0.952）。
+            if oty_e == IR_STR:
+                lse: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [other_e])
+                rc_temp_push_borrowed(m, f, lse)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lse])
+                return e_const_none(m, f)
+            if oty_e == "bytes":
+                lsb: int = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [other_e])
+                rc_temp_push_borrowed(m, f, lsb)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lsb])
+                return e_const_none(m, f)
+            if ty_is_dict_ty(oty_e) == 1:
+                lsd: int = e_call_rt(m, f, "pa_dict_keys", "list[" + dict_key_ty(oty_e) + "]", [other_e])
+                rc_temp_push_borrowed(m, f, lsd)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lsd])
+                return e_const_none(m, f)
+            if ty_is_set_ty(oty_e) == 1:
+                lss: int = e_call_rt(m, f, "pa_dict_keys", "list[" + set_elem_ty(oty_e) + "]", [other_e])
+                rc_temp_push_borrowed(m, f, lss)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lss])
+                return e_const_none(m, f)
+            if ty_is_range_ty(oty_e) == 1:
+                lsr: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [other_e])
+                rc_temp_push_borrowed(m, f, lsr)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lsr])
+                return e_const_none(m, f)
+            if generator_elem_ty(oty_e) != "":
+                lsg: int = gen_to_list_v(m, f, env, args[0])
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lsg])
+                return e_const_none(m, f)
+            if user_iter_list_ty(oty_e) != "":
+                lsu: int = user_iter_to_list(m, f, env, args[0], oty_e)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lsu])
+                return e_const_none(m, f)
+            if oty_e == "unknown":
+                # stage0 method_containers.cpp：unknown 实参走 value_as_list 的
+                # AnyIterList 分支，运行期按种类物化成 list[unknown] 再 extend。
+                lsu0: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]",
+                                      [other_e])
+                rc_temp_push_borrowed(m, f, lsu0)
+                e_call_rt_void(m, f, "pa_list_extend", [recve, lsu0])
+                return e_const_none(m, f)
             unsup("list.extend() argument type " + oty_e)
         if attr == "reverse" and seq_is_list == 1:
             m_arity(attr, args, 0, 0)
@@ -1019,172 +1073,3 @@ def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
     if nk != ck or nv != cv:
         m.globals_t[gi] = "dict[" + nk + ", " + nv + "]"
         env.set(m.globals_n[gi], m.globals_t[gi])
-
-
-def refine_expr(m: IrMod, env: Env, n: Node) -> None:
-    # 表达式侧的空 list 全局细化证据：
-    #   * g.append(x) / g.insert(i, x) / g.extend(list[T])
-    #   * 把 g 作为实参传给形参类型已知为 list[T] 的用户函数。
-    k: str = n.kind
-    if k == "CALL":
-        fk: list[Node] = grp(n, "func:")
-        args: list[Node] = maybe_grp(n, "args:")
-        if len(fk) == 1:
-            fn0: Node = fk[0]
-            if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
-                recv: Node = fn0.kids[0]
-                if recv.kind == "LEAF" and recv.head[0:5] == "Name(":
-                    gn: str = head_args(recv.head)
-                    gi: int = gfind(m, gn)
-                    if (gi >= 0 and m.globals_t[gi][0:5] == "list[" and
-                            idx_in_list(m.globals_n[gi], EMPTY_GLOB_NAMES) >= 0):
-                        # R73 P0：空 list 洞的 append 证据链式收集（首条证据填完后
-                        # 仍要看到后续冲突证据 → 退化成 list[unknown]）。
-                        attr: str = method_attr_name(fn0)
-                        et: str = ""
-                        if attr == "append" and len(args) >= 1:
-                            et = expr_type(m, env, args[0])
-                        elif attr == "insert" and len(args) >= 2:
-                            et = expr_type(m, env, args[1])
-                        elif attr == "extend" and len(args) >= 1:
-                            at: str = expr_type(m, env, args[0])
-                            if at[0:5] == "list[":
-                                et = at[5:len(at) - 1]
-                        refine_gelem(m, env, gi, et)
-                    elif (gi >= 0 and m.globals_t[gi][0:5] == "dict[" and
-                          method_attr_name(fn0) == "update" and len(args) >= 1):
-                        # R61 T-COV B14：空 dict 全局经 g.update({...}) 细化键/值
-                        # 类型（stage0 typecheck 按 update 字面量实参填洞）。
-                        au: str = dict_literal_ty(m, env, args[0])
-                        if au[0:5] == "dict[":
-                            refine_gdict(m, env, gi, dict_key_ty(au), dict_val_ty(au))
-            elif fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
-                cnf: str = head_args(fn0.head)
-                fi: int = fn_find(m, cnf)
-                if fi > 0:
-                    pt: list[str] = m.fn_params[fi - 1]
-                    ai: int = 0
-                    while ai < len(pt) and ai < len(args):
-                        ag: Node = args[ai]
-                        if ag.kind == "LEAF" and ag.head[0:5] == "Name(" and pt[ai][0:5] == "list[":
-                            gia: int = gfind(m, head_args(ag.head))
-                            if gia >= 0:
-                                refine_gelem(m, env, gia, pt[ai][5:len(pt[ai]) - 1])
-                        ai += 1
-    i: int = 0
-    while i < len(n.kids):
-        refine_expr(m, env, n.kids[i])
-        i += 1
-    j: int = 0
-    while j < len(n.groups):
-        gk: list[Node] = n.groups[j].kids
-        ii: int = 0
-        while ii < len(gk):
-            refine_expr(m, env, gk[ii])
-            ii += 1
-        j += 1
-
-
-def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h == "Assign" or h[0:10] == "AugAssign(":
-                vals: list[Node] = maybe_grp(st, "value:")
-                vt: str = ""
-                if len(vals) == 1:
-                    vt = expr_type(m, env, vals[0])
-                    # `b = []` 自身不是细化证据（expr_type 的默认 int 只表示
-                    # 「洞未被填」）；重绑定成具体列表字面量才是证据。
-                    if is_empty_list_lit(vals[0]) == 1:
-                        vt = ""
-                j: int = 0
-                while j < len(st.groups):
-                    lab: str = st.groups[j].label
-                    if lab == "target:" and len(vt) > 0:
-                        tg: Node = st.groups[j].kids[0]
-                        if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-                            gi2: int = gfind(m, head_args(tg.head))
-                            if gi2 >= 0 and vt[0:5] == "list[":
-                                refine_gelem(m, env, gi2, vt[5:len(vt) - 1])
-                        elif tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
-                            base: Node = tg.kids[0]
-                            if base.kind == "LEAF" and base.head[0:5] == "Name(":
-                                gid: int = gfind(m, head_args(base.head))
-                                refine_gelem(m, env, gid, vt)
-                                if gid >= 0 and len(vt) > 0 and m.globals_t[gid][0:5] == "dict[":
-                                    ktd: str = expr_type(m, env, tg.kids[1])
-                                    # d[key] = d 不是值域的新证据，只收集键类型。
-                                    if vals[0].kind == "LEAF" and vals[0].head == base.head:
-                                        refine_gdict(m, env, gid, ktd, "")
-                                    else:
-                                        refine_gdict(m, env, gid, ktd, vt)
-                    refine_expr(m, env, st.groups[j].kids[0])
-                    j += 1
-            else:
-                j = 0
-                while j < len(st.groups):
-                    refine_expr(m, env, st.groups[j].kids[0])
-                    j += 1
-        elif k == "IF":
-            j = 0
-            while j < len(st.groups):
-                lab2: str = st.groups[j].label
-                if lab2 == "body:" or lab2 == "orelse:":
-                    refine_stmts(m, env, st.groups[j].kids)
-                else:
-                    refine_expr(m, env, st.groups[j].kids[0])
-                j += 1
-        elif k == "WHILE":
-            refine_expr(m, env, grp(st, "cond:")[0])
-            refine_stmts(m, env, grp(st, "body:"))
-            og3: list[Node] = maybe_grp(st, "orelse:")
-            if len(og3) > 0:
-                refine_stmts(m, env, og3)
-        elif k == "FOR":
-            refine_expr(m, env, grp(st, "target:")[0])
-            refine_expr(m, env, grp(st, "iter:")[0])
-            # R56 covunk：模块级 for 的循环变量全局在 infer 期按**未细化**的
-            # list[unknown] 记成 unknown；此处洞证据细化后再按迭代源元素类型回填
-            # （stage0 typecheck 的模块循环变量类型口径）。
-            tgf0: Node = grp(st, "target:")[0]
-            if tgf0.kind == "LEAF" and tgf0.head[0:5] == "Name(":
-                gif0: int = gfind(m, head_args(tgf0.head))
-                if (gif0 >= 0 and m.globals_t[gif0] == "unknown" and
-                        for_hole_has(head_args(tgf0.head)) == 1):
-                    ityf0: str = expr_type(m, env, grp(st, "iter:")[0])
-                    etyf0: str = ""
-                    if ty_is_list_ty(ityf0) == 1:
-                        if list_inner_ty(ityf0) != "unknown":
-                            etyf0 = list_inner_ty(ityf0)
-                    elif ityf0 == IR_STR:
-                        etyf0 = IR_STR
-                    elif ityf0 == "bytes":
-                        etyf0 = IR_INT
-                    if etyf0 != "":
-                        m.globals_t[gif0] = etyf0
-                        env.set(head_args(tgf0.head), etyf0)
-            refine_stmts(m, env, grp(st, "body:"))
-            og4: list[Node] = maybe_grp(st, "orelse:")
-            if len(og4) > 0:
-                refine_stmts(m, env, og4)
-        elif k == "TRY":
-            refine_stmts(m, env, grp(st, "body:"))
-            j = 0
-            while j < len(st.groups):
-                lab3: str = st.groups[j].label
-                if lab3[0:7] == "except " or lab3 == "finally:":
-                    refine_stmts(m, env, st.groups[j].kids)
-                j += 1
-            refine_stmts(m, env, st.elsebody)
-        elif k == "WITH":
-            j = 0
-            while j < len(st.kids):
-                refine_expr(m, env, st.kids[j])
-                j += 1
-            j = 0
-            while j < len(st.groups):
-                refine_stmts(m, env, st.groups[j].kids)

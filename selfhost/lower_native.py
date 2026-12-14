@@ -44,6 +44,8 @@ MOD_SPECIAL: list[str] = [
     "sys.exit", "sys.exc_info", "sys.argv", "sys.executable",
     "sys.float_info", "sys.flags", "sys.version_info", "sys.prefix",
     "sys.exec_prefix", "sys.path", "sys.stdin", "sys.stdout", "sys.stderr",
+    # R87：os.environ（运行期 dict[str,str] 只读快照；.pysig 表达不了容器常量）。
+    "os.environ",
 ]
 
 # ── 表（stdlib/sigs/*.pysig 机械生成；行格式见各函数注释）──────────────
@@ -55,8 +57,7 @@ MOD_CONSTS: list[str] = [
     "math|pi|float|f3.141592653589793",
     "math|e|float|f2.718281828459045",
     "math|tau|float|f6.283185307179586",
-    # R47 B04：inf/nan（float("inf")/float("nan") 编码可被 float() 解析；
-    # IR 文本 "inf"/"nan"，asm 位模式在 asm_analysis.f64_bits 特判）。
+    # R47 B04：inf/nan（IR 文本 "inf"/"nan"；asm 位模式在 asm_analysis.f64_bits 特判）。
     "math|inf|float|finf",
     "math|nan|float|fnan",
     "os|F_OK|int|i0",
@@ -105,6 +106,9 @@ MOD_CONSTS: list[str] = [
     "re|DOTALL|int|i16",
     "re|X|int|i64",
     "re|VERBOSE|int|i64",
+    # R87：datetime 的年界常量（stdlib/sigs/datetime.pysig 同值；CPython 口径）。
+    "datetime|MINYEAR|int|i1",
+    "datetime|MAXYEAR|int|i9999",
 ]
 
 MOD_FUNCS: list[str] = [
@@ -159,8 +163,7 @@ MOD_FUNCS: list[str] = [
     "math|ldexp|pa_math_ldexp|float,int|float|,",
     "math|fma|pa_math_fma|float,float,float|float|,,",
     "math|isclose|pa_math_isclose|float,float,float,float|bool|,,f1e-09,f0.0",
-    # R47 B04：数学容器函数 / 元组返回（stage0 -O0 均为普通 rt 调用；
-    # list[float]/list[int] 实参按机器字进 %rdi，tuple 返回在 %rax）。
+    # R47 B04：数学容器函数 / 元组返回（stage0 -O0 均为普通 rt 调用；tuple 返回在 %rax）。
     "math|fsum|pa_math_fsum|list[float]|float|",
     "math|prod|pa_math_prod|list[int]|int|",
     "math|dist|pa_math_dist|list[float],list[float]|float|,",
@@ -181,6 +184,8 @@ MOD_FUNCS: list[str] = [
     "os|rename|pa_os_rename|str,str|None|,",
     "os|chmod|pa_os_chmod|str,int|None|,",
     "os|access|pa_os_access|str,int|bool|,",
+    "dylib|load|pa_dylib_load|str|dylib|",
+    "dylib|close|pa_dylib_close|dylib|int|",
     "os|system|pa_os_system|str|int|",
     "os|close|pa_os_close|int|None|",
     "os|open|pa_os_open|str,int,int|int|,,i511",
@@ -200,6 +205,9 @@ MOD_FUNCS: list[str] = [
     "os|uname|pa_os_uname||posix.uname_result|",
     "os|strerror|pa_os_strerror|int|str|",
     "os|replace|pa_os_rename|str,str|None|,",
+    # R87：os.stat / os.lstat（运行期是 10 个 int 的 list；属性读 = ListGet）。
+    "os|stat|pa_os_stat|str|stat_result|",
+    "os|lstat|pa_os_lstat|str|stat_result|",
     "os.path|exists|pa_os_path_exists|str|bool|",
     "os.path|isdir|pa_os_path_isdir|str|bool|",
     "os.path|isfile|pa_os_path_isfile|str|bool|",
@@ -226,12 +234,24 @@ MOD_FUNCS: list[str] = [
     "time|monotonic_ns|pa_time_monotonic_ns||int|",
     "time|perf_counter_ns|pa_time_perf_counter_ns||int|",
     "time|process_time|pa_time_process_time||float|",
+    # R87：time 的 struct_time 族（localtime/gmtime/strptime 返回 struct_time）。
+    # 形参/返回类型文本与 stdlib/sigs/time.pysig 同口径（struct_time 是 9 个
+    # int 的 list 形态：下标 + tm_* 字段）。secs 的缺省哨兵是 -1e300（取当前
+    # 时间），与 runtime/rt_time.c 的 pa_time_localtime/gmtime 约定一致。
+    "time|localtime|pa_time_localtime|float|struct_time|f-1e300",
+    "time|gmtime|pa_time_gmtime|float|struct_time|f-1e300",
+    "time|strptime|pa_time_strptime|str,str|struct_time|,",
+    # strftime(fmt[, t]) / mktime(t)：第二实参是 9 元组/9 元列表，参数在
+    # mod_call_special 里手工装配（声明只负责类型检查放行）。
+    "time|strftime|pa_time_strftime|str|str|",
+    "time|mktime|pa_time_mktime|tuple[int, ...]|float|",
     "sys|intern|pa_sys_intern|str|str|",
     "sys|getrecursionlimit|pa_sys_getrecursionlimit||int|",
     "sys|setrecursionlimit|pa_sys_setrecursionlimit|int|int|",
     "random|random|pa_random_gnext||float|",
     "random|randint|pa_random_grandint|int,int|int|,",
     "random|uniform|pa_random_guniform|float,float|float|,",
+    "random|shuffle|pa_random_gshuffle|list[object]|None|",
     "random|seed|pa_random_gseed|int|None|i-9223372036854775808",
     "random|normalvariate|pa_random_gnormalvariate|float,float|float|f0.0,f1.0",
     "random|gammavariate|pa_random_ggammavariate|float,float|float|,",
@@ -362,6 +382,8 @@ def mod_const_row(mod: str, member: str) -> str:
 
 
 def mod_ty_of(s: str) -> str:
+    if s == "dylib":
+        return s
     if s == "float":
         return IR_FLOAT
     if s == "int":
@@ -382,6 +404,12 @@ def mod_ty_of(s: str) -> str:
     # R47 B04：native 特殊结果对象（os.uname 的 posix.uname_result）。
     if s == "posix.uname_result":
         return s
+    # R87：time.struct_time（stage0 TyKind::StructTime 的 type_name 同文本）。
+    if s == "struct_time":
+        return IR_STRUCT_TIME
+    # R87：os.stat_result（stage0 TyKind::StatResult 的 type_name 同文本）。
+    if s == "stat_result":
+        return IR_STAT_RESULT
     # R61 T-COV B04：Optional[str]（os.getenv 的 str | None）与 file（os.fdopen）。
     if s == "optstr":
         return "str | None"
@@ -393,6 +421,41 @@ def mod_ty_of(s: str) -> str:
 def uname_field_idx(attr: str) -> int:
     # stage0 typecheck/expr_attr.cpp + lower/expr_assign.cpp 的 uname 字段序。
     names: list[str] = ["sysname", "nodename", "release", "version", "machine"]
+    i: int = 0
+    while i < len(names):
+        if names[i] == attr:
+            return i
+        i += 1
+    return -1
+
+
+# ── R87：time.struct_time（stage0 TyKind::StructTime）────────────────────
+# 运行期就是「9 个 int 的 list」（runtime/rt_time.c 的 tm_to_tuple），所以：
+#   * 下标读 = pa_list_get(recv, idx)（负下标归一、越界抛 IndexError）；
+#   * 切片 = pa_list_slice（结果仍是 9 元 int 元组的 list 形态）；
+#   * tm_* 字段读 = pa_list_get(recv, 字段序)（stage0 lower/expr_assign.cpp 的
+#     StructTime 分支同口径）。
+def struct_time_field_idx(attr: str) -> int:
+    # struct_time 的 tm_* 字段序（stage0 typecheck/expr_attr.cpp 的 kTmFields
+    # 与 lower/expr_assign.cpp 同序）：tm_year..tm_isdst 共 9 个。
+    names: list[str] = ["tm_year", "tm_mon",  "tm_mday", "tm_hour",
+                         "tm_min",  "tm_sec",  "tm_wday", "tm_yday",
+                         "tm_isdst"]
+    i: int = 0
+    while i < len(names):
+        if names[i] == attr:
+            return i
+        i += 1
+    return -1
+
+
+def stat_result_field_idx(attr: str) -> int:
+    # os.stat_result 的字段序（stage0 typecheck/expr_attr.cpp 的 kStatFields
+    # 与 lower/expr_assign.cpp 同序）：10 个 int，与 CPython 的 stat_result
+    # tuple 顺序一致（mode, ino, dev, nlink, uid, gid, size, atime, mtime, ctime）。
+    names: list[str] = ["st_mode",  "st_ino",  "st_dev",   "st_nlink",
+                         "st_uid",   "st_gid",  "st_size",  "st_atime",
+                         "st_mtime", "st_ctime"]
     i: int = 0
     while i < len(names):
         if names[i] == attr:
@@ -532,10 +595,18 @@ def mod_fn_ret_ty(mod: str, member: str) -> str:
 def mod_res_call_ret(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
     # from-import 绑定名调用的结果类型：asyncio 成员按 asyncio_call 规则（R59），
     # 其余走 native 成员表。
+    if mod == "c":
+        return lazy_result(m, env, n)
     if mod == "asyncio":
         return asyncio_call_ret(m, env, n, member)
     if mod == "json":
         return json_ret(m, env, n, member)
+    # R87：random 的 rng 首参成员（getrandbits/randrange）不在 MOD_FUNCS。
+    if mod == "random" and rnd_imp_row(member) != "":
+        return IR_INT
+    # R89：operator 成员按实参特化返回类型（stage0 operator_call）。
+    if mod == "operator":
+        return mod_special_ret_ty(m, env, n, mod, member)
     return mod_fn_ret_ty(mod, member)
 
 
@@ -586,13 +657,13 @@ def mod_resolve_attr(n: Node) -> int:
         return 1
     # R61 T-COV B04：operator 的调用点特化成员（不是表成员：结果类型按实参）。
     if mod == "operator":
-        if nm == "index" or nm == "length_hint":
-            return 1
-        if nm == "setitem" or nm == "delitem":
+        if operator_special_member(nm) == 1:
             return 1
     # R74 模块链：random 的 rng 首参成员（stage0 import_native 手工装配；
     # 实参在 mod_call_special 发射，返回类型 int/float）。
     if mod == "random" and (nm == "getrandbits" or nm == "randrange"):
+        return 1
+    if mod == "random" and rnd_extra_member(nm) == 1:
         return 1
     return 2
 
@@ -707,19 +778,37 @@ def mod_scan_import_from(st: Node) -> None:
         bind_nm: str = nm
         if i < len(st.imp_names):
             bind_nm = st.imp_names[i]
+        if mod == "c":
+            mod_glob_add(bind_nm, "func(*unknown) -> None")
+            MOD_IMP_FN_N.append(bind_nm)
+            MOD_IMP_FN_M.append(mod)
+            MOD_IMP_FN_F.append(nm)
+            i += 1
+            continue
         if natcls_scan_from(mod, nm, bind_nm) == 1:
             i += 1
             continue
+        # R87：random 的 rng 首参成员（getrandbits/randrange）不在 MOD_FUNCS，
+        # 但 from-import 要登记别名 + 全局类型文本（调用点走 mod_call_special）。
+        if mod == "random":
+            rrow: str = rnd_imp_row(nm)
+            if rrow != "":
+                mod_glob_add(bind_nm, mod_row_parts(rrow)[1])
+                MOD_IMP_FN_N.append(bind_nm)
+                MOD_IMP_FN_M.append(mod)
+                MOD_IMP_FN_F.append(nm)
+                i += 1
+                continue
         row: str = mod_fn_row(mod, nm)
         if row != "":
-            mod_glob_add(nm, mod_func_ty_text(row))
-            MOD_IMP_FN_N.append(nm)
+            mod_glob_add(bind_nm, mod_func_ty_text(row))
+            MOD_IMP_FN_N.append(bind_nm)
             MOD_IMP_FN_M.append(mod)
             MOD_IMP_FN_F.append(nm)
         else:
             cty: str = mod_const_ty(mod, nm)
             if cty != "":
-                mod_glob_add(nm, cty)
+                mod_glob_add(bind_nm, cty)
         i += 1
 
 
@@ -768,6 +857,8 @@ def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
             return fn_def(m, f, IR_FLOAT, "convert " + vs(av))
     if want == IR_INT and aty == IR_BOOL:
         return av
+    if want == "list[object]" and aty == "list[unknown]":
+        return av
     unsup("native 调用实参类型 " + aty + " -> " + want)
     return -1
 
@@ -808,6 +899,8 @@ def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
     # R57 T-COV async：asyncio 专路径（run -> pa_asyncio_run，sleep -> pa_asyncio_sleep）。
+    if mod == "c":
+        return lazy_invoke(m, f, env, n, member, -1)
     if mod == "asyncio":
         return gen_asyncio_call(m, f, env, n, member)
     if mod == "json":
@@ -911,6 +1004,14 @@ def coll_name_arg(an: Node) -> str:
     if coll_factory_code(nm) == 0:
         return ""
     return nm
+
+def coll_is_none_arg(an: Node) -> int:
+    # defaultdict(None)：C++ stage0 import_stdlib_coll.cpp 的
+    # `none && none->ck == Constant::CK::None` 分支 —— 与普通 dict 一样，
+    # 缺省读取抛 KeyError（不挂工厂）。这里只判形状，不改求值顺序。
+    if an.kind == "LEAF" and an.head == "Constant(None)":
+        return 1
+    return 0
 
 def coll_iter_elem_ty(ty: str) -> str:
     # Counter/OrderedDict 可迭代实参的元素类型：list[T] → T；tuple 各元素 join。
@@ -1040,10 +1141,15 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             unsup("collections.defaultdict() 实参过多")
         code: int = 0
         if len(args) > 0:
-            fnm: str = coll_name_arg(args[0])
-            if fnm == "":
-                unsup("collections.defaultdict() 工厂实参")
-            code = coll_factory_code(fnm)
+            if coll_is_none_arg(args[0]) == 1:
+                # defaultdict(None)：不挂工厂（缺省读抛 KeyError）。
+                # stage0 仍先求值 None 实参（const.none 是死指令，IR 里保留）。
+                gen_expr(m, f, env, args[0])
+            else:
+                fnm: str = coll_name_arg(args[0])
+                if fnm == "":
+                    unsup("collections.defaultdict() 工厂实参")
+                code = coll_factory_code(fnm)
         d2: int = coll_dict_new(m, f, ret)
         if code > 0:
             cv: int = e_const_int(m, f, code)
@@ -1089,109 +1195,3 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
 def dq_elem_ty(recv_ty: str) -> str:
     # 未标注 deque 的元素类型是 unknown（annotated deque[T] 未建模）。
     return "unknown"
-def dq_retain(m: IrMod, f: IrFn, v: int) -> None:
-    # stage0 retain_elem(v, ko)：静态堆类型 rc_inc；unknown 走 rc_inc_unknown。
-    # （不做 fresh_take——deque 写入点 stage0 直接 retain。）
-    vt: str = f.vtypes[v]
-    if is_heap(vt) == 1:
-        rc_inc(m, f, v)
-        return
-    if vt == "unknown":
-        rc_inc_unknown(m, f, v)
-def dq_arg_int(m: IrMod, f: IrFn, env: Env, an: Node) -> int:
-    v: int = gen_expr(m, f, env, an)
-    return coerce(m, f, v, expr_type(m, env, an), IR_INT)
-def dq_meth_ret(attr: str) -> str:
-    if attr == "pop" or attr == "popleft":
-        return "unknown"
-    if attr == "count" or attr == "index" or attr == "maxlen":
-        return IR_INT
-    if attr == "copy":
-        return "collections.deque"
-    if attr == "append" or attr == "appendleft" or attr == "extend":
-        return IR_NONE
-    if attr == "extendleft" or attr == "insert" or attr == "remove":
-        return IR_NONE
-    if attr == "rotate" or attr == "clear" or attr == "reverse":
-        return IR_NONE
-    return ""
-def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    if call_has_keywords(n) == 1:
-        unsup("deque." + attr + "() 关键字实参未建模")
-    args: list[Node] = maybe_grp(n, "args:")
-    et: str = dq_elem_ty("collections.deque")
-    ko: int = own_kind_of(et)
-    if attr == "append" or attr == "appendleft":
-        if len(args) != 1:
-            unsup("deque." + attr + " 实参数")
-        recv: int = gen_expr(m, f, env, fn0.kids[0])
-        v: int = gen_expr(m, f, env, args[0])
-        dq_retain(m, f, v)
-        sym: str = "pa_deque_append"
-        if attr == "appendleft":
-            sym = "pa_deque_appendleft"
-        e_call_rt_void(m, f, sym, [recv, v])
-        return e_const_none(m, f)
-    if attr == "pop" or attr == "popleft":
-        if len(args) != 0:
-            unsup("deque." + attr + " 实参数")
-        recv2: int = gen_expr(m, f, env, fn0.kids[0])
-        sym2: str = "pa_deque_pop"
-        if attr == "popleft":
-            sym2 = "pa_deque_popleft"
-        v2: int = e_call_rt(m, f, sym2, "unknown", [recv2])
-        rc_temp_push_unknown(m, f, v2)
-        return v2
-    if attr == "rotate":
-        if len(args) != 1:
-            unsup("deque.rotate 实参数")
-        recv3: int = gen_expr(m, f, env, fn0.kids[0])
-        dv: int = dq_arg_int(m, f, env, args[0])
-        e_call_rt_void(m, f, "pa_deque_rotate", [recv3, dv])
-        return e_const_none(m, f)
-    if attr == "clear" or attr == "reverse":
-        if len(args) != 0:
-            unsup("deque." + attr + " 实参数")
-        recv4: int = gen_expr(m, f, env, fn0.kids[0])
-        sym4: str = "pa_deque_clear"
-        if attr == "reverse":
-            sym4 = "pa_deque_reverse"
-        e_call_rt_void(m, f, sym4, [recv4])
-        return e_const_none(m, f)
-    if attr == "extend" or attr == "extendleft":
-        if len(args) != 1:
-            unsup("deque." + attr + " 实参数")
-        recv5: int = gen_expr(m, f, env, fn0.kids[0])
-        xs: int = gen_expr(m, f, env, args[0])
-        sym5: str = "pa_deque_extend"
-        if attr == "extendleft":
-            sym5 = "pa_deque_extendleft"
-        e_call_rt_void(m, f, sym5, [recv5, xs])
-        return e_const_none(m, f)
-    if attr == "insert":
-        if len(args) != 2:
-            unsup("deque.insert 实参数")
-        recv6: int = gen_expr(m, f, env, fn0.kids[0])
-        iv: int = dq_arg_int(m, f, env, args[0])
-        vv: int = gen_expr(m, f, env, args[1])
-        dq_retain(m, f, vv)
-        e_call_rt_void(m, f, "pa_deque_insert", [recv6, iv, vv])
-        return e_const_none(m, f)
-    if attr == "remove" or attr == "count" or attr == "index":
-        if len(args) != 1:
-            unsup("deque." + attr + " 实参数")
-        recv7: int = gen_expr(m, f, env, fn0.kids[0])
-        xv: int = gen_expr(m, f, env, args[0])
-        kv: int = e_const_int(m, f, key_kind_of("unknown"))  # 第 3 实参=key_kind(et)
-        sym7: str = "pa_deque_remove"
-        if attr == "count":
-            sym7 = "pa_deque_count"
-        if attr == "index":
-            sym7 = "pa_deque_index"
-        if attr == "remove":
-            # stage0：remove 的 call_runtime 带 dst（None），随后单独发 const.none。
-            e_call_rt(m, f, sym7, IR_NONE, [recv7, xv, kv])
-            return e_const_none(m, f)
-        v7: int = e_call_rt(m, f, sym7, IR_INT, [recv7, xv, kv])
-        return v7
-    if attr == "copy":

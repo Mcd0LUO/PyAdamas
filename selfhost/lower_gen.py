@@ -5,55 +5,6 @@
 # 顺序契约：lower_async2.py → lower_gen.py → lower_gen2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── R59 T-COV B08：生成器（yield）最小子集 ──────────────────────────────
-# stage0 把「含 yield 的 def」降级成「resume 状态机 + 创建包装」两个函数
-#（src/lower/gen_suspend.cpp compile_suspendable_function，frame_kind=0），
-# 挂起点发 gen.yield（src/lower/gen.cpp emit_yield），创建包装发 gen.new/gen.set。
-# 生成器帧 ABI 与 R57 协程同一条（asm 侧 covasync2 已建模），本段只补 lower 侧。
-# 子集边界（其余一律按既有「expr bin Yield」文本 fail-closed，保持 corpus B08 归桶）：
-#   * 仅模块级 def；body 必须含 yield；参数限标量域（int/bool/float/u64/None）且已注解；
-#   * 返回注解必须是 Generator[Y, ...] / Generator[Y]（ann_ty 已解码成 generator[Y]），
-#     Y 限 int/bool/float/None/u64/str；
-#   * body 只允许：yield 表达式语句（挂起值可任意表达式，挂起位置只此一种）、
-#     标量简单表达式语句、单名标量赋值/标注赋值、`return`（无值）、`pass`、if/else；
-#     不含 while/for/yield from（子集外 → yield 处正常 fail-closed）、try/with/raise/
-#     delete/match/嵌套 def/class/global/async；
-#   * 生成器帧槽限标量域（堆帧槽释放口径未建模时 fail-closed）。
-
-
-def gen_unsup(msg: str) -> None:
-    # 已判定为生成器但形态超出子集：文本前缀保留 corpus_gaps B08 归桶口径。
-    unsup("expr bin Yield (generator subset: " + msg + ")")
-
-
-# R80：close 重放深度（0=正常降级；1=正在发射 g.close 的 finally 重放）。
-# close 通过重放 finally 体清理；体里还有挂起点时 CPython 报 RuntimeError
-# "generator ignored GeneratorExit"，而不是真的再挂起一次（stage0 gen.cpp
-# reject_suspend_in_close）。用全局计数而不是 IrFn 新字段：字段定义在
-# lower_base.py（本段不拥有），全局在单线程编译里等价。
-GEN_CLOSE_REPLAY: list[int] = [0]
-
-
-
-
-def gen_decl_elem_ty(rtx: str) -> str:
-    # generator[Y] -> Y（只认标量/str/None 元素面；非生成器/复杂元素面返回 ""）。
-    if len(rtx) < 12:
-        return ""
-    if rtx[0:10] != "generator[":
-        return ""
-    if rtx[len(rtx) - 1:len(rtx)] != "]":
-        return ""
-    inner: str = rtx[10:len(rtx) - 1]
-    if inner == "":
-        return ""
-    if inner == IR_STR:
-        return inner
-    if inner == "unknown":
-        return inner
-    if async_scalar_ty(inner) == 1:
-        return inner
-    return ""
 
 
 def gen_frame_slot_ok(t: str) -> int:
@@ -140,7 +91,8 @@ def gen_value_ty(env: Env, e: Node) -> str:
                 return "u64"
             return IR_INT
         return ""
-    if e.kind == "CALL":
+    # 脱糖合成的调用是 LABELED/Call（parser 原生是 CALL/Call）；两种都认。
+    if e.kind == "CALL" or node_class(e) == "Call":
         # R73 T-COV B08：yield 值的窄类型推断补内建调用（len/str/int/float/
         # bool/abs）——stage0 typecheck 的内建返回类型口径。
         fk0: list[Node] = maybe_grp(e, "func:")
@@ -158,7 +110,58 @@ def gen_value_ty(env: Env, e: Node) -> str:
                 args0: list[Node] = maybe_grp(e, "args:")
                 if len(args0) == 1:
                     return gen_value_ty(env, args0[0])
+            # R89：推导式脱糖后的容器构造调用 list/set/dict/tuple(<生成器调用>)，
+            # 以及生成器函数值调用。元素类型来自生成器元素域（stage0 typecheck
+            # 对 list(gen)/dict(gen) 的内建返回类型口径；dict 的元素是 (k, v)
+            # 元组）。推断不出的仍是 ""（不猜）。
+            args1: list[Node] = maybe_grp(e, "args:")
+            if len(args1) == 1 and (bn == "list" or bn == "set" or bn == "dict" or
+                                    bn == "tuple"):
+                at1: str = gen_value_ty(env, args1[0])
+                if at1[0:10] == "generator[" and at1[len(at1) - 1:len(at1)] == "]":
+                    in1: str = at1[10:len(at1) - 1]
+                    if bn == "list":
+                        return "list[" + in1 + "]"
+                    if bn == "set":
+                        return "set[" + in1 + "]"
+                    if bn == "dict" and ty_is_tuple_ty(in1) == 1:
+                        es1: list[str] = tuple_elem_tys(in1)
+                        if len(es1) == 2:
+                            return "dict[" + es1[0] + ", " + es1[1] + "]"
+                return ""
+            # 生成器函数值调用（合成 __pyadamas$gen_N / lambda 名已在 Y 推导
+            # 环境里登记）：返回类型取函数值类型文本的返回段；未登记不猜。
+            vi0: int = env.find(bn)
+            if vi0 >= 0:
+                parts0: list[str] = ty_func_parts(env.tys[vi0])
+                if len(parts0) > 0:
+                    return parts0[len(parts0) - 1]
         return ""
+    if e.kind == "SEQ" and (e.head == "Tuple" or e.head == "List" or e.head == "Set"):
+        # R89：容器字面量 yield 值（dict 推导式合成生成器的元素是 (key, value)
+        # 元组）——按元素类型 join 出容器类型；任一元素定不出就不猜。
+        parts: list[str] = []
+        i2: int = 0
+        while i2 < len(e.kids):
+            t4: str = gen_value_ty(env, e.kids[i2])
+            if t4 == "":
+                return ""
+            parts.append(t4)
+            i2 += 1
+        if e.head == "Tuple":
+            nm4: str = "tuple"
+        elif e.head == "List":
+            nm4 = "list"
+        else:
+            nm4 = "set"
+        s4: str = nm4 + "["
+        i2 = 0
+        while i2 < len(parts):
+            if i2 > 0:
+                s4 += ", "
+            s4 += parts[i2]
+            i2 += 1
+        return s4 + "]"
     if e.kind != "BIN":
         return ""
     h2: str = e.head
@@ -222,6 +225,64 @@ def gen_value_ty(env: Env, e: Node) -> str:
 
 
 
+def synth_def_fty(n: Node) -> str:
+    # R89：未登记合成 def（生成器体里的 lambda/生成器表达式，precompute 要等
+    # 外层生成器占槽后才登记）的函数值类型文本：形参面照 ABI（缺注解 =
+    # unknown，含默认值/*args/**kwargs 标记），返回类型记 unknown（此时还没有
+    # infer_returns_mod 的证据；只用于函数值静态分派，不当作调用结果类型）。
+    ps: list[str] = abi_param_types(n, head_args(n.head))
+    i: int = 0
+    while i < len(ps):
+        if ps[i] == "":
+            ps[i] = "unknown"
+        i += 1
+    meta: list[int] = abi_param_meta(n)
+    npos: int = meta[0]
+    nkw: int = meta[1]
+    hv: int = meta[2]
+    hk: int = meta[3]
+    pdefs: list[int] = meta[4:len(meta)]
+    s: str = "func("
+    first: int = 1
+    i = 0
+    while i < npos:
+        if first == 0:
+            s += ", "
+        s += ps[i]
+        if i < len(pdefs) and pdefs[i] == 1:
+            s += "=?"
+        first = 0
+        i += 1
+    if nkw > 0:
+        if first == 0:
+            s += ", "
+        s += "*"
+        first = 0
+        i = 0
+        while i < nkw:
+            s += ", " + ps[npos + i]
+            if npos + i < len(pdefs) and pdefs[npos + i] == 1:
+                s += "=?"
+            i += 1
+    if hv == 1:
+        if first == 0:
+            s += ", "
+        s += "*" + list_inner_ty(ps[npos + nkw])
+        first = 0
+    if hk == 1:
+        if first == 0:
+            s += ", "
+        s += "**"
+        din: str = dict_inner_ty(ps[npos + nkw + hv])
+        p: int = din.find(", ")
+        if p >= 0:
+            s += din[p + 2:len(din)]
+        else:
+            s += "unknown"
+    s += ") -> unknown"
+    return s
+
+
 def gen_ann_collect(m: IrMod, env: Env, stmts: list[Node]) -> None:
     # 生成器 body 里的局部类型（Y 推导用）：标注赋值 + 单名普通赋值（stage0
     # typecheck 的「首次绑定定型」顺序口径）+ 循环变量（按迭代源元素类型）。
@@ -252,6 +313,28 @@ def gen_ann_collect(m: IrMod, env: Env, stmts: list[Node]) -> None:
                         t3 = "unknown"
                     if t3 != "":
                         env.set(nm2, t3)
+        elif k == "FUNCDEF":
+            # R89：生成器体里的嵌套 def/lambda（推导式脱糖合成）名字也要进
+            # Y 推导环境，否则 yield 值引用它时维度丢失（dict 推导式的值
+            # 是 lambda → generator[tuple[unknown, unknown]]）。已登记项按
+            # （名字, 行）取函数值类型；本生成器还在 gen_detect 阶段、体内
+            # 合成 def 尚未登记时按形参面直接构造（返回类型记 unknown，只
+            # 用于函数值静态分派，不猜调用结果类型）。
+            nmf: str = head_args(st.head)
+            if env.find(nmf) < 0:
+                ffi: int = inf_fn_find_node(m, st)
+                if ffi > 0:
+                    pfi: list[str] = m.fn_params[ffi - 1]
+                    okfi: int = 1
+                    kfi: int = 0
+                    while kfi < len(pfi):
+                        if pfi[kfi] == "":
+                            okfi = 0
+                        kfi += 1
+                    if okfi == 1:
+                        env.set(nmf, inf_fn_fty(m, ffi, m.fn_rets[ffi - 1]))
+                else:
+                    env.set(nmf, synth_def_fty(st))
         elif k == "IF":
             j: int = 0
             while j < len(st.groups):
@@ -409,6 +492,10 @@ def gen_block_ok(stmts: list[Node]) -> int:
 def gen_stmt_ok(st: Node) -> int:
     # 生成器 body 的语句白名单（未列出的语句形态一律子集外，退回 yield 处 fail-closed）。
     k: str = st.kind
+    # 嵌套 def/class 是别的作用域（不挂起）；stage0 的生成器子集允许它们
+    # （推导式里的 lambda 脱糖成嵌套 def，见 desugar_class.desugar_genexpr）。
+    if k == "FUNCDEF" or k == "CLASSDEF":
+        return 1
     if k == "LEAF":
         if st.head == "Pass" or st.head == "Break" or st.head == "Continue":
             return 1
@@ -667,8 +754,8 @@ def compile_gen_fn(m: IrMod, n: Node, fi: int) -> None:
 
 
 
-def gen_funcdef_gen_hook(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
-                         fidx: int) -> None:
+def gen_funcdef_gen_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
+                         fi: int, fidx: int) -> None:
     # 模块级生成器 def：编译 resume+包装，函数值指向包装（stage0 同口径）。
     if f.idx != 0:
         # R79：嵌套生成器（含生成器表达式合成的 __pyadamas$gen_N）。闭包捕获
@@ -695,6 +782,11 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
         compile_gen_pair(m, nm + "_" + str(fidx), fidx, gty2, grp(n, "body:"),
                          arg_pos_params(n), m.fn_params[fi - 1], caps, captys)
         bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps)
+        if cm_func_has(fi) == 1:
+            s_cm: int = fn_slot_find(f, nm)
+            if s_cm < 0:
+                gen_unsup("contextmanager nested bind missing")
+            cm_apply(m, f, env, n, nm, -1, s_cm)
         return
     compile_gen_fn(m, n, fi)
     gfty: str = fn_fty(m, fi)
@@ -703,6 +795,8 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
     if gi < 0:
         unsup("function global not found: " + nm)
     store_global(m, f, gi, gfv)
+    if cm_func_has(fi) == 1:
+        cm_apply(m, f, env, n, nm, gi, -1)
 
 
 # ── R60 T-COV covasync3：跨挂起 vreg 溢出（stage0 lower/gen_spill.cpp 移植）──
@@ -1014,6 +1108,11 @@ def spill_across_suspends(m: IrMod, f: IrFn) -> None:
         while j2 < len(live):
             v2: int = live[j2]
             ty: str = f.vtypes[v2]
+            # stage0 new_slot(vreg_ty)/retain_for_store：无类型 vreg 按
+            # unknown 域处理（!vt 走 rc_inc_unknown / 注册表探测）。不归一
+            # 的话空类型会落进「帧槽类型面」校验（123 等生成器拒绝）。
+            if ty == "":
+                ty = "unknown"
             slot: int = spill_slot_index(spill_vs, spill_sl, v2)
             if slot < 0:
                 slot = fn_slot_new(f, ty)
@@ -1065,6 +1164,8 @@ def spill_across_suspends(m: IrMod, f: IrFn) -> None:
         while j3 < len(live):
             v3: int = live[j3]
             ty2: str = f.vtypes[v3]
+            if ty2 == "":
+                ty2 = "unknown"
             slot2: int = spill_slot_index(spill_vs, spill_sl, v3)
             if is_heap(ty2) == 1:
                 pre.append(spill_rec("call.rt", "_ = call.rt pa_rc_inc(" + vs(v3) + ")",

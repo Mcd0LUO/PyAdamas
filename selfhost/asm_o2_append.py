@@ -18,7 +18,38 @@
 #   4) 每条序列内部 fresh_label 个数与顺序必须与 C++ 一致（标签编号全局计数）：
 #      appslow 先、appdone 后。
 
+def o2_heap_from_tag(st: EmitState, f: Func, v: int, dst: str) -> None:
+    # stage0 backend/tag.cpp emit_heap_from_tag（type_tags 关的文本兜底分支）：
+    # tag -> 堆标志 0 非堆 / 1 堆 / 2 unknown 回退。标签顺序 h1 → h2 → go。
+    h1: str = fresh_label(st, "hft_h1")
+    h2: str = fresh_label(st, "hft_h2")
+    go: str = fresh_label(st, "hft_go")
+    emit2(st, "movq", tag_src(f, v), "%rax")
+    emit2(st, "cmpq", "$3", "%rax")
+    emit1(st, "jae", h1)
+    emit1(st, "testq", "%rax, %rax")
+    emit1(st, "je", h2)
+    emit2(st, "movq", "$0", dst)
+    emit1(st, "jmp", go)
+    emit(st, h1 + ":")
+    emit2(st, "movq", "$1", dst)
+    emit1(st, "jmp", go)
+    emit(st, h2 + ":")
+    emit2(st, "movq", "$2", dst)
+    emit(st, go + ":")
+
+def gen_append_tagged_o2(st: EmitState, f: Func, ins: Inst) -> None:
+    # stage0 backend/call_inst.cpp：tags_enabled && vreg_tagged(值) → gen_append_tagged，
+    # 堆标志从 tag 导出后整段交运行时（保住 kind2 位图；候选段不进内联快路径）。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+    o2_heap_from_tag(st, f, ins.uses[1], "%rdx")
+    emit1(st, "call", "pa_list_append")
+
 def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
+    if vreg_tagged(f, ins.uses[1]) == 1:
+        gen_append_tagged_o2(st, f, ins)
+        return
     lr: str = "%rdi"
     vr: str = "%rsi"
     hs: str = src_mop(f, st, ins.uses[2])
@@ -80,4 +111,3 @@ def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", hs, "%rdx")
     emit1(st, "call", "pa_list_append")
     emit(st, done + ":")
-

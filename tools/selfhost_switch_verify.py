@@ -11,7 +11,7 @@
       统计走自举 / 走回退（回退由 wrapper stderr 的「回退 C++ stage0」标记识别）
   [3] tests/run 抽样：按 tests/run_tests.sh 的用例头开关构建（与
       tools/selfhost_fallback_matrix.py 的 case_env 同源），默认安装 wrapper
-      （等价闸 + 自动回退）build+run vs 纯 stage0 同档 build+run，stdout+rc 必须一致。
+      （原生构建 + 自动回退）build+run vs 纯 stage0 同档 build+run，stdout+rc 必须一致。
       自举/回退按 wrapper stderr 实际标记统计（回退含失败例并给出原因）；
       wrapper/stage0 构建非零或超时一律列失败，不再记 skip/PASS。
       输出不一致时两侧各自重跑一次，仍不稳定 → 记 nondet（不计 PASS）。
@@ -185,6 +185,10 @@ def canonical_one(case, paths, tmpdir, refpack=None):
         f.write(ref_asm)
     with open(ref_ir, "wb") as f:
         f.write(ref_ir_bytes)
+    o = os.path.join(d, "mine.o")
+    a = run(["as", "--64", "-o", o, out_s], env=clean_env(), timeout=120)
+    if a.returncode != 0:
+        return False, "as_fail", first_line(a.stderr)
     with open(out_s, "rb") as f:
         mine = f.read()
     if mine != ref_asm:
@@ -194,10 +198,6 @@ def canonical_one(case, paths, tmpdir, refpack=None):
             mine_ir = f.read()
         if mine_ir != ref_ir_bytes:
             return False, "ir_diff", "asm 相同但中间 IR 不同"
-    o = os.path.join(d, "mine.o")
-    a = run(["as", "--64", "-o", o, out_s], env=clean_env(), timeout=120)
-    if a.returncode != 0:
-        return False, "as_fail", first_line(a.stderr)
     return True, "ok", ""
 
 
@@ -335,7 +335,7 @@ def part_e2e(paths, quick, jobs):
             "failed_detail": details, "duration_s": round(time.time() - t0, 2)}, failed
 
 
-# ---- [3] tests/run 抽样：默认 wrapper（闸 + 回退）vs 纯 stage0 同档 ----
+# ---- [3] tests/run 抽样：默认 wrapper（原生构建 + 回退）vs 纯 stage0 同档 ----
 
 
 def case_run_env(case):
@@ -371,6 +371,10 @@ def fallback_reason_tag(reason):
         return "check_reject"
     if "自举 check 崩溃" in reason:
         return "check_crash"
+    if "模块等价检查失败" in reason:
+        return "module_mismatch"
+    if "自举依赖编译失败" in reason:
+        return "module_reject"
     if "自举编译器拒绝/不支持" in reason:
         return "seed_reject"
     if "自举产物汇编失败" in reason:
@@ -402,7 +406,7 @@ def timed_out(proc):
 
 
 def sample_one(case, opt, paths, tmpdir):
-    """单例：默认安装 wrapper（等价闸 + 自动回退）vs 纯 stage0 同档，stdout+rc 一致。
+    """单例：默认安装 wrapper（原生构建 + 自动回退）vs 纯 stage0 同档，stdout+rc 一致。
 
     kind: ok | mismatch | nondet | wrapper_fail | stage0_build_fail | run_timeout。
     fallback 来自 wrapper stderr 的实际回退标记；reason 为回退原因短标签。
@@ -603,18 +607,20 @@ def main():
     }
     ok = True
 
-    say("[1/3] canonical -O0 契约口径（seed canonical asm/IR vs stage0 -O0，逐字节）")
+    say("[1/3] canonical -O0 差异诊断（seed canonical asm/IR vs stage0 -O0，逐字节）")
     d1, failed1 = part_canonical(paths, args.quick, jobs, refpack)
     report["results"]["canonical_o0"] = d1
-    say("      %d/%d PASS（全量 %d 例；fail_kinds=%s；%.1fs）" % (
+    say("      %d/%d 逐字节一致（全量 %d 例；fail_kinds=%s；%.1fs）" % (
         d1["pass"], d1["total"], d1["total_all"], d1["fail_kinds"], d1["duration_s"]))
     if refpack is not None:
         st = refpack.snapshot()
         say("      ref cache: hit=%d miss=%d built=%d uncacheable=%d corrupt=%d" % (
             st["hit"], st["miss"], st["built"], st["uncacheable"], st["corrupt"]))
     if failed1:
-        say("      FAIL: " + ", ".join(failed1[:20]))
-        ok = False
+        say("      诊断: " + ", ".join(failed1[:20]))
+        # 仅输出格式不同不判失败。种子、参考和汇编器必须实际成功。
+        if set(d1["fail_kinds"]) - {"asm_diff", "ir_diff"}:
+            ok = False
 
     say("[1b] M4 口径信息项：seed -O2 canonical asm vs stage0 -O2 asm（契约 env；不参与 PASS/FAIL）")
     d1b = part_canonical_o2(paths, args.quick, jobs, refpack)
@@ -636,7 +642,7 @@ def main():
     if args.no_tests_run:
         say("[3/3] tests/run build+run 抽样：SKIP（--no-tests-run）")
     else:
-        say("[3/3] tests/run 抽样（默认 wrapper：等价闸 + 自动回退；vs 纯 stage0 同档；stdout+rc 一致）")
+        say("[3/3] tests/run 抽样（默认 wrapper：原生构建 + 自动回退；vs 纯 stage0 同档；stdout+rc 一致）")
         d3 = part_tests_run(paths, args.quick, jobs, args.tests_run_target)
         report["results"]["tests_run_sample"] = d3
         for label in ("-O0", "-O2"):

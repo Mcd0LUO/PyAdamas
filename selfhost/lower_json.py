@@ -210,3 +210,84 @@ def json_call(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
         vals.append(e_const_int(m, f, 0))
     return json_result(m, f, "pa_json_op", JSON_RET[op],
                        [e_const_int(m, f, op), vals[0], vals[1], vals[2]])
+
+
+# Only explicit imports use the Python bridge. Keep bindings separate from native modules.
+CPY_MODULES: dict[str, str] = {}
+
+
+def cpy_scan(body: list[Node]) -> None:
+    CPY_MODULES.clear()
+    for st in body:
+        if st.kind == "LEAF" and st.head == "ImportFrom(python)":
+            if len(st.labels) != len(st.imp_names):
+                unsup("python import shape")
+            for i in range(len(st.labels)):
+                name: str = st.imp_names[i]
+                if name in CPY_MODULES and CPY_MODULES[name] != st.labels[i]:
+                    unsup("rebound python module " + name)
+                CPY_MODULES[name] = st.labels[i]
+
+
+def cpy_path(fn: Node, env: Env) -> list[str]:
+    if len(CPY_MODULES) == 0:
+        return []
+    target: Node = fn
+    path: str = ""
+    while target.kind == "BIN" and target.head[0:11] == "Attribute(.":
+        part: str = target.head[11:len(target.head) - 1]
+        path = part if path == "" else part + "." + path
+        target = target.kids[0]
+    if path != "" and target.kind == "LEAF" and target.head[0:5] == "Name(":
+        name: str = head_args(target.head)
+        if name in CPY_MODULES:
+            if env.find(name) >= 0 or comp_slot_ty_find(name) != "":
+                unsup("shadowed python module " + name)
+            i: int = len(path) - 1
+            while i >= 0 and path[i] != ".":
+                i -= 1
+            if i >= 0:
+                return [CPY_MODULES[name] + "." + path[0:i], path[i + 1:len(path)]]
+            return [CPY_MODULES[name], path]
+    return []
+
+
+def cpy_desc(ty: str) -> str:
+    tag: str = json_atom(ty)
+    if tag != "":
+        return tag
+    if ty == "unknown":
+        return "?"
+    if ty == "bytes":
+        return "y"
+    if ty_is_list_ty(ty) == 1:
+        return "(l" + cpy_desc(list_inner_ty(ty)) + ")"
+    if ty_is_dict_ty(ty) == 1:
+        return "(d" + cpy_desc(dict_key_ty(ty)) + cpy_desc(dict_val_ty(ty)) + ")"
+    if ty_is_tuple_ty(ty) == 1:
+        out: str = "(t"
+        for et in tuple_elem_tys(ty):
+            out = out + cpy_desc(et)
+        return out + ")"
+    unsup("python argument " + ty)
+    return ""
+
+
+def cpy_gen(m: IrMod, f: IrFn, env: Env, n: Node, path: list[str]) -> int:
+    if call_has_keywords(n) == 1:
+        unsup("python keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    cap: int = e_const_int(m, f, len(args))
+    plain: int = e_const_int(m, f, 0)
+    values: int = e_call_rt(m, f, "pa_list_new", "list[int]", [cap, plain])
+    rc_temp_push(m, f, values)
+    # Argument bit patterns are borrowed until the call. The list owns no elements.
+    desc: str = ""
+    for arg in args:
+        desc = desc + cpy_desc(expr_type(m, env, arg))
+        v: int = gen_expr(m, f, env, arg)
+        e_call_rt_void(m, f, "pa_list_append", [values, v, plain])
+    mod: int = e_const_str(m, f, intern_str(m, path[0]))
+    attr: int = e_const_str(m, f, intern_str(m, path[1]))
+    spec: int = e_const_str(m, f, intern_str(m, desc))
+    return json_result(m, f, "pa_cpy_call", "unknown", [mod, attr, values, spec])

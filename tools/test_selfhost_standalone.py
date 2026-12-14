@@ -84,9 +84,10 @@ class IndependentTest(unittest.TestCase):
         for name in ("stdlib/_shutilc.cpya", "stdlib/gzip_glue.c", "stdlib/zlib.cpya",
                      "stdlib/cblas.cpya", "tests/run/cblas.cpya"):
             self.assertIn(gate.ROOT / name, files)
-        for case in (gate.BUFFERS, gate.FACTORY, gate.THREAD, gate.REFLECT, gate.ADAPTER):
+        for case in gate.EXTRA:
             self.assertIn(case, files)
-            self.assertTrue(gate.matrix.expected_stdout(str(case)))
+            if case != gate.QUEENS:  # The benchmark has a built-in oracle.
+                self.assertTrue(gate.matrix.expected_stdout(str(case)))
 
     def test_oracles_are_not_empty(self):
         self.assertEqual(len(set(gate.REQUIRED)), len(gate.REQUIRED))

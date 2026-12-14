@@ -38,7 +38,7 @@ LPTR_STATS: list[int] = [0, 0, 0]
 
 # C++ lp_is_call_op 的文本 op 面（IrOp::Call/CallRt/CallExtern/CallPtr/CallDirect/
 # VCall/VCallStatic/SuperVCall/Setjmp；IR_ALL_OPS 里实际出现的只有这 5 个）。
-LPTR_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "super.vcall", "setjmp"]
+LPTR_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "vcall.static", "super.vcall", "setjmp"]
 
 # loopcfg::is_terminator（**只按 op 判**，不含 noreturn call.rt —— 与 bce_terminator 不同）。
 LPTR_TERM_OPS: list[str] = ["jump", "branch", "return", "gen.yield", "gen.await",

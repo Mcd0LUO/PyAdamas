@@ -3,46 +3,6 @@
 # 顺序契约：desugar.py → desugar_class.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-class Desugarer:
-    lambda_id: int
-    gen_id: int
-    map_arg_id: int
-    defs: dict[str, Node]
-    pending: list[Node]
-    fn_stack: list[Node]
-    class_fields: list[dict[str, Node]]
-    allow_map: bool
-    allow_filter: bool
-    allow_range: bool
-    allow_slice: bool
-    known: dict[str, int]
-
-    def __init__(self) -> None:
-        self.lambda_id = 0
-        self.gen_id = 0
-        self.map_arg_id = 0
-        self.defs = {}
-        self.pending = []
-        self.fn_stack = []
-        self.class_fields = []
-        self.allow_map = True
-        self.allow_filter = True
-        self.allow_range = True
-        self.allow_slice = True
-        self.known = {}
-        names: list[str] = [
-            'staticmethod', 'classmethod', 'property', 'setter',
-            'getter', 'deleter', 'dataclass', 'abstractmethod',
-            'override', 'final', 'global_enum', 'global_str',
-            'member', 'unique', 'wraps', 'lru_cache',
-            'cache', 'contextmanager', 'cached_property',
-            'total_ordering', 'no_type_check', 'flag', 'nonmember',
-            'overload', 'runtime_checkable', 'singledispatch',
-            'singledispatchmethod', 'dataclass_transform', 'deprecated',
-            'type_check_only', 'sealed', 'coroutine', 'enum',
-        ]
-        for nm in names:
-            self.known[nm] = 1
 
     def run(self, m: Node) -> None:
         self.collect_defs(m.kids)
@@ -65,6 +25,12 @@ class Desugarer:
         out: list[Node] = []
         for s0 in body:
             s: Node = s0
+            if self.lower_wrappers and not class_body and self.stmt_import_elide(s) == 1:
+                # R89：`from functools import wraps` 只服务 @wraps 装饰器；装饰器已
+                # 在脱糖层摘除（元数据无观察效果），导入语句本身自举侧无运行期
+                # 绑定——保留会让 lower 报 "from-import functools"。stage0 对
+                # 非装饰器位置的 wraps 调用同样报错，因此省略只会把失败点前移。
+                continue
             if class_body:
                 s = self.class_body_lambda(s)
             pre: list[Node] = []
@@ -80,6 +46,20 @@ class Desugarer:
             for a in aliases:
                 out.append(a)
         return out
+
+    def stmt_import_elide(self, s: Node) -> int:
+        # 只省略「绑定名全是 functools.wraps 的 from-import」；混入其它成员
+        # （lru_cache/partial/...）时整条保留，交给 lower 的 functools 路径。
+        if s.kind != 'LEAF' or s.head != 'ImportFrom(functools)':
+            return 0
+        if len(s.labels) == 0 or len(s.imp_names) != len(s.labels):
+            return 0
+        i: int = 0
+        while i < len(s.labels):
+            if s.labels[i] != 'wraps' or s.imp_names[i] != 'wraps':
+                return 0
+            i += 1
+        return 1
 
     def class_body_lambda(self, s: Node) -> Node:
         if node_class(s) != 'Assign':
@@ -109,26 +89,61 @@ class Desugarer:
         fd.groups = [mk_group('body:', [ret])]
         return fd
 
+    def decorator_identity(self, d: Node) -> int:
+        # @wraps(...) / @functools.wraps(...)：只复制函数元数据（__name__/__doc__），
+        # PyAdamas 不建模这部分，stage0 在装饰器链里整层跳过
+        # （lower.cpp is_wraps_decorator）。脱糖层做同样处理：摘掉、不生成重绑定。
+        if node_class(d) != 'Call':
+            return 0
+        fs: list[Node] = group_kids(d, 'func:')
+        if len(fs) != 1:
+            return 0
+        f: Node = fs[0]
+        if node_class(f) == 'Name':
+            return 1 if name_of(f) == 'wraps' else 0
+        if node_class(f) == 'Attribute':
+            return 1 if attr_of(f) == 'wraps' else 0
+        return 0
+
+    def decorator_runtime_only(self, d: Node) -> int:
+        # @lru_cache / @lru_cache(maxsize=...)：缓存包装闭包由 lower 合成
+        # （stage0 lower.cpp is_lru_cache_decorator），脱糖层不能把它当普通调用
+        # 重绑定，也不能静默摘掉——保留 decorator: 组交给 lower 判。
+        t: Node = d
+        if node_class(d) == 'Call':
+            fs: list[Node] = group_kids(d, 'func:')
+            if len(fs) != 1:
+                return 0
+            t = fs[0]
+        if node_class(t) == 'Name':
+            return 1 if name_of(t) in ['lru_cache', 'contextmanager'] else 0
+        if node_class(t) == 'Attribute':
+            return 1 if attr_of(t) in ['lru_cache', 'contextmanager'] else 0
+        return 0
+
     def unknown_decorators(self, fd: Node, aliases: list[Node]) -> None:
+        # 函数级装饰器统一脱糖成 def 后的重绑定：
+        #   @d1 @d2 def f(...)  ->  def f(...); f = d2(f); f = d1(f)
+        # 口径 = stage0 lower 的「从下到上依次调用装饰器、每步重绑定同名」。
+        # 覆盖未知简单名（R86 起的旧子集）、属性装饰器（@m.outer）、带参工厂
+        # （@make_adder(100)）与已知名字装饰器；@wraps 摘掉（元数据无观察效果）。
+        # @lru_cache 保留给 lower 的专用合成路径（见 decorator_runtime_only）。
         kids: list[Node] = []
         ndec: int = 0
         gi: int = 0
+        keep: int = 0
         while gi < len(fd.groups) and fd.groups[gi].label == 'decorator:':
             for k in fd.groups[gi].kids:
                 kids.append(k)
                 ndec += 1
+                if self.decorator_runtime_only(k) == 1:
+                    keep = 1
             gi += 1
         if ndec == 0:
             return
-        all_unknown: bool = True
-        for d in kids:
-            if node_class(d) != 'Name':
-                all_unknown = False
-            else:
-                dn: str = name_of(d)
-                if dn == '' or dn in self.known:
-                    all_unknown = False
-        if not all_unknown:
+        if keep == 1 or (not self.lower_wrappers and not self.plain_decorators(kids)):
+            # 运行期合成装饰器（lru_cache）与普通重绑定混用未建模；保留原组，
+            # lower 对未消解的 decorator: 组 fail-closed（不产生静默错值）。
             return
         new_groups: list[Group] = []
         for g in fd.groups:
@@ -139,6 +154,9 @@ class Desugarer:
         i: int = len(kids) - 1
         while i >= 0:
             d2: Node = kids[i]
+            if self.decorator_identity(d2) == 1:
+                i -= 1
+                continue
             call: Node = mk_call(d2, [mk_name(fname)])
             aliases.append(mk_assign(mk_name(fname), call))
             i -= 1
@@ -546,6 +564,10 @@ class Desugarer:
         fn.head = 'FunctionDef(' + fname + ')'
         fn.args_info = args_info
         fn.params = format_params(args_info)
+        # R86：合成 FUNCDEF 必须带上 lambda 的默认值（与 class_body_lambda 同口径），
+        # 否则函数值调用点无法按定义体补默认实参。必须在 copy_node(slot, ...) 前取。
+        fn.defaults = l.defaults
+        fn.kw_defaults = l.kw_defaults
         fn.groups = [mk_group('body:', [ret])]
         set_body(fn, self.desugar_body(body_kids(fn), False))
         pre.append(fn)
@@ -894,6 +916,7 @@ def dc_clone(n: Node) -> Node:
     for d2 in n.kw_defaults:
         m.kw_defaults.append(dc_clone(d2))
     m.line = n.line
+    m.ftext = n.ftext
     return m
 
 def dc_attr(base: Node, name: str) -> Node:
@@ -1168,6 +1191,10 @@ def desugar_module(m: Node, dc: int = 1) -> None:
     # dc=0：canonical lower 口径 —— dataclass 由 lower 的类语义直接消费，
     # 合成 __init__/__repr__/__eq__ 的 FUNCDEF 不是 lower 的输入形态（R64 集成）。
     d: Desugarer = Desugarer()
+    d.lower_wrappers = dc == 0
     d.run(m)
     if dc == 1:
         expand_dc_list(m.kids, '')
+        return
+    # R86：dc=0 只补 lower 不建模的 dataclass 可行子集（factory/asdict/常量默认值）。
+    dc0_prepare(m)

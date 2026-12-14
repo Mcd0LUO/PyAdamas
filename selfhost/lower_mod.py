@@ -18,6 +18,8 @@ def cls_val_used(n: Node, cname: str) -> int:
     # 跳过注解组（类型注解里的类名不是值）与 class 的基类表（cls_used_as_base 口径）。
     if n.kind == "LEAF" and n.head == "Name(" + cname + ")":
         return 1
+    if len(n.dec_exprs) > 0 and cls_val_used_list(n.dec_exprs, cname) == 1:
+        return 1
     if n.kind == "CLASSDEF":
         return cls_val_used_list(grp(n, "body:"), cname)
     i: int = 0
@@ -48,9 +50,18 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     while i >= 0:
         dn: Node = decs[i]
         fi: int = -1
+        dnm: str = ""
         if dn.kind == "LEAF" and dn.head[0:5] == "Name(":
-            fi = fn_find(m, head_args(dn.head))
+            dnm = head_args(dn.head)
+            fi = fn_find(m, dnm)
         if fi <= 0:
+            # R88：from-import 的模块函数作类装饰器（`@unique`；stage0
+            # class_lower：装饰器求值后按「一个实参 = 类对象」调用）。
+            fr0: int = pymod_from_row(dnm)
+            if fr0 >= 0 and PY_FROM_KIND[fr0] == 1:
+                val = pymod_deco_call(m, f, fr0, dgi)
+                i -= 1
+                continue
             unsup("class decorator must be a module-level function")
         # stage0 逐个求值装饰器表达式（加载函数值；call.direct 后该 vreg 不再用）。
         gen_expr(m, f, env, dn)
@@ -81,7 +92,9 @@ def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
             return item_ty
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
         nm: str = head_args(n.head)
-        if cls_find(nm) >= 0 and gfind(m, "__pyadamas$class$" + nm) >= 0:
+        if is_exc_name(nm) == 1 and env.find(nm) < 0:
+            return "type[" + nm + "]"
+        if cls_find(nm) >= 0 and (gfind(m, "__pyadamas$class$" + nm) >= 0 or CLASSES[cls_find(nm)].is_exc == 1):
             return "type[" + nm + "]"
         t: str = ""
         vi: int = env.find(nm)
@@ -280,6 +293,9 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
 
 def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     k: str = n.kind
+    # R89：struct 声明已在 module 预扫建表，语句位置无运行期动作。
+    if k == "STRUCTDEF":
+        return
     if k == "LABELED":
         h: str = n.head
         if h == "AnnAssign":
@@ -293,6 +309,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         f.ann_unknown[dyn_slot] = 1
             vals: list[Node] = maybe_grp(n, "value:")
             if len(vals) == 0:
+                # R89：`p: Point` 只声明 —— 分配零填充 payload（未初始化 = 零）。
+                if struct_find(ty) >= 0:
+                    zobj: int = fn_def(m, f, ty, "struct.new " + str(struct_size(ty)))
+                    rc_temp_push(m, f, zobj)
+                    gen_assign_to(m, f, env, tgw0, zobj, ty)
                 return
             # R48 P0：裸 `x: list = []` 的注解没有元素类型，但 stage0 typecheck
             # 会按使用点把洞细化（x.append(1) → list[int]），lowering 按**细化后**
@@ -340,6 +361,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 v = gen_big_ann_value(m, f, env, vals[0])
                 vty0 = "big"
             else:
+                if vals[0].kind == "CALL" and vals[0].params == "":
+                    vals[0].params = "lazy_ret:" + ty
                 v = gen_expr(m, f, env, vals[0])
                 vty0 = expr_type(m, env, vals[0])
                 # R63 B02：期望定宽的「-整型字面量」由 UnaryOp 发射成定宽 un.neg，
@@ -399,6 +422,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if n.groups[j].label == "target:":
                     gen_assign_to(m, f, env, n.groups[j].kids[0], v2, vty2)
                 j += 1
+            ft_assign_hook(m, n, vals2[0])
             return
         if h[0:10] == "AugAssign(":
             gen_augassign(m, f, env, n)
@@ -510,6 +534,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if pymod_fromimport(m, f, n, env) == 1:
                 return
             mod0: str = n.head[11:len(n.head) - 1]
+            if mod0 == "python" and mod_is_toplevel_label(f.label) == 1:
+                return
             if mod0 == "":
                 unsup("from-import (relative)")
             if mod_is_native(mod0) == 0:
@@ -521,8 +547,12 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             j0: int = 0
             while j0 < len(labs0):
                 nm0: str = labs0[j0]
-                if natcls_ctor_row(mod0, nm0) != "" or natcls_modfn_row(mod0, nm0) != "":
+                if mod0 == "c" or natcls_ctor_row(mod0, nm0) != "" or natcls_modfn_row(mod0, nm0) != "":
                     # R57 T-COV B04：原生类构造器 / 原生模块函数：编译期别名，无 IR。
+                    pass
+                elif mod0 == "random" and rnd_imp_row(nm0) != "":
+                    # R87：random 的 rng 首参成员（getrandbits/randrange）：
+                    # 编译期别名，无 IR（stage0 from-import 同口径）。
                     pass
                 elif coll_is_member(mod0, nm0) == 1:
                     # R60 T-COV B04：collections 构造型成员（Counter/defaultdict/
@@ -549,6 +579,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     # R59 B07：asyncio 成员（run/sleep/gather/Future/...）的函数名
                     # 绑定无 IR（stage0 编译期 native 别名同口径）。
                     pass
+                elif mod0 == "operator" and op_scan_import(n, j0, nm0) == 1:
+                    # R89：operator 成员（编译期别名，无 IR；调用点按实参特化）。
+                    pass
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)
@@ -556,7 +589,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         unsup("from-import " + mod0 + " member " + nm0 +
                               " (函数内常量导入未建模)")
                     gv: int = mod_const_emit(m, f, mod0, nm0)
-                    gi0: int = gfind(m, nm0)
+                    gi0: int = gfind(m, n.imp_names[j0] if j0 < len(n.imp_names) else nm0)
                     if gi0 < 0:
                         unsup("from-import " + mod0 + " member " + nm0)
                     store_global(m, f, gi0, gv)
@@ -564,6 +597,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     # 函数内 from-import 函数名：stage0 无 IR（编译期别名），接受。
                     pass
                 j0 += 1
+            return
+        if n.head[0:9] == "Nonlocal ":
+            for nv in n.imp_names:
+                if idx_in_list(nv, f.caps) < 0:
+                    unsup("nonlocal outside immediate parent " + nv)
             return
         if n.head[0:7] == "Global ":
             # global 声明只在类型检查阶段生效：stage0 的 -O0 IR 不发射指令，但语句级
@@ -591,7 +629,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         unsup("statement leaf " + n.head)
     if k == "FUNCDEF":
-        gen_funcdef(m, f, n)
+        gen_funcdef(m, f, env, n)
         return
     if k == "CLASSDEF":
         gen_classdef(m, f, env, n)
@@ -602,7 +640,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     unsup("statement kind " + k)
 
-def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
+def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     nm: str = head_args(n.head)
     fi: int = fn_find(m, nm)
     if f.idx != 0:
@@ -615,7 +653,7 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
         unsup("function index order mismatch: " + nm)
     # R59 T-COV B08：生成器与协程都占两个函数槽，先用种类标记分流。
     if fi - 1 < len(m.fn_gen) and m.fn_gen[fi - 1] == 1:
-        gen_funcdef_gen_hook(m, f, n, nm, fi, fidx)
+        gen_funcdef_gen_hook(m, f, env, n, nm, fi, fidx)
         return
     if m.fn_async[fi - 1] == 1:
         gen_funcdef_async_hook(m, f, n, nm, fi, fidx)
@@ -624,15 +662,78 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
     if f.idx == 0:
         # 模块级 def：绑定到同名全局（stage0 lower_funcdef 的无捕获分支：
         # func.addr 静态闭包 + store_global 的 RC 口径）。
+        if ft_has_lru_decorator(n) == 1:
+            decor_rebound_add(nm)
         compile_fn(m, n, fi, 0, [], [])
         fv: int = e_func_addr(m, f, fidx, fty)
         gi: int = gfind(m, nm)
         if gi < 0:
             unsup("function global not found: " + nm)
         store_global(m, f, gi, fv)
+        if cm_func_has(fi) == 1:
+            cm_apply(m, f, env, n, nm, gi, -1)
+        else:
+            ft_apply_decorators(m, f, env, n, nm, fi, fty)
         return
     # 嵌套 def：函数编译 + 局部槽绑定（R56 段 lower_closure.py）。
+    if ft_has_lru_decorator(n) == 1:
+        unsup("nested lru_cache decorator")
     emit_nested_bind(m, f, n, fidx, fty)
+    if cm_func_has(fi) == 1:
+        s_cm: int = fn_slot_find(f, nm)
+        if s_cm < 0:
+            unsup("contextmanager nested bind missing: " + nm)
+        cm_apply(m, f, env, n, nm, -1, s_cm)
+
+def local_native_imports(body: list[Node]) -> list[list[str]]:
+    # A local import is visible to inference and emission in this body only.
+    saved: list[list[str]] = []
+    for st in body:
+        if st.kind == "LEAF" and (st.head[0:7] == "Import " or st.head[0:11] == "ImportFrom("):
+            if len(saved) == 0:
+                saved.append(MOD_IMP_FN_N[:])
+                saved.append(MOD_IMP_FN_M[:])
+                saved.append(MOD_IMP_FN_F[:])
+                saved.append(MOD_ALIAS_N[:])
+                saved.append(MOD_ALIAS_M[:])
+                saved.append(MOD_GLOB_N[:])
+                saved.append(MOD_GLOB_T[:])
+                saved.append(NAT_IMP_N[:])
+                saved.append(NAT_IMP_M[:])
+                saved.append(NAT_IMP_C[:])
+                saved.append(NAT_IMP_FN_N[:])
+                saved.append(NAT_IMP_FN_M[:])
+                saved.append(NAT_IMP_FN_F[:])
+            if st.head[0:7] == "Import ":
+                mod_scan_import_lazy(st.head)
+            else:
+                mod_scan_import_from(st)
+    return saved
+
+
+def restore_bindings(dst: list[str], old: list[str]) -> None:
+    while len(dst) > 0:
+        dst.pop()
+    for value in old:
+        dst.append(value)
+
+
+def leave_local_imports(saved: list[list[str]]) -> None:
+    if len(saved) > 0:
+        restore_bindings(MOD_IMP_FN_N, saved[0])
+        restore_bindings(MOD_IMP_FN_M, saved[1])
+        restore_bindings(MOD_IMP_FN_F, saved[2])
+        restore_bindings(MOD_ALIAS_N, saved[3])
+        restore_bindings(MOD_ALIAS_M, saved[4])
+        restore_bindings(MOD_GLOB_N, saved[5])
+        restore_bindings(MOD_GLOB_T, saved[6])
+        restore_bindings(NAT_IMP_N, saved[7])
+        restore_bindings(NAT_IMP_M, saved[8])
+        restore_bindings(NAT_IMP_C, saved[9])
+        restore_bindings(NAT_IMP_FN_N, saved[10])
+        restore_bindings(NAT_IMP_FN_M, saved[11])
+        restore_bindings(NAT_IMP_FN_F, saved[12])
+
 
 def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys: list[str]) -> None:
     nm: str = m.fn_names[fi - 1]
@@ -678,8 +779,10 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         env.set(f.caps[i], f.cap_tys[i])
         i += 1
     body: list[Node] = grp(n, "body:")
+    saved_imports: list[list[str]] = local_native_imports(body)
     hn: list[str] = []
     hoist_collect(body, hn)
+    hn = local_without_nonlocals(body, hn)
     gnames: list[str] = []
     collect_global_names(body, gnames)
     env.declared_globals = gnames
@@ -699,6 +802,11 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         hn = hn2
     refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
+    for global_nm in gnames:
+        if gfind(m, global_nm) < 0 and env.find(global_nm) >= 0:
+            gty_new: str = env.get(global_nm)
+            if gty_new != "" and gty_new != IR_NONE:
+                gadd(m, global_nm, gty_new)
     # R56 T-COV-2：捕获分析（子函数 env + 本函数 cell 集合，字典序；lower_closure）。
     compute_child_caps(m, env, names_all_of(pn, hn), body, f)
     prealloc_param_cells(f, pn)
@@ -736,6 +844,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         r0.typ = IR_INT
         r0.line = n.line
         f.blocks[0].insts.insert(0, r0)
+    leave_local_imports(saved_imports)
 
 
 def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:

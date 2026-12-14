@@ -33,6 +33,12 @@ IR_FLOAT: str = "float"
 IR_NONE: str = "None"
 IR_FILE: str = "file"
 IR_EXC: str = "Exception"   # G15：扁平异常值（except 绑定槽的 IR 类型名）
+# R87：time.struct_time（stage0 TyKind::StructTime 的 type_name 同文本）。
+# 运行期是「9 个 int 的 list」（runtime/rt_time.c 的 tm_to_tuple）。
+IR_STRUCT_TIME: str = "time.struct_time"
+# R87：os.stat_result（stage0 TyKind::StatResult 的 type_name 同文本）。
+# 运行期是「10 个 int 的 list」（runtime/rt_os.c 的 stat_fill）。
+IR_STAT_RESULT: str = "os.stat_result"
 
 # ── R61 M2：lowering 的 -O 档位（stage0 LowerOptions.opt_level）──
 # stage0 lowering 按 opt_level 分档：>=1 有独立分支（for 元素/range(len(a)) 的
@@ -121,7 +127,20 @@ MUR_SEED: int = 3339675911  # 0xc70f6907
 # libstdc++ _Prime_rehash_policy 的素数表（本子集最多用到 13；超出即 fail-closed）。
 PRIMES: list[int] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59,
                     61, 67, 71, 73, 79, 83, 89, 97, 103, 109, 113, 127, 137, 139,
-                    149, 157, 167, 179, 193, 199, 211, 227, 241, 257, 277, 293, 313]
+                    149, 157, 167, 179, 193, 199, 211, 227, 241, 257, 277, 293, 313,
+                    337, 359, 383, 409, 439, 467, 503, 541, 577, 613, 647, 691,
+                    733, 797, 863, 929, 997, 1051, 1123, 1201, 1289, 1381, 1499,
+                    1607, 1709, 1831, 1973, 2131, 2297, 2473, 2663, 2861, 3079,
+                    3319, 3571, 3847, 4139, 4457, 4793, 5153, 5531, 5953, 6397,
+                    6871, 7381, 7927, 8513, 9151, 9833, 10567, 11353, 12203,
+                    13121, 14107, 15161, 16297, 17519, 18839, 20261, 21787, 23431]
+
+# R89：导入基类的运行期镜像（stage0 IRClassExtBase 同口径）。
+class ExtBase:
+    def __init__(self, mod: str, cls: str) -> None:
+        self.mod: str = mod
+        self.cls: str = cls
+        self.qual: str = mod + "." + cls
 
 # R34 classself：单层类（无继承/无默认字段值/无类属性/无装饰器）。
 # 类注册表/方法槽表是模块级状态：一次 lower 只处理一个模块，入口处清空。
@@ -146,6 +165,16 @@ class Cls:
         # R63 T-COV B12：每自有方法一跳过 self 的 ABI 形参元信息
         # [npos,nkw,hv,hk,默认值标记...]（meth_meta；方法 call_sig 不含 self）。
         self.method_meta: list[list[int]] = []
+        # R87：方法种类（0 普通 / 1 static / 2 classmethod / 3 property getter /
+        # 4 property setter / 5 property deleter / 9 自定义装饰器链）。
+        # 口径 = src/typecheck/classdef.cpp 的 MethodKind。
+        self.method_kinds: list[int] = []
+        # R89：自定义方法装饰器应用后的类属性函数值类型（与 methods 同序；
+        # "" = 无自定义装饰器）。trampoline 与类体求值都从这里取类型。
+        self.method_deco_tys: list[str] = []
+        # R89：类体方法别名（`__str__ = short`；1 = 该槽来自类体别名，类体
+        # 求值点不发射 IR —— 别名在编译期是共享实现的第二个方法槽）。
+        self.method_alias: list[int] = []
         self.init_slot: int = -1
         self.init_fidx: int = -1
         self.ctor_fidx: int = -1
@@ -166,6 +195,15 @@ class Cls:
         # own_n = 本类自有方法数（methods[0:own_n] 都是自有方法）。
         self.base_cid: int = -1
         self.base_name: str = ""
+        # R89：基类是**属性形式**的模块类（class X(configparser.ConfigParser)）：
+        # 按空基类处理，但该类可能有子类 → 不参与 sealed（虚分派）判定。
+        self.modcls_base: int = 0
+        # R89：导入基类的完整建模 —— PM_C 下标、导入基类链（叶→根）、
+        # 与 vtable 平行的外部实现符号表。
+        self.modcls_base_ci: int = -1
+        self.ext_bases: list[ExtBase] = []
+        self.vtable_ext: list[str] = []
+        self.init_pm_row: int = -1
         # R68 T-COV B05：多继承 —— 直接基类 cid（声明序）、完整 MRO（[self,...]）、
         # 布局基类 cid（MRO 里第一个有字段的基类；-1 = 无前缀），以及非布局基类
         # 的字段块起点（blk_cids[k] 的 own_fields 从字段下标 blk_starts[k] 起）。
@@ -174,6 +212,12 @@ class Cls:
         self.layout_base_cid: int = -1
         self.blk_cids: list[int] = []
         self.blk_starts: list[int] = []
+        # R89：非布局基类 vtable 槽里的 adjustor thunk（self 先挪到该基类的
+        # 字段块起点再直调真实实现）。与 vtable 槽同序记录，供单继承子类
+        # 复用（它的布局前缀就是本类布局，delta 不变）。
+        self.thunk_slots: list[int] = []
+        self.thunk_fidxs: list[int] = []
+        self.thunk_targets: list[int] = []
         self.is_exc: int = 0
         self.rich: int = 0
         self.exc_parent: str = ""
@@ -195,9 +239,22 @@ class Cls:
         self.class_attrs: list[str] = []
         self.class_attr_tys: list[str] = []
         self.class_attr_gis: list[int] = []
+        # R89：继承类属性的 COW 写标记（子类在类外 `Cls.attr = v` 首次写时
+        # 建自己那份 + 标志全局；口径 = stage0 ClassInfo::cowed_attrs）。
+        self.cowed: dict[str, int] = {}
+        # R86：__match_args__ 字面量字段名表（空 = 未声明/非字面量 → 位置模式 fail-closed）。
+        self.match_args: list[str] = []
+        # R88：枚举类语义。is_enum = 1 表示基类是 `from enum import Enum`；
+        # enum_members = 成员名（声明序），enum_member_vals = 对应的 int 字面量值
+        # （同序）。枚举成员是编译器生成的实例对象（带 name/value 字段），
+        # 不是普通类属性（stage0 typecheck/enum.cpp + lower/class_lower.cpp）。
+        self.is_enum: int = 0
+        self.enum_members: list[str] = []
+        self.enum_member_vals: list[int] = []
         # R71 B06：类对象值模型。dec_nodes = 类装饰器表达式（stage0
         # need_class_obj 的装饰器分支；类定义点从下到上应用）。
         self.dec_nodes: list[Node] = []
+        self.need_class_obj: bool = True
         # 继承后的方法查找表：base 的已解析项 + 本类覆盖项。lk_own 指向声明类
         # methods 里的下标，lk_owner 是声明类在 CLASSES 里的下标（直接调用用）。
         self.lk_names: list[str] = []
@@ -207,11 +264,26 @@ class Cls:
         self.lk_pnames: list[list[str]] = []
         self.lk_own: list[int] = []
         self.lk_owner: list[int] = []
+        # R87：继承展开后的方法种类（与 lk_names 同序）。
+        self.lk_kinds: list[int] = []
+        # R87：property 表（名字 → getter/setter/deleter 的方法下标；
+        # -1 = 无）。下标是**声明类** methods 里的下标；继承展开时连同
+        # 声明类 cid 一起带过来（派生类的 method_slots 下标不同）。
+        self.prop_getters: dict[str, int] = {}
+        self.prop_setters: dict[str, int] = {}
+        self.prop_deleters: dict[str, int] = {}
+        self.prop_getter_owners: dict[str, int] = {}
+        self.prop_setter_owners: dict[str, int] = {}
+        # R89：property deleter 的声明类（`del obj.p` 按声明类槽号发 vcall）。
+        self.prop_deleter_owners: dict[str, int] = {}
 
 CLASSES: list[Cls] = []
 CLASS_TYS: list[str] = []
 SLOT_NAMES: list[str] = []
 SLOT_VALS: list[int] = []
+# R89：当前正在降级的函数的首参静态类型（super() 结果类型推断用；
+# expr_type 没有 f 参数，gen_expr 入口同步这份只读上下文）。
+CUR_PARAM0: list[str] = [""]
 # 本模块里「没有任何子类」的类（stage0 sealed_classes_）：接收者静态类是它时
 # 方法调用在编译期解析成 vtable 槽里的具体实现（call.direct）。
 SEALED_CIDS: list[int] = []
@@ -240,6 +312,20 @@ def slot_for(name: str) -> int:
     SLOT_VALS.append(v)
     return v
 
+def slot_reserve(name: str, val: int) -> None:
+    # R89：导入类的方法槽按**定义模块**的槽号预留（stage0 reserve_imported_
+    # method_slots）。空槽用占位名补齐；同槽不同 key = 跨模块槽冲突，fail-closed。
+    while len(SLOT_NAMES) <= val:
+        SLOT_NAMES.append(chr(1) + "resv" + str(len(SLOT_NAMES)))
+        SLOT_VALS.append(len(SLOT_VALS))
+    if SLOT_NAMES[val] == name:
+        return
+    if len(SLOT_NAMES[val]) > 0 and SLOT_NAMES[val][0] == chr(1):
+        SLOT_NAMES[val] = name
+        return
+    unsup("method slot " + str(val) + " conflict: " + SLOT_NAMES[val] +
+          " vs " + name)
+
 def cls_field_find(ci: Cls, name: str) -> int:
     i: int = 0
     while i < len(ci.fields):
@@ -264,6 +350,42 @@ def cls_lk_find(ci: Cls, name: str) -> int:
             return i
         i += 1
     return -1
+
+def meth_kind_of_dec(decs: list[Node]) -> int:
+    # R87：方法装饰器种类（口径 = src/typecheck/classdef.cpp decor_kind）。
+    # 0 普通 / 1 static / 2 classmethod / 3 property getter / 4 setter /
+    # 5 deleter / 9 自定义装饰器链（结果未知）。
+    if len(decs) == 0:
+        return 0
+    if len(decs) > 1:
+        return 9
+    d: Node = decs[0]
+    if d.kind == "LEAF" and d.head[0:5] == "Name(":
+        dn: str = head_args(d.head)
+        if dn == "staticmethod":
+            return 1
+        if dn == "classmethod":
+            return 2
+        if dn == "property":
+            return 3
+        return 9
+    if d.kind == "BIN" and d.head[0:11] == "Attribute(.":
+        dn = d.head[11:len(d.head) - 1]
+        if dn == "setter":
+            return 4
+        if dn == "deleter":
+            return 5
+        if dn == "getter":
+            return 3
+        return 9
+    return 9
+
+def cls_lk_kind(ci: Cls, name: str) -> int:
+    # R87：继承展开后的方法种类（-1 = 没有这个方法）。
+    i: int = cls_lk_find(ci, name)
+    if i < 0:
+        return -1
+    return ci.lk_kinds[i]
 
 def cls_lk_ret(ci: Cls, name: str) -> str:
     i: int = cls_lk_find(ci, name)
@@ -290,6 +412,10 @@ def cls_lk_slot(ci: Cls, name: str) -> int:
     return ci.lk_slots[i]
 
 def cls_sealed(ci: Cls) -> int:
+    if ci.base_name != "" and (builtin_scalar_base(ci.base_name) == 1 or
+                               enum_modcls_base(ci.base_name) >= 0 or
+                               ci.modcls_base == 1):
+        return 0
     i: int = 0
     while i < len(SEALED_CIDS):
         if SEALED_CIDS[i] == ci.cid:
@@ -300,9 +426,26 @@ def cls_sealed(ci: Cls) -> int:
 def cls_build_lk(ci: Cls) -> None:
     # 继承展开的方法查找表（基类在 CLASSES 序里已展开完）。
     # R68 T-COV B05：多继承按 MRO 序合并（MRO 前者胜；基类已含其祖先项）。
+    # R87：property getter/setter/deleter **不进**普通方法查找表（它们不是
+    # 可调用方法；`obj.p` 读属性走 getter 槽，`obj.p = v` 走 setter 槽）。
+    if ci.modcls_base_ci >= 0:
+        pymodcls_lk_merge(ci)
     km: int = 1
     while km < len(ci.mro):
         b: Cls = CLASSES[ci.mro[km]]
+        # property 表随继承展开（基类已含其祖先项；MRO 前者胜）。
+        for pk in b.prop_getters:
+            if ci.prop_getters.get(pk, -1) < 0:
+                ci.prop_getters[pk] = b.prop_getters[pk]
+                ci.prop_getter_owners[pk] = b.prop_getter_owners.get(pk, b.cid)
+        for pk2 in b.prop_setters:
+            if ci.prop_setters.get(pk2, -1) < 0:
+                ci.prop_setters[pk2] = b.prop_setters[pk2]
+                ci.prop_setter_owners[pk2] = b.prop_setter_owners.get(pk2, b.cid)
+        for pk3 in b.prop_deleters:
+            if ci.prop_deleters.get(pk3, -1) < 0:
+                ci.prop_deleters[pk3] = b.prop_deleters[pk3]
+                ci.prop_deleter_owners[pk3] = b.prop_deleter_owners.get(pk3, b.cid)
         i: int = 0
         while i < len(b.lk_names):
             if cls_lk_find(ci, b.lk_names[i]) < 0:
@@ -323,11 +466,27 @@ def cls_build_lk(ci: Cls) -> None:
                 ci.lk_pnames.append(ns)
                 ci.lk_own.append(b.lk_own[i])
                 ci.lk_owner.append(b.lk_owner[i])
+                ci.lk_kinds.append(b.lk_kinds[i])
             i += 1
         km += 1
     j: int = 0
     while j < ci.own_n:
         nm: str = ci.methods[j]
+        if j < len(ci.method_kinds) and ci.method_kinds[j] == 3:
+            ci.prop_getters[nm] = j
+            ci.prop_getter_owners[nm] = ci.cid
+            j += 1
+            continue
+        if j < len(ci.method_kinds) and ci.method_kinds[j] == 4:
+            ci.prop_setters[nm] = j
+            ci.prop_setter_owners[nm] = ci.cid
+            j += 1
+            continue
+        if j < len(ci.method_kinds) and ci.method_kinds[j] == 5:
+            ci.prop_deleters[nm] = j
+            ci.prop_deleter_owners[nm] = ci.cid
+            j += 1
+            continue
         pos: int = cls_lk_find(ci, nm)
         if pos >= 0:
             ci.lk_slots[pos] = ci.method_slots[j]
@@ -336,6 +495,7 @@ def cls_build_lk(ci: Cls) -> None:
             ci.lk_pnames[pos] = ci.method_pnames[j]
             ci.lk_own[pos] = j
             ci.lk_owner[pos] = ci.cid
+            ci.lk_kinds[pos] = ci.method_kinds[j]
         else:
             ci.lk_names.append(nm)
             ci.lk_slots.append(ci.method_slots[j])
@@ -344,6 +504,7 @@ def cls_build_lk(ci: Cls) -> None:
             ci.lk_pnames.append(ci.method_pnames[j])
             ci.lk_own.append(j)
             ci.lk_owner.append(ci.cid)
+            ci.lk_kinds.append(ci.method_kinds[j])
         j += 1
 
 def cls_clear() -> None:
@@ -683,6 +844,12 @@ class IrFn:
         self.ck_exit: list[int] = []
         self.ck_ret: list[str] = []
         self.ck_nargs: list[int] = []
+        # R89：finally 清理项词法上所属的循环（stage0 FuncCtx::Cleanup 的
+        # loop_brk/loop_cont/loop_depth）：close 重放 finally 体时，循环栈
+        # 已经空了，finally 体里的 break/continue 要按这份记录找回目标块。
+        self.ck_loop_brk: list[int] = []
+        self.ck_loop_cont: list[int] = []
+        self.ck_loop_depth: list[int] = []
         # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
         self.zc_depth: int = 0
         # R75：词法上包住当前 try 的 finally 层数（stage0 collect_zero_cost_tries
@@ -703,6 +870,9 @@ class IrFn:
         self.self_idx: int = -1
         self.self_fty: str = ""
         self.is_method: int = 0
+        # R89：多继承 adjustor thunk（本函数 = 把 self 挪 8*delta 后直调目标）。
+        self.mi_thunk: int = 0
+        self.mi_thunk_target: int = -1
         # R56 T-COV-2 闭包：
         #   pnames：形参名（cell 初值 / 形参判定用）。
         #   cell_names/cell_tys/cell_slots：本函数被子孙捕获的局部名（字典序）、
@@ -738,9 +908,17 @@ class IrFn:
         self.gen_states: list[int] = []
         self.gen_cont: list[int] = []
         self.gen_state_next: int = 0
+        # R89：yield from 委托状态（stage0 FuncCtx::GenState 的 delegate_* 字段）。
+        # 委托挂起点被 throw() 命中时要把帧里的异常取走交给子生成器（见
+        # gen_dispatch_throw 的 delegate 分支），close 时要先关掉子生成器
+        # （清理由内到外）。按下标与 gen_states 对齐（-1 = 非委托挂起点）。
+        self.gen_del_cond: list[int] = []
+        self.gen_del_exc: list[int] = []
+        self.gen_del_gen: list[int] = []
 
 class IrMod:
     def __init__(self, srcpath: str) -> None:
+        self.mixed_globals: list[str] = []
         self.globals_n: list[str] = []
         self.globals_t: list[str] = []
         self.strings: list[str] = []
@@ -935,6 +1113,12 @@ def lower_str_bytes() -> list[int]:
 # 文本层不可见，与 VREG_POOL 同机制进程内交接（ir_set_opt_meta 第四/五参）。
 ENV_SLOT_POOL: list[int] = []
 CELL_FLAG_POOL: list[int] = []
+# R89：间接调用点是否把 float 实参按 unknown 域装箱（stage0 Inst::dyn_boxed_args；
+# IR dump 不含）。元素 = "<函数下标>:<结果 vreg>"；asm 侧按 (f.idx, ins.dst) 查。
+# 只由 lower_call.gen_dyn_unknown_call 登记（实参里至少一个 float 被 pa_any_from_f64
+# 装箱时），目标 shim 读 pa_dyn_argbox 解盒。
+DYN_BOX_SITES: list[str] = []
+DYN_BOX_POOL: list[str] = []
 
 def lower_env_slots() -> list[int]:
     out: list[int] = []
@@ -952,246 +1136,17 @@ def lower_cell_flags() -> list[int]:
         i += 1
     return out
 
-def is_heap(ty: str) -> bool:
-    # R63 B02：typing 注解别名（Any/Dict/List/... 的全局槽类型文本就是别名
-    # 本身）在 stage0 是堆值（release_globals 发 pa_rc_dec）。
-    if typing_alias_heap(ty) == 1:
-        return True
-    # R57 R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
-    p0: int = ty.find(" | None")
-    t0: str = ty
-    if p0 >= 0:
-        t0 = ty[:p0]
-    if t0 == "vthread" or t0[0:5] == "chan[":
-        return True
-    if t0 == IR_STR:
-        return True
-    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE），槽类型/临时栈
-    # 与 str/list 同口径；它不是容器元素值类型（typed literal 里不出现）。
-    if t0 == IR_FILE:
-        return True
-    if t0[0:5] == "func(":
-        return True
-    if t0[0:5] == "type[":
-        return True
-    if t0 == "type":
-        # stage0 traits_of(TypeObj).heap = true（type(x) 结果是 RC 堆值）。
-        return True
-    if t0 == "bytes" or t0 == "big" or t0 == "complex":
-        return True
-    # R47 B04：native 模块类/特殊结果对象（如 os.uname() 的 posix.uname_result）
-    # 是 RC 堆对象，槽/临时栈/全局按堆口径处理。
-    if t0 == "posix.uname_result":
-        return True
-    if t0[0:5] == "list[" or t0 == "list":
-        return True
-    if t0[0:6] == "tuple[" or t0 == "tuple":
-        return True
-    if t0[0:5] == "dict[" or t0 == "dict":
-        return True
-    if t0[0:4] == "set[" or t0 == "set":
-        return True
-    # R56 covmod：range 值对象（pa_range_new 产出的 RC 堆值，stage0
-    # traits_of(Range).heap = true）：槽/全局/临时栈按堆口径。
-    if t0 == "range" or t0[0:6] == "range[":
-        return True
-    # R52 cover1：生成器/异步生成器是 RC 堆值（stage0 common/type.h 的
-    # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
-    if t0 == "generator" or t0[0:10] == "generator[":
-        return True
-    if t0 == "asyncgen" or t0[0:9] == "asyncgen[":
-        return True
-    # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
-    if t0 == "coroutine" or t0[0:10] == "coroutine[":
-        return True
-    # R59 B07：任务/Future/asyncio 原语都是 RC 堆值（判定在 lower_async 段）。
-    if async_prim_heap(t0) == 1:
-        return True
-    if is_exc_name(t0) == 1:
-        # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
-        return True
+def dyn_box_reset() -> None:
+    while len(DYN_BOX_SITES) > 0:
+        DYN_BOX_SITES.pop()
+
+def dyn_box_note(fidx: int, dst: int) -> None:
+    DYN_BOX_SITES.append(str(fidx) + ":" + str(dst))
+
+def lower_dyn_box_sites() -> list[str]:
+    out: list[str] = []
     i: int = 0
-    while i < len(CLASS_TYS):
-        if t0 == CLASS_TYS[i]:
-            return True
+    while i < len(DYN_BOX_POOL):
+        out.append(DYN_BOX_POOL[i])
         i += 1
-    # R48：纯 Python stdlib 模块类（queue.Queue/io.StringIO/...）与模块异常类
-    # 都是 RC 堆对象（槽/临时栈/全局按堆口径处理）。
-    if pymodcls_is_ty(t0) == 1 or pymodcls_is_exc_ty(t0) == 1:
-        return True
-    # R57 T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
-    # re.Match/collections.deque；stage0 ty_kind_traits.heap = true，含 Optional
-    # 的 re.Match | None 形态）。
-    if natcls_is_heap_ty(t0) == 1:
-        return True
-    return False
-
-def ty_func(params: list[str], ret: str) -> str:
-    s: str = "func("
-    i: int = 0
-    while i < len(params):
-        if i > 0:
-            s += ", "
-        s += params[i]
-        i += 1
-    s += ") -> "
-    s += ret
-    return s
-
-def ty_func_parts(ty: str) -> list[str]:
-    # R59 T-COV cov-unk：实现在 lower_expr2.ty_func_parts2（括号深度配对版）。
-    return ty_func_parts2(ty)
-
-def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
-    # 局部/全局函数值变量的静态类型（func(...) -> R 文本）；其余返回 ""。
-    t: str = ""
-    vi: int = env.find(nm)
-    if vi >= 0:
-        t = env.tys[vi]
-    else:
-        gi: int = gfind(m, nm)
-        if gi >= 0:
-            t = m.globals_t[gi]
-    if t[0:5] == "func(":
-        return t
-    return ""
-
-def float_ir_text(v: float) -> str:
-    # const.float 文本 = stage0 IR dump 的 std::format("{}", double)：最短往返
-    # 十进制，定长/科学按「谁短用谁、平手取定长」，指数至少两位带符号。
-    # 这里用 pa 的 str(float)（= CPython repr，位数与 std::format 一致）拆分
-    # 出 digits/decpt 后按 to_chars 的选型规则重排。
-    # R47 B04：math.inf / math.nan 常量（stage0 IR dump 文本 "inf"/"-inf"/"nan"；
-    # 位模式见 asm_analysis.f64_bits）。
-    if v != v:
-        return "nan"
-    if v > 1.7976931348623157e308:
-        return "inf"
-    if v < -1.7976931348623157e308:
-        return "-inf"
-    neg: int = 0
-    x: float = v
-    if v < 0.0:
-        neg = 1
-        x = 0.0 - v
-    if x == 0.0:
-        # R61：负零（-0.0 < 0.0 为 False）—— std::format("{}", -0.0) = "-0"。
-        s0: str = str(v)
-        if len(s0) > 0 and s0[0] == "-":
-            return "-0"
-        return "0"
-    s: str = str(x)
-    epos: int = s.find("e")
-    ex: int = 0
-    mant: str = s
-    if epos >= 0:
-        mant = s[0:epos]
-        ex = int(s[epos + 1:len(s)])
-    dot: int = mant.find(".")
-    ip: str = mant
-    fp: str = ""
-    if dot >= 0:
-        ip = mant[0:dot]
-        fp = mant[dot + 1:len(mant)]
-    digits: str = ip + fp
-    decpt: int = len(ip) + ex
-    zi: int = 0
-    while zi + 1 < len(digits) and digits[zi] == "0":
-        zi += 1
-    digits = digits[zi:len(digits)]
-    decpt = decpt - zi
-    while len(digits) > 1 and digits[len(digits) - 1] == "0":
-        digits = digits[0:len(digits) - 1]
-    n: int = len(digits)
-    fixed: str = ""
-    kz: int = 0
-    if decpt <= 0:
-        fixed = "0."
-        while kz < 0 - decpt:
-            fixed += "0"
-            kz += 1
-        fixed += digits
-    elif decpt >= n:
-        fixed = digits
-        while kz < decpt - n:
-            fixed += "0"
-            kz += 1
-    else:
-        fixed = digits[0:decpt] + "." + digits[decpt:n]
-    sci: str = digits[0:1]
-    if n > 1:
-        sci += "." + digits[1:n]
-    sci += "e"
-    es: int = decpt - 1
-    if es < 0:
-        sci += "-"
-        es = 0 - es
-    else:
-        sci += "+"
-    if es < 10:
-        sci += "0"
-    sci += str(es)
-    out: str = fixed
-    if len(sci) < len(fixed):
-        out = sci
-    if neg == 1:
-        return "-" + out
     return out
-
-def is_num_ty(t: str) -> int:
-    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
-        return 1
-    # R63 B02：定宽整数（i8..u32/u64）是数值标量（stage0 is_int_kind）。
-    if is_fixed_wide_ty(t) == 1:
-        return 1
-    return 0
-
-def is_fp_ty_l(t: str) -> int:
-    if t == IR_FLOAT:
-        return 1
-    return 0
-
-def arith_ty(lt: str, rt: str, op: str) -> str:
-    # stage0 的 usual arithmetic conversions：+ - * // % ** 在任一侧是 float 时
-    # 结果是 float；真除 / 恒为 float。bool 与 float 混用 typecheck 已拒绝。
-    if op == "/":
-        return IR_FLOAT
-    # R39 G10（P3 big）：任一侧 big 的整数算术/位运算结果保持 big
-    # （stage0 typecheck promote：big 与任何数值合并 → big；SLASH 恒 float）。
-    if lt == "big" or rt == "big":
-        return "big"
-    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
-        if lt == IR_BOOL or rt == IR_BOOL:
-            unsup("bool/float arithmetic")
-        return IR_FLOAT
-    # R63 B02：位运算/移位按 stage0 int_promote/int_shift_result 的整数提升；
-    # & | ^ 取提升后的宽度类型，<< >> 结果跟随左操作数类型（C 口径）。
-    if op == "&" or op == "|" or op == "^":
-        return int_promote_ty(lt, rt)
-    if op == "<<" or op == ">>":
-        if fixed_width_of(lt) > 0:
-            return lt
-        return IR_INT
-    return int_promote_ty(lt, rt)
-
-def big_from_i64(m: IrMod, f: IrFn, v: int) -> int:
-    # stage0 convert_to：int/bool → big 走 pa_big_from_i64；新堆值进临时栈。
-    r: int = e_call_rt(m, f, "pa_big_from_i64", "big", [v])
-    rc_temp_push(m, f, r)
-    return r
-
-def big_from_u64(m: IrMod, f: IrFn, v: int) -> int:
-    r: int = e_call_rt(m, f, "pa_big_from_u64", "big", [v])
-    rc_temp_push(m, f, r)
-    return r
-
-def big_from_f64(m: IrMod, f: IrFn, v: int) -> int:
-    # stage0：float → big 按 int(float) 向零截断（pa_big_from_f64）。
-    r: int = e_call_rt(m, f, "pa_big_from_f64", "big", [v])
-    rc_temp_push(m, f, r)
-    return r
-
-def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
-    # stage0 convert_to 的 big 来源分支：出 big 不是机器字直通。
-    if to_ty == IR_INT or to_ty == IR_BOOL:
-        return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])

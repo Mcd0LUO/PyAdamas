@@ -1,11 +1,5 @@
-# ── R50 inline：静态小函数内联 + 静态调用直调化（C++ src/opt/inline.cpp 的 pa 移植）──
-# 移植来源：`src/opt/inline.cpp` 三个入口（C++ 固定 pass 顺序 #1/#2/#3）：
-#   inline_calls_in_function（含 analyze_callee / inline_at / release_inlined_slots_at_returns）、
-#   rewrite_direct_calls（静态函数值调用 → call.direct）；模块级分析
-#   collect_static_func_globals / recursive_functions 同文件。
-# 语义：调用点判定（size<=48 指令、<=12 块、递归/入口/自身保护、can_inline、实参个数
-# ==形参个数）→ 克隆体 + 槽/vreg 重编号 + CFG 手术；判据逐条对应 C++，见 §文本层口径。
-#
+# R50：静态小函数内联和函数值直调，移植自 src/opt/inline.cpp。
+# 先收集全局函数、引用环境和递归关系，再克隆小函数并重排槽、虚拟寄存器及控制流。
 # §文本层口径（pa 是 IR 文本 -> IR 文本，C++ 是 IR 对象 -> 对象）：
 #  1) vreg 编号：C++ vreg_ty 可能含 lower 期已删指令的尾部幽灵；本 pass 用「当前文本
 #     最大 vreg + 1」并**显式维护每函数 nv**（内联追加的 vreg 也计入），与受控链 oracle
@@ -230,19 +224,23 @@ def inl_label_synthetic(label: str) -> int:
     return 0
 
 # can_inline 的文本层判据（见头注释 §文本层口径 3）。
+# A raw direct call does not perform dynamic result boxing. Inlining a
+# tagged word also loses the incoming slot tag when it is copied to a local.
+def inl_call_abi_safe(f: IRFunc, ins: IRInst) -> int:
+    if ins.op == "call" and ins.typ != f.ret and (ins.typ == "unknown" or f.ret == "float"):
+        return 0
+    for p in f.params:
+        if p.slot >= 0 and p.slot < len(f.slot_tys) and f.slot_tys[p.slot] == "unknown":
+            return 0
+    return 1
+
 def inl_can_inline(f: IRFunc) -> int:
     # R61：C++ simple_closure = closure_meta_.env.empty() && cells.empty()；closure_flag
     # 由 lower 交接（-1 = 未交接，退文本启发式）。capture_* 5 例的父函数有 cells（无 env），
     # 修前被多内联进 __pa_main。
-    if f.closure_flag >= 1:
+    if f.closure_flag >= 1 or ir_func_has_handlers(f) == 1 or inl_has_eh(f) == 1:
         return 0
-    if ir_func_has_handlers(f) == 1:
-        return 0
-    if inl_has_eh(f) == 1:
-        return 0
-    if inl_label_synthetic(f.label) == 1:
-        return 0
-    if inl_has_gen(f) == 1:
+    if inl_label_synthetic(f.label) == 1 or inl_has_gen(f) == 1:
         return 0
     return 1
 
@@ -1052,7 +1050,7 @@ def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
                             c = gfunc[gi]
                 if c >= 0 and c != INL_ENTRY[0] and c < len(m.funcs):
                     callee: IRFunc = m.funcs[c]
-                    if inl_has_env(callee) == 0 and len(callee.params) == len(inl_call_args(ins)):
+                    if inl_call_abi_safe(callee, ins) == 1 and inl_has_env(callee) == 0 and len(callee.params) == len(inl_call_args(ins)):
                         p: int = ir_find_char(ins.args, "(", 1)
                         newargs: str = "f" + str(c) + ins.args[p:]
                         ir_inst_set(ins, ins.dst, ins.dash, "call.direct", newargs)
@@ -1060,12 +1058,12 @@ def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
             k += 1
         bi += 1
     return changed
-
-# 单函数内联驱动（C++ inline_calls_in_function 逐条对应）：每轮重建 defs、
-# 从头找第一个可内联调用点内联一次；直到 24 点或 256 增长预算或无可做。
+# 恢复帧已在 gen.new 固定大小，不允许内联追加槽（inline.cpp）。
 def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
                           recursive: list[int]) -> int:
     f: IRFunc = m.funcs[fi]
+    if ir_func_is_generator(f) == 1:
+        return 0
     any_: int = 0
     sites: int = 0
     growth: int = 0
@@ -1101,7 +1099,7 @@ def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
                     ii += 1
                     continue
                 callee: IRFunc = m.funcs[cidx]
-                if inl_can_inline(callee) == 0 or len(callee.blocks) == 0:
+                if inl_call_abi_safe(callee, ins) == 0 or inl_can_inline(callee) == 0 or len(callee.blocks) == 0:
                     ii += 1
                     continue
                 if len(callee.params) != len(inl_call_args(ins)):
@@ -1128,7 +1126,12 @@ def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
 # 模块级 pass 入口（ir_pass_pipeline 的 "inline" dispatch）：固定链 = inline#1 ->
 # rewrite_direct_calls -> inline#2（与 C++ 固定顺序一致；self_unroll 是独立 pass）。
 # 返回增量 [sites, rewrites, changed_funcs]。
+# Tracebacks expose physical call frames. Do not collapse those calls.
+INL_OBSERVABLE_FRAMES: list[int] = [0]
+
 def opt_pass_inline(m: IRModule) -> list[int]:
+    if INL_OBSERVABLE_FRAMES[0] == 1:
+        return [0, 0, 0]
     while len(INL_OWNED) > 0:
         INL_OWNED.pop()
     while len(INL_UNK) > 0:
@@ -1153,7 +1156,7 @@ def opt_pass_inline(m: IRModule) -> list[int]:
         if INL_ENTRY[0] < 0 and f.label == "__pa_main":
             INL_ENTRY[0] = fi
         fi += 1
-    gfunc: list[int] = inl_collect_gfunc(m)
+    gfunc: list[int] = inl_collect_gfunc(m) if INL_ENTRY[0] >= 0 else inl_minus_list(len(m.globals))
     rec: list[int] = inl_recursive(m, gfunc)
     chg: list[int] = ir_zero_list(nf)
     fi = 0
@@ -1181,11 +1184,7 @@ def opt_pass_inline(m: IRModule) -> list[int]:
         changed += chg[fi]
         fi += 1
     INL_STATS[2] += changed
-    res: list[int] = []
-    res.append(INL_STATS[0] - sites0)
-    res.append(INL_STATS[1] - rew0)
-    res.append(changed)
-    return res
+    return [INL_STATS[0] - sites0, INL_STATS[1] - rew0, changed]
 
 # 门控入口（文本 -> 文本）：--opt=inline = 仅内联链（与 C++ 受控链 oracle 'n' 同口径）。
 def opt_inline_text(text: str) -> str:

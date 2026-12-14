@@ -210,9 +210,8 @@ def callable_param_clones(ann: Node) -> list[Node]:
         return out
     for x in pl.kids:
         if clone_ok(x):
-            m: Node = empty_node()
-            m.kind = 'ANN'
-            out.append(m)
+            # 保留 Callable 的实际参数类型。仅作只读注解，不用空 ANN 占位。
+            out.append(x)
         else:
             out.append(empty_node())
     return out
@@ -668,3 +667,505 @@ class RangeInfo:
         self.step_expr = empty_node()
         self.dyn_step = False
 
+# ─────────────────────────────────────────────────────────────────────────
+# R86：canonical lower 口径（dc=0）的 @dataclass 可行子集（lower 只认裸
+# @dataclass + 字面量默认值）。本段只在 dc=0 跑，dc=1 的 AST 对拍口径不变。
+#   * @dataclass(frozen=True) → 裸 @dataclass（frozen 不做静态强制，语义不变）
+#   * 全常量默认值（一元/二元/移位/幂）→ Constant 精确字面量（类定义时机不变）
+#   * field(default=X) → 类体初值 X；field() → 无初值
+#   * field(default_factory=f) → 删类体初值并合成 __init__（每实例重新求值；
+#     形参默认用模块级唯一哨兵，显式传 None 仍按 None 处理）
+#   * asdict(x)/dataclasses.asdict(x) → vars(x)（浅层字段字典，与 stage0 的
+#     vars() 降级同口径），随后按剩余引用清理 dataclasses 导入
+# ─────────────────────────────────────────────────────────────────────────
+DC0_MOD_ALIASES: list[str] = []
+DC0_FROM_ASDICT: list[str] = []
+DC0_FROM_FIELD: list[str] = []
+
+class Dc0Field:
+    # dc=0 dataclass 字段记录（本段自带类型：desugar.py 不能引用后段 desugar_class.py
+    # 里定义的 DcFieldRec —— 模块构建的导出契约要求形参类型在本段可见）。
+    name: str
+    stmt: Node
+    ann: Node
+    val: Node
+    has_val: int
+    kind: str
+    factory: str
+    def __init__(self) -> None:
+        self.name = ''
+        self.stmt = Node()
+        self.ann = Node()
+        self.val = Node()
+        self.has_val = 0
+        self.kind = ''
+        self.factory = ''
+
+def dc0_has_str(xs: list[str], s: str) -> int:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == s:
+            return 1
+        i += 1
+    return 0
+
+def dc0_call(func: Node, args: list[Node]) -> Node:
+    # parser 的调用形态（kind=CALL）：lower 只对生成器表达式/内建合成放行
+    # kind=LABELED 的 Call，这里合成的 vars()/工厂/哨兵调用必须是真 CALL。
+    n: Node = new_node('CALL', 'Call')
+    add_group(n, 'func:', [func])
+    if len(args) > 0:
+        add_group(n, 'args:', args)
+    return n
+
+def dc0_factory_value(factory: str) -> Node:
+    if factory == 'list':
+        return mk_seq('List', [])
+    if factory == 'dict':
+        return mk_labeled('Dict')
+    if factory == 'set':
+        return dc0_call(mk_name('set'), [])
+    if factory == 'str':
+        return dc_str_const('')
+    if factory == 'bytes':
+        return leaf('Constant(b' + quote_bytes('') + ')')
+    return dc0_call(mk_name(factory), [])
+
+def dc0_reset_lists() -> None:
+    while len(DC0_MOD_ALIASES) > 0:
+        DC0_MOD_ALIASES.pop()
+    while len(DC0_FROM_ASDICT) > 0:
+        DC0_FROM_ASDICT.pop()
+    while len(DC0_FROM_FIELD) > 0:
+        DC0_FROM_FIELD.pop()
+
+def dc0_import_aliases(head: str) -> None:
+    # head = "Import dataclasses[ as alias][其他模块...]"；只记 dataclasses 的本地名。
+    toks: list[str] = head.split(' ')
+    i: int = 1
+    while i < len(toks):
+        nm: str = toks[i]
+        i += 1
+        if i < len(toks) and toks[i] == 'as':
+            al: str = toks[i + 1]
+            i += 2
+            if nm == 'dataclasses' and dc0_has_str(DC0_MOD_ALIASES, al) == 0:
+                DC0_MOD_ALIASES.append(al)
+        elif nm == 'dataclasses' and dc0_has_str(DC0_MOD_ALIASES, nm) == 0:
+            DC0_MOD_ALIASES.append(nm)
+
+def dc0_collect_imports(m: Node) -> None:
+    dc0_reset_lists()
+    for st in m.kids:
+        if st.kind != 'LEAF':
+            continue
+        h: str = st.head
+        if h == 'ImportFrom(dataclasses)':
+            i: int = 0
+            while i < len(st.labels):
+                lb: str = st.labels[i]
+                if lb == 'asdict':
+                    DC0_FROM_ASDICT.append(lb)
+                elif lb == 'field':
+                    DC0_FROM_FIELD.append(lb)
+                i += 1
+        elif h[0:7] == 'Import ':
+            dc0_import_aliases(h)
+
+def dc0_scan_names(n: Node, out: list[str]) -> None:
+    # 收集裸名引用（导入语句的 labels/imp_names 不算 Name 引用）。
+    if n.kind == 'LEAF':
+        if n.head.startswith('Name('):
+            nm: str = name_of(n)
+            if dc0_has_str(out, nm) == 0:
+                out.append(nm)
+        return
+    for k in n.kids:
+        dc0_scan_names(k, out)
+    for g in n.groups:
+        for k2 in g.kids:
+            dc0_scan_names(k2, out)
+    for d in n.dec_exprs:
+        dc0_scan_names(d, out)
+
+def dc0_attr_base_used(n: Node, alias: str) -> int:
+    if n.kind == 'BIN' and attr_of(n) != '':
+        b: Node = n.kids[0]
+        if b.kind == 'LEAF' and name_of(b) == alias:
+            return 1
+    for k in n.kids:
+        if dc0_attr_base_used(k, alias) == 1:
+            return 1
+    for g in n.groups:
+        for k2 in g.kids:
+            if dc0_attr_base_used(k2, alias) == 1:
+                return 1
+    for d in n.dec_exprs:
+        if dc0_attr_base_used(d, alias) == 1:
+            return 1
+    return 0
+
+def dc0_shadowed(m: Node, nm: str) -> int:
+    # 名字在非导入语句里另有绑定（同 stage0 的 is_bound_here 保守口径）→ 不改写。
+    body: list[Node] = []
+    for st in m.kids:
+        c: str = node_class(st)
+        if c == 'Import' or c == 'ImportFrom':
+            continue
+        body.append(st)
+    if body_binds(body, nm):
+        return 1
+    return 0
+
+def dc0_attr_ok(f: Node) -> int:
+    # 裸 asdict 或 dataclasses 别名.asdict。
+    if f.kind == 'LEAF':
+        return dc0_has_str(DC0_FROM_ASDICT, name_of(f))
+    if f.kind == 'BIN' and attr_of(f) == 'asdict':
+        b: Node = f.kids[0]
+        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, name_of(b)) == 1:
+            return 1
+    return 0
+
+def dc0_rewrite_calls(n: Node) -> None:
+    if node_class(n) == 'Call' and dc0_attr_ok(first_kid(n, 'func:')) == 1:
+        args: list[Node] = group_kids(n, 'args:')
+        ln: int = n.line
+        if len(args) != 1 or len(n.groups) != 2:
+            return
+        nv: Node = dc0_call(mk_name('__pyadamas$asdict'), args)
+        copy_node(n, nv)
+        n.line = ln
+        return
+    for k in n.kids:
+        dc0_rewrite_calls(k)
+    for g in n.groups:
+        for k2 in g.kids:
+            dc0_rewrite_calls(k2)
+    for d in n.dec_exprs:
+        dc0_rewrite_calls(d)
+
+def dc0_dec_head(d: Node) -> Node:
+    h: Node = d
+    if d.kind == 'CALL':
+        h = first_kid(d, 'func:')
+    if h.kind == 'LEAF' and name_of(h) == 'dataclass':
+        return h
+    if h.kind == 'BIN' and attr_of(h) == 'dataclass':
+        b: Node = h.kids[0]
+        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, name_of(b)) == 1:
+            return h
+    return Node()
+
+def dc0_dec_call_ok(d: Node) -> int:
+    # 只接受无位置参数、关键字仅 frozen 的调用（frozen 无静态强制）。
+    for g in d.groups:
+        if g.label == 'args:' and len(g.kids) > 0:
+            return 0
+        if g.label.startswith('keyword '):
+            kn: str = g.label[8:len(g.label) - 1]
+            if kn != 'frozen':
+                return 0
+    return 1
+
+def dc0_fold_const(v: Node) -> Node:
+    if v.kind == 'LEAF' and v.head[0:9] == 'Constant(':
+        return dc_clone(v)
+    fs: FoldState = FoldState()
+    rv: FoldVal = fold_int_const(v, fs)
+    if rv.st == 1:
+        return leaf('Constant(' + str(rv.val) + ')')
+    if rv.st == 2 and fs.dec != '':
+        return leaf('Constant(big ' + fs.dec + ')')
+    return Node()
+
+def dc0_module_needs(m: Node) -> int:
+    for st in m.kids:
+        if st.kind != 'CLASSDEF':
+            continue
+        if len(st.dec_exprs) != 1:
+            continue
+        dn: Node = st.dec_exprs[0]
+        if dc0_dec_head(dn).kind == '':
+            continue
+        if dn.kind == 'CALL':
+            return 1
+        for b in body_kids(st):
+            if b.kind == 'LABELED' and b.head == 'AnnAssign' and has_group(b, 'value:'):
+                return 1
+    return 0
+
+def dc0_ann_base(ann: Node) -> str:
+    if ann.kind == 'LEAF':
+        return name_of(ann)
+    if ann.kind == 'BIN' and ann.head[0:9] == 'Subscript':
+        b: Node = ann.kids[0]
+        if b.kind == 'LEAF':
+            return name_of(b)
+    return ''
+
+def dc0_fstr(value: Node) -> Node:
+    fv: Node = new_node('FMT', 'FormattedValue(conv=-1)')
+    one_group(fv, 'value:', value)
+    js: Node = new_node('SEQ', 'JoinedStr')
+    js.kids = [fv]
+    return js
+
+def dc0_repr_node(cname: str, recs: list[Dc0Field], line: int) -> Node:
+    # lower 的 repr 合成不支持 set/frozenset（lower_call_c 的 lang_gaps 分支只
+    # 覆盖 list/dict/bytes）；set 的 str 与 repr 逐字节相同，这里改走 f-string
+    # 的 pa_repr_set 路径，其余字段仍用 repr()（节点形态与 lower 合成一致）。
+    fn: Node = new_node('FUNCDEF', 'FunctionDef(__repr__)')
+    fn.line = line
+    sa: ArgRec = ArgRec()
+    sa.name = 'self'
+    sa.kind = 'arg'
+    fn.args_info.append(sa)
+    fn.pannot.append(empty_node())
+    fn.params = format_params(fn.args_info)
+    one_group(fn, 'returns:', mk_name('str'))
+    acc: Node = dc_str_const(cname + '(')
+    first: int = 1
+    for rec in recs:
+        if first == 0:
+            acc = mk_bin('BinOp(+)', [acc, dc_str_const(', ')])
+        first = 0
+        acc = mk_bin('BinOp(+)', [acc, dc_str_const(rec.name + '=')])
+        av: Node = dc_attr(mk_name('self'), rec.name)
+        ab: str = dc0_ann_base(rec.ann)
+        if ab == 'set':
+            acc = mk_bin('BinOp(+)', [acc, dc0_fstr(av)])
+        else:
+            acc = mk_bin('BinOp(+)', [acc, dc0_call(mk_name('repr'), [av])])
+    acc = mk_bin('BinOp(+)', [acc, dc_str_const(')')])
+    add_group(fn, 'body:', [dc_return(acc)])
+    return fn
+
+def dc0_expand_class(st: Node, field_ok: int) -> None:
+    if len(st.kids) > 0:
+        return
+    if len(st.dec_exprs) != 1:
+        return
+    dn: Node = st.dec_exprs[0]
+    head: Node = dc0_dec_head(dn)
+    if head.kind == '':
+        return
+    if dn.kind == 'CALL' and dc0_dec_call_ok(dn) == 0:
+        return
+    body: list[Node] = body_kids(st)
+    recs: list[Dc0Field] = []
+    has_init: int = 0
+    has_repr: int = 0
+    has_set: int = 0
+    seen_def: int = 0
+    for b in body:
+        if b.kind == 'FUNCDEF':
+            if func_name(b) == '__init__':
+                has_init = 1
+            elif func_name(b) == '__repr__':
+                has_repr = 1
+            continue
+        if b.kind != 'LABELED' or b.head != 'AnnAssign':
+            continue
+        tgt: Node = first_kid(b, 'target:')
+        if tgt.kind != 'LEAF' or not tgt.head.startswith('Name('):
+            continue
+        rec: Dc0Field = Dc0Field()
+        rec.name = name_of(tgt)
+        rec.stmt = b
+        rec.ann = first_kid(b, 'annotation:')
+        rec.val = first_kid(b, 'value:')
+        ab0: str = dc0_ann_base(rec.ann)
+        if ab0 == 'set':
+            has_set = 1
+        if has_group(b, 'value:'):
+            rec.has_val = 1
+        if rec.has_val == 1:
+            v: Node = rec.val
+            if dc_callee_name(v) == 'field':
+                if field_ok == 0:
+                    return
+                dv: Node = dc_kw_value(v, 'default')
+                fv: Node = dc_kw_value(v, 'default_factory')
+                if not is_empty(fv) and is_empty(dv):
+                    if fv.kind == 'LEAF' and fv.head.startswith('Name('):
+                        rec.kind = 'factory'
+                        rec.factory = name_of(fv)
+                    else:
+                        return
+                elif not is_empty(dv) and is_empty(fv):
+                    f2: Node = dc0_fold_const(dv)
+                    if is_empty(f2):
+                        return
+                    rec.kind = 'lit'
+                    rec.val = f2
+                elif is_empty(dv) and is_empty(fv):
+                    rec.kind = 'nodefault'
+                else:
+                    return
+            else:
+                f3: Node = dc0_fold_const(v)
+                if is_empty(f3):
+                    return
+                rec.kind = 'lit'
+                rec.val = f3
+        if rec.kind == 'factory' or rec.kind == 'lit':
+            seen_def = 1
+        elif seen_def == 1:
+            return
+        recs.append(rec)
+    need_factory: int = 0
+    for rec in recs:
+        if rec.kind == 'factory':
+            need_factory = 1
+    if need_factory == 1 and has_init == 1:
+        return
+    if dn.kind == 'CALL' or head.kind == 'BIN':
+        hm: Node = head
+        if head.kind == 'BIN':
+            hm = mk_name('dataclass')
+        st.dec_exprs = [hm]
+        st.decorators = st.dec_exprs
+    for rec2 in recs:
+        if rec2.kind == 'lit':
+            dc_set_value(rec2.stmt, dc_clone(rec2.val))
+        elif rec2.kind == 'nodefault' or rec2.kind == 'factory':
+            dc_clear_value(rec2.stmt)
+    if need_factory == 0:
+        if has_set == 1 and has_repr == 0:
+            body.append(dc0_repr_node(class_name(st), recs, st.line))
+        return
+    fn: Node = new_node('FUNCDEF', 'FunctionDef(__init__)')
+    fn.line = st.line
+    sa: ArgRec = ArgRec()
+    sa.name = 'self'
+    sa.kind = 'arg'
+    fn.args_info.append(sa)
+    fn.pannot.append(empty_node())
+    for rec3 in recs:
+        a: ArgRec = ArgRec()
+        a.name = rec3.name
+        a.kind = 'arg'
+        a.ann = dc_clone(rec3.ann)
+        fn.args_info.append(a)
+        fn.pannot.append(dc_clone(rec3.ann))
+        if rec3.kind == 'factory':
+            fn.defaults.append(leaf('Constant(None)'))
+        elif rec3.kind == 'lit':
+            fn.defaults.append(dc_clone(rec3.val))
+    fn.params = format_params(fn.args_info)
+    one_group(fn, 'returns:', leaf('Constant(None)'))
+    stmts: list[Node] = []
+    for rec4 in recs:
+        if rec4.kind == 'factory':
+            cond: Node = dc_compare(mk_name(rec4.name), 'is', leaf('Constant(None)'))
+            as1: Node = mk_assign(dc_attr(mk_name('self'), rec4.name), dc0_factory_value(rec4.factory))
+            as2: Node = mk_assign(dc_attr(mk_name('self'), rec4.name), mk_name(rec4.name))
+            stmts.append(dc_ifstmt(cond, [as1], [as2]))
+        else:
+            stmts.append(mk_assign(dc_attr(mk_name('self'), rec4.name), mk_name(rec4.name)))
+    add_group(fn, 'body:', stmts)
+    body.append(fn)
+    if has_set == 1 and has_repr == 0:
+        body.append(dc0_repr_node(class_name(st), recs, st.line))
+
+def dc0_prepare(m: Node) -> None:
+    dc0_collect_imports(m)
+    if len(DC0_FROM_ASDICT) == 0 and len(DC0_MOD_ALIASES) == 0 and dc0_module_needs(m) == 0:
+        return
+    asdict_ok: int = 1
+    if len(DC0_FROM_ASDICT) > 0 and dc0_shadowed(m, 'asdict') == 1:
+        asdict_ok = 0
+    field_ok: int = 1
+    if dc0_shadowed(m, 'field') == 1:
+        field_ok = 0
+    if asdict_ok == 1 and (len(DC0_FROM_ASDICT) > 0 or len(DC0_MOD_ALIASES) > 0):
+        dc0_rewrite_calls(m)
+    for st in m.kids:
+        if st.kind == 'CLASSDEF':
+            dc0_expand_class(st, field_ok)
+    used: list[str] = []
+    dc0_scan_names(m, used)
+    out: list[Node] = []
+    for st in m.kids:
+        if st.kind != 'LEAF':
+            out.append(st)
+            continue
+        h: str = st.head
+        if h == 'ImportFrom(dataclasses)':
+            nl: list[str] = []
+            changed: int = 0
+            for lb in st.labels:
+                if lb == 'asdict' and dc0_has_str(used, 'asdict') == 0:
+                    changed = 1
+                    continue
+                if lb == 'field' and dc0_has_str(used, 'field') == 0:
+                    changed = 1
+                    continue
+                nl.append(lb)
+            if changed == 1:
+                if len(nl) == 0:
+                    continue
+                st.labels = nl
+                st.imp_names = nl
+            out.append(st)
+            continue
+        if h == 'Import dataclasses' or h.startswith('Import dataclasses as '):
+            al: str = 'dataclasses'
+            if len(st.imp_names) > 0:
+                al = st.imp_names[0]
+            if dc0_attr_base_used(m, al) == 0:
+                continue
+            out.append(st)
+            continue
+        out.append(st)
+    m.kids = out
+class Desugarer:
+    lambda_id: int
+    gen_id: int
+    map_arg_id: int
+    defs: dict[str, Node]
+    pending: list[Node]
+    fn_stack: list[Node]
+    class_fields: list[dict[str, Node]]
+    allow_map: bool
+    allow_filter: bool
+    allow_range: bool
+    allow_slice: bool
+    known: dict[str, int]
+    lower_wrappers: bool
+
+    def __init__(self) -> None:
+        self.lambda_id = 0
+        self.gen_id = 0
+        self.map_arg_id = 0
+        self.defs = {}
+        self.pending = []
+        self.fn_stack = []
+        self.class_fields = []
+        self.allow_map = True
+        self.allow_filter = True
+        self.allow_range = True
+        self.allow_slice = True
+        self.known = {}
+        self.lower_wrappers = False
+        names: list[str] = [
+            'staticmethod', 'classmethod', 'property', 'setter',
+            'getter', 'deleter', 'dataclass', 'abstractmethod',
+            'override', 'final', 'global_enum', 'global_str',
+            'member', 'unique', 'wraps', 'lru_cache',
+            'cache', 'contextmanager', 'cached_property',
+            'total_ordering', 'no_type_check', 'flag', 'nonmember',
+            'overload', 'runtime_checkable', 'singledispatch',
+            'singledispatchmethod', 'dataclass_transform', 'deprecated',
+            'type_check_only', 'sealed', 'coroutine', 'enum',
+        ]
+        for nm in names:
+            self.known[nm] = 1
+
+    def plain_decorators(self, kids: list[Node]) -> bool:
+        # The public AST expands only unrecognized bare-name decorators.
+        for d in kids:
+            if node_class(d) != 'Name' or name_of(d) == '' or name_of(d) in self.known:
+                return False
+        return True

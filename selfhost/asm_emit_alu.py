@@ -3,6 +3,7 @@
 # 顺序契约：asm_emit_alu.py → asm_emit.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
 def emit_dec(st: EmitState, f: Func, v: int) -> None:
     decle1: int = st.lc[0]
     st.lc[0] += 1
@@ -139,7 +140,7 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
-        fail("unsupported convert to str: " + ins.text)
+        fail("unsupported convert " + from_ty + " to str: " + ins.text)
     fail("unsupported convert target: " + ins.text)
 
 def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:

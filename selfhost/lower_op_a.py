@@ -26,6 +26,11 @@ def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
     else:
         b = gen_expr(m, f, env, n.kids[1])
     m.expect = exp
+    return big_compare_values(m, f, kind, a, b, ct_a, ct_b)
+
+
+def big_compare_values(m: IrMod, f: IrFn, kind: str, a: int, b: int,
+                       lt: str, rt: str) -> int:
     if lt == IR_FLOAT or rt == IR_FLOAT:
         lb: int = 0
         if lt == "big":
@@ -56,8 +61,8 @@ def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
         neg2: int = e_const_int(m, f, -2)
         c2: int = e_cmp(m, f, "ne", cv, neg2)
         return e_bin_ty(m, f, "and", IR_BOOL, c1, c2)
-    a = coerce(m, f, a, ct_a, "big")
-    b = coerce(m, f, b, ct_b, "big")
+    a = coerce(m, f, a, lt, "big")
+    b = coerce(m, f, b, rt, "big")
     cv2: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [a, b])
     return e_cmp(m, f, kind, cv2, e_const_int(m, f, 0))
 
@@ -305,9 +310,59 @@ def dunder_unary_ret(name: str, t: str) -> str:
     return ""
 
 
+def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # The original (uncoerced) right value becomes the next left operand.
+    # Only a true comparison reaches the block evaluating the next operand.
+    ops: list[str] = ["<", "<=", ">", ">=", "==", "!="]
+    kinds: list[str] = ["lt", "le", "gt", "ge", "eq", "ne"]
+    end: int = fn_new_block(f, "compare.end")
+    result: int = fn_slot_new(f, IR_BOOL)
+    lt: str = expr_type(m, env, n.kids[0])
+    a: int = gen_expr(m, f, env, n.kids[0])
+    for i in range(len(n.labels)):
+        pos: int = idx_in_list(n.labels[i], ops)
+        if pos < 0:
+            unsup("comparison chain operator " + n.labels[i])
+        rt: str = expr_type(m, env, n.kids[i + 1])
+        b: int = gen_expr(m, f, env, n.kids[i + 1])
+        hit: int = -1
+        if lt == IR_STR and rt == IR_STR:
+            hit = e_cmp(m, f, kinds[pos], a, b)
+        elif lt == "big" or rt == "big":
+            hit = big_compare_values(m, f, kinds[pos], a, b, lt, rt)
+        elif lt == "unknown" or rt == "unknown":
+            # R89：链式比较里任一侧 unknown（典型形态：`(yield x) < 5 < 6`
+            # 的 send 值静态类型未知）——按运行期标签分派（stage0 的
+            # lower_cmp_single 的 unknown 分支：pa_any_cmp(cop, l, r, desc*)).
+            cop: int = any_cmp_code(kinds[pos])
+            cdl: int = e_const_int(m, f, any_desc_of(lt))
+            cdr: int = e_const_int(m, f, any_desc_of(rt))
+            hit = e_call_rt(m, f, "pa_any_cmp", IR_BOOL,
+                            [e_const_int(m, f, cop), a, b, cdl, cdr])
+        elif is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
+            ty: str = int_promote_ty(lt, rt)
+            if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+                ty = IR_FLOAT
+            hit = e_cmp(m, f, kinds[pos], coerce(m, f, a, lt, ty), coerce(m, f, b, rt, ty))
+        else:
+            unsup("comparison chain " + lt + " / " + rt)
+        e_store_slot(m, f, result, hit)
+        if i + 1 < len(n.labels):
+            more: int = fn_new_block(f, "compare.rhs")
+            e_branch(m, f, hit, more, end)
+            fn_switch(f, more)
+            a = b
+            lt = rt
+    e_jump(m, f, end)
+    fn_switch(f, end)
+    return e_load_slot(m, f, result, IR_BOOL)
+
+
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    if len(n.labels) != 1 or len(n.kids) != 2:
-        unsup("chained comparison")
+    if len(n.labels) < 1 or len(n.kids) != len(n.labels) + 1:
+        unsup("malformed comparison")
+    if len(n.labels) > 1:
+        return compare_chain(m, f, env, n)
     op: str = n.labels[0]
     # R57 T-COV：type(expr) == T / != T 的常量折叠（stage0 -O0 实测形态）：
     # 先求值 expr（值丢弃）→ const.str(expr 静态类型名) + mov ; type →
@@ -392,6 +447,15 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ab0: int = gen_expr(m, f, env, n.kids[0])
         bb0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, ab0, bb0)
+    # R88：datetime / timedelta 的按值比较（stage0 compare_ops.cpp 的
+    # datetime/timedelta 分支）：三路比较入口 + 与 0 比较。必须放在
+    # 「数值域」判定之前 —— dt/td 不是数值类型。
+    if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
+            natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1:
+        dcv2: int = natcls_dt_cmp_gen(m, f, env, n, kind, lt, rt)
+        if dcv2 >= 0:
+            return dcv2
+        unsup("comparison on datetime/timedelta")
     # 容器的大小比较：stage0 在 lower 期报 "ordering comparison on ... is not
     # supported by the code generator yet" 并给常量；canonical 语料不会出现
     # （stage0 自己就拒绝），这里 fail-closed。
@@ -423,10 +487,10 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     cty: str = IR_INT
     if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
         cty = IR_FLOAT
-    if lt == "u64" or rt == "u64":
-        if lt != "u64" or rt != "u64":
-            unsup("mixed u64/int comparison")
-        cty = "u64"
+    # Mixed fixed-width operands follow the same promotion as arithmetic:
+    # e.g. i8(-1) compared with u8(255) must first convert to u8.
+    if cty != IR_FLOAT and (is_fixed_wide_ty(lt) == 1 or is_fixed_wide_ty(rt) == 1):
+        cty = int_promote_ty(lt, rt)
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
     a = coerce(m, f, a, lt, cty)
@@ -457,6 +521,12 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     rt: str = expr_type(m, env, n.kids[1])
     v: int = gen_expr(m, f, env, n.kids[0])
     r: int = gen_expr(m, f, env, n.kids[1])
+    return contains_emit(m, f, lt, rt, v, r, op)
+
+
+def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) -> int:
+    # 已求值的 v-in-r 降级（gen_contains 与 operator.contains 共用；实参求值
+    # 顺序由调用方保证）。
     flag: int = -1
     kty: str = dict_key_ty(rt)
     ety: str = list_elem_ty_of(rt)
@@ -477,7 +547,10 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             flag = e_call_rt(m, f, "pa_list_contains_f64", IR_BOOL, [r, v])
         elif ety == IR_STR:
             flag = e_call_rt(m, f, "pa_list_contains_str", IR_BOOL, [r, v])
-        elif ety == "unknown":
+        elif ety == "big":
+            flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
+                             [r, v, e_const_int(m, f, 4)])
+        elif ety == "unknown" or ty_is_cls(ety) == 1:
             # R59 T-COV cov-unk：list[unknown] 的 in —— stage0 compare_ops
             # 通用入口 ListContains(recv, value, key_kind=3)，运行期按元素
             # 实际种类做内容比较（未知种类不再退化成指针比较）。
@@ -504,7 +577,9 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
         v = coerce(m, f, v, lt, tes[0])
         flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                          [r, v, e_const_int(m, f, ck0)])
-    elif rt == IR_STR:
+    elif ty_is_range_ty(rt) == 1 and (lt == IR_INT or lt == IR_BOOL):
+        flag = e_call_rt(m, f, "pa_range_contains", IR_BOOL, [r, v])
+    elif rt == IR_STR or (rt == "bytes" and lt == "bytes"):
         flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
     elif ty_is_cls(rt) == 1 or pymodcls_is_ty(rt) == 1:
         # R50：`x in <类实例>` → dunder __contains__ 的 vcall（stage0
@@ -555,6 +630,8 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     # 的 Unknown 分支 → TruthAny：机器字可能是 int/空串/空容器/None）。
     if ty == "unknown" or ty == "":
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
+    if cls_find(ty) >= 0:
+        return class_bool_value(m, f, v, ty)
     unsup("truth value of " + ty)
     return v
 
@@ -735,9 +812,21 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_load_slot(m, f, tmp_out, ty)
 
 
+def complex_pair(a: str, b: str) -> int:
+    if a == "complex" and (b == "complex" or b == IR_INT or b == IR_BOOL or b == IR_FLOAT):
+        return 1
+    if b == "complex" and (a == IR_INT or a == IR_BOOL or a == IR_FLOAT):
+        return 1
+    return 0
+
+
 def ifexp_join(tb: str, to: str) -> str:
     if tb == to:
         return tb
+    if tb == "unknown" or to == "unknown":
+        return "unknown"
+    if complex_pair(tb, to) == 1:
+        return "complex"
     if (tb == IR_INT or tb == IR_BOOL) and (to == IR_INT or to == IR_BOOL):
         return IR_INT
     if tb == IR_FLOAT or to == IR_FLOAT:
@@ -748,17 +837,104 @@ def ifexp_join(tb: str, to: str) -> str:
     return IR_INT
 
 
-def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int:
-    t: str = expr_type(m, env, n)
+def ifexp_leaf_none(n: Node) -> int:
+    if n.kind == "LEAF" and n.head == "Constant(None)":
+        return 1
+    return 0
+
+
+def ifexp_same_expr(a: Node, b: Node) -> int:
+    # 同一表达式的结构比较（名称/属性链）；只用于 ifexp 的 None 窄化。
+    if a.kind != b.kind:
+        return 0
+    if a.kind == "LEAF":
+        return 1 if a.head == b.head else 0
+    if a.kind == "BIN":
+        if a.head != b.head or len(a.kids) != len(b.kids):
+            return 0
+        i: int = 0
+        while i < len(a.kids):
+            if ifexp_same_expr(a.kids[i], b.kids[i]) == 0:
+                return 0
+            i += 1
+        return 1
+    return 0
+
+
+def ifexp_none_test(test: Node) -> int:
+    # 1 = x is not None（true 分支 x 非 None）/ 2 = x is None /
+    # 3 = None is not x / 4 = None is x；0 = 其它条件。
+    if test.head[0:8] != "Compare":
+        return 0
+    if len(test.labels) != 1 or len(test.kids) != 2:
+        return 0
+    op: str = test.labels[0]
+    if op != "is" and op != "is not":
+        return 0
+    ln: int = ifexp_leaf_none(test.kids[0])
+    rn: int = ifexp_leaf_none(test.kids[1])
+    if rn == 1 and ln == 0:
+        return 1 if op == "is not" else 2
+    if ln == 1 and rn == 0:
+        return 3 if op == "is not" else 4
+    return 0
+
+
+def ifexp_narrow_ty(m: IrMod, env: Env, n: Node, want_body: int) -> str:
+    # stage0 typecheck 的条件窄化子集：x is not None 的 true 分支（或
+    # x is None 的 false 分支）把 Optional[X] 窄成 X。只做表达式级判定
+    # （分支就是被测试的那个名字/属性链），不猜其它控制流。
+    body: Node = grp(n, "body:")[0]
+    orelse: Node = grp(n, "orelse:")[0]
+    cur: Node = body
+    if want_body == 0:
+        cur = orelse
+    t: str = expr_type(m, env, cur)
+    test: Node = grp(n, "test:")[0]
+    kind: int = ifexp_none_test(test)
+    if kind == 0:
+        return t
+    recv: Node = test.kids[0]
+    if kind == 3 or kind == 4:
+        recv = test.kids[1]
+    if ifexp_same_expr(recv, cur) == 0:
+        return t
+    strip: int = 0
+    if want_body == 1 and (kind == 1 or kind == 3):
+        strip = 1
+    if want_body == 0 and (kind == 2 or kind == 4):
+        strip = 1
+    if strip == 0:
+        return t
+    inner: str = ty_opt_inner(t)
+    if inner != "":
+        return inner
+    return t
+
+
+def ifexp_ty(m: IrMod, env: Env, n: Node) -> str:
+    return ifexp_join(ifexp_narrow_ty(m, env, n, 1), ifexp_narrow_ty(m, env, n, 0))
+
+
+def ifexp_coerce_ty(m: IrMod, f: IrFn, v: int, t: str, want: str) -> int:
     if t == want:
         return v
-    # bool 是 int 的子类型：stage0 的 coerce(bool→int) 在 -O0 IR 里是空操作。
+    # bool 是 int 的子类型：stage0 的 coerce(bool -> int) 在 -O0 IR 里是空操作。
+    if want == "unknown":
+        return coerce(m, f, v, t, want)
+    if want == "complex":
+        return coerce(m, f, v, t, want)
     if t == IR_BOOL and want == IR_INT:
         return v
     if t == IR_INT and want == IR_FLOAT:
         return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
     unsup("ifexp branch coerce " + t + " -> " + want)
     return v
+
+
+def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int:
+    t: str = expr_type(m, env, n)
+    return ifexp_coerce_ty(m, f, v, t, want)
 
 
 def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -768,7 +944,9 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     test: Node = grp(n, "test:")[0]
     body: Node = grp(n, "body:")[0]
     orelse: Node = grp(n, "orelse:")[0]
-    ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
+    ty: str = ifexp_ty(m, env, n)
+    bty: str = ifexp_narrow_ty(m, env, n, 1)
+    oty: str = ifexp_narrow_ty(m, env, n, 0)
     tmp: int = fn_slot_new(f, ty)
     # R42：ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
     # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
@@ -784,12 +962,12 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_branch(m, f, c, then_b, else_b)
     fn_switch(f, then_b)
     bv: int = gen_expr(m, f, env, body)
-    bv = ifexp_coerce(m, f, env, body, bv, ty)
+    bv = ifexp_coerce_ty(m, f, bv, bty, ty)
     e_store_slot(m, f, tmp, bv)
     e_jump(m, f, end_b)
     fn_switch(f, else_b)
     ov: int = gen_expr(m, f, env, orelse)
-    ov = ifexp_coerce(m, f, env, orelse, ov, ty)
+    ov = ifexp_coerce_ty(m, f, ov, oty, ty)
     e_store_slot(m, f, tmp, ov)
     e_jump(m, f, end_b)
     fn_switch(f, end_b)

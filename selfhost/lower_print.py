@@ -24,6 +24,15 @@ def print_cls_dunder_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> 
     # dunder_str(prefer_repr=0)：__str__ → __repr__；prefer_repr=1：只用 __repr__。
     lci: int = cls_find(ty)
     if lci < 0:
+        # R88：纯 Python 模块类（decimal.Decimal 等）：__str__ → __repr__
+        # 同口径（stage0 print_value 的 TyKind::Class 分支走 vcall）。
+        pci: int = pymodcls_by_ty(ty)
+        if pci >= 0:
+            if prefer_repr == 0:
+                s1m: int = pymodcls_one_dunder(m, f, v, ty, "__str__")
+                if s1m >= 0:
+                    return s1m
+            return pymodcls_one_dunder(m, f, v, ty, "__repr__")
         return -1
     ci: Cls = CLASSES[lci]
     if prefer_repr == 0:
@@ -39,10 +48,30 @@ def print_cls_default_str(m: IrMod, f: IrFn, ty: str) -> int:
     nm: str = "object"
     if lci >= 0:
         nm = CLASSES[lci].name
+    elif pymodcls_by_ty(ty) >= 0:
+        nm = ty
     return e_const_str(m, f, intern_str(m, "<" + nm + " object>"))
 
 
+def builtin_type_repr(m: IrMod, f: IrFn, v: int) -> int:
+    nm: int = e_mov(m, f, v, IR_STR)
+    head: int = e_const_str(m, f, intern_str(m, "<class '"))
+    tail: int = e_const_str(m, f, intern_str(m, "'>"))
+    prefix: int = e_bin_ty(m, f, "add", IR_STR, head, nm)
+    rc_temp_push(m, f, prefix)
+    text: int = e_bin_ty(m, f, "add", IR_STR, prefix, tail)
+    rc_temp_push(m, f, text)
+    return text
+
+
 def print_cls_str_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
+    eci: int = enum_cls_inst_of_ty(ty)
+    if eci >= 0:
+        # R88：枚举成员的 str = `ClassName.member`；repr = `<ClassName.member: value>`
+        #（stage0 expr_dunder.cpp 的 class_default_str / class_default_repr）。
+        if prefer_repr == 1:
+            return enum_repr_of(m, f, CLASSES[eci], v)
+        return enum_str_of(m, f, CLASSES[eci], v)
     s: int = print_cls_dunder_v(m, f, v, ty, prefer_repr)
     if s >= 0:
         return s
@@ -56,6 +85,78 @@ def print_cls_ok(ty: str) -> int:
         return 0
     if cls_find(ty) >= 0:
         return 1
+    # R88：纯 Python 模块类（decimal.Decimal 等）也是类实例，打印面与
+    # 用户类同口径（stage0 print_value 的 TyKind::Class 分支）。
+    if pymodcls_is_ty(ty) == 1 and pymodcls_is_exc_ty(ty) == 0:
+        return 1
+    return 0
+
+
+def print_separator(m: IrMod, f: IrFn, first: int, fslot: int, sep_slot: int) -> None:
+    need: int = fn_new_block(f, "print.sep")
+    done: int = fn_new_block(f, "print.item")
+    flag: int = e_load_slot(m, f, first, IR_INT)
+    e_branch(m, f, flag, done, need)
+    fn_switch(f, need)
+    if fslot >= 0:
+        # stage0 before_item 的 file 分支：先 load 文件槽，再写 sep（或默认空格）。
+        fw: int = e_load_slot(m, f, fslot, IR_FILE)
+        if sep_slot >= 0:
+            e_call_rt_void(m, f, "pa_file_write",
+                           [fw, e_load_slot(m, f, sep_slot, IR_STR)])
+        else:
+            e_call_rt_void(m, f, "pa_file_write",
+                           [fw, e_const_str(m, f, intern_str(m, " "))])
+    elif sep_slot >= 0:
+        e_call_rt_void(m, f, "pa_print_str", [e_load_slot(m, f, sep_slot, IR_STR)])
+    else:
+        e_call_rt_void(m, f, "pa_print_sep", [])
+    e_jump(m, f, done)
+    fn_switch(f, done)
+
+
+def print_starred(m: IrMod, f: IrFn, env: Env, arg: Node, first: int,
+                  fslot: int, sep_slot: int) -> None:
+    elem: list[str] = [""]
+    seq: int = zip_seq_lower(m, f, env, arg, elem)
+    size: int = e_len(m, f, seq)
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    test: int = fn_new_block(f, "print.more")
+    item: int = fn_new_block(f, "print.star")
+    done: int = fn_new_block(f, "print.after")
+    e_jump(m, f, test)
+    fn_switch(f, test)
+    k: int = e_load_slot(m, f, idx, IR_INT)
+    e_branch(m, f, e_cmp(m, f, "lt", k, size), item, done)
+    fn_switch(f, item)
+    print_separator(m, f, first, fslot, sep_slot)
+    val: int = e_index_get(m, f, seq, k, elem[0])
+    if fslot >= 0:
+        gen_print_val_file(m, f, val, elem[0], fslot)
+    else:
+        gen_print_val(m, f, val, elem[0])
+    e_store_slot(m, f, first, e_const_int(m, f, 0))
+    e_store_slot(m, f, idx, e_bin(m, f, "add", k, e_const_int(m, f, 1)))
+    e_jump(m, f, test)
+    fn_switch(f, done)
+
+
+def print_filelike_ok(fty: str) -> int:
+    # stage0 print_call.cpp 的 FileLike 判据：lang_gaps 下，带 read+write 方法面
+    # 的类实例可作 print(file=...)。纯 Python 模块类（StringIO/BytesIO）走
+    # pymodcls 方法表；用户类走 CLASSES 的 MRO 方法表。
+    if lg_on() == 0:
+        return 0
+    pci: int = pymodcls_by_ty(fty)
+    if pci >= 0:
+        if pymodcls_method_row(pci, "read") >= 0 and pymodcls_method_row(pci, "write") >= 0:
+            return 1
+        return 0
+    ci: int = cls_find(fty)
+    if ci >= 0:
+        if cls_lk_find(CLASSES[ci], "read") >= 0 and cls_lk_find(CLASSES[ci], "write") >= 0:
+            return 1
     return 0
 
 
@@ -94,7 +195,11 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(kw_file) > 0:
         fty: str = expr_type(m, env, kw_file[0])
         if fty != IR_FILE:
-            unsup("print(file=...) 只支持 file 对象，得到 " + fty)
+            # P4（lang_gaps）stage0 print_call.cpp：file= 也收 FileLike（有
+            # read+write 方法面的类实例，io.StringIO 等）；运行期 pa_file_write
+            # 按值分派（rt_file.c 的 pa_fileinst_*）。门控关时保持原 fail-closed。
+            if print_filelike_ok(fty) == 0:
+                unsup("print(file=...) 只支持 file 对象，得到 " + fty)
         fv: int = gen_expr(m, f, env, kw_file[0])
         fslot = fn_slot_new(f, IR_FILE)
         store_tmp_slot(m, f, fslot, fv, IR_FILE)
@@ -109,26 +214,11 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     i: int = 0
     while i < len(args):
-        need: int = fn_new_block(f, "print.sep")
-        done: int = fn_new_block(f, "print.item")
-        flag: int = e_load_slot(m, f, first, IR_INT)
-        e_branch(m, f, flag, done, need)
-        fn_switch(f, need)
-        if fslot >= 0:
-            # stage0 before_item 的 file 分支：先 load 文件槽，再写 sep（或默认空格）。
-            fw: int = e_load_slot(m, f, fslot, IR_FILE)
-            if sep_slot >= 0:
-                e_call_rt_void(m, f, "pa_file_write",
-                               [fw, e_load_slot(m, f, sep_slot, IR_STR)])
-            else:
-                e_call_rt_void(m, f, "pa_file_write",
-                               [fw, e_const_str(m, f, intern_str(m, " "))])
-        elif sep_slot >= 0:
-            e_call_rt_void(m, f, "pa_print_str", [e_load_slot(m, f, sep_slot, IR_STR)])
-        else:
-            e_call_rt_void(m, f, "pa_print_sep", [])
-        e_jump(m, f, done)
-        fn_switch(f, done)
+        if args[i].kind == "BIN" and args[i].head == "Starred" and len(args[i].kids) == 1:
+            print_starred(m, f, env, args[i].kids[0], first, fslot, sep_slot)
+            i += 1
+            continue
+        print_separator(m, f, first, fslot, sep_slot)
         v: int = gen_expr(m, f, env, args[i])
         aty: str = expr_type(m, env, args[i])
         if fslot >= 0:
@@ -169,12 +259,14 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         elif aty == "bytes":
             # stage0 print_value：bytes → pa_print_bytes(v)。
             e_call_rt_void(m, f, "pa_print_bytes", [v])
+        elif aty == "type":
+            e_call_rt_void(m, f, "pa_print_str", [builtin_type_repr(m, f, v)])
         elif aty[0:5] == "type[":
             # R71 B06：类对象打印 = pa_class_repr（stage0 print_value ClassObj 分支）。
             cs0: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [v])
             rc_temp_push_borrowed(m, f, cs0)
             e_call_rt_void(m, f, "pa_print_str", [cs0])
-        elif aty == "unknown" or ty_union_domain(aty) == 1:
+        elif aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1:
             # R48：unknown 域动态打印（stage0 print_value 的 pa_print_any）。
             e_call_rt_void(m, f, "pa_print_any", [v])
         elif aty == IR_NONE:
@@ -419,7 +511,7 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     if aty == IR_FLOAT:
         e_call_rt_void(m, f, "pa_print_f64", [v])
         return
-    if aty == "unknown" or ty_union_domain(aty) == 1:
+    if aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1:
         e_call_rt_void(m, f, "pa_print_any", [v])
         return
     if aty == IR_NONE:

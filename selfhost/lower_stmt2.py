@@ -103,7 +103,9 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     ty: str = expr_type(m, env, exc)
     # 富异常（自定义异常类有字段/方法）：构造真实例后抛实例。
     cix: int = cls_find(ty)
-    if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
+    module_ci: int = pymodcls_by_ty(ty)
+    if ((cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1) or
+            (module_ci >= 0 and PM_C_EXC[module_ci] == 1 and PM_C_RICH[module_ci] == 1)):
         inst: int = gen_expr(m, f, env, exc)
         if has_cause == 1:
             raise_cause_v(m, f, env, cause)
@@ -112,6 +114,19 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     # 扁平异常值：xt 是 Exception，或 xt 是平异常类且名字形态不是异常类名
     # （实例变量）；裸类名/直接构造仍按注册名抛出。
+    if ty[0:5] == "type[" and exc.kind == "LEAF":
+        bare_name: str = ty[5:len(ty) - 1]
+        bare_ci: int = cls_find(bare_name)
+        if is_exc_name(bare_name) == 1 or (bare_ci >= 0 and CLASSES[bare_ci].is_exc == 1 and CLASSES[bare_ci].rich == 0):
+            cls_obj: int = gen_expr(m, f, env, exc)
+            empty_msg: int = e_const_int(m, f, 0)
+            obj0: int = e_call_rt(m, f, "pa_exc_class_value_new", bare_name, [cls_obj, empty_msg])
+            rc_temp_push(m, f, obj0)
+            cause0: int = e_const_int(m, f, 0)
+            if has_cause == 1:
+                cause0 = raise_cause_v(m, f, env, cause)
+            e_call_rt_void(m, f, raise_rt_name(f), [obj0, cause0])
+            return
     flat_val: int = 0
     if ty == IR_EXC or is_exc_name(ty) == 1:
         flat_val = 1
@@ -144,3 +159,27 @@ def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
     old: int = e_load_slot(m, f, s, ty)
     e_store_slot(m, f, s, v)
     rc_dec(m, f, old)
+# ── R57 T-COV covinf：缺注解推断（stage0 typecheck 的窄子集）──
+# 语料是 stage0 的「推断风格」，而 canonical lower 是全注解驱动。本段在
+# precompute 之后、setup_globals 之前运行：只为**可证明**的缺注解形参/返回
+# 填类型，任何证据不足的形态保持 ""，由 infer_validate 统一 fail-closed（不
+# 猜类型；唯一例外是「方法体内从未引用的未注解形参」按 stage0 实测口径记
+# unknown）。
+#
+# 推断口径（与 stage0 对齐的窄子集）：
+#   * 未注解返回：函数体（跳过嵌套 def/class）所有 return 表达式类型 join；
+#     无 return → 模块函数记 None，方法记 unknown（stage0 classdef.cpp：未标
+#     注方法 ret 由 body 检查回填，无 return 时不回填 → unknown）。
+#   * 未注解形参：声明作用域内调用点实参类型证据；全部同类且非空才填。
+#     关键字实参/*args 证据不完整 → 该函数整体放弃（fail-closed）。
+#   * 局部/全局窄类型环境：注解绑定 + 简单赋值 + for 目标 + 空 list 的
+#     append 证据（仅为调用点实参定型服务；真实全局定型仍由 setup_globals
+#     负责，本段结束清空临时表）。
+#   * 方法：只做「方法体内从未引用 → unknown」这一条 stage0 实测口径
+#     （__exit__ 的 (t, v, tb) 形态）。
+
+def inf_ann_safe(n: Node) -> str:
+    # 缺注解 → ""；已注解沿用 ann_ty（未建模形态照旧抛 fail-closed）。
+    if n.kind == "":
+        return ""
+    return ann_ty(n)

@@ -18,7 +18,9 @@ def fresh_has(f: IrFn, v: int) -> int:
 def gen_iter_elem_ty(m: IrMod, env: Env, itn: Node) -> str:
     # 生成器 body 里 for 循环变量的窄类型推断（Y 推导用）：range→int、
     # 内建容器/str/bytes/生成器→元素类型、已知生成器函数调用→元素类型。
-    if itn.kind == "CALL":
+    # 脱糖合成的 range(...) 是 LABELED/Call（parser 原生是 CALL/Call）；
+    # 两种形态都要认（stage0 typecheck 的 iter_elem 口径）。
+    if itn.kind == "CALL" or node_class(itn) == "Call":
         fk: list[Node] = maybe_grp(itn, "func:")
         if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(range)":
             return IR_INT
@@ -75,7 +77,24 @@ def gen_iter_elem_ty(m: IrMod, env: Env, itn: Node) -> str:
                     return ""
             i += 1
         return out
-    if itn.kind == "CALL":
+    # set 字面量：迭代出的是元素（stage0 typecheck iter_elem 的 set 分支）。
+    if itn.kind == "SEQ" and itn.head == "Set":
+        if len(itn.kids) == 0:
+            return "unknown"
+        t1: str = gen_value_ty(env, itn.kids[0])
+        if t1 == "":
+            return ""
+        return t1
+    # dict 字面量：迭代出的是键（stage0 typecheck iter_elem 的 dict 分支）。
+    if itn.kind == "LABELED" and itn.head == "Dict":
+        ks: list[Node] = maybe_grp(itn, "key:")
+        if len(ks) == 0:
+            return "unknown"
+        t2: str = gen_value_ty(env, ks[0])
+        if t2 == "":
+            return ""
+        return t2
+    if itn.kind == "CALL" or node_class(itn) == "Call":
         # range()/已知生成器函数调用由上面的 CALL 分支处理；其它调用不定型。
         return ""
     return ""
@@ -120,9 +139,10 @@ def gen_infer_elem_ty_env(m: IrMod, env: Env, body: list[Node]) -> str:
     return out
 
 def gen_for_src_ok(itn: Node) -> int:
-    # 生成器 body 里 for 迭代源的白名单：range(1~3 个简单实参，步长须常量)
+    # 生成器 body 里 for 迭代源的白名单：range(1~3 个简单实参，步长可动态
+    # （脱糖合成的 range(rs, re, step) 三个实参都是形参名/表达式）
     # 或任意简单标量表达式（str/list/generator 名字等，由降级期按类型分流）。
-    if itn.kind == "CALL":
+    if itn.kind == "CALL" or node_class(itn) == "Call":
         fk: list[Node] = maybe_grp(itn, "func:")
         if len(fk) != 1:
             return 0
@@ -135,9 +155,6 @@ def gen_for_src_ok(itn: Node) -> int:
                 if gen_expr_ok(args[i]) == 0:
                     return 0
                 i += 1
-            if len(args) == 3:
-                if args[2].kind != "LEAF" or args[2].head[0:9] != "Constant(":
-                    return 0
             return 1
     return gen_expr_ok(itn)
 
@@ -167,9 +184,8 @@ def refine_genexpr_y(m: IrMod, i: int) -> None:
     pt: list[str] = m.fn_params[i]
     k: int = 0
     while k < len(pn) and k < len(pt):
-        if pt[k] == "":
-            return
-        env.set(pn[k], pt[k])
+        if pt[k] != "":
+            env.set(pn[k], pt[k])
         k += 1
     y: str = gen_infer_elem_ty_env(m, env, grp(node, "body:"))
     if y != "" and y != "unknown":
@@ -194,9 +210,36 @@ def gen_finalize_y(m: IrMod) -> None:
                 if pt[k] != "":
                     env.set(pn[k], pt[k])
                 k += 1
+            # R89：嵌套生成器的元素表达式可能引用外层作用域（被捕获的形参
+            # `outer(n)` 或外层推导式循环变量 `x`）。把父函数的形参/局部类型
+            # 垫在下面，本函数自己的参数再覆盖；没有父项（模块级）时不变。
+            pidx: int = 0
+            if i < len(PRECOMP_PARENT):
+                pidx = PRECOMP_PARENT[i]
+            if pidx > 0 and pidx <= len(m.fn_nodes):
+                pnode: Node = m.fn_nodes[pidx - 1]
+                penv: Env = Env()
+                ppn: list[str] = abi_param_names(pnode)
+                ppt: list[str] = m.fn_params[pidx - 1]
+                pk: int = 0
+                while pk < len(ppn) and pk < len(ppt):
+                    if ppt[pk] != "":
+                        penv.set(ppn[pk], ppt[pk])
+                    pk += 1
+                gen_ann_collect(m, penv, grp(pnode, "body:"))
+                pk = 0
+                while pk < len(env.names):
+                    penv.set(env.names[pk], env.tys[pk])
+                    pk += 1
+                env = penv
             y: str = gen_infer_elem_ty_env(m, env, body)
             if y != "":
                 m.fn_rets[i] = "generator[" + y + "]"
+                # 调用点类型快照同步（否则调用点仍看到第一阶段的
+                # generator[unknown]，sum/any/all 等按元素域分派的调用点
+                # 会误判成「元素类型未知」而拒编）。
+                if i < len(m.fn_call_rets):
+                    m.fn_call_rets[i] = m.fn_rets[i]
             m.fn_gen_pending[i] = 0
         else:
             # 非「两阶段生成器」：调用点类型 = typecheck 侧返回类型。ret 为 null
@@ -228,6 +271,141 @@ def emit_yield_v(m: IrMod, f: IrFn, v: int, vt: str) -> int:
     fn_switch(f, cont)
     return fn_def(m, f, "unknown", "gen.sent")
 
+
+def gen_del_set(f: IrFn, idx: int, cond: int, exc: int, gslot: int) -> None:
+    # 记录某个挂起点是「yield from 委托」挂起点（stage0 gs.delegate_* 三字段）。
+    while len(f.gen_del_cond) <= idx:
+        f.gen_del_cond.append(-1)
+        f.gen_del_exc.append(-1)
+        f.gen_del_gen.append(-1)
+    f.gen_del_cond[idx] = cond
+    f.gen_del_exc[idx] = exc
+    f.gen_del_gen[idx] = gslot
+
+
+def gen_del_get(f: IrFn, idx: int, which: int) -> int:
+    # 取某个挂起点的委托字段（0=cond 1=exc 2=gen 槽）；非委托挂起点返回 -1。
+    if idx < 0 or idx >= len(f.gen_del_cond):
+        return -1
+    if which == 0:
+        return f.gen_del_cond[idx]
+    if which == 1:
+        return f.gen_del_exc[idx]
+    return f.gen_del_gen[idx]
+
+
+def gen_close_child(m: IrMod, f: IrFn, gslot: int) -> int:
+    # R89：close 委托的子生成器（stage0 gs.delegate_gen_slot 分支）：
+    # 在一个 setjmp 保护区里调 pa_gen_close；子生成器 finally 抛出的异常
+    # 取成异常值存进 pend 槽（所有权转移），本帧清理跑完后由调用方重抛
+    # （CPython：close 期间的异常要向外传播，不能被吞掉）。
+    pend_slot: int = fn_slot_new(f, "unknown")
+    e_store_slot(m, f, pend_slot, e_const_int(m, f, 0))
+    hs: int = e_push_handler(m, f)
+    sj: int = e_setjmp_handler(m, f, hs)
+    ok_b: int = fn_new_block(f, "g.close.child")
+    land_b: int = fn_new_block(f, "g.close.child.land")
+    replay_b: int = fn_new_block(f, "g.close.replay")
+    e_branch(m, f, sj, land_b, ok_b)
+    fn_switch(f, ok_b)
+    e_call_rt_void(m, f, "pa_gen_close", [e_load_slot(m, f, gslot, "unknown")])
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    e_jump(m, f, replay_b)
+    fn_switch(f, land_b)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    # 子生成器 finally 抛出的异常：取成异常值存进 pend 槽（所有权转移）。
+    pv: int = e_call_rt(m, f, "pa_exc_take_value", "unknown", [])
+    e_store_slot(m, f, pend_slot, pv)
+    e_jump(m, f, replay_b)
+    fn_switch(f, replay_b)
+    return pend_slot
+
+
+def ty_is_generator_ty(t: str) -> int:
+    # generator[Y] / generator（无参）判定（stage0 TyKind::Generator）。
+    if t == "generator":
+        return 1
+    if len(t) > 10 and t[0:10] == "generator[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def gen_yfrom_store_ev(m: IrMod, f: IrFn, slot: int, ev: int) -> None:
+    # stage0 lower_yield_from 的 own_result + store_slot(unknown 槽)：
+    # pa_gen_send_opt/pa_gen_throw_opt 返回的是新引用，先交给临时栈
+    # （RcTempUnknown），再 retain 一份写进帧槽；覆盖旧值前按注册表释放。
+    # 少了 retain 这一份，子生成器 gen.done 的 release_slots 会把移交给
+    # 调用方的完成值一起释放（exc_binding_cleanup：freed object）。
+    rc_temp_push_unknown(m, f, ev)
+    old: int = e_load_slot(m, f, slot, "unknown")
+    rc_inc_unknown(m, f, ev)
+    e_store_slot(m, f, slot, ev)
+    rc_dec_unknown(m, f, old)
+    f.slot_owned[slot] = 1
+
+
+def gen_yield_from_gen(m: IrMod, f: IrFn, env: Env, vt: str, sub: int,
+                       et: str) -> int:
+    # stage0 gen.cpp lower_yield_from 的 Generator 分支（委托子生成器）：
+    #   * 子生成器帧存进 sub_slot（slot.addr 取址后传给 pa_gen_send_opt /
+    #     pa_gen_throw_opt 的 ok 出参）；
+    #   * send 路：把本帧收到的 sent 值（gen.sent）转发给子生成器；
+    #   * throw 路：帧里挂起的异常（gen.take.exc）转给子生成器；
+    #   * 子生成器的产出值在本帧挂起（emit_yield），完成值（return 值）
+    #     作为 yield from 表达式的值。
+    # 委托挂起点被 throw() 命中时，gen_dispatch_throw 取走帧里的异常并跳回
+    # 本委托循环的 cond（stage0 的 delegate_cond 口径）。
+    result: int = fn_def(m, f, "unknown", "const.none")
+    sub_slot: int = fn_slot_new(f, vt)
+    # 子生成器帧是 RC 堆值：走 store_gen_slot（fresh take / 否则 retain，覆盖前
+    # 释放旧值），不能用 store_tmp_slot（后者对 unknown 槽不释放旧值）。
+    store_gen_slot(m, f, sub_slot, sub, vt)
+    ok_slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ok_slot, e_const_int(m, f, 0))
+    # 结果槽：产出值与完成值可能不同型（完成值是子生成器的 return 值），
+    # 统一按 unknown 收（stage0 slot_ty 的同口径）。
+    ev_slot: int = fn_slot_new(f, "unknown")
+    # 待转发给子生成器的异常（PyAdamasException* 机器字）。
+    exc_slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, exc_slot, e_const_int(m, f, 0))
+    # Recompute the out pointer on every resume, including exception dispatch.
+    cond: int = fn_new_block(f, "yfrom.cond")
+    scond: int = fn_new_block(f, "yfrom.send")
+    tcond: int = fn_new_block(f, "yfrom.throw")
+    body: int = fn_new_block(f, "yfrom.body")
+    end: int = fn_new_block(f, "yfrom.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    # 有待转发的异常 -> 走 throw 路；否则走 send 路。
+    pend: int = e_load_slot(m, f, exc_slot, IR_INT)
+    e_branch(m, f, pend, tcond, scond)
+    # send 路：把本帧收到的值转发给子生成器。
+    fn_switch(f, scond)
+    sent: int = fn_def(m, f, "unknown", "gen.sent")
+    ev1: int = e_call_rt(m, f, "pa_gen_send_opt", "unknown",
+                         [e_load_slot(m, f, sub_slot, vt), sent, e_slot_addr(m, f, ok_slot)])
+    gen_yfrom_store_ev(m, f, ev_slot, ev1)
+    e_branch(m, f, e_load_slot(m, f, ok_slot, IR_INT), body, end)
+    # throw 路：把帧里挂起的异常交给子生成器（所有权转移）。
+    fn_switch(f, tcond)
+    excp: int = e_load_slot(m, f, exc_slot, IR_INT)
+    e_store_slot(m, f, exc_slot, e_const_int(m, f, 0))
+    ev2: int = e_call_rt(m, f, "pa_gen_throw_opt", "unknown",
+                         [e_load_slot(m, f, sub_slot, vt), excp, e_slot_addr(m, f, ok_slot)])
+    gen_yfrom_store_ev(m, f, ev_slot, ev2)
+    e_branch(m, f, e_load_slot(m, f, ok_slot, IR_INT), body, end)
+    # body：子生成器的产出值在本帧挂起（yield 出去）。
+    fn_switch(f, body)
+    cleanup_gen_mark(m, f)
+    evv: int = e_load_slot(m, f, ev_slot, "unknown")
+    emit_yield_v(m, f, evv, "unknown")
+    # 登记本挂起点为委托挂起点（throw 分发用）。
+    gen_del_set(f, len(f.gen_states) - 1, cond, exc_slot, sub_slot)
+    e_jump(m, f, cond)
+    # end：子生成器结束，ev_slot 里是它的 return 值（yield from 的值）。
+    fn_switch(f, end)
+    return e_load_slot(m, f, ev_slot, "unknown")
+
 def gen_yield_from(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 gen.cpp lower_yield_from 的序列形态（list/tuple/str + range/bytes
     # 归一化）：下标循环 + 逐元素 emit_yield。生成器委托形态（GenSendOpt/
@@ -249,6 +427,48 @@ def gen_yield_from(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push_borrowed(m, f, xs2)
         sub = xs2
         vt = "list[int]"
+    if ty_is_generator_ty(vt) == 1:
+        # R89：生成器委托形态（stage0 lower_yield_from 的 Generator 分支）。
+        # 子生成器逐元素转发：pa_gen_send_opt 驱动一步（ok=0 表示子生成器结束，
+        # 此时返回值是它的 return 值），产出值在本帧挂起（emit_yield）。
+        # throw() 注入的异常走 pa_gen_throw_opt 转给子生成器（stage0 的
+        # delegate_cond/delegate_exc_slot 口径：挂起点被 throw 命中时把帧里的
+        # 异常取走、跳回委托循环的 cond 改走 throw 路）。
+        return gen_yield_from_gen(m, f, env, vt, sub, generator_elem_ty(vt))
+    if ty_is_dict_ty(vt) == 1:
+        # R89：yield from dict —— 迭代出的是键（CPython 口径）。按键序取元素。
+        kt: str = dict_key_ty(vt)
+        if kt == "":
+            gen_unsup("yield from " + vt)
+        nk: int = e_len(m, f, sub)
+        dk_slot: int = fn_slot_new(f, vt)
+        store_tmp_slot(m, f, dk_slot, sub, vt)
+        kn_slot: int = fn_slot_new(f, IR_INT)
+        e_store_slot(m, f, kn_slot, nk)
+        ki_slot: int = fn_slot_new(f, IR_INT)
+        e_store_slot(m, f, ki_slot, e_const_int(m, f, 0))
+        kcond: int = fn_new_block(f, "yfrom.dict.cond")
+        kbody: int = fn_new_block(f, "yfrom.dict.body")
+        kindr: int = fn_new_block(f, "yfrom.dict.incr")
+        kend: int = fn_new_block(f, "yfrom.dict.end")
+        e_jump(m, f, kcond)
+        fn_switch(f, kcond)
+        kiv: int = e_load_slot(m, f, ki_slot, IR_INT)
+        knv: int = e_load_slot(m, f, kn_slot, IR_INT)
+        e_branch(m, f, e_cmp(m, f, "lt", kiv, knv), kbody, kend)
+        fn_switch(f, kbody)
+        cleanup_gen_mark(m, f)
+        dsv: int = e_load_slot(m, f, dk_slot, vt)
+        kev: int = e_call_rt(m, f, "pa_dict_key_at", kt, [dsv, kiv])
+        emit_yield_v(m, f, kev, kt)
+        e_jump(m, f, kindr)
+        fn_switch(f, kindr)
+        cleanup_gen_mark(m, f)
+        kiv2: int = e_load_slot(m, f, ki_slot, IR_INT)
+        e_store_slot(m, f, ki_slot, e_bin(m, f, "add", kiv2, e_const_int(m, f, 1)))
+        e_jump(m, f, kcond)
+        fn_switch(f, kend)
+        return fn_def(m, f, "unknown", "const.none")
     if vt != IR_STR and ty_is_list_ty(vt) == 0 and ty_is_tuple_ty(vt) == 0:
         gen_unsup("yield from " + vt)
     et: str = "unknown"
@@ -405,6 +625,7 @@ def gen_method_detect(m: IrMod, ci_name: str, b: Node, rt: str) -> str:
     return "generator[" + y + "]"
 
 def compile_gen_method(m: IrMod, ci: Cls, j: int, fi: int) -> int:
+    CUR_PARAM0[0] = ci.name
     # 生成器方法：stage0 class_lower 经 compile_function_body → compile_suspendable
     # _function(owner 非空)；resume 在 fi、创建包装在 fi+1，vtable 槽指向包装。
     label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
@@ -481,6 +702,11 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         hn = hn2
     refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
+    # R89：生成器体里的嵌套 def/lambda（推导式合成）与内层生成器表达式要从本帧
+    # 捕获名字：按 stage0 compile_suspendable_function 的 closure_meta 口径先算
+    # 直接子函数 env，再为本帧被捕获的形参/局部建 cell 槽（create_cells 见下）。
+    compute_child_caps(m, env, names_all_of(pn, hn), body, resume)
+    prealloc_param_cells(resume, pn)
     order: list[str] = um_order(all_names(pn, hn))
     i = 0
     while i < len(order):
@@ -505,11 +731,20 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         if t0 == "unknown":
             resume.slot_owned[resume.params[i]] = 1
         i += 1
+    # R89：被内层捕获的本帧形参/局部在第一次启动时建 cell（stage0
+    # compile_suspendable_function 的 create_cells()，位置在 mark/exc 槽之后、
+    # stmts(f.body) 之前；跨挂起由帧槽注册表持有）。
+    emit_cells(m, resume)
     try:
         gen_stmts(m, resume, env, body)
     except ValueError:
         # 生成器 body 里的未建模形态：保持 corpus B08 归桶文本前缀。
         gen_unsup("body lowering")
+    # stage0 compile_suspendable_function：body 降级之后、gen_finish 之前做
+    # 跨挂起溢出。R89：生成器路径此前漏了这一步——yield 出现在子表达式里时
+    # （three(1, (yield 1), 3)），挂起前已求值的实参/局部不落帧槽，续跑后按
+    # 旧 vreg 读到的是帧指针（118_suspend_expr 的错值）。
+    spill_across_suspends(m, resume)
     # body 降级期可能新分配帧槽（print 标志等）：再校验一次槽类型面。
     i = 0
     while i < len(resume.slot_ty):
@@ -666,6 +901,9 @@ GEN_CK_EM: list[int] = []
 GEN_CK_EX: list[int] = []
 GEN_CK_ER: list[str] = []
 GEN_CK_EN: list[int] = []
+GEN_CK_LB: list[int] = []
+GEN_CK_LC: list[int] = []
+GEN_CK_LD: list[int] = []
 
 def gen_ck_grow(f: IrFn) -> None:
     while len(GEN_CK_ENT) <= f.idx:
@@ -689,6 +927,9 @@ def gen_ck_capture(f: IrFn) -> None:
         GEN_CK_EX.append(f.ck_exit[i])
         GEN_CK_ER.append(f.ck_ret[i])
         GEN_CK_EN.append(f.ck_nargs[i])
+        GEN_CK_LB.append(f.ck_loop_brk[i])
+        GEN_CK_LC.append(f.ck_loop_cont[i])
+        GEN_CK_LD.append(f.ck_loop_depth[i])
         es.append(e)
         i += 1
     GEN_CK_ENT[f.idx].append(es)
@@ -712,12 +953,24 @@ def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
             if ck_runtime_handler(GEN_CK_EK[es[j]]) == 1:
                 has_act = 1
             j += 1
+        # R89：委托挂起点即使本帧没有 finally/with 也要一条 close 块——
+        # 必须先显式 close 委托的子生成器（清理由内到外，stage0 的
+        # gs.delegate_gen_slot 口径）。
+        dgen: int = gen_del_get(f, i, 2)
+        if dgen >= 0:
+            has_act = 1
         if has_act == 0:
             i += 1
             continue
         cb: int = fn_new_block(f, "g.close")
         fn_switch(f, cb)
         GEN_CLOSE_REPLAY[0] = 1
+        # 先关子生成器：它 finally 抛出的异常不能吞掉，也不能因此跳过本帧
+        # 的清理（stage0 的 pend_slot 口径：先捕获成异常值，跑完本帧 finally
+        # 之后再重抛）。
+        pend_slot: int = -1
+        if dgen >= 0:
+            pend_slot = gen_close_child(m, f, dgen)
         j = len(es) - 1
         while j >= 0:
             e: int = es[j]
@@ -731,7 +984,22 @@ def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
                     with_emit_exit_call(m, f, GEN_CK_EM[e], GEN_CK_EX[e],
                                         GEN_CK_ER[e], GEN_CK_EN[e], 0)
             elif k == "finally":
+                # R89：close 重放发生在函数体降级之后，循环栈已空；finally 体里
+                # 的 break/continue 要按该项记录的循环找回目标块（stage0 的
+                # cf.loop_brk/loop_cont 口径）。
+                lb: int = GEN_CK_LB[e]
+                lc: int = GEN_CK_LC[e]
+                pushed: int = 0
+                if len(f.loops_end) == 0 and lb >= 0:
+                    f.loops_end.append(lb)
+                    f.loops_cont.append(lc)
+                    f.loops_ck.append(GEN_CK_LD[e])
+                    pushed = 1
                 gen_stmts(m, f, env, GEN_CK_EB[e])
+                if pushed == 1:
+                    f.loops_end.pop()
+                    f.loops_cont.pop()
+                    f.loops_ck.pop()
             j -= 1
         GEN_CLOSE_REPLAY[0] = 0
         j = 0
@@ -740,6 +1008,11 @@ def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
                 e_call_rt_void(m, f, "pa_handler_free",
                                [e_load_slot(m, f, GEN_CK_ES[es[j]], IR_INT)])
             j += 1
+        # 子生成器 close 期间的异常在本帧清理完成后才向外交付（stage0 的
+        # ExcReraiseValueIf 口径：pend 槽非空就重抛）。
+        if pend_slot >= 0:
+            e_call_rt_void(m, f, "pa_exc_reraise_value_if",
+                           [e_load_slot(m, f, pend_slot, "unknown")])
         cleanup_gen_mark(m, f)
         release_heap_slots(m, f)
         exc_leave_coro(m, f)

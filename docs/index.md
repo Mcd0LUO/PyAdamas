@@ -44,6 +44,16 @@
 | [R78 类工厂与标准库](arch/180-r78-factories.md) | 继承工厂、归档、JSON、队列和异常回溯的独立运行结果与回退差异 | `selfhost/lower_methodargs.py` `selfhost/lower_json.py` `tools/selfhost_standalone.py` |
 | [R79 虚拟线程与模式匹配](arch/181-r79-threads.md) | 无 stage0 双档 531/791；生成器帧、捕获提交、并发复验和多调度器偏差 | `selfhost/lower_vthread.py` `selfhost/lower_match.py` `tools/selfhost_standalone.py` |
 | [R80 异步与动态类型](arch/182-r80-async.md) | 无 stage0 双档 575/791；异步生成器关闭、动态方法与实例字典、装箱所有权和回退边界 | `selfhost/lower_coro.py` `selfhost/lower_with.py` `tools/selfhost_standalone.py` |
+| [R81 自举开发与异步迭代](arch/183-r81-async-iteration.md) | 用 R80 自举种子构建下一版；异步推导式、迭代器、惰性表达式与回退边界 | `selfhost/lower_comp.py` `selfhost/lower_coro.py` `selfhost/lower_with.py` |
+| [R82 绑定方法与标准库](arch/184-r82-bound-methods.md) | 闭包接收者、日志方法展开、归档与十进制模块、弱引用计数与默认接管 | `selfhost/lower_op_method_a.py` `selfhost/lower_methodargs.py` `selfhost/asm.py` |
+| [R83 默认多模块链接](arch/185-r83-checked-modules.md) | 逐模块等价检查、隔离缓存、默认接管与回退诊断 | `tools/pyadamas_selfhost.sh` `tools/selfhost_switch_verify.py` |
+| [R84 完整入口与优化档](arch/186-r84-closure-entry.md) | 闭包入口逐字节核验、模块方法分派、带标签列表追加、增量自动摘要 | `tools/selfhost_delta.py` `tools/pyadamas_selfhost.sh` |
+| [R85 自举构建与行为验收](arch/187-r85-behavior.md) | 默认单次构建、可选严格对拍、运行结果对照、独立覆盖 | `tools/pyadamas_selfhost.sh` `tools/selfhost_switch_verify.py` |
+| [R89 原生全覆盖](arch/192-r89-full-native.md) | 两档原生和独立包装器均为 791/791；在 732 项基础上新增 59 项，零退化，冷自举验证通过。 |
+| [R89 原生覆盖与固定点](arch/191-r89-native.md) | R88 禁回退自编，两档独立 732/791（+39，−0）；生成器、闭包、结构体、动态库和方法装饰；冷固定点复验。 |
+| [R88 禁回退原生开发](arch/190-r88-native.md) | R87 直接自编 R88，独立双档 693/791（+32，−0）；枚举、日期、迭代与 C 接口 | `selfhost/` |
+| [R87 类作用域与原生绑定](arch/189-r87-refactor.md) | 函数内类布局、类方法与属性、回调、时间和系统记录；两档新增 23 项，独立接管 661/791 |
+| [R86 三组独立覆盖](arch/188-r86-batch.md) | 模块桥接、函数字段、闭包捕获与数据类；106 项逐例验收 | `tools/selfhost_standalone.py` |
 | [nightly-summary.md](nightly-summary.md) | 2026-11-22/23 夜间迭代 + 白天语义审计的总账：模块化、性能两张表、向量化覆盖、bug 清单、剩余工作 | — |
 | [big-landing.md](big-landing.md) | 定宽大整数 `big` 怎么落地？静态/动态接入与剩余缺口 | `src/typecheck/` `runtime/rt_big.c` |
 | [testing.md](testing.md) | 全闸门怎么跑：checkall 三种模式、并行度、性能基线与并发安全 | `tools/checkall.sh` `tests/` |

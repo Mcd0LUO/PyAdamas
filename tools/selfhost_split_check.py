@@ -82,6 +82,7 @@ GROUPS = [
       "lower_itertools.py",
       "lower_methodargs.py",
       "lower_inherit.py",
+      "lower_enum.py",
       "lower_expr.py",
       "lower_expr_a.py",
       "lower_expr2.py",
@@ -146,7 +147,12 @@ POST_SPLIT_EDITS = {
     "desugar": ("R64 desugar 集成：desugar_module(dc=0) 只做语法级脱糖（lambda/推导式/装饰器；dataclass 展开归 lower），合成 FUNCDEF 补完整 args_info（否则方法 ABI 误判无 self）",
                   "R68 qdebt: lambda 合成 FUNCDEF/Return 节点带源码行"
                   "（lower 形参序言/语句 mark 的行注记）",
-                  "ac823086d7f5c03c"),
+                  "R85: 保留 Callable 参数注解节点",
+                  "R86: 保留 lambda 默认值，处理字段工厂和数据类转换",
+                  "R87: 复制浮点字面量的原始精度文本",
+                  "7941d501d44168b8",
+                  "R89 全覆盖：装饰器语义与函数值重绑定",
+                  "1d18752ff523c2ab"),
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
@@ -208,7 +214,13 @@ POST_SPLIT_EDITS = {
               "R76: 自举 CLI 两档模块闭包、安装路径、标签协商与缓存隔离",
               "R77: CLI 标准库 C 绑定链接、声明指纹与缓存热重链、IR 快加载",
               "R79: 线程隔离设置纳入模块缓存键",
-              "cab804c12b1c5549"),
+              "R84: 检查模式可返回真实依赖闭包入口",
+              "R87: 快速源扫描登记函数内类布局并保留顺序核对",
+              "R88: 泛型名预扫描及本地 C 声明目录",
+              "R89: 结构布局元数据与快速字段解析",
+              "d11b79d592d2846d",
+              "R89 全覆盖：跨模块继承、动态实参元数据及调用栈",
+              "b321c606e6a7316b"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -558,7 +570,18 @@ POST_SPLIT_EDITS = {
                "R78: 类工厂和构造绑定、动态容器所有权、JSON、异常信息与文件定向打印",
                "R79: 虚拟线程、匹配、类运算符、反射、嵌套生成器及容器推断",
                "R80: 异步迭代与清理、任务回调、动态方法和字段、装箱与数值域",
-               "9bd369dd941782e4"),
+               "R81: 异步推导式共享迭代与挂起协议、合成生成器作用域和实参定型",
+               "R82: 绑定值、参数展开、导入签名、继承类型与异步迭代布局",
+               "R83: 导入模块保留全局间接调用，类体裸字符串不移动到模块顶层",
+               "R84: 导入类按需注册、保留虚调用和装饰器引用",
+               "R85: 成员判断、复数提升、字节与范围迭代、可调用列表及随机打乱",
+               "R86: 显式 Python 桥接、类型化容器、闭包共享、类方法与可调用值",
+               "R87: 局部类布局、类方法和属性、回调参数、整数提升及原生记录",
+               "R88: 枚举、日期、生成器消费、比较链、C 绑定与属性协议",
+               "R89: 生成器委托与捕获、方法绑定、结构体、类型收窄和原生调用",
+               "447992b06cc7e9ae",
+               "R89 全覆盖：布局与回调、装饰器、模块类、闭包与异常",
+               "741269fe97aac51d"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -824,7 +847,17 @@ POST_SPLIT_EDITS = {
                "R78: tuple 堆字段、字典融合、类构造及 JSON/异常调用约定",
                "R79: 线程调用、无符号格式化与闭包生成器帧和环境槽",
                "R80: 挂起帧标签、实例字典与动态 ABI、闭包转发及 u64 浮点转换",
-               "3085d9eb49e8e841"),
+               "R82: 动态闭包参数表和子类完整字段释放",
+               "R83: 按类表定义位置导出虚表、方法槽和自有槽表",
+               "R84: 方法签名界限与优化档带标签追加",
+               "R85: 复数运行时调用和生成器字段释放",
+               "R86: 缓冲区浮点 ABI、函数字段、桥接及模式匹配",
+               "R87: 系统浮点返回、列表写入和正则回调 ABI",
+               "R88: 外部变量宽度与变参寄存器、日期/复数/大整数运行时接口",
+               "R89: 布局字段寻址、动态 C 调用、生成器及模板接口",
+               "db432bef0785685e",
+               "R89 全覆盖：结构体按值调用、指针、回调桥及虚方法槽",
+               "c52a972cc1e6faf4"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -843,7 +876,9 @@ POST_SPLIT_EDITS = {
                 "字面量/形参/局部名）。L5 自编译一次省 ~500 万次空列表分配；产物逐字节不变",
                 "7a86651d49b9255e",
                 "R79: 模式字面量引号及守卫表达式",
-                "6d8caf941251d344"),
+                "R86: 分离导入原名与本地别名",
+                "R89: 模板字符串标志与插值源码",
+                "4c9cfffba6fa3f59"),
 }
 
 

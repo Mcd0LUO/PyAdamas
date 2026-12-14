@@ -390,7 +390,7 @@ def bce_shape_inert_inst(ins: IRInst, vt: list[str], inert: list[int],
         if idx >= 0 and idx < nf and inert[idx] == 1:
             return 0
         return 1
-    if op == "vcall" or op == "super.vcall":
+    if op == "vcall" or op == "vcall.static" or op == "super.vcall":
         return 1
     if op == "store.global":
         return 1

@@ -280,6 +280,10 @@ class Module:
         # lower_handler_flags() 在进程内传入，下标 = IR 函数下标）。缺省空 = 全 0
         #（asm_ir 纯 IR 模式）：老 setjmp 函数在该模式下不做 hazard 判据。
         self.handler_flags: list[int] = []
+        # R89：把 float 实参按 unknown 域装箱的间接调用点（IR dump 不含；
+        # canonical 路径由 lower 的 lower_dyn_box_sites() 传入）。元素 =
+        # "<函数下标>:<结果 vreg>"，asm 侧按 (f.idx, ins.dst) 查。
+        self.dyn_box_sites: list[str] = []
         # R64 M4：stage0 AsmGen::gc_scan_slot_ 的跨函数残留（见 Func.gc_scan_slots）。
         self.gc_scan_slots: list[int] = []
         # R57 T-COV async：生成器元数据（IR dump 不含；canonical 路径由 lower 的
@@ -296,6 +300,9 @@ class Module:
         self.gen_fk: list[int] = []
         self.gen_kinds: list[list[int]] = []
         self.funcs: list[Func] = funcs
+        # R88：C 全局变量表（.cpya 的 extern var）：下标 = load.extern/store.extern
+        # 的 gidx；每项 = "<符号>|<种类字母>"（种类字母同 lower_cimport 的 kind）。
+        self.extern_vars: list[str] = []
         self.srcpath: str = ""
         self.defnames: list[str] = []
         self.deflines: list[int] = []
@@ -387,6 +394,10 @@ class EmitState:
         self.cv_gen: list[int] = []
         # 可延迟常量的前格式化立即数文本（"$N"），使用者直接当立即数。
         self.cv_str: list[str] = []
+        # R89：C 回调跳板签名表（按 "chunk|实参位置|C符号" 去重；签名编码
+        # 见 asm_data.py 的 EXT_CB / lower_cimport.cabi_cb_kind）。
+        self.cb_sigs: list[str] = []
+        self.cb_keys: list[str] = []
         i: int = 0
         while i < nv:
             self.alias.append("")
@@ -1038,3 +1049,14 @@ def build_mop_cache(f: Func) -> None:
             ms.append(str(f.out_bytes + 8 * s) + "(%rsp)")
         s += 1
     f.mop_slot = ms
+
+
+def dyn_boxed_call(m: Module, fidx: int, dst: int) -> int:
+    # 该间接调用点是否把 float 实参装箱（lower 交接表；纯 IR 模式为空）。
+    key: str = str(fidx) + ":" + str(dst)
+    i: int = 0
+    while i < len(m.dyn_box_sites):
+        if m.dyn_box_sites[i] == key:
+            return 1
+        i += 1
+    return 0

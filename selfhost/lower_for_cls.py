@@ -48,6 +48,31 @@ def builtin_list_seq(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     return cp
 
 
+def gen_sequence_body(m: IrMod, f: IrFn, env: Env, body: list[Node]) -> None:
+    # A leading constructor store dominates the rest of a straight-line body.
+    # The slot may have been inferred from a later annotated container binding.
+    # Retype only this pointer-backed local, never the loop iterator or numeric slots.
+    if len(body) > 1 and body[0].head == "Assign":
+        first: Node = body[0]
+        tg: list[Node] = maybe_grp(first, "target:")
+        rhs: Node = grp(first, "value:")[0]
+        if len(tg) == 1 and tg[0].head[0:5] == "Name(" and rhs.kind == "CALL":
+            nm: str = head_args(tg[0].head)
+            s: int = fn_slot_find(f, nm)
+            if s >= 0 and env.find(nm) >= 0 and ty_is_dict_ty(env.get(nm)) == 1:
+                specific: str = expr_type(m, env, rhs)
+                if natcls_is_heap_ty(specific) == 1 or pymodcls_by_ty(specific) >= 0:
+                    names: list[str] = []
+                    written_names(body[1:len(body)], names, 0)
+                    if idx_in_list(nm, names) < 0:
+                        gen_stmts(m, f, env, [first])
+                        saved: list[str] = narrow_push(env, nm, specific)
+                        gen_stmts(m, f, env, body[1:len(body)])
+                        narrow_pop(env, nm, saved)
+                        return
+    gen_stmts(m, f, env, body)
+
+
 def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
                      ity: str, kind: int, ety: str) -> None:
     # stage0 lower_for_seq 在序列已求值（且已持有循环期引用）之后的公共后缀。
@@ -148,7 +173,7 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     f.loops_ck.append(len(f.ck_kind))
-    gen_stmts(m, f, env, grp(n, "body:"))
+    gen_sequence_body(m, f, env, grp(n, "body:"))
     f.loops_end.pop()
     f.loops_cont.pop()
     f.loops_ck.pop()
@@ -413,6 +438,13 @@ def user_iter_to_list(m: IrMod, f: IrFn, env: Env, arg: Node, ct: str) -> int:
     # 逐句复刻：调 __iter__ 拿生成器，逐个 pa_gen_next_opt 收进新列表。
     it_ty: str = iter_m_ret(ct, "__iter__")
     obj: int = gen_expr(m, f, env, arg)
+    return user_iter_to_list_v(m, f, obj, ct)
+
+
+def user_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str) -> int:
+    # stage0 user_iter_to_list_v 的逐句复刻（调用点已持有对象值时用这条；
+    # 避免重复求值实参）。
+    it_ty: str = iter_m_ret(ct, "__iter__")
     it: int = e_vcall(m, f, iter_m_slot(ct, "__iter__"), it_ty, [obj])
     push_call_ret(m, f, it, it_ty)
     et: str = generator_elem_ty(it_ty)
@@ -464,7 +496,22 @@ def user_iter_to_list(m: IrMod, f: IrFn, env: Env, arg: Node, ct: str) -> int:
 def gen_class_getitem(m: IrMod, f: IrFn, env: Env, n: Node, bt: str) -> int:
     # stage0 expr_container.cpp：静态类型是可下标类（用户类/模块类）时按
     # dunder __getitem__ 分发（vcall，返回 def_heap + 实参 coerce 到形参类型）。
+    # R89：自有方法优先；继承来的 __getitem__ 走 lk_* 展开表回退。
     if iter_m_total(bt, "__getitem__", 1) == 0:
+        lci: int = cls_find(bt)
+        if lci >= 0 and lk_dunder_total(CLASSES[lci], "__getitem__", 1) == 1:
+            clg: Cls = CLASSES[lci]
+            objg: int = gen_expr(m, f, env, n.kids[0])
+            idx_tyg: str = expr_type(m, env, n.kids[1])
+            idxg: int = gen_expr(m, f, env, n.kids[1])
+            ptg: str = lk_param_ty(clg, "__getitem__", 0)
+            if ptg != "":
+                idxg = coerce(m, f, idxg, idx_tyg, ptg)
+            retg: str = lk_ret_of(clg, "__getitem__")
+            rg: int = e_vcall(m, f, lk_slot_of(clg, "__getitem__"), retg,
+                              [objg, idxg])
+            push_call_ret(m, f, rg, retg)
+            return rg
         unsup("subscript base type " + bt)
     obj: int = gen_expr(m, f, env, n.kids[0])
     idx_ty: str = expr_type(m, env, n.kids[1])
@@ -1150,22 +1197,4 @@ def for_pair_fast(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                     and is_countable_ty(expr_type(m, env, za[1])) == 1):
                 gen_for_zip(m, f, env, n, tg, iter_n)
                 return 1
-    return 0
-
-
-def is_const_int_node(n: Node) -> int:
-    # stage0 as_const 的窄子集：int/bool 字面量（含一元负号），无浮点/u64/big。
-    if n.kind == "LEAF" and n.head[0:9] == "Constant(":
-        inner: str = const_inner(n.head)
-        if len(inner) == 0:
-            return 0
-        if inner[0] == chr(34) or inner[0] == chr(39):
-            return 0
-        if inner.find(".") >= 0 or inner.find("big") >= 0 or inner.find("u64") >= 0:
-            return 0
-        if inner.find("e") >= 0:
-            return 0
-        return 1
-    if n.kind == "BIN" and n.head == "UnaryOp(-)":
-        return is_const_int_node(n.kids[0])
     return 0

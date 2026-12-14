@@ -31,7 +31,10 @@ FACTORY = ROOT / "tests/selfhost/standalone_cases/class_factory.py"
 THREAD = ROOT / "tests/selfhost/standalone_cases/thread_capture.py"
 REFLECT = ROOT / "tests/selfhost/standalone_cases/field_reflection.py"
 ADAPTER = ROOT / "tests/selfhost/standalone_cases/dynamic_adapter.py"
-EXTRA = (QUEENS, REBIND, DISPATCH, BUFFERS, FACTORY, THREAD, REFLECT, ADAPTER)
+ASYNC_ITERATION = ROOT / "tests/selfhost/standalone_cases/async_iteration.py"
+BOUND_RECEIVER = ROOT / "tests/selfhost/standalone_cases/bound_receiver.py"
+EXTRA = (QUEENS, REBIND, DISPATCH, BUFFERS, FACTORY, THREAD, REFLECT, ADAPTER,
+         ASYNC_ITERATION, BOUND_RECEIVER)
 REQUIRED = (
     "190_nonneg_divmod.py",
     "191_rem_strength.py",
@@ -155,6 +158,97 @@ REQUIRED = (
     "list_float_any_boundary.py",
     "union_dyn_missing.py",
     "union_dyn_offset.py",
+    # R81: mixed comprehensions, user-defined asynchronous iterators and lazy expressions.
+    "29_async_comp.py",
+    "131_async_aiter.py",
+    "133_asyncgen_expr.py",
+    # R82: bound values, variadic methods, module signatures and inherited field release.
+    "105_stdlib_logging_stats.py",
+    "361_tarfile_memory.py",
+    "362_tarfile_disk.py",
+    "363_tarfile_gz_errors.py",
+    "364_tarfile_extheaders.py",
+    "535_decimal_accept.py",
+    "545_logging_accept.py",
+    "class_field_annassign.py",
+    "dyn_attr.py",
+    "dynattr_arity.py",
+    "dynattr_method_call.py",
+    "dynattr_method_value.py",
+    "dynattr_unknown_call.py",
+    "weakref_basic.py",
+    "weakref_del_unknown.py",
+    "weakref_resurrection_count.py",
+    "weakref_weakset.py",
+    "weakref_weakvaluedict.py",
+    # R86：桥接、类别与字段、默认值、跨层捕获、数值容器。
+    # R87：局部类和方法、数值提升、原生记录、正则与函数值。
+    "135_hetero_tuple.py",
+    "155_exc_value.py",
+    "27_runtime.py",
+    "332_fixed_int.py",
+    "351_dataclass.py",
+    "419_block_annotation_scope.py",
+    "497_class_semantics.py",
+    "522_native_os_time.py",
+    "523_native_sigs.py",
+    "524_native_sigs_pysyntax.py",
+    "533_pysig_native_class.py",
+    "56_re.py",
+    "62_re_subfn.py",
+    "83_collections.py",
+    "class_body_annassign.py",
+    "classmethod_cls.py",
+    "devirt_vcall.py",
+    "inline_list_smoke.py",
+    "native_sigs_members.py",
+    "os_stat_struct.py",
+    "sys_float_info.py",
+    "time_parse_fields.py",
+    "time_struct_time.py",
+    "234_re_opt.py",
+    "165_stdlib_abc.py",
+    "207_cpy_math.py",
+    "208_cpy_json.py",
+    "209_cpy_str.py",
+    "210_cpy_exc.py",
+    "211_cpy_marshal.py",
+    "21_decorator.py",
+    "344_vect.py",
+    "367_fixed_int_u64_sort.py",
+    "39_match_advanced.py",
+    "430_exc_local_slot_cleanup.py",
+    "505_comprehensions_scope.py",
+    "529_pysig_merge.py",
+    "532_pysig_ret_specialized.py",
+    "60_param_types.py",
+    "80_random_extra.py",
+    "93_gen_exc_rc.py",
+    "96_unknown_rc.py",
+    "buffer_basic.py",
+    "buffer_class_field.py",
+    "complex_accessors.py",
+    "dataclass_asdict.py",
+    "dataclass_field_factory.py",
+    "dataclass_v3_frozen_const.py",
+    "func_type_field.py",
+    "lambda_params.py",
+    "selfhost_affix_decode_text.py",
+    # R85：数值与容器、函数值、生成器字段及原地打乱。
+    "74_range_object.py",
+    "198_rc_guarded_receiver.py",
+    "199_guarded_vcall_accumulate.py",
+    "206_list_store_kind.py",
+    "428_join_complex.py",
+    "42_match_corners.py",
+    "434_complex_annotation.py",
+    "439_big_builtins.py",
+    "444_container_elem_widen.py",
+    "499_dunder_dispatch.py",
+    "63_bytes.py",
+    "callable_lambda_infer.py",
+    "func_type_arrow.py",
+    "match_literal_edges.py",
 )
 
 
@@ -177,7 +271,7 @@ def fingerprint():
 
 def install(directory, seed, runtime):
     # The driver can find a stage0 even in a detached worktree via git-common-dir.
-    # Never test the repo wrapper in-place (NO_FALLBACK alone still runs stage0 asm).
+    # Test a package with no reference executable, not just a wrapper with fallback disabled.
     bindir = directory / "bin"
     bindir.mkdir()
     shutil.copy2(WRAPPER, bindir / "pyadamas")
@@ -248,6 +342,10 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None):
 
 def check_case(src, opt, package, env, stage0):
     extra, flags = matrix.case_env(str(src))
+    # The checked-in localtime expectations use UTC+08:00. Bootstrap builds
+    # export TZ=UTC for deterministic compiler output; do not let that leak
+    # into the corpus. An explicit per-case environment still takes priority.
+    extra = {"TZ": "CST-8", **extra}
     result = {"file": src.name, "opt": opt, "flags": flags}
     mandatory = src.name in REQUIRED or src in EXTRA
     with tempfile.TemporaryDirectory(dir=package) as td:

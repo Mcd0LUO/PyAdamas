@@ -63,6 +63,8 @@
                 return new_node('LEAF', 'Constant(' + quote_str(merged2) + ')')
             jn: Node = new_node('SEQ', 'JoinedStr')
             for p3 in parts:
+                if p3.kind == 'TSTRING':
+                    jn.params = 'template'
                 if p3.kind == 'STRING':
                     if len(p3.text) > 0:
                         jn.kids.append(new_node('LEAF', 'Constant(' + quote_str(p3.text) + ')'))
@@ -444,6 +446,8 @@
             sub: Parser = Parser(Lexer(wrapped).run())
             ve: Node = sub.parse_fstring_expr()
             fv: Node = new_node('FMT', 'FormattedValue(conv=' + str(conv) + ')')
+            if tok.kind == 'TSTRING':
+                fv.params = expr_src.strip()
             one_group(fv, 'value:', ve)
             if conv_pos >= 0 and conv_pos < i:
                 p: int = conv_pos + 1

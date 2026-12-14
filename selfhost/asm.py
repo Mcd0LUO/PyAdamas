@@ -3,6 +3,144 @@
 # 顺序契约：asm_func.py → asm_data.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+
+def gen_load_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # C 全局变量：按声明宽度从符号地址加载（cffi gen_load_extern 同口径）。
+    if ins.gidx < 0 or ins.gidx >= len(m.extern_vars):
+        fail("bad load.extern: " + ins.text)
+    r: list[str] = ext_var_split(m.extern_vars[ins.gidx])
+    sym: str = r[0]
+    kind: str = r[1]
+    if sym == "" or EXT_IDENT_CHARS.find(sym[0]) < 0:
+        fail("bad load.extern symbol: " + ins.text)
+    d: str = dst_mop(f, st, ins.dst)
+    if kind[0:1] == "A":
+        # R89 records：T[N] 外部数组变量 = 符号地址（数组名退化为指针）。
+        emit2(st, "leaq", sym + "(%rip)", "%rax")
+        move_to(st, d, "%rax")
+        return
+    if kind == "f":
+        emit2(st, "movsd", sym + "(%rip)", "%xmm0")
+        move_fp(st, d, "%xmm0")
+        return
+    if kind == "F":
+        emit2(st, "movss", sym + "(%rip)", "%xmm0")
+        emit1(st, "cvtss2sd", "%xmm0, %xmm0")
+        move_fp(st, d, "%xmm0")
+        return
+    if kind == "d":
+        emit1(st, "movslq", sym + "(%rip), %rax")
+    elif kind == "u":
+        emit1(st, "movl", sym + "(%rip), %eax")
+    elif kind == "x":
+        emit1(st, "movsbq", sym + "(%rip), %rax")
+    elif kind == "X":
+        emit1(st, "movzbq", sym + "(%rip), %rax")
+    elif kind == "h":
+        emit1(st, "movswq", sym + "(%rip), %rax")
+    elif kind == "H":
+        emit1(st, "movzwq", sym + "(%rip), %rax")
+    elif kind == "B":
+        emit1(st, "movzbl", sym + "(%rip), %eax")
+    elif kind == "s" or kind == "S":
+        emit2(st, "movq", sym + "(%rip)", "%rdi")
+        emit1(st, "call", "pa_str_from_cstr" if kind == "s" else "pa_str_from_cstr_opt")
+        move_to(st, d, "%rax")
+        return
+    else:
+        emit1(st, "movq", sym + "(%rip), %rax")
+    move_to(st, d, "%rax")
+
+
+def gen_store_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # C 全局变量写回：按声明宽度（C++ backend/cffi.cpp gen_store_extern 同口径）。
+    if ins.gidx < 0 or ins.gidx >= len(m.extern_vars):
+        fail("bad store.extern: " + ins.text)
+    r: list[str] = ext_var_split(m.extern_vars[ins.gidx])
+    sym: str = r[0]
+    kind: str = r[1]
+    if sym == "" or EXT_IDENT_CHARS.find(sym[0]) < 0:
+        fail("bad store.extern symbol: " + ins.text)
+    src: str = src_mop(f, st, ins.uses[0])
+    if kind == "f":
+        move_fp(st, "%xmm0", src)
+        emit2(st, "movsd", "%xmm0", sym + "(%rip)")
+        return
+    if kind == "F":
+        move_fp(st, "%xmm0", src)
+        emit1(st, "cvtsd2ss", "%xmm0, %xmm0")
+        emit2(st, "movss", "%xmm0", sym + "(%rip)")
+        return
+    emit2(st, "movq", src, "%rax")
+    if kind == "d" or kind == "u":
+        emit2(st, "movl", "%eax", sym + "(%rip)")
+    elif kind == "x" or kind == "X" or kind == "B":
+        emit2(st, "movb", "%al", sym + "(%rip)")
+    elif kind == "h" or kind == "H":
+        emit2(st, "movw", "%ax", sym + "(%rip)")
+    else:
+        emit2(st, "movq", "%rax", sym + "(%rip)")
+
+
+# ── R89 scalar/ptr：C 指针解引用（stage0 backend/cffi.cpp gen_ptr_load/store）──
+def gen_ptr_load(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%r11")
+    lw: int = 4 if ins.op == "ptr.load4f" else ty_elem_size(ins.typ)
+    emit(st, "\tleaq (%rax,%r11," + str(lw) + "), %rax")
+    if ins.op == "ptr.load4f":
+        emit1(st, "movss", "(%rax), %xmm0")
+        emit1(st, "cvtss2sd", "%xmm0, %xmm0")
+        move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
+    t: str = ins.typ
+    if t == "i8":
+        emit1(st, "movsbq", "(%rax), %rax")
+    elif t == "u8" or t == "bool":
+        emit1(st, "movzbl", "(%rax), %eax")
+    elif t == "i16":
+        emit1(st, "movswq", "(%rax), %rax")
+    elif t == "u16":
+        emit1(st, "movzwl", "(%rax), %eax")
+    elif t == "i32":
+        emit1(st, "movslq", "(%rax), %rax")
+    elif t == "u32":
+        emit1(st, "movl", "(%rax), %eax")
+    else:
+        emit1(st, "movq", "(%rax), %rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+def gen_ptr_store(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%r11")
+    w: int = 8
+    if ins.op == "ptr.store1":
+        w = 1
+    elif ins.op == "ptr.store2":
+        w = 2
+    elif ins.op == "ptr.store4":
+        w = 4
+    elif ins.op == "ptr.store4f":
+        w = 4
+    emit(st, "\tleaq (%rax,%r11," + str(w) + "), %rax")
+    if ins.op == "ptr.store4f":
+        move_fp(st, "%xmm0", src_mop(f, st, ins.uses[2]))
+        emit1(st, "cvtsd2ss", "%xmm0, %xmm0")
+        emit1(st, "movss", "%xmm0, (%rax)")
+        return
+    emit2(st, "movq", src_mop(f, st, ins.uses[2]), "%rcx")
+    if w == 1:
+        emit1(st, "movb", "%cl, (%rax)")
+    elif w == 2:
+        emit1(st, "movw", "%cx, (%rax)")
+    elif w == 4:
+        emit1(st, "movl", "%ecx, (%rax)")
+    else:
+        emit1(st, "movq", "%rcx, (%rax)")
+
+# ── R59 B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
+# canonical splice 的 asm.py 裁尾）──────────────────────────────────────
 # stage0 ir/rtfn.def 的分组：i1/i2/none 走普通 ABI（GENERIC_RTS）。pa_queue_new 在
 # stage0 声明成 i1（IR 的第二实参 result_kind 按 gen_rt_args_n 截断丢弃）；f1 的
 # pa_timeout_new 与 i1f1 的 pa_asyncio_wait_for 走浮点编组，单独发射。
@@ -124,7 +262,7 @@ def rt_raw_ret(rt: str) -> int:
 # R60 cov-eq：集合/range 相等（pa_set_eq/pa_range_eq 都是 2 实参普通 ABI）与
 # Optional[str] 的 NULL 安全相等探针（pa_str_eq_unknown(obj, str)）。
 GENERIC_RTS.append("pa_set_eq")
-GENERIC_RTS.append("pa_range_eq")
+GENERIC_RTS += ["pa_range_eq", "pa_range_sum_i64", "pa_range_sum_f64", "pa_range_any", "pa_range_all"]
 GENERIC_RTS.append("pa_str_eq_unknown")
 # R60 cov-eq：str/bytes 的 % 格式化（stage0 RtFn::StrPercentFormat，4 实参：
 # pat、实参 list/tuple、元素描述串、bytes 标志；返回新堆 str/bytes）。
@@ -141,8 +279,11 @@ GENERIC_RTS.append("pa_iter_chain_from_iterable")
 GENERIC_RTS.append("pa_repr_tuple")
 # R73 B17：complex 值面（stage0 RtFn::ComplexNew/ComplexStr；普通 ABI：
 # (f64, f64) -> complex* / (complex*) -> str*）。
-GENERIC_RTS.append("pa_complex_new")
-GENERIC_RTS.append("pa_complex_str")
+GENERIC_RTS += ["pa_complex_new", "pa_complex_str", "pa_complex_eq_unknown", "pa_complex_abs",
+                "pa_complex_add", "pa_complex_sub", "pa_complex_mul", "pa_complex_div",
+                "pa_complex_eq", "pa_complex_truth", "pa_range_repr"]
+GENERIC_RTS += ["pa_complex_real", "pa_complex_imag", "pa_complex_conj", "pa_buffer_len", "pa_buffer_new",
+                "pa_buffer_get_i64", "pa_buffer_get_f64", "pa_buffer_set_i64", "pa_buffer_set_f64", "pa_cpy_call"]
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +
@@ -212,6 +353,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             while kb >= 0:
                 mro.append(kb)
                 kb = CLASSES[kb].base_cid
+        asm_append_ext_mro(mro, i)
         m.cls_mro.append(mro)
         own: list[int] = []
         ns_names: list[str] = []
@@ -251,11 +393,12 @@ def build_class_meta(m: Module, src: Src) -> None:
                 fl = fl | 2
             if len(f.params) - 1 > 5:
                 fl = fl | 32
-            if dynamic == 1:
+            # 导入类的方法表也记录默认参数、可变参数等反射约束。
+            if dynamic == 1 or (mod_is_entry() == 0 and i < len(CLASSES)):
                 sig: list[int] = dyn_named_method(i, mn, f, fl)
                 ns_min[mi] = sig[0]
                 ns_max[mi] = sig[1]
-                fl = sig[2]
+                fl = sig[2] if dynamic == 1 else sig[2] & 255
             ns_flags.append(fl)
             mi += 1
         # own_slots 的顺序来自 class_lower.cpp 的 std::map<string, SlotPlan>
@@ -317,6 +460,11 @@ def build_class_meta(m: Module, src: Src) -> None:
         tys: list[str] = src.cls_field_tys[i]
         if len(tys) != len(fields):
             fail("class field annotation count mismatch: " + cname)
+        # 反射只登记自有字段；析构与 GC 要遍历完整对象（包括继承前缀）。
+        if pre_n > 0:
+            tys = CLASSES[i].field_tys
+            if len(tys) != m.cls_nfields[i]:
+                fail("inherited field count mismatch: " + cname)
         heapv: list[int] = []
         fi4: int = 0
         while fi4 < len(tys):
@@ -336,11 +484,16 @@ def build_class_meta(m: Module, src: Src) -> None:
         else:
             m.cls_named.append(0)
         i += 1
-
-
 def emit_class_meta(m: Module, st: EmitState) -> None:
+    # 同名重定义只导出末项；反射表和虚表的局部标签对入口保持不变。
+    last: dict[str, int] = {}
     i: int = 0
     while i < len(m.cls_names):
+        last[m.cls_names[i]] = i
+        i += 1
+    i = 0
+    while i < len(m.cls_names):
+        emit_class_ext_meta(m, st, i)
         emit(st, "\t.align 8")
         emit(st, ".Lvtmeta" + str(i) + ":")
         emit(st, q(".Lvtmro" + str(i)))
@@ -358,25 +511,21 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
         else:
             emit(st, "\t.quad 0")
             emit(st, "\t.quad 0")
-        emit(st, ".Lvt" + str(i) + ":")
-        vt: list[int] = m.cls_vtables[i]
-        if len(vt) == 0:
-            emit(st, "\t.quad 0")
-        k: int = 0
-        while k < len(vt):
-            if vt[k] >= 0:
-                emit(st, q(entry_ref(vt[k])))
-            else:
-                emit(st, "\t.quad 0")
-            k += 1
+        export: bool = mod_is_entry() == 0 and last[m.cls_names[i]] == i
+        asm_export_class_syms(m, st, i, export)
         emit(st, ".Lvtmro" + str(i) + ":")
         mro: list[int] = m.cls_mro[i]
         emit(st, q(str(len(mro))))
-        k = 0
+        k: int = 0
         while k < len(mro):
-            emit(st, q(".Lvtmeta" + str(mro[k])))
+            if mro[k] >= 0:
+                emit(st, q(".Lvtmeta" + str(mro[k])))
+            else:
+                emit(st, q(".Lvtmetaext" + str(i) + "_" + str(-mro[k] - 1)))
             k += 1
         emit(st, ".Lvtown" + str(i) + ":")
+        if export:
+            emit_export_label(st, mod_sym() + "$os$" + m.cls_names[i])
         own: list[int] = m.cls_own[i]
         emit(st, q(str(len(own))))
         k = 0
@@ -452,8 +601,6 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
                 else:
                     emit(st, q(".Lvtfields" + str(i)))
             i += 1
-
-
 def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
     # R55 cover2：动态入口包装器（stage0 backend/codegen.cpp 0.878/M3）。
     # 真实方法体按静态签名排 ABI（float 走 %xmm）；动态调用点按统一约定传字，
@@ -526,7 +673,6 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
             k += 1
         i += 1
 
-
 def emit_class_dtors(m: Module, st: EmitState) -> None:
     # 每个有堆字段的类生成析构器/GC 释放函数（backend/codegen.cpp 同文本）。
     i: int = 0
@@ -535,10 +681,6 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
             i += 1
             continue
         fh: list[int] = m.cls_field_heap[i]
-        # R55 cover2：自有字段的布局偏移要加上继承前缀（pre_field_n）；无继承类 = 0。
-        pre: int = 0
-        if i < len(CLASSES):
-            pre = CLASSES[i].pre_field_n
         emit(st, "")
         emit(st, "# ---- dtor class " + m.cls_names[i] + " ----")
         emit(st, "\t.align 8")
@@ -551,7 +693,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         f: int = 0
         while f < len(fh):
             if fh[f] != 0:
-                emit(st, "\tmovq " + str(8 * (pre + f + 1)) + "(%rbx), %rdi")
+                emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), %rdi")
                 if fh[f] == 2:
                     emit(st, "\tcall pa_rc_dec_unknown")
                 else:
@@ -575,7 +717,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         f = 0
         while f < len(fh):
             if fh[f] != 0:
-                emit(st, "\tmovq " + str(8 * (pre + f + 1)) + "(%rbx), %rdi")
+                emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), %rdi")
                 if fh[f] == 2:
                     emit(st, "\tcall pa_rc_dec_unknown")
                 else:
@@ -931,267 +1073,3 @@ def big_limbs(dec: str) -> list[int]:
 
 
 ASM_LINK_CLOSURE: list[int] = [0]
-
-def emit_module(m: Module) -> list[str]:
-    st: EmitState = EmitState(0)
-    # R58 B13：与入口 pa_disable_unknown_index 判据同口径。
-    if len(m.cls_names) != 0 or module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
-        st.unknown_index_on = 1
-    if ASM_LINK_CLOSURE[0] == 1 and (len(m.imports) > 0 or mod_is_entry() == 0):
-        st.unknown_index_on = 1
-    path: str = m.srcpath
-    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-    i: int = 0
-    while i < len(m.strings):
-        s: str = m.strings[i]
-        emit(st, "\t.align 8")
-        emit(st, "\t.quad 0")
-        emit(st, "\t.quad 0")
-        emit(st, "\t.long 0x80000000")
-        emit(st, "\t.long 0")
-        emit(st, "\t.long 0")
-        emit(st, "\t.long 0")
-        emit(st, ".Lstr" + str(i) + ":")
-        emit(st, q(str(m.pubs[i])))
-        nb: int = len(u_utf8(s))
-        emit(st, q(str(nb)))
-        hv: int = str_hash(s)
-        if nb > 7:
-            emit(st, q("0x" + hex64(hv)[2:]))
-        else:
-            emit(st, "\t.quad 0")
-        emit(st, q(".Lstr" + str(i) + "_c"))
-        emit(st, q("0x" + hex64(hv)[2:]))
-        emit(st, ".Lstr" + str(i) + "_c:")
-        emit(st, "\t.ascii \"" + asm_escape_bytes(s) + "\"")
-        emit(st, "\t.byte 0")
-        i += 1
-    if len(m.bigs) > 0:
-        # P3 big 字面量：永生 BigInt 静态对象，RC 头/limb 与 rt_big.c 一致。
-        emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-        i = 0
-        while i < len(m.bigs):
-            bl: list[int] = big_limbs(m.bigs[i])
-            emit(st, "\t.align 8")
-            emit(st, "\t.quad 0")
-            emit(st, "\t.quad 0")
-            emit(st, "\t.long 0x80000000")
-            emit(st, "\t.long " + str(32 + (len(bl) - 1) * 4))
-            emit(st, "\t.long 9")
-            emit(st, "\t.long 0")
-            emit(st, ".Lbig" + str(i) + ":")
-            emit(st, "\t.quad " + str(bl[0]))
-            j: int = 1
-            while j < len(bl):
-                emit(st, "\t.long " + str(bl[j]))
-                j += 1
-            i += 1
-    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-    emit(st, "\t.align 8")
-    emit(st, ".Lstrtab:")
-    i = 0
-    while i < len(m.strings):
-        emit(st, q(".Lstr" + str(i)))
-        i += 1
-    # big 字面量与 str 共用登记表（pa_register_literals 按 RC 头登记）。
-    i = 0
-    while i < len(m.bigs):
-        emit(st, q(".Lbig" + str(i)))
-        i += 1
-    if len(m.strings) == 0 and len(m.bigs) == 0:
-        emit(st, "\t.quad 0")
-    emit(st, "\t.bss")
-    emit(st, "\t.align 8")
-    i = 0
-    while i < len(m.globals):
-        # R46/R48：跨模块 extern 全局（debug 名含点号 / 模块类 ctor 符号）的存储
-        # 属于对方模块，本模块只引用符号（stage0 codegen.cpp 的 external 跳过）。
-        if extern_global_name(m.globals[i]) == 0:
-            g: str = global_sym(m, i)
-            emit(st, "\t.globl " + g)
-            emit(st, g + ":")
-            emit(st, "\t.zero 8")
-            # R51 P3：unknown 全局的平行 tag 字（backend/codegen.cpp 的
-            # global_tag_eligible 口径）。初值 0 = UNK 探针回退。
-            if m.tags_on == 1 and global_tag_eligible(m, i) == 1:
-                gt: str = global_tag_sym(m, i)
-                emit(st, "\t.globl " + gt)
-                emit(st, gt + ":")
-                emit(st, "\t.zero 8")
-        i += 1
-    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-    emit(st, "\t.align 8")
-    emit(st, mod_sym() + "$roots:")
-    i = 0
-    while i < len(m.globals):
-        # 外部全局不在本模块的 GC 根表里（存储属于对方模块）。
-        if extern_global_name(m.globals[i]) == 0:
-            emit(st, q(global_sym(m, i)))
-        i += 1
-    # R73：非入口模块的一次性初始化标志（.bss $ready；入口模块不发）。
-    asm_emit_module_ready(st)
-    # R34：类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
-    # 闭包池之前（backend/codegen.cpp 同一位置）。
-    if len(m.cls_names) > 0:
-        emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-        emit_class_meta(m, st)
-    # R73：非入口模块导出类 vtable/own_slots/方法别名（导入方继承/直调引用）。
-    asm_export_class_syms(m, st)
-    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-    i = 0
-    while i < len(m.funcs):
-        emit(st, "\t.align 8")
-        emit(st, "\t.quad 0")
-        emit(st, "\t.quad 0")
-        emit(st, "\t.long 0x80000000")
-        emit(st, "\t.long 0")
-        emit(st, "\t.long 0")
-        emit(st, "\t.long 0")
-        emit(st, ".Lclos" + str(i) + ":")
-        # R57 T-COV async：resume 函数不是函数值参与者，闭包描述符直接指函数
-        # 本体（stage0 closure_needs_shim 对可挂起函数返回 false）。
-        if m.funcs[i].is_gen == 1:
-            emit(st, q(entry_ref(i)))
-        else:
-            emit(st, q(".Lshim" + str(i)))
-        emit(st, "\t.quad 0")
-        i += 1
-    # R48 P0：程序里有类实现 __del__ → 给运行期一个强符号覆盖 rt_del.c 的弱定义
-    # （stage0 backend/codegen.cpp 同一位置：闭包描述符之后、.rodata 之前）。
-    if m.has_del_class == 1:
-        emit(st, "\t.data")
-        emit(st, "\t.align 8")
-        # R73：多个被导入模块都可能有 __del__ 类；非入口发 weak 定义避免重复符号
-        # 链接失败（强定义仍优先，入口有 __del__ 时语义不变）。
-        if mod_is_entry() == 1:
-            emit(st, "\t.globl pa_has_del_classes")
-        else:
-            emit(st, "\t.weak pa_has_del_classes")
-        emit(st, "pa_has_del_classes:")
-        emit(st, "\t.quad 1")
-    emit(st, "\t.section .rodata")
-    emit(st, "\t.Ldbfile: .asciz \"" + asm_escape(path) + "\"")
-    i = 0
-    while i < len(m.funcs):
-        emit(st, "\t.Lfnname" + str(i) + ": .asciz \"" + asm_escape(fn_name(m, m.funcs[i])) + "\"")
-        i += 1
-    emit(st, "\t.text")
-    emit(st, "\t.file 1 \"" + asm_escape(path) + "\"")
-    # R57 T-COV async：生成器帧释放函数（gcrel）在函数之前发射（stage0
-    # backend/codegen.cpp 同一位置；槽种类/顺序来自 lower 的 gen_meta 侧通道）。
-    # R79：opt 管线可能在 resume 里追加临时槽（如 join 物化），而 gen_meta 是
-    # lower 期快照。帧尺寸按 resume 声明的实际槽数取大值，并把晚加的堆槽补登记
-    # 进 gcrel（否则 pa_gen_new 少分配 → resume 越界读写）。
-    gi4: int = 0
-    while gi4 < len(m.gen_n_slots):
-        ridx: int = m.gen_resume[gi4]
-        if ridx >= 0 and ridx < len(m.funcs):
-            rf: Func = m.funcs[ridx]
-            if rf.n_named > m.gen_n_slots[gi4]:
-                sx: int = m.gen_n_slots[gi4]
-                while sx < rf.n_named:
-                    if is_heap(rf.slot_ty[sx]):
-                        m.gen_kinds[gi4].append(sx)
-                        m.gen_kinds[gi4].append(1)
-                    sx += 1
-                m.gen_n_slots[gi4] = rf.n_named
-        gi4 += 1
-    gi3: int = 0
-    while gi3 < len(m.gen_n_slots):
-        emit(st, "")
-        emit(st, "# ---- gcrel gen g" + str(gi3) + " ----")
-        emit(st, "\t.align 8")
-        emit(st, ".Lgengcrel" + str(gi3) + ":")
-        emit(st, "\t.cfi_startproc")
-        emit(st, "\tpushq %rbx")
-        emit(st, "\t.cfi_def_cfa_offset 16")
-        emit(st, "\t.cfi_offset %rbx, -16")
-        emit(st, "\tmovq %rdi, %rbx")
-        # stage0 codegen.cpp 两阶段：异常上下文槽（种类 3/4）在 status 检查**之前**
-        # 无条件释放（正常终止时 gen_finish 的 exc_leave 才写回槽，release_slots 已跑
-        # 完）；其余 RC 槽（1 堆 / 2 unknown owned）只在 status != 1（异常逃出/GC）时
-        # 释放，正常终止 status==1 直接跳过。
-        kk3: int = 0
-        while kk3 + 1 < len(m.gen_kinds[gi3]):
-            slot3: int = m.gen_kinds[gi3][kk3]
-            kind3: int = m.gen_kinds[gi3][kk3 + 1]
-            if kind3 >= 3:
-                emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), %rdi")
-                emit(st, "\tmovq $" + str(kind3) + ", %rsi")
-                emit(st, "\tcall pa_gen_slot_release")
-            kk3 += 2
-        emit(st, "\tcmpq $1, 8(%rbx)")
-        emit(st, "\tje .Lgengcreldone" + str(gi3))
-        kk3 = 0
-        while kk3 + 1 < len(m.gen_kinds[gi3]):
-            slot3 = m.gen_kinds[gi3][kk3]
-            kind3 = m.gen_kinds[gi3][kk3 + 1]
-            if kind3 == 1 or kind3 == 2:
-                emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), %rdi")
-                emit(st, "\tmovq $" + str(kind3) + ", %rsi")
-                emit(st, "\tcall pa_gen_slot_release")
-            kk3 += 2
-        emit(st, ".Lgengcreldone" + str(gi3) + ":")
-        emit(st, "\tpopq %rbx")
-        emit(st, "\t.cfi_def_cfa_offset 8")
-        emit(st, "\t.cfi_restore %rbx")
-        emit(st, "\tret")
-        emit(st, "\t.cfi_endproc")
-        gi3 += 1
-    if len(m.cls_names) > 0:
-        emit_class_dynwrappers(m, st)
-    if len(m.cls_names) > 0:
-        emit_class_dtors(m, st)
-    for f in m.funcs:
-        emit_func(st, m, f)
-    i = 0
-    while i < len(m.funcs):
-        # R57 T-COV async：resume 函数没有闭包 shim（不可作为函数值调用）。
-        if m.funcs[i].is_gen == 0:
-            emit_closure_shim(st, m.funcs[i], i)
-        i += 1
-    emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
-    emit(st, "\t.align 8")
-    emit(st, ".Ldbgtab:")
-    emit(st, q(".Ldbfile"))
-    emit(st, q(".Ldbg_entries"))
-    emit(st, q(str(2 * len(m.funcs) + len(st.rec_line))))
-    emit(st, ".Ldbg_entries:")
-    fi: int = 0
-    while fi < len(m.funcs):
-        emit(st, q(".LdbgStart" + str(fi)))
-        emit(st, q(".Lfnname" + str(fi)))
-        emit(st, "\t.long 0")
-        emit(st, "\t.long 0")
-        ri: int = 0
-        while ri < len(st.rec_fn):
-            if st.rec_fn[ri] == fi:
-                emit(st, q(st.rec_label[ri]))
-                emit(st, q(".Lfnname" + str(st.rec_origin[ri])))
-                emit(st, "\t.long " + str(st.rec_line[ri]))
-                emit(st, "\t.long 0")
-            ri += 1
-        emit(st, q(".LdbgEnd" + str(fi)))
-        emit(st, "\t.quad 0")
-        emit(st, "\t.long 0")
-        emit(st, "\t.long 0")
-        fi += 1
-    # R73：入口 main / 被导入模块 init 包装器分派（两者都在 asm_mod.py；
-    # 入口分支的发射文本与 R72 逐字节相同）。
-    if mod_is_entry() == 1:
-        asm_emit_main(st, m)
-    else:
-        asm_emit_module_init(st, m)
-    return st.out
-
-
-# R64 T-COV：subprocess 模块 rt 入口。pa_subprocess_run 是混合整型/浮点实参的
-# 手写编组（stage0 backend/call_rt.cpp gen_rt_subprocess_run：argv/flags/cwd/modes
-# 走 %rdi/%rsi/%rdx/%rcx，timeout 走 %xmm0）；属性 getter 与 pa_str_wrap_list /
-# pa_file_fileno 是普通 ABI（%rdi.. 实参，返回值 %rax/%xmm0）。
-NATIVE_RT_PREFIXES += ["pa_subprocess_", "pa_popen_"]
-GENERIC_RTS += ["pa_str_wrap_list", "pa_file_fileno"]
-# R78：dict 计数器融合入口（stage0 RtFn::DictBump；普通 ABI：dict*/key/def/delta
-# 进 %rdi/%rsi/%rdx/%rcx，void 返回；str 键快入口 pa_dict_bump_str 在
-# asm_emit.gen_call_rt 的 _str 判定里，与 stage0 inline_strdict 同判据）。
-GENERIC_RTS.append("pa_dict_bump")

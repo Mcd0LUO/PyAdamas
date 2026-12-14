@@ -71,6 +71,11 @@
         if rev8 == 1:
             e_call_rt_void(m, f, "pa_list_reverse", [r8])
         return r8
+    if cm_name_has(cnm) == 1:
+        # R89 @contextmanager 重绑定后的调用（静态类型 = 包装签名；被局部同名
+        # 绑定遮蔽时按原路径处理，不静默套用 *args 包装 ABI）。
+        if value_func_ty(m, env, cnm) == cm_wrap_ty():
+            return gen_cm_call(m, f, env, n, fn0)
     fi: int = fn_find(m, cnm)
     if fi <= 0:
         # R57 R-COV：函数值间接调用（局部/全局变量持有 func(...) -> R；
@@ -116,3 +121,167 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
             elif h == "AnnAssign" or h[0:10] == "AugAssign(":
                 hoist_add_target(grp(st, "target:")[0], out)
             else:
+                unsup("statement " + h)
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label == "body:":
+                    hoist_collect(st.groups[j].kids, out)
+                elif st.groups[j].label == "orelse:":
+                    # stage0 typecheck 的 hoist 走 if/else 两个体：else 里
+                    # 首次绑定的局部名也必须进槽集合（否则赋值落到全局表）。
+                    hoist_collect(st.groups[j].kids, out)
+                j += 1
+        elif k == "WHILE":
+            hoist_collect(grp(st, "body:"), out)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                hoist_collect(og, out)
+        elif k == "FOR":
+            hoist_add_target(grp(st, "target:")[0], out)
+            hoist_collect(grp(st, "body:"), out)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                hoist_collect(og2, out)
+        elif k == "FUNCDEF":
+            # R56 T-COV-2：嵌套 def 在**外层**函数里是一个局部名绑定（func 类型
+            # 槽）；它的函数体属于被嵌套函数自己，不在外层 hoist。
+            hoist_add_name(head_args(st.head), out)
+        elif k == "TRY":
+            hoist_collect(grp(st, "body:"), out)
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label[0:7] == "except ":
+                    hoist_collect(st.groups[j].kids, out)
+                elif st.groups[j].label == "finally:":
+                    hoist_collect(st.groups[j].kids, out)
+                j += 1
+            hoist_collect(st.elsebody, out)
+        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
+            # R60 T-COV B04：函数体内 from-import collections 构造型成员在 stage0
+            # 是局部 func 绑定槽（无 IR）；名字参与 um_order 槽序。
+            md1: str = st.head[11:len(st.head) - 1]
+            j1: int = 0
+            while j1 < len(st.labels):
+                if coll_is_member(md1, st.labels[j1]) == 1:
+                    nm1: str = st.labels[j1]
+                    if j1 < len(st.imp_names):
+                        nm1 = st.imp_names[j1]
+                    hoist_add_name(nm1, out)
+                j1 += 1
+        elif k == "WITH":
+            # R50：stage0 typecheck hoist_for_locals 的 With：先 as 目标名，
+            # 再 with.body。
+            j = 0
+            while j < len(st.labels):
+                hoist_add_target(with_name_node(st.labels[j]), out)
+                j += 1
+            j = 0
+            while j < len(st.groups):
+                hoist_collect(st.groups[j].kids, out)
+                j += 1
+        i += 1
+
+
+def written_names_add(tg: Node, out: list[str]) -> None:
+    # 函数体内的 StoreSlot 目标名（属性/下标目标不是槽写）。
+    if tg.kind == "BIN":
+        return
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        return
+    nm: str = head_args(tg.head)
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)
+
+
+def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
+    # 本子集可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
+    # 以及 if/while/for 的各分支体。mode：0=全部、1=只算重绑定写（排除
+    # AugAssign）、2=只算 AugAssign 写。R56 covmod：list 的 +=/*= 是原地
+    # 操作（stage0 不把它当堆形参重绑定），str/bytes 的增量赋值仍是重绑定。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                if mode != 2:
+                    j: int = 0
+                    while j < len(st.groups):
+                        if st.groups[j].label == "target:":
+                            written_names_add(st.groups[j].kids[0], out)
+                        j += 1
+            elif h == "AnnAssign":
+                if mode != 2:
+                    written_names_add(grp(st, "target:")[0], out)
+            elif h[0:10] == "AugAssign(":
+                if mode != 1:
+                    written_names_add(grp(st, "target:")[0], out)
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                gl: str = st.groups[j].label
+                if gl == "body:" or gl == "orelse:":
+                    written_names(st.groups[j].kids, out, mode)
+                j += 1
+        elif k == "WHILE":
+            written_names(grp(st, "body:"), out, mode)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                written_names(og, out, mode)
+        elif k == "FOR":
+            if mode != 2:
+                written_names_add(grp(st, "target:")[0], out)
+            written_names(grp(st, "body:"), out, mode)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                written_names(og2, out, mode)
+        elif k == "WITH":
+            # R50：with ... as x 写 x（同 hoist 顺序：as 名 → body）。
+            if mode != 2:
+                j = 0
+                while j < len(st.labels):
+                    written_names_add(with_name_node(st.labels[j]), out)
+                    j += 1
+            j = 0
+            while j < len(st.groups):
+                written_names(st.groups[j].kids, out, mode)
+                j += 1
+        i += 1
+
+
+def name_in_list(xs: list[str], nm: str) -> int:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+
+def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
+    # 被函数体写过的堆形参（形参序号）→ f.param_stored。
+    w: list[str] = []
+    written_names(body, w, 0)
+    wn: list[str] = []
+    written_names(body, wn, 1)
+    wa: list[str] = []
+    written_names(body, wa, 2)
+    out: list[int] = []
+    i: int = 0
+    while i < len(pn):
+        if is_heap(pt[i]) == 1:
+            stored: int = name_in_list(w, pn[i])
+            # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
+            if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and
+                    name_in_list(wa, pn[i]) == 1):
+                stored = 0
+            if stored == 1:
+                out.append(i)
+        i += 1
+    return out

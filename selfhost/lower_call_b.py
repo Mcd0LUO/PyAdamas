@@ -109,6 +109,10 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     # R58 T-COV strict：没有 __init__ 的类带实参实例化 —— stage0 typecheck
     # 报 "'C' takes no arguments (no __init__)"；canonical 路径以前静默丢参。
     # CPython 是 TypeError，静默丢参会算出错值（tests/strict/s04_no_init_args.py）。
+    if ci.is_exc == 1 and ci.rich == 0:
+        return gen_exc_value(m, f, env, n, ci.name)
+    if ci.modcls_base_ci >= 0:
+        return gen_construct_modbase(m, f, env, ci, n)
     if ci.init_slot < 0 and len(maybe_grp(n, "args:")) > 0:
         raise ValueError("'" + ci.name + "' takes no arguments (no __init__)")
     obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
@@ -144,14 +148,60 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             want: str = ci.init_ptys[i]
             if aty != want:
                 # 和方法实参一致：object/Any 形参接收动态机器字，float 必须先装箱。
-                if want == "unknown" or (want == IR_FLOAT and (aty == IR_INT or aty == IR_BOOL)):
+                # R89 contextlib：unknown 实参（动态调用结果）按 stage0 coerce 口径
+                # 落到目标类型（堆指针直通 / float 拆盒 / big 转换）；未知值本来
+                # 就只能动态解释，静态拒绝会把 stdlib 的 _make_cm 一类合法动态
+                # 构造误杀。
+                if aty == "unknown" or want == "unknown" or (want == IR_FLOAT and (aty == IR_INT or aty == IR_BOOL)):
                     av4 = coerce(m, f, av4, aty, want)
                 elif not (aty == IR_BOOL and want == IR_INT):
                     unsup("constructor argument type mismatch: " + ci.name)
             argv.append(av4)
             i += 1
-        if ci.init_fidx >= 0:
+        # R89：自定义装饰器方法（mkind=9）的 vtable 槽是转发 trampoline（类定义点
+        # 把装饰器链结果写进类属性）。构造点必须走该槽，不能直调原 __init__ 函数
+        # 体（stage0 lower_construct 对 decorated __init__ 走 dunder_call/类属性）。
+        if ci.init_fidx >= 0 and ci.lk_kinds[mi] != 9:
             e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
         else:
             e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
     return obj
+
+
+def gen_numeric_constructor(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if call_has_keywords(n) == 1:
+        unsup(name + " keyword arguments")
+    if name == "complex":
+        if len(args) > 2:
+            unsup("complex argument count")
+        vals: list[int] = []
+        for a in args:
+            t: str = expr_type(m, env, a)
+            if t != IR_INT and t != IR_BOOL and t != IR_FLOAT:
+                unsup("complex component " + t)
+            vals.append(coerce(m, f, gen_expr(m, f, env, a), t, IR_FLOAT))
+        while len(vals) < 2:
+            vals.append(e_const_float(m, f, 0.0))
+        z: int = e_call_rt(m, f, "pa_complex_new", "complex", vals)
+        rc_temp_push(m, f, z)
+        return z
+    if len(args) != 1 or expr_type(m, env, args[0]) != IR_INT:
+        unsup(name + " expects one integer length")
+    count: int = gen_expr(m, f, env, args[0])
+    kind: int = 1 if name == "buffer_i32" else (2 if name == "buffer_f32" else 0)
+    ty: str = "buffer[int]" if kind == 1 else "buffer[float]"
+    buf: int = e_call_rt(m, f, "pa_buffer_new", ty, [count, e_const_int(m, f, kind)])
+    rc_temp_push(m, f, buf)
+    return buf
+
+
+def gen_buffer_store(m: IrMod, f: IrFn, env: Env, tg: Node, bt: str, v: int, vt: str) -> None:
+    if expr_type(m, env, tg.kids[1]) != IR_INT:
+        unsup("buffer index must be int")
+    base: int = gen_expr(m, f, env, tg.kids[0])
+    idx: int = gen_expr(m, f, env, tg.kids[1])
+    ty: str = IR_INT if bt == "buffer[int]" else IR_FLOAT
+    val: int = coerce(m, f, v, vt, ty)
+    callee: str = "pa_buffer_set_i64" if ty == IR_INT else "pa_buffer_set_f64"
+    e_call_rt_void(m, f, callee, [base, idx, val])

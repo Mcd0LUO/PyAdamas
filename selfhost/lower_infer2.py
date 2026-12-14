@@ -6,6 +6,102 @@
 # 文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+
+def infer_validate(m: IrMod) -> None:
+    # 推断收尾后的 fail-closed 检查：仍为 "" 的缺注解或不可支持类型一律拒绝
+    # （错误文本沿用既有桶口径，便于 corpus 工具归因）。
+    # R80：洞填充可能覆盖 async 函数的返回外壳，先补回 coroutine[...]/asyncgen[...]。
+    async_retype_rets(m)
+    fi: int = 0
+    while fi < len(m.fn_nodes):
+        node: Node = m.fn_nodes[fi]
+        nm: str = m.fn_names[fi]
+        pn: list[str] = abi_param_names(node)
+        pt: list[str] = m.fn_params[fi]
+        k: int = 0
+        while k < len(pn) and k < len(pt):
+            if pt[k] == "":
+                unsup("cannot infer parameter type of " + nm + "." + pn[k])
+            # R59 T-COV cov-unk：推断出的 unknown / func(...) 允许进入 lower；
+            # 其余不可支持类型仍 fail-closed。
+
+            if sup_ty_final(pt[k]) == 0:
+                unsup("non-int parameter type " + pt[k])
+            k += 1
+        if m.fn_rets[fi] == "":
+            unsup("cannot infer return type of " + nm)
+        # R59 T-COV B08：生成器函数 fn_rets 是 generator[元素类型]（与协程同占
+        # 双函数槽，fn_async 也置 1；先按 fn_gen 分流校验）。
+        if fi < len(m.fn_gen) and m.fn_gen[fi] == 1:
+            gie: str = gen_decl_elem_ty(m.fn_rets[fi])
+            if gie == "":
+                gen_unsup("generator element type")
+            if sup_ty_final(gie) == 0:
+                gen_unsup("generator element type " + gie)
+            fi += 1
+            continue
+        # R57 T-COV async：协程函数的 fn_rets 是 coroutine[元素类型]；校验元素
+        # 类型面（fail-closed 文本沿用 async function 归桶）。
+        if fi < len(m.fn_async) and m.fn_async[fi] == 1:
+            # R80 asyncgen：fn_rets 是 asyncgen[Y]，校验元素类型面（unknown 放行）。
+            if ty_is_asyncgen(m.fn_rets[fi]) == 1:
+                agie: str = asyncgen_inner(m.fn_rets[fi])
+                if agie == "":
+                    async_unsup()
+                if agie != "unknown" and sup_ty_final(agie) == 0:
+                    async_unsup()
+                fi += 1
+                continue
+            inner: str = coroutine_inner(m.fn_rets[fi])
+            if inner == "":
+                async_unsup()
+            if sup_ty_final(inner) == 0:
+                async_unsup()
+            fi += 1
+            continue
+        if sup_ty_final(m.fn_rets[fi]) == 0:
+            unsup("non-int return type " + m.fn_rets[fi])
+        fi += 1
+    ci: int = 0
+    while ci < len(CLASSES):
+        cl: Cls = CLASSES[ci]
+        mj: int = 0
+        while mj < len(cl.methods):
+            mn: str = cl.methods[mj]
+            pn2: list[str] = cl.method_pnames[mj]
+            pt2: list[str] = cl.method_ptys[mj]
+            k2: int = 0
+            while k2 < len(pn2) and k2 < len(pt2):
+                if k2 > 0:
+                    if pt2[k2] == "":
+                        unsup("cannot infer parameter type of " + cl.name + "." + mn + "." + pn2[k2])
+                    if sup_ty_final(pt2[k2]) == 0:
+                        unsup("annotation class member type " + pt2[k2] + " (param " + cl.name + "." + mn + "." + pn2[k2] + ")")
+                k2 += 1
+            if cl.method_rets[mj] == "":
+                unsup("cannot infer return type of " + cl.name + "." + mn)
+            # R60：生成器方法返回 generator[Y]（双函数槽；与模块级生成器同口径）。
+            if cl.method_gen[mj] == 1:
+                gie_m: str = gen_decl_elem_ty(cl.method_rets[mj])
+                if gie_m == "":
+                    gen_unsup("generator element type")
+                if sup_ty_final(gie_m) == 0:
+                    gen_unsup("generator element type " + gie_m)
+                mj += 1
+                continue
+            # R59 B07：async 方法的返回类型文本是 coroutine[元素类型]；只校验
+            # 元素类型面（fail-closed 文本沿用 async function 归桶）。
+            if method_is_async(cl, mj) == 1:
+                inner_m: str = coroutine_inner(cl.method_rets[mj])
+                if inner_m == "" or async_scalar_ty(inner_m) == 0:
+                    async_unsup()
+                mj += 1
+                continue
+            if sup_ty_final(cl.method_rets[mj]) == 0:
+                unsup("method return type " + cl.method_rets[mj] + " (" + cl.name + "." + mn + ")")
+            mj += 1
+        ci += 1
 # ── R61 T-COV B01：局部空容器/裸容器注解的类型洞填充 ────────────────
 # stage0 typecheck 对「x = [] / x: list = [] / d = {} / d: dict = {}」和裸容器
 # 形参记元素洞，按同作用域使用点（append/insert/extend 实参、下标写、调用点

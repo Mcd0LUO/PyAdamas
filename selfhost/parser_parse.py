@@ -757,10 +757,10 @@ class Parser:
             self.adv()
             while not self.at(')'):
                 nm_imp: str = self.expect('NAME').text
+                names.append(nm_imp)
                 if self.at('as'):
                     self.adv()
                     nm_imp = self.expect('NAME').text
-                names.append(nm_imp)
                 bound.append(nm_imp)
                 if not self.eat(','):
                     break
@@ -768,10 +768,10 @@ class Parser:
         else:
             while True:
                 nm_imp2: str = self.expect('NAME').text
+                names.append(nm_imp2)
                 if self.at('as'):
                     self.adv()
                     nm_imp2 = self.expect('NAME').text
-                names.append(nm_imp2)
                 bound.append(nm_imp2)
                 if not self.eat(','):
                     break

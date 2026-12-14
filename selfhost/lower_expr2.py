@@ -37,6 +37,14 @@
                                          [base0, start0, stop0, step0])
                     rc_temp_push_borrowed(m, f, tv0)
                     return tv0
+                if bt == IR_STRUCT_TIME:
+                    # R87：time.struct_time 切片 —— stage0
+                    # lower/expr_container.cpp 的 StructTime 分支：ListSlice，
+                    # 返回 tuple[int, ...]（9 元 int 元组的 list 形态）。
+                    stv0: int = e_call_rt(m, f, "pa_list_slice", "tuple[int, ...]",
+                                          [base0, start0, stop0, step0])
+                    rc_temp_push_borrowed(m, f, stv0)
+                    return stv0
                 if bt != IR_STR:
                     unsup("slice of " + bt)
                 v0: int = e_call_rt(m, f, "pa_str_slice", IR_STR,
@@ -81,6 +89,10 @@
             it5: str = expr_type(m, env, n.kids[1])
             idx: int = gen_expr(m, f, env, n.kids[1])
             idx = coerce(m, f, idx, it5, IR_INT)
+            if bt == "buffer[float]":
+                return e_call_rt(m, f, "pa_buffer_get_f64", IR_FLOAT, [base, idx])
+            if bt == "buffer[int]":
+                return e_call_rt(m, f, "pa_buffer_get_i64", IR_INT, [base, idx])
             if bt == "bytes":
                 # R61 T-COV B15：bytes 下标 → pa_bytes_at（返回 int 码点）。
                 return e_call_rt(m, f, "pa_bytes_at", IR_INT, [base, idx])
@@ -112,6 +124,19 @@
             # 不 push_temp；stage0 expr_container.cpp 的 Deque 分支）。
             if bt == "collections.deque":
                 return e_call_rt(m, f, "pa_deque_get", IR_INT, [base, idx])
+            # R87：time.struct_time 下标 → pa_list_get(recv, idx)（负下标归一、
+            # 越界抛 IndexError；stage0 lower/expr_container.cpp 的 StructTime
+            # 分支是 ListGet，语义与运行期 list 形态一致）。
+            if bt == IR_STRUCT_TIME:
+                return e_index_get(m, f, base, idx, IR_INT)
+            pe: str = ty_ptr_inner(bt)
+            if pe != "":
+                # R89：C 指针解引用 p[i]（stage0 PtrLoad：先判空、再 *(p+i)）。
+                if struct_find(pe) >= 0:
+                    unsup("ptr[struct] scalar load " + pe)
+                base = ptr_none_guard(m, f, base)
+                idx = coerce(m, f, idx, it5, IR_INT)
+                return ptr_elem_load(m, f, base, idx, pe)
             et: str = container_elem_ty_unk(bt)
             if et == "":
                 unsup("subscript base type " + bt)
@@ -120,7 +145,9 @@
             attr: str = h[11:len(h) - 1]
             ci_c: int = cabi_member(n, env, 0)
             if ci_c >= 0:
-                return e_const_int(m, f, int(CABI_VALUES[ci_c]))
+                if CABI_SIGS[ci_c] == "#V":
+                    return cabi_load_extern(m, f, CABI_VALUES[ci_c])
+                return cabi_const_emit(m, f, CABI_VALUES[ci_c])
             # R45 网关：native 模块常量折叠（math.pi/os.sep/sys.maxsize/...）。
             mv: int = mod_resolve_attr(n)
             if mv == 1:
@@ -152,6 +179,21 @@
                 if attr == "executable":
                     # 同 argv：运行时拥有该值，借用不入临时栈。
                     return e_call_rt(m, f, "pa_sys_executable", IR_STR, [])
+                if attr == "flags" or attr == "float_info":
+                    return e_const_int(m, f, 0)
+                if attr == "version_info":
+                    # R87：sys.version_info = (3, 14, 4, "final", 0)（编译期
+                    # 快照；stage0 lower/module/import.cpp 的 builtin_value 分支
+                    # 同口径，与 stdlib/sigs/sys.pysig 的 hexversion/version 一致）。
+                    v3: int = e_const_int(m, f, 3)
+                    v14: int = e_const_int(m, f, 14)
+                    v4: int = e_const_int(m, f, 4)
+                    vfin: int = e_const_str(m, f, intern_str(m, "final"))
+                    v0: int = e_const_int(m, f, 0)
+                    vi: int = e_tuple_new(m, f, [v3, v14, v4, vfin, v0],
+                                          "tuple[int, int, int, str, int]")
+                    rc_temp_push(m, f, vi)
+                    return vi
                 if attr == "stdout" or attr == "stderr" or attr == "stdin":
                     which: int = 1
                     if attr == "stderr":
@@ -161,6 +203,13 @@
                     wv: int = e_const_int(m, f, which)
                     return e_call_rt(m, f, "pa_sys_stream", IR_FILE, [wv])
                 unsup("sys." + attr)
+            # R87：os.environ（运行期 dict[str,str] 只读快照；stage0
+            # lower/module/import.cpp 的 builtin_value 分支同口径：新堆对象
+            # 进临时栈）。
+            if is_os_mod(n.kids[0]) == 1 and attr == "environ":
+                envv: int = e_call_rt(m, f, "pa_os_environ", "dict[str, str]", [])
+                rc_temp_push(m, f, envv)
+                return envv
             if is_time_mod(n.kids[0]) == 1:
                 unsup("time." + attr)
             # R60 cov-class：类名接收者（`C.x`）在降级期分流（stage0
@@ -176,10 +225,57 @@
                 cn3: str = head_args(rc3.head)
                 cci3: int = cls_find(cn3)
                 if cci3 >= 0:
+                    # R89：类接收者读 @staticmethod = 取方法函数值（无绑定）。
+                    mi3x: int = cls_lk_find(CLASSES[cci3], attr)
+                    # R89：类接收者读 @classmethod = 绑定静态类对象的函数值。
+                    if mi3x >= 0 and CLASSES[cci3].lk_kinds[mi3x] == 2:
+                        return classmethod_value(m, f, env, rc3, CLASSES[cci3],
+                                                 attr, 0)
+                    if mi3x >= 0 and CLASSES[cci3].lk_kinds[mi3x] == 1:
+                        own3: Cls = CLASSES[CLASSES[cci3].lk_owner[mi3x]]
+                        j3x: int = CLASSES[cci3].lk_own[mi3x]
+                        ft3: str = ty_func(CLASSES[cci3].lk_ptys[mi3x],
+                                           CLASSES[cci3].lk_rets[mi3x])
+                        return e_func_addr(m, f, own3.method_fidx[j3x], ft3)
                     if cls_cattr_owner(CLASSES[cci3], attr) < 0:
                         unsup("attribute ." + attr + " is not a field")
                     return cls_cattr_load(m, f, CLASSES[cci3], attr)
+            # R87：类对象值（type[C]）的属性读 —— 类属性（cls.v）与方法
+            # （cls.m）分流。R89：cls 是运行期类对象（@classmethod 的接收者
+            # 实际类由调用点传入），有派生覆盖时按类对象同一性派发。
+            cvt7: str = class_val_ty(m, env, n.kids[0])
+            if cvt7 != "":
+                cci7: int = cls_find(cvt7[5:len(cvt7) - 1])
+                if cci7 >= 0:
+                    if cls_cattr_owner(CLASSES[cci7], attr) >= 0:
+                        clsv7: int = gen_expr(m, f, env, n.kids[0])
+                        return cls_cattr_load_dyn_cls(m, f, CLASSES[cci7], attr,
+                                                      clsv7)
+                    if cls_lk_find(CLASSES[cci7], attr) >= 0:
+                        unsup("class object method attribute " + attr)
+                unsup("attribute on " + cvt7)
             bt3: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # R63 B02
+            # R89：struct/ptr[struct] 字段读 —— 接收者求值后按编译期偏移读
+            # （bool 字段 1 字节零扩展；int/float 8 字节机器字）。
+            sb3: str = struct_base_ty(bt3)
+            if sb3 != "":
+                fgi: int = struct_field_idx(sb3, attr)
+                if fgi < 0:
+                    unsup("struct '" + sb3 + "' has no field '" + attr + "'")
+                base_s: int = gen_expr(m, f, env, n.kids[0])
+                return e_struct_field_get(m, f, base_s, ST_F_OFFS[fgi],
+                                          ST_F_SIZES[fgi], ST_F_TYS[fgi],
+                                          ST_F_KINDS[fgi])
+            if bt3 == "tstring.template" or bt3 == "tstring.interpolation":
+                tm: list[str] = template_member(bt3, attr)
+                tv: int = gen_expr(m, f, env, n.kids[0])
+                tr: int = e_call_rt(m, f, tm[0], tm[1], [tv])
+                if tm[1] != "unknown":
+                    rc_temp_push(m, f, tr)
+                return tr
+            if bt3 == "complex" and (attr == "real" or attr == "imag"):
+                argz: int = gen_expr(m, f, env, n.kids[0])
+                return e_call_rt(m, f, "pa_complex_" + attr, IR_FLOAT, [argz])
             # R47 B04：os.uname() 结果对象属性 —— stage0 lower/expr_assign.cpp：
             # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
             # pa_os_uname_field(which) 取 str（新堆串 → 进临时栈）。
@@ -192,6 +288,29 @@
                 uv2: int = e_call_rt(m, f, "pa_os_uname_field", IR_STR, [uidx])
                 rc_temp_push(m, f, uv2)
                 return uv2
+            # R87：time.struct_time 的 tm_* 字段 —— stage0
+            # lower/expr_assign.cpp 的 StructTime 分支：接收者求值后按字段序
+            # 发 pa_list_get(recv, idx)（运行期是 9 个 int 的 list）。
+            if bt3 == "sys.flags" or bt3 == "sys.float_info":
+                gen_expr(m, f, env, n.kids[0])
+                return sys_record_get(m, f, bt3, attr)
+            if bt3 == IR_STRUCT_TIME:
+                tfi: int = struct_time_field_idx(attr)
+                if tfi < 0:
+                    unsup("'time.struct_time' object has no attribute '" + attr + "'")
+                trec: int = gen_expr(m, f, env, n.kids[0])
+                tidx: int = e_const_int(m, f, tfi)
+                return e_index_get(m, f, trec, tidx, IR_INT)
+            # R87：os.stat_result 的 st_* 字段 —— stage0
+            # lower/expr_assign.cpp 的 StatResult 分支：接收者求值后按字段序
+            # 发 index.get(recv, idx)（运行期是 10 个 int 的 list）。
+            if bt3 == IR_STAT_RESULT:
+                sfi: int = stat_result_field_idx(attr)
+                if sfi < 0:
+                    unsup("'os.stat_result' object has no attribute '" + attr + "'")
+                srec: int = gen_expr(m, f, env, n.kids[0])
+                sidx: int = e_const_int(m, f, sfi)
+                return e_index_get(m, f, srec, sidx, IR_INT)
             if ty_is_range_ty(bt3) == 1:
                 rv3: int = gen_expr(m, f, env, n.kids[0])
                 rfn3: str = "pa_range_first"
@@ -243,6 +362,10 @@
             # 进临时栈（借用口径：调用结果 push_temp_unknown）。
             if ty_union_domain(bt3) == 1:
                 return gen_dynattr_unknown_get(m, f, env, n, attr)
+            # R89：内建容器/str 方法的绑定值：单捕获闭包 + 转发包装。
+            bb2: str = builtin_bound_fty(bt3, attr)
+            if bb2 != "":
+                return bbm_value(m, f, env, n.kids[0], bt3, attr)
             ci3: int = cls_find(bt3)
             if ci3 < 0:
                 # R48：模块类实例属性读（property→vcall；注解字段→field.get）。
@@ -251,19 +374,25 @@
                     prow: int = pymodcls_method_row(pci3, attr)
                     if prow >= 0 and PM_M_KIND[prow] == 3:
                         return pymodcls_prop_get(m, f, env, n, pci3, attr)
+                    if pymodcls_field_ty(pci3, attr) == "" and PM_C_DYN[pci3] == 1:
+                        # 动态属性类：静态字段缺失 → 运行期 dict 读（unknown）。
+                        return pymodcls_dyn_get(m, f, env, n, attr)
                     return pymodcls_field_get(m, f, env, n, pci3, attr)
                 unsup("attribute on " + bt3)
             if cls_lk_find(CLASSES[ci3], "__getattribute__") >= 0:
                 return gen_dynattr_class_get(m, f, env, n, ci3, attr)
             fi3: int = cls_field_find(CLASSES[ci3], attr)
             if fi3 < 0:
-                # R60 cov-class：实例读类属性。stage0 先求值接收者再读全局
-                # （窄子集：无派生覆盖/无 COW，dyn 派发由 cls_cattr_load 拒绝）。
+                # R87：property getter —— 读属性走 getter 槽（vcall）。
+                if prop_getter_idx(CLASSES[ci3], attr) >= 0:
+                    return call_prop_getter(m, f, env, n.kids[0], CLASSES[ci3], attr)
+                # R60 cov-class：实例读类属性。stage0 先求值接收者，再按运行期
+                # 类号派发（R89：派生类覆盖/COW 都走 class_attr_load_dyn 口径）。
                 if cls_cattr_owner(CLASSES[ci3], attr) >= 0:
-                    gen_expr(m, f, env, n.kids[0])
-                    return cls_cattr_load(m, f, CLASSES[ci3], attr)
+                    rcv3: int = gen_expr(m, f, env, n.kids[0])
+                    return cls_cattr_load_dyn(m, f, CLASSES[ci3], attr, rcv3)
                 if cls_lk_find(CLASSES[ci3], attr) >= 0:
-                    unsup("instance method as value: " + attr)
+                    return bound_method_value(m, f, env, n.kids[0], ci3, attr)
                 hook_val: int = gen_dynattr_class_get(m, f, env, n, ci3, attr)
                 if hook_val >= 0:
                     return hook_val
@@ -286,6 +415,18 @@
                 return fn_def(m, f, typ, "un.pos " + vs(vp))
             if op == "-":
                 ot0: str = expr_type(m, env, n.kids[0])
+                # R88：timedelta 的一元负号（stage0 expr_ops.cpp 的 TimeDeltaNeg
+                # 分支）：直调 pa_timedelta_neg，结果类型 = timedelta。
+                if natcls_td_ty(ot0) == 1:
+                    vt0: int = gen_expr(m, f, env, n.kids[0])
+                    rt0: int = e_call_rt(m, f, "pa_timedelta_neg", "timedelta", [vt0])
+                    rc_temp_push(m, f, rt0)
+                    return rt0
+                if ot0 == "complex":
+                    vn: int = gen_expr(m, f, env, n.kids[0])
+                    zn: int = e_call_rt(m, f, "pa_complex_neg", "complex", [vn])
+                    rc_temp_push(m, f, zn)
+                    return zn
                 if ot0 == "big":
                     vb: int = gen_expr(m, f, env, n.kids[0])
                     rb: int = e_call_rt(m, f, "pa_big_neg", "big", [vb])
@@ -334,6 +475,8 @@
                 # stage0 truth_bool 的 Unknown 分支 pa_truth_unknown 再接 un.not。
                 if ot3 == "unknown" or ot3 == "":
                     return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
+                if cls_find(ot3) >= 0:
+                    return e_un_not(m, f, class_bool_value(m, f, v3, ot3))
                 if (ot3 != IR_INT and ot3 != IR_BOOL and ot3 != IR_STR and
                         ot3 != "bytes" and ty_is_list_ty(ot3) == 0 and
                         ty_is_dict_ty(ot3) == 0 and ty_is_set_ty(ot3) == 0 and
@@ -425,6 +568,14 @@
             return tv_e
         tt: str = expr_type(m, env, n)
         ets3: list[str] = tuple_elem_tys(tt)
+        # 容器所有权种类（stage0 build_seq_vregs 的 list_kind）：元素全标量 0 /
+        # 全堆 1 / unknown 或混合 2 / 空洞 3（有元素时按 2）。kind != 0 时
+        # 非 fresh 的**unknown 元素也要 retain**（rc_inc_unknown）——只按
+        # is_heap 判会漏掉 tuple[int, object] 这类混合元组，容器销毁时多 dec
+        # 一次把借用值提前释放（R89 258/250 的 float 盒 double-free）。
+        tk: int = tuple_elem_kind(ets3)
+        if tk == 3:
+            tk = 2
         tvals: list[int] = []
         tfresh: list[int] = []
         i6: int = 0
@@ -432,11 +583,13 @@
             ety6: str = expr_type(m, env, n.kids[i6])
             ev6: int = gen_expr(m, f, env, n.kids[i6])
             ev6 = coerce(m, f, ev6, ety6, ets3[i6])
-            if is_heap(ets3[i6]):
+            if tk != 0:
                 if fresh_take(f, ev6) == 1:
                     tfresh.append(ev6)
-                else:
+                elif is_heap(ets3[i6]) == 1:
                     rc_inc(m, f, ev6)
+                elif ets3[i6] == "unknown" or ty_union_domain(ets3[i6]) == 1:
+                    rc_inc_unknown(m, f, ev6)
             tvals.append(ev6)
             i6 += 1
         tv: int = e_tuple_new(m, f, tvals, tt)
@@ -447,6 +600,8 @@
             i6 += 1
         return tv
     if k == "SEQ" and n.head == "JoinedStr":
+        if n.params == "template":
+            return gen_template(m, f, env, n)
         return gen_joined(m, f, env, n)
     if k == "SEQ" and n.head == "Set":
         return gen_set_literal(m, f, env, n)
@@ -522,8 +677,14 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
             # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
             # R59 T-COV cov-unk：函数值（func(...) -> R）是堆元素，可入列表。
             if (ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and
-                    ty_is_tuple_ty(et) != 1 and et[0:5] != "func(" and
-                    et != "vthread" and et[0:5] != "chan["):
+                    pymodcls_is_ty(et) != 1 and ty_is_tuple_ty(et) != 1 and et[0:5] != "func(" and
+                    et != "vthread" and et[0:5] != "chan[" and
+                    # R89：生成器是 RC 堆对象（stage0 traits_of(Generator).heap），
+                    # 可作列表元素（如 [g1(), g1()]）。
+                    ty_is_generator_ty(et) == 0 and
+                    # R88：datetime / timedelta 是原生类堆对象（stage0
+                    # ty_kind_traits.heap = true），可作列表元素。
+                    natcls_is_heap_ty(et) != 1):
                 unsup("list literal element type " + et)
     i: int = 0
     while i < len(n.kids):
@@ -655,7 +816,7 @@ def dc_repr_node(st: Node, bs: list[Node]) -> Node:
     fn.params = format_params(fn.args_info)
     one_group(fn, "returns:", dc_name_leaf("str", line))
     fnames: list[str] = dc_fields_of(bs)
-    acc: Node = dc_str_leaf(head_args(st.head) + "(", line)
+    acc: Node = dc_str_leaf(dc_display_name(st) + "(", line)
     j: int = 0
     while j < len(fnames):
         if j > 0:
@@ -719,7 +880,7 @@ def dc_eq_node(st: Node, bs: list[Node]) -> Node:
             cmp.kids.append(rhs)
             conj.kids.append(cmp)
             j += 1
-        ret.kids.append(conj)
+        ret.kids.append(conj.kids[0] if len(conj.kids) == 1 else conj)
     bd.append(ret)
     add_group(ifn, "body:", bd)
     retf: Node = new_node("BIN", "Return")
@@ -1027,154 +1188,3 @@ def retain_elem_kind(m: IrMod, f: IrFn, v: int, kind: int, vty: str) -> None:
         return
     if vty == "unknown" or vty == "":
         rc_inc_unknown(m, f, v)
-
-# ── R74 cov：容器元素级加宽（stage0 lower/expr_promote.cpp promote_container 的
-# list/set → big 分支 + expr.cpp bad_elem）───────────────────────────────
-def cont_kind(ty: str) -> int:
-    if ty_is_list_ty(ty) == 1:
-        return 1
-    if ty_is_tuple_ty(ty) == 1:
-        return 2
-    if ty_is_dict_ty(ty) == 1:
-        return 3
-    if ty_is_set_ty(ty) == 1:
-        return 4
-    return 0
-
-
-def elem_domain_diff(a: str, b: str) -> int:
-    # stage0 bad_elem 的 diff：float/big 的槽表示域不同就要逐元素转换。
-    if a == "" or b == "" or a == "unknown" or b == "unknown":
-        return 0
-    af: int = 0
-    if a == IR_FLOAT:
-        af = 1
-    bf: int = 0
-    if b == IR_FLOAT:
-        bf = 1
-    ab: int = 0
-    if a == "big":
-        ab = 1
-    bb: int = 0
-    if b == "big":
-        bb = 1
-    if af != bf or ab != bb:
-        return 1
-    return 0
-
-
-def bad_elem_ty(from_ty: str, to_ty: str) -> int:
-    fk: int = cont_kind(from_ty)
-    tk: int = cont_kind(to_ty)
-    if fk == 0 or fk != tk:
-        return 0
-    if fk == 2:
-        # 元组由 coerce 的重建分支逐元素转换。
-        return 0
-    if fk == 1:
-        se: str = list_inner_ty(from_ty)
-        de: str = list_inner_ty(to_ty)
-        if se == "" or de == "":
-            return 0
-        if elem_domain_diff(se, de) == 1:
-            return 1
-        sk: int = cont_kind(se)
-        if sk != 0 and sk == cont_kind(de) and (sk == 1 or sk == 2):
-            return bad_elem_ty(se, de)
-        return 0
-    if fk == 3:
-        if elem_domain_diff(dict_key_ty(from_ty), dict_key_ty(to_ty)) == 1:
-            return 1
-        return elem_domain_diff(dict_val_ty(from_ty), dict_val_ty(to_ty))
-    return elem_domain_diff(set_elem_ty(from_ty), set_elem_ty(to_ty))
-
-
-def promote_container_pa(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # stage0 Lowerer::promote_container：list[int|bool|float|str] → list[big] 与
-    # set[...] → set[big] 的拷贝循环（新容器逐元素 convert_to + retain + 写入）。
-    fk: int = cont_kind(from_ty)
-    tk: int = cont_kind(to_ty)
-    if fk == 1 and tk == 1:
-        de: str = list_inner_ty(to_ty)
-        if de != "big":
-            return -1
-        se: str = list_inner_ty(from_ty)
-        if se != IR_INT and se != IR_BOOL and se != IR_FLOAT and se != IR_STR:
-            return -1
-        out: int = e_call_rt(m, f, "pa_list_new", to_ty,
-                            [e_const_int(m, f, 0), e_const_int(m, f, seq_list_kind(to_ty))])
-        rc_temp_push_borrowed(m, f, out)
-        out_slot: int = fn_slot_new(f, to_ty)
-        store_tmp_slot(m, f, out_slot, out, to_ty)
-        src_slot: int = fn_slot_new(f, from_ty)
-        store_tmp_slot(m, f, src_slot, v, from_ty)
-        n_slot: int = fn_slot_new(f, IR_INT)
-        store_tmp_slot(m, f, n_slot, e_len(m, f, e_load_slot(m, f, src_slot, from_ty)), IR_INT)
-        i_slot: int = fn_slot_new(f, IR_INT)
-        store_tmp_slot(m, f, i_slot, e_const_int(m, f, 0), IR_INT)
-        cond: int = fn_new_block(f, "promote.list.cond")
-        body: int = fn_new_block(f, "promote.list.body")
-        end: int = fn_new_block(f, "promote.list.end")
-        e_jump(m, f, cond)
-        fn_switch(f, cond)
-        cc: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_slot, IR_INT),
-                       e_load_slot(m, f, n_slot, IR_INT))
-        e_branch(m, f, cc, body, end)
-        fn_switch(f, body)
-        ev: int = e_index_get(m, f, e_load_slot(m, f, src_slot, from_ty),
-                             e_load_slot(m, f, i_slot, IR_INT), se)
-        ce: int = coerce(m, f, ev, se, de)
-        rc_inc(m, f, ce)
-        e_call_rt_void(m, f, "pa_list_append",
-                       [e_load_slot(m, f, out_slot, to_ty), ce, e_const_int(m, f, own_kind_of(de))])
-        inc: int = e_bin_ty(m, f, "add", IR_INT, e_load_slot(m, f, i_slot, IR_INT),
-                           e_const_int(m, f, 1))
-        e_store_slot(m, f, i_slot, inc)
-        e_jump(m, f, cond)
-        fn_switch(f, end)
-        return e_load_slot(m, f, out_slot, to_ty)
-    if fk == 4 and tk == 4:
-        de2: str = set_elem_ty(to_ty)
-        if de2 != "big":
-            return -1
-        se2: str = set_elem_ty(from_ty)
-        if se2 != IR_INT and se2 != IR_BOOL and se2 != IR_FLOAT and se2 != IR_STR:
-            return -1
-        out2: int = e_call_rt(m, f, "pa_dict_new", to_ty, set_ctor_args(m, f, de2))
-        rc_temp_push_borrowed(m, f, out2)
-        out_slot2: int = fn_slot_new(f, to_ty)
-        store_tmp_slot(m, f, out_slot2, out2, to_ty)
-        src_slot2: int = fn_slot_new(f, from_ty)
-        store_tmp_slot(m, f, src_slot2, v, from_ty)
-        keys_ty: str = "list[" + se2 + "]"
-        keys: int = e_call_rt(m, f, "pa_dict_keys", keys_ty,
-                              [e_load_slot(m, f, src_slot2, from_ty)])
-        rc_temp_push_borrowed(m, f, keys)
-        keys_slot: int = fn_slot_new(f, keys_ty)
-        store_tmp_slot(m, f, keys_slot, keys, keys_ty)
-        n_slot2: int = fn_slot_new(f, IR_INT)
-        store_tmp_slot(m, f, n_slot2, e_len(m, f, e_load_slot(m, f, keys_slot, keys_ty)), IR_INT)
-        i_slot2: int = fn_slot_new(f, IR_INT)
-        store_tmp_slot(m, f, i_slot2, e_const_int(m, f, 0), IR_INT)
-        cond2: int = fn_new_block(f, "promote.set.cond")
-        body2: int = fn_new_block(f, "promote.set.body")
-        end2: int = fn_new_block(f, "promote.set.end")
-        e_jump(m, f, cond2)
-        fn_switch(f, cond2)
-        cc2: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_slot2, IR_INT),
-                        e_load_slot(m, f, n_slot2, IR_INT))
-        e_branch(m, f, cc2, body2, end2)
-        fn_switch(f, body2)
-        kv: int = e_index_get(m, f, e_load_slot(m, f, keys_slot, keys_ty),
-                             e_load_slot(m, f, i_slot2, IR_INT), se2)
-        nk: int = coerce(m, f, kv, se2, de2)
-        rc_inc(m, f, nk)
-        e_call_rt_void(m, f, "pa_dict_set",
-                       [e_load_slot(m, f, out_slot2, to_ty), nk, e_const_int(m, f, 0)])
-        inc2: int = e_bin_ty(m, f, "add", IR_INT, e_load_slot(m, f, i_slot2, IR_INT),
-                            e_const_int(m, f, 1))
-        e_store_slot(m, f, i_slot2, inc2)
-        e_jump(m, f, cond2)
-        fn_switch(f, end2)
-        return e_load_slot(m, f, out_slot2, to_ty)
-    return -1

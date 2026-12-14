@@ -65,12 +65,14 @@ def set_literal_ty(m: IrMod, env: Env, n: Node) -> str:
 
 def set_ctor_args(m: IrMod, f: IrFn, et: str) -> list[int]:
     # stage0 DictNew 实参序：(hash_key_kind, key_own, val_own, hslot, eslot)；
-    # set 的值全为 dummy int 0（val_own=0），无 dunder hash 槽。
+    # set 的值全为 dummy int 0（val_own=0）。R89：类元素按 stage0 口径传
+    # __hash__/__eq__ 槽号（无 dunder 时 -1，运行期 kind 3 动态分派）。
+    dsl: list[int] = dict_dunder_slots(et)
     return [e_const_int(m, f, set_hash_key_kind(et)),
             e_const_int(m, f, own_kind_of(et)),
             e_const_int(m, f, 0),
-            e_const_int(m, f, -1),
-            e_const_int(m, f, -1)]
+            e_const_int(m, f, dsl[0]),
+            e_const_int(m, f, dsl[1])]
 
 
 def gen_empty_set(m: IrMod, f: IrFn, ty: str) -> int:
@@ -462,14 +464,20 @@ def gen_dict_fromkeys(m: IrMod, f: IrFn, env: Env, n: Node, args: list[Node]) ->
 
 def set_from_list_args(m: IrMod, f: IrFn, et: str) -> list[int]:
     # set_from_list(src, hash_key_kind, key_own, hslot, eslot)（无 val_own）。
+    dsl: list[int] = dict_dunder_slots(et)
     return [e_const_int(m, f, set_hash_key_kind(et)),
             e_const_int(m, f, own_kind_of(et)),
-            e_const_int(m, f, -1),
-            e_const_int(m, f, -1)]
+            e_const_int(m, f, dsl[0]),
+            e_const_int(m, f, dsl[1])]
 
 
 def iter_elem_ty_of(st: str) -> str:
     # 可迭代源的元素类型（stage0 typecheck iter_elem 口径；用于 set()/fromkeys）。
+    # 0.952：用户类可迭代对象（__iter__ 返回生成器）物化成 list 后的元素域
+    #（stage0 user_iter_to_list 的 elem_out 口径）。
+    uct: str = user_iter_list_ty(st)
+    if uct != "":
+        return list_inner_ty(uct)
     if ty_is_list_ty(st) == 1:
         return list_inner_ty(st)
     if ty_is_tuple_ty(st) == 1:
@@ -533,6 +541,14 @@ def gen_seq_as_list(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
         uv: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [x])
         rc_temp_push_borrowed(m, f, uv)
         return uv
+    # 0.952：用户类可迭代对象物化成 list（stage0 user_iter_to_list_v）。
+    if user_iter_list_ty(st) != "":
+        return user_iter_to_list_v(m, f, x, st)
+    # 生成器：逐元素收进新 list（stage0 value_as_list 的 Generator 分支 /
+    # gen_to_list 的物化路径）。
+    ge2: str = generator_elem_ty(st)
+    if ge2 != "":
+        return gen_to_list_v(m, f, env, arg)
     unsup("seq_as_list(" + st + ")")
     return x
 
@@ -809,6 +825,15 @@ def sorted_input_ty(m: IrMod, env: Env, arg: Node) -> str:
     st: str = expr_type(m, env, arg)
     if ty_is_set_ty(st) == 1:
         return "list[" + set_elem_ty(st) + "]"
+    # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
+    #（stage0 builtin_seq 的 user_iter_to_list 口径；与 list/sum/... 同一 helper）。
+    uct: str = user_iter_list_ty(st)
+    if uct != "":
+        return uct
+    # 生成器：物化成 list[Y]（stage0 seq_as_list 的 Generator 分支）。
+    ge: str = generator_elem_ty(st)
+    if ge != "":
+        return "list[" + ge + "]"
     return st
 
 
@@ -822,6 +847,14 @@ def sorted_input_val(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
         kv: int = e_call_rt(m, f, "pa_dict_keys", "list[" + et + "]", [x])
         rc_temp_push_borrowed(m, f, kv)
         return kv
+    # 0.952：用户类可迭代对象物化成 list（stage0 user_iter_to_list_v）。
+    if user_iter_list_ty(st) != "":
+        return user_iter_to_list(m, f, env, arg, st)
+    # 生成器：物化成 list[Y]（stage0 seq_as_list 的 Generator 分支 /
+    # gen_to_list 的物化路径）。
+    ge2: str = generator_elem_ty(st)
+    if ge2 != "":
+        return gen_to_list_v(m, f, env, arg)
     return gen_expr(m, f, env, arg)
 
 def join_elem_ty(a: str, b: str) -> str:
@@ -1020,7 +1053,11 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
         ekt: str = expr_type(m, env, kn)
         evt: str = expr_type(m, env, vn)
         # 同质 bool 和 None 保留类型（JSON 描述符区分 bool/int 和 null）。
-        if ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT and ekt != IR_BOOL and ekt != IR_NONE:
+        # R89：用户类实例可作键（stage0：dict[K,V] 用类 __hash__/__eq__ 槽，
+        # key_kind=3；运行期按 vtable dunder 表分派）。
+        if (ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT and
+                ekt != IR_BOOL and ekt != IR_NONE and
+                is_fixed_wide_ty(ekt) == 0 and ty_is_cls(ekt) == 0):
             unsup("dict key type " + ekt)
         if (evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and evt != IR_BOOL and
                 evt != IR_NONE and evt != "unknown" and is_heap(evt) == 0):

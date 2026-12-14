@@ -168,6 +168,19 @@ def aiter_info(ty: str) -> list[str]:
 
 
 def gen_async_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    blocks: list[int] = async_for_enter(m, f, env, n, 0)
+    f.loops_end.append(blocks[2])
+    f.loops_cont.append(blocks[0])
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_ck.pop()
+    f.loops_cont.pop()
+    f.loops_end.pop()
+    async_for_finish(m, f, env, n, blocks)
+
+
+def async_for_enter(m: IrMod, f: IrFn, env: Env, n: Node, comp: int) -> list[int]:
+    # 语句和推导式共用取值、挂起、只捕获迭代终止的 handler。
     if f.gen_kind < 2:
         unsup("async for outside coroutine")
     it: Node = grp(n, "iter:")[0]
@@ -190,7 +203,10 @@ def gen_async_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     stop: int = fn_new_block(f, "afor.stop")
     e_jump(m, f, again)
     fn_switch(f, again)
-    hs: int = e_push_handler(m, f)
+    # 和同步迭代协议一样，这个局部 setjmp 不产生零开销异常区间。
+    # 保留函数已有的 handler 标记，避免阻断整个 resume 的块布局。
+    hs: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, hs, e_call_rt(m, f, "pa_handler_push", IR_INT, []))
     e_branch(m, f, e_setjmp_handler(m, f, hs), land, fetch)
     clean_push(f, "handler", hs, [])
     fn_switch(f, fetch)
@@ -205,9 +221,12 @@ def gen_async_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     val: int = async_suspend_value(m, f, co, et)
     clean_pop(f)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
-    target: Node = grp(n, "target:")[0]
-    gen_assign_to(m, f, env, target, val, et)
-    for_target_set_env(m, f, env, target, et, 0)
+    if comp == 1:
+        comp_bind_item(m, f, n, val, et)
+    else:
+        target: Node = grp(n, "target:")[0]
+        gen_assign_to(m, f, env, target, val, et)
+        for_target_set_env(m, f, env, target, et, 0)
     e_jump(m, f, body)
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
@@ -217,13 +236,13 @@ def gen_async_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     e_call_rt_void(m, f, "pa_exc_reraise", [])
     end_unreachable(f)
     fn_switch(f, body)
-    f.loops_end.append(endb)
-    f.loops_cont.append(again)
-    f.loops_ck.append(len(f.ck_kind))
-    gen_stmts(m, f, env, grp(n, "body:"))
-    f.loops_ck.pop()
-    f.loops_cont.pop()
-    f.loops_end.pop()
+    return [again, stop, endb]
+
+
+def async_for_finish(m: IrMod, f: IrFn, env: Env, n: Node, blocks: list[int]) -> None:
+    again: int = blocks[0]
+    stop: int = blocks[1]
+    endb: int = blocks[2]
     if not fn_term(f):
         e_jump(m, f, again)
     fn_switch(f, stop)
@@ -656,6 +675,8 @@ def ty_sort_desc_d(t: str, depth: int) -> str:
 def sorted_norm_ty(st: str) -> str:
     # R73 B13：sorted(str)/sorted(unknown) 的排序输入类型 = stage0 seq_as_list
     # 物化后的 list[str]/list[unknown]（其余类型原样）。
+    if st == "bytes" or ty_is_range_ty(st) == 1:
+        return "list[int]"
     if st == IR_STR:
         return "list[str]"
     if st == "unknown":
@@ -666,6 +687,12 @@ def sorted_norm_ty(st: str) -> str:
 def sorted_src_value(m: IrMod, f: IrFn, env: Env, arg: Node, st: str) -> int:
     # sorted 输入求值：str/unknown 先物化成 list（新堆 list 进临时栈）；其余沿用
     # lower_set.sorted_input_val（set → keys 列表）。
+    if st == "bytes" or ty_is_range_ty(st) == 1:
+        bv: int = gen_expr(m, f, env, arg)
+        conv: str = "pa_bytes_to_list" if st == "bytes" else "pa_range_to_list"
+        bl: int = e_call_rt(m, f, conv, "list[int]", [bv])
+        rc_temp_push(m, f, bl)
+        return bl
     if st == IR_STR:
         v: int = gen_expr(m, f, env, arg)
         r: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])

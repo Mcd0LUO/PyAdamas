@@ -90,6 +90,10 @@ def narrow_optional_truth(m: IrMod, env: Env, cond: Node) -> list[str]:
         return []
     out: list[str] = []
     out.append(nm)
+    if cond.head == "UnaryOp(not)":
+        out.append(cur)
+        out.append(oi)
+        return out
     out.append(oi)
     out.append(cur)
     return out

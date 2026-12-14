@@ -16,6 +16,8 @@ def type_value_name(nm: str) -> str:
     return ""
 def ty_tag_name(ty: str) -> str:
     # IR 静态类型 -> 运行期 type 对象的名字串（stage0 TyKind -> RTTI 名）。
+    if ty == "tstring.template" or ty == "tstring.interpolation":
+        return "Template" if ty == "tstring.template" else "Interpolation"
     if ty == IR_INT or ty == "u64":
         return "int"
     if ty == IR_BOOL:
@@ -181,7 +183,10 @@ def gen_type_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     ta: str = type_name_of_expr(m, env, n.kids[0])
     tb: str = type_name_of_expr(m, env, n.kids[1])
     if ta == "" or tb == "":
-        unsup("type comparison on unmodeled domain")
+        # Type aliases are first-class values, not necessarily syntactic names.
+        left: int = gen_expr(m, f, env, n.kids[0])
+        right: int = gen_expr(m, f, env, n.kids[1])
+        return e_cmp(m, f, kind, e_mov(m, f, left, IR_STR), e_mov(m, f, right, IR_STR))
     gen_expr(m, f, env, n.kids[0])
     gen_expr(m, f, env, n.kids[1])
     eq: int = 0
@@ -196,6 +201,11 @@ def seq_elem_ty_l(ty: str) -> str:
         return IR_STR
     if ty == "bytes":
         return IR_INT
+    # 0.952：用户类可迭代对象（__iter__ 返回生成器）的元素类型 =
+    # 物化后的 list 元素域（stage0 user_iter_to_list 的 elem_out 口径）。
+    uct: str = user_iter_list_ty(ty)
+    if uct != "":
+        return list_inner_ty(uct)
     if ty_is_list_ty(ty) == 1:
         return list_inner_ty(ty)
     if ty_is_dict_ty(ty) == 1:
@@ -204,6 +214,8 @@ def seq_elem_ty_l(ty: str) -> str:
         return ty[4:len(ty) - 1]
     if ty_is_range_ty(ty) == 1:
         return IR_INT
+    if ty == "tuple[]":
+        return "unknown"
     if ty_is_tuple_ty(ty) == 1:
         ets: list[str] = tuple_elem_tys(ty)
         if len(ets) == 2 and ets[1] == "...":
@@ -274,6 +286,21 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
         out[0] = "unknown"
         r = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [v])
         rc_temp_push(m, f, r)
+        return r
+    # 生成器：逐元素收进新 list（stage0 seq_as_list 的 Generator 分支 /
+    # gen_to_list 的物化路径）。
+    ge: str = generator_elem_ty(ty)
+    if ge != "":
+        out[0] = ge
+        r = gen_to_list_v(m, f, env, arg)
+        return r
+    # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
+    #（stage0 seq_as_list 的 user_iter_to_list 分支；与 list/sorted/sum/...
+    # 走同一个 helper，口径一致）。
+    uct: str = user_iter_list_ty(ty)
+    if uct != "":
+        out[0] = list_inner_ty(uct)
+        r = user_iter_to_list_v(m, f, v, ty)
         return r
     unsup("cannot iterate in builtin: " + ty)
     return v
@@ -434,12 +461,10 @@ def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     if kind == 1:
         ty: str = expr_type(m, env, args[0])
         e: str = seq_elem_ty_l(ty)
-        if e == "unknown":
-            unsup("min/max(key=) on unknown element domain")
         return e
     if len(args) == 1:
         # min/max([]) 必抛 ValueError，不会读出元素；给归约槽一个确定类型。
-        if is_empty_list_lit(args[0]) == 1:
+        if is_empty_list_lit(args[0]) == 1 or (args[0].head == "Tuple" and len(args[0].kids) == 0):
             return IR_INT
         ty = expr_type(m, env, args[0])
         e = seq_elem_ty_l(ty)
@@ -507,8 +532,6 @@ def gen_minmax_key(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
     args: list[Node] = maybe_grp(n, "args:")
     se: list[str] = [""]
     x: int = seq_as_list_lower(m, f, env, args[0], se)
-    if se[0] == "unknown":
-        unsup("min/max(key=) on unknown element domain")
     gi: int = gadd(m, "len", "unknown")
     e_load_global(m, f, gi, "unknown")
     keys: int = build_sort_keys_len(m, f, x, se[0])
@@ -527,14 +550,14 @@ def gen_minmax_single(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
                       best: int, acc_ty: str) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     seq_ty: str = expr_type(m, env, args[0])
-    elem_ty: str = seq_elem_ty_l(seq_ty)
+    elem_ty: str = IR_INT if seq_ty == "tuple[]" else seq_elem_ty_l(seq_ty)
     se: list[str] = [""]
     seq: int = seq_as_list_lower(m, f, env, args[0], se)
     conv_ty: str = "list[" + se[0] + "]"
     # str/bytes/dict/range 物化后按 list 走；list/tuple 保持原类型。
     if ty_is_list_ty(seq_ty) == 1 or ty_is_tuple_ty(seq_ty) == 1:
         conv_ty = seq_ty
-    if conv_ty[0:5] != "list[":
+    if ty_is_list_ty(conv_ty) == 0 and ty_is_tuple_ty(conv_ty) == 0:
         unsup("min/max iterable " + conv_ty)
     # R61 M2：stage0 aggregate.cpp 的 -O2 SIMD 归约分支（opt_level>=2）：int/bool
     # 列表的 min/max 直接调运行期 AVX2 归约（float/str 仍走标量以保 NaN/内容
@@ -893,15 +916,24 @@ def instance_call_ret_ty(m: IrMod, env: Env, cnm: str) -> str:
 
 
 def indirect_call_ty(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
-    # 非名字被调者（下标取出的类实例）的静态结果类型。
     if fn0.kind == "BIN" and fn0.head == "Subscript":
         cty: str = expr_type(m, env, fn0)
+        if cty == "unknown" or cty == "":
+            # R89：元素域未知（list[unknown] 里取出的函数值/可调用值）→ 动态调用，
+            # 结果 unknown（与 lower 的通用间接调用路径一致）。
+            return "unknown"
         ci: int = cls_find(cty)
         if ci >= 0:
             mi: int = cls_lk_find(CLASSES[ci], "__call__")
             if mi < 0:
                 unsup("'" + cty + "' object is not callable")
-            return CLASSES[ci].lk_rets[mi]
+            rt: str = CLASSES[ci].lk_rets[mi]
+            return rt if rt != "" else "unknown"
+        pi: int = pymodcls_by_ty(cty)
+        if pi >= 0 and pymodcls_method_ret(pi, "__call__") != "":
+            return pymodcls_method_ret(pi, "__call__")
+    if expr_type(m, env, fn0) == "unknown":
+        return "unknown"
     unsup("indirect call")
     return ""
 
@@ -937,6 +969,10 @@ def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) ->
         iv: int = e_const_int(m, f, i)
         ev: int = e_index_get(m, f, v, iv, et)
         gen_assign_to(m, f, env, tg.kids[i], ev, et)
+        if et == IR_EXC and tg.kids[i].head[0:5] == "Name(":
+            exc_target: str = head_args(tg.kids[i].head)
+            if env_ann_has(env, exc_target) == 0 and (fn_slot_find(f, exc_target) >= 0 or f.idx == 0):
+                env.set(exc_target, et)
         i += 1
 
 def scan_add_target(tg: Node, out: list[str]) -> None:
@@ -958,26 +994,35 @@ def scan_add_target(tg: Node, out: list[str]) -> None:
     out.append(nm)
 
 
+def infer_unpack_elem(m: IrMod, env: Env, tg: Node, ty: str) -> None:
+    # 解包的单元素推断：名字绑定；属性/下标子目标不绑定局部名
+    # （R82 535：stage0 unpack_assign -> assign 递归，写目标由降级期校验）。
+    if tg.kind == "BIN" and (tg.head[0:11] == "Attribute(." or
+                              tg.head == "Subscript"):
+        return
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("non-name assignment target")
+    nm: str = head_args(tg.head)
+    if env.find(nm) < 0:
+        env.set(nm, ty)
+    else:
+        if ty == IR_EXC and env.get(nm) != IR_EXC and env_ann_has(env, nm) == 0:
+            env.set(nm, "unknown")
+            return
+        env.set(nm, infer_join(env.get(nm), ty))
+
+
 def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     # 函数内元组解包目标的类型推断（stage0 typecheck 逐元素定型）。
     ttys: list[str] = tuple_elem_tys(ty)
-    # R74 模块链：list[str] 源解包（urllib.parse 的 `name, value =
-    # field.split("=", 1)`）—— 逐元素类型 = 列表元素类型（stage0 同口径；
-    # gen_tuple_unpack 的 list 分支已按元素类型取值，这里补齐推断侧）。
+    # list 源解包与 gen_tuple_unpack 一致，按元素类型逐项推断。
     if ty_is_list_ty(ty) == 1:
         le0: str = list_inner_ty(ty)
         if le0 == "":
             le0 = "unknown"
         k0: int = 0
         while k0 < len(tg.kids):
-            ck0: Node = tg.kids[k0]
-            if ck0.kind != "LEAF" or ck0.head[0:5] != "Name(":
-                unsup("non-name assignment target")
-            nm0: str = head_args(ck0.head)
-            if env.find(nm0) < 0:
-                env.set(nm0, le0)
-            else:
-                env.set(nm0, infer_join(env.get(nm0), le0))
+            infer_unpack_elem(m, env, tg.kids[k0], le0)
             k0 += 1
         return
     if len(ttys) != len(tg.kids):
@@ -985,14 +1030,7 @@ def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
               str(len(tg.kids)) + " ty=" + ty)
     k: int = 0
     while k < len(tg.kids):
-        ck: Node = tg.kids[k]
-        if ck.kind != "LEAF" or ck.head[0:5] != "Name(":
-            unsup("non-name assignment target")
-        nm: str = head_args(ck.head)
-        if env.find(nm) < 0:
-            env.set(nm, ttys[k])
-        else:
-            env.set(nm, infer_join(env.get(nm), ttys[k]))
+        infer_unpack_elem(m, env, tg.kids[k], ttys[k])
         k += 1
 
 
@@ -1019,6 +1057,13 @@ def hoist_add_target2(tg: Node, out: list[str]) -> None:
 
 def instance_call_type(m: IrMod, env: Env, f: IrFn, fn0: Node) -> str:
     # 被调者为类实例时的静态类名；"" = 不归 __call__ 路径。
+    # R89：临时实例调用 Made()(x) —— 被调者是构造/调用表达式，其静态类型若
+    # 是类实例同样走 __call__ vcall（不消耗中间值类型推断的特殊面）。
+    if fn0.kind == "CALL":
+        bty_cc: str = ty_opt_strip(expr_type(m, env, fn0))
+        if cls_find(bty_cc) >= 0:
+            return bty_cc
+        return ""
     if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
         nm_ic: str = head_args(fn0.head)
         if (fn_slot_find(f, nm_ic) >= 0 or gfind(m, nm_ic) >= 0) and cls_find(nm_ic) < 0:
@@ -1087,7 +1132,7 @@ def gen_to_bool(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
     if from_ty == "unknown":
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
     if ty_is_cls(from_ty) == 1 or pymodcls_is_ty(from_ty) == 1 or natcls_is_ty(from_ty) == 1:
-        unsup("bool() of class instance")
+        return class_bool_value(m, f, v, from_ty)
     return fn_def(m, f, IR_BOOL, "convert " + vs(v))
 
 
@@ -1135,64 +1180,3 @@ def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
 
 
 # ── R60 B13：enumerate()（表达式形态 + for 头部直取特化）────────────────────
-def enum_expr_elem_ty(sty: str) -> str:
-    # stage0 typecheck 的 enumerate 结果元素类型（list[tuple[int, E]] 的 E）：
-    # str→str、list[T]→T、dict[K,V]→K、bytes/range→int、set[T]→T；
-    # 定长 tuple 只在**同构**时取元素类型，异构退化成 unknown（join 失败）；
-    # 其余（含未知）→ unknown。与 stage0 实测 IR 逐条对齐（c_enum3/4/6）。
-    if sty == IR_STR:
-        return IR_STR
-    if sty == "bytes":
-        return IR_INT
-    if ty_is_list_ty(sty) == 1:
-        return list_inner_ty(sty)
-    if ty_is_dict_ty(sty) == 1:
-        return dict_key_ty(sty)
-    if ty_is_range_ty(sty) == 1:
-        return IR_INT
-    if sty[0:4] == "set[" and sty[len(sty) - 1] == "]":
-        return sty[4:len(sty) - 1]
-    if ty_is_tuple_ty(sty) == 1:
-        ets: list[str] = tuple_elem_tys(sty)
-        if len(ets) == 0:
-            return "unknown"
-        i: int = 1
-        while i < len(ets):
-            if ets[i] != ets[0]:
-                return "unknown"
-            i += 1
-        return ets[0]
-    return "unknown"
-
-
-def enum_for_elem_ty(sty: str) -> str:
-    # stage0 lower_for_enumerate 的 ety（快路径 index.get 的静态类型）：
-    # str→str、其余取 sub[0]（list/dict/set 的元素/键类型；定长 tuple 的
-    # 首个元素类型；range 不在 countable 集内）。sub 空的种类 → unknown。
-    if sty == IR_STR:
-        return IR_STR
-    if ty_is_list_ty(sty) == 1:
-        return list_inner_ty(sty)
-    if ty_is_dict_ty(sty) == 1:
-        return dict_key_ty(sty)
-    if sty[0:4] == "set[" and sty[len(sty) - 1] == "]":
-        return sty[4:len(sty) - 1]
-    if ty_is_tuple_ty(sty) == 1:
-        ets: list[str] = tuple_elem_tys(sty)
-        if len(ets) > 0:
-            return ets[0]
-    return "unknown"
-
-
-def countable_ty(sty: str) -> int:
-    # stage0 is_countable：按下标直取的元素容器（list/tuple/str/dict/set）。
-    if ty_is_list_ty(sty) == 1:
-        return 1
-    if ty_is_tuple_ty(sty) == 1:
-        return 1
-    if sty == IR_STR:
-        return 1
-    if ty_is_dict_ty(sty) == 1:
-        return 1
-    if sty[0:4] == "set[" and sty[len(sty) - 1] == "]":
-        return 1

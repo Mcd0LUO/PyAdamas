@@ -3,187 +3,6 @@
 # 顺序契约：lower_builtin2.py → lower_builtin3.py → lower_expr.py。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译。
 # ── R43-SPLIT-HEADER 结束 ──
-    ty: str = "list[tuple[int, " + se[0] + "]]"
-    v: int = -1
-    if len(args) == 2:
-        v = e_call_rt(m, f, "pa_enumerate_list_start", ty, [x, estart])
-    else:
-        v = e_call_rt(m, f, "pa_enumerate_list", ty, [x])
-    rc_temp_push_borrowed(m, f, v)
-    return v
-
-def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 builtin_seq.cpp reversed：源物化成 list 后 pa_list_reversed
-    # （类 __reversed__ / deque 分支未建模 → fail-closed）。
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) != 1:
-        unsup("reversed() takes exactly one argument")
-    se: list[str] = [""]
-    # 空 list 字面量实参保持元素洞 list[unknown]（与 enumerate/zip 同口径）。
-    x: int = zip_seq_lower(m, f, env, args[0], se)
-    ty: str = "list[" + se[0] + "]"
-    v: int = e_call_rt(m, f, "pa_list_reversed", ty, [x])
-    rc_temp_push_borrowed(m, f, v)
-    return v
-
-def for_pair_target_tys(m: IrMod, env: Env, iter_n: Node, ity: str) -> list[str]:
-    # for <2 名元组目标> in enumerate/zip(...) 的逐元素静态类型（探测用；
-    # 推断/槽定型阶段 f 还不存在，只用模块级 fn/global 判「内建未被遮蔽」）。
-    out: list[str] = []
-    if iter_n.kind == "CALL":
-        fk: list[Node] = maybe_grp(iter_n, "func:")
-        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
-            bnm: str = head_args(fk[0].head)
-            args: list[Node] = maybe_grp(iter_n, "args:")
-            free: int = 1
-            if fn_find(m, bnm) > 0 or gfind(m, bnm) >= 0:
-                free = 0
-            if free == 1 and bnm == "enumerate":
-                if len(args) == 1:
-                    sty: str = expr_type(m, env, args[0])
-                    if countable_ty(sty) == 1:
-                        out.append(IR_INT)
-                        out.append(enum_for_elem_ty(sty))
-                        return out
-                if len(args) >= 1:
-                    out.append(IR_INT)
-                    if args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0:
-                        out.append("unknown")
-                    else:
-                        out.append(enum_expr_elem_ty(expr_type(m, env, args[0])))
-                    return out
-            if free == 1 and bnm == "zip" and len(args) == 2:
-                aty: str = expr_type(m, env, args[0])
-                bty: str = expr_type(m, env, args[1])
-                if countable_ty(aty) == 1 and countable_ty(bty) == 1:
-                    out.append(enum_for_elem_ty(aty))
-                    out.append(enum_for_elem_ty(bty))
-                    return out
-    if ty_is_tuple_ty(ity) == 1:
-        ets: list[str] = tuple_elem_tys(ity)
-        if len(ets) == 2:
-            out.append(ets[0])
-            out.append(ets[1])
-    return out
-
-
-def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
-                        argsd: list[Node], tyd: str) -> int:
-    # R60 B13：dict(可迭代的 (k, v) 对)：stage0 builtin dict 的 DictFromPairs 形态
-    # (seq, hash_key_kind, own_key, own_val, hslot, eslot)；类键的
-    # __hash__/__eq__ vcall 槽未建模 → fail-closed。
-    ktd2: str = dict_key_ty(tyd)
-    vtd2: str = dict_val_ty(tyd)
-    if ktd2 == "" or vtd2 == "":
-        unsup("dict() pair element type")
-    if ty_is_cls(ktd2) == 1 or pymodcls_is_ty(ktd2) == 1:
-        unsup("dict() from pairs with class key (__hash__ 槽未建模)")
-    sed: list[str] = [""]
-    xsd: int = seq_as_list_lower(m, f, env, argsd[0], sed)
-    kkd2: int = 9 if ktd2 == "big" else key_kind_of(ktd2)
-    ad1: int = e_const_int(m, f, kkd2)
-    ad2: int = e_const_int(m, f, own_kind_of(ktd2))
-    ad3: int = e_const_int(m, f, own_kind_of(vtd2))
-    ad4: int = e_const_int(m, f, -1)
-    ad5: int = e_const_int(m, f, -1)
-    dpd: int = e_call_rt(m, f, "pa_dict_from_pairs", tyd,
-                         [xsd, ad1, ad2, ad3, ad4, ad5])
-    rc_temp_push_borrowed(m, f, dpd)
-    return dpd
-
-
-# ── R73 B13：sum(iterable[, start]) 的静态结果类型与降级（stage0 aggregate_reduce.cpp）──
-def agg_seq_ty(m: IrMod, env: Env, arg: Node) -> str:
-    # stage0 typecheck：空 list 字面量的元素域是洞（list[unknown]），聚合降级
-    # 按 tc_.type_of(args[0]) 取（aggregate_reduce.cpp lower_sum/lower_anyall）。
-    # 不能走 expr_type 的「空 list 无 expect → 默认 list[int]」近似：sum([], 0.5)
-    # 会让分派/槽类型漂移成 list[int]，与 stage0 的通用标量回路形态不同。
-    if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
-        return "list[unknown]"
-    return expr_type(m, env, arg)
-
-def gen_agg_seq(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
-    # 空 list 字面量实参按 typed literal list[unknown] 生成（与 enumerate/zip 的
-    # m.expect 口径一致），避免外层 expect 把它定型成具体元素域。
-    if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
-        ex: str = m.expect
-        m.expect = "list[unknown]"
-        v: int = gen_expr(m, f, env, arg)
-        m.expect = ex
-        return v
-    return gen_expr(m, f, env, arg)
-
-
-def sum_num_domain(et: str) -> str:
-    # stage0 typecheck builtin.cpp sum：浮点域保持 float、big 保持 big；其余数值域
-    # （int/bool/定宽）与非数值元素统一按 int 累加（C 整数提升口径）。
-    if et == IR_FLOAT:
-        return IR_FLOAT
-    if et == "big":
-        return "big"
-    return IR_INT
-
-
-def sum_promote_ty(res: str, st: str) -> str:
-    # stage0 promote：big 吸收一切；float 优先于 int。
-    if res == "big" or st == "big":
-        return "big"
-    if res == IR_FLOAT or st == IR_FLOAT:
-        return IR_FLOAT
-    return IR_INT
-
-
-def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # stage0 typecheck builtin.cpp：sum 结果类型 = 元素域提升（默认起始 0 是 int，
-    # bool/定宽元素先提升成 int），再与第二实参 promote。
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) < 1 or len(args) > 2:
-        unsup("sum argument count")
-    st: str = expr_type(m, env, args[0])
-    et: str = seq_elem_ty_l(st)
-    res: str = sum_num_domain(et)
-    if len(args) == 2:
-        at: str = expr_type(m, env, args[1])
-        res = sum_promote_ty(res, at)
-    return res
-
-
-def sum_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str, acc: str) -> int:
-    # 先创建生成器并求值 start，再逐项消费；生成器没有可用的长度和下标。
-    et: str = generator_elem_ty(gt)
-    if (et != IR_INT and et != IR_BOOL and et != IR_FLOAT) or acc == "big":
-        unsup("sum generator element type " + et)
-    it: int = gen_expr(m, f, env, args[0])
-    src: int = fn_slot_new(f, gt)
-    store_gen_slot(m, f, src, it, gt)
-    init: int = -1
-    if len(args) == 2:
-        sty: str = expr_type(m, env, args[1])
-        if sty != IR_INT and sty != IR_BOOL and sty != IR_FLOAT:
-            unsup("sum generator start " + sty)
-        init = coerce(m, f, gen_expr(m, f, env, args[1]), sty, acc)
-    elif acc == IR_FLOAT:
-        init = e_const_float(m, f, 0.0)
-    else:
-        init = e_const_int(m, f, 0)
-    total: int = fn_slot_new(f, acc)
-    e_store_slot(m, f, total, init)
-    ok: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, ok, e_const_int(m, f, 0))
-    cond: int = fn_new_block(f, "sum.gen.next")
-    body: int = fn_new_block(f, "sum.gen.body")
-    done: int = fn_new_block(f, "sum.gen.end")
-    e_jump(m, f, cond)
-    fn_switch(f, cond)
-    v: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown",
-                       [e_load_slot(m, f, src, gt), e_slot_addr(m, f, ok)])
-    e_branch(m, f, e_load_slot(m, f, ok, IR_INT), body, done)
-    fn_switch(f, body)
-    add: int = coerce(m, f, e_mov(m, f, v, et), et, acc)
-    e_store_slot(m, f, total, e_bin_ty(m, f, "add", acc, e_load_slot(m, f, total, acc), add))
-    e_jump(m, f, cond)
-    fn_switch(f, done)
-    return e_load_slot(m, f, total, acc)
 
 
 def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -204,6 +23,13 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             ints = 1
         if et == IR_FLOAT and acc_ty == IR_FLOAT:
             floats = 1
+    if ty_is_range_ty(seq_ty) == 1:
+        if acc_ty == IR_FLOAT:
+            floats = 1
+        elif acc_ty == IR_INT:
+            ints = 1
+        else:
+            unsup("range sum accumulator " + acc_ty)
     if ints == 1 or floats == 1:
         seqv: int = gen_agg_seq(m, f, env, args[0])
         startv: int = -1
@@ -218,6 +44,8 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         sym: str = "pa_list_sum_i64"
         if floats == 1:
             sym = "pa_list_sum_f64"
+        if ty_is_range_ty(seq_ty) == 1:
+            sym = "pa_range_sum_f64" if floats == 1 else "pa_range_sum_i64"
         return e_call_rt(m, f, sym, acc_ty, [seqv, startv])
     # 通用标量回路（stage0：临时槽 seq/n/idx/acc + sum.cond/body/incr/end 四块）。
     seqv2: int = gen_agg_seq(m, f, env, args[0])
@@ -446,7 +274,7 @@ def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return IR_INT
     if cnm == "getattr" or cnm == "setattr" or cnm == "hasattr":
         return dynattr_reflect_builtin_ty(m, env, n, cnm)
-    if cnm == "vars":
+    if cnm == "vars" or cnm == "__pyadamas$asdict":
         return vars_ret_ty(m, env, n)
     return ""
 
@@ -473,7 +301,7 @@ def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_hash_call(m, f, env, n)
     if cnm == "getattr" or cnm == "setattr" or cnm == "hasattr":
         return gen_dynattr_reflect_builtin(m, f, env, n, cnm)
-    if cnm == "vars":
+    if cnm == "vars" or cnm == "__pyadamas$asdict":
         return gen_vars_call(m, f, env, n)
     return -1
 
@@ -537,6 +365,52 @@ def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_call_rt(m, f, "pa_hash_value", IR_INT, [kk, av])
 
 
+def anyall_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str,
+                     is_any: int) -> int:
+    # stage0 aggregate_reduce.cpp lower_anyall 的生成器分支：短路迭代 any/all
+    #（命中就停；剩下的元素连算都不算）。逐句复刻 emit_gen_for_each 的
+    # 「元素真值 → 跳 stop 块」形态。
+    et: str = generator_elem_ty(gt)
+    if et == "":
+        et = "unknown"
+    it: int = gen_expr(m, f, env, args[0])
+    src: int = fn_slot_new(f, gt)
+    store_gen_slot(m, f, src, it, gt)
+    result: int = fn_slot_new(f, IR_BOOL)
+    init: int = 0
+    if is_any == 0:
+        init = 1
+    e_store_slot(m, f, result, e_const_bool(m, f, init))
+    ok: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ok, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "anyall.gen.next")
+    body: int = fn_new_block(f, "anyall.gen.body")
+    stop: int = fn_new_block(f, "anyall.gen.stop")
+    end: int = fn_new_block(f, "anyall.gen.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    ev: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown",
+                        [e_load_slot(m, f, src, gt), e_slot_addr(m, f, ok)])
+    if et != "unknown":
+        ev = e_mov(m, f, ev, et)
+    if is_heap(et) == 1:
+        rc_temp_push_borrowed(m, f, ev)
+    elif et == "unknown":
+        rc_temp_push_unknown(m, f, ev)
+    e_branch(m, f, e_load_slot(m, f, ok, IR_INT), body, end)
+    fn_switch(f, body)
+    # 元素真值判定：any 命中真值就停；all 遇到假值就停。
+    if is_any == 1:
+        e_branch(m, f, ev, stop, cond)
+    else:
+        e_branch(m, f, ev, cond, stop)
+    fn_switch(f, stop)
+    e_store_slot(m, f, result, e_const_bool(m, f, is_any))
+    e_jump(m, f, end)
+    fn_switch(f, end)
+    return e_load_slot(m, f, result, IR_BOOL)
+
+
 def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
     # stage0 aggregate_reduce.cpp lower_anyall：短路迭代 any/all。
     args: list[Node] = maybe_grp(n, "args:")
@@ -557,8 +431,13 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
         rc_temp_push(m, f, conv)
         seq_ty = "list[str]"
         elem_ty = IR_STR
-    if ty_is_range_ty(seq_ty) == 1 or generator_elem_ty(seq_ty) != "":
-        unsup("any/all on range/generator")
+    if generator_elem_ty(seq_ty) != "":
+        # stage0 aggregate_reduce.cpp lower_anyall 的生成器分支：短路迭代，
+        # 命中就停（剩下的元素连算都不算）。
+        return anyall_generator(m, f, env, args, seq_ty, is_any)
+    if ty_is_range_ty(seq_ty) == 1:
+        rfn: str = "pa_range_any" if is_any == 1 else "pa_range_all"
+        return e_call_rt(m, f, rfn, IR_BOOL, [gen_expr(m, f, env, args[0])])
     seq: int = -1
     if conv >= 0:
         seq = conv
@@ -619,6 +498,36 @@ def big_abs_call(m: IrMod, f: IrFn, av: int) -> int:
     return rv
 
 
+def gen_static_dir(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if call_has_keywords(n) == 1 or len(args) > 1:
+        unsup("dir arguments")
+    names: list[str] = []
+    if len(args) == 0:
+        domain: list[str] = f.slot_names
+        if f.idx == 0:
+            domain = m.globals_n
+        for key in domain:
+            if key != "" and key.find("$") < 0 and idx_in_list(key, names) < 0:
+                names.append(key)
+    else:
+        ci: int = cls_find(expr_type(m, env, args[0]))
+        if ci < 0 or cls_sealed(CLASSES[ci]) == 0 or cls_lk_find(CLASSES[ci], "__dir__") >= 0:
+            unsup("dir needs a closed class")
+        gen_expr(m, f, env, args[0])
+        for field in CLASSES[ci].fields:
+            names.append(field)
+        for method in CLASSES[ci].methods:
+            if idx_in_list(method, names) < 0:
+                names.append(method)
+    vals: list[int] = []
+    for value in sorted(names):
+        vals.append(e_const_str(m, f, intern_str(m, value)))
+    result: int = e_list_new(m, f, vals, "list[str]")
+    rc_temp_push(m, f, result)
+    return result
+
+
 def minmax_big_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int) -> int:
     # stage0 lower_cmp_single 的 big 分支：pa_big_cmp(cand, cur) 后与 0 比较。
     cv: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [ev, cur])
@@ -635,7 +544,7 @@ def minmax_multi_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         at: str = expr_type(m, env, args[i])
         if at == IR_BOOL:
             at = IR_INT
-        if at != IR_INT and at != IR_FLOAT and at != IR_STR and at != "big":
+        if at != IR_INT and at != IR_FLOAT and at != IR_STR and at != "big" and is_fixed_wide_ty(at) == 0:
             unsup("min/max argument type " + at)
         if acc == "":
             acc = at
@@ -814,6 +723,8 @@ def reflect_field(m: IrMod, env: Env, n: Node, cnm: str) -> list[int]:
     mem: int = 0
     if ci >= 0 and name != "":
         cl: Cls = CLASSES[ci]
+        if prop_getter_idx(cl, name) >= 0:
+            return [ci, -1, 2]
         fi2: int = cls_field_find(cl, name)
         if fi2 >= 0:
             if cls_sealed(cl) == 0 or len(cl.bases) > 1 or cl.is_exc == 1:
@@ -828,12 +739,153 @@ def reflect_field(m: IrMod, env: Env, n: Node, cnm: str) -> list[int]:
     return [ci, fi, mem]
 
 
-def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
-    pos: list[int] = reflect_field(m, env, n, cnm)
+def pymodcls_reflect_ty(ci: int, n: Node, cnm: str) -> str:
+    # 模块类实例的 getattr/setattr/hasattr 静态类型（动态属性类）：
+    # 字面量名静态命中注解字段/property 时按布局类型；其余走运行期 dict/链。
+    name: str = reflect_attr_lit(n)
     if cnm == "hasattr":
         return IR_BOOL
     if cnm == "setattr":
         return IR_NONE
+    if name != "":
+        ft: str = pymodcls_field_ty(ci, name)
+        if ft != "":
+            return ft
+        prow: int = pymodcls_method_row(ci, name)
+        if prow >= 0 and PM_M_KIND[prow] == 3:
+            if PM_M_RET[prow] == "":
+                unsup("module class property " + PM_C_NAME[ci] + "." + name +
+                      " return type not annotated")
+            return PM_M_RET[prow]
+    return "unknown"
+
+
+def pymodcls_reflect_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str,
+                         ci: int) -> int:
+    # 动态属性模块类实例的反射内建（stage0 builtin_reflect.cpp 的 Class 分支）：
+    # 字面量名静态命中字段/property 走布局；其余（含非字面量名）走运行期
+    # AttrGet/AttrSet/AttrHas 与完整动态链（DynHasAttr/DynGetAttrNeed/Or）。
+    args: list[Node] = grp(n, "args:")
+    name: str = reflect_attr_lit(n)
+    if name != "":
+        ft: str = pymodcls_field_ty(ci, name)
+        prow: int = pymodcls_method_row(ci, name)
+        if cnm == "hasattr":
+            obj0: int = gen_expr(m, f, env, args[0])
+            if ft != "" or prow >= 0:
+                return e_const_bool(m, f, 1)
+            return e_call_rt(m, f, "pa_attr_has", IR_BOOL,
+                             [obj0, reflect_name_const(m, f, name)])
+        if cnm == "setattr":
+            obj1: int = gen_expr(m, f, env, args[0])
+            if ft != "":
+                off1: int = pymodcls_field_off(ci, name)
+                vty1: str = expr_type(m, env, args[2])
+                v1: int = coerce(m, f, gen_expr(m, f, env, args[2]), vty1, ft)
+                store_field(m, f, ft, obj1, off1, v1, ft)
+                return e_const_none(m, f)
+            if prow >= 0:
+                unsup("setattr() on a module class method")
+            vty2: str = expr_type(m, env, args[2])
+            bv2: int = coerce(m, f, gen_expr(m, f, env, args[2]), vty2, "unknown")
+            e_call_rt_void(m, f, "pa_attr_set",
+                           [obj1, reflect_name_const(m, f, name), bv2])
+            return e_const_none(m, f)
+        obj2: int = gen_expr(m, f, env, args[0])
+        if ft != "":
+            off2: int = pymodcls_field_off(ci, name)
+            return e_field_get(m, f, obj2, off2, ft)
+        if prow >= 0:
+            unsup("getattr() of module class method must be called with ()")
+        dfl: int = e_const_int(m, f, 0)
+        if len(args) == 3:
+            dfl = gen_expr(m, f, env, args[2])
+        return e_call_rt(m, f, "pa_attr_get", "unknown",
+                         [obj2, reflect_name_const(m, f, name), dfl])
+    obj3: int = gen_expr(m, f, env, args[0])
+    nm: int = gen_expr(m, f, env, args[1])
+    if cnm == "hasattr":
+        return e_call_rt(m, f, "pa_dyn_has_attr", IR_BOOL, [obj3, nm])
+    if cnm == "setattr":
+        vty3: str = expr_type(m, env, args[2])
+        bv3: int = coerce(m, f, gen_expr(m, f, env, args[2]), vty3, "unknown")
+        e_call_rt_void(m, f, "pa_attr_set", [obj3, nm, bv3])
+        return e_const_none(m, f)
+    if len(args) != 3:
+        gv1: int = e_call_rt(m, f, "pa_dyn_get_attr_need", "unknown", [obj3, nm])
+        rc_temp_push_unknown(m, f, gv1)
+        return gv1
+    dfl3: int = gen_expr(m, f, env, args[2])
+    gv2: int = e_call_rt(m, f, "pa_dyn_get_attr_or", "unknown", [obj3, nm, dfl3])
+    rc_temp_push_unknown(m, f, gv2)
+    return gv2
+
+
+def pymodcls_vars_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # 动态属性模块类实例的 vars()：静态注解字段按布局序进 dict，再合并运行期
+    # 动态 dict（pa_attr_dict_view 借用，NULL 跳过；DictUpdate 自己 retain）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("vars() takes exactly one argument")
+    pci: int = pymodcls_by_ty(ty_opt_strip(expr_type(m, env, args[0])))
+    if pci < 0 or PM_C_DYN[pci] == 0:
+        unsup("vars() argument must be a class instance")
+    chain: list[int] = pymodcls_chain(pci)
+    ii: int = 0
+    while ii < len(chain):
+        if len(PM_C_IMFN[chain[ii]]) > 0:
+            # 隐式字段不进类布局表：vars 会漏项，fail-closed 而不是静默少键。
+            unsup("vars() on module class with implicit fields not modeled")
+        ii += 1
+    ty: str = "dict[str, unknown]"
+    d: int = e_call_rt(m, f, "pa_dict_new", ty,
+                       [e_const_int(m, f, 1), e_const_int(m, f, 1),
+                        e_const_int(m, f, 2), e_const_int(m, f, -1),
+                        e_const_int(m, f, -1)])
+    rc_temp_push(m, f, d)
+    obj: int = gen_expr(m, f, env, args[0])
+    ci2: int = 0
+    while ci2 < len(chain):
+        cc: int = chain[ci2]
+        fi: int = 0
+        while fi < len(PM_C_FNAMES[cc]):
+            off: int = 8 * (1 + PM_C_FBASE[cc] + fi)
+            fv: int = e_field_get(m, f, obj, off, PM_C_FTYS[cc][fi])
+            vu: int = e_mov(m, f, fv, "unknown")
+            rc_inc_unknown(m, f, vu)
+            e_call_rt_void(m, f, "pa_dict_set",
+                           [d, reflect_name_const(m, f, PM_C_FNAMES[cc][fi]), vu])
+            fi += 1
+        ci2 += 1
+    ad: int = e_call_rt(m, f, "pa_attr_dict_view", ty, [obj])
+    nz: int = e_cmp(m, f, "ne", ad, e_const_int(m, f, 0))
+    merge: int = fn_new_block(f, "vars.dyn")
+    end: int = fn_new_block(f, "vars.dyn.end")
+    e_branch(m, f, nz, merge, end)
+    fn_switch(f, merge)
+    e_call_rt_void(m, f, "pa_dict_update", [d, ad])
+    e_jump(m, f, end)
+    fn_switch(f, end)
+    return d
+
+
+def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
+    pos: list[int] = reflect_field(m, env, n, cnm)
+    args: list[Node] = maybe_grp(n, "args:")
+    pci: int = pymodcls_by_ty(ty_opt_strip(expr_type(m, env, args[0])))
+    if pci >= 0:
+        if PM_C_DYN[pci] != 1:
+            unsup(cnm + "() on a non-dynamic module class")
+        return pymodcls_reflect_ty(pci, n, cnm)
+    if cnm == "hasattr":
+        return IR_BOOL
+    if cnm == "setattr":
+        return IR_NONE
+    if pos[2] == 2:
+        cl: Cls = CLASSES[pos[0]]
+        attr: str = reflect_attr_lit(n)
+        owner: int = cl.prop_getter_owners.get(attr, cl.cid)
+        return CLASSES[owner].method_rets[prop_getter_idx(cl, attr)]
     if pos[1] >= 0:
         return CLASSES[pos[0]].field_tys[pos[1]]
     if pos[0] < 0:
@@ -843,11 +895,55 @@ def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     return "unknown"
 
 
+def reflect_scalar_has(ty: str, name: str) -> int:
+    # Same closed member sets as TypeChecker::has_method. Unknown receivers
+    # and dynamic attribute names are handled by the normal reflection path.
+    if name == "":
+        return -1
+    if ty != IR_STR and ty != IR_INT and ty != IR_BOOL and ty != IR_FLOAT:
+        return -1
+    nums: list[str] = [
+        "bit_length", "to_bytes", "from_bytes", "as_integer_ratio", "conjugate", "hex",
+        "fromhex", "is_integer", "numerator", "denominator", "real", "imag",
+    ]
+    text: list[str] = [
+        "upper", "lower", "strip", "lstrip", "rstrip", "split",
+        "rsplit", "join", "replace", "find", "rfind", "startswith",
+        "endswith", "format", "isdigit", "isalpha", "isspace", "isupper",
+        "islower", "title", "capitalize", "count", "index", "zfill",
+        "ljust", "rjust", "center", "encode", "removeprefix", "removesuffix",
+        "splitlines", "casefold", "swapcase", "partition", "rpartition", "isnumeric",
+        "isalnum", "isdecimal", "isidentifier", "isprintable", "istitle", "expandtabs",
+        "translate", "maketrans", "format_map", "isascii",
+    ]
+    if ty == IR_STR:
+        return 1 if idx_in_list(name, text) >= 0 else 0
+    return 1 if idx_in_list(name, nums) >= 0 else 0
+
+
 def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     pos: list[int] = reflect_field(m, env, n, cnm)
     args: list[Node] = grp(n, "args:")
     fi: int = pos[1]
     name: str = reflect_attr_lit(n)
+    pci: int = pymodcls_by_ty(ty_opt_strip(expr_type(m, env, args[0])))
+    if pci >= 0:
+        if PM_C_DYN[pci] != 1:
+            unsup(cnm + "() on a non-dynamic module class")
+        return pymodcls_reflect_gen(m, f, env, n, cnm, pci)
+    if pos[2] == 2:
+        cl: Cls = CLASSES[pos[0]]
+        if cnm == "hasattr":
+            gen_expr(m, f, env, args[0])
+            return e_const_bool(m, f, 1)
+        if cnm == "getattr" and len(args) == 2:
+            return call_prop_getter(m, f, env, args[0], cl, name)
+        if cnm != "setattr":
+            unsup("property getattr with default")
+        objp: int = gen_expr(m, f, env, args[0])
+        valp: int = gen_expr(m, f, env, args[2])
+        prop_store_value(m, f, objp, valp, expr_type(m, env, args[2]), cl, name)
+        return e_const_none(m, f)
     if fi >= 0:
         # 静态字段：field.get / field.set（与原先逐字节一致，不触发动态元数据）。
         obj0: int = gen_expr(m, f, env, args[0])
@@ -867,6 +963,11 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
             return e_const_none(m, f)
         return e_field_get(m, f, obj0, 8 * (1 + fi), ty0)
     if pos[0] < 0:
+        if cnm == "hasattr":
+            ans: int = reflect_scalar_has(expr_type(m, env, args[0]), name)
+            if ans >= 0:
+                gen_expr(m, f, env, args[0])
+                return e_const_bool(m, f, ans)
         unsup(cnm + "() is only supported on class instances")
     if pos[2] == 1:
         # hasattr 命中方法/property/类属性：接收者求值副作用保留，结果恒 True。
@@ -1020,8 +1121,11 @@ def vars_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("vars() takes exactly one argument")
-    if cls_find(ty_opt_strip(expr_type(m, env, args[0]))) < 0:
-        unsup("vars() argument must be a class instance")
+    tyv: str = ty_opt_strip(expr_type(m, env, args[0]))
+    if cls_find(tyv) < 0:
+        pvi: int = pymodcls_by_ty(tyv)
+        if pvi < 0 or PM_C_DYN[pvi] == 0:
+            unsup("vars() argument must be a class instance")
     return "dict[str, unknown]"
 
 
@@ -1034,8 +1138,11 @@ def gen_vars_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("vars() takes exactly one argument")
     ci: int = cls_find(ty_opt_strip(expr_type(m, env, args[0])))
     if ci < 0:
-        unsup("vars() argument must be a class instance")
+        return pymodcls_vars_call(m, f, env, n)
     cl: Cls = CLASSES[ci]
+    if grp(n, "func:")[0].head == "Name(__pyadamas$asdict)":
+        if idx_in_list(cl.name, DC_EXPANDED) < 0:
+            unsup("asdict requires a dataclass instance")
     ty: str = "dict[str, unknown]"
     d: int = e_call_rt(m, f, "pa_dict_new", ty,
                        [e_const_int(m, f, 1), e_const_int(m, f, 1),

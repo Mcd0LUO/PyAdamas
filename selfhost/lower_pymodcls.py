@@ -3,618 +3,6 @@
 # 顺序契约：lower_pymod.py → lower_pymodcls.py → lower_natcls.py → lower_expr.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── R48 纯 Python stdlib 源模块的**类**（B04 模块类，XL）──────────────────
-# 背景：R46 pymod 管线把纯 Python stdlib 模块的顶层函数/常量接入后，B04 剩余大头
-# 是模块**类**（queue.Queue/io.StringIO/weakref.ref/threading.Lock/configparser/
-# argparse/itertools/...）。stage0 对模块类的口径（src/ir/module_symbols.cpp +
-# src/lower/module/import.cpp 的 construct_imported + src/typecheck 的类布局）：
-#   * 模块类构造 = extern 全局 `pyadamas$<mod>$v$0$n$<Cls>`（类型 = __init__ 的
-#     调用签名 `func(pos=?, *, kw=?) -> None`）+ load.global + 间接 call（结果静态
-#     类型 = 类名）+ def_heap（rc_temp/take）；
-#   * 方法调用 = vcall recv[slot](recv, ...)；slot = 模块内按方法名首现序分配
-#     （方法槽按名字在**模块内**全局唯一；property 用 @get:/@set:/@del: 前缀）；
-#   * 静态类型 = 类名；方法/属性签名由模块源码 AST 机械提取（与 R46 顶层函数同
-#     口径：注解 + 字面量默认值），未注解的返回类型 stage0 由函数体推断 —— 本段
-#     不建模推断，调用即 fail-closed（不猜类型，绝不静默错值）；
-#   * 属性读 = field.get recv+8*(1+idx)（注解字段；基类字段在前）；
-#   * 扁平异常类（pass-only）：raise/except 走异常**名字**字符串（pa_exc_matches /
-#     pa_eh_raise），不构造实例。
-# 所有形态不匹配一律 fail-closed 并归因「模块类未建模」，不做逐模块特判。
-
-# 状态表（仅本段使用；pymod_reset 每次 lower_module_ir 开头清空）──────
-# 类表：每类一段
-PM_C_KEY: list[str] = []      # mod.Cls（唯一键）
-PM_C_MOD: list[str] = []
-PM_C_NAME: list[str] = []
-PM_C_BASE: list[str] = []     # 同模块基类名（"" = 无）
-PM_C_BAD: list[int] = []      # 1 = 类形态未建模（未知/多基类、类体其它语句...）
-PM_C_EXC: list[int] = []      # 1 = 基类链到内建异常
-PM_C_RICH: list[int] = []     # 1 = 富异常（有字段/方法），非扁平异常
-PM_C_FBASE: list[int] = []    # 基类字段数（布局偏移用）
-PM_C_FNAMES: list[list[str]] = []
-PM_C_FTYS: list[list[str]] = []
-PM_C_MS: list[int] = []       # 方法表起始下标
-PM_C_MN: list[int] = []       # 方法数
-# R49：__init__ 内 `self.x = <字面量>` 的隐式字段类型（仅用于方法返回类型
-# 推断；类布局/field 偏移仍只按注解字段，避免影响既有 accepted 用例的偏移）。
-PM_C_IMFN: list[list[str]] = []
-PM_C_IMTY: list[list[str]] = []
-# 方法表（扁平；每类连续一段）
-PM_M_NAME: list[str] = []
-PM_M_KIND: list[int] = []     # 0 normal 1 static 2 classmethod 3 @get 4 @set 5 @del 9 unsupported
-PM_M_SLOT: list[int] = []
-PM_M_PTYS: list[list[str]] = []
-PM_M_PNAMES: list[list[str]] = []
-PM_M_DEFS: list[list[str]] = []
-PM_M_RET: list[str] = []      # "" = 未注解/未建模
-PM_M_RET_ANN: list[str] = []  # 原始返回注解（"" = 未注解；hoist 推断口径用）
-# 每模块方法槽空间（stage0 的 method_slots_ 是**每编译单元**一张表）
-PM_SLOT_MOD: list[str] = []
-PM_SLOT_KEY: list[str] = []
-PM_SLOT_VAL: list[int] = []
-# 类型名 -> 类下标（模块类在 IR 里的静态类型文本 = 类名）
-PM_TY_NAME: list[str] = []
-PM_TY_CI: list[int] = []
-
-
-def pymodcls_reset() -> None:
-    while len(PM_C_KEY) > 0:
-        PM_C_KEY.pop()
-        PM_C_MOD.pop()
-        PM_C_NAME.pop()
-        PM_C_BASE.pop()
-        PM_C_BAD.pop()
-        PM_C_EXC.pop()
-        PM_C_RICH.pop()
-        PM_C_FBASE.pop()
-        PM_C_FNAMES.pop()
-        PM_C_FTYS.pop()
-        PM_C_MS.pop()
-        PM_C_MN.pop()
-        PM_C_IMFN.pop()
-        PM_C_IMTY.pop()
-    while len(PM_M_NAME) > 0:
-        PM_M_NAME.pop()
-        PM_M_KIND.pop()
-        PM_M_SLOT.pop()
-        PM_M_PTYS.pop()
-        PM_M_PNAMES.pop()
-        PM_M_DEFS.pop()
-        PM_M_RET.pop()
-        PM_M_RET_ANN.pop()
-    while len(PM_SLOT_MOD) > 0:
-        PM_SLOT_MOD.pop()
-        PM_SLOT_KEY.pop()
-        PM_SLOT_VAL.pop()
-    while len(PM_TY_NAME) > 0:
-        PM_TY_NAME.pop()
-        PM_TY_CI.pop()
-
-
-# ── 符号名（ir/module_symbols.cpp 的 mangle_component + $n$ 约定）────
-def pymodcls_mangle(s: str) -> str:
-    if s == "":
-        return "_0"
-    out: str = ""
-    i: int = 0
-    while i < len(s):
-        c: str = s[i]
-        o: int = ord(c)
-        alnum: int = 0
-        if o >= 48 and o <= 57:
-            alnum = 1
-        if o >= 65 and o <= 90:
-            alnum = 1
-        if o >= 97 and o <= 122:
-            alnum = 1
-        if alnum == 1:
-            out += c
-        elif c == "_":
-            out += "_1"
-        elif c == ".":
-            out += "_2"
-        elif c == "-":
-            out += "_3"
-        elif c == "@":
-            out += "_5"
-        else:
-            out += "_4"
-            out += "0123456789abcdef"[o >> 4]
-            out += "0123456789abcdef"[o & 15]
-        i += 1
-    return out
-
-
-def pymodcls_symbol(mod: str, cls: str) -> str:
-    # module_class_new_symbol：pyadamas$<enc(mod)>$v$0$n$<Cls>（version 默认 0）。
-    return "pyadamas$" + pymodcls_mangle(mod) + "$v$0$n$" + cls
-
-
-def pymodcls_key(mod: str, cls: str) -> str:
-    return mod + "." + cls
-
-
-def pymodcls_find(key: str) -> int:
-    i: int = 0
-    while i < len(PM_C_KEY):
-        if PM_C_KEY[i] == key:
-            return i
-        i += 1
-    return -1
-
-
-def pymodcls_of_attr(mod: str, member: str) -> int:
-    return pymodcls_find(pymodcls_key(mod, member))
-
-
-# ── 方法槽（模块内按 key 首现序；与 src/typecheck 的 intern_method_slot 同步）
-def pymodcls_slot(mod: str, key: str) -> int:
-    i: int = 0
-    n: int = 0
-    while i < len(PM_SLOT_MOD):
-        if PM_SLOT_MOD[i] == mod:
-            if PM_SLOT_KEY[i] == key:
-                return PM_SLOT_VAL[i]
-            n += 1
-        i += 1
-    PM_SLOT_MOD.append(mod)
-    PM_SLOT_KEY.append(key)
-    PM_SLOT_VAL.append(n)
-    return n
-
-
-def pymodcls_kind_of_dec(decs: list[Node]) -> int:
-    # 方法装饰器：只认 property/staticmethod/classmethod 与 x.setter/x.deleter/x.getter。
-    kind: int = 0
-    i: int = 0
-    while i < len(decs):
-        d: Node = decs[i]
-        dn: str = ""
-        if d.kind == "LEAF" and d.head[0:5] == "Name(":
-            dn = head_args(d.head)
-            if dn == "property":
-                kind = 3
-            elif dn == "staticmethod":
-                kind = 1
-            elif dn == "classmethod":
-                kind = 2
-            else:
-                return 9
-        elif d.kind == "BIN" and d.head[0:11] == "Attribute(.":
-            dn = d.head[11:len(d.head) - 1]
-            if dn == "setter":
-                kind = 4
-            elif dn == "deleter":
-                kind = 5
-            elif dn == "getter":
-                kind = 3
-            else:
-                return 9
-        else:
-            return 9
-        i += 1
-    return kind
-
-
-def pymodcls_scan_method(ci: int, fn: Node) -> None:
-    mod: str = PM_C_MOD[ci]
-    mn: str = head_args(fn.head)
-    # 方法装饰器保存在 FUNCDEF 的 'decorator:' 组里（parser_parse 的 one_group），
-    # 不是 dec_exprs（classdef 才用 dec_exprs）。
-    kind: int = pymodcls_kind_of_dec(grp_all(fn, "decorator:"))
-    ret: str = ""
-    if kind != 9:
-        # 首参 self/cls 不占调用实参（staticmethod 不跳）。
-        skip: int = 1
-        if kind == 1:
-            skip = 0
-        npos: int = 0
-        ndef: int = len(fn.defaults)
-        i0: int = 0
-        while i0 < len(fn.args_info):
-            a0: ArgRec = fn.args_info[i0]
-            if a0.kind == "arg" or a0.kind == "posonly":
-                npos += 1
-            i0 += 1
-        if npos < skip:
-            kind = 9
-        params: list[str] = []
-        defs: list[str] = []
-        pnames: list[str] = []
-        kidx: int = 0
-        started_kw: int = 0
-        i: int = 0
-        npos_seen: int = 0
-        while i < len(fn.args_info) and kind != 9:
-            a: ArgRec = fn.args_info[i]
-            k: str = a.kind
-            if k == "vararg" or k == "kwarg":
-                kind = 9
-                break
-            pty: str = "unknown"
-            if a.ann.kind != "":
-                pty = pymod_ann_ty(a.ann, mod)
-            if npos_seen < skip:
-                npos_seen += 1
-                i += 1
-                continue
-            if k == "kwonly":
-                if started_kw == 0:
-                    params.append("*")
-                    defs.append("")
-                    pnames.append("")
-                    started_kw = 1
-                params.append(pty)
-                pnames.append(a.name)
-                denc: str = ""
-                if kidx < len(fn.kw_defaults):
-                    denc = pymod_default_enc(fn.kw_defaults[kidx])
-                defs.append(denc)
-                kidx += 1
-            else:
-                npos_seen += 1
-                params.append(pty)
-                pnames.append(a.name)
-                denc2: str = ""
-                if i >= npos - ndef:
-                    di: int = i - (npos - ndef)
-                    if di >= 0 and di < ndef:
-                        denc2 = pymod_default_enc(fn.defaults[di])
-                defs.append(denc2)
-            i += 1
-    params2: list[str] = []
-    defs2: list[str] = []
-    pnames2: list[str] = []
-    ret_ann: str = ""
-    if kind != 9:
-        params2 = params
-        defs2 = defs
-        pnames2 = pnames
-        rg: list[Node] = maybe_grp(fn, "returns:")
-        if len(rg) > 0:
-            ret = pymod_ann_ty(rg[0], mod)
-        if mn == "__init__":
-            # stage0 __init__ 的返回类型恒 None（ctor_sig 用它）。
-            ret = IR_NONE
-        ret_ann = ret
-        if ret == "" and mn != "__init__":
-            # R49：未注解返回类型按 stage0 口径从函数体 return 处推断。
-            ret = pymodcls_infer_ret(ci, fn, pnames2, params2)
-        if (ret == "" or ret == IR_NONE) and mn != "__init__":
-            # R52 cover1：含 yield 的方法 = 生成器函数，返回 generator[Y]。
-            if pymodcls_has_yield(grp(fn, "body:")) == 1:
-                ret = "generator[unknown]"
-    else:
-        ret = ""
-    PM_M_NAME.append(mn)
-    PM_M_KIND.append(kind)
-    # 槽号必须与 stage0 同序分配：即使方法形态未建模也要 intern（否则后续槽号漂移）。
-    skey: str = mn
-    if kind == 3:
-        skey = "@get:" + mn
-    elif kind == 4:
-        skey = "@set:" + mn
-    elif kind == 5:
-        skey = "@del:" + mn
-    PM_M_SLOT.append(pymodcls_slot(mod, skey))
-    PM_M_PTYS.append(params2)
-    PM_M_PNAMES.append(pnames2)
-    PM_M_DEFS.append(defs2)
-    PM_M_RET.append(ret)
-    PM_M_RET_ANN.append(ret_ann)
-
-
-def pymodcls_imp_ty(ci: int, name: str) -> str:
-    # __init__ 里 `self.x = <字面量>` 推出的隐式字段类型（仅推断用）。
-    i: int = 0
-    while i < len(PM_C_IMFN[ci]):
-        if PM_C_IMFN[ci][i] == name:
-            return PM_C_IMTY[ci][i]
-        i += 1
-    return ""
-
-
-def pymodcls_scan_implicit(ci: int, fn: Node) -> None:
-    # R49：stage0 typecheck 对 `self.x = <常量>` 会 add_implicit_field（字段类型=
-    # 常量类型）。这里只登记隐式字段类型供方法返回类型推断；**不改**类布局/
-    # field 偏移（布局仍按注解字段，避免影响既有 accepted 用例）。
-    self_nm: str = "self"
-    if len(fn.args_info) > 0:
-        self_nm = fn.args_info[0].name
-    bs: list[Node] = grp(fn, "body:")
-    i: int = 0
-    while i < len(bs):
-        st: Node = bs[i]
-        if st.kind == "LABELED" and st.head == "Assign":
-            tg: list[Node] = grp(st, "target:")
-            vals: list[Node] = grp(st, "value:")
-            if len(tg) == 1 and len(vals) == 1:
-                if tg[0].kind == "BIN" and tg[0].head[0:11] == "Attribute(.":
-                    base: Node = tg[0].kids[0]
-                    if base.kind == "LEAF" and base.head[0:5] == "Name(":
-                        if head_args(base.head) == self_nm:
-                            attr: str = tg[0].head[11:len(tg[0].head) - 1]
-                            enc: str = pymod_default_enc(vals[0])
-                            if enc != "" and enc != "x":
-                                fty: str = pymod_default_ty(enc)
-                                if fty != "" and pymodcls_field_ty(ci, attr) == "":
-                                    PM_C_IMFN[ci].append(attr)
-                                    PM_C_IMTY[ci].append(fty)
-        i += 1
-
-
-def pymodcls_ty_join(a: str, b: str) -> str:
-    # stage0 join 的可见子集：相同类型/unknown 传播/bool+int→int；其余 unknown。
-    if a == b:
-        return a
-    if a == "" or a == "unknown" or b == "" or b == "unknown":
-        return "unknown"
-    if (a == IR_INT and b == IR_BOOL) or (a == IR_BOOL and b == IR_INT):
-        return IR_INT
-    return "unknown"
-
-
-def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
-    # 方法体表达式的静态类型（stage0 typecheck 的可见子集；推不出返回 unknown）。
-    if n.kind == "LEAF":
-        h: str = n.head
-        if h[0:5] == "Name(":
-            nm: str = head_args(h)
-            vi: int = env.find(nm)
-            if vi >= 0:
-                return env.tys[vi]
-            if nm == "self" or nm == "cls":
-                return PM_C_NAME[ci]
-            return "unknown"
-        if h[0:9] == "Constant(":
-            enc: str = pymod_default_enc(n)
-            ty: str = pymod_default_ty(enc)
-            if ty == "":
-                return "unknown"
-            return ty
-        return "unknown"
-    if n.kind == "SEQ" and n.head == "List":
-        et: str = "unknown"
-        i: int = 0
-        while i < len(n.kids):
-            et = pymodcls_ty_join(et, pymodcls_ty_expr(ci, env, n.kids[i]))
-            i += 1
-        return "list[" + et + "]"
-    if n.kind == "CALL":
-        fk: list[Node] = grp(n, "func:")
-        if len(fk) == 1:
-            fn0: Node = fk[0]
-            if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
-                attr: str = fn0.head[11:len(fn0.head) - 1]
-                bt: str = pymodcls_ty_expr(ci, env, fn0.kids[0])
-                if bt == PM_C_NAME[ci]:
-                    r: str = pymodcls_method_ret(ci, attr)
-                    if r != "":
-                        return r
-            if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
-                nm: str = head_args(fn0.head)
-                if nm == "len" or nm == "int" or nm == "ord" or nm == "abs":
-                    return IR_INT
-                if nm == "str" or nm == "repr" or nm == "chr" or nm == "format":
-                    return IR_STR
-                if nm == "bool" or nm == "isinstance" or nm == "callable":
-                    return IR_BOOL
-                if nm == "float":
-                    return IR_FLOAT
-                if nm == "print":
-                    return IR_NONE
-                r2: str = pymodcls_method_ret(ci, nm)
-                if r2 != "":
-                    return r2
-        return "unknown"
-    if n.kind != "BIN" and n.kind != "CMP":
-        return "unknown"
-    h2: str = n.head
-    if h2[0:8] == "UnaryOp(":
-        op: str = head_args(h2)
-        if op == "not":
-            return IR_BOOL
-        if len(n.kids) != 1:
-            return "unknown"
-        return pymodcls_ty_expr(ci, env, n.kids[0])
-    if h2 == "Compare":
-        return IR_BOOL
-    if h2[0:7] == "BoolOp(":
-        acc: str = ""
-        i = 0
-        while i < len(n.kids):
-            t2: str = pymodcls_ty_expr(ci, env, n.kids[i])
-            if acc == "":
-                acc = t2
-            else:
-                acc = pymodcls_ty_join(acc, t2)
-            i += 1
-        if acc == "":
-            return "unknown"
-        return acc
-    if h2[0:6] == "BinOp(":
-        op2: str = head_args(h2)
-        if len(n.kids) != 2:
-            return "unknown"
-        lt: str = pymodcls_ty_expr(ci, env, n.kids[0])
-        rt: str = pymodcls_ty_expr(ci, env, n.kids[1])
-        if op2 == "/":
-            return IR_FLOAT
-        if lt == IR_FLOAT or rt == IR_FLOAT:
-            return IR_FLOAT
-        if lt == "big" or rt == "big":
-            return "big"
-        if lt == IR_INT or lt == IR_BOOL:
-            if rt == IR_INT or rt == IR_BOOL:
-                return IR_INT
-        return "unknown"
-    if h2 == "Subscript":
-        bt2: str = pymodcls_ty_expr(ci, env, n.kids[0])
-        if bt2 == IR_STR:
-            return IR_STR
-        et2: str = container_elem_ty(bt2)
-        if et2 == "":
-            return "unknown"
-        return et2
-    if h2[0:11] == "Attribute(.":
-        attr2: str = h2[11:len(h2) - 1]
-        bt3: str = pymodcls_ty_expr(ci, env, n.kids[0])
-        if bt3 == PM_C_NAME[ci]:
-            fty2: str = pymodcls_field_ty(ci, attr2)
-            if fty2 != "":
-                return fty2
-            ity2: str = pymodcls_imp_ty(ci, attr2)
-            if ity2 != "":
-                return ity2
-        return "unknown"
-    return "unknown"
-
-
-def pymodcls_infer_walk(ci: int, env: Env, stmts: list[Node], rets: list[str]) -> None:
-    # 顺序遍历方法体，收集 Return 表达式的类型（stage0 rets_ 口径）。
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h == "Assign":
-                vals: list[Node] = grp(st, "value:")
-                ty: str = "unknown"
-                if len(vals) == 1:
-                    ty = pymodcls_ty_expr(ci, env, vals[0])
-                tg: list[Node] = grp(st, "target:")
-                j: int = 0
-                while j < len(tg):
-                    if tg[j].kind == "LEAF" and tg[j].head[0:5] == "Name(":
-                        env.set(head_args(tg[j].head), ty)
-                    j += 1
-            elif h == "AnnAssign":
-                tg2: list[Node] = grp(st, "target:")
-                if len(tg2) == 1 and tg2[0].kind == "LEAF" and tg2[0].head[0:5] == "Name(":
-                    at: str = pymod_ann_ty(grp(st, "annotation:")[0], PM_C_MOD[ci])
-                    env.set(head_args(tg2[0].head), at)
-        elif k == "BIN":
-            if st.head == "Return":
-                rty: str = IR_NONE
-                if len(st.kids) > 0:
-                    rty = pymodcls_ty_expr(ci, env, st.kids[0])
-                rets.append(rty)
-        elif k == "IF":
-            j2: int = 0
-            while j2 < len(st.groups):
-                g: Group = st.groups[j2]
-                if g.label == "branch(test):":
-                    if j2 + 1 < len(st.groups):
-                        pymodcls_infer_walk(ci, env, st.groups[j2 + 1].kids, rets)
-                    j2 += 2
-                elif g.label == "orelse:":
-                    pymodcls_infer_walk(ci, env, g.kids, rets)
-                    j2 += 1
-                else:
-                    j2 += 1
-        elif k == "WHILE":
-            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
-        elif k == "FOR":
-            tg3: list[Node] = grp(st, "target:")
-            if len(tg3) == 1 and tg3[0].kind == "LEAF" and tg3[0].head[0:5] == "Name(":
-                ity: str = pymodcls_ty_expr(ci, env, grp(st, "iter:")[0])
-                et3: str = container_elem_ty(ity)
-                if et3 == "":
-                    et3 = "unknown"
-                env.set(head_args(tg3[0].head), et3)
-            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
-        elif k == "TRY":
-            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
-            j3: int = 0
-            while j3 < len(st.groups):
-                lab: str = st.groups[j3].label
-                if lab[0:7] == "except " or lab == "finally:":
-                    pymodcls_infer_walk(ci, env, st.groups[j3].kids, rets)
-                j3 += 1
-            pymodcls_infer_walk(ci, env, st.elsebody, rets)
-        i += 1
-
-
-def pymodcls_infer_ret(ci: int, fn: Node, pnames: list[str], ptys: list[str]) -> str:
-    # stage0 typecheck 的「无返回注解函数：从所有 return 处推断返回类型」
-    # （src/typecheck/func.cpp：join(rets)）。无 return → None。
-    env: Env = Env()
-    if len(fn.args_info) > 0:
-        env.set(fn.args_info[0].name, PM_C_NAME[ci])
-    i: int = 0
-    while i < len(pnames):
-        env.set(pnames[i], ptys[i])
-        i += 1
-    rets: list[str] = []
-    pymodcls_infer_walk(ci, env, grp(fn, "body:"), rets)
-    if len(rets) == 0:
-        return IR_NONE
-    acc: str = rets[0]
-    i = 1
-    while i < len(rets):
-        acc = pymodcls_ty_join(acc, rets[i])
-        i += 1
-    if acc == "":
-        return "unknown"
-    return acc
-
-
-def pymodcls_has_yield(stmts: list[Node]) -> int:
-    # 生成器方法识别（R52 cover1）：类体里含 yield 的方法在 stage0 typecheck
-    # 的返回类型是 generator[Y]（Y = 产出值 join；本子集按 unknown 建模），
-    # 而不是「无 return → None」。WeakSet.__iter__ 是 io/weakref 这类模块类
-    # 迭代协议的常见形态（`for x in ws` / `list(ws)` 依赖它）。
-    i: int = 0
-    while i < len(stmts):
-        n: Node = stmts[i]
-        if n.kind == "FUNCDEF" or n.kind == "LAMBDA":
-            i += 1
-            continue
-        if n.kind == "BIN" and (n.head == "Yield" or n.head == "YieldFrom"):
-            return 1
-        j: int = 0
-        while j < len(n.groups):
-            if pymodcls_has_yield(n.groups[j].kids) == 1:
-                return 1
-            j += 1
-        if pymodcls_has_yield(n.kids) == 1:
-            return 1
-        i += 1
-    return 0
-
-
-def pymodcls_scan_body(ci: int, st: Node) -> None:
-    bs: list[Node] = grp(st, "body:")
-    ms: int = len(PM_M_NAME)
-    j: int = 0
-    while j < len(bs):
-        b: Node = bs[j]
-        if b.kind == "LABELED" and b.head == "AnnAssign":
-            tg: Node = grp(b, "target:")[0]
-            if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-                PM_C_BAD[ci] = 1
-            else:
-                ft: str = pymod_ann_ty(grp(b, "annotation:")[0], PM_C_MOD[ci])
-                PM_C_FNAMES[ci].append(head_args(tg.head))
-                PM_C_FTYS[ci].append(ft)
-        elif b.kind == "FUNCDEF":
-            pymodcls_scan_method(ci, b)
-            if head_args(b.head) == "__init__":
-                pymodcls_scan_implicit(ci, b)
-        elif b.kind == "LEAF" and b.head == "Pass":
-            pass
-        elif b.kind == "LEAF" and b.head[0:9] == "Constant(":
-            # 类体文档字符串（表达式语句）不影响布局/方法表。
-            pass
-        elif b.kind == "BIN" and b.head == "ExprStmt":
-            # 类体表达式语句（文档字符串等）：不影响布局/方法表。
-            pass
-        else:
-            # 类体其它语句（字段默认值以外的表达式/赋值等）未建模。
-            PM_C_BAD[ci] = 1
-        j += 1
-    PM_C_MN[ci] = len(PM_M_NAME) - ms
 
 
 def pymodcls_scan(mod: str, stmts: list[Node]) -> None:
@@ -652,6 +40,8 @@ def pymodcls_scan(mod: str, stmts: list[Node]) -> None:
             PM_C_BAD.append(bad)
             PM_C_EXC.append(exc)
             PM_C_RICH.append(0)
+            PM_C_DYN.append(0)
+            PM_C_NODE.append(st)
             PM_C_FBASE.append(0)
             PM_C_FNAMES.append([])
             PM_C_FTYS.append([])
@@ -704,6 +94,12 @@ def pymodcls_finalize() -> None:
         if found == 0:
             PM_TY_NAME.append(nm)
             PM_TY_CI.append(i)
+        i += 1
+    # 动态属性类判定（全类表/方法表就绪后逐类扫 AST）。
+    i = 0
+    while i < len(PM_C_DYN):
+        if PM_C_BAD[i] == 0:
+            PM_C_DYN[i] = pymodcls_dyn_scan_class(i)
         i += 1
 
 
@@ -800,10 +196,52 @@ def pymodcls_exc_lookup(mod: str, member: str) -> int:
     return ci
 
 
+def pymodcls_exc_name_of_binding(nm: str) -> str:
+    # R89：from-import 绑定的**模块异常类**名（`from urllib.error import
+    # URLError` -> "URLError"）：except/raise 的按名匹配口径与 Attribute
+    # 形式一致（运行期 pa_exc_register 登记的是类原名），与是否富异常无关。
+    r: int = pymod_from_row(nm)
+    if r < 0 or PY_FROM_KIND[r] != 3:
+        return ""
+    ci: int = pymodcls_of_attr(PY_FROM_MOD[r], PY_FROM_MEM[r])
+    if ci < 0:
+        return ""
+    if PM_C_EXC[ci] != 1 or PM_C_BAD[ci] == 1:
+        return ""
+    return PM_C_NAME[ci]
+
+
 # ── 降级：实参绑定（stage0 bind_args 同口径）──────────────────────
 def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
                        params: list[str], defs: list[str], pnames: list[str],
                        diag: str) -> list[int]:
+    # R89：变长模块类方法（*args/**kwargs）走标准 meth_bind_args（stage0
+    # bind_args 同口径：位置/仅关键字在前，*args 打包表、**kwargs 字典在后）。
+    # 无变长的旧路径保持原样（IR 逐字节不变）。
+    has_va: int = 0
+    has_kw: int = 0
+    npos_fixed: int = 0
+    seen_star: int = 0
+    i0: int = 0
+    while i0 < len(params):
+        p0: str = params[i0]
+        # 注意：单独的 "*" 是**仅关键字分隔标记**（不是 *args）。
+        if p0 == "*":
+            seen_star = 1
+            i0 += 1
+            continue
+        if p0[0:1] == "*" and p0[1:2] != "*":
+            has_va = 1
+            seen_star = 1
+        elif p0[0:2] == "**":
+            has_kw = 1
+            seen_star = 1
+        elif seen_star == 0:
+            npos_fixed += 1
+        i0 += 1
+    if has_va == 1 or has_kw == 1:
+        return pymodcls_bind_args_var(m, f, env, n, params, defs, pnames,
+                                       diag, has_va, has_kw, npos_fixed)
     args: list[Node] = maybe_grp(n, "args:")
     kw_name: list[str] = []
     kw_node: list[Node] = []
@@ -837,7 +275,9 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         aty: str = expr_type(m, env, args[pos])
         av: int = gen_expr(m, f, env, args[pos])
         m.expect = exp_pd
-        if pty != "unknown" and aty != pty:
+        # R82 535：unknown 形参也必须 coerce（float 实参要 pa_any_from_f64
+        # 装箱，否则 double 位模式会当整数传进 unknown 域）；非 float 直通。
+        if aty != pty:
             av = coerce(m, f, av, aty, pty)
         vals[pos] = av
         hasv[pos] = 1
@@ -862,7 +302,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         aty2: str = expr_type(m, env, kw_node[j])
         av2: int = gen_expr(m, f, env, kw_node[j])
         m.expect = exp_pd2
-        if pty2 != "unknown" and aty2 != pty2:
+        if aty2 != pty2:
             av2 = coerce(m, f, av2, aty2, pty2)
         vals[pi] = av2
         hasv[pi] = 1
@@ -885,6 +325,180 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         argv.append(vals[i])
         i += 1
     return argv
+
+
+def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
+                           params: list[str], defs: list[str], pnames: list[str],
+                           diag: str, has_va: int, has_kw: int,
+                           npos_fixed: int) -> list[int]:
+    # R89：变长模块类方法的实参绑定（stage0 bind_args 同口径）：
+    #   * 位置/仅关键字形参按源码序绑定（缺省按形参序补 const）；
+    #   * 多余的位置实参打包进 *args 的 list[T]（未收到实参也要传空表）；
+    #   * 未知关键字实参进 **kwargs 的 dict[str,T]（未收到也要传空字典）；
+    #   * 出参数序 = **源码序**（pos -> *args -> kwonly -> **kwargs）：模块类
+    #     方法体由本编译器按源码序编译（lower_decl.abi_param_names），调用点
+    #     必须与之一致；stage0 的 pos->kwonly->*args->kwargs 只用于 canonical。
+    args: list[Node] = maybe_grp(n, "args:")
+    kw_name: list[str] = []
+    kw_node: list[Node] = []
+    i: int = 0
+    while i < len(n.groups):
+        lab: str = n.groups[i].label
+        if lab[0:8] == "keyword " and lab != "args:" and lab != "keyword **:":
+            kw_name.append(lab[8:len(lab) - 1])
+            kw_node.append(n.groups[i].kids[0])
+        i += 1
+    # 形参表分段：位置/仅关键字（源码序）、*args、**kwargs。
+    pos_params: list[str] = []
+    pos_defs: list[str] = []
+    pos_names: list[str] = []
+    vty: str = "unknown"
+    kty: str = "unknown"
+    i = 0
+    while i < len(params):
+        p: str = params[i]
+        if p == "*":
+            i += 1
+            continue
+        if p[0:1] == "*" and p[1:2] == "*":
+            kty = p[2:]
+            if kty == "":
+                kty = "unknown"
+        elif p[0:1] == "*":
+            vty = p[1:]
+            if vty == "":
+                vty = "unknown"
+        else:
+            pos_params.append(p)
+            if i < len(defs):
+                pos_defs.append(defs[i])
+            else:
+                pos_defs.append("")
+            if i < len(pnames):
+                pos_names.append(pnames[i])
+            else:
+                pos_names.append("")
+        i += 1
+    npos: int = npos_fixed
+    vals: list[int] = []
+    hasv: list[int] = []
+    i = 0
+    while i < len(pos_params):
+        vals.append(-1)
+        hasv.append(0)
+        i += 1
+    # 位置实参：先填满固定位置形参，其余进 *args 打包表。
+    pos: int = 0
+    vlist: int = -1
+    lty: str = "list[" + vty + "]"
+    while pos < len(args):
+        a: Node = args[pos]
+        if pos < npos:
+            pty: str = pos_params[pos]
+            exp_d: str = m.expect
+            m.expect = pty
+            aty: str = expr_type(m, env, a)
+            av: int = gen_expr(m, f, env, a)
+            m.expect = exp_d
+            if aty != pty:
+                av = coerce(m, f, av, aty, pty)
+            vals[pos] = av
+            hasv[pos] = 1
+            pos += 1
+            continue
+        if has_va == 1:
+            exp_v: str = m.expect
+            m.expect = vty
+            aty_v: str = expr_type(m, env, a)
+            av_v: int = gen_expr(m, f, env, a)
+            m.expect = exp_v
+            vlist = pymod_va_arg(m, f, vlist, av_v, aty_v, vty)
+            pos += 1
+            continue
+        unsup(diag + ": too many positional arguments")
+    # 关键字实参：按名字绑到形参；未绑定的进 **kwargs。
+    kwd: int = -1
+    kdty: str = "dict[str, " + kty + "]"
+    j: int = 0
+    while j < len(kw_name):
+        pi: int = -1
+        k2: int = 0
+        while k2 < len(pos_params):
+            if k2 < len(pos_names) and pos_names[k2] == kw_name[j]:
+                pi = k2
+                break
+            k2 += 1
+        if pi >= 0:
+            if hasv[pi] == 1:
+                unsup(diag + ": duplicate argument " + kw_name[j])
+            pty2: str = pos_params[pi]
+            exp_d2: str = m.expect
+            m.expect = pty2
+            aty2: str = expr_type(m, env, kw_node[j])
+            av2: int = gen_expr(m, f, env, kw_node[j])
+            m.expect = exp_d2
+            if aty2 != pty2:
+                av2 = coerce(m, f, av2, aty2, pty2)
+            vals[pi] = av2
+            hasv[pi] = 1
+            j += 1
+            continue
+        if has_kw == 1:
+            if kwd < 0:
+                kwd = pymod_kw_empty(m, f, kdty, kty)
+            kty_a: str = expr_type(m, env, kw_node[j])
+            kv: int = gen_expr(m, f, env, kw_node[j])
+            kv = coerce(m, f, kv, kty_a, kty)
+            kstr: int = e_const_str(m, f, intern_str(m, kw_name[j]))
+            e_call_rt_void(m, f, "pa_dict_set", [kwd, kstr, kv])
+            j += 1
+            continue
+        unsup(diag + ": unknown keyword argument " + kw_name[j])
+    # 缺省按形参序补 const（stage0 bind_args 第二遍），再按源码序输出：
+    # pos -> *args -> kwonly -> **kwargs。
+    argv: list[int] = []
+    i = 0
+    while i < npos:
+        if hasv[i] == 0:
+            if i < len(pos_defs) and pos_defs[i] != "":
+                if pos_defs[i] == "x":
+                    unsup(diag + ": default value not literalizable")
+                vals[i] = pymod_default_emit(m, f, pos_params[i], pos_defs[i])
+            else:
+                unsup(diag + ": argument count mismatch (missing " + pos_names[i] + ")")
+        argv.append(vals[i])
+        i += 1
+    if has_va == 1:
+        if vlist < 0:
+            vlist = pymod_va_empty(m, f, vty)
+        argv.append(vlist)
+    while i < len(pos_params):
+        if hasv[i] == 0:
+            if i < len(pos_defs) and pos_defs[i] != "":
+                if pos_defs[i] == "x":
+                    unsup(diag + ": default value not literalizable")
+                vals[i] = pymod_default_emit(m, f, pos_params[i], pos_defs[i])
+            else:
+                unsup(diag + ": argument count mismatch (missing " + pos_names[i] + ")")
+        argv.append(vals[i])
+        i += 1
+    if has_kw == 1:
+        if kwd < 0:
+            kwd = pymod_kw_empty(m, f, kdty, kty)
+        argv.append(kwd)
+    return argv
+
+
+def pymod_kw_empty(m: IrMod, f: IrFn, kdty: str, kty: str) -> int:
+    # **kwargs 打包字典（无实参也要传空字典；stage0 bind_args 的 kwargs 口径）。
+    d1: int = e_const_int(m, f, 1)
+    d2: int = e_const_int(m, f, 1)
+    d3: int = e_const_int(m, f, own_kind_of(kty))
+    dm1: int = e_const_int(m, f, -1)
+    dm2: int = e_const_int(m, f, -1)
+    d: int = e_call_rt(m, f, "pa_dict_new", kdty, [d1, d2, d3, dm1, dm2])
+    rc_temp_push(m, f, d)
+    return d
 
 
 def rc_method_result(m: IrMod, f: IrFn, v: int, ret: str) -> None:
@@ -913,7 +527,7 @@ def pymodcls_construct(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: s
         unsup("import " + mod + " member " + member + " (模块成员表未建模)")
     if PM_C_BAD[ci] == 1:
         unsup("module class " + mod + "." + member + " (类形态未建模)")
-    if PM_C_EXC[ci] == 1:
+    if PM_C_EXC[ci] == 1 and PM_C_RICH[ci] == 0:
         unsup("module exception class " + mod + "." + member +
               " as value (异常值构造未建模)")
     fty: str = pymodcls_ctor_ty(ci)
@@ -942,8 +556,7 @@ def pymodcls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         unsup("module class " + PM_C_NAME[ci] + " has no method " + attr)
     kind: int = PM_M_KIND[row]
     if kind == 1 or kind == 2:
-        unsup("module class " + PM_C_NAME[ci] + "." + attr +
-              " static/class method call not modeled")
+        return pymodcls_static_call(m, f, env, n, fn0, ci, attr)
     if kind != 0:
         unsup("module class " + PM_C_NAME[ci] + "." + attr + " is not a method")
     ret: str = PM_M_RET[row]
@@ -1030,6 +643,24 @@ def pymodcls_field_set(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     store_field(m, f, fty, base, off, v2, fty)
 
 
+def pymodcls_dyn_get(m: IrMod, f: IrFn, env: Env, n: Node, attr: str) -> int:
+    # 动态属性类实例读运行期 dict（stage0 expr_assign.cpp：静态字段查不到且
+    # 类 needs_dict 时落 AttrGet）。借用返回、静态类型 unknown，不登记临时栈。
+    base: int = gen_expr(m, f, env, n.kids[0])
+    return e_call_rt(m, f, "pa_attr_get", "unknown",
+                     [base, reflect_name_const(m, f, attr), e_const_int(m, f, 0)])
+
+
+def pymodcls_dyn_set(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
+                     attr: str) -> None:
+    # 动态属性类实例写运行期 dict（stage0 expr_assign_target.cpp 的 AttrSet）：
+    # float 先装箱进 unknown，dict 自己 retain 新值。
+    base: int = gen_expr(m, f, env, tg.kids[0])
+    bv: int = coerce(m, f, v, vty, "unknown")
+    e_call_rt_void(m, f, "pa_attr_set",
+                   [base, reflect_name_const(m, f, attr), bv])
+
+
 def pymodcls_attr_ty(ci: int, attr: str) -> str:
     # 属性/字段的静态类型（expr_type 用）：property 优先，其次字段。
     row: int = pymodcls_method_row(ci, attr)
@@ -1041,6 +672,9 @@ def pymodcls_attr_ty(ci: int, attr: str) -> str:
     ft: str = pymodcls_field_ty(ci, attr)
     if ft != "":
         return ft
+    if PM_C_DYN[ci] == 1:
+        # 动态属性类：静态表查不到的名字在运行期 dict 里，静态类型 unknown。
+        return "unknown"
     unsup("module class " + PM_C_NAME[ci] + " has no attribute " + attr)
     return ""
 
@@ -1069,6 +703,21 @@ def pymodcls_dunder_str(m: IrMod, f: IrFn, env: Env, arg: Node, ty: str,
     return pymodcls_dunder_str_v(m, f, recv, ty, dunder)
 
 
+def pymodcls_one_dunder(m: IrMod, f: IrFn, recv: int, ty: str,
+                        dunder: str) -> int:
+    # 模块类的单个 dunder（__str__ / __repr__）：已求值的接收者 + vcall 槽；
+    # 返回新堆串（rc_temp 口径）。-1 = 该类没有这个 dunder（调用方回退）。
+    ci: int = pymodcls_by_ty(ty)
+    if ci < 0:
+        return -1
+    row: int = pymodcls_method_row(ci, dunder)
+    if row < 0 or PM_M_KIND[row] != 0 or PM_M_RET[row] != IR_STR:
+        return -1
+    res: int = e_vcall(m, f, PM_M_SLOT[row], IR_STR, [recv])
+    rc_temp_push(m, f, res)
+    return res
+
+
 def pymodcls_exc_of_node(e: Node) -> str:
     # 模块异常类节点（Attribute mod.Exc）→ IR 里的异常名（类原名）；否则 ""。
     if e.kind != "BIN" or e.head[0:11] != "Attribute(.":
@@ -1077,8 +726,14 @@ def pymodcls_exc_of_node(e: Node) -> str:
     if mod == "":
         return ""
     member: str = e.head[11:len(e.head) - 1]
-    ci: int = pymodcls_exc_lookup(mod, member)
+    # R89：except/raise 的**按名匹配**只看运行期登记的异常名（pa_exc_register
+    # 登记的是类原名），与该异常类是否「富」（有字段/方法）无关。富异常类
+    # （如 urllib.error.URLError(OSError)，带 reason 字段与 __str__）同样按
+    # 名字匹配 —— 此前按「扁平异常」口径过滤，把富模块异常类判成不支持。
+    ci: int = pymodcls_of_attr(mod, member)
     if ci < 0:
+        return ""
+    if PM_C_EXC[ci] != 1 or PM_C_BAD[ci] == 1:
         return ""
     return PM_C_NAME[ci]
 
@@ -1125,6 +780,17 @@ def gen_issubclass(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 2:
         unsup("issubclass argument count")
+    left_type: str = type_name_of_expr(m, env, args[0])
+    right_type: str = type_name_of_expr(m, env, args[1])
+    if args[1].head == "Name(object)":
+        right_type = "object"
+    if left_type != "" and right_type != "":
+        gen_expr(m, f, env, args[0])
+        if args[1].head != "Name(object)":
+            gen_expr(m, f, env, args[1])
+        if left_type == right_type or right_type == "object" or (left_type == "bool" and right_type == "int"):
+            return e_const_bool(m, f, 1)
+        return e_const_bool(m, f, 0)
     k1: str = pymodcls_ref_key(args[0])
     k2: str = pymodcls_ref_key(args[1])
     # R71 B06：用户类对象目标（静态 class / 类对象值）按 MRO 常量折叠。
@@ -1137,6 +803,396 @@ def gen_issubclass(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         c2i: int = cls_find(u2)
         if c1i >= 0 and c2i >= 0:
             return e_const_bool(m, f, mi_mro_has(CLASSES[c1i].mro, c2i))
+    # R89：两边都是异常类值（内建异常名 / 自定义异常类 / 持有类值的变量）→
+    # 运行期按名字判父子（stage0 builtin_reflect.cpp 的 ExcSubclass 分支；
+    # 名字面含 __main__.MyErr 这类限定名，运行期取末段走 pa_exc_register 链）。
+    t1x: str = class_val_ty(m, env, args[0])
+    t2x: str = class_val_ty(m, env, args[1])
+    if t1x[0:5] == "type[" and t2x[0:5] == "type[":
+        n1x: str = t1x[5:len(t1x) - 1]
+        n2x: str = t2x[5:len(t2x) - 1]
+        e1x: int = 0
+        if is_exc_name(n1x) == 1:
+            e1x = 1
+        elif cls_find(n1x) >= 0 and CLASSES[cls_find(n1x)].is_exc == 1:
+            e1x = 1
+        e2x: int = 0
+        if is_exc_name(n2x) == 1:
+            e2x = 1
+        elif cls_find(n2x) >= 0 and CLASSES[cls_find(n2x)].is_exc == 1:
+            e2x = 1
+        if e1x == 1 and e2x == 1:
+            a1x: int = gen_expr(m, f, env, args[0])
+            a2x: int = gen_expr(m, f, env, args[1])
+            return e_call_rt(m, f, "pa_exc_subclass", IR_BOOL, [a1x, a2x])
     if k1 == "" or k2 == "":
         unsup("issubclass 参数未建模（非模块类）")
     return e_const_bool(m, f, pymodcls_issubclass(k1, k2))
+# 只读取安装中受支持的绑定；不把用户输入当库名、路径或汇编操作数。
+# 类型和符号取自声明 AST，CABI_LINKS 则贯穿本次 build 的整个模块闭包。
+# R88：内建白名单只管「stdlib 里的 .cpya」；项目自带的 .cpya 走源文件同目录，
+# 不需要进白名单（C++ load_cpya 也是 source_dir → include_dirs → cwd 顺序）。
+CABI_MODULES: list[str] = ["_curlc", "_tempfilec", "_shutilc", "zlib", "cblas"]
+CABI_LIBS: list[str] = ["curl", "z", "openblas"]
+CABI_GLUE: list[str] = ["curl_glue.c", "tempfile_glue.c", "shutil_glue.c", "gzip_glue.c"]
+CABI_LINKS: list[str] = []
+CABI_ALIASES: list[str] = []
+CABI_NAMES: list[str] = []
+CABI_SIGS: list[str] = []
+CABI_VALUES: list[str] = []
+CABI_VARARGS: list[int] = []
+CABI_PNAMES: list[str] = []
+# R89 scalar/ptr：函数返回 ptr[T] 的 T 文本（sig 首字符 P 时用）。
+CABI_RET_ELEMS: list[str] = []
+CABI_VARS: list[str] = []
+CABI_VAR_POOL: list[str] = []
+CABI_STRUCTS: list[str] = []
+CABI_RETS: list[str] = []
+
+
+def cabi_var_pool() -> list[str]:
+    # extern var 池交给 asm（IR dump 不含该表；与 lower_big_pool 同口径）。
+    return CABI_VAR_POOL
+
+
+def cabi_load_extern(m: IrMod, f: IrFn, enc: str) -> int:
+    # 编码 = "<种类字母>:<C 符号名>"。符号进模块级 extern var 池，
+    # asm 按 kind 选宽度装载（C++ gen_load_extern 同口径）。
+    p: int = enc.find(":")
+    if p <= 0 or p + 1 >= len(enc):
+        unsup("cimport extern var encoding " + enc)
+    kind: str = enc[0:p]
+    sym: str = enc[p + 1:]
+    if sym == "":
+        unsup("cimport extern var symbol")
+    gi: int = -1
+    i: int = 0
+    while i < len(CABI_VAR_POOL):
+        if CABI_VAR_POOL[i] == sym + "|" + kind:
+            gi = i
+            break
+        i += 1
+    if gi < 0:
+        CABI_VAR_POOL.append(sym + "|" + kind)
+        gi = len(CABI_VAR_POOL) - 1
+    if kind[0:1] == "A":
+        # R89 records：T[N] 外部数组变量 = 符号地址（数组名退化），元素类型
+        # 交给 ptr[T] 下标路径；asm 的 load.extern 对 A 码发 leaq 而非装载。
+        ety: str = cabi_elem_view_ir(cabi_array_elem_kind(kind))
+        if ety == "":
+            unsup("cimport extern array " + enc)
+        return fn_def(m, f, "ptr[" + ety + "]", "load.extern v" + str(gi))
+    ty: str = cabi_type(kind)
+    return fn_def(m, f, ty, "load.extern v" + str(gi))
+
+
+def cabi_store_extern(m: IrMod, f: IrFn, enc: str, v: int) -> None:
+    # C 全局变量写回（C++ gen_store_extern 同口径）。
+    p: int = enc.find(":")
+    if p <= 0 or p + 1 >= len(enc):
+        unsup("cimport extern var encoding " + enc)
+    kind: str = enc[0:p]
+    sym: str = enc[p + 1:]
+    gi: int = -1
+    i: int = 0
+    while i < len(CABI_VAR_POOL):
+        if CABI_VAR_POOL[i] == sym + "|" + kind:
+            gi = i
+            break
+        i += 1
+    if gi < 0:
+        CABI_VAR_POOL.append(sym + "|" + kind)
+        gi = len(CABI_VAR_POOL) - 1
+    if kind[0:1] == "A":
+        unsup("assignment to C array variable " + sym)
+    fn_emit(m, f, "store.extern", "store.extern v" + str(gi) + ", " + vs(v))
+
+
+def cabi_kind(n: Node) -> str:
+    if n.head == "Name(bool)":
+        return "B"
+    if n.head == "Name(int)":
+        return "i"
+    if n.head == "Name(int32)":
+        return "d"
+    if n.head == "Name(uint32)":
+        return "u"
+    if n.head == "Name(float32)":
+        return "F"
+    if n.head == "Name(char)" or n.head == "Name(int8)":
+        return "x"
+    if n.head == "Name(i8)":
+        return "x"
+    if n.head == "Name(uchar)" or n.head == "Name(uint8)":
+        return "X"
+    if n.head == "Name(u8)":
+        return "X"
+    if n.head == "Name(short)" or n.head == "Name(int16)":
+        return "h"
+    if n.head == "Name(i16)":
+        return "h"
+    if n.head == "Name(ushort)" or n.head == "Name(uint16)":
+        return "H"
+    if n.head == "Name(u16)":
+        return "H"
+    if n.head == "Name(uint64)" or n.head == "Name(ulong)":
+        return "W"
+    if n.head == "Name(u64)":
+        return "W"
+    if n.head == "Name(int64)" or n.head == "Name(long)":
+        return "i"
+    if n.head == "Name(float)":
+        return "f"
+    if n.head == "Name(str)":
+        return "s"
+    if n.head == "Constant(None)":
+        return "v"
+    if n.head == "Name(ptr)":
+        return "b"
+    if n.head[0:5] == "Name(" and head_args(n.head) in CABI_STRUCTS:
+        # 带字段的 C struct：已布局的按值种类记 "@"（cabi_function 展开成
+        # A<size>.<mask>; 的 SysV 分类码）；复杂布局未登记 -> 调用点拒编。
+        if struct_find(head_args(n.head)) >= 0:
+            return "@"
+        return "?"
+    # Optional[str]：C 侧可空 char*（NULL 原样传；返回时 NULL -> None）。
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        if n.kids[0].head == "Name(Callable)":
+            return cabi_cb_kind(n)
+        if n.kids[0].head == "Name(Optional)" and n.kids[1].head == "Name(str)":
+            return "S"
+        if n.kids[0].head == "Name(ptr)":
+            # ptr[T]：C 侧就是地址（PyAdamas 侧是 Optional[int]）；接 list/bytes
+            # 缓冲区时按调用点实参类型改用 buffer 编组（C++ method_cimport 同口径）。
+            return "b"
+        # 未建模的注解（Callable/回调/结构体按值等）：记成 "?"，
+        # **不在声明期报错**（C++ load_cpya 也是全量解析，只在调用点校验）。
+        # 调用到该函数时按 "?" 拒编（fail-closed，不静默按错 ABI 编组）。
+        return "?"
+    return "?"
+
+
+def cabi_cb_scalar_ok(k: str) -> int:
+    # C++ cimport.cpp callback_kind_ok：回调参数/返回只允许标量与指针。
+    if k == "i" or k == "d" or k == "u" or k == "x" or k == "X":
+        return 1
+    if k == "h" or k == "H" or k == "W" or k == "f" or k == "B" or k == "b":
+        return 1
+    return 0
+
+
+def cabi_cb_kind(n: Node) -> str:
+    # .cpya 的 Callable[[P...], R] 回调参数：编码成
+    #   "C" + 两位参数个数 + 返回码 + 参数码...
+    # 跳板按这份签名把 C 侧两套寄存器搬进 PyAdamas 统一约定。
+    if len(n.kids) != 2:
+        unsup("cimport Callable shape")
+    arg: Node = n.kids[1]
+    if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 2:
+        unsup("cimport Callable needs the form Callable[[param, ...], ret]")
+    plist: Node = arg.kids[0]
+    if plist.kind != "SEQ" or plist.head != "List":
+        unsup("cimport Callable parameter list must be a list")
+    params: list[str] = []
+    ni: int = 0
+    nf: int = 0
+    i: int = 0
+    while i < len(plist.kids):
+        k: str = cabi_kind(plist.kids[i])
+        if cabi_cb_scalar_ok(k) == 0 or k == "v":
+            unsup("cimport callback parameter type not supported")
+        if k == "f":
+            nf += 1
+        else:
+            ni += 1
+        params.append(k)
+        i += 1
+    ret: str = cabi_kind(arg.kids[1])
+    if ret != "v" and cabi_cb_scalar_ok(ret) == 0:
+        unsup("cimport callback return type not supported")
+    if ni > 6 or nf > 8:
+        unsup("cimport callback has too many parameters (no stack-passed callback args)")
+    if len(params) > 99:
+        unsup("cimport callback has too many parameters")
+    ntxt: str = str(len(params))
+    if len(params) < 10:
+        ntxt = "0" + ntxt
+    out: str = "C" + ntxt + ret
+    i = 0
+    while i < len(params):
+        out += params[i]
+        i += 1
+    return out
+
+
+def cabi_sig_chunks(sig: str) -> list[str]:
+    # 外层 ABI 串按实参切分：普通实参是一字符，回调实参是自描述的
+    # "C<两位个数><返回码><参数码...>"（长度 = 4 + 参数个数）。
+    body: str = sig[1:]
+    if len(body) > 0 and body[len(body) - 1] == "V":
+        body = body[0:len(body) - 1]
+    out: list[str] = []
+    i: int = 0
+    while i < len(body):
+        c: str = body[i]
+        if c == "C":
+            if i + 4 > len(body):
+                unsup("cimport callback signature")
+            d1: int = ord(body[i + 1]) - 48
+            d2: int = ord(body[i + 2]) - 48
+            if d1 < 0 or d1 > 9 or d2 < 0 or d2 > 9:
+                unsup("cimport callback signature")
+            n: int = d1 * 10 + d2
+            if n > 99 or i + 4 + n > len(body):
+                unsup("cimport callback signature")
+            out.append(body[i:i + 4 + n])
+            i += 4 + n
+        else:
+            out.append(c)
+            i += 1
+    return out
+
+
+def cabi_cb_arg_ty(k: str) -> str:
+    # stage0 typecheck call_forms.cpp 的 cb_arg_ty：Int32/UInt32/Ptr 都按
+    # 默认 int 检查；只有显式定宽类型与 float/bool 保留类型文本。
+    if k == "f":
+        return IR_FLOAT
+    if k == "B":
+        return IR_BOOL
+    if k == "x":
+        return "i8"
+    if k == "X":
+        return "u8"
+    if k == "h":
+        return "i16"
+    if k == "H":
+        return "u16"
+    if k == "W":
+        return "u64"
+    return IR_INT
+
+
+def cabi_cb_assignable(want: str, got: str) -> int:
+    # 与 stage0 assignable 的回调检查面同口径：unknown/空放行；int 家族按
+    # 无信息损失加宽；Optional[T] 当 T 用（ptr[T] 的 "int | None"）。
+    if got == "unknown" or got == "":
+        return 1
+    if want == got:
+        return 1
+    if want == IR_FLOAT and (got == IR_INT or got == IR_BOOL):
+        return 1
+    if want == IR_INT:
+        if got == IR_BOOL or got == "i8" or got == "i16" or got == "i32":
+            return 1
+        if got == "u8" or got == "u16":
+            return 1
+        # C Ptr 形参在 stage0 回调检查里就是 t_int()；ptr[T] 注解（scalar
+        # 车道的类型文本）与 Optional 指针（int | None）都按地址兼容。
+        if got == "ptr" or got[0:4] == "ptr[":
+            return 1
+    if want == "i32" and (got == "i8" or got == "i16"):
+        return 1
+    if want == "i16" and got == "i8":
+        return 1
+    if want == "u64" and (got == "u8" or got == "u16" or got == "u32"):
+        return 1
+    if want == "u32" and (got == "u8" or got == "u16"):
+        return 1
+    if want == "u16" and got == "u8":
+        return 1
+    if len(got) > 7 and got[len(got) - 7:] == " | None":
+        return cabi_cb_assignable(want, got[0:len(got) - 7])
+    return 0
+
+
+def cabi_cb_check(ch: str, got: str, key: str, argn: int) -> None:
+    # 实参必须是函数值，且形参/返回类型与 .cpya 的回调声明兼容
+    # （C++ typecheck/call_forms.cpp check_cb 同口径）。
+    if got[0:5] != "func(":
+        unsup("cimport " + key + " argument " + str(argn) +
+              ": callback expects a function, got " + got)
+    parts: list[str] = ty_func_parts(got)
+    n: int = (ord(ch[1]) - 48) * 10 + (ord(ch[2]) - 48)
+    if len(parts) != n + 1:
+        unsup("cimport " + key + " argument " + str(argn) +
+              ": callback expects " + str(n) + " parameter(s)")
+    j: int = 0
+    while j < n:
+        want: str = cabi_cb_arg_ty(ch[4 + j])
+        if cabi_cb_assignable(want, parts[j]) == 0:
+            unsup("cimport " + key + " argument " + str(argn) +
+                  " callback parameter " + str(j + 1) + ": expected " + want +
+                  ", got " + parts[j])
+        j += 1
+    if ch[3] != "v":
+        want2: str = cabi_cb_arg_ty(ch[3])
+        if cabi_cb_assignable(want2, parts[n]) == 0:
+            unsup("cimport " + key + " argument " + str(argn) +
+                  " callback returns " + parts[n] + ", expected " + want2)
+
+
+def cabi_const_emit(m: IrMod, f: IrFn, enc: str) -> int:
+    # 常量编码 = "<类型字母>:<族标记><值>"（见 cabi_decls 的常量分支）。
+    p: int = enc.find(":")
+    if p < 0:
+        unsup("cimport constant encoding " + enc)
+    ty: str = enc[0:p]
+    val: str = enc[p + 1:]
+    if ty == "f":
+        return e_const_float(m, f, float(val[1:]))
+    if ty == "s":
+        return e_const_str(m, f, intern_str(m, val[1:]))
+    if ty == "B":
+        return e_const_bool(m, f, 1 if val == "b1" else 0)
+    if val[0:1] == "i":
+        digits: str = val[1:]
+        if digits[0:1] == "-":
+            return e_const_int(m, f, int(digits))
+        if len(digits) > 3 and digits[len(digits) - 3:] == "u64":
+            # 大无符号字面量：parser 的 "...u64" 后缀 -> u64 常量。
+            return e_const_int_ty(m, f, parse_u64_text(digits[0:len(digits) - 3]), "u64")
+        if ty == "W":
+            return e_const_int_ty(m, f, parse_u64_text(digits), "u64")
+        if ty == "x" or ty == "X" or ty == "h" or ty == "H":
+            return e_const_int_ty(m, f, int(digits), cabi_type(ty))
+        return e_const_int(m, f, parse_u64_text(digits))
+    unsup("cimport constant encoding " + enc)
+    return 0
+
+
+def cabi_is_alias(nm: str) -> int:
+    # cimport 的别名（cimport clib as c 里的 c）是模块名，不是值。
+    i: int = 0
+    while i < len(CABI_ALIASES):
+        if CABI_ALIASES[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+
+def cabi_member_ty(row: int) -> str:
+    # cimport 成员的类型：常量按声明类型（# 编码的族标记），
+    # extern var 按声明类型（#V 编码），函数无值类型。
+    sig: str = CABI_SIGS[row]
+    if sig == "#" or sig == "#V":
+        enc: str = CABI_VALUES[row]
+        p: int = enc.find(":")
+        if p <= 0:
+            return IR_INT
+        k: str = enc[0:p]
+        if k[0:1] == "A":
+            ety2: str = cabi_elem_view_ir(cabi_array_elem_kind(k))
+            if ety2 != "":
+                return "ptr[" + ety2 + "]"
+            return IR_INT
+        if k == "f" or k == "F":
+            return IR_FLOAT
+        if k == "W" or k == "x" or k == "X" or k == "h" or k == "H":
+            return cabi_type(k)
+        if k == "B":
+            return IR_BOOL
+        if k == "s":
+            return IR_STR
+        return IR_INT
+    return IR_INT

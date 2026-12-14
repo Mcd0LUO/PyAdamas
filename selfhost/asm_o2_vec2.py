@@ -11,6 +11,7 @@
 # ── R43-SPLIT-HEADER 结束 ──
 
 
+
 # ── 模板 E（R74 M4）：原地 map + 循环不变量下标广播 ──
 # stage0 形态（augassign_subscript_nested 内层 j 循环；外层 i 被常量展开成
 # 常量后折进仿射 off）：while 形状体块恰 17 条
@@ -893,4 +894,3 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 0
     vec_emit_a(st, f, cond_bi, jm, am, n_op, inv_kind, inv_val, inv_mop)
     return 1
-

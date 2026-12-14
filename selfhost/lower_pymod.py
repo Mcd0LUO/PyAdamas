@@ -30,7 +30,6 @@
 #   * 间接调用的堆返回进临时栈（plain pa_rc_temp，与 lower 的 def_heap 同口径）。
 from os.path import exists
 
-
 def pymod_is_module(nm: str) -> int:
     i: int = 0
     while i < len(PYMOD_N):
@@ -75,6 +74,8 @@ def pymod_reset() -> None:
         PY_RES_N.pop()
     # R48 模块类管线（lower_pymodcls.py）的类表/方法表/槽表一并清空。
     pymodcls_reset()
+    pymod_ann_reset()
+    ft_reset()
     while len(PY_FROM_N) > 0:
         PY_FROM_N.pop()
         PY_FROM_MOD.pop()
@@ -214,6 +215,9 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
             other: str = pymod_ann_other_cls(nm)
             if other != "":
                 return other
+            lt: str = pymod_ann_local_ty(nm)
+            if lt != "":
+                return lt
             return "unknown"
         if h[0:9] == "Constant(":
             # R52 cover1：前向引用字符串注解（class 名在函数之后定义时 stage0
@@ -224,6 +228,22 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
         if n.kids[0].kind != "LEAF":
             return "unknown"
         bh: str = n.kids[0].head
+        if bh == "Name(Callable)":
+            # typing.Callable[[A, B], R] -> func(A, B) -> R（stage0 typecheck
+            # 的模块接口文本；functools.cmp_to_key 的返回函数值）。
+            call_args: Node = n.kids[1]
+            if call_args.kind != "SEQ" or call_args.head != "Tuple" or len(call_args.kids) != 2:
+                return "unknown"
+            plist: Node = call_args.kids[0]
+            call_fields: list[str] = []
+            if plist.kind == "SEQ" and plist.head == "List":
+                i0: int = 0
+                while i0 < len(plist.kids):
+                    call_fields.append(pymod_ann_ty(plist.kids[i0], mod))
+                    i0 += 1
+            elif plist.kind == "LEAF" and plist.head == "Constant(Ellipsis)":
+                call_fields.append("*unknown")
+            return ty_func(call_fields, pymod_ann_ty(call_args.kids[1], mod))
         if bh == "Name(list)":
             et: str = pymod_ann_ty(n.kids[1], mod)
             return "list[" + et + "]"
@@ -471,9 +491,16 @@ def pymod_scan_fn(mod: str, n: Node, ret: str) -> None:
                     denc2 = pymod_default_enc(tail_defaults[di])
             defs.append(denc2)
         i += 1
+    # R89：contextlib.contextmanager 的返回类型是**合成包装函数**类型（stage0
+    # typecheck/call_modules_cm.cpp 的 contextmanager_func_type 特判，stdlib 源
+    # 上无返回注解）：(*args: unknown) -> _GeneratorContextManager。登记这个真实
+    # 返回类型，装饰器应用点才能把重绑定后的名字按 *args ABI 调用。
+    fnm: str = head_args(n.head)
+    if ret == "" and mod == "contextlib" and fnm == "contextmanager":
+        ret = "func(*unknown) -> _GeneratorContextManager"
     if ret == "":
         return
-    pymod_add_fn(mod, head_args(n.head), params, defs, pnames, ret)
+    pymod_add_fn(mod, fnm, params, defs, pnames, ret)
 
 
 def pymod_scan_const(mod: str, n: Node) -> None:
@@ -507,6 +534,27 @@ def pymod_const_ty(mod: str, n: Node) -> str:
     e: str = pymod_default_enc(n)
     if e != "" and e != "x":
         return pymod_default_ty(e)
+    # R89：dict 字面量常量（errno.errorcode = {...}）：模块级 dict 的键/值域
+    # 由字面量逐项 join 得出（stage0 typecheck 的 dict 字面量定型同口径）。
+    # 只有「键域与值域都确定」的 dict 才登记为模块常量 —— 键域含 unknown
+    # 时 dict 是待填的洞（stage0 refine_empty_globals），不能当常量导出。
+    if n.kind == "LABELED" and n.head == "Dict":
+        return pymod_dict_const_ty(n)
+    if n.kind == "SEQ" and n.head == "Tuple":
+        # 元组常量（functools.WRAPPER_ASSIGNMENTS/UPDATES）。
+        txt: str = "tuple["
+        i: int = 0
+        while i < len(n.kids):
+            t: str = pymod_literal_elem_ty(n.kids[i])
+            if t == "":
+                return ""
+            if i > 0:
+                txt += ", "
+            txt += t
+            i += 1
+        if len(n.kids) == 0:
+            return "tuple[]"
+        return txt + "]"
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
         key: str = mod + "." + head_args(n.head)
         i: int = 0
@@ -527,7 +575,8 @@ def pymod_const_ty(mod: str, n: Node) -> str:
     return ""
 
 
-def pymod_extract(mod: str, stmts: list[Node]) -> None:
+def pymod_extract(mod: str, stmts: list[Node], srcpath: str) -> None:
+    pymod_ann_scope_push(srcpath, stmts)
     # 先登记类名（注解解析用）与常量字面量默认值表，再提取函数/常量。
     while len(PY_CUR_MOD) > 0:
         PY_CUR_MOD.pop()
@@ -550,11 +599,18 @@ def pymod_extract(mod: str, stmts: list[Node]) -> None:
             rg: list[Node] = maybe_grp(st, "returns:")
             if len(rg) > 0:
                 ret = pymod_ann_ty(rg[0], mod)
+            # R89：contextlib.contextmanager 无返回注解，但 stage0 的
+            # contextmanager_func_type 把装饰后的名字定型为
+            # (*args: unknown) -> _GeneratorContextManager；接口表登记同一类型，
+            # 装饰器应用点与调用点才能按 *args 包装 ABI 降级。
+            if ret == "" and mod == "contextlib" and head_args(st.head) == "contextmanager":
+                ret = "func(*unknown) -> _GeneratorContextManager"
             if ret != "":
                 pymod_scan_fn(mod, st, ret)
         elif st.kind == "LABELED":
             pymod_scan_const(mod, st)
         i += 1
+    pymod_ann_scope_pop()
 
 
 def pymod_ensure(srcpath: str, mod: str) -> int:
@@ -572,7 +628,7 @@ def pymod_ensure(srcpath: str, mod: str) -> int:
     if tree.kind != "SEQ" or tree.head != "Module":
         return 0
     PY_LOADED.append(mod)
-    pymod_extract(mod, tree.kids)
+    pymod_extract(mod, tree.kids, srcpath)
     return 1
 
 
@@ -749,6 +805,9 @@ def pymod_attr_resolve(n: Node) -> int:
     # R60 T-COV B04：itertools 原生成员（rt 直调，lower_itertools）。
     if mod == "itertools" and it_native_member(member) == 1:
         return 5
+    # R89：functools 原生成员（reduce/wraps/partial/lru_cache）。
+    if mod == "functools" and ft_native_member(member) == 1:
+        return 5
     if pymod_fn_row(mod, member) >= 0:
         return 1
     if pymod_const_idx(mod, member) >= 0:
@@ -767,6 +826,19 @@ def pymod_member_ty_text(mod: str, member: str) -> str:
     if ci >= 0:
         return PY_CNST_TY[ci]
     return ""
+
+
+def pymod_special_result(m: IrMod, env: Env, n: Node, mod: str, member: str, ret: str) -> str:
+    # Standard library copy hooks preserve the outer type, not the alias.
+    if mod == "copy" and (member == "copy" or member == "deepcopy") and ret == "unknown":
+        args: list[Node] = maybe_grp(n, "args:")
+        if len(args) == 1 and call_has_keywords(n) == 0:
+            ty: str = expr_type(m, env, args[0])
+            if ty == IR_STR or ty == IR_INT or ty_is_list_ty(ty) == 1:
+                return ty
+            if ty_is_dict_ty(ty) == 1 or ty_is_set_ty(ty) == 1:
+                return ty
+    return ret
 
 
 def pymod_ret_ty_text(mod: str, member: str) -> str:
@@ -835,6 +907,11 @@ def pymod_from_register(mod: str, nm: str) -> None:
     if mod == "itertools" and it_native_member(nm) == 1:
         pymod_from_add(nm, mod, nm, 4, it_glob_ty(nm))
         it_imp_add(nm, nm)
+        return
+    # R89：functools 原生成员从-导入（kind 4，同 itertools 口径）。
+    if mod == "functools" and ft_native_member(nm) == 1:
+        pymod_from_add(nm, mod, nm, 4, ft_glob_ty(nm))
+        ft_imp_add(nm, nm)
         return
     fi: int = pymod_fn_row(mod, nm)
     if fi >= 0:
@@ -1050,146 +1127,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
     v: int = pymod_call_value(m, f, callee, argv, ret)
     if ret != IR_NONE and is_heap(ret) == 1:
         rc_temp_push(m, f, v)
+    specific: str = pymod_special_result(m, env, n, mod, member, ret)
+    if specific != ret:
+        return coerce(m, f, v, ret, specific)
     return v
-
-def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: int) -> int:
-    # from-import 函数绑定调用：callee = 模块级绑定槽（import 语句处已初始化为
-    # 模块函数的 extern 全局值），其余实参绑定/默认值补全与 pymod_call 同口径。
-    nm: str = PY_FROM_N[fr]
-    gi: int = gfind(m, nm)
-    if gi < 0:
-        # R66 B03：函数内 from-import 绑定在局部槽（-slot-2 编码交给 pymod_call）。
-        si: int = fn_slot_find(f, nm)
-        if si < 0:
-            unsup("from-import " + nm + " (绑定全局缺失)")
-        return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], -si - 2)
-    return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], gi)
-
-
-# ── 状态表（仅本段使用；每次 lower_module_ir 开头 pymod_reset）──────────
-# 模块表：src/driver/modules.cpp 的 ModuleKind::Python 条目机械副本。
-PYMOD_N: list[str] = [
-    "__future__",
-    "abc",
-    "argparse",
-    "base64",
-    "binascii",
-    "bisect",
-    "codecs",
-    "calendar",
-    "configparser",
-    "difflib",
-    "contextlib",
-    "csv",
-    "copy",
-    "dataclasses",
-    "decimal",
-    "fnmatch",
-    "enum",
-    "errno",
-    "fractions",
-    "glob",
-    "gzip",
-    "_gzipio",
-    "getpass",
-    "hashlib",
-    "heapq",
-    "hmac",
-    "linalg",
-    "logging",
-    "queue",
-    "shutil",
-    "platform",
-    "pprint",
-    "secrets",
-    "shlex",
-    "stat",
-    "statistics",
-    "struct",
-    "string",
-    "tarfile",
-    "tempfile",
-    "textwrap",
-    "traceback",
-    "typing",
-    "weakref",
-    "threading",
-    "uuid",
-    "zipfile",
-    "zlib",
-    "urllib",
-    "urllib.error",
-    "urllib.parse",
-    "urllib.request",
-    "collections.abc",
-    "io",
-    # R60 T-COV B04：itertools 是 NativePython（原生成员见 lower_itertools.py）。
-    "itertools",
-]
-PYMOD_S: list[str] = [
-    "__future__.py",
-    "abc.py",
-    "argparse.py",
-    "base64.py",
-    "binascii.py",
-    "bisect.py",
-    "codecs.py",
-    "calendar.py",
-    "configparser.py",
-    "difflib.py",
-    "contextlib.py",
-    "csv.py",
-    "copy.py",
-    "dataclasses.py",
-    "decimal.py",
-    "fnmatch.py",
-    "enum.py",
-    "errno.py",
-    "fractions.py",
-    "glob.py",
-    "gzip.py",
-    "_gzipio.py",
-    "getpass.py",
-    "hashlib.py",
-    "heapq.py",
-    "hmac.py",
-    "linalg.py",
-    "logging.py",
-    "queue.py",
-    "shutil.py",
-    "platform.py",
-    "pprint.py",
-    "secrets.py",
-    "shlex.py",
-    "stat.py",
-    "statistics.py",
-    "struct.py",
-    "string.py",
-    "tarfile.py",
-    "tempfile.py",
-    "textwrap.py",
-    "traceback.py",
-    "typing.py",
-    "weakref.py",
-    "threading.py",
-    "uuid.py",
-    "zipfile.py",
-    "zlib.py",
-    "urllib/__init__.py",
-    "urllib/error.py",
-    "urllib/parse.py",
-    "urllib/request.py",
-    "collections/abc.py",
-    "io.py",
-    "itertools.py",
-]
-PY_ALIAS_N: list[str] = []
-PY_ALIAS_M: list[str] = []
-PY_ITEM_N: list[str] = []
-PY_ITEM_B: list[str] = []
-PY_IMPORT_POOL: list[str] = []
-PY_LOADED: list[str] = []
-PY_ROOTS: list[str] = []
-PY_RES_M: list[str] = []
-PY_RES_N: list[str] = []
-PY_FN_KEY: list[str] = []

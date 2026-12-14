@@ -100,6 +100,7 @@ GROUPS = collections.OrderedDict([
               # R68 T-COV B05：多继承基类解析/MRO/布局基类/字段前缀/vtable 合并
               #（自 lower_expr 切出 dataclass 展开段保行限；放在 lower_expr 之前）。
               "lower_inherit.py",
+              "lower_enum.py",
               "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py",
               # R74 模块链：big/通用 compare/contains/truth/boolop/ifexp 从 lower_op
               # 尾段切出（tuple in / isinstance set 后触发行限）。

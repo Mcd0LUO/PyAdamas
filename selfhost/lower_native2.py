@@ -316,7 +316,7 @@ def pymod_fn_value(m: IrMod, f: IrFn, mod: str, member: str) -> int:
 #   %v = call.rt pa_exc_info() ; tuple[type[Exception], unknown, unknown]
 #   _ = call.rt pa_rc_temp(%v)
 # 即堆返回 +1 进临时栈，写槽按 retain（rc_temp_push_borrowed 口径）。
-EXC_INFO_TY: str = "tuple[type[Exception], unknown, unknown]"
+EXC_INFO_TY: str = "tuple[type[Exception], Exception, unknown]"
 
 
 def exc_info_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -327,21 +327,380 @@ def exc_info_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 
+# ── R86：random 的 rng 首参 / 特化返回成员（stage0 lower/module/import_native.cpp）──
+# 这六个成员的 rt 签名带 rng 首参 0（lower_random_extra 手工装配）或结果类型按实参
+# 特化（FuncInfo 表达不了），不能进 MOD_FUNCS 表：在 mod_call_special 手工发射。
+RND_EXTRA: list[str] = ["choice", "gauss", "expovariate", "triangular", "sample", "choices"]
+
+
+# R87：random 模块里「rng 首参」成员的 from-import 绑定表。
+# 这些成员不在 MOD_FUNCS（rt 签名带 rng 首参 0，装配在 mod_call_special），
+# 但 from-import 必须能拿到全局类型文本并登记别名，否则
+# `from random import getrandbits` 直接被 from-import 门禁拒掉。
+# 行格式：成员|全局类型文本
+RND_IMP: list[str] = [
+    "getrandbits|func(int) -> int",
+    "randrange|func(*int) -> int",
+]
+
+
+def rnd_imp_row(member: str) -> str:
+    i: int = 0
+    while i < len(RND_IMP):
+        p: list[str] = mod_row_parts(RND_IMP[i])
+        if p[0] == member:
+            return RND_IMP[i]
+        i += 1
+    return ""
+
+
+def rnd_extra_member(member: str) -> int:
+    i: int = 0
+    while i < len(RND_EXTRA):
+        if RND_EXTRA[i] == member:
+            return 1
+        i += 1
+    return 0
+
+
+def rnd_elem_ty(m: IrMod, env: Env, n: Node) -> str:
+    # 序列元素类型（choice 的返回类型 / sample/choices 的列表元素）：str 是 str，
+    # 容器走 seq_elem_ty_l；异构 tuple 等未建模形态返回空串（调用点 fail-closed）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) == 0:
+        return ""
+    return seq_elem_ty_l(expr_type(m, env, args[0]))
+
+
+def rnd_seq(m: IrMod, f: IrFn, env: Env, an: Node) -> int:
+    # 序列实参：str 先 pa_str_to_list 转 list[str]（stage0 StrToList 口径），
+    # 结果进临时栈；list 原样传（借用）。
+    aty: str = expr_type(m, env, an)
+    sv: int = gen_expr(m, f, env, an)
+    if aty == IR_STR:
+        lv: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [sv])
+        rc_temp_push(m, f, lv)
+        return lv
+    return sv
+
+
+def rnd_choice_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    ar: list[Node] = maybe_grp(n, "args:")
+    if len(ar) != 1 or call_has_keywords(n) == 1:
+        unsup("random.choice() expects 1 positional argument")
+    et: str = rnd_elem_ty(m, env, n)
+    if et == "":
+        unsup("random.choice() 序列元素类型未建模")
+    seq: int = rnd_seq(m, f, env, ar[0])
+    v: int = e_call_rt(m, f, "pa_random_gchoice", et, [seq])
+    # 运行期返回借用元素；堆元素补引用进临时栈（stage0 rc_inc + push_temp）。
+    if is_heap(et) == 1:
+        rc_inc(m, f, v)
+        rc_temp_push_borrowed(m, f, v)
+    return v
+
+
+def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
+    # sample(seq, k) / choices(seq, k=1)：k 先求值，再求序列，最后发 rng 首参 0
+    #（stage0 lower_random_extra 的求值序）。
+    ar: list[Node] = maybe_grp(n, "args:")
+    want: int = 2
+    if member == "choices":
+        want = 1
+    if len(ar) != want:
+        unsup("random." + member + "() 位置实参数")
+    kv: int = e_const_int(m, f, 1)
+    if member == "sample":
+        kty: str = expr_type(m, env, ar[1])
+        kv = coerce(m, f, gen_expr(m, f, env, ar[1]), kty, IR_INT)
+    else:
+        j: int = 0
+        while j < len(n.groups):
+            lab: str = n.groups[j].label
+            if lab[0:8] == "keyword ":
+                kname: str = lab[8:len(lab) - 1]
+                if kname != "k":
+                    unsup("random.choices() only takes the k= keyword")
+                kn: Node = n.groups[j].kids[0]
+                kwty: str = expr_type(m, env, kn)
+                kv = coerce(m, f, gen_expr(m, f, env, kn), kwty, IR_INT)
+            j += 1
+    et: str = rnd_elem_ty(m, env, n)
+    if et == "":
+        et = "unknown"
+    seq: int = rnd_seq(m, f, env, ar[0])
+    sym: str = "pa_random_sample"
+    if member == "choices":
+        sym = "pa_random_choices"
+    rv: int = e_call_rt(m, f, sym, "list[" + et + "]",
+                        [e_const_int(m, f, 0), seq, kv])
+    rc_temp_push(m, f, rv)
+    return rv
+
+
+def rnd_float_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
+    # gauss(mu, sigma) / expovariate(lambd) / triangular(low, high[, mode])：
+    # 实参按 float coerce，triangular 缺 mode 时取 (low + high) / 2（stage0 同形）。
+    if call_has_keywords(n) == 1:
+        unsup("random." + member + "() does not take keyword arguments")
+    ar: list[Node] = maybe_grp(n, "args:")
+    lo: int = 1
+    hi: int = 1
+    if member == "gauss":
+        lo = 2
+        hi = 2
+    elif member == "triangular":
+        lo = 2
+        hi = 3
+    if len(ar) < lo or len(ar) > hi:
+        unsup("random." + member + "() 实参数")
+    vals: list[int] = []
+    i: int = 0
+    while i < len(ar):
+        vals.append(coerce(m, f, gen_expr(m, f, env, ar[i]),
+                           expr_type(m, env, ar[i]), IR_FLOAT))
+        i += 1
+    if member == "triangular" and len(vals) == 2:
+        sm: int = e_bin_ty(m, f, "add", IR_FLOAT, vals[0], vals[1])
+        md: int = e_bin_ty(m, f, "div", IR_FLOAT, sm,
+                           e_const_float(m, f, 2.0))
+        vals.append(md)
+    sym: str = "pa_random_gauss"
+    if member == "expovariate":
+        sym = "pa_random_expovariate"
+    elif member == "triangular":
+        sym = "pa_random_triangular"
+    va: list[int] = [e_const_int(m, f, 0)]
+    i = 0
+    while i < len(vals):
+        va.append(vals[i])
+        i += 1
+    return e_call_rt(m, f, sym, IR_FLOAT, va)
+
+
+# ── R87：time.strftime / time.mktime 的手工实参装配 ─────────────────────
+# stage0 对照：src/lower/module/import_native.cpp 的 time.strftime 分支 ——
+#   time.strftime(fmt[, t])：fmt 必须 str；t 可省（省 = 0，运行期取当前本地
+#   时间），给了必须是 9 元组/9 元列表/struct_time（运行期是 list 形态）。
+#   time.mktime(t)：t 是 9 元组/9 元列表（运行期 list 形态）。
+# 两者都把 list 指针直接传给 runtime（pa_time_strftime / pa_time_mktime），
+# 不做元素拷贝 —— stage0 同口径。
+def time_tm_arg(m: IrMod, f: IrFn, env: Env, an: Node, who: str) -> int:
+    # 9 元组/9 元列表实参 → 运行期 list 指针（borrowed，不进临时栈）。
+    aty: str = expr_type(m, env, an)
+    av: int = gen_expr(m, f, env, an)
+    if aty == IR_STRUCT_TIME:
+        return av
+    if ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
+        return av
+    unsup(who + " second argument must be a struct_time tuple")
+    return -1
+
+
+def time_strftime_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # time.strftime(fmt[, t]) → call.rt pa_time_strftime(fmt, t)（t 缺省 = 0）。
+    if call_has_keywords(n) == 1:
+        unsup("time.strftime() does not take keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 2:
+        unsup("time.strftime() takes 1 or 2 arguments")
+    fty: str = expr_type(m, env, args[0])
+    fv: int = gen_expr(m, f, env, args[0])
+    fv = mod_coerce_raw(m, f, fv, fty, IR_STR)
+    tm: int = e_const_int(m, f, 0)
+    if len(args) == 2:
+        tm = time_tm_arg(m, f, env, args[1], "time.strftime()")
+    sv: int = e_call_rt(m, f, "pa_time_strftime", IR_STR, [fv, tm])
+    rc_temp_push_borrowed(m, f, sv)
+    return sv
+
+
+def time_mktime_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # time.mktime(t) → call.rt pa_time_mktime(t)（t 是 9 元组/9 元列表）。
+    if call_has_keywords(n) == 1:
+        unsup("time.mktime() does not take keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("time.mktime() takes exactly 1 argument")
+    tm: int = time_tm_arg(m, f, env, args[0], "time.mktime()")
+    return e_call_rt(m, f, "pa_time_mktime", IR_FLOAT, [tm])
+
+
 def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
     # 非表成员的调用结果静态类型（expr_type 的 mod_resolve_attr==1 分支用）。
     # R78：sys.exc_info() 的返回类型含 ClassObj，只能在这里给出（stage0
     # typecheck/builtin_sigs.cpp 的 sys 分支同文本）。
     if mod == "sys" and member == "exc_info":
         return EXC_INFO_TY
+    # R87：random 的 rng 首参成员（getrandbits/randrange）返回 int。
+    if mod == "random" and rnd_imp_row(member) != "":
+        return IR_INT
     if mod == "operator":
+        if member == "abs":
+            args1: list[Node] = maybe_grp(n, "args:")
+            if len(args1) != 1:
+                unsup("operator.abs() expects 1 argument")
+            aty1: str = expr_type(m, env, args1[0])
+            if aty1 == "complex":
+                return IR_FLOAT
+            dr1: str = dunder_unary_ret("__abs__", aty1)
+            if dr1 != "":
+                return dr1
+            return aty1
+        if member == "truth" or member == "not_":
+            return IR_BOOL
+        if operator_unary(member) != "":
+            return expr_type(m, env, operator_unary_node(n, operator_unary(member)))
         if member == "index" or member == "length_hint":
             return IR_INT
         if member == "setitem" or member == "delitem":
             return IR_NONE
+        if op_bin_tok_of(member) != "":
+            return expr_type(m, env, op_bin_node(n, member, op_bin_tok_of(member)))
+        if op_cmp_label_of(member) != "":
+            return IR_BOOL
+        if member == "is_" or member == "is_not":
+            return IR_BOOL
+        if member == "contains":
+            return IR_BOOL
+        if member == "getitem":
+            return expr_type(m, env, op_getitem_node(n))
+        if member == "itemgetter":
+            args0: list[Node] = maybe_grp(n, "args:")
+            if len(args0) < 1:
+                unsup("operator.itemgetter() expects at least 1 argument")
+            if len(args0) > 1:
+                return "func(unknown) -> tuple[unknown, ...]"
+            return "func(unknown) -> unknown"
     # R74 模块链：random 的 rng 首参成员（类型信息在 mod_call_special 发射）。
     if mod == "random" and (member == "getrandbits" or member == "randrange"):
         return IR_INT
+    # R86：random 的 rng 首参 / 特化返回成员。
+    if mod == "random" and rnd_extra_member(member) == 1:
+        if member == "gauss" or member == "expovariate" or member == "triangular":
+            return IR_FLOAT
+        et: str = rnd_elem_ty(m, env, n)
+        if member == "choice":
+            if et == "":
+                unsup("random.choice() 序列元素类型未建模")
+            return et
+        if et == "":
+            et = "unknown"
+        return "list[" + et + "]"
     return ""
+
+
+# ── R87：random.Random 实例方法（stage0 lower/method/method_misc.cpp 的
+# lower_method_random）────────────────────────────────────────────────────
+# 关键口径（与模块级 random.* 完全不同）：
+#   * 接收者是**实例**（rc 堆里的 PyAdamasRandom*），不是全局 rng；
+#     模块级 random.* 才走 pa_random_g*（全局 rng）。
+#   * 方法表来自 stdlib/sigs/random.pysig 的 `class Random`（C++ 侧
+#     nativesig::class_info），这里按同一张表手工发射 rt 直调。
+#   * seed() 的缺省是 INT64_MIN 哨兵（按时间/系统熵重置）；给了实参时
+#     哨兵 const 仍先发（stage0 const_int 在前、实参覆盖，实参前那条
+#     const 是死指令 —— IR 里必须保留才能逐字节对齐）。
+#   * choice(seq) 的返回类型按实参特化（列表元素类型 / str / tuple join）；
+#     str 实参先 pa_str_to_list 转 list[str]（stage0 StrToList 口径）。
+RND_SENTINEL: int = INT64_MIN_V
+
+
+def rnd_recv(m: IrMod, f: IrFn, env: Env, fn0: Node) -> int:
+    # 接收者值（random.Random 实例指针）。
+    return gen_expr(m, f, env, fn0.kids[0])
+
+
+def rnd_meth_ret_ty(m: IrMod, env: Env, n: Node, attr: str) -> str:
+    # random.Random 实例方法的静态返回类型（stage0 typecheck 的
+    # method_call_native_ 的 Random 分支：@ret_specialized 的 choice 按
+    # 实参特化，其余取 .pysig 声明的返回类型）。
+    if attr == "random":
+        return IR_FLOAT
+    if attr == "randint":
+        return IR_INT
+    if attr == "uniform":
+        return IR_FLOAT
+    if attr == "seed":
+        return IR_NONE
+    if attr == "shuffle":
+        return IR_NONE
+    if attr == "choice":
+        args: list[Node] = maybe_grp(n, "args:")
+        if len(args) == 0:
+            return "unknown"
+        return seq_elem_ty_l(expr_type(m, env, args[0]))
+    return ""
+
+
+def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    # random.Random 实例方法降级（rt 直调；接收者 = 实例）。
+    if call_has_keywords(n) == 1:
+        unsup("random.Random." + attr + "() does not take keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if attr == "random":
+        if len(args) != 0:
+            unsup("random() takes no arguments")
+        recv: int = rnd_recv(m, f, env, fn0)
+        return e_call_rt(m, f, "pa_random_next", IR_FLOAT, [recv])
+    if attr == "seed":
+        if len(args) > 1:
+            unsup("seed() takes at most one argument")
+        recv2: int = rnd_recv(m, f, env, fn0)
+        # stage0：哨兵 const 先发；给了实参时实参值覆盖它（哨兵那条成死指令）。
+        sv: int = e_const_int(m, f, RND_SENTINEL)
+        if len(args) == 1:
+            saty: str = expr_type(m, env, args[0])
+            sv = coerce(m, f, gen_expr(m, f, env, args[0]), saty, IR_INT)
+        e_call_rt_void(m, f, "pa_random_seed", [recv2, sv])
+        return e_const_none(m, f)
+    if attr == "randint":
+        if len(args) != 2:
+            unsup("randint() takes exactly two arguments")
+        recv3: int = rnd_recv(m, f, env, fn0)
+        a3: int = coerce(m, f, gen_expr(m, f, env, args[0]),
+                         expr_type(m, env, args[0]), IR_INT)
+        b3: int = coerce(m, f, gen_expr(m, f, env, args[1]),
+                         expr_type(m, env, args[1]), IR_INT)
+        return e_call_rt(m, f, "pa_random_randint", IR_INT, [recv3, a3, b3])
+    if attr == "uniform":
+        if len(args) != 2:
+            unsup("uniform() takes exactly two arguments")
+        recv4: int = rnd_recv(m, f, env, fn0)
+        a4: int = coerce(m, f, gen_expr(m, f, env, args[0]),
+                         expr_type(m, env, args[0]), IR_FLOAT)
+        b4: int = coerce(m, f, gen_expr(m, f, env, args[1]),
+                         expr_type(m, env, args[1]), IR_FLOAT)
+        return e_call_rt(m, f, "pa_random_uniform", IR_FLOAT, [recv4, a4, b4])
+    if attr == "choice":
+        if len(args) != 1:
+            unsup("choice() takes exactly one argument")
+        recv5: int = rnd_recv(m, f, env, fn0)
+        ety: str = expr_type(m, env, args[0])
+        elem: str = seq_elem_ty_l(ety)
+        if elem == "":
+            elem = "unknown"
+        seqv: int = gen_expr(m, f, env, args[0])
+        if ety == IR_STR:
+            lv: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [seqv])
+            rc_temp_push_borrowed(m, f, lv)
+            seqv = lv
+            elem = IR_STR
+        v5: int = e_call_rt(m, f, "pa_random_choice", elem, [recv5, seqv])
+        # 运行期返回借用元素；堆元素补引用进临时栈（stage0 rc_inc + push_temp）。
+        if is_heap(elem) == 1:
+            rc_inc(m, f, v5)
+            rc_temp_push_borrowed(m, f, v5)
+        return v5
+    if attr == "shuffle":
+        if len(args) != 1:
+            unsup("shuffle() takes exactly one argument")
+        recv6: int = rnd_recv(m, f, env, fn0)
+        sty: str = expr_type(m, env, args[0])
+        sv6: int = gen_expr(m, f, env, args[0])
+        e_call_rt_void(m, f, "pa_random_shuffle", [recv6, sv6])
+        return e_const_none(m, f)
+    unsup("random.Random method '" + attr + "' is not supported")
+    return -1
 
 
 def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
@@ -349,7 +708,17 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
     # R78：sys.exc_info()（P4 块3；stage0 import.cpp native_fn → RtFn::ExcInfo）。
     if mod == "sys" and member == "exc_info":
         return exc_info_call(m, f, env, n)
+    # R87：time.strftime / time.mktime 的第二实参是 9 元组/9 元列表，
+    # stage0 lower/module/import_native.cpp 手工装配（声明只负责类型检查放行）。
+    if mod == "time" and member == "strftime":
+        return time_strftime_call(m, f, env, n)
+    if mod == "time" and member == "mktime":
+        return time_mktime_call(m, f, env, n)
     if mod == "operator":
+        if member == "abs":
+            return op_abs_call(m, f, env, n)
+        if operator_unary(member) != "":
+            return gen_expr(m, f, env, operator_unary_node(n, operator_unary(member)))
         if member == "index":
             return op_index_call(m, f, env, n)
         if member == "length_hint":
@@ -358,6 +727,21 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
             return op_setitem_call(m, f, env, n, 1)
         if member == "delitem":
             return op_setitem_call(m, f, env, n, 0)
+        if op_bin_tok_of(member) != "":
+            return gen_expr(m, f, env, op_bin_node(n, member, op_bin_tok_of(member)))
+        if op_cmp_label_of(member) != "":
+            return gen_expr(m, f, env, op_cmp_node(n, member, op_cmp_label_of(member)))
+        if member == "is_" or member == "is_not":
+            lab0: str = "is"
+            if member == "is_not":
+                lab0 = "is not"
+            return gen_expr(m, f, env, op_cmp_node(n, member, lab0))
+        if member == "contains":
+            return op_contains_call(m, f, env, n)
+        if member == "getitem":
+            return op_getitem_call(m, f, env, n)
+        if member == "itemgetter":
+            return op_itemgetter_call(m, f, env, n)
     if mod == "os" and member == "makedirs":
         return os_makedirs_call(m, f, env, n)
     if mod == "random" and member == "getrandbits":
@@ -392,4 +776,322 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
                              expr_type(m, env, ar2[2]), IR_INT)
         return e_call_rt(m, f, "pa_random_randrange", IR_INT,
                          [e_const_int(m, f, 0), a0, b0, st0])
+    # R86：choice/sample/choices/gauss/expovariate/triangular（见本段首注释）。
+    if mod == "random" and rnd_extra_member(member) == 1:
+        if member == "choice":
+            return rnd_choice_call(m, f, env, n)
+        if member == "sample" or member == "choices":
+            return rnd_sample_call(m, f, env, n, member)
+        return rnd_float_call(m, f, env, n, member)
+    # R86：shuffle(x: list[object]) —— stage0 bind_args 对 list[T] → list[object]
+    # 不转换（运行期只吃列表指针）；通用表 coerce 会误判，这里原样发射。
+    if mod == "random" and member == "shuffle":
+        ar: list[Node] = maybe_grp(n, "args:")
+        if len(ar) != 1 or call_has_keywords(n) == 1:
+            unsup("random.shuffle() takes exactly one argument")
+        sty: str = expr_type(m, env, ar[0])
+        if sty != "unknown" and sty[0:5] != "list[":
+            unsup("native 调用实参类型 " + sty + " -> list[object]")
+        sv: int = gen_expr(m, f, env, ar[0])
+        e_call_rt_void(m, f, "pa_random_gshuffle", [sv])
+        return e_const_none(m, f)
     return -1
+
+
+# Reuse the ordinary unary lowering so registered dunders and primitive numeric
+# conversions have the same calling convention for both spellings.
+def operator_unary(member: str) -> str:
+    if member == "neg":
+        return "-"
+    if member == "pos":
+        return "+"
+    if member == "inv" or member == "invert":
+        return "~"
+    if member == "not_":
+        return "not"
+    if member == "abs" or member == "truth":
+        return member
+    return ""
+
+
+def operator_unary_node(n: Node, op: str) -> Node:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1 or call_has_keywords(n) == 1:
+        unsup("operator unary arguments")
+    if op == "abs" or op == "truth":
+        out: Node = new_node("CALL", "Call")
+        out.line = n.line
+        nm: str = "abs" if op == "abs" else "bool"
+        one_group(out, "func:", new_node("LEAF", "Name(" + nm + ")"))
+        one_group(out, "args:", args[0])
+        return out
+    un: Node = new_node("BIN", "UnaryOp(" + op + ")")
+    un.line = n.line
+    un.kids.append(args[0])
+    return un
+
+
+# ── R89：operator 模块通用成员（stage0 lower_operator / operator_call）──
+# 二元/比较成员按 stage0 的 kBin/kCmp 表**变换成普通 AST 节点**后复用既有降级
+# （实参求值顺序与函数调用一致：左实参先求值）；contains 的容器在前、getitem 的
+# base 在前，各自走专路径；itemgetter 按 stage0 build_itemgetter 合成闭包
+# （env cell 存 int 键，getter 内 index.get(obj, key)）。
+def op_bin_tok_of(member: str) -> str:
+    if member == "add":
+        return "+"
+    if member == "sub":
+        return "-"
+    if member == "mul":
+        return "*"
+    if member == "truediv":
+        return "/"
+    if member == "floordiv":
+        return "//"
+    if member == "mod":
+        return "%"
+    if member == "pow":
+        return "**"
+    if member == "and_":
+        return "&"
+    if member == "or_":
+        return "|"
+    if member == "xor":
+        return "^"
+    if member == "lshift":
+        return "<<"
+    if member == "rshift":
+        return ">>"
+    if member == "concat":
+        return "+"
+    return ""
+
+
+def op_cmp_label_of(member: str) -> str:
+    if member == "eq":
+        return "=="
+    if member == "ne":
+        return "!="
+    if member == "lt":
+        return "<"
+    if member == "le":
+        return "<="
+    if member == "gt":
+        return ">"
+    if member == "ge":
+        return ">="
+    return ""
+
+
+def operator_special_member(nm: str) -> int:
+    if operator_unary(nm) != "":
+        return 1
+    if op_bin_tok_of(nm) != "":
+        return 1
+    if op_cmp_label_of(nm) != "":
+        return 1
+    if nm == "is_" or nm == "is_not":
+        return 1
+    if nm == "index" or nm == "length_hint":
+        return 1
+    if nm == "setitem" or nm == "delitem":
+        return 1
+    if nm == "contains" or nm == "getitem":
+        return 1
+    if nm == "itemgetter":
+        return 1
+    return 0
+
+
+def op_import_ty(member: str) -> str:
+    # from-import 绑定名的全局类型文本（stage0 builtin_sigs.cpp operator 分支）。
+    if op_bin_tok_of(member) != "":
+        return "func(unknown, unknown) -> unknown"
+    if op_cmp_label_of(member) != "":
+        return "func(unknown, unknown) -> bool"
+    if member == "is_" or member == "is_not":
+        return "func(unknown, unknown) -> bool"
+    if member == "truth" or member == "not_":
+        return "func(unknown) -> bool"
+    if operator_unary(member) != "":
+        return "func(unknown) -> unknown"
+    if member == "index":
+        return "func(unknown) -> int"
+    if member == "length_hint":
+        return "func(unknown, int=?) -> int"
+    if member == "setitem":
+        return "func(unknown, unknown, unknown) -> None"
+    if member == "delitem":
+        return "func(unknown, unknown) -> None"
+    if member == "contains" or member == "getitem":
+        return "func(unknown, unknown) -> unknown"
+    if member == "itemgetter":
+        return "func(*unknown) -> unknown"
+    return ""
+
+
+def op_scan_import(st: Node, i: int, name: str) -> int:
+    # from operator import <member>：登记全局类型 + 调用点别名（无 IR）。
+    ty: str = op_import_ty(name)
+    if ty == "":
+        return 0
+    bind: str = name
+    if i < len(st.imp_names):
+        bind = st.imp_names[i]
+    mod_glob_add(bind, ty)
+    if mod_imp_fn_find(bind) == 0:
+        MOD_IMP_FN_N.append(bind)
+        MOD_IMP_FN_M.append("operator")
+        MOD_IMP_FN_F.append(name)
+    return 1
+
+
+def op_args(n: Node, member: str, cnt: int) -> list[Node]:
+    if call_has_keywords(n) == 1:
+        unsup("operator." + member + "() does not take keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != cnt:
+        unsup("operator." + member + "() expects " + str(cnt) + " arguments")
+    return args
+
+
+def op_bin_node(n: Node, member: str, tok: str) -> Node:
+    args: list[Node] = op_args(n, member, 2)
+    out: Node = new_node("BIN", "BinOp(" + tok + ")")
+    out.line = n.line
+    out.kids.append(args[0])
+    out.kids.append(args[1])
+    return out
+
+
+def op_cmp_node(n: Node, member: str, label: str) -> Node:
+    args: list[Node] = op_args(n, member, 2)
+    out: Node = new_node("CMP", "Compare")
+    out.line = n.line
+    out.kids.append(args[0])
+    out.kids.append(args[1])
+    out.labels.append(label)
+    return out
+
+
+def op_getitem_node(n: Node) -> Node:
+    args: list[Node] = op_args(n, "getitem", 2)
+    out: Node = new_node("BIN", "Subscript")
+    out.line = n.line
+    out.kids.append(args[0])
+    out.kids.append(args[1])
+    return out
+
+
+def op_getitem_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    return gen_expr(m, f, env, op_getitem_node(n))
+
+
+def op_contains_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # operator.contains(cont, item)：实参求值顺序 = 容器先于元素（函数调用口径）。
+    args: list[Node] = op_args(n, "contains", 2)
+    ct: str = expr_type(m, env, args[0])
+    cv: int = gen_expr(m, f, env, args[0])
+    it: str = expr_type(m, env, args[1])
+    iv: int = gen_expr(m, f, env, args[1])
+    return contains_emit(m, f, it, ct, iv, cv, "in")
+
+
+def op_abs_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower_operator 的 abs 分支（不能改写成对名字 abs 的调用：from-import
+    # 绑定的 abs 正是本函数，否则会自递归）。
+    args: list[Node] = op_args(n, "abs", 1)
+    aty: str = expr_type(m, env, args[0])
+    if aty == "complex":
+        return e_call_rt(m, f, "pa_complex_abs", IR_FLOAT, [gen_expr(m, f, env, args[0])])
+    dv: int = gen_dunder_unary_named(m, f, env, args[0], aty, "__abs__")
+    if dv >= 0:
+        return dv
+    av: int = gen_expr(m, f, env, args[0])
+    if aty == IR_FLOAT:
+        return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av])
+    if aty == "big":
+        rv: int = e_call_rt(m, f, "pa_big_abs", "big", [av])
+        rc_temp_push(m, f, rv)
+        return rv
+    if aty != IR_INT and aty != IR_BOOL:
+        unsup("operator.abs() on " + aty)
+    return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av])
+
+
+def op_itemgetter_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 build_itemgetter：合成 getter 函数 + pa_closure_new，键存 env cell。
+    if call_has_keywords(n) == 1:
+        unsup("operator.itemgetter() does not take keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) == 0:
+        unsup("operator.itemgetter() expects at least 1 argument")
+    kvals: list[int] = []
+    ktys: list[str] = []
+    i: int = 0
+    while i < len(args):
+        aty: str = expr_type(m, env, args[i])
+        if aty != IR_INT:
+            unsup("operator.itemgetter() only supports int keys")
+        kvals.append(gen_expr(m, f, env, args[i]))
+        ktys.append(aty)
+        i += 1
+    fidx: int = len(m.funcs)
+    gty: str = "func(unknown) -> unknown"
+    if len(kvals) > 1:
+        gty = "func(unknown) -> tuple[unknown, ...]"
+    g: IrFn = IrFn(fidx, "__pa_itemgetter_" + str(fidx), "unknown")
+    m.funcs.append(g)
+    fn_new_block(g, "entry")
+    fn_switch(g, 0)
+    s_obj: int = fn_slot_new(g, "unknown")
+    g.params.append(s_obj)
+    g.param_ty.append("unknown")
+    g.pnames.append("s0")
+    s_env: int = fn_slot_new(g, "unknown")
+    g.env_slot = s_env
+    g.borrow_slots.append(s_env)
+    saved: int = m.cur_line
+    m.cur_line = n.line
+    mark: int = e_call_rt(m, g, "pa_rc_mark", IR_INT, [])
+    p0: int = e_load_slot(m, g, s_obj, "unknown")
+    rc_inc_unknown(m, g, p0)
+    envv: int = e_load_slot(m, g, s_env, "unknown")
+    obj: int = e_load_slot(m, g, s_obj, "unknown")
+    vals: list[int] = []
+    i = 0
+    while i < len(kvals):
+        cell: int = e_field_get(m, g, envv, 16 + 8 * i, "list[unknown]")
+        z0: int = e_const_int(m, g, 0)
+        key: int = e_index_get(m, g, cell, z0, "unknown")
+        val: int = e_index_get(m, g, obj, key, "unknown")
+        rc_inc_unknown(m, g, val)
+        vals.append(val)
+        i += 1
+    retv: int = vals[0]
+    if len(vals) > 1:
+        # 元组 vreg 的类型文本按 tuple[unknown, ...] 发（asm 侧由元素域重建
+        # owner kind；unknown 的裸文本会被 tuple_owner_kind 拒绝）。
+        tup: int = e_tuple_new(m, g, vals, "tuple[unknown, ...]")
+        rc_temp_push(m, g, tup)
+        rc_inc(m, g, tup)
+        rc_cleanup(m, g, mark)
+        retv = tup
+    old: int = e_load_slot(m, g, s_obj, "unknown")
+    rc_dec_unknown(m, g, old)
+    z9: int = e_const_int(m, g, 0)
+    e_store_slot(m, g, s_obj, z9)
+    e_return(m, g, retv)
+    m.cur_line = saved
+    code: int = fn_def(m, f, IR_INT, "func.code f" + str(fidx))
+    ncap: int = e_const_int(m, f, len(kvals))
+    cl: int = e_call_rt(m, f, "pa_closure_new", gty, [code, ncap])
+    rc_temp_push(m, f, cl)
+    i = 0
+    while i < len(kvals):
+        cty: str = "list[" + ktys[i] + "]"
+        cellv: int = e_list_new(m, f, [kvals[i]], cty)
+        rc_temp_push(m, f, cellv)
+        rc_inc(m, f, cellv)
+        e_field_set(m, f, cl, 16 + 8 * i, cellv)
+        i += 1
+    return cl

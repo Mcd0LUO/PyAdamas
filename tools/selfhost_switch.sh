@@ -312,10 +312,11 @@ m = {
     },
     "fallback": {
         "default": "auto",
-        "trigger": "自举缺失/模式或选项不在子集/seed 拒绝/链接失败/等价性闸不一致",
+        "trigger": "自举缺失/模式或选项不在子集/seed 拒绝/链接失败/可选严格检查不一致",
         "disable_env": "PYADAMAS_NO_FALLBACK=1",
         "force_stage0_env": "PYADAMAS_FORCE_STAGE0=1",
-        "gate": "自举 asm 必须与 stage0 同档 asm 在 canonical 契约 env 下逐字节一致（-O0/-O2）",
+        "gate": "默认原生构建，逐字节对拍仅作诊断；行为对照在交付验收执行",
+        "gate_enable_env": "PYADAMAS_SELFHOST_STRICT=1",
         "gate_disable_env": "PYADAMAS_SELFHOST_UNGATED=1",
     },
     "smoke": {"mode": "自举 build -O0 + run == CPython；deps 回退 stage0",
@@ -413,7 +414,7 @@ PY
   [ "$ok" = "1" ] || die "安装后冒烟失败：$INSTALL_DIR"
   say ""
   say "RESULT: OK（发布布局已落盘：$INSTALL_DIR）"
-  say "  用法: $INSTALL_DIR/bin/pyadamas run hello.py          # 默认 -O2：自举路径（闸不过则自动回退）"
+  say "  用法: $INSTALL_DIR/bin/pyadamas run hello.py          # 默认 -O2：自举路径（编译失败则自动回退）"
   say "        $INSTALL_DIR/bin/pyadamas build -O0 -o hello hello.py"
   say "        PYADAMAS_FORCE_STAGE0=1 $INSTALL_DIR/bin/pyadamas run hello.py   # 强制 C++ stage0"
   say "  manifest: $INSTALL_DIR/manifest.json"
@@ -527,7 +528,7 @@ action_status() {
     say "  最近验收    : 未跑（--verify）"
   fi
   say "  回退开关    : 默认自动回退；PYADAMAS_NO_FALLBACK=1 关闭回退；PYADAMAS_FORCE_STAGE0=1 强制 stage0"
-  say "  等价性闸    : 默认开（自举 asm vs stage0 同档契约 env 逐字节）；PYADAMAS_SELFHOST_UNGATED=1 关闭"
+  say "  汇编对拍    : 可选（PYADAMAS_SELFHOST_STRICT=1）；行为对照由 --verify 执行"
   local broken=0
   if [ "$enabled" = "1" ] && [ ! -x "$target/bin/pyadamas-stage0" ]; then broken=1; say "  ⚠ 回退二进制缺失: $target/bin/pyadamas-stage0"; fi
   if [ -f "$ARTIFACTS/manifest.json" ]; then

@@ -1031,6 +1031,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         # pass 的 handler 门禁与 C++ 逐函数一致（for 迭代老 setjmp 路径不置位）。
         # R61：env_slot/cells（闭包形态，can_inline/rewrite_direct_calls 判据）同机制交接。
         ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes(), lower_env_slots(), lower_cell_flags())
+        INL_OBSERVABLE_FRAMES[0] = 1 if lg_on() == 1 and irtxt.find("pa_exc_info(") >= 0 else 0
         irtxt = opt_apply(irtxt, OPT_CFG[0])
     irpath: str = outpath + ".ir"
     if canon_ir_text_on() == 1:  # R68：CANON_IR_TEXT=0 时生产路径不落 .ir（默认 1 保契约）
@@ -1048,8 +1049,12 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # R50：IR dump 不含每函数 has_handlers（老 setjmp 函数），由 lower 在进程内
     # 交出——asm 的槽提升 hazard 判据靠它（与 stage0 regalloc 同口径）。
     m.handler_flags = lower_handler_flags()
+    # R89：装箱实参的间接调用点（float 按 unknown 域装箱时目标 shim 要解盒）。
+    m.dyn_box_sites = lower_dyn_box_sites()
     # R57 T-COV async：生成器/协程元数据（IR dump 不含）交给 asm：gen.new 的
     # n_slots/resume/frame_kind、gcrel 的槽种类、resume 函数的 gen 帧 ABI 标志。
+    # R88：C 全局变量表（.cpya 的 extern var）：IR dump 不含，进程内交出。
+    m.extern_vars = cabi_var_pool()
     m.gen_meta = lower_gen_meta()
     m.gen_flags = lower_gen_func_flags()
     s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)
@@ -1059,6 +1064,14 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # 名字误判成不可定型，追加到布局尾部；而 lower（AST 口径）按字典序定型。
     # 两边顺序漂移会让 asm 的 dtor/gcrel/named-slot 偏移与 IR field 偏移错位
     # （UMap.before、IrFn.* 等）：stage2 自举进程析构时 dec 到非堆值 -> SIGSEGV。
+    # The line scanner cannot distinguish declarations in multiline literals.
+    if len(s.cls_names) != len(CLASSES) and (src.find(chr(34) * 3) >= 0 or src.find(chr(39) * 3) >= 0):
+        decl_names: list[str] = []
+        for statement in mod.kids:
+            if statement.kind == "CLASSDEF":
+                decl_names.append(head_args(statement.head))
+        if len(decl_names) < len(s.cls_names):
+            s.cls_names = decl_names
     if len(CLASSES) != len(s.cls_names):
         raise ValueError("canonical: class count mismatch: src=" +
                          str(len(s.cls_names)) + " lower=" + str(len(CLASSES)))
@@ -1076,6 +1089,12 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     m.srcpath = srcpath
     m.defnames = s.names
     m.deflines = s.lines
+    while len(ASM_MODULE_CLASS_NAMES) > 0:
+        ASM_MODULE_CLASS_NAMES.pop()
+    for local_alias in PM_TY_NAME:
+        ASM_MODULE_CLASS_NAMES.append(local_alias)
+    for original_name in PM_C_NAME:
+        ASM_MODULE_CLASS_NAMES.append(original_name)
     build_class_meta(m, s)
     while len(CLASS_TYPE_NAMES) > 0:
         CLASS_TYPE_NAMES.pop()
@@ -1083,6 +1102,13 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     while ci < len(m.cls_names):
         CLASS_TYPE_NAMES.append(m.cls_names[ci])
         ci += 1
+    # R89：值类型 struct 也是 RC 堆值（asm 的槽/帧分类按堆口径）。
+    while len(ASM_STRUCT_TYS) > 0:
+        ASM_STRUCT_TYS.pop()
+    ci1: int = 0
+    while ci1 < len(STRUCTS):
+        ASM_STRUCT_TYS.append(STRUCTS[ci1])
+        ci1 += 1
     # R49：纯 Python 模块类（extern 类）在 IR 里只有类型名（无 class 行）：
     # 注册进 CLASS_TYPE_NAMES 让 asm 的槽类型分类按堆对象处理（stage0 口径）。
     cim: int = 0
@@ -1163,38 +1189,3 @@ def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
         except ValueError:
             pass  # lower 不支持该结构：回退 R29 native 后端（它可能也拒绝 -> exit 2）
     return compile_file(srcpath, outpath, stats)
-
-def main() -> int:
-    args: list[str] = sys.argv
-    # R65 T-SPEED：单进程批量 canonical（<src> <out> 成对）；摊薄进程启动/运行期初始化，
-    # 逐文件产物与单文件 CLI 逐字节一致（canonical harness 的预批处理用）。
-    if len(args) >= 2 and args[1] == "batch":
-        if len(args) < 4:
-            sys.stderr.write("usage: pa_compiler batch <src.py> <out.s> [<src.py> <out.s> ...]\n")
-            return 2
-        bi: int = 2
-        bfail: int = 0
-        bn: int = 0
-        while bi + 1 < len(args):
-            brc: int = 0
-            try:
-                brc = compile_canonical(args[bi], args[bi + 1], False)
-            except ValueError as eb:
-                sys.stderr.write("batch: " + args[bi] + ": " + str(eb) + chr(10))
-                brc = 2
-            if brc != 0:
-                bfail += 1
-            bn += 1
-            bi += 2
-        if bfail != 0:
-            sys.stderr.write("batch: failures=" + str(bfail) + " of " + str(bn) + chr(10))
-            return 1
-        return 0
-    # R72：用户 CLI（build/run/asm/check/deps/--help）在 pc_cli.py；本函数只做分派：
-    # >=0 = CLI 已处理；-1 = 不是 CLI 子命令 -> 走下面的 legacy <src> <out> 路径。
-    cli_rc: int = cli_main(args)
-    if cli_rc >= 0:
-        return cli_rc
-    if len(args) < 3:
-        return cli_usage()
-    srcpath: str = args[1]

@@ -3,170 +3,6 @@
 # 顺序契约：lower_call.py → lower_call2.py → lower_fill.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-                unsup("statement " + h)
-        elif k == "IF":
-            j = 0
-            while j < len(st.groups):
-                if st.groups[j].label == "body:":
-                    hoist_collect(st.groups[j].kids, out)
-                elif st.groups[j].label == "orelse:":
-                    # stage0 typecheck 的 hoist 走 if/else 两个体：else 里
-                    # 首次绑定的局部名也必须进槽集合（否则赋值落到全局表）。
-                    hoist_collect(st.groups[j].kids, out)
-                j += 1
-        elif k == "WHILE":
-            hoist_collect(grp(st, "body:"), out)
-            og: list[Node] = maybe_grp(st, "orelse:")
-            if len(og) > 0:
-                hoist_collect(og, out)
-        elif k == "FOR":
-            hoist_add_target(grp(st, "target:")[0], out)
-            hoist_collect(grp(st, "body:"), out)
-            og2: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2) > 0:
-                hoist_collect(og2, out)
-        elif k == "FUNCDEF":
-            # R56 T-COV-2：嵌套 def 在**外层**函数里是一个局部名绑定（func 类型
-            # 槽）；它的函数体属于被嵌套函数自己，不在外层 hoist。
-            hoist_add_name(head_args(st.head), out)
-        elif k == "TRY":
-            hoist_collect(grp(st, "body:"), out)
-            j = 0
-            while j < len(st.groups):
-                if st.groups[j].label[0:7] == "except ":
-                    hoist_collect(st.groups[j].kids, out)
-                elif st.groups[j].label == "finally:":
-                    hoist_collect(st.groups[j].kids, out)
-                j += 1
-            hoist_collect(st.elsebody, out)
-        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # R60 T-COV B04：函数体内 from-import collections 构造型成员在 stage0
-            # 是局部 func 绑定槽（无 IR）；名字参与 um_order 槽序。
-            md1: str = st.head[11:len(st.head) - 1]
-            j1: int = 0
-            while j1 < len(st.labels):
-                if coll_is_member(md1, st.labels[j1]) == 1:
-                    nm1: str = st.labels[j1]
-                    if j1 < len(st.imp_names):
-                        nm1 = st.imp_names[j1]
-                    hoist_add_name(nm1, out)
-                j1 += 1
-        elif k == "WITH":
-            # R50：stage0 typecheck hoist_for_locals 的 With：先 as 目标名，
-            # 再 with.body。
-            j = 0
-            while j < len(st.labels):
-                hoist_add_target(with_name_node(st.labels[j]), out)
-                j += 1
-            j = 0
-            while j < len(st.groups):
-                hoist_collect(st.groups[j].kids, out)
-                j += 1
-        i += 1
-
-
-def written_names_add(tg: Node, out: list[str]) -> None:
-    # 函数体内的 StoreSlot 目标名（属性/下标目标不是槽写）。
-    if tg.kind == "BIN":
-        return
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-        return
-    nm: str = head_args(tg.head)
-    i: int = 0
-    while i < len(out):
-        if out[i] == nm:
-            return
-        i += 1
-    out.append(nm)
-
-
-def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
-    # 本子集可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
-    # 以及 if/while/for 的各分支体。mode：0=全部、1=只算重绑定写（排除
-    # AugAssign）、2=只算 AugAssign 写。R56 covmod：list 的 +=/*= 是原地
-    # 操作（stage0 不把它当堆形参重绑定），str/bytes 的增量赋值仍是重绑定。
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h == "Assign":
-                if mode != 2:
-                    j: int = 0
-                    while j < len(st.groups):
-                        if st.groups[j].label == "target:":
-                            written_names_add(st.groups[j].kids[0], out)
-                        j += 1
-            elif h == "AnnAssign":
-                if mode != 2:
-                    written_names_add(grp(st, "target:")[0], out)
-            elif h[0:10] == "AugAssign(":
-                if mode != 1:
-                    written_names_add(grp(st, "target:")[0], out)
-        elif k == "IF":
-            j = 0
-            while j < len(st.groups):
-                gl: str = st.groups[j].label
-                if gl == "body:" or gl == "orelse:":
-                    written_names(st.groups[j].kids, out, mode)
-                j += 1
-        elif k == "WHILE":
-            written_names(grp(st, "body:"), out, mode)
-            og: list[Node] = maybe_grp(st, "orelse:")
-            if len(og) > 0:
-                written_names(og, out, mode)
-        elif k == "FOR":
-            if mode != 2:
-                written_names_add(grp(st, "target:")[0], out)
-            written_names(grp(st, "body:"), out, mode)
-            og2: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2) > 0:
-                written_names(og2, out, mode)
-        elif k == "WITH":
-            # R50：with ... as x 写 x（同 hoist 顺序：as 名 → body）。
-            if mode != 2:
-                j = 0
-                while j < len(st.labels):
-                    written_names_add(with_name_node(st.labels[j]), out)
-                    j += 1
-            j = 0
-            while j < len(st.groups):
-                written_names(st.groups[j].kids, out, mode)
-                j += 1
-        i += 1
-
-
-def name_in_list(xs: list[str], nm: str) -> int:
-    i: int = 0
-    while i < len(xs):
-        if xs[i] == nm:
-            return 1
-        i += 1
-    return 0
-
-
-def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
-    # 被函数体写过的堆形参（形参序号）→ f.param_stored。
-    w: list[str] = []
-    written_names(body, w, 0)
-    wn: list[str] = []
-    written_names(body, wn, 1)
-    wa: list[str] = []
-    written_names(body, wa, 2)
-    out: list[int] = []
-    i: int = 0
-    while i < len(pn):
-        if is_heap(pt[i]) == 1:
-            stored: int = name_in_list(w, pn[i])
-            # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
-            if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and
-                    name_in_list(wa, pn[i]) == 1):
-                stored = 0
-            if stored == 1:
-                out.append(i)
-        i += 1
-    return out
 
 
 def emit_param_prolog(m: IrMod, f: IrFn) -> None:
@@ -557,6 +393,30 @@ def sk_key_info(m: IrMod, env: Env, key_node: Node, et: str, out: list[str]) -> 
         unsup("sorted 'key' must be a function taking one argument")
     out[0] = parts[1]
     out[1] = parts[0]
+    # R86：恒等 lambda（key=lambda x: x）的键域 = 序列元素域。pa 的 lambda 形参
+    # 没有从调用点反推，expr_type 退化成 unknown（键比较走机器字，u64 会按有符号
+    # 排错）；恒等体的键类型与元素类型**必然同域**，直接用 et 定型（= stage0
+    # bidi 推断在恒等 lambda 上的等价结论）。非恒等/非字面量体一律不猜。
+    if out[0] == "unknown":
+        ident: int = 0
+        if key_node.kind == "LEAF" and key_node.head[0:5] == "Name(":
+            knm: str = head_args(key_node.head)
+            if knm.find("__pyadamas$lambda_") == 0:
+                kfi: int = fn_find(m, knm)
+                if kfi > 0 and kfi - 1 < len(m.fn_nodes):
+                    kps: list[str] = m.fn_params[kfi - 1]
+                    kbd: list[Node] = maybe_grp(m.fn_nodes[kfi - 1], "body:")
+                    kpn: list[str] = abi_param_names(m.fn_nodes[kfi - 1])
+                    if len(kpn) == 1 and len(kbd) == 1:
+                        kb: Node = kbd[0]
+                        if kb.head == "Return" and len(kb.kids) == 1:
+                            ke: Node = kb.kids[0]
+                            if (ke.kind == "LEAF" and ke.head[0:5] == "Name(" and
+                                    head_args(ke.head) == kpn[0]):
+                                ident = 1
+        if ident == 1:
+            out[0] = et
+            out[1] = et
 
 
 def sk_seq_elem_ty(ty: str) -> str:
@@ -585,6 +445,10 @@ def sk_seq_elem_ty(ty: str) -> str:
 def fn_fty(m: IrMod, fi: int) -> str:
     # R62 T-COV B12：函数类型文本（stage0 typecheck 的 type_name 口径）：
     # 位置形参带 =? 默认标记；kwonly 前插 "*,"；*args → "*T"；**kwargs → "**T"。
+    # R89 @contextmanager：被装饰后的名字类型是包装签名（stage0
+    # contextmanager_func_type：*args unknown -> _GeneratorContextManager）。
+    if cm_func_has(fi) == 1:
+        return cm_wrap_ty()
     ps: list[str] = m.fn_params[fi - 1]
     meta: list[int] = fn_meta(m, fi)
     npos: int = meta[0]
@@ -700,7 +564,7 @@ def sk_build_keys(m: IrMod, f: IrFn, env: Env, seq: int, et: str, key_node: Node
         if key_node.kind == "LEAF" and key_node.head[0:5] == "Name(":
             knm: str = head_args(key_node.head)
             kfi: int = fn_find(m, knm)
-            if (kfi > 0 and gfind(m, knm) >= 0 and et == pty and
+            if (mod_is_entry() == 1 and kfi > 0 and gfind(m, knm) >= 0 and et == pty and
                     kret == m.fn_rets[kfi - 1] and m.fn_async[kfi - 1] == 0 and
                     m.fn_gen[kfi - 1] == 0):
                 kfidx = m.fn_expected[kfi - 1] + m.fn_async[kfi - 1]
@@ -774,7 +638,7 @@ def call_emit_default(m: IrMod, f: IrFn, env: Env, n: Node, pname: str, want: st
 
 
 def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
-                  cnm: str, spawn: int) -> int:
+                  cnm: str, spawn: int, force_ind: int = 0) -> int:
     # stage0 bind_args：callee 先求值，再位置实参、关键字实参、默认值、coerce。
     want: list[str] = m.fn_params[fi - 1]
     pn: list[str] = fn_pnames_of(m, fi)
@@ -947,7 +811,15 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             i += 1
             continue
         if lab == "keyword **:":
-            unsup("dynamic call **kwargs")
+            if hk == 0 or nb != 0 or kwd >= 0 or len(g.kids) != 1:
+                unsup("dynamic call **kwargs")
+            if expr_type(m, env, g.kids[0]) != kdty:
+                unsup("incompatible keyword dictionary")
+            src_kw: int = gen_expr(m, f, env, g.kids[0])
+            kwd = e_call_rt(m, f, "pa_dict_copy", kdty, [src_kw])
+            rc_temp_push(m, f, kwd)
+            i += 1
+            continue
         knm: str = lab[8:len(lab) - 1]
         kval: Node = g.kids[0]
         ki: int = -1
@@ -1028,7 +900,8 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         return vt_spawn(m, f, fi, callee, argvs)
     rtyv: str = m.fn_call_rets[fi - 1]
     res: int = 0
-    if abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:
+    # 导入模块的全局函数可从外部改写，不能按首次绑定的地址直调。
+    if force_ind == 0 and mod_is_entry() == 1 and abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:
         res = e_call_direct(m, f, m.fn_expected[fi - 1] + m.fn_async[fi - 1],
                             rtyv, argvs)
     else:
@@ -1040,37 +913,186 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     return res
 
 
+def gen_value_varargs_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                           et: str, ret: str) -> int:
+    # R89：func(*T) -> R 函数值的调用点：位置实参（含 `*seq` 展开）打包成
+    # list[T]，按一个实参调用；返回类型照 R。口径 = stage0 bind_args 的
+    # vararg_list + 变参包装函数签名（装饰器 `def w(*args)` 的静态类型）。
+    if len(maybe_grp(n, "keywords:")) > 0:
+        unsup("call of varargs function value with keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    calee: int = gen_expr(m, f, env, fn0)
+    lty: str = "list[" + et + "]"
+    kind: int = heap_arg_of(et)
+    lst: int = -1
+    i: int = 0
+    while i < len(args):
+        a: Node = args[i]
+        if a.kind == "BIN" and a.head == "Starred":
+            inner: Node = a.kids[0]
+            stt: str = expr_type(m, env, inner)
+            sv: int = gen_expr(m, f, env, inner)
+            if lst < 0:
+                z0: int = e_const_int(m, f, 0)
+                zk: int = e_const_int(m, f, kind)
+                lst = e_call_rt(m, f, "pa_list_new", lty, [z0, zk])
+                rc_temp_push(m, f, lst)
+            if stt == IR_STR:
+                sl: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [sv])
+                rc_temp_push_borrowed(m, f, sl)
+                sv = sl
+                stt = "list[str]"
+            elif not (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1 or stt == "unknown"):
+                unsup("cannot expand " + stt + " into *args")
+            e_call_rt_void(m, f, "pa_list_extend", [lst, sv])
+            i += 1
+            continue
+        at: str = expr_type(m, env, a)
+        av: int = gen_expr(m, f, env, a)
+        av = coerce(m, f, av, at, et)
+        if lst < 0:
+            z0b: int = e_const_int(m, f, 0)
+            zkb: int = e_const_int(m, f, kind)
+            lst = e_call_rt(m, f, "pa_list_new", lty, [z0b, zkb])
+            rc_temp_push(m, f, lst)
+        if is_heap(et) == 1:
+            rc_inc(m, f, av)
+        elif et == "unknown":
+            if is_heap(at) == 1:
+                rc_inc(m, f, av)
+            elif at == "unknown":
+                rc_inc_unknown(m, f, av)
+        e_call_rt_void(m, f, "pa_list_append", [lst, av, e_const_int(m, f, kind)])
+        i += 1
+    if lst < 0:
+        z0c: int = e_const_int(m, f, 0)
+        zkc: int = e_const_int(m, f, kind)
+        lst = e_call_rt(m, f, "pa_list_new", lty, [z0c, zkc])
+        rc_temp_push(m, f, lst)
+    res: int = pymod_call_value(m, f, calee, [lst], ret)
+    if is_heap(ret) == 1:
+        rc_temp_push(m, f, res)
+    elif ret == "unknown":
+        rc_temp_push_unknown(m, f, res)
+    return res
+
+
 def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                             cnm: str, wantf: list[str], retf: str) -> int:
     # R62 T-COV B12：函数值间接调用（stage0 bind_args 的 !info/函数值路径）：
     # callee 先求值，位置实参按序求值并 coerce；`*x` 在固定形参槽未填满时
-    # 按列表元素逐项展开（stage0 的泛型转发 `f(*args)`）。关键字/变长不建模，
-    # 出现即 fail-closed（沿用原口径）。
+    # 按列表元素逐项展开（stage0 的泛型转发 `f(*args)`）。R89：定义体可追且
+    # 带 *args 时，固定位置形参之后的实参打包成 list[T] 传入（stage0 bind_args
+    # 的 vararg 口径）；关键字实参仍 fail-closed。
+    # R86：函数值绑定名能追到定义体（lower_comp.fnval_def_find 登记）时，按定义体
+    # 的 ABI 形参表取签名，省略的尾部形参/仅关键字形参按默认实参补（stage0
+    # bind_args 同口径，默认值只发射字面量/全局名）。追不到定义体时沿用原口径。
+    # R89：函数值类型是纯变参 func(*T) -> R（装饰器包装 def w(*args)）时，实参按
+    # stage0 bind_args 的 vararg_list 打包成一个 list[T] 传一个实参；这是包装函数
+    # 体 `f(*args)` 转发、以及调用被变参装饰器重绑定的函数名的统一形态。
+    bfi: int = ft_bind_fi(cnm)
+    if bfi > 0:
+        return gen_call_bind(m, f, env, n, fn0, bfi, cnm, 0, 1)
+    if len(wantf) == 1 and wantf[0] != "*" and wantf[0][0:1] == "*":
+        return gen_value_varargs_call(m, f, env, n, fn0, wantf[0][1:len(wantf[0])], retf)
+    dfi: int = fnval_def_find(cnm)
+    aw0: list[Node] = maybe_grp(n, "args:")
+    kw0: list[Node] = maybe_grp(n, "keywords:")
+    npos: int = 0
+    nkw: int = 0
+    hv: int = 0
+    hk: int = 0
+    if dfi > 0:
+        dm0: list[int] = fn_meta(m, dfi)
+        npos = dm0[0]
+        nkw = dm0[1]
+        hv = dm0[2]
+        hk = dm0[3]
+        okd: int = 1
+        if hk == 1 or len(kw0) > 0:
+            okd = 0
+        if hv == 0 and len(aw0) > npos + nkw:
+            okd = 0
+        dn0: Node = m.fn_nodes[dfi - 1]
+        ndp: int = len(dn0.defaults)
+        ndk: int = len(dn0.kw_defaults)
+        jz: int = len(aw0)
+        while jz < npos + nkw:
+            if jz < npos:
+                if jz < npos - ndp:
+                    okd = 0
+            else:
+                if jz - npos < nkw - ndk:
+                    okd = 0
+            jz += 1
+        if okd == 0:
+            dfi = -1
+            hv = 0
     wf: list[str] = []
-    i: int = 0
-    while i < len(wantf):
-        t: str = wantf[i]
-        if t == "*" or t[0:1] == "*" or t[0:2] == "**" or t.find("=?", len(t) - 2) >= 0:
-            unsup("call of function value with defaults/varargs: " + cnm)
-        wf.append(t)
-        i += 1
+    wd: list[str] = []
+    if dfi > 0:
+        wf = m.fn_params[dfi - 1]
+    else:
+        i: int = 0
+        while i < len(wantf):
+            t: str = wantf[i]
+            if t == "*" or t[0:1] == "*" or t[0:2] == "**":
+                unsup("call of function value with defaults/varargs: " + cnm)
+            # R89：字面量默认值编码在形参类型文本里（=i/=b/=n/=s）；"=?" 仍拒。
+            pd: list[str] = ty_param_default(t)
+            if pd[1] == "?":
+                unsup("call of function value with defaults/varargs: " + cnm)
+            wf.append(pd[0])
+            wd.append(pd[1])
+            i += 1
+    nfix: int = len(wf)
+    if dfi > 0:
+        nfix = npos + nkw
     calee: int = gen_expr(m, f, env, fn0)
     argsf: list[Node] = maybe_grp(n, "args:")
     avf: list[int] = []
     pos_i: int = 0
+    lty: str = ""
+    vty: str = ""
+    vk: int = 0
+    vlist: int = -1
+    if dfi > 0 and hv == 1:
+        lty = wf[npos + nkw]
+        vty = list_inner_ty(lty)
+        if vty == "":
+            vty = "unknown"
+        vk = list_kind_filled_ty(lty)
     i = 0
     while i < len(argsf):
         a: Node = argsf[i]
         if a.kind == "BIN" and a.head == "Starred":
             inner: Node = a.kids[0]
             stt: str = expr_type(m, env, inner)
-            if pos_i >= len(wf):
+            if dfi > 0 and hv == 1 and pos_i >= npos:
+                s2: int = gen_expr(m, f, env, inner)
+                if stt == IR_STR:
+                    sl2: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [s2])
+                    rc_temp_push_borrowed(m, f, sl2)
+                    s2 = sl2
+                    stt = "list[str]"
+                elif not (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1 or
+                          stt == "unknown"):
+                    unsup("cannot expand " + stt + " into *args")
+                if vlist < 0:
+                    z0a: int = e_const_int(m, f, 0)
+                    zka: int = e_const_int(m, f, vk)
+                    vlist = e_call_rt(m, f, "pa_list_new", lty, [z0a, zka])
+                    rc_temp_push(m, f, vlist)
+                e_call_rt_void(m, f, "pa_list_extend", [vlist, s2])
+                i += 1
+                continue
+            if pos_i >= nfix:
                 unsup("call argument count mismatch: " + cnm)
             if ty_is_tuple_ty(stt) == 1 and stt.find("...") < 0:
                 ets: list[str] = tuple_elem_tys(stt)
                 tv: int = gen_expr(m, f, env, inner)
                 j: int = 0
-                while j < len(ets) and pos_i < len(wf):
+                while j < len(ets) and pos_i < nfix:
                     ev: int = e_index_get(m, f, tv, e_const_int(m, f, j), ets[j])
                     avf.append(coerce(m, f, ev, ets[j], wf[pos_i]))
                     pos_i += 1
@@ -1090,14 +1112,34 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             if ety == "":
                 ety = "unknown"
             idx2: int = 0
-            while pos_i < len(wf):
+            while pos_i < nfix:
                 raw2: int = e_index_get(m, f, s, e_const_int(m, f, idx2), ety)
                 avf.append(coerce(m, f, raw2, ety, wf[pos_i]))
                 pos_i += 1
                 idx2 += 1
             i += 1
             continue
-        if pos_i >= len(wf):
+        if dfi > 0 and hv == 1 and pos_i >= npos:
+            aty2: str = expr_type(m, env, a)
+            avv: int = gen_expr(m, f, env, a)
+            avv = coerce(m, f, avv, aty2, vty)
+            atye: str = aty2
+            if aty2 == IR_FLOAT and vty == "unknown":
+                atye = "unknown"
+            elif aty2 == IR_INT and vty == IR_FLOAT:
+                atye = IR_FLOAT
+            retain_elem_kind(m, f, avv, vk, atye)
+            if vlist < 0:
+                z0b: int = e_const_int(m, f, 0)
+                zkb: int = e_const_int(m, f, vk)
+                vlist = e_call_rt(m, f, "pa_list_new", lty, [z0b, zkb])
+                rc_temp_push(m, f, vlist)
+            harg: int = e_const_int(m, f, heap_arg_of(vty))
+            e_call_rt_void(m, f, "pa_list_append", [vlist, avv, harg])
+            pos_i += 1
+            i += 1
+            continue
+        if pos_i >= nfix:
             unsup("call argument count mismatch: " + cnm)
         atf: str = expr_type(m, env, a)
         avv: int = gen_expr(m, f, env, a)
@@ -1105,8 +1147,27 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         avf.append(avv)
         pos_i += 1
         i += 1
-    if pos_i != len(wf):
+    if pos_i < nfix and dfi > 0:
+        while pos_i < nfix:
+            dn: Node = fnval_default_node(m, dfi, pos_i)
+            evd: list[str] = call_emit_default(m, f, env, dn, "", wf[pos_i])
+            avf.append(coerce(m, f, int(evd[0]), evd[1], wf[pos_i]))
+            pos_i += 1
+    if pos_i < len(wf) and dfi <= 0:
+        while pos_i < len(wf):
+            if pos_i >= len(wd) or wd[pos_i] == "":
+                unsup("call argument count mismatch: " + cnm)
+            avf.append(emit_default_token(m, f, wd[pos_i], wf[pos_i]))
+            pos_i += 1
+    if pos_i != nfix and not (dfi > 0 and hv == 1):
         unsup("call argument count mismatch: " + cnm)
+    if dfi > 0 and hv == 1:
+        if vlist < 0:
+            z0c: int = e_const_int(m, f, 0)
+            zkc: int = e_const_int(m, f, vk)
+            vlist = e_call_rt(m, f, "pa_list_new", lty, [z0c, zkc])
+            rc_temp_push(m, f, vlist)
+        avf.append(vlist)
     return e_call_ind(m, f, calee, retf, avf)
 
 

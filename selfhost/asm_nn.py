@@ -226,3 +226,52 @@ def emit_nn_mulhi(st: EmitState, mode: int, sa: str, d: int, mg: list[int]) -> i
         emit2(st, "movq", sa, "%rax")
         emit2(st, "subq", "%rdx", "%rax")
     return 1
+def gen_vcall_static(st: EmitState, f: Func, ins: Inst) -> None:
+    # R89：backend/vcall_inline.cpp 的 VCallStatic 形态：self（uses[0]）只用于
+    # 取 vtable，实参从 uses[1] 起按普通 ABI 装填（静态方法不占 receiver 位）。
+    types: list[str] = []
+    k: int = 1
+    while k < len(ins.uses):
+        u: int = ins.uses[k]
+        if u >= 0 and u < len(f.vtypes):
+            types.append(f.vtypes[u])
+        else:
+            types.append("")
+        k += 1
+    locs: list[list[int]] = classify_args(types)
+    k = 1
+    while k < len(ins.uses):
+        off: int = locs[k - 1][2]
+        if off >= 0:
+            s2: str = src_mop(f, st, ins.uses[k])
+            if s2 != "%r10":
+                emit2(st, "movq", s2, "%r10")
+            emit2(st, "movq", "%r10", str(off) + "(%rsp)")
+        k += 1
+    move_to(st, ARG_REGS[0], src_mop(f, st, ins.uses[0]))
+    emit2(st, "movq", "(%rdi)", "%r11")
+    k = 1
+    while k < len(ins.uses):
+        fp: int = locs[k - 1][0]
+        reg: int = locs[k - 1][1]
+        if reg >= 0:
+            s3: str = src_mop(f, st, ins.uses[k])
+            if fp == 1:
+                move_fp(st, "%xmm" + str(reg), s3)
+            else:
+                emit2(st, "movq", s3, ARG_REGS[reg])
+        k += 1
+    emit1(st, "xorl", "%r10d, %r10d")
+    if asm_type_tags() == 1:
+        emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", "$0", TLS_PTAG_LEN)
+    if ASM_OPT2[0] == 0:
+        emit1(st, "xorl", "%eax, %eax")
+    emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
+        d: str = dst_mop(f, st, ins.dst)
+        if is_fp_ty(dty) == 1:
+            move_fp(st, d, "%xmm0")
+        elif d != "%rax":
+            emit2(st, "movq", "%rax", d)

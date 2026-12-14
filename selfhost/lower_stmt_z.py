@@ -413,6 +413,29 @@ def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 e_call_rt_void(m, f, "pa_list_del_index", [obj3, idx3])
             else:
                 unsup("del target")
+        elif tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+            # R89：属性删除（stage0 delete_ops.cpp 的 Attribute 分支）——
+            # property deleter 按声明类的 @del: 槽发 vcall；普通字段写 None
+            # （store_field 的 retain/旧值释放口径）。
+            attr_d: str = tg.head[11:len(tg.head) - 1]
+            bt_d: str = ty_opt_strip(expr_type(m, env, tg.kids[0]))
+            ci_d: int = cls_find(bt_d)
+            if ci_d < 0:
+                unsup("del attribute on " + bt_d)
+            dj: int = prop_deleter_idx(CLASSES[ci_d], attr_d)
+            if dj >= 0:
+                own_d: int = CLASSES[ci_d].prop_deleter_owners.get(attr_d, ci_d)
+                ocl: Cls = CLASSES[own_d]
+                recv_d: int = gen_expr(m, f, env, tg.kids[0])
+                e_vcall(m, f, ocl.method_slots[dj], IR_NONE, [recv_d])
+            else:
+                fj: int = cls_field_find(CLASSES[ci_d], attr_d)
+                if fj < 0:
+                    unsup("del attribute ." + attr_d + " on " + bt_d)
+                recv_f: int = gen_expr(m, f, env, tg.kids[0])
+                nv_f: int = e_const_none(m, f)
+                store_field(m, f, CLASSES[ci_d].field_tys[fj], recv_f,
+                            8 * (1 + fj), nv_f, IR_NONE)
         elif tg.kind == "SEQ" and (tg.head == "Tuple" or tg.head == "List"):
             j: int = 0
             while j < len(tg.kids):

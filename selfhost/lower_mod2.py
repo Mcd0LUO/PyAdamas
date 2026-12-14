@@ -3,129 +3,6 @@
 # 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-            unsup("class global missing: " + ci.name)
-        store_global(m, f, gci, obj)
-
-# ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
-def scan_add_name(tg: Node, out: list[str]) -> None:
-    scan_add_target(tg, out)
-
-def scan_add_str(out: list[str], nm: str) -> None:
-    # R45 网关：from-import 绑定名占模块级全局槽（stage0 hoist_globals 同口径）。
-    i: int = 0
-    while i < len(out):
-        if out[i] == nm:
-            return
-        i += 1
-    out.append(nm)
-
-def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h == "Assign":
-                j: int = 0
-                while j < len(st.groups):
-                    if st.groups[j].label == "target:":
-                        scan_add_name(st.groups[j].kids[0], out)
-                    j += 1
-            elif h == "AnnAssign" or h[0:10] == "AugAssign(":
-                scan_add_name(grp(st, "target:")[0], out)
-        elif k == "IF":
-            j = 0
-            while j < len(st.groups):
-                if st.groups[j].label == "body:":
-                    scan_globals(st.groups[j].kids, out, hout)
-                elif st.groups[j].label == "orelse:":
-                    scan_globals(st.groups[j].kids, out, hout)
-                j += 1
-        elif k == "WHILE":
-            scan_globals(grp(st, "body:"), out, hout)
-            og: list[Node] = maybe_grp(st, "orelse:")
-            if len(og) > 0:
-                scan_globals(og, out, hout)
-        elif k == "FOR":
-            scan_add_name(grp(st, "target:")[0], out)
-            scan_globals(grp(st, "body:"), out, hout)
-            og2: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2) > 0:
-                scan_globals(og2, out, hout)
-        elif k == "TRY":
-            # stage0 lower hoist_globals：模块级 try 的 except-as 绑定名也占
-            # 一个模块级全局槽（IR 类型 unknown），且其顺序在 try.body 的
-            # 名字之后、orelse/finalbody 之前。handler 体同样扫。
-            scan_globals(grp(st, "body:"), out, hout)
-            j = 0
-            while j < len(st.groups):
-                lab: str = st.groups[j].label
-                if lab[0:7] == "except ":
-                    hn: str = strip_sp_l(lab[7:len(lab) - 1])
-                    if hn != "":
-                        scan_add_str(out, hn)
-                        scan_add_str(hout, hn)
-                    scan_globals(st.groups[j].kids, out, hout)
-                j += 1
-            scan_globals(st.elsebody, out, hout)
-            fin: list[Node] = maybe_grp(st, "finally:")
-            if len(fin) > 0:
-                scan_globals(fin, out, hout)
-        elif k == "WITH":
-            # stage0：with ... as x 的目标名占模块级全局槽，然后扫 with.body。
-            j = 0
-            while j < len(st.labels):
-                scan_add_str(out, st.labels[j])
-                j += 1
-            j = 0
-            while j < len(st.groups):
-                scan_globals(st.groups[j].kids, out, hout)
-                j += 1
-        elif k == "FUNCDEF":
-            nm: str = head_args(st.head)
-            j2: int = 0
-            while j2 < len(out):
-                if out[j2] == nm:
-                    break
-                j2 += 1
-            if j2 >= len(out):
-                out.append(nm)
-        elif k == "CLASSDEF":
-            nmc: str = head_args(st.head)
-            jc: int = 0
-            foundc: int = 0
-            while jc < len(out):
-                if out[jc] == nmc:
-                    foundc = 1
-                jc += 1
-            if foundc == 0:
-                out.append(nmc)
-        elif k == "LEAF" and st.head[0:7] == "Import ":
-            # R45 网关：native 模块 import 只是名字声明，不产生全局名
-            #（stage0 IR 的 globals 表也只有 __name__/__file__/用户全局）。
-            # 非 native 模块在 mod_scan_imports 里 fail-closed。
-            pass
-        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # R45 网关：可建模的 from-import 绑定名占模块级全局槽（stage0
-            # hoist_globals 同口径）；未建模成员不进 globals，留给 gen_stmt
-            # 在语句顺序处 fail-closed（保持首错口径）。
-            labs: list[str] = st.labels
-            j: int = 0
-            while j < len(labs):
-                # R49：native 成员表优先；纯 Python 模块 from-import 绑定按
-                # 模块接口类型占全局槽（stage0 hoist_globals 同口径）。
-                gty_f: str = mod_glob_ty(labs[j])
-                if gty_f == "":
-                    gty_f = pymod_from_ty(labs[j])
-                if gty_f == "":
-                    # R59 m4-parity：lang_gaps 的 `from dataclasses import
-                    # dataclass` 绑定占模块级全局槽（stage0 native import）。
-                    gty_f = lg_binding_of(labs[j], st.head[11:len(st.head) - 1])
-                if gty_f != "":
-                    scan_add_str(out, labs[j])
-                j += 1
-        i += 1
 def find_module_ann(stmts: list[Node], name: str) -> Node:
     i: int = 0
     while i < len(stmts):
@@ -229,6 +106,12 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                                     empty_glob_add(nm2)
                             elif gi2 >= 0:
                                 jt2: str = mod_assign_join(m, nm2, m.globals_t[gi2], vty)
+                                # Conflicting concrete assignments are evidence, not an inference hole.
+                                if jt2 == "unknown" and vty != "unknown" and m.globals_t[gi2] != "unknown":
+                                    if idx_in_list(nm2, m.mixed_globals) < 0:
+                                        m.mixed_globals.append(nm2)
+                                if idx_in_list(nm2, m.mixed_globals) >= 0:
+                                    jt2 = "unknown"
                                 m.globals_t[gi2] = jt2
                                 env.set(nm2, jt2)
                     j += 1
@@ -246,7 +129,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
         elif k == "IF":
             j = 0
             while j < len(st.groups):
-                if st.groups[j].label == "body:":
+                if st.groups[j].label == "body:" or st.groups[j].label == "orelse:":
                     infer_module_globals(m, st.groups[j].kids, env)
                 j += 1
         elif k == "WHILE":
@@ -372,7 +255,12 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     # R62 T-COV B05：for 文件对象（stage0 lower_for_file）行值 str。
                     ftyf = IR_STR
                 else:
-                    unsup("for iterable type " + ityf)
+                    eci4: int = enum_cls_of_ty(ityf)
+                    if eci4 >= 0:
+                        # R88：枚举类对象迭代 -> 循环变量 = 成员对象类型。
+                        ftyf = CLASSES[eci4].name
+                    else:
+                        unsup("for iterable type " + ityf)
             for_target_infer_globals(m, env, tgf, ftyf)
             infer_module_globals(m, grp(st, "body:"), env)
         i += 1
@@ -1010,15 +898,25 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # import）与 mod_scan（绑定全局）之前。
     lg_setup(body, srcpath)
     cls_clear()
+    # R89：值类型 struct 声明先建布局表（注解/构造/字段/sizeof 共用）。
+    struct_prescan(body)
     empty_glob_reset()
     mod_native_reset()
     pymod_reset()
+    dyn_box_reset()
     natcls_reset()
+    cpy_scan(body)
     cabi_scan(body, srcpath)
     mod_scan_imports(body)
     pymod_scan_imports(body, srcpath)
     prescan_classes(m, body)
     precompute_funcs(m, body)
+    # R87：re.Pattern.sub(repl, ...) 的 repl 回调首参按 stage0 typecheck
+    # （call_method_native.cpp）补成 re.Match。放在 precompute_funcs 之后、
+    # infer_missing_annot 之前（推断期会把 unknown 形参按调用点证据回填，
+    # 这里定的 re.Match 优先级最高：推断期的 inf_hole_fill_ok 不覆盖已定稿
+    # 的非 unknown 形参）。
+    natcls_sub_cb_param_scan(m, body)
     # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式）。
     # 放在 globals 定型前：函数签名先定稿，模块全局的调用返回类型才可见。
     infer_missing_annot(m, body)
@@ -1041,6 +939,11 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # R57：推断收尾 fail-closed（仍缺注解/类型面不支持的函数在此拒绝）。
     infer_validate(m)
     env: Env = setup_globals(m, body)
+    # R89：装饰器重绑定值类型（变参包装 func(*T) -> R 的调用点打包依据）。
+    # 必须在任何函数体降级之前登记；所有函数签名/全局类型此时已定稿。
+    decor_rebound_ty_scan(m, env, body)
+    # R89：方法装饰器应用结果的类属性类型（必须在任何方法体降级前定稿）。
+    fill_class_deco_tys(m, env)
     # R62 T-COV B18：全局/类字段的 AugAssign 槽加宽先于任何 lowering（stage0 的
     # typecheck 在全量 lower 之前把槽定稿）。
     aug_prescan_module(m, body)
@@ -1062,6 +965,8 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         if wrapper.idx != len(m.funcs):
             unsup("go wrapper index mismatch")
         m.funcs.append(wrapper)
+    ft_emit_wrappers(m)
+    mi_install_all_thunks(m)  # R89：全部类/函数降级后合成多继承 thunk（见 lower_inherit）
     # stage0 emit_return：exit 清理（release_slots 恒做；shutdown/全局释放只在入口）。
     mod_entry_tail(m, f0)
     # R39 G10：big 字面量池（IR dump 不含）供 asm canonical 路径取用。
@@ -1110,6 +1015,12 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         if len(m.funcs[i].cell_names) > 0:
             cf = 1
         CELL_FLAG_POOL.append(cf)
+        i += 1
+    while len(DYN_BOX_POOL) > 0:
+        DYN_BOX_POOL.pop()
+    i = 0
+    while i < len(DYN_BOX_SITES):
+        DYN_BOX_POOL.append(DYN_BOX_SITES[i])
         i += 1
     # R57 T-COV async：生成器/协程元数据（IR dump 不含）供 asm 的 gen 帧发射取用。
     while len(GEN_META_POOL) > 0:

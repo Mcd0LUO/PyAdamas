@@ -4,6 +4,130 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
+def narrow_pop(env: Env, nm: str, st: list[str]) -> None:
+    if st[0] == "1":
+        env.set(nm, st[1])
+        return
+    vi: int = env.find(nm)
+    if vi >= 0:
+        env.names.pop(vi)
+        env.tys.pop(vi)
+def rebinds_optional(m: IrMod, env: Env, body: list[Node], nm: str, ty: str) -> int:
+    # Only a single unconditional store to this local can prove the join.
+    if nm == "" or env.find(nm) < 0 or len(body) != 1 or body[0].head != "Assign":
+        return 0
+    targets: list[Node] = grp(body[0], "target:")
+    if len(targets) != 1 or targets[0].head != "Name(" + nm + ")":
+        return 0
+    rhs: Node = grp(body[0], "value:")[0]
+    if is_empty_list_lit(rhs) == 1 and ty_is_list_ty(ty) == 1:
+        return 1
+    return 1 if expr_type(m, env, rhs) == ty else 0
+
+
+def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    end: int = fn_new_block(f, "if.end")
+    i: int = 0
+    # 上一分支条件的 else 侧窄化（elif 链/else 落在同一路径上）。
+    pend_n: str = ""
+    pend_t: str = ""
+    # R69 B02：then 终止且无 else 时，else 侧窄化延续到 if 之后（stage0 流敏感窄化）。
+    then_term: int = 0
+    last_else: int = 0
+    while i < len(n.groups):
+        g: Group = n.groups[i]
+        if g.label == "branch(test):":
+            then_term = 0
+            if i + 1 >= len(n.groups):
+                unsup("malformed if")
+            # 分支条件按「分支自身」的行号发射：stage0 对 elif 展开成嵌套 If，
+            # 自举 AST 每个分支的行号记在 branch_lines（第 i//2 个分支）。
+            bi_line: int = i // 2
+            if bi_line < len(n.branch_lines):
+                m.cur_line = n.branch_lines[bi_line]
+                # gen_expr 入口会用 m.expr_line 覆盖 cur_line（模拟 stage0 表达式
+                # 节点自带行号）；elif 分支必须把它一起改成 elif 行，否则会被
+                # 上一个语句的 expr_line（then 体最后一句）覆盖。
+                m.expr_line = n.branch_lines[bi_line]
+            c: int = gen_expr(m, f, env, g.kids[0])
+            cty: str = expr_type(m, env, g.kids[0])
+            c = truth_val(m, f, env, c, cty)
+            nv: list[str] = narrow_opt_exc(m, env, g.kids[0])
+            if len(nv) != 3:
+                nv = narrow_optional_cmp(m, env, g.kids[0])
+            if len(nv) != 3:
+                nv = narrow_optional_truth(m, env, g.kids[0])
+            if len(nv) != 3:
+                # R69 B02：isinstance(x, T) 的 then/else 成员窄化。
+                nv = narrow_isinstance(m, env, g.kids[0])
+            then_n: str = ""
+            then_t: str = ""
+            next_n: str = ""
+            next_t: str = ""
+            if len(nv) == 3:
+                then_n = nv[0]
+                then_t = nv[1]
+                next_n = nv[0]
+                next_t = nv[2]
+            then_b: int = fn_new_block(f, "if.then")
+            has_more: int = 0
+            has_else: int = 0
+            if i + 2 < len(n.groups):
+                if n.groups[i + 2].label == "branch(test):":
+                    has_more = 1
+                elif n.groups[i + 2].label == "orelse:":
+                    has_else = 1
+            next_b: int = end
+            if has_more == 1:
+                next_b = fn_new_block(f, "if.next")
+            elif has_else == 1:
+                next_b = fn_new_block(f, "if.else")
+            e_branch(m, f, c, then_b, next_b)
+            fn_switch(f, then_b)
+            sp_st: list[str] = []
+            if pend_n != "":
+                sp_st = narrow_push(env, pend_n, pend_t)
+            st_st: list[str] = []
+            if then_n != "":
+                st_st = narrow_push(env, then_n, then_t)
+            gen_stmts(m, f, env, n.groups[i + 1].kids)
+            if then_n != "":
+                narrow_pop(env, then_n, st_st)
+            if pend_n != "":
+                narrow_pop(env, pend_n, sp_st)
+            if i == 0 and has_else == 0 and has_more == 0 and then_n != "":
+                inner: str = ty_opt_inner(then_t)
+                if then_t == IR_NONE or inner == next_t:
+                    if next_t != IR_NONE and rebinds_optional(m, env, n.groups[1].kids, then_n, next_t) == 1:
+                        narrow_push(env, then_n, next_t)
+            if fn_term(f):
+                then_term = 1
+            if not fn_term(f):
+                e_jump(m, f, end)
+            fn_switch(f, next_b)
+            pend_n = next_n
+            pend_t = next_t
+            last_else = 0
+            i += 2
+        elif g.label == "orelse:":
+            sp_st2: list[str] = []
+            if pend_n != "":
+                sp_st2 = narrow_push(env, pend_n, pend_t)
+            gen_stmts(m, f, env, g.kids)
+            if pend_n != "":
+                narrow_pop(env, pend_n, sp_st2)
+            pend_n = ""
+            pend_t = ""
+            last_else = 1
+            if not fn_term(f):
+                e_jump(m, f, end)
+            i += 1
+        else:
+            unsup("if group " + g.label)
+    if pend_n != "" and last_else == 0 and then_term == 1:
+        narrow_push(env, pend_n, pend_t)
+    fn_switch(f, end)
+
 def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
     # rc_mark_at：在当前块尾发 `%m = call.rt pa_rc_mark()`，记下 (vreg, block, pos)
     # 供循环水位「完全无临时堆值时整条删除」用（vreg 编号空洞保留）。
@@ -180,6 +304,12 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
             gen_for_seq(m, f, env, n, tg, iter_n, 3)
             return
+        eci2: int = enum_cls_of_ty(ity)
+        if eci2 >= 0:
+            # R88：枚举类对象迭代（stage0 stmt_for.cpp 的 enum 类对象分支）：
+            # 物化成员表后按 list 迭代。
+            gen_for_enum(m, f, env, n, tg, CLASSES[eci2])
+            return
         if ty_is_cls(ity) == 1 or pymodcls_is_ty(ity) == 1:
             # R50：用户类/模块类的经典迭代器协议（stage0 lower_for_seq 的
             # TyKind::Class 分支）：先调 __iter__，返回含 __next__ 的类实例时
@@ -348,3 +478,44 @@ def iter_m_slot(ity: str, name: str) -> int:
     pci: int = pymodcls_by_ty(ity)
     row: int = pymodcls_method_row(pci, name)
     return PM_M_SLOT[row]
+
+
+# ── R89：继承展开后的 dunder 分发（lk_* 表口径）─────────────────────────
+# stage0 的「类实例下标 → __getitem__/__setitem__ vcall」按 MRO 解析方法（继承
+# 来的 dunder 同样生效）。iter_m_* 只查自有方法（声明类语义），这里补一组
+# lk_* 查询：仅在自有方法缺失时作为回退，不改变既有自有方法路径。
+def lk_dunder_total(ci: Cls, name: str, nparams: int) -> int:
+    mi: int = cls_lk_find(ci, name)
+    if mi < 0:
+        return 0
+    if ci.lk_kinds[mi] != 0:
+        return 0
+    if len(ci.lk_ptys[mi]) != nparams + 1:
+        return 0
+    if ci.lk_rets[mi] == "":
+        return 0
+    if ci.lk_slots[mi] < 0:
+        return 0
+    return 1
+
+
+def lk_param_ty(ci: Cls, name: str, idx: int) -> str:
+    # 第 idx 个显式形参（不含 self）的类型；表外/缺注解返回 ""。
+    mi: int = cls_lk_find(ci, name)
+    if mi < 0 or idx + 1 >= len(ci.lk_ptys[mi]):
+        return ""
+    return ci.lk_ptys[mi][idx + 1]
+
+
+def lk_slot_of(ci: Cls, name: str) -> int:
+    mi: int = cls_lk_find(ci, name)
+    if mi < 0:
+        return -1
+    return ci.lk_slots[mi]
+
+
+def lk_ret_of(ci: Cls, name: str) -> str:
+    mi: int = cls_lk_find(ci, name)
+    if mi < 0:
+        return ""
+    return ci.lk_rets[mi]

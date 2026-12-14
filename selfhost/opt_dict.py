@@ -423,6 +423,7 @@ def dh_tryget_function(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
         return 0
+    types: list[str] = []
     preds: list[int] = dh_pred_counts(f)
     changed: int = 0
     bi: int = 0
@@ -483,6 +484,13 @@ def dh_tryget_function(f: IRFunc) -> int:
                 break
             k += 1
         if gi < 0:
+            bi += 1
+            continue
+        # Only build the type index for functions with a fusion candidate.
+        if len(types) == 0:
+            types = dh_vreg_tys(f, ir_func_vreg_count(f))
+        base: int = tins[gi].uses[0]
+        if base < 0 or base >= len(types) or types[base] == "unknown" or types[base] == "":
             bi += 1
             continue
         cont: IRInst = ins[ci]

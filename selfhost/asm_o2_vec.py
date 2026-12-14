@@ -1049,4 +1049,3 @@ def vec_d_emit(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     emit2(st, "movq", "%rax", am)
     emit1(st, "jmp", block_label(f.idx, cond_bi))
     emit(st, tail + ":")
-

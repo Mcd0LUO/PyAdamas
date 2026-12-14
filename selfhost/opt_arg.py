@@ -41,7 +41,7 @@
 ARG_STATS: list[int] = [0, 0, 0]
 
 # C++ arg_hoist_is_call 的文本 op 面。
-ARG_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "super.vcall", "setjmp"]
+ARG_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "vcall.static", "super.vcall", "setjmp"]
 
 # C++ arg_hoist_inst_ok 直接放行的 op（ConstInt/ConstFloat/ConstNone/Mov）。
 ARG_CONST_OPS: list[str] = ["const.int", "const.float", "const.none", "mov"]
@@ -75,6 +75,10 @@ def arg_call_args(ins: IRInst) -> list[int]:
         start = 1
     elif op == "vcall" or op == "super.vcall":
         start = 2
+    elif op == "vcall.static":
+        # R89：文本是 vcall.static %self[slot](%a...)，uses[0]=self（只查表），
+        # 显式实参从 uses[1] 起。
+        start = 1
     elif op == "setjmp":
         return res
     k: int = start
@@ -442,4 +446,3 @@ def opt_arg_report() -> str:
     return ("opt=arg_hoist moved_insts=" + str(ARG_STATS[0]) +
             " sites=" + str(ARG_STATS[1]) +
             " changed_funcs=" + str(ARG_STATS[2]))
-

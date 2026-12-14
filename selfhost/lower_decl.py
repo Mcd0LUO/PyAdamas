@@ -4,71 +4,364 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
-    # 之后调用（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
-    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
-    while len(OWNED_FLAT) > 0:
-        OWNED_FLAT.pop()
-    while len(OWNED_OFF) > 0:
-        OWNED_OFF.pop()
+
+def struct_find(nm: str) -> int:
     i: int = 0
-    while i < len(m.funcs):
-        OWNED_OFF.append(len(OWNED_FLAT))
-        of: IrFn = m.funcs[i]
-        s: int = 0
-        while s < len(of.slot_ty):
-            own: int = 0
-            if is_heap(of.slot_ty[s]) == 1:
-                own = 1
-            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
-                own = 1
-            k: int = 0
-            while k < len(of.borrow_slots):
-                if of.borrow_slots[k] == s:
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.params):
-                if of.params[k] == s and param_slot_stored(of, s) == 0:
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.owned_false):
-                if of.owned_false[k] == s:
-                    own = 0
-                k += 1
-            OWNED_FLAT.append(own)
-            s += 1
+    while i < len(STRUCTS):
+        if STRUCTS[i] == nm:
+            return i
         i += 1
-    OWNED_OFF.append(len(OWNED_FLAT))
-def decode_bytes_inner(inner: str) -> str:
-    # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
-    # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是
-    # UTF-8 —— 高位字节无法无损表示，先 fail-closed（前端 bytes 字面量全 ASCII）。
-    out: str = ""
+    return -1
+
+def c_kind_size(k: str) -> int:
+    # C 标量种类的存储字节数（指针/64 位整数/float64 都是 8）。
+    if k == "i" or k == "W" or k == "f" or k == "b":
+        return 8
+    if k == "d" or k == "u" or k == "F":
+        return 4
+    if k == "h" or k == "H":
+        return 2
+    if k == "x" or k == "X" or k == "B":
+        return 1
+    return -1
+
+def c_kind_meta(k: str) -> list[int]:
+    # 返回 [存储字节数, 自然对齐]；未知/未完成的嵌套 struct 返回 [-1, -1]。
+    if k[0:1] == "T":
+        si: int = struct_find(k[1:])
+        if si < 0:
+            return [-1, -1]
+        return [ST_SIZE[si], ST_ALIGN[si]]
+    if k[0:1] == "A":
+        pf: int = k.find("_")
+        if pf <= 1 or pf + 1 >= len(k):
+            return [-1, -1]
+        cnt: int = int(k[1:pf])
+        em: list[int] = c_kind_meta(k[pf + 1:])
+        if em[0] < 0 or cnt < 0:
+            return [-1, -1]
+        return [em[0] * cnt, em[1]]
+    sz: int = c_kind_size(k)
+    if sz < 0:
+        return [-1, -1]
+    return [sz, sz]
+
+def struct_define_flags(nm: str, fnames: list[str], ftys: list[str],
+                        fkinds: list[str], unionf: int, packedf: int) -> int:
+    # 已有同名布局直接复用（C 前向声明/重复声明同口径）。布局失败（字段类型
+    # 未完成或未知）回滚并返回 -1，调用方可延后重试。
+    ex: int = struct_find(nm)
+    if ex >= 0:
+        return ex
+    si: int = len(STRUCTS)
+    s0: int = len(ST_F_NAMES)
+    STRUCTS.append(nm)
+    ST_SIZE.append(0)
+    ST_ALIGN.append(1)
+    ST_FIRST.append(s0)
+    ST_N.append(0)
+    ST_UNION.append(unionf)
+    ST_PACKED.append(packedf)
+    off: int = 0
+    max_align: int = 1
+    max_size: int = 0
+    ok: int = 1
     i: int = 0
-    while i < len(inner):
-        c: str = inner[i]
-        o: int = ord(c)
-        if o >= 128:
-            unsup("non-ascii bytes literal")
-        if c == chr(92) and i + 1 < len(inner):
-            nx: str = inner[i + 1]
-            if nx == chr(92):
-                out += chr(92)
-            elif nx == chr(34):
-                out += chr(34)
-            elif nx == "n":
-                out += chr(10)
-            elif nx == "t":
-                out += chr(9)
+    while i < len(fnames):
+        meta: list[int] = c_kind_meta(fkinds[i])
+        sz: int = meta[0]
+        al: int = meta[1]
+        if sz < 0 or al <= 0:
+            ok = 0
+            break
+        fo: int = 0
+        if unionf == 0:
+            if packedf == 1:
+                fo = off
             else:
-                unsup("unsupported escape in bytes literal")
-            i += 2
+                fo = (off + al - 1) // al * al
+        ST_F_NAMES.append(fnames[i])
+        ST_F_TYS.append(ftys[i])
+        ST_F_OFFS.append(fo)
+        ST_F_SIZES.append(sz)
+        ST_F_KINDS.append(fkinds[i])
+        if al > max_align:
+            max_align = al
+        if unionf == 1:
+            if sz > max_size:
+                max_size = sz
+            if sz > off:
+                off = sz
         else:
-            out += c
-            i += 1
-    return out
+            off = fo + sz
+        i += 1
+    if ok == 0:
+        while len(ST_F_NAMES) > s0:
+            ST_F_NAMES.pop()
+            ST_F_TYS.pop()
+            ST_F_OFFS.pop()
+            ST_F_SIZES.pop()
+            ST_F_KINDS.pop()
+        STRUCTS.pop()
+        ST_SIZE.pop()
+        ST_ALIGN.pop()
+        ST_FIRST.pop()
+        ST_N.pop()
+        ST_UNION.pop()
+        ST_PACKED.pop()
+        return -1
+    total: int = off
+    if unionf == 1:
+        total = max_size
+    if packedf == 0:
+        total = (total + max_align - 1) // max_align * max_align
+    ST_ALIGN[si] = 1 if packedf == 1 else max_align
+    ST_SIZE[si] = total
+    ST_N[si] = len(fnames)
+    return si
+
+def struct_define(nm: str, fnames: list[str], ftys: list[str],
+                  fkinds: list[str]) -> int:
+    return struct_define_flags(nm, fnames, ftys, fkinds, 0, 0)
+
+def struct_size(nm: str) -> int:
+    si: int = struct_find(nm)
+    if si < 0:
+        return -1
+    return ST_SIZE[si]
+
+def struct_field_idx(nm: str, attr: str) -> int:
+    si: int = struct_find(nm)
+    if si < 0:
+        return -1
+    i: int = ST_FIRST[si]
+    while i < ST_FIRST[si] + ST_N[si]:
+        if ST_F_NAMES[i] == attr:
+            return i
+        i += 1
+    return -1
+
+def struct_field_ty(nm: str, attr: str) -> str:
+    gi: int = struct_field_idx(nm, attr)
+    if gi < 0:
+        unsup("struct '" + nm + "' has no field '" + attr + "'")
+    return ST_F_TYS[gi]
+
+def struct_field_kind(nm: str, attr: str) -> str:
+    gi: int = struct_field_idx(nm, attr)
+    if gi < 0:
+        return ""
+    return ST_F_KINDS[gi]
+
+def struct_base_ty(t: str) -> str:
+    # 值类型 struct / ptr[struct]（addr 的结果）都按同一 payload 访问字段。
+    if t == "":
+        return ""
+    p: int = t.find(" | None")
+    if p > 0:
+        t = t[:p]
+    if struct_find(t) >= 0:
+        return t
+    if t[0:4] == "ptr[" and t[len(t) - 1:len(t)] == "]":
+        inner: str = t[4:len(t) - 1]
+        if struct_find(inner) >= 0:
+            return inner
+    return ""
+
+def struct_field_node_ty(n: Node) -> str:
+    if n.kind != "LEAF" or n.head[0:5] != "Name(":
+        return ""
+    nm: str = head_args(n.head)
+    if nm == "int" or nm == "float" or nm == "bool":
+        return nm
+    return ""
+
+def struct_node_kind(ty: str) -> str:
+    if ty == "int":
+        return "i"
+    if ty == "float":
+        return "f"
+    if ty == "bool":
+        return "B"
+    return ""
+
+def struct_prescan_stmts(stmts: list[Node]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        if st.kind == "STRUCTDEF":
+            fnames: list[str] = []
+            ftys: list[str] = []
+            fkinds: list[str] = []
+            ok: int = 1
+            g: int = 0
+            while g < len(st.groups):
+                lab: str = st.groups[g].label
+                if lab[0:6] == "field " and lab[len(lab) - 1:len(lab)] == ":":
+                    if len(st.groups[g].kids) != 1:
+                        ok = 0
+                    else:
+                        ft: str = struct_field_node_ty(st.groups[g].kids[0])
+                        fk: str = struct_node_kind(ft)
+                        if ft == "" or fk == "":
+                            ok = 0
+                        else:
+                            fnames.append(lab[6:len(lab) - 1])
+                            ftys.append(ft)
+                            fkinds.append(fk)
+                g += 1
+            if ok == 1:
+                struct_define(head_args(st.head), fnames, ftys, fkinds)
+        else:
+            g2: int = 0
+            while g2 < len(st.groups):
+                struct_prescan_stmts(st.groups[g2].kids)
+                g2 += 1
+            struct_prescan_stmts(st.kids)
+            struct_prescan_stmts(st.elsebody)
+        i += 1
+
+def struct_prescan(body: list[Node]) -> None:
+    struct_clear()
+    struct_prescan_stmts(body)
+
+def c_type_size(nm: str) -> int:
+    if nm == "int" or nm == "int64" or nm == "i64" or nm == "long" or nm == "uint64" or nm == "u64" or nm == "ulong" or nm == "float" or nm == "f64" or nm == "float64" or nm == "double" or nm == "ptr":
+        return 8
+    if nm == "int32" or nm == "i32" or nm == "uint32" or nm == "u32" or nm == "float32" or nm == "f32":
+        return 4
+    if nm == "int16" or nm == "i16" or nm == "short" or nm == "uint16" or nm == "u16" or nm == "ushort":
+        return 2
+    if nm == "int8" or nm == "i8" or nm == "uint8" or nm == "u8" or nm == "uchar" or nm == "bool" or nm == "char":
+        return 1
+    return -1
+
+def c_struct_attr_name(n: Node) -> str:
+    # cimport 结构体类型在表达式里的名字：c.pair / abi.pair。
+    if n.kind != "BIN" or n.head[0:11] != "Attribute(." or len(n.kids) != 1:
+        return ""
+    if n.kids[0].kind != "LEAF" or n.kids[0].head[0:5] != "Name(":
+        return ""
+    alias: str = head_args(n.kids[0].head)
+    if cabi_is_alias(alias) == 0:
+        return ""
+    return n.head[11:len(n.head) - 1]
+
+def sizeof_node_size(m: IrMod, env: Env, n: Node) -> int:
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nm: str = head_args(n.head)
+        cs: int = c_type_size(nm)
+        if cs >= 0:
+            return cs
+        ss: int = struct_size(nm)
+        if ss >= 0:
+            return ss
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(ptr)":
+            return 8
+    sa: str = c_struct_attr_name(n)
+    if sa != "":
+        ss2: int = struct_size(sa)
+        if ss2 >= 0:
+            return ss2
+    t: str = ""
+    t = expr_type(m, env, n)
+    sb: str = struct_base_ty(t)
+    if sb != "":
+        return struct_size(sb)
+    return -1
+
+def struct_builtin_free(m: IrMod, env: Env, cnm: str) -> int:
+    # 用户自己定义了同名函数/类/变量时按普通调用处理（stage0 同判据）。
+    if fn_find(m, cnm) > 0 or cls_find(cnm) >= 0 or struct_find(cnm) >= 0:
+        return 0
+    if gfind(m, cnm) >= 0 or env.find(cnm) >= 0:
+        return 0
+    return 1
+
+def sizeof_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1 or call_has_keywords(n) == 1:
+        unsup("sizeof() takes exactly one positional argument")
+    sz: int = sizeof_node_size(m, env, args[0])
+    if sz < 0:
+        unsup("sizeof() expects a struct type or value")
+    return e_const_int(m, f, sz)
+
+def addr_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1 or call_has_keywords(n) == 1:
+        unsup("addr() takes exactly one positional argument")
+    t: str = expr_type(m, env, args[0])
+    sb: str = struct_base_ty(t)
+    if sb == "" or t[0:4] == "ptr[":
+        if t[0:4] == "ptr[":
+            return gen_expr(m, f, env, args[0])
+        unsup("addr() expects a struct value")
+    v: int = gen_expr(m, f, env, args[0])
+    return e_mov(m, f, v, "ptr[" + sb + "]")
+
+def e_struct_field_get(m: IrMod, f: IrFn, base: int, off: int, sz: int,
+                       ty: str, kind: str) -> int:
+    # 聚合字段（嵌套 struct/数组）没有独立机器字：返回值是字段地址视图，
+    # 后续字段/下标路径按同一 payload 指针继续访问（C 内联布局）。
+    if kind[0:1] == "T" or kind[0:1] == "A":
+        return fn_def(m, f, ty, "field.addr " + vs(base) + "+" + str(off))
+    op: str = "field.get"
+    if kind == "F":
+        op = "field.get4f"
+    elif kind == "u":
+        op = "field.get4u"
+    elif kind == "x":
+        op = "field.get1s"
+    elif kind == "h":
+        op = "field.get2s"
+    elif sz == 1:
+        op = "field.get1"
+    elif sz == 2:
+        op = "field.get2"
+    elif sz == 4:
+        op = "field.get4"
+    return fn_def(m, f, ty, op + " " + vs(base) + "+" + str(off))
+
+def e_struct_field_set(m: IrMod, f: IrFn, base: int, off: int, sz: int,
+                       v: int, kind: str) -> None:
+    if kind[0:1] == "T" or kind[0:1] == "A":
+        unsup("assignment to aggregate struct field")
+    op: str = "field.set"
+    if kind == "F":
+        op = "field.set4f"
+    elif sz == 1:
+        op = "field.set1"
+    elif sz == 2:
+        op = "field.set2"
+    elif sz == 4:
+        op = "field.set4"
+    fn_emit(m, f, op, op + " " + vs(base) + "+" + str(off) + " = " + vs(v))
+
+def struct_construct(m: IrMod, f: IrFn, env: Env, n: Node, nm: str) -> int:
+    si: int = struct_find(nm)
+    if si < 0:
+        unsup("unknown struct " + nm)
+    if call_has_keywords(n) == 1:
+        unsup("struct constructor keyword argument")
+    args: list[Node] = maybe_grp(n, "args:")
+    obj: int = fn_def(m, f, nm, "struct.new " + str(ST_SIZE[si]))
+    rc_temp_push(m, f, obj)
+    nf: int = ST_N[si]
+    i: int = 0
+    while i < len(args) and i < nf:
+        fi: int = ST_FIRST[si] + i
+        at: str = expr_type(m, env, args[i])
+        av: int = gen_expr(m, f, env, args[i])
+        av = coerce(m, f, av, at, ST_F_TYS[fi])
+        e_struct_field_set(m, f, obj, ST_F_OFFS[fi], ST_F_SIZES[fi], av,
+                           ST_F_KINDS[fi])
+        i += 1
+    while i < len(args):
+        gen_expr(m, f, env, args[i])
+        i += 1
+    return obj
 
 
 def ret_ty(n: Node) -> str:
@@ -217,12 +510,31 @@ def fn_find_at(m: IrMod, name: str, idx: int) -> int:
     return -1
 
 
+# R89：precompute 期的嵌套 def 父函数表（与 m.fn_names 同序；0 = 模块级）。
+# 生成器元素类型推导要用外层作用域（被捕获的形参/循环变量）的类型：66_genexpr
+# 的 `sum(x * n for x in range(3))` 里 n 是外层 outer 的形参，推导 Y 时若看不到
+# 父环境就会退化成 generator[unknown]。
+PRECOMP_PARENT: list[int] = []
+PRECOMP_CUR: list[int] = [0]
+
+
 def precompute_funcs(m: IrMod, body: list[Node]) -> None:
     # R56 T-COV-2：函数下标按 stage0 lower 的**编译顺序**分配（def 语句出现序 +
     # 函数体 DFS 先序）。嵌套 def 也要登记（stage0 在函数体降级到该语句时
     # 编译并 append mod_.funcs），否则 f2 起的下标全部错位。
     m.fn_scan_count = 1  # f0 = __pa_main
+    # R89：父函数表按模块生命周期重置（与 fn_names 同序重建）。
+    while len(PRECOMP_PARENT) > 0:
+        PRECOMP_PARENT.pop()
+    PRECOMP_CUR[0] = 0
+    # R86：装饰器重绑定名单（`f = d(f)`）按模块生命周期重置并登记。
+    decor_rebound_reset()
+    decor_value_ty_reset()
+    # R89：@contextmanager 重绑定表按模块生命周期重置（与 fn_names 同序）。
+    cm_reset()
     precompute_stmts(m, body, 1)
+    # 函数下标就位后再登记（需要 fn_find 判别"这个名字是函数"）。
+    decor_rebound_scan_list(m, body)
 
 
 def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
@@ -231,8 +543,6 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
         st: Node = stmts[i]
         k: str = st.kind
         if k == "CLASSDEF":
-            if top == 0:
-                unsup("class definition inside function")
             ci: int = cls_find(head_args(st.head))
             if ci < 0:
                 unsup("class not prescanned: " + head_args(st.head))
@@ -254,11 +564,17 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                         m.fn_scan_count += 1
                         precompute_stmts(
                             m, grp(CLASSES[ci].method_defs[mi_c], "body:"), 0)
+                    # R89：自定义装饰器方法多一个转发 trampoline 函数槽。
+                    if CLASSES[ci].method_kinds[mi_c] == 9:
+                        m.fn_scan_count += 1
                     mi_c += 1
                 m.fn_scan_count += 1
             elif CLASSES[ci].rich == 1:
                 # R57 R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
                 # rich 分支不 compile_ctor_wrapper）。
+                # Imported rich exceptions export the same constructor ABI as module classes.
+                if mod_is_entry() == 0:
+                    m.fn_scan_count += 1
                 m.fn_scan_count += ci_fn_slots(CLASSES[ci])
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
@@ -269,10 +585,7 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 unsup("parameter annotation count mismatch: " + nm)
             pmeta: list[int] = abi_param_meta(st)
             _check_func_stream(m, st)
-            # R57 T-COV async：协程占两个函数槽（stage0 compile_suspendable_function
-            # 先 add_func(label+"$resume")、再 add_func(label)）。协程返回类型在
-            # fn_rets 里存 coroutine[元素类型]；函数体里的嵌套 def 由 async_body_ok
-            # 拒绝，不递归。
+            # 协程占两个函数槽：先登记 resume 与创建包装，再预分配合成生成器。
             asy0: int = 0
             if st.head.find(" async") >= 0:
                 asy0 = 1
@@ -287,7 +600,14 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                         # 未注解/裸容器注解：按带值 return 的 join 推断。
                         rtx0 = async_infer_ret(m, st, body0)
                         if rtx0 == "":
-                            async_unsup()
+                            # R89：嵌套 async def（装饰器工厂里的 async wrapper）
+                            # 在推断期看不到外层自由名（闭包环境未建立）→ 无法从
+                            # return 表达式定型；按 unknown 交接（协程结果按机器字
+                            # 传递，值面由运行期标签处理）。
+                            if top == 0:
+                                rtx0 = "unknown"
+                            else:
+                                async_unsup()
                 rtx0 = async_ret_fill(rtx0)
                 # R80 asyncgen：体内有 yield → 异步生成器（返回 asyncgen[Y]，
                 # stage0 info->ret = mk_async_generator(Y)，frame_kind=2）；
@@ -312,6 +632,13 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                     gen0 = 1
                     rtx0 = gd0[0]
                     genp0 = int(gd0[1])
+            if cm_dec_ok(st) == 1:
+                # @contextmanager 只接受生成器函数（stage0 语义：生成器 + 包装类）。
+                if asy0 == 1 or gen0 == 0:
+                    unsup("@contextmanager requires a generator function: " + nm)
+                # 下标空间是 fn_names（1-based；fn_scan_count 额外含生成器/协程
+                # 的 resume 槽偏移，不能直接用）。
+                cm_func_add(len(m.fn_names) + 1, nm)
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
             m.fn_rets.append(rtx0)
@@ -324,12 +651,21 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             m.fn_gen_pending.append(genp0)
             m.fn_nodes.append(st)
             m.fn_lines.append(st.line)
+            PRECOMP_PARENT.append(PRECOMP_CUR[0])
             if asy0 == 1 or gen0 == 1:
                 m.fn_scan_count += 2
             else:
                 m.fn_scan_count += 1
-                # 嵌套 def：先序递归（stage0 在函数体里降级到 def 时编译它）。
-                precompute_stmts(m, grp(st, "body:"), 0)
+            # R89：生成器函数体也在 def 编译期（stage0
+            # compile_suspendable_function -> stmts(f.body)）编译，体里的嵌套
+            # def/lambda/生成器表达式同样按编译序 append mod_.funcs；此前只在
+            # 非生成器时下钻，推导式里合成的 __pyadamas$lambda_N / 内层
+            # __pyadamas$gen_N 漏登记，降级到调用点直接 fail-closed。
+            # 协程同理（含 async genexpr 合成的局部创建函数）。
+            cur_save: int = PRECOMP_CUR[0]
+            PRECOMP_CUR[0] = len(m.fn_names)
+            precompute_stmts(m, grp(st, "body:"), 0)
+            PRECOMP_CUR[0] = cur_save
         elif k == "IF":
             j: int = 0
             while j < len(st.groups):
@@ -726,6 +1062,12 @@ def loc_hole_for_bind(m: IrMod, env: Env, st: Node) -> None:
     if tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
         return
     nm: str = head_args(tg[0].head)
+    # A new async loop may reuse an earlier, differently typed target.
+    if st.head == "For async" and env_ann_has(env, nm) == 0:
+        src_async: str = inf_ty_safe(m, env, ig[0])
+        if ty_is_asyncgen(src_async) == 1:
+            env.set(nm, asyncgen_inner(src_async))
+            return
     if env.find(nm) >= 0:
         return
     isr: int = 0
@@ -851,336 +1193,3 @@ def refine_empty_locals(m: IrMod, env: Env, stmts: list[Node], skip: list[str]) 
         if bad[i] == 0 and et != "":
             env.set(keep[i], "list[" + et + "]")
         i += 1
-
-
-def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
-    fns: list[Node] = []
-    bare_p: list[list[int]] = []
-    bare_r: list[int] = []
-    anymark: int = 0
-    i: int = 0
-    while i < len(body):
-        st: Node = body[i]
-        if st.kind == "FUNCDEF":
-            fns.append(st)
-            fi: int = fn_find(m, head_args(st.head))
-            while len(bare_p) < fi:
-                bare_p.append([])
-                bare_r.append(0)
-            if fi > 0:
-                pos: int = 0
-                ai: int = 0
-                while ai < len(st.args_info):
-                    a: ArgRec = st.args_info[ai]
-                    if a.kind == "posonly" or a.kind == "arg":
-                        while len(bare_p[fi - 1]) <= pos:
-                            bare_p[fi - 1].append(0)
-                        if hole_is_bare_list(a.ann) == 1:
-                            bare_p[fi - 1][pos] = 1
-                            anymark = 1
-                        pos += 1
-                    ai += 1
-                rg: list[Node] = maybe_grp(st, "returns:")
-                if len(rg) > 0 and hole_is_bare_list(rg[0]) == 1:
-                    bare_r[fi - 1] = 1
-                    anymark = 1
-                # R76：返回注解里的**嵌套**洞（dict[str, list] / set / tuple[int, list]）
-                # 也走本段尾部的 ret_hole_fill（否则 anymark==0 直接早退，洞停在
-                # unknown，调用点把浮点元素当整数机器字，见 tests/run/202）。
-                if len(rg) > 0 and hole_ann_has(rg[0]) == 1:
-                    anymark = 1
-        i += 1
-    if anymark == 0:
-        return
-    gty: Env = Env()
-    i = 0
-    while i < len(body):
-        st = body[i]
-        if st.kind == "LABELED" and st.head == "AnnAssign":
-            tg: list[Node] = maybe_grp(st, "target:")
-            if len(tg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
-                at: str = hole_ann_safe(grp(st, "annotation:")[0])
-                if at != "":
-                    gty.set(head_args(tg[0].head), at)
-        elif st.kind == "LABELED" and st.head == "Assign":
-            # R61 T-COV B15：模块级简单赋值的窄类型也是裸 list 形参洞的调用点
-            # 证据来源（stage0 typecheck 全程序遍历，如 cols = [0] * N）。
-            tg2: list[Node] = maybe_grp(st, "target:")
-            vg2: list[Node] = maybe_grp(st, "value:")
-            if (len(tg2) == 1 and len(vg2) == 1 and tg2[0].kind == "LEAF" and
-                    tg2[0].head[0:5] == "Name("):
-                nm2: str = head_args(tg2[0].head)
-                if gty.find(nm2) < 0:
-                    vt2: str = inf_ty_safe(m, gty, vg2[0])
-                    if vt2 != "":
-                        gty.set(nm2, vt2)
-        i += 1
-    rnd: int = 0
-    while rnd < 2:
-        cfi: list[int] = []
-        cpos: list[int] = []
-        cty: list[str] = []
-        i = 0
-        while i < len(body):
-            hole_walk_calls_coll(m, gty, body[i], cfi, cpos, cty)
-            i += 1
-        # R61 T-COV B15：函数体内的调用点证据（局部实参类型由窄推断给出，
-        # 如 295 的 place 只在 count 里被调用）。证据不可定的函数跳过。
-        i = 0
-        while i < len(fns):
-            stf: Node = fns[i]
-            fif: int = fn_find(m, head_args(stf.head))
-            if fif > 0:
-                try:
-                    envf: Env = Env()
-                    pnf: list[str] = abi_param_names(stf)
-                    ptf: list[str] = m.fn_params[fif - 1]
-                    kf: int = 0
-                    while kf < len(pnf) and kf < len(ptf):
-                        envf.set(pnf[kf], ptf[kf])
-                        kf += 1
-                    bf: list[Node] = grp(stf, "body:")
-                    inf_collect_locals(m, envf, bf)
-                    refine_empty_locals(m, envf, bf, [])
-                    kf = 0
-                    while kf < len(bf):
-                        hole_walk_calls_coll(m, envf, bf[kf], cfi, cpos, cty)
-                        kf += 1
-                except ValueError:
-                    pass
-            i += 1
-        i = 0
-        while i < len(cfi):
-            fi = cfi[i]
-            pos = cpos[i]
-            t: str = cty[i]
-            if (fi < len(bare_p) and pos < len(bare_p[fi]) and bare_p[fi][pos] == 1 and
-                    t != "" and t != "list[unknown]"):
-                # 单类型收敛：该洞的**已知**调用点证据必须同类且都是 list[T]；
-                # 证据不可定的调用点（函数体局部实参）不参与否决，"" 不 poison
-                # （R61 T-COV B15：513 的模块级访问与 run_case 内调用混合形态）。
-                agree: int = 1
-                if ty_is_list_ty(t) == 0:
-                    agree = 0
-                j: int = 0
-                while j < len(cfi):
-                    if cfi[j] == fi and cpos[j] == pos:
-                        if cty[j] != "" and cty[j] != "list[unknown]" and cty[j] != t:
-                            agree = 0
-                    j += 1
-                if agree == 1 and m.fn_params[fi][pos] == "list[unknown]":
-                    m.fn_params[fi] = hole_list_replace(m.fn_params[fi], pos, t)
-            i += 1
-        ret_hole_fill(m, fns, bare_r)
-        rnd += 1
-
-
-def async_prim_heap(t: str) -> int:
-    # R59 B07：任务/Future/asyncio 原语都是 RC 堆值（stage0 traits heap 口径）；
-    # 文本 = typecheck/query.h 的 type_name_impl（task[T]/future[T]/asyncio.*）。
-    if t == "task" or t[0:5] == "task[" or t == "future" or t[0:7] == "future[":
-        return 1
-    if (t == "asyncio.Event" or t == "asyncio.Lock" or t == "asyncio.Semaphore" or
-            t == "asyncio.Timeout" or t == "asyncio.TaskGroup" or
-            t == "asyncio.Queue" or t[0:14] == "asyncio.Queue["):
-        return 1
-    return 0
-
-
-def _check_func_stream(m: IrMod, n: Node) -> None:
-    # R57 T-COV covinf：precompute 期的结构检查（默认值/async/装饰器）保留；
-    # 形参/返回的类型支持面检查推迟到 infer_validate（缺注解要等推断回填）。
-    # R62 T-COV B12：默认参数值在调用点补（stage0 bind_args 的 default_of 口径）；
-    # 这里不再整函数拒绝，只要求默认值形态可发射（字面量或模块级全局名）。
-    if n.head.find(" async") >= 0:
-        async_body_ok(m, n)
-    if len(n.dec_exprs) > 0:
-        unsup("decorator")
-
-
-def _check_func_body(m: IrMod, n: Node) -> None:
-    # 兼容旧调用点：结构 + 已注解部分的类型面（缺注解跳过，交给 infer_validate）。
-    _check_func_stream(m, n)
-    i: int = 0
-    while i < len(n.args_info):
-        a: ArgRec = n.args_info[i]
-        if a.kind == "posonly" or a.kind == "arg":
-            t: str = inf_ann_safe(a.ann)
-            if t != "" and sup_ty(t) == 0:
-                unsup("non-int parameter type " + t)
-        i += 1
-    r: str = inf_ret_or_empty(n)
-    if r != "" and sup_ty(r) == 0:
-        unsup("non-int return type " + r)
-
-
-def ty_is_cls(t: str) -> int:
-    i: int = 0
-    while i < len(CLASS_TYS):
-        if CLASS_TYS[i] == t:
-            return 1
-        i += 1
-    return 0
-
-
-def cls_node_used(n: Node, cname: str) -> int:
-    if n.kind == "CALL":
-        fk: list[Node] = maybe_grp(n, "func:")
-        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(" + cname + ")":
-            return 1
-        # R60 cov-class：类泛型下标构造 `C[int](...)`（类型参数擦除后仍构造）。
-        if len(fk) == 1 and fk[0].kind == "BIN" and fk[0].head == "Subscript":
-            if (len(fk[0].kids) > 0 and fk[0].kids[0].kind == "LEAF" and
-                    fk[0].kids[0].head == "Name(" + cname + ")"):
-                return 1
-    if n.kind == "BIN" and n.head[0:11] == "Attribute(.":
-        # R60 cov-class：类名当属性接收者（`C.x` 读类属性）也算类被使用
-        #（stage0 need_class_obj 会为它建类对象单例）。
-        if len(n.kids) == 1 and n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(" + cname + ")":
-            return 1
-    if n.kind == "BIN" and n.head == "Raise" and len(n.kids) >= 1:
-        # R57 R-COV：裸类名 raise（raise MyError / raise MyError from None）也算
-        # 类被使用（否则平异常类会被「never constructed」fail-closed 误杀）。
-        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(" + cname + ")":
-            return 1
-    i: int = 0
-    while i < len(n.groups):
-        if cls_node_used_list(n.groups[i].kids, cname) == 1:
-            return 1
-        i += 1
-    return cls_node_used_list(n.kids, cname)
-
-
-def cls_node_used_list(ns: list[Node], cname: str) -> int:
-    i: int = 0
-    while i < len(ns):
-        if cls_node_used(ns[i], cname) == 1:
-            return 1
-        i += 1
-    return 0
-
-
-def cls_used_as_base(ns: list[Node], cname: str) -> int:
-    # R55 cover2：作为别的类的基类出现 = stage0 侧「类对象/方法都被降级」的
-    # 使用形态（即便本类从没被构造）。只扫模块级 class 行的 bases。
-    i: int = 0
-    while i < len(ns):
-        st: Node = ns[i]
-        if st.kind == "CLASSDEF":
-            k: int = 0
-            while k < len(st.kids):
-                b: Node = st.kids[k]
-                if b.kind == "LEAF" and b.head == "Name(" + cname + ")":
-                    return 1
-                k += 1
-        i += 1
-    return 0
-
-
-def cls_ann_ty(n: Node, ctx: str) -> str:
-    # R57 T-COV covinf：缺注解记 ""（方法形参推断期回填，infer_validate 兜底）。
-    if n.kind == "":
-        return ""
-    t: str = ann_ty(n)
-    # R61 B01：object/Any 注解 → stage0 unknown 域字段（field_heap=2，按注册表
-    # 保守释放；值面由 lower 的 unknown 路径处理）。
-    if t == "unknown":
-        return t
-    if sup_ty(t) == 0:
-        # R46 b02ann：错误文本保持 "annotation " 前缀（桶归因与 ann_ty 同口径），
-        # 但明确区分「注解形状已解码、下游类型面未建模」的 fail-closed 边界。
-        unsup("annotation class member type " + t + " (" + ctx + ")")
-    return t
-
-
-# ── R38 G21：隐式字段（__init__/方法体里 self.x = v，类体无标注）──────────
-# stage0 typecheck 语义（src/typecheck/stmt.cpp add_implicit_field +
-# fieldtype.cpp R31 定型）：
-#   * 写点 = 声明类自己方法里的 self.x = v（任意方法，检查序 = 方法声明序）；
-#   * 类体无标注的字段类型由写点值类型定；R31 hint 可定型时字段在方法体检查
-#     前按名字字典序预建（apply_field_hints），不可定型时按首写序追加；
-#   * 外部写（o.x = v）会让该字段整条放弃定型 → 首写序。
-# 本实现只建模可证明的形态，其余 fail-closed：写点类型互不相同 / 值类型推不出 /
-# 空 list 字面量（类型洞要等使用点回填，未建模）/ None 初值。
-
-
-def attr_self_name(tg: Node) -> str:
-    # 赋值目标 self.<name> → name；其余（局部/全局/下标/其他属性）→ ""。
-    if tg.kind != "BIN" or tg.head[0:11] != "Attribute(.":
-        return ""
-    if len(tg.kids) != 1:
-        return ""
-    b: Node = tg.kids[0]
-    if b.kind == "LEAF" and b.head == "Name(self)":
-        return tg.head[11:len(tg.head) - 1]
-    return ""
-
-
-# ── R60 cov-class：类属性 / 字段默认值 / 类体求值命名空间 ──────────────
-# stage0 口径（src/lower/class_lower.cpp）：类体里无标注的赋值是类属性，存
-# 隐藏全局 __pa_cattr_<Cls>_<name>（方法体/实例读到的也是这一份）；带标注的
-# 赋值是字段，类体求值结果存 __pyadamas$cbv$<Cls>$<field> 供构造点直接读。
-# 本轮只建模「声明类自己那份 + 无派生覆盖」的窄子集：派生类覆盖同名类属性
-# （运行期按类号派发 class_attr_load_dyn）与继承属性的 COW 写（子类第一次写
-# 时建自己那份 + flag）一律 fail-closed。
-def cls_lit_ty(n: Node) -> str:
-    # 常量字面量的 stage0 类型文本；非字面量返回 ""（调用方 fail-closed）。
-    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
-        return ""
-    inner: str = const_inner(n.head)
-    if inner == "None":
-        return IR_NONE
-    if inner == "True" or inner == "False":
-        return IR_BOOL
-    if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
-        return IR_STR
-    if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
-        return "bytes"
-    if node_has_label(n, "float") == 1:
-        return IR_FLOAT
-    if inner[0:4] == "big ":
-        return "big"
-    if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
-        return "u64"
-    if inner.find(".") >= 0 or inner.find("e") >= 0:
-        return ""
-    return IR_INT
-
-
-def cls_cattr_decl(ci: Cls, name: str) -> int:
-    # 本类自己声明的类属性下标；-1 = 本类没声明（可能继承）。
-    i: int = 0
-    while i < len(ci.class_attrs):
-        if ci.class_attrs[i] == name:
-            return i
-        i += 1
-    return -1
-
-
-def cls_cattr_owner(ci: Cls, name: str) -> int:
-    # 沿 base 链找声明该属性的类下标；-1 = 整条链都没声明。
-    k: int = ci.cid
-    while k >= 0:
-        if cls_cattr_decl(CLASSES[k], name) >= 0:
-            return k
-        k = CLASSES[k].base_cid
-    return -1
-
-
-def cls_cattr_ty(ci: Cls, name: str) -> str:
-    oi: int = cls_cattr_owner(ci, name)
-    if oi < 0:
-        return ""
-    return CLASSES[oi].class_attr_tys[cls_cattr_decl(CLASSES[oi], name)]
-
-
-def cls_cattr_global(m: IrMod, owner: Cls, name: str) -> int:
-    di: int = cls_cattr_decl(owner, name)
-    if di < 0:
-        unsup("class attribute not declared: " + owner.name + "." + name)
-    gi: int = owner.class_attr_gis[di]
-    if gi < 0:
-        gi = gadd(m, "__pa_cattr_" + owner.name + "_" + name,
-                  owner.class_attr_tys[di])
-        owner.class_attr_gis[di] = gi
-    return gi

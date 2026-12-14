@@ -3,6 +3,257 @@
 # 顺序契约：lower_base.py → lower_base_a.py → lower_ir.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+def is_heap(ty: str) -> bool:
+    # R63 B02：typing 注解别名（Any/Dict/List/... 的全局槽类型文本就是别名
+    # 本身）在 stage0 是堆值（release_globals 发 pa_rc_dec）。
+    if typing_alias_heap(ty) == 1:
+        return True
+    # R57 R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
+    p0: int = ty.find(" | None")
+    t0: str = ty
+    if p0 >= 0:
+        t0 = ty[:p0]
+    if t0 == "tstring.template" or t0 == "tstring.interpolation":
+        return True
+    if t0 == "vthread" or t0[0:5] == "chan[":
+        return True
+    if t0 == IR_STR:
+        return True
+    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE），槽类型/临时栈
+    # 与 str/list 同口径；它不是容器元素值类型（typed literal 里不出现）。
+    if t0 == IR_FILE:
+        return True
+    if t0[0:5] == "func(":
+        return True
+    if t0[0:5] == "type[":
+        return True
+    if t0 == "type":
+        # stage0 traits_of(TypeObj).heap = true（type(x) 结果是 RC 堆值）。
+        return True
+    if t0[0:7] == "buffer[" or t0 == "bytes" or t0 == "big" or t0 == "complex":
+        return True
+    # R47 B04：native 模块类/特殊结果对象（如 os.uname() 的 posix.uname_result）
+    # 是 RC 堆对象，槽/临时栈/全局按堆口径处理。
+    if t0 == "posix.uname_result":
+        return True
+    # R87：time.struct_time 运行期是 9 个 int 的 list（RC 堆对象）。
+    if t0 == IR_STRUCT_TIME:
+        return True
+    if t0[0:5] == "list[" or t0 == "list":
+        return True
+    if t0[0:6] == "tuple[" or t0 == "tuple":
+        return True
+    if t0[0:5] == "dict[" or t0 == "dict":
+        return True
+    if t0[0:4] == "set[" or t0 == "set":
+        return True
+    # R56 covmod：range 值对象（pa_range_new 产出的 RC 堆值，stage0
+    # traits_of(Range).heap = true）：槽/全局/临时栈按堆口径。
+    if t0 == "range" or t0[0:6] == "range[":
+        return True
+    # R52 cover1：生成器/异步生成器是 RC 堆值（stage0 common/type.h 的
+    # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
+    if t0 == "generator" or t0[0:10] == "generator[":
+        return True
+    if t0 == "asyncgen" or t0[0:9] == "asyncgen[":
+        return True
+    # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
+    if t0 == "coroutine" or t0[0:10] == "coroutine[":
+        return True
+    # R59 B07：任务/Future/asyncio 原语都是 RC 堆值（判定在 lower_async 段）。
+    if async_prim_heap(t0) == 1:
+        return True
+    if is_exc_name(t0) == 1:
+        # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
+        return True
+    # R89：值类型 struct 是 RC 堆对象（payload 前有隐藏 RC 头；ptr[struct] 不是）。
+    if struct_find(t0) >= 0:
+        return True
+    i: int = 0
+    while i < len(CLASS_TYS):
+        if t0 == CLASS_TYS[i]:
+            return True
+        i += 1
+    # R48：纯 Python stdlib 模块类（queue.Queue/io.StringIO/...）与模块异常类
+    # 都是 RC 堆对象（槽/临时栈/全局按堆口径处理）。
+    if pymodcls_is_ty(t0) == 1 or pymodcls_is_exc_ty(t0) == 1:
+        return True
+    # R57 T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
+    # re.Match/collections.deque；stage0 ty_kind_traits.heap = true，含 Optional
+    # 的 re.Match | None 形态）。
+    if natcls_is_heap_ty(t0) == 1:
+        return True
+    return False
+
+def ty_func(params: list[str], ret: str) -> str:
+    s: str = "func("
+    i: int = 0
+    while i < len(params):
+        if i > 0:
+            s += ", "
+        s += params[i]
+        i += 1
+    s += ") -> "
+    s += ret
+    return s
+
+def ty_func_parts(ty: str) -> list[str]:
+    # R59 T-COV cov-unk：实现在 lower_expr2.ty_func_parts2（括号深度配对版）。
+    return ty_func_parts2(ty)
+
+def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
+    # 局部/全局函数值变量的静态类型（func(...) -> R 文本）；其余返回 ""。
+    t: str = comp_slot_ty_find(nm)
+    vi: int = env.find(nm)
+    if t == "" and vi >= 0:
+        t = env.tys[vi]
+    elif t == "":
+        gi: int = gfind(m, nm)
+        if gi >= 0:
+            t = m.globals_t[gi]
+    if t[0:5] == "func(":
+        return t
+    return ""
+def float_ir_text(v: float) -> str:
+    # const.float 文本 = stage0 IR dump 的 std::format("{}", double)：最短往返
+    # 十进制，定长/科学按「谁短用谁、平手取定长」，指数至少两位带符号。
+    # 这里用 pa 的 str(float)（= CPython repr，位数与 std::format 一致）拆分
+    # 出 digits/decpt 后按 to_chars 的选型规则重排。
+    # R47 B04：math.inf / math.nan 常量（stage0 IR dump 文本 "inf"/"-inf"/"nan"；
+    # 位模式见 asm_analysis.f64_bits）。
+    if v != v:
+        return "nan"
+    if v > 1.7976931348623157e308:
+        return "inf"
+    if v < -1.7976931348623157e308:
+        return "-inf"
+    neg: int = 0
+    x: float = v
+    if v < 0.0:
+        neg = 1
+        x = 0.0 - v
+    if x == 0.0:
+        # R61：负零（-0.0 < 0.0 为 False）—— std::format("{}", -0.0) = "-0"。
+        s0: str = str(v)
+        if len(s0) > 0 and s0[0] == "-":
+            return "-0"
+        return "0"
+    s: str = str(x)
+    epos: int = s.find("e")
+    ex: int = 0
+    mant: str = s
+    if epos >= 0:
+        mant = s[0:epos]
+        ex = int(s[epos + 1:len(s)])
+    dot: int = mant.find(".")
+    ip: str = mant
+    fp: str = ""
+    if dot >= 0:
+        ip = mant[0:dot]
+        fp = mant[dot + 1:len(mant)]
+    digits: str = ip + fp
+    decpt: int = len(ip) + ex
+    zi: int = 0
+    while zi + 1 < len(digits) and digits[zi] == "0":
+        zi += 1
+    digits = digits[zi:len(digits)]
+    decpt = decpt - zi
+    while len(digits) > 1 and digits[len(digits) - 1] == "0":
+        digits = digits[0:len(digits) - 1]
+    n: int = len(digits)
+    fixed: str = ""
+    kz: int = 0
+    if decpt <= 0:
+        fixed = "0."
+        while kz < 0 - decpt:
+            fixed += "0"
+            kz += 1
+        fixed += digits
+    elif decpt >= n:
+        fixed = digits
+        while kz < decpt - n:
+            fixed += "0"
+            kz += 1
+    else:
+        fixed = digits[0:decpt] + "." + digits[decpt:n]
+    sci: str = digits[0:1]
+    if n > 1:
+        sci += "." + digits[1:n]
+    sci += "e"
+    es: int = decpt - 1
+    if es < 0:
+        sci += "-"
+        es = 0 - es
+    else:
+        sci += "+"
+    if es < 10:
+        sci += "0"
+    sci += str(es)
+    out: str = fixed
+    if len(sci) < len(fixed):
+        out = sci
+    if neg == 1:
+        return "-" + out
+    return out
+
+def is_num_ty(t: str) -> int:
+    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
+        return 1
+    # R63 B02：定宽整数（i8..u32/u64）是数值标量（stage0 is_int_kind）。
+    if is_fixed_wide_ty(t) == 1:
+        return 1
+    return 0
+
+def is_fp_ty_l(t: str) -> int:
+    if t == IR_FLOAT:
+        return 1
+    return 0
+
+def arith_ty(lt: str, rt: str, op: str) -> str:
+    # stage0 的 usual arithmetic conversions：+ - * // % ** 在任一侧是 float 时
+    # 结果是 float；真除 / 恒为 float。bool 与 float 混用 typecheck 已拒绝。
+    if op == "/":
+        return IR_FLOAT
+    # R39 G10（P3 big）：任一侧 big 的整数算术/位运算结果保持 big
+    # （stage0 typecheck promote：big 与任何数值合并 → big；SLASH 恒 float）。
+    if lt == "big" or rt == "big":
+        return "big"
+    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+        if lt == IR_BOOL or rt == IR_BOOL:
+            unsup("bool/float arithmetic")
+        return IR_FLOAT
+    # R63 B02：位运算/移位按 stage0 int_promote/int_shift_result 的整数提升；
+    # & | ^ 取提升后的宽度类型，<< >> 结果跟随左操作数类型（C 口径）。
+    if op == "&" or op == "|" or op == "^":
+        return int_promote_ty(lt, rt)
+    if op == "<<" or op == ">>":
+        if fixed_width_of(lt) > 0:
+            return lt
+        return IR_INT
+    return int_promote_ty(lt, rt)
+
+def big_from_i64(m: IrMod, f: IrFn, v: int) -> int:
+    # stage0 convert_to：int/bool → big 走 pa_big_from_i64；新堆值进临时栈。
+    r: int = e_call_rt(m, f, "pa_big_from_i64", "big", [v])
+    rc_temp_push(m, f, r)
+    return r
+
+def big_from_u64(m: IrMod, f: IrFn, v: int) -> int:
+    r: int = e_call_rt(m, f, "pa_big_from_u64", "big", [v])
+    rc_temp_push(m, f, r)
+    return r
+
+def big_from_f64(m: IrMod, f: IrFn, v: int) -> int:
+    # stage0：float → big 按 int(float) 向零截断（pa_big_from_f64）。
+    r: int = e_call_rt(m, f, "pa_big_from_f64", "big", [v])
+    rc_temp_push(m, f, r)
+    return r
+
+def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
+    # stage0 convert_to 的 big 来源分支：出 big 不是机器字直通。
+    if to_ty == IR_INT or to_ty == IR_BOOL:
+        return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
     # R74 cov：定宽整数目标 = BigToI64 再按目标宽度 convert（stage0：
     # BigToI64 后 is_fixed_int(to) 再 convert_to int→to）。
     if is_fixed_wide_ty(to_ty) == 1:
@@ -125,6 +376,13 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # 顺序与 stage0 一致：数值标量 → 类指针 → 容器洞 → unknown 域（float
     # 装箱/解盒）→ big → Optional 剥壳 → Path→str → 非数值直通。
     # R69 B02：联合类型与 unknown 同值域（机器字直通 / float 装箱口径一致）。
+    # R89：值类型 struct 的赋值/传参/返回一律复制 payload（值语义；源与目标
+    # 同一 struct 时也要复制）。复制品是新堆值：进临时栈并由写槽 take。
+    if struct_find(from_ty) >= 0 and struct_find(to_ty) >= 0:
+        cp: int = fn_def(m, f, to_ty, "struct.copy " + vs(v) + ", " +
+                         str(struct_size(to_ty)))
+        rc_temp_push(m, f, cp)
+        return cp
     if ty_union_domain(from_ty) == 1 and from_ty != "unknown":
         from_ty = "unknown"
     if ty_union_domain(to_ty) == 1 and to_ty != "unknown":

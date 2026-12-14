@@ -47,7 +47,9 @@ IR_TERMINATORS: list[str] = ["jump", "branch", "return", "gen.yield", "gen.await
 IR_ALL_OPS: list[str] = [
     "const.int", "const.float", "const.str", "const.big", "const.none",
     "load.global", "store.global", "func.addr", "load.slot", "store.slot",
-    "slot.addr", "convert", "len", "class.addr", "obj.new",
+    # R88：C 全局变量（.cpya 的 extern var）：load.extern vN / store.extern vN, %a。
+    "load.extern", "store.extern",
+    "slot.addr", "convert", "len", "class.addr", "class.extaddr", "obj.new",
     "bin.add", "bin.sub", "bin.mul", "bin.div", "bin.floordiv", "bin.mod",
     "bin.pow", "bin.and", "bin.or", "bin.xor", "bin.shl", "bin.shr",
     "un.neg", "un.pos", "un.bitnot", "un.not",
@@ -55,7 +57,7 @@ IR_ALL_OPS: list[str] = [
     "branch", "jump", "return",
     # R47：`call` = 函数值间接调用（R46 pymod 后 canonical 路径新增；C++ IrOp::CallPtr）。
     # 补全集后 --opt=* 才能解析这些用例（默认路径本来就不经过 IR 模型，一直正常）。
-    "call.direct", "call.rt", "call.extern", "vcall", "call", "super.vcall",
+    "call.direct", "call.rt", "call.extern", "vcall", "vcall.static", "call", "super.vcall",
     # R46 pymod：canonical 路径的 `import.module mK` 模块接入指令（无 def/无 vreg
     # 操作数；R47 前 IR 框架不认识它，导致 --opt=* 在 5 个 stdlib_pymod 用例上
     # fail-closed。补进全集后这些用例能正常走 opt 链路（parse->emit 逐字节不变）。
@@ -65,6 +67,13 @@ IR_ALL_OPS: list[str] = [
     # "index.set.unchecked %base[%idx] = %value"，无 dst）。
     "index.set.unchecked",
     "field.get", "field.set",
+    "struct.new", "struct.copy", "field.get1", "field.get1s", "field.get2",
+    "field.get2s", "field.get4", "field.get4u", "field.get4f", "field.addr",
+    "field.set1", "field.set2", "field.set4", "field.set4f",
+    # R89 scalar/ptr：C 指针解引用（stage0 IrOp::PtrLoad/PtrStore；store 的 ``=``
+    # 在操作数后，ir_parse_inst 与 index.set 同口径不当作 def）。
+    "ptr.load", "ptr.load4f", "ptr.store", "ptr.store1", "ptr.store2",
+    "ptr.store4", "ptr.store4f",
     # R49 P0：`mov` = 同一性比较前的机器字拷贝（C++ IrOp::Mov，lower_cmp_single
     # 的 as_bits 发；canonical 路径此前没有该指令）。
     "mov",
@@ -98,7 +107,6 @@ IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 # IR_OPT_META_READY=1）。本文件单独 exec 的工具里 ready=0 -> parse 跳过 apply。
 IR_OPT_META_READY: int = 0
 
-
 # pass 注册表（顺序 = 执行顺序；新 pass 在此追加 + ir_run_pass 加 dispatch 分支）。
 # R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。
 # R47：新增 BCE（selfhost/opt_bce.py，C++ intloop_bce.cpp 的 R22 while-BCE 移植）。
@@ -112,12 +120,10 @@ IR_OPT_META_READY: int = 0
 # R60 P0：新增 thread_jump_blocks（C++ intloop.cpp #23，loop_opt&1 默认开；opt_jump.py）。
 IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "cse", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist", "thread_jump_blocks"]
 
-
 class IRGlobal:
     def __init__(self, name: str, ty: str) -> None:
         self.name: str = name
         self.ty: str = ty
-
 
 class IRString:
     def __init__(self, text: str, pub: int) -> None:
@@ -126,14 +132,12 @@ class IRString:
         # intern 新串时用 len(text)（与 lower intern_str 同口径）。
         self.pub: int = pub
 
-
 class IRClass:
     def __init__(self, cid: int, name: str, nfields: int, vtable: list[int]) -> None:
         self.cid: int = cid
         self.name: str = name
         self.nfields: int = nfields
         self.vtable: list[int] = vtable
-
 
 class IRParam:
     def __init__(self, slot: int, ty: str) -> None:

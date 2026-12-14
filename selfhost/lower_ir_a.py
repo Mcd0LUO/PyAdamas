@@ -22,8 +22,10 @@
 #   模块限定（re.Pattern / io.BytesIO / threading.Lock ...）-> 类型文本。
 ANN_BARE_TYS: list[str] = [
     "object|unknown", "Any|unknown", "unknown|unknown", "complex|complex",
-    "range|range[int]", "bytearray|bytes", "i64|int",
+    "range|range[int]", "bytearray|bytes", "i64|int", "long|int", "buffer|buffer[float]",
+    "char|i8", "short|i16", "uchar|u8", "ushort|u16", "uint|u32", "ulong|u64",
     "bytes|bytes", "u64|u64", "big|big",
+    "ptr|ptr", "float32|float",
     "u8|u8", "i8|i8", "u16|u16", "i16|i16", "u32|u32", "i32|i32",
     "list|list[unknown]", "dict|dict[unknown, unknown]",
     "tuple|tuple[unknown, ...]", "set|set[unknown]",
@@ -99,6 +101,9 @@ def ann_name_ty(nm: str) -> str:
         return IR_NONE
     if ty_is_cls(nm) == 1:
         return nm
+    # R89：值类型 struct 名（含 .cpya 登记的标量 struct）。
+    if struct_find(nm) >= 0:
+        return nm
     t: str = ann_tbl_find(ANN_BARE_TYS, nm)
     if t != "":
         return t
@@ -107,8 +112,16 @@ def ann_name_ty(nm: str) -> str:
     rfr: int = pymod_from_row(nm)
     if rfr >= 0:
         if PY_FROM_KIND[rfr] == 3:
+            if PY_FROM_MOD[rfr] == "collections.abc":
+                return "unknown"
             return nm
         return ""
+    # R88：纯 Python 模块类的类名注解（from decimal import Decimal 后的
+    # `d: Decimal`）。函数体内的 from-import 绑定不进 PY_FROM_KIND（那是
+    # 模块级登记），但类名本身在已加载模块的类表里 —— 按类名解析（stage0
+    # typecheck parse_annotation_impl 的 Name 分支同口径：按类名查）。
+    if pymodcls_by_ty(nm) >= 0:
+        return nm
     return ann_tbl_find(ANN_IMP_TYS, nm)
 
 
@@ -172,6 +185,10 @@ def ann_sub_ty(n: Node) -> str:
     if base.kind != "LEAF" or base.head[0:5] != "Name(":
         unsup("annotation " + base.head)
     bn: str = head_args(base.head)
+    if bn == "ptr":
+        if arg.kind == "LEAF" and arg.head == "Name(float32)":
+            return "ptr[f32]"
+        return "ptr[" + ann_ty(arg) + "]"
     if bn == "Optional":
         return ann_ty(arg) + " | None"
     if bn == "Union":
@@ -222,6 +239,12 @@ def ann_sub_ty(n: Node) -> str:
 
 
 def ann_ty(n: Node) -> str:
+    # R87：缺注解 = 节点为空（parser 的 ArgRec.ann 默认 Node()）。这不是
+    # 「未建模注解」，而是**没有注解**：按 stage0 口径返回 ""（调用方
+    # fail-closed / 推断期回填）。此前空节点落到末尾的 unsup("annotation")，
+    # 使任何带未注解形参的函数在 precompute 期就整体被拒。
+    if n.kind == "":
+        return ""
     if n.kind == "LEAF":
         h: str = n.head
         if h[0:5] == "Name(":
@@ -268,7 +291,11 @@ def container_elem_ty(ty: str) -> str:
     # R37：list[类] / list[dict[...]] / list[list[...]]（前端节点表）。
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
         inner: str = list_inner_ty(ty)
+        if inner == "tstring.interpolation" or inner == "tstring.template":
+            return inner
         # R59 T-COV cov-unk：函数值是堆对象，可以作为 list 元素类型。
+        if generator_elem_ty(inner) != "" or inner[0:9] == "asyncgen[" or inner[0:10] == "coroutine[":
+            return inner
         if inner[0:5] == "func(" or inner == "vthread" or inner[0:5] == "chan[":
             return inner
         if ty_is_cls(inner) == 1 or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) == 1 or ty_is_tuple_ty(inner) == 1 or inner == "bytes":
@@ -289,8 +316,13 @@ def sup_ty(t: str) -> int:
     # R69 B02：显式联合类型签名面（stage0 Unknown+成员表；值面走 unknown 域）。
     if sup_ty_union_ok(t) == 1:
         return 1
-    if t == "bytes" or t == "u64" or t == "big":
+    if t[0:7] == "buffer[" or t == "bytes" or t == "u64" or t == "big":
         return 1
+    # R89 scalar/ptr：C 指针签名类型（ptr / ptr[T]；T 可为标量或 struct）。
+    if t == "ptr":
+        return 1
+    if t[0:4] == "ptr[" and t[len(t) - 1:len(t)] == "]":
+        return sup_ty(t[4:len(t) - 1])
     # R74 模块链：file 是 RC 堆对象（stage0 TyKind::File），签名/字段面可声明，
     # 值面（read/write/close/迭代）由 lower_call/lower_io 的 file 分支建模。
     if t == IR_FILE:
@@ -342,6 +374,12 @@ def sup_ty(t: str) -> int:
                            ps[0] == IR_BOOL or ps[0] == IR_FLOAT or is_fixed_wide_ty(ps[0]) == 1):
             if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
                 return 1
+        # R88：类实例作 dict 键（stage0：任意可哈希类的实例都能当键；
+        # 运行期 key_kind=3 = 按指针哈希/比较）。键类型面放宽到用户类与
+        # 纯 Python 模块类（decimal.Decimal 等）。
+        if len(ps) == 2 and (ty_is_cls(ps[0]) == 1 or pymodcls_is_ty(ps[0]) == 1):
+            if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
+                return 1
         return 0
     if ty_is_set_ty(t) == 1:
         si: str = set_elem_ty(t)
@@ -356,6 +394,9 @@ def sup_ty(t: str) -> int:
         if sup_ty(oi) == 1:
             return 1
         return 0
+    # R89：值类型 struct（含 .cpya 标量 struct）是合法签名类型。
+    if struct_find(t) >= 0:
+        return 1
     # R67 B02：签名类型面扩展（unknown/range，口径见 lower_base_a.sup_ty_extra）。
     if ty_is_cls(t) == 1 or sup_ty_extra(t) == 1:
         return 1
@@ -399,3 +440,113 @@ def lower_owned_pool_fill(m: IrMod) -> None:
     # R63 M4 RA：每函数基础槽的 slot_owned（stage0 backend 帧记录 owned 清单的
     # 直接输入；IR dump 不含）。口径 = IRFunction::new_slot 的「堆即 owned」默认，
     # 再按 finalize_param_borrows（只读堆形参）与 borrow.cpp（借用槽）置 0；
+    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
+    # 之后调用（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
+    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
+    while len(OWNED_FLAT) > 0:
+        OWNED_FLAT.pop()
+    while len(OWNED_OFF) > 0:
+        OWNED_OFF.pop()
+    i: int = 0
+    while i < len(m.funcs):
+        OWNED_OFF.append(len(OWNED_FLAT))
+        of: IrFn = m.funcs[i]
+        s: int = 0
+        while s < len(of.slot_ty):
+            own: int = 0
+            if is_heap(of.slot_ty[s]) == 1:
+                own = 1
+            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
+                own = 1
+            k: int = 0
+            while k < len(of.borrow_slots):
+                if of.borrow_slots[k] == s:
+                    own = 0
+                k += 1
+            k = 0
+            while k < len(of.params):
+                if of.params[k] == s and param_slot_stored(of, s) == 0:
+                    own = 0
+                k += 1
+            k = 0
+            while k < len(of.owned_false):
+                if of.owned_false[k] == s:
+                    own = 0
+                k += 1
+            OWNED_FLAT.append(own)
+            s += 1
+        i += 1
+    OWNED_OFF.append(len(OWNED_FLAT))
+def decode_bytes_inner(inner: str) -> str:
+    # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
+    # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是
+    # UTF-8 —— 高位字节无法无损表示，先 fail-closed（前端 bytes 字面量全 ASCII）。
+    out: str = ""
+    i: int = 0
+    while i < len(inner):
+        c: str = inner[i]
+        o: int = ord(c)
+        if o >= 128:
+            unsup("non-ascii bytes literal")
+        if c == chr(92) and i + 1 < len(inner):
+            nx: str = inner[i + 1]
+            if nx == chr(92):
+                out += chr(92)
+            elif nx == chr(34):
+                out += chr(34)
+            elif nx == "n":
+                out += chr(10)
+            elif nx == "t":
+                out += chr(9)
+            else:
+                unsup("unsupported escape in bytes literal")
+            i += 2
+        else:
+            out += c
+            i += 1
+    return out
+
+
+# ── R89：值类型 struct 表（native struct：字段布局 + sizeof + 构造/字段访问）──
+# R89 records：C struct/union/定长数组按真实位宽/对齐/符号布局。字段种类
+# （ST_F_KINDS）编码：标量 C 码 i/d/u/x/X/h/H/W/f/F/B/b（b=指针）；
+# T<name> = 内联嵌套 struct（按值存放）；A<count>_<elemkind> = 定长数组
+# （elemkind 可为标量码或 T<name>）。union/@packed 由 ST_UNION/ST_PACKED 记录。
+STRUCTS: list[str] = []
+ST_SIZE: list[int] = []
+ST_ALIGN: list[int] = []
+ST_FIRST: list[int] = []
+ST_N: list[int] = []
+ST_F_NAMES: list[str] = []
+ST_F_TYS: list[str] = []
+ST_F_OFFS: list[int] = []
+ST_F_SIZES: list[int] = []
+ST_F_KINDS: list[str] = []
+ST_UNION: list[int] = []
+ST_PACKED: list[int] = []
+
+def struct_clear() -> None:
+    while len(STRUCTS) > 0:
+        STRUCTS.pop()
+    while len(ST_SIZE) > 0:
+        ST_SIZE.pop()
+    while len(ST_ALIGN) > 0:
+        ST_ALIGN.pop()
+    while len(ST_FIRST) > 0:
+        ST_FIRST.pop()
+    while len(ST_N) > 0:
+        ST_N.pop()
+    while len(ST_F_NAMES) > 0:
+        ST_F_NAMES.pop()
+    while len(ST_F_TYS) > 0:
+        ST_F_TYS.pop()
+    while len(ST_F_OFFS) > 0:
+        ST_F_OFFS.pop()
+    while len(ST_F_SIZES) > 0:
+        ST_F_SIZES.pop()
+    while len(ST_F_KINDS) > 0:
+        ST_F_KINDS.pop()
+    while len(ST_UNION) > 0:
+        ST_UNION.pop()
+    while len(ST_PACKED) > 0:
+        ST_PACKED.pop()

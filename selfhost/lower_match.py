@@ -619,18 +619,31 @@ def mt_pat_map(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             kv = coerce(m, f, kv, kty, kt)
         keys.append(kv)
         i += 1
-    # 两段式：先全部键的存在性检查，再逐个取值套子模式。这样 contains 与 get
-    # 不相邻，不命中 -O2 的 dict contains+get 融合（融合出的 try_get 值出口槽在
-    # 「值被直接消费而非 load.slot」的形状下无法反推），语义不变。
-    i = 0
-    while i < len(keys):
-        mt_test(m, f, e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [v, keys[i]]), fail)
-        i += 1
-    i = 0
-    while i < len(keys):
-        ev: int = e_call_rt(m, f, "pa_dict_get", vt, [v, keys[i]])
-        mt_pat_lower(m, f, env, p.kids[i], ev, vt, fail, 0)
-        i += 1
+    if vt == "unknown" or kt == "unknown":
+        # R86：未建模 dict 域（主体 unknown）——值用 pa_dict_get_or 在包含性测试
+        # **之前**取（缺键给默认值、不抛 KeyError；取值/测试顺序无可观察差异），
+        # 避免形成 O2 融合要的「contains → branch → get」形状（融合要求值域可
+        # 建模，unknown 值域无法反推 try_get 值出口槽）。
+        zd: int = e_const_int(m, f, 0)
+        i = 0
+        while i < len(keys):
+            ev0: int = e_call_rt(m, f, "pa_dict_get_or", vt, [v, keys[i], zd])
+            mt_test(m, f, e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [v, keys[i]]), fail)
+            mt_pat_lower(m, f, env, p.kids[i], ev0, vt, fail, 0)
+            i += 1
+    else:
+        # 两段式：先全部键的存在性检查，再逐个取值套子模式。这样 contains 与 get
+        # 不相邻，不命中 -O2 的 dict contains+get 融合（融合出的 try_get 值出口槽在
+        # 「值被直接消费而非 load.slot」的形状下无法反推），语义不变。
+        i = 0
+        while i < len(keys):
+            mt_test(m, f, e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [v, keys[i]]), fail)
+            i += 1
+        i = 0
+        while i < len(keys):
+            ev: int = e_call_rt(m, f, "pa_dict_get", vt, [v, keys[i]])
+            mt_pat_lower(m, f, env, p.kids[i], ev, vt, fail, 0)
+            i += 1
     if len(p.name) > 0 and p.name != "_":
         dty: str = "dict[" + kt + ", " + vt + "]"
         cp: int = e_call_rt(m, f, "pa_dict_copy", dty, [v])
@@ -662,7 +675,16 @@ def mt_pat_lower(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         names: list[str] = []
         mt_pat_names(p, names)
         if len(names) > 0:
-            unsup("captures in alternative patterns require joined types")
+            # R86：OR 模式的分支捕获（CPython：每个分支必须绑定同名变量）。各分支
+            # 捕获值的静态类型可能不同 → 捕获槽统一落 unknown 域（动态域），匹配
+            # 成功后按普通赋值写回变量（= 各分支类型的 join；不收窄到某一分支）。
+            frame: int = len(COMP_SLOT_NAMES) - 1
+            jn: int = 0
+            while jn < len(names):
+                kn: int = comp_slot_lookup(names[jn])
+                if kn >= 0:
+                    COMP_SLOT_TYS[frame][kn] = "unknown"
+                jn += 1
         done: int = fn_new_block(f, "pat.or.ok")
         last: int = len(p.kids) - 1
         j = 0
@@ -678,6 +700,16 @@ def mt_pat_lower(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             while len(MT_BOUND) > bmark:
                 MT_BOUND.pop()
             j += 1
+        if len(names) > 0:
+            # 各分支的 mt_bind 会把槽类型改回分支自身类型；出口统一回 unknown，
+            # 写回变量时按动态域处理（与上面预置的类型口径一致）。
+            frame2: int = len(COMP_SLOT_NAMES) - 1
+            jn2: int = 0
+            while jn2 < len(names):
+                kn2: int = comp_slot_lookup(names[jn2])
+                if kn2 >= 0:
+                    COMP_SLOT_TYS[frame2][kn2] = "unknown"
+                jn2 += 1
         fn_switch(f, done)
         return
     if k == "seq":
@@ -756,6 +788,28 @@ def mt_gen_match(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     e_jump(m, f, end)
     fn_switch(f, end)
 
+def match_args_lit(n: Node) -> list[str]:
+    # R86：__match_args__ 的字符串常量元组字面量 → 字段名表。只认
+    #「Tuple + 全字符串常量」形态；其它形态返回空表（调用方 fail-closed，
+    # 不按字段声明序猜，避免顺序/子集不同时位置模式静默错位）。
+    out: list[str] = []
+    if n.kind != "SEQ" or n.head != "Tuple":
+        return out
+    i: int = 0
+    while i < len(n.kids):
+        k: Node = n.kids[i]
+        if cls_lit_ty(k) != IR_STR:
+            return out
+        inner: str = const_inner(k.head)
+        if len(inner) < 2:
+            return out
+        q: str = inner[0]
+        if inner[len(inner) - 1] != q:
+            return out
+        out.append(decode_str_inner(inner[1:len(inner) - 1]))
+        i += 1
+    return out
+
 def mt_is_opt(ty: str) -> int:
     if len(ty) > 7 and ty[len(ty) - 7:] == " | None":
         return 1
@@ -785,10 +839,12 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         if st == "unknown" or st == "":
             need = 1
         elif sci >= 0:
-            if mt_cls_is_sub(ci, sci) == 1:
-                # 主体静态类型就是模式类（或子类）：必然匹配；Optional 还要排 None。
+            if mt_cls_is_sub(sci, ci) == 1:
+                # 主体静态类型是模式类的子类：必然匹配；Optional 还要排 None。
                 need = optional
-            elif mt_cls_is_sub(sci, ci) == 1:
+            elif mt_cls_is_sub(ci, sci) == 1:
+                # 模式类是主体静态类型的子类：运行期才知道是不是子类实例（否则
+                # 会把基类实例按子类字段布局读越界）。
                 need = 1
             else:
                 e_jump(m, f, fail)
@@ -804,7 +860,21 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             q: int = e_const_str(m, f, intern_str(m, CLASSES[ci].qual))
             mt_test(m, f, e_call_rt(m, f, "pa_is_named_class", IR_BOOL, [v, q]), fail)
         if p.npos > 0:
-            unsup("positional class pattern needs __match_args__: " + nm)
+            # R86：位置类模式按类体 __match_args__ 的字面量字段名表绑定
+            #（CPython 语义；未声明/非字面量/继承来的表都不猜 → fail-closed）。
+            ma: list[str] = CLASSES[ci].match_args
+            if len(ma) < p.npos:
+                unsup("positional class pattern needs __match_args__: " + nm)
+            jp: int = 0
+            while jp < p.npos:
+                fpname: str = ma[jp]
+                fpi: int = cls_field_find(CLASSES[ci], fpname)
+                if fpi < 0:
+                    unsup("class pattern field: " + nm + "." + fpname)
+                fpty: str = CLASSES[ci].field_tys[fpi]
+                fpv: int = e_field_get(m, f, v, 8 * (1 + fpi), fpty)
+                mt_pat_lower(m, f, env, p.kids[jp], fpv, fpty, fail, 0)
+                jp += 1
         j: int = 0
         while j < len(p.keys):
             fi: int = cls_field_find(CLASSES[ci], p.keys[j])

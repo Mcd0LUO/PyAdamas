@@ -3,6 +3,81 @@
 # 顺序契约：asm_func.py → asm_data.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call.cpp gen_make_list（IrOp::MakeTuple，-O0 口径）三条路径：
+    #   imm==0 且元素数 1..4 且全整型字 → 内联池快路径（gen_tuple_inline）；
+    #   imm==1 且元素数 1..4 且全整型字 → pa_list_new_filled；
+    #   其余 → pa_list_new + 逐元素 pa_list_append。
+    n: int = len(ins.uses)
+    d: str = dst_mop(f, st, ins.dst)
+    kind: int = tuple_owner_kind(ins.typ)
+    # R60 cov-set：空 tuple 的 owner kind 是 3（stage0 list_kind(tuple[]) 口径；
+    # 非空时才按混合域 2 兜底）。
+    if kind == 3 and n != 0:
+        kind = 2
+    all_word: int = 1
+    i: int = 0
+    while i < n:
+        vt: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
+        if is_fp_ty(vt) == 1 or vt == "":
+            all_word = 0
+        i += 1
+    if kind == 0 and n >= 1 and n <= 4 and all_word == 1:
+        gen_tuple_new_inline(st, f, ins, d, n)
+        return
+    if kind == 1 and n >= 1 and n <= 4 and all_word == 1:
+        emit2(st, "movq", "$" + str(n), ARG_REGS[0])
+        emit2(st, "movq", "$1", ARG_REGS[1])
+        ai: int = 0
+        while ai < 4:
+            if ai < n:
+                emit2(st, "movq", src_mop(f, st, ins.uses[ai]), ARG_REGS[2 + ai])
+            else:
+                emit2(st, "movq", "$0", ARG_REGS[2 + ai])
+            ai += 1
+        emit1(st, "call", "pa_list_new_filled")
+        emit2(st, "movq", "%rax", d)
+        return
+    emit2(st, "movq", "$" + str(n), ARG_REGS[0])
+    emit2(st, "movq", "$" + str(kind), ARG_REGS[1])
+    emit1(st, "call", "pa_list_new")
+    emit2(st, "movq", "%rax", d)
+    i = 0
+    while i < n:
+        hk: int = kind
+        if kind != 0 and kind != 1:
+            hk = 2
+            vt2: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
+            if vt2 == "float":
+                hk = 4
+            elif vt2 != "":
+                et2: int = ty_class(vt2)
+                if et2 == 1:
+                    hk = 1
+                elif et2 == 0:
+                    hk = 0
+        emit2(st, "movq", d, ARG_REGS[0])
+        emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[1])
+        emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
+        emit1(st, "call", "pa_list_append")
+        i += 1
+
+def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> None:
+    # backend/inline_containers.cpp gen_tuple_inline：ITUPLE 默认开时 imm==0 的
+    # 内联池快路径。标签分配顺序必须与 stage0 一致（slow/full/finish/done）。
+    slow: str = ".Ltupslow_" + str(st.lc[0])
+    st.lc[0] += 1
+    full: str = ".Ltupfull_" + str(st.lc[0])
+    st.lc[0] += 1
+    finish: str = ".Ltupfinish_" + str(st.lc[0])
+    st.lc[0] += 1
+    done: str = ".Ltupdone_" + str(st.lc[0])
+    st.lc[0] += 1
+    ai: int = 0
+    while ai < n:
+        emit2(st, "movq", src_mop(f, st, ins.uses[ai]), ARG_REGS[2 + ai])
+        ai += 1
+    emit1(st, "cmpl", "$0, gc_need_check(%rip)")
     emit1(st, "jne", slow)
     emit1(st, "cmpl", "$0, pa_diag_rc_on(%rip)")
     emit1(st, "jne", slow)
@@ -162,16 +237,95 @@ def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 def gen_field_get(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
-    emit2(st, "movq", str(ins.ival) + "(%rax)", "%rax")
+    if ins.op == "field.get1s":
+        emit2(st, "movsbq", str(ins.ival) + "(%rax)", "%rax")
+    elif ins.op == "field.get2s":
+        emit2(st, "movswq", str(ins.ival) + "(%rax)", "%rax")
+    elif ins.op == "field.get1":
+        emit2(st, "movzbl", str(ins.ival) + "(%rax)", "%eax")
+    elif ins.op == "field.get1s":
+        emit2(st, "movsbl", str(ins.ival) + "(%rax)", "%eax")
+    elif ins.op == "field.get2":
+        emit2(st, "movzwl", str(ins.ival) + "(%rax)", "%eax")
+    elif ins.op == "field.get2s":
+        emit2(st, "movswl", str(ins.ival) + "(%rax)", "%eax")
+    elif ins.op == "field.get4":
+        emit2(st, "movslq", str(ins.ival) + "(%rax)", "%rax")
+    elif ins.op == "field.get4u":
+        emit2(st, "movl", str(ins.ival) + "(%rax)", "%eax")
+    elif ins.op == "field.get4f":
+        # C float 字段：4 字节装载后提升成 PyAdamas 的 double。
+        emit2(st, "movss", str(ins.ival) + "(%rax)", "%xmm0")
+        emit1(st, "cvtss2sd", "%xmm0, %xmm0")
+        move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
+    else:
+        # R89：定宽字段按 dst 类型扩展（char/short/... 的符号或零扩展）。
+        if ins.typ == "i8":
+            emit2(st, "movsbq", str(ins.ival) + "(%rax)", "%rax")
+        elif ins.typ == "u8":
+            emit2(st, "movzbl", str(ins.ival) + "(%rax)", "%eax")
+        elif ins.typ == "i16":
+            emit2(st, "movswq", str(ins.ival) + "(%rax)", "%rax")
+        elif ins.typ == "u16":
+            emit2(st, "movzwl", str(ins.ival) + "(%rax)", "%eax")
+        elif ins.typ == "i32":
+            emit2(st, "movslq", str(ins.ival) + "(%rax)", "%rax")
+        elif ins.typ == "u32":
+            emit2(st, "movl", str(ins.ival) + "(%rax)", "%eax")
+        else:
+            emit2(st, "movq", str(ins.ival) + "(%rax)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_field_set(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    if ins.op == "field.set4f":
+        # C float 字段：double 先降成单精度再按 4 字节写回。
+        move_fp(st, "%xmm0", src_mop(f, st, ins.uses[1]))
+        emit1(st, "cvtsd2ss", "%xmm0, %xmm0")
+        emit2(st, "movss", "%xmm0", str(ins.ival) + "(%rax)")
+        return
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
-    emit2(st, "movq", "%rcx", str(ins.ival) + "(%rax)")
+    if ins.op == "field.set1":
+        emit2(st, "movb", "%cl", str(ins.ival) + "(%rax)")
+    elif ins.op == "field.set2":
+        emit2(st, "movw", "%cx", str(ins.ival) + "(%rax)")
+    elif ins.op == "field.set4":
+        emit2(st, "movl", "%ecx", str(ins.ival) + "(%rax)")
+    elif ins.op == "field.set4f":
+        # double -> C float：收窄后写 4 字节。
+        move_fp(st, "%xmm0", src_mop(f, st, ins.uses[1]))
+        emit1(st, "cvtsd2ss", "%xmm0, %xmm0")
+        emit2(st, "movss", "%xmm0", str(ins.ival) + "(%rax)")
+    else:
+        emit2(st, "movq", "%rcx", str(ins.ival) + "(%rax)")
+
+def gen_field_addr(st: EmitState, f: Func, ins: Inst) -> None:
+    # 内联嵌套 struct / 定长数组字段：返回字段地址视图（payload 指针）。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "leaq", str(ins.ival) + "(%rax)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+def gen_struct_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R89：struct.new N -> pa_struct_new(N)；payload 指针 = 值表示。
+    emit2(st, "movq", "$" + str(ins.ival), ARG_REGS[0])
+    emit1(st, "call", "pa_struct_new")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+def gen_struct_copy(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R89：struct.copy %a, N -> pa_struct_copy(%a, N)。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", "$" + str(ins.ival), ARG_REGS[1])
+    emit1(st, "call", "pa_struct_copy")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_class_addr(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+def gen_class_extaddr(st: EmitState, f: Func, ins: Inst) -> None:
+    # 导入类 vtable 的地址（模块间导出符号；类对象构造用）。
+    emit2(st, "leaq", ins.rt + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_vcall(st: EmitState, f: Func, ins: Inst, keep_int_result: int, direct_fn: int) -> None:
@@ -403,7 +557,7 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "$1", "%fs:pa_dyn_boxret@tpoff")
     # 仅内部转发闭包接收已装箱的参数；目标 shim 消费 TLS，返回时清零。
     boxed: int = 0
-    if f.irname[0:14] == "__pa$dynbound_":
+    if f.irname[0:14] == "__pa$dynbound_" or dyn_boxed_call(m, f.idx, ins.dst) == 1:
         boxed = 1
         emit2(st, "movq", "$1", "%fs:pa_dyn_argbox@tpoff")
     emit2(st, "movq", "%r11", "%r10")
@@ -484,6 +638,11 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             else:
                 emit2(st, "movq", ts, "%rax")
                 emit(st, "movq %rax, " + global_tag_sym(m, ins.gidx) + "(%rip)")
+    elif ins.op == "load.extern":
+        # R88：C 全局变量按声明宽度装载（C++ backend/cffi.cpp gen_load_extern）。
+        gen_load_extern(st, m, f, ins)
+    elif ins.op == "store.extern":
+        gen_store_extern(st, m, f, ins)
     elif ins.op == "func.addr":
         emit2(st, "leaq", ".Lclos" + str(ins.tgt) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
@@ -519,12 +678,31 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_call_direct(st, m, f, ins)
     elif ins.op == "obj.new":
         gen_obj_new(st, m, f, ins)
-    elif ins.op == "field.get":
+    elif ins.op == "struct.new":
+        gen_struct_new(st, m, f, ins)
+    elif ins.op == "struct.copy":
+        gen_struct_copy(st, m, f, ins)
+    elif (ins.op == "field.get" or ins.op == "field.get1" or ins.op == "field.get1s" or
+          ins.op == "field.get2" or ins.op == "field.get2s" or
+          ins.op == "field.get4" or ins.op == "field.get4u" or
+          ins.op == "field.get4f"):
         gen_field_get(st, f, ins)
-    elif ins.op == "field.set":
+    elif (ins.op == "field.set" or ins.op == "field.set1" or ins.op == "field.set2" or
+          ins.op == "field.set4" or ins.op == "field.set4f"):
         gen_field_set(st, f, ins)
+    elif ins.op == "field.addr":
+        gen_field_addr(st, f, ins)
+    elif ins.op == "ptr.load" or ins.op == "ptr.load4f":
+        gen_ptr_load(st, f, ins)
+    elif (ins.op == "ptr.store" or ins.op == "ptr.store1" or ins.op == "ptr.store2" or
+          ins.op == "ptr.store4" or ins.op == "ptr.store4f"):
+        gen_ptr_store(st, f, ins)
     elif ins.op == "class.addr":
         gen_class_addr(st, f, ins)
+    elif ins.op == "class.extaddr":
+        gen_class_extaddr(st, f, ins)
+    elif ins.op == "vcall.static":
+        gen_vcall_static(st, f, ins)
     elif ins.op == "vcall":
         if o2_try_guarded_vcall(st, m, f, ins) == 0:
             gen_vcall(st, f, ins, 0, -1)
@@ -996,81 +1174,3 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         for w in f.scan_mask:
             emit(st, "\t.quad 0x" + hexpad16(w))
         emit(st, "\t.popsection")
-
-# ── R80 P3：any 动态算子的复用提示（stage0 backend/tag.cpp any_reuse_ok）──
-# 结果 dst 在**同块**被存回 S，且某实参恰是同块对 S 的装载、单使用、装载到
-# 存储之间没有对 S 的其它写入 → 该实参是「即将被覆盖的槽值」，可作原位复用
-# 提示（运行时再验 tag==FBOX && rc==1）。-O0 恒 0；生成器同样适用（stage0
-# 只看块/位置，不看 is_generator）。
-def any_reuse_arg(st: EmitState, f: Func, ins: Inst) -> int:
-    if ASM_OPT2[0] != 1:
-        return 0
-    bi: int = EMIT_BLK[0]
-    if bi < 0 or bi >= len(f.blocks):
-        return 0
-    bl: list[Inst] = f.blocks[bi].insts
-    store_pos: int = -1
-    store_idx: int = -1
-    store_global: int = 0
-    j: int = st.cur_pos + 1
-    while j < len(bl):
-        nx: Inst = bl[j]
-        if (nx.op == "store.slot" or nx.op == "store.global") and len(nx.uses) > 0:
-            if nx.uses[0] == ins.dst:
-                store_pos = j
-                if nx.op == "store.slot":
-                    store_idx = nx.sidx
-                else:
-                    store_idx = nx.gidx
-                    store_global = 1
-                j = len(bl)
-                break
-        if (nx.op == "jump" or nx.op == "branch" or nx.op == "return" or
-                nx.op == "gen.yield" or nx.op == "gen.await" or nx.op == "gen.done"):
-            j = len(bl)
-            break
-        j += 1
-    if store_pos < 0:
-        return 0
-    v1: int = -1
-    v2: int = -1
-    if ins.rt == "pa_any_arith":
-        if len(ins.uses) > 2:
-            v1 = ins.uses[1]
-            v2 = ins.uses[2]
-    elif len(ins.uses) > 0:
-        v1 = ins.uses[0]
-    if v1 >= 0 and v1 < f.nv and f.use_count[v1] == 1 and reuse_match(st, f, bl, v1, store_pos, store_idx, store_global) == 1:
-        return 1
-    if v2 >= 0 and v2 < f.nv and f.use_count[v2] == 1 and reuse_match(st, f, bl, v2, store_pos, store_idx, store_global) == 1:
-        return 1
-    return 0
-
-def reuse_match(st: EmitState, f: Func, bl: list[Inst], v: int, store_pos: int, store_idx: int, store_global: int) -> int:
-    dp: int = st.cur_pos - 1
-    while dp >= 0:
-        if bl[dp].dst == v:
-            break
-        dp -= 1
-    if dp < 0:
-        return 0
-    defi: Inst = bl[dp]
-    ok: int = 0
-    if store_global == 1:
-        if defi.op == "load.global" and defi.gidx == store_idx:
-            ok = 1
-    elif defi.op == "load.slot" and defi.sidx == store_idx:
-        ok = 1
-    if ok == 0:
-        return 0
-    k: int = dp + 1
-    while k < store_pos:
-        mx: Inst = bl[k]
-        if mx.op == "store.slot" or mx.op == "store.global":
-            mi: int = mx.sidx
-            if mx.op == "store.global":
-                mi = mx.gidx
-            if mi == store_idx:
-                return 0
-        k += 1
-    return 1

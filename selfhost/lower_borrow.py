@@ -61,6 +61,8 @@ BORROW_PURE_RT: list[str] = [
     "pa_set_intersection", "pa_set_difference", "pa_set_symdiff", "pa_set_intersect_update", "pa_set_difference_update", "pa_set_symdiff_update", "pa_isinstance", "pa_isinstance_class",
     "pa_is_named_class", "pa_is_exc", "pa_is_seq", "pa_is_dict", "pa_is_str", "pa_is_complex", "pa_obj_class_id", "pa_class_name",
     "pa_class_repr", "pa_class_new", "pa_class_ctor", "pa_class_method", "pa_super_lookup", "pa_attr_get", "pa_attr_has", "pa_attr_dict_view",
+    "pa_template_new", "pa_interp_new", "pa_template_interps", "pa_template_strings",
+    "pa_template_values", "pa_interp_value", "pa_interp_expr", "pa_interp_conv", "pa_interp_fmt",
     "pa_attr_set", "pa_dyn_has_attr", "pa_complex_new", "pa_complex_add", "pa_complex_sub", "pa_complex_mul", "pa_complex_div", "pa_complex_neg",
     "pa_complex_abs", "pa_complex_str", "pa_complex_eq", "pa_complex_truth", "pa_fmt_i64", "pa_fmt_bool", "pa_fmt_f64", "pa_fmt_str",
     "pa_fmt_complex", "pa_repr_str", "pa_math_sqrt", "pa_math_floor", "pa_math_ceil", "pa_math_fabs", "pa_math_sin", "pa_math_cos",

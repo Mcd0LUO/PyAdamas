@@ -4,6 +4,32 @@
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+def is_heap_truth_ty(t: str) -> int:
+    # backend/call.cpp gen_branch 的堆真值分支（TyKind::Str/List/Tuple/Dict/Set
+    # 按 +0 的 len 判真）。bytes/float 不在内：仍走指针/浮点路径。
+    # R61 T-COV B04：Optional[T]（"T | None"）的 TyKind 是 Optional 而非 T，
+    # stage0 的真值判据按**原始类型**匹配 → Optional 走普通指针非零测试
+    #（非空即真，与 CPython 对空串的语义不同，但这是 stage0 的既定口径）。
+    t2: str = t
+    if t2 == "str":
+        return 1
+    if t2 == "list" or t2[0:5] == "list[":
+        return 1
+    if t2 == "tuple" or t2[0:6] == "tuple[":
+        return 1
+    if t2 == "dict" or t2[0:5] == "dict[":
+        return 1
+    if t2 == "set" or t2[0:4] == "set[":
+        return 1
+    return 0
+
+def idx_store_val_kind(ty: str) -> int:
+    # R61 T-COV B15：pa_list_set 第 4 实参 = 新值静态写入种类（stage0
+    # backend/index.cpp idx_store_heap_kind 同口径：0/1/2/4；此前误用容器元素种类）。
+    if ty == IR_FLOAT:
+        return 4
+    if ty == "" or ty == "unknown":
         return 2
     if ty_is_heap(ty) == 1:
         return 1

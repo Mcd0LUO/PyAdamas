@@ -4,230 +4,6 @@
 # （各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-    # 只建模「声明类自己写自己那份」。继承属性的 COW 写（子类建自己那份 +
-    # __pa_cattr_own_<Cls>_<name> 标志）未建模 -> fail-closed。
-    di: int = cls_cattr_decl(ci, name)
-    if di < 0:
-        unsup("class attribute assignment to inherited " + ci.name + "." + name)
-    ty: str = ci.class_attr_tys[di]
-    if ty == "":
-        # 首次（类体）求值：值静态类型即类属性类型（stage0 typecheck 同口径）。
-        ci.class_attr_tys[di] = vty
-        ty = vty
-    v = coerce(m, f, v, vty, ty)
-    gi: int = cls_cattr_global(m, ci, name)
-    store_global(m, f, gi, v)
-
-
-def cb_reset(m: IrMod) -> None:
-    while len(m.cb_names) > 0:
-        m.cb_names.pop()
-    while len(m.cb_vals) > 0:
-        m.cb_vals.pop()
-    while len(m.cb_tys) > 0:
-        m.cb_tys.pop()
-    while len(m.cb_attr_names) > 0:
-        m.cb_attr_names.pop()
-    while len(m.cb_attr_gis) > 0:
-        m.cb_attr_gis.pop()
-    while len(m.cb_attr_tys) > 0:
-        m.cb_attr_tys.pop()
-
-
-def cb_val_find(m: IrMod, name: str) -> int:
-    i: int = 0
-    while i < len(m.cb_names):
-        if m.cb_names[i] == name:
-            return i
-        i += 1
-    return -1
-
-
-def cb_attr_find(m: IrMod, name: str) -> int:
-    i: int = 0
-    while i < len(m.cb_attr_names):
-        if m.cb_attr_names[i] == name:
-            return i
-        i += 1
-    return -1
-
-
-def cb_note_val(m: IrMod, name: str, v: int, ty: str) -> None:
-    i: int = cb_val_find(m, name)
-    if i >= 0:
-        m.cb_vals[i] = v
-        m.cb_tys[i] = ty
-        return
-    m.cb_names.append(name)
-    m.cb_vals.append(v)
-    m.cb_tys.append(ty)
-
-
-def cb_note_attr(m: IrMod, name: str, gi: int, ty: str) -> None:
-    i: int = cb_attr_find(m, name)
-    if i >= 0:
-        m.cb_attr_gis[i] = gi
-        m.cb_attr_tys[i] = ty
-        return
-    m.cb_attr_names.append(name)
-    m.cb_attr_gis.append(gi)
-    m.cb_attr_tys.append(ty)
-def imp_ty_ok(ty: str) -> int:
-    # hint_type_supported 的本子集镜像：标量/容器/local class 可跨轮定型。
-    if ty == IR_INT or ty == IR_BOOL or ty == IR_STR or ty == IR_FLOAT:
-        return 1
-    if ty == "bytes" or ty == "u64" or ty == "big" or ty == "complex":
-        return 1
-    if ty_is_cls(ty) == 1:
-        return 1
-    if ty_is_list_ty(ty) == 1:
-        return imp_ty_ok(list_inner_ty(ty))
-    if ty_is_dict_ty(ty) == 1:
-        ps: list[str] = ty_split_top(ty[5:len(ty) - 1])
-        if len(ps) == 2:
-            if imp_ty_ok(ps[0]) == 1 and imp_ty_ok(ps[1]) == 1:
-                return 1
-        return 0
-    if ty_is_tuple_ty(ty) == 1:
-        es: list[str] = tuple_elem_tys(ty)
-        i: int = 0
-        while i < len(es):
-            if imp_ty_ok(es[i]) == 0:
-                return 0
-            i += 1
-        return 1
-    return 0
-
-
-def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
-               ts: list[str], ci: Cls, cn: list[str], cty: list[str],
-               ctx: str) -> str:
-    # 隐式字段初值的静态类型（最小推断：常量/形参/局部名/一元表达式/已见 self
-    # 字段/类构造/列表字面量）。
-    k: str = n.kind
-    if k == "LEAF":
-        h: str = n.head
-        if h[0:5] == "Name(":
-            nm: str = head_args(h)
-            if nm == "True" or nm == "False":
-                return IR_BOOL
-            i: int = 0
-            while i < len(pn):
-                if pn[i] == nm:
-                    if pt[i] == IR_NONE:
-                        # R61 B01：None join 按 stage0 add_implicit_field 口径退化
-                        # 为 unknown（字段按注册表保守释放）。
-                        return "unknown"
-                    return pt[i]
-                i += 1
-            # R41 G21：局部名按顺序静态类型表定型（未知/多态 → fail-closed）。
-            i = imp_env_find(ns, nm)
-            if i >= 0:
-                if ts[i] == "" or ts[i] == IR_NONE:
-                    unsup("implicit field " + ctx + " initializer local " +
-                          nm + " (局部类型未知/多态)")
-                return ts[i]
-            unsup("implicit field " + ctx + " initializer name " + nm +
-                  " (非形参/局部推断未建模)")
-        if h[0:9] == "Constant(":
-            inner: str = const_inner(h)
-            if inner == "True" or inner == "False":
-                return IR_BOOL
-            if inner == "None":
-                return "unknown"
-            if node_has_label(n, "float") == 1:
-                return IR_FLOAT
-            if len(inner) > 0:
-                c0: str = inner[0]
-                if c0 == chr(34) or c0 == chr(39):
-                    return IR_STR
-            if len(inner) > 1 and inner[0] == "b":
-                c1: str = inner[1]
-                if c1 == chr(34) or c1 == chr(39):
-                    return "bytes"
-            if inner[0:4] == "big ":
-                return "big"
-            if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
-                return "u64"
-            if inner.find(".") >= 0 or inner.find("e") >= 0:
-                return IR_FLOAT
-            return IR_INT
-        unsup("implicit field " + ctx + " initializer leaf " + h)
-    if k == "SEQ" and n.head == "List":
-        if len(n.kids) == 0:
-            # R39 G21：空 list 初值 = 元素类型洞，返回 "" 记成待回填；
-            # 使用点（append 实参）证据唯一时回填 list[T]，否则 fail-closed。
-            return ""
-        et: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
-        i2: int = 1
-        while i2 < len(n.kids):
-            if imp_rhs_ty(n.kids[i2], pn, pt, ns, ts, ci, cn, cty, ctx) != et:
-                unsup("implicit field " + ctx + " list elements differ in type")
-            i2 += 1
-        return "list[" + et + "]"
-    if k == "SEQ" and n.head == "JoinedStr":
-        return IR_STR
-    if k == "CALL":
-        fk: list[Node] = maybe_grp(n, "func:")
-        if len(fk) == 1:
-            if fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
-                cnm: str = head_args(fk[0].head)
-                if ty_is_cls(cnm) == 1:
-                    return cnm
-                # R74 模块链：返回 unknown 的内建原语当隐式字段初值（weakref.py
-                # 的 self._t = _weakref_new(obj) → stage0 字段类型 unknown）。
-                if intrin_ret_ty(cnm) == "unknown":
-                    return "unknown"
-        unsup("implicit field " + ctx + " initializer call (非类构造未建模)")
-    if k == "BIN" and n.head[0:11] == "Attribute(.":
-        at: str = attr_self_name(n)
-        if at != "":
-            fi: int = cls_field_find(ci, at)
-            if fi >= 0:
-                return ci.field_tys[fi]
-            i3: int = 0
-            while i3 < len(cn):
-                if cn[i3] == at:
-                    return cty[i3]
-                i3 += 1
-            # R60 cov-class：类属性遮蔽出的隐式字段，初值类型 = 类属性类型。
-            if cls_cattr_owner(ci, at) >= 0:
-                return cls_cattr_ty(ci, at)
-        unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
-    if k == "BIN" and n.head[0:8] == "UnaryOp(":
-        # R41 G21：一元表达式（UMap.before = -1 等）；按操作数静态类型定型
-        # （stage0 typecheck/expr.cpp UnaryOp 规则：not→bool；~ 定宽保宽、
-        # bool→int；+/- 上 bool→int、float/u64/big 保持）。
-        uop: str = head_args(n.head)
-        ut: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
-        if uop == "not":
-            return IR_BOOL
-        if uop == "-" or uop == "+":
-            if ut == IR_BOOL:
-                return IR_INT
-            if ut == IR_INT or ut == IR_FLOAT or ut == "u64" or ut == "big":
-                return ut
-            unsup("implicit field " + ctx + " initializer unary " + uop +
-                  " on " + ut)
-        if uop == "~":
-            if ut == IR_BOOL:
-                return IR_INT
-            if ut == IR_INT or ut == "u64" or ut == "big":
-                return ut
-            unsup("implicit field " + ctx + " initializer unary ~ on " + ut)
-        unsup("implicit field " + ctx + " initializer unary op " + uop)
-    if k == "BIN" and n.head[0:6] == "BinOp(":
-        op: str = head_args(n.head)
-        lt: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
-        rt: str = imp_rhs_ty(n.kids[1], pn, pt, ns, ts, ci, cn, cty, ctx)
-        if op == "+" and lt == IR_STR and rt == IR_STR:
-            return IR_STR
-        if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
-            return arith_ty(lt, rt, op)
-        unsup("implicit field " + ctx + " initializer binop " + op)
-    unsup("implicit field " + ctx + " initializer kind " + k + " " + n.head)
-    return ""
-
 
 def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
                   seq: list[int], nm: str, ty: str, ctx: str) -> None:
@@ -357,9 +133,11 @@ def imp_scan_stmts(stmts: list[Node], ci: Cls, pn: list[str], pt: list[str],
                             imp_add_write(ci, names, tys, hint, seq, at, vty,
                                           ci.name + "." + at)
                     j += 1
-                # R41 G21：局部名类型（供后续 self.x = 局部名 定型）；保守：
-                # 未知类型记 ""（后续使用 fail-closed），不同类型合并记 ""。
-                vt: str = imp_use_expr_ty(grp(st, "value:")[0], pn, pt, ns, ts)
+                # 仅空列表可延后定型；多态局部合并失败的空串仍拒绝。
+                rhs: Node = grp(st, "value:")[0]
+                vt: str = imp_use_expr_ty(rhs, pn, pt, ns, ts)
+                if rhs.kind == "SEQ" and rhs.head == "List" and len(rhs.kids) == 0:
+                    vt = "list[]"
                 j = 0
                 while j < len(st.groups):
                     if st.groups[j].label == "target:":
@@ -534,15 +312,17 @@ def imp_layout_class(ci: Cls) -> None:
         k: int = 0
         while names[k] != hn[i]:
             k += 1
-        ci.fields.append(names[k])
-        ci.field_tys.append(tys[k])
+        if cls_field_find(ci, names[k]) < 0:
+            ci.fields.append(names[k])
+            ci.field_tys.append(tys[k])
         i += 1
     i = 0
     while i < len(seq):
         k2: int = seq[i]
         if hint[k2] == 0:
-            ci.fields.append(names[k2])
-            ci.field_tys.append(tys[k2])
+            if cls_field_find(ci, names[k2]) < 0:
+                ci.fields.append(names[k2])
+                ci.field_tys.append(tys[k2])
         i += 1
 
 # ── R39 G21：隐式字段空 list 类型洞的使用点回填 ─────────────────────────
@@ -568,7 +348,6 @@ def imp_init_fn_table(body: list[Node]) -> None:
             IMP_FN_RETS.append(ret_ty(st))
         i += 1
 
-
 def imp_cls_index(name: str) -> int:
     i: int = 0
     while i < len(CLASSES):
@@ -585,7 +364,6 @@ def imp_env_find(ns: list[str], nm: str) -> int:
             return i
         i += 1
     return -1
-
 
 def imp_env_set(ns: list[str], ts: list[str], nm: str, ty: str) -> None:
     # 使用点扫描的局部名类型表：重复绑定同类型保持；不同类型/未知 → 记未知
@@ -693,7 +471,7 @@ def imp_use_expr_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
             i = 0
             while i < len(pn):
                 if pn[i] == nm:
-                    return pt[i]
+                    return pt[i] if pt[i] != "" else "unknown"
                 i += 1
             i = imp_env_find(ns, nm)
             if i >= 0:
@@ -980,12 +758,10 @@ def imp_hole_scan_stmts(stmts: list[Node], pn: list[str], pt: list[str],
         i += 1
 
 
-def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
-    # 空 list 隐式字段的类型洞回填：扫全模块使用点，单态证据唯一才回填。
-    hci: list[int] = []
-    hfi: list[int] = []
-    cand: list[str] = []
-    multi: list[int] = []
+def imp_hole_scan_all(m: IrMod, body: list[Node], hci: list[int],
+                      hfi: list[int], cand: list[str],
+                      multi: list[int]) -> None:
+    # 隐式字段类型洞的使用点扫描（全部类方法 + 模块函数 + 模块顶层）。
     i: int = 0
     j: int = 0
     ci: Cls = Cls(-1, "")
@@ -994,23 +770,6 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
     st: Node = Node()
     ns2: list[str] = []
     ts2: list[str] = []
-    h: int = 0
-    ci2: Cls = Cls(-1, "")
-    j2: int = 0
-    nm: str = ""
-    ctx: str = ""
-    while i < len(CLASSES):
-        j = 0
-        while j < len(CLASSES[i].imp_tys):
-            if CLASSES[i].imp_tys[j] == "":
-                hci.append(i)
-                hfi.append(j)
-                cand.append("")
-                multi.append(0)
-            j += 1
-        i += 1
-    if len(hci) == 0:
-        return
     imp_init_fn_table(body)
     i = 0
     while i < len(CLASSES):
@@ -1039,6 +798,34 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
     ns3: list[str] = []
     ts3: list[str] = []
     imp_hole_scan_stmts(body, [], [], ns3, ts3, hci, hfi, cand, multi, 1)
+
+
+def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
+    # 空 list 隐式字段的类型洞回填：扫全模块使用点，单态证据唯一才回填。
+    hci: list[int] = []
+    hfi: list[int] = []
+    cand: list[str] = []
+    multi: list[int] = []
+    i: int = 0
+    j: int = 0
+    h: int = 0
+    ci2: Cls = Cls(-1, "")
+    j2: int = 0
+    nm: str = ""
+    ctx: str = ""
+    while i < len(CLASSES):
+        j = 0
+        while j < len(CLASSES[i].imp_tys):
+            if CLASSES[i].imp_tys[j] == "":
+                hci.append(i)
+                hfi.append(j)
+                cand.append("")
+                multi.append(0)
+            j += 1
+        i += 1
+    if len(hci) == 0:
+        return
+    imp_hole_scan_all(m, body, hci, hfi, cand, multi)
     h = 0
     while h < len(hci):
         ci2 = CLASSES[hci[h]]
@@ -1049,7 +836,7 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
             unsup(ctx + " 类型洞多态（使用点元素类型不一致，fail-closed）")
         if cand[h] == "":
             unsup(ctx + " 类型洞无使用点证据（append/元素使用未建模，fail-closed）")
-        if imp_ty_ok(cand[h]) == 0:
+        if cand[h] != "unknown" and imp_ty_ok(cand[h]) == 0:
             unsup(ctx + " 类型洞元素类型不支持: " + cand[h])
         ci2.imp_tys[j2] = "list[" + cand[h] + "]"
         if imp_name_in(ext, nm) == 1:
@@ -1059,7 +846,160 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
         h += 1
 
 
+
+def imp_field_hole_ann(n: Node) -> str:
+    # 类体字段注解的「裸容器」洞形态：list/dict（含大写别名）→ 容器基名；
+    # 其余（含带参数的容器、标量、类名）返回 ""。
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nm: str = head_args(n.head)
+        if nm == "list" or nm == "List":
+            return "list"
+        if nm == "dict" or nm == "Dict":
+            return "dict"
+        if nm == "set" or nm == "Set":
+            return "set"
+    return ""
+
+
+def imp_field_hole_dirty(n: Node, fname: str) -> int:
+    # 显式裸注解字段是否被「非空 list 字面量」的整值赋值覆盖过：这种写点
+    # 的类型证据不在 append 扫描范围内，若只按 append 回填可能把 list[int]
+    # 的赋值当成 list[T]（运行期静默错值），因此保持原注解。
+    k: str = n.kind
+    if k == "LABELED" and (n.head == "Assign" or n.head[0:10] == "AugAssign("):
+        j: int = 0
+        while j < len(n.groups):
+            if n.groups[j].label == "target:":
+                tg: Node = n.groups[j].kids[0]
+                if attr_self_name(tg) == fname:
+                    if n.head != "Assign":
+                        return 1
+                    vg: list[Node] = maybe_grp(n, "value:")
+                    if len(vg) != 1:
+                        return 1
+                    v: Node = vg[0]
+                    if not (v.kind == "SEQ" and v.head == "List" and len(v.kids) == 0):
+                        return 1
+            j += 1
+    if k == "FUNCDEF" or k == "CLASSDEF":
+        return 0
+    i: int = 0
+    while i < len(n.kids):
+        if imp_field_hole_dirty(n.kids[i], fname) == 1:
+            return 1
+        i += 1
+    j = 0
+    while j < len(n.groups):
+        gk: list[Node] = n.groups[j].kids
+        ii: int = 0
+        while ii < len(gk):
+            if imp_field_hole_dirty(gk[ii], fname) == 1:
+                return 1
+            ii += 1
+        j += 1
+    return 0
 # ── R59 m4-parity：lang_gaps 模式（stage0 program_wants_lang_gaps 的 canonical 复刻）──
+
+def imp_fill_field_holes(m: IrMod, body: list[Node]) -> None:
+    # R89：显式裸容器注解字段（`items: list`）的元素洞回填。stage0 typecheck
+    # 把裸 list 注解记成 fresh hole，由同类方法的 append/insert/extend 使用点
+    # 单类型收敛（R16 字段读隔离：同类「先定义的方法」读、后定义的方法写）。
+    # 本实现复用隐式字段洞的扫描器：把待填字段临时登记进 imp_* 表（ty=""），
+    # 扫完全模块使用点后写回 field_tys，再移除临时项（布局里已有该显式字段，
+    # 不能重复追加）。证据缺失/多态/有整值覆盖写时保持原注解 list[unknown]，
+    # 不做全局拒编。
+    hint_ci: list[int] = []
+    hint_nm: list[str] = []
+    hint_fi: list[int] = []
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "CLASSDEF":
+            ci_i: int = cls_find(head_args(st.head))
+            if ci_i >= 0:
+                bs: list[Node] = grp(st, "body:")
+                j: int = 0
+                while j < len(bs):
+                    b: Node = bs[j]
+                    if b.kind == "LABELED" and b.head == "AnnAssign":
+                        ag: list[Node] = maybe_grp(b, "annotation:")
+                        tg: list[Node] = grp(b, "target:")
+                        hole_ok: int = 0
+                        if len(ag) == 1 and len(tg) == 1:
+                            if imp_field_hole_ann(ag[0]) == "list":
+                                if (tg[0].kind == "LEAF" and
+                                        tg[0].head[0:5] == "Name("):
+                                    hole_ok = 1
+                        if hole_ok == 1:
+                            nm0: str = head_args(tg[0].head)
+                            fi0: int = cls_field_find(CLASSES[ci_i], nm0)
+                            if (fi0 >= 0 and
+                                    CLASSES[ci_i].field_tys[fi0] == "list[unknown]"):
+                                dirty: int = 0
+                                mj: int = 0
+                                while mj < len(CLASSES[ci_i].method_defs):
+                                    bst: list[Node] = grp(
+                                        CLASSES[ci_i].method_defs[mj], "body:")
+                                    bk: int = 0
+                                    while bk < len(bst):
+                                        if imp_field_hole_dirty(bst[bk], nm0) == 1:
+                                            dirty = 1
+                                        bk += 1
+                                    mj += 1
+                                if dirty == 0:
+                                    hint_ci.append(ci_i)
+                                    hint_nm.append(nm0)
+                                    hint_fi.append(fi0)
+                                    CLASSES[ci_i].imp_names.append(nm0)
+                                    CLASSES[ci_i].imp_tys.append("")
+                                    CLASSES[ci_i].imp_hint.append(1)
+                                    CLASSES[ci_i].imp_seq.append(
+                                        len(CLASSES[ci_i].imp_names) - 1)
+                    j += 1
+        i += 1
+    if len(hint_ci) == 0:
+        return
+    hci: list[int] = []
+    hfi: list[int] = []
+    cand: list[str] = []
+    multi: list[int] = []
+    i = 0
+    while i < len(hint_ci):
+        ci3: Cls = CLASSES[hint_ci[i]]
+        p: int = 0
+        while p < len(ci3.imp_names):
+            if ci3.imp_names[p] == hint_nm[i] and ci3.imp_tys[p] == "":
+                hci.append(hint_ci[i])
+                hfi.append(p)
+                cand.append("")
+                multi.append(0)
+            p += 1
+        i += 1
+    if len(hci) == 0:
+        return
+    imp_hole_scan_all(m, body, hci, hfi, cand, multi)
+    i = 0
+    while i < len(hint_ci):
+        if multi[i] == 0 and cand[i] != "":
+            if cand[i] == "unknown" or imp_ty_ok(cand[i]) == 1:
+                CLASSES[hint_ci[i]].field_tys[hint_fi[i]] = "list[" + cand[i] + "]"
+        i += 1
+    # 移除临时洞项（逆序：删除只影响更后下标）。
+    i = len(hint_ci) - 1
+    while i >= 0:
+        ci4: Cls = CLASSES[hint_ci[i]]
+        p2: int = 0
+        while p2 < len(ci4.imp_names):
+            if ci4.imp_names[p2] == hint_nm[i]:
+                ci4.imp_names.pop(p2)
+                ci4.imp_tys.pop(p2)
+                ci4.imp_hint.pop(p2)
+                ci4.imp_seq.pop(p2)
+                break
+            p2 += 1
+        i -= 1
+
+
 # stage0 判据（src/main.cpp 0.951）：模块顶层某个 ClassDef 的**装饰器**是
 # dataclass 形态（Name(dataclass) / Attribute(.*.dataclass) / 这两种的 Call），
 # 且被编译文件是项目文件（非 stdlib //python3.x/ 路径）。canonical 输入都是显式
@@ -1131,6 +1071,10 @@ def lg_module_uses_dataclass(body: list[Node]) -> int:
     i: int = 0
     while i < len(body):
         st: Node = body[i]
+        # Traceback extraction requires capture in the entry module, not only
+        # the imported module. An explicit PYADAMAS_LANG_GAPS still wins.
+        if st.kind == "LEAF" and (st.head == "ImportFrom(traceback)" or st.head == "Import traceback"):
+            return 1
         if st.kind == "CLASSDEF":
             j: int = 0
             while j < len(st.dec_exprs):

@@ -474,6 +474,32 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         usesf.append(parse_vreg(f2[eqf + 3:]))
         return Inst(s, "field.set", -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
                     "", -1, typ, line, -1)
+    if s[0:10] == "ptr.store " or s[0:11] == "ptr.store1 " or s[0:11] == "ptr.store2 " or s[0:11] == "ptr.store4 " or s[0:12] == "ptr.store4f ":
+        # R89：'ptr.store[124] %base[%idx] = %v'（stage0 IrOp::PtrStore）。
+        opn2: str = "ptr.store"
+        r2p: str = s[10:]
+        if s[0:11] == "ptr.store1 ":
+            opn2 = "ptr.store1"
+            r2p = s[11:]
+        elif s[0:11] == "ptr.store2 ":
+            opn2 = "ptr.store2"
+            r2p = s[11:]
+        elif s[0:11] == "ptr.store4 ":
+            opn2 = "ptr.store4"
+            r2p = s[11:]
+        elif s[0:12] == "ptr.store4f ":
+            opn2 = "ptr.store4f"
+            r2p = s[12:]
+        lbp: int = find_sub(r2p, "[")
+        rbp: int = find_sub(r2p, "]")
+        eqp: int = find_sub(r2p, " = ")
+        if lbp < 0 or rbp < 0 or eqp < 0 or eqp < rbp:
+            fail("bad " + opn2 + ": " + raw)
+        usesp: list[int] = []
+        usesp.append(parse_vreg(r2p[:lbp]))
+        usesp.append(parse_vreg(r2p[lbp + 1:rbp]))
+        usesp.append(parse_vreg(r2p[eqp + 3:]))
+        return Inst(s, opn2, -1, usesp, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     dst: int = -1
     rest: str = s
     eq: int = find_sub(s, " = ")
@@ -530,6 +556,13 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "load.global":
         gidx = int(toks[1][1:])
     elif op == "store.global":
+        gidx = int(strip_comma(toks[1])[1:])
+        uses.append(parse_vreg(toks[2]))
+    elif op == "load.extern":
+        # R88：C 全局变量："%d = load.extern v<idx>"。
+        gidx = int(toks[1][1:])
+    elif op == "store.extern":
+        # R88：C 全局变量写回："store.extern v<idx>, %a"。
         gidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
     elif op == "func.addr":
@@ -631,6 +664,15 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
             fail("bad index.get: " + raw)
         uses.append(parse_vreg(t3[:lb3]))
         uses.append(parse_vreg(t3[lb3 + 1:rb3]))
+    elif op == "ptr.load" or op == "ptr.load4f":
+        # "%N = ptr.load %base[%idx]"（stage0 IrOp::PtrLoad）。
+        t3p: str = toks[1]
+        lbp2: int = find_sub(t3p, "[")
+        rbp2: int = find_sub(t3p, "]")
+        if lbp2 < 0 or rbp2 < 0:
+            fail("bad ptr.load: " + raw)
+        uses.append(parse_vreg(t3p[:lbp2]))
+        uses.append(parse_vreg(t3p[lbp2 + 1:rbp2]))
     elif op == "len":
         uses.append(parse_vreg(toks[1]))
     elif bin_kind(op) >= 0:
@@ -640,17 +682,34 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif un_kind(op) >= 0:
         ival = un_kind(op)
         uses.append(parse_vreg(toks[1]))
+    elif op == "struct.new":
+        # R89：'%d = struct.new N'（N = payload 字节数）。
+        ival = int(toks[1])
+    elif op == "struct.copy":
+        # R89：'%d = struct.copy %a, N'（值语义复制 payload）。
+        stc: str = strip_ws(rest[len(op):])
+        cmc: int = find_sub(stc, ",")
+        if cmc < 0:
+            fail("bad struct.copy: " + raw)
+        uses.append(parse_vreg(strip_ws(stc[:cmc])))
+        ival = int(strip_ws(stc[cmc + 1:]))
     elif op == "class.addr" or op == "obj.new":
         ival = int(toks[1][1:])
-    elif op == "field.get":
-        # '%N = field.get %base+off'
+    elif op == "class.extaddr":
+        rt = toks[1]
+    elif (op == "field.get" or op == "field.get1" or op == "field.get1s" or
+          op == "field.get2" or op == "field.get2s" or
+          op == "field.get4" or op == "field.get4u" or
+          op == "field.get4f" or op == "field.addr"):
+        # '%N = field.get %base+off'（field.addr 同形：返回字段地址视图）
         t4: str = toks[1]
         pl: int = find_sub(t4, "+")
         if pl < 0:
             fail("bad field.get: " + raw)
         uses.append(parse_vreg(t4[:pl]))
         ival = int(t4[pl + 1:])
-    elif op == "field.set":
+    elif (op == "field.set" or op == "field.set1" or op == "field.set2" or
+          op == "field.set4" or op == "field.set4f"):
         # 'field.set %base+off = %v'
         t5: str = toks[1]
         pl2: int = find_sub(t5, "+")
@@ -659,6 +718,28 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses.append(parse_vreg(t5[:pl2]))
         ival = int(t5[pl2 + 1:])
         uses.append(parse_vreg(toks[3]))
+    elif op == "vcall.static":
+        # '%d = vcall.static %self[slot](%a...)'（stage0 IrOp::VCallStatic：self
+        # 只用于 vtable 解析，不进实参 —— 静态方法在实例上调用）。
+        ta: str = strip_ws(rest[len(op):])
+        lba: int = find_sub(ta, "[")
+        rba: int = find_sub(ta, "]")
+        if lba < 0 or rba < 0:
+            fail("bad vcall.static: " + raw)
+        ival = int(ta[lba + 1:rba])
+        qa: int = find_sub(ta, "(")
+        if qa < 0:
+            fail("bad vcall.static: " + raw)
+        uses.append(parse_vreg(strip_ws(ta[:lba])))
+        atxta: str = ta[qa + 1:]
+        ia: int = find_sub(atxta, ")")
+        if ia >= 0:
+            atxta = atxta[:ia]
+        argva: list[int] = parse_call_args(atxta)
+        ja: int = 0
+        while ja < len(argva):
+            uses.append(argva[ja])
+            ja += 1
     elif op == "vcall":
         # '%d = vcall %self[slot](%self, %a...)'
         t6: str = rest[len(op):]
@@ -976,3 +1057,50 @@ def parse_ir(path: str) -> Module:
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m
+# ── 分析 ─────────────────────────────────────────────────────
+# libstdc++ std::sort 的精确复刻（ranges 的排序用；相等键的相对顺序由
+# introsort 的划分决定，逐字节契约要求一致，不能用稳定插入排序）。
+SORT_THRESHOLD: int = 16
+
+
+def srt_cmp(s: list[int], e: list[int], a: int, b: int) -> int:
+    if s[a] != s[b]:
+        if s[a] < s[b]:
+            return 1
+        return 0
+    if e[a] < e[b]:
+        return 1
+    return 0
+
+
+def srt_swap(idx: list[int], i: int, j: int) -> None:
+    t: int = idx[i]
+    idx[i] = idx[j]
+    idx[j] = t
+
+
+def srt_unguarded_linear_insert(idx: list[int], s: list[int], e: list[int], last: int) -> None:
+    value: int = idx[last]
+    nxt: int = last - 1
+    while srt_cmp(s, e, value, idx[nxt]) == 1:
+        idx[last] = idx[nxt]
+        last = nxt
+        nxt -= 1
+    idx[last] = value
+
+
+def srt_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    if first == last:
+        return
+    i: int = first + 1
+    while i != last:
+        if srt_cmp(s, e, idx[i], idx[first]) == 1:
+            value: int = idx[i]
+            j: int = i
+            while j > first:
+                idx[j] = idx[j - 1]
+                j -= 1
+            idx[first] = value
+        else:
+            srt_unguarded_linear_insert(idx, s, e, i)
+        i += 1

@@ -54,7 +54,7 @@ VB_STATS: list[int] = [0, 0, 0]
 
 # 循环体内出现即整循环放弃的调用指令（C++ 的 Call/CallExtern/CallDirect/VCall/
 # VCallStatic/SuperVCall；canonical IR 只发射前三类对等形态，其余为防御性保留）。
-VB_CALL_OPS: list[str] = ["call", "call.direct", "vcall", "call.extern",
+VB_CALL_OPS: list[str] = ["call", "call.direct", "vcall", "vcall.static", "call.extern",
                           "vcall.static", "super.vcall"]
 
 # 终止指令（C++ loopcfg::is_terminator 逐条对应：jump/branch/return + gen.*）。

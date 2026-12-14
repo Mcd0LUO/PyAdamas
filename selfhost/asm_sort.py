@@ -3,53 +3,6 @@
 # 顺序契约：asm_sort.py → asm_analysis.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── 分析 ─────────────────────────────────────────────────────
-# libstdc++ std::sort 的精确复刻（ranges 的排序用；相等键的相对顺序由
-# introsort 的划分决定，逐字节契约要求一致，不能用稳定插入排序）。
-SORT_THRESHOLD: int = 16
-
-
-def srt_cmp(s: list[int], e: list[int], a: int, b: int) -> int:
-    if s[a] != s[b]:
-        if s[a] < s[b]:
-            return 1
-        return 0
-    if e[a] < e[b]:
-        return 1
-    return 0
-
-
-def srt_swap(idx: list[int], i: int, j: int) -> None:
-    t: int = idx[i]
-    idx[i] = idx[j]
-    idx[j] = t
-
-
-def srt_unguarded_linear_insert(idx: list[int], s: list[int], e: list[int], last: int) -> None:
-    value: int = idx[last]
-    nxt: int = last - 1
-    while srt_cmp(s, e, value, idx[nxt]) == 1:
-        idx[last] = idx[nxt]
-        last = nxt
-        nxt -= 1
-    idx[last] = value
-
-
-def srt_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
-    if first == last:
-        return
-    i: int = first + 1
-    while i != last:
-        if srt_cmp(s, e, idx[i], idx[first]) == 1:
-            value: int = idx[i]
-            j: int = i
-            while j > first:
-                idx[j] = idx[j - 1]
-                j -= 1
-            idx[first] = value
-        else:
-            srt_unguarded_linear_insert(idx, s, e, i)
-        i += 1
 
 
 def srt_unguarded_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
@@ -614,6 +567,18 @@ def mark_env_funcs(m: Module) -> None:
                     si: int = 0
                     while si < tf.n_named:
                         if tf.slot_ty[si] == "unknown":
+                            # R89：形参槽不可能是 env 槽（env 槽是函数体里新分配的
+                            # 临时槽）。只读 unknown 形参现在按借用口径不出口 store，
+                            # 若不排除会与真正的 env 槽形成 ncand=2。
+                            is_param_slot: int = 0
+                            ip0: int = 0
+                            while ip0 < len(tf.params):
+                                if tf.params[ip0].slot == si:
+                                    is_param_slot = 1
+                                ip0 += 1
+                            if is_param_slot == 1:
+                                si += 1
+                                continue
                             stored: int = 0
                             bj: int = 0
                             while bj < len(tf.blocks):
@@ -772,7 +737,38 @@ def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
     if cand < 0:
         cand = dict_tryget_slot_o0(f, bi, ii, vty)
     if cand < 0:
+        cand = dict_tryget_hit_slot(f, ti)
+    if cand < 0:
         fail("DictTryGet: value slot not derivable (IR text drops call.idx)")
+    return cand
+
+
+def dict_tryget_hit_slot(f: Func, ti: int) -> int:
+    # lru_cache 形态：try_get 的值出口槽不出现在 IR 文本里，只表现为真分支
+    # 第一条 load.slot（全函数 0 store / 1 load，类型 = 融合值域）。该槽唯一时
+    # 可反推；多候选仍然 fail-closed。
+    nload: list[int] = zero_list(f.n_named)
+    nstore: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for jn in bb.insts:
+            if jn.op == "load.slot" or jn.op == "store.slot":
+                if jn.sidx >= 0 and jn.sidx < f.n_named:
+                    if jn.op == "load.slot":
+                        nload[jn.sidx] += 1
+                    else:
+                        nstore[jn.sidx] += 1
+    cand: int = -1
+    for jn in f.blocks[ti].insts:
+        if jn.op != "load.slot":
+            continue
+        s: int = jn.sidx
+        if s < 0 or s >= f.n_named:
+            continue
+        if nstore[s] != 0 or nload[s] != 1:
+            continue
+        if cand >= 0:
+            return -1
+        cand = s
     return cand
 
 
@@ -825,7 +821,10 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
         s: int = jn.sidx
         if s < 0 or s >= f.n_named:
             continue
-        if nload[s] != 1 or nstore[s] != 2:
+        # A heap result also has an exit cleanup load and an initial zero store.
+        # Verify their value provenance below; never identify the slot by type alone.
+        if not ((nload[s] == 1 and nstore[s] == 2) or
+                (nload[s] == 2 and nstore[s] == 3)):
             continue
         if f.slot_ty[s] != vty:
             continue
@@ -839,12 +838,12 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
                 if len(j2.uses) != 1:
                     continue
                 src: int = j2.uses[0]
-                if src == dflt:
-                    st_add = 1
+                if src == dflt and bb2 == ai:
+                    st_add += 1
                 elif src >= 0 and src < f.nv and const0[src] == 1:
-                    st_zero = 1
+                    st_zero += 1
             bb2 += 1
-        if st_add == 1 and st_zero == 1:
+        if st_add == 1 and st_zero == nstore[s] - 1:
             if cand >= 0:
                 return -1
             cand = s

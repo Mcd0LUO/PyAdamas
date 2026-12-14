@@ -37,6 +37,29 @@
     e_jump(m, f, end_b)
     fn_switch(f, end_b)
     return e_load_slot(m, f, tmp, ty)
+def class_format_slot(ty: str) -> int:
+    ci: int = cls_find(ty)
+    if ci >= 0:
+        cl: Cls = CLASSES[ci]
+        mi: int = cls_lk_find(cl, "__format__")
+        if mi < 0 or len(cl.lk_ptys[mi]) != 2 or cl.lk_ptys[mi][1] != IR_STR or cl.lk_rets[mi] != IR_STR:
+            unsup("__format__ signature for " + ty)
+        return cl.lk_slots[mi]
+    # R88：纯 Python 模块类（decimal.Decimal 等）的 __format__ —— stage0 把
+    # 模块类实例当 TyKind::Class，f-string/format() 走同一个 __format__ 槽。
+    pci: int = pymodcls_by_ty(ty)
+    if pci >= 0:
+        row: int = pymodcls_method_row(pci, "__format__")
+        if row < 0:
+            return -1
+        if PM_M_KIND[row] != 0 or len(PM_M_PTYS[row]) != 1 or PM_M_PTYS[row][0] != IR_STR:
+            unsup("__format__ signature for " + ty)
+        if PM_M_RET[row] != IR_STR:
+            unsup("__format__ return type for " + ty)
+        return PM_M_SLOT[row]
+    return -1
+
+
 def fmt_fn_for(ty: str) -> str:
     if ty == IR_INT:
         return "pa_fmt_i64"
@@ -59,6 +82,77 @@ def fmt_fn_for(ty: str) -> str:
         return "pa_big_fmt"
     unsup("f-string format of " + ty)
     return ""
+
+
+def template_member(ty: str, attr: str) -> list[str]:
+    if ty == "tstring.template":
+        if attr == "strings":
+            return ["pa_template_strings", "list[str]"]
+        if attr == "interpolations":
+            return ["pa_template_interps", "list[tstring.interpolation]"]
+        if attr == "values":
+            return ["pa_template_values", "list[unknown]"]
+    if ty == "tstring.interpolation":
+        if attr == "expression":
+            return ["pa_interp_expr", IR_STR]
+        if attr == "value":
+            return ["pa_interp_value", "unknown"]
+        if attr == "conversion":
+            return ["pa_interp_conv", IR_STR]
+        if attr == "format_spec":
+            return ["pa_interp_fmt", IR_STR]
+    unsup("unsupported template attribute " + attr)
+    return []
+
+
+def template_list(m: IrMod, f: IrFn, items: list[int], ty: str) -> int:
+    seq: int = e_call_rt(m, f, "pa_list_new", ty,
+                         [e_const_int(m, f, len(items)), e_const_int(m, f, 1)])
+    rc_temp_push(m, f, seq)
+    for item in items:
+        rc_inc(m, f, item)
+        e_call_rt_void(m, f, "pa_list_append", [seq, item, e_const_int(m, f, 1)])
+    return seq
+
+
+def gen_template(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    texts: list[int] = []
+    holes: list[int] = []
+    literal: str = ""
+    for part in n.kids:
+        if part.kind == "LEAF":
+            inner: str = const_inner(part.head)
+            literal += decode_str_inner(inner[1:len(inner) - 1])
+        elif part.kind == "FMT":
+            texts.append(e_const_str(m, f, intern_str(m, literal)))
+            literal = ""
+            arg: Node = grp(part, "value:")[0]
+            aty: str = expr_type(m, env, arg)
+            # The interpolation ABI borrows its value. Do not pass temporary
+            # heap results or use it to transport a raw floating point register.
+            if aty != IR_INT and aty != IR_BOOL and not (aty == IR_STR and arg.kind == "LEAF"):
+                unsup("template expression of type " + aty)
+            value: int = gen_expr(m, f, env, arg)
+            code: str = head_args(part.head)
+            number: int = int(code[code.find("=") + 1:])
+            conv: str = "" if number < 0 else chr(number)
+            fmt: int = e_const_str(m, f, intern_str(m, ""))
+            spec: list[Node] = maybe_grp(part, "format_spec:")
+            if len(spec) == 1:
+                fmt = gen_joined(m, f, env, spec[0])
+            cv: int = e_const_str(m, f, intern_str(m, conv))
+            text: int = e_const_str(m, f, intern_str(m, part.params))
+            hole: int = e_call_rt(m, f, "pa_interp_new", "tstring.interpolation", [value, text, cv, fmt])
+            rc_temp_push(m, f, hole)
+            holes.append(hole)
+        else:
+            unsup("template component")
+    texts.append(e_const_str(m, f, intern_str(m, literal)))
+    raw: int = template_list(m, f, texts, "list[str]")
+    args: int = template_list(m, f, holes, "list[tstring.interpolation]")
+    result: int = e_call_rt(m, f, "pa_template_new", "tstring.template", [raw, args])
+    rc_temp_push(m, f, result)
+    return result
 
 
 def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -105,8 +199,11 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if cvt == "" and ty_union_domain(vty) == 1:
                     cvt = "pa_str_any"
             fn: str = "pa_fmt_str"
-            if cvt == "":
-                fn = fmt_fn_for(vty)
+            slot: int = -1
+            if cvt == "" and conv == -1:
+                slot = class_format_slot(vty)
+                if slot < 0:
+                    fn = fmt_fn_for(vty)
             prev: int = m.expr_line
             m.expr_line = 1
             m.cur_line = 1
@@ -135,7 +232,10 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if cvt != "":
                 rawv = e_call_rt(m, f, cvt, IR_STR, [rawv])
                 rc_temp_push(m, f, rawv)
-            piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
+            if slot >= 0:
+                piece = e_vcall(m, f, slot, IR_STR, [rawv, spec])
+            else:
+                piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
             rc_temp_push(m, f, piece)
             m.expr_line = prev
         else:
@@ -279,6 +379,15 @@ def cls_assignable_ty(pt: str, at: str) -> int:
         return 1
     ci: int = cls_find(at)
     if ci < 0:
+        return 0
+    # R89：多继承的父类在 MRO 里（base_cid 只覆盖主基类链）。
+    ms: list[int] = CLASSES[ci].mro
+    if len(ms) > 0:
+        k0: int = 1
+        while k0 < len(ms):
+            if CLASSES[ms[k0]].name == pt:
+                return 1
+            k0 += 1
         return 0
     k: int = CLASSES[ci].base_cid
     while k >= 0:
@@ -564,8 +673,23 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         ne = 1
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
+    # R88：datetime / timedelta 的 ==/!=（stage0 compare_ops.cpp 的
+    # datetime/timedelta 分支在分派序最前）：三路比较入口 + 与 0 比较。
+    # 必须放在两侧求值之前 —— natcls_dt_cmp_gen 自己求值操作数。
+    if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
+            natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1:
+        dcv3: int = natcls_dt_cmp_gen(m, f, env, n, kind, lt, rt)
+        if dcv3 >= 0:
+            return dcv3
     va: int = gen_expr(m, f, env, n.kids[0])
     vb: int = gen_expr(m, f, env, n.kids[1])
+    if complex_pair(lt, rt) == 1:
+        ca: int = coerce(m, f, va, lt, "complex")
+        cb: int = coerce(m, f, vb, rt, "complex")
+        same_z: int = e_call_rt(m, f, "pa_complex_eq", IR_BOOL, [ca, cb])
+        if kind == "ne":
+            return e_un_not(m, f, same_z)
+        return same_z
     dv: int = gen_dunder_eq_v(m, f, lt, rt, va, vb, ne)
     if dv >= 0:
         return dv
@@ -585,10 +709,8 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         cty: str = IR_INT
         if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
             cty = IR_FLOAT
-        if lt == "u64" or rt == "u64":
-            if lt != "u64" or rt != "u64":
-                unsup("mixed u64/int comparison")
-            cty = "u64"
+        elif is_fixed_wide_ty(lt) == 1 or is_fixed_wide_ty(rt) == 1:
+            cty = int_promote_ty(lt, rt)
         a: int = coerce(m, f, va, lt, cty)
         b: int = coerce(m, f, vb, rt, cty)
         return e_cmp(m, f, kind, a, b)
@@ -646,9 +768,19 @@ def gen_percent_format(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
     # 右侧是 tuple → 直接当实参列表（CPython 口径）；否则单值装箱成
     # list[vt]（元素按静态类型 retain）。描述串逐字节复刻 stage0 口径。
     rt: str = expr_type(m, env, n.kids[1])
+    # Variadic parameters use a list-backed tuple in the method ABI.
+    var_pack: int = 0
+    if ty_is_list_ty(rt) == 1 and n.kids[1].head[0:5] == "Name(":
+        var_s: int = fn_slot_find(f, head_args(n.kids[1].head))
+        for si in f.vararg_slots:
+            if si == var_s:
+                var_pack = 1
     tuple_args: int = ty_is_tuple_ty(rt)
     argtys: list[str] = []
-    if tuple_args == 1:
+    if var_pack == 1:
+        tuple_args = 1
+        argtys.append(list_inner_ty(rt))
+    elif tuple_args == 1:
         argtys = tuple_elem_tys(rt)
         # 变长 tuple（tuple[T, ...]）：stage0 的 sub 只保存元素类型一次。
         if tuple_is_variadic(rt) == 1 and len(argtys) > 0:
@@ -869,6 +1001,22 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                 t = argt[idx2]
                 v = argv[idx2]
             conv2: str = p_conv[ip]
+            eci_f: int = enum_cls_inst_of_ty(t)
+            if eci_f >= 0:
+                # R88：枚举成员的格式化（stage0 str.format 的 convert_to 类分支）：
+                # 无转换 -> str（`ClassName.member`）；!r -> repr（`<ClassName.member: value>`）。
+                if conv2 == "r":
+                    rs0: int = enum_repr_of(m, f, CLASSES[eci_f], v)
+                else:
+                    rs0 = enum_str_of(m, f, CLASSES[eci_f], v)
+                spec_e: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                s = e_call_rt(m, f, "pa_fmt_str", IR_STR, [rs0, spec_e])
+                rc_temp_push_borrowed(m, f, s)
+                nv: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [acc, s])
+                rc_temp_push_borrowed(m, f, nv)
+                acc = nv
+                ip += 1
+                continue
             if conv2 == "r":
                 # 数值的 repr 与 str 输出相同：stage0 对数值把 conv 清掉、
                 # 落回常规 Fmt* 路径；其余（容器/类/None）不建模。

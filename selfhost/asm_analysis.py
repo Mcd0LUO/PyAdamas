@@ -547,8 +547,15 @@ def analyze_func(m: Module, f: Func) -> None:
     for bb in f.blocks:
         for ins in bb.insts:
             need: int = 0
-            if ins.op == "call.rt" or ins.op == "call.extern":
+            if ins.op == "call.rt":
                 need = 8 * (len(ins.uses) + 2)
+            if ins.op == "call.extern":
+                # C 直调：出参区要容纳按值结构体的真实栈槽数 + 返回落地临时槽
+                # （见 asm_data.ext_out_bytes；标量调用取两者较大值，保持原口径）。
+                need = 8 * (len(ins.uses) + 2)
+                eb: int = ext_out_bytes(ins.rt)
+                if eb > need:
+                    need = eb
             if ins.op == "call.direct":
                 # R59 m4-parity：P2 直调点 tag 数组紧跟栈实参之后（stage0
                 # outgoing_bytes 的 CallDirect 分支 + 8*ptag_words）。
@@ -560,7 +567,7 @@ def analyze_func(m: Module, f: Func) -> None:
                 # 间接调用标签数组紧跟超出六个通用寄存器的栈实参。
                 if m.type_tags == 1 and len(ins.uses) > 9:
                     need = 8 * (2 * (len(ins.uses) - 1) - 6)
-            if ins.op == "vcall" or ins.op == "super.vcall":
+            if ins.op == "vcall" or ins.op == "vcall.static" or ins.op == "super.vcall":
                 # R48：vcall 的 uses[0] 是接收者（stage0 IrOp::VCall 把 self 放在
                 # a，args 只含显式实参）→ outgoing_bytes = 8 * (args + 2)。
                 # 模块类方法调用点常带默认实参，出参区必须按 stage0 口径算。
@@ -1089,13 +1096,21 @@ def tuple_owner_kind(ty: str) -> int:
 
 def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
+    # R89：值类型 struct 是 RC 堆对象（payload 前有隐藏 RC 头）。
+    i0: int = 0
+    while i0 < len(ASM_STRUCT_TYS):
+        if t2 == ASM_STRUCT_TYS[i0]:
+            return 1
+        i0 += 1
+    if t2 == "tstring.template" or t2 == "tstring.interpolation":
+        return 1
     if t2 == "vthread" or t2[0:5] == "chan[":
         return 1
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
         return 1
     # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE）；槽释放/帧记录
     # 的 owned 推导与 str 同口径。R38 G15：异常对象（exc）同为 RC 堆对象。
-    if t2 == "file" or is_exc_ty(t2) == 1:
+    if t2[0:7] == "buffer[" or t2 == "file" or is_exc_ty(t2) == 1:
         return 1
     if t2[0:5] == "type[":
         return 1
@@ -1145,6 +1160,9 @@ def ty_class(t: str) -> int:
         return 0
     if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
         return 0
+    # R89 scalar/ptr：C 指针/ptr[struct] 是 8 字节机器字，不是 RC 堆对象。
+    if t == "ptr" or t[0:4] == "ptr[":
+        return 0
     if t == "unknown":
         return 2
     # R69 B02：显式联合类型（stage0 TyKind::Unknown + 成员表）与 unknown 同帧
@@ -1171,29 +1189,3 @@ def ty_maybe_pointer(t: str) -> int:
     if t2[0:7] == "method ":
         return 1
     return 0
-
-def is_heap_truth_ty(t: str) -> int:
-    # backend/call.cpp gen_branch 的堆真值分支（TyKind::Str/List/Tuple/Dict/Set
-    # 按 +0 的 len 判真）。bytes/float 不在内：仍走指针/浮点路径。
-    # R61 T-COV B04：Optional[T]（"T | None"）的 TyKind 是 Optional 而非 T，
-    # stage0 的真值判据按**原始类型**匹配 → Optional 走普通指针非零测试
-    #（非空即真，与 CPython 对空串的语义不同，但这是 stage0 的既定口径）。
-    t2: str = t
-    if t2 == "str":
-        return 1
-    if t2 == "list" or t2[0:5] == "list[":
-        return 1
-    if t2 == "tuple" or t2[0:6] == "tuple[":
-        return 1
-    if t2 == "dict" or t2[0:5] == "dict[":
-        return 1
-    if t2 == "set" or t2[0:4] == "set[":
-        return 1
-    return 0
-
-def idx_store_val_kind(ty: str) -> int:
-    # R61 T-COV B15：pa_list_set 第 4 实参 = 新值静态写入种类（stage0
-    # backend/index.cpp idx_store_heap_kind 同口径：0/1/2/4；此前误用容器元素种类）。
-    if ty == IR_FLOAT:
-        return 4
-    if ty == "" or ty == "unknown":

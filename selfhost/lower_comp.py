@@ -173,11 +173,21 @@ def comp_prebind_current(m: IrMod, env: Env, gens: list[Node]) -> None:
         it: Node = comp_first(gens[g], "iter:")
         sty: str = expr_type(m, env, it)
         ety: str = comp_iter_elem_ty(sty)
+        if gens[g].head == "Comprehension async":
+            ety = aiter_info(sty)[1]
         tg: Node = comp_first(gens[g], "target:")
         if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
             COMP_SLOT_NAMES[len(COMP_SLOT_NAMES) - 1].append(head_args(tg.head))
             COMP_SLOT_TYS[len(COMP_SLOT_TYS) - 1].append(ety)
             COMP_SLOT_VALS[len(COMP_SLOT_VALS) - 1].append(-1)
+        elif tg.kind == "SEQ" and tg.head == "Tuple":
+            fields: list[str] = comp_target_parts(tg, ety)
+            ti: int = 0
+            while ti < len(fields):
+                COMP_SLOT_NAMES[len(COMP_SLOT_NAMES) - 1].append(head_args(tg.kids[ti].head))
+                COMP_SLOT_TYS[len(COMP_SLOT_TYS) - 1].append(fields[ti])
+                COMP_SLOT_VALS[len(COMP_SLOT_VALS) - 1].append(-1)
+                ti += 1
         g += 1
 
 
@@ -254,6 +264,11 @@ def comp_iter_elem_ty(sty: str) -> str:
     # stage0 comp.cpp 的元素类型判定（list/tuple/str/dict/set/range）。
     if sty == IR_STR:
         return IR_STR
+    # 0.952：用户类可迭代对象（__iter__ 返回生成器）物化成 list 后的元素域
+    #（stage0 comp.cpp 的 user_iter_to_list_v 分支：elem_out = 生成器元素类型）。
+    uct: str = user_iter_list_ty(sty)
+    if uct != "":
+        return list_inner_ty(uct)
     if ty_is_dict_ty(sty) == 1:
         kt: str = dict_key_ty(sty)
         return kt
@@ -346,6 +361,111 @@ def comp_emit_result(m: IrMod, f: IrFn, env: Env, ckind: int, rty: str,
                    [acc, v2, e_const_int(m, f, heap_arg_of(elem_ty))])
 
 
+def comp_target_parts(tg: Node, et: str) -> list[str]:
+    if tg.kind != "SEQ" or tg.head != "Tuple" or ty_is_tuple_ty(et) == 0:
+        unsup("comprehension requires a fixed tuple target")
+    parts: list[str] = tuple_elem_tys(et)
+    if len(parts) == 0 or len(parts) != len(tg.kids) or parts[len(parts) - 1] == "...":
+        unsup("comprehension tuple arity")
+    for item in tg.kids:
+        if item.kind != "LEAF" or item.head[0:5] != "Name(":
+            unsup("nested comprehension target")
+    return parts
+
+
+def comp_bind_item(m: IrMod, f: IrFn, g: Node, ev: int, ety: str) -> None:
+    tg: Node = comp_first(g, "target:")
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        nm: str = head_args(tg.head)
+        cs: int = comp_slot_bind_or_set(f, nm, ety)
+        comp_store_target(m, f, cs, ev, ety)
+    elif tg.kind == "SEQ" and tg.head == "Tuple":
+        parts: list[str] = comp_target_parts(tg, ety)
+        i: int = 0
+        while i < len(parts):
+            item: int = e_index_get(m, f, ev, e_const_int(m, f, i), parts[i])
+            ci: int = comp_slot_bind_or_set(f, head_args(tg.kids[i].head), parts[i])
+            comp_store_target(m, f, ci, item, parts[i])
+            i += 1
+    else:
+        unsup("non-name for target in a comprehension")
+
+
+def comp_filter(m: IrMod, f: IrFn, env: Env, g: Node, incr: int) -> None:
+    gi2: int = 0
+    while gi2 < len(g.groups):
+        if g.groups[gi2].label == "if:":
+            kn: int = 0
+            while kn < len(g.groups[gi2].kids):
+                cn: Node = g.groups[gi2].kids[kn]
+                ct: str = expr_type(m, env, cn)
+                c2: int = gen_expr(m, f, env, cn)
+                c2 = truth_val(m, f, env, c2, ct)
+                okb2: int = fn_new_block(f, "comp.if")
+                e_branch(m, f, c2, okb2, incr)
+                fn_switch(f, okb2)
+                kn += 1
+        gi2 += 1
+
+
+def comp_resume_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
+                      ckind: int, rty: str, elem_ty: str, val_ty: str, out: int,
+                      elt_n: Node, key_n: Node, val_n: Node) -> None:
+    # 挂起会清临时栈。累积容器和外层同步迭代源由帧槽持有，不跨 await 借用。
+    if gi == len(gens):
+        comp_emit_result(m, f, env, ckind, rty, elem_ty, val_ty, e_load_slot(m, f, out, rty),
+                         elt_n, key_n, val_n)
+        return
+    g: Node = gens[gi]
+    if g.head == "Comprehension async":
+        blocks: list[int] = async_for_enter(m, f, env, g, 1)
+        comp_filter(m, f, env, g, blocks[0])
+        comp_resume_level(m, f, env, gens, gi + 1, ckind, rty, elem_ty, val_ty, out,
+                          elt_n, key_n, val_n)
+        async_for_finish(m, f, env, g, blocks)
+        return
+    it: Node = comp_first(g, "iter:")
+    ty: str = expr_type(m, env, it)
+    if ty_is_list_ty(ty) == 0 and ty_is_range_ty(ty) == 0:
+        unsup("synchronous iterable in async comprehension: " + ty)
+    et: str = comp_iter_elem_ty(ty)
+    src: int = fn_slot_new(f, ty)
+    store_gen_slot(m, f, src, gen_expr(m, f, env, it), ty)
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "acomp.cond")
+    body: int = fn_new_block(f, "acomp.body")
+    incr: int = fn_new_block(f, "acomp.incr")
+    end: int = fn_new_block(f, "acomp.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    seq: int = e_load_slot(m, f, src, ty)
+    pos: int = e_load_slot(m, f, idx, IR_INT)
+    count: int = -1
+    if ty_is_range_ty(ty) == 1:
+        count = e_call_rt(m, f, "pa_range_len", IR_INT, [seq])
+    else:
+        count = e_len(m, f, seq)
+    e_branch(m, f, e_cmp(m, f, "lt", pos, count), body, end)
+    fn_switch(f, body)
+    item: int = -1
+    if ty_is_range_ty(ty) == 1:
+        item = e_call_rt(m, f, "pa_range_get", et, [seq, pos])
+    else:
+        item = e_index_get(m, f, seq, pos, et)
+    comp_bind_item(m, f, g, item, et)
+    comp_filter(m, f, env, g, incr)
+    comp_resume_level(m, f, env, gens, gi + 1, ckind, rty, elem_ty, val_ty, out,
+                      elt_n, key_n, val_n)
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    cur: int = e_load_slot(m, f, idx, IR_INT)
+    e_store_slot(m, f, idx, e_bin(m, f, "add", cur, e_const_int(m, f, 1)))
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+
+
 def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
                    ckind: int, rty: str, elem_ty: str, val_ty: str, acc: int,
                    elt_n: Node, key_n: Node, val_n: Node) -> None:
@@ -366,12 +486,31 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
         rc_inc(m, f, seq)
         e_call_rt_void(m, f, "pa_rc_temp", [seq])
         f.rc_pushes += 1
+    if sty == "bytes":
+        seq = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [seq])
+        rc_temp_push(m, f, seq)
+        sty = "list[int]"
     if sty == "unknown" or sty == "":
         # stage0：unknown 迭代源运行期按种类物化成 list[unknown]。
         xs: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [seq])
         rc_temp_push_borrowed(m, f, xs)
         seq = xs
         sty = "list[unknown]"
+    eci_c: int = enum_cls_of_ty(sty)
+    if eci_c >= 0:
+        # R88：枚举类对象在推导式里迭代（stage0 comp.cpp 的 enum 类对象分支）：
+        # 物化成员表后按 list 迭代。
+        seq = enum_member_list(m, f, CLASSES[eci_c])
+        sty = "list[" + CLASSES[eci_c].name + "]"
+    # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
+    # （stage0 comp.cpp 的 user_iter_to_list_v 分支；与内置构造函数
+    # list/sorted/sum/... 走同一个 helper，口径一致）。
+    if ty_is_cls(sty) == 1 or pymodcls_is_ty(sty) == 1:
+        uct: str = user_iter_list_ty(sty)
+        if uct != "":
+            uq: int = user_iter_to_list_v(m, f, seq, sty)
+            seq = uq
+            sty = uct
     if comp_iter_ok(sty) == 0:
         unsup("cannot iterate over '" + sty + "' in a comprehension")
     ety: str = comp_iter_elem_ty(sty)
@@ -455,28 +594,8 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
         rc_temp_push_borrowed(m, f, ev)
     else:
         ev = e_index_get(m, f, seq, iv, ety)
-    tg: Node = comp_first(g, "target:")
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        nm: str = head_args(tg.head)
-        cs: int = comp_slot_bind_or_set(f, nm, ety)
-        comp_store_target(m, f, cs, ev, ety)
-    else:
-        unsup("non-name for target in a comprehension")
-    # if 过滤器：任一不成立跳自增块。
-    gi2: int = 0
-    while gi2 < len(g.groups):
-        if g.groups[gi2].label == "if:":
-            kn: int = 0
-            while kn < len(g.groups[gi2].kids):
-                cn: Node = g.groups[gi2].kids[kn]
-                ct: str = expr_type(m, env, cn)
-                c2: int = gen_expr(m, f, env, cn)
-                c2 = truth_val(m, f, env, c2, ct)
-                okb2: int = fn_new_block(f, "comp.if")
-                e_branch(m, f, c2, okb2, incr)
-                fn_switch(f, okb2)
-                kn += 1
-        gi2 += 1
+    comp_bind_item(m, f, g, ev, ety)
+    comp_filter(m, f, env, g, incr)
     comp_gen_level(m, f, env, gens, gi + 1, ckind, rty, elem_ty, val_ty, acc,
                    elt_n, key_n, val_n)
     # 循环体有调用副作用、且迭代源是 list 时：条件里的 len 每轮重读
@@ -506,20 +625,16 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
 
 def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # 推导式表达式降级入口（gen_expr 的 LC/SCGE(SetComp)/DCMP 分派）。
-    # R80：协程/生成器帧里的**同步**推导式按 stage0 lower/comp.cpp 的 async_mode=false
-    # 口径降级——水位仍是本层的 rc_mark（循环体内没有挂起点/产出点，vreg 不跨挂起，
-    # 与 stage0 在协程里对普通推导式打局部水位同构）。
-    # 需要异步模式的形态保持 fail-closed：含 await 的元素/条件表达式、async for
-    #（stage0 的 async_mode：seq/n 落临时槽 + cleanup_gen_mark，本自举未建模）。
-    if f.is_coro == 1:
-        if async_subtree_has_await(n) == 1:
-            unsup("await inside a comprehension in a coroutine")
-        gs0: list[Node] = comp_gens_of(n)
-        i0: int = 0
-        while i0 < len(gs0):
-            if gs0[i0].head == "Comprehension async":
-                unsup("async for in a comprehension")
-            i0 += 1
+    # 显式 await 暂不支持；只按 async for 的协议挂起。
+    if async_subtree_has_await(n, 0) == 1:
+        unsup("nested suspension inside a comprehension")
+    suspended: int = 0
+    gens: list[Node] = comp_gens_of(n)
+    i0: int = 0
+    while i0 < len(gens):
+        if gens[i0].head == "Comprehension async":
+            suspended = 1
+        i0 += 1
     ckind: int = 0
     if n.kind == "SCGE":
         if n.head != "SetComp":
@@ -564,13 +679,20 @@ def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             elem_ty = expr_type(m, env, elt_n)
         acc = e_list_new(m, f, [], rty)
         rc_temp_push(m, f, acc)
-    gens: list[Node] = comp_gens_of(n)
     if len(gens) == 0:
         unsup("comprehension without generators")
     comp_scope_push()
     comp_prebind_current(m, env, gens)
-    comp_gen_level(m, f, env, gens, 0, ckind, rty, elem_ty, val_ty, acc,
-                   elt_n, key_n, val_n)
+    if suspended == 1:
+        out: int = fn_slot_new(f, rty)
+        store_gen_slot(m, f, out, acc, rty)
+        comp_resume_level(m, f, env, gens, 0, ckind, rty, elem_ty, val_ty, out,
+                          elt_n, key_n, val_n)
+        # 槽保留一份直至帧清理；本次表达式借用槽中的累积结果。
+        acc = e_load_slot(m, f, out, rty)
+    else:
+        comp_gen_level(m, f, env, gens, 0, ckind, rty, elem_ty, val_ty, acc,
+                       elt_n, key_n, val_n)
     comp_scope_pop()
     return acc
 
@@ -665,12 +787,23 @@ def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
 
 def desugar_call_ok(n: Node) -> int:
     # R66：desugar 合成的 Call 只有生成器表达式（__pyadamas$gen_N）可以进 lower；
-    # 装饰器应用（`f = deco(f)`）面未建模（闭包/函数值 ABI 不完整，实测错误 asm），
-    # 维持 R64 前的 fail-closed 口径，绝不静默产出错误代码。
+    # R86：装饰器应用（`f = deco(f)`）单独识别（见 decorator_apply_name），
+    # 只放行 desugar_class.unknown_decorators 合成的精确形态，不无条件放行。
     ks: list[Node] = maybe_grp(n, "func:")
     if len(ks) != 1:
         return 0
     f: Node = ks[0]
+    # R89：函数装饰器重绑定 `f = d(f)` 的**通用**形态（d 是属性装饰器
+    # `@m.outer` 或带参工厂 `@make_adder(100)` 的合成调用）：脱糖产物是
+    # LABELED/Call，唯一位置实参是 Name(被装饰函数)。parser 的用户调用是
+    # CALL 节点，不会走到这里；其余脱糖合成调用的 func 是内建名，也不满足
+    # 「实参恰为单个 Name」的形态。必须放在 Name 形状检查之前（func 可以是
+    # Attribute / 嵌套 Call）。
+    if n.kind == "LABELED" and n.head == "Call":
+        ags2: list[Node] = maybe_grp(n, "args:")
+        if (len(ags2) == 1 and ags2[0].kind == "LEAF" and
+                ags2[0].head[0:5] == "Name("):
+            return 1
     if f.kind != "LEAF" or f.head[0:5] != "Name(":
         return 0
         # 生成器表达式合成函数 + desugar 内建的 list/set/dict/range 合成调用：
@@ -680,6 +813,8 @@ def desugar_call_ok(n: Node) -> int:
         return 1
     if (f.head == "Name(range)" or f.head == "Name(list)" or
             f.head == "Name(set)" or f.head == "Name(dict)"):
+        return 1
+    if decorator_apply_name(n) != "":
         return 1
     return 0
 
@@ -910,7 +1045,7 @@ def devirt_resolve(f: IrFn, flat: list[Rec], didx: list[int],
             depth += 1
             continue
         if op == "load.global":
-            if allow_global == 0:
+            if allow_global == 0 or mod_is_entry() == 0:
                 return -1
             gi: int = devirt_after(r.text, "load.global g")
             if gi < 0 or gi >= len(gf):

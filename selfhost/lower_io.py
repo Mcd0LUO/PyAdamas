@@ -128,7 +128,7 @@ def container_elem_ty2(ty: str) -> str:
         return et
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
         inner: str = list_inner_ty(ty)
-        if natcls_is_ty(inner) == 1:
+        if natcls_is_ty(inner) == 1 or inner == "pathlib.Path" or ty_opt_inner(inner) != "":
             return inner
     return ""
 
@@ -190,6 +190,8 @@ def fmt_conv_fn(vty: str) -> str:
     # stage0 lower/expr_convert.cpp lower_joined 的 Convert 分支：先转 str 再
     # pa_fmt_str 的形态（Path→path_str；list/dict/tuple→repr_any；set→repr_set；
     # bytes→repr_bytes）。"" = 无需转换（直接按标量 fmt 函数）。
+    if vty == "complex":
+        return "pa_complex_str"
     if vty == "pathlib.Path":
         return "pa_path_str"
     if vty == "bytes":

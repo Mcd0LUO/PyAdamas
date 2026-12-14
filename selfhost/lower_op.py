@@ -3,6 +3,180 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+# ── R74 cov：容器元素级加宽（stage0 lower/expr_promote.cpp promote_container 的
+# list/set → big 分支 + expr.cpp bad_elem）───────────────────────────────
+def cont_kind(ty: str) -> int:
+    if ty_is_list_ty(ty) == 1:
+        return 1
+    if ty_is_tuple_ty(ty) == 1:
+        return 2
+    if ty_is_dict_ty(ty) == 1:
+        return 3
+    if ty_is_set_ty(ty) == 1:
+        return 4
+    return 0
+
+
+def elem_domain_diff(a: str, b: str) -> int:
+    # stage0 bad_elem 的 diff：float/big 的槽表示域不同就要逐元素转换。
+    if a == "" or b == "" or a == "unknown" or b == "unknown":
+        return 0
+    af: int = 0
+    if a == IR_FLOAT:
+        af = 1
+    bf: int = 0
+    if b == IR_FLOAT:
+        bf = 1
+    ab: int = 0
+    if a == "big":
+        ab = 1
+    bb: int = 0
+    if b == "big":
+        bb = 1
+    if af != bf or ab != bb:
+        return 1
+    return 0
+
+
+def bad_elem_ty(from_ty: str, to_ty: str) -> int:
+    fk: int = cont_kind(from_ty)
+    tk: int = cont_kind(to_ty)
+    if fk == 0 or fk != tk:
+        return 0
+    if fk == 2:
+        # 元组由 coerce 的重建分支逐元素转换。
+        return 0
+    if fk == 1:
+        se: str = list_inner_ty(from_ty)
+        de: str = list_inner_ty(to_ty)
+        if se == "" or de == "":
+            return 0
+        if elem_domain_diff(se, de) == 1:
+            return 1
+        sk: int = cont_kind(se)
+        if sk != 0 and sk == cont_kind(de) and (sk == 1 or sk == 2):
+            return bad_elem_ty(se, de)
+        return 0
+    if fk == 3:
+        if elem_domain_diff(dict_key_ty(from_ty), dict_key_ty(to_ty)) == 1:
+            return 1
+        return elem_domain_diff(dict_val_ty(from_ty), dict_val_ty(to_ty))
+    return elem_domain_diff(set_elem_ty(from_ty), set_elem_ty(to_ty))
+def promote_container_pa(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # stage0 Lowerer::promote_container：list[int|bool|float|str] → list[big] 与
+    # set[...] → set[big] 的拷贝循环（新容器逐元素 convert_to + retain + 写入）。
+    fk: int = cont_kind(from_ty)
+    tk: int = cont_kind(to_ty)
+    if fk == 1 and tk == 1:
+        de: str = list_inner_ty(to_ty)
+        if de != "big":
+            return -1
+        se: str = list_inner_ty(from_ty)
+        if se != IR_INT and se != IR_BOOL and se != IR_FLOAT and se != IR_STR:
+            return -1
+        out: int = e_call_rt(m, f, "pa_list_new", to_ty,
+                            [e_const_int(m, f, 0), e_const_int(m, f, seq_list_kind(to_ty))])
+        rc_temp_push_borrowed(m, f, out)
+        out_slot: int = fn_slot_new(f, to_ty)
+        store_tmp_slot(m, f, out_slot, out, to_ty)
+        src_slot: int = fn_slot_new(f, from_ty)
+        store_tmp_slot(m, f, src_slot, v, from_ty)
+        n_slot: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, n_slot, e_len(m, f, e_load_slot(m, f, src_slot, from_ty)), IR_INT)
+        i_slot: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, i_slot, e_const_int(m, f, 0), IR_INT)
+        cond: int = fn_new_block(f, "promote.list.cond")
+        body: int = fn_new_block(f, "promote.list.body")
+        end: int = fn_new_block(f, "promote.list.end")
+        e_jump(m, f, cond)
+        fn_switch(f, cond)
+        cc: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_slot, IR_INT),
+                       e_load_slot(m, f, n_slot, IR_INT))
+        e_branch(m, f, cc, body, end)
+        fn_switch(f, body)
+        ev: int = e_index_get(m, f, e_load_slot(m, f, src_slot, from_ty),
+                             e_load_slot(m, f, i_slot, IR_INT), se)
+        ce: int = coerce(m, f, ev, se, de)
+        rc_inc(m, f, ce)
+        e_call_rt_void(m, f, "pa_list_append",
+                       [e_load_slot(m, f, out_slot, to_ty), ce, e_const_int(m, f, own_kind_of(de))])
+        inc: int = e_bin_ty(m, f, "add", IR_INT, e_load_slot(m, f, i_slot, IR_INT),
+                           e_const_int(m, f, 1))
+        e_store_slot(m, f, i_slot, inc)
+        e_jump(m, f, cond)
+        fn_switch(f, end)
+        return e_load_slot(m, f, out_slot, to_ty)
+    if fk == 4 and tk == 4:
+        de2: str = set_elem_ty(to_ty)
+        if de2 != "big":
+            return -1
+        se2: str = set_elem_ty(from_ty)
+        if se2 != IR_INT and se2 != IR_BOOL and se2 != IR_FLOAT and se2 != IR_STR:
+            return -1
+        out2: int = e_call_rt(m, f, "pa_dict_new", to_ty, set_ctor_args(m, f, de2))
+        rc_temp_push_borrowed(m, f, out2)
+        out_slot2: int = fn_slot_new(f, to_ty)
+        store_tmp_slot(m, f, out_slot2, out2, to_ty)
+        src_slot2: int = fn_slot_new(f, from_ty)
+        store_tmp_slot(m, f, src_slot2, v, from_ty)
+        keys_ty: str = "list[" + se2 + "]"
+        keys: int = e_call_rt(m, f, "pa_dict_keys", keys_ty,
+                              [e_load_slot(m, f, src_slot2, from_ty)])
+        rc_temp_push_borrowed(m, f, keys)
+        keys_slot: int = fn_slot_new(f, keys_ty)
+        store_tmp_slot(m, f, keys_slot, keys, keys_ty)
+        n_slot2: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, n_slot2, e_len(m, f, e_load_slot(m, f, keys_slot, keys_ty)), IR_INT)
+        i_slot2: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, i_slot2, e_const_int(m, f, 0), IR_INT)
+        cond2: int = fn_new_block(f, "promote.set.cond")
+        body2: int = fn_new_block(f, "promote.set.body")
+        end2: int = fn_new_block(f, "promote.set.end")
+        e_jump(m, f, cond2)
+        fn_switch(f, cond2)
+        cc2: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_slot2, IR_INT),
+                        e_load_slot(m, f, n_slot2, IR_INT))
+        e_branch(m, f, cc2, body2, end2)
+        fn_switch(f, body2)
+        kv: int = e_index_get(m, f, e_load_slot(m, f, keys_slot, keys_ty),
+                             e_load_slot(m, f, i_slot2, IR_INT), se2)
+        nk: int = coerce(m, f, kv, se2, de2)
+        rc_inc(m, f, nk)
+        e_call_rt_void(m, f, "pa_dict_set",
+                       [e_load_slot(m, f, out_slot2, to_ty), nk, e_const_int(m, f, 0)])
+        inc2: int = e_bin_ty(m, f, "add", IR_INT, e_load_slot(m, f, i_slot2, IR_INT),
+                            e_const_int(m, f, 1))
+        e_store_slot(m, f, i_slot2, inc2)
+        e_jump(m, f, cond2)
+        fn_switch(f, end2)
+        return e_load_slot(m, f, out_slot2, to_ty)
+    return -1
+# ── R89：类键的 dunder 槽（stage0 impl_util.cpp dunder_key_slots 同口径）──
+def dict_dunder_slots(kt: str) -> list[int]:
+    # 用户类键同时定义了 __hash__ 与 __eq__（普通方法、槽可用）时返回
+    # [hash_slot, eq_slot]，否则 [-1, -1]：运行期按 key_kind=3 的实例分派
+    # （没有 __hash__ 只有 __eq__ 的类按 CPython 抛 unhashable TypeError）。
+    out: list[int] = [-1, -1]
+    ci: int = cls_find(kt)
+    if ci < 0:
+        return out
+    cl: Cls = CLASSES[ci]
+    hi: int = cls_lk_find(cl, "__hash__")
+    ei: int = cls_lk_find(cl, "__eq__")
+    if hi < 0 or ei < 0:
+        return out
+    if cl.lk_kinds[hi] != 0 or cl.lk_kinds[ei] != 0:
+        return out
+    if len(cl.lk_ptys[hi]) != 1 or len(cl.lk_ptys[ei]) != 2:
+        return out
+    if cl.lk_slots[hi] < 0 or cl.lk_slots[ei] < 0:
+        return out
+    out[0] = cl.lk_slots[hi]
+    out[1] = cl.lk_slots[ei]
+    return out
+
+
 def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     # stage0 lower_dict：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)
     # 后按源码顺序逐个 pa_dict_set / pa_dict_update（`**` 解包）；堆键/堆值先
@@ -18,8 +192,10 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     kk: int = e_const_int(m, f, hash_key_kind_of(kt))
     ko: int = e_const_int(m, f, own_kind_of(kt))
     vo: int = e_const_int(m, f, own_kind_of(vt))
-    hs: int = e_const_int(m, f, -1)
-    es: int = e_const_int(m, f, -1)
+    # R89：类键按 stage0 口径传 __hash__/__eq__ 槽号（否则 -1 走动态分派）。
+    dsl: list[int] = dict_dunder_slots(kt)
+    hs: int = e_const_int(m, f, dsl[0])
+    es: int = e_const_int(m, f, dsl[1])
     d: int = e_call_rt(m, f, "pa_dict_new", ty, [kk, ko, vo, hs, es])
     # stage0 lower_dict 用 push_temp（不是 def_heap）：写槽走 retain 而非 take。
     rc_temp_push_borrowed(m, f, d)
@@ -181,7 +357,7 @@ def gen_builtin_divmod(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 # R57 T-COV：内建类型对象的静态名字（type(x) 载荷 / isinstance 目标判定口径）。
 def ty_static_name(t: str) -> str:
-    if t == IR_INT:
+    if t == IR_INT or is_fixed_wide_ty(t) == 1:
         return "int"
     if t == IR_STR:
         return "str"
@@ -240,6 +416,60 @@ def tt_type_code(nm: str) -> int:
         i += 1
     return -1
 
+def class_bool_value(m: IrMod, f: IrFn, v: int, ty: str) -> int:
+    ci: int = cls_find(ty)
+    if ci < 0:
+        # R88：纯 Python 模块类（decimal.Decimal 等）的 __bool__ —— stage0 把
+        # 模块类实例当 TyKind::Class，bool(x) 走同一个 __bool__ 槽。
+        pci: int = pymodcls_by_ty(ty)
+        if pci >= 0:
+            row: int = pymodcls_method_row(pci, "__bool__")
+            if row < 0 or PM_M_KIND[row] != 0 or PM_M_RET[row] != IR_BOOL:
+                unsup("bool() of unmodeled class " + ty)
+            return e_vcall(m, f, PM_M_SLOT[row], IR_BOOL, [v])
+        unsup("bool() of unmodeled class " + ty)
+    cl: Cls = CLASSES[ci]
+    bi: int = cls_lk_find(cl, "__bool__")
+    if bi >= 0 and cl.lk_rets[bi] == IR_BOOL and len(cl.lk_ptys[bi]) == 1:
+        return e_vcall(m, f, cl.lk_slots[bi], IR_BOOL, [v])
+    if bi >= 0:
+        unsup("__bool__ signature")
+    li: int = cls_lk_find(cl, "__len__")
+    if li < 0:
+        return e_const_bool(m, f, 1)
+    if len(cl.lk_ptys[li]) != 1 or cl.lk_rets[li] != IR_INT:
+        unsup("__len__ signature")
+    size: int = e_vcall(m, f, cl.lk_slots[li], IR_INT, [v])
+    return e_cmp(m, f, "ne", size, e_const_int(m, f, 0))
+
+
+def tuple_isinstance(m: IrMod, f: IrFn, env: Env, arg: Node, st: str, targets: Node) -> int:
+    obj: int = gen_expr(m, f, env, arg)
+    found: int = e_const_bool(m, f, 0)
+    for item in targets.kids:
+        if item.kind != "LEAF" or item.head[0:5] != "Name(":
+            unsup("nested isinstance tuple")
+        name: str = head_args(item.head)
+        cid: int = cls_find(name)
+        if exc_isinstance_builtin_name(item) != "" and (is_exc_value_ty(st) == 1 or st == "unknown"):
+            target: int = e_const_str(m, f, intern_str(m, name))
+            exc_hit: int = e_call_rt(m, f, "pa_is_exc", IR_BOOL, [obj, target])
+            found = e_bin_ty(m, f, "or", IR_BOOL, found, exc_hit)
+            continue
+        if cid >= 0 and cls_find(st) >= 0:
+            bit: int = e_call_rt(m, f, "pa_is_instance_of", IR_BOOL, [obj, e_const_int(m, f, cls_id_hash(mod_runtime_name() + "." + name))])
+            found = e_bin_ty(m, f, "or", IR_BOOL, found, bit)
+        elif name == "object" or name == "bytes" or name == "str" or name == "int" or name == "bool" or name == "float" or name == "list" or name == "tuple" or name == "dict":
+            match0: int = isinstance_static_ok(st, name)
+            if match0 < 0:
+                unsup("isinstance tuple subject " + st)
+            if match0 == 1:
+                found = e_const_bool(m, f, 1)
+        else:
+            unsup("isinstance tuple member " + name)
+    return found
+
+
 def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R57 T-COV：内建 isinstance(x, T)（stage0 builtin_reflect 的 -O0 常量折叠）：
     # 静态类型可判定时**不求值实参**，直接 const bool（与 stage0 -O0 逐字节同形）。
@@ -249,6 +479,8 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("isinstance argument count")
     tn: Node = ia[1]
     st: str = expr_type(m, env, ia[0])
+    if tn.kind == "SEQ" and tn.head == "Tuple":
+        return tuple_isinstance(m, f, env, ia[0], st, tn)
     # R60 cov-exc2：isinstance 的异常类目标（stage0 builtin_reflect 的三个异常
     # 分支：内建异常名 / 自定义异常类 / 模块异常类）→ 运行期 pa_is_exc(值, 类名串)。
     # 静态已知非异常类型 → const false（**不求值**实参，stage0 同口径）。
@@ -278,6 +510,14 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
         unsup("isinstance target shape")
     nm: str = head_args(tn.head)
+    abc_row: int = pymod_from_row(nm)
+    if abc_row >= 0 and PY_FROM_MOD[abc_row] == "collections.abc" and PY_FROM_KIND[abc_row] == 3:
+        abc_full: str = PY_FROM_MOD[abc_row] + "." + PY_FROM_MEM[abc_row]
+        abc_obj: int = gen_expr(m, f, env, ia[0])
+        if st == IR_FLOAT:
+            abc_obj = coerce(m, f, abc_obj, st, "unknown")
+        abc_name: int = e_const_str(m, f, intern_str(m, abc_full))
+        return e_call_rt(m, f, "pa_is_named_class", IR_BOOL, [abc_obj, abc_name])
     tgt: str = ty_static_name(st)
     hit: int = 0
     if nm == "object":
@@ -287,6 +527,9 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if st == IR_BOOL:
             hit = 1
         elif tgt == "int":
+            hit = 1
+    elif nm == "complex":
+        if st == "complex":
             hit = 1
     elif nm == "bool" or nm == "str" or nm == "float" or nm == "bytes":
         if tgt == nm:
@@ -579,6 +822,81 @@ def gen_dunder_binop_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
     return -1
 
 
+
+# ── R89：类实例目标的增量赋值（stage0 lower_aug_assign 的 cls_involved 分支）──
+def aug_dunder_pick(cl: Cls, name: str, oty: str) -> int:
+    # 候选方法下标（-1 = 没有可用实现）：签名除 self 外 1 个位置形参，且实参
+    # 类型与形参兼容（stage0 dunder_call 的 arg_types 判据）。
+    mi: int = cls_lk_find(cl, name)
+    if mi < 0 or dunder_lk_sig_ok(cl, mi, 1) == 0:
+        return -1
+    if dunder_arg_ok(cl.lk_ptys[mi][1], oty) == 0:
+        return -1
+    return mi
+
+
+def gen_dunder_aug(m: IrMod, f: IrFn, env: Env, tg: Node, tty: str, val: Node,
+                   vty: str, op: str) -> list[str]:
+    # 增量赋值：__i<op>__ 优先，其次普通正向 dunder，最后右操作数的反射版
+    # （stage0 lower_dunder_binop 的 aug 分支）。目标先求值、再求值 RHS（同
+    # stage0）；返回 [vreg 文本, 结果类型]，无可用实现返回空表。
+    nm: list[str] = dunder_binop_names(aug_bin_sym(op))
+    if len(nm) == 0:
+        return []
+    iname: str = "__i" + nm[0][2:len(nm[0])]
+    lci: int = cls_find(tty)
+    rci: int = cls_find(vty)
+    mi: int = -1
+    mirror: int = 0
+    if lci >= 0:
+        mi = aug_dunder_pick(CLASSES[lci], iname, vty)
+        if mi < 0:
+            mi = aug_dunder_pick(CLASSES[lci], nm[0], vty)
+    if mi < 0 and rci >= 0:
+        mi = aug_dunder_pick(CLASSES[rci], nm[1], tty)
+        mirror = 1
+    if mi < 0:
+        return []
+    ci: Cls = CLASSES[lci]
+    if mirror == 1:
+        ci = CLASSES[rci]
+    cur: int = gen_expr(m, f, env, tg)
+    rv: int = gen_expr(m, f, env, val)
+    res: int = -1
+    if mirror == 1:
+        res = emit_cls_dunder2(m, f, ci, mi, rv, cur, tty)
+    else:
+        res = emit_cls_dunder2(m, f, ci, mi, cur, rv, vty)
+    return [str(res), ci.lk_rets[mi]]
+
+
+def aug_dunder_retype(m: IrMod, f: IrFn, env: Env, tg: Node, tty: str,
+                      rty: str) -> None:
+    # 结果类型与目标声明类型不同（w += 2 的 W -> int）时，目标槽按 stage0
+    # typecheck 的 join 口径退化成 unknown（之后读点走动态面）。属性/下标目标
+    # 不建模槽加宽 -> fail-closed（不能把 int 写进堆字段）。
+    if rty == tty or rty == "" or tty == "unknown":
+        return
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("augassign dunder result type " + rty + " on non-name target")
+        return
+    nm: str = head_args(tg.head)
+    s: int = fn_slot_find(f, nm)
+    if s >= 0:
+        f.slot_ty[s] = "unknown"
+        f.slot_unknown[s] = 1
+        if env.find(nm) >= 0:
+            env.set(nm, "unknown")
+        return
+    gi: int = gfind(m, nm)
+    if gi < 0:
+        unsup("augassign to unknown name " + nm)
+    m.globals_t[gi] = "unknown"
+    # 模块级全局在 setup_globals 里也登记进模块 env（expr_type 先查 env），
+    # 槽的 join 退化必须同步到 env，否则后续读点仍按旧类类型降级。
+    if env.find(nm) >= 0:
+        env.set(nm, "unknown")
+
 def gen_dunder_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
                      lt: str, rt: str) -> int:
     # stage0 lower_dunder_binop：先左操作数的 __add__ 等，再右操作数的 __radd__
@@ -690,6 +1008,14 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         pj: int = e_call_rt(m, f, "pa_path_join", "pathlib.Path", [pv0, sv0])
         rc_temp_push(m, f, pj)
         return pj
+    if op == "+" and lt == IR_STR and is_exc_value_ty(rt) == 1:
+        prefix: int = gen_expr(m, f, env, n.kids[0])
+        exc: int = gen_expr(m, f, env, n.kids[1])
+        msg: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [exc])
+        rc_temp_push(m, f, msg)
+        joined: int = e_bin_ty(m, f, "add", IR_STR, prefix, msg)
+        rc_temp_push(m, f, joined)
+        return joined
     if op == "+" and lt == IR_STR and rt == IR_STR:
         a1: int = gen_expr(m, f, env, n.kids[0])
         b1: int = gen_expr(m, f, env, n.kids[1])
@@ -722,6 +1048,29 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         dbv: int = gen_dunder_binop(m, f, env, n, op, lts, rts)
         if dbv >= 0:
             return dbv
+    if complex_pair(lts, rts) == 1:
+        cop: str = "add" if op == "+" else ("sub" if op == "-" else "mul")
+        if op == "/":
+            cop = "div"
+        elif op != "+" and op != "-" and op != "*":
+            unsup("complex binary operator " + op)
+        ca: int = gen_expr(m, f, env, n.kids[0])
+        cb: int = gen_expr(m, f, env, n.kids[1])
+        ca = coerce(m, f, ca, lt, "complex")
+        cb = coerce(m, f, cb, rt, "complex")
+        cv: int = e_call_rt(m, f, "pa_complex_" + cop, "complex", [ca, cb])
+        rc_temp_push(m, f, cv)
+        return cv
+    # R88：datetime / timedelta 的算术（stage0 expr_ops.cpp 的 datetime 分支）：
+    # 类型检查与降级都在 natcls_dt_arith_* 里（直调运行期入口）。必须放在
+    # 「数值域」判定之前 —— dt/td 不是数值类型，否则会掉到
+    # unsup("binary op ... on non-int")。
+    if natcls_dt_ty(lts) == 1 or natcls_dt_ty(rts) == 1 or \
+            natcls_td_ty(lts) == 1 or natcls_td_ty(rts) == 1:
+        dv2: int = natcls_dt_arith_gen(m, f, env, n, op, lts, rts)
+        if dv2 >= 0:
+            return dv2
+        unsup("binary op " + op + " on datetime/timedelta")
     if lts == "big" or rts == "big":
         return gen_big_binop(m, f, env, n, op, lts, rts)
     if lt == "unknown" or rt == "unknown":

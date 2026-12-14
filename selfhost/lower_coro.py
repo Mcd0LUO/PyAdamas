@@ -5,6 +5,72 @@
 # 顺序契约：lower_for_cls.py → lower_coro.py → lower_with.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+
+def is_const_int_node(n: Node) -> int:
+    # stage0 as_const 的窄子集：int/bool 字面量（含一元负号），无浮点/u64/big。
+    if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        inner: str = const_inner(n.head)
+        if len(inner) == 0:
+            return 0
+        if inner[0] == chr(34) or inner[0] == chr(39):
+            return 0
+        if inner.find(".") >= 0 or inner.find("big") >= 0 or inner.find("u64") >= 0:
+            return 0
+        if inner.find("e") >= 0:
+            return 0
+        return 1
+    if n.kind == "BIN" and n.head == "UnaryOp(-)":
+        return is_const_int_node(n.kids[0])
+    return 0
+def async_genexpr_def(n: Node) -> int:
+    # 仅接收 desugar_genexpr 生成的内部定义，不开放任意嵌套协程。
+    if n.kind == "FUNCDEF" and n.head.find(" async") >= 0:
+        if head_args(n.head)[0:15] == "__pyadamas$gen_":
+            return 1
+    return 0
+
+
+def refine_async_genexpr(m: IrMod, i: int) -> None:
+    n: Node = m.fn_nodes[i]
+    pn: list[str] = abi_param_names(n)
+    env: Env = Env()
+    j: int = 0
+    while j < len(pn):
+        t: str = m.fn_params[i][j]
+        if t == "":
+            return
+        env.set(pn[j], t)
+        j += 1
+    y: str = agen_yield_ty(m, env, grp(n, "body:"))
+    if y != "" and y != "unknown":
+        m.fn_rets[i] = "asyncgen[" + y + "]"
+        m.fn_call_rets[i] = m.fn_rets[i]
+
+
+def bind_async_genexpr(m: IrMod, f: IrFn, n: Node, nm: str, fi: int, fidx: int) -> None:
+    if async_genexpr_def(n) == 0 or ty_is_asyncgen(m.fn_rets[fi - 1]) == 0:
+        unsup("nested async function")
+    if asyncgen_inner(m.fn_rets[fi - 1]) == "unknown":
+        unsup("unresolved async generator expression element")
+    # 首层迭代源由外层创建时求值，作为参数传入。其他外层局部需要闭包，
+    # 尚不支持时拒编，不能静默读取同名全局。
+    body: list[Node] = grp(n, "body:")
+    refs: list[str] = []
+    cap_stmt_names_list(body, refs)
+    bound: list[str] = abi_param_names(n)
+    hoist_collect(body, bound)
+    i: int = 0
+    while i < len(refs):
+        nm0: str = refs[i]
+        if idx_in_list(nm0, bound) < 0:
+            if fn_slot_find(f, nm0) >= 0 or idx_in_list(nm0, f.cell_names) >= 0 or idx_in_list(nm0, f.caps) >= 0:
+                unsup("async generator expression captures " + nm0)
+        i += 1
+    compile_asyncgen_fn(m, n, fi)
+    bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), [])
+
+
 def agen_join(a: str, b: str) -> str:
     # 异步生成器元素类型的 join（stage0 typecheck 的 yield 值类型 join 窄面）：
     # 合不出时取 unknown（frame 槽按引用域，运行期值自带类型）。
@@ -37,6 +103,11 @@ def agen_infer_y(m: IrMod, n: Node, body: list[Node]) -> str:
                 t = "unknown"
             env.set(a.name, t)
         i += 1
+    return agen_yield_ty(m, env, body)
+
+
+def agen_yield_ty(m: IrMod, env: Env, body: list[Node]) -> str:
+    i: int = 0
     try:
         infer_stmts(m, env, body)
     except ValueError:
@@ -67,7 +138,7 @@ def agen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
     if cov_has_yield_block(body) == 0:
         return []
     y: str = asyncgen_inner(rtx)
-    if y == "":
+    if y == "" and async_genexpr_def(n) == 0:
         y = agen_infer_y(m, n, body)
     if y == "":
         y = "unknown"

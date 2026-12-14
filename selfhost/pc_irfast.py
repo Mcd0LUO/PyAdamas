@@ -182,20 +182,20 @@ def irf_index_set_store(raw: str, typ: str, line: int) -> Inst:
     return Inst(raw, "index.set", -1, [], -1, -1, 0, -1, -1, "", -1, typ, line, -1)
 
 
-def irf_field_set_store(raw: str, typ: str, line: int) -> Inst:
-    # 'field.set %base+off = %v'（'=' 在中间，不能走通用 dst 解析）。
-    f2: str = raw[10:]
+def irf_field_set_store(raw: str, typ: str, line: int, plen: int) -> Inst:
+    # 'field.set[124] %base+off = %v'（'=' 在中间，不能走通用 dst 解析）。
+    f2: str = raw[plen:]
     eqf: int = f2.find(" = ")
     if eqf < 0:
-        fail("bad field.set: " + raw)
+        fail("bad " + raw[0:plen - 1] + ": " + raw)
     lhs: str = f2[:eqf]
     plf: int = lhs.find("+")
     if plf < 0:
-        fail("bad field.set: " + raw)
+        fail("bad " + raw[0:plen - 1] + ": " + raw)
     usesf: list[int] = []
     usesf.append(parse_vreg(lhs[:plf]))
     usesf.append(parse_vreg(f2[eqf + 3:]))
-    return Inst(raw, "field.set", -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
+    return Inst(raw, raw[0:plen - 1], -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
                 "", -1, typ, line, -1)
 
 
@@ -205,9 +205,44 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
     if c0 == "i":
         if raw[0:10] == "index.set " or raw[0:20] == "index.set.unchecked ":
             return irf_index_set_store(raw, typ, line)
+    elif c0 == "p":
+        # R89 scalar/ptr：ptr.store 的 "=" 在操作数后（无 def 前缀）。
+        opn3: str = ""
+        plen3: int = 0
+        if raw[0:10] == "ptr.store ":
+            opn3 = "ptr.store"
+            plen3 = 10
+        elif raw[0:11] == "ptr.store1 ":
+            opn3 = "ptr.store1"
+            plen3 = 11
+        elif raw[0:11] == "ptr.store2 ":
+            opn3 = "ptr.store2"
+            plen3 = 11
+        elif raw[0:11] == "ptr.store4 ":
+            opn3 = "ptr.store4"
+            plen3 = 11
+        elif raw[0:12] == "ptr.store4f ":
+            opn3 = "ptr.store4f"
+            plen3 = 12
+        if opn3 != "":
+            r3p: str = raw[plen3:]
+            lbp: int = r3p.find("[")
+            rbp: int = r3p.find("]")
+            eqp: int = r3p.find(" = ")
+            if lbp < 0 or rbp < 0 or eqp < 0:
+                fail("bad " + opn3 + ": " + raw)
+            usesp: list[int] = []
+            usesp.append(parse_vreg(r3p[:lbp]))
+            usesp.append(parse_vreg(r3p[lbp + 1:rbp]))
+            usesp.append(parse_vreg(r3p[eqp + 3:]))
+            return Inst(raw, opn3, -1, usesp, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     elif c0 == "f":
         if raw[0:10] == "field.set ":
-            return irf_field_set_store(raw, typ, line)
+            return irf_field_set_store(raw, typ, line, 10)
+        if raw[0:11] == "field.set1 " or raw[0:11] == "field.set2 " or raw[0:11] == "field.set4 ":
+            return irf_field_set_store(raw, typ, line, 11)
+        if raw[0:12] == "field.set4f ":
+            return irf_field_set_store(raw, typ, line, 12)
     # 通用切分：首空格处看是否 "= "（def 前缀 "%N = " / "_ = "）；其余 = 无 def 指令。
     # 规范形下与旧实现（find(" = ") 后 split_ws）逐字段一致；非规范排版走 fail-closed。
     sp1: int = raw.find(" ")
@@ -262,6 +297,9 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
         if op == "load.slot":
             sidx = int(args[1:])
         elif op == "load.global":
+            gidx = int(args[1:])
+        elif op == "load.extern":
+            # R88：C 全局变量装载（"load.extern vN"）。
             gidx = int(args[1:])
         elif op == "len":
             uses.append(parse_vreg(args))
@@ -322,13 +360,23 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             uses.append(parse_vreg(args))
         elif op == "class.addr":
             ival = int(args[1:])
+        elif op == "class.extaddr":
+            rt = args
         elif cmp_kind(op) >= 0:
             ival = cmp_kind(op)
             uses = irf_two_vregs(args)
         else:
             fail("unsupported IR op: " + body)
     elif oc == "s":
-        if op[0:6] == "super[":
+        if op == "struct.new":
+            ival = int(args)
+        elif op == "struct.copy":
+            csc: int = args.find(",")
+            if csc < 0:
+                fail("bad struct.copy: " + raw)
+            uses.append(parse_vreg(irf_trim_ws(args[:csc])))
+            ival = int(irf_trim_ws(args[csc + 1:]))
+        elif op[0:6] == "super[":
             # '%d = super[cid] %self[slot](%self, %a...)'（唯一 non-'%d = 名字' 的
             # 方括号形态；与 asm.parse_inst 的 super 分支同语义）。
             lb8: int = op.find("[")
@@ -367,6 +415,13 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
                 fail("bad store.global: " + raw)
             gidx = int(strip_comma(args[:c2])[1:])
             uses.append(parse_vreg(irf_trim_ws(args[c2 + 1:])))
+        elif op == "store.extern":
+            # R88：C 全局变量写回（"store.extern vN, %a"）。
+            c3: int = args.find(",")
+            if c3 < 0:
+                fail("bad store.extern: " + raw)
+            gidx = int(strip_comma(args[:c3])[1:])
+            uses.append(parse_vreg(irf_trim_ws(args[c3 + 1:])))
         elif op == "slot.addr":
             sidx = int(args[1:])
         elif op == "setjmp":
@@ -396,7 +451,10 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
         else:
             fail("unsupported IR op: " + body)
     elif oc == "f":
-        if op == "field.get":
+        if (op == "field.get" or op == "field.get1" or op == "field.get1s" or
+                op == "field.get2" or op == "field.get2s" or
+                op == "field.get4" or op == "field.get4u" or
+                op == "field.get4f" or op == "field.addr"):
             pl: int = args.find("+")
             if pl < 0:
                 fail("bad field.get: " + raw)
@@ -431,6 +489,16 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             uses.append(parse_vreg(args[lb3 + 1:rb3]))
         elif op == "import.module":
             ival = int(args[1:])
+        else:
+            fail("unsupported IR op: " + body)
+    elif oc == "p":
+        if op == "ptr.load" or op == "ptr.load4f":
+            lbp2: int = args.find("[")
+            rbp2: int = args.find("]")
+            if lbp2 < 0 or rbp2 < 0:
+                fail("bad " + op + ": " + raw)
+            uses.append(parse_vreg(args[:lbp2]))
+            uses.append(parse_vreg(args[lbp2 + 1:rbp2]))
         else:
             fail("unsupported IR op: " + body)
     elif oc == "g":
@@ -492,7 +560,27 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
         else:
             fail("unsupported IR op: " + body)
     elif oc == "v":
-        if op == "vcall":
+        if op == "vcall.static":
+            # R89：'vcall.static %self[slot](%a...)'（self 只用于 vtable 解析）。
+            lba: int = args.find("[")
+            rba: int = args.find("]")
+            if lba < 0 or rba < 0:
+                fail("bad vcall.static: " + raw)
+            ival = int(args[lba + 1:rba])
+            qa: int = args.find("(", rba + 1)
+            if qa < 0:
+                fail("bad vcall.static: " + raw)
+            uses.append(parse_vreg(irf_trim_ws(args[:lba])))
+            atxta: str = args[qa + 1:]
+            ia: int = atxta.find(")")
+            if ia >= 0:
+                atxta = atxta[:ia]
+            argva: list[int] = irf_call_args(atxta)
+            ja: int = 0
+            while ja < len(argva):
+                uses.append(argva[ja])
+                ja += 1
+        elif op == "vcall":
             lb6: int = args.find("[")
             rb6: int = args.find("]")
             if lb6 < 0 or rb6 < 0:
@@ -881,13 +969,16 @@ def irf_scan_src(text: str) -> Src:
     cnames: list[str] = []
     i = 0
     while i < len(lines):
-        ln = lines[i]
+        ln = irf_trim_ws(lines[i])
         if len(ln) > 6 and ln[0:6] == "class " and ln[6:7] != " ":
             hdr0: str = ln[6:]
             p0: int = hdr0.find("(")
             if p0 < 0:
                 p0 = len(hdr0)
             nm0: str = irf_trim_ws(hdr0[:p0])
+            bracket: int = nm0.find("[")
+            if bracket >= 0:
+                nm0 = irf_trim_ws(nm0[:bracket])
             cn0: int = nm0.find(":")
             if cn0 >= 0:
                 nm0 = irf_trim_ws(nm0[:cn0])

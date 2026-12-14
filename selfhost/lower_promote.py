@@ -47,7 +47,116 @@ def promote_container(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> in
         te: str = list_inner_ty(to_ty)
         if (fe == IR_INT or fe == IR_BOOL) and te == IR_FLOAT:
             return promote_list_i2f(m, f, v, from_ty, to_ty, fe, te)
+    if ty_is_dict_ty(from_ty) == 1 and ty_is_dict_ty(to_ty) == 1:
+        kf: str = dict_key_ty(from_ty)
+        kt: str = dict_key_ty(to_ty)
+        vf: str = dict_val_ty(from_ty)
+        vt: str = dict_val_ty(to_ty)
+        if (kf == IR_STR and kt == IR_STR and
+                (vf == IR_INT or vf == IR_BOOL) and vt == IR_FLOAT):
+            return promote_dict_str_i2f(m, f, v, from_ty, to_ty, kt, vf, vt)
+    if ty_is_set_ty(from_ty) == 1 and ty_is_set_ty(to_ty) == 1:
+        sef: str = set_elem_ty(from_ty)
+        set_t: str = set_elem_ty(to_ty)
+        if (sef == IR_INT or sef == IR_BOOL) and set_t == IR_FLOAT:
+            return promote_set_i2f(m, f, v, from_ty, to_ty, sef, set_t)
     return -1
+
+
+def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
+                         kt: str, vf: str, vt: str) -> int:
+    # stage0 promote_container 的 Dict 分支：字符串键、int/bool 值 → float 值。
+    # 键不做转换；逐键取旧值 convert 后写进新表。
+    kk: int = hash_key_kind_of(kt)
+    out: int = e_call_rt(m, f, "pa_dict_new", to_ty,
+                         [e_const_int(m, f, kk), e_const_int(m, f, own_kind_of(kt)),
+                          e_const_int(m, f, own_kind_of(vt)),
+                          e_const_int(m, f, -1), e_const_int(m, f, -1)])
+    rc_temp_push_borrowed(m, f, out)
+    out_s: int = fn_slot_new(f, to_ty)
+    rc_inc(m, f, out)
+    e_store_slot(m, f, out_s, out)
+    src_s: int = fn_slot_new(f, from_ty)
+    rc_inc(m, f, v)
+    e_store_slot(m, f, src_s, v)
+    keys_ty: str = "list[" + kt + "]"
+    keys: int = e_call_rt(m, f, "pa_dict_keys", keys_ty,
+                          [e_load_slot(m, f, src_s, from_ty)])
+    rc_temp_push_borrowed(m, f, keys)
+    keys_s: int = fn_slot_new(f, keys_ty)
+    rc_inc(m, f, keys)
+    e_store_slot(m, f, keys_s, keys)
+    n_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, n_s, e_len(m, f, e_load_slot(m, f, keys_s, keys_ty)))
+    i_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, i_s, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "promote.cond")
+    body: int = fn_new_block(f, "promote.body")
+    end: int = fn_new_block(f, "promote.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    cc: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_s, IR_INT),
+                    e_load_slot(m, f, n_s, IR_INT))
+    e_branch(m, f, cc, body, end)
+    fn_switch(f, body)
+    key: int = e_index_get(m, f, e_load_slot(m, f, keys_s, keys_ty),
+                           e_load_slot(m, f, i_s, IR_INT), kt)
+    oldv: int = e_call_rt(m, f, "pa_dict_get", vf,
+                          [e_load_slot(m, f, src_s, from_ty), key])
+    newv: int = coerce(m, f, oldv, vf, vt)
+    e_call_rt_void(m, f, "pa_dict_set",
+                   [e_load_slot(m, f, out_s, to_ty), key, newv])
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, i_s, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    return e_load_slot(m, f, out_s, to_ty)
+
+
+def promote_set_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
+                    se: str, de: str) -> int:
+    # stage0 promote_container 的 Set 分支（int/bool → float）：set 复用 dict
+    # 的键集合，值固定 int 0。
+    out: int = e_call_rt(m, f, "pa_dict_new", to_ty, set_ctor_args(m, f, de))
+    rc_temp_push_borrowed(m, f, out)
+    out_s: int = fn_slot_new(f, to_ty)
+    rc_inc(m, f, out)
+    e_store_slot(m, f, out_s, out)
+    src_s: int = fn_slot_new(f, from_ty)
+    rc_inc(m, f, v)
+    e_store_slot(m, f, src_s, v)
+    keys_ty: str = "list[" + se + "]"
+    keys: int = e_call_rt(m, f, "pa_dict_keys", keys_ty,
+                          [e_load_slot(m, f, src_s, from_ty)])
+    rc_temp_push_borrowed(m, f, keys)
+    keys_s: int = fn_slot_new(f, keys_ty)
+    rc_inc(m, f, keys)
+    e_store_slot(m, f, keys_s, keys)
+    n_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, n_s, e_len(m, f, e_load_slot(m, f, keys_s, keys_ty)))
+    i_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, i_s, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "promote.cond")
+    body: int = fn_new_block(f, "promote.body")
+    end: int = fn_new_block(f, "promote.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    cc: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_s, IR_INT),
+                    e_load_slot(m, f, n_s, IR_INT))
+    e_branch(m, f, cc, body, end)
+    fn_switch(f, body)
+    key: int = e_index_get(m, f, e_load_slot(m, f, keys_s, keys_ty),
+                           e_load_slot(m, f, i_s, IR_INT), se)
+    nk: int = coerce(m, f, key, se, de)
+    e_call_rt_void(m, f, "pa_dict_set",
+                   [e_load_slot(m, f, out_s, to_ty), nk, e_const_int(m, f, 0)])
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, i_s, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    return e_load_slot(m, f, out_s, to_ty)
 
 def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                      fe: str, te: str) -> int:
@@ -161,6 +270,41 @@ def super_method_ret_ty(m: IrMod, f: IrFn, fn0: Node) -> str:
         return ""
     return CLASSES[d].method_rets[j]
 
+def super_mod_row(f: IrFn, attr: str) -> int:
+    # R89：super() 沿导入基类链找方法（PM 表叶→根）。
+    if len(f.param_ty) == 0:
+        return -1
+    cur: int = cls_find(f.param_ty[0])
+    if cur < 0 or CLASSES[cur].modcls_base_ci < 0:
+        return -1
+    return pymodcls_method_owner(CLASSES[cur].modcls_base_ci, attr)
+
+def super_method_ret_ty_cls(m: IrMod, cname: str, attr: str) -> str:
+    # expr_type 专用（没有 f）：按当前方法首参类型名做同样的静态查找。
+    cur: int = cls_find(cname)
+    if cur < 0:
+        return ""
+    if CLASSES[cur].is_exc == 1 and attr == "__init__":
+        return IR_NONE
+    after: int = 0
+    k: int = 0
+    while k < len(CLASSES[cur].mro):
+        c: int = CLASSES[cur].mro[k]
+        if after == 0:
+            if c == cur:
+                after = 1
+            k += 1
+            continue
+        if cls_method_find(CLASSES[c], attr) >= 0:
+            j: int = cls_method_find(CLASSES[c], attr)
+            return CLASSES[c].method_rets[j]
+        k += 1
+    if CLASSES[cur].modcls_base_ci >= 0:
+        row: int = pymodcls_method_owner(CLASSES[cur].modcls_base_ci, attr)
+        if row >= 0 and PM_M_KIND[row] == 0:
+            return PM_M_RET[row]
+    return ""
+
 def gen_super_exc_init_args(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 富异常类的 super().__init__(...)：stage0 只求值实参（保留副作用），
     # 不调用基异常（基异常没有真实方法表；字段已由构造路径初始化）。
@@ -191,7 +335,26 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
         return e_const_none(m, f)
     d: int = super_declaring(f, attr)
     if d < 0:
-        unsup("super() has no method " + attr)
+        row2: int = super_mod_row(f, attr)
+        if row2 < 0 or PM_M_KIND[row2] != 0:
+            unsup("super() has no method " + attr)
+        ret2: str = PM_M_RET[row2]
+        if ret2 == "":
+            unsup("super() method return type not annotated: " + attr)
+        diag: str = "super()." + attr
+        avs2: list[int] = pymodcls_bind_args(m, f, env, n, PM_M_PTYS[row2],
+                                            PM_M_DEFS[row2], PM_M_PNAMES[row2], diag)
+        recv2: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
+        e_const_str(m, f, intern_str(m, CLASSES[cur].qual))
+        e_const_str(m, f, intern_str(m, attr))
+        argv2: list[int] = [recv2]
+        k2: int = 0
+        while k2 < len(avs2):
+            argv2.append(avs2[k2])
+            k2 += 1
+        res2: int = e_super_vcall(m, f, cur, PM_M_SLOT[row2], ret2, argv2)
+        rc_method_result(m, f, res2, ret2)
+        return res2
     oci: Cls = CLASSES[d]
     j: int = cls_method_find(oci, attr)
     if j < 0:
@@ -212,16 +375,30 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
                                    oci.method_defs[j],
                                    meth_nposonly(oci.method_defs[j], 1))
     recv: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
-    # stage0 lower_super_call：super 指令前把 owner 限定名与方法名做成 const.str
-    #（运行期 pa_super_lookup 按限定名定位 after 类）。
-    e_const_str(m, f, intern_str(m, CLASSES[cur].qual))
-    e_const_str(m, f, intern_str(m, attr))
     argv: list[int] = [recv]
     k = 0
     while k < len(avs):
         argv.append(avs[k])
         k += 1
     rty: str = oci.method_rets[j]
+    # R89 多继承：declaring 是 MRO 里 owner 之后第一个定义该方法的类，编译期
+    # 就能定；若它是带字段的非布局基类（块偏移 > 0），在调用点把 self 挪到
+    # 该块起点后**直调**真实实现。不能先挪 self 再 SuperVCall：运行期分派
+    # 用 self 指针查对象所属类。
+    block: int = mi_block_offset(cur, d)
+    if block > 0 and d != cur:
+        slot0: int = oci.method_slots[j]
+        if slot0 >= 0 and slot0 < len(oci.vtable):
+            tfidx: int = oci.vtable[slot0]
+            if tfidx >= 0 and mi_is_thunk_fidx(m, tfidx) == 0:
+                argv[0] = mi_call_self_adjust(m, f, argv[0], cur, d)
+                res: int = e_call_direct(m, f, tfidx, rty, argv)
+                rc_method_result(m, f, res, rty)
+                return res
+    # stage0 lower_super_call：super 指令前把 owner 限定名与方法名做成 const.str
+    #（运行期 pa_super_lookup 按限定名定位 after 类）。
+    e_const_str(m, f, intern_str(m, CLASSES[cur].qual))
+    e_const_str(m, f, intern_str(m, attr))
     res: int = e_super_vcall(m, f, cur, oci.method_slots[j], rty, argv)
     rc_method_result(m, f, res, rty)
     return res

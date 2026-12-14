@@ -52,8 +52,8 @@ def int_promote_ty(lt: str, rt: str) -> str:
     if wr > wl:
         return rt
     if fixed_signed_of(lt) == 0 or fixed_signed_of(rt) == 0:
-        if wr == 64:
-            return "u64"
+        if fixed_signed_of(lt) == 0:
+            return lt
         return rt
     return lt
 

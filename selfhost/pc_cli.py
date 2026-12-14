@@ -292,13 +292,17 @@ def cli_link(objs: list[str], out: str, rt: str, asan: int) -> int:
     while i < len(objs):
         ob = ob + " " + cli_shq(objs[i])
         i += 1
-    # 编译随安装提供的 C 胶水。-l 选项必须在使用它们的目标之后。
+    # 链接项：路径/'.c' 原样给链接器（C++ normalize_link_arg 口径），
+    # Resolve bundled glue beside the installed declarations, independent of cwd.
+    # Object and source arguments must precede the libraries they reference.
     for item in CABI_LINKS:
         if item in CABI_GLUE:
             ob += " " + cli_shq(PY_CLI_STDLIB[0] + "/" + item)
+        elif item[0:2] != "-l":
+            ob += " " + cli_shq(item)
     for lib in CABI_LINKS:
-        if lib in CABI_LIBS:
-            ob += " -l" + lib
+        if lib[0:2] == "-l":
+            ob += " " + cli_shq(lib)
     cmd: str = (cli_cc_cmd() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
                 cli_cc_flags() + ob + " " + cli_shq(rt) + " -ldl -lm -lpthread")
     w: int = os.system(cmd)
@@ -530,8 +534,13 @@ def cli_cmd_check(args: list[str], start: int) -> int:
     # 可编译性 fail-closed：parse -> desugar -> lower -> asm 全链过一遍（不落产物）。
     i: int = start
     src: str = ""
+    emit_entry: bool = False
     while i < len(args):
         a: str = args[i]
+        if a == "--emit-entry":
+            emit_entry = True
+            i += 1
+            continue
         if cli_opt_level(a) == 1:
             i += 1
             continue
@@ -552,8 +561,12 @@ def cli_cmd_check(args: list[str], start: int) -> int:
         return 1
     td: str = cli_tmp_dir("check")
     mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s")
+    # 只返回成功解析全部依赖、完成标签 ABI 重试后的入口，不另行编译。
+    rc: int = mo[1]
+    if rc == 0 and emit_entry:
+        rc = cli_emit_to_stdout(td + "/prog.s")
     cli_tmp_clean(td)
-    return mo[1]
+    return rc
 
 
 # ── deps --json ────────────────────────────────────────────────────────
@@ -665,6 +678,7 @@ def cli_main(args: list[str]) -> int:
             PY_CLI_STDLIB[0] = os.path.realpath(PY_CLI_STDLIB[0])
         PROGRAM_TAGS[0] = 0
         ASM_LINK_CLOSURE[0] = 1 if cmd != "asm" else 0
+        EXIT_DEC_DEFAULT[0] = 1 if cmd == "build" or cmd == "run" else 0
     if cmd == "build":
         return cli_cmd_build(args, 2)
     if cmd == "run":

@@ -281,6 +281,19 @@ def clean_push(f: IrFn, kind: str, slot: int, body: list[Node]) -> None:
     f.ck_exit.append(-1)
     f.ck_ret.append("")
     f.ck_nargs.append(0)
+    # R89：finally 项记下词法上所属的循环（break/continue 的目标块）；
+    # close 重放 finally 体时循环栈已空，靠这份记录找回目标。
+    if kind == "finally" and len(f.loops_end) > 0:
+        f.ck_loop_brk.append(f.loops_end[len(f.loops_end) - 1])
+        f.ck_loop_cont.append(f.loops_cont[len(f.loops_cont) - 1])
+        if len(f.loops_ck) > 0:
+            f.ck_loop_depth.append(f.loops_ck[len(f.loops_ck) - 1])
+        else:
+            f.ck_loop_depth.append(0)
+    else:
+        f.ck_loop_brk.append(-1)
+        f.ck_loop_cont.append(-1)
+        f.ck_loop_depth.append(0)
 
 
 def clean_pop(f: IrFn) -> None:
@@ -291,6 +304,9 @@ def clean_pop(f: IrFn) -> None:
     f.ck_exit.pop()
     f.ck_ret.pop()
     f.ck_nargs.pop()
+    f.ck_loop_brk.pop()
+    f.ck_loop_cont.pop()
+    f.ck_loop_depth.pop()
 
 
 def find_cleanup(f: IrFn, kind: str) -> int:
@@ -341,6 +357,9 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
             saved_e: list[int] = f.ck_exit
             saved_r: list[str] = f.ck_ret
             saved_n: list[int] = f.ck_nargs
+            saved_lb: list[int] = f.ck_loop_brk
+            saved_lc: list[int] = f.ck_loop_cont
+            saved_ld: list[int] = f.ck_loop_depth
             f.ck_kind = []
             f.ck_slot = []
             f.ck_body = []
@@ -348,6 +367,9 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
             f.ck_exit = []
             f.ck_ret = []
             f.ck_nargs = []
+            f.ck_loop_brk = []
+            f.ck_loop_cont = []
+            f.ck_loop_depth = []
             jj: int = 0
             while jj < i:
                 f.ck_kind.append(saved_k[jj])
@@ -357,6 +379,9 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
                 f.ck_exit.append(saved_e[jj])
                 f.ck_ret.append(saved_r[jj])
                 f.ck_nargs.append(saved_n[jj])
+                f.ck_loop_brk.append(saved_lb[jj])
+                f.ck_loop_cont.append(saved_lc[jj])
+                f.ck_loop_depth.append(saved_ld[jj])
                 jj += 1
             j: int = 0
             while j < len(body):
@@ -369,6 +394,9 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
             f.ck_exit = saved_e
             f.ck_ret = saved_r
             f.ck_nargs = saved_n
+            f.ck_loop_brk = saved_lb
+            f.ck_loop_cont = saved_lc
+            f.ck_loop_depth = saved_ld
         elif k == "zc":
             # 零开销 try 的早退：先退出表驱动展开区，再按水位清临时值。
             e_call_rt_void(m, f, "pa_eh_leave", [])
@@ -422,7 +450,12 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
         # 父子名，pa_exc_matches 走名字链）。
         cix: int = cls_find(nm)
         if cix < 0 or CLASSES[cix].is_exc == 0:
-            unsup("except of non-builtin exception " + nm)
+            # R89：from-import 绑定的**模块异常类**（from urllib.error import
+            # URLError）同样按运行期登记的类原名匹配（富/扁平都算）。
+            men: str = pymodcls_exc_name_of_binding(nm)
+            if men == "":
+                unsup("except of non-builtin exception " + nm)
+            nm = men
     s: int = e_const_str(m, f, intern_str(m, nm))
     return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s])
 
@@ -449,6 +482,11 @@ def exc_handler_bind_ty(ht: Node) -> str:
         nm: str = head_args(ht.head)
         if is_exc_name(nm) == 1:
             return IR_EXC
+        row: int = pymod_from_row(nm)
+        if row >= 0 and PY_FROM_KIND[row] == 3:
+            idx: int = pymodcls_of_attr(PY_FROM_MOD[row], PY_FROM_MEM[row])
+            if idx >= 0 and PM_C_EXC[idx] == 1 and PM_C_RICH[idx] == 1 and PM_C_BAD[idx] == 0:
+                return nm
         cix: int = cls_find(nm)
         if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
             return CLASSES[cix].name
@@ -625,6 +663,10 @@ def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
         r2: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
         rc_temp_push(m, f, r2)
         return r2
+    if from_ty == "unknown":
+        text: int = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
+        rc_temp_push(m, f, text)
+        return text
     if (from_ty == IR_INT or from_ty == IR_BOOL or from_ty == "u64" or
             from_ty == IR_FLOAT or from_ty == IR_NONE):
         r3: int = fn_def(m, f, IR_STR, "convert " + vs(v))
