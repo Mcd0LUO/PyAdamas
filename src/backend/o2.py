@@ -633,6 +633,13 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
             for r in ins.uses:
                 if r >= 0 and r < nv:
                     weight[r] += w
+                    # Loop-invariant integer limits can feed both loop tests
+                    # and address calculations. Prefer them to equally hot
+                    # temporaries confined to the loop body.
+                    if (f.plan.linear_ra == 1 and d > 0 and f.cross_block[r] == 1 and
+                            f.def_count[r] == 1 and f.def_block[r] >= 0 and depth[f.def_block[r]] < d and
+                            f.vtypes[r] == "int" and m4_is_cmp_op(ins.op) == 1):
+                        weight[r] += w
         b += 1
     # R74 M4：生产档 RA_SLOTALIAS（只读槽 load 别名，stage0 默认开）。
     aliased: list[int] = ra2_slot_alias(f)
@@ -697,6 +704,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
         nxt += 1
         ci += 1
     # 无调用函数：块内临时池再给至多 2 个跨块值（stage0 同判据）。
+    saved_count: int = ci
     call_free: int = 1
     for bb in f.blocks:
         for ins in bb.insts:
@@ -763,8 +771,19 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 f.o2_vreg_reg[fc_v[k9]] = FP_SLOT_REGS[fp_base + used_fp]
                 used_fp += 1
                 k9 += 1
+            # Reserve at most three local XMM registers for loop-weighted
+            # cross-block values; leave at least two for local expressions.
+            if f.plan.linear_ra == 1 and k9 < len(fc_v) and fc_w[k9] >= 10 and ra_pure_scalar(f) == 1:
+                while k9 < len(fc_v) and f.fp_reserved < 3 and fc_w[k9] >= 10:
+                    fv: int = fc_v[k9]
+                    if f.def_count[fv] == 1:
+                        f.o2_vreg_reg[fv] = "%xmm" + str(3 + f.fp_reserved)
+                        f.fp_reserved += 1
+                    k9 += 1
     # caller-saved 变量池（stage0 PYADAMAS_RA_CALLER，默认关；门控在 ra_caller_assign 内）。
     ra_caller_assign(f, cand_v, ci)
+    if f.plan.linear_ra == 1:
+        ra_reuse_saved(f, cand_v, f.n_saved, saved_count)
     f.o2_block_pool = pool
     if nxt != f.n_saved:
         f.n_saved = nxt
@@ -805,183 +824,106 @@ def m4_fp_inplace_ok(ins: Inst) -> int:
     return m4_simple_fp_binop(ins.op)
 
 
-def m4_alloc_ranges(f: Func, vreg_reg: list[str], def_pos: list[int],
-                    def_inst: list[Inst], last_use: list[int],
-                    ranges: list[list[int]], pool: list[str], fp_mode: int) -> None:
-    # stage0 backend/regalloc_temp.cpp assign_block_temp_regs 的 allocate lambda：
-    # 区间按 (start, end) 排序（libstdc++ std::sort 语义，std_sort_ranges 复刻），
-    # 线性扫描池；带「拷贝合并」提示（左操作数最后使用就在本指令时沿用其寄存器）。
-    nv: int = f.nv
-    rs_s: list[int] = []
-    rs_e: list[int] = []
-    rs_v: list[int] = []
-    r: int = 0
-    while r < len(ranges):
-        rs_v.append(ranges[r][2])
-        rs_s.append(ranges[r][0])
-        rs_e.append(ranges[r][1])
-        r += 1
-    order: list[int] = []
-    k: int = 0
-    while k < len(rs_v):
-        order.append(k)
-        k += 1
-    std_sort_ranges(order, rs_s, rs_e)
-    until: list[int] = neg_list(len(pool))
-    k = 0
-    while k < len(order):
-        idx: int = order[k]
-        v: int = rs_v[idx]
-        start: int = rs_s[idx]
-        end: int = rs_e[idx]
-        pick: int = -1
-        di: Inst = def_inst[v]
-        ok_ip: int = 0
-        if fp_mode == 0:
-            ok_ip = m4_gpr_inplace_ok(di)
-        else:
-            ok_ip = m4_fp_inplace_ok(di)
-        if ok_ip == 1:
-            a: int = -1
-            if len(di.uses) > 0:
-                a = di.uses[0]
-            if a >= 0 and a < nv:
-                lu: int = last_use[a]
-                if lu == start and vreg_reg[a] != "" and f.cross_block[a] == 0:
-                    i2: int = 0
-                    while i2 < len(pool):
-                        if pool[i2] == vreg_reg[a] and until[i2] <= start:
-                            pick = i2
-                            break
-                        i2 += 1
-        if pick < 0:
-            i2 = 0
-            while i2 < len(pool):
-                if until[i2] < start:
-                    if pick < 0 or until[i2] >= until[pick]:
-                        pick = i2
-                i2 += 1
-        if pick < 0:
-            k += 1
-            continue
-        vreg_reg[v] = pool[pick]
-        if end > until[pick]:
-            until[pick] = end
-        k += 1
+# Definitions in a block are already in start order. The shared analysis
+# supplies absolute last-use positions; cross-block values never enter this
+# scan. An expired register is reusable before, not at, the next definition
+# unless this instruction can overwrite a dying left operand.
+def ra_assign_local(f: Func, x: Inst, pool: list[str], until: list[int], fp: int) -> None:
+    v: int = x.dst
+    start: int = f.def_pos[v]
+    pick: int = -1
+    inplace: int = m4_fp_inplace_ok(x) if fp == 1 else m4_gpr_inplace_ok(x)
+    if inplace == 1 and len(x.uses) > 0:
+        a: int = x.uses[0]
+        if a >= 0 and f.last_use[a] == start and f.cross_block[a] == 0:
+            reg: str = f.o2_vreg_reg[a]
+            if reg != "":
+                for j in range(len(pool)):
+                    if pool[j] == reg and until[j] <= start:
+                        pick = j
+                        break
+    if pick < 0:
+        for j in range(len(pool)):
+            if until[j] < start and (pick < 0 or until[j] >= until[pick]):
+                pick = j
+    if pick >= 0:
+        f.o2_vreg_reg[v] = pool[pick]
+        until[pick] = f.last_use[v]
+
+
+def ra_fp_region_op(f: Func, x: Inst) -> int:
+    # Narrow regions inside mixed blocks: in particular do not assume that
+    # a checked list access or a conversion from a boxed value is call-free.
+    if x.op == "load.slot" or x.op == "store.slot":
+        return 1 if x.sidx >= 0 and f.slot_ty[x.sidx] == "float" else 0
+    if x.op == "const.float":
+        return 1
+    if m4_simple_fp_binop(x.op) == 0 or x.typ != "float":
+        return 0
+    for u in x.uses:
+        if u < 0 or f.vtypes[u] != "float":
+            return 0
+    return 1
 
 
 def o2_assign_block_temps(m: Module, f: Func) -> None:
-    nv: int = f.nv
-    if nv == 0 or f.is_gen == 1:
+    if f.nv == 0 or f.is_gen == 1:
         return
-    hf: int = 0
-    if f.idx >= 0 and f.idx < len(m.handler_flags):
-        hf = m.handler_flags[f.idx]
-    if hf == 1:
+    if f.idx >= 0 and f.idx < len(m.handler_flags) and m.handler_flags[f.idx] == 1:
         return
-    vreg_reg: list[str] = f.o2_vreg_reg
     pool: list[str] = f.o2_block_pool
-    fp_pool: list[str] = []
-    fp_pool.append("%xmm3")
-    fp_pool.append("%xmm4")
-    fp_pool.append("%xmm5")
-    fp_pool.append("%xmm6")
-    fp_pool.append("%xmm7")
-    bi: int = 0
-    while bi < len(f.blocks):
-        b: Block = f.blocks[bi]
+    fp_pool: list[str] = ["%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7"]
+    fp_pool = fp_pool[f.fp_reserved:len(fp_pool)]
+    for b in f.blocks:
         safe: int = 1
         fp_safe: int = 1
+        has_fp: int = 0
         for ins in b.insts:
-            if m4_temp_reg_op_ok(f, ins) == 0:
+            if safe == 1 and m4_temp_reg_op_ok(f, ins) == 0:
                 safe = 0
-            if m4_fp_temp_op_ok(f, ins) == 0:
+            if fp_safe == 1 and m4_fp_temp_op_ok(f, ins) == 0:
                 fp_safe = 0
-        if safe == 0 and fp_safe == 0:
-            bi += 1
+            if ins.typ == "float":
+                has_fp = 1
+        if safe == 0 and (has_fp == 0 or (fp_safe == 0 and f.plan.linear_ra == 0)):
             continue
-        def_pos: list[int] = neg_list(nv)
-        last_use: list[int] = neg_list(nv)
-        def_inst: list[Inst] = []
-        k: int = 0
-        while k < nv:
-            def_inst.append(b.insts[0])
-            k += 1
-        pos: int = 0
-        for ins in b.insts:
-            for r in ins.uses:
-                if r < 0 or r >= nv:
+        ends: list[int] = neg_list(len(pool))
+        fp_ends: list[int] = neg_list(len(fp_pool))
+        boundary: int = 0
+        for i in range(len(b.insts)):
+            x: Inst = b.insts[i]
+            v: int = x.dst
+            if v < 0 or f.cross_block[v] != 0 or f.def_count[v] != 1:
+                continue
+            if f.last_use[v] <= f.def_pos[v]:
+                continue
+            if f.vtypes[v] == "float":
+                if fp_safe == 0:
+                    if f.plan.linear_ra == 0 or x.typ != "float":
+                        continue
+                    # A checked read or sqrt may call out, but both paths write
+                    # their result after the call. Start, never cross, that edge.
+                    if (m4_simple_fp_binop(x.op) == 0 and
+                            not (x.op == "index.get" and len(x.uses) > 0 and
+                                 m4_ty_of(f, x.uses[0]) == "list[float]") and
+                            not (x.op == "call.rt" and x.rt == "pa_math_sqrt")):
+                        continue
+                    if boundary <= i + 1:
+                        boundary = i + 1
+                        while boundary < len(b.insts) and ra_fp_region_op(f, b.insts[boundary]) == 1:
+                            boundary += 1
+                    if f.last_use[v] - f.def_pos[v] >= boundary - i:
+                        continue
+                elif (m4_is_binop(x.op) == 0 and x.op[0:3] != "un." and
+                      x.op != "convert" and x.op != "const.float" and x.op != "mov"):
                     continue
-                last_use[r] = pos
-            if ins.dst >= 0 and ins.dst < nv:
-                def_pos[ins.dst] = pos
-                def_inst[ins.dst] = ins
-            pos += 1
-        if safe == 1:
-            ranges: list[list[int]] = []
-            v: int = 0
-            while v < nv:
-                skip: int = 0
-                if def_pos[v] < 0:
-                    skip = 1
-                if f.cross_block[v] == 1:
-                    skip = 1
-                if last_use[v] < 0:
-                    skip = 1
-                if m4_is_float_or_unk(f, v) == 1:
-                    skip = 1
-                di2: Inst = def_inst[v]
-                if di2.op == "const.int" or di2.op == "const.none":
-                    skip = 1
-                if di2.op == "load.slot":
-                    skip = 1
-                if skip == 0:
-                    rg: list[int] = []
-                    rg.append(def_pos[v])
-                    rg.append(last_use[v])
-                    rg.append(v)
-                    ranges.append(rg)
-                v += 1
-            if len(pool) > 0 and len(ranges) > 0:
-                m4_alloc_ranges(f, vreg_reg, def_pos, def_inst, last_use, ranges, pool, 0)
-        if fp_safe == 1:
-            fp_ranges: list[list[int]] = []
-            v = 0
-            while v < nv:
-                skip = 0
-                if def_pos[v] < 0:
-                    skip = 1
-                if f.cross_block[v] == 1:
-                    skip = 1
-                if last_use[v] < 0:
-                    skip = 1
-                if m4_ty_of(f, v) != "float":
-                    skip = 1
-                di2 = def_inst[v]
-                okop: int = 0
-                if m4_is_binop(di2.op) == 1:
-                    okop = 1
-                if len(di2.op) > 3 and di2.op[0:3] == "un.":
-                    okop = 1
-                if di2.op == "convert" or di2.op == "const.float" or di2.op == "mov":
-                    okop = 1
-                if okop == 0:
-                    skip = 1
-                if skip == 0:
-                    rg2: list[int] = []
-                    rg2.append(def_pos[v])
-                    rg2.append(last_use[v])
-                    rg2.append(v)
-                    fp_ranges.append(rg2)
-                v += 1
-            if len(fp_ranges) > 0:
-                m4_alloc_ranges(f, vreg_reg, def_pos, def_inst, last_use, fp_ranges, fp_pool, 1)
-        bi += 1
-    v = 0
-    while v < nv:
-        if vreg_reg[v] != "":
-            f.mop_vreg[v] = vreg_reg[v]
-        v += 1
+                ra_assign_local(f, x, fp_pool, fp_ends, 1)
+            elif safe == 1 and len(pool) > 0 and m4_is_float_or_unk(f, v) == 0:
+                if x.op != "const.int" and x.op != "const.none" and x.op != "load.slot":
+                    ra_assign_local(f, x, pool, ends, 0)
+    for v in range(f.nv):
+        if f.o2_vreg_reg[v] != "":
+            f.mop_vreg[v] = f.o2_vreg_reg[v]
 
 
 def o2_need_zero(m: Module, f: Func) -> list[int]:

@@ -199,6 +199,10 @@ def analyze_func(m: Module, f: Func) -> None:
         mark_live_bits(live_out[b], live_first, live_last, bstart + len(f.blocks[b].insts) - 1)
         mark_live_bits(live_in[b], live_first, live_last, bstart)
         b += 1
+    # Keep the converged envelopes for cross-block register sharing only.
+    if f.plan.opt2 == 1 and f.plan.linear_ra == 1 and chg == 0:
+        f.live_lo = live_first
+        f.live_hi = live_last
     rs_v: list[int] = []
     rs_s: list[int] = []
     rs_e: list[int] = []
@@ -232,6 +236,8 @@ def analyze_func(m: Module, f: Func) -> None:
             start = def_pos[v]
         if last_use[v] > end:
             end = last_use[v]
+        live_first[v] = start
+        live_last[v] = end
         rs_v.append(v)
         rs_s.append(start)
         rs_e.append(end)

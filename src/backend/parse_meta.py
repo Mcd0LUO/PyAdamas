@@ -183,6 +183,9 @@ class Func:
         self.cdef_val: list[int] = []
         self.first_use: list[int] = []
         self.last_use: list[int] = []
+        self.live_lo: list[int] = []
+        self.live_hi: list[int] = []
+        self.fp_reserved: int = 0
         self.vreg_slot: list[int] = []
         self.n_vreg_slots: int = 0
         # R60 T-SPEED：逐函数 vreg/命名槽 mop 文本缓存（analyze 末尾由

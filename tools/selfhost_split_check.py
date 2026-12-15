@@ -958,7 +958,9 @@ POST_SPLIT_EDITS = {
               "R121: 只读跨度、跨函数标量上下文与借用物化",
               "6ae52a28e10e53da",
               "R123: 动态字典接收浮点字典时装箱值的运行库调用",
-              "2b1e8437baa3c530"),
+              "2b1e8437baa3c530",
+              "R124: CFG 区间复用、稀疏局部分配和混合浮点安全区",
+              "a95d553da93f30a4"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

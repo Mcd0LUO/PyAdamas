@@ -323,6 +323,9 @@ if(BUILD_TESTING)
     add_test(NAME pyadamas_value_and_handoff
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_p0_regressions.py" "${binary}")
     set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 180)
+    add_test(NAME pyadamas_register_liveness
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_register_liveness.py" "${binary}")
+    set_tests_properties(pyadamas_register_liveness PROPERTIES TIMEOUT 180)
 
     add_test(NAME pyadamas_compiler_smoke
         COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/122_gen_throw.py")

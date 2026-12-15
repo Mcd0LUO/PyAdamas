@@ -35,6 +35,7 @@ O2 私有字符串列表的使用证明、借用边界和退化条件见 [R119](
 共享文本存储、私有字典、直接分词和调用边界见 [R120](../docs/arch/228-r120-text-storage.md)。
 打印求值与所有权、只读文本跨度和容器布局约定见 [R121](../docs/arch/229-r121-print-spans.md)。
 动态字典值的存储类型与跨线程释放队列见 [R123](../docs/arch/230-r123-p0-correctness.md)。
+跨块活跃区间与可复用的整数、浮点寄存器约束见 [R124](../docs/arch/231-r124-register-liveness.md)。
 
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。

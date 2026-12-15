@@ -134,6 +134,56 @@ def ra_region(f: Func, d: int, succ: list[list[int]], preds: list[list[int]],
     reg_out.append(out)
     return len(seen_def) - 1
 
+# Cross-block scalar reuse. The stack-slot allocator already computed the
+# CFG fixed point, including loop backedges. Share only when the closed
+# envelopes are disjoint; never borrow a named slot or a GC-visible value.
+def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> None:
+    if f.is_gen_wrapper == 1 or used == 0 or used == len(candidates) or len(f.live_lo) != f.nv:
+        return
+    lo: list[int] = []
+    hi: list[int] = []
+    regs: list[str] = []
+    for j in range(used):
+        u: int = candidates[j]
+        if f.def_count[u] != 1 or (f.vtypes[u] != "int" and f.vtypes[u] != "bool"):
+            continue
+        lo.append(f.live_lo[u])
+        hi.append(f.live_hi[u])
+        regs.append(SLOT_REGS[first+j])
+    if len(regs) == 0:
+        return
+    for i in range(used, len(candidates)):
+        v: int = candidates[i]
+        if f.o2_vreg_reg[v] != "" or f.def_count[v] != 1:
+            continue
+        if f.vtypes[v] != "int" and f.vtypes[v] != "bool":
+            continue
+        for r in range(len(regs)):
+            if f.live_hi[v] < lo[r]:
+                lo[r] = f.live_lo[v]
+            elif f.live_lo[v] > hi[r]:
+                hi[r] = f.live_hi[v]
+            else:
+                continue
+            f.o2_vreg_reg[v] = regs[r]
+            break
+
+
+def ra_pure_scalar(f: Func) -> int:
+    # No indexing/vector substitution, helpers, ABI scratch, or boxed math.
+    for bb in f.blocks:
+        for x in bb.insts:
+            if x.op not in ["const.int", "const.float", "load.slot", "store.slot", "mov",
+                            "branch", "jump", "return", "convert", "bin.add", "bin.sub",
+                            "bin.mul", "bin.div"] and m4_is_cmp_op(x.op) == 0:
+                return 0
+            if x.dst >= 0 and f.vtypes[x.dst] not in ["float", "int", "bool"]:
+                return 0
+            for u in x.uses:
+                if m4_ty_of(f, u) not in ["float", "int", "bool"]:
+                    return 0
+    return 1
+
 
 def ra_caller_assign(f: Func, cand_v: list[int], ci: int) -> None:
     # stage0 regalloc_temp.cpp:560-767 的 caller-saved 池分配（一值一寄存器）。
