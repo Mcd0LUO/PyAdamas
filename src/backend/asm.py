@@ -296,13 +296,13 @@ def build_class_meta(m: Module, src: Src) -> None:
         fields: list[str] = src.cls_fields[i]
         methods: list[str] = src.cls_methods[i]
         pre_n: int = 0
-        if i < len(CLASSES):
-            pre_n = CLASSES[i].pre_field_n
+        if i < len(m.layouts):
+            pre_n = m.layouts[i].pre_field_n
         dynamic: int = 0
         dict_off: int = 0
-        if i < len(CLASSES):
-            dynamic = CLASSES[i].dyn_meta
-            if CLASSES[i].needs_dict == 1:
+        if i < len(m.layouts):
+            dynamic = m.layouts[i].dyn_meta
+            if m.layouts[i].needs_dict == 1:
                 dict_off = 8 * (1 + m.cls_nfields[i])
         m.cls_dict_off.append(dict_off)
         if len(fields) + pre_n != m.cls_nfields[i]:
@@ -334,26 +334,26 @@ def build_class_meta(m: Module, src: Src) -> None:
         k = 0
         while k < len(vt):
             if vt[k] >= 0 and meth_of_slot[k] == "":
-                if ir_name_owned_by_ancestor(m.funcs[vt[k]].irname, i) == 0:
+                if ir_name_owned_by_ancestor(m, m.funcs[vt[k]].irname, i) == 0:
                     fail("vtable inherited slot not owned by an ancestor: " + cname)
             k += 1
         if own_filled != len(methods) or nfilled < own_filled:
             fail("class " + cname + " vtable/method count mismatch (继承未建模)")
         # R68 T-COV B05：多继承 MRO（lower 已按布局口径算好；单继承链同旧值）。
         mro: list[int] = [i]
-        if i < len(CLASSES) and len(CLASSES[i].mro) > 1:
+        if i < len(m.layouts) and len(m.layouts[i].mro) > 1:
             kb2: int = 1
-            while kb2 < len(CLASSES[i].mro):
-                mro.append(CLASSES[i].mro[kb2])
+            while kb2 < len(m.layouts[i].mro):
+                mro.append(m.layouts[i].mro[kb2])
                 kb2 += 1
         else:
             kb: int = -1
-            if i < len(CLASSES):
-                kb = CLASSES[i].base_cid
+            if i < len(m.layouts):
+                kb = m.layouts[i].base_cid
             while kb >= 0:
                 mro.append(kb)
-                kb = CLASSES[kb].base_cid
-        asm_append_ext_mro(mro, i)
+                kb = m.layouts[kb].base_cid
+        asm_append_ext_mro(m, mro, i)
         m.cls_mro.append(mro)
         own: list[int] = []
         ns_names: list[str] = []
@@ -394,8 +394,8 @@ def build_class_meta(m: Module, src: Src) -> None:
             if len(f.params) - 1 > 5:
                 fl = fl | 32
             # 导入类的方法表也记录默认参数、可变参数等反射约束。
-            if dynamic == 1 or (mod_is_entry() == 0 and i < len(CLASSES)):
-                sig: list[int] = dyn_named_method(i, mn, f, fl)
+            if dynamic == 1 or (mod_is_entry() == 0 and i < len(m.layouts)):
+                sig: list[int] = dyn_named_method(m, i, mn, f, fl)
                 ns_min[mi] = sig[0]
                 ns_max[mi] = sig[1]
                 fl = sig[2] if dynamic == 1 else sig[2] & 255
@@ -462,7 +462,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             fail("class field annotation count mismatch: " + cname)
         # 反射只登记自有字段；析构与 GC 要遍历完整对象（包括继承前缀）。
         if pre_n > 0:
-            tys = CLASSES[i].field_tys
+            tys = m.layouts[i].field_tys
             if len(tys) != m.cls_nfields[i]:
                 fail("inherited field count mismatch: " + cname)
         heapv: list[int] = []

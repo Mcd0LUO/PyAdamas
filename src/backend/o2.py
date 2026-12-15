@@ -1126,7 +1126,7 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
     out: list[int] = []
     if ASM_OPT2[0] != 1:
         return out
-    ov: list[int] = lower_owned_flags(f.idx)
+    ov: list[int] = f.frame.owned
     n: int = len(ov)
     if n > f.n_named:
         n = f.n_named

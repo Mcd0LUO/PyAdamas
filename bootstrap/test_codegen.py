@@ -162,6 +162,18 @@ class CodegenTests(unittest.TestCase):
         self.assertFalse((self.root/"2").exists())
         self.assertEqual(subprocess.check_output([self.root/"3"], timeout=20), b"42\n")
 
+        # Unlike build-batch, canonical batch handles several files in one
+        # process. A prior optind access must not renumber stdout in the next file.
+        shutil.copy2(build.ROOT / "tests/run/cstdio.cpya", self.root)
+        self.src.write_text("cimport cstdio as s\nf = s.stdout\nprint(f is None)\n")
+        solo, earlier = self.root / "solo.s", self.root / "first.s"
+        subprocess.run([COMPILER, self.src, solo, "--mode=canonical"], env=self.env,
+                       cwd=self.root, check=True, timeout=30, capture_output=True)
+        subprocess.run([COMPILER, "batch", build.ROOT / "tests/run/109_extern_var.py", earlier,
+                        self.src, self.out], env=self.env, cwd=self.root, check=True, timeout=30, capture_output=True)
+        self.assertEqual(solo.with_suffix(".s.ir").read_bytes(), self.out.with_suffix(".s.ir").read_bytes())
+        self.assertTrue(solo.read_bytes() == self.out.read_bytes())
+
     def test_batch_rejects_threaded_parent(self):
         p = subprocess.run([COMPILER, "build-batch"], input=b"", capture_output=True,
                            env=dict(self.env, PYADAMAS_VT_M="2"), timeout=15)

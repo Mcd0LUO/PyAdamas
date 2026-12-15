@@ -1042,24 +1042,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     t2: float = time.perf_counter()
     # R59 T-SPEED：IR 文本快加载/源文本快扫在 pc_irfast.py（PC_IRFAST_ON=0 回退旧路径；.ir 仍照写）
     m: Module = ir_handoff_take(ctx, lowered, irtxt, irpath)
-    m.env_slots = ctx.env_slots
-    m.debug_origins = ctx.origins
-    # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
-    m.bigs = lower_big_pool()
-    # R46：IR dump 不含 imports 表，由 lower 的 pymod 管线在进程内交出
-    #（import.module 的 imm 是池下标；asm 侧据此发 init/ready 符号地址）。
-    m.imports = pymod_import_pool()
-    # R50：IR dump 不含每函数 has_handlers（老 setjmp 函数），由 lower 在进程内
-    # 交出——asm 的槽提升 hazard 判据靠它（与 stage0 regalloc 同口径）。
-    m.handler_flags = lower_handler_flags()
-    # R89：装箱实参的间接调用点（float 按 unknown 域装箱时目标 shim 要解盒）。
-    m.dyn_box_sites = lower_dyn_box_sites()
-    # R57 T-COV async：生成器/协程元数据（IR dump 不含）交给 asm：gen.new 的
-    # n_slots/resume/frame_kind、gcrel 的槽种类、resume 函数的 gen 帧 ABI 标志。
-    # R88：C 全局变量表（.cpya 的 extern var）：IR dump 不含，进程内交出。
-    m.extern_vars = cabi_var_pool()
-    m.gen_meta = lower_gen_meta()
-    m.gen_flags = lower_gen_func_flags()
+    pc_bind_backend(ctx, lowered, m)
     s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)
     # R42：类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
     # parse_ir_source 的类字段/类型是对源码文本的重扫近似：R41 引入隐式字段
@@ -1068,59 +1051,34 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     # 两边顺序漂移会让 asm 的 dtor/gcrel/named-slot 偏移与 IR field 偏移错位
     # （UMap.before、IrFn.* 等）：stage2 自举进程析构时 dec 到非堆值 -> SIGSEGV。
     # The line scanner cannot distinguish declarations in multiline literals.
-    if len(s.cls_names) != len(CLASSES) and (src.find(chr(34) * 3) >= 0 or src.find(chr(39) * 3) >= 0):
+    if len(s.cls_names) != len(m.layouts) and (src.find(chr(34) * 3) >= 0 or src.find(chr(39) * 3) >= 0):
         decl_names: list[str] = []
         for statement in mod.kids:
             if statement.kind == "CLASSDEF":
                 decl_names.append(head_args(statement.head))
         if len(decl_names) < len(s.cls_names):
             s.cls_names = decl_names
-    if len(CLASSES) != len(s.cls_names):
+    if len(m.layouts) != len(s.cls_names):
         raise ValueError("canonical: class count mismatch: src=" +
-                         str(len(s.cls_names)) + " lower=" + str(len(CLASSES)))
+                         str(len(s.cls_names)) + " lower=" + str(len(m.layouts)))
     ci0: int = 0
     while ci0 < len(s.cls_names):
-        if CLASSES[ci0].name != s.cls_names[ci0]:
+        if m.layouts[ci0].name != s.cls_names[ci0]:
             raise ValueError("canonical: class order mismatch: " +
-                             s.cls_names[ci0] + " vs " + CLASSES[ci0].name)
+                             s.cls_names[ci0] + " vs " + m.layouts[ci0].name)
         # R55 cover2：asm 类元数据的字段名表只列**本类自有**字段（继承前缀的
         # 名字/偏移由运行期按 MRO 走基类元数据）；布局偏移仍按含前缀的下标算。
-        s.cls_fields[ci0] = CLASSES[ci0].own_fields
-        s.cls_field_tys[ci0] = CLASSES[ci0].own_field_tys
-        s.cls_methods[ci0] = CLASSES[ci0].methods
+        s.cls_fields[ci0] = m.layouts[ci0].own_fields
+        s.cls_field_tys[ci0] = m.layouts[ci0].own_field_tys
+        s.cls_methods[ci0] = m.layouts[ci0].methods
         ci0 += 1
     m.srcpath = srcpath
     m.defnames = s.names
     m.deflines = s.lines
-    while len(ASM_MODULE_CLASS_NAMES) > 0:
-        ASM_MODULE_CLASS_NAMES.pop()
-    for local_alias in PM_TY_NAME:
-        ASM_MODULE_CLASS_NAMES.append(local_alias)
-    for original_name in PM_C_NAME:
-        ASM_MODULE_CLASS_NAMES.append(original_name)
-    build_class_meta(m, s)
-    while len(CLASS_TYPE_NAMES) > 0:
-        CLASS_TYPE_NAMES.pop()
-    ci: int = 0
-    while ci < len(m.cls_names):
-        CLASS_TYPE_NAMES.append(m.cls_names[ci])
-        ci += 1
-    # R89：值类型 struct 也是 RC 堆值（asm 的槽/帧分类按堆口径）。
-    while len(ASM_STRUCT_TYS) > 0:
-        ASM_STRUCT_TYS.pop()
-    ci1: int = 0
-    while ci1 < len(STRUCTS):
-        ASM_STRUCT_TYS.append(STRUCTS[ci1])
-        ci1 += 1
-    # R49：纯 Python 模块类（extern 类）在 IR 里只有类型名（无 class 行）：
-    # 注册进 CLASS_TYPE_NAMES 让 asm 的槽类型分类按堆对象处理（stage0 口径）。
-    cim: int = 0
-    while cim < len(PM_C_NAME):
-        CLASS_TYPE_NAMES.append(PM_C_NAME[cim])
-        cim += 1
+    pc_bind_classes(m, s, lowered.facts)
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
-    jobs: int = pc_worker_count(m)
+    jobs: int = pc_worker_count(m, lowered.facts)
     if src.find(chr(1)) >= 0:
         jobs = 1
     if ctx.transfer == PC_LOWERED:

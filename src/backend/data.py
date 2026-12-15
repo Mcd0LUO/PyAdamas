@@ -292,9 +292,9 @@ def dyn_field_entry(off: int, ty: str) -> int:
     return off
 
 
-def dyn_named_method(ci: int, name: str, fn: Func, fl: int) -> list[int]:
+def dyn_named_method(m: Module, ci: int, name: str, fn: Func, fl: int) -> list[int]:
     # class_info 的 call_sig 排除接收者；参数个数不能由 ABI 参数总数代替。
-    cl: Cls = CLASSES[ci]
+    cl: ClassLayout = m.layouts[ci]
     j: int = idx_in_list(name, cl.methods)
     if j < 0:
         fail("missing dynamic method declaration: " + name)
@@ -307,7 +307,7 @@ def dyn_named_method(ci: int, name: str, fn: Func, fl: int) -> list[int]:
         fl = fl | 4
     if sig[3] != 0:
         fl = fl | 16
-    if is_class_factory_method(cl.method_defs[j]) == 1:
+    if cl.factory[j] == 1:
         fl = fl | (2 << 6)
     i: int = 0
     while i < n:
@@ -363,23 +363,23 @@ def ir_method_name_opt(irname: str, cname: str) -> str:
         i += 1
     return rest[:r]
 
-def ir_name_owned_by_ancestor(irname: str, cid: int) -> int:
+def ir_name_owned_by_ancestor(m: Module, irname: str, cid: int) -> int:
     # 继承 vtable 槽里的实现必须属于某个祖先类（R68：多继承按 MRO 表检查）。
-    if cid < 0 or cid >= len(CLASSES):
+    if cid < 0 or cid >= len(m.layouts):
         return 0
-    ms: list[int] = CLASSES[cid].mro
+    ms: list[int] = m.layouts[cid].mro
     if len(ms) > 1:
         k: int = 1
         while k < len(ms):
-            if ir_method_name_opt(irname, CLASSES[ms[k]].name) != "":
+            if ir_method_name_opt(irname, m.layouts[ms[k]].name) != "":
                 return 1
             k += 1
         return 0
-    k = CLASSES[cid].base_cid
+    k = m.layouts[cid].base_cid
     while k >= 0:
-        if ir_method_name_opt(irname, CLASSES[k].name) != "":
+        if ir_method_name_opt(irname, m.layouts[k].name) != "":
             return 1
-        k = CLASSES[k].base_cid
+        k = m.layouts[k].base_cid
     return 0
 
 def ty_norm_asm(t: str) -> str:

@@ -393,7 +393,8 @@ MODULES = collections.OrderedDict([
     # maybe_grp/EXC_TYPE_NAMES），原拼接靠「后定义覆盖」；pa 编译器不建模重名，
     # 故 dedupe_shadowed=True 在拼接期确定性删除被覆盖的死绑定（保留最后一份=原语义）。
     ("compiler", dict(file="compiler",
-                      files=(selfhost_manifest.group_files("asm") +
+                      files=(selfhost_manifest.group_files("facts") +
+                             selfhost_manifest.group_files("asm") +
                              selfhost_manifest.group_files("lower") +
                              selfhost_manifest.group_files("ir") +
                              selfhost_manifest.group_files("opt") +

@@ -79,24 +79,19 @@ def ir_func_is_generator(f: IRFunc) -> int:
     return 0
 
 
-def ir_apply_opt_meta(m: IRModule, sizes: list[int], flags: list[int], str_bytes: list[int],
-                      env_slots: list[int], cell_flags: list[int]) -> None:
+def ir_apply_opt_meta(m: IRModule, facts: LoweringFacts, str_bytes: list[int]) -> None:
+    if len(m.funcs) != len(facts.frames):
+        raise ValueError("IR function count does not match lowering result")
     m.str_bytes = str_bytes[:]
-    fi: int = 0
-    while fi < len(m.funcs):
-        if fi < len(sizes):
-            m.funcs[fi].vreg_size = sizes[fi]
-        if fi < len(flags):
-            m.funcs[fi].handler_flag = flags[fi]
-        # R61：closure_flag = env_slot>=0 + 2*cells非空（-1 = 未交接，退文本口径）。
-        if fi < len(env_slots) and fi < len(cell_flags):
-            cf: int = 0
-            if env_slots[fi] >= 0:
-                cf += 1
-            if cell_flags[fi] == 1:
-                cf += 2
-            m.funcs[fi].closure_flag = cf
-        fi += 1
+    for fi in range(len(m.funcs)):
+        fn: IRFunc = m.funcs[fi]
+        fn.frame = facts.frames[fi]
+        fn.vreg_size = facts.vreg_sizes[fi]
+        fn.handler_flag = facts.handlers[fi]
+        flags: int = facts.cells[fi] * 2
+        if facts.env_slots[fi] >= 0:
+            flags += 1
+        fn.closure_flag = flags
 
 
 # Instruction positions are meaningful only in the final optimized layout.

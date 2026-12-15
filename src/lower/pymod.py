@@ -52,8 +52,6 @@ def pymod_reset() -> None:
     while len(PY_ALIAS_N) > 0:
         PY_ALIAS_N.pop()
         PY_ALIAS_M.pop()
-    while len(PY_IMPORT_POOL) > 0:
-        PY_IMPORT_POOL.pop()
     while len(PY_LOADED) > 0:
         PY_LOADED.pop()
     while len(PY_FN_KEY) > 0:
@@ -663,27 +661,17 @@ def pymod_is_cls(mod: str, member: str) -> int:
     return 0
 
 
-def pymod_import_idx(mod: str) -> int:
-    i: int = 0
-    while i < len(PY_IMPORT_POOL):
-        if PY_IMPORT_POOL[i] == mod:
+# Symbol numbers in emitted instructions are local to this module.
+def lower_symbol_index(table: list[str], key: str) -> int:
+    for i in range(len(table)):
+        if table[i] == key:
             return i
-        i += 1
-    PY_IMPORT_POOL.append(mod)
-    return len(PY_IMPORT_POOL) - 1
-
-
-def pymod_import_pool() -> list[str]:
-    out: list[str] = []
-    i: int = 0
-    while i < len(PY_IMPORT_POOL):
-        out.append(PY_IMPORT_POOL[i])
-        i += 1
-    return out
+    table.append(key)
+    return len(table) - 1
 
 
 def pymod_emit_import(m: IrMod, f: IrFn, mod: str) -> None:
-    idx: int = pymod_import_idx(mod)
+    idx: int = lower_symbol_index(m.facts.imports, mod)
     fn_emit(m, f, "import.module", "import.module m" + str(idx))
 
 

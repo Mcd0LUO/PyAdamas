@@ -1,8 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：asm_nn.py —— R70 M4 新增段（-O2 vreg_nonneg 进程内交接：lower 期位 +
 # inline 拷贝 + asm 侧消费；div-const 判据与 stage0 一致）。
-# 顺序契约：asm_o2.py → asm_nn.py → asm_o2_ra.py（依赖 asm_o2a 的 ASM_OPT2 与 lower
-# 组的 NN 池/opt_inline 的 inl_nn_add；函数调用在模块加载后，-O0 零调用）。
+# 顺序契约：asm_o2.py → asm_nn.py → asm_o2_ra.py；基础非负位来自本函数的 FrameFacts。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── R70 M4：vreg_nonneg（非负打标）进程内交接 ───────────────────────────────
@@ -12,7 +11,7 @@
 # 其余 -O2 优化遍只 resize/pad 0。IR 文本看不到这些位：pa 从**最终** IR 文本重算会
 # 在「内联/折叠把 call 改写成非负 const.int」等形态上过度打标，div-const 判据就走
 # mulhi 无符号快路径而 stage0 走有符号路径（M4 calls_div_args）。
-# 交接（仿 R68 SLUNK/VMP）：lower_base_a 的 NN 池给每函数基础 vreg 位；inline 追加
+# 交接：本函数的 frame.nonnegative 保存基础 vreg 非负位；inline 追加
 # vreg 走本文件的 INL_NN 稀疏表；asm 侧 -O2 覆盖文本重算值，-O0 不消费（契约产物
 # 逐字节不变）。for-range 窗口位区间由本文件按确定性形状还原（R66 既有），-O2 时
 # 仅作「升级位」（池=0 时保留窗口派生的 1），不覆盖池的降级。
@@ -54,13 +53,15 @@ def inl_nn_flag(fi: int, v: int) -> int:
     return 0
 
 
-def inl_nn_callee_flag(fi: int, v: int) -> int:
+def inl_nn_callee_flag(fi: int, v: int, frame: FrameFacts) -> int:
     # inline 前 callee 的终态位：基础 vreg 取 lower 池（含 early-release 追加），
     # 之前 inline 追加的 vreg 取本表（C++ inline_at 读的是 callee.vreg_nonneg）。
     fl: int = inl_nn_flag(fi, v)
     if fl == 1:
         return 1
-    return lower_vreg_nn_flag(fi, v)
+    if v >= 0 and v < len(frame.nonnegative):
+        return frame.nonnegative[v]
+    return 0
 
 
 def asm_nn_text(f: Func, nv: int) -> list[int]:
@@ -148,7 +149,7 @@ def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
     # （池/拷贝=0 时保留窗口派生的 1；import 形成的派生 mod/and/shr 由 seed
     # 传递两遍得到）。无 lower 池（纯 IR 模式）→ 退回文本重算 + 窗口位。
     nv: int = f.nv
-    flags: list[int] = lower_vreg_nn_flags(f.idx)
+    flags: list[int] = f.frame.nonnegative
     n: int = len(flags)
     if n > nv:
         n = nv

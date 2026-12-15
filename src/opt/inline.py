@@ -700,11 +700,11 @@ class InlCtx:
         # 扫描位图用，IR 文本不可见）。
         v = 0
         while v < self.nvcallee:
-            inl_vmp_add(fi, base + v, inl_vmp_callee_flag(cidx, v))
+            inl_vmp_add(fi, base + v, inl_vmp_callee_flag(cidx, v, callee.frame))
             v += 1
         v = 0
         while v < self.nvcallee:
-            inl_nn_add(fi, base + v, inl_nn_callee_flag(cidx, v))
+            inl_nn_add(fi, base + v, inl_nn_callee_flag(cidx, v, callee.frame))
             v += 1
         self.vmap = vmap
         rsub: list[int] = inl_minus_list(self.nvcallee)
@@ -1150,7 +1150,7 @@ def opt_pass_inline(m: IRModule) -> list[int]:
         st: list[list[int]] = inl_predict_state(f, nv)
         INL_OWNED.append(st[0])
         INL_UNK.append(st[1])
-        inl_unk_fix(fi, INL_UNK[fi])
+        inl_unk_fix(f.frame, INL_UNK[fi])
         if INL_ENTRY[0] < 0 and f.label == "__pa_main":
             INL_ENTRY[0] = fi
         fi += 1

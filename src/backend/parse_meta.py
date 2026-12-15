@@ -153,6 +153,7 @@ class Func:
         self.slot_ty: list[str] = slot_ty
         self.n_named: int = len(slot_ty)
         self.blocks: list[Block] = blocks
+        self.frame: FrameFacts = FrameFacts()
         # ── 分析结果 ──
         self.nv: int = 0
         self.vec_eh: int = -1  # computed only on the final, immutable block graph
@@ -256,26 +257,21 @@ class Module:
         self.env_slots: list[int] = []
         self.debug_origins: list[list[int]] = []
         self.pubs: list[int] = pubs
-        # R39 G10：big 字面量十进制池（IR dump 不含该表，canonical 路径由
-        # lower_big_pool() 在进程内传入；ir 模式为空 → const.big fail-closed）。
+        # Big literals are carried by the lowered module, not the IR text.
         self.bigs: list[str] = []
         # IR dump 的 global 行带类型（big 判定需要；stage0 mentions_big 口径）。
         self.global_tys: list[str] = []
-        # R46：import.module 的模块名池（IR dump 不含模块名；canonical 路径由
-        # lower 的 pymod_import_pool() 在进程内传入，下标 = import.module 的 imm）。
+        # Per-module import symbols, indexed by import.module.
         self.imports: list[str] = []
-        # R50：每函数 has_handlers 标志（IR dump 不含；canonical 路径由 lower 的
-        # lower_handler_flags() 在进程内传入，下标 = IR 函数下标）。缺省空 = 全 0
+        # Per-function handler facts, absent for standalone text assembly.
         #（asm_ir 纯 IR 模式）：老 setjmp 函数在该模式下不做 hazard 判据。
         self.handler_flags: list[int] = []
-        # R89：把 float 实参按 unknown 域装箱的间接调用点（IR dump 不含；
-        # canonical 路径由 lower 的 lower_dyn_box_sites() 传入）。元素 =
+        # Indirect calls boxing float arguments, identified by
         # "<函数下标>:<结果 vreg>"，asm 侧按 (f.idx, ins.dst) 查。
         self.dyn_box_sites: list[str] = []
         # R64 M4：stage0 AsmGen::gc_scan_slot_ 的跨函数残留（见 Func.gc_scan_slots）。
         self.gc_scan_slots: list[int] = []
-        # R57 T-COV async：生成器元数据（IR dump 不含；canonical 路径由 lower 的
-        # lower_gen_meta()/lower_gen_func_flags() 在进程内传入）。gen_meta 每行 =
+        # Generator descriptors and per-function flags from the lowered module.
         # "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."；gen_flags 每
         # 函数一标志（1 = resume，gen 帧 ABI）。纯 IR 模式两个池都为空 → gen.*
         # op fail-closed（不允许静默产出错 asm）。
@@ -296,6 +292,7 @@ class Module:
         self.deflines: list[int] = []
         # R34 classself：类表（IR dump 的 class 行）+ 由源代码补齐的字段/方法名
         # 以及派生元数据（named slots/fields/own_slots/稳定类 id）。
+        self.layouts: list[ClassLayout] = []
         self.cls_names: list[str] = []
         self.cls_nfields: list[int] = []
         self.cls_dict_off: list[int] = []
@@ -329,7 +326,7 @@ class Module:
         # AnyArith/AnyCmp/AnyNeg/AnyBigBinary/AnyInvert 即开）。-1 = 未分析。
         self.tags_on: int = -1
         # R59 m4-parity：P2（type_tags）构建标志（stage0 prog.type_tags；lang_gaps
-        # 强制打开）。parse_ir 时同步 ASM_TYPE_TAGS；纯 IR 模式恒 0。
+        # 强制打开）。绑定降级结果时同步 ASM_TYPE_TAGS；纯 IR 模式恒 0。
         self.type_tags: int = 0
 
 

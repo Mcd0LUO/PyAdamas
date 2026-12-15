@@ -436,20 +436,16 @@ def decode_str_inner(inner: str) -> str:
 
 
 
-def lower_owned_pool_fill(m: IrMod) -> None:
+def lower_owned_facts(m: IrMod) -> None:
     # R63 M4 RA：每函数基础槽的 slot_owned（stage0 backend 帧记录 owned 清单的
     # 直接输入；IR dump 不含）。口径 = IRFunction::new_slot 的「堆即 owned」默认，
     # 再按 finalize_param_borrows（只读堆形参）与 borrow.cpp（借用槽）置 0；
     # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
     # 之后调用（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
     # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
-    while len(OWNED_FLAT) > 0:
-        OWNED_FLAT.pop()
-    while len(OWNED_OFF) > 0:
-        OWNED_OFF.pop()
     i: int = 0
     while i < len(m.funcs):
-        OWNED_OFF.append(len(OWNED_FLAT))
+        owned: list[int] = m.facts.frames[i].owned
         of: IrFn = m.funcs[i]
         s: int = 0
         while s < len(of.slot_ty):
@@ -473,10 +469,10 @@ def lower_owned_pool_fill(m: IrMod) -> None:
                 if of.owned_false[k] == s:
                     own = 0
                 k += 1
-            OWNED_FLAT.append(own)
+            owned.append(own)
             s += 1
         i += 1
-    OWNED_OFF.append(len(OWNED_FLAT))
+
 def decode_bytes_inner(inner: str) -> str:
     # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
     # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是

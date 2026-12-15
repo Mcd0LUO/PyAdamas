@@ -21,6 +21,7 @@ import glob
 import os
 import struct
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -255,10 +256,11 @@ def cmp_src(ns, label, text):
     old = ns["parse_ir_source"]
     new = ns["irf_scan_src"]
     # parse_ir_source 吃路径：写到临时文件再调，保证读入字节面与生产一致。
-    tmp = "/tmp/pc_irfast_check_src.py"
-    with open(tmp, "w", newline="", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(text)
-    a = old(tmp)
+    with tempfile.TemporaryDirectory() as work:
+        tmp = os.path.join(work, "source.py")
+        with open(tmp, "w", newline="", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(text)
+        a = old(tmp)
     b = new(text)
     same = (a.names == b.names and a.lines == b.lines and a.cls_names == b.cls_names)
     if not same:
@@ -344,10 +346,13 @@ def cmp_from_lower(ns, label, srcpath):
         print("[from-lower] %-44s CPY-SKIP（CPython bytes.decode：%s）" % (label, e))
         return "cpyskip"
     old = ns["irf_load_module"](text)
+    # The text format has no ABI tag bit. The old reference uses the live
+    # lower flag; the new path must recover the same bit from this result.
+    old.type_tags = ns["lower_type_tags"]()
     new = ns["irf_from_lower"](im)
     ko = module_key(old)
     kn = module_key(new)
-    same = ko == kn
+    same = ko == kn and old.type_tags == new.type_tags
     print("[from-lower] %-44s equal=%s  ir_lines=%d funcs=%d"
           % (label, same, text.count(NL), len(old.funcs)))
     if not same:
@@ -401,6 +406,13 @@ def main(argv=None):
     srcs = list(args.src)
     if not srcs:
         srcs = sorted(glob.glob(os.path.join(ROOT, "src", "*", "*.py")))
+    # The reference scans all declarations before resolving typed fields.
+    # Append shared types so partial class/function bodies and source line
+    # offsets are identical to a bare fragment.
+    import selfhost_manifest as mf
+    declarations = mf.group_text("facts")
+    fragments = {os.path.realpath(path) for group in ("asm", "lower", "ir")
+                 for path in mf.group_paths(group)}
     nsrc = 0
     for p in srcs:
         if not os.path.isfile(p):
@@ -408,6 +420,8 @@ def main(argv=None):
             return 2
         with open(p, "r", encoding="utf-8", errors="surrogateescape") as f:
             text = f.read()
+        if os.path.realpath(p) in fragments:
+            text = text + NL + declarations
         if not cmp_src(ns, os.path.basename(p), text):
             bad += 1
         nsrc += 1

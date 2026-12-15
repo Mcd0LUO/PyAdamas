@@ -16,30 +16,6 @@ LOWER_IRMOD_POOL: list[IrMod] = []
 def lower_irmod_pool() -> IrMod:
     return LOWER_IRMOD_POOL[0]
 
-# R57 T-COV async：生成器/协程元数据池（gen.new 的 n_slots/resume/frame_kind
-# 与 gcrel 槽种类；每生成器一行 "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."）。
-GEN_META_POOL: list[str] = []
-# 每函数一标志（下标 = IR 函数下标）：1 = resume 函数（gen 帧 ABI），0 = 普通。
-GEN_FUNC_POOL: list[int] = []
-
-
-def lower_gen_meta() -> list[str]:
-    out: list[str] = []
-    i: int = 0
-    while i < len(GEN_META_POOL):
-        out.append(GEN_META_POOL[i])
-        i += 1
-    return out
-
-
-def lower_gen_func_flags() -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(GEN_FUNC_POOL):
-        out.append(GEN_FUNC_POOL[i])
-        i += 1
-    return out
-
 # resume 与创建包装共享槽布局；await/yield 前清临时引用、摘 handler，
 # 续跑时按状态重挂。生成器另存清理动作，供 close 逆序执行。
 # 异步迭代和异步上下文管理器共用 async_suspend_value。

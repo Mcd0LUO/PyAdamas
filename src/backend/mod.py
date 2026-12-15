@@ -469,8 +469,8 @@ def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> Non
         emit_export_label(st, mod_sym() + "$vt$" + cn)
     vt: list[int] = m.cls_vtables[i]
     exts: list[str] = []
-    if i < len(CLASSES):
-        exts = CLASSES[i].vtable_ext
+    if i < len(m.layouts):
+        exts = m.layouts[i].vtable_ext
     if len(vt) == 0:
         emit(st, "\t.quad 0")
     k: int = 0
@@ -498,29 +498,29 @@ def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> Non
                 emit(st, "\t.set " + sym + ", " + impl)
             k += 1
 
-def asm_append_ext_mro(mro: list[int], i: int) -> None:
+def asm_append_ext_mro(m: Module, mro: list[int], i: int) -> None:
     # 导入基类在运行期 MRO 里用负数编码（-1-j → .Lvtmetaext<i>_j）。
-    if i >= len(CLASSES):
+    if i >= len(m.layouts):
         return
     j: int = 0
-    while j < len(CLASSES[i].ext_bases):
+    while j < len(m.layouts[i].ext_bases):
         mro.append(-1 - j)
         j += 1
 
 def emit_class_ext_meta(m: Module, st: EmitState, i: int) -> None:
-    # stage0 IRClassExtBase 的镜像元数据（vtable/own_slots 指向定义模块导出表）。
-    if i >= len(CLASSES):
+    # stage0 IRClassBaseSymbols 的镜像元数据（vtable/own_slots 指向定义模块导出表）。
+    if i >= len(m.layouts):
         return
-    exts: list[ExtBase] = CLASSES[i].ext_bases
+    exts: list[BaseSymbols] = m.layouts[i].ext_bases
     j: int = 0
     while j < len(exts):
-        e: ExtBase = exts[j]
+        e: BaseSymbols = exts[j]
         emit(st, "\t.align 8")
         emit(st, ".Lvtmetaext" + str(i) + "_" + str(j) + ":")
         emit(st, "\t.quad 0")
         emit(st, "\t.quad -1")
-        emit(st, q(pymodcls_vt_symbol(e.mod, e.cls)))
-        emit(st, q(pymodcls_os_symbol(e.mod, e.cls)))
+        emit(st, q(e.vtable))
+        emit(st, q(e.offsets))
         emit(st, q(".Lcnameext" + str(i) + "_" + str(j)))
         emit(st, "\t.quad 0")
         emit(st, "\t.quad 0")

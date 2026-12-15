@@ -1050,13 +1050,15 @@ def lower_start_packet(m: IrMod) -> list[int]:
     m.str_bytes = []
     m.bigs = []
     return [len(m.globals_n), len(SLOT_NAMES), len(m.funcs), len(EARLY_FNS), len(DYN_BOX_SITES),
-            len(FT_W_KIND), len(PY_IMPORT_POOL), len(m.fn_names), len(FNVAL_DEF_N)]
+            len(FT_W_KIND), len(m.facts.imports), len(m.fn_names), len(FNVAL_DEF_N),
+            len(m.facts.extern_vars)]
 
 def lower_end_packet(m: IrMod, state: list[int]) -> None:
     before: int = state[2]
     if (len(m.funcs) != before + 1 or len(m.globals_n) != state[0] or len(SLOT_NAMES) != state[1] or
-            len(FT_W_KIND) != state[5] or len(PY_IMPORT_POOL) != state[6] or
-            len(m.fn_names) != state[7] or len(FNVAL_DEF_N) != state[8]):
+            len(FT_W_KIND) != state[5] or len(m.facts.imports) != state[6] or
+            len(m.fn_names) != state[7] or len(FNVAL_DEF_N) != state[8] or
+            len(m.facts.extern_vars) != state[9]):
         unsup("parallel function changed declarations")
     fn: IrFn = m.funcs[before]
     if len(fn.cell_names) != 0 or fn.env_slot >= 0 or len(m.vt_wrappers) != 0:

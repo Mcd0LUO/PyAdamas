@@ -239,7 +239,9 @@ POST_SPLIT_EDITS = {
               "R103: O2 结构化交接与默认工具进程直启",
               "218bbf398671c852",
               "R105: 显式构建上下文、文件级交接与依赖 ABI 隔离",
-              "6979a2c4e3899dda"),
+              "6979a2c4e3899dda",
+              "R106: 降级结果持有类布局、导入与函数帧事实",
+              "6f35428fd7652e09"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -614,7 +616,9 @@ POST_SPLIT_EDITS = {
               "R104: 统一标量比较契约，目标层按语义选择条件码",
               "7d9113d12908d002",
               "R105: 显式构建上下文、文件级交接与依赖 ABI 隔离",
-              "f2e85a90fdf4b80b"),
+              "f2e85a90fdf4b80b",
+              "R106: 降级结果持有类布局、导入与函数帧事实",
+              "7b324de22bc99838"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -904,7 +908,9 @@ POST_SPLIT_EDITS = {
               "R104: 统一标量比较契约，目标层按语义选择条件码",
               "86b2c536c5124266",
               "R105: 显式构建上下文、文件级交接与依赖 ABI 隔离",
-              "a06a337d4482b458"),
+              "a06a337d4482b458",
+              "R106: 降级结果持有类布局、导入与函数帧事实",
+              "00eefd984145a267"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

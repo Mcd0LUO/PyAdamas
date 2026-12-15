@@ -596,19 +596,8 @@ def ann_sub_extra(bn: str) -> str:
 # ② VMP：每函数基础 vreg 的 maybe-pointer 位（stage0 build_frame_scan_info 的
 #    maybe_pointer(fn.vreg_ty[v])）。-O2 优化删掉定义指令后的幽灵 vreg 在 IR
 #    文本里不可见，但 C++ 的 vreg_ty 仍参与临时区扫描位图（scan_mask）的收窄。
-# 交接机制与 HANDLER_POOL/VREG_POOL/OWNED_FLAT 一致：lower 结束按函数序填充，
-# asm 侧按 f.idx 取用；-O0 不消费（契约产物逐字节不变）。
-SLUNK_FLAT: list[int] = []
-SLUNK_OFF: list[int] = []
-VMP_FLAT: list[int] = []
-VMP_OFF: list[int] = []
-# ③ NN（R70 M4）：每函数基础 vreg 的非负打标位（stage0 IRFunction::vreg_nonneg
-#    的 lower 期口径）。-O2 优化遍把 call 折叠成非负 const.int 后，IR 文本看不出
-#    「该位来自 lower 期 call = 0」；asm 若从最终文本重算会过度打标，div-const 判据
-#    就与 stage0 不一致（走 mulhi 无符号速判 vs stage0 有符号路径）。inline 追加
-#    vreg 走 asm_nn 的 INL_NN 稀疏表（同 R68 VMP 模式）；-O0 不消费。
-NN_FLAT: list[int] = []
-NN_OFF: list[int] = []
+# The original function owns its base facts. Inlining adds overrides without
+# modifying these lists, including register holes left by dead code.
 
 
 def lower_ty_maybe_pointer(t: str) -> int:
@@ -648,23 +637,11 @@ def lower_store_slot_idx(rec: Rec) -> int:
     return -1
 
 
-def lower_meta_pools_fill(m: IrMod) -> None:
-    while len(SLUNK_FLAT) > 0:
-        SLUNK_FLAT.pop()
-    while len(SLUNK_OFF) > 0:
-        SLUNK_OFF.pop()
-    while len(VMP_FLAT) > 0:
-        VMP_FLAT.pop()
-    while len(VMP_OFF) > 0:
-        VMP_OFF.pop()
-    while len(NN_FLAT) > 0:
-        NN_FLAT.pop()
-    while len(NN_OFF) > 0:
-        NN_OFF.pop()
+def lower_frame_facts(m: IrMod) -> None:
     i: int = 0
     while i < len(m.funcs):
         of: IrFn = m.funcs[i]
-        SLUNK_OFF.append(len(SLUNK_FLAT))
+        frame: FrameFacts = m.facts.frames[i]
         # R68 M4：C++ store_slot 的「unknown→已知类型升级」历史位（typecheck 把
         # 循环目标声成 unknown、lower 首次写已知值时置 slot_unknown；IR 文本面
         # 不可见）。可观测来源（C++ 全语料实测只有这两类）：
@@ -709,57 +686,19 @@ def lower_meta_pools_fill(m: IrMod) -> None:
                 if tgt >= 0 and tgt < len(su):
                     su[tgt] = 1
             b += 1
-        s: int = 0
-        while s < len(of.slot_ty):
-            SLUNK_FLAT.append(su[s])
-            s += 1
-        VMP_OFF.append(len(VMP_FLAT))
+        frame.unknown = su
         v: int = 0
         while v < len(of.vtypes):
-            VMP_FLAT.append(lower_ty_maybe_pointer(of.vtypes[v]))
+            frame.maybe_ptr.append(lower_ty_maybe_pointer(of.vtypes[v]))
             v += 1
-        NN_OFF.append(len(NN_FLAT))
         v = 0
         while v < of.nv:
             nn2: int = 0
             if v < len(of.vnn):
                 nn2 = of.vnn[v]
-            NN_FLAT.append(nn2)
+            frame.nonnegative.append(nn2)
             v += 1
         i += 1
-    SLUNK_OFF.append(len(SLUNK_FLAT))
-    VMP_OFF.append(len(VMP_FLAT))
-    NN_OFF.append(len(NN_FLAT))
-
-
-def lower_slot_unknown_flags(fi: int) -> list[int]:
-    out: list[int] = []
-    if fi < 0 or fi + 1 >= len(SLUNK_OFF):
-        return out
-    i: int = SLUNK_OFF[fi]
-    while i < SLUNK_OFF[fi + 1]:
-        out.append(SLUNK_FLAT[i])
-        i += 1
-    return out
-
-
-def lower_vreg_mp_flag(fi: int, v: int) -> int:
-    if fi < 0 or fi + 1 >= len(VMP_OFF) or v < 0:
-        return 0
-    if v >= VMP_OFF[fi + 1] - VMP_OFF[fi]:
-        return 0
-    return VMP_FLAT[VMP_OFF[fi] + v]
-
-
-def lower_vreg_mp_flags(fi: int) -> list[int]:
-    out: list[int] = []
-    if fi < 0 or fi + 1 >= len(VMP_OFF):
-        return out
-    i: int = VMP_OFF[fi]
-    while i < VMP_OFF[fi + 1]:
-        out.append(VMP_FLAT[i])
-        i += 1
-    return out
 
 
 def lower_nn_vreg_text(t: str) -> int:
@@ -834,22 +773,3 @@ def lower_nn_of_body(f: IrFn, body: str) -> int:
             return 1
         return 0
     return 0
-
-
-def lower_vreg_nn_flag(fi: int, v: int) -> int:
-    if fi < 0 or fi + 1 >= len(NN_OFF) or v < 0:
-        return 0
-    if v >= NN_OFF[fi + 1] - NN_OFF[fi]:
-        return 0
-    return NN_FLAT[NN_OFF[fi] + v]
-
-
-def lower_vreg_nn_flags(fi: int) -> list[int]:
-    out: list[int] = []
-    if fi < 0 or fi + 1 >= len(NN_OFF):
-        return out
-    i: int = NN_OFF[fi]
-    while i < NN_OFF[fi + 1]:
-        out.append(NN_FLAT[i])
-        i += 1
-    return out

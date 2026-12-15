@@ -793,7 +793,7 @@ def cli_main(args: list[str]) -> int:
 
 # R95: fork only from the single-threaded, canonical compiler. The workers
 # inherit one read-only IR snapshot; no reparse, additional modules or links.
-def pc_requested_workers() -> int:
+def pc_requested_workers(has_callback: int) -> int:
     requested: str = cli_env("PYADAMAS_CODEGEN_JOBS")
     if requested == "" or requested == "1":
         return 1
@@ -803,15 +803,14 @@ def pc_requested_workers() -> int:
         return 1
     if cli_env("PYADAMAS_GC_THREAD") != "" or cli_env("PYADAMAS_VT_M") != "":
         return 1
-    for sig in CABI_SIGS:
-        if sig.find("C") >= 0:
-            return 1
+    if has_callback == 1:
+        return 1
     if not os.path.isdir("/proc/self/fd"):
         return 1
     return int(requested)
 
-def pc_worker_count(m: Module) -> int:
-    requested: int = pc_requested_workers()
+def pc_worker_count(m: Module, facts: LoweringFacts) -> int:
+    requested: int = pc_requested_workers(facts.has_callback)
     if len(m.gen_meta) > 0 or len(m.imports) > 0 or len(m.funcs) < requested:
         return 1
     return requested
@@ -1124,12 +1123,12 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
 
 def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
     (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links)
-    pc_select_transfer(ctx)
+    pc_select_transfer(ctx, m.facts)
     if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0:
         m.lazy_bodies = 1
     jobs: int = 1
     if cli_env("PYADAMAS_PARALLEL_LOWER") == "1" and ctx.transfer == PC_LOWERED and lower_opt_level() == 0:
-        jobs = pc_requested_workers()
+        jobs = pc_requested_workers(m.facts.has_callback)
     if jobs > 1 and src.find(chr(1)) < 0 and src.find(chr(2)) < 0 and src.find(chr(3)) < 0 and src.find(chr(4)) < 0 and src.find(chr(5)) < 0:
         pc_lower_dispatch(m, env, f0, mod.kids, jobs)
     lower_finish_module(m, env, f0, mod.kids)

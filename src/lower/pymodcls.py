@@ -843,15 +843,8 @@ CABI_VARARGS: list[int] = []
 CABI_PNAMES: list[str] = []
 # R89 scalar/ptr：函数返回 ptr[T] 的 T 文本（sig 首字符 P 时用）。
 CABI_RET_ELEMS: list[str] = []
-CABI_VARS: list[str] = []
-CABI_VAR_POOL: list[str] = []
 CABI_STRUCTS: list[str] = []
 CABI_RETS: list[str] = []
-
-
-def cabi_var_pool() -> list[str]:
-    # extern var 池交给 asm（IR dump 不含该表；与 lower_big_pool 同口径）。
-    return CABI_VAR_POOL
 
 
 def cabi_load_extern(m: IrMod, f: IrFn, enc: str) -> int:
@@ -864,16 +857,7 @@ def cabi_load_extern(m: IrMod, f: IrFn, enc: str) -> int:
     sym: str = enc[p + 1:]
     if sym == "":
         unsup("cimport extern var symbol")
-    gi: int = -1
-    i: int = 0
-    while i < len(CABI_VAR_POOL):
-        if CABI_VAR_POOL[i] == sym + "|" + kind:
-            gi = i
-            break
-        i += 1
-    if gi < 0:
-        CABI_VAR_POOL.append(sym + "|" + kind)
-        gi = len(CABI_VAR_POOL) - 1
+    gi: int = lower_symbol_index(m.facts.extern_vars, sym + "|" + kind)
     if kind[0:1] == "A":
         # R89 records：T[N] 外部数组变量 = 符号地址（数组名退化），元素类型
         # 交给 ptr[T] 下标路径；asm 的 load.extern 对 A 码发 leaq 而非装载。
@@ -892,16 +876,7 @@ def cabi_store_extern(m: IrMod, f: IrFn, enc: str, v: int) -> None:
         unsup("cimport extern var encoding " + enc)
     kind: str = enc[0:p]
     sym: str = enc[p + 1:]
-    gi: int = -1
-    i: int = 0
-    while i < len(CABI_VAR_POOL):
-        if CABI_VAR_POOL[i] == sym + "|" + kind:
-            gi = i
-            break
-        i += 1
-    if gi < 0:
-        CABI_VAR_POOL.append(sym + "|" + kind)
-        gi = len(CABI_VAR_POOL) - 1
+    gi: int = lower_symbol_index(m.facts.extern_vars, sym + "|" + kind)
     if kind[0:1] == "A":
         unsup("assignment to C array variable " + sym)
     fn_emit(m, f, "store.extern", "store.extern v" + str(gi) + ", " + vs(v))

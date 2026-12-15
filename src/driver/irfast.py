@@ -873,12 +873,6 @@ def irf_load_module(text: str) -> Module:
             continue
         i += 1
     m: Module = Module(globals_, strings, pubs, funcs)
-    # R59 m4-parity：asm.parse_ir 的 P2（type_tags）交接在快加载路径上同样要做 ——
-    # 否则 type_tags 构建的 ptag/模块 stub 发射被静默跳过（fixedpoint stage2
-    # 链接会因 import.module 的模块符号无定义而失败）。R73：判定源扩到
-    # lang_gaps 强制开 + stage0 按需开（lower.type_tags）。
-    m.type_tags = lower_type_tags()
-    ASM_TYPE_TAGS[0] = m.type_tags
     m.global_tys = globals_tys
     m.cls_names = cls_names
     m.cls_nfields = cls_nfields
@@ -928,28 +922,12 @@ def irf_module_header(im: IrMod) -> Module:
         funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks))
         fi += 1
     m: Module = Module(globals_, strings, pubs, funcs)
-    # 与 irf_load_module 同源的隐藏副作用（漏做 → ptag 发射静默失效）。
-    m.type_tags = lower_type_tags()
-    ASM_TYPE_TAGS[0] = m.type_tags
+    m.type_tags = im.facts.type_tags
     m.global_tys = globals_tys
-    cls_names: list[str] = []
-    cls_nfields: list[int] = []
-    cls_vtables: list[list[int]] = []
-    ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
-        cls_names.append(cl.name)
-        cls_nfields.append(len(cl.fields))
-        vt: list[int] = []
-        vi: int = 0
-        while vi < len(cl.vtable):
-            vt.append(cl.vtable[vi])
-            vi += 1
-        cls_vtables.append(vt)
-        ci += 1
-    m.cls_names = cls_names
-    m.cls_nfields = cls_nfields
-    m.cls_vtables = cls_vtables
+    for layout in im.facts.classes:
+        m.cls_names.append(layout.name)
+        m.cls_nfields.append(layout.field_count)
+        m.cls_vtables.append(layout.vtable[:])
     return m
 
 
@@ -976,8 +954,8 @@ def irf_opt_input(im: IrMod) -> IRModule:
     while i < len(im.strings):
         m.strings.append(IRString(im.strings[i], pool_pub_len(im, i)))
         i += 1
-    for cl in CLASSES:
-        m.classes.append(IRClass(len(m.classes), cl.name, len(cl.fields), cl.vtable[:]))
+    for layout in im.facts.classes:
+        m.classes.append(IRClass(len(m.classes), layout.name, layout.field_count, layout.vtable[:]))
     for f in im.funcs:
         params: list[IRParam] = []
         i = 0
@@ -1003,9 +981,7 @@ def irf_optimize(ctx: ModuleContext, im: IrMod, text: str) -> str:
     # Only the driver attaches non-text metadata. Parsing arbitrary text must
     # never pick up a previous compilation's vreg bounds or closure flags.
     m: IRModule = irf_opt_input(im) if ctx.transfer == PC_OPTIMIZED else ir_parse_text(text)
-    ctx.env_slots = lower_env_slots()
-    ir_apply_opt_meta(m, lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes(),
-                      ctx.env_slots, lower_cell_flags())
+    ir_apply_opt_meta(m, im.facts, im.str_bytes)
     if ctx.language_gaps == 1 and text.find("pa_exc_info(") >= 0:
         m.observable_frames = 1
     if opt_run_module(m, ctx.build.passes, ctx.build.strict, ctx.build.report) == 1:
@@ -1044,14 +1020,55 @@ def irf_opt_output(ir: IRModule) -> Module:
             blocks.append(Block(len(blocks), b.name, insts))
         funcs.append(Func(len(funcs), f.label, f.ret, params, f.slot_tys[:], blocks))
     m: Module = Module(names, strings, pubs, funcs)
-    m.type_tags = lower_type_tags()
-    ASM_TYPE_TAGS[0] = m.type_tags
     m.global_tys = types
     for c in ir.classes:
         m.cls_names.append(c.name)
         m.cls_nfields.append(c.nfields)
         m.cls_vtables.append(c.vtable[:])
     return m
+
+
+# Bind module-owned inputs once for text, lowered and optimized IR alike.
+def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
+    # Restore target identity even if another module has since been lowered.
+    pc_begin_file(ctx)
+    facts: LoweringFacts = im.facts
+    if len(m.funcs) != len(facts.frames):
+        raise ValueError("backend function count does not match lowering result")
+    for fi in range(len(m.funcs)):
+        m.funcs[fi].frame = facts.frames[fi]
+    m.layouts = facts.classes
+    m.type_tags = facts.type_tags
+    ASM_TYPE_TAGS[0] = m.type_tags
+    if ctx.build.passes != "":
+        m.env_slots = facts.env_slots
+    m.debug_origins = ctx.origins
+    m.bigs = im.bigs
+    m.imports = facts.imports
+    m.handler_flags = facts.handlers
+    m.dyn_box_sites = facts.dyn_box_sites
+    m.extern_vars = facts.extern_vars
+    m.gen_meta = im.gen_meta
+    m.gen_flags = facts.gen_flags
+
+
+def pc_bind_classes(m: Module, s: Src, facts: LoweringFacts) -> None:
+    # Compatibility indexes for target helpers that still lack a Module.
+    # Replace their entire contents; nothing comes from the live symbol table.
+    ASM_MODULE_CLASS_NAMES.clear()
+    for alias in facts.aliases:
+        ASM_MODULE_CLASS_NAMES.append(alias)
+    for original in facts.imported_classes:
+        ASM_MODULE_CLASS_NAMES.append(original)
+    build_class_meta(m, s)
+    CLASS_TYPE_NAMES.clear()
+    for name in m.cls_names:
+        CLASS_TYPE_NAMES.append(name)
+    for imported in facts.imported_classes:
+        CLASS_TYPE_NAMES.append(imported)
+    ASM_STRUCT_TYS.clear()
+    for struct_ty in facts.structs:
+        ASM_STRUCT_TYS.append(struct_ty)
 
 
 def ir_handoff_take(ctx: ModuleContext, im: IrMod, irtxt: str, irpath: str) -> Module:

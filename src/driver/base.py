@@ -574,7 +574,7 @@ def pc_try_parse(src: str, jobs: int) -> Node:
 
 def pc_parse_source(src: str) -> Node:
     if cli_env("PYADAMAS_PARALLEL_PARSE") == "1" and len(src) >= 32768:
-        jobs: int = pc_requested_workers()
+        jobs: int = pc_requested_workers(0)
         if jobs > 1:
             tree: Node = pc_try_parse(src, jobs)
             if tree.head == "Module":
@@ -612,7 +612,6 @@ class ModuleContext:
         self.language_gaps: int = 0
         self.transfer: int = PC_TEXT
         self.optimized: list[IRModule] = []
-        self.env_slots: list[int] = []
         self.origins: list[list[int]] = []
 
 
@@ -623,10 +622,10 @@ def pc_begin_file(ctx: ModuleContext) -> None:
         mod_mode_set(ctx.name, 0)
 
 
-def pc_select_transfer(ctx: ModuleContext) -> None:
-    ctx.language_gaps = lg_on()
+def pc_select_transfer(ctx: ModuleContext, facts: LoweringFacts) -> None:
+    ctx.language_gaps = facts.language_gaps
     if ctx.name == "":
-        ctx.build.tags = lower_type_tags()
+        ctx.build.tags = facts.type_tags
     if PC_IRFAST_ON == 1 and ctx.build.handoff == 1:
         if ctx.build.passes == "":
             ctx.transfer = PC_LOWERED

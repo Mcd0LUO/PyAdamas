@@ -370,14 +370,14 @@ def dump_ir(m: IrMod) -> str:
                      str(pool_pub_len(m, i)) + ")")
         i += 1
     i = 0
-    while i < len(CLASSES):
-        cl: Cls = CLASSES[i]
+    while i < len(m.facts.classes):
+        cl: ClassLayout = m.facts.classes[i]
         vl: str = ""
         j: int = 0
         while j < len(cl.vtable):
             vl += " f" + str(cl.vtable[j])
             j += 1
-        lines.append("class c" + str(i) + " " + cl.name + " (" + str(len(cl.fields)) +
+        lines.append("class c" + str(i) + " " + cl.name + " (" + str(cl.field_count) +
                      " fields, vtable:" + vl + ")")
         i += 1
     lines.append("")
@@ -890,6 +890,10 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     links: list[str] = []
     (m, env, f0) = lower_prepare_module(mod, srcpath, 0, links)
     lower_finish_module(m, env, f0, mod.kids)
+    # Only the standalone lowering API exposes the historical big pool.
+    BIG_POOL.clear()
+    for big in m.bigs:
+        BIG_POOL.append(big)
     while len(LOWER_IRMOD_POOL) > 0:
         LOWER_IRMOD_POOL.pop()
     LOWER_IRMOD_POOL.append(m)
@@ -913,6 +917,8 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     # R59 m4-parity：lang_gaps 触发判定必须在 prescan（dc_expand 消解 dataclasses
     # import）与 mod_scan（绑定全局）之前。
     lg_setup(body, srcpath, program_tags)
+    m.facts.type_tags = lower_type_tags()
+    m.facts.language_gaps = lg_on()
     cls_clear()
     # R89：值类型 struct 声明先建布局表（注解/构造/字段/sizeof 共用）。
     struct_prescan(body)
@@ -923,6 +929,10 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     natcls_reset()
     cpy_scan(body)
     cabi_scan(body, srcpath, links)
+    for signature in CABI_SIGS:
+        if signature.find("C") >= 0:
+            m.facts.has_callback = 1
+            break
     mod_scan_imports(body)
     pymod_scan_imports(body, srcpath)
     prescan_classes(m, body)
@@ -975,6 +985,52 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
     return (m, env, f0)
 
+# Capture semantic facts before local cleanup rewrites. Strings, generator
+# descriptions and big integers already belong to IrMod. Only copy data
+# that the next invocation of lower_prepare_module will clear or mutate.
+def lower_capture_facts(m: IrMod) -> None:
+    out: LoweringFacts = m.facts
+    out.aliases = PM_TY_NAME[:]
+    out.imported_classes = PM_C_NAME[:]
+    out.structs = STRUCTS[:]
+    out.dyn_box_sites = DYN_BOX_SITES[:]
+    for cl in CLASSES:
+        layout: ClassLayout = ClassLayout(cl.name)
+        layout.field_count = len(cl.fields)
+        layout.field_tys = cl.field_tys[:]
+        layout.own_fields = cl.own_fields[:]
+        layout.own_field_tys = cl.own_field_tys[:]
+        layout.pre_field_n = cl.pre_field_n
+        layout.methods = cl.methods[:]
+        for sig in cl.method_meta:
+            layout.method_meta.append(sig[:])
+        for method in cl.method_defs:
+            layout.factory.append(is_class_factory_method(method))
+        layout.vtable = cl.vtable[:]
+        layout.vtable_ext = cl.vtable_ext[:]
+        for base in cl.ext_bases:
+            layout.ext_bases.append(BaseSymbols(base.qual, pymodcls_vt_symbol(base.mod, base.cls),
+                                                pymodcls_os_symbol(base.mod, base.cls)))
+        layout.mro = cl.mro[:]
+        layout.base_cid = cl.base_cid
+        layout.dyn_meta = cl.dyn_meta
+        layout.needs_dict = cl.needs_dict
+        out.classes.append(layout)
+    for fn in m.funcs:
+        out.handlers.append(fn.has_handlers)
+        out.vreg_sizes.append(fn.nv)
+        out.env_slots.append(fn.env_slot)
+        out.cells.append(1 if len(fn.cell_names) > 0 else 0)
+        out.frames.append(FrameFacts())
+        out.gen_flags.append(0)
+    for meta in m.gen_meta:
+        resume: int = int(meta.split("|")[1])
+        if resume >= 0 and resume < len(out.gen_flags):
+            out.gen_flags[resume] = 1
+        if resume + 1 >= 0 and resume + 1 < len(out.gen_flags):
+            out.gen_flags[resume + 1] = 2
+
+
 def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     gen_stmts(m, f0, env, body)
     for wrapper in m.vt_wrappers:
@@ -985,83 +1041,8 @@ def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     mi_install_all_thunks(m)  # R89：全部类/函数降级后合成多继承 thunk（见 lower_inherit）
     # stage0 emit_return：exit 清理（release_slots 恒做；shutdown/全局释放只在入口）。
     mod_entry_tail(m, f0)
-    # R39 G10：big 字面量池（IR dump 不含）供 asm canonical 路径取用。
-    while len(BIG_POOL) > 0:
-        BIG_POOL.pop()
-    i = 0
-    while i < len(m.bigs):
-        BIG_POOL.append(m.bigs[i])
-        i += 1
-    # R50：每函数 has_handlers（IR dump 不含）供 asm 的 regalloc hazard 判据取用。
-    while len(HANDLER_POOL) > 0:
-        HANDLER_POOL.pop()
-    i = 0
-    while i < len(m.funcs):
-        HANDLER_POOL.append(m.funcs[i].has_handlers)
-        i += 1
-    # R57 T-OPT：每函数真实 vreg 尺寸（IR dump 不含；C++ vreg_ty.size() 口径）
-    # 供 --opt=* 的新 vreg 编号取用。
-    while len(VREG_POOL) > 0:
-        VREG_POOL.pop()
-    i = 0
-    while i < len(m.funcs):
-        VREG_POOL.append(m.funcs[i].nv)
-        i += 1
-    # R57c T-OPT：字符串池 is_bytes 标志（IR dump 不打印；rc_immortal 的
-    # char_tab_const 判据要；与 VREG_POOL 同机制进程内交接）。
-    while len(STRBYTES_POOL) > 0:
-        STRBYTES_POOL.pop()
-    i = 0
-    while i < len(m.str_bytes):
-        STRBYTES_POOL.append(m.str_bytes[i])
-        i += 1
-    # R61 M2：每函数闭包形态（C++ env_slot / cells 非空；IR dump 不含），供 --opt=* 的
-    # inline can_inline 与 rewrite_direct_calls 判据取用（与 VREG_POOL 同机制交接）。
-    while len(ENV_SLOT_POOL) > 0:
-        ENV_SLOT_POOL.pop()
-    i = 0
-    while i < len(m.funcs):
-        ENV_SLOT_POOL.append(m.funcs[i].env_slot)
-        i += 1
-    while len(CELL_FLAG_POOL) > 0:
-        CELL_FLAG_POOL.pop()
-    i = 0
-    while i < len(m.funcs):
-        cf: int = 0
-        if len(m.funcs[i].cell_names) > 0:
-            cf = 1
-        CELL_FLAG_POOL.append(cf)
-        i += 1
-    while len(DYN_BOX_POOL) > 0:
-        DYN_BOX_POOL.pop()
-    i = 0
-    while i < len(DYN_BOX_SITES):
-        DYN_BOX_POOL.append(DYN_BOX_SITES[i])
-        i += 1
-    # R57 T-COV async：生成器/协程元数据（IR dump 不含）供 asm 的 gen 帧发射取用。
-    while len(GEN_META_POOL) > 0:
-        GEN_META_POOL.pop()
-    i = 0
-    while i < len(m.gen_meta):
-        GEN_META_POOL.append(m.gen_meta[i])
-        i += 1
-    while len(GEN_FUNC_POOL) > 0:
-        GEN_FUNC_POOL.pop()
-    i = 0
-    while i < len(m.funcs):
-        GEN_FUNC_POOL.append(0)
-        i += 1
-    i = 0
-    while i < len(m.gen_meta):
-        gparts: list[str] = m.gen_meta[i].split("|")
-        grf: int = int(gparts[1])
-        if grf >= 0 and grf < len(GEN_FUNC_POOL):
-            GEN_FUNC_POOL[grf] = 1
-        # R60：创建包装（resume+1）的槽表是从 resume 抄来的但 slot_owned 为空
-        #（stage0 cw->slot_owned 未拷贝）→ GC 帧记录/槽扫描必须跳过。
-        if grf + 1 >= 0 and grf + 1 < len(GEN_FUNC_POOL):
-            GEN_FUNC_POOL[grf + 1] = 2
-        i += 1
+    lower_capture_facts(m)
+    i: int = 0
     # R61 M2：-O2 lowering 后置精化（stage0 finalize_borrow_slots 的
     # str_iadd_refine；R62 追加 borrow_opt 移植；R75 追加 list_suffix 移植；
     # join_own 仍未移植）。
@@ -1093,11 +1074,9 @@ def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     fixup_early_releases(m)
     # R69 qdebt：stage0 lower_module 收尾的无条件 devirt（call -> call.direct）。
     devirt_irmod(m)
-    # R63 M4 RA：采集每函数基础槽的 slot_owned 静态标记（见 lower_ir.lower_owned_pool_fill）。
-    lower_owned_pool_fill(m)
-    # R68 M4：采集每函数基础槽 slot_unknown 与基础 vreg maybe-pointer 历史位
-    #（帧记录 scan 清单 / 临时区扫描位图的 stage0 进程内元数据，见 lower_base_a）。
-    lower_meta_pools_fill(m)
+    # Frame flags depend on the final ownership and borrow refinements.
+    lower_owned_facts(m)
+    lower_frame_facts(m)
 
 def lower_source_text(src: str, srcpath: str) -> str:
     mod: Node = parse_source(src)

@@ -7,6 +7,8 @@
 
 一次程序构建与一次文件编译使用不同的上下文。选择新状态的归属、处理依赖重启或跨阶段交接时，先看 [R105 生命周期说明](../docs/arch/209-r105-compilation-context.md)。
 
+降级后要跨阶段保留的数据归 `IrMod.facts`；类布局、符号及函数帧事实的归属和生成时机见 [R106](../docs/arch/210-r106-lowering-facts.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

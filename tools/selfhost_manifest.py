@@ -25,6 +25,7 @@ NL = chr(10)
 # 显式顺序（与各拆分段文件头的「顺序契约」一致，禁止 glob/排序依赖）。
 GROUPS = collections.OrderedDict([
     ("shared", ["shared_compare.py"]),
+    ("facts", ["shared_facts.py"]),
     ("lexer", ["lexer.py"]),
     ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
     ("desugar", ["desugar.py", "desugar_class.py"]),
@@ -216,7 +217,7 @@ GROUPS = collections.OrderedDict([
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ desugar + asm（段尾 main 裁掉）+ lower + ir + opt + pc（含 main）。
 # R64：前端 desugar（AST -> AST：lambda/genexp/推导式/装饰器/map-filter/slice/big 折叠）插在
 # parser 之后、lower 之前，与 stage0「desugar 在 typecheck/lower 之前」同序（对应 src/syntax/desugar*.cpp）。
-COMPILER_GROUPS = ("parser", "desugar", "asm", "lower", "ir", "opt", "pc")
+COMPILER_GROUPS = ("parser", "desugar", "facts", "asm", "lower", "ir", "opt", "pc")
 # 拼进单文件后不能保留「从组内拆分段导入」的模块级 import（parser 已在前文定义同符号）；
 # 组名 -> 需删除的行前缀。stdlib import（sys/dataclasses/os.path）保留。
 COMPILER_STRIP_IMPORTS = {"desugar": ("from parser import",)}
@@ -278,7 +279,7 @@ def cut_tail_main(text):
 def load_ir_reference(parts=()):
     """One fresh Python oracle per call. Keep pass prerequisites explicit."""
     namespace = {}
-    for logical in (*group_files("shared"), "ir_model.py", *parts):
+    for logical in (*group_files("shared"), *group_files("facts"), "ir_model.py", *parts):
         exec(compile(read_text(source_path(logical)), logical, "exec"), namespace)
     return namespace
 
@@ -290,6 +291,8 @@ def group_text(name, cut_main=False, *, standalone=True):
     parts = []
     if standalone and name in ("parser", "asm", "ir"):
         parts.append(group_text("shared"))
+    if standalone and name in ("asm", "ir", "lower"):
+        parts.append(group_text("facts"))
     for f in group_files(name):
         text = read_text(source_path(f))
         if cut_main:

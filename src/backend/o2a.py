@@ -168,17 +168,18 @@ def inl_vmp_add(fi: int, v: int, fl: int) -> None:
     INL_VMP_F[fi].append(fl)
 
 
-def inl_vmp_callee_flag(fi: int, v: int) -> int:
+def inl_vmp_callee_flag(fi: int, v: int, frame: FrameFacts) -> int:
     # C++ inline_at 拷贝的 callee.vreg_ty[v] 的 maybe-pointer 位：基础 vreg 取
     # lower 交出的池；inline 期追加的 vreg 取本表（晚于池的绝对编号）。
-    if fi < 0 or fi >= len(INL_VMP_V):
-        return lower_vreg_mp_flag(fi, v)
-    i: int = 0
-    while i < len(INL_VMP_V[fi]):
-        if INL_VMP_V[fi][i] == v:
-            return INL_VMP_F[fi][i]
-        i += 1
-    return lower_vreg_mp_flag(fi, v)
+    if fi >= 0 and fi < len(INL_VMP_V):
+        i: int = 0
+        while i < len(INL_VMP_V[fi]):
+            if INL_VMP_V[fi][i] == v:
+                return INL_VMP_F[fi][i]
+            i += 1
+    if v >= 0 and v < len(frame.maybe_ptr):
+        return frame.maybe_ptr[v]
+    return 0
 
 
 def o2_frame_unknown_overrides(f: Func) -> list[int]:
@@ -186,7 +187,7 @@ def o2_frame_unknown_overrides(f: Func) -> list[int]:
     out: list[int] = []
     if ASM_OPT2[0] != 1 or f is None:
         return out
-    ov: list[int] = lower_slot_unknown_flags(f.idx)
+    ov: list[int] = f.frame.unknown
     n: int = len(ov)
     if n > f.n_named:
         n = f.n_named
@@ -202,11 +203,11 @@ def o2_frame_unknown_overrides(f: Func) -> list[int]:
     return out
 
 
-def inl_unk_fix(fi: int, unk: list[int]) -> None:
+def inl_unk_fix(frame: FrameFacts, unk: list[int]) -> None:
     # R68 M4：inline 的 callee.slot_unknown 取 lower 交出的精确池（stage0
     # inline_at 把 callee.slot_unknown 随槽拷进调用方；文本启发式看不出
     # 「曾 unknown 后升级」的历史位）。只覆盖 lower 期基础槽前缀。
-    ov: list[int] = lower_slot_unknown_flags(fi)
+    ov: list[int] = frame.unknown
     i: int = 0
     while i < len(ov) and i < len(unk):
         unk[i] = ov[i]
@@ -266,7 +267,7 @@ def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
     # 已被删掉的幽灵 vreg）与 inline 追加 vreg 的位（IR 文本不可见）。-O0 零调用。
     if ASM_OPT2[0] != 1:
         return nbits
-    flags: list[int] = lower_vreg_mp_flags(f.idx)
+    flags: list[int] = f.frame.maybe_ptr
     n: int = len(flags)
     if n > f.nv:
         n = f.nv

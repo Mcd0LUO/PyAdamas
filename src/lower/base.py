@@ -910,6 +910,7 @@ class IrFn:
 
 class IrMod:
     def __init__(self, srcpath: str) -> None:
+        self.facts: LoweringFacts = LoweringFacts()
         self.mixed_globals: list[str] = []
         self.globals_n: list[str] = []
         self.globals_t: list[str] = []
@@ -1052,93 +1053,8 @@ def lower_big_pool() -> list[str]:
         i += 1
     return out
 
-# R50：每函数的 has_handlers 标志（IR dump 不含；canonical 路径进程内交给 asm）。
-HANDLER_POOL: list[int] = []
-
-# R57 T-OPT：每函数真实 vreg 尺寸（C++ IRFunction::vreg_ty.size() 口径）。IR dump
-# 只发「被引用的 vreg 号」；lower 期 alloc 过又被 fixup 删掉指令的尾部 vreg 是
-# 「幽灵 vreg」——文本看不见，但 C++ 优化 pass 用 vreg_ty.size() 分配新 vreg，
-# 编号会跳过它们。canonical --opt=* 路径在进程内交给 IR 框架（ir_set_vreg_sizes）。
-VREG_POOL: list[int] = []
-
-# R57c T-OPT：字符串池 is_bytes 标志（IR dump 不打印；C++ IRStringLit::is_bytes）。
-# rc_immortal_elide 的 char_tab_const 要求 !is_bytes（单字节 ASCII *str* 字面量），
-# 文本里单字节 ASCII bytes 字面量与 str 字面量不可区分 -> canonical --opt=* 路径
-# 在进程内交给 IR 框架（ir_set_opt_meta 第三参）。
-STRBYTES_POOL: list[int] = []
-
-def lower_vreg_sizes() -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(VREG_POOL):
-        out.append(VREG_POOL[i])
-        i += 1
-    return out
-
-def lower_handler_flags() -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(HANDLER_POOL):
-        out.append(HANDLER_POOL[i])
-        i += 1
-    return out
-
-# R63 M4 RA：每函数**基础槽**的 slot_owned 静态标记（stage0 IRFunction::new_slot
-# 默认「堆类型 = owned」，finalize_param_borrows / borrow.cpp 再置 0；IR dump
-# 不含该 flag）。canonical -O2 的帧记录 owned 清单必须按它重建：-O2 优化会把
-# 槽的 RC 记账（load.slot + rc_dec）删掉，文本启发式无法再分辨 owned 与借用槽。
-# 与 HANDLER_POOL 同机制：lower 结束（含 borrow 遍）后按函数序填充，asm 侧按
-# f.idx 取用；内联追加的槽不在池里（asm 侧回退文本启发式）。
-OWNED_FLAT: list[int] = []
-OWNED_OFF: list[int] = []
-
-def lower_owned_flags(fi: int) -> list[int]:
-    out: list[int] = []
-    if fi < 0 or fi + 1 >= len(OWNED_OFF):
-        return out
-    i: int = OWNED_OFF[fi]
-    while i < OWNED_OFF[fi + 1]:
-        out.append(OWNED_FLAT[i])
-        i += 1
-    return out
-
-def lower_str_bytes() -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(STRBYTES_POOL):
-        out.append(STRBYTES_POOL[i])
-        i += 1
-    return out
-
-# R61 M2：每函数闭包形态（IR dump 不含；C++ IRFunction::env_slot / ClosureMeta.cells 口径）。
-# inline 的 can_inline = simple_closure（env/cells 均空）&& !has_handlers && ...
-# （src/lower/lower.cpp:711-716）；rewrite_direct_calls 另需 callee.env_slot < 0
-# （src/opt/inline.cpp:755）。env 槽只表现为一个 unknown 槽、cell 槽与普通 list 槽同形 ——
-# 文本层不可见，与 VREG_POOL 同机制进程内交接（ir_set_opt_meta 第四/五参）。
-ENV_SLOT_POOL: list[int] = []
-CELL_FLAG_POOL: list[int] = []
-# R89：间接调用点是否把 float 实参按 unknown 域装箱（stage0 Inst::dyn_boxed_args；
-# IR dump 不含）。元素 = "<函数下标>:<结果 vreg>"；asm 侧按 (f.idx, ins.dst) 查。
-# 只由 lower_call.gen_dyn_unknown_call 登记（实参里至少一个 float 被 pa_any_from_f64
-# 装箱时），目标 shim 读 pa_dyn_argbox 解盒。
+# Live lowering workspace; the published module owns a copy.
 DYN_BOX_SITES: list[str] = []
-DYN_BOX_POOL: list[str] = []
-
-def lower_env_slots() -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(ENV_SLOT_POOL):
-        out.append(ENV_SLOT_POOL[i])
-        i += 1
-    return out
-
-def lower_cell_flags() -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(CELL_FLAG_POOL):
-        out.append(CELL_FLAG_POOL[i])
-        i += 1
-    return out
 
 def dyn_box_reset() -> None:
     while len(DYN_BOX_SITES) > 0:
@@ -1146,11 +1062,3 @@ def dyn_box_reset() -> None:
 
 def dyn_box_note(fidx: int, dst: int) -> None:
     DYN_BOX_SITES.append(str(fidx) + ":" + str(dst))
-
-def lower_dyn_box_sites() -> list[str]:
-    out: list[str] = []
-    i: int = 0
-    while i < len(DYN_BOX_POOL):
-        out.append(DYN_BOX_POOL[i])
-        i += 1
-    return out
