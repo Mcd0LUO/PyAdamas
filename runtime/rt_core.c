@@ -1052,9 +1052,123 @@ static PA_DBG_UNUSED PyAdamasRc* str_pool_get(int64_t size) {
     return h;
 }
 
+/* Leaf slots keep the public pointer and all codegen offsets intact.
+   [characters incl. NUL, rounded to 16][RC suffix:16][str:32].
+   The last 16 character bytes are the inactive next/prev union, never
+   shared with a neighbour. young_idx is free because leaves never age. */
+#define STR_SLAB_BYTES 32768u
+#define STR_SLAB_CLASSES 8u
+#define STR_SLOT_FIXED (sizeof(PyAdamasStr) + sizeof(PyAdamasRc) - offsetof(PyAdamasRc, rc))
+_Static_assert(STR_SLOT_FIXED == 48, "compact string metadata");
+typedef struct StrSlab {
+    struct StrSlab *next, *prev;
+    PyAdamasRc* recycled;
+    void** indices;
+    uint32_t used, live, slots, stride;
+} StrSlab;
+_Static_assert(sizeof(StrSlab) % 16 == 0, "slot alignment");
+static __thread StrSlab* str_partial[STR_SLAB_CLASSES];
+static int str_slab_on, str_views_on;
+
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+#define SLAB_POISON(p,n) __asan_poison_memory_region((p),(n))
+#define SLAB_RESTORE(p,n) __asan_unpoison_memory_region((p),(n))
+#else
+#define SLAB_POISON(p,n) ((void)0)
+#define SLAB_RESTORE(p,n) ((void)0)
+#endif
+
+static inline StrSlab* str_slab_of(PyAdamasRc* h) {
+    return (StrSlab*)((char*)h - h->young_idx);
+}
+
+/* Do not charge ASCII strings for an index pointer. Allocate the page
+   side table only on a real Unicode index request, never on release. */
+void** pa_str_slab_index(PyAdamasRc* h, int create) {
+    StrSlab* page = str_slab_of(h);
+    if (!page->indices && create) page->indices = calloc(page->slots, sizeof(void*));
+    if (!page->indices) return NULL;
+    return &page->indices[(h->young_idx - sizeof(*page)) / page->stride];
+}
+
+static inline void str_unlist(StrSlab** first, StrSlab* page) {
+    if (page->prev) page->prev->next = page->next;
+    else *first = page->next;
+    if (page->next) page->next->prev = page->prev;
+}
+
+static inline void str_discard_page(StrSlab* page) {
+    free(page->indices);
+    SLAB_RESTORE(page, STR_SLAB_BYTES);
+    free(page);
+}
+
+static inline __attribute__((always_inline)) PyAdamasRc* str_take_slot(unsigned c) {
+    StrSlab** first = &str_partial[c];
+    StrSlab* page = *first;
+    if (__builtin_expect(!page, 0)) {
+#if defined(__SANITIZE_ADDRESS__)
+        page = calloc(1, STR_SLAB_BYTES);
+#else
+        page = malloc(STR_SLAB_BYTES);
+#endif
+        if (!page) panic_c("out of memory");
+        unsigned stride = STR_SLOT_FIXED + 16 * (c+1);
+        *page = (StrSlab){.stride=stride, .slots=(STR_SLAB_BYTES-sizeof(*page))/stride};
+        SLAB_POISON(page+1, STR_SLAB_BYTES - sizeof(*page));
+        *first = page;
+    }
+    PyAdamasRc* h = page->recycled;
+    if (h) {
+        SLAB_RESTORE((char*)h - c*16, page->stride);
+        page->recycled = h->next;
+    } else {
+        unsigned off = sizeof(*page) + page->used++ * page->stride;
+        SLAB_RESTORE((char*)page + off, page->stride);
+        h = (PyAdamasRc*)((char*)page + off + 16*c);
+        h->young_idx = off + 16*c;
+        h->size = page->stride - sizeof(PyAdamasRc);
+        h->kind = PYADAMAS_RC_STR;
+    }
+    if (++page->live == page->slots) str_unlist(first, page);
+    return h;
+}
+
+static inline __attribute__((always_inline)) void str_return_slot(PyAdamasRc* h) {
+    StrSlab* page = str_slab_of(h);
+    unsigned c = (page->stride - STR_SLOT_FIXED)/16 - 1;
+    StrSlab** first = &str_partial[c];
+    if (__builtin_expect(page->live-- == page->slots, 0)) {
+        page->prev = NULL;
+        page->next = *first;
+        if (*first) (*first)->prev = page;
+        *first = page;
+    }
+    /* Drop empty pages immediately except the sole partially available page. */
+    if (__builtin_expect(!page->live && (page->prev || page->next), 0)) {
+        str_unlist(first, page);
+        str_discard_page(page);
+        return;
+    }
+    h->next = page->recycled;
+    page->recycled = h;
+    SLAB_POISON((char*)h - 16*c, page->stride);
+}
+
+static void str_slab_shutdown(void) {
+    for (unsigned i=0; i<STR_SLAB_CLASSES; ++i) {
+        StrSlab* page = str_partial[i];
+        if (page && !page->live) {
+            str_unlist(&str_partial[i], page);
+            str_discard_page(page);
+        }
+    }
+}
+
 /* Only the storage selected at construction owns an optional index. */
 static void str_cp_index_free(PyAdamasStr* s) {
-    void** slot = pa_str_index_slot(s);
+    void** slot = pa_str_index_slot(s, 0);
     if (slot && *slot) {
         free(*slot);
         *slot = NULL;
@@ -1065,6 +1179,14 @@ static void str_pool_put(PyAdamasRc* h) {
     /* Both index builders bypass byte-addressable strings. */
     PyAdamasStr* s = (PyAdamasStr*)(h + 1);
     if (s->pub != s->len) str_cp_index_free(s);
+    if (h->marked & PYADAMAS_STR_SPECIAL) {
+        if (!pa_str_is_view(h)) {
+            str_return_slot(h);
+            return;
+        }
+        PyAdamasStr* owner = *(PyAdamasStr**)(s + 1);
+        pa_rc_dec(owner);
+    }
     /* 调试版（canary/guard）不缓存：直接释放（canary 在这里校验）。 */
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
@@ -1140,12 +1262,27 @@ void pa_str_fast_mode_init(void) {
         const char* e = getenv("PYADAMAS_STR_ALLOC_FAST");
         if (e != NULL && e[0] == '0' && e[1] == '\0') pa_alloc_fast = 0;
     }
+    const char* slabs = getenv("PYADAMAS_STR_SLAB");
+    const char* views = getenv("PYADAMAS_STR_VIEWS");
+    const char* fast = getenv("PYADAMAS_STR_ALLOC_FAST");
+    int compact = gc_leaf_mode && !pa_heap_per_m_fast && !pa_rc_atomic_enabled &&
+                  !mstat_on && !diag_on && !rc_stats_on && (!fast || strcmp(fast,"0"));
+    str_slab_on = compact && (!slabs || strcmp(slabs,"0"));
+    str_views_on = compact && (!views || strcmp(views,"0"));
 #endif
 }
 
+/* A bounded first tier amortizes very short lifetimes without pinning
+   sparsely populated slabs in the ordinary free list. Once exhausted,
+   misses go to compact pages; only standalone blocks enter str_pool. */
+static __thread unsigned str_sso_budget = STR_POOL_MAX_SMALL;
 static inline PyAdamasStr* str_sso_alloc_fast(void) {
     PyAdamasRc* h = str_pool_get(STR_SSO_OBJ_SIZE);
     if (__builtin_expect(!h, 0)) {
+        if (str_slab_on) {
+            if (!str_sso_budget) return NULL;
+            str_sso_budget--;
+        }
         h = (PyAdamasRc*)PA_DBG_MALLOC(STR_SSO_OBJ_SIZE);
         if (!h) panic_c("out of memory");
         h->size = (uint32_t)STR_SSO_OBJ_SIZE;
@@ -3273,10 +3410,16 @@ void pa_rc_dec_slow(void* p) {
         PyAdamasRc* fh = (PyAdamasRc*)p - 1;
         /* kind 放最前：非串对象的 rc_dec_slow 只多付 3 条比较就回落。 */
         if (__builtin_expect(fh->kind == PYADAMAS_RC_STR && pa_str_sso_fast &&
-                                 fh->marked == PYADAMAS_RC_UNTRACKED &&
+                                 (fh->marked & ~PYADAMAS_STR_SPECIAL) == PYADAMAS_RC_UNTRACKED &&
                                  fh->rc == 1 && pa_gc_phase_fast == 0 &&
                                  !pa_rc_atomic_enabled && pa_weak_hook == NULL,
                              0)) {
+            if (fh->marked & PYADAMAS_STR_SPECIAL) {
+                /* Inline strings cannot own a view or a Unicode index. */
+                if (fh->size == sizeof(PyAdamasStr)) str_return_slot(fh);
+                else str_pool_put(fh);
+                return;
+            }
             if (__builtin_expect(fh->size == (uint32_t)STR_SSO_OBJ_SIZE, 1)) {
                 str_sso_free_fast(fh);
                 return;
@@ -3893,9 +4036,24 @@ static inline __attribute__((always_inline)) PyAdamasStr* str_allocate(int64_t l
     const int small = len <= STR_INLINE_MAX;
     PyAdamasStr* s;
     char* bytes;
-    if (small && leaf) {
-        s = str_sso_fast_ok() ? str_sso_alloc_fast() : NULL;
-        if (!s) s = (PyAdamasStr*)rc_alloc(sizeof(*s), NULL, NULL, PYADAMAS_RC_STR);
+    if (small && cap == len && str_sso_fast_ok() && (s = str_sso_alloc_fast())) {
+        bytes = ((PyAdamasRc*)s - 1)->str_inline;
+    } else if (str_slab_on && (uint64_t)cap < STR_SLAB_CLASSES*16 && cap >= len &&
+        !pa_rc_atomic_enabled && !__atomic_load_n(&gc_need_check, __ATOMIC_RELAXED)) {
+        unsigned c = (unsigned)cap >> 4;
+        PyAdamasRc* h = str_take_slot(c);
+        h->rc = 1;
+        h->pad = (uint16_t)pa_cur_m;
+        h->marked = PYADAMAS_STR_SPECIAL | (gc_untracked_leaves ? PYADAMAS_RC_UNTRACKED : PYADAMAS_RC_LEAF);
+        gc_untracked_seen = 1;
+        if (__builtin_expect(!rc_index_off, 0)) {
+            if (rc_index_readonly) rc_index_put_leaf(h);
+            else rc_index_put_hot(h);
+        }
+        s = (PyAdamasStr*)(h + 1);
+        bytes = (char*)h - c*16;
+    } else if (small && leaf) {
+        s = (PyAdamasStr*)rc_alloc(sizeof(*s), NULL, NULL, PYADAMAS_RC_STR);
         bytes = ((PyAdamasRc*)s - 1)->str_inline;
     } else {
         if (small || cap < len) cap = len;
@@ -3925,6 +4083,33 @@ PyAdamasStr* str_alloc_raw_cap(int64_t len, int64_t cap) {
     return str_allocate(len, cap);
 }
 
+/* A view owns a single, flat reference to a root string. The backing bytes
+   must end at a real NUL, and the retained allocation must be proportionate
+   to the slice. The view uses a normal leaf header with one owner word. */
+PyAdamasStr* pa_str_suffix_view(PyAdamasStr* src, int64_t off, int64_t count) {
+    int64_t n = src->len - off;
+    if (!str_views_on || pa_rc_atomic_enabled || off <= 0 || n < (int64_t)sizeof(PyAdamasStr)) return NULL;
+    PyAdamasRc* parent = (PyAdamasRc*)src - 1;
+    if (pa_str_is_view(parent)) {
+        src = *(PyAdamasStr**)(src + 1);
+        parent = (PyAdamasRc*)src - 1;
+    }
+    if (parent->rc != PYADAMAS_RC_IMMORTAL) {
+        if (parent->kind != PYADAMAS_RC_STR || !(parent->marked & (PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_LEAF))) return NULL;
+        /* Compare with the original allocation, not the previous view. */
+        if ((int64_t)parent->size - (int64_t)sizeof(*src) > 2*n || src->len > 2*n) return NULL;
+    }
+    if (src->data[src->len] != 0) return NULL;
+    pa_rc_inc(src);
+    PyAdamasStr* s = rc_alloc(STR_VIEW_SIZE, NULL, NULL, PYADAMAS_RC_STR);
+    PyAdamasRc* h = (PyAdamasRc*)s - 1;
+    h->marked |= PYADAMAS_STR_SPECIAL;
+    h->str_index = NULL;
+    *(PyAdamasStr**)(s + 1) = src;
+    *s = (PyAdamasStr){.pub=count, .len=n, .data=src->data + (src->len-n)};
+    return s;
+}
+
 /* B1（0.845）：`s = s + t` 的原地追加。slot 持有 a 的唯一引用时，在额外容量够用
    的情况下直接把 t 追加到 a 的 inline 字符区并返回同一对象；否则分配一个带
    增长余量的新串、拷贝、dec 旧值。总语义：**消费 slot 里旧值的引用**，把结果
@@ -3936,7 +4121,10 @@ void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b) {
         PyAdamasRc* h = (PyAdamasRc*)a - 1;
         if (h->rc == 1 && h->kind == PYADAMAS_RC_STR) {
             int64_t cap;
-            if (a->data == h->str_inline) cap = STR_INLINE_MAX;
+            if (pa_str_is_view(h)) cap = -1;
+            else if (h->marked & PYADAMAS_STR_SPECIAL)
+                cap = (int64_t)h->size + PYADAMAS_RC_HDR - STR_SLOT_FIXED - 1;
+            else if (a->data == h->str_inline) cap = STR_INLINE_MAX;
             else if (a->data == (const char*)(a + 1)) cap = h->size - (int64_t)sizeof(*a) - 1;
             else if (a->data == (const char*)(a + 1) + sizeof(void*))
                 cap = h->size - (int64_t)sizeof(*a) - (int64_t)sizeof(void*) - 1;
@@ -5637,6 +5825,8 @@ void pa_gc_shutdown(void) {
         }
         str_pool_count[i] = 0;
     }
+    str_slab_shutdown();
+    str_sso_budget = STR_POOL_MAX_SMALL;
     pa_gen_release_report();
     while (list_pool) {
         PyAdamasRc* h = list_pool;

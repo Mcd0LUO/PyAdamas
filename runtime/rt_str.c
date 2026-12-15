@@ -615,7 +615,7 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
        基线的懒表只在 <=64KB 串上单次分配，本次改动才把可写范围扩大到
        任意长串，所以并发下新增的这层保护是必要的 fail-closed。 */
     if (__builtin_expect(pa_rc_atomic_enabled != 0, 0)) return NULL;
-    void** slot = pa_str_index_slot(s);
+    void** slot = pa_str_index_slot(s, 1);
     if (!slot) return NULL;
     StrCpIndex* ix = *slot;
     if (!ix) {

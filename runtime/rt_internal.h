@@ -572,13 +572,24 @@ _Static_assert(sizeof(PyAdamasStr) == 32 && offsetof(PyAdamasStr, pub) == 0 &&
                offsetof(PyAdamasStr, len) == 8 && offsetof(PyAdamasStr, chash) == 16 &&
                offsetof(PyAdamasStr, data) == 24, "string payload ABI");
 
-/* Long strings keep the optional index in the unused links (leaf) or
-   a dedicated word before the bytes (tracked). Test storage, not len:
-   transforms can shorten a string after reserving a larger buffer. */
-static inline void** pa_str_index_slot(PyAdamasStr* s) {
+/* Bit 0x40 is kind-specific: inline tuple on LIST, compact leaf or view
+   on STR. A view has one extra owner word; slab strides are multiples of 16. */
+#define PYADAMAS_STR_SPECIAL 64
+#define STR_VIEW_SIZE (sizeof(PyAdamasStr) + sizeof(PyAdamasStr*))
+static inline int pa_str_is_view(const PyAdamasRc* h) {
+    return (h->marked & PYADAMAS_STR_SPECIAL) && h->size == STR_VIEW_SIZE;
+}
+void** pa_str_slab_index(PyAdamasRc* h, int create);
+PyAdamasStr* pa_str_suffix_view(PyAdamasStr* src, int64_t off, int64_t count);
+
+static inline void** pa_str_index_slot(PyAdamasStr* s, int create) {
     PyAdamasRc* h = (PyAdamasRc*)s - 1;
-    if (h->size <= sizeof(*s) + PYADAMAS_STR_INLINE_MAX + 1 ||
-        h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return NULL;
+    if (h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return NULL;
+    if (h->marked & PYADAMAS_STR_SPECIAL) {
+        if (pa_str_is_view(h)) return &h->str_index;
+        return h->size == sizeof(*s) ? NULL : pa_str_slab_index(h, create);
+    }
+    if (h->size <= sizeof(*s) + PYADAMAS_STR_INLINE_MAX + 1) return NULL;
     if (h->marked & (PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_LEAF)) return &h->str_index;
     return (void**)(s + 1);
 }

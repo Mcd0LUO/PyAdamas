@@ -114,6 +114,10 @@ PyAdamasStr* pa_str_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64_t
     int64_t blo = str_cp_to_byte(src, lo);
     if (st == 1) {
         int64_t bhi = str_cp_to_byte(src, hi);
+        if (bhi == src->len) {
+            PyAdamasStr* view = pa_str_suffix_view(src, blo, count);
+            if (view) return view;
+        }
         PyAdamasStr* out = str_alloc_raw(bhi - blo);
         memcpy((char*)out->data, src->data + blo, (size_t)(bhi - blo));
         return str_seal_n(out, count);
@@ -149,6 +153,10 @@ PyAdamasStr* pa_bytes_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64
     if (st == 1 && lo == 0 && hi == src->len) {
         pa_rc_inc(src);
         return src;
+    }
+    if (st == 1 && hi == src->len) {
+        PyAdamasStr* view = pa_str_suffix_view(src, lo, count);
+        if (view) return view;
     }
     PyAdamasStr* out = str_alloc_raw(count);
     if (st == 1) {
@@ -444,4 +452,3 @@ PyAdamasStr* pa_range_repr(PyAdamasRange* r) {
                      (long long)r->stop, (long long)r->step);
     return str_new(buf, (int64_t)n);
 }
-
