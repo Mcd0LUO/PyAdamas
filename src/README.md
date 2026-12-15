@@ -27,6 +27,8 @@
 
 共享整数投影、循环地址及等价分支的适用边界见 [R115 泛化审计](../docs/arch/222-r115-generalization-audit.md)。
 
+聚合循环的共同约束、对象接收者提交和数值顺序见 [R116](../docs/arch/223-r116-shared-folds.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

@@ -935,9 +935,7 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 0
     if try_ascii_append(st, m, f, b) == 1:
         return 1
-    if dv_try_list_sum(st, m, f, b, bi) == 1:
-        return 1
-    if try_ordered_reduction(st, m, f, b, bi) == 1:
+    if fold_try(st, m, f, b, bi) == 1:
         return 1
     if try_scaled_stream(st, m, f, b, bi) == 1:
         return 1
