@@ -28,7 +28,9 @@
 OPT_STATS: list[int] = [0, 0, 0, 0]
 
 # 门控："" = 关；"fold" = 开。由 pa_compiler.main 的 --opt= 选项写入。
-OPT_CFG: list[str] = ["", "0", "0", "0"]  # [pass 名, --opt-report, --opt-strict, --opt-level]
+# Backend O2 is independent of --opt=pipe and --lower-opt. Snapshot both
+# when constructing the build request, never from the emitter.
+OPT_CFG: list[str] = ["", "0", "0", "0", "0"]  # passes, report, strict, lower level, target O2
 
 # C++ bin_is_safe_float 的文本面（fold 与 DCE 共用；int 安全集合用 ir_model 的
 # IR_BIN_INT_OPS = add/sub/mul/and/or/xor）。

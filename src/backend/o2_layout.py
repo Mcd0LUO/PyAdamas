@@ -647,7 +647,7 @@ def o2_layout_plan(m: Module, f: Func) -> None:
     f.layout_hot_body = []
     f.layout_backedge = []
     f.layout_raw_lh = []
-    if ASM_OPT2[0] != 1:
+    if m.plan.opt2 != 1:
         return
     if n < 3 or n > LAYOUT_MAX_BLOCKS:
         return

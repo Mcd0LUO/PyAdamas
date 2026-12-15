@@ -572,9 +572,9 @@ def pc_try_parse(src: str, jobs: int) -> Node:
         pa_jobs.release(handle)
     return root
 
-def pc_parse_source(src: str) -> Node:
+def pc_parse_source(src: str, ctx: ModuleContext) -> Node:
     if cli_env("PYADAMAS_PARALLEL_PARSE") == "1" and len(src) >= 32768:
-        jobs: int = pc_requested_workers(0)
+        jobs: int = pc_requested_workers(ctx, 0)
         if jobs > 1:
             tree: Node = pc_try_parse(src, jobs)
             if tree.head == "Module":
@@ -594,6 +594,8 @@ class BuildContext:
         self.report: int = 1 if OPT_CFG[1] == "1" else 0
         self.strict: int = 1 if OPT_CFG[2] == "1" else 0
         self.level: str = OPT_CFG[3]
+        self.opt2: int = 1 if OPT_CFG[4] == "1" else 0
+        self.link_closure: int = 0
         self.handoff: int = 0 if os.getenv("PYADAMAS_IR_HANDOFF") == "0" else 1
         self.emit_ir: int = 1 if os.getenv("CANON_IR_TEXT") == "1" else 0
 
@@ -608,23 +610,17 @@ PC_OPTIMIZED: int = 2
 class ModuleContext:
     def __init__(self, build: BuildContext, name: str) -> None:
         self.build: BuildContext = build
-        self.name: str = name
+        self.identity: ModuleIdentity = ModuleIdentity(name)
         self.language_gaps: int = 0
         self.transfer: int = PC_TEXT
         self.optimized: list[IRModule] = []
         self.origins: list[list[int]] = []
-
-
-def pc_begin_file(ctx: ModuleContext) -> None:
-    if ctx.name == "":
-        mod_mode_set("__main__", 1)
-    else:
-        mod_mode_set(ctx.name, 0)
+        self.inlined: list[InlineFacts] = []
 
 
 def pc_select_transfer(ctx: ModuleContext, facts: LoweringFacts) -> None:
     ctx.language_gaps = facts.language_gaps
-    if ctx.name == "":
+    if ctx.identity.entry == 1:
         ctx.build.tags = facts.type_tags
     if PC_IRFAST_ON == 1 and ctx.build.handoff == 1:
         if ctx.build.passes == "":

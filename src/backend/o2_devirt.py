@@ -258,7 +258,7 @@ def dv_emit_leaf(st: EmitState, f: Func, ins: Inst, cands: list[list[int]],
             tfn.append(fn2)
             tlab.append(lab)
             tused.append(0)
-            emit2(st, "leaq", entry_ref(fn2) + "(%rip)", "%r10")
+            emit2(st, "leaq", entry_ref(f.plan, fn2) + "(%rip)", "%r10")
             emit1(st, "cmpq", "%r10, %r11")
             emit1(st, "je", lab)
         k += 1
@@ -342,7 +342,7 @@ def dv_emit_direct(st: EmitState, m: Module, f: Func, ins: Inst, base: int,
             tfn.append(fn2)
             tlab.append(lab)
             tused.append(0)
-            emit2(st, "leaq", entry_ref(fn2) + "(%rip)", "%r10")
+            emit2(st, "leaq", entry_ref(m.plan, fn2) + "(%rip)", "%r10")
             emit1(st, "cmpq", "%r10, %r11")
             emit1(st, "je", lab)
         k += 1
@@ -369,7 +369,7 @@ def dv_emit_direct(st: EmitState, m: Module, f: Func, ins: Inst, base: int,
 def o2_try_guarded_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> int:
     # stage0 backend/vcall_inline.cpp gen_guarded_vcall 的入口判据 + 路径选择。
     # 返回 1 = 已整条发射（含慢路径），0 = 调用方发原 gen_vcall。
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         return 0
     if ins.ival < 0:
         return 0

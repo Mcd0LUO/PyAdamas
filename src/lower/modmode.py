@@ -15,7 +15,7 @@
 
 def mod_lang_gaps_enable(m: IrMod, f: IrFn) -> None:
     # stage0 lower.cpp：`if (opts_.lang_gaps && opts_.is_entry) call_void(LangGapsEnable)`。
-    if mod_is_entry() == 1 and lg_on() == 1:
+    if m.identity.entry == 1 and lg_on() == 1:
         e_call_rt_void(m, f, "pa_lang_gaps_enable", [])
 
 
@@ -26,7 +26,7 @@ def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
         # 模块 const.none —— 多建一个 vreg 会让模块 .s 与 stage0 出现编号差）。
         # 只发一个常量 vreg（if/else 两个分支都求值会多建 vreg，IR 与 stage0 差号）。
         retv: int = 0
-        if mod_is_entry() == 1:
+        if m.identity.entry == 1:
             retv = e_const_int(m, f0, 0)
         else:
             retv = e_const_none(m, f0)
@@ -35,7 +35,7 @@ def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
             f0.fn_mark_used = 1
         record_early_site(m, f0)
         release_heap_slots(m, f0)
-        if mod_is_entry() == 1:
+        if m.identity.entry == 1:
             # 入口独有：vthread drain / 全局释放 / GC/RC shutdown（模块初始化后
             # 进程要继续，绝不能做这几步 —— 做了就是「导入即销毁全局」）。
             e_call_rt_void(m, f0, "pa_vt_shutdown", [])
@@ -54,9 +54,5 @@ def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
         f0.blocks[0].insts.insert(0, r1)
 
 
-def mod_is_toplevel_label(lbl: str) -> int:
-    # 模块顶层作用域判定（替代写死的 f.label == "__pa_main"）：入口 __pa_main、
-    # 被导入模块 __pa_init。函数体内的 import/from-import 走局部绑定路径。
-    if lbl == mod_entry_fn_name():
-        return 1
-    return 0
+def mod_is_toplevel_label(m: IrMod, lbl: str) -> int:
+    return 1 if lbl == m.identity.label else 0

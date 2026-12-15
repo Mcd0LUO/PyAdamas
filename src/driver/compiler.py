@@ -1019,10 +1019,9 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
 
 
 def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool) -> int:
-    pc_begin_file(ctx)
     t0: float = time.perf_counter()
     src: str = read_source(srcpath)
-    mod: Node = pc_parse_source(src)
+    mod: Node = pc_parse_source(src, ctx)
     # R64：与 stage0 同序做语法层脱糖（AST -> AST：lambda/genexp/推导式/装饰器/
     # map-filter/slice/big 折叠；desugar 组已并入 manifest 的 compiler 拼接）。
     desugar_module(mod, 0)  # R64：只做语法级脱糖；dataclass 归 lower 的类语义
@@ -1078,7 +1077,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     build_class_meta(m, s)
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
-    jobs: int = pc_worker_count(m, lowered.facts)
+    jobs: int = pc_worker_count(ctx, m, lowered.facts)
     if src.find(chr(1)) >= 0:
         jobs = 1
     if ctx.transfer == PC_LOWERED:

@@ -123,7 +123,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     slot: int = ci.lk_slots[mi]
     fidx: int = -1
     # 导入模块允许外部继承。只有显式基类调用或入口内的封闭类可直调。
-    if (direct == 1 or (mod_is_entry() == 1 and cls_sealed(ci) == 1)) and slot >= 0 and slot < len(ci.vtable):
+    if (direct == 1 or (m.identity.entry == 1 and cls_sealed(ci) == 1)) and slot >= 0 and slot < len(ci.vtable):
         fidx = ci.vtable[slot]
     if direct == 1 and fidx < 0:
         unsup("unresolved unbound method: " + attr)

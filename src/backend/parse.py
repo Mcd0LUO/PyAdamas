@@ -892,7 +892,7 @@ def parse_ir(path: str) -> Module:
     globals_tys: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
-    target: TargetTypes = TargetTypes()
+    target: OutputPlan = OutputPlan()
     funcs: list[Func] = []
     cls_names: list[str] = []
     cls_nfields: list[int] = []
@@ -1084,7 +1084,7 @@ def parse_ir(path: str) -> Module:
             funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks, target))
             continue
         i += 1
-    target.local = cls_names
+    target.types.local = cls_names
     m: Module = Module(globals_, strings, pubs, funcs, target)
     m.global_tys = globals_tys
     m.cls_nfields = cls_nfields

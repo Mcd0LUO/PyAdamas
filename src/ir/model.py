@@ -165,6 +165,7 @@ class IRFunc:
         self.slot_tys: list[str] = slot_tys
         self.blocks: list[IRBlock] = blocks
         self.frame: FrameFacts = FrameFacts()
+        self.inlined: InlineFacts = InlineFacts()
         # R57/R61：lower 进程内交接（-1/0 = 未知，退文本口径）；见 ir_optmeta.py。
         self.vreg_size: int = 0
         self.handler_flag: int = -1

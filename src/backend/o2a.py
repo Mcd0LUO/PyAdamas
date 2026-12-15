@@ -91,101 +91,10 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, "\tcall pa_rc_inc_slow")
     emit(st, ".Lincdone_" + asm_number(st, done, 0) + ":")
 
-ASM_OPT2: list[int] = [0]
-
-# R67 M4：inline 追加槽的 owned/unknown 标记交接池（C++ opt/inline.cpp inline_at
-# 把 callee.slot_owned/slot_unknown 随槽拷进调用方；IR 文本不可见）。由
-# opt_inline.opt_pass_inline 在每模块初始化时 reset、inl_at 映射槽时逐槽 add；
-# asm_o2.o2_frame_owned_overrides 尾接读回（行下标 i = 基础槽数 + i）。
-INL_EXT_OWNED: list[list[int]] = []
-INL_EXT_UNK: list[list[int]] = []
-
-
-def inl_ext_reset(nf: int) -> None:
-    while len(INL_EXT_OWNED) > 0:
-        INL_EXT_OWNED.pop()
-    while len(INL_EXT_UNK) > 0:
-        INL_EXT_UNK.pop()
-    i: int = 0
-    while i < nf:
-        INL_EXT_OWNED.append([])
-        INL_EXT_UNK.append([])
-        i += 1
-
-
-def inl_ext_add(fi: int, ow: int, uk: int) -> None:
-    INL_EXT_OWNED[fi].append(ow)
-    INL_EXT_UNK[fi].append(uk)
-
-
-def inl_ext_owned(fi: int) -> list[int]:
-    out: list[int] = []
-    if fi < 0 or fi >= len(INL_EXT_OWNED):
-        return out
-    i: int = 0
-    while i < len(INL_EXT_OWNED[fi]):
-        out.append(INL_EXT_OWNED[fi][i])
-        i += 1
-    return out
-
-
-def inl_ext_unk(fi: int) -> list[int]:
-    out: list[int] = []
-    if fi < 0 or fi >= len(INL_EXT_UNK):
-        return out
-    i: int = 0
-    while i < len(INL_EXT_UNK[fi]):
-        out.append(INL_EXT_UNK[fi][i])
-        i += 1
-    return out
-
-
-# ── R68 M4：帧记录 scan 清单 / 临时区扫描位图的进程内元数据交接 ──────────────
-# stage0 build_frame_scan_info 用 fn.slot_unknown（scan 清单）与 fn.vreg_ty
-# （maybe_pointer → scan_mask）两个 IR dump 不可见的进程状态。lower 侧由
-# lower_meta_pools_fill 交出基础槽/基础 vreg 的位（见 lower_base_a）；inline 追加
-# 的 vreg 按 C++ inline.cpp inline_at「拷贝 callee.vreg_ty」的口径逐 vreg 登记
-#（稀疏对，vreg 号绝对编号，-O0 零调用）。
-INL_VMP_V: list[list[int]] = []
-INL_VMP_F: list[list[int]] = []
-
-
-def inl_vmp_reset(nf: int) -> None:
-    while len(INL_VMP_V) > 0:
-        INL_VMP_V.pop()
-    while len(INL_VMP_F) > 0:
-        INL_VMP_F.pop()
-    inl_nn_reset(nf)
-    i: int = 0
-    while i < nf:
-        INL_VMP_V.append([])
-        INL_VMP_F.append([])
-        i += 1
-
-
-def inl_vmp_add(fi: int, v: int, fl: int) -> None:
-    INL_VMP_V[fi].append(v)
-    INL_VMP_F[fi].append(fl)
-
-
-def inl_vmp_callee_flag(fi: int, v: int, frame: FrameFacts) -> int:
-    # C++ inline_at 拷贝的 callee.vreg_ty[v] 的 maybe-pointer 位：基础 vreg 取
-    # lower 交出的池；inline 期追加的 vreg 取本表（晚于池的绝对编号）。
-    if fi >= 0 and fi < len(INL_VMP_V):
-        i: int = 0
-        while i < len(INL_VMP_V[fi]):
-            if INL_VMP_V[fi][i] == v:
-                return INL_VMP_F[fi][i]
-            i += 1
-    if v >= 0 and v < len(frame.maybe_ptr):
-        return frame.maybe_ptr[v]
-    return 0
-
-
 def o2_frame_unknown_overrides(f: Func) -> list[int]:
     # -O2 帧记录 scan 清单的精确 slot_unknown 池（-O0 返回空 → 文本启发式，契约不变）。
     out: list[int] = []
-    if ASM_OPT2[0] != 1 or f is None:
+    if f is None or f.plan.opt2 != 1:
         return out
     ov: list[int] = f.frame.unknown
     n: int = len(ov)
@@ -195,7 +104,7 @@ def o2_frame_unknown_overrides(f: Func) -> list[int]:
     while i < n:
         out.append(ov[i])
         i += 1
-    eo: list[int] = inl_ext_unk(f.idx)
+    eo: list[int] = f.inlined.unknown
     i = 0
     while i < len(eo):
         out.append(eo[i])
@@ -265,7 +174,7 @@ def o2_mask_set(f: Func, mask: list[int], v: int, nbits: int) -> int:
 def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
     # -O2 临时区扫描位图：补 lower 交出的基础 vreg maybe-pointer 位（含定义指令
     # 已被删掉的幽灵 vreg）与 inline 追加 vreg 的位（IR 文本不可见）。-O0 零调用。
-    if ASM_OPT2[0] != 1:
+    if f.plan.opt2 != 1:
         return nbits
     flags: list[int] = f.frame.maybe_ptr
     n: int = len(flags)
@@ -276,42 +185,35 @@ def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
         if flags[v] == 1:
             nbits = o2_mask_set(f, mask, v, nbits)
         v += 1
-    if f.idx >= 0 and f.idx < len(INL_VMP_V):
-        i: int = 0
-        while i < len(INL_VMP_V[f.idx]):
-            vv: int = INL_VMP_V[f.idx][i]
-            if INL_VMP_F[f.idx][i] == 1 and vv >= n and vv < f.nv:
-                nbits = o2_mask_set(f, mask, vv, nbits)
-            i += 1
+    for i in range(len(f.inlined.vregs)):
+        vv: int = f.inlined.vregs[i]
+        if f.inlined.maybe_ptr[i] == 1 and vv >= n and vv < f.nv:
+            nbits = o2_mask_set(f, mask, vv, nbits)
     return nbits
 
-def opt2_on() -> int:
-    return ASM_OPT2[0]
-
-
-def entry_ref(fi: int) -> str:
+def entry_ref(plan: OutputPlan, fi: int) -> str:
     # stage0 backend/core.h entry_ref：INLINE_OPT（-O2 默认开）下函数入口引用
     # 统一改用 .LfNe 别名标签（对齐入口，P0 对齐入口别名）。
-    if ASM_OPT2[0] == 1:
+    if plan.opt2 == 1:
         return ".Lf" + str(fi) + "e"
     return ".Lf" + str(fi)
 
 
-def next_block_is(f: Func, tgt: int) -> int:
+def next_block_is(st: EmitState, f: Func, tgt: int) -> int:
     # stage0 backend/core.h layout_next_is：tgt 是否就是当前块在发射顺序里的下一块。
     # R62 M4：layout_next 由 asm_o2_layout.o2_layout_plan 填入（未重排 = 恒等 b+1）。
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if tgt < 0 or tgt >= len(f.blocks):
         return 0
     nxt: list[int] = f.layout_next
     if len(nxt) == len(f.blocks):
-        cur: int = EMIT_BLK[0]
+        cur: int = st.cur_block
         if cur >= 0 and cur < len(nxt):
             if nxt[cur] == tgt:
                 return 1
         return 0
-    if EMIT_BLK[0] + 1 == tgt:
+    if st.cur_block + 1 == tgt:
         return 1
     return 0
 
@@ -319,11 +221,11 @@ def next_block_is(f: Func, tgt: int) -> int:
 
 def o2_emit_cmp_branch_int(st: EmitState, f: Func, br: Inst, is_u64: int, ival: int) -> None:
     # stage0 -O2 落点省跳（backend/fuse.cpp gen_cmp_branch 末段）。
-    if next_block_is(f, br.tgt) == 1:
+    if next_block_is(st, f, br.tgt) == 1:
         emit1(st, CMP_INV_U[ival] if is_u64 == 1 else CMP_INV[ival], block_label(f.idx, br.tgt2))
         return
     emit1(st, CMP_JCC_U[ival] if is_u64 == 1 else CMP_JCC[ival], block_label(f.idx, br.tgt))
-    if next_block_is(f, br.tgt2) == 0:
+    if next_block_is(st, f, br.tgt2) == 0:
         emit1(st, "jmp", block_label(f.idx, br.tgt2))
 
 
@@ -331,10 +233,10 @@ def o2_emit_cmp_branch_fp_tail(st: EmitState, f: Func, br: Inst, kind: int,
                                jcc: str, inv: str, ordered: int) -> None:
     # stage0 -O2 落点省跳（backend/fuse.cpp gen_cmp_branch_fp）。
     if kind == 5:
-        if next_block_is(f, br.tgt) == 1:
+        if next_block_is(st, f, br.tgt) == 1:
             emit1(st, "jp", block_label(f.idx, br.tgt))
             emit1(st, "je", block_label(f.idx, br.tgt2))
-        elif next_block_is(f, br.tgt2) == 1:
+        elif next_block_is(st, f, br.tgt2) == 1:
             emit1(st, "jp", block_label(f.idx, br.tgt))
             emit1(st, "jne", block_label(f.idx, br.tgt))
         else:
@@ -342,12 +244,12 @@ def o2_emit_cmp_branch_fp_tail(st: EmitState, f: Func, br: Inst, kind: int,
             emit1(st, "jne", block_label(f.idx, br.tgt))
             emit1(st, "jmp", block_label(f.idx, br.tgt2))
         return
-    if next_block_is(f, br.tgt) == 1:
+    if next_block_is(st, f, br.tgt) == 1:
         if ordered == 1:
             emit1(st, "jp", block_label(f.idx, br.tgt2))
         emit1(st, inv, block_label(f.idx, br.tgt2))
         return
-    if next_block_is(f, br.tgt2) == 1:
+    if next_block_is(st, f, br.tgt2) == 1:
         if ordered == 1:
             emit1(st, "jp", block_label(f.idx, br.tgt2))
         emit1(st, jcc, block_label(f.idx, br.tgt))
@@ -362,13 +264,13 @@ def o2_emit_str_slow_branch(st: EmitState, f: Func, br: Inst, eq: int) -> None:
     # stage0 -O2 慢路落点省跳（backend/ops_cmp.cpp gen_cmp_strconst_branch）。
     tgt_t: str = block_label(f.idx, br.tgt)
     tgt_f: str = block_label(f.idx, br.tgt2)
-    if next_block_is(f, br.tgt) == 1:
+    if next_block_is(st, f, br.tgt) == 1:
         if eq == 1:
             emit1(st, "je", tgt_f)
         else:
             emit1(st, "jne", tgt_f)
         return
-    if next_block_is(f, br.tgt2) == 1:
+    if next_block_is(st, f, br.tgt2) == 1:
         if eq == 1:
             emit1(st, "jne", tgt_t)
         else:
@@ -381,9 +283,9 @@ def o2_emit_str_slow_branch(st: EmitState, f: Func, br: Inst, eq: int) -> None:
     emit1(st, "jmp", tgt_f)
 
 
-def o2_fp_bin_inplace(st: EmitState, d: str, sa: str, sb: str, mn: str) -> int:
+def o2_fp_bin_inplace(st: EmitState, f: Func, d: str, sa: str, sb: str, mn: str) -> int:
     # stage0 -O2 浮点就地算（backend/ops.cpp gen_bin_fp 的 opt_ >= 1 快路径）。
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if len(d) <= 4 or d[0:4] != "%xmm":
         return 0
@@ -403,7 +305,7 @@ def o2_fp_bin_inplace(st: EmitState, d: str, sa: str, sb: str, mn: str) -> int:
 # jge（n >= K 返回）。返回 [ok, body_bi, fast_label, arg_reg, K, jcc]。
 def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
     no: list[object] = [0]
-    if ASM_OPT2[0] != 1 or f.is_gen == 1 or f.rec_words != 0:
+    if m.plan.opt2 != 1 or f.is_gen == 1 or f.rec_words != 0:
         return no
     if m.tags_on == 1 or m.types.tagged == 1:
         return no

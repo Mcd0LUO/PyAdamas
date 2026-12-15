@@ -888,7 +888,7 @@ def cov_precheck_module(mod: Node) -> None:
 # ── 入口 ───────────────────────────────────────────────────────────
 def lower_module_ir(mod: Node, srcpath: str) -> str:
     links: list[str] = []
-    (m, env, f0) = lower_prepare_module(mod, srcpath, 0, links)
+    (m, env, f0) = lower_prepare_module(mod, srcpath, 0, links, ModuleIdentity(""))
     lower_finish_module(m, env, f0, mod.kids)
     # Only the standalone lowering API exposes the historical big pool.
     BIG_POOL.clear()
@@ -899,7 +899,7 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     LOWER_IRMOD_POOL.append(m)
     return dump_ir(m)
 
-def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list[str]) -> tuple[IrMod, Env, IrFn]:
+def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list[str], identity: ModuleIdentity) -> tuple[IrMod, Env, IrFn]:
     # Constructor sites belong to this module only. A cold import may have
     # left a pending site; the next module can reuse the same function IDs.
     LEAK_BLOCKS.clear()
@@ -912,7 +912,7 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     # R58 T-COV strict：stage0 typecheck 期拒绝的语义错误在 canonical 路径
     # （无 typecheck 段）会静默降级；lower 前按 stage0 口径 fail-closed。
     cov_precheck_module(mod)
-    m: IrMod = IrMod(srcpath)
+    m: IrMod = IrMod(srcpath, identity)
     body: list[Node] = mod.kids
     # R59 m4-parity：lang_gaps 触发判定必须在 prescan（dc_expand 消解 dataclasses
     # import）与 mod_scan（绑定全局）之前。
@@ -971,7 +971,7 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     # typecheck 在全量 lower 之前把槽定稿）。
     aug_prescan_module(m, body)
     # R73 模块模式：入口 __pa_main(int) / 被导入模块 __pa_init(None)（mod_* 助手）。
-    f0: IrFn = IrFn(0, mod_entry_fn_name(), mod_entry_ret_ty())
+    f0: IrFn = IrFn(0, m.identity.label, m.identity.return_type)
     m.funcs.append(f0)
     fn_new_block(f0, "entry")
     fn_switch(f0, 0)
@@ -980,7 +980,7 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     # 早于 __name__/__file__ 与任何用户代码/import；非入口模块不发）。
     mod_lang_gaps_enable(m, f0)
     gi_name: int = gadd(m, "__name__", IR_STR)
-    store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, mod_runtime_name())))
+    store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, m.identity.runtime_name)))
     gi_file: int = gadd(m, "__file__", IR_STR)
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
     return (m, env, f0)

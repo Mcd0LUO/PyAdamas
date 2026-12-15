@@ -236,7 +236,7 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> int:
         kind: int = PY_FROM_KIND[r]
         mem: str = PY_FROM_MEM[r]
         ty: str = PY_FROM_TY[r]
-        if mod_is_toplevel_label(f.label) == 0:
+        if mod_is_toplevel_label(m, f.label) == 0:
             # R88：模块**类**的 from-import 绑定是**编译期别名**（无 IR）：
             # stage0 把 mod->classes 的成员登记进 imported_classes_[bind]，
             # 调用点按「构造」降级（construct_imported），不是实例 __call__。

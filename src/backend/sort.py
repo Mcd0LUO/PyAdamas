@@ -603,10 +603,7 @@ def mark_env_funcs(m: Module) -> None:
 #
 # 段行数硬限：asm_emit.py 已满 1200、asm_analysis.py 只剩 18 行，故新助手落在
 # asm_sort.py 段（原有 tag 助手同处）；gen_call_rt 只加 3 行特判。
-# EMIT_BLK = emit_block 的当前块号（st.cur_pos 是块内指令下标）。
-
-# 当前发射块号（emit_block 每块开头写一次）。
-EMIT_BLK: list[int] = [0]
+# st.cur_block and st.cur_pos belong to the same emission stream.
 
 
 def slot_home_mop(f: Func, s: int) -> str:
@@ -806,7 +803,7 @@ def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # 两个结果：found 在 %rax（bool，落 dst）；值由运行时写进 idx 指定的帧槽
     # （借用、无 RC），槽地址 leaq 作第三实参。strdict 快入口判据与 stage0 同
     # （inline_strdict_ && strdict_fast_shape(ty_of(args[0]))）。
-    sidx: int = dict_tryget_slot(f, EMIT_BLK[0], st.cur_pos)
+    sidx: int = dict_tryget_slot(f, st.cur_block, st.cur_pos)
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
     emit2(st, "leaq", slot_home_mop(f, sidx), ARG_REGS[2])
@@ -894,13 +891,13 @@ def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
     ptw: int = call_ptag_words_direct(m, ins)
     if m.types.tagged == 1:
         emit_ptag_call_pre(st, ptw, base)
-        emit1(st, "call", entry_ref(ins.func))
+        emit1(st, "call", entry_ref(m.plan, ins.func))
         emit_ptag_call_post(st)
     elif ptw > 0:
         emit2(st, "leaq", str(base) + "(%rsp)", "%r11")
         emit1(st, "call", ".Lf" + str(ins.func) + "$pt")
     else:
-        emit1(st, "call", entry_ref(ins.func))
+        emit1(st, "call", entry_ref(m.plan, ins.func))
 
 
 def emit_call_dst_tag_direct(st: EmitState, m: Module, f: Func, ins: Inst,

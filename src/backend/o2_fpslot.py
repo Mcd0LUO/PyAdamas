@@ -30,7 +30,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     # -O2 浮点命名槽提升 + 调用点 spill/reload 掩码；-O0 零成本（直接返回）。
     f.fp_slots = []
     f.fp_masks = []
-    if ASM_OPT2[0] != 1:
+    if m.plan.opt2 != 1:
         return
     if f.is_gen == 1:
         return
@@ -94,7 +94,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     hot_s: list[int] = []
     hot_r: list[int] = []
     lin: int = 0
-    if f.is_gen == 0 and ra2_linear_on() == 1:
+    if f.is_gen == 0 and f.plan.linear_ra == 1:
         lin = 1
     if lin == 1:
         hot_s = ra2_fp_slots(m, f, addr_taken, hz)

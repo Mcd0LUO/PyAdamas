@@ -249,13 +249,13 @@ def gen_index_set_o2_fp(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -
 # gen_index_get / gen_index_set 定义在后面的 asm_func.py 段（前向引用；拼接后
 # 同一模块，canonical -O0 路径逐字节不变）。
 def gen_index_get_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
-    if opt2_on() == 1:
+    if f.plan.opt2 == 1:
         gen_index_get_o2(st, f, ins)
     else:
         gen_index_get(st, f, ins)
 
 def gen_index_set_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
-    if opt2_on() == 1:
+    if f.plan.opt2 == 1:
         gen_index_set_o2(st, f, ins)
     else:
         gen_index_set(st, f, ins)
@@ -268,7 +268,7 @@ def gen_index_set_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
 # 紧邻的 pa_ord），另要求本函数无浮点提升槽（调用点 spill 掩码按指令位置
 # 算，跨两条合并会错位）。标签个数/顺序与 stage0 一致（slow, done）。
 def o2_ord_fuse(st: EmitState, f: Func, b: Block, i: int) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if len(f.fp_slots) > 0:
         return 0

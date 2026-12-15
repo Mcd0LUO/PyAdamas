@@ -12,55 +12,15 @@
 # 在「内联/折叠把 call 改写成非负 const.int」等形态上过度打标，div-const 判据就走
 # mulhi 无符号快路径而 stage0 走有符号路径（M4 calls_div_args）。
 # 交接：本函数的 frame.nonnegative 保存基础 vreg 非负位；inline 追加
-# vreg 走本文件的 INL_NN 稀疏表；asm 侧 -O2 覆盖文本重算值，-O0 不消费（契约产物
+# vreg 走函数自己的 inlined 稀疏表；asm 侧 -O2 覆盖文本重算值，-O0 不消费（契约产物
 # 逐字节不变）。for-range 窗口位区间由本文件按确定性形状还原（R66 既有），-O2 时
 # 仅作「升级位」（池=0 时保留窗口派生的 1），不覆盖池的降级。
 
 
-# inline 追加 vreg 的 nn 稀疏表（与 asm_o2a 的 INL_VMP_V/INL_VMP_F 同型；
-# 每 (vreg, flag) 对，vreg 号为绝对编号）。由 opt_inline 在 vmap 建立时登记、
-# asm 侧 o2_nn_apply 按 f.idx 取用；inl_vmp_reset 顺带重置（同一生命期）。
-INL_NN_V: list[list[int]] = []
-INL_NN_F: list[list[int]] = []
-
-
-def inl_nn_reset(nf: int) -> None:
-    while len(INL_NN_V) > 0:
-        INL_NN_V.pop()
-    while len(INL_NN_F) > 0:
-        INL_NN_F.pop()
-    i: int = 0
-    while i < nf:
-        INL_NN_V.append([])
-        INL_NN_F.append([])
-        i += 1
-
-
-def inl_nn_add(fi: int, v: int, fl: int) -> None:
-    INL_NN_V[fi].append(v)
-    INL_NN_F[fi].append(fl)
-
-
-def inl_nn_flag(fi: int, v: int) -> int:
-    # 调用方 inline 追加 vreg 的位（无登记 = 0，与 C++ 优化遍新建 vreg 补 0 同口径）。
-    if fi < 0 or fi >= len(INL_NN_V):
-        return 0
-    i: int = 0
-    while i < len(INL_NN_V[fi]):
-        if INL_NN_V[fi][i] == v:
-            return INL_NN_F[fi][i]
-        i += 1
-    return 0
-
-
-def inl_nn_callee_flag(fi: int, v: int, frame: FrameFacts) -> int:
-    # inline 前 callee 的终态位：基础 vreg 取 lower 池（含 early-release 追加），
-    # 之前 inline 追加的 vreg 取本表（C++ inline_at 读的是 callee.vreg_nonneg）。
-    fl: int = inl_nn_flag(fi, v)
-    if fl == 1:
-        return 1
-    if v >= 0 and v < len(frame.nonnegative):
-        return frame.nonnegative[v]
+def inl_nn_flag(extra: InlineFacts, v: int) -> int:
+    for i in range(len(extra.vregs)):
+        if extra.vregs[i] == v:
+            return extra.nonnegative[i]
     return 0
 
 
@@ -158,7 +118,7 @@ def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
         if seed[v] == 1:
             nn[v] = 1
         v += 1
-    if ASM_OPT2[0] != 1 or n == 0:
+    if f.plan.opt2 != 1 or n == 0:
         return
     win: list[int] = zero_list(nv)
     v = 0
@@ -189,7 +149,7 @@ def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
         nn[v] = fl
         v += 1
     while v < nv:
-        fl = inl_nn_flag(f.idx, v)
+        fl = inl_nn_flag(f.inlined, v)
         if win[v] == 1:
             fl = 1
         nn[v] = fl
@@ -272,7 +232,7 @@ def gen_vcall_static(st: EmitState, f: Func, ins: Inst) -> None:
     if f.types.tagged == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:

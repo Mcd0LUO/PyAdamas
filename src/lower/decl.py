@@ -574,7 +574,7 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 # R57 R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
                 # rich 分支不 compile_ctor_wrapper）。
                 # Imported rich exceptions export the same constructor ABI as module classes.
-                if mod_is_entry() == 0:
+                if m.identity.entry == 0:
                     m.fn_scan_count += 1
                 m.fn_scan_count += ci_fn_slots(CLASSES[ci])
         elif k == "FUNCDEF":

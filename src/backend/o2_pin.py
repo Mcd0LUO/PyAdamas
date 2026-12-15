@@ -118,7 +118,7 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
         pin.append("")
         i += 1
     f.pin_entry = pin
-    if ASM_OPT2[0] != 1:
+    if m.plan.opt2 != 1:
         return
     if f.is_gen == 1:
         return

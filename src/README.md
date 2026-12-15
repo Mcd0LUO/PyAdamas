@@ -11,6 +11,8 @@
 
 后端函数共享所属模块的 `TargetTypes`。修改堆对象、标签或参数规则前，先区分公共类型形状、槽位、字段及生成器的判据，见 [R107](../docs/arch/211-r107-target-types.md)。
 
+入口和库身份随 `IrMod` 传递，机器发射选项归 `OutputPlan`，游标归 `EmitState`。延迟发射和内联增量的交接见 [R108](../docs/arch/212-r108-output-plan.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

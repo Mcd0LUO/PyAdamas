@@ -131,7 +131,7 @@ class Cls:
     def __init__(self, cid: int, name: str) -> None:
         self.cid: int = cid
         self.name: str = name
-        self.qual: str = mod_runtime_name() + "." + name
+        self.qual: str = ""
         self.dyn_meta: int = 0
         self.needs_dict: int = 0
         self.fields: list[str] = []
@@ -892,7 +892,8 @@ class IrFn:
         self.gen_del_gen: list[int] = []
 
 class IrMod:
-    def __init__(self, srcpath: str) -> None:
+    def __init__(self, srcpath: str, identity: ModuleIdentity) -> None:
+        self.identity: ModuleIdentity = identity
         self.facts: LoweringFacts = LoweringFacts()
         self.mixed_globals: list[str] = []
         self.globals_n: list[str] = []

@@ -505,7 +505,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         unsup("statement " + n.head)
     if k == "LEAF":
         if n.head[0:8] == "CImport ":
-            if mod_is_toplevel_label(f.label) == 0 or len(CABI_ALIASES) == 0:
+            if mod_is_toplevel_label(m, f.label) == 0 or len(CABI_ALIASES) == 0:
                 unsup("cimport outside module scope")
             return
         if n.head[0:7] == "Import ":
@@ -534,7 +534,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if pymod_fromimport(m, f, n, env) == 1:
                 return
             mod0: str = n.head[11:len(n.head) - 1]
-            if mod0 == "python" and mod_is_toplevel_label(f.label) == 1:
+            if mod0 == "python" and mod_is_toplevel_label(m, f.label) == 1:
                 return
             if mod0 == "":
                 unsup("from-import (relative)")
@@ -570,7 +570,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     if j0 < len(n.imp_names):
                         argname = n.imp_names[j0]
                     argidx: int = gfind(m, argname)
-                    if argidx < 0 or mod_is_toplevel_label(f.label) == 0:
+                    if argidx < 0 or mod_is_toplevel_label(m, f.label) == 0:
                         unsup("sys.argv local import")
                     store_global(m, f, argidx, e_call_rt(m, f, "pa_sys_argv", "list[str]", []))
                 elif mod0 == "os.path" and nm0 == "join":
@@ -585,7 +585,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)
-                    if mod_is_toplevel_label(f.label) == 0:
+                    if mod_is_toplevel_label(m, f.label) == 0:
                         unsup("from-import " + mod0 + " member " + nm0 +
                               " (函数内常量导入未建模)")
                     gv: int = mod_const_emit(m, f, mod0, nm0)
@@ -593,7 +593,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     if gi0 < 0:
                         unsup("from-import " + mod0 + " member " + nm0)
                     store_global(m, f, gi0, gv)
-                elif mod_is_toplevel_label(f.label) == 0:
+                elif mod_is_toplevel_label(m, f.label) == 0:
                     # 函数内 from-import 函数名：stage0 无 IR（编译期别名），接受。
                     pass
                 j0 += 1

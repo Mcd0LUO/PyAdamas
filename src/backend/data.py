@@ -10,9 +10,9 @@
 # 提示（运行时再验 tag==FBOX && rc==1）。-O0 恒 0；生成器同样适用（stage0
 # 只看块/位置，不看 is_generator）。
 def any_reuse_arg(st: EmitState, f: Func, ins: Inst) -> int:
-    if ASM_OPT2[0] != 1:
+    if f.plan.opt2 != 1:
         return 0
-    bi: int = EMIT_BLK[0]
+    bi: int = st.cur_block
     if bi < 0 or bi >= len(f.blocks):
         return 0
     bl: list[Inst] = f.blocks[bi].insts
@@ -426,7 +426,7 @@ def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if gi < 0 or gi >= len(m.gen_n_slots):
         fail("gen.new: generator metadata missing (canonical lower side channel required)")
     emit2(st, "movq", "$" + str(m.gen_n_slots[gi]), ARG_REGS[0])
-    emit2(st, "leaq", entry_ref(m.gen_resume[gi]) + "(%rip)", ARG_REGS[1])
+    emit2(st, "leaq", entry_ref(m.plan, m.gen_resume[gi]) + "(%rip)", ARG_REGS[1])
     emit2(st, "leaq", ".Lgengcrel" + str(gi) + "(%rip)", ARG_REGS[2])
     emit2(st, "movq", "$" + str(m.gen_fk[gi]), ARG_REGS[3])
     emit1(st, "call", "pa_gen_new")
@@ -940,7 +940,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         if nvec > SYSV_FP_ARGS:
             nvec = SYSV_FP_ARGS
         emit1(st, "movl", "$" + str(nvec) + ", %eax")
-    elif ASM_OPT2[0] == 0:
+    elif m.plan.opt2 == 0:
         emit1(st, "xorl", "%eax, %eax")
     if indirect == 1:
         emit2(st, "movq", src_mop(f, st, ins.uses[nargs]), "%r11")

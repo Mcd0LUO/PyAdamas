@@ -243,7 +243,9 @@ POST_SPLIT_EDITS = {
               "R106: 降级结果持有类布局、导入与函数帧事实",
               "6f35428fd7652e09",
               "R107: 模块级目标类型、ABI 标记与共享表示规则",
-              "2e49206028ad6936"),
+              "2e49206028ad6936",
+              "R108: 模块身份、输出计划与发射游标隔离",
+              "25947fb5f8f54ea9"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -622,7 +624,9 @@ POST_SPLIT_EDITS = {
               "R106: 降级结果持有类布局、导入与函数帧事实",
               "7b324de22bc99838",
               "R107: 模块级目标类型、ABI 标记与共享表示规则",
-              "5b63692b83751ef8"),
+              "5b63692b83751ef8",
+              "R108: 模块身份、输出计划与发射游标隔离",
+              "c98edd5649d2abf7"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -916,7 +920,9 @@ POST_SPLIT_EDITS = {
               "R106: 降级结果持有类布局、导入与函数帧事实",
               "00eefd984145a267",
               "R107: 模块级目标类型、ABI 标记与共享表示规则",
-              "ae38a61488b07f3d"),
+              "ae38a61488b07f3d",
+              "R108: 模块身份、输出计划与发射游标隔离",
+              "5c19b45522e743de"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

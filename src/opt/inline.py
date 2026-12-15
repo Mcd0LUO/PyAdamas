@@ -675,7 +675,8 @@ class InlCtx:
             uk: int = INL_UNK[cidx][s]
             INL_OWNED[fi].append(ow)
             INL_UNK[fi].append(uk)
-            inl_ext_add(fi, ow, uk)
+            f.inlined.owned.append(ow)
+            f.inlined.unknown.append(uk)
             if ow == 1 and (inl_ty_heap(sty) == 1 or inl_ty_unk(sty) == 1):
                 new_owned.append(dst_slot)
             s += 1
@@ -687,7 +688,8 @@ class InlCtx:
             f.slot_tys.append(self.cty)
             INL_OWNED[fi].append(0)
             INL_UNK[fi].append(0)
-            inl_ext_add(fi, 0, 0)
+            f.inlined.owned.append(0)
+            f.inlined.unknown.append(0)
         base: int = INL_NV[fi]
         vmap: list[int] = []
         v: int = 0
@@ -695,17 +697,8 @@ class InlCtx:
             vmap.append(base + v)
             v += 1
         INL_NV[fi] = base + self.nvcallee
-        # R68 M4：把 callee 的 maybe-pointer 位随 vreg 映射拷给调用方（C++
-        # inline_at 的 fn.vreg_ty.push_back(callee.vreg_ty[v]) 口径；帧记录临时区
-        # 扫描位图用，IR 文本不可见）。
-        v = 0
-        while v < self.nvcallee:
-            inl_vmp_add(fi, base + v, inl_vmp_callee_flag(cidx, v, callee.frame))
-            v += 1
-        v = 0
-        while v < self.nvcallee:
-            inl_nn_add(fi, base + v, inl_nn_callee_flag(cidx, v, callee.frame))
-            v += 1
+        for reg in range(self.nvcallee):
+            inline_copy_vreg(f.inlined, base + reg, callee.inlined, callee.frame, reg)
         self.vmap = vmap
         rsub: list[int] = inl_minus_list(self.nvcallee)
         bi2: int = 0
@@ -1137,14 +1130,13 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     while len(INL_NV) > 0:
         INL_NV.pop()
     INL_ENTRY[0] = -1
-    inl_ext_reset(len(m.funcs))
-    inl_vmp_reset(len(m.funcs))
     sites0: int = INL_STATS[0]
     rew0: int = INL_STATS[1]
     nf: int = len(m.funcs)
     fi: int = 0
     while fi < nf:
         f: IRFunc = m.funcs[fi]
+        f.inlined = InlineFacts()
         nv: int = inl_text_nv(f)
         INL_NV.append(nv)
         st: list[list[int]] = inl_predict_state(f, nv)

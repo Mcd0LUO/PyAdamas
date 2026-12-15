@@ -33,10 +33,10 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movsd", sa, "%xmm0")
         emit1(st, "xorpd", "%xmm1, %xmm1")
         emit2(st, "ucomisd", "%xmm1", "%xmm0")
-        if next_block_is(f, ins.tgt2) == 1:
+        if next_block_is(st, f, ins.tgt2) == 1:
             # R61 M4：真块/假块之一是发射顺序下一块 → 省掉无条件跳（stage0 -O2）。
             emit1(st, "jne", block_label(f.idx, ins.tgt))
-        elif next_block_is(f, ins.tgt) == 1:
+        elif next_block_is(st, f, ins.tgt) == 1:
             emit1(st, "je", block_label(f.idx, ins.tgt2))
         else:
             emit1(st, "jne", block_label(f.idx, ins.tgt))
@@ -48,9 +48,9 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
         # len 判（空串/空容器为假）：movq src,%rax; cmpq $0,(%rax)。
         emit2(st, "movq", sa, "%rax")
         emit2(st, "cmpq", "$0", "(%rax)")
-        if next_block_is(f, ins.tgt2) == 1:
+        if next_block_is(st, f, ins.tgt2) == 1:
             emit1(st, "jne", block_label(f.idx, ins.tgt))
-        elif next_block_is(f, ins.tgt) == 1:
+        elif next_block_is(st, f, ins.tgt) == 1:
             emit1(st, "je", block_label(f.idx, ins.tgt2))
         else:
             emit1(st, "jne", block_label(f.idx, ins.tgt))
@@ -61,20 +61,20 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
         tgt: int = ins.tgt
         if v == 0:
             tgt = ins.tgt2
-        if next_block_is(f, tgt) == 0:
+        if next_block_is(st, f, tgt) == 0:
             emit1(st, "jmp", block_label(f.idx, tgt))
         return
     emit2(st, "cmpq", "$0", sa)
-    if next_block_is(f, ins.tgt2) == 1:
+    if next_block_is(st, f, ins.tgt2) == 1:
         emit1(st, "jne", block_label(f.idx, ins.tgt))
-    elif next_block_is(f, ins.tgt) == 1:
+    elif next_block_is(st, f, ins.tgt) == 1:
         emit1(st, "je", block_label(f.idx, ins.tgt2))
     else:
         emit1(st, "jne", block_label(f.idx, ins.tgt))
         emit1(st, "jmp", block_label(f.idx, ins.tgt2))
 
 def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
-    if next_block_is(f, ins.tgt) == 1:
+    if next_block_is(st, f, ins.tgt) == 1:
         # R61 M4：目标块就是发射顺序下一块 → 整条 jmp 不发（stage0 -O2 布局省跳）。
         return
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
@@ -198,7 +198,7 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             elif s != ARG_REGS[reg]:
                 emit2(st, "movq", s, ARG_REGS[reg])
         i += 1
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         # R61 M4：stage0 -O2 省掉直调前的 xorl %eax（backend/call.cpp opt_ < 2 门控）。
         emit1(st, "xorl", "%eax, %eax")
     emit_call_direct_abi(st, m, f, ins, base)
@@ -584,7 +584,7 @@ def module_has_big(m: Module) -> int:
         if m.global_tys[i] == "big":
             return 1
         i += 1
-    f: Func = Func(0, "", "", [], [], [], m.types)
+    f: Func = Func(0, "", "", [], [], [], m.plan)
     fi: int = 0
     while fi < len(m.funcs):
         f = m.funcs[fi]

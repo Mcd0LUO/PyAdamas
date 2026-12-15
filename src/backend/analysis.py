@@ -418,7 +418,7 @@ def analyze_func(m: Module, f: Func) -> None:
     k: int = 0
     # R74 M4 生产档 RA：PYADAMAS_NO_RA 未设置（stage0 默认）时走线性扫描
     # （assign_slot_regs_linear 整型池）；设置 =1（契约 env / -O0 口径）保留频次路径。
-    if ASM_OPT2[0] == 1 and f.is_gen == 0 and ra2_linear_on() == 1:
+    if m.plan.opt2 == 1 and f.is_gen == 0 and m.plan.linear_ra == 1:
         slot_reg = ra2_int_slots(m, f, addr_taken, hz)
         k = ra2_n_saved(slot_reg)
     else:
@@ -795,7 +795,7 @@ def global_sym(m: Module, idx: int) -> str:
     nm: str = m.globals[idx]
     # 类 ctor 包装的隐藏全局按 module_class_new_symbol 命名为 $n$<class>。
     if len(nm) > 15 and nm[0:15] == "__pyadamas$new$":
-        return mod_sym() + "$n$" + nm[15:]
+        return m.plan.prefix + "$n$" + nm[15:]
     # R48：模块类 ctor extern 全局的 debug 名就是完整符号（原样使用）。
     if len(nm) >= 9 and nm[0:9] == "pyadamas$":
         return nm
@@ -804,7 +804,7 @@ def global_sym(m: Module, idx: int) -> str:
     dot: int = nm.rfind(".")
     if dot >= 0:
         return "pyadamas$" + mangle_component(nm[0:dot]) + "$v$0$g$" + nm[dot + 1:]
-    return mod_sym() + "$g$" + nm
+    return m.plan.prefix + "$g$" + nm
 
 def mangle_component(s: str) -> str:
     # ir/module_symbols.cpp mangle_component 的复刻（单射编码；符号名口径）。

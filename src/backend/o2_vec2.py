@@ -760,7 +760,7 @@ def o2_vec_try_e(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
 def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # -O2 向量化最小子集判据（stage0 backend/vect.cpp vect_func_ok + try_loop 的窄子集）。
     # 命中 → 在块首发向量前奏 + 尾部标签（其后照常发标量体），返回 1；否则零字节、返回 0。
-    if ASM_OPT2[0] != 1:
+    if m.plan.opt2 != 1:
         return 0
     if o2_vec_try_c(st, m, f, b, bi) == 1:  # R73 M4：模板 C（jvec + 2^m 除法归约）
         return 1

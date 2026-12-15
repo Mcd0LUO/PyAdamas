@@ -717,7 +717,7 @@ def irf_load_module(text: str) -> Module:
     globals_tys: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
-    target: TargetTypes = TargetTypes()
+    target: OutputPlan = OutputPlan()
     funcs: list[Func] = []
     cls_names: list[str] = []
     cls_nfields: list[int] = []
@@ -865,7 +865,7 @@ def irf_load_module(text: str) -> Module:
             funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks, target))
             continue
         i += 1
-    target.local = cls_names
+    target.types.local = cls_names
     m: Module = Module(globals_, strings, pubs, funcs, target)
     m.global_tys = globals_tys
     m.cls_nfields = cls_nfields
@@ -901,7 +901,7 @@ def irf_module_header(im: IrMod) -> Module:
         strings.append(im.strings[i])
         pubs.append(pool_pub_len(im, i))
         i += 1
-    target: TargetTypes = TargetTypes()
+    target: OutputPlan = OutputPlan()
     funcs: list[Func] = []
     fi: int = 0
     while fi < len(im.funcs):
@@ -916,7 +916,7 @@ def irf_module_header(im: IrMod) -> Module:
         funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks, target))
         fi += 1
     m: Module = Module(globals_, strings, pubs, funcs, target)
-    target.tagged = im.facts.type_tags
+    target.types.tagged = im.facts.type_tags
     m.global_tys = globals_tys
     for layout in im.facts.classes:
         m.cls_names.append(layout.name)
@@ -980,6 +980,9 @@ def irf_optimize(ctx: ModuleContext, im: IrMod, text: str) -> str:
         m.observable_frames = 1
     if opt_run_module(m, ctx.build.passes, ctx.build.strict, ctx.build.report) == 1:
         ctx.origins = ir_collect_origins(m)
+    # Keep the sparse tail even when the optimized IR itself travels as text.
+    for fn in m.funcs:
+        ctx.inlined.append(fn.inlined)
     if ctx.transfer == PC_OPTIMIZED:
         ctx.optimized.append(m)
         return ""
@@ -992,7 +995,7 @@ def irf_opt_output(ir: IRModule) -> Module:
     types: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
-    target: TargetTypes = TargetTypes()
+    target: OutputPlan = OutputPlan()
     funcs: list[Func] = []
     for g in ir.globals:
         names.append(g.name)
@@ -1025,13 +1028,16 @@ def irf_opt_output(ir: IRModule) -> Module:
 
 # Bind module-owned inputs once for text, lowered and optimized IR alike.
 def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
-    # Restore target identity even if another module has since been lowered.
-    pc_begin_file(ctx)
+    bind_output_plan(m.plan, im.identity, ctx.build.opt2, ctx.build.link_closure)
     facts: LoweringFacts = im.facts
     if len(m.funcs) != len(facts.frames):
         raise ValueError("backend function count does not match lowering result")
+    if len(ctx.inlined) != 0 and len(ctx.inlined) != len(m.funcs):
+        raise ValueError("inline metadata does not match backend functions")
     for fi in range(len(m.funcs)):
         m.funcs[fi].frame = facts.frames[fi]
+        if len(ctx.inlined) > 0:
+            m.funcs[fi].inlined = ctx.inlined[fi]
     m.layouts = facts.classes
     target_bind_facts(m.types, facts)
     if ctx.build.passes != "":

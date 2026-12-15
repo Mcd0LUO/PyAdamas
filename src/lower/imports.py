@@ -1122,7 +1122,7 @@ def lg_emit_dc_import(m: IrMod, f: IrFn, n: Node) -> int:
     if lg_is_dc_import(n) == 0:
         return 0
     return 0
-    if mod_is_toplevel_label(f.label) == 0:
+    if mod_is_toplevel_label(m, f.label) == 0:
         unsup("dataclasses import inside function")
     pymod_emit_import(m, f, "dataclasses")
     ge: int = pymod_extern_global(m, "dataclasses", LG_DC_NAME, LG_FUNC_TY)

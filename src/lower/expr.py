@@ -32,6 +32,7 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
             i += 1
             continue
         ci: Cls = Cls(len(CLASSES), head_args(st.head))
+        ci.qual = m.identity.runtime_name + "." + ci.name
         if len(st.kids) > 0:
             # R55 cover2：单继承 + 自定义异常类；R68 T-COV B05：多继承基类表
             #（布局基类/MRO/vtable 合并见 lower_inherit.py；super() 仍未建模）。
@@ -235,7 +236,7 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
             ci.rich = 1
         # 非入口仍须导出构造器；仅实际用作值、基类或被装饰时才注册类对象。
         # 带方法装饰器的定义在上面已拒绝，不会漏掉 classmethod 接收者。
-        if mod_is_entry() == 0 and len(ci.dec_nodes) == 0:
+        if m.identity.entry == 0 and len(ci.dec_nodes) == 0:
             ci.need_class_obj = (cls_used_as_base(body, ci.name) == 1 or
                                  cls_val_used_list(body, ci.name) == 1)
         if CLASS_MAP.get(ci.name, -1) < 0:

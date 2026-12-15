@@ -33,7 +33,7 @@ MARKS = {
     "cli_do_build": {"rt: str = cli_find_rt(asan)": "driver"},
     "pc_compile_file": {
         "src: str = read_source(srcpath)": "read",
-        "mod: Node = pc_parse_source(src)": "lex",
+        "mod: Node = pc_parse_source(src, ctx)": "lex",
         "desugar_module(mod, 0)": "desugar",
         "lower_sync_opt_level(": "check",
         "irtxt = irf_optimize(": "opt",
@@ -47,7 +47,7 @@ MARKS = {
         "cpy_scan(body)": "imports",
         "pymod_scan_imports(body, srcpath)": "interfaces",
         "prescan_classes(m, body)": "infer",
-        "f0: IrFn = IrFn(0, mod_entry_fn_name()": "lower",
+        "f0: IrFn = IrFn(0, m.identity.label": "lower",
     },
     "cli_mod_compile": {
         "return (op, sp, 0)": "hit",

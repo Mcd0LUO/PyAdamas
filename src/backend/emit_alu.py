@@ -334,7 +334,7 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         ok_alias: int = 0
         if f.slot_reg[ins.sidx] != "":
             ok_alias = 1
-        elif ASM_OPT2[0] == 1:
+        elif m.plan.opt2 == 1:
             ok_alias = 1
         if ok_alias == 1:
             if slot_alias_ok(st, f, ins) == 1:
@@ -805,7 +805,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
             elif bop == BIN_DIV:
                 mn = "divsd"
             # R61 M4：目标位置是 xmm 寄存器时把左操作数装进去就地算（gen_bin_fp opt_>=1 快路径）。
-            if o2_fp_bin_inplace(st, d, sa, sb, mn) == 1:
+            if o2_fp_bin_inplace(st, f, d, sa, sb, mn) == 1:
                 return
             move_fp(st, "%xmm0", sa)
             emit2(st, mn, sb, "%xmm0")
@@ -869,7 +869,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         gen_bin_fixed(st, f, ins, bop)
         return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
-        if o2_int_inplace_div(st, d, sa, sb, bop) == 1:
+        if o2_int_inplace_div(st, f, d, sa, sb, bop) == 1:
             return
         mode: int = DIV_MODE_FLOOR
         if bop == BIN_MOD:
@@ -902,7 +902,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     if len(d) > 0 and d[0] == "%" and sa == d:
         emit2(st, mn, sb, d)
         return
-    if o2_commutative_swap(st, d, sa, sb, bop, mn) == 1:
+    if o2_commutative_swap(st, f, d, sa, sb, bop, mn) == 1:
         return
     if sa != "%rax":
         emit2(st, "movq", sa, "%rax")

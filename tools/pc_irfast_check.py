@@ -423,7 +423,7 @@ def main(argv=None):
     # offsets are identical to a bare fragment.
     import selfhost_manifest as mf
     declarations = mf.group_text("facts")
-    fragments = {os.path.realpath(path) for group in ("asm", "lower", "ir")
+    fragments = {os.path.realpath(path) for group in ("asm", "lower", "ir", "pc")
                  for path in mf.group_paths(group)}
     nsrc = 0
     for p in srcs:

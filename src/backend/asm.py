@@ -394,7 +394,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             if len(f.params) - 1 > 5:
                 fl = fl | 32
             # 导入类的方法表也记录默认参数、可变参数等反射约束。
-            if dynamic == 1 or (mod_is_entry() == 0 and i < len(m.layouts)):
+            if dynamic == 1 or (m.plan.identity.entry == 0 and i < len(m.layouts)):
                 sig: list[int] = dyn_named_method(m, i, mn, f, fl)
                 ns_min[mi] = sig[0]
                 ns_max[mi] = sig[1]
@@ -454,7 +454,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             fi3 += 1
         m.nf_names.append(nf_names)
         m.nf_offs.append(nf_offs)
-        qual: str = mod_runtime_name() + "." + cname
+        qual: str = m.plan.identity.runtime_name + "." + cname
         m.cls_quals.append(qual)
         m.cls_ids.append(fnv1a64_str(qual))
         tys: list[str] = src.cls_field_tys[i]
@@ -511,7 +511,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
         else:
             emit(st, "\t.quad 0")
             emit(st, "\t.quad 0")
-        export: bool = mod_is_entry() == 0 and last[m.cls_names[i]] == i
+        export: bool = m.plan.identity.entry == 0 and last[m.cls_names[i]] == i
         asm_export_class_syms(m, st, i, export)
         emit(st, ".Lvtmro" + str(i) + ":")
         mro: list[int] = m.cls_mro[i]
@@ -525,7 +525,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
             k += 1
         emit(st, ".Lvtown" + str(i) + ":")
         if export:
-            emit_export_label(st, mod_sym() + "$os$" + m.cls_names[i])
+            emit_export_label(st, m.plan.prefix + "$os$" + m.cls_names[i])
         own: list[int] = m.cls_own[i]
         emit(st, q(str(len(own))))
         k = 0
@@ -754,11 +754,11 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         emit(st, "\tmovq $0, %fs:pa_dyn_ret_f64@tpoff")
         emit(st, "\ttestq %rax, %rax")
         emit(st, "\tjne .Lshimfastf64" + str(fi))
-        emit(st, "\tjmp " + entry_ref(fi))
+        emit(st, "\tjmp " + entry_ref(f.plan, fi))
         emit(st, "\t.Lshimfastf64" + str(fi) + ":")
         emit(st, "\tsubq $8, %rsp")
         emit(st, "\t.cfi_def_cfa_offset 16")
-        emit(st, "\tcall " + entry_ref(fi))
+        emit(st, "\tcall " + entry_ref(f.plan, fi))
         emit(st, "\tmovq %rax, %rdi")
         emit(st, "\tcall pa_any_to_f64")
         emit(st, "\tmovq %xmm0, %rax")
@@ -848,7 +848,7 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
     if spill > 0:
         emit(st, "\taddq $" + str(spill) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp - spill))
-    emit(st, "\tcall " + entry_ref(fi))
+    emit(st, "\tcall " + entry_ref(f.plan, fi))
     if spill > 0:
         emit(st, "\tsubq $" + str(spill) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp))
@@ -1075,6 +1075,3 @@ def big_limbs(dec: str) -> list[int]:
         out.append(limbs[k])
         k += 1
     return out
-
-
-ASM_LINK_CLOSURE: list[int] = [0]

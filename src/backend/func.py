@@ -157,7 +157,7 @@ def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
         return
     emit1(st, "movq", addr + ", %rax")
     move_to(st, d, "%rax")
-    if opt2_on() == 1 and vreg_tagged(f, ins.dst) == 1:
+    if f.plan.opt2 == 1 and vreg_tagged(f, ins.dst) == 1:
         # 裸 data 只有元素地址，没有种类和位图头；按值探测。
         base: int = ins.uses[0]
         raw: int = f.raw_base[base] if base >= 0 and base < len(f.raw_base) else 0
@@ -370,11 +370,11 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst, keep_int_result: int, direct_fn
     if f.types.tagged == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         # R61 M4：stage0 -O2 省掉虚调用前的 xorl %eax（backend/call_abi.cpp 的
         # opt_ < 2 门控；-O0 逐字节不变）。
         emit1(st, "xorl", "%eax, %eax")
-    emit1(st, "call", entry_ref(direct_fn) if direct_fn >= 0 else "*" + str(ins.ival * 8) + "(%r11)")
+    emit1(st, "call", entry_ref(f.plan, direct_fn) if direct_fn >= 0 else "*" + str(ins.ival * 8) + "(%r11)")
     if keep_int_result == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
         d: str = dst_mop(f, st, ins.dst)
@@ -479,7 +479,7 @@ def gen_super_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if m.types.tagged == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         # stage0 -O2 省掉间接调用前的 xorl %eax（opt_ < 2 门控，与 vcall 同）。
         emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*%r11")
@@ -502,10 +502,10 @@ def gen_func_code(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # stage0 closure_needs_shim：除生成器/协程外**所有**函数都需要 shim（统一
     # 调用约定 vs 真实 SysV ABI 的浮点/栈实参差异），所以 FuncCode 恒取 shim。
     sym: str = ".Lshim" + str(t)
-    if ASM_OPT2[0] == 1 and m.funcs[t].is_gen == 1:
+    if m.plan.opt2 == 1 and m.funcs[t].is_gen == 1:
         # stage0 ops.cpp FuncCode：closure_needs_shim 为假（生成器/协程 resume）
         # 时直接取函数入口（-O2 下是 .LfNe 别名）。
-        sym = entry_ref(t)
+        sym = entry_ref(m.plan, t)
     emit2(st, "leaq", sym + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
@@ -561,7 +561,7 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         boxed = 1
         emit2(st, "movq", "$1", "%fs:pa_dyn_argbox@tpoff")
     emit2(st, "movq", "%r11", "%r10")
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         # R61 M4：stage0 -O2 省掉闭包间接调用前的 xorl %eax（backend/call_inst.cpp）。
         emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*(%r11)")
@@ -712,7 +712,7 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # R63 M4 append：-O2 的 list.append 内联快路径（stage0 call_inst.cpp 的
         # ListAppend → backend/inline_containers.cpp gen_append_inline）；-O0 保持
         # 通用 pa_list_append 调用路径。
-        if opt2_on() == 1 and ins.rt == "pa_list_append" and len(ins.uses) == 3:
+        if m.plan.opt2 == 1 and ins.rt == "pa_list_append" and len(ins.uses) == 3:
             gen_append_o2(st, f, ins)
         else:
             gen_call_rt(st, m, f, ins)
@@ -853,7 +853,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     nv: int = f.nv
     # R60 T-SPEED：块内状态用世代戳惰性失效（gen+1），列表只在 nv 增长时扩容。
     st.gen += 1
-    if ASM_OPT2[0] == 1: o2_vec_try(st, m, f, b, bi)  # R69 M4：-O2 向量化最小子集（-O0 零调用）
+    if m.plan.opt2 == 1: o2_vec_try(st, m, f, b, bi)  # R69 M4：-O2 向量化最小子集（-O0 零调用）
     st.cur_insts = b.insts
     st.alias_set = []
     while len(st.alias) < nv:
@@ -861,7 +861,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         st.alias_gen.append(-1)
         st.cv_gen.append(-1)
         st.cv_str.append("")
-    EMIT_BLK[0] = bi
+    st.cur_block = bi
     i: int = 0
     while i < len(b.insts):
         ins: Inst = b.insts[i]
@@ -911,7 +911,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         comment(st, ins.text)
         o_start: int = len(st.out)
         gen_inst(st, m, f, ins)
-        if o2_fuse_after(st, m, f, ins, fuse_code) == 1:
+        if o2_fuse_after(st, m, b, i, fuse_code) == 1:
             # R63 M4 fpslot：本指令发射出的 call 行前后插浮点提升槽 spill/reload。
             fpslot_patch_calls(st, f, bi, i, o_start)
             i += 2
@@ -946,7 +946,7 @@ def fn_name(m: Module, f: Func) -> str:
                 return rest
             i0 += 1
     if f.idx == 0:
-        return mod_entry_fn_name()
+        return m.plan.identity.label
     # backend/codegen.cpp debug_display_name：lambda 合成名在 '$' 截断前
     # 精确识别，显示 CPython 的 <lambda>；其它合成名保持旧口径。
     if find_sub(f.irname, "$lambda_") >= 0:
@@ -979,7 +979,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # 剥离 bb0 时保持 IR 原序（stage0 同口径：peel.ok 不计算布局计划）。
     if peel[0] == 0:
         o2_layout_plan(m, f)
-    EMIT_BLK[0] = -1
+    st.cur_block = -1
     # 零开销异常（Z2-b2）：预扫 EH 标记并生成 LSDA 计划（stage0
     # codegen_eh.cpp prepare_eh_plan；切段见 asm.py 的 eh_scan_plan）。
     eh_idx: int = eh_scan_plan(st, f)
@@ -988,7 +988,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, "\t.p2align 5")
     emit(st, ".Lf" + str(f.idx) + ":")
     emit(st, ".LdbgStart" + str(f.idx) + ":")
-    if ASM_OPT2[0] == 1:
+    if m.plan.opt2 == 1:
         # R61 M4：stage0 -O2 的入口别名标签（backend/block.cpp，INLINE_OPT 默认开）。
         emit(st, ".Lf" + str(f.idx) + "e:")
     sym: str = f_sym(f)
@@ -1129,7 +1129,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             emit2(st, "movq", "%rax", rec_off(f, 5))
             emit2(st, "leaq", rec_off(f, 0), "%rax")
             emit1(st, "movq", "%rax, %fs:pa_frame_top@tpoff")
-    if mod_is_entry() == 0 and f.idx == 0:
+    if m.plan.identity.entry == 0 and f.idx == 0:
         # R73：被导入模块 init 的序言先把本模块全局根表交给 GC（stage0
         # backend/block.cpp emit_body_prologue 之后、递归栈检查之前）。
         asm_emit_gc_add_roots(st, m)

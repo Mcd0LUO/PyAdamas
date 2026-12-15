@@ -651,7 +651,7 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 sv: int = e_const_int(m, f, ms)
                 e_call_rt_void(m, f, "pa_method_register", [qv, mv, sv])
             jr += 1
-    if ci.rich == 1 and mod_is_entry() == 1:
+    if ci.rich == 1 and m.identity.entry == 1:
         # 富异常类没有 __pa_new 包装/类对象全局（raise 构造点直接 obj.new）。
         return
     # R60 cov-class：字段默认值的类体求值隐藏全局先登记（ctor 包装要读它们；

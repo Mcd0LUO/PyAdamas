@@ -605,7 +605,7 @@ def call_static_method(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls,
     if slot >= 0 and slot < len(ci.vtable):
         fidx = ci.vtable[slot]
     res: int = -1
-    if recv < 0 or (mod_is_entry() == 1 and cls_sealed(ci) == 1 and fidx >= 0):
+    if recv < 0 or (m.identity.entry == 1 and cls_sealed(ci) == 1 and fidx >= 0):
         if fidx < 0:
             unsup("static method not compiled: " + ci.name)
         res = e_call_direct(m, f, fidx, rty, argv)
@@ -759,7 +759,7 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
         if fidx < 0:
             unsup("explicit method call on uncompiled method")
         res: int = e_call_direct(m, f, fidx, rty, argv)
-    elif mod_is_entry() == 1 and cls_sealed(ci) == 1 and fidx >= 0:
+    elif m.identity.entry == 1 and cls_sealed(ci) == 1 and fidx >= 0:
         res = e_call_direct(m, f, fidx, rty, argv)
     else:
         res = e_vcall(m, f, slot, rty, argv)

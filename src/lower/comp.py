@@ -1045,7 +1045,7 @@ def devirt_resolve(f: IrFn, flat: list[Rec], didx: list[int],
             depth += 1
             continue
         if op == "load.global":
-            if allow_global == 0 or mod_is_entry() == 0:
+            if allow_global == 0 or m.identity.entry == 0:
                 return -1
             gi: int = devirt_after(r.text, "load.global g")
             if gi < 0 or gi >= len(gf):

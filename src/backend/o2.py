@@ -169,7 +169,7 @@ def m4_simple_fp_binop(op: str) -> int:
 
 
 def fuse_int_bin_temp(f: Func, ins: Inst, nx: Inst) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if m4_is_binop(ins.op) == 0 or ins.dst < 0:
         return 0
@@ -189,7 +189,7 @@ def fuse_int_bin_temp(f: Func, ins: Inst, nx: Inst) -> int:
 
 
 def fuse_bin_value_use(f: Func, ins: Inst, nx: Inst) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if m4_is_binop(ins.op) == 0 or ins.dst < 0:
         return 0
@@ -220,7 +220,7 @@ def fuse_bin_value_use(f: Func, ins: Inst, nx: Inst) -> int:
 
 
 def fuse_str_convert_arg(f: Func, ins: Inst, nx: Inst) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if ins.op != "convert" or ins.dst < 0:
         return 0
@@ -239,7 +239,7 @@ def fuse_str_convert_arg(f: Func, ins: Inst, nx: Inst) -> int:
 
 
 def fuse_call_result_bin(f: Func, b: Block, i: int) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     ins: Inst = b.insts[i]
     if ins.op != "call.direct" or ins.dst < 0:
@@ -279,7 +279,7 @@ def fuse_call_result_bin(f: Func, b: Block, i: int) -> int:
 
 
 def fuse_bin_cmp_branch(f: Func, ins: Inst, nx: Inst, nx2: Inst) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if m4_is_binop(ins.op) == 0 or ins.dst < 0:
         return 0
@@ -299,7 +299,7 @@ def fuse_bin_cmp_branch(f: Func, ins: Inst, nx: Inst, nx2: Inst) -> int:
 
 
 def fuse_global(m: Module, f: Func, ins: Inst, nx: Inst) -> int:
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         return 0
     if m4_is_binop(ins.op) == 0 or ins.dst < 0:
         return 0
@@ -320,7 +320,7 @@ def fuse_global(m: Module, f: Func, ins: Inst, nx: Inst) -> int:
 
 
 def fuse_fp_temp(f: Func, ins: Inst, nx: Inst) -> int:
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if m4_is_binop(ins.op) == 0 or ins.typ != "float":
         return 0
@@ -341,7 +341,7 @@ def fuse_fp_temp(f: Func, ins: Inst, nx: Inst) -> int:
 
 def o2_analyze(m: Module, f: Func) -> None:
     # R61 M4：-O2 后端前置分析（-O0 路径零成本：直返，f.gimm_val 保持空）。
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         return
     gimm: list[int] = []
     v: int = 0
@@ -351,7 +351,7 @@ def o2_analyze(m: Module, f: Func) -> None:
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):
         hf = m.handler_flags[f.idx]
-    if ASM_OPT2[0] == 1 and f.is_gen == 0 and hf == 0:
+    if m.plan.opt2 == 1 and f.is_gen == 0 and hf == 0:
         for bb in f.blocks:
             for ins in bb.insts:
                 if ins.op != "const.int":
@@ -365,7 +365,7 @@ def o2_analyze(m: Module, f: Func) -> None:
                     continue
                 gimm[ins.dst] = ins.ival
     f.gimm_val = gimm
-    if ASM_OPT2[0] == 1:
+    if m.plan.opt2 == 1:
         o2_assign_global_vregs(m, f)
         o2_assign_block_temps(m, f)
 
@@ -971,12 +971,10 @@ def o2_assign_block_temps(m: Module, f: Func) -> None:
             f.mop_vreg[v] = vreg_reg[v]
         v += 1
 
-O2_FUSE_GIDX: list[int] = [-1]
-
 
 def o2_need_zero(m: Module, f: Func) -> list[int]:
     # 序言清零过滤：-O2 且非 has_handlers 时用 stage0 slots_needing_zero。
-    if ASM_OPT2[0] == 0:
+    if m.plan.opt2 == 0:
         return []
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):
@@ -989,7 +987,7 @@ def o2_need_zero(m: Module, f: Func) -> list[int]:
 def o2_store_fuse_extra(f: Func, ins: Inst, s: int) -> int:
     # can_fuse 的 O2 部分：非提升槽也允许直接写槽内存；GC/异常展开依赖的槽
     # 与浮点类别不匹配的槽拒绝（backend/fuse.cpp can_fuse）。
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     # R64 M4：生成器函数沿用上一个非生成器函数残留的 gc_scan_slot_
     # （stage0 can_fuse 的 gc_slot_fwd 例外只放行 str IndexLoad，本语料不命中）。
@@ -1016,7 +1014,7 @@ def o2_store_fuse_extra(f: Func, ins: Inst, s: int) -> int:
 
 def o2_imm_only(f: Func, ins: Inst) -> int:
     # 多次使用的 int32 常量是否已进 global_imm（一条指令都不发）。
-    if ASM_OPT2[0] == 0:
+    if f.plan.opt2 == 0:
         return 0
     if ins.op != "const.int" or ins.dst < 0:
         return 0
@@ -1029,7 +1027,7 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
                  fused_slot: int) -> int:
     # 返回：0 无 / 1 结果留 %rax / 2 结果留 %xmm1 / 3 结果留 %rax 且融合
     # store.global（gidx 存 O2_FUSE_GIDX）。判据见 backend/fuse.cpp。
-    if ASM_OPT2[0] == 0 or fused_slot >= 0:
+    if m.plan.opt2 == 0 or fused_slot >= 0:
         return 0
     ins: Inst = b.insts[i]
     if (ins.op == "index.get" or ins.op == "index.get.unchecked") and vreg_tagged(f, ins.dst) == 1:
@@ -1054,7 +1052,6 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
     if i + 1 < len(b.insts):
         if fuse_global(m, f, ins, b.insts[i + 1]) == 1:
             st.dst_loc = "%rax"
-            O2_FUSE_GIDX[0] = b.insts[i + 1].gidx
             return 3
     if i + 2 < len(b.insts):
         if fuse_fp_temp(f, ins, b.insts[i + 1]) == 1:
@@ -1073,7 +1070,8 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
     return 0
 
 
-def o2_fuse_after(st: EmitState, m: Module, f: Func, ins: Inst, code: int) -> int:
+def o2_fuse_after(st: EmitState, m: Module, b: Block, i: int, code: int) -> int:
+    ins: Inst = b.insts[i]
     # 融合结果落位：设置消费者可见的别名；返回 1 表示紧跟的 store.global
     # 已被融合发射（调用方需 i += 2）。
     if code == 1 or code == 3:
@@ -1085,7 +1083,7 @@ def o2_fuse_after(st: EmitState, m: Module, f: Func, ins: Inst, code: int) -> in
         st.alias_gen[ins.dst] = st.gen
         st.alias_set.append(ins.dst)
     if code == 3:
-        emit2(st, "movq", "%rax", global_sym(m, O2_FUSE_GIDX[0]) + "(%rip)")
+        emit2(st, "movq", "%rax", global_sym(m, b.insts[i + 1].gidx) + "(%rip)")
         return 1
     return 0
 
@@ -1097,7 +1095,7 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
     # 返回 [] = 无覆盖（-O0 契约路径），调用方回退原启发式。内联追加的槽超出
     # 池长时也回退启发式（池只含 lower 期基础槽）。
     out: list[int] = []
-    if ASM_OPT2[0] != 1:
+    if f.plan.opt2 != 1:
         return out
     ov: list[int] = f.frame.owned
     n: int = len(ov)
@@ -1110,19 +1108,19 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
     # R67 M4：内联追加槽的 owned 清单（opt_inline 交接；C++ inline_at 把
     # callee.slot_owned 随槽拷进调用方）。池只覆盖 inline 追加段（含
     # self_unroll 的标量槽），之后的其它 pass 追加槽仍走文本启发式。
-    eo: list[int] = inl_ext_owned(f.idx)
+    eo: list[int] = f.inlined.owned
     i = 0
     while i < len(eo):
         out.append(eo[i])
         i += 1
     return out
 
-def o2_int_inplace_div(st: EmitState, d: str, sa: str, sb: str, bop: int) -> int:
+def o2_int_inplace_div(st: EmitState, f: Func, d: str, sa: str, sb: str, bop: int) -> int:
     # R63 M4 RA：目标位置就是左操作数寄存器时，正 2 的幂除数/取模就地算
     # （stage0 backend/ops.cpp gen_bin 的 opt_>=2 && INT_INPLACE_DIV 段）：
     # `n = n // 2` 从 mov/sar/mov 三条变一条 sarq。只接 >1 的正 2 的幂；
     # 上限与 DIVPOW2WIDE 同口径（2^31）。返回 1 = 已发射。
-    if ASM_OPT2[0] != 1 or len(d) == 0 or d[0] != "%" or sa != d:
+    if f.plan.opt2 != 1 or len(d) == 0 or d[0] != "%" or sa != d:
         return 0
     sv: list[int] = imm_parse(sb)
     if sv[0] != 1:
@@ -1136,12 +1134,12 @@ def o2_int_inplace_div(st: EmitState, d: str, sa: str, sb: str, bop: int) -> int
         emit_imm_i(st, "sarq", pow2_log2_i(cdiv), d)
     return 1
 
-def o2_commutative_swap(st: EmitState, d: str, sa: str, sb: str, bop: int,
+def o2_commutative_swap(st: EmitState, f: Func, d: str, sa: str, sb: str, bop: int,
                         mn: str) -> int:
     # R63 M4 RA：右操作数已经在 %rax（紧邻 CallDirect 返回值经 alias 传进来）时，
     # 交换律 Bin 把两个操作数换过来就地算（stage0 backend/ops.cpp gen_bin 同段）：
     # `mov 槽,%rax; imul %rax,%rax`（语义错）→ `imul 槽,%rax`，且省一条 mov。
-    if ASM_OPT2[0] != 1 or sb != "%rax" or sa == "%rax":
+    if f.plan.opt2 != 1 or sb != "%rax" or sa == "%rax":
         return 0
     if (bop != BIN_ADD and bop != BIN_MUL and bop != BIN_BITAND and
             bop != BIN_BITOR and bop != BIN_BITXOR):

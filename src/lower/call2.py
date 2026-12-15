@@ -564,7 +564,7 @@ def sk_build_keys(m: IrMod, f: IrFn, env: Env, seq: int, et: str, key_node: Node
         if key_node.kind == "LEAF" and key_node.head[0:5] == "Name(":
             knm: str = head_args(key_node.head)
             kfi: int = fn_find(m, knm)
-            if (mod_is_entry() == 1 and kfi > 0 and gfind(m, knm) >= 0 and et == pty and
+            if (m.identity.entry == 1 and kfi > 0 and gfind(m, knm) >= 0 and et == pty and
                     kret == m.fn_rets[kfi - 1] and m.fn_async[kfi - 1] == 0 and
                     m.fn_gen[kfi - 1] == 0):
                 kfidx = m.fn_expected[kfi - 1] + m.fn_async[kfi - 1]
@@ -901,7 +901,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     rtyv: str = m.fn_call_rets[fi - 1]
     res: int = 0
     # 导入模块的全局函数可从外部改写，不能按首次绑定的地址直调。
-    if force_ind == 0 and mod_is_entry() == 1 and abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:
+    if force_ind == 0 and m.identity.entry == 1 and abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:
         res = e_call_direct(m, f, m.fn_expected[fi - 1] + m.fn_async[fi - 1],
                             rtyv, argvs)
     else:

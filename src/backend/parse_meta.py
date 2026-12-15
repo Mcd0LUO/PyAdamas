@@ -21,50 +21,6 @@ from dataclasses import dataclass
 import sys
 
 ENTRY_SYM: str = "pyadamas$_1_1entry_1_1$v$0"
-# ── R73 模块模式（多模块编译链：模块 .s 发射 + 驱动）────────────────────
-# MOD_NAME[0] = 本模块运行时名（__name__ 值 / 类限定名前缀）；入口 = "__main__"。
-# MOD_ENTRY[0] = 1 入口模块（main + 进程级初始化）；0 = 被导入模块（init/ready）。
-# MOD_SYM[0] = 本模块符号前缀（入口 = ENTRY_SYM；非入口 = pyadamas$<enc>/$v$0）。
-# 默认值 = canonical 单文件口径（未调 mod_mode_set 时产物逐字节不变）。
-MOD_NAME: list[str] = ["__main__"]
-MOD_ENTRY: list[int] = [1]
-MOD_SYM: list[str] = [ENTRY_SYM]
-
-
-def mod_mode_set(name: str, is_entry: int) -> None:
-    # 一次编译一个模块：lower 与 asm 共用这份状态。入口必须回到 ENTRY_SYM
-    # （canonical 发射路径零改动）；非入口 = module_symbol_prefix(name) 口径。
-    MOD_NAME[0] = name
-    MOD_ENTRY[0] = is_entry
-    if is_entry == 1:
-        MOD_SYM[0] = ENTRY_SYM
-    else:
-        MOD_SYM[0] = module_prefix(name)
-
-
-def mod_runtime_name() -> str:
-    return MOD_NAME[0]
-
-
-def mod_is_entry() -> int:
-    return MOD_ENTRY[0]
-
-
-def mod_sym() -> str:
-    return MOD_SYM[0]
-
-
-def mod_entry_fn_name() -> str:
-    # 模块顶层函数名：入口 __pa_main（返回 int）/ 被导入模块 __pa_init（返回 None）。
-    if MOD_ENTRY[0] == 1:
-        return "__pa_main"
-    return "__pa_init"
-
-
-def mod_entry_ret_ty() -> str:
-    if MOD_ENTRY[0] == 1:
-        return "int"
-    return "None"
 
 
 # Stable native names (the historical public declaration). Never append
@@ -79,6 +35,32 @@ class TargetTypes:
         self.imported: list[str] = []
         self.aliases: list[str] = []
         self.structs: list[str] = []
+
+
+class OutputPlan:
+    def __init__(self) -> None:
+        # Standalone IR has no build request. All functions of one module
+        # share this plan, including functions decoded lazily in a worker.
+        self.types: TargetTypes = TargetTypes()
+        self.identity: ModuleIdentity = ModuleIdentity("")
+        self.prefix: str = ENTRY_SYM
+        self.opt2: int = 0
+        self.link_closure: int = 0
+        self.linear_ra: int = 1
+        self.caller_ra: int = 0
+        self.slot_alias: int = 1
+
+
+def bind_output_plan(plan: OutputPlan, identity: ModuleIdentity, opt2: int, link: int) -> None:
+    plan.identity = identity
+    plan.prefix = ENTRY_SYM if identity.entry == 1 else module_prefix(identity.runtime_name)
+    plan.opt2 = opt2
+    plan.link_closure = link
+    # Environment settings are fixed at binding, not on first use in a process.
+    if plan.opt2 == 1:
+        plan.linear_ra = 1 if os.getenv("PYADAMAS_NO_RA") == None else 0
+        plan.caller_ra = 1 if os.getenv("PYADAMAS_RA_CALLER") == "1" else 0
+        plan.slot_alias = 0 if os.getenv("PYADAMAS_RA_SLOTALIAS") == "0" else plan.linear_ra
 
 
 def target_has_class(types: TargetTypes, name: str) -> int:
@@ -170,8 +152,9 @@ class Param:
 
 class Func:
     def __init__(self, idx: int, irname: str, ret: str, params: list[Param],
-                 slot_ty: list[str], blocks: list[Block], types: TargetTypes) -> None:
-        self.types: TargetTypes = types
+                 slot_ty: list[str], blocks: list[Block], plan: OutputPlan) -> None:
+        self.plan: OutputPlan = plan
+        self.types: TargetTypes = plan.types
         self.idx: int = idx
         self.irname: str = irname
         self.ret: str = ret
@@ -180,6 +163,7 @@ class Func:
         self.n_named: int = len(slot_ty)
         self.blocks: list[Block] = blocks
         self.frame: FrameFacts = FrameFacts()
+        self.inlined: InlineFacts = InlineFacts()
         # ── 分析结果 ──
         self.nv: int = 0
         self.vec_eh: int = -1  # computed only on the final, immutable block graph
@@ -276,8 +260,9 @@ class Func:
 
 class Module:
     def __init__(self, globals_: list[str], strings: list[str], pubs: list[int],
-                 funcs: list[Func], types: TargetTypes) -> None:
-        self.types: TargetTypes = types
+                 funcs: list[Func], plan: OutputPlan) -> None:
+        self.plan: OutputPlan = plan
+        self.types: TargetTypes = plan.types
         self.globals: list[str] = globals_
         self.strings: list[str] = strings
         self.span_weights: list[int] = []
@@ -320,7 +305,7 @@ class Module:
         # R34 classself：类表（IR dump 的 class 行）+ 由源代码补齐的字段/方法名
         # 以及派生元数据（named slots/fields/own_slots/稳定类 id）。
         self.layouts: list[ClassLayout] = []
-        self.cls_names: list[str] = types.local
+        self.cls_names: list[str] = plan.types.local
         self.cls_nfields: list[int] = []
         self.cls_dict_off: list[int] = []
         self.cls_vtables: list[list[int]] = []
@@ -367,6 +352,7 @@ class Src:
 class EmitState:
     def __init__(self, nv: int) -> None:
         self.out: list[str] = []
+        self.cur_block: int = -1
         # R58 B13：模块是否维护存活堆索引（stage0 !disable_unknown_index_）——
         # 内联元组快路径据此决定 pa_tuple_inline_finish 补登记还是裸 leaq。
         self.span_needs_index: int = 0

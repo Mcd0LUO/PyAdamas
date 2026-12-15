@@ -379,6 +379,7 @@ def cli_default_out(src: str) -> str:
 
 def cli_compile_chain(src: str, sp: str, build: BuildContext) -> tuple[list[str], int]:
     # A tag restart is a new dependency traversal. Discard partial links.
+    build.link_closure = 1
     idir: str = os.path.dirname(os.path.realpath(src))
     rc: int = cli_compile_one(src, sp, build)
     if rc != 0:
@@ -770,7 +771,6 @@ def cli_main(args: list[str]) -> int:
         PY_CLI_STDLIB[0] = cli_mod_stdlib_dir()
         if PY_CLI_STDLIB[0] != "":
             PY_CLI_STDLIB[0] = os.path.realpath(PY_CLI_STDLIB[0])
-        ASM_LINK_CLOSURE[0] = 1 if cmd != "asm" else 0
         EXIT_DEC_DEFAULT[0] = 1 if cmd == "build" or cmd == "run" else 0
     if cmd == "build":
         return cli_cmd_build(args, 2)
@@ -793,13 +793,13 @@ def cli_main(args: list[str]) -> int:
 
 # R95: fork only from the single-threaded, canonical compiler. The workers
 # inherit one read-only IR snapshot; no reparse, additional modules or links.
-def pc_requested_workers(has_callback: int) -> int:
+def pc_requested_workers(ctx: ModuleContext, has_callback: int) -> int:
     requested: str = cli_env("PYADAMAS_CODEGEN_JOBS")
     if requested == "" or requested == "1":
         return 1
     if requested not in ["2", "3", "4", "5", "6", "7", "8"]:
         raise ValueError("PYADAMAS_CODEGEN_JOBS must be 1..8")
-    if OPT_CFG[0] != "" or ASM_OPT2[0] != 0 or mod_is_entry() == 0:
+    if ctx.build.passes != "" or ctx.build.opt2 != 0 or ctx.identity.entry == 0:
         return 1
     if cli_env("PYADAMAS_GC_THREAD") != "" or cli_env("PYADAMAS_VT_M") != "":
         return 1
@@ -809,8 +809,8 @@ def pc_requested_workers(has_callback: int) -> int:
         return 1
     return int(requested)
 
-def pc_worker_count(m: Module, facts: LoweringFacts) -> int:
-    requested: int = pc_requested_workers(facts.has_callback)
+def pc_worker_count(ctx: ModuleContext, m: Module, facts: LoweringFacts) -> int:
+    requested: int = pc_requested_workers(ctx, facts.has_callback)
     if len(m.gen_meta) > 0 or len(m.imports) > 0 or len(m.funcs) < requested:
         return 1
     return requested
@@ -1122,13 +1122,13 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
         pa_jobs.release(handle2)
 
 def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
-    (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links)
+    (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links, ctx.identity)
     pc_select_transfer(ctx, m.facts)
     if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0:
         m.lazy_bodies = 1
     jobs: int = 1
     if cli_env("PYADAMAS_PARALLEL_LOWER") == "1" and ctx.transfer == PC_LOWERED and lower_opt_level() == 0:
-        jobs = pc_requested_workers(m.facts.has_callback)
+        jobs = pc_requested_workers(ctx, m.facts.has_callback)
     if jobs > 1 and src.find(chr(1)) < 0 and src.find(chr(2)) < 0 and src.find(chr(3)) < 0 and src.find(chr(4)) < 0 and src.find(chr(5)) < 0:
         pc_lower_dispatch(m, env, f0, mod.kids, jobs)
     lower_finish_module(m, env, f0, mod.kids)

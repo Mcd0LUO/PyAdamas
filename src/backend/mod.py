@@ -9,7 +9,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
     # R58 B13：与入口 pa_disable_unknown_index 判据同口径。
     if len(m.cls_names) != 0 or module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
         st.unknown_index_on = 1
-    if ASM_LINK_CLOSURE[0] == 1 and (len(m.imports) > 0 or mod_is_entry() == 0):
+    if m.plan.link_closure == 1 and (len(m.imports) > 0 or m.plan.identity.entry == 0):
         st.unknown_index_on = 1
     path: str = m.srcpath
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
@@ -93,7 +93,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")
-    emit(st, mod_sym() + "$roots:")
+    emit(st, m.plan.prefix + "$roots:")
     i = 0
     while i < len(m.globals):
         # 外部全局不在本模块的 GC 根表里（存储属于对方模块）。
@@ -101,7 +101,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
             emit(st, q(global_sym(m, i)))
         i += 1
     # R73：非入口模块的一次性初始化标志（.bss $ready；入口模块不发）。
-    asm_emit_module_ready(st)
+    asm_emit_module_ready(st, m)
     # R34：类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
     # 闭包池之前（backend/codegen.cpp 同一位置）。
     if len(m.cls_names) > 0:
@@ -122,7 +122,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         # R57 T-COV async：resume 函数不是函数值参与者，闭包描述符直接指函数
         # 本体（stage0 closure_needs_shim 对可挂起函数返回 false）。
         if m.funcs[i].is_gen == 1:
-            emit(st, q(entry_ref(i)))
+            emit(st, q(entry_ref(m.plan, i)))
         else:
             emit(st, q(".Lshim" + str(i)))
         emit(st, "\t.quad 0")
@@ -134,7 +134,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         emit(st, "\t.align 8")
         # R73：多个被导入模块都可能有 __del__ 类；非入口发 weak 定义避免重复符号
         # 链接失败（强定义仍优先，入口有 __del__ 时语义不变）。
-        if mod_is_entry() == 1:
+        if m.plan.identity.entry == 1:
             emit(st, "\t.globl pa_has_del_classes")
         else:
             emit(st, "\t.weak pa_has_del_classes")
@@ -273,7 +273,7 @@ def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> N
             emit(st, part)
     # R73：入口 main / 被导入模块 init 包装器分派（两者都在 asm_mod.py；
     # 入口分支的发射文本与 R72 逐字节相同）。
-    if mod_is_entry() == 1:
+    if m.plan.identity.entry == 1:
         asm_emit_main(st, m)
     else:
         asm_emit_module_init(st, m)
@@ -362,7 +362,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     emit(st, "\tsubq $16, %rsp")
     emit(st, "\tmovq %rdi, (%rsp)")
     emit(st, "\tmovq %rsi, 8(%rsp)")
-    emit(st, "\tleaq " + mod_sym() + "$roots(%rip), %rdi")
+    emit(st, "\tleaq " + m.plan.prefix + "$roots(%rip), %rdi")
     # R46：GC 根表只数本模块全局（stage0 local_global_count 跳过 external）。
     local_n: int = 0
     gi2: int = 0
@@ -375,7 +375,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
     # 索引开关是进程级的：外部模块可能用动态值探针，即使入口本身没有 unknown。
-    if st.span_needs_index == 0 and (ASM_LINK_CLOSURE[0] == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
+    if st.span_needs_index == 0 and (m.plan.link_closure == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
     emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", %rsi")
@@ -391,7 +391,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     emit(st, "\tmovq 8(%rsp), %rsi")
     emit(st, "\tcall pa_sys_set_args")
     emit(st, "\taddq $16, %rsp")
-    emit(st, "\tcall " + entry_ref(0))
+    emit(st, "\tcall " + entry_ref(m.plan, 0))
     emit(st, "\tpopq %rbp")
     emit(st, "\t.cfi_def_cfa %rsp, 8")
     emit(st, "\tret")
@@ -405,7 +405,7 @@ def asm_emit_module_init(st: EmitState, m: Module) -> None:
     # 被导入模块 init（stage0 codegen.cpp 的非入口分支）：登记本模块字面量/类元
     # 数据/调试表后尾跳 __pa_init。进程级初始化（gc_init/sys_set_args/...）只在
     # 入口 main 做；GC 根表在 __pa_init 序言里交给运行时。
-    sym: str = mod_sym() + "$init"
+    sym: str = m.plan.prefix + "$init"
     emit(st, "\t.text")
     emit(st, "\t.globl " + sym)
     emit(st, "\t.type " + sym + ", @function")
@@ -428,18 +428,18 @@ def asm_emit_module_init(st: EmitState, m: Module) -> None:
     emit(st, "\tcall pa_debug_register")
     emit(st, "\tpopq %rbp")
     emit(st, "\t.cfi_def_cfa %rsp, 8")
-    emit(st, "\tjmp " + entry_ref(0))
+    emit(st, "\tjmp " + entry_ref(m.plan, 0))
     emit(st, "\t.cfi_endproc")
     emit_eh_tables(st)
     emit(st, "\t.section .note.GNU-stack,\"\",@progbits")
 
 
-def asm_emit_module_ready(st: EmitState) -> None:
+def asm_emit_module_ready(st: EmitState, m: Module) -> None:
     # 非入口模块的一次性初始化标志（stage0 codegen.cpp：.bss 里的 $ready）。
     # 放在 roots 之后、类元数据之前（与 stage0 的段顺序一致，便于对拍）。
-    if mod_is_entry() == 1:
+    if m.plan.identity.entry == 1:
         return
-    sym: str = mod_sym() + "$ready"
+    sym: str = m.plan.prefix + "$ready"
     emit(st, "\t.bss")
     emit(st, "\t.align 8")
     emit(st, "\t.globl " + sym)
@@ -456,7 +456,7 @@ def asm_emit_gc_add_roots(st: EmitState, m: Module) -> None:
         if extern_global_name(m.globals[gi]) == 0:
             local_n += 1
         gi += 1
-    emit(st, "\tleaq " + mod_sym() + "$roots(%rip), " + ARG_REGS[0])
+    emit(st, "\tleaq " + m.plan.prefix + "$roots(%rip), " + ARG_REGS[0])
     emit(st, "\tmovq $" + str(local_n) + ", " + ARG_REGS[1])
     emit(st, "\tcall pa_gc_add_roots")
 
@@ -466,7 +466,7 @@ def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> Non
     emit(st, ".Lvt" + str(i) + ":")
     cn: str = m.cls_names[i]
     if export:
-        emit_export_label(st, mod_sym() + "$vt$" + cn)
+        emit_export_label(st, m.plan.prefix + "$vt$" + cn)
     vt: list[int] = m.cls_vtables[i]
     exts: list[str] = []
     if i < len(m.layouts):
@@ -476,19 +476,19 @@ def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> Non
     k: int = 0
     while k < len(vt):
         if vt[k] >= 0:
-            emit(st, q(entry_ref(vt[k])))
+            emit(st, q(entry_ref(m.plan, vt[k])))
         elif k < len(exts) and exts[k] != "":
             emit(st, q(exts[k]))
         else:
             emit(st, "\t.quad 0")
         k += 1
     if export:
-        pre: str = mod_sym() + "$ms$" + cn + "$"
+        pre: str = m.plan.prefix + "$ms$" + cn + "$"
         k = 0
         while k < len(vt):
             impl: str = ""
             if vt[k] >= 0:
-                impl = entry_ref(vt[k])
+                impl = entry_ref(m.plan, vt[k])
             elif k < len(exts) and exts[k] != "":
                 impl = exts[k]
             if impl != "":

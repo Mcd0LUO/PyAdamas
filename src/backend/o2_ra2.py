@@ -28,21 +28,6 @@ def m4_is_optional_ty(t: str) -> int:
 # 位置编码：块号 << 20 | 块内指令下标（stage0 regalloc_report.cpp kBlockStride）。
 RA2_BLK_STRIDE: int = 1048576
 # PYADAMAS_NO_RA 懒读一次（-O0 路径不触发）。
-RA2_ENV_READ: list[int] = [0]
-RA2_LINEAR_ON: list[int] = [0]
-
-
-def ra2_linear_on() -> int:
-    # stage0 regalloc_scan.cpp：static const bool ra_off = getenv("PYADAMAS_NO_RA") != nullptr;
-    # 默认（未设置）走线性扫描；显式设置（含空串）回退频次路径。
-    if RA2_ENV_READ[0] == 1:
-        return RA2_LINEAR_ON[0]
-    RA2_ENV_READ[0] = 1
-    if os.getenv("PYADAMAS_NO_RA") == None:
-        RA2_LINEAR_ON[0] = 1
-    return RA2_LINEAR_ON[0]
-
-
 def ra2_addr_taken(f: Func) -> list[int]:
     # stage0 build_slot_liveness：取过地址的槽不参与提升。
     ns: int = f.n_named
@@ -123,7 +108,7 @@ def ra2_freq_skip_runtime_write(f: Func, hz: list[int]) -> None:
     # 副本不会跟着更新 → 命中分支读回旧值）。生产档线性扫描（ra2_cand_slots）
     # 一直排除这类槽；频次路径此前照抄 stage0 的同源缺口。只改 -O2 契约口径，
     # -O0 canonical 逐字节不变（hz 在这里是「不提升」标记，仅频次路径消费）。
-    if ASM_OPT2[0] != 1 or f.is_gen == 1:
+    if f.plan.opt2 != 1 or f.is_gen == 1:
         return
     w: list[int] = ra2_runtime_write(f)
     s: int = 0
@@ -450,18 +435,6 @@ def ra2_fp_regidx(f: Func, slots: list[int]) -> list[int]:
     return idx
 
 
-def ra2_slotalias_on() -> int:
-    # stage0 ra_slot_alias_on：PYADAMAS_RA_SLOTALIAS=0 关，其余（含未设）开。
-    # 契约档（NO_RA=1）按 M4 参考口径（RA_SLOTALIAS=0）一并关掉，保证契约产物逐字节不变。
-    if ra2_linear_on() == 0:
-        return 0
-    v = os.getenv("PYADAMAS_RA_SLOTALIAS")
-    if v != None:
-        if v == "0":
-            return 0
-    return 1
-
-
 def ra2_slot_alias(f: Func) -> list[int]:
     # stage0 backend/ra_opt.cpp ra_opt_readonly_alias（PYADAMAS_RA_SLOTALIAS，默认开）：
     # vreg 是「整函数驻留 GPR、函数内从未被写、且该寄存器不被别的槽复用」的槽的
@@ -472,7 +445,7 @@ def ra2_slot_alias(f: Func) -> list[int]:
     aliased: list[int] = zero_list(nv)
     if nv == 0 or ns == 0:
         return aliased
-    if ra2_slotalias_on() == 0:
+    if f.plan.slot_alias == 0:
         return aliased
     # 1) 槽是否被写过（StoreSlot/SlotAddr/带槽号的 CallRt）+ 运行时直写槽。
     sw: list[int] = ra2_runtime_write(f)
