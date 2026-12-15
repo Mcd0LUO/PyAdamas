@@ -1269,6 +1269,8 @@ void pa_str_fast_mode_init(void) {
                   !mstat_on && !diag_on && !rc_stats_on && (!fast || strcmp(fast,"0"));
     str_slab_on = compact && (!slabs || strcmp(slabs,"0"));
     str_views_on = compact && (!views || strcmp(views,"0"));
+    const char* packed = getenv("PYADAMAS_STR_VECTOR");
+    pa_strvec_enabled = compact && pa_str_sso_fast && (!packed || strcmp(packed,"0"));
 #endif
 }
 
@@ -4760,7 +4762,10 @@ void gc_scan_object(PyAdamasRc* h) {
             // 不是指针、无出边）；1 是静态类型已知的堆指针；
             // 2/3 是推不出来的元素，保守查集合表标记。
             if (gc_untracked_leaves) {
-                if (l->elem_kind == 1)
+                if (l->elem_kind == PA_STRVEC_KIND) {
+                    for (int64_t i = 0; i < l->len; ++i)
+                        if (l->data[i] > 0) gc_mark_direct((uintptr_t)l->data[i]);
+                } else if (l->elem_kind == 1)
                     for (int64_t i = 0; i < l->len; ++i)
                         gc_mark_direct((uintptr_t)l->data[i]);
                 else if (l->elem_kind == 2 || l->elem_kind == 3)

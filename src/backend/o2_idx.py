@@ -7,6 +7,143 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
+# A private string vector may lend one descriptor until its next access.
+# Check every path from each load to its sole value consumer. Reject loops,
+# identity tests, escaping values, overlapping reads and intervening writes.
+def strvec_read_ok(f: Func, bases: list[int], value: int, block: int, start: int, succ: list[list[int]]) -> int:
+    if value < 0 or f.use_count[value] != 1 or f.def_count[value] != 1 or f.vtypes[value] != "str":
+        return 0
+    pending: list[int] = [block]
+    seen: list[int] = zero_list(len(f.blocks))
+    pos: int = 0
+    while pos < len(pending):
+        b: int = pending[pos]
+        pos += 1
+        at: int = start if b == block else 0
+        insts: list[Inst] = f.blocks[b].insts
+        done: int = 0
+        while at < len(insts):
+            op: Inst = insts[at]
+            for u in op.uses:
+                if bases[u] != 0:
+                    return 0
+                if u == value:
+                    if op.op == "len" or (op.op == "call.rt" and op.rt == "pa_print_str"):
+                        done = 1
+                    elif (op.op == "cmp.eq" or op.op == "cmp.ne") and len(op.uses) == 2 and f.vtypes[op.uses[0]] == "str" and f.vtypes[op.uses[1]] == "str":
+                        done = 1
+                    else:
+                        return 0
+            if done == 1:
+                break
+            at += 1
+        if done == 0:
+            if len(succ[b]) == 0:
+                return 0
+            for dest in succ[b]:
+                if dest <= b:
+                    return 0
+                if seen[dest] == 0:
+                    seen[dest] = 1
+                    pending.append(dest)
+    return 1
+
+def strvec_private(f: Func, slot: int, defs: list[int], succ: list[list[int]]) -> None:
+    for param in f.params:
+        if param.slot == slot:
+            return
+    base: list[int] = zero_list(f.nv)
+    created: int = 0
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.sidx != slot:
+                continue
+            if ins.op == "slot.addr":
+                return
+            if ins.op == "load.slot":
+                if ins.dst < 0 or f.def_count[ins.dst] != 1 or ins.typ != "list[str]":
+                    return
+                base[ins.dst] = 1
+            elif ins.op == "store.slot":
+                if len(ins.uses) != 1:
+                    return
+                v: int = ins.uses[0]
+                if f.def_count[v] != 1:
+                    return
+                origin: Inst = f.blocks[f.def_block[v]].insts[defs[v]]
+                if origin.op == "const.int" and origin.ival == 0:
+                    continue
+                if origin.typ != "list[str]" or f.use_count[v] != 1:
+                    return
+                if origin.op != "list.new" and not (origin.op == "call.rt" and origin.rt == "pa_list_repeat"):
+                    return
+                created += 1
+    if created != 1:
+        return
+    edits: list[Inst] = []
+    writes: int = 0
+    b: int = 0
+    while b < len(f.blocks):
+        i: int = 0
+        for op in f.blocks[b].insts:
+            i += 1
+            for u in op.uses:
+                if base[u] == 0:
+                    continue
+                if op.uses[0] != u:
+                    return
+                if op.op == "len" or (op.op == "call.rt" and op.rt == "pa_rc_dec"):
+                    continue
+                if op.op == "index.get" or op.op == "index.get.unchecked":
+                    if len(op.uses) != 2 or f.vtypes[op.uses[1]] != "int" or strvec_read_ok(f, base, op.dst, b, i, succ) == 0:
+                        return
+                elif op.op == "index.set" or op.op == "index.set.unchecked":
+                    if len(op.uses) != 3 or f.vtypes[op.uses[1]] != "int" or f.vtypes[op.uses[2]] != "str":
+                        return
+                    writes += 1
+                elif op.op == "call.rt" and op.rt == "pa_list_append":
+                    if len(op.uses) != 3 or f.vtypes[op.uses[1]] != "str" or f.cdef_val[op.uses[2]] != 1:
+                        return
+                    writes += 1
+                else:
+                    return
+                edits.append(op)
+        b += 1
+    if writes == 0:
+        return
+    for edit in edits:
+        if edit.op == "index.get" or edit.op == "index.get.unchecked":
+            edit.rt = "pa_strvec_get"
+        elif edit.op == "call.rt":
+            edit.rt = "pa_strvec_append"
+        else:
+            edit.rt = "pa_strvec_set"
+        edit.op = "call.rt"
+
+def strvec_plan(f: Func) -> None:
+    if f.plan.opt2 == 0 or f.is_gen == 1 or f.is_gen_wrapper == 1:
+        return
+    candidates: list[int] = []
+    slot: int = 0
+    while slot < f.n_named:
+        if f.slot_ty[slot] == "list[str]":
+            candidates.append(slot)
+        slot += 1
+    if len(candidates) == 0:
+        return
+    defs: list[int] = neg_list(f.nv)
+    for bb in f.blocks:
+        pos: int = 0
+        for op in bb.insts:
+            if op.op == "call.rt" and op.rt == "pa_handler_push":
+                return
+            if op.dst >= 0:
+                defs[op.dst] = pos
+            pos += 1
+    succ: list[list[int]] = m4_block_succ(f)
+    for s in candidates:
+        strvec_private(f, s, defs, succ)
+
 # -O2 发射档的 checked 下标形态（canonical -O0 契约里 stage0 opt_=0 走
 # 「call pa_list_get / call pa_list_set」的通用路径，本段只在 ASM_OPT2 时被调用，
 # -O0 路径零调用、产物逐字节不变）。全套形态对照 stage0（SysV）逐句复刻：

@@ -107,6 +107,7 @@ def analyze_func(m: Module, f: Func) -> None:
     # R70 M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
     nn: list[int] = asm_nn_text(f, nv)
     f.cdef_val = cdef
+    strvec_plan(f)
     # R66/R70 M4：for-range 非负窗口位 + -O2 lower/inline nn 交接池消费（asm_nn）。
     asm_nn_window(f, nn)
     f.nn = nn

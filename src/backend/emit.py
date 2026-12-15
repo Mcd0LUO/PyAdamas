@@ -281,7 +281,7 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_list_del_index", "pa_list_insert",
                         # R55 cover2：list.clear / dict.clear（普通 ABI 调用）。
                         "pa_list_set_len", "pa_dict_clear",
-                        "pa_list_set",
+                        "pa_list_set", "pa_strvec_get", "pa_strvec_set", "pa_strvec_append",
                         # R37 G11：dict 数据面（普通 ABI 调用）。
                         "pa_dict_new", "pa_dict_set", "pa_dict_get",
                         "pa_dict_contains", "pa_list_contains_i64",

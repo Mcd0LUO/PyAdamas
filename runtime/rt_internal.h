@@ -287,6 +287,9 @@ typedef struct {
 
    heap_bits == NULL 表示这个列表无法逐元素跟踪（写入点类型未知），
    release 时仍走 pa_rc_dec_unknown 的旧路径 —— 保证正确性不变。 */
+/* Compiler-proven private list[str]: tagged byte offsets or normal string
+   references, with the byte arena in place of the optional bitmap. */
+#define PA_STRVEC_KIND 5
 typedef struct {
     int64_t len;
     int64_t cap;
@@ -1718,6 +1721,10 @@ PyAdamasList* pa_range_to_list(PyAdamasRange* r);
 PyAdamasStr* pa_range_repr(PyAdamasRange* r);
 /* heap：新值静态种类 0 非堆标量 / 1 堆 / 2 unknown / 4 float。 */
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap);
+extern int pa_strvec_enabled;
+PyAdamasStr* pa_strvec_get(PyAdamasList* l, int64_t i);
+void pa_strvec_set(PyAdamasList* l, int64_t i, int64_t value);
+void pa_strvec_append(PyAdamasList* l, int64_t value, int64_t kind);
 /* R30：str builder（builder 形态融合的运行期侧；见 lower/list_suffix.cpp）。
    builder 是 pa_list_new(0, 0) 分配的 kind 0 未跟踪列表，data 按字节缓冲用：
      len = 已写字节数，cap = 槽容量（字节容量 = cap*8），bits_cap = 码点数。

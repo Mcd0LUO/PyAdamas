@@ -269,8 +269,147 @@ int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap) {
     return nd;
 }
 
+/* Private list[str] representation. Only the backend proof may emit these
+   accessors. A negative slot packs {tag:1, codepoints:15, bytes:16, offset:32};
+   nonnegative entries are ordinary owned references (shared strings, literals,
+   views or values outside the encoding). heap_bits is a single allocation so
+   that both GC sweep paths can free it just like a normal bitmap. */
+typedef struct {
+    size_t used, live, capacity;
+    PyAdamasStr borrowed;
+    char bytes[];
+} StrArena;
+int pa_strvec_enabled;
+
+static size_t strvec_size(int64_t v) {
+    return (size_t)(uint16_t)((uint64_t)v >> 32) + 1;
+}
+
+static StrArena* strvec_space(PyAdamasList* l, size_t need) {
+    StrArena* a = (StrArena*)l->heap_bits;
+    if (!a) {
+        if (!pa_strvec_enabled || l->elem_kind != 1 || l->len < 64) return NULL;
+        size_t capacity = need > 4096 ? need : 4096;
+        a = malloc(sizeof(*a) + capacity);
+        if (!a) return NULL;
+        *a = (StrArena){.capacity = capacity};
+        l->heap_bits = (uint64_t*)a;
+        l->elem_kind = PA_STRVEC_KIND;
+    }
+    if (a->used + need <= a->capacity) return a;
+    /* The offset is independent of slot order. Rebuild out of place only
+       after enough overwrites to amortize a complete scan of the slots. */
+    int compact = a->used - a->live > a->used / 2 && a->used - a->live > (size_t)l->len;
+    size_t total = (compact ? a->live : a->used) + need;
+    if (total > UINT32_MAX) return NULL;
+    size_t capacity = compact ? a->capacity : a->capacity + a->capacity / 2;
+    if (capacity > UINT32_MAX) capacity = UINT32_MAX;
+    if (capacity < total) capacity = total;
+    StrArena* b;
+    if (compact) {
+        b = malloc(sizeof(*b) + capacity);
+        if (!b) return NULL;
+        *b = (StrArena){.live = a->live};
+        for (int64_t j=0; j<l->len; ++j) {
+            int64_t v = l->data[j];
+            if (v >= 0) continue;
+            size_t n = strvec_size(v);
+            memcpy(b->bytes + b->used, a->bytes + (uint32_t)v, n);
+            l->data[j] = (int64_t)(((uint64_t)v & ~UINT64_C(0xffffffff)) | b->used);
+            b->used += n;
+        }
+        free(a);
+    } else {
+        b = realloc(a, sizeof(*b) + capacity);
+        if (!b) return NULL;
+    }
+    b->capacity = capacity;
+    l->heap_bits = (uint64_t*)b;
+    return b;
+}
+
+static int strvec_put(PyAdamasList* l, int64_t i, PyAdamasStr* s) {
+    if (!s || !pa_strvec_enabled || pa_rc_atomic_enabled ||
+        (l->elem_kind != PA_STRVEC_KIND && (l->elem_kind != 1 || l->heap_bits))) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)s - 1;
+    if (h->kind != PYADAMAS_RC_STR || pa_str_is_view(h) ||
+        !(h->rc == 1 || (h->rc == 2 && temp_len && temp_stack[temp_len-1] == s)) ||
+        (uint64_t)s->len > UINT16_MAX || (uint64_t)s->pub > INT16_MAX) return 0;
+    size_t bytes = (size_t)s->len + 1;
+    int64_t old = l->data[i];
+    StrArena* a;
+    size_t off;
+    if (old < 0 && strvec_size(old) == bytes) {
+        a = (StrArena*)l->heap_bits;
+        off = (uint32_t)old;
+    } else {
+        a = strvec_space(l, bytes);
+        if (!a) return 0;
+        old = l->data[i];  /* Compaction may have moved this value. */
+        off = a->used;
+        a->used += bytes;
+        a->live += bytes;
+        if (old < 0) a->live -= strvec_size(old);
+    }
+    memcpy(a->bytes + off, s->data, bytes);
+    l->data[i] = (int64_t)((UINT64_C(1)<<63) | ((uint64_t)s->pub<<48) | ((uint64_t)s->len<<32) | off);
+    if (old >= 0) pa_rc_dec((void*)(uintptr_t)old);
+    pa_rc_dec(s);  /* consume exactly the ownership transferred by the store */
+    return 1;
+}
+
+void pa_strvec_set(PyAdamasList* l, int64_t i, int64_t value) {
+    if (i < 0) i += l->len;
+    if ((uint64_t)i >= (uint64_t)l->len) pa_raise_c("IndexError", "list assignment index out of range");
+    if (strvec_put(l, i, (PyAdamasStr*)(uintptr_t)value)) return;
+    if (l->elem_kind != PA_STRVEC_KIND) { pa_list_set(l, i, value, 1); return; }
+    pa_gc_insert_barrier(value);
+    int64_t old = l->data[i];
+    l->data[i] = value;
+    if (old < 0) {
+        StrArena* a = (StrArena*)l->heap_bits;
+        a->live -= strvec_size(old);
+        if (!a->live) {
+            free(a);
+            l->heap_bits = NULL;
+            l->elem_kind = 1;
+        }
+    } else pa_rc_dec((void*)(uintptr_t)old);
+}
+
+void pa_strvec_append(PyAdamasList* l, int64_t value, int64_t kind) {
+    if (l->elem_kind != PA_STRVEC_KIND &&
+        (!pa_strvec_enabled || l->elem_kind != 1 || l->len < 64 || l->heap_bits)) {
+        pa_list_append(l, value, kind);
+        return;
+    }
+    if (l->len == l->cap) list_buf_grow(l, l->cap * 2);
+    int64_t i = l->len++;
+    l->data[i] = 0;
+    pa_strvec_set(l, i, value);
+}
+
+/* A read is borrowed until the next access. Verified consumers only read
+   pub/len/data; they neither retain nor observe the address of this value. */
+PyAdamasStr* pa_strvec_get(PyAdamasList* l, int64_t i) {
+    int64_t word = pa_list_get(l, i);
+    if (word >= 0 || l->elem_kind != PA_STRVEC_KIND) return (PyAdamasStr*)(uintptr_t)word;
+    StrArena* a = (StrArena*)l->heap_bits;
+    a->borrowed = (PyAdamasStr){.pub=((uint64_t)word>>48)&INT16_MAX,
+                               .len=(uint16_t)((uint64_t)word>>32),
+                               .data=a->bytes+(uint32_t)word};
+    return &a->borrowed;
+}
+
 void list_destroy(void* p) {
     PyAdamasList* l = (PyAdamasList*)p;
+    if (l->elem_kind == PA_STRVEC_KIND) {
+        for (int64_t i=0; i<l->len; ++i)
+            if (l->data[i] > 0) pa_rc_dec((void*)(uintptr_t)l->data[i]);
+        free(l->heap_bits);
+        if (l->data != list_inline_at(l)) list_buf_put(l->data, l->cap);
+        return;
+    }
     // kind 3 按约定是空列表；真出现元素（不变量被破坏）时按 2 保守释放。
     // kind 4（全 float）与 kind 0 同口径：元素都是非堆值，没有引用要 dec。
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
@@ -302,6 +441,11 @@ void list_destroy(void* p) {
 // 注册表判断（整数不会命中），不再整体跳过。
 void list_gc_release(void* p) {
     PyAdamasList* l = (PyAdamasList*)p;
+    if (l->elem_kind == PA_STRVEC_KIND) {
+        for (int64_t i=0; i<l->len; ++i)
+            if (l->data[i] > 0) pa_gc_unref_child((void*)(uintptr_t)l->data[i]);
+        return;
+    }
     // kind 4 同 kind 0：全非堆、无堆出边。
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     if (kind == 0 || !l->data) return;

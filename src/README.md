@@ -31,6 +31,7 @@
 
 动态串布局及字面量兼容见 [R117](../docs/arch/224-r117-compact-strings.md)；[Go 内存对照](../docs/arch/225-r117-go-string-memory.md)。
 紧凑页和切片持有约定见 [R118](../docs/arch/226-r118-string-slabs.md)。
+O2 私有字符串列表的使用证明、借用边界和退化条件见 [R119](../docs/arch/227-r119-packed-string-vectors.md)。
 
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
