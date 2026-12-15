@@ -25,6 +25,8 @@
 
 自然循环中的低频读取、整数单次使用及前向注解的边界见 [R114](../docs/arch/220-r114-general-optimizations.md)。
 
+共享整数投影、循环地址及等价分支的适用边界见 [R115 泛化审计](../docs/arch/222-r115-generalization-audit.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

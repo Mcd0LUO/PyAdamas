@@ -53,6 +53,61 @@ def direct_index_addr(st: EmitState, f: Func, ins: Inst) -> str:
     return "(" + src + "," + idx + ",8)"
 
 
+# Share one payload address for two adjacent integer projections. The
+# ordinary arithmetic/compare emitter consumes both memory operands on the
+# next instruction; neither the payload nor the aliases survive a call.
+def projection_base(f: Func, rows: list[Inst], i: int) -> int:
+    if i + 2 >= len(rows) or rows[i].op != "index.get.unchecked" or rows[i+1].op != "index.get.unchecked":
+        return -1
+    consumer: Inst = rows[i+2]
+    if len(consumer.uses) != 2:
+        return -1
+    if cmp_kind(consumer.op) < 0:
+        if consumer.typ != "int" or consumer.op not in ["bin.add", "bin.sub", "bin.mul", "bin.and", "bin.or", "bin.xor"]:
+            return -1
+    if len(rows[i].uses) != 2:
+        return -1
+    base: int = rows[i].uses[0]
+    if base < 0 or f.def_count[base] != 1 or vreg_tagged(f, base) != 0:
+        return -1
+    ty: str = f.vtypes[base]
+    if ty[:6] != "tuple[" or ty[-1:] != "]" or (base < len(f.raw_base) and f.raw_base[base] == 1):
+        return -1
+    fields: list[str] = ty_split_top_l(ty[6:len(ty)-1])
+    for k in range(2):
+        read: Inst = rows[i+k]
+        if read.typ != "int" or len(read.uses) != 2 or read.uses[0] != base or read.dst != consumer.uses[k]:
+            return -1
+        if single_use_in_block(f, read.dst) == 0 or f.def_count[read.dst] != 1 or vreg_tagged(f, read.dst) != 0:
+            return -1
+        idx: int = read.uses[1]
+        if idx < 0 or f.def_count[idx] != 1 or f.vtypes[idx] != "int":
+            return -1
+        col: int = f.cdef_val[idx]
+        if col < 0 or col >= len(fields) or fields[col] != "int":
+            return -1
+    return base
+
+
+def share_projections(st: EmitState, f: Func, rows: list[Inst], i: int) -> int:
+    base: int = projection_base(f, rows, i)
+    if base < 0:
+        return 0
+    set_loc(st, f, rows[i].line, rows[i].origin)
+    comment(st, "shared projection address")
+    src: str = src_mop(f, st, base)
+    if is_gpr_opnd(src) == 0:
+        move_to(st, "%rdx", src)
+        src = "%rdx"
+    emit2(st, "movq", o2i_mem_off(src, 16), "%rdx")
+    for k in range(2):
+        read: Inst = rows[i+k]
+        st.alias[read.dst] = o2i_mem_off("%rdx", f.cdef_val[read.uses[1]] * 8)
+        st.alias_gen[read.dst] = st.gen
+        st.alias_set.append(read.dst)
+    return 1
+
+
 def direct_index_branch(st: EmitState, f: Func, rows: list[Inst], i: int) -> int:
     if i + 2 >= len(rows):
         return 0
@@ -349,9 +404,11 @@ def gen_index_set_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
 # 判据全是 IR 结构（基址静态类型 str、结果单次使用且不跨块、唯一使用者是
 # 紧邻的 pa_ord），另要求本函数无浮点提升槽（调用点 spill 掩码按指令位置
 # 算，跨两条合并会错位）。标签个数/顺序与 stage0 一致（slow, done）。
-def o2_ord_fuse(st: EmitState, f: Func, b: Block, i: int) -> int:
+def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     if f.plan.opt2 == 0:
         return 0
+    if b.insts[i].op == "index.get.unchecked":
+        return share_projections(st, f, b.insts, i)
     if len(f.fp_slots) > 0:
         return 0
     if i + 1 >= len(b.insts):

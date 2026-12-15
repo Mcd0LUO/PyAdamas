@@ -938,7 +938,9 @@ POST_SPLIT_EDITS = {
               "R113: 字符条件追加与元组投影比较",
               "c23d247d6094bb04",
               "R114: 受限前向类型、循环读布局与整数值复用",
-              "37f99d5eae7d35d1"),
+              "37f99d5eae7d35d1",
+              "R115: 按使用关系共享整数投影、识别等价操作数",
+              "ec80da04e680c8b3"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

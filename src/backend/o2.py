@@ -1044,6 +1044,10 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
     ins: Inst = b.insts[i]
     if (ins.op == "index.get" or ins.op == "index.get.unchecked") and vreg_tagged(f, ins.dst) == 1:
         return 0
+    if ins.op == "index.get" and ins.dst >= 0 and f.use_count[ins.dst] == 2 and f.cross_block[ins.dst] == 0:
+        if projection_base(f, b.insts, i+1) == ins.dst:
+            st.dst_loc = "%rax"
+            return 1
     if i + 2 < len(b.insts):
         if fuse_bin_cmp_branch(f, ins, b.insts[i + 1], b.insts[i + 2]) == 1:
             st.dst_loc = "%rax"

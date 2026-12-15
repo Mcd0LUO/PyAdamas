@@ -118,7 +118,7 @@ def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
 # path, including UTF-8 decoding, negative indices, GC barriers and growth.
 def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> int:
     a: list[Inst] = b.insts
-    if len(a) != 7 or a[2].op != "index.get" or a[2].typ != "str" or a[5].op != "cmp.eq":
+    if len(a) != 7 or a[2].op != "index.get" or a[2].typ != "str" or a[5].op not in ["cmp.eq", "cmp.ne"]:
         return 0
     if vec_c_func_gate_ok(m, f) == 0 or a[0].op != "load.slot" or a[0].typ != "str":
         return 0
@@ -128,12 +128,13 @@ def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> int:
         return 0
     if len(a[3].uses) != 1 or a[3].uses[0] != a[2].dst or a[4].op != "load.slot" or a[4].sidx != a[3].sidx:
         return 0
-    if len(a[5].uses) != 2 or a[5].uses[0] != a[4].dst or a[6].op != "branch":
+    key: int = other_operand(a[5], a[4].dst)
+    if key < 0 or a[6].op != "branch":
         return 0
     if len(a[6].uses) != 1 or a[6].uses[0] != a[5].dst:
         return 0
-    yes: int = a[6].tgt
-    no: int = a[6].tgt2
+    yes: int = a[6].tgt if a[5].op == "cmp.eq" else a[6].tgt2
+    no: int = a[6].tgt2 if a[5].op == "cmp.eq" else a[6].tgt
     if yes < 0 or yes >= len(f.blocks) or no < 0 or no >= len(f.blocks):
         return 0
     hit: list[Inst] = f.blocks[yes].insts
@@ -155,7 +156,6 @@ def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> int:
         for item in block:
             if item.dst >= 0 and single_use_in_block(f, item.dst) == 0:
                 return 0
-    key: int = a[5].uses[1]
     repl: int = hit[1].uses[1]
     for v in [key, repl]:
         if v < 0 or f.def_count[v] != 1 or f.vtypes[v] != "str" or f.cstr_len[v] != 1:
@@ -195,66 +195,5 @@ def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> int:
     emit2(st, "movq", "%rdi", "(%rsi,%rcx,8)")
     emit1(st, "incq", "(%rdx)")
     emit1(st, "jmp", block_label(f.idx, hit[2].tgt))
-    emit(st, slow + ":")
-    return 1
-
-
-# Fuse two constant integer projections from a borrowed tuple into a signed
-# arithmetic test. A failed bounds check runs the original index.get; no
-# caller, temporary ownership, or list mutation may intervene.
-def try_tuple_test(st: EmitState, m: Module, f: Func, b: Block) -> int:
-    a: list[Inst] = b.insts
-    if len(a) != 8 or a[2].op != "index.get" or a[2].typ != "tuple[int, int]":
-        return 0
-    if a[0].op != "load.slot" or a[0].typ != "list[tuple[int, int]]" or a[1].op != "load.slot" or a[1].typ != "int":
-        return 0
-    if len(a[2].uses) != 2 or a[2].uses[0] != a[0].dst or a[2].uses[1] != a[1].dst:
-        return 0
-    if a[5].op not in ["bin.add", "bin.sub", "bin.mul"] or a[5].typ != "int" or len(a[5].uses) != 2:
-        return 0
-    for k in [3, 4]:
-        part: Inst = a[k]
-        if part.op != "index.get.unchecked" or part.typ != "int" or len(part.uses) != 2:
-            return 0
-        if part.uses[0] != a[2].dst or part.uses[1] < 0 or part.dst != a[5].uses[k-3]:
-            return 0
-        if f.cdef_val[part.uses[1]] not in [0, 1]:
-            return 0
-    if cmp_kind(a[6].op) < 0 or len(a[6].uses) != 2 or a[6].uses[0] != a[5].dst:
-        return 0
-    if a[7].op != "branch" or len(a[7].uses) != 1 or a[7].uses[0] != a[6].dst:
-        return 0
-    if vec_c_func_gate_ok(m, f) == 0 or can_fuse_branch_f(f, a[6]) == 0:
-        return 0
-    for ins in a:
-        if ins.dst >= 0 and (f.def_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0):
-            return 0
-    rhs: int = a[6].uses[1]
-    if rhs < 0 or f.vtypes[rhs] != "int" or f.def_count[rhs] != 1 or f.def_block[rhs] == f.def_block[a[2].dst]:
-        return 0
-    for s in [a[0].sidx, a[1].sidx]:
-        if s < 0 or s >= f.n_named or f.pin_entry[s] != "" or vec_scratch_unsafe(slot_mop(f, s)) == 1:
-            return 0
-    limit: str = src_mop(f, st, rhs)
-    if vec_scratch_unsafe(limit) == 1:
-        return 0
-    op: str = "addq"
-    if a[5].op == "bin.sub":
-        op = "subq"
-    elif a[5].op == "bin.mul":
-        op = "imulq"
-    slow: str = fresh_label(st, "pair_guard")
-    emit2(st, "movq", slot_mop(f, a[0].sidx), "%rdi")
-    emit2(st, "movq", slot_mop(f, a[1].sidx), "%rsi")
-    emit2(st, "cmpq", "(%rdi)", "%rsi")
-    emit1(st, "jae", slow)
-    emit2(st, "movq", "16(%rdi)", "%rdx")
-    emit2(st, "movq", "(%rdx,%rsi,8)", "%rax")
-    emit2(st, "movq", "16(%rax)", "%rdx")
-    emit2(st, "movq", str(f.cdef_val[a[3].uses[1]] * 8) + "(%rdx)", "%rax")
-    emit2(st, op, str(f.cdef_val[a[4].uses[1]] * 8) + "(%rdx)", "%rax")
-    emit2(st, "cmpq", limit, "%rax")
-    emit1(st, CMP_JCC[a[6].ival], block_label(f.idx, a[7].tgt))
-    emit1(st, "jmp", block_label(f.idx, a[7].tgt2))
     emit(st, slow + ":")
     return 1

@@ -778,12 +778,57 @@ def stream_address(st: EmitState, obj: str, off: str, cursor: str, reg: str, slo
     emit2(st, "leaq", "(" + reg + ",%rax,8)", reg)
 
 
+# Match values, not syntax. Callers must establish commutativity; this
+# helper never changes evaluation order or moves a producer.
+def other_operand(ins: Inst, known: int) -> int:
+    if known >= 0 and len(ins.uses) == 2:
+        if ins.uses[0] == known:
+            return ins.uses[1]
+        if ins.uses[1] == known:
+            return ins.uses[0]
+    return -1
+
+
+# Consume exactly one list access. Result = [access position, list slot,
+# offset SSA value]; -1 denotes the proven zero offset of a bare cursor.
+def stream_access(f: Func, ins: list[Inst], start: int, j: int, write: int) -> list[int]:
+    if start + 2 >= len(ins):
+        return []
+    obj: Inst = ins[start]
+    cursor: Inst = ins[start+1]
+    if obj.op != "load.slot" or obj.typ != "list[int]" or obj.sidx < 0 or obj.sidx >= f.n_named:
+        return []
+    if f.slot_ty[obj.sidx] != obj.typ or obj.dst < 0:
+        return []
+    if cursor.op != "load.slot" or cursor.sidx != j or cursor.typ != "int" or cursor.dst < 0:
+        return []
+    at: int = start + 2
+    index: int = cursor.dst
+    offset: int = -1
+    if ins[at].op == "bin.add":
+        offset = other_operand(ins[at], index)
+        index = ins[at].dst
+        if offset < 0 or index < 0 or ins[at].typ != "int" or at + 1 >= len(ins):
+            return []
+        at += 1
+    access: Inst = ins[at]
+    if write == 1:
+        if access.op != "index.set" or len(access.uses) != 3:
+            return []
+    elif access.op != "index.get" or access.typ != "int" or len(access.uses) != 2 or access.dst < 0:
+        return []
+    if access.uses[0] != obj.dst or access.uses[1] != index:
+        return []
+    return [at, obj.sidx, offset]
+
+
 def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     ins: list[Inst] = b.insts
-    if len(ins) != 18 or ins[13].op != "index.set" or vec_c_func_gate_ok(m, f) == 0:
+    n: int = len(ins)
+    if n < 15 or ins[n-5].op != "index.set" or vec_c_func_gate_ok(m, f) == 0:
         return 0
-    cond: int = ins[17].tgt
-    if ins[17].op != "jump" or cond < 0 or cond == bi or cond >= len(f.blocks):
+    cond: int = ins[n-1].tgt
+    if ins[n-1].op != "jump" or cond < 0 or cond == bi or cond >= len(f.blocks):
         return 0
     test: list[Inst] = f.blocks[cond].insts
     if len(test) != 3 or test[0].op != "load.slot" or test[1].op != "cmp.lt" or test[2].op != "branch":
@@ -798,42 +843,42 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> i
     # Each address is a list slot and an invariant word offset plus j.
     if test[2].tgt2 == bi or test[0].typ != "int":
         return 0
-    for k in [0, 4, 10]:
-        obj: int = ins[k].sidx
-        if ins[k].op != "load.slot" or obj < 0 or obj >= f.n_named or f.slot_ty[obj] != "list[int]":
-            return 0
-        if ins[k].typ != "list[int]" or ins[k+1].typ != "int":
-            return 0
-        if ins[k+1].op != "load.slot" or ins[k+1].sidx != j or ins[k+2].op != "bin.add":
-            return 0
-        if ins[k+2].typ != "int" or len(ins[k+2].uses) != 2 or ins[k+2].uses[1] != ins[k+1].dst:
-            return 0
-        if len(ins[k+3].uses) < 2 or ins[k+3].uses[0] != ins[k].dst or ins[k+3].uses[1] != ins[k+2].dst:
-            return 0
-        if k != 10 and (ins[k+3].op != "index.get" or ins[k+3].typ != "int"):
-            return 0
-    if ins[0].sidx != ins[10].sidx or len(ins[13].uses) != 3 or ins[13].uses[2] != ins[9].dst:
+    left: list[int] = stream_access(f, ins, 0, j, 0)
+    if len(left) == 0:
         return 0
-    if ins[8].op != "bin.mul" or ins[9].op != "bin.add" or ins[8].typ != "int" or ins[9].typ != "int":
+    right: list[int] = stream_access(f, ins, left[0]+1, j, 0)
+    if len(right) == 0:
         return 0
-    if len(ins[8].uses) != 2 or ins[8].uses[1] != ins[7].dst or len(ins[9].uses) != 2:
+    out: list[int] = stream_access(f, ins, right[0]+3, j, 1)
+    if len(out) == 0 or out[0] != n-5 or out[1] != left[1]:
         return 0
-    if ins[9].uses[0] != ins[3].dst or ins[9].uses[1] != ins[8].dst:
+    mul: Inst = ins[right[0]+1]
+    add: Inst = ins[right[0]+2]
+    if mul.op != "bin.mul" or add.op != "bin.add" or mul.typ != "int" or add.typ != "int":
         return 0
-    if ins[14].op != "load.slot" or ins[14].sidx != j or ins[15].op != "bin.add" or ins[15].typ != "int":
+    scale: int = other_operand(mul, ins[right[0]].dst)
+    if scale < 0 or mul.dst < 0 or other_operand(add, ins[left[0]].dst) != mul.dst:
         return 0
-    if len(ins[15].uses) != 2 or ins[15].uses[0] != ins[14].dst:
+    if add.dst < 0 or ins[out[0]].uses[2] != add.dst:
         return 0
-    if ins[16].op != "store.slot" or ins[16].sidx != j or len(ins[16].uses) != 1 or ins[16].uses[0] != ins[15].dst:
+    if ins[n-4].op != "load.slot" or ins[n-4].sidx != j or ins[n-3].op != "bin.add" or ins[n-3].typ != "int":
+        return 0
+    step: int = other_operand(ins[n-3], ins[n-4].dst)
+    if step < 0 or ins[n-2].op != "store.slot" or ins[n-2].sidx != j:
+        return 0
+    if len(ins[n-2].uses) != 1 or ins[n-2].uses[0] != ins[n-3].dst:
         return 0
     # The fast loop exits via the original comparison (so its live-outs are
     # regenerated). None of the body temporaries may escape this block.
     for tmp in ins:
         if tmp.dst >= 0 and single_use_in_block(f, tmp.dst) == 0:
             return 0
-    vals: list[int] = [test[1].uses[1], ins[2].uses[0], ins[6].uses[0], ins[12].uses[0], ins[8].uses[0], ins[15].uses[1]]
+    vals: list[int] = [test[1].uses[1], left[2], right[2], out[2], scale, step]
     args: list[str] = []
     for v in vals:
+        if v == -1 and 1 <= len(args) and len(args) <= 3:
+            args.append("$0")
+            continue
         if v < 0 or v >= f.nv or f.vtypes[v] != "int":
             return 0
         pos: list[int] = vec_find_def(f, v)
@@ -846,8 +891,8 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> i
             return 0
         args.append(src_mop(f, st, v))
     cursor: str = slot_mop(f, j)
-    args.append(slot_mop(f, ins[0].sidx))
-    args.append(slot_mop(f, ins[4].sidx))
+    args.append(slot_mop(f, left[1]))
+    args.append(slot_mop(f, right[1]))
     if vec_scratch_unsafe(cursor) != 0:
         return 0
     for operand in args:
@@ -857,10 +902,11 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> i
     loop: str = fresh_label(st, "stream_word")
     # Compare the independent read/write offsets at runtime. The original
     # lowering need not CSE them. Do not commit any writes before all guards.
-    emit2(st, "movq", args[1], "%rax")
-    emit2(st, "movq", args[3], "%rdx")
-    emit2(st, "cmpq", "%rax", "%rdx")
-    emit1(st, "jne", slow)
+    if args[1] != args[3]:
+        emit2(st, "movq", args[1], "%rax")
+        emit2(st, "movq", args[3], "%rdx")
+        emit2(st, "cmpq", "%rax", "%rdx")
+        emit1(st, "jne", slow)
     emit2(st, "movq", args[0], "%rcx")
     emit2(st, "subq", cursor, "%rcx")
     emit1(st, "jo", slow)
@@ -887,8 +933,6 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # 命中 → 在块首发向量前奏 + 尾部标签（其后照常发标量体），返回 1；否则零字节、返回 0。
     if m.plan.opt2 != 1:
         return 0
-    if try_tuple_test(st, m, f, b) == 1:
-        return 1
     if try_ascii_append(st, m, f, b) == 1:
         return 1
     if dv_try_list_sum(st, m, f, b, bi) == 1:
