@@ -335,7 +335,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             # except E as x replaces x, and leaves it unbound on every exit.
             # The shadow owns the exception; discard the prior local once on
             # entry, without treating a previously absent value as a read.
-            if f.idx != 0 and f.is_coro == 0:
+            if f.idx != 0:
                 if prev_slot >= 0:
                     clear_target_name(m, f, hnames[hi], 0)
                 elif idx_in_list(hnames[hi], env.declared_globals) < 0:

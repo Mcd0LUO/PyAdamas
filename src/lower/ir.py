@@ -871,11 +871,39 @@ def local_clear(m: IrMod, f: IrFn, s: int, zero: int) -> None:
         rs[len(rs) - 1].local_clear = 1
 
 
+# Resume dispatch itself does not carry a fresh activation. Propagate facts
+# from the suspended frame to its continuation, injected exception handlers,
+# delegate and state-specific close cleanup. These are analysis-only edges.
+def local_suspend_edges(f: IrFn, last: Rec, close_states: list[int],
+                        close_blocks: list[int]) -> list[int]:
+    state: int = spill_state_of(last.text)
+    i: int = 0
+    while i < len(f.gen_states):
+        if f.gen_states[i] == state:
+            out: list[int] = [f.gen_cont[i]]
+            for land in gen_snap_hl(f, i):
+                if land >= 0:
+                    out.append(land)
+            delegate: int = gen_del_get(f, i, 0)
+            if delegate >= 0:
+                out.append(delegate)
+            j: int = 0
+            while j < len(close_states):
+                if close_states[j] == state:
+                    out.append(close_blocks[j])
+                j += 1
+            return out
+        i += 1
+    unsup("missing continuation for suspended local analysis")
+    return []
+
+
 # Forward may-unbound analysis. A successful store kills the fact; del generates
 # it. Union at joins, including loop backedges. Handlers inherit the state
 # at try entry, not assignments that might be bypassed. Any deleted slot may
 # additionally be absent at a landing pad (including legacy setjmp exits).
-def local_checks(f: IrFn, entry: list[int], flags: list[int]) -> int:
+def local_checks(f: IrFn, entry: list[int], flags: list[int], start: int,
+                 close_states: list[int], close_blocks: list[int]) -> int:
     incoming: list[list[int]] = []
     edges: list[list[int]] = []
     deleted: list[int] = borrow_zero_list(len(entry))
@@ -887,6 +915,8 @@ def local_checks(f: IrFn, entry: list[int], flags: list[int]) -> int:
             last: Rec = b.insts[len(b.insts) - 1]
             if last.op == "branch" or last.op == "jump":
                 succ = borrow_bb_targets(last)
+            elif last.op == "gen.yield" or last.op == "gen.await":
+                succ = local_suspend_edges(f, last, close_states, close_blocks)
             if b.local_land >= 0:
                 succ.append(b.local_land)
                 landings.append(b.local_land)
@@ -899,7 +929,7 @@ def local_checks(f: IrFn, entry: list[int], flags: list[int]) -> int:
                 r.local_store = lower_store_slot_idx(r)
                 if r.local_clear == 1:
                     deleted[r.local_store] = 1
-    incoming[0] = entry[:]
+    incoming[start] = entry[:]
     for land in landings:
         incoming[land] = deleted[:]
     changed: int = 1
@@ -931,7 +961,12 @@ def local_checks(f: IrFn, entry: list[int], flags: list[int]) -> int:
 
 
 def guard_locals(m: IrMod, f: IrFn) -> None:
-    if f.is_coro != 0 or len(f.blocks) == 0:
+    guard_frame_locals(m, f, 0, [], [])
+
+
+def guard_frame_locals(m: IrMod, f: IrFn, start: int, close_states: list[int],
+                       close_blocks: list[int]) -> None:
+    if len(f.blocks) == 0:
         return
     entry: list[int] = borrow_zero_list(len(f.slot_ty))
     for b in f.blocks:
@@ -941,7 +976,7 @@ def guard_locals(m: IrMod, f: IrFn) -> None:
     for p in f.params:
         entry[p] = 0
     flags: list[int] = borrow_zero_list(len(entry))
-    if local_checks(f, entry, flags) == 0:
+    if local_checks(f, entry, flags, start, close_states, close_blocks) == 0:
         return
     # Keep split blocks adjacent, inside their original eh.begin/eh.end range.
     # Branch targets refer to the first piece; pending releases to the last.
@@ -959,20 +994,28 @@ def guard_locals(m: IrMod, f: IrFn) -> None:
         if EARLY_FNS[i] == f.idx and EARLY_BLOCKS[i] < len(tail):
             EARLY_BLOCKS[i] = tail[EARLY_BLOCKS[i]]
         i += 1
+    # Resolve every flag before rewriting g.entry: its stores must never
+    # interpret a pending 0/1 marker as the index of a parameter slot.
+    i = 0
+    while i < len(flags):
+        if flags[i] == 1:
+            flags[i] = fn_slot_new(f, IR_BOOL)
+        else:
+            flags[i] = -1
+        i += 1
     old: list[BBlk] = f.blocks
     saved: int = f.cur
     line: int = m.cur_line
     f.blocks = []
     for src in old:
         fn_switch(f, fn_new_block(f, src.name))
-        if f.cur == 0:
+        # g.entry runs on every resume. Initialize only at g.start, so the
+        # ordinary scalar frame slots retain their bits across suspensions.
+        if f.cur == first[start]:
             i = 0
             while i < len(flags):
-                if flags[i] == 1:
-                    flags[i] = fn_slot_new(f, IR_BOOL)
+                if flags[i] >= 0:
                     e_store_slot(m, f, flags[i], e_const_bool(m, f, 1 - entry[i]))
-                else:
-                    flags[i] = -1
                 i += 1
         for rec in src.insts:
             m.cur_line = rec.line

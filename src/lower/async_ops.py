@@ -264,6 +264,11 @@ def async_check_stmt(st: Node) -> None:
             return
         if st.head == "Raise":
             return
+        if st.head == "Delete":
+            for target in st.kids:
+                if target.kind != "LEAF" or target.head[0:5] != "Name(":
+                    async_unsup()
+            return
         async_unsup()
     if k == "LEAF":
         if st.head == "Pass" or st.head == "Break" or st.head == "Continue":
@@ -323,8 +328,10 @@ def async_check_stmt(st: Node) -> None:
                     j4 += 1
             i += 1
         return
-    if async_genexpr_def(st) == 0:
-        async_unsup()
+    # Nested coroutine bodies are independently checked by _check_func_stream.
+    if k == "FUNCDEF" and st.head.find(" async") >= 0:
+        return
+    async_unsup()
 
 
 def async_subtree_has_await(n: Node, depth: int) -> int:
@@ -933,6 +940,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     hoist_collect(body, hn)
     gnames: list[str] = []
     collect_global_names(body, gnames)
+    env.declared_globals = gnames
     if len(gnames) > 0:
         hn2: list[str] = []
         ig: int = 0
@@ -949,6 +957,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         hn = hn2
     refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
+    hoist_handler_cells(body, hn, env)
     # R89：协程体里的嵌套 def/lambda 按 stage0 的 closure_meta 口径先算子函数
     # env，为本帧被捕获的形参/局部建 cell（嵌套生成器路径同款）。
     compute_child_caps(m, env, all_names(pn, hn), body, resume)
@@ -1011,6 +1020,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     # close 分发：有 handler 快照的挂起点走 g.close 块。
     gen_dispatch_close(m, resume, st_v, close_disp, close_states, close_blocks,
                        close_default)
+    guard_frame_locals(m, resume, start, close_states, close_blocks)
     # 创建包装：槽表与 resume 完全一致（stage0 cw->params/cw->slot_ty 拷贝）。
     i = 0
     while i < len(resume.slot_ty):

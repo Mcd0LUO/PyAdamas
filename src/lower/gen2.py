@@ -687,6 +687,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     hoist_collect(body, hn)
     gnames: list[str] = []
     collect_global_names(body, gnames)
+    env.declared_globals = gnames
     if len(gnames) > 0:
         hn2: list[str] = []
         ig: int = 0
@@ -703,6 +704,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         hn = hn2
     refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
+    hoist_handler_cells(body, hn, env)
     # R89：生成器体里的嵌套 def/lambda（推导式合成）与内层生成器表达式要从本帧
     # 捕获名字：按 stage0 compile_suspendable_function 的 closure_meta 口径先算
     # 直接子函数 env，再为本帧被捕获的形参/局部建 cell 槽（create_cells 见下）。
@@ -791,6 +793,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     # close 分发：有 handler 快照的挂起点走 g.close 块。
     gen_dispatch_close(m, resume, st_v, close_disp, close_states, close_blocks,
                          close_default)
+    guard_frame_locals(m, resume, start, close_states, close_blocks)
     # 创建包装：槽表与 resume 完全一致（stage0 cw->params/cw->slot_ty 拷贝）。
     i = 0
     while i < len(resume.slot_ty):
