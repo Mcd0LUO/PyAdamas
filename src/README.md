@@ -29,6 +29,8 @@
 
 聚合循环的共同约束、对象接收者提交和数值顺序见 [R116](../docs/arch/223-r116-shared-folds.md)。
 
+动态串布局及字面量兼容见 [R117](../docs/arch/224-r117-compact-strings.md)；[Go 内存对照](../docs/arch/225-r117-go-string-memory.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

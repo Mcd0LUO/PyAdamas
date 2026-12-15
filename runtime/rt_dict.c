@@ -73,13 +73,16 @@ static int dict_instance_eq(int64_t a, int64_t b) {
     return 0;
 }
 
-static int64_t dict_str_hash(PyAdamasStr* s) {
-    if (s->chash != 0) return s->chash;
-    /* 与 pa_str_hash_bytes 同一实现：拼接结果可能已经预算好 chash
-       （PYADAMAS_STR_HASH_FUSE），这里只需处理懒算。 */
+/* R116 short literals have zero at +16 and live in read-only storage.
+   Recompute on that legacy miss; never write through an immortal pointer. */
+static inline int64_t str_hash_miss(PyAdamasStr* s) {
     int64_t hv = pa_str_hash_bytes(s->data, s->len);
-    s->chash = hv;
+    if (((const PyAdamasRc*)s - 1)->rc != PYADAMAS_RC_IMMORTAL) s->chash = hv;
     return hv;
+}
+
+static int64_t dict_str_hash(PyAdamasStr* s) {
+    return s->chash ? s->chash : str_hash_miss(s);
 }
 
 // unknown 键（key_kind 3「未知/其它」，以及 9 的 raw 分支）在运行时认出
@@ -813,15 +816,7 @@ int strdict_eq_len(PyAdamasStr* a, PyAdamasStr* b) {
 static inline __attribute__((always_inline))
 int64_t strdict_probe(PyAdamasDict* d, PyAdamasStr* key) {
     int64_t h = key->chash;
-    if (__builtin_expect(h == 0, 0)) {
-        /* chash 懒算（与 dict_str_hash 同一实现，且同样写回对象）。
-           这里内联而不是尾调通用路径：动态构造的 str 键首次查表时 chash 必为 0，
-           交回通用路径会让每次「首次使用」白走两遍探测（classic wordfreq 是
-           每轮新建 "w"+str(...) 这种形状，实测 +24% Ir）。pa_str_hash_bytes 本
-           就是 rt_internal.h 里的 static inline，内联后探测仍是叶子。 */
-        h = pa_str_hash_bytes(key->data, key->len);
-        key->chash = h;
-    }
+    if (__builtin_expect(h == 0, 0)) h = str_hash_miss(key);
     int64_t mask = d->icap - 1;
     int64_t i = (int64_t)((uint64_t)h & (uint64_t)mask);
     for (;;) {

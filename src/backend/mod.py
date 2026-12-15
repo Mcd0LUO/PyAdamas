@@ -27,13 +27,13 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         emit(st, q(str(m.pubs[i])))
         nb: int = len(s.encode())
         emit(st, q(str(nb)))
-        hv: int = str_hash(s)
-        if nb > 7:
-            emit(st, q("0x" + hex64(hv)[2:]))
-        else:
-            emit(st, "\t.quad 0")
+        # Keep the established literal encoding by default. At O2, seed the
+        # compact hash slot for short literals too; the trailing copy is
+        # still required by older runtime objects and the Windows ABI.
+        cached: str = q("0x" + hex64(str_hash(s))[2:])
+        emit(st, cached if nb > 7 or m.plan.opt2 == 1 else "\t.quad 0")
         emit(st, q(".Lstr" + str(i) + "_c"))
-        emit(st, q("0x" + hex64(hv)[2:]))
+        emit(st, cached)
         emit(st, ".Lstr" + str(i) + "_c:")
         emit(st, "\t.ascii \"" + asm_escape_bytes(s) + "\"")
         emit(st, "\t.byte 0")

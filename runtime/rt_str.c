@@ -508,12 +508,9 @@ static __attribute__((noinline)) PyAdamasStr* str_concat_fused(PyAdamasStr* s,
    是纯浪费，所以默认走原来的两段 memcpy、chash 留 0 懒算。 */
 PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
     const int64_t n = a->len + b->len;
-    /* 0.953（R10）：短结果（落 SSO 区）的拼接走「一次分配 + 就地字节拷贝」。
-       原路径对 <=7 字节的结果也要两次 memcpy 调用（PLT）+ str_seal_n 调用，
-       wordfreq 实测每次拼接在 memcpy 上就花 38 Ir；字节数恒 <=7，直接逐字节
-       拷贝（源串只保证 len 字节可读，不能整字读；SSO 目标串的 data 指向
-       自身 hash 字段的 8 字节，写满安全）。pub 直接相加与 seal_n 等价。 */
-    if (__builtin_expect(n <= PYADAMAS_STR_INLINE_MAX, 0)) {
+    /* The tiny-copy path is independent of SSO capacity. Retain the
+       opt-in fused hash path for 8-byte concatenations. */
+    if (__builtin_expect(n < 8, 0)) {
         PyAdamasStr* ss = str_alloc_raw(n);
         char* sp = (char*)ss->data;
         const char* ad = a->data;
@@ -544,8 +541,7 @@ PyAdamasStr* pa_bytes_concat(PyAdamasStr* a, PyAdamasStr* b) {
 }
 
 /* ── 非 ASCII 串的码点边界索引 ─────────────────────────────────────
-   「码点下标 -> 起始字节偏移」缓存，懒建、渐进、挂在 PyAdamasStr::hash 上
-   （运行期创建的串该字段恒为 0；字典哈希走 chash，字面量 IMMORTAL 跳过）。
+   码点到字节偏移的索引按需分配；存储位置由 pa_str_index_slot 决定。
 
    背景（R29）：只有「全 ASCII」串能走 O(1) 下标；非 ASCII 串此前只有
    <= 64KB 的串能建整表，更大的串每次下标都从字节 0 重扫 -> O(n^2)
@@ -607,15 +603,6 @@ static int str_cp_index_on(void) {
     return v;
 }
 
-/* 能不能在 payload 里挂缓存：SSO 短串的 hash 字段就是字符区；只读字面量
-   （IMMORTAL，.data.rel.ro）不可写。 */
-static int str_cp_index_eligible(const PyAdamasStr* s) {
-    if (s->data == (const char*)&s->hash) return 0;
-    PyAdamasRc* h = (PyAdamasRc*)((char*)s - PYADAMAS_RC_HDR);
-    if (h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return 0;
-    return 1;
-}
-
 /* 取/建索引块并保证码点 cp 的条目已填（cp 由调用方夹到 [0,pub]）。
    返回 NULL = 不可缓存（调用方退回逐字节扫描）；返回非 NULL 时
    entries[0..count) 一定有效，cp 是否落在其中由调用方看 count。 */
@@ -628,11 +615,9 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
        基线的懒表只在 <=64KB 串上单次分配，本次改动才把可写范围扩大到
        任意长串，所以并发下新增的这层保护是必要的 fail-closed。 */
     if (__builtin_expect(pa_rc_atomic_enabled != 0, 0)) return NULL;
-    /* **必须先判「能不能挂缓存」再读 hash。** 只读字面量（IMMORTAL）在
-       len > 7 时 hash 存的是编译期字典哈希（codegen 的 .Lstr 发射），不是
-       索引指针；先读 hash 会把哈希当指针解引用。 */
-    if (!str_cp_index_eligible(s)) return NULL;
-    StrCpIndex* ix = (StrCpIndex*)(uintptr_t)s->hash;
+    void** slot = pa_str_index_slot(s);
+    if (!slot) return NULL;
+    StrCpIndex* ix = *slot;
     if (!ix) {
         ix = (StrCpIndex*)malloc(sizeof(StrCpIndex) +
                                  (size_t)STR_CP_INDEX_INIT_CAP * sizeof(int32_t));
@@ -642,7 +627,7 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
         ix->hint_cp = -1;
         ix->hint_off = 0;
         ix->irregular = 0;
-        s->hash = (int64_t)(uintptr_t)ix;
+        *slot = ix;
     }
     if (cp < ix->count) return ix;
     /* 超长串不建条目（int32 偏移放不下），只留 hint。 */
@@ -659,7 +644,7 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
         if (!nix) return ix; /* 失败：保留已建部分，hint 续扫 */
         ix = nix;
         ix->cap = ncap;
-        s->hash = (int64_t)(uintptr_t)ix;
+        *slot = ix;
     }
     if (want > ix->cap) return ix; /* 到上限：不再扩表，hint 续扫 */
     int64_t k = ix->count;

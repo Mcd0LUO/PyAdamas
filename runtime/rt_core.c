@@ -300,7 +300,7 @@ size_t gc_conservative_count;
    叶子，连索引都不进；LEAF 保留索引成员资格，只是不参与 GC 记账。
    与 0.276「kind-0 元组 rc_alloc_untracked」同思路，区别是元组连索引
    都不需要（它们只出现在静态类型已知的槽里）。 */
-#define PYADAMAS_RC_LEAF 16
+/* PYADAMAS_RC_LEAF is shared with the string layout helpers. */
 /* **延迟释放位**（GC 阶段1，0.330）：增量标记/清扫期 RC 归零的对象不立即
    free，而是标灰保活、登记 gc_pend，本轮收尾统一释放。该位标记「已登记延迟
    释放」，防止同一对象重复入 pend（收尾会二次释放）。仅 gc_incr_mark_on 时
@@ -1052,22 +1052,19 @@ static PA_DBG_UNUSED PyAdamasRc* str_pool_get(int64_t size) {
     return h;
 }
 
-/* 非 ASCII 串的懒码点边界索引（建表在 str_cp_index，见下）。
-   索引数组用的是裸 malloc，生命周期跟字符串走 —— 这里在块回收前还掉。
-   SSO 短串（hash 是字符区）和只读字面量（rc == IMMORTAL，.data.rel.ro
-   不可写，hash 存的是编译期字典哈希）从不缓存，直接跳过。 */
+/* Only the storage selected at construction owns an optional index. */
 static void str_cp_index_free(PyAdamasStr* s) {
-    if (s->data == (const char*)&s->hash) return;
-    PyAdamasRc* h = (PyAdamasRc*)((char*)s - PYADAMAS_RC_HDR);
-    if (h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return;
-    if (s->hash) {
-        free((void*)(uintptr_t)s->hash);
-        s->hash = 0;
+    void** slot = pa_str_index_slot(s);
+    if (slot && *slot) {
+        free(*slot);
+        *slot = NULL;
     }
 }
 
 static void str_pool_put(PyAdamasRc* h) {
-    str_cp_index_free((PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR));
+    /* Both index builders bypass byte-addressable strings. */
+    PyAdamasStr* s = (PyAdamasStr*)(h + 1);
+    if (s->pub != s->len) str_cp_index_free(s);
     /* 调试版（canary/guard）不缓存：直接释放（canary 在这里校验）。 */
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
@@ -1087,9 +1084,8 @@ static void str_pool_put(PyAdamasRc* h) {
     str_pool_count[c]++;
 }
 
-/* ── SSO 串（len<=7）专用分配/释放快路径 ─────────────────────────────
-   len<=7 的串把字符内联在 PyAdamasStr::hash 里，对象大小恒为
-   sizeof(PyAdamasStr)（40 字节，落 str_pool 第 4 档）。通用 rc_alloc_core
+/* ── SSO 叶子串专用分配/释放快路径 ────────────────────────────
+   字符复用空闲链域，载荷大小恒为 sizeof(PyAdamasStr)。通用 rc_alloc_core
    对这类固定形状的分配要付「kind 分派 + GC 阈值记账 + per-M 路由 +
    诊断钩子」的一整套判断，而其中绝大多数对 exact-RC 叶子串是常量。
 
@@ -1157,15 +1153,13 @@ static inline PyAdamasStr* str_sso_alloc_fast(void) {
     }
     h->rc = 1;
     h->pad = (uint16_t)pa_cur_m;
-    h->prev = NULL;
-    h->next = NULL;
+    /* Unlinked: str_allocate fills str_inline, not a list of GC links. */
     h->marked = PYADAMAS_RC_UNTRACKED;
     gc_untracked_seen = 1;
     return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
 }
 
-/* 与 str_sso_alloc_fast 配对的释放：SSO 块固定第 4 档，直接挂回池。
-   调用点已确认 marked==UNTRACKED（不进索引）、无 dtor、size==40。 */
+/* SSO leaf: fixed pool class; the first link becomes available again on release. */
 static inline void str_sso_free_fast(PyAdamasRc* h) {
     if (__builtin_expect(str_pool_count[STR_SSO_CLASS] >= STR_POOL_MAX_SMALL, 0)) {
         PA_DBG_FREE(h);
@@ -1195,8 +1189,7 @@ PyAdamasStr* pa_str_alloc_pool_fast(int64_t total) {
     }
     h->rc = 1;
     h->pad = (uint16_t)pa_cur_m;
-    h->prev = NULL;
-    h->next = NULL;
+    /* The caller initializes the live str_index member. */
     h->marked = PYADAMAS_RC_UNTRACKED;
     gc_untracked_seen = 1;
     return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
@@ -3288,7 +3281,7 @@ void pa_rc_dec_slow(void* p) {
                 str_sso_free_fast(fh);
                 return;
             }
-            /* R34：SSO 之外的池档小串（8 < len，总大小 <= STR_POOL_MAX_SIZE）同
+            /* R34：SSO 之外的池档小串（STR_INLINE_MAX < len，总大小 <= STR_POOL_MAX_SIZE）同
                理直落 str_pool：exact-RC 叶子下通用尾部的统计/诊断/__del__/
                unlink/dtor 门禁全是常量假，串恒无 dtor；超档由 str_pool_put
                内部判定直接 free。 */
@@ -3771,9 +3764,7 @@ void* pa_closure_new(int64_t code, int64_t n_caps) {
     return p;
 }
 
-/* 短串 SSO：<=7 字节直接内联在 PyAdamasStr::hash 的 8 字节里，
-   data 指向这段内联区；长串仍用结构体后面的独立字符区。
-   值仍然是 8 字节指针（不是 tagged value），所以对象本身仍走 RC/GC。 */
+/* A string leaf has no GC edges; its dormant links can hold a small value. */
 #define STR_INLINE_MAX PYADAMAS_STR_INLINE_MAX
 
 /* ── UTF-8 工具 ────────────────────────────────────────────────
@@ -3893,63 +3884,45 @@ int str_cp_encode(uint32_t cp, char* out) {
    必须调 str_seal（扫描算码点数）或 str_seal_n（已知码点数，O(1)）。
    漏了 seal 的对象 pub 会停在 -1，len() 立刻能看出来；PYADAMAS_STR_DEBUG=1
    时消费者会 panic 而不是静默算错。 */
-PyAdamasStr* str_alloc_raw(int64_t len) {
+/* On a leaf the two unused links hold either 15 bytes + NUL or the
+   lazy Unicode index. Full GC needs those links: store short bytes in
+   the tail, or reserve one pointer before a longer tail instead. */
+static inline __attribute__((always_inline)) PyAdamasStr* str_allocate(int64_t len, int64_t cap) {
     if (len < 0) panic_c("negative string length");
-    if (len <= STR_INLINE_MAX) {
-        PyAdamasStr* s = str_sso_fast_ok() ? str_sso_alloc_fast() : NULL;
-        if (__builtin_expect(!s, 0))
-            s = (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL,
-                                       PYADAMAS_RC_STR);
-        s->len = len;
-        s->pub = -1;
-        s->chash = 0;
-        s->data = (const char*)&s->hash;
-        ((char*)s->data)[len] = '\0';
-        return s;
+    const int leaf = gc_untracked_leaves || gc_leaf_mode;
+    const int small = len <= STR_INLINE_MAX;
+    PyAdamasStr* s;
+    char* bytes;
+    if (small && leaf) {
+        s = str_sso_fast_ok() ? str_sso_alloc_fast() : NULL;
+        if (!s) s = (PyAdamasStr*)rc_alloc(sizeof(*s), NULL, NULL, PYADAMAS_RC_STR);
+        bytes = ((PyAdamasRc*)s - 1)->str_inline;
+    } else {
+        if (small || cap < len) cap = len;
+        const int extra = !leaf && !small ? (int)sizeof(void*) : 0;
+        if (cap > (int64_t)UINT32_MAX - (int64_t)sizeof(*s) - extra - 1)
+            panic_c("string too large");
+        const int64_t total = (int64_t)sizeof(*s) + extra + cap + 1;
+        s = pa_str_alloc_pool_fast(total);
+        if (!s) s = (PyAdamasStr*)rc_alloc(total, NULL, NULL, PYADAMAS_RC_STR);
+        bytes = (char*)(s + 1) + extra;
+        if (extra) *(void**)(s + 1) = NULL;
+        else if (leaf) ((PyAdamasRc*)s - 1)->str_index = NULL;
     }
-    /* R34：8 < len 的池档小串走池化快路径；超出池档（或快路径关闭）返回
-       NULL，回落通用 rc_alloc（行为逐位相同）。 */
-    PyAdamasStr* s = pa_str_alloc_pool_fast((int64_t)sizeof(PyAdamasStr) + len + 1);
-    if (__builtin_expect(!s, 0))
-        s = (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr) + len + 1, NULL, NULL,
-                                   PYADAMAS_RC_STR);
-    s->len = len;
     s->pub = -1;
-    s->hash = 0;
+    s->len = len;
     s->chash = 0;
-    char* p = (char*)(s + 1);
-    p[len] = '\0';
-    s->data = p;
+    s->data = bytes;
+    bytes[len] = '\0';
     return s;
 }
 
-/* cap >= len：多留 cap-len 字节给 B1（str 原地追加）用；SSO 串没有额外
-   容量（data 指向对象内 hash 字段），cap 对它们无意义。 */
+PyAdamasStr* str_alloc_raw(int64_t len) {
+    return str_allocate(len, len);
+}
+
 PyAdamasStr* str_alloc_raw_cap(int64_t len, int64_t cap) {
-    if (len < 0) panic_c("negative string length");
-    if (cap < len) cap = len;
-    if (len <= STR_INLINE_MAX) {
-        PyAdamasStr* s = str_sso_fast_ok() ? str_sso_alloc_fast() : NULL;
-        if (__builtin_expect(!s, 0))
-            s = (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL,
-                                       PYADAMAS_RC_STR);
-        s->len = len;
-        s->pub = -1;
-        s->chash = 0;
-        s->data = (const char*)&s->hash;
-        ((char*)s->data)[len] = '\0';
-        return s;
-    }
-    PyAdamasStr* s =
-        (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr) + cap + 1, NULL, NULL, PYADAMAS_RC_STR);
-    s->len = len;
-    s->pub = -1;
-    s->hash = 0;
-    s->chash = 0;
-    char* p = (char*)(s + 1);
-    p[len] = '\0';
-    s->data = p;
-    return s;
+    return str_allocate(len, cap);
 }
 
 /* B1（0.845）：`s = s + t` 的原地追加。slot 持有 a 的唯一引用时，在额外容量够用
@@ -3958,28 +3931,26 @@ PyAdamasStr* str_alloc_raw_cap(int64_t len, int64_t cap) {
    写回 slot。b 必须是调用方借来的 str（本函数不接管它的引用）。 */
 void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b) {
     PyAdamasStr* a = *slot;
-    if (!b) b = (PyAdamasStr*)0;
     int64_t blen = b ? b->len : 0;
-    /* 快路径：a 是 inline 字符区、rc==1（唯一引用就是 slot）、容量够。 */
-    if (a && a->data == (const char*)(a + 1)) {
-        PyAdamasRc* h = ((PyAdamasRc*)a) - 1;
-        int64_t cap = (int64_t)h->size - (int64_t)sizeof(PyAdamasStr) - 1;
-        if (h->rc == 1 && h->kind == PYADAMAS_RC_STR && a->len + blen <= cap) {
-            memcpy((char*)a->data + a->len, (const char*)b->data, (size_t)blen);
-            a->len += blen;
-            ((char*)a->data)[a->len] = '\0';
-            // pub 必须始终是**精确码点数**（Len 直接读偏移 0）：
-            // 两边都 ASCII 时相加；否则整段重扫（非 ASCII 拼接本就少见）。
-            if (a->pub >= 0 && b->pub == b->len) a->pub += blen;
-            else a->pub = (int64_t)str_count_cp(a->data, a->len);
-            /* R29：原地追加改了内容/长度，懒码点索引失效。旧实现只把 hash
-               清零（那时表不覆盖大串，漏掉也基本见不到）；现在大串也会挂
-               表，不清会泄漏整张表。 */
-            str_cp_index_free(a);
-            a->hash = 0;
-            a->chash = 0;
-            *slot = a;
-            return;
+    if (a) {
+        PyAdamasRc* h = (PyAdamasRc*)a - 1;
+        if (h->rc == 1 && h->kind == PYADAMAS_RC_STR) {
+            int64_t cap;
+            if (a->data == h->str_inline) cap = STR_INLINE_MAX;
+            else if (a->data == (const char*)(a + 1)) cap = h->size - (int64_t)sizeof(*a) - 1;
+            else if (a->data == (const char*)(a + 1) + sizeof(void*))
+                cap = h->size - (int64_t)sizeof(*a) - (int64_t)sizeof(void*) - 1;
+            else cap = -1;
+            if (blen <= cap - a->len) {
+                str_cp_index_free(a);
+                if (blen) memcpy((char*)a->data + a->len, b->data, (size_t)blen);
+                a->len += blen;
+                ((char*)a->data)[a->len] = '\0';
+                if (a->pub >= 0 && (!b || b->pub == blen)) a->pub += blen;
+                else a->pub = (int64_t)str_count_cp(a->data, a->len);
+                a->chash = 0;
+                return;
+            }
         }
     }
     /* 慢路径：新串带 2x 增长余量，供后续追加原地用。 */
@@ -3990,7 +3961,7 @@ void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b) {
     if (alen) memcpy((char*)s->data, a->data, (size_t)alen);
     if (blen) memcpy((char*)s->data + alen, b->data, (size_t)blen);
     ((char*)s->data)[nlen] = '\0';
-    if ((!a || a->pub >= 0) && b->pub == b->len) s->pub = alen + blen;
+    if ((!a || a->pub == alen) && (!b || b->pub == blen)) s->pub = nlen;
     else s->pub = (int64_t)str_count_cp(s->data, s->len);
     if (a) pa_rc_dec(a);
     *slot = s;
@@ -4168,15 +4139,11 @@ static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int6
     e->h.marked = (uint8_t)PYADAMAS_RC_UNTRACKED;
     e->s.len = n;
     e->s.pub = pub;
-    e->s.hash = 0;
     memcpy(e->c, p, (size_t)n);
     e->c[n] = '\0';
     e->s.data = e->c;
-    /* 哈希预算：驻留串永生且常被用作字典键，懒算的 chash 每个对象只付
-       一次，但首次做键用时才付；建表时一次算掉（与 dict_str_hash 同一份
-       算法，值逐位一致）。顺带修掉 malloc 出来的静态串 chash 未初始化
-       （char_tab 在 BSS 里恒 0，cp_str_cache 的 malloc 块不是）。 */
-    e->s.chash = dict_hash_value(1, (int64_t)(uintptr_t)&e->s);
+    /* Static storage is immutable once published; precompute even for malloc-backed entries. */
+    e->s.chash = pa_str_hash_bytes(e->s.data, n);
     if (!rc_index_off) {
         /* readonly 模式下容器索引不维护，但静态串必须可被 unknown 探针识别
            （否则 str/int 混判——如 str.translate 把替换值当整数编码）。 */

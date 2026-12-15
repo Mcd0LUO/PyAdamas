@@ -592,10 +592,7 @@ static PyAdamasStr* pct_fmt_int(char conv, uint64_t mag, char sign, int left, in
 }
 
 static PyAdamasStr* fmt_with(const char* spec, int n, int64_t raw, double d, PyAdamasStr* s, char kind) {
-    PyAdamasStr sp;
-    sp.len = n;
-    sp.hash = 0;
-    sp.data = spec;
+    PyAdamasStr sp = {.pub = n, .len = n, .data = spec};
     switch (kind) {
         case 'i': return pa_fmt_i64(raw, &sp);
         // 'u'：定宽 u64（P1）。无符号量值，不带负号。

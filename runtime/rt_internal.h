@@ -9,6 +9,7 @@
 #include <setjmp.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -239,39 +240,17 @@ int pa_win_urandom(void* buf, size_t n);
 #endif
 
 
-/* 字符串/字节串共用表示。str 与 bytes 的区别全部由静态类型决定，
-   运行期结构一样，只有 pub 的含义不同：
-     pub  +0  str: 码点数（nchars）；bytes: 字节数（与 len 相等）
-     len  +8  UTF-8 字节数（bytes 的字节数；既有字段语义不变）
-     hash +16 字节长度 <=7 时内联字符区（SSO），否则字典哈希缓存（0=未算）
-     data +24 字符区；SSO 时指向 &hash
-   pub 放偏移 0 是刻意的：IrOp::Len 与真值判断都只读偏移 0，str/bytes/容器
-   通用，改成码点语义后这两条指令一行都不用改，len(unknown) 也自动正确。
-   不变量：str 满足 0 <= pub <= len，等号当且仅当全 ASCII；bytes 满足 pub == len。 */
+/* str and bytes share the four-word payload. The generated code reads
+   pub (+0), byte length (+8) and data (+24) directly. The hash word is
+   independent of the optional Unicode boundary index, even for SSO. */
 typedef struct {
-    int64_t pub;
+    int64_t pub;       /* str: code points; bytes: byte length */
     int64_t len;
-    int64_t hash;      /* 预留给字符串驻留 */
+    int64_t chash;     /* mixed dictionary hash; zero means not computed */
     const char* data;
-    /* **短串哈希缓存。**
-     *
-     * 上面 4 个字段的偏移不能动（codegen 直接按 +24 取 data，cimport 也依赖），
-     * 所以缓存加在末尾，sizeof 从 32 变成 40。
-     *
-     * 为什么需要：len <= 7 的串走 SSO，字符内联在 hash 字段里，没有地方
-     * 缓存哈希。而字典反复查同一个短键（词频统计这类）每次都要重跑 FNV。
-     * 实测同样的 16 个键，len=8（能缓存）比 len=7（不能）快 33%
-     * （174.3ms -> 116.6ms）。
-     *
-     * 0 表示未计算；非 0 是 mix64 之后的哈希（和 dict_hash_value 一致）。
-     * 字面量在编译期就填好（见 codegen 的 .Lstr 发射），运行时创建的串懒算。
-     */
-    int64_t chash;
 } PyAdamasStr;
 
-/* SSO 短串的字节长度上界（字符内联在 PyAdamasStr::hash 的 8 字节里）。
-   rt_core.c 的 str_alloc_raw / rt_str.c 的 pa_str_concat 共用这一个定义。 */
-#define PYADAMAS_STR_INLINE_MAX 7
+#define PYADAMAS_STR_INLINE_MAX 15
 
 /* 字符串迭代游标：cp 是上次取出的码点下标，off 是它之后的下一个字节偏移。
    顺序访问（i == cp+1）命中时只读一个码点，O(1)；否则退回从头扫。
@@ -508,8 +487,13 @@ enum {
    kind 表（universal kind），size/rc 压成 u32，marked 拆成 flags 字节 +
    独立的 young 代下标（u32，4.29G 上限，远超任何代长度）。 */
 typedef struct PyAdamasRc {
-    struct PyAdamasRc* next;   /* +0  堆链 */
-    struct PyAdamasRc* prev;   /* +8 */
+    /* Only linked objects need both pointers. A live string leaf never
+       joins the heap chain. Its storage returns to next/prev on pool put. */
+    union {
+        struct { struct PyAdamasRc* next; struct PyAdamasRc* prev; };
+        char str_inline[PYADAMAS_STR_INLINE_MAX + 1];
+        void* str_index;
+    };
     uint32_t rc;               /* +16 引用计数（0x80000000 = 永生） */
     uint32_t size;             /* +20 分配字节数（>4GiB 显式 panic） */
     uint8_t kind;              /* +24 */
@@ -561,6 +545,7 @@ static inline void (*pa_rc_release_of(const PyAdamasRc* h))(void*) {
 /* marked 的 UNTRACKED 位（exact-RC / 无出边对象；与 rt_core.c 的 GC 标志位
    同处 marked 一字节）。放头里供 rt_list.c 的清理形状判定与 rt_core.c 共用。 */
 #define PYADAMAS_RC_UNTRACKED 2
+#define PYADAMAS_RC_LEAF 16
 /* 清「干净内联整型元组」标记（变异入口用）。
    **无条件读改写**而不是「test + 条件写」：这些入口（list_buf_grow 等）在
    非元组路径上每轮都调用，条件分支会平白多一条 branch（str_build 实测
@@ -582,6 +567,21 @@ extern int pa_rc_suffix_itup_fast;
 extern PA_MT_TLS PyAdamasRc* pa_list_inline_pool;
 extern PA_MT_TLS int pa_list_inline_pool_count;
 _Static_assert(sizeof(PyAdamasRc) == 32, "codegen literal headers must match PyAdamasRc size");
+_Static_assert(offsetof(PyAdamasRc, rc) == 16, "codegen RC offset");
+_Static_assert(sizeof(PyAdamasStr) == 32 && offsetof(PyAdamasStr, pub) == 0 &&
+               offsetof(PyAdamasStr, len) == 8 && offsetof(PyAdamasStr, chash) == 16 &&
+               offsetof(PyAdamasStr, data) == 24, "string payload ABI");
+
+/* Long strings keep the optional index in the unused links (leaf) or
+   a dedicated word before the bytes (tracked). Test storage, not len:
+   transforms can shorten a string after reserving a larger buffer. */
+static inline void** pa_str_index_slot(PyAdamasStr* s) {
+    PyAdamasRc* h = (PyAdamasRc*)s - 1;
+    if (h->size <= sizeof(*s) + PYADAMAS_STR_INLINE_MAX + 1 ||
+        h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return NULL;
+    if (h->marked & (PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_LEAF)) return &h->str_index;
+    return (void**)(s + 1);
+}
 
 #define PYADAMAS_GC_THRESHOLD (2 * 1024 * 1024)
 
