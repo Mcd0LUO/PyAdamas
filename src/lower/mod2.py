@@ -307,6 +307,8 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
     infer_module_globals(m, body, env)
     # R48 P0：空 list 全局的洞按使用点证据细化（无证据时保持 list[unknown]）。
     refine_empty_globals(m, env, body)
+    if lower_opt_level() >= 2:
+        refine_receiver_lists(m, env, body)
     # R73 P0：细化后的洞类型重跑模块级 for-target 全局退化（顺序同 stage0）。
     for_fix_after_refine(m, body, env)
     # R48 P0：模块级 try 的 except-as 绑定名：typecheck 的模块作用域里没有它

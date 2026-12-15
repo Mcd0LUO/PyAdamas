@@ -757,11 +757,138 @@ def o2_vec_try_e(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     return 1
 
 
+# Contiguous scaled updates: dst[d+j] += scale * src[s+j]. Keep scalar
+# order (even when ranges overlap) and the original body for every miss.
+def stream_address(st: EmitState, obj: str, off: str, cursor: str, reg: str, slow: str) -> None:
+    emit2(st, "movq", obj, reg)
+    emit2(st, "testq", reg, reg)
+    emit1(st, "jz", slow)
+    # Kind zero is unboxed word storage. Never bypass a tag/RC update.
+    emit2(st, "cmpq", "$0", "24(" + reg + ")")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", off, "%rax")
+    emit2(st, "addq", cursor, "%rax")
+    emit1(st, "jo", slow)
+    emit1(st, "js", slow)
+    emit2(st, "movq", "(" + reg + ")", "%rdx")
+    emit2(st, "subq", "%rax", "%rdx")
+    emit2(st, "cmpq", "%rcx", "%rdx")
+    emit1(st, "jl", slow)
+    emit2(st, "movq", "16(" + reg + ")", reg)
+    emit2(st, "leaq", "(" + reg + ",%rax,8)", reg)
+
+
+def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    ins: list[Inst] = b.insts
+    if len(ins) != 18 or ins[13].op != "index.set" or vec_c_func_gate_ok(m, f) == 0:
+        return 0
+    cond: int = ins[17].tgt
+    if ins[17].op != "jump" or cond < 0 or cond == bi or cond >= len(f.blocks):
+        return 0
+    test: list[Inst] = f.blocks[cond].insts
+    if len(test) != 3 or test[0].op != "load.slot" or test[1].op != "cmp.lt" or test[2].op != "branch":
+        return 0
+    j: int = test[0].sidx
+    if j < 0 or j >= f.n_named or f.slot_ty[j] != "int" or vec_func_slot_addressed(f, j) != 0:
+        return 0
+    if len(test[1].uses) != 2 or test[1].uses[0] != test[0].dst or len(test[2].uses) != 1:
+        return 0
+    if test[2].uses[0] != test[1].dst or test[2].tgt != bi:
+        return 0
+    # Each address is a list slot and an invariant word offset plus j.
+    if test[2].tgt2 == bi or test[0].typ != "int":
+        return 0
+    for k in [0, 4, 10]:
+        obj: int = ins[k].sidx
+        if ins[k].op != "load.slot" or obj < 0 or obj >= f.n_named or f.slot_ty[obj] != "list[int]":
+            return 0
+        if ins[k].typ != "list[int]" or ins[k+1].typ != "int":
+            return 0
+        if ins[k+1].op != "load.slot" or ins[k+1].sidx != j or ins[k+2].op != "bin.add":
+            return 0
+        if ins[k+2].typ != "int" or len(ins[k+2].uses) != 2 or ins[k+2].uses[1] != ins[k+1].dst:
+            return 0
+        if len(ins[k+3].uses) < 2 or ins[k+3].uses[0] != ins[k].dst or ins[k+3].uses[1] != ins[k+2].dst:
+            return 0
+        if k != 10 and (ins[k+3].op != "index.get" or ins[k+3].typ != "int"):
+            return 0
+    if ins[0].sidx != ins[10].sidx or len(ins[13].uses) != 3 or ins[13].uses[2] != ins[9].dst:
+        return 0
+    if ins[8].op != "bin.mul" or ins[9].op != "bin.add" or ins[8].typ != "int" or ins[9].typ != "int":
+        return 0
+    if len(ins[8].uses) != 2 or ins[8].uses[1] != ins[7].dst or len(ins[9].uses) != 2:
+        return 0
+    if ins[9].uses[0] != ins[3].dst or ins[9].uses[1] != ins[8].dst:
+        return 0
+    if ins[14].op != "load.slot" or ins[14].sidx != j or ins[15].op != "bin.add" or ins[15].typ != "int":
+        return 0
+    if len(ins[15].uses) != 2 or ins[15].uses[0] != ins[14].dst:
+        return 0
+    if ins[16].op != "store.slot" or ins[16].sidx != j or len(ins[16].uses) != 1 or ins[16].uses[0] != ins[15].dst:
+        return 0
+    # The fast loop exits via the original comparison (so its live-outs are
+    # regenerated). None of the body temporaries may escape this block.
+    for tmp in ins:
+        if tmp.dst >= 0 and single_use_in_block(f, tmp.dst) == 0:
+            return 0
+    vals: list[int] = [test[1].uses[1], ins[2].uses[0], ins[6].uses[0], ins[12].uses[0], ins[8].uses[0], ins[15].uses[1]]
+    args: list[str] = []
+    for v in vals:
+        if v < 0 or v >= f.nv or f.vtypes[v] != "int":
+            return 0
+        pos: list[int] = vec_find_def(f, v)
+        if len(pos) != 2 or pos[0] == bi or pos[0] == cond:
+            return 0
+        definition: Inst = f.blocks[pos[0]].insts[pos[1]]
+        if definition.op == "load.slot" and definition.sidx == j:
+            return 0
+        if len(args) == 5 and (definition.op != "const.int" or definition.ival != 1):
+            return 0
+        args.append(src_mop(f, st, v))
+    cursor: str = slot_mop(f, j)
+    args.append(slot_mop(f, ins[0].sidx))
+    args.append(slot_mop(f, ins[4].sidx))
+    if vec_scratch_unsafe(cursor) != 0:
+        return 0
+    for operand in args:
+        if operand == "" or operand == cursor or vec_scratch_unsafe(operand) != 0:
+            return 0
+    slow: str = fresh_label(st, "stream_slow")
+    loop: str = fresh_label(st, "stream_word")
+    # Compare the independent read/write offsets at runtime. The original
+    # lowering need not CSE them. Do not commit any writes before all guards.
+    emit2(st, "movq", args[1], "%rax")
+    emit2(st, "movq", args[3], "%rdx")
+    emit2(st, "cmpq", "%rax", "%rdx")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", args[0], "%rcx")
+    emit2(st, "subq", cursor, "%rcx")
+    emit1(st, "jo", slow)
+    emit1(st, "jle", slow)
+    stream_address(st, args[6], args[1], cursor, "%rdi", slow)
+    stream_address(st, args[7], args[2], cursor, "%rsi", slow)
+    emit2(st, "movq", args[4], "%rdx")
+    emit2(st, "addq", "%rcx", cursor)
+    emit(st, loop + ":")
+    emit2(st, "movq", "(%rsi)", "%rax")
+    emit2(st, "imulq", "%rdx", "%rax")
+    emit2(st, "addq", "%rax", "(%rdi)")
+    emit2(st, "addq", "$8", "%rsi")
+    emit2(st, "addq", "$8", "%rdi")
+    emit1(st, "decq", "%rcx")
+    emit1(st, "jne", loop)
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, slow + ":")
+    return 1
+
+
 def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # -O2 向量化最小子集判据（stage0 backend/vect.cpp vect_func_ok + try_loop 的窄子集）。
     # 命中 → 在块首发向量前奏 + 尾部标签（其后照常发标量体），返回 1；否则零字节、返回 0。
     if m.plan.opt2 != 1:
         return 0
+    if try_scaled_stream(st, m, f, b, bi) == 1:
+        return 1
     if o2_vec_try_c(st, m, f, b, bi) == 1:  # R73 M4：模板 C（jvec + 2^m 除法归约）
         return 1
     if o2_vec_try_b(st, m, f, b, bi) == 1:  # R73 M4：模板 B（list 原地 map）

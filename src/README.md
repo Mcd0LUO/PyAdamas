@@ -15,6 +15,8 @@
 
 优化遍的临时表归本次扫描；模块统计见 `IRModule.stats`，跨阶段内联结果仍随函数传递。参阅 [R109](../docs/arch/213-r109-optimizer-workspaces.md)。
 
+收紧类族列表推断或扩展连续乘加、元组借用前，先核对 [R110 的准入与回退边界](../docs/arch/215-r110-runtime-fast-paths.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

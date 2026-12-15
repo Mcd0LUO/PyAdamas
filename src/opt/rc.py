@@ -583,12 +583,123 @@ def opt_pass_rc_unknown_specialize(m: IRModule) -> list[int]:
     return [specialized, 0, 0, changed_funcs]
 
 
+# A list still owns the tuple during a straight-line projection. Do not
+# keep another reference in a dead local across loop iterations. Reject
+# any other observer, including a captured/addressed slot or a second def.
+def rc_tuple_projections(f: IRFunc, bi: int, pos: int) -> int:
+    ins: list[IRInst] = f.blocks[bi].insts
+    get: IRInst = ins[pos]
+    if len(get.uses) != 2 or get.dst < 0 or get.typ[0:6] != "tuple[" or get.typ[len(get.typ)-1:] != "]":
+        return 0
+    for element in type_split_args(get.typ[6:len(get.typ)-1]):
+        if element != "int":
+            return 0
+    # The base must be a list slot, not an unknown container or a temporary.
+    if pos < 2 or ins[pos-2].op != "load.slot" or ins[pos-2].dst != get.uses[0]:
+        return 0
+    if ins[pos-2].typ != "list[" + get.typ + "]" or ins[pos-1].op != "load.slot" or ins[pos-1].dst != get.uses[1]:
+        return 0
+    if ins[pos+1].op != "call.rt" or rc_rt_name(ins[pos+1]) != "pa_rc_inc" or rc_single_arg(ins[pos+1]) != get.dst:
+        return 0
+    old: IRInst = ins[pos+2]
+    put: IRInst = ins[pos+3]
+    if old.op != "load.slot" or put.op != "store.slot" or rc_single_arg(put) != get.dst:
+        return 0
+    if ins[pos+4].op != "call.rt" or rc_rt_name(ins[pos+4]) != RC_RT_DEC or rc_single_arg(ins[pos+4]) != old.dst:
+        return 0
+    slot: int = bce_slot_index(put)
+    if slot < 0 or slot >= len(f.slot_tys) or f.slot_tys[slot] != get.typ or bce_slot_index(old) != slot:
+        return 0
+    for param in f.params:
+        if param.slot == slot:
+            return 0
+    if f.closure_flag != 0 or ir_func_has_handlers(f) == 1:
+        return 0
+    # Only consecutive scalar projections can use the borrowed reference.
+    end: int = pos + 5
+    while end + 1 < len(ins):
+        load: IRInst = ins[end]
+        read: IRInst = ins[end+1]
+        if load.op != "load.slot" or bce_slot_index(load) != slot:
+            break
+        if read.op != "index.get.unchecked" or read.typ != "int" or len(read.uses) != 2 or read.uses[0] != load.dst:
+            return 0
+        end += 2
+    if end == pos + 5:
+        return 0
+    ud: IRUseDef = ir_func_use_def(f)
+    if ud.uses[get.dst] != 2 or old.dst < 0 or ud.uses[old.dst] != 1:
+        return 0
+    for step in range(pos+5, end, 2):
+        if ins[step].dst < 0 or ud.uses[ins[step].dst] != 1:
+            return 0
+    # After the projection, only the normal release-and-zero epilogue
+    # may refer to the slot. Leave it intact: the slot stays initially null.
+    for block_id in range(len(f.blocks)):
+        rows: list[IRInst] = f.blocks[block_id].insts
+        i: int = 0
+        while i < len(rows):
+            op: IRInst = rows[i]
+            if op.op == "slot.addr" or op.rw_slot == slot or op.op == "eh.begin":
+                return 0
+            if block_id == bi and i >= pos and i < end:
+                i = end
+                continue
+            if (op.op == "store.slot" or op.op == "load.slot") and bce_slot_index(op) == slot:
+                if op.op != "load.slot" or i + 2 >= len(rows) or op.dst < 0 or ud.uses[op.dst] != 1:
+                    return 0
+                if rows[i+1].op != "call.rt" or rc_rt_name(rows[i+1]) != RC_RT_DEC or rc_single_arg(rows[i+1]) != op.dst:
+                    return 0
+                zero: IRInst = rows[i+2]
+                if zero.op != "store.slot" or bce_slot_index(zero) != slot:
+                    return 0
+                z: int = rc_single_arg(zero)
+                if z < 0 or ud.def_blk[z] < 0:
+                    return 0
+                init: IRInst = f.blocks[ud.def_blk[z]].insts[ud.def_pos[z]]
+                if init.op != "const.int" or init.args != "0":
+                    return 0
+                i += 2
+            i += 1
+    tail: list[IRInst] = []
+    for k in range(pos+6, end, 2):
+        lptr_set_base(ins[k], get.dst)
+        tail.append(ins[k])
+    rest: list[IRInst] = ins[end:]
+    del ins[pos+1:]
+    for projection in tail:
+        ins.append(projection)
+    for later in rest:
+        ins.append(later)
+    return 1
+
+
+def rc_borrow_tuple_locals(f: IRFunc) -> int:
+    candidate: int = 0
+    for ty in f.slot_tys:
+        if ty[0:6] == "tuple[":
+            candidate = 1
+            break
+    if candidate == 0:
+        return 0
+    count: int = 0
+    for bi in range(len(f.blocks)):
+        ins: list[IRInst] = f.blocks[bi].insts
+        i: int = 0
+        while i + 6 < len(ins):
+            if ins[i].op == "index.get" and ins[i].typ[0:6] == "tuple[":
+                count += rc_tuple_projections(f, bi, i)
+            i += 1
+    return count
+
+
 def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
     deleted: int = 0
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
         n: int = rc_redundant_pairs_function(m.funcs[fi])
+        n += rc_borrow_tuple_locals(m.funcs[fi])
         if n > 0:
             changed_funcs += 1
         deleted += n

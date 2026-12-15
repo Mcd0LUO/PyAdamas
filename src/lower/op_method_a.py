@@ -225,6 +225,199 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 
+# A mixed, unannotated list can still have a closed receiver family. Count
+# every reference, not just writes recognized by the ordinary hole pass.
+class ReceiverFamily:
+    def __init__(self, name: str) -> None:
+        self.name: str = name
+        self.classes: list[int] = []
+        self.item: str = ""
+        self.method: str = ""
+        self.references: int = 0
+        self.allowed: int = 0
+        self.container: str = ""
+        self.inside: int = 0
+        self.valid: int = 1
+
+
+def family_scan(info: ReceiverFamily, n: Node, receiver: int) -> None:
+    if info.valid == 0:
+        return
+    if n.kind == "LEAF":
+        if n.head == "Name(" + info.name + ")":
+            info.references += 1
+        if n.head in ["Name(setattr)", "Name(delattr)", "Name(globals)", "Name(exec)", "Name(eval)"]:
+            info.valid = 0
+        return
+    if len(n.patterns) != 0 or len(n.imp_names) != 0:
+        info.valid = 0
+        return
+    if n.kind == "CLASSDEF" and head_args(n.head) == info.name:
+        info.valid = 0
+        return
+    if n.kind == "FUNCDEF":
+        # Function bodies may capture a global. Parameters shadow it, but
+        # defaults and decorators do not. Do not infer from calls in a closure.
+        if head_args(n.head) == info.name:
+            info.valid = 0
+            return
+        for arg in n.defaults:
+            family_scan(info, arg, receiver)
+        for kwarg in n.kw_defaults:
+            family_scan(info, kwarg, receiver)
+        for decorator in n.dec_exprs:
+            family_scan(info, decorator, receiver)
+        for param in n.args_info:
+            if param.name == info.name:
+                return
+        for section in n.groups:
+            for nested in section.kids:
+                family_scan(info, nested, 2)
+        return
+    if n.kind == "LABELED" and n.head == "Assign":
+        for side in n.groups:
+            if side.label == "target:":
+                for place in side.kids:
+                    if place.head[0:11] == "Attribute(." and place.kids[0].kind == "LEAF" and cls_find(head_args(place.kids[0].head)) >= 0:
+                        info.valid = 0
+                        return
+    if n.kind == "FOR" and receiver == 1:
+        if grp(n, "iter:")[0].head == "Name(" + info.container + ")":
+            info.inside = 1
+            for loop_stmt in grp(n, "body:"):
+                family_scan(info, loop_stmt, receiver)
+            info.inside = 0
+            for tail in maybe_grp(n, "orelse:"):
+                family_scan(info, tail, receiver)
+            return
+    if n.kind == "FOR" and receiver == 0:
+        it: Node = grp(n, "iter:")[0]
+        if it.head == "Name(" + info.name + ")":
+            tgt: Node = grp(n, "target:")[0]
+            if info.item != "" or tgt.kind != "LEAF" or tgt.head[0:5] != "Name(":
+                info.valid = 0
+                return
+            info.item = head_args(tgt.head)
+            info.allowed += 1
+    if receiver != 2 and n.kind == "CALL":
+        attr: Node = grp(n, "func:")[0]
+        if attr.kind == "BIN" and attr.head[0:11] == "Attribute(." and len(attr.kids) == 1:
+            if attr.kids[0].head == "Name(" + info.name + ")":
+                args: list[Node] = maybe_grp(n, "args:")
+                method: str = method_attr_name(attr)
+                if call_has_keywords(n) == 1:
+                    info.valid = 0
+                    return
+                if receiver == 1:
+                    if info.inside == 0 or len(args) != 0 or (info.method != "" and info.method != method):
+                        info.valid = 0
+                        return
+                    info.method = method
+                else:
+                    if method != "append" or len(args) != 1 or args[0].kind != "CALL":
+                        info.valid = 0
+                        return
+                    ctor: Node = grp(args[0], "func:")[0]
+                    if ctor.kind != "LEAF" or ctor.head[0:5] != "Name(":
+                        info.valid = 0
+                        return
+                    ci: int = cls_find(head_args(ctor.head))
+                    if ci < 0:
+                        info.valid = 0
+                        return
+                    if ci not in info.classes:
+                        info.classes.append(ci)
+                info.allowed += 1
+    for kid in n.kids:
+        family_scan(info, kid, receiver)
+    for group in n.groups:
+        for child in group.kids:
+            family_scan(info, child, receiver)
+    for extra in n.elsebody:
+        family_scan(info, extra, receiver)
+    for dec in n.dec_exprs:
+        family_scan(info, dec, receiver)
+    for exc in n.exc_types:
+        family_scan(info, exc, receiver)
+
+
+def family_common_base(ids: list[int], method: str) -> int:
+    # Only local single-inheritance layouts with identical virtual ABI.
+    base: int = ids[0]
+    for cid in ids:
+        while base >= 0 and cls_sub_of(cid, base) == 0:
+            base = CLASSES[base].base_cid
+        if base < 0:
+            return -1
+    slot: int = cls_lk_slot(CLASSES[base], method)
+    if slot < 0 or cls_lk_ret(CLASSES[base], method) != "int":
+        return -1
+    for child_id in ids:
+        for parent in CLASSES[child_id].mro:
+            if parent < 0:
+                return -1
+            cl: Cls = CLASSES[parent]
+            if (len(cl.bases) > 1 or len(cl.ext_bases) > 0 or cl.modcls_base != 0 or
+                    cl.needs_dict == 1 or cl.is_enum == 1 or cl.is_exc == 1 or len(cl.dec_nodes) != 0):
+                return -1
+            if (method in cl.fields or method in cl.class_attrs or "__getattribute__" in cl.methods or
+                    "__getattr__" in cl.methods or "__new__" in cl.methods or "__setattr__" in cl.methods):
+                return -1
+            if parent != base and cls_sub_of(parent, base) == 0:
+                continue
+            mi: int = cls_lk_find(cl, method)
+            if mi < 0 or cl.lk_slots[mi] != slot or cl.lk_kinds[mi] != 0 or cl.lk_rets[mi] != "int":
+                return -1
+            if len(cl.lk_ptys[mi]) != 1 or cl.lk_owner[mi] < 0 or cl.lk_own[mi] < 0:
+                return -1
+            owner: Cls = CLASSES[cl.lk_owner[mi]]
+            idx: int = cl.lk_own[mi]
+            if owner.method_gen[idx] != 0 or len(owner.method_defs[idx].dec_exprs) > 0:
+                return -1
+            if meth_simple(owner.method_meta[idx]) == 0 or is_class_factory_method(owner.method_defs[idx]) == 1:
+                return -1
+    return base
+
+
+def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
+    if m.identity.entry == 0 or len(CLASSES) < 2 or len(MIXED_GLOB_NAMES) == 0:
+        return
+    for st in body:
+        if st.kind != "LABELED" or st.head != "Assign" or len(st.groups) != 2:
+            continue
+        left: Node = grp(st, "target:")[0]
+        if left.kind != "LEAF" or left.head[0:5] != "Name(" or is_empty_list_lit(grp(st, "value:")[0]) == 0:
+            continue
+        name: str = head_args(left.head)
+        if mixed_glob_has(name) == 0 or env_ann_has(env, name) == 1:
+            continue
+        gi: int = gfind(m, name)
+        if gi < 0 or m.globals_t[gi] != "list[unknown]":
+            continue
+        info: ReceiverFamily = ReceiverFamily(name)
+        for stmt in body:
+            family_scan(info, stmt, 0)
+        if info.valid == 0 or info.references != info.allowed + 1 or len(info.classes) < 2 or info.item == "":
+            continue
+        ti: int = gfind(m, info.item)
+        if ti < 0 or m.globals_t[ti] != "unknown" or for_hole_has(info.item) == 0 or env_ann_has(env, info.item) == 1:
+            continue
+        use: ReceiverFamily = ReceiverFamily(info.item)
+        use.container = name
+        for line in body:
+            family_scan(use, line, 1)
+        if use.valid == 0 or use.method == "" or use.references != use.allowed:
+            continue
+        base: int = family_common_base(info.classes, use.method)
+        if base < 0:
+            continue
+        ty: str = CLASSES[base].name
+        m.globals_t[gi] = "list[" + ty + "]"
+        m.globals_t[ti] = ty
+        env.set(name, m.globals_t[gi])
+        env.set(info.item, ty)
+
+
 def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
     # 按模块级语句顺序收集 list[unknown] 全局的细化证据（stage0 typecheck 的
     # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
