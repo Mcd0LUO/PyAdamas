@@ -190,7 +190,7 @@ def meth_nposonly(b: Node, skip: int) -> int:
 
 def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                    pnames: list[str], meta: list[int], defn: Node,
-                   np_sk: int) -> list[int]:
+                   np_sk: int, pins: list[int]) -> list[int]:
     # stage0 bind_args 的方法子集：位置实参按序、关键字按名绑到 pos/kwonly、
     # 缺失项补默认值、逐项 coerce 到形参类型，*args 打包 list、**kwargs 打包 dict。
     # 返回 ABI 实参表（不含 receiver；调用方把 receiver/obj 放在最前）。
@@ -342,6 +342,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             else:
                 av = gen_expr(m, f, env, a)
             m.expect = expw
+            pin_argument(m, f, av, pins)
             bound[pos_i] = av
             bty[pos_i] = aty
             pos_i += 1
@@ -396,6 +397,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             else:
                 bty[ki] = expr_type(m, env, kval)
                 bound[ki] = gen_expr(m, f, env, kval)
+                pin_argument(m, f, bound[ki], pins)
         elif hk == 1:
             if kwd < 0:
                 d1: int = e_const_int(m, f, 1)
@@ -529,7 +531,7 @@ def is_class_factory_method(fn: Node) -> int:
     return 0
 
 
-def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int) -> list[int]:
+def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int, pins: list[int]) -> list[int]:
     # 绑定调用者给出的参数，跳过接收者；保留默认值和仅关键字参数。
     owner: Cls = CLASSES[ci.lk_owner[mi]]
     j: int = ci.lk_own[mi]
@@ -541,7 +543,7 @@ def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int) -> li
         names.append(ci.lk_pnames[mi][k])
         want.append(ci.lk_ptys[mi][k])
         k += 1
-    return meth_bind_args(m, f, env, n, want, names, owner.method_meta[j], fn, meth_nposonly(fn, 1))
+    return meth_bind_args(m, f, env, n, want, names, owner.method_meta[j], fn, meth_nposonly(fn, 1), pins)
 
 
 def call_class_method(m: IrMod, f: IrFn, env: Env, n: Node, receiver: Node, ci: Cls, mi: int) -> int:
@@ -556,11 +558,13 @@ def call_class_method(m: IrMod, f: IrFn, env: Env, n: Node, receiver: Node, ci: 
     if fn_vty(f, receiver_v) != "type[" + ci.name + "]":
         unsup("shadowed classmethod receiver")
     argv: list[int] = [receiver_v]
-    for av in method_payload(m, f, env, n, ci, mi):
+    pins: list[int] = []
+    for av in method_payload(m, f, env, n, ci, mi, pins):
         argv.append(av)
     rt: str = ci.lk_rets[mi]
     result: int = e_call_direct(m, f, fi, rt, argv)
     rc_method_result(m, f, result, rt)
+    release_arguments(m, f, pins)
     return result
 
 
@@ -602,10 +606,12 @@ def call_static_method(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls,
     own_c: int = ci.lk_owner[mi]
     own_j: int = ci.lk_own[mi]
     oci: Cls = CLASSES[own_c]
+    pins: list[int] = []
+    pin_argument(m, f, recv, pins)
     argv: list[int] = meth_bind_args(m, f, env, n, ci.lk_ptys[mi],
                                       ci.lk_pnames[mi], oci.method_meta[own_j],
                                       oci.method_defs[own_j],
-                                      meth_nposonly(oci.method_defs[own_j], 0))
+                                      meth_nposonly(oci.method_defs[own_j], 0), pins)
     rty: str = ci.lk_rets[mi]
     slot: int = ci.lk_slots[mi]
     fidx: int = -1
@@ -619,6 +625,7 @@ def call_static_method(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls,
     else:
         res = e_vcall_static(m, f, slot, rty, recv, argv)
     rc_method_result(m, f, res, rty)
+    release_arguments(m, f, pins)
     return res
 
 
@@ -640,13 +647,15 @@ def call_cmethod_on(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
         names.append(ci.lk_pnames[mi][k])
         want.append(ci.lk_ptys[mi][k])
         k += 1
+    pins: list[int] = []
     for av in meth_bind_args(m, f, env, n, want, names, oci.method_meta[own_j],
                              oci.method_defs[own_j],
-                             meth_nposonly(oci.method_defs[own_j], 1)):
+                             meth_nposonly(oci.method_defs[own_j], 1), pins):
         argv.append(av)
     rt: str = ci.lk_rets[mi]
     res: int = e_call_direct(m, f, fi, rt, argv)
     rc_method_result(m, f, res, rt)
+    release_arguments(m, f, pins)
     return res
 
 
@@ -707,7 +716,8 @@ def meth_ctor_abi(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
     # __init__ 带默认值/仅关键字/*args/**kwargs 的构造实参绑定（stage0
     # lower_construct：obj.new/字段默认值之后 bind_args，再补 obj 调用）。
     argv: list[int] = [obj]
-    avs: list[int] = method_payload(m, f, env, n, ci, mi)
+    pins: list[int] = []
+    avs: list[int] = method_payload(m, f, env, n, ci, mi, pins)
     k = 0
     while k < len(avs):
         argv.append(avs[k])
@@ -716,6 +726,7 @@ def meth_ctor_abi(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
         e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
     else:
         e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
+    release_arguments(m, f, pins)
 
 
 def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
@@ -731,14 +742,16 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
         if cls_find(head_args(rk0[0].head)) >= 0:
             explicit_cls = 1
     argv: list[int] = []
+    pins: list[int] = []
     if explicit_cls == 1:
         mfull: list[int] = meth_meta_self(oci.method_meta[own_j])
         argv = meth_bind_args(m, f, env, n, ci.lk_ptys[mi], ci.lk_pnames[mi],
                               mfull, oci.method_defs[own_j],
-                              meth_nposonly(oci.method_defs[own_j], 0))
+                              meth_nposonly(oci.method_defs[own_j], 0), pins)
     else:
         recv0: int = gen_expr(m, f, env, fn0.kids[0])
-        avs: list[int] = method_payload(m, f, env, n, ci, mi)
+        pin_argument(m, f, recv0, pins)
+        avs: list[int] = method_payload(m, f, env, n, ci, mi, pins)
         argv.append(recv0)
         k = 0
         while k < len(avs):
@@ -771,6 +784,7 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
     else:
         res = e_vcall(m, f, slot, rty, argv)
     rc_method_result(m, f, res, rty)
+    release_arguments(m, f, pins)
     return res
 
 
@@ -797,11 +811,13 @@ def call_cmethod_inst(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
         names.append(ci.lk_pnames[mi][k])
         want.append(ci.lk_ptys[mi][k])
         k += 1
+    pins: list[int] = []
     for av in meth_bind_args(m, f, env, n, want, names, oci.method_meta[own_j],
                              oci.method_defs[own_j],
-                             meth_nposonly(oci.method_defs[own_j], 1)):
+                             meth_nposonly(oci.method_defs[own_j], 1), pins):
         argv.append(av)
     rt: str = ci.lk_rets[mi]
     res: int = e_call_direct(m, f, fi, rt, argv)
     rc_method_result(m, f, res, rt)
+    release_arguments(m, f, pins)
     return res

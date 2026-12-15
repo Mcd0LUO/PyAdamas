@@ -678,9 +678,9 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         return v3
     if attr == "pop":
         m_arity(attr, args, 1, 2)
-        recv4: int = gen_expr(m, f, env, fn0.kids[0])
+        recv4: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         kty: str = expr_type(m, env, args[0])
-        kv: int = gen_expr(m, f, env, args[0])
+        kv: int = eval_before_args(m, f, env, args[0], args, 1)
         kv = coerce(m, f, kv, kty, kt)
         has: int = e_const_int(m, f, 0)
         dv: int = e_const_int(m, f, 0)
@@ -689,7 +689,7 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             dty: str = expr_type(m, env, args[1])
             dv = gen_expr(m, f, env, args[1])
             dv = coerce(m, f, dv, dty, vt)
-            dict_retain_val(m, f, dv, vt, dty)
+            dict_retain_own(m, f, dv, vt, own_kind_ty(vt))
         v4: int = e_call_rt(m, f, "pa_dict_pop", vt, [recv4, kv, has, dv])
         if is_heap(vt) == 1:
             rc_temp_push_borrowed(m, f, v4)
@@ -697,7 +697,7 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             rc_temp_push_unknown(m, f, v4)
         return v4
     if attr == "update":
-        recv5: int = gen_expr(m, f, env, fn0.kids[0])
+        recv5: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         if len(args) > 1:
             unsup("dict.update argument count")
         if len(args) == 1:
@@ -724,9 +724,9 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         # 一次 DictTryGet（值出口用指令 idx 帧槽，IR 文本不带 idx，由 asm 反推），
         # 未命中才 pa_dict_set；两路径汇合后读值槽、清零、按新引用交出。
         m_arity(attr, args, 2, 2)
-        recvsd: int = gen_expr(m, f, env, fn0.kids[0])
+        recvsd: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         kty_sd: str = expr_type(m, env, args[0])
-        key_sd: int = gen_expr(m, f, env, args[0])
+        key_sd: int = eval_before_args(m, f, env, args[0], args, 1)
         key_sd = coerce(m, f, key_sd, kty_sd, kt)
         dty_sd: str = expr_type(m, env, args[1])
         dflt_sd: int = gen_expr(m, f, env, args[1])

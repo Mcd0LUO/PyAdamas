@@ -686,7 +686,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     if ety14 != "":
         if attr == "pop":
             m_arity(attr, args, 0, 1)
-            recv11: int = gen_expr(m, f, env, fn0.kids[0])
+            recv11: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
             idx11: int = -1
             if len(args) == 0:
                 lv11: int = e_len(m, f, recv11)
@@ -708,7 +708,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             return ev11
         if attr == "insert":
             m_arity(attr, args, 2, 2)
-            recv12: int = gen_expr(m, f, env, fn0.kids[0])
+            recv12: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
             it12: str = expr_type(m, env, args[0])
             idx12: int = gen_expr(m, f, env, args[0])
             idx12 = coerce(m, f, idx12, it12, IR_INT)
@@ -788,7 +788,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             return e_call_rt(m, f, "pa_list_count", IR_INT, [recvc, vc, ekc])
         if attr == "remove" and seq_is_list == 1:
             m_arity(attr, args, 1, 1)
-            recvrm: int = gen_expr(m, f, env, fn0.kids[0])
+            recvrm: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
             vty_rm: str = expr_type(m, env, args[0])
             vrm: int = gen_expr(m, f, env, args[0])
             vrm = coerce(m, f, vrm, vty_rm, seq_et)
@@ -801,7 +801,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             return e_const_none(m, f)
         if attr == "extend" and seq_is_list == 1:
             m_arity(attr, args, 1, 1)
-            recve: int = gen_expr(m, f, env, fn0.kids[0])
+            recve: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
             oty_e: str = expr_type(m, env, args[0])
             other_e: int = gen_expr(m, f, env, args[0])
             if ty_is_list_ty(oty_e) == 1 or ty_is_tuple_ty(oty_e) == 1:

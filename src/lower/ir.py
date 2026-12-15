@@ -278,6 +278,63 @@ def e_load_global(m: IrMod, f: IrFn, gi: int, ty: str) -> int:
     return fn_def(m, f, ty, "load.global g" + str(gi))
 
 
+# Loads from mutable owners are borrowed. A later operand or the callee
+# can overwrite that owner before the current value is consumed. Ordinary
+# local slots and fresh temporaries already own their values.
+def pin_borrow(m: IrMod, f: IrFn, v: int) -> int:
+    # Preserve the frozen unoptimized canonical serialization ABI.
+    if m.legacy_canonical == 1 or v < 0 or fresh_has(f, v) == 1:
+        return 0
+    ty: str = fn_vty(f, v)
+    if own_kind_of(ty) == 0:
+        return 0
+    ins: list[Rec] = f.blocks[f.cur].insts
+    i: int = len(ins) - 1
+    while i >= 0:
+        r: Rec = ins[i]
+        if r.dst == v:
+            if r.op == "load.slot" or r.op[0:6] == "const." or r.op == "func.addr":
+                return 0
+            break
+        i -= 1
+    print_pin(m, f, v, ty)
+    return 1
+
+
+def eval_before_effect(m: IrMod, f: IrFn, env: Env, left: Node, right: Node) -> int:
+    v: int = gen_expr(m, f, env, left)
+    if comp_has_call(right) == 1:
+        pin_borrow(m, f, v)
+    return v
+
+
+def eval_before_args(m: IrMod, f: IrFn, env: Env, node: Node, args: list[Node], start: int) -> int:
+    v: int = gen_expr(m, f, env, node)
+    i: int = start
+    while i < len(args):
+        if comp_has_call(args[i]) == 1:
+            pin_borrow(m, f, v)
+            break
+        i += 1
+    return v
+
+
+def pin_argument(m: IrMod, f: IrFn, v: int, pins: list[int]) -> None:
+    # Suspended arguments are spilled to frame slots, whose cleanup owns
+    # the restored value. Never take their pre-suspend temporary again.
+    if pin_borrow(m, f, v) == 1 and f.is_coro == 0 and is_heap(fn_vty(f, v)) == 1:
+        pins.append(v)
+
+
+def release_arguments(m: IrMod, f: IrFn, pins: list[int]) -> None:
+    # On exception the normal temporary unwind consumes these references.
+    # On success release before evaluating the next enclosing expression.
+    while len(pins) > 0:
+        v: int = pins.pop()
+        rc_temp_take(m, f, v)
+        rc_dec(m, f, v)
+
+
 def e_bin(m: IrMod, f: IrFn, op: str, a: int, b: int) -> int:
     return fn_def(m, f, IR_INT, "bin." + op + " " + vs(a) + ", " + vs(b))
 
@@ -318,7 +375,7 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     # 求值副作用），再按静态类型折叠或机器字比较。
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
-    a0: int = gen_expr(m, f, env, n.kids[0])
+    a0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b0: int = gen_expr(m, f, env, n.kids[1])
     is_not: int = 0
     if op == "is not":

@@ -711,6 +711,11 @@ def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
     vty: str = dict_value_ty(aty)
     if vty == "":
         fail("DictTryGet: dict arg type not modeled: '" + aty + "'")
+    # Prove the miss-edge store first. Block labels may be stripped and
+    # the join can also load a same-typed parameter having no stores.
+    result: int = dict_tryget_slot_o0(f, bi, ii, vty)
+    if result >= 0:
+        return result
     nload: list[int] = zero_list(f.n_named)
     nstore: list[int] = zero_list(f.n_named)
     for bb in f.blocks:
@@ -735,8 +740,6 @@ def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
         if cand >= 0:
             fail("DictTryGet: value slot ambiguous s" + str(cand) + "/s" + str(s))
         cand = s
-    if cand < 0:
-        cand = dict_tryget_slot_o0(f, bi, ii, vty)
     if cand < 0:
         cand = dict_tryget_hit_slot(f, ti)
     if cand < 0:
@@ -781,8 +784,7 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
     #   branch %c, D, A
     #   A: ... pa_dict_set(%d, %k, %def) ; store.slot S, %def ; jump D
     #   D: %v = load.slot S ; store.slot S, const 0
-    # 追加条件（防误判）：S 类型 == dict 值类型；S 全函数 1 次 load / 2 次 store，
-    # 且两次 store 的源分别是 add 臂的默认值 %def 与常量 0。任何一步不唯一即 -1。
+    # Require one default store on the miss edge and only zero stores otherwise.
     insts: list[Inst] = f.blocks[bi].insts
     if ii < 0 or ii + 1 >= len(insts):
         return -1
@@ -794,24 +796,21 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
     ai: int = br.tgt2
     if ti < 0 or ti >= len(f.blocks) or ai < 0 or ai >= len(f.blocks):
         return -1
-    nload: list[int] = zero_list(f.n_named)
     nstore: list[int] = zero_list(f.n_named)
     const0: list[int] = zero_list(f.nv)
     bb0: int = 0
     while bb0 < len(f.blocks):
         for jn in f.blocks[bb0].insts:
-            if (jn.op == "load.slot" or jn.op == "store.slot") and jn.sidx >= 0 and jn.sidx < f.n_named:
-                if jn.op == "load.slot":
-                    nload[jn.sidx] += 1
-                else:
-                    nstore[jn.sidx] += 1
+            if jn.op == "store.slot" and jn.sidx >= 0 and jn.sidx < f.n_named:
+                nstore[jn.sidx] += 1
             elif jn.op == "const.int" and jn.ival == 0 and jn.dst >= 0 and jn.dst < f.nv:
                 const0[jn.dst] = 1
         bb0 += 1
     # add 臂：pa_dict_set 的第三个实参 = 默认值 vreg。
     dflt: int = -1
     for jn in f.blocks[ai].insts:
-        if jn.op == "call.rt" and jn.rt == "pa_dict_set" and len(jn.uses) == 3:
+        if (jn.op == "call.rt" and jn.rt == "pa_dict_set" and len(jn.uses) == 3 and
+                jn.uses[0] == ins.uses[0] and jn.uses[1] == ins.uses[1]):
             dflt = jn.uses[2]
     if dflt < 0:
         return -1
@@ -822,10 +821,8 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
         s: int = jn.sidx
         if s < 0 or s >= f.n_named:
             continue
-        # A heap result also has an exit cleanup load and an initial zero store.
-        # Verify their value provenance below; never identify the slot by type alone.
-        if not ((nload[s] == 1 and nstore[s] == 2) or
-                (nload[s] == 2 and nstore[s] == 3)):
+        # Each exit may add another clear; O2 can independently drop its load.
+        if nstore[s] < 2:
             continue
         if f.slot_ty[s] != vty:
             continue

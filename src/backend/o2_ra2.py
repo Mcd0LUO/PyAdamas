@@ -103,12 +103,9 @@ def ra2_runtime_write(f: Func) -> list[int]:
 
 
 def ra2_freq_skip_runtime_write(f: Func, hz: list[int]) -> None:
-    # R75 dict：-O2 频次路径（契约 env PYADAMAS_NO_RA=1）同样不能提升运行时
-    # 直写槽（DictTryGet 的值出口由 pa_dict_try_get 直接写栈槽，提升后的寄存器
-    # 副本不会跟着更新 → 命中分支读回旧值）。生产档线性扫描（ra2_cand_slots）
-    # 一直排除这类槽；频次路径此前照抄 stage0 的同源缺口。只改 -O2 契约口径，
-    # -O0 canonical 逐字节不变（hz 在这里是「不提升」标记，仅频次路径消费）。
-    if f.plan.opt2 != 1 or f.is_gen == 1:
+    # A try_get hit updates the frame, never the promoted register.
+    # This applies to both O0 and the non-linear O2 allocator.
+    if f.is_gen == 1:
         return
     w: list[int] = ra2_runtime_write(f)
     s: int = 0

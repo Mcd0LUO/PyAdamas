@@ -94,14 +94,16 @@ def cm_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls) -> int
     ctor: int = e_call_rt(m, f, "pa_class_ctor", IR_INT, [cls_t])
     mi: int = cls_lk_find(ci, "__init__")
     avs: list[int] = []
+    pins: list[int] = []
     if mi >= 0:
         if is_class_factory_method(CLASSES[ci.lk_owner[mi]].method_defs[ci.lk_own[mi]]) == 1:
             unsup("classmethod constructor")
-        avs = method_payload(m, f, env, n, ci, mi)
+        avs = method_payload(m, f, env, n, ci, mi, pins)
     elif len(maybe_grp(n, "args:")) != 0 or call_has_keywords(n) == 1:
         unsup("factory constructor takes no arguments")
     res: int = e_call_ind(m, f, ctor, ci.name, avs)
     rc_temp_push(m, f, res)
+    release_arguments(m, f, pins)
     return res
 
 

@@ -724,7 +724,7 @@ def binop_seq_ty(op: str, lt: str, rt: str) -> str:
 def gen_seq_repeat(m: IrMod, f: IrFn, env: Env, n: Node, lt: str, rt: str) -> int:
     # stage0 expr_ops.cpp：两侧按序求值，再把次数 coerce 到 int，调
     # Str/Bytes/List Repeat；结果 def_heap（push_temp + fresh）。
-    a: int = gen_expr(m, f, env, n.kids[0])
+    a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b: int = gen_expr(m, f, env, n.kids[1])
     seq_ty: str = lt
     seq_v: int = a
@@ -750,7 +750,7 @@ def gen_seq_repeat(m: IrMod, f: IrFn, env: Env, n: Node, lt: str, rt: str) -> in
 def gen_seq_concat(m: IrMod, f: IrFn, env: Env, n: Node, lt: str, rt: str) -> int:
     # stage0 expr_ops.cpp：list/tuple 拼接 = ListCopy(左) → push_temp+fresh →
     # ListExtend(拷贝, 右)。拷贝的 IR 类型标注为**结果类型**（stage0 同）。
-    a: int = gen_expr(m, f, env, n.kids[0])
+    a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b: int = gen_expr(m, f, env, n.kids[1])
     rty: str = seq_concat_ty(lt, rt)
     if rty == "":
@@ -764,7 +764,7 @@ def gen_seq_concat(m: IrMod, f: IrFn, env: Env, n: Node, lt: str, rt: str) -> in
 def gen_dict_union(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
     # stage0 expr_ops.cpp：dict | dict = DictCopy(左) → push_temp+fresh →
     # DictUpdate(拷贝, 右)。
-    a: int = gen_expr(m, f, env, n.kids[0])
+    a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b: int = gen_expr(m, f, env, n.kids[1])
     v: int = e_call_rt(m, f, "pa_dict_copy", lt, [a])
     rc_temp_push(m, f, v)
@@ -813,7 +813,7 @@ def gen_dunder_binop_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
             return -1
         if dunder_arg_ok(CLASSES[ci].lk_ptys[mi][1], ot) == 0:
             return -1
-        va: int = gen_expr(m, f, env, n.kids[0])
+        va: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         vb: int = gen_expr(m, f, env, n.kids[1])
         if mirror == 1:
             return emit_cls_dunder2(m, f, CLASSES[ci], mi, vb, va, ot)
@@ -827,7 +827,7 @@ def gen_dunder_binop_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
             return -1
         if dunder_arg_ok(PM_M_PTYS[row][0], ot) == 0:
             return -1
-        va2: int = gen_expr(m, f, env, n.kids[0])
+        va2: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         vb2: int = gen_expr(m, f, env, n.kids[1])
         if mirror == 1:
             return emit_pm_dunder2(m, f, pci, row, vb2, va2, ot)
@@ -1016,13 +1016,13 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if op == "/" and lt == "pathlib.Path":
         if rt != IR_STR:
             unsup("Path / " + rt)
-        pv0: int = gen_expr(m, f, env, n.kids[0])
+        pv0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         sv0: int = gen_expr(m, f, env, n.kids[1])
         pj: int = e_call_rt(m, f, "pa_path_join", "pathlib.Path", [pv0, sv0])
         rc_temp_push(m, f, pj)
         return pj
     if op == "+" and lt == IR_STR and is_exc_value_ty(rt) == 1:
-        prefix: int = gen_expr(m, f, env, n.kids[0])
+        prefix: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         exc: int = gen_expr(m, f, env, n.kids[1])
         msg: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [exc])
         rc_temp_push(m, f, msg)
@@ -1030,7 +1030,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push(m, f, joined)
         return joined
     if op == "+" and lt == IR_STR and rt == IR_STR:
-        a1: int = gen_expr(m, f, env, n.kids[0])
+        a1: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         b1: int = gen_expr(m, f, env, n.kids[1])
         v1: int = e_bin_ty(m, f, "add", IR_STR, a1, b1)
         rc_temp_push(m, f, v1)
@@ -1038,7 +1038,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if op == "+" and lt == "bytes" and rt == "bytes":
         # stage0 expr_ops.cpp：bytes + bytes 与 str + str 同走通用 Bin（bin.add，
         # 结果类型 bytes），不是 pa_bytes_concat（那是 += 的 stmt_assign 形态）。
-        ab1: int = gen_expr(m, f, env, n.kids[0])
+        ab1: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         bb1: int = gen_expr(m, f, env, n.kids[1])
         vb1: int = e_bin_ty(m, f, "add", "bytes", ab1, bb1)
         rc_temp_push(m, f, vb1)
@@ -1067,7 +1067,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             cop = "div"
         elif op != "+" and op != "-" and op != "*":
             unsup("complex binary operator " + op)
-        ca: int = gen_expr(m, f, env, n.kids[0])
+        ca: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         cb: int = gen_expr(m, f, env, n.kids[1])
         ca = coerce(m, f, ca, lt, "complex")
         cb = coerce(m, f, cb, rt, "complex")
@@ -1096,7 +1096,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if PROG_FLAGS[0] == 1:
             bcode: int = any_big_binary_code(op)
             if bcode >= 0:
-                ba: int = gen_expr(m, f, env, n.kids[0])
+                ba: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 bb: int = gen_expr(m, f, env, n.kids[1])
                 bop: int = e_const_int(m, f, bcode)
                 bdl: int = e_const_int(m, f, any_big_desc(lts))
@@ -1106,7 +1106,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 rc_temp_push_unknown(m, f, bv)
                 return bv
         aop: int = any_arith_code(op)
-        ua: int = gen_expr(m, f, env, n.kids[0])
+        ua: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         ub: int = gen_expr(m, f, env, n.kids[1])
         opv: int = e_const_int(m, f, aop)
         dl: int = e_const_int(m, f, any_desc_of(lt))

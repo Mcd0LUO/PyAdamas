@@ -127,9 +127,9 @@ def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> i
         unsup("dict.get 参数个数")
     kt: str = dict_key_ty(bty)
     vt: str = dict_val_ty(bty)
-    base: int = gen_expr(m, f, env, fn0.kids[0])
+    base: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
     kty: str = expr_type(m, env, args[0])
-    kv: int = gen_expr(m, f, env, args[0])
+    kv: int = eval_before_args(m, f, env, args[0], args, 1)
     kv = coerce(m, f, kv, kty, kt)
     if len(args) == 1:
         return e_call_rt(m, f, "pa_dict_get_opt", vt + " | None", [base, kv])
@@ -649,6 +649,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     hk: int = meta[3]
     pdefs: list[int] = meta[4:len(meta)]
     callee: int = gen_expr(m, f, env, fn0)
+    pins: list[int] = []
     nb: int = npos + nkw
     bound: list[int] = []
     bty: list[str] = []
@@ -777,6 +778,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             else:
                 av = gen_expr(m, f, env, a)
             m.expect = expw
+            pin_argument(m, f, av, pins)
             bound[pos_i] = av
             bty[pos_i] = aty
             pos_i += 1
@@ -841,6 +843,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             else:
                 bty[ki] = expr_type(m, env, kval)
                 bound[ki] = gen_expr(m, f, env, kval)
+            pin_argument(m, f, bound[ki], pins)
         elif hk == 1:
             if kwd < 0:
                 d1: int = e_const_int(m, f, 1)
@@ -917,6 +920,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         rc_temp_push(m, f, res)
     elif rtyv == "unknown":
         rc_temp_push_unknown(m, f, res)
+    release_arguments(m, f, pins)
     return res
 
 
@@ -1056,6 +1060,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     if dfi > 0:
         nfix = npos + nkw
     calee: int = gen_expr(m, f, env, fn0)
+    pins: list[int] = []
     argsf: list[Node] = maybe_grp(n, "args:")
     avf: list[int] = []
     pos_i: int = 0
@@ -1150,6 +1155,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             unsup("call argument count mismatch: " + cnm)
         atf: str = expr_type(m, env, a)
         avv: int = gen_expr(m, f, env, a)
+        pin_argument(m, f, avv, pins)
         avv = coerce(m, f, avv, atf, wf[pos_i])
         avf.append(avv)
         pos_i += 1
@@ -1175,7 +1181,9 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             vlist = e_call_rt(m, f, "pa_list_new", lty, [z0c, zkc])
             rc_temp_push(m, f, vlist)
         avf.append(vlist)
-    return e_call_ind(m, f, calee, retf, avf)
+    result: int = e_call_ind(m, f, calee, retf, avf)
+    release_arguments(m, f, pins)
+    return result
 
 
 

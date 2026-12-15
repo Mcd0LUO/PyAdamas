@@ -131,6 +131,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         if len(args) != len(ci.init_ptys):
             unsup("constructor argument count mismatch: " + ci.name)
         argv: list[int] = [obj]
+        pins: list[int] = []
         i: int = 0
         while i < len(args):
             # R39：构造实参里的空 list 字面量按 __init__ 形参类型定型。
@@ -148,6 +149,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
                 aty = expr_type(m, env, args[i])
                 av4 = gen_expr(m, f, env, args[i])
             m.expect = expw4
+            pin_argument(m, f, av4, pins)
             want: str = ci.init_ptys[i]
             if aty != want:
                 # 和方法实参一致：object/Any 形参接收动态机器字，float 必须先装箱。
@@ -168,6 +170,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
         else:
             e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
+        release_arguments(m, f, pins)
     return obj
 
 

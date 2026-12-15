@@ -633,9 +633,13 @@ void pa_dict_set(PyAdamasDict* d, int64_t key, int64_t val) {
     int64_t place = 0;
     int64_t e = dict_lookup_place(d, key, h, &place);
     if (e >= 0) {
-        pa_own_dec(d->key_own, key);
-        pa_own_dec(d->val_own, d->entries[e].val);
+        /* Publish before either release. A destructor can read, clear, or
+           resize this same dictionary; never revisit the entry afterwards. */
+        int64_t old = d->entries[e].val;
+        int key_kind = d->key_own, val_kind = d->val_own;
         d->entries[e].val = val;
+        pa_own_dec(key_kind, key);
+        pa_own_dec(val_kind, old);
         return;
     }
     // 索引按 2/3 装载（含墓碑）重建。活键过半时一并扩容，否则原地清墓碑。
@@ -1520,8 +1524,9 @@ int dict_take(PyAdamasDict* d, int64_t key, int64_t* val_out) {
     int64_t e = dict_lookup(d, key, h);
     if (e < 0) return 0;
     *val_out = d->entries[e].val;
-    pa_own_dec(d->key_own, d->entries[e].key);
+    int64_t old_key = d->entries[e].key;
     dict_erase(d, e);
+    pa_own_dec(d->key_own, old_key);
     return 1;
 }
 
@@ -1531,6 +1536,8 @@ int64_t pa_dict_pop(PyAdamasDict* d, int64_t key, int64_t has_default, int64_t d
         if (has_default) return def;
         pa_raise_c("KeyError", "key not found");
     }
+    /* The default is transferred on a miss; consume it here on a hit. */
+    if (has_default) pa_own_dec(d->val_own, def);
     return v;
 }
 
@@ -1649,8 +1656,8 @@ void pa_dict_bump(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta) {
         int64_t nv = old + delta;
         // 0.302：bump 命中路径直接写 val，不经 pa_dict_set —— 单独探针。
         if (!d->saw_heap && d->val_own == 2 && pa_unknown_is_heap(nv)) d->saw_heap = 1;
-        pa_own_dec(d->val_own, old);
         d->entries[e].val = nv;
+        pa_own_dec(d->val_own, old);
         return;
     }
     /* **新键要由 dict 持有引用。** 融合前的 IR 是

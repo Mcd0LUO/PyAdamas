@@ -202,8 +202,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             lk2: int = seq_list_kind(bty2)
             if lk2 < 0:
                 unsup("append on " + bty2)
-            base2: int = gen_expr(m, f, env, fn0.kids[0])
             args3: list[Node] = maybe_grp(n, "args:")
+            base2: int = eval_before_args(m, f, env, fn0.kids[0], args3, 0)
             if len(args3) != 1:
                 unsup("append argument count")
             # 空容器实参按目标元素类型定型（ds.append({})：期望类型来自

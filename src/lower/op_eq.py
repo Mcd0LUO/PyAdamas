@@ -669,7 +669,7 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         dcv3: int = natcls_dt_cmp_gen(m, f, env, n, kind, lt, rt)
         if dcv3 >= 0:
             return dcv3
-    va: int = gen_expr(m, f, env, n.kids[0])
+    va: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     vb: int = gen_expr(m, f, env, n.kids[1])
     if complex_pair(lt, rt) == 1:
         ca: int = coerce(m, f, va, lt, "complex")

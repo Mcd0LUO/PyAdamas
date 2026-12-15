@@ -409,14 +409,14 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if lt == IR_STR or rt == IR_STR:
         if lt != IR_STR or rt != IR_STR:
             unsup("comparison str with " + lt + "/" + rt)
-        a0: int = gen_expr(m, f, env, n.kids[0])
+        a0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         b0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, a0, b0)
     # R57 T-COV：bytes 比较（stage0 IR 同为 cmp.*，后端走 pa_bytes_cmp）。
     if lt == "bytes" or rt == "bytes":
         if lt != "bytes" or rt != "bytes":
             unsup("comparison bytes with " + lt + "/" + rt)
-        ab0: int = gen_expr(m, f, env, n.kids[0])
+        ab0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         bb0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, ab0, bb0)
     # R88：datetime / timedelta 的按值比较（stage0 compare_ops.cpp 的

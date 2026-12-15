@@ -343,7 +343,7 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     ci: Cls = Cls(-1, "")
     if lk == 1:
         ci = CLASSES[cls_find(bt)]
-    basec: int = gen_expr(m, f, env, tg.kids[0])
+    basec: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
     ktc: str = expr_type(m, env, tg.kids[1])
     idxc: int = gen_expr(m, f, env, tg.kids[1])
     if lk == 1:
@@ -368,8 +368,9 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     rvc = e_vcall(m, f, iter_m_slot(bt, "__setitem__"), rtc, [basec, idxc, v])
     push_call_ret(m, f, rvc, rtc)
 
-
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
+    if tg.kind == "BIN" and comp_has_call(tg) == 1:
+        pin_borrow(m, f, v)
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
         if bt0 == "buffer[float]" or bt0 == "buffer[int]":
@@ -381,7 +382,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             # 值已在调用方求值（stage0 同序），这里只补基址/下标。
             if struct_find(pe0) >= 0:
                 unsup("ptr[struct] scalar store " + pe0)
-            base_p: int = gen_expr(m, f, env, tg.kids[0])
+            base_p: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
             base_p = ptr_none_guard(m, f, base_p)
             itp: str = expr_type(m, env, tg.kids[1])
             idx_p: int = gen_expr(m, f, env, tg.kids[1])
@@ -392,14 +393,13 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         if len(tg.kids) == 2 and is_slice_node(tg.kids[1]) == 1:
             # stage0 expr_assign_target.cpp 的切片赋值：目标 list/tuple/unknown；
             # RHS list/tuple/str/unknown（str 先 pa_str_to_list 转 list[str]）。
-            # 求值序：值（调用方已算）→ 基址 → 切片端点 → RHS 转换。
             if (ty_is_list_ty(bt0) == 0 and ty_is_tuple_ty(bt0) == 0 and
                     bt0 != "unknown"):
                 unsup("slice assign base " + bt0)
             if (ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0 and
                     vty != IR_STR and vty != "unknown"):
                 unsup("cannot assign " + vty + " to a slice")
-            obj0: int = gen_expr(m, f, env, tg.kids[0])
+            obj0: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
             sl0: Node = tg.kids[1]
             st1: int = slice_bound(m, f, env, sl0, "lower:")
             en1: int = slice_bound(m, f, env, sl0, "upper:")
@@ -430,7 +430,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             # pa_dict_set（stage0 expr_assign_target.cpp 同序）。
             kty0: str = dict_key_ty(bt0)
             vty0d: str = dict_val_ty(bt0)
-            base_d0: int = gen_expr(m, f, env, tg.kids[0])
+            base_d0: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
             kt0: str = expr_type(m, env, tg.kids[1])
             idx_d0: int = gen_expr(m, f, env, tg.kids[1])
             idx_d0 = coerce(m, f, idx_d0, kt0, kty0)
@@ -449,7 +449,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             # R61 T-COV B15：unknown 接收者的下标写走运行期 pa_any_setindex
             # （stage0 expr_assign_target 的 !ot || Unknown 分支）：float 值先
             # CPYFLOAT 装箱；新值所有权按 "容器持有一份引用" 交接。
-            base_u: int = gen_expr(m, f, env, tg.kids[0])
+            base_u: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
             ktu: str = expr_type(m, env, tg.kids[1])
             idx_u: int = gen_expr(m, f, env, tg.kids[1])
             idx_u = coerce(m, f, idx_u, ktu, IR_INT)
@@ -471,7 +471,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         if lk0 < 0:
             unsup("subscript base type (assignment) " + bt0)
         # stage0 的下标写入求值序：值（调用方已算）→ 基址 → 下标。
-        base: int = gen_expr(m, f, env, tg.kids[0])
+        base: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         idx: int = gen_expr(m, f, env, tg.kids[1])
         vty0: str = vty
         if et0 == "unknown" and vty == IR_FLOAT:

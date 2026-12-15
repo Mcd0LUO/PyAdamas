@@ -70,6 +70,8 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         recv = gen_expr(m, f, env, raw)
     if len(args) != len(want) - 1:
         unsup("method argument count mismatch: " + ci.name + "." + attr)
+    pins: list[int] = []
+    pin_argument(m, f, recv, pins)
     argv: list[int] = [recv]
     i: int = 0
     while i < len(args):
@@ -89,6 +91,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             aty = expr_type(m, env, args[i])
             av = gen_expr(m, f, env, args[i])
         m.expect = expw
+        pin_argument(m, f, av, pins)
         # R74 模块链：实参转换按 stage0 bind_args 口径 —— 容器元素域不同先
         # promote_container（list[int] → list[float] / list[T] → list[unknown]
         # 洞），标量交给 coerce；只有「既非数值、也非洞、也非可 promote」的
@@ -142,6 +145,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     else:
         res = e_vcall(m, f, slot, rty, argv)
     rc_method_result(m, f, res, rty)
+    release_arguments(m, f, pins)
     return res
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 import_native.cpp：sys.exit(int|str|None|无参) → pa_sys_exit[_str]。

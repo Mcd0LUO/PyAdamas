@@ -370,10 +370,11 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
         pnames.append(pn0[k])
         want.append(want0[k])
         k += 1
+    pins: list[int] = []
     avs: list[int] = meth_bind_args(m, f, env, n, want, pnames,
                                    oci.method_meta[j],
                                    oci.method_defs[j],
-                                   meth_nposonly(oci.method_defs[j], 1))
+                                   meth_nposonly(oci.method_defs[j], 1), pins)
     recv: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
     argv: list[int] = [recv]
     k = 0
@@ -394,6 +395,7 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
                 argv[0] = mi_call_self_adjust(m, f, argv[0], cur, d)
                 res: int = e_call_direct(m, f, tfidx, rty, argv)
                 rc_method_result(m, f, res, rty)
+                release_arguments(m, f, pins)
                 return res
     # stage0 lower_super_call：super 指令前把 owner 限定名与方法名做成 const.str
     #（运行期 pa_super_lookup 按限定名定位 after 类）。
@@ -401,4 +403,5 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
     e_const_str(m, f, intern_str(m, attr))
     res: int = e_super_vcall(m, f, cur, oci.method_slots[j], rty, argv)
     rc_method_result(m, f, res, rty)
+    release_arguments(m, f, pins)
     return res

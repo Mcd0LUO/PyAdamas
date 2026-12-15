@@ -10,7 +10,7 @@
                 ix0 = coerce(m, f, ix0, ei0, IR_INT)
                 return e_index_get(m, f, eb0, ix0, "unknown")
             if is_slice_node(n.kids[1]) == 1:
-                base0: int = gen_expr(m, f, env, n.kids[0])
+                base0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 sl0: Node = n.kids[1]
                 start0: int = slice_bound(m, f, env, sl0, "lower:")
                 stop0: int = slice_bound(m, f, env, sl0, "upper:")
@@ -53,7 +53,7 @@
                 rc_temp_push_borrowed(m, f, v0)
                 return v0
             if ty_is_range_ty(bt) == 1:
-                rbase: int = gen_expr(m, f, env, n.kids[0])
+                rbase: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 rity: str = expr_type(m, env, n.kids[1])
                 ridx: int = gen_expr(m, f, env, n.kids[1])
                 ridx = coerce(m, f, ridx, rity, IR_INT)
@@ -67,7 +67,7 @@
                 # 内借用（stage0 call_runtime DictGet 不 push_temp）；写槽/返回
                 # 时按所有权补 rc_inc。
                 ktyd: str = dict_key_ty(bt)
-                base_d: int = gen_expr(m, f, env, n.kids[0])
+                base_d: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 itd: str = expr_type(m, env, n.kids[1])
                 idx_d: int = gen_expr(m, f, env, n.kids[1])
                 idx_d = coerce(m, f, idx_d, itd, ktyd)
@@ -77,7 +77,7 @@
                 # 静默按机器语义发 index.get（可能是 list/tuple/dict/str 指针）：
                 # 运行期 pa_any_index 按头 kind 分派，返回**拥有引用** →
                 # push_temp_unknown（list_sort_key 的 unknown 形参 p[0]）。
-                ob: int = gen_expr(m, f, env, n.kids[0])
+                ob: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 oit: str = expr_type(m, env, n.kids[1])
                 oix: int = gen_expr(m, f, env, n.kids[1])
                 if oit == IR_INT or oit == IR_BOOL or is_fixed_wide_ty(oit) == 1:
@@ -85,7 +85,7 @@
                 ov: int = e_call_rt(m, f, "pa_any_index", "unknown", [ob, oix])
                 rc_temp_push_unknown(m, f, ov)
                 return ov
-            base: int = gen_expr(m, f, env, n.kids[0])
+            base: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
             it5: str = expr_type(m, env, n.kids[1])
             idx: int = gen_expr(m, f, env, n.kids[1])
             idx = coerce(m, f, idx, it5, IR_INT)
@@ -402,7 +402,15 @@
                     return hook_val
                 return gen_attr_dyn_get(m, f, env, n, ci3, attr)
             base3: int = gen_expr(m, f, env, n.kids[0])
-            return e_field_get(m, f, base3, 8 * (1 + fi3), CLASSES[ci3].field_tys[fi3])
+            ft: str = CLASSES[ci3].field_tys[fi3]
+            value: int = e_field_get(m, f, base3, 8 * (1 + fi3), ft)
+            # A scalar field is independent of its temporary receiver. Its
+            # destructor runs before the enclosing expression consumes it.
+            if m.legacy_canonical == 0 and is_num_ty(ft) == 1 and own_kind_of(ft) == 0:
+                if fresh_take(f, base3) == 1:
+                    rc_temp_take(m, f, base3)
+                    rc_dec(m, f, base3)
+            return value
         if h[0:8] == "UnaryOp(":
             op: str = head_args(h)
             ud: int = gen_dunder_unary(m, f, env, n, op)
