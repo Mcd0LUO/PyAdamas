@@ -1057,7 +1057,9 @@ static PA_DBG_UNUSED PyAdamasRc* str_pool_get(int64_t size) {
    The last 16 character bytes are the inactive next/prev union, never
    shared with a neighbour. young_idx is free because leaves never age. */
 #define STR_SLAB_BYTES 32768u
-#define STR_SLAB_CLASSES 8u
+/* One geometry per 16-byte class; 255-byte payloads still leave over
+   a hundred independently reclaimable slots per 32 KiB page. */
+#define STR_SLAB_CLASSES 16u
 #define STR_SLOT_FIXED (sizeof(PyAdamasStr) + sizeof(PyAdamasRc) - offsetof(PyAdamasRc, rc))
 _Static_assert(STR_SLOT_FIXED == 48, "compact string metadata");
 typedef struct StrSlab {
@@ -1069,6 +1071,7 @@ typedef struct StrSlab {
 _Static_assert(sizeof(StrSlab) % 16 == 0, "slot alignment");
 static __thread StrSlab* str_partial[STR_SLAB_CLASSES];
 static int str_slab_on, str_views_on;
+int pa_strvec_enabled;
 
 #if defined(__SANITIZE_ADDRESS__)
 #include <sanitizer/asan_interface.h>
@@ -1390,7 +1393,7 @@ static void dict_pool_put(PyAdamasRc* h) {
     PyAdamasDict* d = (PyAdamasDict*)(h + 1);
     DictPoolNode n;
     n.h = h;
-    if (d->entries && d->cap <= 64 && d->icap <= 128) {
+    if (d->entries && d->order && d->cap <= 64 && d->icap <= 128) {
         n.entries = d->entries;
         n.order = d->order;
         n.index = d->index;

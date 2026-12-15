@@ -472,6 +472,17 @@ void dict_note_heap(PyAdamasDict* d, int64_t key, int64_t val) {
 
 void dict_destroy(void* p) {
     PyAdamasDict* d = (PyAdamasDict*)p;
+    if (d->packed_keys) {
+        for (int32_t j=0; j<d->nent; ++j)
+            if (d->entries[j].key > 0) pa_rc_dec((void*)(uintptr_t)d->entries[j].key);
+        /* Promoted tables have more than 64 entries on growth. Do not
+           hand the arena to the ordinary order-buffer cache. */
+        free(d->order);
+        d->order = NULL;
+        d->packed_keys = 0;
+        d->cap = 0;
+        return;
+    }
     // 0.285：标量键值（own==0）没有 RC 可做，整条链_walk 跳过 ——
     // rec_memo 的 dict[int,int] 每轮销毁 25 项，链游是循环携带指针
     // 追逐，占运行时 11.6%。缓冲仍由 dict_pool_put 处置。
@@ -592,6 +603,7 @@ PyAdamasDict* pa_dict_new(int64_t key_kind, int64_t key_own, int64_t val_own,
     d->hash_slot = hash_slot;
     d->eq_slot = eq_slot;
     d->default_factory = 0;
+    d->packed_keys = 0;
     // 空表无堆 entry（池命中时 payload 已被 memset 清零，这里显式归零）。
     d->saw_heap = 0;
     /* R25：形状只在建表和升 own 时变，这里一次性算好 str 快入口的判据。 */
@@ -943,6 +955,117 @@ __attribute__((no_stack_protector)) void pa_dict_bump_str(PyAdamasDict* d, int64
     }
     strdict_bump_miss(d, key, def, delta);   /* 未命中/未判定：通用路径 */
 }
+
+/* An insert/update-only dict[str,int] cannot expose keys or their order.
+   Promote only a dense leaf. Reuse the order allocation slot for the key
+   arena. Common lookup and iteration never receive such a dictionary. */
+static inline int map_promote(PyAdamasDict* d) {
+    if (d->packed_keys) return 1;
+    if (!pa_strvec_enabled || d->len < 64 || d->nent != d->len || d->itomb ||
+        d->key_kind != 1 || d->key_own != 1 || d->val_own != 0 || d->default_factory ||
+        d->hash_slot != -1 || d->eq_slot != -1 || pa_rc_atomic_enabled ||
+        !(((PyAdamasRc*)d - 1)->marked & PYADAMAS_RC_LEAF)) return 0;
+    free(d->order);
+    d->order = NULL;
+    d->packed_keys = 1;
+    d->ord_len = -1;
+    return 1;
+}
+
+/* Return the matching entry or the complement of the first vacant slot.
+   No tombstones: deletion, iteration and escape disqualify the whole plan. */
+static inline int64_t map_probe(PyAdamasDict* d, PyAdamasStr* key, int64_t h) {
+    int64_t mask = d->icap-1;
+    int64_t i = h & mask;
+    for (;;) {
+        int32_t slot = d->index[i];
+        if (!slot) return ~i;
+        if (dict_idx_tag_eq(slot, h)) {
+            int64_t e = dict_idx_entry(slot);
+            PyAdamasDictEntry* entry = d->entries+e;
+            if (entry->hash == h) {
+                PyAdamasStr tmp;
+                PyAdamasStr* other = pa_text_read((PaTextArena*)d->order, entry->key, &tmp);
+                if (other == key || (other->len == key->len && strdict_eq_len(other,key))) return e;
+            }
+        }
+        i = (i+1) & mask;
+    }
+}
+
+static void map_insert(PyAdamasDict* d, PyAdamasStr* key, int64_t val, int64_t h, int64_t slot) {
+    if ((d->len+1)*3 >= d->icap*2) {
+        dict_reindex(d, (int64_t)d->icap*2);
+        slot = dict_place_slot(d,h);
+    }
+    if (d->nent == d->cap) {
+        int64_t n = (int64_t)d->cap*2;
+        if (n > DICT_IDX_MASK-1) panic_c("dict too large");
+        PyAdamasDictEntry* next = realloc(d->entries, sizeof(*next)*(size_t)n);
+        if (!next) panic_c("out of memory");
+        d->entries = next;
+        d->cap = (int32_t)n;
+    }
+    int64_t word = (int64_t)(uintptr_t)key;
+    if (pa_text_can_take(key)) {
+        PaTextArena* a = pa_text_reserve((PaTextArena*)d->order, (size_t)key->len+1);
+        if (a) {
+            d->order = (int32_t*)a;
+            word = pa_text_push(a,key->data,key->len,key->pub);
+            pa_rc_dec(key);
+        }
+    }
+    int32_t j = d->nent++;
+    d->entries[j] = (PyAdamasDictEntry){h,word,val,d->tail,-1};
+    d->entries[d->tail].next = j;
+    d->tail = j;
+    d->len++;
+    d->version++;
+    d->index[slot] = dict_idx_make(h,j);
+}
+
+void pa_strmap_set(PyAdamasDict* d, int64_t k, int64_t v) {
+    if (!map_promote(d)) { pa_dict_set_str(d,k,v); return; }
+    PyAdamasStr* key = (PyAdamasStr*)(uintptr_t)k;
+    int64_t h = dict_str_hash(key);
+    int64_t i = map_probe(d,key,h);
+    if (i < 0) map_insert(d,key,v,h,~i);
+    else { d->entries[i].val = v; pa_rc_dec(key); }
+}
+
+void pa_strmap_bump(PyAdamasDict* d, int64_t k, int64_t fallback, int64_t delta) {
+    if (!map_promote(d)) { pa_dict_bump_str(d,k,fallback,delta); return; }
+    PyAdamasStr* key = (PyAdamasStr*)(uintptr_t)k;
+    int64_t h = dict_str_hash(key);
+    int64_t i = map_probe(d,key,h);
+    if (i < 0) {
+        pa_rc_inc(key);
+        map_insert(d,key,(int64_t)((uint64_t)fallback+(uint64_t)delta),h,~i);
+    } else d->entries[i].val = (int64_t)((uint64_t)d->entries[i].val+(uint64_t)delta);
+}
+
+static inline int64_t map_find(PyAdamasDict* d, int64_t k) {
+    PyAdamasStr* key = (PyAdamasStr*)(uintptr_t)k;
+    return map_probe(d,key,dict_str_hash(key));
+}
+
+int64_t pa_strmap_get(PyAdamasDict* d, int64_t k) {
+    if (!d->packed_keys) return pa_dict_get_str(d,k);
+    int64_t i = map_find(d,k);
+    if (i < 0) pa_raise_c("KeyError", "key not found");
+    return d->entries[i].val;
+}
+
+int64_t pa_strmap_get_or(PyAdamasDict* d, int64_t k, int64_t fallback) {
+    if (!d->packed_keys) return pa_dict_get_or_str(d,k,fallback);
+    int64_t i = map_find(d,k);
+    return i < 0 ? fallback : d->entries[i].val;
+}
+
+int64_t pa_strmap_contains(PyAdamasDict* d, int64_t k) {
+    return d->packed_keys ? map_find(d,k) >= 0 : pa_dict_contains_str(d,k);
+}
+
 /* order 是链表快照：删除会让它失效，下一次按序号访问时重建。遍历本身
    是 O(n)，这层重建不改变摊还代价，却让按序访问保持 O(1)。 */
 static void dict_ensure_order(PyAdamasDict* d) {

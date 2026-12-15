@@ -256,6 +256,10 @@ PyAdamasStrMin* pa_str_from_i64(int64_t v) {
     return (PyAdamasStrMin*)min_str_new(buf, (int64_t)n, (int64_t)n);
 }
 
+PyAdamasStrMin* pa_str_concat_i64(PyAdamasStrMin* a, int64_t v) {
+    return pa_str_concat(a, pa_str_from_i64(v));
+}
+
 PyAdamasStrMin* pa_str_from_f64(double v) {
     char buf[64];
     fmt_f64_repr(v, buf, sizeof buf);

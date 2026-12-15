@@ -7,6 +7,54 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
+# Fold an owned decimal temporary into its immediate concatenation. This
+# runs before register allocation: the integer must stay live to the call.
+def text_decimal_pairs(f: Func, nv: int) -> None:
+    if f.plan.opt2 == 0 or f.is_gen == 1 or f.is_gen_wrapper == 1:
+        return
+    pairs: int = 0
+    for bb in f.blocks:
+        for op in bb.insts:
+            if op.op == "convert" and op.typ == "str":
+                pairs += 1
+    if pairs == 0:
+        return
+    count: list[int] = zero_list(nv)
+    defs: list[int] = zero_list(nv)
+    types: list[str] = [""] * nv
+    for b in f.blocks:
+        for ins in b.insts:
+            if ins.dst >= 0:
+                defs[ins.dst] += 1
+                types[ins.dst] = ins.typ
+            for v in ins.uses:
+                count[v] += 1
+    for body in f.blocks:
+        ops: list[Inst] = body.insts
+        i: int = 0
+        out: list[Inst] = []
+        while i < len(ops):
+            conv: Inst = ops[i]
+            if i+2 < len(ops) and conv.op == "convert" and conv.typ == "str" and len(conv.uses) == 1 and conv.dst >= 0:
+                u: int = conv.uses[0]
+                t: int = conv.dst
+                hold: Inst = ops[i+1]
+                add: Inst = ops[i+2]
+                if (defs[u] == 1 and types[u] == "int" and defs[t] == 1 and count[t] == 2 and
+                        hold.op == "call.rt" and hold.rt == "pa_rc_temp" and len(hold.uses) == 1 and hold.uses[0] == t and
+                        add.op == "bin.add" and add.typ == "str" and len(add.uses) == 2 and add.uses[1] == t and
+                        defs[add.uses[0]] == 1 and types[add.uses[0]] == "str"):
+                    add.op = "call.rt"
+                    add.rt = "pa_str_concat_i64"
+                    add.uses[1] = u
+                    out.append(add)
+                    i += 3
+                    continue
+            out.append(conv)
+            i += 1
+        if len(out) != len(ops):
+            body.insts = out
+
 # -O2 的 list.append 内联形态（stage0 opt_ >= 1；canonical -O0 契约里 opt_=0 走
 # 「call pa_list_append」通用路径，本段只在 ASM_OPT2 时被分派调用，-O0 产物逐字节不变）。
 # 判据与指令序列对照 backend/inline_containers.cpp gen_append_inline：

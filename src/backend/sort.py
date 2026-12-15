@@ -618,6 +618,59 @@ def slot_home_mop(f: Func, s: int) -> str:
     return str(f.out_bytes + 8 * s) + "(%rsp)"
 
 
+# A dense scalar map has no key observers. All supported operations are
+# rewritten together; aliases, deletion and key iteration keep the normal ABI.
+def strmap_private(f: Func, slot: int, defs: list[int]) -> None:
+    for param in f.params:
+        if param.slot == slot:
+            return
+    roots: list[int] = zero_list(f.nv)
+    created: int = 0
+    for body in f.blocks:
+        for op in body.insts:
+            if op.sidx != slot:
+                continue
+            if op.op == "slot.addr":
+                return
+            if op.op == "load.slot":
+                if op.dst < 0 or f.def_count[op.dst] != 1 or op.typ != "dict[str, int]":
+                    return
+                roots[op.dst] = 1
+            elif op.op == "store.slot":
+                v: int = op.uses[0]
+                if f.def_count[v] != 1:
+                    return
+                origin: Inst = f.blocks[f.def_block[v]].insts[defs[v]]
+                if origin.op == "const.int" and origin.ival == 0:
+                    continue
+                if origin.op != "call.rt" or origin.rt != "pa_dict_new" or private_origin(f,v) == 0:
+                    return
+                created += 1
+    if created != 1:
+        return
+    changes: list[Inst] = []
+    for bb in f.blocks:
+        for ins in bb.insts:
+            for u in ins.uses:
+                if roots[u] == 0:
+                    continue
+                if ins.uses[0] != u:
+                    return
+                if ins.op == "len" or (ins.op == "call.rt" and ins.rt == "pa_rc_dec"):
+                    continue
+                if ins.op != "call.rt" or len(ins.uses) < 2 or f.vtypes[ins.uses[1]] != "str":
+                    return
+                if ins.rt != "pa_dict_get" and ins.rt != "pa_dict_get_or" and ins.rt != "pa_dict_set" and ins.rt != "pa_dict_contains" and ins.rt != "pa_dict_bump":
+                    return
+                j: int = 2
+                while j < len(ins.uses):
+                    if f.vtypes[ins.uses[j]] != "int":
+                        return
+                    j += 1
+                changes.append(ins)
+    for change in changes:
+        change.rt = "pa_strmap_" + change.rt[8:]
+
 def dict_value_ty(ty: str) -> str:
     # "dict[K, V]" -> V（顶层逗号切分；不是 dict 或无法解析返回 ""）。
     if len(ty) < 8 or ty[0:5] != "dict[" or ty[len(ty) - 1] != "]":

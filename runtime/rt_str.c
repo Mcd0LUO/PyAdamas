@@ -887,6 +887,20 @@ int64_t pa_u64_to_buf(char* dst, uint64_t v) {
     return len;
 }
 
+/* Decimal rendering directly into the final allocation. Unlike a generic
+   convert, the intermediate string has no observer and no RC lifetime. */
+PyAdamasStr* pa_str_concat_i64(PyAdamasStr* prefix, int64_t v) {
+    if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
+    uint64_t mag = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    int64_t digits = u64_dec_digits(mag) + (v < 0);
+    PyAdamasStr* s = str_alloc_raw(prefix->len + digits);
+    char* p = (char*)s->data;
+    memcpy(p, prefix->data, (size_t)prefix->len);
+    char* first = u64_write_dec(p + s->len, mag);
+    if (v < 0) *--first = '-';
+    return str_seal_n(s, prefix->pub + digits);
+}
+
 PyAdamasStr* pa_str_from_i64(int64_t v) {
     /* 0.941：int-tag 实验模式下 typed 字符串化路径可能拿到 tagged int。 */
     if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
@@ -1856,6 +1870,104 @@ static int64_t sm_affix_any(PyAdamasStr* s, PyAdamasList* cands, int is_end) {
     return 0;
 }
 
+/* Keep growth policy independent of list/ordered-map ownership. Failure
+   leaves the old allocation intact so stores can retain a normal reference. */
+PaTextArena* pa_text_reserve(PaTextArena* a, size_t extra) {
+    size_t used = a ? a->used : 0;
+    if (extra > UINT32_MAX - used) return NULL;
+    if (a && used + extra <= a->capacity) return a;
+    size_t cap = a ? a->capacity + a->capacity/2 : 4096;
+    if (cap < used + extra) cap = used + extra;
+    if (cap > UINT32_MAX) cap = UINT32_MAX;
+    PaTextArena* b = realloc(a, sizeof(*b) + cap);
+    if (!b) return NULL;
+    if (!used) *b = (PaTextArena){0};
+    b->capacity = cap;
+    return b;
+}
+
+static inline void split_add(PyAdamasList* out, const char* bytes, int64_t n, int packed) {
+    if (packed) pa_strvec_push_span(out, bytes, n);
+    else sm_push_str(out, str_new(bytes, n));
+}
+
+/* One tokenizer, two storage policies. Only nonescaping outputs may pack. */
+static int64_t sm_split_to(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int packed) {
+    if (op == 8) {
+        // 先数一遍词数，按精确容量建表，避免 append 过程中的 realloc。
+        int64_t count = 0;
+        int64_t i = 0;
+        while (i < s->len) {
+            while (i < s->len && sm_is_space(s->data[i])) ++i;
+            if (i >= s->len) break;
+            ++count;
+            while (i < s->len && !sm_is_space(s->data[i])) ++i;
+        }
+        PyAdamasList* out = pa_list_new(count, 1);
+        // 循环里每个 str_new 都是一次 GC 分配点，out 只在这个 C 局部
+        // 变量里 —— RAII 守卫挂根，不再手工配对 unpin。
+        PA_PIN_SCOPE(out);
+        i = 0;
+        while (i < s->len) {
+            while (i < s->len && sm_is_space(s->data[i])) ++i;
+            if (i >= s->len) break;
+            int64_t b = i;
+            while (i < s->len && !sm_is_space(s->data[i])) ++i;
+            split_add(out, s->data + b, i - b, packed);
+        }
+        PA_PIN_RELEASE(out);
+        return (int64_t)out;
+    }
+    { /* split(sep, maxsplit) */
+        PyAdamasStr* sep = (PyAdamasStr*)a0;
+        int64_t maxsplit = a1;
+        if (sep->len == 0) pa_raise_c("ValueError", "empty separator");
+        // 短分隔符走 memchr；单遍填充，容量从 8 起（常见 2-6 段不 realloc）。
+        PyAdamasList* out = pa_list_new(8, 1);
+        // 同 split() 按空白：str_new 在循环里触发主收集时 out 必须可见。
+        PA_PIN_SCOPE(out);
+        int64_t i = 0;
+        int64_t done = 0;
+        while (i <= s->len) {
+            if (maxsplit >= 0 && done >= maxsplit) break;
+            int64_t j = pa_find_bytes(s->data, s->len, sep->data, sep->len, i);
+            if (j < 0) break;
+            split_add(out, s->data + i, j - i, packed);
+            i = j + sep->len;
+            ++done;
+        }
+        split_add(out, s->data + i, s->len - i, packed);
+        PA_PIN_RELEASE(out);
+        return (int64_t)out;
+    }
+}
+
+int64_t pa_strvec_split(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
+    (void)a2;
+    return sm_split_to(s, op, a0, a1, pa_strvec_enabled);
+}
+
+static PyAdamasStr* sm_join_packed(PyAdamasStr* sep, PyAdamasList* parts) {
+    PaTextArena* arena = (PaTextArena*)parts->heap_bits;
+    PyAdamasStr tmp;
+    int64_t total = 0, pub = 0;
+    for (int64_t i=0; i<parts->len; ++i) {
+        const PyAdamasStr* item = pa_text_read(arena, parts->data[i], &tmp);
+        total += item->len + (i ? sep->len : 0);
+        if (total > UINT32_MAX) panic_c("string too large");
+        pub += item->pub + (i ? sep->pub : 0);
+    }
+    PyAdamasStr* out = str_alloc_raw(total);
+    char* p = (char*)out->data;
+    for (int64_t i=0; i<parts->len; ++i) {
+        const PyAdamasStr* item = pa_text_read(arena, parts->data[i], &tmp);
+        if (i && sep->len) { memcpy(p, sep->data, (size_t)sep->len); p += sep->len; }
+        memcpy(p, item->data, (size_t)item->len);
+        p += item->len;
+    }
+    return str_seal_n(out, pub);
+}
+
 int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
     switch (op) {
         case 0:   /* upper */
@@ -1912,55 +2024,10 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             if (e > b) memcpy((char*)out->data, s->data + b, (size_t)(e - b));
             return (int64_t)str_seal_n(out, ne - nb);
         }
-        case 8: { /* split() 按空白 */
-            // 先数一遍词数，按精确容量建表，避免 append 过程中的 realloc。
-            int64_t count = 0;
-            int64_t i = 0;
-            while (i < s->len) {
-                while (i < s->len && sm_is_space(s->data[i])) ++i;
-                if (i >= s->len) break;
-                ++count;
-                while (i < s->len && !sm_is_space(s->data[i])) ++i;
-            }
-            PyAdamasList* out = pa_list_new(count, 1);
-            // 循环里每个 str_new 都是一次 GC 分配点，out 只在这个 C 局部
-            // 变量里 —— RAII 守卫挂根，不再手工配对 unpin。
-            PA_PIN_SCOPE(out);
-            i = 0;
-            while (i < s->len) {
-                while (i < s->len && sm_is_space(s->data[i])) ++i;
-                if (i >= s->len) break;
-                int64_t b = i;
-                while (i < s->len && !sm_is_space(s->data[i])) ++i;
-                sm_push_str(out, str_new(s->data + b, i - b));  /* str_new 扫描算 pub */
-            }
-            PA_PIN_RELEASE(out);
-            return (int64_t)out;
-        }
-        case 9: { /* split(sep, maxsplit) */
-            PyAdamasStr* sep = (PyAdamasStr*)a0;
-            int64_t maxsplit = a1;
-            if (sep->len == 0) pa_raise_c("ValueError", "empty separator");
-            // 短分隔符走 memchr；单遍填充，容量从 8 起（常见 2-6 段不 realloc）。
-            PyAdamasList* out = pa_list_new(8, 1);
-            // 同 split() 按空白：str_new 在循环里触发主收集时 out 必须可见。
-            PA_PIN_SCOPE(out);
-            int64_t i = 0;
-            int64_t done = 0;
-            while (i <= s->len) {
-                if (maxsplit >= 0 && done >= maxsplit) break;
-                int64_t j = pa_find_bytes(s->data, s->len, sep->data, sep->len, i);
-                if (j < 0) break;
-                sm_push_str(out, str_new(s->data + i, j - i));
-                i = j + sep->len;
-                ++done;
-            }
-            sm_push_str(out, str_new(s->data + i, s->len - i));
-            PA_PIN_RELEASE(out);
-            return (int64_t)out;
-        }
+        case 8: case 9: return sm_split_to(s, op, a0, a1, 0);
         case 10: { /* join(parts) */
             PyAdamasList* parts = (PyAdamasList*)a0;
+            if (parts->elem_kind == PA_STRVEC_KIND) return (int64_t)sm_join_packed(s, parts);
             /* 空分隔符拼单个元素等价于原串；CPython 也返回同一对象。 */
             if (parts->len == 1 && s->len == 0) {
                 PyAdamasStr* only = (PyAdamasStr*)parts->data[0];

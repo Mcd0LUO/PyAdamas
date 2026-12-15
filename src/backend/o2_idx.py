@@ -48,10 +48,140 @@ def strvec_read_ok(f: Func, bases: list[int], value: int, block: int, start: int
                     pending.append(dest)
     return 1
 
-def strvec_private(f: Func, slot: int, defs: list[int], succ: list[list[int]]) -> None:
+def strvec_has_list(f: Func) -> int:
+    for ty in f.slot_ty:
+        if ty == "list[str]":
+            return 1
+    return 0
+
+# Forward a loop element directly to its sole value consumer. Only remove
+# reference traffic for a non-addressed local with no other reaching value.
+def strvec_forward_slot(f: Func, block: int, k: int, refs: list[int], defs: list[int], zero: list[int]) -> int:
+    code: list[Inst] = f.blocks[block].insts
+    v: int = code[k].dst
+    if v < 0 or defs[v] != 1 or k+1 >= len(code):
+        return 0
+    j: int = k+1
+    if code[j].op == "call.rt" and code[j].rt == "pa_rc_inc" and len(code[j].uses) == 1 and code[j].uses[0] == v:
+        j += 1
+    if refs[v] != j-k or j >= len(code):
+        return 0
+    if code[j].op == "load.slot":
+        j += 1
+    if j >= len(code) or code[j].op != "store.slot" or len(code[j].uses) != 1 or code[j].uses[0] != v:
+        return 0
+    s: int = code[j].sidx
+    if s < 0 or s >= f.n_named or f.slot_ty[s] != "str":
+        return 0
+    for p in f.params:
+        if p.slot == s:
+            return 0
+    use: int = -1
+    dropped: list[Inst] = []
+    b: int = 0
+    for bb in f.blocks:
+        i: int = 0
+        for op in bb.insts:
+            if op.sidx == s:
+                if op.op == "slot.addr":
+                    return 0
+                if op.op == "store.slot" and (b != block or i != j):
+                    if len(op.uses) != 1 or defs[op.uses[0]] != 1 or zero[op.uses[0]] == 0:
+                        return 0
+                if op.op == "load.slot":
+                    if i+1 >= len(bb.insts) or op.dst < 0 or defs[op.dst] != 1 or refs[op.dst] != 1:
+                        return 0
+                    follow: int = i+1
+                    if b == block and follow == j:
+                        follow += 1
+                    if follow >= len(bb.insts):
+                        return 0
+                    nxt: Inst = bb.insts[follow]
+                    if len(nxt.uses) != 1 or nxt.uses[0] != op.dst:
+                        return 0
+                    if nxt.op == "call.rt" and nxt.rt == "pa_rc_dec":
+                        dropped.append(op)
+                        dropped.append(nxt)
+                    elif b == block and i > j and use < 0 and nxt.op == "len":
+                        use = i
+                    else:
+                        return 0
+            i += 1
+        b += 1
+    if use < 0:
+        return 0
+    i2: int = k+1
+    while i2 < use:
+        step: Inst = code[i2]
+        if i2 != j and step.op == "store.slot":
+            return 0
+        if step.op != "store.slot" and step.op != "load.slot" and step.op != "const.int":
+            if step.op != "call.rt" or (step.rt != "pa_rc_dec" and step.rt != "pa_rc_inc"):
+                return 0
+            if step.rt == "pa_rc_dec" and (i2 != j+1 or j <= k+1 or code[j-1].op != "load.slot" or code[j-1].sidx != s):
+                return 0
+        i2 += 1
+    for d in dropped:
+        d.op = "strvec.drop"
+    if code[k+1].op == "call.rt":
+        code[k+1].op = "strvec.drop"
+    code[j].op = "strvec.drop"
+    code[use].op = "strvec.drop"
+    code[use+1].uses[0] = v
+    return 1
+
+def strvec_forward(f: Func, nv: int) -> None:
+    if f.plan.opt2 == 0 or f.is_gen == 1 or f.is_gen_wrapper == 1 or not strvec_has_list(f):
+        return
+    refs: list[int] = zero_list(nv)
+    defs: list[int] = zero_list(nv)
+    zero: list[int] = zero_list(nv)
+    for bb in f.blocks:
+        for op in bb.insts:
+            if op.op == "call.rt" and op.rt == "pa_handler_push":
+                return
+            for u in op.uses:
+                refs[u] += 1
+            if op.dst >= 0:
+                defs[op.dst] += 1
+                if op.op == "const.int" and op.ival == 0:
+                    zero[op.dst] = 1
+    changed: int = 0
+    b: int = 0
+    for body in f.blocks:
+        i: int = 0
+        for ins in body.insts:
+            if ins.op == "index.get.unchecked" and ins.typ == "str":
+                changed += strvec_forward_slot(f, b, i, refs, defs, zero)
+            i += 1
+        b += 1
+    if changed > 0:
+        for block in f.blocks:
+            keep: list[Inst] = []
+            for inst in block.insts:
+                if inst.op != "strvec.drop":
+                    keep.append(inst)
+            block.insts = keep
+
+# Fresh owner, with only a store and the normal temp/retain scaffolding.
+def private_origin(f: Func, v: int) -> int:
+    stores: int = 0
+    for bb in f.blocks:
+        for op in bb.insts:
+            for u in op.uses:
+                if u == v and op.op == "store.slot":
+                    stores += 1
+                elif u == v:
+                    if op.op != "call.rt" or (op.rt != "pa_rc_temp" and op.rt != "pa_rc_inc"):
+                        return 0
+    return 1 if stores == 1 else 0
+
+def strvec_private(m: Module, f: Func, slot: int, defs: list[int], succ: list[list[int]]) -> None:
+    incoming: int = 0
     for param in f.params:
         if param.slot == slot:
-            return
+            incoming = 1
+    splits: list[Inst] = []
     base: list[int] = zero_list(f.nv)
     created: int = 0
     for bb in f.blocks:
@@ -73,15 +203,22 @@ def strvec_private(f: Func, slot: int, defs: list[int], succ: list[list[int]]) -
                 origin: Inst = f.blocks[f.def_block[v]].insts[defs[v]]
                 if origin.op == "const.int" and origin.ival == 0:
                     continue
-                if origin.typ != "list[str]" or f.use_count[v] != 1:
+                if incoming == 1 or origin.typ != "list[str]" or private_origin(f, v) == 0:
                     return
-                if origin.op != "list.new" and not (origin.op == "call.rt" and origin.rt == "pa_list_repeat"):
+                if origin.op == "call.rt" and origin.rt == "pa_str_method" and len(origin.uses) == 5:
+                    method: int = f.cdef_val[origin.uses[1]]
+                    if method != 8 and method != 9:
+                        return
+                    splits.append(origin)
+                elif origin.op != "list.new" and not (origin.op == "call.rt" and origin.rt == "pa_list_repeat"):
                     return
                 created += 1
-    if created != 1:
+    if created + incoming != 1:
         return
     edits: list[Inst] = []
     writes: int = 0
+    joined: int = 0
+    useful: int = 0
     b: int = 0
     while b < len(f.blocks):
         i: int = 0
@@ -90,27 +227,54 @@ def strvec_private(f: Func, slot: int, defs: list[int], succ: list[list[int]]) -
             for u in op.uses:
                 if base[u] == 0:
                     continue
+                if op.op == "call.rt" and op.rt == "pa_str_method" and len(op.uses) == 5 and op.uses[2] == u:
+                    code: int = f.cdef_val[op.uses[1]]
+                    if code == 10 or code == 44:
+                        joined = 1
+                        continue
+                if op.op == "call.direct" and op.func >= 0 and op.func < len(m.funcs) and len(op.uses) == 1:
+                    target: Func = m.funcs[op.func]
+                    if target.strvec_reader == 1 and target.idx == op.func:
+                        useful = 1
+                        continue
                 if op.uses[0] != u:
                     return
-                if op.op == "len" or (op.op == "call.rt" and op.rt == "pa_rc_dec"):
+                if op.op == "len" or (op.op == "call.rt" and (op.rt == "pa_rc_dec" or op.rt == "pa_rc_inc" or op.rt == "pa_rc_temp")):
                     continue
                 if op.op == "index.get" or op.op == "index.get.unchecked":
+                    useful = 1
                     if len(op.uses) != 2 or f.vtypes[op.uses[1]] != "int" or strvec_read_ok(f, base, op.dst, b, i, succ) == 0:
                         return
                 elif op.op == "index.set" or op.op == "index.set.unchecked":
                     if len(op.uses) != 3 or f.vtypes[op.uses[1]] != "int" or f.vtypes[op.uses[2]] != "str":
                         return
+                    useful = 1
                     writes += 1
                 elif op.op == "call.rt" and op.rt == "pa_list_append":
                     if len(op.uses) != 3 or f.vtypes[op.uses[1]] != "str" or f.cdef_val[op.uses[2]] != 1:
                         return
+                    val: int = op.uses[1]
+                    if f.def_count[val] == 1:
+                        src: Inst = f.blocks[f.def_block[val]].insts[defs[val]]
+                        if src.op == "bin.add" or (src.op == "call.rt" and src.rt == "pa_str_concat_i64"):
+                            useful = 1
                     writes += 1
                 else:
                     return
                 edits.append(op)
         b += 1
-    if writes == 0:
+    if incoming == 1:
+        if writes != 0 or len(f.params) != 1:
+            return
+        f.strvec_reader = 1
+    elif writes == 0 and len(splits) == 0:
         return
+    elif joined == 1 and useful == 0 and len(splits) == 0:
+        # A join-only sink with no proven string allocation can reuse the
+        # existing inline append and flat-character join without a call.
+        return
+    for split in splits:
+        split.rt = "pa_strvec_split"
     for edit in edits:
         if edit.op == "index.get" or edit.op == "index.get.unchecked":
             edit.rt = "pa_strvec_get"
@@ -120,13 +284,13 @@ def strvec_private(f: Func, slot: int, defs: list[int], succ: list[list[int]]) -
             edit.rt = "pa_strvec_set"
         edit.op = "call.rt"
 
-def strvec_plan(f: Func) -> None:
+def strvec_plan(m: Module, f: Func) -> None:
     if f.plan.opt2 == 0 or f.is_gen == 1 or f.is_gen_wrapper == 1:
         return
     candidates: list[int] = []
     slot: int = 0
     while slot < f.n_named:
-        if f.slot_ty[slot] == "list[str]":
+        if f.slot_ty[slot] == "list[str]" or f.slot_ty[slot] == "dict[str, int]":
             candidates.append(slot)
         slot += 1
     if len(candidates) == 0:
@@ -142,7 +306,10 @@ def strvec_plan(f: Func) -> None:
             pos += 1
     succ: list[list[int]] = m4_block_succ(f)
     for s in candidates:
-        strvec_private(f, s, defs, succ)
+        if f.slot_ty[s] == "list[str]":
+            strvec_private(m, f, s, defs, succ)
+        else:
+            strmap_private(f, s, defs)
 
 # -O2 发射档的 checked 下标形态（canonical -O0 契约里 stage0 opt_=0 走
 # 「call pa_list_get / call pa_list_set」的通用路径，本段只在 ASM_OPT2 时被调用，

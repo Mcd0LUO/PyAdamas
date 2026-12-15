@@ -390,7 +390,7 @@ typedef struct {
        str 快入口每次调用都要判 5 个形状字段；这里在建表/升 own 时算好，「本表
        能走 str 快路径」压成一条 test。温区，与上面几个字段同一条缓存行。 */
     int32_t flags;
-    int32_t _dict_pad;
+    int32_t packed_keys; /* private dense scalar map: order owns text instead */
     /* 迭代版本号：任何「插入新键」或「删除键」都 +1。
        迭代守卫用它捕捉「删一个再加一个」——大小不变但键集合变了，
        CPython 3.14 抛的是 "dictionary keys changed during iteration"。 */
@@ -1722,6 +1722,46 @@ PyAdamasStr* pa_range_repr(PyAdamasRange* r);
 /* heap：新值静态种类 0 非堆标量 / 1 堆 / 2 unknown / 4 float。 */
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap);
 extern int pa_strvec_enabled;
+/* Common value storage for private collections. A negative word encodes
+   tag:1, code points:15, bytes:16, offset:32. A nonnegative word owns a
+   normal reference. Borrowed descriptors never leave a proven read. */
+typedef struct {
+    size_t used, live, capacity;
+    PyAdamasStr borrowed;
+    char bytes[];
+} PaTextArena;
+PaTextArena* pa_text_reserve(PaTextArena* a, size_t extra);
+static inline int pa_text_fits(int64_t len, int64_t pub) {
+    return (uint64_t)len <= UINT16_MAX && (uint64_t)pub <= INT16_MAX;
+}
+static inline int pa_text_can_take(const PyAdamasStr* s) {
+    if (!s || pa_rc_atomic_enabled) return 0;
+    const PyAdamasRc* h = (const PyAdamasRc*)s - 1;
+    return (h->rc == 1 || (h->rc == 2 && temp_len && temp_stack[temp_len-1] == s)) &&
+           h->kind == PYADAMAS_RC_STR && !pa_str_is_view(h) && pa_text_fits(s->len, s->pub);
+}
+static inline size_t pa_text_size(int64_t word) {
+    return (size_t)(uint16_t)((uint64_t)word >> 32) + 1;
+}
+static inline int64_t pa_text_store(PaTextArena* a, size_t off, const char* bytes, int64_t n, int64_t pub) {
+    if (n) memcpy(a->bytes + off, bytes, (size_t)n);
+    a->bytes[off+n] = 0;
+    return (int64_t)((UINT64_C(1)<<63) | ((uint64_t)pub<<48) | ((uint64_t)n<<32) | off);
+}
+static inline int64_t pa_text_push(PaTextArena* a, const char* bytes, int64_t n, int64_t pub) {
+    size_t off = a->used;
+    a->used += (size_t)n+1;
+    a->live += (size_t)n+1;
+    return pa_text_store(a, off, bytes, n, pub);
+}
+static inline PyAdamasStr* pa_text_read(const PaTextArena* a, int64_t word, PyAdamasStr* scratch) {
+    if (word >= 0) return (PyAdamasStr*)(uintptr_t)word;
+    *scratch = (PyAdamasStr){.pub=((uint64_t)word>>48)&INT16_MAX,
+                           .len=(uint16_t)((uint64_t)word>>32),
+                           .data=a->bytes+(uint32_t)word};
+    return scratch;
+}
+void pa_strvec_push_span(PyAdamasList* l, const char* bytes, int64_t n);
 PyAdamasStr* pa_strvec_get(PyAdamasList* l, int64_t i);
 void pa_strvec_set(PyAdamasList* l, int64_t i, int64_t value);
 void pa_strvec_append(PyAdamasList* l, int64_t value, int64_t kind);

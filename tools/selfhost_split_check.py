@@ -946,7 +946,9 @@ POST_SPLIT_EDITS = {
               "R117: O2 预填紧凑字符串哈希并保留默认字面量编码",
               "c37685a81cff7946",
               "R119: 对不逃逸的字符串列表证明值读取边界并选择连续存储",
-              "4d974aa71578c486"),
+              "4d974aa71578c486",
+              "R120: 私有文本容器、受限读摘要与十进制拼接的单次分配",
+              "c307c712023d9bc9"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
