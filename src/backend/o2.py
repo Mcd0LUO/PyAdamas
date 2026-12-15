@@ -979,7 +979,7 @@ def o2_imm_only(f: Func, ins: Inst) -> int:
 
 def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
                  fused_slot: int) -> int:
-    # 返回：0 无 / 1 结果留 %rax / 2 结果留 %xmm1 / 3 结果留 %rax 且融合
+    # 返回：0 无 / 1 结果留 %rax / 2 结果留目标 XMM / 3 结果留 %rax 且融合
     # store.global（gidx 存 O2_FUSE_GIDX）。判据见 backend/fuse.cpp。
     if m.plan.opt2 == 0 or fused_slot >= 0:
         return 0
@@ -1023,7 +1023,9 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
                             f.o2_vreg_reg[ins.dst] == f.o2_vreg_reg[a0]):
                         clsd = 1
                 if clsd == 0:
-                    st.dst_loc = "%xmm1"
+                    st.dst_loc = fp_chain_dst(st, f, b.insts, i)
+                    if st.dst_loc == "":
+                        st.dst_loc = "%xmm1"
                     return 2
     return 0
 
@@ -1037,7 +1039,7 @@ def o2_fuse_after(st: EmitState, m: Module, b: Block, i: int, code: int) -> int:
         st.alias_gen[ins.dst] = st.gen
         st.alias_set.append(ins.dst)
     elif code == 2:
-        st.alias[ins.dst] = "%xmm1"
+        st.alias[ins.dst] = st.dst_loc
         st.alias_gen[ins.dst] = st.gen
         st.alias_set.append(ins.dst)
     if code == 3:

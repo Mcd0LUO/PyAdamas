@@ -65,6 +65,56 @@ def main() -> None:
         print(int(orbit(n, 1.75, 0.25, 4.5, 2.0, 0.5) * 10000.0))
 
 main()
+
+def drift(a: list[float], scale: float, first: int, end: int) -> None:
+    for i in range(first, end):
+        a[i * 4] += scale * a[i * 4 + 2]
+        a[i * 4 + 1] -= scale * a[i * 4]
+
+def combine(x: float, y: float, z: float, n: int) -> float:
+    for i in range(n):
+        z = (x - y) + z
+        x = (x + y) * z
+        y = (y - z) + x
+    return z + x + y
+
+def run_updates() -> None:
+    a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    drift(a, 0.5, 0, 2)
+    drift(a, -0.25, -1, 0)
+    print(a)
+    print(combine(1.25, -0.25, 0.75, 3))
+    b = [1.5, 3.25, -0.75]
+    try:
+        drift(b, 1.0, 0, 2)
+    except IndexError:
+        print(b)
+
+run_updates()
+
+def project(a: list[float], first: int, end: int) -> float:
+    acc = 0.0
+    for i in range(first, end):
+        x = a[0] - a[i * 3]
+        y = a[1] - a[i * 3 + 1]
+        z = a[2] - a[i * 3 + 2]
+        acc += x * y + z
+    return acc
+
+def partial(a: list[float], start: int) -> None:
+    for i in range(start, start + 1):
+        a[i * 2] += 1.5 * a[i * 2 + 1]
+        a[i * 2 + 1] += 2.5 * a[i * 2 + 2]
+
+def check_edges() -> None:
+    a = [3.0, -1.5, 4.25, 2.0, -1.75, 0.25]
+    print(project(a, 0, 2), project(a, -1, 0))
+    try:
+        partial(a, 2)
+    except IndexError:
+        print(a)
+
+check_edges()
 '''
 
 

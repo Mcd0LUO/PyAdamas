@@ -283,6 +283,52 @@ def o2_emit_str_slow_branch(st: EmitState, f: Func, br: Inst, eq: int) -> None:
     emit1(st, "jmp", tgt_f)
 
 
+# In read-only projections guarded loads can be consumed directly by the
+# arithmetic. In a mutating window only delay an immediately adjacent RHS.
+def fp_delay_read(f: Func, rows: list[Inst], i: int, end: int, projecting: int) -> int:
+    if projecting == 1:
+        v: int = rows[i].dst
+        use: int = i + f.last_use[v] - f.def_pos[v]
+        return 1 if i < use and use < end and m4_simple_fp_binop(rows[use].op) == 1 else 0
+    if i + 1 < end:
+        nx: Inst = rows[i+1]
+        if (nx.typ == "float" and m4_simple_fp_binop(nx.op) == 1 and
+                len(nx.uses) == 2 and nx.uses[1] == rows[i].dst):
+            return 1
+    return 0
+
+
+def fp_window_dst(f: Func, store: Inst, v: int, fallback: str) -> str:
+    # The result has a single consumer. The next iteration checks the full
+    # store contract before any code is published.
+    s: int = store.sidx
+    if (store.op == "store.slot" and 0 <= s and s < f.n_named and
+            len(store.uses) == 1 and store.uses[0] == v):
+        target: str = slot_mop(f, s)
+        if fpslot_is_xmm(target) == 1 and vec_scratch_unsafe(target) == 0:
+            return target
+    return fallback
+
+
+# Reuse the final promoted slot for the first half of (a op b) op c.
+# Only the left operand dies here. If c aliases the old slot, writing
+# early would destroy its value. Do not reorder or contract the operations.
+def fp_chain_dst(st: EmitState, f: Func, rows: list[Inst], i: int) -> str:
+    cur: Inst = rows[i]
+    nx: Inst = rows[i+1]
+    store: Inst = rows[i+2]
+    if len(nx.uses) != 2 or nx.uses[0] != cur.dst or nx.uses[1] < 0:
+        return ""
+    if store.op != "store.slot" or can_fuse_store(f, nx, store) == 0:
+        return ""
+    dst: str = slot_mop(f, store.sidx)
+    if fpslot_is_xmm(dst) == 0 or src_mop(f, st, nx.uses[1]) == dst:
+        return ""
+    if f.def_count[cur.dst] != 1 or f.def_count[nx.dst] != 1:
+        return ""
+    return dst
+
+
 def o2_fp_bin_inplace(st: EmitState, f: Func, d: str, sa: str, sb: str, mn: str) -> int:
     # stage0 -O2 浮点就地算（backend/ops.cpp gen_bin_fp 的 opt_ >= 1 快路径）。
     if f.plan.opt2 == 0:

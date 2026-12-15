@@ -837,8 +837,9 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
             dst_op: str = slot_mop(f, s_out)
             if vec_scratch_unsafe(dst_op) == 1 or is_gpr_opnd(dst_op) == 1:
                 return start
-            copy_op: str = "movapd" if fpslot_is_xmm(dst_op) == 1 else "movsd"
-            code.append("\t" + copy_op + " " + location[arg] + ", " + dst_op)
+            if location[arg] != dst_op:
+                copy_op: str = "movapd" if fpslot_is_xmm(dst_op) == 1 else "movsd"
+                code.append("\t" + copy_op + " " + location[arg] + ", " + dst_op)
             for used in range(3):
                 if regs[used] == arg:
                     regs[used] = -1
@@ -876,7 +877,7 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         if a < 0 or c < 0:
             return start
         if x.op == "bin.mul" and x.typ == "int":
-            if projecting == 0 or scaled >= 0 or plain_offsets == 1 or location[a] != "index" or f.use_count[a] != 1:
+            if scaled >= 0 or plain_offsets == 1 or location[a] != "index" or f.use_count[a] != 1:
                 return start
             stride = f.cdef_val[c]
             if stride <= 0 or stride > 2147483647 or f.def_count[c] != 1:
@@ -926,9 +927,19 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
             if x.typ != "float":
                 return start
             location[v] = addr
+            if fp_delay_read(f, ins, i, end, projecting) == 1:
+                continue
         else:
             if x.typ != "float" or f.vtypes[a] != "float" or f.vtypes[c] != "float":
                 return start
+            # A loop-invariant scalar may have been hoisted out of this
+            # block. Only read its unaliased stack home, never scratch XMM.
+            if projecting == 0:
+                for u in x.uses:
+                    if (location[u] == "" and f.def_count[u] == 1 and f.def_pos[u] < first and
+                            f.cross_block[u] == 1 and is_mem(vreg_mop(f, u)) == 1 and
+                            src_mop(f, st, u) == vreg_mop(f, u)):
+                        location[u] = vreg_mop(f, u)
             if location[a] == "" or location[c] == "":
                 return start
         free: int = -1
@@ -941,6 +952,8 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         if free < 0:
             return start
         dst: str = "%xmm" + str(free)
+        if projecting == 1 and i+1 < end:
+            dst = fp_window_dst(f, ins[i+1], v, dst)
         if x.op == "index.get":
             code.append("\tmovsd " + location[v] + ", " + dst)
         else:
