@@ -1874,6 +1874,58 @@ static inline __attribute__((always_inline)) int sort_key_lt(int64_t ia, int64_t
 #define LESS_KEY(a, b) (sort_key_lt((a), (b)))
 PYADAMAS_TIMSORT(keys, LESS_KEY)
 
+/* Stable distribution for flat signed records with a compact first column.
+   Use the existing scratch arrays. A bucket contains at most 16 records;
+   otherwise the original index array is still intact for timsort. */
+static int sort_dense_records(const int64_t* keys, int arity, int64_t n,
+                              int64_t* idx, int64_t* ends) {
+    int64_t lo = keys[0], hi = keys[0];
+    for (int64_t i = 1; i < n; ++i) {
+        int64_t x = keys[i * arity];
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+    }
+    /* Unsigned difference also handles INT64_MIN .. INT64_MAX. */
+    uint64_t span = (uint64_t)hi - (uint64_t)lo;
+    if (span >= (uint64_t)n * 4 || span == 0) return 0;
+    unsigned shift = span < (uint64_t)n ? 0 : span < (uint64_t)n * 2 ? 1 : 2;
+    size_t buckets = (size_t)(span >> shift) + 1;
+    memset(ends, 0, buckets * sizeof(*ends));
+    for (int64_t i = 0; i < n; ++i) {
+        size_t bucket = ((uint64_t)keys[i * arity] - (uint64_t)lo) >> shift;
+        if (++ends[bucket] > 16) return 0;
+    }
+    int64_t pos = 0;
+    for (size_t k = 0; k < buckets; ++k) {
+        int64_t count = ends[k];
+        ends[k] = pos;
+        pos += count;
+    }
+    /* Scatter in input order. Insertion sort never moves equal keys. */
+    for (int64_t i = 0; i < n; ++i) {
+        size_t bucket = ((uint64_t)keys[i * arity] - (uint64_t)lo) >> shift;
+        idx[ends[bucket]++] = i;
+    }
+    int64_t start = 0;
+    for (size_t k = 0; k < buckets; ++k) {
+        for (int64_t i = start + 1; i < ends[k]; ++i) {
+            int64_t cur = idx[i], j = i;
+            const int64_t* a = keys + cur * arity;
+            while (j > start) {
+                const int64_t* b = keys + idx[j - 1] * arity;
+                int col = 0;
+                while (col < arity && a[col] == b[col]) ++col;
+                if (col == arity || a[col] > b[col]) break;
+                idx[j] = idx[j - 1];
+                --j;
+            }
+            idx[j] = cur;
+        }
+        start = ends[k];
+    }
+    return 1;
+}
+
 /* 尝试键抽取路径；处理成功返回 1，否则返回 0 让调用方走逐对比较。 */
 static int sort_flat_keys_try(PyAdamasList* l, const SortFlatPlan* p) {
     int64_t n = l->len;
@@ -1906,13 +1958,15 @@ static int sort_flat_keys_try(PyAdamasList* l, const SortFlatPlan* p) {
         for (int j = 0; j < arity; ++j) dst[j] = src[j];
         idx[i] = i;
     }
-    g_flat_keys = keys;
-    g_flat_key_arity = arity;
-    g_flat_key_stride = arity;
-    g_flat_key_ops = p->op;
-    g_flat_key_all_word = p->all_word;
-    sort_keys(idx, n);
-    g_flat_keys = 0;
+    if (!p->all_word || !sort_dense_records(keys, arity, n, idx, tmp)) {
+        g_flat_keys = keys;
+        g_flat_key_arity = arity;
+        g_flat_key_stride = arity;
+        g_flat_key_ops = p->op;
+        g_flat_key_all_word = p->all_word;
+        sort_keys(idx, n);
+        g_flat_keys = 0;
+    }
     for (int64_t i = 0; i < n; ++i) tmp[i] = l->data[idx[i]];
     memcpy(l->data, tmp, elems * sizeof(int64_t));
     free(buf);

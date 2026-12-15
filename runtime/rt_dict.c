@@ -244,7 +244,11 @@ static inline __attribute__((always_inline))
 int64_t dict_hash_key_inline(PyAdamasDict* d, int64_t key) {
     if (__builtin_expect(d->hash_slot < 0, 1)) {
         int64_t k = d->key_kind;
-        if (__builtin_expect(k == 0, 1)) {
+        /* Small nonnegative words are never heap keys (pa_unknown_is_heap).
+           Avoid the two string/instance probes for untyped scalar maps. Keep
+           diagnostic probe counts and the ordinary hash/eq hooks intact. */
+        if (__builtin_expect(k == 0, 1) ||
+            (k == 3 && (uint64_t)key < 65536 && !pa_any_stats_on)) {
             int64_t h = (int64_t)mix64((uint64_t)key);
             return h ? h : 1;
         }
@@ -705,7 +709,21 @@ void pa_dict_set_default_factory(PyAdamasDict* d, int64_t factory) {
 }
 
 int64_t pa_dict_try_get(PyAdamasDict* d, int64_t key, int64_t* out) {
-    int64_t e = dict_lookup(d, key, dict_hash_key_inline(d, key));
+    int64_t hash = dict_hash_key_inline(d, key);
+    /* Identity is sufficient for the first probe only in the raw-word
+       domains. Never bypass a user equality slot or float NaN semantics. */
+    if (d->eq_slot < 0 && (d->key_kind == 0 || d->key_kind == 3)) {
+        int32_t slot = d->index[(uint64_t)hash & (d->icap - 1)];
+        if (!slot) return 0;
+        if (slot != DICT_IDX_TOMB && dict_idx_tag_eq(slot, hash)) {
+            const PyAdamasDictEntry* entry = &d->entries[dict_idx_entry(slot)];
+            if (entry->hash == hash && entry->key == key) {
+                *out = entry->val;
+                return 1;
+            }
+        }
+    }
+    int64_t e = dict_lookup(d, key, hash);
     if (e < 0) return 0;
     *out = d->entries[e].val;
     return 1;

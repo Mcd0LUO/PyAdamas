@@ -21,6 +21,8 @@
 
 扩展对象遍历、整数直接寻址与浮点只读投影前，先看 [R112 的限制和回退条件](../docs/arch/217-r112-container-loops.md)。
 
+字符条件追加、元组测试和运行库路径的限制见 [R113](../docs/arch/218-r113-application-hotspots.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。
