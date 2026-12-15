@@ -362,9 +362,15 @@ void pa_mstat_dump(void) {
 struct PyAdamasLeafPage;
 struct RcPageEnt;
 
-/* 0.880（P2 第 14 步）：每 M 堆状态容器。当前仍是**单实例**（全部 M 共用），
-   先做纯代码移动（行为/asm/热路径逐字不变），下一步再把实例数组按 pa_cur_m 索引、
-   把 RC 堆链/索引/池一起下沉（R18 落地：M>1 时按 pa_cur_m 索引）。 */
+/* Each queued entry owns the last RC until the allocating M consumes it.
+   Grow by blocks: object headers remain linked into the owner heap. */
+enum { PA_PENDING_SLOTS = 256 };
+typedef struct PaPendingBatch {
+    struct PaPendingBatch* next;
+    size_t len;
+    PyAdamasRc* items[PA_PENDING_SLOTS];
+} PaPendingBatch;
+
 typedef struct PaHeap {
     PyAdamasRc** young_buf;
     size_t young_len;
@@ -383,11 +389,9 @@ typedef struct PaHeap {
     PyAdamasRc* heap_head;
     PyAdamasRc** gc_work_buf;
     size_t gc_work_buf_cap;
-    /* 0.884：跨 M 延迟释放队列。外来的「最后一个引用」dec 不在本 M 释放，
-       挂到 owner M 的队列里，由 owner 在下一次分配时走正常释放路径（链完整性）。 */
-    PyAdamasRc* pend_free[8192];
-    int pend_len;
-    /* 0.893：M>1 并发模式下多个 M 会并发向 owner 的延迟释放队列投递。 */
+    PaPendingBatch* pend_head;
+    PaPendingBatch* pend_tail;
+    int pend_draining;  /* owner-only; suppress reentry during a detached batch */
 #if !defined(_WIN32)
     pthread_mutex_t pend_lock;
 #else
@@ -472,8 +476,6 @@ static inline int pa_rc_owner_m(const PyAdamasRc* h) {
     return (h->pad >= PA_PAD_SHARED_BASE) ? (int)(h->pad & 0x000Fu) : (int)h->pad;
 }
 
-static void pa_heap_drain_pending(void);
-
 /* 把「最后一个引用已被外部 M 释放」的对象挂到 owner 的延迟释放队列。 */
 int pa_heap_per_m_mode(void) {
     if (pa_heap_per_m_fast) return 1;
@@ -487,74 +489,92 @@ int pa_heap_per_m_mode(void) {
     return vt_m > 1;
 }
 
+/* The atomic head is only an empty-queue hint outside the lock. Producers
+   may append to a published block; only a detached chain can be consumed. */
+static inline PaPendingBatch* pending_head(PaHeap* hp) {
+    return __atomic_load_n(&hp->pend_head, __ATOMIC_ACQUIRE);
+}
+
+static inline void pending_lock(PaHeap* hp) {
+#if !defined(_WIN32)
+    pthread_mutex_lock(&hp->pend_lock);
+#else
+    (void)hp;
+#endif
+}
+
+static inline void pending_unlock(PaHeap* hp) {
+#if !defined(_WIN32)
+    pthread_mutex_unlock(&hp->pend_lock);
+#else
+    (void)hp;
+#endif
+}
+
 static void pa_heap_route_free(PyAdamasRc* h) {
     PaHeap* hp = pa_heap_at(pa_rc_owner_m(h));
-    int locked = pa_mt_concurrent_mode();
-#if !defined(_WIN32)
-    if (locked) pthread_mutex_lock(&hp->pend_lock);
-#else
-    (void)locked;
-#endif
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
         fprintf(stderr, "[route] obj owner=%lld cur=%lld\n", (long long)h->pad, (long long)pa_cur_m);
-    if (hp->pend_len >= (int)(sizeof(hp->pend_free) / sizeof(hp->pend_free[0])))
-        panic_c("cross-M pending-free queue overflow");
-    hp->pend_free[hp->pend_len++] = h;
-#if !defined(_WIN32)
-    if (locked) pthread_mutex_unlock(&hp->pend_lock);
-#endif
-}
-
-static void pa_heap_drain_pending(void) {
-    PaHeap* hp = pa_heap();
-    if (hp->pend_len == 0) return;
-    int locked = pa_mt_concurrent_mode();
-#if !defined(_WIN32)
-    if (locked) pthread_mutex_lock(&hp->pend_lock);
-#else
-    (void)locked;
-#endif
-    int n = hp->pend_len;
-    hp->pend_len = 0;
-#if !defined(_WIN32)
-    if (locked) pthread_mutex_unlock(&hp->pend_lock);
-#endif
-    for (int i = 0; i < n; ++i) pa_rc_dec((void*)(hp->pend_free[i] + 1));
-}
-
-/* 0.884：在 owner M 的上下文里排空该 M 的跨 M 延迟释放队列（切换 TLS pa_cur_m，
-   这样 pa_rc_dec 的 heap 访问、链 unlink、池归属全部落在 owner 上）。
-   vthread 退出/GC shutdown 调用，避免 worker M 结束后队列残留（泄漏）。 */
-static void pa_heap_drain_one(int m) {
-    PaHeap* hp = pa_heap_at(m);
-    if (hp->pend_len == 0) return;
-    int locked = pa_mt_concurrent_mode();
-#if !defined(_WIN32)
-    if (locked) pthread_mutex_lock(&hp->pend_lock);
-#else
-    (void)locked;
-#endif
-    if (getenv("PYADAMAS_DEBUG_ROUTE"))
-        fprintf(stderr, "[route] drain M=%d n=%d\n", m, hp->pend_len);
-    int64_t saved = pa_cur_m;
-    pa_cur_m = m;
-    int n = hp->pend_len;
-    hp->pend_len = 0;
-#if !defined(_WIN32)
-    if (locked) pthread_mutex_unlock(&hp->pend_lock);
-#endif
-    for (int i = 0; i < n; ++i) pa_rc_dec((void*)(hp->pend_free[i] + 1));
-    pa_cur_m = saved;
-}
-
-void pa_heap_drain_all(void) {
-    /* 单实例模式（默认）下其它 15 个 M 的队列不可能非空：只排空 heap 0。
-       原来无条件扫 16 份会在退出路径上触碰 15 个冷页（实测 +15 minflt）。 */
-    if (!pa_heap_per_m_fast) {
-        pa_heap_drain_one(0);
-        return;
+    pending_lock(hp);
+    PaPendingBatch* b = hp->pend_tail;
+    if (!b || b->len == PA_PENDING_SLOTS) {
+        PaPendingBatch* next = malloc(sizeof(*next));
+        if (!next) {
+            pending_unlock(hp);
+            panic_c("out of memory routing a cross-M release");
+            return;
+        }
+        next->len = 0;
+        next->next = NULL;
+        if (b) b->next = next;
+        hp->pend_tail = b = next;
     }
-    for (int m = 0; m < 16; ++m) pa_heap_drain_one(m);
+    b->items[b->len++] = h;
+    if (!pending_head(hp)) __atomic_store_n(&hp->pend_head, b, __ATOMIC_RELEASE);
+    pending_unlock(hp);
+}
+
+/* Single consumer on the owner M. Never call a destructor under pend_lock:
+   it can allocate or publish more releases, including to an earlier M. */
+static int pa_heap_drain_pending(PaHeap* hp) {
+    if (hp->pend_draining) return 0;
+    pending_lock(hp);
+    PaPendingBatch* b = pending_head(hp);
+    __atomic_store_n(&hp->pend_head, NULL, __ATOMIC_RELEASE);
+    hp->pend_tail = NULL;
+    pending_unlock(hp);
+    if (!b) return 0;
+    hp->pend_draining = 1;
+    size_t count = 0;
+    while (b) {
+        PaPendingBatch* next = b->next;
+        for (size_t i = 0; i < b->len; ++i) pa_rc_dec(b->items[i] + 1);
+        count += b->len;
+        free(b);
+        b = next;
+    }
+    hp->pend_draining = 0;
+    if (getenv("PYADAMAS_DEBUG_ROUTE"))
+        fprintf(stderr, "[route] drain M=%lld n=%zu\n", (long long)pa_cur_m, count);
+    return 1;
+}
+
+/* Shutdown only, with all workers quiescent. Cascading destruction can
+   route work back to an owner already visited in the current pass. */
+void pa_heap_drain_all(void) {
+    if (!pa_heap_per_m_fast) return;
+    int64_t saved = pa_cur_m;
+    int progress;
+    do {
+        progress = 0;
+        for (int m = 0; m < 16; ++m) {
+            PaHeap* hp = pa_heap_at(m);
+            if (!pending_head(hp)) continue;
+            pa_cur_m = m;
+            progress |= pa_heap_drain_pending(hp);
+        }
+    } while (progress);
+    pa_cur_m = saved;
 }
 
 #define young_buf (pa_heap()->young_buf)
@@ -2959,8 +2979,8 @@ void* rc_alloc_ex(int64_t size, void (*dtor)(void*), void (*release)(void*),
 static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(void*),
                            int64_t kind, int64_t extra, int untracked, int leaf) {
     // 0.884：owner M 在任何分配点先排空跨 M 延迟释放队列（有内容才进入）。
-    if (__builtin_expect(pa_heap_per_m_fast && pa_heap()->pend_len != 0, 0))
-        pa_heap_drain_pending();
+    if (__builtin_expect(pa_heap_per_m_fast && pending_head(pa_heap()), 0))
+        pa_heap_drain_pending(pa_heap());
     if (size < 0) panic_c("negative allocation size");
     // **热路径优化：把 GC 相关判断合并成一个全局标志。**
     //
@@ -4922,12 +4942,7 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
         else pa_heap_per_m_fast = (vt_m > 1) ? 1 : 0;
     }
 #if !defined(_WIN32)
-    /* R32：互斥量按需初始化。pend_lock 只在 pa_mt_concurrent_mode() 为真
-       时才被锁；单实例模式（默认）下只有 heap 0 会被用到，其余 15 份互斥量
-       永不使用 —— 入口不再逐个 pthread_mutex_init（16 个冷页缺页，实测
-       gc_init 因此省 ~0.02–0.05ms）。heap 0 的互斥量无条件初始化：
-       PYADAMAS_HEAP_PER_M=0 + PYADAMAS_VT_M>1 的组合下并发模式仍可能打开，
-       而那时路由仍只落在 heap 0。 */
+    /* Only per-M heaps accept routed releases. Initialize before starting workers. */
     pthread_mutex_init(&g_heaps[0].pend_lock, NULL);
     if (pa_heap_per_m_fast) {
         for (int i = 1; i < 16; ++i) pthread_mutex_init(&g_heaps[i].pend_lock, NULL);
@@ -5477,7 +5492,8 @@ static void gc_collect(int major) {
        所以只是延后，不会漏收。 */
     if (__builtin_expect(rc_destroy_depth != 0 || rc_trash_len != 0, 0)) return;
     if (!pa_vt_gc_may_collect()) return;
-    gc_collect_body(major);
+    /* A parked owner may be inside a destructor with a detached batch. */
+    if (!pa_heap_per_m_fast || !pa_heap()->pend_draining) gc_collect_body(major);
     pa_vt_gc_leave();
 }
 static void gc_collect_body(int major) {
@@ -5543,6 +5559,15 @@ static void gc_collect_body(int major) {
         PyAdamasRc* ih = gc_set[i];
         if (ih->rc == PYADAMAS_RC_IMMORTAL)
             gc_mark((uintptr_t)ih + (uintptr_t)PYADAMAS_RC_HDR);
+    }
+    /* A major collection cannot infer these roots from positive RC alone.
+       Workers are quiescent; mark only entries in this collection set. */
+    if (major && pa_heap_per_m_fast) {
+        PaHeap* hp = pa_heap();
+        pending_lock(hp);
+        for (PaPendingBatch* b = pending_head(hp); b; b = b->next)
+            for (size_t i = 0; i < b->len; ++i) gc_mark((uintptr_t)(b->items[i] + 1));
+        pending_unlock(hp);
     }
     if (t0) t1 = gc_now_ms();
 
@@ -5779,6 +5804,7 @@ void pa_gc_shutdown(void) {
         gc_pend_len = 0;
         for (size_t i = 0; i < pn; ++i) pa_rc_dec(gc_pend[i]);
     }
+    if (pa_heap_per_m_fast) pa_heap_drain_all();
     /* PYADAMAS_FAST_EXIT（默认开，=0 回退）：退出时整堆都是垃圾，用不摘链/
        不删索引的快速释放替代 gc_free_body，最后整表释放索引页。必须放在
        release 阶段与 gc_pend dec 之后（那两步仍会查索引）。per-M 堆不共用

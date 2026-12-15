@@ -636,7 +636,9 @@ POST_SPLIT_EDITS = {
               "R114: 受限前向类型、循环读布局与整数值复用",
               "d81d2b73a9ed42fd",
               "R121: 打印实参先求值、保活与星号快照",
-              "06deb56d70ff4f27"),
+              "06deb56d70ff4f27",
+              "R123: 按注解目标构造动态字典并在写入前完成浮点装箱",
+              "f1584061cf5cec52"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -954,7 +956,9 @@ POST_SPLIT_EDITS = {
               "R120: 私有文本容器、受限读摘要与十进制拼接的单次分配",
               "c307c712023d9bc9",
               "R121: 只读跨度、跨函数标量上下文与借用物化",
-              "6ae52a28e10e53da"),
+              "6ae52a28e10e53da",
+              "R123: 动态字典接收浮点字典时装箱值的运行库调用",
+              "2b1e8437baa3c530"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

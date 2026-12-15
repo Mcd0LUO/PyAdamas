@@ -350,6 +350,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             elif typed_lit == 1:
                 v = gen_list_typed_literal(m, f, env, vals[0], want_lit)
                 vty0 = want_lit
+            elif dynamic_dict_literal(vals[0], ty) == 1:
+                if ty_is_dict_ty(want_lit) == 0:
+                    want_lit = ty
+                v = gen_dict_literal(m, f, env, vals[0], want_lit)
+                vty0 = want_lit
             elif is_fixed_wide_ty(ty) == 1 and is_int_const_leaf(vals[0]) == 1:
                 # stage0 typed literal：定宽标注下的整型常量直接以该宽度发射
                 # （accept_literal_into；u64 大字面量走 gen_expr 的 u64 后缀路径）。
@@ -477,6 +482,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     # R39 G10：返回类型 big 的字面量 → const.big（accept_literal_into）。
                     rv2 = gen_big_value(m, f, env, n.kids[0])
                     rty2 = "big"
+                elif dynamic_dict_literal(n.kids[0], f.ret) == 1:
+                    rv2 = gen_dict_literal(m, f, env, n.kids[0], f.ret)
+                    rty2 = f.ret
                 else:
                     rv2 = gen_expr(m, f, env, n.kids[0])
                     rty2 = expr_type(m, env, n.kids[0])

@@ -177,6 +177,18 @@ def dict_dunder_slots(kt: str) -> list[int]:
     return out
 
 
+# A plain dictionary conversion preserves the pointer, not the payload ABI.
+# Bind the representation while each value of the literal can still be coerced.
+def dynamic_dict_literal(n: Node, want: str) -> int:
+    if n.kind == "LABELED" and n.head == "Dict" and dict_val_ty(want) == "unknown":
+        return 1
+    return 0
+
+def dict_update_op(dst: str, src: str) -> str:
+    if dict_val_ty(dst) == "unknown" and dict_val_ty(src) == IR_FLOAT:
+        return "pa_dict_update_f64"
+    return "pa_dict_update"
+
 def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     # stage0 lower_dict：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)
     # 后按源码顺序逐个 pa_dict_set / pa_dict_update（`**` 解包）；堆键/堆值先
@@ -205,10 +217,11 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         if lab == "unpack:":
             gi += 1
             uvn: Node = n.groups[gi].kids[0]
-            if ty_is_dict_ty(expr_type(m, env, uvn)) == 0:
+            src_ty: str = expr_type(m, env, uvn)
+            if ty_is_dict_ty(src_ty) == 0:
                 unsup("dict unpack non-dict")
             uv: int = gen_expr(m, f, env, uvn)
-            e_call_rt_void(m, f, "pa_dict_update", [d, uv])
+            e_call_rt_void(m, f, dict_update_op(ty, src_ty), [d, uv])
             gi += 1
             continue
         if lab != "key:":
@@ -755,7 +768,7 @@ def gen_dict_union(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
     b: int = gen_expr(m, f, env, n.kids[1])
     v: int = e_call_rt(m, f, "pa_dict_copy", lt, [a])
     rc_temp_push(m, f, v)
-    e_call_rt_void(m, f, "pa_dict_update", [v, b])
+    e_call_rt_void(m, f, dict_update_op(lt, expr_type(m, env, n.kids[1])), [v, b])
     return v
 
 

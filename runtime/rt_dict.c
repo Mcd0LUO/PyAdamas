@@ -1298,7 +1298,7 @@ int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b) {
     return chain_set_eq(a, b, 0, 0, 0);
 }
 
-void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src) {
+static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, int box_float) {
     if (dst == src) return;
     // 所有权类别向源靠拢：两边不一致时统一升级为 2（unknown/混合），
     // 保证目标既有的键值也不会被按错误类别释放——kind 2 对整数是空操作。
@@ -1322,9 +1322,27 @@ void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src) {
     for (int32_t i = src->head; i >= 0; i = src->entries[i].next) {
         PyAdamasDictEntry e = src->entries[i];
         pa_own_inc(kr, e.key);
-        pa_own_inc(vr, e.val);
+        if (box_float) {
+            /* Raw float values have no RC. Transfer the new box reference
+               to the destination; do not retain or rewrite the source. */
+            double value;
+            memcpy(&value, &e.val, sizeof(value));
+            e.val = pa_any_from_f64(value);
+        } else {
+            pa_own_inc(vr, e.val);
+        }
         pa_dict_set(dst, e.key, e.val);
     }
+}
+
+void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src) {
+    dict_update_impl(dst, src, 0);
+}
+
+void pa_dict_update_f64(PyAdamasDict* dst, PyAdamasDict* src) {
+    PA_PIN_SCOPE(dst);
+    PA_PIN_SCOPE(src);
+    dict_update_impl(dst, src, 1);
 }
 
 /* 同 kind 的浅拷贝：所有权类别也复制过去，键值按需 retain。

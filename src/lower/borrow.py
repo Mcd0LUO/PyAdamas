@@ -57,7 +57,7 @@ BORROW_PURE_RT: list[str] = [
     "pa_gc_write_barrier", "pa_rc_temp", "pa_rc_temp_unknown", "pa_rc_temp_take", "pa_rc_mark", "pa_rc_cleanup", "pa_rc_shutdown", "pa_gc_shutdown",
     "pa_closure_new", "pa_dict_new", "pa_dict_set", "pa_dict_get", "pa_dict_get_or", "pa_dict_get_opt", "pa_dict_contains", "pa_dict_key_at",
     "pa_dict_version", "pa_dict_keys", "pa_dict_values", "pa_dict_items", "pa_dict_eq", "pa_dict_copy", "pa_dict_from_pairs", "pa_dict_pop",
-    "pa_dict_popitem", "pa_dict_pop_last", "pa_dict_remove", "pa_dict_clear", "pa_dict_update", "pa_set_eq", "pa_set_from_list", "pa_set_union",
+    "pa_dict_popitem", "pa_dict_pop_last", "pa_dict_remove", "pa_dict_clear", "pa_dict_update", "pa_dict_update_f64", "pa_set_eq", "pa_set_from_list", "pa_set_union",
     "pa_set_intersection", "pa_set_difference", "pa_set_symdiff", "pa_set_intersect_update", "pa_set_difference_update", "pa_set_symdiff_update", "pa_isinstance", "pa_isinstance_class",
     "pa_is_named_class", "pa_is_exc", "pa_is_seq", "pa_is_dict", "pa_is_str", "pa_is_complex", "pa_obj_class_id", "pa_class_name",
     "pa_class_repr", "pa_class_new", "pa_class_ctor", "pa_class_method", "pa_super_lookup", "pa_attr_get", "pa_attr_has", "pa_attr_dict_view",

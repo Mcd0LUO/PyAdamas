@@ -82,6 +82,9 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         if want[i + 1] == "big":
             aty = "big"
             av = gen_big_value(m, f, env, args[i])
+        elif dynamic_dict_literal(args[i], want[i + 1]) == 1:
+            av = gen_dict_literal(m, f, env, args[i], want[i + 1])
+            aty = want[i + 1]
         else:
             aty = expr_type(m, env, args[i])
             av = gen_expr(m, f, env, args[i])

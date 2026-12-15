@@ -301,6 +301,7 @@ def gen_augassign_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
             fn = "pa_set_symdiff_update"
     elif op == "|=":
         okop = 1
+        fn = dict_update_op(tty, expr_type(m, env, val))
     if okop == 0:
         unsup("augassign on " + tty + ": " + op)
     cur: int = gen_expr(m, f, env, tg)
@@ -701,7 +702,7 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             unsup("dict.update argument count")
         if len(args) == 1:
             ov: int = gen_expr(m, f, env, args[0])
-            e_call_rt_void(m, f, "pa_dict_update", [recv5, ov])
+            e_call_rt_void(m, f, dict_update_op(rty, expr_type(m, env, args[0])), [recv5, ov])
         ig: int = 0
         while ig < len(n.groups):
             lab: str = n.groups[ig].label

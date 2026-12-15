@@ -314,12 +314,22 @@ if(BUILD_TESTING)
     target_include_directories(list_self_suffix_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
     target_link_libraries(list_self_suffix_test PRIVATE m pthread)
     add_test(NAME pyadamas_list_self_suffix COMMAND list_self_suffix_test)
+
+    add_executable(pending_free_test tests/runtime/pending_free_test.c "${PYADAMAS_RT_OBJ}")
+    target_include_directories(pending_free_test PRIVATE "${CMAKE_SOURCE_DIR}/runtime")
+    target_link_libraries(pending_free_test PRIVATE m pthread)
+    add_test(NAME pyadamas_pending_free COMMAND pending_free_test)
+    set_tests_properties(pyadamas_pending_free PROPERTIES TIMEOUT 30)
+    add_test(NAME pyadamas_value_and_handoff
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_p0_regressions.py" "${binary}")
+    set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 180)
+
     add_test(NAME pyadamas_compiler_smoke
         COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/122_gen_throw.py")
     set_tests_properties(pyadamas_compiler_smoke PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     # Native smoke needs its executables, not the optional cross runtimes.
-    add_custom_target(native_checks DEPENDS compiler dyn_meta_test nanbox_test list_self_suffix_test)
+    add_custom_target(native_checks DEPENDS compiler dyn_meta_test nanbox_test list_self_suffix_test pending_free_test)
 endif()
 
 add_custom_target(clean-modcache

@@ -205,7 +205,7 @@ static int vt_nm = 1;                 /* M 数（1 = 现有单线程路径） */
 static int vt_m_started;              /* worker 是否已尝试启动 */
 static pthread_cond_t vt_ready = PTHREAD_COND_INITIALIZER;  /* worker 初始化完成 */
 static pthread_mutex_t vt_ready_lock = PTHREAD_MUTEX_INITIALIZER;
-static int vt_stop;
+static _Atomic int vt_stop;
 static int vt_ready_n;
 static pthread_t vt_worker_tid[8];
 static PaVtM vt_worker_m[8];
@@ -1894,8 +1894,7 @@ static void vt_wake_all_ms(void) {
     }
 }
 
-/* 0.900：等所有 worker 停到调度循环顶部（最多 ~2s，超时就继续，避免永久挂）。
-   返回后 worker 不再碰堆；调用方随后可以安全拆堆/索引。 */
+/* Workers must acknowledge quiescence before M0 can consume their queues. */
 static void vt_quiet_begin(void) {
     /* R18：M>1 时 worker 可能正在用户代码/调度循环里跑，退出前必须
        逐个停到循环顶部再拆堆。 */
@@ -1915,6 +1914,7 @@ static void vt_quiet_begin(void) {
     if (getenv("PYADAMAS_VT_DEBUG_MT"))
         fprintf(stderr, "[mt] quiet timeout acked=%d/%d\n",
                 __atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE), vt_worker_n);
+    panic_c("worker did not quiesce before heap shutdown");
 }
 
 void pa_vt_shutdown(void) {
@@ -1980,8 +1980,8 @@ void pa_vt_shutdown(void) {
     pa_rc_dec(root);
     /* M>1：放行静默的 worker 并通知退出（此时拆堆已完成）。 */
     if (vt_worker_n > 0) {
-        __atomic_store_n(&vt_quiet_req, 0, __ATOMIC_SEQ_CST);
         vt_stop = 1;
+        __atomic_store_n(&vt_quiet_req, 0, __ATOMIC_SEQ_CST);
         vt_wake_all_ms();
         for (int i = 0; i < vt_worker_n; ++i) pthread_join(vt_worker_tid[i], NULL);
         vt_worker_n = 0;

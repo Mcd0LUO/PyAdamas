@@ -141,6 +141,9 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             if ci.init_ptys[i] == "big":
                 aty = "big"
                 av4 = gen_big_value(m, f, env, args[i])
+            elif dynamic_dict_literal(args[i], ci.init_ptys[i]) == 1:
+                av4 = gen_dict_literal(m, f, env, args[i], ci.init_ptys[i])
+                aty = ci.init_ptys[i]
             else:
                 aty = expr_type(m, env, args[i])
                 av4 = gen_expr(m, f, env, args[i])

@@ -336,6 +336,9 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             if want[pos_i] == "big":
                 aty = "big"
                 av = gen_big_value(m, f, env, a)
+            elif dynamic_dict_literal(a, want[pos_i]) == 1:
+                av = gen_dict_literal(m, f, env, a, want[pos_i])
+                aty = want[pos_i]
             else:
                 av = gen_expr(m, f, env, a)
             m.expect = expw
@@ -387,8 +390,12 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         if ki >= 0:
             if bound[ki] != -1:
                 unsup("got multiple values for argument '" + knm + "'")
-            bty[ki] = expr_type(m, env, kval)
-            bound[ki] = gen_expr(m, f, env, kval)
+            if dynamic_dict_literal(kval, want[ki]) == 1:
+                bound[ki] = gen_dict_literal(m, f, env, kval, want[ki])
+                bty[ki] = want[ki]
+            else:
+                bty[ki] = expr_type(m, env, kval)
+                bound[ki] = gen_expr(m, f, env, kval)
         elif hk == 1:
             if kwd < 0:
                 d1: int = e_const_int(m, f, 1)
