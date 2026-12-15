@@ -962,7 +962,9 @@ POST_SPLIT_EDITS = {
               "R124: CFG 区间复用、稀疏局部分配和混合浮点安全区",
               "a95d553da93f30a4",
               "R125: 有界步幅更新、浮点链合并、只读投影直写",
-              "75b0bfca1fffe30d"),
+              "75b0bfca1fffe30d",
+              "R126: 紧凑递归帧、调用点基例和受保护的整数读合并",
+              "3bb6116dd2a6d74b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -145,6 +145,7 @@ class IRInst:
         # 表归因（stage0 Inst.debug_origin 同构）；IR dump 不打印 → 进程内池交接。
         self.origin: int = -1
         self.rw_slot: int = -1  # DictTryGet 写槽号，文本 IR 不含此元数据
+        self.guarded_index: int = 0  # ILV guard group; cleared on replacement, not serialized or cloned
         self.uses: list[int] = []
 
 
@@ -486,6 +487,7 @@ def ir_parse_inst(raw: str) -> IRInst:
 
 def ir_inst_refresh(ins: IRInst) -> None:
     ins.uses = ir_vregs_in(ins.args)
+    ins.guarded_index = 0
 
 
 # pass 改写的唯一入口：同时更新结构化字段与 uses（args 一律用 canonical render 文本）。
@@ -497,6 +499,7 @@ def ir_inst_set(ins: IRInst, dst: int, dash: int, op: str, args: str) -> None:
     ins.op = op
     ins.args = args
     ins.rw_slot = -1
+    ins.guarded_index = 0
     ins.uses = ir_vregs_in(args)
 
 

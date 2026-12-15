@@ -134,6 +134,44 @@ def ra_region(f: Func, d: int, succ: list[list[int]], preds: list[list[int]],
     reg_out.append(out)
     return len(seen_def) - 1
 
+# A pure scalar self-call with only register parameters needs no outgoing
+# argument area. Once register allocation is complete, reserve homes only
+# for actual stack operands. Preserve all existing spill equivalence classes.
+def compact_self_frame(m: Module, f: Func) -> None:
+    if (f.rec_words != 0 or f.n_tag_words != 0 or f.has_env == 1 or f.is_gen_wrapper == 1 or
+            m.tags_on == 1 or m.types.tagged == 1 or len(f.params) > len(ARG_REGS) or
+            len(f.fp_slots) > 0 or f.ret not in ["int", "bool"]):
+        return
+    for ty in f.slot_ty:
+        if ty != "int" and ty != "bool":
+            return
+    for bb in f.blocks:
+        for x in bb.insts:
+            if x.op == "call.direct":
+                if x.func != f.idx or len(x.uses) != len(f.params) or call_ptag_words_direct(m, x) != 0:
+                    return
+            elif (x.op not in ["const.int", "load.slot", "store.slot", "mov", "jump", "branch", "return"]
+                  and m4_gpr_binop(x.op) == 0 and m4_is_cmp_op(x.op) == 0):
+                return
+            if x.dst >= 0 and x.typ != "int" and x.typ != "bool":
+                return
+    at: int = 0
+    for s in range(f.n_named):
+        if is_mem(f.mop_slot[s]) == 1:
+            f.mop_slot[s] = str(at * 8) + "(%rsp)"
+            at += 1
+    homes: list[int] = neg_list(f.n_vreg_slots)
+    for v in range(f.nv):
+        if f.def_count[v] == 0 or is_mem(f.mop_vreg[v]) == 0:
+            continue
+        old: int = f.vreg_slot[v]
+        if homes[old] < 0:
+            homes[old] = at
+            at += 1
+        f.mop_vreg[v] = str(8 * homes[old]) + "(%rsp)"
+    f.out_bytes = 0
+    layout_stack_words(f, at)
+
 # Cross-block scalar reuse. The stack-slot allocator already computed the
 # CFG fixed point, including loop backedges. Share only when the closed
 # envelopes are disjoint; never borrow a named slot or a GC-visible value.

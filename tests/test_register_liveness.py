@@ -118,12 +118,73 @@ check_edges()
 '''
 
 
+RECURSION = '''
+def tree(x: int) -> int:
+    if x < 3:
+        return x
+    return tree(x - 2) * 2 + tree(x - 3)
+
+def down(x: int) -> int:
+    if x < 0:
+        return x
+    return 2 + down(x - 1)
+
+def up(x: int) -> int:
+    if x < 10:
+        return up(x + 2) - 1
+    return x
+
+def wide(n: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int:
+    if n < 1:
+        return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6
+    return wide(n - 1, b, c, d, e, f, a) + n
+
+def search(depth: int, n: int, a: list[int], b: list[int], c: list[int]) -> int:
+    if depth == 0:
+        return 1
+    count = 0
+    for j in range(n):
+        if a[j] == 0 and b[depth + j] == 0 and c[depth - j + n] == 0:
+            a[j] = 1
+            b[depth + j] = 1
+            c[depth - j + n] = 1
+            count += search(depth - 1, n, a, b, c)
+            a[j] = 0
+            b[depth + j] = 0
+            c[depth - j + n] = 0
+    return count
+
+def checks() -> None:
+    for i in range(-5, 18):
+        print(tree(i), down(i), up(i))
+    print(wide(9, 11, 22, 33, 44, 55, 66))
+    a = [0, 0, 0, 0, 0]
+    b = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    print(search(4, 5, a, b, b), a, b)
+    print(search(3, 5, a, b, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+    print(search(2, 3, [1, 1, 1], [0], [0]))
+    print(search(2, 3, [0, 0, 0], [1, 1, 1, 1, 1], [0]))
+    try:
+        print(search(2, 3, [1, 0, 1], [0], [0]))
+    except IndexError:
+        print(99)
+
+checks()
+'''
+
+
 class RegisterLiveness(unittest.TestCase):
     def test_register_pressure(self):
+        self.check_program(PROGRAM)
+
+    def test_recursive_frames_and_guarded_short_circuit(self):
+        self.check_program(RECURSION)
+
+    def check_program(self, source):
         with TemporaryDirectory() as tmp:
             src = Path(tmp) / "liveness.py"
             exe = Path(tmp) / "liveness"
-            src.write_text(PROGRAM, encoding="utf-8")
+            src.write_text(source, encoding="utf-8")
             expected = subprocess.check_output([sys.executable, "-I", src], timeout=30)
             clean = os.environ.copy()
             for name in ("PYADAMAS_NO_RA", "PYADAMAS_RA_CALLER", "PYADAMAS_RA_SLOTALIAS"):

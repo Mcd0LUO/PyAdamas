@@ -187,6 +187,9 @@ class Func:
         self.live_hi: list[int] = []
         self.fp_reserved: int = 0
         self.vreg_slot: list[int] = []
+        self.self_body: str = ""
+        self.self_limit: str = ""
+        self.self_jcc: str = ""
         self.n_vreg_slots: int = 0
         # R60 T-SPEED：逐函数 vreg/命名槽 mop 文本缓存（analyze 末尾由
         # build_mop_cache 填；emit 热路径直接取值，免 i2s/拼接分配）。

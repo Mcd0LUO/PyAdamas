@@ -283,6 +283,38 @@ def o2_emit_str_slow_branch(st: EmitState, f: Func, br: Inst, eq: int) -> None:
     emit1(st, "jmp", tgt_f)
 
 
+# Only a comment may intervene. A label, instruction or debug directive
+# ends the local proof that the stored index is still in the accumulator.
+def just_stored_index(st: EmitState, index: str) -> int:
+    if is_mem(index) == 0:
+        return 0
+    prev: int = len(st.out) - 1
+    if prev >= 0 and st.out[prev][0:3] == "\t# ":
+        prev -= 1
+    return 1 if prev >= 0 and st.out[prev] == "\tmovq %rax, " + index else 0
+
+
+# The range proof belongs to the producer. Consume its single-use word
+# directly in the accumulator; no address or alias survives this pair.
+def fold_index_or(st: EmitState, f: Func, rows: list[Inst], i: int) -> int:
+    if i + 1 >= len(rows) or rows[i+1].op != "bin.or":
+        return 0
+    read: Inst = rows[i]
+    op: Inst = rows[i+1]
+    if read.typ != "int" or op.typ != "int" or op.dst < 0 or read.dst < 0:
+        return 0
+    if len(op.uses) != 2 or op.uses[1] != read.dst or single_use_in_block(f, read.dst) == 0:
+        return 0
+    acc: str = src_mop(f, st, op.uses[0])
+    if is_gpr_opnd(acc) == 0 or acc != vreg_mop(f, op.dst) or vec_scratch_unsafe(acc) == 1:
+        return 0
+    addr: str = direct_index_addr(st, f, read, 1)
+    if addr == "":
+        return 0
+    set_loc(st, f, read.line, read.origin)
+    emit2(st, "orq", addr, acc)
+    return 1
+
 # In read-only projections guarded loads can be consumed directly by the
 # arithmetic. In a mutating window only delay an immediately adjacent RHS.
 def fp_delay_read(f: Func, rows: list[Inst], i: int, end: int, projecting: int) -> int:
@@ -430,10 +462,19 @@ def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
     return [1, body, fresh_label(st, "fr"), ARG_REGS[locs[0][1]], i1.ival, jcc]
 
 
-def o2_peel_entry(st: EmitState, peel: list[object]) -> None:
+def o2_peel_entry(st: EmitState, f: Func, peel: list[object]) -> None:
     # 序言之前的入口比较（用目标 ABI 原始实参寄存器）。
     emit2(st, "cmpq", "$" + str(peel[4]), str(peel[3]))
     emit1(st, str(peel[5]), str(peel[2]))
+    # A self-call can test the already proven leaf at the call site. Its
+    # arguments are in ABI registers; the non-leaf enters just before the
+    # prologue, including the full stack guard and unwind information.
+    if (f.self_rec == 1 and len(f.params) == 1 and f.has_env == 0 and f.is_gen_wrapper == 0
+            and f.plan.linear_ra == 1 and str(peel[3]) == ARG_REGS[0]):
+        f.self_body = fresh_label(st, "self_body")
+        f.self_limit = "$" + str(peel[4])
+        f.self_jcc = str(peel[5])
+        emit(st, f.self_body + ":")
 
 
 def o2_peel_tail(st: EmitState, f: Func, peel: list[object]) -> None:

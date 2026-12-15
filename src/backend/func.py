@@ -1029,7 +1029,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit_ptag_entry(st, f)
     if peel[0] == 1:
         # 序言之前用原始实参寄存器复刻入口比较；命中直接返回形参值。
-        o2_peel_entry(st, peel)
+        o2_peel_entry(st, f, peel)
     cfa: int = 8
     if f.is_gen == 1:
         # R57 T-COV async：resume 序言 —— %rdi = pa_gen_new 分配的堆帧，先保住

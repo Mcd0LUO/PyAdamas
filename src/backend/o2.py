@@ -380,6 +380,8 @@ def o2_analyze(m: Module, f: Func) -> None:
     if m.plan.opt2 == 1:
         o2_assign_global_vregs(m, f)
         o2_assign_block_temps(m, f)
+        if f.self_rec == 1 and f.is_gen == 0 and hf == 0 and m.plan.linear_ra == 1:
+            compact_self_frame(m, f)
 
 # ── R61 M4：跨块 vreg 提升（stage0 backend/regalloc_temp.cpp assign_global_vreg_regs）──
 # 与槽提升（-O0 频次路径）同一套 callee-saved 池：槽先占 kSlotRegs()[0..n_saved)，

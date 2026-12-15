@@ -949,6 +949,13 @@ def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
     elif ptw > 0:
         emit2(st, "leaq", str(base) + "(%rsp)", "%r11")
         emit1(st, "call", ".Lf" + str(ins.func) + "$pt")
+    elif ins.func == f.idx and f.self_body != "" and len(ins.uses) == 1:
+        done: str = fresh_label(st, "self_leaf")
+        emit2(st, "movq", ARG_REGS[0], "%rax")
+        emit2(st, "cmpq", f.self_limit, "%rax")
+        emit1(st, f.self_jcc, done)
+        emit1(st, "call", f.self_body)
+        emit(st, done + ":")
     else:
         emit1(st, "call", entry_ref(m.plan, ins.func))
 

@@ -103,7 +103,10 @@ def lptr_set_base(ins: IRInst, tv: int) -> None:
     lb: int = ir_find_sub(s, "[")
     if lb < 0:
         raise ValueError("list_data_ptr: bad index op: " + s)
+    # Only the address changes: this read keeps the same list and index.
+    guarded: int = ins.guarded_index
     ir_inst_set(ins, ins.dst, ins.dash, ins.op, "%" + str(tv) + s[lb:])
+    ins.guarded_index = guarded
 
 
 # 自然循环发现（C++ list_data_ptr_function_impl 的 LoopInfo 构造，逐条对应）：

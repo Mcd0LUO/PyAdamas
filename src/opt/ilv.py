@@ -290,14 +290,12 @@ class IlvCtx:
             sub: int = 0
             if d.op == "bin.sub":
                 sub = 1
-            if sub == 1 and y[1] != 0:
-                # 只认 (不变 - IV) 形态：a 不含 IV，b 是 IV + 零偏移。
-                if x[1] != 0 or y[2] >= 0 or y[3] >= 0:
+            # Offsets are summed, never subtracted. Only subtract a bare +IV.
+            if sub == 1:
+                if x[1] != 0 or y[1] != 1 or y[2] >= 0 or y[3] >= 0:
                     return [0, 0, -1, -1]
                 return [1, -1, x[2], x[3]]
             nc: int = x[1] + y[1]
-            if sub == 1:
-                nc = x[1] - y[1]
             if nc < -1 or nc > 1:
                 return [0, 0, -1, -1]
             o1: int = x[2]
@@ -312,6 +310,9 @@ class IlvCtx:
                     o1 = y[3]
                 elif o2 < 0:
                     o2 = y[3]
+            # Do not silently discard the third offset.
+            if (x[3] >= 0 and y[2] >= 0) or (x[2] >= 0 and y[3] >= 0):
+                return [0, 0, -1, -1]
             if o1 >= 0 and o1 == o2:
                 return [0, 0, -1, -1]
             if self.off_ok(o1) == 0 or self.off_ok(o2) == 0:
@@ -383,7 +384,7 @@ class IlvCtx:
                 return 1
         if d.op == "mov":
             return self.dom_check(d.uses[0], depth + 1)
-        if d.op == "bin.add":
+        if d.op == "bin.add" or d.op == "bin.sub":
             if len(d.uses) < 2:
                 return 0
             if self.dom_check(d.uses[0], depth + 1) == 0:
@@ -554,7 +555,7 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
         t_in = in_loop[tb[0]]
     if tb[1] >= 0 and tb[1] < nb:
         t2_in = in_loop[tb[1]]
-    if t_in == t2_in:
+    if t_in != 1 or t2_in != 0 or cmp.uses[0] != hi[iv_load_pos].dst:
         return fail
     # ── 全函数定义表 + 槽写/取地址事实（IlvCtx 构造时扫描）──
     ctx: IlvCtx = IlvCtx(f, h, in_loop, dom)
@@ -586,7 +587,11 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
         iv_ok = 1
     if ctx.is_iv_load(lb2, lb, iv_slot) == 1 and ctx.const_val(la, 1) == 1:
         iv_ok = 1
-    if iv_ok == 0:
+    # Only the latch advances IV, immediately before returning to the header.
+    latch: list[IRInst] = f.blocks[lb].insts
+    if iv_ok == 0 or ctx.slot_store_loop_pos[iv_slot] != len(latch) - 2:
+        return fail
+    if latch[len(latch)-1].op != "jump" or ir_parse_bb(latch[len(latch)-1].args) != h:
         return fail
     # ── bound 分类：不变 vreg（含常量，体外单定义支配头）/ 头块槽读 ──
     bound_reload_slot: int = -1
@@ -718,7 +723,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
                             af: list[int] = ctx.affine(idx, 0)
                             if af[0] == 1:
                                 okd: int = 1
-                                if af[1] == 1:
+                                if af[1] != 0:
                                     okd = ctx.dom_check(idx, 0)
                                 if okd == 1:
                                     c_blk.append(b)
@@ -863,6 +868,10 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
         elif cco == 1:
             maxv = gbound_m1
         if cco == -1:
+            # A negative off could wrap the lower bound back to positive.
+            ca.append(off)
+            cb.append(zero)
+            ccop.append("ge")
             # idx = off - IV, IV in [0, bound-1]: max=off, min=off-(bound-1)。
             minv: int = emit.alloc("int")
             emit.emit(ilv_inst("bin.sub", minv,
@@ -982,6 +991,12 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
                 elif op == "index.set":
                     op = "index.set.unchecked"
             outs: IRInst = ilv_inst(op, ndst, args, src.typ)
+            if op == "index.get.unchecked" and src.op == "index.get" and src.typ == "int":
+                # Restrict speculation to int lists with an explicit kind guard.
+                # The fresh guard constant identifies this clone only.
+                owner: int = bce_slot_index(ctx.def_ins(src.uses[0]))
+                if owner in kind_slots and f.slot_tys[owner] == "list[int]":
+                    outs.guarded_index = zero + 1
             outs.dash = src.dash
             outs.line = src.line
             cb_insts.append(outs)

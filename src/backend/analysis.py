@@ -661,6 +661,10 @@ def layout_stack_frame(f: Func) -> None:
     # At SysV entry the return address already occupies one word. O2 may
     # change n_saved; both paths must round the same complete frame.
     total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + f.rec_words
+    layout_stack_words(f, total)
+
+
+def layout_stack_words(f: Func, total: int) -> None:
     fixed: int = 8 * f.n_saved + f.out_bytes
     p: int = 8 * total
     while ((fixed + p) & 15) != 8:

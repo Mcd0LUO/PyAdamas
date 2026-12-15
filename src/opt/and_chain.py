@@ -22,10 +22,8 @@
 # 文本层口径：
 #  1) 新 vreg 从 ir_func_vreg_count（C++ fn.vreg_ty.size() 口径；含 lower 交来的幽灵
 #     vreg）分配；OR 结果类型 = vals[0] 的静态类型，新 cmp 类型 = 原分支条件类型。
-#  2) C++ inst_speculatable 对 IndexLoadUnchecked 只放行 raw_data_base（list_data_ptr
-#     提升后的裸 data 指针，保证 base 非空）。文本 IR 不打印 raw_data_base，pa 无法
-#     区分 → **保守拒绝所有 index.get.unchecked**（比 C++ 少搬：只在「#32 命中且其 raw
-#     装载出现在 and 链上」时与 C++ 有差；canonical 命中 0，M2 无差）。
+#  2) 仅在同一次 ILV 克隆的整型零比较之间，允许提前执行已由入口守卫证明、
+#     且 list_data_ptr 已转换为裸数据地址的读取。文本 IR 不携带证明，仍保守拒绝。
 #  3) has_handlers 用 ir_func_has_handlers + eh.* 扫描；is_generator 用 rot_is_generator
 #     （canonical 路径生成器 IR 本就不支持）。
 #
@@ -178,9 +176,14 @@ def and_cond_zero(f: IRFunc, cond: int, db: list[int], dp: list[int],
 
 
 # C++ inst_speculatable：白名单 op + inst_is_pure + !opt_may_raise。
-# IndexLoadUnchecked 文本不可辨 raw_data_base -> 保守拒绝（见文件头口径 2）。
-def and_speculatable(ins: IRInst, vt: list[str]) -> int:
+# Unchecked alone is insufficient: it may rely on a short-circuit edge.
+def and_speculatable(ins: IRInst, vt: list[str], group: int) -> int:
     op: str = ins.op
+    if op == "index.get.unchecked":
+        if group <= 0 or ins.guarded_index != group or ins.typ != "int" or len(ins.uses) != 2:
+            return 0
+        base: int = ins.uses[0]
+        return 1 if 0 <= base and base < len(vt) and vt[base] == "int" else 0
     ok: int = 0
     if ir_op_in(AND_SPEC_LITERAL, op) == 1:
         ok = 1
@@ -216,6 +219,11 @@ def and_try_match(chain: AndMatch, f: IRFunc, bi: int, db: list[int], dp: list[i
     if els < 0 or t < 0 or t >= nb or els >= nb or t == els:
         return 0
     # 原分支条件（新 cmp）的类型：C++ 取 cond 定义的 ty，缺则 fn.vreg_ty[cond]。
+    src: IRInst = and_def_at(f, db, dp, v0)
+    group: int = 0
+    if (src.op == "index.get.unchecked" and src.typ == "int" and len(src.uses) == 2 and
+            0 <= src.uses[0] and src.uses[0] < len(vt) and vt[src.uses[0]] == "int" and db[v0] == bi):
+        group = src.guarded_index
     cd: IRInst = and_def_at(f, db, dp, t0.uses[0])
     cond_ty: str = cd.typ
     if cond_ty == "":
@@ -249,7 +257,7 @@ def and_try_match(chain: AndMatch, f: IRFunc, bi: int, db: list[int], dp: list[i
         spec_ok: int = 1
         i: int = 0
         while i + 1 < len(tb.insts):
-            if and_speculatable(tb.insts[i], vt) == 0:
+            if and_speculatable(tb.insts[i], vt, group) == 0:
                 spec_ok = 0
                 break
             i += 1

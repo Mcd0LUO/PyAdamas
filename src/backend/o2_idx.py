@@ -342,7 +342,7 @@ def unchecked_address(st: EmitState, f: Func, ins: Inst) -> str:
 
 # Unchecked scalar accesses have already passed the bounds proof. Preserve
 # the original tagged path: its shadow-bit lookup needs RDI and RSI.
-def direct_index_addr(st: EmitState, f: Func, ins: Inst) -> str:
+def direct_index_addr(st: EmitState, f: Func, ins: Inst, reduce: int = 0) -> str:
     if len(ins.uses) < 2 or ins.uses[0] < 0 or ins.uses[1] < 0:
         return ""
     base: int = ins.uses[0]
@@ -353,6 +353,8 @@ def direct_index_addr(st: EmitState, f: Func, ins: Inst) -> str:
     idx: str = src_mop(f, st, index)
     if is_gpr_opnd(src) == 0 or vec_scratch_unsafe(src) != 0 or vec_scratch_unsafe(idx) != 0:
         return ""
+    if reduce == 1 and just_stored_index(st, idx) == 1:
+        return "(" + src + ",%rax,8)"
     if is_gpr_opnd(idx) == 0:
         emit2(st, "movq", idx, "%rsi")
         idx = "%rsi"
@@ -714,6 +716,8 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     if f.plan.opt2 == 0:
         return 0
     if b.insts[i].op == "index.get.unchecked":
+        if fold_index_or(st, f, b.insts, i) == 1:
+            return 1
         return share_projections(st, f, b.insts, i)
     if len(f.fp_slots) > 0:
         return 0
