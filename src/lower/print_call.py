@@ -115,10 +115,25 @@ def print_separator(m: IrMod, f: IrFn, first: int, fslot: int, sep_slot: int) ->
     fn_switch(f, done)
 
 
+# A print call evaluates all arguments before acquiring the output lock.
+# An argument may be a borrowed element overwritten by a subsequent call.
+def print_pin(m: IrMod, f: IrFn, v: int, ty: str) -> None:
+    own: int = own_kind_of(ty)
+    if own == 1:
+        rc_inc(m, f, v)
+        rc_temp_push_borrowed(m, f, v)
+    elif own == 2:
+        rc_inc_unknown(m, f, v)
+        rc_temp_push_unknown(m, f, v)
+
 def print_starred(m: IrMod, f: IrFn, env: Env, arg: Node, first: int,
                   fslot: int, sep_slot: int) -> None:
     elem: list[str] = [""]
     seq: int = zip_seq_lower(m, f, env, arg, elem)
+    emit_print_star(m, f, seq, elem[0], first, fslot, sep_slot)
+
+def emit_print_star(m: IrMod, f: IrFn, seq: int, et: str, first: int,
+                    fslot: int, sep_slot: int) -> None:
     size: int = e_len(m, f, seq)
     idx: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, idx, e_const_int(m, f, 0))
@@ -131,11 +146,11 @@ def print_starred(m: IrMod, f: IrFn, env: Env, arg: Node, first: int,
     e_branch(m, f, e_cmp(m, f, "lt", k, size), item, done)
     fn_switch(f, item)
     print_separator(m, f, first, fslot, sep_slot)
-    val: int = e_index_get(m, f, seq, k, elem[0])
+    val: int = e_index_get(m, f, seq, k, et)
     if fslot >= 0:
-        gen_print_val_file(m, f, val, elem[0], fslot)
+        gen_print_val_file(m, f, val, et, fslot)
     else:
-        gen_print_val(m, f, val, elem[0])
+        gen_print_val(m, f, val, et)
     e_store_slot(m, f, first, e_const_int(m, f, 0))
     e_store_slot(m, f, idx, e_bin(m, f, "add", k, e_const_int(m, f, 1)))
     e_jump(m, f, test)
@@ -161,7 +176,7 @@ def print_filelike_ok(fty: str) -> int:
 
 
 def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # 文件目标优先求值，sep/end/flush 均使用同一文件槽（lower/print_call.cpp）。
+    # Evaluate the call before dispatching output; never emit a partial prefix on argument failure.
     kw_sep: list[Node] = []
     kw_end: list[Node] = []
     kw_flush: list[Node] = []
@@ -189,6 +204,47 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("print file separator must be str")
         if len(kw_end) > 0 and expr_type(m, env, kw_end[0]) != IR_STR:
             unsup("print file end must be str")
+    args: list[Node] = maybe_grp(n, "args:")
+    values: list[int] = []
+    kinds: list[str] = []
+    file_v: int = -1
+    sep_v: int = -1
+    end_v: int = -1
+    flush_v: int = -1
+    if m.legacy_canonical == 0:
+        pos: int = 0
+        while pos < len(args):
+            arg: Node = args[pos]
+            if arg.kind == "BIN" and arg.head == "Starred" and len(arg.kids) == 1:
+                elem_ty: list[str] = [""]
+                seq: int = zip_seq_lower(m, f, env, arg.kids[0], elem_ty)
+                # Expansion observes the elements now, not the list after later effects.
+                snap: int = e_call_rt(m, f, "pa_list_copy", "list[" + elem_ty[0] + "]", [seq])
+                rc_temp_push(m, f, snap)
+                values.append(snap)
+                kinds.append(elem_ty[0])
+            else:
+                val: int = gen_expr(m, f, env, arg)
+                ty: str = expr_type(m, env, arg)
+                if len(args) > 1 or len(kw_file) + len(kw_sep) + len(kw_end) + len(kw_flush) > 0:
+                    print_pin(m, f, val, ty)
+                values.append(val)
+                kinds.append(ty)
+            pos += 1
+        for group in n.groups:
+            if group.label[0:8] != "keyword ":
+                continue
+            key: str = group.label[8:len(group.label)-1]
+            kv: int = gen_expr(m, f, env, group.kids[0])
+            print_pin(m, f, kv, expr_type(m, env, group.kids[0]))
+            if key == "file":
+                file_v = kv
+            elif key == "sep":
+                sep_v = kv
+            elif key == "end":
+                end_v = kv
+            elif key == "flush":
+                flush_v = kv
     e_call_rt_void(m, f, "pa_print_lock", [])
     # 只支持静态 file（open()/sys.stdout/stderr/stdin）。
     fslot: int = -1
@@ -200,27 +256,29 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # 按值分派（rt_file.c 的 pa_fileinst_*）。门控关时保持原 fail-closed。
             if print_filelike_ok(fty) == 0:
                 unsup("print(file=...) 只支持 file 对象，得到 " + fty)
-        fv: int = gen_expr(m, f, env, kw_file[0])
+        fv: int = file_v if m.legacy_canonical == 0 else gen_expr(m, f, env, kw_file[0])
         fslot = fn_slot_new(f, IR_FILE)
         store_tmp_slot(m, f, fslot, fv, IR_FILE)
-    # sep 在参数前求值一次落槽（str 临时槽，函数出口 release_heap_slots 释放）。
+    # Keyword expressions were evaluated in source order above.
     sep_slot: int = -1
     if len(kw_sep) > 0:
-        sv: int = gen_expr(m, f, env, kw_sep[0])
+        sv: int = sep_v if m.legacy_canonical == 0 else gen_expr(m, f, env, kw_sep[0])
         sep_slot = fn_slot_new(f, IR_STR)
         store_tmp_slot(m, f, sep_slot, sv, IR_STR)
     first: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, first, e_const_int(m, f, 1))
-    args: list[Node] = maybe_grp(n, "args:")
     i: int = 0
     while i < len(args):
         if args[i].kind == "BIN" and args[i].head == "Starred" and len(args[i].kids) == 1:
-            print_starred(m, f, env, args[i].kids[0], first, fslot, sep_slot)
+            if m.legacy_canonical == 1:
+                print_starred(m, f, env, args[i].kids[0], first, fslot, sep_slot)
+            else:
+                emit_print_star(m, f, values[i], kinds[i], first, fslot, sep_slot)
             i += 1
             continue
         print_separator(m, f, first, fslot, sep_slot)
-        v: int = gen_expr(m, f, env, args[i])
-        aty: str = expr_type(m, env, args[i])
+        v: int = values[i] if m.legacy_canonical == 0 else gen_expr(m, f, env, args[i])
+        aty: str = kinds[i] if m.legacy_canonical == 0 else expr_type(m, env, args[i])
         if fslot >= 0:
             # stage0 print_value_to_file 的完整分派（写文件，不写 stdout）。
             gen_print_val_file(m, f, v, aty, fslot)
@@ -341,22 +399,34 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if fslot >= 0:
         fw2 = e_load_slot(m, f, fslot, IR_FILE)
         if len(kw_end) > 0:
-            e_call_rt_void(m, f, "pa_file_write", [fw2, gen_expr(m, f, env, kw_end[0])])
+            if m.legacy_canonical == 1:
+                end_v = gen_expr(m, f, env, kw_end[0])
+            e_call_rt_void(m, f, "pa_file_write", [fw2, end_v])
         else:
             e_call_rt_void(m, f, "pa_file_write",
                            [fw2, e_const_str(m, f, intern_str(m, "\n"))])
     elif len(kw_end) > 0:
-        ev: int = gen_expr(m, f, env, kw_end[0])
+        ev: int = end_v if m.legacy_canonical == 0 else gen_expr(m, f, env, kw_end[0])
         e_call_rt_void(m, f, "pa_print_str", [ev])
     else:
         e_call_rt_void(m, f, "pa_print_end", [])
     if len(kw_flush) > 0:
-        gen_expr(m, f, env, kw_flush[0])
+        if m.legacy_canonical == 1:
+            gen_expr(m, f, env, kw_flush[0])
         if kw_flush[0].head != "Constant(False)":
+            skip_flush: int = -1
+            if flush_v >= 0 and expr_type(m, env, kw_flush[0]) == IR_BOOL:
+                do_flush: int = fn_new_block(f, "print.flush")
+                skip_flush = fn_new_block(f, "print.flushed")
+                e_branch(m, f, flush_v, do_flush, skip_flush)
+                fn_switch(f, do_flush)
             if fslot >= 0:
                 e_call_rt_void(m, f, "pa_file_flush", [fw2])
             else:
                 e_call_rt_void(m, f, "pa_print_flush", [])
+            if skip_flush >= 0:
+                e_jump(m, f, skip_flush)
+                fn_switch(f, skip_flush)
     e_call_rt_void(m, f, "pa_print_unlock", [])
     return e_const_none(m, f)
 

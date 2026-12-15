@@ -131,75 +131,74 @@
             self.emit(ctx, "\tmovl $10, %edi")
             self.emit(ctx, "\tcall putchar@PLT")
             return
+        # The first write must not precede evaluation of any argument.
+        types: list[str] = []
+        base: int = ctx.nslots + ctx.cur
+        for arg in args:
+            if is_bool_expr(arg):
+                self.gen_bool_value(ctx, arg)
+                types.append("bool")
+            else:
+                types.append(self.gen_expr(ctx, arg))
+            slot: int = self.temp_open(ctx)
+            if types[len(types)-1] == "float":
+                self.emit(ctx, "\tmovsd %xmm0, " + self.slot_off(slot))
+            else:
+                self.emit(ctx, "\tmovq %rax, " + self.slot_off(slot))
         i: int = 0
         while i < len(args):
             if i > 0:
                 self.emit(ctx, "\tmovl $32, %edi")
                 self.emit(ctx, "\tcall putchar@PLT")
             a: Node = args[i]
-            if is_bool_expr(a):
-                self.gen_print_bool(ctx, a)
+            t: str = types[i]
+            if t == "float":
+                self.emit(ctx, "\tmovsd " + self.slot_off(base+i) + ", %xmm0")
             else:
-                t: str = self.gen_expr(ctx, a)
-                if t == "int":
-                    self.emit(ctx, "\tmovq %rax, %rsi")
-                    self.emit(ctx, "\tleaq .Lpafmt_i(%rip), %rdi")
-                    self.emit(ctx, "\txorl %eax, %eax")
-                    self.emit(ctx, "\tcall printf@PLT")
-                elif t == "float":
-                    self.emit(ctx, "\tcall pa_print_f64")
-                elif t == "bool":
-                    # 方法调用返回的 bool（如 s.isdigit()）：按 CPython 打 True/False。
-                    lb_f: str = self.new_label()
-                    lb_d: str = self.new_label()
-                    self.emit(ctx, "\ttestq %rax, %rax")
-                    self.emit(ctx, "\tje " + lb_f)
-                    self.emit(ctx, "\tleaq .LpaTrue(%rip), %rsi")
+                self.emit(ctx, "\tmovq " + self.slot_off(base+i) + ", %rax")
+            if t == "int":
+                self.emit(ctx, "\tmovq %rax, %rsi")
+                self.emit(ctx, "\tleaq .Lpafmt_i(%rip), %rdi")
+                self.emit(ctx, "\txorl %eax, %eax")
+                self.emit(ctx, "\tcall printf@PLT")
+            elif t == "float":
+                self.emit(ctx, "\tcall pa_print_f64")
+            elif t == "bool":
+                # 方法调用返回的 bool（如 s.isdigit()）：按 CPython 打 True/False。
+                lb_f: str = self.new_label()
+                lb_d: str = self.new_label()
+                self.emit(ctx, "\ttestq %rax, %rax")
+                self.emit(ctx, "\tje " + lb_f)
+                self.emit(ctx, "\tleaq .LpaTrue(%rip), %rsi")
+                self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
+                self.emit(ctx, "\txorl %eax, %eax")
+                self.emit(ctx, "\tcall printf@PLT")
+                self.emit(ctx, "\tjmp " + lb_d)
+                self.emit(ctx, lb_f + ":")
+                self.emit(ctx, "\tleaq .LpaFalse(%rip), %rsi")
+                self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
+                self.emit(ctx, "\txorl %eax, %eax")
+                self.emit(ctx, "\tcall printf@PLT")
+                self.emit(ctx, lb_d + ":")
+            elif t == "str":
+                if a.kind == "LEAF" and a.head[0:9] == "Constant(":
+                    # 字面量走 printf("%s") 快路径（与变量输出逐字节相同）
+                    txt: str = str_const_value(a)
+                    ci: int = self.add_cstr(txt)
+                    self.emit(ctx, "\tleaq .LpaC" + str(ci) + "(%rip), %rsi")
                     self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
                     self.emit(ctx, "\txorl %eax, %eax")
                     self.emit(ctx, "\tcall printf@PLT")
-                    self.emit(ctx, "\tjmp " + lb_d)
-                    self.emit(ctx, lb_f + ":")
-                    self.emit(ctx, "\tleaq .LpaFalse(%rip), %rsi")
-                    self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
-                    self.emit(ctx, "\txorl %eax, %eax")
-                    self.emit(ctx, "\tcall printf@PLT")
-                    self.emit(ctx, lb_d + ":")
-                elif t == "str":
-                    if a.kind == "LEAF" and a.head[0:9] == "Constant(":
-                        # 字面量走 printf("%s") 快路径（与变量输出逐字节相同）
-                        txt: str = str_const_value(a)
-                        ci: int = self.add_cstr(txt)
-                        self.emit(ctx, "\tleaq .LpaC" + str(ci) + "(%rip), %rsi")
-                        self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
-                        self.emit(ctx, "\txorl %eax, %eax")
-                        self.emit(ctx, "\tcall printf@PLT")
-                    else:
-                        self.emit(ctx, "\tmovq %rax, %rdi")
-                        self.emit(ctx, "\tcall pa_print_str")
                 else:
-                    unsup("print(" + t + ")")
+                    self.emit(ctx, "\tmovq %rax, %rdi")
+                    self.emit(ctx, "\tcall pa_print_str")
+            else:
+                unsup("print(" + t + ")")
             i += 1
+        for saved in args:
+            self.temp_close(ctx)
         self.emit(ctx, "\tmovl $10, %edi")
         self.emit(ctx, "\tcall putchar@PLT")
-
-    def gen_print_bool(self, ctx: Ctx, a: Node) -> None:
-        lt: str = self.new_label()
-        lf: str = self.new_label()
-        ld: str = self.new_label()
-        self.gen_cond(ctx, a, lt, lf)
-        self.emit(ctx, lt + ":")
-        self.emit(ctx, "\tleaq .LpaTrue(%rip), %rsi")
-        self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
-        self.emit(ctx, "\txorl %eax, %eax")
-        self.emit(ctx, "\tcall printf@PLT")
-        self.emit(ctx, "\tjmp " + ld)
-        self.emit(ctx, lf + ":")
-        self.emit(ctx, "\tleaq .LpaFalse(%rip), %rsi")
-        self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
-        self.emit(ctx, "\txorl %eax, %eax")
-        self.emit(ctx, "\tcall printf@PLT")
-        self.emit(ctx, ld + ":")
 
     # ---- 条件跳转：truthy -> tl，falsy -> fl ----
     def gen_cond(self, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
@@ -1015,7 +1014,12 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
 # R44 optspike：--opt=fold 时在 lower 之后、asm 解析之前插一个 IR 文本 -> IR 文本的
 # fold+DCE pass（selfhost/opt_fold.py）。默认关：OPT_CFG[0] == "" 时零调用、产物逐字节不变。
 def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
-    return pc_compile_file(ModuleContext(BuildContext(), ""), srcpath, outpath, stats)
+    # Preserve the original unoptimized canonical serialization ABI.
+    # Executable builds, native/auto and optimized output evaluate eagerly.
+    ctx: ModuleContext = ModuleContext(BuildContext(), "")
+    if ctx.build.level == "0" and ctx.build.passes == "":
+        ctx.legacy_canonical = 1
+    return pc_compile_file(ctx, srcpath, outpath, stats)
 
 
 def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool) -> int:
@@ -1148,7 +1152,7 @@ def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
         return compile_canonical(srcpath, outpath, stats)
     if mode == "auto":
         try:
-            return compile_canonical(srcpath, outpath, stats)
+            return pc_compile_file(ModuleContext(BuildContext(), ""), srcpath, outpath, stats)
         except ValueError:
             pass  # lower 不支持该结构：回退 R29 native 后端（它可能也拒绝 -> exit 2）
     return compile_file(srcpath, outpath, stats)

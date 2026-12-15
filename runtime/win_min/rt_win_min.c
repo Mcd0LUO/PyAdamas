@@ -418,6 +418,7 @@ __declspec(dllexport) void pa_list_set(PaListMin* l, int64_t i, int64_t v, int64
 
 /* Private string vectors use the standard list layout in win_min. */
 __declspec(dllexport) int64_t pa_strvec_get(PaListMin* l, int64_t i) { return pa_list_get(l,i); }
+__declspec(dllexport) int64_t pa_strvec_snapshot(PaListMin* l, int64_t i) { return pa_list_get(l,i); }
 __declspec(dllexport) void pa_strvec_set(PaListMin* l, int64_t i, int64_t v) { pa_list_set(l,i,v,1); }
 __declspec(dllexport) void pa_strvec_append(PaListMin* l, int64_t v, int64_t k) { pa_list_append(l,v,k); }
 

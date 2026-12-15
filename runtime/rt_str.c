@@ -1870,20 +1870,51 @@ static int64_t sm_affix_any(PyAdamasStr* s, PyAdamasList* cands, int is_end) {
     return 0;
 }
 
-/* Keep growth policy independent of list/ordered-map ownership. Failure
-   leaves the old allocation intact so stores can retain a normal reference. */
-PaTextArena* pa_text_reserve(PaTextArena* a, size_t extra) {
-    size_t used = a ? a->used : 0;
-    if (extra > UINT32_MAX - used) return NULL;
-    if (a && used + extra <= a->capacity) return a;
+/* Empty regions contain neither live descriptors nor owner references.
+   Keep at most one bounded region per mutator; GC sweep can still free
+   every active allocation directly. Do not mask stale accesses in ASan. */
+static __thread PaTextArena* spare_text;
+int pa_text_span_on, pa_region_on, pa_probe_reuse_on;
+
+void pa_text_shutdown(void) {
+    free(spare_text);
+    spare_text = NULL;
+}
+
+void pa_text_release(PaTextArena* a) {
+    if (!a) return;
+#if !defined(__SANITIZE_ADDRESS__) && !defined(PYADAMAS_ALLOC_DEBUG)
+    if (pa_region_on && !a->owner && a->capacity <= 65536 && !spare_text) {
+        size_t cap = a->capacity;
+        *a = (PaTextArena){.capacity=cap};
+        spare_text = a;
+        return;
+    }
+#endif
+    free(a);
+}
+
+static __attribute__((cold,noinline)) PaTextArena* text_grow(PaTextArena* a, size_t need) {
     size_t cap = a ? a->capacity + a->capacity/2 : 4096;
-    if (cap < used + extra) cap = used + extra;
+    if (cap < need) cap = need;
     if (cap > UINT32_MAX) cap = UINT32_MAX;
     PaTextArena* b = realloc(a, sizeof(*b) + cap);
     if (!b) return NULL;
-    if (!used) *b = (PaTextArena){0};
+    if (!a) *b = (PaTextArena){0};
     b->capacity = cap;
     return b;
+}
+
+PaTextArena* pa_text_reserve(PaTextArena* a, size_t extra) {
+    if (!a && spare_text && extra <= spare_text->capacity) {
+        a = spare_text;
+        spare_text = NULL;
+        return a;
+    }
+    size_t used = a ? a->used : 0;
+    if (extra > UINT32_MAX - used) return NULL;
+    if (a && used + extra <= a->capacity) return a;
+    return text_grow(a, used + extra);
 }
 
 static inline void split_add(PyAdamasList* out, const char* bytes, int64_t n, int packed) {
@@ -1945,6 +1976,64 @@ static int64_t sm_split_to(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, i
 int64_t pa_strvec_split(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
     (void)a2;
     return sm_split_to(s, op, a0, a1, pa_strvec_enabled);
+}
+
+/* A span is length-delimited, not a C string. Preflight the complete
+   split before publishing any offsets. A failed proof keeps the copying
+   tokenizer, including its exceptions and arbitrary-width fields. */
+static PyAdamasList* split_spans(PyAdamasStr* src, int64_t op, PyAdamasStr* sep, int64_t limit) {
+    if (!pa_text_span_on || src->len < 256 || src->len > UINT32_MAX ||
+        (op == 9 && (!sep || !sep->len)) || pa_rc_atomic_enabled) return NULL;
+    PyAdamasRc* h = (PyAdamasRc*)src - 1;
+    if (h->rc != PYADAMAS_RC_IMMORTAL && (pa_str_is_view(h) ||
+        !(h->marked & (PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_LEAF)))) return NULL;
+    PyAdamasList* out = NULL;
+    int64_t count = 0;
+    for (int pass=0; pass<2; ++pass) {
+        int64_t start = 0, fields = 0, retained = 0;
+        while (start <= src->len) {
+            int64_t end;
+            if (op == 8) {
+                while (start < src->len && sm_is_space(src->data[start])) ++start;
+                if (start == src->len) break;
+                end = start;
+                while (end < src->len && !sm_is_space(src->data[end])) ++end;
+            } else {
+                end = limit < 0 || fields < limit ? pa_find_bytes(src->data, src->len, sep->data, sep->len, start) : -1;
+                if (end < 0) end = src->len;
+            }
+            int64_t n = end-start;
+            if (!pass) {
+                if (n > INT16_MAX) return NULL;
+                retained += n;
+            } else {
+                int64_t pub = src->pub == src->len ? n : str_count_cp(src->data+start, n);
+                out->data[fields] = pa_text_word((size_t)start, n, pub);
+            }
+            ++fields;
+            if (end == src->len) break;
+            start = end + (op == 8 ? 1 : sep->len);
+        }
+        if (!pass) {
+            if (fields < 16 || 2*(retained + 8*fields) < src->len) return NULL;
+            if (h->rc != PYADAMAS_RC_IMMORTAL && h->size > 2*(retained + 8*fields + 32)) return NULL;
+            count = fields;
+            pa_rc_inc(src);
+            out = pa_list_new(count, 1);
+            PaTextArena* a = calloc(1, sizeof(*a));
+            if (!a) panic_c("out of memory");
+            a->owner = src;
+            out->heap_bits = (uint64_t*)a;
+            out->elem_kind = PA_STRVEC_KIND;
+        }
+    }
+    out->len = count;
+    return out;
+}
+
+int64_t pa_strvec_split_read(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
+    PyAdamasList* spans = split_spans(s, op, (PyAdamasStr*)(uintptr_t)a0, a1);
+    return spans ? (int64_t)(uintptr_t)spans : pa_strvec_split(s, op, a0, a1, a2);
 }
 
 static PyAdamasStr* sm_join_packed(PyAdamasStr* sep, PyAdamasList* parts) {

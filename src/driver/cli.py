@@ -1123,6 +1123,7 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
 
 def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
     (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links, ctx.identity)
+    m.legacy_canonical = ctx.legacy_canonical
     pc_select_transfer(ctx, m.facts)
     if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0:
         m.lazy_bodies = 1

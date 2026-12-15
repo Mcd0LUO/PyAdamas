@@ -247,7 +247,9 @@ POST_SPLIT_EDITS = {
               "R108: 模块身份、输出计划与发射游标隔离",
               "25947fb5f8f54ea9",
               "R109: 优化遍工作区与模块统计隔离",
-              "023babfd0c4ade47"),
+              "023babfd0c4ade47",
+              "R121: 普通输出语义与规范化兼容驱动",
+              "274af5e9ea44482c"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -632,7 +634,9 @@ POST_SPLIT_EDITS = {
               "R110: 闭合接收者类型和连续乘加区间快路径",
               "8176c0a8d1b5d8c8",
               "R114: 受限前向类型、循环读布局与整数值复用",
-              "d81d2b73a9ed42fd"),
+              "d81d2b73a9ed42fd",
+              "R121: 打印实参先求值、保活与星号快照",
+              "06deb56d70ff4f27"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -948,7 +952,9 @@ POST_SPLIT_EDITS = {
               "R119: 对不逃逸的字符串列表证明值读取边界并选择连续存储",
               "4d974aa71578c486",
               "R120: 私有文本容器、受限读摘要与十进制拼接的单次分配",
-              "c307c712023d9bc9"),
+              "c307c712023d9bc9",
+              "R121: 只读跨度、跨函数标量上下文与借用物化",
+              "6ae52a28e10e53da"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

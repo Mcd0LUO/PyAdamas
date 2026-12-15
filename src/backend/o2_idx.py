@@ -232,18 +232,18 @@ def strvec_private(m: Module, f: Func, slot: int, defs: list[int], succ: list[li
                     if code == 10 or code == 44:
                         joined = 1
                         continue
-                if op.op == "call.direct" and op.func >= 0 and op.func < len(m.funcs) and len(op.uses) == 1:
-                    target: Func = m.funcs[op.func]
-                    if target.strvec_reader == 1 and target.idx == op.func:
-                        useful = 1
-                        continue
+                if op.op == "call.direct" and strvec_read_call(m, op, u) == 1:
+                    useful = 1
+                    continue
                 if op.uses[0] != u:
                     return
                 if op.op == "len" or (op.op == "call.rt" and (op.rt == "pa_rc_dec" or op.rt == "pa_rc_inc" or op.rt == "pa_rc_temp")):
                     continue
                 if op.op == "index.get" or op.op == "index.get.unchecked":
                     useful = 1
-                    if len(op.uses) != 2 or f.vtypes[op.uses[1]] != "int" or strvec_read_ok(f, base, op.dst, b, i, succ) == 0:
+                    if len(op.uses) != 2 or f.vtypes[op.uses[1]] != "int":
+                        return
+                    if strvec_read_ok(f, base, op.dst, b, i, succ) == 0 and strvec_pinned(f, op.dst, b, i) == 0:
                         return
                 elif op.op == "index.set" or op.op == "index.set.unchecked":
                     if len(op.uses) != 3 or f.vtypes[op.uses[1]] != "int" or f.vtypes[op.uses[2]] != "str":
@@ -264,9 +264,11 @@ def strvec_private(m: Module, f: Func, slot: int, defs: list[int], succ: list[li
                 edits.append(op)
         b += 1
     if incoming == 1:
-        if writes != 0 or len(f.params) != 1:
+        if writes != 0:
             return
-        f.strvec_reader = 1
+        f.strvec_reader = strvec_reader_arg(f, slot)
+        if f.strvec_reader == 0:
+            return
     elif writes == 0 and len(splits) == 0:
         return
     elif joined == 1 and useful == 0 and len(splits) == 0:
@@ -274,10 +276,10 @@ def strvec_private(m: Module, f: Func, slot: int, defs: list[int], succ: list[li
         # existing inline append and flat-character join without a call.
         return
     for split in splits:
-        split.rt = "pa_strvec_split"
+        split.rt = "pa_strvec_split_read" if writes == 0 else "pa_strvec_split"
     for edit in edits:
         if edit.op == "index.get" or edit.op == "index.get.unchecked":
-            edit.rt = "pa_strvec_get"
+            edit.rt = "pa_strvec_get" if f.use_count[edit.dst] == 1 else "pa_strvec_snapshot"
         elif edit.op == "call.rt":
             edit.rt = "pa_strvec_append"
         else:

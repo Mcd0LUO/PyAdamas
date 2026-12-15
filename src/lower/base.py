@@ -894,6 +894,7 @@ class IrFn:
 class IrMod:
     def __init__(self, srcpath: str, identity: ModuleIdentity) -> None:
         self.identity: ModuleIdentity = identity
+        self.legacy_canonical: int = 0
         self.facts: LoweringFacts = LoweringFacts()
         self.mixed_globals: list[str] = []
         self.globals_n: list[str] = []

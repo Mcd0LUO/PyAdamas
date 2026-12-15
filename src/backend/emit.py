@@ -283,7 +283,7 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_list_set_len", "pa_dict_clear",
                         "pa_str_concat_i64",
                         "pa_list_set", "pa_strvec_get", "pa_strvec_set", "pa_strvec_append",
-                        "pa_strvec_split",
+                        "pa_strvec_split", "pa_strvec_split_read", "pa_strvec_snapshot",
                         "pa_strmap_set", "pa_strmap_get", "pa_strmap_get_or",
                         "pa_strmap_contains", "pa_strmap_bump",
                         # R37 G11：dict 数据面（普通 ABI 调用）。

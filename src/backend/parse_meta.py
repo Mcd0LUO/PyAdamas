@@ -159,7 +159,7 @@ class Func:
         self.irname: str = irname
         self.ret: str = ret
         self.params: list[Param] = params
-        self.strvec_reader: int = 0
+        self.strvec_reader: int = 0  # proven read-only formal position + 1; zero means unknown
         self.slot_ty: list[str] = slot_ty
         self.n_named: int = len(slot_ty)
         self.blocks: list[Block] = blocks

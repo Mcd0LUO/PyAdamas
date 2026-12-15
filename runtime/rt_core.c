@@ -1274,6 +1274,12 @@ void pa_str_fast_mode_init(void) {
     str_views_on = compact && (!views || strcmp(views,"0"));
     const char* packed = getenv("PYADAMAS_STR_VECTOR");
     pa_strvec_enabled = compact && pa_str_sso_fast && (!packed || strcmp(packed,"0"));
+    const char* spans = getenv("PYADAMAS_TEXT_SPAN");
+    const char* region = getenv("PYADAMAS_TEXT_REGION");
+    const char* reuse = getenv("PYADAMAS_DICT_REUSE");
+    pa_text_span_on = pa_strvec_enabled && (!spans || strcmp(spans,"0"));
+    pa_region_on = pa_strvec_enabled && (!region || strcmp(region,"0"));
+    pa_probe_reuse_on = pa_strvec_enabled && (!reuse || strcmp(reuse,"0"));
 #endif
 }
 
@@ -4766,6 +4772,8 @@ void gc_scan_object(PyAdamasRc* h) {
             // 2/3 是推不出来的元素，保守查集合表标记。
             if (gc_untracked_leaves) {
                 if (l->elem_kind == PA_STRVEC_KIND) {
+                    PaTextArena* a = (PaTextArena*)l->heap_bits;
+                    if (a->owner) { gc_mark_direct((uintptr_t)a->owner); break; }
                     for (int64_t i = 0; i < l->len; ++i)
                         if (l->data[i] > 0) gc_mark_direct((uintptr_t)l->data[i]);
                 } else if (l->elem_kind == 1)
@@ -5834,6 +5842,7 @@ void pa_gc_shutdown(void) {
         str_pool_count[i] = 0;
     }
     str_slab_shutdown();
+    pa_text_shutdown();
     str_sso_budget = STR_POOL_MAX_SMALL;
     pa_gen_release_report();
     while (list_pool) {

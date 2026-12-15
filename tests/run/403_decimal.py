@@ -660,33 +660,33 @@ _case_9()
 # '123,456,789,012,345,678,901,234,567,890'
 # '123,456,789,012,345,678,901,234,567,890.1230'
 # '-1,234.5' '-1,234.5' '-123,450.0%'
-# 'd' 'd' VE
-# 's' 's' VE
-# 'x' 'x' VE
-# 'X' 'X' VE
-# 'o' 'o' VE
-# 'b' 'b' VE
-# 'c' 'c' VE
-# 'abc' 'abc' VE
-# '1.2.3' '1.2.3' VE
-# '.' '.' VE
-# 'e5' 'e5' VE
-# '10.2z' '10.2z' VE
-# '*<05' '*<05' VE
-# '<05' '<05' VE
-# '*<0' '*<0' VE
-# '^0.0f' '^0.0f' VE
-# '+-5' '+-5' VE
-# '0,,' '0,,' VE
-# ',,' ',,' VE
-# '5 5' '5 5' VE
-# '%10.2f' '%10.2f' VE
-# '.2x' '.2x' VE
-# 'z z' 'z z' VE
-# '#z#' '#z#' VE
-# '1e2' '1e2' VE
-# '  ' '  ' VE
-# '\t' '\t' VE
+# 'd' VE
+# 's' VE
+# 'x' VE
+# 'X' VE
+# 'o' VE
+# 'b' VE
+# 'c' VE
+# 'abc' VE
+# '1.2.3' VE
+# '.' VE
+# 'e5' VE
+# '10.2z' VE
+# '*<05' VE
+# '<05' VE
+# '*<0' VE
+# '^0.0f' VE
+# '+-5' VE
+# '0,,' VE
+# ',,' VE
+# '5 5' VE
+# '%10.2f' VE
+# '.2x' VE
+# 'z z' VE
+# '#z#' VE
+# '1e2' VE
+# '  ' VE
+# '\t' VE
 # '' '1234.5678'
 # '#' '1234.5678'
 # 'z' '1234.5678'
@@ -699,39 +699,39 @@ _case_9()
 # '-' '1234.5678'
 # '+' '+1234.5678'
 # 'z#0,.0f' '1,235.'
-# 'n' 'n' n rejected
-# '.2n' '.2n' n rejected
-# ',n' ',n' n rejected
-# '10n' '10n' n rejected
-# nan nan VE
-# NaN NaN VE
-# -nan -nan VE
-# sNaN sNaN VE
-# inf inf VE
-# Inf Inf VE
-# Infinity Infinity VE
-# -Inf -Inf VE
-# infinity infinity VE
-# nan(1) nan(1) VE
-# nan float nan/inf VE
-# inf float nan/inf VE
-# -inf float nan/inf VE
-# bad '' bad '' VE
-# bad 'abc' bad 'abc' VE
-# bad '1.2.3' bad '1.2.3' VE
-# bad '1e' bad '1e' VE
-# bad '--1' bad '--1' VE
-# bad '.' bad '.' VE
-# bad '1e+' bad '1e+' VE
-# bad '0x10' bad '0x10' VE
-# bad '1e 2' bad '1e 2' VE
-# bad '1..2' bad '1..2' VE
-# bad ' 1' bad ' 1' VE
-# bad '1 ' bad '1 ' VE
-# bad '1_0' bad '1_0' VE
-# bad '1.5d' bad '1.5d' VE
-# bad 'True' bad 'True' VE
-# bad 'None' bad 'None' VE
+# 'n' n rejected
+# '.2n' n rejected
+# ',n' n rejected
+# '10n' n rejected
+# nan VE
+# NaN VE
+# -nan VE
+# sNaN VE
+# inf VE
+# Inf VE
+# Infinity VE
+# -Inf VE
+# infinity VE
+# nan(1) VE
+# float nan/inf VE
+# float nan/inf VE
+# float nan/inf VE
+# bad '' VE
+# bad 'abc' VE
+# bad '1.2.3' VE
+# bad '1e' VE
+# bad '--1' VE
+# bad '.' VE
+# bad '1e+' VE
+# bad '0x10' VE
+# bad '1e 2' VE
+# bad '1..2' VE
+# bad ' 1' VE
+# bad '1 ' VE
+# bad '1_0' VE
+# bad '1.5d' VE
+# bad 'True' VE
+# bad 'None' VE
 # 1 0 True
 # 0
 # unknown nan VE

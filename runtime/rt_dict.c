@@ -470,14 +470,23 @@ void dict_note_heap(PyAdamasDict* d, int64_t key, int64_t val) {
     if (d->val_own == 2 && pa_unknown_is_heap(val)) d->saw_heap = 1;
 }
 
+/* Private insert-only maps do not expose ordered iteration or deletion.
+   The index still stores entry numbers; the payload needs no prev/next. */
+typedef struct { int64_t hash, key, val; } DenseEntry;
+_Static_assert(sizeof(DenseEntry) == 24, "dense string map layout");
+
+static inline DenseEntry* map_rows(PyAdamasDict* d) {
+    return (DenseEntry*)d->entries;
+}
+
 void dict_destroy(void* p) {
     PyAdamasDict* d = (PyAdamasDict*)p;
     if (d->packed_keys) {
         for (int32_t j=0; j<d->nent; ++j)
-            if (d->entries[j].key > 0) pa_rc_dec((void*)(uintptr_t)d->entries[j].key);
+            if (map_rows(d)[j].key > 0) pa_rc_dec((void*)(uintptr_t)map_rows(d)[j].key);
         /* Promoted tables have more than 64 entries on growth. Do not
            hand the arena to the ordinary order-buffer cache. */
-        free(d->order);
+        pa_text_release((PaTextArena*)d->order);
         d->order = NULL;
         d->packed_keys = 0;
         d->cap = 0;
@@ -965,6 +974,14 @@ static inline int map_promote(PyAdamasDict* d) {
         d->key_kind != 1 || d->key_own != 1 || d->val_own != 0 || d->default_factory ||
         d->hash_slot != -1 || d->eq_slot != -1 || pa_rc_atomic_enabled ||
         !(((PyAdamasRc*)d - 1)->marked & PYADAMAS_RC_LEAF)) return 0;
+    DenseEntry* rows = malloc((size_t)d->cap * sizeof(*rows));
+    if (!rows) return 0;
+    for (int32_t j=0; j<d->nent; ++j) {
+        PyAdamasDictEntry* e = d->entries+j;
+        rows[j] = (DenseEntry){e->hash, e->key, e->val};
+    }
+    free(d->entries);
+    d->entries = (PyAdamasDictEntry*)rows;
     free(d->order);
     d->order = NULL;
     d->packed_keys = 1;
@@ -974,7 +991,20 @@ static inline int map_promote(PyAdamasDict* d) {
 
 /* Return the matching entry or the complement of the first vacant slot.
    No tombstones: deletion, iteration and escape disqualify the whole plan. */
+static inline int map_equal(PyAdamasDict* d, int64_t i, PyAdamasStr* key, int64_t h) {
+    DenseEntry* entry = map_rows(d)+i;
+    if (entry->hash != h) return 0;
+    PyAdamasStr tmp;
+    PyAdamasStr* s = pa_text_read((PaTextArena*)d->order, entry->key, &tmp);
+    return s == key || (s->len == key->len && strdict_eq_len(s,key));
+}
+
 static inline int64_t map_probe(PyAdamasDict* d, PyAdamasStr* key, int64_t h) {
+    /* Cache the ordinal, not an address. Inserts never move ordinals.
+       Compare content even on a cache hit: recycled pointers and collisions
+       cannot be distinguished by address or hash alone. */
+    int32_t previous = d->ord_len;
+    if (previous >= 0 && map_equal(d, previous, key, h)) return previous;
     int64_t mask = d->icap-1;
     int64_t i = h & mask;
     for (;;) {
@@ -982,28 +1012,36 @@ static inline int64_t map_probe(PyAdamasDict* d, PyAdamasStr* key, int64_t h) {
         if (!slot) return ~i;
         if (dict_idx_tag_eq(slot, h)) {
             int64_t e = dict_idx_entry(slot);
-            PyAdamasDictEntry* entry = d->entries+e;
-            if (entry->hash == h) {
-                PyAdamasStr tmp;
-                PyAdamasStr* other = pa_text_read((PaTextArena*)d->order, entry->key, &tmp);
-                if (other == key || (other->len == key->len && strdict_eq_len(other,key))) return e;
+            if (e != previous && map_equal(d, e, key, h)) {
+                if (pa_probe_reuse_on) d->ord_len = (int32_t)e;
+                return e;
             }
         }
         i = (i+1) & mask;
     }
 }
 
-static void map_insert(PyAdamasDict* d, PyAdamasStr* key, int64_t val, int64_t h, int64_t slot) {
-    if ((d->len+1)*3 >= d->icap*2) {
-        dict_reindex(d, (int64_t)d->icap*2);
-        slot = dict_place_slot(d,h);
+static __attribute__((noinline,cold)) int64_t map_expand(PyAdamasDict* d, int64_t h) {
+    int32_t* slots = calloc((size_t)d->icap*2, sizeof(*slots));
+    if (!slots) panic_c("out of memory");
+    free(d->index);
+    d->index = slots;
+    d->icap *= 2;
+    for (int32_t j=0; j<d->nent; ++j) {
+        int64_t hash = map_rows(d)[j].hash;
+        slots[dict_place_slot(d,hash)] = dict_idx_make(hash,j);
     }
+    return dict_place_slot(d,h);
+}
+
+static void map_insert(PyAdamasDict* d, PyAdamasStr* key, int64_t val, int64_t h, int64_t slot) {
+    if ((d->len+1)*3 >= d->icap*2) slot = map_expand(d,h);
     if (d->nent == d->cap) {
         int64_t n = (int64_t)d->cap*2;
         if (n > DICT_IDX_MASK-1) panic_c("dict too large");
-        PyAdamasDictEntry* next = realloc(d->entries, sizeof(*next)*(size_t)n);
+        DenseEntry* next = realloc(d->entries, sizeof(*next)*(size_t)n);
         if (!next) panic_c("out of memory");
-        d->entries = next;
+        d->entries = (PyAdamasDictEntry*)next;
         d->cap = (int32_t)n;
     }
     int64_t word = (int64_t)(uintptr_t)key;
@@ -1016,9 +1054,8 @@ static void map_insert(PyAdamasDict* d, PyAdamasStr* key, int64_t val, int64_t h
         }
     }
     int32_t j = d->nent++;
-    d->entries[j] = (PyAdamasDictEntry){h,word,val,d->tail,-1};
-    d->entries[d->tail].next = j;
-    d->tail = j;
+    map_rows(d)[j] = (DenseEntry){h,word,val};
+    if (pa_probe_reuse_on) d->ord_len = j;
     d->len++;
     d->version++;
     d->index[slot] = dict_idx_make(h,j);
@@ -1030,7 +1067,7 @@ void pa_strmap_set(PyAdamasDict* d, int64_t k, int64_t v) {
     int64_t h = dict_str_hash(key);
     int64_t i = map_probe(d,key,h);
     if (i < 0) map_insert(d,key,v,h,~i);
-    else { d->entries[i].val = v; pa_rc_dec(key); }
+    else { map_rows(d)[i].val = v; pa_rc_dec(key); }
 }
 
 void pa_strmap_bump(PyAdamasDict* d, int64_t k, int64_t fallback, int64_t delta) {
@@ -1041,7 +1078,7 @@ void pa_strmap_bump(PyAdamasDict* d, int64_t k, int64_t fallback, int64_t delta)
     if (i < 0) {
         pa_rc_inc(key);
         map_insert(d,key,(int64_t)((uint64_t)fallback+(uint64_t)delta),h,~i);
-    } else d->entries[i].val = (int64_t)((uint64_t)d->entries[i].val+(uint64_t)delta);
+    } else map_rows(d)[i].val = (int64_t)((uint64_t)map_rows(d)[i].val+(uint64_t)delta);
 }
 
 static inline int64_t map_find(PyAdamasDict* d, int64_t k) {
@@ -1053,13 +1090,13 @@ int64_t pa_strmap_get(PyAdamasDict* d, int64_t k) {
     if (!d->packed_keys) return pa_dict_get_str(d,k);
     int64_t i = map_find(d,k);
     if (i < 0) pa_raise_c("KeyError", "key not found");
-    return d->entries[i].val;
+    return map_rows(d)[i].val;
 }
 
 int64_t pa_strmap_get_or(PyAdamasDict* d, int64_t k, int64_t fallback) {
     if (!d->packed_keys) return pa_dict_get_or_str(d,k,fallback);
     int64_t i = map_find(d,k);
-    return i < 0 ? fallback : d->entries[i].val;
+    return i < 0 ? fallback : map_rows(d)[i].val;
 }
 
 int64_t pa_strmap_contains(PyAdamasDict* d, int64_t k) {

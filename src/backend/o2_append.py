@@ -7,6 +7,55 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
+# Publish one proven borrowed formal plus scalar context. A second heap
+# parameter could alias the owner, so no summary is published in that case.
+def strvec_reader_arg(f: Func, slot: int) -> int:
+    pos: int = 0
+    result: int = 0
+    for p in f.params:
+        pos += 1
+        if p.slot == slot and p.ty == "list[str]":
+            result = pos
+        elif p.ty != "int" and p.ty != "bool" and p.ty != "float":
+            return 0
+    return result
+
+def strvec_read_call(m: Module, op: Inst, value: int) -> int:
+    if op.func < 0 or op.func >= len(m.funcs):
+        return 0
+    callee: Func = m.funcs[op.func]
+    pos: int = callee.strvec_reader - 1
+    if pos < 0 or callee.idx != op.func or len(op.uses) != len(callee.params):
+        return 0
+    if op.uses[pos] != value:
+        return 0
+    i: int = 0
+    for u in op.uses:
+        if i != pos and u == value:
+            return 0
+        i += 1
+    return 1
+
+# A later argument may read the same collection. A pinned load must be a
+# real object; the list scratch descriptor may only serve an immediate read.
+def strvec_pinned(f: Func, value: int, b: int, i: int) -> int:
+    if value < 0 or f.def_count[value] != 1 or f.use_count[value] != 3 or f.vtypes[value] != "str":
+        return 0
+    code: list[Inst] = f.blocks[b].insts
+    if i+1 >= len(code):
+        return 0
+    a: Inst = code[i]
+    t: Inst = code[i+1]
+    if a.op != "call.rt" or a.rt != "pa_rc_inc" or t.op != "call.rt" or t.rt != "pa_rc_temp":
+        return 0
+    if a.uses[0] != value or t.uses[0] != value:
+        return 0
+    for bb in f.blocks:
+        for op in bb.insts:
+            if op.op == "call.rt" and op.rt == "pa_print_str" and op.uses[0] == value:
+                return 1
+    return 0
+
 # Fold an owned decimal temporary into its immediate concatenation. This
 # runs before register allocation: the integer must stay live to the call.
 def text_decimal_pairs(f: Func, nv: int) -> None:

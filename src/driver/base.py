@@ -611,6 +611,7 @@ class ModuleContext:
     def __init__(self, build: BuildContext, name: str) -> None:
         self.build: BuildContext = build
         self.identity: ModuleIdentity = ModuleIdentity(name)
+        self.legacy_canonical: int = 0
         self.language_gaps: int = 0
         self.transfer: int = PC_TEXT
         self.optimized: list[IRModule] = []

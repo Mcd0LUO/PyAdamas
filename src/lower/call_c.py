@@ -572,6 +572,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             au0: int = gen_expr(m, f, env, argsl[0])
             rl0: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [au0])
             rc_temp_push_borrowed(m, f, rl0)
+            # Iteration may borrow the original list. The list constructor
+            # must create an independent shallow copy, even for unknown x.
+            if m.legacy_canonical == 0:
+                fresh: int = e_call_rt(m, f, "pa_list_copy", "list[unknown]", [rl0])
+                rc_temp_push_borrowed(m, f, fresh)
+                return fresh
             return rl0
         if atl == IR_STR:
             avl: int = gen_expr(m, f, env, argsl[0])

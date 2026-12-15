@@ -1726,11 +1726,18 @@ extern int pa_strvec_enabled;
    tag:1, code points:15, bytes:16, offset:32. A nonnegative word owns a
    normal reference. Borrowed descriptors never leave a proven read. */
 typedef struct {
+    PyAdamasStr* owner; /* read-only spans retain one immutable source; no trailing NUL guarantee */
     size_t used, live, capacity;
     PyAdamasStr borrowed;
     char bytes[];
 } PaTextArena;
 PaTextArena* pa_text_reserve(PaTextArena* a, size_t extra);
+void pa_text_release(PaTextArena* a);
+void pa_text_shutdown(void);
+extern int pa_text_span_on, pa_region_on, pa_probe_reuse_on;
+static inline int64_t pa_text_word(size_t off, int64_t n, int64_t pub) {
+    return (int64_t)((UINT64_C(1)<<63) | ((uint64_t)pub<<48) | ((uint64_t)n<<32) | off);
+}
 static inline int pa_text_fits(int64_t len, int64_t pub) {
     return (uint64_t)len <= UINT16_MAX && (uint64_t)pub <= INT16_MAX;
 }
@@ -1746,7 +1753,7 @@ static inline size_t pa_text_size(int64_t word) {
 static inline int64_t pa_text_store(PaTextArena* a, size_t off, const char* bytes, int64_t n, int64_t pub) {
     if (n) memcpy(a->bytes + off, bytes, (size_t)n);
     a->bytes[off+n] = 0;
-    return (int64_t)((UINT64_C(1)<<63) | ((uint64_t)pub<<48) | ((uint64_t)n<<32) | off);
+    return pa_text_word(off, n, pub);
 }
 static inline int64_t pa_text_push(PaTextArena* a, const char* bytes, int64_t n, int64_t pub) {
     size_t off = a->used;
@@ -1758,7 +1765,7 @@ static inline PyAdamasStr* pa_text_read(const PaTextArena* a, int64_t word, PyAd
     if (word >= 0) return (PyAdamasStr*)(uintptr_t)word;
     *scratch = (PyAdamasStr){.pub=((uint64_t)word>>48)&INT16_MAX,
                            .len=(uint16_t)((uint64_t)word>>32),
-                           .data=a->bytes+(uint32_t)word};
+                           .data=(a->owner ? a->owner->data : a->bytes)+(uint32_t)word};
     return scratch;
 }
 void pa_strvec_push_span(PyAdamasList* l, const char* bytes, int64_t n);

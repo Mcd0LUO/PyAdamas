@@ -952,7 +952,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     if tty == IR_STR:
         # R56 covmod：str += str / str *= int（stage0 stmt_assign.cpp 显式分派）。
-        # 不可变，非原地；结果按「非 fresh」处理（rc_inc 后写回目标）。
+        # concat/repeat return one owned reference. Move it to the destination.
         if op != "+=" and op != "*=":
             unsup("augassign on str: " + op)
         if tg.kind != "LEAF":
@@ -992,7 +992,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 v1: int = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a1, b1])
             else:
                 v1 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a1, b1])
-            rc_inc(m, f, v1)
+            if m.legacy_canonical == 1:
+                rc_inc(m, f, v1)
             old1: int = e_load_slot(m, f, sl, IR_STR)
             e_store_slot(m, f, sl, v1)
             rc_dec(m, f, old1)
@@ -1007,7 +1008,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             v0: int = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a, b])
         else:
             v0 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a, b])
-        rc_inc(m, f, v0)
+        if m.legacy_canonical == 1:
+            rc_inc(m, f, v0)
         old: int = e_load_global(m, f, gi, IR_STR)
         e_store_global_raw(m, f, gi, v0)
         rc_dec(m, f, old)
@@ -1030,6 +1032,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     vb0 = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ab0, bb0])
                 else:
                     vb0 = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab0, bb0])
+                if m.legacy_canonical == 0:
+                    rc_temp_push(m, f, vb0)
                 gen_assign_to(m, f, env, tg, vb0, "bytes")
                 return
             unsup("bytes augassign on non-name target")
@@ -1048,7 +1052,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 vb: int = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ab, bb])
             else:
                 vb = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab, bb])
-            rc_inc(m, f, vb)
+            if m.legacy_canonical == 1:
+                rc_inc(m, f, vb)
             oldb: int = e_load_slot(m, f, slb, "bytes")
             e_store_slot(m, f, slb, vb)
             rc_dec(m, f, oldb)
@@ -1063,7 +1068,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vg: int = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ag, bg])
         else:
             vg = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ag, bg])
-        rc_inc(m, f, vg)
+        if m.legacy_canonical == 1:
+            rc_inc(m, f, vg)
         oldg: int = e_load_global(m, f, gib, "bytes")
         e_store_global_raw(m, f, gib, vg)
         rc_dec(m, f, oldg)

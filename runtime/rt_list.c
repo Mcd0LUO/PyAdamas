@@ -286,7 +286,7 @@ static PaTextArena* strvec_space(PyAdamasList* l, size_t need) {
             pa_text_read(a, v, &tmp);
             l->data[j] = pa_text_push(b, tmp.data, tmp.len, tmp.pub);
         }
-        free(a);
+        pa_text_release(a);
     } else {
         b = pa_text_reserve(a, need);
         if (!b) return NULL;
@@ -339,7 +339,7 @@ void pa_strvec_set(PyAdamasList* l, int64_t i, int64_t value) {
         PaTextArena* a = (PaTextArena*)l->heap_bits;
         a->live -= pa_text_size(old);
         if (!a->live) {
-            free(a);
+            pa_text_release(a);
             l->heap_bits = NULL;
             l->elem_kind = 1;
         }
@@ -369,6 +369,15 @@ PyAdamasStr* pa_strvec_get(PyAdamasList* l, int64_t i) {
     return pa_text_read(a, word, &a->borrowed);
 }
 
+PyAdamasStr* pa_strvec_snapshot(PyAdamasList* l, int64_t i) {
+    PyAdamasStr* s = pa_strvec_get(l, i);
+    if (l->elem_kind == PA_STRVEC_KIND && s == &((PaTextArena*)l->heap_bits)->borrowed) {
+        s = str_new(s->data, s->len);
+        pa_rc_temp(s);
+    }
+    return s;
+}
+
 /* Split supplies borrowed, possibly unterminated bytes. Copy straight into
    the private arena; no temporary string and no pointer into the source. */
 void pa_strvec_push_span(PyAdamasList* l, const char* bytes, int64_t n) {
@@ -389,9 +398,17 @@ void pa_strvec_push_span(PyAdamasList* l, const char* bytes, int64_t n) {
 void list_destroy(void* p) {
     PyAdamasList* l = (PyAdamasList*)p;
     if (l->elem_kind == PA_STRVEC_KIND) {
-        for (int64_t i=0; i<l->len; ++i)
-            if (l->data[i] > 0) pa_rc_dec((void*)(uintptr_t)l->data[i]);
-        free(l->heap_bits);
+        PaTextArena* a = (PaTextArena*)l->heap_bits;
+        if (a->owner) pa_rc_dec(a->owner);
+        else {
+            for (int64_t i=0; i<l->len; ) {
+                while (i<l->len && l->data[i]<=0) ++i;
+                int64_t first = i;
+                while (i<l->len && l->data[i]>0) ++i;
+                if (i>first) pa_rc_dec_heap_batch(l->data+first, i-first);
+            }
+        }
+        pa_text_release(a);
         if (l->data != list_inline_at(l)) list_buf_put(l->data, l->cap);
         return;
     }
@@ -427,6 +444,8 @@ void list_destroy(void* p) {
 void list_gc_release(void* p) {
     PyAdamasList* l = (PyAdamasList*)p;
     if (l->elem_kind == PA_STRVEC_KIND) {
+        PaTextArena* a = (PaTextArena*)l->heap_bits;
+        if (a->owner) { pa_gc_unref_child(a->owner); return; }
         for (int64_t i=0; i<l->len; ++i)
             if (l->data[i] > 0) pa_gc_unref_child((void*)(uintptr_t)l->data[i]);
         return;
