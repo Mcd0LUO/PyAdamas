@@ -226,6 +226,8 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             else:
                 val: int = gen_expr(m, f, env, arg)
                 ty: str = expr_type(m, env, arg)
+                if ty_is_list_ty(ty) == 1 and ty_is_tuple_ty(fn_vty(f, val)) == 1:
+                    ty = fn_vty(f, val)
                 if len(args) > 1 or len(kw_file) + len(kw_sep) + len(kw_end) + len(kw_flush) > 0:
                     print_pin(m, f, val, ty)
                 values.append(val)

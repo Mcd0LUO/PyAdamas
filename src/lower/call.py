@@ -40,7 +40,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         unsup("property getter used as a call")
     if is_class_factory_method(CLASSES[own_c].method_defs[own_j]) == 1:
         return call_class_method(m, f, env, n, fn0.kids[0], ci, mi)
-    if meth_simple(CLASSES[own_c].method_meta[own_j]) == 0:
+    if meth_simple(CLASSES[own_c].method_meta[own_j]) == 0 or needs_binding(m, n) == 1:
         return meth_call_abi(m, f, env, n, fn0, ci, mi)
     if call_has_keywords(n) == 1:
         unsup("class method keyword argument")

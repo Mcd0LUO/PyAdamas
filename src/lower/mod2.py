@@ -964,6 +964,7 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     # R57：推断收尾 fail-closed（仍缺注解/类型面不支持的函数在此拒绝）。
     infer_validate(m)
     env: Env = setup_globals(m, body)
+    reserve_defaults(m, body)
     # R89：装饰器重绑定值类型（变参包装 func(*T) -> R 的调用点打包依据）。
     # 必须在任何函数体降级之前登记；所有函数签名/全局类型此时已定稿。
     decor_rebound_ty_scan(m, env, body)

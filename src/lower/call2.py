@@ -449,8 +449,8 @@ def fn_fty(m: IrMod, fi: int) -> str:
     # contextmanager_func_type：*args unknown -> _GeneratorContextManager）。
     if cm_func_has(fi) == 1:
         return cm_wrap_ty()
-    ps: list[str] = m.fn_params[fi - 1]
     meta: list[int] = fn_meta(m, fi)
+    ps: list[str] = meth_abi_order(m.fn_params[fi - 1], meta)
     npos: int = meta[0]
     nkw: int = meta[1]
     hv: int = meta[2]
@@ -640,9 +640,9 @@ def call_emit_default(m: IrMod, f: IrFn, env: Env, n: Node, pname: str, want: st
 def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                   cnm: str, spawn: int, force_ind: int = 0) -> int:
     # stage0 bind_args：callee 先求值，再位置实参、关键字实参、默认值、coerce。
-    want: list[str] = m.fn_params[fi - 1]
-    pn: list[str] = fn_pnames_of(m, fi)
     meta: list[int] = fn_meta(m, fi)
+    want: list[str] = meth_abi_order(m.fn_params[fi - 1], meta)
+    pn: list[str] = meth_abi_order(fn_pnames_of(m, fi), meta)
     npos: int = meta[0]
     nkw: int = meta[1]
     hv: int = meta[2]
@@ -683,8 +683,10 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         else:
             kwty = "unknown"
         kown = own_kind_of(kwty)
-    args: list[Node] = maybe_grp(n, "args:")
+    args: list[Node] = positional_segments(m, env, n)
     np_sk: int = meth_nposonly(m.fn_nodes[fi - 1], 0)
+    if invalid_static_call(m, f, env, n, pn, meta, np_sk) == 1:
+        return zero_value(m, f, m.fn_call_rets[fi - 1])
     pos_i: int = 0
     i = 0
     while i < len(args):
@@ -720,7 +722,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                     jj += 1
                 i += 1
                 continue
-            if hv == 0 and m.legacy_canonical == 0 and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1 or stt == "unknown"):
+            if (hv == 0 or (i + 1 == len(args) and pos_i < npos)) and m.legacy_canonical == 0 and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1 or stt == "unknown"):
                 pos_i = fixed_star(m, f, env, n, args, i, pos_i, npos, pn, stt, pending, bty)
                 i += 1
                 continue
@@ -810,24 +812,17 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         e_call_rt_void(m, f, "pa_list_append", [vlist, av, harg])
         pos_i += 1
         i += 1
-    # 关键字实参：按名字绑到 pos/kwonly，未知名进 **kwargs。
+    kwd = keyword_pack(m, f, env, n, kdty)
+    packed: int = kwd
     i = 0
-    while i < len(n.groups):
+    while packed < 0 and i < len(n.groups):
         g: Group = n.groups[i]
         lab: str = g.label
         if lab[0:8] != "keyword " or lab == "args:":
             i += 1
             continue
         if lab == "keyword **:":
-            if hk == 0 or nb != 0 or kwd >= 0 or len(g.kids) != 1:
-                unsup("dynamic call **kwargs")
-            if expr_type(m, env, g.kids[0]) != kdty:
-                unsup("incompatible keyword dictionary")
-            src_kw: int = gen_expr(m, f, env, g.kids[0])
-            kwd = e_call_rt(m, f, "pa_dict_copy", kdty, [src_kw])
-            rc_temp_push(m, f, kwd)
-            i += 1
-            continue
+            unsup("dynamic call **kwargs")
         knm: str = lab[8:len(lab) - 1]
         kval: Node = g.kids[0]
         ki: int = -1
@@ -867,16 +862,20 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             unsup("unexpected keyword argument '" + knm + "'")
         i += 1
     # 默认值：先位置形参（升序），再仅关键字形参（升序）。
-    bind_fixed_star(m, f, env, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, pins)
+    if packed >= 0:
+        bind_keyword_pack(m, f, env, packed, np_sk, pn, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, fi)
+    else:
+        bind_fixed_star(m, f, env, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, pins, fi)
+    if hv == 1 and len(pending) > 0:
+        vlist = star_tail(m, f, pending, lty)
     i = 0
     while i < nb:
         if bound[i] == -1:
             dn: Node = call_default_node(m, fi, i)
-            dv: list[str] = call_emit_default(m, f, env, dn, pn[i], want[i])
+            dv: list[str] = default_argument(m, f, env, fi, i, dn, pn[i], want[i])
             bound[i] = int(dv[0])
             bty[i] = dv[1]
         i += 1
-    # 逐项 coerce 到 ABI 形参类型（stage0 的最终循环）。
     i = 0
     while i < nb:
         # R74 模块链：容器元素域不同的实参先 promote_container（stage0 同序）。
@@ -899,7 +898,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             zk: int = e_const_int(m, f, vk)
             vlist = e_call_rt(m, f, "pa_list_new", lty, [z0, zk])
             rc_temp_push(m, f, vlist)
-        argvs.append(vlist)
+        argvs.insert(npos, vlist)
     if hk == 1:
         if kwd < 0:
             d1: int = e_const_int(m, f, 1)

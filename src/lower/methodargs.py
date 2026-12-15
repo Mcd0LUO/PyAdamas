@@ -232,7 +232,7 @@ def fixed_star(m: IrMod, f: IrFn, env: Env, call: Node, args: list[Node],
 
 
 def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list[int],
-                    kinds: list[str], meta: list[int], fn: Node, want: list[str], pins: list[int]) -> None:
+                    kinds: list[str], meta: list[int], fn: Node, want: list[str], pins: list[int], fi: int) -> None:
     if len(pending) == 0:
         return
     seq: int = pending[0]
@@ -249,7 +249,12 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
         e_branch(m, f, e_cmp(m, f, "ge", size, e_const_int(m, f, required - first)), upper, bad)
         fn_switch(f, upper)
     test: str = "le" if required < end else "eq"
-    e_branch(m, f, e_cmp(m, f, test, size, e_const_int(m, f, end - first)), ok, bad)
+    if meta[2] == 1 and end == meta[0]:
+        test = "ge"
+        end_check: int = required
+    else:
+        end_check = end
+    e_branch(m, f, e_cmp(m, f, test, size, e_const_int(m, f, end_check - first)), ok, bad)
     fn_switch(f, bad)
     mod_raise_type_msg(m, f, "TypeError", "incorrect number of positional arguments")
     fn_switch(f, ok)
@@ -272,8 +277,9 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
             e_jump(m, f, done)
             fn_switch(f, missing)
             dn: Node = meth_default_node(fn, meta, i)
-            dv: int = gen_expr(m, f, env, dn)
-            e_store_slot(m, f, slot, bind_coerce_ty(m, f, dv, expr_type(m, env, dn), want[i]))
+            shift: int = meth_meta(fn, 1)[0] - meta[0] if fi < 0 else 0
+            dv: list[str] = default_argument(m, f, env, fi, i + shift, dn, "", want[i])
+            e_store_slot(m, f, slot, bind_coerce_ty(m, f, int(dv[0]), dv[1], want[i]))
             e_jump(m, f, done)
             fn_switch(f, done)
             bound[i] = e_load_slot(m, f, slot, want[i])
@@ -331,7 +337,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         else:
             kwty = "unknown"
         kown = own_kind_of(kwty)
-    args: list[Node] = maybe_grp(n, "args:")
+    args: list[Node] = positional_segments(m, env, n)
     pos_i: int = 0
     i = 0
     while i < len(args):
@@ -368,7 +374,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                     jj += 1
                 i += 1
                 continue
-            if hv == 0 and m.legacy_canonical == 0 and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1):
+            if (hv == 0 or (i + 1 == len(args) and pos_i < npos)) and m.legacy_canonical == 0 and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1):
                 pos_i = fixed_star(m, f, env, n, args, i, pos_i, npos, pnames, stt, pending, bty)
                 i += 1
                 continue
@@ -475,8 +481,11 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         else:
             unsup("too many positional arguments")
         i += 1
+    kwd = keyword_pack(m, f, env, n, kdty)
+    method_id: int = -defn.line
+    packed: int = kwd
     i = 0
-    while i < len(n.groups):
+    while packed < 0 and i < len(n.groups):
         g: Group = n.groups[i]
         lab: str = g.label
         if lab[0:8] != "keyword " or lab == "args:":
@@ -521,7 +530,12 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         else:
             unsup("unexpected keyword argument '" + knm + "'")
         i += 1
-    bind_fixed_star(m, f, env, pending, bound, bty, meta, defn, want, pins)
+    if packed >= 0:
+        bind_keyword_pack(m, f, env, packed, np_sk, pnames, pending, bound, bty, meta, defn, want, method_id)
+    else:
+        bind_fixed_star(m, f, env, pending, bound, bty, meta, defn, want, pins, method_id)
+    if hv == 1 and len(pending) > 0:
+        vlist = star_tail(m, f, pending, lty)
     i = 0
     while i < nb:
         if bound[i] == -1:
@@ -530,9 +544,15 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                 unsup("missing required argument '" + pnames[i] + "'")
             # stage0 bind_args 用调用点行号（c.line）发默认值常量；默认表达式
             # 节点自身的行号是 def 行，这里临时对齐到调用点（IR 文本逐字节）。
-            dn.line = n.line
-            bty[i] = expr_type(m, env, dn)
-            bound[i] = gen_expr(m, f, env, dn)
+            shift: int = meth_meta(defn, 1)[0] - npos
+            di: int = gfind(m, default_slot_name(m, method_id, i + shift))
+            if di >= 0:
+                bty[i] = want[i]
+                bound[i] = e_load_global(m, f, di, want[i])
+            else:
+                dn.line = n.line
+                bty[i] = expr_type(m, env, dn)
+                bound[i] = gen_expr(m, f, env, dn)
         i += 1
     argvs: list[int] = []
     i = 0

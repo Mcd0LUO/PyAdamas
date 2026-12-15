@@ -760,6 +760,8 @@ def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
     cap: int = e_const_int(m, f, len(n.kids))
     kc: int = e_const_int(m, f, ek)
     acc: int = e_call_rt(m, f, "pa_list_new", ty, [cap, kc])
+    if m.legacy_canonical == 0:
+        rc_temp_push(m, f, acc)
     inner: str = list_inner_ty(ty)
     i: int = 0
     while i < len(n.kids):

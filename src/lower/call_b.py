@@ -5,12 +5,328 @@
 # ── R43-SPLIT-HEADER 结束 ──
 
 
+# Allocate definition-owned defaults before lowering any caller, including
+# callers whose bodies precede the definition. Literal scalars need no slot.
+def default_slot_name(m: IrMod, fi: int, i: int) -> str:
+    # Unit-local ordinals and source lines change when other bodies become
+    # interface stubs. Only the qualified owner may appear in a link symbol.
+    owner: str = m.default_owners.get(fi, "")
+    if owner == "":
+        return ""
+    return "__pyadamas$default$" + owner + "$" + str(i)
+
+
+def reserve_defaults(m: IrMod, body: list[Node]) -> None:
+    if m.legacy_canonical == 1:
+        return
+    for ci in CLASSES:
+        for j in range(ci.own_n):
+            fn: Node = ci.method_defs[j]
+            if fn.line <= 0 or len(fn.defaults) + len(fn.kw_defaults) == 0:
+                continue
+            full: list[int] = meth_meta(fn, 1)
+            types: list[str] = meth_abi_order(ci.method_ptys[j], full)
+            for k in range(full[0] + full[1]):
+                if full[4 + k] == 0 or k >= len(types):
+                    continue
+                initial: Node = meth_default_node(fn, full, k)
+                if initial.kind != "" and initial.head[0:9] != "Constant(":
+                    m.default_owners[-fn.line] = ci.name + "$" + ci.methods[j]
+                    gadd(m, default_slot_name(m, -fn.line, k), types[k])
+    for st in body:
+        if st.kind != "FUNCDEF":
+            continue
+        fi: int = inf_fn_find_node(m, st)
+        if fi <= 0:
+            continue
+        meta: list[int] = fn_meta(m, fi)
+        for i in range(meta[0] + meta[1]):
+            if meta[4 + i] == 0:
+                continue
+            dn: Node = call_default_node(m, fi, i)
+            if dn.kind == "" or (dn.kind == "LEAF" and dn.head[0:9] == "Constant("):
+                continue
+            m.default_owners[fi] = m.fn_names[fi - 1]
+            gadd(m, default_slot_name(m, fi, i), meth_abi_order(m.fn_params[fi - 1], meta)[i])
+
+
+def init_defaults(m: IrMod, f: IrFn, env: Env, fi: int, fn: Node) -> None:
+    if m.legacy_canonical == 1 or len(fn.defaults) + len(fn.kw_defaults) == 0:
+        return
+    meta: list[int] = meth_meta(fn, 1)
+    for i in range(meta[0] + meta[1]):
+        if meta[4 + i] == 0:
+            continue
+        gi: int = gfind(m, default_slot_name(m, fi, i))
+        if gi < 0:
+            continue
+        dn: Node = meth_default_node(fn, meta, i)
+        ty: str = m.globals_t[gi]
+        saved: str = m.expect
+        m.expect = ty
+        value: int = gen_expr(m, f, env, dn)
+        m.expect = saved
+        value = bind_coerce_ty(m, f, value, fn_vty(f, value), ty)
+        store_global(m, f, gi, value)
+
+
+def default_argument(m: IrMod, f: IrFn, env: Env, fi: int, i: int, dn: Node,
+                     name: str, ty: str) -> list[str]:
+    if fi != 0:
+        gi: int = gfind(m, default_slot_name(m, fi, i))
+        if gi >= 0:
+            return [str(e_load_global(m, f, gi, ty)), ty]
+    return call_emit_default(m, f, env, dn, name, ty)
+
+
 def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
     # 按模块级语句顺序收集 list[unknown] 全局的细化证据（stage0 typecheck 的
     # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
     # 下标写/重绑定的值类型）。无证据时保持 list[unknown]（542_bisect_accept
     # 里 `b = []` 只被未知签名函数消费，stage0 就停在 list[unknown]）。
     refine_stmts(m, env, stmts)
+
+
+# A mixed positional argument vector is built left to right. Only combine
+# homogeneous segments: differently typed trailing arguments stay on the
+# typed binding path rather than being copied as untagged words.
+def positional_segments(m: IrMod, env: Env, call: Node) -> list[Node]:
+    args: list[Node] = maybe_grp(call, "args:")
+    if len(args) < 2 or m.legacy_canonical == 1:
+        return args
+    first: int = 0
+    while first < len(args) and args[first].head != "Starred":
+        first += 1
+    if first + 1 >= len(args):
+        return args
+    ty: str = expr_type(m, env, args[first].kids[0])
+    if ty_is_list_ty(ty) == 0 and (ty_is_tuple_ty(ty) == 0 or ty.find("...") < 0):
+        return args
+    et: str = sk_seq_elem_ty(ty)
+    if et == "" or et == "unknown":
+        return args
+    seq: Node = Node()
+    seq.kind = "SEQ"
+    seq.head = "List"
+    for j in range(first, len(args)):
+        arg: Node = args[j]
+        if arg.head == "Starred":
+            part: str = expr_type(m, env, arg.kids[0])
+            if sk_seq_elem_ty(part) != et:
+                return args
+        elif expr_type(m, env, arg) != et:
+            return args
+        seq.kids.append(arg)
+    star: Node = Node()
+    star.kind = "BIN"
+    star.head = "Starred"
+    star.kids.append(seq)
+    result: list[Node] = args[:first]
+    result.append(star)
+    return result
+
+
+def star_tail(m: IrMod, f: IrFn, pending: list[int], lty: str) -> int:
+    start: int = e_const_int(m, f, pending[2] - pending[1])
+    stop: int = e_const_int(m, f, INT64_MIN_V)
+    step: int = e_const_int(m, f, 1)
+    src: str = fn_vty(f, pending[0])
+    tail: int = e_call_rt(m, f, "pa_list_slice", src, [pending[0], start, stop, step])
+    rc_temp_push_borrowed(m, f, tail)
+    if sk_seq_elem_ty(src) == list_inner_ty(lty):
+        return tail
+    out: int = e_call_rt(m, f, "pa_list_new", lty, [e_const_int(m, f, 0), e_const_int(m, f, list_kind_filled_ty(lty))])
+    rc_temp_push(m, f, out)
+    meth_star_extend(m, f, out, tail, src, sk_seq_elem_ty(src), list_inner_ty(lty), lty)
+    return out
+
+
+# Statically invalid shapes still evaluate the arguments before a caught
+# TypeError. Do not try to execute a call with a malformed ABI vector.
+def invalid_static_call(m: IrMod, f: IrFn, env: Env, n: Node, names: list[str],
+                        meta: list[int], skip: int) -> int:
+    if m.legacy_canonical == 1 or f.zc_depth == 0:
+        return 0
+    args: list[Node] = maybe_grp(n, "args:")
+    for arg in args:
+        if arg.head == "Starred":
+            return 0
+    npos: int = meta[0]
+    nb: int = npos + meta[1]
+    seen: list[int] = []
+    for i in range(nb):
+        seen.append(1 if i < npos and i < len(args) else 0)
+    bad: str = ""
+    if len(args) > npos and meta[2] == 0:
+        bad = "too many positional arguments"
+    for group in n.groups:
+        if group.label == "keyword **:":
+            return 0
+        if group.label[0:8] == "keyword ":
+            key: str = group.label[8:len(group.label) - 1]
+            pos: int = idx_in_list(key, names)
+            if pos < skip or pos >= nb:
+                if meta[3] == 0:
+                    bad = "unexpected keyword argument: " + key
+            elif seen[pos] == 1:
+                bad = "multiple values for argument: " + key
+            else:
+                seen[pos] = 1
+    for j in range(nb):
+        if seen[j] == 0 and meta[4 + j] == 0 and bad == "":
+            bad = "missing required argument: " + names[j]
+    if bad == "":
+        return 0
+    for a in args:
+        pin_borrow(m, f, gen_expr(m, f, env, a))
+    for g in n.groups:
+        if g.label[0:8] == "keyword ":
+            pin_borrow(m, f, gen_expr(m, f, env, g.kids[0]))
+    mod_raise_type_msg(m, f, "TypeError", bad)
+    e_end_unreachable(m, f)
+    return 1
+
+
+def argument_guard(m: IrMod, f: IrFn, valid: int, message: str) -> None:
+    ok: int = fn_new_block(f, "args.ok")
+    bad: int = fn_new_block(f, "args.error")
+    e_branch(m, f, valid, ok, bad)
+    fn_switch(f, bad)
+    mod_raise_type_msg(m, f, "TypeError", message)
+    fn_switch(f, ok)
+
+
+# Each **mapping is a merge boundary. Consecutive explicit keywords form
+# one segment: evaluate all values before reporting overlap with earlier keys.
+def merge_keywords(m: IrMod, f: IrFn, dst: int, src: int) -> None:
+    expected: int = e_bin(m, f, "add", e_len(m, f, dst), e_len(m, f, src))
+    e_call_rt_void(m, f, "pa_dict_update", [dst, src])
+    actual: int = e_len(m, f, dst)
+    argument_guard(m, f, e_cmp(m, f, "eq", actual, expected), "multiple values for keyword argument")
+
+
+def needs_binding(m: IrMod, n: Node) -> int:
+    if m.legacy_canonical == 1:
+        return 0
+    for arg in maybe_grp(n, "args:"):
+        if arg.head == "Starred":
+            return 1
+    return call_has_keywords(n)
+
+
+def expanded_value(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
+    if src != dst and dst != "unknown" and src != "unknown":
+        if (is_heap(src) or is_heap(dst)) and cls_assignable_ty(dst, src) == 0:
+            unsup("incompatible expanded argument " + src + " -> " + dst)
+    return bind_coerce_ty(m, f, v, src, dst)
+
+
+def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
+    if m.legacy_canonical == 1:
+        return -1
+    ty: str = ""
+    for g in n.groups:
+        if g.label == "keyword **:":
+            ty = expr_type(m, env, g.kids[0])
+            if ty_is_dict_ty(ty) == 0 or dict_key_ty(ty) != IR_STR:
+                unsup("keyword expansion requires a string-keyed dictionary")
+            break
+    if ty == "":
+        return -1
+    if expected != "" and ty != expected:
+        unsup("incompatible keyword dictionary")
+    vt: str = dict_val_ty(ty)
+    dst: int = coll_dict_new(m, f, ty)
+    part: int = -1
+    for group in n.groups:
+        if group.label[0:8] != "keyword ":
+            continue
+        expr: Node = group.kids[0]
+        if group.label == "keyword **:":
+            if part >= 0:
+                merge_keywords(m, f, dst, part)
+                part = -1
+            if expr_type(m, env, expr) != ty:
+                unsup("incompatible keyword dictionary")
+            src: int = gen_expr(m, f, env, expr)
+            merge_keywords(m, f, dst, src)
+        else:
+            if part < 0:
+                part = coll_dict_new(m, f, ty)
+            name: str = group.label[8:len(group.label) - 1]
+            key: int = e_const_str(m, f, intern_str(m, name))
+            val: int = gen_expr(m, f, env, expr)
+            val = expanded_value(m, f, val, expr_type(m, env, expr), vt)
+            dict_retain_own(m, f, val, vt, own_kind_ty(vt))
+            e_call_rt_void(m, f, "pa_dict_set", [part, key, val])
+    if part >= 0:
+        merge_keywords(m, f, dst, part)
+    return dst
+
+
+def bind_keyword_pack(m: IrMod, f: IrFn, env: Env, kw: int, skip: int, names: list[str],
+                      pending: list[int], bound: list[int], kinds: list[str], meta: list[int],
+                      fn: Node, want: list[str], fi: int) -> None:
+    vt: str = dict_val_ty(fn_vty(f, kw))
+    first: int = meta[0]
+    size: int = -1
+    if len(pending) > 0:
+        first = pending[1]
+        size = e_len(m, f, pending[0])
+        if meta[2] == 0:
+            limit: int = e_const_int(m, f, meta[0] - first)
+            argument_guard(m, f, e_cmp(m, f, "le", size, limit), "too many positional arguments")
+    for i in range(len(bound)):
+        if bound[i] >= 0:
+            continue
+        slot: int = fn_slot_new(f, want[i])
+        done: int = fn_new_block(f, "args.join")
+        if i >= first and i < meta[0]:
+            index: int = e_const_int(m, f, i - first)
+            pos: int = fn_new_block(f, "args.positional")
+            named: int = fn_new_block(f, "args.named")
+            e_branch(m, f, e_cmp(m, f, "lt", index, size), pos, named)
+            fn_switch(f, pos)
+            val: int = e_index_get(m, f, pending[0], index, kinds[i])
+            print_pin(m, f, val, kinds[i])
+            e_store_slot(m, f, slot, expanded_value(m, f, val, kinds[i], want[i]))
+            e_jump(m, f, done)
+            fn_switch(f, named)
+        if i >= skip:
+            key: int = e_const_str(m, f, intern_str(m, names[i]))
+            found: int = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [kw, key])
+            hit: int = fn_new_block(f, "args.keyword")
+            miss: int = fn_new_block(f, "args.missing")
+            e_branch(m, f, found, hit, miss)
+            fn_switch(f, hit)
+            zero: int = e_const_int(m, f, 0)
+            raw: int = e_call_rt(m, f, "pa_dict_pop", vt, [kw, key, zero, zero])
+            push_call_ret(m, f, raw, vt)
+            e_store_slot(m, f, slot, expanded_value(m, f, raw, vt, want[i]))
+            e_jump(m, f, done)
+            fn_switch(f, miss)
+        if meta[4 + i] == 1:
+            dn: Node = meth_default_node(fn, meta, i)
+            shift: int = meth_meta(fn, 1)[0] - meta[0] if fi < 0 else 0
+            dv: list[str] = default_argument(m, f, env, fi, i + shift, dn, names[i], want[i])
+            e_store_slot(m, f, slot, bind_coerce_ty(m, f, int(dv[0]), dv[1], want[i]))
+            e_jump(m, f, done)
+        else:
+            mod_raise_type_msg(m, f, "TypeError", "missing required argument: " + names[i])
+        fn_switch(f, done)
+        bound[i] = e_load_slot(m, f, slot, want[i])
+        e_store_slot(m, f, slot, zero_value(m, f, want[i]))
+        kinds[i] = want[i]
+    if meta[3] == 0:
+        empty: int = e_cmp(m, f, "eq", e_len(m, f, kw), e_const_int(m, f, 0))
+        argument_guard(m, f, empty, "unexpected or duplicate keyword argument")
+    else:
+        for j in range(skip, len(bound)):
+            k: int = e_const_str(m, f, intern_str(m, names[j]))
+            dup: int = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [kw, k])
+            argument_guard(m, f, e_un_not(m, f, dup), "multiple values for argument: " + names[j])
+
+
 def tuple_repr_scalar_kind(et: str) -> int:
     # stage0 lower/builtin_text.cpp tuple_text 的 scalar_kind：
     # int→0 / float→1 / str→2 / bool→3 / None→4，其它 -1。
@@ -122,7 +438,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     gen_shadow_fields(m, f, ci, obj)
     if ci.init_slot >= 0:
         mi: int = cls_lk_find(ci, "__init__")
-        if meth_simple(ci.init_meta) == 0:
+        if meth_simple(ci.init_meta) == 0 or needs_binding(m, n) == 1:
             meth_ctor_abi(m, f, env, n, ci, mi, obj)
             return obj
         if call_has_keywords(n) == 1:

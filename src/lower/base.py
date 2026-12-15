@@ -925,6 +925,7 @@ class IrMod:
         self.fn_indexed: int = 0
         self.fn_first: dict[str, int] = {}
         self.fn_counts: dict[str, int] = {}
+        self.default_owners: dict[int, str] = {}
         self.fn_params: list[list[str]] = []
         self.fn_rets: list[str] = []
         # R60：调用点静态返回类型快照（stage0 typecheck 第一阶段口径；生成器

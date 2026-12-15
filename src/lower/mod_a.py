@@ -411,6 +411,8 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
             # R89：自定义装饰器方法在类体求值点真实应用装饰器链。
             mnf: str = head_args(b.head)
             jf: int = cls_method_find(ci, mnf)
+            if jf >= 0 and b.line > 0:
+                init_defaults(m, f, env, -b.line, b)
             if jf >= 0 and jf < len(ci.method_kinds) and ci.method_kinds[jf] == 9:
                 gen_method_deco(m, f, env, ci, jf)
             j += 1

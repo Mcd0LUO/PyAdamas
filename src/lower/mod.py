@@ -673,6 +673,8 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fidx: int = m.fn_expected[fi - 1]
     if len(m.funcs) != fidx:
         unsup("function index order mismatch: " + nm)
+    if f.idx == 0:
+        init_defaults(m, f, env, fi, n)
     # R59 T-COV B08：生成器与协程都占两个函数槽，先用种类标记分流。
     if fi - 1 < len(m.fn_gen) and m.fn_gen[fi - 1] == 1:
         gen_funcdef_gen_hook(m, f, env, n, nm, fi, fidx)
