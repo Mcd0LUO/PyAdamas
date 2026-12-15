@@ -645,6 +645,7 @@ def o2_layout_plan(m: Module, f: Func) -> None:
     f.layout_next = ident
     f.layout_order = []
     f.layout_hot_body = []
+    f.loop_depth = []
     f.layout_backedge = []
     f.layout_raw_lh = []
     if m.plan.opt2 != 1:
@@ -693,6 +694,7 @@ def o2_layout_plan(m: Module, f: Func) -> None:
         v += 1
     lay_compute_doms(g)
     lay_compute_loop_depth(g)
+    f.loop_depth = g.depth
     prob: list[float] = lay_path_probs(f, g)
     freq: list[int] = lay_freq(g, prob)
     pt: list[float] = []

@@ -248,9 +248,68 @@ def ann_union_join(l: str, r: str) -> str:
     return txt
 
 
+# Parse type syntax only. Quoted and unquoted generics share ann_sub_ty;
+# never parse or run a user expression to resolve a forward reference.
+def ann_text_node(text: str, depth: int) -> Node:
+    if depth > 64 or text == "":
+        return Node()
+    terms: list[str] = ann_split_bar(text)
+    if len(terms) > 1:
+        left: Node = ann_text_node(terms[0], depth + 1)
+        if left.kind == "" or len(terms) > 64:
+            return Node()
+        for i in range(1, len(terms)):
+            right: Node = ann_text_node(terms[i], depth + 1)
+            if right.kind == "":
+                return Node()
+            union_node: Node = new_node("BIN", "BinOp(|)")
+            union_node.kids = [left, right]
+            left = union_node
+        return left
+    part: str = terms[0]
+    at: int = part.find("[")
+    if at < 0:
+        if part == "None":
+            return new_node("LEAF", "Constant(None)")
+        if ann_name_ty(part) == "":
+            return Node()
+        return new_node("LEAF", "Name(" + part + ")")
+    if at == 0 or part[len(part)-1] != "]":
+        return Node()
+    base: str = strip_sp_l(part[:at])
+    alias: str = ann_tbl_find(ANN_ALIAS_BASE, base)
+    if alias != "":
+        base = alias
+    if base not in ["Optional", "Union", "list", "dict", "tuple", "set"]:
+        return Node()
+    args: list[str] = ty_split_top(part[at+1:len(part)-1])
+    if base == "dict":
+        if len(args) != 2:
+            return Node()
+    elif base != "tuple" and base != "Union" and len(args) != 1:
+        return Node()
+    group: Node = new_node("SEQ", "Tuple")
+    for arg in args:
+        child: Node = ann_text_node(arg, depth + 1)
+        if child.kind == "":
+            return Node()
+        group.kids.append(child)
+    result: Node = new_node("BIN", "Subscript")
+    result.kids.append(new_node("LEAF", "Name(" + base + ")"))
+    if len(group.kids) == 1:
+        result.kids.append(group.kids[0])
+    else:
+        result.kids.append(group)
+    return result
+
+
 def ann_text_join(txt: str) -> str:
-    # 前向引用字符串注解文本：名字 / 顶层 | 联合（stage0 实测 "Q | float"），
-    # 联合成员按 ann_union_join 折叠。
+    if "[" in txt:
+        node: Node = ann_text_node(txt, 0)
+        if node.kind == "":
+            return ""
+        return ann_ty(node)
+    # Preserve the original lightweight path for plain names and unions.
     parts: list[str] = ann_split_bar(txt)
     if len(parts) == 0:
         return ""

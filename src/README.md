@@ -23,6 +23,8 @@
 
 字符条件追加、元组测试和运行库路径的限制见 [R113](../docs/arch/218-r113-application-hotspots.md)。
 
+自然循环中的低频读取、整数单次使用及前向注解的边界见 [R114](../docs/arch/220-r114-general-optimizations.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

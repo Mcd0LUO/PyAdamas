@@ -202,6 +202,7 @@ class Func:
         self.layout_order: list[int] = []
         self.layout_next: list[int] = []
         self.layout_hot_body: list[int] = []
+        self.loop_depth: list[int] = []
         self.layout_backedge: list[int] = []
         self.layout_raw_lh: list[int] = []
         # R62 M4 pin：形参入口 ABI 寄存器直通表（槽 -> "%rdi"…；空 = 未直通）。
@@ -349,6 +350,16 @@ class Src:
     cls_field_tys: list[list[str]]
 
 
+@dataclass
+class IndexMiss:
+    label: str
+    resume: str
+    dst: str
+    floating: int
+    line: int
+    origin: int
+
+
 class EmitState:
     def __init__(self, nv: int) -> None:
         self.out: list[str] = []
@@ -380,6 +391,8 @@ class EmitState:
         self.rec_line: list[int] = []
         self.cur_loc: int = 0
         self.cur_fi: int = -1
+        self.outline_reads: int = 0
+        self.index_misses: list[IndexMiss] = []
         self.dst_loc: str = ""
         self.cur_pos: int = 0
         # R60 T-SPEED：块内 vreg 状态改「世代戳」惰性失效——emit_block 每块只

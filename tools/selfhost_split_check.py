@@ -630,7 +630,9 @@ POST_SPLIT_EDITS = {
               "R108: 模块身份、输出计划与发射游标隔离",
               "c98edd5649d2abf7",
               "R110: 闭合接收者类型和连续乘加区间快路径",
-              "8176c0a8d1b5d8c8"),
+              "8176c0a8d1b5d8c8",
+              "R114: 受限前向类型、循环读布局与整数值复用",
+              "d81d2b73a9ed42fd"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -934,7 +936,9 @@ POST_SPLIT_EDITS = {
               "R112: 索引寻址、受保护方法遍历与标量投影",
               "b51ca679938b899b",
               "R113: 字符条件追加与元组投影比较",
-              "c23d247d6094bb04"),
+              "c23d247d6094bb04",
+              "R114: 受限前向类型、循环读布局与整数值复用",
+              "37f99d5eae7d35d1"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

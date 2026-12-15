@@ -167,6 +167,25 @@ def asm_nn_window(f: Func, nn: list[int]) -> None:
         v += 1
     o2_nn_apply(f, nn, seed)
 
+# Exact unsigned upper bound, or -1 when the sign or bound is unknown.
+def word_ceiling(f: Func, st: EmitState, v: int) -> int:
+    if v < 0 or f.def_count[v] != 1 or f.vtypes[v] != "int":
+        return -1
+    if f.cdef_val[v] >= 0:
+        return f.cdef_val[v]
+    if st.cur_pos < 1 or st.cur_pos >= len(st.cur_insts):
+        return -1
+    op: Inst = st.cur_insts[st.cur_pos-1]
+    if op.dst != v or len(op.uses) != 2 or op.uses[1] < 0:
+        return -1
+    k: int = f.cdef_val[op.uses[1]]
+    if op.op == "bin.mod" and k > 0:
+        return k - 1
+    if op.op == "bin.and" and k >= 0:
+        return k
+    return -1
+
+
 def emit_nn_mulhi(st: EmitState, mode: int, sa: str, d: int, mg: list[int]) -> int:
     hm: int = mg[1]
     hs: int = mg[2]

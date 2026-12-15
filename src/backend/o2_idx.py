@@ -82,6 +82,26 @@ def direct_index_branch(st: EmitState, f: Func, rows: list[Inst], i: int) -> int
     return 1
 
 
+# Keep checked reads on a contiguous hot path. The miss must execute
+# with the original frame, source location, argument and destination.
+def emit_checked_get(st: EmitState, d: str, floating: int) -> None:
+    emit1(st, "call", "pa_list_get")
+    if floating == 1:
+        emit2(st, "movq", "%rax", "%xmm0")
+        move_fp(st, d, "%xmm0")
+    else:
+        move_to(st, d, "%rax")
+
+
+def emit_index_misses(st: EmitState, f: Func) -> None:
+    for miss in st.index_misses:
+        emit(st, miss.label + ":")
+        set_loc(st, f, miss.line, miss.origin)
+        emit_checked_get(st, miss.dst, miss.floating)
+        emit1(st, "jmp", miss.resume)
+    st.index_misses = []
+
+
 def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_load（opt_>=1，IDX_FAST 与 checked 装载无关）：
     #   一次无符号比较挡「负下标 + 越界」，命中直接 data[idx]，否则整段交
@@ -94,23 +114,26 @@ def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
     if base_ty == "str":
         gen_str_index_o2(st, f, ins)
         return
-    fast: str = fresh_label(st, "idxfast")
+    separate: int = st.outline_reads == 1 and fpslot_patch_skip(f, st.cur_block, st.cur_pos) == 1
+    target: str = fresh_label(st, "idxmiss" if separate == 1 else "idxfast")
     done: str = fresh_label(st, "idxdone")
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
-    emit2(st, "movq", o2i_mem_off("%rdi", 0), "%rcx")
-    emit2(st, "cmpq", "%rcx", "%rsi")
-    emit1(st, "jb", fast)
-    emit1(st, "call", "pa_list_get")
     d: str = dst_mop(f, st, ins.dst)
-    if is_fp_ty(ins.typ) == 1:
-        emit2(st, "movq", "%rax", "%xmm0")
-        move_fp(st, d, "%xmm0")
+    # Do not duplicate slow paths for versioned loops. Only untagged reads
+    # that need no call spills may leave the block; keep EH ranges intact.
+    if separate == 1:
+        emit2(st, "cmpq", "(%rdi)", "%rsi")
+        emit1(st, "jae", target)
+        st.index_misses.append(IndexMiss(target, done, d, is_fp_ty(ins.typ), st.cur_loc, st.cur_fi))
     else:
-        move_to(st, d, "%rax")
-    o2i_index_load_tag(st, f, ins, 0)
-    emit1(st, "jmp", done)
-    emit(st, fast + ":")
+        emit2(st, "movq", o2i_mem_off("%rdi", 0), "%rcx")
+        emit2(st, "cmpq", "%rcx", "%rsi")
+        emit1(st, "jb", target)
+        emit_checked_get(st, d, is_fp_ty(ins.typ))
+        o2i_index_load_tag(st, f, ins, 0)
+        emit1(st, "jmp", done)
+        emit(st, target + ":")
     emit2(st, "movq", o2i_mem_off("%rdi", 16), "%rdx")
     if is_fp_ty(ins.typ) == 1:
         emit2(st, "movsd", o2i_mem_idx("%rdx", "%rsi", 8), "%xmm0")

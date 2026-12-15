@@ -121,6 +121,13 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", "%rax", d)
             return
         if from_ty == "int" or from_ty == "i32" or from_ty == "u64":
+            if f.plan.opt2 == 1 and from_ty == "int":
+                bound: int = word_ceiling(f, st, ins.uses[0])
+                if bound >= 0 and bound <= 9:
+                    move_to(st, "%rax", src_mop(f, st, ins.uses[0]))
+                    emit1(st, "leaq", "pa_char_tab+384(%rip), %r10")
+                    move_to(st, d, "(%r10,%rax,8)")
+                    return
             slow: int = st.lc[0]
             st.lc[0] += 1
             done: int = st.lc[0]

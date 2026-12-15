@@ -855,7 +855,11 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     nv: int = f.nv
     # R60 T-SPEED：块内状态用世代戳惰性失效（gen+1），列表只在 nv 增长时扩容。
     st.gen += 1
-    if m.plan.opt2 == 1: o2_vec_try(st, m, f, b, bi)  # R69 M4：-O2 向量化最小子集（-O0 零调用）
+    # A versioned block already has a fast path. Leave its fallback intact.
+    versioned: int = 0
+    if m.plan.opt2 == 1:
+        versioned = o2_vec_try(st, m, f, b, bi)
+    st.outline_reads = 1 if versioned == 0 and bi < len(f.loop_depth) and f.loop_depth[bi] > 0 else 0
     st.cur_insts = b.insts
     st.alias_set = []
     while len(st.alias) < nv:
@@ -998,6 +1002,8 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # 零开销异常（Z2-b2）：预扫 EH 标记并生成 LSDA 计划（stage0
     # codegen_eh.cpp prepare_eh_plan；切段见 asm.py 的 eh_scan_plan）。
     eh_idx: int = eh_scan_plan(st, f)
+    if eh_idx >= 0 or f.is_gen == 1 or f.is_gen_wrapper == 1:
+        f.loop_depth = []
     emit(st, "")
     emit(st, "# ---- " + f.irname + " (" + f.ret + ") ----")
     emit(st, "\t.p2align 5")
@@ -1176,6 +1182,8 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit(st, cold + ":")
         emit1(st, "call", "pa_recursion_guard")
         emit1(st, "jmp", ok)
+    if len(st.index_misses) > 0:
+        emit_index_misses(st, f)
     if peel[0] == 1:
         o2_peel_tail(st, f, peel)
     emit(st, ".LdbgEnd" + str(f.idx) + ":")

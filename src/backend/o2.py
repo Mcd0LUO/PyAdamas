@@ -242,7 +242,7 @@ def fuse_call_result_bin(f: Func, b: Block, i: int) -> int:
     if f.plan.opt2 == 0:
         return 0
     ins: Inst = b.insts[i]
-    if ins.op != "call.direct" or ins.dst < 0:
+    if (ins.op != "call.direct" and ins.op != "index.get") or ins.dst < 0:
         return 0
     t: str = ins.typ
     if t != "int" and t != "bool":
@@ -252,6 +252,18 @@ def fuse_call_result_bin(f: Func, b: Block, i: int) -> int:
     if m4_unk_tagged(f, ins.dst) == 1:
         return 0
     j: int = i + 1
+    # Both checked element loads and the slow helper deliver an untagged
+    # machine integer in RAX. Only forward to the immediate consumer.
+    if ins.op == "index.get":
+        if j >= len(b.insts) or f.def_count[ins.dst] != 1 or len(ins.uses) != 2:
+            return 0
+        consumer: Inst = b.insts[j]
+        if len(consumer.uses) != 2:
+            return 0
+        if cmp_kind(consumer.op) >= 0 and consumer.uses[0] == ins.dst and can_fuse_branch_f(f, consumer) == 1:
+            return 1
+        if consumer.op not in ["bin.add", "bin.sub", "bin.mul", "bin.and", "bin.or", "bin.xor"]:
+            return 0
     skipped: int = 0
     while j < len(b.insts) and skipped < 2:
         if b.insts[j].op != "const.int":
