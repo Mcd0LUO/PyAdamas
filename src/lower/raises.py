@@ -383,10 +383,23 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
                 f.ck_loop_cont.append(saved_lc[jj])
                 f.ck_loop_depth.append(saved_ld[jj])
                 jj += 1
-            j: int = 0
-            while j < len(body):
-                gen_stmt(m, f, env, body[j])
-                j += 1
+            # A return can originate inside a loop nested in the try. A
+            # break/continue in finally targets the loop around the try,
+            # not the one around that return statement.
+            ends: list[int] = f.loops_end
+            conts: list[int] = f.loops_cont
+            depths: list[int] = f.loops_ck
+            f.loops_end = []
+            f.loops_cont = []
+            f.loops_ck = []
+            if saved_lb[i] >= 0:
+                f.loops_end.append(saved_lb[i])
+                f.loops_cont.append(saved_lc[i])
+                f.loops_ck.append(saved_ld[i])
+            gen_stmts(m, f, env, body)
+            f.loops_end = ends
+            f.loops_cont = conts
+            f.loops_ck = depths
             f.ck_kind = saved_k
             f.ck_slot = saved_s
             f.ck_body = saved_b

@@ -836,6 +836,49 @@ PyAdamasStr* pa_exc_message(void) {
     return str_new(m, (int64_t)strlen(m));
 }
 
+/* Attach the active exception only on a fresh raise, never on a bare
+   rethrow. Both records root their cached values across materialization. */
+static void exc_chain_current(PyAdamasException* raised) {
+    if (!current_exc || current_exc == raised) return;
+    PyAdamasExcValue* prev = pa_exc_value_from_exc(current_exc);
+    PyAdamasExcValue* value = pa_exc_value_from_exc(raised);
+    if (prev != value && value->context != prev) {
+        /* Reusing an exception can close a context cycle. Cut the back
+           edge first; explicit cause links are independent. */
+        for (PyAdamasExcValue* p = prev; p; p = p->context) {
+            if (p->context == value) {
+                p->context = NULL;
+                pa_rc_dec(value);
+                break;
+            }
+        }
+        PyAdamasExcValue* old = value->context;
+        pa_rc_inc(prev);
+        pa_gc_insert_barrier((int64_t)(uintptr_t)prev);
+        value->context = prev;
+        if (old) pa_rc_dec(old);
+    }
+    pa_rc_dec(value);
+    pa_rc_dec(prev);
+}
+
+
+/* An awaited failure can arrive after the original handler resumed. Do
+   not replace a more specific context already set by the child. */
+void pa_exc_chain_injected(PyAdamasException* raised) {
+    if (!raised->value || !raised->value->context) exc_chain_current(raised);
+}
+
+/* Explicit None is distinct from the omitted-from ABI value (zero). */
+int64_t pa_exc_explicit_cause(int64_t cause) {
+    if (!cause) return 1;
+    if (pa_nanbox_is_ptr(cause)) cause = pa_nanbox_untag_ptr(cause);
+    if (!pa_unknown_is_heap(cause) ||
+        ((PyAdamasRc*)(uintptr_t)cause - 1)->kind != PYADAMAS_RC_OBJ_EXCVALUE)
+        pa_raise_c("TypeError", "exception causes must derive from BaseException");
+    return cause;
+}
+
 /* 与表驱动的同帧直跳共用：NULL 才表示未传实参。 */
 PyAdamasException* pa_raise_prep(PyAdamasStr* type, PyAdamasStr* msg) {
     int64_t n = type ? type->len : 0;
@@ -843,6 +886,7 @@ PyAdamasException* pa_raise_prep(PyAdamasStr* type, PyAdamasStr* msg) {
     pa_exc_clear();
     pending_exc = exc_new_len(type ? type->data : NULL, (size_t)n,
                               msg ? msg->data : NULL, msg ? (size_t)msg->len : 0);
+    exc_chain_current(pending_exc);
     pa_trace_capture(pending_exc, PA_CAP_NEW);
     return pending_exc;
 }
@@ -899,6 +943,7 @@ void pa_exc_reraise(void) {
 void pa_raise_c(const char* type, const char* msg) {
     pa_exc_clear();
     pending_exc = exc_new(type, msg);
+    exc_chain_current(pending_exc);
     pa_trace_capture(pending_exc, PA_CAP_NEW);
     exc_longjmp();
 }
@@ -956,6 +1001,7 @@ void exc_value_destroy(void* p) {
     free(v->message);
     if (v->args) pa_rc_dec(v->args);
     if (v->cause) pa_rc_dec(v->cause);
+    if (v->context) pa_rc_dec(v->context);
     pa_trace_free(v->trace);
     pa_trace_free(v->trace_extra);
 }
@@ -964,6 +1010,7 @@ void exc_value_gc_release(void* p) {
     PyAdamasExcValue* v = (PyAdamasExcValue*)p;
     if (v->args) pa_gc_unref_child(v->args);
     if (v->cause) pa_gc_unref_child(v->cause);
+    if (v->context) pa_gc_unref_child(v->context);
 }
 
 static PyAdamasExcValue* exc_value_alloc(const char* type, const char* msg) {
@@ -975,6 +1022,8 @@ static PyAdamasExcValue* exc_value_alloc(const char* type, const char* msg) {
     v->message = NULL;
     v->args = NULL;
     v->cause = NULL;
+    v->context = NULL;
+    v->suppress_context = false;
     v->trace = NULL;
     v->trace_extra = NULL;
     /* 下面的 pa_list_new 走 rc_alloc，可能触发主收集；先把半成品挂成根。 */
@@ -1045,6 +1094,7 @@ _Noreturn void pa_raise_args(PyAdamasStr* type, PyAdamasList* args) {
     free(msg);
     if (args) { pa_rc_inc(args); pending_exc_args = args; }
     pending_exc = e;
+    exc_chain_current(e);
     pa_trace_capture(e, PA_CAP_NEW);
     exc_longjmp();
 }
@@ -1080,6 +1130,9 @@ PyAdamasExcValue* pa_exc_value_from_exc(PyAdamasException* e) {
         if (e->translated && e->value) {
             /* PEP 479：原值转作新异常的显式原因。 */
             v->cause = e->value;
+            v->context = e->value;
+            v->suppress_context = true;
+            pa_rc_inc(v->context);
             pa_rc_inc(v->cause);
             pa_gc_insert_barrier((int64_t)(uintptr_t)v->cause);
             exc_drop_value(e);
@@ -1131,7 +1184,10 @@ PyAdamasException* pa_raise_value_from_prep(PyAdamasExcValue* v, PyAdamasExcValu
         pa_raise_c("TypeError", "exception causes must derive from BaseException");
     pa_exc_clear();
     pending_exc = pa_exc_from_value(v);
+    /* The borrowed cause can be v->context itself. Retain it before
+       chaining to the new handler releases that previous reference. */
     if (cause) {
+        v->suppress_context = true;
         PyAdamasExcValue* next = (uintptr_t)cause == 1 ? NULL : cause;
         PyAdamasExcValue* old = v->cause;
         if (next != old) {
@@ -1143,6 +1199,7 @@ PyAdamasException* pa_raise_value_from_prep(PyAdamasExcValue* v, PyAdamasExcValu
             if (old) pa_rc_dec(old);
         }
     }
+    exc_chain_current(pending_exc);
     pa_trace_capture(pending_exc, PA_CAP_VALUE);
     return pending_exc;
 }
@@ -1220,6 +1277,18 @@ PyAdamasExcValue* pa_exc_value_cause(PyAdamasExcValue* v) {
     if (!v || v->magic != PYADAMAS_EXCVAL_MAGIC)
         pa_raise_c("TypeError", "expected an exception instance");
     return v->cause;
+}
+
+PyAdamasExcValue* pa_exc_value_context(PyAdamasExcValue* v) {
+    if (!v || v->magic != PYADAMAS_EXCVAL_MAGIC)
+        pa_raise_c("TypeError", "expected an exception instance");
+    return v->context;
+}
+
+int64_t pa_exc_value_suppressed(PyAdamasExcValue* v) {
+    if (!v || v->magic != PYADAMAS_EXCVAL_MAGIC)
+        pa_raise_c("TypeError", "expected an exception instance");
+    return v->suppress_context;
 }
 
 PyAdamasExcValue* pa_exc_accept_value(void) {

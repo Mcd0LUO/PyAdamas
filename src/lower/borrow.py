@@ -76,6 +76,7 @@ BORROW_PURE_RT: list[str] = [
     "pa_lang_gaps_enable", "pa_exc_info", "pa_tb_frames", "pa_repr_set", "pa_repr_bytes", "pa_handler_push", "pa_handler_leave", "pa_handler_discard",
     "pa_exc_matches", "pa_exc_accept", "pa_exc_accept_value", "pa_exc_accept_instance", "pa_exc_done", "pa_exc_enter", "pa_exc_leave", "pa_exc_clear",
     "pa_exc_reraise", "pa_exc_take_value", "pa_exc_reraise_value_if", "pa_exc_type_name", "pa_exc_value_type_name", "pa_exc_message", "pa_exc_value_args", "pa_exc_value_str",
+    "pa_exc_value_context", "pa_exc_value_suppressed", "pa_exc_explicit_cause",
     "pa_exc_value_cause", "pa_exc_value_new", "pa_exc_value_new_args", "pa_exc_register", "pa_raise_instance", "pa_raise", "pa_raise_own", "pa_raise_args",
     "pa_raise_value", "pa_raise_value_from", "pa_reraise", "pa_eh_raise", "pa_eh_raise_value_from", "pa_eh_reraise", "pa_eh_rethrow", "pa_eh_land",
     "pa_eh_enter", "pa_eh_leave", "pa_range_new", "pa_range_len", "pa_range_first", "pa_range_step", "pa_range_stop", "pa_range_get",

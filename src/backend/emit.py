@@ -332,6 +332,7 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R57 R-COV：异常值属性/类型名（普通 ABI：单指针实参 %rdi，
                         # 返回 %rax；args 借用一个 tuple/list，cause 借用指针）。
                         "pa_exc_value_args", "pa_exc_value_cause",
+                        "pa_exc_value_context", "pa_exc_value_suppressed", "pa_exc_explicit_cause",
                         "pa_exc_value_type_name", "pa_is_exc",
                         # R57 R-COV：富异常抛实例/接受实例（普通 ABI：两指针实参
                         # 进 %rdi/%rsi；accept 无实参、返回实例指针 %rax）。

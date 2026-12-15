@@ -706,6 +706,8 @@ typedef struct PyAdamasExcValue {
     char* message;
     PyAdamasList* args;             /* owned：args[0] 是 message 字符串 */
     struct PyAdamasExcValue* cause; /* __cause__，owned（RC 对象） */
+    struct PyAdamasExcValue* context; /* implicit chain, independently owned */
+    bool suppress_context;
     /* P4 块3（lang_gaps）：扁平异常物理帧链的副本（malloc 链，owned）。
        finally 复制（pa_exc_take_value）/ raise e 经 ExcValue 搬运时 traceback
        不丢：value_from_exc 克隆进来，exc_from_value 搬回去（move）。
@@ -1441,6 +1443,10 @@ void pa_raise_value_from(PyAdamasExcValue* v, PyAdamasExcValue* cause);
 /* 0.683：只构造/设全局/捕获 traceback，不抛；longjmp 路径与零开销直接跳路径共用。 */
 PyAdamasException* pa_raise_value_from_prep(PyAdamasExcValue* v, PyAdamasExcValue* cause);
 PyAdamasExcValue* pa_exc_value_cause(PyAdamasExcValue* v);
+PyAdamasExcValue* pa_exc_value_context(PyAdamasExcValue* v);
+int64_t pa_exc_value_suppressed(PyAdamasExcValue* v);
+int64_t pa_exc_explicit_cause(int64_t cause);
+void pa_exc_chain_injected(PyAdamasException* raised);
 void pa_exc_register(PyAdamasStr* child, PyAdamasStr* parent);
 PyAdamasList* pa_exc_value_args(PyAdamasExcValue* v);
 PyAdamasStr* pa_exc_value_str(PyAdamasExcValue* v);

@@ -469,6 +469,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 gen_return_coro_hook(m, f, env, n)
                 return
             rv2: int = -1
+            pending_ret: int = 0
             rty2: str = IR_NONE
             if len(n.kids) > 0:
                 if is_empty_list_lit(n.kids[0]) == 1 and f.ret[0:5] == "list[":
@@ -502,7 +503,20 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         rc_temp_take(m, f, rv2)
                     else:
                         rc_inc(m, f, rv2)
+                # A finally/exit can replace this return. Keep its owned value
+                # on the temporary stack until cleanup actually falls through.
+                if (find_cleanup(f, "finally") >= 0 or find_cleanup(f, "with") >= 0) and find_cleanup(f, "zc") < 0:
+                    if is_heap(rtv2):
+                        rc_temp_push_borrowed(m, f, rv2)
+                        pending_ret = 1
+                    elif rtv2 == "unknown":
+                        rc_temp_push_unknown(m, f, rv2)
+                        pending_ret = 2
             emit_cleanup_exits(m, f, env, 0)
+            if pending_ret == 1:
+                rc_temp_take(m, f, rv2)
+            elif pending_ret == 2:
+                rc_inc_unknown(m, f, rv2)
             if f.rc_pushes > 0 and f.fn_mark >= 0:
                 rc_cleanup(m, f, f.fn_mark)
                 f.fn_mark_used = 1

@@ -511,28 +511,25 @@ def gen_awith_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int) -> None:
         e_jump(m, f, endb)
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
-    # 异常状态不跨 await 借用。先存入持有引用的帧槽，清理后再运行 __aexit__。
+    # Preserve the original exception on the coroutine exception stack.
+    # The two strings are arguments only, not a lossless rethrow payload.
     ts: int = awith_exception_slot(m, f, "pa_exc_type_name")
     msgs: int = awith_exception_slot(m, f, "pa_exc_message")
-    e_call_rt_void(m, f, "pa_exc_clear", [])
+    active: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
+    rc_dec(m, f, active)
     keep: int = awith_exit(m, f, ms, slot, info[4], argc, ts, msgs)
+    for arg_slot in [ts, msgs]:
+        rc_dec(m, f, e_load_slot(m, f, arg_slot, IR_STR))
+        e_store_slot(m, f, arg_slot, e_const_int(m, f, 0))
     if slot >= 0 and coroutine_inner(info[4]) == IR_BOOL:
         suppress: int = fn_new_block(f, "awith.suppress")
         rethrow: int = fn_new_block(f, "awith.rethrow")
         e_branch(m, f, keep, suppress, rethrow)
         fn_switch(f, suppress)
-        rc_dec(m, f, e_load_slot(m, f, ts, IR_STR))
-        rc_dec(m, f, e_load_slot(m, f, msgs, IR_STR))
-        e_store_slot(m, f, ts, e_const_int(m, f, 0))
-        e_store_slot(m, f, msgs, e_const_int(m, f, 0))
+        e_call_rt_void(m, f, "pa_exc_done", [])
         e_jump(m, f, endb)
         fn_switch(f, rethrow)
-    # RaiseOwn 消费两个字符串；必须先清槽，避免帧析构再次释放。
-    et: int = e_load_slot(m, f, ts, IR_STR)
-    em: int = e_load_slot(m, f, msgs, IR_STR)
-    e_store_slot(m, f, ts, e_const_int(m, f, 0))
-    e_store_slot(m, f, msgs, e_const_int(m, f, 0))
-    e_call_rt_void(m, f, "pa_raise_own", [et, em])
+    e_call_rt_void(m, f, "pa_reraise", [])
     end_unreachable(f)
     fn_switch(f, endb)
 
@@ -615,6 +612,18 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         end_unreachable(f)
     else:
         keep: int = with_emit_exit_call(m, f, ms, int(info[3]), info[4], int(info[5]), 1)
+        # The backend branches directly on scalars and built-in containers.
+        # Other exit results need the same truth protocol as an if test.
+        result_ty: str = info[4]
+        if result_ty == "bytes":
+            keep = e_len(m, f, keep)
+        elif ty_is_range_ty(result_ty) == 1:
+            keep = e_call_rt(m, f, "pa_range_len", IR_INT, [keep])
+        elif result_ty == "complex":
+            keep = gen_to_bool(m, f, keep, result_ty)
+        elif (result_ty == "unknown" or result_ty == "big" or cls_find(result_ty) >= 0 or
+              ty_opt_inner(result_ty) != ""):
+            keep = truth_val(m, f, env, keep, result_ty)
         suppress: int = fn_new_block(f, "with.suppress")
         rethrow: int = fn_new_block(f, "with.rethrow")
         e_branch(m, f, keep, suppress, rethrow)

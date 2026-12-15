@@ -770,12 +770,14 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if nat_attr != "":
                 return nat_attr
             # R57 R-COV：异常值的内置属性（stage0 lower/expr_assign.cpp）：
-            # args → tuple[str, ...]（变长），__cause__ → Exception | None。
+            # args → tuple[str, ...]，cause/context → Exception | None。
             if is_exc_value_ty(bt2) == 1:
                 if attr == "args":
                     return "tuple[str, ...]"
-                if attr == "__cause__":
+                if attr == "__cause__" or attr == "__context__":
                     return IR_EXC_OPT
+                if attr == "__suppress_context__":
+                    return IR_BOOL
                 unsup("exception attribute ." + attr)
             # R57 R-COV：type(e) 结果的 __name__（stage0 retype(tv, t_str())）。
             if bt2 == "type":

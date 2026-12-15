@@ -857,6 +857,7 @@ void pa_coro_rethrow(void* g) {
     if (!e) e = exc_new("RuntimeError", "coroutine resumed with no exception");
     exc_free(pending_exc);
     pending_exc = e;
+    pa_exc_chain_injected(e);
     exc_longjmp();
 }
 
@@ -1245,4 +1246,3 @@ void format_double(char* buf, size_t n, double v) {
     out[k] = '\0';
     snprintf(buf, n, "%s", out);
 }
-

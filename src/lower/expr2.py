@@ -325,8 +325,12 @@
                     # ExcValueArgs 返回借用元组（stage0 call_runtime 不进临时栈）。
                     rva: int = gen_expr(m, f, env, n.kids[0])
                     return e_call_rt(m, f, "pa_exc_value_args", "tuple[str, ...]", [rva])
-                if attr == "__cause__":
+                if attr == "__cause__" or attr == "__context__" or attr == "__suppress_context__":
                     rvc: int = gen_expr(m, f, env, n.kids[0])
+                    if attr == "__context__":
+                        return e_call_rt(m, f, "pa_exc_value_context", IR_EXC_OPT, [rvc])
+                    if attr == "__suppress_context__":
+                        return e_call_rt(m, f, "pa_exc_value_suppressed", IR_BOOL, [rvc])
                     return e_call_rt(m, f, "pa_exc_value_cause", IR_EXC_OPT, [rvc])
                 unsup("exception attribute ." + attr)
             # R57 R-COV：type(e).__name__（stage0 TypeObj 分支：retype 成 str）。

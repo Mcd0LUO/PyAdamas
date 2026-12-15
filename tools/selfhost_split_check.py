@@ -644,7 +644,9 @@ POST_SPLIT_EDITS = {
               "R131: 闭包空 cell、自由变量异常、nonlocal 删除及捕获的异常目标",
               "3c0247b80ed0f70e",
               "R132: 挂起帧绑定检查、异常注入与关闭路径、嵌套协程",
-              "cd8f259f4e67908e"),
+              "cd8f259f4e67908e",
+              "R133: finally 词法跳转、退出抑制、异步重抛及异常链",
+              "28e053e0120bdfc8"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -976,7 +978,9 @@ POST_SPLIT_EDITS = {
               "R128: 四路独立迭代、整数流宽度分派与受保护的字循环",
               "63530eb2bb644a4e",
               "R129: 真实应用收尾，受保护的字符批写、键更新与对象聚合",
-              "f5824e78b4607811"),
+              "f5824e78b4607811",
+              "R133: 异常上下文与显式原因访问器 ABI",
+              "794bc103db42a600"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

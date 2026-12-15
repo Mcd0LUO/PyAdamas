@@ -1296,7 +1296,11 @@ raise MyError("bad")
 
 内置和扁平异常值在 `raise e`、`except ... as` 和裸重抛之间保留身份；无参异常的 `args` 为空，显式传入空串则有一个参数。
 `raise X from cause` 保留显式原因对象的身份；省略 `from` 保留原原因，原因的参数不会替换 `X` 自己的 `args`。
-`raise ... from None` 清空原因。未捕获异常会打印函数级 traceback（文件:行
+`raise ... from None` 清空原因。内置和扁平异常值可读取 `__cause__`、
+`__context__` 和 `__suppress_context__`。处理一个异常时抛出另一个异常，
+后者的 `__context__` 指向前者；显式 `from`（包括 `from None`）会设置
+`__suppress_context__`，不删除隐式上下文。扁平异常类作为原因时按无参构造。
+未捕获异常会打印函数级 traceback（文件:行
 + 函数名）；异常值本身仍没有 traceback 对象。多参数构造时 `args` 按顺序保存各参数的字符串表示。
 `finally` 在正常、异常、`return`、`break`、`continue` 路径都会执行；
 `finally` 体内跳出 finally 的 `return` / `break` / `continue` 也支持：

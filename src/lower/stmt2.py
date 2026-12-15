@@ -74,7 +74,13 @@ def raise_cause_v(m: IrMod, f: IrFn, env: Env, c: Node) -> int:
     v: int = gen_expr(m, f, env, c)
     if cty == IR_NONE:
         return e_const_int(m, f, 1)
-    if cty != "" and cty != "unknown" and is_exc_value_ty(cty) != 1:
+    if cty[0:5] == "type[" and flat_exception_type(cty[5:len(cty) - 1]) == 1:
+        obj: int = e_call_rt(m, f, "pa_exc_class_value_new", IR_EXC, [v, e_const_int(m, f, 0)])
+        rc_temp_push(m, f, obj)
+        return obj
+    if cty == IR_EXC_OPT or cty == "unknown" or cty == "":
+        return e_call_rt(m, f, "pa_exc_explicit_cause", IR_INT, [v])
+    if is_exc_value_ty(cty) != 1:
         unsup("raise from requires an exception or None")
     return v
 
