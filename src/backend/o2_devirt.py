@@ -279,18 +279,7 @@ def dv_emit_leaf(st: EmitState, f: Func, ins: Inst, cands: list[list[int]],
             if ins.dst < 0 or ins.dst >= len(f.use_count) or f.use_count[ins.dst] == 0:
                 pass
             else:
-                kind: int = c[2]
-                if kind == DV_LEAF_CONST:
-                    emit2(st, "movq", "$" + str(c[3]), "%rax")
-                else:
-                    emit2(st, "movq", str(c[3]) + "(" + self_reg + ")", "%rax")
-                    if kind != DV_LEAF_FIELD:
-                        mn: str = "addq"
-                        if kind == DV_LEAF_SUB:
-                            mn = "subq"
-                        elif kind == DV_LEAF_MUL:
-                            mn = "imulq"
-                        emit2(st, mn, str(c[4]) + "(" + self_reg + ")", "%rax")
+                dv_leaf_value(st, c, self_reg)
                 move_to(st, dst_mop(f, st, ins.dst), "%rax")
             emit1(st, "jmp", done)
         k += 1
@@ -394,3 +383,146 @@ def o2_try_guarded_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> int:
             return 1
     # 无叶子候选：INLINE_OPT P2 守卫直调（-O2 下 inline_opt 恒开）。
     return dv_emit_direct(st, m, f, ins, base, slot)
+
+
+def dv_leaf_value(st: EmitState, c: list[int], self_reg: str) -> None:
+    kind: int = c[2]
+    if kind == DV_LEAF_CONST:
+        emit2(st, "movq", "$" + str(c[3]), "%rax")
+    else:
+        emit2(st, "movq", str(c[3]) + "(" + self_reg + ")", "%rax")
+        if kind != DV_LEAF_FIELD:
+            mn: str = "addq"
+            if kind == DV_LEAF_SUB:
+                mn = "subq"
+            elif kind == DV_LEAF_MUL:
+                mn = "imulq"
+            emit2(st, mn, str(c[4]) + "(" + self_reg + ")", "%rax")
+
+
+# A guarded prefix of a list traversal. The slow body must always see the
+# current index, accumulator and receiver. Commit all three every iteration.
+def dv_try_list_sum(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    a: list[Inst] = b.insts
+    if len(a) != 15 or a[8].op != "vcall" or a[1].op != "index.get.unchecked":
+        return 0
+    if vec_c_func_gate_ok(m, f) == 0 or a[14].op != "jump":
+        return 0
+    cond: int = a[14].tgt
+    if cond < 0 or cond >= len(f.blocks) or cond == bi:
+        return 0
+    h: list[Inst] = f.blocks[cond].insts
+    if len(h) != 4 or h[0].op != "load.slot" or h[1].op != "len" or h[2].op != "cmp.lt":
+        return 0
+    if h[3].op != "branch" or h[3].tgt != bi or h[3].tgt2 == bi or len(h[3].uses) != 1 or h[3].uses[0] != h[2].dst:
+        return 0
+    if len(h[2].uses) != 2 or h[2].uses[0] != h[0].dst or h[2].uses[1] != h[1].dst:
+        return 0
+    if len(a[1].uses) != 2 or len(h[1].uses) != 1 or h[1].uses[0] != a[1].uses[0] or h[0].typ != "int":
+        return 0
+    lst: int = a[1].uses[0]
+    if lst < 0 or f.def_count[lst] != 1 or f.def_block[lst] == bi or f.def_block[lst] == cond:
+        return 0
+    ty: str = a[1].typ
+    base: int = dv_class_index(m, ty)
+    if base < 0 or f.vtypes[lst] != "list[" + ty + "]" or a[1].uses[1] != a[0].dst:
+        return 0
+    j: int = h[0].sidx
+    acc: int = a[6].sidx
+    if j < 0 or j >= f.n_named or acc < 0 or acc >= f.n_named or j == acc:
+        return 0
+    for slot in [j, acc]:
+        if f.slot_ty[slot] != "int" or f.pin_entry[slot] != "" or vec_func_slot_addressed(f, slot) != 0:
+            return 0
+    for i in [0, 6, 11]:
+        if a[i].op != "load.slot" or a[i].typ != "int" or (i != 6 and a[i].sidx != j):
+            return 0
+    for k in [2, 4, 5, 8, 10, 13]:
+        if len(a[k].uses) != 1:
+            return 0
+    if a[2].op != "call.rt" or a[2].rt != "pa_rc_inc" or a[2].uses[0] != a[1].dst:
+        return 0
+    if a[5].op != "call.rt" or a[5].rt != "pa_rc_dec" or a[5].uses[0] != a[3].dst:
+        return 0
+    gi: int = a[4].gidx
+    if gi < 0 or gi >= len(m.globals) or a[4].op != "store.global" or a[4].uses[0] != a[1].dst:
+        return 0
+    for r in [3, 7]:
+        if a[r].op != "load.global" or a[r].gidx != gi or a[r].typ != ty:
+            return 0
+    if a[8].uses[0] != a[7].dst or a[8].typ != "int" or a[8].ival < 0:
+        return 0
+    for p in [9, 12]:
+        if a[p].op != "bin.add" or a[p].typ != "int" or len(a[p].uses) != 2:
+            return 0
+        if a[p+1].op != "store.slot" or a[p+1].uses[0] != a[p].dst:
+            return 0
+    if a[9].uses[0] != a[6].dst or a[9].uses[1] != a[8].dst or a[10].sidx != acc:
+        return 0
+    if a[12].uses[0] != a[11].dst or a[12].uses[1] < 0 or f.cdef_val[a[12].uses[1]] != 1 or a[13].sidx != j:
+        return 0
+    for tmp in a:
+        if tmp.dst >= 0 and (f.cross_block[tmp.dst] != 0 or f.def_count[tmp.dst] != 1):
+            return 0
+    src: str = src_mop(f, st, lst)
+    cursor: str = slot_mop(f, j)
+    total: str = slot_mop(f, acc)
+    for op in [src, cursor, total]:
+        if is_gpr_opnd(op) == 0 or vec_scratch_unsafe(op) == 1 or op == "%r10" or op == "%r11":
+            return 0
+    if src == total or cursor == total or cursor == src:
+        return 0
+    cands: list[list[int]] = dv_leaf_candidates(m, base, a[8].ival)
+    if len(cands) == 0 or cands[0][0] < 0:
+        return 0
+    slow: str = fresh_label(st, "vsum_slow")
+    loop: str = fresh_label(st, "vsum_loop")
+    commit: str = fresh_label(st, "vsum_commit")
+    dst: str = global_sym(m, gi) + "(%rip)"
+    emit2(st, "movq", dst, "%rsi")
+    emit2(st, "testq", "%rsi", "%rsi")
+    emit1(st, "je", slow)
+    emit2(st, "movq", "(" + src + ")", "%rcx")
+    emit2(st, "cmpq", "%rcx", cursor)
+    emit1(st, "jae", slow)
+    emit2(st, "movq", "16(" + src + ")", "%rdx")
+    emit(st, loop + ":")
+    # All misses precede ownership changes. Never cross finalization, a
+    # runtime helper, an unknown override or the immortal sentinel.
+    emit2(st, "cmpl", "$0", "pa_gc_phase_fast(%rip)")
+    emit1(st, "jne", slow)
+    emit2(st, "cmpl", "$1", "-16(%rsi)")
+    emit1(st, "jle", slow)
+    emit2(st, "movq", "(%rdx," + cursor + ",8)", "%rdi")
+    emit2(st, "testq", "%rdi", "%rdi")
+    emit1(st, "je", slow)
+    emit2(st, "movl", "-16(%rdi)", "%eax")
+    emit1(st, "decl", "%eax")
+    emit2(st, "cmpl", "$2147483646", "%eax")
+    emit1(st, "jae", slow)
+    emit2(st, "movq", "(%rdi)", "%r11")
+    emit2(st, "movq", str(a[8].ival * 8) + "(%r11)", "%r11")
+    seen: list[int] = []
+    for c in cands:
+        if c[1] not in seen:
+            seen.append(c[1])
+            miss: str = fresh_label(st, "vsum_next")
+            emit2(st, "leaq", entry_ref(f.plan, c[1]) + "(%rip)", "%r10")
+            emit2(st, "cmpq", "%r10", "%r11")
+            emit1(st, "jne", miss)
+            dv_leaf_value(st, c, "%rdi")
+            emit1(st, "jmp", commit)
+            emit(st, miss + ":")
+    emit1(st, "jmp", slow)
+    emit(st, commit + ":")
+    emit1(st, "incl", "-16(%rdi)")
+    emit2(st, "movq", "%rdi", dst)
+    emit1(st, "decl", "-16(%rsi)")
+    emit2(st, "movq", "%rdi", "%rsi")
+    emit2(st, "addq", "%rax", total)
+    emit1(st, "incq", cursor)
+    emit2(st, "cmpq", "%rcx", cursor)
+    emit1(st, "jl", loop)
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, slow + ":")
+    return 1

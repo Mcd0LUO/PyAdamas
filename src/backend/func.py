@@ -136,26 +136,21 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
     emit(st, done + ":")
     emit2(st, "movq", "%rax", d)
 
-def unchecked_address(st: EmitState, f: Func, ins: Inst) -> str:
-    # list_data_ptr 把 data 指针缓存在 int 槽，缓存命中时基址已经是 data，不能再解引用 +16。
-    base: int = ins.uses[0]
-    emit2(st, "movq", src_mop(f, st, base), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    if base >= 0 and base < len(f.raw_base) and f.raw_base[base] == 1:
-        return "(%rdi,%rsi,8)"
-    emit1(st, "movq", "16(%rdi), %rdx")
-    return "(%rdx,%rsi,8)"
-
 def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_unchecked_load（IDX_FAST=0 的通用路径）：
     # pa_list 布局 +0 len / +16 data，直接 data[idx]（调用方已证 bounds）。
-    addr: str = unchecked_address(st, f, ins)
     d: str = dst_mop(f, st, ins.dst)
+    if f.plan.opt2 == 1 and vreg_tagged(f, ins.dst) == 0 and ins.typ == "int":
+        direct: str = direct_index_addr(st, f, ins)
+        if direct != "":
+            move_to(st, d, direct)
+            return
+    addr: str = unchecked_address(st, f, ins)
     if is_fp_ty(ins.typ) == 1:
         emit1(st, "movsd", addr + ", %xmm0")
         move_fp(st, d, "%xmm0")
         return
-    emit1(st, "movq", addr + ", %rax")
+    emit2(st, "movq", addr, "%rax")
     move_to(st, d, "%rax")
     if f.plan.opt2 == 1 and vreg_tagged(f, ins.dst) == 1:
         # 裸 data 只有元素地址，没有种类和位图头；按值探测。
@@ -198,7 +193,11 @@ def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
 # 0 <= idx < len 且 elem_kind==0、写入值是非堆标量 ⇒ 无需边界/种类检查，也无旧值 RC。
 # pa_list 布局：+0 len / +16 data；按值的静态类型选 movq/movsd 裸写。
 def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
-    addr: str = unchecked_address(st, f, ins)
+    addr: str = ""
+    if f.plan.opt2 == 1 and f.vtypes[ins.uses[2]] == "int":
+        addr = direct_index_addr(st, f, ins)
+    if addr == "":
+        addr = unchecked_address(st, f, ins)
     vop: str = src_mop(f, st, ins.uses[2])
     if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
         move_fp(st, "%xmm0", vop)
@@ -209,6 +208,9 @@ def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
         vi: int = int(vop[1:])
         if vi < -2147483648 or vi > 2147483647:
             emit1(st, "movabsq", "$" + hex64(vi) + ", %rax")
+        elif f.plan.opt2 == 1 and f.vtypes[ins.uses[2]] == "int":
+            emit2(st, "movq", vop, addr)
+            return
         else:
             emit2(st, "movq", vop, "%rax")
     else:
@@ -876,6 +878,9 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             window_done = ".Lfp_window_" + str(f.idx) + "_" + str(bi) + "_" + str(i)
             window_end = fp_try_window(st, m, f, b, i, window_done)
         # 1) cmp + branch 融合（条件只用于分支）
+        if m.plan.opt2 == 1 and ins.op == "index.get.unchecked" and direct_index_branch(st, f, b.insts, i) == 1:
+            i += 3
+            continue
         if i + 1 < len(b.insts):
             nx: Inst = b.insts[i + 1]
             if cmp_kind(ins.op) >= 0 and nx.op == "branch":

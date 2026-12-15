@@ -930,7 +930,9 @@ POST_SPLIT_EDITS = {
               "R110: 闭合接收者类型和连续乘加区间快路径",
               "10f59c3739499e02",
               "R111: 浮点窗口与有序标量归约",
-              "0a20fab292df9e30"),
+              "0a20fab292df9e30",
+              "R112: 索引寻址、受保护方法遍历与标量投影",
+              "b51ca679938b899b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

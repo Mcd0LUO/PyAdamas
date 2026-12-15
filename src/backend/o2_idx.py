@@ -23,6 +23,65 @@ def o2i_mem_off(base: str, off: int) -> str:
 def o2i_mem_idx(base: str, idx: str, scale: int) -> str:
     return "(" + base + "," + idx + "," + str(scale) + ")"
 
+def unchecked_address(st: EmitState, f: Func, ins: Inst) -> str:
+    # list_data_ptr 把 data 指针缓存在 int 槽，缓存命中时基址已经是 data，不能再解引用 +16。
+    base: int = ins.uses[0]
+    emit2(st, "movq", src_mop(f, st, base), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    if base >= 0 and base < len(f.raw_base) and f.raw_base[base] == 1:
+        return "(%rdi,%rsi,8)"
+    emit1(st, "movq", "16(%rdi), %rdx")
+    return "(%rdx,%rsi,8)"
+
+
+# Unchecked scalar accesses have already passed the bounds proof. Preserve
+# the original tagged path: its shadow-bit lookup needs RDI and RSI.
+def direct_index_addr(st: EmitState, f: Func, ins: Inst) -> str:
+    if len(ins.uses) < 2 or ins.uses[0] < 0 or ins.uses[1] < 0:
+        return ""
+    base: int = ins.uses[0]
+    index: int = ins.uses[1]
+    if f.vtypes[index] != "int" or base >= len(f.raw_base) or f.raw_base[base] != 1:
+        return ""
+    src: str = src_mop(f, st, base)
+    idx: str = src_mop(f, st, index)
+    if is_gpr_opnd(src) == 0 or vec_scratch_unsafe(src) != 0 or vec_scratch_unsafe(idx) != 0:
+        return ""
+    if is_gpr_opnd(idx) == 0:
+        emit2(st, "movq", idx, "%rsi")
+        idx = "%rsi"
+    return "(" + src + "," + idx + ",8)"
+
+
+def direct_index_branch(st: EmitState, f: Func, rows: list[Inst], i: int) -> int:
+    if i + 2 >= len(rows):
+        return 0
+    load: Inst = rows[i]
+    test: Inst = rows[i+1]
+    br: Inst = rows[i+2]
+    if load.typ != "int" or single_use_in_block(f, load.dst) == 0 or vreg_tagged(f, load.dst) != 0:
+        return 0
+    if cmp_kind(test.op) < 0 or len(test.uses) != 2 or test.uses[0] != load.dst:
+        return 0
+    if br.op != "branch" or len(br.uses) != 1 or br.uses[0] != test.dst or single_use_in_block(f, test.dst) == 0:
+        return 0
+    rhs: int = test.uses[1]
+    if rhs < 0 or f.vtypes[rhs] != "int" or can_fuse_branch_f(f, test) == 0:
+        return 0
+    value: str = src_mop(f, st, rhs)
+    if is_mem(value) != 0 or vec_scratch_unsafe(value) != 0:
+        return 0
+    if value[0:1] == "$" and (int(value[1:]) < -2147483648 or int(value[1:]) > 2147483647):
+        return 0
+    addr: str = direct_index_addr(st, f, load)
+    if addr == "":
+        return 0
+    set_loc(st, f, load.line, load.origin)
+    emit2(st, "cmpq", value, addr)
+    o2_emit_cmp_branch_int(st, f, br, 0, test.ival)
+    return 1
+
+
 def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_load（opt_>=1，IDX_FAST 与 checked 装载无关）：
     #   一次无符号比较挡「负下标 + 越界」，命中直接 data[idx]，否则整段交
@@ -316,18 +375,29 @@ def o2_ord_fuse(st: EmitState, f: Func, b: Block, i: int) -> int:
     return 1
 
 
-# Version a short run of scalar list[float] updates, not the whole loop.
-# The original instructions follow the guard and remain the only slow path.
-# No calls, slot writes, or live-out definitions are allowed in the window.
+# Version consecutive list updates or projections into float locals. The
+# original instructions follow the guards. No calls, mixed writes or escaping
+# temporaries except a single explicitly materialized scaled index.
 def fp_window_end(ins: list[Inst], start: int) -> int:
+    local: int = 0
     end: int = start
     stores: int = 0
     i: int = start
     while i < len(ins) and i < start + 128:
         op: str = ins[i].op
         if op == "index.set":
+            if local != 0:
+                break
             end = i + 1
             stores += 1
+        elif op == "store.slot":
+            if stores > 0 and local == 0:
+                break
+            local = 1
+            end = i + 1
+            stores += 1
+        elif local == 1 and op == "load.slot" and ins[i].typ == "float":
+            break
         elif op not in ["const.int", "load.slot", "index.get", "bin.add", "bin.sub", "bin.mul"]:
             break
         i += 1
@@ -346,11 +416,15 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         return start
     first: int = f.def_pos[ins[start].dst]
     last: int = first + end - start
-    # Integer addresses are either fixed or a single external base + offset.
+    # Exactly one relative coordinate system: base + offset or index * stride + offset.
     # Float values have one local consumer. Reserve only XMM0..2, never the
     # XMM3..7 temporary pool or the registers used for promoted locals.
     offset: list[int] = neg_list(f.nv)
     location: list[str] = [""] * f.nv
+    stride: int = 0
+    scaled: int = -1
+    plain_offsets: int = 0
+    projecting: int = 1 if ins[end-1].op == "store.slot" else 0
     regs: list[int] = [-1, -1, -1]
     code: list[str] = []
     base: int = -1
@@ -361,10 +435,28 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         x: Inst = ins[i]
         v: int = x.dst
         if v >= 0:
-            if f.def_count[v] != 1 or f.first_use[v] < first or f.last_use[v] >= last:
+            if f.def_count[v] != 1 or f.first_use[v] < first:
+                return start
+            if f.last_use[v] >= last and (projecting == 0 or x.op != "bin.mul" or x.typ != "int"):
                 return start
             if x.typ == "float" and f.use_count[v] != 1:
                 return start
+        elif x.op == "store.slot":
+            s_out: int = x.sidx
+            if s_out < 0 or s_out >= f.n_named or f.slot_ty[s_out] != "float" or len(x.uses) != 1:
+                return start
+            arg: int = x.uses[0]
+            if arg < 0 or arg not in regs or f.vtypes[arg] != "float" or f.pin_entry[s_out] != "":
+                return start
+            dst_op: str = slot_mop(f, s_out)
+            if vec_scratch_unsafe(dst_op) == 1 or is_gpr_opnd(dst_op) == 1:
+                return start
+            copy_op: str = "movapd" if fpslot_is_xmm(dst_op) == 1 else "movsd"
+            code.append("\t" + copy_op + " " + location[arg] + ", " + dst_op)
+            for used in range(3):
+                if regs[used] == arg:
+                    regs[used] = -1
+            continue
         elif x.op != "index.set":
             return start
         if x.op == "const.int":
@@ -377,6 +469,8 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
             if s == obj:
                 location[v] = "list"
             elif x.typ == "float":
+                if projecting == 1:
+                    return start
                 location[v] = slot_mop(f, s)
                 if is_gpr_opnd(location[v]) == 1 or vec_scratch_unsafe(location[v]) == 1:
                     return start
@@ -395,13 +489,27 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         c: int = x.uses[1]
         if a < 0 or c < 0:
             return start
+        if x.op == "bin.mul" and x.typ == "int":
+            if projecting == 0 or scaled >= 0 or plain_offsets == 1 or location[a] != "index" or f.use_count[a] != 1:
+                return start
+            stride = f.cdef_val[c]
+            if stride <= 0 or stride > 2147483647 or f.def_count[c] != 1:
+                return start
+            scaled = v
+            offset[v] = 0
+            continue
         if x.op == "bin.add" and x.typ == "int":
             if f.cdef_val[c] < 0 or f.cdef_val[c] > 1048576 or f.def_count[a] != 1 or f.vtypes[a] != "int":
                 return start
-            if location[a] != "index":
+            if scaled >= 0:
+                if a != scaled:
+                    return start
+            elif location[a] != "index":
                 if index_slot >= 0 or f.def_pos[a] >= first or (base >= 0 and base != a):
                     return start
                 base = a
+            if scaled < 0:
+                plain_offsets = 1
             offset[v] = f.cdef_val[c]
             continue
         if x.op == "index.get" or x.op == "index.set":
@@ -466,6 +574,10 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
                     regs[right] = -1
         regs[free] = v
         location[v] = dst
+    if scaled >= 0 and (rel_max < 0 or vec_scratch_unsafe(vreg_mop(f, scaled)) == 1):
+        return start
+    if projecting == 1 and rel_max < 0 and fixed_max < 0:
+        return start
     obj_op: str = slot_mop(f, obj)
     if vec_scratch_unsafe(obj_op) == 1:
         return start
@@ -489,6 +601,9 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         emit1(st, "jle", slow)
     if rel_max >= 0:
         emit2(st, "movq", index_op, "%rcx")
+        if scaled >= 0:
+            emit2(st, "imulq", "$" + str(stride), "%rcx")
+            emit1(st, "jo", slow)
         emit2(st, "testq", "%rcx", "%rcx")
         emit1(st, "js", slow)
         emit2(st, "subq", "%rcx", "%rax")
@@ -496,6 +611,8 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
         emit1(st, "jle", slow)
     emit2(st, "movq", "16(%rdx)", "%rdx")
     if rel_max >= 0:
+        if scaled >= 0 and f.last_use[scaled] >= last:
+            move_to(st, vreg_mop(f, scaled), "%rcx")
         emit2(st, "leaq", "(%rdx,%rcx,8)", "%rcx")
     # No reorder across a store, even for overlapping fixed/relative addresses.
     for line in code:

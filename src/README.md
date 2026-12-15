@@ -19,6 +19,8 @@
 
 浮点列表更新与有序归约的守卫、寄存器和回退要求见 [R111](../docs/arch/216-r111-ordered-float-loops.md)。
 
+扩展对象遍历、整数直接寻址与浮点只读投影前，先看 [R112 的限制和回退条件](../docs/arch/217-r112-container-loops.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。
