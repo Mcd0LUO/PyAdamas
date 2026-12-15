@@ -773,7 +773,10 @@ def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
                     vt != "unknown"):
                 unsup("'*' unpacking expects a list, got '" + vt + "'")
             seg: int = gen_expr(m, f, env, vnode)
-            e_call_rt_void(m, f, "pa_list_extend", [acc, seg])
+            if inner == "unknown" and sk_seq_elem_ty(vt) == IR_FLOAT and m.legacy_canonical == 0:
+                append_boxed_floats(m, f, acc, seg)
+            else:
+                e_call_rt_void(m, f, "pa_list_extend", [acc, seg])
             i += 1
             continue
         kty: str = expr_type(m, env, kid)

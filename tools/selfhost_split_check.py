@@ -652,7 +652,9 @@ POST_SPLIT_EDITS = {
               "R135: 增量目标单次求值、隐式协议保活与星号实参绑定",
               "b8ca55a8202ff41e",
               "R136: 定义时默认值、参数展开与关键字冲突处理",
-              "b6afba5aa07f41ff"),
+              "b6afba5aa07f41ff",
+              "R137: 闭包实例默认值、间接调用与异构转发",
+              "48b8d92f1df0214b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

@@ -427,6 +427,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if n.groups[j].label == "target:":
                     gen_assign_to(m, f, env, n.groups[j].kids[0], v2, vty2)
                 j += 1
+            if ntgt == 1:
+                note_function_value(m, f, tg_first, vals2[0])
             ft_assign_hook(m, n, vals2[0])
             return
         if h[0:10] == "AugAssign(":
@@ -717,7 +719,7 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 嵌套 def：函数编译 + 局部槽绑定（R56 段 lower_closure.py）。
     if ft_has_lru_decorator(n) == 1:
         unsup("nested lru_cache decorator")
-    emit_nested_bind(m, f, n, fidx, fty)
+    emit_nested_bind(m, f, env, n, fidx, fty)
     if cm_func_has(fi) == 1:
         s_cm: int = fn_slot_find(f, nm)
         if s_cm < 0:
@@ -814,6 +816,18 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str],
             if sv >= 0:
                 f.vararg_slots.append(sv)
         i += 1
+    # A wrapper capturing a unique decorated callable can bind through
+    # its definition, but must still invoke the captured object.
+    if nested == 1 and fi <= len(PRECOMP_PARENT) and m.legacy_canonical == 0:
+        parent: int = PRECOMP_PARENT[fi - 1]
+        target: int = m.decor_targets.get(parent, -1)
+        if target > 0 and factory_result(m, parent) == fi:
+            names: list[str] = fn_pnames_of(m, parent)
+            if len(names) == 1 and idx_in_list(names[0], f.caps) >= 0:
+                # A preceding decorator may already have changed the ABI.
+                captured: str = f.cap_tys[idx_in_list(names[0], f.caps)]
+                if captured == fn_fty(m, target):
+                    f.value_defs[names[0]] = target
     # 捕获名字按原类型进环境（读取点按 env 索引解码）。
     i = 0
     while i < len(f.caps):
@@ -861,7 +875,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str],
         if idx_in_list(nm2, pn) < 0:
             alloc_local_slot(env, f, nm2)
         i += 1
-    alloc_env_slot(f)
+    alloc_env_slot(f, nested, m.legacy_canonical)
     # stage0 形参序言/入口 mark 的行注记 = 函数定义行（lambda 合成函数取其
     # 表达式行；普通 def 与父语句行一致，不改变既有形态）。
     m.cur_line = n.line

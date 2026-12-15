@@ -77,6 +77,9 @@
         if value_func_ty(m, env, cnm) == cm_wrap_ty():
             return gen_cm_call(m, f, env, n, fn0)
     fi: int = fn_find(m, cnm)
+    origin: int = f.value_defs.get(cnm, -1)
+    if m.legacy_canonical == 0 and origin > 0:
+        return gen_call_bind(m, f, env, n, fn0, origin, cnm, 0, 1)
     if fi <= 0:
         # R57 R-COV：函数值间接调用（局部/全局变量持有 func(...) -> R；
         # stage0 的 IR 形态 = %r = call %callee(args)）。按名直调优先（fn_find）。

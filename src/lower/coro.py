@@ -68,7 +68,7 @@ def bind_async_genexpr(m: IrMod, f: IrFn, n: Node, nm: str, fi: int, fidx: int) 
                 unsup("async generator expression captures " + nm0)
         i += 1
     compile_asyncgen_fn(m, n, fi)
-    bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), [])
+    bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), [], [])
 
 
 def agen_join(a: str, b: str) -> str:

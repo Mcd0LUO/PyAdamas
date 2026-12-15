@@ -232,7 +232,7 @@ def fixed_star(m: IrMod, f: IrFn, env: Env, call: Node, args: list[Node],
 
 
 def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list[int],
-                    kinds: list[str], meta: list[int], fn: Node, want: list[str], pins: list[int], fi: int) -> None:
+                    kinds: list[str], meta: list[int], fn: Node, want: list[str], pins: list[int], fi: int, callee: int) -> None:
     if len(pending) == 0:
         return
     seq: int = pending[0]
@@ -278,7 +278,7 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
             fn_switch(f, missing)
             dn: Node = meth_default_node(fn, meta, i)
             shift: int = meth_meta(fn, 1)[0] - meta[0] if fi < 0 else 0
-            dv: list[str] = default_argument(m, f, env, fi, i + shift, dn, "", want[i])
+            dv: list[str] = default_argument(m, f, env, fi, i + shift, dn, "", want[i], callee)
             e_store_slot(m, f, slot, bind_coerce_ty(m, f, int(dv[0]), dv[1], want[i]))
             e_jump(m, f, done)
             fn_switch(f, done)
@@ -531,9 +531,9 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             unsup("unexpected keyword argument '" + knm + "'")
         i += 1
     if packed >= 0:
-        bind_keyword_pack(m, f, env, packed, np_sk, pnames, pending, bound, bty, meta, defn, want, method_id)
+        bind_keyword_pack(m, f, env, packed, np_sk, pnames, pending, bound, bty, meta, defn, want, method_id, -1)
     else:
-        bind_fixed_star(m, f, env, pending, bound, bty, meta, defn, want, pins, method_id)
+        bind_fixed_star(m, f, env, pending, bound, bty, meta, defn, want, pins, method_id, -1)
     if hv == 1 and len(pending) > 0:
         vlist = star_tail(m, f, pending, lty)
     i = 0

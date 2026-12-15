@@ -472,6 +472,9 @@ def abi_param_meta(n: Node) -> list[int]:
 def fn_meta(m: IrMod, fi: int) -> list[int]:
     # R62 T-COV B12：函数 ABI 形参边界元信息（[npos, nkw, has_vararg, has_kwarg,
     # 默认值标记...]），按 fn_nodes 现算（不占 IrMod 字段）。
+    # Synthesized lambda definitions lack positional/keyword default labels.
+    if m.legacy_canonical == 0 and m.fn_names[fi - 1][0:18] == "__pyadamas$lambda_":
+        return meth_meta(m.fn_nodes[fi - 1], 1)
     return abi_param_meta(m.fn_nodes[fi - 1])
 
 
@@ -530,6 +533,7 @@ def precompute_funcs(m: IrMod, body: list[Node]) -> None:
     PRECOMP_CUR[0] = 0
     # R86：装饰器重绑定名单（`f = d(f)`）按模块生命周期重置并登记。
     decor_rebound_reset()
+    fnval_def_reset()
     decor_value_ty_reset()
     # R89：@contextmanager 重绑定表按模块生命周期重置（与 fn_names 同序）。
     cm_reset()

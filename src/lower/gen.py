@@ -781,7 +781,7 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
             gen_unsup("generator element type " + gty2)
         compile_gen_pair(m, nm + "_" + str(fidx), fidx, gty2, grp(n, "body:"),
                          arg_pos_params(n), m.fn_params[fi - 1], caps, captys, checked_captures(f, caps))
-        bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps)
+        bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps, [])
         if cm_func_has(fi) == 1:
             s_cm: int = fn_slot_find(f, nm)
             if s_cm < 0:

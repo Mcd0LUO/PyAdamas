@@ -143,6 +143,9 @@ def nested_free_names(fn: Node, out: list[str]) -> None:
     kids: list[Node] = []
     child_defs(body, kids)
     for child in kids:
+        # Child defaults execute in this scope, not in the child body.
+        cap_expr_names_list(child.defaults, names)
+        cap_expr_names_list(child.kw_defaults, names)
         nested_free_names(child, names)
     for nm in names:
         if idx_in_list(nm, locals0) < 0 and idx_in_list(nm, globals0) < 0:
@@ -399,7 +402,7 @@ def env_write(m: IrMod, f: IrFn, i: int, v: int, vty: str) -> None:
     store_cell(m, f, c, f.caps[i], ty, v)
 
 
-def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
+def emit_nested_bind(m: IrMod, f: IrFn, env: Env, n: Node, fidx: int, fty: str) -> None:
     # 嵌套 def：先编译被嵌套函数（stage0 在函数体降级到 def 语句时编译并 append
     # mod_.funcs），再在外层局部槽里绑定静态闭包（func.addr）或堆闭包
     # （func.code + pa_closure_new + env cell 填入）。
@@ -411,16 +414,20 @@ def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
     if ck >= 0 and ck < len(f.child_cap_names):
         caps = f.child_cap_names[ck]
         captys = f.child_cap_tys[ck]
-    compile_fn(m, n, fn_find_at(m, nm, fidx), 1, caps, captys, checked_captures(f, caps))
-    bind_nested_func(m, f, nm, fidx, fty, caps)
+    fi: int = fn_find_at(m, nm, fidx)
+    defaults: list[int] = nested_default_cells(m, f, env, fi, len(caps))
+    compile_fn(m, n, fi, 1, caps, captys, checked_captures(f, caps))
+    f.value_defs[nm] = fi
+    bind_nested_func(m, f, nm, fidx, fty, caps, defaults)
 
 
 def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
-                     caps: list[str]) -> None:
+                     caps: list[str], defaults: list[int]) -> None:
     # R79：嵌套 def 在调用方局部/外层 cell 里的绑定（emit_nested_bind 的后半段；
     # 嵌套生成器编译完 resume+包装后走同一段）。
     cellpos: int = idx_in_list(nm, f.cell_names)
-    if cellpos >= 0 and len(caps) == 0:
+    static: int = 1 if len(caps) == 0 and m.funcs[fidx].env_slot < 0 else 0
+    if cellpos >= 0 and static == 1:
         # 被捕获的嵌套函数名本身是外层 cell：绑定写 cell（不是 locals 槽）。
         fv0: int = e_func_addr(m, f, fidx, fty)
         cell_write(m, f, cellpos, fv0, fty)
@@ -429,7 +436,7 @@ def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
     if s < 0:
         unsup("nested function slot missing: " + nm)
     ty2: str = f.slot_ty[s]
-    if len(caps) == 0:
+    if static == 1:
         fv: int = e_func_addr(m, f, fidx, fty)
         if is_heap(ty2):
             rc_inc(m, f, fv)
@@ -440,7 +447,7 @@ def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
             e_store_slot(m, f, s, fv)
         return
     code: int = fn_def(m, f, IR_INT, "func.code f" + str(fidx))
-    ncap: int = e_const_int(m, f, len(caps))
+    ncap: int = e_const_int(m, f, len(caps) + len(defaults))
     cl: int = e_call_rt(m, f, "pa_closure_new", fty, [code, ncap])
     rc_temp_push(m, f, cl)
     if cellpos >= 0:
@@ -464,6 +471,12 @@ def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
         rc_inc(m, f, cv)
         e_field_set(m, f, cl, 16 + 8 * i, cv)
         i += 1
+    for cell in defaults:
+        rc_inc(m, f, cell)
+        e_field_set(m, f, cl, 16 + 8 * i, cell)
+        i += 1
+
+
 def names_all_of(pn: list[str], hn: list[str]) -> list[str]:
     # 形参 + hoisted 名（stage0 typecheck 的局部名集合；捕获判定用）。
     out: list[str] = []
@@ -506,9 +519,9 @@ def alloc_local_slot(env: Env, f: IrFn, nm: str) -> None:
         f.cell_slots[ci2] = s2
 
 
-def alloc_env_slot(f: IrFn) -> None:
+def alloc_env_slot(f: IrFn, nested: int, legacy: int) -> None:
     # 有捕获的嵌套函数：env 槽最后分配（unknown；入口 %r10 写入、借用不释放）。
-    if len(f.caps) > 0:
+    if len(f.caps) > 0 or (nested == 1 and legacy == 0):
         f.env_slot = fn_slot_new(f, "unknown")
         f.borrow_slots.append(f.env_slot)
 
@@ -546,6 +559,7 @@ def closure_setup(m: IrMod, f: IrFn, n: Node, nested: int, fi: int,
         f.self_name = nm
         f.self_idx = m.fn_expected[fi - 1]
         f.self_fty = fn_fty(m, fi)
+        f.value_defs[nm] = fi
     f.caps = caps
     f.cap_tys = captys
 
@@ -808,6 +822,13 @@ def decor_rebound_ty_scan(m: IrMod, env: Env, stmts: list[Node]) -> None:
                     tg[0].head[0:5] == "Name(" and decor_apply_shape(vs[0]) == 1):
                 nm: str = head_args(tg[0].head)
                 if decor_rebound_has(nm) == 1:
+                    funcs: list[Node] = maybe_grp(vs[0], "func:")
+                    if len(funcs) == 1 and funcs[0].head[0:5] == "Name(":
+                        owner: int = fn_find(m, head_args(funcs[0].head))
+                        target: int = fn_find(m, nm)
+                        if owner > 0 and target > 0 and decorator_apply_name(vs[0]) == nm:
+                            prior: int = m.decor_targets.get(owner, target)
+                            m.decor_targets[owner] = target if prior == target else -1
                     ty: str = ""
                     try:
                         ty = expr_type(m, env, vs[0])

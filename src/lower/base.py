@@ -848,6 +848,9 @@ class IrFn:
         #     st_->self_def 口径，不走槽/全局）。
         #   is_method：由 compile_method 建的方法体（嵌套 def 在方法里本实现
         #     fail-closed，错误信息用）。
+        self.value_defs: dict[str, int] = {}
+        self.value_choices: dict[str, list[int]] = {}
+        self.call_choices: dict[int, list[int]] = {}
         self.self_name: str = ""
         self.self_idx: int = -1
         self.self_fty: str = ""
@@ -926,6 +929,8 @@ class IrMod:
         self.fn_first: dict[str, int] = {}
         self.fn_counts: dict[str, int] = {}
         self.default_owners: dict[int, str] = {}
+        self.default_offsets: dict[int, int] = {}
+        self.decor_targets: dict[int, int] = {}
         self.fn_params: list[list[str]] = []
         self.fn_rets: list[str] = []
         # R60：调用点静态返回类型快照（stage0 typecheck 第一阶段口径；生成器

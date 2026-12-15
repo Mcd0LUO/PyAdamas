@@ -370,6 +370,8 @@ def node_has_label(n: Node, lab: str) -> int:
 
 def list_elem_ty(m: IrMod, env: Env, n: Node) -> str:
     # R59 T-COV cov-unk：实现在 lower_expr2.list_elem_ty2（保持顶层名字序契约）。
+    if n.params == "mixed_args":
+        return "unknown"
     return list_elem_ty2(m, env, n)
 
 def dict_val_ty(ty: str) -> str:

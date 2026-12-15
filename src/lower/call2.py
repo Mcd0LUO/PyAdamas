@@ -649,6 +649,9 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     hk: int = meta[3]
     callee: int = gen_expr(m, f, env, fn0)
     pins: list[int] = []
+    if force_ind == 1:
+        pin_argument(m, f, callee, pins)
+        remember_choices(m, f, cnm, fi, callee)
     nb: int = npos + nkw
     pending: list[int] = []
     bound: list[int] = []
@@ -658,7 +661,6 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         bound.append(-1)
         bty.append("")
         i += 1
-    # *args 打包列表（首次需要时才建；stage0 ListNew+push_temp 同序）。
     lty: str = ""
     vty: str = ""
     vk: int = 0
@@ -669,7 +671,6 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         if vty == "":
             vty = "unknown"
         vk = list_kind_filled_ty(lty)
-    # **kwargs 打包字典（own_kind 口径）。
     kdty: str = ""
     kwty: str = ""
     kown: int = 0
@@ -863,16 +864,16 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         i += 1
     # 默认值：先位置形参（升序），再仅关键字形参（升序）。
     if packed >= 0:
-        bind_keyword_pack(m, f, env, packed, np_sk, pn, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, fi)
+        bind_keyword_pack(m, f, env, packed, np_sk, pn, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, fi, callee)
     else:
-        bind_fixed_star(m, f, env, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, pins, fi)
+        bind_fixed_star(m, f, env, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, pins, fi, callee)
     if hv == 1 and len(pending) > 0:
         vlist = star_tail(m, f, pending, lty)
     i = 0
     while i < nb:
         if bound[i] == -1:
             dn: Node = call_default_node(m, fi, i)
-            dv: list[str] = default_argument(m, f, env, fi, i, dn, pn[i], want[i])
+            dv: list[str] = default_argument(m, f, env, fi, i, dn, pn[i], want[i], callee)
             bound[i] = int(dv[0])
             bty[i] = dv[1]
         i += 1

@@ -5,8 +5,98 @@
 # ── R43-SPLIT-HEADER 结束 ──
 
 
-# Allocate definition-owned defaults before lowering any caller, including
-# callers whose bodies precede the definition. Literal scalars need no slot.
+# Default values are evaluated in the defining frame. A closure owns a
+# typed one-element cell for each default after its lexical captures;
+# this keeps the existing RC/GC capture format even for unboxed scalars.
+def nested_default_cells(m: IrMod, f: IrFn, env: Env, fi: int, offset: int) -> list[int]:
+    cells: list[int] = []
+    if m.legacy_canonical == 1:
+        return cells
+    meta: list[int] = fn_meta(m, fi)
+    want: list[str] = meth_abi_order(m.fn_params[fi - 1], meta)
+    for i in range(meta[0] + meta[1]):
+        if meta[4 + i] == 0:
+            continue
+        dn: Node = call_default_node(m, fi, i)
+        ty: str = want[i]
+        saved: str = m.expect
+        m.expect = ty
+        value: int = gen_expr(m, f, env, dn)
+        m.expect = saved
+        value = bind_coerce_ty(m, f, value, fn_vty(f, value), ty)
+        dict_retain_own(m, f, value, ty, own_kind_ty(ty))
+        cell: int = e_list_new(m, f, [value], "list[" + ty + "]")
+        rc_temp_push_borrowed(m, f, cell)
+        cells.append(cell)
+    if len(cells) > 0:
+        m.default_offsets[fi] = offset
+    return cells
+
+
+def closure_default(m: IrMod, f: IrFn, fi: int, i: int, callee: int, ty: str) -> int:
+    offset: int = m.default_offsets.get(fi, -1)
+    if offset < 0:
+        return -1
+    if callee < 0:
+        unsup("missing closure for nested default")
+    meta: list[int] = fn_meta(m, fi)
+    for j in range(i):
+        offset += meta[4 + j]
+    code: int = fn_def(m, f, IR_INT, "func.code f" + str(m.fn_expected[fi - 1]))
+    actual: int = e_field_get(m, f, callee, 0, IR_INT)
+    argument_guard(m, f, e_cmp(m, f, "eq", code, actual), "function default binding changed")
+    cell: int = e_field_get(m, f, callee, 16 + 8 * offset, "list[" + ty + "]")
+    return e_index_get(m, f, cell, e_const_int(m, f, 0), ty)
+
+
+def remember_choices(m: IrMod, f: IrFn, name: str, fi: int, callee: int) -> None:
+    if name not in f.value_choices or len(f.value_choices[name]) < 2:
+        return
+    picks: list[int] = f.value_choices[name]
+    for other in picks:
+        if fn_fty(m, other) != fn_fty(m, fi) or m.fn_async[other - 1] != 0:
+            return
+    f.call_choices[callee] = picks
+
+
+def factory_result(m: IrMod, fi: int) -> int:
+    if fi <= 0 or fi > len(m.fn_nodes):
+        return -1
+    body: list[Node] = grp(m.fn_nodes[fi - 1], "body:")
+    if len(body) == 0:
+        return -1
+    last: Node = body[len(body) - 1]
+    if last.head != "Return" or len(last.kids) != 1 or last.kids[0].head[0:5] != "Name(":
+        return -1
+    name: str = head_args(last.kids[0].head)
+    for st in body:
+        if st.kind == "FUNCDEF" and head_args(st.head) == name:
+            return inf_fn_find_node(m, st)
+    return -1
+
+
+def note_function_value(m: IrMod, f: IrFn, target: Node, value: Node) -> None:
+    if m.legacy_canonical == 1 or target.head[0:5] != "Name(":
+        return
+    name: str = head_args(target.head)
+    fi: int = -1
+    if value.head[0:5] == "Name(":
+        source: str = head_args(value.head)
+        fi = f.value_defs.get(source, fn_find(m, source))
+    elif value.head == "Call":
+        funcs: list[Node] = maybe_grp(value, "func:")
+        if len(funcs) == 1 and funcs[0].head[0:5] == "Name(":
+            source = head_args(funcs[0].head)
+            fi = factory_result(m, f.value_defs.get(source, fn_find(m, source)))
+    if fi > 0:
+        picks: list[int] = f.value_choices.get(name, [])
+        if fi not in picks:
+            picks.append(fi)
+        f.value_choices[name] = picks
+    if fi > 0 or name in f.value_defs:
+        f.value_defs[name] = fi
+
+
 def default_slot_name(m: IrMod, fi: int, i: int) -> str:
     # Unit-local ordinals and source lines change when other bodies become
     # interface stubs. Only the qualified owner may appear in a link symbol.
@@ -71,7 +161,69 @@ def init_defaults(m: IrMod, f: IrFn, env: Env, fi: int, fn: Node) -> None:
 
 
 def default_argument(m: IrMod, f: IrFn, env: Env, fi: int, i: int, dn: Node,
-                     name: str, ty: str) -> list[str]:
+                     name: str, ty: str, callee: int) -> list[str]:
+    if fi > 0 and callee in f.call_choices:
+        return [str(alias_default(m, f, env, f.call_choices[callee], i, ty, callee)), ty]
+    return declared_default(m, f, env, fi, i, dn, name, ty, callee)
+
+
+# When control flow assigns multiple compatible functions, select defaults
+# from the actual callee rather than the last assignment visited by lower.
+def alias_default(m: IrMod, f: IrFn, env: Env, choices: list[int], i: int,
+                  ty: str, callee: int) -> int:
+    slot: int = fn_slot_new(f, ty)
+    done: int = fn_new_block(f, "default.join")
+    for fi in choices:
+        here: int = fn_new_block(f, "default.hit")
+        other: int = fn_new_block(f, "default.next")
+        idx: int = m.fn_expected[fi - 1]
+        if fi in m.default_offsets:
+            actual: int = e_field_get(m, f, callee, 0, IR_INT)
+            expected: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+        else:
+            actual = callee
+            expected = e_func_addr(m, f, idx, fn_fty(m, fi))
+        e_branch(m, f, e_cmp(m, f, "eq", actual, expected), here, other)
+        fn_switch(f, here)
+        dn: Node = call_default_node(m, fi, i)
+        pair: list[str] = declared_default(m, f, env, fi, i, dn, "", ty, callee)
+        value: int = bind_coerce_ty(m, f, int(pair[0]), pair[1], ty)
+        e_store_slot(m, f, slot, value)
+        e_jump(m, f, done)
+        fn_switch(f, other)
+    mod_raise_type_msg(m, f, "TypeError", "unresolved function default")
+    fn_switch(f, done)
+    result: int = e_load_slot(m, f, slot, ty)
+    e_store_slot(m, f, slot, zero_value(m, f, ty))
+    return result
+
+
+def append_boxed_floats(m: IrMod, f: IrFn, dst: int, src: int) -> None:
+    # ListExtend copies raw float bits; the mixed argument vector needs
+    # an owned box for each element, not a raw double in a tagged slot.
+    index: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, index, e_const_int(m, f, 0))
+    size: int = e_len(m, f, src)
+    cond: int = fn_new_block(f, "expand.cond")
+    body: int = fn_new_block(f, "expand.item")
+    done: int = fn_new_block(f, "expand.done")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    i: int = e_load_slot(m, f, index, IR_INT)
+    e_branch(m, f, e_cmp(m, f, "lt", i, size), body, done)
+    fn_switch(f, body)
+    raw: int = e_index_get(m, f, src, i, IR_FLOAT)
+    boxed: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [raw])
+    e_call_rt_void(m, f, "pa_list_append", [dst, boxed, e_const_int(m, f, 2)])
+    e_store_slot(m, f, index, e_bin(m, f, "add", i, e_const_int(m, f, 1)))
+    e_jump(m, f, cond)
+    fn_switch(f, done)
+
+
+def declared_default(m: IrMod, f: IrFn, env: Env, fi: int, i: int, dn: Node,
+                     name: str, ty: str, callee: int) -> list[str]:
+    if fi > 0 and fi in m.default_offsets:
+        return [str(closure_default(m, f, fi, i, callee, ty)), ty]
     if fi != 0:
         gi: int = gfind(m, default_slot_name(m, fi, i))
         if gi >= 0:
@@ -87,9 +239,8 @@ def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
     refine_stmts(m, env, stmts)
 
 
-# A mixed positional argument vector is built left to right. Only combine
-# homogeneous segments: differently typed trailing arguments stay on the
-# typed binding path rather than being copied as untagged words.
+# Materialize segments left to right. Mixed calls need tagged elements,
+# not the numeric promotion performed by an ordinary list literal.
 def positional_segments(m: IrMod, env: Env, call: Node) -> list[Node]:
     args: list[Node] = maybe_grp(call, "args:")
     if len(args) < 2 or m.legacy_canonical == 1:
@@ -112,10 +263,12 @@ def positional_segments(m: IrMod, env: Env, call: Node) -> list[Node]:
         arg: Node = args[j]
         if arg.head == "Starred":
             part: str = expr_type(m, env, arg.kids[0])
-            if sk_seq_elem_ty(part) != et:
+            if ty_is_list_ty(part) == 0 and ty_is_tuple_ty(part) == 0:
                 return args
+            if sk_seq_elem_ty(part) != et:
+                seq.params = "mixed_args"
         elif expr_type(m, env, arg) != et:
-            return args
+            seq.params = "mixed_args"
         seq.kids.append(arg)
     star: Node = Node()
     star.kind = "BIN"
@@ -200,7 +353,8 @@ def argument_guard(m: IrMod, f: IrFn, valid: int, message: str) -> None:
 # one segment: evaluate all values before reporting overlap with earlier keys.
 def merge_keywords(m: IrMod, f: IrFn, dst: int, src: int) -> None:
     expected: int = e_bin(m, f, "add", e_len(m, f, dst), e_len(m, f, src))
-    e_call_rt_void(m, f, "pa_dict_update", [dst, src])
+    op: str = dict_update_op(fn_vty(f, dst), fn_vty(f, src))
+    e_call_rt_void(m, f, op, [dst, src])
     actual: int = e_len(m, f, dst)
     argument_guard(m, f, e_cmp(m, f, "eq", actual, expected), "multiple values for keyword argument")
 
@@ -227,10 +381,13 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
     ty: str = ""
     for g in n.groups:
         if g.label == "keyword **:":
-            ty = expr_type(m, env, g.kids[0])
-            if ty_is_dict_ty(ty) == 0 or dict_key_ty(ty) != IR_STR:
+            src_ty: str = expr_type(m, env, g.kids[0])
+            if ty_is_dict_ty(src_ty) == 0 or dict_key_ty(src_ty) != IR_STR:
                 unsup("keyword expansion requires a string-keyed dictionary")
-            break
+            if ty == "":
+                ty = src_ty
+            elif ty != src_ty:
+                ty = "dict[str, unknown]"
     if ty == "":
         return -1
     if expected != "" and ty != expected:
@@ -246,8 +403,6 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
             if part >= 0:
                 merge_keywords(m, f, dst, part)
                 part = -1
-            if expr_type(m, env, expr) != ty:
-                unsup("incompatible keyword dictionary")
             src: int = gen_expr(m, f, env, expr)
             merge_keywords(m, f, dst, src)
         else:
@@ -266,7 +421,7 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
 
 def bind_keyword_pack(m: IrMod, f: IrFn, env: Env, kw: int, skip: int, names: list[str],
                       pending: list[int], bound: list[int], kinds: list[str], meta: list[int],
-                      fn: Node, want: list[str], fi: int) -> None:
+                      fn: Node, want: list[str], fi: int, callee: int) -> None:
     vt: str = dict_val_ty(fn_vty(f, kw))
     first: int = meta[0]
     size: int = -1
@@ -308,7 +463,7 @@ def bind_keyword_pack(m: IrMod, f: IrFn, env: Env, kw: int, skip: int, names: li
         if meta[4 + i] == 1:
             dn: Node = meth_default_node(fn, meta, i)
             shift: int = meth_meta(fn, 1)[0] - meta[0] if fi < 0 else 0
-            dv: list[str] = default_argument(m, f, env, fi, i + shift, dn, names[i], want[i])
+            dv: list[str] = default_argument(m, f, env, fi, i + shift, dn, names[i], want[i], callee)
             e_store_slot(m, f, slot, bind_coerce_ty(m, f, int(dv[0]), dv[1], want[i]))
             e_jump(m, f, done)
         else:
