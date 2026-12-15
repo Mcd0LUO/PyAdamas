@@ -54,8 +54,6 @@ PIPE_FOLD_TAIL: int = 100
 PIPE_FOLD_TAIL_AFTER: str = "and_chain"
 
 # 本次管线执行记录（每项 "pass=name changed=N ir=M"；OPT_REPORT 打印用）。
-PIPE_LOG: list[str] = []
-PIPE_STATS: list[int] = [0, 0, 0]  # [passes_run, passes_skipped, changed_funcs_total]
 
 
 # pa pass 名是否已注册（IR_PASS_ORDER 的唯一查询口，避免各处硬编码）。
@@ -146,11 +144,11 @@ def opt_pipe_insts(m: IRModule) -> int:
 # 跑一条管线（一次 parse，按 plan 顺序执行，一次 emit）。
 # report=1 时把每 pass 摘要写进 PIPE_LOG；返回 [passes, skipped, changed_funcs_total]。
 def opt_pipe_run(m: IRModule, plan: list[str], report: int) -> list[int]:
-    while len(PIPE_LOG) > 0:
-        PIPE_LOG.pop()
-    PIPE_STATS[0] = 0
-    PIPE_STATS[1] = 0
-    PIPE_STATS[2] = 0
+    while len(m.stats.pipe_log) > 0:
+        m.stats.pipe_log.pop()
+    m.stats.pipe[0] = 0
+    m.stats.pipe[1] = 0
+    m.stats.pipe[2] = 0
     i: int = 0
     while i < len(plan):
         name: str = plan[i]
@@ -162,13 +160,13 @@ def opt_pipe_run(m: IRModule, plan: list[str], report: int) -> list[int]:
         ch: int = 0
         if len(r) > 0:
             ch = r[len(r) - 1]
-        PIPE_STATS[0] += 1
-        PIPE_STATS[2] += ch
+        m.stats.pipe[0] += 1
+        m.stats.pipe[2] += ch
         if report == 1:
-            PIPE_LOG.append("pass=" + name + " changed=" + str(ch) +
+            m.stats.pipe_log.append("pass=" + name + " changed=" + str(ch) +
                             " insts=" + str(before) + "->" + str(after))
         i += 1
-    return [PIPE_STATS[0], PIPE_STATS[1], PIPE_STATS[2]]
+    return [m.stats.pipe[0], m.stats.pipe[1], m.stats.pipe[2]]
 
 
 # 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
@@ -237,12 +235,12 @@ def opt_cli_parse(arg: str) -> int:
     return 0
 
 # M2 缺口清单（默认开但未移植的槽）。
-def opt_pipe_report() -> str:
-    s: str = ("opt=pipe passes=" + str(PIPE_STATS[0]) + " changed_funcs=" +
-              str(PIPE_STATS[2]))
+def opt_pipe_report(stats: OptStats) -> str:
+    s: str = ("opt=pipe passes=" + str(stats.pipe[0]) + " changed_funcs=" +
+              str(stats.pipe[2]))
     k: int = 0
-    while k < len(PIPE_LOG):
-        s += chr(10) + PIPE_LOG[k]
+    while k < len(stats.pipe_log):
+        s += chr(10) + stats.pipe_log[k]
         k += 1
     miss: list[str] = opt_pipe_missing()
     if len(miss) > 0:

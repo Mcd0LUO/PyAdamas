@@ -64,7 +64,6 @@
 #   c) 有 EH/生成器/取槽地址函数的整函数跳过口径（has_handlers 文本启发式 vs lower 交接）；
 #   d) store.slot 杀状后的交集行为（循环体内写局部槽的形态）。
 
-CSE_STATS: list[int] = [0, 0]
 
 # C++ cse_candidate 的候选 op 全集（键 op 枚举的文本等价物；只有候选指令才会进 make_key，
 # 漏一个会 fail-closed 而不是静默错值）。
@@ -90,24 +89,28 @@ CSE_NONHEAP_TYS: list[str] = [
     "u8", "u16", "u32", "unknown", "none", "None", "ptr",
 ]
 
-# 函数级分析表（每函数 reset；pa 无 global 关键字，module 级 list 原地清空/追加）。
-CSE_NDEFS: list[int] = []      # vreg -> 定义条数（C++ cx.ndefs）
-CSE_DEFOP: list[str] = []      # vreg 最后一条定义指令的 op（C++ DefInfo.op）
-CSE_DEFIDX: list[int] = []     # load.slot 的槽号（C++ DefInfo.idx；其它 -1）
-CSE_DEFIMM: list[int] = []     # const.int 的 i64 值（C++ DefInfo.imm）
-CSE_DEFTX: list[str] = []      # const.float 的 canonical 文本（位模式判等的文本等价物）
-CSE_DEFA: list[int] = []       # 定义指令的操作数 a/b/c（C++ DefInfo.a/b/c；-1 = 无）
-CSE_DEFB: list[int] = []
-CSE_DEFC: list[int] = []
-CSE_FUB: list[int] = []        # vreg 首次被读的块号（C++ first_use_block）
-CSE_MU: list[int] = []         # vreg 在多个块被读（C++ multi_use）
-CSE_DEPALL: list[int] = []     # vreg 的槽依赖「算不清」（C++ Deps.all）
-CSE_DEPSL: list[list[int]] = []  # vreg 的槽依赖集合（sorted+uniq）
-CSE_DEPDONE: list[int] = []    # 记忆化完成（C++ dep_done）
-CSE_DEPBUSY: list[int] = []    # 递归进行中（C++ dep_busy；环保护）
+# Definitions, memoized slot dependencies and float identities belong to
+# one function. Dataflow states share this index until rewriting finishes.
+class CseIndex:
+    def __init__(self, nv: int) -> None:
+        self.ndefs: list[int] = [0] * nv
+        self.op: list[str] = [""] * nv
+        self.slot: list[int] = [-1] * nv
+        self.imm: list[int] = [0] * nv
+        self.text: list[str] = [""] * nv
+        self.a: list[int] = [-1] * nv
+        self.b: list[int] = [-1] * nv
+        self.c: list[int] = [-1] * nv
+        self.first_use: list[int] = [-1] * nv
+        self.multi_use: list[int] = [0] * nv
+        self.dep_all: list[int] = [0] * nv
+        self.dep_slots: list[list[int]] = []
+        self.done: list[int] = [0] * nv
+        self.busy: list[int] = [0] * nv
+        self.floats: list[str] = [""]
+        for i in range(nv):
+            self.dep_slots.append([])
 
-# const.float 文本池（编码 -> 池 id；0 号恒为空串，非 float 操作数 tx 位填 0）。
-CSE_FTXT: list[str] = [""]
 
 
 # 表成员判定（与 ir_op_in 同口径的自包含拷贝，避免 opt 组内跨文件依赖顺序）。
@@ -276,30 +279,30 @@ def cse_deps_all() -> list[int]:
 
 
 # C++ deps_of：vreg 依赖的槽集合；多定义/递归中/算不清 -> all。
-def cse_deps_of(v: int, nv: int) -> list[int]:
+def cse_deps_of(index: CseIndex, v: int, nv: int) -> list[int]:
     if v < 0:
         return cse_deps_empty()
-    if v >= nv or CSE_NDEFS[v] != 1 or CSE_DEPBUSY[v] == 1:
+    if v >= nv or index.ndefs[v] != 1 or index.busy[v] == 1:
         return cse_deps_all()
-    if CSE_DEPDONE[v] == 1:
-        rr: list[int] = [CSE_DEPALL[v]]
+    if index.done[v] == 1:
+        rr: list[int] = [index.dep_all[v]]
         k: int = 0
-        while k < len(CSE_DEPSL[v]):
-            rr.append(CSE_DEPSL[v][k])
+        while k < len(index.dep_slots[v]):
+            rr.append(index.dep_slots[v][k])
             k += 1
         return rr
-    CSE_DEPBUSY[v] = 1
-    op: str = CSE_DEFOP[v]
+    index.busy[v] = 1
+    op: str = index.op[v]
     allf: int = 0
     slots: list[int] = []
     if op == "load.slot":
-        if CSE_DEFIDX[v] >= 0:
-            slots.append(CSE_DEFIDX[v])
+        if index.slot[v] >= 0:
+            slots.append(index.slot[v])
     elif cse_dep_op(op) == 1:
-        ops: list[int] = [CSE_DEFA[v], CSE_DEFB[v], CSE_DEFC[v]]
+        ops: list[int] = [index.a[v], index.b[v], index.c[v]]
         k = 0
         while k < len(ops):
-            d: list[int] = cse_deps_of(ops[k], nv)
+            d: list[int] = cse_deps_of(index, ops[k], nv)
             if d[0] == 1:
                 allf = 1
             else:
@@ -308,17 +311,17 @@ def cse_deps_of(v: int, nv: int) -> list[int]:
                     slots.append(d[m])
                     m += 1
             k += 1
-    CSE_DEPBUSY[v] = 0
+    index.busy[v] = 0
     if allf == 0:
         cse_sort_uniq(slots)
-    CSE_DEPALL[v] = allf
-    while len(CSE_DEPSL[v]) > 0:
-        CSE_DEPSL[v].pop()
+    index.dep_all[v] = allf
+    while len(index.dep_slots[v]) > 0:
+        index.dep_slots[v].pop()
     k = 0
     while k < len(slots):
-        CSE_DEPSL[v].append(slots[k])
+        index.dep_slots[v].append(slots[k])
         k += 1
-    CSE_DEPDONE[v] = 1
+    index.done[v] = 1
     res: list[int] = [allf]
     k = 0
     while k < len(slots):
@@ -328,8 +331,8 @@ def cse_deps_of(v: int, nv: int) -> list[int]:
 
 
 # C++ merge_deps(a, b, c)：三操作数依赖并集（a 的 all 一旦成立后续 add 被跳过）。
-def cse_merge_deps(a: int, b: int, c: int, nv: int) -> list[int]:
-    r: list[int] = cse_deps_of(a, nv)
+def cse_merge_deps(index: CseIndex, a: int, b: int, c: int, nv: int) -> list[int]:
+    r: list[int] = cse_deps_of(index, a, nv)
     allf: int = r[0]
     slots: list[int] = []
     k: int = 1
@@ -342,7 +345,7 @@ def cse_merge_deps(a: int, b: int, c: int, nv: int) -> list[int]:
         if allf == 1:
             k += 1
             continue
-        d: list[int] = cse_deps_of(ops[k], nv)
+        d: list[int] = cse_deps_of(index, ops[k], nv)
         if d[0] == 1:
             allf = 1
         else:
@@ -502,30 +505,30 @@ def cse_state_meet(st: CseState, other: CseState) -> CseState:
 
 # ── 操作数编码 / 键 ────────────────────────────────────────────────
 # encode(v)：C++ CsePass::encode。kind: 0=Reg 1=Slot 2=ConstInt 3=ConstFloat。
-def cse_ftxt_id(txt: str) -> int:
+def cse_ftxt_id(index: CseIndex, txt: str) -> int:
     i: int = 1
-    while i < len(CSE_FTXT):
-        if CSE_FTXT[i] == txt:
+    while i < len(index.floats):
+        if index.floats[i] == txt:
             return i
         i += 1
-    CSE_FTXT.append(txt)
-    return len(CSE_FTXT) - 1
+    index.floats.append(txt)
+    return len(index.floats) - 1
 
 
-def cse_encode(v: int, nv: int) -> list[int]:
+def cse_encode(index: CseIndex, v: int, nv: int) -> list[int]:
     if v < 0:
         zero: list[int] = [2, 0, 0]
         return zero
-    if v < nv and CSE_NDEFS[v] == 1:
-        op: str = CSE_DEFOP[v]
-        if op == "load.slot" and CSE_DEFIDX[v] >= 0:
-            sl: list[int] = [1, CSE_DEFIDX[v], 0]
+    if v < nv and index.ndefs[v] == 1:
+        op: str = index.op[v]
+        if op == "load.slot" and index.slot[v] >= 0:
+            sl: list[int] = [1, index.slot[v], 0]
             return sl
         if op == "const.int":
-            ci: list[int] = [2, CSE_DEFIMM[v], 0]
+            ci: list[int] = [2, index.imm[v], 0]
             return ci
         if op == "const.float":
-            cf: list[int] = [3, 0, cse_ftxt_id(CSE_DEFTX[v])]
+            cf: list[int] = [3, 0, cse_ftxt_id(index, index.text[v])]
             return cf
     reg: list[int] = [0, v, 0]
     return reg
@@ -544,10 +547,10 @@ def cse_opnd_lt(x: list[int], y: list[int]) -> int:
 
 
 # C++ make_key：只对候选指令调用（Cmp 不是候选，故 cmp_commutative 分支不需要）。
-def cse_make_key(ins: IRInst, a: int, b: int, nv: int) -> list[int]:
+def cse_make_key(index: CseIndex, ins: IRInst, a: int, b: int, nv: int) -> list[int]:
     key: list[int] = [cse_op_id(ins.op), cse_ty_class(ins.typ)]
-    oa: list[int] = cse_encode(a, nv)
-    ob: list[int] = cse_encode(b, nv)
+    oa: list[int] = cse_encode(index, a, nv)
+    ob: list[int] = cse_encode(index, b, nv)
     if cse_op_in(CSE_BIN_COMMUTATIVE, ins.op) == 1:
         if cse_opnd_lt(ob, oa) == 1:
             tmp: list[int] = oa
@@ -606,60 +609,7 @@ def cse_rn_text(s: str, rf: list[int], rt: list[int]) -> str:
 
 
 # ── 函数级索引 / CFG（C++ build_index、run 的 succ/pred 构建）───────────────
-def cse_zero_fill(xs: list[int], n: int) -> None:
-    while len(xs) > 0:
-        xs.pop()
-    i: int = 0
-    while i < n:
-        xs.append(0)
-        i += 1
-
-
-def cse_minus_fill(xs: list[int], n: int) -> None:
-    while len(xs) > 0:
-        xs.pop()
-    i: int = 0
-    while i < n:
-        xs.append(-1)
-        i += 1
-
-
-def cse_str_fill(xs: list[str], n: int) -> None:
-    while len(xs) > 0:
-        xs.pop()
-    i: int = 0
-    while i < n:
-        xs.append("")
-        i += 1
-
-
-def cse_slots_fill(xs: list[list[int]], n: int) -> None:
-    while len(xs) > 0:
-        xs.pop()
-    i: int = 0
-    while i < n:
-        xs.append([])
-        i += 1
-
-
-def cse_build_index(f: IRFunc, nv: int) -> None:
-    cse_zero_fill(CSE_NDEFS, nv)
-    cse_str_fill(CSE_DEFOP, nv)
-    cse_minus_fill(CSE_DEFIDX, nv)
-    cse_zero_fill(CSE_DEFIMM, nv)
-    cse_str_fill(CSE_DEFTX, nv)
-    cse_minus_fill(CSE_DEFA, nv)
-    cse_minus_fill(CSE_DEFB, nv)
-    cse_minus_fill(CSE_DEFC, nv)
-    cse_minus_fill(CSE_FUB, nv)
-    cse_zero_fill(CSE_MU, nv)
-    cse_zero_fill(CSE_DEPALL, nv)
-    cse_slots_fill(CSE_DEPSL, nv)
-    cse_zero_fill(CSE_DEPDONE, nv)
-    cse_zero_fill(CSE_DEPBUSY, nv)
-    while len(CSE_FTXT) > 0:
-        CSE_FTXT.pop()
-    CSE_FTXT.append("")
+def cse_build_index(index: CseIndex, f: IRFunc, nv: int) -> None:
     bi: int = 0
     while bi < len(f.blocks):
         insts: list[IRInst] = f.blocks[bi].insts
@@ -670,27 +620,27 @@ def cse_build_index(f: IRFunc, nv: int) -> None:
             while k < len(ins.uses):
                 v: int = ins.uses[k]
                 if v >= 0 and v < nv:
-                    if CSE_FUB[v] < 0:
-                        CSE_FUB[v] = bi
-                    elif CSE_FUB[v] != bi:
-                        CSE_MU[v] = 1
+                    if index.first_use[v] < 0:
+                        index.first_use[v] = bi
+                    elif index.first_use[v] != bi:
+                        index.multi_use[v] = 1
                 k += 1
             dst: int = ins.dst
             if dst >= 0 and dst < nv:
-                CSE_NDEFS[dst] += 1
-                CSE_DEFOP[dst] = ins.op
-                CSE_DEFIDX[dst] = cse_defidx(ins)
-                CSE_DEFIMM[dst] = cse_defimm(ins)
-                CSE_DEFTX[dst] = cse_deftx(ins)
-                CSE_DEFA[dst] = -1
-                CSE_DEFB[dst] = -1
-                CSE_DEFC[dst] = -1
+                index.ndefs[dst] += 1
+                index.op[dst] = ins.op
+                index.slot[dst] = cse_defidx(ins)
+                index.imm[dst] = cse_defimm(ins)
+                index.text[dst] = cse_deftx(ins)
+                index.a[dst] = -1
+                index.b[dst] = -1
+                index.c[dst] = -1
                 if len(ins.uses) > 0:
-                    CSE_DEFA[dst] = ins.uses[0]
+                    index.a[dst] = ins.uses[0]
                 if len(ins.uses) > 1:
-                    CSE_DEFB[dst] = ins.uses[1]
+                    index.b[dst] = ins.uses[1]
                 if len(ins.uses) > 2:
-                    CSE_DEFC[dst] = ins.uses[2]
+                    index.c[dst] = ins.uses[2]
             ii += 1
         bi += 1
 
@@ -727,7 +677,7 @@ def cse_succ(f: IRFunc) -> list[list[int]]:
 # ── 单块处理（C++ CsePass::process 逐行对应）──────────────────────────
 # transform=0：只算可用表达式状态（rename 仍建立，供块内后续指令做 key）；
 # transform=1：按同一决策改写操作数 + 删冗余指令。返回 1 = 本块删了指令。
-def cse_process(f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
+def cse_process(index: CseIndex, f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
                 nv: int) -> int:
     rf: list[int] = []
     rt: list[int] = []
@@ -759,7 +709,7 @@ def cse_process(f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
                 i += 1
                 continue
         dst: int = ins.dst
-        if dst < 0 or dst >= nv or CSE_NDEFS[dst] != 1:
+        if dst < 0 or dst >= nv or index.ndefs[dst] != 1:
             i += 1
             continue
         if cse_candidate(ins) == 0:
@@ -767,11 +717,11 @@ def cse_process(f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
             continue
         # 所有使用都在本块才可搬走定义（否则别的块还引用着旧 vreg）。
         local_use: int = 0
-        if CSE_FUB[dst] < 0:
+        if index.first_use[dst] < 0:
             local_use = 1
-        elif CSE_FUB[dst] == bi and CSE_MU[dst] == 0:
+        elif index.first_use[dst] == bi and index.multi_use[dst] == 0:
             local_use = 1
-        key: list[int] = cse_make_key(ins, a, bb, nv)
+        key: list[int] = cse_make_key(index, ins, a, bb, nv)
         pos: int = cse_state_find(st, key)
         if pos >= 0 and st.vals[pos] != dst and local_use == 1:
             rf.append(dst)
@@ -781,7 +731,7 @@ def cse_process(f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
             i += 1
             continue
         if pos < 0:
-            dep: list[int] = cse_merge_deps(a, bb, c, nv)
+            dep: list[int] = cse_merge_deps(index, a, bb, c, nv)
             dsl: list[int] = []
             k: int = 1
             while k < len(dep):
@@ -800,8 +750,7 @@ def cse_process(f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
                 kept.append(b.insts[k])
             k += 1
         b.insts = kept
-        CSE_STATS[0] += len(dead)
-        return 1
+        return len(dead)
     return 0
 
 
@@ -828,7 +777,8 @@ def cse_run_function(f: IRFunc) -> int:
                 return 0
             ii += 1
         bi += 1
-    cse_build_index(f, nv)
+    index: CseIndex = CseIndex(nv)
+    cse_build_index(index, f, nv)
     succ: list[list[int]] = cse_succ(f)
     pred: list[list[int]] = []
     bi = 0
@@ -854,7 +804,7 @@ def cse_run_function(f: IRFunc) -> int:
     # 入口块恒用空状态（C++ 不对 block 0 求入口交集）。
     ready[0] = 1
     st0: CseState = cse_state_new()
-    cse_process(f, f.blocks[0], st0, 0, 0, nv)
+    cse_process(index, f, f.blocks[0], st0, 0, 0, nv)
     out_states[0] = st0
     # FIFO worklist（C++ std::deque 的等价物；b==0 的 push 直接跳过）。
     work: list[int] = []
@@ -888,7 +838,7 @@ def cse_run_function(f: IRFunc) -> int:
             continue
         in_states[b] = st
         o: CseState = cse_state_copy(st)
-        cse_process(f, f.blocks[b], o, 0, b, nv)
+        cse_process(index, f, f.blocks[b], o, 0, b, nv)
         changed: int = 0
         if ready[b] == 0:
             changed = 1
@@ -901,31 +851,27 @@ def cse_run_function(f: IRFunc) -> int:
             while k < len(succ[b]):
                 work.append(succ[b][k])
                 k += 1
-    any_changed: int = 0
-    bi = 0
-    while bi < nb:
-        if ready[bi] == 1:
-            st = cse_state_copy(in_states[bi])
-            if cse_process(f, f.blocks[bi], st, 1, bi, nv) == 1:
-                any_changed = 1
-        bi += 1
-    return any_changed
+    deleted: int = 0
+    for block_id in range(nb):
+        if ready[block_id] == 1:
+            st = cse_state_copy(in_states[block_id])
+            deleted += cse_process(index, f, f.blocks[block_id], st, 1, block_id, nv)
+    return deleted
 
 
 # 模块级 pass 入口（ir_run_pass 的 "cse" dispatch；返回 [folded, branch_folded,
 # deleted, changed_funcs] 与框架 4 元组口径一致）。
 def opt_pass_cse(m: IRModule) -> list[int]:
-    deleted0: int = CSE_STATS[0]
-    changed0: int = CSE_STATS[1]
-    fi: int = 0
-    while fi < len(m.funcs):
-        if cse_run_function(m.funcs[fi]) == 1:
-            CSE_STATS[1] += 1
-        fi += 1
-    deleted: int = CSE_STATS[0] - deleted0
-    changed: int = CSE_STATS[1] - changed0
-    r: list[int] = [0, 0, deleted, changed]
-    return r
+    deleted: int = 0
+    changed: int = 0
+    for f in m.funcs:
+        removed: int = cse_run_function(f)
+        if removed > 0:
+            deleted += removed
+            changed += 1
+    m.stats.cse[0] += deleted
+    m.stats.cse[1] += changed
+    return [0, 0, deleted, changed]
 
 
 # 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
@@ -936,6 +882,6 @@ def opt_cse_text(text: str) -> str:
 
 
 # 报告（--opt=cse / --opt=cse 链 / opt_report 调用）。
-def opt_cse_report() -> str:
-    return ("opt=cse deleted=" + str(CSE_STATS[0]) + " changed_funcs=" +
-            str(CSE_STATS[1]))
+def opt_cse_report(stats: OptStats) -> str:
+    return ("opt=cse deleted=" + str(stats.cse[0]) + " changed_funcs=" +
+            str(stats.cse[1]))

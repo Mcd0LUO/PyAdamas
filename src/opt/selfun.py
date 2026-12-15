@@ -22,7 +22,6 @@
 # 拼接顺序：opt_inline.py 之后（复用 inl_at_nv/inl_callee_facts/INL_* 状态）。
 
 # [unrolled_funcs, sites, changed_funcs]
-SU_STATS: list[int] = [0, 0, 0]
 
 # C++ self_unroll_layers() 默认 2（PYADAMAS_SELF_UNROLL_LAYERS 未设）；pa 无 env 读数接口。
 SU_LAYERS: int = 2
@@ -160,7 +159,7 @@ def su_clone_func(f: IRFunc) -> IRFunc:
 
 
 # 单函数单层：C++ self_unroll_function(fi, layer) 逐条移植；返回 1 = 展开了。
-def su_function(m: IRModule, fi: int, layer: int) -> int:
+def su_function(work: InlineWork, m: IRModule, fi: int, layer: int) -> int:
     f: IRFunc = m.funcs[fi]
     # C++ 前置 flag（文本不可见的 is_generator/env_slot 由白名单覆盖；eh 面兜底）。
     if ir_func_has_handlers(f) == 1:
@@ -222,7 +221,7 @@ def su_function(m: IRModule, fi: int, layer: int) -> int:
     if n * sites > max_growth:
         return 0
     # 快照先于一切改写；自内联必须解耦（C++ IRFunction snap = fn）。
-    snap_nv: int = INL_NV[fi]
+    snap_nv: int = work.nv[fi]
     snap: IRFunc = su_clone_func(f)
     facts: tuple[list[int], list[int], list[int], int] = inl_callee_facts(snap, snap_nv)
     k: int = sites - 1
@@ -230,59 +229,35 @@ def su_function(m: IRModule, fi: int, layer: int) -> int:
         bi = site_bi[k]
         ii = site_ii[k]
         call: IRInst = ir_inst_clone(f.blocks[bi].insts[ii])
-        inl_at_nv(f, fi, bi, ii, snap, fi, call, facts, snap_nv)
+        inl_at_nv(work, f, fi, bi, ii, snap, fi, call, facts, snap_nv)
         k -= 1
-    SU_STATS[1] += sites
+    m.stats.self_unroll[1] += sites
     return 1
-
-
-# inline 状态初始化（与 opt_pass_inline 的模块初始化同口径；每次调用按**当前文本**重建）：
-# C++ 的 slot_owned/slot_unknown 文本不可见，由 inl_predict_state 从 IR 形状反推；链式调用
-# 时当前文本 = inline 产物，vreg 数与 C++ fn.vreg_ty.size() 同口径。无跨模块残留状态。
-def su_init_state(m: IRModule) -> int:
-    nf: int = len(m.funcs)
-    while len(INL_OWNED) > 0:
-        INL_OWNED.pop()
-    while len(INL_UNK) > 0:
-        INL_UNK.pop()
-    while len(INL_NV) > 0:
-        INL_NV.pop()
-    INL_ENTRY[0] = -1
-    fi: int = 0
-    while fi < nf:
-        f: IRFunc = m.funcs[fi]
-        nv: int = inl_text_nv(f)
-        INL_NV.append(nv)
-        st: list[list[int]] = inl_predict_state(f, nv)
-        INL_OWNED.append(st[0])
-        INL_UNK.append(st[1])
-        if INL_ENTRY[0] < 0 and f.label == "__pa_main":
-            INL_ENTRY[0] = fi
-        fi += 1
-    return nf
 
 
 # 模块级 pass 入口（ir_run_pass 的 "self_unroll" dispatch）：
 #   layer=1 命中后再跑 layer 2..SU_LAYERS（C++ R53 默认 2 层；层失败即停）。
 def opt_pass_self_unroll(m: IRModule) -> list[int]:
-    nf: int = su_init_state(m)
+    work: InlineWork = inl_prepare(m, 0)
+    nf: int = len(m.funcs)
+    sites0: int = m.stats.self_unroll[1]
     unrolled: int = 0
     changed: int = 0
     fi = 0
     while fi < nf:
-        if su_function(m, fi, 1) == 1:
+        if su_function(work, m, fi, 1) == 1:
             unrolled += 1
             layer: int = 2
             while layer <= SU_LAYERS:
-                if su_function(m, fi, layer) == 0:
+                if su_function(work, m, fi, layer) == 0:
                     break
                 unrolled += 1
                 layer += 1
             changed += 1
         fi += 1
-    SU_STATS[0] += unrolled
-    SU_STATS[2] += changed
-    res: list[int] = [unrolled, SU_STATS[1], changed]
+    m.stats.self_unroll[0] += unrolled
+    m.stats.self_unroll[2] += changed
+    res: list[int] = [unrolled, m.stats.self_unroll[1] - sites0, changed]
     return res
 
 
@@ -293,7 +268,7 @@ def opt_selfun_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-def opt_selfun_report() -> str:
-    return ("opt=self_unroll unrolled=" + str(SU_STATS[0]) +
-            " sites=" + str(SU_STATS[1]) +
-            " changed_funcs=" + str(SU_STATS[2]))
+def opt_selfun_report(stats: OptStats) -> str:
+    return ("opt=self_unroll unrolled=" + str(stats.self_unroll[0]) +
+            " sites=" + str(stats.self_unroll[1]) +
+            " changed_funcs=" + str(stats.self_unroll[2]))

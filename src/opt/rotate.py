@@ -18,7 +18,6 @@
 #     （lower/gen_suspend.cpp 置位点）；只影响有生成器的函数（C++ 同判据直接跳过）。
 #
 # 统计：[rotated_loops, 0, 0, changed_funcs]（opt_pipe 只消费最后一元素 = changed_funcs）。
-ROT_STATS: list[int] = [0, 0]
 
 # C++ loop_rotate.cpp 里非贯穿终止指令集合（Reach / other_entry / cfg_has_cycle 共用）。
 ROT_NO_FALL: list[str] = ["return", "gen.yield", "gen.await", "gen.rethrow", "gen.done"]
@@ -337,8 +336,8 @@ def rot_run(m: IRModule, relaxed: int) -> list[int]:
             changed_funcs += 1
         rotated += n
         fi += 1
-    ROT_STATS[0] += rotated
-    ROT_STATS[1] += changed_funcs
+    m.stats.rotate[0] += rotated
+    m.stats.rotate[1] += changed_funcs
     return [rotated, 0, 0, changed_funcs]
 
 
@@ -365,6 +364,6 @@ def opt_rotate_relaxed_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-def opt_rotate_report() -> str:
-    return ("opt=rotate_loops rotated=" + str(ROT_STATS[0]) +
-            " changed_funcs=" + str(ROT_STATS[1]))
+def opt_rotate_report(stats: OptStats) -> str:
+    return ("opt=rotate_loops rotated=" + str(stats.rotate[0]) +
+            " changed_funcs=" + str(stats.rotate[1]))

@@ -39,9 +39,6 @@
 # 模块加载完成之后，opt_pipe 的顺序表只引用 pass 名）。
 
 # 统计：[deleted_insts, pairs_or_mark, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
-RC_PAIR_STATS: list[int] = [0, 0, 0, 0]
-RC_IMM_STATS: list[int] = [0, 0, 0, 0]
-RC_UNK_STATS: list[int] = [0, 0, 0, 0]
 
 # C++ RtFn 名称（ir/rtfn_names.h）——canonical IR 文本的 call.rt 实参里是符号名。
 RC_RT_TEMP: str = "pa_rc_temp"
@@ -581,8 +578,8 @@ def opt_pass_rc_unknown_specialize(m: IRModule) -> list[int]:
             changed_funcs += 1
         specialized += n
         fi += 1
-    RC_UNK_STATS[0] += specialized
-    RC_UNK_STATS[3] += changed_funcs
+    m.stats.rc_unk[0] += specialized
+    m.stats.rc_unk[3] += changed_funcs
     return [specialized, 0, 0, changed_funcs]
 
 
@@ -596,9 +593,9 @@ def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
             changed_funcs += 1
         deleted += n
         fi += 1
-    RC_PAIR_STATS[0] += deleted
-    RC_PAIR_STATS[1] += deleted // 2
-    RC_PAIR_STATS[3] += changed_funcs
+    m.stats.rc_pair[0] += deleted
+    m.stats.rc_pair[1] += deleted // 2
+    m.stats.rc_pair[3] += changed_funcs
     return [deleted, 0, 0, changed_funcs]
 
 
@@ -612,8 +609,8 @@ def opt_pass_rc_immortal_elide(m: IRModule) -> list[int]:
             changed_funcs += 1
         deleted += n
         fi += 1
-    RC_IMM_STATS[0] += deleted
-    RC_IMM_STATS[3] += changed_funcs
+    m.stats.rc_imm[0] += deleted
+    m.stats.rc_imm[3] += changed_funcs
     return [deleted, 0, 0, changed_funcs]
 
 
@@ -638,17 +635,17 @@ def opt_rc_unknown_specialize_text(text: str) -> str:
 
 
 # --opt-report 摘要。
-def opt_rc_pair_report() -> str:
-    return ("opt=rc_redundant_pairs deleted=" + str(RC_PAIR_STATS[0]) +
-            " pairs=" + str(RC_PAIR_STATS[1]) + " changed_funcs=" +
-            str(RC_PAIR_STATS[3]))
+def opt_rc_pair_report(stats: OptStats) -> str:
+    return ("opt=rc_redundant_pairs deleted=" + str(stats.rc_pair[0]) +
+            " pairs=" + str(stats.rc_pair[1]) + " changed_funcs=" +
+            str(stats.rc_pair[3]))
 
 
-def opt_rc_immortal_report() -> str:
-    return ("opt=rc_immortal_elide deleted=" + str(RC_IMM_STATS[0]) +
-            " changed_funcs=" + str(RC_IMM_STATS[3]) + " is_bytes=meta")
+def opt_rc_immortal_report(stats: OptStats) -> str:
+    return ("opt=rc_immortal_elide deleted=" + str(stats.rc_imm[0]) +
+            " changed_funcs=" + str(stats.rc_imm[3]) + " is_bytes=meta")
 
 
-def opt_rc_unknown_report() -> str:
-    return ("opt=rc_unknown_specialize specialized=" + str(RC_UNK_STATS[0]) +
-            " changed_funcs=" + str(RC_UNK_STATS[3]))
+def opt_rc_unknown_report(stats: OptStats) -> str:
+    return ("opt=rc_unknown_specialize specialized=" + str(stats.rc_unk[0]) +
+            " changed_funcs=" + str(stats.rc_unk[3]))

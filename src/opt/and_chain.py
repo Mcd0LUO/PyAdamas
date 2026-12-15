@@ -34,7 +34,6 @@
 #  licm_may_raise；C++ 相对顺序 list_data_ptr -> and_chain 由 PIPE 表保证）。
 
 # 统计：[chains, moved_insts, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
-AND_STATS: list[int] = [0, 0, 0, 0]
 
 # C++ inst_speculatable 的 op 白名单前缀（ConstInt/ConstFloat/ConstNone/ConstBig/
 # ConstStr/FuncAddr/FuncCode/Mov/LoadSlot/Un/Cmp/Bin/Convert；且还要过 pure + 不抛）。
@@ -45,11 +44,14 @@ AND_SPEC_LITERAL: list[str] = ["const.int", "const.float", "const.none", "const.
 AND_MAX_DEPTH: int = 6
 AND_MAX_ROUNDS: int = 64
 
-# 当前匹配到的链（try_match 成功时写；moved_uses_ok / apply_chain 读）：
-#   [head, body, else, ntest, test0.., val0, val1, ...]（vals 数 = ntest+1）。
-AND_CH: list[int] = []
-# 原分支条件（新 cmp）的类型（C++ Chain::cond_ty；文本口径是类型名）。
-AND_COND_TY: list[str] = [""]
+class AndMatch:
+    def __init__(self) -> None:
+        self.head: int = -1
+        self.body: int = -1
+        self.otherwise: int = -1
+        self.tests: list[int] = []
+        self.values: list[int] = []
+        self.cond_ty: str = ""
 
 
 def and_new_inst(op: str, dst: int, args: str, typ: str, line: int) -> IRInst:
@@ -196,7 +198,7 @@ def and_speculatable(ins: IRInst, vt: list[str]) -> int:
 
 
 # C++ try_match：成功返回 1 并写 AND_CH/AND_COND_TY。
-def and_try_match(f: IRFunc, bi: int, db: list[int], dp: list[int],
+def and_try_match(chain: AndMatch, f: IRFunc, bi: int, db: list[int], dp: list[int],
                   npred: list[int], vt: list[str]) -> int:
     nb: int = len(f.blocks)
     hb: IRBlock = f.blocks[bi]
@@ -267,33 +269,24 @@ def and_try_match(f: IRFunc, bi: int, db: list[int], dp: list[int],
         return 0
     if npred[body] != 1:
         return 0
-    while len(AND_CH) > 0:
-        AND_CH.pop()
-    AND_CH.append(bi)
-    AND_CH.append(body)
-    AND_CH.append(els)
-    AND_CH.append(len(tests))
-    i = 0
-    while i < len(tests):
-        AND_CH.append(tests[i])
-        i += 1
-    i = 0
-    while i < len(vals):
-        AND_CH.append(vals[i])
-        i += 1
-    AND_COND_TY[0] = cond_ty
+    chain.head = bi
+    chain.body = body
+    chain.otherwise = els
+    chain.tests = tests
+    chain.values = vals
+    chain.cond_ty = cond_ty
     return 1
 
 
 # C++ moved_uses_ok：被搬动 dst 的全部使用点必须落在「链块自身 ∪ body」（否则头块
 # 不保证支配使用点）。
-def and_moved_uses_ok(f: IRFunc, nv: int) -> int:
+def and_moved_uses_ok(chain: AndMatch, f: IRFunc, nv: int) -> int:
     nb: int = len(f.blocks)
     moved: list[int] = ir_zero_list(nv)
-    ntest: int = AND_CH[3]
+    ntest: int = len(chain.tests)
     k: int = 0
     while k < ntest:
-        tb: IRBlock = f.blocks[AND_CH[4 + k]]
+        tb: IRBlock = f.blocks[chain.tests[k]]
         i: int = 0
         while i + 1 < len(tb.insts):
             d: int = tb.insts[i].dst
@@ -302,10 +295,10 @@ def and_moved_uses_ok(f: IRFunc, nv: int) -> int:
             i += 1
         k += 1
     allowed: list[int] = ir_zero_list(nb)
-    allowed[AND_CH[1]] = 1
+    allowed[chain.body] = 1
     k = 0
     while k < ntest:
-        allowed[AND_CH[4 + k]] = 1
+        allowed[chain.tests[k]] = 1
         k += 1
     bi: int = 0
     while bi < nb:
@@ -325,18 +318,17 @@ def and_moved_uses_ok(f: IRFunc, nv: int) -> int:
 
 
 # C++ apply_chain：搬测试块指令 + OR 交错 → 单分支。返回 [moved_insts, n_or]。
-def and_apply(f: IRFunc, vt: list[str], uses: list[int]) -> list[int]:
-    head: int = AND_CH[0]
-    body: int = AND_CH[1]
-    els: int = AND_CH[2]
-    ntest: int = AND_CH[3]
-    vals_base: int = 4 + ntest
+def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> list[int]:
+    head: int = chain.head
+    body: int = chain.body
+    els: int = chain.otherwise
+    ntest: int = len(chain.tests)
     nv: list[int] = [ir_func_vreg_count(f)]
     # 1) 各测试块：搬可提前求值的指令（旧 cmp 单次使用则不搬），清空后留 jump else。
     moved: list[list[IRInst]] = []
     k: int = 0
     while k < ntest:
-        tb: IRBlock = f.blocks[AND_CH[4 + k]]
+        tb: IRBlock = f.blocks[chain.tests[k]]
         tc: int = tb.insts[len(tb.insts) - 1].uses[0]
         one_moved: list[IRInst] = []
         i: int = 0
@@ -358,7 +350,7 @@ def and_apply(f: IRFunc, vt: list[str], uses: list[int]) -> list[int]:
     # 2) 头块：弹出旧 Branch，搬指令 + 交错发 OR。
     hb: IRBlock = f.blocks[head]
     term: IRInst = hb.insts.pop()
-    vals0: int = AND_CH[vals_base]
+    vals0: int = chain.values[0]
     it: str = ""
     if vals0 >= 0 and vals0 < len(vt):
         it = vt[vals0]
@@ -374,7 +366,7 @@ def and_apply(f: IRFunc, vt: list[str], uses: list[int]) -> list[int]:
         nvv: int = nv[0]
         nv[0] = nvv + 1
         hb.insts.append(and_new_inst("bin.or", nvv,
-                                     "%" + str(acc) + ", %" + str(AND_CH[vals_base + 1 + k]),
+                                     "%" + str(acc) + ", %" + str(chain.values[1 + k]),
                                      it, 0))
         acc = nvv
         k += 1
@@ -396,7 +388,7 @@ def and_apply(f: IRFunc, vt: list[str], uses: list[int]) -> list[int]:
     nv[0] = cv + 1
     hb.insts.append(and_new_inst("cmp.eq", cv,
                                  "%" + str(acc) + ", %" + str(zero),
-                                 AND_COND_TY[0], 0))
+                                 chain.cond_ty, 0))
     # R33 修正（必须保留）：合并后的唯一分支真边直接指向 body（不是已清空的测试块）。
     ir_inst_set(term, -1, 0, "branch",
                 "%" + str(cv) + ", bb" + str(body) + ", bb" + str(els))
@@ -486,6 +478,7 @@ def and_function(f: IRFunc) -> list[int]:
     chains: int = 0
     movedn: int = 0
     changed: int = 0
+    chain: AndMatch = AndMatch()
     rnd: int = 0
     while rnd < AND_MAX_ROUNDS:
         nv: int = ir_func_vreg_count(f)
@@ -496,9 +489,9 @@ def and_function(f: IRFunc) -> list[int]:
         did: int = 0
         bi: int = 0
         while bi < len(f.blocks):
-            if and_try_match(f, bi, defs[0], defs[1], npred, vt) == 1:
-                if and_moved_uses_ok(f, nv) == 1:
-                    r: list[int] = and_apply(f, vt, uses)
+            if and_try_match(chain, f, bi, defs[0], defs[1], npred, vt) == 1:
+                if and_moved_uses_ok(chain, f, nv) == 1:
+                    r: list[int] = and_apply(chain, f, vt, uses)
                     chains += 1
                     movedn += r[0]
                     did = 1
@@ -525,9 +518,9 @@ def opt_pass_and_chain(m: IRModule) -> list[int]:
         if r[3] == 1:
             changed_funcs += 1
         fi += 1
-    AND_STATS[0] += chains
-    AND_STATS[1] += moved
-    AND_STATS[3] += changed_funcs
+    m.stats.and_chain[0] += chains
+    m.stats.and_chain[1] += moved
+    m.stats.and_chain[3] += changed_funcs
     return [chains, moved, 0, changed_funcs]
 
 
@@ -538,8 +531,7 @@ def opt_and_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-def opt_and_report() -> str:
-    return ("opt=and_chain chains=" + str(AND_STATS[0]) +
-            " moved_insts=" + str(AND_STATS[1]) +
-            " changed_funcs=" + str(AND_STATS[3]))
-
+def opt_and_report(stats: OptStats) -> str:
+    return ("opt=and_chain chains=" + str(stats.and_chain[0]) +
+            " moved_insts=" + str(stats.and_chain[1]) +
+            " changed_funcs=" + str(stats.and_chain[3]))

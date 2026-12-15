@@ -50,7 +50,6 @@
 
 # 统计：[loops, checks, changed_funcs]（pa 无 global 语句，靠 list 原地改；与
 # opt_bce/opt_ilv 的 STATS 同约定）。opt_pass_vbounds 每调用一次累加一次。
-VB_STATS: list[int] = [0, 0, 0]
 
 # 循环体内出现即整循环放弃的调用指令（C++ 的 Call/CallExtern/CallDirect/VCall/
 # VCallStatic/SuperVCall；canonical IR 只发射前三类对等形态，其余为防御性保留）。
@@ -576,9 +575,9 @@ def opt_pass_vbounds(m: IRModule) -> list[int]:
         loops += r[1]
         cands += r[2]
         fi += 1
-    VB_STATS[0] += loops
-    VB_STATS[1] += cands
-    VB_STATS[2] += changed_funcs
+    m.stats.vbounds[0] += loops
+    m.stats.vbounds[1] += cands
+    m.stats.vbounds[2] += changed_funcs
     res: list[int] = [loops, cands, changed_funcs]
     return res
 
@@ -591,6 +590,6 @@ def opt_vbounds_text(text: str) -> str:
 
 
 # 报告（--opt-report / 管线报告用）。
-def opt_vbounds_report() -> str:
-    return ("opt=vbounds loops=" + str(VB_STATS[0]) + " checks=" +
-            str(VB_STATS[1]) + " changed_funcs=" + str(VB_STATS[2]))
+def opt_vbounds_report(stats: OptStats) -> str:
+    return ("opt=vbounds loops=" + str(stats.vbounds[0]) + " checks=" +
+            str(stats.vbounds[1]) + " changed_funcs=" + str(stats.vbounds[2]))

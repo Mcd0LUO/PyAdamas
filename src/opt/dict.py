@@ -47,8 +47,6 @@
 # 独立编组见 asm_sort.py；后者还需把 idx 对应的栈槽地址传给运行时。
 
 # 统计：[transformed, 0, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
-DICT_BUMP_STATS: list[int] = [0, 0, 0, 0]
-DICT_TRYGET_STATS: list[int] = [0, 0, 0, 0]
 
 # canonical IR 文本里的运行时符号名（src/ir/rtfn_names.h）。
 DH_RT_GET_OR: str = "pa_dict_get_or"
@@ -867,8 +865,8 @@ def opt_pass_dict_bump(m: IRModule) -> list[int]:
             changed_funcs += 1
         transformed += n
         fi += 1
-    DICT_BUMP_STATS[0] += transformed
-    DICT_BUMP_STATS[3] += changed_funcs
+    m.stats.dict_bump[0] += transformed
+    m.stats.dict_bump[3] += changed_funcs
     return [transformed, 0, 0, changed_funcs]
 
 
@@ -884,9 +882,9 @@ def opt_pass_dict_tryget(m: IRModule) -> list[int]:
         if r[0] + r[1] > 0:
             changed_funcs += 1
         fi += 1
-    DICT_TRYGET_STATS[0] += tryget_n
-    DICT_TRYGET_STATS[1] += count_n
-    DICT_TRYGET_STATS[3] += changed_funcs
+    m.stats.dict_tryget[0] += tryget_n
+    m.stats.dict_tryget[1] += count_n
+    m.stats.dict_tryget[3] += changed_funcs
     return [tryget_n, count_n, 0, changed_funcs]
 
 
@@ -904,11 +902,11 @@ def opt_dict_tryget_text(text: str) -> str:
 
 
 # 报告（--opt=dict_bump / --opt=dict_tryget / --opt-report 时由 opt_report 调用）。
-def opt_dict_bump_report() -> str:
-    return ("opt=dict_bump fused=" + str(DICT_BUMP_STATS[0]) + " changed_funcs=" +
-            str(DICT_BUMP_STATS[3]))
+def opt_dict_bump_report(stats: OptStats) -> str:
+    return ("opt=dict_bump fused=" + str(stats.dict_bump[0]) + " changed_funcs=" +
+            str(stats.dict_bump[3]))
 
 
-def opt_dict_tryget_report() -> str:
-    return ("opt=dict_tryget tryget=" + str(DICT_TRYGET_STATS[0]) + " count=" +
-            str(DICT_TRYGET_STATS[1]) + " changed_funcs=" + str(DICT_TRYGET_STATS[3]))
+def opt_dict_tryget_report(stats: OptStats) -> str:
+    return ("opt=dict_tryget tryget=" + str(stats.dict_tryget[0]) + " count=" +
+            str(stats.dict_tryget[1]) + " changed_funcs=" + str(stats.dict_tryget[3]))

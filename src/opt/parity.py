@@ -34,7 +34,6 @@
 # 默认路径（不加 --opt*）零调用、产物逐字节不变。
 
 # [fused, 0, 0, changed_funcs]（框架 4 元组口径，opt_pipe 只消费最后一元素）。
-PAR_STATS: list[int] = [0, 0, 0, 0]
 
 # 奇偶格取值（C++ kEven/kOdd；0 = 未知）。
 PAR_EVEN: int = 1
@@ -526,8 +525,8 @@ def opt_pass_parity_fuse(m: IRModule) -> list[int]:
             changed_funcs += 1
         fused += n
         fi += 1
-    PAR_STATS[0] += fused
-    PAR_STATS[3] += changed_funcs
+    m.stats.parity[0] += fused
+    m.stats.parity[3] += changed_funcs
     return [fused, 0, 0, changed_funcs]
 
 
@@ -539,6 +538,6 @@ def opt_parity_fuse_text(text: str) -> str:
 
 
 # --opt-report 摘要。
-def opt_parity_report() -> str:
-    return ("opt=parity_fuse fused=" + str(PAR_STATS[0]) + " changed_funcs=" +
-            str(PAR_STATS[3]))
+def opt_parity_report(stats: OptStats) -> str:
+    return ("opt=parity_fuse fused=" + str(stats.parity[0]) + " changed_funcs=" +
+            str(stats.parity[3]))

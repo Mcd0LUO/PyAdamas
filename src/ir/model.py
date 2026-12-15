@@ -172,8 +172,41 @@ class IRFunc:
         self.closure_flag: int = -1  # R61 闭包形态：-1 未交接；0 无；1 env_slot>=0；2 cells；3 两者
 
 
+class OptStats:
+    # One module, including all passes and both rounds of the pipeline.
+    # Counters preserve each pass's historical order in the CLI report.
+    def __init__(self) -> None:
+        self.and_chain: list[int] = [0, 0, 0, 0]
+        self.arg_hoist: list[int] = [0, 0, 0]
+        self.bce: list[int] = [0, 0, 0]
+        self.cse: list[int] = [0, 0]
+        self.dict_bump: list[int] = [0, 0, 0, 0]
+        self.dict_tryget: list[int] = [0, 0, 0, 0]
+        self.exception: list[int] = [0, 0, 0, 0]
+        self.fold: list[int] = [0, 0, 0, 0]
+        self.forward: list[int] = [0, 0, 0, 0]
+        self.gpromote: list[int] = [0, 0, 0]
+        self.ifconv: list[int] = [0, 0, 0, 0]
+        self.ilv: list[int] = [0, 0, 0, 0]
+        self.inline: list[int] = [0, 0, 0]
+        self.jump: list[int] = [0, 0, 0]
+        self.licm: list[int] = [0, 0, 0, 0]
+        self.list_ptr: list[int] = [0, 0, 0]
+        self.parity: list[int] = [0, 0, 0, 0]
+        self.pipe: list[int] = [0, 0, 0]
+        self.pipe_log: list[str] = []
+        self.rc_imm: list[int] = [0, 0, 0, 0]
+        self.rc_pair: list[int] = [0, 0, 0, 0]
+        self.rc_unk: list[int] = [0, 0, 0, 0]
+        self.rotate: list[int] = [0, 0]
+        self.self_unroll: list[int] = [0, 0, 0]
+        self.unroll: list[int] = [0, 0]
+        self.vbounds: list[int] = [0, 0, 0]
+
+
 class IRModule:
     def __init__(self) -> None:
+        self.stats: OptStats = OptStats()
         self.globals: list[IRGlobal] = []
         self.strings: list[IRString] = []
         self.classes: list[IRClass] = []

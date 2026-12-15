@@ -34,7 +34,6 @@
 #  CFG/支配集工具；调用发生在模块加载后）。
 
 # 统计：[cached_slots, loops_hit, changed_funcs]（opt_pipe 只消费最后一元素）。
-LPTR_STATS: list[int] = [0, 0, 0]
 
 # C++ lp_is_call_op 的文本 op 面（IrOp::Call/CallRt/CallExtern/CallPtr/CallDirect/
 # VCall/VCallStatic/SuperVCall/Setjmp；IR_ALL_OPS 里实际出现的只有这 5 个）。
@@ -512,9 +511,9 @@ def opt_pass_list_data_ptr(m: IRModule) -> list[int]:
         if r[0] == 1:
             changed_funcs += 1
         fi += 1
-    LPTR_STATS[0] += slots
-    LPTR_STATS[1] += loops
-    LPTR_STATS[2] += changed_funcs
+    m.stats.list_ptr[0] += slots
+    m.stats.list_ptr[1] += loops
+    m.stats.list_ptr[2] += changed_funcs
     return [slots, loops, 0, changed_funcs]
 
 
@@ -525,7 +524,7 @@ def opt_lptr_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-def opt_lptr_report() -> str:
-    return ("opt=list_data_ptr cached_slots=" + str(LPTR_STATS[0]) +
-            " loops=" + str(LPTR_STATS[1]) +
-            " changed_funcs=" + str(LPTR_STATS[2]))
+def opt_lptr_report(stats: OptStats) -> str:
+    return ("opt=list_data_ptr cached_slots=" + str(stats.list_ptr[0]) +
+            " loops=" + str(stats.list_ptr[1]) +
+            " changed_funcs=" + str(stats.list_ptr[2]))

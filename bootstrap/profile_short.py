@@ -66,7 +66,7 @@ PASS_MARKS = {
     "r: list[int] = ir_run_pass(m, name)": "profile_start: int = time.perf_counter_ns()",
     "after: int = opt_pipe_insts(m)": "profile_stop: int = time.perf_counter_ns()",
     "ch: int = 0": "profile_end: int = time.perf_counter_ns()",
-    "PIPE_STATS[0] += 1": (
+    "m.stats.pipe[0] += 1": (
         'sys.stderr.write("@pa-pass " + str(i) + " " + str(len(plan)) + " " + name + " " + '
         'str(profile_stop - profile_start) + " " + str(profile_start - profile_scan + profile_end - profile_stop) + '
         '" " + str(ch) + " " + str(before) + " " + str(after) + chr(10))'),

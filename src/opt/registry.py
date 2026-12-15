@@ -139,57 +139,57 @@ def opt_pipeline_text(text: str) -> str:
     return opt_apply(text, "all")
 
 
-def opt_report(name: str) -> str:
+def opt_report(name: str, stats: OptStats) -> str:
     if ir_find_char(name, ",", 0) >= 0:
         return "opt=chain " + name
     if name == "licm":
-        return opt_licm_report()
+        return opt_licm_report(stats)
     if name == "ilv":
-        return opt_ilv_report()
+        return opt_ilv_report(stats)
     if name == "bce":
-        return opt_bce_report()
+        return opt_bce_report(stats)
     if name == "inline":
-        return opt_inline_report()
+        return opt_inline_report(stats)
     if name == "self_unroll":
-        return opt_selfun_report()
+        return opt_selfun_report(stats)
     if name == "exc_direct":
-        return opt_exc_report()
+        return opt_exc_report(stats)
     if name == "all":
-        return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_inline_report() +
-                chr(10) + opt_licm_report() + chr(10) + opt_ilv_report() +
-                chr(10) + opt_bce_report())
+        return (ir_stats_text("fold", stats.fold) + chr(10) + opt_inline_report(stats) +
+                chr(10) + opt_licm_report(stats) + chr(10) + opt_ilv_report(stats) +
+                chr(10) + opt_bce_report(stats))
     if name == "ifconv":
-        return opt_ifconv_report()
+        return opt_ifconv_report(stats)
     if name == "gpromote":
-        return opt_gpromote_report()
+        return opt_gpromote_report(stats)
     if name == "forward_slot_loads":
-        return opt_fwd_report()
+        return opt_fwd_report(stats)
     if name == "forward_global_loads":
-        return opt_fwg_report()
+        return opt_fwg_report(stats)
     if name == "dict_bump":
-        return opt_dict_bump_report()
+        return opt_dict_bump_report(stats)
     if name == "dict_tryget":
-        return opt_dict_tryget_report()
+        return opt_dict_tryget_report(stats)
     if name == "rotate_old" or name == "rotate_relaxed":
-        return opt_rotate_report()
+        return opt_rotate_report(stats)
     if name == "rc_redundant_pairs":
-        return opt_rc_pair_report()
+        return opt_rc_pair_report(stats)
     if name == "parity_fuse":
-        return opt_parity_report()
+        return opt_parity_report(stats)
     if name == "rc_unknown_specialize":
-        return opt_rc_unknown_report()
+        return opt_rc_unknown_report(stats)
     if name == "rc_immortal_elide":
-        return opt_rc_immortal_report()
+        return opt_rc_immortal_report(stats)
     if name == "list_data_ptr":
-        return opt_lptr_report()
+        return opt_lptr_report(stats)
     if name == "and_chain":
-        return opt_and_report()
+        return opt_and_report(stats)
     if name == "arg_hoist":
-        return opt_arg_report()
+        return opt_arg_report(stats)
     if name == "cse":
-        return opt_cse_report()
+        return opt_cse_report(stats)
     if name == "thread_jump_blocks":
-        return opt_jump_report()
+        return opt_jump_report(stats)
     if name == "pipe":
-        return opt_pipe_report()
-    return ir_stats_text(name, OPT_STATS)
+        return opt_pipe_report(stats)
+    return ir_stats_text(name, stats.fold)

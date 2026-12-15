@@ -41,7 +41,6 @@
 # 结构的输入有效，例如 C++ 门控开 lower 的 IR）。
 
 # [rewritten, 0, 0, changed_funcs]
-XC_STATS: list[int] = [0, 0, 0, 0]
 
 # 运行时符号（ir/rtfn_names.h；canonical IR 的 call.rt 实参里是符号名）。
 XC_RT_HANDLER_PUSH: str = "pa_handler_push"
@@ -378,8 +377,8 @@ def opt_pass_exc_direct(m: IRModule) -> list[int]:
             changed_funcs += 1
         rewritten += n
         fi += 1
-    XC_STATS[0] += rewritten
-    XC_STATS[3] += changed_funcs
+    m.stats.exception[0] += rewritten
+    m.stats.exception[3] += changed_funcs
     return [rewritten, 0, 0, changed_funcs]
 
 
@@ -391,6 +390,6 @@ def opt_exc_direct_text(text: str) -> str:
 
 
 # --opt-report 摘要。
-def opt_exc_report() -> str:
-    return ("opt=exc_direct rewritten=" + str(XC_STATS[0]) + " changed_funcs=" +
-            str(XC_STATS[3]))
+def opt_exc_report(stats: OptStats) -> str:
+    return ("opt=exc_direct rewritten=" + str(stats.exception[0]) + " changed_funcs=" +
+            str(stats.exception[3]))

@@ -616,6 +616,7 @@ class ModuleContext:
         self.optimized: list[IRModule] = []
         self.origins: list[list[int]] = []
         self.inlined: list[InlineFacts] = []
+        self.opt_summary: str = ""
 
 
 def pc_select_transfer(ctx: ModuleContext, facts: LoweringFacts) -> None:

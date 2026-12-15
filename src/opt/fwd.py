@@ -29,7 +29,6 @@
 
 # 统计：[forwarded, deleted_insts, pruned_blocks, changed_funcs]（opt_pipe 只消费最后
 # 一元素 = changed_funcs）。
-FWD_STATS: list[int] = [0, 0, 0, 0]
 
 # 纯指令白名单（C++ optdetail::inst_is_pure 的逐条移植；DCE 只删这些）。
 FWD_PURE_OPS: list[str] = [
@@ -1151,10 +1150,10 @@ def opt_pass_forward_slot_loads(m: IRModule) -> list[int]:
         pruned += r[2]
         changed_funcs += r[3]
         fi += 1
-    FWD_STATS[0] += fw
-    FWD_STATS[1] += deleted
-    FWD_STATS[2] += pruned
-    FWD_STATS[3] += changed_funcs
+    m.stats.forward[0] += fw
+    m.stats.forward[1] += deleted
+    m.stats.forward[2] += pruned
+    m.stats.forward[3] += changed_funcs
     return [fw, deleted, pruned, changed_funcs]
 
 
@@ -1168,8 +1167,8 @@ def opt_pass_forward_global_loads(m: IRModule) -> list[int]:
             changed_funcs += 1
         fw += n
         fi += 1
-    FWD_STATS[0] += fw
-    FWD_STATS[3] += changed_funcs
+    m.stats.forward[0] += fw
+    m.stats.forward[3] += changed_funcs
     return [fw, 0, 0, changed_funcs]
 
 
@@ -1187,12 +1186,12 @@ def opt_fwg_text(text: str) -> str:
 
 
 # --opt-report 摘要。
-def opt_fwd_report() -> str:
-    return ("opt=forward_slot_loads forwarded=" + str(FWD_STATS[0]) +
-            " deleted=" + str(FWD_STATS[1]) + " pruned_blocks=" + str(FWD_STATS[2]) +
-            " changed_funcs=" + str(FWD_STATS[3]) + " xblock=off")
+def opt_fwd_report(stats: OptStats) -> str:
+    return ("opt=forward_slot_loads forwarded=" + str(stats.forward[0]) +
+            " deleted=" + str(stats.forward[1]) + " pruned_blocks=" + str(stats.forward[2]) +
+            " changed_funcs=" + str(stats.forward[3]) + " xblock=off")
 
 
-def opt_fwg_report() -> str:
-    return ("opt=forward_global_loads forwarded=" + str(FWD_STATS[0]) +
-            " changed_funcs=" + str(FWD_STATS[3]))
+def opt_fwg_report(stats: OptStats) -> str:
+    return ("opt=forward_global_loads forwarded=" + str(stats.forward[0]) +
+            " changed_funcs=" + str(stats.forward[3]))

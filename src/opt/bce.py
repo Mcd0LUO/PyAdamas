@@ -36,7 +36,6 @@
 
 # 统计：[removed, loops, changed_funcs]（pa 无 global 语句，靠 list 原地改；与 opt_fold/
 # opt_licm 的 STATS 同约定）。opt_pass_bce 每调用一次累加一次。
-BCE_STATS: list[int] = [0, 0, 0]
 
 # 循环体指令白名单（C++ il_loop_op_safe 的 case 全集；不在表里 = 整个循环放弃）。
 # 注意：index.set 在 C++ 白名单里（R22 原有判据，逐条照搬）；field.get/field.set、
@@ -789,9 +788,9 @@ def opt_pass_bce(m: IRModule) -> list[int]:
         removed += r[1]
         loops += r[2]
         fi += 1
-    BCE_STATS[0] += removed
-    BCE_STATS[1] += loops
-    BCE_STATS[2] += changed_funcs
+    m.stats.bce[0] += removed
+    m.stats.bce[1] += loops
+    m.stats.bce[2] += changed_funcs
     res: list[int] = [removed, loops, 0, changed_funcs]
     return res
 
@@ -805,9 +804,9 @@ def opt_bce_text(text: str) -> str:
 
 
 # 报告（--opt=bce 时由 opt_report 调用）。
-def opt_bce_report() -> str:
-    return ("opt=bce removed=" + str(BCE_STATS[0]) + " loops=" + str(BCE_STATS[1]) +
-            " changed_funcs=" + str(BCE_STATS[2]))
+def opt_bce_report(stats: OptStats) -> str:
+    return ("opt=bce removed=" + str(stats.bce[0]) + " loops=" + str(stats.bce[1]) +
+            " changed_funcs=" + str(stats.bce[2]))
 
 
 # 内部小工具（ir_model 未导出；只本文件用）。

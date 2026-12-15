@@ -13,6 +13,8 @@
 
 入口和库身份随 `IrMod` 传递，机器发射选项归 `OutputPlan`，游标归 `EmitState`。延迟发射和内联增量的交接见 [R108](../docs/arch/212-r108-output-plan.md)。
 
+优化遍的临时表归本次扫描；模块统计见 `IRModule.stats`，跨阶段内联结果仍随函数传递。参阅 [R109](../docs/arch/213-r109-optimizer-workspaces.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

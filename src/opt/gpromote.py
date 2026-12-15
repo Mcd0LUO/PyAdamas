@@ -57,7 +57,6 @@
 
 # 统计：[promoted_globals, loops_promoted, changed_funcs]（pa 无 global 语句，靠 list 原地改；
 # 与 opt_fold/opt_licm/opt_rc 的 STATS 同约定）。opt_pass_gpromote 每调用一次累加一次。
-GP_STATS: list[int] = [0, 0, 0]
 
 # C++ scalar_ty：TyKind::Int / Float / Bool（固定定宽整数/unknown/堆类型都不收）。
 GP_SCALAR_TYS: list[str] = ["int", "float", "bool"]
@@ -709,9 +708,9 @@ def opt_pass_gpromote(m: IRModule) -> list[int]:
         if r[2] == 1:
             changed_funcs += 1
         fi += 1
-    GP_STATS[0] += promoted
-    GP_STATS[1] += loops
-    GP_STATS[2] += changed_funcs
+    m.stats.gpromote[0] += promoted
+    m.stats.gpromote[1] += loops
+    m.stats.gpromote[2] += changed_funcs
     return [promoted, loops, 0, changed_funcs]
 
 
@@ -723,6 +722,6 @@ def opt_gpromote_text(text: str) -> str:
 
 
 # 报告（--opt=gpromote / --opt=report 时由 opt_report 调用）。
-def opt_gpromote_report() -> str:
-    return ("opt=gpromote promoted=" + str(GP_STATS[0]) + " loops=" +
-            str(GP_STATS[1]) + " changed_funcs=" + str(GP_STATS[2]))
+def opt_gpromote_report(stats: OptStats) -> str:
+    return ("opt=gpromote promoted=" + str(stats.gpromote[0]) + " loops=" +
+            str(stats.gpromote[1]) + " changed_funcs=" + str(stats.gpromote[2]))

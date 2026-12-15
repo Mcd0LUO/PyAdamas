@@ -29,7 +29,6 @@
 #
 # 门控：默认路径（不加 --opt）零调用、产物逐字节不变；--opt=thread_jump_blocks
 # 单 pass、--opt=pipe 槽 #23 均走 opt_pass_thread_jump_blocks。
-JUMP_STATS: list[int] = [0, 0, 0]
 
 
 # C++ il_has_eh 的文本面：has_handlers / is_generator / eh_regions 非空。
@@ -187,9 +186,9 @@ def opt_pass_thread_jump_blocks(m: IRModule) -> list[int]:
         if r[1] == 1:
             changed_funcs += 1
         fi += 1
-    JUMP_STATS[0] += edges
-    JUMP_STATS[1] += skipped
-    JUMP_STATS[2] += changed_funcs
+    m.stats.jump[0] += edges
+    m.stats.jump[1] += skipped
+    m.stats.jump[2] += changed_funcs
     return [edges, 0, 0, changed_funcs]
 
 
@@ -200,7 +199,7 @@ def opt_jump_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-def opt_jump_report() -> str:
-    return ("opt=thread_jump_blocks threaded_edges=" + str(JUMP_STATS[0]) +
-            " skipped_funcs=" + str(JUMP_STATS[1]) +
-            " changed_funcs=" + str(JUMP_STATS[2]))
+def opt_jump_report(stats: OptStats) -> str:
+    return ("opt=thread_jump_blocks threaded_edges=" + str(stats.jump[0]) +
+            " skipped_funcs=" + str(stats.jump[1]) +
+            " changed_funcs=" + str(stats.jump[2]))

@@ -29,7 +29,6 @@
 
 # 统计：[loops, checks, clones, changed_funcs]（pa 无 global 语句，靠 list 原地改；与
 # opt_fold/opt_licm/opt_bce 的 STATS 同约定）。opt_pass_ilv 每调用一次累加一次。
-ILV_STATS: list[int] = [0, 0, 0, 0]
 
 
 # 构造一条新 IR 指令（line=0 = dump 不写 @N；守卫/克隆专用）。
@@ -1159,10 +1158,10 @@ def opt_pass_ilv(m: IRModule) -> list[int]:
         checks += r[2]
         clones += r[3]
         fi += 1
-    ILV_STATS[0] += loops
-    ILV_STATS[1] += checks
-    ILV_STATS[2] += clones
-    ILV_STATS[3] += changed_funcs
+    m.stats.ilv[0] += loops
+    m.stats.ilv[1] += checks
+    m.stats.ilv[2] += clones
+    m.stats.ilv[3] += changed_funcs
     res: list[int] = [loops, checks, clones, changed_funcs]
     return res
 
@@ -1177,7 +1176,7 @@ def opt_ilv_text(text: str) -> str:
 
 
 # 报告（--opt=ilv 时由 opt_report 调用）。
-def opt_ilv_report() -> str:
-    return ("opt=ilv loops=" + str(ILV_STATS[0]) + " checks=" +
-            str(ILV_STATS[1]) + " clones=" + str(ILV_STATS[2]) +
-            " changed_funcs=" + str(ILV_STATS[3]))
+def opt_ilv_report(stats: OptStats) -> str:
+    return ("opt=ilv loops=" + str(stats.ilv[0]) + " checks=" +
+            str(stats.ilv[1]) + " clones=" + str(stats.ilv[2]) +
+            " changed_funcs=" + str(stats.ilv[3]))

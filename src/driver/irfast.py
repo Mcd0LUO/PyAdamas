@@ -980,6 +980,7 @@ def irf_optimize(ctx: ModuleContext, im: IrMod, text: str) -> str:
         m.observable_frames = 1
     if opt_run_module(m, ctx.build.passes, ctx.build.strict, ctx.build.report) == 1:
         ctx.origins = ir_collect_origins(m)
+    ctx.opt_summary = opt_report(ctx.build.passes, m.stats)
     # Keep the sparse tail even when the optimized IR itself travels as text.
     for fn in m.funcs:
         ctx.inlined.append(fn.inlined)

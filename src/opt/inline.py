@@ -27,14 +27,7 @@ INL_MAX_SITES: int = 24
 INL_MAX_GROWTH: int = 256
 
 # [sites, rewrites, changed_funcs]
-INL_STATS: list[int] = [0, 0, 0]
 
-# pass 状态（每模块一次初始化；inline#1 / rewrite / inline#2 共用一个模块视图）：
-#   INL_OWNED/INL_UNK：每槽 owned/unknown（内联追加槽按 C++ 拷贝）；INL_NV：vreg 数；INL_ENTRY[0]：入口下标。
-INL_OWNED: list[list[int]] = []
-INL_UNK: list[list[int]] = []
-INL_NV: list[int] = []
-INL_ENTRY: list[int] = [-1]
 
 # 构造一条新 IR 指令（line=0 = dump 不写 @N；内联新建专用）。
 def inl_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int) -> IRInst:
@@ -286,7 +279,7 @@ def inl_def_tables(f: IRFunc, nv: int) -> tuple[list[str], list[int], list[int]]
 
 # 静态函数值全局表（C++ collect_static_func_globals 逐条对应）：入口模块里
 # 「全局只被 store 一次，且写入值来自 func.addr（同一函数下标）」的 global -> func 下标。
-def inl_collect_gfunc(m: IRModule) -> list[int]:
+def inl_collect_gfunc(work: InlineWork, m: IRModule) -> list[int]:
     ng: int = len(m.globals)
     out: list[int] = inl_minus_list(ng)
     count: list[int] = ir_zero_list(ng)
@@ -295,7 +288,7 @@ def inl_collect_gfunc(m: IRModule) -> list[int]:
     fi: int = 0
     while fi < len(m.funcs):
         f: IRFunc = m.funcs[fi]
-        nv: int = INL_NV[fi]
+        nv: int = work.nv[fi]
         tabs: tuple[list[str], list[int], list[int]] = inl_def_tables(f, nv)
         def_op: list[str] = tabs[0]
         def_imm: list[int] = tabs[1]
@@ -353,7 +346,7 @@ def inl_store_value(args: str) -> int:
 
 # 能静态解析回自身的函数（C++ recursive_functions 逐条对应）：call.direct 边 +
 # func.addr / 静态函数值 global 的间接 call 边；对每个起点做一次 DFS 看能否回到自身。
-def inl_recursive(m: IRModule, gfunc: list[int]) -> list[int]:
+def inl_recursive(work: InlineWork, m: IRModule, gfunc: list[int]) -> list[int]:
     nf: int = len(m.funcs)
     edges: list[list[int]] = []
     i: int = 0
@@ -363,7 +356,7 @@ def inl_recursive(m: IRModule, gfunc: list[int]) -> list[int]:
     fi: int = 0
     while fi < nf:
         f: IRFunc = m.funcs[fi]
-        nv: int = INL_NV[fi]
+        nv: int = work.nv[fi]
         tabs: tuple[list[str], list[int], list[int]] = inl_def_tables(f, nv)
         def_op: list[str] = tabs[0]
         def_imm: list[int] = tabs[1]
@@ -614,6 +607,33 @@ def inl_copy_ints(tab: list[int]) -> list[int]:
         i += 1
     return res
 
+# A fresh workspace for one traversal. Recursive expansion reuses the
+# mapping algorithm but starts from the current IR, not the inline pass.
+class InlineWork:
+    def __init__(self) -> None:
+        self.owned: list[list[int]] = []
+        self.unknown: list[list[int]] = []
+        self.nv: list[int] = []
+        self.entry: int = -1
+
+
+def inl_prepare(m: IRModule, seed_frames: int) -> InlineWork:
+    work: InlineWork = InlineWork()
+    for fi in range(len(m.funcs)):
+        f: IRFunc = m.funcs[fi]
+        nv: int = inl_text_nv(f)
+        work.nv.append(nv)
+        predicted: list[list[int]] = inl_predict_state(f, nv)
+        if seed_frames == 1:
+            f.inlined = InlineFacts()
+            inl_unk_fix(f.frame, predicted[1])
+        work.owned.append(predicted[0])
+        work.unknown.append(predicted[1])
+        if work.entry < 0 and f.label == "__pa_main":
+            work.entry = fi
+    return work
+
+
 # ── InlCtx：单个调用点内联的上下文 + 分配结果（C++ inline_at 的局部变量面）──
 class InlCtx:
     ns: int
@@ -638,7 +658,7 @@ class InlCtx:
     zero: int
     entry_insts: list[IRInst]
 
-    def __init__(self, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
+    def __init__(self, work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
                  call: IRInst, facts: tuple[list[int], list[int], list[int], int],
                  nv_callee: int) -> None:
         self.ns = len(callee.slot_tys)
@@ -671,10 +691,10 @@ class InlCtx:
             slot_map[s] = dst_slot
             sty: str = callee.slot_tys[s]
             f.slot_tys.append(sty)
-            ow: int = INL_OWNED[cidx][s]
-            uk: int = INL_UNK[cidx][s]
-            INL_OWNED[fi].append(ow)
-            INL_UNK[fi].append(uk)
+            ow: int = work.owned[cidx][s]
+            uk: int = work.unknown[cidx][s]
+            work.owned[fi].append(ow)
+            work.unknown[fi].append(uk)
             f.inlined.owned.append(ow)
             f.inlined.unknown.append(uk)
             if ow == 1 and (inl_ty_heap(sty) == 1 or inl_ty_unk(sty) == 1):
@@ -686,17 +706,17 @@ class InlCtx:
         if self.direct_ret == 0 and self.dst >= 0:
             self.ret_slot = len(f.slot_tys)
             f.slot_tys.append(self.cty)
-            INL_OWNED[fi].append(0)
-            INL_UNK[fi].append(0)
+            work.owned[fi].append(0)
+            work.unknown[fi].append(0)
             f.inlined.owned.append(0)
             f.inlined.unknown.append(0)
-        base: int = INL_NV[fi]
+        base: int = work.nv[fi]
         vmap: list[int] = []
         v: int = 0
         while v < self.nvcallee:
             vmap.append(base + v)
             v += 1
-        INL_NV[fi] = base + self.nvcallee
+        work.nv[fi] = base + self.nvcallee
         for reg in range(self.nvcallee):
             inline_copy_vreg(f.inlined, base + reg, callee.inlined, callee.frame, reg)
         self.vmap = vmap
@@ -726,8 +746,8 @@ class InlCtx:
             s += 1
         zero: int = -1
         if want_zero == 1:
-            zero = INL_NV[fi]
-            INL_NV[fi] = zero + 1
+            zero = work.nv[fi]
+            work.nv[fi] = zero + 1
         self.zero = zero
         entry: list[IRInst] = []
         if zero >= 0:
@@ -739,12 +759,12 @@ class InlCtx:
                 continue
             dst_slot = slot_map[s]
             sty = f.slot_tys[dst_slot]
-            ow = INL_OWNED[fi][dst_slot]
-            uk = INL_UNK[fi][dst_slot]
+            ow = work.owned[fi][dst_slot]
+            uk = work.unknown[fi][dst_slot]
             unk_ty: int = inl_ty_unk(sty)
             if ow == 1 and (inl_ty_heap(sty) == 1 or unk_ty == 1):
-                old: int = INL_NV[fi]
-                INL_NV[fi] = old + 1
+                old: int = work.nv[fi]
+                work.nv[fi] = old + 1
                 entry.append(inl_inst("load.slot", old, 0, "s" + str(dst_slot), sty, 0))
                 nm: str = "pa_rc_dec"
                 if uk == 1 or unk_ty == 1:
@@ -763,12 +783,12 @@ class InlCtx:
                 p += 1
                 continue
             pty: str = f.slot_tys[dst_slot]
-            ow = INL_OWNED[fi][dst_slot]
-            uk = INL_UNK[fi][dst_slot]
+            ow = work.owned[fi][dst_slot]
+            uk = work.unknown[fi][dst_slot]
             p_unk_ty: int = inl_ty_unk(pty)
             if ow == 1 and (inl_ty_heap(pty) == 1 or p_unk_ty == 1):
-                old = INL_NV[fi]
-                INL_NV[fi] = old + 1
+                old = work.nv[fi]
+                work.nv[fi] = old + 1
                 entry.append(inl_inst("load.slot", old, 0, "s" + str(dst_slot), pty, 0))
                 nm = "pa_rc_dec"
                 if uk == 1 or p_unk_ty == 1:
@@ -821,7 +841,7 @@ def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
 # release_inlined_slots_at_returns（C++ 同名函数逐条对应）：内联体带进调用方帧的 owned
 # 堆槽在调用方**每个** Return 前补「按槽释放再清零」；插入点 = 尾部 shutdown 序列的
 # 第一个 VtShutdown/GcShutdown/RcShutdown 之前（不能插在 Return 前：shutdown 先清扫堆）。
-def inl_release_at_returns(f: IRFunc, fi: int, slots: list[int]) -> None:
+def inl_release_at_returns(work: InlineWork, f: IRFunc, fi: int, slots: list[int]) -> None:
     if len(slots) == 0:
         return
     bi: int = 0
@@ -837,19 +857,19 @@ def inl_release_at_returns(f: IRFunc, fi: int, slots: list[int]) -> None:
             if s >= 0 and s < len(f.slot_tys):
                 sty: str = f.slot_tys[s]
                 unk_ty: int = inl_ty_unk(sty)
-                owned: int = INL_OWNED[fi][s]
-                unk: int = INL_UNK[fi][s]
+                owned: int = work.owned[fi][s]
+                unk: int = work.unknown[fi][s]
                 if owned == 1 and (inl_ty_heap(sty) == 1 or unk_ty == 1):
-                    ld: int = INL_NV[fi]
-                    INL_NV[fi] = ld + 1
+                    ld: int = work.nv[fi]
+                    work.nv[fi] = ld + 1
                     ins0: IRInst = inl_inst("load.slot", ld, 0, "s" + str(s), sty, 0)
                     extra.append(ins0)
                     nm: str = "pa_rc_dec"
                     if unk == 1 or unk_ty == 1:
                         nm = "pa_rc_dec_unknown"
                     extra.append(inl_inst("call.rt", -1, 1, nm + "(%" + str(ld) + ")", "", 0))
-                    z: int = INL_NV[fi]
-                    INL_NV[fi] = z + 1
+                    z: int = work.nv[fi]
+                    work.nv[fi] = z + 1
                     extra.append(inl_inst("const.int", z, 0, "0", "int", 0))
                     extra.append(inl_inst("store.slot", -1, 0, "s" + str(s) + ", %" + str(z), "", 0))
             q += 1
@@ -894,17 +914,17 @@ def inl_remap_old_block(b: IRBlock, insert_at: int, shift: int) -> None:
 
 # C++ inline_at 逐条移植：slot_map/vreg 重映射 -> entry 指令 -> 克隆（单块就地 /
 # 多块 CFG 手术：克隆块紧挨调用块 + cont 块）-> 调用方 Return 补槽释放。
-def inl_at(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
+def inl_at(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
            call: IRInst,
            facts: tuple[list[int], list[int], list[int], int]) -> None:
-    inl_at_nv(f, fi, bi, ii, callee, cidx, call, facts, INL_NV[cidx])
+    inl_at_nv(work, f, fi, bi, ii, callee, cidx, call, facts, work.nv[cidx])
 
 # R58：显式 nvcallee 版本（self_unroll 自内联；对应 C++ inline_at 的 callee.vreg_ty.size() 面）。
-def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
+def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
               call: IRInst,
               facts: tuple[list[int], list[int], list[int], int],
               nv_callee: int) -> None:
-    ctx: InlCtx = InlCtx(f, fi, bi, ii, callee, cidx, call, facts, nv_callee)
+    ctx: InlCtx = InlCtx(work, f, fi, bi, ii, callee, cidx, call, facts, nv_callee)
     one_block: int = 0
     if ctx.nb == 1:
         b0: list[IRInst] = callee.blocks[0].insts
@@ -942,7 +962,7 @@ def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
         while q < len(suffix):
             out.append(suffix[q])
             q += 1
-        inl_release_at_returns(f, fi, ctx.new_owned)
+        inl_release_at_returns(work, f, fi, ctx.new_owned)
         return
     nb: int = ctx.nb
     insert_at: int = ctx.insert_at
@@ -1006,7 +1026,7 @@ def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
         fresh.append(b)
         k += 1
     f.blocks = fresh
-    inl_release_at_returns(f, fi, ctx.new_owned)
+    inl_release_at_returns(work, f, fi, ctx.new_owned)
 
 # C++ fn.env_slot >= 0（闭包要 %r10 传环境）：closure_flag bit0；-1（未交接）按无 env 退回。
 def inl_has_env(f: IRFunc) -> int:
@@ -1017,9 +1037,9 @@ def inl_has_env(f: IRFunc) -> int:
 # 静态函数值调用 -> call.direct（C++ rewrite_direct_calls 逐条对应）：函数值静态可解析
 # （func.addr / 静态函数值 global）、callee 非入口、实参个数一致时改写；
 # env_slot>=0（R61 closure_flag bit0 交接；-1 未交接退文本口径 = 允许改写）。
-def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
+def inl_rewrite_direct_calls(work: InlineWork, m: IRModule, fi: int, gfunc: list[int]) -> int:
     f: IRFunc = m.funcs[fi]
-    nv: int = INL_NV[fi]
+    nv: int = work.nv[fi]
     tabs: tuple[list[str], list[int], list[int]] = inl_def_tables(f, nv)
     def_op: list[str] = tabs[0]
     def_imm: list[int] = tabs[1]
@@ -1041,7 +1061,7 @@ def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
                         gi: int = def_idx[av]
                         if gi >= 0 and gi < len(gfunc):
                             c = gfunc[gi]
-                if c >= 0 and c != INL_ENTRY[0] and c < len(m.funcs):
+                if c >= 0 and c != work.entry and c < len(m.funcs):
                     callee: IRFunc = m.funcs[c]
                     if inl_call_abi_safe(callee, ins) == 1 and inl_has_env(callee) == 0 and len(callee.params) == len(inl_call_args(ins)):
                         p: int = ir_find_char(ins.args, "(", 1)
@@ -1052,7 +1072,7 @@ def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
         bi += 1
     return changed
 # 恢复帧已在 gen.new 固定大小，不允许内联追加槽（inline.cpp）。
-def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
+def inl_calls_in_function(work: InlineWork, m: IRModule, fi: int, gfunc: list[int],
                           recursive: list[int]) -> int:
     f: IRFunc = m.funcs[fi]
     if ir_func_is_generator(f) == 1:
@@ -1061,7 +1081,7 @@ def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
     sites: int = 0
     growth: int = 0
     while sites < INL_MAX_SITES and growth < INL_MAX_GROWTH:
-        nv: int = INL_NV[fi]
+        nv: int = work.nv[fi]
         tabs: tuple[list[str], list[int], list[int]] = inl_def_tables(f, nv)
         def_op: list[str] = tabs[0]
         def_imm: list[int] = tabs[1]
@@ -1085,7 +1105,7 @@ def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
                             gi: int = def_idx[av]
                             if gi >= 0 and gi < len(gfunc):
                                 cidx = gfunc[gi]
-                if cidx < 0 or cidx == fi or cidx == INL_ENTRY[0] or cidx >= len(m.funcs):
+                if cidx < 0 or cidx == fi or cidx == work.entry or cidx >= len(m.funcs):
                     ii += 1
                     continue
                 if recursive[cidx] == 1:
@@ -1103,13 +1123,13 @@ def inl_calls_in_function(m: IRModule, fi: int, gfunc: list[int],
                     ii += 1
                     continue
                 facts: tuple[list[int], list[int], list[int], int] = \
-                    inl_callee_facts(callee, INL_NV[cidx])
-                inl_at(f, fi, bi, ii, callee, cidx, ins, facts)
+                    inl_callee_facts(callee, work.nv[cidx])
+                inl_at(work, f, fi, bi, ii, callee, cidx, ins, facts)
                 growth += n + 2
                 sites += 1
                 any_ = 1
                 did = 1
-                INL_STATS[0] += 1
+                m.stats.inline[0] += 1
                 break
             bi += 1
         if did == 0:
@@ -1123,58 +1143,30 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     # Physical call frames can be observable in a traceback.
     if m.observable_frames == 1:
         return [0, 0, 0]
-    while len(INL_OWNED) > 0:
-        INL_OWNED.pop()
-    while len(INL_UNK) > 0:
-        INL_UNK.pop()
-    while len(INL_NV) > 0:
-        INL_NV.pop()
-    INL_ENTRY[0] = -1
-    sites0: int = INL_STATS[0]
-    rew0: int = INL_STATS[1]
+    work: InlineWork = inl_prepare(m, 1)
+    sites0: int = m.stats.inline[0]
+    rew0: int = m.stats.inline[1]
     nf: int = len(m.funcs)
-    fi: int = 0
-    while fi < nf:
-        f: IRFunc = m.funcs[fi]
-        f.inlined = InlineFacts()
-        nv: int = inl_text_nv(f)
-        INL_NV.append(nv)
-        st: list[list[int]] = inl_predict_state(f, nv)
-        INL_OWNED.append(st[0])
-        INL_UNK.append(st[1])
-        inl_unk_fix(f.frame, INL_UNK[fi])
-        if INL_ENTRY[0] < 0 and f.label == "__pa_main":
-            INL_ENTRY[0] = fi
-        fi += 1
-    gfunc: list[int] = inl_collect_gfunc(m) if INL_ENTRY[0] >= 0 else inl_minus_list(len(m.globals))
-    rec: list[int] = inl_recursive(m, gfunc)
+    gfunc: list[int] = inl_collect_gfunc(work, m) if work.entry >= 0 else inl_minus_list(len(m.globals))
+    rec: list[int] = inl_recursive(work, m, gfunc)
     chg: list[int] = ir_zero_list(nf)
-    fi = 0
-    while fi < nf:
-        if inl_calls_in_function(m, fi, gfunc, rec) == 1:
-            chg[fi] = 1
-        if INL_NV[fi] > m.funcs[fi].vreg_size:
-            m.funcs[fi].vreg_size = INL_NV[fi]
-        fi += 1
-    fi = 0
-    while fi < nf:
-        if inl_rewrite_direct_calls(m, fi, gfunc) > 0:
-            chg[fi] = 1
-        fi += 1
-    fi = 0
-    while fi < nf:
-        if inl_calls_in_function(m, fi, gfunc, rec) == 1:
-            chg[fi] = 1
-        if INL_NV[fi] > m.funcs[fi].vreg_size:
-            m.funcs[fi].vreg_size = INL_NV[fi]
-        fi += 1
+    # Rewrite indirect calls between the two inline sweeps. Both sweeps
+    # must retain the same slot map and high-water marks.
+    for sweep in range(2):
+        if sweep == 1:
+            for ri in range(nf):
+                if inl_rewrite_direct_calls(work, m, ri, gfunc) > 0:
+                    chg[ri] = 1
+        for fi in range(nf):
+            if inl_calls_in_function(work, m, fi, gfunc, rec) == 1:
+                chg[fi] = 1
+            if work.nv[fi] > m.funcs[fi].vreg_size:
+                m.funcs[fi].vreg_size = work.nv[fi]
     changed: int = 0
-    fi = 0
-    while fi < nf:
-        changed += chg[fi]
-        fi += 1
-    INL_STATS[2] += changed
-    return [INL_STATS[0] - sites0, INL_STATS[1] - rew0, changed]
+    for flag in chg:
+        changed += flag
+    m.stats.inline[2] += changed
+    return [m.stats.inline[0] - sites0, m.stats.inline[1] - rew0, changed]
 
 # 门控入口（文本 -> 文本）：--opt=inline = 仅内联链（与 C++ 受控链 oracle 'n' 同口径）。
 def opt_inline_text(text: str) -> str:
@@ -1183,7 +1175,7 @@ def opt_inline_text(text: str) -> str:
     return ir_emit_text(m)
 
 # 报告（--opt=inline 时由 opt_report 调用）。
-def opt_inline_report() -> str:
-    return ("opt=inline sites=" + str(INL_STATS[0]) +
-            " rewrites=" + str(INL_STATS[1]) +
-            " changed_funcs=" + str(INL_STATS[2]))
+def opt_inline_report(stats: OptStats) -> str:
+    return ("opt=inline sites=" + str(stats.inline[0]) +
+            " rewrites=" + str(stats.inline[1]) +
+            " changed_funcs=" + str(stats.inline[2]))

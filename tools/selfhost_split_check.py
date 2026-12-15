@@ -245,7 +245,9 @@ POST_SPLIT_EDITS = {
               "R107: 模块级目标类型、ABI 标记与共享表示规则",
               "2e49206028ad6936",
               "R108: 模块身份、输出计划与发射游标隔离",
-              "25947fb5f8f54ea9"),
+              "25947fb5f8f54ea9",
+              "R109: 优化遍工作区与模块统计隔离",
+              "023babfd0c4ade47"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"

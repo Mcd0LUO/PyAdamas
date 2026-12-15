@@ -38,7 +38,6 @@
 #  licm_may_raise；C++ 相对顺序 and_chain -> fold -> arg_hoist 由 PIPE 表保证）。
 
 # 统计：[moved_insts, hoist_sites, changed_funcs]（opt_pipe 只消费最后一元素）。
-ARG_STATS: list[int] = [0, 0, 0]
 
 # C++ arg_hoist_is_call 的文本 op 面。
 ARG_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "vcall.static", "super.vcall", "setjmp"]
@@ -429,9 +428,9 @@ def opt_pass_arg_hoist(m: IRModule) -> list[int]:
         if r[2] == 1:
             changed_funcs += 1
         fi += 1
-    ARG_STATS[0] += moved
-    ARG_STATS[1] += sites
-    ARG_STATS[2] += changed_funcs
+    m.stats.arg_hoist[0] += moved
+    m.stats.arg_hoist[1] += sites
+    m.stats.arg_hoist[2] += changed_funcs
     return [moved, sites, 0, changed_funcs]
 
 
@@ -442,7 +441,7 @@ def opt_arg_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-def opt_arg_report() -> str:
-    return ("opt=arg_hoist moved_insts=" + str(ARG_STATS[0]) +
-            " sites=" + str(ARG_STATS[1]) +
-            " changed_funcs=" + str(ARG_STATS[2]))
+def opt_arg_report(stats: OptStats) -> str:
+    return ("opt=arg_hoist moved_insts=" + str(stats.arg_hoist[0]) +
+            " sites=" + str(stats.arg_hoist[1]) +
+            " changed_funcs=" + str(stats.arg_hoist[2]))

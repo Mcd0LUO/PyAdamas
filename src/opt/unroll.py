@@ -54,7 +54,6 @@ UNR_MAX_BOUND: int = 70368744177664   # trip 模拟的 cur+step 上界 ±2^46
 UNR_MAX_ROUNDS: int = 24       # 每函数最多展开的循环个数
 
 # 统计：[unrolled_loops, changed_funcs]。
-UNR_STATS: list[int] = [0, 0]
 
 # C++ inst_is_pure 的文本 op 面（bin/convert 另按类型判）。
 UNR_PURE_LITERAL: list[str] = [
@@ -1193,7 +1192,7 @@ def opt_pass_unroll_const_loops(m: IRModule) -> list[int]:
         r: int = unr_unroll_function(m.funcs[fi])
         if r > 0:
             changed += 1
-            UNR_STATS[0] += r
+            m.stats.unroll[0] += r
         fi += 1
-    UNR_STATS[1] += changed
+    m.stats.unroll[1] += changed
     return [0, 0, 0, changed]

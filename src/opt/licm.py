@@ -38,7 +38,6 @@
 
 # 统计：[hoisted_insts, preheaders, loops_hoisted, changed_funcs]（pa 无 global 语句，
 # 靠 list 原地改；与 opt_fold.OPT_STATS 同约定）。opt_pass_licm 每调用一次累加一次。
-LICM_STATS: list[int] = [0, 0, 0, 0]
 
 # 非堆类型白名单：C++ ir_is_heap 取反的**保守子集**。只有这些类型名的槽按「非堆」
 # 处理，其余（list/dict/tuple/str/bytes/big/类/函数/Optional/未知识别名）一律按堆
@@ -751,10 +750,10 @@ def opt_pass_licm(m: IRModule) -> list[int]:
         preheaders += r[2]
         loops += r[3]
         fi += 1
-    LICM_STATS[0] += hoisted
-    LICM_STATS[1] += preheaders
-    LICM_STATS[2] += loops
-    LICM_STATS[3] += changed_funcs
+    m.stats.licm[0] += hoisted
+    m.stats.licm[1] += preheaders
+    m.stats.licm[2] += loops
+    m.stats.licm[3] += changed_funcs
     res: list[int] = [hoisted, preheaders, loops, changed_funcs]
     return res
 
@@ -768,10 +767,10 @@ def opt_licm_text(text: str) -> str:
 
 
 # 报告（--opt=licm 时由 opt_report 调用；统计项与 fold 的 4 元组同名接口区分）。
-def opt_licm_report() -> str:
-    return ("opt=licm hoisted=" + str(LICM_STATS[0]) + " preheaders=" +
-            str(LICM_STATS[1]) + " loops=" + str(LICM_STATS[2]) +
-            " changed_funcs=" + str(LICM_STATS[3]))
+def opt_licm_report(stats: OptStats) -> str:
+    return ("opt=licm hoisted=" + str(stats.licm[0]) + " preheaders=" +
+            str(stats.licm[1]) + " loops=" + str(stats.licm[2]) +
+            " changed_funcs=" + str(stats.licm[3]))
 
 
 # 内部小工具（ir_model 未导出；只本文件用）。

@@ -25,7 +25,6 @@
 
 # 计数器：[folded, branch_folded, deleted, changed_funcs]（pa 无 global 语句，靠 list
 # 原地改；与 R44 同约定）。opt_pass_fold 每调用一次累加一次（pa_compiler 每次编译只调一次）。
-OPT_STATS: list[int] = [0, 0, 0, 0]
 
 # 门控："" = 关；"fold" = 开。由 pa_compiler.main 的 --opt= 选项写入。
 # Backend O2 is independent of --opt=pipe and --lower-opt. Snapshot both
@@ -638,10 +637,10 @@ def opt_pass_fold(m: IRModule) -> list[int]:
         deleted += r[2]
         changed_funcs += r[3]
         fi += 1
-    OPT_STATS[0] += folded
-    OPT_STATS[1] += branches
-    OPT_STATS[2] += deleted
-    OPT_STATS[3] += changed_funcs
+    m.stats.fold[0] += folded
+    m.stats.fold[1] += branches
+    m.stats.fold[2] += deleted
+    m.stats.fold[3] += changed_funcs
     res: list[int] = [folded, branches, deleted, changed_funcs]
     return res
 

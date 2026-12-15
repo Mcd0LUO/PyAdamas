@@ -28,7 +28,6 @@
 # 默认路径（不加 --opt*）零调用、产物逐字节不变。
 
 # [converted, merged, 0, changed_funcs]（框架约定：最后一元素 = changed_funcs）
-IFC_STATS: list[int] = [0, 0, 0, 0]
 
 # then 块里允许出现的「确定性安全」指令（C++ ifconv_safe_inst 的 switch 全集）。
 # 注意 Un 全族放行（取负只回绕）；Bin 只收非 float 的安全整数算符；Convert 只收
@@ -368,9 +367,9 @@ def opt_pass_ifconv(m: IRModule) -> list[int]:
         if r[2] == 1:
             changed_funcs += 1
         fi += 1
-    IFC_STATS[0] += converted
-    IFC_STATS[1] += merged
-    IFC_STATS[3] += changed_funcs
+    m.stats.ifconv[0] += converted
+    m.stats.ifconv[1] += merged
+    m.stats.ifconv[3] += changed_funcs
     return [converted, merged, 0, changed_funcs]
 
 
@@ -382,7 +381,6 @@ def opt_ifconv_text(text: str) -> str:
 
 
 # 报告（--opt=ifconv / --opt=pipe 时由 opt_report / opt_pipe_report 调用）。
-def opt_ifconv_report() -> str:
-    return ("opt=ifconv converted=" + str(IFC_STATS[0]) + " merged=" +
-            str(IFC_STATS[1]) + " changed_funcs=" + str(IFC_STATS[3]))
-
+def opt_ifconv_report(stats: OptStats) -> str:
+    return ("opt=ifconv converted=" + str(stats.ifconv[0]) + " merged=" +
+            str(stats.ifconv[1]) + " changed_funcs=" + str(stats.ifconv[3]))

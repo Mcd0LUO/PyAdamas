@@ -1090,7 +1090,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     fo.close()
     t3: float = time.perf_counter()
     if ctx.build.passes != "":
-        sys.stderr.write(opt_report(ctx.build.passes) + chr(10))
+        sys.stderr.write(ctx.opt_summary + chr(10))
     if stats:
         pu: int = int((t1 - t0) * 1000000.0 + 0.5)
         lu: int = int((t2 - t1) * 1000000.0 + 0.5)
