@@ -633,12 +633,12 @@ def compile_gen_method(m: IrMod, ci: Cls, j: int, fi: int) -> int:
     if gen_decl_elem_ty(gty) == "":
         gen_unsup("generator element type " + gty)
     compile_gen_pair(m, label, fi, gty, grp(ci.method_defs[j], "body:"),
-                     ci.method_pnames[j], ci.method_ptys[j], [], [])
+                     ci.method_pnames[j], ci.method_ptys[j], [], [], [])
     return fi + 1
 
 def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node],
                      pn: list[str], pt: list[str], caps: list[str],
-                     captys: list[str]) -> None:
+                     captys: list[str], checked: list[str]) -> None:
     # stage0 compile_suspendable_function(frame_kind=0) 的逐句复刻：先 append resume
     #（fidx），再 append 创建包装（fidx+1）；槽/块/vreg 的分配顺序与 stage0 一致。
     # 模块级生成器与生成器方法共用这一份（方法只是 label = Cls_meth_<fidx> 且
@@ -678,6 +678,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         resume.slot_owned[es] = 1
         resume.caps = caps
         resume.cap_tys = captys
+        resume.checked_cells = checked
         i = 0
         while i < len(caps):
             env.set(caps[i], captys[i])

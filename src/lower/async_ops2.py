@@ -77,7 +77,7 @@ def bind_nested_async(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
         unsup("nested async function")
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, m.fn_rets[fi - 1],
                       grp(n, "body:"), arg_pos_params(n), m.fn_params[fi - 1],
-                      2, caps, captys)
+                      2, caps, captys, checked_captures(f, caps))
     bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps)
 
 

@@ -117,7 +117,49 @@ def try_is_zero_cost(m: IrMod, env: Env, n: Node, pf: int) -> int:
     return 1
 
 
+# An except-as target may be the only binding of a captured name. Allocate
+# it in the owner before compiling the child, not in a handler-only shadow.
+def captured_handlers(body: list[Node], names: list[str], env: Env, refs: list[str]) -> None:
+    for st in body:
+        if st.kind == "FUNCDEF" or st.kind == "CLASSDEF":
+            continue
+        hi: int = 0
+        for group in st.groups:
+            lab: str = group.label
+            if lab[0:7] == "except ":
+                nm: str = strip_sp_l(lab[7:len(lab) - 1])
+                if nm != "" and idx_in_list(nm, refs) >= 0 and idx_in_list(nm, names) < 0:
+                    if env.find(nm) < 0 and idx_in_list(nm, env.declared_globals) < 0:
+                        names.append(nm)
+                        env.set(nm, exc_handler_bind_ty(st.exc_types[hi]))
+                hi += 1
+            captured_handlers(group.kids, names, env, refs)
+        captured_handlers(st.elsebody, names, env, refs)
+
+
+def hoist_handler_cells(body: list[Node], names: list[str], env: Env) -> None:
+    children: list[Node] = []
+    child_defs(body, children)
+    refs: list[str] = []
+    for child in children:
+        nested_free_names(child, refs)
+    if len(refs) > 0:
+        captured_handlers(body, names, env, refs)
+
+
 def exc_shadow_clear(m: IrMod, f: IrFn, s: int) -> None:
+    # Cleanup must also work after an explicit del inside the handler.
+    for slot in f.cell_slots:
+        if slot == s:
+            cell: int = e_load_slot(m, f, s, f.slot_ty[s])
+            clear: int = fn_new_block(f, "except.cell.clear")
+            done: int = fn_new_block(f, "except.cell.done")
+            e_branch(m, f, e_len(m, f, cell), clear, done)
+            fn_switch(f, clear)
+            e_call_rt_void(m, f, "pa_list_del_index", [cell, e_const_int(m, f, 0)])
+            e_jump(m, f, done)
+            fn_switch(f, done)
+            return
     # stage0 store_slot(shadow, const_int(0))：堆槽收到非堆源 → slot_unknown 置位，
     # 旧值按注册表释放。except as 绑定槽单独持有引用，传播异常前先清掉。
     f.slot_unknown[s] = 1
@@ -256,14 +298,25 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         fn_switch(f, hb_blocks[hi])
         bty0: str = exc_handler_bind_ty(htypes[hi])
         shadow: int = -1
+        cell_pos: int = idx_in_list(hnames[hi], f.cell_names)
         if hnames[hi] != "":
             ev: int = 0
             if bty0 != IR_EXC:
                 ev = e_call_rt(m, f, "pa_exc_accept_instance", bty0, [])
             else:
                 ev = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
-            shadow = fn_slot_new(f, bty0)
-            store_exc_slot(m, f, shadow, ev, bty0)
+            if cell_pos >= 0:
+                cell_ty: str = f.cell_tys[cell_pos]
+                flat: int = 0
+                if bty0 == IR_EXC and is_exc_value_ty(cell_ty) == 1:
+                    flat = 1
+                if cell_ty != bty0 and cell_ty != "unknown" and flat == 0:
+                    unsup("incompatible captured exception target " + hnames[hi])
+                shadow = f.cell_slots[cell_pos]
+                cell_write(m, f, cell_pos, ev, bty0)
+            else:
+                shadow = fn_slot_new(f, bty0)
+                store_exc_slot(m, f, shadow, ev, bty0)
             rc_dec(m, f, ev)
         else:
             # 建立活动异常以支持裸重抛，不为未绑定的 except 构造值对象。
@@ -273,7 +326,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         has_saved: int = 0
         hide_slot: int = -1
         keep_local: int = 0
-        if shadow >= 0:
+        if shadow >= 0 and cell_pos < 0:
             # R80：绑定名与已有局部同名（先绑定再 except E as e）。stage0 用作用域
             # 映射（comp_slots_）把绑定名指向新槽，处理体结束弹层后外层映射恢复。
             # 自举侧按 slot_names 线性解析，故在处理体发射窗口内把旧槽临时改名，
@@ -282,7 +335,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             # except E as x replaces x, and leaves it unbound on every exit.
             # The shadow owns the exception; discard the prior local once on
             # entry, without treating a previously absent value as a read.
-            if f.idx != 0 and f.is_coro == 0 and idx_in_list(hnames[hi], f.cell_names) < 0:
+            if f.idx != 0 and f.is_coro == 0:
                 if prev_slot >= 0:
                     clear_target_name(m, f, hnames[hi], 0)
                 elif idx_in_list(hnames[hi], env.declared_globals) < 0:
@@ -323,7 +376,9 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         if shadow >= 0:
             f.zc_depth = depth
             clean_pop(f)   # handler guard
-            if keep_local == 1:
+            if cell_pos >= 0:
+                env.set(hnames[hi], f.cell_tys[cell_pos])
+            elif keep_local == 1:
                 env.set(hnames[hi], bty0)
             elif has_saved == 1:
                 env.set(hnames[hi], saved_t)
@@ -331,7 +386,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
                 vi2: int = env.find(hnames[hi])
                 if vi2 >= 0:
                     env.drop_at(vi2)
-            if keep_local == 0:
+            if keep_local == 0 and cell_pos < 0:
                 f.slot_names[shadow] = ""
             if hide_slot >= 0:
                 f.slot_names[hide_slot] = hnames[hi]

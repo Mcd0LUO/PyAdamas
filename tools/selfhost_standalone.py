@@ -361,10 +361,11 @@ def first_diff(expected, actual):
 @contextmanager
 def execution_guard(src, timing_cpu=None):
     # Independent invocations (including stage guards) must not overlap
-    # the lifetime of the same 18326 server. Distinct opens of the same
+    # uses of port 18326 or the fixed /tmp/sb5_os_pysig_528test directory.
+    # Distinct opens of the same
     # read-only file also serialize the O0/O2 thread pools in one process.
     timed = src.name == "180_codepoint_perf.py"
-    if not timed and src.name != "276_urllib_basic.py":
+    if not timed and src.name not in ("276_urllib_basic.py", "530_os_pysig.py"):
         yield
         return
     with src.open("rb") as lock:

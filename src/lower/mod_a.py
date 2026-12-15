@@ -81,6 +81,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         hn = hn2
     refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
+    hoist_handler_cells(body, hn, env)
     for global_nm in gnames:
         if gfind(m, global_nm) < 0 and env.find(global_nm) >= 0:
             gty_new: str = env.get(global_nm)

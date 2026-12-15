@@ -332,7 +332,8 @@ def for_target_infer_globals(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     unsup("non-name for target")
 
 def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
-    clear_target_name(m, f, nm, 1)
+    if delete_cell(m, f, nm) == 0:
+        clear_target_name(m, f, nm, 1)
 
 
 def clear_target_name(m: IrMod, f: IrFn, nm: str, checked: int) -> None:

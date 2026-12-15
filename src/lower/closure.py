@@ -189,7 +189,116 @@ def compute_child_caps(m: IrMod, env: Env, pnames: list[str], body: list[Node], 
     i = 0
     while i < len(f.cell_names):
         f.cell_tys.append(env.get(f.cell_names[i]))
+        if cell_needs_check(body, f, f.cell_names[i]) == 1:
+            f.checked_cells.append(f.cell_names[i])
         i += 1
+
+
+# A cell that can be empty uses list length as its binding bit. This travels
+# with the cell through all aliases, without reserving a payload sentinel.
+def cell_has_delete(body: list[Node], name: str) -> int:
+    for st in body:
+        if st.kind == "BIN" and st.head == "Delete":
+            names: list[str] = []
+            cap_expr_names_list(st.kids, names)
+            if idx_in_list(name, names) >= 0:
+                return 1
+        for group in st.groups:
+            lab: str = group.label
+            if lab[0:7] == "except " and strip_sp_l(lab[7:len(lab) - 1]) == name:
+                return 1
+            if cell_has_delete(group.kids, name) == 1:
+                return 1
+        if cell_has_delete(st.elsebody, name) == 1:
+            return 1
+    return 0
+
+
+def cell_needs_check(body: list[Node], f: IrFn, name: str) -> int:
+    if cell_has_delete(body, name) == 1:
+        return 1
+    if idx_in_list(name, f.pnames) >= 0:
+        return 0
+    # Retain the original one-element lowering only for a dominating direct
+    # binding before any possible reference (including nested definitions).
+    for st in body:
+        if st.kind == "FUNCDEF" and head_args(st.head) == name:
+            return 0
+        if st.kind == "LABELED" and (st.head == "Assign" or st.head == "AnnAssign"):
+            targets: list[Node] = maybe_grp(st, "target:")
+            vals: list[Node] = maybe_grp(st, "value:")
+            if len(targets) == 1 and targets[0].head == "Name(" + name + ")" and len(vals) == 1:
+                rhs: list[str] = []
+                cap_expr_names(vals[0], rhs)
+                if idx_in_list(name, rhs) < 0:
+                    return 0
+        refs: list[str] = []
+        cap_expr_names(st, refs)
+        if idx_in_list(name, refs) >= 0:
+            return 1
+    return 1
+
+
+def checked_captures(f: IrFn, caps: list[str]) -> list[str]:
+    out: list[str] = []
+    for name in caps:
+        if idx_in_list(name, f.checked_cells) >= 0:
+            out.append(name)
+    return out
+
+
+def check_cell(m: IrMod, f: IrFn, cell: int, name: str, free: int) -> None:
+    if idx_in_list(name, f.checked_cells) < 0:
+        return
+    ok: int = fn_new_block(f, "cell.bound")
+    fail: int = fn_new_block(f, "cell.empty")
+    e_branch(m, f, e_len(m, f, cell), ok, fail)
+    fn_switch(f, fail)
+    if free == 1:
+        mod_raise_type_msg(m, f, "NameError", "cannot access free variable '" + name + "' where it is not associated with a value in enclosing scope")
+    else:
+        mod_raise_type_msg(m, f, "UnboundLocalError", "cannot access local variable '" + name + "' where it is not associated with a value")
+    fn_switch(f, ok)
+
+
+def store_cell(m: IrMod, f: IrFn, cell: int, name: str, ty: str, v: int) -> None:
+    if idx_in_list(name, f.checked_cells) < 0:
+        e_index_set(m, f, cell, e_const_int(m, f, 0), v)
+        return
+    replace: int = fn_new_block(f, "cell.replace")
+    first: int = fn_new_block(f, "cell.first")
+    done: int = fn_new_block(f, "cell.done")
+    e_branch(m, f, e_len(m, f, cell), replace, first)
+    fn_switch(f, first)
+    word: int = v
+    if ty == IR_FLOAT:
+        word = e_mov(m, f, v, IR_INT)
+    kind: int = heap_arg_of(ty)
+    if ty_union_domain(ty) == 1:
+        kind = 2
+    e_call_rt_void(m, f, "pa_list_append", [cell, word, e_const_int(m, f, kind)])
+    e_jump(m, f, done)
+    fn_switch(f, replace)
+    e_index_set(m, f, cell, e_const_int(m, f, 0), v)
+    e_jump(m, f, done)
+    fn_switch(f, done)
+
+
+def delete_cell(m: IrMod, f: IrFn, name: str) -> int:
+    pos: int = idx_in_list(name, f.cell_names)
+    cell: int = -1
+    free: int = 0
+    if pos >= 0:
+        cell = e_load_slot(m, f, f.cell_slots[pos], "list[" + f.cell_tys[pos] + "]")
+    else:
+        pos = idx_in_list(name, f.caps)
+        if pos < 0:
+            return 0
+        cell = env_cell(m, f, pos, f.cap_tys[pos])
+        free = 1
+    check_cell(m, f, cell, name, free)
+    e_call_rt_void(m, f, "pa_list_del_index", [cell, e_const_int(m, f, 0)])
+    return 1
 
 
 def zero_value(m: IrMod, f: IrFn, ty: str) -> int:
@@ -202,8 +311,8 @@ def zero_value(m: IrMod, f: IrFn, ty: str) -> int:
 
 
 def emit_cells(m: IrMod, f: IrFn) -> None:
-    # stage0 impl_util.cpp create_cells：每个 cell = 单元素 list；初值 = 形参值
-    # 或类型零值；堆元素 retain 后 list.new；再按 fresh 堆值写槽口径落槽。
+    # Parameters start bound. A possibly empty local starts with no element;
+    # only proven bindings can use the original one-element placeholder.
     i: int = 0
     while i < len(f.cell_names):
         nm: str = f.cell_names[i]
@@ -215,7 +324,7 @@ def emit_cells(m: IrMod, f: IrFn) -> None:
         if idx_in_list(nm, f.pnames) >= 0 and ps >= 0:
             init = e_load_slot(m, f, ps, ty)
             from_param = 1
-        else:
+        elif idx_in_list(nm, f.checked_cells) < 0:
             init = zero_value(m, f, ty)
         # R89：unknown 域初值（object/Any 形参）也要按注册表补一份引用；
         # list.new 接管元素所有权，裸标量不需要。
@@ -224,7 +333,11 @@ def emit_cells(m: IrMod, f: IrFn) -> None:
                 rc_inc(m, f, init)
             elif ty == "unknown" or ty_union_domain(ty) == 1:
                 rc_inc_unknown(m, f, init)
-        cell: int = e_list_new(m, f, [init], cell_ty)
+        cell: int = -1
+        if from_param == 0 and idx_in_list(nm, f.checked_cells) >= 0:
+            cell = e_list_new(m, f, [], cell_ty)
+        else:
+            cell = e_list_new(m, f, [init], cell_ty)
         rc_temp_push(m, f, cell)
         if fresh_take(f, cell) == 1:
             rc_temp_take(m, f, cell)
@@ -239,6 +352,7 @@ def cell_read(m: IrMod, f: IrFn, i: int) -> int:
     ty: str = f.cell_tys[i]
     cell_ty: str = "list[" + ty + "]"
     base: int = e_load_slot(m, f, f.cell_slots[i], cell_ty)
+    check_cell(m, f, base, f.cell_names[i], 0)
     idx: int = e_const_int(m, f, 0)
     return e_index_get(m, f, base, idx, ty)
 
@@ -257,8 +371,7 @@ def cell_write(m: IrMod, f: IrFn, i: int, v: int, vty: str) -> None:
         rc_inc(m, f, v)
     elif ty == "unknown" or ty_union_domain(ty) == 1:
         rc_inc_unknown(m, f, v)
-    idx: int = e_const_int(m, f, 0)
-    e_index_set(m, f, base, idx, v)
+    store_cell(m, f, base, f.cell_names[i], ty, v)
 
 
 def env_cell(m: IrMod, f: IrFn, i: int, ty: str) -> int:
@@ -269,6 +382,8 @@ def env_cell(m: IrMod, f: IrFn, i: int, ty: str) -> int:
 def env_read(m: IrMod, f: IrFn, i: int) -> int:
     ty: str = f.cap_tys[i]
     c: int = env_cell(m, f, i, ty)
+    if i < len(f.caps):
+        check_cell(m, f, c, f.caps[i], 1)
     idx: int = e_const_int(m, f, 0)
     return e_index_get(m, f, c, idx, ty)
 
@@ -281,8 +396,7 @@ def env_write(m: IrMod, f: IrFn, i: int, v: int, vty: str) -> None:
         rc_inc(m, f, v)
     elif ty == "unknown" or ty_union_domain(ty) == 1:
         rc_inc_unknown(m, f, v)
-    idx: int = e_const_int(m, f, 0)
-    e_index_set(m, f, c, idx, v)
+    store_cell(m, f, c, f.caps[i], ty, v)
 
 
 def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
@@ -297,7 +411,7 @@ def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
     if ck >= 0 and ck < len(f.child_cap_names):
         caps = f.child_cap_names[ck]
         captys = f.child_cap_tys[ck]
-    compile_fn(m, n, fn_find_at(m, nm, fidx), 1, caps, captys)
+    compile_fn(m, n, fn_find_at(m, nm, fidx), 1, caps, captys, checked_captures(f, caps))
     bind_nested_func(m, f, nm, fidx, fty, caps)
 
 

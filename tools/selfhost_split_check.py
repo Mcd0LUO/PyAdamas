@@ -640,7 +640,9 @@ POST_SPLIT_EDITS = {
               "R123: 按注解目标构造动态字典并在写入前完成浮点装箱",
               "f1584061cf5cec52",
               "R130: 普通函数局部读取绑定检查及异常目标清理",
-              "72dcfd0f651dcb3b"),
+              "72dcfd0f651dcb3b",
+              "R131: 闭包空 cell、自由变量异常、nonlocal 删除及捕获的异常目标",
+              "3c0247b80ed0f70e"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

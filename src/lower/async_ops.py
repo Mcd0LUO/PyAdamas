@@ -875,7 +875,7 @@ def gen_dispatch_close(m: IrMod, f: IrFn, st_v: int, close_disp: int,
 
 def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node],
                       pn: list[str], pt: list[str], kind: int,
-                      caps: list[str], captys: list[str]) -> None:
+                      caps: list[str], captys: list[str], checked: list[str]) -> None:
     # stage0 compile_suspendable_function 的最小协程版：先 append resume（fidx，
     # 命名 label+"$resume"），再 append 创建包装（fidx+1，命名 label）；槽/块/vreg
     # 的分配顺序与 stage0 逐条一致。模块级协程与 async 方法共用这一份（方法只是
@@ -924,6 +924,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         resume.slot_owned[es] = 1
         resume.caps = caps
         resume.cap_tys = captys
+        resume.checked_cells = checked
         i = 0
         while i < len(caps):
             env.set(caps[i], captys[i])
@@ -1078,7 +1079,7 @@ def compile_async_fn(m: IrMod, n: Node, fi: int) -> None:
     fidx: int = m.fn_expected[fi - 1]
     cty: str = m.fn_rets[fi - 1]
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, cty, grp(n, "body:"),
-                      arg_pos_params(n), m.fn_params[fi - 1], 2, [], [])
+                      arg_pos_params(n), m.fn_params[fi - 1], 2, [], [], [])
 
 
 def compile_asyncgen_fn(m: IrMod, n: Node, fi: int) -> None:
@@ -1087,7 +1088,7 @@ def compile_asyncgen_fn(m: IrMod, n: Node, fi: int) -> None:
     fidx: int = m.fn_expected[fi - 1]
     cty: str = m.fn_rets[fi - 1]
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, cty, grp(n, "body:"),
-                      arg_pos_params(n), m.fn_params[fi - 1], 3, [], [])
+                      arg_pos_params(n), m.fn_params[fi - 1], 3, [], [], [])
 
 
 def async_method_body_ok(m: IrMod, ci: Cls, j: int) -> None:
@@ -1129,7 +1130,7 @@ def compile_async_method(m: IrMod, ci: Cls, j: int, fi: int) -> int:
     label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
     compile_coro_pair(m, label, fi, ci.method_rets[j],
                       grp(ci.method_defs[j], "body:"),
-                      ci.method_pnames[j], ci.method_ptys[j], 2, [], [])
+                      ci.method_pnames[j], ci.method_ptys[j], 2, [], [], [])
     return fi + 1
 
 

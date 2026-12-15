@@ -867,6 +867,7 @@ class IrFn:
         self.cell_names: list[str] = []
         self.cell_tys: list[str] = []
         self.cell_slots: list[int] = []
+        self.checked_cells: list[str] = []  # possibly empty local and forwarded cells
         self.caps: list[str] = []
         self.cap_tys: list[str] = []
         self.env_slot: int = -1

@@ -680,14 +680,14 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 lower_skip_fn(m, IrFn(fidx, nm, m.fn_rets[fi-1]))
             else:
                 packet_state: list[int] = lower_start_packet(m)
-                compile_fn(m, n, fi, 0, [], [])
+                compile_fn(m, n, fi, 0, [], [], [])
                 lower_end_packet(m, packet_state)
             return
         if len(m.packets) > fidx and m.packets[fidx] != "":
             restored: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_rets[fi - 1])
             lower_restore_body(m, restored)
         else:
-            compile_fn(m, n, fi, 0, [], [])
+            compile_fn(m, n, fi, 0, [], [], [])
         fv: int = e_func_addr(m, f, fidx, fty)
         gi: int = gfind(m, nm)
         if gi < 0:
@@ -758,12 +758,14 @@ def leave_local_imports(saved: list[list[str]]) -> None:
         restore_bindings(NAT_IMP_FN_F, saved[12])
 
 
-def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys: list[str]) -> None:
+def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str],
+               captys: list[str], checked: list[str]) -> None:
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
     f: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_rets[fi - 1])
     # R56 T-COV-2：自引用 / 捕获 env 登记 / 有捕获自递归 fail-closed。
     closure_setup(m, f, n, nested, fi, caps, captys)
+    f.checked_cells = checked
     m.funcs.append(f)
     # R71 qdebt：stage0 合成 ctor 泄漏的 EarlyReleaseSite 由下一个
     # compile_function_body 消费（见 lower_borrow.leak_early_site）。
@@ -827,6 +829,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         hn = hn2
     refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
+    hoist_handler_cells(body, hn, env)
     for global_nm in gnames:
         if gfind(m, global_nm) < 0 and env.find(global_nm) >= 0:
             gty_new: str = env.get(global_nm)

@@ -35,7 +35,7 @@ class IndependentTest(unittest.TestCase):
 
     def test_execution_guard_locks_only_while_running(self):
         import fcntl
-        for name in ("276_urllib_basic.py", "180_codepoint_perf.py"):
+        for name in ("276_urllib_basic.py", "180_codepoint_perf.py", "530_os_pysig.py"):
             src = self.root / name
             src.touch()
             previous = os.sched_getaffinity(0)
