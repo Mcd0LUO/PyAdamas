@@ -882,7 +882,8 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             window_done = ".Lfp_window_" + str(f.idx) + "_" + str(bi) + "_" + str(i)
             window_end = fp_try_window(st, m, f, b, i, window_done)
         # 1) cmp + branch 融合（条件只用于分支）
-        if m.plan.opt2 == 1 and ins.op == "index.get.unchecked" and direct_index_branch(st, f, b.insts, i) == 1:
+        if m.plan.opt2 == 1 and ((ins.op == "index.get.unchecked" and direct_index_branch(st, f, b.insts, i) == 1) or
+                                 (ins.op == "bin.mod" and odd_divisible(st, f, b.insts, i) == 1)):
             i += 3
             continue
         if i + 1 < len(b.insts):

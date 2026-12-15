@@ -329,6 +329,9 @@ if(BUILD_TESTING)
     add_test(NAME pyadamas_vector_paths
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_vector_paths.py" "${binary}")
     set_tests_properties(pyadamas_vector_paths PROPERTIES TIMEOUT 180)
+    add_test(NAME pyadamas_application_paths
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_application_paths.py" "${binary}")
+    set_tests_properties(pyadamas_application_paths PROPERTIES TIMEOUT 180)
 
     add_test(NAME pyadamas_compiler_smoke
         COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/122_gen_throw.py")

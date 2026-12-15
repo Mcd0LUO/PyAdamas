@@ -1035,7 +1035,10 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         while i < nuse:
             emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[i])
             i += 1
-        emit1(st, "call", callee)
+        if f.plan.opt2 == 1 and callee == "pa_dict_bump_str" and indexed_str_key(st, f, ins) == 1:
+            emit_str_bump(st)
+        else:
+            emit1(st, "call", callee)
         if ins.dst >= 0:
             if f.use_count[ins.dst] > 0:
                 d: str = dst_mop(f, st, ins.dst)
@@ -1151,7 +1154,7 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
     if kind == 3 and len(ins.uses) > 0:
         kind = make_list_kind(f, ins)
     d: str = dst_mop(f, st, ins.dst)
-    emit2(st, "movq", "$" + str(len(ins.uses)), ARG_REGS[0])
+    emit2(st, "movq", "$" + str(text_reserve_hint(f, st, ins)), ARG_REGS[0])
     emit2(st, "movq", "$" + str(kind), ARG_REGS[1])
     emit1(st, "call", "pa_list_new")
     emit2(st, "movq", "%rax", d)

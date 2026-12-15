@@ -968,7 +968,9 @@ POST_SPLIT_EDITS = {
               "R127: 受保护的整数流、保序浮点归约与掩码迭代",
               "f99361025bc15f5c",
               "R128: 四路独立迭代、整数流宽度分派与受保护的字循环",
-              "63530eb2bb644a4e"),
+              "63530eb2bb644a4e",
+              "R129: 真实应用收尾，受保护的字符批写、键更新与对象聚合",
+              "f5824e78b4607811"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

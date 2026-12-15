@@ -186,6 +186,43 @@ def word_ceiling(f: Func, st: EmitState, v: int) -> int:
     return -1
 
 
+# Test x % d == 0 without materializing a remainder. Odd d has an inverse
+# modulo 2^64. Its signed multiples correspond exactly to quotients in
+# [-floor(INT64_MAX/d), floor(INT64_MAX/d)] (odd d>1 cannot divide MIN).
+def odd_divisible(st: EmitState, f: Func, rows: list[Inst], i: int) -> int:
+    if i + 3 != len(rows) or f.types.tagged == 1:
+        return 0
+    x: Inst = rows[i]
+    test: Inst = rows[i+1]
+    br: Inst = rows[i+2]
+    if x.typ != "int" or len(x.uses) != 2 or x.dst < 0 or test.op not in ["cmp.eq", "cmp.ne"]:
+        return 0
+    if br.op != "branch" or len(br.uses) != 1 or test.dst < 0 or br.uses[0] != test.dst:
+        return 0
+    if f.def_count[x.dst] != 1 or f.def_count[test.dst] != 1:
+        return 0
+    if single_use_in_block(f, x.dst) == 0 or single_use_in_block(f, test.dst) == 0:
+        return 0
+    zero: int = other_operand(test, x.dst)
+    if zero < 0 or f.cdef_val[zero] != 0 or f.vtypes[zero] != "int" or x.uses[0] < 0 or x.uses[1] < 0:
+        return 0
+    d: int = f.cdef_val[x.uses[1]]
+    if f.vtypes[x.uses[0]] != "int" or f.vtypes[x.uses[1]] != "int" or d <= 1 or d > 2147483647 or (d & 1) == 0:
+        return 0
+    inv: int = 1
+    for bit in range(6):
+        inv = u_mul64_asm(inv, 2 - u_mul64_asm(inv, d))
+    half: int = 9223372036854775807 // d
+    set_loc(st, f, x.line, x.origin)
+    move_to(st, "%rax", src_mop(f, st, x.uses[0]))
+    emit2(st, "imulq", emit_ro_const64(st, inv) + "(%rip)", "%rax")
+    emit2(st, "addq", emit_ro_const64(st, half) + "(%rip)", "%rax")
+    emit2(st, "cmpq", emit_ro_const64(st, 2 * half) + "(%rip)", "%rax")
+    name: str = "cmp.le" if test.op == "cmp.eq" else "cmp.gt"
+    o2_emit_cmp_branch_int(st, f, br, 1, cmp_kind(name))
+    return 1
+
+
 def emit_nn_mulhi(st: EmitState, mode: int, sa: str, d: int, mg: list[int]) -> int:
     hm: int = mg[1]
     hs: int = mg[2]

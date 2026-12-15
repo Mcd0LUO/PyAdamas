@@ -1006,6 +1006,8 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 1
     if count_batches(st, m, f, b, bi) == 1:
         return 1
+    if try_digit_period(st, m, f, b, bi) == 1:
+        return 1
     if try_ascii_append(st, m, f, b) == 1:
         return 1
     if fold_try(st, m, f, b, bi) == 1:

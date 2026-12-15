@@ -210,6 +210,238 @@ def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, done + ":")
 
 
+# A key borrowed from an indexed sequence often recurs by identity. A
+# freshly concatenated string usually needs content comparison instead.
+def indexed_str_key(st: EmitState, f: Func, ins: Inst) -> int:
+    if (st.cur_pos < 4 or len(ins.uses) != 4 or ins.dst >= 0 or f.types.tagged == 1 or
+            f.vtypes[ins.uses[0]] != "dict[str, int]" or f.vtypes[ins.uses[1]] != "str" or
+            f.vtypes[ins.uses[2]] != "int" or f.vtypes[ins.uses[3]] != "int"):
+        return 0
+    k: int = st.cur_pos
+    rows: list[Inst] = st.cur_insts
+    key: Inst = rows[k-1]
+    data: Inst = rows[k-2]
+    save: Inst = rows[k-3]
+    read: Inst = rows[k-4]
+    if key.op != "load.slot" or key.dst != ins.uses[1] or data.op != "load.slot" or data.dst != ins.uses[0]:
+        return 0
+    if read.op != "index.get.unchecked" or len(read.uses) != 2 or read.uses[0] < 0 or read.typ != "str":
+        return 0
+    if f.vtypes[read.uses[0]] != "list[str]" or word_store(save, key.sidx, read.dst) == 0:
+        return 0
+    return 1
+
+
+# First probe of an ordinary dict[str, int] update. Keep all ABI arguments
+# live for the existing helper. Only a resident pointer-identical key can
+# bypass hashing and equality; a hit mutates no ownership or version data.
+def emit_str_bump(st: EmitState) -> None:
+    miss: str = fresh_label(st, "bump_probe")
+    done: str = fresh_label(st, "bump_hit")
+    # rt_internal.h: normal entry stride 32, index stores (entry+1) in
+    # the low 24 bits. nent rejects both empty and tombstone encodings.
+    emit2(st, "testl", "$2", "96(%rdi)")
+    emit1(st, "jz", miss)
+    emit2(st, "cmpl", "$0", "100(%rdi)")
+    emit1(st, "jne", miss)
+    emit2(st, "movl", "36(%rdi)", "%eax")
+    emit1(st, "decl", "%eax")
+    emit1(st, "js", miss)
+    emit2(st, "andl", "16(%rsi)", "%eax")
+    emit2(st, "movq", "16(%rdi)", "%r10")
+    emit2(st, "movl", "(%r10,%rax,4)", "%eax")
+    emit2(st, "andl", "$16777215", "%eax")
+    emit1(st, "decl", "%eax")
+    emit2(st, "cmpl", "40(%rdi)", "%eax")
+    emit1(st, "jae", miss)
+    emit2(st, "shlq", "$5", "%rax")
+    emit2(st, "addq", "8(%rdi)", "%rax")
+    emit2(st, "cmpq", "%rsi", "8(%rax)")
+    emit1(st, "jne", miss)
+    emit2(st, "addq", "%rcx", "16(%rax)")
+    emit1(st, "jmp", done)
+    emit(st, miss + ":")
+    emit1(st, "call", "pa_dict_bump_str")
+    emit(st, done + ":")
+
+
+# A single decimal digit has an immortal canonical representation. Keep
+# the ordinary list, but append complete periods using consecutive entries
+# in the character table. Never pass the current allocated capacity.
+def try_digit_period(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    a: list[Inst] = b.insts
+    if len(a) != 9 or a[2].op != "bin.mod" or a[3].op != "convert" or a[8].op != "jump":
+        return 0
+    obj: int = a[0].sidx
+    j: int = a[1].sidx
+    cond: int = a[8].tgt
+    h: list[int] = count_header(f, cond)
+    if len(h) == 0 or h[0] != j or h[2] != bi or h[3] == bi or cond == bi:
+        return 0
+    if fold_slot_ok(f, j, "int") == 0 or fold_slot_ok(f, obj, "list[str]") == 0:
+        return 0
+    if word_load(a[0], obj, "list[str]") == 0 or word_load(a[1], j, "int") == 0:
+        return 0
+    if a[2].typ != "int" or len(a[2].uses) != 2 or a[2].uses[0] != a[1].dst:
+        return 0
+    if a[3].typ != "str" or len(a[3].uses) != 1 or a[3].uses[0] != a[2].dst:
+        return 0
+    app: Inst = a[4]
+    if app.op != "call.rt" or app.rt != "pa_list_append" or len(app.uses) != 3 or app.dst >= 0:
+        return 0
+    if app.uses[0] != a[0].dst or app.uses[1] != a[3].dst or app.uses[2] < 0 or f.cdef_val[app.uses[2]] != 1:
+        return 0
+    if a[2].uses[1] < 0 or count_increment(f, a, j, cond) == 0 or vec_c_func_gate_ok(m, f) == 0:
+        return 0
+    width: int = f.cdef_val[a[2].uses[1]]
+    if width < 2 or width > 10 or word_loop_local(f, a) == 0 or word_loop_local(f, f.blocks[cond].insts) == 0:
+        return 0
+    limit: int = h[1]
+    if limit < 0 or f.def_count[limit] != 1 or f.vtypes[limit] != "int" or f.def_block[limit] in [bi, cond]:
+        return 0
+    bound: str = src_mop(f, st, limit)
+    cursor: str = slot_mop(f, j)
+    if bound == "" or vec_scratch_unsafe(bound) == 1 or bound == cursor or slot_mop(f, obj) == cursor:
+        return 0
+    slow: str = fresh_label(st, "digit_slow")
+    loop: str = fresh_label(st, "digit_period")
+    emit2(st, "movq", cursor, "%rsi")
+    emit2(st, "testq", "%rsi", "%rsi")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", bound, "%rcx")
+    emit2(st, "cmpq", "$" + str(width), "%rcx")
+    emit1(st, "jl", slow)
+    emit2(st, "movq", slot_mop(f, obj), "%rdi")
+    emit2(st, "cmpq", "$1", "24(%rdi)")
+    emit1(st, "jne", slow)
+    emit2(st, "cmpl", "$0", "pa_gc_incr_mark_fast(%rip)")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", "8(%rdi)", "%rax")
+    emit2(st, "subq", "(%rdi)", "%rax")
+    emit2(st, "cmpq", "%rcx", "%rax")
+    emit1(st, "jl", slow)
+    emit2(st, "movq", "16(%rdi)", "%rdx")
+    emit2(st, "movq", "(%rdi)", "%rax")
+    emit2(st, "leaq", "(%rdx,%rax,8)", "%rdx")
+    emit(st, loop + ":")
+    for k in range(width):
+        emit2(st, "movq", "pa_char_tab+" + str((48+k)*8) + "(%rip)", "%rax")
+        emit2(st, "movq", "%rax", str(k*8) + "(%rdx,%rsi,8)")
+    emit2(st, "addq", "$" + str(width), "%rsi")
+    emit2(st, "subq", "$" + str(width), "%rcx")
+    emit2(st, "cmpq", "$" + str(width), "%rcx")
+    emit1(st, "jge", loop)
+    emit2(st, "addq", "%rsi", "(%rdi)")
+    emit2(st, "movq", "%rsi", cursor)
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, slow + ":")
+    return 1
+
+
+# A bounded capacity hint only. The list starts empty; it can still grow.
+def text_reserve_hint(f: Func, st: EmitState, ins: Inst) -> int:
+    if f.plan.opt2 == 0 or ins.typ != "list[str]" or len(ins.uses) != 0 or ins.dst < 0:
+        return len(ins.uses)
+    i: int = st.cur_pos + 1
+    body: list[Inst] = st.cur_insts
+    if i >= len(body) or body[i].op != "store.slot" or word_store(body[i], body[i].sidx, ins.dst) == 0:
+        return 0
+    last: Inst = body[len(body)-1]
+    if last.op != "jump":
+        return 0
+    head: list[int] = count_header(f, last.tgt)
+    if len(head) == 0 or head[2] < 0 or head[2] >= len(f.blocks):
+        return 0
+    items: list[Inst] = f.blocks[head[2]].insts
+    if head[1] < 0 or len(items) > 32:
+        return 0
+    for at in range(1, len(items)):
+        call: Inst = items[at]
+        if call.op == "call.rt" and call.rt == "pa_list_append" and len(call.uses) == 3:
+            for q in range(at):
+                if word_load(items[q], body[i].sidx, "list[str]") == 1 and items[q].dst == call.uses[0]:
+                    size: int = f.cdef_val[head[1]]
+                    if 8 < size and size <= 1024:
+                        return size
+    if len(items) == 7 and items[2].op == "index.get" and items[2].typ == "str" and items[6].op == "branch":
+        arm: int = items[6].tgt
+        if arm >= 0 and arm < len(f.blocks):
+            hit: list[Inst] = f.blocks[arm].insts
+            if len(hit) >= 3 and hit[0].sidx == body[i].sidx and hit[1].rt == "pa_list_append":
+                return 64
+    return 0
+
+
+# Batch the proven ASCII diamond up to a unit-stride backedge. The source
+# character slot receives the last original character, not the replacement.
+def char_run(st: EmitState, f: Func, b: Block, hit: list[Inst], key: int, literal: str) -> None:
+    a: list[Inst] = b.insts
+    inc: int = hit[2].tgt
+    if inc < 0 or inc >= len(f.blocks):
+        return
+    bump: list[Inst] = f.blocks[inc].insts
+    if len(bump) != 4 or word_loop_local(f, bump) == 0:
+        return
+    cond: int = bump[3].tgt
+    h: list[int] = count_header(f, cond)
+    j: int = a[1].sidx
+    if len(h) == 0 or h[0] != j or h[2] != b.blk or h[3] == b.blk or count_increment(f, bump, j, cond) == 0:
+        return
+    if word_loop_local(f, f.blocks[cond].insts) == 0 or a[0].sidx == a[3].sidx:
+        return
+    v: int = h[1]
+    if v < 0 or f.def_count[v] != 1 or f.vtypes[v] != "int" or f.def_block[v] in [inc, cond, b.blk, a[6].tgt, a[6].tgt2]:
+        return
+    limit: str = src_mop(f, st, v)
+    if vec_scratch_unsafe(limit) == 1 or limit in ["%r10", "%r11"]:
+        return
+    homes: list[str] = [limit, literal]
+    for s in [a[0].sidx, j, a[3].sidx, hit[0].sidx]:
+        loc: str = slot_mop(f, s)
+        if loc in homes or loc in ["%r10", "%r11"] or vec_func_slot_addressed(f, s) == 1:
+            return
+        homes.append(loc)
+    one: str = fresh_label(st, "char_single")
+    loop: str = fresh_label(st, "char_run")
+    # At this point the ordinary path has checked the index, encoding,
+    # target kind, marking phase and capacity for at least one append.
+    emit2(st, "movq", limit, "%rax")
+    emit2(st, "cmpq", "%rax", "(%rdi)")
+    emit1(st, "jl", one)
+    emit2(st, "subq", "%rsi", "%rax")
+    emit1(st, "jo", one)
+    emit2(st, "cmpq", "$2", "%rax")
+    emit1(st, "jl", one)
+    emit2(st, "movq", "8(%rdx)", "%r10")
+    emit2(st, "subq", "%rcx", "%r10")
+    emit2(st, "cmpq", "%rax", "%r10")
+    # Stop at the next growth point. The real header and the original
+    # checked append handle capacity changes, including GC transitions.
+    emit2(st, "cmovlq", "%r10", "%rax")
+    emit2(st, "addq", "%rax", "(%rdx)")
+    emit2(st, "movq", "24(%rdi)", "%rdi")
+    emit2(st, "movq", "16(%rdx)", "%rdx")
+    emit2(st, "subq", "%rsi", "%rcx")
+    emit2(st, "leaq", "(%rdx,%rcx,8)", "%rdx")
+    emit2(st, "leaq", "(%rax,%rsi)", "%rcx")
+    emit2(st, "leaq", "pa_char_tab(%rip)", "%r10")
+    emit(st, loop + ":")
+    emit2(st, "movzbq", "(%rdi,%rsi)", "%rax")
+    emit2(st, "cmpq", "$" + str(ord(f.cstr_txt[key])), "%rax")
+    emit2(st, "movq", "(%r10,%rax,8)", "%rax")
+    emit2(st, "cmoveq", literal, "%rax")
+    emit2(st, "movq", "%rax", "(%rdx,%rsi,8)")
+    emit1(st, "incq", "%rsi")
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jl", loop)
+    emit2(st, "movzbq", "-1(%rdi,%rsi)", "%rax")
+    emit2(st, "movq", "(%r10,%rax,8)", "%rax")
+    emit2(st, "movq", "%rax", homes[4])
+    emit2(st, "movq", "%rsi", homes[3])
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, one + ":")
+
+
 # A one-character replacement diamond: c = text[i]; append either c or
 # a constant. Keep the ordinary get/compare/append blocks as the only miss
 # path, including UTF-8 decoding, negative indices, GC barriers and growth.
@@ -281,6 +513,7 @@ def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> int:
     emit1(st, "jne", slow)
     emit2(st, "cmpl", "$0", "pa_gc_incr_mark_fast(%rip)")
     emit1(st, "jne", slow)
+    char_run(st, f, b, hit, key, literal)
     emit2(st, "movq", "24(%rdi)", "%rdi")
     emit2(st, "movzbq", "(%rdi,%rsi)", "%rax")
     emit2(st, "leaq", "pa_char_tab(%rip)", "%r10")

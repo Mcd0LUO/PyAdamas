@@ -40,6 +40,7 @@ O2 私有字符串列表的使用证明、借用边界和退化条件见 [R119](
 受保护的整数比较链与递归调用帧约束见 [R126](../docs/arch/233-r126-guarded-recursion.md)。
 硬件分派、向量路径及按原顺序累加的约束见 [R127](../docs/arch/234-r127-vector-paths.md)。
 四路虚拟寄存器分配、整数流与回退约束见 [R128](../docs/arch/235-r128-portable-batches.md)。
+字符批写、字典键身份命中和对象聚合的发布条件见 [R129](../docs/arch/236-r129-application-finish.md)。
 
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
