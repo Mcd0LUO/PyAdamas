@@ -648,7 +648,9 @@ POST_SPLIT_EDITS = {
               "R133: finally 词法跳转、退出抑制、异步重抛及异常链",
               "28e053e0120bdfc8",
               "R134: 跨求值借用保活、实参释放和临时接收者",
-              "c86f49f3c40ce769"),
+              "c86f49f3c40ce769",
+              "R135: 增量目标单次求值、隐式协议保活与星号实参绑定",
+              "b8ca55a8202ff41e"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -984,7 +986,9 @@ POST_SPLIT_EDITS = {
               "R133: 异常上下文与显式原因访问器 ABI",
               "794bc103db42a600",
               "R134: 字典隐式写槽来源和全档寄存器排除",
-              "ced2a25dd0ba286a"),
+              "ced2a25dd0ba286a",
+              "R135: 兼容增量目标读写共享同一地址的 IR",
+              "9349fae0565ef8ee"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

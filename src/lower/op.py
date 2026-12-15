@@ -873,7 +873,7 @@ def gen_dunder_aug(m: IrMod, f: IrFn, env: Env, tg: Node, tty: str, val: Node,
     ci: Cls = CLASSES[lci]
     if mirror == 1:
         ci = CLASSES[rci]
-    cur: int = gen_expr(m, f, env, tg)
+    cur: int = aug_read(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
     res: int = -1
     if mirror == 1:

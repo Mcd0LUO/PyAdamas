@@ -283,7 +283,7 @@ def gen_augassign_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     h: str = n.head
     op: str = h[10:len(h) - 1]
     val: Node = grp(n, "value:")[0]
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+    if m.legacy_canonical == 1 and tg.kind != "LEAF":
         unsup("set/dict augassign on non-name target")
     okop: int = 0
     fn: str = "pa_dict_update"
@@ -304,9 +304,11 @@ def gen_augassign_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         fn = dict_update_op(tty, expr_type(m, env, val))
     if okop == 0:
         unsup("augassign on " + tty + ": " + op)
-    cur: int = gen_expr(m, f, env, tg)
+    cur: int = aug_read(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
     e_call_rt_void(m, f, fn, [cur, rv])
+    if m.legacy_canonical == 0 and aug_writeback(f, tg) == 1:
+        gen_assign_to(m, f, env, tg, cur, tty)
 
 
 def gen_for_set(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,

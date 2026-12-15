@@ -614,6 +614,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     else:
         CUR_PARAM0[0] = ""
     k: str = n.kind
+    if k == "AUG_VALUE":
+        return int(n.params)
     if k == "LABELED" and n.head == "Call":
         if desugar_call_ok(n) == 0:
             unsup("decorator application (desugar-synthesized call)")

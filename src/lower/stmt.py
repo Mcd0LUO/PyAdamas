@@ -369,7 +369,7 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     push_call_ret(m, f, rvc, rtc)
 
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
-    if tg.kind == "BIN" and comp_has_call(tg) == 1:
+    if tg.kind == "BIN" and (may_reenter(tg.kids[0]) == 1 or (tg.head == "Subscript" and may_reenter(tg.kids[1]) == 1)):
         pin_borrow(m, f, v)
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
@@ -909,15 +909,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     h: str = n.head
     op: str = h[10:len(h) - 1]
     tg: Node = grp(n, "target:")[0]
-    # R37 G20：属性目标（self.x += v）——先 field.get 读旧值，写回走
-    # gen_assign_to 的属性分支（set 前重新求值基址，stage0 指令序）。
-    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
-        pass
-    elif tg.kind == "BIN" and tg.head == "Subscript":
-        # R41 L5：下标目标（list[i] += v / dict[k] += v）——stage0 lower_aug_assign
-        # 先按目标求值（下标读），再求值 RHS、bin，最后 assign_to 重新求值目标
-        # （读-改-写；下标表达式被求值两次，stage0 -O0 指令序即如此）。
-        pass
+    if tg.kind == "BIN" and (tg.head[0:11] == "Attribute(." or tg.head == "Subscript"):
+        tg = aug_target(m, f, env, tg)
     elif tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("non-name augassign target")
     tty: str = expr_type(m, env, tg)
@@ -927,12 +920,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_augassign_keyed(m, f, env, n, tg, tty)
         return
     if ty_is_list_ty(tty) == 1:
-        # R56 covmod：list += / *= 是**原地**操作（stage0 stmt_assign.cpp：
-        # ListExtend / ListInplaceRepeat），不产生新值、不再赋值。
-        if (tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2 and
-                is_slice_node(tg.kids[1]) == 1):
-            # 切片目标的 += 语义是「读切片副本 → 原地扩容 → 写回切片」；
-            # stage0 的 lower_aug_assign 只做前两步（写回丢失），不能照抄。
+        if m.legacy_canonical == 1 and tg.head == "Subscript" and is_slice_node(tg.kids[1]) == 1:
             unsup("list augassign on slice target")
         if op == "+=":
             if ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0:
@@ -942,13 +930,18 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 unsup("list augassign rhs " + vty)
         else:
             unsup("augassign on list: " + op)
-        cur0: int = gen_expr(m, f, env, tg)
+        cur0: int = aug_read(m, f, env, tg)
         rv0: int = gen_expr(m, f, env, val)
         if op == "+=":
             e_call_rt_void(m, f, "pa_list_extend", [cur0, rv0])
         else:
             rv0 = coerce(m, f, rv0, vty, IR_INT)
             e_call_rt_void(m, f, "pa_list_inplace_repeat", [cur0, rv0])
+        if m.legacy_canonical == 0 and aug_writeback(f, tg) == 1:
+            gen_assign_to(m, f, env, tg, cur0, tty)
+        return
+    if m.legacy_canonical == 0 and (tty == IR_STR or tty == "bytes"):
+        aug_text(m, f, env, tg, val, tty, vty, op)
         return
     if tty == IR_STR:
         # R56 covmod：str += str / str *= int（stage0 stmt_assign.cpp 显式分派）。
@@ -1099,7 +1092,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # （stage0 stmt_assign.cpp 的 ty->kind == Big 分支）。
         sym: str = op[0:len(op) - 1]
         rfn: str = big_bin_rt(sym)
-        cur1: int = gen_expr(m, f, env, tg)
+        cur1: int = aug_read(m, f, env, tg)
         rv1: int = gen_expr(m, f, env, val)
         cur1 = coerce(m, f, cur1, "big", "big")
         rv1 = coerce(m, f, rv1, vty, "big")

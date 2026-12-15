@@ -301,9 +301,24 @@ def pin_borrow(m: IrMod, f: IrFn, v: int) -> int:
     return 1
 
 
+# Attribute/index reads and operators can execute user code without an
+# explicit call (property, __getitem__, comparison and truth protocols).
+def may_reenter(n: Node) -> int:
+    if n.kind == "BIN" or n.kind == "CALL" or n.kind == "LABELED":
+        return 1
+    for kid in n.kids:
+        if may_reenter(kid) == 1:
+            return 1
+    for group in n.groups:
+        for child in group.kids:
+            if may_reenter(child) == 1:
+                return 1
+    return 0
+
+
 def eval_before_effect(m: IrMod, f: IrFn, env: Env, left: Node, right: Node) -> int:
     v: int = gen_expr(m, f, env, left)
-    if comp_has_call(right) == 1:
+    if may_reenter(right) == 1:
         pin_borrow(m, f, v)
     return v
 
@@ -312,7 +327,7 @@ def eval_before_args(m: IrMod, f: IrFn, env: Env, node: Node, args: list[Node], 
     v: int = gen_expr(m, f, env, node)
     i: int = start
     while i < len(args):
-        if comp_has_call(args[i]) == 1:
+        if may_reenter(args[i]) == 1:
             pin_borrow(m, f, v)
             break
         i += 1

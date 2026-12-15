@@ -647,10 +647,10 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     nkw: int = meta[1]
     hv: int = meta[2]
     hk: int = meta[3]
-    pdefs: list[int] = meta[4:len(meta)]
     callee: int = gen_expr(m, f, env, fn0)
     pins: list[int] = []
     nb: int = npos + nkw
+    pending: list[int] = []
     bound: list[int] = []
     bty: list[str] = []
     i: int = 0
@@ -701,6 +701,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                 while jj < len(ety_t):
                     evt: int = e_index_get(m, f, tv, e_const_int(m, f, jj), ety_t[jj])
                     if pos_i < npos:
+                        pin_argument(m, f, evt, pins)
                         bound[pos_i] = evt
                         bty[pos_i] = ety_t[jj]
                         pos_i += 1
@@ -719,9 +720,11 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                     jj += 1
                 i += 1
                 continue
+            if hv == 0 and m.legacy_canonical == 0 and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1 or stt == "unknown"):
+                pos_i = fixed_star(m, f, env, n, args, i, pos_i, npos, pn, stt, pending, bty)
+                i += 1
+                continue
             if pos_i < npos:
-                # 固定位置形参还没填满：按列表元素逐个取（先把元素域读出来再
-                # coerce 到形参类型；stage0 的 'f(*args)' 泛型转发形态）。
                 s: int = gen_expr(m, f, env, inner)
                 ety: str = ""
                 if ty_is_list_ty(stt) == 1:
@@ -864,6 +867,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             unsup("unexpected keyword argument '" + knm + "'")
         i += 1
     # 默认值：先位置形参（升序），再仅关键字形参（升序）。
+    bind_fixed_star(m, f, env, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, pins)
     i = 0
     while i < nb:
         if bound[i] == -1:

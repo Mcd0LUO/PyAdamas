@@ -937,6 +937,19 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
             # R60 cov-class：类属性遮蔽出的隐式字段，初值类型 = 类属性类型。
             if cls_cattr_owner(ci, at) >= 0:
                 return cls_cattr_ty(ci, at)
+        # Field layout is finalized after the scan. Earlier classes may
+        # already have stable implicit field evidence but no offset yet.
+        if at == "" and n.kids[0].kind == "LEAF" and n.kids[0].head[0:5] == "Name(":
+            obj_ty: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
+            owner: int = cls_find(obj_ty)
+            if owner >= 0:
+                field: str = n.head[11:len(n.head) - 1]
+                pos: int = cls_field_find(CLASSES[owner], field)
+                if pos >= 0:
+                    return CLASSES[owner].field_tys[pos]
+                pos = idx_in_list(field, CLASSES[owner].imp_names)
+                if pos >= 0 and CLASSES[owner].imp_tys[pos] != "":
+                    return CLASSES[owner].imp_tys[pos]
         unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
     if k == "BIN" and n.head[0:8] == "UnaryOp(":
         # R41 G21：一元表达式（UMap.before = -1 等）；按操作数静态类型定型

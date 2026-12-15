@@ -188,6 +188,105 @@ def meth_nposonly(b: Node, skip: int) -> int:
     return n
 
 
+# A single variable-length star in a fixed positional signature. Reserve
+# space for following positional and named arguments. Snapshot before later
+# expressions mutate the source, but report arity errors only after them.
+def fixed_star(m: IrMod, f: IrFn, env: Env, call: Node, args: list[Node],
+               pos: int, first: int, npos: int, names: list[str], seq_ty: str,
+               pending: list[int], kinds: list[str]) -> int:
+    if len(pending) > 0:
+        unsup("multiple dynamic positional expansions")
+    end: int = npos
+    for group in call.groups:
+        if group.label[0:8] == "keyword ":
+            key: str = group.label[8:len(group.label) - 1]
+            idx: int = idx_in_list(key, names)
+            if idx >= 0 and idx < end:
+                end = idx
+    j: int = pos + 1
+    while j < len(args):
+        if args[j].head == "Starred":
+            unsup("multiple dynamic positional expansions")
+        end -= 1
+        j += 1
+    if end < first:
+        unsup("too many positional arguments around expansion")
+    seq: int = gen_expr(m, f, env, args[pos].kids[0])
+    # With only *seq, CPython expands the retained sequence after keywords.
+    snapshot: int = seq
+    if len(args) == 1:
+        pin_borrow(m, f, seq)
+    else:
+        snapshot = e_call_rt(m, f, "pa_list_copy", seq_ty, [seq])
+        rc_temp_push(m, f, snapshot)
+    pending.append(snapshot)
+    pending.append(first)
+    pending.append(end)
+    kind: str = sk_seq_elem_ty(seq_ty)
+    if kind == "":
+        kind = "unknown"
+    while first < end:
+        kinds[first] = kind
+        first += 1
+    return end
+
+
+def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list[int],
+                    kinds: list[str], meta: list[int], fn: Node, want: list[str], pins: list[int]) -> None:
+    if len(pending) == 0:
+        return
+    seq: int = pending[0]
+    first: int = pending[1]
+    end: int = pending[2]
+    size: int = e_len(m, f, seq)
+    ok: int = fn_new_block(f, "star.bind")
+    bad: int = fn_new_block(f, "star.arity")
+    required: int = end
+    while required > first and meta[4 + required - 1] == 1:
+        required -= 1
+    if required < end:
+        upper: int = fn_new_block(f, "star.upper")
+        e_branch(m, f, e_cmp(m, f, "ge", size, e_const_int(m, f, required - first)), upper, bad)
+        fn_switch(f, upper)
+    test: str = "le" if required < end else "eq"
+    e_branch(m, f, e_cmp(m, f, test, size, e_const_int(m, f, end - first)), ok, bad)
+    fn_switch(f, bad)
+    mod_raise_type_msg(m, f, "TypeError", "incorrect number of positional arguments")
+    fn_switch(f, ok)
+    i: int = first
+    while i < end:
+        index: int = e_const_int(m, f, i - first)
+        if i < required:
+            bound[i] = e_index_get(m, f, seq, index, kinds[i])
+        else:
+            # Both edges borrow from the sequence or statement temporaries.
+            # Clear the merge slot before any later call can unwind.
+            slot: int = fn_slot_new(f, want[i])
+            present: int = fn_new_block(f, "star.present")
+            missing: int = fn_new_block(f, "star.default")
+            done: int = fn_new_block(f, "star.join")
+            e_branch(m, f, e_cmp(m, f, "lt", index, size), present, missing)
+            fn_switch(f, present)
+            value: int = e_index_get(m, f, seq, index, kinds[i])
+            e_store_slot(m, f, slot, bind_coerce_ty(m, f, value, kinds[i], want[i]))
+            e_jump(m, f, done)
+            fn_switch(f, missing)
+            dn: Node = meth_default_node(fn, meta, i)
+            dv: int = gen_expr(m, f, env, dn)
+            e_store_slot(m, f, slot, bind_coerce_ty(m, f, dv, expr_type(m, env, dn), want[i]))
+            e_jump(m, f, done)
+            fn_switch(f, done)
+            bound[i] = e_load_slot(m, f, slot, want[i])
+            e_store_slot(m, f, slot, zero_value(m, f, want[i]))
+            kinds[i] = want[i]
+        # A callee can mutate the original sequence, and the optional
+        # merge slot is borrowed even though it looks like a local load.
+        print_pin(m, f, bound[i], kinds[i])
+        if is_heap(kinds[i]) == 1 and f.is_coro == 0:
+            pins.append(bound[i])
+        i += 1
+
+
 def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                    pnames: list[str], meta: list[int], defn: Node,
                    np_sk: int, pins: list[int]) -> list[int]:
@@ -201,6 +300,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
     hv: int = meta[2]
     hk: int = meta[3]
     nb: int = npos + nkw
+    pending: list[int] = []
     bound: list[int] = []
     bty: list[str] = []
     i: int = 0
@@ -249,6 +349,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                 while jj < len(ety_t):
                     evt: int = e_index_get(m, f, tv, e_const_int(m, f, jj), ety_t[jj])
                     if pos_i < npos:
+                        pin_argument(m, f, evt, pins)
                         bound[pos_i] = evt
                         bty[pos_i] = ety_t[jj]
                         pos_i += 1
@@ -265,6 +366,10 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                     else:
                         unsup("too many positional arguments")
                     jj += 1
+                i += 1
+                continue
+            if hv == 0 and m.legacy_canonical == 0 and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1):
+                pos_i = fixed_star(m, f, env, n, args, i, pos_i, npos, pnames, stt, pending, bty)
                 i += 1
                 continue
             if pos_i < npos:
@@ -416,6 +521,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         else:
             unsup("unexpected keyword argument '" + knm + "'")
         i += 1
+    bind_fixed_star(m, f, env, pending, bound, bty, meta, defn, want, pins)
     i = 0
     while i < nb:
         if bound[i] == -1:

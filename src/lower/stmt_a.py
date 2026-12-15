@@ -4,6 +4,93 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
+# A target read and its write-back share evaluated operands. Synthetic nodes
+# are private to this statement; the source AST can be lowered again for
+# an inlined finally or a generator close path.
+def aug_operand(m: IrMod, f: IrFn, env: Env, node: Node) -> Node:
+    ty: str = expr_type(m, env, node)
+    v: int = gen_expr(m, f, env, node)
+    # Keep the temporary-stack reference but disallow consuming it on
+    # the read (e.g. extracting a scalar field from a fresh instance).
+    if fresh_take(f, v) == 0:
+        pin_borrow(m, f, v)
+    saved: Node = Node()
+    saved.kind = "AUG_VALUE"
+    saved.head = ty
+    saved.params = str(v)
+    saved.line = node.line
+    return saved
+
+
+def aug_target(m: IrMod, f: IrFn, env: Env, tg: Node) -> Node:
+    if m.legacy_canonical == 1 or tg.kind != "BIN":
+        return tg
+    base: Node = tg.kids[0]
+    if tg.head[0:11] == "Attribute(." and base.kind == "LEAF" and base.head[0:5] == "Name(":
+        # Class/module names can be compile-time namespaces, not values.
+        nm: str = head_args(base.head)
+        if nm == env.class_receiver or class_val_ty(m, env, base) != "":
+            return tg
+        if cls_find(nm) >= 0 or mod_node_module(base) != "" or pymod_node_module(base) != "":
+            return tg
+    saved: Node = Node()
+    saved.kind = tg.kind
+    saved.head = tg.head
+    saved.line = tg.line
+    saved.kids.append(aug_operand(m, f, env, base))
+    if tg.head == "Subscript":
+        key: Node = tg.kids[1]
+        if is_slice_node(key) == 1:
+            sl: Node = Node()
+            sl.kind = key.kind
+            sl.head = key.head
+            for part in key.groups:
+                group: Group = Group()
+                group.label = part.label
+                for bound in part.kids:
+                    group.kids.append(aug_operand(m, f, env, bound))
+                sl.groups.append(group)
+            saved.kids.append(sl)
+        else:
+            saved.kids.append(aug_operand(m, f, env, key))
+    return saved
+
+
+def aug_writeback(f: IrFn, target: Node) -> int:
+    if target.kind != "LEAF":
+        return 1
+    name: str = head_args(target.head)
+    # A non-captured local slot cannot be rebound by another function.
+    if fn_slot_find(f, name) >= 0 and idx_in_list(name, f.cell_names) < 0:
+        return 0
+    return 1
+
+
+def aug_read(m: IrMod, f: IrFn, env: Env, target: Node) -> int:
+    value: int = gen_expr(m, f, env, target)
+    if m.legacy_canonical == 0 and fresh_has(f, value) == 0:
+        print_pin(m, f, value, fn_vty(f, value))
+    return value
+
+
+def aug_text(m: IrMod, f: IrFn, env: Env, tg: Node, val: Node,
+             ty: str, vt: str, op: str) -> None:
+    if op == "+=" and vt == ty:
+        sym: str = "pa_str_concat" if ty == IR_STR else "pa_bytes_concat"
+    elif op == "*=" and (vt == IR_INT or vt == IR_BOOL):
+        sym = "pa_str_repeat" if ty == IR_STR else "pa_bytes_repeat"
+    else:
+        unsup("invalid text augassign " + op + " " + vt)
+        return
+    left: int = aug_read(m, f, env, tg)
+    right: int = gen_expr(m, f, env, val)
+    if op == "*=":
+        right = coerce(m, f, right, vt, IR_INT)
+    result: int = e_call_rt(m, f, sym, ty, [left, right])
+    rc_temp_push(m, f, result)
+    gen_assign_to(m, f, env, tg, result, ty)
+
+
 def narrow_pop(env: Env, nm: str, st: list[str]) -> None:
     if st[0] == "1":
         env.set(nm, st[1])

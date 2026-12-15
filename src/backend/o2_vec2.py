@@ -890,7 +890,7 @@ def stream_pack(st: EmitState, scalar: str, exit_label: str) -> None:
 def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     ins: list[Inst] = b.insts
     n: int = len(ins)
-    if n < 15 or ins[n-5].op != "index.set" or vec_c_func_gate_ok(m, f) == 0:
+    if n < 13 or ins[n-5].op != "index.set" or vec_c_func_gate_ok(m, f) == 0:
         return 0
     cond: int = ins[n-1].tgt
     if ins[n-1].op != "jump" or cond < 0 or cond == bi or cond >= len(f.blocks):
@@ -914,7 +914,19 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> i
     right: list[int] = stream_access(f, ins, left[0]+1, j, 0)
     if len(right) == 0:
         return 0
-    out: list[int] = stream_access(f, ins, right[0]+3, j, 1)
+    # Augmented assignment now reuses the evaluated address. Accept only
+    # an exact base/index pair from the left read, with no intervening op.
+    shared: int = 0
+    out: list[int] = []
+    read: Inst = ins[left[0]]
+    store: Inst = ins[n-5]
+    if right[0]+3 == n-5 and len(store.uses) == 3:
+        if store.uses[0] != read.uses[0] or store.uses[1] != read.uses[1]:
+            return 0
+        shared = 1
+        out = [n-5, left[1], left[2]]
+    else:
+        out = stream_access(f, ins, right[0]+3, j, 1)
     if len(out) == 0 or out[0] != n-5 or out[1] != left[1]:
         return 0
     mul: Inst = ins[right[0]+1]
@@ -936,6 +948,10 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> i
     # The fast loop exits via the original comparison (so its live-outs are
     # regenerated). None of the body temporaries may escape this block.
     for tmp in ins:
+        if shared == 1 and (tmp.dst == read.uses[0] or tmp.dst == read.uses[1]):
+            if tmp.dst < 0 or tmp.dst >= f.nv or f.cross_block[tmp.dst] != 0 or f.use_count[tmp.dst] != 2:
+                return 0
+            continue
         if tmp.dst >= 0 and single_use_in_block(f, tmp.dst) == 0:
             return 0
     vals: list[int] = [test[1].uses[1], left[2], right[2], out[2], scale, step]
