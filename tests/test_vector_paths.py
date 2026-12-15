@@ -116,6 +116,71 @@ def wide_stream(n: int, gap: int, factor: int) -> None:
     print(a)
 
 wide_stream(31, 4, -65537)
+
+for length in [63, 64, 65, 67, 71, 72, 83, 97]:
+    for gap in [0, 1, 3, 4, 5, 7, 8]:
+        stream_case(length, gap, -1)
+    wide_stream(length, 8, -65537)
+
+def flip(data: list[int], i: int, j: int) -> None:
+    t = -71
+    while i < j:
+        t = data[i]
+        data[i] = data[j]
+        data[j] = t
+        i += 1
+        j -= 1
+    print(data, i, j, t)
+
+def ends() -> None:
+    for start in [0, 1, 3, -1]:
+        for stop in [0, 1, 3, 4, 5, 6, 8]:
+            xs = [10, 11, 12, 13, 14, 15]
+            try:
+                flip(xs, start, stop)
+            except IndexError:
+                print(97, xs)
+
+ends()
+
+def mark(a: list[int], i: int, n: int, delta: int) -> int:
+    while i < n:
+        a[i] = 3
+        i += delta
+    return i
+
+def limits() -> None:
+    for d in [1, 2, 5, 17, 100]:
+        for n in [-1, 0, 3, 4, 5, 6, 15]:
+            a = [1, 2, 3, 4, 5]
+            try:
+                print(mark(a, -1, n, d), a)
+            except IndexError:
+                print(88, a)
+
+limits()
+
+n = 83
+xs: list[int] = []
+j = 0
+while j < n:
+    xs.append(1)
+    j += 1
+stride = 1
+while stride < 12:
+    k = stride - 1
+    while k < n:
+        xs[k] = 2
+        k = k + stride
+    print(k)
+    stride = stride + 3
+i = 1
+hits = -9
+while i < n:
+    if xs[i] == 2:
+        hits = hits + 1
+    i = i + 1
+print(xs, hits, i)
 '''
 
 
@@ -134,7 +199,8 @@ class VectorPaths(unittest.TestCase):
             subprocess.run([CC, src, asm, "--mode=canonical", "--opt-level=2"],
                            env=env, cwd=ROOT, timeout=90, check=True)
             text = asm.read_text()
-            for name in ("stream_pack", "pack_terms", "count_active"):
+            for name in ("stream_pack", "stream_eight", "pack_terms", "count_active",
+                         "count_four", "stride_fill", "match_four", "swap_words"):
                 self.assertIn(".L" + name + "_", text)
             for level in ("-O0", "-O2"):
                 subprocess.run([CC, "build", level, "-o", exe, src], env=env, cwd=ROOT,

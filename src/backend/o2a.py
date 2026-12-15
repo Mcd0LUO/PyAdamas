@@ -656,20 +656,104 @@ def count_batches(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     return count_plan_fp(st, f, region, test[0], cursor, total, limits)
 
 
+# Logical lanes 16..30 are private ZMMs in the wide version. The narrow
+# allocator reuses dying temporaries, but pins values carried around the
+# inner loop. Lanes 0 and 1 are transient scalar broadcasts.
+@dataclass
+class BatchOp:
+    op: str
+    dst: int
+    lhs: int
+    rhs: int
+    source: str
+
+
+def count_regs(phases: list[list[BatchOp]]) -> list[int]:
+    last: list[int] = zero_list(31)
+    regs: list[int] = neg_list(31)
+    regs[0] = 0
+    # Upper bound on all instructions in these three small phases.
+    through: int = 1 + len(phases[0]) + len(phases[1]) + len(phases[2])
+    regs[1] = 1
+    regs[16] = 4
+    pos: int = 0
+    initial: int = 16
+    for phase in range(3):
+        for x in phases[phase]:
+            pos += 1
+            if phase == 0 and x.dst > initial:
+                initial = x.dst
+            if phase != 0 and x.op == "vmovapd" and x.dst >= 16:
+                last[x.dst] = through
+            if phase != 0 and x.op == "vdivpd":
+                return []
+            for src in [x.lhs, x.rhs]:
+                if src >= 16:
+                    if phase != 0 and src <= initial:
+                        last[src] = through
+                    elif pos > last[src]:
+                        last[src] = pos
+    # A closed live range may share with a destination at its final use.
+    busy: list[int] = zero_list(16)
+    busy[4] = last[16]
+    pos = 0
+    for phase_ops in phases:
+        for ins in phase_ops:
+            pos += 1
+            v: int = ins.dst
+            if v < 16 or regs[v] >= 0:
+                continue
+            for k in range(4, 16):
+                if busy[k] <= pos:
+                    regs[v] = k
+                    busy[k] = last[v]
+                    break
+            if regs[v] < 0:
+                return []
+    return regs
+
+
+def emit_count_ops(st: EmitState, ops: list[BatchOp], regs: list[int], masked: int) -> None:
+    wide: int = 1 if len(regs) == 0 else 0
+    for x in ops:
+        src: str = x.source
+        lhs: str = "%zmm" + str(x.lhs)
+        rhs: str = "%zmm" + str(x.rhs)
+        dest: str = "%zmm" + str(x.dst)
+        if wide == 0:
+            lhs = "%ymm" + str(regs[x.lhs])
+            rhs = "%ymm" + str(regs[x.rhs])
+            dest = "%ymm" + str(regs[x.dst])
+        if x.op == "vbroadcastsd":
+            if wide == 0:
+                if fpslot_is_xmm(src) == 1:
+                    src = str((int(src[4:]) - 3) * 8) + "(%rsp)"
+                elif strip_end(src, "(%rsp)") != src:
+                    src = strip_end(src, "(%rsp)") + "(%rdi)"
+            emit2(st, x.op, src, dest)
+        elif x.op == "vmovapd":
+            emit2(st, x.op, lhs, dest)
+        elif x.op == "vcmppd":
+            out: str = "%k1{%k1}" if wide == 1 else "%ymm0"
+            emit(st, "\tvcmppd $" + src + ", " + rhs + ", " + lhs + ", " + out)
+        else:
+            if wide == 1 and masked == 1:
+                dest += "{%k1}{z}"
+            emit(st, "\t" + x.op + " " + rhs + ", " + lhs + ", " + dest)
+
+
 def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
                   cursor: str, total: str, limits: list[str]) -> int:
-    # High ZMM registers are private to this version. XMM0 and XMM1 are
-    # ordinary scratch. No spill, no mutation of scalar FP homes.
-    loc: list[str] = [""] * f.nv
-    slots: list[str] = [""] * f.n_named
-    start: list[str] = []
-    phases: list[list[str]] = []
+    loc: list[int] = neg_list(f.nv)
+    slots: list[int] = neg_list(f.n_named)
+    start: list[int] = []
+    phases: list[list[BatchOp]] = []
     nxt: int = 16
     reset: int = 0
     cmp_op: int = 0
     for phase in range(3):
         rows: list[Inst] = f.blocks[region[0] if phase == 0 else region[phase+1]].insts
-        code: list[str] = []
+        code: list[BatchOp] = []
         phases.append(code)
         end: int = len(rows) - (4 if phase == 2 else 1)
         for i in range(end):
@@ -682,7 +766,7 @@ def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
             if phase == 0 and i == 1:
                 if v < 0 or x.typ != "float" or len(x.uses) != 1 or x.uses[0] != rows[0].dst:
                     return 0
-                loc[v] = "%zmm16"
+                loc[v] = 16
                 nxt += 1
                 continue
             if x.op == "store.slot" and x.sidx == counter:
@@ -695,7 +779,7 @@ def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
                 if s < 0 or s >= f.n_named or f.slot_ty[s] != "float" or f.pin_entry[s] != "":
                     return 0
                 if x.op == "load.slot":
-                    if slots[s] == "" or x.typ != "float" or v < 0:
+                    if slots[s] < 0 or x.typ != "float" or v < 0:
                         return 0
                     loc[v] = slots[s]
                     continue
@@ -706,41 +790,41 @@ def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
                     return 0
             elif phase != 1 or i != end-1 or x.op not in ["cmp.lt", "cmp.le"]:
                 return 0
-            args: list[str] = []
+            args: list[int] = []
             for u in x.uses:
                 if u < 0 or f.vtypes[u] != "float":
                     return 0
                 if f.def_block[u] in region:
-                    if loc[u] == "":
+                    if loc[u] < 0:
                         return 0
                     args.append(loc[u])
                 else:
                     source: str = src_mop(f, st, u)
                     if is_mem(source) == 0 and (fpslot_is_xmm(source) == 0 or source in ["%xmm0", "%xmm1", "%xmm2"]):
                         return 0
-                    tmp: str = "%zmm" + str(len(args))
-                    code.append("\tvbroadcastsd " + source + ", " + tmp)
+                    tmp: int = len(args)
+                    code.append(BatchOp("vbroadcastsd", tmp, 0, 0, source))
                     args.append(tmp)
             if x.op == "store.slot":
-                value: str = args[0]
+                value: int = args[0]
                 if phase == 0:
-                    if nxt >= 31 or slots[x.sidx] != "":
+                    if nxt >= 31 or slots[x.sidx] >= 0:
                         return 0
-                    value = "%zmm" + str(nxt)
+                    value = nxt
                     nxt += 1
-                    code.append("\tvmovapd " + args[0] + ", " + value)
-                elif value == "%zmm0":
+                    code.append(BatchOp("vmovapd", value, args[0], 0, ""))
+                elif value == 0:
                     return 0
                 slots[x.sidx] = value
             elif phase == 1 and i == end-1:
                 cmp_op = 2 if x.op == "cmp.le" else 1
-                code.append("\tvcmppd $" + str(cmp_op) + ", " + args[1] + ", " + args[0] + ", %k1{%k1}")
+                code.append(BatchOp("vcmppd", 0, args[0], args[1], str(cmp_op)))
             else:
                 if nxt >= 31:
                     return 0
-                dest: str = "%zmm" + str(nxt)
+                dest: int = nxt
                 nxt += 1
-                code.append("\tv" + x.op[4:] + "pd " + args[1] + ", " + args[0] + ", " + dest + ("" if phase == 0 else "{%k1}{z}"))
+                code.append(BatchOp("v" + x.op[4:] + "pd", dest, args[0], args[1], ""))
                 loc[v] = dest
         if phase == 0:
             start = slots[:]
@@ -751,29 +835,76 @@ def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
             continue
         for use in bb.insts:
             if use.op == "load.slot" and use.sidx >= 0:
-                if use.sidx >= f.n_named or (slots[use.sidx] != "" and start[use.sidx] == ""):
+                if use.sidx >= f.n_named or (slots[use.sidx] >= 0 and start[use.sidx] < 0):
                     return 0
     # Commit changed state in parallel. A source in the initialization
     # set could be overwritten by another assignment; do not guess an order.
     for t in range(f.n_named):
-        if start[t] != "" and start[t] != slots[t]:
+        if start[t] >= 0 and start[t] != slots[t]:
             for init_op in f.blocks[region[0]].insts:
                 if init_op.op == "load.slot" and init_op.sidx == t:
                     return 0
             if slots[t] in start:
                 return 0
-            phases[2].append("\tvmovapd " + slots[t] + ", " + start[t])
+            phases[2].append(BatchOp("vmovapd", start[t], slots[t], 0, ""))
     emit_count_batch(st, cursor, total, limits, phases)
     return 1
 
 
-def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], phases: list[list[str]]) -> None:
+# AVX2 has no predicate registers. A retired lane stays retired; subtract
+# its all-ones active mask to count updates. Speculate only pure add/sub/
+# multiply in the divergent portion. No scalar FP home is clobbered.
+def emit_count_four(st: EmitState, phases: list[list[BatchOp]], regs: list[int], offsets: str) -> None:
+    batch: str = fresh_label(st, "count_four")
+    loop: str = fresh_label(st, "count_live4")
+    advance: str = fresh_label(st, "count_next4")
+    # Keep original frame references stable while saving the low qwords
+    # of XMM3..15. No call or other exit between stack adjustments.
+    emit2(st, "movq", "%rsp", "%rdi")
+    emit2(st, "subq", "$112", "%rsp")
+    emit(st, "\t.cfi_adjust_cfa_offset 112")
+    for k in range(3, 16):
+        emit2(st, "vmovsd", "%xmm" + str(k), str(8*(k-3)) + "(%rsp)")
+    emit(st, "\tvpxor %ymm3, %ymm3, %ymm3")
+    emit(st, batch + ":")
+    emit(st, "\tvmovd %esi, %xmm0")
+    emit(st, "\tvpbroadcastd %xmm0, %xmm0")
+    emit(st, "\tvpaddd " + offsets + "(%rip), %xmm0, %xmm0")
+    emit(st, "\tvcvtdq2pd %xmm0, %ymm4")
+    emit_count_ops(st, phases[0], regs, 0)
+    emit(st, "\tvpcmpeqd %ymm2, %ymm2, %ymm2")
+    emit2(st, "movq", "%rdx", "%rax")
+    emit(st, loop + ":")
+    emit_count_ops(st, phases[1], regs, 1)
+    emit(st, "\tvandpd %ymm0, %ymm2, %ymm2")
+    emit(st, "\tvtestpd %ymm2, %ymm2")
+    emit1(st, "jz", advance)
+    emit(st, "\tvpsubq %ymm2, %ymm3, %ymm3")
+    emit_count_ops(st, phases[2], regs, 1)
+    emit1(st, "decq", "%rax")
+    emit1(st, "jne", loop)
+    emit(st, advance + ":")
+    emit2(st, "addq", "$4", "%rsi")
+    emit2(st, "subq", "$4", "%rcx")
+    emit2(st, "cmpq", "$4", "%rcx")
+    emit1(st, "jg", batch)
+    emit(st, "\tvmovdqa %ymm3, %ymm0")
+    for j in range(3, 16):
+        emit2(st, "vmovsd", str(8*(j-3)) + "(%rsp)", "%xmm" + str(j))
+    emit2(st, "addq", "$112", "%rsp")
+    emit(st, "\t.cfi_adjust_cfa_offset -112")
+
+
+def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], phases: list[list[BatchOp]]) -> None:
     scalar: str = fresh_label(st, "count_scalar")
     batch: str = fresh_label(st, "count_batch")
     loop: str = fresh_label(st, "count_active")
     next_batch: str = fresh_label(st, "count_next")
     offsets: str = fresh_label(st, "count_offsets")
-    emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
+    narrow: str = fresh_label(st, "count_narrow")
+    reduce: str = fresh_label(st, "count_sum")
+    regs: list[int] = count_regs(phases)
+    emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", scalar)
     emit2(st, "movq", cursor, "%rsi")
     emit2(st, "movq", limits[0], "%rcx")
@@ -792,6 +923,8 @@ def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], 
     emit(st, offsets + ":")
     emit(st, "\t.long 0, 1, 2, 3, 4, 5, 6, 7")
     emit(st, "\t.popsection")
+    emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
+    emit1(st, "je", narrow if len(regs) > 0 else scalar)
     emit(st, "\tvpxorq %zmm31, %zmm31, %zmm31")
     emit(st, "\tmovq $1, %rax")
     emit(st, "\tvpbroadcastq %rax, %zmm2")
@@ -800,18 +933,15 @@ def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], 
     emit(st, "\tvpbroadcastd %xmm0, %ymm0")
     emit(st, "\tvpaddd " + offsets + "(%rip), %ymm0, %ymm0")
     emit(st, "\tvcvtdq2pd %ymm0, %zmm16")
-    for line in phases[0]:
-        emit(st, line)
+    emit_count_ops(st, phases[0], [], 0)
     emit(st, "\tkxnorw %k1, %k1, %k1")
     emit2(st, "movq", "%rdx", "%rax")
     emit(st, loop + ":")
-    for line in phases[1]:
-        emit(st, line)
+    emit_count_ops(st, phases[1], [], 1)
     emit(st, "\tkortestw %k1, %k1")
     emit1(st, "jz", next_batch)
     emit(st, "\tvpaddq %zmm2, %zmm31, %zmm31{%k1}")
-    for line in phases[2]:
-        emit(st, line)
+    emit_count_ops(st, phases[2], [], 1)
     emit1(st, "decq", "%rax")
     emit1(st, "jne", loop)
     emit(st, next_batch + ":")
@@ -822,6 +952,11 @@ def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], 
     emit(st, "\tvextracti64x4 $1, %zmm31, %ymm1")
     emit(st, "\tvextracti64x4 $0, %zmm31, %ymm0")
     emit(st, "\tvpaddq %ymm1, %ymm0, %ymm0")
+    if len(regs) > 0:
+        emit1(st, "jmp", reduce)
+        emit(st, narrow + ":")
+        emit_count_four(st, phases, regs, offsets)
+        emit(st, reduce + ":")
     emit(st, "\tvextracti128 $1, %ymm0, %xmm1")
     emit(st, "\tvpaddq %xmm0, %xmm1, %xmm0")
     emit(st, "\tvpsrldq $8, %xmm0, %xmm1")

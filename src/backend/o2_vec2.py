@@ -822,8 +822,40 @@ def stream_access(f: Func, ins: list[Inst], start: int, j: int, write: int) -> l
     return [at, obj.sidx, offset]
 
 
-# Four independent word updates. The high-high product vanishes modulo
-# 2^64; form the low product and the two cross products with AVX2.
+# Low 64 bits of each product: high-high vanishes, the two cross terms
+# contribute only their low halves. No dependency on AVX512DQ.
+def stream_group(st: EmitState, loop: str, width: int) -> None:
+    prefix: str = "%zmm" if width == 8 else "%ymm"
+    load: str = "vmovdqu64" if width == 8 else "vmovdqu"
+    factor: str = prefix + "0"
+    high: str = prefix + "1"
+    value: str = prefix + "2"
+    cross: str = prefix + "3"
+    tmp: str = prefix + "4"
+    if width == 8:
+        emit2(st, "vpbroadcastq", "%rdx", factor)
+    else:
+        emit2(st, "vmovq", "%rdx", "%xmm0")
+        emit2(st, "vpbroadcastq", "%xmm0", factor)
+    emit(st, "\tvpsrlq $32, " + factor + ", " + high)
+    emit(st, loop + ":")
+    emit2(st, load, "(%rsi)", value)
+    emit(st, "\tvpsrlq $32, " + value + ", " + cross)
+    emit(st, "\tvpmuludq " + high + ", " + value + ", " + tmp)
+    emit(st, "\tvpmuludq " + factor + ", " + cross + ", " + cross)
+    emit(st, "\tvpmuludq " + factor + ", " + value + ", " + value)
+    emit(st, "\tvpaddq " + cross + ", " + tmp + ", " + tmp)
+    emit(st, "\tvpsllq $32, " + tmp + ", " + tmp)
+    emit(st, "\tvpaddq (%rdi), " + value + ", " + value)
+    emit(st, "\tvpaddq " + tmp + ", " + value + ", " + value)
+    emit2(st, load, value, "(%rdi)")
+    emit2(st, "addq", "$" + str(8*width), "%rsi")
+    emit2(st, "addq", "$" + str(8*width), "%rdi")
+    emit2(st, "subq", "$" + str(width), "%rcx")
+    emit2(st, "cmpq", "$" + str(width), "%rcx")
+    emit1(st, "jae", loop)
+
+
 def stream_pack(st: EmitState, scalar: str, exit_label: str) -> None:
     vec: str = fresh_label(st, "stream_pack")
     emit2(st, "cmpq", "$16", "%rcx")
@@ -836,25 +868,20 @@ def stream_pack(st: EmitState, scalar: str, exit_label: str) -> None:
     emit2(st, "subq", "%rsi", "%rax")
     emit2(st, "cmpq", "$32", "%rax")
     emit1(st, "jb", scalar)
-    emit(st, "\tvmovq %rdx, %xmm0")
-    emit(st, "\tvpbroadcastq %xmm0, %ymm0")
-    emit(st, "\tvpsrlq $32, %ymm0, %ymm1")
-    emit(st, vec + ":")
-    emit(st, "\tvmovdqu (%rsi), %ymm2")
-    emit(st, "\tvpsrlq $32, %ymm2, %ymm3")
-    emit(st, "\tvpmuludq %ymm1, %ymm2, %ymm4")
-    emit(st, "\tvpmuludq %ymm0, %ymm3, %ymm3")
-    emit(st, "\tvpmuludq %ymm0, %ymm2, %ymm2")
-    emit(st, "\tvpaddq %ymm3, %ymm4, %ymm4")
-    emit(st, "\tvpsllq $32, %ymm4, %ymm4")
-    emit(st, "\tvpaddq (%rdi), %ymm2, %ymm2")
-    emit(st, "\tvpaddq %ymm4, %ymm2, %ymm2")
-    emit(st, "\tvmovdqu %ymm2, (%rdi)")
-    emit2(st, "addq", "$32", "%rsi")
-    emit2(st, "addq", "$32", "%rdi")
-    emit2(st, "subq", "$4", "%rcx")
-    emit2(st, "cmpq", "$4", "%rcx")
-    emit1(st, "jae", vec)
+    narrow: str = fresh_label(st, "stream_four")
+    tail: str = fresh_label(st, "stream_tail")
+    wide: str = fresh_label(st, "stream_eight")
+    emit2(st, "cmpq", "$64", "%rax")
+    emit1(st, "jb", narrow)
+    emit2(st, "cmpq", "$64", "%rcx")
+    emit1(st, "jb", narrow)
+    emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
+    emit1(st, "je", narrow)
+    stream_group(st, wide, 8)
+    emit1(st, "jmp", tail)
+    emit(st, narrow + ":")
+    stream_group(st, vec, 4)
+    emit(st, tail + ":")
     emit(st, "\tvzeroupper")
     emit2(st, "testq", "%rcx", "%rcx")
     emit1(st, "jz", exit_label)
@@ -973,6 +1000,10 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # 命中 → 在块首发向量前奏 + 尾部标签（其后照常发标量体），返回 1；否则零字节、返回 0。
     if m.plan.opt2 != 1:
         return 0
+    if word_reverse(st, m, f, b, bi) == 1:
+        return 1
+    if word_loop(st, m, f, b, bi) == 1:
+        return 1
     if count_batches(st, m, f, b, bi) == 1:
         return 1
     if try_ascii_append(st, m, f, b) == 1:

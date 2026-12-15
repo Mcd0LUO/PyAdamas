@@ -425,6 +425,244 @@ def fold_external(f: Func, bi: int, p: FoldPlan, v: int, ty: str) -> int:
     return 1 if f.def_block[v] != bi and f.def_block[v] != p.cond else 0
 
 
+# Exact-effect loops over unboxed words. Always re-enter the real header
+# to reconstruct comparison live-outs. No writes before the final guard.
+def word_loop_local(f: Func, rows: list[Inst]) -> int:
+    for x in rows:
+        if x.dst >= 0 and (f.def_count[x.dst] != 1 or f.cross_block[x.dst] != 0):
+            return 0
+    return 1
+
+
+def word_loop(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    a: list[Inst] = b.insts
+    n: int = len(a)
+    if n not in [6, 10] or a[n-1].op != "jump" or a[0].op != "load.slot" or a[0].typ != "int":
+        return 0
+    if (n == 6 and a[1].op != "index.set") or (n == 10 and a[1].op != "index.get"):
+        return 0
+    cond: int = a[n-1].tgt
+    h: list[int] = count_header(f, cond)
+    if len(h) == 0 or h[2] != bi or h[3] == bi or cond == bi or h[0] != a[0].sidx:
+        return 0
+    if vec_c_func_gate_ok(m, f) == 0 or fold_slot_ok(f, h[0], "int") == 0:
+        return 0
+    if word_loop_local(f, a) == 0 or word_loop_local(f, f.blocks[cond].insts) == 0:
+        return 0
+    j: int = h[0]
+    if len(a[1].uses) != (3 if n == 6 else 2) or a[1].uses[1] != a[0].dst:
+        return 0
+    if a[n-4].op != "load.slot" or a[n-4].sidx != j or a[n-4].typ != "int":
+        return 0
+    if a[n-3].op != "bin.add" or a[n-3].typ != "int" or a[n-2].op != "store.slot" or a[n-2].sidx != j:
+        return 0
+    if len(a[n-2].uses) != 1 or a[n-2].uses[0] != a[n-3].dst:
+        return 0
+    step: int = other_operand(a[n-3], a[n-4].dst)
+    cursor: str = slot_mop(f, j)
+    acc: str = ""
+    value: int = -1
+    if n == 6:
+        value = a[1].uses[2]
+    else:
+        if a[1].typ != "int" or a[2].op != "cmp.eq" or a[3].op != "load.slot" or a[3].typ != "int":
+            return 0
+        if a[4].op != "bin.add" or a[4].typ != "int" or other_operand(a[4], a[3].dst) != a[2].dst:
+            return 0
+        if a[5].op != "store.slot" or a[5].sidx != a[3].sidx or len(a[5].uses) != 1 or a[5].uses[0] != a[4].dst:
+            return 0
+        if fold_slot_ok(f, a[3].sidx, "int") == 0 or step < 0 or f.cdef_val[step] != 1:
+            return 0
+        acc = slot_mop(f, a[3].sidx)
+        if acc == cursor or f.fp_reserved != 0:
+            return 0
+        value = other_operand(a[2], a[1].dst)
+    args: list[str] = []
+    plan: FoldPlan = FoldPlan(cond, j, -1, -1, h[1])
+    for u in [a[1].uses[0], h[1], step, value]:
+        if fold_external(f, bi, plan, u, "list[int]" if len(args) == 0 else "int") == 0:
+            return 0
+        src: str = src_mop(f, st, u)
+        if vec_scratch_unsafe(src) == 1 or src == cursor or src == acc or src == "":
+            return 0
+        args.append(src)
+    slow: str = fresh_label(st, "word_fallback")
+    emit2(st, "movq", cursor, "%rsi")
+    emit2(st, "movq", args[1], "%rcx")
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jge", slow)
+    emit2(st, "testq", "%rsi", "%rsi")
+    emit1(st, "js", slow)
+    emit2(st, "movq", args[0], "%rdi")
+    emit2(st, "testq", "%rdi", "%rdi")
+    emit1(st, "jz", slow)
+    emit2(st, "cmpq", "%rcx", "(%rdi)")
+    emit1(st, "jl", slow)
+    emit2(st, "cmpq", "$0", "24(%rdi)")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", "16(%rdi)", "%rdi")
+    emit2(st, "movq", args[3], "%rdx")
+    if n == 6:
+        # (bound-1) + stride bounds the inclusive final cursor update.
+        emit2(st, "movq", args[2], "%rax")
+        emit2(st, "testq", "%rax", "%rax")
+        emit1(st, "jle", slow)
+        emit1(st, "decq", "%rcx")
+        emit2(st, "addq", "%rax", "%rcx")
+        emit1(st, "jo", slow)
+        emit2(st, "subq", "%rax", "%rcx")
+        fill: str = fresh_label(st, "stride_fill")
+        emit(st, fill + ":")
+        emit2(st, "movq", "%rdx", "(%rdi,%rsi,8)")
+        emit2(st, "addq", "%rax", "%rsi")
+        emit2(st, "cmpq", "%rcx", "%rsi")
+        emit1(st, "jle", fill)
+    else:
+        emit_word_matches(st, acc)
+    emit2(st, "movq", "%rsi", cursor)
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, slow + ":")
+    return 1
+
+
+def emit_word_matches(st: EmitState, acc: str) -> None:
+    tail: str = fresh_label(st, "match_tail")
+    loop: str = fresh_label(st, "match_four")
+    done: str = fresh_label(st, "match_done")
+    emit2(st, "movq", "%rcx", "%rax")
+    emit2(st, "subq", "%rsi", "%rax")
+    emit2(st, "cmpq", "$16", "%rax")
+    emit1(st, "jb", tail)
+    emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
+    emit1(st, "je", tail)
+    emit(st, "\tvmovq %rdx, %xmm0")
+    emit(st, "\tvpbroadcastq %xmm0, %ymm0")
+    emit(st, "\tvpxor %ymm1, %ymm1, %ymm1")
+    emit(st, loop + ":")
+    emit(st, "\tvpcmpeqq (%rdi,%rsi,8), %ymm0, %ymm2")
+    emit(st, "\tvpsubq %ymm2, %ymm1, %ymm1")
+    emit2(st, "addq", "$4", "%rsi")
+    emit2(st, "subq", "$4", "%rax")
+    emit2(st, "cmpq", "$4", "%rax")
+    emit1(st, "jae", loop)
+    emit(st, "\tvextracti128 $1, %ymm1, %xmm2")
+    emit(st, "\tvpaddq %xmm1, %xmm2, %xmm1")
+    emit(st, "\tvpsrldq $8, %xmm1, %xmm2")
+    emit(st, "\tvpaddq %xmm2, %xmm1, %xmm1")
+    emit(st, "\tvmovq %xmm1, %rax")
+    emit(st, "\tvzeroupper")
+    emit2(st, "addq", "%rax", acc)
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "je", done)
+    emit(st, tail + ":")
+    emit2(st, "xorl", "%eax", "%eax")
+    emit2(st, "cmpq", "%rdx", "(%rdi,%rsi,8)")
+    emit1(st, "sete", "%al")
+    emit2(st, "addq", "%rax", acc)
+    emit1(st, "incq", "%rsi")
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jl", tail)
+    emit(st, done + ":")
+
+
+# The endpoints of an inward swap remain in the first checked interval.
+# Match all effects, including the temporary (it may be observed on exit).
+def word_load(x: Inst, slot: int, ty: str) -> int:
+    return 1 if x.op == "load.slot" and x.sidx == slot and x.typ == ty and x.dst >= 0 else 0
+
+
+def word_store(x: Inst, slot: int, value: int) -> int:
+    return 1 if x.op == "store.slot" and x.sidx == slot and len(x.uses) == 1 and x.uses[0] == value else 0
+
+
+def word_access(a: list[Inst], k: int, s: int, i: int, value: int) -> int:
+    if word_load(a[k-2], s, "list[int]") == 0 or word_load(a[k-1], i, "int") == 0:
+        return 0
+    x: Inst = a[k]
+    if len(x.uses) < 2 or x.uses[0] != a[k-2].dst or x.uses[1] != a[k-1].dst:
+        return 0
+    if value < 0:
+        return 1 if x.op == "index.get" and len(x.uses) == 2 and x.typ == "int" and x.dst >= 0 else 0
+    return 1 if x.op == "index.set" and len(x.uses) == 3 and x.uses[2] == value else 0
+
+
+def word_reverse(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    a: list[Inst] = b.insts
+    if len(a) != 21 or a[2].op != "index.get" or a[20].op != "jump":
+        return 0
+    cond: int = a[20].tgt
+    if cond < 0 or cond >= len(f.blocks) or cond == bi:
+        return 0
+    h: list[Inst] = f.blocks[cond].insts
+    if len(h) != 4 or h[2].op != "cmp.lt" or len(h[2].uses) != 2 or h[3].op != "branch":
+        return 0
+    if h[3].tgt != bi or h[3].tgt2 == bi or len(h[3].uses) != 1 or h[3].uses[0] != h[2].dst:
+        return 0
+    left: int = h[0].sidx
+    right: int = h[1].sidx
+    obj: int = a[0].sidx
+    temp: int = a[3].sidx
+    if word_load(h[0], left, "int") == 0 or word_load(h[1], right, "int") == 0:
+        return 0
+    if h[2].uses[0] != h[0].dst or h[2].uses[1] != h[1].dst:
+        return 0
+    if word_access(a, 2, obj, left, -1) == 0 or word_store(a[3], temp, a[2].dst) == 0:
+        return 0
+    if word_access(a, 6, obj, right, -1) == 0 or word_access(a, 9, obj, left, a[6].dst) == 0:
+        return 0
+    if word_load(a[10], temp, "int") == 0 or word_access(a, 13, obj, right, a[10].dst) == 0:
+        return 0
+    if vec_c_func_gate_ok(m, f) == 0 or word_loop_local(f, h) == 0 or word_loop_local(f, a) == 0:
+        return 0
+    for k in [14, 17]:
+        slot: int = left if k == 14 else right
+        more: Inst = a[k+1]
+        name: str = "bin.add" if k == 14 else "bin.sub"
+        if word_load(a[k], slot, "int") == 0 or more.op != name or more.typ != "int" or len(more.uses) != 2:
+            return 0
+        one: int = more.uses[1]
+        if more.uses[0] != a[k].dst or one < 0 or f.def_count[one] != 1 or f.cdef_val[one] != 1:
+            return 0
+        if word_store(a[k+2], slot, more.dst) == 0:
+            return 0
+    homes: list[str] = []
+    for s in [obj, left, right, temp]:
+        if fold_slot_ok(f, s, "list[int]" if len(homes) == 0 else "int") == 0 or slot_mop(f, s) in homes:
+            return 0
+        homes.append(slot_mop(f, s))
+    slow: str = fresh_label(st, "swap_checked")
+    loop: str = fresh_label(st, "swap_words")
+    emit2(st, "movq", homes[1], "%rsi")
+    emit2(st, "movq", homes[2], "%rcx")
+    emit2(st, "testq", "%rsi", "%rsi")
+    emit1(st, "js", slow)
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jge", slow)
+    emit2(st, "movq", homes[0], "%rdi")
+    emit2(st, "testq", "%rdi", "%rdi")
+    emit1(st, "jz", slow)
+    emit2(st, "cmpq", "(%rdi)", "%rcx")
+    emit1(st, "jge", slow)
+    emit2(st, "cmpq", "$0", "24(%rdi)")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", "16(%rdi)", "%rdi")
+    emit(st, loop + ":")
+    emit2(st, "movq", "(%rdi,%rsi,8)", "%rax")
+    emit2(st, "movq", "(%rdi,%rcx,8)", "%rdx")
+    emit2(st, "movq", "%rdx", "(%rdi,%rsi,8)")
+    emit2(st, "movq", "%rax", "(%rdi,%rcx,8)")
+    emit1(st, "incq", "%rsi")
+    emit1(st, "decq", "%rcx")
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jl", loop)
+    emit2(st, "movq", "%rax", homes[3])
+    emit2(st, "movq", "%rsi", homes[1])
+    emit2(st, "movq", "%rcx", homes[2])
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, slow + ":")
+    return 1
+
+
 def fold_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     a: list[Inst] = b.insts
     n: int = len(a)
