@@ -757,8 +757,8 @@ def o2_vec_try_e(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     return 1
 
 
-# Contiguous scaled updates: dst[d+j] += scale * src[s+j]. Keep scalar
-# order (even when ranges overlap) and the original body for every miss.
+# Contiguous scaled updates: dst[d+j] += scale * src[s+j]. Guard the whole
+# range, then preserve forward dependences even for overlapping slices.
 def stream_address(st: EmitState, obj: str, off: str, cursor: str, reg: str, slow: str) -> None:
     emit2(st, "movq", obj, reg)
     emit2(st, "testq", reg, reg)
@@ -820,6 +820,44 @@ def stream_access(f: Func, ins: list[Inst], start: int, j: int, write: int) -> l
     if access.uses[0] != obj.dst or access.uses[1] != index:
         return []
     return [at, obj.sidx, offset]
+
+
+# Four independent word updates. The high-high product vanishes modulo
+# 2^64; form the low product and the two cross products with AVX2.
+def stream_pack(st: EmitState, scalar: str, exit_label: str) -> None:
+    vec: str = fresh_label(st, "stream_pack")
+    emit2(st, "cmpq", "$16", "%rcx")
+    emit1(st, "jb", scalar)
+    emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
+    emit1(st, "je", scalar)
+    # A destination just ahead of source can feed a later lane. A full
+    # vector distance or a destination behind source is safe in forward order.
+    emit2(st, "movq", "%rdi", "%rax")
+    emit2(st, "subq", "%rsi", "%rax")
+    emit2(st, "cmpq", "$32", "%rax")
+    emit1(st, "jb", scalar)
+    emit(st, "\tvmovq %rdx, %xmm0")
+    emit(st, "\tvpbroadcastq %xmm0, %ymm0")
+    emit(st, "\tvpsrlq $32, %ymm0, %ymm1")
+    emit(st, vec + ":")
+    emit(st, "\tvmovdqu (%rsi), %ymm2")
+    emit(st, "\tvpsrlq $32, %ymm2, %ymm3")
+    emit(st, "\tvpmuludq %ymm1, %ymm2, %ymm4")
+    emit(st, "\tvpmuludq %ymm0, %ymm3, %ymm3")
+    emit(st, "\tvpmuludq %ymm0, %ymm2, %ymm2")
+    emit(st, "\tvpaddq %ymm3, %ymm4, %ymm4")
+    emit(st, "\tvpsllq $32, %ymm4, %ymm4")
+    emit(st, "\tvpaddq (%rdi), %ymm2, %ymm2")
+    emit(st, "\tvpaddq %ymm4, %ymm2, %ymm2")
+    emit(st, "\tvmovdqu %ymm2, (%rdi)")
+    emit2(st, "addq", "$32", "%rsi")
+    emit2(st, "addq", "$32", "%rdi")
+    emit2(st, "subq", "$4", "%rcx")
+    emit2(st, "cmpq", "$4", "%rcx")
+    emit1(st, "jae", vec)
+    emit(st, "\tvzeroupper")
+    emit2(st, "testq", "%rcx", "%rcx")
+    emit1(st, "jz", exit_label)
 
 
 def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
@@ -915,6 +953,8 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> i
     stream_address(st, args[7], args[2], cursor, "%rsi", slow)
     emit2(st, "movq", args[4], "%rdx")
     emit2(st, "addq", "%rcx", cursor)
+    if f.fp_reserved == 0:
+        stream_pack(st, loop, block_label(f.idx, cond))
     emit(st, loop + ":")
     emit2(st, "movq", "(%rsi)", "%rax")
     emit2(st, "imulq", "%rdx", "%rax")
@@ -933,6 +973,8 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # 命中 → 在块首发向量前奏 + 尾部标签（其后照常发标量体），返回 1；否则零字节、返回 0。
     if m.plan.opt2 != 1:
         return 0
+    if count_batches(st, m, f, b, bi) == 1:
+        return 1
     if try_ascii_append(st, m, f, b) == 1:
         return 1
     if fold_try(st, m, f, b, bi) == 1:

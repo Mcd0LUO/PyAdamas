@@ -494,6 +494,154 @@ def fold_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     return dv_try_list_fold(st, m, f, b, bi, plan)
 
 
+# Vectorize independent terms of an already validated ordered fold. Only
+# the integer expression uses narrower lanes: every intermediate is bounded
+# by interval arithmetic under the emitted cursor and invariant guards.
+def pack_weighted_sum(st: EmitState, f: Func, b: Block, bi: int, p: FoldPlan,
+                      loc: list[str], scalar: str, done: str) -> None:
+    rows: list[Inst] = b.insts
+    n: int = p.combine
+    if n < 6 or f.fp_reserved != 0 or rows[n].uses[1] != rows[n-1].dst:
+        return
+    mul: Inst = rows[n-1]
+    load: Inst = rows[n-2]
+    step: Inst = rows[n-3]
+    if (mul.op != "bin.mul" or load.op != "index.get" or step.op != "load.slot" or
+            step.sidx != p.cursor or load.uses[1] != step.dst or mul.uses[1] != load.dst):
+        return
+    cut: int = n - 4
+    arg: int = mul.uses[0]
+    if rows[cut].op == "mov" and rows[cut].dst == arg:
+        arg = rows[cut].uses[0]
+        cut -= 1
+    div: Inst = rows[cut]
+    cv: Inst = rows[cut-1]
+    if (div.op != "bin.div" or div.dst != arg or cv.op != "convert" or
+            div.uses[1] != cv.dst or fold_external(f, bi, p, div.uses[0], "float") == 0):
+        return
+    if mul.typ != "float" or div.typ != "float" or cv.typ != "float":
+        return
+    # The scalar planner has already checked the physical operand and
+    # lifetimes of each SSA value. Reuse its two scratch assignments.
+    numerator: str = loc[div.uses[0]]
+    if is_mem(numerator) == 0 and fpslot_is_xmm(numerator) == 0:
+        return
+    lanes: list[str] = [""] * f.nv
+    lower: list[int] = zero_list(f.nv)
+    upper: list[int] = zero_list(f.nv)
+    code: list[str] = []
+    ext: list[str] = []
+    for i in range(cut-1):
+        x: Inst = rows[i]
+        v: int = x.dst
+        if x.op == "load.slot":
+            if x.sidx == p.acc:
+                continue
+            if x.sidx != p.cursor:
+                return
+            lanes[v] = "%xmm3"
+            upper[v] = 16383
+            continue
+        if x.typ != "int" or x.op not in ["bin.add", "bin.mul", "bin.floordiv"]:
+            return
+        a: int = x.uses[0]
+        c: int = x.uses[1]
+        for u in x.uses:
+            if lanes[u] != "" or (x.op == "bin.floordiv" and u == c):
+                continue
+            if fold_external(f, bi, p, u, "int") == 0:
+                return
+            source: str = loc[u]
+            if source[0:1] == "$":
+                value: int = f.cdef_val[u]
+                if value < 0 or value > 2147483647:
+                    return
+                lower[u] = value
+                upper[u] = value
+            else:
+                upper[u] = 16383
+            if source not in ext:
+                if len(ext) == 3:
+                    return
+                ext.append(source)
+            for k in range(len(ext)):
+                if ext[k] == source:
+                    lanes[u] = "%xmm" + str(4+k)
+        out: str = "%xmm1" if loc[v] == "%rax" else "%xmm2"
+        op: str = "vpaddd"
+        rhs: str = lanes[c]
+        if x.op == "bin.add":
+            lower[v] = lower[a] + lower[c]
+            upper[v] = upper[a] + upper[c]
+        elif x.op == "bin.mul":
+            op = "vpmulld"
+            lower[v] = lower[a] * lower[c]
+            upper[v] = upper[a] * upper[c]
+        else:
+            shift: int = vec_c_pow2_shift(f, c)
+            if shift < 1 or shift > 30 or lanes[a] == "":
+                return
+            op = "vpsrld"
+            rhs = "$" + str(shift)
+            lower[v] = lower[a] >> shift
+            upper[v] = upper[a] >> shift
+        if upper[v] > 2147483647:
+            return
+        lanes[v] = out
+        code.append("\t" + op + " " + rhs + ", " + lanes[a] + ", " + out)
+    den: int = cv.uses[0]
+    if lower[den] <= 0 or lanes[den] == "":
+        return
+    emit2(st, "cmpq", "$16384", "%rcx")
+    emit1(st, "ja", scalar)
+    emit2(st, "movq", "%rcx", "%rax")
+    emit2(st, "subq", "%rsi", "%rax")
+    emit2(st, "cmpq", "$16", "%rax")
+    emit1(st, "jb", scalar)
+    emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
+    emit1(st, "je", scalar)
+    for j in range(len(ext)):
+        emit2(st, "movq", ext[j], "%rax")
+        if ext[j][0:1] != "$":
+            emit2(st, "cmpq", "$16383", "%rax")
+            emit1(st, "ja", scalar)
+        reg: str = "%xmm" + str(4+j)
+        emit2(st, "vmovd", "%eax", reg)
+        emit2(st, "vpbroadcastd", reg, reg)
+    ix: str = fresh_label(st, "pack_offsets")
+    loop: str = fresh_label(st, "pack_terms")
+    emit(st, "\t.pushsection .rodata")
+    emit(st, "\t.p2align 4")
+    emit(st, ix + ":")
+    emit(st, "\t.long 0, 1, 2, 3")
+    emit(st, "\t.popsection")
+    emit2(st, "vbroadcastsd", numerator, "%ymm7")
+    emit(st, loop + ":")
+    emit(st, "\tvmovd %esi, %xmm3")
+    emit(st, "\tvpbroadcastd %xmm3, %xmm3")
+    emit(st, "\tvpaddd " + ix + "(%rip), %xmm3, %xmm3")
+    for line in code:
+        emit(st, line)
+    emit2(st, "vcvtdq2pd", lanes[den], "%ymm1")
+    emit(st, "\tvdivpd %ymm1, %ymm7, %ymm1")
+    emit(st, "\tvmulpd (%rdi,%rsi,8), %ymm1, %ymm1")
+    # Four separate scalar additions in source order; never horizontal sum.
+    combine: str = "vaddsd" if rows[n].op == "bin.add" else "vsubsd"
+    emit(st, "\tvextractf128 $1, %ymm1, %xmm2")
+    for r in ["%xmm1", "%xmm2"]:
+        emit(st, "\t" + combine + " " + r + ", %xmm0, %xmm0")
+        emit(st, "\tvunpckhpd " + r + ", " + r + ", " + r)
+        emit(st, "\t" + combine + " " + r + ", %xmm0, %xmm0")
+    emit2(st, "addq", "$4", "%rsi")
+    emit2(st, "movq", "%rcx", "%rax")
+    emit2(st, "subq", "%rsi", "%rax")
+    emit2(st, "cmpq", "$4", "%rax")
+    emit1(st, "jae", loop)
+    emit(st, "\tvzeroupper")
+    emit2(st, "testq", "%rax", "%rax")
+    emit1(st, "jz", done)
+
+
 # Match an ownership transaction, not a particular method, class or workload.
 # No release or dispatch may fail a guard after the first observable write.
 def dv_try_list_fold(st: EmitState, m: Module, f: Func, b: Block, bi: int, p: FoldPlan) -> int:

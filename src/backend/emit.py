@@ -972,6 +972,11 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             x0: str = src_mop(f, st, ins.uses[0])
             if x0[0:1] == "$":
                 fail("sqrt immediate arg")
+            if sqrt_nonnegative(f, st, ins.uses[0]) == 1:
+                move_fp(st, "%xmm0", x0)
+                emit2(st, "sqrtsd", "%xmm0", "%xmm0")
+                move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+                return
             if is_mem(x0) == 1:
                 emit2(st, "movsd", x0, "%xmm0")
             else:

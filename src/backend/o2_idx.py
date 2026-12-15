@@ -1024,9 +1024,7 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
     emit(st, slow + ":")
     return end
 
-
-# Plan each scalar operation in IR order. No reassociation, reciprocal
-# approximation or fused multiply-add. Only proven reads may be delayed.
+# Keep a dying left operand in place. The scalar tail never reassociates.
 def fold_temp(f: Func, live: list[int], lhs: int, pos: int) -> int:
     free: int = -1
     for k in range(len(live)):
@@ -1186,12 +1184,15 @@ def try_ordered_reduction(st: EmitState, f: Func, b: Block, bi: int, p: FoldPlan
     emit1(st, "jl", slow)
     emit2(st, "movq", "16(%rdi)", "%rdi")
     move_fp(st, "%xmm0", sum_op)
+    done: str = fresh_label(st, "fp_done")
+    pack_weighted_sum(st, f, b, bi, p, loc, loop, done)
     emit(st, loop + ":")
     for line in code:
         emit(st, line)
     emit1(st, "incq", "%rsi")
     emit2(st, "cmpq", "%rcx", "%rsi")
     emit1(st, "jl", loop)
+    emit(st, done + ":")
     move_fp(st, sum_op, "%xmm0")
     emit2(st, "movq", "%rsi", cursor)
     emit1(st, "jmp", block_label(f.idx, p.cond))

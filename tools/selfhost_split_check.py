@@ -964,7 +964,9 @@ POST_SPLIT_EDITS = {
               "R125: 有界步幅更新、浮点链合并、只读投影直写",
               "75b0bfca1fffe30d",
               "R126: 紧凑递归帧、调用点基例和受保护的整数读合并",
-              "3bb6116dd2a6d74b"),
+              "3bb6116dd2a6d74b",
+              "R127: 受保护的整数流、保序浮点归约与掩码迭代",
+              "f99361025bc15f5c"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

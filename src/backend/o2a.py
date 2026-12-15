@@ -503,3 +503,331 @@ def o2_peel_body_entry(st: EmitState, f: Func, peel: list[object]) -> None:
         hdr_align = f.loop_header[bodyi]
     if 1 != bodyi or hdr_align == 1:
         emit1(st, "jmp", block_label(f.idx, bodyi))
+
+
+# A sum of squares is nonnegative or unordered. Both cases already use
+# SQRTSD in the checked lowering. Prove this in one short local slice.
+def sqrt_nonnegative(f: Func, st: EmitState, source: int) -> int:
+    if f.plan.opt2 == 0 or source < 0 or f.def_count[source] != 1:
+        return 0
+    rows: list[Inst] = st.cur_insts
+    k: int = st.cur_pos - 1
+    low: int = k - 32
+    if k < 0 or rows[k].dst != source:
+        return 0
+    if rows[k].op == "load.slot":
+        slot: int = rows[k].sidx
+        if slot < 0 or f.slot_ty[slot] != "float" or vec_func_slot_addressed(f, slot) == 1:
+            return 0
+        while k >= 0 and k > low and rows[k].op == "load.slot":
+            k -= 1
+        if k < 0 or rows[k].op != "store.slot" or rows[k].sidx != slot or len(rows[k].uses) != 1:
+            return 0
+        source = rows[k].uses[0]
+        k -= 1
+    pending: list[int] = [source]
+    while k >= 2 and k > low and len(pending) > 0:
+        x: Inst = rows[k]
+        if x.dst != pending.pop() or x.dst < 0 or f.def_count[x.dst] != 1 or x.typ != "float" or len(x.uses) != 2:
+            return 0
+        if x.op == "bin.add":
+            pending.append(x.uses[0])
+            pending.append(x.uses[1])
+        elif x.op == "bin.mul":
+            a: Inst = rows[k-2]
+            b: Inst = rows[k-1]
+            if (a.op != "load.slot" or b.op != "load.slot" or a.sidx != b.sidx or
+                    a.dst < 0 or b.dst < 0 or f.def_count[a.dst] != 1 or f.def_count[b.dst] != 1 or
+                    a.typ != "float" or b.typ != "float" or a.dst != x.uses[0] or b.dst != x.uses[1]):
+                return 0
+            k -= 2
+        else:
+            return 0
+        k -= 1
+    return 1 if len(pending) == 0 else 0
+
+
+# Batch independent bounded iterations. Keep one scalar iteration to restore
+# final per-item state. Body-only temporaries must not escape: the very
+# last item might perform no updates. Only the sum carries between items.
+def count_header(f: Func, bi: int) -> list[int]:
+    if bi < 0 or bi >= len(f.blocks):
+        return []
+    q: list[Inst] = f.blocks[bi].insts
+    if len(q) != 3 or q[0].op != "load.slot" or q[0].typ != "int" or q[0].dst < 0:
+        return []
+    if q[1].op != "cmp.lt" or len(q[1].uses) != 2 or q[1].uses[0] != q[0].dst:
+        return []
+    if q[2].op != "branch" or len(q[2].uses) != 1 or q[2].uses[0] != q[1].dst:
+        return []
+    return [q[0].sidx, q[1].uses[1], q[2].tgt, q[2].tgt2]
+
+
+def count_increment(f: Func, rows: list[Inst], slot: int, head: int) -> int:
+    n: int = len(rows)
+    if n < 4 or rows[n-1].op != "jump" or rows[n-1].tgt != head:
+        return 0
+    a: Inst = rows[n-4]
+    x: Inst = rows[n-3]
+    s: Inst = rows[n-2]
+    if a.op != "load.slot" or a.sidx != slot or a.dst < 0 or x.op != "bin.add" or x.typ != "int":
+        return 0
+    one: int = other_operand(x, a.dst)
+    if one < 0 or f.cdef_val[one] != 1 or f.def_count[one] != 1:
+        return 0
+    return 1 if s.op == "store.slot" and s.sidx == slot and len(s.uses) == 1 and s.uses[0] == x.dst else 0
+
+
+def count_batches(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    init: list[Inst] = b.insts
+    n: int = len(init)
+    if n < 4 or init[n-1].op != "jump" or init[0].op != "load.slot" or init[1].op != "convert":
+        return 0
+    inner: int = init[n-1].tgt
+    test: list[int] = count_header(f, inner)
+    if len(test) == 0 or test[2] < 0 or test[3] < 0 or max(test[2], test[3]) >= len(f.blocks):
+        return 0
+    pred: list[Inst] = f.blocks[test[2]].insts
+    finish: list[Inst] = f.blocks[test[3]].insts
+    if len(pred) < 3 or len(finish) != 5 or finish[4].op != "jump":
+        return 0
+    check: Inst = pred[len(pred)-2]
+    branch: Inst = pred[len(pred)-1]
+    if check.op not in ["cmp.lt", "cmp.le"] or len(check.uses) != 2 or branch.op != "branch":
+        return 0
+    if len(branch.uses) != 1 or branch.uses[0] != check.dst or branch.tgt2 != test[3]:
+        return 0
+    step: int = branch.tgt
+    inc: int = finish[4].tgt
+    if step < 0 or inc < 0 or max(step, inc) >= len(f.blocks):
+        return 0
+    body: list[Inst] = f.blocks[step].insts
+    latch: list[Inst] = f.blocks[inc].insts
+    if len(latch) != 4 or count_increment(f, body, test[0], inner) == 0:
+        return 0
+    outer: int = latch[3].tgt
+    top: list[int] = count_header(f, outer)
+    if len(top) == 0 or top[2] != bi or count_increment(f, latch, top[0], outer) == 0:
+        return 0
+    if init[0].sidx != top[0] or init[0].typ != "int" or vec_c_func_gate_ok(m, f) == 0:
+        return 0
+    for pin in f.pin_entry:
+        if vec_scratch_unsafe(pin) == 1:
+            return 0
+    # The exit adds the number of completed updates to a distinct counter.
+    acc: int = finish[0].sidx
+    if finish[0].op != "load.slot" or finish[1].op != "load.slot" or finish[1].sidx != test[0]:
+        return 0
+    if finish[2].op != "bin.add" or finish[2].typ != "int" or other_operand(finish[2], finish[0].dst) != finish[1].dst:
+        return 0
+    if finish[3].op != "store.slot" or finish[3].sidx != acc or len(finish[3].uses) != 1 or finish[3].uses[0] != finish[2].dst:
+        return 0
+    region: list[int] = [bi, inner, test[2], step, test[3], inc, outer]
+    for k in range(len(region)):
+        if region[k] in region[:k] or top[3] == region[k]:
+            return 0
+    if acc == test[0] or acc == top[0] or test[0] == top[0]:
+        return 0
+    if fold_slot_ok(f, acc, "int") == 0 or fold_slot_ok(f, top[0], "int") == 0:
+        return 0
+    if test[0] < 0 or test[0] >= f.n_named or f.slot_ty[test[0]] != "int" or vec_func_slot_addressed(f, test[0]) == 1:
+        return 0
+    cursor: str = slot_mop(f, top[0])
+    total: str = slot_mop(f, acc)
+    if total == cursor:
+        return 0
+    # Reject any live-out temporary. Values crossing between phases must
+    # either be produced in this batch or be genuine loop invariants.
+    for bb in f.blocks:
+        for op in bb.insts:
+            for u in op.uses:
+                if u < 0 or f.def_count[u] != 1:
+                    return 0
+                if f.def_block[u] in region and bb.blk not in region:
+                    return 0
+    limits: list[str] = []
+    for v in [top[1], test[1]]:
+        if v < 0 or f.def_block[v] in region or f.vtypes[v] != "int":
+            return 0
+        operand: str = src_mop(f, st, v)
+        if vec_scratch_unsafe(operand) == 1 or operand == total or operand == cursor:
+            return 0
+        limits.append(operand)
+    return count_plan_fp(st, f, region, test[0], cursor, total, limits)
+
+
+def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
+                  cursor: str, total: str, limits: list[str]) -> int:
+    # High ZMM registers are private to this version. XMM0 and XMM1 are
+    # ordinary scratch. No spill, no mutation of scalar FP homes.
+    loc: list[str] = [""] * f.nv
+    slots: list[str] = [""] * f.n_named
+    start: list[str] = []
+    phases: list[list[str]] = []
+    nxt: int = 16
+    reset: int = 0
+    cmp_op: int = 0
+    for phase in range(3):
+        rows: list[Inst] = f.blocks[region[0] if phase == 0 else region[phase+1]].insts
+        code: list[str] = []
+        phases.append(code)
+        end: int = len(rows) - (4 if phase == 2 else 1)
+        for i in range(end):
+            x: Inst = rows[i]
+            v: int = x.dst
+            if v >= 0 and f.def_count[v] != 1:
+                return 0
+            if phase == 0 and i == 0:
+                continue
+            if phase == 0 and i == 1:
+                if v < 0 or x.typ != "float" or len(x.uses) != 1 or x.uses[0] != rows[0].dst:
+                    return 0
+                loc[v] = "%zmm16"
+                nxt += 1
+                continue
+            if x.op == "store.slot" and x.sidx == counter:
+                if phase != 0 or len(x.uses) != 1 or x.uses[0] < 0 or f.cdef_val[x.uses[0]] != 0:
+                    return 0
+                reset += 1
+                continue
+            if x.op == "load.slot" or x.op == "store.slot":
+                s: int = x.sidx
+                if s < 0 or s >= f.n_named or f.slot_ty[s] != "float" or f.pin_entry[s] != "":
+                    return 0
+                if x.op == "load.slot":
+                    if slots[s] == "" or x.typ != "float" or v < 0:
+                        return 0
+                    loc[v] = slots[s]
+                    continue
+                if phase == 1 or len(x.uses) != 1 or vec_func_slot_addressed(f, s) != 0:
+                    return 0
+            elif x.op in ["bin.add", "bin.sub", "bin.mul", "bin.div"]:
+                if len(x.uses) != 2 or x.typ != "float" or v < 0:
+                    return 0
+            elif phase != 1 or i != end-1 or x.op not in ["cmp.lt", "cmp.le"]:
+                return 0
+            args: list[str] = []
+            for u in x.uses:
+                if u < 0 or f.vtypes[u] != "float":
+                    return 0
+                if f.def_block[u] in region:
+                    if loc[u] == "":
+                        return 0
+                    args.append(loc[u])
+                else:
+                    source: str = src_mop(f, st, u)
+                    if is_mem(source) == 0 and (fpslot_is_xmm(source) == 0 or source in ["%xmm0", "%xmm1", "%xmm2"]):
+                        return 0
+                    tmp: str = "%zmm" + str(len(args))
+                    code.append("\tvbroadcastsd " + source + ", " + tmp)
+                    args.append(tmp)
+            if x.op == "store.slot":
+                value: str = args[0]
+                if phase == 0:
+                    if nxt >= 31 or slots[x.sidx] != "":
+                        return 0
+                    value = "%zmm" + str(nxt)
+                    nxt += 1
+                    code.append("\tvmovapd " + args[0] + ", " + value)
+                elif value == "%zmm0":
+                    return 0
+                slots[x.sidx] = value
+            elif phase == 1 and i == end-1:
+                cmp_op = 2 if x.op == "cmp.le" else 1
+                code.append("\tvcmppd $" + str(cmp_op) + ", " + args[1] + ", " + args[0] + ", %k1{%k1}")
+            else:
+                if nxt >= 31:
+                    return 0
+                dest: str = "%zmm" + str(nxt)
+                nxt += 1
+                code.append("\tv" + x.op[4:] + "pd " + args[1] + ", " + args[0] + ", " + dest + ("" if phase == 0 else "{%k1}{z}"))
+                loc[v] = dest
+        if phase == 0:
+            start = slots[:]
+    if reset != 1 or cmp_op == 0:
+        return 0
+    for bb in f.blocks:
+        if bb.blk == region[3]:
+            continue
+        for use in bb.insts:
+            if use.op == "load.slot" and use.sidx >= 0:
+                if use.sidx >= f.n_named or (slots[use.sidx] != "" and start[use.sidx] == ""):
+                    return 0
+    # Commit changed state in parallel. A source in the initialization
+    # set could be overwritten by another assignment; do not guess an order.
+    for t in range(f.n_named):
+        if start[t] != "" and start[t] != slots[t]:
+            for init_op in f.blocks[region[0]].insts:
+                if init_op.op == "load.slot" and init_op.sidx == t:
+                    return 0
+            if slots[t] in start:
+                return 0
+            phases[2].append("\tvmovapd " + slots[t] + ", " + start[t])
+    emit_count_batch(st, cursor, total, limits, phases)
+    return 1
+
+
+def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], phases: list[list[str]]) -> None:
+    scalar: str = fresh_label(st, "count_scalar")
+    batch: str = fresh_label(st, "count_batch")
+    loop: str = fresh_label(st, "count_active")
+    next_batch: str = fresh_label(st, "count_next")
+    offsets: str = fresh_label(st, "count_offsets")
+    emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
+    emit1(st, "je", scalar)
+    emit2(st, "movq", cursor, "%rsi")
+    emit2(st, "movq", limits[0], "%rcx")
+    emit2(st, "movq", limits[1], "%rdx")
+    emit2(st, "testq", "%rsi", "%rsi")
+    emit1(st, "js", scalar)
+    emit2(st, "cmpq", "$2147483647", "%rcx")
+    emit1(st, "ja", scalar)
+    emit2(st, "cmpq", "$8", "%rdx")
+    emit1(st, "jl", scalar)
+    emit2(st, "subq", "%rsi", "%rcx")
+    emit2(st, "cmpq", "$16", "%rcx")
+    emit1(st, "jl", scalar)
+    emit(st, "\t.pushsection .rodata")
+    emit(st, "\t.p2align 5")
+    emit(st, offsets + ":")
+    emit(st, "\t.long 0, 1, 2, 3, 4, 5, 6, 7")
+    emit(st, "\t.popsection")
+    emit(st, "\tvpxorq %zmm31, %zmm31, %zmm31")
+    emit(st, "\tmovq $1, %rax")
+    emit(st, "\tvpbroadcastq %rax, %zmm2")
+    emit(st, batch + ":")
+    emit(st, "\tvmovd %esi, %xmm0")
+    emit(st, "\tvpbroadcastd %xmm0, %ymm0")
+    emit(st, "\tvpaddd " + offsets + "(%rip), %ymm0, %ymm0")
+    emit(st, "\tvcvtdq2pd %ymm0, %zmm16")
+    for line in phases[0]:
+        emit(st, line)
+    emit(st, "\tkxnorw %k1, %k1, %k1")
+    emit2(st, "movq", "%rdx", "%rax")
+    emit(st, loop + ":")
+    for line in phases[1]:
+        emit(st, line)
+    emit(st, "\tkortestw %k1, %k1")
+    emit1(st, "jz", next_batch)
+    emit(st, "\tvpaddq %zmm2, %zmm31, %zmm31{%k1}")
+    for line in phases[2]:
+        emit(st, line)
+    emit1(st, "decq", "%rax")
+    emit1(st, "jne", loop)
+    emit(st, next_batch + ":")
+    emit2(st, "addq", "$8", "%rsi")
+    emit2(st, "subq", "$8", "%rcx")
+    emit2(st, "cmpq", "$8", "%rcx")
+    emit1(st, "jg", batch)
+    emit(st, "\tvextracti64x4 $1, %zmm31, %ymm1")
+    emit(st, "\tvextracti64x4 $0, %zmm31, %ymm0")
+    emit(st, "\tvpaddq %ymm1, %ymm0, %ymm0")
+    emit(st, "\tvextracti128 $1, %ymm0, %xmm1")
+    emit(st, "\tvpaddq %xmm0, %xmm1, %xmm0")
+    emit(st, "\tvpsrldq $8, %xmm0, %xmm1")
+    emit(st, "\tvpaddq %xmm1, %xmm0, %xmm0")
+    emit(st, "\tvmovq %xmm0, %rax")
+    emit(st, "\tvzeroupper")
+    emit2(st, "addq", "%rax", total)
+    emit2(st, "movq", "%rsi", cursor)
+    emit(st, scalar + ":")

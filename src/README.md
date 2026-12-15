@@ -38,6 +38,7 @@ O2 私有字符串列表的使用证明、借用边界和退化条件见 [R119](
 跨块活跃区间与可复用的整数、浮点寄存器约束见 [R124](../docs/arch/231-r124-register-liveness.md)。
 浮点更新窗口、投影与目标合并约束见 [R125](../docs/arch/232-r125-float-windows.md)。
 受保护的整数比较链与递归调用帧约束见 [R126](../docs/arch/233-r126-guarded-recursion.md)。
+硬件分派、向量路径及按原顺序累加的约束见 [R127](../docs/arch/234-r127-vector-paths.md)。
 
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
