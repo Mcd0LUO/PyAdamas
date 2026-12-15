@@ -862,11 +862,19 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         st.cv_gen.append(-1)
         st.cv_str.append("")
     st.cur_block = bi
+    window_end: int = -1
+    window_done: str = ""
     i: int = 0
     while i < len(b.insts):
         ins: Inst = b.insts[i]
         st.dst_loc = ""
         st.cur_pos = i
+        if i == window_end:
+            emit(st, window_done + ":")
+        if (i >= window_end and m.plan.opt2 == 1 and ins.op == "load.slot" and
+                ins.typ == "list[float]" and i + 8 < len(b.insts)):
+            window_done = ".Lfp_window_" + str(f.idx) + "_" + str(bi) + "_" + str(i)
+            window_end = fp_try_window(st, m, f, b, i, window_done)
         # 1) cmp + branch 融合（条件只用于分支）
         if i + 1 < len(b.insts):
             nx: Inst = b.insts[i + 1]
@@ -922,6 +930,8 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             i += 2
         else:
             i += 1
+    if window_end == len(b.insts):
+        emit(st, window_done + ":")
 
 def def_line(m: Module, fidx: int) -> int:
     if fidx <= 0 or fidx - 1 >= len(m.deflines):

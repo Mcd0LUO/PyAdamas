@@ -17,6 +17,8 @@
 
 收紧类族列表推断或扩展连续乘加、元组借用前，先核对 [R110 的准入与回退边界](../docs/arch/215-r110-runtime-fast-paths.md)。
 
+浮点列表更新与有序归约的守卫、寄存器和回退要求见 [R111](../docs/arch/216-r111-ordered-float-loops.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

@@ -887,6 +887,8 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # 命中 → 在块首发向量前奏 + 尾部标签（其后照常发标量体），返回 1；否则零字节、返回 0。
     if m.plan.opt2 != 1:
         return 0
+    if try_ordered_reduction(st, m, f, b, bi) == 1:
+        return 1
     if try_scaled_stream(st, m, f, b, bi) == 1:
         return 1
     if o2_vec_try_c(st, m, f, b, bi) == 1:  # R73 M4：模板 C（jvec + 2^m 除法归约）

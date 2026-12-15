@@ -314,3 +314,378 @@ def o2_ord_fuse(st: EmitState, f: Func, b: Block, i: int) -> int:
     emit(st, done + ":")
     move_to(st, dst_mop(f, st, call.dst), "%rax")
     return 1
+
+
+# Version a short run of scalar list[float] updates, not the whole loop.
+# The original instructions follow the guard and remain the only slow path.
+# No calls, slot writes, or live-out definitions are allowed in the window.
+def fp_window_end(ins: list[Inst], start: int) -> int:
+    end: int = start
+    stores: int = 0
+    i: int = start
+    while i < len(ins) and i < start + 128:
+        op: str = ins[i].op
+        if op == "index.set":
+            end = i + 1
+            stores += 1
+        elif op not in ["const.int", "load.slot", "index.get", "bin.add", "bin.sub", "bin.mul"]:
+            break
+        i += 1
+    if stores < 2:
+        return start
+    return end
+
+
+def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done: str) -> int:
+    ins: list[Inst] = b.insts
+    end: int = fp_window_end(ins, start)
+    if end == start or vec_c_func_gate_ok(m, f) == 0:
+        return start
+    obj: int = ins[start].sidx
+    if obj < 0 or obj >= f.n_named or f.slot_ty[obj] != "list[float]" or ins[start].dst < 0:
+        return start
+    first: int = f.def_pos[ins[start].dst]
+    last: int = first + end - start
+    # Integer addresses are either fixed or a single external base + offset.
+    # Float values have one local consumer. Reserve only XMM0..2, never the
+    # XMM3..7 temporary pool or the registers used for promoted locals.
+    offset: list[int] = neg_list(f.nv)
+    location: list[str] = [""] * f.nv
+    regs: list[int] = [-1, -1, -1]
+    code: list[str] = []
+    base: int = -1
+    index_slot: int = -1
+    fixed_max: int = -1
+    rel_max: int = -1
+    for i in range(start, end):
+        x: Inst = ins[i]
+        v: int = x.dst
+        if v >= 0:
+            if f.def_count[v] != 1 or f.first_use[v] < first or f.last_use[v] >= last:
+                return start
+            if x.typ == "float" and f.use_count[v] != 1:
+                return start
+        elif x.op != "index.set":
+            return start
+        if x.op == "const.int":
+            # Its uses must stay inside the window; consumers read cdef_val.
+            continue
+        if x.op == "load.slot":
+            s: int = x.sidx
+            if s < 0 or s >= f.n_named or f.pin_entry[s] != "" or f.slot_ty[s] != x.typ:
+                return start
+            if s == obj:
+                location[v] = "list"
+            elif x.typ == "float":
+                location[v] = slot_mop(f, s)
+                if is_gpr_opnd(location[v]) == 1 or vec_scratch_unsafe(location[v]) == 1:
+                    return start
+            elif x.typ == "int":
+                # With no calls or slot writes repeated reads are equivalent.
+                if base >= 0 or (index_slot >= 0 and index_slot != s):
+                    return start
+                index_slot = s
+                location[v] = "index"
+            else:
+                return start
+            continue
+        if len(x.uses) < 2:
+            return start
+        a: int = x.uses[0]
+        c: int = x.uses[1]
+        if a < 0 or c < 0:
+            return start
+        if x.op == "bin.add" and x.typ == "int":
+            if f.cdef_val[c] < 0 or f.cdef_val[c] > 1048576 or f.def_count[a] != 1 or f.vtypes[a] != "int":
+                return start
+            if location[a] != "index":
+                if index_slot >= 0 or f.def_pos[a] >= first or (base >= 0 and base != a):
+                    return start
+                base = a
+            offset[v] = f.cdef_val[c]
+            continue
+        if x.op == "index.get" or x.op == "index.set":
+            if location[a] != "list" or f.vtypes[c] != "int" or f.def_count[c] != 1:
+                return start
+            addr: str = ""
+            if f.cdef_val[c] >= 0 and f.cdef_val[c] <= 1048576:
+                if f.cdef_val[c] > fixed_max:
+                    fixed_max = f.cdef_val[c]
+                addr = str(8 * f.cdef_val[c]) + "(%rdx)"
+            elif offset[c] >= 0:
+                if offset[c] > rel_max:
+                    rel_max = offset[c]
+                addr = str(8 * offset[c]) + "(%rcx)"
+            else:
+                return start
+            if x.op == "index.set":
+                if len(x.uses) != 3 or x.uses[2] < 0:
+                    return start
+                value: int = x.uses[2]
+                if f.vtypes[value] != "float" or fpslot_is_xmm(location[value]) == 0:
+                    return start
+                code.append("\tmovsd " + location[value] + ", " + addr)
+                for r in range(3):
+                    if regs[r] == value:
+                        regs[r] = -1
+                continue
+            if x.typ != "float":
+                return start
+            location[v] = addr
+        else:
+            if x.typ != "float" or f.vtypes[a] != "float" or f.vtypes[c] != "float":
+                return start
+            if location[a] == "" or location[c] == "":
+                return start
+        free: int = -1
+        for candidate in range(3):
+            if x.op != "index.get" and regs[candidate] == a:
+                free = candidate
+                break
+            if regs[candidate] < 0 and free < 0:
+                free = candidate
+        if free < 0:
+            return start
+        dst: str = "%xmm" + str(free)
+        if x.op == "index.get":
+            code.append("\tmovsd " + location[v] + ", " + dst)
+        else:
+            if location[a] != dst:
+                # A register MOVSD merges the stale high lane, creating a
+                # false dependency. Memory operands must still read 8 bytes.
+                copy: str = "movapd" if fpslot_is_xmm(location[a]) == 1 else "movsd"
+                code.append("\t" + copy + " " + location[a] + ", " + dst)
+            op: str = "addsd"
+            if x.op == "bin.sub":
+                op = "subsd"
+            elif x.op == "bin.mul":
+                op = "mulsd"
+            code.append("\t" + op + " " + location[c] + ", " + dst)
+            for right in range(3):
+                if regs[right] == c:
+                    regs[right] = -1
+        regs[free] = v
+        location[v] = dst
+    obj_op: str = slot_mop(f, obj)
+    if vec_scratch_unsafe(obj_op) == 1:
+        return start
+    index_op: str = ""
+    if rel_max >= 0:
+        if index_slot >= 0:
+            index_op = slot_mop(f, index_slot)
+        else:
+            index_op = src_mop(f, st, base)
+        if vec_scratch_unsafe(index_op) == 1:
+            return start
+    slow: str = fresh_label(st, "fp_check")
+    emit2(st, "movq", obj_op, "%rdx")
+    emit2(st, "testq", "%rdx", "%rdx")
+    emit1(st, "jz", slow)
+    emit2(st, "cmpq", "$4", "24(%rdx)")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", "(%rdx)", "%rax")
+    if fixed_max >= 0:
+        emit2(st, "cmpq", "$" + str(fixed_max), "%rax")
+        emit1(st, "jle", slow)
+    if rel_max >= 0:
+        emit2(st, "movq", index_op, "%rcx")
+        emit2(st, "testq", "%rcx", "%rcx")
+        emit1(st, "js", slow)
+        emit2(st, "subq", "%rcx", "%rax")
+        emit2(st, "cmpq", "$" + str(rel_max), "%rax")
+        emit1(st, "jle", slow)
+    emit2(st, "movq", "16(%rdx)", "%rdx")
+    if rel_max >= 0:
+        emit2(st, "leaq", "(%rdx,%rcx,8)", "%rcx")
+    # No reorder across a store, even for overlapping fixed/relative addresses.
+    for line in code:
+        emit(st, line)
+    emit1(st, "jmp", done)
+    emit(st, slow + ":")
+    return end
+
+
+# Ordered scalar reductions. The denominator is a pure expression of the
+# induction variable and loop invariants. A failed match emits nothing.
+def fp_invariant(st: EmitState, f: Func, bi: int, cond: int, v: int, ty: str) -> str:
+    if v < 0 or v >= f.nv or f.vtypes[v] != ty or f.def_count[v] != 1:
+        return ""
+    if f.def_block[v] == bi or f.def_block[v] == cond:
+        return ""
+    loc: str = src_mop(f, st, v)
+    if vec_scratch_unsafe(loc) != 0:
+        return ""
+    return loc
+
+
+def fp_weight(st: EmitState, f: Func, bi: int, cond: int, stop: int) -> list[str]:
+    # Build only the integer part; use the same signed machine-word
+    # operations and rounding as the generic emitter. No speculative loads.
+    rows: list[Inst] = f.blocks[bi].insts
+    operands: list[str] = [""] * f.nv
+    operands[rows[1].dst] = "%rsi"
+    busy: list[int] = [-1, -1]
+    names: list[str] = ["%rax", "%rdx"]
+    code: list[str] = []
+    for i in range(2, stop):
+        ins: Inst = rows[i]
+        if ins.dst < 0 or ins.typ != "int" or len(ins.uses) != 2:
+            return []
+        for v in ins.uses:
+            if v < 0:
+                return []
+            if operands[v] == "":
+                operands[v] = fp_invariant(st, f, bi, cond, v, "int")
+                if operands[v] == "":
+                    return []
+        a: int = ins.uses[0]
+        b: int = ins.uses[1]
+        op: str = ""
+        rhs: str = operands[b]
+        if ins.op == "bin.add":
+            op = "addq"
+        elif ins.op == "bin.sub":
+            op = "subq"
+        elif ins.op == "bin.mul":
+            op = "imulq"
+        elif ins.op == "bin.floordiv":
+            shift: int = vec_c_pow2_shift(f, b)
+            if shift < 0:
+                return []
+            op = "sarq"
+            rhs = "$" + str(shift)
+        else:
+            return []
+        pos: int = f.def_pos[ins.dst]
+        reg: int = -1
+        for k in range(2):
+            if busy[k] == a and f.last_use[a] == pos:
+                reg = k
+            elif busy[k] < 0 and reg < 0:
+                reg = k
+        if reg < 0:
+            return []
+        dst: str = names[reg]
+        if operands[a] != dst:
+            code.append("\tmovq " + operands[a] + ", " + dst)
+        code.append("\t" + op + " " + rhs + ", " + dst)
+        for r in range(2):
+            if busy[r] >= 0 and f.last_use[busy[r]] <= pos:
+                busy[r] = -1
+        busy[reg] = ins.dst
+        operands[ins.dst] = dst
+    cv: Inst = rows[stop]
+    if len(cv.uses) != 1 or cv.uses[0] < 0 or operands[cv.uses[0]] == "":
+        return []
+    code.append("\txorpd %xmm1, %xmm1")
+    code.append("\tcvtsi2sdq " + operands[cv.uses[0]] + ", %xmm1")
+    return code
+
+
+def fp_pair(x: Inst, op: str, a: int, b: int) -> int:
+    if x.op == op and x.typ == "float" and len(x.uses) == 2 and x.uses[0] == a and x.uses[1] == b:
+        return 1
+    return 0
+
+
+def try_ordered_reduction(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    rows: list[Inst] = b.insts
+    n: int = len(rows)
+    if n < 14 or n > 40 or rows[n-8].op != "index.get" or rows[n-1].op != "jump":
+        return 0
+    if rows[0].op != "load.slot" or rows[0].typ != "float" or rows[1].op != "load.slot":
+        return 0
+    acc: int = rows[0].sidx
+    j: int = rows[1].sidx
+    if j < 0 or j >= f.n_named or acc < 0 or acc >= f.n_named or f.slot_ty[acc] != "float" or f.slot_ty[j] != "int":
+        return 0
+    if rows[1].typ != "int" or vec_c_func_gate_ok(m, f) == 0:
+        return 0
+    cond: int = rows[n-1].tgt
+    if cond < 0 or cond >= len(f.blocks) or cond == bi:
+        return 0
+    head: list[Inst] = f.blocks[cond].insts
+    if len(head) != 3 or head[0].op != "load.slot" or head[0].sidx != j or head[0].typ != "int":
+        return 0
+    if head[1].op != "cmp.lt" or len(head[1].uses) != 2 or head[1].uses[0] != head[0].dst:
+        return 0
+    if head[2].op != "branch" or len(head[2].uses) != 1 or head[2].uses[0] != head[1].dst or head[2].tgt != bi:
+        return 0
+    if head[2].tgt2 == bi or rows[1].dst < 0:
+        return 0
+    if vec_func_slot_addressed(f, acc) != 0 or vec_func_slot_addressed(f, j) != 0:
+        return 0
+    limit: str = fp_invariant(st, f, bi, cond, head[1].uses[1], "int")
+    cursor: str = slot_mop(f, j)
+    sum_op: str = slot_mop(f, acc)
+    if limit == "" or cursor == limit or vec_scratch_unsafe(cursor) == 1 or vec_scratch_unsafe(sum_op) == 1:
+        return 0
+    if f.pin_entry[j] != "" or f.pin_entry[acc] != "":
+        return 0
+    for tmp in rows:
+        if tmp.dst >= 0 and (f.def_count[tmp.dst] != 1 or f.cross_block[tmp.dst] != 0):
+            return 0
+    # The only stores must be the accumulator and the unit increment.
+    for k in [n-9, n-4]:
+        if rows[k].op != "load.slot" or rows[k].sidx != j:
+            return 0
+    step: Inst = rows[n-3]
+    if step.op != "bin.add" or step.typ != "int" or len(step.uses) != 2 or step.uses[0] != rows[n-4].dst:
+        return 0
+    if step.uses[1] < 0 or f.cdef_val[step.uses[1]] != 1:
+        return 0
+    for store in [n-5, n-2]:
+        if rows[store].op != "store.slot" or len(rows[store].uses) != 1 or rows[store].uses[0] != rows[store-1].dst:
+            return 0
+    if rows[n-5].sidx != acc or rows[n-2].sidx != j:
+        return 0
+    load: Inst = rows[n-8]
+    if load.typ != "float" or len(load.uses) != 2 or load.uses[1] != rows[n-9].dst:
+        return 0
+    src: str = fp_invariant(st, f, bi, cond, load.uses[0], "list[float]")
+    if src == "" or fp_pair(rows[n-6], "bin.add", rows[0].dst, rows[n-7].dst) == 0:
+        return 0
+    w: int = n - 10
+    if fp_pair(rows[n-7], "bin.mul", rows[w].dst, load.dst) == 0:
+        return 0
+    if rows[w].op == "mov" and rows[w].typ == "float" and len(rows[w].uses) == 1 and rows[w].uses[0] == rows[w-1].dst:
+        w -= 1
+    div: Inst = rows[w]
+    if len(div.uses) != 2 or fp_pair(div, "bin.div", div.uses[0], rows[w-1].dst) == 0:
+        return 0
+    numerator: str = fp_invariant(st, f, bi, cond, div.uses[0], "float")
+    if numerator == "" or numerator == sum_op or rows[w-1].op != "convert" or rows[w-1].typ != "float":
+        return 0
+    code: list[str] = fp_weight(st, f, bi, cond, w-1)
+    if len(code) == 0:
+        return 0
+    slow: str = fresh_label(st, "fp_fallback")
+    loop: str = fresh_label(st, "fp_reduce")
+    emit2(st, "movq", cursor, "%rsi")
+    emit2(st, "movq", limit, "%rcx")
+    emit2(st, "testq", "%rsi", "%rsi")
+    emit1(st, "js", slow)
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jge", slow)
+    emit2(st, "movq", src, "%rdi")
+    emit2(st, "testq", "%rdi", "%rdi")
+    emit1(st, "jz", slow)
+    emit2(st, "cmpq", "%rcx", "(%rdi)")
+    emit1(st, "jl", slow)
+    emit2(st, "movq", "16(%rdi)", "%rdi")
+    move_fp(st, "%xmm0", sum_op)
+    emit(st, loop + ":")
+    for line in code:
+        emit(st, line)
+    move_fp(st, "%xmm2", numerator)
+    emit2(st, "divsd", "%xmm1", "%xmm2")
+    emit2(st, "mulsd", "(%rdi,%rsi,8)", "%xmm2")
+    emit2(st, "addsd", "%xmm2", "%xmm0")
+    emit1(st, "incq", "%rsi")
+    emit2(st, "cmpq", "%rcx", "%rsi")
+    emit1(st, "jl", loop)
+    move_fp(st, sum_op, "%xmm0")
+    emit2(st, "movq", "%rsi", cursor)
+    emit1(st, "jmp", block_label(f.idx, cond))
+    emit(st, slow + ":")
+    return 1
