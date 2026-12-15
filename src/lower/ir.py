@@ -850,3 +850,149 @@ def tuple_elem_tys(t: str) -> list[str]:
     if t == "tuple" or len(t) == 7:
         return []
     return ty_split_top(t[6:len(t) - 1])
+
+
+# Binding is independent of the slot payload (zero, False and None are values).
+# Mark only source reads; retains, overwrites and exit cleanup use e_load_slot.
+def local_read(m: IrMod, f: IrFn, s: int, ty: str) -> int:
+    v: int = e_load_slot(m, f, s, ty)
+    if not fn_term(f):
+        rs: list[Rec] = f.blocks[f.cur].insts
+        r: Rec = rs[len(rs) - 1]
+        r.local_read = s
+        r.local_zc = f.zc_depth
+    return v
+
+
+def local_clear(m: IrMod, f: IrFn, s: int, zero: int) -> None:
+    e_store_slot(m, f, s, zero)
+    if not fn_term(f):
+        rs: list[Rec] = f.blocks[f.cur].insts
+        rs[len(rs) - 1].local_clear = 1
+
+
+# Forward may-unbound analysis. A successful store kills the fact; del generates
+# it. Union at joins, including loop backedges. Handlers inherit the state
+# at try entry, not assignments that might be bypassed. Any deleted slot may
+# additionally be absent at a landing pad (including legacy setjmp exits).
+def local_checks(f: IrFn, entry: list[int], flags: list[int]) -> int:
+    incoming: list[list[int]] = []
+    edges: list[list[int]] = []
+    deleted: list[int] = borrow_zero_list(len(entry))
+    landings: list[int] = []
+    for b in f.blocks:
+        state: list[int] = borrow_zero_list(len(entry))
+        succ: list[int] = []
+        if len(b.insts) > 0:
+            last: Rec = b.insts[len(b.insts) - 1]
+            if last.op == "branch" or last.op == "jump":
+                succ = borrow_bb_targets(last)
+            if b.local_land >= 0:
+                succ.append(b.local_land)
+                landings.append(b.local_land)
+            if last.op == "branch" and len(b.insts) >= 2 and b.insts[len(b.insts) - 2].op == "setjmp":
+                landings.append(succ[0])
+        incoming.append(state)
+        edges.append(succ)
+        for r in b.insts:
+            if r.op == "store.slot":
+                r.local_store = lower_store_slot_idx(r)
+                if r.local_clear == 1:
+                    deleted[r.local_store] = 1
+    incoming[0] = entry[:]
+    for land in landings:
+        incoming[land] = deleted[:]
+    changed: int = 1
+    count: int = 0
+    while changed == 1:
+        changed = 0
+        bi: int = 0
+        while bi < len(f.blocks):
+            live: list[int] = incoming[bi][:]
+            for rec in f.blocks[bi].insts:
+                s: int = rec.local_read
+                if s >= 0 and live[s] == 1:
+                    if rec.local_guard == 0:
+                        rec.local_guard = 1
+                        flags[s] = 1
+                        count += 1
+                if rec.local_store >= 0:
+                    live[rec.local_store] = rec.local_clear
+            for target in edges[bi]:
+                dest: list[int] = incoming[target]
+                j: int = 0
+                while j < len(live):
+                    if live[j] == 1 and dest[j] == 0:
+                        dest[j] = 1
+                        changed = 1
+                    j += 1
+            bi += 1
+    return count
+
+
+def guard_locals(m: IrMod, f: IrFn) -> None:
+    if f.is_coro != 0 or len(f.blocks) == 0:
+        return
+    entry: list[int] = borrow_zero_list(len(f.slot_ty))
+    for b in f.blocks:
+        for r in b.insts:
+            if r.local_read >= 0:
+                entry[r.local_read] = 1
+    for p in f.params:
+        entry[p] = 0
+    flags: list[int] = borrow_zero_list(len(entry))
+    if local_checks(f, entry, flags) == 0:
+        return
+    # Keep split blocks adjacent, inside their original eh.begin/eh.end range.
+    # Branch targets refer to the first piece; pending releases to the last.
+    first: list[int] = []
+    tail: list[int] = []
+    pos: int = 0
+    for block in f.blocks:
+        first.append(pos)
+        for inst in block.insts:
+            pos += 2 * inst.local_guard
+        tail.append(pos)
+        pos += 1
+    i: int = 0
+    while i < len(EARLY_FNS):
+        if EARLY_FNS[i] == f.idx and EARLY_BLOCKS[i] < len(tail):
+            EARLY_BLOCKS[i] = tail[EARLY_BLOCKS[i]]
+        i += 1
+    old: list[BBlk] = f.blocks
+    saved: int = f.cur
+    line: int = m.cur_line
+    f.blocks = []
+    for src in old:
+        fn_switch(f, fn_new_block(f, src.name))
+        if f.cur == 0:
+            i = 0
+            while i < len(flags):
+                if flags[i] == 1:
+                    flags[i] = fn_slot_new(f, IR_BOOL)
+                    e_store_slot(m, f, flags[i], e_const_bool(m, f, 1 - entry[i]))
+                else:
+                    flags[i] = -1
+                i += 1
+        for rec in src.insts:
+            m.cur_line = rec.line
+            if rec.local_guard == 1:
+                s: int = rec.local_read
+                ok: int = e_load_slot(m, f, flags[s], IR_BOOL)
+                fail: int = fn_new_block(f, "local.unbound")
+                cont: int = fn_new_block(f, "local.bound")
+                e_branch(m, f, ok, cont, fail)
+                fn_switch(f, fail)
+                f.zc_depth = rec.local_zc
+                msg: str = "cannot access local variable '" + f.slot_names[s] + "' where it is not associated with a value"
+                mod_raise_type_msg(m, f, "UnboundLocalError", msg)
+                f.zc_depth = 0
+                fn_switch(f, cont)
+            if rec.op == "branch" or rec.op == "jump":
+                rec.text = ir_remap_bb_text(rec.text, first)
+            f.blocks[f.cur].insts.append(rec)
+            slot: int = rec.local_store
+            if slot >= 0 and flags[slot] >= 0:
+                e_store_slot(m, f, flags[slot], e_const_bool(m, f, 1 - rec.local_clear))
+    f.cur = tail[saved]
+    m.cur_line = line

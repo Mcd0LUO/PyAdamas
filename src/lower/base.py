@@ -744,11 +744,18 @@ class Rec:
         self.dst: int = -1
         self.typ: str = ""
         self.line: int = 0
+        # Lowering-only binding facts, consumed before IR packet serialization.
+        self.local_read: int = -1
+        self.local_store: int = -1
+        self.local_clear: int = 0
+        self.local_guard: int = 0
+        self.local_zc: int = 0
 
 class BBlk:
     def __init__(self, name: str) -> None:
         self.name: str = name
         self.insts: list[Rec] = []
+        self.local_land: int = -1  # implicit edge from try entry to zero-cost handler
 
 class IrFn:
     def __init__(self, idx: int, label: str, ret: str) -> None:

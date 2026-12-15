@@ -241,6 +241,17 @@ def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
                 written_names(og2, out, mode)
+        elif k == "BIN" and st.head == "Delete" and mode != 2:
+            for target in st.kids:
+                written_names_add(target, out)
+        elif k == "TRY":
+            for group in st.groups:
+                if group.label[0:7] == "except " and mode != 2:
+                    name: str = strip_sp_l(group.label[7:len(group.label) - 1])
+                    if name != "":
+                        hoist_add_name(name, out)
+                written_names(group.kids, out, mode)
+            written_names(st.elsebody, out, mode)
         elif k == "WITH":
             # R50：with ... as x 写 x（同 hoist 顺序：as 名 → body）。
             if mode != 2:

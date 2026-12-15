@@ -123,7 +123,7 @@ def exc_shadow_clear(m: IrMod, f: IrFn, s: int) -> None:
     f.slot_unknown[s] = 1
     z: int = e_const_int(m, f, 0)
     old: int = e_load_slot(m, f, s, f.slot_ty[s])
-    e_store_slot(m, f, s, z)
+    local_clear(m, f, s, z)
     rc_dec_unknown(m, f, old)
 
 
@@ -272,12 +272,22 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         saved_t: str = ""
         has_saved: int = 0
         hide_slot: int = -1
+        keep_local: int = 0
         if shadow >= 0:
             # R80：绑定名与已有局部同名（先绑定再 except E as e）。stage0 用作用域
             # 映射（comp_slots_）把绑定名指向新槽，处理体结束弹层后外层映射恢复。
             # 自举侧按 slot_names 线性解析，故在处理体发射窗口内把旧槽临时改名，
             # 处理体结束再改回：绑定期间的读写都落到新槽，恢复后同 stage0 的弹出。
             prev_slot: int = fn_slot_find(f, hnames[hi])
+            # except E as x replaces x, and leaves it unbound on every exit.
+            # The shadow owns the exception; discard the prior local once on
+            # entry, without treating a previously absent value as a read.
+            if f.idx != 0 and f.is_coro == 0 and idx_in_list(hnames[hi], f.cell_names) < 0:
+                if prev_slot >= 0:
+                    clear_target_name(m, f, hnames[hi], 0)
+                elif idx_in_list(hnames[hi], env.declared_globals) < 0:
+                    # Reuse the cleared shadow for reads after the handler.
+                    keep_local = 1
             if prev_slot >= 0:
                 hide_slot = prev_slot
                 f.slot_names[prev_slot] = hnames[hi] + "$shadowed"
@@ -313,13 +323,16 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         if shadow >= 0:
             f.zc_depth = depth
             clean_pop(f)   # handler guard
-            if has_saved == 1:
+            if keep_local == 1:
+                env.set(hnames[hi], bty0)
+            elif has_saved == 1:
                 env.set(hnames[hi], saved_t)
             else:
                 vi2: int = env.find(hnames[hi])
                 if vi2 >= 0:
                     env.drop_at(vi2)
-            f.slot_names[shadow] = ""
+            if keep_local == 0:
+                f.slot_names[shadow] = ""
             if hide_slot >= 0:
                 f.slot_names[hide_slot] = hnames[hi]
             if not fn_term(f):
@@ -432,6 +445,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
     mark: int = e_call_rt(m, f, "pa_rc_mark", IR_INT, [])
     mark_slot: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, mark_slot, mark)
+    try_entry: int = f.cur
     e_jump(m, f, body_b)
     fn_switch(f, body_b)
     fn_emit(m, f, "eh.begin", "eh.begin")
@@ -447,6 +461,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
     clean_pop(f)
     body_end: int = fn_new_block(f, "try.body.end")
     land: int = fn_new_block(f, "try.land")
+    f.blocks[try_entry].local_land = land
     end: int = fn_new_block(f, "try.end")
     if not fn_term(f):
         e_jump(m, f, body_end)

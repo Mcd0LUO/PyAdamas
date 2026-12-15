@@ -332,15 +332,23 @@ def for_target_infer_globals(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     unsup("non-name for target")
 
 def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
+    clear_target_name(m, f, nm, 1)
+
+
+def clear_target_name(m: IrMod, f: IrFn, nm: str, checked: int) -> None:
     # stage0 delete_target(Name) 的 clear_slot：先 load 旧值 → store 0，再按
     # 所有权判据释放旧值（R75 外部审计批次：unknown 槽按 owned 判、堆槽按
     # slot_unknown 走注册表 dec；借用槽（borrow_slots）不释放）。
     s: int = fn_slot_find(f, nm)
     if s >= 0:
         ty: str = f.slot_ty[s]
-        old: int = e_load_slot(m, f, s, ty)
+        old: int = 0
+        if checked == 1:
+            old = local_read(m, f, s, ty)
+        else:
+            old = e_load_slot(m, f, s, ty)
         z0: int = e_const_int(m, f, 0)
-        e_store_slot(m, f, s, z0)
+        local_clear(m, f, s, z0)
         # R75：BoolOp 借用槽（stage0 st_->borrow_slots）不持有引用，不释放。
         bs: int = 0
         k: int = 0

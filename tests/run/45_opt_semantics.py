@@ -5,7 +5,12 @@ def maybe(x: int) -> int:
     return z
 
 
-print(maybe(0), maybe(1))
+# A type annotation alone does not initialize the local.
+try:
+    print(maybe(0))
+except UnboundLocalError:
+    print("unbound")
+print(maybe(1))
 
 
 def nested(n: int) -> int:
@@ -33,6 +38,7 @@ def commas(xs: list[int]) -> int:
 print(commas([1, -2, 20, 3]))
 
 # --- expect ---
-# 0 1
+# unbound
+# 1
 # 30
 # 4

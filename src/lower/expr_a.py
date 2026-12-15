@@ -662,8 +662,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if va_hit == 1 and st_ld[0:5] == "list[":
                     # R69 qdebt：*args 的 load.slot 表达式类型是 tuple[T, ...]（stage0
                     # load_slot(slot, expr_type)；槽存储类型仍是 list[T]）。
-                    return e_load_slot(m, f, s, "tuple[" + st_ld[5:len(st_ld) - 1] + ", ...]")
-                return e_load_slot(m, f, s, st_ld)
+                    return local_read(m, f, s, "tuple[" + st_ld[5:len(st_ld) - 1] + ", ...]")
+                return local_read(m, f, s, st_ld)
             # R60 cov-class：类体命名空间里前面几行定义的类属性。
             cai2: int = cb_attr_find(m, nm)
             if cai2 >= 0:

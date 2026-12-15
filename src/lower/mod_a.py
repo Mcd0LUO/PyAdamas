@@ -134,6 +134,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     # 过的临时值仍需要入口水位 mark。
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         insert_fn_mark(f, entry_line)
+    guard_locals(m, f)
     if len(state) > 0:
         lower_end_packet(m, state)
 

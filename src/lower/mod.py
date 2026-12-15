@@ -869,6 +869,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         r0.typ = IR_INT
         r0.line = n.line
         f.blocks[0].insts.insert(0, r0)
+    guard_locals(m, f)
     leave_local_imports(saved_imports)
 
 
