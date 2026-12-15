@@ -774,7 +774,7 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 1
     if f.is_gen != 0 or f.is_gen_wrapper != 0:
         return 0
-    if m.tags_on == 1 or asm_type_tags() == 1:
+    if m.tags_on == 1 or m.types.tagged == 1:
         return 0
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):

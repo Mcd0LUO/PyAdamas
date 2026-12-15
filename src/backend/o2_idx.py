@@ -129,7 +129,7 @@ def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/index.cpp gen_index_store（opt_>=1；tag 域关闭）：
     #   边界/负下标归一化 → kind 快路径（kind0 只写值；kind1/2 维护位图并释放
     #   旧值；其余交 pa_list_set）。逐路径与 stage0 同序发射，标签顺序也必须同。
-    hk: int = idx_store_val_kind(f.vtypes[ins.uses[2]])
+    hk: int = idx_store_val_kind(f.types, f.vtypes[ins.uses[2]])
     fast: str = fresh_label(st, "idxsf")
     neg: str = fresh_label(st, "idxsneg")
     done: str = fresh_label(st, "idxsdone")

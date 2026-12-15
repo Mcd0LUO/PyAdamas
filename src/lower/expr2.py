@@ -613,36 +613,6 @@
     return 0
 
 
-def ty_func_parts2(ty: str) -> list[str]:
-    # R57 R-COV：func(int, str) -> R 文本拆成 [形参..., 返回]；非函数值返回空表。
-    # R59 T-COV cov-unk：形参本身可能是函数值类型（如嵌套 def 推断出的
-    # func(func(int) -> int) -> int），闭合括号必须按括号深度配对，不能取文本里
-    # 第一个右括号；本层返回分隔符必须是紧跟闭合括号的 " -> "。
-    if ty[0:5] != "func(":
-        return []
-    depth: int = 0
-    close: int = -1
-    i: int = 4
-    while i < len(ty):
-        c: str = ty[i]
-        if c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-            if depth == 0:
-                close = i
-                break
-        i += 1
-    if close < 0 or ty[close + 1:close + 5] != " -> ":
-        return []
-    inner: str = ty[5:close]
-    out: list[str] = []
-    if inner != "":
-        out = ty_split_top(inner)
-    out.append(ty[close + 5:])
-    return out
-
-
 def container_elem_ty_unk(ty: str) -> str:
     # R59 T-COV cov-unk：list 下标/迭代专用的元素类型查询。元素是 typecheck
     # 的洞（list[unknown]：裸 list 注解或混合字面量）时返回 unknown —— stage0

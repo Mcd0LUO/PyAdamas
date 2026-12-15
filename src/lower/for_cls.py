@@ -262,15 +262,6 @@ def gen_for_any_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node) -> None:
     gen_for_seq_iter(m, f, env, n, tg, xs, "list[unknown]", 0, "unknown")
 
 
-def generator_elem_ty(t: str) -> str:
-    # generator[Y] → Y；非生成器返回空串。
-    if t == "generator":
-        return "unknown"
-    if t[0:10] == "generator[" and t[len(t) - 1] == "]":
-        return t[10:len(t) - 1]
-    return ""
-
-
 def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
                 seq_ty: str) -> None:
     # stage0 Lowerer::lower_for_gen 的逐句复刻（生成器流式迭代，pa_gen_next_opt）。

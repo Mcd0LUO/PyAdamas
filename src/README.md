@@ -9,6 +9,8 @@
 
 降级后要跨阶段保留的数据归 `IrMod.facts`；类布局、符号及函数帧事实的归属和生成时机见 [R106](../docs/arch/210-r106-lowering-facts.md)。
 
+后端函数共享所属模块的 `TargetTypes`。修改堆对象、标签或参数规则前，先区分公共类型形状、槽位、字段及生成器的判据，见 [R107](../docs/arch/211-r107-target-types.md)。
+
 
 - `python3 tools/selfhost_manifest.py --list`：查看逻辑组。
 - `python3 tools/selfhost_manifest.py --group lower`：查看真实相对路径。

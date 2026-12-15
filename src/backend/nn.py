@@ -269,7 +269,7 @@ def gen_vcall_static(st: EmitState, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", s3, ARG_REGS[reg])
         k += 1
     emit1(st, "xorl", "%r10d, %r10d")
-    if asm_type_tags() == 1:
+    if f.types.tagged == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
     if ASM_OPT2[0] == 0:

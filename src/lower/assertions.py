@@ -137,15 +137,6 @@ def infer_assert_narrow_glob(m: IrMod, cond: Node, env: Env) -> None:
 # ── R63 B02：typing 模块成员的合成接口表（stage0 的 typing.py 纯 Python 模块
 # 接口提取口径；只登记 corpus 实际用到的名字，其余仍 fail-closed）──
 TYPING_SEEDED: list[int] = []
-TYPING_ALIASES: list[str] = [
-    "Any", "Dict", "Iterable", "List", "Optional", "Tuple", "Union",
-    "Callable", "Set", "FrozenSet", "Iterator", "Sequence", "Mapping",
-    "Generator", "Deque", "Type", "Text", "Pattern", "Match", "IO",
-    "TextIO", "BinaryIO", "MutableSequence", "MutableMapping", "Collection",
-    "Container", "Reversible", "AsyncGenerator", "AsyncIterable",
-    "AsyncIterator", "Awaitable", "Coroutine", "Counter", "DefaultDict",
-    "OrderedDict", "ChainMap", "KeysView", "ItemsView", "ValuesView",
-]
 
 def typing_seed() -> None:
     # stage0 对 typing.py 的模块接口：注解别名（`List = _SpecialForm()`）是
@@ -166,15 +157,6 @@ def typing_seed() -> None:
     pymod_add_const("typing", "TYPE_CHECKING", "bool")
     pymod_from_add("TYPE_CHECKING", "typing", "TYPE_CHECKING", 2, "bool")
 
-
-def typing_alias_heap(t: str) -> int:
-    # typing 注解别名的类型文本（stage0 全局槽类型 = 别名本身；堆值口径）。
-    i: int = 0
-    while i < len(TYPING_ALIASES):
-        if TYPING_ALIASES[i] == t:
-            return 1
-        i += 1
-    return 0
 
 def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 lower_assert：expr(test) → truth_bool → branch(ok, fail)；fail 块
@@ -202,50 +184,6 @@ def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     e_call_rt_void(m, f, "pa_raise", [cls, mv])
     end_unreachable(f)
     fn_switch(f, ok)
-
-# ── R69 B02：联合类型（stage0 TyKind::Unknown + 成员表）签名面/值域助手 ──────
-# stage0 表示法：kind == Unknown、sub = 成员表；type_name 文本 "A | B"（空格
-# 口径），运行期机器字 = unknown 的 8 字节值，RC/分派与 unknown 同口径。
-# 本段放在 lower_assert.py（lower_ir.py 行限已满；函数运行时解析，拼接顺序无碍）。
-
-
-def ty_union_split(t: str) -> list[str]:
-    # R69 B02：顶层 " | " 切分（尊重 [] () {} 嵌套，与 ann_split_bar 同口径）。
-    out: list[str] = []
-    if t.find(" | ") < 0:
-        out.append(t)
-        return out
-    first: int = 0
-    depth: int = 0
-    i: int = 0
-    n: int = len(t)
-    while i < n:
-        c: str = t[i]
-        if c == "[" or c == "(" or c == "{":
-            depth += 1
-        elif c == "]" or c == ")" or c == "}":
-            depth -= 1
-        if c == " " and depth == 0 and i + 2 < n and t[i + 1] == "|" and t[i + 2] == " ":
-            out.append(t[first:i])
-            i += 3
-            first = i
-            continue
-        i += 1
-    out.append(t[first:])
-    return out
-
-
-def ty_union_domain(t: str) -> int:
-    # 是否落在 unknown 值域（显式联合 = stage0 Unknown+成员表；"X | None" 是
-    # Optional，有独立分派，不算）。
-    if t == "unknown":
-        return 1
-    if t.find(" | ") < 0 or t.find(" | None") >= 0:
-        return 0
-    if len(ty_union_split(t)) > 1:
-        return 1
-    return 0
-
 
 def ann_optional_of(t: str) -> str:
     # stage0 mk_optional 的文本形态（已是 Optional/None 则保持）。

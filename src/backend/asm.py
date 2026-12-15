@@ -202,7 +202,7 @@ def make_list_kind(f: Func, ins: Inst) -> int:
     if len(ins.uses) == 0:
         return 3
     vt0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
-    if ty_class(vt0) != 1:
+    if ty_class(f.types, vt0) != 1:
         return 2
     i: int = 1
     while i < len(ins.uses):

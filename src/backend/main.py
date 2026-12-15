@@ -16,12 +16,6 @@ def main() -> int:
     m.defnames = src.names
     m.deflines = src.lines
     build_class_meta(m, src)
-    while len(CLASS_TYPE_NAMES) > 0:
-        CLASS_TYPE_NAMES.pop()
-    i: int = 0
-    while i < len(m.cls_names):
-        CLASS_TYPE_NAMES.append(m.cls_names[i])
-        i += 1
     if len(m.funcs) == 0:
         fail("no functions in IR")
     mark_env_funcs(m)

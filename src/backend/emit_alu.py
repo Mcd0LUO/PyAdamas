@@ -286,7 +286,7 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
         # R51 P3：None 在 unknown 域仍是裸 0。R73（type_tags 构建）：stage0
         # ops.cpp ConstNone 给专 tag NONE(6)（repr/isinstance 才能区分）；
         # 契约档（TYPE_TAGS=0）沿用 INT(1)（与 0 不可分）。
-        if ASM_TYPE_TAGS[0] == 1:
+        if f.types.tagged == 1:
             emit_tag_imm(st, f, ins.dst, 6)
         else:
             emit_tag_imm(st, f, ins.dst, 1)
@@ -296,7 +296,7 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     # R73：bool 常量（True/False 降级成 const.int ty=bool）在 type_tags 构建
     # 发 BOOL(7) tag（stage0 gen_const_int 的 ct->kind==Bool 判据）。
     t: int = 1
-    if ASM_TYPE_TAGS[0] == 1 and ins.dst >= 0 and ins.dst < len(f.vtypes):
+    if f.types.tagged == 1 and ins.dst >= 0 and ins.dst < len(f.vtypes):
         if f.vtypes[ins.dst] == "bool":
             t = 7
     emit_tag_imm(st, f, ins.dst, t)
@@ -701,9 +701,9 @@ def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
     move_to(st, d, "%rax")
 
 def bin_mnem(bop: int) -> str:
-    if bop == 1:
+    if bop == BIN_SUB:
         return "subq"
-    if bop == 2:
+    if bop == BIN_MUL:
         return "imulq"
     if bop == BIN_BITAND:
         return "andq"
@@ -854,7 +854,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         return
     if ins.typ == "str" or ins.typ == "bytes":
         # backend/ops.cpp gen_bin：字符串只有 +（拼接），走 pa_str_concat。
-        if bop != 0:
+        if bop != BIN_ADD:
             fail("unsupported string operator: " + ins.text)
         emit2(st, "movq", sa, ARG_REGS[0])
         emit2(st, "movq", sb, ARG_REGS[1])
@@ -990,6 +990,15 @@ def cmp_strconst_operand(f: Func, ins: Inst) -> list[int]:
     r.append(n)
     return r
 
+def emit_str_order(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+    emit1(st, "call", "pa_str_cmp")
+    emit2(st, "cmpq", "$0", "%rax")
+    emit1(st, CMP_SETCC[ins.ival], "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+
+
 def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
     # str/bytes 的 Eq/Ne：同对象指针快路径 + 单字节内容快路径 + pa_str_eq 慢路；
     # 一侧是 <=8 字节字面量时走 CMP_STRCONST 立即数特化。顺序比较走 pa_str_cmp。
@@ -1076,19 +1085,7 @@ def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
         emit(st, done + ":")
         emit2(st, "movq", "%rax", d)
         return
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
-    emit1(st, "call", "pa_str_cmp")
-    emit2(st, "cmpq", "$0", "%rax")
-    if ins.ival == 0:
-        emit1(st, "setl", "%al")
-    elif ins.ival == 1:
-        emit1(st, "setle", "%al")
-    elif ins.ival == 2:
-        emit1(st, "setg", "%al")
-    else:
-        emit1(st, "setge", "%al")
-    emit2(st, "movzbq", "%al", "%rax")
+    emit_str_order(st, f, ins)
     emit2(st, "movq", "%rax", d)
 
 def can_fuse_branch_f(f: Func, ins: Inst) -> int:
@@ -1160,19 +1157,7 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
 def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # 顺序比较兜底（can_fuse_branch 不放行，正常到不了）：pa_str_cmp + setcc。
     comment(st, ins.text + " -> " + br.text + " (str order)")
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
-    emit1(st, "call", "pa_str_cmp")
-    emit2(st, "cmpq", "$0", "%rax")
-    if ins.ival == 0:
-        emit1(st, "setl", "%al")
-    elif ins.ival == 1:
-        emit1(st, "setle", "%al")
-    elif ins.ival == 2:
-        emit1(st, "setg", "%al")
-    else:
-        emit1(st, "setge", "%al")
-    emit2(st, "movzbq", "%al", "%rax")
+    emit_str_order(st, f, ins)
     emit2(st, "testq", "%rax", "%rax")
     emit1(st, "jne", block_label(f.idx, br.tgt))
     emit1(st, "jmp", block_label(f.idx, br.tgt2))

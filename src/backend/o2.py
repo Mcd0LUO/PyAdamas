@@ -102,7 +102,7 @@ def slots_needing_zero(f: Func) -> list[int]:
         b += 1
     s = 0
     while s < nsl:
-        if ty_is_heap(f.slot_ty[s]) == 1:
+        if ty_is_heap(f.types, f.slot_ty[s]) == 1:
             need[s] = 1
         s += 1
     return need
@@ -142,13 +142,20 @@ def m4_is_binop(op: str) -> int:
     return 0
 
 
-def m4_flow_binop(op: str) -> int:
-    # can_fuse_bin_cmp_branch / can_fuse_global 放行的 BinKind 子集（pow 除外）。
+# Operations whose result can replace an input GPR. Division-like ops
+# have separate constraints for forwarding, scratch registers and floats.
+def m4_gpr_binop(op: str) -> int:
     if op == "bin.add" or op == "bin.sub" or op == "bin.mul":
         return 1
     if op == "bin.and" or op == "bin.or" or op == "bin.xor":
         return 1
     if op == "bin.shl" or op == "bin.shr":
+        return 1
+    return 0
+
+
+def m4_flow_binop(op: str) -> int:
+    if m4_gpr_binop(op) == 1:
         return 1
     if op == "bin.div" or op == "bin.mod" or op == "bin.floordiv":
         return 1
@@ -532,7 +539,7 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
             ct: str = m4_ty_of(f, ins.uses[2])
             if ct == "" or ct == "unknown":
                 return 0
-            if ty_is_heap(ct) == 1:
+            if ty_is_heap(f.types, ct) == 1:
                 return 0
         return 1
     if op == "field.get" or op == "field.set":
@@ -545,11 +552,7 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
     if m4_is_binop(op) == 1:
         if ins.typ == "str":
             return 0
-        if op == "bin.add" or op == "bin.sub" or op == "bin.mul":
-            return 1
-        if op == "bin.and" or op == "bin.or" or op == "bin.xor":
-            return 1
-        if op == "bin.shl" or op == "bin.shr":
+        if m4_gpr_binop(op) == 1:
             return 1
         if op == "bin.div":
             if ins.typ == "float":
@@ -760,14 +763,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
             k += 1
         f.saved_regs = regs
         # 帧布局随 n_saved 重算（stage0 Frame::layout 同口径）。
-        total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + f.rec_words
-        fixed: int = 8 * nxt + f.out_bytes
-        p: int = 8 * total
-        while ((fixed + p) & 15) != 8:
-            p += 8
-        f.locals = p
-        f.pad = f.out_bytes + p
-        f.bytes = 8 * nxt + f.pad
+        layout_stack_frame(f)
 
 def m4_fp_temp_op_ok(f: Func, ins: Inst) -> int:
     # stage0 backend/ops_cmp.cpp fp_temp_op_ok（xmm3-7 池安全性白名单）。
@@ -775,22 +771,11 @@ def m4_fp_temp_op_ok(f: Func, ins: Inst) -> int:
     if m4_is_binop(op) == 1:
         if ins.typ == "str":
             return 0
-        fp: int = 0
-        if ins.typ == "float":
-            fp = 1
-        if op == "bin.add" or op == "bin.sub" or op == "bin.mul":
-            return 1
-        if op == "bin.and" or op == "bin.or" or op == "bin.xor":
-            return 1
-        if op == "bin.shl" or op == "bin.shr":
-            return 1
+        if op == "bin.mod" or op == "bin.floordiv":
+            return 0 if ins.typ == "float" else 1
         if op == "bin.div":
             return 1
-        if op == "bin.mod" or op == "bin.floordiv":
-            if fp == 1:
-                return 0
-            return 1
-        return 0
+        return m4_gpr_binop(op)
     if len(op) > 3 and op[0:3] == "un.":
         return 1
     if m4_is_cmp_op(op) == 1 or op == "convert":
@@ -799,25 +784,13 @@ def m4_fp_temp_op_ok(f: Func, ins: Inst) -> int:
 
 
 def m4_gpr_inplace_ok(ins: Inst) -> int:
-    if m4_is_binop(ins.op) == 0:
-        return 0
-    if ins.op == "bin.add" or ins.op == "bin.sub" or ins.op == "bin.mul":
-        return 1
-    if ins.op == "bin.and" or ins.op == "bin.or" or ins.op == "bin.xor":
-        return 1
-    if ins.op == "bin.shl" or ins.op == "bin.shr":
-        return 1
-    return 0
+    return m4_gpr_binop(ins.op)
 
 
 def m4_fp_inplace_ok(ins: Inst) -> int:
     if ins.typ != "float":
         return 0
-    if ins.op == "bin.add" or ins.op == "bin.sub" or ins.op == "bin.mul":
-        return 1
-    if ins.op == "bin.div":
-        return 1
-    return 0
+    return m4_simple_fp_binop(ins.op)
 
 
 def m4_alloc_ranges(f: Func, vreg_reg: list[str], def_pos: list[int],

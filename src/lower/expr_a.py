@@ -519,15 +519,6 @@ def ty_ptr_ty(elem: str) -> str:
 def ty_ptr_opt_ty(elem: str) -> str:
     return ty_ptr_ty(elem) + " | None"
 
-def ty_elem_size(t: str) -> int:
-    if t == "bool" or t == "i8" or t == "u8":
-        return 1
-    if t == "i16" or t == "u16":
-        return 2
-    if t == "i32" or t == "u32" or t == "f32" or t == "float32":
-        return 4
-    return 8
-
 def ptr_none_guard(m: IrMod, f: IrFn, base: int) -> int:
     # stage0 guard_not_none：Optional 指针解引用前判空，NULL 发 AttributeError。
     ok: int = fn_new_block(f, "nn.ok")

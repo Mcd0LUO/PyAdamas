@@ -67,13 +67,38 @@ def mod_entry_ret_ty() -> str:
     return "None"
 
 
-# R34 classself：本模块的类名（class 行解析后填入；项类型=类实例，堆类型）。
-CLASS_TYPE_NAMES: list[str] = []
+# Stable native names (the historical public declaration). Never append
+# program types here: those belong to a single TargetTypes instance.
+CLASS_TYPE_NAMES: list[str] = NAT_IR_TYS
+
+
+class TargetTypes:
+    def __init__(self) -> None:
+        self.tagged: int = 0
+        self.local: list[str] = []
+        self.imported: list[str] = []
+        self.aliases: list[str] = []
+        self.structs: list[str] = []
+
+
+def target_has_class(types: TargetTypes, name: str) -> int:
+    if name in types.local or name in types.imported:
+        return 1
+    return 0
+
+
+def target_bind_facts(types: TargetTypes, facts: LoweringFacts) -> None:
+    types.tagged = facts.type_tags
+    types.aliases = facts.aliases
+    types.imported = facts.imported_classes
+    types.structs = facts.structs
+
 # x86-64 SysV 的 callee-saved 提升池（common/target_abi.h 的 kCalleePool）。
 SLOT_REGS: list[str] = ["%rbx", "%r12", "%r13", "%r14", "%r15", "%rbp"]
 MAX_SLOT_REGS: int = 6
 # SysV 整型实参寄存器（common/target_abi.h 的 kSysVArgInt）。
 ARG_REGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
+SYSV_FP_ARGS: int = 8
 BIG: int = 1 << 60
 # R60 T-SPEED：32 位字位图的字掩码（活跃性位图 OR/AND/NOT 用，避免 1<<63 溢出）。
 FULL32: int = 0xFFFFFFFF
@@ -145,7 +170,8 @@ class Param:
 
 class Func:
     def __init__(self, idx: int, irname: str, ret: str, params: list[Param],
-                 slot_ty: list[str], blocks: list[Block]) -> None:
+                 slot_ty: list[str], blocks: list[Block], types: TargetTypes) -> None:
+        self.types: TargetTypes = types
         self.idx: int = idx
         self.irname: str = irname
         self.ret: str = ret
@@ -250,7 +276,8 @@ class Func:
 
 class Module:
     def __init__(self, globals_: list[str], strings: list[str], pubs: list[int],
-                 funcs: list[Func]) -> None:
+                 funcs: list[Func], types: TargetTypes) -> None:
+        self.types: TargetTypes = types
         self.globals: list[str] = globals_
         self.strings: list[str] = strings
         self.span_weights: list[int] = []
@@ -293,7 +320,7 @@ class Module:
         # R34 classself：类表（IR dump 的 class 行）+ 由源代码补齐的字段/方法名
         # 以及派生元数据（named slots/fields/own_slots/稳定类 id）。
         self.layouts: list[ClassLayout] = []
-        self.cls_names: list[str] = []
+        self.cls_names: list[str] = types.local
         self.cls_nfields: list[int] = []
         self.cls_dict_off: list[int] = []
         self.cls_vtables: list[list[int]] = []
@@ -325,9 +352,6 @@ class Module:
         # R51 P3 shadow tag 门控（stage0 backend/codegen.cpp：模块含
         # AnyArith/AnyCmp/AnyNeg/AnyBigBinary/AnyInvert 即开）。-1 = 未分析。
         self.tags_on: int = -1
-        # R59 m4-parity：P2（type_tags）构建标志（stage0 prog.type_tags；lang_gaps
-        # 强制打开）。绑定降级结果时同步 ASM_TYPE_TAGS；纯 IR 模式恒 0。
-        self.type_tags: int = 0
 
 
 @dataclass
@@ -447,13 +471,7 @@ def strip_comma(s: str) -> str:
 
 
 def strip_ws(s: str) -> str:
-    a: int = 0
-    b: int = len(s)
-    while a < b and (s[a] == " " or s[a] == "\t"):
-        a += 1
-    while b > a and (s[b - 1] == " " or s[b - 1] == "\t"):
-        b -= 1
-    return s[a:b]
+    return type_trim(s)
 
 
 def parse_vreg(tok: str) -> int:

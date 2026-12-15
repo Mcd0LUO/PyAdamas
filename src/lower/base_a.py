@@ -14,55 +14,7 @@ def is_heap(ty: str) -> bool:
     t0: str = ty
     if p0 >= 0:
         t0 = ty[:p0]
-    if t0 == "tstring.template" or t0 == "tstring.interpolation":
-        return True
-    if t0 == "vthread" or t0[0:5] == "chan[":
-        return True
-    if t0 == IR_STR:
-        return True
-    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE），槽类型/临时栈
-    # 与 str/list 同口径；它不是容器元素值类型（typed literal 里不出现）。
-    if t0 == IR_FILE:
-        return True
-    if t0[0:5] == "func(":
-        return True
-    if t0[0:5] == "type[":
-        return True
-    if t0 == "type":
-        # stage0 traits_of(TypeObj).heap = true（type(x) 结果是 RC 堆值）。
-        return True
-    if t0[0:7] == "buffer[" or t0 == "bytes" or t0 == "big" or t0 == "complex":
-        return True
-    # R47 B04：native 模块类/特殊结果对象（如 os.uname() 的 posix.uname_result）
-    # 是 RC 堆对象，槽/临时栈/全局按堆口径处理。
-    if t0 == "posix.uname_result":
-        return True
-    # R87：time.struct_time 运行期是 9 个 int 的 list（RC 堆对象）。
-    if t0 == IR_STRUCT_TIME:
-        return True
-    if t0[0:5] == "list[" or t0 == "list":
-        return True
-    if t0[0:6] == "tuple[" or t0 == "tuple":
-        return True
-    if t0[0:5] == "dict[" or t0 == "dict":
-        return True
-    if t0[0:4] == "set[" or t0 == "set":
-        return True
-    # R56 covmod：range 值对象（pa_range_new 产出的 RC 堆值，stage0
-    # traits_of(Range).heap = true）：槽/全局/临时栈按堆口径。
-    if t0 == "range" or t0[0:6] == "range[":
-        return True
-    # R52 cover1：生成器/异步生成器是 RC 堆值（stage0 common/type.h 的
-    # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
-    if t0 == "generator" or t0[0:10] == "generator[":
-        return True
-    if t0 == "asyncgen" or t0[0:9] == "asyncgen[":
-        return True
-    # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
-    if t0 == "coroutine" or t0[0:10] == "coroutine[":
-        return True
-    # R59 B07：任务/Future/asyncio 原语都是 RC 堆值（判定在 lower_async 段）。
-    if async_prim_heap(t0) == 1:
+    if source_heap_shape(t0) == 1:
         return True
     if is_exc_name(t0) == 1:
         # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
@@ -97,10 +49,6 @@ def ty_func(params: list[str], ret: str) -> str:
     s += ") -> "
     s += ret
     return s
-
-def ty_func_parts(ty: str) -> list[str]:
-    # R59 T-COV cov-unk：实现在 lower_expr2.ty_func_parts2（括号深度配对版）。
-    return ty_func_parts2(ty)
 
 def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
     # 局部/全局函数值变量的静态类型（func(...) -> R 文本）；其余返回 ""。

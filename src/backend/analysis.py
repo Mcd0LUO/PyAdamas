@@ -443,7 +443,7 @@ def analyze_func(m: Module, f: Func) -> None:
                 # （build_slot_liveness 的 unknown 排除只属于线性扫描；频次路径只排除
                 # 堆槽/取地址槽/handler hazard/浮点值槽）。提升后的 unknown 槽由
                 # gc_scan_registers 兜底登记。
-                if ty_is_heap(t) == 0 and is_fp_ty(t) == 0 and t != "":
+                if ty_is_heap(f.types, t) == 0 and is_fp_ty(t) == 0 and t != "":
                     hot_s.append(i)
                     hot_n.append(score[i])
             i += 1
@@ -512,8 +512,8 @@ def analyze_func(m: Module, f: Func) -> None:
                 # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
                 need = 8 * (len(ins.uses) - 1 + 2)
                 # 间接调用标签数组紧跟超出六个通用寄存器的栈实参。
-                if m.type_tags == 1 and len(ins.uses) > 9:
-                    need = 8 * (2 * (len(ins.uses) - 1) - 6)
+                if m.types.tagged == 1 and len(ins.uses) > len(ARG_REGS) + 3:
+                    need = 8 * (2 * (len(ins.uses) - 1) - len(ARG_REGS))
             if ins.op == "vcall" or ins.op == "vcall.static" or ins.op == "super.vcall":
                 # R48：vcall 的 uses[0] 是接收者（stage0 IrOp::VCall 把 self 放在
                 # a，args 只含显式实参）→ outgoing_bytes = 8 * (args + 2)。
@@ -578,7 +578,7 @@ def analyze_func(m: Module, f: Func) -> None:
     s: int = 0
     while s < f.n_named:
         t: str = f.slot_ty[s]
-        cls: int = ty_class(t)
+        cls: int = ty_class(f.types, t)
         if cls < 0:
             fail("unknown slot type in frame-record derivation: " + t)
         if f.slot_reg[s] != "":
@@ -640,21 +640,26 @@ def analyze_func(m: Module, f: Func) -> None:
     gsl_carry(m, f, owned, scan)
     if f.is_gen == 1:
         abel_gen_frame_reset(f)
-        rec_words = 0
     if f.is_gen_wrapper == 1:
         # R60：创建包装没有 owned 槽（stage0 cw->slot_owned 为空）→ 不登记
         # GC 帧记录/扫描（槽本身仍按普通栈槽布局）。
         abel_gen_frame_reset(f)
-        rec_words = 0
-    total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + rec_words
-    fixed: int = 8 * f.n_saved + out_bytes
+    layout_stack_frame(f)
+    build_mop_cache(f)
+
+
+def layout_stack_frame(f: Func) -> None:
+    # At SysV entry the return address already occupies one word. O2 may
+    # change n_saved; both paths must round the same complete frame.
+    total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + f.rec_words
+    fixed: int = 8 * f.n_saved + f.out_bytes
     p: int = 8 * total
     while ((fixed + p) & 15) != 8:
         p += 8
     f.locals = p
-    f.pad = out_bytes + p
+    f.pad = f.out_bytes + p
     f.bytes = 8 * f.n_saved + f.pad
-    build_mop_cache(f)
+
 
 def slot_mop(f: Func, s: int) -> str:
     if s < 0 or s >= f.n_named:
@@ -934,10 +939,10 @@ def classify_args(types: list[str]) -> list[list[int]]:
     i: int = 0
     while i < len(types):
         fp: int = is_fp_ty(types[i])
-        if fp == 1 and fi < 8:
+        if fp == 1 and fi < SYSV_FP_ARGS:
             res.append([1, fi, -1])
             fi += 1
-        elif fp == 0 and gi < 6:
+        elif fp == 0 and gi < len(ARG_REGS):
             res.append([0, gi, -1])
             gi += 1
         else:
@@ -953,24 +958,7 @@ def is_str_ty(f: Func, v: int) -> int:
     return 0
 
 # G15：异常值在 IR 里是堆类型（类型名 = 异常类名；except 绑定槽是 Exception）。
-EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError",
-                             "ZeroDivisionError", "StopIteration", "AttributeError", "NameError", "AssertionError",
-                             "OverflowError", "LookupError", "ArithmeticError", "NotImplementedError", "OSError",
-                             "FileNotFoundError", "UnicodeError", "SystemExit", "KeyboardInterrupt",
-                             "BaseException", "MemoryError", "RecursionError", "SyntaxError", "ImportError",
-                             "ModuleNotFoundError", "EnvironmentError", "ConnectionError", "EOFError",
-                             "UnicodeDecodeError", "UnicodeEncodeError", "TimeoutError", "FileExistsError",
-                             "PermissionError", "IsADirectoryError", "NotADirectoryError", "StopAsyncIteration",
-                             "GeneratorExit", "CancelledError", "UnboundLocalError", "IOError", "QueueEmpty",
-                             "QueueFull", "Warning", "DeprecationWarning", "UserWarning", "RuntimeWarning",
-                             "FutureWarning", "PendingDeprecationWarning", "ResourceWarning", "SyntaxWarning",
-                             "BytesWarning", "ImportWarning", "UnicodeWarning", "EncodingWarning", "ExceptionGroup",
-                             "BaseExceptionGroup", "BrokenPipeError", "ReferenceError", "BufferError",
-                             "IndentationError", "TabError", "SystemError", "FloatingPointError", "BlockingIOError",
-                             "ChildProcessError", "ConnectionAbortedError", "ConnectionRefusedError",
-                             "ConnectionResetError", "InterruptedError", "ProcessLookupError",
-                             "UnicodeTranslateError", "WindowsError", "SubprocessError", "TimeoutExpired",
-                             "CalledProcessError"]
+EXC_TYPE_NAMES: list[str] = BUILTIN_EXCEPTIONS
 
 def is_exc_ty(t: str) -> int:
     i: int = 0
@@ -988,26 +976,9 @@ def ty_strip_optional(t: str) -> str:
     return t
 
 def ty_split_top_l(inner: str) -> list[str]:
-    out: list[str] = []
-    cur: str = ""
-    depth: int = 0
-    i: int = 0
-    while i < len(inner):
-        c: str = inner[i]
-        if c == "[":
-            depth += 1
-        elif c == "]":
-            depth -= 1
-        if c == "," and depth == 0:
-            out.append(strip_ws(cur))
-            cur = ""
-        else:
-            cur += c
-        i += 1
-    out.append(strip_ws(cur))
-    return out
+    return type_split_args(inner)
 
-def tuple_owner_kind(ty: str) -> int:
+def tuple_owner_kind(types: TargetTypes, ty: str) -> int:
     # lower 的 list_kind(tuple[...])：0 全非堆 / 1 全堆 / 2 混合(含 unknown) /
     # 3 空(未定) / 4 全 float。IR dump 不带 imm，asm 侧按类型重建。
     if ty == "tuple":
@@ -1028,7 +999,7 @@ def tuple_owner_kind(ty: str) -> int:
         e: str = ty_strip_optional(es[i])
         if e == "" or e == "unknown":
             n3 += 1
-        elif ty_is_heap(e) == 1:
+        elif ty_is_heap(types, e) == 1:
             nh += 1
         else:
             nn += 1
@@ -1044,71 +1015,37 @@ def tuple_owner_kind(ty: str) -> int:
         return 0
     return 2
 
-def ty_is_heap(t: str) -> int:
-    t2: str = ty_strip_optional(t)
-    # R89：值类型 struct 是 RC 堆对象（payload 前有隐藏 RC 头）。
-    i0: int = 0
-    while i0 < len(ASM_STRUCT_TYS):
-        if t2 == ASM_STRUCT_TYS[i0]:
-            return 1
-        i0 += 1
-    if t2 == "tstring.template" or t2 == "tstring.interpolation":
+def generator_slot_heap(types: TargetTypes, ty: str) -> int:
+    # Optimizers may add resume slots. Follow the original source policy,
+    # including local aliases, not the broader target representation rule.
+    if typing_alias_heap(ty) == 1:
         return 1
-    if t2 == "vthread" or t2[0:5] == "chan[":
+    t: str = ty_strip_optional(ty)
+    if source_heap_shape(t) == 1 or is_exc_ty(t) == 1:
         return 1
-    if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
-        return 1
-    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE）；槽释放/帧记录
-    # 的 owned 推导与 str 同口径。R38 G15：异常对象（exc）同为 RC 堆对象。
-    if t2[0:7] == "buffer[" or t2 == "file" or is_exc_ty(t2) == 1:
-        return 1
-    if t2[0:5] == "type[":
-        return 1
-    if t2[0:5] == "func(":
-        return 1
-    if t2 == "list" or t2[0:5] == "list[":
-        return 1
-    if t2 == "tuple" or t2[0:6] == "tuple[":
-        return 1
-    if t2 == "dict" or t2[0:5] == "dict[":
-        return 1
-    if t2 == "set" or t2[0:4] == "set[":
-        return 1
-    if t2 == "range" or t2[0:6] == "range[":
-        return 1
-    if t2 == "generator" or t2[0:10] == "generator[":
-        return 1
-    if t2 == "asyncgen" or t2[0:9] == "asyncgen[":
-        return 1
-    if t2 == "coroutine" or t2[0:10] == "coroutine[":
-        return 1
-    if t2 == "future" or t2 == "task" or t2[0:5] == "chan[":
-        return 1
-    # R59 B07：future[T]/task[T] 与 asyncio 原语（Event/Lock/Queue[...]/
-    # Semaphore/Timeout/TaskGroup，stage0 类型文本前缀 asyncio.）都是 RC 堆指针。
-    if t2[0:7] == "future[" or t2[0:5] == "task[":
-        return 1
-    if t2[0:8] == "asyncio.":
-        return 1
-    i: int = 0
-    while i < len(CLASS_TYPE_NAMES):
-        if t2 == CLASS_TYPE_NAMES[i]:
-            return 1
-        i += 1
-    # R57 T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
-    # re.Match/collections.deque）是 RC 堆对象（stage0 ty_kind_traits.heap）。
-    if natcls_is_ty(t2) == 1:
+    if t in types.structs or t in types.local or t in types.aliases or t in CLASS_TYPE_NAMES:
         return 1
     return 0
 
-def ty_class(t: str) -> int:
+
+def ty_is_heap(types: TargetTypes, t: str) -> int:
+    t2: str = ty_strip_optional(t)
+    if common_heap_shape(t2) == 1 or t2 == "func" or t2[0:8] == "asyncio.":
+        return 1
+    if t2 in types.structs or is_exc_ty(t2) == 1:
+        return 1
+    if target_has_class(types, t2) == 1 or t2 in CLASS_TYPE_NAMES:
+        return 1
+    return 0
+
+def ty_class(types: TargetTypes, t: str) -> int:
     # 0 = 非堆标量；1 = 堆；2 = unknown；-1 = 无法分类（fail-closed）。
     # R63 B02：Optional[T]（"T | None"）按内层 T 分类（机器字表示同 T；
     # stage0 traits 对 Optional 的 heap 判定 = 内层 heap）。
     t = ty_strip_optional(t)
     if t == "" or t == "int" or t == "bool" or t == "float" or t == "None":
         return 0
-    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
+    if is_fixed_ty_a(t) == 1:
         return 0
     # R89 scalar/ptr：C 指针/ptr[struct] 是 8 字节机器字，不是 RC 堆对象。
     if t == "ptr" or t[0:4] == "ptr[":
@@ -1119,7 +1056,7 @@ def ty_class(t: str) -> int:
     # 分类（机器字 = unknown 的 8 字节值，scan/owned 口径一致）。
     if ty_union_domain(t) == 1:
         return 2
-    if ty_is_heap(t) == 1:
+    if ty_is_heap(types, t) == 1:
         return 1
     return -1
 

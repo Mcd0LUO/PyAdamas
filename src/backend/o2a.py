@@ -24,17 +24,17 @@ def is_heap_truth_ty(t: str) -> int:
         return 1
     return 0
 
-def idx_store_val_kind(ty: str) -> int:
+def idx_store_val_kind(types: TargetTypes, ty: str) -> int:
     # R61 T-COV B15：pa_list_set 第 4 实参 = 新值静态写入种类（stage0
     # backend/index.cpp idx_store_heap_kind 同口径：0/1/2/4；此前误用容器元素种类）。
-    if ty == IR_FLOAT:
+    if ty == "float":
         return 4
     if ty == "" or ty == "unknown":
         return 2
-    if ty_is_heap(ty) == 1:
+    if ty_is_heap(types, ty) == 1:
         return 1
     return 0
-def container_elem_kind(ty: str) -> int:
+def container_elem_kind(types: TargetTypes, ty: str) -> int:
     # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
     t: str = ty
     if t[0:5] == "list[":
@@ -44,9 +44,9 @@ def container_elem_kind(ty: str) -> int:
         if inner == "unknown":
             # stage0 list_kind：元素类型 unknown（空 list 的洞，未细化时）→ 3。
             return 3
-        if ty_is_heap(inner) == 1:
+        if ty_is_heap(types, inner) == 1:
             return 1
-        if ty_class(inner) == 0:
+        if ty_class(types, inner) == 0:
             return 0
         return 2
     if t == "list":
@@ -230,7 +230,7 @@ def o2_base_frame_entries(f: Func, base_owned: list[int],
     while s < nb:
         cls: int = -1
         if s < len(f.slot_ty):
-            cls = ty_class(f.slot_ty[s])
+            cls = ty_class(f.types, f.slot_ty[s])
         uf: int = 0
         if s < nk and base_unk[s] == 1:
             uf = 1
@@ -405,7 +405,7 @@ def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
     no: list[object] = [0]
     if ASM_OPT2[0] != 1 or f.is_gen == 1 or f.rec_words != 0:
         return no
-    if m.tags_on == 1 or asm_type_tags() == 1:
+    if m.tags_on == 1 or m.types.tagged == 1:
         return no
     if f.idx >= 0 and f.idx < len(m.handler_flags) and m.handler_flags[f.idx] != 0:
         return no

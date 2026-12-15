@@ -41,9 +41,7 @@ def ra_ty_num(t: str) -> int:
     # stage0 TyKind::Int/Bool/Float：整型（含 i8..u64 定宽）、bool、float 都算数值。
     if t == "int" or t == "bool" or t == "float":
         return 1
-    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
-        return 1
-    return 0
+    return is_fixed_ty_a(t)
 
 
 def ra_cmp_nonnum(f: Func, ins: Inst) -> int:

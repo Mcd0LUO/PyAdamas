@@ -142,7 +142,7 @@ def ra2_cand_slots(f: Func, at: list[int], hz: list[int], want_fp: int) -> list[
     s: int = 0
     while s < ns:
         t: str = f.slot_ty[s]
-        cls: int = ty_class(t)
+        cls: int = ty_class(f.types, t)
         skip: int = 0
         if cls == 1 or cls == 2 or cls == -1:
             skip = 1
@@ -531,11 +531,11 @@ def ra2_slot_alias(f: Func) -> list[int]:
         if skip == 0:
             ts: str = f.slot_ty[s2]
             tv: str = m4_ty_of(f, v)
-            if ty_class(ts) != 0 or is_fp_ty(ts) == 1:
+            if ty_class(f.types, ts) != 0 or is_fp_ty(ts) == 1:
                 skip = 1
             if ts == "" or ts == "None":
                 skip = 1
-            if ty_class(tv) != 0 or is_fp_ty(tv) == 1:
+            if ty_class(f.types, tv) != 0 or is_fp_ty(tv) == 1:
                 skip = 1
         if skip == 0:
             aliased[v] = 1

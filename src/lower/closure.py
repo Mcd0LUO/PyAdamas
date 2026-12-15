@@ -18,15 +18,6 @@
 # 未建模（fail-closed）：跨两层捕获、有捕获且自递归的闭包、方法内嵌套 def。
 
 
-def idx_in_list(nm: str, names: list[str]) -> int:
-    i: int = 0
-    while i < len(names):
-        if names[i] == nm:
-            return i
-        i += 1
-    return -1
-
-
 def sort_uniq(names: list[str]) -> list[str]:
     # stage0 的 cell/env 顺序 = std::set<std::string>（字典序）。手写去重 +
     # 插入排序（pa 子集不依赖 sorted(str)）。

@@ -892,6 +892,7 @@ def parse_ir(path: str) -> Module:
     globals_tys: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
+    target: TargetTypes = TargetTypes()
     funcs: list[Func] = []
     cls_names: list[str] = []
     cls_nfields: list[int] = []
@@ -1080,14 +1081,12 @@ def parse_ir(path: str) -> Module:
                     i += 1
                     continue
                 fail("unexpected IR line: " + cl)
-            funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks))
+            funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks, target))
             continue
         i += 1
-    m: Module = Module(globals_, strings, pubs, funcs)
-    # Text-only assembly has no lowering context. Canonical mode binds it later.
-    ASM_TYPE_TAGS[0] = 0
+    target.local = cls_names
+    m: Module = Module(globals_, strings, pubs, funcs, target)
     m.global_tys = globals_tys
-    m.cls_names = cls_names
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m

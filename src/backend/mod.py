@@ -161,7 +161,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
             if rf.n_named > m.gen_n_slots[gi4]:
                 sx: int = m.gen_n_slots[gi4]
                 while sx < rf.n_named:
-                    if is_heap(rf.slot_ty[sx]):
+                    if generator_slot_heap(m.types, rf.slot_ty[sx]) == 1:
                         m.gen_kinds[gi4].append(sx)
                         m.gen_kinds[gi4].append(1)
                     sx += 1
@@ -248,7 +248,7 @@ def emit_debug_span(st: EmitState, lo: int, hi: int) -> None:
         emit(st, "\t.long 0")
         fi += 1
     if ri != len(st.rec_fn):
-        unsup("out-of-order debug locations")
+        raise ValueError("out-of-order debug locations")
 
 def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> None:
     i: int = 0

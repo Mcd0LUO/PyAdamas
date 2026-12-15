@@ -106,7 +106,7 @@ def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
                             fail("func.code target out of range: f" + str(edge.tgt))
                         eager[i] = 1
                         eager[edge.tgt] = 1
-                if m.type_tags == 0 and r.text.find("call.rt pa_any_") >= 0:
+                if m.types.tagged == 0 and r.text.find("call.rt pa_any_") >= 0:
                     eager[i] = 1
         m.span_weights.append(weight)
         i += 1
@@ -475,19 +475,11 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             uses.append(parse_vreg(irf_trim_ws(args[:b1])))
             tgt = parse_block_ref(irf_trim_ws(args[b1 + 1:b2]))
             tgt2 = parse_block_ref(irf_trim_ws(args[b2 + 1:]))
-        elif op == "bin.add" or op == "bin.sub" or op == "bin.mul":
-            if op == "bin.sub":
-                ival = 1
-            elif op == "bin.mul":
-                ival = 2
-            else:
-                ival = 0
-            uses = irf_two_vregs(args)
-        elif bin_kind(op) >= 0:
-            ival = bin_kind(op)
-            uses = irf_two_vregs(args)
         else:
-            fail("unsupported IR op: " + body)
+            ival = bin_kind(op)
+            if ival < 0:
+                fail("unsupported IR op: " + body)
+            uses = irf_two_vregs(args)
     elif oc == "f":
         if (op == "field.get" or op == "field.get1" or op == "field.get1s" or
                 op == "field.get2" or op == "field.get2s" or
@@ -725,6 +717,7 @@ def irf_load_module(text: str) -> Module:
     globals_tys: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
+    target: TargetTypes = TargetTypes()
     funcs: list[Func] = []
     cls_names: list[str] = []
     cls_nfields: list[int] = []
@@ -869,12 +862,12 @@ def irf_load_module(text: str) -> Module:
                     i += 1
                     continue
                 fail("unexpected IR line: " + cl)
-            funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks))
+            funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks, target))
             continue
         i += 1
-    m: Module = Module(globals_, strings, pubs, funcs)
+    target.local = cls_names
+    m: Module = Module(globals_, strings, pubs, funcs, target)
     m.global_tys = globals_tys
-    m.cls_names = cls_names
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m
@@ -908,6 +901,7 @@ def irf_module_header(im: IrMod) -> Module:
         strings.append(im.strings[i])
         pubs.append(pool_pub_len(im, i))
         i += 1
+    target: TargetTypes = TargetTypes()
     funcs: list[Func] = []
     fi: int = 0
     while fi < len(im.funcs):
@@ -919,10 +913,10 @@ def irf_module_header(im: IrMod) -> Module:
             pi += 1
         slot_ty: list[str] = f.slot_ty[:]
         blocks: list[Block] = []
-        funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks))
+        funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks, target))
         fi += 1
-    m: Module = Module(globals_, strings, pubs, funcs)
-    m.type_tags = im.facts.type_tags
+    m: Module = Module(globals_, strings, pubs, funcs, target)
+    target.tagged = im.facts.type_tags
     m.global_tys = globals_tys
     for layout in im.facts.classes:
         m.cls_names.append(layout.name)
@@ -998,6 +992,7 @@ def irf_opt_output(ir: IRModule) -> Module:
     types: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
+    target: TargetTypes = TargetTypes()
     funcs: list[Func] = []
     for g in ir.globals:
         names.append(g.name)
@@ -1018,8 +1013,8 @@ def irf_opt_output(ir: IRModule) -> Module:
             # Layout and rotations can leave stale .number fields. The
             # canonical emitter always numbers blocks and functions by order.
             blocks.append(Block(len(blocks), b.name, insts))
-        funcs.append(Func(len(funcs), f.label, f.ret, params, f.slot_tys[:], blocks))
-    m: Module = Module(names, strings, pubs, funcs)
+        funcs.append(Func(len(funcs), f.label, f.ret, params, f.slot_tys[:], blocks, target))
+    m: Module = Module(names, strings, pubs, funcs, target)
     m.global_tys = types
     for c in ir.classes:
         m.cls_names.append(c.name)
@@ -1038,8 +1033,7 @@ def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
     for fi in range(len(m.funcs)):
         m.funcs[fi].frame = facts.frames[fi]
     m.layouts = facts.classes
-    m.type_tags = facts.type_tags
-    ASM_TYPE_TAGS[0] = m.type_tags
+    target_bind_facts(m.types, facts)
     if ctx.build.passes != "":
         m.env_slots = facts.env_slots
     m.debug_origins = ctx.origins
@@ -1052,23 +1046,6 @@ def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
     m.gen_flags = facts.gen_flags
 
 
-def pc_bind_classes(m: Module, s: Src, facts: LoweringFacts) -> None:
-    # Compatibility indexes for target helpers that still lack a Module.
-    # Replace their entire contents; nothing comes from the live symbol table.
-    ASM_MODULE_CLASS_NAMES.clear()
-    for alias in facts.aliases:
-        ASM_MODULE_CLASS_NAMES.append(alias)
-    for original in facts.imported_classes:
-        ASM_MODULE_CLASS_NAMES.append(original)
-    build_class_meta(m, s)
-    CLASS_TYPE_NAMES.clear()
-    for name in m.cls_names:
-        CLASS_TYPE_NAMES.append(name)
-    for imported in facts.imported_classes:
-        CLASS_TYPE_NAMES.append(imported)
-    ASM_STRUCT_TYS.clear()
-    for struct_ty in facts.structs:
-        ASM_STRUCT_TYS.append(struct_ty)
 
 
 def ir_handoff_take(ctx: ModuleContext, im: IrMod, irtxt: str, irpath: str) -> Module:

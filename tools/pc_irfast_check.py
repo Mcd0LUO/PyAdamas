@@ -221,8 +221,16 @@ def read_ir(path):
         return f.read()
 
 
-def cmp_ir_text(ns, label, text, reps):
-    parse_ir = ns["parse_ir"]
+def load_asm_reference():
+    """The reference must work without driver and lowering globals."""
+    import selfhost_manifest as mf
+    ns = {"__name__": "asm_reference"}
+    exec(compile(mf.group_text("asm", cut_main=True), "asm_reference.py", "exec"), ns)
+    return ns
+
+
+def cmp_ir_text(ns, label, text, reps, reference=None):
+    parse_ir = (reference if reference is not None else ns)["parse_ir"]
     fast = ns["irf_load_module"]
     tmp = "/tmp/pc_irfast_check_ir.txt"
     with open(tmp, "w", newline="", encoding="utf-8", errors="surrogateescape") as f:
@@ -285,8 +293,11 @@ def _params_key(f):
 
 def detail_module_diff(a, b):
     """定位首个差异（只打印、不判负）：Module 顶层字段 → 函数 → 块 → 指令 13 字段。"""
+    if a.types.tagged != b.types.tagged:
+        print("      module.types.tagged differs", a.types.tagged, b.types.tagged)
+        return
     for name in ("globals", "strings", "pubs", "global_tys", "cls_names",
-                 "cls_nfields", "cls_vtables", "type_tags"):
+                 "cls_nfields", "cls_vtables"):
         if getattr(a, name) != getattr(b, name):
             print("      module.%s differs" % name)
             return
@@ -348,11 +359,11 @@ def cmp_from_lower(ns, label, srcpath):
     old = ns["irf_load_module"](text)
     # The text format has no ABI tag bit. The old reference uses the live
     # lower flag; the new path must recover the same bit from this result.
-    old.type_tags = ns["lower_type_tags"]()
+    old.types.tagged = ns["lower_type_tags"]()
     new = ns["irf_from_lower"](im)
     ko = module_key(old)
     kn = module_key(new)
-    same = ko == kn and old.type_tags == new.type_tags
+    same = ko == kn and old.types.tagged == new.types.tagged
     print("[from-lower] %-44s equal=%s  ir_lines=%d funcs=%d"
           % (label, same, text.count(NL), len(old.funcs)))
     if not same:
@@ -391,16 +402,17 @@ def main(argv=None):
                     help="--from-lower：CPython/pa 执行差异（CPY-DIFF/CPY-SKIP）也判负")
     args = ap.parse_args(argv)
     ns = load_ns()
+    reference = load_asm_reference()
     bad = 0
     # [1] 合成语料（覆盖全部 op 分支）
-    if not cmp_ir_text(ns, "SYNTH(all-op)", SYNTH_IR, 1):
+    if not cmp_ir_text(ns, "SYNTH(all-op)", SYNTH_IR, 1, reference):
         bad += 1
     # [2] 真实 IR
     for p in args.ir:
         if not os.path.isfile(p):
             print("missing IR: " + p, file=sys.stderr)
             return 2
-        if not cmp_ir_text(ns, os.path.basename(p), read_ir(p), args.reps):
+        if not cmp_ir_text(ns, os.path.basename(p), read_ir(p), args.reps, reference):
             bad += 1
     # [3] 源文本快扫（canonical 活字段）
     srcs = list(args.src)

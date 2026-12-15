@@ -181,7 +181,7 @@ def inst_uses(ins: Inst) -> list[int]:
 def tags_on(m: Module) -> int:
     # R59 m4-parity：type_tags 构建恒开（stage0 codegen.cpp：门控并上
     # tag_.type_tags；tag 通道必须跨调用边界全局生效）。
-    if m.type_tags == 1:
+    if m.types.tagged == 1:
         m.tags_on = 1
         return 1
     if m.tags_on < 0:
@@ -238,67 +238,35 @@ def slot_tag_mem(f: Func, s: int) -> str:
     return tag_off_str(f, f.slot_tag[s])
 
 
-def static_tag_of_ty(t: str) -> int:
-    # stage0 common/tag_defs.h static_tag_of（type_tags=0 口径）。
-    #   None/bool/int -> INT(1)；float -> FRAW(2)；str -> STR(4)；
-    #   堆类别 -> HEAP(5)；unknown/Optional/BoundMethod/定宽整数 -> UNK(0)。
-    if t == "None" or t == "bool" or t == "int":
-        return 1
-    if t == "float":
-        return 2
-    if t == "str":
-        return 4
-    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
-        return 0
-    if len(t) > 7 and t[0:7] == "method ":
-        return 0
-    if ty_strip_optional(t) != t:
-        return 0
-    if ty_is_heap(t) == 1:
-        return 5
-    return 0
-
-
-# ── R59 m4-parity：P2（type_tags）发射支持 ─────────────────────────────
-# canonical 路径由 lower 的 lang_gaps 判定置位（parse_ir 时同步）；纯 IR 模式
-# 恒 0，既有 asm 逐字节不变。type_tags 构建下 stage0 在每个函数序言清/读一次
-# ptag 侧信道，并在每个直调点写「每形参一字」的 tag 数组（tag.cpp）。
-ASM_TYPE_TAGS: list[int] = [0]
-
-def asm_type_tags() -> int:
-    return ASM_TYPE_TAGS[0]
-
-def static_tag_of_ty_tt(t: str) -> int:
-    # stage0 common/tag_defs.h static_tag_of(t, type_tags=true)：
-    #   None=6 bool=7 int=1 float=2 str=4 bytes=10 tuple=8 set=9 type/ClassObj=11
-    #   big=12；其余堆 → HEAP(5)；unknown/Optional/定宽整数/BoundMethod → UNK(0)。
+# The extended ABI adds literal and container tags. Generic tag inference
+# (m.tags_on) is a separate per-module decision, not an ABI selector.
+def static_tag_of_ty(types: TargetTypes, t: str) -> int:
     if t == "None":
-        return 6
+        return 6 if types.tagged == 1 else 1
     if t == "bool":
-        return 7
+        return 7 if types.tagged == 1 else 1
     if t == "int":
         return 1
     if t == "float":
         return 2
     if t == "str":
         return 4
-    if t == "bytes":
-        return 10
-    if t == "big":
-        return 12
-    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
-        return 0
-    if len(t) > 7 and t[0:7] == "method ":
+    if is_fixed_ty_a(t) == 1 or (len(t) > 7 and t[0:7] == "method "):
         return 0
     if ty_strip_optional(t) != t:
         return 0
-    if ty_is_tuple_ty(t) == 1:
-        return 8
-    if t == "set" or t[0:4] == "set[":
-        return 9
-    if t == "type" or t[0:5] == "type[":
-        return 11
-    if ty_is_heap(t) == 1:
+    if types.tagged == 1:
+        if t == "bytes":
+            return 10
+        if t == "big":
+            return 12
+        if tuple_shape(t) == 1:
+            return 8
+        if t == "set" or t[0:4] == "set[":
+            return 9
+        if t == "type" or t[0:5] == "type[":
+            return 11
+    if ty_is_heap(types, t) == 1:
         return 5
     return 0
 
@@ -321,7 +289,7 @@ def fn_ptag_words(m: Module, f: Func) -> int:
     if f.is_gen == 1 or tags_on(m) == 0:
         return 0
     i: int = 0
-    if ASM_TYPE_TAGS[0] == 1:
+    if m.types.tagged == 1:
         while i < len(f.params):
             s: int = f.params[i].slot
             if s >= 0 and s < len(f.slot_ty) and f.slot_ty[s] == "unknown":
@@ -358,7 +326,7 @@ def call_ptag_words_direct(m: Module, ins: Inst) -> int:
         return 0
     if len(ins.uses) != len(c.params):
         return 0
-    if ASM_TYPE_TAGS[0] == 1:
+    if m.types.tagged == 1:
         return len(c.params)
     n: int = 0
     i: int = 0
@@ -384,7 +352,7 @@ def emit_ptag_param_load(st: EmitState, f: Func) -> None:
     # type_tags 口径从 pa_ptag_in 侧信道读整组（长度 ≠ 形参个数整体忽略），
     # 非 type_tags 口径直接从 %r11 数组按 unknown 形参序装载。
     skip: str = fresh_label(st, "ptp_skip")
-    if ASM_TYPE_TAGS[0] == 1:
+    if f.types.tagged == 1:
         emit2(st, "movq", TLS_PTAG_IN, "%r11")
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", TLS_PTAG_LEN, "%rax")
@@ -397,7 +365,7 @@ def emit_ptag_param_load(st: EmitState, f: Func) -> None:
     i: int = 0
     while i < len(f.params):
         p: Param = f.params[i]
-        if ASM_TYPE_TAGS[0] == 1:
+        if f.types.tagged == 1:
             if slot_tagged(f, p.slot) == 1:
                 emit2(st, "movq", str(8 * k) + "(%r11)", "%rax")
                 emit2(st, "movq", "%rax", slot_tag_mem(f, p.slot))
@@ -428,7 +396,7 @@ def emit_ptag_array(st: EmitState, m: Module, f: Func, ins: Inst,
     i = 0
     while i < len(c.params):
         write: int = 0
-        if ASM_TYPE_TAGS[0] == 1:
+        if m.types.tagged == 1:
             write = 1
         elif ptag_param(c, c.params[i]) == 1:
             write = 1
@@ -483,9 +451,7 @@ def tag_src(f: Func, v: int) -> str:
     if vreg_tagged(f, v) == 1:
         return tag_mem(f, v)
     t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
-    if ASM_TYPE_TAGS[0] == 1:
-        return "$" + str(static_tag_of_ty_tt(t))
-    return "$" + str(static_tag_of_ty(t))
+    return "$" + str(static_tag_of_ty(f.types, t))
 
 
 def emit_tag_imm(st: EmitState, f: Func, v: int, t: int) -> None:
@@ -905,7 +871,7 @@ def vreg_unknown_index_need(t: str) -> int:
 def emit_ptag_prologue(st: EmitState, m: Module, f: Func) -> None:
     # stage0 backend/block.cpp emit_body_prologue 的 ptag 段：type_tags 无 tag
     # 形参时清侧信道（防 stale 被运行时回调误读）；有 tag 形参时装载形参 tag。
-    if ASM_TYPE_TAGS[0] == 1 and fn_ptag_words(m, f) == 0:
+    if m.types.tagged == 1 and fn_ptag_words(m, f) == 0:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
     if fn_ptag_words(m, f) > 0:
@@ -926,7 +892,7 @@ def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
     # 直调点的 tag ABI 形态（stage0 call.cpp gen_call_direct 尾段）：type_tags
     # 走 pa_ptag_in 侧信道；非 type_tags 走 %r11 数组 + $pt 入口。
     ptw: int = call_ptag_words_direct(m, ins)
-    if ASM_TYPE_TAGS[0] == 1:
+    if m.types.tagged == 1:
         emit_ptag_call_pre(st, ptw, base)
         emit1(st, "call", entry_ref(ins.func))
         emit_ptag_call_post(st)
@@ -952,7 +918,7 @@ def emit_call_dst_tag_direct(st: EmitState, m: Module, f: Func, ins: Inst,
 # repr/print_repr/迭代物化/isinstance 走 TYPE_TAGS=0 探针口径：None/bool/
 # bytes/tuple/set 静默错值，见 docs/arch/165 §4.4）。返回 1 = 已发射。
 def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> int:
-    if ASM_TYPE_TAGS[0] == 0 or len(ins.uses) == 0:
+    if f.types.tagged == 0 or len(ins.uses) == 0:
         return 0
     u0: int = ins.uses[0]
     tg: int = vreg_tagged(f, u0)
@@ -1036,7 +1002,7 @@ def emit_indirect_ptag(st: EmitState, f: Func, ins: Inst) -> int:
             kk += 1
         if fsig == 1:
             ptw: int = len(fpt) - 1
-            nst: int = len(ins.uses) - 1 - 6
+            nst: int = len(ins.uses) - 1 - len(ARG_REGS)
             if nst < 0:
                 nst = 0
             kb: int = 8 * nst
@@ -1072,14 +1038,14 @@ def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     fb: str = fresh_label(st, "rcut_fb")
     done: str = fresh_label(st, "rcut_done")
     heap: str = ""
-    if ASM_TYPE_TAGS[0] == 1:
+    if f.types.tagged == 1:
         heap = fresh_label(st, "rcut_heap")
     emit2(st, "movq", tag_mem(f, v), "%rax")
     emit1(st, "testq", "%rax, %rax")
     emit1(st, "je", fb)
     emit2(st, "cmpq", "$3", "%rax")
     emit1(st, "jl", done)
-    if ASM_TYPE_TAGS[0] == 1:
+    if f.types.tagged == 1:
         emit2(st, "cmpq", "$6", "%rax")
         emit1(st, "jl", heap)
         emit2(st, "cmpq", "$8", "%rax")

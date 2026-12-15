@@ -10,7 +10,7 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
     #   其余 → pa_list_new + 逐元素 pa_list_append。
     n: int = len(ins.uses)
     d: str = dst_mop(f, st, ins.dst)
-    kind: int = tuple_owner_kind(ins.typ)
+    kind: int = tuple_owner_kind(f.types, ins.typ)
     # R60 cov-set：空 tuple 的 owner kind 是 3（stage0 list_kind(tuple[]) 口径；
     # 非空时才按混合域 2 兜底）。
     if kind == 3 and n != 0:
@@ -51,7 +51,7 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
             if vt2 == "float":
                 hk = 4
             elif vt2 != "":
-                et2: int = ty_class(vt2)
+                et2: int = ty_class(f.types, vt2)
                 if et2 == 1:
                     hk = 1
                 elif et2 == 0:
@@ -186,7 +186,7 @@ def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "%rax", d)
 def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/index.cpp gen_index_store（opt<1）：4 实参 pa_list_set。
-    hk: int = idx_store_val_kind(f.vtypes[ins.uses[2]])
+    hk: int = idx_store_val_kind(f.types, f.vtypes[ins.uses[2]])
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
     emit2(st, "movq", src_mop(f, st, ins.uses[2]), ARG_REGS[2])
@@ -367,7 +367,7 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst, keep_int_result: int, direct_fn
     emit1(st, "xorl", "%r10d, %r10d")
     # R59 m4-parity：P2（type_tags）虚调用点清 ptag 侧信道（stage0
     # call_abi.cpp 的三个虚/裸地址调用发射器同形：只清一对，不传 tag 数组）。
-    if asm_type_tags() == 1:
+    if f.types.tagged == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
     if ASM_OPT2[0] == 0:
@@ -476,7 +476,7 @@ def gen_super_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", s3, ARG_REGS[reg])
         k += 1
     emit1(st, "xorl", "%r10d, %r10d")
-    if asm_type_tags() == 1:
+    if m.types.tagged == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
     if ASM_OPT2[0] == 0:
@@ -534,11 +534,11 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         uty: str = ""
         if u >= 0 and u < len(f.vtypes):
             uty = f.vtypes[u]
-        if i >= 6:
+        if i >= len(ARG_REGS):
             # 寄存器用完的实参落出参区：out_base(0) + (i-6)*8（stage0
             # call_inst.cpp 的栈实参路径；%r10 当搬运 scratch）。
             emit2(st, "movq", src_mop(f, st, u), "%r10")
-            emit2(st, "movq", "%r10", str((i - 6) * 8) + "(%rsp)")
+            emit2(st, "movq", "%r10", str((i - len(ARG_REGS)) * 8) + "(%rsp)")
         elif is_fp_ty(uty) == 1:
             emit2(st, "movq", src_mop(f, st, u), "%xmm15")
             emit2(st, "movq", "%xmm15", ARG_REGS[i])
@@ -547,7 +547,7 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         i += 1
     # R73 P0：type_tags 间接调用按静态签名传 tag 数组（asm_sort.emit_indirect_ptag）。
     rtag: int = 0
-    if ASM_TYPE_TAGS[0] == 1:
+    if m.types.tagged == 1:
         rtag = emit_indirect_ptag(st, f, ins)
     # R50 setjmp1：unknown 结果按 unknown 域收 —— 先告诉 shim 把 float 返回值装箱
     # （stage0 backend/call_inst.cpp 的 pa_dyn_boxret；只对间接调用点发射）。
@@ -569,7 +569,7 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "$0", "%fs:pa_dyn_boxret@tpoff")
     if boxed == 1:
         emit2(st, "movq", "$0", "%fs:pa_dyn_argbox@tpoff")
-    if ASM_TYPE_TAGS[0] == 1:
+    if m.types.tagged == 1:
         emit_ptag_call_post(st)
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = ""
@@ -932,7 +932,7 @@ def fn_name(m: Module, f: Func) -> str:
     # R59 m4-parity：lang_gaps 下 stage0 lower 给 IRFunction 填 debug_name（入口
     # "<module>"、类方法 = 方法名）；IR dump 不带 debug_name，asm 侧按同一判据
     # 重建（lower.cpp：is_entry → "<module>"；owner 存在 → f.name）。
-    if ASM_TYPE_TAGS[0] == 1:
+    if m.types.tagged == 1:
         if f.idx == 0:
             return "<module>"
         i0: int = 0

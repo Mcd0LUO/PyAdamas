@@ -584,7 +584,7 @@ def module_has_big(m: Module) -> int:
         if m.global_tys[i] == "big":
             return 1
         i += 1
-    f: Func = Func(0, "", "", [], [], [])
+    f: Func = Func(0, "", "", [], [], [], m.types)
     fi: int = 0
     while fi < len(m.funcs):
         f = m.funcs[fi]
@@ -719,7 +719,7 @@ def any_tag_arg(f: Func, rt: str, v: int) -> str:
         t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
         if t == "u64":
             return "$-1"
-        if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32":
+        if is_fixed_ty_a(t) == 1:
             return "$1"
     return tag_src(f, v)
 
@@ -1090,8 +1090,8 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 # 的取/写/存在性调用换运行期快入口（符号替换，实参编组不变）。
 def strdict_fast_shape(ty: str) -> int:
     # R60 cov-set：set[str] 走 _str 快入口（stage0 call_inst.cpp 同判据）。
-    if ty_is_set_ty(ty) == 1:
-        return 1 if set_elem_ty(ty) == "str" else 0
+    if ty == "set[str]":
+        return 1
     if ty[0:5] != "dict[":
         return 0
     cpos: int = ty.find(",")
@@ -1136,7 +1136,7 @@ def is_native_mod_rt(name: str) -> int:
 def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_make_list（-O0 路径）：pa_list_new(n, kind) + 逐元素
     # pa_list_append(list, elem, heap_kind)。
-    kind: int = container_elem_kind(ins.typ)
+    kind: int = container_elem_kind(f.types, ins.typ)
     # R50/R59：IR 文本不携带 MakeList 的 imm；未定型 3 且有元素时按元素类别还原
     # （全堆同型 → 1，其余 → 2；gather 的实参列表 stage0 显式置 imm=1）。
     if kind == 3 and len(ins.uses) > 0:
@@ -1155,7 +1155,7 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
             if vt == "float":
                 hk = 4
             elif vt != "":
-                et: int = ty_class(vt)
+                et: int = ty_class(f.types, vt)
                 if et == 1:
                     hk = 1
                 elif et == 0:

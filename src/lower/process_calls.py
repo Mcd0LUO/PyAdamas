@@ -23,8 +23,6 @@
 #     左移 0/21/42（负值高位掩码，stage0 同口径）。
 #   * 结果类型 subprocess.CompletedProcess（stage0 type_name），call.rt 返回后 push_temp。
 
-SP_CLS_TY: str = "subprocess.CompletedProcess"
-SP_POPEN_TY: str = "subprocess.Popen"
 
 # 运行期表接线：native 常量（PIPE/STDOUT/DEVNULL 与 CPython 同值）+ 原生类属性 getter。
 MOD_CONSTS += [
@@ -33,7 +31,6 @@ MOD_CONSTS += [
     "subprocess|DEVNULL|int|i-3",
 ]
 
-NAT_IR_TYS += [SP_CLS_TY, SP_POPEN_TY]
 
 NAT_CLS += [
     "subprocess|CompletedProcess|" + SP_CLS_TY,

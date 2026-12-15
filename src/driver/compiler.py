@@ -1075,7 +1075,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     m.srcpath = srcpath
     m.defnames = s.names
     m.deflines = s.lines
-    pc_bind_classes(m, s, lowered.facts)
+    build_class_meta(m, s)
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
     jobs: int = pc_worker_count(m, lowered.facts)

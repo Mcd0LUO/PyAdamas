@@ -807,35 +807,11 @@ class Env:
 
 
 def strip_sp_l(s: str) -> str:
-    a: int = 0
-    b: int = len(s)
-    while a < b and (s[a] == " " or s[a] == "\t"):
-        a += 1
-    while b > a and (s[b - 1] == " " or s[b - 1] == "\t"):
-        b -= 1
-    return s[a:b]
+    return type_trim(s)
 
 
 def ty_split_top(inner: str) -> list[str]:
-    # 在顶层逗号处分段（尊重 [] 嵌套）："dict[str, Node]" 的 inner 用。
-    out: list[str] = []
-    cur: str = ""
-    depth: int = 0
-    i: int = 0
-    while i < len(inner):
-        c: str = inner[i]
-        if c == "[":
-            depth += 1
-        elif c == "]":
-            depth -= 1
-        if c == "," and depth == 0:
-            out.append(strip_sp_l(cur))
-            cur = ""
-        else:
-            cur += c
-        i += 1
-    out.append(strip_sp_l(cur))
-    return out
+    return type_split_args(inner)
 
 
 def ty_is_list_ty(t: str) -> int:
@@ -847,11 +823,7 @@ def ty_is_list_ty(t: str) -> int:
 
 
 def ty_is_tuple_ty(t: str) -> int:
-    if t == "tuple":
-        return 1
-    if len(t) > 6 and t[0:6] == "tuple[" and t[len(t) - 1] == "]":
-        return 1
-    return 0
+    return tuple_shape(t)
 
 
 def ty_is_dict_ty(t: str) -> int:

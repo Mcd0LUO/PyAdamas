@@ -81,8 +81,6 @@ def reuse_match(st: EmitState, f: Func, bl: list[Inst], v: int, store_pos: int, 
                 return 0
         k += 1
     return 1
-ASM_STRUCT_TYS: list[str] = []
-ASM_MODULE_CLASS_NAMES: list[str] = []
 
 def asm_escape(s: str) -> str:
     r: str = ""
@@ -396,8 +394,7 @@ def ty_norm_asm(t: str) -> str:
 def field_heap_of(m: Module, t: str) -> int:
     # 字段类型 → 析构与 GC 的所有权位；仅对已知布局发射。
     tt: str = ty_norm_asm(ty_strip_optional(t))  # R63 B02：Optional[T] 按 T 定堆位
-    if (tt == "int" or tt == "bool" or tt == "float" or tt == "u64" or
-            tt == "i8" or tt == "i16" or tt == "i32" or tt == "u8" or tt == "u16" or tt == "u32"):
+    if tt == "int" or tt == "bool" or tt == "float" or is_fixed_ty_a(tt) == 1:
         # R39：float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
         # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。
         return 0
@@ -416,12 +413,8 @@ def field_heap_of(m: Module, t: str) -> int:
     # stage0 field_heap=2 —— 析构/GC 释放都走注册表 pa_rc_dec_unknown。
     if tt == "unknown":
         return 2
-    i: int = 0
-    while i < len(m.cls_names):
-        if m.cls_names[i] == tt:
-            return 1
-        i += 1
-    if tt in ASM_MODULE_CLASS_NAMES:
+    # Imported aliases are accepted in declarations, not in slot names.
+    if target_has_class(m.types, tt) == 1 or tt in m.types.aliases:
         return 1
     fail("class field type not modeled: " + t)
     return 0
@@ -535,7 +528,7 @@ EXT_IDENT_CHARS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123
 EXT_CB_PARAM_CHARS: str = "idufBbxXhHW"
 EXT_CB_RET_CHARS: str = "idufvBbxXhHW"
 
-CB_ARG64: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
+CB_ARG64: list[str] = ARG_REGS
 CB_ARG32: list[str] = ["%edi", "%esi", "%edx", "%ecx", "%r8d", "%r9d"]
 CB_ARG16: list[str] = ["%di", "%si", "%dx", "%cx", "%r8w", "%r9w"]
 CB_ARG8: list[str] = ["%dil", "%sil", "%dl", "%cl", "%r8b", "%r9b"]
@@ -739,7 +732,7 @@ def ext_place(sig: str) -> list[list[int]]:
                     ni += 1
                 c += 1
             rec: list[int] = [1, size, mask, -1, chunks]
-            if size > 16 or gi + ni > 6 or fi + nf > 8:
+            if size > 16 or gi + ni > len(ARG_REGS) or fi + nf > SYSV_FP_ARGS:
                 rec[3] = sp * 8
                 sp += chunks
                 c = 0
@@ -764,10 +757,10 @@ def ext_place(sig: str) -> list[list[int]]:
             if tok == "f" or tok == "F":
                 fp = 1
             rec = [0, fp, -1, -1]
-            if fp == 1 and fi < 8:
+            if fp == 1 and fi < SYSV_FP_ARGS:
                 rec[2] = fi
                 fi += 1
-            elif fp == 0 and gi < 6:
+            elif fp == 0 and gi < len(ARG_REGS):
                 rec[2] = gi
                 gi += 1
             else:
@@ -944,8 +937,8 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # 口径；上限 8，溢出的浮点实参走栈）。head[6] 已按落点规划统计
         # （含结构体的 SSE chunk）。
         nvec: int = head[6]
-        if nvec > 8:
-            nvec = 8
+        if nvec > SYSV_FP_ARGS:
+            nvec = SYSV_FP_ARGS
         emit1(st, "movl", "$" + str(nvec) + ", %eax")
     elif ASM_OPT2[0] == 0:
         emit1(st, "xorl", "%eax, %eax")
@@ -1101,8 +1094,8 @@ def emit_callback_trampolines(st: EmitState) -> None:
         n: int = ext_cb_count(ch)
         ret: str = ch[3]
         nstack: int = 0
-        if n > 6:
-            nstack = n - 6
+        if n > len(ARG_REGS):
+            nstack = n - len(ARG_REGS)
         stack_area: int = 8 * nstack
         call_sub: int = stack_area + ((8 - (stack_area % 16)) & 15)
         emit(st, "\t.align 8")
@@ -1145,8 +1138,8 @@ def emit_callback_trampolines(st: EmitState) -> None:
                 elif cq != "f" and c2 != "f":
                     s += 1
                 q += 1
-            if p >= 6:
-                off: int = 8 * (p - 6)
+            if p >= len(ARG_REGS):
+                off: int = 8 * (p - len(ARG_REGS))
                 if c2 == "f":
                     emit(st, "\tmovq %xmm" + str(s) + ", " + str(off) + "(%rsp)")
                 else:

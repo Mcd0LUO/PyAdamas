@@ -25,7 +25,7 @@ NL = chr(10)
 # 显式顺序（与各拆分段文件头的「顺序契约」一致，禁止 glob/排序依赖）。
 GROUPS = collections.OrderedDict([
     ("shared", ["shared_compare.py"]),
-    ("facts", ["shared_facts.py"]),
+    ("facts", ["shared_type_rules.py", "shared_facts.py"]),
     ("lexer", ["lexer.py"]),
     ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
     ("desugar", ["desugar.py", "desugar_class.py"]),

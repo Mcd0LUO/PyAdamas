@@ -216,7 +216,7 @@ def vec_c_func_gate_ok(m: Module, f: Func) -> int:
     # 模板 A 同一套函数级门控（-O2 判定在 o2_vec_try 入口）。
     if f.is_gen != 0 or f.is_gen_wrapper != 0:
         return 0
-    if m.tags_on == 1 or asm_type_tags() == 1:
+    if m.tags_on == 1 or m.types.tagged == 1:
         return 0
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):

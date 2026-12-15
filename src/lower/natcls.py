@@ -139,10 +139,6 @@ NAT_MODFN: list[str] = [
 
 # 原生类 IR 类型文本（is_heap / sup_ty / 注解/窄化剥离用）。
 # re.Match | None 是 stage0 的 Optional 文本（方法分派按内层类）。
-NAT_IR_TYS: list[str] = [
-    "datetime", "timedelta", "pathlib.Path", "re.Pattern", "re.Match",
-    "collections.deque", "re.Match | None", "random.Random",
-]
 
 # from-import 原生类的绑定状态（from pathlib import Path 之后的 Path(...) 构造）。
 NAT_IMP_N: list[str] = []
