@@ -149,6 +149,10 @@ static void any_decode(int64_t v, AnyVal* o) {
     if (!pa_unknown_is_heap(v)) return;
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {
+        case PYADAMAS_RC_JSONBOOL:
+            o->kind = ANY_INT;
+            o->i = *(int64_t*)(uintptr_t)v;
+            return;
         case PYADAMAS_RC_BIGINT:
             o->kind = ANY_BIG;
             return;

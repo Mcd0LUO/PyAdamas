@@ -293,6 +293,14 @@ int64_t pa_next_default(void* g, int64_t fallback, int64_t own, int64_t box) {
         pa_own_inc(own, fallback);
         return fallback;
     }
+    /* A raw zero in an unknown slot denotes None. Retain an actual
+       numeric zero across stores using the existing exact integer box. */
+    if ((box & 4) && !v) return (int64_t)pa_big_from_i64(0);
+    if (box & 8) {
+        int64_t* boolean = rc_alloc(sizeof(int64_t), NULL, NULL, PYADAMAS_RC_JSONBOOL);
+        *boolean = v != 0;
+        return (int64_t)boolean;
+    }
     if (box & 1) {
         double d;
         memcpy(&d, &v, sizeof d);

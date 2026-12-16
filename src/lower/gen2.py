@@ -660,6 +660,10 @@ def gen_next_default(m: IrMod, f: IrFn, env: Env, args: list[Node], et: str) -> 
     flags: int = 1 if et == IR_FLOAT and ty == "unknown" else 0
     if dt == IR_NONE and ty == "unknown":
         flags += 2
+        if et == IR_INT:
+            flags += 4
+        elif et == IR_BOOL:
+            flags += 8
     box: int = e_const_int(m, f, flags)
     v: int = e_call_rt(m, f, "pa_next_default", "unknown", [gv, dv, own, box])
     if ty != "unknown":
