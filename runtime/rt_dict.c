@@ -117,6 +117,8 @@ int64_t dict_hash_value(int64_t kind, int64_t v) {
         if (d == 0.0) v = 0;  /* 0.0 与 -0.0 同槽 */
         h = mix64((uint64_t)v);
     } else if (kind == DICT_KEY_RAW_OR_BIG) {
+        int64_t iv = 0;
+        if (pa_any_int_box_value(v, &iv)) v = iv;
         PyAdamasBig* b = dict_big_key(v);
         int64_t bv = 0;
         /* 放得进 int64 的 big 用**和 raw 键相同的哈希**，否则 `d[5]` 找不到
@@ -129,14 +131,21 @@ int64_t dict_hash_value(int64_t kind, int64_t v) {
     } else if (kind == 3) {
         /* 未知键域：运行时认出堆字符串 → 按内容哈希（0.422）；用户类实例 →
            按 __hash__ 槽哈希（0.435）；其它仍按机器字。 */
-        if (dict_key_is_heap_str(v)) return dict_str_hash((PyAdamasStr*)v);
-        if (dict_key_is_instance(v)) {
+        int64_t iv = 0;
+        if (pa_any_int_box_value(v, &iv)) h = mix64((uint64_t)iv);
+        else if (dict_key_is_heap_str(v)) return dict_str_hash((PyAdamasStr*)v);
+        else if (dict_key_is_instance(v)) {
             int64_t hv = dict_instance_hash(v);
             return hv ? hv : 1;
         }
-        h = mix64((uint64_t)v);
+        else h = mix64((uint64_t)v);
     } else if (kind == -1) {
         /* hash() 内置的 unknown 值：按运行期种类分派，保证同值同哈希。 */
+        int64_t iv = 0;
+        if (pa_any_int_box_value(v, &iv)) {
+            int64_t hb = (int64_t)mix64((uint64_t)iv);
+            return hb ? hb : 1;
+        }
         if (dict_key_is_heap_str(v)) return dict_str_hash((PyAdamasStr*)v);
         if (dict_key_is_instance(v)) {
             int64_t hv = dict_instance_hash(v);
@@ -153,6 +162,8 @@ int64_t dict_hash_value(int64_t kind, int64_t v) {
         }
         h = mix64((uint64_t)v);
     } else {
+        int64_t iv = 0;
+        if (pa_any_int_box_value(v, &iv)) v = iv;
         h = mix64((uint64_t)v);
     }
     // 0.281：单次 mix64 已是全雪崩双射，第二次纯浪费。
@@ -177,6 +188,12 @@ int dict_key_eq(int64_t kind, int64_t a, int64_t b) {
         return x == y;
     }
     if (a == b) return 1;
+    if (kind == 0 || kind == 3 || kind == DICT_KEY_RAW_OR_BIG) {
+        int64_t iv = 0;
+        if (pa_any_int_box_value(a, &iv)) a = iv;
+        if (pa_any_int_box_value(b, &iv)) b = iv;
+        if (a == b) return 1;
+    }
     if (kind == 3) {
         /* 未知键域：两边都是堆字符串时按内容比（与 dict_hash_value 的
            kind==3 分派配套）；两个用户类实例按 __eq__ 槽分派（0.435）。 */
@@ -250,6 +267,13 @@ int64_t dict_hash_key_inline(PyAdamasDict* d, int64_t key) {
         /* Small nonnegative words are never heap keys (pa_unknown_is_heap).
            Avoid the two string/instance probes for untyped scalar maps. Keep
            diagnostic probe counts and the ordinary hash/eq hooks intact. */
+        if (k == 0 && (uint64_t)key >= 65536) {
+            int64_t iv = 0;
+            if (pa_any_int_box_value(key, &iv)) {
+                int64_t h = (int64_t)mix64((uint64_t)iv);
+                return h ? h : 1;
+            }
+        }
         if (__builtin_expect(k == 0, 1) ||
             (k == 3 && (uint64_t)key < 65536 && !pa_any_stats_on)) {
             int64_t h = (int64_t)mix64((uint64_t)key);
@@ -623,6 +647,20 @@ PyAdamasDict* pa_dict_new(int64_t key_kind, int64_t key_own, int64_t val_own,
 /* 调用方已经把 key/value 的「入表引用」retain 好；更新已有 key 时
    释放这份多余的新 key 引用，字典继续保留原来的 key 对象。 */
 void pa_dict_set(PyAdamasDict* d, int64_t key, int64_t val) {
+    /* R144：动态整数盒作为键时规范化为普通整数。否则 int 键域
+       （key_own=0）会把盒指针当键存下，盒释放后留下悬空键；unknown
+       键域（key_own=2）则要释放调用方转交的那份盒引用。 */
+    {
+        int64_t iv = 0;
+        if (d->hash_slot < 0 && d->eq_slot < 0 &&
+            (d->key_kind == 0 || d->key_kind == 3 ||
+             d->key_kind == DICT_KEY_RAW_OR_BIG) &&
+            pa_any_int_box_value(key, &iv)) {
+            int64_t old = key;
+            key = iv;
+            pa_own_dec(d->key_own, old);
+        }
+    }
     pa_gc_insert_barrier(key);   /* 插入屏障：标记期新键/值标灰（0.330） */
     pa_gc_insert_barrier(val);
     // 插入与覆盖两条路径都从这里走，统一探针（覆盖时旧值已 dec，新值

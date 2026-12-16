@@ -160,6 +160,7 @@ static const char* diag_kind_name(int32_t k) {
         case PYADAMAS_RC_STRUCT: return "struct";
         case PYADAMAS_RC_JSONNULL: return "jsonnull";
         case PYADAMAS_RC_JSONBOOL: return "jsonbool";
+        case PYADAMAS_RC_ANYINT: return "anyint";
         default: return "other";
     }
 }

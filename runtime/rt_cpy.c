@@ -328,6 +328,12 @@ static void cpy_marshal_dyn(CpyBuf* b, int64_t v) {
         cb_ch(b, '}');
         return;
     }
+    if (h->kind == PYADAMAS_RC_ANYINT) {
+        cb_cstr(b, "{\"i\":");
+        cb_i64(b, *(int64_t*)(uintptr_t)v);
+        cb_ch(b, '}');
+        return;
+    }
     if (h->kind == PYADAMAS_RC_LIST) {
         PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
         cb_cstr(b, "{\"l\":[");
@@ -1178,6 +1184,10 @@ static void cpy_repr(CpyBuf* b, int64_t v) {
         char tmp[64];
         format_double(tmp, sizeof tmp, d);
         cb_cstr(b, tmp);
+        return;
+    }
+    if (h->kind == PYADAMAS_RC_ANYINT) {
+        cb_i64(b, *(int64_t*)(uintptr_t)v);
         return;
     }
     if (h->kind == PYADAMAS_RC_LIST) {

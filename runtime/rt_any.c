@@ -138,6 +138,10 @@ static void any_decode(int64_t v, AnyVal* o) {
                 memcpy(&o->f, (void*)(uintptr_t)v, sizeof o->f);
                 break;
             case PYADAMAS_RC_STR: o->kind = ANY_STR; o->s = (PyAdamasStr*)(uintptr_t)v; break;
+            case PYADAMAS_RC_ANYINT:
+                o->kind = ANY_INT;
+                o->i = *(int64_t*)(uintptr_t)v;
+                break;
             default: o->kind = ANY_OTHER; break;
         }
         return;
@@ -149,6 +153,10 @@ static void any_decode(int64_t v, AnyVal* o) {
     if (!pa_unknown_is_heap(v)) return;
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {
+        case PYADAMAS_RC_ANYINT:
+            o->kind = ANY_INT;
+            o->i = *(int64_t*)(uintptr_t)v;
+            return;
         case PYADAMAS_RC_JSONBOOL:
             o->kind = ANY_INT;
             o->i = *(int64_t*)(uintptr_t)v;
@@ -203,6 +211,27 @@ static int64_t any_float_box(double d) {
                                     PYADAMAS_RC_CPYFLOAT);
     memcpy(p, &d, sizeof d);
     return (int64_t)(uintptr_t)p;
+}
+
+/* R144：动态整数盒（8 字节 payload，无出边）。只在 raw 0 需要与 None
+   区分时由 next(..., None) 使用；动态算术必须按 int64 回绕，不能借用
+   BIGINT（那会提升为任意精度）。 */
+int64_t pa_any_box_int(int64_t v) {
+    int64_t* p = (int64_t*)rc_alloc((int64_t)sizeof(int64_t), NULL, NULL,
+                                    PYADAMAS_RC_ANYINT);
+    *p = v;
+    return (int64_t)(uintptr_t)p;
+}
+
+/* Return the value of a R144 dynamic integer box, without treating other
+   heap objects as integers. Used by dynamic dispatch paths in other files. */
+int pa_any_int_box_value(int64_t v, int64_t* out) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
+    if (!pa_unknown_is_heap(v)) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+    if (h->kind != PYADAMAS_RC_ANYINT) return 0;
+    if (out) *out = *(int64_t*)(uintptr_t)v;
+    return 1;
 }
 
 /* ── 常量 float 盒缓存 ─────────────────────────────────────────
@@ -763,6 +792,19 @@ int64_t pa_any_neg(int64_t v, int64_t dv) {
 static int any_unknown_eq(int64_t a, int64_t b, int depth) {
     if (a == b) return 1;
     if (depth > 32) return 0;  /* 自引用容器防御 */
+    /* R144：动态整数盒按数值与普通整数比较（0 与 None 的旧同形边界
+       只在没有盒的裸机器字上保留）。 */
+    {
+        int64_t av = 0, bv = 0;
+        const int abox = pa_any_int_box_value(a, &av);
+        const int bbox = pa_any_int_box_value(b, &bv);
+        if (abox || bbox) {
+            if (abox && bbox) return av == bv;
+            if (abox)
+                return !pa_unknown_is_heap(b) && !pa_nanbox_is_int(b) && av == b;
+            return !pa_unknown_is_heap(a) && !pa_nanbox_is_int(a) && bv == a;
+        }
+    }
     if (!pa_unknown_is_heap(a) || !pa_unknown_is_heap(b)) return 0;
     if (pa_nanbox_is_ptr(a)) a = pa_nanbox_untag_ptr(a);
     if (pa_nanbox_is_ptr(b)) b = pa_nanbox_untag_ptr(b);
@@ -777,6 +819,15 @@ static int any_unknown_eq(int64_t a, int64_t b, int depth) {
     }
     if (ha->kind == PYADAMAS_RC_STR && hb->kind == PYADAMAS_RC_STR)
         return pa_str_eq((PyAdamasStr*)a, (PyAdamasStr*)b) != 0;
+    if (ha->kind == PYADAMAS_RC_ANYINT || hb->kind == PYADAMAS_RC_ANYINT) {
+        int64_t av = a, bv = b;
+        if (ha->kind == PYADAMAS_RC_ANYINT) av = *(int64_t*)(uintptr_t)a;
+        if (hb->kind == PYADAMAS_RC_ANYINT) bv = *(int64_t*)(uintptr_t)b;
+        if ((ha->kind == PYADAMAS_RC_ANYINT || !pa_unknown_is_heap(a)) &&
+            (hb->kind == PYADAMAS_RC_ANYINT || !pa_unknown_is_heap(b)))
+            return av == bv;
+        return unknown_kind_value_eq(a, b, depth);
+    }
     if (ha->kind == PYADAMAS_RC_BIGINT && hb->kind == PYADAMAS_RC_BIGINT)
         return pa_big_cmp((PyAdamasBig*)a, (PyAdamasBig*)b) == 0;
     if (ha->kind == PYADAMAS_RC_LIST && hb->kind == PYADAMAS_RC_LIST) {
@@ -934,6 +985,9 @@ static void any_decode_tag(int64_t v, int64_t tag, AnyVal* o) {
                 memcpy(&o->f, (void*)(uintptr_t)v, sizeof o->f);
             } else if (h->kind == PYADAMAS_RC_BIGINT) {
                 o->kind = ANY_BIG;
+            } else if (h->kind == PYADAMAS_RC_ANYINT) {
+                o->kind = ANY_INT;
+                o->i = *(int64_t*)(uintptr_t)v;
             } else if (h->kind == PYADAMAS_RC_STR) {
                 o->kind = ANY_STR;
                 o->s = (PyAdamasStr*)(uintptr_t)v;
@@ -1341,6 +1395,7 @@ static int64_t any_type_from_heap(int64_t v) {
            能精确判出来（P2 类型码口径）。 */
         case PYADAMAS_RC_JSONNULL: return PA_TYPE_NONE;
         case PYADAMAS_RC_JSONBOOL: return PA_TYPE_BOOL;
+        case PYADAMAS_RC_ANYINT: return PA_TYPE_INT;
         case PYADAMAS_RC_OBJ_GEN:
             return PA_TYPE_OBJECT;
         case PYADAMAS_RC_OBJ_CLASS: {

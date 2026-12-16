@@ -1257,6 +1257,7 @@ enum {
     JC_LIST,
     JC_DICT,
     JC_BIG,
+    JC_INTBOX,
     JC_OTHER,
 };
 
@@ -1272,6 +1273,7 @@ static int json_classify(int64_t v) {
         case PYADAMAS_RC_LIST: return JC_LIST;
         case PYADAMAS_RC_DICT: return JC_DICT;
         case PYADAMAS_RC_BIGINT: return JC_BIG;
+        case PYADAMAS_RC_ANYINT: return JC_INTBOX;
         default: return JC_OTHER;
     }
 }
@@ -1509,6 +1511,9 @@ static void jb_any_value(JBuf* b, int64_t v, int64_t depth) {
             pa_rc_dec(t);
             return;
         }
+        case JC_INTBOX:
+            jb_i64(b, *(int64_t*)(uintptr_t)v);
+            return;
         case JC_LIST: {
             PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
             jb_ch(b, '[');
@@ -1541,6 +1546,8 @@ static void jb_any_value(JBuf* b, int64_t v, int64_t depth) {
                     jb_f64(b, kd);
                     jb_ch(b, '"');
                 } else {
+                    int64_t ik = 0;
+                    if (pa_any_int_box_value(kv, &ik)) kv = ik;
                     jb_ch(b, '"');
                     jb_i64(b, kv);
                     jb_ch(b, '"');
@@ -1570,6 +1577,8 @@ static _Noreturn void json_type_error(const char* fname, const char* what) {
 static int64_t json_get_value(int64_t v, int64_t key, int* found, int has_def,
                               int64_t def) {
     (void)def; /* 默认值只在 json_get_op 的未命中路径用，这里只回传 found */
+    int64_t kbox = 0;
+    if (pa_any_int_box_value(key, &kbox)) key = kbox;
     int jc = json_classify(v);
     if (jc == JC_DICT) {
         PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)v;
@@ -1647,6 +1656,7 @@ static int64_t json_get_op(int64_t v, int64_t key, int has_def, int64_t def,
 static int64_t json_as_int(int64_t v) {
     int jc = json_classify(v);
     if (jc == JC_NONHEAP) return v;
+    if (jc == JC_INTBOX) return *(int64_t*)(uintptr_t)v;
     if (jc == JC_BOOL) return json_bool_payload(v);
     json_type_error("as_int", "value is not an int");
 }
@@ -1654,6 +1664,7 @@ static int64_t json_as_int(int64_t v) {
 static double json_as_double(int64_t v) {
     int jc = json_classify(v);
     if (jc == JC_NONHEAP) return (double)v;
+    if (jc == JC_INTBOX) return (double)*(int64_t*)(uintptr_t)v;
     if (jc == JC_BOOL) return (double)json_bool_payload(v);
     if (jc == JC_FLOAT) {
         double d;
@@ -1678,6 +1689,7 @@ static int64_t json_truthy(int64_t v) {
             return d != 0.0;
         }
         case JC_BIG: return pa_big_truth((PyAdamasBig*)(uintptr_t)v);
+        case JC_INTBOX: return *(int64_t*)(uintptr_t)v != 0;
         default: return 1;
     }
 }
@@ -1693,6 +1705,7 @@ static int64_t json_type_name(int64_t v) {
         case JC_LIST: name = "list"; break;
         case JC_DICT: name = "dict"; break;
         case JC_BIG: name = "int"; break;
+        case JC_INTBOX: name = "int"; break;
         default: name = "unknown"; break;
     }
     return (int64_t)str_new_ascii(name, (int64_t)strlen(name));
@@ -1704,6 +1717,7 @@ static int64_t json_len_op(int64_t v) {
         case JC_LIST: return ((PyAdamasList*)(uintptr_t)v)->len;
         case JC_DICT: return ((PyAdamasDict*)(uintptr_t)v)->len;
         case JC_BIG: return 1; /* 数字没有长度；兜底成 1 不静默给 0 */
+        case JC_INTBOX: return 1; /* R144：动态整数盒沿用 BIGINT 的数值兜底 */
         default: json_type_error("len", "value has no len()");
     }
 }

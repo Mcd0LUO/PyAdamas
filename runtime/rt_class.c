@@ -542,6 +542,9 @@ PyAdamasList* pa_any_iter_list(int64_t v) {
         case PYADAMAS_RC_JSONBOOL:
             pa_raise_c("TypeError", "'bool' object is not iterable");
             return NULL;
+        case PYADAMAS_RC_ANYINT:
+            pa_raise_c("TypeError", "'int' object is not iterable");
+            return NULL;
         default:
             pa_raise_c("TypeError", "object is not iterable");
             return NULL;
@@ -587,6 +590,9 @@ int64_t pa_any_index(int64_t v, int64_t i) {
                 return 0;
             case PYADAMAS_RC_JSONBOOL:
                 pa_raise_c("TypeError", "'bool' object is not subscriptable");
+                return 0;
+            case PYADAMAS_RC_ANYINT:
+                pa_raise_c("TypeError", "'int' object is not subscriptable");
                 return 0;
             default:
                 pa_raise_c("TypeError", "object is not subscriptable");
@@ -649,6 +655,9 @@ int64_t pa_any_len(int64_t v) {
                 return 0;
             case PYADAMAS_RC_JSONBOOL:
                 pa_raise_c("TypeError", "object of type 'bool' has no len()");
+                return 0;
+            case PYADAMAS_RC_ANYINT:
+                pa_raise_c("TypeError", "object of type 'int' has no len()");
                 return 0;
             default:
                 /* deque / buffer / 类实例等：要么有 __len__ 走 dunder，要么抛错。
@@ -720,6 +729,9 @@ int64_t pa_any_contains(int64_t hay, int64_t needle) {
             case PYADAMAS_RC_JSONBOOL:
                 pa_raise_c("TypeError", "argument of type 'bool' is not iterable");
                 return 0;
+            case PYADAMAS_RC_ANYINT:
+                pa_raise_c("TypeError", "argument of type 'int' is not iterable");
+                return 0;
             default:
                 pa_raise_c("TypeError", "argument is not a container");
                 return 0;
@@ -786,6 +798,8 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
                    的读写口径不一致。 */
                 int kh = pa_unknown_is_heap(k) ? 1 : 0;
                 int kk = (int)d->key_kind;
+                int64_t kbox = 0;
+                if (kh && kk == 0 && pa_any_int_box_value(k, &kbox)) kh = 0;
                 if (kk == 1) {
                     PyAdamasRc* hk = kh
                         ? (PyAdamasRc*)(uintptr_t)((uint64_t)k - (uint64_t)PYADAMAS_RC_HDR)
@@ -811,6 +825,9 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
                 return 0;
             case PYADAMAS_RC_JSONBOOL:
                 pa_raise_c("TypeError", "'bool' object does not support item assignment");
+                return 0;
+            case PYADAMAS_RC_ANYINT:
+                pa_raise_c("TypeError", "'int' object does not support item assignment");
                 return 0;
             default:
                 pa_raise_c("TypeError", "object does not support item assignment");
@@ -857,6 +874,9 @@ int64_t pa_any_delindex(int64_t v, int64_t k) {
             case PYADAMAS_RC_JSONBOOL:
                 pa_raise_c("TypeError", "'bool' object doesn't support item deletion");
                 return 0;
+            case PYADAMAS_RC_ANYINT:
+                pa_raise_c("TypeError", "'int' object doesn't support item deletion");
+                return 0;
             default:
                 pa_raise_c("TypeError", "object doesn't support item deletion");
                 return 0;
@@ -893,6 +913,9 @@ PyAdamasList* pa_any_iter_list_t(int64_t v, int64_t tag) {
                     return pa_dict_keys((PyAdamasDict*)(uintptr_t)v);
                 case PYADAMAS_RC_STR:
                     return pa_str_to_list((PyAdamasStr*)(uintptr_t)v);
+                case PYADAMAS_RC_ANYINT:
+                    pa_raise_c("TypeError", "'int' object is not iterable");
+                    return NULL;
                 default:
                     pa_raise_c("TypeError", "object is not iterable");
                     return NULL;

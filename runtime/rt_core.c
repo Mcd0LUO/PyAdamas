@@ -75,6 +75,7 @@ const PaRcOps pa_rc_ops[64] = {
     /* OBJ_CHAN */ {chan_destroy, NULL},
     /* OBJ_SEM */ {sem_destroy, NULL},
     /* WEAKREF */ {pa_weakref_dtor_forward, NULL},
+    /* ANYINT */ {NULL, NULL},
 };  /* 其余下标默认 NULL（静态区零初始化） */
 
 /* ══════════════════════════════════════════════════════════════════
@@ -1823,6 +1824,8 @@ static int rc_leaf_untracked(const PyAdamasRc* h) {
     if (h->kind == PYADAMAS_RC_STR) return 1;
     // 0.324：unknown 域的 float 盒无出边、不可变，按叶子处理。
     if (h->kind == PYADAMAS_RC_CPYFLOAT) return 1;
+    /* R144：动态整数盒同样无出边，按叶子处理。 */
+    if (h->kind == PYADAMAS_RC_ANYINT) return 1;
     // range 只存边界，没有堆字段（出边为零），不可能处在环里。
     if (h->kind == PYADAMAS_RC_RANGE) return 1;
     // 值类型 struct：payload 只有标量字段，同样没有出边。
@@ -2489,7 +2492,8 @@ void rc_index_rehash(size_t ncap) {
    的地址），所以主索引未命中时无条件再查一次位图。 */
 static inline int rc_index_is_leaf_obj(const PyAdamasRc* h) {
     return gc_leaf_mode &&
-           (h->kind == PYADAMAS_RC_STR || h->kind == PYADAMAS_RC_CPYFLOAT) &&
+           (h->kind == PYADAMAS_RC_STR || h->kind == PYADAMAS_RC_CPYFLOAT ||
+            h->kind == PYADAMAS_RC_ANYINT) &&
            leaf_slot_ok((uintptr_t)h);
 }
 
@@ -2862,7 +2866,8 @@ void rc_link(PyAdamasRc* h) {
     // 索引叶子（str/bytes）：不进链、不进新生代、不参与 GC 记账，但必须
     // 留在存活堆索引里（unknown 探针的识别依据）。见 PYADAMAS_RC_LEAF。
     if (gc_leaf_mode &&
-        (h->kind == PYADAMAS_RC_STR || h->kind == PYADAMAS_RC_CPYFLOAT)) {
+        (h->kind == PYADAMAS_RC_STR || h->kind == PYADAMAS_RC_CPYFLOAT ||
+         h->kind == PYADAMAS_RC_ANYINT)) {
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_LEAF;
@@ -3286,6 +3291,11 @@ void pa_print_any(int64_t v) {
         }
         if (h->kind == PYADAMAS_RC_JSONBOOL) {
             fputs(*(int64_t*)(uintptr_t)v ? "True" : "False", stdout);
+            return;
+        }
+        /* R144：与 None/0 区分的动态整数盒，按普通整数打印。 */
+        if (h->kind == PYADAMAS_RC_ANYINT) {
+            pa_print_i64(*(int64_t*)(uintptr_t)v);
             return;
         }
         /* P4（lang_gaps）：print(类对象) 按 <class '...'> 印（CPython 口径）。 */

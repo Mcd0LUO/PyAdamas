@@ -481,6 +481,10 @@ enum {
     PYADAMAS_RC_OBJ_CHAN,  /* chan */
     PYADAMAS_RC_OBJ_SEM,   /* sem */
     PYADAMAS_RC_WEAKREF,  /* weakref（0.953）：旁表节点，无堆出边 */
+    /* R144：unknown 域里需要与 None 区分的整数。8 字节无出边盒，payload 是
+       int64（目前由 next(..., None) 的正常整数结果使用）。不能复用 BIGINT：
+       那会把动态算术提升为任意精度，破坏项目 int64 回绕语义。 */
+    PYADAMAS_RC_ANYINT,
 };
 
 #define PYADAMAS_RC_OBJ_FIRST ((int64_t)PYADAMAS_RC_OBJ_GEN)
@@ -834,6 +838,8 @@ extern PA_MT_TLS int64_t pa_dyn_argbox;
 extern PA_MT_TLS int64_t pa_dyn_ret_f64;
 double pa_dyn_unbox_f64(int64_t w);
 int64_t pa_any_is_float(int64_t v);
+int64_t pa_any_box_int(int64_t v);
+int pa_any_int_box_value(int64_t v, int64_t* out);
 void pa_any_float_cache_shutdown(void);
 double pa_any_to_f64(int64_t v);
 int64_t pa_any_to_i64(int64_t v);

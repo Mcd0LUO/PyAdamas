@@ -2140,6 +2140,8 @@ static int pa_unknown_sort_family(int64_t v, int zero_is_num) {
     if (v == 0)  /* None 或整数 0：两者同表示，只能按 zero_is_num 取口径 */
         return zero_is_num ? PA_UK_NUM : PA_UK_OTHER;
     if (!pa_unknown_is_heap(v)) return PA_UK_NUM;
+    int64_t boxed = 0;
+    if (pa_any_int_box_value(v, &boxed)) return PA_UK_NUM;
     switch (((PyAdamasRc*)((uintptr_t)v - (uintptr_t)PYADAMAS_RC_HDR))->kind) {
         case PYADAMAS_RC_STR: return PA_UK_STR;
         case PYADAMAS_RC_CPYFLOAT:
@@ -2162,6 +2164,9 @@ static const char* pa_uk_family_name(int fam) {
 /* 全数值族的精确混比：int/bool 走机器字，float 盒读 double，big 按值。
    与 pa_any_cmp 的数值口径一致（big 与标量混比走 double 提升）。 */
 static int pa_uk_num_cmp(int64_t a, int64_t b) {
+    int64_t iv = 0;
+    if (pa_any_int_box_value(a, &iv)) a = iv;
+    if (pa_any_int_box_value(b, &iv)) b = iv;
     int ah = pa_unknown_is_heap(a), bh = pa_unknown_is_heap(b);
     if (!ah && !bh) return (a > b) - (a < b);
     PyAdamasRc* ha = ah ? (PyAdamasRc*)((uintptr_t)a - (uintptr_t)PYADAMAS_RC_HDR) : NULL;
@@ -2805,6 +2810,8 @@ int64_t pa_list_max_i64(PyAdamasList* l) {
    缓存槽冲突拿到不同地址）。 */
 static int unknown_kind_numeric(int64_t v, int64_t* i, double* d) {
     if (pa_nanbox_is_int(v)) { *i = pa_nanbox_untag_int(v); return 1; }
+    int64_t boxed = 0;
+    if (pa_any_int_box_value(v, &boxed)) { *i = boxed; return 1; }
     if (!pa_unknown_is_heap(v)) { *i = v; return 1; }
     if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);

@@ -1,0 +1,92 @@
+# R144: next(it, None) 的整数结果使用专用动态整数盒，经局部、参数、
+# 返回、闭包、容器、集合与 JSON 动态访问保持 int64 语义。
+# 不覆盖：unknown 元素列表里的裸 0 仍与 None 同形；% 格式化、type()、
+# format()、unknown->静态 int 转换仍是能力缺口/既有表示边界（见 docs/dynamic-values.md）。
+
+def relay(value: object) -> object:
+    return value
+
+def ident(value: object) -> object:
+    return value
+
+it = iter([0, 1])
+a = next(it, None)
+b = next(it, None)
+c = next(it, None)
+print(a is None, b is None, c is None)
+print(a, b, c, bool(a), bool(b), bool(c))
+print(a == 0, a == False, a != 0, a < 1, a >= 0)
+print(isinstance(a, int), isinstance(a, bool), isinstance(a, float), isinstance(a, str))
+print(a + 9223372036854775807 + 1)
+print(a + 1, a - 1, a * -1)
+print(str(a), repr(a), f"{a}")
+
+r = relay(a)
+print(r is None, r + 9223372036854775807 + 1)
+print(ident(a) is None, ident(None) is None)
+
+def make(x: object):
+    def read() -> object:
+        return x
+    def read_default(y: object = x) -> object:
+        return y
+    return read, read_default
+
+f, fd = make(a)
+print(f() is None, f() + 9223372036854775807 + 1)
+print(fd() is None, fd() + 9223372036854775807 + 1)
+
+xs: list[object] = [a, b, None]
+print(xs, a in xs, 0 in xs, None in xs)
+ys: list[object] = []
+ys.append(a)
+print(len(ys), ys[0] is None, ys[0])
+
+d: dict[object, int] = {}
+d[a] = 7
+print(len(d), d[a], d[0], a in d, 0 in d)
+s: set[object] = {a}
+print(len(s), a in s, 0 in s)
+print(sorted([a, 2, -1]))
+
+di: dict[int, str] = {0: 'z'}
+di[a] = 'new'
+print(di, di[0])
+
+flags = iter([False, True])
+f0 = next(flags, None)
+f1 = next(flags, None)
+print(f0, isinstance(f0, bool), f0 == False, f0 + 9223372036854775807 + 1)
+print(f1, isinstance(f1, bool), f1 + 9223372036854775807 + 1)
+
+import json
+print(json.stringify(a), json.type(a), json.as_int(a))
+print(json.stringify({'k': a}), json.stringify([a, None]))
+print(json.get(json.parse('[10,20]'), a), json.has(json.parse('[10,20]'), a))
+# R143 起 json.len 对数字返回 1；R144 让动态整数盒沿用同一兜底。
+print(json.len(a))
+
+# --- expect ---
+# False False True
+# 0 1 None False True False
+# True True False True True
+# True False False False
+# -9223372036854775808
+# 1 -1 0
+# 0 0 0
+# False -9223372036854775808
+# False True
+# False -9223372036854775808
+# False -9223372036854775808
+# [0, 1, 0] True True True
+# 1 False 0
+# 1 7 7 True True
+# 1 True True
+# [-1, 0, 2]
+# {0: 'new'} new
+# False True True -9223372036854775808
+# True True -9223372036854775807
+# 0 int 0
+# {"k": 0} [0, 0]
+# 10 True
+# 1

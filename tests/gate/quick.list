@@ -133,3 +133,6 @@ net_*.py
 vect_*.py
 # —— 假值守卫窄化（R13）——
 narrow_falsy_reassign.py
+
+# —— 动态整数盒与 None 区分（R144）——
+dynamic_integer_boxes.py

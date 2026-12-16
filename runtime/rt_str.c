@@ -190,6 +190,12 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
         case PYADAMAS_RC_JSONBOOL:
             ar_cstr(b, *(int64_t*)(uintptr_t)v ? "True" : "False");
             return;
+        case PYADAMAS_RC_ANYINT: {
+            PyAdamasStr* s = pa_str_from_i64(*(int64_t*)(uintptr_t)v);
+            ar_put(b, s->data, (size_t)s->len);
+            pa_rc_dec(s);
+            return;
+        }
         /* BUG-3：类实例（异构容器里的元素）。以前落到 default 按机器字印
            指针 —— 调试时看到一串数字。这里按 repr 语义调用户实现的
            __repr__；没有实现退回 <Name object>（与静态路径同形）。 */
@@ -989,6 +995,8 @@ PyAdamasStr* pa_str_any(int64_t v) {
                 memcpy(&d, (void*)(uintptr_t)v, sizeof d);
                 return pa_str_from_f64(d);
             }
+            if (h->kind == PYADAMAS_RC_ANYINT)
+                return pa_str_from_i64(*(int64_t*)(uintptr_t)v);
             /* str(list) == repr(list)，str(dict) == repr(dict)。 */
             if (h->kind == PYADAMAS_RC_LIST || h->kind == PYADAMAS_RC_DICT)
                 return pa_repr_any(v);

@@ -932,6 +932,7 @@ int64_t pa_truth_unknown(int64_t v) {
         /* 动态 JSON 的 null/bool 盒：None 假、bool 按 payload。 */
         case PYADAMAS_RC_JSONNULL: return 0;
         case PYADAMAS_RC_JSONBOOL: return *(int64_t*)(uintptr_t)v != 0;
+        case PYADAMAS_RC_ANYINT: return *(int64_t*)(uintptr_t)v != 0;
         /* 实例按 __bool__/__len__ 协议（原来落 default 恒真）。 */
         case PYADAMAS_RC_INSTANCE: return pa_instance_truth((void*)(uintptr_t)v);
         default: return 1;
@@ -960,6 +961,10 @@ void pa_print_any_repr(int64_t v) {
         if (h->kind == PYADAMAS_RC_CPYFLOAT || h->kind == PYADAMAS_RC_LIST ||
             h->kind == PYADAMAS_RC_DICT) {
             pa_print_cpy_value(v);
+            return;
+        }
+        if (h->kind == PYADAMAS_RC_ANYINT) {
+            pa_print_i64(*(int64_t*)(uintptr_t)v);
             return;
         }
         /* BUG-3：容器里 repr 语义的实例（__repr__ → <Name object>）。 */

@@ -6,7 +6,7 @@
 
 ## 文档地图
 
-**[R143 之后的长期路线图](long-term-roadmap.md)**：近期六轮、阶段依赖、验收标准及暂缓事项。
+**[R144 之后的长期路线图](long-term-roadmap.md)**：近期六轮、阶段依赖、验收标准及暂缓事项。
 
 | 文档 | 回答什么问题 | 主要对应的源码 |
 |---|---|---|
@@ -19,6 +19,8 @@
 | [runtime.md](runtime.md) | 编译产物运行时依赖什么？对象在内存里怎么摆？ | `runtime/rt_*.c` |
 | [unknown-convergence.md](unknown-convergence.md) | unknown 到底贵在哪？为什么「局部变量推不出来」不是主要矛盾？真正的杠杆（泛型 + 分别编译）被什么卡住？ | src/typecheck/ stdlib/heapq.py |
 | [unknown-semantics-audit.md](unknown-semantics-audit.md) | 「类型/种类未知」时运行时为什么容易退化成指针语义？今天修了哪 4 个 bug、还剩哪些缺口？ | `runtime/rt_dict.c` `runtime/rt_list.c` `runtime/rt_any.c` |
+| [dynamic-values.md](dynamic-values.md) | R144 动态值矩阵：None/False/0/浮点/字符串/big 经局部、参数、返回、闭包、容器、键、字段、JSON 和模块全局槽的实测结果，以及已修/未修的边界 | `runtime/rt_any.c` `runtime/rt_dict.c` `runtime/rt_json.c` `tests/run/dynamic_integer_boxes.py` |
+| [r145-representation.md](r145-representation.md) | R145 表示决策记录：为什么改用统一 16 字节标签联合而不是继续加盒或 NaN-boxing，标签如何决定所有权、容器槽和 ABI/缓存如何迁移 | `runtime/pa_dyn.h`（计划） |
 | [semantics-audit-playbook.md](semantics-audit-playbook.md) | 语义审计怎么做：穷举对拍、先查文档、UB 期望、找全同类点位、标准流程 | `tests/` `docs/compatibility.md` |
 | [compatibility.md](compatibility.md) | 和 CPython 的差异清单，以及正确性是怎么验证的 | `tests/` |
 | [development.md](development.md) | 怎么构建、怎么测、怎么调试、加功能要动哪几处 | `CMakeLists.txt` `tests/` |
