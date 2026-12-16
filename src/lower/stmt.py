@@ -1068,9 +1068,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rc_dec(m, f, oldg)
         return
     if tty == IR_FLOAT:
-        # stage0 lower_aug_assign 的 float 分支：先 convert_to 两侧到 float，
-        # 末尾数值域 tail 再按 **AST 类型** coerce 一次 —— int 常量因此出现两次
-        # convert（逐字节契约）；unknown RHS 是两次 pa_any_to_f64 解盒。
+        # Unbox once. Only historical canonical text repeats the conversion.
         bop0: str = aug_bin_kind(op)
         if bop0 != "add" and bop0 != "sub" and bop0 != "mul" and bop0 != "div" and bop0 != "floordiv" and bop0 != "mod" and bop0 != "pow":
             unsup("float augassign op " + op)
@@ -1083,8 +1081,9 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         elif vty != IR_FLOAT:
             unsup("augassign rhs type " + vty)
         cur0 = coerce(m, f, cur0, tty, IR_FLOAT)
-        rv0 = coerce(m, f, rv0, vty, IR_FLOAT)
-        r1: int = e_bin_ty(m, f, bop0, IR_FLOAT, cur0, rv0)
+        if m.legacy_canonical == 1:
+            rv0 = coerce(m, f, rv0, vty, IR_FLOAT)
+        r1: int = numeric_bin(m, f, bop0, IR_FLOAT, cur0, rv0)
         gen_assign_to(m, f, env, tg, r1, IR_FLOAT)
         return
     if tty == "big":

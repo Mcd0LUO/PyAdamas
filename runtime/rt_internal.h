@@ -2165,6 +2165,10 @@ int pa_vt_gc_preempt_enabled(void);
 /* 扫描一段保守根区间（GC 抢占时扫 worker 的 jmp_buf）。 */
 void pa_gc_scan_regs_range(const void* base, int64_t bytes);
 void pa_import_module(int64_t* ready, void (*init)(void));
+
+double pa_math_floor_div(double x, double y);
+double pa_math_float_mod(double x, double y);
+double pa_math_float_pow(double x, double y);
 double pa_math_sqrt(double x);
 int64_t pa_math_floor(double x);
 int64_t pa_math_ceil(double x);

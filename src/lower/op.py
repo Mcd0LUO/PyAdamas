@@ -318,6 +318,18 @@ def builtin_dict_ty(m: IrMod, env: Env, n: Node) -> str:
     return builtin_dict_call_ty(m, env, n)
 
 
+def numeric_bin(m: IrMod, f: IrFn, kind: str, ty: str, a: int, b: int) -> int:
+    if ty == IR_FLOAT and m.legacy_canonical == 0:
+        # True division retains the language’s IEEE divsd semantics.
+        if kind == "floordiv":
+            return e_call_rt(m, f, "pa_math_floor_div", ty, [a, b])
+        if kind == "mod":
+            return e_call_rt(m, f, "pa_math_float_mod", ty, [a, b])
+        if kind == "pow":
+            return e_call_rt(m, f, "pa_math_float_pow", ty, [a, b])
+    return e_bin_ty(m, f, kind, ty, a, b)
+
+
 def builtin_divmod_ty(m: IrMod, env: Env, n: Node) -> str:
     # R57 T-COV：内建 divmod 的静态结果类型（任一实参 big → 两侧加宽到 big，
     # 元组元素类型 big；否则 int/bool 域 → 同构 int 元组）。
@@ -326,6 +338,8 @@ def builtin_divmod_ty(m: IrMod, env: Env, n: Node) -> str:
         unsup("divmod argument count")
     dmt0: str = expr_type(m, env, dm0[0])
     dmt1: str = expr_type(m, env, dm0[1])
+    if (dmt0 == IR_FLOAT or dmt1 == IR_FLOAT) and is_num_ty(dmt0) == 1 and is_num_ty(dmt1) == 1:
+        return "tuple[float, float]"
     if dmt0 == "big" or dmt1 == "big":
         return "tuple[big, big]"
     if (dmt0 == IR_INT or dmt0 == IR_BOOL) and (dmt1 == IR_INT or dmt1 == IR_BOOL):
@@ -355,6 +369,14 @@ def gen_builtin_divmod(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         t: int = e_tuple_new(m, f, [q, r], "tuple[big, big]")
         rc_temp_push(m, f, t)
         return t
+    if (at == IR_FLOAT or bt == IR_FLOAT) and is_num_ty(at) == 1 and is_num_ty(bt) == 1:
+        x: int = coerce(m, f, gen_expr(m, f, env, dd[0]), at, IR_FLOAT)
+        y: int = coerce(m, f, gen_expr(m, f, env, dd[1]), bt, IR_FLOAT)
+        quot: int = numeric_bin(m, f, "floordiv", IR_FLOAT, x, y)
+        rem: int = numeric_bin(m, f, "mod", IR_FLOAT, x, y)
+        pair: int = e_tuple_new(m, f, [quot, rem], "tuple[float, float]")
+        rc_temp_push(m, f, pair)
+        return pair
     if (at != IR_INT and at != IR_BOOL) or (bt != IR_INT and bt != IR_BOOL):
         unsup("divmod on " + at + "/" + bt)
     a2: int = gen_expr(m, f, env, dd[0])
@@ -1122,4 +1144,4 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     b: int = gen_expr(m, f, env, n.kids[1])
     a = coerce(m, f, a, lt, rty)
     b = coerce(m, f, b, rt, rty)
-    return e_bin_ty(m, f, kind, rty, a, b)
+    return numeric_bin(m, f, kind, rty, a, b)

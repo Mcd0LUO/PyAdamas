@@ -2,6 +2,42 @@
 #include "rt_internal.h"
 
 #include <float.h>  /* DBL_* / FLT_RADIX：sys.float_info（0.520） */
+#include <limits.h>
+
+static double checked_math_result(double x, double result) {
+    if (isfinite(x) && isinf(result)) pa_raise_c("OverflowError", "math range error");
+    if (!isnan(x) && isnan(result)) pa_raise_c("ValueError", "math domain error");
+    return result;
+}
+
+
+/* Compute the quotient from the remainder. Rounding x/y first loses a
+   unit when an inexact ratio just below an integer rounds up (1 // .1). */
+double pa_math_floor_div(double x, double y) {
+    if (y == 0.0) pa_raise_c("ZeroDivisionError", "float floor division by zero");
+    double rem = fmod(x, y);
+    double q = (x - rem) / y;
+    if (rem != 0.0 && ((rem < 0.0) != (y < 0.0))) q -= 1.0;
+    if (q == 0.0) return copysign(0.0, x / y);
+    double integral = floor(q);
+    return q - integral > 0.5 ? integral + 1.0 : integral;
+}
+
+double pa_math_float_mod(double x, double y) {
+    if (y == 0.0) pa_raise_c("ZeroDivisionError", "float modulo");
+    double rem = fmod(x, y);
+    if (rem == 0.0) return copysign(0.0, y);
+    return (rem < 0.0) != (y < 0.0) ? rem + y : rem;
+}
+
+double pa_math_float_pow(double x, double y) {
+    if (x == 0.0 && y < 0.0 && isfinite(y))
+        pa_raise_c("ZeroDivisionError", "0.0 cannot be raised to a negative power");
+    double result = pow(x, y);
+    if (isfinite(x) && isfinite(y) && isinf(result))
+        pa_raise_c("OverflowError", "numerical result out of range");
+    return result;
+}
 
 /* ── 数学 / 内置模块 ──────────────────────────────────────────── */
 
@@ -21,9 +57,9 @@ static int64_t math_f2i_checked(double v) {
 int64_t pa_math_floor(double x) { return math_f2i_checked(floor(x)); }
 int64_t pa_math_ceil(double x) { return math_f2i_checked(ceil(x)); }
 double pa_math_fabs(double x) { return fabs(x); }
-double pa_math_sin(double x) { return sin(x); }
-double pa_math_cos(double x) { return cos(x); }
-double pa_math_tan(double x) { return tan(x); }
+double pa_math_sin(double x) { return checked_math_result(x, sin(x)); }
+double pa_math_cos(double x) { return checked_math_result(x, cos(x)); }
+double pa_math_tan(double x) { return checked_math_result(x, tan(x)); }
 /* 0.952：`math.log(x, base)`。base == 0 是「自然对数」哨兵（见 math.pysig），
    走与单参版**完全相同**的路径，保证 `math.log(x)` 的输出逐位不变。 */
 double pa_math_log_base(double x, double base) {
@@ -45,10 +81,16 @@ double pa_math_log10(double x) {
     if (x <= 0) pa_raise_c("ValueError", "math domain error");
     return log10(x);
 }
-double pa_math_exp(double x) { return exp(x); }
-double pa_math_pow(double x, double y) { return pow(x, y); }
+double pa_math_exp(double x) { return checked_math_result(x, exp(x)); }
+double pa_math_pow(double x, double y) {
+    if (isnan(x) || isnan(y)) return pow(x, y);
+    if (x == 0.0 && y < 0 && isfinite(y)) pa_raise_c("ValueError", "math domain error");
+    double result = pow(x, y);
+    return isfinite(y) ? checked_math_result(x, result) : result;
+}
 double pa_math_fmod(double x, double y) {
-    if (y == 0) pa_raise_c("ValueError", "math domain error");
+    if (isnan(x) || isnan(y)) return NAN;
+    if (y == 0.0 || isinf(x)) pa_raise_c("ValueError", "math domain error");
     return fmod(x, y);
 }
 double pa_math_atan2(double y, double x) { return atan2(y, x); }
@@ -57,38 +99,32 @@ double pa_math_degrees(double x) { return x * (180.0 / M_PI); }
 double pa_math_radians(double x) { return x * (M_PI / 180.0); }
 /* 0.952：float.is_integer()。trunc 返回 int64，超大浮点会溢出，这里直接比。 */
 /* 0.952：int/float.as_integer_ratio()。float 版用 frexp 精确分解（53 位有效位），
-   再按 gcd 约分；超出 i64 表示范围时明确 OverflowError（CPython 返回 big，
+   先约去二的公因子；超出 i64 表示范围时明确 OverflowError（CPython 返回 big，
    本实现暂不做 big 元组）。 */
-static int64_t ratio_gcd(int64_t a, int64_t b) {
-    if (a < 0) a = -a;
-    if (b < 0) b = -b;
-    while (b) { int64_t t = a % b; a = b; b = t; }
-    return a;
-}
 
 int64_t pa_int_as_integer_ratio(int64_t v) {
     return (int64_t)pa_tuple_new_filled(2, 0, v, 1, 0, 0);
 }
 
 int64_t pa_float_as_integer_ratio(double x) {
-    if (!isfinite(x)) pa_raise_c("ValueError", "cannot convert Infinity/NaN to integer ratio");
+    if (isinf(x)) pa_raise_c("OverflowError", "cannot convert Infinity to integer ratio");
+    if (isnan(x)) pa_raise_c("ValueError", "cannot convert NaN to integer ratio");
     if (x == 0.0) return (int64_t)pa_tuple_new_filled(2, 0, 0, 1, 0, 0);
-    int e = 0;
-    double m = frexp(x, &e);            /* |x| = m * 2^e, 0.5 <= |m| < 1 */
-    int64_t num = (int64_t)ldexp(m, 53); /* 精确的 53 位有效整数（带符号） */
-    int64_t den = 1;
-    int64_t shift = 53 - (int64_t)e;
-    if (shift > 0) {
-        if (shift >= 62) pa_raise_c("OverflowError", "as_integer_ratio: denominator out of range");
-        den = (int64_t)1 << shift;
-    } else if (shift < 0) {
-        if (-shift >= 62) pa_raise_c("OverflowError", "as_integer_ratio: numerator out of range");
-        num <<= -shift;
+    int exponent;
+    double mantissa = frexp(fabs(x), &exponent);
+    uint64_t mag = (uint64_t)ldexp(mantissa, DBL_MANT_DIG);
+    int shift = DBL_MANT_DIG - exponent;
+    /* Reduce powers of two before checking the final tuple width. */
+    while (shift > 0 && (mag & 1) == 0) { mag >>= 1; --shift; }
+    if (shift > 62) pa_raise_c("OverflowError", "as_integer_ratio: denominator out of range");
+    int64_t den = shift > 0 ? INT64_C(1) << shift : 1;
+    uint64_t limit = (uint64_t)INT64_MAX + (x < 0.0);
+    if (shift < 0) {
+        if (shift <= -64 || mag > (limit >> -shift))
+            pa_raise_c("OverflowError", "as_integer_ratio: numerator out of range");
+        mag <<= -shift;
     }
-    int64_t g = ratio_gcd(num, den);
-    num /= g;
-    den /= g;
-    if (den < 0) { num = -num; den = -den; }
+    int64_t num = x < 0.0 ? (int64_t)(0ULL - mag) : (int64_t)mag;
     return (int64_t)pa_tuple_new_filled(2, 0, num, den, 0, 0);
 }
 
@@ -104,9 +140,11 @@ int64_t pa_math_isfinite(double x) { return isfinite(x) ? 1 : 0; }
 
 int64_t pa_math_factorial(int64_t n) {
     if (n < 0) pa_raise_c("ValueError", "factorial() not defined for negative values");
-    int64_t r = 1;
-    for (int64_t i = 2; i <= n; ++i) r *= i;
-    return r;
+    /* 66! contains 64 factors of two; every later factorial wraps to zero. */
+    if (n >= 66) return 0;
+    uint64_t r = 1;
+    for (int64_t i = 2; i <= n; ++i) r *= (uint64_t)i;
+    return (int64_t)r;
 }
 
 static uint64_t math_mag(int64_t v) {
@@ -200,11 +238,11 @@ double pa_math_atanh(double x) {
     return atanh(x);
 }
 double pa_math_cbrt(double x) { return cbrt(x); }
-double pa_math_cosh(double x) { return cosh(x); }
-double pa_math_sinh(double x) { return sinh(x); }
+double pa_math_cosh(double x) { return checked_math_result(x, cosh(x)); }
+double pa_math_sinh(double x) { return checked_math_result(x, sinh(x)); }
 double pa_math_tanh(double x) { return tanh(x); }
-double pa_math_exp2(double x) { return exp2(x); }
-double pa_math_expm1(double x) { return expm1(x); }
+double pa_math_exp2(double x) { return checked_math_result(x, exp2(x)); }
+double pa_math_expm1(double x) { return checked_math_result(x, expm1(x)); }
 double pa_math_log1p(double x) {
     if (x <= -1.0) pa_raise_c("ValueError", "math domain error");
     return log1p(x);
@@ -227,19 +265,25 @@ double pa_math_ulp(double x) {
     if (isnan(x)) return x;
     if (isinf(x)) return fabs(x);
     if (x == 0.0) return nextafter(0.0, 1.0);
-    double up = nextafter(x, INFINITY);
-    return fabs(up - x);
+    double mag = fabs(x);
+    double up = nextafter(mag, INFINITY);
+    return isinf(up) ? mag - nextafter(mag, 0.0) : up - mag;
 }
 double pa_math_nextafter(double x, double y) { return nextafter(x, y); }
 double pa_math_remainder(double x, double y) {
-    if (y == 0.0) pa_raise_c("ValueError", "math domain error");
+    if (isnan(x) || isnan(y)) return NAN;
+    if (y == 0.0 || isinf(x)) pa_raise_c("ValueError", "math domain error");
     return remainder(x, y);
 }
-double pa_math_ldexp(double x, int64_t i) { return ldexp(x, (int)i); }
+double pa_math_ldexp(double x, int64_t i) {
+    int exponent = i > INT_MAX ? INT_MAX : i < INT_MIN ? INT_MIN : (int)i;
+    return checked_math_result(x, ldexp(x, exponent));
+}
 double pa_math_fma(double x, double y, double z) { return fma(x, y, z); }
 
 /* 0.952：`math.isclose(a, b, rel_tol=1e-9, abs_tol=0.0)`（CPython 口径）。 */
 int64_t pa_math_isclose(double a, double b, double rel_tol, double abs_tol) {
+    if (rel_tol < 0.0 || abs_tol < 0.0) pa_raise_c("ValueError", "tolerances must be non-negative");
     if (a == b) return 1;
     if (isinf(a) || isinf(b)) return 0;
     double diff = fabs(a - b);
@@ -568,14 +612,14 @@ void pa_int_from_f64_check(double v) {
 
 int64_t pa_pow_i64(int64_t base, int64_t exp) {
     if (exp < 0) return 0;
-    int64_t r = 1;
+    uint64_t r = 1, factor = (uint64_t)base;
     while (exp > 0) {
-        if (exp & 1) r *= base;
-        base *= base;
+        if (exp & 1) r *= factor;
+        factor *= factor;
         exp >>= 1;
     }
-    return r;
+    return (int64_t)r;
 }
 
 /* abs(int)：回绕语义和整数加减一致。 */
-int64_t pa_abs_i64(int64_t v) { return v < 0 ? -v : v; }
+int64_t pa_abs_i64(int64_t v) { return v < 0 ? (int64_t)(0ULL - (uint64_t)v) : v; }

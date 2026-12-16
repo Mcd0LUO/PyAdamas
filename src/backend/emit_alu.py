@@ -689,7 +689,12 @@ def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
     emit1(st, "movabsq", "$0x8000000000000000, %r8")
     emit2(st, "cmpq", "%r8", "%rax")
     emit1(st, "jne", ok2)
-    emit1(st, "call", "pa_panic_overflow")
+    if mode == DIV_MODE_MOD and f.plan.legacy_canonical == 0:
+        # MIN % -1 is zero even though the quotient would overflow.
+        emit2(st, "xorq", "%rdx", "%rdx")
+        emit1(st, "jmp", done)
+    else:
+        emit1(st, "call", "pa_panic_overflow")
     emit(st, ok2 + ":")
     emit(st, "\tcqto")
     emit1(st, "idivq", "%rcx")

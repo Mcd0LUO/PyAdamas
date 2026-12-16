@@ -1030,6 +1030,7 @@ def irf_opt_output(ir: IRModule) -> Module:
 # Bind module-owned inputs once for text, lowered and optimized IR alike.
 def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
     bind_output_plan(m.plan, im.identity, ctx.build.opt2, ctx.build.link_closure)
+    m.plan.legacy_canonical = ctx.legacy_canonical
     facts: LoweringFacts = im.facts
     if len(m.funcs) != len(facts.frames):
         raise ValueError("backend function count does not match lowering result")

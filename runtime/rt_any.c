@@ -563,27 +563,14 @@ static int64_t any_int_mod(int64_t a, int64_t b) {
         pa_panic_div0();
         return 0;
     }
-    if (a == INT64_MIN && b == -1) {
-        pa_panic_overflow();
-        return 0;
-    }
+    if (a == INT64_MIN && b == -1) return 0;
     int64_t r = a % b;
     if (r != 0 && ((r < 0) != (b < 0))) r += b;
     return r;
 }
 
-static double any_floor_div_d(double a, double b) {
-    double q = floor(a / b);
-    /* -0.0 的符号按除数归一（CPython: -0.0 // 3.0 == 0.0，-0.0 // -3.0 == 0.0） */
-    if (q == 0.0) return 0.0;
-    return q;
-}
-
-static double any_mod_d(double a, double b) {
-    double r = fmod(a, b);
-    if (r != 0.0 && ((r < 0.0) != (b < 0.0))) r += b;
-    return r;
-}
+static double any_floor_div_d(double a, double b) { return pa_math_floor_div(a, b); }
+static double any_mod_d(double a, double b) { return pa_math_float_mod(a, b); }
 
 static bool any_num(AnyVal a) {
     return a.kind == ANY_INT || a.kind == ANY_FLOAT || a.kind == ANY_BIG;
@@ -684,9 +671,9 @@ static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a
 
     if (!use_float) {
         switch (op) {
-            case PA_ANY_ADD: return x.i + y.i; /* int64 回绕语义，与静态 int 路径一致 */
-            case PA_ANY_SUB: return x.i - y.i;
-            case PA_ANY_MUL: return x.i * y.i;
+            case PA_ANY_ADD: return (int64_t)((uint64_t)x.i + (uint64_t)y.i); /* int64 回绕语义，与静态 int 路径一致 */
+            case PA_ANY_SUB: return (int64_t)((uint64_t)x.i - (uint64_t)y.i);
+            case PA_ANY_MUL: return (int64_t)((uint64_t)x.i * (uint64_t)y.i);
             case PA_ANY_FLOORDIV: return any_int_floordiv(x.i, y.i);
             case PA_ANY_MOD: return any_int_mod(x.i, y.i);
             default: break;
@@ -1129,9 +1116,9 @@ PaAnyPair pa_any_arith_t(int64_t op, int64_t a, int64_t tag_a,
 
     if (!use_float) {
         switch (op) {
-            case PA_ANY_ADD: return any_pair_i64(x.i + y.i);
-            case PA_ANY_SUB: return any_pair_i64(x.i - y.i);
-            case PA_ANY_MUL: return any_pair_i64(x.i * y.i);
+            case PA_ANY_ADD: return any_pair_i64((int64_t)((uint64_t)x.i + (uint64_t)y.i));
+            case PA_ANY_SUB: return any_pair_i64((int64_t)((uint64_t)x.i - (uint64_t)y.i));
+            case PA_ANY_MUL: return any_pair_i64((int64_t)((uint64_t)x.i * (uint64_t)y.i));
             case PA_ANY_FLOORDIV: return any_pair_i64(any_int_floordiv(x.i, y.i));
             case PA_ANY_MOD: return any_pair_i64(any_int_mod(x.i, y.i));
             default: break;

@@ -249,7 +249,9 @@ POST_SPLIT_EDITS = {
               "R109: 优化遍工作区与模块统计隔离",
               "023babfd0c4ade47",
               "R121: 普通输出语义与规范化兼容驱动",
-              "274af5e9ea44482c"),
+              "274af5e9ea44482c",
+              "R139: 将历史 canonical 序列化标志传递到后端",
+              "903f52e862c1b867"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -656,7 +658,9 @@ POST_SPLIT_EDITS = {
               "R137: 闭包实例默认值、间接调用与异构转发",
               "48b8d92f1df0214b",
               "R138: 多出口默认参数、间接接收者与挂起闭包",
-              "189065e4d7684903"),
+              "189065e4d7684903",
+              "R139: 浮点商余、零除与增量转换",
+              "dc19f340b9c6657a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -994,7 +998,9 @@ POST_SPLIT_EDITS = {
               "R134: 字典隐式写槽来源和全档寄存器排除",
               "ced2a25dd0ba286a",
               "R135: 兼容增量目标读写共享同一地址的 IR",
-              "9349fae0565ef8ee"),
+              "9349fae0565ef8ee",
+              "R139: 最小整数取余不触发商溢出",
+              "85f80ee999259671"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

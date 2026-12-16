@@ -624,8 +624,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         if attr == "as_integer_ratio":
             m_arity(attr, args, 0, 0)
             recv11: int = gen_expr(m, f, env, fn0.kids[0])
-            return e_call_rt(m, f, "pa_int_as_integer_ratio",
-                             "tuple[" + IR_INT + ", " + IR_INT + "]", [recv11])
+            ratio11: int = e_call_rt(m, f, "pa_int_as_integer_ratio", "tuple[int, int]", [recv11])
+            if m.legacy_canonical == 0:
+                rc_temp_push(m, f, ratio11)
+            return ratio11
         if attr == "conjugate":
             m_arity(attr, args, 0, 0)
             return gen_expr(m, f, env, fn0.kids[0])
@@ -666,8 +668,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         if attr == "as_integer_ratio":
             m_arity(attr, args, 0, 0)
             recv15: int = gen_expr(m, f, env, fn0.kids[0])
-            return e_call_rt(m, f, "pa_float_as_integer_ratio",
-                             "tuple[" + IR_INT + ", " + IR_INT + "]", [recv15])
+            ratio15: int = e_call_rt(m, f, "pa_float_as_integer_ratio", "tuple[int, int]", [recv15])
+            if m.legacy_canonical == 0:
+                rc_temp_push(m, f, ratio15)
+            return ratio15
         if attr == "hex":
             m_arity(attr, args, 0, 0)
             recv16: int = gen_expr(m, f, env, fn0.kids[0])

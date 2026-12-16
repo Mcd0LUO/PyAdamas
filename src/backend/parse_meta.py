@@ -45,6 +45,7 @@ class OutputPlan:
         self.identity: ModuleIdentity = ModuleIdentity("")
         self.prefix: str = ENTRY_SYM
         self.opt2: int = 0
+        self.legacy_canonical: int = 0
         self.link_closure: int = 0
         self.linear_ra: int = 1
         self.caller_ra: int = 0
