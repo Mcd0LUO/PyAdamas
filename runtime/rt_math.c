@@ -179,9 +179,17 @@ double pa_math_fsum(PyAdamasList* l) {
         exit(1);
     }
     int64_t m = 0;
+    double special = 0.0;
+    int infinities = 0;
     for (int64_t k = 0; k < n; ++k) {
         double x;
         memcpy(&x, &l->data[k], sizeof x);
+        if (!isfinite(x)) {
+            if (isinf(x)) infinities |= signbit(x) ? 1 : 2;
+            special += x;
+            m = 0;
+            continue;
+        }
         int64_t i = 0;
         for (int64_t j = 0; j < m; ++j) {
             double y = p[j];
@@ -191,12 +199,21 @@ double pa_math_fsum(PyAdamasList* l) {
                 y = t;
             }
             double hi = x + y;
+            if (isinf(hi)) {
+                free(p);
+                pa_raise_c("OverflowError", "intermediate overflow in fsum");
+            }
             double lo = y - (hi - x);
             if (lo != 0.0) p[i++] = lo;
             x = hi;
         }
         m = i;
         p[m++] = x;
+    }
+    if (!isfinite(special)) {
+        free(p);
+        if (infinities == 3) pa_raise_c("ValueError", "-inf + inf in fsum");
+        return special;
     }
     double hi = 0.0;
     if (m > 0) {

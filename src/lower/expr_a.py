@@ -284,7 +284,7 @@
                 if rt0 == "big":
                     # R56 covunk：round(big, n) → big（pa_big_round）。
                     return "big"
-                if rt0 == IR_INT or rt0 == IR_BOOL:
+                if round_signed_input(rb0[0], rt0) == 1:
                     # R56 covunk：round(int[, n]) → int（pa_round_i64 / 1 参恒等）。
                     return IR_INT
                 if rt0 != IR_FLOAT:
@@ -549,6 +549,15 @@ def ptr_elem_store(m: IrMod, f: IrFn, base: int, idx: int, v: int, elem: str) ->
     elif sz == 4:
         op = "ptr.store4"
     fn_emit(m, f, op, op + " " + vs(base) + "[" + vs(idx) + "] = " + vs(v))
+
+def round_signed_input(n: Node, ty: str) -> int:
+    if ty == IR_INT or ty == IR_BOOL:
+        return 1
+    if ty == "u64" and n.head == "UnaryOp(-)" and is_u64_const_leaf(n.kids[0]) == 1:
+        if big_norm_dec(const_inner(n.kids[0].head)) == "9223372036854775808":
+            return 1
+    return 0
+
 
 def is_u64_const_leaf(n: Node) -> int:
     # stage0 typecheck 把「big 上下文里的 u64 大字面量」改写成 CK::Big

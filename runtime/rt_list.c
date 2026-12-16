@@ -2773,7 +2773,8 @@ double pa_list_sum_f64(PyAdamasList* l, double start) {
         else c += (x - t) + f;
         f = t;
     }
-    return f + c;
+    /* Infinity can make the compensation NaN; do not poison the sum. */
+    return c != 0.0 && isfinite(c) ? f + c : f;
 }
 
 int64_t pa_list_min_i64(PyAdamasList* l) {

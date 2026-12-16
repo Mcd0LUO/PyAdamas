@@ -524,6 +524,10 @@ def minmax_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int, ty: str) -> in
         if is_min == 1:
             return e_cmp(m, f, "lt", ev, cur)
         return e_cmp(m, f, "gt", ev, cur)
+    if ty == "unknown":
+        code: int = any_cmp_code("lt" if is_min == 1 else "gt")
+        desc: int = e_const_int(m, f, any_desc_of(ty))
+        return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [e_const_int(m, f, code), ev, cur, desc, desc])
     return minmax_big_cmp(m, f, is_min, ev, cur)
 
 
@@ -644,14 +648,20 @@ def gen_minmax_call(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int) -> int:
         return gen_minmax_key(m, f, env, n, is_min, best, acc_ty)
     if len(args) == 1:
         return gen_minmax_single(m, f, env, n, is_min, best, acc_ty)
-    v0: int = gen_expr(m, f, env, args[0])
-    t0: str = expr_type(m, env, args[0])
+    # Evaluate and pin every argument before the first comparison can raise.
+    values: list[int] = []
+    if acc_ty == "unknown":
+        for j in range(len(args)):
+            raw: int = eval_before_args(m, f, env, args[j], args, j + 1)
+            values.append(coerce(m, f, raw, expr_type(m, env, args[j]), acc_ty))
+    v0: int = values[0] if len(values) > 0 else gen_expr(m, f, env, args[0])
+    t0: str = acc_ty if len(values) > 0 else expr_type(m, env, args[0])
     v0 = coerce(m, f, v0, t0, acc_ty)
     store_gen_slot(m, f, best, v0, acc_ty)
     i: int = 1
     while i < len(args):
-        vi: int = gen_expr(m, f, env, args[i])
-        ti: str = expr_type(m, env, args[i])
+        vi: int = values[i] if len(values) > 0 else gen_expr(m, f, env, args[i])
+        ti: str = acc_ty if len(values) > 0 else expr_type(m, env, args[i])
         vi = coerce(m, f, vi, ti, acc_ty)
         cur: int = e_load_slot(m, f, best, acc_ty)
         take: int = minmax_cmp(m, f, is_min, vi, cur, acc_ty)

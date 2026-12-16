@@ -501,7 +501,7 @@ int64_t pa_any_to_i64(int64_t v) {
         case ANY_FLOAT:
             if (!isfinite(a.f) || a.f >= 9223372036854775808.0 ||
                 a.f < -9223372036854775808.0)
-                pa_raise_c("OverflowError", "cannot convert float to integer");
+                pa_int_from_f64_check(a.f);
             return (int64_t)a.f;
         case ANY_INT: return a.i;
         case ANY_BIG: return pa_big_to_i64((PyAdamasBig*)(uintptr_t)a.i);
@@ -1255,7 +1255,7 @@ int64_t pa_any_to_i64_t(int64_t v, int64_t tag) {
         case ANY_FLOAT:
             if (!isfinite(a.f) || a.f >= 9223372036854775808.0 ||
                 a.f < -9223372036854775808.0)
-                pa_raise_c("OverflowError", "cannot convert float to integer");
+                pa_int_from_f64_check(a.f);
             return (int64_t)a.f;
         case ANY_INT: return a.i;
         case ANY_BIG: return pa_big_to_i64((PyAdamasBig*)(uintptr_t)a.i);

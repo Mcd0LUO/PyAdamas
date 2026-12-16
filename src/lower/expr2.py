@@ -655,7 +655,7 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
             # stage0 typecheck：[None] 的元素 join 退化成 unknown。
             et = "unknown"
         if (et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and
-                et != "unknown" and et != "bytes" and ty_is_range_ty(et) != 1):
+                et != "unknown" and et != "bytes" and et != "big" and ty_is_range_ty(et) != 1):
             # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
             # R59 T-COV cov-unk：函数值（func(...) -> R）是堆元素，可入列表。
             if (ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and
@@ -690,6 +690,11 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
                     et = IR_FLOAT
                 else:
                     et = "unknown"
+            elif (et == "big" and ti in [IR_INT, IR_BOOL]) or (ti == "big" and et in [IR_INT, IR_BOOL]):
+                for part in n.kids:
+                    if part.head == "Starred":
+                        unsup("mixed big sequence expansion")
+                et = "big"
             elif (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
                 et = IR_INT
             else:

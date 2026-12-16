@@ -660,7 +660,9 @@ POST_SPLIT_EDITS = {
               "R138: 多出口默认参数、间接接收者与挂起闭包",
               "189065e4d7684903",
               "R139: 浮点商余、零除与增量转换",
-              "dc19f340b9c6657a"),
+              "dc19f340b9c6657a",
+              "R140: 动态极值、整数键与大整数列表",
+              "f3bd333d5f903cec"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

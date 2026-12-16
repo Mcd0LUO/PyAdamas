@@ -815,7 +815,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvb: int = e_call_rt(m, f, "pa_big_round", "big", [avrb, nrb])
             rc_temp_push(m, f, rvb)
             return rvb
-        if atr == IR_INT or atr == IR_BOOL:
+        if round_signed_input(argsr[0], atr) == 1:
             # R56 covunk：round(int, n) = pa_round_i64(int, int) → int；
             # round(int) 1 参 = identity（stage0 无调用）。
             avri: int = gen_expr(m, f, env, argsr[0])

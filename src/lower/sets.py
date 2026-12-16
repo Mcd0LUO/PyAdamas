@@ -1059,7 +1059,7 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
         # R89：用户类实例可作键（stage0：dict[K,V] 用类 __hash__/__eq__ 槽，
         # key_kind=3；运行期按 vtable dunder 表分派）。
         if (ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT and
-                ekt != IR_BOOL and ekt != IR_NONE and
+                ekt != IR_BOOL and ekt != IR_NONE and ekt != "big" and
                 is_fixed_wide_ty(ekt) == 0 and ty_is_cls(ekt) == 0):
             unsup("dict key type " + ekt)
         if (evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and evt != IR_BOOL and

@@ -1535,34 +1535,44 @@ PyAdamasStr* pa_uint_to_base(uint64_t v, int64_t base) {
 }
 
 double pa_round_f64(double x, int64_t ndigits) {
-    /* 无 digits 时 nearbyint 默认按「四舍六入五成双」，和 CPython 一致。
-       正 digits 用 printf 的正确舍入（直接对二进制值的十进制表示取整），
-       2.675 这种缩放会引入误差的值才能和 CPython 对上。 */
+    if (!isfinite(x) || x == 0.0 || ndigits > 323) return x;
+    if (ndigits < -308) return copysign(0.0, x);
     if (ndigits == 0) return nearbyint(x);
-    if (ndigits > 0 && ndigits <= 17 && fabs(x) < 1e300) {
-        char buf[512];
+    /* At most 309 integer digits and 323 fractional digits. */
+    char buf[640];
+    if (ndigits > 0) {
         snprintf(buf, sizeof buf, "%.*f", (int)ndigits, x);
         return strtod(buf, NULL);
     }
-    if (ndigits < 0 && ndigits >= -15) {
-        double scale = pow(10.0, (double)(-ndigits));
-        return nearbyint(x / scale) * scale;
+    /* Round the exact integer digits, not a rounded binary quotient. */
+    double whole;
+    double fraction = modf(fabs(x), &whole);
+    buf[0] = '0';
+    int n = snprintf(buf + 1, sizeof buf - 1, "%.0f", whole);
+    int cut = n + (int)ndigits + 1;
+    if (cut <= 0) return copysign(0.0, x);
+    int sticky = fraction != 0.0;
+    for (int i = cut + 1; i <= n; ++i) sticky |= buf[i] != '0';
+    int up = buf[cut] > '5' || (buf[cut] == '5' && (sticky || (buf[cut-1] & 1)));
+    memset(buf + cut, '0', n + 1 - cut);
+    for (int j = cut - 1; up; --j) {
+        up = buf[j] == '9';
+        buf[j] = up ? '0' : buf[j] + 1;
     }
-    return x;
+    double result = strtod(buf, NULL);
+    if (isinf(result)) pa_raise_c("OverflowError", "rounded value too large to represent");
+    return copysign(result, x);
 }
 
 int64_t pa_round_i64(int64_t v, int64_t ndigits) {
     if (ndigits >= 0) return v;
-    int64_t p = 1;
-    for (int64_t i = 0; i < -ndigits && i < 18; ++i) p *= 10;
-    int64_t q = v / p;
-    int64_t r = v % p;
-    int64_t ar = r < 0 ? -r : r;
-    int64_t half = p / 2;
-    if (ar > half || (ar == half && (q % 2 != 0))) q += v < 0 ? -1 : 1;
-    return q * p;
+    if (ndigits < -19) return 0;
+    uint64_t p = 1, mag = v < 0 ? 0ULL - (uint64_t)v : (uint64_t)v;
+    for (int i = 0; i < -ndigits; ++i) p *= 10;
+    uint64_t q = mag / p, r = mag % p;
+    if (r > p / 2 || (r == p / 2 && (q & 1))) ++q;
+    return (int64_t)(v < 0 ? 0ULL - q * p : q * p);
 }
-
 int64_t pa_str_eq(PyAdamasStr* a, PyAdamasStr* b) {
     // 同一对象（字面量自比、驻留单字符自比）直接命中。
     if (a == b) return 1;

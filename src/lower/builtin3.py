@@ -89,7 +89,9 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if acc_ty == "big":
         bcur: int = e_load_slot(m, f, acc_slot, acc_ty)
         badd: int = e_call_rt(m, f, "pa_big_add", "big", [bcur, evc])
-        store_tmp_slot(m, f, acc_slot, badd, acc_ty)
+        # pa_big_add returns an owned value, not a temporary borrow.
+        e_store_slot(m, f, acc_slot, badd)
+        rc_dec(m, f, bcur)
     else:
         cur: int = e_load_slot(m, f, acc_slot, acc_ty)
         addv: int = e_bin_ty(m, f, "add", acc_ty, cur, evc)
@@ -359,6 +361,8 @@ def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         kind = 0
     elif at == IR_STR:
         kind = 1
+    elif at == "big":
+        kind = hash_key_kind_of(at)
     elif at != "unknown":
         unsup("hash of " + at)
     kk: int = e_const_int(m, f, kind)
@@ -544,6 +548,10 @@ def minmax_multi_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         at: str = expr_type(m, env, args[i])
         if at == IR_BOOL:
             at = IR_INT
+        if at == "unknown" or acc == "unknown":
+            acc = "unknown"
+            i += 1
+            continue
         if at != IR_INT and at != IR_FLOAT and at != IR_STR and at != "big" and is_fixed_wide_ty(at) == 0:
             unsup("min/max argument type " + at)
         if acc == "":

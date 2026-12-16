@@ -623,7 +623,8 @@ static PyAdamasBig* big_copy(PyAdamasBig* a) {
 PyAdamasBig* pa_big_round(PyAdamasBig* a, int64_t nd) {
     if (!a) return pa_big_from_i64(0);
     if (nd >= 0) return big_copy(a);
-    if (nd == INT64_MIN) pa_raise_c("ValueError", "round() ndigits too large");
+    /* A 32-bit limb has fewer than ten decimal digits. */
+    if (nd == INT64_MIN || -nd / 10 > big_n(a)) return pa_big_from_i64(0);
     int64_t k = -nd;
     /* 10^k 的 limb 数约 0.415*k；1e6 位已经 415KB，够用且防病态。 */
     if (k > 1000000) pa_raise_c("ValueError", "round() ndigits too large");
