@@ -395,6 +395,16 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     is_not: int = 0
     if op == "is not":
         is_not = 1
+    if m.legacy_canonical == 0 and ((lt == "unknown" and rt == IR_NONE) or (rt == "unknown" and lt == IR_NONE)):
+        val: int = a0 if lt == "unknown" else b0
+        none: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [val])
+        # A next(..., None) fallback is boxed. A raw zero from a typed
+        # integer iterator is a successful yield, never that sentinel.
+        item: Node = n.kids[0] if lt == "unknown" else n.kids[1]
+        if iterator_has_boxed_none(m, env, item) == 1:
+            nonzero: int = e_cmp(m, f, "ne", e_mov(m, f, val, IR_INT), e_const_int(m, f, 0))
+            none = e_bin_ty(m, f, "and", IR_BOOL, none, nonzero)
+        return e_cmp(m, f, "eq", none, e_const_bool(m, f, 1 - is_not))
     # 静态折叠：另一侧确定是 None 字面量、这侧确定不是 None（数值/布尔域，
     # None 与 0 同形的冲突只在这些类型上）。判据 = C++ ty_num_none_ambiguous。
     # Optional[int]（C 指针的 PyAdamas 形态）：None 就是 0（C++

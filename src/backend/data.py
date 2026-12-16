@@ -474,6 +474,10 @@ def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
         emit2(st, "movq", "%rax", "24(%r15)")
+        if f.plan.legacy_canonical == 0 and f.vtypes[ins.uses[0]] != "None":
+            # Terminal frames no longer dispatch. Mark an explicit result,
+            # including integer zero, independently of the output word.
+            emit2(st, "movq", "$-1", "0(%r15)")
     emit2(st, "movq", "$1", "8(%r15)")
     emit2(st, "xorl", "%eax", "%eax")
     emit_epilogue(st, f)

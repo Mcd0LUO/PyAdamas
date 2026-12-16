@@ -112,6 +112,7 @@ int64_t gen_run(void* g, int64_t sent, int* done) {
         *done = 1;
         return 0;
     }
+    void* previous_owner = pa_gen_owner;
     p[2] = sent;
     p[5] = 0;
     /* 异常可能从 resume 里一路 longjmp 出去：这里兜一层，把它标记成
@@ -142,6 +143,7 @@ int64_t gen_run(void* g, int64_t sent, int* done) {
         // 先固定住「gen_run 自己的 handler」：h 是本函数的栈变量，
         // 循环里不能反复读 h.prev —— handler_top 一变，那个比较就失去意义，
         // 而且 h 自己也可能被误判成要回收的记录（stack-use-after-return）。
+        pa_gen_set_handler_owner(previous_owner);
         unwind_handlers_to(h.prev);
         p[1] = 2;
         p[5] = 0;
@@ -162,7 +164,7 @@ int64_t gen_run(void* g, int64_t sent, int* done) {
     }
     pa_gen_set_handler_owner(g);
     ((void (*)(void*, int64_t))(uintptr_t)p[4])(g, sent);
-    pa_gen_set_handler_owner(NULL);
+    pa_gen_set_handler_owner(previous_owner);
     handler_top = h.prev;
     pa_eh_depth = saved_eh_depth;
     /* 快路径：resume 没改变异常上下文/临时值栈时不必跨 TU 调用清理函数。 */
@@ -177,6 +179,132 @@ int64_t gen_run(void* g, int64_t sent, int* done) {
     int64_t v = p[3];
     p[3] = 0;  /* 引用转移给调用方 */
     return v;
+}
+
+/* A built-in iterator uses the generator consumption protocol, but owns
+   its source and cursor independently of all other iterators. */
+enum { ITER_SEQ, ITER_KEYS, ITER_SET, ITER_TEXT, ITER_BYTES, ITER_RANGE };
+typedef struct {
+    int64_t header[PYADAMAS_GEN_HEADER];
+    void* source;
+    int64_t kind, own, index, length, version;
+} PaBuiltinIter;
+
+static void iter_release(void* frame) {
+    PaBuiltinIter* it = frame;
+    void* source = it->source;
+    it->source = NULL;
+    if (source) pa_rc_dec(source);
+}
+
+static void iter_resume(void* frame, int64_t sent) {
+    PaBuiltinIter* it = frame;
+    int64_t* p = it->header;
+    void* source = it->source;
+    if (p[5] || !source) goto exhausted;
+    if (p[8]) {
+        exc_free(pending_exc);
+        pending_exc = (PyAdamasException*)(uintptr_t)p[8];
+        p[8] = 0;
+        exc_longjmp();
+    }
+    if (!pa_any_is_none(sent)) pa_raise_c("AttributeError", "iterator has no send method");
+    int64_t i = it->index, value;
+    if (it->kind == ITER_KEYS || it->kind == ITER_SET) {
+        PyAdamasDict* d = source;
+        if (d->len != it->length)
+            pa_raise_c("RuntimeError", it->kind == ITER_KEYS ? "dictionary changed size during iteration" : "Set changed size during iteration");
+        if (it->kind == ITER_KEYS && pa_dict_version(d) != it->version)
+            pa_raise_c("RuntimeError", "dictionary keys changed during iteration");
+        if (i >= d->len) goto exhausted;
+        value = pa_dict_key_at(d, i);
+    } else if (it->kind == ITER_SEQ) {
+        PyAdamasList* seq = source;
+        if (i >= seq->len) goto exhausted;
+        value = pa_list_get(seq, i);
+    } else if (it->kind == ITER_RANGE) {
+        if (i >= pa_range_len(source)) goto exhausted;
+        value = pa_range_get(source, i);
+    } else {
+        PyAdamasStr* text = source;
+        if (i >= text->pub) goto exhausted;
+        value = it->kind == ITER_TEXT ? (int64_t)pa_str_char_at(text, i) : pa_bytes_at(text, i);
+    }
+    if (it->kind != ITER_TEXT) pa_own_inc(it->own, value);
+    ++it->index;
+    p[0] = 1;
+    p[3] = value;
+    return;
+exhausted:
+    p[1] = 1;
+    iter_release(frame);
+}
+
+void* pa_builtin_iter(void* source, int64_t kind, int64_t own) {
+    PaBuiltinIter* it = pa_gen_new(sizeof(*it) / 8 - PYADAMAS_GEN_HEADER,
+        (int64_t)iter_resume, (int64_t)iter_release, 0);
+    pa_rc_inc(source);
+    it->source = source;
+    it->kind = kind;
+    it->own = own;
+    it->index = 0;
+    if (kind == ITER_KEYS || kind == ITER_SET) {
+        it->length = ((PyAdamasDict*)source)->len;
+        it->version = pa_dict_version(source);
+    }
+    return it;
+}
+
+/* Object-typed __iter__ results enter pa_any_iter_list. Only consume
+   frames whose element representation was recorded by pa_builtin_iter. */
+PyAdamasList* pa_builtin_iter_list(void* frame) {
+    PaBuiltinIter* it = frame;
+    if (it->header[4] != (int64_t)iter_resume)
+        pa_raise_c("TypeError", "unknown iterator representation");
+    PyAdamasList* out = pa_list_new(0, 2);
+    pa_rc_temp(out);
+    for (;;) {
+        int64_t ok;
+        int64_t value = pa_gen_next_opt(frame, &ok);
+        if (!ok) break;
+        if (it->own == 4) {
+            double d;
+            memcpy(&d, &value, sizeof d);
+            value = pa_any_from_f64(d);
+        }
+        pa_list_append(out, value, 2);
+    }
+    pa_rc_temp_take(out);
+    return out;
+}
+
+static int64_t iter_none(void) {
+    int64_t* none = rc_alloc(sizeof(int64_t), NULL, NULL, PYADAMAS_RC_JSONNULL);
+    *none = 0;
+    return (int64_t)none;
+}
+
+/* Default is evaluated by the caller, even if the iterator yields. */
+int64_t pa_next_default(void* g, int64_t fallback, int64_t own, int64_t box) {
+    int64_t ok;
+    int64_t v = pa_gen_next_opt(g, &ok);
+    if (!ok) {
+        if (box & 2) return iter_none();
+        pa_own_inc(own, fallback);
+        return fallback;
+    }
+    if (box & 1) {
+        double d;
+        memcpy(&d, &v, sizeof d);
+        return pa_any_from_f64(d);
+    }
+    return v;
+}
+
+void pa_check_seq_send(int64_t sent) {
+    int64_t* p = pa_gen_owner;
+    if ((p && !p[6] && p[9]) || !pa_any_is_none(sent))
+        pa_raise_c("AttributeError", "iterator has no send method");
 }
 
 int64_t pa_gen_next(void* g) {
@@ -206,7 +334,11 @@ int64_t pa_gen_send(void* g, int64_t sent, int64_t non_none) {
     if (!p[1] && p[0] == 0 && (non_none || !pa_any_is_none(sent)))
         pa_raise_c("TypeError", "can't send non-None value to a just-started generator");
     int done = 0;
+    /* Synchronous frames do not have an awaitable. Preserve explicit
+       send(0) across resume without changing the sent machine word. */
+    if (!p[6]) p[9] = non_none;
     int64_t v = gen_run(g, sent, &done);
+    if (!p[6]) p[9] = 0;
     if (done) pa_raise_c("StopIteration", "");
     return v;
 }
@@ -294,6 +426,7 @@ int64_t pa_gen_throw_opt(void* g, int64_t exc, int64_t* ok) {
 void pa_gen_close(void* g) {
     int64_t* p = (int64_t*)g;
     if (!p || p[1]) return;
+    void* previous_owner = pa_gen_owner;
     PyAdamasHandler h;
     h.prev = handler_top;
     h.mark = pa_rc_mark();
@@ -307,6 +440,7 @@ void pa_gen_close(void* g) {
     int saved_eh_depth = pa_eh_depth;
     pa_eh_depth = 0;
     if (PA_SETJMP(h.env) != 0) {
+        pa_gen_set_handler_owner(previous_owner);
         unwind_handlers_to(h.prev);
         pa_gen_release_slots(g);
         pa_rc_cleanup(h.mark);
@@ -318,20 +452,39 @@ void pa_gen_close(void* g) {
         /* close() 重放 finally 时逃出的 StopIteration 同样按 PEP 479 转。 */
         pa_exc_pep479(pending_exc, "generator raised StopIteration");
         pa_eh_depth = saved_eh_depth;
+        if (pending_exc && exc_is_a(pending_exc->type, "GeneratorExit")) {
+            pa_exc_clear();
+            return;
+        }
         exc_longjmp();
     }
     p[5] = 1;
     pa_gen_set_handler_owner(g);
     ((void (*)(void*, int64_t))(uintptr_t)p[4])(g, 0);
-    pa_gen_set_handler_owner(NULL);
+    pa_gen_set_handler_owner(previous_owner);
     handler_top = h.prev;
     if (pa_exc_node_depth != exc_depth0) pa_exc_unwind(exc_depth0);
     pa_eh_depth = saved_eh_depth;
     if (temp_len != h.mark) pa_rc_cleanup(h.mark);
+    if (!p[1]) {
+        int64_t yielded = p[3];
+        p[3] = p[5] = 0;
+        pa_rc_dec_unknown(yielded);
+        pa_raise_c("RuntimeError", "generator ignored GeneratorExit");
+    }
     pa_gen_release_slots(g);
     p[1] = 1;
     p[5] = 0;
     p[2] = 0;
+}
+
+int64_t pa_gen_close_value(void* g) {
+    int64_t* p = g;
+    if (!p || p[1]) return iter_none();
+    pa_gen_close(g);
+    int64_t result = p[3];
+    p[3] = 0;
+    return p[0] == -1 ? result : iter_none();
 }
 
 /* 引用计数归零时的清理：与 close 相同，但把清理期间抛出的异常吞掉
@@ -339,6 +492,7 @@ void pa_gen_close(void* g) {
 void pa_gen_finalize(void* g) {
     int64_t* p = (int64_t*)g;
     if (!p || p[1] || !p[4]) return;
+    void* previous_owner = pa_gen_owner;
     PyAdamasHandler h;
     h.prev = handler_top;
     h.mark = pa_rc_mark();
@@ -351,10 +505,10 @@ void pa_gen_finalize(void* g) {
         p[5] = 1;
         pa_gen_set_handler_owner(g);
         ((void (*)(void*, int64_t))(uintptr_t)p[4])(g, 0);
-        pa_gen_set_handler_owner(NULL);
     } else {
         pa_exc_clear();
     }
+    pa_gen_set_handler_owner(previous_owner);
     if (pa_exc_node_depth != exc_depth0) pa_exc_unwind(exc_depth0);
     unwind_handlers_to(h.prev);
     if (temp_len != h.mark) pa_rc_cleanup(h.mark);

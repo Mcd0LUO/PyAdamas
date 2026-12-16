@@ -37,6 +37,8 @@ def gen_iter_elem_ty(m: IrMod, env: Env, itn: Node) -> str:
         if vi < 0:
             return ""
         t: str = env.tys[vi]
+        if ty_is_dict_ty(t) == 1:
+            return dict_key_ty(t)
         if t == IR_STR:
             return IR_STR
         if t == "bytes":
@@ -444,6 +446,8 @@ def gen_yield_from(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         dk_slot: int = fn_slot_new(f, vt)
         store_tmp_slot(m, f, dk_slot, sub, vt)
         kn_slot: int = fn_slot_new(f, IR_INT)
+        if m.legacy_canonical == 0:
+            nk = e_call_rt(m, f, "pa_dict_version", IR_INT, [sub])
         e_store_slot(m, f, kn_slot, nk)
         ki_slot: int = fn_slot_new(f, IR_INT)
         e_store_slot(m, f, ki_slot, e_const_int(m, f, 0))
@@ -455,12 +459,24 @@ def gen_yield_from(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         fn_switch(f, kcond)
         kiv: int = e_load_slot(m, f, ki_slot, IR_INT)
         knv: int = e_load_slot(m, f, kn_slot, IR_INT)
+        if m.legacy_canonical == 0:
+            current: int = e_load_slot(m, f, dk_slot, vt)
+            version: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [current])
+            changed: int = fn_new_block(f, "yfrom.changed")
+            valid: int = fn_new_block(f, "yfrom.valid")
+            e_branch(m, f, e_cmp(m, f, "ne", version, knv), changed, valid)
+            fn_switch(f, changed)
+            e_raise_runtime(m, f, "dictionary keys changed during iteration")
+            fn_switch(f, valid)
+            knv = e_len(m, f, current)
         e_branch(m, f, e_cmp(m, f, "lt", kiv, knv), kbody, kend)
         fn_switch(f, kbody)
         cleanup_gen_mark(m, f)
         dsv: int = e_load_slot(m, f, dk_slot, vt)
         kev: int = e_call_rt(m, f, "pa_dict_key_at", kt, [dsv, kiv])
-        emit_yield_v(m, f, kev, kt)
+        ksent: int = emit_yield_v(m, f, kev, kt)
+        if m.legacy_canonical == 0:
+            e_call_rt_void(m, f, "pa_check_seq_send", [ksent])
         e_jump(m, f, kindr)
         fn_switch(f, kindr)
         cleanup_gen_mark(m, f)
@@ -507,6 +523,8 @@ def gen_yield_from(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fn_switch(f, cond)
     iv: int = e_load_slot(m, f, idx_slot, IR_INT)
     nv: int = e_load_slot(m, f, n_slot, IR_INT)
+    if m.legacy_canonical == 0 and ty_is_list_ty(vt) == 1:
+        nv = e_len(m, f, e_load_slot(m, f, seq_slot, vt))
     cc: int = e_cmp(m, f, "lt", iv, nv)
     e_branch(m, f, cc, body, end)
     fn_switch(f, body)
@@ -520,7 +538,9 @@ def gen_yield_from(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push_borrowed(m, f, ev)
     else:
         ev = e_index_get(m, f, sv, iv2, et)
-    emit_yield_v(m, f, ev, et)
+    sent_seq: int = emit_yield_v(m, f, ev, et)
+    if m.legacy_canonical == 0:
+        e_call_rt_void(m, f, "pa_check_seq_send", [sent_seq])
     e_jump(m, f, incr)
     fn_switch(f, incr)
     cleanup_gen_mark(m, f)
@@ -581,6 +601,75 @@ def gen_to_list_v(m: IrMod, f: IrFn, env: Env, it_n: Node) -> int:
     e_jump(m, f, cond)
     fn_switch(f, end)
     return e_load_slot(m, f, l_slot, lt)
+
+def builtin_iter_kind(ty: str) -> int:
+    if ty_is_list_ty(ty) == 1 or ty_is_tuple_ty(ty) == 1:
+        return 0
+    if ty_is_dict_ty(ty) == 1:
+        return 1
+    if ty_is_set_ty(ty) == 1:
+        return 2
+    if ty == IR_STR:
+        return 3
+    if ty == "bytes":
+        return 4
+    if ty_is_range_ty(ty) == 1:
+        return 5
+    return -1
+
+
+def builtin_iter_type(ty: str) -> str:
+    et: str = seq_elem_ty_l(ty)
+    if ty_is_tuple_ty(ty) == 1 and et == "unknown" and ty != "tuple[]":
+        unsup("heterogeneous tuple iterator")
+    return "generator[" + et + "]"
+
+
+def iterator_has_boxed_none(m: IrMod, env: Env, item: Node) -> int:
+    if item.head != "Call":
+        return 0
+    funcs: list[Node] = maybe_grp(item, "func:")
+    args: list[Node] = maybe_grp(item, "args:")
+    if len(funcs) != 1:
+        return 0
+    if funcs[0].head == "Attribute(.close)" and len(funcs[0].kids) == 1:
+        return ty_is_generator_ty(expr_type(m, env, funcs[0].kids[0]))
+    if funcs[0].head == "Name(next)" and len(args) == 2 and coll_is_none_arg(args[1]) == 1:
+        et: str = generator_elem_ty(expr_type(m, env, args[0]))
+        if et != "" and et != "unknown" and et != IR_NONE:
+            return 1
+    return 0
+
+
+def next_result_type(m: IrMod, env: Env, args: list[Node], et: str) -> str:
+    if len(args) == 2 and expr_type(m, env, args[1]) != et:
+        return "unknown"
+    return et
+
+
+def gen_next_default(m: IrMod, f: IrFn, env: Env, args: list[Node], et: str) -> int:
+    gv: int = eval_before_args(m, f, env, args[0], args, 1)
+    ty: str = next_result_type(m, env, args, et)
+    dt: str = expr_type(m, env, args[1])
+    dv: int = gen_expr(m, f, env, args[1])
+    pin_borrow(m, f, dv)
+    dv = coerce(m, f, dv, dt, ty)
+    if ty == IR_FLOAT:
+        dv = e_mov(m, f, dv, IR_INT)
+    own: int = e_const_int(m, f, own_kind_of(ty))
+    flags: int = 1 if et == IR_FLOAT and ty == "unknown" else 0
+    if dt == IR_NONE and ty == "unknown":
+        flags += 2
+    box: int = e_const_int(m, f, flags)
+    v: int = e_call_rt(m, f, "pa_next_default", "unknown", [gv, dv, own, box])
+    if ty != "unknown":
+        v = e_mov(m, f, v, ty)
+    if is_heap(ty) == 1:
+        rc_temp_push_borrowed(m, f, v)
+    elif ty == "unknown":
+        rc_temp_push_unknown(m, f, v)
+    return v
+
 
 def gen_next_v(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
     # stage0 builtin_seq next(generator)：pa_gen_next → unknown 机器字 → retype(et)，
@@ -953,7 +1042,10 @@ def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
         es: list[int] = gen_ck_ents(f, i)
         j: int = 0
         has_act: int = 0
+        has_except: int = 0
         while j < len(es):
+            if GEN_CK_EK[es[j]] == "handler":
+                has_except = 1
             if ck_runtime_handler(GEN_CK_EK[es[j]]) == 1:
                 has_act = 1
             j += 1
@@ -968,6 +1060,15 @@ def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
             continue
         cb: int = fn_new_block(f, "g.close")
         fn_switch(f, cb)
+        if has_except == 1 and dgen < 0 and m.legacy_canonical == 0:
+            # A suspended except suite can consume GeneratorExit and return.
+            gen_arm_handlers(m, f, gen_snap_hs(f, i), gen_snap_hl(f, i), "g.close.arm")
+            mod_raise_type_msg(m, f, "GeneratorExit", "")
+            fn_emit(m, f, "gen.done", "gen.done")
+            close_blocks.append(cb)
+            close_states.append(f.gen_states[i])
+            i += 1
+            continue
         GEN_CLOSE_REPLAY[0] = 1
         # 先关子生成器：它 finally 抛出的异常不能吞掉，也不能因此跳过本帧
         # 的清理（stage0 的 pend_slot 口径：先捕获成异常值，跑完本帧 finally

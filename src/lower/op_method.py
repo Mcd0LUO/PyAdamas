@@ -393,6 +393,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             # R61 T-COV B14：stage0 lower_method_generator 的 close() ——
             # call_void(GenClose, {recv}) + const.none 返回。
             m_arity(attr, args, 0, 0)
+            if m.legacy_canonical == 0:
+                closed: int = e_call_rt(m, f, "pa_gen_close_value", "unknown", [recv2])
+                rc_temp_push_unknown(m, f, closed)
+                return closed
             e_call_rt_void(m, f, "pa_gen_close", [recv2])
             return e_const_none(m, f)
         else:

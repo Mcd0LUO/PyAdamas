@@ -398,6 +398,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
+    if cnm == "anext" or cnm == "aiter":
+        async_args: list[Node] = maybe_grp(n, "args:")
+        if len(async_args) == 1 and call_has_keywords(n) == 0:
+            async_ty: str = expr_type(m, env, async_args[0])
+            if ty_is_asyncgen(async_ty) == 1:
+                av_async: int = gen_expr(m, f, env, async_args[0])
+                if cnm == "aiter":
+                    return av_async
+                co_async: int = e_call_rt(m, f, "pa_asyncgen_anext", aiter_meth_ty(async_ty, "__anext__"), [av_async])
+                rc_temp_push(m, f, co_async)
+                return co_async
     if cnm == "iter":
         # R50：iter(x)（stage0 builtin_seq.cpp）：类实例 → dunder __iter__ 的
         # vcall（def_heap：堆返回进临时栈）；内建容器/unknown → 原值直通。
@@ -405,6 +416,18 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsi) != 1:
             unsup("iter argument count")
         itx: str = expr_type(m, env, argsi[0])
+        if ty_is_generator_ty(itx) == 1:
+            return gen_expr(m, f, env, argsi[0])
+        ik: int = builtin_iter_kind(itx)
+        if m.legacy_canonical == 0 and ik >= 0:
+            source: int = gen_expr(m, f, env, argsi[0])
+            it_ty: str = builtin_iter_type(itx)
+            elem_it: str = generator_elem_ty(it_ty)
+            own_it: int = 4 if elem_it == IR_FLOAT else own_kind_of(elem_it)
+            it_obj: int = e_call_rt(m, f, "pa_builtin_iter", it_ty,
+                [source, e_const_int(m, f, ik), e_const_int(m, f, own_it)])
+            rc_temp_push(m, f, it_obj)
+            return it_obj
         if ty_is_cls(itx) == 1 or pymodcls_is_ty(itx) == 1:
             if iter_m_total(itx, "__iter__", 0) == 0:
                 unsup("iter() of " + itx + " (no usable __iter__)")
@@ -422,6 +445,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # R50：next(x)（stage0 builtin_seq.cpp 的类迭代器分支）：直接 vcall
         # __next__，StopIteration 自然向外传播；堆返回进临时栈（push_temp）。
         argsn: list[Node] = maybe_grp(n, "args:")
+        if len(argsn) == 2:
+            elem_n: str = generator_elem_ty(expr_type(m, env, argsn[0]))
+            if elem_n != "":
+                return gen_next_default(m, f, env, argsn, elem_n)
         if len(argsn) != 1:
             unsup("next argument count")
         gtn: str = expr_type(m, env, argsn[0])

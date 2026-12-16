@@ -1483,6 +1483,10 @@ _Noreturn void pa_raise_c(const char* type, const char* msg);
 void gen_destroy(void* g);
 void* pa_gen_new(int64_t n_slots, int64_t resume, int64_t release, int64_t kind);
 int64_t gen_run(void* g, int64_t sent, int* done);
+void* pa_builtin_iter(void* source, int64_t kind, int64_t own);
+PyAdamasList* pa_builtin_iter_list(void* frame);
+int64_t pa_next_default(void* g, int64_t fallback, int64_t own, int64_t box);
+void pa_check_seq_send(int64_t sent);
 int64_t pa_gen_next(void* g);
 int64_t pa_gen_next_opt(void* g, int64_t* ok);
 int64_t pa_gen_send(void* g, int64_t sent, int64_t non_none);
@@ -1493,6 +1497,7 @@ int64_t pa_gen_throw(void* g, PyAdamasExcValue* exc);
    子生成器产出写 ok=1，结束写 ok=0 并返回它的 return 值。 */
 int64_t pa_gen_throw_opt(void* g, int64_t exc, int64_t* ok);
 void pa_gen_close(void* g);
+int64_t pa_gen_close_value(void* g);
 void pa_gen_finalize(void* g);
 /* 释放帧里所有持有引用的槽（调用生成的 gcrel，槽清零后可重复调用）。 */
 void pa_gen_release_slots(void* g);

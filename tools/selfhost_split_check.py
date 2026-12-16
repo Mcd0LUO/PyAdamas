@@ -662,7 +662,9 @@ POST_SPLIT_EDITS = {
               "R139: 浮点商余、零除与增量转换",
               "dc19f340b9c6657a",
               "R140: 动态极值、整数键与大整数列表",
-              "f3bd333d5f903cec"),
+              "f3bd333d5f903cec",
+              "R141: 内建迭代帧、默认值与委托恢复",
+              "45f3e1272e65aad1"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1002,7 +1004,9 @@ POST_SPLIT_EDITS = {
               "R135: 兼容增量目标读写共享同一地址的 IR",
               "9349fae0565ef8ee",
               "R139: 最小整数取余不触发商溢出",
-              "85f80ee999259671"),
+              "85f80ee999259671",
+              "R141: 迭代运行库调用与完成值标志",
+              "ed794d1c8d590aaa"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

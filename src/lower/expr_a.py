@@ -171,6 +171,8 @@
             if nret_m != "":
                 return nret_m
             if generator_elem_ty(bty0) != "":
+                if attr0 == "close" and m.legacy_canonical == 0:
+                    return "unknown"
                 return gen_method_ret_ty2(attr0, bty0)
             return method_ret_ty(m, env, attr0, bty0)
         # R60 cov-class：类泛型下标构造 `C[int](...)` 的静态类型 = C（擦除）。
@@ -383,11 +385,21 @@
                     rev_t: str = expr_type(m, env, rev_args[0])
                     if iter_m_total(rev_t, "__reversed__", 0) == 1:
                         return iter_m_ret(rev_t, "__reversed__")
+            if cnm == "anext" or cnm == "aiter":
+                async_args: list[Node] = maybe_grp(n, "args:")
+                if len(async_args) == 1:
+                    async_ty: str = expr_type(m, env, async_args[0])
+                    if ty_is_asyncgen(async_ty) == 1:
+                        return async_ty if cnm == "aiter" else aiter_meth_ty(async_ty, "__anext__")
             if cnm == "iter":
                 ai: list[Node] = maybe_grp(n, "args:")
                 if len(ai) != 1:
                     unsup("iter argument count")
                 it0: str = expr_type(m, env, ai[0])
+                if ty_is_generator_ty(it0) == 1:
+                    return it0
+                if m.legacy_canonical == 0 and builtin_iter_kind(it0) >= 0:
+                    return builtin_iter_type(it0)
                 if ty_is_cls(it0) == 1 or pymodcls_is_ty(it0) == 1:
                     if iter_m_total(it0, "__iter__", 0) == 0:
                         unsup("iter() of " + it0)
@@ -399,10 +411,13 @@
                 unsup("iter() of " + it0)
             if cnm == "next":
                 ai2: list[Node] = maybe_grp(n, "args:")
-                if len(ai2) != 1:
+                if len(ai2) < 1 or len(ai2) > 2:
                     unsup("next argument count")
                 it1: str = expr_type(m, env, ai2[0])
-                if generator_elem_ty(it1) != "": return generator_elem_ty(it1)
+                if generator_elem_ty(it1) != "":
+                    return next_result_type(m, env, ai2, generator_elem_ty(it1))
+                if len(ai2) != 1:
+                    unsup("next default on custom iterator")
                 if ty_is_cls(it1) == 1 or pymodcls_is_ty(it1) == 1:
                     if iter_m_total(it1, "__next__", 0) == 0:
                         unsup("next() on " + it1)
