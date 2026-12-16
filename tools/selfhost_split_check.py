@@ -666,7 +666,9 @@ POST_SPLIT_EDITS = {
               "R141: 内建迭代帧、默认值与委托恢复",
               "45f3e1272e65aad1",
               "R142: 迭代默认值跨槽保留零和布尔身份",
-              "8befe2f1ada259cc"),
+              "8befe2f1ada259cc",
+              "R143: 自定义迭代默认值与重入保护",
+              "7fab112e1aafa094"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

@@ -417,7 +417,7 @@
                 if generator_elem_ty(it1) != "":
                     return next_result_type(m, env, ai2, generator_elem_ty(it1))
                 if len(ai2) != 1:
-                    unsup("next default on custom iterator")
+                    return custom_next_type(m, env, ai2, it1)
                 if ty_is_cls(it1) == 1 or pymodcls_is_ty(it1) == 1:
                     if iter_m_total(it1, "__next__", 0) == 0:
                         unsup("next() on " + it1)

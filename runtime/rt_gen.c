@@ -106,8 +106,15 @@ void pa_gen_release_slots(void* g) {
     pa_gen_release_indirect(g);
 }
 
+/* Status 5 is reserved for an active synchronous frame. Check before
+   touching sent, exception or close state, including indirect re-entry. */
+static void gen_check_idle(const int64_t* p) {
+    if (p && p[1] == 5) pa_raise_c("ValueError", "generator already executing");
+}
+
 int64_t gen_run(void* g, int64_t sent, int* done) {
     int64_t* p = (int64_t*)g;
+    gen_check_idle(p);
     if (p[1]) {
         *done = 1;
         return 0;
@@ -162,8 +169,10 @@ int64_t gen_run(void* g, int64_t sent, int* done) {
         pa_eh_depth = saved_eh_depth;
         exc_longjmp();
     }
+    p[1] = 5;
     pa_gen_set_handler_owner(g);
     ((void (*)(void*, int64_t))(uintptr_t)p[4])(g, sent);
+    if (p[1] == 5) p[1] = 0;
     pa_gen_set_handler_owner(previous_owner);
     handler_top = h.prev;
     pa_eh_depth = saved_eh_depth;
@@ -339,6 +348,7 @@ int64_t pa_gen_send(void* g, int64_t sent, int64_t non_none) {
        分不出 send(0) 与 send(None)：non_none 由调用点按实参**静态类型**给出
        （非 None/Optional/unknown 即 1），保证 send(0) 也能在未启动时被拦下。 */
     int64_t* p = (int64_t*)g;
+    gen_check_idle(p);
     if (!p[1] && p[0] == 0 && (non_none || !pa_any_is_none(sent)))
         pa_raise_c("TypeError", "can't send non-None value to a just-started generator");
     int done = 0;
@@ -387,6 +397,7 @@ static int64_t* gen_frame_or_raise(void* g, const char* what) {
    按 CPython 语义把异常直接抛给调用方。 */
 int64_t pa_gen_throw(void* g, PyAdamasExcValue* exc) {
     int64_t* p = gen_frame_or_raise(g, "'throw' expects a generator");
+    gen_check_idle(p);
     if (!exc) pa_raise_c("TypeError", "throw() expects an exception");
     if (p[1]) pa_raise_value(exc);
     if (p[8]) {
@@ -433,6 +444,7 @@ int64_t pa_gen_throw_opt(void* g, int64_t exc, int64_t* ok) {
    同样要先把帧槽释放掉，再原样向外传。 */
 void pa_gen_close(void* g) {
     int64_t* p = (int64_t*)g;
+    gen_check_idle(p);
     if (!p || p[1]) return;
     void* previous_owner = pa_gen_owner;
     PyAdamasHandler h;
@@ -467,9 +479,11 @@ void pa_gen_close(void* g) {
         exc_longjmp();
     }
     p[5] = 1;
+    p[1] = 5;
     pa_gen_set_handler_owner(g);
     ((void (*)(void*, int64_t))(uintptr_t)p[4])(g, 0);
     pa_gen_set_handler_owner(previous_owner);
+    if (p[1] == 5) p[1] = 0;
     handler_top = h.prev;
     if (pa_exc_node_depth != exc_depth0) pa_exc_unwind(exc_depth0);
     pa_eh_depth = saved_eh_depth;
@@ -488,6 +502,7 @@ void pa_gen_close(void* g) {
 
 int64_t pa_gen_close_value(void* g) {
     int64_t* p = g;
+    gen_check_idle(p);
     if (!p || p[1]) return iter_none();
     pa_gen_close(g);
     int64_t result = p[3];

@@ -647,6 +647,54 @@ def next_result_type(m: IrMod, env: Env, args: list[Node], et: str) -> str:
     return et
 
 
+def custom_next_default(m: IrMod, f: IrFn, env: Env, args: list[Node], ty: str) -> int:
+    et: str = iter_m_ret(ty, "__next__")
+    obj: int = eval_before_args(m, f, env, args[0], args, 1)
+    fallback: int = gen_expr(m, f, env, args[1])
+    pin_borrow(m, f, fallback)
+    result: int = fn_slot_new(f, et)
+    hs: int = e_push_handler(m, f)
+    land: int = fn_new_block(f, "next.land")
+    fetch: int = fn_new_block(f, "next.fetch")
+    stop: int = fn_new_block(f, "next.stop")
+    fail: int = fn_new_block(f, "next.raise")
+    end: int = fn_new_block(f, "next.end")
+    e_branch(m, f, e_setjmp_handler(m, f, hs), land, fetch)
+    fn_switch(f, fetch)
+    value: int = e_vcall(m, f, iter_m_slot(ty, "__next__"), et, [obj])
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    e_store_slot(m, f, result, value)
+    e_jump(m, f, end)
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    exc: int = e_const_str(m, f, intern_str(m, "StopIteration"))
+    e_branch(m, f, e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [exc]), stop, fail)
+    fn_switch(f, fail)
+    e_call_rt_void(m, f, "pa_exc_reraise", [])
+    e_end_unreachable(m, f)
+    fn_switch(f, stop)
+    e_call_rt_void(m, f, "pa_exc_clear", [])
+    if is_heap(et) == 1:
+        rc_inc(m, f, fallback)
+    e_store_slot(m, f, result, fallback)
+    e_jump(m, f, end)
+    fn_switch(f, end)
+    out: int = e_load_slot(m, f, result, et)
+    if is_heap(et) == 1:
+        e_store_slot(m, f, result, zero_value(m, f, et))
+        rc_temp_push_borrowed(m, f, out)
+    return out
+
+
+def custom_next_type(m: IrMod, env: Env, args: list[Node], ty: str) -> str:
+    if (ty_is_cls(ty) == 1 or pymodcls_is_ty(ty) == 1) and iter_m_total(ty, "__next__", 0) == 1:
+        et: str = iter_m_ret(ty, "__next__")
+        if et != "unknown" and et != IR_NONE and et == expr_type(m, env, args[1]):
+            return et
+    unsup("incompatible default for custom iterator")
+    return ""
+
+
 def gen_next_default(m: IrMod, f: IrFn, env: Env, args: list[Node], et: str) -> int:
     gv: int = eval_before_args(m, f, env, args[0], args, 1)
     ty: str = next_result_type(m, env, args, et)

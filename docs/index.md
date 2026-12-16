@@ -6,6 +6,8 @@
 
 ## 文档地图
 
+**[R143 之后的长期路线图](long-term-roadmap.md)**：近期六轮、阶段依赖、验收标准及暂缓事项。
+
 | 文档 | 回答什么问题 | 主要对应的源码 |
 |---|---|---|
 | [architecture.md](architecture.md) | 整体怎么切分？各阶段之间靠什么契约衔接？ | `src/main.cpp` `src/driver/build.cpp` |

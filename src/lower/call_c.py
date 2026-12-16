@@ -449,6 +449,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             elem_n: str = generator_elem_ty(expr_type(m, env, argsn[0]))
             if elem_n != "":
                 return gen_next_default(m, f, env, argsn, elem_n)
+            custom_ty: str = expr_type(m, env, argsn[0])
+            custom_next_type(m, env, argsn, custom_ty)
+            return custom_next_default(m, f, env, argsn, custom_ty)
         if len(argsn) != 1:
             unsup("next argument count")
         gtn: str = expr_type(m, env, argsn[0])
