@@ -928,6 +928,9 @@ def call_hook_value(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ty: str) ->
     # 先按属性规则读取，再调用结果；它也可能是不在实例堆索引中的全局函数。
     if ty == "unknown":
         return gen_dyn_unknown_call(m, f, env, n, fn0)
+    dynamic: int = bind_dynamic_value(m, f, env, n, fn0, ty)
+    if dynamic != -2:
+        return dynamic
     sig: list[str] = ty_func_parts(ty)
     if len(sig) == 0 or call_has_keywords(n) == 1:
         unsup("unsupported indirect hook signature")

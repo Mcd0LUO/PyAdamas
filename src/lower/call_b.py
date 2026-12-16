@@ -42,19 +42,62 @@ def closure_default(m: IrMod, f: IrFn, fi: int, i: int, callee: int, ty: str) ->
     meta: list[int] = fn_meta(m, fi)
     for j in range(i):
         offset += meta[4 + j]
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(m.fn_expected[fi - 1]))
+    code: int = fn_def(m, f, IR_INT, "func.code f" + str(m.fn_expected[fi - 1] + m.fn_async[fi - 1]))
     actual: int = e_field_get(m, f, callee, 0, IR_INT)
     argument_guard(m, f, e_cmp(m, f, "eq", code, actual), "function default binding changed")
     cell: int = e_field_get(m, f, callee, 16 + 8 * offset, "list[" + ty + "]")
     return e_index_get(m, f, cell, e_const_int(m, f, 0), ty)
 
 
+# Recover candidates by ABI, then dispatch omitted defaults by actual code
+# identity. Never address a closure cell using a different definition.
+def compatible_values(m: IrMod, ty: str) -> list[int]:
+    picks: list[int] = []
+    if m.legacy_canonical == 1 or ty.find("=?") < 0:
+        return picks
+    for j in range(len(PRECOMP_PARENT)):
+        if PRECOMP_PARENT[j] != 0 and j + 1 not in m.default_offsets:
+            continue
+        if fn_fty(m, j + 1) == ty:
+            picks.append(j + 1)
+    return picks
+
+
+def bind_dynamic_value(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: str) -> int:
+    picks: list[int] = compatible_values(m, ty)
+    if len(picks) == 0:
+        return -2
+    if call_has_keywords(n) == 1:
+        names: list[str] = fn_pnames_of(m, picks[0])
+        for other in picks:
+            if same_str_list(names, fn_pnames_of(m, other)) == 0:
+                return -2
+    key: str = "$indirect$" + str(len(f.vtypes))
+    f.value_choices[key] = picks
+    return gen_call_bind(m, f, env, n, fn, picks[0], key, 0, 1)
+
+
+def suspend_defaults(m: IrMod, f: IrFn, env: Env, fi: int, name: str, idx: int, caps: list[str]) -> None:
+    defaults: list[int] = nested_default_cells(m, f, env, fi, len(caps))
+    if len(defaults) > 0:
+        wrapper: IrFn = m.funcs[idx]
+        if wrapper.env_slot < 0:
+            wrapper.env_slot = fn_slot_new(wrapper, "unknown")
+            wrapper.borrow_slots.append(wrapper.env_slot)
+        f.value_defs[name] = fi
+    bind_nested_func(m, f, name, idx, fn_fty(m, fi), caps, defaults)
+
+
 def remember_choices(m: IrMod, f: IrFn, name: str, fi: int, callee: int) -> None:
-    if name not in f.value_choices or len(f.value_choices[name]) < 2:
+    if name not in f.value_choices:
         return
     picks: list[int] = f.value_choices[name]
+    if fi in m.default_offsets:
+        picks = compatible_values(m, fn_fty(m, fi))
+    if len(picks) < 2:
+        return
     for other in picks:
-        if fn_fty(m, other) != fn_fty(m, fi) or m.fn_async[other - 1] != 0:
+        if fn_fty(m, other) != fn_fty(m, fi):
             return
     f.call_choices[callee] = picks
 
@@ -176,7 +219,7 @@ def alias_default(m: IrMod, f: IrFn, env: Env, choices: list[int], i: int,
     for fi in choices:
         here: int = fn_new_block(f, "default.hit")
         other: int = fn_new_block(f, "default.next")
-        idx: int = m.fn_expected[fi - 1]
+        idx: int = m.fn_expected[fi - 1] + m.fn_async[fi - 1]
         if fi in m.default_offsets:
             actual: int = e_field_get(m, f, callee, 0, IR_INT)
             expected: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))

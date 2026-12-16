@@ -85,6 +85,9 @@
         # stage0 的 IR 形态 = %r = call %callee(args)）。按名直调优先（fn_find）。
         vfty2: str = value_func_ty(m, env, cnm)
         if vfty2 != "":
+            dyn: int = bind_dynamic_value(m, f, env, n, fn0, vfty2)
+            if dyn != -2:
+                return dyn
             fparts2: list[str] = ty_func_parts(vfty2)
             if len(fparts2) < 1:
                 unsup("call of non-function value " + cnm)

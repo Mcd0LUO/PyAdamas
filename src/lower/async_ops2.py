@@ -61,7 +61,7 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if rs0 >= 0:
         rv0 = e_load_slot(m, f, rs0, rty0)
     gen_finish(m, f, rv0, rty0)
-def bind_nested_async(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
+def bind_nested_async(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
                       fidx: int) -> None:
     # R89：嵌套 async def（装饰器工厂里的 async wrapper 等）= resume/创建包装
     # 两个函数槽 + 闭包捕获（与嵌套同步 def、嵌套生成器同口径：捕获名字按
@@ -78,16 +78,16 @@ def bind_nested_async(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, m.fn_rets[fi - 1],
                       grp(n, "body:"), arg_pos_params(n), m.fn_params[fi - 1],
                       2, caps, captys, checked_captures(f, caps))
-    bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps, [])
+    suspend_defaults(m, f, env, fi, nm, fidx + 1, caps)
 
 
-def gen_funcdef_async_hook(m: IrMod, f: IrFn, n: Node, nm: str,
+def gen_funcdef_async_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
                            fi: int, fidx: int) -> None:
     if f.idx != 0:
         if async_genexpr_def(n) == 1:
             bind_async_genexpr(m, f, n, nm, fi, fidx)
             return
-        bind_nested_async(m, f, n, nm, fi, fidx)
+        bind_nested_async(m, f, env, n, nm, fi, fidx)
         return
     if ty_is_asyncgen(m.fn_rets[fi - 1]) == 1:
         compile_asyncgen_fn(m, n, fi)

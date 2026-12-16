@@ -1065,6 +1065,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         nfix = npos + nkw
     calee: int = gen_expr(m, f, env, fn0)
     pins: list[int] = []
+    pin_argument(m, f, calee, pins)
     argsf: list[Node] = maybe_grp(n, "args:")
     avf: list[int] = []
     pos_i: int = 0
@@ -1188,7 +1189,6 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     result: int = e_call_ind(m, f, calee, retf, avf)
     release_arguments(m, f, pins)
     return result
-
 
 
 def sk_sort_seq_ret(ty: str) -> str:

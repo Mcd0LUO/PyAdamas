@@ -682,7 +682,7 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_funcdef_gen_hook(m, f, env, n, nm, fi, fidx)
         return
     if m.fn_async[fi - 1] == 1:
-        gen_funcdef_async_hook(m, f, n, nm, fi, fidx)
+        gen_funcdef_async_hook(m, f, env, n, nm, fi, fidx)
         return
     fty: str = fn_fty(m, fi)
     if f.idx == 0:
