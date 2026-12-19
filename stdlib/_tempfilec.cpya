@@ -1,0 +1,8 @@
+# tempfile C 绑定：独占创建（mkstemp 原语）。错误归一化负码见 tempfile_glue.c。
+cmodule("_tempfilec")
+link("tempfile_glue.c")
+
+@extern("pa_tempfile_open_excl")
+def open_excl(path: str) -> int: pass
+@extern("pa_tempfile_strerror")
+def strerror(code: int) -> str: pass

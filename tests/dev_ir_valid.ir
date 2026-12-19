@@ -1,0 +1,9 @@
+func f0 forward() -> int {
+bb0 (entry):
+  jump bb2
+bb1 (end):
+  return %0  ; %99 bb10
+bb2 (body):
+  %0 = const.int 1
+  jump bb1
+}

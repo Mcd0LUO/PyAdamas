@@ -1,0 +1,5 @@
+cmodule("cstdio")
+
+class FILE: pass
+
+def fputs(s: str, f: ptr[FILE]) -> int32: pass

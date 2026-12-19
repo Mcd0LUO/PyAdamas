@@ -1,0 +1,21 @@
+func f0 good() -> None {
+bb0 (entry):
+  %0 = call.rt pa_handler_push()
+  %1 = call.rt pa_rc_mark()
+  _ = call.rt pa_rc_cleanup(%1)
+  _ = call.rt pa_handler_leave(%0)
+  return
+}
+func f1 join() -> None {
+bb0 (entry):
+  %0 = call.rt pa_handler_push()
+  store.slot s0, %0
+  branch %0, bb1, bb2
+bb1 (left):
+  _ = call.rt pa_handler_leave(%0)
+  return
+bb2 (right):
+  %1 = load.slot s0
+  _ = call.rt pa_handler_discard(%1)
+  return
+}

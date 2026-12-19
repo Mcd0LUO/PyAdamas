@@ -1,0 +1,5 @@
+cmodule("badstruct_byval")
+
+# 不透明句柄只能通过 ptr[Opaque] 传递，不能按值。
+class Opaque: pass
+def use(x: Opaque) -> None: pass

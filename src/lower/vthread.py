@@ -1,0 +1,142 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_vthread.py —— go 闭包与 channel 调用（cpp-final:src/lower/vthread.cpp）。
+# 顺序契约：lower_json.py → lower_vthread.py → lower_match.py。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接。
+# ── R43-SPLIT-HEADER 结束 ──
+
+def vt_isolated() -> int:
+    return 1 if os.getenv("PYADAMAS_VT_ISOLATE") != None else 0
+
+
+def vt_chan_ty(n: Node) -> str:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2 or call_has_keywords(n) == 1 or args[0].head[0:5] != "Name(":
+        unsup("make_chan expects (element type, capacity)")
+    et: str = head_args(args[0].head)
+    if et == IR_BOOL:
+        et = IR_INT
+    if et != IR_INT and et != IR_FLOAT and et != IR_STR and et != "unknown":
+        unsup("make_chan element type " + et)
+    if (et == IR_STR or et == "unknown") and vt_isolated() == 1:
+        unsup("isolated channels require scalar elements")
+    return "chan[" + et + "]"
+
+
+def vt_builtin(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if name == "make_chan":
+        ty: str = vt_chan_ty(n)
+        if expr_type(m, env, args[1]) != IR_INT:
+            unsup("make_chan capacity must be int")
+        cap: int = gen_expr(m, f, env, args[1])
+        kind: int = own_kind_of(ty[5:len(ty) - 1])
+        ch: int = e_call_rt(m, f, "pa_chan_new", ty, [e_const_int(m, f, kind), cap])
+        rc_temp_push(m, f, ch)
+        return ch
+    if len(args) != 1 or call_has_keywords(n) == 1:
+        unsup(name + " expects one argument")
+    want: str = "vthread" if name == "join" else IR_INT
+    if expr_type(m, env, args[0]) != want:
+        unsup(name + " argument must be " + want)
+    e_call_rt_void(m, f, "pa_vt_" + name, [gen_expr(m, f, env, args[0])])
+    return e_const_none(m, f)
+
+
+def vt_method(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: str) -> int:
+    et: str = ty[5:len(ty) - 1]
+    args: list[Node] = maybe_grp(n, "args:")
+    if call_has_keywords(n) == 1:
+        unsup("channel keyword arguments")
+    ch: int = gen_expr(m, f, env, recv)
+    if attr == "send" and len(args) == 1:
+        src: str = expr_type(m, env, args[0])
+        if (src != et and et != "unknown" and not (et == IR_FLOAT and src == IR_INT)
+                and not (src == "unknown" and et == IR_INT)):
+            unsup("cannot send " + src + " to " + ty)
+        v: int = coerce(m, f, gen_expr(m, f, env, args[0]), src, et)
+        if et == IR_FLOAT:
+            e_call_rt_void(m, f, "pa_chan_send_f", [ch, v])
+        else:
+            retain_elem_kind(m, f, v, own_kind_of(et), src)
+            e_call_rt_void(m, f, "pa_chan_send", [ch, v])
+        return e_const_none(m, f)
+    if attr == "recv" and len(args) == 0:
+        rt: str = "pa_chan_recv_f" if et == IR_FLOAT else "pa_chan_recv"
+        res: int = e_call_rt(m, f, rt, et, [ch])
+        rc_method_result(m, f, res, et)
+        return res
+    unsup("channel method or arity: " + attr)
+    return -1
+
+
+def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    if len(n.kids) != 1 or n.kids[0].kind != "CALL":
+        unsup("go requires a function call")
+    call: Node = n.kids[0]
+    func: Node = grp(call, "func:")[0]
+    if func.head[0:5] != "Name(":
+        unsup("go requires a known function")
+    name: str = head_args(func.head)
+    fi: int = fn_find(m, name)
+    if fi <= 0 or fn_name_count(m, name) != 1 or m.fn_async[fi - 1] != 0:
+        unsup("go requires an unambiguous ordinary function: " + name)
+    if f.self_name != name and expr_type(m, env, func) != fn_fty(m, fi):
+        unsup("go function signature mismatch: " + name)
+    if vt_isolated() == 1:
+        for arg in maybe_grp(call, "args:"):
+            t: str = expr_type(m, env, arg)
+            if (t != IR_INT and t != IR_BOOL and t != IR_FLOAT and t != IR_NONE and
+                    t != "vthread" and not t.startswith("chan[") and t != "unknown"):
+                unsup("isolated go cannot transfer " + t)
+    return gen_call_bind(m, f, env, call, func, fi, name, 1)
+
+
+def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
+    # 预扫描为普通 def / 方法 / 构造器预留的下标保持不变；包装体统一附在末尾。
+    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    wf: IrFn = IrFn(idx, "__pa_go_" + str(idx), IR_NONE)
+    m.vt_wrappers.append(wf)
+    fn_new_block(wf, "entry")
+    fn_switch(wf, 0)
+    wf.fn_mark = e_call_rt(m, wf, "pa_rc_mark", IR_INT, [])
+    wf.env_slot = fn_slot_new(wf, "unknown")
+    fty: str = fn_fty(m, fi)
+    wf.cap_tys.append(fty)
+    target: int = env_read(m, wf, 0)
+    captured: list[int] = [callee]
+    argv: list[int] = []
+    i: int = 0
+    while i < len(args):
+        at: str = m.fn_info[fi - 1].params[i]
+        if at == "unknown":
+            at = fn_vty(f, args[i])
+        wf.cap_tys.append(at)
+        captured.append(args[i])
+        argv.append(env_read(m, wf, i + 1))
+        i += 1
+    # 线程丢弃返回值，但必须接管并释放被调函数交出的引用。
+    rt: str = m.fn_info[fi - 1].abi_return
+    result: int = e_call_ind(m, wf, target, rt, argv)
+    if is_heap(rt):
+        rc_dec(m, wf, result)
+    elif rt == "unknown":
+        rc_dec_unknown(m, wf, result)
+    e_return(m, wf, e_const_none(m, wf))
+    code: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+    count: int = e_const_int(m, f, len(captured))
+    cl: int = e_call_rt(m, f, "pa_closure_new", fty, [code, count])
+    rc_temp_push_borrowed(m, f, cl)
+    i = 0
+    while i < len(captured):
+        ty: str = wf.cap_tys[i]
+        v: int = captured[i]
+        retain_elem_kind(m, f, v, own_kind_of(ty), ty)
+        cell: int = e_list_new(m, f, [v], "list[" + ty + "]")
+        rc_temp_push(m, f, cell)
+        rc_inc(m, f, cell)
+        e_field_set(m, f, cl, 16 + 8 * i, cell)
+        i += 1
+    h: int = e_call_rt(m, f, "pa_vt_spawn", "vthread", [cl])
+    rc_temp_push(m, f, h)
+    rc_temp_take(m, f, cl)
+    return h

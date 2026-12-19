@@ -1,0 +1,11 @@
+func f0 first() -> int {
+bb0 (entry):
+  %0 = const.int 1
+  return %0
+}
+func f1 second() -> int {
+bb0 (entry):
+  branch %0, bb1, bb7
+bb1 (end):
+  return %4
+}

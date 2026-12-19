@@ -1,0 +1,153 @@
+name: native-compiler
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install build and stdlib prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libcurl4-openssl-dev \
+            libopenblas-dev \
+            zlib1g-dev
+
+      - name: Build, self-compile once, and run merge gate
+        env:
+          CXX: /nonexistent-compiler
+        run: bash tools/checkall.sh --merge --jobs "$(nproc)"
+
+      - name: Archive compiler structure and duplicate candidates
+        env:
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$REVIEW_BASE"
+          if ! git rev-parse --verify --quiet --end-of-options "${base}^{commit}" >/dev/null; then
+            base=$(git rev-parse HEAD^ 2>/dev/null) || base=HEAD
+          fi
+          build/native/pyadamas run tools/architecture.py "$base" > build/native/compiler-structure.md
+          test -s build/native/compiler-structure.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compiler-structure-${{ github.sha }}
+          path: build/native/compiler-structure.md
+          if-no-files-found: error
+          retention-days: 90
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-evidence
+          if-no-files-found: warn
+          path: |
+            build/native/bootstrap/build.json
+            build/native/coverage-*.json
+            build/native/selfbuild.json
+            build/native/gate-merge.json
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: strict
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+
+      - name: Run bootstrap unit tests
+        run: python -m unittest discover -s bootstrap -p "test_build.py" -v
+
+      - name: Configure and cold-build native compiler
+        run: |
+          $gcc = (Get-Command gcc.exe).Source
+          cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$gcc"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/win -j 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\build\win\pyadamas.exe --version
+
+      - name: Run CTest
+        run: ctest --test-dir build/win --no-tests=error --output-on-failure
+
+      - name: Run Windows smoke suite (-O0/-O2)
+        run: python tools/win_smoke.py build/win/pyadamas.exe
+
+      - name: Verify native Win64 stage2 and stage3
+        run: python bootstrap/verify_win64.py build/win --cc (Get-Command gcc.exe).Source
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-evidence
+          if-no-files-found: warn
+          path: |
+            build/win/bootstrap/build.json
+            build/win/bootstrap/win64-fixedpoint.json
+
+  cross-win64:
+    name: Linux -> Win64 cross compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install build and MinGW prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libcurl4-openssl-dev \
+            libopenblas-dev \
+            zlib1g-dev \
+            gcc-mingw-w64-x86-64 \
+            binutils-mingw-w64-x86-64
+
+      - name: Build native compiler and Win64 runtime
+        env:
+          CXX: /nonexistent-compiler
+        run: |
+          bash tools/checkall.sh --dev --jobs "$(nproc)"
+          cmake --build build/native --target pyadamas_rt_win64
+
+      - name: Cross-compile and check Win64 target
+        env:
+          PYADAMAS_BIN: build/native/pyadamas
+          PYADAMAS_WIN64_RT: build/native/rt_win64_full.a
+        run: bash tools/check_win64_target.sh

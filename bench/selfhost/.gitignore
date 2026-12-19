@@ -1,0 +1,8 @@
+# 大体积生成语料：一条命令重新生成（见 README.md / gen_scale.py）
+__pycache__/
+scale_30k.py
+scale_60k.py
+scale_100k.py
+axis_blocks_k*.py
+axis_funcs_m*.py
+selfhost_sim/

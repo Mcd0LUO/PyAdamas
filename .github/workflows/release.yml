@@ -1,0 +1,55 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（已存在）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libcurl4-openssl-dev \
+            libopenblas-dev \
+            zlib1g-dev
+
+      - name: 配置与构建
+        run: |
+          cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/rel -j"$(nproc)"
+
+      - name: Verify both cold compiler fixed points and full corpus
+        env:
+          PYADAMAS_BUILD_DIR: build/rel
+          CHECKALL_FIXEDPOINT_FRESH: 1
+        run: bash tools/checkall.sh --release --no-build --jobs "$(nproc)"
+
+      - name: 打包（含解包自检 + sha256）
+        run: bash tools/make_release.sh build/rel
+
+      - name: 发布
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/pyadamas-*.tar.gz
+            dist/pyadamas-*.tar.gz.sha256
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

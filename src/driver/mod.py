@@ -1,0 +1,417 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：pc_mod.py ——新增段：自举编译器的模块编译链（纯 Python stdlib/用户模块）。
+# 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_native.py → pa_compiler.py → pc_tail.py
+# （与 pc_cli.py 同属 CLI 驱动层；函数体对 compile_canonical/cli_assemble 的调用在运行时解析，
+#  模块加载期无前向依赖；class Native 的类体跨 pc_native→pa_compiler，本段不得插在两者之间）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+#
+# 模块编译链（docs/arch/171-r73-selfhost-modules.md）：CLI 只发单文件 .s，含纯 Python
+# stdlib 模块 import 的程序（97/98 例链接失败 = 缺 pyadamas$<mod>$v$0$ 模块符号）
+# 只能 fail-closed 回退 C++ stage0。本段补等价子集（C++ 驱动 cpp-final:src/driver/build.cpp
+# visit_unit + build_unit + link_program 的同构实现）：
+#   1) 入口 .s 扫模块符号 -> 模块名（mangle 逆解码）；
+#   2) 逐模块：解析源码（stdlib 表 / 用户文件）-> 模块模式 canonical 发射 .s
+#      （__pa_init + pyadamas$<enc>$v$0$ 前缀符号，见 asm_mod/lower_modmode）->
+#      as 成 .o（内容哈希缓存）；递归模块自己的 import；
+#   3) 链接时把入口 .o 与全部模块 .o 一起交给 cc。
+# fail-closed：找不到源码 / 前端拒绝模块 / 链过大 -> rc=3（回退 stage0 的显式信号）；
+# 汇编等过程失败 -> rc=1。绝不静默链出半成品。
+
+# 模块表 = cpp-final:src/driver/modules.cpp kModuleTable 里「登记了源文件」的条目（同一事实
+# 来源；tools/selfhost_module_e2e.py 的 --check-table 会核对本表与 C++ 表一致）。
+# 格式："<模块名>|<相对 stdlib/ 的源路径>"。
+CLI_MOD_TABLE: list[str] = [
+    "itertools|itertools.py",
+    "io|io.py",
+    "functools|functools.py",
+    "__future__|__future__.py",
+    "abc|abc.py",
+    "argparse|argparse.py",
+    "base64|base64.py",
+    "binascii|binascii.py",
+    "bisect|bisect.py",
+    "collections.abc|collections/abc.py",
+    "codecs|codecs.py",
+    "calendar|calendar.py",
+    "configparser|configparser.py",
+    "difflib|difflib.py",
+    "contextlib|contextlib.py",
+    "csv|csv.py",
+    "copy|copy.py",
+    "dataclasses|dataclasses.py",
+    "decimal|decimal.py",
+    "fnmatch|fnmatch.py",
+    "enum|enum.py",
+    "errno|errno.py",
+    "fractions|fractions.py",
+    "glob|glob.py",
+    "gzip|gzip.py",
+    "_gzipio|_gzipio.py",
+    "getpass|getpass.py",
+    "hashlib|hashlib.py",
+    "heapq|heapq.py",
+    "hmac|hmac.py",
+    "linalg|linalg.py",
+    "logging|logging.py",
+    "queue|queue.py",
+    "shutil|shutil.py",
+    "platform|platform.py",
+    "pprint|pprint.py",
+    "secrets|secrets.py",
+    "shlex|shlex.py",
+    "stat|stat.py",
+    "statistics|statistics.py",
+    "struct|struct.py",
+    "string|string.py",
+    "tarfile|tarfile.py",
+    "tempfile|tempfile.py",
+    "textwrap|textwrap.py",
+    "traceback|traceback.py",
+    "typing|typing.py",
+    "urllib|urllib/__init__.py",
+    "urllib.error|urllib/error.py",
+    "urllib.parse|urllib/parse.py",
+    "urllib.request|urllib/request.py",
+    "weakref|weakref.py",
+    "threading|threading.py",
+    "uuid|uuid.py",
+    "zipfile|zipfile.py",
+    "zlib|zlib.py",
+]
+# 模块数上限（循环导入/符号误判的保险丝；正常程序远低于此）。
+CLI_MOD_MAX: int = 256
+
+
+def cli_mod_src_path(name: str) -> str:
+    # 表查询：name -> 相对 stdlib/ 的源路径（未登记返回 ""）。线性扫描可接受
+    # （<= 56 条；一次编译只有几十次查询）。
+    i: int = 0
+    while i < len(CLI_MOD_TABLE):
+        row: str = CLI_MOD_TABLE[i]
+        p: int = row.find("|")
+        if row[0:p] == name:
+            return row[p + 1:len(row)]
+        i += 1
+    return ""
+
+
+def cli_mod_stdlib_dir() -> str:
+    # 随编译器分发的 stdlib/ 源码目录。搜索序：$PYADAMAS_STDLIB_DIR -> 编译器
+    # 二进制同级/上若干级（build/<b>/seed 与安装布局 bin/ 两种）-> cwd/stdlib。
+    v: str = cli_env("PYADAMAS_STDLIB_DIR")
+    if v == "":
+        v = cli_env("PYADAMAS_STDLIB")
+    if v != "" and os.path.isdir(v):
+        return v
+    ed: str = cli_exe_dir()
+    dirs: list[str] = [ed + "/stdlib", ed + "/../stdlib", ed + "/../../stdlib",
+                       ed + "/../../../stdlib", ed + "/../../../../stdlib",
+                       ed + "/../lib/pyadamas/stdlib", os.getcwd() + "/stdlib"]
+    i: int = 0
+    while i < len(dirs):
+        if os.path.isdir(dirs[i]):
+            return dirs[i]
+        i += 1
+    return ""
+
+
+def cli_mod_resolve(importer_dir: str, name: str) -> str:
+    # 解析一个 import 的源文件（cpp-final:src/driver/modules.cpp resolve_module_path 的
+    # 最小同构）：导入方目录（逐级包 __init__.py 检查）-> stdlib 模块表。
+    # 找不到返回 ""（调用方 fail-closed 报错）。
+    parts: list[str] = name.split(".")
+    base: str = importer_dir
+    ok: bool = True
+    i: int = 0
+    while i + 1 < len(parts):
+        base = base + "/" + parts[i]
+        if not os.path.isfile(base + "/__init__.py"):
+            ok = False
+            break
+        i += 1
+    if ok:
+        last: str = parts[len(parts) - 1]
+        f: str = base + "/" + last + ".py"
+        if os.path.isfile(f):
+            return os.path.realpath(f)
+        pk: str = base + "/" + last + "/__init__.py"
+        if os.path.isfile(pk):
+            return os.path.realpath(pk)
+    rel: str = cli_mod_src_path(name)
+    if rel != "":
+        sd: str = cli_mod_stdlib_dir()
+        if sd != "":
+            p2: str = sd + "/" + rel
+            if os.path.isfile(p2):
+                return os.path.realpath(p2)
+    return ""
+
+
+def cli_hexval(c: str) -> int:
+    if c >= "0" and c <= "9":
+        return ord(c) - 48
+    if c >= "a" and c <= "f":
+        return ord(c) - 87
+    return 0
+
+
+def cli_hex64(v: int) -> str:
+    hx: str = "0123456789abcdef"
+    out: str = ""
+    i: int = 15
+    while i >= 0:
+        out = out + hx[(v >> (4 * i)) & 15]
+        i -= 1
+    return out
+
+
+def cli_fnv_text(t: str) -> int:
+    # 内容哈希（cpp-final:src/ir/module_symbols.cpp fnv1a64 同口径；缓存键用）。
+    h: int = 1469598103934665603
+    data: list[int] = u_utf8(t)
+    i: int = 0
+    while i < len(data):
+        h = u_mul64(h ^ data[i], 1099511628211)
+        i += 1
+    return h
+
+
+def cli_compiler_stamp() -> str:
+    # 编译器身份（缓存键的一部分）：大小 + mtime + 版本。本地开发/CI 下换编译器
+    # mtime 必变，模块 .o 随之失效（C++ 侧用内容摘要；自举前端用廉价 stat）。
+    p: str = cli_exe_path()
+    sz: int = 0
+    mt: int = 0
+    if os.path.isfile(p):
+        sz = os.path.getsize(p)
+        mt = int(os.path.getmtime(p))
+    return str(sz) + ":" + str(mt) + ":" + cli_compiler_version()
+
+
+def cli_mod_decode(enc: str) -> str:
+    # cpp-final:src/ir/module_symbols.cpp mangle_component 的逆（符号前缀 -> 模块名）。
+    out: str = ""
+    i: int = 0
+    while i < len(enc):
+        c: str = enc[i]
+        if c != "_" or i + 1 >= len(enc):
+            out = out + c
+            i += 1
+            continue
+        d: str = enc[i + 1]
+        if d == "1":
+            out = out + "_"
+            i += 2
+        elif d == "2":
+            out = out + "."
+            i += 2
+        elif d == "3":
+            out = out + "-"
+            i += 2
+        elif d == "5":
+            out = out + "@"
+            i += 2
+        elif d == "4" and i + 3 < len(enc):
+            out = out + chr(cli_hexval(enc[i + 2]) * 16 + cli_hexval(enc[i + 3]))
+            i += 4
+        else:
+            out = out + c
+            i += 1
+    return out
+
+
+def cli_mod_refs(txt: str, self_name: str) -> list[str]:
+    # 从 .s 文本取模块符号前缀（pyadamas$<enc(mod)>$v$0$...）：排除入口别名
+    # （__entry__ = 单文件入口符号）与本模块。返回去重后的模块名列表。
+    out: list[str] = []
+    # 只认 import.module 发出的真实 ready 引用；常量池中的同名字符串不是依赖。
+    parts: list[str] = txt.split(chr(9) + "leaq pyadamas$")
+    i: int = 1
+    while i < len(parts):
+        seg: str = parts[i]
+        mv: int = seg.find("$v$0$ready(%rip)")
+        if mv > 0 and seg[0:mv].find(chr(10)) < 0:
+            nm: str = cli_mod_decode(seg[0:mv])
+            if len(nm) > 0 and nm != "__entry__" and nm != self_name:
+                j: int = 0
+                dup: bool = False
+                while j < len(out):
+                    if out[j] == nm:
+                        dup = True
+                    j += 1
+                if not dup:
+                    out.append(nm)
+        i += 1
+    return out
+
+
+def cli_modcache_dir() -> str:
+    # 模块 .o 缓存根：$PYADAMAS_MODCACHE -> $PYADAMAS_CACHE_DIR/selfhost-modcache
+    # -> $TMPDIR/pyadamas-sh-modcache。键含编译器指纹，换编译器即失效。
+    v: str = cli_env("PYADAMAS_MODCACHE")
+    if v != "":
+        return v
+    c: str = cli_env("PYADAMAS_CACHE_DIR")
+    if c != "":
+        return c + "/selfhost-modcache"
+    return cli_tmp_base() + "/pyadamas-sh-modcache"
+
+
+def cli_compile_module(src: str, out_s: str, modname: str, build: BuildContext) -> int:
+    rc: int = 0
+    try:
+        rc = pc_compile_file(ModuleContext(build, modname), src, out_s, False)
+    except ValueError as e:
+        sys.stderr.write(src + ": error: " + str(e) + CLI_NL)
+        rc = 2
+    return rc
+
+
+def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
+    # 编译单个模块 -> (.o, .s, rc)。rc：0 ok / 2 前端拒绝 / 1 汇编失败。
+    # 缓存键 = 模块名 + 编译器指纹 + 源文本内容哈希（内容摘要口径；mtime 不可信）。
+    f = open(srcpath, "r")
+    txt: str = f.read()
+    f.close()
+    # 源路径、编译档位、进程级标签决策与工具链配置都是缓存输入。
+    settings: str = srcpath + chr(31) + build.level + chr(31) + str(build.tags)
+    # Dynamic receiver ABI: invalidate modules compiled before scalar unboxing.
+    settings += chr(31) + "dynamic-abi:1"
+    settings += chr(31) + build.target
+    # 线程隔离按环境变量是否存在判定，不能把显式空串与缺省共用缓存。
+    settings += chr(31) + str(vt_isolated())
+    for opt in ["TYPE_TAGS", "LANG_GAPS", "NO_RA", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
+                "FWD_GLOBAL", "CALL_LEA", "INT_TESTFUSE", "STG_FWD", "LEN_CMP",
+                "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE",
+                "AS", "CC", "CC_FLAGS", "CROSS_CC", "WIN64_AS", "WIN64_RT"]:
+        settings += chr(31) + cli_env("PYADAMAS_" + opt)
+    # 即使命中缓存也要恢复该模块的 C 链接依赖；声明内容变化必须重编。
+    if txt.find("cimport") >= 0:
+        try:
+            settings += cabi_scan(parse_source(txt).kids, srcpath, build.links)
+        except ValueError as e:
+            cli_err(srcpath + ": " + str(e))
+            return ("", "", 2)
+    key: str = cli_hex64(cli_fnv_text(name + chr(31) + cli_compiler_stamp() + chr(31) + settings + chr(31) + txt))
+    cd: str = cli_modcache_dir() + "/" + mangle_component(name) + "-" + key
+    sp: str = cd + "/mod.s"
+    op: str = cd + "/mod.o"
+    if os.path.isfile(sp) and os.path.isfile(op):
+        return (op, sp, 0)
+    try:
+        os.makedirs(cd, True)
+    except OSError:
+        cli_err("cannot create module cache directory: " + cd)
+        return ("", "", 1)
+    if not os.path.isdir(cd):
+        cli_err("cannot create module cache directory: " + cd)
+        return ("", "", 1)
+    # One producer per cache key. The directory already exists; a lock on
+    # its inode cannot be orphaned by a crash or by an atomic file rename.
+    # Linux O_DIRECTORY | O_CLOEXEC. Unsupported filesystems keep the old
+    # concurrent temporary-file path. No nested dependency is built here.
+    fd: int = pa_jobs.open_directory(cd, 589824)
+    if fd >= 0:
+        if pa_jobs.lock_directory(fd, 2) == 0:
+            if os.path.isfile(sp) and os.path.isfile(op):
+                pa_jobs.release(fd)
+                return (op, sp, 0)
+    result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, sp, op, build)
+    if fd >= 0:
+        pa_jobs.release(fd)
+    return result
+
+
+def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: BuildContext) -> tuple[str, str, int]:
+    ts: str = cd + "/mod.tmp." + str(os.getpid()) + ".s"
+    to: str = cd + "/mod.tmp." + str(os.getpid()) + ".o"
+    rc: int = cli_compile_module(srcpath, ts, name, build)
+    if rc != 0:
+        cli_rm(ts)
+        cli_rm(ts + ".ir")
+        return ("", "", 2)
+    rc = cli_assemble_for(ts, to, build)
+    if rc != 0:
+        cli_rm(ts)
+        cli_rm(ts + ".ir")
+        cli_rm(to)
+        return ("", "", 1)
+    cli_rm(ts + ".ir")
+    # 写缓存：先 .s 后 .o（读侧要求两者都在；rename 原子，并发写同内容无害）。
+    try:
+        os.rename(ts, sp)
+    except OSError:
+        return (to, ts, 0)
+    try:
+        os.rename(to, op)
+    except OSError:
+        return (to, sp, 0)
+    return (op, sp, 0)
+
+
+def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tuple[list[str], int]:
+    # 入口 .s 的模块符号闭包：递归编译模块，返回链接用 .o 列表。
+    # rc：0 ok / 3 模块链不支持（找不到源码、前端拒绝等 fail-closed 信号）
+    #     / 1 汇编等过程失败 / 4 需统一打开标签后重编（仅限进程内部）。
+    f = open(entry_s, "r")
+    txt: str = f.read()
+    f.close()
+    pend_name: list[str] = cli_mod_refs(txt, "")
+    pend_dir: list[str] = []
+    i: int = 0
+    while i < len(pend_name):
+        pend_dir.append(entry_dir)
+        i += 1
+    done: list[str] = []
+    objs: list[str] = []
+    qi: int = 0
+    while qi < len(pend_name):
+        name: str = pend_name[qi]
+        idir: str = pend_dir[qi]
+        qi += 1
+        if name in done:
+            continue
+        done.append(name)
+        if len(done) > CLI_MOD_MAX:
+            cli_err("module chain too large (" + str(len(done)) + " modules; limit " +
+                    str(CLI_MOD_MAX) + ")")
+            return ([], 3)
+        srcpath: str = cli_mod_resolve(idir, name)
+        if srcpath == "":
+            cli_err("cannot find module source for '" + name + "'" + CLI_NL +
+                    "       searched the importer directory, package roots and the stdlib" + CLI_NL +
+                    "       module table; the selfhost module chain compiles registered" + CLI_NL +
+                    "       stdlib .py modules and user .py files only (fall back to the C++" + CLI_NL +
+                    "       stage0 driver for native/ext modules)")
+            return ([], 3)
+        # lower 从 stdlib 读导出签名；同名本地文件不能沿用该签名参与链接。
+        rel: str = cli_mod_src_path(name)
+        if rel != "" and srcpath != os.path.realpath(cli_mod_stdlib_dir() + "/" + rel):
+            cli_err("local module shadows standard library interface: " + srcpath)
+            return ([], 3)
+        # rc=4 是内部重启信号：由 cli_compile_chain 统一开启标签后再编译。
+        if build.tags == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
+            return ([], 4)
+        mo: tuple[str, str, int] = cli_mod_compile(name, srcpath, build)
+        if mo[2] != 0:
+            if mo[2] == 2:
+                cli_err("module '" + name + "' (" + srcpath + ") rejected by the selfhost" + CLI_NL +
+                        "       frontend; fall back to the C++ stage0 driver")
+                return ([], 3)
+            return ([], 1)
+        objs.append(mo[0])
+        # 模块自己的 import：继续从它的 .s 取模块符号（导入方目录 = 模块所在目录）。
+        fs = open(mo[1], "r")
+        mtxt: str = fs.read()
+        fs.close()
+        deps: list[str] = cli_mod_refs(mtxt, name)
+        ndir: str = os.path.dirname(srcpath)
+        di: int = 0
+        while di < len(deps):
+            d: str = deps[di]
+            if d not in done:
+                pend_name.append(d)
+                pend_dir.append(ndir)
+            di += 1
+    return (objs, 0)

@@ -1,0 +1,21 @@
+func f0 bad() -> None {
+bb0 (entry):
+  %0 = call.rt pa_handler_push()
+  %1 = call.rt pa_rc_mark()
+  _ = call.rt pa_rc_cleanup(%0)
+  _ = call.rt pa_handler_leave(%1)
+  _ = call.rt pa_handler_discard(%0)
+  _ = call.rt pa_handler_free(%0)
+  return
+}
+func f1 alias() -> None {
+bb0 (entry):
+  %0 = call.rt pa_handler_push()
+  store.slot s0, %0
+  jump bb1
+bb1 (body):
+  %1 = load.slot s0
+  _ = call.rt pa_handler_leave(%1)
+  _ = call.rt pa_handler_free(%0)
+  return
+}

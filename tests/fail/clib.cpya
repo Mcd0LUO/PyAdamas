@@ -1,0 +1,7 @@
+cmodule("clib")
+link("m")
+def sqrt(x: float) -> float: pass
+def strlen(s: str) -> int: pass
+def getenv(name: str) -> Optional[str]: pass
+def modf(x: float, iptr: ptr[float]) -> float: pass
+def qsort(base: ptr, n: int, size: int, cmp: Callable[[ptr[int], ptr[int]], int]) -> None: pass
