@@ -66,17 +66,19 @@ static void net_win_ready(void) {
 
 /* ── 错误文本与异常类型映射 ──────────────────────────────────────── */
 static void net_win_err_text(int code, char* out, size_t cap) {
-    DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
-                             (DWORD)code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), out,
-                             (DWORD)cap, NULL);
+    wchar_t wbuf[512];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                             (DWORD)code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), wbuf,
+                             (DWORD)(sizeof wbuf / sizeof wbuf[0]), NULL);
     if (!n) {
         snprintf(out, cap, "winsock error %d", code);
         return;
     }
-    while (n > 0 && (out[n - 1] == '\r' || out[n - 1] == '\n' || out[n - 1] == ' ' ||
-                     out[n - 1] == '.'))
-        out[--n] = '\0';
-    if (!out[0]) snprintf(out, cap, "winsock error %d", code);
+    while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' || wbuf[n - 1] == L' ' ||
+                     wbuf[n - 1] == L'.'))
+        wbuf[--n] = L'\0';
+    if (!wbuf[0] || WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out, (int)cap, NULL, NULL) == 0)
+        snprintf(out, cap, "winsock error %d", code);
 }
 
 static void net_raise(const char* what, int code) {
@@ -97,9 +99,13 @@ static void net_raise(const char* what, int code) {
 }
 
 static void net_raise_gai(const char* what, int rc) {
-    char buf[512];
-    const char* msg = gai_strerrorA(rc);
-    if (!msg || !*msg) msg = "name resolution failed";
+    char buf[1024];
+    char mbuf[512];
+    const char* msg = "name resolution failed";
+    WCHAR* wmsg = gai_strerrorW(rc);
+    if (wmsg && *wmsg &&
+        WideCharToMultiByte(CP_UTF8, 0, wmsg, -1, mbuf, (int)sizeof mbuf, NULL, NULL) != 0)
+        msg = mbuf;
     snprintf(buf, sizeof buf, "%s: %s", what, msg);
     pa_raise_c("OSError", buf);
 }

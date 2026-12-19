@@ -8,10 +8,10 @@
 本工具不调用 stage0、不构建，只做四项静态校验：
   1) 顺序契约：每个拆分段头部必须有 R43-SPLIT-HEADER 块且含「顺序契约：」行；
   2) 行数硬限：每个拆分段 <= 1200 行（与 tests/check_size.sh 同口径）；
-  3) 逆变换：剥离各段头块后按显式顺序拼接，必须与基线提交里的原文件逐字节相同
-     （sha256 相等；等价于「除文件名/头注释外按行序完全一致」）。R43 新拆的组基线是
-     72e5bb81 的整文件；asm/lower 在 R39 已拆开，基线是 72e5bb81 的既有拆分段拼接
-     （R39 已证明其 == 6747e514 原文件 + 记录在案的 i2s 修复）；
+  3) 逆变换：剥离各段头块后按显式顺序拼接，必须与基线逐字节相同
+     （sha256 相等；等价于「除文件名/头注释外按行序完全一致」）。2026-12-19
+     净仓重建后基线为根提交 a1ab4cd 的当前拆分段拼接；历史 R39/R43 基线
+     72e5bb81 已归档到仓库外；后续改动记录在 POST_SPLIT_EDITS 指纹白名单；
   4) 顶层符号：拼回文件的顶层名字序列与基线 AST 的顶层名字序列一致（无重名/丢名）。
 
 用法：python3 tools/selfhost_split_check.py [--quiet]
@@ -36,16 +36,19 @@ R39_START = "# ── R39-SPLIT-HEADER 开始（拼接顺序契约；tools/selfh
 R39_END = "# ── R39-SPLIT-HEADER 结束 ──"
 FILE_LIMIT = 1200
 
+# 2026-12-19 净仓重建后的根提交；历史基线 72e5bb81 已归档到仓库外。
+# 新仓库以根提交中的拆分段拼接结果作为基线，后续改动继续走 POST_SPLIT_EDITS 指纹。
+BASELINE_REV = "a1ab4cd"
+
 # (组名, 基线 git 提交, 基线文件, 基线旧拆分段列表,拆分段列表)
-# 基线旧拆分段列表为 None 表示基线是单个整文件；否则基线 = 这些文件按序拼接（剥离头块）。
 GROUPS = [
-    ("parser", "72e5bb81", "parser.py", None,
+    ("parser", BASELINE_REV, "parser.py", None,
      ["parser.py", "parser_parse.py", "parser_atom.py"]),
-    ("desugar", "72e5bb81", "desugar.py", None,
+    ("desugar", BASELINE_REV, "desugar.py", None,
      ["desugar.py", "desugar_class.py"]),
-    ("typecheck", "72e5bb81", "typecheck.py", None,
+    ("typecheck", BASELINE_REV, "typecheck.py", None,
      ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
-    ("asm", "72e5bb81", "asm.py",
+    ("asm", BASELINE_REV, "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_abi.py", "asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_win64.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_ra2.py",
@@ -58,7 +61,7 @@ GROUPS = [
       "asm_mod.py",
       # asm 组入口 main 尾段切出（保每段 <=1200 行）。
       "asm_main.py"]),
-    ("lower", "72e5bb81", "lower.py",
+    ("lower", BASELINE_REV, "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
       "lower_base.py",
@@ -132,7 +135,7 @@ GROUPS = [
       "lower_modmode.py",
       "lower_promote.py",
      ]),
-    ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
+    ("pa_compiler", BASELINE_REV, "pa_compiler.py", None,
      # pc_cli.py = 自举编译器用户 CLI（build/run/asm/check/deps/--help）。
      # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
      # 两段，新段插在中间会把类体切断；与 tools/selfhost_manifest.py 的 pc 组同序）。
@@ -763,7 +766,8 @@ POST_SPLIT_EDITS = {
               "Win64 cleanup: 注册 os._disk_usage 原生函数（GetDiskFreeSpaceExW/statvfs）",
               "afacae5fb0f451f1",
               "动态域 None/bool 规范单例盒：unknown 域装箱/解盒、比较与身份、默认值补全、生成器/asend 与 open 动态选项",
-              "16a281c9dadfeebf"),
+              "Win64 legacy setjmp try 也检查静态非法调用（call_binding_errors.py）",
+              "a25327443e789560"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1127,7 +1131,8 @@ POST_SPLIT_EDITS = {
               "Win64 ABI 修复：pa_ptag TLS 改用 abi_tls、浮点 rt 编组、handler-hazard CFG 可达性",
               "2ac56ce22fcb14d6",
               "动态域 None/bool 规范单例盒：注册 pa_dyn_none/pa_dyn_bool/pa_dyn_is_bool/pa_dyn_from_optional/pa_dyn_to_optional 到 GENERIC_RTS；from_optional 保留静态 tag",
-              "686f74f9ce39e780"),
+              "Win64 PaAnyPair 桥：pa_dyn_from_optional_t 改走 pa_dyn_from_optional_t_win",
+              "2319480a402010a6"),
     # P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -1210,7 +1215,8 @@ def sha256(text):
 
 
 def baseline_text(rev, name):
-    p = subprocess.run(["git", "-C", ROOT, "show", rev + ":selfhost/" + name],
+    rel = os.path.relpath(source_path(name), ROOT).replace(os.sep, "/")
+    p = subprocess.run(["git", "-C", ROOT, "show", rev + ":" + rel],
                        capture_output=True)
     if p.returncode != 0:
         return None, p.stderr.decode("utf-8", "replace")
@@ -1238,7 +1244,7 @@ def main():
     args = ap.parse_args()
     bad = 0
     for group, rev, base_name, old_parts, parts in GROUPS:
-        print("== " + group + " (基线 selfhost/" + base_name + " @" + rev + ") ==")
+        print("== " + group + " (基线 " + base_name + " @" + rev + ") ==")
         print("%-22s %6s  %-16s %s" % ("part", "lines", "sha256[:16]", "header/契约/行限"))
         cat = []
         total = 0
@@ -1259,7 +1265,21 @@ def main():
                 bad += 1
             cat.append(body)
         rebuilt = "".join(cat)
-        if old_parts is None:
+        if rev == BASELINE_REV:
+            # 净仓重建：基线 = 根提交里的当前拆分段按序拼接（剥掉头块）。
+            chunks = []
+            for op in parts:
+                t, err = baseline_text(rev, op)
+                if t is None:
+                    print("FAIL: cannot read baseline part " + op + ": " + err, file=sys.stderr)
+                    return 2
+                body, _a, _b, ok, _c = strip_headers(t)
+                if not ok:
+                    print("FAIL: baseline part " + op + " header block malformed", file=sys.stderr)
+                    return 2
+                chunks.append(body)
+            base = "".join(chunks)
+        elif old_parts is None:
             base, err = baseline_text(rev, base_name)
             if base is None:
                 print("FAIL: cannot read baseline " + base_name + ": " + err, file=sys.stderr)

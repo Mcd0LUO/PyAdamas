@@ -957,7 +957,11 @@ def gen_dyn_from_optional_tagged(st: EmitState, m: Module, f: Func, ins: Inst) -
     abi_emit_int_arg(st, 0, src_mop(f, st, ins.uses[0]))
     s0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     abi_emit_int_arg(st, 1, "$" + str(static_tag_of_ty(f.types, ty_strip_optional(s0))))
-    emit1(st, "call", "pa_dyn_from_optional_t")
+    callee: str = "pa_dyn_from_optional_t"
+    if st.abi.win64 == 1:
+        # MS x64 对 16 字节结构体走隐藏 sret 指针，必须经 *_win 桥写全局 pair。
+        callee = callee + "_win"
+    emit1(st, "call", callee)
     if f.use_count[ins.dst] > 0:
         abi_emit_ret_pair(st, dst_mop(f, st, ins.dst), tag_mem(f, ins.dst))
     return True

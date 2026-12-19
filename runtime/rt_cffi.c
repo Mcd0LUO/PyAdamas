@@ -51,29 +51,44 @@ int64_t pa_c_sym_handle(int64_t handle, const char* name) {
     return (int64_t)(uintptr_t)p;
 }
 
-#else /* _WIN32：LoadLibraryA / GetProcAddress / FreeLibrary */
+#else /* _WIN32：LoadLibraryW / GetProcAddress / FreeLibrary */
 
 #include <tlhelp32.h>
+#include "win_shim/utf8.h"
 
 static void cffi_win_err_text(DWORD err, char* out, size_t cap) {
-    DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
-                             err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), out,
-                             (DWORD)cap, NULL);
+    wchar_t wbuf[512];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                             err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), wbuf,
+                             (DWORD)(sizeof wbuf / sizeof wbuf[0]), NULL);
     if (!n) {
         snprintf(out, cap, "Windows error %lu", (unsigned long)err);
         return;
     }
-    while (n > 0 && (out[n - 1] == '\r' || out[n - 1] == '\n' || out[n - 1] == ' ' ||
-                     out[n - 1] == '.'))
-        out[--n] = '\0';
+    while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' || wbuf[n - 1] == L' ' ||
+                     wbuf[n - 1] == L'.'))
+        wbuf[--n] = L'\0';
+    if (!wbuf[0] || WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out, (int)cap, NULL, NULL) == 0) {
+        snprintf(out, cap, "Windows error %lu", (unsigned long)err);
+        return;
+    }
     if (!out[0]) snprintf(out, cap, "Windows error %lu", (unsigned long)err);
 }
 
 int64_t pa_dylib_load(PyAdamasStr* path) {
-    HMODULE h = LoadLibraryA(path->data);
+    wchar_t* wpath = pa_win_path(path->data);
+    if (!wpath) {
+        char buf[1200];
+        snprintf(buf, sizeof buf, "dylib.load: cannot open '%s': invalid UTF-8 path",
+                 path->data);
+        pa_raise_c("OSError", buf);
+    }
+    HMODULE h = LoadLibraryW(wpath);
+    DWORD err = h ? 0 : GetLastError();
+    free(wpath);
     if (!h) {
         char eb[512], buf[1200];
-        cffi_win_err_text(GetLastError(), eb, sizeof eb);
+        cffi_win_err_text(err, eb, sizeof eb);
         snprintf(buf, sizeof buf, "dylib.load: cannot open '%s': %s", path->data, eb);
         pa_raise_c("OSError", buf);
     }
@@ -92,7 +107,7 @@ int64_t pa_dylib_close(int64_t handle) {
    Toolhelp32 遍历本进程已加载模块逐个 GetProcAddress，近似 POSIX 的
    全局符号表搜索。 */
 static void* cffi_win_lookup_default(const char* name) {
-    HMODULE main_mod = GetModuleHandleA(NULL);
+    HMODULE main_mod = GetModuleHandleW(NULL);
     if (main_mod) {
         FARPROC p = GetProcAddress(main_mod, name);
         if (p) return (void*)(uintptr_t)p;
@@ -100,11 +115,11 @@ static void* cffi_win_lookup_default(const char* name) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
                                            GetCurrentProcessId());
     if (snap != INVALID_HANDLE_VALUE) {
-        MODULEENTRY32 me;
+        MODULEENTRY32W me;
         me.dwSize = (DWORD)sizeof me;
-        if (Module32First(snap, &me)) {
+        if (Module32FirstW(snap, &me)) {
             do {
-                HMODULE m = GetModuleHandleA(me.szModule);
+                HMODULE m = GetModuleHandleW(me.szModule);
                 if (!m) m = me.hModule;
                 if (m) {
                     FARPROC p = GetProcAddress(m, name);
@@ -113,7 +128,7 @@ static void* cffi_win_lookup_default(const char* name) {
                         return (void*)(uintptr_t)p;
                     }
                 }
-            } while (Module32Next(snap, &me));
+            } while (Module32NextW(snap, &me));
         }
         CloseHandle(snap);
     }

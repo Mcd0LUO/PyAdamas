@@ -40,4 +40,10 @@ void pa_any_invert_t_win(int64_t v, int64_t tag) {
     pa_win_abi_pair[1] = p.tag;
 }
 
+void pa_dyn_from_optional_t_win(int64_t v, int64_t tag) {
+    PaAnyPair p = pa_dyn_from_optional_t(v, tag);
+    pa_win_abi_pair[0] = p.v;
+    pa_win_abi_pair[1] = p.tag;
+}
+
 #endif

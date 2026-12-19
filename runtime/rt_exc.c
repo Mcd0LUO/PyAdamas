@@ -955,8 +955,11 @@ void pa_raise_c(const char* type, const char* msg) {
  *（局部变量多）也能被正确拦住。栈上限从 RLIMIT_STACK 取，留 256KB 余量给
  * 守卫函数自己与异常展开用。
  *
- * Windows（win64 目标）上 `_WIN32` 分支不初始化 pa_stack_floor，保持 0，
- * 序言里的 `cmpq pa_stack_floor(%rip), %rsp` 恒为「不越界」，行为不变。
+ * Windows（win64 目标）：用 VirtualQuery 取当前栈保留区基址（AllocationBase），
+ * 从 TEB（GS:0x08）取 StackBase，两者之差即主栈保留大小；留 256KB 余量作为
+ * pa_stack_floor。Windows 栈保护页由 OS 自动提交，但这里在触及 PAGE_GUARD
+ * 之前就抛 RecursionError，与 CPython 语义对齐。Go runtime 也采用同样的
+ * VirtualQuery 取栈边界做法（并额外加 16KB 保护页/外部调用余量）。
  */
 void* pa_stack_floor = 0;
 // 主栈的真实范围：守卫只在「当前栈指针确实落在主栈里」时抛异常。
@@ -965,6 +968,7 @@ void* pa_stack_floor = 0;
 // 这里放行以免把正常的 vthread 运行误判成递归过深。
 static uintptr_t pa_main_stack_base = 0;
 static uintptr_t pa_main_stack_size = 0;
+static const size_t pa_stack_margin = (size_t)256 << 10;
 
 #if !defined(_WIN32)
 #include <sys/resource.h>
@@ -975,11 +979,25 @@ static void __attribute__((constructor)) pa_stack_guard_ctor(void) {
     if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0 &&
         rl.rlim_cur <= ((size_t)1 << 34))
         size = (size_t)rl.rlim_cur;
-    const size_t margin = (size_t)256 << 10;
-    if (size <= margin * 4) return;
+    if (size <= pa_stack_margin * 4) return;
     pa_main_stack_base = here;
     pa_main_stack_size = size;
-    pa_stack_floor = (void*)(here - size + margin);
+    pa_stack_floor = (void*)(here - size + pa_stack_margin);
+}
+#else
+static void __attribute__((constructor)) pa_stack_guard_ctor(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    memset(&mbi, 0, sizeof mbi);
+    if (VirtualQuery((LPCVOID)&mbi, &mbi, sizeof mbi) == 0) return;
+    const uintptr_t low = (uintptr_t)mbi.AllocationBase;
+    uintptr_t high = 0;
+    __asm__ volatile("movq %%gs:0x08, %0" : "=r"(high));
+    if (high <= low) return;
+    const size_t size = (size_t)(high - low);
+    if (size <= pa_stack_margin * 2) return;
+    pa_main_stack_base = high;
+    pa_main_stack_size = size;
+    pa_stack_floor = (void*)(low + pa_stack_margin);
 }
 #endif
 void pa_recursion_guard(void) {

@@ -18,6 +18,7 @@ static int64_t sp_mode(int64_t modes, int shift) {
     return (int64_t)(((uint64_t)modes << (43 - shift))) >> 43;
 }
 #if defined(_WIN32)
+#include "win_shim/utf8.h"
 
 /* ── Windows（win64）实现 ────────────────────────────────────────
    CreateProcess + 匿名管道替代 fork/exec/pipe。父进程侧的管道端用
@@ -128,11 +129,7 @@ static void wcl_arg(WinCmdLine* c, const char* a) {
             break;
         }
     }
-    if (!quote) {
-        wcl_puts(c, a);
-        return;
-    }
-    wcl_putc(c, '"');
+    if (quote) wcl_putc(c, '"');
     size_t bs = 0;
     for (p = a; *p; ++p) {
         if (*p == '\\') {
@@ -149,8 +146,12 @@ static void wcl_arg(WinCmdLine* c, const char* a) {
         wcl_putc(c, *p);
         bs = 0;
     }
-    for (size_t i = 0; i < bs * 2; ++i) wcl_putc(c, '\\');
-    wcl_putc(c, '"');
+    if (quote) {
+        for (size_t i = 0; i < bs * 2; ++i) wcl_putc(c, '\\');
+        wcl_putc(c, '"');
+    } else {
+        for (size_t i = 0; i < bs; ++i) wcl_putc(c, '\\');
+    }
 }
 
 static char* win_command_line(PyAdamasList* argv, int64_t n, int64_t shell) {
@@ -200,7 +201,7 @@ static HANDLE win_nul_handle(void) {
     sa.nLength = (DWORD)sizeof sa;
     sa.lpSecurityDescriptor = NULL;
     sa.bInheritHandle = TRUE;
-    HANDLE h = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+    HANDLE h = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
     return win_valid(h) ? h : NULL;
 }
@@ -220,9 +221,18 @@ static HANDLE win_inherit_dup(HANDLE h, int* owned) {
     return h;
 }
 
-static int win_spawn(char* cmdline, const char* cwd, HANDLE hin, HANDLE hout, HANDLE herr,
+static int win_spawn(const char* cmdline, const char* cwd, HANDLE hin, HANDLE hout, HANDLE herr,
                      int use_std, PROCESS_INFORMATION* pi, DWORD* werr) {
-    STARTUPINFOA si;
+    wchar_t* wcmd = pa_win_path(cmdline);
+    wchar_t* wcwd = (cwd && cwd[0]) ? pa_win_path(cwd) : NULL;
+    if (!wcmd || (cwd && cwd[0] && !wcwd)) {
+        free(wcmd);
+        free(wcwd);
+        *werr = GetLastError();
+        if (*werr == 0) *werr = ERROR_NO_UNICODE_TRANSLATION;
+        return -1;
+    }
+    STARTUPINFOW si;
     memset(&si, 0, sizeof si);
     si.cb = (DWORD)sizeof si;
     if (use_std) {
@@ -232,12 +242,11 @@ static int win_spawn(char* cmdline, const char* cwd, HANDLE hin, HANDLE hout, HA
         si.hStdError = herr;
     }
     memset(pi, 0, sizeof *pi);
-    if (!CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL,
-                        (cwd && cwd[0]) ? cwd : NULL, &si, pi)) {
-        *werr = GetLastError();
-        return -1;
-    }
-    return 0;
+    BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, wcwd, &si, pi);
+    if (!ok) *werr = GetLastError();
+    free(wcmd);
+    free(wcwd);
+    return ok ? 0 : -1;
 }
 
 /* 管道句柄转 CRT fd：所有权转移给 fd，之后 fdopen/fclose 就能统一走

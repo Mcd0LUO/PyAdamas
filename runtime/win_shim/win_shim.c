@@ -87,12 +87,19 @@ int uname(struct utsname* u) {
     if (!u) return -1;
     memset(u, 0, sizeof *u);
     strcpy(u->sysname, "Windows");
-    DWORD n = (DWORD)sizeof u->nodename;
-    if (!GetComputerNameA(u->nodename, &n)) strcpy(u->nodename, "localhost");
-    OSVERSIONINFOA vi;
+    WCHAR wname[256];
+    DWORD wn = (DWORD)(sizeof wname / sizeof wname[0]);
+    if (GetComputerNameW(wname, &wn)) {
+        if (WideCharToMultiByte(CP_UTF8, 0, wname, -1, u->nodename, (int)sizeof u->nodename,
+                                NULL, NULL) == 0)
+            strcpy(u->nodename, "localhost");
+    } else {
+        strcpy(u->nodename, "localhost");
+    }
+    OSVERSIONINFOW vi;
     memset(&vi, 0, sizeof vi);
     vi.dwOSVersionInfoSize = sizeof vi;
-    GetVersionExA(&vi);
+    GetVersionExW(&vi);
     snprintf(u->release, sizeof u->release, "%lu.%lu.%lu", (unsigned long)vi.dwMajorVersion,
              (unsigned long)vi.dwMinorVersion, (unsigned long)vi.dwBuildNumber);
     strcpy(u->version, "Windows");

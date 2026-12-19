@@ -1,6 +1,6 @@
 # 目标平台支持矩阵（x86-64 SysV / Win64）
 
-> 状态（2026-12-19，提交 `25bdfe20`）：`x86_64-sysv`（Linux）与 `x86_64-win64`（原生 Windows / MinGW-w64）均已接入完整后端与运行期；Win64 支持原生构建与运行、交叉生成 `.exe`、M>1 并发以及网络与虚拟线程。
+> 状态（2026-12-19，0.953.0 工作树）：`x86_64-sysv`（Linux）与 `x86_64-win64`（原生 Windows / MinGW-w64）均已接入完整后端与运行期；Win64 支持原生构建与运行、交叉生成 `.exe`、M>1 并发以及网络与虚拟线程。
 > 逐版本移植记录已归档：[targets-0.738-0.842.md](archive/targets-0.738-0.842.md)；C++ 时期的移植上下文见 [win-port-context-cpp.md](archive/win-port-context-cpp.md)。
 
 ## 1. 矩阵
@@ -15,7 +15,7 @@
 | 零开销异常 / CFI / traceback | ✅（Itanium LSDA + 自制 personality） | 走 setjmp 降级路径（`gnu_cfi=0`）；未捕获回溯的 CFA 经 SEH `_Unwind_Backtrace` 查询 |
 | M:N 并发 / vthread / net | ✅ | ✅（`PA_MT_TLS` 原生 TLS；M=1 默认，M>1 走 per-M 堆无 GIL；net 基于 Winsock2） |
 | 生成程序 ASan（`--asan`） | ✅ | ❌（TargetSpec `asan_ok=0`） |
-| Linux → Win64 交叉 | — | ✅（需 MinGW-w64；CI `cross-win64` job） |
+| Linux → Win64 交叉 | — | ✅（需 MinGW-w64；交叉运行期要求工具链支持原生 TLS，如 Debian mingw-w64 GCC 14 的 emutls 会缺 `temp_len` 等 TLS 符号；CI `cross-win64` job） |
 
 ## 2. 构建与验证（Windows x86_64）
 
@@ -62,4 +62,4 @@ PYADAMAS_CROSS_CC=/path/to/x86_64-w64-mingw32-gcc pyadamas build --target=win64 
 - **异常**：零开销异常只在 `gnu_cfi` 目标发射，Win64 仍走 setjmp 降级路径；SEH 展开用于未捕获回溯的 CFA 查询。
 - **ASan**：`--asan` 仅适用于 SysV 目标；Windows 上可用的内存诊断开关是 `PYADAMAS_CANARY`（无 mmap guard page）。
 - **cimport 的 LLP64 边界**：`cdecl` 按目标 ABI 生成 `long`/`unsigned long` 宽度（LP64 为 8 字节，LLP64 为 `int32`/`uint32`）；手写 `.cpya` 跨平台请显式写 `int32`/`uint32`，固定宽度类型不受影响。
-- **测试覆盖**：部分 POSIX-only / LP64 / symlink / OpenBLAS / libcurl 用例在 Win64 语料中跳过或标记。提交 `25bdfe20` 记录的 Win64 验证结果为：CTest 5/5、`win_smoke` 38/38、14 个移植用例 O0/O2 28/28；O0 全量扫描 846/873 通过（26 skipped，1 个既有失败 `call_binding_errors.py`）。Linux `--merge` 闸门尚未在该提交上运行，数字以实跑为准。
+- **测试覆盖**：部分 POSIX-only / LP64 / symlink / OpenBLAS / libcurl 用例在 Win64 语料中跳过或标记。2026-12-19 重建 Windows 原生产物后的实测结果为：CTest 5/5、`win_smoke` 38/38，`call_binding_errors.py` 在 O0/O2 均通过，Win64 递归栈守卫与 UTF-8 路径（subprocess/CFFI）回归通过；O0 全量 Win64 语料扫描本轮未重跑，数字以实跑为准。

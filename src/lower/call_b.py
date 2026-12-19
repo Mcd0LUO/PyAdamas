@@ -341,7 +341,9 @@ def star_tail(m: IrMod, f: IrFn, pending: list[int], lty: str) -> int:
 # TypeError. Do not try to execute a call with a malformed ABI vector.
 def invalid_static_call(m: IrMod, f: IrFn, env: Env, n: Node, names: list[str],
                         meta: list[int], skip: int) -> bool:
-    if m.legacy_canonical == 1 or f.zc_depth == 0:
+    # Win64 走 legacy setjmp try（zc_depth==0），mod_raise_type_msg 会发 pa_raise，
+    # 仍能被捕获；这里不能因 zc_depth 跳过，否则非法调用会落进 malformed ABI 路径。
+    if m.legacy_canonical == 1:
         return False
     args: list[Node] = maybe_grp(n, "args:")
     for arg in args:
