@@ -96,9 +96,18 @@ def inf_coll_bind(env: Env, st: Node, srcpath: str = "") -> None:
     # 无 IR 指令）。名字/类型进窄局部环境，供槽分配与调用点解析。
     if st.head[0:7] == "Import ":
         # 函数体内 import 原生模块：只登记别名（惰性、不报错；校验留给 gen）。
+        cni: int = pymod_parse_import_head(st.head)
+        ji: int = 0
+        while ji < cni:
+            mni: str = pymod_canon_name(srcpath, PY_ITEM_N[ji])
+            if pymod_is_module(mni):
+                if pymod_ensure(srcpath, mni):
+                    pymod_alias_add(PY_ITEM_B[ji], mni)
+            ji += 1
         mod_scan_import_lazy(st.head)
         return
     md0: str = st.head[11:len(st.head) - 1]
+    md0 = pymod_canon_name(srcpath, md0)
     j0: int = 0
     while j0 < len(st.labels):
         # 函数体内 from-import **纯 Python 模块类**（from decimal import
@@ -106,32 +115,39 @@ def inf_coll_bind(env: Env, st: Node, srcpath: str = "") -> None:
         # 后续 `d: Decimal` 注解要靠模块类表解析类名。
         if pymod_is_module(md0):
             if pymod_ensure(srcpath, md0):
-                nm1: str = st.labels[j0]
+                mem0: str = st.labels[j0]
+                nm1: str = mem0
                 if j0 < len(st.imp_names):
                     nm1 = st.imp_names[j0]
-                if pymodcls_of_attr(md0, st.labels[j0]) >= 0:
-                    inf_env_set_opt(env, nm1, st.labels[j0])
-                    pymod_from_register(md0, st.labels[j0])
+                if pymodcls_of_attr(md0, mem0) >= 0:
+                    inf_env_set_opt(env, nm1, mem0)
+                    pymod_from_register_bind(md0, nm1, mem0)
                     j0 += 1
                     continue
                 # 模块**常量**（from decimal import ROUND_HALF_UP）：
                 # 绑定名进窄局部环境（类型 = 常量类型），与 stage0 的
                 # from-import 常量绑定同口径。
-                ci1: int = pymod_const_idx(md0, st.labels[j0])
+                ci1: int = pymod_const_idx(md0, mem0)
                 if ci1 >= 0:
                     inf_env_set_opt(env, nm1, PY_CNST_TY[ci1])
-                    pymod_from_register(md0, st.labels[j0])
+                    pymod_from_register_bind(md0, nm1, mem0)
                     j0 += 1
                     continue
                 # 模块**函数**（from decimal import getcontext）：绑定名进
                 # 窄局部环境（类型 = 函数值文本 func(...) -> R），与 stage0 的
                 # from-import 函数绑定同口径。
-                fi1: int = pymod_fn_row(md0, st.labels[j0])
+                fi1: int = pymod_fn_row(md0, mem0)
                 if fi1 >= 0:
                     inf_env_set_opt(env, nm1,
                                     pymod_ftype(PY_FN_PARAMS[fi1], PY_FN_DEFS[fi1],
                                                 PY_FN_RET[fi1]))
-                    pymod_from_register(md0, st.labels[j0])
+                    pymod_from_register_bind(md0, nm1, mem0)
+                    j0 += 1
+                    continue
+                sub0: str = md0 + "." + mem0
+                if pymod_is_module(sub0):
+                    if pymod_ensure(srcpath, sub0):
+                        pymod_alias_add(nm1, sub0)
             j0 += 1
             continue
         if coll_is_member(md0, st.labels[j0]):

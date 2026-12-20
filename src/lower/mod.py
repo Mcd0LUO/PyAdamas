@@ -290,6 +290,12 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
         return ""
     if is_attribute_expr(tg):
         attr: str = tg.head[11:len(tg.head) - 1]
+        mod_wt: str = pymod_node_module(tg.kids[0])
+        if mod_wt != "":
+            ci_wt: int = pymod_const_idx(mod_wt, attr)
+            if ci_wt >= 0:
+                return PY_CNST_TY[ci_wt]
+            return ""
         bt: str = expr_type(m, env, tg.kids[0])
         ci: int = cls_find(bt)
         if ci < 0:
@@ -404,6 +410,13 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 jw += 1
             if ntgt == 1:
                 want0 = target_want_ty(m, env, f, tg_first)
+                if is_name_expr(tg_first) and is_attribute_expr(vals2[0]):
+                    vnm0: str = head_args(tg_first.head)
+                    vmod0: str = pymod_node_module(vals2[0].kids[0])
+                    if vmod0 != "":
+                        vmem0: str = vals2[0].head[11:len(vals2[0].head) - 1]
+                        if pymod_fn_row(vmod0, vmem0) >= 0:
+                            pymod_var_fn_add(vnm0, vmod0, vmem0)
             exp2: str = m.expect
             expt: str = ""
             if ntgt == 1:

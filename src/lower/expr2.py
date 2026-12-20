@@ -170,8 +170,8 @@
                 unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
             if pv3 == 4:
-                unsup("import " + PY_RES_M[0] + " class " + PY_RES_N[0] +
-                      " as value (模块类值未建模)")
+                ci3m: int = pymodcls_of_attr(PY_RES_M[0], PY_RES_N[0])
+                return pymodcls_class_object(m, f, ci3m)
             if is_sys_mod(n.kids[0]):
                 if attr == "argv":
                     # 借用全局 argv 列表（不进临时栈）。
@@ -220,6 +220,12 @@
                 svg0: int = e_call_rt(m, f, "pa_class_name_any", IR_STR, [rvg0])
                 rc_temp_push_borrowed(m, f, svg0)
                 return svg0
+            # 模块类类属性读（kattr.C.LIMIT / 继承的 kattr.Sub.X）。
+            pci_rc: int = pymodcls_expr_class(n.kids[0])
+            if pci_rc >= 0:
+                cat2: str = pymodcls_cattr_ty(pci_rc, attr)
+                if cat2 != "":
+                    return pymodcls_cattr_load(m, f, pci_rc, attr)
             rc3: Node = n.kids[0]
             if is_name_expr(rc3):
                 cn3: str = head_args(rc3.head)
@@ -375,10 +381,18 @@
                 # 模块类实例属性读（property→vcall；注解字段→field.get）。
                 pci3: int = pymodcls_by_ty(bt3)
                 if pci3 >= 0:
+                    if pymodcls_hook_row(pci3, "__getattribute__") >= 0:
+                        return pymodcls_hook_get(m, f, env, n, pci3, "__getattribute__")
                     prow: int = pymodcls_method_row(pci3, attr)
                     if prow >= 0 and PM_M_KIND[prow] == 3:
                         return pymodcls_prop_get(m, f, env, n, pci3, attr)
-                    if pymodcls_field_ty(pci3, attr) == "" and PM_C_DYN[pci3] == 1:
+                    if pymodcls_field_ty(pci3, attr) != "":
+                        return pymodcls_field_get(m, f, env, n, pci3, attr)
+                    if pymodcls_cattr_ty(pci3, attr) != "":
+                        return pymodcls_cattr_load(m, f, pci3, attr)
+                    if pymodcls_hook_row(pci3, "__getattr__") >= 0:
+                        return pymodcls_hook_get(m, f, env, n, pci3, "__getattr__")
+                    if PM_C_DYN[pci3] == 1:
                         # 动态属性类：静态字段缺失 → 运行期 dict 读（unknown）。
                         return pymodcls_dyn_get(m, f, env, n, attr)
                     return pymodcls_field_get(m, f, env, n, pci3, attr)

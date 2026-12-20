@@ -570,7 +570,9 @@ def mi_flatten_class_bodies(body: list[Node]) -> None:
 def gen_construct_modbase(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     obj: int = e_obj_new(m, f, ci)
     gen_field_defaults(m, f, ci, obj, env)
-    if ci.init_slot >= 0 and ci.init_pm_row >= 0:
+    if ci.init_slot < 0:
+        return obj
+    if ci.init_pm_row >= 0:
         row: int = ci.init_pm_row
         diag: str = "class " + ci.name + ".__init__"
         avs: list[int] = pymodcls_bind_args(m, f, env, n, PM_M_PTYS[row],
@@ -581,6 +583,48 @@ def gen_construct_modbase(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             argv.append(avs[i])
             i += 1
         e_vcall(m, f, ci.init_slot, IR_NONE, argv)
+        return obj
+    mi: int = cls_lk_find(ci, "__init__")
+    if not meth_simple(ci.init_meta) or needs_binding(m, n) == 1:
+        meth_ctor_abi(m, f, env, n, ci, mi, obj)
+        return obj
+    if call_has_keywords(n) == 1:
+        unsup("constructor keyword argument")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != len(ci.init_ptys):
+        unsup("constructor argument count mismatch: " + ci.name)
+    argv2: list[int] = [obj]
+    pins: list[int] = []
+    i = 0
+    while i < len(args):
+        expw4: str = m.expect
+        m.expect = ci.init_ptys[i]
+        aty: str = ""
+        av4: int = -1
+        if ci.init_ptys[i] == "big":
+            aty = "big"
+            av4 = gen_big_value(m, f, env, args[i])
+        elif dynamic_dict_literal(args[i], ci.init_ptys[i]):
+            av4 = gen_dict_literal(m, f, env, args[i], ci.init_ptys[i])
+            aty = ci.init_ptys[i]
+        else:
+            aty = expr_type(m, env, args[i])
+            av4 = gen_expr(m, f, env, args[i])
+        m.expect = expw4
+        pin_argument(m, f, av4, pins)
+        want: str = ci.init_ptys[i]
+        if aty != want:
+            if aty == "unknown" or want == "unknown" or (want == IR_FLOAT and (aty == IR_INT or aty == IR_BOOL)):
+                av4 = coerce(m, f, av4, aty, want)
+            elif not (aty == IR_BOOL and want == IR_INT):
+                unsup("constructor argument type mismatch: " + ci.name)
+        argv2.append(av4)
+        i += 1
+    if ci.init_fidx >= 0 and ci.lk_kinds[mi] != METHOD_DECORATED:
+        e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv2)
+    else:
+        e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv2)
+    release_arguments(m, f, pins)
     return obj
 
 # ── abc.ABC 空基类 / @abstractmethod（prescan_classes 的私有助手）──────

@@ -26,6 +26,7 @@ class ClassLayout:
         self.base_cid: int = -1
         self.dyn_meta: int = 0
         self.needs_dict: int = 0
+        self.slot_names: list[str] = []
 
 
 class FrameFacts:

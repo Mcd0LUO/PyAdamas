@@ -396,6 +396,10 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # 物化成员表后按 list 迭代。
             gen_for_enum(m, f, env, n, tg, CLASSES[eci2])
             return
+        eci2m: int = pymodcls_enum_of_class_ty(ity)
+        if eci2m >= 0:
+            pymodcls_gen_for_enum(m, f, env, n, tg, eci2m)
+            return
         if ty_is_cls(ity) or pymodcls_is_ty(ity):
             # 用户类/模块类的经典迭代器协议（stage0 lower_for_seq 的
             # TyKind::Class 分支）：先调 __iter__，返回含 __next__ 的类实例时

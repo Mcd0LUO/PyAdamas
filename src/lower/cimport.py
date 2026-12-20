@@ -962,9 +962,7 @@ def pymodcls_mro_list(pci: int) -> list[int]:
     cur: int = pci
     while cur >= 0 and cur < len(PM_C_KEY):
         out.append(cur)
-        if PM_C_BASE[cur] == "":
-            break
-        cur = pymodcls_find(pymodcls_key(PM_C_MOD[cur], PM_C_BASE[cur]))
+        cur = pymodcls_base_ci(cur)
     return out
 def pymodcls_all_fields(pci: int) -> tuple[list[str], list[str]]:
     # 基类完整字段布局（根→叶；与 PM_C_FBASE 的偏移口径一致）。
@@ -1075,6 +1073,8 @@ def pymodcls_method_owner(pci: int, name: str) -> int:
     return -1
 def pymodcls_class_ref(n: Node, pci: int) -> bool:
     # 类接收者判定：from-import 的类名 / mod.Cls（实例接收者不在此列）。
+    if pymodcls_expr_class(n) == pci:
+        return True
     if is_name_expr(n):
         r: int = pymod_from_row(head_args(n.head))
         if r >= 0 and PY_FROM_KIND[r] == 3:
@@ -1122,15 +1122,21 @@ def pymodcls_ext_arg_code(ty: str) -> str:
 def pymodcls_static_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                          ci: int, attr: str) -> int:
     # 导入类的 staticmethod/classmethod 调用（stage0 imported class 分支）。
-    if not pymodcls_class_ref(fn0.kids[0], ci):
-        unsup("module class " + PM_C_NAME[ci] + "." + attr +
-              " static/class method on instance receiver not modeled")
     row: int = pymodcls_method_owner(ci, attr)
     if row < 0:
         unsup("module class " + PM_C_NAME[ci] + " has no method " + attr)
     kind: int = PM_M_KIND[row]
     if kind != 1 and kind != 2:
         unsup("module class " + PM_C_NAME[ci] + "." + attr + " is not static/class")
+    if not pymodcls_class_ref(fn0.kids[0], ci):
+        # 实例接收者上的 staticmethod/classmethod：实例先求值（副作用与
+        # 求值顺序），方法体不吃 self，classmethod 传静态类对应的类对象。
+        rt0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
+        rpci: int = pymodcls_by_ty(rt0)
+        if rpci < 0:
+            unsup("module class " + PM_C_NAME[ci] + "." + attr +
+                  " static/class method on non-class receiver")
+        gen_expr(m, f, env, fn0.kids[0])
     ret: str = PM_M_RET[row]
     if ret == "":
         unsup("module class " + PM_C_NAME[ci] + "." + attr +

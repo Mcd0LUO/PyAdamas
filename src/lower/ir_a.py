@@ -44,6 +44,11 @@ ANN_ALIAS_BASE: list[str] = [
 ANN_GEN_ELT: list[str] = ["Generator|generator", "AsyncGenerator|generator"]
 ANN_IMP_TYS: list[str] = [
     "deque|collections.deque", "Path|pathlib.Path", "datetime|datetime",
+    "timedelta|timedelta", "struct_time|time.struct_time",
+    "stat_result|os.stat_result", "uname_result|posix.uname_result",
+    "sys_flags|sys.flags", "float_info|sys.float_info",
+    "Random|random.Random", "Popen|subprocess.Popen",
+    "CompletedProcess|subprocess.CompletedProcess",
     "StringIO|unknown", "BytesIO|BytesIO", "Pattern|re.Pattern",
     "Match|re.Match", "Lock|Lock", "Queue|Queue",
 ]
@@ -51,6 +56,11 @@ ANN_ATTR_TYS: list[str] = [
     "re.Pattern|re.Pattern", "re.Match|re.Match", "io.StringIO|unknown",
     "io.BytesIO|BytesIO", "threading.Lock|Lock", "queue.Queue|Queue",
     "asyncio.Lock|Lock", "collections.deque|collections.deque",
+    "subprocess.CompletedProcess|subprocess.CompletedProcess",
+    "subprocess.Popen|subprocess.Popen", "random.Random|random.Random",
+    "time.struct_time|time.struct_time", "os.stat_result|os.stat_result",
+    "posix.uname_result|posix.uname_result", "sys.flags|sys.flags",
+    "sys.float_info|sys.float_info",
 ]
 
 
@@ -114,7 +124,7 @@ def ann_name_ty(nm: str) -> str:
         if PY_FROM_KIND[rfr] == 3:
             if PY_FROM_MOD[rfr] == "collections.abc":
                 return "unknown"
-            return nm
+            return PY_FROM_MEM[rfr]
         return ""
     # 纯 Python 模块类的类名注解（from decimal import Decimal 后的
     # `d: Decimal`）。函数体内的 from-import 绑定不进 PY_FROM_KIND（那是
@@ -189,6 +199,8 @@ def ann_sub_ty(n: Node) -> str:
         if arg.kind == "LEAF" and arg.head == "Name(float32)":
             return "ptr[f32]"
         return "ptr[" + ann_ty(arg) + "]"
+    if bn == "Chan":
+        return "chan[" + ann_ty(arg) + "]"
     if bn == "Optional":
         return ann_ty(arg) + " | None"
     if bn == "Union":
@@ -310,6 +322,8 @@ def container_elem_ty(ty: str) -> str:
 def sup_ty(t: str) -> int:
     # 类成员（字段/方法签名）允许的类型集合（与顶层函数口径一致）。
     if t == "vthread" or t.startswith("chan["):
+        return 1
+    if natcls_is_ty(t) or t == IR_STRUCT_TIME or t == IR_STAT_RESULT or t == "posix.uname_result" or t == "sys.flags" or t == "sys.float_info":
         return 1
     if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE or t == IR_FLOAT:
         return 1

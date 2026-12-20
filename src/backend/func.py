@@ -388,6 +388,13 @@ def super_slot_name(m: Module, cid: int, slot: int) -> str:
     # 槽 -> 方法名（pa_super_lookup 的 name 实参）。槽号在本模块按方法名全局
     # 分配，但**调用 super().m() 的类不必自己声明 m**（如 E.tag 里的
     # super().who()）——所以扫全模块各类的自有槽表，而不是只看 owner 类。
+    # 导入基类保留的槽（未在本地类方法表出现）由模块槽名表提供。
+    if cid >= 0 and cid < len(m.layouts):
+        sn: list[str] = m.layouts[cid].slot_names
+        if slot >= 0 and slot < len(sn):
+            nm0: str = sn[slot]
+            if len(nm0) > 0 and nm0[0] != chr(1):
+                return nm0
     i: int = 0
     while i < len(m.ns_names):
         names: list[str] = m.ns_names[i]

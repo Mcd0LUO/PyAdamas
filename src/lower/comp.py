@@ -502,6 +502,10 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
         # 物化成员表后按 list 迭代。
         seq = enum_member_list(m, f, CLASSES[eci_c])
         sty = "list[" + CLASSES[eci_c].name + "]"
+    eci_cm: int = pymodcls_enum_of_class_ty(sty)
+    if eci_cm >= 0:
+        seq = pymodcls_enum_member_list(m, f, eci_cm)
+        sty = "list[" + PM_C_NAME[eci_cm] + "]"
     # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
     # （stage0 comp.cpp 的 user_iter_to_list_v 分支；与内置构造函数
     # list/sorted/sum/... 走同一个 helper，口径一致）。

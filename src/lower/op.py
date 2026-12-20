@@ -526,6 +526,12 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         vx: int = gen_expr(m, f, env, ia[0])
         sx: int = e_const_str(m, f, intern_str(m, nmx))
         return e_call_rt(m, f, "pa_is_exc", IR_BOOL, [vx, sx])
+    tcix: int = pymodcls_expr_class(tn)
+    if tcix >= 0:
+        # 跨模块模块类：类 id 与定义模块 cls.qual 同口径（模块名.类名 FNV-1a）。
+        vx2: int = gen_expr(m, f, env, ia[0])
+        cidx: int = e_const_int(m, f, cls_id_hash(PM_C_MOD[tcix] + "." + PM_C_NAME[tcix]))
+        return e_call_rt(m, f, "pa_is_instance_of", IR_BOOL, [vx2, cidx])
     if not is_name_expr(tn):
         unsup("isinstance target shape")
     nm: str = head_args(tn.head)
@@ -574,6 +580,15 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         cvt9: str = class_val_ty(m, env, tn)
         if cvt9 != "":
             cnv9: str = cvt9[5:len(cvt9) - 1]
+            pci9: int = pymodcls_by_ty(cnv9)
+            if pci9 >= 0:
+                if st == cnv9:
+                    return e_const_bool(m, f, 1)
+                if st == "unknown" or pymodcls_is_ty(st):
+                    v9m: int = gen_expr(m, f, env, ia[0])
+                    cid9m: int = e_const_int(m, f, cls_id_hash(PM_C_MOD[pci9] + "." + PM_C_NAME[pci9]))
+                    return e_call_rt(m, f, "pa_is_instance_of", IR_BOOL, [v9m, cid9m])
+                return e_const_bool(m, f, 0)
             if st == cnv9:
                 return e_const_bool(m, f, 1)
             if st != "unknown" and cls_find(st) >= 0:

@@ -308,10 +308,13 @@ def dyn_named_method(m: Module, ci: int, name: str, fn: Func, fl: int) -> list[i
     if cl.factory[j] == 1:
         fl = fl | (2 << 6)
     i: int = 0
+    offp: int = 1
+    if len(fn.params) == sig[0] + sig[1] + sig[2] + sig[3]:
+        offp = 0
     while i < n:
         if sig[4 + i] != 0:
             minimum -= 1
-        if i < 5 and is_fp_ty(fn.params[i + 1].ty) == 1:
+        if i < 5 and i + offp < len(fn.params) and is_fp_ty(fn.params[i + offp].ty) == 1:
             fl = fl | (1 << (8 + i))
         i += 1
     return [minimum, n, fl]
@@ -395,7 +398,7 @@ def ty_norm_asm(t: str) -> str:
 def field_heap_of(m: Module, t: str) -> int:
     # 字段类型 → 析构与 GC 的所有权位；仅对已知布局发射。
     tt: str = ty_norm_asm(ty_strip_optional(t))  # B02：Optional[T] 按 T 定堆位
-    if tt == "int" or tt == "bool" or tt == "float" or is_fixed_ty_a(tt) == 1:
+    if tt == "int" or tt == "bool" or tt == "float" or is_fixed_ty_a(tt) == 1 or tt == "ptr" or tt.startswith("ptr["):
         # float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
         # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。
         return 0

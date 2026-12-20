@@ -264,7 +264,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         # 枚举类对象迭代 -> 循环变量 = 成员对象类型。
                         ftyf = CLASSES[eci4].name
                     else:
-                        unsup("for iterable type " + ityf)
+                        eci4m: int = pymodcls_enum_of_class_ty(ityf)
+                        if eci4m >= 0:
+                            ftyf = PM_C_NAME[eci4m]
+                        else:
+                            unsup("for iterable type " + ityf)
             for_target_infer_globals(m, env, tgf, ftyf)
             infer_module_globals(m, grp(st, "body:"), env)
         i += 1
@@ -936,6 +940,8 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     struct_prescan(body)
     mod_native_reset()
     pymod_reset()
+    PY_CUR_SRCPATH[0] = srcpath
+    PY_CUR_MODNAME[0] = identity.runtime_name
     dyn_box_reset()
     natcls_reset()
     cabi_scan(body, srcpath, links)
@@ -1026,6 +1032,7 @@ def lower_capture_facts(m: IrMod) -> None:
         layout.base_cid = cl.base_cid
         layout.dyn_meta = cl.dyn_meta
         layout.needs_dict = cl.needs_dict
+        layout.slot_names = SLOT_NAMES[:]
         out.classes.append(layout)
     for fn in m.funcs:
         out.handlers.append(fn.has_handlers)

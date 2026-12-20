@@ -696,10 +696,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
             if pv == 4:
-                # 模块类作为值（`C = queue.Queue` / isinstance 等）未建模；
-                # 构造/方法调用/属性另有专门降级路径。
-                unsup("import " + PY_RES_M[0] + " class " + PY_RES_N[0] +
-                      " as value (模块类值未建模)")
+                # 模块类作为值（`C = queue.Queue` / isinstance 等）。
+                return "type[" + PY_RES_N[0] + "]"
             if is_sys_mod(n.kids[0]):
                 if attr == "argv":
                     return "list[str]"
@@ -812,6 +810,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     cci2: int = cls_find(bt2[5:len(bt2) - 1])
                     if cci2 >= 0 and cls_cattr_owner(CLASSES[cci2], attr) >= 0:
                         return cls_cattr_ty(CLASSES[cci2], attr)
+                    pci2c: int = pymodcls_by_ty(bt2[5:len(bt2) - 1])
+                    if pci2c >= 0:
+                        cat: str = pymodcls_cattr_ty(pci2c, attr)
+                        if cat != "":
+                            return cat
                 # 模块类实例属性（property getter 走 vcall；注解字段走布局）。
                 pci2: int = pymodcls_by_ty(bt2)
                 if pci2 >= 0:

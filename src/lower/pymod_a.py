@@ -140,6 +140,11 @@ PYMOD_S: list[str] = [
 ]
 PY_ALIAS_N: list[str] = []
 PY_ALIAS_M: list[str] = []
+PY_STAR_BIND: list[str] = []
+PY_VARFN_N: list[str] = []
+PY_VARFN_K: list[str] = []
+PY_CUR_SRCPATH: list[str] = [""]
+PY_CUR_MODNAME: list[str] = [""]
 PY_ITEM_N: list[str] = []
 PY_ITEM_B: list[str] = []
 PY_LOADED: list[str] = []
@@ -230,6 +235,7 @@ def pymod_ann_scope_push(srcpath: str, stmts: list[Node]) -> None:
         st: Node = stmts[i]
         if st.kind == "LEAF" and st.head[0:11] == "ImportFrom(":
             modf: str = st.head[11:len(st.head) - 1]
+            modf = pymod_canon_name(srcpath, modf)
             if pymod_is_module(modf):
                 j: int = 0
                 while j < len(st.labels):

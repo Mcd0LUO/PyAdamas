@@ -374,25 +374,33 @@ def build_class_meta(m: Module, src: Src) -> None:
             if slot < 0:
                 fail("method not in vtable: " + cname + "." + mn)
             f: Func = m.funcs[vt[slot]]
-            if len(f.params) < 1:
+            # @staticmethod 的 ABI 形参表不含隐式 self；method_meta 的
+            # 形参总数与 fn.params 相等即可区分（普通/classmethod 含 self/cls）。
+            sig_s: list[int] = []
+            if i < len(m.layouts) and mi < len(m.layouts[i].method_meta):
+                sig_s = m.layouts[i].method_meta[mi]
+            is_static_m: int = 0
+            if len(sig_s) >= 4 and len(f.params) == sig_s[0] + sig_s[1] + sig_s[2] + sig_s[3]:
+                is_static_m = 1
+            if len(f.params) < 1 and is_static_m == 0:
                 fail("method without self param: " + cname + "." + mn)
             own.append(slot)
             ns_names.append(mn)
             ns_slots.append(slot)
-            ns_min.append(len(f.params) - 1)
-            ns_max.append(len(f.params) - 1)
+            ns_min.append(len(f.params) - (1 - is_static_m))
+            ns_max.append(len(f.params) - (1 - is_static_m))
             # cover2：动态调用元信息（stage0 lower.cpp 的 IRNamedMethod）：
             # bit0 有 float 形参；bit1 float 返回；bit5 形参超过 5 个（不可动态
             # 调用）。float 形参/返回需要 dyn 入口包装器（解盒/装箱）。
             fl: int = 0
-            ai: int = 1
+            ai: int = 0 if is_static_m == 1 else 1
             while ai < len(f.params):
                 if is_fp_ty(f.params[ai].ty) == 1:
                     fl = fl | 1
                 ai += 1
             if is_fp_ty(f.ret) == 1:
                 fl = fl | 2
-            if len(f.params) - 1 > 5:
+            if len(f.params) - (1 - is_static_m) > 5:
                 fl = fl | 32
             # 导入类的方法表也记录默认参数、可变参数等反射约束。
             if dynamic == 1 or (m.plan.identity.entry == 0 and i < len(m.layouts)):

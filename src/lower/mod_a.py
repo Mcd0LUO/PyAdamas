@@ -813,6 +813,13 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
             labs: list[str] = st.imp_names if len(st.imp_names) == len(st.labels) else st.labels
             j: int = 0
             while j < len(labs):
+                if labs[j] == "*":
+                    k2: int = 0
+                    while k2 < len(PY_STAR_BIND):
+                        scan_add_str(out, PY_STAR_BIND[k2])
+                        k2 += 1
+                    j += 1
+                    continue
                 # native 成员表优先；纯 Python 模块 from-import 绑定按
                 # 模块接口类型占全局槽（stage0 hoist_globals 同口径）。
                 gty_f: str = mod_glob_ty(labs[j])

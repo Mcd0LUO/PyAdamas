@@ -579,6 +579,10 @@ def exc_type_name_self(m: IrMod, f: IrFn, nm: str, out: list[str]) -> int:
     if ci >= 0 and CLASSES[ci].is_exc == 1:
         out[0] = CLASSES[ci].name
         return 1
+    men: str = pymodcls_exc_name_of_binding(nm)
+    if men != "":
+        out[0] = men
+        return 1
     return 0
 
 

@@ -20,6 +20,39 @@
                 self.collect_defs(body_kids(s))
             elif c == 'ClassDef':
                 self.collect_defs(body_kids(s))
+            elif c == 'ImportFrom':
+                self.collect_import_defs(s)
+
+    def collect_import_defs(self, s: Node) -> None:
+        # 跨模块调用点上的 lambda 形参注解：从前端 desugar 阶段就能看到
+        # 被导入函数签名时，按导入名把被调函数的 FUNCDEF 记入 defs，使
+        # desugar_call 的 Callable/函数类型克隆注解同样生效。
+        if self.srcpath == "":
+            return
+        raw: str = s.head[11:len(s.head) - 1]
+        if raw == "" or raw[0:1] == ".":
+            return
+        spath: str = pymod_local_source(self.srcpath, raw)
+        if spath == "":
+            return
+        src: str = read_source(spath)
+        mod: Node = parse_source(src)
+        defs: dict[str, Node] = {}
+        i: int = 0
+        while i < len(mod.kids):
+            st: Node = mod.kids[i]
+            if node_class(st) == 'FunctionDef':
+                defs[func_name(st)] = st
+            i += 1
+        j: int = 0
+        while j < len(s.labels):
+            mem: str = s.labels[j]
+            bind: str = mem
+            if j < len(s.imp_names):
+                bind = s.imp_names[j]
+            if mem in defs and bind not in self.defs:
+                self.defs[bind] = defs[mem]
+            j += 1
 
     def desugar_body(self, body: list[Node], class_body: bool) -> list[Node]:
         out: list[Node] = []
@@ -1115,7 +1148,7 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
     if not has_init:
         params: str = ' self'
         dflts: list[Node] = []
-        anns: list[Node] = []
+        anns: list[Node] = [Node()]
         for rec in fields:
             params += ' ' + rec.name + ':<annot>'
             anns.append(dc_clone(rec.ann))
@@ -1183,12 +1216,13 @@ def expand_dc_stmt(st: Node, cur_fn: str) -> None:
     for g2 in st.groups:
         expand_dc_list(g2.kids, cur_fn)
 
-def desugar_module(m: Node, dc: int = 1) -> None:
+def desugar_module(m: Node, dc: int = 1, srcpath: str = "") -> None:
     # dc=1：完整脱糖（AST 对拍口径，含 dataclass 展开，与 stage0 dump 前一致）。
     # dc=0：canonical lower 口径 —— dataclass 由 lower 的类语义直接消费，
     # 合成 __init__/__repr__/__eq__ 的 FUNCDEF 不是 lower 的输入形态（集成）。
     d: Desugarer = Desugarer()
     d.lower_wrappers = dc == 0
+    d.srcpath = srcpath
     d.run(m)
     if dc == 1:
         expand_dc_list(m.kids, '')

@@ -40,6 +40,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 cmv: int = cm_ctor_gen(m, f, env, n, fn0, CLASSES[cci])
                 if cmv >= 0:
                     return cmv
+    # 模块类接收者上的 static/class 方法调用（fn0 = mod.Cls.m 或 C.m）：
+    # 先于 instance_call_type/natcls_callee_gen，避免对 kcm.K 求值类对象。
+    if is_attribute_expr(fn0):
+        pcc_early: int = pymodcls_expr_class(fn0.kids[0])
+        if pcc_early >= 0:
+            return pymodcls_method_call(m, f, env, n, fn0, pcc_early,
+                                        fn0.head[11:len(fn0.head) - 1])
     # B13：类实例调用（r() / a[0]()）→ __call__ vcall（类名本身仍走构造）。
     bty_ic: str = instance_call_type(m, env, f, fn0)
     if bty_ic != "":
@@ -315,6 +322,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             cnv0: str = bty_cv0[5:len(bty_cv0) - 1]
             if flat_exception_type(cnv0):
                 return gen_exc_class_value_ctor(m, f, env, n, cnv0)
+            pci_cv0: int = pymodcls_by_ty(cnv0)
+            if pci_cv0 >= 0:
+                return pymodcls_construct(m, f, env, n, PM_C_MOD[pci_cv0], PM_C_NAME[pci_cv0])
             if cls_find(cnv0) >= 0:
                 return gen_construct(m, f, env, CLASSES[cls_find(cnv0)], n)
     # G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
@@ -366,6 +376,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # len(枚举类对象) = 成员个数（stage0 builtin len 的
             # enum_cls_obj 分支：类名/类对象属性没有副作用，不求值）。
             return e_const_int(m, f, len(CLASSES[eci].enum_members))
+        eci_m: int = pymodcls_enum_of_class_ty(lty)
+        if eci_m >= 0:
+            return e_const_int(m, f, len(PM_C_EMEM[eci_m]))
         if lty in ("buffer[float]", "buffer[int]"):
             return e_call_rt(m, f, "pa_buffer_len", IR_INT, [gen_expr(m, f, env, args4[0])])
         if ty_is_cls(lty) or pymodcls_is_ty(lty):
@@ -593,6 +606,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # list(枚举类对象) = 成员表（stage0 builtin_container 的
             # enum 类对象分支：物化成员表后按 list 处理）。
             return enum_member_list(m, f, CLASSES[ecil])
+        ecil_m: int = pymodcls_enum_of_class_ty(atl)
+        if ecil_m >= 0:
+            return pymodcls_enum_member_list(m, f, ecil_m)
         # 模块链：list(unknown) → 运行期按种类物化 pa_any_iter_list
         # （stage0 builtin_container 的 AnyIterList 分支；stdlib/difflib.py）。
         if atl == "unknown":

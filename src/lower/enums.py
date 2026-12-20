@@ -101,7 +101,13 @@ def pymodcls_base_attach(ci: Cls, pci: int) -> None:
     if PM_C_BAD[pci] == 1:
         unsup("module class " + PM_C_NAME[pci] + " base shape not modeled")
     if PM_C_EXC[pci] == 1:
-        unsup("module exception class " + PM_C_NAME[pci] + " base not modeled")
+        if PM_C_RICH[pci] == 1:
+            unsup("module rich exception class " + PM_C_NAME[pci] + " base not modeled")
+        # 本地类继承导入的扁平异常类：运行期类名层级登记即可（不走模块类
+        # vtable/对象布局继承；构造/raise/except 走本地扁平异常路径）。
+        ci.is_exc = 1
+        ci.exc_parent = PM_C_NAME[pci]
+        return
     ci.modcls_base = 1
     ci.modcls_base_ci = pci
     ci.base_name = PM_C_NAME[pci]

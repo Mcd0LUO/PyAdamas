@@ -807,7 +807,57 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
                  fail: int, optional: int) -> None:
     nm: str = p.name
     if nm.find(".") >= 0:
-        unsup("qualified class pattern: " + nm)
+        mpci: int = pymodcls_find(nm)
+        if mpci < 0:
+            kd: int = -1
+            kk: int = 0
+            while kk < len(nm):
+                if nm[kk] == ".":
+                    kd = kk
+                kk += 1
+            if kd > 0:
+                amod: str = pymod_alias_find(nm[0:kd])
+                if amod != "":
+                    mpci = pymodcls_find(amod + nm[kd:len(nm)])
+        if mpci < 0:
+            unsup("qualified class pattern: " + nm)
+        if PM_C_EXC[mpci] == 1:
+            if p.npos > 0 or len(p.keys) > 0:
+                unsup("exception class pattern with sub-patterns: " + nm)
+            cs0: int = e_const_str(m, f, intern_str(m, PM_C_NAME[mpci]))
+            mt_test(m, f, e_call_rt(m, f, "pa_is_exc", IR_BOOL, [v, cs0]), fail)
+            return
+        qm: int = e_const_str(m, f, intern_str(m, PM_C_KEY[mpci]))
+        mt_test(m, f, e_call_rt(m, f, "pa_is_named_class", IR_BOOL, [v, qm]), fail)
+        if p.npos > 0:
+            ma2: list[str] = PM_C_MATCH[mpci]
+            if len(ma2) < p.npos:
+                unsup("positional class pattern needs __match_args__: " + nm)
+            jpm: int = 0
+            while jpm < p.npos:
+                fpn: str = ma2[jpm]
+                fpoff: int = pymodcls_field_off(mpci, fpn)
+                if fpoff < 0:
+                    unsup("class pattern field: " + nm + "." + fpn)
+                fpty2: str = pymodcls_field_ty(mpci, fpn)
+                if fpty2 == "":
+                    fpty2 = "unknown"
+                fpv2: int = e_field_get(m, f, v, fpoff, fpty2)
+                mt_pat_lower(m, f, env, p.kids[jpm], fpv2, fpty2, fail, 0)
+                jpm += 1
+        jm: int = 0
+        while jm < len(p.keys):
+            fkn: str = p.keys[jm]
+            fkoff: int = pymodcls_field_off(mpci, fkn)
+            if fkoff < 0:
+                unsup("class pattern field: " + nm + "." + fkn)
+            fkty: str = pymodcls_field_ty(mpci, fkn)
+            if fkty == "":
+                fkty = "unknown"
+            fkv: int = e_field_get(m, f, v, fkoff, fkty)
+            mt_pat_lower(m, f, env, p.kids[p.npos + jm], fkv, fkty, fail, 0)
+            jm += 1
+        return
     st: str = ty_opt_strip(vty)
     ci: int = cls_find(nm)
     if ci >= 0:

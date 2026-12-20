@@ -1139,6 +1139,7 @@ class Desugarer:
         self.allow_slice = True
         self.known = {}
         self.lower_wrappers = False
+        self.srcpath = ""
         names: list[str] = [
             'staticmethod', 'classmethod', 'property', 'setter',
             'getter', 'deleter', 'dataclass', 'abstractmethod',

@@ -69,11 +69,166 @@ def vt_method(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: s
     return -1
 
 
+def vt_spawn_pymod_values(m: IrMod, f: IrFn, mod: str, member: str, fi: int,
+                          argv0: list[int], atys0: list[str]) -> int:
+    params: list[str] = PY_FN_PARAMS[fi]
+    defs: list[str] = PY_FN_DEFS[fi]
+    ret: str = PY_FN_RET[fi]
+    fty: str = pymod_ftype(params, defs, ret)
+    gi: int = pymod_extern_global(m, mod, member, fty)
+    callee: int = e_load_global(m, f, gi, fty)
+    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    wf: IrFn = IrFn(idx, "__pa_go_pymod_" + str(idx), IR_NONE)
+    m.vt_wrappers.append(wf)
+    fn_new_block(wf, "entry")
+    fn_switch(wf, 0)
+    wf.fn_mark = e_call_rt(m, wf, "pa_rc_mark", IR_INT, [])
+    wf.env_slot = fn_slot_new(wf, "unknown")
+    wf.cap_tys.append(fty)
+    captured: list[int] = [callee]
+    argv: list[int] = []
+    i: int = 0
+    while i < len(argv0):
+        at: str = params[i]
+        if at == "unknown":
+            at = atys0[i]
+        wf.cap_tys.append(at)
+        captured.append(argv0[i])
+        argv.append(env_read(m, wf, i + 1))
+        i += 1
+    target: int = env_read(m, wf, 0)
+    result: int = e_call_ind(m, wf, target, ret, argv)
+    if is_heap(ret):
+        rc_dec(m, wf, result)
+    elif ret == "unknown":
+        rc_dec_unknown(m, wf, result)
+    e_return(m, wf, e_const_none(m, wf))
+    code: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+    count: int = e_const_int(m, f, len(captured))
+    cl: int = e_call_rt(m, f, "pa_closure_new", fty, [code, count])
+    rc_temp_push_borrowed(m, f, cl)
+    i = 0
+    while i < len(captured):
+        ty: str = wf.cap_tys[i]
+        v: int = captured[i]
+        retain_elem_kind(m, f, v, own_kind_of(ty), ty)
+        cell: int = e_list_new(m, f, [v], "list[" + ty + "]")
+        rc_temp_push(m, f, cell)
+        rc_inc(m, f, cell)
+        e_field_set(m, f, cl, 16 + 8 * i, cell)
+        i += 1
+    h: int = e_call_rt(m, f, "pa_vt_spawn", "vthread", [cl])
+    rc_temp_push(m, f, h)
+    rc_temp_take(m, f, cl)
+    return h
+
+
+def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) -> int:
+    fi: int = pymod_fn_row(mod, member)
+    if fi < 0:
+        unsup("go import " + mod + " member " + member + " (模块成员表未建模)")
+    params: list[str] = PY_FN_PARAMS[fi]
+    defs: list[str] = PY_FN_DEFS[fi]
+    args: list[Node] = maybe_grp(call, "args:")
+    kw_name: list[str] = []
+    kw_node: list[Node] = []
+    i: int = 0
+    while i < len(call.groups):
+        lab: str = call.groups[i].label
+        if lab.startswith("keyword "):
+            kw_name.append(lab[8:len(lab) - 1])
+            kw_node.append(call.groups[i].kids[0])
+        i += 1
+    npos: int = 0
+    while npos < len(params):
+        if params[npos][0:1] == "*":
+            break
+        npos += 1
+    vals: list[int] = []
+    hasv: list[int] = []
+    atys: list[str] = []
+    i = 0
+    while i < len(params):
+        vals.append(-1)
+        hasv.append(0)
+        atys.append("")
+        i += 1
+    pos: int = 0
+    while pos < len(args):
+        if pos >= npos:
+            unsup("go import " + mod + " member " + member + " (位置实参过多)")
+        pty0: str = params[pos]
+        exp_p0: str = m.expect
+        m.expect = pty0
+        aty0: str = expr_type(m, env, args[pos])
+        av0: int = gen_expr(m, f, env, args[pos])
+        m.expect = exp_p0
+        vals[pos] = av0
+        hasv[pos] = 1
+        atys[pos] = aty0
+        pos += 1
+    j: int = 0
+    while j < len(kw_name):
+        pi: int = -1
+        k2: int = 0
+        while k2 < len(params):
+            if params[k2] != "*":
+                if pymod_param_name(fi, k2) == kw_name[j]:
+                    pi = k2
+            k2 += 1
+        if pi < 0:
+            unsup("go import " + mod + " member " + member + " (未知关键字实参 " + kw_name[j] + ")")
+        if hasv[pi] == 1:
+            unsup("go import " + mod + " member " + member + " (重复实参 " + kw_name[j] + ")")
+        pty1: str = params[pi]
+        exp_p1: str = m.expect
+        m.expect = pty1
+        aty1: str = expr_type(m, env, kw_node[j])
+        av1: int = gen_expr(m, f, env, kw_node[j])
+        m.expect = exp_p1
+        vals[pi] = av1
+        hasv[pi] = 1
+        atys[pi] = aty1
+        j += 1
+    i = 0
+    while i < len(params):
+        if hasv[i] == 1 and atys[i] != params[i]:
+            vals[i] = bind_coerce_ty(m, f, vals[i], atys[i], params[i])
+            atys[i] = params[i]
+        i += 1
+    argv0: list[int] = []
+    avatys: list[str] = []
+    i = 0
+    while i < len(params):
+        pty: str = params[i]
+        if pty == "*":
+            i += 1
+            continue
+        if pty.startswith("*"):
+            unsup("go import " + mod + " member " + member + " (不支持 *args)")
+        if hasv[i] == 0:
+            if i < len(defs) and defs[i] != "":
+                if defs[i] == "x":
+                    unsup("go import " + mod + " member " + member + " 默认值不可字面化")
+                vals[i] = pymod_default_emit(m, f, pty, defs[i])
+            else:
+                unsup("go import " + mod + " member " + member + " (实参不足)")
+        argv0.append(vals[i])
+        avatys.append(params[i])
+        i += 1
+    return vt_spawn_pymod_values(m, f, mod, member, fi, argv0, avatys)
+
+
 def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.kids) != 1 or n.kids[0].kind != "CALL":
         unsup("go requires a function call")
     call: Node = n.kids[0]
     func: Node = grp(call, "func:")[0]
+    if is_attribute_expr(func) and len(func.kids) == 1:
+        mod: str = pymod_node_module(func.kids[0])
+        if mod != "":
+            member: str = func.head[11:len(func.head) - 1]
+            return vt_go_pymod(m, f, env, call, mod, member)
     if func.head[0:5] != "Name(":
         unsup("go requires a known function")
     name: str = head_args(func.head)

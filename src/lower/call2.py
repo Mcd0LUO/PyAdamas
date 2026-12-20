@@ -1045,6 +1045,9 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             hv = 0
     wf: list[str] = []
     wd: list[str] = []
+    vfi: int = -1
+    if dfi <= 0:
+        vfi = pymod_var_fn_row(cnm)
     if dfi > 0:
         wf = m.fn_info[dfi - 1].params
     else:
@@ -1056,6 +1059,11 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             # 字面量默认值编码在形参类型文本里（=i/=b/=n/=s）；"=?" 仍拒。
             pd: list[str] = ty_param_default(t)
             if pd[1] == "?":
+                if vfi >= 0 and i < len(PY_FN_DEFS[vfi]) and PY_FN_DEFS[vfi][i] != "":
+                    wf.append(pd[0])
+                    wd.append(PY_FN_DEFS[vfi][i])
+                    i += 1
+                    continue
                 unsup("call of function value with defaults/varargs: " + cnm)
             wf.append(pd[0])
             wd.append(pd[1])

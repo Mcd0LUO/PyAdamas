@@ -28,6 +28,19 @@
             sattr0: str = c_struct_attr_name(fn0)
             if sattr0 != "" and struct_find(sattr0) >= 0:
                 return sattr0
+            attr0: str = method_attr_name(fn0)
+            pcc0: int = pymodcls_expr_class(fn0.kids[0])
+            if pcc0 >= 0:
+                prow0: int = pymodcls_method_owner(pcc0, attr0)
+                if prow0 < 0:
+                    unsup("module class " + PM_C_NAME[pcc0] + " has no method " + attr0)
+                if PM_M_RET[prow0] == "":
+                    unsup("module class " + PM_C_NAME[pcc0] + "." + attr0 +
+                          " return type not annotated (inference not modeled)")
+                if PM_M_KIND[prow0] == 1 or PM_M_KIND[prow0] == 2:
+                    return PM_M_RET[prow0]
+                unsup("module class " + PM_C_NAME[pcc0] + "." + attr0 +
+                      " instance method on class receiver not modeled")
             cf_c: int = cabi_member(fn0, env, 1)
             if cf_c >= 0:
                 return cabi_ret_ty(cf_c)
@@ -366,6 +379,9 @@
                 eci_t: int = enum_cls_of_ty(lt0)
                 if eci_t >= 0:
                     return "list[" + CLASSES[eci_t].name + "]"
+                eci_tm: int = pymodcls_enum_of_class_ty(lt0)
+                if eci_tm >= 0:
+                    return "list[" + PM_C_NAME[eci_tm] + "]"
                 unsup("list(" + lt0 + ")")
             # T-COV：dict()/dict(d) 与 divmod 的静态结果类型（实现见 lower_op）。
             if cnm == "dict":

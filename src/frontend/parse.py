@@ -745,6 +745,10 @@ class Parser:
         module: str = ''
         bound: list[str] = []
         while self.at('.') or self.at('...'):
+            if self.at('...'):
+                module += '...'
+            else:
+                module += '.'
             self.adv()
         if self.at('NAME'):
             module = self.parse_dotted_name()

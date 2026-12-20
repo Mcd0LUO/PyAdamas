@@ -1028,7 +1028,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     mod: Node = pc_parse_source(src, ctx)
     # 与 stage0 同序做语法层脱糖（AST -> AST：lambda/genexp/推导式/装饰器/
     # map-filter/slice/big 折叠；desugar 组已并入 manifest 的 compiler 拼接）。
-    desugar_module(mod, 0)  # 只做语法级脱糖；dataclass 归 lower 的类语义
+    desugar_module(mod, 0, srcpath)  # 只做语法级脱糖；dataclass 归 lower 的类语义
     t1: float = time.perf_counter()
     lower_sync_opt_level(ctx.build.level)
     lower_set_target_win64(target_spec(ctx.build.target).lower_win64)

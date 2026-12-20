@@ -198,9 +198,9 @@ def pm_cls_assignable_ty(pt: str, aty: str) -> int:
     while cur >= 0:
         if PM_C_NAME[cur] == pt:
             return 1
-        if PM_C_BASE[cur] == "":
+        if pymodcls_base_ci(cur) < 0:
             return 0
-        cur = pymodcls_find(pymodcls_key(mod, PM_C_BASE[cur]))
+        cur = pymodcls_base_ci(cur)
     return 0
 
 

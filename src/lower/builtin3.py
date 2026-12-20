@@ -853,10 +853,7 @@ def pymodcls_vars_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     chain: list[int] = pymodcls_chain(pci)
     ii: int = 0
     while ii < len(chain):
-        if len(PM_C_IMFN[chain[ii]]) > 0:
-            # 隐式字段不进类布局表：vars 会漏项，fail-closed 而不是静默少键。
-            unsup("vars() on module class with implicit fields not modeled")
-        ii += 1
+            ii += 1
     ty: str = "dict[str, unknown]"
     d: int = e_call_rt(m, f, "pa_dict_new", ty,
                        [e_const_int(m, f, 1), e_const_int(m, f, 1),
@@ -894,7 +891,7 @@ def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     args: list[Node] = maybe_grp(n, "args:")
     pci: int = pymodcls_by_ty(ty_opt_strip(expr_type(m, env, args[0])))
     if pci >= 0:
-        if PM_C_DYN[pci] != 1:
+        if PM_C_DYN[pci] != 1 and cnm == "setattr":
             unsup(cnm + "() on a non-dynamic module class")
         return pymodcls_reflect_ty(pci, n, cnm)
     if cnm == "hasattr":
@@ -948,7 +945,7 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
     name: str = reflect_attr_lit(n)
     pci: int = pymodcls_by_ty(ty_opt_strip(expr_type(m, env, args[0])))
     if pci >= 0:
-        if PM_C_DYN[pci] != 1:
+        if PM_C_DYN[pci] != 1 and cnm == "setattr":
             unsup(cnm + "() on a non-dynamic module class")
         return pymodcls_reflect_gen(m, f, env, n, cnm, pci)
     if pos[2] == 2:

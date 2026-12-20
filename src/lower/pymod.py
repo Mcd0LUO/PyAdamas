@@ -36,7 +36,97 @@ def pymod_is_module(nm: str) -> bool:
         if PYMOD_N[i] == nm:
             return True
         i += 1
+    if PY_CUR_SRCPATH[0] != "":
+        if pymod_local_source(PY_CUR_SRCPATH[0], nm) != "":
+            return True
     return False
+
+
+def pymod_basename(p: str) -> str:
+    i: int = len(p) - 1
+    while i >= 0:
+        if p[i] == "/" or p[i] == "\\":
+            return p[i + 1:len(p)]
+        i -= 1
+    return p
+
+
+def pymod_canon_name(srcpath: str, nm: str) -> str:
+    # 相对导入（".mod" / "..pkg.mod"）按当前模块包名展开为规范模块名。
+    lv: int = 0
+    while lv < len(nm) and nm[lv] == ".":
+        lv += 1
+    if lv == 0:
+        return nm
+    cur: str = PY_CUR_MODNAME[0]
+    if cur == "" or cur == "__main__":
+        return nm
+    rest: str = nm[lv:len(nm)]
+    parts: list[str] = mod_split(cur, ".")
+    base: list[str] = []
+    lim: int = len(parts)
+    if pymod_basename(srcpath) != "__init__.py":
+        lim = lim - 1
+    i: int = 0
+    while i < lim:
+        base.append(parts[i])
+        i += 1
+    up: int = lv - 1
+    while up > 0:
+        if len(base) > 0:
+            base.pop()
+        up -= 1
+    if rest != "":
+        rp: list[str] = mod_split(rest, ".")
+        i = 0
+        while i < len(rp):
+            if rp[i] != "":
+                base.append(rp[i])
+            i += 1
+    out: str = ""
+    i = 0
+    while i < len(base):
+        if i > 0:
+            out += "."
+        out += base[i]
+        i += 1
+    return out
+
+
+def pymod_local_source(srcpath: str, nm: str) -> str:
+    # 本地模块：从源文件目录起逐级向上找 <root>/a/b.py 或 <root>/a/b/__init__.py。
+    if nm == "" or nm.find(".") == 0:
+        return ""
+    parts: list[str] = mod_split(nm, ".")
+    rel: str = ""
+    i: int = 0
+    while i < len(parts):
+        if parts[i] == "":
+            return ""
+        if i > 0:
+            rel += "/"
+        rel += parts[i]
+        i += 1
+    d: str = pymod_dirname(srcpath)
+    hop: int = 0
+    while hop < 10:
+        pref: str = ""
+        if d != "":
+            pref = d + "/"
+        c1: str = pref + rel + ".py"
+        if pymod_is_file(c1):
+            return c1
+        c2: str = pref + rel + "/__init__.py"
+        if pymod_is_file(c2):
+            return c2
+        if d == "":
+            break
+        nd: str = pymod_dirname(d)
+        if nd == d:
+            break
+        d = nd
+        hop += 1
+    return ""
 
 
 def pymod_source_rel(nm: str) -> str:
@@ -53,6 +143,11 @@ def pymod_reset() -> None:
         PY_ALIAS_N.pop()
         PY_ALIAS_M.pop()
     PY_LOADED.clear()
+    while len(PY_STAR_BIND) > 0:
+        PY_STAR_BIND.pop()
+    while len(PY_VARFN_N) > 0:
+        PY_VARFN_N.pop()
+        PY_VARFN_K.pop()
     while len(PY_FN_KEY) > 0:
         PY_FN_KEY.pop()
         PY_FN_PARAMS.pop()
@@ -132,6 +227,9 @@ def pymod_dirname(p: str) -> str:
 
 
 def pymod_find_source(srcpath: str, nm: str) -> str:
+    sp0: str = pymod_local_source(srcpath, nm)
+    if sp0 != "":
+        return sp0
     rel: str = pymod_source_rel(nm)
     if rel == "":
         return ""
@@ -212,6 +310,11 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
             lt: str = pymod_ann_local_ty(nm)
             if lt != "":
                 return lt
+            if struct_find(nm) >= 0:
+                return nm
+            at: str = ann_name_ty(nm)
+            if at != "":
+                return at
             return "unknown"
         if h.startswith("Constant("):
             # cover1：前向引用字符串注解（class 名在函数之后定义时 stage0
@@ -253,6 +356,12 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
             kt: str = pymod_ann_ty(tk.kids[0], mod)
             vt: str = pymod_ann_ty(tk.kids[1], mod)
             return "dict[" + kt + ", " + vt + "]"
+        if bh == "Name(deque)" or bh == "Name(Deque)":
+            return "collections.deque"
+        if bh == "Name(ptr)":
+            return "ptr[" + pymod_ann_ty(n.kids[1], mod) + "]"
+        if bh == "Name(Chan)":
+            return "chan[" + pymod_ann_ty(n.kids[1], mod) + "]"
         if bh == "Name(tuple)":
             tk2: Node = n.kids[1]
             parts: list[Node] = []
@@ -282,6 +391,14 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
         if lt == IR_NONE:
             return rt + " | None"
         return lt + " | " + rt
+    if n.kind == "BIN" and n.head[0:11] == "Attribute(.":
+        attr: str = n.head[11:len(n.head) - 1]
+        if is_name_expr(n.kids[0]):
+            bnm: str = head_args(n.kids[0].head)
+            at: str = ann_tbl_find(ANN_ATTR_TYS, bnm + "." + attr)
+            if at != "":
+                return at
+        return "unknown"
     return "unknown"
 
 
@@ -355,6 +472,8 @@ def pymod_default_enc(n: Node) -> str:
             e: str = pymod_default_enc(n.kids[0])
             if e.startswith("i"):
                 return "i-" + e[1:]
+            if e.startswith("B"):
+                return "B-" + e[1:]
             if e.startswith("f"):
                 return "f-" + e[1:]
         return "x"
@@ -371,6 +490,8 @@ def pymod_default_enc(n: Node) -> str:
         return "b1"
     if inner == "False":
         return "b0"
+    if inner.startswith("big "):
+        return "B" + inner[4:len(inner)]
     if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
         # bytes 默认值：stage0 LiteralValue::Kind::Bytes（IR const.bytes）。
         return "y" + decode_bytes_inner(inner[2:len(inner) - 1])
@@ -380,6 +501,8 @@ def pymod_default_enc(n: Node) -> str:
         return "s" + decode_str_inner(inner[1:len(inner) - 1])
     if inner.find(".") >= 0 or inner.find("e") >= 0 or inner.find("E") >= 0:
         return "f" + inner
+    if len(inner) > 3 and inner.endswith("u64"):
+        return "u" + inner
     return "i" + inner
 
 
@@ -399,6 +522,10 @@ def pymod_default_ty(enc: str) -> str:
         return IR_NONE
     if c == "y":
         return "bytes"
+    if c == "u":
+        return "u64"
+    if c == "B":
+        return "big"
     return ""
 
 
@@ -508,7 +635,9 @@ def pymod_scan_fn(mod: str, n: Node, ret: str) -> None:
     if ret == "" and mod == "contextlib" and fnm == "contextmanager":
         ret = "func(*unknown) -> _GeneratorContextManager"
     if ret == "":
-        return
+        # 未注解返回：导出接口先按 unknown 建模（跨模块调用仍可走统一 ABI），
+        # 具体类型由后续推断收敛；缺失登记会让 from-import 直接拒编。
+        ret = "unknown"
     pymod_add_fn(mod, fnm, params, defs, pnames, ret)
 
 
@@ -584,11 +713,347 @@ def pymod_const_ty(mod: str, n: Node) -> str:
     return ""
 
 
+def pymod_reexport_scan(mod: str, stmts: list[Node], srcpath: str) -> None:
+    # 本地模块/包：顶层 from-import 的名字也属于本模块接口（package __init__
+    # 的再导出；导出名为绑定名，源成员名单独解析）。
+    if pymod_source_rel(mod) != "":
+        return
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        if st.kind == "LEAF" and st.head[0:11] == "ImportFrom(":
+            raw: str = st.head[11:len(st.head) - 1]
+            tgt: str = pymod_canon_name(srcpath, raw)
+            if tgt != mod and pymod_ensure(srcpath, tgt):
+                j: int = 0
+                while j < len(st.labels):
+                    mem: str = st.labels[j]
+                    bd: str = mem
+                    if j < len(st.imp_names):
+                        bd = st.imp_names[j]
+                    if mem == "*":
+                        j += 1
+                        continue
+                    fi: int = pymod_fn_row(tgt, mem)
+                    if fi >= 0:
+                        if pymod_fn_row(mod, bd) < 0:
+                            pymod_add_fn(mod, bd, PY_FN_PARAMS[fi][:],
+                                         PY_FN_DEFS[fi][:], PY_FN_PNAMES[fi][:],
+                                         PY_FN_RET[fi])
+                    else:
+                        ci: int = pymod_const_idx(tgt, mem)
+                        if ci >= 0:
+                            if pymod_const_idx(mod, bd) < 0:
+                                pymod_add_const(mod, bd, PY_CNST_TY[ci])
+                    j += 1
+        i += 1
+
+
+def pymod_public_members(mod: str) -> list[str]:
+    out: list[str] = []
+    pref: str = mod + "."
+    i: int = 0
+    while i < len(PY_CNST_KEY):
+        k: str = PY_CNST_KEY[i]
+        if k[0:len(pref)] == pref:
+            nm: str = k[len(pref):len(k)]
+            if nm[0:1] != "_":
+                if pymod_not_in(out, nm):
+                    out.append(nm)
+        i += 1
+    i = 0
+    while i < len(PY_FN_KEY):
+        k = PY_FN_KEY[i]
+        if k[0:len(pref)] == pref:
+            nm = k[len(pref):len(k)]
+            if nm[0:1] != "_":
+                if pymod_not_in(out, nm):
+                    out.append(nm)
+        i += 1
+    i = 0
+    while i < len(PY_CLS_KEY):
+        k = PY_CLS_KEY[i]
+        if k[0:len(pref)] == pref:
+            nm = k[len(pref):len(k)]
+            if nm[0:1] != "_":
+                if pymod_not_in(out, nm):
+                    out.append(nm)
+        i += 1
+    return out
+
+
+def pymod_not_in(xs: list[str], nm: str) -> bool:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == nm:
+            return False
+        i += 1
+    return True
+
+
+def pymod_yenv_set(ns: list[str], ts: list[str], nm: str, ty: str) -> None:
+    i: int = 0
+    while i < len(ns):
+        if ns[i] == nm:
+            ts[i] = ty
+            return
+        i += 1
+    ns.append(nm)
+    ts.append(ty)
+
+
+def pymod_yenv_get(ns: list[str], ts: list[str], nm: str) -> str:
+    i: int = 0
+    while i < len(ns):
+        if ns[i] == nm:
+            return ts[i]
+        i += 1
+    return "unknown"
+
+
+def pymod_yield_expr_ty(n: Node, ns: list[str], ts: list[str]) -> str:
+    if n.kind == "LEAF":
+        e: str = pymod_default_enc(n)
+        if e not in ("", "x"):
+            return pymod_default_ty(e)
+        if n.head[0:9] == "Constant(":
+            inner: str = const_inner(n.head)
+            if inner.startswith("big "):
+                return "big"
+        return "unknown"
+    if is_name_expr(n):
+        return pymod_yenv_get(ns, ts, head_args(n.head))
+    if n.kind == "BIN":
+        if is_attribute_expr(n):
+            return "unknown"
+        if n.head[0:6] == "BinOp(":
+            op: str = head_args(n.head)
+            lt: str = pymod_yield_expr_ty(n.kids[0], ns, ts)
+            rt: str = pymod_yield_expr_ty(n.kids[1], ns, ts)
+            if op == "+":
+                if lt == IR_STR and rt == IR_STR:
+                    return IR_STR
+                if lt == IR_STR or rt == IR_STR:
+                    if (lt == IR_STR and (rt == IR_INT or rt == IR_BOOL)) or (rt == IR_STR and (lt == IR_INT or lt == IR_BOOL)):
+                        return IR_STR
+                    return "unknown"
+                if lt == IR_FLOAT or rt == IR_FLOAT:
+                    return IR_FLOAT
+                if lt == IR_INT or lt == IR_BOOL:
+                    if rt == IR_INT or rt == IR_BOOL:
+                        return IR_INT
+                return "unknown"
+            if op == "*":
+                if lt == IR_STR and (rt == IR_INT or rt == IR_BOOL):
+                    return IR_STR
+                if rt == IR_STR and (lt == IR_INT or lt == IR_BOOL):
+                    return IR_STR
+                if lt == IR_FLOAT or rt == IR_FLOAT:
+                    return IR_FLOAT
+                if (lt == IR_INT or lt == IR_BOOL) and (rt == IR_INT or rt == IR_BOOL):
+                    return IR_INT
+                return "unknown"
+            if op in ("-", "//", "%", "**", "&", "|", "^", "<<", ">>"):
+                if lt == IR_FLOAT or rt == IR_FLOAT:
+                    return IR_FLOAT
+                if (lt == IR_INT or lt == IR_BOOL) and (rt == IR_INT or rt == IR_BOOL):
+                    return IR_INT
+                return "unknown"
+            return "unknown"
+        if n.head[0:7] == "UnaryOp":
+            op = head_args(n.head)
+            if op == "not":
+                return IR_BOOL
+            ut: str = pymod_yield_expr_ty(n.kids[0], ns, ts)
+            if ut == IR_BOOL:
+                return IR_INT
+            if ut == IR_INT or ut == IR_FLOAT or ut == "big":
+                return ut
+            return "unknown"
+        if n.head[0:5] == "Compare" or n.head[0:6] == "BoolOp":
+            return IR_BOOL
+        if n.head[0:8] == "Subscript":
+            bt: str = pymod_yield_expr_ty(n.kids[0], ns, ts)
+            if bt == IR_STR:
+                return IR_STR
+            return "unknown"
+    if n.kind == "SEQ" and n.head == "Tuple":
+        return "tuple[unknown]"
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) == 1:
+            fe: Node = fk[0]
+            if is_name_expr(fe):
+                cnm: str = head_args(fe.head)
+                if cnm == "str" or cnm == "repr" or cnm == "chr":
+                    return IR_STR
+                if cnm == "int" or cnm == "ord" or cnm == "len" or cnm == "hash":
+                    return IR_INT
+                if cnm == "float":
+                    return IR_FLOAT
+                if cnm == "bool":
+                    return IR_BOOL
+                if cnm == "list" or cnm == "sorted":
+                    return "list[unknown]"
+                return "unknown"
+            if is_attribute_expr(fe):
+                mem: str = fe.head[11:len(fe.head) - 1]
+                rt0: str = pymod_yield_expr_ty(fe.kids[0], ns, ts)
+                if rt0 == IR_STR and mem in ("upper", "lower", "strip", "lstrip", "rstrip", "replace", "join", "title", "capitalize"):
+                    return IR_STR
+                if mem in ("append", "extend"):
+                    return IR_NONE
+            return "unknown"
+    return "unknown"
+
+
+def pymod_guess_iter_ty(n: Node, ns: list[str], ts: list[str]) -> str:
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) == 1 and is_name_expr(fk[0]) and head_args(fk[0].head) == "range":
+            return IR_INT
+    t: str = pymod_yield_expr_ty(n, ns, ts)
+    if t.startswith("list[") and t[len(t) - 1:len(t)] == "]":
+        return t[5:len(t) - 1]
+    if t.startswith("generator[") and t[len(t) - 1:len(t)] == "]":
+        return t[10:len(t) - 1]
+    if t == IR_STR:
+        return IR_STR
+    return "unknown"
+
+
+def pymod_scan_yields(n: Node, ns: list[str], ts: list[str], out: list[str]) -> None:
+    if n.kind == "BIN" and n.head == "Yield":
+        if len(n.kids) > 0:
+            out.append(pymod_yield_expr_ty(n.kids[0], ns, ts))
+        else:
+            out.append(IR_NONE)
+        if len(n.kids) > 0:
+            pymod_scan_yields(n.kids[0], ns, ts, out)
+        return
+    if n.kind == "BIN" and n.head == "YieldFrom":
+        if len(n.kids) > 0:
+            out.append(pymod_guess_iter_ty(n.kids[0], ns, ts))
+            pymod_scan_yields(n.kids[0], ns, ts, out)
+        return
+    if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
+        return
+    if n.kind == "FOR":
+        tg: list[Node] = grp(n, "target:")
+        it: list[Node] = grp(n, "iter:")
+        if len(it) > 0:
+            pymod_scan_yields(it[0], ns, ts, out)
+        added: bool = False
+        if len(tg) > 0 and is_name_expr(tg[0]) and len(it) > 0:
+            nm: str = head_args(tg[0].head)
+            pymod_yenv_set(ns, ts, nm, pymod_guess_iter_ty(it[0], ns, ts))
+            added = True
+        bs: list[Node] = grp(n, "body:")
+        j: int = 0
+        while j < len(bs):
+            pymod_scan_yields(bs[j], ns, ts, out)
+            j += 1
+        os: list[Node] = maybe_grp(n, "orelse:")
+        j = 0
+        while j < len(os):
+            pymod_scan_yields(os[j], ns, ts, out)
+            j += 1
+        return
+    if n.kind == "LABELED" and n.head == "AnnAssign":
+        tg2: list[Node] = grp(n, "target:")
+        an: list[Node] = grp(n, "annotation:")
+        if len(tg2) > 0 and len(an) > 0 and is_name_expr(tg2[0]):
+            pymod_yenv_set(ns, ts, head_args(tg2[0].head), pymod_ann_ty(an[0], PY_CUR_MOD[0]))
+    i: int = 0
+    while i < len(n.kids):
+        pymod_scan_yields(n.kids[i], ns, ts, out)
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        k: int = 0
+        while k < len(n.groups[j].kids):
+            pymod_scan_yields(n.groups[j].kids[k], ns, ts, out)
+            k += 1
+        j += 1
+
+
+def pymod_gen_elem_ty(st: Node, mod: str) -> str:
+    ns: list[str] = []
+    ts: list[str] = []
+    i: int = 0
+    while i < len(st.args_info):
+        a: ArgRec = st.args_info[i]
+        pty: str = "unknown"
+        if a.ann.kind != "":
+            pty = pymod_ann_ty(a.ann, mod)
+        if a.kind == "arg" or a.kind == "posonly" or a.kind == "kwonly":
+            pymod_yenv_set(ns, ts, a.name, pty)
+        i += 1
+    ys: list[str] = []
+    body: list[Node] = grp(st, "body:")
+    i = 0
+    while i < len(body):
+        pymod_scan_yields(body[i], ns, ts, ys)
+        i += 1
+    acc: str = ""
+    i = 0
+    while i < len(ys):
+        t: str = ys[i]
+        if acc == "":
+            acc = t
+        elif acc != t:
+            return "unknown"
+        i += 1
+    if acc == "":
+        return "unknown"
+    return acc
+
+
+def pymod_is_cm_decorated(stmts: list[Node], fn: Node) -> int:
+    # @contextmanager（来自本模块 from contextlib import contextmanager /
+    # import contextlib）：导出的名字是 (*args: unknown) -> _GeneratorContextManager。
+    ds: list[Node] = grp_all(fn, "decorator:")
+    if len(ds) != 1:
+        return 0
+    d: Node = ds[0]
+    if is_name_expr(d):
+        dn: str = head_args(d.head)
+        i: int = 0
+        while i < len(stmts):
+            st: Node = stmts[i]
+            if st.kind == "LEAF" and st.head[0:11] == "ImportFrom(":
+                raw: str = st.head[11:len(st.head) - 1]
+                tgt: str = pymod_canon_name(PY_CUR_SRCPATH[0], raw)
+                if tgt == "contextlib":
+                    j: int = 0
+                    while j < len(st.labels):
+                        mem: str = st.labels[j]
+                        bd: str = mem
+                        if j < len(st.imp_names):
+                            bd = st.imp_names[j]
+                        if bd == dn and mem == "contextmanager":
+                            return 1
+                        j += 1
+            i += 1
+        return 0
+    if is_attribute_expr(d):
+        if d.head[11:len(d.head) - 1] == "contextmanager" and is_name_expr(d.kids[0]):
+            if pymodcls_import_mod_of(stmts, head_args(d.kids[0].head)) == "contextlib":
+                return 1
+    return 0
+
+
 def pymod_extract(mod: str, stmts: list[Node], srcpath: str) -> None:
     pymod_ann_scope_push(srcpath, stmts)
+    # 模块 struct 布局登记到当前编译单元布局表（字段类型/偏移跨模块可见）。
+    struct_prescan_stmts(stmts)
     # 先登记类名（注解解析用）与常量字面量默认值表，再提取函数/常量。
     PY_CUR_MOD.clear()
     PY_CUR_MOD.append(mod)
+    if pymod_const_idx(mod, "__name__") < 0:
+        pymod_add_const(mod, "__name__", IR_STR)
+    if pymod_const_idx(mod, "__file__") < 0:
+        pymod_add_const(mod, "__file__", IR_STR)
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -599,22 +1064,43 @@ def pymod_extract(mod: str, stmts: list[Node], srcpath: str) -> None:
         i += 1
     # 模块类布局/方法表（构造签名 + vcall 槽号 + 属性/异常类）。
     pymodcls_scan(mod, stmts)
+    pymod_reexport_scan(mod, stmts, srcpath)
     i = 0
     while i < len(stmts):
         st = stmts[i]
         if st.kind == "FUNCDEF":
             ret: str = ""
+            if pymod_is_cm_decorated(stmts, st) == 1:
+                pymod_add_fn(mod, head_args(st.head), ["*unknown"], [""],
+                             ["args"], "_GeneratorContextManager")
+                i += 1
+                continue
             rg: list[Node] = maybe_grp(st, "returns:")
             if rg:
                 ret = pymod_ann_ty(rg[0], mod)
+            body_f: list[Node] = grp(st, "body:")
+            has_y: int = cov_has_yield_block(body_f)
+            is_async_f: bool = st.head.find(" async") >= 0
+            if has_y == 1:
+                yty: str = pymod_gen_elem_ty(st, mod)
+                if is_async_f:
+                    if not ret.startswith("asyncgen["):
+                        ret = "asyncgen[" + yty + "]"
+                else:
+                    if not ret.startswith("generator[") and ret != "generator":
+                        ret = "generator[" + yty + "]"
+            elif is_async_f:
+                if ret == "":
+                    ret = IR_NONE
+                if not ret.startswith("coroutine["):
+                    ret = "coroutine[" + ret + "]"
             # contextlib.contextmanager 无返回注解，但 stage0 的
             # contextmanager_func_type 把装饰后的名字定型为
             # (*args: unknown) -> _GeneratorContextManager；接口表登记同一类型，
             # 装饰器应用点与调用点才能按 *args 包装 ABI 降级。
             if ret == "" and mod == "contextlib" and head_args(st.head) == "contextmanager":
                 ret = "func(*unknown) -> _GeneratorContextManager"
-            if ret != "":
-                pymod_scan_fn(mod, st, ret)
+            pymod_scan_fn(mod, st, ret)
         elif st.kind == "LABELED":
             pymod_scan_const(mod, st)
         i += 1
@@ -635,8 +1121,17 @@ def pymod_ensure(srcpath: str, mod: str) -> bool:
     tree: Node = parse_source(src)
     if tree.kind != "SEQ" or tree.head != "Module":
         return False
+    # 模块接口提取需与本地编译同口径：@dataclass 在提取前展开合成
+    # __init__/__repr__/__eq__，否则跨模块构造/方法签名缺失。
+    expand_dc_list(tree.kids, "")
     PY_LOADED.append(mod)
-    pymod_extract(mod, tree.kids, srcpath)
+    sv_src: str = PY_CUR_SRCPATH[0]
+    sv_mod: str = PY_CUR_MODNAME[0]
+    PY_CUR_SRCPATH[0] = sp
+    PY_CUR_MODNAME[0] = mod
+    pymod_extract(mod, tree.kids, sp)
+    PY_CUR_SRCPATH[0] = sv_src
+    PY_CUR_MODNAME[0] = sv_mod
     return True
 
 
@@ -647,6 +1142,32 @@ def pymod_fn_row(mod: str, member: str) -> int:
     while i < len(PY_FN_KEY):
         if PY_FN_KEY[i] == key:
             return i
+        i += 1
+    return -1
+
+
+def pymod_var_fn_add(nm: str, mod: str, mem: str) -> None:
+    key: str = mod + "." + mem
+    i: int = 0
+    while i < len(PY_VARFN_N):
+        if PY_VARFN_N[i] == nm:
+            PY_VARFN_K[i] = key
+            return
+        i += 1
+    PY_VARFN_N.append(nm)
+    PY_VARFN_K.append(key)
+
+
+def pymod_var_fn_row(nm: str) -> int:
+    i: int = 0
+    while i < len(PY_VARFN_N):
+        if PY_VARFN_N[i] == nm:
+            k: int = 0
+            while k < len(PY_FN_KEY):
+                if PY_FN_KEY[k] == PY_VARFN_K[i]:
+                    return k
+                k += 1
+            return -1
         i += 1
     return -1
 
@@ -718,8 +1239,12 @@ def pymod_gen_import(m: IrMod, f: IrFn, n: Node) -> bool:
     cnt: int = pymod_parse_import_head(n.head)
     if cnt == 0:
         return False
-    any_py: bool = False
     i: int = 0
+    while i < cnt:
+        PY_ITEM_N[i] = pymod_canon_name(m.srcpath, PY_ITEM_N[i])
+        i += 1
+    any_py: bool = False
+    i = 0
     while i < cnt:
         if pymod_is_module(PY_ITEM_N[i]):
             any_py = True
@@ -735,14 +1260,35 @@ def pymod_gen_import(m: IrMod, f: IrFn, n: Node) -> bool:
     while i < cnt:
         mname: str = PY_ITEM_N[i]
         bind: str = PY_ITEM_B[i]
-        if mname.find(".") >= 0:
-            unsup("import " + mname)
+        if mname.find(".") >= 0 and bind == mname:
+            unsup("import " + mname + " (请使用 as 别名)")
         if not pymod_ensure(m.srcpath, mname):
             unsup("import " + mname + " (模块源未找到/接口提取失败)")
         pymod_alias_add(bind, mname)
         pymod_emit_import(m, f, mname)
         i += 1
     return True
+
+
+def pymod_has_member(mod: str, nm: str) -> bool:
+    if pymod_fn_row(mod, nm) >= 0:
+        return True
+    if pymod_const_idx(mod, nm) >= 0:
+        return True
+    if pymodcls_of_attr(mod, nm) >= 0:
+        return True
+    return False
+
+
+def pymod_star_register(mod: str) -> None:
+    pubs: list[str] = pymod_public_members(mod)
+    i: int = 0
+    while i < len(pubs):
+        nm: str = pubs[i]
+        pymod_from_register_bind(mod, nm, nm)
+        if pymod_not_in(PY_STAR_BIND, nm):
+            PY_STAR_BIND.append(nm)
+        i += 1
 
 
 def pymod_scan_imports(stmts: list[Node], srcpath: str) -> None:
@@ -757,19 +1303,35 @@ def pymod_scan_imports(stmts: list[Node], srcpath: str) -> None:
             cnt: int = pymod_parse_import_head(st.head)
             j: int = 0
             while j < cnt:
-                if pymod_is_module(PY_ITEM_N[j]):
-                    if pymod_ensure(srcpath, PY_ITEM_N[j]):
-                        pymod_alias_add(PY_ITEM_B[j], PY_ITEM_N[j])
+                mn: str = pymod_canon_name(srcpath, PY_ITEM_N[j])
+                if pymod_is_module(mn):
+                    if pymod_ensure(srcpath, mn):
+                        pymod_alias_add(PY_ITEM_B[j], mn)
                 j += 1
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
             # from-import 纯 Python 模块成员登记（全局槽类型 = 成员类型；
             # 函数/常量绑定初始化与类别名见 pymod_fromimport）。
             modf: str = st.head[11:len(st.head) - 1]
+            modf = pymod_canon_name(srcpath, modf)
             if pymod_is_module(modf):
                 if pymod_ensure(srcpath, modf):
                     jf: int = 0
                     while jf < len(st.labels):
-                        pymod_from_register(modf, st.labels[jf])
+                        mem: str = st.labels[jf]
+                        bd: str = mem
+                        if jf < len(st.imp_names):
+                            bd = st.imp_names[jf]
+                        if mem == "*":
+                            pymod_star_register(modf)
+                        elif pymod_has_member(modf, mem):
+                            pymod_from_register_bind(modf, bd, mem)
+                        else:
+                            sub: str = modf + "." + mem
+                            if pymod_is_module(sub):
+                                if pymod_ensure(srcpath, sub):
+                                    pymod_alias_add(bd, sub)
+                            else:
+                                pymod_from_register_bind(modf, bd, mem)
                         jf += 1
         elif k in ("IF", "WHILE", "FOR"):
             j2: int = 0
@@ -878,6 +1440,8 @@ def pymod_from_ret(nm: str) -> str:
         if fi < 0:
             return ""
         return PY_FN_RET[fi]
+    if PY_FROM_KIND[r] == 3:
+        return PY_FROM_MEM[r]
     return PY_FROM_TY[r]
 
 
@@ -898,30 +1462,34 @@ def pymod_from_add(nm: str, mod: str, member: str, kind: int, ty: str) -> None:
     PY_FROM_TY.append(ty)
 
 
-def pymod_from_register(mod: str, nm: str) -> None:
+def pymod_from_register_bind(mod: str, bind: str, nm: str) -> None:
     # 成员类型：函数（已建模签名/返回）> 常量 > 类（含异常类）。未建模成员
     # 不登记，由 gen_stmt 在语句顺序处 fail-closed（保持首错口径）。
     # T-COV B04：itertools 原生成员从-导入（kind 4 = 无 import 语句 IR）。
     if mod == "itertools" and it_native_member(nm):
-        pymod_from_add(nm, mod, nm, 4, it_glob_ty(nm))
-        it_imp_add(nm, nm)
+        pymod_from_add(bind, mod, nm, 4, it_glob_ty(nm))
+        it_imp_add(bind, nm)
         return
     # functools 原生成员从-导入（kind 4，同 itertools 口径）。
     if mod == "functools" and ft_native_member(nm):
-        pymod_from_add(nm, mod, nm, 4, ft_glob_ty(nm))
-        ft_imp_add(nm, nm)
+        pymod_from_add(bind, mod, nm, 4, ft_glob_ty(nm))
+        ft_imp_add(bind, nm)
         return
     fi: int = pymod_fn_row(mod, nm)
     if fi >= 0:
-        pymod_from_add(nm, mod, nm, 1,
+        pymod_from_add(bind, mod, nm, 1,
                        pymod_ftype(PY_FN_PARAMS[fi], PY_FN_DEFS[fi], PY_FN_RET[fi]))
         return
     ci: int = pymod_const_idx(mod, nm)
     if ci >= 0:
-        pymod_from_add(nm, mod, nm, 2, PY_CNST_TY[ci])
+        pymod_from_add(bind, mod, nm, 2, PY_CNST_TY[ci])
         return
     if pymodcls_of_attr(mod, nm) >= 0:
-        pymod_from_add(nm, mod, nm, 3, nm)
+        pymod_from_add(bind, mod, nm, 3, "type[" + nm + "]")
+
+
+def pymod_from_register(mod: str, nm: str) -> None:
+    pymod_from_register_bind(mod, nm, nm)
 
 
 def pymod_gen_const(m: IrMod, f: IrFn, mod: str, member: str) -> int:
@@ -938,11 +1506,31 @@ def pymod_extern_global(m: IrMod, mod: str, member: str, ty: str) -> int:
     return gadd(m, mod + "." + member, ty)
 
 
+def pymod_emit_big_dec(m: IrMod, f: IrFn, txt: str) -> int:
+    if txt[0:1] == "-":
+        vb: int = e_const_big(m, f, big_norm_dec(txt[1:len(txt)]))
+        rb: int = e_call_rt(m, f, "pa_big_neg", "big", [vb])
+        rc_temp_push(m, f, rb)
+        return rb
+    return e_const_big(m, f, big_norm_dec(txt))
+
+
 def pymod_default_emit(m: IrMod, f: IrFn, want: str, enc: str) -> int:
     ty: str = pymod_default_ty(enc)
     if enc == "n":
         v: int = e_const_none(m, f)
+    elif enc[0:1] == "B":
+        return pymod_emit_big_dec(m, f, enc[1:len(enc)])
+    elif enc[0:1] == "u":
+        txt_u: str = enc[1:len(enc)]
+        if len(txt_u) > 3 and txt_u.endswith("u64"):
+            txt_u = txt_u[0:len(txt_u) - 3]
+        if want == "big":
+            return pymod_emit_big_dec(m, f, txt_u)
+        v = e_const_int_ty(m, f, parse_u64_text(txt_u), "u64")
     elif enc[0:1] == "i":
+        if want == "big":
+            return pymod_emit_big_dec(m, f, enc[1:len(enc)])
         v = e_const_int_ty(m, f, int(enc[1:len(enc)]), ty)
     elif enc[0:1] == "f":
         v = e_const_float(m, f, float(enc[1:len(enc)]))
@@ -958,6 +1546,14 @@ def pymod_default_emit(m: IrMod, f: IrFn, want: str, enc: str) -> int:
     else:
         unsup("模块函数默认值未建模")
         return -1
+    if want == "big" and (ty == IR_INT or ty == "u64"):
+        if ty == "u64":
+            txt: str = enc[1:len(enc)]
+            if len(txt) > 3 and txt.endswith("u64"):
+                txt = txt[0:len(txt) - 3]
+            return e_const_big(m, f, big_norm_dec(txt))
+        if ty == IR_INT:
+            return e_const_big(m, f, big_norm_dec(enc[1:len(enc)]))
     if ty == "":
         return v
     return coerce(m, f, v, ty, want)

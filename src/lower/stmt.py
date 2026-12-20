@@ -219,7 +219,11 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 if eci3 >= 0:
                     fty2 = CLASSES[eci3].name
                 else:
-                    unsup("for iterable type " + ity2)
+                    eci3m: int = pymodcls_enum_of_class_ty(ity2)
+                    if eci3m >= 0:
+                        fty2 = PM_C_NAME[eci3m]
+                    else:
+                        unsup("for iterable type " + ity2)
         for_target_infer(m, env, tg2, fty2)
         infer_stmts(m, env, grp(st, "body:"))
         og2: list[Node] = maybe_grp(st, "orelse:")
@@ -307,6 +311,12 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
         return ""
     if is_attribute_expr(tg):
         attr: str = tg.head[11:len(tg.head) - 1]
+        mod_t: str = pymod_node_module(tg.kids[0])
+        if mod_t != "":
+            ci_t: int = pymod_const_idx(mod_t, attr)
+            if ci_t >= 0:
+                return PY_CNST_TY[ci_t]
+            return ""
         # cov-class：类名接收者的类属性写（`C.x = v`；类名不是可求值的值）。
         rcn: Node = tg.kids[0]
         if is_name_expr(rcn):
@@ -496,6 +506,18 @@ def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
 
 def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     attr: str = tg.head[11:len(tg.head) - 1]
+    # 纯 Python 模块全局写回（util.base = 20 / lib.value = "new"）：
+    # extern 全局 store，所有权口径与模块全局写入一致。
+    mod_w: str = pymod_node_module(tg.kids[0])
+    if mod_w != "":
+        ci_w: int = pymod_const_idx(mod_w, attr)
+        if ci_w < 0:
+            unsup("import " + mod_w + " member " + attr + " assignment (模块成员表未建模)")
+        ty_w: str = PY_CNST_TY[ci_w]
+        v = coerce(m, f, v, vty, ty_w)
+        gi_w: int = pymod_extern_global(m, mod_w, attr, ty_w)
+        store_global_known(m, f, gi_w, v)
+        return
     # cov-class：类名接收者的类属性写（stage0 class_attr_store 口径）。
     receiver: Node = tg.kids[0]
     if receiver.kind == "LEAF" and receiver.head.startswith("Name("):
