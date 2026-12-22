@@ -14,12 +14,12 @@ def find_module_ann(stmts: list[Node], name: str) -> Node:
         i += 1
     return Node()
 
-def ann_explicit_unknown_elem(n: Node) -> bool:
+def ann_explicit_unknown_elem(imports_ctx: PyImportContext, n: Node) -> bool:
     # B02：显式 `list[object]` / `list[Any]` / `list[unknown]` 的 unknown
-    # 元素是 stage0 typecheck 的**已定型**类型（不是待填洞）：空 list 字面量的
+    # 元素是 typecheck 的**已定型**类型（不是待填洞）：空 list 字面量的
     # append 证据不能再把它细化成 list[str]（240/246 的 IR 逐字节口径）。
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
-        if ann_ty(n.kids[1]) == "unknown":
+        if ann_ty(imports_ctx, n.kids[1]) == "unknown":
             return True
     return False
 
@@ -35,8 +35,8 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
         st: Node = stmts[i]
         k: str = st.kind
         if k == "BIN" and st.head == "Assert" and len(st.kids) > 0:
-            # B02：模块级 assert 的流敏感窄化会影响全局表类型（stage0
-            # hoist_globals 取检查收尾时的符号类型：`v = d.get(k)` 后
+            # B02：模块级 assert 的流敏感窄化会影响全局表类型（
+            # 全局提升取检查收尾时的符号类型：`v = d.get(k)` 后
             # `assert v is not None` → 全局 v 类型 int 而非 int | None）。
             infer_assert_narrow_glob(m, st.kids[0], env)
         if k == "LABELED":
@@ -45,11 +45,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 tg: Node = grp(st, "target:")[0]
                 if is_name_expr(tg):
                     nm: str = head_args(tg.head)
-                    ty: str = ann_ty(grp(st, "annotation:")[0])
+                    ty: str = ann_ty(m.imports, grp(st, "annotation:")[0])
                     # b02ann：解码成功但下游未建模的类型（unknown/union/
                     # 导入类型等）在这里就 fail-closed，避免把未建模类型当成
                     # 已建模 IR 类型发射（静默错值比拒编更糟）。
-                    if sup_ty(ty) == 0:
+                    if sup_ty(m.imports, ty) == 0:
                         unsup("annotation type " + ty)
                     gi: int = gfind(m, nm)
                     if gi >= 0 and m.globals_t[gi] == "":
@@ -58,12 +58,12 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         # T-COV B15：裸 list/dict 注解 + 空字面量 = 可填洞
                         vs0: list[Node] = maybe_grp(st, "value:")
                         if (len(vs0) == 1 and ty == "list[unknown]" and is_empty_list_lit(vs0[0]) and
-                                not ann_explicit_unknown_elem(grp(st, "annotation:")[0])):
+                                not ann_explicit_unknown_elem(m.imports, grp(st, "annotation:")[0])):
                             m.empty_literals.add(nm)
             elif h == "Assign":
                 vals: list[Node] = grp(st, "value:")
                 vty: str = expr_type(m, env, vals[0])
-                # P0：模块级 `b = []` 的 stage0 类型是 list[unknown]（空
+                # P0：模块级 `b = []` 的类型是 list[unknown]（空
                 # 字面量 = 待填的洞），后续使用点可能把它细化成具体元素类型（见
                 # refine_empty_globals）。这里先按未细化口径记 unknown。
                 holeg: bool = False
@@ -72,17 +72,17 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     holeg = True
                 elif vals[0].kind == "LABELED" and vals[0].head == "Dict":
                     # 空 dict / 全 unknown 键的 dict 字面量才是洞（{**d} 从解包源定型）
-                    if dict_key_ty(vty) == "unknown":
+                    if m.semantic.types.dict_key(vty) == "unknown":
                         holeg = True
                 # covmod：模块级裸 `d = {}` 的键/值类型洞由 refine_empty_globals
-                # 按后续 d[k]=v 写回证据回填（stage0 typecheck 同口径）；无证据保持
+                # 按后续 d[k]=v 写回证据回填（typecheck 同口径）；无证据保持
                 # dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
                 j: int = 0
                 while j < len(st.groups):
                     if st.groups[j].label == "target:":
                         tg2: Node = st.groups[j].kids[0]
                         if tg2.kind == "SEQ" and tg2.head == "Tuple":
-                            tt2: list[str] = tuple_elem_tys(vty)
+                            tt2: list[str] = m.semantic.types.tuple_elements(vty)
                             tk2: int = 0
                             while tk2 < len(tg2.kids) and tk2 < len(tt2):
                                 ck2: Node = tg2.kids[tk2]
@@ -116,7 +116,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                                 env.set(nm2, jt2)
                     j += 1
             elif h.startswith("AugAssign("):
-                # T-COV B18：模块级 AugAssign 的全局槽加宽（stage0 typecheck
+                # T-COV B18：模块级 AugAssign 的全局槽加宽（typecheck
                 # 在全量 lowering 前把 x += 0.5 的 x 槽加宽成 float）。RHS 类型求值
                 # 失败时跳过（此处求值比正文 lowering 更早，可能还没有局部类型）。
                 try:
@@ -135,7 +135,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
         elif k == "WHILE":
             infer_module_globals(m, grp(st, "body:"), env)
         elif k == "TRY":
-            # 模块级 try 体的赋值也推断全局类型（stage0 hoist_globals 同序：
+            # 模块级 try 体的赋值也推断全局类型（全局提升同序：
             # body -> 各 except -> else -> finally）。
             infer_module_globals(m, grp(st, "body:"), env)
             jt: int = 0
@@ -151,7 +151,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         htm = st.exc_types[ecm]
                     ecm += 1
                     if hnm != "":
-                        btm: str = exc_handler_bind_ty(htm)
+                        btm: str = exc_handler_bind_ty(m.imports, htm)
                         vim: int = env.find(hnm)
                         if vim >= 0:
                             savedm: str = env.tys[vim]
@@ -171,7 +171,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
         elif k == "WITH":
             # 模块级 with 的 as 绑定名占模块级全局槽（scan_globals 已登记
             # 名字），类型 = __enter__ 返回类型（文件对象是 file）；随后推断
-            # with.body 的赋值（stage0 hoist_globals 同序：as 名 → body）。
+            # with.body 的赋值（全局提升同序：as 名 → body）。
             if len(st.labels) != 0 and len(st.labels) != len(st.kids):
                 unsup("with: mixed/tuple as targets")
             jw: int = 0
@@ -206,15 +206,12 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     is_rngf = True
             if not is_rngf:
                 ityf: str = expr_type(m, env, itf)
-                if ty_is_cls(ityf) or pymodcls_is_ty(ityf):
-                    # 类实例迭代（stage0 hoist_globals 的类分支）：按 __iter__
-                    # 的**原始返回注解**取元素类型——注解为 list[T] 时是 T，其余
-                    # 一律 unknown（与 stage0 实测：StringIO/Counter 的循环变量
-                    # 全局是 unknown，TarFile 的 list[TarInfo] 是 TarInfo）。
+                if ty_is_cls(m.imports, ityf) or pymodcls_is_ty(m.imports, ityf):
+                    # 类实例迭代只从 __iter__ 的原始 list[T] 返回注解提取 T，否则保留 unknown。
                     ftyf = "unknown"
-                    rit: str = iter_ann_ret(ityf, "__iter__")
+                    rit: str = iter_ann_ret(m.imports, ityf, "__iter__")
                     if ty_is_list_ty(rit) == 1:
-                        eit: str = container_elem_ty(rit)
+                        eit: str = container_elem_ty(m.imports, rit)
                         if eit != "":
                             ftyf = eit
                     elif generator_elem_ty(rit) != "":
@@ -226,7 +223,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     continue
                 # 与 infer_stmt 的 FOR 同口径（容器元素类型/str/bytes/
                 # 同构 tuple/dict 键；模块级 for 此前只认 4 种 list[T]）。
-                etyf: str = container_elem_ty2(ityf)
+                etyf: str = container_elem_ty2(m.imports, ityf)
                 if etyf != "":
                     ftyf = etyf
                 elif ityf == IR_STR:
@@ -235,20 +232,20 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     ftyf = IR_INT
                 elif ty_is_tuple_ty(ityf) == 1:
                     # T-COV B05：tuple[T, ...] 变长形态按元素 T 迭代。
-                    tvalf: str = tuple_iter_elem_ty(ityf)
+                    tvalf: str = tuple_iter_elem_ty(m.imports, ityf)
                     if tvalf == "":
                         unsup("for iterable type " + ityf)
                     ftyf = tvalf
                 elif ty_is_dict_ty(ityf) or ty_is_set_ty(ityf):
-                    ftyf = keyed_elem_ty(ityf)
-                elif ty_is_list_ty(ityf) == 1 and list_inner_ty(ityf) == "unknown":
+                    ftyf = keyed_elem_ty(m.imports, ityf)
+                elif ty_is_list_ty(ityf) == 1 and m.semantic.types.list_element(ityf) == "unknown":
                     # covunk：list[unknown] 迭代 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"
                 elif generator_elem_ty(ityf) != "":
                     # T-COV B08：模块级 for-gen 的循环变量 = generator[Y] 的 Y。
                     ftyf = generator_elem_ty(ityf)
                 elif ty_is_range_ty(ityf):
-                    # range 对象作迭代源（stage0 iter_elem(Range) = int）。
+                    # range 对象作迭代源（迭代元素类型(Range) = int）。
                     ftyf = IR_INT
                 elif ityf == "unknown":
                     # cover1：unknown 可迭代源 → 循环变量 unknown（模块级同口径）。
@@ -256,17 +253,17 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 elif ityf == "collections.deque":
                     ftyf = IR_INT  # B04：deque 物化 list[int] 后迭代
                 elif ityf == IR_FILE:
-                    # T-COV B05：for 文件对象（stage0 lower_for_file）行值 str。
+                    # T-COV B05：for 文件对象（文件迭代）行值 str。
                     ftyf = IR_STR
                 else:
-                    eci4: int = enum_cls_of_ty(ityf)
+                    eci4: int = enum_cls_of_ty(m.imports, ityf)
                     if eci4 >= 0:
                         # 枚举类对象迭代 -> 循环变量 = 成员对象类型。
-                        ftyf = CLASSES[eci4].name
+                        ftyf = m.imports.registry.items[eci4].name
                     else:
-                        eci4m: int = pymodcls_enum_of_class_ty(ityf)
+                        eci4m: int = pymodcls_enum_of_class_ty(m.imports, ityf)
                         if eci4m >= 0:
-                            ftyf = PM_C_NAME[eci4m]
+                            ftyf = m.imports.layouts[eci4m].ty
                         else:
                             unsup("for iterable type " + ityf)
             for_target_infer_globals(m, env, tgf, ftyf)
@@ -276,15 +273,15 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
 def setup_globals(m: IrMod, body: list[Node]) -> Env:
     names: list[str] = []
     hnames: list[str] = []
-    scan_globals(body, names, hnames)
+    scan_globals(m, body, names, hnames)
     i: int = 0
     while i < len(names):
         nm: str = names[i]
-        pty: str = mod_glob_ty(nm)
+        pty: str = mod_glob_ty(m.imports, nm)
         if pty == "":
             # 纯 Python 模块 from-import 绑定（函数/常量/类）。
-            pty = pymod_from_ty(nm)
-        if pty == "" and lg_on() == 1 and nm == "dataclass":
+            pty = pymod_from_ty(m.imports, nm)
+        if pty == "" and m.facts.language_gaps == 1 and nm == "dataclass":
             # m4-parity：lang_gaps 的 dataclasses.dataclass 绑定类型。
             pty = lg_func_ty()
         if pty != "":
@@ -295,7 +292,7 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
             i += 1
             continue
         fi: int = fn_find(m, nm)
-        if cls_find(nm) >= 0:
+        if cls_find(m.imports, nm) >= 0:
             m.globals_n.append(nm)
             m.globals_t.append(nm)
         elif fi > 0:
@@ -319,20 +316,20 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
     infer_module_globals(m, body, env)
     # P0：空 list 全局的洞按使用点证据细化（无证据时保持 list[unknown]）。
     refine_empty_globals(m, env, body)
-    if lower_opt_level() >= 2:
+    if m.options.level >= 2:
         refine_receiver_lists(m, env, body)
-    # P0：细化后的洞类型重跑模块级 for-target 全局退化（顺序同 stage0）。
+    # 类型洞细化后重新检查模块级循环目标是否需要退回动态类型。
     for_fix_after_refine(m, body, env)
     # P0：模块级 try 的 except-as 绑定名：typecheck 的模块作用域里没有它
-    # （handler 绑定在子作用域），stage0 global_idx 取到默认 unknown。
+    # （handler 绑定在子作用域），全局索引取到默认 unknown。
     i = 0
     while i < len(hnames):
         gi = gfind(m, hnames[i])
         if gi >= 0 and m.globals_t[gi] == "":
             m.globals_t[gi] = "unknown"
         i += 1
-    # qdebt：显式联合类型全局的 IR 声明类型按 stage0 归一成 unknown
-    # （stage0 全局表里联合 = TyKind::Unknown + 成员表，IR dump 是
+    # 显式联合类型全局的 IR 存储类型归一为 unknown
+    # （全局表里联合 = unknown + 成员表，IR dump 是
     # "global gN x : unknown"）；env 仍保留联合文本，供表达式定型/联合域
     # 判定使用。load.global / store.global / release_globals 都按 unknown 口径。
     i = 0
@@ -379,7 +376,7 @@ def dump_ir(m: IrMod) -> str:
     i = 0
     while i < len(m.strings):
         # T-COV B05：池项按字节口径 quote（bytes 项是原始字节；str 项 UTF-8
-        # 字节原样）；pub = bytes 项的字节数 / str 项的码点数（stage0 IRStringLit）。
+        # 字节原样）；pub = bytes 项的字节数 / str 项的码点数（字符串字面量）。
         lines.append("string #" + str(i) + " = " + quote_pool_str(m.strings[i]) + " (pub " +
                      str(pool_pub_len(m, i)) + ")")
         i += 1
@@ -438,11 +435,7 @@ def dump_ir(m: IrMod) -> str:
         fi += 1
     return chr(10).join(lines) + chr(10)
 
-# T-COV strict：canonical 路径 fail-closed 语义预扫（del 后读名字 / 漏 return）。
-# 背景：pa canonical 全链没有 typecheck 段，stage0 在 typecheck 期拒绝的这些语义
-# 错误在 pa 里会被静默降级（del 写 0 后读到 0、漏 return 返回 0）。本预扫按 stage0
-# 口径（cpp-final:src/typecheck/stmt.cpp 的 DelGuard、cpp-final:src/typecheck/func.cpp 的 block_terminates）
-# 在 lower 前拒绝，错误文本与 stage0 一致。
+# 在生成 IR 前检查删除后读取和缺少返回值，避免将未定义的值静默降级为 0。
 
 def cov_in_list(x: str, xs: list[str]) -> int:
     for i, item in enumerate(xs):
@@ -467,7 +460,7 @@ def cov_copy_list(xs: list[str]) -> list[str]:
     return out
 
 def cov_reads(n: Node, deleted: list[str]) -> None:
-    # 读位置的 Name：在 deleted 集合里 -> 按 stage0 同文报错（NameError 语义）。
+    # 若已删除的名字在重新绑定前被读取，报告名字错误。
     if n.kind == 'LEAF':
         if n.head[0:5] == 'Name(':
             nm: str = head_args(n.head)
@@ -489,7 +482,7 @@ def cov_reads(n: Node, deleted: list[str]) -> None:
         i += 1
 
 def cov_bind(n: Node, deleted: list[str]) -> None:
-    # 绑定目标（stage0 declare 语义）：重新赋值即复活 del 名字。
+    # 绑定目标（declare 语义）：重新赋值即复活 del 名字。
     if n.kind == 'LEAF' and n.head[0:5] == 'Name(':
         cov_undel(deleted, head_args(n.head))
         return
@@ -526,7 +519,7 @@ def cov_bind_group(n: Node, label: str, deleted: list[str]) -> None:
         i += 1
 
 def cov_del_target(t: Node, deleted: list[str]) -> None:
-    # stage0 stmt_delete：先 expr(target)（读检查），再只对 Name 目标登记 deleted。
+    # del 语句：先 expr(target)（读检查），再只对 Name 目标登记 deleted。
     if t.kind == 'LEAF' and t.head[0:5] == 'Name(':
         nm: str = head_args(t.head)
         if cov_in_list(nm, deleted) >= 0:
@@ -536,7 +529,7 @@ def cov_del_target(t: Node, deleted: list[str]) -> None:
     cov_reads(t, deleted)
 
 def cov_block(stmts: list[Node], deleted: list[str]) -> None:
-    # stage0 DelGuard(inherit=true)：嵌套块继承可见性；出块恢复快照，但
+    # del 检查(inherit=true)：嵌套块继承可见性；出块恢复快照，但
     # **块内被重新赋值的名字（复活）要从恢复集合里去掉**（赋值可能没执行，
     # 保守放过不误杀——见 tests/run/del_nested_block_scope.py 的前三例）。
     d2: list[str] = cov_copy_list(deleted)
@@ -625,7 +618,7 @@ def cov_stmt(n: Node, deleted: list[str]) -> None:
             lab = n.groups[j].label
             if lab[0:7] == 'except ' and lab != 'finally:':
                 # handler 体是同一函数的嵌套块（继承 + 出块恢复/复活传播）；
-                # `as e` 绑定只在 handler 体内可见（stage0 临时作用域）。
+                # `as e` 绑定只在 handler 体内可见（临时作用域）。
                 d2: list[str] = cov_copy_list(deleted)
                 hn: str = lab[7:len(lab) - 1]
                 if hn:
@@ -647,7 +640,7 @@ def cov_stmt(n: Node, deleted: list[str]) -> None:
         while j < len(n.kids):
             cov_reads(n.kids[j], deleted)
             j += 1
-        # stage0 stmt_with：先求每个 item 的 context，再 assign(as 目标) ——
+        # with 语句：先求每个 item 的 context，再 assign(as 目标) ——
         # 赋值走 declare，在当前序列里复活名字（函数级作用域，出块不消失）。
         i = 0
         while i < len(n.labels):
@@ -903,58 +896,44 @@ def cov_precheck_module(mod: Node) -> None:
 
 # ── 入口 ───────────────────────────────────────────────────────────
 def lower_module_ir(mod: Node, srcpath: str) -> str:
-    links: list[str] = []
-    (m, env, f0) = lower_prepare_module(mod, srcpath, 0, links, ModuleIdentity(""))
-    lower_finish_module(m, env, f0, mod.kids)
-    # Only the standalone lowering API exposes the historical big pool.
-    BIG_POOL.clear()
-    for big in m.bigs:
-        BIG_POOL.append(big)
-    while len(LOWER_IRMOD_POOL) > 0:
-        LOWER_IRMOD_POOL.pop()
-    LOWER_IRMOD_POOL.append(m)
-    return dump_ir(m)
+    # Standalone oracle: use the same environment overrides as executable builds.
+    options: LowerOptions = LowerOptions()
+    lower_read_overrides(options)
+    return dump_ir(lower_result(mod, srcpath, options))
 
-def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list[str], identity: ModuleIdentity) -> tuple[IrMod, Env, IrFn]:
-    # Constructor sites belong to this module only. A cold import may have
-    # left a pending site; the next module can reuse the same function IDs.
-    LEAK_BLOCKS.clear()
-    LEAK_OWNED.clear()
-    EARLY_BLOCKS.clear()
-    EARLY_FNS.clear()
-    EARLY_OWNED.clear()
+
+def lower_result(mod: Node, srcpath: str, options: LowerOptions) -> IrMod:
+    links: list[str] = []
+    (m, env, f0) = lower_prepare_module(mod, srcpath, 0, links, ModuleIdentity(""), options, EmissionPolicy(False))
+    lower_finish_module(m, env, f0, mod.kids)
+    return m
+
+
+def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
+                   identity: ModuleIdentity, options: LowerOptions, policy: EmissionPolicy) -> tuple[IrMod, Env]:
     if mod.kind != "SEQ" or mod.head != "Module":
         unsup("module AST shape")
-    # T-COV strict：stage0 typecheck 期拒绝的语义错误在 canonical 路径
-    # （无 typecheck 段）会静默降级；lower 前按 stage0 口径 fail-closed。
+    # 语义预检必须在发射任何指令前完成。
     cov_precheck_module(mod)
     m: IrMod = IrMod(srcpath, identity)
+    m.policy = policy
+    m.options = options
+    m.imports.options = options
     body: list[Node] = mod.kids
     # m4-parity：lang_gaps 触发判定必须在 prescan（dc_expand 消解 dataclasses
     # import）与 mod_scan（绑定全局）之前。
-    lg_setup(body, srcpath, program_tags)
-    m.facts.type_tags = lower_type_tags()
-    m.facts.language_gaps = lg_on()
-    cls_clear()
+    dynbig_scan_stmts(m, body)
+    lg_setup(m, body, srcpath, program_tags)
     # 值类型 struct 声明先建布局表（注解/构造/字段/sizeof 共用）。
-    struct_prescan(body)
-    mod_native_reset()
-    pymod_reset()
-    PY_CUR_SRCPATH[0] = srcpath
-    PY_CUR_MODNAME[0] = identity.runtime_name
-    dyn_box_reset()
-    natcls_reset()
-    cabi_scan(body, srcpath, links)
-    for signature in CABI_SIGS:
-        if signature.find("C") >= 0:
-            m.facts.has_callback = 1
-            break
-    mod_scan_imports(body)
-    pymod_scan_imports(body, srcpath)
+    struct_prescan(m.semantic.c_imports, body)
+    cabi_scan_into(m.semantic.c_imports, options, body, srcpath, links)
+    m.facts.has_callback = m.semantic.c_imports.has_callback
+    mod_scan_imports(m.imports, body)
+    pymod_scan_imports(m.imports, body, srcpath)
     prescan_classes(m, body)
     precompute_funcs(m, body)
-    # re.Pattern.sub(repl, ...) 的 repl 回调首参按 stage0 typecheck
-    # （call_method_native.cpp）补成 re.Match。放在 precompute_funcs 之后、
+    # re.Pattern.sub(repl, ...) 的 repl 回调首参按类型检查口径补成 re.Match。
+    # 放在 precompute_funcs 之后、
     # infer_missing_annot 之前（推断期会把 unknown 形参按调用点证据回填，
     # 这里定的 re.Match 优先级最高：推断期的 inf_hole_fill_ok 不覆盖已定稿
     # 的非 unknown 形参）。
@@ -962,7 +941,7 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     # T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式）。
     # 放在 globals 定型前：函数签名先定稿，模块全局的调用返回类型才可见。
     infer_missing_annot(m, body)
-    # covunk：裸 list 注解的形参/返回洞按 stage0 fill_holes 口径填充
+    # covunk：裸 list 注解的形参/返回洞按洞填充口径填充
     # （无裸 list 注解的文件零成本直接返回）。
     fill_bare_list_holes(m, body)
     # B01：容器类型洞的使用点回填（形参先于局部：局部填充分支要用被调函数
@@ -984,21 +963,36 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     decor_rebound_ty_scan(m, env, body)
     # 方法装饰器应用结果的类属性类型（必须在任何方法体降级前定稿）。
     fill_class_deco_tys(m, env)
-    # T-COV B18：全局/类字段的 AugAssign 槽加宽先于任何 lowering（stage0 的
-    # typecheck 在全量 lower 之前把槽定稿）。
+    # T-COV B18：全局/类字段的 AugAssign 槽加宽先于任何 lowering
+    # （类型检查在全量 lower 之前把槽定稿）。
     aug_prescan_module(m, body)
+    m.semantic.functions.extend(m.fn_names)
+    # Function bodies can read the module identity before entry code exists.
+    gadd(m, "__name__", IR_STR)
+    gadd(m, "__file__", IR_STR)
+    m.semantic.signatures_ready = True
+    analyze_bodies(m)
+    m.semantic.variables.extend(m.globals_n)
+    return (m, env)
+
+
+def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
+                         identity: ModuleIdentity, options: LowerOptions,
+                         policy: EmissionPolicy) -> tuple[IrMod, Env, IrFn]:
+    # No entry instructions until binding, inference and decorator analysis finish.
+    (m, env) = analyze_module(mod, srcpath, program_tags, links, identity, options, policy)
     # 模块模式：入口 __pa_main(int) / 被导入模块 __pa_init(None)（mod_* 助手）。
     f0: IrFn = IrFn(0, m.identity.label, m.identity.return_type)
     m.funcs.append(f0)
     fn_new_block(f0, "entry")
     fn_switch(f0, 0)
     f0.fn_mark = fn_alloc(f0)  # fn_mark（入口水位 mark 的 vreg %0）
-    # m4-parity：lang_gaps 运行期门控（stage0 lower.cpp：入口模块体首发，
+    # m4-parity：lang_gaps 运行期门控（入口模块体首发，
     # 早于 __name__/__file__ 与任何用户代码/import；非入口模块不发）。
     mod_lang_gaps_enable(m, f0)
-    gi_name: int = gadd(m, "__name__", IR_STR)
+    gi_name: int = gfind(m, "__name__")
     store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, m.identity.runtime_name)))
-    gi_file: int = gadd(m, "__file__", IR_STR)
+    gi_file: int = gfind(m, "__file__")
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
     return (m, env, f0)
 
@@ -1007,11 +1001,18 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
 # that the next invocation of lower_prepare_module will clear or mutate.
 def lower_capture_facts(m: IrMod) -> None:
     out: LoweringFacts = m.facts
-    out.aliases = PM_TY_NAME[:]
-    out.imported_classes = PM_C_NAME[:]
-    out.structs = STRUCTS[:]
-    out.dyn_box_sites = DYN_BOX_SITES[:]
-    for cl in CLASSES:
+    out.aliases = []
+    out.imported_classes = []
+    seen_classes: set[str] = set()
+    for layout0 in m.imports.layouts:
+        out.imported_classes.append(layout0.ty)
+        if layout0.ty not in seen_classes:
+            seen_classes.add(layout0.ty)
+            out.aliases.append(layout0.ty)
+    out.structs = []
+    for record in m.semantic.c_imports.layouts:
+        out.structs.append(record.name)
+    for cl in m.imports.registry.items:
         layout: ClassLayout = ClassLayout(cl.name)
         layout.field_count = len(cl.fields)
         layout.field_tys = cl.field_tys[:]
@@ -1032,13 +1033,66 @@ def lower_capture_facts(m: IrMod) -> None:
         layout.base_cid = cl.base_cid
         layout.dyn_meta = cl.dyn_meta
         layout.needs_dict = cl.needs_dict
-        layout.slot_names = SLOT_NAMES[:]
+        layout.slot_names = m.imports.registry.slots[:]
+        layout.plain_base_free = cl.plain_base_free
+        ok: int = 1
+        if layout.plain_base_free != True:
+            ok = 0
+        if cl.base_cid != -1 or len(cl.bases) != 0 or cl.modcls_base != 0 or cl.modcls_base_ci >= 0:
+            ok = 0
+        if cl.is_exc != 0 or cl.is_enum != 0 or cl.rich != 0:
+            ok = 0
+        if layout.base_cid != -1 or len(layout.ext_bases) != 0:
+            ok = 0
+        cid_idx: int = len(out.classes)
+        if len(layout.mro) != 1 or layout.mro[0] != cid_idx:
+            ok = 0
+        if layout.pre_field_n != 0 or layout.dyn_meta != 0 or layout.needs_dict != 0:
+            ok = 0
+        if len(layout.methods) != 1 or layout.methods[0] != "__init__":
+            ok = 0
+        if len(layout.method_meta) != 1:
+            ok = 0
+        if len(cl.method_kinds) != 1 or cl.method_kinds[0] != 0:
+            ok = 0
+        jd: int = 0
+        while jd < len(cl.method_deco_tys):
+            if cl.method_deco_tys[jd] != "":
+                ok = 0
+            jd += 1
+        if len(layout.factory) != 1 or layout.factory[0] != 0:
+            ok = 0
+        if len(layout.vtable) != 1 or layout.vtable[0] < 0:
+            ok = 0
+        if len(layout.vtable_ext) > len(layout.vtable):
+            ok = 0
+        jv: int = 0
+        while jv < len(layout.vtable_ext):
+            if layout.vtable_ext[jv] != "":
+                ok = 0
+            jv += 1
+        if len(layout.slot_names) != 1 or layout.slot_names[0] != "__init__":
+            ok = 0
+        if layout.field_count <= 0 or len(layout.field_tys) != layout.field_count:
+            ok = 0
+        if len(layout.own_fields) != layout.field_count or len(layout.own_field_tys) != layout.field_count:
+            ok = 0
+        jf: int = 0
+        while jf < len(layout.field_tys):
+            ft: str = layout.field_tys[jf]
+            if ft != "int" and ft != "bool" and ft != "float":
+                ok = 0
+            jf += 1
+        if ok == 1:
+            out.plain_class_fields.append(layout.field_tys[:])
+        else:
+            out.plain_class_fields.append([])
         out.classes.append(layout)
     for fn in m.funcs:
         out.handlers.append(fn.has_handlers)
         out.vreg_sizes.append(fn.nv)
         out.env_slots.append(fn.env_slot)
-        out.cells.append(1 if len(fn.cell_names) > 0 else 0)
+        out.cells.append(1 if len(fn.cells) > 0 else 0)
         out.frames.append(FrameFacts())
         out.gen_flags.append(0)
     for meta in m.gen_meta:
@@ -1051,46 +1105,39 @@ def lower_capture_facts(m: IrMod) -> None:
 
 def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     gen_stmts(m, f0, env, body)
-    for wrapper in m.vt_wrappers:
-        if wrapper.idx != len(m.funcs):
-            unsup("go wrapper index mismatch")
-        m.funcs.append(wrapper)
     ft_emit_wrappers(m)
     mi_install_all_thunks(m)  # 全部类/函数降级后合成多继承 thunk（见 lower_inherit）
-    # stage0 emit_return：exit 清理（release_slots 恒做；shutdown/全局释放只在入口）。
+    # 返回发射：exit 清理（release_slots 恒做；shutdown/全局释放只在入口）。
     mod_entry_tail(m, f0)
     lower_capture_facts(m)
     i: int = 0
-    # M2：-O2 lowering 后置精化（stage0 finalize_borrow_slots 的
-    # str_iadd_refine；追加 borrow_opt 移植；追加 list_suffix 移植；
+    # M2：-O2 lowering 后置精化（str_iadd_refine、borrow_opt、list_suffix；
     # join_own 仍未移植）。
-    # stage0 只对「可挂起函数之外」的函数跑该遍（gen.cpp 的 resume 体只做
+    # 只对「可挂起函数之外」的函数跑该遍（resume 体只做
     # release_slots），这里按 is_coro==0 同口径；入口 __pa_main 也跑。
-    if lower_opt_level() >= 2:
+    if m.options.level >= 2:
         i = 0
         while i < len(m.funcs):
             if m.funcs[i].is_coro == 0:
                 str_iadd_refine_fn(m.funcs[i])
             i += 1
-        # M2：list_suffix.cpp 唯一持有者 list 后缀原地收缩（stage0
-        # finalize_borrow_slots 的位置：str_iadd 之后、borrow 之前；本块只在
-        # -O2 lowering 进入，canonical(-O0) 路径零调用、产物逐字节不变）。
-        if lower_list_suffix_on():
+        # M2：唯一持有者 list 后缀原地收缩（str_iadd 之后、borrow 之前；
+        # 本块只在 -O2 lowering 进入，canonical(-O0) 路径零调用、产物逐字节不变）。
+        if m.options.list_suffix:
             i = 0
             while i < len(m.funcs):
-                list_suffix_refine_fn(m.funcs[i])
+                list_suffix_refine_fn(m.imports, m.funcs[i])
                 i += 1
-        # M2：borrow.cpp 只读借用槽细化（同 stage0 finalize_borrow_slots 的
-        # 位置：str_iadd 之后；删 store 形状 inc/old-load/dec 与出口 load/dec，
+        # M2：只读借用槽细化（str_iadd 之后；删 store 形状 inc/old-load/dec 与出口 load/dec，
         # 保留清零 store；PARAM 根之外的候选 fail-closed，见 lower_borrow.py 头注释）。
         i = 0
         while i < len(m.funcs):
-            borrow_readonly_slots_fn(m.funcs[i])
+            borrow_readonly_slots_fn(m.imports, m.funcs[i])
             i += 1
-    # stage0 fixup_early_releases：在 borrow 遍之后给早退出口补齐槽释放
-    # （compile_function_body 的收尾顺序同口径）。
+    # 早退释放修正：在 borrow 遍之后给早退出口补齐槽释放
+    # （函数体编译的收尾顺序同口径）。
     fixup_early_releases(m)
-    # qdebt：stage0 lower_module 收尾的无条件 devirt（call -> call.direct）。
+    # qdebt：模块降级收尾的无条件 devirt（call -> call.direct）。
     devirt_irmod(m)
     # Frame flags depend on the final ownership and borrow refinements.
     lower_owned_facts(m)
@@ -1098,3 +1145,4 @@ def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
 
 def lower_source_text(src: str, srcpath: str) -> str:
     mod: Node = parse_source(src)
+    return lower_module_ir(mod, srcpath)

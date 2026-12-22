@@ -16,6 +16,16 @@ CASES = (
     ("tests/run/39_match_advanced.py", "expect"),
     ("tests/run/53_json.py", "expect"),
     ("tests/run/101_cimport_struct.py", "expect"),
+    ("tests/run/107_cstruct_byval.py", "expect"),
+    ("tests/run/108_structabi.py", "expect"),
+    ("tests/run/368_cimport_fixed_width.py", "expect"),
+    ("tests/run/carray_var.py", "expect"),
+    ("tests/run/buffer_cinterop.py", "expect"),
+    ("tests/run/file_position_unicode.py", "expect"),
+    ("tests/run/516_stdin_streaming.py", "expect"),
+    ("tests/run/net_sockopt.py", "expect"),
+    ("tests/run/212_c_lazy.py", "expect"),
+    ("tests/run/subprocess_run_streams.py", "expect"),
     ("tests/run/112_callbacks.py", "expect"),
     ("tests/run/122_gen_throw.py", "expect"),
     ("tests/run/generator_close_order.py", "expect"),
@@ -27,6 +37,7 @@ CASES = (
     ("tests/run/215_c_float32.py", "expect"),
     ("tests/run/274_tempfile.py", "cpython"),
     ("tests/compiler/standalone_cases/cimport_buffers.py", "expect"),
+    ("tests/compiler/standalone_cases/tagged_returns.py", "expect"),
 )
 
 
@@ -69,7 +80,7 @@ def main() -> int:
         for opt in ("-O0", "-O2"):
             program = folder / "参数 test.exe"
             subprocess.run([compiler, "build", opt, "-o", program, source], cwd=ROOT, env=env, check=True)
-            args = ["two words", "", "-O2", "abc\\def"]
+            args = ["two words", "", "-O2", "abc\\def", "测 验🙂"]
             run = subprocess.run([program, *args], capture_output=True, cwd=folder, env=env)
             if run.returncode != 7 or run.stdout.splitlines() != [repr(args).encode()]:
                 raise RuntimeError(f"argument/exit smoke failed: {run!r}")

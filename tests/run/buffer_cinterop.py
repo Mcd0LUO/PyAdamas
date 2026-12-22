@@ -1,4 +1,3 @@
-# pyadamas: posix-only
 # 0.536：buffer 作为 ptr[float] 实参传给 C（memset / memcpy），调用后 buffer 仍有效。
 cimport cbuflib as c
 

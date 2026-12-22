@@ -713,13 +713,27 @@ def fold_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     one: int = other_operand(a[inc], prev.dst)
     if one < 0 or f.cdef_val[one] != 1 or f.def_count[one] != 1:
         return 0
-    if store != n-3 and not (store == n-5 and inc == n-3):
-        return 0
     if len(a[store].uses) != 1 or a[store].uses[0] != a[store-1].dst or a[store-1].dst < 0:
         return 0
     acc: int = a[store].sidx
     ty: str = a[store-1].typ
     if (size == 3 and ty != "float") or (size == 4 and ty != "int"):
+        return 0
+    # Only the integer list fold may skip empty cleanup calls between the
+    # accumulator store and the cursor update. Float reductions keep the
+    # original two store positions unchanged.
+    if store == n-3:
+        pass
+    elif inc == n-3 and store < inc-1:
+        k: int = store + 1
+        while k < inc-1:
+            x: Inst = a[k]
+            if x.op != "call.rt" or x.rt != "pa_rc_cleanup" or len(x.uses) != 1:
+                return 0
+            k += 1
+        if ty != "int" and store != n-5:
+            return 0
+    else:
         return 0
     if j == acc or fold_slot_ok(f, j, "int") == 0 or fold_slot_ok(f, acc, ty) == 0:
         return 0
@@ -887,58 +901,129 @@ def dv_try_list_fold(st: EmitState, m: Module, f: Func, b: Block, bi: int, p: Fo
     if st.abi.win64 == 1:
         return 0
     a: list[Inst] = b.insts
-    if p.combine < 6 or a[0].op != "load.slot" or a[0].sidx != p.cursor or a[0].typ != "int":
+    n: int = len(a)
+    if n < 6 or a[n-1].op != "jump" or a[n-2].op != "store.slot" or len(a[n-2].uses) != 1:
         return 0
-    row: Inst = a[1]
-    if row.op != "index.get.unchecked" or len(row.uses) != 2 or row.uses[0] != p.bound or row.uses[1] != a[0].dst:
+    if a[n-2].sidx != p.cursor:
         return 0
-    base: int = dv_class_index(m, row.typ)
-    if base < 0 or not fold_external(f, bi, p, p.bound, "list[" + row.typ + "]"):
+    lead: int = 0
+    outer_mark: int = -1
+    if a[0].op == "call.rt" and a[0].rt == "pa_rc_cleanup" and len(a[0].uses) == 1:
+        lead = 1
+        outer_mark = a[0].uses[0]
+    base: int = lead
+    if base + 5 >= n:
         return 0
-    for k in [2, 4, 5]:
+    if a[base].op != "load.slot" or a[base].sidx != p.cursor or a[base].typ != "int":
+        return 0
+    row: Inst = a[base+1]
+    if row.op != "index.get.unchecked" or len(row.uses) != 2 or row.uses[0] != p.bound or row.uses[1] != a[base].dst:
+        return 0
+    base_class: int = dv_class_index(m, row.typ)
+    if base_class < 0 or not fold_external(f, bi, p, p.bound, "list[" + row.typ + "]"):
+        return 0
+    for k in [base+2, base+4, base+5]:
         if len(a[k].uses) != 1 or a[k].dst >= 0:
             return 0
-    if a[2].op != "call.rt" or a[2].rt != "pa_rc_inc" or a[2].uses[0] != row.dst:
+    if a[base+2].op != "call.rt" or a[base+2].rt != "pa_rc_inc" or a[base+2].uses[0] != row.dst:
         return 0
-    if a[5].op != "call.rt" or a[5].rt != "pa_rc_dec" or a[5].uses[0] != a[3].dst:
+    if a[base+5].op != "call.rt" or a[base+5].rt != "pa_rc_dec" or a[base+5].uses[0] != a[base+3].dst:
         return 0
-    if a[3].typ != row.typ or a[4].uses[0] != row.dst:
+    if a[base+3].typ != row.typ or a[base+4].uses[0] != row.dst:
         return 0
     dst: str = ""
-    if a[3].op == "load.global" and a[4].op == "store.global":
-        gi: int = a[4].gidx
-        if gi < 0 or gi >= len(m.globals) or a[3].gidx != gi:
+    if a[base+3].op == "load.global" and a[base+4].op == "store.global":
+        gi: int = a[base+4].gidx
+        if gi < 0 or gi >= len(m.globals) or a[base+3].gidx != gi:
             return 0
         dst = global_sym(m, gi) + "(%rip)"
-    elif a[3].op == "load.slot" and a[4].op == "store.slot":
-        slot: int = a[4].sidx
-        if slot != a[3].sidx or fold_slot_ok(f, slot, row.typ) == 0:
+    elif a[base+3].op == "load.slot" and a[base+4].op == "store.slot":
+        slot: int = a[base+4].sidx
+        if slot != a[base+3].sidx or fold_slot_ok(f, slot, row.typ) == 0:
             return 0
         dst = slot_mop(f, slot)
     else:
         return 0
+    if p.combine < base + 6 or p.combine + 1 >= n:
+        return 0
+    store_idx: int = p.combine + 1
+    if a[store_idx].op != "store.slot" or a[store_idx].sidx != p.acc or len(a[store_idx].uses) != 1:
+        return 0
+    tail_marks: list[int] = []
+    if store_idx == n - 3:
+        pass
+    elif store_idx < n - 3:
+        k = store_idx + 1
+        while k < n - 2 and a[k].op == "call.rt" and a[k].rt == "pa_rc_cleanup" and len(a[k].uses) == 1:
+            tail_marks.append(a[k].uses[0])
+            k += 1
+        if k != n - 4:
+            return 0
+        if a[k].op != "load.slot" or a[k].sidx != p.cursor or a[k].typ != "int":
+            return 0
+        if a[k+1].op != "bin.add" or a[k+1].typ != "int" or len(a[k+1].uses) != 2:
+            return 0
+        if a[k+2].op != "store.slot" or a[k+2].sidx != p.cursor or len(a[k+2].uses) != 1:
+            return 0
+        if a[k+2].uses[0] != a[k+1].dst:
+            return 0
+    else:
+        return 0
+    k = base + 6
+    inner_mark: int = -1
+    if k < p.combine and a[k].op == "call.rt" and a[k].rt == "pa_rc_mark" and a[k].dst >= 0:
+        inner_mark = a[k].dst
+        if a[k].typ != "int":
+            return 0
+        k += 1
     # Track the two sources through either evaluation order. Only the proven
     # leaf is side-effect free. An unrecognised target resumes before retain.
     old: int = -1
     obj: int = -1
     value: int = -1
     method: int = -1
-    for k in range(6, p.combine):
+    pre_inc: int = -1
+    pre_temp: int = -1
+    post_take: int = -1
+    post_dec: int = -1
+    while k < p.combine:
         x: Inst = a[k]
-        if x.dst < 0:
-            return 0
-        if x.op == "load.slot" and x.sidx == p.acc and x.typ == "int" and old < 0:
-            old = x.dst
-        elif x.op == a[3].op and x.typ == row.typ and obj < 0:
-            if (x.op == "load.slot" and x.sidx != a[3].sidx) or (x.op == "load.global" and x.gidx != a[3].gidx):
+        if x.dst >= 0:
+            if x.op == "load.slot" and x.sidx == p.acc and x.typ == "int" and old < 0:
+                old = x.dst
+            elif x.op == a[base+3].op and x.typ == row.typ and obj < 0:
+                if (x.op == "load.slot" and x.sidx != a[base+3].sidx) or (x.op == "load.global" and x.gidx != a[base+3].gidx):
+                    return 0
+                obj = x.dst
+            elif x.op == "vcall" and len(x.uses) == 1 and x.uses[0] == obj and obj >= 0 and value < 0:
+                if x.typ != "int" or x.ival < 0:
+                    return 0
+                method = x.ival
+                value = x.dst
+            else:
                 return 0
-            obj = x.dst
-        elif x.op == "vcall" and len(x.uses) == 1 and x.uses[0] == obj and obj >= 0 and value < 0:
-            if x.typ != "int" or x.ival < 0:
-                return 0
-            method = x.ival
-            value = x.dst
         else:
+            if (x.op == "call.rt" and x.rt == "pa_rc_inc" and len(x.uses) == 1 and
+                    x.uses[0] == obj and obj >= 0 and value < 0 and pre_inc < 0 and pre_temp < 0):
+                pre_inc = k
+            elif (x.op == "call.rt" and x.rt == "pa_rc_temp" and len(x.uses) == 1 and
+                    x.uses[0] == obj and obj >= 0 and value < 0 and pre_inc >= 0 and pre_temp < 0):
+                pre_temp = k
+            elif (x.op == "call.rt" and x.rt == "pa_rc_temp_take" and len(x.uses) == 1 and
+                    x.uses[0] == obj and obj >= 0 and value >= 0 and pre_temp >= 0 and
+                    post_take < 0 and post_dec < 0):
+                post_take = k
+            elif (x.op == "call.rt" and x.rt == "pa_rc_dec" and len(x.uses) == 1 and
+                    x.uses[0] == obj and obj >= 0 and value >= 0 and post_take >= 0 and post_dec < 0):
+                post_dec = k
+            else:
+                return 0
+        k += 1
+    if pre_inc >= 0 or pre_temp >= 0 or post_take >= 0 or post_dec >= 0:
+        if not (pre_inc >= 0 and pre_temp >= 0 and post_take >= 0 and post_dec >= 0):
+            return 0
+    if inner_mark >= 0:
+        if lead == 0 or f.def_count[inner_mark] != 1 or f.cross_block[inner_mark] != 0 or f.use_count[inner_mark] != 1:
             return 0
     combine: Inst = a[p.combine]
     if value < 0 or old < 0 or other_operand(combine, old) != value:
@@ -956,25 +1041,55 @@ def dv_try_list_fold(st: EmitState, m: Module, f: Func, b: Block, bi: int, p: Fo
             return 0
     if dst in ["%r10", "%r11"] or src == total or cursor == src:
         return 0
-    cands: list[list[int]] = dv_leaf_candidates(m, base, method)
+    if lead:
+        pos: list[int] = vec_find_def(f, outer_mark)
+        if len(pos) != 2 or pos[0] == bi:
+            return 0
+        mark_inst: Inst = f.blocks[pos[0]].insts[pos[1]]
+        if (mark_inst.op != "call.rt" or mark_inst.rt != "pa_rc_mark" or
+                mark_inst.dst != outer_mark or mark_inst.typ != "int"):
+            return 0
+        if outer_mark not in tail_marks:
+            return 0
+        if inner_mark >= 0 and inner_mark not in tail_marks:
+            return 0
+        for tm in tail_marks:
+            if tm != outer_mark and tm != inner_mark:
+                return 0
+        mark_op: str = src_mop(f, st, outer_mark)
+        for reg in ["%rax", "%rcx", "%rdx", "%rsi", "%rdi", "%r10", "%r11",
+                    src, cursor, total, dst]:
+            if reg != "" and reg in mark_op:
+                return 0
+    elif tail_marks:
+        return 0
+    cands: list[list[int]] = dv_leaf_candidates(m, base_class, method)
     if len(cands) == 0 or cands[0][0] < 0:
         return 0
     slow: str = fresh_label(st, "vsum_slow")
     loop: str = fresh_label(st, "vsum_loop")
     commit: str = fresh_label(st, "vsum_commit")
+    if lead:
+        mark_op = src_mop(f, st, outer_mark)
+        emit2(st, "movq", abi_tls(st, "temp_len"), "%r10")
+        emit2(st, "cmpq", mark_op, "%r10")
+        emit1(st, "jne", slow)
+        emit2(st, "cmpl", "$0", "pa_rc_slow_mode(%rip)")
+        emit1(st, "jne", slow)
     emit2(st, "movq", dst, "%rsi")
     emit2(st, "testq", "%rsi", "%rsi")
     emit1(st, "je", slow)
     emit2(st, "movq", "(" + src + ")", "%rcx")
     emit2(st, "cmpq", "%rcx", cursor)
     emit1(st, "jae", slow)
-    emit2(st, "movq", "16(" + src + ")", "%rdx")
+    emit2(st, "movq", str(RT_LIST_DATA_OFFSET) + "(" + src + ")", "%rdx")
     # The iterated list owns its elements throughout this call-free run.
     # Keep the old binding until the last successful leaf: intermediate
     # retains and releases cancel, even with duplicate identities.
-    emit2(st, "cmpl", "$0", "pa_rc_slow_mode(%rip)")
-    emit1(st, "jne", slow)
-    emit2(st, "cmpl", "$1", "-16(%rsi)")
+    if lead == 0:
+        emit2(st, "cmpl", "$0", "pa_rc_slow_mode(%rip)")
+        emit1(st, "jne", slow)
+    emit2(st, "cmpl", "$1", rc_count_operand("%rsi"))
     emit1(st, "jle", slow)
     publish: str = fresh_label(st, "vsum_publish")
     check_end: str = fresh_label(st, "vsum_check_end")
@@ -982,7 +1097,7 @@ def dv_try_list_fold(st: EmitState, m: Module, f: Func, b: Block, bi: int, p: Fo
     emit2(st, "movq", "(%rdx," + cursor + ",8)", "%rdi")
     emit2(st, "testq", "%rdi", "%rdi")
     emit1(st, "je", publish)
-    emit2(st, "movl", "-16(%rdi)", "%eax")
+    emit2(st, "movl", rc_count_operand("%rdi"), "%eax")
     emit1(st, "decl", "%eax")
     emit2(st, "cmpl", "$2147483646", "%eax")
     emit1(st, "jae", publish)
@@ -1010,9 +1125,9 @@ def dv_try_list_fold(st: EmitState, m: Module, f: Func, b: Block, bi: int, p: Fo
     emit2(st, "movq", dst, "%rdi")
     emit2(st, "cmpq", "%rdi", "%rsi")
     emit1(st, "je", check_end)
-    emit1(st, "incl", "-16(%rsi)")
+    emit1(st, "incl", rc_count_operand("%rsi"))
     emit2(st, "movq", "%rsi", dst)
-    emit1(st, "decl", "-16(%rdi)")
+    emit1(st, "decl", rc_count_operand("%rdi"))
     emit(st, check_end + ":")
     emit2(st, "cmpq", "%rcx", cursor)
     emit1(st, "jge", block_label(f.idx, p.cond))

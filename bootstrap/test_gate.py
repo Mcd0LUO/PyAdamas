@@ -132,6 +132,14 @@ class GateTests(unittest.TestCase):
         for flags in ([], ["--micro"], ["--quick"], ["--light"]):
             self.assertFalse({"l5", "units", "selfbuild"} & self.plan(*flags).keys())
         merge = self.plan("--merge")
+        for mode in ("--smoke", "--micro", "--quick", "--light"):
+            self.assertNotIn("semantic_diff", self.plan(mode))
+        self.assertTrue({"semantic_diff", "test_semantic_diff"} <= merge.keys())
+        self.assertNotIn("--dev", merge["semantic_diff"].command)
+        self.assertNotIn("--shrink", merge["semantic_diff"].command)
+        self.assertTrue({"test_arch_contracts", "test_bisect_passes"} <= merge.keys())
+        self.assertTrue({"test_bce_safety", "test_machine_contract", "test_module_init",
+                         "test_semantic_facts"} <= merge.keys())
         self.assertFalse({"l5", "units"} & merge.keys())
         self.assertIn("--single", merge["selfbuild"].command)
         self.assertEqual(merge["selfbuild"].report, "selfbuild.json")

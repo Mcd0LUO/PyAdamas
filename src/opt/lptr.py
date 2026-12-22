@@ -80,13 +80,6 @@ def lptr_slot_of(ins: IRInst) -> int:
     return bce_slot_index(ins)
 
 
-# 新指令构造（line=0 -> dump 不写 @N；C++ Inst 默认值同口径）。
-def lptr_new_inst(op: str, dst: int, args: str, typ: str) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, 0, op, args)
-    e.typ = typ
-    e.line = 0
-    return e
 
 
 # 新 vreg 分配（C++ alloc_v：编号 = fn.vreg_ty.size()，逐次 +1；调用方负责把 def 落文本）。
@@ -96,23 +89,14 @@ def lptr_alloc(nv: list[int]) -> int:
     return v
 
 
-# 把 index.get.unchecked / index.set.unchecked 的基址操作数改成 %tv（其余文本原样保留）。
-# C++ 同一处还设 op.raw_data_base=true（文本不可见，见文件头口径 3）。
 def lptr_set_base(ins: IRInst, tv: int) -> None:
-    s: str = ins.args
-    lb: int = ir_find_sub(s, "[")
-    if lb < 0:
-        raise ValueError("list_data_ptr: bad index op: " + s)
-    # Only the address changes: this read keeps the same list and index.
-    guarded: int = ins.guarded_index
-    ir_inst_set(ins, ins.dst, ins.dash, ins.op, "%" + str(tv) + s[lb:])
-    ins.guarded_index = guarded
+    if len(ins.uses) < 2:
+        raise ValueError("list_data_ptr: bad index op: " + ins.args)
+    ins.uses[0] = tv
+    ir_inst_rebuild(ins)
 
 
-# 自然循环发现（C++ list_data_ptr_function_impl 的 LoopInfo 构造，逐条对应）：
-# 对每条回边 n->h（h 支配 n）建 body = {h} ∪ 从 n 反向可达 h 的闭包；每个头块只取
-# **第一条**回边（seen[h]，与 C++ 相同）。返回扁平 entries：每条 = [h, body0..bodyN-1]；
-# 按体大小升序（同大小按头块升序）——等价于 C++ std::stable_sort 的比较器。
+# This specialization uses only the first latch and orders loops by body size.
 def lptr_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[int],
                     dom: list[list[int]], nb: int) -> list[list[int]]:
     loops: list[list[int]] = []
@@ -123,21 +107,11 @@ def lptr_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[in
             k: int = 0
             while k < len(succ[n]):
                 h: int = succ[n][k]
-                if h >= 0 and h < nb and licm_dom_has(dom, n, h) == 1:
+                if ir_dominates(dom, h, n):
                     if seen[h] == 0:
                         seen[h] = 1
                         body: list[int] = ir_zero_list(nb)
-                        body[h] = 1
-                        work: list[int] = [n]
-                        while work:
-                            x: int = work.pop()
-                            if x == h or body[x] == 1:
-                                continue
-                            body[x] = 1
-                            j: int = 0
-                            while j < len(pred[x]):
-                                work.append(pred[x][j])
-                                j += 1
+                        ir_add_latch(pred, h, n, body)
                         entry: list[int] = [h]
                         b: int = 0
                         while b < nb:
@@ -177,7 +151,7 @@ def lptr_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[in
     return loops
 
 
-# ── 单循环（C++ list_data_ptr_loop 逐行对应；返回 [any, n_slots, n_access]，
+# ── 单循环（返回 [any, n_slots, n_access]，
 #    handled/budget 原地更新）────────────────────────────────────────────
 def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[int],
               nv0: int, inert: list[int], handled: list[int], budget: list[int]) -> list[int]:
@@ -193,7 +167,7 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
             last: IRInst = f.blocks[b].insts[len(f.blocks[b].insts) - 1]
             to_h: bool = False
             if last.op == "jump":
-                if ir_parse_bb(last.args) == h:
+                if ir_inst_bb_targets(last)[0] == h:
                     to_h = True
             elif last.op == "branch":
                 tg: list[int] = ir_inst_bb_targets(last)
@@ -370,7 +344,7 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
                 if ri < len(rw) and rw[ri] == ii:
                     t = t_of[rw[ri + 1]]
                     tv: int = lptr_alloc(nv)
-                    nin.append(lptr_new_inst("load.slot", tv, "s" + str(t), "int"))
+                    nin.append(ir_make("load.slot", tv, "int", [], t, 0))
                     op: IRInst = insts[ii]
                     lptr_set_base(op, tv)
                     nin.append(op)
@@ -386,10 +360,10 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
     while k < len(cands):
         s = cands[k]
         p: int = lptr_alloc(nv)
-        add.append(lptr_new_inst("load.slot", p, "s" + str(s), f.slot_tys[s]))
+        add.append(ir_make("load.slot", p, f.slot_tys[s], [], s, 0))
         d: int = lptr_alloc(nv)
-        add.append(lptr_new_inst("field.get", d, "%" + str(p) + "+16", "int"))
-        add.append(lptr_new_inst("store.slot", -1, "s" + str(t_of[s]) + ", %" + str(d), ""))
+        add.append(ir_make("field.get", d, "int", [p], 16, 0))
+        add.append(ir_make("store.slot", -1, "", [d], t_of[s], 0))
         k += 1
     if add:
         pre_insts: list[IRInst] = f.blocks[pre].insts
@@ -415,11 +389,10 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
                     while k < len(cands):
                         s = cands[k]
                         p = lptr_alloc(nv)
-                        nin.append(lptr_new_inst("load.slot", p, "s" + str(s), f.slot_tys[s]))
+                        nin.append(ir_make("load.slot", p, f.slot_tys[s], [], s, 0))
                         d = lptr_alloc(nv)
-                        nin.append(lptr_new_inst("field.get", d, "%" + str(p) + "+16", "int"))
-                        nin.append(lptr_new_inst("store.slot", -1,
-                                                 "s" + str(t_of[s]) + ", %" + str(d), ""))
+                        nin.append(ir_make("field.get", d, "int", [p], 16, 0))
+                        nin.append(ir_make("store.slot", -1, "", [d], t_of[s], 0))
                         k += 1
             ii += 1
         f.blocks[cb].insts = nin
@@ -439,7 +412,7 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
 
 
 # 单函数（C++ list_data_ptr_function_impl）：返回 [any, cached_slots, loops_hit]。
-def lptr_function(f: IRFunc, inert: list[int]) -> list[int]:
+def lptr_function(f: IRFunc, analyses: FunctionAnalyses, inert: list[int]) -> list[int]:
     if ir_func_has_handlers(f) == 1:
         return [0, 0, 0]
     if rot_is_generator(f):
@@ -462,12 +435,8 @@ def lptr_function(f: IRFunc, inert: list[int]) -> list[int]:
                     addr_taken[sidx] = 1
             ii += 1
         b += 1
-    cfg: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
-    succ: list[list[int]] = cfg[0]
-    pred: list[list[int]] = cfg[1]
-    reach: list[int] = cfg[2]
-    dom: list[list[int]] = licm_dom(succ, pred, reach, nb0)
-    loops: list[list[int]] = lptr_find_loops(succ, pred, reach, dom, nb0)
+    flow: FlowFacts = analyses.normal()
+    loops: list[list[int]] = lptr_find_loops(flow.succ, flow.pred, flow.reach, flow.dominators(), nb0)
     if not loops:
         return [0, 0, 0]
     handled: list[int] = ir_zero_list(ns0)
@@ -508,7 +477,7 @@ def opt_pass_list_data_ptr(m: IRModule) -> list[int]:
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        r: list[int] = lptr_function(m.funcs[fi], inert)
+        r: list[int] = lptr_function(m.funcs[fi], ir_function_analyses(m, fi), inert)
         slots += r[1]
         loops += r[2]
         if r[0] == 1:

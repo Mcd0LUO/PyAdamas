@@ -7,7 +7,7 @@
 
 
 # 扁平异常类值当构造器（E = ValueError; E("x") / M = MyErr; M("x")）。
-# stage0 cpp-final:src/lower/call.cpp 的 ExcClassValueNew(Args)：先求值类对象，再按位置实参
+# 先求值异常类对象，再按位置实参
 # 逐个 convert_to(str)（多实参走 list[str] + *_args 入口），结果为扁平异常值
 # （静态类型 = 类名，is_exc_value_ty 可识别），新堆值进临时栈。
 def gen_exc_class_value_ctor(m: IrMod, f: IrFn, env: Env, n: Node, en: str) -> int:
@@ -77,7 +77,7 @@ def refine_expr(m: IrMod, env: Env, n: Node) -> None:
                         # 类型（stage0 typecheck 按 update 字面量实参填洞）。
                         au: str = dict_literal_ty(m, env, args[0])
                         if au.startswith("dict["):
-                            refine_gdict(m, env, gi, dict_key_ty(au), dict_val_ty(au))
+                            refine_gdict(m, env, gi, m.semantic.types.dict_key(au), m.semantic.types.dict_value(au))
             elif is_name_expr(fn0):
                 cnf: str = head_args(fn0.head)
                 fi: int = fn_find(m, cnf)
@@ -178,8 +178,8 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                     ityf0: str = expr_type(m, env, grp(st, "iter:")[0])
                     etyf0: str = ""
                     if ty_is_list_ty(ityf0) == 1:
-                        if list_inner_ty(ityf0) != "unknown":
-                            etyf0 = list_inner_ty(ityf0)
+                        if m.semantic.types.list_element(ityf0) != "unknown":
+                            etyf0 = m.semantic.types.list_element(ityf0)
                     elif ityf0 == IR_STR:
                         etyf0 = IR_STR
                     elif ityf0 == "bytes":
@@ -240,7 +240,7 @@ class ReceiverFamily:
         self.valid: int = 1
 
 
-def family_scan(info: ReceiverFamily, n: Node, receiver: int) -> None:
+def family_scan(scope_ctx: PyImportContext, info: ReceiverFamily, n: Node, receiver: int) -> None:
     if info.valid == 0:
         return
     if n.kind == "LEAF":
@@ -262,33 +262,33 @@ def family_scan(info: ReceiverFamily, n: Node, receiver: int) -> None:
             info.valid = 0
             return
         for arg in n.defaults:
-            family_scan(info, arg, receiver)
+            family_scan(scope_ctx, info, arg, receiver)
         for kwarg in n.kw_defaults:
-            family_scan(info, kwarg, receiver)
+            family_scan(scope_ctx, info, kwarg, receiver)
         for decorator in n.dec_exprs:
-            family_scan(info, decorator, receiver)
+            family_scan(scope_ctx, info, decorator, receiver)
         for param in n.args_info:
             if param.name == info.name:
                 return
         for section in n.groups:
             for nested in section.kids:
-                family_scan(info, nested, 2)
+                family_scan(scope_ctx, info, nested, 2)
         return
     if n.kind == "LABELED" and n.head == "Assign":
         for side in n.groups:
             if side.label == "target:":
                 for place in side.kids:
-                    if place.head[0:11] == "Attribute(." and place.kids[0].kind == "LEAF" and cls_find(head_args(place.kids[0].head)) >= 0:
+                    if place.head[0:11] == "Attribute(." and place.kids[0].kind == "LEAF" and cls_find(scope_ctx, head_args(place.kids[0].head)) >= 0:
                         info.valid = 0
                         return
     if n.kind == "FOR" and receiver == 1:
         if grp(n, "iter:")[0].head == "Name(" + info.container + ")":
             info.inside = 1
             for loop_stmt in grp(n, "body:"):
-                family_scan(info, loop_stmt, receiver)
+                family_scan(scope_ctx, info, loop_stmt, receiver)
             info.inside = 0
             for tail in maybe_grp(n, "orelse:"):
-                family_scan(info, tail, receiver)
+                family_scan(scope_ctx, info, tail, receiver)
             return
     if n.kind == "FOR" and receiver == 0:
         it: Node = grp(n, "iter:")[0]
@@ -321,7 +321,7 @@ def family_scan(info: ReceiverFamily, n: Node, receiver: int) -> None:
                     if not is_name_expr(ctor):
                         info.valid = 0
                         return
-                    ci: int = cls_find(head_args(ctor.head))
+                    ci: int = cls_find(scope_ctx, head_args(ctor.head))
                     if ci < 0:
                         info.valid = 0
                         return
@@ -329,48 +329,48 @@ def family_scan(info: ReceiverFamily, n: Node, receiver: int) -> None:
                         info.classes.append(ci)
                 info.allowed += 1
     for kid in n.kids:
-        family_scan(info, kid, receiver)
+        family_scan(scope_ctx, info, kid, receiver)
     for group in n.groups:
         for child in group.kids:
-            family_scan(info, child, receiver)
+            family_scan(scope_ctx, info, child, receiver)
     for extra in n.elsebody:
-        family_scan(info, extra, receiver)
+        family_scan(scope_ctx, info, extra, receiver)
     for dec in n.dec_exprs:
-        family_scan(info, dec, receiver)
+        family_scan(scope_ctx, info, dec, receiver)
     for exc in n.exc_types:
-        family_scan(info, exc, receiver)
+        family_scan(scope_ctx, info, exc, receiver)
 
 
-def family_common_base(ids: list[int], method: str) -> int:
+def family_common_base(scope_ctx: PyImportContext, ids: list[int], method: str) -> int:
     # Only local single-inheritance layouts with identical virtual ABI.
     base: int = ids[0]
     for cid in ids:
-        while base >= 0 and not cls_sub_of(cid, base):
-            base = CLASSES[base].base_cid
+        while base >= 0 and not cls_sub_of(scope_ctx, cid, base):
+            base = scope_ctx.registry.items[base].base_cid
         if base < 0:
             return -1
-    slot: int = cls_lk_slot(CLASSES[base], method)
-    if slot < 0 or cls_lk_ret(CLASSES[base], method) != "int":
+    slot: int = cls_lk_slot(scope_ctx.registry.items[base], method)
+    if slot < 0 or cls_lk_ret(scope_ctx.registry.items[base], method) != "int":
         return -1
     for child_id in ids:
-        for parent in CLASSES[child_id].mro:
+        for parent in scope_ctx.registry.items[child_id].mro:
             if parent < 0:
                 return -1
-            cl: Cls = CLASSES[parent]
+            cl: Cls = scope_ctx.registry.items[parent]
             if (len(cl.bases) > 1 or len(cl.ext_bases) > 0 or cl.modcls_base != 0 or
                     cl.needs_dict == 1 or cl.is_enum == 1 or cl.is_exc == 1 or len(cl.dec_nodes) != 0):
                 return -1
             if (method in cl.fields or method in cl.class_attrs or "__getattribute__" in cl.methods or
                     "__getattr__" in cl.methods or "__new__" in cl.methods or "__setattr__" in cl.methods):
                 return -1
-            if parent != base and not cls_sub_of(parent, base):
+            if parent != base and not cls_sub_of(scope_ctx, parent, base):
                 continue
             mi: int = cls_lk_find(cl, method)
             if mi < 0 or cl.lk_slots[mi] != slot or cl.lk_kinds[mi] != 0 or cl.lk_rets[mi] != "int":
                 return -1
             if len(cl.lk_ptys[mi]) != 1 or cl.lk_owner[mi] < 0 or cl.lk_own[mi] < 0:
                 return -1
-            owner: Cls = CLASSES[cl.lk_owner[mi]]
+            owner: Cls = scope_ctx.registry.items[cl.lk_owner[mi]]
             idx: int = cl.lk_own[mi]
             if owner.method_flags[idx].is_generator or len(owner.method_defs[idx].dec_exprs) > 0:
                 return -1
@@ -380,7 +380,7 @@ def family_common_base(ids: list[int], method: str) -> int:
 
 
 def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
-    if m.identity.entry == 0 or len(CLASSES) < 2 or not m.conflicting_lists:
+    if m.identity.entry == 0 or len(m.imports.registry.items) < 2 or not m.conflicting_lists:
         return
     for st in body:
         if st.kind != "LABELED" or st.head != "Assign" or len(st.groups) != 2:
@@ -396,7 +396,7 @@ def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
             continue
         info: ReceiverFamily = ReceiverFamily(name)
         for stmt in body:
-            family_scan(info, stmt, 0)
+            family_scan(m.imports, info, stmt, 0)
         if info.valid == 0 or info.references != info.allowed + 1 or len(info.classes) < 2 or info.item == "":
             continue
         ti: int = gfind(m, info.item)
@@ -405,44 +405,24 @@ def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
         use: ReceiverFamily = ReceiverFamily(info.item)
         use.container = name
         for line in body:
-            family_scan(use, line, 1)
+            family_scan(m.imports, use, line, 1)
         if use.valid == 0 or use.method == "" or use.references != use.allowed:
             continue
-        base: int = family_common_base(info.classes, use.method)
+        base: int = family_common_base(m.imports, info.classes, use.method)
         if base < 0:
             continue
-        ty: str = CLASSES[base].name
+        ty: str = m.imports.registry.items[base].name
         m.globals_t[gi] = "list[" + ty + "]"
         m.globals_t[ti] = ty
         env.set(name, m.globals_t[gi])
         env.set(info.item, ty)
 
 
-def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 按模块级语句顺序收集 list[unknown] 全局的细化证据（stage0 typecheck 的
-    # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
-    # 下标写/重绑定的值类型）。无证据时保持 list[unknown]（542_bisect_accept
-    # 里 `b = []` 只被未知签名函数消费，stage0 就停在 list[unknown]）。
-    refine_stmts(m, env, stmts)
-
-
-# ── unknown / 联合接收者的动态方法调用（stage0
-# cpp-final:src/lower/method/method.cpp 的 lower_dynamic_method_call）────────────
-# 接收者静态类型 unknown（Any / 容器元素 / 回调形参）或联合（C | D）时编译期
-# 不知道命中哪个类的方法，改由运行期按 MRO 名字表解析槽号并做 2 路单态缓存
-# （pa_dyn_resolve_site）。求值顺序与 stage0 一致：接收者先求值，再从左到右
-# 求位置实参；float 实参按 unknown 域装箱（pa_any_from_f64），由方法入口
-# 包装器（.Ldynw）解盒/装箱，返回统一按 unknown 域接管（rc_temp_push_unknown）。
-# 站点号只需模块内唯一（运行期 g_dyn_sites 按站点索引；与 stage0 的
-# next_dyn_site_ 同口径）。用单元素全局表做计数器：selfhost 子集只支持
-# 值绑定，不依赖 `global` 语句。
-DYN_SITE_N: list[int] = [0]
-
-
-def dyn_site_next() -> int:
-    s: int = DYN_SITE_N[0]
-    DYN_SITE_N[0] = s + 1
-    return s
+# 运行期按 MRO 解析动态方法。站点号属于发射该调用的模块，不能随编译顺序漂移。
+def dyn_site_next(m: IrMod) -> int:
+    index: int = m.dynamic_sites
+    m.dynamic_sites += 1
+    return index
 
 
 def dyn_adapter_fn(m: IrMod, argc: int) -> int:
@@ -456,7 +436,7 @@ def dyn_adapter_fn(m: IrMod, argc: int) -> int:
         if m.vt_wrappers[i].label == nm:
             return m.vt_wrappers[i].idx
         i += 1
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, nm, "unknown")
     m.vt_wrappers.append(wf)
     fn_new_block(wf, "entry")
@@ -474,8 +454,8 @@ def dyn_adapter_fn(m: IrMod, argc: int) -> int:
         k += 1
     # 闭包环境槽（入口 %r10 写入）：唯一捕获 = 运行期造的 [目标闭包] cell。
     wf.env_slot = fn_slot_new(wf, "unknown")
-    wf.borrow_slots.append(wf.env_slot)
-    wf.cap_tys.append("unknown")
+    wf.ownership.borrow(wf.env_slot)
+    wf.captures.append(ClosureEntry("", "unknown", 0))
     emit_param_prolog(m, wf)
     target: int = env_read(m, wf, 0)
     # float 实参在调用点已按 unknown 域装箱；目标 shim 需要 pa_dyn_argbox=1
@@ -502,7 +482,7 @@ def dyn_adapter_fn(m: IrMod, argc: int) -> int:
     return idx
 
 
-def bound_value_type(cl: Cls, attr: str) -> str:
+def bound_value_type(scope_ctx: PyImportContext, cl: Cls, attr: str) -> str:
     # 绑定闭包保存 self；调用方签名只包含其余位置形参。默认值按字面量
     # 编码进形参类型文本（见 method_bound_ptys），间接调用点补默认实参；
     # @staticmethod 值不绑定接收者，@classmethod 值绑定静态类对象。
@@ -511,13 +491,13 @@ def bound_value_type(cl: Cls, attr: str) -> str:
         unsup("missing instance method: " + attr)
     pt: list[str] = cl.lk_ptys[mi]
     kind: int = cl.lk_kinds[mi]
-    own: Cls = CLASSES[cl.lk_owner[mi]]
+    own: Cls = scope_ctx.registry.items[cl.lk_owner[mi]]
     j: int = cl.lk_own[mi]
     if cl.lk_rets[mi] == "":
         unsup("unknown bound method result: " + attr)
     if kind == 1:
         return ty_func(method_bound_ptys(own, j, pt, 0), cl.lk_rets[mi])
-    if len(pt) < 1 or len(pt) > 6 or not dunder_lk_sig_ok(cl, mi, len(pt) - 1):
+    if len(pt) < 1 or len(pt) > 6 or not dunder_lk_sig_ok(scope_ctx, cl, mi, len(pt) - 1):
         unsup("unsupported bound method signature: " + attr)
     return ty_func(method_bound_ptys(own, j, pt, 1), cl.lk_rets[mi])
 
@@ -525,7 +505,7 @@ def bound_value_type(cl: Cls, attr: str) -> str:
 def bound_wrapper(m: IrMod, cl: Cls, mi: int, attr: str) -> int:
     # 包装排在已预分配的函数之后。环境只持有一个接收者 cell，
     # 调用时按原槽虚派发，不能再次按名字查询实例字典。
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     ret: str = cl.lk_rets[mi]
     wf: IrFn = IrFn(idx, "__pa_bound_" + attr + "_" + str(idx), ret)
     m.vt_wrappers.append(wf)
@@ -540,8 +520,8 @@ def bound_wrapper(m: IrMod, cl: Cls, mi: int, attr: str) -> int:
         wf.param_ty.append(pt[i])
         i += 1
     wf.env_slot = fn_slot_new(wf, "unknown")
-    wf.borrow_slots.append(wf.env_slot)
-    wf.cap_tys.append(cl.name)
+    wf.ownership.borrow(wf.env_slot)
+    wf.captures.append(ClosureEntry("", cl.name, 0))
     # 包装仅转发，不转移实参所有权；方法调用结果原样交还给闭包调用方。
     argv: list[int] = [env_read(m, wf, 0)]
     i = 0
@@ -557,23 +537,23 @@ def bound_wrapper(m: IrMod, cl: Cls, mi: int, attr: str) -> int:
 def bound_method_value(m: IrMod, f: IrFn, env: Env, base: Node, ci: int, attr: str) -> int:
     # 绑定值分种类 —— staticmethod 取函数地址（无接收者）、classmethod
     # 绑定静态类对象、普通/自定义装饰器方法走单捕获闭包（vtable 槽虚派发）。
-    cl: Cls = CLASSES[ci]
+    cl: Cls = m.imports.registry.items[ci]
     mi: int = cls_lk_find(cl, attr)
     if mi < 0:
         unsup("missing instance method: " + attr)
     kind: int = cl.lk_kinds[mi]
     if kind == 1:
-        own: Cls = CLASSES[cl.lk_owner[mi]]
+        own: Cls = m.imports.registry.items[cl.lk_owner[mi]]
         j: int = cl.lk_own[mi]
-        ty0: str = bound_value_type(cl, attr)
+        ty0: str = bound_value_type(m.imports, cl, attr)
         gen_expr(m, f, env, base)
         return e_func_addr(m, f, own.method_fidx[j], ty0)
     if kind == 2:
         return classmethod_value(m, f, env, base, cl, attr, 1)
-    ty: str = bound_value_type(cl, attr)
+    ty: str = bound_value_type(m.imports, cl, attr)
     obj: int = gen_expr(m, f, env, base)
     idx: int = bound_wrapper(m, cl, mi, attr)
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", idx))
     v: int = e_call_rt(m, f, "pa_closure_new", ty, [code, e_const_int(m, f, 1)])
     rc_temp_push(m, f, v)
     rc_inc(m, f, obj)
@@ -723,9 +703,9 @@ def emit_default_token(m: IrMod, f: IrFn, tok: str, want: str) -> int:
     return e_const_int(m, f, 0)
 
 
-def classmethod_value_ty(cl: Cls, mi: int) -> str:
+def classmethod_value_ty(scope_ctx: PyImportContext, cl: Cls, mi: int) -> str:
     # @classmethod 绑定值的函数类型（去掉 cls 形参；默认值按字面量编码）。
-    own: Cls = CLASSES[cl.lk_owner[mi]]
+    own: Cls = scope_ctx.registry.items[cl.lk_owner[mi]]
     j: int = cl.lk_own[mi]
     if cl.lk_rets[mi] == "":
         unsup("unknown classmethod result: " + cl.lk_names[mi])
@@ -736,7 +716,7 @@ def classmethod_wrapper(m: IrMod, own: Cls, fi: int, attr: str, ptys: list[str],
                         ret: str, cls_name: str) -> int:
     # 无捕获转发函数：收绑定后的实参，把静态类对象作为第 0 实参直调声明类的
     # 实现，返回其结果（与 bound_wrapper 同构，但没有 env cell）。
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_cmbound_" + attr + "_" + str(idx), ret)
     m.vt_wrappers.append(wf)
     fn_new_block(wf, "entry")
@@ -765,19 +745,18 @@ def classmethod_wrapper(m: IrMod, own: Cls, fi: int, attr: str, ptys: list[str],
 
 def classmethod_value(m: IrMod, f: IrFn, env: Env, base: Node, cl: Cls, attr: str,
                       do_recv: int) -> int:
-    # @classmethod 绑定值（stage0 method_value.cpp 的 class_recv 分支）：转发
-    # 函数的 cls 实参 = 接收者的**静态类**对象（Base.make / p.make → Base）。
+    # 绑定类方法时转发接收者的静态类对象。
     mi: int = cls_lk_find(cl, attr)
     if mi < 0:
         unsup("class " + cl.name + " has no method " + attr)
     if cl.lk_kinds[mi] != 2:
         unsup("classmethod value kind mismatch: " + attr)
-    own: Cls = CLASSES[cl.lk_owner[mi]]
+    own: Cls = m.imports.registry.items[cl.lk_owner[mi]]
     j: int = cl.lk_own[mi]
     fi: int = own.method_fidx[j]
     if fi < 0:
         unsup("classmethod called before definition: " + attr)
-    ty: str = classmethod_value_ty(cl, mi)
+    ty: str = classmethod_value_ty(m.imports, cl, mi)
     if do_recv == 1:
         gen_expr(m, f, env, base)
     idx: int = classmethod_wrapper(m, own, fi, attr, cl.lk_ptys[mi],
@@ -785,10 +764,10 @@ def classmethod_value(m: IrMod, f: IrFn, env: Env, base: Node, cl: Cls, attr: st
     return e_func_addr(m, f, idx, ty)
 
 
-def bbm_sig(ty: str, attr: str) -> list[str]:
+def bbm_sig(scope_ctx: PyImportContext, ty: str, attr: str) -> list[str]:
     # 内建容器/str 方法的绑定值签名：[形参类型..., 返回类型]；空表 = 不建模。
     if ty_is_list_ty(ty) == 1:
-        et: str = list_inner_ty(ty)
+        et: str = scope_ctx.semantic.types.list_element(ty)
         if et == "":
             et = "unknown"
         if attr == "append":
@@ -827,9 +806,9 @@ def bbm_sig(ty: str, attr: str) -> list[str]:
     return []
 
 
-def builtin_bound_fty(ty: str, attr: str) -> str:
+def builtin_bound_fty(scope_ctx: PyImportContext, ty: str, attr: str) -> str:
     # 内建容器/str 方法作函数值的静态类型（浅层类型面；不支持返回空串）。
-    sig: list[str] = bbm_sig(ty, attr)
+    sig: list[str] = bbm_sig(scope_ctx, ty, attr)
     if not sig:
         return ""
     return ty_func(sig[0:len(sig) - 1], sig[len(sig) - 1])
@@ -838,7 +817,7 @@ def builtin_bound_fty(ty: str, attr: str) -> str:
 def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) -> int:
     # 内建方法绑定值的转发包装：env cell[0] = 接收者；体内用合成 AST 按普通
     # 方法调用口径重新降级一次（gen_call 复用既有 list/str 方法实现）。
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_bbound_" + attr + "_" + str(idx), rty)
     m.vt_wrappers.append(wf)
     fn_new_block(wf, "entry")
@@ -854,8 +833,8 @@ def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) ->
         wf.pnames.append("a" + str(i))
         i += 1
     wf.env_slot = fn_slot_new(wf, "unknown")
-    wf.borrow_slots.append(wf.env_slot)
-    wf.cap_tys.append(recv_ty)
+    wf.ownership.borrow(wf.env_slot)
+    wf.captures.append(ClosureEntry("", recv_ty, 0))
     rs: int = fn_slot_new(wf, recv_ty)
     wf.slot_names[rs] = "self"
     recv_v: int = env_read(m, wf, 0)
@@ -888,7 +867,7 @@ def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) ->
 
 def bbm_value(m: IrMod, f: IrFn, env: Env, base: Node, recv_ty: str, attr: str) -> int:
     # 绑定值表示与 bound_method_value 相同：单捕获堆闭包 + env cell[0] = 接收者。
-    sig: list[str] = bbm_sig(recv_ty, attr)
+    sig: list[str] = bbm_sig(m.imports, recv_ty, attr)
     if not sig:
         unsup("bound builtin method ." + attr + " on " + recv_ty)
     ptys: list[str] = sig[0:len(sig) - 1]
@@ -896,7 +875,7 @@ def bbm_value(m: IrMod, f: IrFn, env: Env, base: Node, recv_ty: str, attr: str) 
     ty: str = ty_func(ptys, rty)
     obj: int = gen_expr(m, f, env, base)
     idx: int = bbm_wrapper(m, recv_ty, attr, ptys, rty)
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", idx))
     v: int = e_call_rt(m, f, "pa_closure_new", ty, [code, e_const_int(m, f, 1)])
     rc_temp_push(m, f, v)
     rc_inc(m, f, obj)
@@ -931,11 +910,12 @@ def call_hook_value(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ty: str) ->
     dynamic: int = bind_dynamic_value(m, f, env, n, fn0, ty)
     if dynamic != -2:
         return dynamic
-    sig: list[str] = ty_func_parts(ty)
+    sig: list[str] = m.semantic.types.signature(ty)
     if len(sig) == 0 or call_has_keywords(n) == 1:
         unsup("unsupported indirect hook signature")
     result: int = gen_indirect_value_call(m, f, env, n, fn0, "attribute", sig[0:len(sig) - 1], sig[len(sig) - 1])
-    rc_method_result(m, f, result, sig[len(sig) - 1])
+    if not m.policy.owned_temporaries:
+        rc_method_result(m, f, result, sig[len(sig) - 1])
     return result
 
 
@@ -966,7 +946,7 @@ def indirect_ret_type(ty: str) -> str:
 def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
     # 元数据登记：方法 ABI（默认值/varargs/kwonly/kwargs 的运行期拒绝位）与
     # float 形参/返回包装器；方法调用路径不需要实例字典槽（need_dict=0）。
-    dyn_meta_enable(-1, 0)
+    dyn_meta_enable(m.imports, -1, 0)
     args: list[Node] = maybe_grp(n, "args:")
     kw_name: list[str] = []
     kw_node: list[Node] = []
@@ -1010,7 +990,7 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                 av = coerce(m, f, av, aty, "unknown")
             if fresh_take(f, av) == 1:
                 vfresh.append(av)
-            elif is_heap(aty) == 1:
+            elif is_heap(m.imports, aty) == 1:
                 rc_inc(m, f, av)
             elif aty == "unknown" or ty_union_domain(aty) == 1:
                 rc_inc_unknown(m, f, av)
@@ -1056,7 +1036,7 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         av = coerce(m, f, av, aty, "unknown")
         argvs.append(av)
         i += 1
-    sitev: int = e_const_int(m, f, dyn_site_next())
+    sitev: int = e_const_int(m, f, dyn_site_next(m))
     namev: int = e_const_str(m, f, intern_str(m, attr))
     argc: int = e_const_int(m, f, len(args))
     # 兜底适配器（实例 dict / __getattr__ 取到的已绑定可调用值）：实参数
@@ -1064,7 +1044,7 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     # 在该路径报清晰 TypeError，不会按错位寄存器静默错值。
     adap: int = e_const_int(m, f, 0)
     if len(args) <= 5:
-        adap = fn_def(m, f, IR_INT, "func.code f" + str(dyn_adapter_fn(m, len(args))))
+        adap = builder_def(m, f, IR_INT, rec_reference("func.code", dyn_adapter_fn(m, len(args))))
     clos: int = e_call_rt(m, f, "pa_dyn_resolve_site", "unknown",
                           [sitev, self_v, namev, argc, adap])
     # 站点统一约定：self 排第 0 个实参（未绑定方法体需要它）。
@@ -1088,7 +1068,7 @@ def str_affix_tuple(m: IrMod, f: IrFn, env: Env, fn0: Node, args: list[Node],
     if aty == "tuple":
         # 裸 tuple 注解的元素域未知（空 tuple 字面量是 tuple[]），不能按空处理。
         unsup("method ." + attr + " untyped tuple argument")
-    etys: list[str] = tuple_elem_tys(aty)
+    etys: list[str] = m.semantic.types.tuple_elements(aty)
     i: int = 0
     while i < len(etys):
         if etys[i] == "...":

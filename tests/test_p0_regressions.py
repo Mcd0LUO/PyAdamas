@@ -88,17 +88,782 @@ run(12000)
 
 
 class RuntimeRegression(unittest.TestCase):
-    def run_program(self, source, level, workers=1):
+    def run_program(self, source, level, workers=1, modules=None):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "example.py"
             if isinstance(source, Path):
                 path = source
             else:
                 path.write_text(source, encoding="utf-8")
+            for name, text in (modules or {}).items():
+                (Path(temp) / (name + ".py")).write_text(text, encoding="utf-8")
             exe = Path(temp) / "test"
             subprocess.run([CC, "build", level, "-o", exe, path], cwd=ROOT, check=True, timeout=90)
             env = dict(os.environ, PYADAMAS_VT_M=str(workers))
             return subprocess.check_output([exe], cwd=temp, env=env, timeout=30)
+
+    def check_levels(self, source, expected, **modules):
+        for level in ("-O0", "-O2"):
+            with self.subTest(level=level):
+                self.assertEqual(self.run_program(source, level, modules=modules), expected)
+
+    def test_import_scope(self):
+        self.check_levels('''
+import redfn as lib
+from redfn import fetch
+def blue() -> int:
+    import bluefn as lib
+    return lib.fetch()
+def red() -> int:
+    return lib.fetch()
+def local() -> int:
+    from bluefn import fetch
+    return fetch()
+def unused() -> int:
+    import bluefn as lib
+    return lib.fetch()
+class Box:
+    def __init__(self) -> None:
+        self.value = 1
+def set_value(lib: Box) -> None:
+    lib.value = 9
+box = Box()
+set_value(box)
+print(box.value, lib.value)
+print(red(), blue(), lib.fetch())
+print(blue(), red(), lib.fetch())
+print(fetch(), local(), fetch())
+''', b"9 100\n11 22 11\n22 11 11\n11 22 11\n",
+            redfn="value = 100\ndef fetch() -> int:\n    return 11\n",
+            bluefn="def fetch() -> int:\n    return 22\n")
+
+    def test_thread_capture(self):
+        self.check_levels('''
+import kwmod
+items = [1, 2, 3]
+h = go kwmod.receive(seq=items)
+items = [4, 5, 6]
+join(h)
+print(items)
+''', b"[1, 2, 3]\n[4, 5, 6]\n",
+            kwmod="def receive(*, seq: list[int]) -> None:\n    print(seq)\n")
+
+    def test_dynamic_static(self):
+        self.check_levels('''
+class C:
+    @staticmethod
+    def get(x: int) -> int:
+        return x
+    @staticmethod
+    def plus(x: float) -> float:
+        return x + 1.0
+    @staticmethod
+    def mix(x: float, i: int, y: float, j: int, z: float) -> float:
+        return x + y + z + float(i + j)
+def invoke(c: object) -> None:
+    print(c.get(42), c.plus(42.5), c.mix(1.5, 2, 3.5, 4, 5.5))
+invoke(C())
+''', b"42 43.5 16.5\n")
+
+    def test_exception_identity(self):
+        self.check_levels('''
+from alpha import Oops as A
+from beta import Oops as B
+class Oops(A):
+    pass
+try:
+    raise Oops("hi")
+except Exception:
+    print("yes")
+try:
+    raise A("one")
+except B:
+    print("wrong")
+except A as err:
+    print("right", type(err).__name__)
+try:
+    raise Oops("two")
+except A:
+    print("parent")
+''', b"yes\nright Oops\nparent\n",
+            alpha="class Oops(Exception):\n    pass\n",
+            beta="class Oops(Exception):\n    pass\n")
+
+    def test_same_name_base(self):
+        self.check_levels('''
+import derived
+print(42)
+''', b"42\n",
+            rbase="class Parent:\n    pass\n",
+            derived="from rbase import Parent\nclass Parent(Parent):\n    pass\n")
+
+    def test_base_order(self):
+        self.check_levels('''
+import derived
+import rbase
+print(issubclass(derived.Child, rbase.Parent))
+''', b"True\n",
+            rbase="class Parent:\n    pass\n",
+            derived="from rbase import Parent\nclass Child(Parent):\n    pass\n")
+
+    def test_callback_choice(self):
+        self.check_levels('''
+import defaults
+def invoke(flag: bool) -> int:
+    callback = defaults.one
+    if flag:
+        callback = defaults.two
+    return callback()
+print(invoke(False), invoke(True))
+cb = defaults.text
+print(defaults.text(), cb())
+''', b"11 22\n%0041 %0041\n",
+            defaults=("def one(x: int = 11) -> int:\n    return x\n"
+                      "def two(x: int = 22) -> int:\n    return x\n"
+                      'def text(x: str = "%0041") -> str:\n    return x\n'))
+
+    def test_module_side_effects(self):
+        self.check_levels('''
+import boxes
+def side() -> int:
+    print("side")
+    return 1
+print(boxes.Box().value)
+print(isinstance(side(), int))
+''', b"init\n42\nside\nTrue\n",
+            boxes="class Box:\n    value = 42\n    def __init__(self) -> None:\n        print(\"init\")\n")
+
+    def test_enum_identity(self):
+        self.check_levels('''
+from enum import Enum
+import colors
+class Color(Enum):
+    ONE = 1
+print(len(Color), len(colors.Color))
+''', b"1 2\n",
+            colors="from enum import Enum\nclass Color(Enum):\n    ONE = 1\n    TWO = 2\n")
+
+    def test_match_alias(self):
+        self.check_levels('''
+import redmod as other
+import bluemod as redmod
+obj = redmod.Box()
+match obj:
+    case redmod.Box():
+        print("yes")
+    case _:
+        print("no")
+''', b"yes\n",
+            redmod="class Box:\n    pass\n",
+            bluemod="class Box:\n    pass\n")
+
+    def test_bulk_boxing(self):
+        self.check_levels('''
+s: set[object] = set()
+s.add(None)
+print(None in s)
+s.clear()
+s.add(0)
+print(None in s)
+src: list[bool] = [False, True]
+dst: list[object] = [None]
+dst.extend(src)
+print(dst, dst[1] is False, dst[2] is True)
+d: dict[str, object] = {}
+b: dict[str, bool] = {"a": False, "b": True}
+d.update(b)
+print(d["a"] is False, d["b"] is True)
+''', b"True\nFalse\n[None, False, True] True True\nTrue True\n")
+
+
+    def test_branch(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        import redtest as lib
+    else:
+        import bluetest as lib
+    return lib.fetch()
+print(run(True), run(False))
+''', b"11 22\n",
+            redtest="def fetch() -> int:\n    return 11\n",
+            bluetest="def fetch() -> int:\n    return 22\n")
+
+    def test_frombranch(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        from redtest import fetch
+    else:
+        from bluetest import fetch
+    return fetch()
+print(run(True), run(False))
+''', b"11 22\n",
+            redtest="def fetch() -> int:\n    return 11\n",
+            bluetest="def fetch() -> int:\n    return 22\n")
+
+    def test_shadow(self):
+        self.check_levels('''
+import redtest as lib
+class Box:
+    def __init__(self) -> None:
+        self.value = 1
+def run() -> int:
+    lib = Box()
+    lib.value = 9
+    return lib.value
+print(run(), lib.value)
+''', b"9 100\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n")
+
+    def test_cbcopy(self):
+        self.check_levels('''
+import redtest
+cb = redtest.fetch
+other = cb
+print(other())
+''', b"11\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n")
+
+    def test_branch_defaults(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        import redtest as lib
+    else:
+        import bluetest as lib
+    return lib.fetch()
+print(run(True), run(False))
+''', b"11 22\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n",
+            bluetest="def fetch(x: int = 22) -> int:\n    return x\n")
+
+    def test_frombranch_defaults(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        from redtest import fetch
+    else:
+        from bluetest import fetch
+    return fetch()
+print(run(True), run(False))
+''', b"11 22\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n",
+            bluetest="def fetch(x: int = 22) -> int:\n    return x\n")
+
+    def test_callback_copy_branch(self):
+        self.check_levels('''
+import redtest
+import bluetest
+def run(flag: bool) -> int:
+    cb = redtest.fetch
+    if flag:
+        cb = bluetest.fetch
+    copy = cb
+    return copy()
+print(run(True), run(False))
+''', b"22 11\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n",
+            bluetest="def fetch(x: int = 22) -> int:\n    return x\n")
+
+    def test_alias_properties(self):
+        self.check_levels('''
+import redtest as red
+import bluetest as blue
+def run(flag: bool) -> int:
+    if flag:
+        import redtest as lib
+    else:
+        import bluetest as lib
+    lib.value = lib.value + 1
+    return lib.value
+print(run(True), run(False), red.value, blue.value)
+''', b"12 23 12 23\n",
+            redtest="value = 11\n",
+            bluetest="value = 22\n")
+
+    def test_alias_loop(self):
+        self.check_levels('''
+def run() -> None:
+    for i in range(4):
+        if i % 2 == 0:
+            import redtest as lib
+        else:
+            import bluetest as lib
+        print(lib.fetch())
+run()
+''', b"11\n22\n11\n22\n",
+            redtest="def fetch() -> int:\n    return 11\n",
+            bluetest="def fetch() -> int:\n    return 22\n")
+
+    def test_alias_missing(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        import redtest as lib
+    return lib.fetch()
+try:
+    print(run(False))
+except UnboundLocalError:
+    print("unbound")
+''', b"unbound\n",
+            redtest="def fetch() -> int:\n    return 11\n")
+
+    def test_alias_copied(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        import redtest as lib
+    else:
+        import bluetest as lib
+    a = lib.fetch
+    b = a
+    c = b
+    return c()
+print(run(False), run(True))
+''', b"22 11\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n",
+            bluetest="def fetch(x: int = 22) -> int:\n    return x\n")
+
+    def test_alias_from_copy(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        from redtest import fetch as cb
+    else:
+        from bluetest import fetch as cb
+    other = cb
+    return other()
+print(run(False), run(True))
+''', b"22 11\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n",
+            bluetest="def fetch(x: int = 22) -> int:\n    return x\n")
+
+
+    def test_copied_global_import(self):
+        self.check_levels('''
+from redtest import fetch
+alternate = fetch
+print(alternate())
+''', b"11\n",
+            redtest="value = 100\ndef fetch(x: int = 11) -> int:\n    return x\n")
+
+    def test_from_import_missing(self):
+        self.check_levels('''
+def run(flag: bool) -> int:
+    if flag:
+        from redtest import fetch
+    return fetch()
+try:
+    print(run(False))
+except UnboundLocalError:
+    print("unbound")
+''', b"unbound\n",
+            redtest="def fetch() -> int:\n    return 11\n")
+
+    def test_nested_import_defaults(self):
+        self.check_levels('''
+import outerdefs
+print(outerdefs.read(), outerdefs.imported())
+''', b"11 22\n",
+            outerdefs="LIMIT = 11\nfrom innerdefs import read as imported\ndef read(x: int = LIMIT) -> int:\n    return x\n",
+            innerdefs="LIMIT = 22\ndef read(x: int = LIMIT) -> int:\n    return x\n")
+
+    def test_multiple_import_items(self):
+        self.check_levels('''
+import outerdefs as first, sibling as second
+print(first.read(), second.read())
+''', b"11 33\n",
+            outerdefs="from innerdefs import read as imported\ndef read(x: int = 11) -> int:\n    return x\n",
+            innerdefs="def read() -> int:\n    return 22\n",
+            sibling="def read() -> int:\n    return 33\n")
+
+    def test_intrinsic_local_import(self):
+        self.check_levels('''
+from itertools import combinations as pick
+def local() -> int:
+    from itertools import permutations as pick
+    return len(list(pick([1, 2, 3], 2)))
+def outer() -> int:
+    return len(list(pick([1, 2, 3], 2)))
+print(outer(), local(), outer())
+''', b"3 6 3\n")
+
+    def test_imported_slot_layout(self):
+        self.check_levels('''
+import layoutchild
+import layoutbase
+a = layoutchild.Child(10)
+a.extra = 6
+b = layoutbase.Root(20)
+print(a.count, a.alpha, a.zeta, a.extra)
+print(a.total(), a.factor(), a.plus(), a.plus(1))
+print(b.total(1), b.factor())
+''', b"10 2 4 6\n19 9 13 7\n27 5\n",
+            layoutbase=(
+                "class Root:\n"
+                "    count: int\n"
+                "    def __init__(self, x: int) -> None:\n"
+                "        self.count = x\n"
+                "        self.zeta = 4\n"
+                "        self.alpha = 2\n"
+                "    def total(self, offset: int = 3) -> int:\n"
+                "        return self.count + self.alpha + self.zeta + offset\n"
+                "    def factor(self) -> int:\n"
+                "        return 5\n"
+            ),
+            layoutchild=(
+                "from layoutbase import Root\n"
+                "class Child(Root):\n"
+                "    extra: int\n"
+                "    def factor(self) -> int:\n"
+                "        return 9\n"
+                "    def plus(self, delta: int = 7) -> int:\n"
+                "        return self.extra + delta\n"
+            ))
+
+    def test_independent_module_slots(self):
+        self.check_levels('''
+import northslots
+import southslots
+a = northslots.North()
+b = southslots.South()
+print(a.first(), a.second(), b.first(), b.second())
+''', b"1 2 3 4\n",
+            northslots=(
+                "class North:\n"
+                "    def first(self) -> int:\n"
+                "        return 1\n"
+                "    def second(self) -> int:\n"
+                "        return 2\n"
+            ),
+            southslots=(
+                "class South:\n"
+                "    def second(self) -> int:\n"
+                "        return 4\n"
+                "    def first(self) -> int:\n"
+                "        return 3\n"
+            ))
+
+    def test_module_property_layout(self):
+        self.check_levels('''
+import marked
+obj = marked.Point(8)
+print(obj.start, obj.end, obj.width, obj.scale())
+''', b"8 10 2 6\n",
+            marked=(
+                "class Point:\n"
+                "    def __init__(self, x: int) -> None:\n"
+                "        self.start = x\n"
+                "        self.end = 10\n"
+                "    @property\n"
+                "    def width(self) -> int:\n"
+                "        return self.end - self.start\n"
+                "    def scale(self, by: int = 3) -> int:\n"
+                "        return self.width * by\n"
+            ))
+
+    def test_module_enum_entries(self):
+        self.check_levels('''
+import states
+print(len(states.Status))
+for entry in states.Status:
+    print(entry.name, entry.value)
+print(states.Status(5).name)
+''', b"2\nREADY 5\nSTOP 2\nREADY\n",
+            states=(
+                "from enum import Enum\n"
+                "class Status(Enum):\n"
+                "    READY = 5\n"
+                "    STOP = 2\n"
+            ))
+
+    def test_inherited_class_methods(self):
+        self.check_levels('''
+from childmod import Child
+print(Child.adjust(9), Child.label(6))
+''', b"12 12\n",
+            basemod=(
+                "class Parent:\n"
+                "    @staticmethod\n"
+                "    def adjust(x: int, scale: int = 3) -> int:\n"
+                "        return x + scale\n"
+                "    @classmethod\n"
+                "    def label(cls, x: int) -> int:\n"
+                "        return x * 2\n"
+            ),
+            childmod=(
+                "from basemod import Parent\n"
+                "class Child(Parent):\n"
+                "    pass\n"
+            ))
+
+    def test_native_function_scope(self):
+        self.check_levels('''
+from math import floor as rounder
+def inside() -> int:
+    from math import ceil as rounder
+    return rounder(1.25)
+print(rounder(1.25), inside(), rounder(1.25))
+''', b"1 2 1\n")
+
+    def test_native_parameter_mask(self):
+        self.check_levels('''
+from typing import Callable
+from math import floor as adjust
+def plus(x: int) -> int:
+    return x + 4
+def use(adjust: Callable[[int], int]) -> int:
+    return adjust(3)
+print(use(plus), adjust(2.5))
+''', b"7 2\n")
+
+    def test_native_join_alias(self):
+        self.check_levels('''
+from os.path import join as combine
+print(combine("aa", "bb"))
+''', (os.path.join("aa", "bb") + "\n").encode())
+
+    def test_native_class_scope(self):
+        self.check_levels('''
+from pathlib import Path as Maker
+def make() -> int:
+    from collections import Counter as Maker
+    return Maker([2, 2, 3])[2]
+print(make(), str(Maker("x")))
+''', b"2 x\n")
+
+    def test_qualified_peer_classes(self):
+        self.check_levels('''
+import eastside as left
+import westside as right
+a = left.Box(7)
+b = right.Box("ok")
+print(a.value(), b.value(), a.n, b.s)
+''', b"8 ok! 7 ok\n",
+            eastside=(
+                "class Box:\n"
+                "    n: int\n"
+                "    def __init__(self, n: int) -> None:\n"
+                "        self.n = n\n"
+                "    def value(self) -> int:\n"
+                "        return self.n + 1\n"
+            ),
+            westside=(
+                "class Box:\n"
+                "    s: str\n"
+                "    def __init__(self, s: str) -> None:\n"
+                "        self.s = s\n"
+                "    def value(self) -> str:\n"
+                "        return self.s + \"!\"\n"
+            ))
+
+    def test_partial_scopes(self):
+        self.check_levels('''
+from functools import partial
+def left(a: int, extra: int = 7) -> int:
+    return a + extra
+def right(a: int, extra: int = 2) -> int:
+    return a * extra
+p = partial(left, 3)
+def inside() -> int:
+    p = partial(right, 4)
+    return p()
+print(p(), inside(), p())
+''', b"10 8 10\n")
+
+    def test_callback_parameter(self):
+        self.check_levels('''
+import redlib
+import bluelib
+def invoke(cb) -> int:
+    return cb()
+print(invoke(redlib.fetch), invoke(bluelib.fetch))
+''', b"11 22\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_callback_result(self):
+        self.check_levels('''
+import redlib
+import bluelib
+def select(flag: bool):
+    if flag:
+        return redlib.fetch
+    return bluelib.fetch
+f = select(True)
+print(f(), select(False)())
+''', b"11 22\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_callback_list(self):
+        self.check_levels('''
+import redlib
+import bluelib
+fns = [redlib.fetch, bluelib.fetch]
+print(fns[0](), fns[1]())
+''', b"11 22\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_callback_dict(self):
+        self.check_levels('''
+import redlib
+import bluelib
+fns = {"r": redlib.fetch, "b": bluelib.fetch}
+cb = fns["b"]
+print(fns["r"](), cb())
+''', b"11 22\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_callback_explicit(self):
+        self.check_levels('''
+import redlib
+import bluelib
+from typing import Callable
+def invoke(cb: Callable[[int], int]) -> int:
+    return cb()
+print(invoke(redlib.fetch), invoke(bluelib.fetch))
+''', b"11 22\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_callback_mixed_sources(self):
+        self.check_levels('''
+import redlib
+import bluelib
+def local(x: int = 33) -> int:
+    return x
+def run(cb) -> int:
+    return cb()
+print(run(local), run(redlib.fetch), run(bluelib.fetch))
+''', b"33 11 22\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_callback_keyword(self):
+        self.check_levels('''
+import options
+def run(cb) -> int:
+    return cb(y=7)
+print(run(options.add))
+''', b"18\n",
+            options=(
+                "def add(x: int = 11, y: int = 3) -> int:\n"
+                "    return x + y\n"
+            ))
+
+    def test_callback_identity_once(self):
+        self.check_levels('''
+import redlib
+import bluelib
+calls = 0
+def pick(flag: bool):
+    global calls
+    calls += 1
+    if flag:
+        return redlib.fetch
+    return bluelib.fetch
+print(pick(False)(), calls, pick(True)(), calls)
+''', b"22 1 11 2\n",
+            redlib=(
+                "def fetch(x: int = 11) -> int:\n"
+                "    return x\n"
+            ),
+            bluelib=(
+                "def fetch(x: int = 22) -> int:\n"
+                "    return x\n"
+            ))
+
+    def test_qualified_peer_annotations(self):
+        self.check_levels('''
+from eastside import Box as Number
+from westside import Box as Word
+def use(a: Number, b: Word) -> str:
+    return b.value() + str(a.value())
+print(use(Number(7), Word("ok")))
+''', b"ok!8\n",
+            eastside=(
+                "class Box:\n"
+                "    n: int\n"
+                "    def __init__(self, n: int) -> None:\n"
+                "        self.n = n\n"
+                "    def value(self) -> int:\n"
+                "        return self.n + 1\n"
+            ),
+            westside=(
+                "class Box:\n"
+                "    s: str\n"
+                "    def __init__(self, s: str) -> None:\n"
+                "        self.s = s\n"
+                "    def value(self) -> str:\n"
+                "        return self.s + \"!\"\n"
+            ))
+
+    def test_callback_local_closure(self):
+        self.check_levels('''
+from typing import Callable
+def factory(n: int):
+    def calc(x: int = 4) -> int:
+        return x + n
+    return calc
+def run(cb: Callable[[int], int]) -> int:
+    return cb()
+print(run(factory(9)))
+''', b"13\n")
+
+    def test_mixed_wrappers(self):
+        self.check_levels('''
+from functools import partial
+def plus(a: int, b: int) -> int:
+    return a + b
+class Mul:
+    def twice(self, x: int) -> int:
+        return x * 2
+p = partial(plus, 5)
+m = Mul()
+q = m.twice
+r = partial(plus, 7)
+print(p(1), q(4), r(3))
+''', b"6 8 10\n")
 
     def test_float_literals(self):
         expected = b"1.5 True True\n-0.5 1.5\n3.125 -5.5 -2.375\n1.5 7 ok\n1.5\n9.25\n"

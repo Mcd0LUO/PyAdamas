@@ -84,12 +84,18 @@ option(PYADAMAS_SERIAL_BOOTSTRAP "Use the original whole-program reference build
 set(PYADAMAS_BOOTSTRAP_JOBS 0 CACHE STRING "Concurrent seed processes (0: automatic, max 19)")
 set(bootstrap_deps ${compiler_sources} "${bootstrap}"
     bootstrap/_pa_jobs.cpya bootstrap/pa_jobs_win.c bootstrap/units.py bootstrap/parallel.py bootstrap/objects.py "${seed_lock}"
+    bootstrap/module_graph.py bootstrap/interfaces.py
     tools/compiler_layout.py tools/selfhost_manifest.py tools/selfhost_splice.py)
 if(EXISTS "${seed_input}")
     list(APPEND bootstrap_deps "${seed_input}")
 endif()
+set(_pa_bootstrap_cc "${CMAKE_C_COMPILER}")
+if(_pa_target_win64 AND NOT WIN32)
+    find_program(PYADAMAS_WIN64_CC NAMES x86_64-w64-mingw32-gcc REQUIRED)
+    set(_pa_bootstrap_cc "${PYADAMAS_WIN64_CC}")
+endif()
 set(bootstrap_cmd "${Python3_EXECUTABLE}" "${bootstrap}" --build-dir "${CMAKE_BINARY_DIR}"
-    --seed-revision "${PYADAMAS_SEED_REVISION}" --seed "${seed_input}" --target "${PYADAMAS_TARGET}" --cc "${CMAKE_C_COMPILER}")
+    --seed-revision "${PYADAMAS_SEED_REVISION}" --seed "${seed_input}" --target "${PYADAMAS_TARGET}" --cc "${_pa_bootstrap_cc}")
 if(PYADAMAS_ALLOW_UNPINNED_SEED)
     list(APPEND bootstrap_cmd --allow-unpinned-seed)
 endif()
@@ -189,6 +195,18 @@ add_custom_command(
   VERBATIM
 )
 add_custom_target(pyadamas_rt ALL DEPENDS "${PYADAMAS_RT_OBJ}")
+endif()
+
+# Optional Linux AArch64 scalar profile. Never substitute host rt.o.
+find_program(PYADAMAS_ARM64_CC NAMES aarch64-linux-gnu-gcc)
+if(PYADAMAS_ARM64_CC)
+  set(_pa_arm64_rt "${CMAKE_BINARY_DIR}/rt_arm64.o")
+  add_custom_command(OUTPUT "${_pa_arm64_rt}"
+    COMMAND "${PYADAMAS_ARM64_CC}" -std=c11 -O2 -Wall -Wextra ${PYADAMAS_RT_WERROR}
+            -c "${CMAKE_SOURCE_DIR}/runtime/arm64/scalar.c" -o "${_pa_arm64_rt}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/arm64/scalar.c" VERBATIM)
+  add_custom_target(pyadamas_rt_arm64 DEPENDS "${_pa_arm64_rt}")
+  install(FILES "${_pa_arm64_rt}" DESTINATION bin OPTIONAL)
 endif()
 
 # ── Win64 最小运行期（0.739）─────────────────────────────────────────
@@ -299,9 +317,20 @@ if(PYADAMAS_WIN64_CC)
       DEPENDS ${_pa_rt_win_srcs} ${_pa_rt_win_shim_srcs} "${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh"
       COMMENT "Building pyadamas win64 full runtime archive"
       VERBATIM)
+    if(_pa_target_win64)
+      set(PYADAMAS_RT_WIN64_SEED_OBJ "${CMAKE_BINARY_DIR}/rt_win64_seed.a")
+      add_custom_command(
+        OUTPUT "${PYADAMAS_RT_WIN64_SEED_OBJ}"
+        COMMAND "${CMAKE_COMMAND}" -E env WIN64_SEED_RT=1 CC=${PYADAMAS_WIN64_CC}
+                SRC_DIR=${CMAKE_SOURCE_DIR}/runtime OBJ_DIR=${CMAKE_BINARY_DIR}/win64_rt_nontls
+                OUT=${PYADAMAS_RT_WIN64_SEED_OBJ} AR=${CMAKE_AR}
+                bash ${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh
+        DEPENDS ${_pa_rt_win_srcs} ${_pa_rt_win_shim_srcs} "${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh"
+        COMMENT "Building Win64 seed runtime for cross-bootstrap" VERBATIM)
+    endif()
   endif()
   set(_pa_win64_rt_depends "${PYADAMAS_RT_WIN64_FULL_OBJ}")
-  if(WIN32)
+  if(PYADAMAS_RT_WIN64_SEED_OBJ)
     list(APPEND _pa_win64_rt_depends "${PYADAMAS_RT_WIN64_SEED_OBJ}")
   endif()
   if(_pa_target_win64)
@@ -384,7 +413,7 @@ endif()
 endif()
 
 if(_pa_target_win64)
-  set(_pa_compiler_rt_dep "${PYADAMAS_RT_WIN64_FULL_OBJ}")
+  set(_pa_compiler_rt_dep ${_pa_win64_rt_depends})
 else()
   set(_pa_compiler_rt_dep "${PYADAMAS_RT_OBJ}")
 endif()
@@ -393,7 +422,7 @@ add_custom_command(
     OUTPUT "${binary}"
     BYPRODUCTS "${CMAKE_BINARY_DIR}/bootstrap/build.json"
     COMMAND ${bootstrap_cmd} --phase "${phase}"
-    DEPENDS ${bootstrap_deps} "${_pa_compiler_rt_dep}"
+    DEPENDS ${bootstrap_deps} ${_pa_compiler_rt_dep}
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building native pyadamas (${phase})"
     VERBATIM)

@@ -18,40 +18,39 @@
                 if len(argsa) != 1:
                     return "unknown"
                 ta: str = expr_type(m, env, argsa[0])
-                sba: str = struct_base_ty(ta)
+                sba: str = struct_base_ty(m.semantic.c_imports, ta)
                 if sba != "":
                     return "ptr[" + sba + "]"
                 return ta
-            if struct_find(cbn0) >= 0:
+            if struct_find(m.semantic.c_imports, cbn0) >= 0:
                 return cbn0
         if is_attribute_expr(fn0):
-            sattr0: str = c_struct_attr_name(fn0)
-            if sattr0 != "" and struct_find(sattr0) >= 0:
+            sattr0: str = c_struct_attr_name(m, fn0)
+            if sattr0 != "" and struct_find(m.semantic.c_imports, sattr0) >= 0:
                 return sattr0
             attr0: str = method_attr_name(fn0)
-            pcc0: int = pymodcls_expr_class(fn0.kids[0])
+            pcc0: int = pymodcls_expr_class(m.imports, fn0.kids[0])
             if pcc0 >= 0:
-                prow0: int = pymodcls_method_owner(pcc0, attr0)
+                prow0: int = pymodcls_method_owner(m.imports, pcc0, attr0)
                 if prow0 < 0:
-                    unsup("module class " + PM_C_NAME[pcc0] + " has no method " + attr0)
-                if PM_M_RET[prow0] == "":
-                    unsup("module class " + PM_C_NAME[pcc0] + "." + attr0 +
+                    unsup("module class " + m.imports.layouts[pcc0].name + " has no method " + attr0)
+                if m.imports.methods[prow0].signature.ret == "":
+                    unsup("module class " + m.imports.layouts[pcc0].name + "." + attr0 +
                           " return type not annotated (inference not modeled)")
-                if PM_M_KIND[prow0] == 1 or PM_M_KIND[prow0] == 2:
-                    return PM_M_RET[prow0]
-                unsup("module class " + PM_C_NAME[pcc0] + "." + attr0 +
+                if m.imports.methods[prow0].kind == 1 or m.imports.methods[prow0].kind == 2:
+                    return m.imports.methods[prow0].signature.ret
+                unsup("module class " + m.imports.layouts[pcc0].name + "." + attr0 +
                       " instance method on class receiver not modeled")
-            cf_c: int = cabi_member(fn0, env, 1)
+            cf_c: int = cabi_member(m, fn0, env, 1)
             if cf_c >= 0:
-                return cabi_ret_ty(cf_c)
+                return cabi_ret_ty(m.semantic.c_imports.rows[cf_c])
             # T-COV B04：itertools.chain.from_iterable（语法形态特判；先于
             # asyncio/natcls 的成员解析，避免对中间 Attribute 求类型）。
-            if it_is_fromiter(fn0):
+            if it_is_fromiter(m.imports, fn0):
                 return it_fromiter_ret(m, env, n)
             # 模块链：super().<m>(...) 的结果类型 = 基类实现的返回类型。
             if is_super_receiver(fn0.kids[0]):
-                # gen_expr 入口同步了当前方法首参类型（CUR_PARAM0）。
-                rt0: str = super_method_ret_ty_cls(m, CUR_PARAM0[0],
+                rt0: str = super_method_ret_ty_cls(m, env.receiver_type,
                                                    fn0.head[11:len(fn0.head) - 1])
                 if rt0 == "":
                     unsup("super() method return type not modeled")
@@ -67,41 +66,40 @@
             tcall: str = type_attr_call_ty(m, env, fn0, n)
             if tcall != "":
                 return tcall
-            mv: int = mod_resolve_attr(fn0)
-            if mv == 1:
-                if MOD_RES_M[0] == "json":
-                    return json_ret(m, env, n, MOD_RES_N[0])
-                rty: str = mod_fn_ret_ty(MOD_RES_M[0], MOD_RES_N[0])
+            mv: PyMemberRef = mod_resolve_attr(m.imports, fn0)
+            if mv.kind == 1:
+                if mv.mod == "json":
+                    return json_ret(m, env, n, mv.member)
+                rty: str = mod_fn_ret_ty(mv.mod, mv.member)
                 if rty == "":
-                    if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
+                    if mv.mod == "os.path" and mv.member == "join":
                         return IR_STR
-                    srty: str = mod_special_ret_ty(m, env, n, MOD_RES_M[0], MOD_RES_N[0])
+                    srty: str = mod_special_ret_ty(m, env, n, mv.mod, mv.member)
                     if srty != "": return srty
-                    unsup("import " + MOD_RES_M[0] + " member " +
-                          MOD_RES_N[0] + " 不可调用")
+                    unsup("import " + mv.mod + " member " +
+                          mv.member + " 不可调用")
                 return rty
-            if mv == 2:
-                unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+            if mv.kind == 2:
+                unsup("import " + mv.mod + " member " + mv.member +
                       " (模块成员表未建模)")
             # 纯 Python stdlib 源模块成员调用。
-            pv2: int = pymod_attr_resolve(fn0)
-            if pv2 == 1:
-                ret_copy: str = pymod_ret_ty_text(PY_RES_M[0], PY_RES_N[0])
-                return pymod_special_result(m, env, n, PY_RES_M[0], PY_RES_N[0], ret_copy)
-            if pv2 == 2:
-                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+            pv2: PyMemberRef = pymod_attr_resolve(m.imports, fn0)
+            if pv2.kind == 1:
+                ret_copy: str = pymod_ret_ty_text(m.imports, pv2.mod, pv2.member)
+                return pymod_special_result(m, env, n, pv2.mod, pv2.member, ret_copy)
+            if pv2.kind == 2:
+                unsup("import " + pv2.mod + " member " + pv2.member +
                       " 不可调用 (常量)")
-            if pv2 == 3:
-                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+            if pv2.kind == 3:
+                unsup("import " + pv2.mod + " member " + pv2.member +
                       " (模块成员表未建模)")
-            if pv2 == 4:
-                # 模块类构造表达式静态类型 = 类名（stage0 mk_class）。
-                return PY_RES_N[0]
-            if pv2 == 5:
+            if pv2.kind == 4:
+                return pymodcls_type(pv2.mod, pv2.member)
+            if pv2.kind == 5:
                 # T-COV B04：itertools 原生成员（结果类型按实参特化）。
-                if PY_RES_M[0] == "functools":
-                    return ft_call_ret(m, env, n, PY_RES_N[0])
-                return it_call_ret(m, env, n, PY_RES_N[0])
+                if pv2.mod == "functools":
+                    return ft_call_ret(m, env, n, pv2.member)
+                return it_call_ret(m, env, n, pv2.member)
             attr0: str = method_attr_name(fn0)
             if is_sys_mod(fn0.kids[0]):
                 if attr0 == "exit":
@@ -154,26 +152,26 @@
                 return bytes_method_ret_ty(attr0)
             if bty0 == IR_STR and attr0 == "encode":
                 return "bytes"
-            if dict_key_ty(bty0) != "" and attr0 == "get":
+            if m.semantic.types.dict_key(bty0) != "" and attr0 == "get":
                 return dict_get_ty(m, env, n, bty0)
             if ty_is_set_ty(bty0) and (attr0 == "union" or attr0 == "intersection" or
                     attr0 == "difference" or attr0 == "symmetric_difference"):
                 sd1: list[Node] = maybe_grp(n, "args:")
                 if len(sd1) != 1:
                     unsup("set method " + attr0 + " argument count")
-                return set_expr_join_ty(bty0, expr_type(m, env, sd1[0]))
-            ci0: int = cls_find(bty0)
+                return set_expr_join_ty(m.imports, bty0, expr_type(m, env, sd1[0]))
+            ci0: int = cls_find(m.imports, bty0)
             if ci0 >= 0:
-                mi0: int = cls_lk_find(CLASSES[ci0], attr0)
+                mi0: int = cls_lk_find(m.imports.registry.items[ci0], attr0)
                 if mi0 < 0:
-                    hook_ty: str = callable_member_sig(CLASSES[ci0], attr0)
+                    hook_ty: str = callable_member_sig(m.imports.registry.items[ci0], attr0)
                     if hook_ty != "":
                         return indirect_ret_type(hook_ty)
                     unsup("class method ." + attr0)
-                return CLASSES[ci0].lk_rets[mi0]
-            pci0: int = pymodcls_by_ty(bty0)
+                return m.imports.registry.items[ci0].lk_rets[mi0]
+            pci0: int = pymodcls_by_ty(m.imports, bty0)
             if pci0 >= 0:
-                prt: str = pymodcls_method_ret(pci0, attr0)
+                prt: str = pymodcls_method_ret(m.imports, pci0, attr0)
                 if prt == "":
                     unsup("module class " + bty0 + "." + attr0 +
                           " return type not annotated (inference not modeled)")
@@ -182,7 +180,7 @@
             if nret_m != "":
                 return nret_m
             if generator_elem_ty(bty0) != "":
-                if attr0 == "close" and m.legacy_canonical == 0:
+                if attr0 == "close" and m.policy.generator_protocol:
                     return "unknown"
                 return gen_method_ret_ty2(attr0, bty0)
             return method_ret_ty(m, env, attr0, bty0)
@@ -190,26 +188,27 @@
         if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
             if is_name_expr(fn0.kids[0]):
                 gcn0: str = head_args(fn0.kids[0].head)
-                if cls_find(gcn0) >= 0:
+                if cls_find(m.imports, gcn0) >= 0:
                     return gcn0
         if is_name_expr(fn0):
             cnm: str = head_args(fn0.head)
-            if cls_find(cnm) >= 0:
+            if cls_find(m.imports, cnm) >= 0:
                 return cnm
             # B06：类对象值当构造器（静态类型 type[C]）的构造结果类型 = C。
             cvt0: str = class_val_ty(m, env, fn0)
             if cvt0 != "":
                 return cvt0[5:len(cvt0) - 1]
             # 网关：from <native> import <fn> 之后的名字调用。
-            if mod_resolve_call_name(cnm):
+            native_call: PyMemberRef = mod_resolve_call_name(m.imports, cnm)
+            if native_call.kind == 1:
                 # B07：from-import 绑定名调用的结果类型（asyncio 成员走
                 # asyncio_call 规则，其余走 native 成员表）。
-                nrt: str = mod_res_call_ret(m, env, n, MOD_RES_M[0], MOD_RES_N[0])
+                nrt: str = mod_res_call_ret(m, env, n, native_call.mod, native_call.member)
                 if nrt == "":
-                    if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
+                    if native_call.mod == "os.path" and native_call.member == "join":
                         return IR_STR
-                    unsup("import " + MOD_RES_M[0] + " member " +
-                          MOD_RES_N[0] + " 不可调用")
+                    unsup("import " + native_call.mod + " member " +
+                          native_call.member + " 不可调用")
                 return nrt
             nimp: str = natcls_imp_call_ty(m, env, n, cnm)
             if nimp != "":
@@ -223,9 +222,9 @@
             if ftr0 != "":
                 return ftr0
             # from <纯 Python 模块> import 成员之后的名字调用。
-            frt_i: int = pymod_from_row(cnm)
-            if frt_i >= 0:
-                frt: str = pymod_from_ret(cnm)
+            frt_i: PySymbolBinding = pymod_from_row(m.imports, cnm)
+            if frt_i.kind > 0:
+                frt: str = pymod_from_ret(m.imports, cnm)
                 if frt == "":
                     unsup("from-import " + cnm + " 不可调用")
                 return frt
@@ -283,7 +282,7 @@
                 abs_ty: str = expr_type(m, env, ab0[0])
                 if abs_ty == "complex":
                     return IR_FLOAT
-                abs_ret: str = dunder_unary_ret("__abs__", abs_ty)
+                abs_ret: str = dunder_unary_ret(m.imports, "__abs__", abs_ty)
                 if abs_ret != "":
                     return abs_ret
                 if abs_ty == IR_FLOAT or abs_ty == "big":
@@ -308,8 +307,7 @@
             if cnm == "str":
                 return IR_STR
             if cnm == "sum":
-                # B13：sum(iterable[, start]) 的静态结果类型
-                # （stage0 typecheck builtin.cpp；实现见 lower_builtin3）。
+                # sum 的静态结果由元素和可选初始值共同决定。
                 return sum_builtin_ret_ty(m, env, n)
             if cnm == "sorted":
                 sd0: list[Node] = maybe_grp(n, "args:")
@@ -332,8 +330,8 @@
                 # sorted_kind_ty 补第 2 实参）。
                 # T-COV B17：tuple 入参（运行期同表示）结果类型 list[元素]。
                 if ty_is_list_ty(std0) == 0:
-                    return sk_sort_seq_ret(std0)
-                if sorted_kind_ty(std0) < 0:
+                    return sk_sort_seq_ret(m.imports, std0)
+                if sorted_kind_ty(m.imports, std0) < 0:
                     unsup("sorted on " + std0)
                 return std0
             if cnm == "repr":
@@ -364,7 +362,7 @@
                 # T-COV B05：list(bytes) → list[int]（pa_bytes_to_list）。
                 if lt0 == "bytes":
                     return "list[int]"
-                if ty_is_set_ty(lt0): return set_to_list_ty(lt0)
+                if ty_is_set_ty(lt0): return set_to_list_ty(m.imports, lt0)
                 # 模块链：list(unknown) 静态类型 = list[unknown]（stage0 tc 同）。
                 if lt0 == "unknown":
                     return "list[unknown]"
@@ -372,16 +370,16 @@
                 # B04：list(deque) 的 tc 类型是 list[unknown]（IR 侧 vreg 文本 list[int]）。
                     return "list[unknown]"
                 # cover1：list(类实例) 且 __iter__ 返回生成器 → list[元素]。
-                uct0: str = user_iter_list_ty(lt0)
+                uct0: str = user_iter_list_ty(m.imports, lt0)
                 if uct0 != "":
                     return uct0
                 if generator_elem_ty(lt0) != "": return "list[" + generator_elem_ty(lt0) + "]"
-                eci_t: int = enum_cls_of_ty(lt0)
+                eci_t: int = enum_cls_of_ty(m.imports, lt0)
                 if eci_t >= 0:
-                    return "list[" + CLASSES[eci_t].name + "]"
-                eci_tm: int = pymodcls_enum_of_class_ty(lt0)
+                    return "list[" + m.imports.registry.items[eci_t].name + "]"
+                eci_tm: int = pymodcls_enum_of_class_ty(m.imports, lt0)
                 if eci_tm >= 0:
-                    return "list[" + PM_C_NAME[eci_tm] + "]"
+                    return "list[" + m.imports.layouts[eci_tm].ty + "]"
                 unsup("list(" + lt0 + ")")
             # T-COV：dict()/dict(d) 与 divmod 的静态结果类型（实现见 lower_op）。
             if cnm == "dict":
@@ -397,10 +395,12 @@
                 rev_args: list[Node] = maybe_grp(n, "args:")
                 if len(rev_args) == 1:
                     rev_t: str = expr_type(m, env, rev_args[0])
-                    if iter_m_total(rev_t, "__reversed__", 0):
-                        return iter_m_ret(rev_t, "__reversed__")
+                    if iter_m_total(m.imports, rev_t, "__reversed__", 0):
+                        return iter_m_ret(m.imports, rev_t, "__reversed__")
             if cnm in ("anext", "aiter"):
                 async_args: list[Node] = maybe_grp(n, "args:")
+                if cnm == "anext" and len(async_args) == 2 and ty_is_asyncgen(expr_type(m, env, async_args[0])):
+                    return mk_coro_ty("unknown")
                 if len(async_args) == 1:
                     async_ty: str = expr_type(m, env, async_args[0])
                     if ty_is_asyncgen(async_ty):
@@ -412,12 +412,12 @@
                 it0: str = expr_type(m, env, ai[0])
                 if ty_is_generator_ty(it0) == 1:
                     return it0
-                if m.legacy_canonical == 0 and builtin_iter_kind(it0) >= 0:
-                    return builtin_iter_type(it0)
-                if ty_is_cls(it0) or pymodcls_is_ty(it0):
-                    if not iter_m_total(it0, "__iter__", 0):
+                if m.policy.iterator_protocol and builtin_iter_kind(it0) >= 0:
+                    return builtin_iter_type(m.imports, it0)
+                if ty_is_cls(m.imports, it0) or pymodcls_is_ty(m.imports, it0):
+                    if not iter_m_total(m.imports, it0, "__iter__", 0):
                         unsup("iter() of " + it0)
-                    return iter_m_ret(it0, "__iter__")
+                    return iter_m_ret(m.imports, it0, "__iter__")
                 if (it0 == IR_STR or ty_is_list_ty(it0) == 1 or
                         ty_is_tuple_ty(it0) == 1 or ty_is_dict_ty(it0) or
                         it0 == "bytes" or it0 == "unknown"):
@@ -432,8 +432,8 @@
                     return next_result_type(m, env, ai2, generator_elem_ty(it1))
                 if len(ai2) != 1:
                     return custom_next_type(m, env, ai2, it1)
-                if ty_is_cls(it1) or pymodcls_is_ty(it1):
-                    if not iter_m_total(it1, "__next__", 0):
+                if ty_is_cls(m.imports, it1) or pymodcls_is_ty(m.imports, it1):
+                    if not iter_m_total(m.imports, it1, "__next__", 0):
                         unsup("next() on " + it1)
                     # next() 的**表达式**静态类型是 unknown（stage0 typecheck 口径；
                     # 实测 print(next(c)) 走 pa_print_any，而 vcall 本身按 __next__
@@ -444,27 +444,28 @@
             # 用第一阶段返回类型快照（stage0 typecheck 两阶段口径）。
             fi_g: int = fn_find(m, cnm)
             if (fi_g > 0 and m.fn_gen[fi_g - 1] == 1 and env.find(cnm) < 0 and
-                    cm_func_has(fi_g) == 0):
-                return m.fn_info[fi_g - 1].call_return
+                    cm_func_has(m, fi_g) == 0):
+                return m.semantic.call_type(fi_g - 1)
             vfty: str = value_func_ty(m, env, cnm)
             if vfty != "":
-                fparts: list[str] = ty_func_parts(vfty)
-                if len(fparts) < 1:
+                # An empty result is an inference hole, not a non-callable value.
+                result_id: int = m.semantic.types.resolve(vfty).result
+                if result_id < 0:
                     unsup("call of non-function value " + cnm)
-                return fparts[len(fparts) - 1]
+                return m.semantic.types.nodes[result_id].text
             fi: int = fn_find(m, cnm)
             # 模块类实例调用 r()（__call__）的静态结果类型 = 推断出的
             # __call__ 返回类型（与 lower_call 的实例调用降级同口径）。
             if env.find(cnm) >= 0 or gfind(m, cnm) >= 0:
-                pci_c: int = pymodcls_by_ty(expr_type(m, env, fn0))
+                pci_c: int = pymodcls_by_ty(m.imports, expr_type(m, env, fn0))
                 if pci_c >= 0:
-                    row_c: int = pymodcls_method_row(pci_c, "__call__")
+                    row_c: int = pymodcls_method_row(m.imports, pci_c, "__call__")
                     if row_c >= 0:
-                        if PM_M_RET[row_c] != "":
-                            return PM_M_RET[row_c]
+                        if m.imports.methods[row_c].signature.ret != "":
+                            return m.imports.methods[row_c].signature.ret
             if fi > 0:
                 # 调用点类型用第一阶段快照（stage0 typecheck 口径）。
-                return m.fn_info[fi - 1].call_return
+                return m.semantic.call_type(fi - 1)
             # T-COV cov-unk：静态类型 unknown 的函数值（回调/装饰器形参）
             # 动态调用，结果类型 unknown（stage0 lower_call 的 !info 通用路径）。
             if name_val_ty(m, env, cnm) == "unknown":
@@ -477,12 +478,12 @@
         # 临时实例调用 Made()(x) 的结果类型 = 该类的 __call__ 返回注解。
         if fn0.kind == "CALL":
             bty_cc0: str = ty_opt_strip(expr_type(m, env, fn0))
-            cci_cc: int = cls_find(bty_cc0)
+            cci_cc: int = cls_find(m.imports, bty_cc0)
             if cci_cc >= 0:
-                mi_cc: int = cls_lk_find(CLASSES[cci_cc], "__call__")
+                mi_cc: int = cls_lk_find(m.imports.registry.items[cci_cc], "__call__")
                 if mi_cc < 0:
                     unsup("'" + bty_cc0 + "' object is not callable")
-                return CLASSES[cci_cc].lk_rets[mi_cc]
+                return m.imports.registry.items[cci_cc].lk_rets[mi_cc]
         itc: str = chained_call_type(m, env, fn0)
         if itc != "":
             return indirect_ret_type(itc)
@@ -563,8 +564,8 @@ def ptr_none_guard(m: IrMod, f: IrFn, base: int) -> int:
 
 def ptr_elem_load(m: IrMod, f: IrFn, base: int, idx: int, elem: str) -> int:
     if elem in ("f32", "float32"):
-        return fn_def(m, f, IR_FLOAT, "ptr.load4f " + vs(base) + "[" + vs(idx) + "]")
-    return fn_def(m, f, elem, "ptr.load " + vs(base) + "[" + vs(idx) + "]")
+        return builder_def(m, f, IR_FLOAT, rec_index("ptr.load4f", base, idx, -1))
+    return builder_def(m, f, elem, rec_index("ptr.load", base, idx, -1))
 
 def ptr_elem_store(m: IrMod, f: IrFn, base: int, idx: int, v: int, elem: str) -> None:
     sz: int = ty_elem_size(elem)
@@ -577,7 +578,7 @@ def ptr_elem_store(m: IrMod, f: IrFn, base: int, idx: int, v: int, elem: str) ->
         op = "ptr.store2"
     elif sz == 4:
         op = "ptr.store4"
-    fn_emit(m, f, op, op + " " + vs(base) + "[" + vs(idx) + "] = " + vs(v))
+    builder_emit(m, f, rec_index(op, base, idx, v))
 
 def round_signed_input(n: Node, ty: str) -> bool:
     if ty == IR_INT or ty == IR_BOOL:
@@ -647,10 +648,6 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         m.cur_line = n.line
     elif m.expr_line > 0:
         m.cur_line = m.expr_line
-    if len(f.param_ty) > 0:
-        CUR_PARAM0[0] = f.param_ty[0]
-    else:
-        CUR_PARAM0[0] = ""
     k: str = n.kind
     if k == "AUG_VALUE":
         return int(n.params)
@@ -674,10 +671,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             cbi2: int = cb_val_find(m, nm)
             if cbi2 >= 0:
                 vcb: int = m.cb_vals[cbi2]
-                if is_heap(m.cb_tys[cbi2]) == 1:
+                if is_heap(m.imports, m.cb_tys[cbi2]) == 1:
                     rc_inc(m, f, vcb)
                 return vcb
-            csv: int = comp_slot_find(nm)
+            csv: int = comp_slot_find(m, nm)
             if csv >= 0:
                 return e_load_slot(m, f, csv, f.slot_ty[csv])
             # T-COV-2：嵌套 def 的函数体内对自身名字的引用 = func.addr
@@ -709,16 +706,16 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if cai2 >= 0:
                 return e_load_global(m, f, m.cb_attr_gis[cai2], m.cb_attr_tys[cai2])
             # B06：类名在值位置 → 类定义点写好的运行期类对象单例。
-            if cls_find(nm) >= 0:
+            if cls_find(m.imports, nm) >= 0:
                 cgi2: int = gfind(m, "__pyadamas$class$" + nm)
                 if cgi2 < 0:
-                    ci2: int = cls_find(nm)
-                    if ci2 >= 0 and CLASSES[ci2].is_exc == 1:
+                    ci2: int = cls_find(m.imports, nm)
+                    if ci2 >= 0 and m.imports.registry.items[ci2].is_exc == 1:
                         # 平自定义异常类（无实例布局，类定义点只登记父子名）
                         # 的类值 = 运行期按限定名取的单例（与内建异常类当值同
                         # 口径；repr/__name__/同一性/suppress/issubclass 都走
                         # pa_exc_class_obj/pa_exc_class_is_a 的名字面）。
-                        ecv2: int = e_const_str(m, f, intern_str(m, CLASSES[ci2].qual))
+                        ecv2: int = e_const_str(m, f, intern_str(m, m.imports.registry.items[ci2].qual))
                         eco2: int = e_call_rt(m, f, "pa_exc_class_obj",
                                               "type[" + nm + "]", [ecv2])
                         rc_temp_push(m, f, eco2)
@@ -731,7 +728,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             gi: int = gfind(m, nm)
             if gi >= 0:
                 return e_load_global(m, f, gi, m.globals_t[gi])
-            if cabi_is_alias(nm):
+            if cabi_is_alias(m, nm):
                 unsup("cimport alias as value " + nm)
             return gen_unresolved_name(m, f, nm)
         if h[0:9] == "Constant(":

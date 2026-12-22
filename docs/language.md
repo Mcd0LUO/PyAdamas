@@ -440,6 +440,7 @@ print(next(g), next(g)) # 0 1
 ```
 
 支持 `for` / `next()` / `.send(v)` / `.throw(exc)` / `.close()` / `.__next__()`。
+`next(it, default)` 支持异型默认值（含返回类型已知的自定义 `__next__`）。默认值先求值一次，仅取下一项时的 `StopIteration` 表示耗尽。
 `send` 的值成为 `x = yield v` 里 `x` 的值（普通 `next` 是 None）；`throw`
 把异常值注入当前挂起点，生成器自己的 `try` / `except` 能接住它。生成器函数的
 `return` 值会被外层 `yield from` 取走；直接用 `for` / `next()` 迭代时
@@ -617,6 +618,7 @@ async def main() -> int:
 - `asend(v)`：把 `v` 送进 `x = yield ...` 的 `x` 并取下一个值；
   非 None 值可以跳转生成器的内部状态（示例见 `tests/run/31_asyncgen_proto.py`）。
 - `__anext__()`：等价于 `asend(None)`。
+- 内建异步生成器支持 `await anext(it, default)`。默认值在调用时求值，仅自然耗尽时返回。生成器体内直接抛出的 `StopAsyncIteration` 转成 `RuntimeError`。
 - `athrow(exc)`：把异常值注入挂起点；生成器捕获后可以继续 `yield`，
   没捕获则向外抛出，已结束的生成器抛 `StopAsyncIteration`。
 - `aclose()`：关闭生成器。停在 `yield` 上时走 close 清理分发，执行
@@ -653,9 +655,9 @@ async def main() -> int:
 Future 注册会立即调用。`set_exception` 接收异常实例（也兼容消息字符串）。
 Task 也有 `result()` / `exception()` / `cancelled()`。
 
-**取消级联**：取消 Task 会沿它等待的对象向下传播：协程链继续注入
-`CancelledError`，被等待的 Task 递归取消，gather 取消全部子任务，
-Future/sleep/fd 等待标记取消；各层 `finally` 都会执行。被等待的
+**取消级联**：直接 `await` 的协程链只向最内层注入 `CancelledError`，
+沿等待链由内向外完成清理；内层可捕获取消并正常返回。被等待的 Task 递归取消，
+gather 取消全部子任务，Future/sleep/fd 等待标记取消。被等待的
 Future 被取消时，其他等待者也会收到 `CancelledError`。
 
 **fd 等待**：`asyncio.wait_readable(fd)` / `wait_writable(fd)` 返回

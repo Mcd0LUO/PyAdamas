@@ -4,31 +4,20 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 def insert_fn_mark(f: IrFn, line: int) -> None:
-    r0: Rec = Rec()
-    r0.op = "call.rt"
-    r0.text = vs(f.fn_mark) + " = call.rt pa_rc_mark()"
-    r0.dst = f.fn_mark
-    r0.typ = IR_INT
-    r0.line = line
+    r0: Rec = rec_mark(f.fn_mark, line)
     f.blocks[0].insts.insert(0, r0)
 
 def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     # 方法体：self 是第一个形参（类型=类名，借用），其余与顶层函数同口径。
     n: Node = ci.method_defs[j]
-    CUR_PARAM0[0] = ci.name
     label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
-    mret: str = ci.method_rets[j]
-    if ci.methods[j] == "__iter__":
-        # 未注解 __iter__ 的返回类型推断（stage0 typecheck join(rets)）——
-        # 协议方法体 `return self` ⇒ 返回类自身；IR 的函数返回类型要一致。
-        mret = cls_method_ret_inferred(ci, j)
-    f: IrFn = IrFn(fi, label, mret)
+    f: IrFn = IrFn(fi, label, ci.body_plans[j].return_type)
     f.is_method = 1
     state: list[int] = []
     if m.lower_count > 0:
         # Method entry marks inherit the preceding method’s final line.
         # Keep a class together; the enclosing class statement resets it.
-        if cls_find(ci.name) % m.lower_count != m.lower_rank:
+        if cls_find(m.imports, ci.name) % m.lower_count != m.lower_rank:
             lower_skip_fn(m, f)
             return
         state = lower_start_packet(m)
@@ -44,78 +33,19 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     pn: list[str] = ci.method_pnames[j]
     pt: list[str] = ci.method_ptys[j]
     f.pnames = pn
-    env: Env = Env()
-    if len(pn) > 0 and is_class_factory_method(n) == 1:
-        env.class_receiver = pn[0]
     i: int = 0
     while i < len(pn):
         s: int = fn_slot_new(f, pt[i])
         f.slot_names[s] = pn[i]
         f.params.append(s)
         f.param_ty.append(pt[i])
-        env.set(pn[i], pt[i])
-        env_ann_add(env, pn[i])
         if i < len(n.args_info) and n.args_info[i].kind == "vararg":
             f.vararg_slots.append(s)
         i += 1
     body: list[Node] = grp(n, "body:")
-    hn: list[str] = []
-    hoist_collect(body, hn)
-    gnames: list[str] = []
-    collect_global_names(body, gnames)
-    if m.lower_count > 0 and len(gnames) != 0:
-        unsup("parallel body declares globals")
-    if gnames:
-        hn2: list[str] = []
-        ig: int = 0
-        while ig < len(hn):
-            isg: bool = False
-            for gnames_item in gnames:
-                if gnames_item == hn[ig]:
-                    isg = True
-            if not isg:
-                hn2.append(hn[ig])
-            ig += 1
-        hn = hn2
-    refine_empty_locals(m, env, body, gnames)
-    infer_stmts(m, env, body)
-    hoist_handler_cells(body, hn, env)
-    for global_nm in gnames:
-        if gfind(m, global_nm) < 0 and env.find(global_nm) >= 0:
-            gty_new: str = env.get(global_nm)
-            if gty_new != "" and gty_new != IR_NONE:
-                gadd(m, global_nm, gty_new)
-    allnames: list[str] = []
-    i = 0
-    while i < len(pn):
-        allnames.append(pn[i])
-        i += 1
-    i = 0
-    while i < len(hn):
-        j2: int = 0
-        found: bool = False
-        while j2 < len(allnames):
-            if allnames[j2] == hn[i]:
-                found = True
-            j2 += 1
-        if not found:
-            allnames.append(hn[i])
-        i += 1
-    compute_child_caps(m, env, allnames, body, f)
-    prealloc_param_cells(f, pn)
-    order: list[str] = um_order(allnames)
-    i = 0
-    while i < len(order):
-        nm2: str = order[i]
-        is_param: bool = False
-        for item in pn:
-            if item == nm2:
-                is_param = True
-        if not is_param:
-            alloc_local_slot(env, f, nm2)
-        i += 1
+    env: Env = bind_body_plan(m, f, ci.body_plans[j])
     f.fn_mark = fn_alloc(f)
-    f.param_stored = param_stored_list(pn, pt, body)
+    f.ownership.written_params = param_stored_list(m.imports, pn, pt, body)
     emit_param_prolog(m, f)
     emit_cells(m, f)
     gen_stmts(m, f, env, body)
@@ -130,7 +60,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
             e_return(m, f, rv_imp)
         else:
             e_return(m, f, -1)
-    # stage0 的判据：函数结束时 rc_pushes>0 就保留入口 mark（erase_mark 只在
+    # 判据：函数结束时 rc_pushes>0 就保留入口 mark（erase_mark 只在
     # rc_pushes==0 时删）；提前 raise 的方法没有 fall-through cleanup，但 push
     # 过的临时值仍需要入口水位 mark。
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
@@ -138,10 +68,11 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     guard_locals(m, f)
     if len(state) > 0:
         lower_end_packet(m, state)
+    py_scope_leave(m.imports)
 
 # ── cov-class：字段默认值 / 隐式字段遮蔽类属性 / 类体求值 ─────────────
 def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:
-    # 字面量默认值直接发射（stage0 const_literal：**不改 cur_line**，构造点/
+    # 字面量默认值直接发射（字面量常量：**不改 cur_line**，构造点/
     # ctor 的行号注释保持当前语句行）。
     inner: str = const_inner(node.head)
     if inner == "None":
@@ -161,17 +92,17 @@ def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:
     return e_const_int(m, f, int(inner))
 
 def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
-    # stage0 lower_construct / compile_ctor_wrapper：基类链 root→derived，按每个
+    # 构造降级 / 构造包装：基类链 root→derived，按每个
     # 声明类的自有字段序打默认值。字面量默认值在构造点/ctor 重算（const 直接
     # 发射）；非字面量读声明类类体求值那份（__pyadamas$cbv$<Decl>$<field>）。
     chain: list[int] = []
     k: int = ci.cid
     while k >= 0:
         chain.append(k)
-        k = CLASSES[k].base_cid
+        k = m.imports.registry.items[k].base_cid
     i: int = len(chain) - 1
     while i >= 0:
-        kc: Cls = CLASSES[chain[i]]
+        kc: Cls = m.imports.registry.items[chain[i]]
         j: int = 0
         while j < kc.own_field_n:
             if kc.own_defaults[j] == 1:
@@ -198,23 +129,23 @@ def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
 
 def gen_shadow_fields(m: IrMod, f: IrFn, ci: Cls, obj: int) -> None:
     # 隐式字段遮蔽了同名类属性（方法里写 self.x = ...，x 是类属性）：构造时先
-    # 把类属性当前值拷进字段（stage0 lower_construct 同口径；只在本模块构造点）。
+    # 把类属性当前值拷进字段（构造降级同口径；只在本模块构造点）。
     chain: list[int] = []
     k: int = ci.cid
     while k >= 0:
         chain.append(k)
-        k = CLASSES[k].base_cid
+        k = m.imports.registry.items[k].base_cid
     i: int = len(chain) - 1
     while i >= 0:
-        kc: Cls = CLASSES[chain[i]]
+        kc: Cls = m.imports.registry.items[chain[i]]
         q: int = kc.pre_field_n + kc.own_field_n
         while q < len(kc.fields):
             fname: str = kc.fields[q]
-            oi: int = cls_cattr_owner(ci, fname)
+            oi: int = cls_cattr_owner(m.imports, ci, fname)
             if oi >= 0:
                 fi: int = cls_field_find(ci, fname)
                 fty: str = ci.field_tys[fi]
-                cty: str = cls_cattr_ty(ci, fname)
+                cty: str = cls_cattr_ty(m.imports, ci, fname)
                 cv: int = cls_cattr_load(m, f, ci, fname)
                 cv = coerce(m, f, cv, cty, fty)
                 store_field(m, f, fty, obj, 8 * (1 + fi), cv, cty)
@@ -241,11 +172,11 @@ def deco_cattr_g(m: IrMod, ci: Cls, j: int) -> int:
 
 def deco_ret_ty(m: IrMod, env: Env, dec: Node) -> str:
     # 装饰器表达式的值类型 = func(参数...) -> 包装后函数类型；应用结果类型是
-    # 该函数类型的返回段（stage0 typecheck 的同一口径）。unknown 保持 unknown。
+    # 该函数类型的返回段（typecheck 的同一口径）。unknown 保持 unknown。
     dty: str = expr_type(m, env, dec)
     if dty == "unknown":
         return "unknown"
-    parts: list[str] = ty_func_parts(dty)
+    parts: list[str] = m.semantic.types.signature(dty)
     if len(parts) < 1:
         unsup("method decorator is not callable")
     return parts[len(parts) - 1]
@@ -255,8 +186,8 @@ def fill_class_deco_tys(m: IrMod, env: Env) -> None:
     # 在所有函数签名/全局类型定稿之后、任何方法体降级之前调用：算出每个自定义
     # 装饰器方法的最终类属性类型（方法体里引用它时类型必须已知）。
     ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
+    while ci < len(m.imports.registry.items):
+        cl: Cls = m.imports.registry.items[ci]
         while len(cl.method_deco_tys) > 0:
             cl.method_deco_tys.pop()
         j: int = 0
@@ -290,7 +221,7 @@ def compile_deco_method_trampoline(m: IrMod, ci: Cls, j: int) -> int:
     ret: str = ci.method_rets[j]
     parts: list[str] = []
     if dty != "unknown":
-        parts = ty_func_parts(dty)
+        parts = m.semantic.types.signature(dty)
         if len(parts) != len(pt) + 1:
             unsup("decorated method signature mismatch: " + ci.name + "." + mn)
         ret = parts[len(parts) - 1]
@@ -363,7 +294,7 @@ def gen_method_deco(m: IrMod, f: IrFn, env: Env, ci: Cls, j: int) -> None:
 
 
 
-def cls_body_alias(ci: Cls, anm: str, aj: int) -> None:
+def cls_body_alias(scope_ctx: PyImportContext, ci: Cls, anm: str, aj: int) -> None:
     # 类体方法别名的第二个方法槽（CPython 的类体是顺序求值：def 当场绑定
     # 名字，别名只是同一个函数对象的第二个名字）。别名与源方法共享 def/签名/种类
     # 与 ABI 元信息；槽号独立分配，vtable 指向同一份实现（编译期复制实现体）。
@@ -377,13 +308,13 @@ def cls_body_alias(ci: Cls, anm: str, aj: int) -> None:
     ci.method_ptys.append(ci.method_ptys[aj])
     ci.method_rets.append(ci.method_rets[aj])
     if kd == 3:
-        ci.method_slots.append(slot_for("@get:" + anm))
+        ci.method_slots.append(slot_for(scope_ctx, "@get:" + anm))
     elif kd == 4:
-        ci.method_slots.append(slot_for("@set:" + anm))
+        ci.method_slots.append(slot_for(scope_ctx, "@set:" + anm))
     elif kd == 5:
-        ci.method_slots.append(slot_for("@del:" + anm))
+        ci.method_slots.append(slot_for(scope_ctx, "@del:" + anm))
     else:
-        ci.method_slots.append(slot_for(anm))
+        ci.method_slots.append(slot_for(scope_ctx, anm))
     ci.method_fidx.append(-1)
     ci.method_meta.append(ci.method_meta[aj])
     ci.method_kinds.append(kd)
@@ -399,7 +330,7 @@ def cls_alias_slot(ci: Cls, nm: str) -> bool:
     return False
 
 def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
-    # 类体语句在类定义点求值（stage0 class_lower 的 class_body_vals/attrs 设计）：
+    # 类体语句在类定义点求值（类降级的类体值与属性设计）：
     # 带标注赋值 = 字段默认值（存 cbv 全局）；无标注赋值 = 类属性（存 cattr 全局）。
     bs: list[Node] = grp(n, "body:")
     cb_reset(m)
@@ -459,11 +390,11 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
                 j += 1
                 continue
             # cov-class：双下划线类变量（__slots__ 等）按模块级语句降级
-            # （stage0 class_lower：不是类属性 -> L_.stmt(*s)，无语句 mark）。
+            # （类降级：不是类属性时直接降级该语句，无语句 mark）。
             if (nm2.startswith("__") and len(nm2) > 3 and
                     nm2[len(nm2) - 2:len(nm2)] == "__" and nm2 != "__match_args__"):
                 if gfind(m, nm2) < 0:
-                    # stage0：类体里的模块级赋值在降级时按值类型建模块全局。
+                    # 类体里的模块级赋值在降级时按值类型建模块全局。
                     gadd(m, nm2, expr_type(m, env, vals2[0]))
                 gen_stmt(m, f, env, b)
                 j += 1
@@ -472,7 +403,7 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
             v2: int = gen_expr(m, f, env, vals2[0])
             if ci.is_enum == 1:
                 # 枚举成员的类体求值 = 构造成员对象（name/value 字段）
-                # 并存进类属性全局（stage0 class_lower.cpp 的 is_enum 分支：
+                # 并存进类属性全局（is_enum 分支：
                 # obj.new + 写 value/name 字段槽 + class_attr_store）。
                 v2 = enum_member_build(m, f, ci, nm2)
                 vt2 = ci.name
@@ -492,8 +423,8 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     fty: str = ""
     if len(ci.init_meta) > 0:
         # T-COV B12：带默认值/仅关键字/*args/**kwargs 的 __init__ →
-        # 全局类型文本带 =?/*/** 标记（stage0 call_sig 的 type_name 口径）。
-        fty = meth_fty(ci.init_ptys, ci.init_meta, IR_NONE)
+        # 全局类型文本带 =?/*/** 标记（调用签名的类型名口径）。
+        fty = meth_fty(m.imports, ci.init_ptys, ci.init_meta, IR_NONE)
     else:
         fty = ty_func(ci.init_ptys, IR_NONE)
     f: IrFn = IrFn(fidx, "__pa_new_" + ci.name + "_" + str(fidx), ci.name)
@@ -512,8 +443,8 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     # ctor 的形参只用于 obj.new/vcall，从不写槽 → 全按只读形参（空洞）。
     emit_param_prolog(m, f)
     obj: int = e_obj_new(m, f, ci)
-    # cov-class：字段默认值（基类链 root→derived 顺序；stage0
-    # compile_ctor_wrapper 同口径）。字面量重算，非字面量读类体求值那份。
+    # cov-class：字段默认值（基类链 root→derived 顺序；
+    # 构造包装同口径）。字面量重算，非字面量读类体求值那份。
     gen_field_defaults(m, f, ci, obj, Env())
     args: list[int] = [obj]
     i = 0
@@ -527,8 +458,8 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     if f.rc_pushes > 0 and f.fn_mark >= 0:
         rc_cleanup(m, f, f.fn_mark)
         f.fn_mark_used = 1
-    # qdebt：stage0 compile_ctor_wrapper 不 fixup → 站点泄漏给下一个函数。
-    leak_early_site(f)
+    # qdebt：构造包装不 fixup → 站点泄漏给下一个函数。
+    leak_early_site(m, f)
     release_heap_slots(m, f)
     e_return(m, f, obj)
     if f.fn_mark_used == 1:
@@ -538,53 +469,53 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     ngi: int = gadd(m, "__pyadamas$new$" + ci.name, fty)
     fv: int = e_func_addr(m, fmain, fidx, fty)
     store_global(m, fmain, ngi, fv)
-    # 类对象全局不在此处建（stage0 在类体求值之后才创建，隐藏全局顺序
+    # 类对象全局不在此处建（在类体求值之后才创建，隐藏全局顺序
     # 影响 IR 逐字节：类属性全局必须排在 __pyadamas$class$ 之前）。
 
 
 def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     nm: str = head_args(n.head)
-    ci0: int = cls_find(nm)
+    ci0: int = cls_find(m.imports, nm)
     if ci0 < 0:
         unsup("class not prescanned: " + nm)
-    ci: Cls = CLASSES[ci0]
+    ci: Cls = m.imports.registry.items[ci0]
     if ci.ctor_fidx >= 0:
         unsup("duplicate class definition: " + nm)
     if ci.is_exc == 1:
-        # cover2：平自定义异常类 = 只登记父子名（stage0 class_lower.cpp
+        # cover2：平自定义异常类 = 只登记父子名（
         # 早退分支：无 vtable 实例布局、无类对象、无 ctor 包装）。
-        ns: int = e_const_str(m, f, intern_str(m, ci.name))
+        ns: int = e_const_str(m, f, intern_str(m, exc_local_key(m, ci.name)))
         ps: int = e_const_str(m, f, intern_str(m, ci.exc_parent))
         e_call_rt_void(m, f, "pa_exc_register", [ns, ps])
         if ci.rich == 0:
             return
         # R-COV：富异常继续走普通类布局（方法/vtable/类元数据）；不建 ctor
-        # 包装与类对象单例（stage0 entry 模块且类值未使用时的形态）。
+        # 包装与类对象单例（entry 模块且类值未使用时的形态）。
     # cover2：单继承——vtable 先继承基类（基类 classdef 已先降级完），
     # 继承来的 __init__ 直接调用目标 = 声明类的实现。
     # T-COV B05：多继承按 MRO 序合并各基类 vtable（槽按方法名全局分配，
     # MRO 前者胜；无 adjustor thunk —— 需要移位的形态在 prescan 已拒绝）。
     if len(ci.mro) > 1:
-        mi_merge_vtable(ci)
+        mi_merge_vtable(m.imports, ci)
     elif ci.base_cid >= 0:
-        b: Cls = CLASSES[ci.base_cid]
+        b: Cls = m.imports.registry.items[ci.base_cid]
         jb: int = 0
         while jb < len(b.vtable):
             ci.vtable[jb] = b.vtable[jb]
             jb += 1
     if ci.modcls_base_ci >= 0:
         # 导入基类的方法实现符号先填 ext 槽；本类覆盖稍后清空。
-        pymodcls_fill_vtable(ci)
+        pymodcls_fill_vtable(m.imports, ci)
     mi0: int = cls_lk_find(ci, "__init__")
     if mi0 >= 0:
         oi0: int = ci.lk_owner[mi0]
         if oi0 >= 0 and oi0 != ci.cid:
             # 继承来的自定义装饰器 __init__ 必须走 vtable 槽（转发
             # trampoline），构造点不能直调原实现。
-            if CLASSES[oi0].method_kinds[ci.lk_own[mi0]] == METHOD_DECORATED:
+            if m.imports.registry.items[oi0].method_kinds[ci.lk_own[mi0]] == METHOD_DECORATED:
                 ci.init_fidx = -1
             else:
-                ci.init_fidx = CLASSES[oi0].method_fidx[ci.lk_own[mi0]]
+                ci.init_fidx = m.imports.registry.items[oi0].method_fidx[ci.lk_own[mi0]]
     # 1) 方法体（声明序编译；vtable 槽在编译时填充 → 决定后续 devirt 形态）。
     j: int = 0
     while j < ci.own_n:
@@ -599,7 +530,7 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 ci.vtable[ci.method_slots[j]] = wfi2
         elif method_is_async(ci, j):
             # B07：async 方法 = resume（fi）+ 创建包装（fi+1）；vtable 槽指向
-            # 包装（stage0 class_lower：compile_function_body 返回 cidx=包装下标）。
+            # 包装（类降级：函数体编译返回 cidx=包装下标）。
             wfi: int = compile_async_method(m, ci, j, fi)
             ci.method_fidx[j] = wfi
             if ci.method_kinds[j] == METHOD_DECORATED:
@@ -628,7 +559,7 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if s0 >= 0 and s0 < len(ci.vtable_ext):
             ci.vtable_ext[s0] = ""
         j += 1
-    # m4-parity：类方法运行期登记（stage0 cpp-final:src/lower/class_lower.cpp 0.951）：把本类
+    # m4-parity：类方法运行期登记：把本类
     # 声明的普通方法按「限定名.方法名 → 槽」写进运行期动态分派表；FileLike 类
     # （同时有 read+write 方法面）无条件登记，其余类在 lang_gaps 门控开时登记
     # （门控关时 asm 逐字节不变）。位置：方法体编译之后、ctor 包装之前。
@@ -641,7 +572,7 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         elif ci.methods[jr] == "write":
             has_write = True
         jr += 1
-    reg_lg: int = lg_on()
+    reg_lg: int = m.facts.language_gaps
     if reg_lg == 0 and has_read and has_write:
         reg_lg = 1
     if reg_lg == 1:
@@ -658,7 +589,7 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # 富异常类没有 __pa_new 包装/类对象全局（raise 构造点直接 obj.new）。
         return
     # cov-class：字段默认值的类体求值隐藏全局先登记（ctor 包装要读它们；
-    # stage0 class_lower 的 0.579 预登记循环）。
+    # 类降级的预登记循环）。
     jd0: int = 0
     while jd0 < ci.own_field_n:
         if ci.own_defaults[jd0] == 1:
@@ -668,28 +599,28 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         jd0 += 1
     # 2) ctor 包装（同时把 __new 函数值写进主函数当前帧）。
     compile_ctor(m, f, ci)
-    # 2.5) 类体语句求值（stage0：ctor 之后、类对象创建之前）。
+    # 2.5) 类体语句求值（ctor 之后、类对象创建之前）。
     gen_class_body(m, f, env, ci, n)
     if not ci.need_class_obj:
         return
-    # 3) 类对象注册（stage0 lower_classdef 尾段）。
+    # 3) 类对象注册（类定义降级尾段）。
     fty: str = ""
     if len(ci.init_meta) > 0:
-        fty = meth_fty(ci.init_ptys, ci.init_meta, IR_NONE)
+        fty = meth_fty(m.imports, ci.init_ptys, ci.init_meta, IR_NONE)
     else:
         fty = ty_func(ci.init_ptys, IR_NONE)
     ngi: int = gfind(m, "__pyadamas$new$" + ci.name)
     if ngi < 0:
         unsup("ctor global missing: " + ci.name)
     ctor: int = e_load_global(m, f, ngi, fty)
-    vtable: int = fn_def(m, f, IR_INT, "class.addr c" + str(ci.cid))
+    vtable: int = builder_def(m, f, IR_INT, rec_reference("class.addr", ci.cid))
     cidv: int = e_const_int(m, f, ci.cid)
     namev: int = e_const_str(m, f, intern_str(m, ci.qual))
     cty: str = "type[" + ci.name + "]"
     obj: int = e_call_rt(m, f, "pa_class_new", cty, [cidv, ctor, vtable, namev])
     rc_temp_push_borrowed(m, f, obj)
-    # 类对象全局在类体求值之后创建（隐藏全局顺序 = stage0）。
-    # P0：有类装饰器时类对象先绑隐藏全局 __pyadamas$classdeco$C（stage0
+    # 类体求值后再创建类对象全局，保持隐藏全局的顺序。
+    # P0：有类装饰器时类对象先绑隐藏全局 __pyadamas$classdeco$C（
     # bind_name_value(hidden) 口径；classdeco 全局先于 class 全局登记），装饰器链
     # 结果最后由 gen_class_decos 存 __pyadamas$class$C。
     gci: int = -1
@@ -703,18 +634,19 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             unsup("class global missing: " + ci.name)
         store_global(m, f, gci, obj)
 
-# ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
+# ── 模块级全局扫描（全局提升 / scan_globals）──────────────
 def scan_add_name(tg: Node, out: list[str]) -> None:
     scan_add_target(tg, out)
 
 def scan_add_str(out: list[str], nm: str) -> None:
-    # 网关：from-import 绑定名占模块级全局槽（stage0 hoist_globals 同口径）。
+    # 网关：from-import 绑定名占模块级全局槽（全局提升同口径）。
     for item in out:
         if item == nm:
             return
     out.append(nm)
 
-def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
+def scan_globals(m: IrMod, stmts: list[Node], out: list[str], hout: list[str]) -> None:
+    imports_ctx: PyImportContext = m.imports
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -733,26 +665,26 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
             j = 0
             while j < len(st.groups):
                 if st.groups[j].label == "body:":
-                    scan_globals(st.groups[j].kids, out, hout)
+                    scan_globals(m, st.groups[j].kids, out, hout)
                 elif st.groups[j].label == "orelse:":
-                    scan_globals(st.groups[j].kids, out, hout)
+                    scan_globals(m, st.groups[j].kids, out, hout)
                 j += 1
         elif k == "WHILE":
-            scan_globals(grp(st, "body:"), out, hout)
+            scan_globals(m, grp(st, "body:"), out, hout)
             og: list[Node] = maybe_grp(st, "orelse:")
             if og:
-                scan_globals(og, out, hout)
+                scan_globals(m, og, out, hout)
         elif k == "FOR":
             scan_add_name(grp(st, "target:")[0], out)
-            scan_globals(grp(st, "body:"), out, hout)
+            scan_globals(m, grp(st, "body:"), out, hout)
             og2: list[Node] = maybe_grp(st, "orelse:")
             if og2:
-                scan_globals(og2, out, hout)
+                scan_globals(m, og2, out, hout)
         elif k == "TRY":
-            # stage0 lower hoist_globals：模块级 try 的 except-as 绑定名也占
+            # 全局提升：模块级 try 的 except-as 绑定名也占
             # 一个模块级全局槽（IR 类型 unknown），且其顺序在 try.body 的
             # 名字之后、orelse/finalbody 之前。handler 体同样扫。
-            scan_globals(grp(st, "body:"), out, hout)
+            scan_globals(m, grp(st, "body:"), out, hout)
             j = 0
             while j < len(st.groups):
                 lab: str = st.groups[j].label
@@ -761,26 +693,26 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
                     if hn != "":
                         scan_add_str(out, hn)
                         scan_add_str(hout, hn)
-                    scan_globals(st.groups[j].kids, out, hout)
+                    scan_globals(m, st.groups[j].kids, out, hout)
                 j += 1
-            scan_globals(st.elsebody, out, hout)
+            scan_globals(m, st.elsebody, out, hout)
             fin: list[Node] = maybe_grp(st, "finally:")
             if fin:
-                scan_globals(fin, out, hout)
+                scan_globals(m, fin, out, hout)
         elif k == "WITH":
-            # stage0：with ... as x 的目标名占模块级全局槽，然后扫 with.body。
+            # with ... as x 的目标名占模块级全局槽，然后扫 with.body。
             j = 0
             while j < len(st.labels):
                 scan_add_str(out, st.labels[j])
                 j += 1
             j = 0
             while j < len(st.groups):
-                scan_globals(st.groups[j].kids, out, hout)
+                scan_globals(m, st.groups[j].kids, out, hout)
                 j += 1
         elif k == "MATCH":
             j = 0
             while j < len(st.groups):
-                scan_globals(st.groups[j].kids, out, hout)
+                scan_globals(m, st.groups[j].kids, out, hout)
                 j += 1
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
@@ -803,32 +735,28 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
                 out.append(nmc)
         elif k == "LEAF" and st.head[0:7] == "Import ":
             # 网关：native 模块 import 只是名字声明，不产生全局名
-            # （stage0 IR 的 globals 表也只有 __name__/__file__/用户全局）。
+            # （IR 的 globals 表也只有 __name__/__file__/用户全局）。
             # 非 native 模块在 mod_scan_imports 里 fail-closed。
             pass
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # 网关：可建模的 from-import 绑定名占模块级全局槽（stage0
-            # hoist_globals 同口径）；未建模成员不进 globals，留给 gen_stmt
+            # 网关：可建模的 from-import 绑定名占模块级全局槽（
+            # 全局提升同口径）；未建模成员不进 globals，留给 gen_stmt
             # 在语句顺序处 fail-closed（保持首错口径）。
             labs: list[str] = st.imp_names if len(st.imp_names) == len(st.labels) else st.labels
             j: int = 0
             while j < len(labs):
                 if labs[j] == "*":
                     k2: int = 0
-                    while k2 < len(PY_STAR_BIND):
-                        scan_add_str(out, PY_STAR_BIND[k2])
+                    while k2 < len(imports_ctx.star_names):
+                        scan_add_str(out, imports_ctx.star_names[k2])
                         k2 += 1
                     j += 1
                     continue
                 # native 成员表优先；纯 Python 模块 from-import 绑定按
-                # 模块接口类型占全局槽（stage0 hoist_globals 同口径）。
-                gty_f: str = mod_glob_ty(labs[j])
+                # 模块接口类型占全局槽（全局提升同口径）。
+                gty_f: str = mod_glob_ty(imports_ctx, labs[j])
                 if gty_f == "":
-                    gty_f = pymod_from_ty(labs[j])
-                if gty_f == "":
-                    # m4-parity：lang_gaps 的 `from dataclasses import
-                    # dataclass` 绑定占模块级全局槽（stage0 native import）。
-                    gty_f = lg_binding_of(labs[j], st.head[11:len(st.head) - 1])
+                    gty_f = pymod_from_ty(imports_ctx, labs[j])
                 if gty_f != "":
                     scan_add_str(out, labs[j])
                 j += 1

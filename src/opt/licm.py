@@ -111,175 +111,7 @@ def licm_is_generator(f: IRFunc) -> bool:
     return False
 
 
-# CFG（C++ build_cfg 逐条对应）：succ/pred/reach（reach 从块 0 出发）。
-# 空块 = fallthrough 到下一块；jump/branch 用目标；return 无后继；其它 op（非终止）
-# fallthrough。返回 (succ, pred, reach)。
-def licm_cfg(f: IRFunc) -> tuple[list[list[int]], list[list[int]], list[int]]:
-    nb: int = len(f.blocks)
-    succ: list[list[int]] = []
-    pred: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        succ.append([])
-        pred.append([])
-        b += 1
-    b = 0
-    while b < nb:
-        insts: list[IRInst] = f.blocks[b].insts
-        if not insts:
-            if b + 1 < nb:
-                succ[b].append(b + 1)
-        else:
-            last: IRInst = insts[len(insts) - 1]
-            tg: list[int] = ir_inst_bb_targets(last)
-            k: int = 0
-            while k < len(tg):
-                if tg[k] >= 0 and tg[k] < nb:
-                    succ[b].append(tg[k])
-                k += 1
-            if len(tg) == 0 and licm_terminator(last.op) == 0 and b + 1 < nb:
-                succ[b].append(b + 1)
-        b += 1
-    b = 0
-    while b < nb:
-        k = 0
-        while k < len(succ[b]):
-            pred[succ[b][k]].append(b)
-            k += 1
-        b += 1
-    reach: list[int] = ir_zero_list(nb)
-    if nb > 0:
-        reach[0] = 1
-        work: list[int] = [0]
-        while work:
-            x: int = work.pop()
-            k = 0
-            while k < len(succ[x]):
-                t: int = succ[x][k]
-                if reach[t] == 0:
-                    reach[t] = 1
-                    work.append(t)
-                k += 1
-    return (succ, pred, reach)
-
-
-# 支配集（C++ compute_dom 的逐位等价实现）：dom[b] = 位集（list[int]，64 位一字）。
-# 不可达块空集；块 0 = {0}；迭代求交到不动点。字内 bit 序与 C++ DomSet 相同
-# （b>>6 字、b&63 位），因此 dom_has 与 C++ 逐位一致。
-def licm_dom(succ: list[list[int]], pred: list[list[int]], reach: list[int],
-             nb: int) -> list[list[int]]:
-    nw: int = (nb + 63) // 64
-    tail: int = nb & 63
-    dom: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        w: list[int] = []
-        if reach[b] == 1:
-            w = [-1] * nw
-            if tail != 0:
-                w[nw - 1] = (1 << tail) - 1
-        else:
-            w = ir_zero_list(nw)
-        dom.append(w)
-        b += 1
-    if nb == 0:
-        return dom
-    w0: list[int] = ir_zero_list(nw)
-    w0[0] = 1
-    dom[0] = w0
-    changed: bool = True
-    while changed:
-        changed = False
-        b = 1
-        while b < nb:
-            if reach[b] == 1:
-                nd: list[int] = []
-                first: bool = True
-                k: int = 0
-                while k < len(pred[b]):
-                    p: int = pred[b][k]
-                    if reach[p] == 1:
-                        if first:
-                            nd = ir_clone_ints(dom[p])
-                            first = False
-                        else:
-                            wi: int = 0
-                            while wi < nw:
-                                nd[wi] = nd[wi] & dom[p][wi]
-                                wi += 1
-                    k += 1
-                if first:
-                    nd = [-1] * nw
-                    if tail != 0:
-                        nd[nw - 1] = (1 << tail) - 1
-                nd[b >> 6] = nd[b >> 6] | (1 << (b & 63))
-                if not ir_lists_eq(nd, dom[b]):
-                    dom[b] = nd
-                    changed = True
-            b += 1
-    return dom
-
-
-# bitset 判定（C++ dom_has）：h 支配 b。
-def licm_dom_has(dom: list[list[int]], h: int, b: int) -> int:
-    if h < 0 or b < 0 or h >= len(dom):
-        return 0
-    w: list[int] = dom[h]
-    return (w[b >> 6] >> (b & 63)) & 1
-
-
-# 自然循环发现（C++ licm_function 的批量化候选集，逐条对应）：对每条回边 n->h
-# （h 支配 n），循环体 = {h} ∪（从 n 反向可达 h 的闭包）。bodies[h] 为空 list 表示
-# 头块 h 不是循环头；否则是长度 = 块数的 0/1 向量。返回 (bodies, found)。
-def licm_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[int],
-                    dom: list[list[int]], nb: int) -> tuple[list[list[int]], int]:
-    bodies: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        bodies.append([])
-        b += 1
-    found: int = 0
-    n: int = 0
-    while n < nb:
-        if reach[n] == 1:
-            k: int = 0
-            while k < len(succ[n]):
-                h: int = succ[n][k]
-                if h >= 0 and h < nb and licm_dom_has(dom, n, h) == 1:
-                    body: list[int] = bodies[h]
-                    if len(body) == 0:
-                        body = ir_zero_list(nb)
-                        body[h] = 1
-                        bodies[h] = body
-                    work: list[int] = [n]
-                    while work:
-                        x: int = work.pop()
-                        if x != h and body[x] == 0:
-                            body[x] = 1
-                            j: int = 0
-                            while j < len(pred[x]):
-                                work.append(pred[x][j])
-                                j += 1
-                    found = 1
-                k += 1
-        n += 1
-    return (bodies, found)
-
-
-# 取 slot/global 下标：args 形如 "s7" / "s7, %2" / "g3" / "g3, %2"（store 带值）。
-def licm_arg_index(args: str, prefix: str) -> int:
-    s: str = args
-    c: int = ir_find_char(s, ",", 0)
-    if c >= 0:
-        s = s[:c]
-    s = ir_strip(s)
-    if len(s) < 2 or s[0] != prefix:
-        raise ValueError("opt_licm: bad " + prefix + " arg: " + args)
-    return ir_parse_int_text(s[1:], "licm slot/global index")
-
-
-# vreg 类型表（C++ fn.vreg_ty 的 pa 重建）：canonical IR 的每条 def 都带 ; typ 注解
-# （语料 20,440 条 def 实测无遗漏）。下标 = vreg 号；无定义/越界 = 空串（fail-safe）。
+# Reconstruct the register type table from definitions.
 def licm_vreg_tys(f: IRFunc) -> list[str]:
     nv: int = ir_func_vreg_count(f)
     vt: list[str] = []
@@ -343,7 +175,7 @@ def licm_operand_ok(r: int, hoisted_dst: list[int], multi_def: list[int],
         return 1
     if body[db] == 1:
         return 0
-    return licm_dom_has(dom, h, db)
+    return 1 if ir_dominates(dom, db, h) else 0
 
 
 def licm_operand_numeric(r: int, vt: list[str]) -> int:
@@ -420,7 +252,7 @@ def licm_hoistable(ins: IRInst, h: int, body: list[int], dom: list[list[int]],
             return 0
         return licm_operand_ok(a, hoisted_dst, multi_def, def_block, body, dom, h)
     if op == "load.slot":
-        idx: int = licm_arg_index(ins.args, "s")
+        idx: int = ins.operands.slot
         if idx < 0 or idx >= len(slot_written):
             return 0
         # 堆槽不搬：帧记录登记栈槽地址（异常展开按地址读值），且循环里的
@@ -433,7 +265,7 @@ def licm_hoistable(ins: IRInst, h: int, body: list[int], dom: list[list[int]],
             return 0
         return 1
     if op == "load.global":
-        idx = licm_arg_index(ins.args, "g")
+        idx = ins.operands.global_id
         if idx < 0 or idx >= n_globals:
             return 0
         if has_call == 1:
@@ -444,20 +276,18 @@ def licm_hoistable(ins: IRInst, h: int, body: list[int], dom: list[list[int]],
     return 0
 
 
-# 改边：把终止指令里指向 from_bb 的目标改成 to_bb（C++ hoist_loop 的重定向）。
+# 改边：把终止指令里指向 from_bb 的目标改成 to_bb。
 # jump 单目标；branch 双目标（两个都等于 from_bb 时都改）。返回 1 = 改过。
 def licm_retarget(ins: IRInst, from_bb: int, to_bb: int) -> int:
     if ins.op == "jump":
-        if ir_parse_bb(ins.args) == from_bb:
-            ir_inst_set(ins, ins.dst, ins.dash, "jump", "bb" + str(to_bb))
+        if ir_inst_bb_targets(ins)[0] == from_bb:
+            ir_set_jump(ins, to_bb)
             return 1
         return 0
     if ins.op == "branch":
-        toks: list[str] = ir_split_top_commas(ins.args)
-        if len(toks) != 3:
-            raise ValueError("opt_licm: bad branch args: " + ins.args)
-        n1: int = ir_parse_bb(toks[1])
-        n2: int = ir_parse_bb(toks[2])
+        tg: list[int] = ir_inst_bb_targets(ins)
+        n1: int = tg[0]
+        n2: int = tg[1]
         hit: bool = False
         if n1 == from_bb:
             hit = True
@@ -466,11 +296,10 @@ def licm_retarget(ins: IRInst, from_bb: int, to_bb: int) -> int:
         if not hit:
             return 0
         if n1 == from_bb:
-            toks[1] = "bb" + str(to_bb)
+            n1 = to_bb
         if n2 == from_bb:
-            toks[2] = "bb" + str(to_bb)
-        ir_inst_set(ins, ins.dst, ins.dash, "branch",
-                    toks[0] + ", " + toks[1] + ", " + toks[2])
+            n2 = to_bb
+        ir_set_branch(ins, ins.uses[0], n1, n2)
         return 1
     return 0
 
@@ -487,7 +316,7 @@ def licm_facts(f: IRFunc) -> tuple[list[int], list[int], list[int], list[str]]:
     for block in f.blocks:
         for inst in block.insts:
             if inst.op == "slot.addr":
-                slot: int = licm_arg_index(inst.args, "s")
+                slot: int = inst.operands.slot
                 if slot >= 0 and slot < len(addr):
                     addr[slot] = 1
             if inst.dst >= 0 and inst.dst < len(vt):
@@ -538,11 +367,11 @@ def licm_hoist_loop(f: IRFunc, h: int, body: list[int], dom: list[list[int]],
                 ins: IRInst = insts[ii]
                 op: str = ins.op
                 if op == "store.slot":
-                    idx: int = licm_arg_index(ins.args, "s")
+                    idx: int = ins.operands.slot
                     if idx >= 0 and idx < nslots:
                         slot_written[idx] = 1
                 elif op == "store.global":
-                    idx = licm_arg_index(ins.args, "g")
+                    idx = ins.operands.global_id
                     if idx >= 0 and idx < n_globals:
                         global_written[idx] = 1
                 elif ir_op_in(LICM_CALL_OPS, op) == 1:
@@ -591,12 +420,12 @@ def licm_hoist_loop(f: IRFunc, h: int, body: list[int], dom: list[list[int]],
             redirected = licm_retarget(insts[len(insts) - 1], h, pidx)
         if terminated == 0 and redirected == 0 and b + 1 == h:
             j: IRInst = IRInst()
-            ir_inst_set(j, -1, 0, "jump", "bb" + str(pidx))
+            ir_set_jump(j, pidx)
             insts.append(j)
         k += 1
     pre: IRBlock = IRBlock(pidx, "licm.pre", hoisted)
     j2: IRInst = IRInst()
-    ir_inst_set(j2, -1, 0, "jump", "bb" + str(h))
+    ir_set_jump(j2, h)
     pre.insts.append(j2)
     f.blocks.append(pre)
     for moved in hoisted:
@@ -614,7 +443,7 @@ def licm_hoist_loop(f: IRFunc, h: int, body: list[int], dom: list[list[int]],
 def licm_split_entry(f: IRFunc, h: int, body: list[int], pred: list[list[int]],
                      dom: list[list[int]]) -> bool:
     p: int = len(dom)
-    if h == 0 or p != len(f.blocks) - 1 or licm_dom_has(dom, h, h) == 0:
+    if h == 0 or p != len(f.blocks) - 1 or not ir_dominates(dom, h, h):
         return False
     # Appending after a non-terminator also creates a fallthrough edge.
     tail: list[IRInst] = f.blocks[p - 1].insts
@@ -627,7 +456,7 @@ def licm_split_entry(f: IRFunc, h: int, body: list[int], pred: list[list[int]],
             outer.append(src)
         else:
             # An unredirected side entry invalidates the split-edge proof.
-            if licm_dom_has(dom, src, src) == 1 and licm_dom_has(dom, src, h) == 0:
+            if ir_dominates(dom, src, src) and not ir_dominates(dom, h, src):
                 return False
             inner.append(src)
     if not outer:
@@ -648,7 +477,7 @@ def licm_split_entry(f: IRFunc, h: int, body: list[int], pred: list[list[int]],
     return True
 
 
-def licm_function(f: IRFunc, n_globals: int) -> list[int]:
+def licm_function(f: IRFunc, analyses: FunctionAnalyses, n_globals: int) -> list[int]:
     # C++ licm_function 对生成器函数整函数跳过（fn.is_generator）。
     if licm_is_generator(f):
         return [0, 0, 0, 0]
@@ -669,14 +498,14 @@ def licm_function(f: IRFunc, n_globals: int) -> list[int]:
     nb0: int = len(f.blocks)
     if nb0 < 2:
         return [0, 0, 0, 0]
-    cfg: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
-    succ: list[list[int]] = cfg[0]
-    pred: list[list[int]] = cfg[1]
-    reach: list[int] = cfg[2]
+    flow: FlowFacts = analyses.normal()
+    succ: list[list[int]] = flow.succ
+    pred: list[list[int]] = flow.pred
+    reach: list[int] = flow.reach
     if not licm_has_retreat(succ, reach):
         return [0, 0, 0, 0]
-    dom: list[list[int]] = licm_dom(succ, pred, reach, nb0)
-    lf: tuple[list[list[int]], int] = licm_find_loops(succ, pred, reach, dom, nb0)
+    dom: list[list[int]] = flow.dominators()
+    lf: tuple[list[list[int]], int] = flow.loops()
     bodies: list[list[int]] = lf[0]
     if lf[1] == 0:
         return [0, 0, 0, 0]
@@ -703,10 +532,12 @@ def licm_function(f: IRFunc, n_globals: int) -> list[int]:
                 hoisted_total += r[1]
                 pre_total += 1
                 loops_total += 1
+                # Detach the initial snapshot before incremental preheader edits.
+                analyses.invalidate()
                 if not licm_split_entry(f, h, body, pred, dom):
-                    cfg2: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
-                    pred = cfg2[1]
-                    dom = licm_dom(cfg2[0], cfg2[1], cfg2[2], len(f.blocks))
+                    flow = analyses.normal()
+                    pred = flow.pred
+                    dom = flow.dominators()
                 # 循环体扩展：p 在 loop i 体内 ⇔ i != h 且 loop i 体含 h（C++ 同）。
                 i: int = 0
                 while i < nb0:
@@ -735,7 +566,7 @@ def opt_pass_licm(m: IRModule) -> list[int]:
     n_globals: int = len(m.globals)
     fi: int = 0
     while fi < len(m.funcs):
-        r: list[int] = licm_function(m.funcs[fi], n_globals)
+        r: list[int] = licm_function(m.funcs[fi], ir_function_analyses(m, fi), n_globals)
         if r[0] == 1:
             changed_funcs += 1
         hoisted += r[1]
@@ -768,12 +599,3 @@ def opt_licm_report(stats: OptStats) -> str:
 # 内部小工具（ir_model 未导出；只本文件用）。
 def ir_clone_ints(src: list[int]) -> list[int]:
     return src[:]
-
-
-def ir_lists_eq(a: list[int], b: list[int]) -> bool:
-    if len(a) != len(b):
-        return False
-    for i, item in enumerate(a):
-        if item != b[i]:
-            return False
-    return True

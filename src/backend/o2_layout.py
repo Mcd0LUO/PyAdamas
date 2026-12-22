@@ -23,6 +23,7 @@ class LayCfg:
         self.live: list[int] = []
         self.dom: list[list[int]] = []
         self.depth: list[int] = []
+        self.pgo_used: int = 0
 
 
 def lay_block_implicit(f: Func, u: int, n: int) -> bool:
@@ -195,7 +196,7 @@ def lay_compute_loop_depth(g: LayCfg) -> None:
     g.depth = depth
 
 
-def lay_branch_probs(f: Func, g: LayCfg, pt: list[float], pt2: list[float]) -> None:
+def lay_branch_probs(m: Module, f: Func, g: LayCfg, pt: list[float], pt2: list[float]) -> int:
     # 分支概率启发式（目标 = 真分支，target2 = 假分支）：回边 0.9；进入更深循环
     # 0.85；离开循环 0.15；其余 0.6。
     n: int = g.n
@@ -242,14 +243,17 @@ def lay_branch_probs(f: Func, g: LayCfg, pt: list[float], pt2: list[float]) -> N
                     pt[u] = 0.6
                     pt2[u] = 0.4
         u += 1
+    return pgo_apply_branch_probs(m, f, g, pt, pt2)
 
 
-def lay_path_probs(f: Func, g: LayCfg) -> list[float]:
+def lay_path_probs(m: Module, f: Func, g: LayCfg) -> list[float]:
     # 从入口沿前向边 BFS 传播路径概率；前向树覆盖不到的块用前驱概率最大值补齐。
     n: int = g.n
     pt: list[float] = []
     pt2: list[float] = []
-    lay_branch_probs(f, g, pt, pt2)
+    used: int = lay_branch_probs(m, f, g, pt, pt2)
+    if used > 0:
+        m.plan.pgo_used_branches += used
     prob: list[float] = []
     u: int = 0
     while u < n:
@@ -455,9 +459,16 @@ def lay_align_hints(f: Func, g: LayCfg, freq: list[int], backedge: list[int],
         hot_body[best_block] = 1
 
 
-def lay_pref_less(av: int, ap: float, bv: int, bp: float, freq: list[int], u: int) -> bool:
+def lay_pref_less(av: int, ap: float, bv: int, bp: float, freq: list[int], u: int, pgo: int) -> bool:
     # stage0 layout.cpp pref 排序：IR 序先验（源块 u 的 IR 下一块优先）→ 频率降序
     # → 分支概率降序 → 块号升序。
+    if pgo > 0:
+        fa0: int = freq[av]
+        fb0: int = freq[bv]
+        if fa0 != fb0:
+            return fa0 > fb0
+        if ap != bp:
+            return ap > bp
     air: int = 0
     if av == u + 1:
         air = 1
@@ -475,14 +486,14 @@ def lay_pref_less(av: int, ap: float, bv: int, bp: float, freq: list[int], u: in
     return av < bv
 
 
-def lay_sort_pref(vs: list[int], ps: list[float], freq: list[int], u: int) -> None:
+def lay_sort_pref(vs: list[int], ps: list[float], freq: list[int], u: int, pgo: int) -> None:
     # 候选边排序（稳定插入排序；比较器是 stage0 std::sort 的同一全序）。
     i: int = 1
     while i < len(vs):
         v: int = vs[i]
         p: float = ps[i]
         j: int = i - 1
-        while j >= 0 and lay_pref_less(v, p, vs[j], ps[j], freq, u):
+        while j >= 0 and lay_pref_less(v, p, vs[j], ps[j], freq, u, pgo):
             vs[j + 1] = vs[j]
             ps[j + 1] = ps[j]
             j -= 1
@@ -685,11 +696,11 @@ def o2_layout_plan(m: Module, f: Func) -> None:
     lay_compute_doms(g)
     lay_compute_loop_depth(g)
     f.loop_depth = g.depth
-    prob: list[float] = lay_path_probs(f, g)
+    prob: list[float] = lay_path_probs(m, f, g)
     freq: list[int] = lay_freq(g, prob)
     pt: list[float] = []
     pt2: list[float] = []
-    lay_branch_probs(f, g, pt, pt2)
+    lay_branch_probs(m, f, g, pt, pt2)
     backedge: list[int] = zero_list(n)
     hot_body: list[int] = zero_list(n)
     lay_align_hints(f, g, freq, backedge, hot_body)
@@ -716,7 +727,7 @@ def o2_layout_plan(m: Module, f: Func) -> None:
             cand_v.append(ss[k])
             cand_p.append(p)
             k += 1
-        lay_sort_pref(cand_v, cand_p, freq, u)
+        lay_sort_pref(cand_v, cand_p, freq, u, g.pgo_used)
         pref.append(cand_v)
         u += 1
     match: list[int] = neg_list(n)

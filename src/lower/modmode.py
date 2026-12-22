@@ -6,7 +6,7 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # 模块编译链（docs/arch/171-r73-selfhost-modules.md）：被导入模块用与入口同一套 lower，
-# 差异只有四处（与 stage0 cpp-final:src/lower/lower.cpp 的 opts_.is_entry 分支同口径）：
+# 入口与导入模块的差异：
 #   1) 顶层函数名 __pa_init（返回 None，不是 __pa_main/int）；
 #   2) __name__ 全局 = 模块运行时名（不是 "__main__"）；
 #   3) lang_gaps 运行期门控只在入口发（进程级开关）；
@@ -14,17 +14,15 @@
 
 
 def mod_lang_gaps_enable(m: IrMod, f: IrFn) -> None:
-    # stage0 lower.cpp：`if (opts_.lang_gaps && opts_.is_entry) call_void(LangGapsEnable)`。
-    if m.identity.entry == 1 and lg_on() == 1:
+    # 入口模块在 lang_gaps 开启时调用 pa_lang_gaps_enable。
+    if m.identity.entry == 1 and m.facts.language_gaps == 1:
         e_call_rt_void(m, f, "pa_lang_gaps_enable", [])
 
 
 def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
-    # 模块顶层函数（f0）的出口（stage0 Lowerer::run 尾 + emit_return 的 is_entry 分支）。
+    # 模块顶层函数（f0）的出口（模块收尾与返回发射的入口分支）。
     if not fn_term(f0):
-        # 只发实际需要的返回常量（与 stage0 同 vreg 数：入口 const.int 0，
-        # 模块 const.none —— 多建一个 vreg 会让模块 .s 与 stage0 出现编号差）。
-        # 只发一个常量 vreg（if/else 两个分支都求值会多建 vreg，IR 与 stage0 差号）。
+        # 入口返回整数 0，导入模块返回 None；只分配实际需要的返回寄存器。
         retv: int = 0
         if m.identity.entry == 1:
             retv = e_const_int(m, f0, 0)
@@ -45,13 +43,7 @@ def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
         e_return(m, f0, retv)
     if f0.fn_mark_used == 1:
         # 顶层函数的入口 mark 行号为 0（IR dump 里 `; int`/`; None` 不带 @N）。
-        r1: Rec = Rec()
-        r1.op = "call.rt"
-        r1.text = vs(f0.fn_mark) + " = call.rt pa_rc_mark()"
-        r1.dst = f0.fn_mark
-        r1.typ = IR_INT
-        r1.line = 0
-        f0.blocks[0].insts.insert(0, r1)
+        insert_fn_mark(f0, 0)
 
 
 def mod_is_toplevel_label(m: IrMod, lbl: str) -> bool:

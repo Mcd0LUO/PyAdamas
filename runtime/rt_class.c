@@ -326,7 +326,7 @@ PyAdamasStr* pa_class_repr(void* cls) {
     const char* start = name;
     for (int64_t i = 0; i < n; ++i)
         if (name[i] == '.') start = name + i + 1;
-    if (start != name && pa_exc_is_registered(start))
+    if (start != name && (pa_exc_is_registered(name) || pa_exc_is_registered(start)))
         start = name;   /* 完整限定名 */
     n -= (int64_t)(start - name);
     const char* pre = "<class '";
@@ -425,7 +425,7 @@ int64_t pa_is_exc(void* obj, PyAdamasStr* type) {
         if (n < 0 || n >= (int64_t)sizeof(want)) return 0;
         memcpy(want, type->data, (size_t)n);
         want[n] = '\0';
-        return exc_is_a(base, want) ? 1 : 0;
+        return exc_is_a(pa_exc_is_registered(cn) ? cn : base, want) ? 1 : 0;
     }
     if (h->kind != PYADAMAS_RC_OBJ_EXCVALUE || h->size < (int64_t)sizeof(PyAdamasExcValue)) return 0;
     PyAdamasExcValue* v = (PyAdamasExcValue*)obj;

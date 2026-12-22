@@ -23,7 +23,7 @@
 | [testing.md](testing.md) | 当前原生验收：分级命令、报告、构建目录与并发限制；C++ 时期旧闸门见 [archive/testing-cpp.md](archive/testing-cpp.md) | `tools/checkall.sh` `bootstrap/gate.py` `tests/` |
 | [development.md](development.md) | 当前怎么构建、怎么测、怎么调试、加功能要动哪几处；旧 C++ 说明见 [archive/development-cpp.md](archive/development-cpp.md) | `CMakeLists.txt` `bootstrap/` `tests/` |
 | [compiler-structure.md](compiler-structure.md) | 自动生成的编译器结构快照（行数/调用边/重复函数体候选）；由 `tools/architecture.py` 生成 | `src/` |
-| [long-term-roadmap.md](long-term-roadmap.md) | R144/R145 之后的长期优先级、阶段依赖与验收标准 | — |
+| [long-term-roadmap.md](long-term-roadmap.md) | 纯 AOT 路线、语义审计与阶段验收 | — |
 | [dynamic-values.md](dynamic-values.md) | R144 动态值矩阵历史审计；0.953.0 规范单例盒已关闭动态域 None/False/0 混同的标注见文首与 §4 | `runtime/rt_any.c` `runtime/rt_dict.c` `runtime/rt_json.c` |
 | [dynamic-representation.md](dynamic-representation.md) | 动态值表示当前实现：8 字节规范单例盒（0.953.0），以及未迁移的 16 字节方案/容器槽边界 | `runtime/rt_any.c` `runtime/rt_json.c` `src/lower/` |
 | [compiler-style-refactor.md](compiler-style-refactor.md) | 编译器写法重构：长函数、编译时间与产物大小的前后对照 | `src/` |

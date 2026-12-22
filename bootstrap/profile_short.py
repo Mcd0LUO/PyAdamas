@@ -30,23 +30,27 @@ PREFIX = b"@pa-phase "
 MARKS = {
     "main": {"args: list[str] = sys.argv": "driver"},
     "parse_source": {"return Parser(toks).parse()": "parse"},
-    "cli_do_build": {"rt: str = cli_find_rt(asan)": "driver"},
+    "cli_do_build": {"rt = cli_find_rt(asan)": "driver"},
     "pc_compile_file": {
         "src: str = read_source(srcpath)": "read",
         "mod: Node = pc_parse_source(src, ctx)": "lex",
-        "desugar_module(mod, 0)": "desugar",
-        "lower_sync_opt_level(": "check",
+        "desugar_module(mod, 0, srcpath)": "desugar",
+        "lowered: IrMod = pc_lower_module(": "check",
         "irtxt = irf_optimize(": "opt",
         "irpath: str = outpath": "ir_output",
-        "m: Module = ir_handoff_take(": "backend_prep",
-        "txt: str = pc_generate_module(": "emit",
         'fo = open(outpath, "w")': "asm_output",
         "t3: float = time.perf_counter()": "dependencies",
     },
-    "lower_prepare_module": {
-        "cabi_scan(body, srcpath, links)": "imports",
-        "pymod_scan_imports(body, srcpath)": "interfaces",
+    "pc_emit_x86": {
+        "m: Module = ir_handoff_take(": "backend_prep",
+        "return pc_generate_module(": "emit",
+    },
+    "analyze_module": {
+        "cabi_scan_into(": "imports",
+        "pymod_scan_imports(m.imports, body, srcpath)": "interfaces",
         "prescan_classes(m, body)": "infer",
+    },
+    "lower_prepare_module": {
         "f0: IrFn = IrFn(0, m.identity.label": "lower",
     },
     "cli_mod_compile": {
@@ -63,13 +67,15 @@ MARKS = {
 # These measurements are nested in opt, not additional wall-clock phases.
 PASS_MARKS = {
     "before: int = opt_pipe_insts(m)": "profile_scan: int = time.perf_counter_ns()",
-    "r: list[int] = ir_run_pass(m, name)": "profile_start: int = time.perf_counter_ns()",
-    "after: int = opt_pipe_insts(m)": "profile_stop: int = time.perf_counter_ns()",
-    "ch: int = 0": "profile_end: int = time.perf_counter_ns()",
-    "m.stats.pipe[0] += 1": (
-        'sys.stderr.write("@pa-pass " + str(i) + " " + str(len(plan)) + " " + name + " " + '
+    "result: list[int] = manager.run(name)": "profile_start: int = time.perf_counter_ns()",
+    "changed: int = result[-1] if result else 0": (
+        "profile_stop: int = time.perf_counter_ns()\n"
+        "        profile_after: int = opt_pipe_insts(m)\n"
+        "        profile_end: int = time.perf_counter_ns()"),
+    "m.stats.passes_run += 1": (
+        'sys.stderr.write("@pa-pass " + str(m.stats.passes_run) + " " + str(len(plan)) + " " + name + " " + '
         'str(profile_stop - profile_start) + " " + str(profile_start - profile_scan + profile_end - profile_stop) + '
-        '" " + str(ch) + " " + str(before) + " " + str(after) + chr(10))'),
+        '" " + str(changed) + " " + str(before) + " " + str(profile_after) + chr(10))'),
 }
 
 
@@ -91,8 +97,8 @@ def instrument(tasks):
             body = line.strip()
             # Production skips diagnostic counting unless the pass log was
             # requested. Count in the isolated probe even without a log.
-            if current == "opt_pipe_run" and body.endswith(" if report == 1 else 0"):
-                stripped = body.removesuffix(" if report == 1 else 0")
+            if current == "opt_pipe_run" and body.endswith(" if report else 0"):
+                stripped = body.removesuffix(" if report else 0")
                 if stripped in PASS_MARKS:
                     line = line.replace(body, stripped)
                     body = stripped

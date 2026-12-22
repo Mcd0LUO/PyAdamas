@@ -70,6 +70,18 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profile.split_program(bad, 0, 99)
 
+    def test_compile_budget_and_trace_integrity(self):
+        import compare_compile as compare
+        rows = {key: {"median_us": values} for key, values in
+                [("help", [100, 100]), ("O0/a", [20, 30]), ("O0/b", [80, 74]), ("O2/a", [100, 110])]}
+        result = compare.summarize(rows, 5)
+        self.assertFalse(result["O0"]["regression"])
+        self.assertTrue(result["O2"]["regression"])
+        self.assertFalse(compare.summarize(rows, None)["O2"]["regression"])
+        with patch.object(compare, "sample", side_effect=[(1, "a", {})] * 8 + [(1, "b", {})]):
+            with self.assertRaisesRegex(ValueError, "trace changed assembly"):
+                compare.measure(["base", "new"], ["asm"], None, 3, True)
+
     def test_missing_anchors(self):
         with self.assertRaisesRegex(ValueError, "profile anchor"):
             profile.instrument([])

@@ -5,258 +5,238 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
-def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: int) -> int:
+def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: PySymbolBinding) -> int:
     # from-import 函数绑定调用：callee = 模块级绑定槽（import 语句处已初始化为
     # 模块函数的 extern 全局值），其余实参绑定/默认值补全与 pymod_call 同口径。
-    nm: str = PY_FROM_N[fr]
+    nm: str = fr.name
     gi: int = gfind(m, nm)
-    if gi < 0:
-        # B03：函数内 from-import 绑定在局部槽（-slot-2 编码交给 pymod_call）。
-        si: int = fn_slot_find(f, nm)
+    si: int = fn_slot_find(f, nm)
+    if si >= 0 or gi < 0:
         if si < 0:
             unsup("from-import " + nm + " (绑定全局缺失)")
-        return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], -si - 2)
-    return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], gi)
+        return pymod_call(m, f, env, n, fr.mod, fr.member, -si - 2)
+    return pymod_call(m, f, env, n, fr.mod, fr.member, gi)
 
 
-# ── 状态表（仅本段使用；每次 lower_module_ir 开头 pymod_reset）──────────
-# 模块表：cpp-final:src/driver/modules.cpp 的 ModuleKind::Python 条目机械副本。
-PYMOD_N: list[str] = [
-    "__future__",
-    "abc",
-    "argparse",
-    "base64",
-    "binascii",
-    "bisect",
-    "codecs",
-    "calendar",
-    "configparser",
-    "difflib",
-    "contextlib",
-    "csv",
-    "copy",
-    "dataclasses",
-    "decimal",
-    "fnmatch",
-    "enum",
-    "errno",
-    "fractions",
-    "glob",
-    "gzip",
-    "_gzipio",
-    "getpass",
-    "hashlib",
-    "heapq",
-    "hmac",
-    "linalg",
-    "logging",
-    "queue",
-    "shutil",
-    "platform",
-    "pprint",
-    "secrets",
-    "shlex",
-    "stat",
-    "statistics",
-    "struct",
-    "string",
-    "tarfile",
-    "tempfile",
-    "textwrap",
-    "traceback",
-    "typing",
-    "weakref",
-    "threading",
-    "uuid",
-    "zipfile",
-    "zlib",
-    "urllib",
-    "urllib.error",
-    "urllib.parse",
-    "urllib.request",
-    "collections.abc",
-    "io",
-    # T-COV B04：itertools 是 NativePython（原生成员见 lower_itertools.py）。
-    "itertools",
-    "functools",
-]
-PYMOD_S: list[str] = [
-    "__future__.py",
-    "abc.py",
-    "argparse.py",
-    "base64.py",
-    "binascii.py",
-    "bisect.py",
-    "codecs.py",
-    "calendar.py",
-    "configparser.py",
-    "difflib.py",
-    "contextlib.py",
-    "csv.py",
-    "copy.py",
-    "dataclasses.py",
-    "decimal.py",
-    "fnmatch.py",
-    "enum.py",
-    "errno.py",
-    "fractions.py",
-    "glob.py",
-    "gzip.py",
-    "_gzipio.py",
-    "getpass.py",
-    "hashlib.py",
-    "heapq.py",
-    "hmac.py",
-    "linalg.py",
-    "logging.py",
-    "queue.py",
-    "shutil.py",
-    "platform.py",
-    "pprint.py",
-    "secrets.py",
-    "shlex.py",
-    "stat.py",
-    "statistics.py",
-    "struct.py",
-    "string.py",
-    "tarfile.py",
-    "tempfile.py",
-    "textwrap.py",
-    "traceback.py",
-    "typing.py",
-    "weakref.py",
-    "threading.py",
-    "uuid.py",
-    "zipfile.py",
-    "zlib.py",
-    "urllib/__init__.py",
-    "urllib/error.py",
-    "urllib/parse.py",
-    "urllib/request.py",
-    "collections/abc.py",
-    "io.py",
-    "itertools.py",
-    "functools.py",
-]
-PY_ALIAS_N: list[str] = []
-PY_ALIAS_M: list[str] = []
-PY_STAR_BIND: list[str] = []
-PY_VARFN_N: list[str] = []
-PY_VARFN_K: list[str] = []
-PY_CUR_SRCPATH: list[str] = [""]
-PY_CUR_MODNAME: list[str] = [""]
-PY_ITEM_N: list[str] = []
-PY_ITEM_B: list[str] = []
-PY_LOADED: list[str] = []
-PY_ROOTS: list[str] = []
-PY_RES_M: list[str] = []
-PY_RES_N: list[str] = []
-PY_FN_KEY: list[str] = []
-PY_FN_PARAMS: list[list[str]] = []
-PY_FN_DEFS: list[list[str]] = []
-PY_FN_PNAMES: list[list[str]] = []
-PY_FN_RET: list[str] = []
-PY_CNST_KEY: list[str] = []
-PY_CNST_TY: list[str] = []
-PY_CLS_KEY: list[str] = []
-PY_FROM_N: list[str] = []
-PY_FROM_MOD: list[str] = []
-PY_FROM_MEM: list[str] = []
-PY_FROM_KIND: list[int] = []
-PY_FROM_TY: list[str] = []
+# 固定的模块路径与每次编译的可变接口分开保存。
+PY_MODULE_PATHS: dict[str, str] = {
+    "__future__": "__future__.py",
+    "abc": "abc.py",
+    "argparse": "argparse.py",
+    "base64": "base64.py",
+    "binascii": "binascii.py",
+    "bisect": "bisect.py",
+    "codecs": "codecs.py",
+    "calendar": "calendar.py",
+    "configparser": "configparser.py",
+    "difflib": "difflib.py",
+    "contextlib": "contextlib.py",
+    "csv": "csv.py",
+    "copy": "copy.py",
+    "dataclasses": "dataclasses.py",
+    "decimal": "decimal.py",
+    "fnmatch": "fnmatch.py",
+    "enum": "enum.py",
+    "errno": "errno.py",
+    "fractions": "fractions.py",
+    "glob": "glob.py",
+    "gzip": "gzip.py",
+    "_gzipio": "_gzipio.py",
+    "getpass": "getpass.py",
+    "hashlib": "hashlib.py",
+    "heapq": "heapq.py",
+    "hmac": "hmac.py",
+    "linalg": "linalg.py",
+    "logging": "logging.py",
+    "queue": "queue.py",
+    "shutil": "shutil.py",
+    "platform": "platform.py",
+    "pprint": "pprint.py",
+    "secrets": "secrets.py",
+    "shlex": "shlex.py",
+    "stat": "stat.py",
+    "statistics": "statistics.py",
+    "struct": "struct.py",
+    "string": "string.py",
+    "tarfile": "tarfile.py",
+    "tempfile": "tempfile.py",
+    "textwrap": "textwrap.py",
+    "traceback": "traceback.py",
+    "typing": "typing.py",
+    "weakref": "weakref.py",
+    "threading": "threading.py",
+    "uuid": "uuid.py",
+    "zipfile": "zipfile.py",
+    "zlib": "zlib.py",
+    "urllib": "urllib/__init__.py",
+    "urllib.error": "urllib/error.py",
+    "urllib.parse": "urllib/parse.py",
+    "urllib.request": "urllib/request.py",
+    "collections.abc": "collections/abc.py",
+    "io": "io.py",
+    "itertools": "itertools.py",
+    "functools": "functools.py",
+}
 
-# 模块注解的 from-import 局部绑定表（pymod_extract 期间有效；仅注解解析用）。
-PY_ANN_LOC_N: list[str] = []
-PY_ANN_LOC_M: list[str] = []
-PY_ANN_SRC: list[str] = []
-PY_ANN_CLS: list[str] = []
-PY_ANN_SAVE: list[int] = []
 
-def pymod_ann_reset() -> None:
-    while len(PY_ANN_LOC_N) > 0:
-        PY_ANN_LOC_N.pop()
-        PY_ANN_LOC_M.pop()
-    PY_ANN_SRC.clear()
-    PY_ANN_CLS.clear()
-    PY_ANN_SAVE.clear()
+class PyClassField:
+    def __init__(self, name: str, ty: str) -> None:
+        self.name: str = name
+        self.ty: str = ty
 
-def pymod_ann_local_add(nm: str, mod: str) -> None:
-    i: int = PY_ANN_SAVE[len(PY_ANN_SAVE) - 2]
-    while i < len(PY_ANN_LOC_N):
-        if PY_ANN_LOC_N[i] == nm:
-            PY_ANN_LOC_M[i] = mod
+
+class PyEnumEntry:
+    def __init__(self, name: str, value: int) -> None:
+        self.name: str = name
+        self.value: int = value
+
+
+class PyClassLayout:
+    # parent 是已完成登记的类编号，不通过可能歧义的短名回查。
+    def __init__(self, mod: str, name: str, node: Node, parent: int) -> None:
+        self.mod: str = mod
+        self.name: str = name
+        self.key: str = pymodcls_key(mod, name)
+        self.node: Node = node
+        self.ty: str = pymodcls_type(mod, name)
+        self.parent: int = parent
+        self.unsupported: int = 0
+        self.is_exc: int = 0
+        self.rich: int = 0
+        self.dynamic: int = 0
+        self.is_enum: int = 0
+        self.match_args: list[str] = []
+        self.members: list[PyEnumEntry] = []
+        self.field_base: int = 0
+        self.fields: list[PyClassField] = []
+        self.implicit: list[PyClassField] = []
+        self.attributes: list[PyClassField] = []
+        # 连续区间只在第二遍扫描类体时分配，下游保存的是稳定的方法行号。
+        self.method_start: int = 0
+        self.method_count: int = 0
+
+
+class PyModuleMethod:
+    def __init__(self, owner: int, name: str, key: str, kind: int, slot: int,
+                 signature: PyFunctionSignature, annotation: str) -> None:
+        self.owner: int = owner
+        self.slot_key: str = key
+        self.name: str = name
+        self.kind: int = kind  # 普通、静态、类方法、属性读写删除分别为 0..5，9 表示不支持。
+        self.slot: int = slot
+        self.signature: PyFunctionSignature = signature
+        self.annotation: str = annotation  # 推断前的原始返回注解
+
+
+class PyMethodSlots:
+    def __init__(self) -> None:
+        self.by_name: dict[str, int] = {}
+        self.by_slot: dict[int, str] = {}
+        self.next_slot: int = 0
+
+    def reserve(self, key: str, slot: int) -> None:
+        if slot in self.by_slot:
+            old: str = self.by_slot[slot]
+            if old != key:
+                unsup("method slot " + str(slot) + " conflict: " + old + " vs " + key)
             return
-        i += 1
-    PY_ANN_LOC_N.append(nm)
-    PY_ANN_LOC_M.append(mod)
+        self.by_slot[slot] = key
+        # 不同导入基类可为同一方法名保留多个位置，按名查询用首个槽。
+        if key not in self.by_name:
+            self.by_name[key] = slot
+        if slot >= self.next_slot:
+            self.next_slot = slot + 1
 
-def pymod_ann_local_ty(nm: str) -> str:
-    # 只读回退：本模块 from-import 的类名（被导入模块可能尚未加载）。只读该模块
-    # 源码确认有同名 class，不登记全局表、不递归 import（不会成环）。缓存键用
-    # 解析后的源路径，避免不同 roots 下同名模块互相污染。
-    if len(PY_ANN_SAVE) < 2:
+
+class PyImportContext:
+    # 接口共享到编译单元结束；名字绑定和注解环境按词法作用域入栈。
+    def __init__(self, srcpath: str, module: str) -> None:
+        self.options: LowerOptions = LowerOptions()
+        self.registry: ClassRegistry = ClassRegistry()
+        self.semantic: SemanticModel = SemanticModel()
+        self.source: PyModuleSource = PyModuleSource(module, srcpath)
+        self.typing_seeded: bool = False
+        self.scopes: list[PyImportScope] = [PyImportScope()]
+        self.annotations: list[PyAnnotationScope] = []
+        self.annotation_classes: set[str] = set()
+        self.loaded: set[str] = set()
+        self.roots: list[str] = []
+        self.star_names: list[str] = []
+        self.classes: list[str] = []
+        self.layouts: list[PyClassLayout] = []
+        self.methods: list[PyModuleMethod] = []
+        self.layout_index: dict[str, int] = {}
+        self.short_names: dict[str, int] = {}
+        self.slot_spaces: dict[str, PyMethodSlots] = {}
+        # 保留声明序用于星号导入，索引始终指向同名成员的首个声明。
+        self.functions: list[PyFunctionSignature] = []
+        self.fn_index: dict[str, int] = {}
+        self.callback_rows: dict[str, list[int]] = {}
+        self.callback_modules: set[str] = set()
+        self.constants: list[PyModuleConstant] = []
+        self.const_index: dict[str, int] = {}
+        self.declared_returns: dict[str, int] = {}
+
+
+PY_UNBOUND: PySymbolBinding = PySymbolBinding("", "", "", 0, "")
+PY_NO_MEMBER: PyMemberRef = PyMemberRef("", "", 0)
+
+
+def pymod_ann_local_add(imports_ctx: PyImportContext, nm: str, mod: str, member: str) -> None:
+    scope: PyAnnotationScope = imports_ctx.annotations[len(imports_ctx.annotations) - 1]
+    scope.imports[nm] = PyMemberRef(mod, member, 3)
+
+
+def pymod_ann_local_ty(imports_ctx: PyImportContext, nm: str) -> str:
+    # 保留只读回退，不因注解查询递归装载模块。
+    if not imports_ctx.annotations:
         return ""
-    i: int = PY_ANN_SAVE[len(PY_ANN_SAVE) - 2]
-    mod: str = ""
-    while i < len(PY_ANN_LOC_N):
-        if PY_ANN_LOC_N[i] == nm:
-            mod = PY_ANN_LOC_M[i]
-        i += 1
-    if mod == "" or len(PY_ANN_SRC) == 0:
+    scope: PyAnnotationScope = imports_ctx.annotations[len(imports_ctx.annotations) - 1]
+    if nm not in scope.imports:
         return ""
-    sp: str = pymod_find_source(PY_ANN_SRC[len(PY_ANN_SRC) - 1], mod)
+    ref: PyMemberRef = scope.imports[nm]
+    mod: str = ref.mod
+    nm = ref.member
+    sp: str = pymod_find_source(imports_ctx, scope.path, mod)
     if sp == "":
         return ""
     key: str = sp + ":" + nm
-    i = 0
-    while i < len(PY_ANN_CLS):
-        if PY_ANN_CLS[i] == key:
-            return nm
-        i += 1
-    src: str = read_source(sp)
-    tree: Node = parse_source(src)
+    if key in imports_ctx.annotation_classes:
+        return pymodcls_type(mod, nm)
+    tree: Node = parse_source(read_source(sp))
     if tree.kind != "SEQ" or tree.head != "Module":
         return ""
-    i = 0
-    while i < len(tree.kids):
-        st: Node = tree.kids[i]
+    for st in tree.kids:
         if st.kind == "CLASSDEF" and head_args(st.head) == nm:
-            PY_ANN_CLS.append(key)
-            return nm
-        i += 1
+            imports_ctx.annotation_classes.add(key)
+            return pymodcls_type(mod, nm)
     return ""
 
-def pymod_ann_scope_push(srcpath: str, stmts: list[Node]) -> None:
-    PY_ANN_SAVE.append(len(PY_ANN_LOC_N))
-    PY_ANN_SAVE.append(len(PY_ANN_SRC))
-    PY_ANN_SRC.append(srcpath)
+
+def pymod_ann_scope_push(imports_ctx: PyImportContext, srcpath: str, stmts: list[Node]) -> None:
+    imports_ctx.annotations.append(PyAnnotationScope(srcpath))
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
         if st.kind == "LEAF" and st.head[0:11] == "ImportFrom(":
             modf: str = st.head[11:len(st.head) - 1]
-            modf = pymod_canon_name(srcpath, modf)
-            if pymod_is_module(modf):
+            modf = pymod_canon_name(imports_ctx, srcpath, modf)
+            if pymod_is_module(imports_ctx, modf):
                 j: int = 0
                 while j < len(st.labels):
-                    pymod_ann_local_add(st.labels[j], modf)
+                    bind: str = st.imp_names[j] if j < len(st.imp_names) else st.labels[j]
+                    pymod_ann_local_add(imports_ctx, bind, modf, st.labels[j])
                     j += 1
         i += 1
 
-def pymod_ann_scope_pop() -> None:
-    s0: int = PY_ANN_SAVE.pop()
-    n0: int = PY_ANN_SAVE.pop()
-    while len(PY_ANN_LOC_N) > n0:
-        PY_ANN_LOC_N.pop()
-        PY_ANN_LOC_M.pop()
-    while len(PY_ANN_SRC) > s0:
-        PY_ANN_SRC.pop()
+def pymod_ann_scope_pop(imports_ctx: PyImportContext) -> None:
+    imports_ctx.annotations.pop()
 
 # 模块级 dict 字面量常量的键/值域（errno.errorcode = {1："EPERM", ...}）。
-# stage0 口径：dict 字面量的键/值域由逐项 join 得出（typecheck dict 字面量定型）。
+# 口径：dict 字面量的键/值域由逐项 join 得出（typecheck dict 字面量定型）。
 # 「键域含 unknown」= 待填的洞（refine_empty_globals），不能当常量导出；
 # 「**解包」来源的 dict 键域不可静态定，同样不登记。
-def pymod_dict_const_ty(n: Node) -> str:
+def pymod_dict_const_ty(imports_ctx: PyImportContext, n: Node) -> str:
     kt: str = ""
     vt: str = ""
     seen: bool = False
@@ -275,8 +255,8 @@ def pymod_dict_const_ty(n: Node) -> str:
             return ""
         vn: Node = n.groups[gi].kids[0]
         gi += 1
-        kty: str = pymod_literal_elem_ty(kn)
-        vty2: str = pymod_literal_elem_ty(vn)
+        kty: str = pymod_literal_elem_ty(imports_ctx, kn)
+        vty2: str = pymod_literal_elem_ty(imports_ctx, vn)
         if kty == "" or vty2 == "":
             return ""
         if not seen:
@@ -292,10 +272,10 @@ def pymod_dict_const_ty(n: Node) -> str:
         return ""
     return "dict[" + kt + ", " + vt + "]"
 
-def pymod_literal_elem_ty(n: Node) -> str:
+def pymod_literal_elem_ty(imports_ctx: PyImportContext, n: Node) -> str:
     # dict 字面量项的标量域：只认 int/str/float/bool/None 常量；
     # 其它表达式（非字面量）不可静态定 -> 空串（不是常量）。
-    e: str = pymod_default_enc(n)
+    e: str = pymod_default_enc(imports_ctx, n)
     if e in ("", "x"):
         return ""
     t: str = pymod_default_ty(e)
@@ -303,98 +283,57 @@ def pymod_literal_elem_ty(n: Node) -> str:
         return ""
     return t
 
-# ── functools NativePython 成员（stage0 cpp-final:src/lower/module/import_misc.cpp）──
-# functools 在 stage0 是 ModuleKind::NativePython：原生名字（reduce/wraps/
-# partial/lru_cache，builtin_sigs.cpp）优先；扩展层 stdlib/functools.py 的
+# ── functools 原生 Python 模块成员──
+# functools 是原生 Python 模块：原生名字（reduce/wraps/
+# partial/lru_cache 等）优先；扩展层 stdlib/functools.py 的
 # 名字（cache/update_wrapper/cmp_to_key/WRAPPER_*）走 pymod 模块接口。
-FT_GLOB: list[str] = [
-    "reduce|func(unknown, unknown, unknown=?) -> unknown",
-    "wraps|func(unknown) -> unknown",
-    "partial|func(*unknown) -> unknown",
-    "lru_cache|func(*unknown) -> unknown",
-]
-
-# from functools import <原生成员> 的绑定名 → 成员名。
-FT_IMP_N: list[str] = []
-FT_IMP_M: list[str] = []
+FT_GLOB: dict[str, str] = {
+    "reduce": "func(unknown, unknown, unknown=?) -> unknown",
+    "wraps": "func(unknown) -> unknown",
+    "partial": "func(*unknown) -> unknown",
+    "lru_cache": "func(*unknown) -> unknown",
+}
 
 
 def ft_native_member(member: str) -> bool:
-    i: int = 0
-    while i < len(FT_GLOB):
-        if mod_row_parts(FT_GLOB[i])[0] == member:
-            return True
-        i += 1
-    return False
+    return member in FT_GLOB
 
 
 def ft_glob_ty(member: str) -> str:
-    i: int = 0
-    while i < len(FT_GLOB):
-        p: list[str] = mod_row_parts(FT_GLOB[i])
-        if p[0] == member:
-            return p[1]
-        i += 1
-    return ""
+    return FT_GLOB.get(member, "")
 
 
-def ft_imp_add(bind: str, member: str) -> None:
-    i: int = 0
-    while i < len(FT_IMP_N):
-        if FT_IMP_N[i] == bind:
-            FT_IMP_M[i] = member
-            return
-        i += 1
-    FT_IMP_N.append(bind)
-    FT_IMP_M.append(member)
+def ft_imp_add(imports_ctx: PyImportContext, bind: str, member: str) -> None:
+    pymod_from_add(imports_ctx, bind, "functools", member, 4, ft_glob_ty(member))
 
 
-def ft_imp_find(bind: str) -> int:
-    i: int = 0
-    while i < len(FT_IMP_N):
-        if FT_IMP_N[i] == bind:
-            return i
-        i += 1
-    return -1
+def ft_imp_find(imports_ctx: PyImportContext, bind: str) -> bool:
+    return ft_imp_member(imports_ctx, bind) != ""
 
 
-def ft_imp_member(bind: str) -> str:
-    i: int = ft_imp_find(bind)
-    if i < 0:
-        return ""
-    return FT_IMP_M[i]
+def ft_imp_member(imports_ctx: PyImportContext, bind: str) -> str:
+    return pymod_intrinsic_member(imports_ctx, bind, "functools")
 
 
-def ft_reset() -> None:
-    while len(FT_IMP_N) > 0:
-        FT_IMP_N.pop()
-        FT_IMP_M.pop()
-    while len(FT_W_KIND) > 0:
-        FT_W_KIND.pop()
-        FT_W_IDX.pop()
-        FT_W_LABEL.pop()
-        FT_W_RET.pop()
-        FT_W_PT.pop()
-        FT_W_BOUND.pop()
-        FT_W_META.pop()
-        FT_W_SIG.pop()
-        FT_W_FTY.pop()
-        FT_W_LINE.pop()
-    while len(FT_NODE_N) > 0:
-        FT_NODE_N.pop()
-        FT_NODE_P.pop()
-    while len(FT_BIND_N) > 0:
-        FT_BIND_N.pop()
-        FT_BIND_FI.pop()
+class FtParameter:
+    def __init__(self, name: str, ty: str, kind: int, default: Node) -> None:
+        self.name: str = name
+        self.ty: str = ty
+        self.kind: int = kind
+        self.default: Node = default
 
 
 class FtSig:
     def __init__(self) -> None:
-        self.param_ty: list[str] = []
-        self.pnames: list[str] = []
-        self.kinds: list[int] = []
-        self.defs: list[Node] = []
+        self.params: list[FtParameter] = []
         self.ret: str = ""
+
+    def types(self) -> list[str]:
+        out: list[str] = []
+        for param in self.params:
+            out.append(param.ty)
+        return out
+
 
 
 class FtPlan:
@@ -404,70 +343,51 @@ class FtPlan:
         self.sig: FtSig = FtSig()
 
 
-# 合成包装函数的计划表（partial / lru_cache）。索引 = 计划号；函数体在
-# lower_module_ir 收尾时按计划序追加到 m.funcs（真实函数下标不受影响）。
-FT_W_KIND: list[int] = []
-FT_W_IDX: list[int] = []
-FT_W_LABEL: list[str] = []
-FT_W_RET: list[str] = []
-FT_W_PT: list[list[str]] = []
-FT_W_BOUND: list[list[int]] = []
-FT_W_META: list[int] = []
-FT_W_SIG: list[FtSig] = []
-FT_W_FTY: list[str] = []
-FT_W_LINE: list[int] = []
-
-# 表达式节点 → 计划号（partial 调用的结果签名，供外层 partial/赋值使用）。
-FT_NODE_N: list[Node] = []
-FT_NODE_P: list[int] = []
-
-# 变量名 → 包装函数签名元数据下标（m.fn_* 表）：partial 结果与 lru 装饰名。
-FT_BIND_N: list[str] = []
-FT_BIND_FI: list[int] = []
+# 包装计划由 IrMod 持有，按登记顺序在真实函数之后发射。
+class FtWrapper:
+    def __init__(self, kind: int, idx: int, label: str, meta: int, sig: FtSig,
+                 original: list[str], bound: list[int], fty: str, node: Node) -> None:
+        self.kind: int = kind
+        self.idx: int = idx
+        self.label: str = label
+        self.meta: int = meta
+        self.sig: FtSig = sig
+        self.original: list[str] = original
+        self.bound: list[int] = bound
+        self.fty: str = fty
+        self.node: Node = node
 
 
-def ft_node_plan(n: Node) -> int:
-    i: int = 0
-    while i < len(FT_NODE_N):
-        if FT_NODE_N[i] is n:
-            return FT_NODE_P[i]
-        i += 1
+def ft_node_plan(m: IrMod, n: Node) -> int:
+    i: int = len(m.wrappers) - 1
+    while i >= 0:
+        if m.wrappers[i].kind == 1 and m.wrappers[i].node is n:
+            return i
+        i -= 1
     return -1
 
 
-def ft_node_set_plan(n: Node, p: int) -> None:
-    i: int = ft_node_plan(n)
-    if i >= 0:
-        FT_NODE_P[i] = p
-        return
-    FT_NODE_N.append(n)
-    FT_NODE_P.append(p)
+def ft_bind_add(imports_ctx: PyImportContext, nm: str, fi: int) -> None:
+    scope: PyImportScope = py_scope_current(imports_ctx)
+    scope.wrappers[nm] = fi
 
 
-def ft_bind_add(nm: str, fi: int) -> None:
-    i: int = 0
-    while i < len(FT_BIND_N):
-        if FT_BIND_N[i] == nm:
-            FT_BIND_FI[i] = fi
-            return
-        i += 1
-    FT_BIND_N.append(nm)
-    FT_BIND_FI.append(fi)
-
-
-def ft_bind_fi(nm: str) -> int:
-    i: int = 0
-    while i < len(FT_BIND_N):
-        if FT_BIND_N[i] == nm:
-            return FT_BIND_FI[i]
-        i += 1
+def ft_bind_fi(imports_ctx: PyImportContext, nm: str) -> int:
+    i: int = len(imports_ctx.scopes) - 1
+    while i >= 0:
+        scope: PyImportScope = imports_ctx.scopes[i]
+        if nm in scope.wrappers:
+            return scope.wrappers[nm]
+        if nm in scope.symbols:
+            return -1
+        i -= 1
     return -1
 
 
 def ft_wrap_fidx(m: IrMod) -> int:
     # 所有合成包装函数排在真实函数之后（m.fn_scan_count = precompute 定稿的
     # 真实函数槽总数）；收尾时按计划序 append，下标稳定。
-    return m.fn_scan_count + len(FT_W_KIND)
+    return m.fn_scan_count + len(m.wrappers) + len(m.vt_wrappers)
 
 
 def ft_default_node(m: IrMod, fi: int, idx: int) -> Node:
@@ -478,12 +398,12 @@ def ft_sig_text(sig: FtSig) -> str:
     parts: list[str] = []
     kw_started: bool = False
     i: int = 0
-    while i < len(sig.param_ty):
-        if sig.kinds[i] == 1 and not kw_started:
+    while i < len(sig.params):
+        if sig.params[i].kind == 1 and not kw_started:
             parts.append("*")
             kw_started = True
-        t: str = sig.param_ty[i]
-        if sig.defs[i].kind != "":
+        t: str = sig.params[i].ty
+        if sig.params[i].default.kind != "":
             t += "=?"
         parts.append(t)
         i += 1
@@ -495,22 +415,10 @@ def ft_sig_from_fi(m: IrMod, fi: int) -> FtSig:
     meta: list[int] = fn_meta(m, fi)
     if meta[2] == 1 or meta[3] == 1:
         unsup("functools 包装需要固定签名（不支持 *args/**kwargs）")
-    sig.param_ty = m.fn_info[fi - 1].params
-    sig.pnames = fn_pnames_of(m, fi)
-    npos: int = meta[0]
-    nkw: int = meta[1]
-    i: int = 0
-    while i < npos:
-        sig.kinds.append(0)
-        i += 1
-    i = 0
-    while i < nkw:
-        sig.kinds.append(1)
-        i += 1
-    i = 0
-    while i < npos + nkw:
-        sig.defs.append(ft_default_node(m, fi, i))
-        i += 1
+    params: list[str] = m.fn_info[fi - 1].params
+    names: list[str] = fn_pnames_of(m, fi)
+    for i in range(meta[0] + meta[1]):
+        sig.params.append(FtParameter(names[i], params[i], 0 if i < meta[0] else 1, ft_default_node(m, fi, i)))
     sig.ret = m.fn_info[fi - 1].abi_return
     if sig.ret == "":
         sig.ret = "unknown"
@@ -524,10 +432,10 @@ def ft_meta_node(sig: FtSig, line: int) -> Node:
     # 自己的表，先换新 list。
     n.kw_defaults = []
     i: int = 0
-    while i < len(sig.param_ty):
+    while i < len(sig.params):
         a: ArgRec = ArgRec()
-        a.name = sig.pnames[i]
-        if sig.kinds[i] == 1:
+        a.name = sig.params[i].name
+        if sig.params[i].kind == 1:
             a.kind = "kwonly"
         else:
             a.kind = "arg"
@@ -535,10 +443,10 @@ def ft_meta_node(sig: FtSig, line: int) -> Node:
         n.args_info.append(a)
         i += 1
     i = 0
-    while i < len(sig.param_ty):
+    while i < len(sig.params):
         lab: str = ""
-        if sig.defs[i].kind != "":
-            if sig.kinds[i] == 1:
+        if sig.params[i].default.kind != "":
+            if sig.params[i].kind == 1:
                 lab = "kwd"
             else:
                 lab = "posd"
@@ -548,19 +456,19 @@ def ft_meta_node(sig: FtSig, line: int) -> Node:
     # fnval_default_node 的尾对齐规则只放有默认值的 kwonly。
     last_def: int = -1
     i = 0
-    while i < len(sig.param_ty):
-        if sig.kinds[i] == 0 and sig.defs[i].kind != "":
+    while i < len(sig.params):
+        if sig.params[i].kind == 0 and sig.params[i].default.kind != "":
             last_def = i
         i += 1
     i = 0
     while i <= last_def:
-        if sig.kinds[i] == 0:
-            n.defaults.append(sig.defs[i])
+        if sig.params[i].kind == 0:
+            n.defaults.append(sig.params[i].default)
         i += 1
     i = 0
-    while i < len(sig.param_ty):
-        if sig.kinds[i] == 1 and sig.defs[i].kind != "":
-            n.kw_defaults.append(sig.defs[i])
+    while i < len(sig.params):
+        if sig.params[i].kind == 1 and sig.params[i].default.kind != "":
+            n.kw_defaults.append(sig.params[i].default)
         i += 1
     return n
 
@@ -569,16 +477,15 @@ def ft_meta_add(m: IrMod, hidden: str, sig: FtSig, line: int, fidx: int) -> int:
     if sig.ret == "":
         sig.ret = "unknown"
     n: Node = ft_meta_node(sig, line)
-    m.fn_names.append(hidden)
+    m.semantic.declare(hidden, line, 0, False, sig.types(), sig.ret, True)
     m.fn_expected.append(fidx)
     m.fn_async.append(0)
     m.fn_gen.append(0)
     m.fn_nodes.append(n)
-    m.fn_info.append(FunctionInfo(line, False, sig.param_ty, sig.ret))
     return len(m.fn_names)
 
 # ── partial 计划与闭包合成 ───────────────────────────────────────────
-def ft_call_member(n: Node) -> str:
+def ft_call_member(imports_ctx: PyImportContext, n: Node) -> str:
     # CALL 节点是 functools.<原生成员> / from functools import 绑定名时返回
     # 成员名；否则 ""。
     if n.kind != "CALL":
@@ -588,27 +495,27 @@ def ft_call_member(n: Node) -> str:
         return ""
     h: Node = fk[0]
     if is_attribute_expr(h):
-        if len(h.kids) == 1 and pymod_node_module(h.kids[0]) == "functools":
+        if len(h.kids) == 1 and pymod_node_module(imports_ctx, h.kids[0]) == "functools":
             mem: str = h.head[11:len(h.head) - 1]
             if ft_native_member(mem):
                 return mem
     if is_name_expr(h):
-        return ft_imp_member(head_args(h.head))
+        return ft_imp_member(imports_ctx, head_args(h.head))
     return ""
 
 
 def ft_callee_sig(m: IrMod, env: Env, node: Node) -> FtSig:
-    p: int = ft_node_plan(node)
+    p: int = ft_node_plan(m, node)
     if p >= 0:
-        return FT_W_SIG[p]
+        return m.wrappers[p].sig
     if node.kind == "CALL":
-        mem: str = ft_call_member(node)
+        mem: str = ft_call_member(m.imports, node)
         if mem == "partial":
             return ft_partial_plan(m, env, node).sig
         return FtSig()
     if is_name_expr(node):
         nm: str = head_args(node.head)
-        bfi: int = ft_bind_fi(nm)
+        bfi: int = ft_bind_fi(m.imports, nm)
         if bfi > 0:
             return ft_sig_from_fi(m, bfi)
         fni: int = fn_find(m, nm)
@@ -623,16 +530,16 @@ def ft_partial_plan(m: IrMod, env: Env, n: Node) -> FtPlan:
     if not args:
         unsup("functools.partial() expects at least 1 argument")
     orig: FtSig = ft_callee_sig(m, env, args[0])
-    if len(orig.param_ty) == 0 and orig.ret == "":
+    if len(orig.params) == 0 and orig.ret == "":
         unsup("functools.partial() requires a function with a known signature")
-    plan.orig_ty = orig.param_ty
+    plan.orig_ty = orig.types()
     npos: int = 0
     i: int = 0
-    while i < len(orig.kinds):
-        if orig.kinds[i] == 0:
+    while i < len(orig.params):
+        if orig.params[i].kind == 0:
             npos += 1
         i += 1
-    nb: int = len(orig.param_ty)
+    nb: int = len(orig.params)
     bound: list[int] = []
     i = 0
     while i < nb:
@@ -659,7 +566,7 @@ def ft_partial_plan(m: IrMod, env: Env, n: Node) -> FtPlan:
         ki: int = -1
         j: int = 0
         while j < nb:
-            if orig.pnames[j] == kn:
+            if orig.params[j].name == kn:
                 ki = j
                 break
             j += 1
@@ -673,13 +580,7 @@ def ft_partial_plan(m: IrMod, env: Env, n: Node) -> FtPlan:
     i = 0
     while i < nb:
         if bound[i] == 0:
-            plan.sig.param_ty.append(orig.param_ty[i])
-            plan.sig.pnames.append(orig.pnames[i])
-            plan.sig.kinds.append(orig.kinds[i])
-            if i < len(orig.defs):
-                plan.sig.defs.append(orig.defs[i])
-            else:
-                plan.sig.defs.append(empty_node())
+            plan.sig.params.append(orig.params[i])
         i += 1
     plan.sig.ret = orig.ret
     return plan
@@ -694,8 +595,8 @@ def ft_partial_ret(m: IrMod, env: Env, n: Node) -> str:
 
 
 def ft_make_cell(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # stage0 make_cell_value：retain_elem(v) → MakeList；返回新 cell（进临时栈）。
-    ok: int = own_kind_of(ty)
+    # cell 值构造：retain_elem(v) → MakeList；返回新 cell（进临时栈）。
+    ok: int = own_kind_of(m.imports, ty)
     if ok == 1:
         rc_inc(m, f, v)
     elif ok == 2:
@@ -710,7 +611,7 @@ def ft_partial_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
         unsup("functools.partial() expects at least 1 argument")
-    # 求值序：f，然后位置绑定实参，最后关键字绑定实参（stage0 同序）。
+    # 求值序：f，然后位置绑定实参，最后关键字绑定实参（同序）。
     fv: int = gen_expr(m, f, env, args[0])
     plan: FtPlan = ft_partial_plan(m, env, n)
     nb: int = len(plan.bound)
@@ -737,26 +638,17 @@ def ft_partial_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         j += 1
     if not bvals:
         return fv
-    p: int = len(FT_W_KIND)
+    p: int = len(m.wrappers)
     fidx: int = ft_wrap_fidx(m)
     sig: FtSig = plan.sig
     hidden: str = "__pa_partial_" + str(p)
     meta: int = ft_meta_add(m, hidden, sig, n.line, fidx)
-    FT_W_KIND.append(1)
-    FT_W_IDX.append(fidx)
-    FT_W_LABEL.append(hidden)
-    FT_W_RET.append(sig.ret)
-    FT_W_PT.append(plan.orig_ty)
-    FT_W_BOUND.append(plan.bound)
-    FT_W_META.append(meta)
-    FT_W_SIG.append(sig)
     fty: str = expr_type(m, env, args[0])
     if not fty.startswith("func("):
         unsup("functools.partial() requires a function with a known signature")
-    FT_W_FTY.append(fty)
-    FT_W_LINE.append(n.line)
+    m.wrappers.append(FtWrapper(1, fidx, hidden, meta, sig, plan.orig_ty, plan.bound, fty, n))
     fnty: str = ft_sig_text(sig)
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(fidx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", fidx))
     ncap: int = e_const_int(m, f, 1 + len(bvals))
     cl: int = e_call_rt(m, f, "pa_closure_new", fnty, [code, ncap])
     rc_temp_push_borrowed(m, f, cl)
@@ -770,23 +662,22 @@ def ft_partial_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_inc(m, f, cell)
         e_field_set(m, f, cl, 16 + 8 * (i + 1), cell)
         i += 1
-    ft_node_set_plan(n, p)
     return cl
 
 
 def ft_assign_hook(m: IrMod, n: Node, valnode: Node) -> None:
     # p = partial(f, ...) / p = <已绑定 partial 值>：登记变量名 → 包装签名
     # 元数据，供后续调用点的关键字/默认值绑定使用（静态类型文本不带形参名）。
-    p: int = ft_node_plan(valnode)
+    p: int = ft_node_plan(m, valnode)
     if p < 0 and is_name_expr(valnode):
-        bfi: int = ft_bind_fi(head_args(valnode.head))
+        bfi: int = ft_bind_fi(m.imports, head_args(valnode.head))
         if bfi > 0:
             i: int = 0
             while i < len(n.groups):
                 if n.groups[i].label == "target:":
                     tg: Node = n.groups[i].kids[0]
                     if is_name_expr(tg):
-                        ft_bind_add(head_args(tg.head), bfi)
+                        ft_bind_add(m.imports, head_args(tg.head), bfi)
                 i += 1
             return
     if p < 0:
@@ -796,7 +687,7 @@ def ft_assign_hook(m: IrMod, n: Node, valnode: Node) -> None:
         if n.groups[i].label == "target:":
             tg: Node = n.groups[i].kids[0]
             if is_name_expr(tg):
-                ft_bind_add(head_args(tg.head), FT_W_META[p])
+                ft_bind_add(m.imports, head_args(tg.head), m.wrappers[p].meta)
         i += 1
 
 
@@ -809,28 +700,28 @@ def ft_dec_head(d: Node) -> Node:
     return d
 
 
-def ft_dec_member(d: Node) -> str:
+def ft_dec_member(imports_ctx: PyImportContext, d: Node) -> str:
     h: Node = ft_dec_head(d)
     if is_attribute_expr(h):
-        if len(h.kids) == 1 and pymod_node_module(h.kids[0]) == "functools":
+        if len(h.kids) == 1 and pymod_node_module(imports_ctx, h.kids[0]) == "functools":
             return h.head[11:len(h.head) - 1]
         return ""
     if is_name_expr(h):
         nm: str = head_args(h.head)
-        r: int = pymod_from_row(nm)
-        if r >= 0 and PY_FROM_MOD[r] == "functools":
-            return PY_FROM_MEM[r]
+        r: PySymbolBinding = pymod_from_row(imports_ctx, nm)
+        if r.kind > 0 and r.mod == "functools":
+            return r.member
     return ""
 
 
-def ft_decorators_ok(n: Node) -> int:
+def ft_decorators_ok(imports_ctx: PyImportContext, n: Node) -> int:
     seen: int = 0
     i: int = 0
     while i < len(n.groups):
         if n.groups[i].label[0:10] == "decorator:":
             j: int = 0
             while j < len(n.groups[i].kids):
-                mem: str = ft_dec_member(n.groups[i].kids[j])
+                mem: str = ft_dec_member(imports_ctx, n.groups[i].kids[j])
                 if mem not in ("wraps", "lru_cache"):
                     return 0
                 seen = 1
@@ -839,13 +730,13 @@ def ft_decorators_ok(n: Node) -> int:
     return seen
 
 
-def ft_has_lru_decorator(n: Node) -> int:
+def ft_has_lru_decorator(imports_ctx: PyImportContext, n: Node) -> int:
     i: int = 0
     while i < len(n.groups):
         if n.groups[i].label[0:10] == "decorator:":
             j: int = 0
             while j < len(n.groups[i].kids):
-                if ft_dec_member(n.groups[i].kids[j]) == "lru_cache":
+                if ft_dec_member(imports_ctx, n.groups[i].kids[j]) == "lru_cache":
                     return 1
                 j += 1
         i += 1
@@ -855,7 +746,7 @@ def ft_has_lru_decorator(n: Node) -> int:
 def ft_lru_gen(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
                fty: str, fv: int) -> int:
     # @lru_cache：按形参逐级 dict 缓存；maxsize/typed 只求值不参与淘汰
-    # （stage0 build_lru_wrapper 同口径：缓存无上限）。
+    # （lru 包装同口径：缓存无上限）。
     if m.fn_async[fi - 1] == 1 or m.fn_gen[fi - 1] == 1:
         unsup("@lru_cache 不支持生成器/协程")
     meta: list[int] = fn_meta(m, fi)
@@ -875,28 +766,19 @@ def ft_lru_gen(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
             unsup("@lru_cache parameter has unsupported key type '" + t + "'")
         i += 1
     sig: FtSig = ft_sig_from_fi(m, fi)
-    p: int = len(FT_W_KIND)
+    p: int = len(m.wrappers)
     fidx: int = ft_wrap_fidx(m)
     hidden: str = "__pa_lru_" + nm + "_" + str(p)
     meta_fi: int = ft_meta_add(m, hidden, sig, n.line, fidx)
-    FT_W_KIND.append(2)
-    FT_W_IDX.append(fidx)
-    FT_W_LABEL.append(hidden)
-    FT_W_RET.append(sig.ret)
-    FT_W_PT.append(pt)
-    FT_W_BOUND.append([])
-    FT_W_META.append(meta_fi)
-    FT_W_SIG.append(sig)
-    FT_W_FTY.append(fty)
-    FT_W_LINE.append(n.line)
+    m.wrappers.append(FtWrapper(2, fidx, hidden, meta_fi, sig, pt, [], fty, n))
     root_ty: str = "dict[" + pt[0] + ", unknown]"
     root: int = e_call_rt(m, f, "pa_dict_new", root_ty,
-                          [e_const_int(m, f, hash_key_kind_of(pt[0])),
-                           e_const_int(m, f, own_kind_of(pt[0])),
+                          [e_const_int(m, f, hash_key_kind_of(m, pt[0])),
+                           e_const_int(m, f, own_kind_of(m.imports, pt[0])),
                            e_const_int(m, f, 2),
                            e_const_int(m, f, -1), e_const_int(m, f, -1)])
     rc_temp_push_borrowed(m, f, root)
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(fidx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", fidx))
     ncap: int = e_const_int(m, f, 2)
     cl: int = e_call_rt(m, f, "pa_closure_new", fty, [code, ncap])
     rc_temp_push_borrowed(m, f, cl)
@@ -906,7 +788,7 @@ def ft_lru_gen(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
     ccell: int = ft_make_cell(m, f, root, root_ty)
     rc_inc(m, f, ccell)
     e_field_set(m, f, cl, 24, ccell)
-    ft_bind_add(nm, meta_fi)
+    ft_bind_add(m.imports, nm, meta_fi)
     return cl
 
 
@@ -930,7 +812,7 @@ def ft_apply_decorators(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
     i = len(decs) - 1
     while i >= 0:
         d: Node = decs[i]
-        mem: str = ft_dec_member(d)
+        mem: str = ft_dec_member(m.imports, d)
         if mem == "wraps":
             i -= 1
             continue
@@ -969,32 +851,32 @@ def ft_int_in_list(x: int, xs: list[int]) -> int:
 
 
 def ft_emit_partial(m: IrMod, p: int) -> None:
-    sig: FtSig = FT_W_SIG[p]
-    orig_pt: list[str] = FT_W_PT[p]
-    bound: list[int] = FT_W_BOUND[p]
-    fty: str = FT_W_FTY[p]
-    rty: str = FT_W_RET[p]
-    f: IrFn = IrFn(FT_W_IDX[p], FT_W_LABEL[p], rty)
-    f.pnames = sig.pnames
+    sig: FtSig = m.wrappers[p].sig
+    orig_pt: list[str] = m.wrappers[p].original
+    bound: list[int] = m.wrappers[p].bound
+    fty: str = m.wrappers[p].fty
+    rty: str = m.wrappers[p].sig.ret
+    f: IrFn = IrFn(m.wrappers[p].idx, m.wrappers[p].label, rty)
     i: int = 0
-    while i < len(sig.param_ty):
-        s: int = fn_slot_new(f, sig.param_ty[i])
-        f.slot_names[s] = sig.pnames[i]
+    while i < len(sig.params):
+        s: int = fn_slot_new(f, sig.params[i].ty)
+        f.pnames.append(sig.params[i].name)
+        f.slot_names[s] = sig.params[i].name
         f.params.append(s)
-        f.param_ty.append(sig.param_ty[i])
+        f.param_ty.append(sig.params[i].ty)
         i += 1
     f.param_slots = f.params
     es: int = fn_slot_new(f, "unknown")
     f.slot_names[es] = "__env"
     f.env_slot = es
-    f.borrow_slots.append(es)
+    f.ownership.borrow(es)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
-    m.cur_line = FT_W_LINE[p]
-    # 堆形参入口 retain、出口 release（stage0 inc_params/release_slots 同口径）。
+    m.cur_line = m.wrappers[p].node.line
+    # 堆形参入口 retain、出口 release（参数 retain 与槽释放同口径）。
     i = 0
     while i < len(f.params):
-        if is_heap(f.param_ty[i]):
+        if is_heap(m.imports, f.param_ty[i]):
             lv: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
             rc_inc(m, f, lv)
         i += 1
@@ -1023,12 +905,12 @@ def ft_emit_partial(m: IrMod, p: int) -> None:
             call_args.append(e_load_slot(m, f, slot_of[i], orig_pt[i]))
         i += 1
     res: int = e_call_ind(m, f, callee, rty, call_args)
-    if is_heap(rty):
+    if is_heap(m.imports, rty):
         # 返回值持有的是调用结果那一份引用；直接交给调用方。
         pass
     i = 0
     while i < len(f.params):
-        if is_heap(f.param_ty[i]):
+        if is_heap(m.imports, f.param_ty[i]):
             lv2: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
             rc_dec(m, f, lv2)
             e_store_slot(m, f, f.params[i], e_const_int(m, f, 0))
@@ -1038,7 +920,7 @@ def ft_emit_partial(m: IrMod, p: int) -> None:
 
 
 def ft_retain_key(m: IrMod, f: IrFn, key: int, kt: str) -> None:
-    ok: int = own_kind_of(kt)
+    ok: int = own_kind_of(m.imports, kt)
     if ok == 1:
         rc_inc(m, f, key)
     elif ok == 2:
@@ -1046,17 +928,17 @@ def ft_retain_key(m: IrMod, f: IrFn, key: int, kt: str) -> None:
 
 
 def ft_emit_lru(m: IrMod, p: int) -> None:
-    sig: FtSig = FT_W_SIG[p]
-    pt: list[str] = FT_W_PT[p]
-    rty: str = FT_W_RET[p]
-    fty: str = FT_W_FTY[p]
-    f: IrFn = IrFn(FT_W_IDX[p], FT_W_LABEL[p], rty)
-    f.pnames = sig.pnames
+    sig: FtSig = m.wrappers[p].sig
+    pt: list[str] = m.wrappers[p].original
+    rty: str = m.wrappers[p].sig.ret
+    fty: str = m.wrappers[p].fty
+    f: IrFn = IrFn(m.wrappers[p].idx, m.wrappers[p].label, rty)
     pslots: list[int] = []
     i: int = 0
     while i < len(pt):
         s: int = fn_slot_new(f, pt[i])
-        f.slot_names[s] = sig.pnames[i]
+        f.pnames.append(sig.params[i].name)
+        f.slot_names[s] = sig.params[i].name
         f.params.append(s)
         f.param_ty.append(pt[i])
         pslots.append(s)
@@ -1065,14 +947,14 @@ def ft_emit_lru(m: IrMod, p: int) -> None:
     es: int = fn_slot_new(f, "unknown")
     f.slot_names[es] = "__env"
     f.env_slot = es
-    f.borrow_slots.append(es)
+    f.ownership.borrow(es)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
-    m.cur_line = FT_W_LINE[p]
+    m.cur_line = m.wrappers[p].node.line
     mark: int = e_call_rt(m, f, "pa_rc_mark", IR_INT, [])
     i = 0
     while i < len(f.params):
-        if is_heap(f.param_ty[i]):
+        if is_heap(m.imports, f.param_ty[i]):
             lv: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
             rc_inc(m, f, lv)
         i += 1
@@ -1098,8 +980,8 @@ def ft_emit_lru(m: IrMod, p: int) -> None:
             cs: int = fn_slot_new(f, next_ty)
             fn_switch(f, miss)
             nd: int = e_call_rt(m, f, "pa_dict_new", next_ty,
-                                [e_const_int(m, f, hash_key_kind_of(next_kt)),
-                                 e_const_int(m, f, own_kind_of(next_kt)),
+                                [e_const_int(m, f, hash_key_kind_of(m, next_kt)),
+                                 e_const_int(m, f, own_kind_of(m.imports, next_kt)),
                                  e_const_int(m, f, 2),
                                  e_const_int(m, f, -1), e_const_int(m, f, -1)])
             rc_temp_push_borrowed(m, f, nd)
@@ -1122,10 +1004,10 @@ def ft_emit_lru(m: IrMod, p: int) -> None:
                 call_args.append(e_load_slot(m, f, pslots[j], pt[j]))
                 j += 1
             rv: int = e_call_ind(m, f, callee, rty, call_args)
-            if is_heap(rty):
+            if is_heap(m.imports, rty):
                 rc_temp_push_borrowed(m, f, rv)
             ft_retain_key(m, f, key, kt)
-            if is_heap(rty):
+            if is_heap(m.imports, rty):
                 rc_inc(m, f, rv)
             e_call_rt_void(m, f, "pa_dict_set", [cur, key, rv])
             e_store_slot(m, f, retslot, rv)
@@ -1137,12 +1019,12 @@ def ft_emit_lru(m: IrMod, p: int) -> None:
             fn_switch(f, join)
         i += 1
     outv: int = e_load_slot(m, f, retslot, rty)
-    if is_heap(rty):
+    if is_heap(m.imports, rty):
         rc_inc(m, f, outv)
     rc_cleanup(m, f, mark)
     i = 0
     while i < len(f.params):
-        if is_heap(f.param_ty[i]):
+        if is_heap(m.imports, f.param_ty[i]):
             lv2: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
             rc_dec(m, f, lv2)
             e_store_slot(m, f, f.params[i], e_const_int(m, f, 0))
@@ -1152,24 +1034,29 @@ def ft_emit_lru(m: IrMod, p: int) -> None:
 
 
 def ft_emit_wrappers(m: IrMod) -> None:
-    # 收尾：真实函数全部编译完后，按计划序追加合成包装函数。
-    if len(FT_W_KIND) == 0:
+    # partial、lru_cache、绑定方法和线程包装器共享同一函数编号空间。
+    if not m.wrappers and not m.vt_wrappers:
         return
     if len(m.funcs) != m.fn_scan_count:
         unsup("synthesized wrapper base mismatch")
     p: int = 0
-    while p < len(FT_W_KIND):
-        if FT_W_IDX[p] != len(m.funcs):
+    v: int = 0
+    while p < len(m.wrappers) or v < len(m.vt_wrappers):
+        if v < len(m.vt_wrappers) and m.vt_wrappers[v].idx == len(m.funcs):
+            m.funcs.append(m.vt_wrappers[v])
+            v += 1
+            continue
+        if p >= len(m.wrappers) or m.wrappers[p].idx != len(m.funcs):
             unsup("synthesized wrapper index mismatch")
-        if FT_W_KIND[p] == 1:
+        if m.wrappers[p].kind == 1:
             ft_emit_partial(m, p)
-        elif FT_W_KIND[p] == 2:
+        elif m.wrappers[p].kind == 2:
             ft_emit_lru(m, p)
         else:
             unsup("synthesized wrapper kind")
         p += 1
 
-# ── reduce（stage0 TypeChecker::functools_call + Lowerer::lower_functools）──
+# ── reduce（functools 调用 + functools 降级）──
 def ft_cb_params(ft: str) -> list[str]:
     # 回调签名形参表（不含返回）；非函数值返回空表。
     ps: list[str] = ty_func_parts(ft)
@@ -1180,7 +1067,7 @@ def ft_cb_params(ft: str) -> list[str]:
 
 def ft_cb_fp(ft: str) -> int:
     # 两个形参都必须恰好是 float：回调入口才是 xmm0/xmm1，double 版跳板
-    # 才对得上（stage0 同判据；混合 ABI 两套跳板都不对）。
+    # 才对得上（同判据；混合 ABI 两套跳板都不对）。
     ps: list[str] = ft_cb_params(ft)
     if len(ps) < 2:
         return 0

@@ -24,7 +24,7 @@ def infer_validate(m: IrMod) -> None:
             # T-COV cov-unk：推断出的 unknown / func(...) 允许进入 lower；
             # 其余不可支持类型仍 fail-closed。
 
-            if sup_ty_final(pt[k]) == 0:
+            if sup_ty_final(m.imports, pt[k]) == 0:
                 unsup("non-int parameter type " + pt[k])
             k += 1
         if m.fn_info[fi].abi_return == "":
@@ -32,10 +32,10 @@ def infer_validate(m: IrMod) -> None:
         # T-COV B08：生成器函数 fn_rets 是 generator[元素类型]（与协程同占
         # 双函数槽，fn_async 也置 1；先按 fn_gen 分流校验）。
         if fi < len(m.fn_gen) and m.fn_gen[fi] == 1:
-            gie: str = gen_decl_elem_ty(m.fn_info[fi].abi_return)
+            gie: str = gen_decl_elem_ty(m.imports, m.fn_info[fi].abi_return)
             if gie == "":
                 gen_unsup("generator element type")
-            if sup_ty_final(gie) == 0:
+            if sup_ty_final(m.imports, gie) == 0:
                 gen_unsup("generator element type " + gie)
             fi += 1
             continue
@@ -47,23 +47,23 @@ def infer_validate(m: IrMod) -> None:
                 agie: str = asyncgen_inner(m.fn_info[fi].abi_return)
                 if agie == "":
                     async_unsup()
-                if agie != "unknown" and sup_ty_final(agie) == 0:
+                if agie != "unknown" and sup_ty_final(m.imports, agie) == 0:
                     async_unsup()
                 fi += 1
                 continue
             inner: str = coroutine_inner(m.fn_info[fi].abi_return)
             if inner == "":
                 async_unsup()
-            if sup_ty_final(inner) == 0:
+            if sup_ty_final(m.imports, inner) == 0:
                 async_unsup()
             fi += 1
             continue
-        if sup_ty_final(m.fn_info[fi].abi_return) == 0:
+        if sup_ty_final(m.imports, m.fn_info[fi].abi_return) == 0:
             unsup("non-int return type " + m.fn_info[fi].abi_return)
         fi += 1
     ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
+    while ci < len(m.imports.registry.items):
+        cl: Cls = m.imports.registry.items[ci]
         mj: int = 0
         while mj < len(cl.methods):
             mn: str = cl.methods[mj]
@@ -74,17 +74,17 @@ def infer_validate(m: IrMod) -> None:
                 if k2 > 0:
                     if pt2[k2] == "":
                         unsup("cannot infer parameter type of " + cl.name + "." + mn + "." + pn2[k2])
-                    if sup_ty_final(pt2[k2]) == 0:
+                    if sup_ty_final(m.imports, pt2[k2]) == 0:
                         unsup("annotation class member type " + pt2[k2] + " (param " + cl.name + "." + mn + "." + pn2[k2] + ")")
                 k2 += 1
             if cl.method_rets[mj] == "":
                 unsup("cannot infer return type of " + cl.name + "." + mn)
             # 生成器方法返回 generator[Y]（双函数槽；与模块级生成器同口径）。
             if cl.method_flags[mj].is_generator:
-                gie_m: str = gen_decl_elem_ty(cl.method_rets[mj])
+                gie_m: str = gen_decl_elem_ty(m.imports, cl.method_rets[mj])
                 if gie_m == "":
                     gen_unsup("generator element type")
-                if sup_ty_final(gie_m) == 0:
+                if sup_ty_final(m.imports, gie_m) == 0:
                     gen_unsup("generator element type " + gie_m)
                 mj += 1
                 continue
@@ -96,23 +96,22 @@ def infer_validate(m: IrMod) -> None:
                     async_unsup()
                 mj += 1
                 continue
-            if sup_ty_final(cl.method_rets[mj]) == 0:
+            if sup_ty_final(m.imports, cl.method_rets[mj]) == 0:
                 unsup("method return type " + cl.method_rets[mj] + " (" + cl.name + "." + mn + ")")
             mj += 1
         ci += 1
 # ── T-COV B01：局部空容器/裸容器注解的类型洞填充 ────────────────
-# stage0 typecheck 对「x = [] / x: list = [] / d = {} / d: dict = {}」和裸容器
+# typecheck 对「x = [] / x: list = [] / d = {} / d: dict = {}」和裸容器
 # 形参记元素洞，按同作用域使用点（append/insert/extend 实参、下标写、调用点
 # 期望类型、返回注解期望类型、字面量元素）单类型收敛回填。lower 是注解驱动
 # 的：此前裸注解停在 list[unknown]（append 直接 fail-closed）、无注解空表默认
 # list[int]（元素类型不符时 append/传参 fail-closed）。本段在 lower 之前预计算
-LH_FILLS: list[str] = []
-LH_APPLIED: list[int] = []
+# 推断结果由模块独享，键为声明位置与名字，值为驻留类型 ID。
 
 
 def store_field_unknown(m: IrMod, f: IrFn, obj: int, off: int, v: int,
                         vty: str) -> None:
-    # B01：stage0 cpp-final:src/lower/impl_slots.cpp store_field 的 unknown 域分支：
+    # store_field 的 unknown 域分支：
     # move_fresh(v, unknown) → retain_for_store（堆源 rc_inc / unknown 源
     # rc_inc_unknown / 标量不 retain）→ 读旧值 → 写 → rc_dec_unknown 旧值。
     # 由 lower_ir.store_field 在字段类型 unknown 时调用（析构/GC 按
@@ -126,28 +125,11 @@ def store_field_unknown(m: IrMod, f: IrFn, obj: int, off: int, v: int,
         # 字段写前可能已把 float 装成 unknown，不能再按原标量跳过 retain。
         if ty_union_domain(fn_vty(f, v)) == 1 or vty == "":
             rc_inc_unknown(m, f, v)
-        elif is_heap(vty) == True:
+        elif is_heap(m.imports, vty) == True:
             rc_inc(m, f, v)
     oldu: int = e_field_get(m, f, obj, off, "unknown")
     e_field_set(m, f, obj, off, v)
     rc_dec_unknown(m, f, oldu)
-
-
-def lh_reset() -> None:
-    LH_FILLS.clear()
-    LH_APPLIED.clear()
-
-
-def lh_set(line: int, name: str, ty: str) -> None:
-    LH_FILLS.append(str(line) + "|" + name + "|" + ty)
-
-
-def lh_get(line: int, name: str) -> str:
-    prefix: str = str(line) + "|" + name + "|"
-    for entry in LH_FILLS:
-        if entry.startswith(prefix):
-            return entry[len(prefix):]
-    return ""
 
 
 def lh_shell_ok(cur: str, fill: str) -> bool:
@@ -194,7 +176,7 @@ def lh_cand_add(cands: list[list[str]], line: int, name: str, kind: str) -> None
 
 def lh_ann_explicit_unknown(n: Node) -> int:
     # P0：显式 list[object]/list[Any]/list[unknown] 的空字面量元素 unknown 是
-    # stage0 typecheck 的已定型类型（不是待填洞）。只看语法形态，避免候选收集阶段
+    # typecheck 的已定型类型（不是待填洞）。只看语法形态，避免候选收集阶段
     # 提前解码注解（dict[...] 的 Tuple 子节点会让 ann_ty fail-closed）。
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
         a: Node = n.kids[1]
@@ -217,7 +199,7 @@ def lh_collect_cands(stmts: list[Node], cands: list[list[str]]) -> None:
                 lk: str = lh_lit_kind(vg[0])
                 if lk != "":
                     # 模块链：**显式**容器注解（list[unknown]/dict[unknown, unknown]）
-                    # 是 stage0 的 t_unknown() 全局单例（fill_hole 显式跳过），不能按使用点
+                    # 是t_unknown() 全局单例（fill_hole 显式跳过），不能按使用点
                     # 证据回填；只有裸 `list`/`dict` 注解（fresh_hole）或无注解的空字面量
                     # 才是可回填的洞。此前把 struct.py 的 `vals: list[unknown] = []` 按
                     # append 证据细化成 list[bytes]，bool 追加按 bytes 元素 retain（对裸 1
@@ -263,20 +245,20 @@ def lh_ev_dict(ktys: list[list[str]], vtys: list[list[str]], bad: list[int],
     vtys[ci].append(vt)
 
 
-def lh_expect_add(cands: list[list[str]], etys: list[list[str]],
+def lh_expect_add(imports_ctx: PyImportContext, cands: list[list[str]], etys: list[list[str]],
                   ktys: list[list[str]], vtys: list[list[str]],
                   bad: list[int], ci: int, pty: str) -> None:
     if pty in ("", "unknown"):
         return
     if cands[ci][1] == "list":
         if pty.startswith("list["):
-            e: str = container_elem_ty(pty)
+            e: str = container_elem_ty(imports_ctx, pty)
             if e not in ("", "unknown"):
                 etys[ci].append(e)
         return
     if ty_is_dict_ty(pty):
-        kt: str = dict_key_ty(pty)
-        vt: str = dict_val_ty(pty)
+        kt: str = imports_ctx.semantic.types.dict_key(pty)
+        vt: str = imports_ctx.semantic.types.dict_value(pty)
         if kt != "" and vt != "" and kt != "unknown" and vt != "unknown":
             ktys[ci].append(kt)
             vtys[ci].append(vt)
@@ -297,16 +279,16 @@ def lh_call_expect(m: IrMod, env: Env, n: Node, f0: Node, args: list[Node],
                 if is_name_expr(an0):
                     ci0: int = lh_cand_find(cands, head_args(an0.head))
                     if ci0 >= 0:
-                        lh_expect_add(cands, etys, ktys, vtys, bad, ci0, pt0[k0])
+                        lh_expect_add(m.imports, cands, etys, ktys, vtys, bad, ci0, pt0[k0])
                 k0 += 1
         return
     if is_attribute_expr(f0) and len(f0.kids) == 1:
         bt: str = inf_ty_safe(m, env, f0.kids[0])
-        ci1: int = cls_find(bt)
+        ci1: int = cls_find(m.imports, bt)
         if ci1 < 0:
             return
         mn: str = f0.head[11:len(f0.head) - 1]
-        cl: Cls = CLASSES[ci1]
+        cl: Cls = m.imports.registry.items[ci1]
         mj: int = 0
         while mj < len(cl.methods):
             if cl.methods[mj] == mn:
@@ -317,7 +299,7 @@ def lh_call_expect(m: IrMod, env: Env, n: Node, f0: Node, args: list[Node],
                     if is_name_expr(an1):
                         ci2: int = lh_cand_find(cands, head_args(an1.head))
                         if ci2 >= 0:
-                            lh_expect_add(cands, etys, ktys, vtys, bad, ci2, pt1[k1])
+                            lh_expect_add(m.imports, cands, etys, ktys, vtys, bad, ci2, pt1[k1])
                     k1 += 1
                 return
             mj += 1
@@ -378,7 +360,7 @@ def lh_scan_node(m: IrMod, env: Env, n: Node, cands: list[list[str]],
                                 else:
                                     at: str = inf_ty_safe(m, env, args[0])
                                     if at.startswith("list["):
-                                        lh_ev_list(etys, bad, ci, container_elem_ty(at))
+                                        lh_ev_list(etys, bad, ci, container_elem_ty(m.imports, at))
                                     else:
                                         bad[ci] = 1
                             elif (attr == "pop" or attr == "remove" or attr == "sort" or
@@ -419,24 +401,24 @@ def lh_scan_node(m: IrMod, env: Env, n: Node, cands: list[list[str]],
                 lh_lit_ev(m, env, vg2[0], cands, etys, ktys, vtys, bad, ci4)
                 an: list[Node] = maybe_grp(n, "annotation:")
                 if len(an) == 1 and is_name_expr(vg2[0]):
-                    aty: str = inf_ann_safe(an[0])
+                    aty: str = inf_ann_safe(m.imports, an[0])
                     if aty != "":
                         ci5: int = lh_cand_find(cands, head_args(vg2[0].head))
                         if ci5 >= 0:
-                            lh_expect_add(cands, etys, ktys, vtys, bad, ci5, aty)
+                            lh_expect_add(m.imports, cands, etys, ktys, vtys, bad, ci5, aty)
         if len(tg2) == 1 and len(vg2) == 1 and is_name_expr(vg2[0]):
             ci6: int = lh_cand_find(cands, head_args(vg2[0].head))
             if ci6 >= 0:
                 an2: list[Node] = maybe_grp(n, "annotation:")
                 if len(an2) == 1:
-                    aty2: str = inf_ann_safe(an2[0])
+                    aty2: str = inf_ann_safe(m.imports, an2[0])
                     if aty2 != "":
-                        lh_expect_add(cands, etys, ktys, vtys, bad, ci6, aty2)
+                        lh_expect_add(m.imports, cands, etys, ktys, vtys, bad, ci6, aty2)
     if n.kind == "BIN" and n.head == "Return":
         if len(n.kids) == 1 and ret_ty != "" and is_name_expr(n.kids[0]):
             ci7: int = lh_cand_find(cands, head_args(n.kids[0].head))
             if ci7 >= 0:
-                lh_expect_add(cands, etys, ktys, vtys, bad, ci7, ret_ty)
+                lh_expect_add(m.imports, cands, etys, ktys, vtys, bad, ci7, ret_ty)
     i: int = 0
     while i < len(n.kids):
         lh_scan_node(m, env, n.kids[i], cands, etys, ktys, vtys, bad, ret_ty)
@@ -451,7 +433,7 @@ def lh_scan_node(m: IrMod, env: Env, n: Node, cands: list[list[str]],
         j += 1
 
 
-def lh_finalize(cands: list[list[str]], etys: list[list[str]],
+def lh_finalize(imports_ctx: PyImportContext, cands: list[list[str]], etys: list[list[str]],
                 ktys: list[list[str]], vtys: list[list[str]],
                 bad: list[int], filled: list[int]) -> None:
     i: int = 0
@@ -464,12 +446,12 @@ def lh_finalize(cands: list[list[str]], etys: list[list[str]],
                     while j < len(etys[i]):
                         ty = inf_join(ty, etys[i][j])
                         j += 1
-                    if ty != "" and ty != "unknown" and sup_ty_final(ty) == 1:
+                    if ty != "" and ty != "unknown" and sup_ty_final(imports_ctx, ty) == 1:
                         fill: str = "list[" + ty + "]"
-                        LH_APPLIED.append(i)
+                        imports_ctx.semantic.applied.append(i)
                         li: int = 2
                         while li < len(cands[i]):
-                            lh_set(int(cands[i][li]), cands[i][0], fill)
+                            imports_ctx.semantic.record_fill(int(cands[i][li]), cands[i][0], fill)
                             li += 1
             else:
                 if len(ktys[i]) > 0 and len(vtys[i]) > 0:
@@ -486,12 +468,12 @@ def lh_finalize(cands: list[list[str]], etys: list[list[str]],
                     if kt == IR_BOOL:
                         kt = IR_INT
                     if ((kt == IR_INT or kt == IR_STR) and vt != "" and
-                            vt != "unknown" and sup_ty_final(vt) == 1):
+                            vt != "unknown" and sup_ty_final(imports_ctx, vt) == 1):
                         fill2: str = "dict[" + kt + ", " + vt + "]"
-                        LH_APPLIED.append(i)
+                        imports_ctx.semantic.applied.append(i)
                         li2: int = 2
                         while li2 < len(cands[i]):
-                            lh_set(int(cands[i][li2]), cands[i][0], fill2)
+                            imports_ctx.semantic.record_fill(int(cands[i][li2]), cands[i][0], fill2)
                             li2 += 1
         i += 1
 
@@ -500,7 +482,7 @@ def lh_env_for_one(m: IrMod, env: Env, tg: Node, ety: str) -> None:
     if ety in ("", "unknown"):
         return
     if tg.kind == "SEQ" and tg.head == "Tuple":
-        ets: list[str] = tuple_elem_tys(ety)
+        ets: list[str] = m.semantic.types.tuple_elements(ety)
         if not ets:
             return
         k: int = 0
@@ -530,9 +512,9 @@ def lh_env_fors(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 if ity.startswith("range[") or ity == "range":
                     ety = IR_INT
                 else:
-                    ety = inf_iter_elem_ty(ity)
+                    ety = inf_iter_elem_ty(m.imports, ity)
                     if ety == "" and ty_is_dict_ty(ity):
-                        ety = dict_key_ty(ity)
+                        ety = m.semantic.types.dict_key(ity)
                 lh_env_for_one(m, env, tg[0], ety)
             lh_env_fors(m, env, grp(st, "body:"))
             og: list[Node] = maybe_grp(st, "orelse:")
@@ -605,6 +587,7 @@ def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
     while k < len(pn) and k < len(pt):
         env.set(pn[k], pt[k])
         k += 1
+    py_scope_enter(m.imports, pn, stmts)
     inf_collect_locals(m, env, stmts)
     lh_env_fors(m, env, stmts)
     gnames: list[str] = []
@@ -640,32 +623,32 @@ def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
         i = 0
         while i < len(cands):
             if filled[i] == 1:
-                fv0: str = lh_get(int(cands[i][2]), cands[i][0])
+                fv0: str = m.semantic.lookup_fill(int(cands[i][2]), cands[i][0])
                 if fv0 != "":
                     env.set(cands[i][0], fv0)
             i += 1
-        LH_APPLIED.clear()
+        m.semantic.applied.clear()
         for stmt in stmts:
             lh_scan_node(m, env, stmt, cands, etys, ktys, vtys, bad, ret_ty)
-        lh_finalize(cands, etys, ktys, vtys, bad, filled)
-        if len(LH_APPLIED) == 0:
+        lh_finalize(m.imports, cands, etys, ktys, vtys, bad, filled)
+        if len(m.semantic.applied) == 0:
             break
         i = 0
-        while i < len(LH_APPLIED):
-            ai: int = LH_APPLIED[i]
+        while i < len(m.semantic.applied):
+            ai: int = m.semantic.applied[i]
             filled[ai] = 1
-            fv1: str = lh_get(int(cands[ai][2]), cands[ai][0])
+            fv1: str = m.semantic.lookup_fill(int(cands[ai][2]), cands[ai][0])
             if fv1 != "":
                 env.set(cands[ai][0], fv1)
             i += 1
         rnd += 1
+    py_scope_leave(m.imports)
 
 
 def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
                  stmts: list[Node], ret_ty: str, skip0: int) -> None:
-    # 裸容器形参洞：按函数体内使用点证据回填（stage0 fill_holes_recursive 的
+    # 裸容器形参洞：按函数体内使用点证据回填（fill_holes_recursive 的
     # 使用点方向）。行号 0 作为「非局部绑定」的占位键，回填后由调用方取走。
-    base: int = len(LH_FILLS)
     cands: list[list[str]] = []
     k: int = 0
     while k < len(pn) and k < len(pt):
@@ -682,6 +665,7 @@ def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
     while k < len(pn) and k < len(pt):
         env.set(pn[k], pt[k])
         k += 1
+    py_scope_enter(m.imports, pn, stmts)
     inf_collect_locals(m, env, stmts)
     lh_env_fors(m, env, stmts)
     etys: list[list[str]] = []
@@ -704,26 +688,26 @@ def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
     while i < len(stmts):
         lh_scan_node(m, env, stmts[i], cands, etys, ktys, vtys, bad, ret_ty)
         i += 1
-    lh_finalize(cands, etys, ktys, vtys, bad, filled)
+    lh_finalize(m.imports, cands, etys, ktys, vtys, bad, filled)
     k = 0
     while k < len(pn) and k < len(pt):
         if k >= skip0:
-            fv: str = lh_get(0, pn[k])
+            fv: str = m.semantic.lookup_fill(0, pn[k])
             if fv != "":
                 pt[k] = fv
         k += 1
     # 非局部绑定的占位键（行号 0）跨函数会撞名：本次回填条目用完即清。
-    while len(LH_FILLS) > base:
-        LH_FILLS.pop()
+    m.semantic.clear_fills()
+    py_scope_leave(m.imports)
 
 
 def infer_param_use_holes(m: IrMod, gty: Env) -> None:
     # 裸容器形参洞的使用点回填（模块函数 + 方法；方法首参 self 跳过）。
-    lh_reset()
+    m.semantic.clear_fills()
     for index, function in enumerate(m.fn_nodes):
         lh_param_run(m, gty, abi_param_names(function), m.fn_info[index].params,
                      grp(function, "body:"), m.fn_info[index].abi_return, 0)
-    for cls in CLASSES:
+    for cls in m.imports.registry.items:
         for method, definition in enumerate(cls.method_defs):
             lh_param_run(m, gty, cls.method_pnames[method], cls.method_ptys[method],
                          grp(definition, "body:"), cls.method_rets[method], 1)
@@ -732,41 +716,34 @@ def infer_param_use_holes(m: IrMod, gty: Env) -> None:
 
 def infer_local_holes(m: IrMod, body: list[Node], gty: Env) -> None:
     # 局部空容器字面量/裸容器注解的类型洞使用点回填（lower 前调用）。
-    lh_reset()
+    m.semantic.clear_fills()
     for index, function in enumerate(m.fn_nodes):
         lh_scope_run(m, gty, abi_param_names(function), m.fn_info[index].params,
                      grp(function, "body:"), m.fn_info[index].abi_return, "fn")
-    for cls in CLASSES:
+    for cls in m.imports.registry.items:
         for method, definition in enumerate(cls.method_defs):
             lh_scope_run(m, gty, cls.method_pnames[method], cls.method_ptys[method],
                          grp(definition, "body:"), cls.method_rets[method], "method")
 
-# T-COV B18：Assign 的容器 typed literal 决策（stage0 stmt.cpp：want =
+# Assign 的容器 typed literal 决策（want =
 # storage_ty(target)，与字面量同容器种类 → lower_list_like / lower_dict(want)）。
 # 由 lower_mod 的 Assign 分支调用（本段在 lower_mod 之前，运行时解析后段符号）。
-TW_V: list[int] = []
-TW_T: list[str] = []
-
 def typed_container_want(m: IrMod, f: IrFn, env: Env, v0: Node, ntgt: int,
                          want0: str) -> bool:
     if ntgt != 1:
         return False
     if v0.kind == "LABELED" and v0.head == "Dict" and want0.startswith("dict["):
-        if dict_val_ty(want0) != dict_val_ty(dict_literal_ty(m, env, v0)):
-            TW_V.append(gen_dict_literal(m, f, env, v0, want0))
-            TW_T.append(want0)
+        if m.semantic.types.dict_value(want0) != m.semantic.types.dict_value(dict_literal_ty(m, env, v0)):
             return True
         return False
     if (v0.kind == "SEQ" and v0.head == "List" and len(v0.kids) > 0 and
             want0.startswith("list[") and
             want0[5:len(want0) - 1] != list_elem_ty(m, env, v0)):
-        TW_V.append(gen_list_typed_literal(m, f, env, v0, want0))
-        TW_T.append(want0)
         return True
     return False
 
 def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
-    # own_return_value 的判据类型 = coerce 后 vreg 的静态类型（stage0 vreg_ty）。
+    # own_return_value 的判据类型 = coerce 后 vreg 的静态类型。
     t: str = fn_vty(f, v)
     if t == "":
         t = ast_ty

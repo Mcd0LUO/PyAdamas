@@ -97,7 +97,7 @@ def ann_split_bar(text: str) -> list[str]:
     return out
 
 
-def ann_name_ty(nm: str) -> str:
+def ann_name_ty(imports_ctx: PyImportContext, nm: str) -> str:
     # 注解名字 -> stage0 类型文本；"" = 未建模（调用方 fail-closed）。
     if nm == "int":
         return IR_INT
@@ -109,50 +109,48 @@ def ann_name_ty(nm: str) -> str:
         return IR_FLOAT
     if nm == "None":
         return IR_NONE
-    if ty_is_cls(nm):
+    if ty_is_cls(imports_ctx, nm):
         return nm
     # 值类型 struct 名（含 .cpya 登记的标量 struct）。
-    if struct_find(nm) >= 0:
+    if struct_find(imports_ctx.semantic.c_imports, nm) >= 0:
         return nm
     t: str = ann_tbl_find(ANN_BARE_TYS, nm)
     if t != "":
         return t
     # from-import 的纯 Python 模块类（from io import StringIO 后的注解）。
     # 函数/常量绑定名不是合法类型，保持 ""（调用方 fail-closed）。
-    rfr: int = pymod_from_row(nm)
-    if rfr >= 0:
-        if PY_FROM_KIND[rfr] == 3:
-            if PY_FROM_MOD[rfr] == "collections.abc":
+    rfr: PySymbolBinding = pymod_from_row(imports_ctx, nm)
+    if rfr.kind > 0:
+        if rfr.kind == 3:
+            if rfr.mod == "collections.abc":
                 return "unknown"
-            return PY_FROM_MEM[rfr]
+            return pymodcls_type(rfr.mod, rfr.member)
         return ""
-    # 纯 Python 模块类的类名注解（from decimal import Decimal 后的
-    # `d: Decimal`）。函数体内的 from-import 绑定不进 PY_FROM_KIND（那是
-    # 模块级登记），但类名本身在已加载模块的类表里 —— 按类名解析（stage0
-    # typecheck parse_annotation_impl 的 Name 分支同口径：按类名查）。
-    if pymodcls_by_ty(nm) >= 0:
-        return nm
+    # 未从词法绑定解析到的注解再查已加载类。
+    ci: int = pymodcls_by_ty(imports_ctx, nm)
+    if ci >= 0:
+        return imports_ctx.layouts[ci].ty
     return ann_tbl_find(ANN_IMP_TYS, nm)
 
 
-def ann_text_ty(txt: str) -> str:
+def ann_text_ty(imports_ctx: PyImportContext, txt: str) -> str:
     # 前向引用字符串注解内文本：名字 / 顶层 | 联合（stage0 实测 "Q | float"）。
     # B02：联合成员按 stage0 join 口径折叠（int|float→float 等数值塔）。
-    return ann_text_join(txt)
+    return ann_text_join(imports_ctx, txt)
 
 
-def ann_attr_ty(n: Node) -> str:
+def ann_attr_ty(imports_ctx: PyImportContext, n: Node) -> str:
     # 模块限定注解（re.Pattern 等）：模块别名经网关 alias 表解析。
     if not is_attribute_expr(n) or len(n.kids) != 1:
         unsup("annotation " + n.head)
-    mod: str = mod_node_module(n.kids[0])
+    mod: str = mod_node_module(imports_ctx, n.kids[0])
     # 纯 Python 模块类注解（io.StringIO / configparser.SectionProxy）优先于
     # 前的保守占位表（ANN_ATTR_TYS 里 io.StringIO 仍是 unknown）。
-    modp: str = pymod_node_module(n.kids[0])
+    modp: str = pymod_node_module(imports_ctx, n.kids[0])
     if modp != "":
         nmp: str = n.head[11:len(n.head) - 1]
-        if pymodcls_of_attr(modp, nmp) >= 0:
-            return nmp
+        if pymodcls_of_attr(imports_ctx, modp, nmp) >= 0:
+            return pymodcls_type(modp, nmp)
     if mod != "":
         nm: str = n.head[11:len(n.head) - 1]
         at1: str = ann_async_attr_ty(mod, nm)
@@ -165,7 +163,7 @@ def ann_attr_ty(n: Node) -> str:
     return ""
 
 
-def ann_tuple_ty(arg: Node) -> str:
+def ann_tuple_ty(imports_ctx: PyImportContext, arg: Node) -> str:
     parts: list[Node] = []
     if arg.kind == "SEQ" and arg.head == "Tuple":
         parts = arg.kids
@@ -173,23 +171,23 @@ def ann_tuple_ty(arg: Node) -> str:
         parts.append(arg)
     # tuple[int, ...]（变长 tuple）：stage0 文本 tuple[int, ...]。
     if len(parts) == 2 and parts[1].kind == "LEAF" and parts[1].head == "Constant(Ellipsis)":
-        return "tuple[" + ann_ty(parts[0]) + ", ...]"
+        return "tuple[" + ann_ty(imports_ctx, parts[0]) + ", ...]"
     txt: str = "tuple["
     i: int = 0
     while i < len(parts):
         if i > 0:
             txt += ", "
-        txt += ann_ty(parts[i])
+        txt += ann_ty(imports_ctx, parts[i])
         i += 1
     return txt + "]"
 
 
-def ann_sub_ty(n: Node) -> str:
+def ann_sub_ty(imports_ctx: PyImportContext, n: Node) -> str:
     if len(n.kids) != 2:
         unsup("annotation Subscript")
     base: Node = n.kids[0]
     arg: Node = n.kids[1]
-    asub: str = ann_async_sub_ty(base, arg)
+    asub: str = ann_async_sub_ty(imports_ctx, base, arg)
     if asub != "":
         return asub
     if not is_name_expr(base):
@@ -198,11 +196,11 @@ def ann_sub_ty(n: Node) -> str:
     if bn == "ptr":
         if arg.kind == "LEAF" and arg.head == "Name(float32)":
             return "ptr[f32]"
-        return "ptr[" + ann_ty(arg) + "]"
+        return "ptr[" + ann_ty(imports_ctx, arg) + "]"
     if bn == "Chan":
-        return "chan[" + ann_ty(arg) + "]"
+        return "chan[" + ann_ty(imports_ctx, arg) + "]"
     if bn == "Optional":
-        return ann_ty(arg) + " | None"
+        return ann_ty(imports_ctx, arg) + " | None"
     if bn == "Union":
         outer: list[Node] = []
         if arg.kind == "SEQ" and arg.head == "Tuple":
@@ -210,7 +208,7 @@ def ann_sub_ty(n: Node) -> str:
         else:
             outer.append(arg)
         # B02：成员按 stage0 join 口径折叠。
-        return ann_union_list_join(outer)
+        return ann_union_list_join(imports_ctx, outer)
     if bn == "Callable":
         if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 2:
             unsup("annotation Callable shape")
@@ -220,28 +218,28 @@ def ann_sub_ty(n: Node) -> str:
         ps: list[str] = []
         i3: int = 0
         while i3 < len(pk.kids):
-            ps.append(ann_ty(pk.kids[i3]))
+            ps.append(ann_ty(imports_ctx, pk.kids[i3]))
             i3 += 1
-        return ty_func(ps, ann_ty(arg.kids[1]))
+        return ty_func(ps, ann_ty(imports_ctx, arg.kids[1]))
     gen: str = ann_tbl_find(ANN_GEN_ELT, bn)
     if gen != "":
         if arg.kind == "SEQ" and arg.head == "Tuple" and len(arg.kids) > 0:
-            return gen + "[" + ann_ty(arg.kids[0]) + "]"
-        return gen + "[" + ann_ty(arg) + "]"
+            return gen + "[" + ann_ty(imports_ctx, arg.kids[0]) + "]"
+        return gen + "[" + ann_ty(imports_ctx, arg) + "]"
     canon: str = bn
     al: str = ann_tbl_find(ANN_ALIAS_BASE, bn)
     if al != "":
         canon = al
     if canon == "list":
-        return "list[" + ann_ty(arg) + "]"
+        return "list[" + ann_ty(imports_ctx, arg) + "]"
     if canon == "set":
-        return "set[" + ann_ty(arg) + "]"
+        return "set[" + ann_ty(imports_ctx, arg) + "]"
     if canon == "dict":
         if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 2:
             unsup("dict annotation shape")
-        return "dict[" + ann_ty(arg.kids[0]) + ", " + ann_ty(arg.kids[1]) + "]"
+        return "dict[" + ann_ty(imports_ctx, arg.kids[0]) + ", " + ann_ty(imports_ctx, arg.kids[1]) + "]"
     if canon == "tuple":
-        return ann_tuple_ty(arg)
+        return ann_tuple_ty(imports_ctx, arg)
     if bn == "Future":
         return "unknown"
     if ann_sub_extra(bn) != "":
@@ -250,7 +248,7 @@ def ann_sub_ty(n: Node) -> str:
     return ""
 
 
-def ann_ty(n: Node) -> str:
+def ann_ty(imports_ctx: PyImportContext, n: Node) -> str:
     # 缺注解 = 节点为空（parser 的 ArgRec.ann 默认 Node()）。这不是
     # 「未建模注解」，而是**没有注解**：按 stage0 口径返回 ""（调用方
     # fail-closed / 推断期回填）。此前空节点落到末尾的 unsup("annotation")，
@@ -260,7 +258,7 @@ def ann_ty(n: Node) -> str:
     if n.kind == "LEAF":
         h: str = n.head
         if h.startswith("Name("):
-            t: str = ann_name_ty(head_args(h))
+            t: str = ann_name_ty(imports_ctx, head_args(h))
             if t == "":
                 unsup("annotation " + h)
             return t
@@ -269,7 +267,7 @@ def ann_ty(n: Node) -> str:
         if h.startswith("Constant("):
             # 前向引用字符串注解（PEP 563 风格）：解析字符串内文本。
             inner: str = h[9:len(h) - 1]
-            t2: str = ann_text_ty(decode_str_inner(inner[1:len(inner) - 1]))
+            t2: str = ann_text_ty(imports_ctx, decode_str_inner(inner[1:len(inner) - 1]))
             if t2 == "":
                 unsup("annotation " + h)
             return t2
@@ -277,32 +275,22 @@ def ann_ty(n: Node) -> str:
     if n.kind == "BIN":
         h2: str = n.head
         if h2 == "Subscript":
-            return ann_sub_ty(n)
+            return ann_sub_ty(imports_ctx, n)
         if h2 == "BinOp(|)":
-            return ann_union_join(ann_ty(n.kids[0]), ann_ty(n.kids[1]))
+            return ann_union_join(ann_ty(imports_ctx, n.kids[0]), ann_ty(imports_ctx, n.kids[1]))
         if h2.startswith("Attribute(."):
-            return ann_attr_ty(n)
+            return ann_attr_ty(imports_ctx, n)
         unsup("annotation " + h2)
     unsup("annotation")
     return ""
 
 
-def container_elem_ty(ty: str) -> str:
+def container_elem_ty(imports_ctx: PyImportContext, ty: str) -> str:
     # list[T] 的元素类型；非列表容器返回空串（调用方 fail-closed）。
-    if ty == "list[int]":
-        return IR_INT
-    if ty == "list[bool]":
-        return IR_BOOL
-    if ty == "list[str]":
-        return IR_STR
-    if ty == "list[float]":
-        return IR_FLOAT
-    # B02：list[定宽整数]（i8..u64）的元素面（append/insert/sort/下标读）。
-    if ty_is_list_ty(ty) == 1 and is_fixed_wide_ty(list_inner_ty(ty)):
-        return list_inner_ty(ty)
-    # list[类] / list[dict[...]] / list[list[...]]（前端节点表）。
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
-        inner: str = list_inner_ty(ty)
+        inner: str = imports_ctx.semantic.types.list_element(ty)
+        if inner in ("int", "bool", "str", "float") or is_fixed_wide_ty(inner):
+            return inner
         if inner in ("tstring.interpolation", "tstring.template"):
             return inner
         # T-COV cov-unk：函数值是堆对象，可以作为 list 元素类型。
@@ -310,16 +298,16 @@ def container_elem_ty(ty: str) -> str:
             return inner
         if inner.startswith("func(") or inner == "vthread" or inner.startswith("chan["):
             return inner
-        if ty_is_cls(inner) or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) or ty_is_tuple_ty(inner) == 1 or inner == "bytes":
+        if ty_is_cls(imports_ctx, inner) or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) or ty_is_tuple_ty(inner) == 1 or inner == "bytes":
             return inner
         # cover1：list[模块类]（TarInfo 等）的元素面（类 __iter__ 返回
         # list[模块类] 的续接路径需要）。
-        if pymodcls_is_ty(inner):
+        if pymodcls_is_ty(imports_ctx, inner):
             return inner
     return ""
 
 
-def sup_ty(t: str) -> int:
+def sup_ty(imports_ctx: PyImportContext, t: str) -> int:
     # 类成员（字段/方法签名）允许的类型集合（与顶层函数口径一致）。
     if t == "vthread" or t.startswith("chan["):
         return 1
@@ -328,7 +316,7 @@ def sup_ty(t: str) -> int:
     if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE or t == IR_FLOAT:
         return 1
     # B02：显式联合类型签名面（stage0 Unknown+成员表；值面走 unknown 域）。
-    if sup_ty_union_ok(t):
+    if sup_ty_union_ok(imports_ctx, t):
         return 1
     if t.startswith("buffer[") or t == "bytes" or t == "u64" or t == "big":
         return 1
@@ -336,7 +324,7 @@ def sup_ty(t: str) -> int:
     if t == "ptr":
         return 1
     if t.startswith("ptr[") and t[len(t) - 1:len(t)] == "]":
-        return sup_ty(t[4:len(t) - 1])
+        return sup_ty(imports_ctx, t[4:len(t) - 1])
     # 模块链：file 是 RC 堆对象（stage0 TyKind::File），签名/字段面可声明，
     # 值面（read/write/close/迭代）由 lower_call/lower_io 的 file 分支建模。
     if t == IR_FILE:
@@ -356,21 +344,21 @@ def sup_ty(t: str) -> int:
     if sig_heap_ok(t):
         return 1
     if ty_is_list_ty(t) == 1:
-        li: str = list_inner_ty(t)
-        if sup_ty(li) == 1 or li == "unknown":
+        li: str = imports_ctx.semantic.types.list_element(t)
+        if sup_ty(imports_ctx, li) == 1 or li == "unknown":
             return 1
         return 0
     if ty_is_tuple_ty(t) == 1:
-        es: list[str] = tuple_elem_tys(t)
+        es: list[str] = imports_ctx.semantic.types.tuple_elements(t)
         # b02ann：tuple[T, ...] 变长形态（stage0 文本）解码可识别；值面
         # 迭代/下标仍按固定元组处理，用到时由 expr_type fail-closed。
         if len(es) == 2 and es[1] == "...":
-            if sup_ty(es[0]) == 1 or es[0] == "unknown":
+            if sup_ty(imports_ctx, es[0]) == 1 or es[0] == "unknown":
                 return 1
             return 0
         i: int = 0
         while i < len(es):
-            if sup_ty(es[i]) == 0:
+            if sup_ty(imports_ctx, es[i]) == 0:
                 return 0
             i += 1
         return 1
@@ -378,7 +366,7 @@ def sup_ty(t: str) -> int:
         ps: list[str] = ty_split_top(t[5:len(t) - 1])
         # b02ann：键放宽到 str/int/bool（stage0 实测 dict[int, int] 合法），
         # 值按递归 sup_ty（容器值、float/big/bytes 等）；unknown 仍 fail-closed。
-        if len(ps) == 2 and sup_ty(ps[1]) == 1:
+        if len(ps) == 2 and sup_ty(imports_ctx, ps[1]) == 1:
             # B02：定宽整数键合法（stage0 dict[i8, str] 口径）。
             # B02：float 键合法（stage0 dict[float, T]；运行期 key_kind=2）。
             if (ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL or
@@ -386,18 +374,18 @@ def sup_ty(t: str) -> int:
                 return 1
         if len(ps) == 2 and (ps[0] == "unknown" or ps[0] == IR_STR or ps[0] == IR_INT or
                            ps[0] == IR_BOOL or ps[0] == IR_FLOAT or is_fixed_wide_ty(ps[0])):
-            if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
+            if ps[1] == "unknown" or sup_ty(imports_ctx, ps[1]) == 1:
                 return 1
         # 类实例作 dict 键（stage0：任意可哈希类的实例都能当键；
         # 运行期 key_kind=3 = 按指针哈希/比较）。键类型面放宽到用户类与
         # 纯 Python 模块类（decimal.Decimal 等）。
-        if len(ps) == 2 and (ty_is_cls(ps[0]) or pymodcls_is_ty(ps[0])):
-            if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
+        if len(ps) == 2 and (ty_is_cls(imports_ctx, ps[0]) or pymodcls_is_ty(imports_ctx, ps[0])):
+            if ps[1] == "unknown" or sup_ty(imports_ctx, ps[1]) == 1:
                 return 1
         return 0
     if ty_is_set_ty(t):
-        si: str = set_elem_ty(t)
-        if sup_ty(si) == 1 or si == "unknown":
+        si: str = imports_ctx.semantic.types.set_element(t)
+        if sup_ty(imports_ctx, si) == 1 or si == "unknown":
             return 1
         return 0
     # B02：Optional[T]（stage0 TyKind::Optional，文本 "T | None"）——
@@ -405,18 +393,18 @@ def sup_ty(t: str) -> int:
     # 值面由 coerce/is_heap/expr_type 的 Optional 分支处理，未建模用法仍 fail-closed。
     oi: str = ty_opt_inner(t)
     if oi != "" and oi.find(" | ") < 0:
-        if sup_ty(oi) == 1:
+        if sup_ty(imports_ctx, oi) == 1:
             return 1
         return 0
     # 值类型 struct（含 .cpya 标量 struct）是合法签名类型。
-    if struct_find(t) >= 0:
+    if struct_find(imports_ctx.semantic.c_imports, t) >= 0:
         return 1
     # B02：签名类型面扩展（unknown/range，口径见 lower_base_a.sup_ty_extra）。
-    if ty_is_cls(t) or sup_ty_extra(t):
+    if ty_is_cls(imports_ctx, t) or sup_ty_extra(imports_ctx, t):
         return 1
     # 纯 Python 模块类（io.StringIO / configparser.SectionProxy / 模块异常类）
     # 是合法注解类型文本（stage0 类型名 = 类名）。
-    if pymodcls_is_ty(t):
+    if pymodcls_is_ty(imports_ctx, t):
         return 1
     # T-COV B04：原生模块类注解（datetime/pathlib.Path/re.Pattern/...）。
     if natcls_is_ty(t):
@@ -450,43 +438,6 @@ def decode_str_inner(inner: str) -> str:
 
 
 
-def lower_owned_facts(m: IrMod) -> None:
-    # M4 RA：每函数基础槽的 slot_owned（stage0 backend 帧记录 owned 清单的
-    # 直接输入；IR dump 不含）。口径 = IRFunction::new_slot 的「堆即 owned」默认，
-    # 再按 finalize_param_borrows（只读堆形参）与 borrow.cpp（借用槽）置 0；
-    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
-    # 之后调用（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
-    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
-    i: int = 0
-    while i < len(m.funcs):
-        owned: list[int] = m.facts.frames[i].owned
-        of: IrFn = m.funcs[i]
-        s: int = 0
-        while s < len(of.slot_ty):
-            own: int = 0
-            if is_heap(of.slot_ty[s]) == 1:
-                own = 1
-            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
-                own = 1
-            k: int = 0
-            while k < len(of.borrow_slots):
-                if of.borrow_slots[k] == s:
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.params):
-                if of.params[k] == s and not param_slot_stored(of, s):
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.owned_false):
-                if of.owned_false[k] == s:
-                    own = 0
-                k += 1
-            owned.append(own)
-            s += 1
-        i += 1
-
 def decode_bytes_inner(inner: str) -> str:
     # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
     # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是
@@ -515,36 +466,3 @@ def decode_bytes_inner(inner: str) -> str:
             out += c
             i += 1
     return out
-
-
-# ──值类型 struct 表（native struct：字段布局 + sizeof + 构造/字段访问）──
-# records：C struct/union/定长数组按真实位宽/对齐/符号布局。字段种类
-# （ST_F_KINDS）编码：标量 C 码 i/d/u/x/X/h/H/W/f/F/B/b（b=指针）；
-# T<name> = 内联嵌套 struct（按值存放）；A<count>_<elemkind> = 定长数组
-# （elemkind 可为标量码或 T<name>）。union/@packed 由 ST_UNION/ST_PACKED 记录。
-STRUCTS: list[str] = []
-ST_SIZE: list[int] = []
-ST_ALIGN: list[int] = []
-ST_FIRST: list[int] = []
-ST_N: list[int] = []
-ST_F_NAMES: list[str] = []
-ST_F_TYS: list[str] = []
-ST_F_OFFS: list[int] = []
-ST_F_SIZES: list[int] = []
-ST_F_KINDS: list[str] = []
-ST_UNION: list[int] = []
-ST_PACKED: list[int] = []
-
-def struct_clear() -> None:
-    STRUCTS.clear()
-    ST_SIZE.clear()
-    ST_ALIGN.clear()
-    ST_FIRST.clear()
-    ST_N.clear()
-    ST_F_NAMES.clear()
-    ST_F_TYS.clear()
-    ST_F_OFFS.clear()
-    ST_F_SIZES.clear()
-    ST_F_KINDS.clear()
-    ST_UNION.clear()
-    ST_PACKED.clear()

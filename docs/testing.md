@@ -44,6 +44,115 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 - `--plan` 不构建、不跑检查；用于确认将要执行的 lane 与是否需要自编。
 - 当前分级实测与口径见 [R98 分级和计时](arch/202-r98-native-gates.md)。
 
+## 语义差分
+
+日常开发在仓库根执行 `python3 bootstrap/semantic_diff.py --dev`。这会先调用 `bash tools/checkall.sh --dev`，再跑 16 个固定程序和 4 类生成器各 2 个种子，共 24 个程序。**构建和验证共用 235 秒预算**，超时未完成返回 2，不会跳过剩余用例后报绿。原来的 `checkall.sh --dev` 仍只构建。
+
+```bash
+python3 bootstrap/semantic_diff.py --dev                       # 构建 + 小集
+python3 bootstrap/semantic_diff.py --seeds 0                   # 已构建：仅矩阵
+python3 bootstrap/semantic_diff.py --asan --seeds 0            # 按需：双档固定矩阵 + 泄漏检查
+python3 bootstrap/semantic_diff.py --seed 0 --seeds 32         # 手动扩展至 144 个程序
+python3 bootstrap/semantic_diff.py --seed 7 --seeds 1 --only branches-7 --shrink 24
+```
+
+`--asan` 使用已配置的本机构建目录，按需构建 `pyadamas_rt_asan`，只给原生程序开启 ASan、泄漏检查与 1 MiB GC 阈值。报告记录实际 `rt_asan.o` 摘要，运行库构建也计入总预算；不加该选项时不构建检测版。
+
+[矩阵与生成器](../tests/diff/semantic_cases.py)覆盖有符号整除和取模、动态单例、切片、映射更新、别名与边界、闭包、求值顺序、异常、生成器关闭和异步清理。生成器按族名与种子独立播种，生成有界整数式、容器操作、分支循环及迭代程序。只对照共同语义，不把[已声明差异](compatibility.md)当作 CPython 等价承诺。
+
+[运行器](../bootstrap/semantic_diff.py)用 CPython 作参考，分别构建并执行 O0/O2 原生产物，比对退出状态和完整 stdout 字节。异常类型与清理次序由样本显式打印；不比较堆栈文字。返回 0 表示所有样本一致，1 表示差异、单例超时或参考失败（分类记录），2 表示总体预算耗尽或工具错误。
+
+报告默认在构建目录的独立 `semantics-*` 子目录；`--build-dir` 或 `PYADAMAS_BUILD_DIR` 选择构建，`--out` 指定新的报告目录。报告含解释器版本、候选/运行库与源码摘要和两档结果。失败保留原程序；`--shrink N` 仅对可复现、非超时的编译器差异最多试 N 个缩减候选，再重放一次。要求参考程序仍成功、两档失败类型不变，并核对首对错行或编译诊断。结果不保证全局最小。
+
+`--merge` 和 `--release` 额外运行固定小集（单槽、120 秒预算）和运行器单测，不启动大规模生成或缩减。开发预算不包括独立合并和发布验收。
+
+## 编译诊断与优化遍定位
+
+`check` 和 `asm` 支持 `--diagnostics=json`。默认仍是文本诊断。源码错误按行写到 stderr，字段为 `severity`、`code`、`stage`、`path`、`range`、`message` 和 `hint`。行列从 1 开始，结束位置不含在范围内。词法器使用扫描游标，解析器定位当前 token（解码后的字符串只标起点字符）；Lower 有当前行时标整行。无可靠位置时 `range` 为 `null`。命令行用法、外部工具和独立 trace 日志不属于此格式。
+
+| 错误码 | 阶段 |
+|---|---|
+| E1001 / E1002 / E1101 | 词法 / 语法 / 脱糖 |
+| E2001 | 降级与语义检查 |
+| E3001 / E3002 / E3101 | IR 验证 / 优化 / 后端 |
+| E4001 / E4005 / E4006 / E4101 | 调试选项 / 输入 / 阶段快照 / 模块解析 |
+
+```bash
+build/native/pyadamas check --diagnostics=json example.py
+trace_dir=$(mktemp -d)
+PYADAMAS_VERIFY_IR=2 PYADAMAS_DUMP_DIR="$trace_dir" PYADAMAS_PASS_TRACE=1 \
+  build/native/pyadamas asm -O2 -o example.s example.py
+PYADAMAS_PASS_LIMIT=2 build/native/pyadamas check -O2 example.py
+python3 tools/bisect_passes.py --json report.json -- build/native/pyadamas check -O2 example.py
+```
+
+- `PYADAMAS_VERIFY_IR=1` 校验管线输入和每个遍的输出，无优化时校验降级结果；`2` 额外将规范 IR 文本解析再发射，要求逐字节一致。该检查不证明优化前后执行结果等价。
+- `PYADAMAS_DUMP_DIR` 须为已有可写目录，每次调用请使用独立空目录。保存入口的 `parse.ast`、`desugar.ast`、`lower.ir`、`output.s`，优化时还保存 `input.ir`、`pass-序号-遍名.ir`、`optimized.ir`。同名文件会覆盖，不清理旧快照。内容可能包含源码和字面量。
+- `PYADAMAS_PASS_TRACE=1` 向 stderr 写出四个阶段和每个实际分派的遍的用时（微秒）。遍计时不含后置验证或快照。不要和 JSON 诊断合用。`PYADAMAS_PASS_LIMIT=N` 只运行入口默认优化管线（`-O2` 32 遍、`-O3` 33 遍）的前 N 个遍，重复遍分别计数；0 仍保留所选档位的降级和后端策略，并非 O0。依赖模块不截断。
+- [二分工具](../tools/bisect_passes.py) 每次使用独立缓存，要求命令只编译一个入口，转发 stderr，正确时返回 0、复现故障时返回非零。错值问题请包装编译、执行和结果比较。默认假设失败后更长前缀均失败；不满足时加 `--linear`。工具退出 0 表示找到触发边界（不等于证明根因），1 表示没有边界，2 表示日志、信号、超时或命令错误。
+- [架构负例](../bootstrap/test_arch_contracts.py) 覆盖传递依赖、状态隔离、IR 往返、分析缓存、ABI 和所有权；[工具负例](../bootstrap/test_bisect_passes.py) 覆盖不连续 trace、重复遍、端点和非单调失败。两者在原生闸门中独立报告。
+
+## 编译耗时回退检查
+
+在机器空闲时用两个已构建的编译器运行 [compare_compile.py](../bootstrap/compare_compile.py)，基线必须在本次构建前另存。不要和自编或语料闸门同时跑。
+
+```bash
+python3 bootstrap/compare_compile.py "$BASELINE" build/native/pyadamas \
+    --repeat 9 --phases --max-regression 5 --json build/native/compile-comparison.json
+```
+
+- 每个编译器预热一次，每对交换先后次序。在 Linux 上固定至同一逻辑 CPU，限制单个代码生成 worker，关闭程序缓存。`help` 测帮助命令全程，包含启动和退出，不等于纯初始化耗时。O0/O2 各测 `bench/compare` 六个输入的 `asm` 墙钟时间，不含链接和执行。
+- 分别计算各输入中位数，再按组求和比较。`--max-regression` 是百分比；例如 5 表示任一组增加超过 5% 则写报告并返回 1。省略它只报告，性能噪声不与正确性闸门混算。
+- `--phases` 要求双方均支持 P12；额外单独运行三轮阶段探针，不混入墙钟样本。要求每版未插桩输出稳定且与本版追踪汇编相同；跨版本允许因语义修正而改变输出，摘要均写入报告，行为仍由语料闸门验证。比较旧版本时去掉此参数。
+- 需要分析具体优化遍、组装或链接时，再用 [profile_short.py](../bootstrap/profile_short.py) 的 `--prepare --probe 新目录` 创建私有探针。其插桩编译器和基准编译器必须产出逐字节相同的可执行程序。
+
+## P22–P24 分析遍（opt-in 与独立 O3）
+
+`sccp`、`gvn`、`dse` 是显式 opt-in 遍，不在默认 `-O2`、`-O3`、`pipe`、`pipe3` 或 `all` 管线中。`escape` 在 `-O2`、`pipe`、`all` 中默认关闭，仅在独立 `-O3` 档作为 `-O2` 原顺序的扩展执行：在 `inline` 后紧接一个 `escape`，其余顺序不变，共 33 遍；`-O2` 仍为 32 遍。`-O3`、`--opt-level=3` 与完整别名 `--opt=pipe3` 均设置 `level="3"`、`opt2=1`、`passes="pipe3"`；`--opt=pipe` 保持历史行为；`--lower-opt=3` 仍只调整 lowering。`opt_pipe_plan(strict)` 保持 O2 接口，`opt_pipeline_plan(name, strict)` 供诊断和运行入口共用。O3 报告为 `opt=pipe3 passes=33`，附 `opt=escape ...` 及原 `scalar_ssa` 等报告；`PYADAMAS_PASS_LIMIT` 的上限随实际计划（O2 32、O3 33）变化。`-O1`、`-Os`、`-Ofast` 仍明确拒绝。不声明默认产物逐字节不变（未做全量前后字节比较）。这些遍通过低级 legacy CLI 选择（`--help` 不列出这些名字）：
+
+```bash
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=sccp --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=gvn --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=dse --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=sccp,gvn,dse --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=escape --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=sccp,gvn,dse,escape,scalar_ssa --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt-level=3 --opt-report
+build/native/pyadamas prog.py prog.s --mode=canonical --opt=pipe3 --opt-report
+cc -o prog prog.s build/native/rt.o -lm -ldl -lpthread
+```
+
+逗号链按列出顺序执行，且 `scalar_ssa` 必须位于链尾。单遍报告为 `opt=sccp folded_branches=N unreachable_blocks=N changed_funcs=N`、`opt=gvn reused_exprs=N reused_loads=N changed_funcs=N`、`opt=dse deleted_stores=N changed_funcs=N`、`opt=escape lists=N tuples=N changed_funcs=N`；只有 `objects` 非零时该行末尾才追加 ` objects=N`，零对象保持原串。链报告首行为 `opt=chain <链>`，随后按链顺序追加对应单遍报告行（即使计数为 0）；不含这些遍的链保持原有输出。`build`/`run`/`asm` 子命令不解析 `--opt=`，需要 opt-in 遍时使用上述 `<src.py> <out.s>` 形式。
+
+精度边界：
+
+- 跨块 MemorySSA（[memoryssa.py](../src/ir/memoryssa.py)）仅在每个可达前驱解析到同一个支配 DEF 时跨合流 token 复用；单边写、菱形双写、循环回边（无论循环体是否写）、未知调用、可能抛异常指令、取址/逃逸、EH/setjmp/generator 与 landing pad 都是 MERGE/CLOBBER 未知屏障。合流解析使用每次查询独立 memo 和深度上限 64（`MEM_RESOLVE_DEPTH`）；超限或环路一律保守返回 MERGE，避免串联无写菱形的指数回溯和深层栈溢出。动态容器、未知指针和外部对象保持 MayAlias；这不是完整 heap MemorySSA。
+- SCCP 只在标量常量域折叠可证明分支；异常/生成器控制流保守退出，不删除不可达块或副作用调用。
+- GVN 在支配范围内复用纯标量表达式（bin/un/cmp 的标量结果）以及未取址、未逃逸的本地标量（int/bool/float）槽 `load.slot`；load 还要求 reaching token 必须是 DEF（`token_is_def`）并支配当前 load，ENTRY/CLOBBER/MERGE/-1 都不复用。P24 允许 GVN 在 `ir_call_preserves_slots` 证明安全的 `call.direct` 两侧复用上述标量槽 load；调用必须保留，调用仍保留通用 CLOBBER 访问，只在 MemorySSA 对未取址/逃逸标量槽的 `resolve_token` 查询中穿透该标记；DSE 仍把该调用当作屏障，独立指令效果 API 不变。P25 进一步复用支配域内同一 fresh 非逃逸实例、同一常量对齐普通标量字段、同一精确 `field.set` DEF 的重复 `field.get`，计入既有 `reused_loads`；字段布局、类名、单定义与生命周期证据缺失，或存在未知调用、转义、跨循环、变更、写回/guarded、类型不符、异常、别名时拒绝。保守收益过滤限制同块距离、仅直接支配子块、块指令数及 live-in 压力，避免长距离 live range/高压力区域影响已有局部读取快路径。
+- 堆字段别名只对非逃逸、单定义、CFG 可证明非循环的 fresh `obj.new` 的常量对齐普通标量字段成立：MemorySSA 用当前实例自有的根+offset 与类字段数、字段标量类型证据判定同字段 `MUST`、不同字段或不同新根 `NO`；原始 `mem_alias` 对任意 `heap.field` 只返回 `MAY`。未知/动态/指针/别名/重定义/逃逸、跨迭代身份、不可约循环和 EH 一律 `MAY`，不确定写仍保持 CLOBBER，不能当作精确 DEF。不提供一般堆 GVN/DSE；仅上述受证明 fresh 标量字段的 `field.get` 复用（P25）。
+- DSE 删除被后续同槽 `store.slot` 覆盖的纯标量本地 store：同块相邻访问与直跳/分支 CFG 的反向 must-overwrite 均可证明；仅当每条后继路径都能证明在任何读取、其他写入、逃逸、返回、调用、异常或未知副作用之前发生同槽精确覆盖时才删除；未能证明必然覆盖的环路保留原写入。删除时保留 RHS 求值。global/extern/指针写、堆/动态槽、取址/逃逸、中间读/调用/异常/未知副作用、`rw_slot`/`guarded_index`、动态/重载 cmp/branch 都拒绝；旧 `store_dead_in_block` 仍严格同块，原边界不变。
+- escape 只删除直接临时表达式中的常量投影/长度：`[x, x + 1, x + 2][1]`、`[x, x + 1][0]`、`len([x, x + 1])` 以及 bool/int 混合标量元组常量投影（如 `(True, x, 7)[1]`、`(False, x)[1]`）；`lists`/`tuples` 是静态删除的 `list.new`/`tuple.new` 指令数。局部槽先存再读、负/动态索引、额外 RC 引用、捕获、未知调用、多定义、EH/生成器或 `observable_frames` 都拒绝。
+- escape 还可删除 inline 后直接临时类实例的字段投影（如 `Point(x, y).x`）：要求 `obj.new` 唯一 owned、`new → pa_rc_temp → field.set → field.get → pa_rc_temp_take → pa_rc_dec` 顺序唯一、观察者无 `rw_slot`/`guarded_index`、字段完整且值/读取/声明类型精确一致、构造器单块且只做参数读取/纯标量运算/写自身标量字段；类必须带 lower 的正向无基类/无类关键字/无装饰器/非合成证据，vtable 恰一条指向本类唯一 `__init__`，无额外方法/析构/动态元数据/外部槽。裸文本 IR 或缺失布局证据一律拒绝；保留参数求值与 mark/cleanup。`objects` 是静态删除的 `obj.new` 指令数，统计在独立的 `OptStats.escape_objects`，不改变旧的三元 `escape` 计数 API。
+- escape 还支持同块或可证唯一无环生命周期的未逃逸局部对象标量替换（如 `p = Point(x, y); return p.x + p.y` 与重复投影）：对象构造、字段写入和槽赋值必须来自单一 `obj.new`/单一定义，对象块支配赋值块，赋值块支配所有槽读取/清理块，函数无环；槽类型必须精确等于类名且不是参数槽，所有字段严格完整、标量、类型精确匹配，槽只允许该对象赋值、旧值 `load.slot`/`pa_rc_dec` 配对、字段投影 `load.slot`/`field.get`、最终清理 `load.slot`/`pa_rc_dec`/`const 0`/`store.slot 0`，并在所有路径命中清理。别名/`slot.addr`、重赋值、对象传入调用/逃逸、捕获、未知对象调用、析构/反射/动态字段、跨迭代、EH/生成器、多定义、`rw_slot`/`guarded_index` 都拒绝；只删除对象分配、字段读写、临时栈 `pa_rc_temp`/`pa_rc_temp_take` 和对象最终清理 `load.slot`/`pa_rc_dec`，保留参数副作用与顺序、旧槽值释放、最终清零、mark/cleanup 和 RHS；旧临时路径与 `objects` 计数不变。
+- `sccp`/`gvn`/`dse` 不进入默认 O2/O3；`escape` 只在独立 O3 默认执行，不进入默认 O2。O3 也不提供完整对象消除、完整 GVN/DSE 或性能承诺。原生端到端编译链接运行对拍在 [test_codegen.py](../bootstrap/test_codegen.py) 与 [test_escape_native.py](../bootstrap/test_escape_native.py)（含 `--opt=gvn` 跨安全调用正反例）；P25 字段 GVN 原生回归在 [test_gvn_fields_native.py](../bootstrap/test_gvn_fields_native.py)，P26 DSE 路径回归在 [test_dse_paths_native.py](../bootstrap/test_dse_paths_native.py)，P27 局部对象替换参考与原生回归在 [test_local_escape.py](../bootstrap/test_local_escape.py) 与 [test_local_escape_native.py](../bootstrap/test_local_escape_native.py)；分析定向测试在 [test_memoryssa.py](../bootstrap/test_memoryssa.py)、[test_sccp.py](../bootstrap/test_sccp.py)、[test_gvn_dse.py](../bootstrap/test_gvn_dse.py)、[test_escape.py](../bootstrap/test_escape.py) 与 [test_p22_bench.py](../tools/test_p22_bench.py)。
+
+### P22 同机基准
+
+[tools/p22_bench.py](../tools/p22_bench.py) 在单机上交错测量 opt-in 管线与同显式链基线，样例在 `bench/p22/`（确定性 list/tuple 临时投影与 `len`、分支局部变量、算术循环），定向 CPython 单测为 [tools/test_p22_bench.py](../tools/test_p22_bench.py)。工具先用真实 `opt_pipe_plan(False)` 提取完整 O2 管线（保留 `unroll_const_loops`/`vbounds` 等 pipeline-only 遍及重复项和默认顺序），构造等长显式链 baseline，并逐字节比较 `--opt-level=2 --opt=pipe` 与 `--opt-level=2 --opt=<完整链>` 的 `.s`/IR；不等则失败封闭。主比较使用该显式 baseline 对照在终端 `scalar_ssa` 前插入 `sccp,gvn,dse` 的链，以及再追加 `escape` 的链（链尾固定 `sccp,gvn,dse,escape,scalar_ssa`）。
+
+测量口径：同一逻辑核（默认自动选核并 `taskset`，`--no-pin` 仅用于无 `taskset` 的 smoke）、单 codegen worker（`PYADAMAS_CODEGEN_JOBS=1`）、每轮按轮转/奇偶反转交错三个变体；编译（生成 `.s`）、链接（`cc` 汇编并链接 `rt.o`）与运行分别计时并记录中位数、min/p10/max、逐轮样本与相对 baseline 的中位比值。计时轮关闭 `--opt-report`，单遍及链计数在独立报告编译中采集（避免报告遍历 IR 污染耗时）。测量开始与结束分别计算候选编译器与 `rt.o` 的 SHA-256，期间发生变化即失败封闭；同时记录产物大小、`.s`/IR/可执行文件 SHA-256（`.s`/IR 要求逐轮一致，可执行文件字节可能因链接器非确定而只记录哈希及稳定性标志）、编译器/运行库/样例 SHA-256、平台与 CPU 信息、负载均值，逐字比较每个变体运行输出与 CPython 和 baseline；要求运行中位耗时不低于 `--min-run-ms`（默认 20ms，样例目标几十至几百 ms），超时/预算耗尽/输出不一致/候选或运行库哈希漂移/重复运行 `.s` 或 IR 非确定/已存在 JSON 均失败封闭且不覆盖旧报告。
+
+示例（正式数据由 lead 统一运行；工具不构建编译器）：
+
+```bash
+python3 tools/p22_bench.py --compiler build/native/pyadamas \
+  --variants baseline,p22,escape --rounds 7 --warmup 1 \
+  --json /tmp/p22-bench-new.json
+python3 tools/p22_bench.py --compiler build/native/pyadamas \
+  --variants baseline,p22 --rounds 1 --warmup 0 --min-run-ms 0 \
+  --no-pin --json /tmp/p22-smoke-new.json
+```
+
 ## 构建与本地快速反馈
 
 首次构建、种子和 Windows 流程见 [bootstrap/README.md](../bootstrap/README.md)。日常增量重建用 `cmake --build build/native` 或 `bash tools/checkall.sh --dev`。开发工作流、调试命令和源码组织见 [development.md](development.md)；单个 compiler 用例可按名称传给 `--case`，当前只匹配 `tests/compiler` 语料中的 basename。
@@ -55,3 +164,47 @@ Windows 原生构建、CTest、`tools/win_smoke.py` 与 `bootstrap/verify_win64.
 ## 历史记录
 
 C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试数）已移到 [archive/testing-cpp.md](archive/testing-cpp.md)，不要按其中的旧命令操作。
+
+## P28 已保存寄存器 CFG 区间复用（x86_64 SysV，linear_ra）
+
+- `ra_reuse_saved` 在 x86_64 SysV、`-O2` 且 `linear_ra` 生产档下，对已保存的 callee-saved 物理寄存器维护 occupied 块位集：每个占用者的定义块强制置位，`live_in`/`live_out` 活跃块置位；候选与寄存器块位集无交集即可复用。为保留旧同块机会，同时保留旧全局线性闭区间（显式包含 `def_pos`）作为补充证明：块位集相交时，仅当候选闭区间与寄存器已有线性包络严格不相交才复用。旧单包络在 Win64/AArch64/非 SysV、NO_RA、O0、生成器包装、多定义、非 int/bool 和未收敛活跃性（`live_lo`/`live_hi` 或块位图缺失/截断）下保持原路径或拒绝分配；不新增 callee-saved 保存，不新增环境门控或模块缓存键，不改变调用/别名/槽/隐式 clobber/回边/EH/ABI 语义。位图在 `ra_reuse_saved` 取本地引用后立即从 `Func` 释放，普通函数不长期保留。
+- 区间证据由 `analysis.py` 的收敛块级活跃性位图提供；`ra_reuse_saved` 只在 `live_lo`/`live_hi` 已收敛且块位图长度完整时启用，清空、缺失或截断这些分析结果即不分配。`test_ra_reuse.py` 覆盖定义块/反向布局冲突、同块重叠拒绝、同块非重叠包络复用、跨块复用、未收敛/缺失分析失效、Win64/生成器/NO_RA/多定义边界和大量块/候选压力；[test_ra_reuse_native.py](../bootstrap/test_ra_reuse_native.py) 用真实 Python 程序核对 CPython 输出并比较 `f_1` 的 `(%rsp)` 引用、push/pop 与 O0/NO_RA/压力路径。
+
+## P29 有界机器级整数 ALU 调度
+
+- 在 x86_64 SysV、`-O2`/`-O3` 且 `linear_ra` 生产档下，机器后端在活跃性计算/RA 之前对结构化 `MachineInst` 行做有界局部调度：仅处理非循环、无写/调用/EH/生成器/向量形态的整数块，窗口上限 24，节点限于整数 `const.int`、`bin.add/sub/mul/and/or/xor` 与只读标量 `load.slot`（要求真实槽类型为 int/bool，拒绝 unknown/容器类型）。窗口只包含相同 `(line, origin)` 调试位置的节点，不跨源行/内联来源；依赖图保留 RAW/WAR/WAW、单定义与同指令读写；不跨内存写、调用、分支/比较融合边界或调试源对象，`Inst` 与对应 `MachineInst` 同步移动。按关键路径/乘法延迟优先做单发射列表调度，只有单发射依赖成本下降且局部活跃值最大/总和均不增加时才提交；O0、Win64、非目标、NO_RA、EH、生成器和循环块保持原顺序，未新增门控或缓存键。
+- 调度后 `analysis.py` 重扫位置、使用/定义位置、跨块标记和块级活跃性，再进入原有 RA/机器验证；`machine_verify` 校验源对象对应、指令选择、操作数和 CFG 后继一致。参考/依赖回归在 [test_machine_schedule.py](../bootstrap/test_machine_schedule.py)，真实程序原生正反例在 [test_machine_schedule_native.py](../bootstrap/test_machine_schedule_native.py)；临时热点 `build/solo/arch/p29-30/sched_hot.py` 用旧版/新版汇编中的 `imulq $5` 先于/晚于 `imulq $3` 与 CPython 输出核对，并保留调用屏障负例。
+
+## P30 连续 list[int] 求和/异或归约 SIMD
+
+- P30 在既有 `o2_vec_try` 入口新增独立分片 `src/backend/o2_vec3.py`（manifest 名 `asm_o2_vec3.py`，位于 `asm_o2_vec2.py` 后），仅对 x86_64 SysV、`-O2`/`-O3` 的 opt2 路径生效；O0、Win64、非目标、EH/生成器、tags、handler 函数保持原路径。它识别 `while` 旋转后的连续 `list[int]` 求和 `s += xs[i]` 或异或 `s ^= xs[i]` 归约：体块可为体内 `load.slot` 列表的 10 条形态（前奏必须按真实 list 槽读取，不能用尚未执行的 load 结果 vreg home），也可为循环外列表值（`load.slot`/`load.global` 等单一定义）的 9 条形态；cond 块固定 `load.slot(j)` / `cmp.lt` / `branch`。只接受 `int` 槽、`list[int]` 槽/值、步长常量 1、索引恰为 `j`、无 `slot.addr`、循环内不写列表/`j`/`acc`、body/cond 临时值不 liveout、`j`/`acc`/`n`/列表源不得落在循环 scratch 寄存器、`pin_entry` 为空且函数不得占用浮点保留寄存器（`fp_reserved==0`）；不处理浮点重结合、未知类型、别名写、动态索引或其他步长。
+- 向量前奏先检查 `j+1` 与各宽度（2/4/8）的加法溢出（`jo` 跳标量尾）、`j >= 0`、列表非空且 `elem_kind==0`、`len >= n`（`n-1` 不溢出），再按运行时 `pa_cpu_avx512`/`pa_cpu_avx2` 派发 AVX-512 8-lane、AVX2 4-lane、SSE2 2-lane（AVX-512 段同时检查 AVX2 可用，避免依赖 AVX-512VL）；求和用 `paddq`/`vpaddq`，异或用 `pxor`/`vpxor`/`vpxorq`，尾部剩余元素跳回原 cond 标量循环；进入向量循环后的加法溢出跳对应水平合并出口（保留已累积结果），不丢结果跳回标量体。空输入、负起点、溢出、越界（包括 `n > len` 的 IndexError 时机）、余数、非 `list[int]`/未知类型、列表变异/别名、步长非 1、liveout 或隐式寄存器不安全时均走原标量路径；未新增环境门控或缓存键。
+- 永久回归在 [test_simd_loop.py](../bootstrap/test_simd_loop.py)（合成 IR 的安全正反例、无 VECT 负例、scratch 寄存器与 O0/Win64 门控、溢出/派发指令证据）与 [test_simd_loop_native.py](../bootstrap/test_simd_loop_native.py)（接受候选 binary 路径，真实公开 `asm`/`build -O2/-O3` 正反例、CPython 输出、空/负起点/余数/越界异常、`PYADAMAS_AVX2=0`/`PYADAMAS_AVX512=0` 回退）；临时热点 `build/solo/arch/p29-30/simd_hot.py` 与 `build/solo/arch/p29-30/ab.py` 记录双方 O2/O3 的哈希、输出、计时与 SIMD 静态计数（`--json`），`ab.py` 复用固定核 39、15 轮公开编译与执行对照。
+
+## P31 离线 PGO
+
+- P31 在 `x86_64-sysv`、入口单文件、`-O2`/`-O3` 上提供显式离线 PGO：`PYADAMAS_PGO_TRAIN`/`PYADAMAS_PGO_SCHEMA`/`PYADAMAS_PGO_SOURCE`/`PYADAMAS_PGO_OPT` 只用于训练编译的块入口计数探针与 schema，`PYADAMAS_PGO_PROFILE` 在最终编译的 `bind_output_plan_target` 读取一次，只在既有布局分支概率中消费；最终代码无探针、不改 CFG/fall-through/EH/运行时 ABI。默认未设置时 O0/O2/O3 不变；`PYADAMAS_LTO=1` 时显式忽略 PGO，首版不组合。详细范围、档案格式和用法见 [pgo.md](pgo.md)。
+- 回归在 [test_pgo.py](../bootstrap/test_pgo.py)（档案解析/拒绝、布局概率、CFG mismatch、EH、训练探针 flags/CFI、LTO 拒绝）与 [test_pgo_native.py](../bootstrap/test_pgo_native.py)（接受候选 binary 路径，真实训练/消费、CPython 输出、无探针、反向热分支 fallthrough、坏档案与 LTO 拒绝）；Gate lanes `test_pgo`、`test_pgo_native`；持久 fixture `bootstrap/pgo_cases/hot.py`（临时 `build/solo/arch/p31-32/pgo_hot.py` 保留），离线编排工具 `tools/pgo.py`。
+
+## P32 跨模块 LTO
+
+- P32 提供显式 `PYADAMAS_LTO=1` 的跨模块链接期优化最小闭环：仅 `build`/`run` 的 `-O2`/`-O3`、Linux `x86_64-sysv`、非 `--asan`/非 `compile-only`；`O0`、`asm`/`check`、Win64、AArch64、`--asan`、`compile-only` 路径完全不变。默认未设置时 O0/O2/O3 行为与产物不变。
+- 严格封闭世界子集：入口恰好一个顶层 `from <module> import ...` 直接导入（无别名/第二导入/动态反射；反射检测走结构化 AST 名字/属性，含别名与空白）；依赖模块顶层只含无默认/装饰器/变量参数的静态纯整数叶函数，无再导入/类/赋值/调用/全局写；模块 `__pa_init` 只做 `__name__`/`__file__`、`func.addr` 函数全局唯一初始化和 RC 配对；每个函数全局在模块内恰好一次写。入口必须证明调用点的函数全局只有一个 import 绑定写、来自对应 extern 模块全局且无重绑定，且 CFG 支配证明精确顺序 `import.module`→extern load→绑定 store→callee load→call；拒绝 EH/生成器/`observable_frames`/handler/closure、`rw_slot`/`guarded_index` 隐式写回与 `.extern`/外部全局写。逐个实参要求唯一 `int` 定义并支配调用，模块形式参数槽合法、类型为 `int` 且不重复；签名/实参个数精确匹配；只优化 `__pa_main` 中的间接 `call`，替换为 `const.int`/`mov`/`bin.add/sub/mul/and/or/xor`，保留 `import.module`、模块初始化、全局绑定、实参求值与顺序。入口重编使用同次只读源快照；模块摘要来自同次编译优化后 IR；LTO 模块编译绕过普通 modcache，避免脏缓存/摘要混用；不拼源码、不改汇编文本、不传 `-flto`/`--gc-sections`。`PYADAMAS_VERIFY_IR` 下摘要存在时对改写后 IR 再验证；PGO 训练/消费环境变量下 driver 强制单 worker；LTO 临时文件仅在本次独占创建的 `lto-*` 目录内登记并只删除登记文件/空目录，不启用 LTO 时不遍历或修改入口临时目录。
+- 详细证明条件、实现位置、用法、限制与临时证据见 [lto.md](lto.md)。回归在 [test_lto.py](../bootstrap/test_lto.py)（7 项：摘要/三种替换、副作用与 `import.module` 保留、模块/入口重绑定、extern 写、别名/双导入、默认参数、非纯函数、初始化额外调用、EH/隐式写回、非 int 实参、非支配绑定、形式槽不匹配）与 [test_lto_native.py](../bootstrap/test_lto_native.py)（3 项：接受候选 binary 路径，真实 O2/O3/O0 正反例、CPython 输出、入口 `call *` 消除、模块符号/初始化保留、双导入/浮点/重绑定保守回退、共享普通 modcache 后改依赖内容用 LTO 核对新源码生效/不串档/成功与失败无 LTO 临时树残留）；Gate lanes `test_lto`、`test_lto_native`。热点 `build/solo/arch/p31-32/lto_hot.py`/`lto_lib.py`；统一 A/B 脚本 `build/solo/arch/p31-32/ab.py` 接受两个已编译二进制、`--workdir`、`--arg`/`--args`、`--json`，固定核 39、15 轮，记录 SHA/输出/stats。
+
+## P33 整数分支融合与仿射 LEA 指令选择
+
+- 默认仅在 x86_64 SysV、`-O2`/`-O3`、非生成器、tags off 的整数标量路径启用；O0、Win64、非目标、非标量、生成器及不满足证明的形态保持原发射。实现集中在 `src/backend/nn.py` 的两个 helper 与 `src/backend/func.py` 的接线，不解析已生成汇编、不新增分片/manifest/接口/环境门控。
+- 分支融合：`x % 2^k`（正二次幂，d<=2^31）或 `(x & mask)`（32 位有符号 mask 可编码）紧邻 `cmp.eq/ne` 零与块尾 `branch` 时，合成 `testq $imm, src` + `jcc`；要求整数标量、单定义、块内单用/无跨块、同一 `(line, origin)`、结果/比较值不 liveout，且不越过 flags/隐式 fall-through/guard 约束。奇数除数仍走既有 `odd_divisible`，`direct_index_branch` 与标签/落点机制保持原序；不满足时回退原 `andq/cmpq/jcc`。
+- 仿射 LEA：`bin.mul` 常量系数紧接 `bin.add`/`bin.sub` 常量时，若乘结果单定义、块内单用/无跨块、同源位置、源与目标均为整数寄存器、系数属于可编码集合 `{1,2,3,4,5,8,9}`、位移在 int32 范围，则发射单条 `leaq disp(base,index,scale)`；覆盖负位移与 64 位回绕等价，系数 6/7/10、位移越界、非寄存器、非 int、多用/跨块及目标不可融合时回退原 `imul/add`。NO_RA 下输出仍与 CPython 核对。
+- 真实 -O3 对照 `build/solo/arch/p33-34/oldcollatz.s`：原 `mov/and/cmp/je` 与 `mov $3/imul/add $1` 在新发射中变为 `testq $1` 与 `leaq 1(...)`，输出 `5024987 323 35655` 与旧产物一致。持久 fixture [bootstrap/int_select_cases/hot.py](../bootstrap/int_select_cases/hot.py) 覆盖负数、正二次幂 mod、mask eq/ne、多系数/负位移、系数 6 回退；CPython 输出 `18012`。
+- 回归在 [test_int_select.py](../bootstrap/test_int_select.py)（最小 IR 正反例、mask/mod、奇除数/多用拒绝、LEA 多系数与回退、Win64/NO_RA）与 [test_int_select_native.py](../bootstrap/test_int_select_native.py)（接受候选 binary，O2/O3 汇编与 CPython 输出、O0/NO_RA、非 2 幂/多用/系数 6/位移越界负例）；Gate lanes `test_int_select`、`test_int_select_native`。
+
+## P34 连续 list[float] 更新的安全双 lane packed 窗口
+
+- 在既有 `o2_idx.fp_try_window` 的证明范围内，新增独立分片 `src/backend/o2_fpwin.py`（manifest 名 `asm_o2_fpwin.py`，位于 `asm_o2_idx.py` 后）；不修改 `func.py`、不新增接口或环境门控。仅 x86_64 SysV、`-O2`/`-O3`、非生成器、tags off、无 EH/handler 的函数沿用 `fp_try_window` 的原门控；O0、Win64、非目标及原有标量/Mandelbrot 向量路径保持原发射。
+- 窗口必须完全由 `index.set` 更新组成（拒绝 `store.slot` 投影）；每次更新只接受 `target = target ± product`，且 target load 是左操作数、product 是**左结合**浮点 `bin.mul` 链，叶子限于直接 float 槽、同一 `list[float]` 的仿射 load（固定常量索引或同一 `rel_base + 常量`）、以及安全驻留的循环外 float 值。右子树若仍是窗口内 `bin.mul` 则直接拒绝整窗，避免把 `a*(b*c)` 发射成 `(a*b)*c`；相邻 target 偏移且每 lane 分量/load 偏移相邻的更新配对为 SSE2 双 lane，剩余标量尾项按原左链顺序发射。
+- 严格按 lane 保持原 IEEE 乘/加/减顺序与操作数次序：只用 `movsd/movapd/movupd/unpcklpd/mulpd/subpd/addpd`，不使用 FMA、fastmath、水平合并或重结合；NaN、±0、inf、舍入与异常传播按逐 lane 双精度语义。配对前对窗口内所有 target 写入与 target/mass/其他 list 读取做别名证明：同坐标同偏移写读拒绝；固定与相对坐标混用时若可能相交则要求 `base >= req`（在既有 guard 上加下界检查，失败回退原标量路径）；原 fixed/rel 长度与索引范围 guard 保留。负索引、中间写、同窗写后读、别名和越界均拒绝或走原 fallback。
+- 仅当至少成功发射一个 pair 时才替换原窗口 code 并加所需下界 guard；没有任何 pair 时保留原 `code`、不增加 guard。配对只使用保留的 XMM0..2，不占用临时池或提升槽；配对/标量尾项都按 target 先读、因子从左到右乘、最后加/减的 IR 顺序。
+- 真实 `bench/compare/nbody.py` 在 O2/O3 命中 packed `movupd/mulpd/subpd/addpd`，输出与 CPython 及旧产物一致；`bench/compare/mandelbrot.py` 的既有向量发射未被本优化改动。持久回归在 [test_float_window.py](../bootstrap/test_float_window.py)（7 项：左链正例、真实 N-body、别名/中间写、bounds 与 base 下界、负索引/相对别名、右结合不等价浮点舍入样例、NaN/inf/±0）与 [test_float_window_native.py](../bootstrap/test_float_window_native.py)（9 项，接受候选 binary 路径，覆盖 O2/O3、O0/Win64、真实 N-body/Mandelbrot 与 CPython 输出，以及无成功 pair 时与基线汇编逐字节一致）；Gate lanes `test_float_window`、`test_float_window_native`。
+- 临时工具 `build/solo/arch/p33-34/ab.py` 复用公开 base/candidate O2/O3 对照（CPython 输出、SHA、汇编静态计数、固定核 39、15 轮、`--json`），并新增 `--mandel-attrib`：直接使用既有 `mandel`/`mandel-c`，以 `env` 封装同轮 default / AVX2-only / scalar / C GCC 四个 lane 调用 `pinbench.measure_case`，校验输出 `2990360`。

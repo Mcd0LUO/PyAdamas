@@ -5,9 +5,9 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_op_eq.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-    # stage0 cpp-final:src/lower/expr_container.cpp lower_ifexp：先分配借槽（new_borrow_slot），
+    # lower_ifexp：先分配借槽（new_borrow_slot），
     # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
-    # load.slot。块名与 stage0 完全一致（IR 逐字节契约的一部分）。
+    # load.slot。块名完全一致（IR 逐字节契约的一部分）。
     test: Node = grp(n, "test:")[0]
     body: Node = grp(n, "body:")[0]
     orelse: Node = grp(n, "orelse:")[0]
@@ -16,9 +16,9 @@
     # ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
     # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
     # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
-    # 源码里 `x if cond else y` 的堆结果就是这个形态）。stage0 出口对借用槽
-    # 一条指令都不发（连 load/dec/清零都没有），这里与 stage0 对齐。
-    f.borrow_slots.append(tmp)
+    # 源码里 `x if cond else y` 的堆结果就是这个形态）。出口对借用槽
+    # 一条指令都不发（连 load/dec/清零都没有），这里。
+    f.ownership.borrow(tmp)
     c: int = gen_expr(m, f, env, test)
     c = truth_val(m, f, env, c, expr_type(m, env, test))
     then_b: int = fn_new_block(f, "ifexp.then")
@@ -37,26 +37,26 @@
     e_jump(m, f, end_b)
     fn_switch(f, end_b)
     return e_load_slot(m, f, tmp, ty)
-def class_format_slot(ty: str) -> int:
-    ci: int = cls_find(ty)
+def class_format_slot(imports_ctx: PyImportContext, ty: str) -> int:
+    ci: int = cls_find(imports_ctx, ty)
     if ci >= 0:
-        cl: Cls = CLASSES[ci]
+        cl: Cls = imports_ctx.registry.items[ci]
         mi: int = cls_lk_find(cl, "__format__")
         if mi < 0 or len(cl.lk_ptys[mi]) != 2 or cl.lk_ptys[mi][1] != IR_STR or cl.lk_rets[mi] != IR_STR:
             unsup("__format__ signature for " + ty)
         return cl.lk_slots[mi]
-    # 纯 Python 模块类（decimal.Decimal 等）的 __format__ —— stage0 把
+    # 纯 Python 模块类（decimal.Decimal 等）的 __format__ —— 把
     # 模块类实例当 TyKind::Class，f-string/format() 走同一个 __format__ 槽。
-    pci: int = pymodcls_by_ty(ty)
+    pci: int = pymodcls_by_ty(imports_ctx, ty)
     if pci >= 0:
-        row: int = pymodcls_method_row(pci, "__format__")
+        row: int = pymodcls_method_row(imports_ctx, pci, "__format__")
         if row < 0:
             return -1
-        if PM_M_KIND[row] != 0 or len(PM_M_PTYS[row]) != 1 or PM_M_PTYS[row][0] != IR_STR:
+        if imports_ctx.methods[row].kind != 0 or len(imports_ctx.methods[row].signature.params) != 1 or imports_ctx.methods[row].signature.params[0] != IR_STR:
             unsup("__format__ signature for " + ty)
-        if PM_M_RET[row] != IR_STR:
+        if imports_ctx.methods[row].signature.ret != IR_STR:
             unsup("__format__ return type for " + ty)
-        return PM_M_SLOT[row]
+        return imports_ctx.methods[row].slot
     return -1
 
 
@@ -70,9 +70,9 @@ def fmt_fn_for(ty: str) -> str:
     if ty == IR_FLOAT:
         return "pa_fmt_f64"
     if ty == "u64":
-        # T-COV B18：定宽 u64 的 f-string 格式化（stage0 FmtU64，无符号）。
+        # 定宽 u64 的 f-string 格式化（FmtU64，无符号）。
         return "pa_fmt_u64"
-    # stage0 lower_joined 的定宽整数分派 —— 8/16/32 位（有无符号）在槽内
+    # lower_joined 的定宽整数分派 —— 8/16/32 位（有无符号）在槽内
     # 恒是规范值，格式化走 i64 版；big 走 pa_big_fmt（BigFmt）。
     if ty in ("i8", "i16", "i32"):
         return "pa_fmt_i64"
@@ -156,10 +156,10 @@ def gen_template(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 cpp-final:src/lower/expr_convert.cpp lower_joined（f-string）：先发空串 seed →
+    # lower_joined（f-string）：先发空串 seed →
     # 逐段 piece（常量 const.str；FormattedValue 走 pa_fmt_*）→ 段间
     # pa_str_concat。行号口径：内嵌表达式在 f-string 子解析器里从 1 起，
-    # stage0 的 cur_line 被改写后**不恢复**（后续指令沿用，直到下个语句/目标
+    # cur_line 被改写后**不恢复**（后续指令沿用，直到下个语句/目标
     # 复位）。
     return gen_joined_parts(m, f, env, n)
 
@@ -189,11 +189,11 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             val: Node = grp(part, "value:")[0]
             vty: str = expr_type(m, env, val)
             # T-COV B05 的 Path/容器 Convert 分派（B18 切分时丢失，本轨恢复）：
-            # conv == -1 时 stage0 在 spec 之后再做 convert，故只预取函数名。
+            # conv == -1 时在 spec 之后再做 convert，故只预取函数名。
             cvt: str = ""
             if conv == -1:
                 cvt = fmt_conv_fn(vty)
-                # unknown / 显式联合（unknown 值域）的 f-string —— stage0 先
+                # unknown / 显式联合（unknown 值域）的 f-string —— 先
                 # convert_to(..., str)（StrAny：CPYFLOAT 按 double、容器按 repr、
                 # 其余按整数），再拿字符串按说明符走 pa_fmt_str。
                 if cvt == "" and ty_union_domain(vty) == 1:
@@ -201,14 +201,14 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             fn: str = "pa_fmt_str"
             slot: int = -1
             if cvt == "" and conv == -1:
-                slot = class_format_slot(vty)
+                slot = class_format_slot(m.imports, vty)
                 if slot < 0:
                     fn = fmt_fn_for(vty)
             prev: int = m.expr_line
             m.expr_line = 1
             m.cur_line = 1
             rawv: int = gen_expr(m, f, env, val)
-            # stage0 lower_joined 的 Convert 分支（!s/!r/!a）：先转 str 再走
+            # lower_joined 的 Convert 分支（!s/!r/!a）：先转 str 再走
             # pa_fmt_str；转换在 spec 之前（IR 相对序逐字节复刻）。
             if conv == 115:
                 if vty != IR_STR:
@@ -218,12 +218,12 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if vty == IR_STR:
                     rawv = e_call_rt(m, f, "pa_repr_str", IR_STR, [rawv])
                     rc_temp_push(m, f, rawv)
-                elif cls_find(vty) >= 0:
+                elif cls_find(m.imports, vty) >= 0:
                     unsup("f-string conversion on class " + vty)
                 else:
                     rawv = convert_to_str(m, f, rawv, vty)
                 fn = "pa_fmt_str"
-            # stage0：spec 先默认 const.str("")，有格式说明时再按 JoinedStr
+            # spec 先默认 const.str("")，有格式说明时再按 JoinedStr
             # 递归 lower（空串 seed 也要发；常量序号/指令序逐字节复刻）。
             spec: int = e_const_str(m, f, intern_str(m, ""))
             fsv: list[Node] = maybe_grp(part, "format_spec:")
@@ -259,7 +259,7 @@ def ty_is_seq_ty(t: str) -> int:
 
 
 def fixed_int_ty(t: str) -> bool:
-    # stage0 is_int_kind：定宽整数（i8..u32）与 int 同链（'i'）。
+    # is_int_kind：定宽整数（i8..u32）与 int 同链（'i'）。
     if t in ("i8", "i16", "i32", "u8"):
         return True
     if t in ("u16", "u32", "u64"):
@@ -268,7 +268,7 @@ def fixed_int_ty(t: str) -> bool:
 
 
 def chain_key_kind(t: str) -> int:
-    # stage0 Lowerer::key_kind：0 int/bool/None/定宽整数；1 str；2 float；
+    # Lowerer::key_kind：0 int/bool/None/定宽整数；1 str；2 float；
     # 4 big；3 其它（按机器字比较）。
     if t == IR_INT or t == IR_BOOL or t == IR_NONE:
         return 0
@@ -283,27 +283,27 @@ def chain_key_kind(t: str) -> int:
     return 3
 
 
-def tuple_is_variadic(t: str) -> bool:
-    es: list[str] = tuple_elem_tys(t)
+def tuple_is_variadic(scope_ctx: PyImportContext, t: str) -> bool:
+    es: list[str] = scope_ctx.semantic.types.tuple_elements(t)
     if len(es) > 0 and es[len(es) - 1] == "...":
         return True
     return False
 
 
-def elem_chain(t: str) -> str:
-    # stage0 expr_ops_eq 的 append_elem_chain：容器元素链（每层一个字符）。
+def elem_chain(scope_ctx: PyImportContext, t: str) -> str:
+    # expr_ops_eq 的 append_elem_chain：容器元素链（每层一个字符）。
     #   i=int/bool/None/定宽整数；s=str；f=float；b=big；l=子 list/tuple；
     #   d=子 dict；t=子 set；x=unknown/其它。
     et: str = "unknown"
     if ty_is_list_ty(t) == 1:
-        et = list_inner_ty(t)
+        et = scope_ctx.semantic.types.list_element(t)
     elif ty_is_tuple_ty(t) == 1:
-        es: list[str] = tuple_elem_tys(t)
+        es: list[str] = scope_ctx.semantic.types.tuple_elements(t)
         if es:
             et = es[0]
-        # stage0：定长异构元组（!variadic 且 >1 元素）各元素 key_kind 不一致
+        # 定长异构元组（!variadic 且 >1 元素）各元素 key_kind 不一致
         # 时没法用一种方式比，元素类型退 unknown（'x'）。
-        if len(es) > 1 and not tuple_is_variadic(t):
+        if len(es) > 1 and not tuple_is_variadic(scope_ctx, t):
             k0: int = chain_key_kind(es[0])
             j: int = 1
             while j < len(es):
@@ -312,13 +312,13 @@ def elem_chain(t: str) -> str:
                     break
                 j += 1
     elif ty_is_dict_ty(t):
-        et = dict_val_ty(t)
+        et = scope_ctx.semantic.types.dict_value(t)
     if ty_is_list_ty(et) == 1 or ty_is_tuple_ty(et) == 1:
-        return "l" + elem_chain(et)
+        return "l" + elem_chain(scope_ctx, et)
     if ty_is_dict_ty(et):
-        return "d" + elem_chain(et)
+        return "d" + elem_chain(scope_ctx, et)
     if ty_is_set_ty(et):
-        return "t" + elem_chain(et)
+        return "t" + elem_chain(scope_ctx, et)
     kk: int = chain_key_kind(et)
     if kk == 0:
         return "i"
@@ -350,11 +350,11 @@ def chain_has_x(c: str) -> bool:
     return False
 
 
-def container_eq_chain(lt: str, rt: str) -> str:
-    # stage0 lower_container_eq 的元素链合并：链相同直接用；不同时一侧全 x
+def container_eq_chain(scope_ctx: PyImportContext, lt: str, rt: str) -> str:
+    # lower_container_eq 的元素链合并：链相同直接用；不同时一侧全 x
     # （信息缺失）→ 两边都降级成 x；真冲突 → 返回空串（调用方退回通用 Cmp）。
-    lc: str = elem_chain(lt)
-    rc: str = elem_chain(rt)
+    lc: str = elem_chain(scope_ctx, lt)
+    rc: str = elem_chain(scope_ctx, rt)
     if lc == rc:
         return lc
     if chain_all_x(lc) and chain_all_x(rc):
@@ -369,52 +369,52 @@ def container_eq_chain(lt: str, rt: str) -> str:
 
 
 
-def cls_assignable_ty(pt: str, at: str) -> int:
-    # stage0 assignable(pt, at)：同类或子类（at 的基类链上能找到 pt）。
+def cls_assignable_ty(scope_ctx: PyImportContext, pt: str, at: str) -> int:
+    # assignable(pt, at)：同类或子类（at 的基类链上能找到 pt）。
     if pt == at:
         return 1
-    ci: int = cls_find(at)
+    ci: int = cls_find(scope_ctx, at)
     if ci < 0:
         return 0
     # 多继承的父类在 MRO 里（base_cid 只覆盖主基类链）。
-    ms: list[int] = CLASSES[ci].mro
+    ms: list[int] = scope_ctx.registry.items[ci].mro
     if ms:
         k0: int = 1
         while k0 < len(ms):
-            if CLASSES[ms[k0]].name == pt:
+            if scope_ctx.registry.items[ms[k0]].name == pt:
                 return 1
             k0 += 1
         return 0
-    k: int = CLASSES[ci].base_cid
+    k: int = scope_ctx.registry.items[ci].base_cid
     while k >= 0:
-        if CLASSES[k].name == pt:
+        if scope_ctx.registry.items[k].name == pt:
             return 1
-        k = CLASSES[k].base_cid
+        k = scope_ctx.registry.items[k].base_cid
     return 0
 
 
-def dunder_ok(ci: Cls, mi: int, aty: str) -> int:
-    # stage0 dunder_call 的可用性判据：实参恰好 1 个（+self）、返回类型精确
+def dunder_ok(scope_ctx: PyImportContext, ci: Cls, mi: int, aty: str) -> int:
+    # dunder_call 的可用性判据：实参恰好 1 个（+self）、返回类型精确
     # bool、形参是具体类时实参必须可赋值（unknown 放行，由用户保证）。
     if len(ci.lk_ptys[mi]) != 2:
         return 0
     if ci.lk_rets[mi] != IR_BOOL:
         return 0
     pt: str = ci.lk_ptys[mi][1]
-    # 显式联合形参（unknown 值域）不比类，stage0 dunder_call 直接放行；
+    # 显式联合形参（unknown 值域）不比类，dunder_call 直接放行；
     # 实参装箱由 emit_dunder_vcall 的 coerce(union → unknown) 负责。
     if pt != "unknown" and ty_union_domain(pt) == 1:
         return 1
-    if cls_find(pt) < 0:
+    if cls_find(scope_ctx, pt) < 0:
         return 1
     if aty in ("unknown", ""):
         return 1
-    return cls_assignable_ty(pt, aty)
+    return cls_assignable_ty(scope_ctx, pt, aty)
 
 
 def emit_dunder_vcall(m: IrMod, f: IrFn, ci: Cls, mi: int, recv: int,
                       other: int, aty: str) -> int:
-    # stage0 dunder_call 的 -O0 形态：实参按形参类型 coerce 后发 vcall
+    # dunder_call 的 -O0 形态：实参按形参类型 coerce 后发 vcall
     # （dunder 不做静态去虚化）。
     av: int = coerce(m, f, other, aty, ci.lk_ptys[mi][1])
     return e_vcall(m, f, ci.lk_slots[mi], ci.lk_rets[mi], [recv, av])
@@ -422,14 +422,14 @@ def emit_dunder_vcall(m: IrMod, f: IrFn, ci: Cls, mi: int, recv: int,
 
 def dunder_eq_step(m: IrMod, f: IrFn, ci: Cls, recv: int, other: int,
                    aty: str, ne: int) -> int:
-    # stage0 lower_dunder_eq 的 one()：!= 先试 __ne__，退 __eq__ + un.not。
+    # lower_dunder_eq 的 one()：!= 先试 __ne__，退 __eq__ + un.not。
     # 返回 -1 = 该类没有可用的 dunder。
     if ne == 1:
         mn: int = cls_lk_find(ci, "__ne__")
-        if mn >= 0 and dunder_ok(ci, mn, aty) == 1:
+        if mn >= 0 and dunder_ok(m.imports, ci, mn, aty) == 1:
             return emit_dunder_vcall(m, f, ci, mn, recv, other, aty)
     me: int = cls_lk_find(ci, "__eq__")
-    if me < 0 or dunder_ok(ci, me, aty) == 0:
+    if me < 0 or dunder_ok(m.imports, ci, me, aty) == 0:
         return -1
     r: int = emit_dunder_vcall(m, f, ci, me, recv, other, aty)
     if ne == 1:
@@ -437,38 +437,38 @@ def dunder_eq_step(m: IrMod, f: IrFn, ci: Cls, recv: int, other: int,
     return r
 
 
-def pm_dunder_ok(row: int, ot: str) -> int:
-    # 模块类 dunder 的可用性判据（stage0 dunder_call + want_ret=bool）：
+def pm_dunder_ok(imports_ctx: PyImportContext, row: int, ot: str) -> int:
+    # 模块类 dunder 的可用性判据（dunder_call + want_ret=bool）：
     # 普通方法、除 self 外 1 个位置形参、返回类型恰为 bool、实参可赋值。
-    if PM_M_KIND[row] != 0:
+    if imports_ctx.methods[row].kind != 0:
         return 0
-    if len(PM_M_PTYS[row]) != 1:
+    if len(imports_ctx.methods[row].signature.params) != 1:
         return 0
-    if PM_M_PTYS[row][0][0:1] == "*":
+    if imports_ctx.methods[row].signature.params[0][0:1] == "*":
         return 0
-    if PM_M_RET[row] != IR_BOOL:
+    if imports_ctx.methods[row].signature.ret != IR_BOOL:
         return 0
-    return dunder_arg_ok(PM_M_PTYS[row][0], ot)
+    return dunder_arg_ok(imports_ctx, imports_ctx.methods[row].signature.params[0], ot)
 
 
 def emit_pm_dunder1(m: IrMod, f: IrFn, ci: int, row: int, recv: int,
                     other: int, aty: str) -> int:
     # 模块类一元实参 dunder 的 vcall（返回 bool，无 RC 登记）。
-    pt: str = PM_M_PTYS[row][0]
+    pt: str = m.imports.methods[row].signature.params[0]
     if pt != "" and pt != "unknown" and pt != aty:
         other = coerce(m, f, other, aty, pt)
-    return e_vcall(m, f, PM_M_SLOT[row], PM_M_RET[row], [recv, other])
+    return e_vcall(m, f, m.imports.methods[row].slot, m.imports.methods[row].signature.ret, [recv, other])
 
 
 def pm_dunder_eq_step(m: IrMod, f: IrFn, ci: int, recv: int, other: int,
                       aty: str, ne: int) -> int:
-    # stage0 lower_dunder_eq 的 one()（模块类版）：!= 先试 __ne__，退 __eq__ + not。
+    # lower_dunder_eq 的 one()（模块类版）：!= 先试 __ne__，退 __eq__ + not。
     if ne == 1:
-        rn: int = pymodcls_method_row(ci, "__ne__")
-        if rn >= 0 and pm_dunder_ok(rn, aty) == 1:
+        rn: int = pymodcls_method_row(m.imports, ci, "__ne__")
+        if rn >= 0 and pm_dunder_ok(m.imports, rn, aty) == 1:
             return emit_pm_dunder1(m, f, ci, rn, recv, other, aty)
-    re: int = pymodcls_method_row(ci, "__eq__")
-    if re < 0 or pm_dunder_ok(re, aty) == 0:
+    re: int = pymodcls_method_row(m.imports, ci, "__eq__")
+    if re < 0 or pm_dunder_ok(m.imports, re, aty) == 0:
         return -1
     rv: int = emit_pm_dunder1(m, f, ci, re, recv, other, aty)
     if ne == 1:
@@ -479,12 +479,12 @@ def pm_dunder_eq_step(m: IrMod, f: IrFn, ci: int, recv: int, other: int,
 def dunder_eq_side(m: IrMod, f: IrFn, st: str, ot: str, recv: int,
                    other: int, ne: int) -> int:
     # 一侧的 ==/!= dunder（普通类或模块类）；-1 = 该侧没有可用实现。
-    ci: int = cls_find(st)
+    ci: int = cls_find(m.imports, st)
     if ci >= 0:
-        if CLASSES[ci].is_exc == 1:
+        if m.imports.registry.items[ci].is_exc == 1:
             return -1
-        return dunder_eq_step(m, f, CLASSES[ci], recv, other, ot, ne)
-    pci: int = pymodcls_by_ty(st)
+        return dunder_eq_step(m, f, m.imports.registry.items[ci], recv, other, ot, ne)
+    pci: int = pymodcls_by_ty(m.imports, st)
     if pci >= 0:
         return pm_dunder_eq_step(m, f, pci, recv, other, ot, ne)
     return -1
@@ -492,7 +492,7 @@ def dunder_eq_side(m: IrMod, f: IrFn, st: str, ot: str, recv: int,
 
 def gen_dunder_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
                     ne: int) -> int:
-    # stage0：先左后右（左边类没有可用 __eq__ 时右边的实现仍可接收它）。
+    # 先左后右（左边类没有可用 __eq__ 时右边的实现仍可接收它）。
     r1: int = dunder_eq_side(m, f, lt, rt, va, vb, ne)
     if r1 >= 0:
         return r1
@@ -502,20 +502,20 @@ def gen_dunder_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
 def gen_dunder_cmp_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
                         ot: str, name: str, mirror: int) -> int:
     # 一侧（mirror=0 左正向 / =1 右镜像）的大小比较 dunder。
-    ci: int = cls_find(st)
-    if ci >= 0 and CLASSES[ci].is_exc == 0:
-        mi: int = cls_lk_find(CLASSES[ci], name)
-        if mi >= 0 and dunder_ok(CLASSES[ci], mi, ot) == 1:
+    ci: int = cls_find(m.imports, st)
+    if ci >= 0 and m.imports.registry.items[ci].is_exc == 0:
+        mi: int = cls_lk_find(m.imports.registry.items[ci], name)
+        if mi >= 0 and dunder_ok(m.imports, m.imports.registry.items[ci], mi, ot) == 1:
             va: int = gen_expr(m, f, env, n.kids[0])
             vb: int = gen_expr(m, f, env, n.kids[1])
             if mirror == 1:
-                return emit_dunder_vcall(m, f, CLASSES[ci], mi, vb, va, ot)
-            return emit_dunder_vcall(m, f, CLASSES[ci], mi, va, vb, ot)
+                return emit_dunder_vcall(m, f, m.imports.registry.items[ci], mi, vb, va, ot)
+            return emit_dunder_vcall(m, f, m.imports.registry.items[ci], mi, va, vb, ot)
         return -1
-    pci: int = pymodcls_by_ty(st)
+    pci: int = pymodcls_by_ty(m.imports, st)
     if pci >= 0:
-        row: int = pymodcls_method_row(pci, name)
-        if row >= 0 and pm_dunder_ok(row, ot) == 1:
+        row: int = pymodcls_method_row(m.imports, pci, name)
+        if row >= 0 and pm_dunder_ok(m.imports, row, ot) == 1:
             va2: int = gen_expr(m, f, env, n.kids[0])
             vb2: int = gen_expr(m, f, env, n.kids[1])
             if mirror == 1:
@@ -525,12 +525,12 @@ def gen_dunder_cmp_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
 
 
 def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
-    # stage0 lower_dunder_cmp：__lt__/__le__/__gt__/__ge__（含右操作数镜像）。
+    # lower_dunder_cmp：__lt__/__le__/__gt__/__ge__（含右操作数镜像）。
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
-    lci: int = cls_find(lt)
-    rci: int = cls_find(rt)
-    if lci < 0 and rci < 0 and pymodcls_by_ty(lt) < 0 and pymodcls_by_ty(rt) < 0:
+    lci: int = cls_find(m.imports, lt)
+    rci: int = cls_find(m.imports, rt)
+    if lci < 0 and rci < 0 and pymodcls_by_ty(m.imports, lt) < 0 and pymodcls_by_ty(m.imports, rt) < 0:
         return -1
     fwd: str = "__" + kind + "__"
     rev: str = "__" + reflected_kind(kind) + "__"
@@ -542,8 +542,8 @@ def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
 
 def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
                       ne: int) -> int:
-    # stage0 lower_container_eq：两 list/tuple（跨类恒不等）、两 dict、两 set、
-    # 两 range。返回 -1 = 该分支不适用（调用方继续按 stage0 顺序往下走）。
+    # lower_container_eq：两 list/tuple（跨类恒不等）、两 dict、两 set、
+    # 两 range。返回 -1 = 该分支不适用（调用方继续顺序往下走）。
     ls: int = ty_is_seq_ty(lt)
     rs: int = ty_is_seq_ty(rt)
     if ls == 1 and rs == 1:
@@ -555,7 +555,7 @@ def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
             if ne == 1:
                 return e_un_not(m, f, c0)
             return c0
-        ch: str = container_eq_chain(lt, rt)
+        ch: str = container_eq_chain(m.imports, lt, rt)
         if ch == "":
             return -1
         cs: int = e_const_str(m, f, intern_str(m, ch))
@@ -564,7 +564,7 @@ def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
             return e_un_not(m, f, rv)
         return rv
     if ty_is_dict_ty(lt) and ty_is_dict_ty(rt):
-        ch2: str = container_eq_chain(lt, rt)
+        ch2: str = container_eq_chain(m.imports, lt, rt)
         if ch2 == "":
             return -1
         cs2: int = e_const_str(m, f, intern_str(m, ch2))
@@ -596,7 +596,7 @@ def opt_str_ty(t: str) -> int:
 
 def gen_str_cross_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
                        kind: str, ne: int) -> int:
-    # stage0 的 str/bytes 与其它类型 ==/!= 规则（CPython 口径）：
+    # str/bytes 与其它类型 ==/!= 规则（CPython 口径）：
     #   str vs bytes 恒不等；str/bytes vs 非字符串域恒不等；
     #   Optional[str] 与 str 走 pa_str_eq_unknown（NULL/非串安全）。
     l_str: bool = False
@@ -640,14 +640,14 @@ def gen_str_cross_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
     if (l_like and not maybe_r) or (r_like and not maybe_l):
         return e_const_bool(m, f, ne)
     if l_like and r_like:
-        # 两侧都是同类字符串：落到 stage0 最后的通用 Cmp（后端按 str/bytes
+        # 两侧都是同类字符串：落到最后的通用 Cmp（后端按 str/bytes
         # 静态类型发 pa_str_eq/pa_bytes_eq）。
         return e_cmp(m, f, kind, va, vb)
     return -1
 
 
 def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
-    # stage0 compare_ops lower_cmp_single 的 ==/!= 分派序：
+    # compare_ops lower_cmp_single 的 ==/!= 分派序：
     #   big →（先左后右求值）→ dunder __eq__/__ne__ → 容器逐元素 →
     #   str/bytes 跨类型规则 → unknown 域 → 数值域 → 通用 Cmp。
     lt: str = expr_type(m, env, n.kids[0])
@@ -657,7 +657,7 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         ne = 1
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
-    # datetime / timedelta 的 ==/!=（stage0 compare_ops.cpp 的
+    # datetime / timedelta 的 ==/!=（
     # datetime/timedelta 分支在分派序最前）：三路比较入口 + 与 0 比较。
     # 必须放在两侧求值之前 —— natcls_dt_cmp_gen 自己求值操作数。
     if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
@@ -688,8 +688,8 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         c1: int = e_const_int(m, f, cop)
         va = any_cmp_prep(m, f, va, lt)
         vb = any_cmp_prep(m, f, vb, rt)
-        cdl: int = e_const_int(m, f, any_cmp_desc(lt))
-        cdr: int = e_const_int(m, f, any_cmp_desc(rt))
+        cdl: int = e_const_int(m, f, any_cmp_desc(m.imports, lt))
+        cdr: int = e_const_int(m, f, any_cmp_desc(m.imports, rt))
         return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [c1, va, vb, cdl, cdr])
     if lt == IR_NONE or rt == IR_NONE:
         # 0.953：裸 None 不再与整数 0 同值；非 Optional 标量/容器与 None
@@ -707,13 +707,13 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         a: int = coerce(m, f, va, lt, cty)
         b: int = coerce(m, f, vb, rt, cty)
         return e_cmp(m, f, kind, a, b)
-    # stage0 兜底：非数值域（类实例/None/容器链冲突/函数值…）走通用 Cmp，
+    # 兜底：非数值域（类实例/None/容器链冲突/函数值…）走通用 Cmp，
     # 由后端按操作数静态类型选指令。
     return e_cmp(m, f, kind, va, vb)
 
 
 def percent_desc_char(t: str) -> str:
-    # stage0 lower_percent_format 的元素描述符：u64→'u'；定宽/int→'i'；
+    # lower_percent_format 的元素描述符：u64→'u'；定宽/int→'i'；
     # bool→'b'；float→'f'；str/bytes→'s'；None→'n'；big→'B'；其它→'x'。
     if t == "u64":
         return "u"
@@ -732,24 +732,24 @@ def percent_desc_char(t: str) -> str:
     return "x"
 
 
-def percent_list_kind(vt: str) -> int:
-    # stage0 list_kind_filled(mk_list(vt))：0 非堆 / 1 堆 / 2 mixed·unknown /
+def percent_list_kind(imports_ctx: PyImportContext, vt: str) -> int:
+    # list_kind_filled(mk_list(vt))：0 非堆 / 1 堆 / 2 mixed·unknown /
     # 4 全 float。
     if vt in ("unknown", ""):
         return 2
     if vt == IR_FLOAT:
         return 4
-    if is_heap(vt) == 1:
+    if is_heap(imports_ctx, vt) == 1:
         return 1
     return 0
 
 
 def percent_retain(m: IrMod, f: IrFn, v: int, vt: str, kind: int) -> None:
-    # stage0 retain_elem(v, kind)：0 机器字不 retain；堆值 rc_inc；unknown 域
+    # retain_elem(v, kind)：0 机器字不 retain；堆值 rc_inc；unknown 域
     # rc_inc_unknown（容器未定型时保守补一份引用）。
     if kind == 0:
         return
-    if is_heap(vt) == 1:
+    if is_heap(m.imports, vt) == 1:
         rc_inc(m, f, v)
         return
     if vt in ("unknown", ""):
@@ -757,9 +757,9 @@ def percent_retain(m: IrMod, f: IrFn, v: int, vt: str, kind: int) -> None:
 
 
 def gen_percent_format(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
-    # stage0 expr_ops.cpp lower_percent_format：str/bytes 的 % 格式化。
+    # lower_percent_format：str/bytes 的 % 格式化。
     # 右侧是 tuple → 直接当实参列表（CPython 口径）；否则单值装箱成
-    # list[vt]（元素按静态类型 retain）。描述串逐字节复刻 stage0 口径。
+    # list[vt]（元素按静态类型 retain）。描述串逐字节口径。
     rt: str = expr_type(m, env, n.kids[1])
     # Variadic parameters use a list-backed tuple in the method ABI.
     var_pack: bool = False
@@ -772,11 +772,11 @@ def gen_percent_format(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
     argtys: list[str] = []
     if var_pack:
         tuple_args = 1
-        argtys.append(list_inner_ty(rt))
+        argtys.append(m.semantic.types.list_element(rt))
     elif tuple_args == 1:
-        argtys = tuple_elem_tys(rt)
-        # 变长 tuple（tuple[T, ...]）：stage0 的 sub 只保存元素类型一次。
-        if tuple_is_variadic(rt) and len(argtys) > 0:
+        argtys = m.semantic.types.tuple_elements(rt)
+        # 变长 tuple（tuple[T, ...]）：sub 只保存元素类型一次。
+        if tuple_is_variadic(m.imports, rt) and len(argtys) > 0:
             argtys = [argtys[0]]
     else:
         argtys.append(rt)
@@ -794,7 +794,7 @@ def gen_percent_format(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
         if vt == "":
             vt = "unknown"
         v: int = gen_expr(m, f, env, n.kids[1])
-        kind: int = percent_list_kind(vt)
+        kind: int = percent_list_kind(m.imports, vt)
         percent_retain(m, f, v, vt, kind)
         lty: str = "list[" + vt + "]"
         args = e_list_new(m, f, [v], lty)
@@ -814,7 +814,7 @@ def gen_percent_format(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
 
 
 def fmt_fn_for_ty(t: str) -> str:
-    # stage0 str.format 的按类型 Fmt* 分派（最小建模：数值/str/bool）。
+    # str.format 的按类型 Fmt* 分派（最小建模：数值/str/bool）。
     if t == IR_BOOL:
         return "pa_fmt_bool"
     if t == IR_INT or fixed_int_ty(t):
@@ -827,10 +827,10 @@ def fmt_fn_for_ty(t: str) -> str:
 
 
 def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # stage0 method_str.cpp lower_str_format 的最小建模：格式串必须是编译期
+    # lower_str_format 的最小建模：格式串必须是编译期
     # 字面量；字段支持 {} 自动编号 / {0} 显式下标 / {name} 关键字 / {{ }} 转义 /
     # 静态说明符 {:spec} / 转换 {!s}/{!r}。逐段 Fmt* → StrConcat，acc 从空串起
-    # （与 stage0 的零运行期新代码口径一致）。属性/下标字段与非字面量格式串
+    # （零运行期新代码口径一致）。属性/下标字段与非字面量格式串
     # fail-closed。
     base: Node = fn0.kids[0]
     if base.kind != "LEAF" or base.head[0:9] != "Constant(":
@@ -839,7 +839,7 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     if len(inner) == 0 or (inner[0] != chr(34) and inner[0] != chr(39)):
         unsup("str.format() non-str literal")
     pat: str = decode_str_inner(inner[1:len(inner) - 1])
-    # stage0 的方法调用先求值接收者（str 字面量 → const_str → 字符串池），
+    # 方法调用先求值接收者（str 字面量 → const_str → 字符串池），
     # .format 的接收者虽在编译期消耗掉，池序号仍按「接收者先于实参」登记。
     e_const_str(m, f, intern_str(m, pat))
     # 编译期解析：piece = (字段种类 0 字面量/1 位置/2 关键字, 文本/名字, 下标,
@@ -875,7 +875,7 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                 j += 1
             kw_nm: str = ""
             if num == "" and j < len(pat):
-                # 关键字字段 {name}（stage0 文法：标识符起始的字段名）。
+                # 关键字字段 {name}（文法：标识符起始的字段名）。
                 if ((pat[j] >= "a" and pat[j] <= "z") or
                         (pat[j] >= "A" and pat[j] <= "Z") or pat[j] == "_"):
                     while j < len(pat) and ((pat[j] >= "a" and pat[j] <= "z") or
@@ -945,7 +945,7 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         p_idx.append(-1)
         p_spec.append("")
         p_conv.append("")
-    # 位置实参先行求值，再按源码顺序求值关键字实参（stage0 口径）。
+    # 位置实参先行求值，再按源码顺序求值关键字实参（口径）。
     args: list[Node] = maybe_grp(n, "args:")
     argt: list[str] = []
     argv: list[int] = []
@@ -992,14 +992,14 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                 t = argt[idx2]
                 v = argv[idx2]
             conv2: str = p_conv[ip]
-            eci_f: int = enum_cls_inst_of_ty(t)
+            eci_f: int = enum_cls_inst_of_ty(m.imports, t)
             if eci_f >= 0:
-                # 枚举成员的格式化（stage0 str.format 的 convert_to 类分支）：
+                # 枚举成员的格式化（str.format 的 convert_to 类分支）：
                 # 无转换 -> str（`ClassName.member`）；!r -> repr（`<ClassName.member: value>`）。
                 if conv2 == "r":
-                    rs0: int = enum_repr_of(m, f, CLASSES[eci_f], v)
+                    rs0: int = enum_repr_of(m, f, m.imports.registry.items[eci_f], v)
                 else:
-                    rs0 = enum_str_of(m, f, CLASSES[eci_f], v)
+                    rs0 = enum_str_of(m, f, m.imports.registry.items[eci_f], v)
                 spec_e: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
                 s = e_call_rt(m, f, "pa_fmt_str", IR_STR, [rs0, spec_e])
                 rc_temp_push_borrowed(m, f, s)
@@ -1009,7 +1009,7 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                 ip += 1
                 continue
             if conv2 == "r":
-                # 数值的 repr 与 str 输出相同：stage0 对数值把 conv 清掉、
+                # 数值的 repr 与 str 输出相同：对数值把 conv 清掉、
                 # 落回常规 Fmt* 路径；其余（容器/类/None）不建模。
                 fnr: str = fmt_fn_for_ty(t)
                 if t == IR_STR:
@@ -1031,12 +1031,12 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                     s = e_call_rt(m, f, fn, IR_STR, [v, spec1])
                     rc_temp_push_borrowed(m, f, s)
                 else:
-                    # stage0 默认分支：convert_to(v, t, str) 先按源类型产新串
+                    # 默认分支：convert_to(v, t, str) 先按源类型产新串
                     # （def_heap：push_temp + fresh），再 push_temp 一次（分支内），
                     # 最后按 FmtStr 处理 spec。None→"None"，unknown→pa_str_any。
                     cs: int = -1
                     if t == IR_NONE:
-                        cs = fn_def(m, f, IR_STR, "convert " + vs(v))
+                        cs = builder_def(m, f, IR_STR, rec_unary("convert", v))
                         rc_temp_push(m, f, cs)
                     elif t == "unknown" or t == "":
                         cs = e_call_rt(m, f, "pa_str_any", IR_STR, [v])

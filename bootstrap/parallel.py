@@ -52,7 +52,7 @@ class Build:
         name = f"unit-{unit.index:03}"
         target = self.root / name
         target.mkdir(exist_ok=True)
-        identity = json.dumps((unit.index, unit.owned, unit.imports)).encode()
+        identity = json.dumps((unit.module, unit.index, unit.owned, unit.imports)).encode()
         key = hashlib.sha256(self.key + identity + unit.source).hexdigest()
         obj, meta = target / "code.o", target / "record.json"
         try:
@@ -81,7 +81,7 @@ class Build:
             prefix = f"--debug-prefix-map={work}=./bootstrap/objects/{name}"
             subprocess.run([self.assembler, "--64", prefix, "-o", staged], input=data,
                            cwd=work, env=self.env, check=True)
-            record = dict(unit=unit.index, key=key, layout=layout, sha256=sha(staged),
+            record = dict(unit=unit.index, module=unit.module, key=key, layout=layout, sha256=sha(staged),
                           functions=len(unit.owned))
             source.replace(target / source.name)
             staged.replace(obj)
@@ -135,6 +135,22 @@ def generate(build, seed, seed_sha, jobs, count, env, inputs, target="x86_64-sys
                 object_seconds=time.monotonic()-planned)
 
 
+# Both pinned compilers below emit RIP-relative Win64 runtime accesses.
+PRE_TLS_SEEDS = {
+    "fbffe0fbabeb09055434b01f91c4b48ab1d947e38fe4b8a6336985fb155ac6b6",
+    "c1547a8244882d5d72b5ff5915fae8afc3ddc34e984b99ffbdcc78f5b6b76614",
+}
+
+
+def win64_runtime(directory, digest):
+    if digest not in PRE_TLS_SEEDS:
+        return directory / "rt_win64_full.a"
+    seed_runtime = directory / "rt_win64_seed.a"
+    if not seed_runtime.is_file():
+        raise ValueError(f"pre-TLS Win64 seed requires {seed_runtime}")
+    return seed_runtime
+
+
 def link(build, record, env, cc, target="x86_64-sysv"):
     validate_objects(record["units"])
     paths = [build / "bootstrap/objects" / f"unit-{i:03}" / "code.o" for i in range(len(record["units"]))]
@@ -148,8 +164,7 @@ def link(build, record, env, cc, target="x86_64-sysv"):
             subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", "-c",
                             str(Path(__file__).resolve().parent / "pa_jobs_win.c"),
                             "-o", str(jobs_o)], env=env, check=True)
-            seed_rt = build / "rt_win64_seed.a"
-            rt_lib = seed_rt if (record.get("seed_sha256") == "fbffe0fbabeb09055434b01f91c4b48ab1d947e38fe4b8a6336985fb155ac6b6" and seed_rt.exists()) else build / "rt_win64_full.a"
+            rt_lib = win64_runtime(build, record["seed_sha256"])
             subprocess.run([cc, "-o", candidate, *paths, jobs_o, "-u", "pa_win32_init",
                             rt_lib, "-lws2_32", "-ladvapi32",
                             "-Wl,--stack,16777216,--no-insert-timestamp"], env=env, check=True)

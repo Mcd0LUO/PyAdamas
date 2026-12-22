@@ -248,12 +248,12 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
                     fi = fpidx[x.sidx]
                 if fi >= 0 and f.use_count[x.dst] == 1 and f.cross_block[x.dst] == 0:
                     us: int = firstpos[x.dst]
-                    if us > k:
+                    if us > k and us < n:
                         clob: bool = False
                         q: int = k + 1
                         while q < us:
                             y: Inst = insts[q]
-                            if y.op == "store.slot" and y.sidx == x.sidx:
+                            if y.op == "store.slot" and slot_write_clobbers(f, x.sidx, y.sidx):
                                 clob = True
                                 q = us
                             q += 1

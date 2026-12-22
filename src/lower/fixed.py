@@ -90,7 +90,7 @@ def gen_cast_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         fu = "unknown"
     if fu == "unknown":
         if is_fixed_wide_ty(to):
-            return fn_def(m, f, to, "convert " + vs(v))
+            return builder_def(m, f, to, rec_unary("convert", v))
         if to == IR_INT:
             return e_call_rt(m, f, "pa_any_to_i64", IR_INT, [v])
     return coerce(m, f, v, ft, to)

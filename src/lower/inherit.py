@@ -5,9 +5,7 @@
 # 按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── G21/@dataclass 编译期展开（canonical 裸 AST；stage0 dataclass.cpp 同口径）──
-# 合成 __init__（本文件 dc_init_node）与 __repr__/__eq__（lower_expr2.py 的 dc_*_node）；
-# 字段默认值/field()/frozen/继承/多装饰器/带参装饰器 → fail-closed（prescan 既有报错路径）。
+# 在类布局分析前展开数据类，按字段顺序合成初始化、显示和比较方法。
 def dc_dec_head(d: Node) -> str:
     # 装饰器表达式 -> 被装饰对象名（仅裸名与点号形态；其它返回 ""）。
     h: str = d.head
@@ -47,14 +45,9 @@ def dc_module_has_dataclass(body: list[Node]) -> bool:
     return False
 
 
-LOCAL_DC_QUAL: dict[str, str] = {}
-
-
-def dc_display_name(st: Node) -> str:
+def dc_display_name(m: IrMod, st: Node) -> str:
     nm: str = head_args(st.head)
-    if nm in LOCAL_DC_QUAL:
-        return LOCAL_DC_QUAL[nm]
-    return nm
+    return m.semantic.local_names.get(nm, nm)
 
 
 # Function-local class layouts are needed by inference, but their statements must
@@ -133,10 +126,10 @@ def local_class_check(st: Node, owner: Node, body: list[Node], pos: int) -> None
             unsup("unsupported local class statement " + item.head)
 
 
-def bytes_tuple_ok(ty: str) -> bool:
+def bytes_tuple_ok(m: IrMod, ty: str) -> bool:
     if ty_is_tuple_ty(ty) == 0:
         return False
-    for element in tuple_elem_tys(ty):
+    for element in m.semantic.types.tuple_elements(ty):
         if element != IR_INT and element != IR_BOOL:
             return False
     return True
@@ -150,7 +143,7 @@ def gen_empty_list_call(m: IrMod, f: IrFn, n: Node) -> int:
     return out
 
 
-def class_layout_nodes(body: list[Node]) -> list[Node]:
+def class_layout_nodes(m: IrMod, body: list[Node]) -> list[Node]:
     layouts: list[Node] = []
     for top in body:
         layouts.append(top)
@@ -162,18 +155,15 @@ def class_layout_nodes(body: list[Node]) -> list[Node]:
             if st.kind == "CLASSDEF":
                 local_class_check(st, top, body, i)
                 if len(st.dec_exprs) == 1 and dc_is_dataclass_dec(st.dec_exprs[0]):
-                    LOCAL_DC_QUAL[head_args(st.head)] = head_args(top.head) + ".<locals>." + head_args(st.head)
-                    DC_EXPANDED.append(head_args(st.head))
-                    dc_expand_class(st)
+                    local: str = head_args(st.head)
+                    m.semantic.local_names[local] = head_args(top.head) + ".<locals>." + local
+                    dc_expand_class(m, st)
                 layouts.append(st)
     return layouts
 
 def dc_init_node(st: Node, bs: list[Node]) -> Node:
     # 合成 __init__(self, f1: T1, ...) 体 = self.f1 = f1 ...（字段声明序）。
-    # B12：字面量默认值字段的形参带默认值（stage0 cpp-final:src/typecheck/dataclass.cpp
-    # 的 fn->args.defaults：默认值是字段 AnnAssign 的初值字面量；构造点由
-    # bind_args 补齐）。非字面量默认值保持 fail-closed（stage0 也拒绝，除非
-    # 能编译期折叠——本段不做折叠）。
+    # 仅接受字面量默认值，调用点按声明顺序补齐。
     fn: Node = new_node("FUNCDEF", "FunctionDef(__init__)")
     fn.line = st.line
     fn.args_info.append(make_arg("self", "arg"))
@@ -212,8 +202,7 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
         k += 1
     fn.params = format_params(fn.args_info)
     one_group(fn, "returns:", new_node("LEAF", "Constant(None)"))
-    # 默认值只允许尾随字段（CPython：non-default argument follows default
-    # argument 是 TypeError；stage0 dataclass.cpp 同样 reject）。
+    # 默认值只能出现在尾随字段。
     seen_def: bool = False
     k2: int = 0
     while k2 < len(fnames):
@@ -242,7 +231,8 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
     add_group(fn, "body:", body2)
     return fn
 
-def dc_expand_class(st: Node) -> None:
+def dc_expand_class(m: IrMod, st: Node) -> None:
+    m.semantic.dataclasses.add(head_args(st.head))
     if len(st.kids) > 0:
         unsup("dataclass inheritance")
     bs: list[Node] = grp(st, "body:")
@@ -255,17 +245,13 @@ def dc_expand_class(st: Node) -> None:
         j += 1
     if not has_init:
         bs.append(dc_init_node(st, bs))
-    dc_expand_repr_eq(st, bs)
+    dc_expand_repr_eq(m, st, bs)
     # 装饰器已消解：prescan 的「class decorator」fail-closed 只保留给其它装饰器。
     st.dec_exprs = []
     st.decorators = []
 
-DC_EXPANDED: list[str] = []
 
-
-def dc_expand_module(body: list[Node]) -> None:
-    LOCAL_DC_QUAL.clear()
-    DC_EXPANDED.clear()
+def dc_expand_module(m: IrMod, body: list[Node]) -> None:
     # 只在模块确有 @dataclass 时消解 dataclasses from-import（避免把普通
     # from-import 的 fail-closed 放宽）；随后按声明序展开每个 @dataclass 类。
     if not dc_module_has_dataclass(body):
@@ -274,23 +260,14 @@ def dc_expand_module(body: list[Node]) -> None:
     while i < len(body):
         st: Node = body[i]
         if dc_is_dc_import(st):
-            # 修（fixedpoint）：stage0 对 `from dataclasses import dataclass`
-            # 在 -O0 产物里无运行期符号（实测 asm 无 pyadamas$dataclasses 引用），
-            # 编译期消解后直接移除该语句，避免自举 stage2 链接缺符号。
+            # 装饰器已在编译期展开，不能留下运行时模块符号。
             body.pop(i)
             continue
         if st.kind == "CLASSDEF" and len(st.dec_exprs) == 1 and dc_is_dataclass_dec(st.dec_exprs[0]):
-            DC_EXPANDED.append(head_args(st.head))
-            dc_expand_class(st)
+            dc_expand_class(m, st)
         i += 1
 
-# ── T-COV B05：多继承（基类解析 / MRO / 布局基类 / vtable 合并）──────────
-# 本轮范围：多基类的布局前缀选择（MRO 里第一个有字段的基类，stage0
-# 旧 C++ 布局记录已移除）、多基类方法查找表合并、vtable 槽合并（槽按方法名全局
-# 分配，MRO 前者胜）、sealed 集合按 MRO 更新、类体非标准语句按 stage0 口径
-# 降级为类定义点后的模块级语句。**未建模**：adjustor thunk（非布局基类带字段
-# 会被 mi_check_layout 拒绝，绝不静默错值）与 super()（ASM 侧无 super.vcall
-# 发射，遇到由其它路径 fail-closed）。
+# 多继承：第一个有字段的基类提供布局前缀，同名方法按 MRO 决定。
 def cls_name_in(ns: list[str], nm: str) -> bool:
     return nm in ns
 
@@ -300,11 +277,8 @@ def mi_mro_has(ms: list[int], c: int) -> int:
             return 1
     return 0
 
-def cls_mro_build(ci: Cls) -> None:
-    # C3 线性化（stage0 cpp-final:src/typecheck/classdef.cpp 的 c3_merge 逐条对应）：
-    # merge([基类1.mro, 基类2.mro, ..., [基类1, 基类2, ...]])。基类在定义序 →
-    # 其 mro 已就绪。super() 的运行期查找按这条链（pa_super_lookup 走对象
-    # 元数据 MRO），所以菱形/多基类顺序必须与 CPython/stage0 一致。
+def cls_mro_build(scope_ctx: PyImportContext, ci: Cls) -> None:
+    # C3 合并各基类的 MRO 和直接基类列表。运行期 super() 使用相同顺序。
     while len(ci.mro) > 0:
         ci.mro.pop()
     # 快路径：无基类 / 单继承不建 seqs（C3 在这两种形态下退化为直接前缀）。
@@ -314,10 +288,10 @@ def cls_mro_build(ci: Cls) -> None:
     if len(ci.bases) == 1:
         b0: int = ci.bases[0]
         ci.mro.append(ci.cid)
-        if b0 >= 0 and b0 < len(CLASSES) and len(CLASSES[b0].mro) > 0:
+        if b0 >= 0 and b0 < len(scope_ctx.registry.items) and len(scope_ctx.registry.items[b0].mro) > 0:
             k0: int = 0
-            while k0 < len(CLASSES[b0].mro):
-                ci.mro.append(CLASSES[b0].mro[k0])
+            while k0 < len(scope_ctx.registry.items[b0].mro):
+                ci.mro.append(scope_ctx.registry.items[b0].mro[k0])
                 k0 += 1
         else:
             ci.mro.append(b0)
@@ -327,10 +301,10 @@ def cls_mro_build(ci: Cls) -> None:
     while bi < len(ci.bases):
         b: int = ci.bases[bi]
         bm: list[int] = []
-        if b >= 0 and b < len(CLASSES) and len(CLASSES[b].mro) > 0:
+        if b >= 0 and b < len(scope_ctx.registry.items) and len(scope_ctx.registry.items[b].mro) > 0:
             k: int = 0
-            while k < len(CLASSES[b].mro):
-                bm.append(CLASSES[b].mro[k])
+            while k < len(scope_ctx.registry.items[b].mro):
+                bm.append(scope_ctx.registry.items[b].mro[k])
                 k += 1
         else:
             bm.append(b)
@@ -352,7 +326,7 @@ def cls_mro_build(ci: Cls) -> None:
         k += 1
 
 def c3_merge(seqs: list[list[int]], out: list[int]) -> bool:
-    # stage0 c3_merge：每轮取「某个序列的表头、且不出现在任何序列尾部」的类。
+    # 选择不在任何序列尾部出现的表头。
     # seqs 是可变副本（调用方已拷贝），本函数会原地弹出表头。
     while 1:
         any_left: bool = False
@@ -398,13 +372,13 @@ def c3_merge(seqs: list[list[int]], out: list[int]) -> bool:
         if not picked:
             return False
 
-def mi_scan_prefix(ci: Cls) -> None:
+def mi_scan_prefix(scope_ctx: PyImportContext, ci: Cls) -> None:
     # 隐式字段扫描前的继承字段名表（布局定稿前的近似前缀；按 MRO 序去重）。
     nf: list[str] = []
     nft: list[str] = []
     k: int = 1
     while k < len(ci.mro):
-        bc: Cls = CLASSES[ci.mro[k]]
+        bc: Cls = scope_ctx.registry.items[ci.mro[k]]
         j: int = 0
         while j < len(bc.fields):
             if not cls_name_in(nf, bc.fields[j]):
@@ -426,18 +400,19 @@ def mi_scan_prefix(ci: Cls) -> None:
         k += 1
     ci.pre_field_n = len(nf) - own
     ci.fields = nf
+    ci.field_index = BindingIndex(0)
     ci.field_tys = nft
 
-def mi_layout_base(ci: Cls) -> int:
-    # 布局基类 = MRO 里第一个**有字段**的基类（旧 C++ 布局记录已移除）。
+def mi_layout_base(scope_ctx: PyImportContext, ci: Cls) -> int:
+    # 布局基类是 MRO 中第一个有字段的基类。
     k: int = 1
     while k < len(ci.mro):
-        if len(CLASSES[ci.mro[k]].fields) > 0:
+        if len(scope_ctx.registry.items[ci.mro[k]].fields) > 0:
             return ci.mro[k]
         k += 1
     return -1
 
-def mi_finalize_layout(ci: Cls) -> None:
+def mi_finalize_layout(scope_ctx: PyImportContext, ci: Cls) -> None:
     # 布局定稿（基类已定稿、定义序）：[布局基类整块前缀] + [其它非前缀基类的
     # 完整字段块（声明序）] + 本类（显式+隐式）。记录非布局基类块起点。
     # 每个块用该基类的完整布局（含它自己的前缀/块），而不是只看 own_fields：
@@ -447,12 +422,12 @@ def mi_finalize_layout(ci: Cls) -> None:
         ci.blk_cids.pop()
     while len(ci.blk_starts) > 0:
         ci.blk_starts.pop()
-    lb: int = mi_layout_base(ci)
+    lb: int = mi_layout_base(scope_ctx, ci)
     ci.layout_base_cid = lb
     nf: list[str] = []
     nft: list[str] = []
     if lb >= 0:
-        bc0: Cls = CLASSES[lb]
+        bc0: Cls = scope_ctx.registry.items[lb]
         k: int = 0
         while k < len(bc0.fields):
             nf.append(bc0.fields[k])
@@ -462,8 +437,8 @@ def mi_finalize_layout(ci: Cls) -> None:
     bi: int = 0
     while bi < len(ci.bases):
         b: int = ci.bases[bi]
-        if b != lb and b >= 0 and b < len(CLASSES):
-            bc: Cls = CLASSES[b]
+        if b != lb and b >= 0 and b < len(scope_ctx.registry.items):
+            bc: Cls = scope_ctx.registry.items[b]
             start: int = len(nf)
             j: int = 0
             while j < len(bc.fields):
@@ -483,6 +458,7 @@ def mi_finalize_layout(ci: Cls) -> None:
         nft.append(ci.field_tys[k])
         k += 1
     ci.fields = nf
+    ci.field_index = BindingIndex(0)
     ci.field_tys = nft
     ci.pre_field_n = len(nf) - own
 
@@ -498,11 +474,11 @@ def mi_check_layout(ci: Cls) -> None:
         prev = start
         k += 1
 
-def mi_merge_vtable(ci: Cls) -> None:
+def mi_merge_vtable(scope_ctx: PyImportContext, ci: Cls) -> None:
     # vtable 槽合并：MRO 序前者胜（槽按方法名全局分配，见 CLASSES 的 vtable）。
     k: int = 1
     while k < len(ci.mro):
-        b: Cls = CLASSES[ci.mro[k]]
+        b: Cls = scope_ctx.registry.items[ci.mro[k]]
         j: int = 0
         while j < len(b.vtable) and j < len(ci.vtable):
             if ci.vtable[j] < 0 and b.vtable[j] >= 0:
@@ -510,23 +486,14 @@ def mi_merge_vtable(ci: Cls) -> None:
             j += 1
         k += 1
 
-def mi_sealed_remove(ci: Cls) -> None:
-    # 多基类祖先都不是 sealed（本模块只要有子类，调用点就必须保留虚分派）。
-    k: int = 1
-    while k < len(ci.mro):
-        j: int = 0
-        while j < len(SEALED_CIDS):
-            if SEALED_CIDS[j] == ci.mro[k]:
-                SEALED_CIDS.pop(j)
-                j -= 1
-            j += 1
-        k += 1
+def mi_sealed_remove(scope_ctx: PyImportContext, ci: Cls) -> None:
+    # Every ancestor of a local subclass still needs virtual dispatch.
+    for parent in ci.mro[1:]:
+        scope_ctx.registry.items[parent].sealed = False
+
 
 def mi_flatten_class_bodies(body: list[Node]) -> None:
-    # 类体里非「字段/方法/Pass」的语句按 stage0 class_lower 口径 = 类定义点
-    # 之后的**模块级**语句（实测 stage0 -O0 IR：类对象创建后按序求值，如
-    # tests/run/37_mi_classbody.py 的 print/if/log）。移到模块 body 的 classdef
-    # 之后，让 globals 扫描与语句降级都按模块级处理。
+    # 类体中需执行的语句移到类定义之后，供全局扫描与语句降级按原序处理。
     i: int = 0
     while i < len(body):
         st: Node = body[i]
@@ -575,8 +542,7 @@ def gen_construct_modbase(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     if ci.init_pm_row >= 0:
         row: int = ci.init_pm_row
         diag: str = "class " + ci.name + ".__init__"
-        avs: list[int] = pymodcls_bind_args(m, f, env, n, PM_M_PTYS[row],
-                                           PM_M_DEFS[row], PM_M_PNAMES[row], diag)
+        avs: list[int] = pymodcls_bind_args(m, f, env, n, m.imports.methods[row].signature, diag)
         argv: list[int] = [obj]
         i: int = 0
         while i < len(avs):
@@ -631,42 +597,22 @@ def gen_construct_modbase(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
 # `from abc import ABC` + `class X(ABC)`：ABC 是模块类（abc.py 的 `class ABC:
 # pass`），无字段/无方法。身份口径：若 ABC 这个名字出现在**值位置**
 # （isinstance(x, ABC) 等），内建模块类身份未建模 → fail-closed，不静默给错。
-# 抽象方法按 stage0 cpp-final:src/typecheck/enum.cpp 口径：含未实现抽象方法的类在实例化点拒绝。
-ABS_OWN: list[list[str]] = []
-ABC_BASED: list[int] = []
-
-def abs_reset() -> None:
-    while len(ABS_OWN) > 0:
-        ABS_OWN.pop()
-    ABC_BASED.clear()
-
+# 抽象标记只属于声明方法的类；是否仍为抽象类由最终 MRO 决定。
 def abs_own_mark(ci: Cls, mn: str) -> None:
-    while len(ABS_OWN) <= ci.cid:
-        ABS_OWN.append([])
-    j: int = 0
-    while j < len(ABS_OWN[ci.cid]):
-        if ABS_OWN[ci.cid][j] == mn:
-            return
-        j += 1
-    ABS_OWN[ci.cid].append(mn)
+    ci.abstract_methods.add(mn)
 
-def abs_own_has(cid: int, mn: str) -> int:
-    if cid < 0 or cid >= len(ABS_OWN):
-        return 0
-    j: int = 0
-    while j < len(ABS_OWN[cid]):
-        if ABS_OWN[cid][j] == mn:
-            return 1
-        j += 1
-    return 0
 
-def abs_unimpl(ci: Cls) -> str:
+def abs_own_has(ci: Cls, mn: str) -> int:
+    return 1 if mn in ci.abstract_methods else 0
+
+
+def abs_unimpl(scope_ctx: PyImportContext, ci: Cls) -> str:
     # MRO 前者胜：派生类里同名实现（抽象或普通）决定最终是否仍抽象。
     names: list[str] = []
     flags: list[int] = []
     k: int = 0
     while k < len(ci.mro):
-        c: Cls = CLASSES[ci.mro[k]]
+        c: Cls = scope_ctx.registry.items[ci.mro[k]]
         j: int = 0
         while j < c.own_n:
             mn: str = c.methods[j]
@@ -678,7 +624,7 @@ def abs_unimpl(ci: Cls) -> str:
                 p += 1
             if not seen:
                 names.append(mn)
-                flags.append(abs_own_has(c.cid, mn))
+                flags.append(abs_own_has(c, mn))
             j += 1
         k += 1
     p = 0
@@ -735,29 +681,26 @@ def abs_base_mark(ci: Cls, bnm: str) -> None:
     # 与源码 classdef 一一对应）。身份可观察处（值位置/实例化 ABC）已在 prescan
     # fail-closed，因此不静默改变类身份。
     ci.base_name = bnm
-    while len(ABC_BASED) <= ci.cid:
-        ABC_BASED.append(0)
-    ABC_BASED[ci.cid] = 1
 
-def abs_try_base(body: list[Node], ci: Cls, bnm: str) -> bool:
+def abs_try_base(scope_ctx: PyImportContext, body: list[Node], ci: Cls, bnm: str) -> bool:
     # prescan 基类解析钩子：`class X(ABC)`（from abc import ABC）返回 1 并按空
     # 基类标记；其它名字返回 0（调用方保持原 fail-closed 报错）。ABC 出现在值
     # 位置时身份不可用本地 cid 表达 → 直接 unsup，不静默给错答案。
     if not abs_import_bind(body, "abc", "ABC", bnm):
         return False
-    if cls_name_in(CLASS_TYS, bnm) or cls_find(bnm) >= 0:
+    if cls_name_in(scope_ctx.registry.names, bnm) or cls_find(scope_ctx, bnm) >= 0:
         return False
     if cls_val_used_list(body, bnm) == 1:
         unsup("abc base used as value: " + bnm)
     abs_base_mark(ci, bnm)
     return True
 
-def abs_check_ctors(body: list[Node]) -> None:
+def abs_check_ctors(scope_ctx: PyImportContext, body: list[Node]) -> None:
     # lk 表建好之后调用：含未实现抽象方法的类在直接构造点拒绝。
     i: int = 0
-    while i < len(CLASSES):
-        ci: Cls = CLASSES[i]
-        am: str = abs_unimpl(ci)
+    while i < len(scope_ctx.registry.items):
+        ci: Cls = scope_ctx.registry.items[i]
+        am: str = abs_unimpl(scope_ctx, ci)
         if am != "" and abs_ctor_used(body, ci.name):
             unsup("cannot instantiate abstract class " + ci.name +
                   " (abstract method " + am + " is not implemented)")
@@ -796,11 +739,11 @@ def mi_is_thunk_fidx(m: IrMod, fidx: int) -> bool:
         return True
     return False
 
-def mi_block_offset(cid: int, target: int) -> int:
+def mi_block_offset(scope_ctx: PyImportContext, cid: int, target: int) -> int:
     # target 的布局在 cid 的布局里从哪个字段下标开始？
     # 沿 cid 的 layout_base 链（前缀原偏移）+ 非布局基类块递归：基类的块里
     # 还可能嵌套它自己的非布局基类块（块起点相加）。-1 = 不在布局里。
-    if cid < 0 or target < 0 or cid >= len(CLASSES) or target >= len(CLASSES):
+    if cid < 0 or target < 0 or cid >= len(scope_ctx.registry.items) or target >= len(scope_ctx.registry.items):
         return -1
     if cid == target:
         return 0
@@ -810,15 +753,15 @@ def mi_block_offset(cid: int, target: int) -> int:
         # 「非布局基类自己的前缀祖先」时必须返回 0，才能把外层块起点加上去。
         if k == target:
             return 0
-        ci: Cls = CLASSES[k]
+        ci: Cls = scope_ctx.registry.items[k]
         j: int = 0
         while j < len(ci.blk_cids):
             b: int = ci.blk_cids[j]
             start: int = ci.blk_starts[j]
             if b == target:
                 return start
-            if mi_mro_has(CLASSES[b].mro, target) == 1:
-                sub: int = mi_block_offset(b, target)
+            if mi_mro_has(scope_ctx.registry.items[b].mro, target) == 1:
+                sub: int = mi_block_offset(scope_ctx, b, target)
                 if sub >= 0:
                     return start + sub
             j += 1
@@ -830,17 +773,17 @@ def mi_call_self_adjust(m: IrMod, f: IrFn, recv: int, recv_cid: int,
     # 直调前按接收者静态类与目标实现所属类的布局差平移 self。
     if recv < 0 or recv_cid < 0 or want_cid < 0 or recv_cid == want_cid:
         return recv
-    off: int = mi_block_offset(recv_cid, want_cid)
+    off: int = mi_block_offset(m.imports, recv_cid, want_cid)
     if off <= 0:
         return recv
     return e_bin(m, f, "add", recv, e_const_int(m, f, 8 * off))
 
-def mi_thunk_reuse(ci: Cls, slot: int, target: int) -> int:
+def mi_thunk_reuse(scope_ctx: PyImportContext, ci: Cls, slot: int, target: int) -> int:
     # 单继承子类的布局前缀 = layout_base 的布局，前缀链上已装好的 thunk
     # delta 不变，可直接复用（目标实现也必须一致）。
     k: int = ci.layout_base_cid
     while k >= 0:
-        kc: Cls = CLASSES[k]
+        kc: Cls = scope_ctx.registry.items[k]
         j: int = 0
         while j < len(kc.thunk_slots):
             if kc.thunk_slots[j] == slot and kc.thunk_targets[j] == target:
@@ -887,7 +830,7 @@ def mi_install_thunks(m: IrMod, ci: Cls) -> None:
     blocks: list[int] = []
     k: int = ci.cid
     while k >= 0:
-        kc: Cls = CLASSES[k]
+        kc: Cls = m.imports.registry.items[k]
         j: int = 0
         while j < len(kc.blk_cids):
             b: int = kc.blk_cids[j]
@@ -903,7 +846,7 @@ def mi_install_thunks(m: IrMod, ci: Cls) -> None:
     bi: int = 0
     while bi < len(blocks):
         b: int = blocks[bi]
-        bc: Cls = CLASSES[b]
+        bc: Cls = m.imports.registry.items[b]
         i: int = 0
         while i < len(bc.lk_names):
             if bc.lk_kinds[i] == 0:
@@ -913,19 +856,19 @@ def mi_install_thunks(m: IrMod, ci: Cls) -> None:
                 fidx: int = -1
                 # 真实实现从**声明类**的 method_fidx 取（bc 的 vtable 槽可能已被
                 # bc 自己的多继承 thunk 替换，不能拿它当目标）。
-                if owner >= 0 and oj >= 0 and oj < len(CLASSES[owner].method_fidx):
-                    fidx = CLASSES[owner].method_fidx[oj]
+                if owner >= 0 and oj >= 0 and oj < len(m.imports.registry.items[owner].method_fidx):
+                    fidx = m.imports.registry.items[owner].method_fidx[oj]
                 if fidx >= 0 and slot >= 0 and slot < len(ci.vtable):
                     cur: int = ci.vtable[slot]
                     # 槽必须还是该基类的真实实现（没被更靠前的 MRO 类覆盖）；
                     # 已经是 thunk 的沿用祖先那份（单继承前缀 delta 不变）。
                     if cur == fidx and not mi_is_thunk_fidx(m, cur):
-                        tgt: int = mi_block_offset(ci.cid, owner)
+                        tgt: int = mi_block_offset(m.imports, ci.cid, owner)
                         if tgt > 0:
-                            use: int = mi_thunk_reuse(ci, slot, fidx)
+                            use: int = mi_thunk_reuse(m.imports, ci, slot, fidx)
                             if use < 0:
                                 use = mi_build_thunk(m, fidx, 8 * tgt,
-                                                     CLASSES[owner].name, bc.lk_names[i])
+                                                     m.imports.registry.items[owner].name, bc.lk_names[i])
                             ci.vtable[slot] = use
                             ci.thunk_slots.append(slot)
                             ci.thunk_fidxs.append(use)
@@ -937,8 +880,8 @@ def mi_install_all_thunks(m: IrMod) -> None:
     # 类定义序 = 基类先于子类（prescan 的 layouts 顺序）：基类先装 thunk，
     # 单继承子类随后按布局前缀复用同一 fidx（不重复合成）。
     i: int = 0
-    while i < len(CLASSES):
-        ci: Cls = CLASSES[i]
+    while i < len(m.imports.registry.items):
+        ci: Cls = m.imports.registry.items[i]
         if len(ci.mro) > 1:
             mi_install_thunks(m, ci)
         i += 1

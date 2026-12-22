@@ -390,19 +390,19 @@ static _Thread_local int vt_gc_stop_depth;
 static _Thread_local int vt_gc_parked_self;
 
 void pa_vt_gc_safepoint(void) {
-    if (!__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE)) return;
+    if (!atomic_load_explicit(&vt_gc_stop_req, memory_order_acquire)) return;
     int mid = (VTM && VTM->id > 0 && VTM->id < vt_nm) ? VTM->id : 0;
     if (mid <= 0 || vt_gc_parked_self) return;   /* M0 不能停自己；重入直接放行 */
     if (PA_C_SETJMP(vt_gc_park_regs[mid]) != 0) return;
     vt_gc_parked_self = 1;
-    __atomic_store_n(&vt_gc_park_valid[mid], 1, __ATOMIC_RELEASE);
-    __atomic_add_fetch(&vt_gc_parked, 1, __ATOMIC_SEQ_CST);
+    atomic_store_explicit(&vt_gc_park_valid[mid], 1, memory_order_release);
+    atomic_fetch_add_explicit(&vt_gc_parked, 1, memory_order_seq_cst);
     vt_mutex_lock(&vt_gc_park_mu);
-    while (__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE))
+    while (atomic_load_explicit(&vt_gc_stop_req, memory_order_acquire))
         vt_cond_wait(&vt_gc_park_cv, &vt_gc_park_mu);
     vt_mutex_unlock(&vt_gc_park_mu);
-    __atomic_store_n(&vt_gc_park_valid[mid], 0, __ATOMIC_RELEASE);
-    __atomic_sub_fetch(&vt_gc_parked, 1, __ATOMIC_SEQ_CST);
+    atomic_store_explicit(&vt_gc_park_valid[mid], 0, memory_order_release);
+    atomic_fetch_sub_explicit(&vt_gc_parked, 1, memory_order_seq_cst);
     vt_gc_parked_self = 0;
 }
 
@@ -420,16 +420,16 @@ int pa_vt_gc_preempt_enabled(void) {
 static int vt_gc_stop_workers(void) {
     if (vt_worker_n <= 0 || !vt_mt_concurrent) return 1;
     if (!pa_vt_gc_preempt_enabled()) return 0;
-    __atomic_store_n(&vt_gc_stop_req, 1, __ATOMIC_RELEASE);
+    atomic_store_explicit(&vt_gc_stop_req, 1, memory_order_release);
     for (int i = 0; i < 20000; ++i) {
-        if (__atomic_load_n(&vt_gc_parked, __ATOMIC_ACQUIRE) >= vt_worker_n) {
+        if (atomic_load_explicit(&vt_gc_parked, memory_order_acquire) >= vt_worker_n) {
             if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] stopped=%d\n", vt_worker_n);
             return 1;
         }
 
         vt_pause_us50();
     }
-    __atomic_store_n(&vt_gc_stop_req, 0, __ATOMIC_RELEASE);
+    atomic_store_explicit(&vt_gc_stop_req, 0, memory_order_release);
     vt_mutex_lock(&vt_gc_park_mu);
     vt_cond_broadcast(&vt_gc_park_cv);
     vt_mutex_unlock(&vt_gc_park_mu);
@@ -437,8 +437,8 @@ static int vt_gc_stop_workers(void) {
 }
 
 static void vt_gc_release_workers(void) {
-    if (!__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE)) return;
-    __atomic_store_n(&vt_gc_stop_req, 0, __ATOMIC_RELEASE);
+    if (!atomic_load_explicit(&vt_gc_stop_req, memory_order_acquire)) return;
+    atomic_store_explicit(&vt_gc_stop_req, 0, memory_order_release);
     vt_mutex_lock(&vt_gc_park_mu);
     vt_cond_broadcast(&vt_gc_park_cv);
     vt_mutex_unlock(&vt_gc_park_mu);
@@ -447,7 +447,7 @@ static void vt_gc_release_workers(void) {
 /* GC 根扫描回调：扫描所有已停住 worker 的寄存器快照。 */
 void pa_vt_gc_scan_parked_regs(void) {
     for (int m = 1; m < vt_nm && m < 8; ++m)
-        if (__atomic_load_n(&vt_gc_park_valid[m], __ATOMIC_ACQUIRE))
+        if (atomic_load_explicit(&vt_gc_park_valid[m], memory_order_acquire))
             pa_gc_scan_regs_range(&vt_gc_park_regs[m], (int64_t)sizeof(jmp_buf));
 }
 
@@ -459,7 +459,7 @@ int pa_vt_gc_may_collect(void) {
     if (vt_gc_stop_depth > 0) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] reentry\n"); return 1; }   /* 同线程重入 */
     if (vt_busy == 0 && pa_vt_only_root_alive()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] static\n"); return 1; }   /* 静止路径：无需抢占 */
     if (vt_gc_stop_workers()) { vt_gc_stop_depth = 1; if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] ok workers=%d\n", vt_worker_n); return 1; }
-    if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] skip parked=%d/%d\n", (int)__atomic_load_n(&vt_gc_parked, __ATOMIC_ACQUIRE), vt_worker_n);
+    if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] skip parked=%d/%d\n", (int)atomic_load_explicit(&vt_gc_parked, memory_order_acquire), vt_worker_n);
     return 0;
 }
 void pa_vt_gc_leave(void) {
@@ -994,7 +994,7 @@ static PaVt* rq_pop(void) {
     PyAdamasList* q = vt_m_rq[VTM->id];
     vt_mutex_lock(&VTM->q_lock);
     PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
-    if (v) __atomic_add_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
+    if (v) atomic_fetch_add_explicit(&vt_inflight, 1, memory_order_seq_cst);
     vt_mutex_unlock(&VTM->q_lock);
     return v;
 }
@@ -1179,8 +1179,8 @@ int pa_vt_block_recv_ok(void) {
     if (vt_stop) return 0;
     if (m->timers) return 0;
     if (m->poll_n > 0) return 0;
-    if (__atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) return 0;
-    if (__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE)) return 0;
+    if (atomic_load_explicit(&vt_quiet_req, memory_order_acquire)) return 0;
+    if (atomic_load_explicit(&vt_gc_stop_req, memory_order_acquire)) return 0;
     if (m->block_recv_next_ns > vt_now_ns()) return 0;
     if (m->wake_short < 8 || m->wake_short <= m->wake_long) return 0;
     int id = m->id;
@@ -1390,7 +1390,7 @@ static int vt_woken(PaVt* self, int reason) {
     switch (reason) {
         case VT_WAIT_JOIN: {
             PaVt* t = (PaVt*)(uintptr_t)self->join_target;
-            return __atomic_load_n(&t->finished, __ATOMIC_ACQUIRE) != 0;
+            return atomic_load_explicit(&t->finished, memory_order_acquire) != 0;
         }
         case VT_WAIT_SEND:
         case VT_WAIT_RECV: return self->chan_done != 0;
@@ -1433,11 +1433,11 @@ static void vt_sched_loop(void) {
 #endif
     for (;;) {
         if (vt_mt_concurrent) pa_vt_gc_safepoint();
-        if (vt_nm > 1 && VTM != &vt_m0 && __atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) {
-            __atomic_add_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
+        if (vt_nm > 1 && VTM != &vt_m0 && atomic_load_explicit(&vt_quiet_req, memory_order_acquire)) {
+            atomic_fetch_add_explicit(&vt_quiet_acked, 1, memory_order_seq_cst);
             if (getenv("PYADAMAS_VT_DEBUG_MT")) fprintf(stderr, "[mt] ack M=%d\n", VTM->id);
-            while (__atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) vt_cpu_yield();
-            __atomic_sub_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
+            while (atomic_load_explicit(&vt_quiet_req, memory_order_acquire)) vt_cpu_yield();
+            atomic_fetch_sub_explicit(&vt_quiet_acked, 1, memory_order_seq_cst);
         }
         if (vt_nm > 1 && vt_stop) {
             /* 调度器栈顶伪造了返回哨兵：直接 return 会 ret 进去并 panic；worker 退出改用 vt_thread_exit（M0 不会走到这里）。 */
@@ -1547,7 +1547,7 @@ static void vt_sched_loop(void) {
                             (long long)next->stack_size, (void*)next->ctx.sp,
                             (void*)next->ctx.rip, was_popped);
                 if (have_entry_ref) { pa_rc_dec(next); have_entry_ref = 0; }
-                if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
+                if (vt_nm > 1 && was_popped) atomic_fetch_sub_explicit(&vt_inflight, 1, memory_order_seq_cst);
                 continue;
             }
         }
@@ -1560,8 +1560,8 @@ static void vt_sched_loop(void) {
         vt_load_globals(next);
         /* 先记 busy 后交还 inflight，避免 drain 穿过两个计数都为零的窗口。 */
         int busy = vt_nm > 1 && next != vt_root_vt;
-        if (busy) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
-        if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
+        if (busy) atomic_fetch_add_explicit(&vt_busy, 1, memory_order_seq_cst);
+        if (vt_nm > 1 && was_popped) atomic_fetch_sub_explicit(&vt_inflight, 1, memory_order_seq_cst);
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
         if (vt_nm > 1) VTM->last_run_ns = vt_now_ns();   /* 空闲 spin 的「刚活动过」判定 */
         /* next 阻塞/死亡切回这里：全局水位已由切换方恢复成 sched 的。 */
@@ -1572,7 +1572,7 @@ static void vt_sched_loop(void) {
             next->scheduler_ref = 0;
             /* 0.901：join 等待的是「收尾完成」而不是「state==DEAD」，
                否则 join 返回时 worker 可能还在销毁该 VT 的闭包/共享对象。 */
-            __atomic_store_n(&next->finished, 1, __ATOMIC_SEQ_CST);
+            atomic_store_explicit(&next->finished, 1, memory_order_seq_cst);
             /* 收尾完成后唤醒 join 等待者（逐个摘出再 rq_push，避免嵌套锁自死锁）。 */
             for (;;) {
                 vt_mutex_lock(&vt_q_lock);
@@ -1584,7 +1584,7 @@ static void vt_sched_loop(void) {
             }
             pa_rc_dec(next);
         }
-        if (busy) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
+        if (busy) atomic_fetch_sub_explicit(&vt_busy, 1, memory_order_seq_cst);
     }
 }
 
@@ -1747,7 +1747,7 @@ void* pa_vt_spawn(int64_t fn) {
     PaVt* vt = (PaVt*)rc_alloc((int64_t)sizeof(PaVt), vt_destroy, NULL, PYADAMAS_RC_OBJ_VT);
     vt->magic = PA_VT_MAGIC;
     vt->state = VT_RUNNABLE;
-    vt->id = __atomic_add_fetch(&vt_next_id, 1, __ATOMIC_SEQ_CST);
+    vt->id = atomic_fetch_add_explicit(&vt_next_id, 1, memory_order_seq_cst) + 1;
     vt->home_m = (int)(vt_next_home++ % (vt_nm > 0 ? vt_nm : 1));
     vt->fn = fn;                 /* 调用方把闭包引用转移进来（temp_take） */
     pa_gc_pin(vt);
@@ -1776,7 +1776,7 @@ void pa_vt_join(int64_t h) {
     PaVt* vt = vt_check(h, "join() expects a vthread handle");
     vt->joined = 1;
     int blocked = 0;
-    if (!__atomic_load_n(&vt->finished, __ATOMIC_ACQUIRE)) {
+    if (!atomic_load_explicit(&vt->finished, memory_order_acquire)) {
         PaVt* self = vt_current;
         if (self == vt) pa_raise_c("RuntimeError", "cannot join the current vthread");
         pa_rc_inc(vt);           /* 等待期间保活目标 */
@@ -1784,7 +1784,7 @@ void pa_vt_join(int64_t h) {
         /* 0.901：finished 与入队必须在同一把锁下判定，否则目标收尾的唤醒循环
            可能已经结束（错过本等待者）→ join 永久挂起。 */
         vt_mutex_lock(&vt_q_lock);
-        int done = __atomic_load_n(&vt->finished, __ATOMIC_ACQUIRE) != 0;
+        int done = atomic_load_explicit(&vt->finished, memory_order_acquire) != 0;
         if (!done) q_link(&vt->joinq, self);
         vt_mutex_unlock(&vt_q_lock);
         if (done) {
@@ -1828,10 +1828,10 @@ void pa_vt_sleep(int64_t ms) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
     self->wake_ms = vt_now_ms() + ms;
-    if (vt_nm > 1) __atomic_add_fetch(&vt_sleeping, 1, __ATOMIC_SEQ_CST);
+    if (vt_nm > 1) atomic_fetch_add_explicit(&vt_sleeping, 1, memory_order_seq_cst);
     q_link(&vt_timers, self);
     vt_block(VT_WAIT_SLEEP);
-    if (vt_nm > 1) __atomic_sub_fetch(&vt_sleeping, 1, __ATOMIC_SEQ_CST);
+    if (vt_nm > 1) atomic_fetch_sub_explicit(&vt_sleeping, 1, memory_order_seq_cst);
 }
 
 /* ── channel ──────────────────────────────────────────────────────── */
@@ -2037,7 +2037,7 @@ static void vt_abandon(PaVt* vt) {
     vt->state = VT_DEAD;
     vt_stack_retire(vt);
     vt->scheduler_ref = 0;
-    __atomic_store_n(&vt->finished, 1, __ATOMIC_SEQ_CST);
+    atomic_store_explicit(&vt->finished, 1, memory_order_seq_cst);
     pa_rc_dec(vt);
 }
 
@@ -2060,12 +2060,12 @@ static void vt_quiet_begin(void) {
     /* M>1 时 worker 可能正在用户代码/调度循环里跑，退出前必须
        逐个停到循环顶部再拆堆。 */
     if (vt_worker_n <= 0) return;
-    __atomic_store_n(&vt_quiet_acked, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&vt_quiet_req, 1, __ATOMIC_SEQ_CST);
+    atomic_store_explicit(&vt_quiet_acked, 0, memory_order_seq_cst);
+    atomic_store_explicit(&vt_quiet_req, 1, memory_order_seq_cst);
     vt_wake_all_ms();
     /* 等 worker 全部停到循环顶部（最多 2s；broadcast 唤醒 cond 等待者）。 */
     for (int i = 0; i < 2000; ++i) {
-        if (__atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE) >= vt_worker_n) return;
+        if (atomic_load_explicit(&vt_quiet_acked, memory_order_acquire) >= vt_worker_n) return;
         if ((i & 7) == 0) {
             vt_wake_all_ms();
         }
@@ -2073,7 +2073,7 @@ static void vt_quiet_begin(void) {
     }
     if (getenv("PYADAMAS_VT_DEBUG_MT"))
         fprintf(stderr, "[mt] quiet timeout acked=%d/%d\n",
-                __atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE), vt_worker_n);
+                atomic_load_explicit(&vt_quiet_acked, memory_order_acquire), vt_worker_n);
     panic_c("worker did not quiesce before heap shutdown");
 }
 
@@ -2141,7 +2141,7 @@ void pa_vt_shutdown(void) {
     /* M>1：放行静默的 worker 并通知退出（此时拆堆已完成）。 */
     if (vt_worker_n > 0) {
         vt_stop = 1;
-        __atomic_store_n(&vt_quiet_req, 0, __ATOMIC_SEQ_CST);
+        atomic_store_explicit(&vt_quiet_req, 0, memory_order_seq_cst);
         vt_wake_all_ms();
         for (int i = 0; i < vt_worker_n; ++i) vt_thread_join(vt_worker_tid[i]);
         vt_worker_n = 0;

@@ -177,8 +177,39 @@ def tasks(args, directory):
             yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
         if mode in ("merge", "full"):
             yield Lane("test_profile_short", 1, (py, "bootstrap/test_profile_short.py"))
+            yield Lane("test_memoryssa", 1, (py, "bootstrap/test_memoryssa.py"))
+            yield Lane("test_sccp", 1, (py, "bootstrap/test_sccp.py"))
+            yield Lane("test_gvn_dse", 1, (py, "bootstrap/test_gvn_dse.py"))
+            yield Lane("test_gvn_fields_native", 1, (py, "bootstrap/test_gvn_fields_native.py", compiler))
+            yield Lane("test_call_effects", 1, (py, "bootstrap/test_call_effects.py"))
+            yield Lane("test_dse_paths", 1, (py, "bootstrap/test_dse_paths.py"))
+            yield Lane("test_dse_paths_native", 1, (py, "bootstrap/test_dse_paths_native.py", compiler))
+            yield Lane("test_escape", 1, (py, "bootstrap/test_escape.py"))
+            yield Lane("test_local_escape", 1, (py, "bootstrap/test_local_escape.py"))
+            yield Lane("test_escape_native", 1, (py, "bootstrap/test_escape_native.py", compiler))
+            yield Lane("test_local_escape_native", 1, (py, "bootstrap/test_local_escape_native.py", compiler))
+            yield Lane("test_ra_reuse", 1, (py, "bootstrap/test_ra_reuse.py"))
+            yield Lane("test_ra_reuse_native", 1, (py, "bootstrap/test_ra_reuse_native.py", compiler))
+            yield Lane("test_machine_schedule", 1, (py, "bootstrap/test_machine_schedule.py"))
+            yield Lane("test_machine_schedule_native", 1, (py, "bootstrap/test_machine_schedule_native.py", compiler))
+            yield Lane("test_pgo", 1, (py, "bootstrap/test_pgo.py"))
+            yield Lane("test_pgo_native", 1, (py, "bootstrap/test_pgo_native.py", compiler))
+            yield Lane("test_simd_loop", 1, (py, "bootstrap/test_simd_loop.py"))
+            yield Lane("test_simd_loop_native", 1, (py, "bootstrap/test_simd_loop_native.py", compiler))
+            yield Lane("test_lto", 1, (py, "bootstrap/test_lto.py"))
+            yield Lane("test_lto_native", 1, (py, "bootstrap/test_lto_native.py", compiler))
+            yield Lane("test_int_select", 1, (py, "bootstrap/test_int_select.py"))
+            yield Lane("test_int_select_native", 1, (py, "bootstrap/test_int_select_native.py", compiler))
+            yield Lane("test_float_window", 1, (py, "bootstrap/test_float_window.py"))
+            yield Lane("test_float_window_native", 1, (py, "bootstrap/test_float_window_native.py", compiler))
+            yield Lane("test_semantic_diff", 1, (py, "bootstrap/test_semantic_diff.py"))
+            yield Lane("semantic_diff", 1, (py, "bootstrap/semantic_diff.py", "--build-dir", directory,
+                                           "--seeds", "2", "--seconds", "120"))
             yield Lane("test_resident_build", 1, (py, "tools/test_resident_build.py"))
         for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
+                     "bootstrap/test_arch_contracts.py", "bootstrap/test_bisect_passes.py",
+                     "bootstrap/test_bce_safety.py", "bootstrap/test_machine_contract.py",
+                     "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
     census = mode in ("light", "merge", "full")

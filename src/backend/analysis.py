@@ -3,7 +3,68 @@
 # 顺序契约：asm_sort.py → asm_analysis.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def rescan_machine_order(f: Func, nv: int) -> list[object]:
+    # Recompute order-dependent position/liveness inputs after the machine
+    # scheduler moves pure integer ALU rows. Types, string pools, constants and
+    # RC marks are per-vreg facts and remain valid from the first scan.
+    nb: int = len(f.blocks)
+    nw: int = (nv + 31) >> 5
+    use_count: list[int] = zero_list(nv)
+    def_pos: list[int] = neg_list(nv)
+    def_count: list[int] = zero_list(nv)
+    def_block: list[int] = neg_list(nv)
+    first_use: list[int] = big_list(nv)
+    last_use: list[int] = neg_list(nv)
+    block_start: list[int] = zero_list(nb)
+    blk_use: list[list[int]] = []
+    blk_def: list[list[int]] = []
+    active_words: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        blk_use.append(zero_list(nw))
+        blk_def.append(zero_list(nw))
+        active_words.append([])
+        b += 1
+    pos: int = 0
+    b = 0
+    while b < nb:
+        block_start[b] = pos
+        db: list[int] = blk_def[b]
+        ub: list[int] = blk_use[b]
+        for ins in f.blocks[b].insts:
+            for u in ins.uses:
+                use_count[u] += 1
+                if pos < first_use[u]:
+                    first_use[u] = pos
+                last_use[u] = pos
+                uw: int = u >> 5
+                um: int = 1 << (u & 31)
+                if (db[uw] & um) == 0:
+                    if ub[uw] == 0:
+                        active_words[b].append(uw)
+                    ub[uw] = ub[uw] | um
+            if ins.dst >= 0:
+                def_pos[ins.dst] = pos
+                def_block[ins.dst] = b
+                def_count[ins.dst] += 1
+                dw: int = ins.dst >> 5
+                db[dw] = db[dw] | (1 << (ins.dst & 31))
+            pos += 1
+        b += 1
+    f.use_count = use_count
+    f.def_count = def_count
+    f.def_pos = def_pos
+    f.def_block = def_block
+    f.first_use = first_use
+    f.last_use = last_use
+    return [use_count, def_pos, def_count, def_block, first_use, last_use,
+            block_start, blk_use, blk_def, active_words, pos]
+
+
 def analyze_func(m: Module, f: Func) -> None:
+    if m.plan.pgo_train == 1 or m.plan.pgo_valid == 1:
+        pgo_capture_cfg(m)
+        pgo_validate_profile(m)
     attach_dbg_origins(m, f)
     # T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
     # P3 shadow tag 门控（模块级，首次调用时算一次）。
@@ -75,7 +136,7 @@ def analyze_func(m: Module, f: Func) -> None:
                     ub[uw] = ub[uw] | um
             if ins.dst >= 0:
                 vt[ins.dst] = ins.typ
-                if ins.op == "field.get" and ins.ival == 16 and ins.typ == "int":
+                if ins.op == "field.get" and ins.ival == RT_LIST_DATA_OFFSET and ins.typ == "int":
                     has_data = True
                 elif ins.op == "const.str" and ins.typ != "bytes":
                     lit: str = m.strings[ins.sidx]
@@ -110,6 +171,23 @@ def analyze_func(m: Module, f: Func) -> None:
     nn: list[int] = asm_nn_text(f, nv)
     f.cdef_val = cdef
     strvec_plan(m, f)
+    # Private string containers can replace index operations with runtime
+    # calls. Select only after this last rewrite, before machine liveness.
+    machine_select(f)
+    machine_bind_calls(f)
+    if machine_schedule(m, f) > 0:
+        res: list[object] = rescan_machine_order(f, nv)
+        use_count = res[0]
+        def_pos = res[1]
+        def_count = res[2]
+        def_block = res[3]
+        first_use = res[4]
+        last_use = res[5]
+        block_start = res[6]
+        blk_use = res[7]
+        blk_def = res[8]
+        active_words = res[9]
+        total_pos = res[10]
     # M4：for-range 非负窗口位 + -O2 lower/inline nn 交接池消费（asm_nn）。
     asm_nn_window(f, nn)
     f.nn = nn
@@ -121,42 +199,17 @@ def analyze_func(m: Module, f: Func) -> None:
     vcb: int = 0
     while vcb < nv:
         owner: int = def_block[vcb]
-        if owner >= 0 and last_use[vcb] >= 0:
+        # Phi copies have no single owning block. Never fold a use into
+        # the last definition just because both share a layout interval.
+        if def_count[vcb] > 1:
+            cross_block[vcb] = 1
+        elif owner >= 0 and last_use[vcb] >= 0:
             first_pos: int = block_start[owner]
             if first_use[vcb] < first_pos or last_use[vcb] >= first_pos + len(f.blocks[owner].insts):
                 cross_block[vcb] = 1
         vcb += 1
     f.cross_block = cross_block
-    # 后继边
-    succ: list[list[int]] = []
-    b = 0
-    while b < nb:
-        lst: list[int] = []
-        insts: list[Inst] = f.blocks[b].insts
-        if not insts:
-            if b + 1 < nb:
-                lst.append(b + 1)
-        else:
-            last: Inst = insts[len(insts) - 1]
-            if last.op == "jump":
-                if last.tgt >= 0 and last.tgt < nb:
-                    lst.append(last.tgt)
-            elif last.op == "branch":
-                if last.tgt >= 0 and last.tgt < nb:
-                    lst.append(last.tgt)
-                if last.tgt2 >= 0 and last.tgt2 < nb:
-                    lst.append(last.tgt2)
-            elif (last.op == "return" or last.op == "gen.yield" or
-                  last.op == "gen.await" or last.op == "gen.rethrow" or
-                  last.op == "gen.done"):
-                # stage0 regalloc.cpp succ：Return/GenYield/GenAwait/GenRethrow/
-                # GenDone 是终结指令（无 fallthrough 后继），其余指令落下一块。
-                pass
-            else:
-                if b + 1 < nb:
-                    lst.append(b + 1)
-        succ.append(lst)
-        b += 1
+    succ: list[list[int]] = f.machine.succ
     # Backward monotone data flow. A word enters the per-block work list
     # only on its first nonzero live-in bit. The def mask never changes.
     live_in: list[list[int]] = blk_use
@@ -203,6 +256,8 @@ def analyze_func(m: Module, f: Func) -> None:
     if f.plan.opt2 == 1 and f.plan.linear_ra == 1 and not chg:
         f.live_lo = live_first
         f.live_hi = live_last
+        f.live_in_bits = live_in
+        f.live_out_bits = live_out
     rs_v: list[int] = []
     rs_s: list[int] = []
     rs_e: list[int] = []
@@ -213,9 +268,7 @@ def analyze_func(m: Module, f: Func) -> None:
             dead.append(v)
             v += 1
             continue
-        # rc_mark 水位 / 多次定义 / 跨块浮点 vreg 独占全函数区间
-        # （cpp-final:src/backend/regalloc.cpp assign_vreg_slots 同口径；后两项的独占会
-        # 推高后续槽号，是逐字节契约的一部分）。
+        # Multiple definitions and cross-block floats require stable homes.
         if (rc_marks[v] == 1 or def_count[v] > 1 or
                 (cross_block[v] == 1 and v < len(f.vtypes) and f.vtypes[v] == "float")):
             rs_v.append(v)
@@ -236,69 +289,15 @@ def analyze_func(m: Module, f: Func) -> None:
             start = def_pos[v]
         if last_use[v] > end:
             end = last_use[v]
+        if def_pos[v] >= 0 and def_pos[v] > end:
+            end = def_pos[v]
         live_first[v] = start
         live_last[v] = end
         rs_v.append(v)
         rs_s.append(start)
         rs_e.append(end)
         v += 1
-    # 按 (start, end) 排序 —— 必须复刻 libstdc++ std::sort（相等键顺序影响
-    # 槽位号，逐字节契约绑定）。
-    order: list[int] = []
-    i2: int = 0
-    while i2 < len(rs_v):
-        order.append(i2)
-        i2 += 1
-    std_sort_ranges(order, rs_s, rs_e)
-    # Sorted starts are unchanged. Release in lexicographic (end, slot)
-    # order; the free stack must see exactly the original tie breaking.
-    slots: list[int] = zero_list(nv)
-    nslots: int = 0
-    stride: int = nv + 1
-    active: list[int] = []
-    free: list[int] = []
-    for r in order:
-        boundary: int = rs_s[r] * stride
-        while len(active) > 0 and active[0] < boundary:
-            free.append(active[0] % stride)
-            tail_key: int = active.pop()
-            if active:
-                hole: int = 0
-                while hole * 2 + 1 < len(active):
-                    child: int = hole * 2 + 1
-                    if child + 1 < len(active) and active[child + 1] < active[child]:
-                        child += 1
-                    if active[child] >= tail_key:
-                        break
-                    active[hole] = active[child]
-                    hole = child
-                active[hole] = tail_key
-        s: int = 0
-        if free:
-            s = free.pop()
-        else:
-            s = nslots
-            nslots += 1
-        slots[rs_v[r]] = s
-        # Whole-function intervals can never become free during this sweep.
-        if rs_e[r] < total_pos:
-            key: int = rs_e[r] * stride + s
-            pos2: int = len(active)
-            active.append(key)
-            while pos2 > 0:
-                parent: int = (pos2 - 1) >> 1
-                if active[parent] <= key:
-                    break
-                active[pos2] = active[parent]
-                pos2 = parent
-            active[pos2] = key
-    if dead:
-        sent: int = nslots
-        nslots += 1
-        for dv in dead:
-            slots[dv] = sent
-    f.vreg_slot = slots
-    f.n_vreg_slots = nslots
+    machine_assign_spills(f, rs_v, rs_s, rs_e, dead, total_pos)
     # P3：平行 tag 字分配（stage0 cpp-final:src/backend/block.cpp emit_function）。
     # 顺序：先 unknown 命名槽（非生成器），再 unknown vreg；每个专属一字。
     f.slot_tag = neg_list(f.n_named)
@@ -392,7 +391,10 @@ def analyze_func(m: Module, f: Func) -> None:
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):
         hf = m.handler_flags[f.idx]
-    if hf == 1:
+    if not m.plan.policy.modern_frames:
+        # The unoptimized seed counted handlers in block order, not CFG order.
+        hz = ra2_hazard(f, m)
+    elif hf == 1:
         nb: int = len(f.blocks)
         in_handler: list[int] = zero_list(nb)
         seen_depth: list[int] = [-1] * nb
@@ -517,9 +519,7 @@ def analyze_func(m: Module, f: Func) -> None:
         while i < f.n_saved:
             f.saved_regs.append(SLOT_REGS[i])
             i += 1
-    # M4：-O2 浮点命名槽提升（stage0 assign_slot_regs 的 hot_fp 频次路径）
-    # + 调用点 spill/reload 的逐指令掩码。必须在 build_mop_cache 之前。
-    # -O0 零调用（o2_fpslot_analyze 内部 ASM_OPT2 门控，fp_slots 恒空）。
+    # Assign float homes before materializing the frame.
     o2_fpslot_analyze(m, f)
     # 出参区 + 帧布局（frame.h 的 Frame::layout）
     abi: TargetABI = m.plan.abi
@@ -529,6 +529,8 @@ def analyze_func(m: Module, f: Func) -> None:
             need: int = 0
             if ins.op == "call.rt":
                 need = abi.shadow_space + 8 * (len(ins.uses) + 2)
+                if abi.win64 == 1 and abi_pair_result(ins.rt):
+                    need = WIN_PAIR_OFFSET + RT_DYNAMIC_BYTES
             if ins.op == "call.extern":
                 # C 直调：出参区要容纳按值结构体的真实栈槽数 + 返回落地临时槽
                 # （见 asm_data.ext_out_bytes_abi；标量调用取两者较大值，保持原口径）。
@@ -639,18 +641,12 @@ def analyze_func(m: Module, f: Func) -> None:
     scan_words: int = 0
     scan_mask: list[int] = []
     if nwords > 0:
-        mask: list[int] = zero_list((nwords + 63) // 64)
+        mask: list[int] = zero_list((nwords + RT_MASK_BITS - 1) // RT_MASK_BITS)
         nbits: int = 0
         v: int = 0
         while v < f.nv:
             if ty_maybe_pointer(f.vtypes[v]):
-                slot: int = f.vreg_slot[v]
-                if slot >= 0 and slot < nwords:
-                    idx: int = slot >> 6
-                    bit: int = 1 << (slot & 63)
-                    if (mask[idx] & bit) == 0:
-                        mask[idx] = mask[idx] | bit
-                        nbits += 1
+                nbits = o2_mask_set(f, mask, v, nbits)
             v += 1
         # M4：-O2 补 lower/inline 交出的幽灵与追加 vreg 的 maybe-pointer 位
         # （IR 文本不可见；-O0 零调用、scan_mask 契约不变）。
@@ -667,7 +663,7 @@ def analyze_func(m: Module, f: Func) -> None:
     rec_entries: int = len(owned) + len(scan)
     rec_words: int = 0
     if rec_entries != 0 or scan_words != 0:
-        rec_words = 6 + rec_entries
+        rec_words = RT_FRAME_SLOTS + rec_entries
     f.rec_entries = rec_entries
     f.rec_words = rec_words
     gsl_carry(m, f, owned, scan)
@@ -689,39 +685,31 @@ def layout_stack_frame(f: Func) -> None:
 
 
 def layout_stack_words(f: Func, total: int) -> None:
-    fixed: int = 8 * f.n_saved + f.out_bytes
-    p: int = 8 * total
-    while ((fixed + p) & 15) != 8:
-        p += 8
-    f.locals = p
-    f.pad = f.out_bytes + p
-    f.bytes = 8 * f.n_saved + f.pad
+    machine_layout(f, total)
 
 
 def slot_mop(f: Func, s: int) -> str:
     if s < 0 or s >= f.n_named:
         fail("slot index out of range: " + str(s))
-    return f.mop_slot[s]
+    return f.machine.slots[s].text
 
 def vreg_mop(f: Func, v: int) -> str:
     if v < 0 or v >= f.nv:
         fail("vreg index out of range: " + str(v))
-    return f.mop_vreg[v]
+    return f.machine.vregs[v].text
 
 def src_mop(f: Func, st: EmitState, v: int) -> str:
     if v < 0:
         return "$0"
+    if v >= f.nv:
+        fail("vreg index out of range: " + str(v))
     if st.cv_gen[v] == st.gen:
         return st.cv_str[v]
     if st.alias_gen[v] == st.gen:
         return st.alias[v]
-    if v >= f.nv:
-        fail("vreg index out of range: " + str(v))
-    # M4：stage0 -O2 的 global_imm_ —— 整函数范围的 int32 常量直接当立即数
-    # 使用（cpp-final:src/backend/regalloc_temp.cpp build_operand_caches 的 global_imm_）。
     if v < len(f.gimm_val) and f.gimm_val[v] != BIG:
         return "$" + str(f.gimm_val[v])
-    return f.mop_vreg[v]
+    return f.machine.vregs[v].text
 
 def dst_mop(f: Func, st: EmitState, v: int) -> str:
     if st.dst_loc != "":
@@ -816,17 +804,6 @@ def f_sym(f: Func) -> str:
 
 def block_label(fi: int, bi: int) -> str:
     return ".Lf" + str(fi) + "_b" + str(bi)
-
-def extern_global_name(nm: str) -> int:
-    # 跨模块 extern 全局（stage0 IRGlobal.external）在 selfhost IR 文本里的两种
-    # debug 名：纯 Python 模块成员 `mod.member`；模块类 ctor 符号
-    # `pyadamas$<enc(mod)>$v$0$n$<Cls>`（stage0 extern_global 的 debug 名
-    # 就是符号本身）。这些全局的存储/GC 根属于对方模块。
-    if len(nm) >= 9 and nm.startswith("pyadamas$"):
-        return 1
-    if nm.find(".") >= 0:
-        return 1
-    return 0
 
 def global_sym(m: Module, idx: int) -> str:
     nm: str = m.globals[idx]
@@ -967,36 +944,8 @@ def move_fp(st: EmitState, dst: str, src: str) -> None:
         emit2(st, "movsd", src, dst)
 
 def classify_args_abi(abi: TargetABI, types: list[str]) -> list[list[int]]:
-    # SysV：整型/浮点各自计数；Win64：按位置共享前 4 槽，其余落栈（32B 影子空间之上）。
-    # 返回 [is_fp, reg, stack_off]（stack_off=-1 表示走寄存器）。
-    res: list[list[int]] = []
-    gi: int = 0
-    fi: int = 0
-    sp: int = 0
-    i: int = 0
-    if abi.positional == 1:
-        while i < len(types):
-            fp: int = is_fp_ty(types[i])
-            if i < abi.n_arg_int and i < abi.n_arg_fp:
-                res.append([fp, i, -1])
-            else:
-                res.append([fp, -1, abi.shadow_space + sp * 8])
-                sp += 1
-            i += 1
-        return res
-    while i < len(types):
-        fp = is_fp_ty(types[i])
-        if fp == 1 and fi < abi.n_arg_fp:
-            res.append([1, fi, -1])
-            fi += 1
-        elif fp == 0 and gi < abi.n_arg_int:
-            res.append([0, gi, -1])
-            gi += 1
-        else:
-            res.append([fp, -1, abi.shadow_space + sp * 8])
-            sp += 1
-        i += 1
-    return res
+    call: MachineCall = MachineCall(abi, types)
+    return call.legacy()
 
 
 def classify_args(types: list[str]) -> list[list[int]]:
@@ -1007,9 +956,6 @@ def is_str_ty(f: Func, v: int) -> int:
     if t in ("str", "bytes"):
         return 1
     return 0
-
-# G15：异常值在 IR 里是堆类型（类型名 = 异常类名；except 绑定槽是 Exception）。
-EXC_TYPE_NAMES: list[str] = BUILTIN_EXCEPTIONS
 
 def is_exc_ty(t: str) -> bool:
     i: int = 0

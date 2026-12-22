@@ -1,43 +1,10 @@
-# ── irframe：fold + DCE pass（IRInst 级；文本级实现迁移到结构化框架）──
-#
-# 移植来源不变：C++ cpp-final:src/opt/fold.cpp + cpp-final:src/opt/opt.cpp 的 fold_all() 最小核心；
-# 语义规则与 selfhost/opt_fold.py **逐条相同**（int 常量折叠 bin.{add,sub,mul,
-# and,or,xor} / un.{neg,bitnot}、常量条件 branch -> jump、use-count DCE），差异只有
-# 实现层：按「文本行 + 保留原行 + 删行留空洞」操作；改为
-#   ir_model.ir_parse_text -> IRInst 级改写（ir_inst_set）-> ir_model.ir_emit_text。
-# 输出一致性：canonical 335 例上的 --opt=fold IR/asm 与实现逐字节相同
-# （tools/selfhost_irframe_check.py 记录迁移 A/B 口径；的文本 use-count 陷阱
-# 由结构化 uses/defs 从根上消除）。
-#
-# 保守省略项（与相同；tier C/D 另建 pass）：float 折叠（NaN 真值语义）、
-# un.not/Cmp/Convert 折叠（需要重复 set_const_int 的 ty 口径）、除法/取模（除零抛
-# 异常，需要 opt_may_raise 判据）、DCE 纯白名单收窄（IR_PURE_OPS）。
-#
-# 门控：pa_compiler --opt=fold（OPT_CFG[0]，默认关）；flag 关时本文件零函数被调用。
-#此后本文件同时是 opt 组的门控入口：--opt=licm / --opt=all 的 dispatch 也在这里
-# （通过裸名调用 selfhost/opt_licm.py 的 opt_licm_text/opt_licm_report）。
-#此后 --opt=bce 同样从这里 dispatch（opt_bce.py 的 while-BCE）；此后
-# --opt=ilv dispatch 到 opt_ilv.py（契约 = LICM→ILV；C++ 受控链 oracle `li` 即此链）；
-# --opt=all = fold → inline → licm → ilv → bce（与 C++ 固定 pass 的相对顺序一致）。
-# 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
-# opt_fold.py -> opt_licm.py -> opt_bce.py -> opt_ilv.py -> opt_inline.py
-# （fold → inline → licm → ilv → bce）。
+# Fold numeric operations and branches using typed operands, then eliminate
+# dead pure results. Statistics are local to the current optimization run.
 
-# 计数器：[folded, branch_folded, deleted, changed_funcs]（pa 无 global 语句，靠 list
-# 原地改；与同约定）。opt_pass_fold 每调用一次累加一次（pa_compiler 每次编译只调一次）。
-
-# 门控："" = 关；"fold" = 开。由 pa_compiler.main 的 --opt= 选项写入。
-# Backend O2 is independent of --opt=pipe and --lower-opt. Snapshot both
-# when constructing the build request, never from the emitter.
-OPT_CFG: list[str] = ["", "0", "0", "0", "0"]  # passes, report, strict, lower level, target O2
-
-# C++ bin_is_safe_float 的文本面（fold 与 DCE 共用；int 安全集合用 ir_model 的
-# IR_BIN_INT_OPS = add/sub/mul/and/or/xor）。
+# Floating operations safe for both folding and dead code removal.
 IR_BIN_FLOAT_SAFE: list[str] = ["bin.add", "bin.sub", "bin.mul"]
 
-# C++ inst_is_pure 的无副作用白名单（文本 op 面）；bin/convert 另按类型判。
-# 与 IR_PURE_OPS（的窄白名单）分开：本表只服务 fold 的 DCE，保持 C++ 口径
-# （const.str/field.get/index.get.unchecked/convert-bool 等 C++ 会删的也删）。
+# This pass handles conversions and binary operations separately by type.
 OPT_FOLD_PURE_LITERAL: list[str] = [
     "const.int", "const.float", "const.str", "const.big", "const.none",
     "func.addr", "func.code", "mov", "load.slot", "load.global",
@@ -234,10 +201,10 @@ def opt_const_table(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int]
             if ins.dst >= 0 and ins.dst < nv:
                 if ins.op == "const.int":
                     isc[ins.dst] = 1
-                    cv[ins.dst] = ir_parse_int_text(ins.args, "const.int")
+                    cv[ins.dst] = ir_parse_int_text(ins.operands.immediate, "const.int")
                 elif ins.op == "const.float":
                     isf[ins.dst] = 1
-                    cf[ins.dst] = opt_parse_float_text(ins.args)
+                    cf[ins.dst] = opt_parse_float_text(ins.operands.immediate)
             ii += 1
         bi += 1
     return (isc, cv, isf, cf)
@@ -293,7 +260,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
         tgt: int = tg[1]
         if truth:
             tgt = tg[0]
-        ir_inst_set(ins, -1, 0, "jump", "bb" + str(tgt))
+        ir_set_jump(ins, tgt)
         return 1
     if ins.dst < 0 or ins.dst >= nv:
         return 0
@@ -320,7 +287,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                 vf = xf - yf
             else:
                 vf = xf * yf
-            ir_inst_set(ins, dst, 0, "const.float", opt_float_text(vf))
+            ir_set_number(ins, dst, "const.float", opt_float_text(vf))
             isc[dst] = 0
             isf[dst] = 1
             cf[dst] = vf
@@ -343,7 +310,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
         else:
             v = x ^ y
         v = opt_narrow(t, v)
-        ir_inst_set(ins, dst, 0, "const.int", str(v))
+        ir_set_number(ins, dst, "const.int", str(v))
         isc[dst] = 1
         isf[dst] = 0
         cv[dst] = v
@@ -360,7 +327,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             # 必须用一元负号（C++ set_const_float(in, -x)）而不是 0.0-x ——
             # 后者对 +0.0 得 +0.0，丢负零（-0.0 的 const.float 文本是 "-0"）。
             vf = -opt_val_f(cv, cf, isf, a)
-            ir_inst_set(ins, dst, 0, "const.float", opt_float_text(vf))
+            ir_set_number(ins, dst, "const.float", opt_float_text(vf))
             isc[dst] = 0
             isf[dst] = 1
             cf[dst] = vf
@@ -383,7 +350,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                 v = 1
         else:
             return 0
-        ir_inst_set(ins, dst, 0, "const.int", str(v))
+        ir_set_number(ins, dst, "const.int", str(v))
         isc[dst] = 1
         isf[dst] = 0
         cv[dst] = v
@@ -403,7 +370,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                     v = 1
             elif cv[a] != 0:
                 v = 1
-            ir_inst_set(ins, dst, 0, "const.int", str(v))
+            ir_set_number(ins, dst, "const.int", str(v))
             isc[dst] = 1
             isf[dst] = 0
             cv[dst] = v
@@ -417,7 +384,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                 v = int(d)
             else:
                 v = cv[a]
-            ir_inst_set(ins, dst, 0, "const.int", str(v))
+            ir_set_number(ins, dst, "const.int", str(v))
             isc[dst] = 1
             isf[dst] = 0
             cv[dst] = v
@@ -432,7 +399,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             else:
                 raw = cv[a]
             v = opt_narrow(t, raw)
-            ir_inst_set(ins, dst, 0, "const.int", str(v))
+            ir_set_number(ins, dst, "const.int", str(v))
             isc[dst] = 1
             isf[dst] = 0
             cv[dst] = v
@@ -447,7 +414,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                 vf = float(cv[a]) + 18446744073709551616.0
             else:
                 vf = float(cv[a])
-            ir_inst_set(ins, dst, 0, "const.float", opt_float_text(vf))
+            ir_set_number(ins, dst, "const.float", opt_float_text(vf))
             isc[dst] = 0
             isf[dst] = 1
             cf[dst] = vf
@@ -520,7 +487,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                     res = 1
             elif x != y:
                 res = 1
-        ir_inst_set(ins, dst, 0, "const.int", str(res))
+        ir_set_number(ins, dst, "const.int", str(res))
         isc[dst] = 1
         isf[dst] = 0
         cv[dst] = res
@@ -560,7 +527,7 @@ def opt_inst_pure(ins: IRInst) -> int:
 # vreg+1）。的 opt_use_nv（只看使用）会让「def 号 > 最大使用号」的死指令
 # 不被 DCE —— 实测 canonical 455 上 C++ fold 与 pa fold 有 164 例差在此，是 -O2 全链
 # 逐字节的首要缺口（文档 §5.4 列的待复核项）。
-def opt_fold_func(f: IRFunc) -> list[int]:
+def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     nv: int = ir_func_vreg_count(f)
     ct: tuple[list[int], list[int], list[int], list[float]] = opt_const_table(f, nv)
     isc: list[int] = ct[0]
@@ -585,9 +552,13 @@ def opt_fold_func(f: IRFunc) -> list[int]:
                     folded += 1
             ii += 1
         bi += 1
-    # ── 2) DCE：使用计数 + 反复删到不动点（删纯指令时精确递减操作数计数）──
-    ud: IRUseDef = ir_func_use_def(f)
-    uses: list[int] = ud.uses
+    # DCE decrements private counters; never mutate a cached use-def table.
+    if branches > 0:
+        analyses.invalidate()
+    elif folded > 0:
+        analyses.invalidate_values()
+    ud: IRUseDef = analyses.use_def()
+    uses: list[int] = ud.uses[:]
     deleted: int = 0
     changed: bool = True
     while changed:
@@ -631,7 +602,7 @@ def opt_pass_fold(m: IRModule) -> list[int]:
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        r: list[int] = opt_fold_func(m.funcs[fi])
+        r: list[int] = opt_fold_func(m.funcs[fi], ir_function_analyses(m, fi))
         folded += r[0]
         branches += r[1]
         deleted += r[2]

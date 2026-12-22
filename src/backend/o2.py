@@ -639,7 +639,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                             f.vtypes[r] == "int" and m4_is_cmp_op(ins.op)):
                         weight[r] += w
         b += 1
-    # M4：生产档 RA_SLOTALIAS（只读槽 load 别名，stage0 默认开）。
+    # Keep edge-defined values in their common stack home.
     aliased: list[int] = ra2_slot_alias(f)
     cand_v: list[int] = []
     cand_w: list[int] = []
@@ -648,7 +648,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
         skip: bool = False
         if aliased[v] == 1:
             skip = True
-        if f.cross_block[v] == 0:
+        if f.cross_block[v] == 0 or f.def_count[v] != 1:
             skip = True
         if f.gimm_val[v] != BIG:
             skip = True
@@ -721,9 +721,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 rest.append(pool[k])
                 k += 1
             pool = rest
-    # ── 跨块浮点 vreg 提升（stage0 regalloc_temp.cpp assign_global_vreg_regs：
-    # 只在无调用函数里做。xmm8-15 是 caller-saved，有调用就要每点 spill/reload，
-    # 实测负收益，故门禁 call_free）。池起点接在已提升的浮点命名槽之后。
+    # Only call-free functions can keep values in caller-saved XMM registers.
     if call_free and f.plan.abi.win64 == 0:
         fp_base: int = len(f.fp_slots)
         if fp_base < len(FP_SLOT_REGS):
@@ -732,7 +730,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
             v2: int = 0
             while v2 < nv:
                 skip2: bool = False
-                if f.cross_block[v2] == 0 or f.o2_vreg_reg[v2] != "":
+                if f.cross_block[v2] == 0 or f.def_count[v2] != 1 or f.o2_vreg_reg[v2] != "":
                     skip2 = True
                 if m4_ty_of(f, v2) != "float":
                     skip2 = True
@@ -919,9 +917,7 @@ def o2_assign_block_temps(m: Module, f: Func) -> None:
             elif safe and len(pool) > 0 and not m4_is_float_or_unk(f, v):
                 if x.op != "const.int" and x.op != "const.none" and x.op != "load.slot":
                     ra_assign_local(f, x, pool, ends, 0)
-    for v in range(f.nv):
-        if f.o2_vreg_reg[v] != "":
-            f.mop_vreg[v] = f.o2_vreg_reg[v]
+    machine_promote(f)
 
 
 def o2_need_zero(m: Module, f: Func) -> list[int]:

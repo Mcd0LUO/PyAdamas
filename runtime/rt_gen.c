@@ -12,6 +12,10 @@ static void gen_rel_register(void* resume, void (*release)(void*));
    挂上的逻辑帧 traceback 也就跟着保留（__context__ 链本项目没建模）。 */
 void pa_exc_pep479(PyAdamasException* e, const char* msg) {
     if (!e || !exc_is_a(e->type, "StopIteration")) return;
+    pa_exc_generator_error(e, msg);
+}
+
+void pa_exc_generator_error(PyAdamasException* e, const char* msg) {
     size_t mn = strlen(msg);
     char* ty = (char*)malloc(sizeof("RuntimeError"));
     char* ms = (char*)malloc(mn + 1);
@@ -300,10 +304,13 @@ int64_t pa_next_default(void* g, int64_t fallback, int64_t own, int64_t box) {
         pa_own_inc(own, fallback);
         return fallback;
     }
-    /* A raw zero in an unknown slot denotes None. Retain an actual numeric
- zero across stores using the dedicated dynamic integer box ().
-       Reusing BIGINT here made later dynamic arithmetic arbitrary precision,
-       violating the project's int64 wrap rule. */
+    return pa_dynamic_scalar(v, box);
+}
+
+/* Shared by numeric dict.get, next and anext. Input is a machine word,
+   not a double argument. Keep the historic bit 4 for old callers. */
+int64_t pa_dynamic_scalar(int64_t v, int64_t box) {
+    if (box & 16) return pa_dyn_none();
     if ((box & 4) && !v) return pa_any_box_int(0);
     if (box & 8) return pa_dyn_bool(v != 0);
     if (box & 1) {

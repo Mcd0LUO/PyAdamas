@@ -155,12 +155,12 @@ def natcls_binop_ret(op: str, lt: str, rt: str) -> str:
 def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
     # callee 是 `mod.Cls(...)`（构造）或 `mod.fn(...)`（原生模块函数）时的静态结果
     # 类型；都不是返回 ""。 k==3 是 collections 构造型成员（结果类型看实参）。
-    k: int = natcls_modfn_from_attr(fn0)
+    k: int = natcls_modfn_from_attr(m.imports, fn0)
     if k == 1:
-        return natcls_ir_ty(mod_node_module(fn0.kids[0]),
+        return natcls_ir_ty(mod_node_module(m.imports, fn0.kids[0]),
                             fn0.head[11:len(fn0.head) - 1])
     if k == 2:
-        return natcls_modfn_ret_ty(m, env, n, mod_node_module(fn0.kids[0]),
+        return natcls_modfn_ret_ty(m, env, n, mod_node_module(m.imports, fn0.kids[0]),
                                    fn0.head[11:len(fn0.head) - 1])
     if k == 3:
         return coll_ret_ty(m, env, n, fn0.head[11:len(fn0.head) - 1])
@@ -172,25 +172,25 @@ def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
 def natcls_imp_call_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     # from-import 绑定名调用：原生类构造 → 类类型；原生模块函数 → 返回类型。
     # collections 构造型成员的结果类型看实参。
-    cm: str = coll_imp_member(cnm)
+    cm: str = coll_imp_member(m.imports, cnm)
     if cm != "":
         return coll_ret_ty(m, env, n, cm)
-    ci: int = natcls_imp_cls_find(cnm)
-    if ci >= 0:
-        return natcls_ir_ty(NAT_IMP_M[ci], NAT_IMP_C[ci])
-    fi: int = natcls_imp_fn_find(cnm)
-    if fi >= 0:
-        return natcls_modfn_ret_ty(m, env, n, NAT_IMP_FN_M[fi], NAT_IMP_FN_F[fi])
+    ctor: PySymbolBinding = natcls_imp_cls_find(m.imports, cnm)
+    if ctor.kind == NATIVE_CLASS:
+        return natcls_ir_ty(ctor.mod, ctor.member)
+    factory: PySymbolBinding = natcls_imp_fn_find(m.imports, cnm)
+    if factory.kind == NATIVE_FACTORY:
+        return natcls_modfn_ret_ty(m, env, n, factory.mod, factory.member)
     return ""
 
 
 # ── gen 侧早期分派助手（把 hook 压到 2~3 行，保持 lower_call.py <=1200 行）──
 def natcls_callee_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # call 的 callee 是 mod.Cls / mod.fn 时直接降级；-1 = 不归本段管（回落）。
-    k: int = natcls_modfn_from_attr(fn0)
+    k: int = natcls_modfn_from_attr(m.imports, fn0)
     if k == 0:
         return -1
-    mod: str = mod_node_module(fn0.kids[0])
+    mod: str = mod_node_module(m.imports, fn0.kids[0])
     nm: str = fn0.head[11:len(fn0.head) - 1]
     if k == 1:
         return natcls_ctor_gen(m, f, env, n, mod, nm)
@@ -203,15 +203,15 @@ def natcls_callee_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 def natcls_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     # from-import 绑定名调用（原生类构造 / 原生模块函数）；-1 = 不归本段管。
-    cm: str = coll_imp_member(cnm)
+    cm: str = coll_imp_member(m.imports, cnm)
     if cm != "":
         return coll_gen(m, f, env, n, cm)
-    ci: int = natcls_imp_cls_find(cnm)
-    if ci >= 0:
-        return natcls_ctor_gen(m, f, env, n, NAT_IMP_M[ci], NAT_IMP_C[ci])
-    fi: int = natcls_imp_fn_find(cnm)
-    if fi >= 0:
-        return natcls_modfn_gen(m, f, env, n, NAT_IMP_FN_M[fi], NAT_IMP_FN_F[fi])
+    ctor: PySymbolBinding = natcls_imp_cls_find(m.imports, cnm)
+    if ctor.kind == NATIVE_CLASS:
+        return natcls_ctor_gen(m, f, env, n, ctor.mod, ctor.member)
+    factory: PySymbolBinding = natcls_imp_fn_find(m.imports, cnm)
+    if factory.kind == NATIVE_FACTORY:
+        return natcls_modfn_gen(m, f, env, n, factory.mod, factory.member)
     return -1
 
 
@@ -231,83 +231,53 @@ def natcls_str_conv_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
 #   * IT_GLOB：from-import 绑定名的全局 func 文本（stage0 builtin_sigs.cpp）；
 # * it_call_ret：调用点特化结果类型（stage0 cpp-final:src/typecheck/call_modules.cpp itertools_call）；
 #   * it_gen：IR 形态（pack_seqs 借用表 / list_kind / seq_as_list 物化，逐字节照抄）；
-#   * IT_IMP：from-import 绑定表（原生成员无 import 语句 IR，调用点直调 rt）。
+#   * 原生 from-import 也走 py_lookup，局部别名不能污染其他函数。
 # 形态不匹配一律 fail-closed。
 
-# 成员|全局 func 文本（stage0 hoist_globals 实测）。
-IT_GLOB: list[str] = [
-    "chain|func(list[unknown], list[unknown]) -> list[unknown]",
-    "repeat|func(list[unknown], int) -> list[unknown]",
-    "product|func(*list[unknown]) -> list[unknown]",
-    "zip_longest|func(*list[unknown]) -> list[unknown]",
-    "permutations|func(list[unknown], int=?) -> list[unknown]",
-    "combinations|func(list[unknown], int) -> list[unknown]",
-    "combinations_with_replacement|func(list[unknown], int) -> list[unknown]",
-    "accumulate|func(list[unknown]) -> list[unknown]",
-    "islice|func(list[unknown], int) -> list[unknown]",
-]
-
-# from-import 绑定名 → itertools（原生成员）；值为成员名。
-IT_IMP_N: list[str] = []
-IT_IMP_M: list[str] = []
+IT_GLOB: dict[str, str] = {
+    "chain": "func(list[unknown], list[unknown]) -> list[unknown]",
+    "repeat": "func(list[unknown], int) -> list[unknown]",
+    "product": "func(*list[unknown]) -> list[unknown]",
+    "zip_longest": "func(*list[unknown]) -> list[unknown]",
+    "permutations": "func(list[unknown], int=?) -> list[unknown]",
+    "combinations": "func(list[unknown], int) -> list[unknown]",
+    "combinations_with_replacement": "func(list[unknown], int) -> list[unknown]",
+    "accumulate": "func(list[unknown]) -> list[unknown]",
+    "islice": "func(list[unknown], int) -> list[unknown]",
+}
 
 
 def it_native_member(member: str) -> bool:
-    i: int = 0
-    while i < len(IT_GLOB):
-        if mod_row_parts(IT_GLOB[i])[0] == member:
-            return True
-        i += 1
-    return False
+    return member in IT_GLOB
 
 
 def it_glob_ty(member: str) -> str:
-    i: int = 0
-    while i < len(IT_GLOB):
-        p: list[str] = mod_row_parts(IT_GLOB[i])
-        if p[0] == member:
-            return p[1]
-        i += 1
+    return IT_GLOB.get(member, "")
+
+
+def it_imp_add(imports_ctx: PyImportContext, bind: str, member: str) -> None:
+    pymod_from_add(imports_ctx, bind, "itertools", member, 4, it_glob_ty(member))
+
+
+def it_imp_find(imports_ctx: PyImportContext, bind: str) -> bool:
+    return it_imp_member(imports_ctx, bind) != ""
+
+
+def it_imp_member(imports_ctx: PyImportContext, bind: str) -> str:
+    return pymod_intrinsic_member(imports_ctx, bind, "itertools")
+
+
+def pymod_intrinsic_member(imports_ctx: PyImportContext, bind: str, mod: str) -> str:
+    binding: PySymbolBinding = py_lookup(imports_ctx, bind)
+    if binding.kind == 4 and binding.mod == mod:
+        return binding.member
     return ""
 
 
-def it_imp_add(bind: str, member: str) -> None:
-    i: int = 0
-    while i < len(IT_IMP_N):
-        if IT_IMP_N[i] == bind:
-            IT_IMP_M[i] = member
-            return
-        i += 1
-    IT_IMP_N.append(bind)
-    IT_IMP_M.append(member)
-
-
-def it_imp_find(bind: str) -> int:
-    i: int = 0
-    while i < len(IT_IMP_N):
-        if IT_IMP_N[i] == bind:
-            return i
-        i += 1
-    return -1
-
-
-def it_imp_member(bind: str) -> str:
-    i: int = it_imp_find(bind)
-    if i < 0:
-        return ""
-    return IT_IMP_M[i]
-
-
-def it_reset() -> None:
-    while len(IT_IMP_N) > 0:
-        IT_IMP_N.pop()
-        IT_IMP_M.pop()
-
-
 # ── 类型（stage0 itertools_call 的 -O0 可见子集）──────────────────────
-def it_elem_of(ty: str) -> str:
+def it_elem_of(scope_ctx: PyImportContext, ty: str) -> str:
     if ty_is_list_ty(ty) == 1:
-        return list_inner_ty(ty)
+        return scope_ctx.semantic.types.list_element(ty)
     return "unknown"
 
 
@@ -378,7 +348,7 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
         elems: list[str] = []
         i: int = 0
         while i < len(args):
-            elems.append(it_elem_of(expr_type(m, env, args[i])))
+            elems.append(it_elem_of(m.imports, expr_type(m, env, args[i])))
             i += 1
         return "list[" + it_join_all(elems) + "]"
     if member == "islice":
@@ -389,7 +359,7 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
         elems2: list[str] = []
         i = 0
         while i < len(args):
-            elems2.append(it_elem_of(expr_type(m, env, args[i])))
+            elems2.append(it_elem_of(m.imports, expr_type(m, env, args[i])))
             i += 1
         rn: int = it_kw_repeat(n)
         # stage0（repeat_n != 1 才展开）：repeat=0 结果元组为空（[()]），
@@ -409,13 +379,13 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
     if member in ("permutations", "combinations", "combinations_with_replacement"):
         et2: str = "unknown"
         if len(args) >= 1:
-            et2 = it_elem_of(expr_type(m, env, args[0]))
+            et2 = it_elem_of(m.imports, expr_type(m, env, args[0]))
         return "list[tuple[" + et2 + ", ...]]"
     if member == "zip_longest":
         cols: list[str] = []
         i = 0
         while i < len(args):
-            cols.append(it_elem_of(expr_type(m, env, args[i])) + " | None")
+            cols.append(it_elem_of(m.imports, expr_type(m, env, args[i])) + " | None")
             i += 1
         return "list[tuple[" + it_csv_ty(cols) + "]]"
     if member == "accumulate":
@@ -432,7 +402,7 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
 
 def it_imp_call_ret(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     # from-import 绑定名调用的结果类型（itertools 原生成员）。
-    mem: str = it_imp_member(cnm)
+    mem: str = it_imp_member(m.imports, cnm)
     if mem == "":
         return ""
     return it_call_ret(m, env, n, mem)
@@ -450,7 +420,7 @@ def it_csv_ty(parts: list[str]) -> str:
 
 
 # ── itertools.chain.from_iterable（stage0 cpp-final:src/lower/call.cpp 的语法形态特判）──
-def it_is_fromiter(fn0: Node) -> bool:
+def it_is_fromiter(imports_ctx: PyImportContext, fn0: Node) -> bool:
     # callee 是 `itertools.chain.from_iterable`（Attribute(Attribute(Name)))。
     if not is_attribute_expr(fn0):
         return False
@@ -461,7 +431,7 @@ def it_is_fromiter(fn0: Node) -> bool:
         return False
     if in0.head[11:len(in0.head) - 1] != "chain":
         return False
-    return pymod_node_module(in0.kids[0]) == "itertools"
+    return pymod_node_module(imports_ctx, in0.kids[0]) == "itertools"
 
 
 def it_fromiter_ret(m: IrMod, env: Env, n: Node) -> str:
@@ -481,13 +451,13 @@ def it_fromiter_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 # ── 种类常量（stage0 list_kind / tuple_elem_kind）────────────────────
-def it_one_kind(t: str) -> int:
+def it_one_kind(imports_ctx: PyImportContext, t: str) -> int:
     if t == "unknown":
         return 3
     k: str = t
     if len(k) > 7 and k[len(k) - 7:len(k)] == " | None":
         k = k[0:len(k) - 7]
-    if is_heap(k) == 1:
+    if is_heap(imports_ctx, k) == 1:
         return 1
     return 0
 
@@ -504,7 +474,7 @@ def it_merge_kinds(ks: list[int]) -> int:
     return k
 
 
-def it_tuple_elem_kind(fields: list[str]) -> int:
+def it_tuple_elem_kind(imports_ctx: PyImportContext, fields: list[str]) -> int:
     # stage0 lower_itertools 的 tuple_elem_kind：list[T] 的 T=tuple 时的 list_kind。
     # 空 tuple（product() 无实参）实测是 2。
     if not fields:
@@ -512,7 +482,7 @@ def it_tuple_elem_kind(fields: list[str]) -> int:
     ks: list[int] = []
     i: int = 0
     while i < len(fields):
-        ks.append(it_one_kind(fields[i]))
+        ks.append(it_one_kind(imports_ctx, fields[i]))
         i += 1
     return it_merge_kinds(ks)
 
@@ -597,7 +567,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             unsup("itertools.chain() 需要至少 2 个实参")
         if it_has_fill(n):
             pass
-        kind: int = list_kind_filled_ty(ret)
+        kind: int = list_kind_filled_ty(m.imports, ret)
         acc: int = gen_expr(m, f, env, args[0])
         i: int = 1
         while i < len(args):
@@ -644,7 +614,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         v0: int = gen_expr(m, f, env, args[0])
         n0: int = coerce(m, f, gen_expr(m, f, env, args[1]),
                          expr_type(m, env, args[1]), IR_INT)
-        kv0: int = e_const_int(m, f, list_kind_filled_ty(ret))
+        kv0: int = e_const_int(m, f, list_kind_filled_ty(m.imports, ret))
         r0: int = e_call_rt(m, f, "pa_itertools_repeat", ret, [v0, n0, kv0])
         rc_temp_push_borrowed(m, f, r0)
         return r0
@@ -652,7 +622,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         fields: list[str] = []
         i: int = 0
         while i < len(args):
-            fields.append(it_elem_of(expr_type(m, env, args[i])))
+            fields.append(it_elem_of(m.imports, expr_type(m, env, args[i])))
             i += 1
         rn: int = it_kw_repeat(n)
         # stage0（repeat_n != 1 才展开）：repeat=0 结果元组为空（[()]），
@@ -668,7 +638,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         if rn == 1:
             rep = fields
         seqs: int = it_pack_seqs(m, f, env, args)
-        kv2: int = e_const_int(m, f, it_tuple_elem_kind(rep))
+        kv2: int = e_const_int(m, f, it_tuple_elem_kind(m.imports, rep))
         rv2: int = e_const_int(m, f, rn)
         v2: int = e_call_rt(m, f, "pa_itertools_product", ret, [seqs, kv2, rv2])
         rc_temp_push_borrowed(m, f, v2)
@@ -690,8 +660,8 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             # 检查（combinations 族由运行时 pa_raise 校验，此处不发）。
             if member == "permutations" and it_const_nonneg(args[1]) == 0:
                 it_check_nonneg(m, f, rv, "r must be non-negative")
-        et: str = it_elem_of(expr_type(m, env, args[0]))
-        kv3: int = e_const_int(m, f, it_tuple_elem_kind([et]))
+        et: str = it_elem_of(m.imports, expr_type(m, env, args[0]))
+        kv3: int = e_const_int(m, f, it_tuple_elem_kind(m.imports, [et]))
         sym: str = "pa_itertools_permutations"
         if member == "combinations":
             sym = "pa_itertools_combinations"
@@ -707,9 +677,9 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         cols: list[str] = []
         i = 0
         while i < len(args):
-            cols.append(it_elem_of(expr_type(m, env, args[i])) + " | None")
+            cols.append(it_elem_of(m.imports, expr_type(m, env, args[i])) + " | None")
             i += 1
-        kv4: int = e_const_int(m, f, it_tuple_elem_kind(cols))
+        kv4: int = e_const_int(m, f, it_tuple_elem_kind(m.imports, cols))
         if it_has_fill(n):
             fv: int = gen_expr(m, f, env, it_fill_node(n))
             v4: int = e_call_rt(m, f, "pa_itertools_zip_longest_fill", ret,
@@ -723,7 +693,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         if len(args) != 1:
             unsup("itertools.accumulate() 实参数")
         it_arg_list(m, env, args[0], member)
-        et2: str = it_elem_of(expr_type(m, env, args[0]))
+        et2: str = it_elem_of(m.imports, expr_type(m, env, args[0]))
         fl: int = 0
         if et2 == IR_FLOAT:
             fl = 1

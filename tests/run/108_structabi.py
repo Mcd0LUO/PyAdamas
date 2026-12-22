@@ -1,5 +1,4 @@
-# pyadamas: lp64
-# SysV 聚合 ABI：16 字节双 SSE 结构体、24 字节 MEMORY 结构体。
+# 聚合 ABI：16 字节双浮点和 24 字节三整数结构体。
 cimport cstructabi as c
 
 p = pair(1.5, 2.5)

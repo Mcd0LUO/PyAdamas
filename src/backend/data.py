@@ -138,18 +138,6 @@ def str_hash(s: str) -> int:
         h = 1
     return h
 
-def u_utf8(s: str) -> list[int]:
-    # T-COV B05：按**字节**取串（s.encode()）：正常 UTF-8 串与 bytes 字面量的
-    # 非 UTF-8 原始字节都得到精确字节内容；stage0 侧常量池/哈希全是 std::string
-    # 字节口径（含 len/asm_escape/str_literal_hash）。
-    out: list[int] = []
-    bv: bytes = s.encode()
-    i: int = 0
-    while i < len(bv):
-        out.append(bv[i])
-        i += 1
-    return out
-
 def asm_escape_bytes(s: str) -> str:
     data: bytes = s.encode()
     out: str = ""
@@ -262,22 +250,6 @@ def emit_u64_to_f64(st: EmitState, src: str) -> None:
     emit2(st, "addsd", "%xmm0", "%xmm0")
     emit(st, done + ":")
 
-
-GENERIC_RTS.append("pa_re_findall_groups_str")
-GENERIC_RTS.append("pa_attr_dict_view")
-GENERIC_RTS += ["pa_asyncgen_anext", "pa_asyncgen_asend",
-                "pa_asyncgen_athrow", "pa_asyncgen_aclose"]
-
-# 动态名字表的低位字段偏移与高字节类型，见 rt_dyn.c。
-GENERIC_RTS += ["pa_attr_get", "pa_attr_set", "pa_attr_has",
-                "pa_future_set_result", "pa_future_set_exception",
-                "pa_future_set_exception_value", "pa_future_add_callback",
-                "pa_future_result", "pa_future_exception",
-                "pa_asyncio_task_result", "pa_asyncio_task_exception"]
-GENERIC_RTS.append("pa_raise_own")
-GENERIC_RTS += ["pa_dyn_attr_get", "pa_dyn_attr_get_f", "pa_dyn_get_attr_or",
-                "pa_dyn_get_attr_need", "pa_dyn_has_attr", "pa_dyn_set_attr",
-                "pa_dyn_resolve_site", "pa_dyn_call_kw"]
 
 
 def dyn_field_entry(off: int, ty: str) -> int:
@@ -478,7 +450,7 @@ def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
         emit2(st, "movq", "%rax", "24(%r15)")
-        if f.plan.legacy_canonical == 0 and f.vtypes[ins.uses[0]] != "None":
+        if f.plan.policy.generator_protocol and f.vtypes[ins.uses[0]] != "None":
             # Terminal frames no longer dispatch. Mark an explicit result,
             # including integer zero, independently of the output word.
             emit2(st, "movq", "$-1", "0(%r15)")
@@ -515,14 +487,6 @@ def apply_gen_meta(m: Module) -> None:
                 k += 1
         m.gen_kinds.append(ks)
         i += 1
-
-GENERIC_RTS += ["pa_vt_spawn", "pa_vt_join", "pa_vt_sleep", "pa_chan_new",
-                "pa_chan_send", "pa_chan_recv", "pa_chan_send_f", "pa_chan_recv_f"]
-
-# 固定参数的运行时入口；JSON 的 float 参数/返回值使用整数位模式。
-GENERIC_RTS += ["pa_class_ctor", "pa_exc_info", "pa_json_loads", "pa_json_parse", "pa_json_op",
-                "pa_json_dumps", "pa_json_dumps_any_flags", "pa_json_load",
-                "pa_json_dump", "pa_json_dump_any"]
 
 # ── asm：C 互操作 call.extern 的 SysV x86_64 标量编组 ─────────────────
 # IR 文本：`%d = call.extern <签名>_<C符号>(%a, ...)`。第一个下划线前是 ABI

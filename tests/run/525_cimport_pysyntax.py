@@ -1,4 +1,3 @@
-# pyadamas: lp64
 # 525_cimport_pysyntax.py —— .cpya 改成 Python 语法后的 cimport 全链路
 #
 # 覆盖迁移后每一条声明形态：

@@ -27,6 +27,9 @@ class ClassLayout:
         self.dyn_meta: int = 0
         self.needs_dict: int = 0
         self.slot_names: list[str] = []
+        # Positive source evidence: the ClassDef has no explicit bases,
+        # class keywords or decorators and was not synthesized.
+        self.plain_base_free: bool = False
 
 
 class FrameFacts:
@@ -63,6 +66,68 @@ def inline_copy_vreg(dst: InlineFacts, target: int, src: InlineFacts, base: Fram
     dst.nonnegative.append(nn)
 
 
+class EmissionPolicy:
+    # 仅未优化的规范序列化需要锁定种子的旧表示。每个编译请求选择一次，
+    # lower 和后端只读取各自关心的契约，不能再从优化级别推测语言语义。
+    def __init__(self, seed_format: bool) -> None:
+        current: bool = not seed_format
+        self.single_evaluation: bool = current
+        self.dynamic_values: bool = current
+        self.owned_temporaries: bool = current
+        self.call_binding: bool = current
+        self.scoped_imports: bool = current
+        self.iterator_protocol: bool = current
+        self.generator_protocol: bool = current
+        self.numeric_protocol: bool = current
+        self.modern_frames: bool = current
+
+
+
+EXC_TYPE_NAMES: list[str] = BUILTIN_EXCEPTIONS
+
+def u_utf8(s: str) -> list[int]:
+    # T-COV B05：按**字节**取串（s.encode()）—— 与 asm_func.u_utf8 同口径
+    # （正常 UTF-8 串/名字结果不变；bytes 字面量的非 UTF-8 原始字节也精确）。
+    out: list[int] = []
+    bv: bytes = s.encode()
+    i: int = 0
+    while i < len(bv):
+        out.append(bv[i])
+        i += 1
+    return out
+
+def extern_global_name(nm: str) -> int:
+    # 跨模块 extern 全局（stage0 IRGlobal.external）在 selfhost IR 文本里的两种
+    # debug 名：纯 Python 模块成员 `mod.member`；模块类 ctor 符号
+    # `pyadamas$<enc(mod)>$v$0$n$<Cls>`（stage0 extern_global 的 debug 名
+    # 就是符号本身）。这些全局的存储/GC 根属于对方模块。
+    if len(nm) >= 9 and nm.startswith("pyadamas$"):
+        return 1
+    if nm.find(".") >= 0:
+        return 1
+    return 0
+
+def inl_unk_fix(frame: FrameFacts, unk: list[int]) -> None:
+    # M4：inline 的 callee.slot_unknown 取 lower 交出的精确池（stage0
+    # inline_at 把 callee.slot_unknown 随槽拷进调用方；文本启发式看不出
+    # 「曾 unknown 后升级」的历史位）。只覆盖 lower 期基础槽前缀。
+    ov: list[int] = frame.unknown
+    i: int = 0
+    while i < len(ov) and i < len(unk):
+        unk[i] = ov[i]
+        i += 1
+
+
+class LowerOptions:
+    # Frozen by convention before semantic analysis. No environment reads in passes.
+    def __init__(self) -> None:
+        self.level: int = 0
+        self.win64: int = 0
+        self.stdlib: str = ""
+        self.exit_elide: bool = False
+        self.list_suffix: bool = True
+
+
 class ModuleIdentity:
     def __init__(self, name: str) -> None:
         # The empty driver name selects the program entry. A library called
@@ -79,6 +144,7 @@ class LoweringFacts:
         self.has_callback: int = 0
         self.language_gaps: int = 0
         self.classes: list[ClassLayout] = []
+        self.plain_class_fields: list[list[str]] = []
         self.aliases: list[str] = []
         self.imported_classes: list[str] = []
         self.structs: list[str] = []

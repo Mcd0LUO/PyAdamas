@@ -98,56 +98,6 @@ class VbEmit:
         return v
 
 
-# CFG（C++ loopcfg::build_cfg 逐条对应；空块 = fallthrough；jump/branch 用目标；
-# 终止块无后继；其余非终止指令 fallthrough）。返回 (succ, pred, reach)。
-def vb_cfg(f: IRFunc) -> tuple[list[list[int]], list[list[int]], list[int]]:
-    nb: int = len(f.blocks)
-    succ: list[list[int]] = []
-    pred: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        succ.append([])
-        pred.append([])
-        b += 1
-    b = 0
-    while b < nb:
-        insts: list[IRInst] = f.blocks[b].insts
-        if not insts:
-            if b + 1 < nb:
-                succ[b].append(b + 1)
-        else:
-            last: IRInst = insts[len(insts) - 1]
-            tg: list[int] = ir_inst_bb_targets(last)
-            k: int = 0
-            while k < len(tg):
-                if tg[k] >= 0 and tg[k] < nb:
-                    succ[b].append(tg[k])
-                k += 1
-            if len(tg) == 0 and vb_terminator(last.op) == 0 and b + 1 < nb:
-                succ[b].append(b + 1)
-        b += 1
-    b = 0
-    while b < nb:
-        k: int = 0
-        while k < len(succ[b]):
-            pred[succ[b][k]].append(b)
-            k += 1
-        b += 1
-    reach: list[int] = ir_zero_list(nb)
-    if nb > 0:
-        reach[0] = 1
-        work: list[int] = [0]
-        while work:
-            x: int = work.pop()
-            k = 0
-            while k < len(succ[x]):
-                t: int = succ[x][k]
-                if reach[t] == 0:
-                    reach[t] = 1
-                    work.append(t)
-                k += 1
-    return (succ, pred, reach)
-
 
 # 循环体安全性（C++ version_bounds_loop 的调用/存储扫描）：体内出现用户调用/间接
 # 调用/非纯标量 call.rt/检查型 index.set ⇒ 整循环放弃（保守方向 = 少改）。
@@ -189,7 +139,7 @@ def vb_invariant(r: int, nv: int, multi: list[int], def_block: list[int],
         return 1
     if in_loop[db] == 1:
         return 0
-    return dom[h][db]
+    return 1 if ir_dominates(dom, db, h) else 0
 
 
 # 单循环版本化（C++ version_bounds_loop 逐条移植）。返回 [ok, n_cands]。
@@ -352,38 +302,32 @@ def vb_loop(f: IRFunc, h: int, in_loop: list[int],
     i = 0
     while i < len(c_dst):
         ln: int = em.alloc()
-        guard.append(ilv_inst("len", ln, "%" + str(c_base[i]), "int"))
+        guard.append(ir_make("len", ln, "int", [c_base[i]], -1, 0))
         zero: int = em.alloc()
-        guard.append(ilv_inst("const.int", zero, "0", "int"))
+        guard.append(ir_make("const.int", zero, "int", [], 0, 0))
         ge: int = em.alloc()
-        guard.append(ilv_inst("cmp.ge", ge,
-                              "%" + str(c_idx[i]) + ", %" + str(zero), "bool"))
+        guard.append(ir_make("cmp.ge", ge, "bool", [c_idx[i], zero], -1, 0))
         lt: int = em.alloc()
-        guard.append(ilv_inst("cmp.lt", lt,
-                              "%" + str(c_idx[i]) + ", %" + str(ln), "bool"))
+        guard.append(ir_make("cmp.lt", lt, "bool", [c_idx[i], ln], -1, 0))
         hit: int = em.alloc()
-        guard.append(ilv_inst("bin.and", hit,
-                              "%" + str(ge) + ", %" + str(lt), "int"))
+        guard.append(ir_make("bin.and", hit, "int", [ge, lt], -1, 0))
         if okv < 0:
             okv = hit
         else:
             both: int = em.alloc()
-            guard.append(ilv_inst("bin.and", both,
-                                  "%" + str(okv) + ", %" + str(hit), "int"))
+            guard.append(ir_make("bin.and", both, "int", [okv, hit], -1, 0))
             okv = both
         i += 1
-    guard.append(ilv_inst("branch", -1,
-                          "%" + str(okv) + ", bb" + str(entry_idx) +
-                          ", bb" + str(h), ""))
+    edge: IRInst = IRInst()
+    ir_set_branch(edge, okv, entry_idx, h)
+    guard.append(edge)
     # ⑧ fast_entry：预取所有候选元素，再进克隆循环头。
     entry: list[IRInst] = []
     i = 0
     while i < len(c_dst):
-        entry.append(ilv_inst("index.get.unchecked", elems[i],
-                              "%" + str(c_base[i]) + "[%" + str(c_idx[i]) + "]",
-                              vb_ty_or_unknown(c_ty[i])))
+        entry.append(ir_make("index.get.unchecked", elems[i], vb_ty_or_unknown(c_ty[i]), [c_base[i], c_idx[i]], -1, 0))
         i += 1
-    entry.append(ilv_inst("jump", -1, "bb" + str(block_map[h]), ""))
+    entry.append(ir_make("jump", -1, "", [], block_map[h], 0))
     # ⑨ 克隆循环体：候选 index.get 整条删除（值由预取 elem 提供），其余纯复制 +
     #    vreg 重映射（redirect 优先、vmap 其次）+ 块目标 block_map 重定向；
     #    typ/dash/line 原样保留（C++ Inst 拷贝语义，dump 的 @line 要逐字节相同）。
@@ -400,39 +344,7 @@ def vb_loop(f: IRFunc, h: int, in_loop: list[int],
                 if vb_int_in(c_dst, src.dst):
                     k += 1
                     continue
-            op: str = src.op
-            args: str = ilv_remap_text(src.args, vmap, nvmap)
-            if op == "jump":
-                tg: list[int] = ir_inst_bb_targets(src)
-                t: int = -1
-                if len(tg) >= 1:
-                    t = tg[0]
-                    if t >= 0 and t < nb and block_map[t] >= 0:
-                        t = block_map[t]
-                args = "bb" + str(t)
-            elif op == "branch":
-                cond: int = -1
-                if len(src.uses) >= 1:
-                    cond = src.uses[0]
-                    if cond >= 0 and cond < nvmap and vmap[cond] >= 0:
-                        cond = vmap[cond]
-                tg = ir_inst_bb_targets(src)
-                t1: int = -1
-                t2: int = -1
-                if len(tg) >= 2:
-                    t1 = tg[0]
-                    t2 = tg[1]
-                    if t1 >= 0 and t1 < nb and block_map[t1] >= 0:
-                        t1 = block_map[t1]
-                    if t2 >= 0 and t2 < nb and block_map[t2] >= 0:
-                        t2 = block_map[t2]
-                args = "%" + str(cond) + ", bb" + str(t1) + ", bb" + str(t2)
-            ndst: int = src.dst
-            if ndst >= 0 and ndst < nvmap and vmap[ndst] >= 0:
-                ndst = vmap[ndst]
-            out: IRInst = ilv_inst(op, ndst, args, src.typ)
-            out.dash = src.dash
-            out.line = src.line
+            out: IRInst = ilv_clone_mapped(src, vmap, nvmap, block_map, 0, 0)
             cinsts.append(out)
             k += 1
         clones.append(IRBlock(0, "ver." + f.blocks[bb].name, cinsts))
@@ -448,8 +360,7 @@ def vb_loop(f: IRFunc, h: int, in_loop: list[int],
             if last.op == "jump":
                 tg = ir_inst_bb_targets(last)
                 if len(tg) >= 1 and tg[0] == h:
-                    last.args = "bb" + str(guard_idx)
-                    ir_inst_refresh(last)
+                    ir_set_jump(last, guard_idx)
                     redirected = True
             elif last.op == "branch":
                 tg = ir_inst_bb_targets(last)
@@ -463,30 +374,26 @@ def vb_loop(f: IRFunc, h: int, in_loop: list[int],
                         t2 = guard_idx
                         redirected = True
                     if redirected:
-                        last.args = ("%" + str(last.uses[0]) + ", bb" +
-                                     str(t1) + ", bb" + str(t2))
-                        ir_inst_refresh(last)
+                        ir_set_branch(last, last.uses[0], t1, t2)
         if not redirected:
             term: int = 0
             if len(insts) > 0:
                 term = vb_terminator(insts[len(insts) - 1].op)
             if term == 0 and b + 1 == h:
-                insts.append(ilv_inst("jump", -1, "bb" + str(guard_idx), ""))
+                insts.append(ir_make("jump", -1, "", [], guard_idx, 0))
         i += 1
     # ⑪ 追加块：guard -> fast_entry -> body 块序的克隆体（C++ push_back 顺序）。
-    f.blocks.append(IRBlock(0, "ver.guard", guard))
-    f.blocks.append(IRBlock(0, "ver.entry", entry))
-    i = 0
-    while i < len(clones):
-        f.blocks.append(clones[i])
-        i += 1
+    ir_append_block(f, IRBlock(0, "ver.guard", guard))
+    ir_append_block(f, IRBlock(0, "ver.entry", entry))
+    for clone in clones:
+        ir_append_block(f, clone)
     return [1, len(c_dst)]
 
 
 # 单函数驱动（C++ version_bounds_function 逐条对应）：最多 8 轮；每轮重建 CFG/支配/
 # 自然循环体，按块号升序尝试 done 之外的循环头，成功一次就重来。
 # 返回 [changed, loops, cands]。
-def vb_function(f: IRFunc) -> list[int]:
+def vb_function(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     none: list[int] = [0, 0, 0]
     if ir_func_has_handlers(f) == 1:
         return none
@@ -501,43 +408,11 @@ def vb_function(f: IRFunc) -> list[int]:
         nb: int = len(f.blocks)
         if nb < 2:
             break
-        cfg: tuple[list[list[int]], list[list[int]], list[int]] = vb_cfg(f)
-        succ: list[list[int]] = cfg[0]
-        pred: list[list[int]] = cfg[1]
-        reach: list[int] = cfg[2]
-        dom: list[list[int]] = bce_dom(pred, reach, nb)
-        bodies: list[list[int]] = []
-        b: int = 0
-        while b < nb:
-            bodies.append([])
-            b += 1
-        found: bool = False
-        n: int = 0
-        while n < nb:
-            if reach[n] == 1:
-                k: int = 0
-                while k < len(succ[n]):
-                    hh: int = succ[n][k]
-                    if hh >= 0 and hh < nb and dom[n][hh] == 1:
-                        body: list[int] = bodies[hh]
-                        if len(body) == 0:
-                            body = ir_zero_list(nb)
-                            body[hh] = 1
-                            bodies[hh] = body
-                        work: list[int] = [n]
-                        while work:
-                            x: int = work.pop()
-                            if x != hh and body[x] == 0:
-                                body[x] = 1
-                                pi: int = 0
-                                while pi < len(pred[x]):
-                                    work.append(pred[x][pi])
-                                    pi += 1
-                        found = True
-                    k += 1
-            n += 1
+        flow: FlowFacts = analyses.normal()
+        (bodies, found) = flow.loops()
         if not found:
             break
+        dom: list[list[int]] = flow.dominators()
         changed: bool = False
         h: int = 0
         while h < nb and not changed:
@@ -545,6 +420,7 @@ def vb_function(f: IRFunc) -> list[int]:
                 done.append(h)
                 r: list[int] = vb_loop(f, h, bodies[h], dom)
                 if r[0] == 1:
+                    analyses.invalidate()
                     changed = True
                     any_changed = 1
                     loops += 1
@@ -564,7 +440,7 @@ def opt_pass_vbounds(m: IRModule) -> list[int]:
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        r: list[int] = vb_function(m.funcs[fi])
+        r: list[int] = vb_function(m.funcs[fi], ir_function_analyses(m, fi))
         if r[0] == 1:
             changed_funcs += 1
         loops += r[1]

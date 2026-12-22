@@ -14,7 +14,13 @@
 #include <stdint.h>
 #include <string.h>
 
-int64_t probe_add(int64_t a, int64_t b) { return a + b; }
-double probe_scale(double x) { return x * 2.5; }
-int64_t probe_mix(int64_t n, const char* s) { return n + (int64_t)strlen(s); }
-const char* probe_greet(const char* s) { return s; }
+#ifdef _WIN32
+#define PROBE_API __declspec(dllexport)
+#else
+#define PROBE_API
+#endif
+
+PROBE_API int64_t probe_add(int64_t a, int64_t b) { return a + b; }
+PROBE_API double probe_scale(double x) { return x * 2.5; }
+PROBE_API int64_t probe_mix(int64_t n, const char* s) { return n + (int64_t)strlen(s); }
+PROBE_API const char* probe_greet(const char* s) { return s; }

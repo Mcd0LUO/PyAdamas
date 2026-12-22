@@ -142,6 +142,7 @@ int64_t pa_c_sym_default(const char* name) {
        回退；仍找不到就按原错误抛 OSError，绝不返回空指针。 */
     if (!p) {
         if (strcmp(name, "getpid") == 0) p = cffi_win_lookup_default("_getpid");
+        if (strcmp(name, "llabs") == 0) p = cffi_win_lookup_default("_abs64");
     }
     if (!p) {
         char buf[512];

@@ -1,4 +1,3 @@
-# pyadamas: lp64
 # 按值结构体：C 返回小结构体、PyAdamas 构造结构体按值传参、值语义复制。
 cimport clib as c
 
@@ -7,7 +6,7 @@ d = c.div(7, 3)
 print(d.quot)
 print(d.rem)
 
-# ldiv_t 16 字节，INTEGER chunk 依次在 rax/rdx
+# C long 随 ABI 改变：ldiv_t 在 LP64 为 16 字节，Win64 为 8 字节。
 l = c.ldiv(-9, 4)
 print(l.quot)
 print(l.rem)

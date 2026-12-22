@@ -136,26 +136,24 @@ def infer_assert_narrow_glob(m: IrMod, cond: Node, env: Env) -> None:
 
 # ── B02：typing 模块成员的合成接口表（stage0 的 typing.py 纯 Python 模块
 # 接口提取口径；只登记 corpus 实际用到的名字，其余仍 fail-closed）──
-TYPING_SEEDED: list[int] = []
-
-def typing_seed() -> None:
+def typing_seed(imports_ctx: PyImportContext) -> None:
     # stage0 对 typing.py 的模块接口：注解别名（`List = _SpecialForm()`）是
     # 编译期别名（from-import 无初始化 IR；全局槽类型文本 = 别名本身），
     # cast 是 func(unknown, unknown) -> unknown，TYPE_CHECKING 是 bool 常量。
-    if len(TYPING_SEEDED) > 0:
+    if imports_ctx.typing_seeded:
         return
-    TYPING_SEEDED.append(1)
+    imports_ctx.typing_seeded = True
     i: int = 0
     while i < len(TYPING_ALIASES):
         nm: str = TYPING_ALIASES[i]
-        pymod_from_add(nm, "typing", nm, 3, nm)
+        pymod_from_add(imports_ctx, nm, "typing", nm, 3, nm)
         i += 1
-    pymod_add_fn("typing", "cast", ["unknown", "unknown"], ["", ""],
+    pymod_add_fn(imports_ctx, "typing", "cast", ["unknown", "unknown"], ["", ""],
                  ["typ", "val"], "unknown")
-    pymod_from_add("cast", "typing", "cast", 1,
+    pymod_from_add(imports_ctx, "cast", "typing", "cast", 1,
                    "func(unknown, unknown) -> unknown")
-    pymod_add_const("typing", "TYPE_CHECKING", "bool")
-    pymod_from_add("TYPE_CHECKING", "typing", "TYPE_CHECKING", 2, "bool")
+    pymod_add_const(imports_ctx, "typing", "TYPE_CHECKING", "bool")
+    pymod_from_add(imports_ctx, "TYPE_CHECKING", "typing", "TYPE_CHECKING", 2, "bool")
 
 
 def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
@@ -250,16 +248,16 @@ def ann_union_join(l: str, r: str) -> str:
 
 # Parse type syntax only. Quoted and unquoted generics share ann_sub_ty;
 # never parse or run a user expression to resolve a forward reference.
-def ann_text_node(text: str, depth: int) -> Node:
+def ann_text_node(imports_ctx: PyImportContext, text: str, depth: int) -> Node:
     if depth > 64 or text == "":
         return Node()
     terms: list[str] = ann_split_bar(text)
     if len(terms) > 1:
-        left: Node = ann_text_node(terms[0], depth + 1)
+        left: Node = ann_text_node(imports_ctx, terms[0], depth + 1)
         if left.kind == "" or len(terms) > 64:
             return Node()
         for i in range(1, len(terms)):
-            right: Node = ann_text_node(terms[i], depth + 1)
+            right: Node = ann_text_node(imports_ctx, terms[i], depth + 1)
             if right.kind == "":
                 return Node()
             union_node: Node = new_node("BIN", "BinOp(|)")
@@ -271,7 +269,7 @@ def ann_text_node(text: str, depth: int) -> Node:
     if at < 0:
         if part == "None":
             return new_node("LEAF", "Constant(None)")
-        if ann_name_ty(part) == "":
+        if ann_name_ty(imports_ctx, part) == "":
             return Node()
         return new_node("LEAF", "Name(" + part + ")")
     if at == 0 or part[len(part)-1] != "]":
@@ -290,7 +288,7 @@ def ann_text_node(text: str, depth: int) -> Node:
         return Node()
     group: Node = new_node("SEQ", "Tuple")
     for arg in args:
-        child: Node = ann_text_node(arg, depth + 1)
+        child: Node = ann_text_node(imports_ctx, arg, depth + 1)
         if child.kind == "":
             return Node()
         group.kids.append(child)
@@ -303,17 +301,17 @@ def ann_text_node(text: str, depth: int) -> Node:
     return result
 
 
-def ann_text_join(txt: str) -> str:
+def ann_text_join(imports_ctx: PyImportContext, txt: str) -> str:
     if "[" in txt:
-        node: Node = ann_text_node(txt, 0)
+        node: Node = ann_text_node(imports_ctx, txt, 0)
         if node.kind == "":
             return ""
-        return ann_ty(node)
+        return ann_ty(imports_ctx, node)
     # Preserve the original lightweight path for plain names and unions.
     parts: list[str] = ann_split_bar(txt)
     if not parts:
         return ""
-    first: str = ann_name_ty(parts[0])
+    first: str = ann_name_ty(imports_ctx, parts[0])
     if first == "":
         return ""
     if len(parts) == 1:
@@ -321,7 +319,7 @@ def ann_text_join(txt: str) -> str:
     out: str = first
     i: int = 1
     while i < len(parts):
-        t: str = ann_name_ty(parts[i])
+        t: str = ann_name_ty(imports_ctx, parts[i])
         if t == "":
             return ""
         out = ann_union_join(out, t)
@@ -329,19 +327,19 @@ def ann_text_join(txt: str) -> str:
     return out
 
 
-def ann_union_list_join(outer: list[Node]) -> str:
+def ann_union_list_join(imports_ctx: PyImportContext, outer: list[Node]) -> str:
     # Union[A, B, ...] 成员表按 stage0 join 口径折叠。
     if not outer:
         return ""
-    out: str = ann_ty(outer[0])
+    out: str = ann_ty(imports_ctx, outer[0])
     i: int = 1
     while i < len(outer):
-        out = ann_union_join(out, ann_ty(outer[i]))
+        out = ann_union_join(out, ann_ty(imports_ctx, outer[i]))
         i += 1
     return out
 
 
-def sup_ty_union_ok(t: str) -> bool:
+def sup_ty_union_ok(imports_ctx: PyImportContext, t: str) -> bool:
     # 签名面联合类型：成员逐个走 sup_ty 支持面（机器字 = unknown 8 字节值；
     # 值面分派由 unknown 域路径处理）。"X | None" 是 Optional，不在此列。
     if t.find(" | None") >= 0:
@@ -351,17 +349,17 @@ def sup_ty_union_ok(t: str) -> bool:
         return False
     i: int = 0
     while i < len(us):
-        if sup_ty(us[i]) == 0:
+        if sup_ty(imports_ctx, us[i]) == 0:
             return False
         i += 1
     return True
 
 
-def cls_sub_of(ci: int, want: int) -> bool:
+def cls_sub_of(scope_ctx: PyImportContext, ci: int, want: int) -> bool:
     # ci 是否 want 的子类（含自身；MRO 由 lower_inherit.cls_mro_build 构建）。
     if ci < 0 or want < 0:
         return False
-    m: list[int] = CLASSES[ci].mro
+    m: list[int] = scope_ctx.registry.items[ci].mro
     return want in m
 
 
@@ -405,7 +403,7 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
         cur = m.globals_t[gi]
     if cur == "":
         return []
-    want: int = cls_find(tag)
+    want: int = cls_find(m.imports, tag)
     mem: list[str] = ty_union_split(cur)
     if cur == "unknown":
         # stage0：unknown 接收者在真值分支可安全收窄到类目标；内置目标不动。
@@ -429,11 +427,11 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
         exact: bool = False
         ci: int = -1
         if want >= 0:
-            if ty_is_cls(mt):
-                ci = cls_find(mt)
-                if ci >= 0 and (mt == tag or cls_sub_of(ci, want)):
+            if ty_is_cls(m.imports, mt):
+                ci = cls_find(m.imports, mt)
+                if ci >= 0 and (mt == tag or cls_sub_of(m.imports, ci, want)):
                     exact = True
-                if ci >= 0 and (exact or cls_sub_of(want, ci)):
+                if ci >= 0 and (exact or cls_sub_of(m.imports, want, ci)):
                     hit = True
         elif tag == "object":
             hit = True
@@ -520,7 +518,7 @@ def gen_namedexpr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if env.find(nm) < 0:
         env.set(nm, vty)
     if (fn_slot_find(f, nm) < 0 and gfind(m, nm) < 0 and
-            idx_in_list(nm, f.caps) < 0 and idx_in_list(nm, f.cell_names) < 0):
+            closure_index(nm, f.captures) < 0 and closure_index(nm, f.cells) < 0):
         alloc_local_slot(env, f, nm)
     gen_assign_to(m, f, env, tg, v, vty)
     return v

@@ -66,7 +66,7 @@ def rot_index(f: IRFunc, nb: int) -> tuple[list[int], list[int], list[list[int]]
         else:
             last: IRInst = insts[len(insts) - 1]
             if last.op == "jump":
-                one[b] = ir_parse_bb(last.args)
+                one[b] = ir_inst_bb_targets(last)[0]
             elif last.op == "branch":
                 tg: list[int] = ir_inst_bb_targets(last)
                 one[b] = tg[0]
@@ -142,62 +142,44 @@ def rot_external_use(f: IRFunc, h: int, hi: list[IRInst], nb: int) -> bool:
     return False
 
 
-# 文本里 %<digits> 按 vreg 重映射表改写（-1 = 不映射，保持原号）。
-def rot_map_vregs(a: str, sub: list[int]) -> str:
-    out: str = ""
-    i: int = 0
-    while i < len(a):
-        c: str = a[i]
-        if c == "%":
-            j: int = ir_digits_end(a, i + 1)
-            if j == i + 1:
-                raise ValueError("opt_rotate: '%' without vreg digits: " + a)
-            v: int = int(a[i + 1:j])
-            if v >= 0 and v < len(sub) and sub[v] >= 0:
-                v = sub[v]
-            out += "%" + str(v)
-            i = j
-        else:
-            out += c
-            i += 1
-    return out
-
-
-# 克隆单条指令（C++ rotate 的 clone：操作数 vreg 换新、dst 换新、块目标暂原样）。
+# 克隆单条指令：操作数 vreg 换新、dst 换新、块目标暂原样。
 def rot_clone_inst(src: IRInst, sub: list[int], dst: int) -> IRInst:
-    ins: IRInst = IRInst()
-    ins.op = src.op
+    ins: IRInst = ir_inst_clone(src)
     ins.dst = dst
-    ins.dash = src.dash
-    ins.typ = src.typ
-    ins.line = src.line
-    ins.origin = src.origin
-    ins.args = rot_map_vregs(src.args, sub)
-    ins.uses = ir_vregs_in(ins.args)
+    mapped: list[int] = []
+    k: int = 0
+    while k < len(src.uses):
+        v: int = src.uses[k]
+        if v >= 0 and v < len(sub) and sub[v] >= 0:
+            v = sub[v]
+        mapped.append(v)
+        k += 1
+    ins.uses = mapped
+    ir_inst_rebuild(ins)
     return ins
 
 
-# 块号整体后移：>= at 的目标 +1（C++ rotate_one_loop 的 bump）。
+# 块号整体后移：>= at 的目标 +1。
 def rot_bump_inst(ins: IRInst, at: int) -> None:
     if ins.op == "jump":
-        t: int = ir_parse_bb(ins.args)
+        t: int = ins.operands.target
         if t >= at:
-            ir_inst_set(ins, ins.dst, ins.dash, "jump", "bb" + str(t + 1))
+            ir_set_jump(ins, t + 1)
     elif ins.op == "branch":
-        toks: list[str] = ir_split_top_commas(ins.args)
-        if len(toks) != 3:
-            raise ValueError("opt_rotate: bad branch args: " + ins.args)
-        t1: int = ir_parse_bb(toks[1])
-        t2: int = ir_parse_bb(toks[2])
+        t1: int = ins.operands.target
+        t2: int = ins.operands.target2
+        changed: bool = False
         if t1 >= at:
             t1 += 1
+            changed = True
         if t2 >= at:
             t2 += 1
-        ir_inst_set(ins, ins.dst, ins.dash, "branch",
-                    toks[0] + ", bb" + str(t1) + ", bb" + str(t2))
+            changed = True
+        if changed:
+            ir_set_branch(ins, ins.uses[0], t1, t2)
 
 
-# C++ rotate_one_loop：找到一个可旋转循环就变换并返回 1（一次只转一个循环）。
+# 找到一个可旋转循环就变换并返回 1（一次只转一个循环）。
 def rot_one_loop(f: IRFunc, relaxed: int) -> bool:
     nb: int = len(f.blocks)
     (one, two, pred) = rot_index(f, nb)
@@ -287,7 +269,7 @@ def rot_apply_latch(f: IRFunc, h: int, B: int, hi: list[IRInst], nb: int) -> Non
         k += 1
     # 回边块 B 的 jump 改成跳到 latch（相邻块 → 后端省略无条件跳转）。
     bj: IRInst = f.blocks[B].insts[len(f.blocks[B].insts) - 1]
-    ir_inst_set(bj, bj.dst, bj.dash, "jump", "bb" + str(B + 1))
+    ir_set_jump(bj, B + 1)
     # 插块 + 重编号（pa 的块号 = 列表下标口径；emit 按列表下标发射）。
     nbs: list[IRBlock] = []
     b = 0
@@ -298,11 +280,7 @@ def rot_apply_latch(f: IRFunc, h: int, B: int, hi: list[IRInst], nb: int) -> Non
         b += 1
     if B + 1 == len(f.blocks):
         nbs.append(IRBlock(B + 1, "rot.latch", latch))
-    f.blocks = nbs
-    b = 0
-    while b < len(f.blocks):
-        f.blocks[b].number = b
-        b += 1
+    ir_replace_blocks(f, nbs)
 
 
 # C++ rotate_loops_impl：函数级门禁 + 最多 24 轮（每轮转一个循环）。

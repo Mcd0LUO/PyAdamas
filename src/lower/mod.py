@@ -38,13 +38,13 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 类装饰器：stage0 class_lower 的 need_class_obj 分支——类对象构造后按
     # 从下到上顺序调用装饰器，结果经隐藏全局 __pyadamas$classdeco$C 回写类值。
     cn: str = head_args(n.head)
-    ci0: int = cls_find(cn)
-    if ci0 < 0 or len(CLASSES[ci0].dec_nodes) == 0:
+    ci0: int = cls_find(m.imports, cn)
+    if ci0 < 0 or len(m.imports.registry.items[ci0].dec_nodes) == 0:
         return
     dgi: int = gfind(m, "__pyadamas$classdeco$" + cn)
     if dgi < 0:
         unsup("classdeco global missing: " + cn)
-    decs: list[Node] = CLASSES[ci0].dec_nodes
+    decs: list[Node] = m.imports.registry.items[ci0].dec_nodes
     i: int = len(decs) - 1
     val: int = -1
     while i >= 0:
@@ -57,8 +57,8 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if fi <= 0:
             # from-import 的模块函数作类装饰器（`@unique`；stage0
             # class_lower：装饰器求值后按「一个实参 = 类对象」调用）。
-            fr0: int = pymod_from_row(dnm)
-            if fr0 >= 0 and PY_FROM_KIND[fr0] == 1:
+            fr0: PySymbolBinding = pymod_from_row(m.imports, dnm)
+            if fr0.kind == 1:
                 val = pymod_deco_call(m, f, fr0, dgi)
                 i -= 1
                 continue
@@ -94,7 +94,7 @@ def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
         nm: str = head_args(n.head)
         if is_exc_name(nm) and env.find(nm) < 0:
             return "type[" + nm + "]"
-        if cls_find(nm) >= 0 and (gfind(m, "__pyadamas$class$" + nm) >= 0 or CLASSES[cls_find(nm)].is_exc == 1):
+        if cls_find(m.imports, nm) >= 0 and (gfind(m, "__pyadamas$class$" + nm) >= 0 or m.imports.registry.items[cls_find(m.imports, nm)].is_exc == 1):
             return "type[" + nm + "]"
         t: str = ""
         vi: int = env.find(nm)
@@ -115,7 +115,7 @@ def class_ref_name(m: IrMod, env: Env, n: Node) -> str:
     # B06：issubclass 目标的用户类名（静态类名或类对象值）；"" = 非用户类。
     if is_name_expr(n):
         nm: str = head_args(n.head)
-        if cls_find(nm) >= 0:
+        if cls_find(m.imports, nm) >= 0:
             return nm
     cvt: str = class_val_ty(m, env, n)
     if cvt != "":
@@ -124,8 +124,7 @@ def class_ref_name(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # 语句级临时栈水位（stage0 cpp-final:src/lower/stmt.cpp）：先分配 mark vreg；语句结束若
-    # 临时栈净 push 数变了才发 %m = call.rt pa_rc_mark() + cleanup(m)，否则删。
+    # 先为语句分配 mark 寄存器；只有临时栈净增时才保留 mark 和清理指令。
     m.cur_line = n.line
     m.expr_line = n.line
     if f.is_coro == 1:
@@ -138,12 +137,7 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     gen_stmt_inner(m, f, env, n)
     if f.rc_pushes == pushes_before:
         return
-    r: Rec = Rec()
-    r.op = "call.rt"
-    r.text = vs(mark_v) + " = call.rt pa_rc_mark()"
-    r.dst = mark_v
-    r.typ = IR_INT
-    r.line = n.line
+    r: Rec = rec_mark(mark_v, n.line)
     f.blocks[blk0].insts.insert(pos0, r)
     if fn_term(f):
         # 终止语句（return/break）：cleanup 由 return 路径的 fn_mark 兜底，
@@ -201,7 +195,7 @@ def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     return v
 
 def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
-    # stage0 AnnAssign 的 typed literal（stmt.cpp lower_list_like(want)）——
+    # 带注解的列表赋值：
     # 非空 list 字面量在「目标存储类型与字面量同容器种类」时按 want 构造：
     # 元素按 want 的元素类型 coerce，容器类型用 want（不是字面量自身推出的类型）。
     # 典型：`h: list = [1, 2]` 的 want=list[unknown]（裸 list 注解的洞），
@@ -249,7 +243,7 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
                 rty = "unknown"
         # 所有权类别与 stage0 retain_elem(v, list_kind(want)) 同口径：按 coerce
         # 后 vreg 的静态类型（heap / unknown / 标量）决定 retain。
-        if is_heap(rty):
+        if is_heap(m.imports, rty):
             if fresh_take(f, ev) == 1:
                 fresh_vals.append(ev)
             else:
@@ -275,9 +269,9 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
     if is_name_expr(tg):
         nm: str = head_args(tg.head)
         # cell 名的存储槽类型是 list[T]，赋值目标类型仍是原类型 T。
-        ci_cap: int = idx_in_list(nm, f.cell_names)
+        ci_cap: int = closure_index(nm, f.cells)
         if ci_cap >= 0:
-            return f.cell_tys[ci_cap]
+            return f.cells[ci_cap].ty
         s: int = fn_slot_find(f, nm)
         if s >= 0:
             return f.slot_ty[s]
@@ -290,23 +284,23 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
         return ""
     if is_attribute_expr(tg):
         attr: str = tg.head[11:len(tg.head) - 1]
-        mod_wt: str = pymod_node_module(tg.kids[0])
+        mod_wt: str = pymod_node_module(m.imports, tg.kids[0])
         if mod_wt != "":
-            ci_wt: int = pymod_const_idx(mod_wt, attr)
+            ci_wt: int = pymod_const_idx(m.imports, mod_wt, attr)
             if ci_wt >= 0:
-                return PY_CNST_TY[ci_wt]
+                return m.imports.constants[ci_wt].ty
             return ""
         bt: str = expr_type(m, env, tg.kids[0])
-        ci: int = cls_find(bt)
+        ci: int = cls_find(m.imports, bt)
         if ci < 0:
             return ""
-        fi: int = cls_field_find(CLASSES[ci], attr)
+        fi: int = cls_field_find(m.imports.registry.items[ci], attr)
         if fi < 0:
             return ""
-        return CLASSES[ci].field_tys[fi]
+        return m.imports.registry.items[ci].field_tys[fi]
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt2: str = expr_type(m, env, tg.kids[0])
-        return container_elem_ty(bt2)
+        return container_elem_ty(m.imports, bt2)
     return ""
 
 def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
@@ -318,7 +312,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         h: str = n.head
         if h == "AnnAssign":
             ann: Node = grp(n, "annotation:")[0]
-            ty: str = ann_ty(ann)
+            ty: str = ann_ty(m.imports, ann)
             tgw0: Node = grp(n, "target:")[0]
             if ann.head == "Name(object)" or ann.head == "Name(Any)":
                 if is_name_expr(tgw0):
@@ -328,8 +322,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vals: list[Node] = maybe_grp(n, "value:")
             if not vals:
                 # `p：Point` 只声明 —— 分配零填充 payload（未初始化 = 零）。
-                if struct_find(ty) >= 0:
-                    zobj: int = fn_def(m, f, ty, "struct.new " + str(struct_size(ty)))
+                if struct_find(m.semantic.c_imports, ty) >= 0:
+                    zobj: int = builder_def(m, f, ty, rec_number("struct.new", str(struct_size(m.semantic.c_imports, ty))))
                     rc_temp_push(m, f, zobj)
                     gen_assign_to(m, f, env, tgw0, zobj, ty)
                 return
@@ -349,8 +343,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             typed_lit: bool = False
             if is_name_expr(tgw0):
                 want_lit = target_want_ty(m, env, f, tgw0)
-            # 非空 list 字面量的 typed literal（stage0 stmt.cpp：want = 目标
-            # 存储类型，与字面量同容器种类时按 want 构造）。注解本身也是候选。
+            # 非空列表按目标存储类型构造；没有已知槽类型时参考注解。
             if vals[0].kind == "SEQ" and vals[0].head == "List" and len(vals[0].kids) > 0:
                 if want_lit[0:5] != "list[":
                     want_lit = ty
@@ -394,6 +387,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     vty0 = ty
             m.expect = exp0
             gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
+            if vty0.startswith("func("):
+                pymod_copy_choices(m, f, grp(n, "target:")[0], vals[0])
             return
         if h == "Assign":
             vals2: list[Node] = grp(n, "value:")
@@ -410,13 +405,6 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 jw += 1
             if ntgt == 1:
                 want0 = target_want_ty(m, env, f, tg_first)
-                if is_name_expr(tg_first) and is_attribute_expr(vals2[0]):
-                    vnm0: str = head_args(tg_first.head)
-                    vmod0: str = pymod_node_module(vals2[0].kids[0])
-                    if vmod0 != "":
-                        vmem0: str = vals2[0].head[11:len(vals2[0].head) - 1]
-                        if pymod_fn_row(vmod0, vmem0) >= 0:
-                            pymod_var_fn_add(vnm0, vmod0, vmem0)
             exp2: str = m.expect
             expt: str = ""
             if ntgt == 1:
@@ -436,8 +424,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 v2 = e_const_int_ty(m, f, int(const_inner(vals2[0].head)), want0)
                 vty2 = want0
             elif typed_container_want(m, f, env, vals2[0], ntgt, want0):
-                v2 = TW_V[len(TW_V) - 1]
-                vty2 = TW_T[len(TW_T) - 1]
+                if vals2[0].head == "Dict":
+                    v2 = gen_dict_literal(m, f, env, vals2[0], want0)
+                else:
+                    v2 = gen_list_typed_literal(m, f, env, vals2[0], want0)
+                vty2 = want0
             elif expt == "big" and is_attr_tg and is_big_typed_lit(vals2[0]):
                 # G10：stage0 对定宽/big 字段目标的字面量做 accept_literal_into；
                 # 属主字段目标的整型字面量直接以 const.big 发射。
@@ -451,6 +442,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             while j < len(n.groups):
                 if n.groups[j].label == "target:":
                     gen_assign_to(m, f, env, n.groups[j].kids[0], v2, vty2)
+                    if vty2.startswith("func("):
+                        pymod_copy_choices(m, f, n.groups[j].kids[0], vals2[0])
                 j += 1
             if ntgt == 1:
                 note_function_value(m, f, tg_first, vals2[0])
@@ -523,7 +516,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 # T-COV：unknown 源按 stage0 own_return_value 发 RcIncUnknown。
                 if rtv2 == "unknown":
                     rc_inc_unknown(m, f, rv2)
-                elif is_heap(rtv2):
+                elif is_heap(m.imports, rtv2):
                     # own_return_value：fresh 值 take 转移（净 push 不减，与
                     # stage0 的直接 rc_temp_take 同口径），其余 retain 一份。
                     if fresh_take(f, rv2) == 1:
@@ -533,7 +526,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 # A finally/exit can replace this return. Keep its owned value
                 # on the temporary stack until cleanup actually falls through.
                 if (find_cleanup(f, "finally") >= 0 or find_cleanup(f, "with") >= 0) and find_cleanup(f, "zc") < 0:
-                    if is_heap(rtv2):
+                    if is_heap(m.imports, rtv2):
                         rc_temp_push_borrowed(m, f, rv2)
                         pending_ret = 1
                     elif rtv2 == "unknown":
@@ -554,32 +547,18 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         unsup("statement " + n.head)
     if k == "LEAF":
         if n.head[0:8] == "CImport ":
-            if not mod_is_toplevel_label(m, f.label) or len(CABI_ALIASES) == 0:
+            if not mod_is_toplevel_label(m, f.label) or not m.semantic.c_imports.aliases:
                 unsup("cimport outside module scope")
             return
         if n.head[0:7] == "Import ":
-            # 网关：native 模块 import 只是名字声明，stage0 -O0 IR 不发指令
-            # （语句级 mark vreg 空洞仍消耗一个，由 gen_stmt 统一分配）；别名/
-            # 合法性已在 mod_scan_imports 校验。非 native 模块这里再兜底一次
-            # （函数内 import 不走预扫描），保证不静默接受 import.module 形态。
-            # 纯 Python stdlib 源模块（ModuleKind::Python）走模块编译管线
-            # （pymod_gen_import：登记别名 + 发 import.module，stage0 同口径）。
+            # Python 模块生成 import.module；原生别名仅在编译时登记。
             if pymod_gen_import(m, f, n):
                 return
-            nimp: int = mod_import_items(n.head)
-            # T-COV B04：函数体内 import 原生模块（不走模块级预扫描）也要
-            # 登记别名，否则函数内的 collections.Counter(...) 解析不到模块。
-            ia0: int = 0
-            while ia0 < nimp:
-                mod_alias_add(MOD_ITEM_N[ia0], MOD_ITEM_M[ia0])
-                ia0 += 1
+            for native_item in mod_import_items(n.head):
+                mod_alias_add(m.imports, native_item.bind, native_item.mod)
             return
         if n.head[0:11] == "ImportFrom(":
-            # 网关：native from-import。函数名绑定无 IR（stage0 同口径）；
-            # 常量在 import 语句处初始化模块级全局（const + store.global）。
-            # 纯 Python 模块 from-import（成员绑定全局 + 初始化 IR）。
-            if lg_emit_dc_import(m, f, n):
-                return
+            # 数据类装饰器已在编译期展开；此处只处理仍需运行时绑定的成员。
             if pymod_fromimport(m, f, n, env):
                 return
             mod0: str = n.head[11:len(n.head) - 1]
@@ -587,6 +566,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 unsup("from-import (relative)")
             if not mod_is_native(mod0):
                 unsup("from-import " + mod0)
+            mod_scan_import_from(m.imports, n)
             labs0: list[str] = n.labels
             if len(labs0) == 1:
                 if labs0[0] == "*":
@@ -602,13 +582,6 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     # 编译期别名，无 IR（stage0 from-import 同口径）。
                     pass
                 elif coll_is_member(mod0, nm0):
-                    # T-COV B04：collections 构造型成员（Counter/defaultdict/
-                    # OrderedDict）：编译期别名，无 IR（stage0 from-import 同口径）。
-                    # 函数体内 from-import 不走模块级预扫描，这里补登记绑定名。
-                    bnm: str = nm0
-                    if j0 < len(n.imp_names):
-                        bnm = n.imp_names[j0]
-                    coll_imp_add(bnm, nm0)
                     pass
                 elif mod0 == "json" and (nm0 in ("parse", "stringify")):
                     pass
@@ -626,11 +599,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     # B07：asyncio 成员（run/sleep/gather/Future/...）的函数名
                     # 绑定无 IR（stage0 编译期 native 别名同口径）。
                     pass
-                elif mod0 == "operator" and op_scan_import(n, j0, nm0) == 1:
+                elif mod0 == "operator" and op_import_ty(nm0) != "":
                     # operator 成员（编译期别名，无 IR；调用点按实参特化）。
                     pass
                 elif mod_fn_row(mod0, nm0) == "":
-                    if mod_const_row(mod0, nm0) == "":
+                    if mod_const_row(m.options, mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)
                     if not mod_is_toplevel_label(m, f.label):
                         unsup("from-import " + mod0 + " member " + nm0 +
@@ -647,20 +620,18 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         if n.head[0:9] == "Nonlocal ":
             for nv in n.imp_names:
-                if idx_in_list(nv, f.caps) < 0:
+                if closure_index(nv, f.captures) < 0:
                     unsup("nonlocal outside immediate parent " + nv)
             return
         if n.head[0:7] == "Global ":
-            # global 声明只在类型检查阶段生效：stage0 的 -O0 IR 不发射指令，但语句级
-            # mark vreg 空洞仍消耗一个 vreg（与 cpp-final:src/lower/stmt.cpp 的每语句 mark 同口径）。
+            # global 声明不生成指令，但仍保留语句级 mark 的寄存器编号。
             return
         if n.head == "Pass":
             return
         if n.head == "Break":
             if len(f.loops_end) == 0:
                 unsup("break outside loop")
-            # stage0 stmt.cpp Break：先跑到本循环进入点的 cleanup（含零开销
-            # try 的 eh_leave + finalbody 早退块），再跳循环出口。
+            # break 先清理到循环入口的深度，离开异常处理区并执行 finally，再跳到出口。
             if len(f.loops_ck) > 0:
                 emit_cleanup_exits(m, f, env,
                                    f.loops_ck[len(f.loops_ck) - 1])
@@ -711,8 +682,8 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if f.idx == 0:
         # 模块级 def：绑定到同名全局（stage0 lower_funcdef 的无捕获分支：
         # func.addr 静态闭包 + store_global 的 RC 口径）。
-        if ft_has_lru_decorator(n) == 1:
-            decor_rebound_add(nm)
+        if ft_has_lru_decorator(m.imports, n) == 1:
+            decor_rebound_add(m, nm)
         if len(m.lower_lanes) > fi and m.lower_lanes[fi] != 0:
             # Walk declarations in source order in every child. A skipped
             # function still occupies its global index and consumes any
@@ -721,116 +692,57 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 lower_skip_fn(m, IrFn(fidx, nm, m.fn_info[fi-1].abi_return))
             else:
                 packet_state: list[int] = lower_start_packet(m)
-                compile_fn(m, n, fi, 0, [], [], [], [])
+                compile_fn(m, n, fi, 0, [], [])
                 lower_end_packet(m, packet_state)
             return
         if len(m.packets) > fidx and m.packets[fidx] != "":
             restored: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_info[fi - 1].abi_return)
             lower_restore_body(m, restored)
         else:
-            compile_fn(m, n, fi, 0, [], [], [], [])
+            compile_fn(m, n, fi, 0, [], [])
         fv: int = e_func_addr(m, f, fidx, fty)
         gi: int = gfind(m, nm)
         if gi < 0:
             unsup("function global not found: " + nm)
         store_global(m, f, gi, fv)
-        if cm_func_has(fi) == 1:
+        if cm_func_has(m, fi) == 1:
             cm_apply(m, f, env, n, nm, gi, -1)
         else:
             ft_apply_decorators(m, f, env, n, nm, fi, fty)
         return
     # 嵌套 def：函数编译 + 局部槽绑定（段 lower_closure.py）。
-    if ft_has_lru_decorator(n) == 1:
+    if ft_has_lru_decorator(m.imports, n) == 1:
         unsup("nested lru_cache decorator")
     emit_nested_bind(m, f, env, n, fidx, fty)
-    if cm_func_has(fi) == 1:
+    if cm_func_has(m, fi) == 1:
         s_cm: int = fn_slot_find(f, nm)
         if s_cm < 0:
             unsup("contextmanager nested bind missing: " + nm)
         cm_apply(m, f, env, n, nm, -1, s_cm)
 
-def local_native_imports(body: list[Node]) -> list[list[str]]:
-    # A local import is visible to inference and emission in this body only.
-    saved: list[list[str]] = []
-    for st in body:
-        if st.kind == "LEAF" and (st.head[0:7] == "Import " or st.head[0:11] == "ImportFrom("):
-            if not saved:
-                saved.append(MOD_IMP_FN_N[:])
-                saved.append(MOD_IMP_FN_M[:])
-                saved.append(MOD_IMP_FN_F[:])
-                saved.append(MOD_ALIAS_N[:])
-                saved.append(MOD_ALIAS_M[:])
-                saved.append(MOD_GLOB_N[:])
-                saved.append(MOD_GLOB_T[:])
-                saved.append(NAT_IMP_N[:])
-                saved.append(NAT_IMP_M[:])
-                saved.append(NAT_IMP_C[:])
-                saved.append(NAT_IMP_FN_N[:])
-                saved.append(NAT_IMP_FN_M[:])
-                saved.append(NAT_IMP_FN_F[:])
-            if st.head[0:7] == "Import ":
-                mod_scan_import_lazy(st.head)
-            else:
-                mod_scan_import_from(st)
-    return saved
-
-
-def restore_bindings(dst: list[str], old: list[str]) -> None:
-    while dst:
-        dst.pop()
-    for value in old:
-        dst.append(value)
-
-
-def leave_local_imports(saved: list[list[str]]) -> None:
-    if saved:
-        restore_bindings(MOD_IMP_FN_N, saved[0])
-        restore_bindings(MOD_IMP_FN_M, saved[1])
-        restore_bindings(MOD_IMP_FN_F, saved[2])
-        restore_bindings(MOD_ALIAS_N, saved[3])
-        restore_bindings(MOD_ALIAS_M, saved[4])
-        restore_bindings(MOD_GLOB_N, saved[5])
-        restore_bindings(MOD_GLOB_T, saved[6])
-        restore_bindings(NAT_IMP_N, saved[7])
-        restore_bindings(NAT_IMP_M, saved[8])
-        restore_bindings(NAT_IMP_C, saved[9])
-        restore_bindings(NAT_IMP_FN_N, saved[10])
-        restore_bindings(NAT_IMP_FN_M, saved[11])
-        restore_bindings(NAT_IMP_FN_F, saved[12])
-
-
-def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str],
-               captys: list[str], cap_ann: list[int], checked: list[str]) -> None:
+def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry], checked: list[str]) -> None:
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
-    f: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_info[fi - 1].abi_return)
-    # T-COV-2：自引用 / 捕获 env 登记 / 有捕获自递归 fail-closed。
-    closure_setup(m, f, n, nested, fi, caps, captys, cap_ann)
+    plan: BodyPlan = m.body_plans[fi]
+    f: IrFn = IrFn(fidx, nm + "_" + str(fidx), plan.return_type)
+    closure_setup(m, f, n, nested, fi, caps)
     f.checked_cells = checked
     m.funcs.append(f)
-    # qdebt：stage0 合成 ctor 泄漏的 EarlyReleaseSite 由下一个
-    # compile_function_body 消费（见 lower_borrow.leak_early_site）。
+    # 构造包装器可能留下待补齐的提前释放站点。
     consume_leaks(m, f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
-    pn: list[str] = abi_param_names(n)
-    # covunk：形参类型取预计算表（裸 list 洞已按调用点证据填充）；
-    # 不能重解码注解，否则函数体仍按未填充的 list[unknown] 降级。
+    pn: list[str] = plan.pnames
     pt: list[str] = m.fn_info[fi - 1].params
     f.pnames = pn
-    env: Env = Env()
     i: int = 0
     while i < len(pn):
         s: int = fn_slot_new(f, pt[i])
         f.slot_names[s] = pn[i]
         f.params.append(s)
         f.param_ty.append(pt[i])
-        env.set(pn[i], pt[i])
-        env_ann_add(env, pn[i])
         i += 1
-    # qdebt：*args 形参槽的 **load.slot 表达式类型**是 tuple[T, ...]（stage0
-    # load_slot(slot, expr_type)：typecheck 的 vararg 类型；槽本身仍按 list[T]
-    # 存储，slots 行不变）。记槽号供 Name 读取点换类型文本。
+    # 变参槽按 list 持有；读取表达式使用变长元组类型。
     i = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
@@ -841,68 +753,24 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str],
         i += 1
     # A wrapper capturing a unique decorated callable can bind through
     # its definition, but must still invoke the captured object.
-    if nested == 1 and fi <= len(PRECOMP_PARENT) and m.legacy_canonical == 0:
-        parent: int = PRECOMP_PARENT[fi - 1]
+    if nested == 1 and fi <= len(m.fn_info) and m.policy.call_binding:
+        parent: int = m.fn_info[fi - 1].parent
         target: int = m.decor_targets.get(parent, -1)
         if target > 0 and factory_result(m, parent) == fi:
             names: list[str] = fn_pnames_of(m, parent)
-            if len(names) == 1 and idx_in_list(names[0], f.caps) >= 0:
+            if len(names) == 1 and closure_index(names[0], f.captures) >= 0:
                 # A preceding decorator may already have changed the ABI.
-                captured: str = f.cap_tys[idx_in_list(names[0], f.caps)]
+                captured: str = f.captures[closure_index(names[0], f.captures)].ty
                 if captured == fn_fty(m, target):
                     f.value_defs[names[0]] = target
-    # 捕获名字按原类型进环境（读取点按 env 索引解码）。
-    i = 0
-    while i < len(f.caps):
-        env.set(f.caps[i], f.cap_tys[i])
-        i += 1
     body: list[Node] = grp(n, "body:")
-    saved_imports: list[list[str]] = local_native_imports(body)
-    hn: list[str] = []
-    hoist_collect(body, hn)
-    hn = local_without_nonlocals(body, hn)
-    gnames: list[str] = []
-    collect_global_names(body, gnames)
-    if m.lower_count > 0 and len(gnames) != 0:
-        unsup("parallel body declares globals")
-    env.declared_globals = gnames
-    if gnames:
-        hn2: list[str] = []
-        ig: int = 0
-        while ig < len(hn):
-            isg: bool = False
-            for item in gnames:
-                if item == hn[ig]:
-                    isg = True
-            if not isg:
-                hn2.append(hn[ig])
-            ig += 1
-        hn = hn2
-    refine_empty_locals(m, env, body, gnames)
-    infer_stmts(m, env, body)
-    hoist_handler_cells(body, hn, env)
-    for global_nm in gnames:
-        if gfind(m, global_nm) < 0 and env.find(global_nm) >= 0:
-            gty_new: str = env.get(global_nm)
-            if gty_new != "" and gty_new != IR_NONE:
-                gadd(m, global_nm, gty_new)
-    # T-COV-2：捕获分析（子函数 env + 本函数 cell 集合，字典序；lower_closure）。
-    compute_child_caps(m, env, names_all_of(pn, hn), body, f)
-    prealloc_param_cells(f, pn)
-    order: list[str] = um_order(all_names(pn, hn))
-    i = 0
-    while i < len(order):
-        nm2: str = order[i]
-        if idx_in_list(nm2, pn) < 0:
-            alloc_local_slot(env, f, nm2)
-        i += 1
-    alloc_env_slot(f, nested, m.legacy_canonical)
-    # stage0 形参序言/入口 mark 的行注记 = 函数定义行（lambda 合成函数取其
-    # 表达式行；普通 def 与父语句行一致，不改变既有形态）。
+    env: Env = bind_body_plan(m, f, plan)
+    alloc_env_slot(f, nested, m.policy.call_binding)
+    # 合成函数使用定义行，普通函数使用自身的声明行。
     m.cur_line = n.line
     f.fn_mark = fn_alloc(f)  # fn_mark（不产生临时值时只剩 vreg 空洞 %0）
     # 堆形参入口 retain/release 的最终形态由「函数体是否写过」决定。
-    f.param_stored = param_stored_list(pn, pt, body)
+    f.ownership.written_params = param_stored_list(m.imports, pn, pt, body)
     emit_param_prolog(m, f)
     # cell 创建（stage0 create_cells，位置在形参序言之后、函数体之前）。
     emit_cells(m, f)
@@ -919,16 +787,10 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str],
         else:
             e_return(m, f, -1)
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
-        # 函数入口的水位 mark：rc_pushes>0 时保留（stage0 lower.cpp 同判据）。
-        r0: Rec = Rec()
-        r0.op = "call.rt"
-        r0.text = vs(f.fn_mark) + " = call.rt pa_rc_mark()"
-        r0.dst = f.fn_mark
-        r0.typ = IR_INT
-        r0.line = n.line
-        f.blocks[0].insts.insert(0, r0)
+        # 函数体产生临时引用时保留入口 mark。
+        insert_fn_mark(f, n.line)
     guard_locals(m, f)
-    leave_local_imports(saved_imports)
+    py_scope_leave(m.imports)
 
 
 def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:
@@ -948,11 +810,11 @@ def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:
             try:
                 ityf: str = expr_type(m, env, itf)
                 if ty_is_dict_ty(ityf) or ty_is_set_ty(ityf):
-                    ftyf = keyed_elem_ty(ityf)
+                    ftyf = keyed_elem_ty(m.imports, ityf)
                 elif ty_is_list_ty(ityf) == 1:
-                    ftyf = list_inner_ty(ityf)
+                    ftyf = m.semantic.types.list_element(ityf)
                 elif ty_is_tuple_ty(ityf) == 1:
-                    ftyf = tuple_iter_elem_ty(ityf)
+                    ftyf = tuple_iter_elem_ty(m.imports, ityf)
             except ValueError:
                 ftyf = ""
             if ftyf != "":
@@ -984,14 +846,110 @@ def lower_unpack_ints(text: str) -> list[int]:
             out.append(int(field))
     return out
 
+# Fixed-width packet record: opcode, destination, prefix, type, source line,
+# ordered reads, primary payload, secondary payload. Never ship rendered IR.
+def lower_pack_record(fields: list[str], r: Rec) -> None:
+    op: str = r.op
+    data: IROperands = r.operands
+    first: str = ""
+    second: str = ""
+    if op in ("load.slot", "store.slot", "slot.addr", "gen.set"):
+        first = str(data.slot)
+    elif op in ("load.global", "store.global", "load.extern", "store.extern", "global.addr"):
+        first = str(data.global_id)
+    elif op in ("const.str", "const.big"):
+        first = str(data.literal)
+    elif op in ("jump", "branch"):
+        first = str(data.target)
+    elif op in ("call.direct", "func.addr", "func.code"):
+        first = str(data.function)
+    elif op in ("vcall", "vcall.static", "super.vcall"):
+        first = str(data.method)
+    elif op in ("class.addr", "obj.new"):
+        first = str(data.class_id)
+    elif op == "import.module":
+        first = str(data.module_id)
+    elif op == "gen.new":
+        first = str(data.frame)
+    elif op in ("gen.await", "gen.yield"):
+        first = str(data.state)
+    elif op in ("const.int", "const.float", "struct.new", "struct.copy"):
+        first = data.immediate
+    elif op in ("call.rt", "call.extern", "class.extaddr"):
+        first = data.symbol
+    elif op.startswith("field."):
+        first = str(data.offset)
+    if op == "branch":
+        second = str(data.target2)
+    elif op == "super.vcall":
+        second = str(data.class_id)
+    fields.append(op)
+    fields.append(str(r.dst))
+    fields.append(str(r.dash))
+    fields.append(r.typ)
+    fields.append(str(r.line))
+    fields.append(lower_pack_ints(r.uses))
+    fields.append(first)
+    fields.append(second)
+
+
+def lower_packet_record(fn: IrFn, fields: list[str], pos: int) -> Rec:
+    op: str = fields[pos]
+    r: Rec = rec_simple(op)
+    r.dst = int(fields[pos + 1])
+    r.dash = int(fields[pos + 2])
+    r.typ = fields[pos + 3]
+    r.line = int(fields[pos + 4])
+    r.uses = lower_unpack_ints(fields[pos + 5])
+    data: IROperands = r.operands
+    first: str = fields[pos + 6]
+    if op in ("load.slot", "store.slot", "slot.addr", "gen.set"):
+        data.slot = int(first)
+    elif op in ("load.global", "store.global", "load.extern", "store.extern", "global.addr"):
+        data.global_id = int(first)
+    elif op in ("const.str", "const.big"):
+        data.literal = int(first)
+    elif op in ("jump", "branch"):
+        data.target = int(first)
+    elif op in ("call.direct", "func.addr", "func.code"):
+        data.function = int(first)
+    elif op in ("vcall", "vcall.static", "super.vcall"):
+        data.method = int(first)
+    elif op in ("class.addr", "obj.new"):
+        data.class_id = int(first)
+    elif op == "import.module":
+        data.module_id = int(first)
+    elif op == "gen.new":
+        data.frame = int(first)
+    elif op in ("gen.await", "gen.yield"):
+        data.state = int(first)
+    elif op in ("const.int", "const.float", "struct.new", "struct.copy"):
+        data.immediate = first
+    elif op in ("call.rt", "call.extern", "class.extaddr"):
+        data.symbol = first
+    elif op.startswith("field."):
+        data.offset = int(first)
+    if op == "branch":
+        data.target2 = int(fields[pos + 7])
+    elif op == "super.vcall":
+        data.class_id = int(fields[pos + 7])
+    elif op == "const.str" or op == "const.big":
+        ids: list[int] = fn.literal_ids if op == "const.str" else fn.big_ids
+        if data.literal < 0 or data.literal >= len(ids):
+            unsup("invalid packet literal")
+        data.literal = ids[data.literal]
+    rec_seal(r)
+    return r
+
+
 def lower_pack_body(m: IrMod, fn: IrFn, dyn: int) -> str:
     sep: str = chr(4)
     fields: list[str] = [str(m.cur_line), str(m.expr_line), str(fn.has_handlers),
         lower_pack_ints(fn.params), sep.join(fn.param_ty), sep.join(fn.slot_ty),
-        lower_pack_ints(fn.slot_owned), lower_pack_ints(fn.slot_unknown),
-        lower_pack_ints(fn.param_stored), lower_pack_ints(fn.borrow_slots),
-        lower_pack_ints(fn.owned_false), sep.join(fn.vtypes), lower_pack_ints(fn.vnn),
-        str(fn.nv), str(len(m.strings)), str(len(m.bigs)), sep.join(DYN_BOX_SITES[dyn:])]
+        lower_pack_ints(fn.ownership.acquired), lower_pack_ints(fn.ownership.dynamic),
+        lower_pack_ints(fn.ownership.written_params), lower_pack_ints(fn.ownership.borrowed),
+        lower_pack_ints(fn.ownership.refined), sep.join(fn.vtypes), lower_pack_ints(fn.vnn),
+        str(fn.nv), str(len(m.strings)), str(len(m.bigs)), sep.join(m.facts.dyn_box_sites[dyn:])]
     i: int = 0
     while i < len(m.strings):
         if m.strings[i].find(chr(3)) >= 0 or m.strings[i].find(chr(5)) >= 0:
@@ -1003,29 +961,30 @@ def lower_pack_body(m: IrMod, fn: IrFn, dyn: int) -> str:
     header: str = chr(3).join(fields)
     fields.clear()
     weight: int = 0
+    eager: bool = False
     for block in fn.blocks:
         weight += len(block.insts)
+        if block.name.startswith("for.gen.body") or block.name.startswith("for.iter.fetch"):
+            eager = True
         fields.append(block.name)
         fields.append(str(len(block.insts)))
         for r in block.insts:
-            fields.append(r.op)
-            fields.append(r.text)
-            fields.append(str(r.dst))
-            fields.append(r.typ)
-            fields.append(str(r.line))
-    wire: str = header + chr(5) + str(weight) + chr(5) + chr(3).join(fields)
+            if r.op in ("call", "store.global", "global.addr", "func.code"):
+                eager = True
+            if r.op == "call.rt" and r.operands.symbol.startswith("pa_any_"):
+                eager = True
+            lower_pack_record(fields, r)
+    mode: str = "E" if eager else "L"
+    wire: str = header + chr(5) + mode + str(weight) + chr(5) + chr(3).join(fields)
     if wire.find(chr(1)) >= 0 or wire.find(chr(2)) >= 0:
         return ""
     return wire
 
-def lower_remap_literal(text: str, indices: list[int]) -> str:
-    off: int = text.find("#") + 1
-    if off <= 0:
-        unsup("missing literal reference")
-    return text[:off] + str(indices[int(text[off:])])
 
 def lower_restore_body(m: IrMod, fn: IrFn) -> None:
     parts: list[str] = m.packets[fn.idx].split(chr(5))
+    if len(parts) != 3 or len(parts[1]) < 2 or parts[1][0] not in ("E", "L"):
+        unsup("invalid parallel packet header")
     m.packets[fn.idx] = ""
     m.lowered += 1
     fields: list[str] = parts[0].split(chr(3))
@@ -1038,19 +997,20 @@ def lower_restore_body(m: IrMod, fn: IrFn) -> None:
         fn.param_ty = fields[4].split(sep)
     if fields[5] != "":
         fn.slot_ty = fields[5].split(sep)
-    fn.slot_owned = lower_unpack_ints(fields[6])
-    fn.slot_unknown = lower_unpack_ints(fields[7])
-    fn.param_stored = lower_unpack_ints(fields[8])
-    fn.borrow_slots = lower_unpack_ints(fields[9])
-    fn.owned_false = lower_unpack_ints(fields[10])
+    fn.ownership.acquired = lower_unpack_ints(fields[6])
+    fn.ownership.dynamic = lower_unpack_ints(fields[7])
+    fn.ownership.written_params = lower_unpack_ints(fields[8])
+    fn.ownership.borrowed = lower_unpack_ints(fields[9])
+    fn.ownership.refined = lower_unpack_ints(fields[10])
+    fn.ownership.check(len(fn.slot_ty), len(fn.params))
     fn.vtypes = fields[11].split(sep)
     fn.vnn = lower_unpack_ints(fields[12])
     fn.nv = int(fields[13])
-    if len(fn.vtypes) != fn.nv or len(fn.params) != len(fn.param_ty):
+    if len(fn.vtypes) != fn.nv or len(fn.vnn) != fn.nv or len(fn.params) != len(fn.param_ty):
         unsup("invalid parallel function metadata")
     m.funcs.append(fn)
-    LEAK_BLOCKS.clear()
-    LEAK_OWNED.clear()
+    m.releases.pending_blocks.clear()
+    m.releases.pending_owned.clear()
     strings: list[int] = []
     bigs: list[int] = []
     pos: int = 17
@@ -1066,69 +1026,65 @@ def lower_restore_body(m: IrMod, fn: IrFn) -> None:
         pos += 1
     if fields[16] != "":
         for note in fields[16].split(sep):
-            DYN_BOX_SITES.append(note)
+            m.facts.dyn_box_sites.append(note)
     fn.literal_ids = strings
     fn.big_ids = bigs
-    fn.wire_weight = int(parts[1])
+    fn.wire_weight = int(parts[1][1:])
     fn.wire = parts[2]
     # Global facts, captures, loop metadata and dump output need eager IR.
-    if (m.lazy_bodies == 0 or len(CLASSES) == 0 or
-            fn.wire.find(chr(3) + "call" + chr(3)) >= 0 or fn.wire.find("store.global") >= 0 or
-            fn.wire.find("global.addr") >= 0 or fn.wire.find("func.code") >= 0 or
-            fn.wire.find("call.rt pa_any_") >= 0 or fn.wire.find("for.gen.body") >= 0 or
-            fn.wire.find("for.iter.fetch") >= 0):
+    if m.lazy_bodies == 0 or len(m.imports.registry.items) == 0 or parts[1][0] == "E":
         lower_load_blocks(fn)
 
+
 def lower_load_blocks(fn: IrFn) -> None:
-    fields: list[str] = fn.wire.split(chr(3))
+    fn.blocks = lower_packet_blocks(fn)
     fn.wire = ""
     fn.wire_weight = 0
+
+
+def lower_packet_blocks(fn: IrFn) -> list[BBlk]:
+    # Both eager restoration and deferred workers decode into private blocks.
+    fields: list[str] = fn.wire.split(chr(3))
+    blocks: list[BBlk] = []
     pos: int = 0
     while pos < len(fields):
+        if pos + 2 > len(fields):
+            unsup("short parallel block header")
         b: BBlk = BBlk(fields[pos])
-        count: int = int(fields[pos+1])
+        count: int = int(fields[pos + 1])
         pos += 2
-        while len(b.insts) < count:
-            r: Rec = Rec()
-            r.op = fields[pos]
-            r.text = fields[pos+1]
-            r.dst = int(fields[pos+2])
-            r.typ = fields[pos+3]
-            r.line = int(fields[pos+4])
-            if r.op == "const.str":
-                r.text = lower_remap_literal(r.text, fn.literal_ids)
-            elif r.op == "const.big":
-                r.text = lower_remap_literal(r.text, fn.big_ids)
-            b.insts.append(r)
-            pos += 5
-        fn.blocks.append(b)
-    if pos != len(fields):
-        unsup("invalid parallel IR packet")
+        if count < 0 or count > (len(fields) - pos) // 8:
+            unsup("invalid parallel block size")
+        for j in range(count):
+            b.insts.append(lower_packet_record(fn, fields, pos))
+            pos += 8
+        blocks.append(b)
+    return blocks
 
 
 def lower_skip_fn(m: IrMod, stub: IrFn) -> None:
     m.funcs.append(stub)
-    LEAK_BLOCKS.clear()
-    LEAK_OWNED.clear()
+    m.releases.pending_blocks.clear()
+    m.releases.pending_owned.clear()
 
 def lower_start_packet(m: IrMod) -> list[int]:
     m.strings = []
     m.smap = {}
     m.str_bytes = []
     m.bigs = []
-    return [len(m.globals_n), len(SLOT_NAMES), len(m.funcs), len(EARLY_FNS), len(DYN_BOX_SITES),
-            len(FT_W_KIND), len(m.facts.imports), len(m.fn_names), len(FNVAL_DEF_N),
-            len(m.facts.extern_vars)]
+    return [len(m.globals_n), len(m.imports.registry.slots), len(m.funcs), len(m.releases.functions), len(m.facts.dyn_box_sites),
+            len(m.wrappers), len(m.facts.imports), len(m.fn_names), len(m.fn_defaults),
+            len(m.facts.extern_vars), m.dynamic_sites]
 
 def lower_end_packet(m: IrMod, state: list[int]) -> None:
     before: int = state[2]
-    if (len(m.funcs) != before + 1 or len(m.globals_n) != state[0] or len(SLOT_NAMES) != state[1] or
-            len(FT_W_KIND) != state[5] or len(m.facts.imports) != state[6] or
-            len(m.fn_names) != state[7] or len(FNVAL_DEF_N) != state[8] or
-            len(m.facts.extern_vars) != state[9]):
+    if (len(m.funcs) != before + 1 or len(m.globals_n) != state[0] or len(m.imports.registry.slots) != state[1] or
+            len(m.wrappers) != state[5] or len(m.facts.imports) != state[6] or
+            len(m.fn_names) != state[7] or len(m.fn_defaults) != state[8] or
+            len(m.facts.extern_vars) != state[9] or m.dynamic_sites != state[10]):
         unsup("parallel function changed declarations")
     fn: IrFn = m.funcs[before]
-    if len(fn.cell_names) != 0 or fn.env_slot >= 0 or len(m.vt_wrappers) != 0:
+    if len(fn.cells) != 0 or fn.env_slot >= 0 or len(m.vt_wrappers) != 0:
         unsup("parallel function requires module wrappers")
     fixup_early_range(m, state[3])
     data: str = lower_pack_body(m, fn, state[4])

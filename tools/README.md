@@ -15,10 +15,10 @@ pyadamas run tools/dev.py diagnose build/native/build.log
 pyadamas run tools/dev.py fingerprints build/native/layout.log
 pyadamas run tools/dev.py affected
 pyadamas run tools/dev.py test build/native/pyadamas
-pyadamas run tools/dev.py defs FunctionInfo src/lower/*.py
+pyadamas run tools/dev.py defs FunctionInfo src/shared/*.py
 pyadamas run tools/dev.py callers gen_close_replay src/lower/*.py
 pyadamas run tools/dev.py test build/native/pyadamas src/lower/base.py
-pyadamas run tools/dev.py refs FunctionInfo src/lower/*.py
+pyadamas run tools/dev.py refs FunctionInfo src/shared/*.py src/lower/*.py
 pyadamas run tools/dev.py affected src/lower/base.py tests/run/01_basics.py
 CANON_IR_TEXT=1 pyadamas tests/run/01_basics.py build/example.s --mode=canonical
 pyadamas run tools/dev.py ir build/example.s.ir
@@ -32,7 +32,7 @@ pyadamas run tools/seed_probe.py
 
 ### 开发痛点跟踪（Linux，2026-12-18）
 
-- P0：`PYADAMAS_VERIFY_IR=1` 在每个优化遍前后检查各条可达路径的寄存器定义。控制流包含 `eh.begin` 到异常落点的边，排除不返回的抛异常调用。直接调用摘要检查被调函数入口块中无条件消费的处理器和 RC 水位参数；条件消费、间接调用和堆别名仍需人工复核。
+- `PYADAMAS_VERIFY_IR=1`：无优化路径验证 Lower 交接，优化管线验证入口和每个变换后的结构、参数与槽、缓存读集合、帧标记和可达路径上的寄存器定义。直接调用摘要检查入口块无条件消费的处理器和 RC 水位参数。`python3 bootstrap/test_build.py` 包含错误 IR 和所有权反例。
 - P1：`impact.py` 从工作树顶层函数或分片反向遍历直接调用，首次发现时输出一条路径。只解析单行、非属性调用；同名、动态分派和多行字符串需人工复核。`--types` 按名称筛选类型相关静态调用点，不能推断耗时。`--state` 统计模块级容器和 global 声明，不能证明是否存在跨编译污染。
 - P2：用 `pyadamas run tools/architecture.py [BASE]` 生成[编译器架构和趋势快照](../docs/compiler-structure.md)。从 Git 读取 HEAD 和可选基线，忽略未提交代码。只统计源码物理行、顶层声明和直接调用候选；字符串跨行、动态分派和作用域遮蔽可能造成偏差。不要以指标下降作为验收条件。
 

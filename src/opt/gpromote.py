@@ -206,19 +206,6 @@ def gp_uset_order(u: list[int]) -> list[int]:
 
 # ── 文本操作数解析 ─────────────────────────────────────────────────────
 # load.global gK / store.global gK, %v 的全局索引（C++ Inst::idx 的文本面）。
-def gp_global_idx(args: str) -> int:
-    toks: list[str] = ir_split_top_commas(args)
-    if len(toks) < 1:
-        return -1
-    tok: str = ir_strip(toks[0])
-    if len(tok) < 2 or tok[0] != "g":
-        return -1
-    j: int = 1
-    while j < len(tok) and tok[j] >= "0" and tok[j] <= "9":
-        j += 1
-    if j != len(tok):
-        return -1
-    return int(tok[1:j])
 
 
 # C++ opt_may_raise(in, nullptr) 的文本口径。
@@ -318,22 +305,20 @@ def gp_build_succ(f: IRFunc, reach: list[int]) -> list[list[int]]:
     return succ
 
 
-# 把块内所有 jump/branch 的目标 h 改指 pre（C++ 前置块接线；返回改了几处）。
+# 把块内所有 jump/branch 的目标 h 改指 pre（前置块接线；返回改了几处）。
 def gp_retarget_block(b: IRBlock, h: int, pre: int) -> int:
     n: int = 0
     ii: int = 0
     while ii < len(b.insts):
         ins: IRInst = b.insts[ii]
         if ins.op == "jump":
-            if ir_parse_bb(ins.args) == h:
-                ir_inst_set(ins, ins.dst, ins.dash, "jump", "bb" + str(pre))
+            if ir_inst_bb_targets(ins)[0] == h:
+                ir_set_jump(ins, pre)
                 n += 1
         elif ins.op == "branch":
-            toks: list[str] = ir_split_top_commas(ins.args)
-            if len(toks) != 3:
-                raise ValueError("gpromote: bad branch args: " + ins.args)
-            t1: int = ir_parse_bb(toks[1])
-            t2: int = ir_parse_bb(toks[2])
+            tg: list[int] = ir_inst_bb_targets(ins)
+            t1: int = tg[0]
+            t2: int = tg[1]
             ch: bool = False
             if t1 == h:
                 t1 = pre
@@ -342,19 +327,12 @@ def gp_retarget_block(b: IRBlock, h: int, pre: int) -> int:
                 t2 = pre
                 ch = True
             if ch:
-                ir_inst_set(ins, ins.dst, ins.dash, "branch",
-                            toks[0] + ", bb" + str(t1) + ", bb" + str(t2))
+                ir_set_branch(ins, ins.uses[0], t1, t2)
                 n += 1
         ii += 1
     return n
 
 
-def gp_new_inst(op: str, dst: int, args: str, typ: str) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, 0, op, args)
-    e.typ = typ
-    e.line = 0
-    return e
 
 
 # 入口模块里「私有」的全局：除 __pa_main 外没有任何函数引用，且全模块没有对它取址。
@@ -382,7 +360,7 @@ def gp_entry_private_globals(m: IRModule) -> list[int]:
             while ii < len(insts):
                 ins: IRInst = insts[ii]
                 if ins.op == "load.global" or ins.op == "store.global" or ins.op == "global.addr":
-                    gi: int = gp_global_idx(ins.args)
+                    gi: int = ins.operands.global_id
                     if gi >= 0 and gi < ng:
                         if ins.op == "global.addr" or not entry:
                             priv[gi] = 0
@@ -540,7 +518,7 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
             while ii < len(insts):
                 ins: IRInst = insts[ii]
                 if ins.op == "load.global" or ins.op == "store.global":
-                    gi: int = gp_global_idx(ins.args)
+                    gi: int = ins.operands.global_id
                     if gi >= 0 and gi < nglob:
                         ty: str = m.globals[gi].ty
                         if gp_op_in(GP_SCALAR_TYS, ty):
@@ -609,11 +587,11 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
             slot = g2s[gk + 1]
             ty = f.slot_tys[slot]
             dst: int = vb + j
-            pro.append(gp_new_inst("load.global", dst, "g" + str(gi), ty))
-            pro.append(gp_new_inst("store.slot", -1, "s" + str(slot) + ", %" + str(dst), ""))
+            pro.append(ir_make("load.global", dst, ty, [], gi, 0))
+            pro.append(ir_make("store.slot", -1, "", [dst], slot, 0))
             gk += 2
             j += 1
-        pro.append(gp_new_inst("jump", -1, "bb" + str(h), ""))
+        pro.append(ir_make("jump", -1, "", [], h, 0))
         pre_idx: int = len(f.blocks)
         f.blocks.append(IRBlock(pre_idx, "gpre", pro))
         k = 0
@@ -630,7 +608,7 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
             while ii < len(insts):
                 ins = insts[ii]
                 if ins.op == "load.global" or ins.op == "store.global":
-                    gi = gp_global_idx(ins.args)
+                    gi = ins.operands.global_id
                     slot = -1
                     gk = 0
                     while gk < len(g2s):
@@ -639,14 +617,12 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
                             break
                         gk += 2
                     if slot >= 0:
-                        if ins.op == "load.global":
-                            ir_inst_set(ins, ins.dst, ins.dash, "load.slot", "s" + str(slot))
-                        else:
-                            if len(ins.uses) < 1:
-                                raise ValueError("gpromote: store.global without value: " + ins.args)
-                            v: int = ins.uses[0]
-                            ir_inst_set(ins, ins.dst, ins.dash, "store.slot",
-                                        "s" + str(slot) + ", %" + str(v))
+                        if ins.op == "store.global" and not ins.uses:
+                            raise ValueError("gpromote: store.global without value")
+                        ins.op = "load.slot" if ins.op == "load.global" else "store.slot"
+                        ins.operands.global_id = -1
+                        ins.operands.slot = slot
+                        ir_inst_rebuild(ins)
                 ii += 1
             li += 1
         # 出口写回（插在 exit 开头）。
@@ -659,8 +635,8 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
             slot = g2s[gk + 1]
             ty = f.slot_tys[slot]
             dst = vb2 + j
-            epi.append(gp_new_inst("load.slot", dst, "s" + str(slot), ty))
-            epi.append(gp_new_inst("store.global", -1, "g" + str(gi) + ", %" + str(dst), ""))
+            epi.append(ir_make("load.slot", dst, ty, [], slot, 0))
+            epi.append(ir_make("store.global", -1, "", [dst], gi, 0))
             gk += 2
             j += 1
         old: list[IRInst] = f.blocks[exitb].insts

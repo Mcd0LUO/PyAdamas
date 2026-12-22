@@ -111,7 +111,7 @@ def pf_collect_consts(f: IRFunc, nv: int) -> list[list[int]]:
             ins: IRInst = insts[ii]
             if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv:
                 has[ins.dst] = 1
-                imm[ins.dst] = ir_parse_int_text(ins.args, "parity const.int")
+                imm[ins.dst] = ir_parse_int_text(ins.operands.immediate, "parity const.int")
                 blk[ins.dst] = bi
             ii += 1
         bi += 1
@@ -125,19 +125,12 @@ def pf_pick_two(has: list[int], imm: list[int], blk: list[int],
     v: int = 0
     while v < nv:
         if has[v] == 1 and imm[v] == 2 and blk[v] >= 0:
-            if licm_dom_has(dom, dom_to, blk[v]) == 1:
+            if ir_dominates(dom, blk[v], dom_to):
                 return v
         v += 1
     return -1
 
 
-# 新指令构造（canonical render 文本；line=0 = 无 @N；dash=1 = "_ = " 前缀）。
-def pf_new_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, dash, op, args)
-    e.typ = typ
-    e.line = line
-    return e
 
 
 # C++ Bin 奇偶格的 opar：先查块内局部奇偶格，再查模块常量表。
@@ -150,9 +143,9 @@ def pf_opar(par: list[int], par_has: list[int], has: list[int], imm: list[int],
     return 0
 
 
-# 单函数 pass（C++ parity_fuse_function 逐行对应）；返回本函数融合次数。
-def pf_function(f: IRFunc) -> int:
-    # C++: fn.has_handlers || fn.is_generator -> 整函数跳过。
+# 单函数 pass；返回本函数融合次数。
+def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
+    # 含 handler 或生成器时整函数跳过。
     if ir_func_has_handlers(f) == 1:
         return 0
     nb: int = len(f.blocks)
@@ -163,14 +156,11 @@ def pf_function(f: IRFunc) -> int:
     has: list[int] = cv[0]
     imm: list[int] = cv[1]
     blk: list[int] = cv[2]
-    cfg: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
-    succ: list[list[int]] = cfg[0]
-    pred: list[list[int]] = cfg[1]
-    reach: list[int] = cfg[2]
-    if len(pred) != nb:
-        return 0
-    dom: list[list[int]] = licm_dom(succ, pred, reach, nb)
-    # C++ 的 preds：只数显式 CFG 出边（branch 两目标相同计两次；与 licm_cfg 同）。
+    flow: FlowFacts = analyses.normal()
+    succ: list[list[int]] = flow.succ
+    pred: list[list[int]] = flow.pred
+    dom: list[list[int]] = flow.dominators()
+    # preds：只数显式 CFG 出边（branch 两目标相同计两次）。
     preds: list[int] = ir_zero_list(nb)
     bi: int = 0
     while bi < nb:
@@ -293,7 +283,7 @@ def pf_function(f: IRFunc) -> int:
         if e3.op != "jump":
             bix += 1
             continue
-        iix: int = ir_parse_bb(e3.args)
+        iix: int = ir_inst_bb_targets(e3)[0]
         if iix <= 0 or iix >= nb:
             bix += 1
             continue
@@ -303,7 +293,7 @@ def pf_function(f: IRFunc) -> int:
             bix += 1
             continue
         oterm: IRInst = O.insts[len(O.insts) - 1]
-        if oterm.op != "jump" or ir_parse_bb(oterm.args) != iix:
+        if oterm.op != "jump" or ir_inst_bb_targets(oterm)[0] != iix:
             bix += 1
             continue
         par: list[int] = ir_zero_list(nv_cur)
@@ -336,7 +326,7 @@ def pf_function(f: IRFunc) -> int:
                 continue
             p: int = 0
             if in_.op == "const.int":
-                p = pf_parity_const(ir_parse_int_text(in_.args, "parity const.int"))
+                p = pf_parity_const(ir_parse_int_text(in_.operands.immediate, "parity const.int"))
             elif in_.op == "load.slot":
                 if bce_slot_index(in_) == slot_s:
                     p = PAR_ODD
@@ -416,7 +406,7 @@ def pf_function(f: IRFunc) -> int:
         if i3.op != "jump":
             bix += 1
             continue
-        hix: int = ir_parse_bb(i3.args)
+        hix: int = ir_inst_bb_targets(i3)[0]
         if hix <= 0 or hix >= nb:
             bix += 1
             continue
@@ -475,31 +465,27 @@ def pf_function(f: IRFunc) -> int:
         two: int = pf_pick_two(has, imm, blk, dom, oix, nv)
         add: list[IRInst] = []
         if two < 0:
-            cst: IRInst = pf_new_inst("const.int", nv_cur, 0, "2", "int", 0)
+            cst: IRInst = ir_make("const.int", nv_cur, "int", [], 2, 0)
             nv_cur += 1
             two = cst.dst
             add.append(cst)
-        dv: IRInst = pf_new_inst("bin.floordiv", nv_cur, 0,
-                                 "%" + str(u) + ", %" + str(two), "int", e1.line)
+        dv: IRInst = ir_make("bin.floordiv", nv_cur, "int", [u, two], -1, e1.line)
         nv_cur += 1
         add.append(dv)
         d_v: int = dv.dst
-        st: IRInst = pf_new_inst("store.slot", -1, 0,
-                                 "s" + str(slot_s) + ", %" + str(d_v), "", e2.line)
+        st: IRInst = ir_make("store.slot", -1, "", [d_v], slot_s, e2.line)
         add.append(st)
-        cl: IRInst = pf_new_inst("load.slot", nv_cur, 0, "s" + str(slot_t), "int", i0.line)
+        cl: IRInst = ir_make("load.slot", nv_cur, "int", [], slot_t, i0.line)
         nv_cur += 1
         add.append(cl)
         c_v: int = cl.dst
-        ca: IRInst = pf_new_inst("bin.add", nv_cur, 0,
-                                 "%" + str(c_v) + ", %" + str(two), "int", i1.line)
+        ca: IRInst = ir_make("bin.add", nv_cur, "int", [c_v, two], -1, i1.line)
         nv_cur += 1
         add.append(ca)
         c2_v: int = ca.dst
-        st2: IRInst = pf_new_inst("store.slot", -1, 0,
-                                  "s" + str(slot_t) + ", %" + str(c2_v), "", i2.line)
+        st2: IRInst = ir_make("store.slot", -1, "", [c2_v], slot_t, i2.line)
         add.append(st2)
-        jm: IRInst = pf_new_inst("jump", -1, 0, "bb" + str(hix), "", oterm.line)
+        jm: IRInst = ir_make("jump", -1, "", [], hix, oterm.line)
         add.append(jm)
         O.insts.pop(store_idx)
         O.insts.pop()
@@ -518,7 +504,7 @@ def opt_pass_parity_fuse(m: IRModule) -> list[int]:
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        n: int = pf_function(m.funcs[fi])
+        n: int = pf_function(m.funcs[fi], ir_function_analyses(m, fi))
         if n > 0:
             changed_funcs += 1
         fused += n

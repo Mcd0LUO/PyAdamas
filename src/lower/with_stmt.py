@@ -7,15 +7,15 @@
 
 def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        iter_n: Node) -> None:
-    # stage0 lower_for_range：range(...) 作迭代源。常量步长走方向已知的计数
+    # lower_for_range：range(...) 作迭代源。常量步长走方向已知的计数
     # 循环；动态步长走 lower_for_range_core(dyn_step=true)（运行期定方向）。
     # 协程/生成器帧里 vreg 不跨挂起存活：上界/步长落帧槽（coro_* 口径）。
     args: list[Node] = range_call_args(iter_n)
     if not is_name_expr(tg):
-        # stage0 lower_for_range/range_obj：range 循环变量必须是名字。
+        # lower_for_range/range_obj：range 循环变量必须是名字。
         unsup("for-loop variable must be a name for range()")
     # 切片拷贝惯用法：for k in range(lo,hi): dst.append(src[k]) → 一次批量
-    # 拷贝（stage0 lower_for_range 在参数求值之前尝试）。匹配失败不留痕迹。
+    # 拷贝（lower_for_range 在参数求值之前尝试）。匹配失败不留痕迹。
     if lower_copy_range_idiom(m, f, env, n, tg, args):
         return
     step: int = 1
@@ -55,7 +55,7 @@ def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     orelse: int = end
     if og:
         orelse = fn_new_block(f, "for.else")
-    # 循环水位 mark（stage0 lower_for）：body 入口 + incr/orelse/end 各一次
+    # 循环水位 mark：body 入口 + incr/orelse/end 各一次
     # cleanup；循环净 push 为 0 时整条脚手架删除（只留 vreg 空洞）。
     pushes_before_loop: int = f.rc_pushes
     loop_mark: list[int] = coro_loop_mark_emit(m, f)
@@ -123,7 +123,7 @@ def aiter_meth(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: 
         val: int = gen_expr(m, f, env, args[0])
         val = coerce(m, f, val, aty_s, "unknown")
         vt: str = fn_vty(f, val)
-        if is_heap(vt):
+        if is_heap(m.imports, vt):
             rc_inc(m, f, val)
         elif ty_union_domain(vt) == 1 or aty_s == "unknown" or ty_opt_inner(aty_s) != "":
             rc_inc_unknown(m, f, val)
@@ -146,24 +146,24 @@ def aiter_meth(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: 
     return result
 
 
-def aiter_slot(ty: str, name: str) -> int:
-    ci: int = cls_find(ty)
+def aiter_slot(scope_ctx: PyImportContext, ty: str, name: str) -> int:
+    ci: int = cls_find(scope_ctx, ty)
     if ci < 0:
         return -1
-    mi: int = cls_lk_find(CLASSES[ci], name)
-    if mi < 0 or not dunder_lk_sig_ok(CLASSES[ci], mi, 0):
+    mi: int = cls_lk_find(scope_ctx.registry.items[ci], name)
+    if mi < 0 or not dunder_lk_sig_ok(scope_ctx, scope_ctx.registry.items[ci], mi, 0):
         return -1
-    return CLASSES[ci].lk_slots[mi]
+    return scope_ctx.registry.items[ci].lk_slots[mi]
 
 
-def aiter_info(ty: str) -> list[str]:
+def aiter_info(scope_ctx: PyImportContext, ty: str) -> list[str]:
     # [iterator type, element type]；__aiter__ 同步，__anext__ 返回协程。
     seq: str = ty
-    if aiter_slot(ty, "__aiter__") >= 0:
-        seq = cls_lk_ret(CLASSES[cls_find(ty)], "__aiter__")
+    if aiter_slot(scope_ctx, ty, "__aiter__") >= 0:
+        seq = cls_lk_ret(scope_ctx.registry.items[cls_find(scope_ctx, ty)], "__aiter__")
     et: str = asyncgen_inner(seq)
-    if aiter_slot(seq, "__anext__") >= 0:
-        et = coroutine_inner(cls_lk_ret(CLASSES[cls_find(seq)], "__anext__"))
+    if aiter_slot(scope_ctx, seq, "__anext__") >= 0:
+        et = coroutine_inner(cls_lk_ret(scope_ctx.registry.items[cls_find(scope_ctx, seq)], "__anext__"))
     if et == "":
         unsup("async for iterator " + ty)
     return [seq, et]
@@ -187,9 +187,9 @@ def async_for_enter(m: IrMod, f: IrFn, env: Env, n: Node, comp: int) -> list[int
         unsup("async for outside coroutine")
     it: Node = grp(n, "iter:")[0]
     ty: str = expr_type(m, env, it)
-    info: list[str] = aiter_info(ty)
+    info: list[str] = aiter_info(m.imports, ty)
     seq: int = gen_expr(m, f, env, it)
-    slot: int = aiter_slot(ty, "__aiter__")
+    slot: int = aiter_slot(m.imports, ty, "__aiter__")
     if slot >= 0:
         seq = e_vcall(m, f, slot, info[0], [seq])
         rc_temp_push(m, f, seq)
@@ -214,15 +214,16 @@ def async_for_enter(m: IrMod, f: IrFn, env: Env, n: Node, comp: int) -> list[int
     fn_switch(f, fetch)
     obj: int = e_load_slot(m, f, ss, info[0])
     co: int = -1
-    ns: int = aiter_slot(info[0], "__anext__")
+    ns: int = aiter_slot(m.imports, info[0], "__anext__")
     if ns >= 0:
         co = e_vcall(m, f, ns, mk_coro_ty(et), [obj])
     else:
         co = e_call_rt(m, f, "pa_asyncgen_anext", mk_coro_ty(et), [obj])
     rc_temp_push(m, f, co)
-    val: int = async_suspend_value(m, f, co, et)
+    val: int = async_suspend_owned(m, f, co, et)
     clean_pop(f)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    async_result_temp(m, f, val, et)
     if comp == 1:
         comp_bind_item(m, f, n, val, et)
     else:
@@ -255,16 +256,16 @@ def async_for_finish(m: IrMod, f: IrFn, env: Env, n: Node, blocks: list[int]) ->
     fn_switch(f, endb)
 
 
-# ── With 语句降级（stage0 cpp-final:src/lower/stmt_with.cpp 逐句对齐）────────────────
+# ── With 语句降级────────────────
 #
-# IR 形态（stage0 -O0 + 简化开关，见 tools/selfhost_asm_diff.sh 的固定 env）：
+# IR 形态（-O0 + 简化开关，见 tools/selfhost_asm_diff.sh 的固定 env）：
 #   with.body / with.land / with.end 三块 + handler_push/setjmp/branch；正常路径
 #   handler_leave + __exit__(None,None,None) + jump end；landing pad（setjmp 非 0）
 #   handler_leave + __exit__(exc_type_name, exc_message, None) + branch：__exit__
 #   返回真值 → pa_exc_clear + jump end（抑制），否则 pa_exc_reraise + 死块。
 # 文件对象分支没有 suppress 分支（close 后直接 reraise）。
 # 早退（return/break/continue 穿过 with）用 pa_handler_discard + __exit__(None×n)
-# （stage0 emit_cleanup_exits 的 With/FileClose 分支）。
+# （emit_cleanup_exits 的 With/FileClose 分支）。
 #
 # 未建模一律 fail-closed：Optional 管理器（guard_not_none 的额外指令）、
 # 带参 __enter__、装饰后的 __enter__/__exit__（类装饰器本就不在 CLASSES 子集）、
@@ -291,7 +292,7 @@ def with_item_target(n: Node, idx: int) -> str:
 
 def with_mgr_ctx_ty(m: IrMod, env: Env, ctx: Node) -> str:
     ct: str = expr_type(m, env, ctx)
-    # stage0 strip_optional + guard_not_none：Optional 管理器多一条运行期判空
+    # strip_optional + guard_not_none：Optional 管理器多一条运行期判空
     # 指令（guard_not_none），本段未建模 → fail-closed，绝不静默发错 IR。
     if ct.find(" | ") >= 0:
         unsup("optional with-manager type " + ct)
@@ -307,9 +308,9 @@ def with_mgr_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
     ct: str = with_mgr_ctx_ty(m, env, ctx)
     if ct == IR_FILE:
         return ["file", "-1", IR_FILE, "-1", IR_NONE, "0", ct]
-    ci: int = cls_find(ct)
+    ci: int = cls_find(m.imports, ct)
     if ci >= 0:
-        cl: Cls = CLASSES[ci]
+        cl: Cls = m.imports.registry.items[ci]
         mi_en: int = cls_method_find(cl, "__enter__")
         mi_ex: int = cls_method_find(cl, "__exit__")
         if mi_en < 0 or mi_ex < 0:
@@ -319,30 +320,30 @@ def with_mgr_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
         npos_en: int = len(cl.method_ptys[mi_en]) - 1
         npos_ex: int = len(cl.method_ptys[mi_ex]) - 1
         if npos_en > 0:
-            # stage0 bind_args 会给 __enter__ 补默认实参；未建模。
+            # bind_args 会给 __enter__ 补默认实参；未建模。
             unsup("__enter__ with parameters: " + ct)
         if npos_ex < 0:
             unsup("__exit__ signature: " + ct)
         return ["cls", str(cl.method_slots[mi_en]), en_ret,
                 str(cl.method_slots[mi_ex]), ex_ret, str(npos_ex), ct]
-    pci: int = pymodcls_by_ty(ct)
+    pci: int = pymodcls_by_ty(m.imports, ct)
     if pci >= 0:
-        row_en: int = pymodcls_method_row(pci, "__enter__")
-        row_ex: int = pymodcls_method_row(pci, "__exit__")
+        row_en: int = pymodcls_method_row(m.imports, pci, "__enter__")
+        row_ex: int = pymodcls_method_row(m.imports, pci, "__exit__")
         if row_en < 0 or row_ex < 0:
             unsup("with manager " + ct + " lacks __enter__/__exit__")
-        if PM_M_KIND[row_en] != 0 or PM_M_KIND[row_ex] != 0:
+        if m.imports.methods[row_en].kind != 0 or m.imports.methods[row_ex].kind != 0:
             unsup("decorated __enter__/__exit__: " + ct)
-        en_ret2: str = PM_M_RET[row_en]
-        ex_ret2: str = PM_M_RET[row_ex]
+        en_ret2: str = m.imports.methods[row_en].signature.ret
+        ex_ret2: str = m.imports.methods[row_ex].signature.ret
         if en_ret2 == "":
             unsup("__enter__ return type unknown: " + ct)
         if ex_ret2 == "":
             ex_ret2 = IR_NONE
-        if len(PM_M_PTYS[row_en]) > 0:
+        if len(m.imports.methods[row_en].signature.params) > 0:
             unsup("__enter__ with parameters: " + ct)
-        return ["pm", str(PM_M_SLOT[row_en]), en_ret2,
-                str(PM_M_SLOT[row_ex]), ex_ret2, str(len(PM_M_PTYS[row_ex])), ct]
+        return ["pm", str(m.imports.methods[row_en].slot), en_ret2,
+                str(m.imports.methods[row_ex].slot), ex_ret2, str(len(m.imports.methods[row_ex].signature.params)), ct]
     unsup("with requires a class instance with __enter__/__exit__ (got " + ct + ")")
     return []
 
@@ -357,22 +358,22 @@ def with_enter_ret_ty(m: IrMod, env: Env, ctx: Node) -> str:
 
 
 def with_emit_file_close(m: IrMod, f: IrFn, mgr_slot: int) -> int:
-    # stage0 emit_exit_call 的 FileClose 分支：pa_file_close + const_bool(false)
+    # emit_exit_call 的 FileClose 分支：pa_file_close + const_bool(false)
     # （返回的 bool 在两条路径上都只发不用，指令必须发）。
     e_call_rt_void(m, f, "pa_file_close", [e_load_slot(m, f, mgr_slot, IR_FILE)])
     return e_const_bool(m, f, 0)
 
 
-def with_method_ptys(ct: str, name: str, nargs: int) -> list[str]:
+def with_method_ptys(imports_ctx: PyImportContext, ct: str, name: str, nargs: int) -> list[str]:
     # with 协议方法（__exit__/__aexit__）的形参类型（不含 self），用于把
     # None/异常名实参按动态/静态边界编码：unknown 形参收 None 单例盒，
     # 静态 Optional[T] 等保持裸 0。
     out: list[str] = []
     if nargs <= 0:
         return out
-    ci: int = cls_find(ct)
+    ci: int = cls_find(imports_ctx, ct)
     if ci >= 0:
-        cl: Cls = CLASSES[ci]
+        cl: Cls = imports_ctx.registry.items[ci]
         mi: int = cls_lk_find(cl, name)
         if mi >= 0:
             ps: list[str] = cl.lk_ptys[mi]
@@ -381,11 +382,11 @@ def with_method_ptys(ct: str, name: str, nargs: int) -> list[str]:
                 out.append(ps[i])
                 i += 1
     else:
-        pci: int = pymodcls_by_ty(ct)
+        pci: int = pymodcls_by_ty(imports_ctx, ct)
         if pci >= 0:
-            row: int = pymodcls_method_row(pci, name)
+            row: int = pymodcls_method_row(imports_ctx, pci, name)
             if row >= 0:
-                ps2: list[str] = PM_M_PTYS[row]
+                ps2: list[str] = imports_ctx.methods[row].signature.params
                 i = 0
                 while i < len(ps2) and len(out) < nargs:
                     out.append(ps2[i])
@@ -397,10 +398,10 @@ def with_method_ptys(ct: str, name: str, nargs: int) -> list[str]:
 
 def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
                         exit_ret: str, nargs: int, exceptional: int) -> int:
-    # stage0 emit_exit_call 的类分支：实参按 exceptional 填
-    # exc_type_name / exc_message / None；管理器槽按槽类型 load（stage0 传
+    # emit_exit_call 的类分支：实参按 exceptional 填
+    # exc_type_name / exc_message / None；管理器槽按槽类型 load（传
     # t_unknown 后回退槽类型）。__exit__ 返回堆值时 def_heap 进临时栈。
-    ptys: list[str] = with_method_ptys(f.slot_ty[mgr_slot], "__exit__", nargs)
+    ptys: list[str] = with_method_ptys(m.imports, f.slot_ty[mgr_slot], "__exit__", nargs)
     args: list[int] = []
     i: int = 0
     while i < nargs:
@@ -408,7 +409,7 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
             ts: int = e_call_rt(m, f, "pa_exc_type_name", IR_STR, [])
             if ptys[i] != "":
                 ts = coerce(m, f, ts, IR_STR, ptys[i])
-            # stage0 push_temp：进临时栈但**不进** fresh（不是新分配值）。
+            # push_temp：进临时栈但**不进** fresh（不是新分配值）。
             rc_temp_push_borrowed(m, f, ts)
             args.append(ts)
         elif exceptional == 1 and i == 1:
@@ -424,7 +425,7 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
             args.append(nv)
         i += 1
     if exceptional == 1:
-        # stage0 emit_exit_call：__exit__ 可以自行抛出并捕获异常。先提取参数，
+        # emit_exit_call：__exit__ 可以自行抛出并捕获异常。先提取参数，
         # 再让原异常进入独立作用域（返回的 str 是新建堆串，直接释放）。
         ev0: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
         rc_dec(m, f, ev0)
@@ -438,7 +439,7 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
     if rt == "":
         rt = IR_NONE
     v: int = e_vcall(m, f, exit_slot, rt, argv)
-    if is_heap(rt):
+    if is_heap(m.imports, rt):
         rc_temp_push(m, f, v)
     return v
 
@@ -458,10 +459,10 @@ def awith_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
     ty: str = with_mgr_ctx_ty(m, env, ctx)
     if ty in ("asyncio.Lock", "asyncio.Semaphore", "asyncio.Event"):
         return [ty, "-1", IR_BOOL, "-1", IR_NONE, "0"]
-    ci: int = cls_find(ty)
+    ci: int = cls_find(m.imports, ty)
     if ci < 0:
         unsup("async with manager " + ty)
-    cl: Cls = CLASSES[ci]
+    cl: Cls = m.imports.registry.items[ci]
     en: int = cls_lk_find(cl, "__aenter__")
     ex: int = cls_lk_find(cl, "__aexit__")
     if en < 0 or ex < 0:
@@ -471,7 +472,7 @@ def awith_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
     argc: int = len(cl.lk_ptys[ex]) - 1
     if er == "" or (xr != IR_BOOL and xr != IR_NONE) or argc > 3:
         unsup("async with method type: " + ty)
-    if not dunder_lk_sig_ok(cl, en, 0) or not dunder_lk_sig_ok(cl, ex, argc):
+    if not dunder_lk_sig_ok(m.imports, cl, en, 0) or not dunder_lk_sig_ok(m.imports, cl, ex, argc):
         unsup("async with method parameters: " + ty)
     return [ty, str(cl.lk_slots[en]), er, str(cl.lk_slots[ex]), cl.lk_rets[ex], str(argc)]
 
@@ -485,7 +486,7 @@ def awith_exit(m: IrMod, f: IrFn, ms: int, slot: int, rt: str, argc: int,
         e_call_rt_void(m, f, rel, [mgr])
         return e_const_bool(m, f, 0)
     args: list[int] = [mgr]
-    ptys: list[str] = with_method_ptys(ty, "__aexit__", argc)
+    ptys: list[str] = with_method_ptys(m.imports, ty, "__aexit__", argc)
     i: int = 0
     while i < argc:
         if ts >= 0 and i < 2:
@@ -614,23 +615,23 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     store_tmp_slot(m, f, ms, mgr, mgr_ty)
     en_ret: str = info[2]
     if kind == "file":
-        # stage0 File 分支：as f 绑定的是文件对象本身（不是 __enter__ 结果）。
+        # File 分支：as f 绑定的是文件对象本身（不是 __enter__ 结果）。
         if tgt != "":
             gen_assign_to(m, f, env, with_name_node(tgt), mgr, mgr_ty)
     else:
         en_slot: int = int(info[1])
         mgr_v: int = e_load_slot(m, f, ms, mgr_ty)
         ev: int = e_vcall(m, f, en_slot, en_ret, [mgr_v])
-        if is_heap(en_ret):
+        if is_heap(m.imports, en_ret):
             rc_temp_push(m, f, ev)
         if tgt != "":
             gen_assign_to(m, f, env, with_name_node(tgt), ev, en_ret)
-    # stage0 Lowerer::push_handler + setjmp_handler（原语段提供）：
+    # Lowerer::push_handler + setjmp_handler（原语段提供）：
     # e_push_handler 会置 IrFn.has_handlers=1（asm 的 setjmp handler-hazard
     # 槽不提升判据），handler 槽按槽号顺序分配（IR 逐字节）。
     hs: int = e_push_handler(m, f)
     sj: int = e_setjmp_handler(m, f, hs)
-    # 块创建顺序 = stage0：body → land → end（在 body 内容之前）。
+    # 块创建顺序 = body → land → end（在 body 内容之前）。
     body: int = fn_new_block(f, "with.body")
     land: int = fn_new_block(f, "with.land")
     endb: int = fn_new_block(f, "with.end")
@@ -653,7 +654,7 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
     if kind == "file":
-        # stage0 FileClose landing pad：pa_file_close（返回值只发不用，不发
+        # FileClose landing pad：pa_file_close（返回值只发不用，不发
         # branch）+ 直接 pa_exc_reraise（pending_exc 重抛；不是活跃异常域的
         # pa_reraise，后者会报 "No active exception to reraise"）。
         with_emit_file_close(m, f, ms)
@@ -670,7 +671,7 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
             keep = e_call_rt(m, f, "pa_range_len", IR_INT, [keep])
         elif result_ty == "complex":
             keep = gen_to_bool(m, f, keep, result_ty)
-        elif (result_ty == "unknown" or result_ty == "big" or cls_find(result_ty) >= 0 or
+        elif (result_ty == "unknown" or result_ty == "big" or cls_find(m.imports, result_ty) >= 0 or
               ty_opt_inner(result_ty) != ""):
             keep = truth_val(m, f, env, keep, result_ty)
         suppress: int = fn_new_block(f, "with.suppress")
@@ -684,7 +685,7 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         end_unreachable(f)
     fn_switch(f, endb)
 
-def ty_sort_desc_d(t: str, depth: int) -> str:
+def ty_sort_desc_d(scope_ctx: PyImportContext, t: str, depth: int) -> str:
     if depth > 12:
         return ""
     if t == IR_INT or t == IR_BOOL or t == IR_NONE:
@@ -698,40 +699,40 @@ def ty_sort_desc_d(t: str, depth: int) -> str:
     if t == "big":
         return "b"
     if ty_is_list_ty(t) == 1:
-        inner: str = list_inner_ty(t)
+        inner: str = scope_ctx.semantic.types.list_element(t)
         if inner == "":
             inner = "unknown"
-        sub: str = ty_sort_desc_d(inner, depth + 1)
+        sub: str = ty_sort_desc_d(scope_ctx, inner, depth + 1)
         if sub == "":
             return ""
         return "l" + sub
     if ty_is_tuple_ty(t) == 1:
-        ets: list[str] = tuple_elem_tys(t)
+        ets: list[str] = scope_ctx.semantic.types.tuple_elements(t)
         if len(ets) == 2 and ets[1] == "...":
-            # 变长 tuple：stage0 按 list 形态编码（'l' + 元素描述）。
-            sub2: str = ty_sort_desc_d(ets[0], depth + 1)
+            # 变长 tuple：按 list 形态编码（'l' + 元素描述）。
+            sub2: str = ty_sort_desc_d(scope_ctx, ets[0], depth + 1)
             if sub2 == "":
                 return ""
             return "l" + sub2
         if not ets:
-            # 裸/空 tuple：stage0 按变长形态（'l' + unknown 的 'x'）。
+            # 裸/空 tuple：按变长形态（'l' + unknown 的 'x'）。
             return "lx"
-        # stage0 backend：tuple 描述串 = "t" + 元素个数（1 字节原始值）+ 各元素描述。
+        # backend：tuple 描述串 = "t" + 元素个数（1 字节原始值）+ 各元素描述。
         s: str = "t" + chr(len(ets))
         i: int = 0
         while i < len(ets):
-            d: str = ty_sort_desc_d(ets[i], depth + 1)
+            d: str = ty_sort_desc_d(scope_ctx, ets[i], depth + 1)
             if d == "":
                 return ""
             s += d
             i += 1
         return s
-    # 定宽整数/类/bytes/unknown 等：stage0 default 编码 x（机器字比较）。
+    # 定宽整数/类/bytes/unknown 等：default 编码 x（机器字比较）。
     return "x"
 
 
 def sorted_norm_ty(st: str) -> str:
-    # B13：sorted(str)/sorted(unknown) 的排序输入类型 = stage0 seq_as_list
+    # sorted(str)/sorted(unknown) 的排序输入类型 = seq_as_list
     # 物化后的 list[str]/list[unknown]（其余类型原样）。
     if st == "bytes" or ty_is_range_ty(st):
         return "list[int]"

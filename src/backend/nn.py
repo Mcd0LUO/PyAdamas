@@ -223,6 +223,193 @@ def odd_divisible(st: EmitState, f: Func, rows: list[Inst], i: int) -> bool:
     return True
 
 
+def int_select_enabled(f: Func) -> int:
+    if f.plan.opt2 != 1:
+        return 0
+    if f.plan.target != "x86_64-sysv":
+        return 0
+    if f.types.tagged != 0:
+        return 0
+    if f.is_gen != 0 or f.is_gen_wrapper != 0:
+        return 0
+    return 1
+
+
+def int_const_value(f: Func, v: int) -> int:
+    # gimm_val 保留负数 int32 常量；cdef_val 的 -1 同时是未知哨兵，
+    # 只在非负值（以及 2^31 这类 gimm 不覆盖的宽常量）上回退。
+    if v < 0 or v >= len(f.cdef_val):
+        return BIG
+    if v < len(f.gimm_val) and f.gimm_val[v] != BIG:
+        return f.gimm_val[v]
+    c: int = f.cdef_val[v]
+    if c >= 0:
+        return c
+    return BIG
+
+
+def int_test_branch(st: EmitState, f: Func, rows: list[Inst], i: int) -> bool:
+    # x % 2^k == 0 / (x & mask) == 0 与 branch 融合为 testq+jcc；
+    # 保留 odd_divisible 的奇数除数路径，二者按除数奇偶/操作码互斥。
+    if int_select_enabled(f) == 0:
+        return False
+    if i + 3 != len(rows):
+        return False
+    x: Inst = rows[i]
+    test: Inst = rows[i + 1]
+    br: Inst = rows[i + 2]
+    if x.op != "bin.mod" and x.op != "bin.and":
+        return False
+    if x.typ != "int" or x.dst < 0 or len(x.uses) != 2:
+        return False
+    if test.op not in ("cmp.eq", "cmp.ne") or len(test.uses) != 2 or test.dst < 0:
+        return False
+    if br.op != "branch" or len(br.uses) != 1 or br.uses[0] != test.dst:
+        return False
+    if (x.line != test.line or x.origin != test.origin or
+            x.line != br.line or x.origin != br.origin):
+        return False
+    if f.def_count[x.dst] != 1 or f.def_count[test.dst] != 1:
+        return False
+    if not single_use_in_block(f, x.dst) or not single_use_in_block(f, test.dst):
+        return False
+    zero: int = other_operand(test, x.dst)
+    if (zero < 0 or zero >= len(f.vtypes) or f.vtypes[zero] != "int" or
+            int_const_value(f, zero) != 0):
+        return False
+    src: int = -1
+    mask: int = -1
+    if x.op == "bin.mod":
+        c: int = x.uses[1]
+        d: int = int_const_value(f, c)
+        if (d <= 1 or d > 2147483648 or (d & (d - 1)) != 0 or
+                c < 0 or c >= len(f.vtypes) or f.vtypes[c] != "int"):
+            return False
+        src = x.uses[0]
+        mask = d - 1
+    else:
+        c0: int = x.uses[0]
+        c1: int = x.uses[1]
+        if c0 < 0 or c1 < 0 or c0 >= len(f.vtypes) or c1 >= len(f.vtypes):
+            return False
+        if f.vtypes[c0] != "int" or f.vtypes[c1] != "int":
+            return False
+        v0: int = int_const_value(f, c0)
+        v1: int = int_const_value(f, c1)
+        if v0 != BIG and v1 == BIG:
+            mask = v0
+            src = c1
+        elif v1 != BIG and v0 == BIG:
+            mask = v1
+            src = c0
+        else:
+            return False
+        if mask == 0 or mask < -2147483648 or mask > 2147483647:
+            return False
+    if src < 0 or src >= len(f.vtypes) or f.vtypes[src] != "int":
+        return False
+    if int_const_value(f, src) != BIG:
+        return False
+    sa: str = src_mop(f, st, src)
+    if len(sa) == 0 or sa[0] == "$":
+        return False
+    set_loc(st, f, x.line, x.origin)
+    emit2(st, "testq", "$" + str(mask), sa)
+    o2_emit_cmp_branch_int(st, f, br, 0, cmp_kind(test.op))
+    return True
+
+
+def int_affine_lea(st: EmitState, m: Module, f: Func, b: Block, i: int) -> int:
+    # 仅单用、无跨块的 int `mul const` 紧接 `add const`，且源/目标均为寄存器。
+    # LEA 的 64 位加法回绕与 imul/add 等价；系数只接受可编码的 1/2/3/4/5/8/9。
+    if int_select_enabled(f) == 0:
+        return 0
+    rows: list[Inst] = b.insts
+    if i + 1 >= len(rows):
+        return 0
+    mul: Inst = rows[i]
+    add: Inst = rows[i + 1]
+    if mul.op != "bin.mul" or (add.op != "bin.add" and add.op != "bin.sub"):
+        return 0
+    if mul.typ != "int" or add.typ != "int" or mul.dst < 0 or add.dst < 0:
+        return 0
+    if len(mul.uses) != 2 or len(add.uses) != 2 or mul.dst == add.dst:
+        return 0
+    if mul.line != add.line or mul.origin != add.origin:
+        return 0
+    if f.def_count[mul.dst] != 1 or f.use_count[mul.dst] != 1 or f.cross_block[mul.dst] != 0:
+        return 0
+    if add.op == "bin.sub":
+        if add.uses[0] != mul.dst or add.uses[1] == mul.dst:
+            return 0
+        k_v: int = add.uses[1]
+    elif add.uses[0] == mul.dst and add.uses[1] != mul.dst:
+        k_v = add.uses[1]
+    elif add.uses[1] == mul.dst and add.uses[0] != mul.dst:
+        k_v = add.uses[0]
+    else:
+        return 0
+    if k_v < 0 or k_v >= len(f.vtypes) or f.vtypes[k_v] != "int":
+        return 0
+    k: int = int_const_value(f, k_v)
+    if k == BIG:
+        return 0
+    if add.op == "bin.sub":
+        k = 0 - k
+    if k < -2147483648 or k > 2147483647:
+        return 0
+    c0: int = mul.uses[0]
+    c1: int = mul.uses[1]
+    if c0 < 0 or c1 < 0 or c0 >= len(f.vtypes) or c1 >= len(f.vtypes):
+        return 0
+    if f.vtypes[c0] != "int" or f.vtypes[c1] != "int":
+        return 0
+    v0: int = int_const_value(f, c0)
+    v1: int = int_const_value(f, c1)
+    if v0 != BIG and v1 == BIG:
+        c: int = v0
+        src: int = c1
+    elif v1 != BIG and v0 == BIG:
+        c = v1
+        src = c0
+    else:
+        return 0
+    if c != 1 and c != 2 and c != 3 and c != 4 and c != 5 and c != 8 and c != 9:
+        return 0
+    if c == 1 and k == 0:
+        return 0
+    if src < 0 or src >= len(f.vtypes) or f.vtypes[src] != "int":
+        return 0
+    if int_const_value(f, src) != BIG:
+        return 0
+    sa: str = src_mop(f, st, src)
+    if len(sa) == 0 or sa[0] != "%" or sa.startswith("%xmm"):
+        return 0
+    d: str = dst_mop(f, st, add.dst)
+    fuse_code: int = 0
+    if len(d) == 0 or d[0] != "%" or d.startswith("%xmm"):
+        # 常见 -O2 形态：add 结果紧邻下一次使用，正常路径由 o2_fuse_plan
+        # 把它放进 %rax；这里复用同一判据，避免 LEA 写不进内存目标。
+        fuse_code = o2_fuse_plan(st, m, f, b, i + 1, -1)
+        if fuse_code != 1:
+            st.dst_loc = ""
+            return 0
+        d = dst_mop(f, st, add.dst)
+    if len(d) == 0 or d[0] != "%" or d.startswith("%xmm"):
+        st.dst_loc = ""
+        return 0
+    set_loc(st, f, mul.line, mul.origin)
+    if c == 1:
+        emit2(st, "leaq", str(k) + "(" + sa + ")", d)
+    elif c == 2 or c == 3 or c == 5 or c == 9:
+        emit2(st, "leaq", str(k) + "(" + sa + "," + sa + "," + str(c - 1) + ")", d)
+    else:
+        emit2(st, "leaq", str(k) + "(," + sa + "," + str(c) + ")", d)
+    if fuse_code == 1:
+        o2_fuse_after(st, m, b, i + 1, fuse_code)
+    return 2
+
+
 def emit_nn_mulhi(st: EmitState, mode: int, sa: str, d: int, mg: list[int]) -> int:
     hm: int = mg[1]
     hs: int = mg[2]

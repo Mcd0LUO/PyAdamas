@@ -35,6 +35,7 @@ PIPE_SLOTS: list[PipelineSlot] = [
     PipelineSlot("version_bounds_affine", "ilv", "loop_opt&2"),
     PipelineSlot("loop_bound_bce", "bce", "loop_opt&2"),
     PipelineSlot("rotate_loops_function#2", "rotate_relaxed", ""),
+    PipelineSlot("scalar_replace", "scalar_replace", ""),
     PipelineSlot("rc_redundant_pairs", "rc_redundant_pairs", ""),
     PipelineSlot("parity_fuse", "parity_fuse", ""),
     PipelineSlot("rc_unknown_specialize", "rc_unknown_specialize", ""),
@@ -45,10 +46,9 @@ PIPE_SLOTS: list[PipelineSlot] = [
     PipelineSlot("arg_hoist", "arg_hoist", ""),
 ]
 
-# fold_dce 不在 PASS-ORDER 表里（C++ 走 opt_stats_observe，首尾各一次，见 opt.cpp 注 1）：
-# pa 管线把「开头 fold」表示成 slot 0，「结尾 fold」表示成 slot 100。C++ 的第二次 fold
-# 位于 and_chain 之后、arg_hoist 之前（opt.cpp: and_chain 循环 → fold_stats() → arg_hoist
-# 循环），所以按 PIPE_FOLD_TAIL_AFTER 指定的 C++ 槽名把它插在该槽之后。
+# fold 不在 PASS-ORDER 表里：管线在开头和结尾各执行一次。管线把「开头 fold」表示成
+# slot 0，「结尾 fold」表示成 slot 100；第二次 fold 位于 and_chain 之后、arg_hoist 之前，
+# 所以按 PIPE_FOLD_TAIL_AFTER 指定的槽名把它插在该槽之后。
 PIPE_FOLD_HEAD: int = 0
 PIPE_FOLD_TAIL: int = 100
 PIPE_FOLD_TAIL_AFTER: str = "and_chain"
@@ -83,7 +83,7 @@ def opt_pipe_plan(strict: bool) -> list[str]:
         if name and not opt_pipe_covered(name):
             plan.append(name)
         elif strict and not name and opt_pipe_gate_default_on(slot.gate):
-            raise ValueError("pa -O2 管线缺 C++ 槽 #" + str(index + 1) + " " +
+            raise ValueError("pa -O2 管线缺槽 #" + str(index + 1) + " " +
                              slot.reference + "（--opt-strict 拒绝假装 -O2）")
         # 即使该槽由其他遍覆盖，也必须在原位置执行第二次折叠。
         if slot.reference == PIPE_FOLD_TAIL_AFTER:
@@ -91,7 +91,31 @@ def opt_pipe_plan(strict: bool) -> list[str]:
             tail_done = True
     if not tail_done:
         plan.append("fold")
+    # Edge copies can define the same destination in distinct predecessors.
+    # No subsequent scalar optimization may assume unique register definitions.
+    if os.getenv("PYADAMAS_SCALAR_SSA") != "0":
+        plan.append("scalar_ssa")
     return plan
+
+
+def opt_pipeline_plan(name: str, strict: bool) -> list[str]:
+    if name == "pipe":
+        return opt_pipe_plan(strict)
+    if name == "pipe3":
+        base: list[str] = opt_pipe_plan(strict)
+        plan: list[str] = []
+        inserted: int = 0
+        i: int = 0
+        while i < len(base):
+            plan.append(base[i])
+            if base[i] == "inline" and inserted == 0:
+                plan.append("escape")
+                inserted = 1
+            i += 1
+        if inserted == 0:
+            raise ValueError("pipe3 requires an inline pass")
+        return plan
+    raise ValueError("unknown pa pipeline: " + name)
 
 
 def opt_pipe_missing() -> list[str]:
@@ -112,16 +136,27 @@ def opt_pipe_insts(m: IRModule) -> int:
     return count
 
 
-def opt_pipe_run(m: IRModule, plan: list[str], report: bool) -> list[int]:
+def opt_pipe_run(m: IRModule, plan: list[str], report: bool, pipeline: str = "pipe") -> list[int]:
     m.stats.pipe_log.clear()
+    m.stats.analysis_log.clear()
+    m.stats.scalar = [0, 0, 0, 0]
+    if pipeline == "pipe3":
+        m.stats.escape = [0, 0, 0]
+        m.stats.escape_objects = 0
     m.stats.passes_run = 0
     m.stats.passes_skipped = 0
     m.stats.changed_functions = 0
+    manager: PassManager = PassManager(m)
+    if m.pass_limit > len(plan):
+        raise ValueError("PYADAMAS_PASS_LIMIT exceeds pipeline length " + str(len(plan)))
+    if m.pass_limit == 0 and manager.verify:
+        verify_stage_ir(m, "before pipeline", manager.roundtrip)
     for name in plan:
-        if not ir_pass_registered(name):
-            raise ValueError("opt_pipe: pass not registered: " + name)
+        if m.stats.passes_run == m.pass_limit:
+            m.stats.passes_skipped = len(plan) - m.stats.passes_run
+            break
         before: int = opt_pipe_insts(m) if report else 0
-        result: list[int] = ir_run_pass(m, name)
+        result: list[int] = manager.run(name)
         changed: int = result[-1] if result else 0
         m.stats.passes_run += 1
         m.stats.changed_functions += changed
@@ -140,69 +175,74 @@ def opt_pipe_text(text: str, strict: bool, report: bool) -> str:
     return ir_emit_text(m)
 
 
-# M2：把 --opt* 解析出的 lowering 档位（OPT_CFG[3]）同步给 lower（LOWER_CFG）。
-# pa_compiler 在 lower_module_ir 之前调用；默认 "0" = stage0 `ir -O0` 口径（零回归）。
-def lower_sync_opt_level(level: str) -> None:
-    lv: int = 0
-    if level == "2":
-        lv = 2
-    elif level == "1":
-        lv = 1
-    elif level == "3":
-        lv = 3
-    lower_set_opt_level(lv)
-
-# --opt / --opt-level / --opt-report / --opt-strict 的统一 CLI 解析（pa_compiler main 的
-# elif 链调用；返回 1 = 已识别并写入 OPT_CFG，0 = 不是 --opt* 选项）。未知 --opt=<名> 不
-# 在此 fail-closed：统一交给 opt_apply 的 pass 名校验（与旧行为一致，错误路径只有一条）。
-def opt_cli_parse(arg: str) -> bool:
+# --opt / --opt-level / --opt-report / --opt-strict / --lower-opt 的统一 CLI 解析。
+# 把识别出的选项写入调用方传入的显式 OptOptions；返回 True = 已识别，False = 不是这些选项。
+# 未知 --opt=<名> 不在此 fail-closed：统一交给 opt_run_module 的 pass 名校验。
+def opt_cli_parse(arg: str, opt: OptOptions) -> bool:
     # Ordinary names and comma chains share the generic --opt= handler below.
     if arg == "--opt=pipe":
-        # M2：pipe = 完整 -O2 口径，lowering 同 stage0 -O2 分档（unchecked 标记等）。
-        OPT_CFG[0] = "pipe"
-        OPT_CFG[3] = "2"
+        # pipe = 完整 -O2 管线，lowering 档位 2；后端 O2 标记独立，不在此改动。
+        opt.passes = "pipe"
+        opt.level = "2"
+        return True
+    if arg == "--opt=pipe3":
+        # pipe3 = 完整 -O3（O2 管线 inline 后插 escape）；与 --opt-level=3 同义。
+        opt.passes = "pipe3"
+        opt.level = "3"
+        opt.opt2 = 1
         return True
     if arg == "--opt-level=1":
-        # C++ optimize_ir 在 opt_level < 2 时直接返回（-O1 = 无优化遍），pa 同口径。
-        OPT_CFG[3] = "1"
-        OPT_CFG[0] = ""
-        OPT_CFG[4] = "0"
+        # -O1 = lowering 档位 1、无优化遍、后端 O2 关。
+        opt.level = "1"
+        opt.passes = ""
+        opt.opt2 = 0
         return True
     if arg == "--opt-level=2":
-        OPT_CFG[3] = "2"
-        OPT_CFG[0] = "pipe"
-        # M4：asm 发射器切到 stage0 -O2 发射形态（入口别名/清零消除/落点省跳等）。
-        OPT_CFG[4] = "1"
+        opt.level = "2"
+        opt.passes = "pipe"
+        # asm 发射器切到 O2 形态（入口别名/清零消除/落点省跳等）。
+        opt.opt2 = 1
+        return True
+    if arg == "--opt-level=3":
+        opt.level = "3"
+        opt.passes = "pipe3"
+        opt.opt2 = 1
         return True
     if arg == "--opt-report":
-        OPT_CFG[1] = "1"
+        opt.report = True
         return True
     if arg == "--opt-strict":
-        OPT_CFG[2] = "1"
+        opt.strict = True
         return True
     if arg == "--opt=none":
-        OPT_CFG[0] = ""
-        OPT_CFG[1] = "0"
-        OPT_CFG[2] = "0"
-        OPT_CFG[3] = "0"
-        OPT_CFG[4] = "0"
+        opt.passes = ""
+        opt.report = False
+        opt.strict = False
+        opt.level = "0"
+        opt.opt2 = 0
         return True
     if arg in ("--lower-opt=0", "--lower-opt=1", "--lower-opt=2", "--lower-opt=3"):
-        # M2 调试口：只切 lowering 档位、不动 pass 管线（纯 lowering 对拍用）。
-        OPT_CFG[3] = arg[12:13]
+        # 只切 lowering 档位，不动 pass 管线（纯 lowering 对拍用）。
+        opt.level = arg[12:13]
         return True
     if len(arg) > 6 and arg.startswith("--opt="):
-        # 逗号链（受控链 oracle/调试）：--opt=licm,ifconv；pass 名由 opt_apply 校验。
-        OPT_CFG[0] = arg[6:]
+        # 逗号链（受控链 oracle/调试）：--opt=licm,ifconv；pass 名由 opt_run_module 校验。
+        opt.passes = arg[6:]
         return True
     return False
 
 # M2 缺口清单（默认开但未移植的槽）。
-def opt_pipe_report(stats: OptStats) -> str:
-    s: str = ("opt=pipe passes=" + str(stats.passes_run) + " changed_funcs=" +
+def opt_pipe_report(stats: OptStats, name: str = "pipe") -> str:
+    s: str = ("opt=" + name + " passes=" + str(stats.passes_run) + " changed_funcs=" +
               str(stats.changed_functions))
     for line in stats.pipe_log:
         s += chr(10) + line
+    if stats.replaced_tuples:
+        s += chr(10) + "opt=scalar_replace tuples=" + str(stats.replaced_tuples)
+    if name == "pipe3":
+        s += chr(10) + opt_escape_report(stats.escape, stats.escape_objects)
+    if stats.scalar[3] > 0:
+        s += chr(10) + scalar_report(stats)
     miss: list[str] = opt_pipe_missing()
     if miss:
         s += chr(10) + "pipe_gap slots=" + str(len(miss) // 2) + ":"

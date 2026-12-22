@@ -38,43 +38,6 @@ import sys
 import time
 
 
-def unsup(msg: str) -> None:
-    raise ValueError("unsupported: " + msg)
-
-
-def head_args(h: str) -> str:
-    i: int = h.find("(")
-    if i < 0:
-        return ""
-    j: int = h.rfind(")")
-    if j <= i:
-        return ""
-    return h[i + 1:j]
-
-
-def grp(n: Node, label: str) -> list[Node]:
-    i: int = 0
-    while i < len(n.groups):
-        if n.groups[i].label == label:
-            return n.groups[i].kids
-        i += 1
-    unsup("missing group " + label + " in " + n.head)
-    return []
-
-
-def maybe_grp(n: Node, label: str) -> list[Node]:
-    i: int = 0
-    while i < len(n.groups):
-        if n.groups[i].label == label:
-            return n.groups[i].kids
-        i += 1
-    return []
-
-
-def leaf_name(n: Node) -> str:
-    return head_args(n.head)
-
-
 def name_of(n: Node) -> str:
     if n.kind != "LEAF" or n.head[0:5] != "Name(":
         unsup("expected Name, got " + n.head)
@@ -136,36 +99,6 @@ def is_bool_expr(n: Node) -> bool:
     return False
 
 
-def is_float_text(txt: str) -> bool:
-    if txt.find(".") >= 0:
-        return True
-    if txt.find("e") >= 0 or txt.find("E") >= 0:
-        return True
-    return False
-
-
-def const_kind(txt: str) -> str:
-    # dump 里的常量文本（float 字面量已由 align_float_literals 改写成源码原文）
-    if not txt:
-        unsup("empty constant")
-    c0: str = txt[0]
-    if c0 == chr(34) or c0 == chr(39):
-        return "str"
-    if txt in ("True", "False"):
-        return "int"
-    if txt in ("None", "Ellipsis"):
-        unsup("constant " + txt)
-    if txt.startswith("big "):
-        unsup("big int literal")
-    if len(txt) >= 3 and txt[len(txt) - 3:len(txt)] == "u64":
-        unsup("u64 literal")
-    if txt[len(txt) - 1:len(txt)] == "j":
-        unsup("complex literal")
-    if is_float_text(txt):
-        return "float"
-    return "int"
-
-
 def int_const(n: Node) -> int:
     txt: str = leaf_name(n)
     if const_kind(txt) != "int":
@@ -175,48 +108,6 @@ def int_const(n: Node) -> int:
     if txt == "False":
         return 0
     return int(txt)
-
-
-def str_const_value(n: Node) -> str:
-    # dump 里 str 常量的文本是 quote_str 的转义形态；解回原始 UTF-8 值。
-    raw: str = leaf_name(n)
-    if len(raw) < 2:
-        unsup("bad string constant")
-    q: str = raw[0]
-    if q != chr(34) and q != chr(39):
-        unsup("bad string constant")
-    body: str = raw[1:len(raw) - 1]
-    out: str = ""
-    i: int = 0
-    while i < len(body):
-        c: str = body[i]
-        if c == chr(92):
-            if i + 1 >= len(body):
-                unsup("bad string escape")
-            d: str = body[i + 1]
-            if d == chr(92):
-                out += chr(92)
-            elif d == chr(34):
-                out += chr(34)
-            elif d == chr(39):
-                out += chr(39)
-            elif d == "n":
-                out += chr(10)
-            elif d == "t":
-                out += chr(9)
-            else:
-                unsup("unsupported string escape " + d)
-            i += 2
-            continue
-        out += c
-        i += 1
-    i = 0
-    while i < len(out):
-        o: int = ord(out[i])
-        if o < 32 and o != 9 and o != 10:
-            unsup("control character in string literal")
-        i += 1
-    return out
 
 
 def float_asm_text(txt: str) -> str:
@@ -569,6 +460,8 @@ def pc_try_parse(src: str, jobs: int) -> Node:
     return root
 
 def pc_parse_source(src: str, ctx: ModuleContext) -> Node:
+    if ctx.build.json_errors:
+        return pc_parse_located(src, ctx.diagnostic)
     if cli_env("PYADAMAS_PARALLEL_PARSE") == "1" and len(src) >= 32768:
         jobs: int = pc_requested_workers(ctx, 0)
         if jobs > 1:
@@ -594,18 +487,51 @@ def pc_default_target() -> str:
 # The lifetime of a build is the entry and its transitive imports. Cache
 # probes and cold compilation must contribute to the same ordered link set.
 class BuildContext:
-    def __init__(self) -> None:
+    def __init__(self, opt: OptOptions) -> None:
         self.tags: int = 0
         self.links: list[str] = []
-        self.passes: str = OPT_CFG[0]
-        self.report: bool = OPT_CFG[1] == "1"
-        self.strict: bool = OPT_CFG[2] == "1"
-        self.level: str = OPT_CFG[3]
-        self.opt2: int = 1 if OPT_CFG[4] == "1" else 0
+        self.passes: str = opt.passes
+        self.report: bool = opt.report
+        self.strict: bool = opt.strict
+        self.level: str = opt.level
+        self.opt2: int = opt.opt2
         self.link_closure: int = 0
         self.handoff: int = 0 if os.getenv("PYADAMAS_IR_HANDOFF") == "0" else 1
         self.emit_ir: int = 1 if os.getenv("CANON_IR_TEXT") == "1" else 0
+        self.lto_dir: str = ""
+        self.lto_base: str = ""
+        self.lto_active: int = 0
+        self.lto_entry_src: str = ""
+        self.lto_entry_path: str = ""
         self.target: str = pc_default_target()
+        self.lower: LowerOptions = LowerOptions()
+        if self.level in ("1", "2", "3"):
+            self.lower.level = int(self.level)
+        self.default_exit: bool = not lower_read_overrides(self.lower)
+        self.verify_ir: bool = cli_env("PYADAMAS_VERIFY_IR") in ("1", "2")
+        self.json_errors: bool = False
+        self.parallel_lower: bool = cli_env("PYADAMAS_PARALLEL_LOWER") == "1"
+
+    def set_level(self, level: str) -> None:
+        self.level = level
+        self.opt2 = 1 if level == "2" or level == "3" else 0
+        self.lower.level = int(level)
+        if level == "3":
+            self.passes = "pipe3"
+        elif level == "2":
+            self.passes = "pipe"
+        else:
+            self.passes = ""
+
+
+def cli_request() -> BuildContext:
+    # Modern CLI requests start from explicit defaults; the resolved stdlib
+    # directory belongs to this request's lower options.
+    build: BuildContext = BuildContext(OptOptions())
+    sd: str = cli_mod_stdlib_dir()
+    if sd != "":
+        build.lower.stdlib = os.path.realpath(sd)
+    return build
 
 
 PC_TEXT: int = 0
@@ -619,21 +545,29 @@ class ModuleContext:
     def __init__(self, build: BuildContext, name: str) -> None:
         self.build: BuildContext = build
         self.identity: ModuleIdentity = ModuleIdentity(name)
-        self.legacy_canonical: int = 0
+        self.policy: EmissionPolicy = EmissionPolicy(False)
         self.language_gaps: int = 0
         self.transfer: int = PC_TEXT
         self.optimized: list[IRModule] = []
         self.origins: list[list[int]] = []
         self.inlined: list[InlineFacts] = []
         self.opt_summary: str = ""
+        self.diagnostic: CompileDiagnostic = CompileDiagnostic()
+        self.dump_dir: str = ""
+        self.pass_trace: bool = False
+        self.pass_limit: int = -1
 
 
 def pc_select_transfer(ctx: ModuleContext, facts: LoweringFacts) -> None:
     ctx.language_gaps = facts.language_gaps
     if ctx.identity.entry == 1:
         ctx.build.tags = facts.type_tags
+    if target_spec(ctx.build.target).abi.arch == "aarch64":
+        # Materialize the target-independent IR, including non-optimized bodies.
+        ctx.transfer = PC_OPTIMIZED
+        return
     if PC_IRFAST_ON == 1 and ctx.build.handoff == 1:
         if ctx.build.passes == "":
             ctx.transfer = PC_LOWERED
-        elif ctx.build.passes == "pipe" and ctx.build.emit_ir == 0 and ctx.language_gaps == 0:
+        else:
             ctx.transfer = PC_OPTIMIZED

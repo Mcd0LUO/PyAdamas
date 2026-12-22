@@ -1,25 +1,5 @@
-# 静态小函数内联和函数值直调，移植自 cpp-final:src/opt/inline.cpp。
-# 先收集全局函数、引用环境和递归关系，再克隆小函数并重排槽、虚拟寄存器及控制流。
-# §文本层口径（pa 是 IR 文本 -> IR 文本，C++ 是 IR 对象 -> 对象）：
-#  1) vreg 编号：C++ vreg_ty 可能含 lower 期已删指令的尾部幽灵；本 pass 用「当前文本
-#     最大 vreg + 1」并**显式维护每函数 nv**（内联追加的 vreg 也计入），与受控链 oracle
-#     的 't' 模式（vreg_ty 截到文本口径）逐字节可比。
-#  2) slot_owned / slot_unknown（C++ 内部 flag）文本不可见：由降级器发射的 IR 形状机械
-#     反推 —— owned = 「该槽存在 load.slot 且其 dst 被 pa_rc_dec/pa_rc_dec_unknown/
-#     pa_rc_dec_exit 消费」（lower 的 exit release/覆盖释放同形）；unknown = 槽静态类型
-#     为 `unknown`。canonical 404 语料上与 oracle 内部 flag 逐槽一致（见 check 工具）。
-#  3) can_inline（C++ 内部 flag）：C++ = simple_closure（env/cells 均空）&& !has_handlers
-# && 无装饰器/varargs；此后 env_slot/cells 由 lower 进程内交接（IRFunc.closure_flag，
-#     见 ir_optmeta.py），文本层兜底判据 = 无 eh.* op（has_handlers）、非 `__pa_new_*`
-# 合成构造包装、非含 gen.* op 的 suspendable 包装/resume（C++ gen_suspend.cpp
-#     的包装不置 can_inline，resume 置 is_generator）。
-# 4) vreg_nonneg（非负标记）文本不可见：内联克隆体的 asm 侧常数取模可能回退有符号
-#     路径；与 oracle 的 IR 逐字节不受影响，asm 性能可能略低于 C++（记录，不静默）。
-# 门控：pa_compiler --opt=inline（仅内联链，与 oracle 'n' 同口径）/ --opt=all（fold → inline → licm → ilv → bce，与 C++ 固定 pass 相对顺序一致）；默认路径零调用。
-# 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
-# opt_fold -> opt_licm -> opt_bce -> opt_ilv -> opt_inline（运行时函数均在全模块加载后
-# 才被调用；opt_inline 复用 opt_bce 的 bce_ty_heap/bce_rt_name 等分析）。
-# 统计：[sites, rewrites, changed_funcs]（pa 无 global 语句，靠 list 原地改；与其它 opt 段同约定）。
+# 静态小函数内联与函数值直调。先收集全局函数、闭包环境和递归关系，
+# 再克隆函数体并重排槽、虚拟寄存器及控制流。没有帧事实时保守处理。
 
 INL_MAX_INST: int = 48
 INL_MAX_BLOCKS: int = 12
@@ -29,18 +9,6 @@ INL_MAX_GROWTH: int = 256
 # [sites, rewrites, changed_funcs]
 
 
-# 构造一条新 IR 指令（line=0 = dump 不写 @N；内联新建专用）。
-def inl_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int) -> IRInst:
-    ins: IRInst = IRInst()
-    ins.dst = dst
-    ins.dash = dash
-    ins.op = op
-    ins.args = args
-    ins.typ = typ
-    ins.line = line
-    ins.uses = ir_vregs_in(args)
-    return ins
-
 def inl_minus_list(n: int) -> list[int]:
     res: list[int] = []
     i: int = 0
@@ -49,7 +17,7 @@ def inl_minus_list(n: int) -> list[int]:
         i += 1
     return res
 
-# 静态类型 = C++ TypePtr 是否为 unknown（nullptr 或 TyKind::Unknown 的文本面）。
+# 静态类型是否为 unknown（空串或 "unknown"）。
 def inl_ty_unk(t: str) -> int:
     if t in ("", "unknown"):
         return 1
@@ -58,132 +26,73 @@ def inl_ty_unk(t: str) -> int:
 def inl_ty_heap(t: str) -> int:
     return bce_ty_heap(t)
 
-# 文本里 %<digits> 的 vreg 重映射：rsub 优先（只读形参 LoadSlot 的 dst -> 调用点实参），
-# 其余走 vmap（vmap 恒为稠密映射，长度 = callee nv）。
-def inl_remap_vreg_text(s: str, vmap: list[int], nv: int, rsub: list[int]) -> str:
-    out: str = ""
-    i: int = 0
-    while i < len(s):
-        c: str = s[i]
-        if c == "%":
-            j: int = ir_digits_end(s, i + 1)
-            if j == i + 1:
-                raise ValueError("opt_inline: '%' without vreg digits: " + s)
-            r: int = int(s[i + 1:j])
-            if r >= 0 and r < nv:
-                if rsub[r] >= 0:
-                    r = rsub[r]
-                else:
-                    r = vmap[r]
-            out += "%" + str(r)
-            i = j
-        else:
-            out += c
-            i += 1
-    return out
-
-# 槽号重映射（load.slot/store.slot/slot.addr 的 args；C++ clone_into 的 idx 重映射）。
-def inl_remap_slot_text(a: str, ns: int, slot_map: list[int]) -> str:
-    if len(a) < 2 or a[0] != "s":
-        raise ValueError("opt_inline: bad slot arg: " + a)
-    j: int = ir_digits_end(a, 1)
-    if j == 1:
-        raise ValueError("opt_inline: bad slot arg: " + a)
-    s: int = int(a[1:j])
-    if s >= 0 and s < ns:
-        s = slot_map[s]
-    return "s" + str(s) + a[j:]
-
-def inl_parse_vreg_tok(t: str) -> int:
-    s: str = ir_strip(t)
-    if len(s) < 2 or s[0] != "%":
-        raise ValueError("opt_inline: bad vreg token: " + t)
-    j: int = ir_digits_end(s, 1)
-    if j != len(s):
-        raise ValueError("opt_inline: bad vreg token: " + t)
-    return int(s[1:j])
-
-def inl_remap_bb_values(a: str, base: int) -> str:
-    # "bb<T>" -> "bb<base+T>"：branch 的 cond 先按 vreg 重映射过，替换全部 bb 记号。
-    out: str = ""
-    i: int = 0
-    while i < len(a):
-        if a[i] == "b" and i + 1 < len(a) and a[i + 1] == "b":
-            j: int = ir_digits_end(a, i + 2)
-            if j == i + 2:
-                raise ValueError("opt_inline: bad bb token: " + a)
-            out += "bb" + str(base + int(a[i + 2:j]))
-            i = j
-        else:
-            out += a[i]
-            i += 1
-    return out
-
-# 克隆 callee 单条指令（C++ clone_into 的文本等价物）：vreg 全重映射、槽号重放、
-# base>=0 时块目标 +base。dst 在 reg_subst 里的只读形参 LoadSlot 由调用方跳过。
+# 克隆 callee 单条指令：uses 全重映射（rsub 优先，其余 vmap）、槽号按 slot_map 重放、
+# base>=0 时块目标 +base。dst 在 rsub 里的只读形参 LoadSlot 由调用方跳过。
 def inl_clone_inst(src: IRInst, base: int, vmap: list[int], nv: int, rsub: list[int],
                    slot_map: list[int], ns: int, cidx: int) -> IRInst:
-    dst: int = -1
+    ins: IRInst = ir_inst_clone(src)
     if src.dst >= 0:
-        dst = vmap[src.dst]
-    a: str = inl_remap_vreg_text(src.args, vmap, nv, rsub)
+        ins.dst = vmap[src.dst]
+    mapped: list[int] = []
+    k: int = 0
+    while k < len(src.uses):
+        r: int = src.uses[k]
+        if r >= 0 and r < nv:
+            if rsub[r] >= 0:
+                r = rsub[r]
+            else:
+                r = vmap[r]
+        mapped.append(r)
+        k += 1
+    ins.uses = mapped
     if src.op == "load.slot" or src.op == "store.slot" or src.op == "slot.addr":
-        a = inl_remap_slot_text(a, ns, slot_map)
+        s0: int = src.operands.slot
+        if s0 < 0:
+            raise ValueError("opt_inline: bad slot operand: " + src.args)
+        if s0 < ns:
+            ins.operands.slot = slot_map[s0]
     if base >= 0 and (src.op == "jump" or src.op == "branch"):
-        a = inl_remap_bb_values(a, base)
-    ins: IRInst = inl_inst(src.op, dst, src.dash, a, src.typ, src.line)
-    # M4：C++ clone_into 的 debug_origin（嵌套内联保留最内层已有标记）。
+        if src.operands.target >= 0:
+            ins.operands.target = base + src.operands.target
+        if src.op == "branch" and src.operands.target2 >= 0:
+            ins.operands.target2 = base + src.operands.target2
     if src.origin < 0:
         ins.origin = cidx
     else:
         ins.origin = src.origin
+    ir_inst_rebuild(ins)
     return ins
 
 # 旧块（内联点之后搬走的块 / suffix）的块引用重编号：>= insert_at 的目标 += shift。
 def inl_remap_old_targets(ins: IRInst, insert_at: int, shift: int) -> None:
-    if ins.op == "jump" or ins.op == "branch":
-        out: str = ""
-        i: int = 0
-        a: str = ins.args
-        while i < len(a):
-            if a[i] == "b" and i + 1 < len(a) and a[i + 1] == "b":
-                j: int = ir_digits_end(a, i + 2)
-                if j == i + 2:
-                    raise ValueError("opt_inline: bad bb token: " + a)
-                t: int = int(a[i + 2:j])
-                if t >= insert_at:
-                    t += shift
-                out += "bb" + str(t)
-                i = j
-            else:
-                out += a[i]
-                i += 1
-        ir_inst_set(ins, ins.dst, ins.dash, ins.op, out)
+    if ins.op == "jump":
+        t: int = ins.operands.target
+        if t >= insert_at:
+            ir_set_jump(ins, t + shift)
+    elif ins.op == "branch":
+        first: int = ins.operands.target
+        second: int = ins.operands.target2
+        changed: bool = False
+        if first >= insert_at:
+            first += shift
+            changed = True
+        if second >= insert_at:
+            second += shift
+            changed = True
+        if changed:
+            ir_set_branch(ins, ins.uses[0], first, second)
 
 # call 类指令的实参 vreg 表（括号内），以及实参个数。
 def inl_call_args(ins: IRInst) -> list[int]:
-    a: str = ins.args
-    p: int = ir_find_char(a, "(", 0)
-    if p < 0:
-        return []
-    e: int = len(a)
-    while e > p + 1 and a[e - 1] != ")":
-        e -= 1
-    inner: str = a[p + 1:e - 1]
-    res: list[int] = []
-    toks: list[str] = ir_split_top_commas(inner)
-    k: int = 0
-    while k < len(toks):
-        res.append(inl_parse_vreg_tok(toks[k]))
-        k += 1
-    return res
+    if ins.op in ("call", "vcall", "vcall.static", "super.vcall"):
+        return ins.uses[1:]
+    return ins.uses[:]
 
 # call 指令的「被调值」vreg（`%f(args)` 的 %f；call.direct 没有）。
 def inl_call_value(ins: IRInst) -> int:
-    a: str = ins.args
-    if len(a) < 2 or a[0] != "%":
-        return -1
-    return inl_parse_vreg_tok(a[:ir_find_char(a, "(", 1)])
+    if ins.op == "call" and ins.uses:
+        return ins.uses[0]
+    return -1
 
 # 函数内当前文本 vreg 数（最大 vreg + 1；与 ir_func_vreg_count 同口径）。
 def inl_text_nv(f: IRFunc) -> int:
@@ -266,9 +175,9 @@ def inl_def_tables(f: IRFunc, nv: int) -> tuple[list[str], list[int], list[int]]
             if ins.dst >= 0 and ins.dst < nv:
                 def_op[ins.dst] = ins.op
                 if ins.op == "func.addr":
-                    def_imm[ins.dst] = ir_parse_int_text(ins.args[1:], "inline func.addr")
+                    def_imm[ins.dst] = ins.operands.function
                 elif ins.op == "load.global":
-                    def_idx[ins.dst] = ir_parse_int_text(ins.args[1:], "inline load.global")
+                    def_idx[ins.dst] = ins.operands.global_id
                 elif ins.op == "call.direct":
                     def_imm[ins.dst] = bce_direct_idx(ins)
             k += 1
@@ -297,10 +206,10 @@ def inl_collect_gfunc(work: InlineWork, m: IRModule) -> list[int]:
             while k < len(insts):
                 ins: IRInst = insts[k]
                 if ins.op == "store.global":
-                    g: int = inl_global_index(ins.args)
+                    g: int = ins.operands.global_id
                     if g >= 0 and g < ng:
                         count[g] += 1
-                        v: int = inl_store_value(ins.args)
+                        v: int = ins.uses[0] if ins.uses else -1
                         if v < 0 or v >= nv or def_op[v] != "func.addr" or def_imm[v] < 0:
                             ok[g] = 0
                         elif fidx[g] < 0:
@@ -325,26 +234,8 @@ def inl_zero_list2(n: int) -> list[int]:
         i += 1
     return res
 
-# "gN, %v" 的 global 下标 / 值 vreg。
-def inl_global_index(args: str) -> int:
-    a: str = args
-    c: int = ir_find_char(a, ",", 0)
-    if c >= 0:
-        a = a[:c]
-    a = ir_strip(a)
-    if len(a) < 2 or a[0] != "g":
-        return -1
-    return ir_parse_int_text(a[1:], "inline global index")
-
-def inl_store_value(args: str) -> int:
-    c: int = ir_find_char(args, ",", 0)
-    if c < 0:
-        return -1
-    return inl_parse_vreg_tok(args[c + 1:])
-
-# 能静态解析回自身的函数（C++ recursive_functions 逐条对应）：call.direct 边 +
-# func.addr / 静态函数值 global 的间接 call 边；对每个起点做一次 DFS 看能否回到自身。
-def inl_recursive(work: InlineWork, m: IRModule, gfunc: list[int]) -> list[int]:
+# 收集已解析调用边：直接调用 + 可静态解析的函数值间接调用。
+def inl_call_edges(work: InlineWork, m: IRModule, gfunc: list[int]) -> list[list[int]]:
     nf: int = len(m.funcs)
     edges: list[list[int]] = []
     i: int = 0
@@ -382,32 +273,7 @@ def inl_recursive(work: InlineWork, m: IRModule, gfunc: list[int]) -> list[int]:
                 k += 1
             bi += 1
         fi += 1
-    rec: list[int] = ir_zero_list(nf)
-    start: int = 0
-    while start < nf:
-        if rec[start] == 0:
-            seen: list[int] = ir_zero_list(nf)
-            stack: list[int] = []
-            k: int = 0
-            while k < len(edges[start]):
-                stack.append(edges[start][k])
-                k += 1
-            si: int = 0
-            while si < len(stack):
-                v: int = stack[si]
-                si += 1
-                if v == start:
-                    rec[start] = 1
-                    break
-                if seen[v] == 1:
-                    continue
-                seen[v] = 1
-                k = 0
-                while k < len(edges[v]):
-                    stack.append(edges[v][k])
-                    k += 1
-        start += 1
-    return rec
+    return edges
 
 # 每函数每槽的 owned/unknown 文本反推（头注释 §文本层口径 2）。
 # owned：存在 load.slot sN 且其 dst 被 rc_dec/rc_dec_unknown/rc_dec_exit 消费；unknown：槽静态类型为 unknown。
@@ -475,7 +341,7 @@ def inl_succs(f: IRFunc) -> list[list[int]]:
         else:
             last: IRInst = insts[len(insts) - 1]
             if last.op == "jump":
-                succ[b].append(ir_parse_bb(last.args))
+                succ[b].append(ir_inst_bb_targets(last)[0])
             elif last.op == "branch":
                 tg: list[int] = ir_inst_bb_targets(last)
                 succ[b].append(tg[0])
@@ -749,7 +615,7 @@ class InlCtx:
         self.zero = zero
         entry: list[IRInst] = []
         if zero >= 0:
-            entry.append(inl_inst("const.int", zero, 0, "0", "int", 0))
+            entry.append(ir_make("const.int", zero, "int", [], 0, 0))
         s = 0
         while s < self.ns:
             if self.subst[s] >= 0 or self.need_zero[s] == 0:
@@ -763,12 +629,12 @@ class InlCtx:
             if ow == 1 and (inl_ty_heap(sty) == 1 or unk_ty == 1):
                 old: int = work.nv[fi]
                 work.nv[fi] = old + 1
-                entry.append(inl_inst("load.slot", old, 0, "s" + str(dst_slot), sty, 0))
+                entry.append(ir_make("load.slot", old, sty, [], dst_slot, 0))
                 nm: str = "pa_rc_dec"
                 if uk == 1 or unk_ty == 1:
                     nm = "pa_rc_dec_unknown"
-                entry.append(inl_inst("call.rt", -1, 1, nm + "(%" + str(old) + ")", "", 0))
-            entry.append(inl_inst("store.slot", -1, 0, "s" + str(dst_slot) + ", %" + str(zero), "", 0))
+                entry.append(ir_void_runtime(nm, [old]))
+            entry.append(ir_make("store.slot", -1, "", [zero], dst_slot, 0))
             s += 1
         p = 0
         while p < len(callee.params):
@@ -787,22 +653,21 @@ class InlCtx:
             if ow == 1 and (inl_ty_heap(pty) == 1 or p_unk_ty == 1):
                 old = work.nv[fi]
                 work.nv[fi] = old + 1
-                entry.append(inl_inst("load.slot", old, 0, "s" + str(dst_slot), pty, 0))
+                entry.append(ir_make("load.slot", old, pty, [], dst_slot, 0))
                 nm = "pa_rc_dec"
                 if uk == 1 or p_unk_ty == 1:
                     nm = "pa_rc_dec_unknown"
-                entry.append(inl_inst("call.rt", -1, 1, nm + "(%" + str(old) + ")", "", 0))
-            ent: str = "s" + str(dst_slot) + ", %" + str(self.args[p])
-            entry.append(inl_inst("store.slot", -1, 0, ent, "", 0))
+                entry.append(ir_void_runtime(nm, [old]))
+            entry.append(ir_make("store.slot", -1, "", [self.args[p]], dst_slot, 0))
             p += 1
         self.entry_insts = entry
 
-# emit_return：C++ emit_return 的文本等价物。direct_ret：单返回且有 dst —— Mov/
-# ConstNone 直接落 call.dst，唯一使用且上一条纯指令 dst 相同则融合；多返回写 ret_slot。
-# void 调用：堆返回值需要 dec（C++ 的丢弃路径）。
+# emit_return：direct_ret 时单返回且有 dst，Mov/ConstNone 直接落 call.dst；
+# 唯一使用且上一条纯指令 dst 相同则融合；多返回写 ret_slot。
+# void 调用：堆返回值需要 dec。
 def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
     rv: int = -1
-    if src.args != "" and src.args != "none":
+    if len(src.uses) > 0:
         rr: int = src.uses[0]
         if rr >= 0 and rr < len(ctx.rsub) and ctx.rsub[rr] >= 0:
             rv = ctx.rsub[rr]
@@ -815,28 +680,26 @@ def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
             if u >= 0 and u < len(ctx.uses) and ctx.uses[u] == 1:
                 last: IRInst = out[len(out) - 1]
                 if last.dst == rv and last.typ == ctx.cty and ctx.cty != "":
-                    # C++ 用完整 inst_is_pure（含 index.get.unchecked/field.get/const.str）；
-                    # 窄 IR_PURE_OPS 会漏融合 -> 多一条 mov。复用 opt_fold 的 opt_inst_pure。
+                    # 纯指令判定复用 opt_fold.opt_inst_pure（含 index.get.unchecked/
+                    # field.get/const.str）；窄 IR_PURE_OPS 会漏融合 -> 多一条 mov。
                     if opt_inst_pure(last) == 1:
                         last.dst = ctx.dst
+                        ir_inst_rebuild(last)
                         fused = True
-                        ir_inst_refresh(last)
         if not fused:
             if rv < 0:
-                out.append(inl_inst("const.none", ctx.dst, 0, "", ctx.cty, 0))
+                out.append(ir_make("const.none", ctx.dst, ctx.cty, [], -1, 0))
             else:
-                out.append(inl_inst("mov", ctx.dst, 0, "%" + str(rv), ctx.cty, 0))
+                out.append(ir_make("mov", ctx.dst, ctx.cty, [rv], -1, 0))
     elif ctx.ret_slot >= 0:
         val: int = rv
         if val < 0:
             val = ctx.zero
-        st: str = "s" + str(ctx.ret_slot) + ", %" + str(val)
-        out.append(inl_inst("store.slot", -1, 0, st, "", 0))
+        out.append(ir_make("store.slot", -1, "", [val], ctx.ret_slot, 0))
     elif rv >= 0 and inl_ty_heap(ctx.cty) == 1:
-        dc: str = "pa_rc_dec(%" + str(rv) + ")"
-        out.append(inl_inst("call.rt", -1, 1, dc, "", 0))
+        out.append(ir_void_runtime("pa_rc_dec", [rv]))
 
-# release_inlined_slots_at_returns（C++ 同名函数逐条对应）：内联体带进调用方帧的 owned
+# Release owned heap slots at every return, before shutdown starts.
 # 堆槽在调用方**每个** Return 前补「按槽释放再清零」；插入点 = 尾部 shutdown 序列的
 # 第一个 VtShutdown/GcShutdown/RcShutdown 之前（不能插在 Return 前：shutdown 先清扫堆）。
 def inl_release_at_returns(work: InlineWork, f: IRFunc, fi: int, slots: list[int]) -> None:
@@ -860,16 +723,16 @@ def inl_release_at_returns(work: InlineWork, f: IRFunc, fi: int, slots: list[int
                 if owned == 1 and (inl_ty_heap(sty) == 1 or unk_ty == 1):
                     ld: int = work.nv[fi]
                     work.nv[fi] = ld + 1
-                    ins0: IRInst = inl_inst("load.slot", ld, 0, "s" + str(s), sty, 0)
+                    ins0: IRInst = ir_make("load.slot", ld, sty, [], s, 0)
                     extra.append(ins0)
                     nm: str = "pa_rc_dec"
                     if unk == 1 or unk_ty == 1:
                         nm = "pa_rc_dec_unknown"
-                    extra.append(inl_inst("call.rt", -1, 1, nm + "(%" + str(ld) + ")", "", 0))
+                    extra.append(ir_void_runtime(nm, [ld]))
                     z: int = work.nv[fi]
                     work.nv[fi] = z + 1
-                    extra.append(inl_inst("const.int", z, 0, "0", "int", 0))
-                    extra.append(inl_inst("store.slot", -1, 0, "s" + str(s) + ", %" + str(z), "", 0))
+                    extra.append(ir_make("const.int", z, "int", [], 0, 0))
+                    extra.append(ir_make("store.slot", -1, "", [z], s, 0))
             q += 1
         if not extra:
             bi += 1
@@ -988,7 +851,7 @@ def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IR
     while q < len(ctx.entry_insts):
         head.insts.append(ctx.entry_insts[q])
         q += 1
-    head.insts.append(inl_inst("jump", -1, 0, "bb" + str(ctx.clone_start), "", 0))
+    head.insts.append(ir_make("jump", -1, "", [], ctx.clone_start, 0))
     cb: int = 0
     while cb < nb:
         srcb: IRBlock = callee.blocks[cb]
@@ -998,7 +861,7 @@ def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IR
             src = srcb.insts[q]
             if src.op == "return":
                 inl_emit_return(ctx, db.insts, src)
-                db.insts.append(inl_inst("jump", -1, 0, "bb" + str(ctx.cont), "", 0))
+                db.insts.append(ir_make("jump", -1, "", [], ctx.cont, 0))
                 break
             if src.op == "load.slot" and src.dst >= 0 and ctx.rsub[src.dst] >= 0:
                 q += 1
@@ -1010,7 +873,7 @@ def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IR
         cb += 1
     contb: IRBlock = IRBlock(0, "inline.cont", [])
     if ctx.ret_slot >= 0:
-        contb.insts.append(inl_inst("load.slot", ctx.dst, 0, "s" + str(ctx.ret_slot), ctx.cty, 0))
+        contb.insts.append(ir_make("load.slot", ctx.dst, ctx.cty, [], ctx.ret_slot, 0))
     q = 0
     while q < len(suffix):
         inl_remap_old_targets(suffix[q], insert_at, shift)
@@ -1023,7 +886,7 @@ def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IR
         inl_remap_old_block(b, insert_at, shift)
         fresh.append(b)
         k += 1
-    f.blocks = fresh
+    ir_replace_blocks(f, fresh)
     inl_release_at_returns(work, f, fi, ctx.new_owned)
 
 # C++ fn.env_slot >= 0（闭包要 %r10 传环境）：closure_flag bit0；-1（未交接）按无 env 退回。
@@ -1062,9 +925,15 @@ def inl_rewrite_direct_calls(work: InlineWork, m: IRModule, fi: int, gfunc: list
                 if c >= 0 and c != work.entry and c < len(m.funcs):
                     callee: IRFunc = m.funcs[c]
                     if inl_call_abi_safe(callee, ins) and not inl_has_env(callee) and len(callee.params) == len(inl_call_args(ins)):
-                        p: int = ir_find_char(ins.args, "(", 1)
-                        newargs: str = "f" + str(c) + ins.args[p:]
-                        ir_inst_set(ins, ins.dst, ins.dash, "call.direct", newargs)
+                        new_uses: list[int] = []
+                        q2: int = 1
+                        while q2 < len(ins.uses):
+                            new_uses.append(ins.uses[q2])
+                            q2 += 1
+                        ins.op = "call.direct"
+                        ins.operands.function = c
+                        ins.uses = new_uses
+                        ir_inst_rebuild(ins)
                         changed += 1
             k += 1
         bi += 1
@@ -1134,9 +1003,7 @@ def inl_calls_in_function(work: InlineWork, m: IRModule, fi: int, gfunc: list[in
             break
     return any_
 
-# 模块级 pass 入口（ir_pass_pipeline 的 "inline" dispatch）：固定链 = inline#1 ->
-# rewrite_direct_calls -> inline#2（与 C++ 固定顺序一致；self_unroll 是独立 pass）。
-# 返回增量 [sites, rewrites, changed_funcs]。
+# Resolve function values before both sweeps; the second sweep uses the same slot map.
 def opt_pass_inline(m: IRModule) -> list[int]:
     # Physical call frames can be observable in a traceback.
     if m.observable_frames == 1:
@@ -1146,7 +1013,10 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     rew0: int = m.stats.inline[1]
     nf: int = len(m.funcs)
     gfunc: list[int] = inl_collect_gfunc(work, m) if work.entry >= 0 else inl_minus_list(len(m.globals))
-    rec: list[int] = inl_recursive(work, m, gfunc)
+    edges: list[list[int]] = inl_call_edges(work, m, gfunc)
+    manager: AnalysisManager = ir_analysis_manager(m)
+    graph: IRCallGraph = manager.resolved_calls(m, edges)
+    rec: list[int] = graph.recursive
     chg: list[int] = ir_zero_list(nf)
     # Rewrite indirect calls between the two inline sweeps. Both sweeps
     # must retain the same slot map and high-water marks.

@@ -139,33 +139,6 @@ def gen_ptr_store(st: EmitState, f: Func, ins: Inst) -> None:
     else:
         emit1(st, "movq", "%rcx, (%rax)")
 
-# ── B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
-# canonical splice 的 asm.py 裁尾）──────────────────────────────────────
-# stage0 ir/rtfn.def 的分组：i1/i2/none 走普通 ABI（GENERIC_RTS）。pa_queue_new 在
-# stage0 声明成 i1（IR 的第二实参 result_kind 按 gen_rt_args_n 截断丢弃）；f1 的
-# pa_timeout_new 与 i1f1 的 pa_asyncio_wait_for 走浮点编组，单独发射。
-GENERIC_RTS += [
-    "pa_asyncio_future_new", "pa_event_new", "pa_lock_new", "pa_sem_new",
-    "pa_taskgroup_new", "pa_asyncio_gather", "pa_asyncio_create_task",
-    "pa_asyncio_wait_fd", "pa_asyncio_task_done", "pa_asyncio_task_cancel",
-    "pa_asyncio_task_cancelled", "pa_future_done", "pa_future_cancel",
-    "pa_future_cancelled", "pa_queue_new",
-]
-# covasync3：asyncio 原语实例方法（Event/Lock/Semaphore/Queue）的 rt 入口
-# （stage0 ir/rtfn.def：i1/i2/none 全走普通 ABI；float 编组只用于 timeout 类）。
-GENERIC_RTS += [
-    "pa_event_set", "pa_event_is_set", "pa_event_wait",
-    "pa_lock_acquire", "pa_lock_release", "pa_lock_locked",
-    "pa_sem_acquire", "pa_sem_release", "pa_sem_locked",
-    "pa_queue_put", "pa_queue_get", "pa_queue_qsize", "pa_queue_empty",
-    "pa_queue_full", "pa_queue_join", "pa_queue_task_done",
-    "pa_queue_put_nowait", "pa_queue_get_nowait", "pa_gen_next", "pa_gen_send",
-    "pa_builtin_iter", "pa_next_default", "pa_check_seq_send", "pa_gen_close_value",
-    "pa_any_is_none", "pa_dyn_none", "pa_dyn_bool", "pa_dyn_is_bool",
-    "pa_dyn_from_optional", "pa_dyn_to_optional",
-    "pa_gen_throw", "pa_handler_rearm", "pa_handler_free", "pa_handler_suspend",
-]
-
 # ── T-COV async：resume 的 gen 帧分析（段尾挪入 asm.py 保持 asm_func <=1200 行）──
 def abel_gen_slots(f: Func) -> None:
     # resume：命名槽在堆帧里（%r15 基址），不参与命名槽提升；
@@ -189,13 +162,8 @@ def abel_gen_frame_reset(f: Func) -> None:
 
 
 def rt_use_count(ins: Inst) -> int:
-    # stage0 gen_rt_args_n 的截断口径：rtfn.def 声明实参数 < IR 实参数时取声明值。
-    n: int = len(ins.uses)
-    if ins.rt == "pa_re_subn_str" and n > 4:
-        n = 4
-    if ins.rt == "pa_queue_new" and n > 1:
-        n = 1
-    return n
+    runtime_check_call(ins.rt, len(ins.uses))
+    return len(ins.uses)
 
 def make_list_kind(f: Func, ins: Inst) -> int:
     # stage0 gen_make_list 的 MakeList.imm：IR dump 不打印，未定型 3（list[unknown]）
@@ -239,52 +207,9 @@ def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     return False
 
 def rt_raw_ret(rt: str) -> bool:
-    # cpp-final:src/backend/call_inst.cpp 的 raw_ret 集合：这些运行期入口**总是返回机器字**
-    # （%rax），哪怕静态类型是 float —— 它们把 double 的位模式塞进 int64 返回
-    # （多态返回值、按位取元素等）。float dst 时要先把位模式从 %rax 搬到
-    # %xmm0（movq 的 GPR->XMM 形式），再按浮点落位；不能读调用后的 %xmm0。
-    #   * DictKeyAt：dict 的 key 一律机器字，float key 的位模式也从 rax 取；
-    #   * dict 取值全家（DictGet/GetOr/GetOpt/Pop/PopLast）：运行时签名统一
-    #     int64_t，float 值按位模式原样从 rax 返回；
-    #   * JsonLoads/JsonOp：运行时统一返回 int64 位模式；
-    #   * DynAttrGetF：float 域 __getattr__ 入口把 double 位模式塞进 %rax。
-    if rt == "pa_dict_key_at":
-        return True
-    if rt in ("pa_dict_get", "pa_dict_get_or", "pa_dict_get_opt"):
-        return True
-    if rt in ("pa_dict_pop", "pa_dict_pop_last"):
-        return True
-    if rt in ("pa_json_loads", "pa_json_op"):
-        return True
-    return rt == "pa_dyn_attr_get_f"
+    # Polymorphic results carry floating point bits in a general register.
+    return runtime_entry(rt).protocol == "raw"
 
-# cov-eq：容器/字符串相等与 % 格式化的 rt 注册（GENERIC_RTS 在此追加，
-# 与 asm_emit.py 的常规注册同效；asm_emit.py 已达 1200 行硬限）。
-# cov-eq：集合/range 相等（pa_set_eq/pa_range_eq 都是 2 实参普通 ABI）与
-# Optional[str] 的 NULL 安全相等探针（pa_str_eq_unknown(obj, str)）。
-GENERIC_RTS.append("pa_set_eq")
-GENERIC_RTS += ["pa_range_eq", "pa_range_sum_i64", "pa_range_sum_f64", "pa_range_any", "pa_range_all"]
-GENERIC_RTS.append("pa_str_eq_unknown")
-# cov-eq：str/bytes 的 % 格式化（stage0 RtFn::StrPercentFormat，4 实参：
-# pat、实参 list/tuple、元素描述串、bytes 标志；返回新堆 str/bytes）。
-GENERIC_RTS.append("pa_percent_format")
-# B06：类对象值面 —— 类名/类 repr 的普通 ABI 直调（stage0 RtFn::
-# ClassNameAny / ClassRepr；%rdi 实参、%rax 返回 str*）。
-GENERIC_RTS.append("pa_class_name_any")
-GENERIC_RTS.append("pa_class_repr")
-# B13：itertools.chain.from_iterable 的运行期入口（stage0 RtFn::ChainFromIterable，
-# 普通 ABI：list* -> list*）。lower_itertools 早已发射该调用，asm 侧漏注册导致
-# canonical 前端 IR 通过、发射期 fail-closed（unsupported call.rt）。
-GENERIC_RTS.append("pa_iter_chain_from_iterable")
-# B17：元组 repr/str（stage0 RtFn::ReprTuple，普通 ABI：(list*, kind) -> str*）。
-GENERIC_RTS.append("pa_repr_tuple")
-# B17：complex 值面（stage0 RtFn::ComplexNew/ComplexStr；普通 ABI：
-# (f64, f64) -> complex* / (complex*) -> str*）。
-GENERIC_RTS += ["pa_complex_new", "pa_complex_str", "pa_complex_eq_unknown", "pa_complex_abs",
-                "pa_complex_add", "pa_complex_sub", "pa_complex_mul", "pa_complex_div",
-                "pa_complex_eq", "pa_complex_truth", "pa_range_repr"]
-GENERIC_RTS += ["pa_complex_real", "pa_complex_imag", "pa_complex_conj", "pa_buffer_len", "pa_buffer_new",
-                "pa_buffer_get_i64", "pa_buffer_get_f64", "pa_buffer_set_i64", "pa_buffer_set_f64"]
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +
@@ -392,7 +317,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             # cover2：动态调用元信息（stage0 lower.cpp 的 IRNamedMethod）：
             # bit0 有 float 形参；bit1 float 返回；bit5 形参超过 5 个（不可动态
             # 调用）。float 形参/返回需要 dyn 入口包装器（解盒/装箱）。
-            fl: int = 0
+            fl: int = is_static_m << 6  # bit 6: wrapper drops the receiver
             ai: int = 0 if is_static_m == 1 else 1
             while ai < len(f.params):
                 if is_fp_ty(f.params[ai].ty) == 1:
@@ -565,7 +490,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
                 emit(st, q(str(nmf)))
                 emit(st, q(str(m.ns_min[i][k])))
                 emit(st, q(str(m.ns_max[i][k])))
-                if (nmf & 3) != 0 and (nmf & 32) == 0:
+                if (nmf & 67) != 0 and (nmf & 32) == 0:
                     emit(st, q(".Ldynw" + str(i) + "_" + str(k)))
                 else:
                     emit(st, "\t.quad 0")
@@ -617,7 +542,7 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
         k: int = 0
         while k < len(m.ns_names[i]):
             fl: int = m.ns_flags[i][k]
-            if (fl & 3) != 0 and (fl & 32) == 0:
+            if (fl & 67) != 0 and (fl & 32) == 0:
                 if st.abi.win64 == 1:
                     abi_emit_dynw_win64(m, st, i, k, fl)
                     k += 1
@@ -635,7 +560,8 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                 slot2: int = m.ns_slots[i][k]
                 f2: Func = m.funcs[vt2[slot2]]
                 aks: list[int] = []
-                ai2: int = 1
+                first: int = 0 if (fl & 64) != 0 else 1
+                ai2: int = first
                 while ai2 < len(f2.params):
                     if is_fp_ty(f2.params[ai2].ty) == 1:
                         aks.append(1)
@@ -656,7 +582,7 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                         emit(st, "\tmovsd %xmm0, -" + str(56 + 8 * fi) + "(%rbp)")
                         fi += 1
                     j += 1
-                ii: int = 1
+                ii: int = first
                 j = 0
                 while j < len(aks) and j < 5:
                     if aks[j] != 1:
@@ -664,7 +590,8 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                              ARG_REGS[ii])
                         ii += 1
                     j += 1
-                emit(st, "\tmovq -8(%rbp), %rdi")
+                if first == 1:
+                    emit(st, "\tmovq -8(%rbp), %rdi")
                 fi = 0
                 j = 0
                 while j < len(aks) and j < 5:
@@ -673,7 +600,11 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                              str(fi))
                         fi += 1
                     j += 1
-                emit(st, "\tmovq (%rdi), %rax")
+                if first == 0:
+                    emit(st, "\tmovq -8(%rbp), %rax")
+                    emit(st, "\tmovq (%rax), %rax")
+                else:
+                    emit(st, "\tmovq (%rdi), %rax")
                 emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
                 if (fl & 2) != 0:
                     emit(st, "\tcall pa_any_from_f64")
@@ -800,8 +731,13 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         emit(st, "\tmovq %xmm0, %rax")
         emit(st, "\taddq $" + str(fast_pad) + ", %rsp")
         abi_cfi(st, "\t.cfi_def_cfa_offset 8")
-        emit(st, "\tret")
-        abi_func_end(st)
+        # The seed closes CFI before ret only on the fast canonical shim.
+        if not f.plan.policy.modern_frames and st.abi.gnu_cfi == 1:
+            abi_func_end(st)
+            emit(st, "\tret")
+        else:
+            emit(st, "\tret")
+            abi_func_end(st)
         return
     n: int = len(f.params)
     ptypes: list[str] = []

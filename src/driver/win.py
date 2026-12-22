@@ -139,7 +139,7 @@ def cli_target_assemble(spec: TargetSpec, sp: str, op: str) -> int:
 
 def cli_assemble_for(sp: str, op: str, build: BuildContext) -> int:
     spec: TargetSpec = target_spec(build.target)
-    if spec.object_format == "elf":
+    if spec.name == TARGET_SYSV.name:
         return cli_assemble(sp, op)
     return cli_target_assemble(spec, sp, op)
 
@@ -153,12 +153,13 @@ def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
         i += 1
     for item in build.links:
         if item in CABI_GLUE:
-            ob += " " + cli_shq(PY_CLI_STDLIB[0] + "/" + item)
+            ob += " " + cli_shq(build.lower.stdlib + "/" + item)
         elif not item.startswith("-l"):
             ob += " " + cli_shq(item)
     libs: str = ""
     for lib in build.links:
-        if lib[0:2] == "-l":
+        # MinGW links its CRT implicitly and has no separate libc import library.
+        if lib[0:2] == "-l" and (lib != "-lc" or spec.abi.win64 == 0):
             libs += " " + cli_shq(lib)
     rt_flag: str = " "
     if spec.link_init_symbol != "" and len(rt) > 2 and rt[len(rt) - 2:len(rt)] == ".a":
@@ -179,15 +180,15 @@ def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
 
 def cli_link_for(objs: list[str], out: str, rt: str, asan: bool, td: str, build: BuildContext) -> int:
     spec: TargetSpec = target_spec(build.target)
-    if spec.object_format == "elf":
+    if spec.name == TARGET_SYSV.name:
         return cli_link(objs, out, rt, asan, td, build)
     return cli_target_link(spec, objs, out, rt, td, build)
 
 
 def cli_run_target(binpath: str, pargs: list[str], target: str) -> int:
     spec: TargetSpec = target_spec(target)
-    if spec.runner == "wine" and os.name != "nt":
-        cmd: str = "wine " + cli_shq(binpath)
+    if spec.runner != "" and (spec.runner != "wine" or os.name != "nt"):
+        cmd: str = spec.runner + " " + cli_shq(binpath)
         i: int = 0
         while i < len(pargs):
             cmd = cmd + " " + cli_shq(pargs[i])

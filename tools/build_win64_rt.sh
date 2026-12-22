@@ -13,7 +13,13 @@ if [ -n "$LAUNCHER" ] && [ ! -x "$LAUNCHER" ]; then
     exit 2
 fi
 run_cc() {
-    if [ -n "$LAUNCHER" ]; then "$LAUNCHER" "$CC" "$@"; else "$CC" "$@"; fi
+    local opts=(-mstackrealign)
+    if [[ ${WIN64_SEED_RT:-0} == 1 ]]; then
+        opts+=(-DPA_MT_TLS=)
+    elif [[ ${WIN64_NATIVE_CLANG:-0} == 1 ]]; then
+        opts+=(--target=x86_64-w64-windows-gnu -fno-emulated-tls -Wno-ignored-attributes -Wno-unknown-attributes)
+    fi
+    if [ -n "$LAUNCHER" ]; then "$LAUNCHER" "$CC" "${opts[@]}" "$@"; else "$CC" "${opts[@]}" "$@"; fi
 }
 SRC_DIR=${SRC_DIR:-$ROOT/runtime}
 OBJ_DIR=${OBJ_DIR:-$ROOT/build/lead/win64_rt}
@@ -22,6 +28,20 @@ AR=${AR:-x86_64-w64-mingw32-ar}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 8)}
 if [ "$JOBS" -gt 16 ]; then JOBS=16; fi
 mkdir -p "$OBJ_DIR"
+# Older MinGW GCC emits __emutls_v.* instead of the PE TLS symbols used by Win64 codegen.
+if [[ ${WIN64_SEED_RT:-0} != 1 ]]; then
+    probe=$(printf "__thread int pa_probe; int get(void) {return pa_probe;}\n" | "$CC" -S -x c -o - -)
+    if [[ $probe == *emutls* ]]; then
+        CC=$(command -v clang) || { echo "Win64 requires native PE TLS: install clang or a native TLS MinGW compiler" >&2; exit 1; }
+        WIN64_NATIVE_CLANG=1
+    fi
+fi
+export WIN64_SEED_RT WIN64_NATIVE_CLANG
+key="$CC:$($CC -dumpversion):${WIN64_SEED_RT:-0}:${WIN64_NATIVE_CLANG:-0}"
+if [[ ! -f $OBJ_DIR/compiler.key || $(<"$OBJ_DIR/compiler.key") != "$key" ]]; then
+    printf "%s\n" "$key" > "$OBJ_DIR/compiler.key"
+fi
+export BUILD_SCRIPT="$ROOT/tools/build_win64_rt.sh"
 # 头文件时间戳：任何 runtime/*.h 比对象新都要重编（0.852：只比 .c 会让陈旧对象带上旧声明，
 # 例如 __thread 与普通全局混用 → mingw 链接 undefined reference）。
 NEWEST_H=""
@@ -36,7 +56,8 @@ compile_one() {
     local name obj
     name=$(basename "$src" .c)
     obj="$OBJ_DIR/$name.o"
-    if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && { [ -z "$NEWEST_H" ] || [ "$obj" -nt "$NEWEST_H" ]; }; then return 0; fi
+    if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && [ "$obj" -nt "$OBJ_DIR/compiler.key" ] &&
+       [ "$obj" -nt "$BUILD_SCRIPT" ] && { [ -z "$NEWEST_H" ] || [ "$obj" -nt "$NEWEST_H" ]; }; then return 0; fi
     local line prefix=()
     while IFS= read -r line; do
         if [[ $line == *'#'* ]]; then

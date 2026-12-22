@@ -769,7 +769,10 @@ void await_from_coro(void* c, void* w) {
         pa_rc_inc(c);
         p[1] = 4;
         ((int64_t*)c)[9] = (int64_t)w;
-        ready_push(w);  // 接管 c->out 的引用
+        /* A direct await continues the same task until a real suspension.
+           Reuse the popped queue cell, without recursing on the C stack. */
+        if (ready_head > 0) loop_ready->data[--ready_head] = (int64_t)w;
+        else ready_push(w);
         return;
     }
     if (is_await_obj(w)) {
@@ -1052,9 +1055,21 @@ void detach_cur(void* c) {
     // gather/task/task-driver：让它继续跑，完成时 waiter 已经是 0
 }
 
-/* 取消一个正在挂起的协程：先沿 await 链向下传播，再向自己注入异常。 */
+/* Keep direct await links intact: inject once at the leaf. Its eventual
+   result (including a suppressed cancellation) resumes each parent. */
 void cancel_suspended(void* c, PyAdamasException* e) {
     int64_t* p = (int64_t*)c;
+    while (p[1] == 3 && frame_is_coro((void*)p[9])) {
+        int64_t* child = (int64_t*)p[9];
+        if (child[7] != (int64_t)c) break;
+        c = child;
+        p = child;
+    }
+    if (p[1] == 4) {
+        if (p[8]) exc_free(e);
+        else p[8] = (int64_t)e;
+        return;
+    }
     if (p[1] == 1 || p[1] == 2) {
         exc_free(e);
         return;
@@ -1069,12 +1084,15 @@ void cancel_suspended(void* c, PyAdamasException* e) {
             detach_owns = (kind == 1 || kind == 6);  // detach_cur 会摘掉并释放它
         }
     }
+    /* The timer/future may own the last reference to a delegated frame. */
+    pa_gc_pin(c);
     detach_cur(c);
     if (heap) {
         if (!detach_owns) cancel_chain(w);
         pa_rc_dec(w);
     }
     coro_inject(c, e);
+    pa_gc_unpin(c);
 }
 
 int64_t pa_asyncio_run(void* coro) {

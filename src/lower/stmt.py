@@ -56,12 +56,12 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         # B04：函数体内原生 import 绑定在推断期可见；纯 Python
         # 模块类（from decimal import Decimal）也要在推断期绑定（注解解析
         # 要按类名查模块类表），故传当前模块源路径。
-        inf_coll_bind(env, st, m.srcpath)
+        inf_coll_bind(m.imports, env, st, m.srcpath)
         return
     if k == "LABELED":
         h: str = st.head
         if h == "AnnAssign":
-            ty: str = ann_ty(grp(st, "annotation:")[0])
+            ty: str = ann_ty(m.imports, grp(st, "annotation:")[0])
             tg: Node = grp(st, "target:")[0]
             # G21：self.x：T = v —— stage0 把它当字段标注（add_implicit_field
             # want=ann）。目标不绑定局部名，降级走 gen_assign_to 的属性路径。
@@ -70,7 +70,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             if not is_name_expr(tg):
                 unsup("non-name annotated target")
             # B01：裸容器注解洞的局部回填（使用点证据，见 lower_infer2.py）。
-            lhv: str = lh_get(st.line, head_args(tg.head))
+            lhv: str = m.semantic.lookup_fill(st.line, head_args(tg.head))
             if lhv != "" and lh_shell_ok(ty, lhv):
                 ty = lhv
             env.set(head_args(tg.head), ty)
@@ -89,7 +89,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             if is_name_expr(tgx) and lh_lit_kind(vals[0]) != "":
                 nmx: str = head_args(tgx.head)
                 if env.find(nmx) < 0:
-                    lhv2: str = lh_get(st.line, nmx)
+                    lhv2: str = m.semantic.lookup_fill(st.line, nmx)
                     if lhv2 != "" and lh_lit_ok(lh_lit_kind(vals[0]), ty2, lhv2):
                         ty2 = lhv2
             infer_targets(m, env, st, ty2)
@@ -143,7 +143,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             unsup("non-name for target")
         it2: Node = grp(st, "iter:")[0]
         if st.head == "For async":
-            aet: str = aiter_info(expr_type(m, env, it2))[1]
+            aet: str = aiter_info(m.imports, expr_type(m, env, it2))[1]
             for_target_infer(m, env, tg2, aet)
             infer_stmts(m, env, grp(st, "body:"))
             infer_stmts(m, env, maybe_grp(st, "orelse:"))
@@ -156,20 +156,20 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 is_rng2 = True
         if not is_rng2:
             ity2: str = expr_type(m, env, it2)
-            if ty_is_cls(ity2) or pymodcls_is_ty(ity2):
+            if ty_is_cls(m.imports, ity2) or pymodcls_is_ty(m.imports, ity2):
                 # 类实例迭代循环变量类型（infer_module_globals 同口径：__iter__
                 # 原始注解 list[T] 时元素 T，其余 unknown）；局部走流敏感窄化。
                 fty2 = "unknown"
-                if iter_m_total(ity2, "__iter__", 0):
-                    rit2: str = iter_m_ret(ity2, "__iter__")
+                if iter_m_total(m.imports, ity2, "__iter__", 0):
+                    rit2: str = iter_m_ret(m.imports, ity2, "__iter__")
                     if ty_is_list_ty(rit2) == 1:
-                        eit2: str = container_elem_ty(rit2)
+                        eit2: str = container_elem_ty(m.imports, rit2)
                         if eit2 != "":
                             fty2 = eit2
                     elif generator_elem_ty(rit2) != "":
                         fty2 = generator_elem_ty(rit2)
-                    elif (ty_is_cls(rit2) or pymodcls_is_ty(rit2)) and iter_m_total(rit2, "__next__", 0):
-                        fty2 = iter_m_ret(rit2, "__next__")
+                    elif (ty_is_cls(m.imports, rit2) or pymodcls_is_ty(m.imports, rit2)) and iter_m_total(m.imports, rit2, "__next__", 0):
+                        fty2 = iter_m_ret(m.imports, rit2, "__next__")
                 for_target_infer(m, env, tg2, fty2)
                 infer_stmts(m, env, grp(st, "body:"))
                 og2b: list[Node] = maybe_grp(st, "orelse:")
@@ -177,7 +177,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     infer_stmts(m, env, og2b)
                 return
             # heapval：循环变量类型 = 容器元素类型（list[类]/list[list]/…）；str 产单码点 str。
-            ety2: str = container_elem_ty2(ity2)
+            ety2: str = container_elem_ty2(m.imports, ity2)
             if ety2 != "":
                 fty2 = ety2
             elif ity2 == IR_STR:
@@ -188,7 +188,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 # 文件对象迭代行值 str（stage0 lower_for_file 口径）。
                 fty2 = IR_STR
             elif ty_is_tuple_ty(ity2) == 1:
-                ets2: list[str] = tuple_elem_tys(ity2)
+                ets2: list[str] = m.semantic.types.tuple_elements(ity2)
                 if not ets2:
                     unsup("for iterable type " + ity2)
                 fty2 = ets2[0]
@@ -198,8 +198,8 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                         unsup("for iterable type " + ity2)
                     ei2 += 1
             elif ty_is_dict_ty(ity2) or ty_is_set_ty(ity2):
-                fty2 = keyed_elem_ty(ity2)
-            elif ty_is_list_ty(ity2) == 1 and list_inner_ty(ity2) == "unknown":
+                fty2 = keyed_elem_ty(m.imports, ity2)
+            elif ty_is_list_ty(ity2) == 1 and m.semantic.types.list_element(ity2) == "unknown":
                 # covunk：list[unknown] 迭代 → 循环变量 unknown。
                 fty2 = "unknown"
             elif generator_elem_ty(ity2) != "":
@@ -215,13 +215,13 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             elif ity2 == "collections.deque":
                 fty2 = IR_INT  # B04：deque 物化 list[int] 后迭代
             else:
-                eci3: int = enum_cls_of_ty(ity2)
+                eci3: int = enum_cls_of_ty(m.imports, ity2)
                 if eci3 >= 0:
-                    fty2 = CLASSES[eci3].name
+                    fty2 = m.imports.registry.items[eci3].name
                 else:
-                    eci3m: int = pymodcls_enum_of_class_ty(ity2)
+                    eci3m: int = pymodcls_enum_of_class_ty(m.imports, ity2)
                     if eci3m >= 0:
-                        fty2 = PM_C_NAME[eci3m]
+                        fty2 = m.imports.layouts[eci3m].ty
                     else:
                         unsup("for iterable type " + ity2)
         for_target_infer(m, env, tg2, fty2)
@@ -248,7 +248,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     hty = st.exc_types[ec]
                 ec += 1
                 if hn != "":
-                    bty: str = exc_handler_bind_ty(hty)
+                    bty: str = exc_handler_bind_ty(m.imports, hty)
                     vi_h: int = env.find(hn)
                     if vi_h >= 0:
                         saved_h: str = env.tys[vi_h]
@@ -311,51 +311,51 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
         return ""
     if is_attribute_expr(tg):
         attr: str = tg.head[11:len(tg.head) - 1]
-        mod_t: str = pymod_node_module(tg.kids[0])
+        mod_t: str = pymod_node_module(m.imports, tg.kids[0])
         if mod_t != "":
-            ci_t: int = pymod_const_idx(mod_t, attr)
+            ci_t: int = pymod_const_idx(m.imports, mod_t, attr)
             if ci_t >= 0:
-                return PY_CNST_TY[ci_t]
+                return m.imports.constants[ci_t].ty
             return ""
         # cov-class：类名接收者的类属性写（`C.x = v`；类名不是可求值的值）。
         rcn: Node = tg.kids[0]
         if is_name_expr(rcn):
             ccn: str = head_args(rcn.head)
-            ccin: int = cls_find(ccn)
+            ccin: int = cls_find(m.imports, ccn)
             if ccin >= 0:
-                if cls_cattr_owner(CLASSES[ccin], attr) >= 0:
-                    return cls_cattr_ty(CLASSES[ccin], attr)
+                if cls_cattr_owner(m.imports, m.imports.registry.items[ccin], attr) >= 0:
+                    return cls_cattr_ty(m.imports, m.imports.registry.items[ccin], attr)
                 return ""
         bty: str = expr_type(m, env, tg.kids[0])
         # 类对象值接收者（@classmethod 的 cls.attr 写）的类型 = 类属性类型。
         if bty.startswith("type["):
-            cct: int = cls_find(bty[5:len(bty) - 1])
-            if cct >= 0 and cls_cattr_owner(CLASSES[cct], attr) >= 0:
-                return cls_cattr_ty(CLASSES[cct], attr)
+            cct: int = cls_find(m.imports, bty[5:len(bty) - 1])
+            if cct >= 0 and cls_cattr_owner(m.imports, m.imports.registry.items[cct], attr) >= 0:
+                return cls_cattr_ty(m.imports, m.imports.registry.items[cct], attr)
             return ""
-        ci: int = cls_find(bty)
+        ci: int = cls_find(m.imports, bty)
         if ci < 0:
             return ""
-        fi: int = cls_field_find(CLASSES[ci], attr)
+        fi: int = cls_field_find(m.imports.registry.items[ci], attr)
         if fi < 0:
             return ""
-        return CLASSES[ci].field_tys[fi]
+        return m.imports.registry.items[ci].field_tys[fi]
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt: str = expr_type(m, env, tg.kids[0])
-        if dict_key_ty(bt) != "":
-            return dict_val_ty(bt)
-        return container_elem_ty(bt)
+        if m.semantic.types.dict_key(bt) != "":
+            return m.semantic.types.dict_value(bt)
+        return container_elem_ty(m.imports, bt)
     return ""
 
 # ── 语句降级 ────────────────────────────────────────────────────────
 # ──类实例下标写（__setitem__ vcall）的公共发射 ──────────────────
 def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
                     bt: str, lk: int) -> None:
-    # 求值序（stage0 expr_assign_target.cpp）：值（调用方已算）→ 基址 → 键；
+    # 求值次序为右值（调用方已求值）、基址、键。
     # 实参按形参类型 coerce。lk=0 用自有方法表，lk=1 用继承展开表（lk_*）。
     ci: Cls = Cls(-1, "")
     if lk == 1:
-        ci = CLASSES[cls_find(bt)]
+        ci = m.imports.registry.items[cls_find(m.imports, bt)]
     basec: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
     ktc: str = expr_type(m, env, tg.kids[1])
     idxc: int = gen_expr(m, f, env, tg.kids[1])
@@ -371,14 +371,14 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
                           [basec, idxc, v])
         push_call_ret(m, f, rvc, rtc)
         return
-    kpc = iter_m_param_ty(bt, "__setitem__", 0)
+    kpc = iter_m_param_ty(m.imports, bt, "__setitem__", 0)
     if kpc != "":
         idxc = coerce(m, f, idxc, ktc, kpc)
-    vpc = iter_m_param_ty(bt, "__setitem__", 1)
+    vpc = iter_m_param_ty(m.imports, bt, "__setitem__", 1)
     if vpc != "":
         v = coerce(m, f, v, vty, vpc)
-    rtc = iter_m_ret(bt, "__setitem__")
-    rvc = e_vcall(m, f, iter_m_slot(bt, "__setitem__"), rtc, [basec, idxc, v])
+    rtc = iter_m_ret(m.imports, bt, "__setitem__")
+    rvc = e_vcall(m, f, iter_m_slot(m.imports, bt, "__setitem__"), rtc, [basec, idxc, v])
     push_call_ret(m, f, rvc, rtc)
 
 def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
@@ -390,7 +390,7 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
     if ptr_elem_ty != "":
         # C 指针下标写 p[i] = v（stage0 PtrStore：先判空、再 *(p+i)）。
         # 值已在调用方求值（stage0 同序），这里只补基址/下标。
-        if struct_find(ptr_elem_ty) >= 0:
+        if struct_find(m.semantic.c_imports, ptr_elem_ty) >= 0:
             unsup("ptr[struct] scalar store " + ptr_elem_ty)
         base_p: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         base_p = ptr_none_guard(m, f, base_p)
@@ -401,7 +401,7 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         ptr_elem_store(m, f, base_p, idx_p, v, ptr_elem_ty)
         return
     if len(tg.kids) == 2 and is_slice_node(tg.kids[1]):
-        # stage0 expr_assign_target.cpp 的切片赋值：目标 list/tuple/unknown；
+        # 切片赋值允许 list、tuple 和 unknown 目标。
         # RHS list/tuple/str/unknown（str 先 pa_str_to_list 转 list[str]）。
         if (ty_is_list_ty(base_ty) == 0 and ty_is_tuple_ty(base_ty) == 0 and
                 base_ty != "unknown"):
@@ -421,25 +421,22 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         e_call_rt_void(m, f, "pa_list_slice_assign",
                        [obj0, st1, en1, sp1, src0])
         return
-    if ty_is_cls(base_ty) or pymodcls_is_ty(base_ty):
-        # cover1：类实例下标写 → __setitem__ vcall（stage0
-        # expr_assign_target.cpp 的 TyKind::Class 分支）。求值序：值（调用方
-        # 已算）→ 基址 → 键；实参按形参类型 coerce。
+    if ty_is_cls(m.imports, base_ty) or pymodcls_is_ty(m.imports, base_ty):
+        # 实例下标写入调用 __setitem__。先求值右值，再求基址和键，并转换实参。
         # 自有方法优先；继承来的 __setitem__ 走 lk_* 展开表（子类
         # 实例的 vtable 槽指向基类实现，按声明类形参类型 coerce）。
-        if iter_m_total(base_ty, "__setitem__", 2):
+        if iter_m_total(m.imports, base_ty, "__setitem__", 2):
             gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 0)
             return
-        lci: int = cls_find(base_ty)
-        if lci >= 0 and lk_dunder_total(CLASSES[lci], "__setitem__", 2):
+        lci: int = cls_find(m.imports, base_ty)
+        if lci >= 0 and lk_dunder_total(m.imports.registry.items[lci], "__setitem__", 2):
             gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 1)
             return
         unsup("subscript base type (assignment) " + base_ty)
-    if dict_key_ty(base_ty) != "":
-        # G11：dict 下标写 → 先求基址、再求键；堆键/堆值 retain 后
-        # pa_dict_set（stage0 expr_assign_target.cpp 同序）。
-        key_ty: str = dict_key_ty(base_ty)
-        value_ty: str = dict_val_ty(base_ty)
+    if m.semantic.types.dict_key(base_ty) != "":
+        # 先求基址，再求键；调用 pa_dict_set 前保留堆键和堆值。
+        key_ty: str = m.semantic.types.dict_key(base_ty)
+        value_ty: str = m.semantic.types.dict_value(base_ty)
         dict_base: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         kt0: str = expr_type(m, env, tg.kids[1])
         key: int = gen_expr(m, f, env, tg.kids[1])
@@ -469,17 +466,17 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         if take_owned_fresh(m, f, v, "unknown", vty) == 0:
             if vty == "unknown":
                 rc_inc_unknown(m, f, v)
-            elif is_heap(vty) == 1:
+            elif is_heap(m.imports, vty) == 1:
                 rc_inc(m, f, v)
         e_call_rt_void(m, f, "pa_any_setindex", [base_u, idx_u, v])
         return
     gen_assign_sequence(m, f, env, tg, v, vty, base_ty)
 
 def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str, base_ty: str) -> None:
-    elem_ty: str = container_elem_ty_unk(base_ty)
+    elem_ty: str = container_elem_ty_unk(m.imports, base_ty)
     if elem_ty == "":
         unsup("subscript base type (assignment) " + base_ty)
-    lk0: int = seq_list_kind(base_ty)
+    lk0: int = seq_list_kind(m.imports, base_ty)
     if lk0 < 0:
         unsup("subscript base type (assignment) " + base_ty)
     # stage0 的下标写入求值序：值（调用方已算）→ 基址 → 下标。
@@ -496,7 +493,7 @@ def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
         stored_ty = "unknown"
     else:
         v = coerce_receiver(m, f, v, vty, elem_ty)
-        if m.legacy_canonical == 0 and vty == "unknown" and (elem_ty == IR_INT or elem_ty == IR_BOOL):
+        if m.policy.dynamic_values and vty == "unknown" and (elem_ty == IR_INT or elem_ty == IR_BOOL):
             stored_ty = elem_ty
         if vty == IR_INT and elem_ty == IR_FLOAT:
             stored_ty = IR_FLOAT
@@ -508,56 +505,52 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
     attr: str = tg.head[11:len(tg.head) - 1]
     # 纯 Python 模块全局写回（util.base = 20 / lib.value = "new"）：
     # extern 全局 store，所有权口径与模块全局写入一致。
-    mod_w: str = pymod_node_module(tg.kids[0])
+    mod_w: str = pymod_node_module(m.imports, tg.kids[0])
     if mod_w != "":
-        ci_w: int = pymod_const_idx(mod_w, attr)
+        ci_w: int = pymod_const_idx(m.imports, mod_w, attr)
         if ci_w < 0:
             unsup("import " + mod_w + " member " + attr + " assignment (模块成员表未建模)")
-        ty_w: str = PY_CNST_TY[ci_w]
+        ty_w: str = m.imports.constants[ci_w].ty
         v = coerce(m, f, v, vty, ty_w)
-        gi_w: int = pymod_extern_global(m, mod_w, attr, ty_w)
-        store_global_known(m, f, gi_w, v)
+        pymod_access(m, f, tg.kids[0], mod_w, attr, ty_w, v)
         return
     # cov-class：类名接收者的类属性写（stage0 class_attr_store 口径）。
     receiver: Node = tg.kids[0]
     if receiver.kind == "LEAF" and receiver.head.startswith("Name("):
         class_name: str = head_args(receiver.head)
-        class_idx: int = cls_find(class_name)
+        class_idx: int = cls_find(m.imports, class_name)
         if class_idx >= 0:
-            cls_cattr_store(m, f, CLASSES[class_idx], attr, v, vty)
+            cls_cattr_store(m, f, m.imports.registry.items[class_idx], attr, v, vty)
             return
     # C 全局变量写回（.cpya 的 extern var）：c.optind = 7。
-    if len(CABI_ALIASES) > 0 and receiver.kind == "LEAF" and receiver.head.startswith("Name("):
-        cvi: int = cabi_member(tg, env, 0)
-        if cvi >= 0 and CABI_SIGS[cvi] == "#V":
-            cabi_store_extern(m, f, CABI_VALUES[cvi], v)
+    if m.semantic.c_imports.aliases and receiver.kind == "LEAF" and receiver.head.startswith("Name("):
+        cvi: int = cabi_member(m, tg, env, 0)
+        if cvi >= 0 and m.semantic.c_imports.rows[cvi].signature == "#V":
+            cabi_store_extern(m, f, m.semantic.c_imports.rows[cvi].value, v)
             return
     bt: str = expr_type(m, env, tg.kids[0])
     # 类对象值接收者的类属性写（@classmethod 的 cls.attr = v）：
     # 按运行期类对象同一性派发（无派生覆盖时退化为静态 COW 存储）。
     if bt.startswith("type["):
-        type_idx: int = cls_find(bt[5:len(bt) - 1])
-        if type_idx >= 0 and cls_cattr_owner(CLASSES[type_idx], attr) >= 0:
+        type_idx: int = cls_find(m.imports, bt[5:len(bt) - 1])
+        if type_idx >= 0 and cls_cattr_owner(m.imports, m.imports.registry.items[type_idx], attr) >= 0:
             class_value: int = gen_expr(m, f, env, tg.kids[0])
-            cls_cattr_store_dyn_cls(m, f, CLASSES[type_idx], attr, v, vty, class_value)
+            cls_cattr_store_dyn_cls(m, f, m.imports.registry.items[type_idx], attr, v, vty, class_value)
             return
     # struct/ptr[struct] 字段写（值已算；基址随后求值）。
-    sbw: str = struct_base_ty(bt)
+    sbw: str = struct_base_ty(m.semantic.c_imports, bt)
     if sbw != "":
-        fgw: int = struct_field_idx(sbw, attr)
-        if fgw < 0:
-            unsup("struct '" + sbw + "' has no field '" + attr + "'")
+        write_field: CField = struct_field(m.semantic.c_imports, sbw, attr)
         base_w: int = gen_expr(m, f, env, tg.kids[0])
-        v = coerce(m, f, v, vty, ST_F_TYS[fgw])
-        e_struct_field_set(m, f, base_w, ST_F_OFFS[fgw], ST_F_SIZES[fgw], v,
-                           ST_F_KINDS[fgw])
+        v = coerce(m, f, v, vty, write_field.ty)
+        e_struct_field_set(m, f, base_w, write_field.offset, write_field.size, v, write_field.kind)
         return
-    ci: int = cls_find(ty_opt_strip(bt))
+    ci: int = cls_find(m.imports, ty_opt_strip(bt))
     if ci < 0:
         # 模块类实例的注解字段写入（field.set + retain/dec 口径）。
-        pci: int = pymodcls_by_ty(ty_opt_strip(bt))
+        pci: int = pymodcls_by_ty(m.imports, ty_opt_strip(bt))
         if pci >= 0:
-            if pymodcls_field_ty(pci, attr) == "" and PM_C_DYN[pci] == 1:
+            if pymodcls_field_ty(m.imports, pci, attr) == "" and m.imports.layouts[pci].dynamic == 1:
                 # 动态属性类：静态字段缺失 → 运行期 dict 写（AttrSet）。
                 pymodcls_dyn_set(m, f, env, tg, v, vty, attr)
                 return
@@ -567,18 +560,18 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
             gen_dynattr_unknown_store(m, f, env, tg, v, vty, attr)
             return
         unsup("attribute assignment base " + bt)
-    field_idx: int = cls_field_find(CLASSES[ci], attr)
+    field_idx: int = cls_field_find(m.imports.registry.items[ci], attr)
     if field_idx < 0:
         # property setter —— 写属性走 setter 槽（vcall）。
-        if prop_setter_idx(CLASSES[ci], attr) >= 0:
-            call_prop_setter(m, f, env, tg.kids[0], v, vty, CLASSES[ci], attr)
+        if prop_setter_idx(m.imports.registry.items[ci], attr) >= 0:
+            call_prop_setter(m, f, env, tg.kids[0], v, vty, m.imports.registry.items[ci], attr)
             return
         gen_attr_dyn_store(m, f, env, tg, v, vty, ci, attr)
         return
     # stage0 的字段写入求值序：值（调用方已算）→ 基址。
-    fty: str = CLASSES[ci].field_tys[field_idx]
+    fty: str = m.imports.registry.items[ci].field_tys[field_idx]
     base: int = gen_expr(m, f, env, tg.kids[0])
-    v = coerce_declared(m, f, v, vty, fty, cls_field_annotated(ci, attr))
+    v = coerce_declared(m, f, v, vty, fty, cls_field_annotated(m.imports, ci, attr))
     store_field(m, f, fty, base, 8 * (1 + field_idx), v, vty)
 
 def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: str) -> None:
@@ -586,29 +579,29 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
     dyn_assign_check(m, f, v, vty, slot_ty)
     # cov：容器元素跨数值域（list[int] -> list[big] 等）逐元素重建
     # （stage0 expr_assign_target 的 bad_elem + promote_container）。
-    if bad_elem_ty(vty, slot_ty) == 1:
+    if bad_elem_ty(m.imports, vty, slot_ty) == 1:
         promoted: int = promote_container_pa(m, f, v, vty, slot_ty)
         if promoted >= 0:
             v = promoted
     v = coerce_declared(m, f, v, vty, slot_ty, 1 if env_ann_has(env, nm) else 0)
     if slot_ty == "unknown" and vty == IR_FLOAT:
         vty = fn_vty(f, v)  # 装箱后是 unknown：按盒子的类型 retain / 释放。
-    # stage0 impl_slots.cpp P3-1b：unknown/堆值流入「已升级的非堆槽」→
+    # 已特化的非堆槽接收到 unknown 或堆值时，
     # 特化失效回退 unknown（槽声明类型随之改动，记 slot_unknown）。之后
     # 本条 store 与所有后续写点都按 unknown 槽口径记账（retain/旧值释放/
     # 出口释放全走注册表 dec）。
-    if slot_ty != "unknown" and is_heap(slot_ty) == 0 and \
-            (vty == "unknown" or vty == "" or is_heap(vty) == 1):
+    if slot_ty != "unknown" and is_heap(m.imports, slot_ty) == 0 and \
+            (vty == "unknown" or vty == "" or is_heap(m.imports, vty) == 1):
         f.slot_ty[s] = "unknown"
         slot_ty = "unknown"
-        f.slot_unknown[s] = 1
+        f.ownership.mark_dynamic(s)
     # 0.953：unknown 动态槽保持动态域表示，不在写点状态机里升级成标量；
     # 否则跨分支写点会按不同表示混用同一槽（None/bool 未装箱泄漏成 0）。
     upgraded: bool = False
     if slot_ty == "unknown":
         # M4：stage0 store_slot 的 unknown 槽分支同样置 slot_unknown。
-        f.slot_unknown[s] = 1
-        # cover1：stage0 store_slot 的 unknown 槽分支（impl_slots.cpp）：
+        f.ownership.mark_dynamic(s)
+        # 写入 unknown 槽时维护所有权：
         # 槽持有一份引用（fresh 堆值 take；unknown 源 rc_inc_unknown；堆源
         # rc_inc；标量源不 retain），覆盖旧值前按注册表释放。
         moved: bool = False
@@ -619,16 +612,16 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
         if not moved:
             if vty == "unknown" or vty == "":
                 rc_inc_unknown(m, f, v)
-            elif is_heap(vty) == 1:
+            elif is_heap(m.imports, vty) == 1:
                 rc_inc(m, f, v)
         old_unknown: int = e_load_slot(m, f, s, slot_ty)
         e_store_slot(m, f, s, v)
         rc_dec_unknown(m, f, old_unknown)
         # stage0 slot_owned：只有「搬走/堆源/unknown 源」算槽持有引用。
-        if moved or vty == "unknown" or vty == "" or is_heap(vty) == 1:
-            f.slot_owned[s] = 1
+        if moved or vty == "unknown" or vty == "" or is_heap(m.imports, vty) == 1:
+            f.ownership.acquire(s)
         return
-    if is_heap(slot_ty):
+    if is_heap(m.imports, slot_ty):
         # 堆局部槽持有引用：fresh 值 take 转移，否则 retain；覆盖前 dec 旧值。
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
@@ -637,18 +630,18 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
             rc_inc_unknown(m, f, v)   # stage0 retain_for_store 的 unknown 源分支
         else:
             rc_inc(m, f, v)
-        if vty == "" or is_heap(vty) == 0:
-            f.slot_unknown[s] = 1   # stage0 store_slot 的 !ir_is_heap(src) 口径
+        if vty == "" or is_heap(m.imports, vty) == 0:
+            f.ownership.mark_dynamic(s)   # stage0 store_slot 的 !ir_is_heap(src) 口径
         old_heap: int = e_load_slot(m, f, s, slot_ty)
         e_store_slot(m, f, s, v)
         # R-COV：可选异常槽（Exception | None）按 stage0 的槽口径用
         # 注册表 dec（slot 可能存标量 0/None）。
-        if slot_ty == IR_EXC_OPT or f.slot_unknown[s] == 1:
+        if slot_ty == IR_EXC_OPT or f.ownership.dynamic[s] == 1:
             rc_dec_unknown(m, f, old_heap)
         else:
             rc_dec(m, f, old_heap)
         return
-    if upgraded and f.slot_owned[s] == 1:
+    if upgraded and f.ownership.acquired[s] == 1:
         old_owned: int = e_load_slot(m, f, s, slot_ty)
         rc_dec_unknown(m, f, old_owned)
     e_store_slot(m, f, s, v)
@@ -659,7 +652,7 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
         unsup("assignment to unknown global " + nm)
     dyn_assign_check(m, f, v, vty, m.globals_t[gi])
     # cov：容器元素跨数值域的全局写入同样逐元素重建。
-    if bad_elem_ty(vty, m.globals_t[gi]) == 1:
+    if bad_elem_ty(m.imports, vty, m.globals_t[gi]) == 1:
         promoted: int = promote_container_pa(m, f, v, vty, m.globals_t[gi])
         if promoted >= 0:
             v = promoted
@@ -701,513 +694,3 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         gen_assign_local(m, f, env, nm, s, v, vty)
     else:
         gen_assign_global(m, f, env, nm, v, vty)
-
-AUGMENTED_OPERATORS: dict[str, str] = {
-    "+=": "add", "-=": "sub", "*=": "mul", "/=": "div",
-    "//=": "floordiv", "%=": "mod", "**=": "pow",
-    "&=": "and", "|=": "or", "^=": "xor", "<<=": "shl", ">>=": "shr",
-}
-
-def aug_bin_kind(op: str) -> str:
-    kind: str = AUGMENTED_OPERATORS.get(op, "")
-    if not kind:
-        unsup("augassign op " + op)
-    return kind
-
-def aug_bin_sym(op: str) -> str:
-    return op[0:len(op) - 1]
-
-def aug_result_ty(op: str, cur: str, vt: str) -> str:
-    # stage0 binop_type 的数值域子集（AugAssign 的 rt；用于目标槽加宽）。
-    sym: str = aug_bin_sym(op)
-    if sym == "/":
-        return IR_FLOAT
-    if cur == "big" or vt == "big":
-        return "big"
-    if cur == IR_FLOAT or vt == IR_FLOAT:
-        return IR_FLOAT
-    return IR_INT
-
-def aug_widen_one(op: str, cur: str, vt: str) -> str:
-    # 只沿加宽方向更新：int/bool → float/big、int → big（stage0 widen_slot 口径）。
-    if cur == "" or cur == "unknown" or vt == "" or vt == "unknown":
-        return cur
-    nw: str = aug_result_ty(op, cur, vt)
-    if nw == cur:
-        return cur
-    if (cur == IR_INT or cur == IR_BOOL) and (nw == IR_FLOAT or nw == "big"):
-        return nw
-    return cur
-
-def aug_widen_target(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
-    # stage0 typecheck stmt_aug_assign：assign(target, binop_type(cur, vt)) 把
-    # 变量槽/容器元素/类字段的类型加宽（int += float → float）。
-    if vt in ("", "unknown"):
-        return
-    if is_name_expr(tg):
-        nm: str = head_args(tg.head)
-        vi: int = env.find(nm)
-        if vi >= 0:
-            nw0: str = aug_widen_one(op, env.tys[vi], vt)
-            if nw0 != env.tys[vi]:
-                env.set(nm, nw0)
-            return
-        gi: int = gfind(m, nm)
-        if gi >= 0:
-            nw1: str = aug_widen_one(op, m.globals_t[gi], vt)
-            if nw1 != m.globals_t[gi]:
-                m.globals_t[gi] = nw1
-        return
-    if is_attribute_expr(tg):
-        attr: str = tg.head[11:len(tg.head) - 1]
-        bt: str = expr_type(m, env, tg.kids[0])
-        ci: int = cls_find(bt)
-        if ci < 0:
-            return
-        fi: int = cls_field_find(CLASSES[ci], attr)
-        if fi < 0:
-            return
-        nwf: str = aug_widen_one(op, CLASSES[ci].field_tys[fi], vt)
-        if nwf != CLASSES[ci].field_tys[fi]:
-            CLASSES[ci].field_tys[fi] = nwf
-        return
-    if tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
-        base: Node = tg.kids[0]
-        if not is_name_expr(base):
-            return
-        nm2: str = head_args(base.head)
-        bt2: str = expr_type(m, env, base)
-        vi2: int = env.find(nm2)
-        if vi2 < 0:
-            return
-        nw2: str = aug_widen_container(bt2, vt)
-        if nw2 != "" and nw2 != bt2:
-            env.set(nm2, nw2)
-        return
-
-def aug_widen_container(cty: str, vt: str) -> str:
-    # list[T] / dict[K,V] 的元素加宽（返回新容器类型文本；不改返回空串）。
-    if ty_is_list_ty(cty) == 1:
-        et: str = list_inner_ty(cty)
-        nwe: str = aug_widen_one("+=", et, vt)
-        if nwe != et and nwe != "":
-            return "list[" + nwe + "]"
-        return ""
-    if ty_is_dict_ty(cty):
-        kt: str = dict_key_ty(cty)
-        vte: str = dict_val_ty(cty)
-        nwv: str = aug_widen_one("+=", vte, vt)
-        if nwv != vte and nwv != "":
-            return "dict[" + kt + ", " + nwv + "]"
-        return ""
-    return ""
-
-
-def sub_assign_widen(m: IrMod, env: Env, st: Node, vt: str) -> None:
-    # P0 283：普通赋值（非 AugAssign）的下标写目标同样会把容器元素槽加宽：
-    # stage0 typecheck stmt_assign -> assign(subscript, vt) 的 merge_elem ->
-    # widen_slot（c[1] = 0.5 使 list[int] -> list[float]，字面量 c = [0,0,0,0]
-    # 因共享 Type 对象随后按 list[float] 发射）。此前只对 AugAssign 建模。
-    if vt in ("", "unknown"):
-        return
-    tg: Node = Node()
-    j: int = 0
-    while j < len(st.groups):
-        if st.groups[j].label == "target:":
-            tg = st.groups[j].kids[0]
-        j += 1
-    if tg.kind != "BIN" or tg.head != "Subscript" or len(tg.kids) != 2:
-        return
-    base: Node = tg.kids[0]
-    if not is_name_expr(base):
-        return
-    nm: str = head_args(base.head)
-    vi: int = env.find(nm)
-    if vi < 0:
-        return
-    nw: str = aug_widen_container(env.tys[vi], vt)
-    if nw != "" and nw != env.tys[vi]:
-        env.set(nm, nw)
-
-def aug_widen_global(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
-    # 模块级 AugAssign 的全局槽加宽（env 与 m.globals_t 同步）。
-    if vt in ("", "unknown"):
-        return
-    if is_name_expr(tg):
-        nm: str = head_args(tg.head)
-        gi: int = gfind(m, nm)
-        if gi >= 0:
-            nw: str = aug_widen_one(op, m.globals_t[gi], vt)
-            if nw != m.globals_t[gi]:
-                m.globals_t[gi] = nw
-                env.set(nm, nw)
-        return
-    if tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
-        base: Node = tg.kids[0]
-        if is_name_expr(base):
-            nm2: str = head_args(base.head)
-            gi2: int = gfind(m, nm2)
-            if gi2 >= 0:
-                bt2: str = m.globals_t[gi2]
-                nw2: str = aug_widen_container(bt2, vt)
-                if nw2 != "" and nw2 != bt2:
-                    m.globals_t[gi2] = nw2
-                    env.set(nm2, nw2)
-        return
-    aug_widen_target(m, env, tg, vt, op)
-
-def aug_prescan_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # T-COV B18：stage0 typecheck 的 AugAssign 槽加宽在全量 lowering 之前生效，
-    # 所以模块全局/类字段的加宽要在模块体/函数体降级之前先扫一遍（best-effort）。
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h.startswith("AugAssign("):
-                tg: Node = grp(st, "target:")[0]
-                val: Node = grp(st, "value:")[0]
-                vt: str = expr_type(m, env, val)
-                aug_widen_target(m, env, tg, vt, h[10:len(h) - 1])
-        elif k == "FUNCDEF":
-            # aug 预扫描的环境也覆盖 *args/**kwargs/kwonly（嵌套变参包装）。
-            pn: list[str] = abi_param_names(st)
-            fi: int = fn_find(m, head_args(st.head))
-            env2: Env = Env()
-            if fi > 0:
-                pt: list[str] = m.fn_info[fi - 1].params
-                ai: int = 0
-                while ai < len(pn) and ai < len(pt):
-                    env2.set(pn[ai], pt[ai])
-                    ai += 1
-            try:
-                aug_prescan_stmts(m, env2, grp(st, "body:"))
-            except ValueError:
-                pass
-        elif k == "CLASSDEF":
-            # 类方法：形参表不在 函数形参类型（方法名不唯一）——按 self=类名、
-            # 其余 unknown 建环境，足够给字段加宽用。
-            cnm: str = head_args(st.head)
-            bs: list[Node] = grp(st, "body:")
-            bi: int = 0
-            while bi < len(bs):
-                mth: Node = bs[bi]
-                if mth.kind == "FUNCDEF":
-                    envm: Env = Env()
-                    pnm: list[str] = abi_param_names(mth)
-                    pi: int = 0
-                    while pi < len(pnm):
-                        envm.set(pnm[pi], "unknown")
-                        pi += 1
-                    if pnm:
-                        envm.set(pnm[0], cnm)
-                    try:
-                        aug_prescan_stmts(m, envm, grp(mth, "body:"))
-                    except ValueError:
-                        pass
-                bi += 1
-        elif k in ("IF", "WHILE", "FOR", "TRY", "WITH", "MATCH"):
-            gi: int = 0
-            while gi < len(st.groups):
-                lab: str = st.groups[gi].label
-                if (lab == "" or lab == "body:" or lab == "orelse:" or lab.startswith("except ") or
-                        lab == "finally:"):
-                    aug_prescan_stmts(m, env, st.groups[gi].kids)
-                gi += 1
-            if k == "TRY":
-                aug_prescan_stmts(m, env, st.elsebody)
-        i += 1
-
-def aug_prescan_module(m: IrMod, body: list[Node]) -> None:
-    try:
-        aug_prescan_stmts(m, Env(), body)
-    except ValueError:
-        pass
-
-def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
-    h: str = n.head
-    op: str = h[10:len(h) - 1]
-    tg: Node = grp(n, "target:")[0]
-    if tg.kind == "BIN" and (tg.head[0:11] == "Attribute(." or tg.head == "Subscript"):
-        tg = aug_target(m, f, env, tg)
-    elif not is_name_expr(tg):
-        unsup("non-name augassign target")
-    tty: str = expr_type(m, env, tg)
-    val: Node = grp(n, "value:")[0]
-    vty: str = expr_type(m, env, val)
-    if ty_is_set_ty(tty) or ty_is_dict_ty(tty):
-        gen_augassign_keyed(m, f, env, n, tg, tty)
-        return
-    if ty_is_list_ty(tty) == 1:
-        if m.legacy_canonical == 1 and tg.head == "Subscript" and is_slice_node(tg.kids[1]):
-            unsup("list augassign on slice target")
-        if op == "+=":
-            if ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0:
-                unsup("list augassign rhs " + vty)
-        elif op == "*=":
-            if vty != IR_INT and vty != IR_BOOL:
-                unsup("list augassign rhs " + vty)
-        else:
-            unsup("augassign on list: " + op)
-        cur0: int = aug_read(m, f, env, tg)
-        rv0: int = gen_expr(m, f, env, val)
-        if op == "+=":
-            e_call_rt_void(m, f, "pa_list_extend", [cur0, rv0])
-        else:
-            rv0 = coerce(m, f, rv0, vty, IR_INT)
-            e_call_rt_void(m, f, "pa_list_inplace_repeat", [cur0, rv0])
-        if m.legacy_canonical == 0 and aug_writeback(f, tg):
-            gen_assign_to(m, f, env, tg, cur0, tty)
-        return
-    if m.legacy_canonical == 0 and (tty == IR_STR or tty == "bytes"):
-        aug_text(m, f, env, tg, val, tty, vty, op)
-        return
-    if tty == IR_STR:
-        # covmod：str += str / str *= int（stage0 stmt_assign.cpp 显式分派）。
-        # concat/repeat return one owned reference. Move it to the destination.
-        if op not in ("+=", "*="):
-            unsup("augassign on str: " + op)
-        if tg.kind != "LEAF":
-            # 写回会重新求值基址和下标，只接受没有副作用的简单形式。
-            if (tg.head != "Subscript" or len(tg.kids) != 2 or
-                    tg.kids[0].head[0:5] != "Name(" or tg.kids[1].kind != "LEAF" or
-                    val.kind != "LEAF"):
-                unsup("complex str augassign target or rhs")
-            if op == "+=":
-                if vty != IR_STR:
-                    unsup("augassign str rhs " + vty)
-            elif vty != IR_INT and vty != IR_BOOL:
-                unsup("augassign str rhs " + vty)
-            a2: int = gen_expr(m, f, env, tg)
-            b2: int = gen_expr(m, f, env, val)
-            v2: int = -1
-            if op == "*=":
-                b2 = coerce(m, f, b2, vty, IR_INT)
-                v2 = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a2, b2])
-            else:
-                v2 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a2, b2])
-            rc_temp_push(m, f, v2)
-            gen_assign_to(m, f, env, tg, v2, IR_STR)
-            return
-        nm: str = head_args(tg.head)
-        if op == "+=":
-            if vty != IR_STR:
-                unsup("augassign str rhs " + vty)
-        elif vty != IR_INT and vty != IR_BOOL:
-            unsup("augassign str rhs " + vty)
-        sl: int = fn_slot_find(f, nm)
-        if sl >= 0:
-            a1: int = gen_expr(m, f, env, tg)
-            b1: int = gen_expr(m, f, env, val)
-            if op == "*=":
-                b1 = coerce(m, f, b1, vty, IR_INT)
-                v1: int = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a1, b1])
-            else:
-                v1 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a1, b1])
-            if m.legacy_canonical == 1:
-                rc_inc(m, f, v1)
-            old1: int = e_load_slot(m, f, sl, IR_STR)
-            e_store_slot(m, f, sl, v1)
-            rc_dec(m, f, old1)
-            return
-        gi: int = gfind(m, nm)
-        if gi < 0:
-            unsup("augassign to unknown global " + nm)
-        a: int = gen_expr(m, f, env, tg)
-        b: int = gen_expr(m, f, env, val)
-        if op == "*=":
-            b = coerce(m, f, b, vty, IR_INT)
-            v0: int = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a, b])
-        else:
-            v0 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a, b])
-        if m.legacy_canonical == 1:
-            rc_inc(m, f, v0)
-        old: int = e_load_global(m, f, gi, IR_STR)
-        e_store_global_raw(m, f, gi, v0)
-        rc_dec(m, f, old)
-        return
-    if tty == "bytes":
-        # covmod：bytes += bytes / bytes *= int（stage0 同 str 口径）。
-        if op not in ("+=", "*="):
-            unsup("augassign on bytes: " + op)
-        if tg.kind != "LEAF":
-            # 模块链：属性目标 self.buf += data（hashlib SHA256）——stage0
-            # lower_aug_assign 同形：expr(target)=field.get 旧值 → expr(rhs) →
-            # BytesConcat/BytesRepeat → assign_to（属性分支 store_field 的
-            # retain/旧值释放口径）。
-            if is_attribute_expr(tg):
-                ab0: int = gen_expr(m, f, env, tg)
-                bb0: int = gen_expr(m, f, env, val)
-                vb0: int = -1
-                if op == "*=":
-                    bb0 = coerce(m, f, bb0, vty, IR_INT)
-                    vb0 = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ab0, bb0])
-                else:
-                    vb0 = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab0, bb0])
-                if m.legacy_canonical == 0:
-                    rc_temp_push(m, f, vb0)
-                gen_assign_to(m, f, env, tg, vb0, "bytes")
-                return
-            unsup("bytes augassign on non-name target")
-        nmb: str = head_args(tg.head)
-        if op == "+=":
-            if vty != "bytes":
-                unsup("augassign bytes rhs " + vty)
-        elif vty != IR_INT and vty != IR_BOOL:
-            unsup("augassign bytes rhs " + vty)
-        slb: int = fn_slot_find(f, nmb)
-        if slb >= 0:
-            ab: int = gen_expr(m, f, env, tg)
-            bb: int = gen_expr(m, f, env, val)
-            if op == "*=":
-                bb = coerce(m, f, bb, vty, IR_INT)
-                vb: int = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ab, bb])
-            else:
-                vb = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab, bb])
-            if m.legacy_canonical == 1:
-                rc_inc(m, f, vb)
-            oldb: int = e_load_slot(m, f, slb, "bytes")
-            e_store_slot(m, f, slb, vb)
-            rc_dec(m, f, oldb)
-            return
-        gib: int = gfind(m, nmb)
-        if gib < 0:
-            unsup("augassign to unknown global " + nmb)
-        ag: int = gen_expr(m, f, env, tg)
-        bg: int = gen_expr(m, f, env, val)
-        if op == "*=":
-            bg = coerce(m, f, bg, vty, IR_INT)
-            vg: int = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ag, bg])
-        else:
-            vg = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ag, bg])
-        if m.legacy_canonical == 1:
-            rc_inc(m, f, vg)
-        oldg: int = e_load_global(m, f, gib, "bytes")
-        e_store_global_raw(m, f, gib, vg)
-        rc_dec(m, f, oldg)
-        return
-    if tty == IR_FLOAT:
-        # Unbox once. Only historical canonical text repeats the conversion.
-        bop0: str = aug_bin_kind(op)
-        if bop0 not in ("add", "sub", "mul", "div", "floordiv", "mod", "pow"):
-            unsup("float augassign op " + op)
-        cur0: int = gen_expr(m, f, env, tg)
-        rv0: int = gen_expr(m, f, env, val)
-        if vty == "unknown":
-            rv0 = e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [rv0])
-        elif vty == IR_INT or vty == IR_BOOL:
-            rv0 = coerce(m, f, rv0, vty, tty)
-        elif vty != IR_FLOAT:
-            unsup("augassign rhs type " + vty)
-        cur0 = coerce(m, f, cur0, tty, IR_FLOAT)
-        if m.legacy_canonical == 1:
-            rv0 = coerce(m, f, rv0, vty, IR_FLOAT)
-        r1: int = numeric_bin(m, f, bop0, IR_FLOAT, cur0, rv0)
-        gen_assign_to(m, f, env, tg, r1, IR_FLOAT)
-        return
-    if tty == "big":
-        # T-COV B18：big 目标的增量赋值 = lower_big_binary + assign_to
-        # （stage0 stmt_assign.cpp 的 ty->kind == Big 分支）。
-        sym: str = op[0:len(op) - 1]
-        rfn: str = big_bin_rt(sym)
-        cur1: int = aug_read(m, f, env, tg)
-        rv1: int = gen_expr(m, f, env, val)
-        cur1 = coerce(m, f, cur1, "big", "big")
-        rv1 = coerce(m, f, rv1, vty, "big")
-        rty1: str = "big"
-        if sym == "/":
-            rty1 = IR_FLOAT
-        rbig: int = e_call_rt(m, f, rfn, rty1, [cur1, rv1])
-        if rty1 == "big":
-            rc_temp_push(m, f, rbig)
-        gen_assign_to(m, f, env, tg, rbig, rty1)
-        return
-    if (ty_is_cls(tty) or ty_is_cls(vty) or
-            pymodcls_is_ty(tty) or pymodcls_is_ty(vty)):
-        # 类实例目标的增量赋值（stage0 lower_aug_assign 的 cls_involved
-        # 分支）：__i<op>__ 优先、其次正向 dunder、最后右侧反射版；结果按普通
-        # 赋值写回目标（目标槽可能按 join 口径退化成 unknown）。
-        da: list[str] = gen_dunder_aug(m, f, env, tg, tty, val, vty, op)
-        if da:
-            rv_aug: int = int(da[0])
-            rt_aug: str = da[1]
-            aug_dunder_retype(m, f, env, tg, tty, rt_aug)
-            gen_assign_to(m, f, env, tg, rv_aug, rt_aug)
-            return
-    if tty != IR_INT and not is_fixed_wide_ty(tty):
-        unsup("augassign on " + tty)
-    if vty != IR_INT and vty != IR_BOOL and vty != "unknown" and not is_fixed_wide_ty(vty):
-        unsup("augassign rhs type " + vty)
-    cur: int = gen_expr(m, f, env, tg)
-    rv: int = gen_expr(m, f, env, val)
-    # stage0 数值域 tail：两侧按目标类型 coerce（unknown 直通、float→int 发
-    # convert），再发 bin（结果类型 = 目标类型）。
-    # 定宽整数（u64 等）目标按自身类型收发（stage0 is_int_kind 分支含 u64）。
-    nty: str = tty
-    cur = coerce(m, f, cur, tty, nty)
-    rv = coerce(m, f, rv, vty, nty)
-    r: int = e_bin_ty(m, f, aug_bin_kind(op), nty, cur, rv)
-    gen_assign_to(m, f, env, tg, r, nty)
-
-def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
-    i: int = 0
-    while i < len(stmts):
-        gen_stmt(m, f, env, stmts[i])
-        i += 1
-
-def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
-    # R-COV：x is None / x is not None 对可选异常变量（Exception | None）的
-    # 窄化（stage0 typecheck 的流敏感窄化子集）：then/else 各给一个类型。
-    # 返回 [name, ty_then, ty_else]；不适用返回空表。
-    if cond.kind != "CMP" or len(cond.labels) != 1 or len(cond.kids) != 2:
-        return []
-    op: str = cond.labels[0]
-    if op not in ("is", "is not"):
-        return []
-    a: Node = cond.kids[0]
-    b: Node = cond.kids[1]
-    nm: str = ""
-    other: Node = Node()
-    if is_name_expr(a):
-        nm = head_args(a.head)
-        other = b
-    elif is_name_expr(b):
-        nm = head_args(b.head)
-        other = a
-    else:
-        return []
-    if other.kind != "LEAF" or other.head[0:9] != "Constant(":
-        return []
-    if const_inner(other.head) != "None":
-        return []
-    vi: int = env.find(nm)
-    if vi >= 0:
-        if env.tys[vi] != IR_EXC_OPT:
-            return []
-    else:
-        gi: int = gfind(m, nm)
-        if gi < 0 or m.globals_t[gi] != IR_EXC_OPT:
-            return []
-    out: list[str] = []
-    out.append(nm)
-    if op == "is":
-        out.append(IR_NONE)
-        out.append(IR_EXC)
-    else:
-        out.append(IR_EXC)
-        out.append(IR_NONE)
-    return out
-
-def narrow_push(env: Env, nm: str, ty: str) -> list[str]:
-    # 进入窄化区间：返回 [was_local, saved_ty]（was_local=0 表示新增 env 项）。
-    vi: int = env.find(nm)
-    if vi >= 0:
-        out: list[str] = ["1"]
-        out.append(env.tys[vi])
-        env.set(nm, ty)
-        return out
-    env.set(nm, ty)
-    out2: list[str] = ["0", ""]
-    return out2

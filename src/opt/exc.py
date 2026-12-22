@@ -152,7 +152,7 @@ def xc_chain_slot(f: IRFunc, mark_slot: int) -> int:
     return slot
 
 
-# 识别一个保护区的直跳结构；返回 [direct, slot]（-1 = 无第二条入口 = C++ direct_ok=0）。
+# 识别一个保护区的直跳结构；返回 [direct, slot]（-1 = 无第二条入口）。
 # 签名成立但入口块/槽不可解析时 raise ValueError（fail-closed，绝不静默跳过半结构）。
 def xc_detect_direct(f: IRFunc, land_i: int, pred: list[list[int]]) -> list[int]:
     nb: int = len(f.blocks)
@@ -167,7 +167,7 @@ def xc_detect_direct(f: IRFunc, land_i: int, pred: list[list[int]]) -> list[int]
     l2: IRInst = land.insts[2]
     if l2.op != "jump":
         return [-1, -1]
-    d: int = ir_parse_bb(l2.args)
+    d: int = ir_inst_bb_targets(l2)[0]
     if d <= land_i or d >= nb:
         return [-1, -1]
     if not xc_chain_ok(f, d):
@@ -184,11 +184,11 @@ def xc_detect_direct(f: IRFunc, land_i: int, pred: list[list[int]]) -> list[int]
             cur_slot: int = -1
             if len(blk.insts) == 2:
                 if (blk.insts[0].op == "load.slot" and blk.insts[1].op == "jump" and
-                        ir_parse_bb(blk.insts[1].args) == d):
+                        ir_inst_bb_targets(blk.insts[1])[0] == d):
                     cur = bi
                     cur_slot = bce_slot_index(blk.insts[0])
             elif len(blk.insts) == 1:
-                if blk.insts[0].op == "jump" and ir_parse_bb(blk.insts[0].args) == d:
+                if blk.insts[0].op == "jump" and ir_inst_bb_targets(blk.insts[0])[0] == d:
                     cur = bi
                     cur_slot = -2
             if cur >= 0:
@@ -252,7 +252,7 @@ def xc_zero_defs(f: IRFunc, nv: int) -> list[int]:
             ins: IRInst = insts[ii]
             if ins.dst >= 0 and ins.dst < nv:
                 if ins.op == "const.int" and ir_parse_int_text(
-                        ins.args, "exc const.int") == 0:
+                        ins.operands.immediate, "exc const.int") == 0:
                     if z[ins.dst] != 2:
                         z[ins.dst] = 1
                 else:
@@ -262,38 +262,19 @@ def xc_zero_defs(f: IRFunc, nv: int) -> list[int]:
     return z
 
 
-# 新指令构造（canonical render 文本；line=0 = 无 @N；dash=1 = "_ = " 前缀）。
-def xc_new_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, dash, op, args)
-    e.typ = typ
-    e.line = line
-    return e
 
 
-# call.rt 实参重排（原两个 vreg + 新 slot.addr 的 vreg）。
-def xc_call_args3(ins: IRInst, sv: int) -> str:
-    s: str = ""
-    i: int = 0
-    while i < len(ins.uses):
-        if i > 0:
-            s += ", "
-        s += "%" + str(ins.uses[i])
-        i += 1
-    s += ", %" + str(sv)
-    return s
 
 
 # 单函数 pass（C++ exc_direct_function 逐行对应）；返回重写条数。
-def xc_function(f: IRFunc) -> int:
+def xc_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
     if ir_func_has_handlers(f) == 0:
         return 0
     regions: list[list[int]] = xc_infer_regions(f)
     if not regions:
         return 0
     nb: int = len(f.blocks)
-    cfg: tuple[list[list[int]], list[list[int]], list[int]] = licm_cfg(f)
-    pred: list[list[int]] = cfg[1]
+    pred: list[list[int]] = analyses.normal().pred
     # 直跳结构（= C++ eh_regions 的 direct_ok/direct_block/direct_slot 文本推断）。
     dirs: list[int] = []
     slots: list[int] = []
@@ -347,14 +328,13 @@ def xc_function(f: IRFunc) -> int:
                     if prep != "":
                         sv: int = nv_cur
                         nv_cur += 1
-                        sa: IRInst = xc_new_inst("slot.addr", sv, 0,
-                                                 "s" + str(slot), "", 0)
+                        sa: IRInst = ir_make("slot.addr", sv, "", [], slot, 0)
                         insts.insert(len(insts) - 1, sa)
                         pc: IRInst = insts[len(insts) - 1]
-                        ir_inst_set(pc, pc.dst, pc.dash, "call.rt",
-                                    prep + "(" + xc_call_args3(pc, sv) + ")")
-                        jm: IRInst = xc_new_inst("jump", -1, 0,
-                                                 "bb" + str(direct), "", 0)
+                        pc.operands.symbol = prep
+                        pc.uses.append(sv)
+                        ir_inst_rebuild(pc)
+                        jm: IRInst = ir_make("jump", -1, "", [], direct, 0)
                         insts.append(jm)
                         changed += 1
             bi += 1
@@ -368,7 +348,7 @@ def opt_pass_exc_direct(m: IRModule) -> list[int]:
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        n: int = xc_function(m.funcs[fi])
+        n: int = xc_function(m.funcs[fi], ir_function_analyses(m, fi))
         if n > 0:
             changed_funcs += 1
         rewritten += n

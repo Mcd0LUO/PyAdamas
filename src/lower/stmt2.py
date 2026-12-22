@@ -34,30 +34,23 @@ def ir_blk_term(b: BBlk) -> int:
     last: Rec = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return 1
-    if last.op == "call.rt" and is_noreturn_rt(last.text):
+    if last.op == "call.rt" and is_noreturn_rt(last):
         return 1
     return 0
 
 
-def ir_remap_bb_text(text: str, to_new: list[int]) -> str:
-    # IR 文本里的块下标（jump bbN / branch %v, bbA, bbB）按新块序重编。
-    if text.startswith("jump bb"):
-        old: int = ir_int_at(text, 7)
-        if old + 1 <= len(to_new):
-            return "jump bb" + str(to_new[old])
-        return text
-    if text.startswith("branch "):
-        p1: int = text.find(", bb")
-        if p1 < 0:
-            return text
-        b1: int = ir_int_at(text, p1 + 4)
-        p2: int = text.find(", bb", p1 + 2)
-        if p2 < 0:
-            return text
-        b2: int = ir_int_at(text, p2 + 4)
-        return (text[0:p1] + ", bb" + str(to_new[b1]) + ", bb" +
-                str(to_new[b2]))
-    return text
+def ir_remap_bb(r: Rec, to_new: list[int]) -> None:
+    rec_sync(r)
+    first: int = r.operands.target
+    if first < 0 or first >= len(to_new):
+        unsup("invalid block target")
+    r.operands.target = to_new[first]
+    if r.op == "branch":
+        second: int = r.operands.target2
+        if second < 0 or second >= len(to_new) or len(r.uses) != 1:
+            unsup("invalid branch operands")
+        r.operands.target2 = to_new[second]
+    rec_seal(r)
 
 
 def ir_relocate_early_fin(f: IrFn) -> None:
@@ -74,13 +67,13 @@ def raise_cause_v(m: IrMod, f: IrFn, env: Env, c: Node) -> int:
     v: int = gen_expr(m, f, env, c)
     if cty == IR_NONE:
         return e_const_int(m, f, 1)
-    if cty.startswith("type[") and flat_exception_type(cty[5:len(cty) - 1]):
+    if cty.startswith("type[") and flat_exception_type(m.imports, cty[5:len(cty) - 1]):
         obj: int = e_call_rt(m, f, "pa_exc_class_value_new", IR_EXC, [v, e_const_int(m, f, 0)])
         rc_temp_push(m, f, obj)
         return obj
     if cty == IR_EXC_OPT or cty == "unknown" or cty == "":
         return e_call_rt(m, f, "pa_exc_explicit_cause", IR_INT, [v])
-    if not is_exc_value_ty(cty):
+    if not is_exc_value_ty(m.imports, cty):
         unsup("raise from requires an exception or None")
     return v
 
@@ -108,22 +101,25 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     m.expr_line = exc.line
     ty: str = expr_type(m, env, exc)
     # 富异常（自定义异常类有字段/方法）：构造真实例后抛实例。
-    cix: int = cls_find(ty)
-    module_ci: int = pymodcls_by_ty(ty)
-    if ((cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1) or
-            (module_ci >= 0 and PM_C_EXC[module_ci] == 1 and PM_C_RICH[module_ci] == 1)):
+    cix: int = cls_find(m.imports, ty)
+    module_ci: int = pymodcls_by_ty(m.imports, ty)
+    if ((cix >= 0 and m.imports.registry.items[cix].is_exc == 1 and m.imports.registry.items[cix].rich == 1) or
+            (module_ci >= 0 and m.imports.layouts[module_ci].is_exc == 1 and m.imports.layouts[module_ci].rich == 1)):
         inst: int = gen_expr(m, f, env, exc)
         if has_cause == 1:
             raise_cause_v(m, f, env, cause)
-        nv0: int = e_const_str(m, f, intern_str(m, ty))
+        key: str = exc_local_key(m, ty)
+        if cix < 0:
+            key = m.imports.layouts[module_ci].key
+        nv0: int = e_const_str(m, f, intern_str(m, key))
         e_call_rt_void(m, f, "pa_raise_instance", [inst, nv0])
         return
     # 扁平异常值：xt 是 Exception，或 xt 是平异常类且名字形态不是异常类名
     # （实例变量）；裸类名/直接构造仍按注册名抛出。
     if ty.startswith("type[") and exc.kind == "LEAF":
         bare_name: str = ty[5:len(ty) - 1]
-        bare_ci: int = cls_find(bare_name)
-        if is_exc_name(bare_name) or (bare_ci >= 0 and CLASSES[bare_ci].is_exc == 1 and CLASSES[bare_ci].rich == 0):
+        bare_ci: int = cls_find(m.imports, bare_name)
+        if is_exc_name(bare_name) or (bare_ci >= 0 and m.imports.registry.items[bare_ci].is_exc == 1 and m.imports.registry.items[bare_ci].rich == 0):
             cls_obj: int = gen_expr(m, f, env, exc)
             empty_msg: int = e_const_int(m, f, 0)
             obj0: int = e_call_rt(m, f, "pa_exc_class_value_new", bare_name, [cls_obj, empty_msg])
@@ -137,8 +133,8 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if ty == IR_EXC or is_exc_name(ty):
         flat_val = True
     else:
-        ciy: int = cls_find(ty)
-        if ciy >= 0 and CLASSES[ciy].is_exc == 1 and CLASSES[ciy].rich == 0:
+        ciy: int = cls_find(m.imports, ty)
+        if ciy >= 0 and m.imports.registry.items[ciy].is_exc == 1 and m.imports.registry.items[ciy].rich == 0:
             ctor: Node = exc
             if exc.kind == "CALL":
                 fkc: list[Node] = maybe_grp(exc, "func:")
@@ -149,7 +145,7 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if is_name_expr(ctor):
                 named = exc_type_name_self(m, f, head_args(ctor.head), cname_v)
             elif is_attribute_expr(ctor):
-                if pymodcls_exc_of_node(ctor) != "":
+                if pymodcls_exc_of_node(m, ctor) != "":
                     named = 1
             if named == 0:
                 flat_val = True
@@ -184,8 +180,8 @@ def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
 #   * 方法：只做「方法体内从未引用 → unknown」这一条 stage0 实测口径
 #     （__exit__ 的 (t, v, tb) 形态）。
 
-def inf_ann_safe(n: Node) -> str:
+def inf_ann_safe(imports_ctx: PyImportContext, n: Node) -> str:
     # 缺注解 → ""；已注解沿用 ann_ty（未建模形态照旧抛 fail-closed）。
     if n.kind == "":
         return ""
-    return ann_ty(n)
+    return ann_ty(imports_ctx, n)

@@ -274,7 +274,7 @@ def make_safe_cap(wp):
     # opt_cli_parse 分派）；缺失即 fail-closed，防止 harness 在旧 L5 上假绿。
     data = pb.read_bytes(wp["l5"])
     for anchor, what in ((b"def scan_emit_flags(", "scan_emit_flags"),
-                         (b"elif opt_cli_parse(a) == 1:", "opt_cli_parse 分派")):
+                         (b"elif opt_cli_parse(a, opt) == 1:", "opt_cli_parse 分派")):
         n = data.count(anchor)
         if n != 1:
             raise SystemExit("[gen] L5 缺生产 -O2 driver 入口（R61 B1）：" + what
@@ -286,7 +286,7 @@ def make_safe_cap(wp):
         safe=pb.file_meta(wp["l5safe"]),
         delta_safe=len(safe) - len(data),
         production_driver=dict(scan_emit_flags=data.count(b"def scan_emit_flags("),
-                               opt_cli_parse=data.count(b"elif opt_cli_parse(a) == 1:")),
+                               opt_cli_parse=data.count(b"elif opt_cli_parse(a, opt) == 1:")),
         patch=dict(pipe_slots_cleared=len(SAFE_PASSES), slots=SAFE_PASSES),
     )
     say("[gen] L5（生产入口）: " + str(meta["source"]["bytes"]) + "B sha256="

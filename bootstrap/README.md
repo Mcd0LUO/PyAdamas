@@ -10,6 +10,19 @@ cmake --build build/native
 
 日常开发和本地验收默认只构建当前平台。PR、推送到 master 和手动运行 `native-compiler` 时，CI 分别在 Linux 和 Windows 原生 runner 上验收各自平台。Linux 上如需交叉编译，先安装 MinGW-w64，再显式运行 `cmake --build build/native --target pyadamas_rt_win64`。
 
+Linux x86-64 上交叉编译 Linux AArch64 **标量子集**（需 `aarch64-linux-gnu-gcc`、目标静态 libc、`qemu-aarch64`，安装工具链后重新配置 CMake）：
+
+```sh
+cmake -S . -B build/native -G Ninja
+cmake --build build/native --target compiler pyadamas_rt_arm64
+python3 tools/check_arm64_target.py build/native/pyadamas
+build/native/pyadamas run --target=arm64 -O2 example.py
+```
+
+`arm64`、`aarch64`、`aarch64-linux` 指向同一目标。可用 `PYADAMAS_ARM64_CC`、`PYADAMAS_ARM64_AS`、`PYADAMAS_ARM64_RT` 指定交叉编译器、汇编器和目标运行库；CMake 可用 `-DPYADAMAS_ARM64_CC=/path/to/compiler`。`asm` 和 `build -c` 无需运行库。`run` 通过 QEMU 用户态执行，不运行虚拟机。
+
+支持整数、布尔、双精度浮点、静态字符串输出、控制流、标量直接调用、递归与可消除的局部元组投影。使用 AAPCS64、16 字节栈对齐和静态 ELF 链接。当前不是 ARM64 原生自举：没有通用堆运行库、类、异常、协程和扩展模块支持；不支持的 IR 会报错，不回退到宿主发射器。
+
 Windows x86-64 用户在仓库根目录运行（需 CMake 3.28+、Ninja、MinGW-w64 GCC、Python 3.10+）：
 
 ```powershell
@@ -22,10 +35,24 @@ python tools/win_smoke.py build/win/pyadamas.exe
 
 Windows 固定点验证以当前编译器为 stage1，在新目录逐代生成 stage2、stage3，要求每代 19 个单元零缓存命中、两代对象与 PE 文件摘要完全一致。报告写入 `build/win/bootstrap/win64-fixedpoint.json`。Linux 交叉构建后可显式使用 `--wine`，报告标记为 `wine`。
 
+Linux 交叉验收（安装 MinGW-w64、Wine；如果 GCC 使用模拟 TLS，还需带 Windows GNU 目标的 Clang）：
+
+```sh
+cmake -G Ninja -S . -B build/win-cross -DPYADAMAS_TARGET=win64
+cmake --build build/win-cross --target compiler
+python3 bootstrap/verify_win64.py build/win-cross --wine
+python3 tools/win64_corpus.py --compiler build/native/pyadamas \
+    --runtime build/win-cross/rt_win64_full.a --work build/win-cross/cases \
+    --json build/win-cross/corpus.json
+```
+
+语料验收用 Linux 编译器交叉生成 PE，再由 Wine 执行，不等于 Windows 原生 CI。默认逐项运行完整语料，包含 POSIX 专用用例，不跳过差异，存在不一致时退出码非零。可重复传 `--case`。交叉库（zlib、curl、OpenBLAS）可通过 `--cc` 指定的 MinGW 包装器补充头文件和库路径；对应 DLL、Windows Python 和 C 编译器通过 `WINEPATH` 提供。首代编译器使用锁定种子所需的非 TLS 库，后续程序与自举代使用 PE TLS 运行库。
+
 - 默认 [current 锁](seed.lock) 对应 Linux 种子 `seeds/pyadamas-linux-x86_64.xz` 与 Windows 种子 `seeds/pyadamas-win64-x86_64.xz`，保存已验收的最新自举产物。原 [R89 锁](r89.lock) 和 `seeds/linux-x86_64.xz` 独立保留，作为规范 IR、汇编和拒绝诊断的历史对照。两者都不联网下载或随应用包分发。
 - `build.py` 在私有临时目录解压、逐块核验后才设置可执行权限。校验失败即中止；`-DPYADAMAS_SEED=/absolute/path` 指定的裸二进制或 `.xz` 必须符合选中的锁（除非显式传入 `-DPYADAMAS_ALLOW_UNPINNED_SEED=ON`）。哈希保护完整性，不替代对源码树和发布者的信任。
 - 显式回退：`PYADAMAS_BUILD_DIR=build/reference-r89 bash bootstrap/bootstrap.sh -DPYADAMAS_SEED_REVISION=R89`。切回默认种子时指定 `-DPYADAMAS_SEED_REVISION=current`；如曾指定自定义种子，另传 `-DPYADAMAS_SEED=` 清空旧路径。构建报告记录版本、提交与实际种子摘要。详见 [R94 交叉验证](../docs/arch/198-r94-seed.md)。
 - 默认走**分区自编**：所选原生种子并行编译 19 个独立输入（入口 + 18 个函数单元），同时由 C 工具链构建 `rt.o`。入口是全局变量、初始化和虚表的唯一所有者。跨单元按稳定符号链接，布局指纹不一致时构建失败。编译和版本检查成功后才替换正式编译器。
+- 生产规划器从[模块契约](interfaces.py)解析核心模块，按[加载依赖](module_graph.py)排序，再用提供方签名生成种子能编译的输入。入口保留共享 ABI；每个工作对象仅归属一个逻辑模块，`objects.json` 的 `module` 字段可查。`python3 bootstrap/test_build.py` 比较反转前端与核心模块发现顺序后的全部 19 个输入、符号和指纹。串行 L5 仍独立保留作参考。
 - `PYADAMAS_BOOTSTRAP_JOBS` 是 CMake 变量，控制种子进程并发（0 自动，1–19 手动）；它独立于 `cmake --build ... -j`。机器资源受限时可用 `bash bootstrap/bootstrap.sh -DPYADAMAS_BOOTSTRAP_JOBS=4`。工作队列并发度不会改变分区编号或链接顺序。
 - 单体编译可显式设置 `PYADAMAS_CODEGEN_JOBS=4`（默认串行，Linux x86-64，适用 `-O0`），用 `PYADAMAS_CODEGEN_TRACE=1` 确认实际并行。它与 19 单元的 `PYADAMAS_BOOTSTRAP_JOBS` 独立。手工导出编译器单体时给 `tools/selfhost_manifest.py --emit compiler` 加 `--abi-dir` 指向源码所在目录。详见 [R95 使用范围及证明](../docs/arch/199-r95-parallel-codegen.md)。
 - 在上述后端进程数基础上，另设 `PYADAMAS_PARALLEL_LOWER=1` 可对符合条件的大型单体并行生成函数和类方法的 IR。两阶段复用同一并发预算，不改变普通程序默认值。详见 [R96 使用与复测记录](../docs/arch/200-r96-parallel-lowering.md)。
@@ -43,7 +70,7 @@ Windows 固定点验证以当前编译器为 stage1，在新目录逐代生成 s
 
 短程序计时独立于门禁。`python3 bootstrap/profile_short.py --prepare --probe build/phase-probe --entry --json build/phase-first.json` 构建隔离探针，默认对微验六例做双档双入口配对。见 [R99 测量口径](../docs/arch/203-r99-short-profile.md)。
 
-可选 `-DPYADAMAS_COMPACT_RT=ON` 在 GNU ld 下预合并运行库只读节，默认保留逐函数布局。`pyadamas build-batch` 支持按行接收制表符分隔的 `-O0` 或 `-O2`、源文件和输出路径，逐条返回状态码。详见 [R100 使用与测量](../docs/arch/204-r100-batch-link.md)。
+可选 `-DPYADAMAS_COMPACT_RT=ON` 在 GNU ld 下预合并运行库只读节，默认保留逐函数布局。`pyadamas build-batch` 支持按行接收制表符分隔的 `-O0`、`-O2` 或 `-O3`、源文件和输出路径，逐条返回状态码。`-O3` 为独立档位：在 `-O2` 原管线 `inline` 后紧接一个 `escape`（默认 33 遍），不改变 `-O2` 调度。详见 [R100 使用与测量](../docs/arch/204-r100-batch-link.md)。
 
 `PYADAMAS_LINKER=lld` 仅为用户程序的最终链接选择 PATH 中的 `ld.lld`，默认不启用。双档验证用 `--linker lld`。文件路径用 `python3 tools/selfhost_manifest.py --group opt` 等命令查看；[R101](../docs/arch/205-r101-loop-link-layout.md) 说明了命名映射和异常表兼容约束。
 

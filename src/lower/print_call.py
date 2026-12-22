@@ -20,9 +20,9 @@ def print_cls_one_dunder(m: IrMod, f: IrFn, v: int, ci: Cls, nm: str) -> int:
 
 def print_cls_dunder_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
     # dunder_str(prefer_repr=0)：__str__ → __repr__；prefer_repr=1：只用 __repr__。
-    lci: int = cls_find(ty)
+    lci: int = cls_find(m.imports, ty)
     if lci < 0:
-        pci: int = pymodcls_by_ty(ty)
+        pci: int = pymodcls_by_ty(m.imports, ty)
         if pci >= 0:
             if prefer_repr == 0:
                 s1m: int = pymodcls_one_dunder(m, f, v, ty, "__str__")
@@ -30,7 +30,7 @@ def print_cls_dunder_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> 
                     return s1m
             return pymodcls_one_dunder(m, f, v, ty, "__repr__")
         return -1
-    ci: Cls = CLASSES[lci]
+    ci: Cls = m.imports.registry.items[lci]
     if prefer_repr == 0:
         s1: int = print_cls_one_dunder(m, f, v, ci, "__str__")
         if s1 >= 0:
@@ -39,11 +39,11 @@ def print_cls_dunder_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> 
 
 
 def print_cls_default_str(m: IrMod, f: IrFn, ty: str) -> int:
-    lci: int = cls_find(ty)
+    lci: int = cls_find(m.imports, ty)
     nm: str = "object"
     if lci >= 0:
-        nm = CLASSES[lci].name
-    elif pymodcls_by_ty(ty) >= 0:
+        nm = m.imports.registry.items[lci].name
+    elif pymodcls_by_ty(m.imports, ty) >= 0:
         nm = ty
     return e_const_str(m, f, intern_str(m, "<" + nm + " object>"))
 
@@ -60,26 +60,26 @@ def builtin_type_repr(m: IrMod, f: IrFn, v: int) -> int:
 
 
 def print_cls_str_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
-    eci: int = enum_cls_inst_of_ty(ty)
+    eci: int = enum_cls_inst_of_ty(m.imports, ty)
     if eci >= 0:
         # 枚举的 str 为 ClassName.member，repr 为 <ClassName.member: value>。
         if prefer_repr == 1:
-            return enum_repr_of(m, f, CLASSES[eci], v)
-        return enum_str_of(m, f, CLASSES[eci], v)
+            return enum_repr_of(m, f, m.imports.registry.items[eci], v)
+        return enum_str_of(m, f, m.imports.registry.items[eci], v)
     s: int = print_cls_dunder_v(m, f, v, ty, prefer_repr)
     if s >= 0:
         return s
     return print_cls_default_str(m, f, ty)
 
 
-def print_cls_ok(ty: str) -> bool:
+def print_cls_ok(imports_ctx: PyImportContext, ty: str) -> bool:
     # 用户类打印面：非异常类（异常值走 is_exc_name / pymodcls 的异常分支），
     # 且类定义在本模块的 CLASSES 表里。
-    if is_exc_ty_text(ty):
+    if is_exc_ty_text(imports_ctx, ty):
         return False
-    if cls_find(ty) >= 0:
+    if cls_find(imports_ctx, ty) >= 0:
         return True
-    if pymodcls_is_ty(ty) and not pymodcls_is_exc_ty(ty):
+    if pymodcls_is_ty(imports_ctx, ty) and not pymodcls_is_exc_ty(imports_ctx, ty):
         return True
     return False
 
@@ -109,7 +109,7 @@ def print_separator(m: IrMod, f: IrFn, first: int, fslot: int, sep_slot: int) ->
 # A print call evaluates all arguments before acquiring the output lock.
 # An argument may be a borrowed element overwritten by a subsequent call.
 def print_pin(m: IrMod, f: IrFn, v: int, ty: str) -> None:
-    own: int = own_kind_of(ty)
+    own: int = own_kind_of(m.imports, ty)
     if own == 1:
         rc_inc(m, f, v)
         rc_temp_push_borrowed(m, f, v)
@@ -148,18 +148,19 @@ def emit_print_star(m: IrMod, f: IrFn, seq: int, et: str, first: int,
     fn_switch(f, done)
 
 
-def print_filelike_ok(fty: str) -> bool:
+def print_filelike_ok(m: IrMod, fty: str) -> bool:
     # FileLike 要求同时提供 read 和 write；模块类与用户类使用不同的方法表。
-    if lg_on() == 0:
+    if m.facts.language_gaps == 0:
         return False
-    pci: int = pymodcls_by_ty(fty)
+    imports_ctx: PyImportContext = m.imports
+    pci: int = pymodcls_by_ty(imports_ctx, fty)
     if pci >= 0:
-        if pymodcls_method_row(pci, "read") >= 0 and pymodcls_method_row(pci, "write") >= 0:
+        if pymodcls_method_row(imports_ctx, pci, "read") >= 0 and pymodcls_method_row(imports_ctx, pci, "write") >= 0:
             return True
         return False
-    ci: int = cls_find(fty)
+    ci: int = cls_find(m.imports, fty)
     if ci >= 0:
-        if cls_lk_find(CLASSES[ci], "read") >= 0 and cls_lk_find(CLASSES[ci], "write") >= 0:
+        if cls_lk_find(m.imports.registry.items[ci], "read") >= 0 and cls_lk_find(m.imports.registry.items[ci], "write") >= 0:
             return True
     return False
 
@@ -221,9 +222,9 @@ def print_file_slot(m: IrMod, f: IrFn, env: Env, kw_file: list[Node], file_v: in
     if kw_file:
         fty: str = expr_type(m, env, kw_file[0])
         if fty != IR_FILE:
-            if not print_filelike_ok(fty):
+            if not print_filelike_ok(m, fty):
                 unsup("print(file=...) 只支持 file 对象，得到 " + fty)
-        fv: int = file_v if m.legacy_canonical == 0 else gen_expr(m, f, env, kw_file[0])
+        fv: int = file_v if m.policy.single_evaluation else gen_expr(m, f, env, kw_file[0])
         fslot = fn_slot_new(f, IR_FILE)
         store_tmp_slot(m, f, fslot, fv, IR_FILE)
     return fslot
@@ -232,7 +233,7 @@ def print_file_slot(m: IrMod, f: IrFn, env: Env, kw_file: list[Node], file_v: in
 def print_sep_slot(m: IrMod, f: IrFn, env: Env, kw_sep: list[Node], sep_v: int) -> int:
     sep_slot: int = -1
     if kw_sep:
-        sv: int = sep_v if m.legacy_canonical == 0 else gen_expr(m, f, env, kw_sep[0])
+        sv: int = sep_v if m.policy.single_evaluation else gen_expr(m, f, env, kw_sep[0])
         sep_slot = fn_slot_new(f, IR_STR)
         store_tmp_slot(m, f, sep_slot, sv, IR_STR)
     return sep_slot
@@ -314,14 +315,14 @@ def print_stdout_value(m: IrMod, f: IrFn, v: int, aty: str) -> None:
                             IR_STR, [v])
         rc_temp_push_borrowed(m, f, nps)
         e_call_rt_void(m, f, "pa_print_str", [nps])
-    elif pymodcls_by_ty(aty) >= 0:
-        pci_p: int = pymodcls_by_ty(aty)
+    elif pymodcls_by_ty(m.imports, aty) >= 0:
+        pci_p: int = pymodcls_by_ty(m.imports, aty)
         dunder_p: str = "__str__"
-        if pymodcls_method_row(pci_p, "__str__") < 0:
+        if pymodcls_method_row(m.imports, pci_p, "__str__") < 0:
             dunder_p = "__repr__"
         psv: int = pymodcls_dunder_str_v(m, f, v, aty, dunder_p)
         e_call_rt_void(m, f, "pa_print_str", [psv])
-    elif print_cls_ok(aty):
+    elif print_cls_ok(m.imports, aty):
         pcs: int = print_cls_str_v(m, f, v, aty, 0)
         e_call_rt_void(m, f, "pa_print_str", [pcs])
     else:
@@ -335,15 +336,15 @@ def print_emit_args(m: IrMod, f: IrFn, env: Env, args: list[Node], values: list[
     i: int = 0
     while i < len(args):
         if args[i].kind == "BIN" and args[i].head == "Starred" and len(args[i].kids) == 1:
-            if m.legacy_canonical == 1:
+            if not m.policy.single_evaluation:
                 print_starred(m, f, env, args[i].kids[0], first, fslot, sep_slot)
             else:
                 emit_print_star(m, f, values[i], kinds[i], first, fslot, sep_slot)
             i += 1
             continue
         print_separator(m, f, first, fslot, sep_slot)
-        v: int = values[i] if m.legacy_canonical == 0 else gen_expr(m, f, env, args[i])
-        aty: str = kinds[i] if m.legacy_canonical == 0 else expr_type(m, env, args[i])
+        v: int = values[i] if m.policy.single_evaluation else gen_expr(m, f, env, args[i])
+        aty: str = kinds[i] if m.policy.single_evaluation else expr_type(m, env, args[i])
         if fslot >= 0:
             gen_print_val_file(m, f, v, aty, fslot)
         else:
@@ -357,14 +358,14 @@ def print_emit_end(m: IrMod, f: IrFn, env: Env, fslot: int, kw_end: list[Node], 
     if fslot >= 0:
         file_reg = e_load_slot(m, f, fslot, IR_FILE)
         if kw_end:
-            if m.legacy_canonical == 1:
+            if not m.policy.single_evaluation:
                 end_v = gen_expr(m, f, env, kw_end[0])
             e_call_rt_void(m, f, "pa_file_write", [file_reg, end_v])
         else:
             e_call_rt_void(m, f, "pa_file_write",
                            [file_reg, e_const_str(m, f, intern_str(m, "\n"))])
     elif kw_end:
-        ev: int = end_v if m.legacy_canonical == 0 else gen_expr(m, f, env, kw_end[0])
+        ev: int = end_v if m.policy.single_evaluation else gen_expr(m, f, env, kw_end[0])
         e_call_rt_void(m, f, "pa_print_str", [ev])
     else:
         e_call_rt_void(m, f, "pa_print_end", [])
@@ -374,7 +375,7 @@ def print_emit_end(m: IrMod, f: IrFn, env: Env, fslot: int, kw_end: list[Node], 
 def print_emit_flush(m: IrMod, f: IrFn, env: Env, fslot: int, file_reg: int,
                      kw_flush: list[Node], flush_v: int) -> None:
     if kw_flush:
-        if m.legacy_canonical == 1:
+        if not m.policy.single_evaluation:
             gen_expr(m, f, env, kw_flush[0])
         if kw_flush[0].head != "Constant(False)":
             skip_flush: int = -1
@@ -407,7 +408,7 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     flush_v: int = -1
 
     # 常规模式在加锁前依次求值位置参数和关键字；legacy 模式保留各输出点的求值。
-    if m.legacy_canonical == 0:
+    if m.policy.single_evaluation:
         keyword_count: int = len(kw_file) + len(kw_sep) + len(kw_end) + len(kw_flush)
         print_eval_args(m, f, env, args, keyword_count, values, kinds)
         for group in n.groups:
@@ -496,7 +497,7 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         if ety == "bytes":
             e_call_rt_void(m, f, "pa_print_bytes", [ev])
             return
-        if print_cls_ok(ety):
+        if print_cls_ok(m.imports, ety):
             pce: int = print_cls_str_v(m, f, ev, ety, 1)
             e_call_rt_void(m, f, "pa_print_str", [pce])
             return
@@ -534,9 +535,9 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
     unsup("print sequence element " + ety)
 
 
-def print_elem_ok(ety: str) -> int:
+def print_elem_ok(imports_ctx: PyImportContext, ety: str) -> int:
     if len(ety) > 7 and ety[len(ety) - 7:len(ety)] == " | None":
-        return print_elem_ok(ety[0:len(ety) - 7])
+        return print_elem_ok(imports_ctx, ety[0:len(ety) - 7])
     if ety == "tuple[]":
         return 1
     if print_elem_op(ety) != "":
@@ -547,7 +548,7 @@ def print_elem_ok(ety: str) -> int:
         return 1
     if ety == IR_NONE or ety == "bytes":
         return 1
-    if print_cls_ok(ety):
+    if print_cls_ok(imports_ctx, ety):
         return 1
     if ety == "complex":
         return 1
@@ -596,7 +597,7 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     if ty_is_dict_ty(aty):
         gen_print_dict(m, f, v, aty)
         return
-    if print_cls_ok(aty):
+    if print_cls_ok(m.imports, aty):
         pcv: int = print_cls_str_v(m, f, v, aty, 0)
         e_call_rt_void(m, f, "pa_print_str", [pcv])
         return
@@ -655,9 +656,9 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     # 同构序列使用循环，异构定长 tuple 按静态下标展开。
     ets: list[str] = []
     if is_tuple == 1:
-        ets = tuple_elem_tys(aty)
+        ets = m.semantic.types.tuple_elements(aty)
     else:
-        ets = [list_inner_ty(aty)]
+        ets = [m.semantic.types.list_element(aty)]
     variadic: bool = False
     empty_tuple: bool = False
     if is_tuple == 1 and len(ets) == 2 and ets[1] == "...":
@@ -684,7 +685,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
                 e_call_rt_void(m, f, "pa_print_str",
                                [e_const_str(m, f, intern_str(m, ", "))])
             ety1: str = ets[j1]
-            if print_elem_ok(ety1) == 0:
+            if print_elem_ok(m.imports, ety1) == 0:
                 unsup("print sequence element " + ety1)
             ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
             if ety1 == "unknown":
@@ -699,7 +700,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
         e_call_rt_void(m, f, "pa_print_str",
                        [e_const_str(m, f, intern_str(m, ")"))])
         return
-    if print_elem_ok(ety) == 0:
+    if print_elem_ok(m.imports, ety) == 0:
         unsup("print sequence element " + ety)
     if is_tuple == 1:
         e_call_rt_void(m, f, "pa_print_str",
@@ -893,9 +894,9 @@ def gen_print_seq_file(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int,
                        fslot: int) -> None:
     ets: list[str] = []
     if is_tuple == 1:
-        ets = tuple_elem_tys(aty)
+        ets = m.semantic.types.tuple_elements(aty)
     else:
-        ets = [list_inner_ty(aty)]
+        ets = [m.semantic.types.list_element(aty)]
     variadic: bool = False
     empty_tuple: bool = False
     if is_tuple == 1 and len(ets) == 2 and ets[1] == "...":
@@ -932,7 +933,7 @@ def gen_print_seq_file(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int,
             print_const_f(m, f, ",", fslot)
         print_const_f(m, f, ")", fslot)
         return
-    if print_elem_ok(ety) == 0:
+    if print_elem_ok(m.imports, ety) == 0:
         unsup("print sequence element " + ety + ", file=...")
     if is_tuple == 1:
         print_const_f(m, f, "(", fslot)

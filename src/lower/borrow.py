@@ -4,47 +4,12 @@
 # 运行期解析函数名即可，无模块级依赖）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# lower_borrow.py — M2：stage0 cpp-final:src/lower/borrow.cpp 的只读借用槽细化移植
-#
-# 拼接位置：lower 组尾段；被 lower_mod2.lower_module_ir 的 -O2 后置精化段调用（与
-# stage0 finalize_borrow_slots 同位置：str_iadd_refine 之后、ir_relocate_early_fin 之前）。
-# --opt=pipe 隐含 lower_opt_level>=2，因此 M2 口径下生效；canonical(-O0) 路径零调用，
-# 产物逐字节不变。
-#
-# 目标形态（stage0 -O2 默认开 borrow_opt；旧 C++ 设计记录已移除）：
-#   for x in xs:                 # x 是已知堆类型槽
-#       v = xs[i]                # 降级成 [rc_inc(v); old=load.slot x; store.slot x,v; rc_dec(old)]
-#       ... 只把 x 作纯读 ...
-#   # 出口 [load.slot x; rc_dec; store.slot x, 0]
-# 容器根（xs 的来源槽）是「调用方持有引用」的形参、且函数体内从不写该槽时，槽 x 只是
-# 只读借用：删掉 store 形状的 inc/old-load/dec 与出口 load/dec（保留清零 store），每轮
-# 省一对 RC 记账；计数守恒论证见 borrow.cpp 头注释（容器那份引用贯穿函数体）。
-#
-# 本移植的范围（负结论，实测见 docs/arch/144-r62-m2-borrow.md）：
-#   * 只移植 PARAM 根：根槽是形参、容器类型（list/tuple）、不取址、函数体内无实写。
-#     FRESHLOCAL / PRIVATE_GLOBAL / GLOBAL 根（需要支配集/SCC/入口私有全局分析）未
-#     移植 —— 候选直接跳过（fail-closed，不会误删）。证据：572 例 M2 语料里 C++ borrow
-#     只在 3 例生效（builtin_for_zip / for_list_str_build / for_list_str_sum），3 例
-#     全是 PARAM 根；stage0 -O2 的 PYADAMAS_BORROW_OPT=0 与 pa --opt=pipe 在这 3 例
-#     逐字节相同 = 除 borrow 外的 refinements/pass 均已对齐。
-#   * 运行时调用分类只保留 C++ borrow_classify.cpp 的 Pure ∪ Sync 名单（BORROW_PURE_RT）；
-#     名单外的 call.rt（C++ 的 Dispatch/ListMut/Susp/Bad）一律「整函数跳过」。C++ 对
-#     Dispatch/ListMut 还有候选级证明（根不可达/接收者不别名），本移植按整函数拒绝
-#     处理 —— 比 C++ 更保守，不会多删引用。
-#   * index.set/field.set/Gen*/extern/ptr 等「任意外部写/挂起」整函数跳过；has_handlers
-#     函数整函数跳过（C++ 的候选级 handler 证明未移植，保守拒绝）。
-#
-# 改写（与 borrow.cpp 逐条对应）：删 store 形状的三条 inc/old-load/dec（i-2/i-1/i+1）
-# 与出口 [load; dec] 两条；保留清零 store（内联重映射后槽有落点，清零无害且避免陈旧
-# 指针）。槽标记 slot_owned=false（IR dump 不可见；canonical 路径不经过本遍）。
-# 内联侧收益自动传播：opt_inline.py 的 owned 判据从 IR 形状反推（load.slot 的 dst 被
-# rc_dec 消费），删掉出口 load/dec 后借槽自然不再是 owned，内联入口不再为它发清零
-# store —— 与 C++ slot_owned=false 的 inline 行为一致。
+# 只读借用：调用方持有的列表或元组形参在整个调用期间保持存活。
+# 若根槽不被改写、不取址，元素只读且不逃逸，元素槽无需额外持有引用。
+# 删除写槽前后的 retain、旧值读取和释放，以及出口的读取和释放；保留清零写入。
+# 无法证明安全时跳过，包括外部写入、挂起、异常处理和未分类的运行时调用。
 
-# ── 运行时调用分类：C++ borrow_classify.cpp 的 Pure ∪ Sync 名单（463 项）──
-# 生成口径：`return RtClass::Pure/Sync` 分支的 case 名 → cpp-final:src/ir/rtfn_names.h 的 IR
-# 文本名。名单外的 call.rt 一律整函数跳过（见头注释）。Sync 只有 print 的
-# lock/unlock/flush 三项（不接收对象实参，对借用集等价于 Pure）。
+# 下列运行时调用不使借用引用失效。同步操作仅包括输出锁和刷新。
 BORROW_PURE_RT: list[str] = [
     "pa_list_new", "pa_list_get", "pa_list_contains", "pa_list_eq", "pa_list_index", "pa_list_count", "pa_list_sum_i64", "pa_list_sum_f64",
     "pa_list_min_i64", "pa_list_max_i64", "pa_list_slice", "pa_list_copy", "pa_list_reversed", "pa_sorted_list", "pa_list_sorted_by", "pa_list_repeat",
@@ -57,7 +22,7 @@ BORROW_PURE_RT: list[str] = [
     "pa_gc_write_barrier", "pa_rc_temp", "pa_rc_temp_unknown", "pa_rc_temp_take", "pa_rc_mark", "pa_rc_cleanup", "pa_rc_shutdown", "pa_gc_shutdown",
     "pa_closure_new", "pa_dict_new", "pa_dict_set", "pa_dict_get", "pa_dict_get_or", "pa_dict_get_opt", "pa_dict_contains", "pa_dict_key_at",
     "pa_dict_version", "pa_dict_keys", "pa_dict_values", "pa_dict_items", "pa_dict_eq", "pa_dict_copy", "pa_dict_from_pairs", "pa_dict_pop",
-    "pa_dict_popitem", "pa_dict_pop_last", "pa_dict_remove", "pa_dict_clear", "pa_dict_update", "pa_dict_update_f64", "pa_set_eq", "pa_set_from_list", "pa_set_union",
+    "pa_dict_popitem", "pa_dict_pop_last", "pa_dict_remove", "pa_dict_clear", "pa_dict_update", "pa_dict_update_f64", "pa_dict_update_bool", "pa_set_eq", "pa_set_from_list", "pa_set_union",
     "pa_set_intersection", "pa_set_difference", "pa_set_symdiff", "pa_set_intersect_update", "pa_set_difference_update", "pa_set_symdiff_update", "pa_isinstance", "pa_isinstance_class",
     "pa_is_named_class", "pa_is_exc", "pa_is_seq", "pa_is_dict", "pa_is_str", "pa_is_complex", "pa_obj_class_id", "pa_class_name",
     "pa_class_repr", "pa_class_new", "pa_class_ctor", "pa_class_method", "pa_super_lookup", "pa_attr_get", "pa_attr_has", "pa_attr_dict_view",
@@ -111,7 +76,6 @@ BORROW_PURE_RT: list[str] = [
 
 
 def borrow_rt_ok(name: str) -> bool:
-    # C++ classify_rt ∈ {Pure, Sync} 白名单判定（线性表；编译期调用点少）。
     i: int = 0
     while i < len(BORROW_PURE_RT):
         if BORROW_PURE_RT[i] == name:
@@ -120,87 +84,33 @@ def borrow_rt_ok(name: str) -> bool:
     return False
 
 
-# ── IR 文本操作数解析小工具（Rec.text 是 canonical 行本体，含 dst 前缀）──
-def borrow_vregs_in(s: str) -> list[int]:
-    # 扫出文本里的全部 %<digits>（与 ir_model.ir_vregs_in 同口径；不依赖 ir 组顺序）。
-    out: list[int] = []
-    i: int = 0
-    while i < len(s):
-        if s[i] == "%":
-            j: int = i + 1
-            while j < len(s) and s[j] >= "0" and s[j] <= "9":
-                j += 1
-            if j > i + 1:
-                out.append(int(s[i + 1:j]))
-                i = j
-            else:
-                i += 1
-        else:
-            i += 1
-    return out
-
-
 def borrow_operands(r: Rec) -> list[int]:
-    # 指令的操作数 vreg（去掉行首 dst）。
-    vs: list[int] = borrow_vregs_in(r.text)
-    if r.dst < 0 or not vs:
-        return vs
-    if vs[0] == r.dst:
-        return vs[1:]
-    return vs
+    rec_sync(r)
+    return r.uses
 
 
-def borrow_rt_name(t: str) -> str:
-    # "... = call.rt pa_rc_inc(%5)" -> "pa_rc_inc"（无则 ""）。
-    p: int = t.find("call.rt ")
-    if p < 0:
-        return ""
-    q: int = t.find("(", p + 8)
-    if q < 0:
-        return ""
-    return t[p + 8:q]
+def rec_slot(r: Rec) -> int:
+    rec_sync(r)
+    return r.operands.slot
 
 
-def borrow_call_vregs(t: str) -> list[int]:
-    # call.rt 实参 vreg 列表（括号内；字面量实参不计）。
-    p: int = t.find("(")
-    if p < 0:
-        return []
-    q: int = t.find(")", p + 1)
-    if q < 0:
-        q = len(t)
-    return borrow_vregs_in(t[p + 1:q])
+def rec_value(r: Rec) -> int:
+    rec_sync(r)
+    return r.uses[0] if r.uses else -1
 
 
-def borrow_comma_vreg(t: str) -> int:
-    # "store.slot s2, %54" / "store.global g2, %1" -> 值 vreg（无则 -1）。
-    p: int = t.find(", ")
-    if p < 0:
-        return -1
-    return rec_text_arg_vreg(t, p + 2)
+def borrow_rt_name(r: Rec) -> str:
+    rec_sync(r)
+    return r.operands.symbol
 
 
-def borrow_index_base(t: str, op: str) -> int:
-    # "index.get %b[%i]" / "index.get.unchecked %b[%i]" -> base vreg（无则 -1）。
-    p: int = t.find(op)
-    if p < 0:
-        return -1
-    q: int = t.find("%", p + len(op))
-    if q < 0:
-        return -1
-    return rec_text_arg_vreg(t, q)
-
-
-def borrow_const_int(t: str) -> int:
-    # "const.int <lit>" -> 整数值（C++ Inst.imm；调用方只对 const.int 用）。
-    p: int = t.find("const.int ")
-    if p < 0:
-        return 0
-    return int(t[p + 10:])
+def borrow_const_int(r: Rec) -> int:
+    rec_sync(r)
+    return int(r.operands.immediate)
 
 
 def borrow_is_container_ty(t: str) -> bool:
-    # C++ is_container_ty：仅 List/Tuple（dict/set 等不做借用根）。
+    # 字典和集合不能作为借用根。
     if t in ("list", "tuple"):
         return True
     if len(t) > 6 and t[len(t) - 1] == "]" and (t.startswith("list[") or t.startswith("tuple[")):
@@ -239,15 +149,15 @@ def borrow_ty_has_token(t: str, name: str) -> bool:
     return False
 
 
-def borrow_contains_class(t: str) -> bool:
-    # C++ contains_class 的文本口径（宁可多识别：类值出现 → 借用候选更保守）。
+def borrow_contains_class(scope_ctx: PyImportContext, t: str) -> bool:
+    # 只要类型中可能出现用户类，就保守处理析构和转换的副作用。
     if t == "":
         return False
-    if cls_find(t) >= 0:
+    if cls_find(scope_ctx, t) >= 0:
         return True
     i: int = 0
-    while i < len(CLASS_TYS):
-        if borrow_ty_has_token(t, CLASS_TYS[i]):
+    while i < len(scope_ctx.registry.names):
+        if borrow_ty_has_token(t, scope_ctx.registry.names[i]):
             return True
         i += 1
     return False
@@ -272,27 +182,18 @@ def borrow_minus_list(n: int) -> list[int]:
 
 
 def borrow_bb_targets(r: Rec) -> list[int]:
-    # 块末 jump/branch 的 bb 目标（"jump bb2" / "branch %c, bb2, bb3"）。
-    out: list[int] = []
-    t: str = r.text
-    i: int = 0
-    while i + 1 < len(t):
-        if t[i] == "b" and t[i + 1] == "b":
-            j: int = i + 2
-            while j < len(t) and t[j] >= "0" and t[j] <= "9":
-                j += 1
-            if j > i + 2:
-                out.append(int(t[i + 2:j]))
-            i = j
-        else:
-            i += 1
-    return out
+    if r.op not in ("jump", "branch"):
+        return []
+    rec_sync(r)
+    if r.op == "branch":
+        return [r.operands.target, r.operands.target2]
+    return [r.operands.target]
 
-# ── 借用遍本体（逐条对应 cpp-final:src/lower/borrow.cpp 的 BorrowPass；全局候选未移植）──
 class BorrowPass:
     # 显式字段声明（类体注解，非 __init__ 内隐式字段）：隐式字段定型器只建模
     # 常量/字面量/类构造初值，`self.x = <helper call>` 会 fail-closed；本类字段
     # 在 build() 里由 helper 调用填充，必须走显式字段（与 opt_inline.InlCtx 同口径）。
+    imports_ctx: PyImportContext
     f: IrFn
     ns: int
     nv: int
@@ -310,7 +211,8 @@ class BorrowPass:
     class_values: int
     edits: list[int]
 
-    def __init__(self, f: IrFn) -> None:
+    def __init__(self, imports_ctx: PyImportContext, f: IrFn) -> None:
+        self.imports_ctx = imports_ctx
         self.f = f
         self.ns = len(f.slot_ty)
         self.nv = 0
@@ -332,7 +234,7 @@ class BorrowPass:
         return self.f.blocks[b].insts[i]
 
     def build_reach(self) -> None:
-        # C++ build_reach：入口 + EH landing/end 块种子；后继 = 块内所有 jump/branch。
+        # 从入口和异常处理块出发，沿跳转与分支标记可达块。
         nb: int = len(self.f.blocks)
         self.reach = borrow_zero_list(nb)
         if nb == 0:
@@ -377,14 +279,16 @@ class BorrowPass:
         f: IrFn = self.f
         ns: int = self.ns
         self.build_reach()
-        # 数组尺寸：max(f.nv, 文本里最大 vreg+1)。
+        # Include both definitions and reads, even when a value has no users.
         maxv: int = f.nv
         bi: int = 0
         while bi < len(f.blocks):
             ins: list[Rec] = f.blocks[bi].insts
             j: int = 0
             while j < len(ins):
-                vs: list[int] = borrow_vregs_in(ins[j].text)
+                if ins[j].dst >= maxv:
+                    maxv = ins[j].dst + 1
+                vs: list[int] = borrow_operands(ins[j])
                 k: int = 0
                 while k < len(vs):
                     if vs[k] + 1 > maxv:
@@ -425,10 +329,8 @@ class BorrowPass:
                         self.multidef[r.dst] = 1
                     self.def_blk[r.dst] = bi
                     self.def_pos[r.dst] = j
-                vs = borrow_vregs_in(r.text)
+                vs = borrow_operands(r)
                 k: int = 0
-                if r.dst >= 0 and len(vs) > 0 and vs[0] == r.dst:
-                    k = 1
                 while k < len(vs):
                     u: int = vs[k]
                     if u >= 0 and u < nv:
@@ -438,19 +340,19 @@ class BorrowPass:
                     k += 1
                 op: str = r.op
                 if op == "slot.addr":
-                    s2: int = rec_text_slot(r.text, "slot.addr s")
+                    s2: int = rec_slot(r)
                     if s2 >= 0 and s2 < ns:
                         self.addr_taken[s2] = 1
                 elif op == "global.addr":
-                    # C++ has_global_addr：本子集不发射；出现即整函数拒（保守）。
+                    # 取址后无法证明全局变量不会被修改。
                     self.has_hard_bad = 1
                 elif op == "call.direct" or op == "vcall" or op == "call" or op == "import.module":
                     self.has_user_call = 1
                 elif op == "call.rt":
-                    if not borrow_rt_ok(borrow_rt_name(r.text)):
+                    if not borrow_rt_ok(borrow_rt_name(r)):
                         self.has_hard_bad = 1
                 elif op == "index.set" or op == "index.set.unchecked" or op == "field.set":
-                    # C++ 按接收者证明放行；未移植 → 整函数跳过（保守）。
+                    # 未证明接收者与容器根不别名，跳过整个函数。
                     self.has_hard_bad = 1
                 elif op[0:4] == "gen.":
                     self.has_hard_bad = 1
@@ -463,25 +365,25 @@ class BorrowPass:
         self.class_values = 0
         i2: int = 0
         while i2 < ns:
-            if borrow_contains_class(f.slot_ty[i2]):
+            if borrow_contains_class(self.imports_ctx, f.slot_ty[i2]):
                 self.class_values = 1
             i2 += 1
         i2 = 0
         while i2 < len(f.vtypes):
-            if borrow_contains_class(f.vtypes[i2]):
+            if borrow_contains_class(self.imports_ctx, f.vtypes[i2]):
                 self.class_values = 1
             i2 += 1
         i2 = 0
         while i2 < len(f.param_ty):
-            if borrow_contains_class(f.param_ty[i2]):
+            if borrow_contains_class(self.imports_ctx, f.param_ty[i2]):
                 self.class_values = 1
             i2 += 1
-        if borrow_contains_class(f.ret):
+        if borrow_contains_class(self.imports_ctx, f.ret):
             self.class_values = 1
         return
 
     def trace(self, v0: int) -> list[int]:
-        # Mov 链溯源（C++ BorrowPass::trace）：返回 [ok, blk, pos]；多定义/无定义/链长 -> 失败。
+        # 沿 mov 链回溯定义；定义不唯一或链过长则放弃。
         v: int = v0
         depth: int = 0
         while v >= 0 and depth < 32:
@@ -511,7 +413,7 @@ class BorrowPass:
         r: Rec = self.inst(tr[1], tr[2])
         if r.op != "const.int":
             return 0
-        if borrow_const_int(r.text) == 0:
+        if borrow_const_int(r) == 0:
             return 1
         return 0
 
@@ -521,22 +423,22 @@ class BorrowPass:
         if i < 0 or i >= len(ins):
             return 0
         st: Rec = ins[i]
-        if st.op != "store.slot" or rec_text_slot(st.text, "store.slot s") != s:
+        if st.op != "store.slot" or rec_slot(st) != s:
             return 0
-        if self.trace_zero(borrow_comma_vreg(st.text)) == 0:
+        if self.trace_zero(rec_value(st)) == 0:
             return 0
         j: int = i
-        while j > 0 and ins[j - 1].op == "const.int" and borrow_const_int(ins[j - 1].text) == 0:
+        while j > 0 and ins[j - 1].op == "const.int" and borrow_const_int(ins[j - 1]) == 0:
             j -= 1
         if j < 2:
             return 0
         ld: Rec = ins[j - 2]
         dc: Rec = ins[j - 1]
-        if ld.op != "load.slot" or rec_text_slot(ld.text, "load.slot s") != s or ld.dst < 0:
+        if ld.op != "load.slot" or rec_slot(ld) != s or ld.dst < 0:
             return 0
-        if dc.op != "call.rt" or borrow_rt_name(dc.text) != "pa_rc_dec":
+        if dc.op != "call.rt" or borrow_rt_name(dc) != "pa_rc_dec":
             return 0
-        da: list[int] = borrow_call_vregs(dc.text)
+        da: list[int] = borrow_operands(dc)
         if len(da) != 1 or da[0] != ld.dst:
             return 0
         return 1
@@ -547,23 +449,23 @@ class BorrowPass:
         if i < 0 or i + 1 >= len(ins):
             return 0
         r: Rec = ins[i]
-        if r.op != "load.slot" or rec_text_slot(r.text, "load.slot s") != s or r.dst < 0:
+        if r.op != "load.slot" or rec_slot(r) != s or r.dst < 0:
             return 0
         dc: Rec = ins[i + 1]
-        if dc.op != "call.rt" or borrow_rt_name(dc.text) != "pa_rc_dec":
+        if dc.op != "call.rt" or borrow_rt_name(dc) != "pa_rc_dec":
             return 0
-        da: list[int] = borrow_call_vregs(dc.text)
+        da: list[int] = borrow_operands(dc)
         if len(da) != 1 or da[0] != r.dst:
             return 0
         j: int = i + 2
-        while j < len(ins) and ins[j].op == "const.int" and borrow_const_int(ins[j].text) == 0:
+        while j < len(ins) and ins[j].op == "const.int" and borrow_const_int(ins[j]) == 0:
             j += 1
         if j >= len(ins):
             return 0
         st: Rec = ins[j]
-        if st.op != "store.slot" or rec_text_slot(st.text, "store.slot s") != s:
+        if st.op != "store.slot" or rec_slot(st) != s:
             return 0
-        if self.trace_zero(borrow_comma_vreg(st.text)) == 0:
+        if self.trace_zero(rec_value(st)) == 0:
             return 0
         return 1
 
@@ -578,7 +480,7 @@ class BorrowPass:
             i: int = 0
             while i < len(ins):
                 r: Rec = ins[i]
-                if r.op == "store.slot" and rec_text_slot(r.text, "store.slot s") == p:
+                if r.op == "store.slot" and rec_slot(r) == p:
                     if self.is_exit_zero_store(bi, i, p) == 0:
                         return 1
                 i += 1
@@ -586,7 +488,7 @@ class BorrowPass:
         return 0
 
     def validate_param_root(self, p: int, s: int) -> int:
-        # C++ validate_slot_root 的 PARAM 分支（其余根种类未移植 -> 拒）。
+        # 只接受来自形参的借用根。
         if p == s:
             return 0
         if p < 0 or p >= self.ns:
@@ -602,7 +504,7 @@ class BorrowPass:
         return 1
 
     def use_ok(self, r: Rec, x: int, s: int) -> int:
-        # C++ BorrowPass::use_ok（root = PARAM：contained=false，用户调用/Dispatch 一律拒）。
+        # 用户调用和动态分派可能让借用值逃逸。
         op: str = r.op
         ops: list[int] = borrow_operands(r)
         if (op == "bin.add" or op == "bin.sub" or op == "bin.mul" or op == "bin.div" or
@@ -622,11 +524,11 @@ class BorrowPass:
                 return 1
             return 0
         if op == "store.slot":
-            if rec_text_slot(r.text, "store.slot s") != s and borrow_comma_vreg(r.text) == x:
+            if rec_slot(r) != s and rec_value(r) == x:
                 return 1
             return 0
         if op == "store.global":
-            if borrow_comma_vreg(r.text) == x:
+            if rec_value(r) == x:
                 return 1
             return 0
         if op == "index.set" or op == "index.set.unchecked":
@@ -640,7 +542,7 @@ class BorrowPass:
         if op == "list.new" or op == "tuple.new":
             return 1
         if op == "call.rt":
-            nm: str = borrow_rt_name(r.text)
+            nm: str = borrow_rt_name(r)
             if (nm == "pa_rc_dec" or nm == "pa_rc_dec_exit" or nm == "pa_rc_dec_unknown" or
                     nm == "pa_rc_temp_take" or nm == "pa_rc_temp" or
                     nm == "pa_rc_temp_unknown" or nm == "pa_rc_cleanup"):
@@ -687,13 +589,13 @@ class BorrowPass:
         return 0
 
     def analyze(self, s: int) -> int:
-        # C++ analyze_candidate(is_g=false, s) 的 PARAM 根子集；成功时把删除点追加进 self.edits。
+        # 证据齐备后才记录删除点。
         if s < 0 or s >= self.ns:
             return 0
         ty: str = self.f.slot_ty[s]
-        if is_heap(ty) == 0 or ty == "unknown":
+        if is_heap(self.imports_ctx, ty) == 0 or ty == "unknown":
             return 0
-        if s < len(self.f.slot_unknown) and self.f.slot_unknown[s] == 1:
+        if s < len(self.f.ownership.dynamic) and self.f.ownership.dynamic[s] == 1:
             return 0
         if self.param_slot[s] == 1 or self.addr_taken[s] == 1:
             return 0
@@ -710,7 +612,7 @@ class BorrowPass:
             i: int = 0
             while i < len(ins):
                 r: Rec = ins[i]
-                if r.op != "store.slot" or rec_text_slot(r.text, "store.slot s") != s:
+                if r.op != "store.slot" or rec_slot(r) != s:
                     i += 1
                     continue
                 if self.is_exit_zero_store(bi, i, s) == 1:
@@ -719,22 +621,22 @@ class BorrowPass:
                 any_store = 1
                 if i < 2 or i + 1 >= len(ins):
                     return 0
-                v: int = borrow_comma_vreg(r.text)
+                v: int = rec_value(r)
                 inc: Rec = ins[i - 2]
                 ld: Rec = ins[i - 1]
                 dc: Rec = ins[i + 1]
-                if inc.op != "call.rt" or borrow_rt_name(inc.text) != "pa_rc_inc":
+                if inc.op != "call.rt" or borrow_rt_name(inc) != "pa_rc_inc":
                     return 0
-                ia: list[int] = borrow_call_vregs(inc.text)
+                ia: list[int] = borrow_operands(inc)
                 if len(ia) != 1 or ia[0] != v:
                     return 0
-                if ld.op != "load.slot" or rec_text_slot(ld.text, "load.slot s") != s or ld.dst < 0:
+                if ld.op != "load.slot" or rec_slot(ld) != s or ld.dst < 0:
                     return 0
                 if self.nuses[ld.dst] != 1:
                     return 0
-                if dc.op != "call.rt" or borrow_rt_name(dc.text) != "pa_rc_dec":
+                if dc.op != "call.rt" or borrow_rt_name(dc) != "pa_rc_dec":
                     return 0
-                da: list[int] = borrow_call_vregs(dc.text)
+                da: list[int] = borrow_operands(dc)
                 if len(da) != 1 or da[0] != ld.dst:
                     return 0
                 tr: list[int] = self.trace(v)
@@ -743,9 +645,9 @@ class BorrowPass:
                 il: Rec = self.inst(tr[1], tr[2])
                 if il.op != "index.get" and il.op != "index.get.unchecked":
                     return 0
-                if is_heap(il.typ) == 0 or il.typ == "unknown":
+                if is_heap(self.imports_ctx, il.typ) == 0 or il.typ == "unknown":
                     return 0
-                base: int = borrow_index_base(il.text, il.op)
+                base: int = rec_value(il)
                 if base < 0:
                     return 0
                 bt: list[int] = self.trace(base)
@@ -754,7 +656,7 @@ class BorrowPass:
                 csrc: Rec = self.inst(bt[1], bt[2])
                 if csrc.op != "load.slot":
                     return 0
-                p: int = rec_text_slot(csrc.text, "load.slot s")
+                p: int = rec_slot(csrc)
                 if self.validate_param_root(p, s) == 0:
                     return 0
                 if root_idx == -2:
@@ -781,7 +683,7 @@ class BorrowPass:
             i = 0
             while i < len(ins):
                 r = ins[i]
-                if r.op != "load.slot" or rec_text_slot(r.text, "load.slot s") != s or r.dst < 0:
+                if r.op != "load.slot" or rec_slot(r) != s or r.dst < 0:
                     i += 1
                     continue
                 # 已验证 borrow store 的旧值装载（i+1 是对应 store）。
@@ -817,7 +719,7 @@ class BorrowPass:
         return 1
 
     def sort_and_apply(self) -> None:
-        # 与 C++ 同序应用：块号降序、块内位置降序（删除左移不影响更前面的位置）。
+        # 按块号和块内位置逆序删除，避免使后续位置失效。
         i: int = 1
         while i < len(self.edits):
             key: int = self.edits[i]
@@ -848,19 +750,17 @@ class BorrowPass:
             s += 1
         if len(borrowed) == 0:
             return
-        # 标记 slot_owned=false（C++ 帧释放清单口径；IR dump 不可见）。
+        # 帧退出时不再释放借用槽。
         s = 0
         while s < len(borrowed):
             q: int = borrowed[s]
-            if q >= 0 and q < len(self.f.slot_owned):
-                self.f.slot_owned[q] = 0
-                self.f.owned_false.append(q)
+            self.f.ownership.refine(q)
             s += 1
         self.sort_and_apply()
         return
 
 
-def borrow_readonly_slots_fn(f: IrFn) -> None:
+def borrow_readonly_slots_fn(imports_ctx: PyImportContext, f: IrFn) -> None:
     # stage0 borrow_readonly_slots：生成器/空块跳过；has_handlers 函数保守跳过（见头注释）。
     if f.is_coro != 0:
         return
@@ -870,37 +770,22 @@ def borrow_readonly_slots_fn(f: IrFn) -> None:
         return
     if f.has_handlers != 0:
         return
-    p: BorrowPass = BorrowPass(f)
+    p: BorrowPass = BorrowPass(imports_ctx, f)
     p.build()
     if p.has_hard_bad == 1:
         return
     p.run()
     return
 
-# ── stage0 fixup_early_releases（0.358）的出口记账 ────────────────────
-# 单遍降级在发射 return 出口的释放时还看不到「源码序在 return 之后才写」的
-# 槽的最终 slot_owned；C++ 在 emit_return 里记 EarlyReleaseSite{块, 当时
-# owned 快照}，函数体降级完再由 fixup_early_releases 给这些出口补
-# load.slot + pa_rc_dec_unknown（只补 unknown 槽、跳过 borrow 槽）。这里用
-# 进程内全局表复刻（lower 段按函数顺序顺序降级，记完统一在模块管线尾部修）。
-EARLY_BLOCKS: list[int] = []
-EARLY_FNS: list[int] = []
-EARLY_OWNED: list[str] = []
-# qdebt：stage0 compile_ctor_wrapper（class_lower.cpp）在 emit_return 之后
-# **不调用** fixup_early_releases —— 它 emit_return 时记录的 EarlyReleaseSite
-# 留在 Lowerer::rc_state_ 里，被**下一个** compile_function_body 的
-# fixup_early_releases 消费：按新函数自己的最终 slot_owned 给 site.blk 补
-# load.slot + pa_rc_dec_unknown。这是 stage0 既有行为（571_union_types 的
-# take_box_int 比声明多一对 s0 释放就是这条泄漏），IR 逐字节必须复刻。
-LEAK_BLOCKS: list[int] = []
-LEAK_OWNED: list[str] = []
+# 提前返回时尚不知道后续写入会使哪些槽获得所有权。记录块与当时的快照，
+# 函数体完成后补上缺少的释放。构造包装器的待处理站点由下一函数接管。
 
 
 def owned_snapshot(f: IrFn) -> str:
     snap: str = ""
     i: int = 0
-    while i < len(f.slot_owned):
-        if f.slot_owned[i] == 1:
+    while i < len(f.ownership.acquired):
+        if f.ownership.acquired[i] == 1:
             snap += "1"
         else:
             snap += "0"
@@ -911,29 +796,29 @@ def owned_snapshot(f: IrFn) -> str:
 def record_early_site(m: IrMod, f: IrFn) -> None:
     if f.is_coro != 0:
         return
-    EARLY_BLOCKS.append(f.cur)
-    EARLY_FNS.append(f.idx)
-    EARLY_OWNED.append(owned_snapshot(f))
+    m.releases.blocks.append(f.cur)
+    m.releases.functions.append(f.idx)
+    m.releases.owned.append(owned_snapshot(f))
 
 
-def leak_early_site(f: IrFn) -> None:
+def leak_early_site(m: IrMod, f: IrFn) -> None:
     # 合成 ctor 的 emit_return 站点：不就地 fixup，挂起给下一个函数（stage0）。
     if f.is_coro != 0:
         return
-    LEAK_BLOCKS.append(f.cur)
-    LEAK_OWNED.append(owned_snapshot(f))
+    m.releases.pending_blocks.append(f.cur)
+    m.releases.pending_owned.append(owned_snapshot(f))
 
 
 def consume_leaks(m: IrMod, f: IrFn) -> None:
     # 下一个 compile_function_body 等价物开始：接管挂起的 ctor 泄漏站点。
     i: int = 0
-    while i < len(LEAK_BLOCKS):
-        EARLY_BLOCKS.append(LEAK_BLOCKS[i])
-        EARLY_FNS.append(f.idx)
-        EARLY_OWNED.append(LEAK_OWNED[i])
+    while i < len(m.releases.pending_blocks):
+        m.releases.blocks.append(m.releases.pending_blocks[i])
+        m.releases.functions.append(f.idx)
+        m.releases.owned.append(m.releases.pending_owned[i])
         i += 1
-    LEAK_BLOCKS.clear()
-    LEAK_OWNED.clear()
+    m.releases.pending_blocks.clear()
+    m.releases.pending_owned.clear()
 
 
 def fixup_early_releases(m: IrMod) -> None:
@@ -941,10 +826,10 @@ def fixup_early_releases(m: IrMod) -> None:
 
 def fixup_early_range(m: IrMod, start: int) -> None:
     i: int = start
-    while i < len(EARLY_BLOCKS):
-        fi: int = EARLY_FNS[i]
-        b: int = EARLY_BLOCKS[i]
-        snap: str = EARLY_OWNED[i]
+    while i < len(m.releases.blocks):
+        fi: int = m.releases.functions[i]
+        b: int = m.releases.blocks[i]
+        snap: str = m.releases.owned[i]
         i += 1
         if fi < 0 or fi >= len(m.funcs):
             continue
@@ -962,30 +847,24 @@ def fixup_early_range(m: IrMod, start: int) -> None:
             # qdebt：unknown 域（含显式联合，stage0 同为 TyKind::Unknown）。
             if ty_union_domain(f.slot_ty[s]) == 0:
                 skip = True
-            if s >= len(f.slot_owned) or f.slot_owned[s] != 1:
+            if s >= len(f.ownership.acquired) or f.ownership.acquired[s] != 1:
                 skip = True
             if s < len(snap) and snap[s] == "1":
                 skip = True
-            k: int = 0
-            while k < len(f.borrow_slots):
-                if f.borrow_slots[k] == s:
-                    skip = True
-                k += 1
+            if s in f.ownership.borrowed:
+                skip = True
             if not skip:
                 v: int = fn_alloc(f)
                 f.vtypes[v] = f.slot_ty[s]
-                ld: Rec = Rec()
-                ld.op = "load.slot"
-                ld.text = vs(v) + " = load.slot s" + str(s)
+                ld: Rec = rec_storage("load.slot", s, -1)
                 ld.dst = v
+                rec_seal(ld)
                 ld.typ = f.slot_ty[s]
                 ld.line = line
                 extra.append(ld)
-                dc: Rec = Rec()
-                dc.op = "call.rt"
-                dc.text = "_ = call.rt pa_rc_dec_unknown(" + vs(v) + ")"
-                dc.dst = -1
-                dc.typ = ""
+                dc: Rec = rec_call("call.rt", "pa_rc_dec_unknown", [v])
+                dc.dash = 1
+                rec_seal(dc)
                 dc.line = line
                 extra.append(dc)
             s += 1
@@ -996,9 +875,9 @@ def fixup_early_range(m: IrMod, start: int) -> None:
                 insts.append(extra[j])
                 j += 1
             insts.append(ret)
-    while len(EARLY_BLOCKS) > start:
-        EARLY_BLOCKS.pop()
-    while len(EARLY_FNS) > start:
-        EARLY_FNS.pop()
-    while len(EARLY_OWNED) > start:
-        EARLY_OWNED.pop()
+    while len(m.releases.blocks) > start:
+        m.releases.blocks.pop()
+    while len(m.releases.functions) > start:
+        m.releases.functions.pop()
+    while len(m.releases.owned) > start:
+        m.releases.owned.pop()

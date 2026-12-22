@@ -5,11 +5,11 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
-def flat_exception_type(name: str) -> bool:
+def flat_exception_type(scope_ctx: PyImportContext, name: str) -> bool:
     if is_exc_name(name):
         return True
-    ci: int = cls_find(name)
-    if ci >= 0 and CLASSES[ci].is_exc == 1 and CLASSES[ci].rich == 0:
+    ci: int = cls_find(scope_ctx, name)
+    if ci >= 0 and scope_ctx.registry.items[ci].is_exc == 1 and scope_ctx.registry.items[ci].rich == 0:
         return True
     return False
 
@@ -20,46 +20,46 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("call func shape")
     fn0: Node = fk[0]
     # sizeof/addr 是 struct 特殊形式；struct 名调用是构造。用户同名
-    # 函数/类/变量优先（stage0 同判据）。
+    # 函数/类/变量优先（同判据）。
     if is_name_expr(fn0):
         cbn0: str = head_args(fn0.head)
         if cbn0 == "sizeof" and struct_builtin_free(m, env, cbn0):
             return sizeof_call(m, f, env, n)
         if cbn0 == "addr" and struct_builtin_free(m, env, cbn0):
             return addr_call(m, f, env, n)
-        if struct_find(cbn0) >= 0 and fn_slot_find(f, cbn0) < 0 and gfind(m, cbn0) < 0:
+        if struct_find(m.semantic.c_imports, cbn0) >= 0 and fn_slot_find(f, cbn0) < 0 and gfind(m, cbn0) < 0:
             return struct_construct(m, f, env, n, cbn0)
     # @classmethod 里的 cls(...) —— 构造**运行期实际类**（子类也正确），
-    # 不是声明类的静态构造（口径 = cpp-final:src/lower/call.cpp 的 class_self 分支）。
+    # 不是声明类的静态构造（类接收者分支口径）。
     if env.class_receiver != "" and fn0.kind == "LEAF" and \
             fn0.head == "Name(" + env.class_receiver + ")":
         crt: str = env.tys[env.find(env.class_receiver)] if env.find(env.class_receiver) >= 0 else ""
         if crt.startswith("type["):
-            cci: int = cls_find(crt[5:len(crt) - 1])
+            cci: int = cls_find(m.imports, crt[5:len(crt) - 1])
             if cci >= 0:
-                cmv: int = cm_ctor_gen(m, f, env, n, fn0, CLASSES[cci])
+                cmv: int = cm_ctor_gen(m, f, env, n, fn0, m.imports.registry.items[cci])
                 if cmv >= 0:
                     return cmv
     # 模块类接收者上的 static/class 方法调用（fn0 = mod.Cls.m 或 C.m）：
     # 先于 instance_call_type/natcls_callee_gen，避免对 kcm.K 求值类对象。
     if is_attribute_expr(fn0):
-        pcc_early: int = pymodcls_expr_class(fn0.kids[0])
+        pcc_early: int = pymodcls_expr_class(m.imports, fn0.kids[0])
         if pcc_early >= 0:
             return pymodcls_method_call(m, f, env, n, fn0, pcc_early,
                                         fn0.head[11:len(fn0.head) - 1])
     # B13：类实例调用（r() / a[0]()）→ __call__ vcall（类名本身仍走构造）。
     bty_ic: str = instance_call_type(m, env, f, fn0)
     if bty_ic != "":
-        return gen_instance_call_lower(m, f, env, n, fn0, CLASSES[cls_find(bty_ic)])
+        return gen_instance_call_lower(m, f, env, n, fn0, m.imports.registry.items[cls_find(m.imports, bty_ic)])
     if is_attribute_expr(fn0):
-        sattr0: str = c_struct_attr_name(fn0)
-        if sattr0 != "" and struct_find(sattr0) >= 0:
+        sattr0: str = c_struct_attr_name(m, fn0)
+        if sattr0 != "" and struct_find(m.semantic.c_imports, sattr0) >= 0:
             return struct_construct(m, f, env, n, sattr0)
-        cf_c: int = cabi_member(fn0, env, 1)
+        cf_c: int = cabi_member(m, fn0, env, 1)
         if cf_c >= 0:
             return cabi_call(m, f, env, n, cf_c)
         # T-COV B04：itertools.chain.from_iterable（语法形态特判）。
-        if it_is_fromiter(fn0):
+        if it_is_fromiter(m.imports, fn0):
             return it_fromiter_gen(m, f, env, n)
         # 模块链：super().<m>(...) → 基类实现直接调用（stdlib/configparser）。
         if is_super_receiver(fn0.kids[0]):
@@ -73,31 +73,31 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if tv0 != "":
             return gen_type_attr_call(m, f, env, n, tv0, fn0.head[11:len(fn0.head) - 1])
         # 网关：native 模块成员调用（math.sqrt/os.path.exists/net.bind/...）。
-        mv: int = mod_resolve_attr(fn0)
-        if mv == 1:
-            return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
-        if mv == 2:
-            unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+        mv: PyMemberRef = mod_resolve_attr(m.imports, fn0)
+        if mv.kind == 1:
+            return mod_call(m, f, env, n, mv.mod, mv.member)
+        if mv.kind == 2:
+            unsup("import " + mv.mod + " member " + mv.member +
                   " (模块成员表未建模)")
         # 纯 Python stdlib 源模块成员调用（模块编译管线：extern 全局
         # 函数值 + 间接 call，默认实参在调用点补 const）。
-        pv: int = pymod_attr_resolve(fn0)
-        if pv == 1:
-            return pymod_call(m, f, env, n, PY_RES_M[0], PY_RES_N[0], -1)
-        if pv == 2:
-            unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+        pv: PyMemberRef = pymod_attr_resolve(m.imports, fn0)
+        if pv.kind == 1:
+            return pymod_call(m, f, env, n, pv.mod, pv.member, -1)
+        if pv.kind == 2:
+            unsup("import " + pv.mod + " member " + pv.member +
                   " 不可调用 (常量)")
-        if pv == 3:
-            unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+        if pv.kind == 3:
+            unsup("import " + pv.mod + " member " + pv.member +
                   " (模块成员表未建模)")
-        if pv == 4:
+        if pv.kind == 4:
             # 模块类构造（extern ctor 全局 + 间接 call + def_heap 口径）。
-            return pymodcls_construct(m, f, env, n, PY_RES_M[0], PY_RES_N[0])
-        if pv == 5:
+            return pymodcls_construct(m, f, env, n, pv.mod, pv.member)
+        if pv.kind == 5:
             # T-COV B04：itertools 原生成员（rt 直调，lower_itertools）。
-            if PY_RES_M[0] == "functools":
-                return ft_gen(m, f, env, n, PY_RES_N[0])
-            return it_gen(m, f, env, n, PY_RES_N[0])
+            if pv.mod == "functools":
+                return ft_gen(m, f, env, n, pv.member)
+            return it_gen(m, f, env, n, pv.member)
         attr: str = fn0.head[11:len(fn0.head) - 1]
         if is_sys_mod(fn0.kids[0]):
             if attr == "exit":
@@ -121,8 +121,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return zconj
         if bty4[0:5] == "chan[":
             return vt_method(m, f, env, n, fn0.kids[0], bty4, attr)
-        # B06：类对象值接收者（type[C]）按类接收者分派（stage0
-        # expr_assign.cpp 的 ClassObj 分支：ot = ot->sub[0] 后走类方法路径）。
+        # B06：类对象值接收者（type[C]）按类接收者分派（
+        # 类对象分支：ot = ot->sub[0] 后走类方法路径）。
         if bty4[0:5] == "type[" and len(bty4) > 6 and bty4[len(bty4) - 1] == "]":
             bty4 = bty4[5:len(bty4) - 1]
         # 只接管已建模的 Task/Future 方法，不截获其它类的同名方法。
@@ -141,7 +141,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return gen_file_close(m, f, env, n, fn0, attr)
             return gen_file_misc(m, f, env, n, fn0, attr)
         if bty4 == "bytes" and attr == "decode":
-            # stage0：recv 先求值，encoding/errors 实参照常求值后丢弃，
+            # recv 先求值，encoding/errors 实参照常求值后丢弃，
             # pa_bytes_decode 只吃接收者。
             recv0: int = gen_expr(m, f, env, fn0.kids[0])
             bargs: list[Node] = maybe_grp(n, "args:")
@@ -161,7 +161,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 btup8: str = ty_opt_strip(expr_type(m, env, bargs8[0]))
                 if btup8 == "tuple":
                     unsup("bytes." + attr + " untyped tuple argument")
-                betys8: list[str] = tuple_elem_tys(btup8)
+                betys8: list[str] = m.semantic.types.tuple_elements(btup8)
                 ib8: int = 0
                 while ib8 < len(betys8):
                     if betys8[ib8] != "..." and betys8[ib8] != "bytes":
@@ -176,7 +176,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # T-COV B14：bytes 方法面（实现见 lower_call2.gen_bytes_method_call）。
             return gen_bytes_method_call(m, f, env, n, fn0, attr)
         if bty4 == IR_STR and attr == "encode":
-            # stage0：recv 先求值，encoding 实参求值后丢弃，pa_str_encode(recv)。
+            # recv 先求值，encoding 实参求值后丢弃，pa_str_encode(recv)。
             recv1: int = gen_expr(m, f, env, fn0.kids[0])
             eargs: list[Node] = maybe_grp(n, "args:")
             ie: int = 0
@@ -186,12 +186,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rve: int = e_call_rt(m, f, "pa_str_encode", "bytes", [recv1])
             rc_temp_push_borrowed(m, f, rve)
             return rve
-        ci4: int = cls_find(bty4)
+        ci4: int = cls_find(m.imports, bty4)
         if ci4 >= 0:
-            return gen_cls_method_call(m, f, env, n, fn0, CLASSES[ci4], attr)
-        if dict_key_ty(bty4) != "" and attr == "get":
+            return gen_cls_method_call(m, f, env, n, fn0, m.imports.registry.items[ci4], attr)
+        if m.semantic.types.dict_key(bty4) != "" and attr == "get":
             return gen_dict_get(m, f, env, n, fn0, bty4)
-        pci4: int = pymodcls_by_ty(bty4)
+        pci4: int = pymodcls_by_ty(m.imports, bty4)
         if pci4 >= 0:
             # 模块类实例方法（vcall 槽来自模块方法表）。
             return pymodcls_method_call(m, f, env, n, fn0, pci4, attr)
@@ -200,10 +200,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return natcls_meth_gen(m, f, env, n, fn0, bty4, attr)
         if attr == "append":
             bty2: str = expr_type(m, env, fn0.kids[0])
-            et2: str = container_elem_ty_unk(bty2)
+            et2: str = container_elem_ty_unk(m.imports, bty2)
             if et2 == "":
                 unsup("append on " + bty2)
-            lk2: int = seq_list_kind(bty2)
+            lk2: int = seq_list_kind(m.imports, bty2)
             if lk2 < 0:
                 unsup("append on " + bty2)
             args3: list[Node] = maybe_grp(n, "args:")
@@ -211,7 +211,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if len(args3) != 1:
                 unsup("append argument count")
             # 空容器实参按目标元素类型定型（ds.append({})：期望类型来自
-            # list[dict[...]] 的元素域，stage0 从调用点参数类型拿到）。
+            # list[dict[...]] 的元素域，从调用点参数类型拿到）。
             exp2: str = m.expect
             m.expect = et2
             av2: int = gen_expr(m, f, env, args3[0])
@@ -219,14 +219,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             m.expect = exp2
             at2e: str = at2
             if et2 == "unknown" and at2 == IR_FLOAT:
-                # stage0 coerce(float, unknown)：CPYFLOAT 装箱（临时栈 unknown 口径）。
+                # coerce(float, unknown)：CPYFLOAT 装箱（临时栈 unknown 口径）。
                 av2 = e_call_rt(m, f, "pa_any_from_f64", "unknown", [av2])
                 rc_temp_push_unknown(m, f, av2)
                 fresh_add(f, av2)
                 at2e = "unknown"
             else:
                 av2 = coerce(m, f, av2, at2, et2)
-                # 写入种类按 stage0 coerce 后的 vreg 类型：int→float 变 float，
+                # 写入种类取转换后的寄存器类型：int 转 float 后按浮点写入，
                 # 其余（含 int/heap→unknown）保持源类型（unknown 只对 float 装箱）。
                 at2e = at2
                 if at2 == IR_INT and et2 == IR_FLOAT:
@@ -234,7 +234,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             owned2: int = take_owned_fresh(m, f, av2, et2, at2e)
             store_list_elem_pa(m, f, base2, bty2, av2, at2e, owned2)
             e_call_rt_void(m, f, "pa_list_append",
-                           [base2, av2, e_const_int(m, f, heap_arg_of(et2))])
+                           [base2, av2, e_const_int(m, f, heap_arg_of(m.imports, et2))])
             return e_const_none(m, f)
         return gen_method_call(m, f, env, n, fn0, attr)
     if not is_name_expr(fn0):
@@ -242,9 +242,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
             if is_name_expr(fn0.kids[0]):
                 gcn: str = head_args(fn0.kids[0].head)
-                if cls_find(gcn) >= 0:
-                    return gen_construct(m, f, env, CLASSES[cls_find(gcn)], n)
-            receiver_ci: int = pymodcls_by_ty(expr_type(m, env, fn0))
+                if cls_find(m.imports, gcn) >= 0:
+                    return gen_construct(m, f, env, m.imports.registry.items[cls_find(m.imports, gcn)], n)
+            receiver_ci: int = pymodcls_by_ty(m.imports, expr_type(m, env, fn0))
             if receiver_ci >= 0:
                 return pymodcls_instance_call(m, f, env, n, fn0, receiver_ci)
         indirect_ty: str = chained_call_type(m, env, fn0)
@@ -252,64 +252,61 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return call_hook_value(m, f, env, n, fn0, indirect_ty)
         if expr_type(m, env, fn0) == "unknown":
             # 未知签名的链式调用值（functools.update_wrapper(x, y)(...)）
-            # → stage0 lower_call 的通用动态调用路径。
+            # → 调用降级的通用动态调用路径。
             return gen_dyn_unknown_call(m, f, env, n, fn0)
         unsup("indirect call: " + fn0.head + " at " + str(n.line) + " of " + expr_type(m, env, fn0))
     cnm: str = head_args(fn0.head)
     # 模块类实例调用 r(...)（__call__）：vcall 槽 + 返回类型（推断后）口径。
     if fn_slot_find(f, cnm) >= 0 or gfind(m, cnm) >= 0:
         bty_call: str = expr_type(m, env, fn0)
-        pci_call: int = pymodcls_by_ty(bty_call)
+        pci_call: int = pymodcls_by_ty(m.imports, bty_call)
         if pci_call >= 0:
             # cover1：from <模块> import <类> 的绑定名调用是**构造**（类别名），
             # 不是实例调用；此前把 `from io import BytesIO` 后的 BytesIO() 当成
             # 实例 __call__ 拒绝。局部槽同名（遮蔽）仍按实例调用。
             is_cls_bind: bool = False
             if fn_slot_find(f, cnm) < 0:
-                frx: int = pymod_from_row(cnm)
-                if frx >= 0 and PY_FROM_KIND[frx] == 3:
+                frx: PySymbolBinding = pymod_from_row(m.imports, cnm)
+                if frx.kind == 3:
                     is_cls_bind = True
             if not is_cls_bind:
                 return pymodcls_instance_call(m, f, env, n, fn0, pci_call)
-            # 类别名绑定是**构造**（stage0 construct_imported）：构造点
+            # 类别名绑定是**构造**（导入构造）：构造点
             # 发射 extern ctor 符号 + 间接 call，不是实例 __call__。
-            return pymodcls_construct(m, f, env, n, PY_FROM_MOD[frx], PY_FROM_MEM[frx])
+            return pymodcls_construct(m, f, env, n, frx.mod, frx.member)
     # T-COV B04：from itertools import <原生成员> 之后的名字调用。
-    if it_imp_find(cnm) >= 0:
-        return it_gen(m, f, env, n, it_imp_member(cnm))
+    if it_imp_find(m.imports, cnm):
+        return it_gen(m, f, env, n, it_imp_member(m.imports, cnm))
     # from functools import <原生成员> 之后的名字调用。
-    if ft_imp_find(cnm) >= 0:
+    if ft_imp_find(m.imports, cnm):
         return ft_imp_gen(m, f, env, n, cnm)
     ngi: int = natcls_imp_gen(m, f, env, n, cnm)
     if ngi >= 0:
         return ngi
     # 网关：from <native> import <fn> 之后的名字调用。
-    if mod_resolve_call_name(cnm):
-        return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
+    native_call: PyMemberRef = mod_resolve_call_name(m.imports, cnm)
+    if native_call.kind == 1:
+        return mod_call(m, f, env, n, native_call.mod, native_call.member)
     # issubclass 常量折叠（模块类继承链）。
     if cnm == "issubclass":
         return gen_issubclass(m, f, env, n)
     # from <纯 Python 模块> import <fn|cls> 之后的名字调用。
-    fr: int = pymod_from_row(cnm)
-    if fr >= 0 and PY_FROM_MOD[fr] == "typing" and cls_find(cnm) >= 0:
-        # typing_seed 预注入全部别名；当前模块定义的同名类优先。
-        fr = -1
-    if fr >= 0:
-        fkf: int = PY_FROM_KIND[fr]
+    fr: PySymbolBinding = pymod_from_row(m.imports, cnm)
+    if fr.kind > 0 and not (fr.mod == "typing" and cls_find(m.imports, cnm) >= 0):
+        fkf: int = fr.kind
         if fkf == 1:
             return pymod_call_bound(m, f, env, n, fr)
         if fkf == 3:
-            return pymodcls_construct(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr])
+            return pymodcls_construct(m, f, env, n, fr.mod, fr.member)
         unsup("from-import " + cnm + " 不可调用 (常量)")
-    if cls_find(cnm) >= 0:
-        eci3: int = cls_find(cnm)
-        if CLASSES[eci3].is_enum == 1:
-            # 枚举类按值构造 `Color(2)`（stage0 class_lower.cpp 的
-            # lower_enum_by_value：逐成员比 value，命中返回成员对象）。
-            return enum_construct(m, f, env, CLASSES[eci3], n)
-        return gen_construct(m, f, env, CLASSES[eci3], n)
+    if cls_find(m.imports, cnm) >= 0:
+        eci3: int = cls_find(m.imports, cnm)
+        if m.imports.registry.items[eci3].is_enum == 1:
+            # 枚举类按值构造 `Color(2)`：逐成员比 value，命中返回成员对象。
+            return enum_construct(m, f, env, m.imports.registry.items[eci3], n)
+        return gen_construct(m, f, env, m.imports.registry.items[eci3], n)
     # B06：类对象值当构造器（静态类型 type[C]）——仍是原类直接构造
-    # （stage0 cpp-final:src/lower/call.cpp 的 ClassObj 分支：静态类型已知，直接 obj.new）。
+    # （类对象分支：静态类型已知，直接 obj.new）。
     if is_name_expr(fn0):
         bty_cv0: str = ""
         gvi: int = gfind(m, cnm)
@@ -320,14 +317,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             bty_cv0 = f.slot_ty[svi]
         if bty_cv0[0:5] == "type[" and len(bty_cv0) > 6 and bty_cv0[len(bty_cv0) - 1] == "]":
             cnv0: str = bty_cv0[5:len(bty_cv0) - 1]
-            if flat_exception_type(cnv0):
+            if flat_exception_type(m.imports, cnv0):
                 return gen_exc_class_value_ctor(m, f, env, n, cnv0)
-            pci_cv0: int = pymodcls_by_ty(cnv0)
+            pci_cv0: int = pymodcls_by_ty(m.imports, cnv0)
             if pci_cv0 >= 0:
-                return pymodcls_construct(m, f, env, n, PM_C_MOD[pci_cv0], PM_C_NAME[pci_cv0])
-            if cls_find(cnv0) >= 0:
-                return gen_construct(m, f, env, CLASSES[cls_find(cnv0)], n)
-    # G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
+                return pymodcls_construct(m, f, env, n, m.imports.layouts[pci_cv0].mod, m.imports.layouts[pci_cv0].name)
+            if cls_find(m.imports, cnv0) >= 0:
+                return gen_construct(m, f, env, m.imports.registry.items[cls_find(m.imports, cnv0)], n)
+    # G8：open(...) 返回 file 对象（open 内建的 IR 形态）。
     if cnm == "open":
         return gen_open(m, f, env, n)
     if cnm in ("make_chan", "join", "sleep"):
@@ -338,12 +335,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if cnm == "range" and builtin_name_free(m, f, cnm):
         return gen_range_call(m, f, env, n)
     if cnm == "type":
-        # R-COV：type(e)（stage0 builtin_reflect.cpp 异常分支）：pa_exc_value_type_name + mov。
+        # R-COV：type(e)（异常分支）：pa_exc_value_type_name + mov。
         argst: list[Node] = maybe_grp(n, "args:")
         if len(argst) != 1:
             unsup("type argument count")
         tty: str = expr_type(m, env, argst[0])
-        if is_exc_value_ty(tty):
+        if is_exc_value_ty(m.imports, tty):
             evt: int = gen_expr(m, f, env, argst[0])
             stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
             rc_temp_push(m, f, stv)
@@ -371,32 +368,35 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args4) != 1:
             unsup("len argument count")
         lty: str = ty_opt_strip(expr_type(m, env, args4[0]))  # B02
-        eci: int = enum_cls_of_ty(lty)
+        imported: int = pymodcls_expr_class(m.imports, args4[0])
+        if imported >= 0 and m.imports.layouts[imported].is_enum == 1:
+            return e_const_int(m, f, len(m.imports.layouts[imported].members))
+        eci: int = enum_cls_of_ty(m.imports, lty)
         if eci >= 0:
-            # len(枚举类对象) = 成员个数（stage0 builtin len 的
+            # len(枚举类对象) = 成员个数（len 内建的
             # enum_cls_obj 分支：类名/类对象属性没有副作用，不求值）。
-            return e_const_int(m, f, len(CLASSES[eci].enum_members))
-        eci_m: int = pymodcls_enum_of_class_ty(lty)
+            return e_const_int(m, f, len(m.imports.registry.items[eci].enum_members))
+        eci_m: int = pymodcls_enum_of_class_ty(m.imports, lty)
         if eci_m >= 0:
-            return e_const_int(m, f, len(PM_C_EMEM[eci_m]))
+            return e_const_int(m, f, len(m.imports.layouts[eci_m].members))
         if lty in ("buffer[float]", "buffer[int]"):
             return e_call_rt(m, f, "pa_buffer_len", IR_INT, [gen_expr(m, f, env, args4[0])])
-        if ty_is_cls(lty) or pymodcls_is_ty(lty):
-            # len(类实例) → dunder __len__ 的 vcall（stage0 builtin len 的
+        if ty_is_cls(m.imports, lty) or pymodcls_is_ty(m.imports, lty):
+            # len(类实例) → dunder __len__ 的 vcall（len 内建的
             # 类分支；返回类型必须是数值域，堆返回未建模 → fail-closed）。
-            if not iter_m_total(lty, "__len__", 0):
+            if not iter_m_total(m.imports, lty, "__len__", 0):
                 unsup("len on " + lty)
-            rty4: str = iter_m_ret(lty, "__len__")
-            if is_heap(rty4) == 1:
+            rty4: str = iter_m_ret(m.imports, lty, "__len__")
+            if is_heap(m.imports, rty4) == 1:
                 unsup("__len__ return type " + rty4)
             rv4: int = gen_expr(m, f, env, args4[0])
-            return e_vcall(m, f, iter_m_slot(lty, "__len__"), rty4, [rv4])
-        # cover1：list[unknown]（AnyIterList / 生成器物化）也有 len。
+            return e_vcall(m, f, iter_m_slot(m.imports, lty, "__len__"), rty4, [rv4])
+        # cover1：list[unknown]（通用可迭代列表 / 生成器物化）也有 len。
         # T-COV B04：range/deque 的 len 走 rt 直调（pa_range_len/pa_deque_len）。
         if ty_is_range_ty(lty) or lty == "collections.deque":
             return seq_len_gen(m, f, env, args4[0], lty)
         # T-COV cov-unk：unknown 上的 len 不许按 list 布局硬解引用
-        # （stage0 builtin_seq.cpp 的 AnyLen 分支：运行期探堆标记 + kind 分派，
+        # （通用长度分支：运行期探堆标记 + kind 分派，
         # 非容器抛 TypeError）。
         if lty == "unknown":
             lvu0: int = gen_expr(m, f, env, args4[0])
@@ -410,6 +410,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return e_len(m, f, lv)
     if cnm in ("anext", "aiter"):
         async_args: list[Node] = maybe_grp(n, "args:")
+        if cnm == "anext" and len(async_args) == 2 and call_has_keywords(n) == 0:
+            source_ty: str = expr_type(m, env, async_args[0])
+            if ty_is_asyncgen(source_ty):
+                source_v: int = eval_before_args(m, f, env, async_args[0], async_args, 1)
+                default_v: int = gen_expr(m, f, env, async_args[1])
+                default_v = coerce(m, f, default_v, expr_type(m, env, async_args[1]), "unknown")
+                flags_v: int = e_const_int(m, f, dynamic_scalar_flags(asyncgen_inner(source_ty)))
+                driver_v: int = e_call_rt(m, f, "pa_asyncgen_anext_default", mk_coro_ty("unknown"),
+                                          [source_v, default_v, flags_v])
+                rc_temp_push(m, f, driver_v)
+                return driver_v
         if len(async_args) == 1 and call_has_keywords(n) == 0:
             async_ty: str = expr_type(m, env, async_args[0])
             if ty_is_asyncgen(async_ty):
@@ -420,7 +431,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 rc_temp_push(m, f, co_async)
                 return co_async
     if cnm == "iter":
-        # iter(x)（stage0 builtin_seq.cpp）：类实例 → dunder __iter__ 的
+        # iter(x)：类实例 → dunder __iter__ 的
         # vcall（def_heap：堆返回进临时栈）；内建容器/unknown → 原值直通。
         argsi: list[Node] = maybe_grp(n, "args:")
         if len(argsi) != 1:
@@ -429,22 +440,22 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ty_is_generator_ty(itx) == 1:
             return gen_expr(m, f, env, argsi[0])
         ik: int = builtin_iter_kind(itx)
-        if m.legacy_canonical == 0 and ik >= 0:
+        if m.policy.iterator_protocol and ik >= 0:
             source: int = gen_expr(m, f, env, argsi[0])
-            it_ty: str = builtin_iter_type(itx)
+            it_ty: str = builtin_iter_type(m.imports, itx)
             elem_it: str = generator_elem_ty(it_ty)
-            own_it: int = 4 if elem_it == IR_FLOAT else own_kind_of(elem_it)
+            own_it: int = 4 if elem_it == IR_FLOAT else own_kind_of(m.imports, elem_it)
             it_obj: int = e_call_rt(m, f, "pa_builtin_iter", it_ty,
                 [source, e_const_int(m, f, ik), e_const_int(m, f, own_it)])
             rc_temp_push(m, f, it_obj)
             return it_obj
-        if ty_is_cls(itx) or pymodcls_is_ty(itx):
-            if not iter_m_total(itx, "__iter__", 0):
+        if ty_is_cls(m.imports, itx) or pymodcls_is_ty(m.imports, itx):
+            if not iter_m_total(m.imports, itx, "__iter__", 0):
                 unsup("iter() of " + itx + " (no usable __iter__)")
-            rix: str = iter_m_ret(itx, "__iter__")
+            rix: str = iter_m_ret(m.imports, itx, "__iter__")
             seqi: int = gen_expr(m, f, env, argsi[0])
-            rvi: int = e_vcall(m, f, iter_m_slot(itx, "__iter__"), rix, [seqi])
-            if is_heap(rix) == 1:
+            rvi: int = e_vcall(m, f, iter_m_slot(m.imports, itx, "__iter__"), rix, [seqi])
+            if is_heap(m.imports, rix) == 1:
                 rc_temp_push(m, f, rvi)
             return rvi
         if (itx == IR_STR or ty_is_list_ty(itx) == 1 or ty_is_tuple_ty(itx) == 1 or
@@ -452,7 +463,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return gen_expr(m, f, env, argsi[0])
         unsup("iter() of " + itx)
     if cnm == "next":
-        # next(x)（stage0 builtin_seq.cpp 的类迭代器分支）：直接 vcall
+        # next(x)（类迭代器分支）：直接 vcall
         # __next__，StopIteration 自然向外传播；堆返回进临时栈（push_temp）。
         argsn: list[Node] = maybe_grp(n, "args:")
         if len(argsn) == 2:
@@ -466,20 +477,20 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("next argument count")
         gtn: str = expr_type(m, env, argsn[0])
         if generator_elem_ty(gtn) != "": return gen_next_v(m, f, env, argsn[0])
-        if ty_is_cls(gtn) or pymodcls_is_ty(gtn):
-            if not iter_m_total(gtn, "__next__", 0):
+        if ty_is_cls(m.imports, gtn) or pymodcls_is_ty(m.imports, gtn):
+            if not iter_m_total(m.imports, gtn, "__next__", 0):
                 unsup("next() on " + gtn + " (no usable __next__)")
-            etn: str = iter_m_ret(gtn, "__next__")
+            etn: str = iter_m_ret(m.imports, gtn, "__next__")
             objn: int = gen_expr(m, f, env, argsn[0])
-            rvn: int = e_vcall(m, f, iter_m_slot(gtn, "__next__"), etn, [objn])
-            if is_heap(etn) == 1:
+            rvn: int = e_vcall(m, f, iter_m_slot(m.imports, gtn, "__next__"), etn, [objn])
+            if is_heap(m.imports, etn) == 1:
                 rc_temp_push_borrowed(m, f, rvn)
             return rvn
         unsup("next() on " + gtn)
     if cnm == "int":
         args9: list[Node] = maybe_grp(n, "args:")
         if len(args9) == 2:
-            # stage0 builtin_text.cpp：int(str, base) → pa_str_to_i64(s, base)；
+            # int(str, base) → pa_str_to_i64(s, base)；
             # 首参非 str 由 typecheck 报错，这里 fail-closed（先求值 s 再 base）。
             at9b: str = expr_type(m, env, args9[0])
             if at9b != IR_STR:
@@ -493,14 +504,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("int argument count")
         at9: str = expr_type(m, env, args9[0])
         if at9 == IR_STR:
-            # int(str) → pa_str_to_i64(s, 10)（stage0 builtin_text.cpp）。
+            # int(str) → pa_str_to_i64(s, 10)。
             av9s: int = gen_expr(m, f, env, args9[0])
             base9: int = e_const_int(m, f, 10)
             return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av9s, base9])
         if at9 == "big":
-            # stage0 builtin_text.cpp：int(big) 是恒等（big 类型原样返回）。
+            # int(big) 是恒等（big 类型原样返回）。
             return gen_expr(m, f, env, args9[0])
-        # 模块链：int(unknown) → pa_any_to_i64（stage0 AnyToI64 解盒；
+        # 模块链：int(unknown) → pa_any_to_i64（unknown 转 int 解盒；
         # stdlib/struct.py 的 int(code)）。
         if at9 in ("unknown", ""):
             avu9: int = gen_expr(m, f, env, args9[0])
@@ -516,7 +527,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args10) != 1:
             unsup("float argument count")
         at10: str = expr_type(m, env, args10[0])
-        if dunder_unary_ret("__float__", at10) == IR_FLOAT:
+        if dunder_unary_ret(m.imports, "__float__", at10) == IR_FLOAT:
             return gen_dunder_unary_named(m, f, env, args10[0], at10, "__float__")
         if at10 == IR_STR:
             # float(str) → pa_str_to_f64(s)（返回值在 %xmm0）。
@@ -526,7 +537,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             av10b: int = gen_expr(m, f, env, args10[0])
             return e_call_rt(m, f, "pa_big_to_f64", IR_FLOAT, [av10b])
         if is_fixed_wide_ty(at10):
-            # B17：定宽整数（u64 等）→ float（stage0 convert_to 的
+            # B17：定宽整数（u64 等）→ float（类型转换的
             # is_fixed_int(from) 分支发 Convert）。
             av10w: int = gen_expr(m, f, env, args10[0])
             return explicit_convert(m, f, av10w, at10, IR_FLOAT)
@@ -552,9 +563,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         avc64: int = gen_expr(m, f, env, argsc64[0])
         return explicit_convert(m, f, avc64, atc64, "u64")
     if cnm == "cast_i64":
-        # G1：stage0 lower_builtin_call 的 cast_* 一视同仁走 convert_to；
+        # G1：内建调用降级的 cast_* 一视同仁走类型转换；
         # 这里补符号版：int/bool/u64/float → int 全部是显式 convert
-        # （int→int 无指令，stage0 同）。
+        # （int→int 无指令，同）。
         argsi64: list[Node] = maybe_grp(n, "args:")
         if len(argsi64) != 1:
             unsup("cast_i64 argument count")
@@ -562,7 +573,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ty_union_domain(ati64) == 1:
             return gen_cast_call(m, f, env, n, cnm)
         if ati64 == "big":
-            # B17：cast_i64(big) = stage0 convert_to big→int（pa_big_to_i64）。
+            # 大整数转 int64 使用 pa_big_to_i64。
             avi64b: int = gen_expr(m, f, env, argsi64[0])
             return coerce(m, f, avi64b, "big", IR_INT)
         if ati64 != IR_INT and ati64 != IR_BOOL and not is_fixed_wide_ty(ati64) and ati64 != IR_FLOAT:
@@ -570,7 +581,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         avi64: int = gen_expr(m, f, env, argsi64[0])
         return explicit_convert(m, f, avi64, ati64, IR_INT)
     if cnm == "bytes":
-        # stage0 builtin_seq bytes()：list 实参先求值一次（丢弃），再求值一次
+        # 序列内建 bytes()：list 实参先求值一次（丢弃），再求值一次
         # 交给 pa_bytes_from_list（-O0 IR 里是两条 list.new 序列）。
         argsb: list[Node] = maybe_grp(n, "args:")
         if len(argsb) == 0 or len(argsb) > 2:
@@ -579,20 +590,20 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if atb == "bytes":
             return gen_expr(m, f, env, argsb[0])
         if len(argsb) == 1 and (atb == IR_INT or atb == IR_BOOL or atb == "u64"):
-            # 与 stage0 的 bytes(n) 一致：零填充，新堆值登记临时引用。
+            # bytes(n) 生成零填充缓冲区，并登记临时引用。
             avzb: int = gen_expr(m, f, env, argsb[0])
             avzb2: int = coerce(m, f, avzb, atb, IR_INT)
             rvzb: int = e_call_rt(m, f, "pa_bytes_zeros", "bytes", [avzb2])
             rc_temp_push_borrowed(m, f, rvzb)
             return rvzb
-        if atb != "list[int]" and atb != "list[bool]" and not bytes_tuple_ok(atb):
+        if atb != "list[int]" and atb != "list[bool]" and not bytes_tuple_ok(m, atb):
             unsup("bytes(" + atb + ")")
         gen_expr(m, f, env, argsb[0])
         itemb: int = gen_expr(m, f, env, argsb[0])
         rvb2: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
         rc_temp_push_borrowed(m, f, rvb2)
         return rvb2
-    # stage0 builtin list(x)/list()（pa_str_to_list / pa_list_copy /
+    # 内建 list(x)/list()（pa_str_to_list / pa_list_copy /
     # 空表 pa_list_new(0, kind)）；返回值是新堆值，push_temp 口径 = borrowed。
     if cnm == "list":
         argsl: list[Node] = maybe_grp(n, "args:")
@@ -601,23 +612,23 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsl) != 1:
             unsup("list argument count")
         atl: str = expr_type(m, env, argsl[0])
-        ecil: int = enum_cls_of_ty(atl)
+        ecil: int = enum_cls_of_ty(m.imports, atl)
         if ecil >= 0:
-            # list(枚举类对象) = 成员表（stage0 builtin_container 的
+            # list(枚举类对象) = 成员表（容器内建的
             # enum 类对象分支：物化成员表后按 list 处理）。
-            return enum_member_list(m, f, CLASSES[ecil])
-        ecil_m: int = pymodcls_enum_of_class_ty(atl)
+            return enum_member_list(m, f, m.imports.registry.items[ecil])
+        ecil_m: int = pymodcls_enum_of_class_ty(m.imports, atl)
         if ecil_m >= 0:
             return pymodcls_enum_member_list(m, f, ecil_m)
         # 模块链：list(unknown) → 运行期按种类物化 pa_any_iter_list
-        # （stage0 builtin_container 的 AnyIterList 分支；stdlib/difflib.py）。
+        # （容器内建的通用可迭代列表分支；stdlib/difflib.py）。
         if atl == "unknown":
             au0: int = gen_expr(m, f, env, argsl[0])
             rl0: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [au0])
             rc_temp_push_borrowed(m, f, rl0)
             # Iteration may borrow the original list. The list constructor
             # must create an independent shallow copy, even for unknown x.
-            if m.legacy_canonical == 0:
+            if m.policy.owned_temporaries:
                 fresh: int = e_call_rt(m, f, "pa_list_copy", "list[unknown]", [rl0])
                 rc_temp_push_borrowed(m, f, fresh)
                 return fresh
@@ -633,19 +644,19 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rc_temp_push_borrowed(m, f, rvl2)
             return rvl2
         if ty_is_range_ty(atl) or atl == "collections.deque":
-            # stage0 builtin_seq list(range)/list(deque)：物化（+range 再拷贝）。
+            # 序列内建 list(range)/list(deque)：物化（+range 再拷贝）。
             return builtin_list_seq(m, f, env, argsl[0], atl)
         if ty_is_set_ty(atl):
-            # T-COV B14：list(set) —— stage0 value_as_list 的 Set 分支
+            # T-COV B14：list(set) —— 序列物化的 Set 分支
             # （pa_dict_keys 按插入序物化，新 list 进临时栈）。
             avl3: int = gen_expr(m, f, env, argsl[0])
-            etl3: str = set_elem_ty(atl)
+            etl3: str = m.semantic.types.set_element(atl)
             rvl3: int = e_call_rt(m, f, "pa_dict_keys", "list[" + etl3 + "]", [avl3])
             rc_temp_push_borrowed(m, f, rvl3)
             return rvl3
-        # cover1：list(类实例)（__iter__ 返回生成器）→ stage0
+        # cover1：list(类实例)（__iter__ 返回生成器）→
         # user_iter_to_list_v 的物化路径（pa_gen_next_opt 逐元素收进新列表）。
-        ult: str = user_iter_list_ty(atl)
+        ult: str = user_iter_list_ty(m.imports, atl)
         if ult != "":
             return user_iter_to_list(m, f, env, argsl[0], atl)
         if generator_elem_ty(atl) != "": return gen_to_list_v(m, f, env, argsl[0])
@@ -656,7 +667,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rc_temp_push_borrowed(m, f, rvlb)
             return rvlb
         unsup("list(" + atl + ")")
-    # T-COV：dict()/dict(d)（stage0 builtin dict）。空实参 = 空 dict 字面量
+    # T-COV：dict()/dict(d)（dict 内建）。空实参 = 空 dict 字面量
     # 同形的 pa_dict_new（key_kind/own_kind 由类型定）；dict(d) = pa_dict_copy
     # （结果类型沿用实参；堆值进临时栈，写槽时 retain，与 dict 字面量同口径）。
     if cnm == "dict":
@@ -693,15 +704,15 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("str argument count")
         at11: str = expr_type(m, env, args11[0])
         if at11 == IR_EXC or is_exc_name(at11):
-            # str(异常值) → pa_exc_value_str（stage0 convert_to
+            # str(异常值) → pa_exc_value_str（类型转换
             # Exception→Str 的分支）。call.rt 新堆串 + 临时栈（借用口径：
-            # 写槽时 stage0 走 rc_inc，不是 take）。
+            # 写槽时走 rc_inc，不是 take）。
             av11e: int = gen_expr(m, f, env, args11[0])
             r11e: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [av11e])
             rc_temp_push_borrowed(m, f, r11e)
             return r11e
         if at11 == "big":
-            # stage0 convert_to Big→Str：pa_big_str（新堆串 + 临时栈）。
+            # 类型转换 Big→Str：pa_big_str（新堆串 + 临时栈）。
             av11b: int = gen_expr(m, f, env, args11[0])
             r11b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av11b])
             rc_temp_push(m, f, r11b)
@@ -709,15 +720,15 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if at11 == "type":
             return builtin_type_repr(m, f, gen_expr(m, f, env, args11[0]))
         if at11.startswith("type["):
-            # B06：str(类对象) = pa_class_repr（stage0 convert_to ClassObj 分支）。
+            # B06：str(类对象) = pa_class_repr（类型转换类对象分支）。
             av11c: int = gen_expr(m, f, env, args11[0])
             r11c: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [av11c])
             rc_temp_push_borrowed(m, f, r11c)
             return r11c
-        if pymodcls_by_ty(at11) >= 0:
-            # str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
+        if pymodcls_by_ty(m.imports, at11) >= 0:
+            # str(模块类实例) → vcall __str__（类型转换的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
-        # 模块链：str(本模块用户类实例) → stage0 convert_to 的 Class 分支
+        # 模块链：str(本模块用户类实例) → 类型转换的 Class 分支
         # （dunder_str：__str__ → __repr__ → class_default_str；stdlib/uuid.py 的
         # str(UUID)）。发射形态与 print(类实例) 同一助手（lower_print）。
         if ty_is_range_ty(at11) or at11 == "complex":
@@ -726,26 +737,26 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rs11: int = e_call_rt(m, f, rfn11, IR_STR, [ra11])
             rc_temp_push(m, f, rs11)
             return rs11
-        if print_cls_ok(at11):
+        if print_cls_ok(m.imports, at11):
             av11p: int = gen_expr(m, f, env, args11[0])
             return print_cls_str_v(m, f, av11p, at11, 0)
         if ty_is_tuple_ty(at11) == 1:
-            # B17：str(tuple) 与 repr(tuple) 相同（stage0 builtin_text.cpp）。
+            # B17：str(tuple) 与 repr(tuple) 相同。
             sv11: int = gen_expr(m, f, env, args11[0])
             return tuple_repr_v(m, f, sv11, at11)
         nscg: int = natcls_str_conv_gen(m, f, env, args11[0], at11)
         if nscg >= 0:
             return nscg
         if at11 == "unknown":
-            # str(unknown) → pa_str_any（stage0 convert_to 的 unknown 分支）。
+            # str(unknown) → pa_str_any（类型转换的 unknown 分支）。
             avu: int = gen_expr(m, f, env, args11[0])
             rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
             rc_temp_push_borrowed(m, f, rvu)
             return rvu
         if ty_is_tuple_ty(at11) == 1:
-            # stage0 builtin_text.cpp：str(tuple) 与 repr(tuple) 同形 → tuple_text。
+            # str(tuple) 与 repr(tuple) 同形 → tuple 文本。
             return gen_tuple_text(m, f, env, args11[0], at11)
-        # T-COV B18：定宽 u64 的 str()（stage0 convert_to U64→Str：IR 是
+        # T-COV B18：定宽 u64 的 str()（类型转换 U64→Str：IR 是
         # convert 到 str，asm 侧 gen_convert 走 pa_str_from_u64）。
         if (at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and
                 at11 != IR_BOOL and at11 != "u64"):
@@ -760,7 +771,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push(m, f, r11)
         return r11
     if cnm == "pow":
-        # covunk：内建 pow。stage0 -O0 口径：
+        # covunk：内建 pow。-O0 口径：
         #   * 2 参标量：int/bool → bin.pow(int)；含 float → 两侧 coerce float + bin.pow(float)；
         #     int 形参求值后立即 coerce；三参全 int 时结果 pa_big_to_i64 回 int）。
         argsp: list[Node] = maybe_grp(n, "args:")
@@ -785,7 +796,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if atsp[i] == IR_FLOAT:
                     rtyp = IR_FLOAT
                 i += 1
-            # stage0 逐参「求值后立即 coerce」（pow(2, 3.5) 的 convert 行序钉住）。
+            # 逐参「求值后立即 coerce」（pow(2, 3.5) 的 convert 行序钉住）。
             i = 0
             while i < len(argsp):
                 avsp.append(gen_expr(m, f, env, argsp[i]))
@@ -793,7 +804,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 i += 1
             return e_bin_ty(m, f, "pow", rtyp, avsp[0], avsp[1])
         if anybig:
-            # 逐参「求值后立即 coerce」（stage0 的 big 域调用序）。
+            # 大整数实参必须逐个求值并立即转换。
             i = 0
             while i < len(argsp):
                 avsp.append(gen_expr(m, f, env, argsp[i]))
@@ -831,7 +842,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return abs_v
         av5: int = gen_expr(m, f, env, args5[0])
         if at5 == "big":
-            # B17：abs(big) = pa_big_abs（stage0 RtFn::BigAbs，新堆 big）。
+            # B17：abs(big) = pa_big_abs（big 绝对值，新堆 big）。
             r5b: int = e_call_rt(m, f, "pa_big_abs", "big", [av5])
             rc_temp_push(m, f, r5b)
             return r5b
@@ -846,7 +857,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("round argument count")
         atr: str = expr_type(m, env, argsr[0])
         if atr == "big":
-            # covunk：stage0 round(big, n) = pa_big_round(big, int) → big。
+            # covunk：round(big, n) = pa_big_round(big, int) → big。
             avrb: int = gen_expr(m, f, env, argsr[0])
             nrb: int = 0
             if len(argsr) == 2:
@@ -860,7 +871,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return rvb
         if round_signed_input(argsr[0], atr):
             # covunk：round(int, n) = pa_round_i64(int, int) → int；
-            # round(int) 1 参 = identity（stage0 无调用）。
+            # round(int) 1 参 = identity（无调用）。
             avri: int = gen_expr(m, f, env, argsr[0])
             if len(argsr) == 1:
                 return coerce(m, f, avri, atr, IR_INT)
@@ -881,7 +892,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             nr = e_const_int(m, f, 0)
         rvr: int = e_call_rt(m, f, "pa_round_f64", IR_FLOAT, [avr, nr])
         if len(argsr) == 1:
-            # round(float) 的结果是 int（stage0：round_f64 → convert int）。
+            # round(float) 的结果是 int（float 取整 → convert int）。
             return explicit_convert(m, f, rvr, IR_FLOAT, IR_INT)
         return rvr
     if cnm == "sum":
@@ -893,10 +904,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("repr argument count")
         rt7: str = expr_type(m, env, args7[0])
         if ty_is_tuple_ty(rt7) == 1:
-            # B17：repr(tuple) = str(tuple)（stage0 builtin_text.cpp tuple_text）。
+            # B17：repr(tuple) = str(tuple)（tuple 文本）。
             rv7t: int = gen_expr(m, f, env, args7[0])
             return tuple_repr_v(m, f, rv7t, rt7)
-        if pymodcls_by_ty(rt7) >= 0:
+        if pymodcls_by_ty(m.imports, rt7) >= 0:
             # repr(模块类实例) → vcall __repr__。
             return pymodcls_dunder_str(m, f, env, args7[0], rt7, "__repr__")
         if rt7 == "unknown":
@@ -906,27 +917,27 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rc_temp_push_borrowed(m, f, r7u)
             return r7u
         if rt7 == "big":
-            # covunk：stage0 repr(big) = pa_big_str + push_temp（与 str 同形）。
+            # covunk：repr(big) = pa_big_str + push_temp（与 str 同形）。
             rv7b: int = gen_expr(m, f, env, args7[0])
             r7b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [rv7b])
             rc_temp_push(m, f, r7b)
             return r7b
         if rt7.startswith("type["):
-            # B06：repr(类对象) = pa_class_repr（stage0 convert_to ClassObj 分支）。
+            # B06：repr(类对象) = pa_class_repr（类型转换类对象分支）。
             rv7k: int = gen_expr(m, f, env, args7[0])
             r7k: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [rv7k])
             rc_temp_push_borrowed(m, f, r7k)
             return r7k
         if rt7 == IR_INT or rt7 == IR_BOOL or rt7 == "u64" or rt7 == IR_FLOAT:
-            # covunk：stage0 convert_to(标量→Str) = convert %v ; str + push_temp。
+            # covunk：类型转换(标量→Str) = convert %v ; str + push_temp。
             rv7n: int = gen_expr(m, f, env, args7[0])
             r7n: int = explicit_convert(m, f, rv7n, rt7, IR_STR)
             rc_temp_push(m, f, r7n)
             return r7n
-        if lg_on() == 1 and (ty_is_list_ty(rt7) == 1 or ty_is_dict_ty(rt7) or
+        if m.facts.language_gaps == 1 and (ty_is_list_ty(rt7) == 1 or ty_is_dict_ty(rt7) or
                              rt7 == "bytes"):
             # m4-parity：lang_gaps 下静态容器/bytes 的 repr 走运行期探针
-            # （stage0 builtin_text.cpp 的 lang_gaps 分支；dataclass 合成 __repr__
+            # （lang_gaps 分支；dataclass 合成 __repr__
             # 的字段 repr 用）：list/dict → pa_repr_any，bytes → pa_repr_bytes。
             rv7c: int = gen_expr(m, f, env, args7[0])
             fn7: str = "pa_repr_any"
@@ -940,25 +951,24 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rg7: int = e_call_rt(m, f, "pa_range_repr", IR_STR, [rv7g])
             rc_temp_push(m, f, rg7)
             return rg7
-        lci7: int = cls_find(rt7)
-        if lci7 >= 0 and CLASSES[lci7].is_enum == 1:
-            # repr(枚举成员) = `<ClassName.member：value>`（stage0
-            # expr_dunder.cpp 的 class_default_repr）。
+        lci7: int = cls_find(m.imports, rt7)
+        if lci7 >= 0 and m.imports.registry.items[lci7].is_enum == 1:
+            # repr(枚举成员) = `<ClassName.member：value>`（class_default_repr）。
             rv7e: int = gen_expr(m, f, env, args7[0])
-            r7e: int = enum_repr_of(m, f, CLASSES[lci7], rv7e)
+            r7e: int = enum_repr_of(m, f, m.imports.registry.items[lci7], rv7e)
             return r7e
         if lci7 >= 0:
-            # fix：repr(用户类实例) = vcall __repr__（stage0 expr_dunder.cpp；
-            # dataclass 合成使该槽必然存在；无 __repr__ 仍 fail-closed）。
-            mi7: int = cls_method_find(CLASSES[lci7], "__repr__")
+            # fix：repr(用户类实例) = vcall __repr__（dataclass 合成使该槽
+            # 必然存在；无 __repr__ 仍 fail-closed）。
+            mi7: int = cls_method_find(m.imports.registry.items[lci7], "__repr__")
             if mi7 < 0:
                 unsup("repr on " + rt7 + " without __repr__")
             rv7r: int = gen_expr(m, f, env, args7[0])
-            r7r: int = e_vcall(m, f, CLASSES[lci7].method_slots[mi7], IR_STR, [rv7r])
+            r7r: int = e_vcall(m, f, m.imports.registry.items[lci7].method_slots[mi7], IR_STR, [rv7r])
             rc_temp_push(m, f, r7r)
             return r7r
         if ty_is_tuple_ty(rt7) == 1:
-            # stage0 builtin_text.cpp：repr(tuple) → tuple_text。
+            # repr(tuple) → tuple 文本。
             return gen_tuple_text(m, f, env, args7[0], rt7)
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
@@ -977,7 +987,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         stf: str = expr_type(m, env, argsf[1])
         if stf != IR_STR:
             unsup("format spec type " + stf)
-        slotf: int = class_format_slot(atf)
+        slotf: int = class_format_slot(m.imports, atf)
         vf: int = gen_expr(m, f, env, argsf[0])
         sf: int = gen_expr(m, f, env, argsf[1])
         rf: int = -1
@@ -995,7 +1005,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ato != IR_STR:
             unsup("ord(" + ato + ")")
         avo: int = gen_expr(m, f, env, argso[0])
-        # 返回值是 int：stage0 不 push_temp。
+        # 返回值是 int：不 push_temp。
         return e_call_rt(m, f, "pa_ord", IR_INT, [avo])
     if cnm == "chr":
         argsc: list[Node] = maybe_grp(n, "args:")
@@ -1006,7 +1016,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("chr(" + atc + ")")
         avc: int = gen_expr(m, f, env, argsc[0])
         avc = coerce(m, f, avc, atc, IR_INT)
-        # 返回值是新串：stage0 只 push_temp（不登记 fresh）。
+        # 返回值是新串：只 push_temp（不登记 fresh）。
         rvc: int = e_call_rt(m, f, "pa_chr", IR_STR, [avc])
         rc_temp_push_borrowed(m, f, rvc)
         return rvc

@@ -45,7 +45,7 @@ def refine_async_genexpr(m: IrMod, i: int) -> None:
     y: str = agen_yield_ty(m, env, grp(n, "body:"))
     if y not in ("", "unknown"):
         m.fn_info[i].abi_return = "asyncgen[" + y + "]"
-        m.fn_info[i].call_return = m.fn_info[i].abi_return
+        m.semantic.refine_call(i, m.fn_info[i].abi_return)
 
 
 def bind_async_genexpr(m: IrMod, f: IrFn, n: Node, nm: str, fi: int, fidx: int) -> None:
@@ -64,7 +64,7 @@ def bind_async_genexpr(m: IrMod, f: IrFn, n: Node, nm: str, fi: int, fidx: int) 
     while i < len(refs):
         nm0: str = refs[i]
         if idx_in_list(nm0, bound) < 0:
-            if fn_slot_find(f, nm0) >= 0 or idx_in_list(nm0, f.cell_names) >= 0 or idx_in_list(nm0, f.caps) >= 0:
+            if fn_slot_find(f, nm0) >= 0 or closure_index(nm0, f.cells) >= 0 or closure_index(nm0, f.captures) >= 0:
                 unsup("async generator expression captures " + nm0)
         i += 1
     compile_asyncgen_fn(m, n, fi)
@@ -98,7 +98,7 @@ def agen_infer_y(m: IrMod, n: Node, body: list[Node]) -> str:
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
-            t: str = ann_ty(a.ann)
+            t: str = ann_ty(m.imports, a.ann)
             if t == "":
                 t = "unknown"
             env.set(a.name, t)
@@ -107,6 +107,13 @@ def agen_infer_y(m: IrMod, n: Node, body: list[Node]) -> str:
 
 
 def agen_yield_ty(m: IrMod, env: Env, body: list[Node]) -> str:
+    py_scope_enter(m.imports, env.names, body)
+    result: str = agen_yield_ty_scoped(m, env, body)
+    py_scope_leave(m.imports)
+    return result
+
+
+def agen_yield_ty_scoped(m: IrMod, env: Env, body: list[Node]) -> str:
     i: int = 0
     try:
         infer_stmts(m, env, body)
@@ -125,7 +132,7 @@ def agen_yield_ty(m: IrMod, env: Env, body: list[Node]) -> str:
                 return ""
         if t == "":
             t = "unknown"
-        acc = agen_join(acc, t)
+        acc = yield_join(m, acc, t) if m.policy.dynamic_values else agen_join(acc, t)
         i += 1
     return acc
 
@@ -243,6 +250,13 @@ def async_returns_collect_node(n: Node, out: list[Node]) -> None:
 
 
 def async_infer_ret(m: IrMod, n: Node, body: list[Node]) -> str:
+    py_scope_enter(m.imports, abi_param_names(n), body)
+    result: str = async_infer_ret_scoped(m, n, body)
+    py_scope_leave(m.imports)
+    return result
+
+
+def async_infer_ret_scoped(m: IrMod, n: Node, body: list[Node]) -> str:
     # 未注解/裸容器注解的 async def 返回值类型 = 各带值 return 表达式的 join
     # （stage0 infer_returns 的窄面）。推不出返回 ""（调用方 fail-closed）。
     env: Env = Env()
@@ -250,7 +264,7 @@ def async_infer_ret(m: IrMod, n: Node, body: list[Node]) -> str:
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
-            t: str = ann_ty(a.ann)
+            t: str = ann_ty(m.imports, a.ann)
             if t == "":
                 t = "unknown"
             env.set(a.name, t)
@@ -288,5 +302,5 @@ def async_retype_rets(m: IrMod) -> None:
                     m.fn_info[fi].abi_return = "asyncgen[" + async_ret_fill(r) + "]"
                 else:
                     m.fn_info[fi].abi_return = "coroutine[" + async_ret_fill(r) + "]"
-                m.fn_info[fi].call_return = m.fn_info[fi].abi_return
+                m.semantic.refine_call(fi, m.fn_info[fi].abi_return)
         fi += 1

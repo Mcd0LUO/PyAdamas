@@ -90,19 +90,7 @@ def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
 
 def is_noreturn_rtname(nm: str) -> bool:
-    # stage0 cpp-final:src/ir/types.h is_terminator 的 noreturn 运行时调用清单。
-    if nm in ("pa_raise", "pa_raise_value", "pa_raise_value_from"):
-        return True
-    if nm == "pa_raise_instance":
-        return True
-    if nm in ("pa_reraise", "pa_exc_reraise"):
-        return True
-    if nm in ("pa_eh_raise", "pa_eh_raise_value_from"):
-        return True
-    if nm in ("pa_eh_reraise", "pa_eh_rethrow"):
-        return True
-    # close 收尾重抛（stage0 RtFn::ExcReraiseValueIf）：条件重抛。
-    return nm == "pa_exc_reraise_value_if"
+    return runtime_entry(nm).noreturn
 
 def block_terminated(b: Block) -> bool:
     if len(b.insts) == 0:
@@ -168,19 +156,11 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit_epilogue(st, f)
 
 
-def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/call.cpp gen_call_direct：按 SysV 分类（整型/浮点各自计数）。
-    # 栈实参：先逐个 movq 实参→%r10、再写 stack_off(%rsp)；寄存器实参按
-    # 整型 %rdi.. / 浮点 %xmm0.. 装填。
-    types: list[str] = []
-    i0: int = 0
-    while i0 < len(ins.uses):
-        types.append(f.vtypes[ins.uses[i0]] if ins.uses[i0] < len(f.vtypes) else "")
-        i0 += 1
-    locs: list[list[int]] = classify_args_abi(st.abi, types)
-    i = 0
-    while i < len(ins.uses):
-        off: int = locs[i][2]
+def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst, call: MachineCall) -> None:
+    # Stack arguments precede the tag channel and register moves.
+    i: int = 0
+    while i < len(call.args):
+        off: int = call.args[i].offset
         if off >= 0:
             s2: str = src_mop(f, st, ins.uses[i])
             if s2 != "%r10":
@@ -188,17 +168,16 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "%r10", str(off) + "(%rsp)")
         i += 1
     # P3-1b：tag 数组在寄存器实参装填之前写（stage0 emit_ptag_array 位置）。
-    base: int = emit_ptag_array_direct(st, m, f, ins, locs)
+    base: int = emit_ptag_array_direct(st, m, f, ins, call.legacy())
     i = 0
     while i < len(ins.uses):
-        fp: int = locs[i][0]
-        reg: int = locs[i][1]
-        if reg >= 0:
+        place: MachineArg = call.args[i]
+        if place.reg >= 0:
             s: str = src_mop(f, st, ins.uses[i])
-            if fp == 1:
-                move_fp(st, "%xmm" + str(reg), s)
-            elif s != st.abi.arg_int[reg]:
-                emit2(st, "movq", s, st.abi.arg_int[reg])
+            if place.kind == "fp":
+                move_fp(st, place.phys, s)
+            elif s != place.phys:
+                emit2(st, "movq", s, place.phys)
         i += 1
     if m.plan.opt2 == 0:
         # M4：stage0 -O2 省掉直调前的 xorl %eax（cpp-final:src/backend/call.cpp opt_ < 2 门控）。
@@ -217,298 +196,10 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             emit_call_dst_tag_direct(st, m, f, ins, dty)
 
 def is_print_rt(name: str) -> bool:
-    if name in ("pa_print_lock", "pa_print_sep", "pa_print_end"):
-        return True
-    if name == "pa_print_flush":
-        return True
-    if name == "pa_print_unlock":
-        return True
-    if name in ("pa_print_i64", "pa_print_f64", "pa_print_str"):
-        return True
-    if name == "pa_print_bool":
-        return True
-    # bytes/None/异常值/unknown 域的打印入口（普通 ABI，%rdi 一个实参；
-    # pa_print_none 无实参）。
-    if name in ("pa_print_bytes", "pa_print_none"):
-        return True
-    if name == "pa_print_any":
-        return True
-    return name == "pa_print_any_repr"
+    return runtime_entry(name).protocol == "print"
 
-# call.rt 里「普通运行时调用」白名单（实参按 ABI 寄存器装填、%rax 写回）。
-GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
-    "pa_dylib_load", "pa_dylib_close",
-    "pa_template_new", "pa_interp_new", "pa_template_interps", "pa_template_strings",
-    "pa_template_values", "pa_interp_value", "pa_interp_expr", "pa_interp_conv", "pa_interp_fmt",
-                        "pa_int_bit_count", "pa_int_bit_length", "pa_abs_i64",
-                        "pa_list_sum_i64", "pa_sorted_list", "pa_list_sorted_by", "pa_list_sort_by_inplace", "pa_repr_str",
-                        "pa_list_reverse", "pa_class_new",
-                        # f-string：pa_fmt_*(value, spec)。
-                        "pa_big_fmt", "pa_fmt_i64", "pa_fmt_u64", "pa_fmt_bool", "pa_fmt_str",
-                        # L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
-                        # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
-                        "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
-                        # G1 值面：list 切片（普通 ABI 调用，返回 list*）。
-                        "pa_list_slice",
-                        # P0：append 填充惯用法批量版（4 个整型实参，void）。
-                        "pa_list_fill",
-                        # heapval：str 迭代游标取码点（普通 ABI 调用）。
-                         "pa_str_char_at_cursor",
-                        # heapval：dict 迭代（版本/按插入序取 key）与 RuntimeError 抛。
-                        "pa_dict_version", "pa_dict_key_at", "pa_raise",
-                        # heapval：bytes 迭代先物化成 list[int]。
-                        "pa_bytes_to_list",
-                        "pa_sys_stream", "pa_file_write", "pa_sys_exit",
-                        # G8：open/配置/读/行读/关/刷 + sys.exit(str)。
-                        "pa_file_open", "pa_file_config", "pa_file_read",
-                        "pa_file_readline", "pa_file_readlines", "pa_file_close", "pa_file_flush",
-                        # cov：file 方法余项（seek/tell/truncate/fileno/
-                        # isatty/readable/writable/seekable/writelines；普通 ABI：
-                        # 文件指针/整型实参进 %rdi..，int/bool/void 返回 %rax）。
-                        "pa_file_seek", "pa_file_tell", "pa_file_truncate", "pa_file_fileno",
-                        "pa_file_isatty", "pa_file_readable", "pa_file_writable",
-                        "pa_file_seekable", "pa_file_writelines",
-                        "pa_sys_exit_str",
-                        # G2：str->float 是普通 ABI 调用（double 返回在 %xmm0）。
-                        "pa_str_to_f64",
-                        # G7/G9：bytes 构造/解码、str 编码、u64 打印。
-                        "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
-                        # bytes(int) → 零填充缓冲（stage0 RtFn::BytesZeros；
-                        # 普通 ABI：i64 进 %rdi，bytes* 返回在 %rax）。
-                        "pa_bytes_zeros",
-                        "pa_print_u64",
-                        # G14：list.pop / list.insert（普通 ABI 调用）。
-                        "pa_list_del_index", "pa_list_insert",
-                        # cover2：list.clear / dict.clear（普通 ABI 调用）。
-                        "pa_list_set_len", "pa_dict_clear",
-                        "pa_str_concat_i64",
-                        "pa_list_set", "pa_strvec_get", "pa_strvec_set", "pa_strvec_append",
-                        "pa_strvec_split", "pa_strvec_split_read", "pa_strvec_snapshot",
-                        "pa_strmap_set", "pa_strmap_get", "pa_strmap_get_or",
-                        "pa_strmap_contains", "pa_strmap_bump",
-                        # G11：dict 数据面（普通 ABI 调用）。
-                        "pa_dict_new", "pa_dict_set", "pa_dict_get",
-                        "pa_dict_contains", "pa_list_contains_i64",
-                        "pa_list_contains_f64", "pa_list_contains_str",
-                        "pa_str_contains",
-                        # list(x)/list() 的容器转换（普通 ABI：pa_str_to_list /
-                        # pa_list_copy / 空表 pa_list_new(0, kind)）。
-                        "pa_str_to_list", "pa_list_copy", "pa_list_new",
-                        # len_bytes（str/bytes 的 UTF-8 字节长度）与
-                        # int(str) 的字符串解析 pa_str_to_i64(s, base)。
-                        "pa_len_bytes", "pa_str_to_i64", "pa_str_to_f64",
-                        # 枚举成员 repr 的 int -> str（普通 ABI：i64 进 %rdi，
-                        # str* 返回在 %rax）。
-                        "pa_str_from_i64",
-                        # B13 余项：hex/oct/bin 的整数基转换（普通 ABI：
-                        # (value, base) -> str*；u64/big 各自入口）；dict((k, v)
-                        # 对可迭代) 构造（6 个整型/指针实参）。
-                        "pa_int_to_base", "pa_uint_to_base", "pa_big_to_base",
-                        "pa_dict_from_pairs",
-                        # G10（P3 big）：指针/整数实参走整型寄存器，返回值
-                        # 按 dst 静态类型落 %rax/%xmm0（与 stage0 call_rt.cpp
-                        # 的 gen_rt_iN / gen_rt_i1f1 分组一致）。f64 实参的特例
-                        # （pa_big_from_f64 / pa_big_cmp_f64）在下面单独发。
-                        "pa_big_from_i64", "pa_big_from_u64", "pa_big_to_i64",
-                        "pa_big_to_f64", "pa_big_from_str", "pa_big_truth",
-                        "pa_complex_neg", "pa_big_neg", "pa_big_not", "pa_big_abs", "pa_big_str",
-                        "pa_big_add", "pa_big_sub", "pa_big_mul",
-                        "pa_big_floordiv", "pa_big_mod", "pa_big_pow",
-                        "pa_big_truediv", "pa_big_cmp", "pa_big_and",
-                        "pa_big_or", "pa_big_xor", "pa_big_lshift",
-                        "pa_big_rshift",
-                        # G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
-                        "pa_exc_value_new", "pa_raise_value_from",
-                        # cover2：自定义异常类的父子名登记（普通 ABI）。
-                        "pa_exc_register",
-                        # G15：零开销异常（表驱动）的运行时调用全是普通 ABI；
-                        # landing pad 的 pa_eh_land 特例在 gen_call_rt 里单独处理。
-                        "pa_eh_raise_value_from", "pa_eh_raise", "pa_reraise",
-                        "pa_eh_reraise", "pa_eh_rethrow", "pa_eh_leave",
-                        "pa_exc_accept", "pa_exc_done", "pa_exc_matches",
-                        "pa_exc_accept_value",
-                        # L4：str(异常值) → pa_exc_value_str(v) 返回新堆串。
-                        "pa_exc_value_str",
-                        # R-COV：异常值属性/类型名（普通 ABI：单指针实参 %rdi，
-                        # 返回 %rax；args 借用一个 tuple/list，cause 借用指针）。
-                        "pa_exc_value_args", "pa_exc_value_cause",
-                        "pa_exc_value_context", "pa_exc_value_suppressed", "pa_exc_explicit_cause",
-                        "pa_exc_value_type_name", "pa_is_exc",
-                        # R-COV：富异常抛实例/接受实例（普通 ABI：两指针实参
-                        # 进 %rdi/%rsi；accept 无实参、返回实例指针 %rax）。
-                        "pa_raise_instance", "pa_exc_accept_instance",
-                        # R-COV：多位置实参异常构造（stage0 ExcValueNewArgs，
-                        # (str* type, list* args) -> exc_value*）。
-                        "pa_exc_value_new_args",
-                        # L5：time.perf_counter() → 无参 double 返回（%xmm0），
-                        # 普通 ABI 调用（stage0 import_native.cpp）。
-                        "pa_time_perf_counter",
-                        # 模块类 unknown 域返回的 RC 保守路径（普通 ABI 调用；
-                        # stage0 cpp-final:src/backend/call_rc.cpp GenRtI1）。
-                       "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
-
-# unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
-GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set", "pa_repr_tuple", "pa_hash_value"]
-# m4-parity：lang_gaps 运行期入口（stage0 RtFn -O0 普通 ABI 直调）：入口
-# 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
-GENERIC_RTS += ["pa_lang_gaps_enable", "pa_method_register"]
-# 类属性动态派发的运行期类号查询（stage0 RtFn::ObjClassId 同 ABI）。
-GENERIC_RTS.append("pa_obj_class_id")
-GENERIC_RTS += ["pa_is_instance_of", "pa_repr_bytes"]
-# 模块链：stdlib 内部 intrinsic 的 rt 入口（普通 ABI：整型寄存器实参、%rax
-# 返回；堆返回进临时栈 = 调用方压栈口径）——base64/hashlib/pprint/string/
-# traceback/contextlib 的 __pa_* 专用名。
-GENERIC_RTS += ["pa_b64encode", "pa_b64decode", "pa_sha256_digest",
-                "pa_sha256_hex", "pa_str_capwords", "pa_any_dict_items",
-                "pa_tb_frames", "pa_exc_class_is_a", "pa_method_call0"]
-# 模块链：file 对象属性入口（stage0 RtFn::File*，普通 ABI：文件指针进 %rdi）。
-GENERIC_RTS += ["pa_file_name", "pa_file_mode", "pa_file_encoding",
-                "pa_file_errors", "pa_file_closed"]
-# 模块链：内建异常类当值 → 运行期类对象单例（stage0 RtFn::ExcClassObj）。
-GENERIC_RTS += ["pa_exc_class_obj"]
-# 异常类对象间 issubclass 的运行期父子判定（stage0 RtFn::ExcSubclass）。
-GENERIC_RTS += ["pa_exc_subclass"]
-# 异常类值当构造器（stage0 RtFn::ExcClassValueNew/Args，普通 ABI i2）。
-GENERIC_RTS += ["pa_exc_class_value_new", "pa_exc_class_value_new_args"]
-# 模块链：weakref 底层原语（stage0 RtFn::WeakNew/WeakGet/WeakCount，普通 ABI）。
-GENERIC_RTS += ["pa_weakref_new", "pa_weakref_get", "pa_weakref_count"]
-# m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
-GENERIC_RTS += ["pa_list_eq", "pa_dict_eq", "pa_any_index"]  # qdebt：unknown 基座下标（stage0 RtFn::AnyIndex，普通 ABI）
-# dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
-GENERIC_RTS += ["pa_dict_keys", "pa_dict_values"]
-GENERIC_RTS += ["pa_dict_items", "pa_repr_dict_any"]
-# 多位置实参 raise（stage0 RtFn::RaiseArgs，(str* type, list* args) -> void，
-# noreturn；普通 ABI 两实参 %rdi/%rsi）。
-GENERIC_RTS.append("pa_raise_args")
-# 老 setjmp 异常路径（for 类迭代协议 / legacy try）：HandlerPush/Leave/Discard、
-# ExcClear/ExcReraise 都是普通 ABI 运行时调用（-O0 无内联）。
-# T-COV-2：堆闭包分配（stage0 RtFn::ClosureNew，(code*, ncap) -> func*；
-# 普通 ABI 两整型实参，返回堆指针在 %rax）。
-GENERIC_RTS += ["pa_closure_new", "pa_handler_push"]
-GENERIC_RTS += ["pa_handler_leave", "pa_handler_discard"]
-GENERIC_RTS += ["pa_exc_clear", "pa_exc_reraise"]
-# With：landing pad 里 __exit__ 的异常上下文实参（() -> str*，普通 ABI）。
-GENERIC_RTS += ["pa_exc_type_name", "pa_exc_message"]
-# unknown 域动态算术/比较（i5：op/desc 常量 + 两个操作数；结果 %rax）。
-GENERIC_RTS += ["pa_any_arith", "pa_any_cmp",
-                "pa_dyn_none", "pa_dyn_bool", "pa_dyn_is_bool",
-                "pa_dyn_from_optional", "pa_dyn_to_optional"]
-# T-COV B04：operator.setitem/delitem 的 unknown 兜底（普通 ABI：3/2 个
-# 机器字实参；stage0 gen_rt_i3 按 args.size() 截断）。
-GENERIC_RTS += ["pa_any_setindex", "pa_any_delindex"]
-# cover1/ B18/ B02：生成器流式迭代、unknown 可迭代物化、数值解盒
-# （AnyToF64/AnyToI64）、AnyIsFloat 与 isinstance 运行期探针（gen_rt_i1）。
-GENERIC_RTS += ["pa_gen_next_opt", "pa_any_iter_list", "pa_any_to_f64", "pa_any_to_i64", "pa_any_index_i64", "pa_any_is_float", "pa_is_str", "pa_is_seq", "pa_is_dict", "pa_is_complex", "pa_dyn_get_attr", "pa_is_named_class"]
-# yield from 委托协议（stage0 RtFn::GenSendOpt / GenThrowOpt）：
-# (gen*, sent, ok*) -> 值 / (gen*, exc, ok*) -> 值。ok 出参是槽地址
-# （slot.addr），第三个机器字实参按普通 ABI 进 %rdx。
-GENERIC_RTS += ["pa_gen_send_opt", "pa_gen_throw_opt"]
-# close 重放期间取出待重抛异常 / 收尾重抛（stage0 RtFn::ExcTakeValue /
-# ExcReraiseValueIf）。前者无实参返回异常值（堆指针），后者按异常值重抛。
-GENERIC_RTS += ["pa_exc_take_value", "pa_exc_reraise_value_if"]
-# covmod：序列重复/拼接、dict 合并、range 值域（stage0 RtFn 普通 ABI：
-# 整型/指针实参按序进 %rdi..，返回值 %rax；均为无内联的 -O0 直调）。
-GENERIC_RTS += ["pa_str_repeat", "pa_bytes_repeat"]
-GENERIC_RTS += ["pa_bytes_concat", "pa_list_repeat"]
-GENERIC_RTS += ["pa_list_extend", "pa_dict_copy"]
-GENERIC_RTS += ["pa_dict_update", "pa_dict_update_f64", "pa_range_new"]
-GENERIC_RTS += ["pa_range_len", "pa_range_get"]
-GENERIC_RTS += ["pa_range_first", "pa_range_stop"]
-GENERIC_RTS += ["pa_range_step", "pa_range_to_list"]
-GENERIC_RTS += ["pa_dict_get_or", "pa_list_inplace_repeat"]
-GENERIC_RTS.append("pa_list_copy_range")
-# M2：list 后缀原地收缩（stage0 RtFn::ListSelfSuffix，i3：list* 实参 +
-# lo/hi 两 int 进 %rdi/%rsi/%rdx；void 返回，dst 仅 IR 记账不落寄存器）。
-GENERIC_RTS.append("pa_list_self_suffix")
-# T-COV B15：动态元素写入（pa_list_prep 定型）/ bytes 下标与切片（普通 ABI）。
-GENERIC_RTS += ["pa_list_prep", "pa_bytes_at", "pa_bytes_slice"]
-GENERIC_RTS.append("pa_any_setindex")
-# covunk：B17 数值内建面（sum(float 列表)/round(int 与 big)；普通 ABI，
-# pa_list_sum_f64 返回 double 在 %xmm0）。
-GENERIC_RTS += ["pa_list_sum_f64", "pa_round_i64"]
-GENERIC_RTS.append("pa_big_round")
-# M2：min/max(int/bool 列表) 的 -O2 SIMD 归约（stage0 RtFn::ListMinI64/
-# ListMaxI64，普通 ABI：list* 实参进 %rdi，int 返回在 %rax）。
-GENERIC_RTS += ["pa_list_min_i64", "pa_list_max_i64"]
-# M2：str_iadd 原地追加（stage0 RtFn::StrAddSlot，普通 ABI：slot 地址 + str*
-# 两指针实参进 %rdi/%rsi，void）。
-GENERIC_RTS.append("pa_str_iadd_slot")
-# covunk：三参 pow 的 big 模幂（3 个 big* 实参进 %rdi/%rsi/%rdx，%rax 返回）。
-GENERIC_RTS.append("pa_big_pow_mod")
-# T-COV async：协程异常上下文挂载/摘下与 asyncio.run 驱动（stage0
-# RtFn::ExcEnter/ExcLeave/AsyncioRun，普通 ABI：整型/指针实参按序进 %rdi..，
-# int/void 返回在 %rax）。pa_asyncio_sleep 走浮点编组，单独分支。
-GENERIC_RTS += ["pa_exc_enter", "pa_exc_leave"]
-GENERIC_RTS.append("pa_truth_unknown")
-# weakref 旁表入口（stage0 RtFn::WeakNew 2 实参 / WeakGet / WeakCount 1 实参，
-# 普通 ABI：实参 %rdi.. 按序、返回值 %rax；模块模式编译 stdlib/weakref.py 时直调）。
-GENERIC_RTS += ["pa_weakref_new", "pa_weakref_get", "pa_weakref_count"]
-GENERIC_RTS.append("pa_asyncio_run")
-
-# T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）的 rt 入口 ——
-# 普通 ABI 调用（实参 %rdi..，返回值按 dst 静态类型落 %rax/%xmm0；tuple/堆返回在 %rax）。
-GENERIC_RTS += [
-    "pa_date_new", "pa_datetime_new", "pa_datetime_now", "pa_timedelta_new", "pa_datetime_isoformat",
-    "pa_datetime_strftime", "pa_datetime_field", "pa_datetime_str", "pa_datetime_replace", "pa_timedelta_field",
-    "pa_timedelta_total_seconds", "pa_timedelta_str", "pa_path_new", "pa_path_str", "pa_path_name",
-    # datetime/timedelta 的算术与比较入口（stage0 expr_ops.cpp /
-    # compare_ops.cpp 直调这些 rt 符号；普通 ABI：实参 %rdi..，返回值 %rax）。
-    "pa_datetime_diff", "pa_datetime_add_delta", "pa_datetime_cmp",
-    "pa_timedelta_add", "pa_timedelta_sub", "pa_timedelta_mul", "pa_timedelta_neg",
-    "pa_timedelta_cmp", "pa_timedelta_floordiv_int", "pa_timedelta_truediv_int",
-    "pa_timedelta_floordiv_td", "pa_timedelta_truediv_td",
-    "pa_path_stem", "pa_path_suffix", "pa_path_parent", "pa_path_parts", "pa_path_exists",
-    "pa_path_is_file", "pa_path_is_dir", "pa_path_is_absolute", "pa_path_read_text", "pa_path_write_text",
-    "pa_path_read_bytes", "pa_path_write_bytes", "pa_path_iterdir", "pa_path_glob", "pa_path_rglob",
-    "pa_path_join", "pa_path_relative_to", "pa_path_resolve", "pa_path_absolute", "pa_path_with_suffix",
-    "pa_path_with_name", "pa_path_touch", "pa_path_mkdir", "pa_os_remove", "pa_os_rmdir",
-    "pa_any_path_str", "pa_re_compile", "pa_re_search_str", "pa_re_findall_str", "pa_re_finditer_str",
-    "pa_re_sub_str", "pa_re_subn_str", "pa_re_split_str", "pa_re_escape", "pa_re_purge",
-    # sub() 的 repl 是函数时的入口（pa_re_sub_fn(recv, closure, text, count)）
-    # ——普通 ABI：实参 %rdi..，返回 str* 落 %rax（i4 编组，与 pa_re_sub 同款）。
-    "pa_re_sub_fn",
-    "pa_re_search", "pa_re_findall", "pa_re_finditer", "pa_re_sub", "pa_re_subn",
-    "pa_re_split", "pa_re_group", "pa_re_group_str", "pa_re_groups", "pa_re_groupdict",
-    "pa_re_start", "pa_re_end", "pa_re_span", "pa_re_expand", "pa_re_pattern_str",
-    "pa_re_pattern_flags", "pa_re_pattern_groups", "pa_re_lastindex", "pa_re_lastgroup",
-]
-
-GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
-                "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex",
-                # B13：enumerate 物化（list[tuple[int,E]]，普通 ABI）。
-                "pa_enumerate_list", "pa_enumerate_list_start",
-                # cov-loop：3+ 参 zip / reversed / dict 下标 del 入口。
-                "pa_zipn_list", "pa_list_reversed", "pa_dict_remove", "pa_list_slice_del", "pa_list_slice_assign"]  # B22：list 切片删/赋
-
-# T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
-# ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。
-GENERIC_RTS += ["pa_any_len", "pa_list_index"]
-GENERIC_RTS += ["pa_any_contains", "pa_list_contains"]
-# cov-set：set/frozenset 数据面 + dict 方法余项（stage0 RtFn 普通 ABI：
-# 整型/指针实参按序进 %rdi..，返回值 %rax；pa_dict_pop/pop_last 的 float 值
-# 按位模式返回，已在 asm_func.rt_raw_ret 登记）。
-GENERIC_RTS += ["pa_set_from_list", "pa_set_union"]
-GENERIC_RTS += ["pa_set_intersection", "pa_set_difference"]
-GENERIC_RTS.append("pa_set_symdiff")
-GENERIC_RTS.append("pa_set_intersect_update")
-GENERIC_RTS.append("pa_set_difference_update")
-GENERIC_RTS.append("pa_set_symdiff_update")
-GENERIC_RTS.append("pa_set_eq")
-GENERIC_RTS.append("pa_set_cmp")
-GENERIC_RTS.append("pa_dict_remove")
-GENERIC_RTS.append("pa_dict_pop")
-GENERIC_RTS.append("pa_dict_popitem")
-GENERIC_RTS.append("pa_dict_pop_last")
-# T-COV B14：方法面扩批的普通 ABI 运行时入口（实参 %rdi.. 按序、返回值 %rax；gen_rt_iN 分组）。
-GENERIC_RTS += ["pa_list_sort", "pa_list_count", "pa_str_partition"]
-GENERIC_RTS += ["pa_bytes_method", "pa_bytes_hex"]
-# cov：`x in range(...)`（RangeContains i2）、unknown→big（AnyToBig i1，
-# 指针返回在 %rax）——普通 ABI 直调。
-GENERIC_RTS += ["pa_range_contains", "pa_any_to_big"]
-GENERIC_RTS += ["pa_int_as_integer_ratio", "pa_int_to_bytes"]
-GENERIC_RTS += ["pa_dict_get_opt"]
-GENERIC_RTS.append("pa_gen_close")
-GENERIC_RTS.append("pa_dyn_check")  # qdebt P0：DynCheck (v,kind,cid) i3 普通 ABI、void
+# Keep the assembler-facing name, but derive membership from the ABI.
+GENERIC_RTS: dict[str, int] = RUNTIME_ABI.generic
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg/全局都必须
@@ -633,7 +324,7 @@ def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     emit2(st, "movq", src_mop(f, st, v), abi_arg_i(st, 0))
     emit(st, "\ttestq " + abi_arg_i(st, 0) + ", " + abi_arg_i(st, 0))
     emit(st, "\tje .Ltmpdone_" + asm_number(st, done, 0))
-    emit(st, "\tmovl -16(" + abi_arg_i(st, 0) + "), %eax")
+    emit2(st, "movl", rc_count_operand(abi_arg_i(st, 0)), "%eax")
     emit(st, "\tcmpl $0x80000000, %eax")
     emit(st, "\tje .Ltmpdone_" + asm_number(st, done, 0))
     emit(st, "\tcmpl $0, pa_rc_stats_on_fast(%rip)")
@@ -674,7 +365,7 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     emit2(st, "movq", src_mop(f, st, v), abi_arg_i(st, 0))
     emit(st, "\ttestq " + abi_arg_i(st, 0) + ", " + abi_arg_i(st, 0))
     emit(st, "\tje .Ltkdone_" + asm_number(st, done, 0))
-    emit(st, "\tmovl -16(" + abi_arg_i(st, 0) + "), %eax")
+    emit2(st, "movl", rc_count_operand(abi_arg_i(st, 0)), "%eax")
     emit(st, "\tcmpl $0x80000000, %eax")
     emit(st, "\tje .Ltkdone_" + asm_number(st, done, 0))
     emit(st, "\tcmpl $0, pa_rc_stats_on_fast(%rip)")
@@ -757,22 +448,19 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     #   单操作数 AnyIsFloat/AnyToF64/AnyToI64: (a, tag_a)
     # 返回 PaAnyPair {i64,i64} = %rax payload / %rdx tag（AnyCmp 返回 bool）。
     rt: str = ins.rt
+    first: int = st.abi.win64 if abi_pair_result(rt) else 0
     if rt in ("pa_any_arith", "pa_any_cmp", "pa_any_big_binary"):
-        abi_emit_int_arg(st, 0, src_mop(f, st, ins.uses[0]))
-        abi_emit_int_arg(st, 1, src_mop(f, st, ins.uses[1]))
-        abi_emit_int_arg(st, 2, any_tag_arg(f, rt, ins.uses[1]))
-        abi_emit_int_arg(st, 3, src_mop(f, st, ins.uses[2]))
-        abi_emit_int_arg(st, 4, any_tag_arg(f, rt, ins.uses[2]))
+        abi_emit_int_arg(st, first, src_mop(f, st, ins.uses[0]))
+        abi_emit_int_arg(st, first + 1, src_mop(f, st, ins.uses[1]))
+        abi_emit_int_arg(st, first + 2, any_tag_arg(f, rt, ins.uses[1]))
+        abi_emit_int_arg(st, first + 3, src_mop(f, st, ins.uses[2]))
+        abi_emit_int_arg(st, first + 4, any_tag_arg(f, rt, ins.uses[2]))
         if rt == "pa_any_arith":
-            abi_emit_int_arg(st, 5, "$" + str(any_reuse_arg(st, f, ins)))
-        callee: str = "pa_any_arith_t"
+            abi_emit_int_arg(st, first + 5, "$" + str(any_reuse_arg(st, f, ins)))
         if rt == "pa_any_cmp":
-            callee = "pa_any_cmp_t"
-        elif rt == "pa_any_big_binary":
-            callee = "pa_any_big_binary_t"
-        if st.abi.win64 == 1 and rt != "pa_any_cmp":
-            callee = callee + "_win"
-        emit1(st, "call", callee)
+            emit1(st, "call", "pa_any_cmp_t")
+        else:
+            abi_call_pair(st, rt + "_t")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             d: str = dst_mop(f, st, ins.dst)
             if rt == "pa_any_cmp":
@@ -781,14 +469,11 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
                 abi_emit_ret_pair(st, d, tag_mem(f, ins.dst) if vreg_tagged(f, ins.dst) == 1 else "")
         return
     if rt in ("pa_any_neg", "pa_any_invert"):
-        abi_emit_int_arg(st, 0, src_mop(f, st, ins.uses[0]))
-        abi_emit_int_arg(st, 1, tag_src(f, ins.uses[0]))
+        abi_emit_int_arg(st, first, src_mop(f, st, ins.uses[0]))
+        abi_emit_int_arg(st, first + 1, tag_src(f, ins.uses[0]))
         if rt == "pa_any_neg":
-            abi_emit_int_arg(st, 2, "$" + str(any_reuse_arg(st, f, ins)))
-        callee_un: str = "pa_any_neg_t" if rt == "pa_any_neg" else "pa_any_invert_t"
-        if st.abi.win64 == 1:
-            callee_un = callee_un + "_win"
-        emit1(st, "call", callee_un)
+            abi_emit_int_arg(st, first + 2, "$" + str(any_reuse_arg(st, f, ins)))
+        abi_call_pair(st, rt + "_t")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             abi_emit_ret_pair(st, dst_mop(f, st, ins.dst), tag_mem(f, ins.dst) if vreg_tagged(f, ins.dst) == 1 else "")
         return
@@ -1031,9 +716,7 @@ def gen_generic_rt(st: EmitState, f: Func, ins: Inst) -> None:
                 callee = "pa_dict_get_opt_str"
             else:
                 callee = "pa_dict_contains_str"
-    # T-COV B04：rtfn 声明实参个数 < IR call.rt 实参个数时按 stage0
-    # gen_rt_args_n 口径截断（min(uses, N)）；截断表在 asm_func.py 的
-    # rt_use_count（pa_re_subn_str i4 / pa_queue_new i1 同口径）。
+    # Never drop queue element kind or regex flags from the native call.
     nuse: int = rt_use_count(ins)
     abi_emit_generic_rt_args(st, f, ins, nuse)
     if f.plan.opt2 == 1 and callee == "pa_dict_bump_str" and indexed_str_key(st, f, ins):
@@ -1141,10 +824,7 @@ def strdict_fast_shape(ty: str) -> bool:
     return False
 
 def rt_is_generic(name: str) -> bool:
-    for nm in GENERIC_RTS:
-        if nm == name:
-            return True
-    return False
+    return name in GENERIC_RTS
 
 # 网关：native 模块成员调用的运行期符号前缀（stdlib/sigs/*.pysig 约定
 # pa_<module>_<member>；模块名里的 '.' 换成 '_'）。这些符号在 -O0 下都是普通

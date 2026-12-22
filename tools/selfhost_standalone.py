@@ -249,6 +249,15 @@ REQUIRED = (
     "63_bytes.py",
     "callable_lambda_infer.py",
     "func_type_arrow.py",
+    # The stage1 guard also exercises closure lifetimes and wrapper ABIs.
+    "closure_binding.py",
+    "closure_default_instances.py",
+    "dynamic_function_defaults.py",
+    "suspended_default_instances.py",
+    "175_functools_ext.py",
+    "callback_mixed_regs.py",
+    "call_default_identity.py",
+    "bound_method.py",
     "match_literal_edges.py",
 )
 
@@ -345,6 +354,26 @@ def install(directory, seed, runtime):
     return env
 
 
+def verify_opt3(package, env):
+    """Confirm both installed entry points pass -O3 through as pipe3, not -O2."""
+    bindir = package / "bin"
+    with tempfile.TemporaryDirectory(dir=package) as td:
+        work = Path(td)
+        src = work / "opt3_probe.py"
+        src.write_text("print(1)\n")
+        for name in ("pyadamas-selfhost", "pyadamas"):
+            driver = bindir / name
+            exe = work / ("probe-" + name)
+            rc, _, err, _, timeout = matrix.run_cmd(
+                [driver, "build", "-O3", "-o", str(exe), str(src)], 120, package, env)
+            if timeout or rc != 0 or not exe.is_file():
+                raise RuntimeError("O3 passthrough probe failed via " + name +
+                                   " rc=" + str(rc) + ": " + err[:200])
+            if "opt=pipe3 passes=33 " not in err or "opt=escape " not in err:
+                raise RuntimeError("O3 passthrough probe did not report pipe3/escape via " +
+                                   name + ": " + err[:200])
+
+
 def first_diff(expected, actual):
     a, b = expected.splitlines(keepends=True), actual.splitlines(keepends=True)
     i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
@@ -383,7 +412,9 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
     env = dict(env, TMPDIR=str(work))
     bindir = package / "bin"
     if lane == "pipe":
-        seed_args = [bindir / "pyadamas-selfhost", src, asm, "--mode=canonical", "--opt=pipe"]
+        pipe_opt = "pipe3" if opt == 3 else "pipe"
+        seed_args = [bindir / "pyadamas-selfhost", src, asm, "--mode=canonical",
+                     "--opt=" + pipe_opt]
         commands = [("reject", seed_args), ("asm", ["as", "--64", "-o", work / "p.o", asm]),
                     ("link", ["cc", "-o", exe, work / "p.o", bindir / "rt.o", "-lm", "-lpthread", "-ldl"])]
     else:
@@ -488,7 +519,7 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--json", type=Path)
     ap.add_argument("--history", type=Path, help="prior successful same-opt report for ordering only")
-    ap.add_argument("--opt", type=int, choices=(0, 2), default=2)
+    ap.add_argument("--opt", type=int, choices=(0, 2, 3), default=2)
     ap.add_argument("--linker", choices=["lld"])
     ap.add_argument("--link-plan", action="store_true", help="try a preflighted isolated LLD plan")
     ap.add_argument("--resident", action="store_true", help="reuse isolated build-batch supervisors for unflagged cases")
@@ -524,6 +555,8 @@ def main(argv=None, *, slots=None, timing_cpu=None):
             plan = link_plan.prepare(pkg, env)
             if plan is not None:
                 env["PYADAMAS_LINK_PLAN"] = str(plan)
+        if args.opt == 3:
+            verify_opt3(pkg, env)
         order, strategy = schedule_cases(cases, args.opt, args.history, args.jobs)
         queue = deque(order)
         print(f"O{args.opt} schedule={strategy} cases={len(order)}", flush=True)

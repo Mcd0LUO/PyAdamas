@@ -208,8 +208,7 @@ def ty_is_unknown(t: str) -> bool:
 
 
 def tag_off_str(f: Func, w: int) -> str:
-    # cpp-final:src/backend/impl.cpp tag_off：tag 区在 vreg 栈槽区之上（rec 记录之下）。
-    return str(f.out_bytes + 8 * (f.n_named + f.n_vreg_slots + w)) + "(%rsp)"
+    return f.machine.tags[w].text
 
 
 def vreg_tagged(f: Func, v: int) -> int:
@@ -954,14 +953,11 @@ def gen_dyn_from_optional_tagged(st: EmitState, m: Module, f: Func, ins: Inst) -
     if not (ins.rt == "pa_dyn_from_optional" and m.tags_on == 1 and ins.dst >= 0 and
             vreg_tagged(f, ins.dst) == 1 and len(ins.uses) == 1):
         return False
-    abi_emit_int_arg(st, 0, src_mop(f, st, ins.uses[0]))
+    first: int = st.abi.win64
+    abi_emit_int_arg(st, first, src_mop(f, st, ins.uses[0]))
     s0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
-    abi_emit_int_arg(st, 1, "$" + str(static_tag_of_ty(f.types, ty_strip_optional(s0))))
-    callee: str = "pa_dyn_from_optional_t"
-    if st.abi.win64 == 1:
-        # MS x64 对 16 字节结构体走隐藏 sret 指针，必须经 *_win 桥写全局 pair。
-        callee = callee + "_win"
-    emit1(st, "call", callee)
+    abi_emit_int_arg(st, first + 1, "$" + str(static_tag_of_ty(f.types, ty_strip_optional(s0))))
+    abi_call_pair(st, "pa_dyn_from_optional_t")
     if f.use_count[ins.dst] > 0:
         abi_emit_ret_pair(st, dst_mop(f, st, ins.dst), tag_mem(f, ins.dst))
     return True

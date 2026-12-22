@@ -1,6 +1,10 @@
 // rt_math.c —— math / sys / panic / pow / abs
 #include "rt_internal.h"
 
+#ifdef _WIN32
+#include "win_shim/utf8.h"
+#include <shellapi.h>
+#endif
 #include <float.h>  /* DBL_* / FLT_RADIX：sys.float_info（0.520） */
 #include <limits.h>
 #ifndef M_PI
@@ -33,10 +37,20 @@ double pa_math_float_mod(double x, double y) {
     return (rem < 0.0) != (y < 0.0) ? rem + y : rem;
 }
 
+static double real_power(double x, double y) {
+#if defined(_WIN32) && LDBL_MANT_DIG > DBL_MANT_DIG
+    /* MinGW MSVCRT pow may lose several ulps even for an integral exponent.
+       Preserve the CRT treatment of special values and domain errors. */
+    if (x != 0.0 && isfinite(x) && isfinite(y) && trunc(y) == y)
+        return (double)powl((long double)x, (long double)y);
+#endif
+    return pow(x, y);
+}
+
 double pa_math_float_pow(double x, double y) {
     if (x == 0.0 && y < 0.0 && isfinite(y))
         pa_raise_c("ZeroDivisionError", "0.0 cannot be raised to a negative power");
-    double result = pow(x, y);
+    double result = real_power(x, y);
     if (isfinite(x) && isfinite(y) && isinf(result))
         pa_raise_c("OverflowError", "numerical result out of range");
     return result;
@@ -88,7 +102,7 @@ double pa_math_exp(double x) { return checked_math_result(x, exp(x)); }
 double pa_math_pow(double x, double y) {
     if (isnan(x) || isnan(y)) return pow(x, y);
     if (x == 0.0 && y < 0 && isfinite(y)) pa_raise_c("ValueError", "math domain error");
-    double result = pow(x, y);
+    double result = real_power(x, y);
     return isfinite(y) ? checked_math_result(x, result) : result;
 }
 double pa_math_fmod(double x, double y) {
@@ -445,15 +459,33 @@ static void sys_argv_build(void) {
         pa_gc_add_roots(root_slot, 1);
         sys_argv_root_registered = 1;
     }
+#ifdef _WIN32
+    /* The narrow CRT argv has already lost characters outside the active code page. */
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) panic_c("cannot parse Windows command line");
+#else
     const int64_t argc = sys_argc;
     char** argv = sys_argv_raw;
+#endif
     PyAdamasList* out = pa_list_new(argc > 0 ? argc : 0, 1);
     sys_argv_list = out;
     for (int64_t i = 0; i < argc; ++i) {
+#ifdef _WIN32
+        char* s = pa_win_utf8_from_wide(argv[i]);
+        if (!s) panic_c("cannot convert Windows argument to UTF-8");
+#else
         const char* s = argv[i] ? argv[i] : "";
+#endif
         PyAdamasStr* str = str_new(s, (int64_t)strlen(s));
+#ifdef _WIN32
+        free(s);
+#endif
         pa_list_append(out, (int64_t)str, 2);
     }
+#ifdef _WIN32
+    LocalFree(argv);
+#endif
 }
 
 PyAdamasList* pa_sys_argv(void) {

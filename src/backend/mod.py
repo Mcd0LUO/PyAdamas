@@ -286,11 +286,14 @@ def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> N
         asm_emit_module_init(st, m)
 
 def emit_module(m: Module) -> list[str]:
+    pgo_validate_profile(m)
+    pgo_write_schema(m)
     st: EmitState = new_state_for_plan(0, m.plan)
     emit_module_head(st, m)
     chunks: list[str] = emit_body_span(st, m, 0, len(m.funcs))
     rows: list[str] = []
     emit_module_tail(st, m, rows, len(st.rec_line))
+    pgo_write_confirm(m)
     if not chunks:
         return st.out
     if len(st.out) > 0:
@@ -303,11 +306,6 @@ def emit_module(m: Module) -> list[str]:
 # 走 %rdi/%rsi/%rdx/%rcx，timeout 走 %xmm0）；属性 getter 与 pa_str_wrap_list /
 # pa_file_fileno 是普通 ABI（%rdi.. 实参，返回值 %rax/%xmm0）。
 NATIVE_RT_PREFIXES += ["pa_subprocess_", "pa_popen_"]
-GENERIC_RTS += ["pa_str_wrap_list", "pa_file_fileno"]
-# dict 计数器融合入口（stage0 RtFn::DictBump；普通 ABI：dict*/key/def/delta
-# 进 %rdi/%rsi/%rdx/%rcx，void 返回；str 键快入口 pa_dict_bump_str 在
-# asm_emit.gen_call_rt 的 _str 判定里，与 stage0 inline_strdict 同判据）。
-GENERIC_RTS.append("pa_dict_bump")
 # 模块编译链（docs/arch/171-r73-selfhost-modules.md）：canonical 单文件发射的
 # 对偶 —— 被导入模块的 .s 必须定义 pyadamas$<enc(mod)>$v$0$ 前缀的全局符号、
 # ready/init 与 roots，并额外导出类 vtable/own_slots/方法别名（C++ codegen 的

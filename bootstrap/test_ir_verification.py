@@ -1,16 +1,17 @@
 from pathlib import Path
+import sys
 import unittest
 
 
 class VerificationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        root = Path(__file__).resolve().parents[1]
-        ns = {"__name__": "ir_verifier"}
-        for part in ("src/shared/facts.py", "src/shared/compare.py", "src/ir/model.py", "src/opt/registry.py"):
-            code = (root / part).read_text(encoding="utf-8")
-            exec(compile("from __future__ import annotations\n" + code, part, "exec"), ns)
-        cls.ir = ns
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        try:
+            import selfhost_manifest
+            cls.ir = selfhost_manifest.load_ir_reference()
+        finally:
+            sys.path.pop(0)
 
     def verify(self, body):
         text = "func f0 sample() -> int {\n  slots:\n" + body + "\n}\n"

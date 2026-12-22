@@ -52,12 +52,6 @@ class AndMatch:
         self.cond_ty: str = ""
 
 
-def and_new_inst(op: str, dst: int, args: str, typ: str, line: int) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, 0, op, args)
-    e.typ = typ
-    e.line = line
-    return e
 
 
 # 函数是否含 EH 标记（C++ and_chain 的 EhBegin/EhEnd/EhLandingPad 扫描）。
@@ -84,7 +78,7 @@ def and_collect_defs(f: IRFunc, nv: int) -> list[list[int]]:
     return [db, dp]
 
 
-# C++ build_pred_counts：只数**显式** jump/branch 出边（fallthrough 不计、空块不计）。
+# 只数显式 jump/branch 出边（fallthrough 不计、空块不计）。
 def and_build_npred(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     npred: list[int] = ir_zero_list(nb)
@@ -94,7 +88,7 @@ def and_build_npred(f: IRFunc) -> list[int]:
         if insts:
             last: IRInst = insts[len(insts) - 1]
             if last.op == "jump":
-                t: int = ir_parse_bb(last.args)
+                t: int = ir_inst_bb_targets(last)[0]
                 if t >= 0 and t < nb:
                     npred[t] += 1
             elif last.op == "branch":
@@ -146,7 +140,7 @@ def and_is_const_zero(f: IRFunc, v: int, db: list[int], dp: list[int]) -> bool:
     d: IRInst = and_def_at(f, db, dp, v)
     if d.op != "const.int":
         return False
-    return ir_parse_int_text(d.args, "and_chain const.int") == 0
+    return ir_parse_int_text(d.operands.immediate, "and_chain const.int") == 0
 
 
 # cmp.eq (x, 0) 里的 x；不是该形态（或 x 不是 int 类）返回 -1。
@@ -346,7 +340,7 @@ def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> lis
         term_line: int = tb.insts[len(tb.insts) - 1].line
         while len(tb.insts) > 0:
             tb.insts.pop()
-        tb.insts.append(and_new_inst("jump", -1, "bb" + str(els), "", term_line))
+        tb.insts.append(ir_make("jump", -1, "", [], els, term_line))
         moved.append(one_moved)
         k += 1
     # 2) 头块：弹出旧 Branch，搬指令 + 交错发 OR。
@@ -367,9 +361,7 @@ def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> lis
             q += 1
         nvv: int = nv[0]
         nv[0] = nvv + 1
-        hb.insts.append(and_new_inst("bin.or", nvv,
-                                     "%" + str(acc) + ", %" + str(chain.values[1 + k]),
-                                     it, 0))
+        hb.insts.append(ir_make("bin.or", nvv, it, [acc, chain.values[1 + k]], -1, 0))
         acc = nvv
         k += 1
     # 零常量：复用头块里已有的 const.int 0（含刚搬进来的），否则新建（类型 int）。
@@ -378,27 +370,24 @@ def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> lis
     while i < len(hb.insts):
         ins: IRInst = hb.insts[i]
         if ins.op == "const.int" and ins.dst >= 0:
-            if ir_parse_int_text(ins.args, "and_chain const.int") == 0:
+            if ir_parse_int_text(ins.operands.immediate, "and_chain const.int") == 0:
                 zero = ins.dst
                 break
         i += 1
     if zero < 0:
         zero = nv[0]
         nv[0] = zero + 1
-        hb.insts.append(and_new_inst("const.int", zero, "0", "int", 0))
+        hb.insts.append(ir_make("const.int", zero, "int", [], 0, 0))
     cv: int = nv[0]
     nv[0] = cv + 1
-    hb.insts.append(and_new_inst("cmp.eq", cv,
-                                 "%" + str(acc) + ", %" + str(zero),
-                                 chain.cond_ty, 0))
+    hb.insts.append(ir_make("cmp.eq", cv, chain.cond_ty, [acc, zero], -1, 0))
     # 修正（必须保留）：合并后的唯一分支真边直接指向 body（不是已清空的测试块）。
-    ir_inst_set(term, -1, 0, "branch",
-                "%" + str(cv) + ", bb" + str(body) + ", bb" + str(els))
+    ir_set_branch(term, cv, body, els)
     hb.insts.append(term)
     return [nmoved, ntest]
 
 
-# C++ prune_blocks：删入口不可达块（只沿最后一条 jump/branch 显式边；空块无后继）。
+# 删入口不可达块（只沿最后一条 jump/branch 显式边；空块无后继）。
 def and_prune(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     reach: list[int] = ir_zero_list(nb)
@@ -436,18 +425,17 @@ def and_prune(f: IRFunc) -> int:
             remap[bi] = len(kept)
             kept.append(f.blocks[bi])
         bi += 1
-    f.blocks = kept
+    ir_replace_blocks(f, kept)
     bi = 0
     while bi < len(f.blocks):
-        f.blocks[bi].number = bi
         insts = f.blocks[bi].insts
         ii = 0
         while ii < len(insts):
             ins: IRInst = insts[ii]
             if ins.op == "jump":
-                t = ir_parse_bb(ins.args)
+                t = ir_inst_bb_targets(ins)[0]
                 if t >= 0 and t < nb:
-                    ir_inst_set(ins, -1, 0, "jump", "bb" + str(remap[t]))
+                    ir_set_jump(ins, remap[t])
             elif ins.op == "branch":
                 tg = ir_inst_bb_targets(ins)
                 if len(tg) == 2 and len(ins.uses) >= 1:
@@ -457,9 +445,7 @@ def and_prune(f: IRFunc) -> int:
                         nt1 = remap[nt1]
                     if nt2 >= 0 and nt2 < nb:
                         nt2 = remap[nt2]
-                    ir_inst_set(ins, -1, 0, "branch",
-                                "%" + str(ins.uses[0]) + ", bb" + str(nt1) +
-                                ", bb" + str(nt2))
+                    ir_set_branch(ins, ins.uses[0], nt1, nt2)
             ii += 1
         bi += 1
     return 1

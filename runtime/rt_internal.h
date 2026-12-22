@@ -4,6 +4,10 @@
 // fd、异步生成器、容器/输出）。这里集中放共享的类型、全局状态和内部函数
 // 声明；各 .c 只包含这个头。CMake 用 ld -r 把各部分合成编译器链接的 rt.o。
 #pragma once
+#define PA_RUNTIME_ABI_VERSION 1
+#define PA_FRAME_UNKNOWN ((uintptr_t)1)
+#define PA_FRAME_SCAN_ONLY ((uintptr_t)2)
+#define PA_FRAME_FLAGS (PA_FRAME_UNKNOWN | PA_FRAME_SCAN_ONLY)
 
 #include <math.h>
 #include <setjmp.h>
@@ -908,6 +912,7 @@ typedef struct {
     int64_t driver_close; /* kind 4：aclose 模式 */
     int64_t driver_throw; /* kind 4：athrow 注入的异常（owned，PyAdamasException*） */
     int64_t driver_await_result; /* kind 4：帧槽已由内部 await 的结果/异常填充 */
+    int64_t driver_default; /* kind 4: nonzero = 1 + yield boxing flags; result owns the default */
     int64_t pending;    /* future/fd：已经挂进 loop_pending/loop_fds */
     int64_t fd;         /* kind 6：等待的 fd */
     int64_t write;      /* kind 6：0 读 / 1 写 */
@@ -1023,6 +1028,10 @@ void pa_eh_mark_payload(void);
    保护区入口/出口调用。> 0 时 exc_longjmp 改走 _Unwind，而不是 longjmp。 */
 void pa_eh_enter(void);
 void pa_eh_leave(void);
+_Noreturn void pa_eh_raise(PyAdamasStr* type, PyAdamasStr* msg);
+_Noreturn void pa_eh_raise_value_from(PyAdamasExcValue* v, PyAdamasExcValue* cause);
+_Noreturn void pa_eh_reraise(void);
+_Noreturn void pa_eh_rethrow(void);
 /* 走 setjmp 路径的函数在入口调用：返回当前深度并把深度清零（存入槽）。 */
 extern PA_MT_TLS int pa_eh_depth;
 /* landing pad 入口调用（%rax = 展开对象指针，即 LP 的第一个实参）：取回异常、
@@ -1253,7 +1262,7 @@ static inline void pa_rc_dec_fast(void* p) {
     if (__builtin_expect(h->rc == PYADAMAS_RC_IMMORTAL, 0)) return;
     // 快路径只处理「减完仍 > 0」的情况；归零必须走慢路径做释放。
     if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
-        int64_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
+        uint32_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
         if (cur > 1) {
             while (!__atomic_compare_exchange_n(&h->rc, &cur, cur - 1, 0,
                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -1449,6 +1458,7 @@ void exc_print_uncaught(PyAdamasException* e);
    会转成 RuntimeError（StopIteration 子类同样转换）。就地改类型与消息，
    不是 StopIteration 时什么也不做。实现在 rt_gen.c。 */
 void pa_exc_pep479(PyAdamasException* e, const char* msg);
+void pa_exc_generator_error(PyAdamasException* e, const char* msg);
 _Noreturn void exc_longjmp(void);
 void* pa_handler_push(void);
 void pa_handler_leave(void* p);
@@ -1509,6 +1519,7 @@ void* pa_gen_new(int64_t n_slots, int64_t resume, int64_t release, int64_t kind)
 int64_t gen_run(void* g, int64_t sent, int* done);
 void* pa_builtin_iter(void* source, int64_t kind, int64_t own);
 PyAdamasList* pa_builtin_iter_list(void* frame);
+int64_t pa_dynamic_scalar(int64_t v, int64_t box);
 int64_t pa_next_default(void* g, int64_t fallback, int64_t own, int64_t box);
 void pa_check_seq_send(int64_t sent);
 int64_t pa_gen_next(void* g);
@@ -1613,6 +1624,7 @@ void wait_for_cancel(PyAdamasAwait* w);
 void* pa_asyncio_wait_fd(int64_t fd, int64_t write);
 int poll_fds(int timeout_ms);
 void* pa_asyncgen_anext(void* gen);
+void* pa_asyncgen_anext_default(void* gen, int64_t fallback, int64_t box);
 void* pa_asyncgen_asend(void* gen, int64_t sent);
 void* pa_asyncgen_aclose(void* gen);
 void* pa_asyncgen_athrow(void* gen, PyAdamasExcValue* exc);
@@ -1949,6 +1961,7 @@ int64_t pa_dict_key_at(PyAdamasDict* d, int64_t i);
 int64_t pa_dict_val_at(PyAdamasDict* d, int64_t i);
 int64_t pa_dict_get_or(PyAdamasDict* d, int64_t key, int64_t def);
 int64_t pa_dict_get_opt(PyAdamasDict* d, int64_t key);
+int64_t pa_dict_get_scalar(PyAdamasDict* d, int64_t key, int64_t fallback, int64_t box);
 int own_to_list_kind(int64_t own);
 PyAdamasList* pa_dict_keys(PyAdamasDict* d);
 PyAdamasList* pa_dict_values(PyAdamasDict* d);
@@ -1960,6 +1973,7 @@ int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b);
 int64_t pa_set_cmp(PyAdamasDict* a, PyAdamasDict* b, int64_t op);
 void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src);
 void pa_dict_update_f64(PyAdamasDict* dst, PyAdamasDict* src);
+void pa_dict_update_bool(PyAdamasDict* dst, PyAdamasDict* src);
 /* set 的原地运算（`s &= t` / `s -= t` / `s ^= t`）：set 复用 dict。 */
 void pa_set_intersect_update(PyAdamasDict* s, PyAdamasDict* t);
 void pa_set_difference_update(PyAdamasDict* s, PyAdamasDict* t);
@@ -2272,6 +2286,7 @@ PyAdamasStr* pa_sys_intern(PyAdamasStr* s);
 PyAdamasStr* pa_sys_executable(void);
 void pa_sys_exit(int64_t code);
 void pa_sys_exit_str(PyAdamasStr* msg);
+double pa_sys_float_info_f(int64_t which);
 /* sys.getrecursionlimit()/setrecursionlimit()：pyadamas 没有运行期递归限制，
    这里只保存一个值供查询（默认 1000，与 CPython 一致），set 校验 n >= 1。 */
 int64_t pa_sys_getrecursionlimit(void);
@@ -2289,6 +2304,7 @@ void pa_print_bytes(PyAdamasStr* s);
 int64_t pa_bytes_at(PyAdamasStr* s, int64_t i);
 void pa_print_none(void);
 void pa_print_sep(void);
+void pa_print_flush(void);
 void pa_print_end(void);
 /* 0.899：M>1 并发模式下 print 语句级输出锁（跨段输出/异常打印不交错）。 */
 void pa_print_lock(void);
@@ -2661,3 +2677,32 @@ void pa_gc_mark_word(uintptr_t v);
 /* 异常上下文水位 save/load（rt_exc.c，vthread 切换用）。 */
 void pa_exc_ctx_save(void** top, int64_t* depth);
 void pa_exc_ctx_load(void* top, int64_t depth);
+
+/* Public codegen entry points used by the generic call dispatcher. */
+PyAdamasStr* pa_str_concat_i64(PyAdamasStr* prefix, int64_t v);
+PyAdamasStr* pa_strvec_snapshot(PyAdamasList* l, int64_t i);
+int64_t pa_abs_i64(int64_t v);
+int64_t pa_any_contains(int64_t hay, int64_t needle);
+int64_t pa_dyn_get_attr_need(void* obj, PyAdamasStr* name_s);
+int64_t pa_dyn_get_attr_or(void* obj, PyAdamasStr* name_s, int64_t dflt);
+int64_t pa_dyn_has_attr(void* obj, PyAdamasStr* name_s);
+int64_t pa_interp_conv(int64_t i);
+int64_t pa_interp_expr(int64_t i);
+int64_t pa_interp_fmt(int64_t i);
+int64_t pa_interp_new(int64_t value, int64_t expr, int64_t conv, int64_t fmt);
+int64_t pa_interp_value(int64_t i);
+int64_t pa_strmap_contains(PyAdamasDict* d, int64_t k);
+int64_t pa_strmap_get(PyAdamasDict* d, int64_t k);
+int64_t pa_strmap_get_or(PyAdamasDict* d, int64_t k, int64_t fallback);
+int64_t pa_strvec_split(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2);
+int64_t pa_strvec_split_read(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2);
+int64_t pa_template_interps(int64_t t);
+int64_t pa_template_new(int64_t strings, int64_t interps);
+int64_t pa_template_strings(int64_t t);
+int64_t pa_template_values(int64_t t);
+void pa_future_add_callback(void* fp, int64_t cb);
+void pa_future_set_exception(void* fp, PyAdamasStr* msg);
+void pa_future_set_exception_value(void* fp, PyAdamasExcValue* exc);
+void pa_list_fill(PyAdamasList* l, int64_t v, int64_t n, int64_t heap);
+void pa_strmap_bump(PyAdamasDict* d, int64_t k, int64_t fallback, int64_t delta);
+void pa_strmap_set(PyAdamasDict* d, int64_t k, int64_t v);

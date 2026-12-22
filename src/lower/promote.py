@@ -20,44 +20,44 @@ def bad_elem1(from_ty: str, to_ty: str) -> int:
         return 1
     return 0
 
-def bad_elem_container(from_ty: str, to_ty: str) -> int:
+def bad_elem_container(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int:
     # stage0 Lowerer::bad_elem：同 kind 容器且元素域不同 → 1（需 promote）。
     if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
-        fe: str = list_inner_ty(from_ty)
-        te: str = list_inner_ty(to_ty)
+        fe: str = scope_ctx.semantic.types.list_element(from_ty)
+        te: str = scope_ctx.semantic.types.list_element(to_ty)
         if bad_elem1(fe, te) == 1:
             return 1
         if ty_is_list_ty(fe) == 1 and ty_is_list_ty(te) == 1:
-            return bad_elem_container(fe, te)
+            return bad_elem_container(scope_ctx, fe, te)
         return 0
     if ty_is_dict_ty(from_ty) and ty_is_dict_ty(to_ty):
-        if (bad_elem1(dict_key_ty(from_ty), dict_key_ty(to_ty)) == 1 or
-                bad_elem1(dict_val_ty(from_ty), dict_val_ty(to_ty)) == 1):
+        if (bad_elem1(scope_ctx.semantic.types.dict_key(from_ty), scope_ctx.semantic.types.dict_key(to_ty)) == 1 or
+                bad_elem1(scope_ctx.semantic.types.dict_value(from_ty), scope_ctx.semantic.types.dict_value(to_ty)) == 1):
             return 1
         return 0
     if ty_is_set_ty(from_ty) and ty_is_set_ty(to_ty):
-        return bad_elem1(set_elem_ty(from_ty), set_elem_ty(to_ty))
+        return bad_elem1(scope_ctx.semantic.types.set_element(from_ty), scope_ctx.semantic.types.set_element(to_ty))
     return 0
 
 def promote_container(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # 返回 -1 = 该形态未建模（调用方 fail-closed）。子集：list[int|bool] ->
     # list[float]（隐式数值加宽；stage0 promote_container 的 promote.cond 循环）。
     if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
-        fe: str = list_inner_ty(from_ty)
-        te: str = list_inner_ty(to_ty)
+        fe: str = m.semantic.types.list_element(from_ty)
+        te: str = m.semantic.types.list_element(to_ty)
         if (fe == IR_INT or fe == IR_BOOL) and te == IR_FLOAT:
             return promote_list_i2f(m, f, v, from_ty, to_ty, fe, te)
     if ty_is_dict_ty(from_ty) and ty_is_dict_ty(to_ty):
-        kf: str = dict_key_ty(from_ty)
-        kt: str = dict_key_ty(to_ty)
-        vf: str = dict_val_ty(from_ty)
-        vt: str = dict_val_ty(to_ty)
+        kf: str = m.semantic.types.dict_key(from_ty)
+        kt: str = m.semantic.types.dict_key(to_ty)
+        vf: str = m.semantic.types.dict_value(from_ty)
+        vt: str = m.semantic.types.dict_value(to_ty)
         if (kf == IR_STR and kt == IR_STR and
                 (vf == IR_INT or vf == IR_BOOL) and vt == IR_FLOAT):
             return promote_dict_str_i2f(m, f, v, from_ty, to_ty, kt, vf, vt)
     if ty_is_set_ty(from_ty) and ty_is_set_ty(to_ty):
-        sef: str = set_elem_ty(from_ty)
-        set_t: str = set_elem_ty(to_ty)
+        sef: str = m.semantic.types.set_element(from_ty)
+        set_t: str = m.semantic.types.set_element(to_ty)
         if (sef == IR_INT or sef == IR_BOOL) and set_t == IR_FLOAT:
             return promote_set_i2f(m, f, v, from_ty, to_ty, sef, set_t)
     return -1
@@ -67,10 +67,10 @@ def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                          kt: str, vf: str, vt: str) -> int:
     # stage0 promote_container 的 Dict 分支：字符串键、int/bool 值 → float 值。
     # 键不做转换；逐键取旧值 convert 后写进新表。
-    kk: int = hash_key_kind_of(kt)
+    kk: int = hash_key_kind_of(m, kt)
     out: int = e_call_rt(m, f, "pa_dict_new", to_ty,
-                         [e_const_int(m, f, kk), e_const_int(m, f, own_kind_of(kt)),
-                          e_const_int(m, f, own_kind_of(vt)),
+                         [e_const_int(m, f, kk), e_const_int(m, f, own_kind_of(m.imports, kt)),
+                          e_const_int(m, f, own_kind_of(m.imports, vt)),
                           e_const_int(m, f, -1), e_const_int(m, f, -1)])
     rc_temp_push_borrowed(m, f, out)
     out_s: int = fn_slot_new(f, to_ty)
@@ -163,7 +163,7 @@ def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
     # 拷贝循环：out = pa_list_new(0, list_kind(list[float])) → for i in 0..len(src):
     #   append(out, convert(src[i]))。所有权：out 是新堆值进临时栈（stage0
     # push_temp 同口径），append 的 float 元素非堆（heap_arg(4)）。
-    lk: int = seq_list_kind(to_ty)
+    lk: int = seq_list_kind(m.imports, to_ty)
     z0: int = e_const_int(m, f, 0)
     out: int = e_call_rt(m, f, "pa_list_new", to_ty, [z0, e_const_int(m, f, lk)])
     rc_temp_push(m, f, out)
@@ -195,7 +195,7 @@ def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
     cv: int = coerce(m, f, ev, fe, te)
     e_call_rt_void(m, f, "pa_list_append",
                    [e_load_slot(m, f, out_s, to_ty), cv,
-                    e_const_int(m, f, heap_arg_of(te))])
+                    e_const_int(m, f, heap_arg_of(m.imports, te))])
     inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
                      e_const_int(m, f, 1))
     e_store_slot(m, f, i_s, inc)
@@ -206,7 +206,7 @@ def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
 def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 bind_args 的实参转换两步：容器元素域不同先 promote_container，
     # 再做标量/洞 coerce（coerce 对同 kind 容器是空操作）。
-    if bad_elem_container(from_ty, to_ty) == 1:
+    if bad_elem_container(m.imports, from_ty, to_ty) == 1:
         pc: int = promote_container(m, f, v, from_ty, to_ty)
         if pc < 0:
             unsup("argument element conversion not supported: " + from_ty +
@@ -232,25 +232,25 @@ def is_super_receiver(n: Node) -> bool:
         i += 1
     return True
 
-def super_declaring(f: IrFn, attr: str) -> int:
+def super_declaring(scope_ctx: PyImportContext, f: IrFn, attr: str) -> int:
     # stage0 method_super.cpp：沿 owner 的 MRO 找 owner 之后**自己声明**该方法的
     # 类（静态签名/槽号来源）。运行期分派仍按对象的动态 MRO（super.vcall +
     # pa_super_lookup），所以 B.who 在 D 实例上会接着走 C.who 而不是 A.who。
     if len(f.param_ty) == 0:
         return -1
-    cur: int = cls_find(f.param_ty[0])
+    cur: int = cls_find(scope_ctx, f.param_ty[0])
     if cur < 0:
         return -1
     after: bool = False
     k: int = 0
-    while k < len(CLASSES[cur].mro):
-        c: int = CLASSES[cur].mro[k]
+    while k < len(scope_ctx.registry.items[cur].mro):
+        c: int = scope_ctx.registry.items[cur].mro[k]
         if not after:
             if c == cur:
                 after = True
             k += 1
             continue
-        if cls_method_find(CLASSES[c], attr) >= 0:
+        if cls_method_find(scope_ctx.registry.items[c], attr) >= 0:
             return c
         k += 1
     return -1
@@ -259,50 +259,50 @@ def super_method_ret_ty(m: IrMod, f: IrFn, fn0: Node) -> str:
     attr: str = fn0.head[11:len(fn0.head) - 1]
     cur: int = -1
     if len(f.param_ty) > 0:
-        cur = cls_find(f.param_ty[0])
-    if cur >= 0 and CLASSES[cur].is_exc == 1 and attr == "__init__":
+        cur = cls_find(m.imports, f.param_ty[0])
+    if cur >= 0 and m.imports.registry.items[cur].is_exc == 1 and attr == "__init__":
         return IR_NONE
-    d: int = super_declaring(f, attr)
+    d: int = super_declaring(m.imports, f, attr)
     if d < 0:
         return ""
-    j: int = cls_method_find(CLASSES[d], attr)
+    j: int = cls_method_find(m.imports.registry.items[d], attr)
     if j < 0:
         return ""
-    return CLASSES[d].method_rets[j]
+    return m.imports.registry.items[d].method_rets[j]
 
-def super_mod_row(f: IrFn, attr: str) -> int:
+def super_mod_row(imports_ctx: PyImportContext, f: IrFn, attr: str) -> int:
     # super() 沿导入基类链找方法（PM 表叶→根）。
     if len(f.param_ty) == 0:
         return -1
-    cur: int = cls_find(f.param_ty[0])
-    if cur < 0 or CLASSES[cur].modcls_base_ci < 0:
+    cur: int = cls_find(imports_ctx, f.param_ty[0])
+    if cur < 0 or imports_ctx.registry.items[cur].modcls_base_ci < 0:
         return -1
-    return pymodcls_method_owner(CLASSES[cur].modcls_base_ci, attr)
+    return pymodcls_method_owner(imports_ctx, imports_ctx.registry.items[cur].modcls_base_ci, attr)
 
 def super_method_ret_ty_cls(m: IrMod, cname: str, attr: str) -> str:
     # expr_type 专用（没有 f）：按当前方法首参类型名做同样的静态查找。
-    cur: int = cls_find(cname)
+    cur: int = cls_find(m.imports, cname)
     if cur < 0:
         return ""
-    if CLASSES[cur].is_exc == 1 and attr == "__init__":
+    if m.imports.registry.items[cur].is_exc == 1 and attr == "__init__":
         return IR_NONE
     after: bool = False
     k: int = 0
-    while k < len(CLASSES[cur].mro):
-        c: int = CLASSES[cur].mro[k]
+    while k < len(m.imports.registry.items[cur].mro):
+        c: int = m.imports.registry.items[cur].mro[k]
         if not after:
             if c == cur:
                 after = True
             k += 1
             continue
-        if cls_method_find(CLASSES[c], attr) >= 0:
-            j: int = cls_method_find(CLASSES[c], attr)
-            return CLASSES[c].method_rets[j]
+        if cls_method_find(m.imports.registry.items[c], attr) >= 0:
+            j: int = cls_method_find(m.imports.registry.items[c], attr)
+            return m.imports.registry.items[c].method_rets[j]
         k += 1
-    if CLASSES[cur].modcls_base_ci >= 0:
-        row: int = pymodcls_method_owner(CLASSES[cur].modcls_base_ci, attr)
-        if row >= 0 and PM_M_KIND[row] == 0:
-            return PM_M_RET[row]
+    if m.imports.registry.items[cur].modcls_base_ci >= 0:
+        row: int = pymodcls_method_owner(m.imports, m.imports.registry.items[cur].modcls_base_ci, attr)
+        if row >= 0 and m.imports.methods[row].kind == 0:
+            return m.imports.methods[row].signature.ret
     return ""
 
 def gen_super_exc_init_args(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
@@ -326,36 +326,35 @@ def gen_super_exc_init_args(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     if len(f.param_ty) == 0:
         unsup("super() outside a class method")
-    cur: int = cls_find(f.param_ty[0])
+    cur: int = cls_find(m.imports, f.param_ty[0])
     if cur < 0:
         unsup("super() outside a known class")
     attr: str = fn0.head[11:len(fn0.head) - 1]
-    if CLASSES[cur].is_exc == 1 and attr == "__init__":
+    if m.imports.registry.items[cur].is_exc == 1 and attr == "__init__":
         gen_super_exc_init_args(m, f, env, n)
         return e_const_none(m, f)
-    d: int = super_declaring(f, attr)
+    d: int = super_declaring(m.imports, f, attr)
     if d < 0:
-        row2: int = super_mod_row(f, attr)
-        if row2 < 0 or PM_M_KIND[row2] != 0:
+        row2: int = super_mod_row(m.imports, f, attr)
+        if row2 < 0 or m.imports.methods[row2].kind != 0:
             unsup("super() has no method " + attr)
-        ret2: str = PM_M_RET[row2]
+        ret2: str = m.imports.methods[row2].signature.ret
         if ret2 == "":
             unsup("super() method return type not annotated: " + attr)
         diag: str = "super()." + attr
-        avs2: list[int] = pymodcls_bind_args(m, f, env, n, PM_M_PTYS[row2],
-                                            PM_M_DEFS[row2], PM_M_PNAMES[row2], diag)
+        avs2: list[int] = pymodcls_bind_args(m, f, env, n, m.imports.methods[row2].signature, diag)
         recv2: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
-        e_const_str(m, f, intern_str(m, CLASSES[cur].qual))
+        e_const_str(m, f, intern_str(m, m.imports.registry.items[cur].qual))
         e_const_str(m, f, intern_str(m, attr))
         argv2: list[int] = [recv2]
         k2: int = 0
         while k2 < len(avs2):
             argv2.append(avs2[k2])
             k2 += 1
-        res2: int = e_super_vcall(m, f, cur, PM_M_SLOT[row2], ret2, argv2)
+        res2: int = e_super_vcall(m, f, cur, m.imports.methods[row2].slot, ret2, argv2)
         rc_method_result(m, f, res2, ret2)
         return res2
-    oci: Cls = CLASSES[d]
+    oci: Cls = m.imports.registry.items[d]
     j: int = cls_method_find(oci, attr)
     if j < 0:
         unsup("super() has no method " + attr)
@@ -386,7 +385,7 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
     # 就能定；若它是带字段的非布局基类（块偏移 > 0），在调用点把 self 挪到
     # 该块起点后**直调**真实实现。不能先挪 self 再 SuperVCall：运行期分派
     # 用 self 指针查对象所属类。
-    block: int = mi_block_offset(cur, d)
+    block: int = mi_block_offset(m.imports, cur, d)
     if block > 0 and d != cur:
         slot0: int = oci.method_slots[j]
         if slot0 >= 0 and slot0 < len(oci.vtable):
@@ -399,7 +398,7 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
                 return res
     # stage0 lower_super_call：super 指令前把 owner 限定名与方法名做成 const.str
     # （运行期 pa_super_lookup 按限定名定位 after 类）。
-    e_const_str(m, f, intern_str(m, CLASSES[cur].qual))
+    e_const_str(m, f, intern_str(m, m.imports.registry.items[cur].qual))
     e_const_str(m, f, intern_str(m, attr))
     res: int = e_super_vcall(m, f, cur, oci.method_slots[j], rty, argv)
     rc_method_result(m, f, res, rty)

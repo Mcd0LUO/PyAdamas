@@ -31,39 +31,70 @@ IRF_TAB: str = chr(9)
 
 def irf_materialize(im: IrMod, idx: int) -> list[Block]:
     fn: IrFn = im.funcs[idx]
-    if fn.wire == "":
-        return irf_blocks(fn)
-    # Pure spans cannot affect global facts or need call rewriting. Decode
-    # their original instruction text directly without rebuilding Rec objects.
-    fields: list[str] = fn.wire.split(chr(3))
-    pos: int = 0
-    blocks: list[Block] = []
-    while pos < len(fields):
-        name: str = fields[pos]
-        count: int = int(fields[pos+1])
-        pos += 2
-        insts: list[Inst] = []
-        while len(insts) < count:
-            text: str = fields[pos+1]
-            if fields[pos] == "const.str":
-                text = lower_remap_literal(text, fn.literal_ids)
-            elif fields[pos] == "const.big":
-                text = lower_remap_literal(text, fn.big_ids)
-            typ: str = fields[pos+3]
-            if fields[pos+2] == "-1":
-                typ = ""
-            line: int = int(fields[pos+4])
-            insts.append(irf_inst(text, typ, line if line > 0 else 0))
-            pos += 5
-        blocks.append(Block(len(blocks), name, insts))
-    return blocks
+    if fn.wire != "":
+        return irf_project_blocks(lower_packet_blocks(fn))
+    return irf_blocks(fn)
+
+
+def irf_project(text: str, op: str, dst: int, regs: list[int], data: IROperands,
+                ty: str, line: int) -> Inst:
+    # Diagnostic spelling is carried through for the assembler, never parsed.
+    if op not in IR_ALL_OPS:
+        fail("unsupported IR op: " + op)
+    uses: list[int] = regs[:]
+    slot: int = data.slot
+    number: int = 0
+    target: int = data.target
+    func: int = -1
+    if op == "const.str" or op == "const.big":
+        slot = data.literal
+    elif op in ("const.int", "struct.new", "struct.copy"):
+        number = int(data.immediate)
+    elif op == "const.float":
+        number = f64_bits(data.immediate)
+    elif op == "call.direct":
+        func = data.function
+    elif op in ("func.addr", "func.code"):
+        target = data.function
+    elif op == "call":
+        number = uses[0]
+    elif op == "vcall" or op == "vcall.static":
+        number = data.method
+        # vcall spells its receiver twice; the ABI only consumes the argument list.
+        if op == "vcall":
+            uses = uses[1:]
+    elif op == "super.vcall":
+        slot = data.method
+        number = data.class_id
+    elif op in ("obj.new", "class.addr"):
+        number = data.class_id
+    elif op == "import.module":
+        number = data.module_id
+    elif op == "gen.new":
+        number = data.frame
+    elif op in ("gen.await", "gen.yield"):
+        number = data.state
+    elif op.startswith("field."):
+        number = data.offset
+    elif op.startswith("cmp."):
+        number = cmp_kind(op)
+    elif op.startswith("bin."):
+        number = bin_kind(op)
+    elif op.startswith("un.") and op != "un.neg":
+        number = un_kind(op)
+    return Inst(text, op, dst, uses, data.global_id, slot, number, target, data.target2,
+                data.symbol, func, ty, line, -1)
 
 
 def irf_blocks(f: IrFn) -> list[Block]:
+    return irf_project_blocks(f.blocks)
+
+
+def irf_project_blocks(source: list[BBlk]) -> list[Block]:
     blocks: list[Block] = []
     bi: int = 0
-    while bi < len(f.blocks):
-        b: BBlk = f.blocks[bi]
+    while bi < len(source):
+        b: BBlk = source[bi]
         insts: list[Inst] = []
         ii: int = 0
         while ii < len(b.insts):
@@ -75,7 +106,8 @@ def irf_blocks(f: IrFn) -> list[Block]:
             nline: int = 0
             if r.line > 0:
                 nline = r.line
-            insts.append(irf_inst(r.text, ntyp, nline))
+            rec_sync(r)
+            insts.append(irf_project(r.text, r.op, r.dst, r.uses, r.operands, ntyp, nline))
             ii += 1
         blocks.append(Block(bi, b.name, insts))
         bi += 1
@@ -99,14 +131,14 @@ def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
         for b in fn.blocks:
             weight += len(b.insts)
             for r in b.insts:
-                if r.text.find("func.code ") >= 0:
-                    edge: Inst = irf_inst(r.text, "", 0)
-                    if edge.op == "func.code":
-                        if edge.tgt < 0 or edge.tgt >= len(im.funcs):
-                            fail("func.code target out of range: f" + str(edge.tgt))
-                        eager[i] = 1
-                        eager[edge.tgt] = 1
-                if m.types.tagged == 0 and r.text.find("call.rt pa_any_") >= 0:
+                rec_sync(r)
+                if r.op == "func.code":
+                    callee: int = r.operands.function
+                    if callee < 0 or callee >= len(im.funcs):
+                        fail("func.code target out of range: f" + str(callee))
+                    eager[i] = 1
+                    eager[callee] = 1
+                if m.types.tagged == 0 and r.op == "call.rt" and r.operands.symbol.startswith("pa_any_"):
                     eager[i] = 1
         m.span_weights.append(weight)
         i += 1
@@ -872,20 +904,7 @@ def irf_load_module(text: str) -> Module:
     m.cls_vtables = cls_vtables
     return m
 
-
-
-# ──路线 B：lower 的进程内 IrMod → asm Module（irf_load_module 的等价直构）──────
-# 判据：tools/pc_irfast_check.py --from-lower（同源 lower 两路 Module 全字段相等）+ canonical
-# 572 asm_cases 的 IR/asm 逐字节 + L5 自编译 .s/.ir 逐字节（A/B md5）。字段映射与
-# irf_load_module(IR 文本) 逐项对应（docs/arch/156 §5.1）：
-#   globals/global_tys ← globals_n/globals_t（类型按 dump 行的空白口径折叠）；
-#   strings/pubs ← strings + pool_pub_len（与 dump_ir 的 quote/(pub N) 同源）；
-#   funcs/params/slot_ty/blocks ← IrFn/BBlk（下标/名字按 dump 的行序口径，f.idx 不用）；
-#   Inst ← 逐条 irf_inst(Rec.text, note_typ, note_line)：dump_ir 的 note 只在
-#     dst>=0 且 typ 非空时输出类型、line>0 时输出 @行号 —— 这里复刻同一判据
-#     （文本路径的唯一信息来源），逐指令解析照付（路线 B 的已知成本，见 156 §4.2）；
-#   type_tags/ASM_TYPE_TAGS ← lower_lang_gaps()（irf_load_module 的隐藏副作用）；
-#   cls_names/nfields/vtables ← CLASSES（dump_ir 的 class 行同源）。
+# Header and body are separate so workers can materialize functions on demand.
 def irf_module_header(im: IrMod) -> Module:
     globals_: list[str] = []
     globals_tys: list[str] = []
@@ -935,8 +954,7 @@ def irf_from_lower(im: IrMod) -> Module:
     return m
 
 
-# Only the canonical O2 pipeline can bypass both text boundaries. Keep the
-# text path for explicit IR, pass chains and source-sensitive language gaps.
+# Preserve source order and copy mutable arrays before running any pass.
 def irf_opt_input(im: IrMod) -> IRModule:
     m: IRModule = IRModule()
     m.hdr_globals = len(im.globals_n)
@@ -960,7 +978,16 @@ def irf_opt_input(im: IrMod) -> IRModule:
         for b in f.blocks:
             insts: list[IRInst] = []
             for r in b.insts:
-                ins: IRInst = ir_parse_inst(r.text)
+                rec_sync(r)
+                if r.op not in IR_ALL_OPS:
+                    fail("unsupported IR op: " + r.op)
+                ins: IRInst = IRInst()
+                ins.op = r.op
+                ins.args = r.args
+                ins.dst = r.dst
+                ins.dash = r.dash
+                ins.uses = r.uses[:]
+                ins.operands = r.operands.copy()
                 if r.dst >= 0:
                     ins.typ = r.typ
                 if r.line > 0:
@@ -976,10 +1003,29 @@ def irf_optimize(ctx: ModuleContext, im: IrMod, text: str) -> str:
     # never pick up a previous compilation's vreg bounds or closure flags.
     m: IRModule = irf_opt_input(im) if ctx.transfer == PC_OPTIMIZED else ir_parse_text(text)
     ir_apply_opt_meta(m, im.facts, im.str_bytes)
-    if ctx.language_gaps == 1 and text.find("pa_exc_info(") >= 0:
-        m.observable_frames = 1
-    if opt_run_module(m, ctx.build.passes, ctx.build.strict, ctx.build.report):
-        ctx.origins = ir_collect_origins(m)
+    m.scalar_enabled = target_spec(ctx.build.target).abi.arch == "x86_64"
+    if ctx.language_gaps == 1:
+        for fn0 in m.funcs:
+            for block0 in fn0.blocks:
+                for inst0 in block0.insts:
+                    if inst0.op == "call.rt" and inst0.operands.symbol == "pa_exc_info":
+                        m.observable_frames = 1
+    m.dump_dir = ctx.dump_dir
+    m.pass_trace = ctx.pass_trace
+    m.pass_limit = ctx.pass_limit
+    if ctx.dump_dir:
+        pc_snapshot(ctx, "input.ir", ir_emit_text(m))
+    try:
+        if opt_run_module(m, ctx.build.passes, ctx.build.strict, ctx.build.report):
+            ctx.origins = ir_collect_origins(m)
+    except ValueError:
+        if m.pass_phase and not m.pass_phase.startswith("running "):
+            ctx.diagnostic.enter("verify", "E3001", "Inspect the IR " + m.pass_phase + ".")
+        elif m.pass_phase:
+            ctx.diagnostic.hint = "Failure while " + m.pass_phase + "; replay the previous pass prefix."
+        raise
+    if ctx.dump_dir:
+        pc_snapshot(ctx, "optimized.ir", ir_emit_text(m))
     ctx.opt_summary = opt_report(ctx.build.passes, m.stats)
     # Keep the sparse tail even when the optimized IR itself travels as text.
     for fn in m.funcs:
@@ -1013,7 +1059,8 @@ def irf_opt_output(ir: IRModule) -> Module:
             insts: list[Inst] = []
             for ins in b.insts:
                 ty: str = ins.typ if ins.dst >= 0 else ""
-                insts.append(irf_inst(ir_inst_render(ins), ty, ins.line))
+                insts.append(irf_project(ir_inst_render(ins), ins.op, ins.dst, ins.uses,
+                                         ins.operands, ty, ins.line))
             # Layout and rotations can leave stale .number fields. The
             # canonical emitter always numbers blocks and functions by order.
             blocks.append(Block(len(blocks), b.name, insts))
@@ -1031,7 +1078,7 @@ def irf_opt_output(ir: IRModule) -> Module:
 def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
     bind_output_plan(m.plan, im.identity, ctx.build.opt2, ctx.build.link_closure)
     bind_output_plan_target(m.plan, ctx.build.target)
-    m.plan.legacy_canonical = ctx.legacy_canonical
+    m.plan.policy = im.policy
     facts: LoweringFacts = im.facts
     if len(m.funcs) != len(facts.frames):
         raise ValueError("backend function count does not match lowering result")
@@ -1077,21 +1124,19 @@ def irf_scan_src(text: str) -> Src:
     lines: list[str] = text.split(IRF_NL)
     names: list[str] = []
     nums: list[int] = []
+    cnames: list[str] = []
     i: int = 0
     while i < len(lines):
         ln: str = lines[i]
-        if len(ln) > 4 and ln[0:4] == "def " and ln[3:4] == " ":
+        if len(ln) > 4 and ln.startswith("def "):
             p: int = ln.find("(")
             if p < 0:
                 p = len(ln)
             names.append(ln[4:p])
             nums.append(i + 1)
-        i += 1
-    cnames: list[str] = []
-    i = 0
-    while i < len(lines):
-        ln = irf_trim_ws(lines[i])
-        if len(ln) > 6 and ln[0:6] == "class " and ln[6:7] != " ":
+        if ln.find("class ") >= 0:
+            ln = irf_trim_ws(ln)
+        if len(ln) > 6 and ln.startswith("class ") and ln[6] != " ":
             hdr0: str = ln[6:]
             p0: int = hdr0.find("(")
             if p0 < 0:

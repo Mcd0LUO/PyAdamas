@@ -191,16 +191,7 @@ def cse_has_eh_markers(f: IRFunc) -> bool:
 # 指令第一个操作数里 "sN" 的槽号（load.slot 的槽 / store.slot 的目标槽；C++ in.idx）。
 # 非 s 前缀或非纯数字 -> -1（与 C++ idx<0 同向）。
 def cse_slot_of(ins: IRInst) -> int:
-    toks: list[str] = ir_split_top_commas(ins.args)
-    if len(toks) < 1:
-        return -1
-    tok: str = ir_strip(toks[0])
-    if len(tok) < 2 or tok[0] != "s":
-        return -1
-    j: int = ir_digits_end(tok, 1)
-    if j != len(tok):
-        return -1
-    return int(tok[1:j])
+    return ins.operands.slot
 
 
 # 定义指令的槽号（C++ DefInfo.idx：只有 LoadSlot 填真实值）。
@@ -213,13 +204,13 @@ def cse_defidx(ins: IRInst) -> int:
 # 定义指令的常量（C++ DefInfo.imm / fimm 的文本面）。
 def cse_defimm(ins: IRInst) -> int:
     if ins.op == "const.int":
-        return ir_parse_int_text(ir_strip(ins.args), "cse const.int")
+        return ir_parse_int_text(ins.operands.immediate, "cse const.int")
     return 0
 
 
 def cse_deftx(ins: IRInst) -> str:
     if ins.op == "const.float":
-        return ir_strip(ins.args)
+        return ins.operands.immediate
     return ""
 
 
@@ -579,25 +570,16 @@ def cse_rn(rf: list[int], rt: list[int], v: int) -> int:
     return v
 
 
-# 按 rename 链重写指令 args 里全部 %N（C++ 写回 a/b/c/args 的等价物；bbN 不含 %）。
-def cse_rn_text(s: str, rf: list[int], rt: list[int]) -> str:
-    out: str = ""
-    i: int = 0
-    while i < len(s):
-        if s[i] == "%":
-            j: int = ir_digits_end(s, i + 1)
-            if j == i + 1:
-                raise ValueError("cse: '%' without vreg digits: " + s)
-            v: int = int(s[i + 1:j])
-            out += "%" + str(cse_rn(rf, rt, v))
-            i = j
-        else:
-            out += s[i]
-            i += 1
-    return out
+def cse_rename_reads(ins: IRInst, rf: list[int], rt: list[int]) -> None:
+    changed: bool = False
+    for i, reg in enumerate(ins.uses):
+        replacement: int = cse_rn(rf, rt, reg)
+        if reg != replacement:
+            ins.uses[i] = replacement
+            changed = True
+    if changed:
+        ir_inst_rebuild(ins)
 
-
-# ── 函数级索引 / CFG（C++ build_index、run 的 succ/pred 构建）───────────────
 def cse_build_index(index: CseIndex, f: IRFunc, nv: int) -> None:
     bi: int = 0
     while bi < len(f.blocks):
@@ -688,9 +670,7 @@ def cse_process(index: CseIndex, f: IRFunc, b: IRBlock, st: CseState, transform:
         bb = cse_rn(rf, rt, bb)
         c = cse_rn(rf, rt, c)
         if transform == 1:
-            na: str = cse_rn_text(ins.args, rf, rt)
-            if na != ins.args:
-                ir_inst_set(ins, ins.dst, ins.dash, ins.op, na)
+            cse_rename_reads(ins, rf, rt)
         if ins.op == "store.slot":
             s: int = cse_slot_of(ins)
             if s >= 0:

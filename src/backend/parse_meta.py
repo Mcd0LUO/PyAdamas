@@ -45,13 +45,30 @@ class OutputPlan:
         self.identity: ModuleIdentity = ModuleIdentity("")
         self.prefix: str = ENTRY_SYM
         self.opt2: int = 0
-        self.legacy_canonical: int = 0
+        self.policy: EmissionPolicy = EmissionPolicy(False)
         self.link_closure: int = 0
         self.linear_ra: int = 1
         self.caller_ra: int = 0
         self.slot_alias: int = 1
         self.target: str = TARGET_SYSV.name
         self.abi: TargetABI = ABI_SYSV
+        # P31 离线 PGO：配置/档案只在 bind_output_plan_target 读取一次。
+        self.pgo_train: int = 0
+        self.pgo_schema: str = ""
+        self.pgo_valid: int = 0
+        self.pgo_source: str = ""
+        self.pgo_opt: str = ""
+        self.pgo_target: str = ""
+        self.pgo_cfg: str = ""
+        self.pgo_blocks: dict[str, int] = {}
+        self.pgo_reason: str = ""
+        self.pgo_cfg_checked: int = 0
+        self.pgo_warned: int = 0
+        self.pgo_confirm: str = ""
+        self.pgo_requested: int = 0
+        self.pgo_used_branches: int = 0
+        self.pgo_cfg_pre: str = ""
+        self.pgo_cfg_captured: int = 0
 
 
 def bind_output_plan(plan: OutputPlan, identity: ModuleIdentity, opt2: int, link: int) -> None:
@@ -72,6 +89,7 @@ def bind_output_plan_target(plan: OutputPlan, target: str) -> None:
         plan.linear_ra = 1 if os.getenv("PYADAMAS_NO_RA") == None else 0
         plan.caller_ra = 1 if os.getenv("PYADAMAS_RA_CALLER") == "1" else 0
         plan.slot_alias = 0 if os.getenv("PYADAMAS_RA_SLOTALIAS") == "0" else plan.linear_ra
+    pgo_configure(plan, norm)
 
 
 def target_has_class(types: TargetTypes, name: str) -> bool:
@@ -196,18 +214,16 @@ class Func:
         self.last_use: list[int] = []
         self.live_lo: list[int] = []
         self.live_hi: list[int] = []
+        self.live_in_bits: list[list[int]] = []
+        self.live_out_bits: list[list[int]] = []
         self.fp_reserved: int = 0
         self.vreg_slot: list[int] = []
         self.self_body: str = ""
         self.self_limit: str = ""
         self.self_jcc: str = ""
         self.n_vreg_slots: int = 0
-        # T-SPEED：逐函数 vreg/命名槽 mop 文本缓存（analyze 末尾由
-        # build_mop_cache 填；emit 热路径直接取值，免 i2s/拼接分配）。
-        self.mop_vreg: list[str] = []
-        self.mop_slot: list[str] = []
-        # M4：stage0 -O2 的 global_imm_（整函数范围内的 int32 常量当立即数；
-        # BIG = 不是可折叠常量）。由 asm_o2.o2_analyze 在 emit_func 入口填。
+        # One selected program per function, including its final physical homes.
+        self.machine: MachineFunction = MachineFunction()
         self.gimm_val: list[int] = []
         # M4：跨块 vreg 提升后剩余的块内临时寄存器池（%r8/%r9 子集）。
         self.o2_block_pool: list[str] = []
@@ -1024,30 +1040,23 @@ def mark_live_bits(curw: list[int], live_first: list[int], live_last: list[int],
 
 
 def build_mop_cache(f: Func) -> None:
-    # T-SPEED：analyze 末尾一次性生成全部 vreg/命名槽的 mop 文本。
-    # 口径与 slot_mop/vreg_mop 的原公式逐字节一致（gen 函数命名槽在 %r15 堆帧）。
-    # Multiple vregs may occupy the same stack slot. Keep the per-vreg
-    # vector for later register promotion, share the immutable operands.
-    homes: list[str] = []
-    v: int = 0
-    while v < f.n_vreg_slots:
-        homes.append(str(f.out_bytes + 8 * (f.n_named + v)) + "(%rsp)")
-        v += 1
-    mv: list[str] = []
+    # Materialize shared spill homes and named operands after frame layout.
+    unit: MachineFunction = f.machine
+    homes: list[MachineOperand] = []
+    for index in range(f.n_vreg_slots):
+        homes.append(MachineOperand("spill", index, "%rsp", f.out_bytes + 8 * (f.n_named + index)))
     for home in f.vreg_slot:
-        mv.append(homes[home])
-    f.mop_vreg = mv
-    ms: list[str] = []
-    s: int = 0
-    while s < f.n_named:
+        unit.vregs.append(homes[home])
+    for s in range(f.n_named):
         if f.is_gen == 1:
-            ms.append(str(8 * (10 + s)) + "(%r15)")
+            unit.slots.append(MachineOperand("generator", s, "%r15", 8 * (10 + s)))
         elif f.slot_reg[s] != "":
-            ms.append(f.slot_reg[s])
+            unit.slots.append(machine_register(f.slot_reg[s]))
         else:
-            ms.append(str(f.out_bytes + 8 * s) + "(%rsp)")
-        s += 1
-    f.mop_slot = ms
+            unit.slots.append(MachineOperand("local", s, "%rsp", f.out_bytes + 8 * s))
+    for tag in range(f.n_tag_words):
+        offset: int = f.out_bytes + 8 * (f.n_named + f.n_vreg_slots + tag)
+        unit.tags.append(MachineOperand("tag", tag, "%rsp", offset))
 
 
 def dyn_boxed_call(m: Module, fidx: int, dst: int) -> bool:

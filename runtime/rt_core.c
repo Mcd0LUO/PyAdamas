@@ -3035,12 +3035,12 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
                 /* 实验路径：GC 只由主 M 做；worker 越过阈值时把请求挂给主 M。 */
                 int m = (int)pa_cur_m;
                 if (need && m > 0 && m < 16)
-                    __atomic_store_n(&gc_remote_req[m], 1, __ATOMIC_RELEASE);
+                    atomic_store_explicit(&gc_remote_req[m], 1, memory_order_release);
                 __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);
             } else {
                 /* 实验路径：主 M 代收各 worker 的请求（切 pa_cur_m 让 GC 记账/清扫落在目标堆）。 */
                 for (int m = 1; m < 16; ++m) {
-                    if (!__atomic_exchange_n(&gc_remote_req[m], 0, __ATOMIC_ACQ_REL)) continue;
+                    if (!atomic_exchange_explicit(&gc_remote_req[m], 0, memory_order_acq_rel)) continue;
                     int64_t saved = pa_cur_m;
                     gc_remote_collect_tls = 1;
                     pa_cur_m = m;
@@ -3539,7 +3539,7 @@ void pa_rc_dec_slow(void* p) {
     int atomic_zero = 0;
     if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
         for (;;) {
-            int64_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
+            uint32_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
             if (cur > 1) {
                 if (__atomic_compare_exchange_n(&h->rc, &cur, cur - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
                 continue;
@@ -4776,9 +4776,9 @@ void pa_gc_scan_frames_from(PyAdamasFrame* top) {
         }
         for (int64_t i = 0; i < f->n; ++i) {
             uintptr_t addr = (uintptr_t)f->slots[i];
-            int64_t v = *(int64_t*)(addr & ~(uintptr_t)3);
+            int64_t v = *(int64_t*)(addr & ~PA_FRAME_FLAGS);
             if (!v) continue;
-            if (addr & 3) gc_mark((uintptr_t)v);
+            if (addr & PA_FRAME_FLAGS) gc_mark((uintptr_t)v);
             else gc_mark_direct((uintptr_t)v);
         }
     }
@@ -4809,10 +4809,10 @@ static void gc_scan_frames(int mode) {
         if (mode == GC_FRAMES_TEMP) continue;
         for (int64_t i = 0; i < f->n; ++i) {
             uintptr_t addr = (uintptr_t)f->slots[i];
-            uintptr_t low = addr & 3;
+            uintptr_t low = addr & PA_FRAME_FLAGS;
             if (mode == GC_FRAMES_SLOTS_EXACT && low) continue;
             if (mode == GC_FRAMES_SLOTS_CONS && !low) continue;
-            int64_t v = *(int64_t*)(addr & ~(uintptr_t)3);
+            int64_t v = *(int64_t*)(addr & ~PA_FRAME_FLAGS);
             if (!v) continue;
             if (low) gc_mark((uintptr_t)v);        // unknown / 只扫描
             else gc_mark_direct((uintptr_t)v);     // 已知堆槽

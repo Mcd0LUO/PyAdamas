@@ -15,10 +15,11 @@ def main() -> int:
         bi: int = 2
         bfail: int = 0
         bn: int = 0
+        optb: OptOptions = OptOptions()
         while bi + 1 < len(args):
             brc: int = 0
             try:
-                brc = compile_canonical(args[bi], args[bi + 1], False)
+                brc = compile_canonical(args[bi], args[bi + 1], False, optb)
             except ValueError as eb:
                 sys.stderr.write("batch: " + args[bi] + ": " + str(eb) + chr(10))
                 brc = 2
@@ -41,6 +42,7 @@ def main() -> int:
     outpath: str = args[2]
     stats: bool = False
     mode: str = "native"
+    opt: OptOptions = OptOptions()
     i: int = 3
     while i < len(args):
         if args[i] == "--stats":
@@ -56,7 +58,7 @@ def main() -> int:
         elif args[i] == "--emit-level=o2":
             sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + chr(10))
             return 3
-        elif opt_cli_parse(args[i]):
+        elif opt_cli_parse(args[i], opt):
             # --opt / --opt-level / --opt-report / --opt-strict 的解析在 opt_pipe.py
             # （opt_cli_parse；含逗号链 --opt=licm,ifconv），本文件只做分派。
             pass
@@ -65,7 +67,7 @@ def main() -> int:
             return 2
         i += 1
     try:
-        return compile_dispatch(srcpath, outpath, stats, mode)
+        return compile_dispatch(srcpath, outpath, stats, mode, opt)
     except ValueError as e:
         sys.stderr.write("pa_compiler: " + str(e) + chr(10))
         return 2

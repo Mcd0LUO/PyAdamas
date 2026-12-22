@@ -765,37 +765,6 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     return 1
 
 
-# Version consecutive list updates or projections into float locals. The
-# original instructions follow the guards. No calls, mixed writes or escaping
-# temporaries except a single explicitly materialized scaled index.
-def fp_window_end(ins: list[Inst], start: int) -> int:
-    local: bool = False
-    end: int = start
-    stores: int = 0
-    i: int = start
-    while i < len(ins) and i < start + 128:
-        op: str = ins[i].op
-        if op == "index.set":
-            if local:
-                break
-            end = i + 1
-            stores += 1
-        elif op == "store.slot":
-            if stores > 0 and not local:
-                break
-            local = True
-            end = i + 1
-            stores += 1
-        elif local and op == "load.slot" and ins[i].typ == "float":
-            break
-        elif op not in ["const.int", "load.slot", "index.get", "bin.add", "bin.sub", "bin.mul"]:
-            break
-        i += 1
-    if stores < 2:
-        return start
-    return end
-
-
 def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done: str) -> int:
     ins: list[Inst] = b.insts
     end: int = fp_window_end(ins, start)
@@ -992,6 +961,12 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
             index_op = src_mop(f, st, base)
         if vec_scratch_unsafe(index_op) == 1:
             return start
+    pack_req: int = 0
+    if projecting == 0:
+        packed: tuple[list[str], int] = fp_pack_window(f, st, ins, start, end, obj, base, scaled)
+        if len(packed[0]) > 0:
+            code = packed[0]
+            pack_req = packed[1]
     slow: str = fresh_label(st, "fp_check")
     emit2(st, "movq", obj_op, "%rdx")
     emit2(st, "testq", "%rdx", "%rdx")
@@ -1009,6 +984,9 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
             emit1(st, "jo", slow)
         emit2(st, "testq", "%rcx", "%rcx")
         emit1(st, "js", slow)
+        if pack_req > 0:
+            emit2(st, "cmpq", "$" + str(pack_req), "%rcx")
+            emit1(st, "jl", slow)
         emit2(st, "subq", "%rcx", "%rax")
         emit2(st, "cmpq", "$" + str(rel_max), "%rax")
         emit1(st, "jle", slow)

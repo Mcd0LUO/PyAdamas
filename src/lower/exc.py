@@ -22,8 +22,8 @@ def zc_raise_rich(m: IrMod, env: Env, ex: Node) -> bool:
         if env.find(head_args(ex.head)) < 0:
             return False
     ty: str = expr_type(m, env, ex)
-    rci: int = cls_find(ty)
-    if rci >= 0 and CLASSES[rci].is_exc == 1 and CLASSES[rci].rich == 1:
+    rci: int = cls_find(m.imports, ty)
+    if rci >= 0 and m.imports.registry.items[rci].is_exc == 1 and m.imports.registry.items[rci].rich == 1:
         return True
     return False
 
@@ -100,7 +100,7 @@ def zc_bad_one(m: IrMod, env: Env, n: Node, pf: int) -> int:
 
 def try_is_zero_cost(m: IrMod, env: Env, n: Node, pf: int) -> int:
     # pf = 本 try 词法上是否处在 finally 保护区内（自带 finally 或外层有）。
-    if lower_is_win64() == 1:
+    if m.options.win64 == 1:
         return 0
     if zc_bad_list(m, env, grp(n, "body:"), pf) == 1:
         return 0
@@ -119,7 +119,7 @@ def try_is_zero_cost(m: IrMod, env: Env, n: Node, pf: int) -> int:
 
 # An except-as target may be the only binding of a captured name. Allocate
 # it in the owner before compiling the child, not in a handler-only shadow.
-def captured_handlers(body: list[Node], names: list[str], env: Env, refs: list[str]) -> None:
+def captured_handlers(imports_ctx: PyImportContext, body: list[Node], names: list[str], env: Env, refs: list[str]) -> None:
     for st in body:
         if st.kind == "FUNCDEF" or st.kind == "CLASSDEF":
             continue
@@ -131,26 +131,26 @@ def captured_handlers(body: list[Node], names: list[str], env: Env, refs: list[s
                 if nm != "" and idx_in_list(nm, refs) >= 0 and idx_in_list(nm, names) < 0:
                     if env.find(nm) < 0 and idx_in_list(nm, env.declared_globals) < 0:
                         names.append(nm)
-                        env.set(nm, exc_handler_bind_ty(st.exc_types[hi]))
+                        env.set(nm, exc_handler_bind_ty(imports_ctx, st.exc_types[hi]))
                 hi += 1
-            captured_handlers(group.kids, names, env, refs)
-        captured_handlers(st.elsebody, names, env, refs)
+            captured_handlers(imports_ctx, group.kids, names, env, refs)
+        captured_handlers(imports_ctx, st.elsebody, names, env, refs)
 
 
-def hoist_handler_cells(body: list[Node], names: list[str], env: Env) -> None:
+def hoist_handler_cells(m: IrMod, body: list[Node], names: list[str], env: Env) -> None:
     children: list[Node] = []
     child_defs(body, children)
     refs: list[str] = []
     for child in children:
-        nested_free_names(child, refs)
+        refs.extend(child_free_names(m, child))
     if refs:
-        captured_handlers(body, names, env, refs)
+        captured_handlers(m.imports, body, names, env, refs)
 
 
 def exc_shadow_clear(m: IrMod, f: IrFn, s: int) -> None:
     # Cleanup must also work after an explicit del inside the handler.
-    for slot in f.cell_slots:
-        if slot == s:
+    for entry in f.cells:
+        if entry.slot == s:
             cell: int = e_load_slot(m, f, s, f.slot_ty[s])
             clear: int = fn_new_block(f, "except.cell.clear")
             done: int = fn_new_block(f, "except.cell.done")
@@ -162,7 +162,7 @@ def exc_shadow_clear(m: IrMod, f: IrFn, s: int) -> None:
             return
     # stage0 store_slot(shadow, const_int(0))：堆槽收到非堆源 → slot_unknown 置位，
     # 旧值按注册表释放。except as 绑定槽单独持有引用，传播异常前先清掉。
-    f.slot_unknown[s] = 1
+    f.ownership.mark_dynamic(s)
     z: int = e_const_int(m, f, 0)
     old: int = e_load_slot(m, f, s, f.slot_ty[s])
     local_clear(m, f, s, z)
@@ -296,9 +296,9 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
     hi = 0
     while hi < len(hb_blocks):
         fn_switch(f, hb_blocks[hi])
-        bty0: str = exc_handler_bind_ty(htypes[hi])
+        bty0: str = exc_handler_bind_ty(m.imports, htypes[hi])
         shadow: int = -1
-        cell_pos: int = idx_in_list(hnames[hi], f.cell_names)
+        cell_pos: int = closure_index(hnames[hi], f.cells)
         if hnames[hi] != "":
             ev: int = 0
             if bty0 != IR_EXC:
@@ -306,13 +306,13 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             else:
                 ev = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
             if cell_pos >= 0:
-                cell_ty: str = f.cell_tys[cell_pos]
+                cell_ty: str = f.cells[cell_pos].ty
                 flat: bool = False
-                if bty0 == IR_EXC and is_exc_value_ty(cell_ty):
+                if bty0 == IR_EXC and is_exc_value_ty(m.imports, cell_ty):
                     flat = True
                 if cell_ty != bty0 and cell_ty != "unknown" and not flat:
                     unsup("incompatible captured exception target " + hnames[hi])
-                shadow = f.cell_slots[cell_pos]
+                shadow = f.cells[cell_pos].slot
                 cell_write(m, f, cell_pos, ev, bty0)
             else:
                 shadow = fn_slot_new(f, bty0)
@@ -377,7 +377,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             f.zc_depth = depth
             clean_pop(f)   # handler guard
             if cell_pos >= 0:
-                env.set(hnames[hi], f.cell_tys[cell_pos])
+                env.set(hnames[hi], f.cells[cell_pos].ty)
             elif keep_local:
                 env.set(hnames[hi], bty0)
             elif has_saved:
@@ -503,7 +503,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
     try_entry: int = f.cur
     e_jump(m, f, body_b)
     fn_switch(f, body_b)
-    fn_emit(m, f, "eh.begin", "eh.begin")
+    builder_emit(m, f, rec_simple("eh.begin"))
     clean_push(f, "zc", mark_slot, [])
     f.zc_depth += 1
     if has_fin == 1:
@@ -521,7 +521,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
     if not fn_term(f):
         e_jump(m, f, body_end)
     fn_switch(f, body_end)
-    fn_emit(m, f, "eh.end", "eh.end")
+    builder_emit(m, f, rec_simple("eh.end"))
     mv: int = e_load_slot(m, f, mark_slot, IR_INT)
     rc_cleanup(m, f, mv)
     tgt: int = end
@@ -532,7 +532,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
     e_jump(m, f, tgt)
     # landing pad：personality 把展开包装指针放进 %rax；pa_eh_land 取回。
     fn_switch(f, land)
-    fn_emit(m, f, "eh.landing.pad", "eh.landing.pad")
+    builder_emit(m, f, rec_simple("eh.landing.pad"))
     e_call_rt_void(m, f, "pa_eh_land", [])
     e_call_rt_void(m, f, "pa_eh_leave", [])
     mv2: int = e_load_slot(m, f, mark_slot, IR_INT)

@@ -8,29 +8,25 @@
 # ── R43-SPLIT-HEADER 结束 ──
 
 
-def inf_ret_or_empty(n: Node) -> str:
+def inf_ret_or_empty(imports_ctx: PyImportContext, n: Node) -> str:
     # 未注解返回 → ""（推断期回填）；已注解沿用 ann_ty。
     rg: list[Node] = maybe_grp(n, "returns:")
     if not rg:
         return ""
-    return ann_ty(rg[0])
+    return ann_ty(imports_ctx, rg[0])
 
 
 def inf_fn_fty(m: IrMod, fi: int, rf: str) -> str:
     # 函数值类型文本（fn_fty 的推断期变体）。fn_fty 读 m.fn_info[fi-1].abi_return，
     # 而嵌套 def 的返回类型在登记局部函数值时**可能还没推断出来**（闭包工厂
     # `def make(): def inc(): ...; return inc` 的 inc 此刻 ret 仍是 ""）。
-    # 这里把返回类型参数化：rf == "" 表示「未注解且无 return」（stage0 的
+    # 这里把返回类型参数化：rf == "" 表示「未注解且无 return」（
     # ret == null → 类型文本按 None，见 fn_fty 尾部的 fn_ret_null 分支），
     # 其余按已知返回类型登记。
     if rf != "":
         return fn_fty(m, fi)
-    # ret 尚未推断：临时按 "unknown" 视图构造类型文本（形参面照常）。
-    old: str = m.fn_info[fi - 1].abi_return
-    m.fn_info[fi - 1].abi_return = "unknown"
-    s: str = fn_fty(m, fi)
-    m.fn_info[fi - 1].abi_return = old
-    return s
+    # Never mutate the shared ABI while formatting an unresolved closure.
+    return fn_signature_text(m, fi, "unknown")
 
 
 def inf_env_copy(src: Env) -> Env:
@@ -75,12 +71,12 @@ def inf_join(a: str, b: str) -> str:
     return ""
 
 
-def inf_iter_elem_ty(ity: str) -> str:
+def inf_iter_elem_ty(imports_ctx: PyImportContext, ity: str) -> str:
     if ity == "":
         return ""
     if ty_is_range_ty(ity):
         return IR_INT
-    ety: str = container_elem_ty(ity)
+    ety: str = container_elem_ty(imports_ctx, ity)
     if ety != "":
         return ety
     if ity == IR_STR:
@@ -90,64 +86,71 @@ def inf_iter_elem_ty(ity: str) -> str:
     return ""
 
 
-def inf_coll_bind(env: Env, st: Node, srcpath: str = "") -> None:
+def inf_coll_bind(imports_ctx: PyImportContext, env: Env, st: Node, srcpath: str = "") -> None:
     # T-COV B04：函数体内 from-import collections 构造型成员（Counter/
-    # defaultdict/OrderedDict）→ 局部 func 绑定（stage0 槽类型 = 全局 func 文本，
+    # defaultdict/OrderedDict）→ 局部 func 绑定（槽类型 = 全局 func 文本，
     # 无 IR 指令）。名字/类型进窄局部环境，供槽分配与调用点解析。
     if st.head[0:7] == "Import ":
         # 函数体内 import 原生模块：只登记别名（惰性、不报错；校验留给 gen）。
-        cni: int = pymod_parse_import_head(st.head)
+        imports: list[PyImportItem] = pymod_parse_import_head(st.head)
         ji: int = 0
-        while ji < cni:
-            mni: str = pymod_canon_name(srcpath, PY_ITEM_N[ji])
-            if pymod_is_module(mni):
-                if pymod_ensure(srcpath, mni):
-                    pymod_alias_add(PY_ITEM_B[ji], mni)
+        while ji < len(imports):
+            mni: str = pymod_canon_name(imports_ctx, srcpath, imports[ji].mod)
+            if pymod_is_module(imports_ctx, mni):
+                if pymod_ensure(imports_ctx, srcpath, mni):
+                    pymod_alias_add(imports_ctx, imports[ji].bind, mni)
+            elif mod_is_native(imports[ji].mod):
+                mod_alias_add(imports_ctx, imports[ji].bind, imports[ji].mod)
             ji += 1
-        mod_scan_import_lazy(st.head)
         return
+    mod_scan_import_from(imports_ctx, st)
     md0: str = st.head[11:len(st.head) - 1]
-    md0 = pymod_canon_name(srcpath, md0)
+    md0 = pymod_canon_name(imports_ctx, srcpath, md0)
     j0: int = 0
     while j0 < len(st.labels):
         # 函数体内 from-import **纯 Python 模块类**（from decimal import
         # Decimal）：绑定名进窄局部环境（类型 = 类名），并把模块加载进来 ——
         # 后续 `d: Decimal` 注解要靠模块类表解析类名。
-        if pymod_is_module(md0):
-            if pymod_ensure(srcpath, md0):
+        if pymod_is_module(imports_ctx, md0):
+            if pymod_ensure(imports_ctx, srcpath, md0):
                 mem0: str = st.labels[j0]
                 nm1: str = mem0
                 if j0 < len(st.imp_names):
                     nm1 = st.imp_names[j0]
-                if pymodcls_of_attr(md0, mem0) >= 0:
-                    inf_env_set_opt(env, nm1, mem0)
-                    pymod_from_register_bind(md0, nm1, mem0)
+                if (md0 == "itertools" and it_native_member(mem0)) or (md0 == "functools" and ft_native_member(mem0)):
+                    pymod_from_register_bind(imports_ctx, md0, nm1, mem0)
+                    inf_env_set_opt(env, nm1, pymod_from_ty(imports_ctx, nm1))
+                    j0 += 1
+                    continue
+                if pymodcls_of_attr(imports_ctx, md0, mem0) >= 0:
+                    inf_env_set_opt(env, nm1, pymodcls_type(md0, mem0))
+                    pymod_from_register_bind(imports_ctx, md0, nm1, mem0)
                     j0 += 1
                     continue
                 # 模块**常量**（from decimal import ROUND_HALF_UP）：
-                # 绑定名进窄局部环境（类型 = 常量类型），与 stage0 的
+                # 绑定名进窄局部环境（类型 = 常量类型），
                 # from-import 常量绑定同口径。
-                ci1: int = pymod_const_idx(md0, mem0)
+                ci1: int = pymod_const_idx(imports_ctx, md0, mem0)
                 if ci1 >= 0:
-                    inf_env_set_opt(env, nm1, PY_CNST_TY[ci1])
-                    pymod_from_register_bind(md0, nm1, mem0)
+                    inf_env_set_opt(env, nm1, imports_ctx.constants[ci1].ty)
+                    pymod_from_register_bind(imports_ctx, md0, nm1, mem0)
                     j0 += 1
                     continue
                 # 模块**函数**（from decimal import getcontext）：绑定名进
-                # 窄局部环境（类型 = 函数值文本 func(...) -> R），与 stage0 的
+                # 窄局部环境（类型 = 函数值文本 func(...) -> R），
                 # from-import 函数绑定同口径。
-                fi1: int = pymod_fn_row(md0, mem0)
+                fi1: int = pymod_fn_row(imports_ctx, md0, mem0)
                 if fi1 >= 0:
                     inf_env_set_opt(env, nm1,
-                                    pymod_ftype(PY_FN_PARAMS[fi1], PY_FN_DEFS[fi1],
-                                                PY_FN_RET[fi1]))
-                    pymod_from_register_bind(md0, nm1, mem0)
+                                    pymod_ftype(imports_ctx.functions[fi1].params, imports_ctx.functions[fi1].defaults,
+                                                imports_ctx.functions[fi1].ret))
+                    pymod_from_register_bind(imports_ctx, md0, nm1, mem0)
                     j0 += 1
                     continue
                 sub0: str = md0 + "." + mem0
-                if pymod_is_module(sub0):
-                    if pymod_ensure(srcpath, sub0):
-                        pymod_alias_add(nm1, sub0)
+                if pymod_is_module(imports_ctx, sub0):
+                    if pymod_ensure(imports_ctx, srcpath, sub0):
+                        pymod_alias_add(imports_ctx, nm1, sub0)
             j0 += 1
             continue
         if coll_is_member(md0, st.labels[j0]):
@@ -155,16 +158,11 @@ def inf_coll_bind(env: Env, st: Node, srcpath: str = "") -> None:
             if j0 < len(st.imp_names):
                 nm0 = st.imp_names[j0]
             inf_env_set_opt(env, nm0, coll_glob_ty(st.labels[j0]))
-            # 构造调用点还要按工厂特化结果类型（defaultdict(float) →
-            # dict[unknown, float]），那靠绑定表 coll_imp_member 解析 —— 不登记
-            # 的话推断期拿不到值类型，defaultdict(float) 的元素槽退成 unknown，
-            # 后续 f[k] += 1.5 这类增量赋值就被判「augassign on unknown」。
-            coll_imp_add(nm0, st.labels[j0])
         j0 += 1
 
 
 def inf_fn_find_node(m: IrMod, st: Node) -> int:
-    # 按（名字, 源码行）定位嵌套 def 的登记项。stage0 typecheck 用作用域查
+    # 按（名字, 源码行）定位嵌套 def 的登记项。typecheck 用作用域查
     # 嵌套函数；selfhost 侧函数表是全局平铺的，同名 def 出现在不同作用域（多个
     # 工厂里的 get/inc/add）时 fn_find/fn_name_count 会误判为歧义而放弃登记，
     # 导致闭包工厂的返回类型推不出来（调用点退化成 indirect call）。def/lambda
@@ -187,7 +185,7 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
         if k == "LABELED" and st.head == "AnnAssign":
             tg: list[Node] = maybe_grp(st, "target:")
             if len(tg) == 1 and is_name_expr(tg[0]):
-                at: str = inf_ann_safe(grp(st, "annotation:")[0])
+                at: str = inf_ann_safe(m.imports, grp(st, "annotation:")[0])
                 inf_env_set_opt(env, head_args(tg[0].head), at)
         elif k == "LABELED" and st.head == "Assign":
             tg2: list[Node] = maybe_grp(st, "target:")
@@ -210,7 +208,7 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                     inf_env_set_opt(env, head_args(tg2[0].head), vt)
             elif (len(tg2) == 1 and len(vg) == 1 and tg2[0].kind == "BIN" and
                     tg2[0].head == "Subscript" and len(tg2[0].kids) == 2):
-                # P0 283：下标写目标的容器元素槽加宽（stage0 merge_elem/
+                # P0 283：下标写目标的容器元素槽加宽（merge_elem/
                 # widen_slot）：c[1] = 0.5 使局部 c 的窄类型 list[int] ->
                 # list[float]，调用点实参证据随之更新。
                 vt2: str = inf_ty_safe(m, env, vg[0])
@@ -219,14 +217,13 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                     if is_name_expr(base2):
                         vi2: int = env.find(head_args(base2.head))
                         if vi2 >= 0:
-                            nw2: str = aug_widen_container(env.tys[vi2], vt2)
+                            nw2: str = aug_widen_container(m.imports, env.tys[vi2], vt2)
                             if nw2 != "" and nw2 != env.tys[vi2]:
                                 env.set(head_args(base2.head), nw2)
-        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # T-COV B04：函数体内 from-import collections 构造型成员。
-            inf_coll_bind(env, st)
+        elif k == "LEAF" and (st.head.startswith("ImportFrom(") or st.head.startswith("Import ")):
+            inf_coll_bind(m.imports, env, st, m.srcpath)
         elif k == "FUNCDEF":
-            # T-COV cov-unk：嵌套 def 是局部函数值（stage0 typecheck 给
+            # cov-unk：嵌套 def 是局部函数值（typecheck 给
             # 它 func(形参...) -> 返回 的类型文本）；登记到局部窄环境，返回
             # 推断/函数值调用点才能拿到返回类型。同名 def 不唯一时不登记。
             #
@@ -239,7 +236,7 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
             # 成 "indirect call"。
             #
             # 口径：rf == "" 时按「未注解且无 return」= unknown 的返回类型
-            # 登记（stage0 typecheck 的 ret == null → unknown 口径，见
+            # 登记（typecheck 的 ret == null → unknown 口径，见
             # infer_returns_mod 里的同一分支）；rf 已有值时按已有值登记。
             # 形参有洞（pf[k] == ""）时不登记（洞未回填 → 函数值不可定型）。
             nmf: str = head_args(st.head)
@@ -251,7 +248,7 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 rf: str = m.fn_info[ff - 1].abi_return
                 okf: bool = True
                 kf: int = 0
-                # 脱糖合成的 lambda 的未注解形参是 stage0 第一阶段的
+                # 脱糖合成的 lambda 的未注解形参是第一阶段的
                 # unknown（不是待回填的洞）：`lambda y: x + y` 的形参没有调用
                 # 点证据，若按洞拒绝登记，返回函数值的工厂（h = lambda x:
                 # (lambda y: x + y)）的返回类型永远推不出来，外层再调用就退
@@ -264,7 +261,7 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                     if pf[kf] == "":
                         okf = False
                     kf += 1
-                # 未注解形参的**用户嵌套 def** 也按 stage0 第一阶段的
+                # 未注解形参的**用户嵌套 def** 也第一阶段的
                 # unknown 视图登记函数值类型。闭包工厂返回两层嵌套 def 时，
                 # 内层 def 的形参常没有直接调用点证据（形参由外层装饰器/工厂
                 # 传入），按洞拒绝登记会让工厂返回类型退成 unknown，外层
@@ -299,12 +296,10 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
             ig: list[Node] = maybe_grp(st, "iter:")
             if len(tg3) == 1 and len(ig) == 1 and is_name_expr(tg3[0]):
                 ity: str = inf_ty_safe(m, env, ig[0])
-                ety: str = inf_iter_elem_ty(ity)
+                ety: str = inf_iter_elem_ty(m.imports, ity)
                 if ety != "":
                     env.set(head_args(tg3[0].head), ety)
-            # B13：for i, v in enumerate/zip(...)（2 名元组目标）的逐元素
-            # 类型（stage0 typecheck 的 tuple 目标定型；快路径元素类型按 lower
-            # 的 ety 口径，与 stage0 实测槽类型一致）。
+            # enumerate 和 zip 的双目标解包沿用迭代器的逐元素类型。
             if (len(tg3) == 1 and len(ig) == 1 and tg3[0].kind == "SEQ" and
                     tg3[0].head == "Tuple" and len(tg3[0].kids) == 2):
                 pty: list[str] = for_pair_target_tys(m, env, ig[0],
@@ -345,7 +340,7 @@ def inf_body_node(stmts: list[Node]) -> Node:
 
 
 def inf_global_names(body: list[Node], m: IrMod) -> None:
-    # 模块级赋值/for 目标名（stage0 全局表需要；仅推断期占位）。
+    # 模块级赋值/for 目标名（全局表需要；仅推断期占位）。
     i: int = 0
     while i < len(body):
         st: Node = body[i]
@@ -382,7 +377,7 @@ def inf_empty_list_hole(n: Node) -> str:
     return ""
 
 
-def imp_rhs_ext_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
+def imp_rhs_ext_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str], ns: list[str],
                    ts: list[str], ci: Cls, cn: list[str], cty: list[str],
                    ctx: str) -> str:
     # 隐式字段初值的扩展定型（lower_import.imp_rhs_ty 的首个分派点）。
@@ -411,25 +406,14 @@ def imp_rhs_ext_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
                 return "unknown"
         return ""
     if k == "BIN" and h == "Subscript":
-        bt: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
-        if bt == IR_STR:
-            return IR_STR
-        if ty_is_list_ty(bt) == 1:
-            return list_inner_ty(bt)
-        dv: str = dict_val_ty(bt)
-        if dv != "":
-            return dv
-        return ""
+        bt: str = imp_rhs_ty(scope_ctx, n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
+        return scope_ctx.semantic.types.subscript_result(bt, is_slice_node(n.kids[1]))
     if k == "LABELED" and h == "IfExp":
-        bt1: str = imp_rhs_ty(grp(n, "body:")[0], pn, pt, ns, ts, ci, cn, cty, ctx)
-        bt2: str = imp_rhs_ty(grp(n, "orelse:")[0], pn, pt, ns, ts, ci, cn, cty, ctx)
-        if bt1 == bt2:
-            return bt1
-        if (bt1 == IR_INT or bt1 == IR_BOOL) and (bt2 == IR_INT or bt2 == IR_BOOL):
-            return IR_INT
+        bt1: str = imp_rhs_ty(scope_ctx, grp(n, "body:")[0], pn, pt, ns, ts, ci, cn, cty, ctx)
+        bt2: str = imp_rhs_ty(scope_ctx, grp(n, "orelse:")[0], pn, pt, ns, ts, ci, cn, cty, ctx)
         if bt1 == "unknown" or bt2 == "unknown":
             return "unknown"
-        return ""
+        return imp_branch_ty(bt1, bt2)
     return ""
 
 
@@ -489,7 +473,7 @@ def inf_globals_narrow(m: IrMod, body: list[Node], gty: Env) -> None:
         elif st.kind == "LABELED" and st.head == "AnnAssign":
             tg: list[Node] = maybe_grp(st, "target:")
             if len(tg) == 1 and is_name_expr(tg[0]):
-                at: str = inf_ann_safe(grp(st, "annotation:")[0])
+                at: str = inf_ann_safe(m.imports, grp(st, "annotation:")[0])
                 if at != "" and gfind(m, head_args(tg[0].head)) < 0:
                     m.globals_n.append(head_args(tg[0].head))
                     m.globals_t.append(at)
@@ -542,32 +526,8 @@ def inf_globals_narrow(m: IrMod, body: list[Node], gty: Env) -> None:
 
 
 # ── 调用点证据 ────────────────────────────────────────────────────
-EV_FI: list[int] = []
-EV_POS: list[int] = []
-EV_TY: list[str] = []
-EV_BAD: list[int] = []
-
-
-def infer_ev_reset() -> None:
-    EV_FI.clear()
-    EV_POS.clear()
-    EV_TY.clear()
-    EV_BAD.clear()
-
-
-def infer_ev_bad(fi: int) -> None:
-    i: int = 0
-    while i < len(EV_BAD):
-        if EV_BAD[i] == fi:
-            return
-        i += 1
-    EV_BAD.append(fi)
-
-
-def infer_ev_add(fi: int, pos: int, ty: str) -> None:
-    EV_FI.append(fi)
-    EV_POS.append(pos)
-    EV_TY.append(ty)
+def infer_ev_add(m: IrMod, fi: int, pos: int, ty: str) -> None:
+    m.semantic.evidence.observe(fi, pos, m.semantic.types.intern(ty))
 
 
 def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node]) -> None:
@@ -576,7 +536,7 @@ def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node]) -> None:
         st: Node = stmts[i]
         # 装饰器重绑定按语句顺序推进：先用当前（装饰前）的类型记 D 的
         # 形参证据，再把目标名更新成 D 的返回类型（链式装饰器下一层看到的是
-        # 上一层包装后的类型，stage0 typecheck 从下到上重绑定的同一口径）。
+        # 上一层包装后的类型，typecheck 从下到上重绑定的同一口径）。
         if st.kind == "LABELED" and st.head == "Assign":
             vs: list[Node] = maybe_grp(st, "value:")
             if len(vs) == 1 and decor_apply_shape(vs[0]):
@@ -594,7 +554,7 @@ def inf_scan_calls_scope(m: IrMod, env: Env, stmts: list[Node]) -> None:
 
 
 def decor_call_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # 装饰器应用 `D(f)` 之后被装饰名的类型 = D 的返回类型（stage0
+    # 装饰器应用 `D(f)` 之后被装饰名的类型 = D 的返回类型（
     # typecheck 逐层重绑定口径）。D 是简单名字且已登记 def 时直接读 ABI 返回类型，
     # 避免「实参正是被重绑定的同名全局」时递归解析调用返回类型而拿不到
     # （链式变参包装的下一层装饰器会因此把形参推成上一层未包装的签名）。
@@ -650,7 +610,7 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node) -> None:
         lab: str = n.groups[j].label
         if lab.startswith("keyword "):
             if lab == "keyword **:":
-                infer_ev_bad(fi)
+                m.semantic.evidence.rejected.add(fi)
                 return
             knm: str = lab[8:len(lab) - 1]
             ki: int = -1
@@ -661,13 +621,13 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node) -> None:
                 kk += 1
             kv: list[Node] = n.groups[j].kids
             if ki < 0 or len(kv) != 1:
-                infer_ev_bad(fi)
+                m.semantic.evidence.rejected.add(fi)
                 return
             kt: str = inf_ty_safe(m, env, kv[0])
             if kt == "":
-                infer_ev_bad(fi)
+                m.semantic.evidence.rejected.add(fi)
                 return
-            infer_ev_add(fi, ki, kt)
+            infer_ev_add(m, fi, ki, kt)
         j += 1
     args: list[Node] = maybe_grp(n, "args:")
     k: int = 0
@@ -676,25 +636,25 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node) -> None:
         an: Node = args[k]
         if an.kind == "BIN" and an.head == "Starred":
             # 定长 tuple 的 *展开：逐元素记位置证据（render(*pair())）；
-            # 空 tuple 展开 0 项、不算坏证据（stage0 bind_args 允许）。
+            # 空 tuple 展开 0 项、不算坏证据（bind_args 允许）。
             inner: Node = an.kids[0]
             stt: str = inf_ty_safe(m, env, inner)
             if ty_is_tuple_ty(stt) == 1 and stt.find("...") < 0:
-                ets: list[str] = tuple_elem_tys(stt)
+                ets: list[str] = m.semantic.types.tuple_elements(stt)
                 jj: int = 0
                 while jj < len(ets):
-                    infer_ev_add(fi, pi + jj, ets[jj])
+                    infer_ev_add(m, fi, pi + jj, ets[jj])
                     jj += 1
                 pi += len(ets)
                 k += 1
                 continue
-            infer_ev_bad(fi)
+            m.semantic.evidence.rejected.add(fi)
             return
         at: str = inf_ty_safe(m, env, an)
         if at == "":
-            infer_ev_bad(fi)
+            m.semantic.evidence.rejected.add(fi)
             return
-        infer_ev_add(fi, pi, at)
+        infer_ev_add(m, fi, pi, at)
         pi += 1
         k += 1
 
@@ -717,7 +677,9 @@ def infer_params_scope(m: IrMod, parent_env: Env, stmts: list[Node]) -> None:
                 while k < len(pn) and k < len(pt):
                     inf_env_set_opt(cenv, pn[k], pt[k])
                     k += 1
+                py_scope_enter(m.imports, pn, grp(st, "body:"))
                 infer_params_scope(m, cenv, grp(st, "body:"))
+                py_scope_leave(m.imports)
         i += 1
 
 
@@ -798,14 +760,15 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
                 inf_env_set_opt(env, pn[k], pt[k])
                 k += 1
             body: list[Node] = grp(node, "body:")
+            py_scope_enter(m.imports, pn, body)
             inf_collect_locals(m, env, body)
             refine_empty_locals(m, env, body, [])
             rets0: list[Node] = []
             inf_collect_rets(m, body, rets0)
             if m.fn_info[fi].abi_return == "" and len(rets0) == 0 and m.fn_async[fi] == 0 and m.fn_gen[fi] == 0:
-                # stage0 typecheck：未注解且无 return 语句 → FuncInfo.ret 保持
+                # typecheck：未注解且无 return 语句 → FuncInfo.ret 保持
                 # null → IRFunction.ret（ABI）是 unknown，而类型文本/调用点类型
-                # 按 None（stage0 lower 的 info->ret 空分支 + type_name 的
+                # 按 None（lower 的 info->ret 空分支 + type_name 的
                 # "ret ? ... : None" 口径 = 262 的 ABI-ret/call-ret 两表）。
                 m.fn_info[fi].abi_return = "unknown"
                 m.fn_info[fi].implicit_none = True
@@ -825,12 +788,13 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
                         # 后这里再用更具体的函数值类型覆盖。两层闭包工厂
                         # （带参装饰器工厂 `@make_adder(100)`）的调用点类型靠它
                         # 从 unknown 收敛到 func(...)->R。
-                        oldp: list[str] = ty_func_parts(m.fn_info[fi].abi_return)
+                        oldp: list[str] = m.semantic.types.signature(m.fn_info[fi].abi_return)
                         if len(oldp) > 0 and oldp[len(oldp) - 1] == "unknown":
                             take = True
                     if take:
                         m.fn_info[fi].abi_return = rt
                         ch += 1
+            py_scope_leave(m.imports)
         fi += 1
     return ch
 
@@ -850,7 +814,7 @@ def inf_ret_refinable(old: str) -> bool:
 
 def inf_is_hole_ty(t: str) -> bool:
     # T-COV cov-unk：裸容器注解（list/dict/tuple/set 的裸名 => 元素洞）
-    # 在 stage0 typecheck 里是「待填洞」，由调用点实参类型单类型收敛填充。
+    # 在typecheck 里是「待填洞」，由调用点实参类型单类型收敛填充。
     if t == "":
         return True
     if t in ("list[unknown]", "dict[unknown, unknown]"):
@@ -860,7 +824,7 @@ def inf_is_hole_ty(t: str) -> bool:
 
 def inf_hole_fill_ok(hole: str, ty: str) -> bool:
     # 洞填充的外壳一致性：list 洞只能收敛成 list[...]，dict 洞只能收敛成 dict[...]
-    # （stage0 fill_holes_recursive 同口径；外壳不同不猜，保持 fail-closed）。
+    # （fill_holes_recursive 同口径；外壳不同不猜，保持 fail-closed）。
     if hole == "list[unknown]":
         if ty.startswith("list["):
             return True
@@ -873,22 +837,15 @@ def inf_hole_fill_ok(hole: str, ty: str) -> bool:
 
 
 def infer_params_mod(m: IrMod, gty: Env) -> int:
-    infer_ev_reset()
+    m.semantic.evidence = ParameterEvidence()
     if not inf_needs_call_evidence(m):
         return 0
     infer_params_scope(m, gty, m.mod_body)
     ch: int = 0
-    i: int = 0
-    while i < len(EV_FI):
-        fi: int = EV_FI[i]
-        pos: int = EV_POS[i]
-        bad: bool = False
-        j: int = 0
-        while j < len(EV_BAD):
-            if EV_BAD[j] == fi:
-                bad = True
-            j += 1
-        if not bad and fi > 0 and fi <= len(m.fn_info):
+    for row in m.semantic.evidence.positions:
+        fi: int = row[0]
+        pos: int = row[1]
+        if row[2] >= 0 and fi not in m.semantic.evidence.rejected and fi > 0 and fi <= len(m.fn_info):
             pt: list[str] = m.fn_info[fi - 1].params
             # 内层 genexpr 首轮的 generator[unknown] 是占位符。只对合成函数
             # 允许下一轮细化，显式声明的用户形参始终不改。
@@ -898,21 +855,14 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
             if pos < len(pt) and (inf_is_hole_ty(pt[pos]) or
                                   (synthetic and pt[pos] == "generator[unknown]") or
                                   pt[pos] == "generator[unknown]"):
-                ty: str = EV_TY[i]
-                agree: bool = True
-                j = 0
-                while j < len(EV_FI):
-                    if EV_FI[j] == fi and EV_POS[j] == pos and EV_TY[j] != ty:
-                        agree = False
-                    j += 1
-                if agree and ty != "" and ty != pt[pos] and inf_hole_fill_ok(pt[pos], ty):
+                ty: str = m.semantic.types.nodes[row[2]].text
+                if ty != "" and ty != pt[pos] and inf_hole_fill_ok(pt[pos], ty):
                     pt[pos] = ty
                     if synthetic:
                         refine_genexpr_y(m, fi - 1)
                     elif async_genexpr_def(m.fn_nodes[fi - 1]):
                         refine_async_genexpr(m, fi - 1)
                     ch += 1
-        i += 1
     return ch
 
 
@@ -920,8 +870,8 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
 def infer_method_returns(m: IrMod, gty: Env) -> int:
     ch: int = 0
     ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
+    while ci < len(m.imports.registry.items):
+        cl: Cls = m.imports.registry.items[ci]
         mj: int = 0
         while mj < len(cl.method_defs):
             if cl.method_rets[mj] == "":
@@ -943,12 +893,14 @@ def infer_method_returns(m: IrMod, gty: Env) -> int:
                     inf_env_set_opt(env, pn[k], ty)
                     k += 1
                 body: list[Node] = grp(node, "body:")
+                py_scope_enter(m.imports, pn, body)
                 inf_collect_locals(m, env, body)
                 refine_empty_locals(m, env, body, [])
                 rt: str = inf_ret_of_stmts(m, env, body, 1)
                 if rt != "":
                     cl.method_rets[mj] = rt
                     ch += 1
+                py_scope_leave(m.imports)
             mj += 1
         ci += 1
     return ch
@@ -986,11 +938,11 @@ def inf_name_used_node(n: Node, nm: str) -> bool:
 
 
 def infer_unknown_unused_methods(m: IrMod) -> None:
-    # stage0 实测口径：未注解、方法体内从未引用的方法形参 → unknown 槽
+    # 实测口径：未注解、方法体内从未引用的方法形参 → unknown 槽
     # （__exit__(self, t, v, tb)）。仅此一条；被引用但无证据的仍 fail-closed。
     ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
+    while ci < len(m.imports.registry.items):
+        cl: Cls = m.imports.registry.items[ci]
         mj: int = 0
         while mj < len(cl.method_defs):
             node: Node = cl.method_defs[mj]
@@ -1009,8 +961,8 @@ def infer_unknown_unused_methods(m: IrMod) -> None:
 
 def infer_sync_class_tables(m: IrMod) -> None:
     ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
+    while ci < len(m.imports.registry.items):
+        cl: Cls = m.imports.registry.items[ci]
         mj: int = 0
         while mj < len(cl.methods):
             if cl.methods[mj] == "__init__":
@@ -1031,7 +983,7 @@ def infer_sync_class_tables(m: IrMod) -> None:
                 # 不参与本模块的方法体推断回填。
                 pos += 1
                 continue
-            owner: Cls = CLASSES[cl.lk_owner[pos]]
+            owner: Cls = m.imports.registry.items[cl.lk_owner[pos]]
             mj = cl.lk_own[pos]
             cl.lk_rets[pos] = owner.method_rets[mj]
             cl.lk_ptys[pos] = owner.method_ptys[mj]
@@ -1041,7 +993,7 @@ def infer_sync_class_tables(m: IrMod) -> None:
         # 形参还是 ""，继承构造点 FastConfig("f") 会误报类型不匹配）。
         ii: int = cls_lk_find(cl, "__init__")
         if ii >= 0 and cl.lk_owner[ii] >= 0:
-            oi2: Cls = CLASSES[cl.lk_owner[ii]]
+            oi2: Cls = m.imports.registry.items[cl.lk_owner[ii]]
             oj2: int = cl.lk_own[ii]
             cl.init_meta = oi2.method_meta[oj2]
             while len(cl.init_pnames) > 0:
@@ -1057,8 +1009,8 @@ def infer_sync_class_tables(m: IrMod) -> None:
 
 
 def inf_fill_unknown(m: IrMod) -> None:
-    # T-COV cov-unk：推断后仍为 "" 的缺注解形参/返回按 stage0 口径记
-    # unknown —— stage0 typecheck 的未标注形参默认就是 unknown，返回值在
+    # cov-unk：推断后仍为 "" 的缺注解形参/返回口径记
+    # unknown —— typecheck 的未标注形参默认就是 unknown，返回值在
     # join 不收敛/无证据时也保持 unknown。真实值面由 lower 的 unknown 域路径
     # 处理（处理不了的形态在 lower 内部 fail-closed，不会静默出 IR）。
 
@@ -1074,8 +1026,8 @@ def inf_fill_unknown(m: IrMod) -> None:
             m.fn_info[fi].abi_return = "unknown"
         fi += 1
     ci: int = 0
-    while ci < len(CLASSES):
-        cl: Cls = CLASSES[ci]
+    while ci < len(m.imports.registry.items):
+        cl: Cls = m.imports.registry.items[ci]
         mj: int = 0
         while mj < len(cl.methods):
             pt2: list[str] = cl.method_ptys[mj]
@@ -1167,12 +1119,12 @@ def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
     infer_unknown_unused_methods(m)
     inf_fill_unknown(m)
     infer_sync_class_tables(m)
-    # 清空推断期临时全局表：setup_globals 会按 stage0 口径重建。
+    # 清空推断期临时全局表：setup_globals 会口径重建。
     reset_globals(m)
 
 
-def sup_ty_final(t: str) -> int:
-    # T-COV cov-unk：推断出的 unknown / 函数值类型允许进入 lower（stage0
+def sup_ty_final(imports_ctx: PyImportContext, t: str) -> int:
+    # cov-unk：推断出的 unknown / 函数值类型允许进入 lower（
     # 未标注形参/返回默认 unknown；嵌套 def 的值类型是 func(...) -> R）。值面
     # 由降级器的 unknown 域/函数值路径处理，处理不了时 lower 内部 fail-closed。
 
@@ -1181,7 +1133,7 @@ def sup_ty_final(t: str) -> int:
     if t.startswith("func("):
         return 1
     # covasync3：asyncio 原语（Event/Lock/Queue/Semaphore/Timeout/TaskGroup）
-    # 与 task/future 是 RC 堆签名类型（stage0 traits heap）。
+    # 与 task/future 是 RC 堆签名类型。
     if async_prim_heap(t) == 1:
         return 1
-    return sup_ty(t)
+    return sup_ty(imports_ctx, t)

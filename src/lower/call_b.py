@@ -10,7 +10,7 @@
 # this keeps the existing RC/GC capture format even for unboxed scalars.
 def nested_default_cells(m: IrMod, f: IrFn, env: Env, fi: int, offset: int) -> list[int]:
     cells: list[int] = []
-    if m.legacy_canonical == 1:
+    if not m.policy.call_binding:
         return cells
     meta: list[int] = fn_meta(m, fi)
     want: list[str] = meth_abi_order(m.fn_info[fi - 1].params, meta)
@@ -24,7 +24,7 @@ def nested_default_cells(m: IrMod, f: IrFn, env: Env, fi: int, offset: int) -> l
         value: int = gen_expr(m, f, env, dn)
         m.expect = saved
         value = bind_coerce_ty(m, f, value, fn_vty(f, value), ty)
-        dict_retain_own(m, f, value, ty, own_kind_ty(ty))
+        dict_retain_own(m, f, value, ty, own_kind_ty(m.imports, ty))
         cell: int = e_list_new(m, f, [value], "list[" + ty + "]")
         rc_temp_push_borrowed(m, f, cell)
         cells.append(cell)
@@ -42,7 +42,7 @@ def closure_default(m: IrMod, f: IrFn, fi: int, i: int, callee: int, ty: str) ->
     meta: list[int] = fn_meta(m, fi)
     for j in range(i):
         offset += meta[4 + j]
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(m.fn_expected[fi - 1] + m.fn_async[fi - 1]))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", m.fn_expected[fi - 1] + m.fn_async[fi - 1]))
     actual: int = e_field_get(m, f, callee, 0, IR_INT)
     argument_guard(m, f, e_cmp(m, f, "eq", code, actual), "function default binding changed")
     cell: int = e_field_get(m, f, callee, 16 + 8 * offset, "list[" + ty + "]")
@@ -53,10 +53,12 @@ def closure_default(m: IrMod, f: IrFn, fi: int, i: int, callee: int, ty: str) ->
 # identity. Never address a closure cell using a different definition.
 def compatible_values(m: IrMod, ty: str) -> list[int]:
     picks: list[int] = []
-    if m.legacy_canonical == 1 or ty.find("=?") < 0:
+    if not m.policy.call_binding or ty.find("=?") < 0:
         return picks
-    for j in range(len(PRECOMP_PARENT)):
-        if PRECOMP_PARENT[j] != 0 and j + 1 not in m.default_offsets:
+    for j in range(len(m.fn_info)):
+        if m.fn_info[j].wrapper:
+            continue
+        if m.fn_info[j].parent != 0 and j + 1 not in m.default_offsets:
             continue
         if fn_fty(m, j + 1) == ty:
             picks.append(j + 1)
@@ -64,6 +66,10 @@ def compatible_values(m: IrMod, ty: str) -> list[int]:
 
 
 def bind_dynamic_value(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: str) -> int:
+    if m.policy.call_binding:
+        dynamic: int = bind_callback_defaults(m, f, env, n, fn, ty)
+        if dynamic != -2:
+            return dynamic
     picks: list[int] = compatible_values(m, ty)
     if not picks:
         return -2
@@ -77,13 +83,13 @@ def bind_dynamic_value(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: str) 
     return gen_call_bind(m, f, env, n, fn, picks[0], key, 0, 1)
 
 
-def suspend_defaults(m: IrMod, f: IrFn, env: Env, fi: int, name: str, idx: int, caps: list[str]) -> None:
+def suspend_defaults(m: IrMod, f: IrFn, env: Env, fi: int, name: str, idx: int, caps: list[ClosureEntry]) -> None:
     defaults: list[int] = nested_default_cells(m, f, env, fi, len(caps))
     if defaults:
         wrapper: IrFn = m.funcs[idx]
         if wrapper.env_slot < 0:
             wrapper.env_slot = fn_slot_new(wrapper, "unknown")
-            wrapper.borrow_slots.append(wrapper.env_slot)
+            wrapper.ownership.borrow(wrapper.env_slot)
         f.value_defs[name] = fi
     bind_nested_func(m, f, name, idx, fn_fty(m, fi), caps, defaults)
 
@@ -119,7 +125,7 @@ def factory_result(m: IrMod, fi: int) -> int:
 
 
 def note_function_value(m: IrMod, f: IrFn, target: Node, value: Node) -> None:
-    if m.legacy_canonical == 1 or target.head[0:5] != "Name(":
+    if not m.policy.call_binding or target.head[0:5] != "Name(":
         return
     name: str = head_args(target.head)
     fi: int = -1
@@ -150,9 +156,9 @@ def default_slot_name(m: IrMod, fi: int, i: int) -> str:
 
 
 def reserve_defaults(m: IrMod, body: list[Node]) -> None:
-    if m.legacy_canonical == 1:
+    if not m.policy.call_binding:
         return
-    for ci in CLASSES:
+    for ci in m.imports.registry.items:
         for j in range(ci.own_n):
             fn: Node = ci.method_defs[j]
             if fn.line <= 0 or len(fn.defaults) + len(fn.kw_defaults) == 0:
@@ -184,7 +190,7 @@ def reserve_defaults(m: IrMod, body: list[Node]) -> None:
 
 
 def init_defaults(m: IrMod, f: IrFn, env: Env, fi: int, fn: Node) -> None:
-    if m.legacy_canonical == 1 or len(fn.defaults) + len(fn.kw_defaults) == 0:
+    if not m.policy.call_binding or len(fn.defaults) + len(fn.kw_defaults) == 0:
         return
     meta: list[int] = meth_meta(fn, 1)
     for i in range(meta[0] + meta[1]):
@@ -206,23 +212,36 @@ def init_defaults(m: IrMod, f: IrFn, env: Env, fi: int, fn: Node) -> None:
 def default_argument(m: IrMod, f: IrFn, env: Env, fi: int, i: int, dn: Node,
                      name: str, ty: str, callee: int) -> list[str]:
     if fi > 0 and callee in f.call_choices:
-        return [str(alias_default(m, f, env, f.call_choices[callee], i, ty, callee)), ty]
+        return [str(alias_default(m, f, env, f.call_choices[callee], i, ty, callee, [])), ty]
     return declared_default(m, f, env, fi, i, dn, name, ty, callee)
 
 
 # When control flow assigns multiple compatible functions, select defaults
 # from the actual callee rather than the last assignment visited by lower.
 def alias_default(m: IrMod, f: IrFn, env: Env, choices: list[int], i: int,
-                  ty: str, callee: int) -> int:
+                  ty: str, callee: int, imported: list[int]) -> int:
     slot: int = fn_slot_new(f, ty)
     done: int = fn_new_block(f, "default.join")
+    for row in imported:
+        sig: PyFunctionSignature = m.imports.functions[row]
+        if i >= len(sig.defaults) or sig.defaults[i] in ("", "x"):
+            continue
+        fty: str = pymod_ftype(sig.params, sig.defaults, sig.ret)
+        external: int = e_load_global(m, f, gadd(m, sig.key, fty), fty)
+        matched: int = fn_new_block(f, "default.imported")
+        next_row: int = fn_new_block(f, "default.next")
+        e_branch(m, f, e_cmp(m, f, "eq", callee, external), matched, next_row)
+        fn_switch(f, matched)
+        e_store_slot(m, f, slot, pymod_default_emit(m, f, ty, sig.defaults[i]))
+        e_jump(m, f, done)
+        fn_switch(f, next_row)
     for fi in choices:
         here: int = fn_new_block(f, "default.hit")
         other: int = fn_new_block(f, "default.next")
         idx: int = m.fn_expected[fi - 1] + m.fn_async[fi - 1]
-        if fi in m.default_offsets:
+        if fi in m.default_offsets or m.fn_info[fi - 1].wrapper:
             actual: int = e_field_get(m, f, callee, 0, IR_INT)
-            expected: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+            expected: int = builder_def(m, f, IR_INT, rec_reference("func.code", idx))
         else:
             actual = callee
             expected = e_func_addr(m, f, idx, fn_fty(m, fi))
@@ -242,8 +261,11 @@ def alias_default(m: IrMod, f: IrFn, env: Env, choices: list[int], i: int,
 
 
 def append_boxed_floats(m: IrMod, f: IrFn, dst: int, src: int) -> None:
-    # ListExtend copies raw float bits; the mixed argument vector needs
-    # an owned box for each element, not a raw double in a tagged slot.
+    append_boxed_scalars(m, f, dst, src, IR_FLOAT)
+
+
+def append_boxed_scalars(m: IrMod, f: IrFn, dst: int, src: int, elem: str) -> None:
+    # Transfer each new float box or immortal singleton to the mixed list.
     index: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, index, e_const_int(m, f, 0))
     size: int = e_len(m, f, src)
@@ -255,8 +277,11 @@ def append_boxed_floats(m: IrMod, f: IrFn, dst: int, src: int) -> None:
     i: int = e_load_slot(m, f, index, IR_INT)
     e_branch(m, f, e_cmp(m, f, "lt", i, size), body, done)
     fn_switch(f, body)
-    raw: int = e_index_get(m, f, src, i, IR_FLOAT)
-    boxed: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [raw])
+    raw: int = e_index_get(m, f, src, i, elem)
+    if elem == IR_FLOAT:
+        boxed: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [raw])
+    else:
+        boxed = coerce(m, f, raw, elem, "unknown")
     e_call_rt_void(m, f, "pa_list_append", [dst, boxed, e_const_int(m, f, 2)])
     e_store_slot(m, f, index, e_bin(m, f, "add", i, e_const_int(m, f, 1)))
     e_jump(m, f, cond)
@@ -275,10 +300,10 @@ def declared_default(m: IrMod, f: IrFn, env: Env, fi: int, i: int, dn: Node,
 
 
 def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 按模块级语句顺序收集 list[unknown] 全局的细化证据（stage0 typecheck 的
+    # 按模块级语句顺序收集 list[unknown] 全局的细化证据（typecheck 的
     # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
     # 下标写/重绑定的值类型）。无证据时保持 list[unknown]（542_bisect_accept
-    # 里 `b = []` 只被未知签名函数消费，stage0 就停在 list[unknown]）。
+    # 里 `b = []` 只被未知签名函数消费，就停在 list[unknown]）。
     refine_stmts(m, env, stmts)
 
 
@@ -286,7 +311,7 @@ def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
 # not the numeric promotion performed by an ordinary list literal.
 def positional_segments(m: IrMod, env: Env, call: Node) -> list[Node]:
     args: list[Node] = maybe_grp(call, "args:")
-    if len(args) < 2 or m.legacy_canonical == 1:
+    if len(args) < 2 or not m.policy.call_binding:
         return args
     first: int = 0
     while first < len(args) and args[first].head != "Starred":
@@ -296,7 +321,7 @@ def positional_segments(m: IrMod, env: Env, call: Node) -> list[Node]:
     ty: str = expr_type(m, env, args[first].kids[0])
     if ty_is_list_ty(ty) == 0 and (ty_is_tuple_ty(ty) == 0 or ty.find("...") < 0):
         return args
-    et: str = sk_seq_elem_ty(ty)
+    et: str = sk_seq_elem_ty(m.imports, ty)
     if et in ("", "unknown"):
         return args
     seq: Node = Node()
@@ -308,7 +333,7 @@ def positional_segments(m: IrMod, env: Env, call: Node) -> list[Node]:
             part: str = expr_type(m, env, arg.kids[0])
             if ty_is_list_ty(part) == 0 and ty_is_tuple_ty(part) == 0:
                 return args
-            if sk_seq_elem_ty(part) != et:
+            if sk_seq_elem_ty(m.imports, part) != et:
                 seq.params = "mixed_args"
         elif expr_type(m, env, arg) != et:
             seq.params = "mixed_args"
@@ -329,11 +354,11 @@ def star_tail(m: IrMod, f: IrFn, pending: list[int], lty: str) -> int:
     src: str = fn_vty(f, pending[0])
     tail: int = e_call_rt(m, f, "pa_list_slice", src, [pending[0], start, stop, step])
     rc_temp_push_borrowed(m, f, tail)
-    if sk_seq_elem_ty(src) == list_inner_ty(lty):
+    if sk_seq_elem_ty(m.imports, src) == m.semantic.types.list_element(lty):
         return tail
-    out: int = e_call_rt(m, f, "pa_list_new", lty, [e_const_int(m, f, 0), e_const_int(m, f, list_kind_filled_ty(lty))])
+    out: int = e_call_rt(m, f, "pa_list_new", lty, [e_const_int(m, f, 0), e_const_int(m, f, list_kind_filled_ty(m.imports, lty))])
     rc_temp_push(m, f, out)
-    meth_star_extend(m, f, out, tail, src, sk_seq_elem_ty(src), list_inner_ty(lty), lty)
+    meth_star_extend(m, f, out, tail, src, sk_seq_elem_ty(m.imports, src), m.semantic.types.list_element(lty), lty)
     return out
 
 
@@ -343,7 +368,7 @@ def invalid_static_call(m: IrMod, f: IrFn, env: Env, n: Node, names: list[str],
                         meta: list[int], skip: int) -> bool:
     # Win64 走 legacy setjmp try（zc_depth==0），mod_raise_type_msg 会发 pa_raise，
     # 仍能被捕获；这里不能因 zc_depth 跳过，否则非法调用会落进 malformed ABI 路径。
-    if m.legacy_canonical == 1:
+    if not m.policy.call_binding:
         return False
     args: list[Node] = maybe_grp(n, "args:")
     for arg in args:
@@ -398,14 +423,14 @@ def argument_guard(m: IrMod, f: IrFn, valid: int, message: str) -> None:
 # one segment: evaluate all values before reporting overlap with earlier keys.
 def merge_keywords(m: IrMod, f: IrFn, dst: int, src: int) -> None:
     expected: int = e_bin(m, f, "add", e_len(m, f, dst), e_len(m, f, src))
-    op: str = dict_update_op(fn_vty(f, dst), fn_vty(f, src))
+    op: str = dict_update_op(m.imports, fn_vty(f, dst), fn_vty(f, src))
     e_call_rt_void(m, f, op, [dst, src])
     actual: int = e_len(m, f, dst)
     argument_guard(m, f, e_cmp(m, f, "eq", actual, expected), "multiple values for keyword argument")
 
 
 def needs_binding(m: IrMod, n: Node) -> int:
-    if m.legacy_canonical == 1:
+    if not m.policy.call_binding:
         return 0
     for arg in maybe_grp(n, "args:"):
         if arg.head == "Starred":
@@ -415,19 +440,19 @@ def needs_binding(m: IrMod, n: Node) -> int:
 
 def expanded_value(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
     if src != dst and dst != "unknown" and src != "unknown":
-        if (is_heap(src) or is_heap(dst)) and cls_assignable_ty(dst, src) == 0:
+        if (is_heap(m.imports, src) or is_heap(m.imports, dst)) and cls_assignable_ty(m.imports, dst, src) == 0:
             unsup("incompatible expanded argument " + src + " -> " + dst)
     return bind_coerce_ty(m, f, v, src, dst)
 
 
 def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
-    if m.legacy_canonical == 1:
+    if not m.policy.call_binding:
         return -1
     ty: str = ""
     for g in n.groups:
         if g.label == "keyword **:":
             src_ty: str = expr_type(m, env, g.kids[0])
-            if not ty_is_dict_ty(src_ty) or dict_key_ty(src_ty) != IR_STR:
+            if not ty_is_dict_ty(src_ty) or m.semantic.types.dict_key(src_ty) != IR_STR:
                 unsup("keyword expansion requires a string-keyed dictionary")
             if ty == "":
                 ty = src_ty
@@ -437,7 +462,7 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
         return -1
     if expected != "" and ty != expected:
         unsup("incompatible keyword dictionary")
-    vt: str = dict_val_ty(ty)
+    vt: str = m.semantic.types.dict_value(ty)
     dst: int = coll_dict_new(m, f, ty)
     part: int = -1
     for group in n.groups:
@@ -457,7 +482,7 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
             key: int = e_const_str(m, f, intern_str(m, name))
             val: int = gen_expr(m, f, env, expr)
             val = expanded_value(m, f, val, expr_type(m, env, expr), vt)
-            dict_retain_own(m, f, val, vt, own_kind_ty(vt))
+            dict_retain_own(m, f, val, vt, own_kind_ty(m.imports, vt))
             e_call_rt_void(m, f, "pa_dict_set", [part, key, val])
     if part >= 0:
         merge_keywords(m, f, dst, part)
@@ -467,7 +492,7 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
 def bind_keyword_pack(m: IrMod, f: IrFn, env: Env, kw: int, skip: int, names: list[str],
                       pending: list[int], bound: list[int], kinds: list[str], meta: list[int],
                       fn: Node, want: list[str], fi: int, callee: int) -> None:
-    vt: str = dict_val_ty(fn_vty(f, kw))
+    vt: str = m.semantic.types.dict_value(fn_vty(f, kw))
     first: int = meta[0]
     size: int = -1
     if pending:
@@ -528,7 +553,7 @@ def bind_keyword_pack(m: IrMod, f: IrFn, env: Env, kw: int, skip: int, names: li
 
 
 def tuple_repr_scalar_kind(et: str) -> int:
-    # stage0 cpp-final:src/lower/builtin/builtin_text.cpp tuple_text 的 scalar_kind：
+    # tuple_text 的 scalar_kind：
     # int→0 / float→1 / str→2 / bool→3 / None→4，其它 -1。
     if et == IR_INT:
         return 0
@@ -544,7 +569,7 @@ def tuple_repr_scalar_kind(et: str) -> int:
 
 
 def tuple_repr_piece(m: IrMod, f: IrFn, ev: int, et: str) -> int:
-    # 固定长度元组元素的 repr 片段（stage0 tuple_repr_any 的分支）。
+    # 固定长度元组元素的 repr 片段。
     if et == IR_STR:
         p: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
         rc_temp_push(m, f, p)
@@ -568,17 +593,17 @@ def tuple_repr_piece(m: IrMod, f: IrFn, ev: int, et: str) -> int:
         p5: int = e_call_rt(m, f, "pa_big_str", IR_STR, [ev])
         rc_temp_push(m, f, p5)
         return p5
-    if print_cls_ok(et):
+    if print_cls_ok(m.imports, et):
         return print_cls_str_v(m, f, ev, et, 1)
     unsup("repr of tuple element type " + et)
     return 0
 
 
 def tuple_repr_v(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # stage0 cpp-final:src/lower/builtin/builtin_text.cpp tuple_text 的 -O0 降级（repr(tuple)/str(tuple)）：
+    # tuple_text 的 -O0 降级（repr(tuple)/str(tuple)）：
     # 同构标量元组走 pa_repr_tuple(v, kind) 快路径；其余定长元组逐元素取下标、
     # 按各自静态类型转 repr 片段再 pa_str_concat（借用：concat 结果进临时栈）。
-    ets: list[str] = tuple_elem_tys(ty)
+    ets: list[str] = m.semantic.types.tuple_elements(ty)
     variadic: bool = False
     if len(ets) > 0 and ets[len(ets) - 1] == "...":
         variadic = True
@@ -622,7 +647,7 @@ def tuple_repr_v(m: IrMod, f: IrFn, v: int, ty: str) -> int:
 
 
 def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
-    # T-COV strict：没有 __init__ 的类带实参实例化 —— stage0 typecheck
+    # strict：没有 __init__ 的类带实参实例化 —— typecheck
     # 报 "'C' takes no arguments (no __init__)"；canonical 路径以前静默丢参。
     # CPython 是 TypeError，静默丢参会算出错值（tests/strict/s04_no_init_args.py）。
     if ci.is_exc == 1 and ci.rich == 0:
@@ -631,8 +656,8 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         return gen_construct_modbase(m, f, env, ci, n)
     if ci.init_slot < 0 and len(maybe_grp(n, "args:")) > 0:
         raise ValueError("'" + ci.name + "' takes no arguments (no __init__)")
-    obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
-    # cov-class：字段默认值 + 隐式字段遮蔽类属性（stage0 lower_construct
+    obj: int = e_obj_new(m, f, ci)  # 先创建实例，再求值实参。
+    # cov-class：字段默认值 + 隐式字段遮蔽类属性（lower_construct
     # 在 obj.new 之后、__init__ 之前求值；默认值顺序 = 基类链 root→derived）。
     gen_field_defaults(m, f, ci, obj, env)
     gen_shadow_fields(m, f, ci, obj)
@@ -669,7 +694,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             want: str = ci.init_ptys[i]
             if aty != want:
                 # 和方法实参一致：object/Any 形参接收动态机器字，float 必须先装箱。
-                # contextlib：unknown 实参（动态调用结果）按 stage0 coerce 口径
+                # contextlib：unknown 实参（动态调用结果） coerce 口径
                 # 落到目标类型（堆指针直通 / float 拆盒 / big 转换）；未知值本来
                 # 就只能动态解释，静态拒绝会把 stdlib 的 _make_cm 一类合法动态
                 # 构造误杀。
@@ -681,7 +706,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             i += 1
         # 自定义装饰器方法（mkind=9）的 vtable 槽是转发 trampoline（类定义点
         # 把装饰器链结果写进类属性）。构造点必须走该槽，不能直调原 __init__ 函数
-        # 体（stage0 lower_construct 对 decorated __init__ 走 dunder_call/类属性）。
+        # 体（lower_construct 对 decorated __init__ 走 dunder_call/类属性）。
         if ci.init_fidx >= 0 and ci.lk_kinds[mi] != METHOD_DECORATED:
             e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
         else:

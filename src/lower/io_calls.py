@@ -5,13 +5,8 @@
 # 顺序契约：lower_set.py → lower_io.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── T-COV B05：bytes 字面量（非 ASCII 原始字节）与 file/io 迭代面 ──────────
-# stage0 对照：旧 lower/constant.cpp（已移除；bytes 常量进入 IR string 池时是**原始字节**，
-# pub = 字节数）、cpp-final:src/lower/stmt_with.cpp::lower_for_file（文件对象 for 迭代：
-# for.file.check/body/end 三块 + pa_file_readline）、cpp-final:src/lower/gen_for.cpp 的
-# container_elem_ty 原生类元素、cpp-final:src/lower/gen_for.cpp 的 tuple[T, ...] 变长 tuple、
-# cpp-final:src/lower/expr_convert.cpp lower_joined 的 Convert 分支（Path→pa_path_str、
-# list/dict→pa_repr_any、set→pa_repr_set、bytes→pa_repr_bytes）。
+# 字节常量按原始字节入池，公开长度也是字节数。文件迭代通过 readline 区分 EOF。
+# 格式化时 Path、容器和 bytes 选择各自的运行时转换。
 #
 # 口径要点：
 #   * parser 的 quote_bytes 把 128..255 的字节编码成 chr(57344+o)；本段按字节列表
@@ -67,7 +62,7 @@ def bytes_inner_raw(inner: str) -> str:
 
 
 def quote_pool_str(s: str) -> str:
-    # IR string 池项的 Constant::quote（cpp-final:src/common/ast.h）：只转义 \" \\ \n \t，
+    # IR string 池项的 Constant::quote：只转义 \" \\ \n \t，
     # 其余字节原样 —— 按**字节**口径输出（正常 UTF-8 串与 bytes 原始字节同路径）。
     bv: bytes = s.encode()
     vals: list[int] = []
@@ -95,7 +90,7 @@ def quote_pool_str(s: str) -> str:
 
 
 def pool_pub_len(m: IrMod, i: int) -> int:
-    # IR (pub N)：stage0 IRStringLit——bytes 项 = s.size()（字节数）；
+    # IR (pub N)：IRStringLit——bytes 项 = s.size()（字节数）；
     # str 项 = count_cp（码点数）。
     s: str = m.strings[i]
     if m.str_bytes[i] == 1:
@@ -103,10 +98,10 @@ def pool_pub_len(m: IrMod, i: int) -> int:
     return len(s)
 
 
-def tuple_iter_elem_ty(ity: str) -> str:
+def tuple_iter_elem_ty(scope_ctx: PyImportContext, ity: str) -> str:
     # for 迭代的 tuple 元素类型：同构定长 tuple 或 tuple[T, ...] 变长形态；
-    # 异构定长 tuple stage0 推 unknown（本子集不建模）→ 返回 "" 由调用方 fail-closed。
-    ets: list[str] = tuple_elem_tys(ity)
+    # 异构定长 tuple 推 unknown（本子集不建模）→ 返回 "" 由调用方 fail-closed。
+    ets: list[str] = scope_ctx.semantic.types.tuple_elements(ity)
     if not ets:
         return ""
     if len(ets) == 2 and ets[1] == "...":
@@ -120,21 +115,21 @@ def tuple_iter_elem_ty(ity: str) -> str:
     return ety
 
 
-def container_elem_ty2(ty: str) -> str:
-    # container_elem_ty 的原生类扩展：list[pathlib.Path] 等（stage0 container_elem_ty
+def container_elem_ty2(imports_ctx: PyImportContext, ty: str) -> str:
+    # container_elem_ty 的原生类扩展：list[pathlib.Path] 等（container_elem_ty
     # 的 native class 元素分支；迭代/下标元素域是原生类堆对象）。
-    et: str = container_elem_ty(ty)
+    et: str = container_elem_ty(imports_ctx, ty)
     if et != "":
         return et
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
-        inner: str = list_inner_ty(ty)
+        inner: str = imports_ctx.semantic.types.list_element(ty)
         if natcls_is_ty(inner) or inner == "pathlib.Path" or ty_opt_inner(inner) != "":
             return inner
     return ""
 
 
 def gen_for_file(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
-    # stage0 cpp-final:src/lower/stmt_with.cpp::lower_for_file：文件对象 for 迭代。
+    # 文件对象 for 迭代。
     #   seq = expr(iter)；temp_slot(file) 存 seq（堆槽 retain 口径）→ rc_mark；
     #   check: cleanup(mark) → readline(f,-1)+push_temp → len==0 分支 end/body；
     #   body: assign_to(target, line, str) + body + jump check；
@@ -190,7 +185,7 @@ def gen_for_file(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
 
 
 def fmt_conv_fn(vty: str) -> str:
-    # stage0 cpp-final:src/lower/expr_convert.cpp lower_joined 的 Convert 分支：先转 str 再
+    # lower_joined 的 Convert 分支：先转 str 再
     # pa_fmt_str 的形态（Path→path_str；list/dict/tuple→repr_any；set→repr_set；
     # bytes→repr_bytes）。"" = 无需转换（直接按标量 fmt 函数）。
     if vty == "complex":

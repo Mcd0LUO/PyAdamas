@@ -209,7 +209,7 @@ class Native:
             lt2: str = self.new_label()
             lf2: str = self.new_label()
             ld2: str = self.new_label()
-            self.gen_cond(ctx, n, lt2, lf2)
+            legacy_gen_cond(self, ctx, n, lt2, lf2)
             self.emit(ctx, lt2 + ":")
             self.emit(ctx, "\tmovl $1, %eax")
             self.emit(ctx, "\tjmp " + ld2)
@@ -746,7 +746,7 @@ class Native:
             unsup("indirect call")
         fname: str = leaf_name(fnode)
         if fname == "open":
-            return self.gen_open(ctx, args, kws, kwv)
+            return legacy_gen_open(self, ctx, args, kws, kwv)
         if len(kws) > 0:
             unsup("keyword arguments to " + fname)
         if fname == "ord":
@@ -768,7 +768,7 @@ class Native:
             self.emit(ctx, "\tcall pa_chr")
             return "str"
         if fname == "print":
-            self.gen_print(ctx, args)
+            legacy_gen_print(self, ctx, args)
             return "none"
         if fname == "len":
             if len(args) != 1:
@@ -828,7 +828,7 @@ class Native:
             unsup("range() outside a for-loop")
         if not (fname in self.sigs):
             unsup("call to unknown/builtin function: " + fname)
-        return self.gen_user_call(ctx, fname, args)
+        return legacy_gen_user_call(self, ctx, fname, args)
 
     def gen_method_call(self, ctx: Ctx, aname: str, recv: Node, args: list[Node]) -> str:
         # 接收者已按 Python 求值顺序先算（结果在 %rax），再分派到 list/file/str。
@@ -1074,4 +1074,3 @@ class Native:
             i += 1
         self.temp_close(ctx)
         return ret
-

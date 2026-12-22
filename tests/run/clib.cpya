@@ -66,13 +66,13 @@ class div_t:
     quot: int32
     rem: int32
 class ldiv_t:
-    quot: int
-    rem: int
+    quot: long
+    rem: long
 class in_addr:
     s_addr: uint32
 
 def div(n: int32, d: int32) -> div_t: pass
-def ldiv(n: int, d: int) -> ldiv_t: pass
+def ldiv(n: long, d: long) -> ldiv_t: pass
 def htonl(x: uint32) -> uint32: pass
 def inet_ntoa(a: in_addr) -> str: pass
 

@@ -1038,6 +1038,8 @@ def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
         return 1
     if o2_vec_try_f(st, m, f, b, bi):  # M4：模板 F（双 list 点积归约；RA 另族）
         return 1
+    if o2_vec_try_g(st, m, f, b, bi):  # P30：连续 list[int] 求和/异或归约
+        return 1
     if f.is_gen != 0 or f.is_gen_wrapper != 0:
         return 0
     if m.tags_on == 1 or m.types.tagged == 1:

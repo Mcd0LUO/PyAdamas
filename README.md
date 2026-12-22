@@ -136,6 +136,10 @@ tools/          测试回归、基准对比与辅助工具
 
 ## 许可证
 
-Apache License 2.0，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+PyAdamas 采用 [Apache 2.0-NC License](LICENSE)（`LicenseRef-Apache-2.0-NC`），版权声明见 [NOTICE](NOTICE)。这里的 **NC 指 No Claude，不是非商业**。未被排除的使用者可按条款进行商业使用、修改和再分发。
+
+第 10 条不向 Anthropic, PBC 及该条定义的其他被排除方授予许可，并限制向其转授或提供本作品。独立用户为自身、非 Anthropic 目的选择工具的权利不受该条限制，但这不授予 Anthropic 或其关联方留存、训练或评估等权利。
+
+这是[基于 Apache 2.0 的源码可用许可](https://github.com/try-works/apachenc)，不是标准 Apache-2.0，也不属于 OSI 定义的开源许可。此前已按 Apache-2.0 授权的版本仍适用其原有条款；另有许可的第三方内容按各自条款使用。
 
 Copyright 2026 Mcd0_LUO.

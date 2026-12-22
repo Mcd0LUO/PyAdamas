@@ -53,20 +53,20 @@ def builtin_scalar_base(bnm: str) -> bool:
     return False
 
 
-def enum_modcls_base(bnm: str) -> int:
+def enum_modcls_base(imports_ctx: PyImportContext, bnm: str) -> int:
     # from-import 绑定的**模块类**作基类（`class Code(IntEnum)`；IntEnum 来自
     # `from enum import IntEnum`）：返回模块类在 PM_C 表里的下标，-1 = 不是。
     # native 口径：导入类作基类时继承其方法槽与布局（stage0
     # cpp-final:src/typecheck/classdef.cpp：base->imported() -> reserve_imported_method_slots）。
     # selfhost 侧不建模导入类的字段/方法继承（模块类表只建模方法槽与属性名），
     # 因此按**空基类**处理：子类不继承布局，但保留自身成员语义。
-    r: int = pymod_from_row(bnm)
-    if r < 0 or PY_FROM_KIND[r] != 3:
+    r: PySymbolBinding = pymod_from_row(imports_ctx, bnm)
+    if r.kind != 3:
         return -1
-    return pymodcls_of_attr(PY_FROM_MOD[r], PY_FROM_MEM[r])
+    return pymodcls_of_attr(imports_ctx, r.mod, r.member)
 
 
-def enum_modcls_attr_base(n: Node) -> int:
+def enum_modcls_attr_base(imports_ctx: PyImportContext, n: Node) -> int:
     # **属性形式**的模块类基类（`class KeepCase(configparser.ConfigParser)`）：
     # 基类表达式是 Attribute(mod.Cls) 时返回该模块类在 PM_C 表里的下标，-1 = 不是。
     # native 口径（stage0 cpp-final:src/typecheck/classdef.cpp：base->imported() ->
@@ -74,52 +74,52 @@ def enum_modcls_attr_base(n: Node) -> int:
     # 导入类的字段/方法继承，按**空基类**处理（子类不继承布局，但保留自身成员语义）。
     if not is_attribute_expr(n):
         return -1
-    modr: str = pymod_node_module(n.kids[0])
+    modr: str = pymod_node_module(imports_ctx, n.kids[0])
     if modr == "":
         return -1
     memr: str = n.head[11:len(n.head) - 1]
-    return pymodcls_of_attr(modr, memr)
+    return pymodcls_of_attr(imports_ctx, modr, memr)
 
 
-def enum_try_base(body: list[Node], ci: Cls, bnm: str) -> bool:
+def enum_try_base(scope_ctx: PyImportContext, body: list[Node], ci: Cls, bnm: str) -> bool:
     # prescan 基类解析钩子：`class X(Enum)`（from enum import Enum）返回 1 并
     # 标记枚举类；其它名字返回 0（调用方保持原 fail-closed 报错）。
     # Enum 出现在值位置时身份不可用本地 cid 表达 → 直接 unsup（不静默给错答案）。
     if not enum_base_bind(body, bnm):
         return False
-    if cls_name_in(CLASS_TYS, bnm) or cls_find(bnm) >= 0:
+    if cls_name_in(scope_ctx.registry.names, bnm) or cls_find(scope_ctx, bnm) >= 0:
         return False
     if cls_val_used_list(body, bnm) == 1:
         unsup("enum base used as value: " + bnm)
     ci.is_enum = 1
     return True
 
-def pymodcls_base_attach(ci: Cls, pci: int) -> None:
+def pymodcls_base_attach(imports_ctx: PyImportContext, ci: Cls, pci: int) -> None:
     # 导入类基类的完整挂接（布局前缀/方法槽/vtable_ext/运行期镜像）。
     if ci.modcls_base_ci >= 0:
         unsup("multiple imported bases not modeled: " + ci.name)
-    if PM_C_BAD[pci] == 1:
-        unsup("module class " + PM_C_NAME[pci] + " base shape not modeled")
-    if PM_C_EXC[pci] == 1:
-        if PM_C_RICH[pci] == 1:
-            unsup("module rich exception class " + PM_C_NAME[pci] + " base not modeled")
+    if imports_ctx.layouts[pci].unsupported == 1:
+        unsup("module class " + imports_ctx.layouts[pci].name + " base shape not modeled")
+    if imports_ctx.layouts[pci].is_exc == 1:
+        if imports_ctx.layouts[pci].rich == 1:
+            unsup("module rich exception class " + imports_ctx.layouts[pci].name + " base not modeled")
         # 本地类继承导入的扁平异常类：运行期类名层级登记即可（不走模块类
         # vtable/对象布局继承；构造/raise/except 走本地扁平异常路径）。
         ci.is_exc = 1
-        ci.exc_parent = PM_C_NAME[pci]
+        ci.exc_parent = imports_ctx.layouts[pci].key
         return
     ci.modcls_base = 1
     ci.modcls_base_ci = pci
-    ci.base_name = PM_C_NAME[pci]
-    ci.ext_bases = pymodcls_ext_bases(pci)
-    pymodcls_reserve_slots(pci)
+    ci.base_name = imports_ctx.layouts[pci].name
+    ci.ext_bases = pymodcls_ext_bases(imports_ctx, pci)
+    pymodcls_reserve_slots(imports_ctx, pci)
 
-def pymodcls_try_base(ci: Cls, bnm: str) -> int:
+def pymodcls_try_base(imports_ctx: PyImportContext, ci: Cls, bnm: str) -> int:
     # from-import 绑定的模块类作基类；0 = 不是（调用方保持 fail-closed）。
-    pci: int = enum_modcls_base(bnm)
+    pci: int = enum_modcls_base(imports_ctx, bnm)
     if pci < 0:
         return 0
-    pymodcls_base_attach(ci, pci)
+    pymodcls_base_attach(imports_ctx, ci, pci)
     return 1
 
 
@@ -189,18 +189,18 @@ def enum_member_count(ci: Cls) -> int:
     return len(ci.enum_members)
 
 
-def pymod_deco_call(m: IrMod, f: IrFn, fr: int, dgi: int) -> int:
+def pymod_deco_call(m: IrMod, f: IrFn, fr: PySymbolBinding, dgi: int) -> int:
     # from-import 的模块函数作类装饰器（`@unique`）：按「一个实参 = 类对象」
     # 调用模块函数，结果写回类装饰器隐藏全局（stage0 class_lower 的
     # need_class_obj 装饰器分支：逐个从下到上调用，结果回写类值）。
-    mod: str = PY_FROM_MOD[fr]
-    mem: str = PY_FROM_MEM[fr]
-    fi: int = pymod_fn_row(mod, mem)
+    mod: str = fr.mod
+    mem: str = fr.member
+    fi: int = pymod_fn_row(m.imports, mod, mem)
     if fi < 0:
         unsup("class decorator module member not modeled: " + mod + "." + mem)
-    params: list[str] = PY_FN_PARAMS[fi]
-    ret: str = PY_FN_RET[fi]
-    fty: str = pymod_ftype(params, PY_FN_DEFS[fi], ret)
+    params: list[str] = m.imports.functions[fi].params
+    ret: str = m.imports.functions[fi].ret
+    fty: str = pymod_ftype(params, m.imports.functions[fi].defaults, ret)
     gi: int = pymod_extern_global(m, mod, mem, fty)
     callee: int = e_load_global(m, f, gi, fty)
     arg0: int = e_load_global(m, f, dgi, "unknown")
@@ -219,7 +219,7 @@ def enum_layout_fields(ci: Cls) -> None:
     ci.field_tys.append(IR_STR)
 
 
-def enum_base_resolve(body: list[Node], ci: Cls, bnm: str) -> bool:
+def enum_base_resolve(imports_ctx: PyImportContext, body: list[Node], ci: Cls, bnm: str) -> bool:
     # prescan 基类解析：按「enum.Enum -> 内建标量基类 -> 模块类基类」
     # 顺序尝试；返回 1 = 已接受（调用方不再报「不支持的基类」），0 = 不支持。
     # enum.Enum -> 枚举类（真枚举语义）。
@@ -227,38 +227,38 @@ def enum_base_resolve(body: list[Node], ci: Cls, bnm: str) -> bool:
     #   无布局基类）。
     # 模块类基类（from enum import IntEnum 后的 class C(IntEnum)）-> 空基类
     #   （selfhost 不建模导入类的字段/方法继承）。
-    if enum_try_base(body, ci, bnm):
+    if enum_try_base(imports_ctx, body, ci, bnm):
         return True
     if builtin_scalar_base(bnm):
         ci.base_name = bnm
         return True
-    if enum_modcls_base(bnm) >= 0:
-        imported_base: int = enum_modcls_base(bnm)
-        if PM_C_MOD[imported_base] == "enum" and PM_C_NAME[imported_base] in ["IntEnum", "Flag", "IntFlag"]:
+    if enum_modcls_base(imports_ctx, bnm) >= 0:
+        imported_base: int = enum_modcls_base(imports_ctx, bnm)
+        if imports_ctx.layouts[imported_base].mod == "enum" and imports_ctx.layouts[imported_base].name in ["IntEnum", "Flag", "IntFlag"]:
             ci.base_name = bnm
         else:
-            pymodcls_base_attach(ci, imported_base)
+            pymodcls_base_attach(imports_ctx, ci, imported_base)
         return True
     return False
 
 
-def enum_cls_of_ty(ty: str) -> int:
+def enum_cls_of_ty(scope_ctx: PyImportContext, ty: str) -> int:
     # 静态类型文本 -> 枚举类在 CLASSES 里的下标；-1 = 不是枚举类对象。
     # 枚举类对象类型 = "type[<Cls>]"（类名在值位置的静态类型）。
     if not ty.startswith("type[") or len(ty) < 7 or ty[len(ty) - 1] != "]":
         return -1
     cn: str = ty[5:len(ty) - 1]
-    ci: int = cls_find(cn)
-    if ci < 0 or CLASSES[ci].is_enum != 1:
+    ci: int = cls_find(scope_ctx, cn)
+    if ci < 0 or scope_ctx.registry.items[ci].is_enum != 1:
         return -1
     return ci
 
 
-def enum_cls_inst_of_ty(ty: str) -> int:
+def enum_cls_inst_of_ty(scope_ctx: PyImportContext, ty: str) -> int:
     # 静态类型文本（实例类型 = 类名）-> 枚举类在 CLASSES 里的下标；
     # -1 = 不是枚举类实例。
-    ci: int = cls_find(ty)
-    if ci < 0 or CLASSES[ci].is_enum != 1:
+    ci: int = cls_find(scope_ctx, ty)
+    if ci < 0 or scope_ctx.registry.items[ci].is_enum != 1:
         return -1
     return ci
 

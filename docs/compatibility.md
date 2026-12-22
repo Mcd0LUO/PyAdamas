@@ -72,7 +72,7 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 | `d == e` / `s == t` | 逐元素比较（dict 与顺序无关，同构嵌套容器逐层比） | 深比较 | 元素类型不同（异构容器）时退回指针比较 |
 | `print(d)` / `print(s)` | 打印内容（`{'a': 1}` / `{1, 2}`） | 打印内容 | 元素类型未知（异构容器）时仍输出 `<dict object>` / `<set object>` 占位 |
 | dict/set 方法 | `get`/`keys`/`values`/`items`/`update`/`add` 和删除类方法 `pop`/`remove`/`discard`/`clear`/`popitem` 可用 | 完整方法 | `keys()` 等返回 list 而不是视图；删除用墓碑 + 插入顺序双向链表，摊还 O(1)；`popitem` 固定 LIFO，`set.pop` 固定取最后插入项 |
-| `d.get(k)` 缺失 | 返回 `None`；动态 `dict[object]` 与 `Optional[unknown]` 中与存在值 `0` 可区分（0.953.0 起） | 返回 `None` | 静态数值可空槽（如 `dict[str, int].get` 的 `Optional[int]`）仍以裸 `0` 作空值，值为 `0` 与缺失暂不可区分 |
+| `d.get(k)` 缺失 | 返回 `None`；动态值及 `int`、`bool`、`float` 字典的查询可区分缺失与零值 | 返回 `None` | 显式静态 `Optional[int]` 槽仍有零值歧义，见[动态表示](dynamic-representation.md) |
 | `None` 与 `0` | 动态 `object`/`unknown` 域已区分（0.953.0）：`None` 是进程唯一不可变 `JSONNULL` 单例盒，`True`/`False` 是唯一不可变 `JSONBOOL` 单例盒，整数含 `0`/`1` 保持裸机器字；静态类型域保持各自标量 | 完全不同 | 历史「无标签同机器字」根因已在动态域关闭；静态数值 `Optional[int]` 空值歧义、容器 8 字节槽与 16 字节 `PaDynamic`/跨模块 ABI 迁移仍在，详见 [dynamic-representation.md](dynamic-representation.md)；R144 历史矩阵见 [dynamic-values.md](dynamic-values.md) |
 | 切片 | str 按码点、bytes 按字节；list/tuple 返回新容器，语义同 CPython | 同 Python | `step == 0` panic；未知元素类型只做保守 GC |
 | 切片赋值 | 仅 list；step 1 可改变长度，扩展切片长度必须一致；右侧可为 str | 任意可变序列，任意可迭代右值 | 没有通用迭代协议；tuple 不可变，拒绝赋值 |

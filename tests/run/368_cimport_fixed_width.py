@@ -1,4 +1,3 @@
-# pyadamas: lp64
 # 368_cimport_fixed_width —— P1 收尾（可选任务）：cimport 窄/无符号 C 类型
 # 映射到定宽 TyKind：char/i8、short/i16、uchar/u8、ushort/u16、uint64(u)/u64。
 # 覆盖：常量、参数/返回（符号/零扩展）、全局变量读写、ptr[T] 解引用、

@@ -93,7 +93,7 @@ def ra2_runtime_write(f: Func) -> list[int]:
         ii: int = 0
         while ii < len(insts):
             ins: Inst = insts[ii]
-            if ins.op == "call.rt" and ins.rt == "pa_dict_try_get":
+            if ins.op == "call.rt" and runtime_entry(ins.rt).protocol == "writeback":
                 s0: int = dict_tryget_slot(f, bi, ii)
                 if s0 >= 0 and s0 < ns:
                     w[s0] = 1

@@ -73,43 +73,21 @@ DH_INT64_MAX: int = 9223372036854775807
 # ── 文本分析小工具 ────────────────────────────────────────────────
 # call.rt 的运行时符号名（args 形如 "pa_dict_set(%1, %2, %3)"）。
 def dh_rt_name(ins: IRInst) -> str:
-    p: int = ir_find_char(ins.args, "(", 0)
-    if p < 0:
-        return ins.args
-    return ir_strip(ins.args[:p])
+    return ins.operands.symbol
 
 
-def dh_vs(v: int) -> str:
-    return "%" + str(v)
 
 
 # load.slot / store.slot / slot.addr 的槽号（args 第一段 "sN"）；非槽指令返回 -1。
 def dh_mem_slot(ins: IRInst) -> int:
-    a: str = ins.args
-    c: int = ir_find_char(a, ",", 0)
-    if c >= 0:
-        a = a[:c]
-    a = ir_strip(a)
-    if len(a) < 2 or a[0] != "s":
-        return -1
-    return ir_parse_int_text(a[1:], "opt_dict slot index")
+    return ins.operands.slot
 
 
 # load.global 的全局号（args "gN"）；非 load.global 返回 -1。
 def dh_global_idx(ins: IRInst) -> int:
-    a: str = ir_strip(ins.args)
-    if len(a) < 2 or a[0] != "g":
-        return -1
-    return ir_parse_int_text(a[1:], "opt_dict global index")
+    return ins.operands.global_id
 
 
-# 新指令构造（line=0 -> dump 无 @N；C++ Inst 默认值同口径）。
-def dh_new_inst(op: str, dst: int, dash: int, args: str, typ: str) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, dash, op, args)
-    e.typ = typ
-    e.line = 0
-    return e
 
 
 # int64 双补回绕（C++ static_cast<int64_t>(uint64_t - uint64_t)）。
@@ -205,8 +183,7 @@ def dh_pure_op(ins: IRInst) -> bool:
     return False
 
 
-# C++ build_pred_counts：只数**显式** jump/branch 出边（fallthrough 不计；Branch 两目标
-# 相同计两次，与 dict_bump/dict_fuse 里那两段内联循环逐位一致）。
+# 只数显式 jump/branch 出边（fallthrough 不计；branch 两目标相同计两次）。
 def dh_pred_counts(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     preds: list[int] = ir_zero_list(nb)
@@ -216,7 +193,7 @@ def dh_pred_counts(f: IRFunc) -> list[int]:
         if insts:
             t: IRInst = insts[len(insts) - 1]
             if t.op == "jump":
-                tg: int = ir_parse_bb(t.args)
+                tg: int = ir_inst_bb_targets(t)[0]
                 if tg >= 0 and tg < nb:
                     preds[tg] += 1
             elif t.op == "branch":
@@ -389,10 +366,7 @@ def dh_bump_function(f: IRFunc) -> int:
                 i += 1
                 continue
             # 保留 ld1/ld2：它们定义了 bump 要用的 dict/key vreg。
-            bump: IRInst = dh_new_inst("call.rt", -1, 1,
-                                       DH_RT_BUMP + "(" + dh_vs(ld1.dst) + ", " +
-                                       dh_vs(ld2.dst) + ", " + dh_vs(get.uses[2]) +
-                                       ", " + dh_vs(add.uses[1]) + ")", "")
+            bump: IRInst = ir_void_runtime(DH_RT_BUMP, [ld1.dst, ld2.dst, get.uses[2], add.uses[1]])
             ins[i] = ld1
             ins[i + 1] = ld2
             ins[i + 2] = bump
@@ -500,14 +474,13 @@ def dh_tryget_function(f: IRFunc) -> int:
             slot_ty = "unknown"
         s: int = len(f.slot_tys)
         f.slot_tys.append(slot_ty)
-        ir_inst_set(cont, cont.dst, cont.dash, "call.rt",
-                    DH_RT_TRY_GET + "(" + dh_vs(cont.uses[0]) + ", " +
-                    dh_vs(cont.uses[1]) + ")")
-        # 运行时把命中值写进槽指针（C++ Inst.idx）——canonical 文本看不见，
-        # 进程内交接给 rc_immortal_elide 的槽惰性数据流（否则该槽被当成恒惰性，
-        # 命中支里对载入值的 RcInc 会被误删 -> 借用值当拥有值 dec，double free）。
+        cont.operands.symbol = DH_RT_TRY_GET
+        cont.uses = cont.uses[:2]
+        ir_inst_rebuild(cont)
         cont.rw_slot = s
-        ir_inst_set(getx, getx.dst, 0, "load.slot", "s" + str(s))
+        ir_reset_inst(getx, "load.slot", getx.dst)
+        getx.operands.slot = s
+        ir_inst_rebuild(getx)
         changed += 1
         bi += 1
     return changed
@@ -655,7 +628,7 @@ def dh_count_function(f: IRFunc) -> int:
             ins: IRInst = insts[ii]
             if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv:
                 has[ins.dst] = 1
-                vals[ins.dst] = ir_parse_int_text(ins.args, "opt_dict const.int")
+                vals[ins.dst] = ir_parse_int_text(ins.operands.immediate, "opt_dict const.int")
             ii += 1
         bi += 1
     changed: int = 0
@@ -704,7 +677,7 @@ def dh_count_function(f: IRFunc) -> int:
         if kty not in ("str", "int", "bool"):
             ci += 1
             continue
-        # cond 只被 branch 使用（C++ 只查块外；块内不查）。
+        # cond 只被 branch 使用（只查块外；块内不查）。
         cond: int = call.dst
         if dh_used_outside_block(f, cond, ci):
             ci += 1
@@ -719,8 +692,8 @@ def dh_count_function(f: IRFunc) -> int:
         if tterm.op != "jump" or fterm.op != "jump":
             ci += 1
             continue
-        tM: int = ir_parse_bb(tterm.args)
-        fM: int = ir_parse_bb(fterm.args)
+        tM: int = ir_inst_bb_targets(tterm)[0]
+        fM: int = ir_inst_bb_targets(fterm)[0]
         if tM != fM:
             ci += 1
             continue
@@ -812,13 +785,11 @@ def dh_count_function(f: IRFunc) -> int:
         # 变换：pre = def - delta（按 2^64 回绕：bump 未命中插入 pre+delta = def）。
         pre: int = dh_wrap_i64(fa[2] - ta[2])
         vpre: int = nv
-        cpre: IRInst = dh_new_inst("const.int", vpre, 0, str(pre), "int")
+        cpre: IRInst = ir_make("const.int", vpre, "int", [], pre, 0)
         vdel: int = nv + 1
-        cdel: IRInst = dh_new_inst("const.int", vdel, 0, str(ta[2]), "int")
-        bump: IRInst = dh_new_inst("call.rt", -1, 1,
-                                   DH_RT_BUMP + "(" + dh_vs(a0) + ", " + dh_vs(a1) +
-                                   ", " + dh_vs(vpre) + ", " + dh_vs(vdel) + ")", "")
-        jmp: IRInst = dh_new_inst("jump", -1, 0, "bb" + str(M), "")
+        cdel: IRInst = ir_make("const.int", vdel, "int", [], ta[2], 0)
+        bump: IRInst = ir_void_runtime(DH_RT_BUMP, [a0, a1, vpre, vdel])
+        jmp: IRInst = ir_make("jump", -1, "", [], M, 0)
         C.insts.pop()
         C.insts.pop()
         C.insts.append(cpre)

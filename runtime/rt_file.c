@@ -5,6 +5,9 @@
 #if defined(_WIN32)
 #include "win_shim/utf8.h"
 #include "win_shim/utf8_codec.h"
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #define file_seek64 _fseeki64
 #define file_tell64 _ftelli64
 #else
@@ -61,13 +64,12 @@ struct PyAdamasFile {
     int64_t streaming;
 };
 
-/* fd 是不是「流式」：非普通文件。fstat 失败时按普通文件处理（保守）。
-   Windows 不走这条路（CRT 没有和 glibc 同款的 fread 凑满行为差异，
-   且本移植不在先验范围）。 */
+/* 管道不能让 fread 等到整块填满才返回；逐行读取应在写端仍开启时返回。 */
 static int64_t file_fd_streaming(int64_t fd) {
 #if defined(_WIN32)
-    (void)fd;
-    return 0;
+    if (fd < 0) return 0;
+    intptr_t handle = _get_osfhandle((int)fd);
+    return handle != -1 && GetFileType((HANDLE)handle) == FILE_TYPE_PIPE;
 #else
     struct stat st;
     if (fd < 0 || fstat((int)fd, &st) != 0) return 0;
@@ -113,6 +115,26 @@ static int file_str_is(PyAdamasStr* s, const char* lit) {
     size_t n = strlen(lit);
     return s && s->len == (int64_t)n && memcmp(s->data, lit, n) == 0;
 }
+#if defined(_WIN32)
+static int win_open_error(wchar_t* path, int err) {
+    if (err == EACCES) {
+        DWORD attr = GetFileAttributesW(path);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) return EISDIR;
+    }
+    if (err == ENOENT) {
+        /* The CRT also reports ENOENT when a parent is a regular file. */
+        for (size_t i = wcslen(path); i > 1; --i) {
+            if (path[i - 1] != L'/' && path[i - 1] != L'\\') continue;
+            path[i - 1] = 0;
+            DWORD attr = GetFileAttributesW(path);
+            if (attr != INVALID_FILE_ATTRIBUTES)
+                return (attr & FILE_ATTRIBUTE_DIRECTORY) ? err : ENOTDIR;
+        }
+    }
+    return err;
+}
+#endif
+
 
 /* fopen 失败按 errno 映射到 OSError 子类（与 rt_os.c os_raise 同口径，
  * stdlib2：zipfile/shutil/tempfile 需要 FileNotFoundError/FileExistsError
@@ -164,7 +186,9 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
     char cmode[8];
     int cn = 0;
     cmode[cn++] = base == 'x' ? 'w' : base;
+#if !defined(_WIN32)
     if (base == 'x') cmode[cn++] = 'x';
+#endif
     if (plus) cmode[cn++] = '+';
 #if defined(_WIN32)
     /* 换行由 file_translate_write/file_fill 统一处理，不能让 CRT 再翻译一次。 */
@@ -194,12 +218,29 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
         if (!p) file_open_raise(path, errno);
         wchar_t wm[8];
         for (int i = 0; i <= cn; ++i) wm[i] = cmode[i];
-        fp = _wfopen(p, wm);
+        /* MSVCRT 可能忽略 fopen 的 x 修饰符并截断已有文件。 */
+        if (base == 'x') {
+            int flags = _O_BINARY | _O_CREAT | _O_EXCL | (plus ? _O_RDWR : _O_WRONLY);
+            int raw = _wopen(p, flags, _S_IREAD | _S_IWRITE);
+            if (raw >= 0) {
+                fp = _wfdopen(raw, wm);
+                if (!fp) {
+                    int saved = errno;
+                    _close(raw);
+                    errno = saved;
+                }
+            }
+        } else {
+            fp = _wfopen(p, wm);
+        }
 #else
         char* p = file_cstr(path);
         fp = fopen(p, cmode);
 #endif
         int err = errno;
+#if defined(_WIN32)
+        if (!fp) err = win_open_error(p, err);
+#endif
         free(p);
         if (!fp) file_open_raise(path, err);
         fdnum = fileno(fp);
@@ -224,8 +265,7 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
     have_stat = (fdnum >= 0 && fstat((int)fdnum, &stbuf) == 0);
     f->streaming = have_stat ? !S_ISREG(stbuf.st_mode) : 0;
 #else
-    (void)fdnum;
-    f->streaming = 0;
+    f->streaming = file_fd_streaming(fdnum);
 #endif
     f->readable = base == 'r' || plus;
     f->writable = base != 'r' || plus;

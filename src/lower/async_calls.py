@@ -35,14 +35,14 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if rt1 == "":
                 rt1 = "unknown"
             rs1: int = fn_slot_new(f, rt1)
-            if is_heap(rt1) == 1:
+            if is_heap(m.imports, rt1) == 1:
                 store_tmp_slot(m, f, rs1, rv0, rt1)
             elif rt1 == "unknown":
                 old1: int = e_load_slot(m, f, rs1, rt1)
                 rc_inc_unknown(m, f, rv0)
                 e_store_slot(m, f, rs1, rv0)
                 rc_dec_unknown(m, f, old1)
-                f.slot_owned[rs1] = 1
+                f.ownership.acquire(rs1)
             else:
                 e_store_slot(m, f, rs1, rv0)
             emit_cleanup_exits(m, f, env, 0)
@@ -73,14 +73,12 @@ def bind_nested_async(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
     # 两个函数槽 + 闭包捕获（与嵌套同步 def、嵌套生成器同口径：捕获名字按
     # child_caps 中的 names 建 cell，闭包 env 由 wrapper 的 %r10 写进帧槽）。
     child: ChildCaps = next_child_caps(f)
-    caps: list[str] = child.names
-    captys: list[str] = child.tys
-    capann: list[int] = child.ann
+    caps: list[ClosureEntry] = child.entries
     if ty_is_asyncgen(m.fn_info[fi - 1].abi_return):
         unsup("nested async function")
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, m.fn_info[fi - 1].abi_return,
                       grp(n, "body:"), arg_pos_params(n), m.fn_info[fi - 1].params,
-                      2, caps, captys, capann, checked_captures(f, caps))
+                      2, caps, checked_captures(f, caps), m.body_plans[fi])
     suspend_defaults(m, f, env, fi, nm, fidx + 1, caps)
 
 
@@ -108,7 +106,7 @@ def asyncio_attr_try(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # asyncio.<member>(...) 调用分派：返回 vreg；非 asyncio attribute 返回 -2。
     if not is_attribute_expr(fn0):
         return -2
-    amod: str = mod_node_module(fn0.kids[0])
+    amod: str = mod_node_module(m.imports, fn0.kids[0])
     if amod != "asyncio":
         return -2
     return gen_asyncio_call(m, f, env, n, fn0.head[11:len(fn0.head) - 1])
@@ -134,34 +132,34 @@ def ann_async_attr_ty(mod: str, nm: str) -> str:
     return ""
 
 
-def ann_async_sub_ty(base: Node, arg: Node) -> str:
+def ann_async_sub_ty(imports_ctx: PyImportContext, base: Node, arg: Node) -> str:
     # 协程/任务/Future/异步生成器与 asyncio.Queue[T] 的下标注解：
     #   Coroutine[A, B, R] -> coroutine[R]；Task[T] -> task[T]；
     #   Future[T] -> future[T]；AsyncGenerator[Y, S] -> asyncgen[Y]；
     #   asyncio.Queue[T] -> asyncio.Queue[T]（stage0 type_name_impl 文本）。
     if is_attribute_expr(base):
-        mod: str = mod_node_module(base.kids[0])
+        mod: str = mod_node_module(imports_ctx, base.kids[0])
         nm0: str = base.head[11:len(base.head) - 1]
         if mod == "asyncio" and nm0 == "Queue":
-            return "asyncio.Queue[" + ann_ty(arg) + "]"
+            return "asyncio.Queue[" + ann_ty(imports_ctx, arg) + "]"
         return ""
     if not is_name_expr(base):
         return ""
     bn: str = head_args(base.head)
     if bn == "Coroutine":
         if arg.kind != "SEQ":
-            return mk_coro_ty(ann_ty(arg))
+            return mk_coro_ty(ann_ty(imports_ctx, arg))
         if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 3:
             unsup("annotation Coroutine shape")
-        return mk_coro_ty(ann_ty(arg.kids[2]))
+        return mk_coro_ty(ann_ty(imports_ctx, arg.kids[2]))
     if bn == "Task":
-        return mk_task_ty(ann_ty(arg))
+        return mk_task_ty(ann_ty(imports_ctx, arg))
     if bn == "Future":
-        return mk_future_ty(ann_ty(arg))
+        return mk_future_ty(ann_ty(imports_ctx, arg))
     if bn == "AsyncGenerator":
         if arg.kind == "SEQ" and arg.head == "Tuple" and len(arg.kids) > 0:
-            return "asyncgen[" + ann_ty(arg.kids[0]) + "]"
-        return "asyncgen[" + ann_ty(arg) + "]"
+            return "asyncgen[" + ann_ty(imports_ctx, arg.kids[0]) + "]"
+        return "asyncgen[" + ann_ty(imports_ctx, arg) + "]"
     return ""
 
 
@@ -386,7 +384,7 @@ def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         rty: str = asyncio_run_vreg_ty(cty)
         v: int = gen_expr(m, f, env, args[0])
         r: int = e_call_rt(m, f, "pa_asyncio_run", rty, [v])
-        if is_heap(rty):
+        if is_heap(m.imports, rty):
             rc_temp_push_borrowed(m, f, r)
         return r
     if member == "sleep":
@@ -428,7 +426,7 @@ def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         if m.expect[0:14] == "asyncio.Queue[" and m.expect[len(m.expect) - 1:len(m.expect)] == "]":
             qt = m.expect
         r6: int = e_call_rt(m, f, "pa_queue_new", qt,
-                            [maxsize, e_const_int(m, f, queue_kind_of_ty(qt))])
+                            [maxsize, e_const_int(m, f, queue_kind_of_ty(m.imports, qt))])
         rc_temp_push_borrowed(m, f, r6)
         return r6
     if member == "Semaphore":
@@ -491,7 +489,7 @@ def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         ckel: str = ty_awaitable_elem(ckty)
         ckok: int = 2
         if ckel != "":
-            ckok = own_kind_of(ckel)
+            ckok = own_kind_of(m.imports, ckel)
         r12: int = e_call_rt(m, f, "pa_asyncio_create_task", ckty,
                              [ckv, e_const_int(m, f, ckok)])
         rc_temp_push_borrowed(m, f, r12)
@@ -502,7 +500,7 @@ def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         for arg in args:
             gather_value: int = gen_expr(m, f, env, arg)
             value_type: str = f.vtypes[gather_value]
-            if is_heap(value_type):
+            if is_heap(m.imports, value_type):
                 rc_inc(m, f, gather_value)
             elif value_type == "unknown":
                 rc_inc_unknown(m, f, gather_value)
@@ -510,7 +508,7 @@ def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         L: int = e_list_new(m, f, vals, "list[unknown]")
         rc_temp_push_borrowed(m, f, L)
         rl: str = coroutine_inner(gty)
-        gkind: int = e_const_int(m, f, list_kind_filled_ty(rl))
+        gkind: int = e_const_int(m, f, list_kind_filled_ty(m.imports, rl))
         r13: int = e_call_rt(m, f, "pa_asyncio_gather", gty, [L, gkind])
         rc_temp_push_borrowed(m, f, r13)
         return r13
@@ -553,12 +551,12 @@ def tf_attr_ok(attr: str, is_task: bool) -> bool:
         return True
     return not is_task and attr in ("set_result", "set_exception", "add_done_callback")
 
-def tf_exc_value_ty(t: str) -> bool:
+def tf_exc_value_ty(scope_ctx: PyImportContext, t: str) -> bool:
     # 内建异常（ValueError 等）和用户异常实例均以异常对象传入。
     if is_exc_name(t):
         return True
-    cix: int = cls_find(t)
-    if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
+    cix: int = cls_find(scope_ctx, t)
+    if cix >= 0 and scope_ctx.registry.items[cix].is_exc == 1 and scope_ctx.registry.items[cix].rich == 1:
         return True
     return False
 
@@ -598,7 +596,7 @@ def tf_attr_ret(m: IrMod, env: Env, n: Node) -> str:
 def tf_rc_own(m: IrMod, f: IrFn, v: int) -> None:
     # stage0 的「值面所有权交接」：堆值 rc_inc、unknown 域 rc_inc_unknown、标量不动。
     vt: str = f.vtypes[v]
-    if is_heap(vt):
+    if is_heap(m.imports, vt):
         rc_inc(m, f, v)
     elif vt == "unknown":
         rc_inc_unknown(m, f, v)
@@ -630,7 +628,7 @@ def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         # stage0：vreg 以 unknown 定义，再按元素类型选临时栈（堆/unknown 才压栈）。
         v: int = e_call_rt(m, f, pre + "result", "unknown", [recv])
         et: str = ty_awaitable_elem(recv_ty)
-        if is_heap(et):
+        if is_heap(m.imports, et):
             rc_temp_push_borrowed(m, f, v)
         elif et in ("unknown", ""):
             rc_temp_push_unknown(m, f, v)
@@ -648,7 +646,7 @@ def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         ev: int = gen_expr(m, f, env, args[0])
         ety: str = f.vtypes[ev]
         sym2: str = "pa_future_set_exception"
-        if tf_exc_value_ty(ety):
+        if tf_exc_value_ty(m.imports, ety):
             sym2 = "pa_future_set_exception_value"
         elif ety != IR_STR:
             unsup("future.set_exception value type " + ety)
@@ -722,7 +720,7 @@ def gen_unsup(msg: str) -> None:
 
 
 
-def gen_decl_elem_ty(rtx: str) -> str:
+def gen_decl_elem_ty(imports_ctx: PyImportContext, rtx: str) -> str:
     # generator[Y] -> Y（只认标量/str/None 元素面；非生成器/复杂元素面返回 ""）。
     if len(rtx) < 12:
         return ""
@@ -749,6 +747,6 @@ def gen_decl_elem_ty(rtx: str) -> str:
     # 不支持的容器元素继续 fail-closed。
     if (ty_is_tuple_ty(inner) == 1 or ty_is_list_ty(inner) == 1 or
             ty_is_dict_ty(inner) or ty_is_set_ty(inner)):
-        if sup_ty_final(inner) == 1:
+        if sup_ty_final(imports_ctx, inner) == 1:
             return inner
     return ""

@@ -279,12 +279,14 @@ def cmp_src(ns, label, text):
 
 
 # ──--from-lower：同源两路 Module 全字段比对 ─────────────────────────────────
-def lower_ir_text(ns, srcpath):
+def lower_result(ns, srcpath):
     """真实 lower（与 compile_canonical 同序）：read_source → parse → desugar → lower。"""
     src = ns["read_source"](srcpath)
     mod = ns["parse_source"](src)
     ns["desugar_module"](mod, 0)
-    return ns["lower_module_ir"](mod, srcpath)
+    options = ns["LowerOptions"]()
+    ns["lower_read_overrides"](options)
+    return ns["lower_result"](mod, srcpath, options)
 
 
 def _params_key(f):
@@ -343,10 +345,10 @@ def detail_module_diff(a, b):
 
 
 def cmp_from_lower(ns, label, srcpath):
-    """同源两路：irf_from_lower(lower 池) vs irf_load_module(dump_ir 文本) 全字段相等。"""
+    """Compare both representations of one explicitly owned result."""
     try:
-        text = lower_ir_text(ns, srcpath)
-        im = ns["lower_irmod_pool"]()
+        im = lower_result(ns, srcpath)
+        text = ns["dump_ir"](im)
     except ValueError as e:
         # CPython 与 pa 的 lower 执行差异（该用例在真实 pa_bin 上可接受）：不是交接差异，
         # 单列 CPY-DIFF 计数（--strict-cpy 时判负），不静默当作通过。
@@ -357,9 +359,9 @@ def cmp_from_lower(ns, label, srcpath):
         print("[from-lower] %-44s CPY-SKIP（CPython bytes.decode：%s）" % (label, e))
         return "cpyskip"
     old = ns["irf_load_module"](text)
-    # The text format has no ABI tag bit. The old reference uses the live
-    # lower flag; the new path must recover the same bit from this result.
-    old.types.tagged = ns["lower_type_tags"]()
+    # Text IR does not encode the ABI tag bit. Use the producing module,
+    # never the most recent process-wide setting.
+    old.types.tagged = im.facts.type_tags
     new = ns["irf_from_lower"](im)
     ko = module_key(old)
     kn = module_key(new)

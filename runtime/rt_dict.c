@@ -1217,8 +1217,16 @@ int64_t pa_dict_val_at(PyAdamasDict* d, int64_t i) {
     return d->entries[d->order[i]].val;
 }
 
-/* d.get(k)：缺失时返回 None。pyadamas 里 None 就是 0（没有类型标签），
-   所以这里返回 0——和 const.none 同一个表示。 */
+/* Numeric get uses the presence bit, never a sentinel in the payload.
+   Hits are scalar; on a miss the caller lends an already dynamic default. */
+int64_t pa_dict_get_scalar(PyAdamasDict* d, int64_t key, int64_t fallback, int64_t box) {
+    int64_t v;
+    if (pa_dict_try_get(d, key, &v)) return pa_dynamic_scalar(v, box);
+    pa_rc_inc_unknown(fallback);
+    return fallback;
+}
+
+/* Static optional references keep their null representation. */
 int64_t pa_dict_get_opt(PyAdamasDict* d, int64_t key) {
     int64_t h = dict_hash_key_inline(d, key);
     int64_t e = dict_lookup(d, key, h);
@@ -1389,7 +1397,9 @@ int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b) {
     return chain_set_eq(a, b, 0, 0, 0);
 }
 
-static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, int box_float) {
+typedef enum { UPDATE_RAW, UPDATE_FLOAT, UPDATE_BOOL } UpdateEncoding;
+
+static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, UpdateEncoding encoding) {
     if (dst == src) return;
     // 所有权类别向源靠拢：两边不一致时统一升级为 2（unknown/混合），
     // 保证目标既有的键值也不会被按错误类别释放——kind 2 对整数是空操作。
@@ -1413,7 +1423,9 @@ static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, int box_float
     for (int32_t i = src->head; i >= 0; i = src->entries[i].next) {
         PyAdamasDictEntry e = src->entries[i];
         pa_own_inc(kr, e.key);
-        if (box_float) {
+        if (encoding == UPDATE_BOOL) {
+            e.val = pa_dyn_bool(e.val);  /* immortal singleton */
+        } else if (encoding == UPDATE_FLOAT) {
             /* Raw float values have no RC. Transfer the new box reference
                to the destination; do not retain or rewrite the source. */
             double value;
@@ -1427,13 +1439,19 @@ static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, int box_float
 }
 
 void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src) {
-    dict_update_impl(dst, src, 0);
+    dict_update_impl(dst, src, UPDATE_RAW);
 }
 
 void pa_dict_update_f64(PyAdamasDict* dst, PyAdamasDict* src) {
     PA_PIN_SCOPE(dst);
     PA_PIN_SCOPE(src);
-    dict_update_impl(dst, src, 1);
+    dict_update_impl(dst, src, UPDATE_FLOAT);
+}
+
+void pa_dict_update_bool(PyAdamasDict* dst, PyAdamasDict* src) {
+    PA_PIN_SCOPE(dst);
+    PA_PIN_SCOPE(src);
+    dict_update_impl(dst, src, UPDATE_BOOL);
 }
 
 /* 同 kind 的浅拷贝：所有权类别也复制过去，键值按需 retain。

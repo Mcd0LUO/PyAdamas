@@ -3,86 +3,13 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-def is_noreturn_rt(text: str) -> bool:
-    # 从 "call.rt <name>(...)" 文本取 <name>，比对 stage0 的 noreturn 清单。
-    p: int = text.find("call.rt ")
-    if p < 0:
-        return False
-    q: int = text.find("(")
-    if q < 0:
-        return False
-    nm: str = text[p + 8:q]
-    if nm in ("pa_raise", "pa_raise_value", "pa_raise_value_from"):
-        return True
-    if nm == "pa_raise_instance":
-        return True
-    if nm in ("pa_reraise", "pa_exc_reraise"):
-        return True
-    if nm in ("pa_eh_raise", "pa_eh_raise_value_from"):
-        return True
-    if nm in ("pa_eh_reraise", "pa_eh_rethrow"):
-        return True
-    return False
-
-def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
-    v: int = f.nv
-    f.nv += 1
-    f.vtypes.append(ty)
-    f.vnn.append(lower_nn_of_body(f, body))
-    r: Rec = Rec()
-    r.op = body[0:body.find(' ') if body.find(' ') >= 0 else len(body)]
-    r.text = vs(v) + " = " + body
-    r.dst = v
-    r.typ = ty
-    r.line = m.cur_line
-    if not fn_term(f):
-        f.blocks[f.cur].insts.append(r)
-    return v
-
-def fn_emit(m: IrMod, f: IrFn, op: str, body: str) -> None:
-    r: Rec = Rec()
-    r.op = op
-    r.text = body
-    r.dst = -1
-    r.typ = ""
-    r.line = m.cur_line
-    if not fn_term(f):
-        f.blocks[f.cur].insts.append(r)
-
-def fn_new_block(f: IrFn, name: str) -> int:
-    b: BBlk = BBlk(name)
-    f.blocks.append(b)
-    return len(f.blocks) - 1
-
-def fn_switch(f: IrFn, b: int) -> None:
-    f.cur = b
-
-
-def fn_slot_new(f: IrFn, ty: str) -> int:
-    f.slot_ty.append(ty)
-    f.slot_owned.append(0)
-    f.slot_unknown.append(0)
-    f.ann_unknown.append(0)
-    f.slot_names.append("")
-    f.slot_ids.append(len(f.slot_ty) - 1)
-    return len(f.slot_ty) - 1
-
-
-def fn_slot_find(f: IrFn, name: str) -> int:
-    i: int = 0
-    while i < len(f.slot_names):
-        if f.slot_names[i] == name:
-            return f.slot_ids[i]
-        i += 1
-    return -1
-
 def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
-    return fn_def(m, f, IR_INT, "const.int " + str(v))
+    return builder_def(m, f, IR_INT, rec_number("const.int", str(v)))
 
 
 def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
-    return fn_def(m, f, ty, "const.int " + str(v))
+    return builder_def(m, f, ty, rec_number("const.int", str(v)))
+
 def parse_u64_text(s: str) -> int:
     # 无符号字面量文本（可带 0x/0o/0b 与前缀下划线）→ i64 补码位模式。
     t: str = ""
@@ -194,48 +121,46 @@ def big_norm_dec(txt: str) -> str:
 
 
 def e_const_bool(m: IrMod, f: IrFn, v: int) -> int:
-    return fn_def(m, f, IR_BOOL, "const.int " + str(v))
+    return builder_def(m, f, IR_BOOL, rec_number("const.int", str(v)))
 
 
 def e_const_none(m: IrMod, f: IrFn) -> int:
-    return fn_def(m, f, IR_NONE, "const.none")
+    r: Rec = Rec()
+    r.op = "const.none"
+    return builder_def(m, f, IR_NONE, r)
 
 
 def e_const_str(m: IrMod, f: IrFn, si: int) -> int:
-    return fn_def(m, f, IR_STR, "const.str #" + str(si))
+    return builder_def(m, f, IR_STR, rec_pool("const.str", si))
 
 
 def e_const_str_ty(m: IrMod, f: IrFn, si: int, ty: str) -> int:
-    # bytes 字面量：const.str #k ; bytes（stage0 的字符串常量池同表）。
-    return fn_def(m, f, ty, "const.str #" + str(si))
+    return builder_def(m, f, ty, rec_pool("const.str", si))
 
 
 def e_const_big(m: IrMod, f: IrFn, dec: str) -> int:
-    # stage0 cpp-final:src/backend/big.cpp gen_const_big：const.big #k 指向 .Lbig<k> 静态对象；
-    # 借用语义（与 const.str 同），不 push_temp。
-    return fn_def(m, f, "big", "const.big #" + str(intern_big(m, dec)))
+    # Big literals are borrowed from the module pool.
+    return builder_def(m, f, "big", rec_pool("const.big", intern_big(m, dec)))
 
 
 def e_const_float(m: IrMod, f: IrFn, v: float) -> int:
-    return fn_def(m, f, IR_FLOAT, "const.float " + float_ir_text(v))
+    return builder_def(m, f, IR_FLOAT, rec_number("const.float", float_ir_text(v)))
 
 
 def e_func_addr(m: IrMod, f: IrFn, fidx: int, ty: str) -> int:
-    return fn_def(m, f, ty, "func.addr f" + str(fidx))
+    return builder_def(m, f, ty, rec_reference("func.addr", fidx))
 
 
 def e_load_slot(m: IrMod, f: IrFn, s: int, ty: str) -> int:
-    return fn_def(m, f, ty, "load.slot s" + str(s))
+    return builder_def(m, f, ty, rec_storage("load.slot", s, -1))
 
 
 def e_store_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
-    fn_emit(m, f, "store.slot", "store.slot s" + str(s) + ", " + vs(v))
+    builder_emit(m, f, rec_storage("store.slot", s, v))
 
 
 def e_push_handler(m: IrMod, f: IrFn) -> int:
-    # stage0 Lowerer::push_handler：HandlerPush → new_temp_slot(t_int) → store_slot。
-    # has_handlers 置位（C++：st_->fn->has_handlers = true）——asm 的 regalloc
-    # hazard 判据靠它。
+    # The handler lives in a temporary slot across non-local control flow.
     f.has_handlers = 1
     h: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
     slot: int = fn_slot_new(f, IR_INT)
@@ -244,15 +169,14 @@ def e_push_handler(m: IrMod, f: IrFn) -> int:
 
 
 def e_setjmp_handler(m: IrMod, f: IrFn, slot: int) -> int:
-    # stage0 Lowerer::setjmp_handler：%sj = setjmp %h（h = load.slot handler 槽）。
     hv: int = e_load_slot(m, f, slot, IR_INT)
-    return fn_def(m, f, IR_INT, "setjmp " + vs(hv))
+    return builder_def(m, f, IR_INT, rec_unary("setjmp", hv))
 
 
 def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
     # stage0 new_temp_slot + store_slot：堆槽按 retain → 读旧 → 写 → dec 旧
     # （print 的 sep 槽等；非堆槽只写）。
-    if is_heap(ty):
+    if is_heap(m.imports, ty):
         retain_elem(m, f, v)
         old: int = e_load_slot(m, f, s, ty)
         e_store_slot(m, f, s, v)
@@ -264,10 +188,9 @@ def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
 def e_slot_addr(m: IrMod, f: IrFn, slot: int) -> int:
     # stage0 slot_addr_of：%d = slot.addr sN（str 迭代游标槽的地址，unknown 类型）。
     v: int = fn_alloc(f)
-    r: Rec = Rec()
-    r.op = "slot.addr"
-    r.text = vs(v) + " = slot.addr s" + str(slot)
+    r: Rec = rec_storage("slot.addr", slot, -1)
     r.dst = v
+    rec_seal(r)
     r.typ = "unknown"
     r.line = m.cur_line
     f.blocks[f.cur].insts.append(r)
@@ -275,7 +198,7 @@ def e_slot_addr(m: IrMod, f: IrFn, slot: int) -> int:
 
 
 def e_load_global(m: IrMod, f: IrFn, gi: int, ty: str) -> int:
-    return fn_def(m, f, ty, "load.global g" + str(gi))
+    return builder_def(m, f, ty, rec_storage("load.global", gi, -1))
 
 
 # Loads from mutable owners are borrowed. A later operand or the callee
@@ -283,10 +206,10 @@ def e_load_global(m: IrMod, f: IrFn, gi: int, ty: str) -> int:
 # local slots and fresh temporaries already own their values.
 def pin_borrow(m: IrMod, f: IrFn, v: int) -> int:
     # Preserve the frozen unoptimized canonical serialization ABI.
-    if m.legacy_canonical == 1 or v < 0 or fresh_has(f, v):
+    if not m.policy.owned_temporaries or v < 0 or fresh_has(f, v):
         return 0
     ty: str = fn_vty(f, v)
-    if own_kind_of(ty) == 0:
+    if own_kind_of(m.imports, ty) == 0:
         return 0
     ins: list[Rec] = f.blocks[f.cur].insts
     i: int = len(ins) - 1
@@ -337,7 +260,7 @@ def eval_before_args(m: IrMod, f: IrFn, env: Env, node: Node, args: list[Node], 
 def pin_argument(m: IrMod, f: IrFn, v: int, pins: list[int]) -> None:
     # Suspended arguments are spilled to frame slots, whose cleanup owns
     # the restored value. Never take their pre-suspend temporary again.
-    if pin_borrow(m, f, v) == 1 and f.is_coro == 0 and is_heap(fn_vty(f, v)) == 1:
+    if pin_borrow(m, f, v) == 1 and f.is_coro == 0 and is_heap(m.imports, fn_vty(f, v)) == 1:
         pins.append(v)
 
 
@@ -351,36 +274,34 @@ def release_arguments(m: IrMod, f: IrFn, pins: list[int]) -> None:
 
 
 def e_bin(m: IrMod, f: IrFn, op: str, a: int, b: int) -> int:
-    return fn_def(m, f, IR_INT, "bin." + op + " " + vs(a) + ", " + vs(b))
+    return builder_def(m, f, IR_INT, rec_pair("bin." + op, a, b))
 
 
 def e_un_neg(m: IrMod, f: IrFn, a: int, ty: str) -> int:
-    return fn_def(m, f, ty, "un.neg " + vs(a))
+    return builder_def(m, f, ty, rec_unary("un.neg", a))
 
 
 def e_un_bitnot(m: IrMod, f: IrFn, a: int, ty: str) -> int:
-    return fn_def(m, f, ty, "un.bitnot " + vs(a))
+    return builder_def(m, f, ty, rec_unary("un.bitnot", a))
 
 
 def e_un_not(m: IrMod, f: IrFn, a: int) -> int:
-    return fn_def(m, f, IR_BOOL, "un.not " + vs(a))
+    return builder_def(m, f, IR_BOOL, rec_unary("un.not", a))
 
 
 def e_cmp(m: IrMod, f: IrFn, kind: str, a: int, b: int) -> int:
-    return fn_def(m, f, IR_BOOL, "cmp." + kind + " " + vs(a) + ", " + vs(b))
+    return builder_def(m, f, IR_BOOL, rec_pair("cmp." + kind, a, b))
 
 
 def e_mov(m: IrMod, f: IrFn, a: int, ty: str) -> int:
-    # stage0 backend IrOp::Mov：寄存器/栈槽之间的机器字拷贝（按位，不做类型
-    # 转换）。lower 里只用于同一性比较前把堆/unknown/float 操作数 Mov 成 int。
-    return fn_def(m, f, ty, "mov " + vs(a))
+    return builder_def(m, f, ty, rec_unary("mov", a))
 
 
 def cmp_as_bits(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     # stage0 lower_cmp_single 的 as_bits：同一性比较按机器字比。堆类型 / unknown /
     # float 必须 Mov 成 int（否则后端按 vreg 静态类型走内容比较：str 会 pa_str_eq、
     # float 会发 ucomisd 立即数）；None/标量直接是机器字。
-    if ty != "" and ty != "unknown" and ty != IR_FLOAT and is_heap(ty) == False:
+    if ty != "" and ty != "unknown" and ty != IR_FLOAT and is_heap(m.imports, ty) == False:
         return v
     return e_mov(m, f, v, IR_INT)
 
@@ -395,7 +316,7 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     is_not: int = 0
     if op == "is not":
         is_not = 1
-    if m.legacy_canonical == 0 and ((is_dyn_ty(lt) and rt == IR_NONE) or (is_dyn_ty(rt) and lt == IR_NONE)):
+    if m.policy.dynamic_values and ((is_dyn_ty(lt) and rt == IR_NONE) or (is_dyn_ty(rt) and lt == IR_NONE)):
         val: int = a0 if is_dyn_ty(lt) else b0
         none: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [val])
         # A next(..., None) fallback is boxed. A raw zero from a typed
@@ -405,7 +326,7 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             nonzero: int = e_cmp(m, f, "ne", e_mov(m, f, val, IR_INT), e_const_int(m, f, 0))
             none = e_bin_ty(m, f, "and", IR_BOOL, none, nonzero)
         return e_cmp(m, f, "eq", none, e_const_bool(m, f, 1 - is_not))
-    if m.legacy_canonical == 0 and ((is_dyn_ty(lt) and rt == IR_BOOL) or (is_dyn_ty(rt) and lt == IR_BOOL)):
+    if m.policy.dynamic_values and ((is_dyn_ty(lt) and rt == IR_BOOL) or (is_dyn_ty(rt) and lt == IR_BOOL)):
         # 0.953：unknown 域里的 bool 是规范 JSONBOOL 盒；与静态 bool 的
         # `is` 按值判（JSON 解析与动态路径得到的是同一个语义单例）。
         val_b: int = a0 if is_dyn_ty(lt) else b0
@@ -442,37 +363,38 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
 
 
 def e_branch(m: IrMod, f: IrFn, v: int, b1: int, b2: int) -> None:
-    fn_emit(m, f, "branch", "branch " + vs(v) + ", bb" + str(b1) + ", bb" + str(b2))
+    r: Rec = rec_unary("branch", v)
+    r.operands.target = b1
+    r.operands.target2 = b2
+    builder_emit(m, f, r)
 
 
 def e_jump(m: IrMod, f: IrFn, b: int) -> None:
-    fn_emit(m, f, "jump", "jump bb" + str(b))
+    r: Rec = Rec()
+    r.op = "jump"
+    r.operands.target = b
+    builder_emit(m, f, r)
 
 
 def e_return(m: IrMod, f: IrFn, v: int) -> None:
     if v < 0:
-        fn_emit(m, f, "return", "return none")
+        r: Rec = Rec()
+        r.op = "return"
+        builder_emit(m, f, r)
     else:
-        fn_emit(m, f, "return", "return " + vs(v))
-
-
-def rt_args(args: list[int]) -> str:
-    s: str = ""
-    i: int = 0
-    while i < len(args):
-        if i > 0:
-            s += ", "
-        s += vs(args[i])
-        i += 1
-    return s
+        builder_emit(m, f, rec_unary("return", v))
 
 
 def e_call_rt_void(m: IrMod, f: IrFn, name: str, args: list[int]) -> None:
-    fn_emit(m, f, "call.rt", "_ = call.rt " + name + "(" + rt_args(args) + ")")
+    runtime_check_call(name, len(args))
+    r: Rec = rec_call("call.rt", name, args)
+    r.dash = 1
+    builder_emit(m, f, r)
 
 
 def e_call_rt(m: IrMod, f: IrFn, name: str, ty: str, args: list[int]) -> int:
-    return fn_def(m, f, ty, "call.rt " + name + "(" + rt_args(args) + ")")
+    runtime_check_call(name, len(args))
+    return builder_def(m, f, ty, rec_call("call.rt", name, args))
 
 
 def fn_vty(f: IrFn, v: int) -> str:
@@ -483,48 +405,43 @@ def fn_vty(f: IrFn, v: int) -> str:
 
 
 def e_call_direct(m: IrMod, f: IrFn, fidx: int, ty: str, args: list[int]) -> int:
-    return fn_def(m, f, ty, "call.direct f" + str(fidx) + "(" + rt_args(args) + ")")
+    r: Rec = rec_call("call.direct", "", args)
+    r.operands.function = fidx
+    return builder_def(m, f, ty, r)
 
 
 def e_call_ind(m: IrMod, f: IrFn, callee: int, ty: str, args: list[int]) -> int:
-    # stage0 的间接调用（devirt 没改成 CallDirect 时的保留形态）：
-    # `%dst = call %callee(args)`。
-    return fn_def(m, f, ty, "call %" + str(callee) + "(" + rt_args(args) + ")")
+    r: Rec = rec_call("call", "", args)
+    r.uses.insert(0, callee)
+    return builder_def(m, f, ty, r)
 
 
 def e_obj_new(m: IrMod, f: IrFn, ci: Cls) -> int:
-    # stage0 def_heap(ObjNew)：新类实例进临时栈并登记 fresh（take 快路径）。
-    v: int = fn_def(m, f, ci.name, "obj.new c" + str(ci.cid))
+    v: int = builder_def(m, f, ci.name, rec_reference("obj.new", ci.cid))
     rc_temp_push(m, f, v)
     return v
 
 
 def e_vcall(m: IrMod, f: IrFn, slot: int, ty: str, args: list[int]) -> int:
-    return fn_def(m, f, ty, "vcall " + vs(args[0]) + "[" + str(slot) + "](" +
-                  rt_args(args) + ")")
+    return builder_def(m, f, ty, rec_dispatch("vcall", args[0], slot, -1, args))
 
 
 def e_vcall_static(m: IrMod, f: IrFn, slot: int, ty: str, recv: int,
                    args: list[int]) -> int:
-    # stage0 IrOp::VCallStatic：self 只用于 vtable 解析，不进实参（静态方法在
-    # 实例上调用时按运行期类解析实现；stage0 backend 的 vcall.static）。
-    return fn_def(m, f, ty, "vcall.static " + vs(recv) + "[" + str(slot) + "](" +
-                  rt_args(args) + ")")
+    # Static dispatch uses the receiver for lookup, not as an ABI argument.
+    return builder_def(m, f, ty, rec_dispatch("vcall.static", recv, slot, -1, args))
 
 
 def e_super_vcall(m: IrMod, f: IrFn, cid: int, slot: int, ty: str,
                   args: list[int]) -> int:
-    # stage0 ir.cpp SuperVCall：'%d = super[cid] %a[slot](%a, args...)'。
-    # a = args[0]（self）；运行期按对象动态 MRO 从 cid 之后找 slot 的实现。
-    return fn_def(m, f, ty, "super[" + str(cid) + "] " + vs(args[0]) + "[" +
-                  str(slot) + "](" + rt_args(args) + ")")
+    return builder_def(m, f, ty, rec_dispatch("super.vcall", args[0], slot, cid, args))
 
 def e_field_get(m: IrMod, f: IrFn, base: int, off: int, ty: str) -> int:
-    return fn_def(m, f, ty, "field.get " + vs(base) + "+" + str(off))
+    return builder_def(m, f, ty, rec_field("field.get", base, off, -1))
 
 
 def e_field_set(m: IrMod, f: IrFn, base: int, off: int, v: int) -> None:
-    fn_emit(m, f, "field.set", "field.set " + vs(base) + "+" + str(off) + " = " + vs(v))
+    builder_emit(m, f, rec_field("field.set", base, off, v))
 
 
 def retain_elem(m: IrMod, f: IrFn, v: int) -> None:
@@ -540,7 +457,7 @@ def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int, vty: st
     # stage0 store_field：retain/旧值释放；unknown 域字段按注册表（B01）。
     if fty == "unknown":
         return store_field_unknown(m, f, obj, off, v, vty)
-    if is_heap(fty):
+    if is_heap(m.imports, fty):
         # qdebt：stage0 store_field = move_fresh + retain_for_store（堆目
         # 标：堆源 rc_inc / unknown 源 rc_inc_unknown / 标量与 None 源不 retain），
         # 不是无条件 retain（del_method 的 Optional[类] 字段写 None 多发了一条
@@ -548,7 +465,7 @@ def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int, vty: st
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
             f.rc_pushes -= 1
-        elif is_heap(vty) == 1:
+        elif is_heap(m.imports, vty) == 1:
             rc_inc(m, f, v)
         elif vty in ("unknown", ""):
             rc_inc_unknown(m, f, v)
@@ -571,28 +488,6 @@ def rc_dec(m: IrMod, f: IrFn, v: int) -> None:
 # pa_gc_shutdown「整堆皆垃圾」清扫，不逐个 RC 级联（有 __del__ 的类由运行期
 # 回退逐对象路径）。PYADAMAS_EXIT_DEC_ELIDE=0 时退回 pa_rc_dec（canonical/
 # 自举对拍脚本统一设 0，保证两边确定性形态一致）。
-EXIT_DEC_ELIDE_CACHE: list[int] = [-1]
-EXIT_DEC_DEFAULT: list[int] = [0]  # Low-level canonical IR keeps explicit release calls.
-
-
-def exit_dec_elide_on() -> int:
-    if EXIT_DEC_ELIDE_CACHE[0] < 0:
-        # 不写 `v: str` 注解：os.getenv 返回 str | None，注解成 str 会把 None
-        # 的指针当字符串传入比较（实测段错误）。让推断给出 Optional，再收窄。
-        v = os.getenv("PYADAMAS_EXIT_DEC_ELIDE")
-        if v == None:
-            EXIT_DEC_ELIDE_CACHE[0] = EXIT_DEC_DEFAULT[0]
-        else:
-            # Optional[str] 先显式收窄成 str 再比字面量（与 lower_import.tt_env /
-            # lower_listsuffix 同口径；optstr 直接 == 字面量会走指针比较）。
-            v2: str = v
-            if v2 == "0":
-                EXIT_DEC_ELIDE_CACHE[0] = 0
-            else:
-                EXIT_DEC_ELIDE_CACHE[0] = 1
-    return EXIT_DEC_ELIDE_CACHE[0]
-
-
 def rc_dec_exit(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_dec_exit", [v])
 
@@ -627,7 +522,7 @@ def store_global_src(m: IrMod, f: IrFn, gi: int, v: int, src_ty: str) -> None:
     if not moved:
         if src_ty in ("unknown", ""):
             rc_inc_unknown(m, f, v)
-        elif is_heap(src_ty) == 1:
+        elif is_heap(m.imports, src_ty) == 1:
             rc_inc(m, f, v)
     oldu: int = e_load_global(m, f, gi, ty)
     e_store_global_raw(m, f, gi, v)
@@ -636,7 +531,7 @@ def store_global_src(m: IrMod, f: IrFn, gi: int, v: int, src_ty: str) -> None:
 
 def store_global_known(m: IrMod, f: IrFn, gi: int, v: int) -> None:
     ty: str = m.globals_t[gi]
-    if is_heap(ty):
+    if is_heap(m.imports, ty):
         if fresh_take(f, v) == 1:
             # 刚产生的堆值：把临时栈那份引用转给全局（take，不 inc）。
             rc_temp_take(m, f, v)
@@ -666,8 +561,8 @@ def release_globals(m: IrMod, f: IrFn) -> None:
             rc_dec_unknown(m, f, e_load_global(m, f, gi, ty))
             gi += 1
             continue
-        if is_heap(ty):
-            if exit_dec_elide_on() == 1:
+        if is_heap(m.imports, ty):
+            if m.options.exit_elide:
                 rc_dec_exit(m, f, e_load_global(m, f, gi, ty))
             else:
                 rc_dec(m, f, e_load_global(m, f, gi, ty))
@@ -728,130 +623,39 @@ def rc_cleanup(m: IrMod, f: IrFn, mark: int) -> None:
 
 
 def e_bin_ty(m: IrMod, f: IrFn, op: str, ty: str, a: int, b: int) -> int:
-    return fn_def(m, f, ty, "bin." + op + " " + vs(a) + ", " + vs(b))
+    return builder_def(m, f, ty, rec_pair("bin." + op, a, b))
 
 
 def e_index_get(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
     if fn_vty(f, base) == "bytes" and ty == IR_INT:
         return e_call_rt(m, f, "pa_bytes_at", IR_INT, [base, idx])
-    return fn_def(m, f, ty, "index.get " + vs(base) + "[" + vs(idx) + "]")
+    return builder_def(m, f, ty, rec_index("index.get", base, idx, -1))
 
 
 def e_index_get_unchecked(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
-    # stage0 tuple 下标：越界不检查（index.get.unchecked）。
-    return fn_def(m, f, ty, "index.get.unchecked " + vs(base) + "[" + vs(idx) + "]")
+    return builder_def(m, f, ty, rec_index("index.get.unchecked", base, idx, -1))
 
 
 def e_tuple_new(m: IrMod, f: IrFn, args: list[int], ty: str) -> int:
-    # stage0 MakeTuple：-O0 走 pa_list_new+append（asm.py 复刻三条路径）。
-    body: str = "tuple.new{"
-    i: int = 0
-    while i < len(args):
-        if i > 0:
-            body += ", "
-        body += vs(args[i])
-        i += 1
-    body += "}"
-    return fn_def(m, f, ty, body)
+    return builder_def(m, f, ty, rec_call_sequence("tuple.new", args))
 
 
 def e_index_set(m: IrMod, f: IrFn, base: int, idx: int, v: int) -> None:
-    fn_emit(m, f, "index.set", "index.set " + vs(base) + "[" + vs(idx) + "] = " + vs(v))
+    builder_emit(m, f, rec_index("index.set", base, idx, v))
 
 
 def e_list_new(m: IrMod, f: IrFn, args: list[int], ty: str) -> int:
-    body: str = "list.new{"
-    i: int = 0
-    while i < len(args):
-        if i > 0:
-            body += ", "
-        body += vs(args[i])
-        i += 1
-    body += "}"
-    return fn_def(m, f, ty, body)
+    return builder_def(m, f, ty, rec_call_sequence("list.new", args))
 
 
 def e_len(m: IrMod, f: IrFn, a: int) -> int:
-    return fn_def(m, f, IR_INT, "len " + vs(a))
+    return builder_def(m, f, IR_INT, rec_unary("len", a))
 
 
 
 def e_store_global_raw(m: IrMod, f: IrFn, gi: int, v: int) -> None:
-    fn_emit(m, f, "store.global", "store.global g" + str(gi) + ", " + vs(v))
+    builder_emit(m, f, rec_storage("store.global", gi, v))
 
-
-def param_slot_stored(f: IrFn, slot: int) -> bool:
-    # 槽 slot 是不是「被函数体写过的堆形参」：stage0 inc_params 入口 retain
-    # 保留、出口 release 保留的那类。
-    i: int = 0
-    while i < len(f.params):
-        if f.params[i] == slot:
-            j: int = 0
-            while j < len(f.param_stored):
-                if f.param_stored[j] == i:
-                    return True
-                j += 1
-            return False
-        i += 1
-    return False
-
-
-def release_heap_slots(m: IrMod, f: IrFn) -> None:
-    # stage0 release_slots：出口按槽号升序释放 owned 堆槽（load/dec/清零）。
-    # 借用的堆形参只留 vreg 空洞（stage0 的 load/dec/store 在 borrow 收尾时被
-    # 删掉，但 const.int 0 指令留下）；owned 局部槽发完整的 load/dec/清零。
-    # BoolOp 的 borrow 槽（f.borrow_slots）不是 owned：连 load/dec 都没有，
-    # 也不消耗空洞。
-    zero: int = -1
-    s: int = 0
-    while s < len(f.slot_ty):
-        ty: str = f.slot_ty[s]
-        # qdebt：stage0 release_slots 的 unknown 域分支按 TyKind::Unknown 判定，
-        # 显式联合（"A | B"，stage0 也是 Unknown + 成员表）同属该域：只释放写过
-        # （slot_owned）的槽，按注册表 dec，再清零（共享 const.int 0）；load.slot
-        # 的 IR 类型仍是槽自身文本（联合文本），与 stage0 逐字节一致。
-        if ty_union_domain(ty) == 1:
-            # cover1：unknown 槽分支——只释放写过的槽。
-            if s < len(f.slot_owned) and f.slot_owned[s] == 1:
-                v0: int = e_load_slot(m, f, s, ty)
-                rc_dec_unknown(m, f, v0)
-                if zero < 0:
-                    zero = e_const_int(m, f, 0)
-                e_store_slot(m, f, s, zero)
-            s += 1
-            continue
-        if is_heap(ty):
-            borrowed: int = 0
-            k: int = 0
-            while k < len(f.param_slots):
-                if f.param_slots[k] == s:
-                    borrowed = 1
-                k += 1
-            k2: int = 0
-            while k2 < len(f.borrow_slots):
-                if f.borrow_slots[k2] == s:
-                    borrowed = 2
-                k2 += 1
-            if borrowed == 2:
-                s += 1
-                continue
-            # 只读堆形参：入口 retain/出口 release 都被 finalize_param_borrows
-            # 删掉，只剩 load vreg 空洞 + 共享的 const.int 0；被写过的形参槽
-            # 与 owned 局部槽同形（load/dec/清零）。
-            if borrowed == 1 and not param_slot_stored(f, s):
-                fn_alloc(f)
-                if zero < 0:
-                    zero = e_const_int(m, f, 0)
-            else:
-                v: int = e_load_slot(m, f, s, ty)
-                if ty == IR_EXC_OPT or (s < len(f.slot_unknown) and f.slot_unknown[s] == 1):
-                    rc_dec_unknown(m, f, v)
-                else:
-                    rc_dec(m, f, v)
-                if zero < 0:
-                    zero = e_const_int(m, f, 0)
-                e_store_slot(m, f, s, zero)
-        s += 1
 
 
 # ── 类型环境（函数局部/模块全局名 -> IR 类型字符串）────────────────────
@@ -864,6 +668,7 @@ class Env:
         # P0：显式标注名集合（for 目标重绑定下保持声明类型；stage0 口径）。
         self.ann: list[str] = []
         self.class_receiver: str = ""  # 仅裸 @classmethod 的首个形参
+        self.receiver_type: str = ""
         self.declared_globals: list[str] = []  # 匹配成功后判定写回目的地
 
     def find(self, name: str) -> int:
@@ -927,22 +732,10 @@ def ty_is_dict_ty(t: str) -> bool:
     return container_shape(t, "dict", "dict[", False)
 
 
-def list_inner_ty(t: str) -> str:
-    if t == "list":
-        return ""
-    return t[5:len(t) - 1]
-
-
 def dict_inner_ty(t: str) -> str:
     if t == "dict":
         return ""
     return t[5:len(t) - 1]
-
-
-def tuple_elem_tys(t: str) -> list[str]:
-    if t == "tuple" or len(t) == 7:
-        return []
-    return parse_container_type(t).args
 
 
 # Binding is independent of the slot payload (zero, False and None are values).
@@ -969,7 +762,7 @@ def local_clear(m: IrMod, f: IrFn, s: int, zero: int) -> None:
 # delegate and state-specific close cleanup. These are analysis-only edges.
 def local_suspend_edges(f: IrFn, last: Rec, close_states: list[int],
                         close_blocks: list[int]) -> list[int]:
-    state: int = spill_state_of(last.text)
+    state: int = last.operands.state
     i: int = 0
     while i < len(f.gen_states):
         if f.gen_states[i] == state:
@@ -1083,9 +876,9 @@ def guard_frame_locals(m: IrMod, f: IrFn, start: int, close_states: list[int],
         tail.append(pos)
         pos += 1
     i: int = 0
-    while i < len(EARLY_FNS):
-        if EARLY_FNS[i] == f.idx and EARLY_BLOCKS[i] < len(tail):
-            EARLY_BLOCKS[i] = tail[EARLY_BLOCKS[i]]
+    while i < len(m.releases.functions):
+        if m.releases.functions[i] == f.idx and m.releases.blocks[i] < len(tail):
+            m.releases.blocks[i] = tail[m.releases.blocks[i]]
         i += 1
     # Resolve every flag before rewriting g.entry: its stores must never
     # interpret a pending 0/1 marker as the index of a parameter slot.
@@ -1125,7 +918,7 @@ def guard_frame_locals(m: IrMod, f: IrFn, start: int, close_states: list[int],
                 f.zc_depth = 0
                 fn_switch(f, cont)
             if rec.op == "branch" or rec.op == "jump":
-                rec.text = ir_remap_bb_text(rec.text, first)
+                ir_remap_bb(rec, first)
             f.blocks[f.cur].insts.append(rec)
             slot: int = rec.local_store
             if slot >= 0 and flags[slot] >= 0:

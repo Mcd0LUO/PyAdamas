@@ -467,16 +467,17 @@ class Parser:
         cname: str = self.expect('NAME').text
         self.skip_type_params()
         bases: list[Node] = []
+        kw_nodes: list[Node] = []
         if self.eat('('):
             if not self.at(')'):
                 while True:
                     if self.at('**'):
                         self.adv()
-                        self.parse_namedexpr()
+                        kw_nodes.append(self.parse_namedexpr())
                     elif self.at('NAME') and self.pk(1).kind == '=':
                         self.adv()
                         self.adv()
-                        self.parse_namedexpr()
+                        kw_nodes.append(self.parse_namedexpr())
                     else:
                         bases.append(self.parse_namedexpr())
                     if not self.eat(','):
@@ -490,6 +491,8 @@ class Parser:
         n.kids = bases
         n.dec_exprs = decorators
         n.decorators = decorators
+        if len(kw_nodes) > 0:
+            n.kw_defaults = kw_nodes
         add_group(n, 'body:', body)
         return n
 

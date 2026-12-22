@@ -140,31 +140,6 @@ NAT_MODFN: list[str] = [
 # 原生类 IR 类型文本（is_heap / sup_ty / 注解/窄化剥离用）。
 # re.Match | None 是 stage0 的 Optional 文本（方法分派按内层类）。
 
-# from-import 原生类的绑定状态（from pathlib import Path 之后的 Path(...) 构造）。
-NAT_IMP_N: list[str] = []
-NAT_IMP_M: list[str] = []
-NAT_IMP_C: list[str] = []
-NAT_IMP_FN_N: list[str] = []
-NAT_IMP_FN_M: list[str] = []
-NAT_IMP_FN_F: list[str] = []
-
-
-def natcls_reset() -> None:
-    # T-COV B04：collections/itertools from-import 绑定表同生命周期。
-    it_reset()
-    while len(COLL_IMP_N) > 0:
-        COLL_IMP_N.pop()
-        COLL_IMP_M.pop()
-    while len(NAT_IMP_N) > 0:
-        NAT_IMP_N.pop()
-        NAT_IMP_M.pop()
-        NAT_IMP_C.pop()
-    while len(NAT_IMP_FN_N) > 0:
-        NAT_IMP_FN_N.pop()
-        NAT_IMP_FN_M.pop()
-        NAT_IMP_FN_F.pop()
-
-
 def natcls_row_parts(row: str) -> list[str]:
     return mod_row_parts(row)
 
@@ -293,69 +268,44 @@ def natcls_ty_class(ty: str) -> list[str]:
 
 
 # ── from-import 绑定登记 ──────────────────────────────────────────
-def natcls_imp_cls_add(bind: str, mod: str, cls: str) -> None:
-    i: int = 0
-    while i < len(NAT_IMP_N):
-        if NAT_IMP_N[i] == bind:
-            NAT_IMP_M[i] = mod
-            NAT_IMP_C[i] = cls
-            return
-        i += 1
-    NAT_IMP_N.append(bind)
-    NAT_IMP_M.append(mod)
-    NAT_IMP_C.append(cls)
+def natcls_imp_cls_add(imports_ctx: PyImportContext, bind: str, mod: str, cls: str, ty: str) -> None:
+    mod_glob_add(imports_ctx, bind, mod, cls, NATIVE_CLASS, ty)
 
 
-def natcls_imp_cls_find(bind: str) -> int:
-    i: int = 0
-    while i < len(NAT_IMP_N):
-        if NAT_IMP_N[i] == bind:
-            return i
-        i += 1
-    return -1
+def natcls_imp_cls_find(imports_ctx: PyImportContext, bind: str) -> PySymbolBinding:
+    binding: PySymbolBinding = py_lookup(imports_ctx, bind)
+    if binding.kind == NATIVE_CLASS:
+        return binding
+    return PY_UNBOUND
 
 
-def natcls_imp_fn_add(bind: str, mod: str, member: str) -> None:
-    i: int = 0
-    while i < len(NAT_IMP_FN_N):
-        if NAT_IMP_FN_N[i] == bind:
-            NAT_IMP_FN_M[i] = mod
-            NAT_IMP_FN_F[i] = member
-            return
-        i += 1
-    NAT_IMP_FN_N.append(bind)
-    NAT_IMP_FN_M.append(mod)
-    NAT_IMP_FN_F.append(member)
+def natcls_imp_fn_add(imports_ctx: PyImportContext, bind: str, mod: str, member: str, ty: str) -> None:
+    mod_glob_add(imports_ctx, bind, mod, member, NATIVE_FACTORY, ty)
 
 
-def natcls_imp_fn_find(bind: str) -> int:
-    i: int = 0
-    while i < len(NAT_IMP_FN_N):
-        if NAT_IMP_FN_N[i] == bind:
-            return i
-        i += 1
-    return -1
+def natcls_imp_fn_find(imports_ctx: PyImportContext, bind: str) -> PySymbolBinding:
+    binding: PySymbolBinding = py_lookup(imports_ctx, bind)
+    if binding.kind == NATIVE_FACTORY:
+        return binding
+    return PY_UNBOUND
 
 
-def natcls_scan_from(mod: str, member: str, bind: str) -> bool:
+def natcls_scan_from(imports_ctx: PyImportContext, mod: str, member: str, bind: str) -> bool:
     # mod_scan_import_from 的扩展钩子：识别原生类构造器/原生模块函数并登记
     # 绑定名（全局类型文本 = stage0 hoist_globals 口径）。1 = 已识别。
     # T-COV B04：collections 三个构造型成员（Counter/defaultdict/OrderedDict）。
     if coll_is_member(mod, member):
-        mod_glob_add(bind, coll_glob_ty(member))
-        coll_imp_add(bind, member)
+        coll_imp_add(imports_ctx, bind, member)
         return True
     row: str = natcls_ctor_row(mod, member)
     if row != "":
         p: list[str] = natcls_row_parts(row)
-        mod_glob_add(bind, p[6])
-        natcls_imp_cls_add(bind, mod, member)
+        natcls_imp_cls_add(imports_ctx, bind, mod, member, p[6])
         return True
     frow: str = natcls_modfn_row(mod, member)
     if frow != "":
         fp: list[str] = natcls_row_parts(frow)
-        mod_glob_add(bind, natcls_modfn_ty_text(fp))
-        natcls_imp_fn_add(bind, mod, member)
+        natcls_imp_fn_add(imports_ctx, bind, mod, member, natcls_modfn_ty_text(fp))
         return True
     return False
 
@@ -371,7 +321,7 @@ def natcls_pathval_fn(m: IrMod) -> int:
         if m.vt_wrappers[i].label == nm:
             return m.vt_wrappers[i].idx
         i += 1
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, nm, "unknown")
     m.vt_wrappers.append(wf)
     fn_new_block(wf, "entry")
@@ -401,11 +351,11 @@ def natcls_pathval_fn(m: IrMod) -> int:
 def natcls_value_gen(m: IrMod, f: IrFn, nm: str) -> int:
     # 原生类构造器出现在值位置：返回可调用包装的函数值。只建模
     # pathlib.Path（stage0 同口径）；其它原生类返回 -1，交回原路径。
-    idx: int = natcls_imp_cls_find(nm)
-    if idx < 0:
+    binding: PySymbolBinding = natcls_imp_cls_find(m.imports, nm)
+    if binding.kind != NATIVE_CLASS:
         return -1
-    mod: str = NAT_IMP_M[idx]
-    cls: str = NAT_IMP_C[idx]
+    mod: str = binding.mod
+    cls: str = binding.member
     if mod != "pathlib" or cls != "Path":
         return -1
     row: str = natcls_ctor_row(mod, cls)
@@ -478,7 +428,7 @@ def natcls_kw_count(n: Node) -> int:
 
 def natcls_push_ret(m: IrMod, f: IrFn, v: int, ret: str) -> None:
     # stage0 统一口径：新堆结果 push_temp（不是 fresh——写槽走 retain）。
-    if is_heap(ret) == 1:
+    if is_heap(m.imports, ret) == 1:
         rc_temp_push_borrowed(m, f, v)
 
 
@@ -723,11 +673,11 @@ def natcls_modfn_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> s
     return natcls_ret_text(natcls_row_parts(row)[4])
 
 
-def natcls_modfn_from_attr(fn0: Node) -> int:
+def natcls_modfn_from_attr(imports_ctx: PyImportContext, fn0: Node) -> int:
     # call 的 callee 是 `mod.member` 形态：0=不是、1=原生类构造、2=原生模块函数。
     if not is_attribute_expr(fn0):
         return 0
-    mod: str = mod_node_module(fn0.kids[0])
+    mod: str = mod_node_module(imports_ctx, fn0.kids[0])
     if mod == "":
         return 0
     nm: str = fn0.head[11:len(fn0.head) - 1]
@@ -824,7 +774,7 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
     if len(p[7]) > 1 and p[7][0:1] == "#":
         argv.append(e_const_int(m, f, int(p[7][1:len(p[7])])))
     v: int = e_call_rt(m, f, sym, ret, argv)
-    if push == 1 and is_heap(ret) == 1:
+    if push == 1 and is_heap(m.imports, ret) == 1:
         rc_temp_push_borrowed(m, f, v)
     return v
 
@@ -966,7 +916,7 @@ def natcls_attr_gen(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) ->
         argv.append(e_const_int(m, f, int(p[6][1:len(p[6])])))
     ret: str = p[4]
     v: int = e_call_rt(m, f, p[3], ret, argv)
-    if int(p[5]) == 1 and is_heap(ret) == 1:
+    if int(p[5]) == 1 and is_heap(m.imports, ret) == 1:
         rc_temp_push_borrowed(m, f, v)
     return v
 

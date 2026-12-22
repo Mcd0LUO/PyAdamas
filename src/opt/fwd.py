@@ -71,64 +71,29 @@ def fwd_resolve_v(resolve: list[int], v: int) -> int:
     return v
 
 
-# 把指令操作数里的 %from 换成 %to（文本级 vreg 精确匹配，不碰类型注解/行号）。
 def fwd_replace_use(ins: IRInst, from_v: int, to_v: int) -> None:
-    a: str = ins.args
-    out: str = ""
-    i: int = 0
-    n: int = len(a)
-    while i < n:
-        c: str = a[i]
-        if c == "%":
-            j: int = i + 1
-            while j < n:
-                d: str = a[j]
-                if d < "0" or d > "9":
-                    break
-                j += 1
-            if j > i + 1:
-                v: int = int(a[i + 1:j])
-                if v == from_v:
-                    out += "%" + str(to_v)
-                else:
-                    out += "%" + str(v)
-                i = j
-                continue
-        out += c
-        i += 1
-    if out != a:
-        ir_inst_set(ins, ins.dst, ins.dash, ins.op, out)
+    if from_v == to_v or from_v not in ins.uses:
+        return
+    for i, value in enumerate(ins.uses):
+        if value == from_v:
+            ins.uses[i] = to_v
+    ir_inst_rebuild(ins)
 
 
-# slot/global 索引（C++ Inst::idx 的文本面）：load/global = 单 token；store = "<token>, %v"。
 def fwd_mem_idx(ins: IRInst) -> int:
-    p: int = ir_find_char(ins.args, ",", 0)
-    tok: str = ins.args
-    if p >= 0:
-        tok = ir_strip(ins.args[:p])
-    else:
-        tok = ir_strip(tok)
-    if len(tok) < 2:
-        return -1
-    if tok[0] != "s" and tok[0] != "g":
-        return -1
-    return int(tok[1:])
+    if ins.op in ("load.global", "store.global"):
+        return ins.operands.global_id
+    if ins.op in ("load.slot", "store.slot", "slot.addr"):
+        return ins.operands.slot
+    return -1
 
 
-# load.slot/load.global 的槽号（C++ in.idx）。
 def fwd_load_idx(ins: IRInst) -> int:
     if ins.op != "load.slot" and ins.op != "load.global":
         return -1
-    if ins.op == "load.global":
-        if len(ins.args) < 2 or ins.args[0] != "g":
-            return -1
-        return int(ins.args[1:])
-    if len(ins.args) < 2 or ins.args[0] != "s":
-        return -1
-    return int(ins.args[1:])
+    return fwd_mem_idx(ins)
 
 
-# store.slot/store.global 的目标槽号（C++ in.idx 的文本面）。
 def fwd_store_idx(ins: IRInst) -> int:
     return fwd_mem_idx(ins)
 
@@ -234,23 +199,16 @@ def fwd_dce_function(f: IRFunc) -> int:
 
 
 # ── 1) 块内 store.slot -> load.slot 转发（只发布尔临时槽）────────────────
-def fwd_within_blocks(f: IRFunc) -> int:
+def fwd_within_blocks(f: IRFunc, analyses: FunctionAnalyses) -> int:
     nb: int = len(f.blocks)
     nv: int = fwd_nv(f)
     vt: list[str] = bce_vreg_tys(f)
     nslots: int = len(f.slot_tys)
-    addr_taken: list[int] = ir_zero_list(nslots)
+    memory: SlotEffects = analyses.slots()
     bi: int = 0
-    while bi < nb:
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            if insts[ii].op == "slot.addr":
-                si: int = fwd_mem_idx(insts[ii])
-                if si >= 0 and si < nslots:
-                    addr_taken[si] = 1
-            ii += 1
-        bi += 1
+    si: int = 0
+    ii: int = 0
+    insts: list[IRInst] = []
     # use_blocks：vreg -> 使用块列表（C++ use_blocks 的定长 list 面）。
     use_blocks: list[list[int]] = []
     v: int = 0
@@ -284,7 +242,7 @@ def fwd_within_blocks(f: IRFunc) -> int:
             ins: IRInst = insts[ii]
             if ins.op == "store.slot":
                 si = fwd_store_idx(ins)
-                if si >= 0 and si < nslots and addr_taken[si] == 0 and len(ins.uses) >= 1:
+                if si >= 0 and si < nslots and not memory.unsafe(si) and len(ins.uses) >= 1:
                     slot_val[si] = fwd_resolve_v(resolve, ins.uses[0])
             elif ins.op == "slot.addr":
                 si = fwd_mem_idx(ins)
@@ -354,7 +312,8 @@ def fwd_within_blocks(f: IRFunc) -> int:
 # ── 2) 窄口径宽类型转发（C++ forward_wide_slot_loads；默认开）──────────────
 # 判据：装载结果全函数只读一次、读点紧跟（<=4 条）、写入点到读点无调用、源值单定义、
 # 类型一致、只碰堆值（list/tuple/dict/set/类实例），str/bytes/bool/unknown 不碰。
-def fwd_wide_slot_loads(f: IRFunc) -> int:
+def fwd_wide_slot_loads(f: IRFunc, analyses: FunctionAnalyses) -> int:
+    memory: SlotEffects = analyses.slots()
     nb: int = len(f.blocks)
     if nb == 0:
         return 0
@@ -396,7 +355,7 @@ def fwd_wide_slot_loads(f: IRFunc) -> int:
             ins = insts[ii]
             if ins.op == "store.slot":
                 si: int = fwd_store_idx(ins)
-                if si >= 0 and si < nslots and len(ins.uses) >= 1:
+                if si >= 0 and si < nslots and not memory.unsafe(si) and len(ins.uses) >= 1:
                     slot_v[si] = fwd_resolve_v(resolve, ins.uses[0])
                     slot_p[si] = ii
                 ii += 1
@@ -625,46 +584,30 @@ def fwd_copy_step(st: list[int], insts: list[IRInst], i: int,
 
 
 # C++ forward_slot_copies：返回 1 = 改写过读点。
-def fwd_slot_copies(f: IRFunc) -> int:
+def fwd_slot_copies(f: IRFunc, analyses: FunctionAnalyses) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
         return 0
     if ir_func_has_handlers(f) == 1:
         return 0
     nslots: int = len(f.slot_tys)
+    memory: SlotEffects = analyses.slots()
+    if 1 in memory.escaped or 1 in memory.written:
+        return 0
+    ii: int = 0
+    k: int = 0
     bi: int = 0
     while bi < nb:
         insts: list[IRInst] = f.blocks[bi].insts
         if len(insts) == 0:
             return 0
-        ii: int = 0
-        while ii < len(insts):
-            if insts[ii].op == "slot.addr":
-                return 0
-            ii += 1
         last: IRInst = insts[len(insts) - 1]
         # C++ 门禁用 is_terminator(const Inst&)（noreturn 运行时调用也算终止，
         # cpp-final:src/ir/types.h:144）—— bce_terminator 同口径（生成器已被上方 has_handlers 排除）。
         if bce_terminator(last) == 0:
             return 0
         bi += 1
-    preds: list[list[int]] = []
-    bi = 0
-    while bi < nb:
-        preds.append([])
-        bi += 1
-    bi = 0
-    while bi < nb:
-        insts = f.blocks[bi].insts
-        last = insts[len(insts) - 1]
-        tg: list[int] = ir_inst_bb_targets(last)
-        k: int = 0
-        while k < len(tg):
-            t: int = tg[k]
-            if t >= 0 and t < nb:
-                preds[t].append(bi)
-            k += 1
-        bi += 1
+    preds: list[list[int]] = analyses.flow(BCE_NORETURN_RT).pred
     in_st: list[list[int]] = []
     out_st: list[list[int]] = []
     bi = 0
@@ -740,7 +683,8 @@ def fwd_slot_copies(f: IRFunc) -> int:
     k = 0
     while k < len(rw_b):
         ins = f.blocks[rw_b[k]].insts[rw_i[k]]
-        ir_inst_set(ins, ins.dst, ins.dash, ins.op, "s" + str(rw_to[k]))
+        ins.operands.slot = rw_to[k]
+        ir_inst_rebuild(ins)
         k += 1
     return 1
 
@@ -818,9 +762,7 @@ def fwd_thread_branches(f: IRFunc) -> int:
                 tgt: int = tg[0]
                 if sidx == info_slot[tgt]:
                     e: IRInst = IRInst()
-                    ir_inst_set(e, -1, 0, "branch",
-                                "%" + str(pv) + ", bb" + str(info_t1[tgt]) +
-                                ", bb" + str(info_t2[tgt]))
+                    ir_set_branch(e, pv, info_t1[tgt], info_t2[tgt])
                     insts[len(insts) - 1] = e
                     changed = 1
                     pi += 1
@@ -837,14 +779,13 @@ def fwd_thread_branches(f: IRFunc) -> int:
                 if t2 >= 0 and t2 < nb and has_info[t2] == 1 and sidx == info_slot[t2]:
                     nt2 = info_t2[t2]
                 if nt1 != t1 or nt2 != t2:
-                    ir_inst_set(last, last.dst, last.dash, last.op,
-                                "%" + str(pv) + ", bb" + str(nt1) + ", bb" + str(nt2))
+                    ir_set_branch(last, pv, nt1, nt2)
                     changed = 1
         pi += 1
     return changed
 
 
-# ── prune_unreachable（C++ 同函数）：删入口不可达块；eh.landing.pad / eh.end 块保留。
+# ── prune_unreachable：删入口不可达块；eh.landing.pad / eh.end 块保留。
 def fwd_prune_unreachable(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
@@ -859,8 +800,8 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
         ii: int = 0
         while ii < len(insts):
             op: str = insts[ii].op
-            # realign-exc：stage0 cpp-final:src/opt/forward.cpp prune_unreachable 的根集合补
-            # EhBegin（finally 正常出口整体不可达时，嵌套 try 的保护区要成组保留）。
+            # realign-exc：根集合补 eh.begin（finally 正常出口整体不可达时，
+            # 嵌套 try 的保护区要成组保留）。
             if op in ("eh.landing.pad", "eh.end", "eh.begin"):
                 if reach[b] == 0:
                     reach[b] = 1
@@ -899,7 +840,7 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
             remap[b] = len(kept)
             kept.append(f.blocks[b])
         b += 1
-    f.blocks = kept
+    ir_replace_blocks(f, kept)
     b = 0
     while b < len(f.blocks):
         insts = f.blocks[b].insts
@@ -907,9 +848,9 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
         while ii < len(insts):
             ins: IRInst = insts[ii]
             if ins.op == "jump":
-                t = ir_parse_bb(ins.args)
+                t = ir_inst_bb_targets(ins)[0]
                 if t >= 0 and t < nb:
-                    ir_inst_set(ins, -1, 0, "jump", "bb" + str(remap[t]))
+                    ir_set_jump(ins, remap[t])
             elif ins.op == "branch":
                 tg = ir_inst_bb_targets(ins)
                 if len(tg) == 2:
@@ -920,9 +861,7 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
                     if nt2 >= 0 and nt2 < nb:
                         nt2 = remap[nt2]
                     if len(ins.uses) >= 1:
-                        ir_inst_set(ins, ins.dst, ins.dash, ins.op,
-                                    "%" + str(ins.uses[0]) + ", bb" + str(nt1) +
-                                    ", bb" + str(nt2))
+                        ir_set_branch(ins, ins.uses[0], nt1, nt2)
             ii += 1
         b += 1
     return 1
@@ -969,16 +908,17 @@ def fwd_drop_dead_slot_stores(f: IRFunc) -> int:
 
 # ── forward_slot_loads 总入口（C++ 同名函数）：子变换顺序逐条照搬。
 # 返回 [forwarded, deleted, pruned, changed]。
-def fwd_slot_loads_function(f: IRFunc) -> list[int]:
+def fwd_slot_loads_function(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     if len(f.blocks) == 0:
         return [0, 0, 0, 0]
-    fw: int = fwd_within_blocks(f)
-    fw += fwd_wide_slot_loads(f)
-    # 3) forward_cross_block_slot_values（PYADAMAS_SLOT_XBLOCK）：C++ 默认关，
-    #    默认 -O2 产物不含它 -> pa 侧本轮不移植（opt-in 面待后续轮）。
-    # C++ 侧 PYADAMAS_SLOT_COPY 默认开（=0 逐字节回退是 opt-in A/B 面，pa 本轮
-    # 不接线，默认口径与 C++ 默认一致）。
-    copies: int = fwd_slot_copies(f)
+    fw: int = fwd_within_blocks(f, analyses)
+    if fw > 0:
+        analyses.invalidate_values()
+    wide: int = fwd_wide_slot_loads(f, analyses)
+    if wide > 0:
+        analyses.invalidate_values()
+    fw += wide
+    copies: int = fwd_slot_copies(f, analyses)
     threaded: int = fwd_thread_branches(f)
     pruned: int = fwd_prune_unreachable(f)
     deleted: int = fwd_drop_dead_slot_stores(f)
@@ -1140,7 +1080,7 @@ def opt_pass_forward_slot_loads(m: IRModule) -> list[int]:
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        r: list[int] = fwd_slot_loads_function(m.funcs[fi])
+        r: list[int] = fwd_slot_loads_function(m.funcs[fi], ir_function_analyses(m, fi))
         fw += r[0]
         deleted += r[1]
         pruned += r[2]

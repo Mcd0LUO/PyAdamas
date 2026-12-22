@@ -1,17 +1,5 @@
-# ── irframe：结构化 IR 框架（canonical IR 文本 <-> 对象模型 + pass 驱动）──
-#
-# 目标（docs/arch/97-r43-r44-results.md §3）：tier C/D 优化 pass（inline/LICM/BCE/
-# 去虚拟化）必须改 CFG/块编号/vreg 定义，文本层 pass 只够 tier A/B。本文件把
-# selfhost/lower_mod.py dump_ir 产出的 canonical IR 文本解析成 Module/Func/Block/
-# Inst 对象模型，提供 pass 注册/遍历/CFG/use-def/常量池维护接口，并保证
-#「parse -> emit 逐字节相同」（tools/selfhost_irframe_check.py 对全部 335 个
-# canonical 用例做校验，编译后二进制与 plain Python 双口径）。
-#
-# 拼接顺序（tools/selfhost_manifest.py 的 "ir" 组）：lower -> ir -> opt -> pc。
-# 默认路径（pa_compiler 不加 --opt）零调用：lower 文本直接落盘，逐字节不变。
-# 本文件不 import 任何模块，只依赖内置名：与 spliced compiler 的单模块语义一致
-# （opt_fold.py 用裸名调用本文件，见 selfhost/opt_fold.py 的迁移说明）。
-#
+# Structured optimizer IR. The driver normally transfers instructions directly;
+# the reader and writer also accept canonical dumps for comparison and tools.
 # canonical IR 文本语法（与 lower_mod.dump_ir 一一对应；行尾 NL）：
 #   ; globals: N
 #   global g<i> <name> : <type>
@@ -27,20 +15,13 @@
 # 指令前缀只认 lhs == "_" 或 %<digits>：index.set/field.set 的 " = " 在操作数
 # 之后，不是 def（optspike 的 use-count 陷阱；本文件只在操作数侧扫 vreg）。
 #
-# pass 编写约定（tier C 起）：
-#   1) 只通过本文件 API 读写（ir_inst_set/ir_block_insts/ir_func_succs 等），
-#      不手写 IR 文本；未改动的指令 render 必须与原文逐字节相同（框架保证）。
-#   2) 新 pass = selfhost/opt_<name>.py 里 def opt_pass_<name>(m: IRModule) ->
-#      list[int]（返回 [folded, branch_folded, deleted, changed_funcs] 增量），
-#      再在 IR_PASS_ORDER 追加名字、在 ir_run_pass 里加一行 dispatch。
-#   3) 遇未知形态 raise ValueError（fail-closed，不许静默跳过）。
+# Replacements must update operands and uses together. Unknown opcodes fail closed.
 NL: str = chr(10)
 
 # IR dump 头部注释前缀（模块级 globals 计数）。
 IR_HDR: str = "; globals: "
 
-# 终止指令（块后继由它们决定；其余指令按 fallthrough 取下一块）。 gen.* 的
-# yield/await/rethrow/done 也是终止指令（C++ loopcfg::is_terminator 的 Gen* 分支）。
+# Terminators have no implicit layout successor.
 IR_TERMINATORS: list[str] = ["jump", "branch", "return", "gen.yield", "gen.await", "gen.rethrow", "gen.done"]
 
 # canonical IR 指令全集（lower_mod.dump_ir 的发射面；parse 对未知 op fail-closed）。
@@ -54,31 +35,18 @@ IR_ALL_OPS: list[str] = [
     "bin.pow", "bin.and", "bin.or", "bin.xor", "bin.shl", "bin.shr",
     "un.neg", "un.pos", "un.bitnot", "un.not",
     "branch", "jump", "return",
-    # `call` = 函数值间接调用（pymod 后 canonical 路径新增；C++ IrOp::CallPtr）。
-    # 补全集后 --opt=* 才能解析这些用例（默认路径本来就不经过 IR 模型，一直正常）。
     "call.direct", "call.rt", "call.extern", "vcall", "vcall.static", "call", "super.vcall",
-    # pymod：canonical 路径的 `import.module mK` 模块接入指令（无 def/无 vreg
-    # 操作数；前 IR 框架不认识它，导致 --opt=* 在 5 个 stdlib_pymod 用例上
-    # fail-closed。补进全集后这些用例能正常走 opt 链路（parse->emit 逐字节不变）。
     "import.module",
     "list.new", "tuple.new", "index.get", "index.get.unchecked", "index.set",
-    # ILV：守卫已证的 unchecked 存储（C++ IrOp::IndexStoreUnchecked；文本
-    # "index.set.unchecked %base[%idx] = %value"，无 dst）。
     "index.set.unchecked",
     "field.get", "field.set",
     "struct.new", "struct.copy", "field.get1", "field.get1s", "field.get2",
     "field.get2s", "field.get4", "field.get4u", "field.get4f", "field.addr",
     "field.set1", "field.set2", "field.set4", "field.set4f",
-    # scalar/ptr：C 指针解引用（stage0 IrOp::PtrLoad/PtrStore；store 的 ``=``
-    # 在操作数后，ir_parse_inst 与 index.set 同口径不当作 def）。
     "ptr.load", "ptr.load4f", "ptr.store", "ptr.store1", "ptr.store2",
     "ptr.store4", "ptr.store4f",
-    # P0：`mov` = 同一性比较前的机器字拷贝（C++ IrOp::Mov，lower_cmp_single
-    # 的 as_bits 发；canonical 路径此前没有该指令）。
     "mov",
     "eh.begin", "eh.end", "eh.landing.pad",
-    # setjmp/func.code（17 例 --opt=* fail-closed）； gen.* 状态机 op 同因缺模型
-    # 使 24 例 async/生成器 fail-closed（C++ IrOp::Gen* 的 dump 面，cpp-final:src/ir/ir.cpp）。
     "setjmp", "func.code",
     # gen.new/set = 包装构造；gen.state/closing/exc/sent/take.exc = resume 读帧状态；gen.yield/await/done/rethrow = 终止面。
     "gen.new", "gen.set", "gen.state", "gen.closing", "gen.sent", "gen.yield",
@@ -131,18 +99,17 @@ class IRParam:
 
 
 class IRInst:
-    # 一条指令的**结构化**字段：dst/dash 决定前缀，op + args 决定指令体，typ/line
-    # 是 dump 的 "  ; <typ> @<line>" 注解（line=0 不写 @N；typ="" 不写类型）；args 是
-    # 操作数原文（canonical render 唯一依据）；uses 是派生 vreg 读表（改 args 须 refresh）。
+    # args preserves the compatibility spelling. Use operands and uses for
+    # analysis; replace both together through ir_inst_set or ir_inst_refresh.
     def __init__(self) -> None:
         self.dst: int = -1      # def 的 vreg 号；-1 = 无 def（"_ =" 或纯指令）
         self.dash: int = 0      # 1 = 文本有 "_ = " 前缀（有副作用的 void 调用/存储）
         self.op: str = ""
         self.args: str = ""
+        self.operands: IROperands = IROperands()
         self.typ: str = ""      # 注解类型（仅 def 指令非空）
         self.line: int = 0      # 源行号（0 = dump 无 @N）
-        # M4：内联后指令**原函数下标**（-1 = 本函数）。只用于 traceback 的 .Ldbg
-        # 表归因（stage0 Inst.debug_origin 同构）；IR dump 不打印 → 进程内池交接。
+        # Source function of an inlined instruction (-1 for the current function).
         self.origin: int = -1
         self.rw_slot: int = -1  # DictTryGet 写槽号，文本 IR 不含此元数据
         self.guarded_index: int = 0  # ILV guard group; cleared on replacement, not serialized or cloned
@@ -183,10 +150,14 @@ class OptStats:
         self.cse: list[int] = [0, 0]
         self.dict_bump: list[int] = [0, 0, 0, 0]
         self.dict_tryget: list[int] = [0, 0, 0, 0]
+        self.dse: list[int] = [0, 0]
+        self.escape: list[int] = [0, 0, 0]
+        self.escape_objects: int = 0
         self.exception: list[int] = [0, 0, 0, 0]
         self.fold: list[int] = [0, 0, 0, 0]
         self.forward: list[int] = [0, 0, 0, 0]
         self.gpromote: list[int] = [0, 0, 0]
+        self.gvn: list[int] = [0, 0, 0]
         self.ifconv: list[int] = [0, 0, 0, 0]
         self.ilv: list[int] = [0, 0, 0, 0]
         self.inline: list[int] = [0, 0, 0]
@@ -198,10 +169,14 @@ class OptStats:
         self.passes_skipped: int = 0
         self.changed_functions: int = 0
         self.pipe_log: list[str] = []
+        self.analysis_log: list[str] = []
+        self.replaced_tuples: int = 0
+        self.scalar: list[int] = [0, 0, 0, 0]
         self.rc_imm: list[int] = [0, 0, 0, 0]
         self.rc_pair: list[int] = [0, 0, 0, 0]
         self.rc_unk: list[int] = [0, 0, 0, 0]
         self.rotate: list[int] = [0, 0]
+        self.sccp: list[int] = [0, 0, 0]
         self.self_unroll: list[int] = [0, 0, 0]
         self.unroll: list[int] = [0, 0]
         self.vbounds: list[int] = [0, 0, 0]
@@ -210,10 +185,19 @@ class OptStats:
 class IRModule:
     def __init__(self) -> None:
         self.stats: OptStats = OptStats()
+        self.dump_dir: str = ""
+        self.pass_trace: bool = False
+        self.pass_limit: int = -1
+        self.pass_phase: str = ""
         self.globals: list[IRGlobal] = []
         self.strings: list[IRString] = []
         self.classes: list[IRClass] = []
+        # Per-class scalar field proof from lowering; empty = no proof.
+        self.class_field_tys: list[list[str]] = []
+        self.scalar_enabled: bool = True
+        self.analysis_version: int = 0
         self.funcs: list[IRFunc] = []
+        self.active_analyses: list[AnalysisManager] = []
         # 头部 "; globals: N" 的原值（parse 校验 N == len(globals)，emit 用 len）。
         self.hdr_globals: int = 0
         self.str_bytes: list[int] = []
@@ -314,18 +298,7 @@ def ir_op_in(table: list[str], op: str) -> int:
 
 # 从文本里扫出全部 %<digits>（操作数 vreg 读取序；"%" 在 canonical IR 只用于 vreg）。
 def ir_vregs_in(s: str) -> list[int]:
-    res: list[int] = []
-    i: int = 0
-    while i < len(s):
-        if s[i] == "%":
-            j: int = ir_digits_end(s, i + 1)
-            if j == i + 1:
-                raise ValueError("ir_model: '%' without vreg digits: " + s)
-            res.append(int(s[i + 1:j]))
-            i = j
-        else:
-            i += 1
-    return res
+    return operand_registers(s)
 
 
 def ir_parse_vreg(tok: str) -> int:
@@ -478,16 +451,90 @@ def ir_parse_inst(raw: str) -> IRInst:
     ins.args = tail[1:] if tail.startswith(" ") else tail
     if ir_op_in(IR_ALL_OPS, ins.op) == 0:
         raise ValueError("ir_model: unknown IR op '" + ins.op + "': " + raw)
-    ins.uses = ir_vregs_in(ins.args)
+    ir_inst_refresh(ins)
     return ins
 
 
+def ir_inst_rebuild(ins: IRInst) -> None:
+    # Unlike replacement, renumbering preserves origin, guards and writeback.
+    ins.args = operand_args(ins.op, ins.operands, ins.uses)
+
+
 def ir_inst_refresh(ins: IRInst) -> None:
-    ins.uses = ir_vregs_in(ins.args)
+    ins.operands = decode_operands(ins.op, ins.args)
+    ins.uses = operand_registers(ins.args)
     ins.guarded_index = 0
 
 
-# pass 改写的唯一入口：同时更新结构化字段与 uses（args 一律用 canonical render 文本）。
+def ir_reset_inst(ins: IRInst, op: str, dst: int) -> None:
+    ins.op = op
+    ins.dst = dst
+    ins.dash = 0
+    ins.rw_slot = -1
+    ins.guarded_index = 0
+    ins.operands = IROperands()
+    ins.uses = []
+
+
+def ir_set_jump(ins: IRInst, target: int) -> None:
+    ir_reset_inst(ins, "jump", -1)
+    ins.operands.target = target
+    ir_inst_rebuild(ins)
+
+
+def ir_set_branch(ins: IRInst, condition: int, yes: int, no: int) -> None:
+    ir_reset_inst(ins, "branch", -1)
+    ins.uses.append(condition)
+    ins.operands.target = yes
+    ins.operands.target2 = no
+    ir_inst_rebuild(ins)
+
+
+def ir_set_number(ins: IRInst, dst: int, op: str, value: str) -> None:
+    if op not in ("const.int", "const.float"):
+        raise ValueError("invalid numeric opcode: " + op)
+    ir_reset_inst(ins, op, dst)
+    ins.operands.immediate = value
+    ir_inst_rebuild(ins)
+
+
+def ir_make(op: str, dst: int, typ: str, regs: list[int], index: int, line: int) -> IRInst:
+    # The indexed field is selected by opcode; register-only operations use -1.
+    if op not in IR_ALL_OPS:
+        raise ValueError("invalid instruction: " + op)
+    ins: IRInst = IRInst()
+    ins.op = op
+    ins.dst = dst
+    ins.typ = typ
+    ins.line = line
+    ins.uses = regs[:]
+    if op in ("load.slot", "store.slot", "slot.addr"):
+        ins.operands.slot = index
+    elif op in ("load.global", "store.global"):
+        ins.operands.global_id = index
+    elif op == "field.get":
+        ins.operands.offset = index
+    elif op == "const.int":
+        ins.operands.immediate = str(index)
+    elif op == "jump":
+        ins.operands.target = index
+    elif index != -1:
+        raise ValueError("unexpected index for " + op)
+    ir_inst_rebuild(ins)
+    return ins
+
+
+def ir_void_runtime(symbol: str, regs: list[int]) -> IRInst:
+    ins: IRInst = IRInst()
+    ins.op = "call.rt"
+    ins.dash = 1
+    ins.operands.symbol = symbol
+    ins.uses = regs[:]
+    ir_inst_rebuild(ins)
+    return ins
+
+
+# Compatibility entry for external callers supplying canonical argument strings.
 def ir_inst_set(ins: IRInst, dst: int, dash: int, op: str, args: str) -> None:
     if ir_op_in(IR_ALL_OPS, op) == 0:
         raise ValueError("ir_model: unknown IR op in ir_inst_set: " + op)
@@ -496,8 +543,7 @@ def ir_inst_set(ins: IRInst, dst: int, dash: int, op: str, args: str) -> None:
     ins.op = op
     ins.args = args
     ins.rw_slot = -1
-    ins.guarded_index = 0
-    ins.uses = ir_vregs_in(args)
+    ir_inst_refresh(ins)
 
 
 def ir_inst_render(ins: IRInst) -> str:
@@ -545,6 +591,7 @@ def ir_inst_clone(ins: IRInst) -> IRInst:
     r.line = ins.line
     r.origin = ins.origin
     r.uses = ins.uses[:]
+    r.operands = ins.operands.copy()
     return r
 
 
@@ -933,14 +980,14 @@ def ir_find_func(m: IRModule, label: str) -> int:
 # ── CFG（块后继/前驱；后继由终止指令的操作数决定，非终止视为 fallthrough）──
 def ir_inst_bb_targets(ins: IRInst) -> list[int]:
     res: list[int] = []
-    if ins.op == "jump":
-        res.append(ir_parse_bb(ins.args))
-    elif ins.op == "branch":
-        toks: list[str] = ir_split_top_commas(ins.args)
-        if len(toks) != 3:
-            raise ValueError("ir_model: bad branch args: " + ins.args)
-        res.append(ir_parse_bb(toks[1]))
-        res.append(ir_parse_bb(toks[2]))
+    if ins.op == "jump" or ins.op == "branch":
+        if ins.operands.target < 0:
+            raise ValueError("ir_model: bad block ref: " + ins.args)
+        res.append(ins.operands.target)
+        if ins.op == "branch":
+            if ins.operands.target2 < 0:
+                raise ValueError("ir_model: bad branch args: " + ins.args)
+            res.append(ins.operands.target2)
     return res
 
 

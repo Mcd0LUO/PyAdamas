@@ -5,13 +5,8 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
-def struct_find(nm: str) -> int:
-    i: int = 0
-    while i < len(STRUCTS):
-        if STRUCTS[i] == nm:
-            return i
-        i += 1
-    return -1
+def struct_find(table: CDeclarations, nm: str) -> int:
+    return table.layout_ids.get(nm, -1)
 
 def c_kind_size(k: str) -> int:
     # C 标量种类的存储字节数（指针/64 位整数/float64 都是 8）。
@@ -25,19 +20,19 @@ def c_kind_size(k: str) -> int:
         return 1
     return -1
 
-def c_kind_meta(k: str) -> list[int]:
+def c_kind_meta(table: CDeclarations, k: str) -> list[int]:
     # 返回 [存储字节数, 自然对齐]；未知/未完成的嵌套 struct 返回 [-1, -1]。
     if k.startswith("T"):
-        si: int = struct_find(k[1:])
+        si: int = struct_find(table, k[1:])
         if si < 0:
             return [-1, -1]
-        return [ST_SIZE[si], ST_ALIGN[si]]
+        return [table.layouts[si].size, table.layouts[si].align]
     if k.startswith("A"):
         pf: int = k.find("_")
         if pf <= 1 or pf + 1 >= len(k):
             return [-1, -1]
         cnt: int = int(k[1:pf])
-        em: list[int] = c_kind_meta(k[pf + 1:])
+        em: list[int] = c_kind_meta(table, k[pf + 1:])
         if em[0] < 0 or cnt < 0:
             return [-1, -1]
         return [em[0] * cnt, em[1]]
@@ -46,125 +41,76 @@ def c_kind_meta(k: str) -> list[int]:
         return [-1, -1]
     return [sz, sz]
 
-def struct_define_flags(nm: str, fnames: list[str], ftys: list[str],
+def struct_define_flags(table: CDeclarations, nm: str, fnames: list[str], ftys: list[str],
                         fkinds: list[str], unionf: int, packedf: int) -> int:
-    # 已有同名布局直接复用（C 前向声明/重复声明同口径）。布局失败（字段类型
-    # 未完成或未知）回滚并返回 -1，调用方可延后重试。
-    ex: int = struct_find(nm)
-    if ex >= 0:
-        return ex
-    si: int = len(STRUCTS)
-    s0: int = len(ST_F_NAMES)
-    STRUCTS.append(nm)
-    ST_SIZE.append(0)
-    ST_ALIGN.append(1)
-    ST_FIRST.append(s0)
-    ST_N.append(0)
-    ST_UNION.append(unionf)
-    ST_PACKED.append(packedf)
-    off: int = 0
-    max_align: int = 1
-    max_size: int = 0
-    ok: bool = True
-    i: int = 0
-    while i < len(fnames):
-        meta: list[int] = c_kind_meta(fkinds[i])
-        sz: int = meta[0]
-        al: int = meta[1]
-        if sz < 0 or al <= 0:
-            ok = False
-            break
-        fo: int = 0
-        if unionf == 0:
-            if packedf == 1:
-                fo = off
-            else:
-                fo = (off + al - 1) // al * al
-        ST_F_NAMES.append(fnames[i])
-        ST_F_TYS.append(ftys[i])
-        ST_F_OFFS.append(fo)
-        ST_F_SIZES.append(sz)
-        ST_F_KINDS.append(fkinds[i])
-        if al > max_align:
-            max_align = al
-        if unionf == 1:
-            if sz > max_size:
-                max_size = sz
-            if sz > off:
-                off = sz
-        else:
-            off = fo + sz
-        i += 1
-    if not ok:
-        while len(ST_F_NAMES) > s0:
-            ST_F_NAMES.pop()
-            ST_F_TYS.pop()
-            ST_F_OFFS.pop()
-            ST_F_SIZES.pop()
-            ST_F_KINDS.pop()
-        STRUCTS.pop()
-        ST_SIZE.pop()
-        ST_ALIGN.pop()
-        ST_FIRST.pop()
-        ST_N.pop()
-        ST_UNION.pop()
-        ST_PACKED.pop()
-        return -1
-    total: int = off
-    if unionf == 1:
-        total = max_size
-    if packedf == 0:
-        total = (total + max_align - 1) // max_align * max_align
-    ST_ALIGN[si] = 1 if packedf == 1 else max_align
-    ST_SIZE[si] = total
-    ST_N[si] = len(fnames)
-    return si
+    # 只发布完整布局。遇到尚未解析的嵌套值类型时由声明扫描器延后重试。
+    existing: int = struct_find(table, nm)
+    if existing >= 0:
+        return existing
+    layout: CLayout = CLayout(nm, unionf, packedf)
+    for i, name in enumerate(fnames):
+        meta: list[int] = c_kind_meta(table, fkinds[i])
+        if meta[0] < 0 or meta[1] <= 0:
+            return -1
+        layout.append_field(name, ftys[i], fkinds[i], meta[0], meta[1])
+    layout.finish()
+    index: int = len(table.layouts)
+    table.layout_ids[nm] = index
+    table.layouts.append(layout)
+    return index
 
-def struct_define(nm: str, fnames: list[str], ftys: list[str],
+
+def struct_define(table: CDeclarations, nm: str, fnames: list[str], ftys: list[str],
                   fkinds: list[str]) -> int:
-    return struct_define_flags(nm, fnames, ftys, fkinds, 0, 0)
+    return struct_define_flags(table, nm, fnames, ftys, fkinds, 0, 0)
 
-def struct_size(nm: str) -> int:
-    si: int = struct_find(nm)
+
+def struct_size(table: CDeclarations, nm: str) -> int:
+    si: int = struct_find(table, nm)
     if si < 0:
         return -1
-    return ST_SIZE[si]
+    return table.layouts[si].size
 
-def struct_field_idx(nm: str, attr: str) -> int:
-    si: int = struct_find(nm)
-    if si < 0:
-        return -1
-    i: int = ST_FIRST[si]
-    while i < ST_FIRST[si] + ST_N[si]:
-        if ST_F_NAMES[i] == attr:
-            return i
-        i += 1
+
+def struct_field_idx(table: CDeclarations, nm: str, attr: str) -> int:
+    si: int = struct_find(table, nm)
+    if si >= 0:
+        for i, field in enumerate(table.layouts[si].fields):
+            if field.name == attr:
+                return i
     return -1
 
-def struct_field_ty(nm: str, attr: str) -> str:
-    gi: int = struct_field_idx(nm, attr)
-    if gi < 0:
+
+def struct_field(table: CDeclarations, nm: str, attr: str) -> CField:
+    pos: int = struct_field_idx(table, nm, attr)
+    if pos < 0:
         unsup("struct '" + nm + "' has no field '" + attr + "'")
-    return ST_F_TYS[gi]
+    return table.layouts[table.layout_ids[nm]].fields[pos]
 
-def struct_field_kind(nm: str, attr: str) -> str:
-    gi: int = struct_field_idx(nm, attr)
-    if gi < 0:
+
+def struct_field_ty(table: CDeclarations, nm: str, attr: str) -> str:
+    return struct_field(table, nm, attr).ty
+
+
+def struct_field_kind(table: CDeclarations, nm: str, attr: str) -> str:
+    pos: int = struct_field_idx(table, nm, attr)
+    if pos < 0:
         return ""
-    return ST_F_KINDS[gi]
+    return table.layouts[table.layout_ids[nm]].fields[pos].kind
 
-def struct_base_ty(t: str) -> str:
+
+def struct_base_ty(table: CDeclarations, t: str) -> str:
     # 值类型 struct / ptr[struct]（addr 的结果）都按同一 payload 访问字段。
     if t == "":
         return ""
     p: int = t.find(" | None")
     if p > 0:
         t = t[:p]
-    if struct_find(t) >= 0:
+    if struct_find(table, t) >= 0:
         return t
     if t[0:4] == "ptr[" and t[len(t) - 1:len(t)] == "]":
         inner: str = t[4:len(t) - 1]
-        if struct_find(inner) >= 0:
+        if struct_find(table, inner) >= 0:
             return inner
     return ""
 
@@ -185,7 +131,7 @@ def struct_node_kind(ty: str) -> str:
         return "B"
     return ""
 
-def struct_prescan_stmts(stmts: list[Node]) -> None:
+def struct_prescan_stmts(table: CDeclarations, stmts: list[Node]) -> None:
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -211,22 +157,21 @@ def struct_prescan_stmts(stmts: list[Node]) -> None:
                             fkinds.append(fk)
                 g += 1
             if ok:
-                struct_define(head_args(st.head), fnames, ftys, fkinds)
+                struct_define(table, head_args(st.head), fnames, ftys, fkinds)
         else:
             g2: int = 0
             while g2 < len(st.groups):
-                struct_prescan_stmts(st.groups[g2].kids)
+                struct_prescan_stmts(table, st.groups[g2].kids)
                 g2 += 1
-            struct_prescan_stmts(st.kids)
-            struct_prescan_stmts(st.elsebody)
+            struct_prescan_stmts(table, st.kids)
+            struct_prescan_stmts(table, st.elsebody)
         i += 1
 
-def struct_prescan(body: list[Node]) -> None:
-    struct_clear()
-    struct_prescan_stmts(body)
+def struct_prescan(table: CDeclarations, body: list[Node]) -> None:
+    struct_prescan_stmts(table, body)
 
-def c_type_size(nm: str) -> int:
-    if nm == "int" or nm == "int64" or nm == "i64" or nm == "uint64" or nm == "u64" or nm == "float" or nm == "f64" or nm == "float64" or nm == "double" or nm == "ptr" or ((nm in ("long", "ulong")) and lower_is_win64() == 0):
+def c_type_size(options: LowerOptions, nm: str) -> int:
+    if nm == "int" or nm == "int64" or nm == "i64" or nm == "uint64" or nm == "u64" or nm == "float" or nm == "f64" or nm == "float64" or nm == "double" or nm == "ptr" or ((nm in ("long", "ulong")) and options.win64 == 0):
         return 8
     if nm in ("int32", "i32", "uint32", "u32", "float32", "f32", "long", "ulong"):
         return 4
@@ -236,44 +181,44 @@ def c_type_size(nm: str) -> int:
         return 1
     return -1
 
-def c_struct_attr_name(n: Node) -> str:
+def c_struct_attr_name(m: IrMod, n: Node) -> str:
     # cimport 结构体类型在表达式里的名字：c.pair / abi.pair。
     if not is_attribute_expr(n) or len(n.kids) != 1:
         return ""
     if not is_name_expr(n.kids[0]):
         return ""
     alias: str = head_args(n.kids[0].head)
-    if not cabi_is_alias(alias):
+    if not cabi_is_alias(m, alias):
         return ""
     return n.head[11:len(n.head) - 1]
 
 def sizeof_node_size(m: IrMod, env: Env, n: Node) -> int:
     if is_name_expr(n):
         nm: str = head_args(n.head)
-        cs: int = c_type_size(nm)
+        cs: int = c_type_size(m.options, nm)
         if cs >= 0:
             return cs
-        ss: int = struct_size(nm)
+        ss: int = struct_size(m.semantic.c_imports, nm)
         if ss >= 0:
             return ss
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
         if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(ptr)":
             return 8
-    sa: str = c_struct_attr_name(n)
+    sa: str = c_struct_attr_name(m, n)
     if sa != "":
-        ss2: int = struct_size(sa)
+        ss2: int = struct_size(m.semantic.c_imports, sa)
         if ss2 >= 0:
             return ss2
     t: str = ""
     t = expr_type(m, env, n)
-    sb: str = struct_base_ty(t)
+    sb: str = struct_base_ty(m.semantic.c_imports, t)
     if sb != "":
-        return struct_size(sb)
+        return struct_size(m.semantic.c_imports, sb)
     return -1
 
 def struct_builtin_free(m: IrMod, env: Env, cnm: str) -> bool:
     # 用户自己定义了同名函数/类/变量时按普通调用处理（stage0 同判据）。
-    if fn_find(m, cnm) > 0 or cls_find(cnm) >= 0 or struct_find(cnm) >= 0:
+    if fn_find(m, cnm) > 0 or cls_find(m.imports, cnm) >= 0 or struct_find(m.semantic.c_imports, cnm) >= 0:
         return False
     if gfind(m, cnm) >= 0 or env.find(cnm) >= 0:
         return False
@@ -293,7 +238,7 @@ def addr_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) != 1 or call_has_keywords(n) == 1:
         unsup("addr() takes exactly one positional argument")
     t: str = expr_type(m, env, args[0])
-    sb: str = struct_base_ty(t)
+    sb: str = struct_base_ty(m.semantic.c_imports, t)
     if sb == "" or t.startswith("ptr["):
         if t.startswith("ptr["):
             return gen_expr(m, f, env, args[0])
@@ -306,7 +251,7 @@ def e_struct_field_get(m: IrMod, f: IrFn, base: int, off: int, sz: int,
     # 聚合字段（嵌套 struct/数组）没有独立机器字：返回值是字段地址视图，
     # 后续字段/下标路径按同一 payload 指针继续访问（C 内联布局）。
     if kind.startswith("T") or kind.startswith("A"):
-        return fn_def(m, f, ty, "field.addr " + vs(base) + "+" + str(off))
+        return builder_def(m, f, ty, rec_field("field.addr", base, off, -1))
     op: str = "field.get"
     if kind == "F":
         op = "field.get4f"
@@ -322,7 +267,7 @@ def e_struct_field_get(m: IrMod, f: IrFn, base: int, off: int, sz: int,
         op = "field.get2"
     elif sz == 4:
         op = "field.get4"
-    return fn_def(m, f, ty, op + " " + vs(base) + "+" + str(off))
+    return builder_def(m, f, ty, rec_field(op, base, off, -1))
 
 def e_struct_field_set(m: IrMod, f: IrFn, base: int, off: int, sz: int,
                        v: int, kind: str) -> None:
@@ -337,26 +282,26 @@ def e_struct_field_set(m: IrMod, f: IrFn, base: int, off: int, sz: int,
         op = "field.set2"
     elif sz == 4:
         op = "field.set4"
-    fn_emit(m, f, op, op + " " + vs(base) + "+" + str(off) + " = " + vs(v))
+    builder_emit(m, f, rec_field(op, base, off, v))
 
 def struct_construct(m: IrMod, f: IrFn, env: Env, n: Node, nm: str) -> int:
-    si: int = struct_find(nm)
+    si: int = struct_find(m.semantic.c_imports, nm)
     if si < 0:
         unsup("unknown struct " + nm)
     if call_has_keywords(n) == 1:
         unsup("struct constructor keyword argument")
     args: list[Node] = maybe_grp(n, "args:")
-    obj: int = fn_def(m, f, nm, "struct.new " + str(ST_SIZE[si]))
+    layout: CLayout = m.semantic.c_imports.layouts[si]
+    obj: int = builder_def(m, f, nm, rec_number("struct.new", str(layout.size)))
     rc_temp_push(m, f, obj)
-    nf: int = ST_N[si]
+    nf: int = len(layout.fields)
     i: int = 0
     while i < len(args) and i < nf:
-        fi: int = ST_FIRST[si] + i
+        field: CField = layout.fields[i]
         at: str = expr_type(m, env, args[i])
         av: int = gen_expr(m, f, env, args[i])
-        av = coerce(m, f, av, at, ST_F_TYS[fi])
-        e_struct_field_set(m, f, obj, ST_F_OFFS[fi], ST_F_SIZES[fi], av,
-                           ST_F_KINDS[fi])
+        av = coerce(m, f, av, at, field.ty)
+        e_struct_field_set(m, f, obj, field.offset, field.size, av, field.kind)
         i += 1
     while i < len(args):
         gen_expr(m, f, env, args[i])
@@ -364,11 +309,11 @@ def struct_construct(m: IrMod, f: IrFn, env: Env, n: Node, nm: str) -> int:
     return obj
 
 
-def ret_ty(n: Node) -> str:
+def ret_ty(imports_ctx: PyImportContext, n: Node) -> str:
     rg: list[Node] = maybe_grp(n, "returns:")
     if not rg:
         return IR_NONE
-    return ann_ty(rg[0])
+    return ann_ty(imports_ctx, rg[0])
 
 
 def arg_pos_params(n: Node) -> list[str]:
@@ -384,7 +329,7 @@ def arg_pos_params(n: Node) -> list[str]:
             unsup("*args/**kwargs parameter" + a.name)
         i += 1
     return names
-def arg_pos_types(n: Node) -> list[str]:
+def arg_pos_types(imports_ctx: PyImportContext, n: Node) -> list[str]:
     # T-COV covinf：缺注解记 ""（推断期回填；旧路径收到 "" 时由调用方
     # fail-closed）。已注解形态照旧 ann_ty（未建模形态抛错）。
     tys: list[str] = []
@@ -392,14 +337,13 @@ def arg_pos_types(n: Node) -> list[str]:
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
-            tys.append(inf_ann_safe(a.ann))
+            tys.append(inf_ann_safe(imports_ctx, a.ann))
         i += 1
     return tys
 
 
 def abi_param_names(n: Node) -> list[str]:
-    # T-COV B12：完整 ABI 形参名序列 = posonly/arg、kwonly、*args、**kwargs
-    # （stage0 lower.cpp add_param 顺序；函数体里它们都是普通槽）。
+    # 普通形参、仅关键字形参、*args、**kwargs 依次占用函数槽。
     names: list[str] = []
     i: int = 0
     while i < len(n.args_info):
@@ -411,22 +355,21 @@ def abi_param_names(n: Node) -> list[str]:
     return names
 
 
-def abi_param_types(n: Node, nm: str) -> list[str]:
-    # T-COV B12：ABI 形参类型（缺注解记 ""，推断期回填）：*args 的槽是
-    # list[T]、**kwargs 的槽是 dict[str, T]（stage0 lower.cpp add_param 口径）。
+def abi_param_types(imports_ctx: PyImportContext, n: Node, nm: str) -> list[str]:
+    # 未注解的类型由推断回填；*args 使用 list[T]，**kwargs 使用 dict[str, T]。
     tys: list[str] = []
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly":
-            tys.append(inf_ann_safe(a.ann))
+            tys.append(inf_ann_safe(imports_ctx, a.ann))
         elif a.kind == "vararg":
-            t: str = inf_ann_safe(a.ann)
+            t: str = inf_ann_safe(imports_ctx, a.ann)
             if t == "":
                 t = "unknown"
             tys.append("list[" + t + "]")
         elif a.kind == "kwarg":
-            t = inf_ann_safe(a.ann)
+            t = inf_ann_safe(imports_ctx, a.ann)
             if t == "":
                 t = "unknown"
             tys.append("dict[str, " + t + "]")
@@ -470,37 +413,29 @@ def abi_param_meta(n: Node) -> list[int]:
 
 
 def fn_meta(m: IrMod, fi: int) -> list[int]:
-    # T-COV B12：函数 ABI 形参边界元信息（[npos, nkw, has_vararg, has_kwarg,
-    # 默认值标记...]），按 fn_nodes 现算（不占 IrMod 字段）。
-    # Synthesized lambda definitions lack positional/keyword default labels.
-    if m.legacy_canonical == 0 and m.fn_names[fi - 1][0:18] == "__pyadamas$lambda_":
-        return meth_meta(m.fn_nodes[fi - 1], 1)
-    return abi_param_meta(m.fn_nodes[fi - 1])
+    # Legacy serialization and executable builds disagree on synthesized lambda defaults.
+    key: int = fi if m.policy.call_binding else -fi
+    if key not in m.semantic.param_meta:
+        if m.policy.call_binding and m.fn_names[fi - 1].startswith("__pyadamas$lambda_"):
+            m.semantic.param_meta[key] = meth_meta(m.fn_nodes[fi - 1], 1)
+        else:
+            m.semantic.param_meta[key] = abi_param_meta(m.fn_nodes[fi - 1])
+    return m.semantic.param_meta[key][:]
 
 
 def fn_pnames_of(m: IrMod, fi: int) -> list[str]:
-    # T-COV B12：函数 ABI 形参名（按 fn_nodes 现算，不占 IrMod 字段）。
-    return abi_param_names(m.fn_nodes[fi - 1])
-# ── 顶层函数表 ──────────────────────────────────────────────────────
-def fn_index_update(m: IrMod) -> None:
-    # fn_names is append-only. Preserve one-based first occurrence and duplicates.
-    while m.fn_indexed < len(m.fn_names):
-        nm: str = m.fn_names[m.fn_indexed]
-        m.fn_indexed += 1
-        count: int = m.fn_counts.get(nm, 0)
-        if count == 0:
-            m.fn_first[nm] = m.fn_indexed
-        m.fn_counts[nm] = count + 1
+    if fi not in m.semantic.param_names:
+        m.semantic.param_names[fi] = abi_param_names(m.fn_nodes[fi - 1])
+    return m.semantic.param_names[fi][:]
 
 
 def fn_find(m: IrMod, name: str) -> int:
-    fn_index_update(m)
-    return m.fn_first.get(name, -1)
+    return m.semantic.functions.lookup(m.fn_names, name)
 
 
 def fn_name_count(m: IrMod, name: str) -> int:
-    fn_index_update(m)
-    return m.fn_counts.get(name, 0)
+    m.semantic.functions.extend(m.fn_names)
+    return m.semantic.functions.counts.get(name, 0)
 
 
 def fn_find_at(m: IrMod, name: str, idx: int) -> int:
@@ -514,28 +449,14 @@ def fn_find_at(m: IrMod, name: str, idx: int) -> int:
     return -1
 
 
-# precompute 期的嵌套 def 父函数表（与 m.fn_names 同序；0 = 模块级）。
-# 生成器元素类型推导要用外层作用域（被捕获的形参/循环变量）的类型：66_genexpr
-# 的 `sum(x * n for x in range(3))` 里 n 是外层 outer 的形参，推导 Y 时若看不到
-# 父环境就会退化成 generator[unknown]。
-PRECOMP_PARENT: list[int] = []
-PRECOMP_CUR: list[int] = [0]
-
-
 def precompute_funcs(m: IrMod, body: list[Node]) -> None:
-    # T-COV-2：函数下标按 stage0 lower 的**编译顺序**分配（def 语句出现序 +
-    # 函数体 DFS 先序）。嵌套 def 也要登记（stage0 在函数体降级到该语句时
-    # 编译并 append mod_.funcs），否则 f2 起的下标全部错位。
+    # 按定义顺序深度优先登记嵌套函数，使声明槽与函数体发射顺序一致。
     m.fn_scan_count = 1  # f0 = __pa_main
-    # 父函数表按模块生命周期重置（与 fn_names 同序重建）。
-    PRECOMP_PARENT.clear()
-    PRECOMP_CUR[0] = 0
+    m.scanning_parent = 0
     # 装饰器重绑定名单（`f = d(f)`）按模块生命周期重置并登记。
-    decor_rebound_reset()
-    fnval_def_reset()
-    decor_value_ty_reset()
-    # @contextmanager 重绑定表按模块生命周期重置（与 fn_names 同序）。
-    cm_reset()
+    decor_rebound_reset(m)
+    fnval_def_reset(m)
+    decor_value_ty_reset(m)
     precompute_stmts(m, body, 1)
     # 函数下标就位后再登记（需要 fn_find 判别"这个名字是函数"）。
     decor_rebound_scan_list(m, body)
@@ -547,44 +468,39 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
         st: Node = stmts[i]
         k: str = st.kind
         if k == "CLASSDEF":
-            ci: int = cls_find(head_args(st.head))
+            ci: int = cls_find(m.imports, head_args(st.head))
             if ci < 0:
                 unsup("class not prescanned: " + head_args(st.head))
-            # cover2：平自定义异常类不生成方法/ctor 包装（stage0 早退分支），
-            # 函数下标不占位；普通类 = 自有方法 + ctor 包装（继承方法不重编）。
-            # T-COV-2：类方法整块占下标；方法体里的嵌套 def 未建模。
-            if CLASSES[ci].is_exc == 0:
-                # B12：方法体里的嵌套 def/lambda 也要按**编译序**占槽：
-                # stage0 降级类体时逐个编译方法（async/生成器 = 2 槽），方法体
-                # 里遇到的 def/lambda 就地 append mod_.funcs（实测 f1 init、
-                # f2 lambda、f3 run、f4 ctor wrapper）。这里按同一顺序交错
-                # 扫描方法体，再补 ctor 包装的 1 槽。
+            m.body_roots.append(-ci - 1)
+            # 方法槽按声明序登记；无实例布局的扁平异常不分配构造包装。
+            if m.imports.registry.items[ci].is_exc == 0:
+                # 嵌套函数紧随所属方法，挂起方法同时占用 resume 和创建包装两个槽。
                 mi_c: int = 0
-                while mi_c < len(CLASSES[ci].methods):
-                    if (method_is_async(CLASSES[ci], mi_c) or
-                            CLASSES[ci].method_flags[mi_c].is_generator):
+                while mi_c < len(m.imports.registry.items[ci].methods):
+                    if (method_is_async(m.imports.registry.items[ci], mi_c) or
+                            m.imports.registry.items[ci].method_flags[mi_c].is_generator):
                         m.fn_scan_count += 2
                     else:
                         m.fn_scan_count += 1
                         precompute_stmts(
-                            m, grp(CLASSES[ci].method_defs[mi_c], "body:"), 0)
+                            m, grp(m.imports.registry.items[ci].method_defs[mi_c], "body:"), 0)
                     # 自定义装饰器方法多一个转发 trampoline 函数槽。
-                    if CLASSES[ci].method_kinds[mi_c] == METHOD_DECORATED:
+                    if m.imports.registry.items[ci].method_kinds[mi_c] == METHOD_DECORATED:
                         m.fn_scan_count += 1
                     mi_c += 1
                 m.fn_scan_count += 1
-            elif CLASSES[ci].rich == 1:
+            elif m.imports.registry.items[ci].rich == 1:
                 # R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
                 # rich 分支不 compile_ctor_wrapper）。
                 # Imported rich exceptions export the same constructor ABI as module classes.
                 if m.identity.entry == 0:
                     m.fn_scan_count += 1
-                m.fn_scan_count += ci_fn_slots(CLASSES[ci])
+                m.fn_scan_count += ci_fn_slots(m.imports.registry.items[ci])
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
             # T-COV B12：完整 ABI 形参面（pos/kwonly/*args/**kwargs）。
             names: list[str] = abi_param_names(st)
-            ptypes: list[str] = abi_param_types(st, nm)
+            ptypes: list[str] = abi_param_types(m.imports, st, nm)
             if len(names) != len(ptypes):
                 unsup("parameter annotation count mismatch: " + nm)
             pmeta: list[int] = abi_param_meta(st)
@@ -593,7 +509,7 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             asy0: int = 0
             if st.head.find(" async") >= 0:
                 asy0 = 1
-            rtx0: str = inf_ret_or_empty(st)
+            rtx0: str = inf_ret_or_empty(m.imports, st)
             if asy0 == 1:
                 body0: list[Node] = grp(st, "body:")
                 if rtx0 == "" and cov_has_yield_block(body0) == 0:
@@ -636,21 +552,24 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                     gen0 = 1
                     rtx0 = gd0[0]
                     genp0 = int(gd0[1])
-            if cm_dec_ok(st) == 1:
+            if cm_dec_ok(m.imports, st) == 1:
                 # @contextmanager 只接受生成器函数（stage0 语义：生成器 + 包装类）。
                 if asy0 == 1 or gen0 == 0:
                     unsup("@contextmanager requires a generator function: " + nm)
                 # 下标空间是 fn_names（1-based；fn_scan_count 额外含生成器/协程
                 # 的 resume 槽偏移，不能直接用）。
-                cm_func_add(len(m.fn_names) + 1, nm)
-            m.fn_names.append(nm)
+                cm_func_add(m, len(m.fn_names) + 1, nm)
+            m.semantic.declare(nm, st.line, m.scanning_parent, genp0 == 1, ptypes, rtx0, False)
             m.fn_expected.append(m.fn_scan_count)
             # fn_async = 双函数槽偏移（协程/生成器都为 1）；fn_gen = 种类标记。
             m.fn_async.append(asy0 + gen0)
             m.fn_gen.append(gen0)
             m.fn_nodes.append(st)
-            m.fn_info.append(FunctionInfo(st.line, genp0 == 1, ptypes, rtx0))
-            PRECOMP_PARENT.append(PRECOMP_CUR[0])
+            if top == 1:
+                m.body_roots.append(len(m.fn_nodes))
+            if top == 0:
+                # Include transitive references and defaults evaluated in the parent.
+                nested_free_names(st, m.fn_info[len(m.fn_nodes) - 1].free_names)
             if asy0 == 1 or gen0 == 1:
                 m.fn_scan_count += 2
             else:
@@ -661,10 +580,10 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             # 非生成器时下钻，推导式里合成的 __pyadamas$lambda_N / 内层
             # __pyadamas$gen_N 漏登记，降级到调用点直接 fail-closed。
             # 协程同理（含 async genexpr 合成的局部创建函数）。
-            cur_save: int = PRECOMP_CUR[0]
-            PRECOMP_CUR[0] = len(m.fn_names)
+            cur_save: int = m.scanning_parent
+            m.scanning_parent = len(m.fn_names)
             precompute_stmts(m, grp(st, "body:"), 0)
-            PRECOMP_CUR[0] = cur_save
+            m.scanning_parent = cur_save
         elif k == "IF":
             j: int = 0
             while j < len(st.groups):
@@ -704,10 +623,10 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
 # 由函数体 return 表达式定型。lower 是注解驱动的，此前一律停在 list[unknown]，
 # IR 因此与 stage0 不逐字节。这里只建模可证明的窄子集，任何不确定形态保持
 # list[unknown]（fail-closed，不猜类型）。
-def hole_ann_safe(n: Node) -> str:
+def hole_ann_safe(imports_ctx: PyImportContext, n: Node) -> str:
     # 只做「已建模注解」的安全解码：未建模形态返回 ""（不抛异常）。
     try:
-        return ann_ty(n)
+        return ann_ty(imports_ctx, n)
     except ValueError:
         return ""
 
@@ -768,7 +687,7 @@ def hole_infer_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
         if k == "LABELED" and st.head == "AnnAssign":
             tg: list[Node] = maybe_grp(st, "target:")
             if len(tg) == 1 and is_name_expr(tg[0]):
-                at: str = hole_ann_safe(grp(st, "annotation:")[0])
+                at: str = hole_ann_safe(m.imports, grp(st, "annotation:")[0])
                 if at != "":
                     env.set(head_args(tg[0].head), at)
         elif k in ("IF", "WHILE", "FOR", "TRY", "WITH", "MATCH"):
@@ -1077,7 +996,7 @@ def loc_hole_for_bind(m: IrMod, env: Env, st: Node) -> None:
     if isr:
         env.set(nm, IR_INT)
         return
-    ety: str = inf_iter_elem_ty(inf_ty_safe(m, env, ig[0]))
+    ety: str = inf_iter_elem_ty(m.imports, inf_ty_safe(m, env, ig[0]))
     if ety not in ("", "unknown"):
         env.set(nm, ety)
 

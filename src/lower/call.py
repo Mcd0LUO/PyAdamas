@@ -31,16 +31,16 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         recv_s: int = gen_expr(m, f, env, raw0)
         return call_static_method(m, f, env, n, ci, mi, recv_s)
     if mkind == 2:
-        ccn2: str = cm_receiver_cls(ci, raw0, env)
+        ccn2: str = cm_receiver_cls(m.imports, ci, raw0, env)
         if (is_name_expr(raw0) and
                 raw0.head == "Name(" + ccn2 + ")"):
             return call_cmethod_on(m, f, env, n, ci, mi, ccn2)
         return call_cmethod_inst(m, f, env, n, ci, mi, ccn2, raw0)
     if mkind == 3:
         unsup("property getter used as a call")
-    if is_class_factory_method(CLASSES[own_c].method_defs[own_j]) == 1:
+    if is_class_factory_method(m.imports.registry.items[own_c].method_defs[own_j]) == 1:
         return call_class_method(m, f, env, n, fn0.kids[0], ci, mi)
-    if not meth_simple(CLASSES[own_c].method_meta[own_j]) or needs_binding(m, n) == 1:
+    if not meth_simple(m.imports.registry.items[own_c].method_meta[own_j]) or needs_binding(m, n) == 1:
         return meth_call_abi(m, f, env, n, fn0, ci, mi)
     if call_has_keywords(n) == 1:
         unsup("class method keyword argument")
@@ -60,10 +60,10 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         if env.find(ci.name) < 0 or expr_type(m, env, raw) == "type[" + ci.name + "]":
             raw_is_cls = True
     if raw_is_cls:
-        if len(args) == 0 or cls_assignable_ty(ci.name, expr_type(m, env, args[0])) == 0:
+        if len(args) == 0 or cls_assignable_ty(m.imports, ci.name, expr_type(m, env, args[0])) == 0:
             unsup("invalid unbound receiver: " + ci.name)
         direct = True
-        self_cid = cls_find(ty_opt_strip(expr_type(m, env, args[0])))
+        self_cid = cls_find(m.imports, ty_opt_strip(expr_type(m, env, args[0])))
         recv = gen_expr(m, f, env, args[0])
         args = args[1:len(args)]
     else:
@@ -97,7 +97,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         # 洞），标量交给 coerce；只有「既非数值、也非洞、也非可 promote」的
         # 组合才是真不匹配（保持 fail-closed）。
         wv0: str = want[i + 1]
-        if bad_elem_container(aty, wv0) == 1:
+        if bad_elem_container(m.imports, aty, wv0) == 1:
             pcm: int = promote_container(m, f, av, aty, wv0)
             if pcm < 0:
                 unsup("method argument type mismatch: " + attr +
@@ -117,7 +117,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                 hole = True
             elif ty_is_tuple_ty(aty) == 1 and ty_is_tuple_ty(wv0) == 1:
                 hole = True
-            elif cls_assignable_ty(wv0, aty) == 1:
+            elif cls_assignable_ty(m.imports, wv0, aty) == 1:
                 hole = True
             if not hole:
                 unsup("method argument type mismatch: " + attr +
@@ -129,7 +129,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     slot: int = ci.lk_slots[mi]
     fidx: int = -1
     # 导入模块允许外部继承。只有显式基类调用或入口内的封闭类可直调。
-    if (direct or (m.identity.entry == 1 and cls_sealed(ci))) and slot >= 0 and slot < len(ci.vtable):
+    if (direct or (m.identity.entry == 1 and cls_sealed(m.imports, ci))) and slot >= 0 and slot < len(ci.vtable):
         fidx = ci.vtable[slot]
     if direct and fidx < 0:
         unsup("unresolved unbound method: " + attr)
@@ -506,6 +506,6 @@ def gen_dyn_unknown_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int
         i += 1
     res: int = e_call_ind(m, f, callee, "unknown", argvs)
     if boxed:
-        dyn_box_note(f.idx, res)
+        m.facts.dyn_box_sites.append(str(f.idx) + ":" + str(res))
     rc_temp_push_unknown(m, f, res)
     return res

@@ -116,10 +116,8 @@ def cli_mod_stdlib_dir() -> str:
     return ""
 
 
-def cli_mod_resolve(importer_dir: str, name: str) -> str:
-    # 解析一个 import 的源文件（cpp-final:src/driver/modules.cpp resolve_module_path 的
-    # 最小同构）：导入方目录（逐级包 __init__.py 检查）-> stdlib 模块表。
-    # 找不到返回 ""（调用方 fail-closed 报错）。
+def cli_mod_resolve(importer_dir: str, name: str, stdlib: str) -> str:
+    # 先按包目录解析，再使用本次请求已选定的标准库。
     parts: list[str] = name.split(".")
     base: str = importer_dir
     ok: bool = True
@@ -139,12 +137,10 @@ def cli_mod_resolve(importer_dir: str, name: str) -> str:
         if os.path.isfile(pk):
             return os.path.realpath(pk)
     rel: str = cli_mod_src_path(name)
-    if rel != "":
-        sd: str = cli_mod_stdlib_dir()
-        if sd != "":
-            p2: str = sd + "/" + rel
-            if os.path.isfile(p2):
-                return os.path.realpath(p2)
+    if rel != "" and stdlib != "":
+        p2: str = stdlib + "/" + rel
+        if os.path.isfile(p2):
+            return os.path.realpath(p2)
     return ""
 
 
@@ -260,12 +256,41 @@ def cli_modcache_dir() -> str:
 
 def cli_compile_module(src: str, out_s: str, modname: str, build: BuildContext) -> int:
     rc: int = 0
+    ctx: ModuleContext = ModuleContext(build, modname)
     try:
-        rc = pc_compile_file(ModuleContext(build, modname), src, out_s, False)
+        rc = pc_compile_file(ctx, src, out_s, False)
     except ValueError as e:
-        sys.stderr.write(src + ": error: " + str(e) + CLI_NL)
+        pc_report_failure(ctx, src, str(e))
         rc = 2
     return rc
+
+
+def cli_mod_compile_lto(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
+    # P32：LTO 模块总是按当前源码重编（不使用普通 modcache），摘要由同次编译的优化后 IR
+    # 提取；这样不存在旧缓存摘要/旧对象混用。只在本构建独占创建的 lto-* 目录内写明确
+    # 登记的文件，清理时不递归遍历入口临时目录。
+    d: str = lto_work_dir(build)
+    if d == "":
+        return ("", "", 1)
+    hx: str = cli_hex64(cli_fnv_text(name))
+    sp: str = d + "/mod-" + hx + ".s"
+    op: str = d + "/mod-" + hx + ".o"
+    lto_register_file(sp)
+    lto_register_file(sp + ".ir")
+    lto_register_file(op)
+    rc: int = cli_compile_module(srcpath, sp, name, build)
+    if rc != 0:
+        cli_rm(sp)
+        cli_rm(sp + ".ir")
+        cli_rm(op)
+        return ("", "", 2)
+    rc = cli_assemble_for(sp, op, build)
+    if rc != 0:
+        cli_rm(sp)
+        cli_rm(sp + ".ir")
+        cli_rm(op)
+        return ("", "", 1)
+    return (op, sp, 0)
 
 
 def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
@@ -274,14 +299,23 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     f = open(srcpath, "r")
     txt: str = f.read()
     f.close()
-    # 源路径、编译档位、进程级标签决策与工具链配置都是缓存输入。
+    if lto_build_ok(build) != 0:
+        return cli_mod_compile_lto(name, srcpath, build)
+    # 源路径、编译档位、lowering 选项（含 stdlib 目录）、进程级标签决策与工具链配置都是缓存输入。
     settings: str = srcpath + chr(31) + build.level + chr(31) + str(build.tags)
+    settings += chr(31) + build.passes + chr(31) + str(build.opt2)
     # Dynamic receiver ABI: invalidate modules compiled before scalar unboxing.
     settings += chr(31) + "dynamic-abi:1"
+    settings += chr(31) + cli_env("PYADAMAS_VERIFY_IR") + chr(31) + cli_env("PYADAMAS_SCALAR_SSA")
     settings += chr(31) + build.target
+    settings += chr(31) + str(build.lower.exit_elide) + chr(31) + str(build.lower.list_suffix)
+    settings += chr(31) + build.lower.stdlib
     # 线程隔离按环境变量是否存在判定，不能把显式空串与缺省共用缓存。
     settings += chr(31) + str(vt_isolated())
-    for opt in ["TYPE_TAGS", "LANG_GAPS", "NO_RA", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
+    # linear_ra tests presence, so an explicitly empty value is not unset.
+    if build.opt2 == 1:
+        settings += chr(31) + str(os.getenv("PYADAMAS_NO_RA") == None) + chr(31) + cli_env("PYADAMAS_RA_CALLER")
+    for opt in ["TYPE_TAGS", "LANG_GAPS", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
                 "FWD_GLOBAL", "CALL_LEA", "INT_TESTFUSE", "STG_FWD", "LEN_CMP",
                 "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE",
                 "AS", "CC", "CC_FLAGS", "CROSS_CC", "WIN64_AS", "WIN64_RT"]:
@@ -289,9 +323,9 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     # 即使命中缓存也要恢复该模块的 C 链接依赖；声明内容变化必须重编。
     if txt.find("cimport") >= 0:
         try:
-            settings += cabi_scan(parse_source(txt).kids, srcpath, build.links)
+            settings += cabi_scan(build.lower, parse_source(txt).kids, srcpath, build.links)
         except ValueError as e:
-            cli_err(srcpath + ": " + str(e))
+            pc_module_failure(build, srcpath, srcpath + ": " + str(e))
             return ("", "", 2)
     key: str = cli_hex64(cli_fnv_text(name + chr(31) + cli_compiler_stamp() + chr(31) + settings + chr(31) + txt))
     cd: str = cli_modcache_dir() + "/" + mangle_component(name) + "-" + key
@@ -354,6 +388,9 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
     # 入口 .s 的模块符号闭包：递归编译模块，返回链接用 .o 列表。
     # rc：0 ok / 3 模块链不支持（找不到源码、前端拒绝等 fail-closed 信号）
     #     / 1 汇编等过程失败 / 4 需统一打开标签后重编（仅限进程内部）。
+    if lto_build_ok(build) != 0:
+        build.lto_base = os.path.dirname(entry_s)
+        build.lto_dir = ""
     f = open(entry_s, "r")
     txt: str = f.read()
     f.close()
@@ -374,12 +411,12 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
             continue
         done.append(name)
         if len(done) > CLI_MOD_MAX:
-            cli_err("module chain too large (" + str(len(done)) + " modules; limit " +
+            pc_module_failure(build, idir, "module chain too large (" + str(len(done)) + " modules; limit " +
                     str(CLI_MOD_MAX) + ")")
             return ([], 3)
-        srcpath: str = cli_mod_resolve(idir, name)
+        srcpath: str = cli_mod_resolve(idir, name, build.lower.stdlib)
         if srcpath == "":
-            cli_err("cannot find module source for '" + name + "'" + CLI_NL +
+            pc_module_failure(build, idir, "cannot find module source for '" + name + "'" + CLI_NL +
                     "       searched the importer directory, package roots and the stdlib" + CLI_NL +
                     "       module table; the selfhost module chain compiles registered" + CLI_NL +
                     "       stdlib .py modules and user .py files only (fall back to the C++" + CLI_NL +
@@ -387,8 +424,8 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
             return ([], 3)
         # lower 从 stdlib 读导出签名；同名本地文件不能沿用该签名参与链接。
         rel: str = cli_mod_src_path(name)
-        if rel != "" and srcpath != os.path.realpath(cli_mod_stdlib_dir() + "/" + rel):
-            cli_err("local module shadows standard library interface: " + srcpath)
+        if rel != "" and srcpath != os.path.realpath(build.lower.stdlib + "/" + rel):
+            pc_module_failure(build, srcpath, "local module shadows standard library interface: " + srcpath)
             return ([], 3)
         # rc=4 是内部重启信号：由 cli_compile_chain 统一开启标签后再编译。
         if build.tags == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
@@ -396,6 +433,8 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         mo: tuple[str, str, int] = cli_mod_compile(name, srcpath, build)
         if mo[2] != 0:
             if mo[2] == 2:
+                if build.json_errors:
+                    return ([], 3)
                 cli_err("module '" + name + "' (" + srcpath + ") rejected by the selfhost" + CLI_NL +
                         "       frontend; fall back to the C++ stage0 driver")
                 return ([], 3)

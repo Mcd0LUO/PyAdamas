@@ -25,12 +25,15 @@ NL = chr(10)
 # 显式顺序（与各拆分段文件头的「顺序契约」一致，禁止 glob/排序依赖）。
 GROUPS = collections.OrderedDict([
     ("shared", ["shared_compare.py"]),
-    ("facts", ["shared_type_rules.py", "shared_facts.py"]),
+    ("facts", ["shared_type_rules.py", "shared_facts.py", "shared_operands.py",
+               "shared_runtime_layout.py", "shared_runtime_abi.py"]),
     ("lexer", ["lexer.py"]),
     ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
-    ("desugar", ["desugar.py", "desugar_class.py"]),
+    ("desugar", ["desugar.py", "desugar_class.py", "desugar_dataclass.py"]),
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
-    ("asm", ["asm_abi.py", "asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py", "asm_analysis.py",
+    ("asm", ["asm_abi.py", "asm_parse_meta.py", "asm_machine_abi.py", "asm_machine_frame.py",
+             "asm_machine.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py",
+             "asm_machine_schedule.py", "asm_analysis.py",
             "asm_o2a.py", "asm_win64.py", "asm_o2.py",
              # M4：asm_o2a 追加帧记录 scan 清单/temp 区扫描位图的进程内元数据
              # 交接（lower slot_unknown 池 + vreg maybe-pointer 池；-O0 零调用）。
@@ -46,32 +49,38 @@ GROUPS = collections.OrderedDict([
              "asm_o2_ra2.py",
              # M4 devirt 子轨：-O2 守卫直调/叶子内联（stage0 cpp-final:src/backend/vcall_inline.cpp）
              "asm_o2_devirt.py",
-             # M4 下标子轨：-O2 checked 下标 get/set + str 下标内联快路径
-             "asm_o2_idx.py",
-             # M4 append 子轨：-O2 list.append 内联快路径（stage0 cpp-final:src/backend/inline_containers.cpp
+            # M4 下标子轨：-O2 checked 下标 get/set + str 下标内联快路径
+            "asm_o2_idx.py",
+            # P34：list[float] 连续更新窗口的安全双 lane packed 运算（fp_try_window 运行时调用）。
+            "asm_o2_fpwin.py",
+            # M4 append 子轨：-O2 list.append 内联快路径（stage0 cpp-final:src/backend/inline_containers.cpp
              # gen_append_inline 的 ListAppend 分支；被 asm_emit 的 gen_call_rt 分派调用）。
              "asm_o2_append.py",
              # M4 向量化最小子集：-O2 归约循环模板 A（stage0 backend/vect 的 SSE2/AVX2/AVX-512
              # 三段发射；asm_func.emit_block 块首分派；-O0 零调用）。
              "asm_o2_vec.py",
              "asm_o2_vec2.py",
+             "asm_o2_vec3.py",
              # M4 layout：块发射顺序重排（stage0 cpp-final:src/backend/layout.cpp 逐位复刻；
              # emit_func 运行时调用；依赖 asm_o2 的 ASM_OPT2 与 asm_emit 的 block_terminated）。
-             "asm_o2_layout.py",
-             # M4 pin：形参入口 ABI 寄存器直通（stage0 cpp-final:src/backend/param_pin.cpp 复刻；
+            "asm_o2_layout.py",
+            # P31：离线 PGO 档案/训练探针/布局分支概率（仅显式 PYADAMAS_PGO_* 开启）。
+            "asm_pgo.py",
+            # M4 pin：形参入口 ABI 寄存器直通（stage0 cpp-final:src/backend/param_pin.cpp 复刻；
              # analyze_func 在命名槽提升前调用）。
              "asm_o2_pin.py",
              # M4 fpslot：-O2 浮点命名槽提升到 xmm8-15 + 调用点 spill/reload
              # （stage0 cpp-final:src/backend/regalloc_scan.cpp hot_fp / regalloc.cpp fp 掩码复刻）。
              "asm_o2_fpslot.py",
              # B02：定宽整数（i8..u64）的 asm 发射（int_fixed.cpp 复刻；被 asm_emit_alu 调用）。
-             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm_data.py", "asm.py",
+             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm_function_body.py", "asm_data.py", "asm.py",
              # 模块编译链：模块 .s 发射（__pa_init/ready/roots/类导出；入口 main
              # 包装器原样移入）与模块模式状态（MOD_*）。asm.py 之后（函数运行时解析）。
              "asm_mod.py",
              # asm 组入口 main（sys.exit(main())）尾段切出保每段 <=1200 行。
              "asm_main.py"]),
-    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py",
+    ("lower", ["lower_base.py", "lower_syntax.py", "lower_base_a.py",
+              "lower_builder.py", "lower_ownership.py", "lower_ir.py",
               # 模块链：注解解码表/ann_* 助手/sup_ty 类型面从 lower_ir 尾段
               # 切出（模块源码注解面扩 file 等类型后触发行限）。
               "lower_ir_a.py", "lower_decl.py",
@@ -89,7 +98,8 @@ GROUPS = collections.OrderedDict([
               "lower_match.py",
               # B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽 + *args
               # 变长模块函数接口/调用点打包；从 lower_pymod 尾段切出保 <=1200 行）。
-              "lower_pymod.py", "lower_pymod_a.py", "lower_pymodimp.py", "lower_pymodcls.py",
+              "lower_pymod.py", "lower_pymod_dispatch.py", "lower_pymod_a.py",
+              "lower_pymodimp.py", "lower_pymodcls.py", "lower_pymod_methods.py", "lower_cabi_types.py",
               "lower_cimport.py",
               # T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
               # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
@@ -104,14 +114,16 @@ GROUPS = collections.OrderedDict([
               # （自 lower_expr 切出 dataclass 展开段保行限；放在 lower_expr 之前）。
               "lower_inherit.py",
               "lower_enum.py",
-              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py",
+              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_sequence_ops.py", "lower_op.py",
               # 模块链：big/通用 compare/contains/truth/boolop/ifexp 从 lower_op
               # 尾段切出（tuple in / isinstance set 后触发行限）。
               "lower_op_a.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
               "lower_op_method_a.py",
               # lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
-              "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+              "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_a.py",
+              "lower_call2.py", "lower_indirect.py", "lower_fill.py",
+              "lower_stmt.py", "lower_augassign.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
               # B02：assert 语句降级（stage0 cpp-final:src/lower/exc.cpp lower_assert）。
               "lower_assert.py",
               "lower_stmt2.py",
@@ -123,6 +135,7 @@ GROUPS = collections.OrderedDict([
               # unknown 可迭代 AnyIterList、list(类生成器) 物化、类 __getitem__ 下标、
               # 模块接口前向引用字符串注解。纯新增段，顺序无依赖。
               "lower_for_cls.py",
+              "lower_body_analysis.py",
               # 协程返回类型、异步生成器元素及运行期表示。
               "lower_coro.py",
               # 上下文管理器（同步/异步）与异步迭代、异常及提前退出清理。
@@ -183,7 +196,9 @@ GROUPS = collections.OrderedDict([
     # irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # CFG/use-def/字符串池）。ir_optmeta 只给本次编译构造的 IR 附加寄存器、
     # 闭包和字符串元信息。优化遍入口属于 opt_registry，顺序 lower → ir → opt → pc。
-    ("ir", ["ir_model.py", "ir_optmeta.py"]),
+    ("ir", ["ir_model.py", "ir_optmeta.py", "ir_flow.py", "ir_calls.py", "ir_ownership.py", "ir_analysis.py", "ir_memoryssa.py", "ir_verify.py",
+            "ir_rc_verify.py",
+            "ir_frontier.py", "ir_copies.py", "ir_scalar.py", "ir_phi_simplify.py", "ir_replace.py"]),
     # optspike + irframe + tier C + BCE + ILV + inline：IR 文本 ->
     # IR 文本优化 pass（opt-in，默认关；opt_fold.py 是门控入口，opt_licm.py 是 LICM，
     # opt_bce.py 是 while-BCE，opt_ilv.py 是仿射 IV 版本化，opt_inline.py 是
@@ -195,29 +210,27 @@ GROUPS = collections.OrderedDict([
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     # c：追加 opt_rc.py（C++ cpp-final:src/opt/rc.cpp 的 rc_redundant_pairs/rc_immortal_elide；
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
-    ("opt", ["opt_registry.py", "opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
+    ("opt", ["opt_registry.py", "opt_fold.py", "opt_sccp.py", "opt_gvn.py", "opt_dse.py", "opt_escape.py", "opt_escape_local.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_unroll.py",
              "opt_dict.py", "opt_rotate.py", "opt_rc.py", "opt_parity.py", "opt_exc.py",
              "opt_gpromote.py", "opt_vbounds.py", "opt_cse.py", "opt_lptr.py", "opt_and.py",
              "opt_arg.py", "opt_jump.py", "opt_pipe.py"]),
+    ("arm", ["asm_aarch64.py"]),
     # T-SPEED：pc_irfast.py = canonical 路径的 IR 文本快加载 + 源文本快扫（新增段；
     # 必须在 pa_compiler 之前，供 compile_canonical 调用）。
     # T-SPEED：pc_irfast.py 热路径微优化（首字符/字符判据替代逐行切片、note 与
     # call 实参快路径、块 insts 缓存）——只改本段实现，不增删段/不改顺序；产物逐字节不变。
     # CLI：pc_cli.py = 自举编译器的用户 CLI（build/run/asm/check/deps/--help）。
-    # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
-    # 两段，新段插在中间会把类体切断）；函数体对 compile_canonical 的调用在运行时
-    # 解析（pa_compiler.py 在后），模块加载期无前向依赖。
+    # Native 类完整定义在 pc_native；后续 helper 显式接收实例。
     # 模块编译链：pc_mod.py = 纯 Python stdlib/用户模块的编译驱动（入口 .s 扫
-    # 模块符号 -> 递归模块模式发射/汇编/缓存 -> 链接列表）。排在 pc_cli.py 之后
-    # （CLI 调用其函数在运行时解析），且不得插进 pc_native->pa_compiler 的类体。
-    ("pc", ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+    # 模块符号 -> 递归模块模式发射/汇编/缓存 -> 链接列表）。
+    ("pc", ["pc_base.py", "pc_diagnostics.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_lto.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ desugar + asm（段尾 main 裁掉）+ lower + ir + opt + pc（含 main）。
 # 前端 desugar（AST -> AST：lambda/genexp/推导式/装饰器/map-filter/slice/big 折叠）插在
 # parser 之后、lower 之前，与 stage0「desugar 在 typecheck/lower 之前」同序（对应 src/syntax/desugar*.cpp）。
-COMPILER_GROUPS = ("parser", "desugar", "facts", "asm", "lower", "ir", "opt", "pc")
+COMPILER_GROUPS = ("parser", "desugar", "facts", "asm", "lower", "ir", "opt", "arm", "pc")
 # 拼进单文件后不能保留「从组内拆分段导入」的模块级 import（parser 已在前文定义同符号）；
 # 组名 -> 需删除的行前缀。stdlib import（sys/dataclasses/os.path）保留。
 COMPILER_STRIP_IMPORTS = {"desugar": ("from parser import",)}
@@ -279,7 +292,10 @@ def cut_tail_main(text):
 def load_ir_reference(parts=()):
     """One fresh Python oracle per call. Keep pass prerequisites explicit."""
     namespace = {}
-    for logical in (*group_files("shared"), *group_files("facts"), "ir_model.py", *parts):
+    for logical in (*group_files("shared"), *group_files("facts"), "ir_model.py",
+                    "ir_flow.py", "ir_calls.py", "ir_ownership.py", "ir_analysis.py", "ir_memoryssa.py", "ir_verify.py",
+                    "ir_rc_verify.py",
+                    "ir_frontier.py", "ir_copies.py", "ir_scalar.py", "ir_phi_simplify.py", "ir_replace.py", *parts):
         exec(compile(read_text(source_path(logical)), logical, "exec"), namespace)
     return namespace
 

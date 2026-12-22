@@ -4,7 +4,7 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接。
 # ── R43-SPLIT-HEADER 结束 ──
 
-# ── match/case 模式文本 → 模式树（stage0 cpp-final:src/lower/match.cpp 的 Pattern 面）──
+# ── match/case 模式文本 → 模式树（Pattern 面）──
 # parser.parse_match 把每个 case 的模式 token 文本用空格拼进 Node.patterns（
 # 起字符串/字节字面量按带引号形式保存，见 parser_parse.pat_tok_text）。这里把该
 # 文本重新 lex 成模式树；字面量/值模式保留**可再解析的表达式源文本**（lit 字
@@ -305,7 +305,7 @@ def mt_pat_names(p: MPat, out: list[str]) -> None:
 # 先用推导式的临时作用域保存借用值；guard 读暂存槽。只有完整匹配后才提交。
 
 def mt_scope_decl(m: IrMod, f: IrFn, env: Env, nm: str) -> None:
-    if idx_in_list(nm, f.cell_names) >= 0 or idx_in_list(nm, f.caps) >= 0:
+    if closure_index(nm, f.cells) >= 0 or closure_index(nm, f.captures) >= 0:
         unsup("match capture of closure variable: " + nm)
     if fn_slot_find(f, nm) < 0:
         if gfind(m, nm) < 0:
@@ -315,10 +315,10 @@ def mt_scope_decl(m: IrMod, f: IrFn, env: Env, nm: str) -> None:
             env.set(nm, "unknown")
         elif f.idx != 0 and idx_in_list(nm, env.declared_globals) < 0:
             unsup("match capture shadows a module global: " + nm)
-    comp_slot_bind(f, nm, "unknown")
+    comp_slot_bind(m, f, nm, "unknown")
 
 def mt_subject_store(m: IrMod, f: IrFn, sid: int, v: int, vty: str, ty: str) -> None:
-    # stage0 lower_match 的 new_temp_slot + store_slot：被匹配值存进临时槽后由
+    # lower_match 的 new_temp_slot + store_slot：被匹配值存进临时槽后由
     # 槽持有一份引用（出口 release_heap_slots 释放，与调用方临时栈的各一份互不
     # 干扰）。unknown/联合域走注册表，堆域走类型化 inc，标量只存值。
     if ty_union_domain(ty) == 1 or ty == "unknown":
@@ -330,10 +330,10 @@ def mt_subject_store(m: IrMod, f: IrFn, sid: int, v: int, vty: str, ty: str) -> 
         old: int = e_load_slot(m, f, sid, ty)
         e_store_slot(m, f, sid, v)
         rc_dec_unknown(m, f, old)
-        f.slot_unknown[sid] = 1
-        f.slot_owned[sid] = 1
+        f.ownership.mark_dynamic(sid)
+        f.ownership.acquire(sid)
         return
-    if is_heap(ty) == True:
+    if is_heap(m.imports, ty) == True:
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
             f.rc_pushes -= 1
@@ -344,25 +344,25 @@ def mt_subject_store(m: IrMod, f: IrFn, sid: int, v: int, vty: str, ty: str) -> 
         old2: int = e_load_slot(m, f, sid, ty)
         e_store_slot(m, f, sid, v)
         rc_dec(m, f, old2)
-        f.slot_owned[sid] = 1
+        f.ownership.acquire(sid)
         return
     e_store_slot(m, f, sid, v)
 
 def mt_bind(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str, fail: int) -> None:
     if nm in ("", "_"):
         return
-    k: int = comp_slot_lookup(nm)
+    k: int = comp_slot_lookup(m, nm)
     if k < 0:
         unsup("undeclared match capture: " + nm)
-    frame: int = len(COMP_SLOT_NAMES) - 1
-    sid: int = COMP_SLOT_VALS[frame][k]
+    frame: int = len(m.semantic.scopes) - 1
+    sid: int = m.semantic.scopes[frame].slots[k]
     if idx_in_list(nm, f.match_bound) >= 0:
-        ty: str = COMP_SLOT_TYS[frame][k]
+        ty: str = m.semantic.scopes[frame].types[k]
         old: int = e_load_slot(m, f, sid, ty)
         mt_test(m, f, mt_eq_pair(m, f, old, ty, v, vty), fail)
         return
     f.match_bound.append(nm)
-    COMP_SLOT_TYS[frame][k] = vty
+    m.semantic.scopes[frame].types[k] = vty
     e_store_slot(m, f, sid, v)
 
 def mt_expr_node(src: str) -> Node:
@@ -456,19 +456,19 @@ def mt_match_equal(m: IrMod, f: IrFn, env: Env, v: int, vty: str, p: MPat,
         return
     mt_test(m, f, e_cmp(m, f, "eq", v, lv5), fail)
 
-def mt_cls_is_sub(sub: int, base: int) -> bool:
+def mt_cls_is_sub(scope_ctx: PyImportContext, sub: int, base: int) -> bool:
     if sub == base:
         return True
-    mro: list[int] = CLASSES[sub].mro
+    mro: list[int] = scope_ctx.registry.items[sub].mro
     for item in mro:
         if item == base:
             return True
-    ci: int = CLASSES[sub].base_cid
+    ci: int = scope_ctx.registry.items[sub].base_cid
     guard: int = 0
     while ci >= 0 and guard < 64:
         if ci == base:
             return True
-        ci = CLASSES[ci].base_cid
+        ci = scope_ctx.registry.items[ci].base_cid
         guard += 1
     return False
 
@@ -529,12 +529,12 @@ def mt_pat_seq(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         fn_switch(f, okb)
     elem: str = "unknown"
     if isl == 1:
-        elem = list_inner_ty(st)
+        elem = m.semantic.types.list_element(st)
         if elem == "":
             elem = "unknown"
     ets: list[str] = []
     if ist == 1:
-        ets = tuple_elem_tys(st)
+        ets = m.semantic.types.tuple_elements(st)
     tail_n: int = 0
     if p.star >= 0:
         tail_n = nkid - p.star - 1
@@ -551,7 +551,7 @@ def mt_pat_seq(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
                 st0: int = e_const_int(m, f, p.star)
                 sp0: int = e_const_int(m, f, 1)
                 rest: int = e_call_rt(m, f, "pa_list_slice", rty, [v, st0, stop, sp0])
-                if is_heap(rty) == True:
+                if is_heap(m.imports, rty) == True:
                     rc_temp_push(m, f, rest)
                 mt_bind(m, f, env, kid.name, rest, rty, fail)
             i += 1
@@ -630,7 +630,7 @@ def mt_pat_map(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
     if len(p.name) > 0 and p.name != "_":
         dty: str = "dict[" + kt + ", " + vt + "]"
         cp: int = e_call_rt(m, f, "pa_dict_copy", dty, [v])
-        if is_heap(dty) == True:
+        if is_heap(m.imports, dty) == True:
             rc_temp_push(m, f, cp)
         j: int = 0
         while j < len(keys):
@@ -661,12 +661,12 @@ def mt_pat_lower(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             # OR 模式的分支捕获（CPython：每个分支必须绑定同名变量）。各分支
             # 捕获值的静态类型可能不同 → 捕获槽统一落 unknown 域（动态域），匹配
             # 成功后按普通赋值写回变量（= 各分支类型的 join；不收窄到某一分支）。
-            frame: int = len(COMP_SLOT_NAMES) - 1
+            frame: int = len(m.semantic.scopes) - 1
             jn: int = 0
             while jn < len(names):
-                kn: int = comp_slot_lookup(names[jn])
+                kn: int = comp_slot_lookup(m, names[jn])
                 if kn >= 0:
-                    COMP_SLOT_TYS[frame][kn] = "unknown"
+                    m.semantic.scopes[frame].types[kn] = "unknown"
                 jn += 1
         done: int = fn_new_block(f, "pat.or.ok")
         last: int = len(p.kids) - 1
@@ -686,12 +686,12 @@ def mt_pat_lower(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         if names:
             # 各分支的 mt_bind 会把槽类型改回分支自身类型；出口统一回 unknown，
             # 写回变量时按动态域处理（与上面预置的类型口径一致）。
-            frame2: int = len(COMP_SLOT_NAMES) - 1
+            frame2: int = len(m.semantic.scopes) - 1
             jn2: int = 0
             while jn2 < len(names):
-                kn2: int = comp_slot_lookup(names[jn2])
+                kn2: int = comp_slot_lookup(m, names[jn2])
                 if kn2 >= 0:
-                    COMP_SLOT_TYS[frame2][kn2] = "unknown"
+                    m.semantic.scopes[frame2].types[kn2] = "unknown"
                 jn2 += 1
         fn_switch(f, done)
         return
@@ -733,14 +733,14 @@ def mt_gen_match(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             p = mt_parse_pattern(n.patterns[i])
         except ValueError:
             unsup("match pattern: " + n.patterns[i])
-        comp_scope_push()
-        depth: int = len(COMP_SLOT_NAMES) - 1
+        comp_scope_push(m)
+        depth: int = len(m.semantic.scopes) - 1
         bmark: int = len(f.match_bound)
         names: list[str] = []
         mt_pat_names(p, names)
         j: int = 0
         while j < len(names):
-            if comp_slot_lookup(names[j]) < 0:
+            if comp_slot_lookup(m, names[j]) < 0:
                 mt_scope_decl(m, f, env, names[j])
             j += 1
         mt_pat_lower(m, f, env, p, sv, sty, fail, mt_is_opt(sty))
@@ -752,10 +752,10 @@ def mt_gen_match(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             e_branch(m, f, gb, gok, fail)
             fn_switch(f, gok)
         # 保存这一层的槽表，退出临时作用域后按普通赋值写回，覆盖旧值也会释放。
-        dest: list[str] = COMP_SLOT_NAMES[depth]
-        slots: list[int] = COMP_SLOT_VALS[depth]
-        types: list[str] = COMP_SLOT_TYS[depth]
-        comp_scope_pop()
+        dest: list[str] = m.semantic.scopes[depth].names
+        slots: list[int] = m.semantic.scopes[depth].slots
+        types: list[str] = m.semantic.scopes[depth].types
+        comp_scope_pop(m)
         j = 0
         while j < len(dest):
             tg: Node = new_node("LEAF", "Name(" + dest[j] + ")")
@@ -807,39 +807,32 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
                  fail: int, optional: int) -> None:
     nm: str = p.name
     if nm.find(".") >= 0:
-        mpci: int = pymodcls_find(nm)
-        if mpci < 0:
-            kd: int = -1
-            kk: int = 0
-            while kk < len(nm):
-                if nm[kk] == ".":
-                    kd = kk
-                kk += 1
-            if kd > 0:
-                amod: str = pymod_alias_find(nm[0:kd])
-                if amod != "":
-                    mpci = pymodcls_find(amod + nm[kd:len(nm)])
+        kd: int = nm.rfind(".")
+        amod: str = pymod_alias_find(m.imports, nm[0:kd])
+        if amod == "":
+            amod = nm[0:kd]
+        mpci: int = pymodcls_of_attr(m.imports, amod, nm[kd + 1:])
         if mpci < 0:
             unsup("qualified class pattern: " + nm)
-        if PM_C_EXC[mpci] == 1:
+        if m.imports.layouts[mpci].is_exc == 1:
             if p.npos > 0 or len(p.keys) > 0:
                 unsup("exception class pattern with sub-patterns: " + nm)
-            cs0: int = e_const_str(m, f, intern_str(m, PM_C_NAME[mpci]))
+            cs0: int = e_const_str(m, f, intern_str(m, m.imports.layouts[mpci].key))
             mt_test(m, f, e_call_rt(m, f, "pa_is_exc", IR_BOOL, [v, cs0]), fail)
             return
-        qm: int = e_const_str(m, f, intern_str(m, PM_C_KEY[mpci]))
+        qm: int = e_const_str(m, f, intern_str(m, m.imports.layouts[mpci].key))
         mt_test(m, f, e_call_rt(m, f, "pa_is_named_class", IR_BOOL, [v, qm]), fail)
         if p.npos > 0:
-            ma2: list[str] = PM_C_MATCH[mpci]
+            ma2: list[str] = m.imports.layouts[mpci].match_args
             if len(ma2) < p.npos:
                 unsup("positional class pattern needs __match_args__: " + nm)
             jpm: int = 0
             while jpm < p.npos:
                 fpn: str = ma2[jpm]
-                fpoff: int = pymodcls_field_off(mpci, fpn)
+                fpoff: int = pymodcls_field_off(m.imports, mpci, fpn)
                 if fpoff < 0:
                     unsup("class pattern field: " + nm + "." + fpn)
-                fpty2: str = pymodcls_field_ty(mpci, fpn)
+                fpty2: str = pymodcls_field_ty(m.imports, mpci, fpn)
                 if fpty2 == "":
                     fpty2 = "unknown"
                 fpv2: int = e_field_get(m, f, v, fpoff, fpty2)
@@ -848,10 +841,10 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         jm: int = 0
         while jm < len(p.keys):
             fkn: str = p.keys[jm]
-            fkoff: int = pymodcls_field_off(mpci, fkn)
+            fkoff: int = pymodcls_field_off(m.imports, mpci, fkn)
             if fkoff < 0:
                 unsup("class pattern field: " + nm + "." + fkn)
-            fkty: str = pymodcls_field_ty(mpci, fkn)
+            fkty: str = pymodcls_field_ty(m.imports, mpci, fkn)
             if fkty == "":
                 fkty = "unknown"
             fkv: int = e_field_get(m, f, v, fkoff, fkty)
@@ -859,23 +852,23 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             jm += 1
         return
     st: str = ty_opt_strip(vty)
-    ci: int = cls_find(nm)
+    ci: int = cls_find(m.imports, nm)
     if ci >= 0:
-        if CLASSES[ci].is_exc == 1:
+        if m.imports.registry.items[ci].is_exc == 1:
             if p.npos > 0 or len(p.keys) > 0:
                 unsup("exception class pattern with sub-patterns: " + nm)
-            cs: int = e_const_str(m, f, intern_str(m, CLASSES[ci].name))
+            cs: int = e_const_str(m, f, intern_str(m, m.imports.registry.items[ci].name))
             mt_test(m, f, e_call_rt(m, f, "pa_is_exc", IR_BOOL, [v, cs]), fail)
             return
         need: int = 1
-        sci: int = cls_find(st)
+        sci: int = cls_find(m.imports, st)
         if st in ("unknown", ""):
             need = 1
         elif sci >= 0:
-            if mt_cls_is_sub(sci, ci):
+            if mt_cls_is_sub(m.imports, sci, ci):
                 # 主体静态类型是模式类的子类：必然匹配；Optional 还要排 None。
                 need = optional
-            elif mt_cls_is_sub(ci, sci):
+            elif mt_cls_is_sub(m.imports, ci, sci):
                 # 模式类是主体静态类型的子类：运行期才知道是不是子类实例（否则
                 # 会把基类实例按子类字段布局读越界）。
                 need = 1
@@ -890,30 +883,30 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             z1: int = e_const_int(m, f, 0)
             mt_test(m, f, e_cmp(m, f, "ne", v, z1), fail)
         if need == 1:
-            q: int = e_const_str(m, f, intern_str(m, CLASSES[ci].qual))
+            q: int = e_const_str(m, f, intern_str(m, m.imports.registry.items[ci].qual))
             mt_test(m, f, e_call_rt(m, f, "pa_is_named_class", IR_BOOL, [v, q]), fail)
         if p.npos > 0:
             # 位置类模式按类体 __match_args__ 的字面量字段名表绑定
             # （CPython 语义；未声明/非字面量/继承来的表都不猜 → fail-closed）。
-            ma: list[str] = CLASSES[ci].match_args
+            ma: list[str] = m.imports.registry.items[ci].match_args
             if len(ma) < p.npos:
                 unsup("positional class pattern needs __match_args__: " + nm)
             jp: int = 0
             while jp < p.npos:
                 fpname: str = ma[jp]
-                fpi: int = cls_field_find(CLASSES[ci], fpname)
+                fpi: int = cls_field_find(m.imports.registry.items[ci], fpname)
                 if fpi < 0:
                     unsup("class pattern field: " + nm + "." + fpname)
-                fpty: str = CLASSES[ci].field_tys[fpi]
+                fpty: str = m.imports.registry.items[ci].field_tys[fpi]
                 fpv: int = e_field_get(m, f, v, 8 * (1 + fpi), fpty)
                 mt_pat_lower(m, f, env, p.kids[jp], fpv, fpty, fail, 0)
                 jp += 1
         j: int = 0
         while j < len(p.keys):
-            fi: int = cls_field_find(CLASSES[ci], p.keys[j])
+            fi: int = cls_field_find(m.imports.registry.items[ci], p.keys[j])
             if fi < 0:
                 unsup("class pattern field: " + nm + "." + p.keys[j])
-            fty: str = CLASSES[ci].field_tys[fi]
+            fty: str = m.imports.registry.items[ci].field_tys[fi]
             fv: int = e_field_get(m, f, v, 8 * (1 + fi), fty)
             mt_pat_lower(m, f, env, p.kids[p.npos + j], fv, fty, fail, 0)
             j += 1
@@ -938,7 +931,7 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         if kind == 10:
             mt_test(m, f, e_call_rt(m, f, "pa_is_complex", IR_BOOL, [v]), fail)
             return
-        # 原始 int/float 没有运行期标签，无法对 unknown 主体判类型（stage0 同）。
+        # 原始 int/float 没有运行期标签，无法对 unknown 主体判类型（同）。
         unsup("builtin type pattern on unknown subject: " + nm)
     if not mt_ty_matches_kind(kind, st):
         e_jump(m, f, fail)

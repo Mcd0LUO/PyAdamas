@@ -261,9 +261,9 @@ static PA_MT_TLS int in_frame_release;
 static void pa_eh_release_frame_slots(PyAdamasFrame* f) {
     for (int64_t i = 0; i < f->n; ++i) {
         uintptr_t addr = (uintptr_t)f->slots[i];
-        if (addr & 2) continue;
-        int unknown = (int)(addr & 1);
-        int64_t* p = (int64_t*)(addr & ~(uintptr_t)3);
+        if (addr & PA_FRAME_SCAN_ONLY) continue;
+        int unknown = (int)(addr & PA_FRAME_UNKNOWN);
+        int64_t* p = (int64_t*)(addr & ~PA_FRAME_FLAGS);
         int64_t v = *p;
         if (!v) continue;
         *p = 0;

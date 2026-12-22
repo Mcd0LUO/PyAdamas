@@ -13,8 +13,7 @@ if w is not None:
 else:
     print("is none")
 
-# 已知偏差：PyAdamas 里 None 就是 0，值为 0 的项和缺失分不出来
-# （CPython 这里打印 0）
+# 命中整数 0 时保留原值；只有缺失键才返回默认值 None。
 z = {"n": 0}
 print(z.get("n"))
 
@@ -25,4 +24,4 @@ print(z.get("n"))
 # 2
 # None
 # is none
-# None
+# 0

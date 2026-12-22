@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import selfhost_splice as splice
 
 import selfhost_manifest as manifest
+import interfaces
+import module_graph
 
 JOBS_ABI = Path(manifest.JOBS_ABI)
 _IDENT = re.compile(r"[A-Za-z_]\w*")
@@ -32,6 +34,7 @@ class Unit:
     source: bytes
     owned: tuple[str, ...]
     imports: tuple[str, ...]  # bodyless signatures; link by name, not local ordinals
+    module: str = ""
 
 
 def _declarations(block, offset):
@@ -148,67 +151,64 @@ def _cached_mod_tree(text, cache_dir):
 
 
 def sources(workers, cache_dir=None):
-    """Apply the established L5 binding policy before cutting function bodies.
-
-    Splice the small frontend layers with their scope-aware renamer. The large
-    compiler layer has no renamed identifiers: parse it just once, checking
-    shadowed bindings directly on the AST used to plan its partitions.
-    """
+    """Bind frontend aliases, then project independent modules onto the seed ABI."""
     spec = splice.LAYERS["L5_full"]
     layer_files = {f for k in spec["modules"] for f in splice.module_files(splice.MODULES[k])}
     rename_cache = splice.RenameCache(str(cache_dir / "splice")) if cache_dir is not None else None
+    core = []
     modules = []
     for key in spec["modules"]:
         meta = splice.MODULES[key]
-        if meta.get("dedupe_shadowed"):
-            text, _, _ = splice.module_source(dict(meta, dedupe_shadowed=False), "drop")
-            tree = compiler_tree(text, workers, cache_dir=cache_dir)
-            owners = [key] * (text.count("\n") + 1)
-            dropped = splice.shadowed_bindings(tree, owners, key)
+        if key == "compiler":
+            for group, source in module_graph.inputs():
+                parsed = compiler_tree(source, workers, cache_dir=cache_dir)
+                core.append(module_graph.parse(group, source, parsed))
+            # Reserve the public linker spellings before renaming the frontend.
+            modules.append(dict(key=key, tag=meta["tag"], imports={},
+                                tops={s: info for unit in core for s, info in unit.exports.items()},
+                                identifiers=set().union(*(unit.references for unit in core))))
+            continue
+        prep = rename_cache.load_prep(meta, "drop", layer_files) if rename_cache is not None else None
+        if prep is not None:
+            text = prep["text"]
+            imports = prep["imports"]
+            tops = prep["tops"]
+            identifiers = prep["identifiers"]
+            tree = None
             lines = text.splitlines(keepends=True)
-            for node, _ in dropped:
-                # Only remove complete, isolated statements. Keep AST line offsets.
-                if node.col_offset or lines[node.end_lineno-1].encode()[node.end_col_offset:].strip().startswith(b";"):
-                    raise ValueError("shadowed definition shares a statement line")
-                for i in range(splice._node_start_line(node)-1, node.end_lineno):
-                    lines[i] = ""
-            removed = {node for node, _ in dropped}
-            tree.body = [node for node in tree.body if node not in removed]
-            if any(isinstance(t, ast.ImportFrom) and f"{t.module}.py" in layer_files for t in tree.body):
-                raise ValueError("unexpected intra-layer import in compiler group")
-            imports = {}
-            # A conservative identifier superset suffices for name reservation.
-            identifiers = set(_IDENT.findall(text))
-            tops = splice.collect_tops(tree)
         else:
-            prep = rename_cache.load_prep(meta, "drop", layer_files) if rename_cache is not None else None
-            if prep is not None:
-                text = prep["text"]
-                imports = prep["imports"]
-                tops = prep["tops"]
-                identifiers = prep["identifiers"]
-                tree = None
-                lines = text.splitlines(keepends=True)
-            else:
-                snap = {} if rename_cache is not None else None
-                text, orig_lines, trim_info = splice.module_source(meta, "drop", snap)
-                text, strip_info, imports = splice.strip_layer_imports(text, layer_files)
-                tree = _cached_mod_tree(text, cache_dir)
-                tops = splice.collect_tops(tree)
-                identifiers = set(_IDENT.findall(text))
-                lines = text.splitlines(keepends=True)
-                if rename_cache is not None:
-                    rename_cache.store_prep(
-                        meta, "drop", layer_files,
-                        dict(text=text, orig_lines=orig_lines, trim=trim_info,
-                             stripped_imports=strip_info, imports=imports, tops=tops,
-                             identifiers=identifiers), snap=snap)
+            snap = {} if rename_cache is not None else None
+            text, orig_lines, trim_info = splice.module_source(meta, "drop", snap)
+            text, strip_info, imports = splice.strip_layer_imports(text, layer_files)
+            tree = _cached_mod_tree(text, cache_dir)
+            tops = splice.collect_tops(tree)
+            identifiers = set(_IDENT.findall(text))
+            lines = text.splitlines(keepends=True)
+            if rename_cache is not None:
+                rename_cache.store_prep(
+                    meta, "drop", layer_files,
+                    dict(text=text, orig_lines=orig_lines, trim=trim_info,
+                         stripped_imports=strip_info, imports=imports, tops=tops,
+                         identifiers=identifiers), snap=snap)
         modules.append(dict(key=key, tag=meta["tag"], tree=tree, lines=lines, text=text,
                             tops=tops, imports=imports, identifiers=identifiers))
+    # The frontend has explicit imports but still needs collision-free names
+    # for the seed. Resolve by namespace priority, not input discovery order.
+    priority = {key: i for i, key in enumerate(("lexer", "parser", "desugar", "typecheck", "compiler"))}
+    modules.sort(key=lambda m: (priority.get(m["key"], -1), m["key"]))
     splice.allocate_names(modules, splice.driver_reserved_names(spec["driver"]))
     splice.check_bare_deps(modules, "L5_full")
     by_key = {m["key"]: m for m in modules}
     for mod in modules:
+        if mod["key"] == "compiler":
+            if any(k != v for k, v in mod["local_map"].items()):
+                raise ValueError("compiler symbol conflicts with bootstrap driver")
+            external = {key: {n for n, alias in item["local_map"].items() if n == alias}
+                        for key, item in by_key.items() if key != "compiler"}
+            external["runtime"] = interfaces.RUNTIME
+            for unit in module_graph.resolve(core, interfaces.IMPORTS, external):
+                yield unit.name, unit.tree, unit.lines
+            continue
         visible = splice.effective_visible(mod, by_key)
         if any(k != v for k, v in visible.items()):
             if splice.MODULES[mod["key"]].get("dedupe_shadowed"):
@@ -228,13 +228,13 @@ def sources(workers, cache_dir=None):
                     if not (val["ast_ok"] and val["token_ok"]):
                         raise splice.SpliceError("rename validation failed: " + val["detail"])
                     rename_cache.store(mod["text"], visible, text, len(renamer.edits), val)
-            yield _cached_mod_tree(text, cache_dir), text.splitlines(keepends=True)
+            yield mod["key"], _cached_mod_tree(text, cache_dir), text.splitlines(keepends=True)
         else:
             if mod["tree"] is None:
                 mod["tree"] = _cached_mod_tree(mod["text"], cache_dir)
-            yield mod["tree"], mod["lines"]
+            yield mod["key"], mod["tree"], mod["lines"]
     driver = splice.resolve_driver_text(spec["driver"], by_key)
-    yield _cached_mod_tree(driver, cache_dir), driver.splitlines(keepends=True)
+    yield "pc", _cached_mod_tree(driver, cache_dir), driver.splitlines(keepends=True)
 
 
 def freeze_fields(cls):
@@ -292,18 +292,31 @@ def shared_interface(lines, start, end, slots):
     return chunks
 
 
+def module_shards(names, count):
+    """Allocate a stable object range for each layer, even when bodies grow."""
+    weights = {"asm": 3, "lower": 6, "opt": 2}
+    keys = sorted(names)
+    if count < len(keys):  # Explicit small plans may co-locate modules.
+        return {key: [1 + i % count] for i, key in enumerate(keys)}
+    slots = {key: [i] for i, key in enumerate(keys, 1)}
+    for i in range(len(keys) + 1, count + 1):
+        key = max(keys, key=lambda k: weights.get(k, 1) / len(slots[k]))
+        slots[key].append(i)
+    return slots
+
+
 def plan(count, workers=10, cache_dir=None):
     if not 2 <= count <= 96:
         raise ValueError("bootstrap unit count must be in [2, 96]")
-    # Units are independent of worker count and work-stealing order. Leave
-    # dedicated slots for the few very large dispatchers. Stable hashing avoids
-    # invalidating unrelated objects for ordinary function edits.
+    # Partition within each module, never by discovery order. Unit zero owns
+    # the shared class layout, constructors and global initialization.
     records = []
     symbols = set()
     children = {}
+    providers = {}
     digest = hashlib.sha256()
     src_iter = sources(workers) if cache_dir is None else sources(workers, cache_dir=cache_dir)
-    for tree, lines in src_iter:
+    for module, tree, lines in src_iter:
         digest.update(manifest.native_source("".join(lines)).encode())
         cursor = 0
         interface = lines.copy()
@@ -334,6 +347,7 @@ def plan(count, workers=10, cache_dir=None):
                 if name in symbols or not name.isascii():
                     raise ValueError(f"ambiguous bootstrap symbol {name}")
                 symbols.add(name)
+                providers[name] = module
                 start = fn.lineno - 1
                 shared = ("".join(lines[cursor:start]),
                           shared_interface(interface, cursor, start, slots_by_line))
@@ -348,10 +362,7 @@ def plan(count, workers=10, cache_dir=None):
                 cursor = fn.end_lineno
         shared = ("".join(lines[cursor:]), shared_interface(interface, cursor, len(lines), slots_by_line))
         records.append((shared, "", "", "", "", ""))
-    heavy = sorted((r for r in records if r[1] and r[3] != "__init__"),
-                   key=lambda r: (-len(r[5]), r[1]))[:min(3, count // 6)]
-    slots = {r[1]: i+1 for i,r in enumerate(heavy)}
-    common = 1 + len(slots)
+    shards = module_shards(set(providers.values()), count)
     owners = {}
     refs = [set() for _ in range(count+1)]
     shared_chunks = []
@@ -364,7 +375,8 @@ def plan(count, workers=10, cache_dir=None):
         if not name:
             continue
         number = int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "little")
-        index = 0 if short == "__init__" else slots.get(name, common + number % (count+1-common))
+        choices = shards[providers[name]]
+        index = 0 if short == "__init__" else choices[number % len(choices)]
         owners[name] = index
         refs[index].update(_IDENT.findall(body))
         # The declaration name itself is not a dependency. Default expressions
@@ -396,5 +408,8 @@ def plan(count, workers=10, cache_dir=None):
             elif not index or owner or name in needed:
                 imports.append(name)
                 parts.append(stub)
-        units.append(Unit(index, manifest.native_source("".join(parts)).encode(), tuple(owned), tuple(imports)))
+        labels = [key for key, indices in shards.items() if index in indices]
+        label = "+".join(labels) if index else "entry"
+        units.append(Unit(index, manifest.native_source("".join(parts)).encode(),
+                          tuple(owned), tuple(imports), label))
     return units, digest.hexdigest()

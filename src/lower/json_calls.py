@@ -55,9 +55,9 @@ def json_atom(t: str) -> str:
     return ""
 
 
-# import_misc.cpp::json_desc/json_desc_dyn。未知叶子编码为 u；loads(sample) 必须全静态，
+# /json_desc_dyn。未知叶子编码为 u；loads(sample) 必须全静态，
 # dumps/dump 遇到 u 走运行期动态路径，stringify 保留静态层次（含 bool/None）。
-def json_desc(t: str, loading: int) -> str:
+def json_desc(scope_ctx: PyImportContext, t: str, loading: int) -> str:
     atom: str = json_atom(t)
     if atom != "":
         return atom
@@ -66,20 +66,20 @@ def json_desc(t: str, loading: int) -> str:
             unsup("json.loads needs a statically known sample")
         return "u"
     if ty_is_list_ty(t) == 1:
-        return "(l" + json_desc(list_inner_ty(t), loading) + ")"
+        return "(l" + json_desc(scope_ctx, scope_ctx.semantic.types.list_element(t), loading) + ")"
     if ty_is_dict_ty(t):
-        key: str = json_atom(dict_key_ty(t))
+        key: str = json_atom(scope_ctx.semantic.types.dict_key(t))
         if loading == 1 and key != "s":
             unsup("json.loads sample dict keys must be str")
         if key == "":
-            if dict_key_ty(t) == "unknown":
+            if scope_ctx.semantic.types.dict_key(t) == "unknown":
                 return "u"
-            unsup("json key type " + dict_key_ty(t))
-        return "(d" + key + json_desc(dict_val_ty(t), loading) + ")"
+            unsup("json key type " + scope_ctx.semantic.types.dict_key(t))
+        return "(d" + key + json_desc(scope_ctx, scope_ctx.semantic.types.dict_value(t), loading) + ")"
     if ty_is_tuple_ty(t) == 1 and t.find("...") < 0:
         result: str = "(t"
-        for elem in tuple_elem_tys(t):
-            result += json_desc(elem, loading)
+        for elem in scope_ctx.semantic.types.tuple_elements(t):
+            result += json_desc(scope_ctx, elem, loading)
         return result + ")"
     unsup("json type " + t)
     return ""
@@ -89,7 +89,7 @@ def json_result(m: IrMod, f: IrFn, rt: str, ty: str, argv: list[int]) -> int:
     v: int = e_call_rt(m, f, rt, ty, argv)
     if ty == "unknown":
         rc_temp_push_unknown(m, f, v)
-    elif is_heap(ty) == 1:
+    elif is_heap(m.imports, ty) == 1:
         rc_temp_push_borrowed(m, f, v)
     return v
 
@@ -99,7 +99,7 @@ def json_write(m: IrMod, f: IrFn, env: Env, n: Node, name: str, args: list[Node]
     if len(args) != 1 + stream:
         unsup("json." + name + " argument count")
     vt: str = expr_type(m, env, args[0])
-    desc: str = json_desc(vt, 0)
+    desc: str = json_desc(m.imports, vt, 0)
     if name == "stringify":
         sv: int = gen_expr(m, f, env, args[0])
         return json_result(m, f, "pa_json_dumps", IR_STR,
@@ -196,7 +196,7 @@ def json_call(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
             return json_result(m, f, "pa_json_parse", "unknown", [text])
         # sample 是类型样本，不执行第二个表达式。
         ty: str = expr_type(m, env, args[1])
-        ds: int = e_const_str(m, f, intern_str(m, json_desc(ty, 1)))
+        ds: int = e_const_str(m, f, intern_str(m, json_desc(m.imports, ty, 1)))
         return json_result(m, f, "pa_json_loads", ty, [text, ds])
     op: int = json_access_op(name)
     if op == 0 or len(args) != JSON_NARGS[op]:

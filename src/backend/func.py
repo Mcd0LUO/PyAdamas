@@ -590,52 +590,43 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             if rtag == 1 and dty == "unknown" and vreg_tagged(f, ins.dst) == 1:
                 emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
 
-def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    if ins.op == "const.int" or ins.op == "const.none":
-        gen_const(st, f, ins)
-    elif ins.op == "import.module":
-        # pa_import_module(&ready, &init)（stage0 cpp-final:src/backend/ops.cpp ImportModule）。
+def gen_inst(st: EmitState, m: Module, f: Func, mi: MachineInst) -> None:
+    ins: Inst = mi.source
+    opcode: str = mi.opcode
+    if opcode == "imm":
+        gen_const(st, f, ins, mi.mnemonic)
+    elif opcode == "import.module":
         gen_import_module(st, m, f, ins)
-    elif ins.op == "call":
-        # 函数值间接调用（跨模块导入函数）：统一调用约定（all-int regs，
-        # 浮点按位模式搬入整型寄存器；闭包环境 %r10 = callee）。
+    elif opcode == "call":
         gen_call_indirect(st, m, f, ins)
-    elif ins.op == "const.float":
+    elif opcode == "const.float":
         gen_const_float(st, f, ins)
-    elif ins.op == "convert":
+    elif opcode == "convert":
         gen_convert_f(st, f, ins)
-    elif ins.op == "const.str":
-        # cpp-final:src/backend/ops.cpp ConstStr：单字节 ASCII 的 str 字面量直接用运行时驻留
-        # 表（pa_char_tab，main 序言 pa_static_strs_init 建好）；bytes 不参与。
+    elif opcode == "const.str":
         lit: str = m.strings[ins.sidx]
         dst_ty: str = f.vtypes[ins.dst] if ins.dst >= 0 and ins.dst < f.nv else ""
-        # stage0 判据是「UTF-8 字节数 == 1 且 <0x80」（impl.cpp char_tab_literal：
-        # lit.text.size()==1），不是码点数 —— "あ" 的 pub 是 1 但字节数 3。
         u8: list[int] = u_utf8(lit)
         if len(u8) == 1 and (u8[0] & 0x80) == 0 and dst_ty != "bytes":
             emit2(st, "movq", "pa_char_tab+" + str((u8[0] & 0xFF) * 8) + "(%rip)", "%rax")
         else:
             emit2(st, "leaq", ".Lstr" + str(ins.sidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
-        # P3：unknown dst 的 const.str 落 STR tag。
         emit_tag_imm(st, f, ins.dst, 4)
-    elif ins.op == "const.big":
+    elif opcode == "const.big":
         gen_const_big(st, m, f, ins)
-    elif ins.op == "load.global":
+    elif opcode == "load.global":
         emit2(st, "movq", global_sym(m, ins.gidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
-        # P3：unknown 全局装载同时装 tag；无 tag 字的全局落 UNK。
         if vreg_tagged(f, ins.dst) == 1:
             if global_tag_eligible(m, ins.gidx):
                 emit2(st, "movq", global_tag_sym(m, ins.gidx) + "(%rip)", "%rax")
                 move_to(st, tag_mem(f, ins.dst), "%rax")
             else:
                 emit_tag_imm(st, f, ins.dst, 0)
-    elif ins.op == "store.global":
+    elif opcode == "store.global":
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
         emit2(st, "movq", "%rax", global_sym(m, ins.gidx) + "(%rip)")
-        # P3：unknown 全局写入同时写平行 tag 字。含 '$' 的 mangled 符号
-        # 在 stage0 的 MOperand 文法里是 Raw → 整条指令列 0（无缩进）。
         if m.tags_on == 1 and global_tag_eligible(m, ins.gidx):
             ts: str = tag_src(f, ins.uses[0])
             if ts.startswith("$"):
@@ -643,143 +634,129 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             else:
                 emit2(st, "movq", ts, "%rax")
                 emit(st, "movq %rax, " + global_tag_sym(m, ins.gidx) + "(%rip)")
-    elif ins.op == "load.extern":
-        # C 全局变量按声明宽度装载（C++ cpp-final:src/backend/cffi.cpp gen_load_extern）。
+    elif opcode == "load.extern":
         gen_load_extern(st, m, f, ins)
-    elif ins.op == "store.extern":
+    elif opcode == "store.extern":
         gen_store_extern(st, m, f, ins)
-    elif ins.op == "func.addr":
+    elif opcode == "func.addr":
         emit2(st, "leaq", ".Lclos" + str(ins.tgt) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
-    elif ins.op == "func.code":
+    elif opcode == "func.code":
         gen_func_code(st, m, f, ins)
-    elif ins.op == "load.slot":
+    elif opcode == "load.slot":
         gen_load_slot(st, m, f, ins)
-    elif ins.op == "setjmp":
+    elif opcode == "setjmp":
         gen_setjmp(st, f, ins)
-    elif ins.op == "store.slot":
+    elif opcode == "store.slot":
         gen_store_slot(st, m, f, ins)
-    elif ins.op == "mov":
-        # P0：stage0 backend IrOp::Mov（Gpr→Gpr / 栈槽之间按位拷贝）。
+    elif opcode == "copy":
         move_to(st, dst_mop(f, st, ins.dst), src_mop(f, st, ins.uses[0]))
-        # P3：unknown dst 的搬运同时搬 tag（tag 跟值走）。
         if vreg_tagged(f, ins.dst) == 1:
             move_to(st, tag_mem(f, ins.dst), tag_src(f, ins.uses[0]))
-    elif ins.op == "slot.addr":
+    elif opcode == "slot.addr":
         gen_slot_addr(st, f, ins)
-    elif bin_kind(ins.op) >= 0:
-        gen_bin(st, f, ins)
-    elif un_kind(ins.op) >= 0:
+    elif opcode == "alu":
+        gen_bin(st, f, ins, mi.mnemonic)
+    elif opcode == "unary":
         gen_un(st, f, ins)
-    elif cmp_kind(ins.op) >= 0:
+    elif opcode == "compare":
         gen_cmp(st, f, ins)
-    elif ins.op == "branch":
+    elif opcode == "branch":
         gen_branch(st, f, ins)
-    elif ins.op == "jump":
+    elif opcode == "jump":
         gen_jump(st, f, ins)
-    elif ins.op == "return":
+    elif opcode == "return":
         gen_return(st, m, f, ins)
-    elif ins.op == "call.direct":
-        gen_call_direct(st, m, f, ins)
-    elif ins.op == "obj.new":
+    elif opcode == "call.direct":
+        gen_call_direct(st, m, f, ins, mi.call[0])
+    elif opcode == "obj.new":
         gen_obj_new(st, m, f, ins)
-    elif ins.op == "struct.new":
+    elif opcode == "struct.new":
         gen_struct_new(st, m, f, ins)
-    elif ins.op == "struct.copy":
+    elif opcode == "struct.copy":
         gen_struct_copy(st, m, f, ins)
-    elif (ins.op == "field.get" or ins.op == "field.get1" or ins.op == "field.get1s" or
-          ins.op == "field.get2" or ins.op == "field.get2s" or
-          ins.op == "field.get4" or ins.op == "field.get4u" or
-          ins.op == "field.get4f"):
+    elif (opcode == "field.get" or opcode == "field.get1" or opcode == "field.get1s" or
+          opcode == "field.get2" or opcode == "field.get2s" or
+          opcode == "field.get4" or opcode == "field.get4u" or
+          opcode == "field.get4f"):
         gen_field_get(st, f, ins)
-    elif (ins.op == "field.set" or ins.op == "field.set1" or ins.op == "field.set2" or
-          ins.op == "field.set4" or ins.op == "field.set4f"):
+    elif (opcode == "field.set" or opcode == "field.set1" or opcode == "field.set2" or
+          opcode == "field.set4" or opcode == "field.set4f"):
         gen_field_set(st, f, ins)
-    elif ins.op == "field.addr":
+    elif opcode == "field.addr":
         gen_field_addr(st, f, ins)
-    elif ins.op == "ptr.load" or ins.op == "ptr.load4f":
+    elif opcode == "ptr.load" or opcode == "ptr.load4f":
         gen_ptr_load(st, f, ins)
-    elif (ins.op == "ptr.store" or ins.op == "ptr.store1" or ins.op == "ptr.store2" or
-          ins.op == "ptr.store4" or ins.op == "ptr.store4f"):
+    elif (opcode == "ptr.store" or opcode == "ptr.store1" or opcode == "ptr.store2" or
+          opcode == "ptr.store4" or opcode == "ptr.store4f"):
         gen_ptr_store(st, f, ins)
-    elif ins.op == "class.addr":
+    elif opcode == "class.addr":
         gen_class_addr(st, f, ins)
-    elif ins.op == "class.extaddr":
+    elif opcode == "class.extaddr":
         gen_class_extaddr(st, f, ins)
-    elif ins.op == "vcall.static":
+    elif opcode == "vcall.static":
         gen_vcall_static(st, f, ins)
-    elif ins.op == "vcall":
+    elif opcode == "vcall":
         if o2_try_guarded_vcall(st, m, f, ins) == 0:
             gen_vcall(st, f, ins, 0, -1)
-    elif ins.op == "super.vcall":
+    elif opcode == "super.vcall":
         gen_super_vcall(st, m, f, ins)
-    elif ins.op == "call.rt":
-        # M4 append：-O2 的 list.append 内联快路径（stage0 call_inst.cpp 的
-        # ListAppend → cpp-final:src/backend/inline_containers.cpp gen_append_inline）；-O0 保持
-        # 通用 pa_list_append 调用路径。
+    elif opcode == "call.rt":
         if m.plan.opt2 == 1 and ins.rt == "pa_list_append" and len(ins.uses) == 3:
             gen_append_o2(st, f, ins)
         else:
             gen_call_rt(st, m, f, ins)
-    elif ins.op == "call.extern":
-        # C 直调（签名驱动的 SysV 标量编组；见 asm_data.py gen_call_extern）。
+    elif opcode == "call.extern":
         gen_call_extern(st, m, f, ins)
-    elif ins.op == "list.new":
+    elif opcode == "list.new":
         gen_list_new(st, f, ins)
-    elif ins.op == "tuple.new":
+    elif opcode == "tuple.new":
         gen_tuple_new(st, f, ins)
-    elif ins.op == "index.get":
+    elif opcode == "index.get":
         gen_index_get_dispatch(st, f, ins)
-    elif ins.op == "index.get.unchecked":
+    elif opcode == "index.get.unchecked":
         gen_index_unchecked(st, f, ins)
-    elif ins.op == "index.set":
+    elif opcode == "index.set":
         gen_index_set_dispatch(st, f, ins)
-    elif ins.op == "index.set.unchecked":
+    elif opcode == "index.set.unchecked":
         gen_index_set_unchecked(st, f, ins)
-    elif ins.op == "len":
+    elif opcode == "len":
         gen_len(st, f, ins)
-    elif ins.op == "gen.new":
+    elif opcode == "gen.new":
         gen_gen_new(st, m, f, ins)
-    elif ins.op == "gen.set":
+    elif opcode == "gen.set":
         gen_gen_set(st, m, f, ins)
-    elif ins.op == "gen.state":
+    elif opcode == "gen.state":
         gen_gen_frame_field(st, m, f, ins, 0)
-    elif ins.op == "gen.closing":
+    elif opcode == "gen.closing":
         gen_gen_frame_field(st, m, f, ins, 40)
-    elif ins.op == "gen.exc":
+    elif opcode == "gen.exc":
         gen_gen_frame_field(st, m, f, ins, 64)
-    elif ins.op == "gen.take.exc":
+    elif opcode == "gen.take.exc":
         gen_gen_take_exc(st, m, f, ins)
-    elif ins.op == "gen.sent":
+    elif opcode == "gen.sent":
         gen_gen_sent(st, m, f, ins)
-        # P3：send 边界无 tag 来源 → UNK(0) 探针回退。stage0 ops.cpp
-        # GenSent 在 move 之后立刻 emit_tag_imm；生成器槽无 tag 字，不写会
-        # 残留上一轮 resume 的陈旧 tag。
         if vreg_tagged(f, ins.dst) == 1:
             emit_tag_imm(st, f, ins.dst, 0)
-    elif ins.op == "gen.await":
+    elif opcode == "gen.await":
         gen_gen_suspend(st, m, f, ins, 1)
-    elif ins.op == "gen.yield":
+    elif opcode == "gen.yield":
         gen_gen_suspend(st, m, f, ins, 0)
-    elif ins.op == "gen.rethrow":
+    elif opcode == "gen.rethrow":
         gen_gen_rethrow(st, m, f, ins)
-    elif ins.op == "gen.done":
+    elif opcode == "gen.done":
         gen_gen_done(st, m, f, ins)
-    elif ins.op == "eh.begin":
-        # stage0 gen_eh_begin：落保护区起点标签（紧随其后的第一条指令地址）
-        # 后进表驱动展开区。
+    elif opcode == "eh.begin":
         if st.ehb_seq[0] < len(st.ehb):
             emit(st, st.ehb[st.ehb_seq[0]] + ":")
             st.ehb_seq[0] += 1
         emit1(st, "call", "pa_eh_enter")
-    elif ins.op == "eh.end":
-        # stage0 gen_eh_end：先退标记再落终点标签（标签之后不在保护区里）。
+    elif opcode == "eh.end":
         emit1(st, "call", "pa_eh_leave")
         if st.ehe_seq[0] < len(st.ehe):
             emit(st, st.ehe[st.ehe_seq[0]] + ":")
             st.ehe_seq[0] += 1
-    elif ins.op == "eh.landing.pad":
-        # stage0 gen_eh_landing_pad：%rax 是展开包装指针，紧随的 EhLand 用它。
+    elif opcode == "eh.landing.pad":
         if st.ehlp_seq[0] < len(st.ehlp):
             emit(st, st.ehlp[st.ehlp_seq[0]] + ":")
             st.ehlp_seq[0] += 1
@@ -833,6 +810,22 @@ def invalidate_slot(st: EmitState, f: Func, slot: int) -> None:
             st.alias_gen[v] = -1
         j += 1
 
+def slot_write_clobbers(f: Func, slot: int, target: int) -> bool:
+    # A StoreSlot to target clobbers an alias of slot when it is the same
+    # named slot, or another slot promoted to the same physical register.
+    # Distinct stack slots have distinct addresses and never alias each other.
+    if slot == target:
+        return True
+    if slot < 0 or target < 0:
+        return False
+    if slot >= len(f.slot_reg) or target >= len(f.slot_reg):
+        return False
+    rs: str = f.slot_reg[slot]
+    if rs == "":
+        return False
+    rt: str = f.slot_reg[target]
+    return rt != "" and rt == rs
+
 def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> bool:
     # T-SPEED：块内首用位置/槽 store 点的按需扫描（等价于原 first_use_block +
     # stores_block 逐块表判据；只在「提升槽单次使用别名」分支调用，稀热路径）。
@@ -844,15 +837,18 @@ def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> bool:
             if u == ins.dst and kk < us:
                 us = kk
         kk += 1
+    if us <= st.cur_pos or us >= len(bl):
+        return False
     kk = st.cur_pos + 1
-    while kk < len(bl) and kk < us:
+    while kk < us:
         iu: Inst = bl[kk]
-        if iu.op == "store.slot" and iu.sidx == ins.sidx:
+        if iu.op == "store.slot" and slot_write_clobbers(f, ins.sidx, iu.sidx):
             return False
         kk += 1
     return True
 
 def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
+    pgo_emit_block_probe(st, m, f, bi)
     nv: int = f.nv
     # T-SPEED：块内状态用世代戳惰性失效（gen+1），列表只在 nv 增长时扩容。
     st.gen += 1
@@ -873,7 +869,8 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     window_done: str = ""
     i: int = 0
     while i < len(b.insts):
-        ins: Inst = b.insts[i]
+        selected: MachineInst = f.machine.blocks[bi][i]
+        ins: Inst = selected.source
         st.dst_loc = ""
         st.cur_pos = i
         if i == window_end:
@@ -884,7 +881,9 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             window_end = fp_try_window(st, m, f, b, i, window_done)
         # 1) cmp + branch 融合（条件只用于分支）
         if m.plan.opt2 == 1 and ((ins.op == "index.get.unchecked" and direct_index_branch(st, f, b.insts, i)) or
-                                 (ins.op == "bin.mod" and odd_divisible(st, f, b.insts, i))):
+                                 (ins.op == "bin.mod" and odd_divisible(st, f, b.insts, i)) or
+                                 ((ins.op == "bin.mod" or ins.op == "bin.and") and
+                                  int_test_branch(st, f, b.insts, i))):
             i += 3
             continue
         if i + 1 < len(b.insts):
@@ -895,6 +894,11 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
                         gen_cmp_branch(st, f, ins, nx)
                         i += 2
                         continue
+        # P33：相邻 int mul const + add const -> LEA（默认 SysV O2/O3）。
+        if m.plan.opt2 == 1 and ins.op == "bin.mul":
+            if int_affine_lea(st, m, f, b, i) == 2:
+                i += 2
+                continue
         # 2) 生产者 -> store.slot 融合（-O0：目标槽必须在寄存器）
         fused_slot: int = -1
         if i + 1 < len(b.insts):
@@ -929,7 +933,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         set_loc(st, f, ins.line, ins.origin)
         comment(st, ins.text)
         o_start: int = len(st.out)
-        gen_inst(st, m, f, ins)
+        gen_inst(st, m, f, selected)
         if o2_fuse_after(st, m, b, i, fuse_code):
             # M4 fpslot：本指令发射出的 call 行前后插浮点提升槽 spill/reload。
             fpslot_patch_calls(st, f, bi, i, o_start)
@@ -943,263 +947,3 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             i += 1
     if window_end == len(b.insts):
         emit(st, window_done + ":")
-
-def def_line(m: Module, fidx: int) -> int:
-    if fidx <= 0 or fidx - 1 >= len(m.deflines):
-        fail("no source line for function " + str(fidx))
-    return m.deflines[fidx - 1]
-
-def fn_name(m: Module, f: Func) -> str:
-    # m4-parity：lang_gaps 下 stage0 lower 给 IRFunction 填 debug_name（入口
-    # "<module>"、类方法 = 方法名）；IR dump 不带 debug_name，asm 侧按同一判据
-    # 重建（lower.cpp：is_entry → "<module>"；owner 存在 → f.name）。
-    if m.types.tagged == 1:
-        if f.idx == 0:
-            return "<module>"
-        i0: int = 0
-        while i0 < len(m.cls_names):
-            pre: str = m.cls_names[i0] + "_"
-            if len(f.irname) > len(pre) and f.irname[0:len(pre)] == pre:
-                rest: str = f.irname[len(pre):]
-                pos9: int = rest.rfind("_")
-                if pos9 > 0:
-                    return rest[:pos9]
-                return rest
-            i0 += 1
-    if f.idx == 0:
-        return m.plan.identity.label
-    # cpp-final:src/backend/codegen.cpp debug_display_name：lambda 合成名在 '$' 截断前
-    # 精确识别，显示 CPython 的 <lambda>；其它合成名保持旧口径。
-    if find_sub(f.irname, "$lambda_") >= 0:
-        return "<lambda>"
-    # cpp-final:src/backend/codegen.cpp debug_display_name：IR 函数名在 '$' 处截断，再去掉
-    # 末尾的 "_<数字>" 实例后缀（方法名因此是 <Class>_<method> 形式）。
-    nm: str = f.irname
-    d: int = find_sub(nm, "$")
-    if d >= 0:
-        nm = nm[:d]
-    pos: int = nm.rfind("_")
-    if pos > 0 and pos + 1 < len(nm):
-        digs: bool = True
-        i: int = pos + 1
-        while i < len(nm):
-            c: str = nm[i]
-            if c < "0" or c > "9":
-                digs = False
-            i += 1
-        if digs:
-            return nm[:pos]
-    return nm
-
-def emit_func(st: EmitState, m: Module, f: Func) -> None:
-    # M4：-O2 后端形态的前置分析（常量折叠/寄存器分配）；-O0 零调用。
-    o2_analyze(m, f)
-    # M4：入口剥离计划（stage0 cpp-final:src/backend/block.cpp PYADAMAS_ENTRY_PEEL）。
-    peel: list[object] = o2_peel_plan(st, m, f)
-    # M4：-O2 块发射顺序计划（stage0 cpp-final:src/backend/layout.cpp）；-O0 零成本（直返）。
-    # 剥离 bb0 时保持 IR 原序（stage0 同口径：peel.ok 不计算布局计划）。
-    if peel[0] == 0:
-        o2_layout_plan(m, f)
-    st.cur_block = -1
-    # 零开销异常（Z2-b2）：预扫 EH 标记并生成 LSDA 计划（stage0
-    # codegen_eh.cpp prepare_eh_plan；切段见 asm.py 的 eh_scan_plan）。
-    eh_idx: int = eh_scan_plan(st, f)
-    if eh_idx >= 0 or f.is_gen == 1 or f.is_gen_wrapper == 1:
-        f.loop_depth = []
-    emit(st, "")
-    emit(st, "# ---- " + f.irname + " (" + f.ret + ") ----")
-    emit(st, "\t.p2align 5")
-    emit(st, ".Lf" + str(f.idx) + ":")
-    emit(st, ".LdbgStart" + str(f.idx) + ":")
-    if m.plan.opt2 == 1:
-        # M4：stage0 -O2 的入口别名标签（cpp-final:src/backend/block.cpp，INLINE_OPT 默认开）。
-        emit(st, ".Lf" + str(f.idx) + "e:")
-    sym: str = f_sym(f)
-    abi_emit_type_func(st, sym)
-    emit(st, sym + ":")
-    abi_func_start(st, sym)
-    st.cur_loc = 0
-    st.cur_fi = -1
-    if eh_idx >= 0:
-        # personality / LSDA 必须落在 .cfi_startproc 与 .cfi_endproc 之间；
-        # 空计划（老 setjmp 路径函数）一个字节不发。
-        abi_cfi(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
-        abi_cfi(st, "\t.cfi_lsda 0x1b, .LLSDA" + asm_number(st, eh_idx, 2))
-    if fn_ptag_words(m, f) > 0:
-        # P3-1b：直调 tag ABI 双入口 gadget（stage0 cpp-final:src/backend/block.cpp：
-        # emit_ptag_entry 在 cfi/EH 之后、帧序言之前）。
-        emit_ptag_entry(st, f)
-    if peel[0] == 1:
-        # 序言之前用原始实参寄存器复刻入口比较；命中直接返回形参值。
-        o2_peel_entry(st, f, peel)
-    cfa: int = 8
-    if f.is_gen == 1:
-        # T-COV async：resume 序言 —— arg0 = pa_gen_new 分配的堆帧，先保住
-        # %r15（callee-saved）再接管为帧基址；槽/参数/帧记录都不在 C 栈上。
-        emit1(st, "pushq", "%r15")
-        abi_func_push(st, "%r15", 16)
-        emit2(st, "movq", st.abi.arg_int[0], "%r15")
-        if f.pad > 0:
-            emit2(st, "subq", "$" + str(f.pad), "%rsp")
-            abi_func_alloc(st, f.pad, 16 + f.pad)
-        abi_seh_endprolog(st)
-        # P3：tag 区清零（stage0 block.cpp emit_body_prologue：生成器在
-        # g.entry 块头清，每次 resume 都走）。生成器命名槽在 %r15 堆帧、无
-        # slot tag；这里只有 vreg tag 字，与 stage0 的 n_tag_words 同口径。
-        w0: int = 0
-        while w0 < f.n_tag_words:
-            emit2(st, "movq", "$0", tag_off_str(f, w0))
-            w0 += 1
-    else:
-        i = 0
-        while i < f.n_saved:
-            emit1(st, "pushq", f.saved_regs[i])
-            cfa += 8
-            abi_func_push(st, f.saved_regs[i], cfa)
-            i += 1
-        if f.pad > 0:
-            emit2(st, "subq", "$" + str(f.pad), "%rsp")
-            cfa = 8 + 8 * f.n_saved + f.pad
-            abi_func_alloc(st, f.pad, cfa)
-        abi_seh_endprolog(st)
-        # P3：tag 区清零（UNK=0 探针回退），在帧分配之后、槽清零之前
-        # （stage0 cpp-final:src/backend/block.cpp emit_body_prologue 的同一位置）。
-        w: int = 0
-        while w < f.n_tag_words:
-            emit2(st, "movq", "$0", tag_off_str(f, w))
-            w += 1
-        is_param: list[int] = zero_list(f.n_named)
-        for pp in f.params:
-            if pp.slot >= 0 and pp.slot < f.n_named:
-                is_param[pp.slot] = 1
-        s: int = 0
-        need_zero: list[int] = o2_need_zero(m, f)
-        while s < f.n_named:
-            if is_param[s] == 0:
-                if len(need_zero) == 0 or need_zero[s] == 1:
-                    loc0: str = slot_mop(f, s)
-                    # M4 fpslot：提升到 xmm 的浮点槽用 xorpd 清零
-                    # （stage0 cpp-final:src/backend/block.cpp：Reg 且 xmm → kXorpd；movq $0 非法）。
-                    if fpslot_is_xmm(loc0):
-                        emit2(st, "xorpd", loc0, loc0)
-                    else:
-                        emit2(st, "movq", "$0", loc0)
-            s += 1
-        # m4-parity + P3-1b：ptag 侧信道清零 / 形参 tag 装载（block.cpp）。
-        emit_ptag_prologue(st, m, f)
-        # 形参落位（cpp-final:src/backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
-        # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
-        ptypes: list[str] = []
-        ip: int = 0
-        while ip < len(f.params):
-            ptypes.append(f.params[ip].ty)
-            ip += 1
-        plocs: list[list[int]] = classify_args_abi(st.abi, ptypes)
-        i = 0
-        while i < len(f.params):
-            p: Param = f.params[i]
-            fp: int = plocs[i][0]
-            reg: int = plocs[i][1]
-            off2: int = plocs[i][2]
-            # M4：形参入口寄存器直通的槽不落实参（值一直在入口实参寄存器里）。
-            if pin_skip_param(f, p):
-                i += 1
-                continue
-            if off2 >= 0:
-                emit2(st, "movq", str(f.bytes + 8 + off2) + "(%rsp)", "%rax")
-                move_to(st, slot_mop(f, p.slot), "%rax")
-            elif fp == 1:
-                emit2(st, "movsd", "%xmm" + str(reg), slot_mop(f, p.slot))
-            else:
-                move_to(st, slot_mop(f, p.slot), st.abi.arg_int[reg])
-            i += 1
-        if f.has_env == 1:
-            # T-COV-2：有捕获的嵌套函数入口从 %r10 拿闭包环境（stage0
-            # cpp-final:src/backend/block.cpp：f.env_slot >= 0 → movq %r10, slot；位置在形参落位
-            # 之后、帧记录之前）。
-            emit2(st, "movq", "%r10", slot_mop(f, f.env_slot))
-        if f.rec_words > 0:
-            # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
-            ft_op: str = abi_tls(st, "pa_frame_top")
-            if st.abi.win64 == 1:
-                abi_tls_win_base(st, "%r10", "%r11")
-                ft_op = "pa_frame_top@secrel32(%r10)"
-            emit2(st, "movq", ft_op, "%rax")
-            emit2(st, "movq", "%rax", rec_off(f, 0))
-            emit2(st, "movq", "$" + str(f.rec_entries), rec_off(f, 1))
-            if f.scan_words > 0:
-                emit2(st, "leaq", str(f.out_bytes + 8 * f.n_named) + "(%rsp)", "%rax")
-                emit2(st, "movq", "%rax", rec_off(f, 2))
-            else:
-                emit2(st, "movq", "$0", rec_off(f, 2))
-            emit2(st, "movq", "$" + str(f.scan_words), rec_off(f, 3))
-            if len(f.scan_mask) > 0:
-                emit2(st, "leaq", ".Lscanmask" + str(f.idx) + "(%rip)", "%rax")
-                emit2(st, "movq", "%rax", rec_off(f, 4))
-            else:
-                emit2(st, "movq", "$0", rec_off(f, 4))
-            ri: int = 6
-            k2: int = 0
-            while k2 < len(f.owned):
-                emit2(st, "leaq", slot_mop(f, f.owned[k2]), "%rax")
-                if f.owned_unknown[k2] == 1:
-                    emit1(st, "orq", "$1, %rax")
-                emit2(st, "movq", "%rax", rec_off(f, ri))
-                ri += 1
-                k2 += 1
-            for sc in f.scan:
-                emit2(st, "leaq", slot_mop(f, sc), "%rax")
-                emit1(st, "orq", "$2, %rax")
-                emit2(st, "movq", "%rax", rec_off(f, ri))
-                ri += 1
-            emit2(st, "leaq", str(f.bytes + 8) + "(%rsp)", "%rax")
-            emit2(st, "movq", "%rax", rec_off(f, 5))
-            emit2(st, "leaq", rec_off(f, 0), "%rax")
-            emit2(st, "movq", "%rax", ft_op)
-    if m.plan.identity.entry == 0 and f.idx == 0:
-        # 被导入模块 init 的序言先把本模块全局根表交给 GC（stage0
-        # cpp-final:src/backend/block.cpp emit_body_prologue 之后、递归栈检查之前）。
-        asm_emit_gc_add_roots(st, m)
-    cold: str = ""
-    ok: str = ""
-    if f.self_rec == 1:
-        cold = fresh_label(st, "gdc")
-        ok = fresh_label(st, "gdo")
-        emit2(st, "cmpq", "pa_stack_floor(%rip)", "%rsp")
-        emit1(st, "jb", cold)
-        emit(st, ok + ":")
-    else:
-        emit2(st, "cmpq", "pa_stack_floor(%rip)", "%rsp")
-        emit1(st, "jae", "1f")
-        emit1(st, "call", "pa_recursion_guard")
-        emit(st, "\t1:")
-    if peel[0] == 1:
-        o2_peel_body_entry(st, f, peel)
-    # M4：按布局计划的顺序发射块（未重排 = IR 序；对齐链与顺序落入判据
-    # 同口径，见 asm_o2_layout.lay_emit_func_blocks）。
-    last_bi = lay_emit_func_blocks(st, m, f, peel[0])
-    # cpp-final:src/backend/block.cpp 同口径：最后发射的块为空或无终结指令（lower 漏终止
-    # 指令；dict 迭代的 end_unreachable 死块就是这种）→ 兜底尾声。
-    last_b: Block = f.blocks[last_bi]
-    if len(last_b.insts) == 0 or not block_terminated(last_b):
-        emit(st, "\txorl %eax, %eax")
-        emit_epilogue(st, f)
-    if f.self_rec == 1:
-        emit(st, cold + ":")
-        emit1(st, "call", "pa_recursion_guard")
-        emit1(st, "jmp", ok)
-    if len(st.index_misses) > 0:
-        emit_index_misses(st, f)
-    if peel[0] == 1:
-        o2_peel_tail(st, f, peel)
-    emit(st, ".LdbgEnd" + str(f.idx) + ":")
-    abi_func_end(st)
-    abi_emit_size_func(st, sym)
-    if len(f.scan_mask) > 0:
-        # 临时区保守扫描位图：静态只读数据，地址编译期可定。
-        abi_ro_section_begin(st)
-        emit(st, "\t.align 8")
-        emit(st, ".Lscanmask" + str(f.idx) + ":")
-        for w in f.scan_mask:
-            emit(st, "\t.quad 0x" + hexpad16(w))
-        abi_ro_section_end(st)

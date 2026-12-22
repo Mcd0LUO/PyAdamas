@@ -7,7 +7,7 @@
 # ── R43-SPLIT-HEADER 结束 ──
 def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
                     lt: str, rt: str) -> int:
-    # stage0 compare_ops：big/big、big/int 走 pa_big_cmp；big/float 用精确
+    # compare_ops：big/big、big/int 走 pa_big_cmp；big/float 用精确
     # 混比 pa_big_cmp_f64（NaN=-2，序比较再与「!= -2」取 and）。
     exp: str = m.expect
     m.expect = ""
@@ -63,7 +63,7 @@ def big_compare_values(m: IrMod, f: IrFn, kind: str, a: int, b: int,
 
 
 def any_arith_code(op: str) -> int:
-    # stage0 expr_ops.cpp any_arith_op（与 runtime/rt_any.c 的 PA_ANY_ARITH 对应）。
+    # any_arith_op（与 runtime/rt_any.c 的 PA_ANY_ARITH 对应）。
     if op == "+":
         return 0
     if op == "-":
@@ -81,7 +81,7 @@ def any_arith_code(op: str) -> int:
 
 
 def any_big_binary_code(op: str) -> int:
-    # stage0 expr_ops lower_any_big_binary 的 opcode（PA_ANY_BIG_*，rt_any.c）：
+    # expr_ops lower_any_big_binary 的 opcode（PA_ANY_BIG_*，rt_any.c）：
     # & | ^ ** << >> 在 unknown 域走 pa_any_big_binary（needs_dynamic_big 时）。
     if op == "&":
         return 0
@@ -98,16 +98,16 @@ def any_big_binary_code(op: str) -> int:
     return -1
 
 
-def any_big_desc(t: str) -> int:
-    # stage0 lower_any_big_binary 的 desc：u64 操作数用 'u'（无符号语义），其余
+def any_big_desc(imports_ctx: PyImportContext, t: str) -> int:
+    # lower_any_big_binary 的 desc：u64 操作数用 'u'（无符号语义），其余
     # 与 any_desc 同口径（该常量只影响 -O0 IR 形态；asm 侧 tag 按 vreg 类型重算）。
     if t == "u64":
         return 117
-    return any_desc_of(t)
+    return any_desc_of(imports_ctx, t)
 
 
 def any_cmp_code(kind: str) -> int:
-    # stage0 compare_ops.cpp any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
+    # any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
     i: int = relation_kind(kind)
     if i >= 0:
         return RELATIONS[i].dynamic
@@ -122,14 +122,14 @@ def any_cmp_prep(m: IrMod, f: IrFn, v: int, t: str) -> int:
     return v
 
 
-def any_cmp_desc(t: str) -> int:
+def any_cmp_desc(imports_ctx: PyImportContext, t: str) -> int:
     if t == IR_NONE or t == IR_BOOL:
-        return any_desc_of("unknown")
-    return any_desc_of(t)
+        return any_desc_of(imports_ctx, "unknown")
+    return any_desc_of(imports_ctx, t)
 
 
-def any_desc_of(t: str) -> int:
-    # stage0 cpp-final:src/lower/any_desc.h：静态域描述符（'x' 未知 / 'f' float / 's' str /
+def any_desc_of(imports_ctx: PyImportContext, t: str) -> int:
+    # 静态域描述符（'x' 未知 / 'f' float / 's' str /
     # 'b' big / 'i' int,bool,None / 'o' 其它堆）。
     if t in ("", "unknown") or ty_opt_inner(t) == "unknown":
         return 120
@@ -141,17 +141,17 @@ def any_desc_of(t: str) -> int:
         return 98
     if t == IR_INT or t == IR_BOOL or t == IR_NONE:
         return 105
-    if is_heap(t) == 1:
+    if is_heap(imports_ctx, t) == 1:
         return 111
     return 105
 
 
 # ──用户类/模块类的运算符 dunder（静态类型面）───────────────────────────
-# stage0 cpp-final:src/typecheck/operators.cpp 的 dunder_binop_ret / dunder_unary_ret：类实例
+# dunder_binop_ret / dunder_unary_ret：类实例
 # 有一元/二元 dunder 时，表达式静态类型 = 方法声明的返回类型。降级层
 # （lower_op.gen_dunder_binop / gen_dunder_unary）用同一套判据发 vcall。
 def dunder_binop_names(op: str) -> list[str]:
-    # [正向名, 反射名]（stage0 dunder_binop_ret 的 tbl：+ - * / // % **）。
+    # [正向名, 反射名]（dunder_binop_ret 的 tbl：+ - * / // % **）。
     if op == "+":
         return ["__add__", "__radd__"]
     if op == "-":
@@ -169,16 +169,16 @@ def dunder_binop_names(op: str) -> list[str]:
     return []
 
 
-def dunder_lk_sig_ok(ci: Cls, mi: int, nargs: int) -> bool:
-    # stage0 dunder_call 的签名判据（普通方法、无 *args/**kwargs、位置形参个数
+def dunder_lk_sig_ok(scope_ctx: PyImportContext, ci: Cls, mi: int, nargs: int) -> bool:
+    # dunder_call 的签名判据（普通方法、无 *args/**kwargs、位置形参个数
     # = self + nargs）；返回类型是否可用由调用方判。
     ow: int = ci.lk_owner[mi]
     oi: int = ci.lk_own[mi]
-    if ow < 0 or oi < 0 or ow >= len(CLASSES):
+    if ow < 0 or oi < 0 or ow >= len(scope_ctx.registry.items):
         return False
-    if oi >= len(CLASSES[ow].method_meta):
+    if oi >= len(scope_ctx.registry.items[ow].method_meta):
         return False
-    meta: list[int] = CLASSES[ow].method_meta[oi]
+    meta: list[int] = scope_ctx.registry.items[ow].method_meta[oi]
     if len(meta) < 4:
         return False
     if meta[0] != nargs or meta[1] != 0 or meta[2] != 0 or meta[3] != 0:
@@ -186,90 +186,90 @@ def dunder_lk_sig_ok(ci: Cls, mi: int, nargs: int) -> bool:
     return len(ci.lk_ptys[mi]) == nargs + 1
 
 
-def pm_cls_assignable_ty(pt: str, aty: str) -> int:
-    # stage0 assignable 的模块类单继承子集（形参类 ← 实参类沿基类链可达）。
+def pm_cls_assignable_ty(imports_ctx: PyImportContext, pt: str, aty: str) -> int:
+    # assignable 的模块类单继承子集（形参类 ← 实参类沿基类链可达）。
     if pt == aty:
         return 1
-    ci: int = pymodcls_by_ty(aty)
+    ci: int = pymodcls_by_ty(imports_ctx, aty)
     if ci < 0:
         return 0
-    mod: str = PM_C_MOD[ci]
+    mod: str = imports_ctx.layouts[ci].mod
     cur: int = ci
     while cur >= 0:
-        if PM_C_NAME[cur] == pt:
+        if imports_ctx.layouts[cur].name == pt:
             return 1
-        if pymodcls_base_ci(cur) < 0:
+        if pymodcls_base_ci(imports_ctx, cur) < 0:
             return 0
-        cur = pymodcls_base_ci(cur)
+        cur = pymodcls_base_ci(imports_ctx, cur)
     return 0
 
 
-def dunder_arg_ok(pt: str, aty: str) -> int:
-    # stage0 dunder_call 的实参可赋值判据：形参是具体类时实参必须可赋值，
+def dunder_arg_ok(imports_ctx: PyImportContext, pt: str, aty: str) -> int:
+    # dunder_call 的实参可赋值判据：形参是具体类时实参必须可赋值，
     # unknown/未类型化放行（由用户保证）；非类形参不做检查。
-    # 形参是显式联合（"Q | float"，落在 unknown 值域）时 stage0 直接放行
+    # 形参是显式联合（"Q | float"，落在 unknown 值域）时直接放行
     # （dunder_call 的判据只看 TyKind::Class，联合不是类 → continue），装箱由
     # 调用点的 coerce 负责（union → unknown：float 走 pa_any_from_f64）。
     if pt != "unknown" and ty_union_domain(pt) == 1:
         return 1
-    if cls_find(pt) >= 0:
+    if cls_find(imports_ctx, pt) >= 0:
         if aty in ("unknown", ""):
             return 1
-        if cls_find(aty) < 0:
+        if cls_find(imports_ctx, aty) < 0:
             return 0
-        return cls_assignable_ty(pt, aty)
-    if pymodcls_by_ty(pt) >= 0:
+        return cls_assignable_ty(imports_ctx, pt, aty)
+    if pymodcls_by_ty(imports_ctx, pt) >= 0:
         if aty in ("unknown", ""):
             return 1
-        return pm_cls_assignable_ty(pt, aty)
+        return pm_cls_assignable_ty(imports_ctx, pt, aty)
     return 1
 
 
-def dunder_side_ret(st: str, ot: str, name: str) -> str:
+def dunder_side_ret(imports_ctx: PyImportContext, st: str, ot: str, name: str) -> str:
     # 一类一侧的 dunder 可用性 + 返回类型；"" = 该侧没有可用实现。
-    ci: int = cls_find(st)
+    ci: int = cls_find(imports_ctx, st)
     if ci >= 0:
-        if CLASSES[ci].is_exc == 1:
+        if imports_ctx.registry.items[ci].is_exc == 1:
             return ""
-        mi: int = cls_lk_find(CLASSES[ci], name)
-        if mi < 0 or not dunder_lk_sig_ok(CLASSES[ci], mi, 1):
+        mi: int = cls_lk_find(imports_ctx.registry.items[ci], name)
+        if mi < 0 or not dunder_lk_sig_ok(imports_ctx, imports_ctx.registry.items[ci], mi, 1):
             return ""
-        if dunder_arg_ok(CLASSES[ci].lk_ptys[mi][1], ot) == 0:
+        if dunder_arg_ok(imports_ctx, imports_ctx.registry.items[ci].lk_ptys[mi][1], ot) == 0:
             return ""
-        r: str = CLASSES[ci].lk_rets[mi]
+        r: str = imports_ctx.registry.items[ci].lk_rets[mi]
         if r == "":
             return "unknown"
         return r
-    pci: int = pymodcls_by_ty(st)
+    pci: int = pymodcls_by_ty(imports_ctx, st)
     if pci >= 0:
-        row: int = pymodcls_method_row(pci, name)
-        if row < 0 or PM_M_KIND[row] != 0:
+        row: int = pymodcls_method_row(imports_ctx, pci, name)
+        if row < 0 or imports_ctx.methods[row].kind != 0:
             return ""
-        if len(PM_M_PTYS[row]) != 1:
+        if len(imports_ctx.methods[row].signature.params) != 1:
             return ""
-        if PM_M_PTYS[row][0][0:1] == "*":
+        if imports_ctx.methods[row].signature.params[0][0:1] == "*":
             return ""
-        if dunder_arg_ok(PM_M_PTYS[row][0], ot) == 0:
+        if dunder_arg_ok(imports_ctx, imports_ctx.methods[row].signature.params[0], ot) == 0:
             return ""
-        if PM_M_RET[row] == "":
+        if imports_ctx.methods[row].signature.ret == "":
             return ""
-        return PM_M_RET[row]
+        return imports_ctx.methods[row].signature.ret
     return ""
 
 
-def dunder_binop_ret(op: str, lt: str, rt: str) -> str:
-    # stage0 dunder_binop_ret：先左操作数的正向 dunder，再右操作数的反射版。
+def dunder_binop_ret(imports_ctx: PyImportContext, op: str, lt: str, rt: str) -> str:
+    # dunder_binop_ret：先左操作数的正向 dunder，再右操作数的反射版。
     nm: list[str] = dunder_binop_names(op)
     if not nm:
         return ""
-    r: str = dunder_side_ret(lt, rt, nm[0])
+    r: str = dunder_side_ret(imports_ctx, lt, rt, nm[0])
     if r != "":
         return r
-    return dunder_side_ret(rt, lt, nm[1])
+    return dunder_side_ret(imports_ctx, rt, lt, nm[1])
 
 
 def dunder_unary_name(op: str) -> str:
-    # stage0 lower_unary / typecheck UnaryOp 的指派（not 不走 dunder）。
+    # lower_unary / typecheck UnaryOp 的指派（not 不走 dunder）。
     if op == "-":
         return "__neg__"
     if op == "+":
@@ -279,29 +279,29 @@ def dunder_unary_name(op: str) -> str:
     return ""
 
 
-def dunder_unary_ret(name: str, t: str) -> str:
-    # stage0 dunder_unary_ret：self 之外无位置形参的一元 dunder 的返回类型。
+def dunder_unary_ret(imports_ctx: PyImportContext, name: str, t: str) -> str:
+    # dunder_unary_ret：self 之外无位置形参的一元 dunder 的返回类型。
     if name == "":
         return ""
-    ci: int = cls_find(t)
+    ci: int = cls_find(imports_ctx, t)
     if ci >= 0:
-        if CLASSES[ci].is_exc == 1:
+        if imports_ctx.registry.items[ci].is_exc == 1:
             return ""
-        mi: int = cls_lk_find(CLASSES[ci], name)
-        if mi < 0 or not dunder_lk_sig_ok(CLASSES[ci], mi, 0):
+        mi: int = cls_lk_find(imports_ctx.registry.items[ci], name)
+        if mi < 0 or not dunder_lk_sig_ok(imports_ctx, imports_ctx.registry.items[ci], mi, 0):
             return ""
-        r: str = CLASSES[ci].lk_rets[mi]
+        r: str = imports_ctx.registry.items[ci].lk_rets[mi]
         if r == "":
             return "unknown"
         return r
-    pci: int = pymodcls_by_ty(t)
+    pci: int = pymodcls_by_ty(imports_ctx, t)
     if pci >= 0:
-        row: int = pymodcls_method_row(pci, name)
-        if row < 0 or PM_M_KIND[row] != 0 or len(PM_M_PTYS[row]) != 0:
+        row: int = pymodcls_method_row(imports_ctx, pci, name)
+        if row < 0 or imports_ctx.methods[row].kind != 0 or len(imports_ctx.methods[row].signature.params) != 0:
             return ""
-        if PM_M_RET[row] == "":
+        if imports_ctx.methods[row].signature.ret == "":
             return ""
-        return PM_M_RET[row]
+        return imports_ctx.methods[row].signature.ret
     return ""
 
 
@@ -325,14 +325,12 @@ def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         elif lt == "big" or rt == "big":
             hit = big_compare_values(m, f, scalar, a, b, lt, rt)
         elif is_dyn_ty(lt) or is_dyn_ty(rt):
-            # 链式比较里任一侧 unknown（典型形态：`(yield x) < 5 < 6`
-            # 的 send 值静态类型未知）——按运行期标签分派（stage0 的
-            # lower_cmp_single 的 unknown 分支：pa_any_cmp(cop, l, r, desc*)).
+            # 链式比较中任一侧为 unknown 时按运行时标签分派，例如 yield 的 send 值。
             cop: int = any_cmp_code(scalar)
             ca0: int = any_cmp_prep(m, f, a, lt)
             cb0: int = any_cmp_prep(m, f, b, rt)
-            cdl: int = e_const_int(m, f, any_cmp_desc(lt))
-            cdr: int = e_const_int(m, f, any_cmp_desc(rt))
+            cdl: int = e_const_int(m, f, any_cmp_desc(m.imports, lt))
+            cdr: int = e_const_int(m, f, any_cmp_desc(m.imports, rt))
             hit = e_call_rt(m, f, "pa_any_cmp", IR_BOOL,
                             [e_const_int(m, f, cop), ca0, cb0, cdl, cdr])
         elif is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
@@ -360,7 +358,7 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) > 1:
         return compare_chain(m, f, env, n)
     op: str = n.labels[0]
-    # T-COV：type(expr) == T / != T 的常量折叠（stage0 -O0 实测形态）：
+    # type(expr) == T / != T 的常量折叠（-O0 实测形态）：
     # 先求值 expr（值丢弃）→ const.str(expr 静态类型名) + mov ; type →
     # const.str(目标类型名) + mov ; type → 比较结果按名字相等直接 const bool。
     if op in ("==", "!="):
@@ -385,9 +383,9 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if nmt not in ("int", "str", "float", "bool", "bytes", "list", "dict", "tuple"):
                 unsup("type() comparison with " + nmt)
             e1: int = e_const_str(m, f, intern_str(m, snt))
-            fn_def(m, f, "type", "mov " + vs(e1))
+            builder_def(m, f, "type", rec_unary("mov", e1))
             e2: int = e_const_str(m, f, intern_str(m, nmt))
-            fn_def(m, f, "type", "mov " + vs(e2))
+            builder_def(m, f, "type", rec_unary("mov", e2))
             eqv: int = 0
             if snt == nmt:
                 eqv = 1
@@ -411,7 +409,7 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_type_compare(m, f, env, n, kind)
     if op in ("==", "!="):
         return gen_eq_ne(m, f, env, n, kind)
-    # 以下只剩大小比较（< <= > >=）。stage0 lower_cmp_single 的顺序：
+    # 以下只剩大小比较（< <= > >=）。lower_cmp_single 的顺序：
     # dunder __lt__/__le__/__gt__/__ge__ → 容器编译期报错 → str/bytes →
     # big → unknown 域 → 数值域。
     dcv: int = gen_dunder_cmp(m, f, env, n, kind)
@@ -425,14 +423,14 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         a0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         b0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, a0, b0)
-    # T-COV：bytes 比较（stage0 IR 同为 cmp.*，后端走 pa_bytes_cmp）。
+    # bytes 比较（IR 同为 cmp.*，后端走 pa_bytes_cmp）。
     if lt == "bytes" or rt == "bytes":
         if lt != "bytes" or rt != "bytes":
             unsup("comparison bytes with " + lt + "/" + rt)
         ab0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         bb0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, ab0, bb0)
-    # datetime / timedelta 的按值比较（stage0 compare_ops.cpp 的
+    # datetime / timedelta 的按值比较（
     # datetime/timedelta 分支）：三路比较入口 + 与 0 比较。必须放在
     # 「数值域」判定之前 —— dt/td 不是数值类型。
     if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
@@ -441,9 +439,9 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if dcv2 >= 0:
             return dcv2
         unsup("comparison on datetime/timedelta")
-    # 容器的大小比较：stage0 在 lower 期报 "ordering comparison on ... is not
+    # 容器的大小比较：在 lower 期报 "ordering comparison on ... is not
     # supported by the code generator yet" 并给常量；canonical 语料不会出现
-    # （stage0 自己就拒绝），这里 fail-closed。
+    # （自己就拒绝），这里 fail-closed。
     if ty_is_list_ty(lt) == 1 or ty_is_list_ty(rt) == 1:
         unsup("comparison list with " + lt + "/" + rt)
     if ty_is_seq_ty(lt) == 1 or ty_is_seq_ty(rt) == 1:
@@ -451,21 +449,21 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if ty_is_dict_ty(lt) or ty_is_dict_ty(rt):
         unsup("dict ordering comparison")
     if ty_is_set_ty(lt) or ty_is_set_ty(rt):
-        # cov-set：set 的 </<=/>/>=（stage0 pa_set_cmp，mode Le/Lt/Ge/Gt）。
+        # cov-set：set 的 </<=/>/>=（pa_set_cmp，mode Le/Lt/Ge/Gt）。
         if not ty_is_set_ty(lt) or not ty_is_set_ty(rt):
             unsup("comparison set with " + lt + "/" + rt)
         return gen_set_compare(m, f, env, n, op, lt, rt)
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
     if is_dyn_ty(lt) or is_dyn_ty(rt):
-        # stage0 compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
+        # compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
         # （按运行期标签分派 int/boxed float/str 混比）。
         cop: int = any_cmp_code(kind)
         ca: int = any_cmp_prep(m, f, gen_expr(m, f, env, n.kids[0]), lt)
         cb: int = any_cmp_prep(m, f, gen_expr(m, f, env, n.kids[1]), rt)
         cv: int = e_const_int(m, f, cop)
-        cdl: int = e_const_int(m, f, any_cmp_desc(lt))
-        cdr: int = e_const_int(m, f, any_cmp_desc(rt))
+        cdl: int = e_const_int(m, f, any_cmp_desc(m.imports, lt))
+        cdr: int = e_const_int(m, f, any_cmp_desc(m.imports, rt))
         return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [cv, ca, cb, cdl, cdr])
     if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("comparison on non-int")
@@ -483,44 +481,12 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_cmp(m, f, kind, a, b)
 
 
-class ContainerType:
-    def __init__(self, kind: str, args: list[str]) -> None:
-        self.kind: str = kind
-        self.args: list[str] = args
-
-
-def parse_container_type(text: str) -> ContainerType:
-    start: int = text.find("[")
-    args: list[str] = []
-    if start <= 0 or not text.endswith("]"):
-        return ContainerType(text, args)
-    if start + 2 < len(text):
-        args = ty_split_top(text[start + 1:-1])
-    return ContainerType(text[:start], args)
-
-
-def dict_key_ty(ty: str) -> str:
-    if not ty.startswith("dict["):
-        return ""
-    parsed: ContainerType = parse_container_type(ty)
-    if len(parsed.args) != 2:
-        return ""
-    return parsed.args[0]
-
-
-def list_elem_ty_of(ty: str) -> str:
-    # "list[int]" -> "int"；非 list 返回空串。
-    if not ty.startswith("list["):
-        return ""
-    return list_inner_ty(ty)
-
-
 def is_dyn_ty(t: str) -> bool:
     return t == "unknown" or ty_opt_inner(t) == "unknown"
 
 
 def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
-    # stage0 lower Compare(In/NotIn)：先求左值再求右值，容器是右操作数。
+    # lower Compare(In/NotIn)：先求左值再求右值，容器是右操作数。
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
     v: int = gen_expr(m, f, env, n.kids[0])
@@ -532,16 +498,15 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
     # 已求值的 v-in-r 降级（gen_contains 与 operator.contains 共用；实参求值
     # 顺序由调用方保证）。
     flag: int = -1
-    kty: str = dict_key_ty(rt)
-    ety: str = list_elem_ty_of(rt)
+    kty: str = m.semantic.types.dict_key(rt)
+    ety: str = m.semantic.types.list_element(rt)
     if kty != "":
         v = coerce_receiver(m, f, v, lt, kty)
         flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
     elif ty_is_set_ty(rt):
         # cov-set：`x in <set>` 走 pa_dict_contains（键按元素类型 coerce）。
-        setet: str = set_elem_ty(rt)
-        if setet != "unknown":
-            v = coerce_receiver(m, f, v, lt, setet)
+        setet: str = m.semantic.types.set_element(rt)
+        v = coerce_receiver(m, f, v, lt, setet)
         flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
     elif ety != "":
         v = coerce_receiver(m, f, v, lt, ety)
@@ -554,8 +519,8 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
         elif ety == "big":
             flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                              [r, v, e_const_int(m, f, 4)])
-        elif ety == "unknown" or ty_is_cls(ety):
-            # T-COV cov-unk：list[unknown] 的 in —— stage0 compare_ops
+        elif ety == "unknown" or ty_is_cls(m.imports, ety):
+            # cov-unk：list[unknown] 的 in —— compare_ops
             # 通用入口 ListContains(recv, value, key_kind=3)，运行期按元素
             # 实际种类做内容比较（未知种类不再退化成指针比较）。
             # P0：value 已在 ety 分支上方按 ety 统一 coerce 过一次，
@@ -566,9 +531,9 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
             unsup("in list[" + ety + "]")
     elif ty_is_tuple_ty(rt) == 1:
         # 模块链：固定 tuple 的 `x in ("s", "p", "c")`（stdlib/struct.py）——
-        # stage0 compare_ops 对 Tuple 走通用 ListContains(r, v, key_kind(et))
+        # compare_ops 对 Tuple 走通用 ListContains(r, v, key_kind(et))
         # （同构元素；key_kind：0=int/bool、1=str、2=float、3=其它）。
-        tes: list[str] = tuple_elem_tys(rt)
+        tes: list[str] = m.semantic.types.tuple_elements(rt)
         if len(tes) == 0 or tes[len(tes) - 1] == "...":
             unsup("in tuple[str, str, str]")
         ck0: int = key_kind_of(tes[0])
@@ -585,19 +550,19 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
         flag = e_call_rt(m, f, "pa_range_contains", IR_BOOL, [r, v])
     elif rt == IR_STR or (rt == "bytes" and lt == "bytes"):
         flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
-    elif ty_is_cls(rt) or pymodcls_is_ty(rt):
-        # `x in <类实例>` → dunder __contains__ 的 vcall（stage0
-        # compare_ops.cpp 的 TyKind::Class 分支：实参 coerce 到形参类型、
+    elif ty_is_cls(m.imports, rt) or pymodcls_is_ty(m.imports, rt):
+        # `x in <类实例>` → dunder __contains__ 的 vcall（
+        # TyKind::Class 分支：实参 coerce 到形参类型、
         # 返回类型必须是 bool）。
-        if not iter_m_total(rt, "__contains__", 1):
+        if not iter_m_total(m.imports, rt, "__contains__", 1):
             unsup("in " + rt + " (no usable __contains__)")
-        wty: str = iter_m_param_ty(rt, "__contains__", 0)
+        wty: str = iter_m_param_ty(m.imports, rt, "__contains__", 0)
         if wty not in ("", "unknown"):
             v = coerce(m, f, v, lt, wty)
-        flag = e_vcall(m, f, iter_m_slot(rt, "__contains__"), IR_BOOL, [r, v])
+        flag = e_vcall(m, f, iter_m_slot(m.imports, rt, "__contains__"), IR_BOOL, [r, v])
     elif rt == "unknown":
         # T-COV cov-unk：容器静态类型 unknown（多态退化的裸 unknown）→
-        # stage0 compare_ops 的 AnyContains 运行期分派（str/dict/set/list/
+        # compare_ops 的 AnyContains 运行期分派（str/dict/set/list/
         # tuple/range 都支持，非容器抛 TypeError）。
         flag = e_call_rt(m, f, "pa_any_contains", IR_BOOL, [r, v])
     else:
@@ -608,13 +573,13 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
 
 
 def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
-    # int/bool 的真值就是值本身（stage0 truth_bool 对这两类不加 IR）。
+    # int/bool 的真值就是值本身（truth_bool 对这两类不加 IR）。
     if ty == IR_INT or ty == IR_BOOL:
         return v
-    # float 真值：stage0 直接把 float vreg 交给 branch（0.0 假 / NaN 真由后端判）。
+    # float 真值：直接把 float vreg 交给 branch（0.0 假 / NaN 真由后端判）。
     if ty == IR_FLOAT:
         return v
-    # str 真值：stage0 truth_bool 对 str 不加 IR，branch 直接吃 str vreg；
+    # str 真值：truth_bool 对 str 不加 IR，branch 直接吃 str vreg；
     # 后端对堆类型发 `cmpq $0, (%rax)`（测 +0 的 len），空串为假。
     if ty == IR_STR:
         return v
@@ -624,24 +589,24 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
         # +0 的 len 探针判空；与 str 的 branch 直接吃 vreg 同口径）。
         return v
     if ty == "big":
-        # stage0 truth_bool：big → pa_big_truth（零为假）。
+        # truth_bool：big → pa_big_truth（零为假）。
         return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
     # T-COV B04：Optional 真值（re.Match | None 等）→ 运行期 pa_truth_unknown
-    # （stage0 truth_bool 的 Optional 分支）。
+    # （truth_bool 的 Optional 分支）。
     if len(ty) > 7 and ty[len(ty) - 7:len(ty)] == " | None":
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
-    # T-COV B18：unknown/未定型值的真值 → 运行期按标签判（stage0 truth_bool
+    # unknown/未定型值的真值 → 运行期按标签判（truth_bool
     # 的 Unknown 分支 → TruthAny：机器字可能是 int/空串/空容器/None）。
     if ty in ("unknown", ""):
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
-    if cls_find(ty) >= 0:
+    if cls_find(m.imports, ty) >= 0:
         return class_bool_value(m, f, v, ty)
     unsup("truth value of " + ty)
     return v
 
 
-def boolop_join_ty(a: str, b: str) -> str:
-    # stage0 typecheck join_into 的本子集移植（BoolOp 逐对 join 用）。
+def boolop_join_ty(scope_ctx: PyImportContext, a: str, b: str) -> str:
+    # typecheck join_into 的本子集移植（BoolOp 逐对 join 用）。
     if a == b:
         return a
     if a == "unknown" or b == "unknown":
@@ -659,19 +624,19 @@ def boolop_join_ty(a: str, b: str) -> str:
             return IR_FLOAT
         return IR_INT
     if ty_is_list_ty(a) == 1 and ty_is_list_ty(b) == 1:
-        ae: str = list_inner_ty(a)
-        be: str = list_inner_ty(b)
+        ae: str = scope_ctx.semantic.types.list_element(a)
+        be: str = scope_ctx.semantic.types.list_element(b)
         # 空 list 字面量的元素洞（unknown）与具体元素 join → 具体（fill_hole 口径）。
         if ae == "unknown":
             return b
         if be == "unknown":
             return a
-        return "list[" + boolop_join_ty(ae, be) + "]"
+        return "list[" + boolop_join_ty(scope_ctx, ae, be) + "]"
     if ty_is_dict_ty(a) and ty_is_dict_ty(b):
-        ak: str = dict_key_ty(a)
-        bk: str = dict_key_ty(b)
-        av: str = dict_val_ty(a)
-        bv: str = dict_val_ty(b)
+        ak: str = scope_ctx.semantic.types.dict_key(a)
+        bk: str = scope_ctx.semantic.types.dict_key(b)
+        av: str = scope_ctx.semantic.types.dict_value(a)
+        bv: str = scope_ctx.semantic.types.dict_value(b)
         if ak == "unknown":
             ak = bk
         if bk == "unknown":
@@ -680,7 +645,7 @@ def boolop_join_ty(a: str, b: str) -> str:
             av = bv
         if bv == "unknown":
             bv = av
-        return "dict[" + boolop_join_ty(ak, bk) + ", " + boolop_join_ty(av, bv) + "]"
+        return "dict[" + boolop_join_ty(scope_ctx, ak, bk) + ", " + boolop_join_ty(scope_ctx, av, bv) + "]"
     if ty_is_set_ty(a) and ty_is_set_ty(b):
         ae2: str = a[4:len(a) - 1]
         be2: str = b[4:len(b) - 1]
@@ -688,10 +653,10 @@ def boolop_join_ty(a: str, b: str) -> str:
             return b
         if be2 == "unknown":
             return a
-        return "set[" + boolop_join_ty(ae2, be2) + "]"
+        return "set[" + boolop_join_ty(scope_ctx, ae2, be2) + "]"
     if ty_is_tuple_ty(a) == 1 and ty_is_tuple_ty(b) == 1:
-        ea: list[str] = tuple_elem_tys(a)
-        eb: list[str] = tuple_elem_tys(b)
+        ea: list[str] = scope_ctx.semantic.types.tuple_elements(a)
+        eb: list[str] = scope_ctx.semantic.types.tuple_elements(b)
         if len(ea) != len(eb):
             return "unknown"
         out: str = "tuple["
@@ -699,10 +664,10 @@ def boolop_join_ty(a: str, b: str) -> str:
         while ei < len(ea):
             if ei > 0:
                 out += ", "
-            out += boolop_join_ty(ea[ei], eb[ei])
+            out += boolop_join_ty(scope_ctx, ea[ei], eb[ei])
             ei += 1
         return out + "]"
-    # join(T, None) = Optional[T]（stage0 join.h）。
+    # join(T, None) = Optional[T]。
     if a == IR_NONE or b == IR_NONE:
         o: str = a
         if b != IR_NONE:
@@ -714,7 +679,7 @@ def boolop_join_ty(a: str, b: str) -> str:
 
 
 def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower_boolop 的逐块移植（cpp-final:src/lower/expr_ops.cpp:525）：join 类型是
+    # lower_boolop 的逐块移植：join 类型是
     # int/bool 时单槽；其余双槽（tmp 存操作数原值判真，tmp_out 存结果值）；
     # 任一侧 big 时走单槽 + 逐操作数 coerce 的独立分支。
     ty: str = expr_type(m, env, n)
@@ -731,11 +696,11 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         two_slots = False
     tmp: int = fn_slot_new(f, ty)
     if two_slots:
-        f.borrow_slots.append(tmp)
+        f.ownership.borrow(tmp)
     tmp_out: int = tmp
     if two_slots:
         tmp_out = fn_slot_new(f, ty)
-        f.borrow_slots.append(tmp_out)
+        f.ownership.borrow(tmp_out)
     tag: str = "and"
     if not is_and:
         tag = "or"
@@ -743,7 +708,7 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     has_big: bool = False
     # 旧 canonical 序列化保留同类型内置标量的中间块。只有这种情况
     # 才能安全地再次测试原值；混合类型、用户对象必须直接短路。
-    legacy_chain: bool = m.legacy_canonical == 1 and ty in ("str", "bool", "int")
+    legacy_chain: bool = not m.policy.single_evaluation and ty in ("str", "bool", "int")
     hbi: int = 0
     while hbi < len(n.kids):
         operand_type: str = expr_type(m, env, n.kids[hbi])
@@ -890,7 +855,7 @@ def ifexp_none_test(test: Node) -> int:
 
 
 def ifexp_narrow_ty(m: IrMod, env: Env, n: Node, want_body: int) -> str:
-    # stage0 typecheck 的条件窄化子集：x is not None 的 true 分支（或
+    # typecheck 的条件窄化子集：x is not None 的 true 分支（或
     # x is None 的 false 分支）把 Optional[X] 窄成 X。只做表达式级判定
     # （分支就是被测试的那个名字/属性链），不猜其它控制流。
     body: Node = grp(n, "body:")[0]
@@ -928,7 +893,7 @@ def ifexp_ty(m: IrMod, env: Env, n: Node) -> str:
 def ifexp_coerce_ty(m: IrMod, f: IrFn, v: int, t: str, want: str) -> int:
     if t == want:
         return v
-    # bool 是 int 的子类型：stage0 的 coerce(bool -> int) 在 -O0 IR 里是空操作。
+    # bool 是 int 的子类型：coerce(bool -> int) 在 -O0 IR 里是空操作。
     if want == "unknown":
         return coerce(m, f, v, t, want)
     if want == "complex":
@@ -936,7 +901,7 @@ def ifexp_coerce_ty(m: IrMod, f: IrFn, v: int, t: str, want: str) -> int:
     if t == IR_BOOL and want == IR_INT:
         return v
     if t == IR_INT and want == IR_FLOAT:
-        return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
+        return builder_def(m, f, IR_FLOAT, rec_unary("convert", v))
     unsup("ifexp branch coerce " + t + " -> " + want)
     return v
 
@@ -947,9 +912,9 @@ def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int
 
 
 def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 cpp-final:src/lower/expr_container.cpp lower_ifexp：先分配借槽（new_borrow_slot），
+    # lower_ifexp：先分配借槽（new_borrow_slot），
     # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
-    # load.slot。块名与 stage0 完全一致（IR 逐字节契约的一部分）。
+    # load.slot。块名完全一致（IR 逐字节契约的一部分）。
     test: Node = grp(n, "test:")[0]
     body: Node = grp(n, "body:")[0]
     orelse: Node = grp(n, "orelse:")[0]
@@ -960,9 +925,9 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
     # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
     # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
-    # 源码里 `x if cond else y` 的堆结果就是这个形态）。stage0 出口对借用槽
-    # 一条指令都不发（连 load/dec/清零都没有），这里与 stage0 对齐。
-    f.borrow_slots.append(tmp)
+    # 源码里 `x if cond else y` 的堆结果就是这个形态）。出口对借用槽
+    # 一条指令都不发（连 load/dec/清零都没有），这里。
+    f.ownership.borrow(tmp)
     c: int = gen_expr(m, f, env, test)
     c = truth_val(m, f, env, c, expr_type(m, env, test))
     then_b: int = fn_new_block(f, "ifexp.then")

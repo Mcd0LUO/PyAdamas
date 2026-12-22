@@ -50,7 +50,7 @@ def jump_has_eh(f: IRFunc) -> bool:
     return False
 
 
-# C++ has_straight_line_loop：Branch 头块的两条出边之一若是「单块直线循环体」
+# Branch 头块的两条出边之一若是「单块直线循环体」
 # （body 尾 Jump 回头块、且 body 内除尾 Jump 外无终止指令）→ 整函数跳过线程化。
 def jump_has_straight_line_loop(f: IRFunc) -> bool:
     nb: int = len(f.blocks)
@@ -67,7 +67,7 @@ def jump_has_straight_line_loop(f: IRFunc) -> bool:
             if b >= 0 and b < nb and b != h:
                 bi: list[IRInst] = f.blocks[b].insts
                 if (len(bi) > 0 and bi[len(bi) - 1].op == "jump" and
-                        ir_parse_bb(bi[len(bi) - 1].args) == h):
+                        ir_inst_bb_targets(bi[len(bi) - 1])[0] == h):
                     straight: bool = True
                     k: int = 0
                     while k + 1 < len(bi):
@@ -82,7 +82,7 @@ def jump_has_straight_line_loop(f: IRFunc) -> bool:
     return False
 
 
-# 块 b 是「单条 jump T」的纯中转块时返回 T，否则 -1（C++ single_jump）。
+# 块 b 是「单条 jump T」的纯中转块时返回 T，否则 -1。
 def jump_single_target(f: IRFunc, b: int) -> int:
     nb: int = len(f.blocks)
     if b < 0 or b >= nb:
@@ -90,14 +90,14 @@ def jump_single_target(f: IRFunc, b: int) -> int:
     insts: list[IRInst] = f.blocks[b].insts
     if len(insts) != 1 or insts[0].op != "jump":
         return -1
-    t: int = ir_parse_bb(insts[0].args)
+    t: int = ir_inst_bb_targets(insts[0])[0]
     if t < 0 or t >= nb or t == b:
         return -1
     return t
 
 
 # 沿单 jump 链走到最终目标；遇环（nxt == 原目标 t）返回 t（保守不线程化）。
-# 步数上限 nb（C++ 同口径；不经过 t 的环走满 nb 步后也返回 t）。
+# 步数上限 nb（不经过 t 的环走满 nb 步后也返回 t）。
 def jump_final_target(f: IRFunc, t: int) -> int:
     nb: int = len(f.blocks)
     cur: int = t
@@ -113,7 +113,7 @@ def jump_final_target(f: IRFunc, t: int) -> int:
     return t
 
 
-# 单函数（C++ thread_jump_blocks 逐条对应）。返回 [edges, changed, skipped]。
+# 单函数 jump threading。返回 [edges, changed, skipped]。
 def jump_thread_function(f: IRFunc) -> list[int]:
     if len(f.blocks) < 2:
         return [0, 0, 0]
@@ -130,17 +130,17 @@ def jump_thread_function(f: IRFunc) -> list[int]:
         if not insts:
             bi += 1
             continue
-        # 单 jump 块原样冻结（C++：块号/布局/对齐代理）。
+        # 单 jump 块原样冻结（块号/布局/对齐代理）。
         if len(insts) == 1 and insts[0].op == "jump":
             bi += 1
             continue
         last: IRInst = insts[len(insts) - 1]
         if last.op == "jump":
-            t: int = ir_parse_bb(last.args)
+            t: int = ir_inst_bb_targets(last)[0]
             if jump_single_target(f, t) >= 0:
                 nt: int = jump_final_target(f, t)
                 if nt != t:
-                    ir_inst_set(last, -1, 0, "jump", "bb" + str(nt))
+                    ir_set_jump(last, nt)
                     edges += 1
                     changed = 1
         elif last.op == "branch":
@@ -162,9 +162,7 @@ def jump_thread_function(f: IRFunc) -> list[int]:
                     edges += 1
             if did:
                 cond: int = last.uses[0]
-                ir_inst_set(last, -1, 0, "branch",
-                            "%" + str(cond) + ", bb" + str(nt1) +
-                            ", bb" + str(nt2))
+                ir_set_branch(last, cond, nt1, nt2)
                 changed = 1
         bi += 1
     return [edges, changed, 0]

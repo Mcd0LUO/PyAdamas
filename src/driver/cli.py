@@ -8,9 +8,9 @@
 #
 # CLI（docs/arch/166-r72-selfhost-cli.md）：让 seed（stage0 编 L5 得到的自举二进制）
 # 能当 pyadamas 前端用：
-#   build [-O0|-O2] [-o out] [--asan] <src.py>    canonical 发射 .s -> as/cc 链出可执行
-#   run   [-O0|-O2] [--asan] <src.py> [args...]   编译到临时目录 -> 执行 -> 透传返回码
-#   asm   [-O0|-O2] [-o out.s] <src.py>           .s 写文件（缺省 stdout）
+#   build [-O0|-O2|-O3] [-o out] [--asan] <src.py>    canonical 发射 .s -> as/cc 链出可执行
+#   run   [-O0|-O2|-O3] [--asan] <src.py> [args...]   编译到临时目录 -> 执行 -> 透传返回码
+#   asm   [-O0|-O2|-O3] [-o out.s] <src.py>           .s 写文件（缺省 stdout）
 #   check <src.py>                            可编译性 fail-closed 检查（不支持 -> 非零 + stderr）
 #   deps  [--json] [-o out] [<src.py>]        version/target 等确定性 JSON（发布脚本依赖）
 #   --help / -h、--version / -V
@@ -19,8 +19,8 @@
 # 关键实现约束（本文件被 stage0 编进 seed、又被 seed 编进 stage2，必须落在 pa 子集内）：
 #   * as/cc 走 os.system（runtime 提供 pa_os_system；返回裸 wait status，按 WIFEXITED 解码）；
 #   * rt.o 定位：$PYADAMAS_RT_O / $BOOTSTRAP_RT_O → 编译器同目录 → 上两级/lib/pyadamas → cwd；
-#   * 未知选项/不支持档位一律非零退出（不静默忽略；-O1/-O3 当前 fail-closed，留给回退层）；
-#   * 不改 canonical 发射路径：复用 compile_canonical(src, out, stats=False)。
+#   * 未知选项/不支持档位一律非零退出（不静默忽略；-O1/-Os/-Ofast 当前 fail-closed，留给回退层）；
+#   * 不改 canonical 发射路径：仍复用同一套 lower/IR/asm 发射链。
 
 import os
 import sys
@@ -73,17 +73,15 @@ def cli_need_value(a: str) -> int:
     return 2
 
 
-def cli_opt_level(a: str) -> bool:
-    # 与 legacy canonical 入口共用优化配置。最后一个显式档位生效。
-    if a == "-O0":
-        return opt_cli_parse("--opt=none")
-    if a == "-O2":
-        return opt_cli_parse("--opt-level=2")
-    return False
+def cli_opt_level(build: BuildContext, a: str) -> bool:
+    if a not in ("-O0", "-O2", "-O3"):
+        return False
+    build.set_level(a[2:])
+    return True
 
 
 def cli_bad_opt_level(a: str) -> int:
-    cli_err("option '" + a + "' not supported by the selfhost frontend (use -O0 or -O2)")
+    cli_err("option '" + a + "' not supported by the selfhost frontend (use -O0, -O2 or -O3)")
     return 3
 
 
@@ -102,12 +100,12 @@ def cli_usage() -> int:
     # 旧 pa_compiler CLI 的 usage（保持原输出/退出码，供 not-a-subcommand 的路径使用）。
     sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
                      "[--mode=native|canonical|auto] " +
-                     "[--opt=fold|inline|licm|ifconv|ilv|bce|all|pipe|none] " +
-                     "[--opt-level=1|2] [--opt-report] [--opt-strict] [--emit-level=o0|o2]" + CLI_NL +
+                     "[--opt=fold|inline|licm|ifconv|ilv|bce|all|pipe|pipe3|none] " +
+                     "[--opt-level=1|2|3] [--opt-report] [--opt-strict] [--emit-level=o0|o2]" + CLI_NL +
                      "       pa_compiler batch <src.py> <out.s> [<src.py> <out.s> ...]" + CLI_NL +
-                     "       pa_compiler build [-O0|-O2] [-o out] [--asan] <src.py>" + CLI_NL +
-                     "       pa_compiler run [-O0|-O2] <src.py> [args...]" + CLI_NL +
-                     "       pa_compiler asm [-o out.s] <src.py> | check <src.py> | deps [--json]" + CLI_NL)
+                     "       pa_compiler build [-O0|-O2|-O3] [-o out] [--asan] <src.py>" + CLI_NL +
+                     "       pa_compiler run [-O0|-O2|-O3] <src.py> [args...]" + CLI_NL +
+                     "       pa_compiler asm [-O0|-O2|-O3] [-o out.s] <src.py> | check [-O0|-O2|-O3] <src.py> | deps [--json]" + CLI_NL)
     return 2
 
 
@@ -123,27 +121,33 @@ def cli_help_lines() -> list[str]:
         "usage: pyadamas <command> [options] <file.py>",
         "",
         "commands:",
-        "  build [-O0|-O2] [-o out] [--asan] <src.py>   编译并链接成可执行文件（缺省输出 = src 去 .py）",
-        "  build-batch   常驻批编译：每行 -O0 或 -O2、源文件、输出路径（Tab 分隔），逐行返回状态码",
-        "  run   [-O0|-O2] [--asan] <src.py> [args...]  编译、链接并运行（程序参数原样透传；返回码透传）",
-        "  asm   [-O0|-O2] [-o out.s] <src.py>          输出 canonical 汇编（缺省 stdout）",
-        "  check [-O0|-O2] <src.py>                     可编译性检查：不支持的结构 -> 非零退出 + 诊断",
+        "  build [-O0|-O2|-O3] [-o out] [--asan] <src.py>   编译并链接成可执行文件（缺省输出 = src 去 .py）",
+        "  build-batch   常驻批编译：每行 -O0、-O2 或 -O3、源文件、输出路径（Tab 分隔），逐行返回状态码",
+        "  run   [-O0|-O2|-O3] [--asan] <src.py> [args...]  编译、链接并运行（程序参数原样透传；返回码透传）",
+        "  asm   [-O0|-O2|-O3] [-o out.s] <src.py>          输出 canonical 汇编（缺省 stdout）",
+        "  check [-O0|-O2|-O3] <src.py>                     可编译性检查：不支持的结构 -> 非零退出 + 诊断",
         "  deps  [--json] [-o out] [<src.py>]       输出确定性 JSON（compiler.version/target 等）",
+        "  check/asm --diagnostics=json     以 JSON 行输出源码诊断",
         "",
         "global:",
+        "  --target=<t>      " + target_names_text() + " (arm64: Linux scalar subset)",
+        "  -O0|-O2|-O3       优化档位（默认 -O0；-O3 为 O2 管线 inline 后加 escape）",
         "  --help, -h        本帮助",
         "  --version, -V     版本号",
         "",
         "legacy（保留给既有 harness/自举链）:",
         "  <src.py> <out.s> [--stats] [--mode=native|canonical|auto] [--opt=...] ...",
+        "    legacy 选项：--opt-level=1|2|3（O3 完整档）；--opt=pipe3 为 O3 完整别名；--lower-opt=N 仅调降级",
         "  batch <src.py> <out.s> [<src.py> <out.s> ...]",
         "",
         "environment:",
         "  PYADAMAS_RT_O / PYADAMAS_RT_ASAN_O  运行时对象（rt.o / rt_asan.o）路径；缺省找编译器同目录",
         "  PYADAMAS_AS / PYADAMAS_CC           汇编器/链接器命令（缺省 as / cc）",
+        "  PYADAMAS_ARM64_CC / PYADAMAS_ARM64_RT  Linux AArch64 工具链及 rt_arm64.o",
         "  PYADAMAS_CC_FLAGS                   as/cc 共用的额外 flag（与 C++ 驱动同义）",
         "  PYADAMAS_LINKER=lld                仅最终链接使用 PATH 中的 ld.lld（单线程；默认由 cc 决定）",
         "  PYADAMAS_CODEGEN_JOBS               Linux 单体 -O0 后端进程数（1–8，默认 1）",
+        "  PYADAMAS_PASS_LIMIT                 只运行入口默认优化管线前 N 遍（-O2/-O3；长度随计划变化）",
         "  PYADAMAS_PARALLEL_PARSE=1           大文件并行词法和语法分析（共享进程预算）",
         "  PYADAMAS_PARALLEL_LOWER=1           并行降级大型模块的独立函数和方法（复用进程预算）",
         "  PYADAMAS_CODEGEN_TRACE=1            记录实际降级与发射进程数、函数数",
@@ -281,8 +285,7 @@ def cli_assemble(sp: str, op: str) -> int:
 
 
 def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: BuildContext) -> int:
-    # 与 cpp-final:src/driver/build.cpp link_program 的 cc 回退路径同口径（direct-ld 是
-    # stage0 的启动开销优化；自举前端先只走 cc，产物语义不变）。
+    # 链接统一走 cc；direct-ld 仅在显式 link-plan 路径启用，产物语义不变。
     # objs = 入口 .o + 模块 .o 列表（模块编译链，见 cli_module_objects）。
     san: str = ""
     if asan:
@@ -290,12 +293,12 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
     ob: str = ""
     for obj in objs:
         ob += " " + cli_shq(obj)
-    # 链接项：路径/'.c' 原样给链接器（C++ normalize_link_arg 口径），
-    # Resolve bundled glue beside the installed declarations, independent of cwd.
+    # 链接项：路径/'.c' 原样给链接器；内置 glue 用本请求解析出的 stdlib 目录，
+    # 不依赖 cwd。
     # Object and source arguments must precede the libraries they reference.
     for item in build.links:
         if item in CABI_GLUE:
-            ob += " " + cli_shq(PY_CLI_STDLIB[0] + "/" + item)
+            ob += " " + cli_shq(build.lower.stdlib + "/" + item)
         elif not item.startswith("-l"):
             ob += " " + cli_shq(item)
     for lib in build.links:
@@ -344,15 +347,17 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
 
 def cli_compile_one(src: str, out_s: str, build: BuildContext) -> int:
     # 1 = 读文件失败（C++ E4005）；2 = 语言子集/语法不支持（legacy pa rc=2）。
+    ctx: ModuleContext = ModuleContext(build, "")
     if not os.path.isfile(src):
-        sys.stderr.write(src + ": error: cannot open file" + CLI_NL)
+        pc_report_failure(ctx, src, "cannot open file")
         return 1
     rc: int = 0
     try:
-        rc = pc_compile_file(ModuleContext(build, ""), src, out_s, False)
+        rc = pc_compile_file(ctx, src, out_s, False)
     except ValueError as e:
-        sys.stderr.write(src + ": error: " + str(e) + CLI_NL)
-        sys.stderr.write("1 error" + CLI_NL)
+        pc_report_failure(ctx, src, str(e))
+        if not build.json_errors:
+            sys.stderr.write("1 error" + CLI_NL)
         return 2
     return rc
 
@@ -367,27 +372,14 @@ def cli_default_out(src: str) -> str:
 
 
 def cli_compile_chain(src: str, sp: str, build: BuildContext) -> tuple[list[str], int]:
-    # A tag restart is a new dependency traversal. Discard partial links.
-    build.link_closure = 1
-    idir: str = os.path.dirname(os.path.realpath(src))
-    rc: int = cli_compile_one(src, sp, build)
-    if rc != 0:
-        return ([], rc)
-    mo: tuple[list[str], int] = cli_module_objects(sp, idir, build)
-    if mo[1] != 4:
-        return mo
-    build.links.clear()
-    build.tags = 1
-    rc = cli_compile_one(src, sp, build)
-    if rc != 0:
-        return ([], rc)
-    return cli_module_objects(sp, idir, build)
+    return lto_chain_run(src, sp, build)
 
 
-def cli_do_build(src: str, out: str, asan: bool, compile_only: bool, td: str, target: str) -> int:
-    # build / run 共用相同的入口和依赖编译配置；调用方管理临时目录。
-    build: BuildContext = BuildContext()
+def cli_do_build(src: str, out: str, asan: bool, compile_only: bool, td: str, target: str, build: BuildContext) -> int:
     build.target = target
+    lto_activate(build, target, asan, compile_only)
+    if build.default_exit:
+        build.lower.exit_elide = True
     spec: TargetSpec = target_spec(target)
     if asan and spec.asan_ok == 0:
         cli_err("target '" + spec.name + "' does not support --asan")
@@ -405,7 +397,7 @@ def cli_do_build(src: str, out: str, asan: bool, compile_only: bool, td: str, ta
         return mo[1]
     objs: list[str] = mo[0]
     rt: str = ""
-    if spec.object_format == "elf":
+    if spec.name == TARGET_SYSV.name:
         rt = cli_find_rt(asan)
         if rt == "":
             cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan else "") + ")" + CLI_NL +
@@ -427,6 +419,7 @@ def cli_do_build(src: str, out: str, asan: bool, compile_only: bool, td: str, ta
 
 
 def cli_cmd_build(args: list[str], start: int) -> int:
+    request: BuildContext = cli_request()
     i: int = start
     out: str = ""
     src: str = ""
@@ -451,10 +444,10 @@ def cli_cmd_build(args: list[str], start: int) -> int:
             compile_only = True
             i += 1
             continue
-        if cli_opt_level(a):
+        if cli_opt_level(request, a):
             i += 1
             continue
-        if a in ("-O1", "-O3", "-Os", "-Ofast"):
+        if a in ("-O1", "-Os", "-Ofast"):
             return cli_bad_opt_level(a)
         if a == "--asan":
             asan = True
@@ -469,12 +462,14 @@ def cli_cmd_build(args: list[str], start: int) -> int:
         i += 1
     if src == "":
         cli_err("build: missing input file" + CLI_NL +
-                "usage: pyadamas build [-O0|-O2] [-c] [--target=<t>] [-o out] [--asan] <src.py>")
+                "usage: pyadamas build [-O0|-O2|-O3] [-c] [--target=<t>] [-o out] [--asan] <src.py>")
         return 2
     if out == "":
         out = cli_default_out_for(src, tgt[0], compile_only)
     td: str = cli_tmp_dir("build")
-    rc: int = cli_do_build(src, out, asan, compile_only, td, tgt[0])
+    rc: int = cli_do_build(src, out, asan, compile_only, td, tgt[0], request)
+    if request.lto_active != 0:
+        lto_cleanup_tmp()
     cli_tmp_clean(td)
     return rc
 
@@ -491,6 +486,7 @@ def cli_run_prog(binpath: str, pargs: list[str]) -> int:
 
 
 def cli_cmd_run(args: list[str], start: int) -> int:
+    request: BuildContext = cli_request()
     i: int = start
     src: str = ""
     asan: bool = False
@@ -518,10 +514,10 @@ def cli_cmd_run(args: list[str], start: int) -> int:
                 return 2
             i += tstep
             continue
-        if cli_opt_level(a):
+        if cli_opt_level(request, a):
             i += 1
             continue
-        if a in ("-O1", "-O3", "-Os", "-Ofast"):
+        if a in ("-O1", "-Os", "-Ofast"):
             return cli_bad_opt_level(a)
         if a == "--asan":
             asan = True
@@ -533,13 +529,15 @@ def cli_cmd_run(args: list[str], start: int) -> int:
         i += 1
     if src == "":
         cli_err("run: missing input file" + CLI_NL +
-                "usage: pyadamas run [-O0|-O2] [--target=<t>] [--asan] <src.py> [args...]")
+                "usage: pyadamas run [-O0|-O2|-O3] [--target=<t>] [--asan] <src.py> [args...]")
         return 2
     td: str = cli_tmp_dir("run")
     bin_out: str = td + "/" + target_spec(tgt[0]).run_name
-    rc: int = cli_do_build(src, bin_out, asan, False, td, tgt[0])
+    rc: int = cli_do_build(src, bin_out, asan, False, td, tgt[0], request)
     if rc == 0:
         rc = cli_run_target(bin_out, pargs, tgt[0])
+    if request.lto_active != 0:
+        lto_cleanup_tmp()
     cli_tmp_clean(td)
     return rc
 
@@ -555,6 +553,7 @@ def cli_emit_to_stdout(sp: str) -> int:
 
 
 def cli_cmd_asm(args: list[str], start: int) -> int:
+    b_asm: BuildContext = cli_request()
     i: int = start
     out: str = ""
     src: str = ""
@@ -573,10 +572,14 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
                 return 2
             i += tstep
             continue
-        if cli_opt_level(a):
+        if a == "--diagnostics=json":
+            b_asm.json_errors = True
             i += 1
             continue
-        if a in ("-O1", "-O3", "-Os", "-Ofast"):
+        if cli_opt_level(b_asm, a):
+            i += 1
+            continue
+        if a in ("-O1", "-Os", "-Ofast"):
             return cli_bad_opt_level(a)
         if len(a) > 1 and a.startswith("-"):
             return cli_unknown_opt(a)
@@ -587,9 +590,8 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
         i += 1
     if src == "":
         cli_err("asm: missing input file" + CLI_NL +
-                "usage: pyadamas asm [-O0|-O2] [--target=<t>] [-o out.s] <src.py>")
+                "usage: pyadamas asm [-O0|-O2|-O3] [--target=<t>] [-o out.s] <src.py>")
         return 2
-    b_asm: BuildContext = BuildContext()
     b_asm.target = tgt[0]
     if out != "":
         return cli_compile_one(src, out, b_asm)
@@ -605,12 +607,17 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
 
 def cli_cmd_check(args: list[str], start: int) -> int:
     # 可编译性 fail-closed：parse -> desugar -> lower -> asm 全链过一遍（不落产物）。
+    b_chk: BuildContext = cli_request()
     i: int = start
     src: str = ""
     emit_entry: bool = False
     tgt: list[str] = [pc_default_target()]
     while i < len(args):
         a: str = args[i]
+        if a == "--diagnostics=json":
+            b_chk.json_errors = True
+            i += 1
+            continue
         if a == "--emit-entry":
             emit_entry = True
             i += 1
@@ -621,10 +628,10 @@ def cli_cmd_check(args: list[str], start: int) -> int:
                 return 2
             i += tstep
             continue
-        if cli_opt_level(a):
+        if cli_opt_level(b_chk, a):
             i += 1
             continue
-        if a in ("-O1", "-O3", "-Os", "-Ofast"):
+        if a in ("-O1", "-Os", "-Ofast"):
             return cli_bad_opt_level(a)
         if len(a) > 1 and a.startswith("-"):
             return cli_unknown_opt(a)
@@ -634,13 +641,9 @@ def cli_cmd_check(args: list[str], start: int) -> int:
         src = a
         i += 1
     if src == "":
-        cli_err("check: missing input file" + CLI_NL + "usage: pyadamas check <src.py>")
+        cli_err("check: missing input file" + CLI_NL + "usage: pyadamas check [-O0|-O2|-O3] <src.py>")
         return 2
-    if not os.path.isfile(src):
-        sys.stderr.write(src + ": error: cannot open file" + CLI_NL)
-        return 1
     td: str = cli_tmp_dir("check")
-    b_chk: BuildContext = BuildContext()
     b_chk.target = tgt[0]
     mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s", b_chk)
     # 只返回成功解析全部依赖、完成标签 ABI 重试后的入口，不另行编译。
@@ -745,7 +748,7 @@ def cli_cmd_deps(args: list[str], start: int) -> int:
 # Keep a pristine driver alive. Each request forks before setting flags or
 # loading any module: even a rejected build cannot poison the next request.
 def cli_batch_one(fields: list[str]) -> int:
-    if len(fields) != 3 or fields[0] not in ["-O0", "-O2"]:
+    if len(fields) != 3 or fields[0] not in ["-O0", "-O2", "-O3"]:
         return 2
     if fields[1] == "" or fields[2] == "" or fields[1].startswith("-"):
         return 2
@@ -803,12 +806,6 @@ def cli_main(args: list[str]) -> int:
     if len(args) < 2:
         return cli_usage()
     cmd: str = args[1]
-    if cmd in ("build", "run", "check", "asm"):
-        PY_CLI_STDLIB[0] = cli_mod_stdlib_dir()
-        if PY_CLI_STDLIB[0] != "":
-            PY_CLI_STDLIB[0] = os.path.realpath(PY_CLI_STDLIB[0])
-        EXIT_DEC_DEFAULT[0] = 1 if cmd in ("build", "run") else 0
-
     match cmd:
         case "build-batch":
             if len(args) != 2:
@@ -839,6 +836,8 @@ def cli_main(args: list[str]) -> int:
 # fork only from the single-threaded, canonical compiler. The workers
 # inherit one read-only IR snapshot; no reparse, additional modules or links.
 def pc_requested_workers(ctx: ModuleContext, has_callback: int) -> int:
+    if cli_env("PYADAMAS_PGO_TRAIN") != "" or cli_env("PYADAMAS_PGO_PROFILE") != "":
+        return 1
     requested: str = cli_env("PYADAMAS_CODEGEN_JOBS")
     if os.name == "nt" or requested == "" or requested == "1":
         return 1
@@ -1073,7 +1072,7 @@ def pc_lower_worker(m: IrMod, env: Env, f0: IrFn, body: list[Node], batch: list[
     return 0
 
 def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int) -> None:
-    if jobs < 2 or len(m.fn_names) < 64 or len(m.fn_names) != len(PRECOMP_PARENT):
+    if jobs < 2 or len(m.fn_names) < 64 or len(m.fn_names) != len(m.fn_info):
         return
     lanes: list[list[int]] = []
     weights: list[int] = [0] * jobs
@@ -1084,9 +1083,9 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
             fi: int = fn_find(m, head_args(n.head))
             if fi < 1 or m.fn_info[fi-1].line != n.line or m.fn_async[fi-1] != 0:
                 return
-            if fi < len(PRECOMP_PARENT) and PRECOMP_PARENT[fi] == fi:
+            if fi < len(m.fn_info) and m.fn_info[fi].parent == fi:
                 continue
-            if ft_has_lru_decorator(n) != 0 or cm_func_has(fi) != 0:
+            if ft_has_lru_decorator(m.imports, n) != 0 or cm_func_has(m, fi) != 0:
                 return
             target: int = 0
             j: int = 1
@@ -1167,17 +1166,28 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
         pa_jobs.release(handle2)
 
 def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
-    (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links, ctx.identity)
-    m.legacy_canonical = ctx.legacy_canonical
+    (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links,
+                                      ctx.identity, ctx.build.lower, ctx.policy)
     pc_select_transfer(ctx, m.facts)
-    if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0:
+    verify: bool = ctx.build.verify_ir
+    if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0 and not verify and not ctx.dump_dir:
         m.lazy_bodies = 1
     jobs: int = 1
-    if cli_env("PYADAMAS_PARALLEL_LOWER") == "1" and ctx.transfer == PC_LOWERED and lower_opt_level() == 0:
+    if ctx.build.parallel_lower and ctx.transfer == PC_LOWERED and m.options.level == 0:
         jobs = pc_requested_workers(ctx, m.facts.has_callback)
     if jobs > 1 and src.find(chr(1)) < 0 and src.find(chr(2)) < 0 and src.find(chr(3)) < 0 and src.find(chr(4)) < 0 and src.find(chr(5)) < 0:
         pc_lower_dispatch(m, env, f0, mod.kids, jobs)
-    lower_finish_module(m, env, f0, mod.kids)
+    try:
+        lower_finish_module(m, env, f0, mod.kids)
+    except ValueError:
+        if ctx.build.json_errors and m.cur_line > 0:
+            ctx.diagnostic.span(m.cur_line, 1, m.cur_line + 1, 1)
+        raise
+    if verify and ctx.build.passes == "":
+        ctx.diagnostic.enter("verify", "E3001", "Inspect the lowered IR and the reported block.")
+        snapshot: IRModule = irf_opt_input(m)
+        ir_apply_opt_meta(snapshot, m.facts, m.str_bytes)
+        verify_stage_ir(snapshot, "after lowering", cli_env("PYADAMAS_VERIFY_IR") == "2")
     if m.lowered > 0 and cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
         sys.stderr.write(f"parallel lower: {jobs} workers, {m.lowered} functions" + CLI_NL)
     return m

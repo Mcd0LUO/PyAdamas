@@ -145,8 +145,8 @@ def serial(build, source_seed, env, expected, target="x86_64-sysv", cc="cc"):
             subprocess.run([seed, "build", "--target=win64", "-O0", "-c", "-o", obj, source], cwd=ROOT, env=env, check=True)
             subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", "-c",
                             BOOT / "pa_jobs_win.c", "-o", jobs_o], cwd=ROOT, env=env, check=True)
-            seed_rt = build / "rt_win64_seed.a"
-            rt_lib = seed_rt if (got_sha == "fbffe0fbabeb09055434b01f91c4b48ab1d947e38fe4b8a6336985fb155ac6b6" and seed_rt.exists()) else build / "rt_win64_full.a"
+            import parallel
+            rt_lib = parallel.win64_runtime(build, got_sha)
             subprocess.run([cc, "-o", candidate, obj, jobs_o, "-u", "pa_win32_init",
                             rt_lib, "-lws2_32", "-ladvapi32",
                             "-Wl,--stack,16777216"], cwd=ROOT, env=env, check=True)

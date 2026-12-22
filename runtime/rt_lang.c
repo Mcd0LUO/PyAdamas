@@ -77,10 +77,9 @@ void* pa_exc_class_obj(PyAdamasStr* name) {
     return r->cls;
 }
 
-/* 类对象的名字：内建异常类是裸名（ValueError），用户类是限定名
-   （mod.MyErr）。异常父子登记表（pa_exc_register）用裸类名，统一取
-   最后一段再走 exc_is_a——与 except 的既有匹配口径一致。 */
+/* 已登记的模块限定名是异常身份；入口模块和内建异常仍按短名匹配。 */
 static const char* lang_plain_name(const char* q) {
+    if (pa_exc_is_registered(q)) return q;
     const char* dot = strrchr(q, '.');
     return dot ? dot + 1 : q;
 }
@@ -119,10 +118,7 @@ int64_t pa_exc_subclass(void* a, void* b) {
     return exc_is_a(lang_plain_name(ca->name->data), lang_plain_name(cb->name->data)) ? 1 : 0;
 }
 
-/* 异常类对象值当构造器：E = ValueError; E("x")。名字从类对象读，
-   不用静态内层名（形参回填可能留着首个调用点的类型）。用户类对象存
-   限定名（mod.MyErr），异常匹配登记的是裸名——取末段构造，否则
-   except MyErr 匹配不上（exc_is_a 按裸名查登记表）。 */
+/* 异常类对象当构造器时取实际类名，而非推断出的静态类型。 */
 static PyAdamasStr* lang_exc_type_name(PyAdamasClass* c) {
     const char* plain = lang_plain_name(c->name->data);
     return str_new(plain, (int64_t)strlen(plain));

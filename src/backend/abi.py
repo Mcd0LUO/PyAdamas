@@ -8,13 +8,19 @@
 class TargetABI:
     def __init__(self, target_name: str) -> None:
         is_w: int = 1 if target_name == "x86_64-win64" else 0
-        self.name: str = "x86_64-win64" if is_w == 1 else "x86_64-sysv"
+        self.name: str = target_name
+        self.arch: str = "aarch64" if target_name == "aarch64-linux" else "x86_64"
+        self.stack_align: int = 16
         self.win64: int = is_w
         self.gnu_cfi: int = 0 if is_w == 1 else 1
         self.positional: int = is_w
         self.shadow_space: int = 32 if is_w == 1 else 0
         self.n_arg_int: int = 4 if is_w == 1 else 6
         self.n_arg_fp: int = 4 if is_w == 1 else 8
+        self.fp_prefix: str = "d" if self.arch == "aarch64" else "%xmm"
+        self.result_int: str = "x0" if self.arch == "aarch64" else "%rax"
+        self.result_fp: str = self.fp_prefix + "0"
+        self.stack_slot: int = 8
         self.arg_int: list[str] = ["%rcx", "%rdx", "%r8", "%r9"] if is_w == 1 else ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
         self.arg_int32: list[str] = ["%ecx", "%edx", "%r8d", "%r9d"] if is_w == 1 else ["%edi", "%esi", "%edx", "%ecx", "%r8d", "%r9d"]
         self.arg_int16: list[str] = ["%cx", "%dx", "%r8w", "%r9w"] if is_w == 1 else ["%di", "%si", "%dx", "%cx", "%r8w", "%r9w"]
@@ -27,11 +33,24 @@ class TargetABI:
         self.setjmp_sym: str = "pa_win_setjmp" if is_w == 1 else "_setjmp"
         self.longjmp_sym: str = "pa_win_longjmp" if is_w == 1 else "_longjmp"
         self.var_caller: list[str] = [] if is_w == 1 else ["%r11"]
+        if self.arch == "aarch64":
+            self.n_arg_int = 8
+            self.arg_int = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+            self.arg_int32 = ["w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7"]
+            self.arg_int16 = self.arg_int32
+            self.arg_int8 = self.arg_int32
+            self.scratch_len = "x9"
+            self.scratch_ptr = "x10"
+            self.scratch_val = "x11"
+            self.scratch_field = "x12"
+            self.div_reg = "x13"
+            self.var_caller = []
 
 
 ABI_SYSV: TargetABI = TargetABI("x86_64-sysv")
 ABI_WIN64: TargetABI = TargetABI("x86_64-win64")
 
+ABI_AARCH64: TargetABI = TargetABI("aarch64-linux")
 
 class TargetSpec:
     """目标平台的单一描述：ABI、对象格式、工具链、运行期与能力开关。"""
@@ -103,7 +122,16 @@ TARGET_WIN64: TargetSpec = TargetSpec(
     ["-lws2_32", "-ladvapi32"], "-Wl,--stack,16777216", "pa_win32_init",
     "wine", 0, 32, 1)
 
-TARGET_SPECS: list[TargetSpec] = [TARGET_SYSV, TARGET_WIN64]
+TARGET_AARCH64: TargetSpec = TargetSpec(
+    "aarch64-linux", ["aarch64-linux", "arm64", "aarch64"], "linux",
+    ABI_AARCH64, "elf", "", ".o", "prog.bin",
+    "PYADAMAS_ARM64_CC", "", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-gcc",
+    "PYADAMAS_ARM64_AS", "",
+    "PYADAMAS_ARM64_RT", "PYADAMAS_ARM64_RT_O", ["rt_arm64.o"], [],
+    "AArch64 scalar runtime", 1, "", [], ["-lm"], "-static", "",
+    "qemu-aarch64", 0, 64, 0)
+
+TARGET_SPECS: list[TargetSpec] = [TARGET_SYSV, TARGET_WIN64, TARGET_AARCH64]
 
 
 def normalize_target_name(raw: str) -> str:
@@ -141,9 +169,7 @@ def abi_tls_for(abi: TargetABI, sym: str) -> str:
 
 
 def abi_any_pair_win(rt: str) -> int:
-    if rt in ("pa_any_arith", "pa_any_neg", "pa_any_big_binary", "pa_any_invert"):
-        return 1
-    return 0
+    return 1 if abi_pair_result(rt) and rt != "pa_dyn_from_optional" else 0
 
 
 def abi_win64_byval_size(size: int) -> bool:

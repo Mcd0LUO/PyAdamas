@@ -57,8 +57,10 @@ def container_elem_kind(types: TargetTypes, ty: str) -> int:
     return 2
 
 def rec_off(f: Func, i: int) -> str:
-    words: int = f.rec_words
-    return str(f.pad - 8 * (words - i)) + "(%rsp)"
+    return f.machine.records[i].text
+
+def rc_count_operand(base: str) -> str:
+    return str(RT_RC_RC_OFFSET - RT_RC_BYTES) + "(" + base + ")"
 
 def emit_inc(st: EmitState, f: Func, v: int) -> None:
     nonpos: int = st.lc[0]
@@ -72,19 +74,20 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit2(st, "movq", src_mop(f, st, v), a0)
     emit(st, "\ttestq " + a0 + ", " + a0)
     emit(st, "\tje .Lincslow_" + asm_number(st, slow, 0))
-    emit(st, "\tmovl -16(" + a0 + "), %eax")
+    rc_mem: str = rc_count_operand(a0)
+    emit(st, "\tmovl " + rc_mem + ", %eax")
     emit(st, "\tcmpl $0x80000000, %eax")
     emit(st, "\tje .Lincdone_" + asm_number(st, done, 0))
     emit(st, "\ttestl %eax, %eax")
     if check == 1:
         emit(st, "\tjle .Lincslow_" + asm_number(st, slow, 0))
         emit(st, "\taddl $1, %eax")
-        emit(st, "\tmovl %eax, -16(" + a0 + ")")
+        emit(st, "\tmovl %eax, " + rc_mem)
         emit(st, "\tjmp .Lincdone_" + asm_number(st, done, 0))
     else:
         emit(st, "\tjle .Lincnonpos_" + asm_number(st, nonpos, 0))
         emit(st, "\taddl $1, %eax")
-        emit(st, "\tmovl %eax, -16(" + a0 + ")")
+        emit(st, "\tmovl %eax, " + rc_mem)
         emit(st, "\tjmp .Lincdone_" + asm_number(st, done, 0))
         emit(st, ".Lincnonpos_" + asm_number(st, nonpos, 0) + ":")
         emit(st, "\tjmp .Lincslow_" + asm_number(st, slow, 0))
@@ -111,17 +114,6 @@ def o2_frame_unknown_overrides(f: Func) -> list[int]:
         out.append(eo[i])
         i += 1
     return out
-
-
-def inl_unk_fix(frame: FrameFacts, unk: list[int]) -> None:
-    # M4：inline 的 callee.slot_unknown 取 lower 交出的精确池（stage0
-    # inline_at 把 callee.slot_unknown 随槽拷进调用方；文本启发式看不出
-    # 「曾 unknown 后升级」的历史位）。只覆盖 lower 期基础槽前缀。
-    ov: list[int] = frame.unknown
-    i: int = 0
-    while i < len(ov) and i < len(unk):
-        unk[i] = ov[i]
-        i += 1
 
 
 def o2_base_frame_entries(f: Func, base_owned: list[int],
@@ -164,8 +156,8 @@ def o2_mask_set(f: Func, mask: list[int], v: int, nbits: int) -> int:
     slot: int = f.vreg_slot[v]
     if slot < 0 or slot >= f.n_vreg_slots:
         return nbits
-    idx: int = slot >> 6
-    bit: int = 1 << (slot & 63)
+    idx: int = slot // RT_MASK_BITS
+    bit: int = 1 << (slot & (RT_MASK_BITS - 1))
     if (mask[idx] & bit) == 0:
         mask[idx] = mask[idx] | bit
         return nbits + 1
@@ -178,6 +170,8 @@ def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
     if f.plan.opt2 != 1:
         return nbits
     flags: list[int] = f.frame.maybe_ptr
+    if len(f.inlined.vregs) != len(f.inlined.maybe_ptr):
+        raise ValueError("MachineFrame: inline root table mismatch")
     n: int = len(flags)
     if n > f.nv:
         n = f.nv

@@ -50,35 +50,13 @@ BCE_LOOP_SAFE_OPS: list[str] = [
 # 可能算纯标量的运行时函数（C++ il_rtfn_pure_scalar 白名单；**不含 rc_dec/rc_cleanup**
 # —— 它们可能跑析构/生成器 finally，C++ 同样不放行）。
 BCE_RT_PURE: list[str] = [
-    "pa_math_sqrt", "pa_math_sin", "pa_math_cos", "pa_math_tan",
-    "pa_math_asin", "pa_math_acos", "pa_math_atan", "pa_math_atan2",
-    "pa_math_exp", "pa_math_log", "pa_math_log2", "pa_math_log10",
-    "pa_math_pow", "pa_math_fabs", "pa_math_floor", "pa_math_ceil",
-    "pa_math_trunc", "pa_math_fmod", "pa_math_hypot", "pa_math_copysign",
+    "pa_math_sqrt", "pa_math_fabs",
     "pa_rc_inc", "pa_rc_temp", "pa_rc_temp_take", "pa_rc_mark",
 ]
 
-# 会改容器形状（长度/元素种类）的运行时调用（C++ shape_inert 的 list_mutating_rt 表，
-# 符号名取 src/ir/rtfn.def + call_inst.cpp 的 str 变体）。出现即函数非 shape_inert。
-BCE_RT_MUTATING: list[str] = [
-    "pa_list_append", "pa_list_set", "pa_list_set_str", "pa_list_set_len",
-    "pa_list_prep", "pa_list_insert", "pa_list_del_index",
-    "pa_list_slice_assign", "pa_list_slice_del", "pa_list_extend",
-    "pa_list_inplace_repeat", "pa_list_fill", "pa_list_reverse",
-    "pa_list_sort", "pa_dict_set", "pa_dict_set_str", "pa_dict_remove",
-    "pa_dict_clear", "pa_dict_update", "pa_dict_bump", "pa_dict_bump_str",
-    "pa_dict_set_default_factory", "pa_dict_pop", "pa_dict_popitem",
-    "pa_dict_pop_last", "pa_set_intersect_update",
-    "pa_set_difference_update", "pa_set_symdiff_update",
-]
 
-# 不返回的运行时调用（C++ is_terminator 的 CallRt 分支；与 selfhost/lower_base.py 的
-# is_noreturn_rt 同一清单）。CFG 里这类块不能按布局补 fallthrough。
-BCE_NORETURN_RT: list[str] = [
-    "pa_raise", "pa_raise_value", "pa_raise_value_from", "pa_raise_instance",
-    "pa_reraise", "pa_exc_reraise", "pa_eh_raise", "pa_eh_raise_value_from",
-    "pa_eh_reraise", "pa_eh_rethrow",
-]
+# Flow caches key on this exact set; unconditional throws have no fallthrough.
+BCE_NORETURN_RT: list[str] = RUNTIME_ABI.stops
 
 # 非堆类型名（C++ ty_kind_traits.heap == false 的 display 名；Optional 递归判子类）。
 # 其余类型名（list/dict/tuple/str/bytes/big/类实例/func/generator/... 以及未识别的别名）
@@ -120,40 +98,21 @@ def bce_ty_heap(t: str) -> int:
     return 1
 
 
-# 从 "call.rt <name>(...)" 的 args 取运行时符号名（args 形如 "pa_rc_inc(%6)"）。
 def bce_rt_name(ins: IRInst) -> str:
-    p: int = ir_find_char(ins.args, "(", 0)
-    if p < 0:
-        return ins.args
-    return ir_strip(ins.args[:p])
+    return ins.operands.symbol
 
 
-# 从 "call.direct fN(...)" 的 args 取被调函数下标（C++ Inst::idx）。
 def bce_direct_idx(ins: IRInst) -> int:
-    a: str = ins.args
-    if len(a) < 2 or a[0] != "f":
-        return -1
-    p: int = ir_find_char(a, "(", 1)
-    if p < 0:
-        return -1
-    if p <= 1:
-        return -1
-    return ir_parse_int_text(a[1:p], "bce direct callee")
+    return ins.operands.function
 
 
-# 从 load.slot/store.slot/slot.addr 的 args 取槽下标（"sN" 或 "sN, %v"）。
 def bce_slot_index(ins: IRInst) -> int:
-    s: str = ins.args
-    c: int = ir_find_char(s, ",", 0)
-    if c >= 0:
-        s = s[:c]
-    s = ir_strip(s)
-    if len(s) < 2 or s[0] != "s":
+    if ins.operands.slot < 0:
         raise ValueError("opt_bce: bad slot arg: " + ins.args)
-    return ir_parse_int_text(s[1:], "bce slot index")
+    return ins.operands.slot
 
 
-# 单条指令是否终止块（C++ is_terminator 的 pa 子集：jump/branch/return + noreturn call.rt）。
+# Runtime calls that cannot return terminate a block too.
 def bce_terminator(ins: IRInst) -> int:
     if ins.op == "jump" or ins.op == "branch" or ins.op == "return":
         return 1
@@ -164,122 +123,6 @@ def bce_terminator(ins: IRInst) -> int:
     return 0
 
 
-# CFG（C++ il_build_cfg 逐条对应）：空块 = fallthrough；jump/branch 用目标；终止块无后继
-# （return 与 noreturn call.rt 都算终止，**不能**再按布局补边）；其余非终止指令 fallthrough。
-# 返回 (succ, pred, reach)。
-def bce_cfg(f: IRFunc) -> tuple[list[list[int]], list[list[int]], list[int]]:
-    nb: int = len(f.blocks)
-    succ: list[list[int]] = []
-    pred: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        succ.append([])
-        pred.append([])
-        b += 1
-    b = 0
-    while b < nb:
-        insts: list[IRInst] = f.blocks[b].insts
-        if not insts:
-            if b + 1 < nb:
-                succ[b].append(b + 1)
-        else:
-            last: IRInst = insts[len(insts) - 1]
-            if last.op == "jump":
-                tg: list[int] = ir_inst_bb_targets(last)
-                if tg[0] >= 0 and tg[0] < nb:
-                    succ[b].append(tg[0])
-            elif last.op == "branch":
-                tg = ir_inst_bb_targets(last)
-                k: int = 0
-                while k < len(tg):
-                    if tg[k] >= 0 and tg[k] < nb:
-                        succ[b].append(tg[k])
-                    k += 1
-            elif bce_terminator(last) == 0:
-                if b + 1 < nb:
-                    succ[b].append(b + 1)
-        b += 1
-    b = 0
-    while b < nb:
-        k = 0
-        while k < len(succ[b]):
-            pred[succ[b][k]].append(b)
-            k += 1
-        b += 1
-    reach: list[int] = ir_zero_list(nb)
-    if nb > 0:
-        reach[0] = 1
-        work: list[int] = [0]
-        while work:
-            x: int = work.pop()
-            k = 0
-            while k < len(succ[x]):
-                t: int = succ[x][k]
-                if reach[t] == 0:
-                    reach[t] = 1
-                    work.append(t)
-                k += 1
-    return (succ, pred, reach)
-
-
-# 支配集（C++ il_compute_dom 逐条对应，0/1 位矩阵）：dom[b][d]=1 ⇔ d 支配 b；
-# 不可达块保持全 1（C++ 同：它们不参与任何候选判定）；块 0 = {0}；迭代求交到不动点。
-def bce_dom(pred: list[list[int]], reach: list[int],
-            nb: int) -> list[list[int]]:
-    dom: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        w: list[int] = []
-        k: int = 0
-        if reach[b] == 1:
-            while k < nb:
-                w.append(1)
-                k += 1
-        else:
-            while k < nb:
-                w.append(0)
-                k += 1
-        dom.append(w)
-        b += 1
-    if nb == 0:
-        return dom
-    w0: list[int] = ir_zero_list(nb)
-    w0[0] = 1
-    dom[0] = w0
-    changed: bool = True
-    while changed:
-        changed = False
-        b = 1
-        while b < nb:
-            if reach[b] == 1:
-                nd: list[int] = []
-                k = 0
-                while k < nb:
-                    nd.append(1)
-                    k += 1
-                first: bool = True
-                pi: int = 0
-                while pi < len(pred[b]):
-                    p: int = pred[b][pi]
-                    if reach[p] == 1:
-                        if first:
-                            nd = bce_clone_ints(dom[p])
-                            first = False
-                        else:
-                            k = 0
-                            while k < nb:
-                                nd[k] = nd[k] & dom[p][k]
-                                k += 1
-                    pi += 1
-                nd[b] = 1
-                if not bce_lists_eq(nd, dom[b]):
-                    dom[b] = nd
-                    changed = True
-            b += 1
-    return dom
-
-
-# vreg 类型表（C++ fn.vreg_ty 的 pa 重建；canonical IR 每条 def 都带 ; typ 注解）。
 def bce_vreg_tys(f: IRFunc) -> list[str]:
     nv: int = ir_func_vreg_count(f)
     vt: list[str] = []
@@ -334,7 +177,7 @@ def bce_is_const(f: IRFunc, def_blk: list[int], def_pos: list[int],
     d: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, r)
     if d.op != "const.int":
         return False
-    return ir_parse_int_text(d.args, "bce const.int") == val
+    return ir_parse_int_text(d.operands.immediate, "bce const.int") == val
 
 
 # 单条指令是否在循环体形状不变白名单里（C++ il_loop_op_safe 逐 case 对应）。
@@ -349,7 +192,8 @@ def bce_loop_op_safe(ins: IRInst, shape_inert: list[int], nf: int) -> int:
             return 0
         return shape_inert[idx]
     if op == "call.rt":
-        if ir_op_in(BCE_RT_PURE, bce_rt_name(ins)) == 1:
+        name: str = bce_rt_name(ins)
+        if ir_op_in(BCE_RT_PURE, name) == 1 and runtime_entry(name).arity >= 0:
             return 1
         return 0
     # C++ case Bin/Un/Cmp/Convert：结果类型必须是 int/float/bool
@@ -369,30 +213,14 @@ def bce_loop_op_safe(ins: IRInst, shape_inert: list[int], nf: int) -> int:
     return 0
 
 
-# 单条指令是否破坏「容器形状不变」（C++ shape_inert.cpp 的 bad 判据逐条对应）。
-# 只认 canonical IR 有的 op：call.rt / call.direct / vcall / store.global / index.set。
+# Local shape changes are narrower than arbitrary memory writes.
 def bce_shape_inert_inst(ins: IRInst, vt: list[str], inert: list[int],
                          nf: int) -> int:
     op: str = ins.op
-    if op == "call.rt":
-        if ir_op_in(BCE_RT_MUTATING, bce_rt_name(ins)) == 1:
-            return 1
+    if op == "return":
         return 0
-    if op == "call.direct":
-        idx: int = bce_direct_idx(ins)
-        if idx >= 0 and idx < nf and inert[idx] == 1:
-            return 0
-        return 1
-    if op in ("vcall", "vcall.static", "super.vcall"):
-        return 1
-    if op == "store.global":
-        return 1
     if op in ("index.set", "index.set.unchecked"):
-        # 修正：C++ shape_inert.cpp 读的是 `in.c`（**写入值**），canonical IR 里
-        # `index.set %base[%idx] = %value` 的 uses 顺序是 [base, idx, value]，所以是
-        # uses[2] 而非 uses[0]。误用 uses[0]（基址恒为堆 list ⇒ 把带 index.set 的
-        # 函数全判成非 inert），会让 ILV/BCE 的「形状不变直接调用」判据过度保守
-        # （nqueens 的 place_1 因此不命中 ILV）。修正后与 C++ 逐条一致。
+        # Only the stored value can widen the container element kind.
         if len(ins.uses) < 3:
             return 1
         c: int = ins.uses[2]
@@ -402,46 +230,76 @@ def bce_shape_inert_inst(ins: IRInst, vt: list[str], inert: list[int],
         if ct == "" or ct == "unknown":
             return 1
         return bce_ty_heap(ct)
-    return 0
+    # A runtime signature or read-only input alone cannot rule out callbacks.
+    # Use the same positive proof as in the loop, not a mutation blacklist.
+    return 1 - bce_loop_op_safe(ins, inert, nf)
 
 
-# 容器形状惰性函数标记（C++ shape_inert_functions 的 pa 版）：不含任何改列表长度/
-# 元素种类的操作、也不调用非惰性直接函数的函数 = inert。递归按最小不动点（自递归边
-# 不算违例：一开始标 1，若函数体内出现对非惰性 callee 的直接调用才降到 0，迭代收敛）。
+# Shape changes propagate to direct callers. Local checks run once, even
+# for mutually recursive components; a pure cycle stays inert.
 def bce_shape_inert(m: IRModule) -> list[int]:
+    manager: AnalysisManager = ir_analysis_manager(m)
     nf: int = len(m.funcs)
-    inert: list[int] = []
-    i: int = 0
-    while i < nf:
-        inert.append(1)
-        i += 1
-    changed: bool = True
-    while changed:
-        changed = False
-        fi: int = 0
-        while fi < nf:
-            if inert[fi] == 1:
-                f: IRFunc = m.funcs[fi]
-                vt: list[str] = bce_vreg_tys(f)
-                bad: bool = False
-                bi: int = 0
-                while bi < len(f.blocks) and not bad:
-                    insts: list[IRInst] = f.blocks[bi].insts
-                    ii: int = 0
-                    while ii < len(insts):
-                        if bce_shape_inert_inst(insts[ii], vt, inert, nf) == 1:
-                            bad = True
-                            break
-                        ii += 1
-                    bi += 1
-                if bad:
+    if manager.meter.reuse(len(manager.shapes) == nf and nf > 0):
+        return manager.shapes
+    graph: IRCallGraph = manager.direct_calls(m)
+    inert: list[int] = [1] * nf
+    pending: list[int] = []
+    for fi, f in enumerate(m.funcs):
+        if (graph.effects[fi] & IR_EFFECT_UNKNOWN_CALL) != 0:
+            inert[fi] = 0
+            pending.append(fi)
+            continue
+        if (graph.effects[fi] & IR_EFFECT_WRITE) == 0:
+            continue
+        vt: list[str] = bce_vreg_tys(f)
+        for block in f.blocks:
+            for inst in block.insts:
+                if bce_shape_inert_inst(inst, vt, inert, nf) == 1:
                     inert[fi] = 0
-                    changed = True
-            fi += 1
+                    pending.append(fi)
+                    break
+            if inert[fi] == 0:
+                break
+    while pending:
+        bad: int = pending.pop()
+        for caller in graph.callers[bad]:
+            if inert[caller] == 1:
+                inert[caller] = 0
+                pending.append(caller)
+    manager.shapes = inert
     return inert
 
 
-# 单函数 while-BCE（C++ loop_bound_bce_function 逐条对应）。
+# Walk backwards from the header, including every latch and side path,
+# stopping at the base load (not len: the slot may change between them).
+# Dominance guarantees no path from entry bypasses that load.
+def bce_stable_base(f: IRFunc, pred: list[list[int]], h: int, origin: int,
+                    pos: int, slot: int, inert: list[int]) -> bool:
+    seen: list[int] = ir_zero_list(len(f.blocks))
+    pending: list[int] = [h]
+    seen[h] = 1
+    while pending:
+        block: int = pending.pop()
+        insts: list[IRInst] = f.blocks[block].insts
+        start: int = 0
+        if block == origin:
+            start = pos + 1
+        for k in range(start, len(insts)):
+            ins: IRInst = insts[k]
+            if ins.op == "store.slot" and bce_slot_index(ins) == slot:
+                return False
+            if bce_loop_op_safe(ins, inert, len(inert)) == 0:
+                return False
+        if block != origin:
+            for parent in pred[block]:
+                if seen[parent] == 0:
+                    seen[parent] = 1
+                    pending.append(parent)
+    return seen[origin] == 1
+
+
+# 单函数 while-BCE。
 # 返回 [changed, removed, loops]：removed = index.get → index.get.unchecked 的条数，
 # loops = 命中的候选循环数。任何一条证明缺证据就放弃该循环（保守方向 = 少改）。
 def bce_candidate(f: IRFunc) -> int:
@@ -464,15 +322,13 @@ def bce_candidate(f: IRFunc) -> int:
     return header * load
 
 
-def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
+def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: list[int]) -> list[int]:
     nb: int = len(f.blocks)
-    cfg: tuple[list[list[int]], list[list[int]], list[int]] = bce_cfg(f)
-    pred: list[list[int]] = cfg[1]
-    reach: list[int] = cfg[2]
-    dom: list[list[int]] = bce_dom(pred, reach, nb)
+    flow: FlowFacts = analyses.flow(BCE_NORETURN_RT)
+    pred: list[list[int]] = flow.pred
+    dom: list[list[int]] = flow.dominators()
     nv: int = ir_func_vreg_count(f)
     ns: int = len(f.slot_tys)
-    nf: int = len(shape_inert)
     vt: list[str] = bce_vreg_tys(f)
     def_blk: list[int] = ir_minus_list(nv)
     def_pos: list[int] = ir_minus_list(nv)
@@ -521,10 +377,6 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
                     iv_load_pos = k
                     bound_v = cmp.uses[1]
                     break
-                if hi[k].dst == cmp.uses[1]:
-                    iv_load_pos = k
-                    bound_v = cmp.uses[0]
-                    break
             k += 1
         if iv_load_pos < 0 or bound_v < 0:
             h += 1
@@ -536,34 +388,25 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
         if not bce_ty_int(f.slot_tys[iv_slot]):
             h += 1
             continue
-        # 回边：pred n→h 且 h 支配 n（C++ dom[n][h]）。
+        # The induction proof below uses a single latch.
         back: int = -1
         pi: int = 0
         while pi < len(pred[h]):
             n: int = pred[h][pi]
-            if n >= 0 and n < nb and dom[n][h] == 1:
+            if ir_dominates(dom, h, n):
+                if back >= 0:
+                    back = -1
+                    break
                 back = n
-                break
             pi += 1
         if back < 0:
             h += 1
             continue
         in_loop: list[int] = ir_zero_list(nb)
-        in_loop[h] = 1
-        in_loop[back] = 1
-        work: list[int] = [back]
-        while work:
-            x: int = work.pop()
-            pj: int = 0
-            while pj < len(pred[x]):
-                p: int = pred[x][pj]
-                if p >= 0 and p < nb and in_loop[p] == 0:
-                    in_loop[p] = 1
-                    work.append(p)
-                pj += 1
+        ir_add_latch(pred, h, back, in_loop)
         tb: list[int] = ir_inst_bb_targets(br)
         entry: int = tb[0]
-        if entry < 0 or entry >= nb or entry == h or in_loop[entry] == 0:
+        if entry < 0 or entry >= nb or entry == h or entry == tb[1] or in_loop[entry] == 0:
             h += 1
             continue
         if len(pred[entry]) != 1 or pred[entry][0] != h:
@@ -598,7 +441,7 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
         if stores_out[iv_slot] != 1:
             h += 1
             continue
-        if dom[h][store_out_block[iv_slot]] != 1:
+        if not ir_dominates(dom, store_out_block[iv_slot], h):
             h += 1
             continue
         ov: int = store_out_val[iv_slot]
@@ -609,7 +452,7 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
         if od.op != "const.int":
             h += 1
             continue
-        if ir_parse_int_text(od.args, "bce iv init") != 0:
+        if ir_parse_int_text(od.operands.immediate, "bce iv init") != 0:
             h += 1
             continue
         # IV 槽：体外一次常量 0、体内每次 store 都是 `load.slot IV + 1`。
@@ -656,11 +499,12 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
         if bd_blk < 0 or bd_blk >= nb or in_loop[bd_blk] == 1:
             h += 1
             continue
-        if dom[h][bd_blk] != 1:
+        if not ir_dominates(dom, bd_blk, h):
             h += 1
             continue
         # bound 可经至多 4 层槽中转追溯到 len(load.slot B)（C++ trace_len 迭代版）。
         base_slot: int = -1
+        lbv: int = -1
         trace_ok: bool = False
         cur: int = bound_v
         depth: int = 0
@@ -671,7 +515,7 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
             if d2.op == "len":
                 if len(d2.uses) < 1:
                     break
-                lbv: int = d2.uses[0]
+                lbv = d2.uses[0]
                 if lbv < 0 or lbv >= nv or ndefs[lbv] != 1:
                     break
                 lb: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, lbv)
@@ -681,6 +525,10 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
                 if bs < 0 or bs >= ns:
                     break
                 if slot_addr[bs] == 1 or stores_loop[bs] != 0:
+                    break
+                if not ir_dominates(dom, def_blk[lbv], h) or in_loop[def_blk[lbv]] == 1:
+                    break
+                if not bce_stable_base(f, pred, h, def_blk[lbv], def_pos[lbv], bs, shape_inert):
                     break
                 base_slot = bs
                 trace_ok = True
@@ -693,7 +541,7 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
                     break
                 if stores_out[ts] != 1:
                     break
-                if dom[h][store_out_block[ts]] != 1:
+                if not ir_dominates(dom, store_out_block[ts], h):
                     break
                 cur = store_out_val[ts]
                 depth += 1
@@ -702,22 +550,11 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
         if not trace_ok or base_slot < 0:
             h += 1
             continue
-        # 循环体指令白名单（形状不变）。
         safe: bool = True
-        b = 0
-        while b < nb and safe:
-            if in_loop[b] == 1:
-                insts = f.blocks[b].insts
-                k = 0
-                while k < len(insts):
-                    if bce_loop_op_safe(insts[k], shape_inert, nf) == 0:
-                        safe = False
-                        break
-                    k += 1
-            b += 1
-        if not safe:
-            h += 1
-            continue
+        for head_ins in hi:
+            if head_ins.op == "store.slot" and bce_slot_index(head_ins) == iv_slot:
+                safe = False
+                break
         # 体入口块内不能有 IV 槽 store（进入体块时 IV 值必须还是头块比较用的那个）。
         ei: list[IRInst] = f.blocks[entry].insts
         k = 0
@@ -745,9 +582,11 @@ def bce_loop_bound_function(f: IRFunc, shape_inert: list[int]) -> list[int]:
                         if ins.typ != "" and ins.typ != "unknown":
                             if bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, base_v, base_slot):
                                 if bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, idx_v, iv_slot):
-                                    ok3 = True
+                                    # Do not reuse a stale load from before the proof.
+                                    if base_v == lbv or def_blk[base_v] == entry or def_blk[base_v] == h:
+                                        ok3 = def_blk[idx_v] == entry or def_blk[idx_v] == h
                 if ok3:
-                    ir_inst_set(ins, ins.dst, ins.dash, "index.get.unchecked", ins.args)
+                    ins.op = "index.get.unchecked"
                     changed_here += 1
                     removed += 1
             k += 1
@@ -776,7 +615,7 @@ def opt_pass_bce(m: IRModule) -> list[int]:
         if eligible[fi] == 0:
             fi += 1
             continue
-        r: list[int] = bce_loop_bound_function(m.funcs[fi], shape_inert)
+        r: list[int] = bce_loop_bound_function(m.funcs[fi], ir_function_analyses(m, fi), shape_inert)
         if r[0] == 1:
             changed_funcs += 1
         removed += r[1]
@@ -801,16 +640,6 @@ def opt_bce_text(text: str) -> str:
 def opt_bce_report(stats: OptStats) -> str:
     return ("opt=bce removed=" + str(stats.bce[0]) + " loops=" + str(stats.bce[1]) +
             " changed_funcs=" + str(stats.bce[2]))
-
-
-# 内部小工具（ir_model 未导出；只本文件用）。
-def bce_clone_ints(src: list[int]) -> list[int]:
-    out: list[int] = []
-    i: int = 0
-    while i < len(src):
-        out.append(src[i])
-        i += 1
-    return out
 
 
 def bce_lists_eq(a: list[int], b: list[int]) -> bool:

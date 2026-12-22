@@ -76,6 +76,7 @@ def ir_apply_opt_meta(m: IRModule, facts: LoweringFacts, str_bytes: list[int]) -
     if len(m.funcs) != len(facts.frames):
         raise ValueError("IR function count does not match lowering result")
     m.str_bytes = str_bytes[:]
+    m.class_field_tys = facts.plain_class_fields[:]
     for fi in range(len(m.funcs)):
         fn: IRFunc = m.funcs[fi]
         fn.frame = facts.frames[fi]

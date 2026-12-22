@@ -5,25 +5,25 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
-def iter_m_param_ty(ity: str, name: str, pos: int) -> str:
+def iter_m_param_ty(imports_ctx: PyImportContext, ity: str, name: str, pos: int) -> str:
     # 方法第 pos 个显式形参（不含 self）的静态类型；未注解/未建模返回 ""。
-    if ty_is_cls(ity):
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
+    if ty_is_cls(imports_ctx, ity):
+        ci: int = cls_find(imports_ctx, ity)
+        mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
         if mi < 0:
             return ""
-        if pos + 1 >= len(CLASSES[ci].method_ptys[mi]):
+        if pos + 1 >= len(imports_ctx.registry.items[ci].method_ptys[mi]):
             return ""
-        return CLASSES[ci].method_ptys[mi][pos + 1]
-    pci: int = pymodcls_by_ty(ity)
+        return imports_ctx.registry.items[ci].method_ptys[mi][pos + 1]
+    pci: int = pymodcls_by_ty(imports_ctx, ity)
     if pci < 0:
         return ""
-    row: int = pymodcls_method_row(pci, name)
+    row: int = pymodcls_method_row(imports_ctx, pci, name)
     if row < 0:
         return ""
-    if pos >= len(PM_M_PTYS[row]):
+    if pos >= len(imports_ctx.methods[row].signature.params):
         return ""
-    return PM_M_PTYS[row][pos]
+    return imports_ctx.methods[row].signature.params[pos]
 
 
 def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
@@ -49,10 +49,10 @@ def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     sj: int = e_setjmp_handler(m, f, hs_slot)
     e_branch(m, f, sj, land, fetch)
     fn_switch(f, fetch)
-    slot: int = iter_m_slot(it_ty, "__next__")
+    slot: int = iter_m_slot(m.imports, it_ty, "__next__")
     ev: int = e_vcall(m, f, slot, et, [it])
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
-    if is_heap(et) == 1:
+    if is_heap(m.imports, et) == 1:
         # stage0 push_temp（不是 def_heap）：进临时栈但不进 fresh —— 随后
         # store_global 的 move_fresh 不命中，走 retain（rc_inc）。
         rc_temp_push_borrowed(m, f, ev)
@@ -93,24 +93,24 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        iter_n: Node, ity: str) -> None:
     # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →
     # 调 __iter__（heap 返回进临时栈）→ 返回类型含 __next__ 时走经典协议。
-    if not iter_m_total(ity, "__iter__", 0):
+    if not iter_m_total(m.imports, ity, "__iter__", 0):
         unsup("for iterable type " + ity + " (no usable __iter__)")
     m.cur_line = n.line
     seq: int = gen_expr(m, f, env, iter_n)
-    if is_heap(ity) == 1 and fresh_take(f, seq) == 0:
+    if is_heap(m.imports, ity) == 1 and fresh_take(f, seq) == 0:
         rc_inc(m, f, seq)
         e_call_rt_void(m, f, "pa_rc_temp", [seq])
         f.rc_pushes += 1
-    it_ty: str = iter_m_ret(ity, "__iter__")
-    it: int = e_vcall(m, f, iter_m_slot(ity, "__iter__"), it_ty, [seq])
-    if is_heap(it_ty) == 1:
+    it_ty: str = iter_m_ret(m.imports, ity, "__iter__")
+    it: int = e_vcall(m, f, iter_m_slot(m.imports, ity, "__iter__"), it_ty, [seq])
+    if is_heap(m.imports, it_ty) == 1:
         rc_temp_push(m, f, it)
     elif it_ty == "unknown":
         # stage0 dunder_call 的 def_heap：unknown 返回走保守 RcTempUnknown。
         rc_temp_push_unknown(m, f, it)
-    if ty_is_cls(it_ty) or pymodcls_is_ty(it_ty):
-        if iter_m_total(it_ty, "__next__", 0):
-            et: str = iter_m_ret(it_ty, "__next__")
+    if ty_is_cls(m.imports, it_ty) or pymodcls_is_ty(m.imports, it_ty):
+        if iter_m_total(m.imports, it_ty, "__next__", 0):
+            et: str = iter_m_ret(m.imports, it_ty, "__next__")
             if is_name_expr(tg):
                 tt: str = for_target_ty(m, f, env, tg)
                 if tt not in ("", "unknown"):
@@ -126,7 +126,7 @@ def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
     # 引用）。循环体公共后缀见 lower_for_cls.gen_for_seq_iter（cover1 抽出，
     # 供「类 __iter__ 返回内建容器」的续接路径共用；两条路径的后缀 IR 完全同形）。
     ity: str = expr_type(m, env, iter_n)
-    ety: str = for_seq_elem_ty(ity, kind)
+    ety: str = for_seq_elem_ty(m.imports, ity, kind)
     m.cur_line = n.line
     it: int = gen_expr(m, f, env, iter_n)
     if fresh_take(f, it) == 0:
@@ -158,7 +158,7 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     # 条件块里先查「大小变化 → RuntimeError」，再查「key 集合变化 → RuntimeError」
     # （pa_dict_version 版本槽），之后才是 i < len 的下标循环；key_at 返回借用。
     ity: str = expr_type(m, env, iter_n)
-    kty: str = dict_key_ty(ity)
+    kty: str = m.semantic.types.dict_key(ity)
     if kty == "":
         unsup("dict key type " + ity)
     m.cur_line = n.line
@@ -208,13 +208,12 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     fn_switch(f, kok)
     m.cur_line = n.line
     cv: int = e_load_slot(m, f, ctr, IR_INT)
-    cc_rec: Rec = Rec()
-    cc_rec.op = "cmp.lt"
+    cc: int = fn_alloc(f)
+    cc_rec: Rec = rec_pair("cmp.lt", cv, nv)
     cc_rec.typ = IR_BOOL
     cc_rec.line = n.line
-    cc: int = fn_alloc(f)
     cc_rec.dst = cc
-    cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(nv)
+    rec_seal(cc_rec)
     f.blocks[kok].insts.append(cc_rec)
     e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
@@ -364,7 +363,7 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
 
 def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
     # 模块扁平异常类（except queue.Empty）按异常名匹配（stage0 同口径）。
-    en: str = pymodcls_exc_of_node(e)
+    en: str = pymodcls_exc_of_node(m, e)
     if en != "":
         s0: int = e_const_str(m, f, intern_str(m, en))
         return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s0])
@@ -372,7 +371,7 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
     # CancelledError 是内置异常的同义词，stage0 builtin_sigs.cpp 挂进模块表）；
     # except mod.Exc 落到同名内置异常的 pa_exc_matches。
     if is_attribute_expr(e):
-        mod1: str = mod_node_module(e.kids[0])
+        mod1: str = mod_node_module(m.imports, e.kids[0])
         if mod1 == "asyncio":
             at1: str = e.head[11:len(e.head) - 1]
             if is_exc_name(at1):
@@ -384,14 +383,16 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
     if not is_exc_name(nm):
         # cover2：平自定义异常类按类名匹配（运行期 pa_exc_register 登记了
         # 父子名，pa_exc_matches 走名字链）。
-        cix: int = cls_find(nm)
-        if cix < 0 or CLASSES[cix].is_exc == 0:
+        cix: int = cls_find(m.imports, nm)
+        if cix < 0 or m.imports.registry.items[cix].is_exc == 0:
             # from-import 绑定的**模块异常类**（from urllib.error import
             # URLError）同样按运行期登记的类原名匹配（富/扁平都算）。
-            men: str = pymodcls_exc_name_of_binding(nm)
+            men: str = pymodcls_exc_name_of_binding(m.imports, nm)
             if men == "":
                 unsup("except of non-builtin exception " + nm)
             nm = men
+        else:
+            nm = exc_local_key(m, nm)
     s: int = e_const_str(m, f, intern_str(m, nm))
     return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s])
 
@@ -410,7 +411,7 @@ def gen_exc_match(m: IrMod, f: IrFn, e: Node) -> int:
     return exc_match_one(m, f, e)
 
 
-def exc_handler_bind_ty(ht: Node) -> str:
+def exc_handler_bind_ty(imports_ctx: PyImportContext, ht: Node) -> str:
     # R-COV：except [as e] 的绑定类型（stage0 typecheck stmt_try.cpp 的
     # resolve_exc）：富异常类 → 类实例类型；其余（内建/平异常类）→ Exception。
     # 元组 handler：逐项解析，全部是同一个富异常类时才用它，否则 Exception。
@@ -418,20 +419,20 @@ def exc_handler_bind_ty(ht: Node) -> str:
         nm: str = head_args(ht.head)
         if is_exc_name(nm):
             return IR_EXC
-        row: int = pymod_from_row(nm)
-        if row >= 0 and PY_FROM_KIND[row] == 3:
-            idx: int = pymodcls_of_attr(PY_FROM_MOD[row], PY_FROM_MEM[row])
-            if idx >= 0 and PM_C_EXC[idx] == 1 and PM_C_RICH[idx] == 1 and PM_C_BAD[idx] == 0:
+        row: PySymbolBinding = pymod_from_row(imports_ctx, nm)
+        if row.kind == 3:
+            idx: int = pymodcls_of_attr(imports_ctx, row.mod, row.member)
+            if idx >= 0 and imports_ctx.layouts[idx].is_exc == 1 and imports_ctx.layouts[idx].rich == 1 and imports_ctx.layouts[idx].unsupported == 0:
                 return nm
-        cix: int = cls_find(nm)
-        if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
-            return CLASSES[cix].name
+        cix: int = cls_find(imports_ctx, nm)
+        if cix >= 0 and imports_ctx.registry.items[cix].is_exc == 1 and imports_ctx.registry.items[cix].rich == 1:
+            return imports_ctx.registry.items[cix].name
         return IR_EXC
     if ht.kind == "SEQ" and ht.head == "Tuple":
         same: str = ""
         i: int = 0
         while i < len(ht.kids):
-            one: str = exc_handler_bind_ty(ht.kids[i])
+            one: str = exc_handler_bind_ty(imports_ctx, ht.kids[i])
             if one == IR_EXC:
                 return IR_EXC
             if same == "":
@@ -471,7 +472,10 @@ def gen_exc_value(m: IrMod, f: IrFn, env: Env, n: Node, cname: str) -> int:
     #   1 参 → 实参求值 + convert_to(str) 当 message
     #   多参 → list[str] 收集（retain_elem kind=1）后 pa_exc_value_new_args
     # 构造结果是 def_heap（rc_temp + fresh，写槽时 move_fresh take）。
-    tv: int = e_const_str(m, f, intern_str(m, cname))
+    key: str = cname
+    if cls_find(m.imports, cname) >= 0:
+        key = exc_local_key(m, cname)
+    tv: int = e_const_str(m, f, intern_str(m, key))
     if has_group(n, "keywords:") == 1:
         unsup("exception value does not accept keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -500,13 +504,13 @@ def gen_exc_value(m: IrMod, f: IrFn, env: Env, n: Node, cname: str) -> int:
     return v
 
 
-def raise_msg_bad_ty(aty: str) -> bool:
+def raise_msg_bad_ty(scope_ctx: PyImportContext, aty: str) -> bool:
     # stage0 exc_raise.cpp：消息位实参不能是容器/类/函数（诊断错误而非静默）。
     if aty.startswith("list[") or aty.startswith("tuple[") or aty.startswith("dict[") or aty.startswith("set["):
         return True
     if aty.startswith("func"):
         return True
-    return cls_find(aty) >= 0
+    return cls_find(scope_ctx, aty) >= 0
 
 
 def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
@@ -520,7 +524,7 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
         if exc_type_name_self(m, f, nm1, ename) != 1:
             unsup("raise requires an exception name or instance")
     elif is_attribute_expr(exc):
-        en1: str = pymodcls_exc_of_node(exc)
+        en1: str = pymodcls_exc_of_node(m, exc)
         if en1 == "":
             unsup("raise requires an exception name or instance")
         ename[0] = en1
@@ -533,7 +537,7 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
             if exc_type_name_self(m, f, head_args(fn.head), ename) != 1:
                 unsup("raise requires an exception name or instance")
         elif is_attribute_expr(fn):
-            en2: str = pymodcls_exc_of_node(fn)
+            en2: str = pymodcls_exc_of_node(m, fn)
             if en2 == "":
                 unsup("raise requires an exception name or instance")
             ename[0] = en2
@@ -547,7 +551,7 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
             return
         if len(args) == 1:
             aty: str = expr_type(m, env, args[0])
-            if raise_msg_bad_ty(aty):
+            if raise_msg_bad_ty(m.imports, aty):
                 unsup("exception message must be a string or scalar")
             av: int = gen_expr(m, f, env, args[0])
             msg = convert_to_str(m, f, av, aty)
@@ -569,17 +573,23 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
     e_call_rt_void(m, f, nm_rt, [tv2, msg])
 
 
+def exc_local_key(m: IrMod, name: str) -> str:
+    if m.identity.entry == 1:
+        return name
+    return pymodcls_key(m.identity.runtime_name, name)
+
+
 def exc_type_name_self(m: IrMod, f: IrFn, nm: str, out: list[str]) -> int:
     # stage0 exc_type_name 的 Name 分支：内置异常名（未被本地/全局遮蔽）/
     # 本模块自定义异常类（out = 运行期注册名）。
     if is_exc_name(nm) and fn_slot_find(f, nm) < 0 and gfind(m, nm) < 0:
         out[0] = nm
         return 1
-    ci: int = cls_find(nm)
-    if ci >= 0 and CLASSES[ci].is_exc == 1:
-        out[0] = CLASSES[ci].name
+    ci: int = cls_find(m.imports, nm)
+    if ci >= 0 and m.imports.registry.items[ci].is_exc == 1:
+        out[0] = exc_local_key(m, m.imports.registry.items[ci].name)
         return 1
-    men: str = pymodcls_exc_name_of_binding(nm)
+    men: str = pymodcls_exc_name_of_binding(m.imports, nm)
     if men != "":
         out[0] = men
         return 1
@@ -607,7 +617,7 @@ def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
         return text
     if (from_ty == IR_INT or from_ty == IR_BOOL or from_ty == "u64" or
             from_ty == IR_FLOAT or from_ty == IR_NONE):
-        r3: int = fn_def(m, f, IR_STR, "convert " + vs(v))
+        r3: int = builder_def(m, f, IR_STR, rec_unary("convert", v))
         rc_temp_push(m, f, r3)
         return r3
     unsup("exception argument type " + from_ty)

@@ -12,7 +12,7 @@
      （sha256 相等；等价于「除文件名/头注释外按行序完全一致」）。2026-12-19
      净仓重建后基线为根提交 a1ab4cd 的当前拆分段拼接；历史 R39/R43 基线
      72e5bb81 已归档到仓库外；后续改动记录在 POST_SPLIT_EDITS 指纹白名单；
-  4) 顶层符号：拼回文件的顶层名字序列与基线 AST 的顶层名字序列一致（无重名/丢名）。
+  4) 顶层符号：基线符号须原序保留；已登记的导入表迁移另核对声明块和记录字段。
 
 用法：python3 tools/selfhost_split_check.py [--quiet]
 退出码：0 = 全部等价；1 = 不等价；2 = 环境/文件缺失。
@@ -26,6 +26,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from compiler_layout import source_path
+from selfhost_manifest import group_files
 SELFHOST = os.path.join(ROOT, "src")
 NL = chr(10)
 
@@ -40,7 +41,7 @@ FILE_LIMIT = 1200
 # 新仓库以根提交中的拆分段拼接结果作为基线，后续改动继续走 POST_SPLIT_EDITS 指纹。
 BASELINE_REV = "a1ab4cd"
 
-# (组名, 基线 git 提交, 基线文件, 基线旧拆分段列表,拆分段列表)
+# 最后一列固定为根提交的分片，当前文件顺序只从生产清单读取。
 GROUPS = [
     ("parser", BASELINE_REV, "parser.py", None,
      ["parser.py", "parser_parse.py", "parser_atom.py"]),
@@ -50,12 +51,11 @@ GROUPS = [
      ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", BASELINE_REV, "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
-     ["asm_abi.py", "asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
+     # 根提交的生产清单包含定宽发射，布局和寄存器提升在向量化之后。
+     ["asm_abi.py", "asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py", "asm_analysis.py",
       "asm_o2a.py", "asm_win64.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_ra2.py",
-      "asm_o2_devirt.py", "asm_o2_layout.py",
-      "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
-      "asm_o2_vec.py",
-      "asm_o2_vec2.py",
+      "asm_o2_devirt.py", "asm_o2_idx.py", "asm_o2_append.py", "asm_o2_vec.py", "asm_o2_vec2.py",
+      "asm_o2_layout.py", "asm_o2_pin.py", "asm_o2_fpslot.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm_data.py", "asm.py",
       # 模块编译链：模块 .s 发射段（asm.py 之后；函数运行时解析）。
       "asm_mod.py",
@@ -137,8 +137,7 @@ GROUPS = [
      ]),
     ("pa_compiler", BASELINE_REV, "pa_compiler.py", None,
      # pc_cli.py = 自举编译器用户 CLI（build/run/asm/check/deps/--help）。
-     # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
-     # 两段，新段插在中间会把类体切断；与 tools/selfhost_manifest.py 的 pc 组同序）。
+     # 与清单保持同序；Native 类已不跨片。
      # 模块编译链：pc_mod.py（模块符号闭包 -> 递归模块模式发射/汇编/缓存）。
      ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -169,7 +168,9 @@ POST_SPLIT_EDITS = {
                   "80f6f9f285e5b7fc",
                   "R146: 清空标量列表",
                   "注释整理：移除轮次标签并修正旧 C++ 引用",
-                  "79e921d06abbef65"),
+                  "79e921d06abbef65",
+                  "脱糖传递源路径以解析本地导入，数据类展开独立分片",
+                  "83d250e2376a2cd4"),
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
@@ -186,8 +187,7 @@ POST_SPLIT_EDITS = {
                      "R59 T-SPEED: pc 组新增 pc_irfast.py（canonical 路径 IR 文本快加载 + 源文本快扫；compile_canonical 改调、保留 PC_IRFAST_ON=0 旧路径）",
                      "R59 m4-parity fix: irf_load_module 补 type_tags/ASM_TYPE_TAGS 进程内交接"
                      "（快加载路径绕过 asm.parse_ir 会让 lang_gaps 的 ptag 发射静默失效）",
-                     "R61 M2: compile_canonical 在 lower 前按 OPT_CFG[3] 设置 lowering 档位"
-                     "（--opt=pipe/--opt-level=N 隐含 -O2 lowering；--lower-opt=N 调试口）",
+                     "优化请求显式指定 lowering 档位，--lower-opt=N 仅覆盖降级档位。",
                      "R61 M2 envslot: --opt=* 把 lower 的每函数闭包形态（env_slot/cells 非空）"
                      "经 ir_set_opt_meta 第四/五参交给 IR 框架（ir_optmeta.closure_flag）",
                      "7941e250df7ab8f1；R62 T-COV B12/B17: 调用点实参绑定"
@@ -283,7 +283,39 @@ POST_SPLIT_EDITS = {
               "R146: 函数推断和方法别名标记使用具名记录",
               "注释整理：移除轮次标签并修正旧 C++ 引用",
               "目标描述表：通用 TargetSpec 与驱动分派",
-              "1b4e4a3cb927363b"),
+              "1b4e4a3cb927363b",
+              "将编译单元路径传递给脱糖入口",
+              "6c26ced5e5b631d4",
+              "规范入口选择输出策略，经 IR 模块传至后端",
+              "08a1ce98c4861266",
+              "并行降级调度使用当前模块父函数信息和导入上下文",
+              "82c029016f850525",
+              "MinGW 自动链接 CRT，不再为显式 link(c) 额外寻找不存在的 libc",
+              "691e5f643e64b3c5",
+              "AST 访问器归 Lower，驱动负责档位同步和 O0 验证",
+              "4e414e4c502d266c",
+              "共享编译交接、按架构选择发射器和 Linux AArch64 工具链",
+              "7cdc4467c84fbab8",
+              "请求级配置、CLI 档位和显式目标；独立 Native 分片",
+              "e84ed74d5c68972f",
+              "统一独立与生产降级配置入口，语义分析前注入请求策略",
+              "0ab875e81a9754d3",
+              "OptOptions 显式传入驱动，标准库解析、缓存键和链接共用同一请求路径",
+              "cb53ca90c23b1e77",
+              "Lower 和 IR 指令直接投影至后端；显式优化链无需回读文本",
+              "5e1bf1e5045778fe",
+              "并行函数包统一按结构化字段延迟物化",
+              "04e42b3a890b36c2",
+              "按目标限制标量 SSA 为 x86-64",
+              "24e5747868e0b48d",
+              "P12: structured source errors, snapshots and pass-prefix control",
+              "56abeeb5c02d87a3",
+              "Module cache distinguishes register allocation policy and presence",
+              "d0aac9a89c3c43e1",
+              "P17: scan the normalized parser snapshot once",
+              "ec4ad20a9e6fc64b",
+              "Independent O3 driver: -O3/--opt-level=3/--opt=pipe3 set level=3, opt2=1 and passes=pipe3; dynamic opt_pipeline_plan pass limit; module cache key includes passes/opt2; CLI/build-batch/help and unsupported-level checks",
+              "278105ee6bebb496"),
     # realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -532,10 +564,7 @@ POST_SPLIT_EDITS = {
                " bytes + bytes 走通用 Bin（bin.add；不是 pa_bytes_concat）+"
                " sorted/list.sort(key=) 的 reverse 用 ~kind 编码（不再 pa_list_reverse；"
                "lower_mod/lower_call/lower_op/lower_op_method）",
-               "R68 IRHANDOFF（路线 B）: lower_mod2 尾把本次 IrMod 存入 LOWER_IRMOD_POOL"
-               "（替旧值，batch 不泄漏）+ lower_irmod_pool()/lower_handoff_set()；"
-               "交接且 .ir 不落盘时跳过 dump_ir 文本装配（返回空串）。"
-               "默认路径 dump_ir/返回值逐字节不变",
+               "Lower 返回独立 IrMod，文本和内存交接由调用者从同一结果生成。",
                "R68 M4 元数据交接: lower 侧 slot_unknown 池（循环目标升级历史位、"
                "inline 追加槽 owned/unk 消费）+ 每函数基础 vreg maybe-pointer 位池"
                "（幽灵 vreg 的临时区扫描位图）；lower_stmt store_slot 补 stage0 的"
@@ -571,9 +600,8 @@ POST_SPLIT_EDITS = {
                "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表）。L5 自编译同窗口 A/B（2 轮交错 min）：同输入 65,037.5->57,971.9 ms（-7.07s/-10.9%），生产形态 -6.12s/-9.41%；同输入产物 .s 逐字节相同",
                "R71 T-SPEED: Env.find 查表缓存（lower_ir.py 仅 Env 类：idx dict + 下标/名字校验，set 新名同步；行数 1188->1194）。同输入 A/B（2 轮 min）：57,593.5->56,667.9 ms（-0.93s/-1.6%；r1 -1.61s）；同输入 .s 逐字节相同",
                "运行时审计：迭代参数检查、零次 product、deque 显式上限、生成器 send 标志与异常变长 args",
-               "R73 P0 type_tags: lower 侧按 stage0 prepare_program 复刻生产 type_tags 判定"
-               "（lang_gaps 强制开 > PYADAMAS_TYPE_TAGS=1/0 > 源码含 isinstance 按需开；"
-               "lower_import.tt_compute/tt_env + lower_type_tags 进程内交接触点），"
+               "type_tags：语言特性强制开启，否则读取显式覆盖或按源码按需启用；"
+               "结果由当前模块的 LoweringFacts 交接，"
                "isinstance 的 unknown 值域内建目标在 type_tags 档改发运行期"
                "pa_any_type_is(v, tag, code)（lower_op.tt_type_code）；契约档"
                "（TYPE_TAGS=0）产物逐字节不变",
@@ -767,7 +795,61 @@ POST_SPLIT_EDITS = {
               "afacae5fb0f451f1",
               "动态域 None/bool 规范单例盒：unknown 域装箱/解盒、比较与身份、默认值补全、生成器/asend 与 open 动态选项",
               "Win64 legacy setjmp try 也检查静态非法调用（call_binding_errors.py）",
-              "a25327443e789560"),
+              "a25327443e789560",
+              "隔离导入作用域、按函数值绑定默认参数，统一异常和类依赖、线程捕获与动态容器转换",
+              "5ed5bb7888a1cde0",
+              "补齐标准库合成成员、定宽常量，验证父类先于派生类，恢复规范生成器与转换表示",
+              "c1807ae1ffd4b3d6",
+              "按控制流选择模块成员，共享局部导入槽，普通局部名遮蔽与回调转存传播",
+              "c0f70c6809dde2d5",
+              "模块接口与词法绑定改用记录，解析结果和注解栈不再共享平行数组，统一原生成员及输出策略",
+              "6052d6657391a4e6",
+              "模块类、方法、字段与枚举迁移到类型记录，按模块独立预留方法槽，调用直接使用声明类和完整签名",
+              "13192b73982683f9",
+              "原生模块、构造器与函数导入共用词法绑定，删除快照和全局临时解析结果",
+              "0a7c0e9d84596a2a",
+              "闭包捕获与函数包装记录、单元显式导入上下文、限定用户类身份与跨边界回调默认值",
+              "7aec691745bbf342",
+              "独立语法访问、构造器、所有权、并行恢复和挂起寄存器分配",
+              "574d0892bb4f0b73",
+              "模块级清理与推断状态、类型驻留、语义分析及函数签名交接",
+              "1bd9bc8a17a545f0",
+              "推导式、模式匹配使用语义作用域；挂起点记录归函数",
+              "40444777423fef7d",
+              "回调结果未定时仍保留合法函数类型，拒绝非函数值",
+              "10df2998f84f2915",
+              "导入枚举绑定保留名义类型，分析入口显式接收发射策略和配置",
+              "16d12b24c97e6c1c",
+              "结构体布局和 C 声明归当前语义模型；语言标签归模块，抽象方法归类，元组查询改用驻留类型",
+              "cfbe0b7079aabc7f",
+              "移除共享类表、方法槽和结果池；查询通过模块语义与捕获事实传递",
+              "172f9eb7097cceab",
+              "新增函数体语义计划；局部类型、捕获与方法签名分析先于 IR，统一运行期槽分配",
+              "a02f6a789bac96b1",
+              "函数体计划保留返回类型快照，与方法计划采用相同交接结构",
+              "466eda5d8a95cf2a",
+              "函数声明的全局变量在语义阶段发布，后续函数不依赖已发射的代码",
+              "fa55663a9a55618d",
+              "结构化指令构造及槽、控制流、借用、去虚化查询",
+              "dd274e898c3cee04",
+              "退役字符串构造器与溢出扫描；常规、合成和挂起记录均使用结构化操作数",
+              "f7c401673e3961f8",
+              "清理挂起帧注释并核对状态边",
+              "44024baff47ede20",
+              "帧推断使用结构化写槽引用",
+              "60b68cb2a791304c",
+              "Runtime ABI: shared arity, control flow and canonical cleanup tails",
+              "500506c95c7c917a",
+              "Implicit field inference distinguishes list slices and scalar indices",
+              "4231dc226d355027",
+              "P16: share subscript and binary expression type decisions",
+              "5a58e16e43368222",
+              "P20/P21: unify numeric lookup and yield boxing, own indirect returns and support anext defaults",
+              "7023c43bd53dff4a",
+              "P21: register async iteration results after handler cleanup",
+              "ae4e96d6b760ce5d",
+              "P22 escape: ClassLayout.plain_base_free + lower prescan source evidence and LoweringFacts.plain_class_fields proof (single trivial __init__, scalar fields, no bases/keywords/decorators/dataclass/methods); IR metadata handoff",
+              "6fc3b4d11b86daa7"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1132,7 +1214,39 @@ POST_SPLIT_EDITS = {
               "2ac56ce22fcb14d6",
               "动态域 None/bool 规范单例盒：注册 pa_dyn_none/pa_dyn_bool/pa_dyn_is_bool/pa_dyn_from_optional/pa_dyn_to_optional 到 GENERIC_RTS；from_optional 保留静态 tag",
               "Win64 PaAnyPair 桥：pa_dyn_from_optional_t 改走 pa_dyn_from_optional_t_win",
-              "2319480a402010a6"),
+              "2319480a402010a6",
+              "按生产顺序覆盖定宽发射，补齐静态方法动态入口、导入槽与规范快速适配器",
+              "b95bdc36bed4123c",
+              "无优化规范输出沿用种子按块顺序的保护区分析，生产分配仍按控制流",
+              "4b375fcc3f18fa10",
+              "Win64 双字返回采用调用者栈上的对齐返回区，保留比较指令的标量 ABI",
+              "391641616ff95c1f",
+              "后端读取编译请求的帧布局、生成器与数值策略",
+              "e6d8e491a43ab12f",
+              "跨层名称与帧元数据读取归 shared facts",
+              "a28b87bad462694b",
+              "AArch64 Linux 标量 ABI、栈槽宽度与参数分配",
+              "534d896a68a9ece2",
+              "合流边复制的多定义值保留独立栈位置",
+              "223b384fa2f7f521",
+              "Machine IR: x86-64 selection, allocation, ABI and frame verification",
+              "795b3ff106b345c8",
+              "Runtime ABI: typed call catalog, complete argument lists and checked roots",
+              "dae4a42db798fe9f",
+              "Declare MachineInst slots in constructor order for monolithic builds",
+              "2e22f3d992ffde63",
+              "P14: independently verify x86 opcode selection and direct call signatures",
+              "965d40954f897e74",
+              "P22: slot alias rejects stores to other slots sharing a physical register; fpslot uses the same forward clobber helper",
+              "ffde98730a08510b",
+              "Guarded list fold: accept strictly balanced RC temp refs and empty cleanup only for integer list folds; require outer temp_len guard, slow-mode zero, local inner mark and no shared/scratch mark location",
+              "3b45dbdfaee4aeb3",
+              "P28: SysV linear_ra saved-register reuse uses per-register occupied CFG block bitsets with def-block inclusion and a same-block linear-envelope fallback; liveness bitmaps are released after use; Win64/other targets keep the old single-envelope path",
+              "dbf2549688b5a435",
+              "P29/P30: bounded local integer ALU machine scheduler (same debug line/origin windows, real scalar slot loads) and o2_vec3 SIMD template shard (body list-source, AVX2/AVX512 ISA and overflow-exit gates); scheduler runs before liveness/RA and rescans order metadata",
+              "0d62022a9d2c0136",
+              "P31: offline PGO shard (entry single-file x86_64 SysV O2/O3): block-entry counters via separate training helper, inspectable source/opt/target/CFG-bound profile, o2_layout branch-probability consumption at both call sites, no probes in final code; PGO+LTO explicitly rejected; P33: generic integer testq+jcc and affine mul/add/sub LEA selection; P34: packed FP window shard",
+              "076053a960343850"),
     # P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -1160,7 +1274,11 @@ POST_SPLIT_EDITS = {
               "4457ad025bbe02bf",
               "R146: 简化容器和字符串条件",
               "注释整理：移除轮次标签并修正旧 C++ 引用",
-              "dd2d02f633253862"),
+              "dd2d02f633253862",
+              "记录相对导入的前导点",
+              "0a4de7588b778156",
+              "P22 escape: record class keyword values in Node.kw_defaults as positive evidence for plain_base_free; class keyword parsing/traversal semantics unchanged",
+              "2a5a628dbfb191f9"),
 }
 
 
@@ -1238,12 +1356,247 @@ def top_names(text):
     return names
 
 
+# 精确登记导入表到记录的迁移。只允许替换根提交中的连续声明块，
+# 新顶层名仍参与原序检查；禁止旧表复活或记录字段丢失。
+IMPORT_DECLARATIONS = (
+    ("lower_remap_literal", ""),
+    ("gen_snap_slot_of", ""),
+    ("spill_vregs_of", ""),
+    ("spill_reads", ""),
+    ("spill_bbs", ""),
+    ("spill_state_of", ""),
+    ("spill_rec", ""),
+    ("fn_def", "builder_def"),
+    ("fn_emit", "builder_emit"),
+    ("rt_args", ""),
+    ("lower_nn_vreg_text", ""),
+    ("rec_text_vreg rec_text_slot rec_text_arg_vreg rec_text_call_arg rec_bin_add_args rec_store_slot_val", ""),
+    ("ir_remap_bb_text", "ir_remap_bb"),
+    ("borrow_vregs_in borrow_operands", "borrow_operands rec_slot rec_value"),
+    ("borrow_call_vregs borrow_comma_vreg borrow_index_base", ""),
+    ("devirt_num devirt_after devirt_last_vreg devirt_call_callee devirt_call_args", ""),
+    ("CLASSES CLASS_TYS SLOT_NAMES SLOT_VALS CUR_PARAM0 SEALED_CIDS CLASS_MAP", "ClassRegistry"),
+    ("cls_clear", ""),
+    ("PY_CLI_STDLIB", ""),
+    ("VS_CACHE", ""),
+    ("DYN_SITE_N", ""),
+    ("list_inner_ty", ""),
+    ("tuple_elem_tys", ""),
+    ("dict_val_ty", ""),
+    ("ContainerType parse_container_type dict_key_ty list_elem_ty_of", ""),
+    ("set_elem_ty", ""),
+    ("LOWER_IRMOD_POOL lower_irmod_pool", ""),
+    ("lower_big_pool", ""),
+    ("STRUCTS ST_SIZE ST_ALIGN ST_FIRST ST_N ST_F_NAMES ST_F_TYS ST_F_OFFS ST_F_SIZES "
+     "ST_F_KINDS ST_UNION ST_PACKED struct_clear", ""),
+    ("CABI_ALIASES CABI_NAMES CABI_SIGS CABI_VALUES CABI_VARARGS CABI_PNAMES CABI_RET_ELEMS "
+     "CABI_STRUCTS CABI_RETS", ""),
+    ("IMP_FN_NAMES IMP_FN_RETS", ""),
+    ("LANG_GAPS TYPE_TAGS", ""),
+    ("lg_on lower_type_tags", ""),
+    ("lg_binding_of lg_is_dc_import lg_emit_dc_import", ""),
+    ("LOCAL_DC_QUAL", ""),
+    ("DC_EXPANDED", ""),
+    ("ABS_OWN ABC_BASED abs_reset", ""),
+    ("COMP_SLOT_NAMES COMP_SLOT_TYS COMP_SLOT_VALS comp_scope_push", "comp_scope_push"),
+    ("GEN_STATE_HS GEN_STATE_HL gen_state_snap_init gen_snap_grow", "gen_state_snap_init"),
+    ("LOWER_CFG PROG_FLAGS lower_set_opt_level lower_opt_level lower_set_target_win64 lower_is_win64", ""),
+    ("BIG_POOL intern_big", "intern_big"),
+    ("DYN_BOX_SITES dyn_box_reset dyn_box_note", ""),
+    ("EXIT_DEC_ELIDE_CACHE EXIT_DEC_DEFAULT exit_dec_elide_on rc_dec_exit", "rc_dec_exit"),
+    ("fn_index_update fn_find", "fn_find"),
+    ("EV_FI EV_POS EV_TY EV_BAD infer_ev_reset infer_ev_bad infer_ev_add", "infer_ev_add"),
+    ("LH_FILLS LH_APPLIED store_field_unknown lh_reset lh_set lh_get", "store_field_unknown"),
+    ("TW_V TW_T typed_container_want", "typed_container_want"),
+    ("CM_FI CM_NM cm_reset cm_func_add", "cm_func_add"),
+    ("EARLY_BLOCKS EARLY_FNS EARLY_OWNED LEAK_BLOCKS LEAK_OWNED owned_snapshot", "owned_snapshot"),
+    ("lower_list_suffix_on list_suffix_refine_fn", "list_suffix_refine_fn"),
+    ("BBlk ChildCaps", "BBlk ClosureEntry closure_index ChildCaps"),
+    ("fn_find_at PRECOMP_PARENT PRECOMP_CUR precompute_funcs", "fn_find_at precompute_funcs"),
+    ("pymod_source_rel pymod_reset pymod_alias_add", "pymod_source_rel pymod_alias_add"),
+    ("ft_imp_member ft_reset FtSig", "ft_imp_member FtParameter FtSig"),
+    ("FT_W_KIND FT_W_IDX FT_W_LABEL FT_W_RET FT_W_PT FT_W_BOUND FT_W_META FT_W_SIG "
+     "FT_W_FTY FT_W_LINE FT_NODE_N FT_NODE_P FT_BIND_N FT_BIND_FI ft_node_plan ft_node_set_plan",
+     "FtWrapper ft_node_plan"),
+    ("infer_assert_narrow_glob TYPING_SEEDED typing_seed", "infer_assert_narrow_glob typing_seed"),
+    ("hoist_add_name DECOR_REBOUND FNVAL_DEF_N FNVAL_DEF_I fnval_def_reset",
+     "hoist_add_name fnval_def_reset"),
+    ("decorator_apply_name DECOR_VALUE_TY_N DECOR_VALUE_TY_T decor_value_ty_reset",
+     "decorator_apply_name decor_value_ty_reset"),
+    ("MOD_RES_M MOD_RES_N MOD_ITEM_M MOD_ITEM_N MOD_IMP_FN_N MOD_IMP_FN_M MOD_IMP_FN_F "
+     "MOD_ALIAS_N MOD_ALIAS_M MOD_GLOB_N MOD_GLOB_T",
+     "NATIVE_MODULE NATIVE_FUNCTION NATIVE_CONSTANT NATIVE_CLASS NATIVE_FACTORY NATIVE_COLLECTION"),
+    ("mod_imp_fn_find mod_native_reset mod_func_ty_text", "mod_imp_fn_find mod_func_ty_text"),
+    ("mod_call COLL_IMP_N COLL_IMP_M coll_is_member", "mod_call coll_is_member"),
+    ("NAT_MODFN NAT_IMP_N NAT_IMP_M NAT_IMP_C NAT_IMP_FN_N NAT_IMP_FN_M NAT_IMP_FN_F "
+     "natcls_reset natcls_row_parts", "NAT_MODFN natcls_row_parts"),
+    ("gen_funcdef local_native_imports restore_bindings leave_local_imports compile_fn",
+     "gen_funcdef compile_fn"),
+    ("PY_CUR_MOD PY_DEFV_KEY PY_DEFV_VAL", "PyModuleSource"),
+    ("PYMOD_N PYMOD_S PY_ALIAS_N PY_ALIAS_M PY_ITEM_N PY_ITEM_B PY_LOADED PY_ROOTS "
+     "PY_RES_M PY_RES_N PY_FN_KEY PY_FN_PARAMS PY_FN_DEFS PY_FN_PNAMES PY_FN_RET "
+     "PY_CNST_KEY PY_CNST_TY PY_CLS_KEY PY_FROM_N PY_FROM_MOD PY_FROM_MEM PY_FROM_KIND "
+     "PY_FROM_TY PY_ANN_LOC_N PY_ANN_LOC_M PY_ANN_SRC PY_ANN_CLS PY_ANN_SAVE pymod_ann_reset",
+     "PY_MODULE_PATHS PyClassField PyEnumEntry PyClassLayout PyModuleMethod PyMethodSlots "
+     "PyImportContext PY_UNBOUND PY_NO_MEMBER"),
+    ("PM_C_KEY PM_C_MOD PM_C_NAME PM_C_BASE PM_C_BAD PM_C_EXC PM_C_RICH PM_C_DYN "
+     "PM_C_NODE PM_C_FBASE PM_C_FNAMES PM_C_FTYS PM_C_MS PM_C_MN PM_C_IMFN PM_C_IMTY "
+     "PM_M_NAME PM_M_KIND PM_M_SLOT PM_M_PTYS PM_M_PNAMES PM_M_DEFS PM_M_RET PM_M_RET_ANN "
+     "PM_SLOT_MOD PM_SLOT_KEY PM_SLOT_VAL PM_TY_NAME PM_TY_CI pymodcls_reset pymodcls_mangle",
+     "pymodcls_mangle"),
+    ("FT_GLOB FT_IMP_N FT_IMP_M ft_native_member", "FT_GLOB ft_native_member"),
+    ("IT_GLOB IT_IMP_N IT_IMP_M it_native_member", "IT_GLOB it_native_member"),
+    ("it_reset", "pymod_intrinsic_member"),
+)
+
+
+# Each relocation has a unique destination. Validate it before comparing the
+# remaining declarations in their original relative order.
+MODULE_MOVES = {
+    "asm": {
+        "shared_facts.py": "extern_global_name EXC_TYPE_NAMES inl_unk_fix u_utf8",
+        "asm_o2_fpwin.py": "fp_window_end",
+    },
+    "pa_compiler": {
+        "lower_syntax.py": "unsup head_args grp maybe_grp leaf_name is_float_text const_kind str_const_value",
+    },
+    "lower": {
+        "shared_facts.py": "EXC_TYPE_NAMES u_utf8",
+        "shared_type_rules.py": "FunctionInfo",
+        "lower_syntax.py": "unsup head_args grp maybe_grp",
+        "lower_builder.py": "fn_alloc fn_term is_noreturn_rt builder_def builder_emit fn_new_block fn_switch fn_slot_new fn_slot_find",
+        "lower_ownership.py": "param_slot_stored release_heap_slots lower_owned_facts",
+    },
+}
+
+
+def module_move_contract(group, baseline, current):
+    expected = baseline.copy()
+    local = set(group_files("pc" if group == "pa_compiler" else group))
+    for target, symbols in MODULE_MOVES.get(group, {}).items():
+        moved = top_names(read_text(source_path(target)))
+        for name in symbols.split():
+            if expected.count(name) != 1 or moved.count(name) != 1 or current.count(name) != int(target in local):
+                raise ValueError(f"invalid declaration move: {group}.{name} -> {target}")
+            expected.remove(name)
+    if group == "lower":
+        # Both copies delegated to refine_stmts; retain exactly the one in call_b.
+        if expected.count("refine_empty_globals") != 2 or current.count("refine_empty_globals") != 1:
+            raise ValueError("invalid refine_empty_globals consolidation")
+        expected.remove("refine_empty_globals")
+    return expected
+
+
+def import_record_contract(baseline, rebuilt, current):
+    # 不允许恢复旧全局上下文，或者根提交之后添加的旁路平行表。
+    retired = [n for n in current if n == "PY_IMPORTS" or
+               n.startswith(("PM_C_", "PM_M_", "PM_SLOT_", "PM_TY_", "FT_W_", "FT_BIND_", "FT_NODE_"))]
+    if retired:
+        raise ValueError(f"retired global state reintroduced: {retired}")
+    expected = baseline.copy()
+    for old, new in IMPORT_DECLARATIONS:
+        before, after = old.split(), new.split()
+        start = expected.index(before[0])
+        if expected[start:start + len(before)] != before:
+            raise ValueError(f"baseline declaration block changed: {old}")
+        if (set(before) - set(after)).intersection(current):
+            raise ValueError(f"retired import table reintroduced: {old}")
+        if any(current.count(name) != 1 for name in after):
+            raise ValueError(f"missing or duplicate replacement: {new}")
+        expected[start:start + len(before)] = after
+
+    records = {
+        "Rec": "op dst args dash operands uses text encoded typ line",
+        "ClosureEntry": "name ty annotated slot",
+        "ChildCaps": "name entries",
+        "ClassRegistry": "items names declared by_name slot_index slots",
+        "Cls": "abstract_methods sealed field_index method_index resolved_index body_plans",
+        "BodyPlan": "facts pnames captures cells checked_cells child_caps order return_type receiver factory scope",
+        "Env": "receiver_type class_receiver",
+        "IrFn": "captures cells child_caps ownership suspend_slots suspend_lands",
+        "SlotOwnership": "acquired dynamic borrowed refined written_params",
+        "ReleaseSites": "blocks functions owned pending_blocks pending_owned",
+        "IrMod": "imports wrappers scanning_parent fn_defaults rebound decor_types semantic options releases "
+                 "dynamic_sites body_roots body_plans",
+        "FtParameter": "name ty kind default",
+        "FtSig": "params ret",
+        "FtWrapper": "kind idx label meta sig original bound fty node",
+        "PyModuleSource": "name path defaults",
+        "PyImportItem": "mod bind",
+        "PyMemberRef": "mod member kind",
+        "PyFunctionSignature": "key params defaults names ret",
+        "PyModuleConstant": "key ty",
+        "PySymbolBinding": "name mod member kind ty native_qualifier modules slot",
+        "PyImportScope": "symbols wrappers",
+        "PyAnnotationScope": "path imports",
+        "PyClassField": "name ty",
+        "PyEnumEntry": "name value",
+        "PyClassLayout": "mod name key ty node parent unsupported is_exc rich dynamic is_enum "
+                         "match_args members field_base fields implicit attributes method_start method_count",
+        "PyModuleMethod": "owner slot_key name kind slot signature annotation",
+        "PyMethodSlots": "by_name by_slot next_slot",
+        "PyImportContext": "source scopes annotations annotation_classes loaded roots star_names "
+                           "classes layouts methods layout_index short_names slot_spaces "
+                           "functions fn_index constants const_index typing_seeded callback_rows callback_modules "
+                           "declared_returns registry",
+    }
+    check_record_fields(rebuilt, current, records)
+    for target, fields in {
+        "shared_type_rules.py": {
+            "FunctionInfo": "parent wrapper params abi_return call_result implicit_none free_names locals",
+            "FunctionFacts": "types names type_ids annotations declared_globals",
+            "TypeContext": "ids nodes",
+            "TypeDescriptor": "kind text result args tuple_fixed tuple_variadic",
+            "BindingScope": "names types slots",
+            "CDeclarations": "aliases structs index rows layouts layout_ids win64 has_callback stdlib",
+            "CDeclaration": "key signature value params varargs pointee result_struct",
+            "CField": "name ty kind offset size",
+            "CLayout": "name union packed size align fields",
+            "SemanticModel": "scopes names signatures types functions variables evidence fills applied dynamic_big "
+                             "param_names param_meta context_names context_functions c_imports dataclasses local_names "
+                             "signatures_ready binary_results",
+            "ParameterEvidence": "rejected positions index",
+        },
+        "shared_operands.py": {
+            "IROperands": "slot global_id literal target target2 function method class_id module_id "
+                          "frame offset state immediate symbol",
+        },
+        "ir_model.py": {
+            "IRInst": "dst dash op args operands uses typ line origin rw_slot guarded_index",
+        },
+        "shared_facts.py": {
+            "LowerOptions": "level win64 list_suffix exit_elide stdlib",
+            "LoweringFacts": "dyn_box_sites type_tags language_gaps",
+        },
+    }.items():
+        text = read_text(source_path(target))
+        check_record_fields(text, top_names(text), fields)
+    return expected
+
+
+def check_record_fields(rebuilt, current, records):
+    for node in ast.parse(rebuilt).body:
+        if not isinstance(node, ast.ClassDef) or node.name not in records:
+            continue
+        fields = {stmt.target.attr for method in node.body
+                  if isinstance(method, ast.FunctionDef) and method.name == "__init__"
+                  for stmt in method.body if isinstance(stmt, ast.AnnAssign)
+                  and isinstance(stmt.target, ast.Attribute)
+                  and isinstance(stmt.target.value, ast.Name) and stmt.target.value.id == "self"}
+        missing = set(records.pop(node.name).split()) - fields
+        if missing or current.count(node.name) != 1:
+            raise ValueError(f"invalid import record {node.name}, missing={sorted(missing)}")
+    if records:
+        raise ValueError(f"missing import records: {sorted(records)}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quiet", action="store_true", help="只打印组级结论")
     args = ap.parse_args()
     bad = 0
-    for group, rev, base_name, old_parts, parts in GROUPS:
+    for group, rev, base_name, old_parts, baseline_parts in GROUPS:
+        parts = group_files("pc" if group == "pa_compiler" else group)
         print("== " + group + " (基线 " + base_name + " @" + rev + ") ==")
         print("%-22s %6s  %-16s %s" % ("part", "lines", "sha256[:16]", "header/契约/行限"))
         cat = []
@@ -1268,7 +1621,7 @@ def main():
         if rev == BASELINE_REV:
             # 净仓重建：基线 = 根提交里的当前拆分段按序拼接（剥掉头块）。
             chunks = []
-            for op in parts:
+            for op in baseline_parts:
                 t, err = baseline_text(rev, op)
                 if t is None:
                     print("FAIL: cannot read baseline part " + op + ": " + err, file=sys.stderr)
@@ -1329,8 +1682,12 @@ def main():
         try:
             na = top_names(rebuilt)
             nb = top_names(base)
-        except SyntaxError as e:
-            print("  FAIL: AST parse error: " + str(e))
+            if group == "lower" and same and not exact:
+                nb = import_record_contract(nb, rebuilt, na)
+            if same and not exact:
+                nb = module_move_contract(group, nb, na)
+        except (SyntaxError, ValueError) as e:
+            print("  FAIL: AST or declaration contract: " + str(e))
             bad += 1
             na = []
             nb = []

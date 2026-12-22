@@ -76,7 +76,7 @@ def ifc_collect_consts(f: IRFunc, nv: int) -> tuple[list[int], list[int]]:
 
 # const.int 的立即数（args 是十进制文本；可能带负号）。
 def ifc_const_value(ins: IRInst) -> int:
-    return ir_parse_int_text(ins.args, "ifconv const.int")
+    return ir_parse_int_text(ins.operands.immediate, "ifconv const.int")
 
 
 # vreg 是否在块内某条指令里被定义；返回首个定义下标或 -1（C++ def_index_in_block）。
@@ -89,8 +89,7 @@ def ifc_def_index_in_block(b: IRBlock, v: int) -> int:
     return -1
 
 
-# 入口一次性预计算每块入边数（C++ build_pred_counts 逐位对应：只数显式 jump/branch
-# 出边，Branch 两目标相同计两次）。
+# 入口一次性预计算每块入边数（只数显式 jump/branch 出边，branch 两目标相同计两次）。
 def ifc_build_pred_counts(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     preds: list[int] = ir_zero_list(nb)
@@ -100,7 +99,7 @@ def ifc_build_pred_counts(f: IRFunc) -> list[int]:
         if insts:
             t: IRInst = insts[len(insts) - 1]
             if t.op == "jump":
-                tg: int = ir_parse_bb(t.args)
+                tg: int = ir_inst_bb_targets(t)[0]
                 if tg >= 0 and tg < nb:
                     preds[tg] += 1
             elif t.op == "branch":
@@ -113,38 +112,19 @@ def ifc_build_pred_counts(f: IRFunc) -> list[int]:
     return preds
 
 
-# 槽/全局累加器的「位置 token」（load/store 的 args 第一段：s<idx> / g<idx>）。
-def ifc_mem_token(ins: IRInst) -> str:
-    toks: list[str] = ir_split_top_commas(ins.args)
-    if len(toks) < 1:
-        raise ValueError("ifconv: bad store args: " + ins.args)
-    return ir_strip(toks[0])
-
-
-# 槽/全局索引（C++ LoadSlot::idx / LoadGlobal::idx / Store*::idx 的文本面）：
-# 取 args 第一段（load 只有一段、store 是 "<token>, %v"），按前缀 s/g 解析。
 def ifc_mem_idx(ins: IRInst) -> int:
-    tok: str = ifc_mem_token(ins)
-    if len(tok) < 2 or (tok[0] != "s" and tok[0] != "g"):
-        raise ValueError("ifconv: bad mem args: " + ins.args)
-    return int(tok[1:])
+    if ins.op in ("load.slot", "store.slot"):
+        return ins.operands.slot
+    return ins.operands.global_id
 
 
-# 新指令构造（line=0 -> dump 无 @N；C++ Inst 默认值同口径）。
-def ifc_new_inst(op: str, dst: int, args: str, typ: str) -> IRInst:
-    e: IRInst = IRInst()
-    ir_inst_set(e, dst, 0, op, args)
-    e.typ = typ
-    e.line = 0
-    return e
 
 
-# 单函数 pass（C++ if_convert_accumulators 逐行对应）；返回 [converted, merged, changed]。
+# 单函数 pass；返回 [converted, merged, changed]。
 def ifc_function(f: IRFunc) -> list[int]:
     converted: int = 0
     merged_n: int = 0
-    # C++：fn.has_handlers || fn.is_generator -> 跳过。 setjmp op 模型补齐后，
-    # 文本口径 = ir_func_has_handlers（eh.* 或 setjmp）；canonical 语料无生成器。
+    # 含 handler 或生成器时跳过；文本口径 = ir_func_has_handlers（eh.* 或 setjmp）。
     if ir_func_has_handlers(f) == 1:
         return [0, 0, 0]
     nv: int = ir_func_vreg_count(f)
@@ -179,7 +159,7 @@ def ifc_function(f: IRFunc) -> list[int]:
             ci += 1
             continue
         tl: IRInst = T.insts[len(T.insts) - 1]
-        if tl.op != "jump" or ir_parse_bb(tl.args) != mb:
+        if tl.op != "jump" or ir_inst_bb_targets(tl)[0] != mb:
             ci += 1
             continue
         if preds[tb] != 1:
@@ -289,13 +269,12 @@ def ifc_function(f: IRFunc) -> list[int]:
         load_acc: IRInst = ir_inst_clone(T.insts[ifc_def_index_in_block(T, load_v)])
         plus: int = 1 if ((vd.op == "bin.add") == (kv == 1)) else 0
         cl_op: str = "bin.add" if plus == 1 else "bin.sub"
-        cl: IRInst = ifc_new_inst(cl_op, nv + converted, "%" + str(load_acc.dst) +
-                                  ", %" + str(cond), "int")
-        vt.append("int")  # C++ alloc_vreg 同步扩 vreg_ty（类型 = t_int()）
+        cl: IRInst = ir_make(cl_op, nv + converted, "int", [load_acc.dst, cond], -1, 0)
+        vt.append("int")  # 新 vreg 的类型同步扩到 vreg_ty（int）。
         sj: IRInst = ir_inst_clone(st)
-        ir_inst_set(sj, sj.dst, sj.dash, st.op,
-                    ifc_mem_token(st) + ", %" + str(cl.dst))
-        jmp: IRInst = ifc_new_inst("jump", -1, "bb" + str(mb), "")
+        sj.uses = [cl.dst]
+        ir_inst_rebuild(sj)
+        jmp: IRInst = ir_make("jump", -1, "", [], mb, 0)
         C.insts.pop()
         C.insts.append(load_acc)
         C.insts.append(cl)
@@ -322,7 +301,7 @@ def ifc_function(f: IRFunc) -> list[int]:
             if t.op != "jump":
                 ci += 1
                 continue
-            mb2: int = ir_parse_bb(t.args)
+            mb2: int = ir_inst_bb_targets(t)[0]
             if mb2 < 0 or mb2 >= nb or mb2 == ci:
                 ci += 1
                 continue

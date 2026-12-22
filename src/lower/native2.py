@@ -295,16 +295,15 @@ def op_setitem_call(m: IrMod, f: IrFn, env: Env, n: Node, is_set: int) -> int:
     return e_const_none(m, f)
 
 
-def pymod_fn_value(m: IrMod, f: IrFn, mod: str, member: str) -> int:
+def pymod_fn_value(m: IrMod, f: IrFn, receiver: Node, mod: str, member: str) -> int:
     # T-COV B04：纯 Python 模块函数作值（`typing.overload is not None`、
     # 函数值传递）。stage0 口径 = extern 全局 load.global gN，全局类型是
     # func(...) 文本（模块 init 里由跨模块函数地址初始化；load 不做 RC）。
-    fi: int = pymod_fn_row(mod, member)
+    fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
         unsup("import " + mod + " member " + member + " (模块成员表未建模)")
-    fty: str = pymod_ftype(PY_FN_PARAMS[fi], PY_FN_DEFS[fi], PY_FN_RET[fi])
-    gi: int = pymod_extern_global(m, mod, member, fty)
-    return e_load_global(m, f, gi, fty)
+    fty: str = pymod_ftype(m.imports.functions[fi].params, m.imports.functions[fi].defaults, m.imports.functions[fi].ret)
+    return pymod_access(m, f, receiver, mod, member, fty, -1)
 
 
 # ── sys.exc_info（P4 块3 的 native 调用点）──────────────────────
@@ -367,7 +366,7 @@ def rnd_elem_ty(m: IrMod, env: Env, n: Node) -> str:
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
         return ""
-    return seq_elem_ty_l(expr_type(m, env, args[0]))
+    return seq_elem_ty_l(m.imports, expr_type(m, env, args[0]))
 
 
 def rnd_seq(m: IrMod, f: IrFn, env: Env, an: Node) -> int:
@@ -392,7 +391,7 @@ def rnd_choice_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     seq: int = rnd_seq(m, f, env, ar[0])
     v: int = e_call_rt(m, f, "pa_random_gchoice", et, [seq])
     # 运行期返回借用元素；堆元素补引用进临时栈（stage0 rc_inc + push_temp）。
-    if is_heap(et) == 1:
+    if is_heap(m.imports, et) == 1:
         rc_inc(m, f, v)
         rc_temp_push_borrowed(m, f, v)
     return v
@@ -541,7 +540,7 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
             aty1: str = expr_type(m, env, args1[0])
             if aty1 == "complex":
                 return IR_FLOAT
-            dr1: str = dunder_unary_ret("__abs__", aty1)
+            dr1: str = dunder_unary_ret(m.imports, "__abs__", aty1)
             if dr1 != "":
                 return dr1
             return aty1
@@ -626,7 +625,7 @@ def rnd_meth_ret_ty(m: IrMod, env: Env, n: Node, attr: str) -> str:
         args: list[Node] = maybe_grp(n, "args:")
         if not args:
             return "unknown"
-        return seq_elem_ty_l(expr_type(m, env, args[0]))
+        return seq_elem_ty_l(m.imports, expr_type(m, env, args[0]))
     return ""
 
 
@@ -674,7 +673,7 @@ def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> 
             unsup("choice() takes exactly one argument")
         recv5: int = rnd_recv(m, f, env, fn0)
         ety: str = expr_type(m, env, args[0])
-        elem: str = seq_elem_ty_l(ety)
+        elem: str = seq_elem_ty_l(m.imports, ety)
         if elem == "":
             elem = "unknown"
         seqv: int = gen_expr(m, f, env, args[0])
@@ -685,7 +684,7 @@ def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> 
             elem = IR_STR
         v5: int = e_call_rt(m, f, "pa_random_choice", elem, [recv5, seqv])
         # 运行期返回借用元素；堆元素补引用进临时栈（stage0 rc_inc + push_temp）。
-        if is_heap(elem) == 1:
+        if is_heap(m.imports, elem) == 1:
             rc_inc(m, f, v5)
             rc_temp_push_borrowed(m, f, v5)
         return v5
@@ -914,7 +913,7 @@ def op_import_ty(member: str) -> str:
     return ""
 
 
-def op_scan_import(st: Node, i: int, name: str) -> int:
+def op_scan_import(imports_ctx: PyImportContext, st: Node, i: int, name: str) -> int:
     # from operator import <member>：登记全局类型 + 调用点别名（无 IR）。
     ty: str = op_import_ty(name)
     if ty == "":
@@ -922,11 +921,7 @@ def op_scan_import(st: Node, i: int, name: str) -> int:
     bind: str = name
     if i < len(st.imp_names):
         bind = st.imp_names[i]
-    mod_glob_add(bind, ty)
-    if not mod_imp_fn_find(bind):
-        MOD_IMP_FN_N.append(bind)
-        MOD_IMP_FN_M.append("operator")
-        MOD_IMP_FN_F.append(name)
+    mod_glob_add(imports_ctx, bind, "operator", name, NATIVE_FUNCTION, ty)
     return 1
 
 
@@ -1034,7 +1029,7 @@ def op_itemgetter_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     g.pnames.append("s0")
     s_env: int = fn_slot_new(g, "unknown")
     g.env_slot = s_env
-    g.borrow_slots.append(s_env)
+    g.ownership.borrow(s_env)
     saved: int = m.cur_line
     m.cur_line = n.line
     mark: int = e_call_rt(m, g, "pa_rc_mark", IR_INT, [])
@@ -1067,7 +1062,7 @@ def op_itemgetter_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_store_slot(m, g, s_obj, z9)
     e_return(m, g, retv)
     m.cur_line = saved
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(fidx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", fidx))
     ncap: int = e_const_int(m, f, len(kvals))
     cl: int = e_call_rt(m, f, "pa_closure_new", gty, [code, ncap])
     rc_temp_push(m, f, cl)

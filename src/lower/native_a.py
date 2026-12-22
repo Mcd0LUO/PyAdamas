@@ -8,7 +8,7 @@ def dq_retain(m: IrMod, f: IrFn, v: int) -> None:
     # stage0 retain_elem(v, ko)：静态堆类型 rc_inc；unknown 走 rc_inc_unknown。
     # （不做 fresh_take——deque 写入点 stage0 直接 retain。）
     vt: str = f.vtypes[v]
-    if is_heap(vt) == 1:
+    if is_heap(m.imports, vt) == 1:
         rc_inc(m, f, v)
         return
     if vt == "unknown":
@@ -35,7 +35,7 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         unsup("deque." + attr + "() 关键字实参未建模")
     args: list[Node] = maybe_grp(n, "args:")
     et: str = dq_elem_ty("collections.deque")
-    ko: int = own_kind_of(et)
+    ko: int = own_kind_of(m.imports, et)
     if attr in ("append", "appendleft"):
         if len(args) != 1:
             unsup("deque." + attr + " 实参数")
@@ -126,23 +126,21 @@ def seq_len_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     return e_call_rt(m, f, "pa_range_len", IR_INT, [v])
 
 
-def mod_scan_extra(st: Node, i: int, mod: str, name: str) -> int:
+def mod_scan_extra(imports_ctx: PyImportContext, st: Node, i: int, mod: str, name: str) -> int:
     if mod == "operator":
-        return op_scan_import(st, i, name)
+        return op_scan_import(imports_ctx, st, i, name)
     if mod not in ("sys", "json"):
         return 0
     bind: str = name
     if i < len(st.imp_names):
         bind = st.imp_names[i]
     if mod == "sys" and name == "argv":
-        mod_glob_add(bind, "list[str]")
+        mod_glob_add(imports_ctx, bind, mod, name, NATIVE_CONSTANT, "list[str]")
         return 1
     if mod != "json" or (name not in ("parse", "stringify")):
         return 0
-    mod_glob_add(bind, "func(str) -> unknown" if name == "parse" else "func(unknown) -> str")
-    MOD_IMP_FN_N.append(bind)
-    MOD_IMP_FN_M.append(mod)
-    MOD_IMP_FN_F.append(name)
+    ty: str = "func(str) -> unknown" if name == "parse" else "func(unknown) -> str"
+    mod_glob_add(imports_ctx, bind, mod, name, NATIVE_FUNCTION, ty)
     return 1
 
 # ── re.findall 的捕获组口径（stage0 cpp-final:src/common/re_groups.h + import_native.cpp）──

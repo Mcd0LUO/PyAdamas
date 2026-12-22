@@ -23,7 +23,7 @@ def aug_operand(m: IrMod, f: IrFn, env: Env, node: Node) -> Node:
 
 
 def aug_target(m: IrMod, f: IrFn, env: Env, tg: Node) -> Node:
-    if m.legacy_canonical == 1 or tg.kind != "BIN":
+    if not m.policy.single_evaluation or tg.kind != "BIN":
         return tg
     base: Node = tg.kids[0]
     if tg.head[0:11] == "Attribute(." and is_name_expr(base):
@@ -31,7 +31,7 @@ def aug_target(m: IrMod, f: IrFn, env: Env, tg: Node) -> Node:
         nm: str = head_args(base.head)
         if nm == env.class_receiver or class_val_ty(m, env, base) != "":
             return tg
-        if cls_find(nm) >= 0 or mod_node_module(base) != "" or pymod_node_module(base) != "":
+        if cls_find(m.imports, nm) >= 0 or mod_node_module(m.imports, base) != "" or pymod_node_module(m.imports, base) != "":
             return tg
     saved: Node = Node()
     saved.kind = tg.kind
@@ -61,14 +61,14 @@ def aug_writeback(f: IrFn, target: Node) -> bool:
         return True
     name: str = head_args(target.head)
     # A non-captured local slot cannot be rebound by another function.
-    if fn_slot_find(f, name) >= 0 and idx_in_list(name, f.cell_names) < 0:
+    if fn_slot_find(f, name) >= 0 and closure_index(name, f.cells) < 0:
         return False
     return True
 
 
 def aug_read(m: IrMod, f: IrFn, env: Env, target: Node) -> int:
     value: int = gen_expr(m, f, env, target)
-    if m.legacy_canonical == 0 and not fresh_has(f, value):
+    if m.policy.single_evaluation and not fresh_has(f, value):
         print_pin(m, f, value, fn_vty(f, value))
     return value
 
@@ -219,12 +219,7 @@ def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
     # 供循环水位「完全无临时堆值时整条删除」用（vreg 编号空洞保留）。
     v: int = fn_alloc(f)
     b: int = f.cur
-    r: Rec = Rec()
-    r.op = "call.rt"
-    r.text = vs(v) + " = call.rt pa_rc_mark()"
-    r.dst = v
-    r.typ = IR_INT
-    r.line = m.cur_line
+    r: Rec = rec_mark(v, m.cur_line)
     f.blocks[b].insts.append(r)
     return [v, b, len(f.blocks[b].insts) - 1]
 
@@ -236,14 +231,14 @@ def rc_mark_erase(f: IrFn, info: list[int]) -> None:
     if p >= 0 and p < len(insts):
         if insts[p].op == "call.rt" and insts[p].dst == v:
             insts.pop(p)
-    target: str = "_ = call.rt pa_rc_cleanup(" + vs(v) + ")"
     bi: int = 0
     while bi < len(f.blocks):
         src: list[Rec] = f.blocks[bi].insts
         dst: list[Rec] = []
         ii: int = 0
         while ii < len(src):
-            if src[ii].op == "call.rt" and src[ii].text == target:
+            if (src[ii].op == "call.rt" and src[ii].operands.symbol == "pa_rc_cleanup" and
+                    len(src[ii].uses) == 1 and src[ii].uses[0] == v):
                 ii += 1
                 continue
             dst.append(src[ii])
@@ -357,9 +352,9 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if ty_is_list_ty(ity) == 1:
             # T-COV B05：container_elem_ty2 增补原生类元素（list[pathlib.Path]；
             # B18 邻段迁移时退回旧 helper，本轨恢复）。
-            if container_elem_ty2(ity) == "":
+            if container_elem_ty2(m.imports, ity) == "":
                 # covunk：list[unknown] 迭代（元素域是洞，stage0 循环变量 unknown）。
-                if list_inner_ty(ity) == "unknown":
+                if m.semantic.types.list_element(ity) == "unknown":
                     gen_for_seq(m, f, env, n, tg, iter_n, 0)
                     return
                 unsup("for element type " + ity)
@@ -390,17 +385,17 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
             gen_for_seq(m, f, env, n, tg, iter_n, 3)
             return
-        eci2: int = enum_cls_of_ty(ity)
+        eci2: int = enum_cls_of_ty(m.imports, ity)
         if eci2 >= 0:
             # 枚举类对象迭代（stage0 stmt_for.cpp 的 enum 类对象分支）：
             # 物化成员表后按 list 迭代。
-            gen_for_enum(m, f, env, n, tg, CLASSES[eci2])
+            gen_for_enum(m, f, env, n, tg, m.imports.registry.items[eci2])
             return
-        eci2m: int = pymodcls_enum_of_class_ty(ity)
+        eci2m: int = pymodcls_enum_of_class_ty(m.imports, ity)
         if eci2m >= 0:
             pymodcls_gen_for_enum(m, f, env, n, tg, eci2m)
             return
-        if ty_is_cls(ity) or pymodcls_is_ty(ity):
+        if ty_is_cls(m.imports, ity) or pymodcls_is_ty(m.imports, ity):
             # 用户类/模块类的经典迭代器协议（stage0 lower_for_seq 的
             # TyKind::Class 分支）：先调 __iter__，返回含 __next__ 的类实例时
             # 每轮在 handler 保护区里调 __next__（老 setjmp 路径）。
@@ -499,74 +494,74 @@ def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
         return ci.name
     return ret
 
-def iter_m_nparams(ity: str, name: str) -> int:
+def iter_m_nparams(imports_ctx: PyImportContext, ity: str, name: str) -> int:
     # 方法除 self 外的显式形参数（未建模返回 -1）。
-    if ty_is_cls(ity):
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
+    if ty_is_cls(imports_ctx, ity):
+        ci: int = cls_find(imports_ctx, ity)
+        mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
         if mi < 0:
             return -1
-        return len(CLASSES[ci].method_ptys[mi]) - 1
-    pci: int = pymodcls_by_ty(ity)
+        return len(imports_ctx.registry.items[ci].method_ptys[mi]) - 1
+    pci: int = pymodcls_by_ty(imports_ctx, ity)
     if pci < 0:
         return -1
-    row: int = pymodcls_method_row(pci, name)
+    row: int = pymodcls_method_row(imports_ctx, pci, name)
     if row < 0:
         return -1
-    return len(PM_M_PTYS[row])
+    return len(imports_ctx.methods[row].signature.params)
 
-def iter_m_total(ity: str, name: str, nparams: int) -> bool:
+def iter_m_total(imports_ctx: PyImportContext, ity: str, name: str, nparams: int) -> bool:
     # 方法可当迭代器协议用（stage0 dunder_call / lower_for_iter_class 判据）：
     # 普通方法、槽可用、返回类型已建模、除 self 外无位置形参。
-    if ty_is_cls(ity):
-        ci: int = cls_find(ity)
+    if ty_is_cls(imports_ctx, ity):
+        ci: int = cls_find(imports_ctx, ity)
         if ci < 0:
             return False
-        mi: int = cls_method_find(CLASSES[ci], name)
+        mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
         if mi < 0:
             return False
-        if len(CLASSES[ci].method_ptys[mi]) != nparams + 1:
+        if len(imports_ctx.registry.items[ci].method_ptys[mi]) != nparams + 1:
             return False
-        return cls_method_ret_inferred(CLASSES[ci], mi) != ""
-    pci: int = pymodcls_by_ty(ity)
+        return cls_method_ret_inferred(imports_ctx.registry.items[ci], mi) != ""
+    pci: int = pymodcls_by_ty(imports_ctx, ity)
     if pci < 0:
         return False
-    row: int = pymodcls_method_row(pci, name)
+    row: int = pymodcls_method_row(imports_ctx, pci, name)
     if row < 0:
         return False
-    if PM_M_KIND[row] != 0:
+    if imports_ctx.methods[row].kind != 0:
         return False
-    if len(PM_M_PTYS[row]) != nparams:
+    if len(imports_ctx.methods[row].signature.params) != nparams:
         return False
-    return PM_M_RET[row] != ""
+    return imports_ctx.methods[row].signature.ret != ""
 
-def iter_m_ret(ity: str, name: str) -> str:
-    if ty_is_cls(ity):
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        return cls_method_ret_inferred(CLASSES[ci], mi)
-    pci: int = pymodcls_by_ty(ity)
-    row: int = pymodcls_method_row(pci, name)
-    return PM_M_RET[row]
-def iter_ann_ret(ity: str, name: str) -> str:
+def iter_m_ret(imports_ctx: PyImportContext, ity: str, name: str) -> str:
+    if ty_is_cls(imports_ctx, ity):
+        ci: int = cls_find(imports_ctx, ity)
+        mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
+        return cls_method_ret_inferred(imports_ctx.registry.items[ci], mi)
+    pci: int = pymodcls_by_ty(imports_ctx, ity)
+    row: int = pymodcls_method_row(imports_ctx, pci, name)
+    return imports_ctx.methods[row].signature.ret
+def iter_ann_ret(imports_ctx: PyImportContext, ity: str, name: str) -> str:
     # __iter__ 的**原始注解**返回类型（hoist 全局推断口径；不做推断）。
-    if ty_is_cls(ity):
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        return CLASSES[ci].method_rets[mi]
-    pci: int = pymodcls_by_ty(ity)
-    row: int = pymodcls_method_row(pci, name)
-    return PM_M_RET_ANN[row]
+    if ty_is_cls(imports_ctx, ity):
+        ci: int = cls_find(imports_ctx, ity)
+        mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
+        return imports_ctx.registry.items[ci].method_rets[mi]
+    pci: int = pymodcls_by_ty(imports_ctx, ity)
+    row: int = pymodcls_method_row(imports_ctx, pci, name)
+    return imports_ctx.methods[row].annotation
 
 
-def iter_m_slot(ity: str, name: str) -> int:
-    if ty_is_cls(ity):
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        return CLASSES[ci].method_slots[mi]
-    pci: int = pymodcls_by_ty(ity)
-    row: int = pymodcls_method_row(pci, name)
-    return PM_M_SLOT[row]
+def iter_m_slot(imports_ctx: PyImportContext, ity: str, name: str) -> int:
+    if ty_is_cls(imports_ctx, ity):
+        ci: int = cls_find(imports_ctx, ity)
+        mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
+        return imports_ctx.registry.items[ci].method_slots[mi]
+    pci: int = pymodcls_by_ty(imports_ctx, ity)
+    row: int = pymodcls_method_row(imports_ctx, pci, name)
+    return imports_ctx.methods[row].slot
 
 
 # ──继承展开后的 dunder 分发（lk_* 表口径）─────────────────────────

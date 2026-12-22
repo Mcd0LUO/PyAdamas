@@ -81,21 +81,10 @@ def su_body_ok(op: str) -> bool:
     return False
 
 
-def su_copy_ints(src: list[int]) -> list[int]:
-    res: list[int] = []
-    i: int = 0
-    while i < len(src):
-        res.append(src[i])
-        i += 1
-    return res
-
-
-# C++ dce_function 逐条移植（nv = fn.vreg_ty.size() 口径 -> ir_func_vreg_count，
-# meta 就绪时含幽灵 vreg，与 C++ 一致；计数精确递减，一趟删到不动点）。
-def su_dce(f: IRFunc) -> int:
+def su_dce(f: IRFunc, analyses: FunctionAnalyses) -> int:
     nv: int = ir_func_vreg_count(f)
-    ud: IRUseDef = ir_func_use_def(f)
-    uses: list[int] = su_copy_ints(ud.uses)
+    ud: IRUseDef = analyses.use_def()
+    uses: list[int] = ud.uses[:]
     deleted: int = 0
     changed: bool = True
     while changed:
@@ -177,8 +166,11 @@ def su_function(work: InlineWork, m: IRModule, fi: int, layer: int) -> bool:
         max_growth = 64
     if len(f.blocks) == 0 or len(f.blocks) > max_blocks:
         return False
-    # rewrite_direct_calls 留下的死 load.global 在末尾 fold 才 DCE；先清一遍再扫白名单。
-    su_dce(f)
+    # Preparatory DCE may change this function even when no recursive call qualifies.
+    analyses: FunctionAnalyses = ir_function_analyses(m, fi)
+    if su_dce(f, analyses) > 0:
+        analyses.invalidate_values()
+        m.analysis_version += 1
     n: int = inl_func_inst_count(f)
     if n > max_inst:
         return False
@@ -231,6 +223,7 @@ def su_function(work: InlineWork, m: IRModule, fi: int, layer: int) -> bool:
         call: IRInst = ir_inst_clone(f.blocks[bi].insts[ii])
         inl_at_nv(work, f, fi, bi, ii, snap, fi, call, facts, snap_nv)
         k -= 1
+    analyses.invalidate()
     m.stats.self_unroll[1] += sites
     return True
 

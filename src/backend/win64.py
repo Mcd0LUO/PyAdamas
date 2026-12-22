@@ -270,15 +270,26 @@ def abi_emit_arg(st: EmitState, pos: int, is_fp: int, cls_idx: int, src: str) ->
     abi_emit_int_arg(st, cls_idx, src)
 
 
+# MS x64: 32 bytes of shadow space, at most three stack arguments after
+# the hidden pointer, then a 16-byte aligned caller-owned PaAnyPair.
+WIN_PAIR_OFFSET: int = 64
+
+
+def abi_pair_result(rt: str) -> bool:
+    return runtime_entry(rt).protocol == "tagged"
+
+
+def abi_call_pair(st: EmitState, callee: str) -> None:
+    if st.abi.win64 == 1:
+        emit2(st, "leaq", str(WIN_PAIR_OFFSET) + "(%rsp)", "%rcx")
+    emit1(st, "call", callee)
+
+
 def abi_emit_ret_pair(st: EmitState, dst: str, tag_dst: str) -> None:
     if st.abi.win64 == 1:
-        emit2(st, "movq", "pa_win_abi_pair+0(%rip)", "%rax")
-        if dst not in ("", "%rax"):
-            emit2(st, "movq", "%rax", dst)
+        emit2(st, "movq", str(WIN_PAIR_OFFSET) + "(%rsp)", "%rax")
         if tag_dst != "":
-            emit2(st, "movq", "pa_win_abi_pair+8(%rip)", "%rdx")
-            emit2(st, "movq", "%rdx", tag_dst)
-        return
+            emit2(st, "movq", str(WIN_PAIR_OFFSET + 8) + "(%rsp)", "%rdx")
     if dst not in ("", "%rax"):
         emit2(st, "movq", "%rax", dst)
     if tag_dst != "":
@@ -291,14 +302,15 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
     emit(st, ".Ldynw" + str(i) + "_" + str(k) + ":")
     emit(st, "\tpushq %rbp")
     emit(st, "\tmovq %rsp, %rbp")
-    emit(st, "\tsubq $144, %rsp")
+    emit(st, "\tsubq $160, %rsp")
     a0: str = st.abi.arg_int[0]
     emit(st, "\tmovq " + a0 + ", -8(%rbp)")
     vt2: list[int] = m.cls_vtables[i]
     slot2: int = m.ns_slots[i][k]
     f2: Func = m.funcs[vt2[slot2]]
     aks: list[int] = []
-    ai2: int = 1
+    first: int = 0 if (fl & 64) != 0 else 1
+    ai2: int = first
     while ai2 < len(f2.params):
         aks.append(1 if is_fp_ty(f2.params[ai2].ty) == 1 else 0)
         ai2 += 1
@@ -324,14 +336,14 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
     fi = 0
     j = 0
     while j < len(aks):
-        pos2: int = j + 1
+        pos2: int = j + first
         if aks[j] == 1:
             if pos2 < st.abi.n_arg_fp:
                 emit(st, "\tmovsd -" + str(72 + 8 * fi) + "(%rbp), %xmm" + str(pos2))
             else:
                 out_off: int = st.abi.shadow_space + 8 * (pos2 - st.abi.n_arg_int)
-                emit(st, "\tmovsd -" + str(72 + 8 * fi) + "(%rbp), %xmm0")
-                emit(st, "\tmovsd %xmm0, " + str(out_off) + "(%rsp)")
+                emit(st, "\tmovq -" + str(72 + 8 * fi) + "(%rbp), %rax")
+                emit(st, "\tmovq %rax, " + str(out_off) + "(%rsp)")
             fi += 1
         else:
             if pos2 < st.abi.n_arg_int:
@@ -341,8 +353,10 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
                 emit(st, "\tmovq -" + str(16 + 8 * j) + "(%rbp), %rax")
                 emit(st, "\tmovq %rax, " + str(out_off2) + "(%rsp)")
         j += 1
-    emit(st, "\tmovq -8(%rbp), " + a0)
-    emit(st, "\tmovq (" + a0 + "), %rax")
+    if first == 1:
+        emit(st, "\tmovq -8(%rbp), " + a0)
+    emit(st, "\tmovq -8(%rbp), %rax")
+    emit(st, "\tmovq (%rax), %rax")
     emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
     if (fl & 2) != 0:
         emit(st, "\tcall pa_any_from_f64")

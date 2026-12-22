@@ -29,7 +29,7 @@ def vt_builtin(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
         if expr_type(m, env, args[1]) != IR_INT:
             unsup("make_chan capacity must be int")
         cap: int = gen_expr(m, f, env, args[1])
-        kind: int = own_kind_of(ty[5:len(ty) - 1])
+        kind: int = own_kind_of(m.imports, ty[5:len(ty) - 1])
         ch: int = e_call_rt(m, f, "pa_chan_new", ty, [e_const_int(m, f, kind), cap])
         rc_temp_push(m, f, ch)
         return ch
@@ -57,7 +57,7 @@ def vt_method(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: s
         if et == IR_FLOAT:
             e_call_rt_void(m, f, "pa_chan_send_f", [ch, v])
         else:
-            retain_elem_kind(m, f, v, own_kind_of(et), src)
+            retain_elem_kind(m, f, v, own_kind_of(m.imports, et), src)
             e_call_rt_void(m, f, "pa_chan_send", [ch, v])
         return e_const_none(m, f)
     if attr == "recv" and len(args) == 0:
@@ -69,49 +69,45 @@ def vt_method(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: s
     return -1
 
 
-def vt_spawn_pymod_values(m: IrMod, f: IrFn, mod: str, member: str, fi: int,
+def vt_spawn_pymod_values(m: IrMod, f: IrFn, callee: int, fi: int,
                           argv0: list[int], atys0: list[str]) -> int:
-    params: list[str] = PY_FN_PARAMS[fi]
-    defs: list[str] = PY_FN_DEFS[fi]
-    ret: str = PY_FN_RET[fi]
+    params: list[str] = m.imports.functions[fi].params
+    defs: list[str] = m.imports.functions[fi].defaults
+    ret: str = m.imports.functions[fi].ret
     fty: str = pymod_ftype(params, defs, ret)
-    gi: int = pymod_extern_global(m, mod, member, fty)
-    callee: int = e_load_global(m, f, gi, fty)
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_go_pymod_" + str(idx), IR_NONE)
     m.vt_wrappers.append(wf)
     fn_new_block(wf, "entry")
     fn_switch(wf, 0)
     wf.fn_mark = e_call_rt(m, wf, "pa_rc_mark", IR_INT, [])
     wf.env_slot = fn_slot_new(wf, "unknown")
-    wf.cap_tys.append(fty)
+    wf.captures.append(ClosureEntry("", fty, 0))
     captured: list[int] = [callee]
     argv: list[int] = []
     i: int = 0
     while i < len(argv0):
-        at: str = params[i]
-        if at == "unknown":
-            at = atys0[i]
-        wf.cap_tys.append(at)
+        # argv0 and atys0 are flattened together, unlike the signature with its * marker.
+        wf.captures.append(ClosureEntry("", atys0[i], 0))
         captured.append(argv0[i])
         argv.append(env_read(m, wf, i + 1))
         i += 1
     target: int = env_read(m, wf, 0)
     result: int = e_call_ind(m, wf, target, ret, argv)
-    if is_heap(ret):
+    if is_heap(m.imports, ret):
         rc_dec(m, wf, result)
     elif ret == "unknown":
         rc_dec_unknown(m, wf, result)
     e_return(m, wf, e_const_none(m, wf))
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", idx))
     count: int = e_const_int(m, f, len(captured))
     cl: int = e_call_rt(m, f, "pa_closure_new", fty, [code, count])
     rc_temp_push_borrowed(m, f, cl)
     i = 0
     while i < len(captured):
-        ty: str = wf.cap_tys[i]
+        ty: str = wf.captures[i].ty
         v: int = captured[i]
-        retain_elem_kind(m, f, v, own_kind_of(ty), ty)
+        retain_elem_kind(m, f, v, own_kind_of(m.imports, ty), ty)
         cell: int = e_list_new(m, f, [v], "list[" + ty + "]")
         rc_temp_push(m, f, cell)
         rc_inc(m, f, cell)
@@ -124,11 +120,13 @@ def vt_spawn_pymod_values(m: IrMod, f: IrFn, mod: str, member: str, fi: int,
 
 
 def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) -> int:
-    fi: int = pymod_fn_row(mod, member)
+    fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
         unsup("go import " + mod + " member " + member + " (模块成员表未建模)")
-    params: list[str] = PY_FN_PARAMS[fi]
-    defs: list[str] = PY_FN_DEFS[fi]
+    params: list[str] = m.imports.functions[fi].params
+    defs: list[str] = m.imports.functions[fi].defaults
+    fn: Node = grp(call, "func:")[0]
+    callee: int = pymod_fn_value(m, f, fn.kids[0], mod, member)
     args: list[Node] = maybe_grp(call, "args:")
     kw_name: list[str] = []
     kw_node: list[Node] = []
@@ -173,7 +171,7 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
         k2: int = 0
         while k2 < len(params):
             if params[k2] != "*":
-                if pymod_param_name(fi, k2) == kw_name[j]:
+                if pymod_param_name(m.imports, fi, k2) == kw_name[j]:
                     pi = k2
             k2 += 1
         if pi < 0:
@@ -210,13 +208,13 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
             if i < len(defs) and defs[i] != "":
                 if defs[i] == "x":
                     unsup("go import " + mod + " member " + member + " 默认值不可字面化")
-                vals[i] = pymod_default_emit(m, f, pty, defs[i])
+                vals[i] = pymod_call_default(m, f, fn, callee, i, pty, defs[i])
             else:
                 unsup("go import " + mod + " member " + member + " (实参不足)")
         argv0.append(vals[i])
         avatys.append(params[i])
         i += 1
-    return vt_spawn_pymod_values(m, f, mod, member, fi, argv0, avatys)
+    return vt_spawn_pymod_values(m, f, callee, fi, argv0, avatys)
 
 
 def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -225,7 +223,7 @@ def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     call: Node = n.kids[0]
     func: Node = grp(call, "func:")[0]
     if is_attribute_expr(func) and len(func.kids) == 1:
-        mod: str = pymod_node_module(func.kids[0])
+        mod: str = pymod_node_module(m.imports, func.kids[0])
         if mod != "":
             member: str = func.head[11:len(func.head) - 1]
             return vt_go_pymod(m, f, env, call, mod, member)
@@ -248,7 +246,7 @@ def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
     # 预扫描为普通 def / 方法 / 构造器预留的下标保持不变；包装体统一附在末尾。
-    idx: int = m.fn_scan_count + len(m.vt_wrappers)
+    idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_go_" + str(idx), IR_NONE)
     m.vt_wrappers.append(wf)
     fn_new_block(wf, "entry")
@@ -256,7 +254,7 @@ def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
     wf.fn_mark = e_call_rt(m, wf, "pa_rc_mark", IR_INT, [])
     wf.env_slot = fn_slot_new(wf, "unknown")
     fty: str = fn_fty(m, fi)
-    wf.cap_tys.append(fty)
+    wf.captures.append(ClosureEntry("", fty, 0))
     target: int = env_read(m, wf, 0)
     captured: list[int] = [callee]
     argv: list[int] = []
@@ -265,27 +263,27 @@ def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
         at: str = m.fn_info[fi - 1].params[i]
         if at == "unknown":
             at = fn_vty(f, args[i])
-        wf.cap_tys.append(at)
+        wf.captures.append(ClosureEntry("", at, 0))
         captured.append(args[i])
         argv.append(env_read(m, wf, i + 1))
         i += 1
     # 线程丢弃返回值，但必须接管并释放被调函数交出的引用。
     rt: str = m.fn_info[fi - 1].abi_return
     result: int = e_call_ind(m, wf, target, rt, argv)
-    if is_heap(rt):
+    if is_heap(m.imports, rt):
         rc_dec(m, wf, result)
     elif rt == "unknown":
         rc_dec_unknown(m, wf, result)
     e_return(m, wf, e_const_none(m, wf))
-    code: int = fn_def(m, f, IR_INT, "func.code f" + str(idx))
+    code: int = builder_def(m, f, IR_INT, rec_reference("func.code", idx))
     count: int = e_const_int(m, f, len(captured))
     cl: int = e_call_rt(m, f, "pa_closure_new", fty, [code, count])
     rc_temp_push_borrowed(m, f, cl)
     i = 0
     while i < len(captured):
-        ty: str = wf.cap_tys[i]
+        ty: str = wf.captures[i].ty
         v: int = captured[i]
-        retain_elem_kind(m, f, v, own_kind_of(ty), ty)
+        retain_elem_kind(m, f, v, own_kind_of(m.imports, ty), ty)
         cell: int = e_list_new(m, f, [v], "list[" + ty + "]")
         rc_temp_push(m, f, cell)
         rc_inc(m, f, cell)

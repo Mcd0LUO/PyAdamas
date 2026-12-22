@@ -156,26 +156,12 @@ def compact_self_frame(m: Module, f: Func) -> None:
             if x.dst >= 0 and x.typ != "int" and x.typ != "bool":
                 return
     f.out_bytes = m.plan.abi.shadow_space if has_call else 0
-    at: int = 0
-    for s in range(f.n_named):
-        if is_mem(f.mop_slot[s]):
-            f.mop_slot[s] = str(f.out_bytes + at * 8) + "(%rsp)"
-            at += 1
-    homes: list[int] = neg_list(f.n_vreg_slots)
-    for v in range(f.nv):
-        if f.def_count[v] == 0 or not is_mem(f.mop_vreg[v]):
-            continue
-        old: int = f.vreg_slot[v]
-        if homes[old] < 0:
-            homes[old] = at
-            at += 1
-        f.mop_vreg[v] = str(f.out_bytes + 8 * homes[old]) + "(%rsp)"
-    layout_stack_words(f, at)
+    machine_compact(f)
 
-# Cross-block scalar reuse. The stack-slot allocator already computed the
-# CFG fixed point, including loop backedges. Share only when the closed
-# envelopes are disjoint; never borrow a named slot or a GC-visible value.
-def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> None:
+# Historical cross-block scalar reuse: one closed envelope per saved register.
+# Kept unchanged for Win64/other targets; never borrow a named slot or a
+# GC-visible value.
+def ra_reuse_saved_single(f: Func, candidates: list[int], first: int, used: int) -> None:
     if f.is_gen_wrapper == 1 or used == 0 or used == len(candidates) or len(f.live_lo) != f.nv:
         return
     lo: list[int] = []
@@ -205,6 +191,147 @@ def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> Non
                 continue
             f.o2_vreg_reg[v] = regs[r]
             break
+
+
+def ra_saved_blocks(f: Func, v: int, live_in: list[list[int]],
+                    live_out: list[list[int]]) -> list[int]:
+    # Occupied CFG blocks as a bitset. The definition block is always occupied;
+    # entry/exit liveness covers loop backedges and cross-block uses.
+    if v < 0 or v >= f.nv or f.def_count[v] != 1:
+        return []
+    if f.vtypes[v] != "int" and f.vtypes[v] != "bool":
+        return []
+    dp: int = f.def_pos[v]
+    db: int = f.def_block[v]
+    nb: int = len(f.blocks)
+    if dp < 0 or db < 0 or db >= nb:
+        return []
+    if len(live_in) != nb or len(live_out) != nb:
+        return []
+    mask: list[int] = [0] * ((nb + 31) >> 5)
+    w: int = v >> 5
+    bit: int = 1 << (v & 31)
+    b: int = 0
+    while b < nb:
+        live: int = 0
+        if b == db:
+            live = 1
+        else:
+            if (w < len(live_in[b]) and (live_in[b][w] & bit) != 0):
+                live = 1
+            if (w < len(live_out[b]) and (live_out[b][w] & bit) != 0):
+                live = 1
+        if live == 1:
+            mask[b >> 5] = mask[b >> 5] | (1 << (b & 31))
+        b += 1
+    return mask
+
+
+def ra_saved_linear(f: Func, v: int) -> list[int]:
+    # Historical closed linear envelope, with def_pos explicitly included.
+    if v < 0 or v >= f.nv or f.def_count[v] != 1:
+        return []
+    if f.vtypes[v] != "int" and f.vtypes[v] != "bool":
+        return []
+    if len(f.live_lo) != f.nv or len(f.live_hi) != f.nv:
+        return []
+    dp: int = f.def_pos[v]
+    if dp < 0:
+        return []
+    lo: int = f.live_lo[v]
+    hi: int = f.live_hi[v]
+    if lo == BIG or dp < lo:
+        lo = dp
+    if hi < dp:
+        hi = dp
+    if hi < 0 or hi >= BIG:
+        return []
+    return [lo, hi]
+
+
+def ra_block_masks_disjoint(a: list[int], b: list[int]) -> bool:
+    for w in range(len(a)):
+        if (a[w] & b[w]) != 0:
+            return False
+    return True
+
+
+def ra_block_mask_or(a: list[int], b: list[int]) -> None:
+    for w in range(len(a)):
+        a[w] = a[w] | b[w]
+
+
+def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> None:
+    # These bitsets are only needed for this one allocation; release the
+    # per-function copies immediately after taking local references.
+    live_in: list[list[int]] = f.live_in_bits
+    live_out: list[list[int]] = f.live_out_bits
+    f.live_in_bits = []
+    f.live_out_bits = []
+    # Preserve the historical single-envelope path on Win64/other targets. The
+    # CFG-block interval allocator is enabled only for x86_64 SysV linear RA.
+    if f.plan.abi.win64 == 1 or f.plan.target != "x86_64-sysv":
+        ra_reuse_saved_single(f, candidates, first, used)
+        return
+    if f.is_gen_wrapper == 1 or f.plan.linear_ra == 0 or f.plan.opt2 == 0 or used == 0:
+        return
+    if used == len(candidates) or len(f.live_lo) != f.nv or len(f.live_hi) != f.nv:
+        return
+    nb: int = len(f.blocks)
+    if len(live_in) != nb or len(live_out) != nb:
+        return
+    nw: int = (f.nv + 31) >> 5
+    b = 0
+    while b < nb:
+        if len(live_in[b]) < nw or len(live_out[b]) < nw:
+            return
+        b += 1
+    regs: list[str] = []
+    reg_masks: list[list[int]] = []
+    reg_lo: list[int] = []
+    reg_hi: list[int] = []
+    j: int = 0
+    while j < used:
+        u: int = candidates[j]
+        mask: list[int] = ra_saved_blocks(f, u, live_in, live_out)
+        lin: list[int] = ra_saved_linear(f, u)
+        if len(mask) > 0 and len(lin) == 2:
+            regs.append(SLOT_REGS[first + j])
+            reg_masks.append(mask)
+            reg_lo.append(lin[0])
+            reg_hi.append(lin[1])
+        j += 1
+    if len(regs) == 0:
+        return
+    i: int = used
+    while i < len(candidates):
+        v: int = candidates[i]
+        i += 1
+        if f.o2_vreg_reg[v] != "":
+            continue
+        mask = ra_saved_blocks(f, v, live_in, live_out)
+        lin = ra_saved_linear(f, v)
+        if len(mask) == 0 or len(lin) != 2:
+            continue
+        r: int = 0
+        while r < len(regs):
+            fits: int = 0
+            if ra_block_masks_disjoint(reg_masks[r], mask):
+                fits = 1
+            elif lin[1] < reg_lo[r] or lin[0] > reg_hi[r]:
+                # Keep the historical same-block non-overlapping envelope
+                # opportunity when the CFG block masks intersect.
+                fits = 1
+            if fits == 1:
+                f.o2_vreg_reg[v] = regs[r]
+                ra_block_mask_or(reg_masks[r], mask)
+                if lin[0] < reg_lo[r]:
+                    reg_lo[r] = lin[0]
+                if lin[1] > reg_hi[r]:
+                    reg_hi[r] = lin[1]
+                r = len(regs)
+            else:
+                r += 1
 
 
 def ra_pure_scalar(f: Func) -> bool:

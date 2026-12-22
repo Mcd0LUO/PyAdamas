@@ -195,11 +195,11 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
     lt: str = expr_type(m, env, recv)
     if ty_is_list_ty(lt) != 1:
         return False
-    et: str = container_elem_ty(lt)
+    et: str = container_elem_ty(m.imports, lt)
     if et in ("", "unknown"):
         return False
     heap: int = 0
-    if is_heap(et) == True:
+    if is_heap(m.imports, et) == True:
         heap = 1
     elif et == IR_FLOAT:
         heap = 4
@@ -209,7 +209,7 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
             return False
         if vty == "" or vty == "unknown" or vty == IR_NONE:
             return False
-        if is_heap(vty) == False:
+        if is_heap(m.imports, vty) == False:
             return False
         if not lower_fill_noalloc(value):
             return False
@@ -324,8 +324,8 @@ def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
     st: str = expr_type(m, env, sv)
     if ty_is_list_ty(lt) != 1 or ty_is_list_ty(st) != 1:
         return False
-    dt: str = container_elem_ty(lt)
-    et: str = container_elem_ty(st)
+    dt: str = container_elem_ty(m.imports, lt)
+    et: str = container_elem_ty(m.imports, st)
     if et == "" or dt == "" or et != dt:
         return False
     if et == "unknown" or et == IR_NONE or et.find("| None") >= 0:
@@ -335,7 +335,7 @@ def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
     if fn_slot_find(f, loop_var) < 0:
         return False
     heap: int = 0
-    if is_heap(et) == True:
+    if is_heap(m.imports, et) == True:
         heap = 1
     elif et == IR_FLOAT:
         heap = 4
@@ -433,11 +433,11 @@ def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         return False
     if fn_slot_find(f, kid) < 0:
         return False
-    if name_in_list(f.cell_names, kid) == 1:
+    if closure_index(kid, f.cells) >= 0:
         return False
-    if name_in_list(f.caps, kid) == 1:
+    if closure_index(kid, f.captures) >= 0:
         return False
-    if comp_slot_find(kid) >= 0:
+    if comp_slot_find(m, kid) >= 0:
         return False
     # ── 发射（stage0 逐字节：vreg 序 lo→hi→dv→sv→heap→cmp→1→sub）──
     lo: int = 0
@@ -453,13 +453,13 @@ def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     svv: int = gen_expr(m, f, env, sv)
     # heap 参数 = 源元素静态种类（append 降级点的 heap_arg 同口径）：
     # 0 非堆 / 1 堆 / 2 unknown / 4 float。
-    et: str = container_elem_ty(st)
+    et: str = container_elem_ty(m.imports, st)
     heap: int = 0
     if et in ("", "unknown"):
         heap = 2
     elif et == IR_FLOAT:
         heap = 4
-    elif is_heap(et) == True:
+    elif is_heap(m.imports, et) == True:
         heap = 1
     hv: int = e_const_int(m, f, heap)
     e_call_rt_void(m, f, "pa_list_copy_range", [dv, svv, lo, hi, hv])

@@ -61,9 +61,9 @@ void pa_frame_unwind(PyAdamasFrame* target) {
                必须走注册表判断；bit1 = 只给 GC 扫描的借来引用，这里不能
                释放。 */
             uintptr_t addr = (uintptr_t)f->slots[i];
-            if (addr & 2) continue;
-            int unknown = (int)(addr & 1);
-            int64_t* p = (int64_t*)(addr & ~(uintptr_t)3);
+            if (addr & PA_FRAME_SCAN_ONLY) continue;
+            int unknown = (int)(addr & PA_FRAME_UNKNOWN);
+            int64_t* p = (int64_t*)(addr & ~PA_FRAME_FLAGS);
             int64_t v = *p;
             if (!v) continue;
             *p = 0;
@@ -245,9 +245,13 @@ const char* exc_parent(const char* name) {
 }
 
 int exc_is_a(const char* child, const char* want) {
+    const char* fast = child;
     while (child) {
         if (strcmp(child, want) == 0) return 1;
         child = exc_parent(child);
+        if (fast) fast = exc_parent(fast);
+        if (fast) fast = exc_parent(fast);
+        if (child && fast && strcmp(child, fast) == 0) return 0;
     }
     return 0;
 }
@@ -827,6 +831,9 @@ PyAdamasStr* pa_exc_type_name(void) {
 
 PyAdamasStr* pa_exc_value_type_name(PyAdamasExcValue* v) {
     const char* t = v ? v->type : "";
+    /* __name__ is a display name; matching retains the qualified key. */
+    const char* dot = strrchr(t, '.');
+    if (dot) t = dot + 1;
     return str_new(t, (int64_t)strlen(t));
 }
 

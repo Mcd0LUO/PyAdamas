@@ -12,6 +12,8 @@
 void pa_win32_init(void) {
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
+    /* Redirected MSVCRT stderr can otherwise flush after stdout at exit. */
+    setvbuf(stderr, NULL, _IONBF, 0);
 }
 
 __attribute__((constructor)) static void pa_win32_console_binary(void) { pa_win32_init(); }

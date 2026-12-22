@@ -31,10 +31,8 @@
   * R40 L5：整个自举编译器（前端 L4 + lower 三段 + asm 四段 + pa_compiler 驱动）；
     compiler 段作为单一拼合单元（段间裸名互引），基线口径 = stage0 编 L5 后 canonical
     对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/compiler/asm_cases）。
-  * R41 L5 去重：R39 拆分在段边界复制了 6 组共享顶层绑定，原拼接依赖「后定义覆盖」；
-    pa 编译器不建模重名，故 dedupe_shadowed 在拼接期确定性删除被覆盖的死绑定
-    （保留最后一份 = 原语义；AST 自校验 + 加载期读取扫描，fail-closed）。L5 顶层重名
-    必须为 0（不再 allow_dup_tops）；去重记录进 manifest/report。
+  * L5 仅用作串行参考。生产对象按 bootstrap/interfaces.py 的导入契约解析；
+    各组的共享声明只有一个提供者，不再依赖同名覆盖。
 """
 import argparse
 import ast
@@ -384,20 +382,15 @@ MODULES = collections.OrderedDict([
     ("typecheck", dict(files=selfhost_manifest.group_files("typecheck"), tag="chk",
                        cut_main=["tc_main.py"],
                        desc="类型检查（from parser import 6 个名字；输入裸 AST；R43 五段拼接）")),
-    # L5：整个自举编译器主体。按 manifest 显式顺序拼接（SPLIT-HEADER；
-    # 禁止 glob 排序），asm.py / pa_compiler.py 的入口尾在此裁掉（各文件独立裁）。
-    # 注意：这不是模块各自改名后拼接 —— 编译器段之间靠裸名互引（无 import），
-    # 因此整段作为**单一拼合单元**保留原始文本顺序（与 tools/selfhost_manifest.py
-    # --emit compiler 的构建源同序同文），跨段引用语义与既有构建路径完全一致。
-    #拆分在段边界复制了 6 组共享顶层绑定（u_utf8/unsup/head_args/grp/
-    # maybe_grp/EXC_TYPE_NAMES），原拼接靠「后定义覆盖」；pa 编译器不建模重名，
-    # 故 dedupe_shadowed=True 在拼接期确定性删除被覆盖的死绑定（保留最后一份=原语义）。
+    # Whole-file reference path only. Production parses each compiler module
+    # independently in bootstrap/units.py and validates its declared imports.
     ("compiler", dict(file="compiler",
                       files=(selfhost_manifest.group_files("facts") +
                              selfhost_manifest.group_files("asm") +
                              selfhost_manifest.group_files("lower") +
                              selfhost_manifest.group_files("ir") +
                              selfhost_manifest.group_files("opt") +
+                             selfhost_manifest.group_files("arm") +
                              selfhost_manifest.group_files("pc")),
                       # asm 组入口 main（def main + sys.exit(main())）尾段切到
                       # asm_main.py（保 asm.py <=1200 行），入口裁剪按新段名同步；
@@ -406,10 +399,8 @@ MODULES = collections.OrderedDict([
                       # prodspeed：pa_compiler.py 的 def main 跨到 pc_tail.py
                       # 继续（纯文本切片），必须先把 pc 组剩余文件拼上再整段裁尾。
                       cut_main_join=["pa_compiler.py"],
-                      dedupe_shadowed=True,
                       tag="cmp",
-                      desc="lower/asm/pc 段 + pa_compiler 驱动（R39/R43 拆分顺序契约，单拼合单元；"
-                           "R41 拆分边界重复绑定去重）")),
+                      desc="L5 serial reference projection of the compiler modules")),
 ])
 
 # 模块文件名 -> 模块 key（多段模块按 manifest 文件列表注册）。
@@ -539,10 +530,9 @@ DRIVERS = collections.OrderedDict([
         modes=[("tokens", ["tokens"]), ("ast", ["ast"]), ("check_probe", ["check_probe"])],
         lines=[
             "",
-            "# R61 B1：L5 生产 driver 的 -O2 入口（与 selfhost/pa_compiler.py main 的 opt_cli_parse 同口径）。",
-            "# --opt-level=1|2 / --opt-report / --opt-strict / --opt=<链> 由 opt_pipe 解析并生效；",
-            "# --emit-level=o2 仍按 R57 契约 fail-closed（rc=3），未知参数一律 rc=2（不静默吞）。",
-            "def scan_emit_flags(args: list[str], start: int) -> int:",
+            "# L5 生产 driver：--opt-level=1|2 / --opt-report / --opt-strict / --opt=<链> 写入本次显式 OptOptions；",
+            "# --emit-level=o2 当前 fail-closed（rc=3），未知参数一律 rc=2（不静默吞）。",
+            "def scan_emit_flags(args: list[str], start: int, opt: @compiler.OptOptions@) -> int:",
             "    i: int = start",
             "    while i < len(args):",
             "        a: str = args[i]",
@@ -554,7 +544,7 @@ DRIVERS = collections.OrderedDict([
             "        elif len(a) > 13 and a[0:13] == " + Q + "--emit-level=" + Q + ":",
             "            sys.stderr.write(" + Q + "unknown option: " + Q + " + a + chr(10))",
             "            return 2",
-            "        elif @compiler.opt_cli_parse@(a) == 1:",
+            "        elif @compiler.opt_cli_parse@(a, opt) == 1:",
             "            pass",
             "        else:",
             "            sys.stderr.write(" + Q + "unknown option: " + Q + " + a + chr(10))",
@@ -563,8 +553,8 @@ DRIVERS = collections.OrderedDict([
             "    return 0",
             "def main() -> int:",
             "    args: list[str] = sys.argv",
-            "    # R72：用户 CLI（build/run/asm/check/deps/--help）先行；>=0 = 已处理，",
-            "    # -1 = 不是 CLI 子命令 -> 落到下面的探针/legacy 模式。",
+            "    # 用户 CLI（build/run/asm/check/deps/--help）先行；>=0 = 已处理，",
+            "    # -1 = 不是 CLI 子命令 -> 落到探针/legacy 模式。",
             "    crc: int = @compiler.cli_main@(args)",
             "    if crc >= 0:",
             "        return crc",
@@ -615,7 +605,8 @@ DRIVERS = collections.OrderedDict([
             "        return 0",
             "    if mode == " + Q + "ir" + Q + ":",
             "        if len(args) > 3:",
-            "            egi: int = scan_emit_flags(args, 3)",
+            "            opti: @compiler.OptOptions@ = @compiler.OptOptions@()",
+            "            egi: int = scan_emit_flags(args, 3, opti)",
             "            if egi != 0:",
             "                return egi",
             "        m3: @parser.Node@ = @parser.parse_source@(@parser.read_source@(path))",
@@ -624,31 +615,34 @@ DRIVERS = collections.OrderedDict([
             "    if mode == " + Q + "canonical" + Q + ":",
             "        if len(args) < 4:",
             "            return 2",
+            "        optc: @compiler.OptOptions@ = @compiler.OptOptions@()",
             "        if len(args) > 4:",
-            "            egc: int = scan_emit_flags(args, 4)",
+            "            egc: int = scan_emit_flags(args, 4, optc)",
             "            if egc != 0:",
             "                return egc",
-            "        return @compiler.compile_canonical@(path, args[3], False)",
+            "        return @compiler.compile_canonical@(path, args[3], False, optc)",
             "    if mode == " + Q + "native" + Q + ":",
             "        if len(args) < 4:",
             "            return 2",
+            "        optn: @compiler.OptOptions@ = @compiler.OptOptions@()",
             "        if len(args) > 4:",
-            "            egn: int = scan_emit_flags(args, 4)",
+            "            egn: int = scan_emit_flags(args, 4, optn)",
             "            if egn != 0:",
             "                return egn",
             "        return @compiler.compile_file@(path, args[3], False)",
             "    if mode == " + Q + "batch" + Q + ":",
-            "        # R58 T-SPEED：单进程批量编译（<src> <out> 成对），摊薄进程启动/运行期初始化；",
+            "        # 单进程批量编译（<src> <out> 成对），摊薄进程启动/运行期初始化；",
             "        # 每个文件仍走完整 canonical 管线，逐文件产物与单文件调用逐字节一致。",
             "        if len(args) < 4:",
             "            return 2",
+            "        optb: @compiler.OptOptions@ = @compiler.OptOptions@()",
             "        bi: int = 2",
             "        bidx: int = 0",
             "        bfail: int = 0",
             "        while bi + 1 < len(args):",
             "            brc: int = 0",
             "            try:",
-            "                brc = @compiler.compile_canonical@(args[bi], args[bi + 1], False)",
+            "                brc = @compiler.compile_canonical@(args[bi], args[bi + 1], False, optb)",
             "            except ValueError as eb:",
             "                sys.stderr.write(" + Q + "batch: idx=" + Q + " + str(bidx) + " + Q + " rc=2 " + Q + " + str(eb) + chr(10))",
             "                brc = 2",
@@ -666,6 +660,7 @@ DRIVERS = collections.OrderedDict([
             "    outpath: str = args[2]",
             "    stats: bool = False",
             "    cmode: str = " + Q + "native" + Q,
+            "    opt: @compiler.OptOptions@ = @compiler.OptOptions@()",
             "    i: int = 3",
             "    while i < len(args):",
             "        if args[i] == " + Q + "--stats" + Q + ":",
@@ -676,7 +671,7 @@ DRIVERS = collections.OrderedDict([
             "            cmode = " + Q + "canonical" + Q,
             "        elif args[i] == " + Q + "--mode=auto" + Q + ":",
             "            cmode = " + Q + "auto" + Q,
-            "        elif @compiler.opt_cli_parse@(args[i]) == 1:",
+            "        elif @compiler.opt_cli_parse@(args[i], opt) == 1:",
             "            pass",
             "        elif args[i] == " + Q + "--emit-level=o0" + Q + ":",
             "            pass",
@@ -688,7 +683,7 @@ DRIVERS = collections.OrderedDict([
             "            return 2",
             "        i += 1",
             "    try:",
-            "        return @compiler.compile_dispatch@(srcpath, outpath, stats, cmode)",
+            "        return @compiler.compile_dispatch@(srcpath, outpath, stats, cmode, opt)",
             "    except ValueError as e4:",
             "        sys.stderr.write(" + Q + "pa_compiler: " + Q + " + str(e4) + chr(10))",
             "        return 2",
@@ -731,7 +726,7 @@ LAYERS = collections.OrderedDict([
                           desc="前端（lexer+parser）+typecheck + check driver（读源→规范化 check 结果）")),
     # L5：stage1-full 预研层 —— 整个自举编译器（前端 L4 + lower/asm 段 + 驱动）。
     # 每个源文件只出现一次：lexer/parser/desugar/typecheck 由改名器解决顶层重名；
-    # compiler 段保留原文顺序但拆分边界重复绑定由 dedupe_shadowed 确定性去重。
+    # Production rejects duplicate exports before projecting declarations for the seed.
     # 顶层重名必须为 0（不再 allow_dup_tops；validations_ok 会失败）。
     ("L5_full", dict(modules=["lexer", "parser", "desugar", "typecheck", "compiler"],
                       driver="full",
@@ -2019,8 +2014,7 @@ def trim_keep_entry_text(text):
 def module_source(meta, mains, snap=None, parsed=None):
     """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 manifest 显式顺序拼接。
 
-    编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），必须保留原始文本
-    顺序，不能逐文件独立改名；拆分边界重复绑定由 dedupe_shadowed 去重（R41）。
+    串行参考保留完整层布局；生产构建按逻辑组分别调用本函数。
     R43：拆分段可能从类体中间开始（不是独立可解析单元），因此多段模块的入口尾
     裁剪在文本层完成（selfhost_manifest.cut_tail_main，与 trim_entry 语义相同）。
     R75：snap（可选 dict）记录本次实际读取的每个文件内容 sha256，供增量缓存以

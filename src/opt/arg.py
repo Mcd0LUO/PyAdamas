@@ -45,9 +45,6 @@ ARG_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "vcall.sta
 # C++ arg_hoist_inst_ok 直接放行的 op（ConstInt/ConstFloat/ConstNone/Mov）。
 ARG_CONST_OPS: list[str] = ["const.int", "const.float", "const.none", "mov"]
 
-# C++ written 判据里的运行时直写槽调用（imm == RtFn::DictTryGet；pa 运行时符号名）。
-ARG_DICT_TRYGET_RT: list[str] = ["pa_dict_try_get", "pa_dict_try_get_str"]
-
 
 def arg_is_call(op: str) -> int:
     return ir_op_in(ARG_CALL_OPS, op)
@@ -135,7 +132,7 @@ def arg_inst_ok(ins: IRInst, vt: list[str], ro: list[int]) -> int:
     return 0
 
 
-# C++ arg_hoist_call_free_in：入口到每块沿途「从未执行过调用」的必须性（must）分析。
+# 入口到每块沿途「从未执行过调用」的必须性（must）分析。
 def arg_call_free_in(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     has_call: list[int] = ir_zero_list(nb)
@@ -158,7 +155,7 @@ def arg_call_free_in(f: IRFunc) -> list[int]:
         else:
             last: IRInst = insts[len(insts) - 1]
             if last.op == "jump":
-                t: int = ir_parse_bb(last.args)
+                t: int = ir_inst_bb_targets(last)[0]
                 if t >= 0 and t < nb:
                     preds[t].append(b)
             elif last.op == "branch":
@@ -234,7 +231,7 @@ def arg_function(f: IRFunc) -> list[int]:
                 if sidx >= 0 and sidx < ns:
                     written[sidx] = 1
             elif ins.op == "call.rt":
-                if ir_op_in(ARG_DICT_TRYGET_RT, bce_rt_name(ins)) == 1:
+                if runtime_entry(bce_rt_name(ins)).protocol == "writeback":
                     # 文本不打印该调用直写的槽号：保守把所有槽标成 written（整函数放弃）。
                     k: int = 0
                     while k < ns:

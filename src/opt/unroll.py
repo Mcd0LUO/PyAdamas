@@ -73,12 +73,6 @@ UNR_CONVERT_PURE: list[str] = ["bool", "float", "i8", "i16", "i32", "u8",
 # C++ eval_const 的 convert 分支：只有 Int/Bool/定宽整数是同一性（**float 目标不求值**）。
 UNR_CONVERT_EVAL: list[str] = ["int", "bool", "i8", "i16", "i32", "u8",
                               "u16", "u32", "u64"]
-# C++ is_terminator 的文本子集：jump/branch/return + noreturn call.rt（同 opt_bce.py 清单）。
-UNR_NORETURN_RT: list[str] = [
-    "pa_raise", "pa_raise_value", "pa_raise_value_from", "pa_raise_instance",
-    "pa_reraise", "pa_exc_reraise", "pa_eh_raise", "pa_eh_raise_value_from",
-    "pa_eh_reraise", "pa_eh_rethrow",
-]
 
 
 # analyze_loop 的产物（C++ struct UnrollPlan 逐字段对应）。
@@ -149,20 +143,6 @@ def unr_cond(kind: str, cur: int, bound: int) -> bool:
     return False
 
 
-def unr_inst(op: str, dst: int, dash: int, args: str, typ: str, line: int, origin: int = -1) -> IRInst:
-    ins: IRInst = IRInst()
-    ins.dst = dst
-    ins.dash = dash
-    ins.op = op
-    ins.args = args
-    ins.typ = typ
-    ins.line = line
-    # M4：C++ unroll 的 `Inst in = s` 拷贝保留 debug_origin（IV 装载改 const 也保留）。
-    ins.origin = origin
-    ins.uses = ir_vregs_in(args)
-    return ins
-
-
 def unr_zero_inplace(a: list[int]) -> None:
     i: int = 0
     while i < len(a):
@@ -170,35 +150,22 @@ def unr_zero_inplace(a: list[int]) -> None:
         i += 1
 
 
-# load.slot/store.slot/slot.addr 的槽下标（args "sN" 或 "sN, %v"；与 opt_bce.py 同口径，
-# 本文件自带一份以保持 plain Python 参考实现的最小依赖）。
 def unr_slot_index(ins: IRInst) -> int:
-    s: str = ins.args
-    c: int = ir_find_char(s, ",", 0)
-    if c >= 0:
-        s = s[:c]
-    s = ir_strip(s)
-    if len(s) < 2 or s[0] != "s":
+    if ins.operands.slot < 0:
         raise ValueError("opt_unroll: bad slot arg: " + ins.args)
-    return ir_parse_int_text(s[1:], "unr slot index")
+    return ins.operands.slot
 
 
 # call.rt 的运行时符号名（args 形如 "pa_rc_inc(%6)"）。
 def unr_rt_name(ins: IRInst) -> str:
-    p: int = ir_find_char(ins.args, "(", 0)
-    if p < 0:
-        return ins.args
-    return ir_strip(ins.args[:p])
+    return ins.operands.symbol
 
 
 # C++ is_terminator 的文本子集。
 def unr_terminator(ins: IRInst) -> bool:
     if ins.op == "jump" or ins.op == "branch" or ins.op == "return":
         return True
-    if ins.op == "call.rt":
-        if ir_op_in(UNR_NORETURN_RT, unr_rt_name(ins)) == 1:
-            return True
-    return False
+    return ins.op == "call.rt" and runtime_entry(unr_rt_name(ins)).noreturn
 
 
 # C++ inst_is_pure（cpp-final:src/opt/fold.cpp）的逐条移植。
@@ -318,7 +285,7 @@ def unr_eval_const(f: IRFunc, dblk: list[int], dpos: list[int], r: int, depth: i
     if op == "":
         return [0, 0]
     if op == "const.int":
-        return [1, ir_parse_int_text(in_.args, "unr const.int")]
+        return [1, ir_parse_int_text(in_.operands.immediate, "unr const.int")]
     if op == "mov":
         if len(in_.uses) < 1:
             return [0, 0]
@@ -871,29 +838,6 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
     return pre
 
 
-# 指令 args 里的 %N 全部按 vm 换号（vm[v] < 0 = 不在本份复制范围，保持原号）。
-def unr_map_args(args: str, vm: list[int]) -> str:
-    out: str = ""
-    i: int = 0
-    n: int = len(args)
-    while i < n:
-        c: str = args[i]
-        if c == "%":
-            j: int = ir_digits_end(args, i + 1)
-            v: int = int(args[i + 1:j])
-            nv: int = v
-            if v >= 0 and v < len(vm):
-                if vm[v] >= 0:
-                    nv = vm[v]
-            out += "%" + str(nv)
-            i = j
-        else:
-            out += c
-            i += 1
-    return out
-
-
-
 # 迭代末尾：下一份入口，最后一份 -> 出口（C++ next_iter）。
 def unr_next_iter(k: int, n: int, B0: int, exit_block: int, start: list[int], pos: list[int]) -> int:
     if k + 1 < n:
@@ -913,18 +857,16 @@ def unr_remap_t(k: int, t: int, n: int, B0: int, h: int, exit_block: int, start:
     return t
 
 
-# 就地改一条 jump/branch 的目标（arguments 里的条件/其它文本保持原样）。
+# 就地改一条 jump/branch 的目标。
 def unr_set_jump_target(ins: IRInst, t: int) -> None:
-    ir_inst_set(ins, -1, 0, "jump", "bb" + str(t))
+    ir_set_jump(ins, t)
 
 
 def unr_set_branch_targets(ins: IRInst, t0: int, t1: int) -> None:
-    toks: list[str] = ir_split_top_commas(ins.args)
-    ir_inst_set(ins, -1, 0, "branch",
-                toks[0] + ", bb" + str(t0) + ", bb" + str(t1))
+    ir_set_branch(ins, ins.uses[0], t0, t1)
 
 
-# 就地改写第 1 份 + 追加第 2..n 份（C++ apply_unroll 逐条对应）。
+# 就地改写第 1 份 + 追加第 2..n 份。
 def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
     n: int = pl.trip
     nb: int = len(f.blocks)
@@ -950,8 +892,7 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
     k = 1
     while k < n:
         # vreg 映射按「份」建：循环体里跨块使用的 vreg 必须映射到同一份的新号。
-        # C++ `vm.emplace(dst, size); vreg_ty.push_back(ty)`：重复定义时 emplace 不插入
-        # 但 push_back 仍执行 —— 每出现一个 dst 就消耗一个 vreg 号，这里照搬。
+        # 每出现一个 dst 就消耗一个 vreg 号（重复定义也不复用旧号）。
         vm: list[int] = ir_minus_list(nv_orig)
         i = 0
         while i < nbody:
@@ -982,29 +923,38 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
                     if d2 >= 0 and d2 < nv_orig:
                         if vm[d2] >= 0:
                             d2 = vm[d2]
-                    out_insts.append(unr_inst("const.int", d2, 0, str(pl.vals[k]), s.typ, s.line, s.origin))
+                    value_inst: IRInst = ir_make("const.int", d2, s.typ, [], pl.vals[k], s.line)
+                    value_inst.origin = s.origin
+                    out_insts.append(value_inst)
                     continue
                 ins: IRInst = ir_inst_clone(s)
                 if ins.dst >= 0 and ins.dst < nv_orig:
                     if vm[ins.dst] >= 0:
                         ins.dst = vm[ins.dst]
                 if ins.op == "jump":
-                    jt: list[int] = ir_inst_bb_targets(s)
-                    nt: int = unr_remap_t(k, jt[0], n, B0, pl.h, pl.exit_block,
+                    nt: int = unr_remap_t(k, ins.operands.target, n, B0, pl.h, pl.exit_block,
                                           start, pos)
-                    unr_set_jump_target(ins, nt)
+                    ir_set_jump(ins, nt)
                 elif ins.op == "branch":
-                    bt: list[int] = ir_inst_bb_targets(s)
-                    nt0: int = unr_remap_t(k, bt[0], n, B0, pl.h, pl.exit_block,
+                    cond: int = ins.uses[0]
+                    if cond >= 0 and cond < len(vm) and vm[cond] >= 0:
+                        cond = vm[cond]
+                    nt0: int = unr_remap_t(k, ins.operands.target, n, B0, pl.h, pl.exit_block,
                                            start, pos)
-                    nt1: int = unr_remap_t(k, bt[1], n, B0, pl.h, pl.exit_block,
+                    nt1: int = unr_remap_t(k, ins.operands.target2, n, B0, pl.h, pl.exit_block,
                                            start, pos)
-                    toks: list[str] = ir_split_top_commas(unr_map_args(s.args, vm))
-                    ir_inst_set(ins, -1, 0, "branch",
-                                toks[0] + ", bb" + str(nt0) + ", bb" + str(nt1))
+                    ir_set_branch(ins, cond, nt0, nt1)
                 else:
-                    ins.args = unr_map_args(s.args, vm)
-                    ir_inst_refresh(ins)
+                    mapped: list[int] = []
+                    uq: int = 0
+                    while uq < len(ins.uses):
+                        u: int = ins.uses[uq]
+                        if u >= 0 and u < len(vm) and vm[u] >= 0:
+                            u = vm[u]
+                        mapped.append(u)
+                        uq += 1
+                    ins.uses = mapped
+                    ir_inst_rebuild(ins)
                 out_insts.append(ins)
             clones.append(IRBlock(0, f.blocks[b].name + ".u" + str(k), out_insts))
             i += 1
@@ -1017,8 +967,8 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
         ii = 0
         while ii < len(insts2):
             if insts2[ii].op == "load.slot" and unr_slot_index(insts2[ii]) == pl.iv:
-                ir_inst_set(insts2[ii], insts2[ii].dst, 0, "const.int",
-                            str(pl.vals[0]))
+                ir_set_number(insts2[ii], insts2[ii].dst, "const.int",
+                              str(pl.vals[0]))
             ii += 1
         keep: list[IRInst] = []
         ii = 0
@@ -1051,10 +1001,8 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
                     unr_set_branch_targets(last, nt0, nt1)
         i += 1
     # 追加快照。
-    i = 0
-    while i < len(clones):
-        f.blocks.append(clones[i])
-        i += 1
+    for clone in clones:
+        ir_append_block(f, clone)
     # 前驱 pre 的边指向第一份入口（第一份就地，入口下标仍是 B0）。
     pinsts: list[IRInst] = f.blocks[pre].insts
     if pinsts:
@@ -1097,10 +1045,8 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
             e_insts: list[IRInst] = f.blocks[pl.exit_block].insts
             fd: int = nv_cur
             nv_cur += 1
-            c_ins: IRInst = unr_inst("const.int", fd, 0, str(pl.final_val),
-                                     f.slot_tys[pl.iv], 0)
-            st_ins: IRInst = unr_inst("store.slot", -1, 0,
-                                      "s" + str(pl.iv) + ", %" + str(fd), "", 0)
+            c_ins: IRInst = ir_make("const.int", fd, f.slot_tys[pl.iv], [], pl.final_val, 0)
+            st_ins: IRInst = ir_make("store.slot", -1, "", [fd], pl.iv, 0)
             e_insts.insert(0, c_ins)
             e_insts.insert(1, st_ins)
     return 1

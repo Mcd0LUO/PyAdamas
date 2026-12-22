@@ -11,7 +11,7 @@ L5 拼合件的 full driver 前置 cli_main 分派）。本工具是 CLI 面的�
      纯 Python 模块按真实依赖闭包构建；仅 rc=3（依赖不支持）记 skipped_module。
   2) rejected 子集（seed canonical 拒绝）：check/build/run 都必须非零退出且 stderr 有诊断；
   3) CLI 元检查：--help/--version rc=0；deps --json 可被 json.loads 解析且含 compiler.version/target；
-     未知选项非零；-O2 构建成功，-O3 明确拒绝，不允许默默降档。
+     未知选项非零；-O2/-O3 构建成功并核对运行结果，-O1/-Os/-Ofast 明确拒绝，不允许默默降档。
 
 判定：accepted_pass >= --min-accepted（默认 20）且无 CLI 过程性失败 -> rc=0；
       accepted 中 build/run 成功但输出与 C++ 不一致的用例记为 divergences（单独列出，
@@ -198,7 +198,7 @@ def main(argv=None):
         print("  FAIL [" + kind + "] " + name + ": " + detail)
 
     print("")
-    print("[0/4] CLI 元检查（--help/--version/deps --json/未知选项/-O2 构建/-O3 拒绝）...")
+    print("[0/4] CLI 元检查（--help/--version/deps --json/未知选项/-O2 构建/-O3 构建与运行/不支持档位拒绝）...")
 
     def meta(name, cond, detail):
         if cond:
@@ -258,7 +258,15 @@ def main(argv=None):
     cimport_checks(seed, rt, work, meta)
     r = run([seed, "build", "-O3", "-o", os.path.join(bin_dir, "o3"),
              os.path.join(cases_dir, "01_basics.py")], timeout=60, cwd=ROOT, env=env)
-    meta("-O3 明确拒绝", r["rc"] == 3 and b"-O3" in r["err"], firstline(r["err"]))
+    o3 = os.path.join(bin_dir, "o3")
+    got = run([o3], cwd=ROOT, env=env) if not r["rc"] else r
+    meta("-O3 构建并运行", got["rc"] == ref["rc"] == 0 and got["out"] == ref["out"],
+         firstline(got["err"]))
+    for bad in ("-O1", "-Os", "-Ofast"):
+        r = run([seed, "build", bad, "-o", os.path.join(bin_dir, "bad"),
+                 os.path.join(cases_dir, "01_basics.py")], timeout=60, cwd=ROOT, env=env)
+        meta(bad + " 明确拒绝", r["rc"] == 3 and bad.encode() in r["err"],
+             firstline(r["err"]))
     asan_bin = os.path.join(bin_dir, "asan")
     r = run([seed, "build", "--asan", "-O0", "-o", asan_bin,
              os.path.join(cases_dir, "01_basics.py")], timeout=180, cwd=ROOT, env=env)

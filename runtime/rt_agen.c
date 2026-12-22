@@ -14,6 +14,26 @@ void* pa_asyncgen_anext(void* gen) {
     return d;
 }
 
+void* pa_asyncgen_anext_default(void* gen, int64_t fallback, int64_t box) {
+    PyAdamasAwait* d = pa_asyncgen_anext(gen);
+    d->driver_default = 1 + box;
+    d->result = fallback;
+    pa_rc_inc_unknown(fallback);
+    return d;
+}
+
+/* Only normal exhaustion consumes the default. A raised exception always
+   follows the normal driver failure path, including errors after an await. */
+static void agen_exhausted(PyAdamasAwait* d) {
+    if (!d->driver_default) {
+        driver_complete(d, 0, exc_new("StopAsyncIteration", ""));
+        return;
+    }
+    int64_t value = d->result;
+    d->result = 0;
+    driver_complete(d, value, NULL);
+}
+
 void* pa_asyncgen_asend(void* gen, int64_t sent) {
     if (!frame_is_agen(gen))
         pa_raise_c("TypeError", "asend() expects an async generator");
@@ -56,6 +76,12 @@ void driver_complete(PyAdamasAwait* d, int64_t value, PyAdamasException* exc) {
         return;
     }
     d->done = 1;
+    if (d->driver_default) {
+        int64_t fallback = d->result;
+        d->result = 0;
+        d->driver_default = 0;
+        pa_rc_dec_unknown(fallback);
+    }
     void* owned = pending_take(d);
     if (d->driver_gen) {
         pa_rc_dec((void*)d->driver_gen);
@@ -121,14 +147,15 @@ void agen_drive(PyAdamasAwait* d) {
         d->driver_throw = 0;
         p[1] = 0;
     } else {
-        if (p[1] == 1) {
-            driver_complete(d, 0, exc_new("StopAsyncIteration", ""));
+        // An escaping exception is delivered once; further pulls see exhaustion.
+        if (p[1] == 1 || (p[1] == 2 && !p[8])) {
+            agen_exhausted(d);
             return;
         }
         if (p[1] == 2) {
             PyAdamasException* e = (PyAdamasException*)p[8];
             p[8] = 0;
-            driver_complete(d, 0, e ? e : exc_new("RuntimeError", "async generator failed"));
+            driver_complete(d, 0, e);
             return;
         }
         if (p[1] == 3) {
@@ -178,7 +205,10 @@ void agen_drive(PyAdamasAwait* d) {
         pa_exc_unwind(exc_depth0);
         pa_eh_depth = saved_eh_depth;
         /* PEP 479：StopIteration 逃出异步生成器帧 -> RuntimeError。 */
-        pa_exc_pep479(e, "async generator raised StopIteration");
+        if (e && exc_is_a(e->type, "StopAsyncIteration"))
+            pa_exc_generator_error(e, "async generator raised StopAsyncIteration");
+        else
+            pa_exc_pep479(e, "async generator raised StopIteration");
         pa_trace_attach(e, g);
         if (closing && e && strcmp(e->type, "GeneratorExit") == 0) {
             exc_free(e);
@@ -229,7 +259,7 @@ void agen_drive(PyAdamasAwait* d) {
         return;
     }
     if (status == 1) {
-        driver_complete(d, 0, exc_new("StopAsyncIteration", ""));
+        agen_exhausted(d);
         return;
     }
     if (status == 2) {
@@ -242,7 +272,7 @@ void agen_drive(PyAdamasAwait* d) {
     {
         int64_t v = p[3];
         p[3] = 0;
+        if (d->driver_default) v = pa_dynamic_scalar(v, d->driver_default - 1);
         driver_complete(d, v, NULL);
     }
 }
-

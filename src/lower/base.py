@@ -40,38 +40,18 @@ IR_STRUCT_TIME: str = "time.struct_time"
 # 运行期是「10 个 int 的 list」（runtime/rt_os.c 的 stat_fill）。
 IR_STAT_RESULT: str = "os.stat_result"
 
-# ── M2：lowering 的 -O 档位（stage0 LowerOptions.opt_level）──
-# stage0 lowering 按 opt_level 分档：>=1 有独立分支（for 元素/range(len(a)) 的
-# unchecked 下标标记、min/max/any/all/print 序列元素免边界检查出口），>=2 另有
-# 默认开启的 lower 期精化（borrow_opt 借用细化、str_iadd 原地追加、list 后缀…）。
-# pa canonical 路径默认 0（与 stage0 `ir -O0` 逐字节，零回归口径）；pa_compiler
-# 在 --opt=pipe / --opt-level=N / --lower-opt=N 时把档位写进 OPT_CFG[3]，
-# compile_canonical 在 lower 之前调用 lower_set_opt_level 生效。
-LOWER_CFG: list[int] = [0, 0]   # [opt_level, win64]
-# 全程序 lowering 模式位（stage0 Program::needs_dynamic_big 口径）：
-# [0] = 1 表示本模块语法上提到 big（big 字面量 / big 注解 / cast_big）。
-# 它决定 dict/set 的 unknown 键 hash kind 走 9（raw-or-big 值哈希分派）
-# 与 unknown 域动态算术探针；由 lower_module_ir 前的 dynbig_scan 置位
-# （canonical 单模块进程内编译，与 stage0「任一模块提到 big 即整程序置位」
-# 的单模块形态等价）。
-PROG_FLAGS: list[int] = [0]  # [needs_dynamic_big]
+def lower_read_overrides(options: LowerOptions) -> bool:
+    suffix = os.getenv("PYADAMAS_LIST_SUFFIX")
+    if suffix != None:
+        setting: str = suffix
+        options.list_suffix = setting != "" and setting != "0"
+    elide = os.getenv("PYADAMAS_EXIT_DEC_ELIDE")
+    if elide == None:
+        return False
+    value: str = elide
+    options.exit_elide = value != "0"
+    return True
 
-def lower_set_opt_level(n: int) -> None:
-    LOWER_CFG[0] = n
-
-def lower_opt_level() -> int:
-    return LOWER_CFG[0]
-
-def lower_set_target_win64(w: int) -> None:
-    LOWER_CFG[1] = 1 if w != 0 else 0
-
-def lower_is_win64() -> int:
-    return LOWER_CFG[1]
-
-# G15：内建异常族的 IR 类型名。pyadamas 的异常值在 IR 里是堆类型，类型名就是
-# 异常类名（stage0 def_heap(mk_exception(name))）；except 绑定槽统一是
-# "Exception"（扁平异常值）。这里只列本子集支持的、raise/except 会出现的名字。
-EXC_TYPE_NAMES: list[str] = BUILTIN_EXCEPTIONS
 
 EXC_NAME_MAP: dict[str, int] = {}
 for _exn in EXC_TYPE_NAMES:
@@ -83,22 +63,22 @@ def is_exc_name(t: str) -> bool:
 # R-COV 富异常：e.__cause__ 的静态类型（stage0 mk_optional(mk_exception)）。
 IR_EXC_OPT: str = "Exception | None"
 
-def is_exc_ty_text(t: str) -> bool:
+def is_exc_ty_text(scope_ctx: PyImportContext, t: str) -> bool:
     # 异常值的静态类型：扁平 Exception / 内建异常名 / 自定义异常类名。
     if t == IR_EXC or is_exc_name(t):
         return True
-    cix: int = cls_find(t)
-    if cix >= 0 and CLASSES[cix].is_exc == 1:
+    cix: int = cls_find(scope_ctx, t)
+    if cix >= 0 and scope_ctx.registry.items[cix].is_exc == 1:
         return True
     return False
 
-def is_exc_value_ty(t: str) -> bool:
+def is_exc_value_ty(scope_ctx: PyImportContext, t: str) -> bool:
     # 扁平异常值（Exception / 内建异常名 / 平自定义异常类名）；富异常类是真实例，
     # 走普通类字段/方法访问，不算扁平值。
     if t == IR_EXC or is_exc_name(t):
         return True
-    cix: int = cls_find(t)
-    if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 0:
+    cix: int = cls_find(scope_ctx, t)
+    if cix >= 0 and scope_ctx.registry.items[cix].is_exc == 1 and scope_ctx.registry.items[cix].rich == 0:
         return True
     return False
 
@@ -129,8 +109,7 @@ class ExtBase:
         self.cls: str = cls
         self.qual: str = mod + "." + cls
 
-# classself：单层类（无继承/无默认字段值/无类属性/无装饰器）。
-# 类注册表/方法槽表是模块级状态：一次 lower 只处理一个模块，入口处清空。
+# 声明类保留自有方法和按 MRO 展开的分派表。
 class MethodFlags:
     def __init__(self, is_generator: bool, is_alias: bool) -> None:
         self.is_generator: bool = is_generator
@@ -143,6 +122,11 @@ METHOD_DECORATED: int = 9
 class Cls:
     def __init__(self, cid: int, name: str) -> None:
         self.cid: int = cid
+        self.sealed: bool = False
+        self.field_index: BindingIndex = BindingIndex(0)
+        self.method_index: BindingIndex = BindingIndex(0)
+        self.resolved_index: BindingIndex = BindingIndex(0)
+        self.abstract_methods: set[str] = set()
         self.name: str = name
         self.qual: str = ""
         self.dyn_meta: int = 0
@@ -150,6 +134,7 @@ class Cls:
         self.fields: list[str] = []
         self.field_tys: list[str] = []
         self.methods: list[str] = []
+        self.body_plans: list[BodyPlan] = []
         self.method_defs: list[Node] = []
         self.method_pnames: list[list[str]] = []
         self.method_ptys: list[list[str]] = []
@@ -162,7 +147,6 @@ class Cls:
         self.method_meta: list[list[int]] = []
         # 方法种类（0 普通 / 1 static / 2 classmethod / 3 property getter /
         # 4 property setter / 5 property deleter / 9 自定义装饰器链）。
-        # 口径 = cpp-final:src/typecheck/classdef.cpp 的 MethodKind。
         self.method_kinds: list[int] = []
         # 自定义方法装饰器应用后的类属性函数值类型（与 methods 同序；
         # "" = 无自定义装饰器）。trampoline 与类体求值都从这里取类型。
@@ -187,6 +171,8 @@ class Cls:
         # own_n = 本类自有方法数（methods[0:own_n] 都是自有方法）。
         self.base_cid: int = -1
         self.base_name: str = ""
+        # Positive source evidence for object escape proofs.
+        self.plain_base_free: bool = False
         # 基类是**属性形式**的模块类（class X(configparser.ConfigParser)）：
         # 按空基类处理，但该类可能有子类 → 不参与 sealed（虚分派）判定。
         self.modcls_base: int = 0
@@ -239,7 +225,7 @@ class Cls:
         # 枚举类语义。is_enum = 1 表示基类是 `from enum import Enum`；
         # enum_members = 成员名（声明序），enum_member_vals = 对应的 int 字面量值
         # （同序）。枚举成员是编译器生成的实例对象（带 name/value 字段），
-        # 不是普通类属性（stage0 cpp-final:src/typecheck/enum.cpp + cpp-final:src/lower/class_lower.cpp）。
+        # 不是普通类属性。
         self.is_enum: int = 0
         self.enum_members: list[str] = []
         self.enum_member_vals: list[int] = []
@@ -269,73 +255,59 @@ class Cls:
         # property deleter 的声明类（`del obj.p` 按声明类槽号发 vcall）。
         self.prop_deleter_owners: dict[str, int] = {}
 
-CLASSES: list[Cls] = []
-CLASS_TYS: list[str] = []
-SLOT_NAMES: list[str] = []
-SLOT_VALS: list[int] = []
-# 当前正在降级的函数的首参静态类型（super() 结果类型推断用；
-# expr_type 没有 f 参数，gen_expr 入口同步这份只读上下文）。
-CUR_PARAM0: list[str] = [""]
-# 本模块里「没有任何子类」的类（stage0 sealed_classes_）：接收者静态类是它时
-# 方法调用在编译期解析成 vtable 槽里的具体实现（call.direct）。
-SEALED_CIDS: list[int] = []
-CLASS_MAP: dict[str, int] = {}
+class ClassRegistry:
+    # A name may occur in an annotation before its layout is available.
+    def __init__(self) -> None:
+        self.names: list[str] = []
+        self.declared: set[str] = set()
+        self.items: list[Cls] = []
+        self.by_name: dict[str, int] = {}
+        self.slots: list[str] = []
+        self.slot_index: dict[str, int] = {}
 
-def cls_find(name: str) -> int:
-    return CLASS_MAP.get(name, -1)
 
-def slot_for(name: str) -> int:
-    i: int = 0
-    while i < len(SLOT_NAMES):
-        if SLOT_NAMES[i] == name:
-            return SLOT_VALS[i]
-        i += 1
-    v: int = len(SLOT_NAMES)
-    SLOT_NAMES.append(name)
-    SLOT_VALS.append(v)
-    return v
+def cls_find(scope_ctx: PyImportContext, name: str) -> int:
+    return scope_ctx.registry.by_name.get(name, -1)
 
-def slot_reserve(name: str, val: int) -> None:
-    # 导入类的方法槽按**定义模块**的槽号预留（stage0 reserve_imported_
-    # method_slots）。空槽用占位名补齐；同槽不同 key = 跨模块槽冲突，fail-closed。
-    while len(SLOT_NAMES) <= val:
-        SLOT_NAMES.append(chr(1) + "resv" + str(len(SLOT_NAMES)))
-        SLOT_VALS.append(len(SLOT_VALS))
-    if SLOT_NAMES[val] == name:
-        return
-    if len(SLOT_NAMES[val]) > 0 and SLOT_NAMES[val][0] == chr(1):
-        SLOT_NAMES[val] = name
-        return
-    unsup("method slot " + str(val) + " conflict: " + SLOT_NAMES[val] +
-          " vs " + name)
+
+def slot_for(scope_ctx: PyImportContext, name: str) -> int:
+    registry: ClassRegistry = scope_ctx.registry
+    index: int = registry.slot_index.get(name, -1)
+    if index < 0:
+        index = len(registry.slots)
+        registry.slots.append(name)
+        registry.slot_index[name] = index
+    return index
+
+
+def slot_reserve(scope_ctx: PyImportContext, name: str, val: int) -> None:
+    # Imported bases use their defining module’s slot numbers. Keep gaps
+    # reserved and resolve duplicate spellings to the first physical slot.
+    registry: ClassRegistry = scope_ctx.registry
+    while len(registry.slots) <= val:
+        registry.slots.append(chr(1) + "resv" + str(len(registry.slots)))
+    old: str = registry.slots[val]
+    if old != name and not old.startswith(chr(1)):
+        unsup("method slot " + str(val) + " conflict: " + old + " vs " + name)
+    registry.slots[val] = name
+    if registry.slot_index.get(name, val + 1) > val:
+        registry.slot_index[name] = val
+
 
 def cls_field_find(ci: Cls, name: str) -> int:
-    i: int = 0
-    while i < len(ci.fields):
-        if ci.fields[i] == name:
-            return i
-        i += 1
-    return -1
+    return ci.field_index.lookup(ci.fields, name)
+
 
 def cls_method_find(ci: Cls, name: str) -> int:
-    i: int = 0
-    while i < len(ci.methods):
-        if ci.methods[i] == name:
-            return i
-        i += 1
-    return -1
+    return ci.method_index.lookup(ci.methods, name)
+
 
 def cls_lk_find(ci: Cls, name: str) -> int:
-    # 继承展开后的方法查找（自有 + 祖先；本类覆盖项已就位）。
-    i: int = 0
-    while i < len(ci.lk_names):
-        if ci.lk_names[i] == name:
-            return i
-        i += 1
-    return -1
+    return ci.resolved_index.lookup(ci.lk_names, name)
+
 
 def meth_kind_of_dec(decs: list[Node]) -> int:
-    # 方法装饰器种类（口径 = cpp-final:src/typecheck/classdef.cpp decor_kind）。
+    # 方法装饰器分类：
     # 0 普通 / 1 static / 2 classmethod / 3 property getter / 4 setter /
     # 5 deleter / 9 自定义装饰器链（结果未知）。
     if not decs:
@@ -394,28 +366,23 @@ def cls_lk_slot(ci: Cls, name: str) -> int:
         return -1
     return ci.lk_slots[i]
 
-def cls_sealed(ci: Cls) -> bool:
+def cls_sealed(imports_ctx: PyImportContext, ci: Cls) -> bool:
     if ci.base_name != "" and (builtin_scalar_base(ci.base_name) or
-                               enum_modcls_base(ci.base_name) >= 0 or
+                               enum_modcls_base(imports_ctx, ci.base_name) >= 0 or
                                ci.modcls_base == 1):
         return False
-    i: int = 0
-    while i < len(SEALED_CIDS):
-        if SEALED_CIDS[i] == ci.cid:
-            return True
-        i += 1
-    return False
+    return ci.sealed
 
-def cls_build_lk(ci: Cls) -> None:
+def cls_build_lk(imports_ctx: PyImportContext, ci: Cls) -> None:
     # 继承展开的方法查找表（基类在 CLASSES 序里已展开完）。
     # T-COV B05：多继承按 MRO 序合并（MRO 前者胜；基类已含其祖先项）。
     # property getter/setter/deleter **不进**普通方法查找表（它们不是
     # 可调用方法；`obj.p` 读属性走 getter 槽，`obj.p = v` 走 setter 槽）。
     if ci.modcls_base_ci >= 0:
-        pymodcls_lk_merge(ci)
+        pymodcls_lk_merge(imports_ctx, ci)
     km: int = 1
     while km < len(ci.mro):
-        b: Cls = CLASSES[ci.mro[km]]
+        b: Cls = imports_ctx.registry.items[ci.mro[km]]
         # property 表随继承展开（基类已含其祖先项；MRO 前者胜）。
         for pk in b.prop_getters:
             if ci.prop_getters.get(pk, -1) < 0:
@@ -490,46 +457,12 @@ def cls_build_lk(ci: Cls) -> None:
             ci.lk_kinds.append(ci.method_kinds[j])
         j += 1
 
-def cls_clear() -> None:
-    CLASS_MAP.clear()
-    while len(CLASSES) > 0:
-        CLASSES.pop()
-    CLASS_TYS.clear()
-    SEALED_CIDS.clear()
-    SLOT_NAMES.clear()
-    SLOT_VALS.clear()
-
-def unsup(msg: str) -> None:
-    raise ValueError("lower unsupported: " + msg)
-
 def is_name_expr(node: Node) -> bool:
     return node.kind == "LEAF" and node.head.startswith("Name(")
 
 def is_attribute_expr(node: Node) -> bool:
     return node.kind == "BIN" and node.head.startswith("Attribute(.")
 
-
-def head_args(h: str) -> str:
-    i: int = h.find('(')
-    if i < 0:
-        return ""
-    j: int = h.rfind(')')
-    if j <= i:
-        return ""
-    return h[i + 1:j]
-
-def grp(n: Node, label: str) -> list[Node]:
-    for group in n.groups:
-        if group.label == label:
-            return group.kids
-    unsup("missing group " + label + " in " + n.head)
-    return []
-
-def maybe_grp(n: Node, label: str) -> list[Node]:
-    for group in n.groups:
-        if group.label == label:
-            return group.kids
-    return []
 
 def grp_all(n: Node, label: str) -> list[Node]:
     # 同一标签重复出现的组（dict 字面量的 key:/value: 对）：按出现序拼接。
@@ -563,17 +496,6 @@ def u_mul64(a: int, b: int) -> int:
 
 def u_lshr(h: int, k: int) -> int:
     return (h >> k) & ((1 << (64 - k)) - 1)
-
-def u_utf8(s: str) -> list[int]:
-    # T-COV B05：按**字节**取串（s.encode()）—— 与 asm_func.u_utf8 同口径
-    # （正常 UTF-8 串/名字结果不变；bytes 字面量的非 UTF-8 原始字节也精确）。
-    out: list[int] = []
-    bv: bytes = s.encode()
-    i: int = 0
-    while i < len(bv):
-        out.append(bv[i])
-        i += 1
-    return out
 
 def u_hash(s: str) -> int:
     # std::hash<std::string> = libstdc++ _Hash_bytes(data, len, 0xc70f6907)
@@ -749,6 +671,11 @@ class Rec:
     def __init__(self) -> None:
         self.op: str = ""
         self.text: str = ""
+        self.args: str = ""
+        self.dash: int = 0
+        self.encoded: str = ""
+        self.uses: list[int] = []
+        self.operands: IROperands = IROperands()
         self.dst: int = -1
         self.typ: str = ""
         self.line: int = 0
@@ -765,12 +692,26 @@ class BBlk:
         self.insts: list[Rec] = []
         self.local_land: int = -1  # implicit edge from try entry to zero-cost handler
 
-class ChildCaps:
-    def __init__(self, name: str, names: list[str], tys: list[str], ann: list[int]) -> None:
+class ClosureEntry:
+    def __init__(self, name: str, ty: str, annotated: int) -> None:
         self.name: str = name
-        self.names: list[str] = names
-        self.tys: list[str] = tys
-        self.ann: list[int] = ann
+        self.ty: str = ty
+        self.annotated: int = annotated
+        self.slot: int = -1  # 本地 cell 的槽；自由变量按环境顺序取值。
+
+
+def closure_index(name: str, entries: list[ClosureEntry]) -> int:
+    for i, entry in enumerate(entries):
+        if entry.name == name:
+            return i
+    return -1
+
+
+class ChildCaps:
+    def __init__(self, name: str, entries: list[ClosureEntry]) -> None:
+        self.name: str = name
+        self.entries: list[ClosureEntry] = entries
+
 
 class CleanupEntry:
     # Push sites finish initializing the entry before lowering any body that can suspend.
@@ -795,6 +736,53 @@ class YieldDelegate:
         self.child_slot: int = child_slot
 
 
+class SlotOwnership:
+    # Writes and dynamic-value history are dense. Borrow decisions are sparse:
+    # a source borrow suppresses emission, a proven borrow only affects the final frame.
+    def __init__(self) -> None:
+        self.acquired: list[int] = []
+        self.dynamic: list[int] = []
+        self.borrowed: list[int] = []
+        self.refined: list[int] = []
+        self.written_params: list[int] = []
+
+    def allocate(self) -> None:
+        self.acquired.append(0)
+        self.dynamic.append(0)
+
+    def acquire(self, slot: int) -> None:
+        self.acquired[slot] = 1
+
+    def mark_dynamic(self, slot: int) -> None:
+        self.dynamic[slot] = 1
+
+    def borrow(self, slot: int) -> None:
+        self.borrowed.append(slot)
+
+    def refine(self, slot: int) -> None:
+        self.acquired[slot] = 0
+        self.refined.append(slot)
+
+    def check(self, slots: int, params: int) -> None:
+        if len(self.acquired) != slots or len(self.dynamic) != slots:
+            raise ValueError("ownership: slot count mismatch")
+        for flag in self.acquired:
+            if flag != 0 and flag != 1:
+                raise ValueError("ownership: invalid acquisition flag")
+        for flag in self.dynamic:
+            if flag != 0 and flag != 1:
+                raise ValueError("ownership: invalid dynamic flag")
+        for s in self.borrowed:
+            if s < 0 or s >= slots:
+                raise ValueError("ownership: invalid borrowed slot")
+        for s in self.refined:
+            if s < 0 or s >= slots or self.acquired[s] != 0:
+                raise ValueError("ownership: inconsistent refined slot")
+        for p in self.written_params:
+            if p < 0 or p >= params:
+                raise ValueError("ownership: invalid parameter index")
+
+
 class IrFn:
     def __init__(self, idx: int, label: str, ret: str) -> None:
         self.match_bound: list[str] = []
@@ -804,12 +792,7 @@ class IrFn:
         self.params: list[int] = []      # 形参槽号（按位置顺序）
         self.param_ty: list[str] = []
         self.slot_ty: list[str] = []
-        # cover1：unknown 槽的「持有引用」静态标记（stage0 slot_owned）。
-        # 出口 release_slots 只释放写过的 unknown 槽（未写过的槽是 0，不能 dec）。
-        self.slot_owned: list[int] = []
-        # m4-parity：堆槽「曾收到非堆/unknown 源」标记（stage0 slot_unknown）：
-        # 覆盖释放与出口释放改用注册表 dec（rc_dec_unknown）。
-        self.slot_unknown: list[int] = []
+        self.ownership: SlotOwnership = SlotOwnership()
         self.ann_unknown: list[int] = []  # 显式 object/Any 槽，不能按某一次标量写入定型
         self.slot_names: list[str] = []  # 槽号 -> 名字（查表用）
         self.slot_ids: list[int] = []
@@ -825,6 +808,8 @@ class IrFn:
         # fn_def 按 nonneg_of 规则逐条填，fn_alloc 补 0）。div-const 判据经进程内
         # 池交给 asm（lower_base_a 的 NN 池；IR 文本不变）。
         self.vnn: list[int] = []
+        self.suspend_slots: list[list[int]] = []
+        self.suspend_lands: list[list[int]] = []
         self.loops_end: list[int] = []
         self.loops_cont: list[int] = []
         # cover2：每个循环进入点的 cleanup 栈深度（break/continue 穿出
@@ -838,17 +823,6 @@ class IrFn:
         self.fn_mark: int = -1
         self.fn_mark_used: int = 0
         self.param_slots: list[int] = []
-        # 被函数体写过的形参（按形参序号的子集）：stage0 inc_params 对全部堆
-        # 形参入口 retain，finalize_param_borrows 只删「只读」那部分；写过的
-        # 形参槽因此是 owned，出口照常 release。
-        self.param_stored: list[int] = []
-        # borrow 槽（stage0 new_borrow_slot：BoolOp 的判真/结果槽）：退栈时
-        # release_slots 跳过，帧记录也不登记 owned。
-        self.borrow_slots: list[int] = []
-        # M4 RA：borrow.cpp 只读借用遍置 slot_owned=false 的槽（PARAM 根）。
-        # 与 borrow_slots 分开记：后者是 BoolOp 借用槽（-O0 就存在，release_heap_slots
-        # 按它跳发 load/dec 空洞）；本表只服务 -O2 帧记录的 owned 重建。
-        self.owned_false: list[int] = []
         # Snapshots share completed entries, never the mutable stack itself.
         self.cleanups: list[CleanupEntry] = []
         self.close_snapshots: list[list[CleanupEntry]] = []
@@ -871,6 +845,7 @@ class IrFn:
         #     fail-closed，错误信息用）。
         self.value_defs: dict[str, int] = {}
         self.value_choices: dict[str, list[int]] = {}
+        self.import_choices: dict[str, list[int]] = {}
         self.call_choices: dict[int, list[int]] = {}
         self.self_name: str = ""
         self.self_idx: int = -1
@@ -881,21 +856,14 @@ class IrFn:
         self.mi_thunk_target: int = -1
         # T-COV-2 闭包：
         #   pnames：形参名（cell 初值 / 形参判定用）。
-        #   cell_names/cell_tys/cell_slots：本函数被子孙捕获的局部名（字典序）、
-        #     原类型、cell 槽号（槽类型 = list[原类型]）。
-        #   caps/cap_tys：本函数从外层捕获的名字（env 顺序，字典序）、原类型。
+        # 局部 cell 和外层捕获均按字典序登记，类型与名字随记录传递。
         #   env_slot：嵌套函数隐藏的闭包环境槽（unknown，最后分配；入口 %r10 写入）。
         self.pnames: list[str] = []
         # qdebt：*args 形参槽号（load.slot 的 vreg 类型文本用 tuple[T, ...]）。
         self.vararg_slots: list[int] = []
-        self.cell_names: list[str] = []
-        self.cell_tys: list[str] = []
-        self.cell_ann: list[int] = []
-        self.cell_slots: list[int] = []
-        self.checked_cells: list[str] = []  # possibly empty local and forwarded cells
-        self.caps: list[str] = []
-        self.cap_tys: list[str] = []
-        self.cap_ann: list[int] = []
+        self.cells: list[ClosureEntry] = []
+        self.captures: list[ClosureEntry] = []
+        self.checked_cells: list[str] = []
         self.env_slot: int = -1
         # 嵌套 def 的捕获分析结果：按语句遍历顺序与 emit_nested_bind 一一对应
         # （Node 对象比较在 pa 子集里是类实例比较，不可用 → 用顺序游标）。
@@ -936,27 +904,32 @@ def next_child_caps(f: IrFn) -> ChildCaps:
     f.child_cap_cur = ck + 1
     if ck >= 0 and ck < len(f.child_caps):
         return f.child_caps[ck]
-    names: list[str] = []
-    tys: list[str] = []
-    ann: list[int] = []
-    return ChildCaps("", names, tys, ann)
+    return ChildCaps("", [])
 
-class FunctionInfo:
-    def __init__(self, line: int, pending_yield: bool, params: list[str], result: str) -> None:
-        self.params: list[str] = params
-        self.abi_return: str = result
-        # Generator refinement can change the ABI without changing earlier call sites.
-        self.call_return: str = result
-        self.line: int = line
-        self.pending_yield: bool = pending_yield
-        # Unannotated functions without a return use None at calls but unknown in the ABI.
-        self.implicit_none: bool = False
+class ReleaseSites:
+    def __init__(self) -> None:
+        self.blocks: list[int] = []
+        self.functions: list[int] = []
+        self.owned: list[str] = []
+        self.pending_blocks: list[int] = []
+        self.pending_owned: list[str] = []
 
 
 class IrMod:
     def __init__(self, srcpath: str, identity: ModuleIdentity) -> None:
         self.identity: ModuleIdentity = identity
-        self.legacy_canonical: int = 0
+        self.dynamic_sites: int = 0
+        self.options: LowerOptions = LowerOptions()
+        self.releases: ReleaseSites = ReleaseSites()
+        self.imports: PyImportContext = PyImportContext(srcpath, identity.runtime_name)
+        self.scanning_parent: int = 0
+        self.semantic: SemanticModel = self.imports.semantic
+        self.fn_defaults: dict[str, int] = {}
+        self.rebound: set[str] = set()
+        self.decor_types: dict[str, str] = {}
+        self.wrappers: list[FtWrapper] = []
+        self.import_choices: dict[str, list[int]] = {}
+        self.policy: EmissionPolicy = EmissionPolicy(False)
         self.facts: LoweringFacts = LoweringFacts()
         self.mixed_globals: list[str] = []
         self.annotated_globals: set[str] = set()
@@ -972,21 +945,17 @@ class IrMod:
         # 0 = str，1 = bytes。
         self.str_bytes: list[int] = []
         # G10：big 字面量池（十进制串，含符号；按首次使用去重）。
-        # IR dump 不打印这个大数池（stage0 dump_ir 只打 string #N），asm 侧
-        # 需要十进制串来算 limb 表，所以由 lower 通过 lower_big_pool() 传给
-        # asm（canonical 路径进程内传递）。
+        # 常量池跟随模块交接，文本 IR 只保存索引。
         self.bigs: list[str] = []
         self.funcs: list[IrFn] = []
         self.srcpath: str = srcpath
         self.cur_line: int = 0
-        self.fn_names: list[str] = []     # 顶层函数名（按 fidx-1 索引）
-        # Grow the per-module index lazily: imports may append hidden functions.
-        self.fn_indexed: int = 0
-        self.fn_first: dict[str, int] = {}
-        self.fn_counts: dict[str, int] = {}
+        self.fn_names: list[str] = self.semantic.names
         self.default_owners: dict[int, str] = {}
         self.default_offsets: dict[int, int] = {}
         self.decor_targets: dict[int, int] = {}
+        self.body_roots: list[int] = []
+        self.body_plans: dict[int, BodyPlan] = {}
         self.fn_expected: list[int] = []  # 顶层函数名 -> 预期函数下标（类插入方法后仍确定）
         # T-COV covinf：缺注解推断用的函数 AST 节点表（与 fn_names 同序）。
         self.fn_nodes: list[Node] = []
@@ -994,7 +963,7 @@ class IrMod:
         self.mod_body: list[Node] = []
         # 每个函数 def 的行号（与 fn_names 同序）：嵌套 def 的定位键（(名字, 行)
         # 唯一，避免同作用域重名/推断顺序早于编译顺序时的下标错配）。
-        self.fn_info: list[FunctionInfo] = []
+        self.fn_info: list[FunctionInfo] = self.semantic.signatures
         # 表达式行号口径（stage0 lower_expr 的 cur_line_ = e.line）：单行语句里
         # 外层表达式节点行号恒为语句行；f-string 内嵌表达式在子解析器里从 1 起。
         self.expr_line: int = 0
@@ -1017,8 +986,6 @@ class IrMod:
         self.cb_attr_names: list[str] = []
         self.cb_attr_gis: list[int] = []
         self.cb_attr_tys: list[str] = []
-        self.gmap: dict[str, int] = {}
-        self.global_cursor: int = 0
         self.smap: dict[str, int] = {}
         self.packets: list[str] = []
         self.lowered: int = 0
@@ -1030,20 +997,10 @@ class IrMod:
 def reset_globals(m: IrMod) -> None:
     m.globals_n = []
     m.globals_t = []
-    m.gmap = {}
-    m.global_cursor = 0
+    m.semantic.variables = BindingIndex(0)
 
 def gfind(m: IrMod, name: str) -> int:
-    # Inference appends globals directly. Index each new suffix once,
-    # retaining the first binding when temporary names are repeated.
-    i: int = m.global_cursor
-    while i < len(m.globals_n):
-        key: str = m.globals_n[i]
-        if m.gmap.get(key, -1) < 0:
-            m.gmap[key] = i
-        i += 1
-    m.global_cursor = i
-    return m.gmap.get(name, -1)
+    return m.semantic.variables.lookup(m.globals_n, name)
 
 def gadd(m: IrMod, name: str, ty: str) -> int:
     gi: int = gfind(m, name)
@@ -1051,8 +1008,7 @@ def gadd(m: IrMod, name: str, ty: str) -> int:
         return gi
     m.globals_n.append(name)
     m.globals_t.append(ty)
-    m.gmap[name] = len(m.globals_n) - 1
-    m.global_cursor = len(m.globals_n)
+    m.semantic.variables.extend(m.globals_n)
     return len(m.globals_n) - 1
 
 def intern_str(m: IrMod, s: str) -> int:
@@ -1075,11 +1031,6 @@ def intern_bytes(m: IrMod, s: str) -> int:
     m.str_bytes.append(1)
     return len(m.strings) - 1
 
-# G10：big 字面量池。stage0 IR dump 不打印 bigs 表（只有 const.big #k），
-# asm 侧要按十进制串算 limb 表，所以 lower 在进程内通过 BIG_POOL/
-# lower_big_pool() 把池交给 asm（canonical 路径）。
-BIG_POOL: list[str] = []
-
 def intern_big(m: IrMod, dec: str) -> int:
     i: int = 0
     while i < len(m.bigs):
@@ -1088,20 +1039,3 @@ def intern_big(m: IrMod, dec: str) -> int:
         i += 1
     m.bigs.append(dec)
     return len(m.bigs) - 1
-
-def lower_big_pool() -> list[str]:
-    out: list[str] = []
-    i: int = 0
-    while i < len(BIG_POOL):
-        out.append(BIG_POOL[i])
-        i += 1
-    return out
-
-# Live lowering workspace; the published module owns a copy.
-DYN_BOX_SITES: list[str] = []
-
-def dyn_box_reset() -> None:
-    DYN_BOX_SITES.clear()
-
-def dyn_box_note(fidx: int, dst: int) -> None:
-    DYN_BOX_SITES.append(str(fidx) + ":" + str(dst))

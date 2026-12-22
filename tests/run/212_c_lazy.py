@@ -1,9 +1,9 @@
-# pyadamas: lp64
+# llabs 的参数与返回均为 64 位，适用于 LP64 和 LLP64。
 # 免写直调：from c import 直接绑定默认库符号（dlsym RTLD_DEFAULT），
 # 不写任何 cdecl/.cpya 声明。契约（ctypes 式，调用方对 ABI 负责）：
 #   float 实参 → C double；int/bool → i64；str → char*；
 #   返回有 float 实参时按 double，否则按 int；标量标注可覆盖返回 ABI。
-from c import sqrt, strlen, labs
+from c import sqrt, strlen, llabs
 from c import pow as cpow
 from c import getpid
 
@@ -11,7 +11,7 @@ print(sqrt(2.0))
 print(sqrt(9.0))
 print(cpow(2.0, 10.0))
 print(strlen("hello"))
-print(labs(-1234567890123))
+print(llabs(-1234567890123))
 
 # 标注定返回 ABI
 r: float = sqrt(2.0)

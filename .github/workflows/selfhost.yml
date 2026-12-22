@@ -136,6 +136,7 @@ jobs:
             libcurl4-openssl-dev \
             libopenblas-dev \
             zlib1g-dev \
+            clang \
             gcc-mingw-w64-x86-64 \
             binutils-mingw-w64-x86-64
 

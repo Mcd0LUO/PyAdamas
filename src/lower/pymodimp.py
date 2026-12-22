@@ -56,7 +56,7 @@ def ft_reduce_ret(m: IrMod, env: Env, n: Node) -> str:
     if len(args) < 2 or len(args) > 3:
         return "unknown"
     ft: str = expr_type(m, env, args[0])
-    elem: str = iter_elem_ty_of(expr_type(m, env, args[1]))
+    elem: str = iter_elem_ty_of(m.imports, expr_type(m, env, args[1]))
     base: str = elem
     if ft_cb_fp(ft) == 1 and ft_elem_fp_like(elem):
         base = IR_FLOAT
@@ -75,7 +75,7 @@ def ft_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
 
 
 def ft_imp_call_ret(m: IrMod, env: Env, n: Node, cnm: str) -> str:
-    mem: str = ft_imp_member(cnm)
+    mem: str = ft_imp_member(m.imports, cnm)
     if mem == "":
         return ""
     return ft_call_ret(m, env, n, mem)
@@ -92,7 +92,7 @@ def ft_reduce_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("functools.reduce() expects a function")
     rt: str = ft_reduce_ret(m, env, n)
     xt: str = expr_type(m, env, args[1])
-    elem0: str = iter_elem_ty_of(xt)
+    elem0: str = iter_elem_ty_of(m.imports, xt)
     cb_fp: int = ft_cb_fp(ft)
     if cb_fp == 0:
         ps: list[str] = ft_cb_params(ft)
@@ -138,7 +138,7 @@ def ft_reduce_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if use_fp:
         sym = "pa_functools_reduce_f"
     v: int = e_call_rt(m, f, sym, rt, [fv, xs, init, hflag])
-    if is_heap(rt) == True:
+    if is_heap(m.imports, rt) == True:
         rc_temp_push_borrowed(m, f, v)
     return v
 
@@ -157,11 +157,11 @@ def ft_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
 
 
 def ft_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
-    return ft_gen(m, f, env, n, ft_imp_member(cnm))
+    return ft_gen(m, f, env, n, ft_imp_member(m.imports, cnm))
 def pymod_va_empty(m: IrMod, f: IrFn, vty: str) -> int:
     # *args 打包表（无实参也要传空表）：stage0 vararg_list 的懒建形态。
     lty: str = "list[" + vty + "]"
-    vk: int = seq_list_kind(lty)
+    vk: int = seq_list_kind(m.imports, lty)
     if vk == 3:
         vk = 2
     z: int = e_const_int(m, f, 0)
@@ -176,53 +176,59 @@ def pymod_va_arg(m: IrMod, f: IrFn, vlist: int, v: int, aty: str, vty: str) -> i
     # 实参求值后 coerce 到元素类型 → 按元素种类 retain → 首次写入时懒建表 → append。
     v = coerce(m, f, v, aty, vty)
     lty: str = "list[" + vty + "]"
-    vk: int = seq_list_kind(lty)
+    vk: int = seq_list_kind(m.imports, lty)
     if vk == 3:
         vk = 2
     if vk != 0:
         # stage0 retain_elem(v, kind)：静态堆值恒 rc_inc（**不走** fresh take ——
         # 与 move_fresh 不同，临时栈引用仍由语句水位兜底）。
-        if is_heap(aty) == 1:
+        if is_heap(m.imports, aty) == 1:
             rc_inc(m, f, v)
         else:
             rc_inc_unknown(m, f, v)
     if vlist < 0:
         vlist = pymod_va_empty(m, f, vty)
-    hk: int = e_const_int(m, f, heap_arg_of(vty))
+    hk: int = e_const_int(m, f, heap_arg_of(m.imports, vty))
     e_call_rt_void(m, f, "pa_list_append", [vlist, v, hk])
     return vlist
 
 
 def pymod_from_slot_bind(m: IrMod, f: IrFn, nm: str, ty: str, mod: str, mem: str) -> None:
-    # 函数内 from-import：stage0 实测绑定是**局部槽**（非全局）：
-    #   import.module → load extern 全局 → rc_inc → load 旧槽 → store 槽 → rc_dec 旧值。
-    sl: int = fn_slot_new(f, ty)
-    f.slot_names[sl] = nm
+    # Each local binding owns one slot, including assignments in separate branches.
+    sl: int = fn_slot_find(f, nm)
+    if sl < 0:
+        sl = fn_slot_new(f, ty)
+        f.slot_names[sl] = nm
+    elif f.slot_ty[sl] != ty:
+        unsup("incompatible local imports: " + nm)
     ge: int = pymod_extern_global(m, mod, mem, ty)
     v: int = e_load_global(m, f, ge, ty)
     old: int = e_load_slot(m, f, sl, ty)
     e_store_slot(m, f, sl, v)
-    if is_heap(ty) == True or ty == "unknown":
+    if is_heap(m.imports, ty) == True or ty == "unknown":
         rc_inc(m, f, v)
         rc_dec(m, f, old)
 
 
 def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
                    mem: str, top: bool) -> None:
-    r: int = pymod_from_row(bind)
-    if r < 0:
-        pymod_from_register_bind(mod0, bind, mem)
-        r = pymod_from_row(bind)
-    if r < 0:
+    r: PySymbolBinding = pymod_from_row(m.imports, bind)
+    if r.kind == 0:
+        pymod_from_register_bind(m.imports, mod0, bind, mem)
+        r = pymod_from_row(m.imports, bind)
+    if r.kind == 0:
         unsup("from-import " + mod0 + " member " + mem + " (模块成员表未建模)")
-    kind: int = PY_FROM_KIND[r]
-    ty: str = PY_FROM_TY[r]
+    kind: int = r.kind
+    ty: str = r.ty
+    if mod0 == "typing" and typing_alias_heap(mem) == 1:
+        env.set(bind, ty)
+        return
     if not top:
         if kind == 3:
-            ci3: int = pymodcls_of_attr(mod0, mem)
+            ci3: int = pymodcls_of_attr(m.imports, mod0, mem)
             sl3: int = fn_slot_new(f, ty)
             f.slot_names[sl3] = bind
-            if ci3 >= 0 and PM_C_EXC[ci3] == 1 and PM_C_RICH[ci3] == 0:
+            if ci3 >= 0 and m.imports.layouts[ci3].is_exc == 1 and m.imports.layouts[ci3].rich == 0:
                 # 扁平模块异常类只有登记名，没有导出类对象全局；绑定占位 0。
                 e_store_slot(m, f, sl3, e_const_int(m, f, 0))
             else:
@@ -235,12 +241,15 @@ def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
             env.set(bind, ty)
             return
         pymod_from_slot_bind(m, f, bind, ty, mod0, mem)
+        if kind == 1:
+            pymod_record_choice(m, f, bind, pymod_fn_row(m.imports, mod0, mem))
         env.set(bind, ty)
         return
     gi: int = gfind(m, bind)
     if gi < 0:
         unsup("from-import " + mod0 + " member " + mem + " (绑定全局缺失)")
     if kind == 1:
+        pymod_record_choice(m, f, bind, pymod_fn_row(m.imports, mod0, mem))
         ge: int = pymod_extern_global(m, mod0, mem, ty)
         v: int = e_load_global(m, f, ge, ty)
         rc_inc(m, f, v)
@@ -252,8 +261,8 @@ def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
         v2: int = e_load_global(m, f, ge2, ty)
         e_store_global_raw(m, f, gi, v2)
     elif kind == 3:
-        ci5: int = pymodcls_of_attr(mod0, mem)
-        if ci5 >= 0 and PM_C_EXC[ci5] == 1 and PM_C_RICH[ci5] == 0:
+        ci5: int = pymodcls_of_attr(m.imports, mod0, mem)
+        if ci5 >= 0 and m.imports.layouts[ci5].is_exc == 1 and m.imports.layouts[ci5].rich == 0:
             e_store_global_raw(m, f, gi, e_const_int(m, f, 0))
         else:
             obj4: int = pymodcls_class_object(m, f, ci5)
@@ -264,10 +273,10 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
     # from <纯 Python 模块> import a, b：import.module + 绑定初始化 IR。
     # 返回 0 = 不是纯 Python 模块（交回 native 路径）。
     raw0: str = n.head[11:len(n.head) - 1]
-    mod0: str = pymod_canon_name(m.srcpath, raw0)
-    if not pymod_is_module(mod0):
+    mod0: str = pymod_canon_name(m.imports, m.srcpath, raw0)
+    if not pymod_is_module(m.imports, mod0):
         return False
-    if not pymod_ensure(m.srcpath, mod0):
+    if not pymod_ensure(m.imports, m.srcpath, mod0):
         unsup("from-import " + raw0 + " (模块源未找到/接口提取失败)")
     top: bool = mod_is_toplevel_label(m, f.label)
     pymod_emit_import(m, f, mod0)
@@ -282,8 +291,8 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
         if mem == "*":
             if not top:
                 unsup("from-import " + mod0 + " * (function scope)")
-            pymod_star_register(mod0)
-            pubs: list[str] = pymod_public_members(mod0)
+            pymod_star_register(m.imports, mod0)
+            pubs: list[str] = pymod_public_members(m.imports, mod0)
             k: int = 0
             while k < len(pubs):
                 pubn: str = pubs[k]
@@ -291,16 +300,15 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
                 k += 1
             j += 1
             continue
-        if pymod_has_member(mod0, mem):
-            pymod_from_register_bind(mod0, bind, mem)
+        if pymod_has_member(m.imports, mod0, mem):
+            pymod_from_register_bind(m.imports, mod0, bind, mem)
             pymod_bind_one(m, f, env, mod0, bind, mem, top)
         else:
             sub: str = mod0 + "." + mem
-            if pymod_is_module(sub):
-                if not pymod_ensure(m.srcpath, sub):
+            if pymod_is_module(m.imports, sub):
+                if not pymod_ensure(m.imports, m.srcpath, sub):
                     unsup("from-import " + sub + " (模块源未找到/接口提取失败)")
-                pymod_alias_add(bind, sub)
-                pymod_emit_import(m, f, sub)
+                pymod_emit_alias(m, f, bind, sub)
             else:
                 unsup("from-import " + mod0 + " member " + mem + " (模块成员表未建模)")
         j += 1
@@ -322,96 +330,6 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
 #   * 扁平异常类（pass-only）：raise/except 走异常**名字**字符串（pa_exc_matches /
 #     pa_eh_raise），不构造实例。
 # 所有形态不匹配一律 fail-closed 并归因「模块类未建模」，不做逐模块特判。
-
-# 状态表（仅本段使用；pymod_reset 每次 lower_module_ir 开头清空）──────
-# 类表：每类一段
-PM_C_KEY: list[str] = []      # mod.Cls（唯一键）
-PM_C_MOD: list[str] = []
-PM_C_NAME: list[str] = []
-PM_C_BASE: list[str] = []     # 基类显示名（"" = 无）
-PM_C_BKEY: list[str] = []     # 基类全局键 mod.Cls（"" = 无；支持跨模块基类）
-PM_C_BAD: list[int] = []      # 1 = 类形态未建模（未知/多基类、类体其它语句...）
-PM_C_EXC: list[int] = []      # 1 = 基类链到内建异常
-PM_C_RICH: list[int] = []     # 1 = 富异常（有字段/方法），非扁平异常
-PM_C_DYN: list[int] = []      # 1 = 动态属性类（needs_dict：非字面量 setattr/getattr）
-PM_C_MATCH: list[list[str]] = []  # __match_args__ 字面量字段名表（空 = 未声明）
-PM_C_ENUM: list[int] = []     # 1 = enum.Enum 枚举类（value/name 布局 + 成员表）
-PM_C_EMEM: list[list[str]] = []   # 枚举成员名（声明序）
-PM_C_EMVAL: list[list[int]] = []  # 枚举成员 int 字面量值（与 EMEM 对齐）
-PM_C_NODE: list[Node] = []    # 类定义 AST（动态属性判定用）
-PM_C_FBASE: list[int] = []    # 基类字段数（布局偏移用）
-PM_C_FNAMES: list[list[str]] = []
-PM_C_FTYS: list[list[str]] = []
-PM_C_MS: list[int] = []       # 方法表起始下标
-PM_C_MN: list[int] = []       # 方法数
-# __init__ 内 `self.x = <字面量>` 的隐式字段类型（仅用于方法返回类型
-# 推断；类布局/field 偏移仍只按注解字段，避免影响既有 accepted 用例的偏移）。
-PM_C_IMFN: list[list[str]] = []
-PM_C_IMTY: list[list[str]] = []
-# 无标注类属性（类体 `NAME = <字面量>`）：跨模块共享存储，符号沿用
-# 定义模块的 `__pa_cattr_<Cls>_<name>` 全局（extern 全局按 mod+成员访问）。
-PM_C_ATTRN: list[list[str]] = []
-PM_C_ATTRT: list[list[str]] = []
-# 方法表（扁平；每类连续一段）
-PM_M_NAME: list[str] = []
-PM_M_KIND: list[int] = []     # 0 normal 1 static 2 classmethod 3 @get 4 @set 5 @del 9 unsupported
-PM_M_SLOT: list[int] = []
-PM_M_PTYS: list[list[str]] = []
-PM_M_PNAMES: list[list[str]] = []
-PM_M_DEFS: list[list[str]] = []
-PM_M_RET: list[str] = []      # "" = 未注解/未建模
-PM_M_RET_ANN: list[str] = []  # 原始返回注解（"" = 未注解；hoist 推断口径用）
-# 每模块方法槽空间（stage0 的 method_slots_ 是**每编译单元**一张表）
-PM_SLOT_MOD: list[str] = []
-PM_SLOT_KEY: list[str] = []
-PM_SLOT_VAL: list[int] = []
-# 类型名 -> 类下标（模块类在 IR 里的静态类型文本 = 类名）
-PM_TY_NAME: list[str] = []
-PM_TY_CI: list[int] = []
-
-
-def pymodcls_reset() -> None:
-    while len(PM_C_KEY) > 0:
-        PM_C_KEY.pop()
-        PM_C_MOD.pop()
-        PM_C_NAME.pop()
-        PM_C_BASE.pop()
-        PM_C_BKEY.pop()
-        PM_C_BAD.pop()
-        PM_C_EXC.pop()
-        PM_C_RICH.pop()
-        PM_C_DYN.pop()
-        PM_C_MATCH.pop()
-        PM_C_ENUM.pop()
-        PM_C_EMEM.pop()
-        PM_C_EMVAL.pop()
-        PM_C_NODE.pop()
-        PM_C_FBASE.pop()
-        PM_C_FNAMES.pop()
-        PM_C_FTYS.pop()
-        PM_C_MS.pop()
-        PM_C_MN.pop()
-        PM_C_IMFN.pop()
-        PM_C_IMTY.pop()
-        PM_C_ATTRN.pop()
-        PM_C_ATTRT.pop()
-    while len(PM_M_NAME) > 0:
-        PM_M_NAME.pop()
-        PM_M_KIND.pop()
-        PM_M_SLOT.pop()
-        PM_M_PTYS.pop()
-        PM_M_PNAMES.pop()
-        PM_M_DEFS.pop()
-        PM_M_RET.pop()
-        PM_M_RET_ANN.pop()
-    while len(PM_SLOT_MOD) > 0:
-        PM_SLOT_MOD.pop()
-        PM_SLOT_KEY.pop()
-        PM_SLOT_VAL.pop()
-    while len(PM_TY_NAME) > 0:
-        PM_TY_NAME.pop()
-        PM_TY_CI.pop()
-
 
 # ── 符号名（cpp-final:src/ir/module_symbols.cpp 的 mangle_component + $n$ 约定）────
 def pymodcls_mangle(s: str) -> str:
@@ -456,57 +374,30 @@ def pymodcls_key(mod: str, cls: str) -> str:
     return mod + "." + cls
 
 
-def pymodcls_find(key: str) -> int:
-    i: int = 0
-    while i < len(PM_C_KEY):
-        if PM_C_KEY[i] == key:
-            return i
-        i += 1
-    return -1
+def pymodcls_find(imports_ctx: PyImportContext, key: str) -> int:
+    return imports_ctx.layout_index.get(key, -1)
 
 
-def pymodcls_of_attr(mod: str, member: str) -> int:
-    return pymodcls_find(pymodcls_key(mod, member))
+def pymodcls_of_attr(imports_ctx: PyImportContext, mod: str, member: str) -> int:
+    return pymodcls_find(imports_ctx, pymodcls_key(mod, member))
 
 
-# ── 方法槽（模块内按 key 首现序；与 src/typecheck 的 intern_method_slot 同步）
-def pymodcls_slot(mod: str, key: str) -> int:
-    # 首现序：已有同 key 取最早槽（对齐本地 slot_for 的首个名字匹配）；
-    # 新 key 取该模块已占用的最大槽 + 1（含导入基类精确预留的空位）。
-    i: int = 0
-    has: bool = False
-    mx: int = -1
-    while i < len(PM_SLOT_MOD):
-        if PM_SLOT_MOD[i] == mod:
-            if PM_SLOT_KEY[i] == key:
-                return PM_SLOT_VAL[i]
-            if PM_SLOT_VAL[i] > mx:
-                mx = PM_SLOT_VAL[i]
-            has = True
-        i += 1
-    v: int = 0
-    if has:
-        v = mx + 1
-    PM_SLOT_MOD.append(mod)
-    PM_SLOT_KEY.append(key)
-    PM_SLOT_VAL.append(v)
-    return v
+def pymodcls_slot_space(imports_ctx: PyImportContext, mod: str) -> PyMethodSlots:
+    if mod not in imports_ctx.slot_spaces:
+        imports_ctx.slot_spaces[mod] = PyMethodSlots()
+    return imports_ctx.slot_spaces[mod]
 
 
-def pymodcls_slot_reserve(mod: str, key: str, val: int) -> None:
-    # 导入基类方法槽精确预留（对齐本地 slot_reserve：同槽不同 key 冲突）。
-    i: int = 0
-    while i < len(PM_SLOT_MOD):
-        if PM_SLOT_MOD[i] == mod:
-            if PM_SLOT_KEY[i] == key and PM_SLOT_VAL[i] == val:
-                return
-            if PM_SLOT_VAL[i] == val and PM_SLOT_KEY[i] != key:
-                unsup("method slot " + str(val) + " conflict: " +
-                      PM_SLOT_KEY[i] + " vs " + key)
-        i += 1
-    PM_SLOT_MOD.append(mod)
-    PM_SLOT_KEY.append(key)
-    PM_SLOT_VAL.append(val)
+def pymodcls_slot(imports_ctx: PyImportContext, mod: str, key: str) -> int:
+    space: PyMethodSlots = pymodcls_slot_space(imports_ctx, mod)
+    if key not in space.by_name:
+        space.reserve(key, space.next_slot)
+    return space.by_name[key]
+
+
+def pymodcls_slot_reserve(imports_ctx: PyImportContext, mod: str, key: str, val: int) -> None:
+    space: PyMethodSlots = pymodcls_slot_space(imports_ctx, mod)
+    space.reserve(key, val)
 
 
 def pymodcls_kind_of_dec(decs: list[Node]) -> int:
@@ -542,8 +433,8 @@ def pymodcls_kind_of_dec(decs: list[Node]) -> int:
     return kind
 
 
-def pymodcls_scan_method(ci: int, fn: Node) -> None:
-    mod: str = PM_C_MOD[ci]
+def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> None:
+    mod: str = imports_ctx.layouts[ci].mod
     mn: str = head_args(fn.head)
     # 方法装饰器保存在 FUNCDEF 的 'decorator:' 组里（parser_parse 的 one_group），
     # 不是 dec_exprs（classdef 才用 dec_exprs）。
@@ -583,7 +474,7 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
                 # ArgRec.ann 为空；提取接口时按 pannot 同口径取注解。
                 ann_n = fn.pannot[i]
             if ann_n.kind != "" or ann_n.head != "":
-                pty = pymod_ann_ty(ann_n, mod)
+                pty = pymod_ann_ty(imports_ctx, ann_n, mod)
             if k == "vararg":
                 # *args 建模为 ABI 形参表项 "*<元素类型>"（调用点打包成
                 # list[<元素类型>]，与模块内类方法体编译侧 lower_methodargs 的
@@ -619,7 +510,7 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
                 pnames.append(a.name)
                 denc: str = ""
                 if kidx < len(fn.kw_defaults):
-                    denc = pymod_default_enc(fn.kw_defaults[kidx])
+                    denc = pymod_default_enc(imports_ctx, fn.kw_defaults[kidx])
                 defs.append(denc)
                 kidx += 1
             else:
@@ -630,7 +521,7 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
                 if i >= npos - ndef:
                     di: int = i - (npos - ndef)
                     if di >= 0 and di < ndef:
-                        denc2 = pymod_default_enc(fn.defaults[di])
+                        denc2 = pymod_default_enc(imports_ctx, fn.defaults[di])
                 defs.append(denc2)
             i += 1
     params2: list[str] = []
@@ -643,22 +534,20 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
         pnames2 = pnames
         rg: list[Node] = maybe_grp(fn, "returns:")
         if rg:
-            ret = pymod_ann_ty(rg[0], mod)
+            ret = pymod_ann_ty(imports_ctx, rg[0], mod)
         if mn == "__init__":
             # stage0 __init__ 的返回类型恒 None（ctor_sig 用它）。
             ret = IR_NONE
         ret_ann = ret
         if ret == "" and mn != "__init__":
             # 未注解返回类型按 stage0 口径从函数体 return 处推断。
-            ret = pymodcls_infer_ret(ci, fn, pnames2, params2)
+            ret = pymodcls_infer_ret(imports_ctx, ci, fn, pnames2, params2)
         if (ret == "" or ret == IR_NONE) and mn != "__init__":
             # cover1：含 yield 的方法 = 生成器函数，返回 generator[Y]。
             if pymodcls_has_yield(grp(fn, "body:")):
                 ret = "generator[unknown]"
     else:
         ret = ""
-    PM_M_NAME.append(mn)
-    PM_M_KIND.append(kind)
     # 槽号必须与 stage0 同序分配：即使方法形态未建模也要 intern（否则后续槽号漂移）。
     skey: str = mn
     if kind == 3:
@@ -667,29 +556,24 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
         skey = "@set:" + mn
     elif kind == 5:
         skey = "@del:" + mn
-    PM_M_SLOT.append(pymodcls_slot(mod, skey))
-    PM_M_PTYS.append(params2)
-    PM_M_PNAMES.append(pnames2)
-    PM_M_DEFS.append(defs2)
-    PM_M_RET.append(ret)
-    PM_M_RET_ANN.append(ret_ann)
+    slot: int = pymodcls_slot(imports_ctx, mod, skey)
+    key: str = imports_ctx.layouts[ci].key + "." + skey
+    signature: PyFunctionSignature = PyFunctionSignature(key, params2, defs2, pnames2, ret)
+    imports_ctx.methods.append(PyModuleMethod(ci, mn, skey, kind, slot, signature, ret_ann))
 
 
-def pymodcls_imp_ty(ci: int, name: str) -> str:
+def pymodcls_imp_ty(imports_ctx: PyImportContext, ci: int, name: str) -> str:
     # __init__ 里 `self.x = <字面量>` 推出的隐式字段类型（仅推断用）。
-    i: int = 0
-    while i < len(PM_C_IMFN[ci]):
-        if PM_C_IMFN[ci][i] == name:
-            return PM_C_IMTY[ci][i]
-        i += 1
+    for field in imports_ctx.layouts[ci].implicit:
+        if field.name == name:
+            return field.ty
     return ""
 
 
-def pymodcls_scan_implicit(ci: int, fn: Node) -> None:
+def pymodcls_scan_implicit(imports_ctx: PyImportContext, ci: int, fn: Node) -> None:
     # stage0 typecheck 对 `self.x: T` / `self.x = <常量>` / `self.x = 形参` 会
     # add_implicit_field。导入方需要与定义模块一致的字段偏移，因此在扫描完
-    # 显式字段后把可定型隐式字段按同样规则（字典序）并入 PM_C_FNAMES；
-    # IMFN/IMTY 仍保留给推断用。
+    # 显式字段后按字典序并入可定型的隐式字段。
     self_nm: str = "self"
     if len(fn.args_info) > 0:
         self_nm = fn.args_info[0].name
@@ -701,27 +585,20 @@ def pymodcls_scan_implicit(ci: int, fn: Node) -> None:
         pn.append(a.name)
         aty: str = ""
         if a.ann.kind != "" or a.ann.head != "":
-            aty = pymod_ann_ty(a.ann, PM_C_MOD[ci])
+            aty = pymod_ann_ty(imports_ctx, a.ann, imports_ctx.layouts[ci].mod)
         pt.append(aty)
         i += 1
-    pymodcls_implicit_walk(ci, self_nm, pn, pt, grp(fn, "body:"))
+    pymodcls_implicit_walk(imports_ctx, ci, self_nm, pn, pt, grp(fn, "body:"))
 
 
-def pymodcls_implicit_add(ci: int, attr: str, ty: str) -> None:
+def pymodcls_implicit_add(imports_ctx: PyImportContext, ci: int, attr: str, ty: str) -> None:
     if ty == "" or ty == IR_NONE:
         return
-    i: int = 0
-    while i < len(PM_C_IMFN[ci]):
-        if PM_C_IMFN[ci][i] == attr:
-            if PM_C_IMTY[ci][i] == ty:
-                return
-            return
-        i += 1
-    PM_C_IMFN[ci].append(attr)
-    PM_C_IMTY[ci].append(ty)
+    if pymodcls_imp_ty(imports_ctx, ci, attr) == "":
+        imports_ctx.layouts[ci].implicit.append(PyClassField(attr, ty))
 
 
-def pymodcls_implicit_walk(ci: int, self_nm: str, pn: list[str], pt: list[str],
+def pymodcls_implicit_walk(imports_ctx: PyImportContext, ci: int, self_nm: str, pn: list[str], pt: list[str],
                            stmts: list[Node]) -> None:
     i: int = 0
     while i < len(stmts):
@@ -736,8 +613,8 @@ def pymodcls_implicit_walk(ci: int, self_nm: str, pn: list[str], pt: list[str],
                 base: Node = tg[0].kids[0]
                 if is_name_expr(base) and head_args(base.head) == self_nm:
                     attr: str = tg[0].head[11:len(tg[0].head) - 1]
-                    fty: str = pymod_ann_ty(ann[0], PM_C_MOD[ci])
-                    pymodcls_implicit_add(ci, attr, fty)
+                    fty: str = pymod_ann_ty(imports_ctx, ann[0], imports_ctx.layouts[ci].mod)
+                    pymodcls_implicit_add(imports_ctx, ci, attr, fty)
         elif st.kind == "LABELED" and st.head == "Assign":
             tg2: list[Node] = grp(st, "target:")
             vals: list[Node] = grp(st, "value:")
@@ -746,64 +623,43 @@ def pymodcls_implicit_walk(ci: int, self_nm: str, pn: list[str], pt: list[str],
                     base2: Node = tg2[0].kids[0]
                     if is_name_expr(base2) and head_args(base2.head) == self_nm:
                         attr2: str = tg2[0].head[11:len(tg2[0].head) - 1]
-                        enc: str = pymod_default_enc(vals[0])
+                        enc: str = pymod_default_enc(imports_ctx, vals[0])
                         if enc not in ("", "x"):
                             fty2: str = pymod_default_ty(enc)
-                            pymodcls_implicit_add(ci, attr2, fty2)
+                            pymodcls_implicit_add(imports_ctx, ci, attr2, fty2)
                         elif is_name_expr(vals[0]):
                             rv: str = head_args(vals[0].head)
                             j: int = 0
                             while j < len(pn):
                                 if pn[j] == rv and j < len(pt):
-                                    pymodcls_implicit_add(ci, attr2, pt[j])
+                                    pymodcls_implicit_add(imports_ctx, ci, attr2, pt[j])
                                 j += 1
         j2: int = 0
         while j2 < len(st.groups):
             lab: str = st.groups[j2].label
             if lab in ("body:", "orelse:", "finalbody:"):
-                pymodcls_implicit_walk(ci, self_nm, pn, pt, st.groups[j2].kids)
+                pymodcls_implicit_walk(imports_ctx, ci, self_nm, pn, pt, st.groups[j2].kids)
             j2 += 1
         i += 1
 
 
-def pymodcls_implicit_layout(ci: int) -> None:
-    # 显式字段在前 → 可定型隐式字段按字典序（与 imp_layout_class 同口径）。
-    names: list[str] = PM_C_IMFN[ci]
-    tys: list[str] = PM_C_IMTY[ci]
-    order: list[str] = []
-    i: int = 0
-    while i < len(names):
-        if tys[i] != "":
-            nm: str = names[i]
-            # 插入排序保持确定顺序。
-            j: int = 0
-            while j < len(order) and order[j] < nm:
-                j += 1
-            order.append("")
-            k: int = len(order) - 1
-            while k > j:
-                order[k] = order[k - 1]
-                k -= 1
-            order[j] = nm
-        i += 1
-    i = 0
-    while i < len(order):
-        nm2: str = order[i]
+def pymodcls_implicit_layout(imports_ctx: PyImportContext, ci: int) -> None:
+    # 显式字段保留声明序；隐式字段按字典序排列，重复 finalize 不得重复追加。
+    layout: PyClassLayout = imports_ctx.layouts[ci]
+    ordered: list[PyClassField] = []
+    for field in layout.implicit:
+        pos: int = 0
+        while pos < len(ordered) and ordered[pos].name < field.name:
+            pos += 1
+        ordered.insert(pos, field)
+    for item in ordered:
         found: bool = False
-        k2: int = 0
-        while k2 < len(PM_C_FNAMES[ci]):
-            if PM_C_FNAMES[ci][k2] == nm2:
+        for declared in layout.fields:
+            if declared.name == item.name:
                 found = True
-            k2 += 1
+                break
         if not found:
-            j3: int = 0
-            while j3 < len(names):
-                if names[j3] == nm2:
-                    PM_C_FNAMES[ci].append(nm2)
-                    PM_C_FTYS[ci].append(tys[j3])
-                    break
-                j3 += 1
-        i += 1
+            layout.fields.append(item)
 
 
 def pymodcls_ty_join(a: str, b: str) -> str:
@@ -817,7 +673,7 @@ def pymodcls_ty_join(a: str, b: str) -> str:
     return "unknown"
 
 
-def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
+def pymodcls_ty_expr(imports_ctx: PyImportContext, ci: int, env: Env, n: Node) -> str:
     # 方法体表达式的静态类型（stage0 typecheck 的可见子集；推不出返回 unknown）。
     if n.kind == "LEAF":
         h: str = n.head
@@ -827,10 +683,10 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
             if vi >= 0:
                 return env.tys[vi]
             if nm == "self" or nm == "cls":
-                return PM_C_NAME[ci]
+                return imports_ctx.layouts[ci].ty
             return "unknown"
         if h.startswith("Constant("):
-            enc: str = pymod_default_enc(n)
+            enc: str = pymod_default_enc(imports_ctx, n)
             ty: str = pymod_default_ty(enc)
             if ty == "":
                 return "unknown"
@@ -840,7 +696,7 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
         et: str = "unknown"
         i: int = 0
         while i < len(n.kids):
-            et = pymodcls_ty_join(et, pymodcls_ty_expr(ci, env, n.kids[i]))
+            et = pymodcls_ty_join(et, pymodcls_ty_expr(imports_ctx, ci, env, n.kids[i]))
             i += 1
         return "list[" + et + "]"
     if n.kind == "CALL":
@@ -849,9 +705,9 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
             fn0: Node = fk[0]
             if is_attribute_expr(fn0):
                 attr: str = fn0.head[11:len(fn0.head) - 1]
-                bt: str = pymodcls_ty_expr(ci, env, fn0.kids[0])
-                if bt == PM_C_NAME[ci]:
-                    r: str = pymodcls_method_ret(ci, attr)
+                bt: str = pymodcls_ty_expr(imports_ctx, ci, env, fn0.kids[0])
+                if bt == imports_ctx.layouts[ci].ty:
+                    r: str = pymodcls_method_ret(imports_ctx, ci, attr)
                     if r != "":
                         return r
             if is_name_expr(fn0):
@@ -866,7 +722,7 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
                     return IR_FLOAT
                 if nm == "print":
                     return IR_NONE
-                r2: str = pymodcls_method_ret(ci, nm)
+                r2: str = pymodcls_method_ret(imports_ctx, ci, nm)
                 if r2 != "":
                     return r2
         return "unknown"
@@ -879,14 +735,14 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
             return IR_BOOL
         if len(n.kids) != 1:
             return "unknown"
-        return pymodcls_ty_expr(ci, env, n.kids[0])
+        return pymodcls_ty_expr(imports_ctx, ci, env, n.kids[0])
     if h2 == "Compare":
         return IR_BOOL
     if h2.startswith("BoolOp("):
         acc: str = ""
         i = 0
         while i < len(n.kids):
-            t2: str = pymodcls_ty_expr(ci, env, n.kids[i])
+            t2: str = pymodcls_ty_expr(imports_ctx, ci, env, n.kids[i])
             if acc == "":
                 acc = t2
             else:
@@ -899,8 +755,8 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
         op2: str = head_args(h2)
         if len(n.kids) != 2:
             return "unknown"
-        lt: str = pymodcls_ty_expr(ci, env, n.kids[0])
-        rt: str = pymodcls_ty_expr(ci, env, n.kids[1])
+        lt: str = pymodcls_ty_expr(imports_ctx, ci, env, n.kids[0])
+        rt: str = pymodcls_ty_expr(imports_ctx, ci, env, n.kids[1])
         if op2 == "/":
             return IR_FLOAT
         if lt == IR_FLOAT or rt == IR_FLOAT:
@@ -912,28 +768,28 @@ def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
                 return IR_INT
         return "unknown"
     if h2 == "Subscript":
-        bt2: str = pymodcls_ty_expr(ci, env, n.kids[0])
+        bt2: str = pymodcls_ty_expr(imports_ctx, ci, env, n.kids[0])
         if bt2 == IR_STR:
             return IR_STR
-        et2: str = container_elem_ty(bt2)
+        et2: str = container_elem_ty(imports_ctx, bt2)
         if et2 == "":
             return "unknown"
         return et2
     if h2.startswith("Attribute(."):
         attr2: str = h2[11:len(h2) - 1]
-        bt3: str = pymodcls_ty_expr(ci, env, n.kids[0])
-        if bt3 == PM_C_NAME[ci]:
-            fty2: str = pymodcls_field_ty(ci, attr2)
+        bt3: str = pymodcls_ty_expr(imports_ctx, ci, env, n.kids[0])
+        if bt3 == imports_ctx.layouts[ci].ty:
+            fty2: str = pymodcls_field_ty(imports_ctx, ci, attr2)
             if fty2 != "":
                 return fty2
-            ity2: str = pymodcls_imp_ty(ci, attr2)
+            ity2: str = pymodcls_imp_ty(imports_ctx, ci, attr2)
             if ity2 != "":
                 return ity2
         return "unknown"
     return "unknown"
 
 
-def pymodcls_infer_walk(ci: int, env: Env, stmts: list[Node], rets: list[str]) -> None:
+def pymodcls_infer_walk(imports_ctx: PyImportContext, ci: int, env: Env, stmts: list[Node], rets: list[str]) -> None:
     # 顺序遍历方法体，收集 Return 表达式的类型（stage0 rets_ 口径）。
     i: int = 0
     while i < len(stmts):
@@ -945,7 +801,7 @@ def pymodcls_infer_walk(ci: int, env: Env, stmts: list[Node], rets: list[str]) -
                 vals: list[Node] = grp(st, "value:")
                 ty: str = "unknown"
                 if len(vals) == 1:
-                    ty = pymodcls_ty_expr(ci, env, vals[0])
+                    ty = pymodcls_ty_expr(imports_ctx, ci, env, vals[0])
                 tg: list[Node] = grp(st, "target:")
                 j: int = 0
                 while j < len(tg):
@@ -955,13 +811,13 @@ def pymodcls_infer_walk(ci: int, env: Env, stmts: list[Node], rets: list[str]) -
             elif h == "AnnAssign":
                 tg2: list[Node] = grp(st, "target:")
                 if len(tg2) == 1 and is_name_expr(tg2[0]):
-                    at: str = pymod_ann_ty(grp(st, "annotation:")[0], PM_C_MOD[ci])
+                    at: str = pymod_ann_ty(imports_ctx, grp(st, "annotation:")[0], imports_ctx.layouts[ci].mod)
                     env.set(head_args(tg2[0].head), at)
         elif k == "BIN":
             if st.head == "Return":
                 rty: str = IR_NONE
                 if len(st.kids) > 0:
-                    rty = pymodcls_ty_expr(ci, env, st.kids[0])
+                    rty = pymodcls_ty_expr(imports_ctx, ci, env, st.kids[0])
                 rets.append(rty)
         elif k == "IF":
             j2: int = 0
@@ -969,48 +825,48 @@ def pymodcls_infer_walk(ci: int, env: Env, stmts: list[Node], rets: list[str]) -
                 g: Group = st.groups[j2]
                 if g.label == "branch(test):":
                     if j2 + 1 < len(st.groups):
-                        pymodcls_infer_walk(ci, env, st.groups[j2 + 1].kids, rets)
+                        pymodcls_infer_walk(imports_ctx, ci, env, st.groups[j2 + 1].kids, rets)
                     j2 += 2
                 elif g.label == "orelse:":
-                    pymodcls_infer_walk(ci, env, g.kids, rets)
+                    pymodcls_infer_walk(imports_ctx, ci, env, g.kids, rets)
                     j2 += 1
                 else:
                     j2 += 1
         elif k == "WHILE":
-            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
+            pymodcls_infer_walk(imports_ctx, ci, env, grp(st, "body:"), rets)
         elif k == "FOR":
             tg3: list[Node] = grp(st, "target:")
             if len(tg3) == 1 and is_name_expr(tg3[0]):
-                ity: str = pymodcls_ty_expr(ci, env, grp(st, "iter:")[0])
-                et3: str = container_elem_ty(ity)
+                ity: str = pymodcls_ty_expr(imports_ctx, ci, env, grp(st, "iter:")[0])
+                et3: str = container_elem_ty(imports_ctx, ity)
                 if et3 == "":
                     et3 = "unknown"
                 env.set(head_args(tg3[0].head), et3)
-            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
+            pymodcls_infer_walk(imports_ctx, ci, env, grp(st, "body:"), rets)
         elif k == "TRY":
-            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
+            pymodcls_infer_walk(imports_ctx, ci, env, grp(st, "body:"), rets)
             j3: int = 0
             while j3 < len(st.groups):
                 lab: str = st.groups[j3].label
                 if lab.startswith("except ") or lab == "finally:":
-                    pymodcls_infer_walk(ci, env, st.groups[j3].kids, rets)
+                    pymodcls_infer_walk(imports_ctx, ci, env, st.groups[j3].kids, rets)
                 j3 += 1
-            pymodcls_infer_walk(ci, env, st.elsebody, rets)
+            pymodcls_infer_walk(imports_ctx, ci, env, st.elsebody, rets)
         i += 1
 
 
-def pymodcls_infer_ret(ci: int, fn: Node, pnames: list[str], ptys: list[str]) -> str:
+def pymodcls_infer_ret(imports_ctx: PyImportContext, ci: int, fn: Node, pnames: list[str], ptys: list[str]) -> str:
     # stage0 typecheck 的「无返回注解函数：从所有 return 处推断返回类型」
     # （cpp-final:src/typecheck/func.cpp：join(rets)）。无 return → None。
     env: Env = Env()
     if len(fn.args_info) > 0:
-        env.set(fn.args_info[0].name, PM_C_NAME[ci])
+        env.set(fn.args_info[0].name, imports_ctx.layouts[ci].ty)
     i: int = 0
     while i < len(pnames):
         env.set(pnames[i], ptys[i])
         i += 1
     rets: list[str] = []
-    pymodcls_infer_walk(ci, env, grp(fn, "body:"), rets)
+    pymodcls_infer_walk(imports_ctx, ci, env, grp(fn, "body:"), rets)
     if not rets:
         return IR_NONE
     acc: str = rets[0]
@@ -1097,11 +953,11 @@ def pymodcls_dyn_call_self(self_nm: str, n: Node) -> bool:
     return False
 
 
-def pymodcls_dyn_scan_class(ci: int) -> int:
+def pymodcls_dyn_scan_class(imports_ctx: PyImportContext, ci: int) -> int:
     # 类定义里任一方法命中「self + 非字面量反射名」→ 动态属性类。
-    if ci >= len(PM_C_NODE):
+    if ci >= len(imports_ctx.layouts):
         return 0
-    st: Node = PM_C_NODE[ci]
+    st: Node = imports_ctx.layouts[ci].node
     body: list[Node] = grp(st, "body:")
     i: int = 0
     while i < len(body):
@@ -1116,13 +972,13 @@ def pymodcls_dyn_scan_class(ci: int) -> int:
     return 0
 
 
-def pymodcls_chain(ci: int) -> list[int]:
+def pymodcls_chain(imports_ctx: PyImportContext, ci: int) -> list[int]:
     # 基类链（根基类在前），layout 字段序 = 根->派生。
     rev: list[int] = []
     cur: int = ci
     while cur >= 0:
         rev.append(cur)
-        cur = pymodcls_base_ci(cur)
+        cur = pymodcls_base_ci(imports_ctx, cur)
     out: list[int] = []
     i: int = len(rev) - 1
     while i >= 0:
@@ -1131,23 +987,23 @@ def pymodcls_chain(ci: int) -> list[int]:
     return out
 
 
-def pymodcls_scan_body(ci: int, st: Node) -> None:
+def pymodcls_scan_body(imports_ctx: PyImportContext, ci: int, st: Node) -> None:
     bs: list[Node] = grp(st, "body:")
-    ms: int = len(PM_M_NAME)
+    layout: PyClassLayout = imports_ctx.layouts[ci]
+    layout.method_start = len(imports_ctx.methods)
     j: int = 0
     while j < len(bs):
         b: Node = bs[j]
         if b.kind == "LABELED" and b.head == "AnnAssign":
             tg: Node = grp(b, "target:")[0]
             if not is_name_expr(tg):
-                PM_C_BAD[ci] = 1
+                layout.unsupported = 1
             else:
-                ft: str = pymod_ann_ty(grp(b, "annotation:")[0], PM_C_MOD[ci])
-                PM_C_FNAMES[ci].append(head_args(tg.head))
-                PM_C_FTYS[ci].append(ft)
+                ft: str = pymod_ann_ty(imports_ctx, grp(b, "annotation:")[0], layout.mod)
+                layout.fields.append(PyClassField(head_args(tg.head), ft))
         elif b.kind == "FUNCDEF":
-            pymodcls_scan_method(ci, b)
-            pymodcls_scan_implicit(ci, b)
+            pymodcls_scan_method(imports_ctx, ci, b)
+            pymodcls_scan_implicit(imports_ctx, ci, b)
         elif b.kind == "LABELED" and b.head == "Assign":
             # 无标注类属性（`LIMIT = 42`）：登记名字/字面量类型；共享存储
             # 由定义模块的常规类降级建立 __pa_cattr_<Cls>_<name> 全局。
@@ -1155,28 +1011,25 @@ def pymodcls_scan_body(ci: int, st: Node) -> None:
             vals: list[Node] = grp(b, "value:")
             if len(tgs) == 1 and len(vals) == 1 and is_name_expr(tgs[0]):
                 if head_args(tgs[0].head) == "__match_args__":
-                    PM_C_MATCH[ci] = match_args_lit(vals[0])[:]
-                elif PM_C_ENUM[ci] == 1:
+                    layout.match_args = match_args_lit(vals[0])[:]
+                elif layout.is_enum == 1:
                     # 枚举类类体赋值 = 枚举成员（值必须是 int 字面量；成员对象
                     # 存放在定义模块的 __pa_cattr_<Cls>_<name> 全局）。
                     if not enum_member_lit(vals[0]):
-                        PM_C_BAD[ci] = 1
+                        layout.unsupported = 1
                     else:
                         mn_e: str = head_args(tgs[0].head)
-                        PM_C_EMEM[ci].append(mn_e)
-                        PM_C_EMVAL[ci].append(enum_member_val(vals[0]))
-                        PM_C_ATTRN[ci].append(mn_e)
-                        PM_C_ATTRT[ci].append(PM_C_NAME[ci])
+                        layout.members.append(PyEnumEntry(mn_e, enum_member_val(vals[0])))
+                        layout.attributes.append(PyClassField(mn_e, layout.ty))
                 else:
-                    enc: str = pymod_default_enc(vals[0])
+                    enc: str = pymod_default_enc(imports_ctx, vals[0])
                     aty: str = pymod_default_ty(enc)
                     if aty != "" and aty != IR_NONE:
-                        PM_C_ATTRN[ci].append(head_args(tgs[0].head))
-                        PM_C_ATTRT[ci].append(aty)
+                        layout.attributes.append(PyClassField(head_args(tgs[0].head), aty))
                     else:
-                        PM_C_BAD[ci] = 1
+                        layout.unsupported = 1
             else:
-                PM_C_BAD[ci] = 1
+                layout.unsupported = 1
         elif b.kind == "LEAF" and b.head == "Pass":
             pass
         elif b.kind == "LEAF" and b.head[0:9] == "Constant(":
@@ -1187,6 +1040,6 @@ def pymodcls_scan_body(ci: int, st: Node) -> None:
             pass
         else:
             # 类体其它语句（字段默认值以外的表达式/赋值等）未建模。
-            PM_C_BAD[ci] = 1
+            layout.unsupported = 1
         j += 1
-    PM_C_MN[ci] = len(PM_M_NAME) - ms
+    layout.method_count = len(imports_ctx.methods) - layout.method_start

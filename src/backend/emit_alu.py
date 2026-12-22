@@ -18,19 +18,20 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     emit(st, "\tje .Ldecslow_" + asm_number(st, slow, 0))
     emit(st, "\tcmpl $0, pa_gc_phase_fast(%rip)")
     emit(st, "\tjne .Ldecslow_" + asm_number(st, slow, 0))
-    emit(st, "\tmovl -16(" + a0 + "), %eax")
+    rc_mem: str = rc_count_operand(a0)
+    emit2(st, "movl", rc_mem, "%eax")
     if check == 1:
         emit(st, "\tcmpl $0x80000000, %eax")
         emit(st, "\tje .Ldecdone_" + asm_number(st, done, 0))
         emit(st, "\tcmpl $1, %eax")
         emit(st, "\tjle .Ldecslow_" + asm_number(st, slow, 0))
         emit(st, "\tsubl $1, %eax")
-        emit(st, "\tmovl %eax, -16(" + a0 + ")")
+        emit2(st, "movl", "%eax", rc_mem)
         emit(st, "\tjmp .Ldecdone_" + asm_number(st, done, 0))
     else:
         emit(st, "\tsubl $1, %eax")
         emit(st, "\tjle .Ldecle1_" + asm_number(st, decle1, 0))
-        emit(st, "\tmovl %eax, -16(" + a0 + ")")
+        emit2(st, "movl", "%eax", rc_mem)
         emit(st, "\tjmp .Ldecdone_" + asm_number(st, done, 0))
         emit(st, ".Ldecle1_" + asm_number(st, decle1, 0) + ":")
         emit(st, "jo .Ldecdone_" + asm_number(st, done, 0))
@@ -288,7 +289,7 @@ def gen_cmp_branch_fp(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # M4：stage0 -O2 的落点省跳（cpp-final:src/backend/fuse.cpp gen_cmp_branch_fp）。
     o2_emit_cmp_branch_fp_tail(st, f, br, kind, jcc, inv, ordered)
 
-def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
+def gen_const(st: EmitState, f: Func, ins: Inst, mnemonic: str) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if ins.op == "const.none":
         move_to(st, d, "$0")
@@ -309,11 +310,10 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
         if f.vtypes[ins.dst] == "bool":
             t = 7
     emit_tag_imm(st, f, ins.dst, t)
-    if v >= -2147483648 and v <= 2147483647:
+    if mnemonic == "movq":
         move_to(st, d, "$" + str(v))
     else:
-        # cpp-final:src/backend/ops.cpp gen_const_int：大整数常量走 movabsq（emit_imm_hex 带 $）。
-        emit1(st, "movabsq", "$" + hex64(v) + ", %rax")
+        emit1(st, mnemonic, "$" + hex64(v) + ", %rax")
         move_to(st, d, "%rax")
 
 def gen_const_big(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
@@ -691,7 +691,7 @@ def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
     emit1(st, "movabsq", "$0x8000000000000000, %r8")
     emit2(st, "cmpq", "%r8", "%rax")
     emit1(st, "jne", ok2)
-    if mode == DIV_MODE_MOD and f.plan.legacy_canonical == 0:
+    if mode == DIV_MODE_MOD and f.plan.policy.numeric_protocol:
         # MIN % -1 is zero even though the quotient would overflow.
         emit2(st, "xorq", "%rdx", "%rdx")
         emit1(st, "jmp", done)
@@ -800,24 +800,16 @@ def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
         fail("unsupported u64 binop: " + ins.text)
     move_to(st, d, "%rax")
 
-def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
+def gen_bin(st: EmitState, f: Func, ins: Inst, selected: str) -> None:
     bop: int = ins.ival
     sa: str = src_mop(f, st, ins.uses[0])
     sb: str = src_mop(f, st, ins.uses[1])
     d: str = dst_mop(f, st, ins.dst)
     if ins.typ == "float":
-        # cpp-final:src/backend/ops.cpp gen_bin_fp（-O0 通用路径）：xmm0 装左操作数，
-        # 右操作数是内存操作数；结果 move_fp 落到目标槽。
         if sa.startswith("$"):
             fail("float binop with immediate operand: " + ins.text)
         if bop == BIN_ADD or bop == BIN_SUB or bop == BIN_MUL or bop == BIN_DIV:
-            mn: str = "addsd"
-            if bop == BIN_SUB:
-                mn = "subsd"
-            elif bop == BIN_MUL:
-                mn = "mulsd"
-            elif bop == BIN_DIV:
-                mn = "divsd"
+            mn: str = selected
             # M4：目标位置是 xmm 寄存器时把左操作数装进去就地算（gen_bin_fp opt_>=1 快路径）。
             if o2_fp_bin_inplace(st, f, d, sa, sb, mn):
                 return
@@ -912,7 +904,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, "call", "pa_pow_i64")
         move_to(st, d, "%rax")
         return
-    mn: str = bin_mnem(bop)
+    mn: str = selected
     if len(d) > 0 and d[0] == "%" and sa == d:
         emit2(st, mn, sb, d)
         return

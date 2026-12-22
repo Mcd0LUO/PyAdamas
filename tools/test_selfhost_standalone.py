@@ -124,6 +124,58 @@ class IndependentTest(unittest.TestCase):
                 state, _, _ = gate.run_lane("standalone", gate.QUEENS, 2, self.root, Path(td), {})
                 self.assertEqual(state, expected)
 
+    def test_opt3_build_passthrough_and_pipe_name(self):
+        for lane in ("native", "standalone"):
+            with self.subTest(lane=lane), tempfile.TemporaryDirectory() as td, patch.object(
+                    gate.matrix, "run_cmd", return_value=(2, b"", "unsupported", 1, False)) as cmd:
+                state, _, _ = gate.run_lane(lane, gate.DISPATCH, 3, self.root, Path(td), {})
+                self.assertEqual(state, "reject")
+                self.assertEqual(cmd.call_args.args[0][1:3], ["build", "-O3"])
+        with tempfile.TemporaryDirectory() as td, patch.object(
+                gate.matrix, "run_cmd", return_value=(2, b"", "unsupported", 1, False)) as cmd:
+            state, _, _ = gate.run_lane("pipe", gate.QUEENS, 3, self.root, Path(td), {})
+            self.assertEqual(state, "reject")
+            self.assertIn("--opt=pipe3", cmd.call_args.args[0])
+
+    def test_opt3_probe_requires_pipe3_and_escape_report(self):
+        package = self.root
+        (package / "bin").mkdir()
+        for name in ("pyadamas-selfhost", "pyadamas"):
+            driver = package / "bin" / name
+            driver.write_text("#!/bin/sh\n")
+            driver.chmod(0o700)
+        seen = []
+
+        def good(argv, timeout, cwd, env, stdout_path=None):
+            seen.append(argv)
+            Path(argv[argv.index("-o") + 1]).write_text("")
+            return 0, b"", ("opt=pipe3 passes=33 changed_funcs=1\n"
+                             "opt=escape lists=0 tuples=0 changed_funcs=0\n"), 1, False
+
+        with patch.object(gate.matrix, "run_cmd", side_effect=good):
+            gate.verify_opt3(package, {})
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all("-O3" in [str(x) for x in argv] for argv in seen))
+
+        def o2(argv, timeout, cwd, env, stdout_path=None):
+            Path(argv[argv.index("-o") + 1]).write_text("")
+            return 0, b"", "opt=pipe passes=32 changed_funcs=1\n", 1, False
+
+        with patch.object(gate.matrix, "run_cmd", side_effect=o2):
+            with self.assertRaisesRegex(RuntimeError, "did not report pipe3"):
+                gate.verify_opt3(package, {})
+
+    def test_opt3_keeps_opt2_only_pipe_lane(self):
+        calls = []
+
+        def execute(lane, src, opt, pkg, temp, env, stage0=None, *, golden=False, timing_cpu=None):
+            calls.append(lane)
+            return "ok", 0, b""
+
+        with patch.object(gate, "run_lane", side_effect=execute):
+            gate.check_case(gate.CORPUS / "295_intloop_thread.py", 3, self.root, {}, None)
+        self.assertEqual(calls, ["native", "standalone"])
+
     def test_fingerprint_changes_on_guard_input_change(self):
         other = self.root / "wrapper"
         other.write_bytes(b"one")
@@ -141,6 +193,14 @@ class IndependentTest(unittest.TestCase):
             self.assertIn(case, files)
             if case != gate.QUEENS:  # The benchmark has a built-in oracle.
                 self.assertTrue(gate.matrix.expected_stdout(str(case)))
+
+    def test_partitioned_guard_coverage(self):
+        # Match the independent stage1 floor in bootstrap/verify_units.py.
+        selected = gate.select_cases()
+        self.assertGreaterEqual(len({source.name for source in selected}), 213)
+        self.assertEqual(len(selected), len(set(selected)))
+        self.assertEqual(set(gate.select_cases(full=True)),
+                         set(gate.CORPUS.glob("*.py")) | set(gate.EXTRA))
 
     def test_oracles_are_not_empty(self):
         self.assertEqual(len(set(gate.REQUIRED)), len(gate.REQUIRED))

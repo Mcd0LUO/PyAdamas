@@ -19,7 +19,7 @@
         sv8: int = sorted_src_value(m, f, env, args8[0], st8)
         if hask8:
             # T-COV B17：sorted(key=) —— 先按 key 建键表，再 pa_list_sorted_by。
-            et8: str = sk_seq_elem_ty(st8n)
+            et8: str = sk_seq_elem_ty(m.imports, st8n)
             if et8 == "":
                 unsup("sorted on " + st8)
             out8: str = st8n
@@ -38,7 +38,7 @@
             if rev8:
                 kav8 = -kav8 - 1
             kdv8: int = e_const_int(m, f, kav8)
-            dcs8: int = e_const_str(m, f, intern_str(m, seq_sort_desc(kinfo8[0])))
+            dcs8: int = e_const_str(m, f, intern_str(m, seq_sort_desc(m.imports, kinfo8[0])))
             r8k: int = e_call_rt(m, f, "pa_list_sorted_by", out8,
                                  [sv8, keys8, kdv8, dcs8])
             rc_temp_push_borrowed(m, f, r8k)
@@ -47,16 +47,16 @@
         keytxt8: str = ""
         out8b: str = st8n
         if ty_is_list_ty(st8n) == 1:
-            kind8 = sorted_kind_ty(st8n)
-            keytxt8 = sorted_key_text(st8n)
+            kind8 = sorted_kind_ty(m.imports, st8n)
+            keytxt8 = sorted_key_text(m.imports, st8n)
         elif ty_is_tuple_ty(st8) == 1:
             # T-COV B17：sorted(tuple) —— stage0 seq_as_list 直接把 tuple
             # 交给 pa_sorted_list（运行期 tuple/list 同表示），结果 list[元素]。
-            et8t: str = sk_seq_elem_ty(st8)
+            et8t: str = sk_seq_elem_ty(m.imports, st8)
             if et8t == "":
                 unsup("sorted on " + st8)
             kind8 = seq_sort_kind(et8t)
-            keytxt8 = seq_sort_desc(et8t)
+            keytxt8 = seq_sort_desc(m.imports, et8t)
             out8b = "list[" + et8t + "]"
         else:
             unsup("sorted on " + st8)
@@ -71,18 +71,18 @@
         if rev8:
             e_call_rt_void(m, f, "pa_list_reverse", [r8])
         return r8
-    if cm_name_has(cnm):
+    if cm_name_has(m, cnm):
         # @contextmanager 重绑定后的调用（静态类型 = 包装签名；被局部同名
         # 绑定遮蔽时按原路径处理，不静默套用 *args 包装 ABI）。
         if value_func_ty(m, env, cnm) == cm_wrap_ty():
             return gen_cm_call(m, f, env, n, fn0)
     fi: int = fn_find(m, cnm)
     origin: int = f.value_defs.get(cnm, -1)
-    if m.legacy_canonical == 0 and origin > 0:
+    if m.policy.call_binding and origin > 0:
         return gen_call_bind(m, f, env, n, fn0, origin, cnm, 0, 1)
     # A returned closure can be unpacked under its original nested name.
     # Its code symbol alone is not callable: load the bound environment too.
-    if m.legacy_canonical == 0 and fi > 0 and fn_name_count(m, cnm) == 1:
+    if m.policy.call_binding and fi > 0 and fn_name_count(m, cnm) == 1:
         target_idx: int = m.fn_expected[fi - 1] + m.fn_async[fi - 1]
         if (target_idx >= 0 and target_idx < len(m.funcs) and m.funcs[target_idx].env_slot >= 0 and
                 not has_child_def(f, cnm) and value_func_ty(m, env, cnm) == fn_fty(m, fi)):
@@ -92,10 +92,13 @@
         # stage0 的 IR 形态 = %r = call %callee(args)）。按名直调优先（fn_find）。
         vfty2: str = value_func_ty(m, env, cnm)
         if vfty2 != "":
+            wrapper: int = ft_bind_fi(m.imports, cnm)
+            if wrapper > 0:
+                return gen_call_bind(m, f, env, n, fn0, wrapper, cnm, 0, 1)
             dyn: int = bind_dynamic_value(m, f, env, n, fn0, vfty2)
             if dyn != -2:
                 return dyn
-            fparts2: list[str] = ty_func_parts(vfty2)
+            fparts2: list[str] = m.semantic.types.signature(vfty2)
             if len(fparts2) < 1:
                 unsup("call of non-function value " + cnm)
             wantf: list[str] = fparts2[0:len(fparts2) - 1]
@@ -294,7 +297,7 @@ def name_in_list(xs: list[str], nm: str) -> int:
     return 0
 
 
-def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
+def param_stored_list(imports_ctx: PyImportContext, pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
     # 被函数体写过的堆形参（形参序号）→ f.param_stored。
     w: list[str] = []
     written_names(body, w, 0)
@@ -305,7 +308,7 @@ def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[in
     out: list[int] = []
     i: int = 0
     while i < len(pn):
-        if is_heap(pt[i]) == 1:
+        if is_heap(imports_ctx, pt[i]) == 1:
             stored: int = name_in_list(w, pn[i])
             # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
             if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and

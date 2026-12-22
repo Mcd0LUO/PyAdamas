@@ -1,4 +1,3 @@
-# pyadamas: lp64
 # 0.564：T[N] 声明数组变量 —— T 是元素宽度，N 是元素个数，符号地址非空。
 cimport carrayvar as c
 
