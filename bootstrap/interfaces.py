@@ -13,6 +13,7 @@ IMPORTS = {
             "RT_FRAME_SCAN_MASK RT_FRAME_SCAN_ONLY RT_FRAME_SCAN_WORDS RT_FRAME_SLOTS RT_FRAME_UNKNOWN "
             "RT_LIST_DATA_OFFSET RT_MASK_BITS RT_RC_BYTES RT_RC_RC_OFFSET RT_WORD_BYTES "
             "RUNTIME_ABI RuntimeEntry runtime_entry runtime_check_call "
+            "BaseSymbols ClassLayout "
             "EXC_TYPE_NAMES EmissionPolicy FrameFacts InlineFacts LoweringFacts ModuleIdentity "
             "NAT_IR_TYS common_heap_shape extern_global_name generator_elem_ty idx_in_list "
             "source_heap_shape tuple_shape ty_elem_size ty_func_parts ty_union_domain "
@@ -115,7 +116,7 @@ IMPORTS = {
             "desugar_module"
         ),
         "facts": (
-            "EmissionPolicy IROperands LowerOptions LoweringFacts ModuleIdentity u_utf8"
+            "EmissionPolicy InlineFacts IROperands LowerOptions LoweringFacts ModuleIdentity u_utf8"
         ),
         "ir": (
             "IR_ALL_OPS IRBlock IRClass IRFunc IRGlobal IRInst IRModule IRParam IRString ir_apply_opt_meta "
@@ -125,7 +126,7 @@ IMPORTS = {
             "verify_stage_ir"
         ),
         "lower": (
-            "BBlk CABI_GLUE Env IrFn IrMod cabi_scan cm_func_has const_kind dump_ir "
+            "BBlk CABI_GLUE Env IrFn IrMod Rec cabi_scan cm_func_has const_kind dump_ir "
             "fn_find ft_has_lru_decorator gen_stmts grp head_args leaf_name lower_finish_module "
             "lower_pack_ints lower_prepare_module lower_read_overrides lower_packet_blocks lower_unpack_ints "
             "maybe_grp pool_pub_len rec_sync str_const_value tt_env u_mul64 unsup vt_isolated"
@@ -136,7 +137,7 @@ IMPORTS = {
         ),
         "parser": (
             "dump_node "
-            "Lexer Node Parser Tok add_group make_arg new_node parse_source read_source"
+            "ArgRec Group Lexer Node Parser Tok add_group make_arg new_node parse_source read_source"
         ),
         "runtime": (
             "pa_jobs"
