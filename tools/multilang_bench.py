@@ -40,6 +40,13 @@ COMPILE_NOTES = {
     "c": "gcc -O2 -lm; no compiler cache",
     "rust": "rustc -C opt-level=2; no compiler cache",
 }
+MAX_OPT_NOTES = {
+    "pyadamas": "build -O3 -o (highest supported level -O0/-O2/-O3; LTO is Linux-only); PYADAMAS_NO_PROGCACHE=1 disables program cache; PYADAMAS_CODEGEN_JOBS=1; module cache not cleared",
+    "go": "Go default build (optimizations and inlining enabled by default; bounds checks kept for safety parity; GOCACHE not cleared)",
+    "cpp": "g++ -O3 -march=native -std=c++17; no compiler cache",
+    "c": "gcc -O3 -march=native -lm; no compiler cache",
+    "rust": "rustc -C opt-level=3 -C target-cpu=native -C lto=fat -C codegen-units=1; no compiler cache",
+}
 REALISTIC_CAVEATS = {
     "queue_sim": "Python 仅队首到期出队；Go 扫描任意位置。只作参考，非严格同算法。",
     "dict_wordfreq": "并列排序方向不一且只校验长度。只作参考，非严格同算法。",
@@ -172,7 +179,8 @@ def probe_environment(args, env, timeout):
         "c_compiler": probe_tool(args.cc, ["--version"], env, timeout),
         "rustc": probe_tool(args.rustc, ["--version"], env, timeout),
     }
-    runtime = compiler_path.parent / "rt.o"
+    rt_name = "rt_win64_full.a" if os.name == "nt" else "rt.o"
+    runtime = compiler_path.parent / rt_name
     rt = {"path": str(runtime), "available": runtime.is_file(),
           "sha256": None, "size_bytes": None, "error": None}
     if runtime.is_file():
@@ -187,6 +195,18 @@ def probe_environment(args, env, timeout):
 
 
 def cpu_model():
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                name = winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+                if name:
+                    return name
+        except OSError:
+            pass
+        return platform.processor() or "unknown"
     try:
         with open("/proc/cpuinfo", encoding="utf-8") as f:
             for line in f:
@@ -198,6 +218,10 @@ def cpu_model():
 
 
 def pin_prefix(cpu):
+    # Windows 的计时运行由 pinbench.measure_case 内部经 Win32 绑核；
+    # 编译与 CPython oracle 计时不绑核（外部无 taskset.exe）。
+    if os.name == "nt":
+        return []
     return ["taskset", "-c", str(cpu)] if cpu is not None else []
 
 
@@ -247,8 +271,9 @@ def stats_ms(samples):
             "max_ms": st["max"] * 1000.0, "mean_ms": st["mean"] * 1000.0}
 
 
-def build_specs(case, tools, suite, work):
+def build_specs(case, tools, suite, work, max_opt=False):
     allowed = ("pyadamas", "go") if suite == "realistic" else PERF_ORDER
+    notes = MAX_OPT_NOTES if max_opt else COMPILE_NOTES
     specs = {}
     name = case["name"]
     sources = {"pyadamas": case["py"], "go": case.get("go"),
@@ -266,7 +291,7 @@ def build_specs(case, tools, suite, work):
                 "source_sha256": sha256_file(src),
                 "available": True, "reason": None,
                 "compile_command": None, "run_command": None,
-                "compile_note": COMPILE_NOTES[lang],
+                "compile_note": notes[lang],
                 "executable": None, "executable_bytes": None,
                 "compile_ok": True, "compile_link_ms": None,
                 "compile_returncode": None, "compile_error": None,
@@ -286,9 +311,11 @@ def build_specs(case, tools, suite, work):
                 spec["reason"] = "compiler or runtime object unavailable"
                 spec["compile_ok"] = False
             else:
-                exe = work / (name + ".pyadamas")
+                py_opt = "-O3" if max_opt else "-O2"
+                suffix = ".exe" if os.name == "nt" else ""
+                exe = work / (name + ".pyadamas" + suffix)
                 spec["executable"] = str(exe)
-                spec["compile_command"] = [str(compiler["path"]), "build", "-O2",
+                spec["compile_command"] = [str(compiler["path"]), "build", py_opt,
                                             "-o", str(exe), str(src)]
                 spec["run_command"] = [str(exe)]
         else:
@@ -298,20 +325,26 @@ def build_specs(case, tools, suite, work):
                 spec["reason"] = LABELS[lang] + " tool unavailable"
                 spec["compile_ok"] = False
             else:
-                exe = work / (name + "." + lang)
+                suffix = ".exe" if os.name == "nt" else ""
+                exe = work / (name + "." + lang + suffix)
                 spec["executable"] = str(exe)
                 if lang == "go":
                     spec["compile_command"] = [str(tool["path"]), "build", "-o",
                                                 str(exe), str(src)]
                 elif lang == "cpp":
-                    spec["compile_command"] = [str(tool["path"]), "-O2", "-std=c++17",
-                                                "-o", str(exe), str(src)]
+                    opt_args = ["-O3", "-march=native"] if max_opt else ["-O2"]
+                    spec["compile_command"] = [str(tool["path"])] + opt_args + [
+                        "-std=c++17", "-o", str(exe), str(src)]
                 elif lang == "c":
-                    spec["compile_command"] = [str(tool["path"]), "-O2", "-o",
-                                                str(exe), str(src), "-lm"]
+                    opt_args = ["-O3", "-march=native"] if max_opt else ["-O2"]
+                    spec["compile_command"] = [str(tool["path"])] + opt_args + [
+                        "-o", str(exe), str(src), "-lm"]
                 elif lang == "rust":
-                    spec["compile_command"] = [str(tool["path"]), "-C", "opt-level=2",
-                                                "-o", str(exe), str(src)]
+                    opt_args = (["-C", "opt-level=3", "-C", "target-cpu=native",
+                                 "-C", "lto=fat", "-C", "codegen-units=1"]
+                                if max_opt else ["-C", "opt-level=2"])
+                    spec["compile_command"] = [str(tool["path"])] + opt_args + [
+                        "-o", str(exe), str(src)]
                 spec["run_command"] = [str(exe)]
         specs[lang] = spec
     return specs
@@ -387,7 +420,10 @@ def measure_startup(env, timeout, prefix):
     result = {"included_in_run_samples": True,
               "process_floor_ms": None, "cpython_empty_ms": None,
               "samples": {}}
-    for key, cmd in (("process_floor", ["/bin/true"]),
+    floor_cmd = (os.environ.get("COMSPEC", "cmd.exe") + " /c exit 0") \
+        if os.name == "nt" else ["/bin/true"]
+    floor_argv = floor_cmd.split() if isinstance(floor_cmd, str) else floor_cmd
+    for key, cmd in (("process_floor", floor_argv),
                      ("cpython_empty", [sys.executable, "-c", "pass"])):
         samples = []
         for _ in range(ORACLE_RUNS):
@@ -405,7 +441,8 @@ def benchmark_case(case, tools, args, env, prefix, work, cpu):
              "n": case.get("n"),
              "ports": {"c": bool(case.get("c")), "rust": bool(case.get("rust"))},
              "oracle": None, "languages": {}, "error": None}
-    specs = build_specs(case, tools, args.suite, work)
+    specs = build_specs(case, tools, args.suite, work,
+                        max_opt=bool(getattr(args, "max_opt", False)))
     for lang in PERF_ORDER:
         if lang in specs:
             compile_spec(specs[lang], env, args.timeout, prefix)
@@ -453,8 +490,8 @@ def benchmark_case(case, tools, args, env, prefix, work, cpu):
             spec["cpu_samples_ms"] = [x * 1000.0 for x in measured["cpu_samples"][lang]]
             spec["cpu_stats_ms"] = stats_ms(spec["cpu_samples_ms"])
         spec["sched_retries"] = measured.get("sched_retries", {}).get(lang, 0)
-        actual = measured["outputs"].get(lang, "").strip()
-        oracle_text = oracle["stdout"].decode("utf-8", "replace").strip()
+        actual = measured["outputs"].get(lang, "").replace("\r\n", "\n").strip()
+        oracle_text = oracle["stdout"].decode("utf-8", "replace").replace("\r\n", "\n").strip()
         spec["output_matches_oracle"] = actual == oracle_text
         if not spec["output_matches_oracle"]:
             record_mismatch(spec, actual.encode("utf-8"), oracle, "timed runs (pinbench strip)")
@@ -614,13 +651,21 @@ def render_markdown(report):
     lines.append("")
     lines.append("## 编译参数与缓存")
     lines.append("")
-    lines.append("- PyAdamas：`<compiler> build -O2 -o <exe> <src.py>`；设置 `PYADAMAS_NO_PROGCACHE=1`、`PYADAMAS_CODEGEN_JOBS=1`、`PYADAMAS_STDLIB_DIR=<repo>/stdlib`，禁用程序缓存；不使用 `--rebuild`（当前编译器拒绝）；模块缓存未清空。")
-    lines.append("- Go：`go build -o <exe> <src.go>`（Go 默认；GOCACHE 未清空）。")
-    if suite == "classic":
-        lines.append("- C++：`g++ -O2 -std=c++17 -o <exe> <src.cpp>`。")
-        lines.append("- C：`gcc -O2 -o <exe> <src.c> -lm`。")
-        lines.append("- Rust：`rustc -C opt-level=2 -o <exe> <src.rs>`；Rust 状态：`%s`。" % report["rust"]["status"])
+    if report["settings"].get("max_opt"):
+        lines.append("- 模式：`--max-opt`（各语言使用最高常规优化）。PyAdamas：`<compiler> build -O3 -o <exe> <src.py>`（build 支持的最高档 -O0/-O2/-O3；LTO 仅 Linux 支持）；设置 `PYADAMAS_NO_PROGCACHE=1`、`PYADAMAS_CODEGEN_JOBS=1`、`PYADAMAS_STDLIB_DIR=<repo>/stdlib`，禁用程序缓存；模块缓存未清空。")
+        lines.append("- Go：`go build -o <exe> <src.go>`（Go 默认已开启常规优化与内联；为保持内存安全等价不关闭边界检查；GOCACHE 未清空）。")
+        if suite == "classic":
+            lines.append("- C++：`g++ -O3 -march=native -std=c++17 -o <exe> <src.cpp>`。")
+            lines.append("- C：`gcc -O3 -march=native -o <exe> <src.c> -lm`。")
+            lines.append("- Rust：`rustc -C opt-level=3 -C target-cpu=native -C lto=fat -C codegen-units=1 -o <exe> <src.rs>`；Rust 状态：`%s`。" % report["rust"]["status"])
     else:
+        lines.append("- PyAdamas：`<compiler> build -O2 -o <exe> <src.py>`；设置 `PYADAMAS_NO_PROGCACHE=1`、`PYADAMAS_CODEGEN_JOBS=1`、`PYADAMAS_STDLIB_DIR=<repo>/stdlib`，禁用程序缓存；不使用 `--rebuild`（当前编译器拒绝）；模块缓存未清空。")
+        lines.append("- Go：`go build -o <exe> <src.go>`（Go 默认；GOCACHE 未清空）。")
+        if suite == "classic":
+            lines.append("- C++：`g++ -O2 -std=c++17 -o <exe> <src.cpp>`。")
+            lines.append("- C：`gcc -O2 -o <exe> <src.c> -lm`。")
+            lines.append("- Rust：`rustc -C opt-level=2 -o <exe> <src.rs>`；Rust 状态：`%s`。" % report["rust"]["status"])
+    if suite != "classic":
         lines.append("- realistic 只使用同名 PyAdamas + Go 程序（跳过 `run_realistic.py`）；不加入 C++/C/Rust。")
     lines.append("- 编译并链接耗时每用例每语言测量一次；运行耗时为 `pinbench.measure_case` 的独立墙钟样本，并记录 CPU 时间。")
     lines.append("")
@@ -817,13 +862,17 @@ def run_benchmark(args):
             "rounds": args.rounds, "warmup": WARMUP,
             "oracle_runs": ORACLE_RUNS, "oracle_timed": False,
             "pinned": True, "pin_cpu": cpu,
+            "max_opt": bool(getattr(args, "max_opt", False)),
+            "affinity_backend": ("win32 SetProcessAffinityMask + GetProcessTimes "
+                                 "(16ms clock-tick allowance on wall/cpu)"
+                                 if os.name == "nt" else "taskset + RUSAGE_CHILDREN"),
             "timeout_sec": args.timeout,
             "timing_includes_startup": True,
             "main_metric": "min", "report_stats": ["median", "p10"],
             "noise_limit_median_over_min": NOISE_LIMIT,
             "compile_link_measured": True,
             "pyadamas_program_cache": False,
-            "pyadamas_build_flags": ["-O2"],
+            "pyadamas_build_flags": ["-O3"] if bool(getattr(args, "max_opt", False)) else ["-O2"],
             "pyadamas_codegen_jobs": 1,
             "languages": present_langs,
             "cases": [c["name"] for c in case_results],
@@ -854,6 +903,9 @@ def build_parser():
     ap.add_argument("--md", required=True)
     ap.add_argument("--suite", choices=("classic", "realistic"), default="classic")
     ap.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
+    ap.add_argument("--max-opt", action="store_true",
+                    help="各语言最高常规优化：PyAdamas -O3；C/C++ -O3 -march=native；"
+                         "Rust opt-level=3 + target-cpu=native + fat LTO + codegen-units=1；Go 默认已开启常规最高优化")
     ap.add_argument("--pin-cpu", default="auto")
     ap.add_argument("--rustc", default=os.environ.get("RUSTC", "rustc"))
     ap.add_argument("--go", default=os.environ.get("GO_BIN") or pinbench.find_go())

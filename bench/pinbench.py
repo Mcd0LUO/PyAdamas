@@ -25,13 +25,16 @@ taskset 绑同一个核执行。
 import json
 import os
 import random
-import resource
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
+
+if os.name != "nt":
+    import resource
 try:
     import statistics
 except ImportError:  # pragma: no cover
@@ -57,7 +60,9 @@ class MeasureError(RuntimeError):
 # ---------------------------------------------------------------- 环境探测
 
 def cpuset():
-    """当前进程 cpuset 允许的逻辑 CPU 列表（升序）。"""
+    """当前进程 cpuset 允许的逻辑 CPU 列表（升序）。Windows 取全部逻辑核。"""
+    if os.name == "nt":
+        return list(range(os.cpu_count() or 1))
     try:
         with open("/proc/self/status", encoding="utf-8") as f:
             for line in f:
@@ -126,6 +131,9 @@ def warm_cpu(cpu, ms=200):
     """
     if ms <= 0:
         return
+    if os.name == "nt":
+        _warm_cpu_win(cpu, ms)
+        return
     try:
         old = os.sched_getaffinity(0)
         os.sched_setaffinity(0, {int(cpu)})
@@ -142,8 +150,39 @@ def warm_cpu(cpu, ms=200):
             pass
 
 
+def _warm_cpu_win(cpu, ms):
+    """Windows 下临时把当前 Python 进程绑到测量核上烧高频，结束后恢复原亲和掩码。"""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.GetProcessAffinityMask.argtypes = [wintypes.HANDLE,
+                                           ctypes.POINTER(ctypes.c_size_t),
+                                           ctypes.POINTER(ctypes.c_size_t)]
+    k32.GetProcessAffinityMask.restype = wintypes.BOOL
+    k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    k32.SetProcessAffinityMask.restype = wintypes.BOOL
+    old = ctypes.c_size_t(0)
+    sys_mask = ctypes.c_size_t(0)
+    if not k32.GetProcessAffinityMask(k32.GetCurrentProcess(), ctypes.byref(old),
+                                      ctypes.byref(sys_mask)):
+        return
+    if not k32.SetProcessAffinityMask(k32.GetCurrentProcess(),
+                                      ctypes.c_size_t(1 << int(cpu))):
+        return
+    try:
+        end = time.perf_counter() + ms / 1000.0
+        while time.perf_counter() < end:
+            pass
+    finally:
+        k32.SetProcessAffinityMask(k32.GetCurrentProcess(), old)
+
+
 def _cpu_busy_delta(interval=0.5):
-    """两次 /proc/stat 采样之间每个 CPU 的 (忙 tick, 总 tick)。"""
+    """两次 /proc/stat 采样之间每个 CPU 的 (忙 tick, 总 tick)。Windows 无 /proc 返回空。"""
+    if os.name == "nt":
+        time.sleep(min(interval, 0.2))
+        return {}
     def snap():
         d = {}
         with open("/proc/stat", encoding="utf-8") as f:
@@ -169,6 +208,8 @@ def _cpu_busy_delta(interval=0.5):
 
 
 def _taskset_ok(cpu):
+    if os.name == "nt":
+        return 0 <= int(cpu) < (os.cpu_count() or 1)
     try:
         return subprocess.run(["taskset", "-c", str(cpu), "true"],
                               capture_output=True).returncode == 0
@@ -190,6 +231,14 @@ def pick_cpu(preferred=None):
         if not _taskset_ok(cpu):
             raise SystemExit("error: taskset -c %d 不可用（cpuset 限制？）" % cpu)
         return cpu
+
+    # Windows 无 /proc/stat 逐核负载：固定取允许列表最后一核（避开常被系统占用的低编号核），
+    # 或由 --pin-cpu 显式指定。
+    if os.name == "nt":
+        best = allowed[-1]
+        if _taskset_ok(best):
+            return best
+        raise SystemExit("error: Windows 下无可用绑核 CPU：%s" % allowed)
 
     busy = {}
     try:
@@ -272,6 +321,8 @@ def noise_ratio(st):
 
 def _children_cpu():
     """所有已回收子进程的 CPU 时间（user+sys，秒）。用于诊断 wall 是否被调度污染。"""
+    if os.name == "nt":
+        return None
     try:
         r = resource.getrusage(resource.RUSAGE_CHILDREN)
         return r.ru_utime + r.ru_stime
@@ -279,7 +330,155 @@ def _children_cpu():
         return None
 
 
+def _run_pinned_win(argv, cpu):
+    """Windows 原生绑核运行：CreateProcessW(CREATE_SUSPENDED) -> SetProcessAffinityMask
+    -> ResumeThread -> WaitForSingleObject，进程 CPU 时间取 GetProcessTimes（user+kernel）。
+
+    不经 taskset 之类中间 wrapper，stdout/stderr 重定向到临时文件避免管道写满死锁。
+    返回 (wall 秒, cpu 秒, CompletedProcess(returncode, stdout:str, stderr:str))。
+    """
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class STARTUPINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.POINTER(ctypes.c_ubyte)),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD),
+        ]
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [("dwLow", wintypes.DWORD), ("dwHigh", wintypes.DWORD)]
+
+    k32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+        ctypes.POINTER(STARTUPINFOW), ctypes.POINTER(PROCESS_INFORMATION)]
+    k32.CreateProcessW.restype = wintypes.BOOL
+    k32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    k32.SetHandleInformation.restype = wintypes.BOOL
+    k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    k32.SetProcessAffinityMask.restype = wintypes.BOOL
+    k32.ResumeThread.argtypes = [wintypes.HANDLE]
+    k32.ResumeThread.restype = wintypes.DWORD
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME)]
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    STARTF_USESTDHANDLES = 0x100
+    HANDLE_FLAG_INHERIT = 0x1
+    CREATE_SUSPENDED = 0x4
+    CREATE_NO_WINDOW = 0x08000000
+    WAIT_OBJECT_0 = 0x0
+    WAIT_TIMEOUT = 0x102
+
+    argv = [str(x) for x in argv]
+    cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline(argv))
+    app = argv[0]
+
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        h_out = msvcrt.get_osfhandle(out_f.fileno())
+        h_err = msvcrt.get_osfhandle(err_f.fileno())
+        k32.SetHandleInformation(wintypes.HANDLE(h_out), HANDLE_FLAG_INHERIT,
+                                 HANDLE_FLAG_INHERIT)
+        k32.SetHandleInformation(wintypes.HANDLE(h_err), HANDLE_FLAG_INHERIT,
+                                 HANDLE_FLAG_INHERIT)
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                    ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        h_in = k32.CreateFileW("NUL", 0x80000000, 3, None, 3, 0, None)
+        if not h_in or h_in == wintypes.HANDLE(-1).value:
+            h_in = None
+        else:
+            k32.SetHandleInformation(h_in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        si = STARTUPINFOW()
+        si.cb = ctypes.sizeof(STARTUPINFOW)
+        si.dwFlags = STARTF_USESTDHANDLES
+        si.hStdOutput = wintypes.HANDLE(h_out)
+        si.hStdError = wintypes.HANDLE(h_err)
+        si.hStdInput = h_in if h_in else wintypes.HANDLE(0)
+        pi = PROCESS_INFORMATION()
+        t0 = time.perf_counter()
+        ok = k32.CreateProcessW(app, cmdline, None, None, True,
+                                CREATE_SUSPENDED | CREATE_NO_WINDOW, None, None,
+                                ctypes.byref(si), ctypes.byref(pi))
+        if not ok:
+            err = ctypes.get_last_error()
+            raise OSError(err, "CreateProcessW failed for %r" % app)
+        try:
+            if not k32.SetProcessAffinityMask(pi.hProcess,
+                                              ctypes.c_size_t(1 << int(cpu))):
+                err = ctypes.get_last_error()
+                k32.TerminateProcess(pi.hProcess, 1)
+                raise OSError(err, "SetProcessAffinityMask failed")
+            k32.ResumeThread(pi.hThread)
+            k32.CloseHandle(pi.hThread)
+            pi.hThread = None
+            rc_wait = k32.WaitForSingleObject(
+                pi.hProcess, int(RUN_TIMEOUT * 1000))
+            t1 = time.perf_counter()
+            if rc_wait == WAIT_TIMEOUT:
+                k32.TerminateProcess(pi.hProcess, 1)
+                k32.WaitForSingleObject(pi.hProcess, 5000)
+                raise subprocess.TimeoutExpired(argv, RUN_TIMEOUT)
+            if rc_wait != WAIT_OBJECT_0:
+                err = ctypes.get_last_error()
+                raise OSError(err, "WaitForSingleObject failed")
+            code = wintypes.DWORD(0)
+            k32.GetExitCodeProcess(pi.hProcess, ctypes.byref(code))
+            ft = [FILETIME() for _ in range(4)]
+            cpu_t = None
+            if k32.GetProcessTimes(pi.hProcess, *[ctypes.byref(x) for x in ft]):
+                ktime = (ft[2].dwHigh << 32) | ft[2].dwLow
+                utime = (ft[3].dwHigh << 32) | ft[3].dwLow
+                cpu_t = (ktime + utime) * 1e-7
+            out_f.seek(0)
+            err_f.seek(0)
+            out_b = out_f.read()
+            err_b = err_f.read()
+            p = subprocess.CompletedProcess(
+                argv, code.value,
+                out_b.decode("utf-8", "replace").replace("\r\n", "\n"),
+                err_b.decode("utf-8", "replace").replace("\r\n", "\n"))
+            return t1 - t0, cpu_t, p
+        finally:
+            if pi.hThread:
+                k32.CloseHandle(pi.hThread)
+            k32.CloseHandle(pi.hProcess)
+            if h_in:
+                k32.CloseHandle(h_in)
+
+
 def _run_pinned(argv, cpu):
+    if os.name == "nt":
+        return _run_pinned_win(argv, cpu)
     c0 = _children_cpu()
     t0 = time.perf_counter()
     p = subprocess.run(["taskset", "-c", str(cpu)] + list(argv),
@@ -347,7 +546,12 @@ def measure_case(name, langs, cpu, rounds=15, warmup=1, seed=0x5EED,
                 if best is None or t < best[0]:
                     best = (t, cpu_t)
                 infl = t / cpu_t if (cpu_t and cpu_t > 0) else 1.0
-                if infl <= max_sched_inflation:
+                # Windows GetProcessTimes 的 FILETIME 粒度是系统时钟滴答（约 15.625ms），
+                # 短进程的 cpu_t 量化误差可达 1 个滴答；判定上限加一个滴答容差，
+                # 避免把正常的启动/退出开销误判为被抢占而反复重测。
+                if infl <= max_sched_inflation or (
+                        os.name == "nt" and cpu_t is not None
+                        and t <= cpu_t * max_sched_inflation + 0.016):
                     break
                 if attempt < retries:
                     retried[lang] += 1
