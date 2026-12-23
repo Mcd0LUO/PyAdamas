@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-_py = "python" if sys.platform == "win32" else "python3"
+_py = sys.executable if sys.argv[0].endswith(".py") else ("python" if sys.platform == "win32" else "python3")
 d = Path(tempfile.mkdtemp())
 out = d / "out.txt"
 
@@ -30,7 +30,7 @@ print("file_out", r.returncode, repr(r.stderr))
 print("file_content", repr(out.read_text()))
 
 r = subprocess.run([_py, "-c", "import sys; x = sys.stdin.readline().strip(); sys.stdout.buffer.write(('got:' + x + '\\n').encode()); sys.stdout.buffer.flush()"],
-                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                   stdout=subprocess.PIPE, text=True, input="hello\n")
 print("stdin_pipe", r.returncode, repr(r.stdout))
 
 r = subprocess.run([_py, "-c", "import sys; sys.stdout.buffer.write(b'ignored\\n'); sys.stdout.buffer.flush()"],
@@ -46,6 +46,6 @@ print("rc", r.returncode)
 # stderr_stdout 0 'merged\nboth\n'
 # file_out 0 'bad\n'
 # file_content 'redirected\n'
-# stdin_pipe 0 'got:\n'
+# stdin_pipe 0 'got:hello\n'
 # stdin_devnull 0 'ignored\n'
 # rc 3

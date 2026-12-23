@@ -20,7 +20,7 @@ def child() -> None:
 def run() -> None:
     cmd: list[str] = []
     if sys.argv[0].endswith(".py"):
-        cmd.append("python3")
+        cmd.append(sys.executable)
     cmd.append(sys.argv[0])
     cmd.append("--child")
     r = subprocess.run(cmd, capture_output=True, text=True)

@@ -103,7 +103,7 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/t
 
 ## 6. 测试用例写法
 
-- **新用例不编号**（不要 `570_xxx.py`），直接用有意义的文件名；当前 gate 语料在 `tests/compiler/`（`tests/run/` 属旧套件，保留历史编号）。
+- **新用例不编号**（不要 `570_xxx.py`），直接用有意义的文件名；gate 双档行为语料主集在 `tests/run/*.py`（当前 884 个，含历史编号与不编号长尾用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 的 894 例；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按各自契约验收。
 - **不要用 `f<数字>` 前缀**（旧反例组脚本会把它当反例组处理）；
 - **不要打印墙钟时间**（双档比较会判不一致）；
 - 输出要与 CPython 逐字节可比；不确定顺序时先排序再打印。

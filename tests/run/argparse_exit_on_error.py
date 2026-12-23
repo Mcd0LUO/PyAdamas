@@ -1,17 +1,8 @@
 # argparse exit_on_error=False 的 ArgumentError 抛出边界、多选项 / 连接显示、
-# --long=1 歧义报错。与 CPython 3.11 输出逐字节对拍。
+# --long=1 歧义报错。与 CPython 3.11 输出逐字节对拍（3.14 改了 exit_on_error=False 缺必填的退出码）。
 import argparse
 import subprocess
 import sys
-
-
-def choice_head(s: str) -> str:
-    # choices 候选列表本身 PyAdamas 对齐 CPython 3.14 不带引号口径，
-    # 这里只比对 ArgumentError 中 CPython 3.11/3.14 一致的参数名与值部分。
-    i = s.find(" (choose from")
-    if i < 0:
-        return s
-    return s[:i]
 
 
 def child(kind: str, argv: list[str]) -> None:
@@ -92,7 +83,7 @@ p2.add_argument("-c", "--choice", choices=["a", "b"])
 try:
     p2.parse_args(["--choice", "z"])
 except argparse.ArgumentError as e:
-    print("AE-choice", choice_head(str(e)))
+    print("AE-choice", str(e))
 
 p3 = argparse.ArgumentParser(prog="e", exit_on_error=False)
 p3.add_argument("-f", "--foo")
@@ -183,7 +174,7 @@ run_child("pos-mv", ["bad"])
 # AE argument -n/--num: invalid int value: 'bad'
 # AE argument -n/--num: invalid int value: 'bad'
 # AE argument --only: invalid int value: 'bad'
-# AE-choice argument -c/--choice: invalid choice: 'z'
+# AE-choice argument -c/--choice: invalid choice: 'z' (choose from 'a', 'b')
 # AE argument -f/--foo: expected one argument
 # AE argument -f/--foo: expected one argument
 # AE argument -n/--num: expected 2 arguments

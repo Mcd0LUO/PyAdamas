@@ -361,3 +361,56 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 - **跨平台遗留与诚实边界**：
   - 本轮未在本地跑 Linux `--merge`（按用户本机开发要求）。所有 `src/` 改动都在 `lower` 组（7 个分片 + `process_calls.py`，全部 ≤1200 行）；POSIX C 已做编译告警检查与跨平台分支审查，10 个新正例的期望文本均与宿主/ Linux CPython 对齐且平台差异走 `sys.platform` 分支。跨平台合并前仍应在 Linux 跑一次 `--merge`（或交给 CI `ubuntu-latest`）。
   - 排查中确认一个**既有**（非本批引入）编译器诊断缺陷：对任何未登记的 `from os import <名字>`（即便是不存在的成员名 `no_such_member_xyz`），若紧跟 `<名字>[k] = v` 下标赋值，编译器在 `ImportFrom` 语句降级前的预扫描阶段抛内部 `IndexError: list index out of range`（rc=1 + traceback）而非干净的 `unsupported` 编译错误；`from os import environ` 在不触发该下标预扫描的路径已由本批显式 `unsup` 给出干净诊断。建议后续单独排查全局下标写预扫描对未绑定名字 `-1` 槽位的索引保护。
+
+## 宿主 CPython 升级（3.11.0 → 3.14.11）与复验记录
+
+本节为宿主开发环境升级记录；上方各小节标注了具体提交/基线的历史实测数字（3.11.0、884 例、801 个单测等口径）均保留当时实测原值不改。`.github/workflows/selfhost.yml` 的 Windows CI 仍固定 `python-version: '3.12'`，未随本机升级改动。
+
+- **升级前的本机环境病灶**：
+  - `C:\Program Files\Python314` 曾在历史卸载后残留（只剩 `Doc`/`Lib`、无 `python.exe`），却仍在机器 PATH 最前面并重复出现两次；因此 `python` 一路落到后面的 `D:\env\python311`（**Python 3.11.0**）。
+  - `python3` 没有真解释器命中，落到 `WindowsApps\python3.exe` 商店占位 stub（退出码 49）。
+  - `py` 启动器默认项指向 `C:\Python313\python.exe`，但该目录在磁盘上已不存在（`HKLM\...\PythonCore\3.13` 注册表残留 + MSI 卸载残留条目）。
+- **升级后的安装与 PATH（全部实跑验证）**：
+  - 使用官方 `python-3.14.11-amd64.exe` 全新安装到 `C:\Program Files\Python314`（安装包 `sha256=6151191bc5710e215e92edd214056313415330105e563c8028b78054539dabae` 与 winget `Python.Python.3.14` 3.14.11 清单完全一致，Authenticode 签名 `Valid` 且签发者为 `Python Software Foundation`）。`InstallAllUsers=1`、`PrependPath=0`、`Include_launcher=0`（保留原 Python Launcher），默认全用户目标目录即 `C:\Program Files\Python314`。
+  - python.org Windows 安装器不生成 `python3.exe`，已在 `C:\Program Files\Python314` 内将 `python.exe` 复制为 `python3.exe`，使 `python3` 优先命中真解释器而不触发商店 stub。
+  - 机器 PATH 去重后前两项为 `C:\Program Files\Python314` 与 `C:\Program Files\Python314\Scripts`；`D:\env\python311` **原样保留在机器 PATH 后续位置**（3.11.0 与其已安装的第三方包均未改动，可用 `py -3.11` 或显式路径调用）。
+  - 删除了指向不存在目录的 `HKLM\SOFTWARE\Python\PythonCore\3.13` 与安装前残缺的 `3.14` `PythonCore` 键（删除前均已 `reg export` 备份到 `build/py314-install/*.reg`；第三方 MSI 卸载历史条目未清理）。
+  - 用从注册表重新读取的 `Machine Path + User Path` 起全新子进程实测：`where python` 首项 `C:\Program Files\Python314\python.exe`，`where python3` 首项 `C:\Program Files\Python314\python3.exe`；`python --version` 与 `python3 --version` 均为 `Python 3.14.11`；`py -0p` 为 `-V:3.14 *`（`C:\Program Files\Python314\python.exe`）与 `-V:3.11`（`D:\env\python311\python.exe`），无失效 3.13 项；`py -3.11 --version` 仍输出 `Python 3.11.0`；`python3 -m pip --version` 为 `pip 26.3`。**注意**：升级前已打开的终端、IDE/Trae 等父进程仍持有旧 PATH 快照，需重启这些进程后才会自动继承新 PATH。
+- **本机 `build/win` 切换到 Python 3.14.11**：
+  - 原 CMake 缓存 `_Python3_EXECUTABLE` 仍指向 `D:/env/python311/python.exe`；已执行 `cmake -S . -B build/win -DPython3_EXECUTABLE="C:/Program Files/Python314/python.exe"`，缓存变为 `C:/Program Files/Python314/python.exe`（3.14.11）。CTest 的 `pyadamas_value_and_handoff` 与 `pyadamas_register_liveness` 经 `ctest -N -V` 确认均改为调用 `C:\Program Files\Python314\python.exe`；`cmake --build build/win` 调用的 `bootstrap/build.py` 也随之使用 3.14.11。
+  - 切换后增量构建退出 0（19/19 native objects 命中缓存），`pyadamas.exe` 二进制 sha256 前后均为 `5a31ac87468da4d7c30f289e60d5ca34a3abe79dea96faf00db6ad6ec56ba33a`（`source_sha256` 同为 `3502b1e1364f06cad253080bfa1526d5bed0936b92666afada58aac86b80dad4`），**编译器产物本身未因宿主 Python 更换而变化**。因为 `src/`、`runtime/`、编译器二进制与全量语料均未变，本轮未重跑 `--win64` 全量验收（其最近全绿报告对应的编译器 sha256 与当前二进制完全相同）。
+- **Python 3.14.11 下实跑复验（本机 Windows，`PATH` 前置 Python314）**：
+  - CI 同款命令 `python -m unittest discover -s bootstrap -p "test_build.py"`：**Ran 90 tests，`OK`（90/90）**。升级前 3.11.0 下该测试文件 `setUpClass` 因缺 PEP 649 延迟注解抛 `NameError` 无法运行；3.14.11 下 PEP 649 生效全部恢复执行。其中 `test_runtime_contract_against_c` 首次运行暴露一个独立的 Windows 移植缺口：[runtime_signatures.py](../bootstrap/runtime_signatures.py) 直接调 `cc -std=gnu11` 预处理 `rt_*.c` 时未像 CMake 那样加 `-I win_shim`，导致 MinGW 找不到 `<sys/utsname.h>`；已在 `sys.platform == "win32"` 分支补上 `-I win_shim`（该脚本仅被 `test_build.py` 调用，不进生产编译链、不进 `src/` 拼合清单），修复后 90/90 通过。
+  - `ctest --test-dir build/win --no-tests=error --output-on-failure`：**7/7** 通过，`Total Test time = 66.29 sec`（口径：单独运行 CTest、未与 `fixedpoint`/O0/O2 语料并发；上方 `129.52s` 是 `--win64` 七 lane 并发口径，两者不可直接对比快慢）。`pyadamas_value_and_handoff` 单项本次 `60.25s`。
+  - `python tools/win_smoke.py build/win/pyadamas.exe`：**60/60** 通过（exit 0）。
+  - `python tools/test_win_corpus.py`：**4/4** 通过（`OK`）。
+  - 顺带用 Python 3.14.11 实测 [250_argparse_basic.py](../tests/run/250_argparse_basic.py)、[251_argparse_errors.py](../tests/run/251_argparse_errors.py)、[252_argparse_help.py](../tests/run/252_argparse_help.py) 对拍其既有 `# --- expect ---`：`250` 与 `252` **100% 逐字节一致**（`rc=0`；`250` 在 3.11 下第 14 行交错 `nargs="*"` 报 `unrecognized arguments` 是 3.11 旧行为，3.14.11 下 `parse_args` 结果与 PyAdamas 相同；`252` 的 `-n, --num NUM` 调用形正是 3.14 格式）；`251` 在 3.14.11 下可完整跑完 42 行输出且仅差 **1 行**：`choices` 的 `(choose from 'a', 'b')` 带引号（CPython 3.14.11 实测仍带引号，此处记录 P0 前的升级时点状态；随后 P0 已把该候选列表对齐并同步 `251` 期望，见下节）。
+
+## P0 测试清理收尾（基于 CPython 3.14.11 宿主）
+
+按 P0 清单收尾既有测试对标准库/旧版 CPython 的妥协写法；`250` 与 `252` 在 3.14.11 下不改测试逻辑已与期望一致，故不改其参数/格式期望。本节改动仅涉及 `stdlib/argparse.py` 一处纯标准库行为对齐与 `tests/run` 测试清理及文档口径修正，不改 `src/` 与 `runtime/`。
+
+- **`argparse` `choices` 报错候选列表对齐 CPython**：`stdlib/argparse.py` 的 `_check_choices` 与子命令 choices 检查两处由 `str(c)` 改为 `repr(str(c))` 拼接（CPython 3.14.11 实测 `choices=["a","b"]` 打 `(choose from 'a', 'b')`、整数 `choices=[1,2]` 也打 `(choose from '1', '2')` 带引号形式，故用 `repr(str(c))` 而非裸 `repr`），docstring 同步更新。随之：
+  - `tests/run/251_argparse_errors.py` 的 `choice` 期望更新为带引号 `(choose from 'a', 'b')`；同时与 `tests/run/252_argparse_help.py`、`tests/run/sys_exit_str.py` 一起把 `.py` 分支的 `cmd.append("python3")` 改为 `cmd.append(sys.executable)`（PyAdamas `.exe` 分支不走该分支，消除 Windows 上 `python3` 商店 stub 导致 CPython 分支无法运行的问题）。
+  - `tests/run/argparse_exit_on_error.py` 删除原先为绕开无引号差异而写的 `choice_head` 前缀截断函数，直接打印完整 `str(e)`；期望补回 `(choose from 'a', 'b')`。该文件测的是 `exit_on_error=False` 在 CPython **3.11** 下的退出码（缺 `required` 仍 rc=2；实测 CPython **3.14.11** 已改为未捕获 `ArgumentError` rc=1，属版本差异），注释明确按 3.11 对拍并在 3.11.0 实测一致。
+- **`subprocess` stdin 测试去掉「空喂 EOF」变通**：`tests/run/subprocess_run_streams.py` 原先开 `stdin=subprocess.PIPE` 却不传输入、断言子进程读 EOF 得到 `'got:\n'`；现改为传 `input="hello\n"`（不传显式 `stdin`，因为 `input` 已隐含 `stdin=PIPE`，显式同传在 CPython 与 PyAdamas 都会抛 `ValueError`——本轮首次改时误加显式 `stdin` 已被实测正确拦截），期望改为 `stdin_pipe 0 'got:hello\n'`，真正验证管道输入。它与 `tests/run/516_stdin_streaming.py`、`tests/run/517_json_dynamic.py` 的 `_py` 在 `.py` 分支改用 `sys.executable`（`.exe` 分支保留原 `"python"`/`"python3"` 口径不变）。
+- **`os` 测试卫生与过时注释**：`tests/run/81_os_extra.py` 改用 `tempfile.mkdtemp` 独立临时目录 + `try/finally` 中 `shutil.rmtree(..., ignore_errors=True)` 清理（替换原先共享系统临时目录下固定名 `py23_os_test_dir` 的写法，消除 `--win64` 下 O0/O2 并发 lane 互相 `rmdir`/`remove` 撞车风险），路径操作改为 `os.path.join/isdir/exists/...` 属性访问（顺带覆盖 `os.path.x` 链），修正过时的「不支持 `os.path.xxx` 属性链」注释，权限字面量 `448` 改为 `0o644`；14 行期望块保持不变。`tests/run/522_native_os_time.py` 第 10 行「只读快照」过时注释更新为新快照 + 写回说明（测试体与期望未动）。
+- **文档语料口径更正**：`AGENTS.md` §6 与 `docs/compatibility.md`（第 60 行 `argparse` 差异项同步移除 `choose from`，已对齐）原先写「当前 gate 语料在 `tests/compiler/`、`tests/run` 不在 gate」，已按代码实测改为：gate 双档行为语料主集是 `tests/run/*.py`（884 个）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个）= `select_cases(full=True)` 的 **894** 例；`tests/compiler/` 下 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 验收；不在 gate 的旧目录明确为 `tests/fail`/`tests/strict`/`tests/modules`/`tests/unsupported`。
+
+- **实跑验证数字**（宿主与编译器路径均实跑）：
+  - 定向三档（辅助脚本 `build/p0-verify/verify_p0.py` 与补测命令，不入库）：上述受改动/相关的 10 个 `tests/run` 正例（`250/251/252/argparse_exit_on_error/81_os_extra/522_native_os_time/subprocess_run_streams/516_stdin_streaming/517_json_dynamic/sys_exit_str`）在 PyAdamas 下 `-O0`/`-O2`/`-O3` 共 **30/30** 通过（rc=0、stdout 原始字节 == `# --- expect ---`，逐字节 LF 一致）。
+  - CPython 对拍：`250`/`251`/`252` 在宿主 **CPython 3.14.11** 下 **3/3** 与期望块逐字节一致（rc=0、stderr 空）；`argparse_exit_on_error.py` 在 `D:\env\python311`（**CPython 3.11.0**）下 **1/1** 与期望块逐字节一致（3.14.11 下仅 `exit_on_error=False` 缺 `required` 一项因 CPython 版本行为变化不同，已在注释说明）。
+  - 原生 Windows 完整 `--win64`（宿主 `PATH` 前置 `Python314`，`bash tools/checkall.sh --win64 --jobs 8` 的 `python3` 与 `python` 实测均为 **Python 3.14.11**）：**退出码 0**，`gate-win64.json` 的 `failures=[]`、`fixedpoint_passed=true`，总耗时 **249.36s**（`seconds=249.357...`；对照记录：同一台机器此前在 Python 3.11.0 宿主下的全绿 `--win64` 为 348.34s、含并发清理竞态的一轮为 334.02s；宿主解释器与 lane 调度时序均不同，此处仅作同命令口径的数字记录）。各 lane 全部 `rc=0`：
+
+    | lane | rc | 耗时 | 实测结果 |
+    |---|---:|---:|---|
+    | `layout` | 0 | 37.43s | `tests/check_size.sh` 与 188 源文件 ≤1200 行、`selfhost_split_check: OK` |
+    | `test_win_corpus` | 0 | 0.28s | 4 个单测通过（3.14.11 运行） |
+    | `ctest` | 0 | 83.46s | **7/7** 通过（并发 lane 口径下此前为 129.52s） |
+    | `win_smoke` | 0 | 54.78s | **60/60** 通过 |
+    | `fixedpoint` | 0 | 109.16s | Win64 三代固定点通过 |
+    | `O0` | 0 | 235.66s | 894 全集 = **876 `ok` + 18 `skipped` + 0 失败**（`raw_lf_exact=876`） |
+    | `O2` | 0 | 249.11s | 894 全集 = **876 `ok` + 18 `skipped` + 0 失败**（`raw_lf_exact=876`） |
+
+  - 固定点与编译器产物一致性：stage1（当前 `pyadamas.exe`）`sha256=5a31ac87468da4d7c30f289e60d5ca34a3abe79dea96faf00db6ad6ec56ba33a`（与升级前相同）；本次宿主 3.14.11 自举产生的 stage2/stage3 `binary` 均为 `6662b9bc0c9697dc0f94b4cc5ba5278971f1999b748d230db212245b7752ec97`，与此前宿主 3.11.0 下 `--win64` 固定点产物的 `binary` 哈希**完全相同**（跨宿主 Python 版本自举产物字节一致）。
+  - 文档与格式检查：`git diff --check` 通过；`python tools/check_docs_links.py`（在 Python 3.14.11 下执行）：`检查 716 个相对链接，0 个失效`（exit 0）。

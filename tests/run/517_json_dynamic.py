@@ -64,7 +64,7 @@ print(stringify(parse('{"k": [1, null]}')))
 import subprocess
 import sys
 
-_py = "python" if sys.platform == "win32" else "python3"
+_py = sys.executable if sys.argv[0].endswith(".py") else ("python" if sys.platform == "win32" else "python3")
 _code = "import sys; sys.stdout.buffer.write(b'Content-Length: 51\\r\\n\\r\\n{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\"}')"
 p = subprocess.Popen([_py, "-c", _code], stdout=subprocess.PIPE)
 f = p.stdout

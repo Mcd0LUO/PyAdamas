@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-_py = "python" if sys.platform == "win32" else "python3"
+_py = sys.executable if sys.argv[0].endswith(".py") else ("python" if sys.platform == "win32" else "python3")
 
 # 1) 子进程写一行后保持管道开着 1s：readline 必须立刻返回（< 0.5s）。
 p = subprocess.Popen([_py, "-c", "import sys, time; sys.stdout.buffer.write(b'hello\\n'); sys.stdout.buffer.flush(); time.sleep(1)"], stdout=subprocess.PIPE)

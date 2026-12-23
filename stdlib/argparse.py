@@ -45,7 +45,7 @@ usage 合并、子命令区）。
   抛 ArgumentError（str(e) 含 argument <名>: 前缀）；缺 required、必填互斥组、
   ambiguous option、parse_args 未知参数仍走 error 退出码 2（同 CPython）。
 - sys.exit 在 PyAdamas 直接终止进程（C exit），exit(2) 不能被 except SystemExit
-  捕获；choices 的 (choose from a, b) 不带引号（对齐 CPython 3.14 口径）。
+  捕获；choices 报错候选列表按 repr(str(c)) 拼接（如 'a', 'b'，与 CPython 一致）。
 - 负数样式 token（-数字 或 -.数字/-数字.数字且小数点后至少一位数字）在解析器
   没有负数样式选项名时视为参数值；注册了 -1 这类选项名后按选项处理（同 CPython）。
 - 元组 metavar 支持 len 与 nargs 匹配的组合（nargs=None/? 需单元素元组，+ 与
@@ -1319,7 +1319,7 @@ class ArgumentParser:
             return
         parts: list[str] = []
         for c in ch:
-            parts.append(str(c))
+            parts.append(repr(str(c)))
         raise ArgumentError("argument " + _action_display(a) + ": invalid choice: " +
                             repr(value) + " (choose from " + ", ".join(parts) + ")")
 
@@ -1725,7 +1725,7 @@ class ArgumentParser:
                         ch: list[object] = a.choices
                         parts: list[str] = []
                         for c in ch:
-                            parts.append(str(c))
+                            parts.append(repr(str(c)))
                         raise ArgumentError("argument " + nm + ": invalid choice: " +
                                             repr(tok) + " (choose from " + ", ".join(parts) + ")")
                     child = names[tok]

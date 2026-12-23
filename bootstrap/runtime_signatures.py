@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -19,9 +20,11 @@ _HEADER = '#define PA_RC_NO_INLINE\n#include "rt_internal.h"\n'
 
 
 def _cc(runtime: Path, *args: str, source: str = "") -> str:
+    # Windows 宿主 cc（MinGW）默认不含 POSIX sys/* 头，须与 CMake 一致引入 win_shim 垫片头路径。
+    shim = ["-I", "win_shim"] if sys.platform == "win32" else []
     try:
         result = subprocess.run(
-            ["cc", "-std=gnu11", *args], cwd=runtime, input=source,
+            ["cc", "-std=gnu11", *shim, *args], cwd=runtime, input=source,
             capture_output=True, text=True, encoding="utf-8",
         )
     except OSError as error:

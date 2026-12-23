@@ -44,7 +44,7 @@ def child():
 def run(sc, args):
     cmd: list[str] = []
     if sys.argv[0].endswith(".py"):
-        cmd.append("python3")
+        cmd.append(sys.executable)
     cmd.append(sys.argv[0])
     cmd.append("--child")
     cmd.append(sc)
@@ -102,7 +102,7 @@ except TypeError as e:
 # tool: error: argument --x: invalid float value: 'yy'
 # == choice rc=2
 # usage: tool [-h] [--c {a,b}]
-# tool: error: argument --c: invalid choice: 'z' (choose from a, b)
+# tool: error: argument --c: invalid choice: 'z' (choose from 'a', 'b')
 # == one rc=2
 # usage: tool [-h] [--foo FOO]
 # tool: error: argument --foo: expected one argument

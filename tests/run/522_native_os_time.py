@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-# ── os.environ：只读快照 dict[str,str] ──────────────────────────────
+# ── os.environ：每次访问新快照 dict[str,str]（下标写删写回进程环境见 os_environ_write.py）──
 print("env_nonempty", len(os.environ) > 0)
 _home_key = "USERPROFILE" if sys.platform == "win32" else "HOME"
 if _home_key in os.environ:
