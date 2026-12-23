@@ -204,6 +204,16 @@ crc: int = (crc >> 1) & MASK32   # 先算术右移再掩码，等价于逻辑右
 `encode()` / `decode()` 是真正的转换（全 ASCII 时零复制，非 ASCII 拷贝一次）。
 `b"\xff"` 与 `b"\377"` 都是原始字节；`str` 的 `\xNN` 则是 U+00NN 编成 UTF-8。
 
+`b.decode([encoding[, errors]])` 与 `s.encode([encoding[, errors]])` 支持 `utf-8`
+（省略时的默认）、`ascii`、`latin-1` 及常见别名（`utf8`、`us-ascii`、`iso-8859-1`
+等；编码名忽略大小写以及 `-`/`_`/空格），`errors` 支持 `strict`（默认）/`replace`/
+`ignore`。未支持的编码名抛 `LookupError`（`unknown encoding: ...`，空 `bytes` 的
+`decode()` 与 CPython 一样直接返回 `""` 不查编码名）；`errors` 只实现上述三种
+handler，其它名字按 CPython 惰性规则仅在实际遇到编解码错误时才抛
+`LookupError`（`unknown error handler name '...'`）。位置参数与关键字实参按源码
+顺序恰好求值一次，再做参数绑定与类型校验（超参数个数、重复绑定、非 `str` 的
+`encoding`/`errors` 抛 `TypeError`）。
+
 相邻 `bytes` 字面量可以隐式拼接（`b"a" b"b"` → `b"ab"`），但不能和 `str` 混拼——
 `b"a" "b"` 报 `cannot mix bytes and nonbytes literals`（CPython 同款消息）。
 
@@ -228,8 +238,8 @@ b"%05d" % 42             # b'00042'
 `unknown`。
 
 `bytes(...)` 可以把 `list[int]` 转成字节串（元素必须在 0..255，越界抛
-`ValueError`），`bytes(n)` 生成 n 个零字节，`bytes()` 是空字节串；
-传 `bytes` 原样返回。逆向往 `list[int]` 用 `list(b)`。
+`ValueError`），`bytes(n)` 生成 n 个零字节（`n < 0` 抛 `ValueError`），`bytes()` 是
+空字节串；传 `bytes` 原样返回。逆向往 `list[int]` 用 `list(b)`。
 
 ### 列表
 
@@ -713,7 +723,8 @@ key 的哈希/判等按静态类型选：int/bool 用机器字、str 用字节�
 
 - `d.get(k)` / `d.get(k, default)`：缺失时返回默认值；没有默认值时返回
   `None`（静态返回类型是 `Optional[值类型]`，`get(k, default)` 才是值类型）。
-  注意 PyAdamas 里 `None` 就是 `0`——值为 `0` 的项和缺失分不出来；
+  动态值及 `int`/`bool`/`float` 字典的查询可区分缺失与零值（0.953.0 起），
+  显式静态 `Optional[int]` 槽仍有零值歧义，见[动态表示](dynamic-representation.md)；
 - `d.keys()` / `d.values()` / `d.items()`：返回新 list（不是视图），元素
   按插入顺序；`items()` 的元素是 `(key, value)` 元组；
 - `d.update(other)`；

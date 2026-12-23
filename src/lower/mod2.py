@@ -970,6 +970,14 @@ def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
     # Function bodies can read the module identity before entry code exists.
     gadd(m, "__name__", IR_STR)
     gadd(m, "__file__", IR_STR)
+    # Entry scripts have __package__ == __spec__ == None.  Imported modules
+    # always have a string package coordinate (empty for top-level modules).
+    # canonical 序列化锁定 R89 全局表，不注入这两个元数据全局。
+    if policy.module_metadata:
+        package_ty: str = "str | None" if identity.entry == 1 else IR_STR
+        gadd(m, "__package__", package_ty)
+        if identity.entry == 1:
+            gadd(m, "__spec__", IR_NONE)
     m.semantic.signatures_ready = True
     analyze_bodies(m)
     m.semantic.variables.extend(m.globals_n)
@@ -993,7 +1001,24 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     gi_name: int = gfind(m, "__name__")
     store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, m.identity.runtime_name)))
     gi_file: int = gfind(m, "__file__")
-    store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
+    file_v: int = e_const_str(m, f0, intern_str(m, srcpath))
+    if policy.module_metadata:
+        # 运行期按当前工作目录归一化为绝对路径（与 os.path.abspath 调用点同口径）；
+        # 不在编译期把绝对路径烧进常量池，保证同一源码在不同目录编译出的常量一致（三代固定点可复现）。
+        file_v = e_call_rt(m, f0, "pa_os_path_abspath", IR_STR, [file_v])
+        rc_temp_push_borrowed(m, f0, file_v)
+    store_global(m, f0, gi_file, file_v)
+    if policy.module_metadata:
+        gi_package: int = gfind(m, "__package__")
+        if identity.entry == 1:
+            package_value: int = e_const_none(m, f0)
+        else:
+            package_name: str = pymod_package_name(m.identity.runtime_name, srcpath)
+            package_value = e_const_str(m, f0, intern_str(m, package_name))
+        store_global(m, f0, gi_package, package_value)
+        if identity.entry == 1:
+            gi_spec: int = gfind(m, "__spec__")
+            store_global(m, f0, gi_spec, e_const_none(m, f0))
     return (m, env, f0)
 
 # Capture semantic facts before local cleanup rewrites. Strings, generator

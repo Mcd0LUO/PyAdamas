@@ -244,6 +244,93 @@ def ty_opt_strip(ty: str) -> str:
         return oi
     return ty
 
+def split_container_args(ty: str) -> tuple[str, list[str]] | None:
+    prefixes: tuple[str, ...] = ("list[", "set[", "dict[", "tuple[")
+    p: str = ""
+    i: int = 0
+    while i < len(prefixes):
+        if ty.startswith(prefixes[i]) and ty.endswith("]"):
+            p = prefixes[i]
+            break
+        i += 1
+    if p == "":
+        return None
+    inner: str = ty[len(p):len(ty) - 1]
+    args: list[str] = []
+    start: int = 0
+    depth: int = 0
+    j: int = 0
+    while j < len(inner):
+        c: str = inner[j]
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(inner[start:j].strip())
+            start = j + 1
+        j += 1
+    args.append(inner[start:].strip())
+    return p, args
+
+def is_dynamic_container_element_ty(ty: str) -> bool:
+    if ty == "unknown" or ty == "object":
+        return True
+    inner: str = ty_opt_inner(ty)
+    return inner == "unknown" or inner == "object"
+
+def is_numeric_optional_element_ty(ty: str) -> bool:
+    inner: str = ty_opt_inner(ty)
+    return inner != "" and is_num_ty(inner) == 1
+
+def dynamic_numeric_optional_container_guard_args(
+        from_ty: str, to_ty: str) -> tuple[int, int, int] | None:
+    # 运行期只检查真正带 None 标签/混合所有权的元素；静态数值 Optional 容器
+    # 的 0 空槽与既有推断容器路径不受影响。嵌套容器需要逐元素/递归重建，
+    # 属于容器 ABI/RC 评审范围；这里覆盖当前复现的扁平 list/dict/set/tuple。
+    src: str = ty_opt_inner(from_ty) or from_ty
+    dst: str = ty_opt_inner(to_ty) or to_ty
+    sa = split_container_args(src)
+    da = split_container_args(dst)
+    if sa is None or da is None or sa[0] != da[0]:
+        return None
+    kind: str = sa[0]
+    if kind == "list[":
+        if len(sa[1]) != 1 or len(da[1]) != 1:
+            return None
+        if (is_dynamic_container_element_ty(sa[1][0]) and
+                is_numeric_optional_element_ty(da[1][0])):
+            return (0, 0, 1)
+        return None
+    if kind == "set[":
+        if len(sa[1]) != 1 or len(da[1]) != 1:
+            return None
+        if (is_dynamic_container_element_ty(sa[1][0]) and
+                is_numeric_optional_element_ty(da[1][0])):
+            return (1, 1, 0)
+        return None
+    if kind == "tuple[":
+        if len(sa[1]) < 1 or len(da[1]) < 1:
+            return None
+        if (is_dynamic_container_element_ty(sa[1][0]) and
+                is_numeric_optional_element_ty(da[1][0])):
+            return (0, 0, 1)
+        return None
+    if kind == "dict[":
+        if len(sa[1]) != 2 or len(da[1]) != 2:
+            return None
+        check_keys: int = 0
+        check_values: int = 0
+        if (is_dynamic_container_element_ty(sa[1][0]) and
+                is_numeric_optional_element_ty(da[1][0])):
+            check_keys = 1
+        if (is_dynamic_container_element_ty(sa[1][1]) and
+                is_numeric_optional_element_ty(da[1][1])):
+            check_values = 1
+        if check_keys != 0 or check_values != 0:
+            return (1, check_keys, check_values)
+    return None
+
 def tuple_elem_kind(imports_ctx: PyImportContext, ts: list[str]) -> int:
     # list_kind（Tuple 分支）：元素 unknown→3 / 堆→1 / 标量→0；不同→2。
     k: int = 3
@@ -370,6 +457,14 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         from_ty = "unknown"
     if ty_union_domain(to_ty) == 1 and to_ty != "unknown":
         to_ty = "unknown"
+    container_guard = dynamic_numeric_optional_container_guard_args(from_ty, to_ty)
+    if container_guard is not None:
+        e_call_rt(
+            m, f, "pa_dyn_optional_container_guard", IR_INT,
+            [v,
+             e_const_int(m, f, container_guard[0]),
+             e_const_int(m, f, container_guard[1]),
+             e_const_int(m, f, container_guard[2])])
     if from_ty == to_ty:
         return v
     # ── 数值域标量（定宽目标总发 Convert；float 目标从定宽发 Convert；
@@ -447,14 +542,32 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
                 return nv_d
         if from_ty == "unknown" and m.policy.dynamic_values:
             to_o: str = ty_opt_inner(to_ty)
-            tb_d: str = to_o
-            if tb_d == "":
-                tb_d = to_ty
-            if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 0:
-                nv_o: int = e_call_rt(m, f, "pa_dyn_to_optional", to_ty, [v])
+            if to_o != "":
+                # 仅真正的 Optional 目标走可空槽解码（数值可空槽无 None 标签，遇 None 抛 TypeError）。
+                # 非 Optional 目标保留原有口径：动态容器下标与待宽化推断槽不能在此强转。
+                tb_d: str = to_o
+                if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 1:
+                    if tb_d == IR_FLOAT:
+                        nv_num: int = e_call_rt(m, f, "pa_dyn_to_optional_f64", IR_FLOAT, [v])
+                        return coerce(m, f, nv_num, IR_FLOAT, to_ty)
+                    want_bool: int = 1 if tb_d == IR_BOOL else 0
+                    nv_i: int = e_call_rt(
+                        m, f, "pa_dyn_to_optional_scalar", IR_INT,
+                        [v, e_const_int(m, f, want_bool)])
+                    return coerce(m, f, nv_i, IR_INT, to_ty)
+                if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 0:
+                    if tb_d == IR_STR:
+                        nv_o: int = e_call_rt(m, f, "pa_dyn_to_optional_str", to_ty, [v])
+                    else:
+                        nv_o = e_call_rt(m, f, "pa_dyn_to_optional", to_ty, [v])
+                    if fresh_take(f, v) == 1:
+                        fresh_add(f, nv_o)
+                    return nv_o
+            elif is_num_ty(to_ty) == 0 and to_ty != "big" and to_ty != "complex":
+                nv_n: int = e_call_rt(m, f, "pa_dyn_to_optional", to_ty, [v])
                 if fresh_take(f, v) == 1:
-                    fresh_add(f, nv_o)
-                return nv_o
+                    fresh_add(f, nv_n)
+                return nv_n
         if from_ty == IR_FLOAT and to_ty == "unknown":
             bx: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
             rc_temp_push_unknown(m, f, bx)

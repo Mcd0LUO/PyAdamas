@@ -1,0 +1,157 @@
+{
+  "schema": 1,
+  "suite": "p36",
+  "created_for": "P36 performance baseline reconstruction",
+  "boundary": {
+    "legacy_realistic_dir": "bench/realistic",
+    "legacy_snapshot": "bench/p36/legacy/original-realistic",
+    "classic_dir": "bench/compare",
+    "classic_ports_dir": "bench/compare/ports",
+    "historical_results_unchanged": true,
+    "note": "P36 canonical definitions and generated long sources are isolated under bench/p36. The old realistic .py/.go files and all classic RESULTS/report files remain as historical references."
+  },
+  "input_policy": {
+    "generator": "LCG: x=(x*1103515245+12345) mod 2^31; each outer iteration starts at x=seed",
+    "outer_seed": "r for iteration r, starting at 0",
+    "no_language_specific_input": true,
+    "pre_generated_smoke_manifest": "bench/p36/input_manifest.json",
+    "long_n_is_provisional": true,
+    "long_calibration": "Formal quiet-environment runs may adjust N only by the documented complexity model; all five languages and the reference validator must use the same N and generator."
+  },
+  "smoke_n": 8,
+  "target_long_seconds": [0.5, 1.2],
+  "tasks": {
+    "obj_dispatch": {
+      "title": "object dispatch",
+      "validator": "sequence_fnv",
+      "ranking_group": "primary",
+      "rankable": true,
+      "include_in_primary_aggregate": true,
+      "outer_work": "N repetitions over 100 shape objects; each object performs one area() call in fixed order",
+      "inner_count": 100,
+      "input": "fixed shape-type sequence i mod 3 and fields (i,i+1)",
+      "output": ["total", "area_hash over every area result in row-major call order"],
+      "caveats": [
+        "Object layout, virtual dispatch, interface boxes, and allocation are language/runtime implementation costs and are intentionally part of the measured workload.",
+        "The output hash verifies call values/order but does not claim identical machine code or object layout."
+      ]
+    },
+    "rec_memo": {
+      "title": "memoized recursion",
+      "validator": "memo_table_fnv",
+      "ranking_group": "primary",
+      "rankable": true,
+      "include_in_primary_aggregate": true,
+      "outer_work": "N independent Fib(25) memo tables; each run has the same recurrence and 25 cached keys",
+      "inner_count": 25,
+      "input": "constant Fibonacci argument 25; N is the number of independent memoized runs",
+      "output": ["aggregate total", "FNV hash of final memo values for keys 0..25 in ascending key order"],
+      "caveats": [
+        "Dictionary/hash-table implementation is the measured data structure; the fixed key domain is identical across languages.",
+        "The final table hash plus aggregate catches recurrence and ordering errors; all runs have identical input."
+      ]
+    },
+    "sort_struct": {
+      "title": "struct/tuple sorting and aggregation",
+      "validator": "full_sorted_table_and_fnv",
+      "ranking_group": "primary",
+      "rankable": true,
+      "include_in_primary_aggregate": true,
+      "outer_work": "N independent 500-record LCG datasets; each dataset is sorted by (a,b,c) and its third field is summed",
+      "inner_count": 500,
+      "input": "two LCG advances per record: a=x%1000, b=x%1000, c=a+b; seed is outer iteration r",
+      "output": ["sum over all sorted records", "FNV hash of every sorted row", "complete final 500-row table"],
+      "caveats": [
+        "Python tuples and C++/Rust/C value structures have different allocation/layout semantics; this is the intended language-cost comparison.",
+        "Validation checks the complete final order and content, not only the aggregate sum."
+      ]
+    },
+    "queue_sim": {
+      "title": "FIFO event queue",
+      "validator": "fifo_dequeue_sequence_fnv",
+      "ranking_group": "primary",
+      "rankable": true,
+      "include_in_primary_aggregate": true,
+      "outer_work": "N simulations of 200 ticks; arrivals every 3 ticks and delay 3+(t mod 4); expired FIFO prefix is removed and remaining tail is compacted",
+      "inner_count": 200,
+      "input": "arrival/delay schedule depends only on tick t and is identical for every outer repetition",
+      "output": ["aggregate expired count", "FNV hash of arrivals in dequeue order for the final simulation", "aggregate final queue size", "FNV hash of final FIFO tail"],
+      "caveats": [
+        "The legacy Go implementation scanned and removed arbitrary expired positions. P36 uses monotonic deadlines and FIFO prefix expiration for all five languages.",
+        "The tail compaction copy is part of the canonical operation sequence; languages may still differ in allocator and copy implementation."
+      ]
+    },
+    "dict_wordfreq": {
+      "title": "dictionary word frequency and complete tie ordering",
+      "validator": "full_word_table_tie_order_and_fnv",
+      "ranking_group": "primary",
+      "rankable": true,
+      "include_in_primary_aggregate": true,
+      "outer_work": "N independent 400-word LCG texts; each text is counted and all 16 possible words are sorted",
+      "inner_count": 400,
+      "input": "one LCG advance per word; index=x%16 into the fixed 16-word table; seed is outer iteration r",
+      "sort_key": "(-count, word) ascending: count descending, equal-count words ascending lexicographically",
+      "output": ["total word count", "FNV hash of all sorted word/count rows across iterations", "FNV hash of first three words", "complete final 16-row table"],
+      "caveats": [
+        "The legacy Python reverse-sort and Go ascending tie order were inconsistent. P36 fixes both the direction and tie comparator.",
+        "Top-3 length alone is not used as correctness evidence."
+      ]
+    },
+    "str_build": {
+      "title": "deterministic string build and byte transform",
+      "validator": "byte_content_fnv_and_final_line",
+      "ranking_group": "primary",
+      "rankable": true,
+      "include_in_primary_aggregate": true,
+      "outer_work": "N iterations; each creates 60 ASCII digits from one LCG step per digit, joins one element per digit, then scans/copies all 60 bytes while replacing '0' with '_'",
+      "inner_count": 60,
+      "input": "seed is outer iteration r; each digit is the current LCG state modulo 10; all characters are ASCII",
+      "output": ["aggregate transformed length", "FNV hash of every transformed line with newline separators", "final length and exact final line"],
+      "caveats": [
+        "The old task used i%10 with no per-iteration seed and only printed length. P36 adds deterministic varying input and content hashes.",
+        "Python list+join and Go/C/Rust buffer/vector implementations are not instruction-for-instruction identical; they implement the same logical append/join/scan workload. The measured allocation/copy differences are part of the runtime comparison.",
+        "A deliberately repeated-concatenation or growing-builder variant with different copy complexity is grouped as display_only, not folded into this primary result."
+      ]
+    }
+  },
+  "long_n": {
+    "obj_dispatch": 2560000,
+    "rec_memo": 780000,
+    "sort_struct": 15600,
+    "queue_sim": 104000,
+    "dict_wordfreq": 48000,
+    "str_build": 264000,
+    "calibration": "Provisional 4x scaling from the pre-P36 realistic scale documented in bench/realistic/README.md. These are planning values, not a P36 timing measurement. If a quiet calibration shows a substantially different runtime, scale the outer N while preserving fixed inner counts and the LCG generator."
+  },
+  "classic_long": {
+    "target_seconds": [0.5, 1.2],
+    "source_dirs": {
+      "py": "bench/compare",
+      "go": "bench/compare",
+      "cpp": "bench/compare",
+      "c": "bench/compare/ports",
+      "rust": "bench/compare/ports"
+    },
+    "complexity_and_provisional_n": {
+      "binary_trees": {"original_n": 12, "long_n": 16, "model": "perfect-tree nodes/work grows approximately as 2^N; +4 is about 16x"},
+      "collatz": {"original_n": 50000, "long_n": 800000, "model": "linear input range; 16x"},
+      "fannkuch": {"original_n": 8, "long_n": 9, "model": "permutation work grows about N!; +1 is about 9x at N=8"},
+      "fasta": {"original_n": 40000, "long_n": 640000, "model": "linear output length; 16x"},
+      "fib": {"original_n": 32, "long_n": 38, "model": "naive recursion grows about phi^N; +6 is about 13x"},
+      "mandelbrot": {"original_n": 350, "long_n": 1100, "model": "area is N^2; 1100/350 is about 3.14 in each dimension and about 9.9x pixels"},
+      "matmul": {"original_n": 120, "long_n": 300, "model": "dense multiplication is N^3; 2.5x dimension gives about 15.6x"},
+      "nbody": {"original_n": 50000, "long_n": 800000, "model": "linear integration steps; 16x"},
+      "nqueens": {"original_n": 12, "long_n": 14, "model": "search-tree size is case-dependent; +2 is a conservative provisional increment and must be calibrated before a formal run"},
+      "sieve": {"original_n": 500000, "long_n": 8000000, "model": "roughly N log log N; 16x is a conservative linear-range scale"},
+      "spectral_norm": {"original_n": 600, "long_n": 1500, "model": "two N^2 matrix products per iteration; 2.5x dimension gives about 6.25x"},
+      "wordfreq": {"original_n": 200000, "long_n": 3200000, "model": "linear generated token count; 16x"}
+    },
+    "note": "Long classic sources are generated into bench/p36/generated/classic_long and do not modify original sources. Formal calibration must keep all five language N values identical; C/Rust N type annotations are supported by the generator."
+  },
+  "variants": "bench/p36/variants/variants.json",
+  "ranking_policy": {
+    "primary": "All five canonical languages must compile, produce byte-identical LF-normalized output, pass specialized structural checks, and have enough valid samples. Noise exclusion follows tools/multilang_bench.py median/min <=1.10.",
+    "display_only": "Non-isomorphic layouts, deliberately different algorithmic complexity/copy counts, old legacy definitions, and variants that cannot be made operationally equivalent are excluded from primary rankings and aggregate geomeans. They may be reported as separate diagnostic experiments with their own scope.",
+    "classic_12": "The old 12 cases and their existing RESULT/report snapshots remain historical comparisons. P36 long copies are generated separately and must not overwrite them."
+  }
+}

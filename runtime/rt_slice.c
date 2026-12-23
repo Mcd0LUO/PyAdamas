@@ -330,7 +330,11 @@ PyAdamasStr* pa_bytes_from_list(PyAdamasList* items) {
 
 /* bytes(n)：n 个零字节。 */
 PyAdamasStr* pa_bytes_zeros(int64_t n) {
-    if (n <= 0) return str_new_bytes("", 0);
+    if (n < 0) {
+        pa_raise_c("ValueError", "negative count");
+        return NULL;
+    }
+    if (n == 0) return str_new_bytes("", 0);
     PyAdamasStr* s = str_alloc_raw(n);
     /* str_alloc_raw 不清零 payload（契约：调用方负责填满字符区），
        零字节缓冲区在这里显式清零。 */

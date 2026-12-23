@@ -201,6 +201,9 @@ def tuple_ctor_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     ult: str = user_iter_list_ty(m.imports, t0)
     if ult != "":
         return "tuple[" + m.semantic.types.list_element(ult) + ", ...]"
+    classic_ty: str = classic_iter_elem_ty(m.imports, t0)
+    if classic_ty != "":
+        return "tuple[" + m.semantic.types.list_element(classic_ty) + ", ...]"
     if generator_elem_ty(t0) != "":
         return "tuple[" + generator_elem_ty(t0) + ", ...]"
     unsup("tuple(" + t0 + ")")
@@ -246,6 +249,9 @@ def gen_tuple_ctor(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if ult != "":
         rvu: int = user_iter_to_list(m, f, env, args[0], t0)
         return e_mov(m, f, rvu, rty)
+    if classic_iter_elem_ty(m.imports, t0) != "":
+        rvc: int = user_class_iter_to_list(m, f, env, args[0], t0)
+        return e_mov(m, f, rvc, rty)
     if generator_elem_ty(t0) != "":
         rvg: int = gen_to_list_v(m, f, env, args[0])
         return e_mov(m, f, rvg, rty)

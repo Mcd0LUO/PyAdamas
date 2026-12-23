@@ -212,9 +212,15 @@ def find_sub_from(s: str, sub: str, start: int) -> int:
 
 
 def b05_asm_raw_str(vals: list[int]) -> str:
-    # T-COV B05：字节列表 -> 字节直通串（bytes.decode 不校验 UTF-8）。
+    # 与 lower 侧 b05_raw_str 同口径：原生编译器内经 object(unknown) 槽直通原始字节；
+    # CPython 宿主无 cast_big，抛 NameError 时回落严格 UTF-8 解码。
     bv: bytes = bytes(vals)
-    return bv.decode()
+    try:
+        cast_big(0)
+    except NameError:
+        return bv.decode()
+    u: object = bv
+    return u
 
 
 def parse_string_line(s: str) -> list[str]:

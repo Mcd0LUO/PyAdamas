@@ -89,6 +89,107 @@ def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     fn_switch(f, end)
 
 
+def classic_iter_elem_ty(imports_ctx: PyImportContext, ity: str) -> str:
+    # 仅识别 __iter__ 返回另一个带 __next__ 的类/模块类迭代器。生成器仍由
+    # 既有 user_iter_list_ty/user_iter_to_list_v 处理；其它容器和动态
+    # unknown 不在本专用分支中扩大支持面。
+    if not (ty_is_cls(imports_ctx, ity) or pymodcls_is_ty(imports_ctx, ity)):
+        return ""
+    if not iter_m_total(imports_ctx, ity, "__iter__", 0):
+        return ""
+    it_ty: str = iter_m_ret(imports_ctx, ity, "__iter__")
+    if generator_elem_ty(it_ty) != "":
+        return ""
+    if not (ty_is_cls(imports_ctx, it_ty) or pymodcls_is_ty(imports_ctx, it_ty)):
+        return ""
+    if not iter_m_total(imports_ctx, it_ty, "__next__", 0):
+        return ""
+    et: str = iter_m_ret(imports_ctx, it_ty, "__next__")
+    if et == "":
+        et = "unknown"
+    return "list[" + et + "]"
+
+
+def user_class_iter_to_list(m: IrMod, f: IrFn, env: Env, arg: Node,
+                            ct: str) -> int:
+    it_ty: str = iter_m_ret(m.imports, ct, "__iter__")
+    obj: int = gen_expr(m, f, env, arg)
+    return user_class_iter_to_list_v(m, f, obj, ct, it_ty)
+
+
+def user_class_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str,
+                              it_ty: str) -> int:
+    # 与 gen_for_iter_class 使用同一套 __next__/StopIteration 异常边，但把
+    # 循环体换成 list.append。迭代器返回值和每个元素都经临时槽持有。
+    et: str = iter_m_ret(m.imports, it_ty, "__next__")
+    if et == "":
+        et = "unknown"
+    lt: str = "list[" + et + "]"
+    ko: int = heap_kind_const(m.imports, et)
+    out: int = e_call_rt(m, f, "pa_list_new", lt,
+                         [e_const_int(m, f, 0), e_const_int(m, f, ko)])
+    rc_temp_push_borrowed(m, f, out)
+
+    it: int = e_vcall(m, f, iter_m_slot(m.imports, ct, "__iter__"),
+                      it_ty, [obj])
+    push_call_ret(m, f, it, it_ty)
+    it_slot: int = fn_slot_new(f, it_ty)
+    store_gen_slot(m, f, it_slot, it, it_ty)
+
+    next_try: int = fn_new_block(f, "classic_iter.next")
+    fetch: int = fn_new_block(f, "classic_iter.fetch")
+    land: int = fn_new_block(f, "classic_iter.land")
+    reraise_b: int = fn_new_block(f, "classic_iter.reraise")
+    end: int = fn_new_block(f, "classic_iter.end")
+
+    e_jump(m, f, next_try)
+    fn_switch(f, next_try)
+    hs_slot: int = fn_slot_new(f, IR_INT)
+    handler: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
+    e_store_slot(m, f, hs_slot, handler)
+    sj: int = e_setjmp_handler(m, f, hs_slot)
+    e_branch(m, f, sj, land, fetch)
+
+    fn_switch(f, fetch)
+    ev: int = e_vcall(m, f, iter_m_slot(m.imports, it_ty, "__next__"),
+                      et, [e_load_slot(m, f, it_slot, it_ty)])
+    e_call_rt_void(m, f, "pa_handler_leave",
+                   [e_load_slot(m, f, hs_slot, IR_INT)])
+
+    ev_slot: int = fn_slot_new(f, et)
+    store_gen_slot(m, f, ev_slot, ev, et)
+    if is_heap(m.imports, et) == 1:
+        rc_dec(m, f, ev)
+    elif et == "unknown":
+        rc_dec_unknown(m, f, ev)
+    ev2: int = e_load_slot(m, f, ev_slot, et)
+    if is_heap(m.imports, et) == 1:
+        rc_inc(m, f, ev2)
+    elif et == "unknown":
+        rc_inc_unknown(m, f, ev2)
+    e_call_rt_void(m, f, "pa_list_append",
+                   [out, ev2, e_const_int(m, f, ko)])
+    e_jump(m, f, next_try)
+
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave",
+                   [e_load_slot(m, f, hs_slot, IR_INT)])
+    stop_s: int = e_const_str(m, f, intern_str(m, "StopIteration"))
+    matches: int = e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [stop_s])
+    stop_ok: int = fn_new_block(f, "classic_iter.stop")
+    e_branch(m, f, matches, stop_ok, reraise_b)
+
+    fn_switch(f, reraise_b)
+    e_call_rt_void(m, f, "pa_exc_reraise", [])
+    e_end_unreachable(m, f)
+
+    fn_switch(f, stop_ok)
+    e_call_rt_void(m, f, "pa_exc_clear", [])
+    e_jump(m, f, end)
+    fn_switch(f, end)
+    return out
+
+
 def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        iter_n: Node, ity: str) -> None:
     # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →

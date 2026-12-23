@@ -58,6 +58,9 @@ MOD_CONSTS: list[str] = [
     # B04：inf/nan（IR 文本 "inf"/"nan"；asm 位模式在 asm_analysis.f64_bits 特判）。
     "math|inf|float|finf",
     "math|nan|float|fnan",
+    # Top-level native modules have a static name and an empty package name.
+    "math|__name__|str|smath",
+    "math|__package__|str|s",
     "os|F_OK|int|i0",
     "os|X_OK|int|i1",
     "os|W_OK|int|i2",

@@ -325,9 +325,29 @@ def ir_parse_bb(tok: str) -> int:
 # 其余**字节**原样（stage0 的 \r 转义在 canonical 335 语料里不出现）。按字节处理：
 # bytes 字面量的非 UTF-8 原始字节不能走码点索引（rt 的 0x80-0xFF 单字节不是合法 str 码点，
 # s[i] 会得到空串），否则 O2 的 IR 文本 roundtrip 会静默丢掉这些字节。
+def _ir_from_bytes(b: bytes) -> str:
+    # 原生运行期 str 与 bytes 同为 PyAdamasStr 字节容器，经 object 槽机器字直通保留任意原始字节；
+    # CPython 宿主 exec 无 cast_big 内建（抛 NameError），才按 surrogateescape 还原字节。
+    try:
+        cast_big(0)
+    except NameError:
+        return b.decode("utf-8", "surrogateescape")
+    u: object = b
+    return u
+
+
+def _ir_to_bytes(s: str) -> bytes:
+    # 原生 pa_str_encode 原样拷贝原始字节（不做码点重编码）；CPython 宿主才需把 surrogateescape 还原为字节。
+    try:
+        cast_big(0)
+    except NameError:
+        return s.encode("utf-8", "surrogateescape")
+    return s.encode()
+
+
 def ir_escape(s: str) -> str:
-    # 带 surrogateescape：plain Python harness 用该处理器读 IR（原始字节→U+DC80..U+DCFF）；pa 侧 encode 忽略实参。
-    bv: bytes = s.encode("utf-8", "surrogateescape")
+    # 原生运行期按原始字节转义；CPython 宿主经 surrogateescape 无损映射原始字节。
+    bv: bytes = _ir_to_bytes(s)
     out: list[int] = []
     i: int = 0
     while i < len(bv):
@@ -338,11 +358,11 @@ def ir_escape(s: str) -> str:
         else:
             out.append(c)
         i += 1
-    return bytes(out).decode("utf-8", "surrogateescape")
+    return _ir_from_bytes(bytes(out))
 
 
 def ir_unescape(raw: str) -> str:
-    bv: bytes = raw.encode("utf-8", "surrogateescape")
+    bv: bytes = _ir_to_bytes(raw)
     out: list[int] = []
     i: int = 0
     while i < len(bv):
@@ -363,7 +383,7 @@ def ir_unescape(raw: str) -> str:
         else:
             out.append(c)
             i += 1
-    return bytes(out).decode("utf-8", "surrogateescape")
+    return _ir_from_bytes(bytes(out))
 
 
 # ── 指令解析 / 发射（dump_ir 的逐字节逆变换）────────────────────────────
@@ -709,7 +729,7 @@ def ir_parse_string(ln: str, idx: int) -> IRString:
         raise ValueError("ir_model: non-contiguous string index: " + ln)
     # IR 字符串行可含任意 bytes，包括非法 UTF-8、NUL 和首字节转义。
     # 标题和起始引号均为 ASCII；从 " = " 和开引号之后的首字节开始。
-    bv: bytes = ln.encode("utf-8", "surrogateescape")
+    bv: bytes = _ir_to_bytes(ln)
     start: int = p + 4
     j: int = start
     while j < len(bv) and bv[j] != 34:
@@ -718,12 +738,12 @@ def ir_parse_string(ln: str, idx: int) -> IRString:
         j += 1
     if j >= len(bv):
         raise ValueError("ir_model: unterminated IR string: " + ln)
-    tail: str = bv[j + 1:].decode("utf-8", "surrogateescape")
+    tail: str = _ir_from_bytes(bv[j + 1:])
     marker: str = " (pub "
     if tail[0:len(marker)] != marker or not tail.endswith(")"):
         raise ValueError("ir_model: bad (pub N): " + ln)
     pub: int = ir_parse_int_text(tail[len(marker):len(tail) - 1], "string pub")
-    raw: str = bv[start:j].decode("utf-8", "surrogateescape")
+    raw: str = _ir_from_bytes(bv[start:j])
     return IRString(ir_unescape(raw), pub)
 
 

@@ -165,14 +165,14 @@ Windows 原生构建、CTest、`tools/win_smoke.py` 与 `bootstrap/verify_win64.
 
 C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试数）已移到 [archive/testing-cpp.md](archive/testing-cpp.md)，不要按其中的旧命令操作。
 
-## P28 已保存寄存器 CFG 区间复用（x86_64 SysV，linear_ra）
+## P28 已保存寄存器 CFG 区间复用（x86_64 SysV / Win64，linear_ra）
 
-- `ra_reuse_saved` 在 x86_64 SysV、`-O2` 且 `linear_ra` 生产档下，对已保存的 callee-saved 物理寄存器维护 occupied 块位集：每个占用者的定义块强制置位，`live_in`/`live_out` 活跃块置位；候选与寄存器块位集无交集即可复用。为保留旧同块机会，同时保留旧全局线性闭区间（显式包含 `def_pos`）作为补充证明：块位集相交时，仅当候选闭区间与寄存器已有线性包络严格不相交才复用。旧单包络在 Win64/AArch64/非 SysV、NO_RA、O0、生成器包装、多定义、非 int/bool 和未收敛活跃性（`live_lo`/`live_hi` 或块位图缺失/截断）下保持原路径或拒绝分配；不新增 callee-saved 保存，不新增环境门控或模块缓存键，不改变调用/别名/槽/隐式 clobber/回边/EH/ABI 语义。位图在 `ra_reuse_saved` 取本地引用后立即从 `Func` 释放，普通函数不长期保留。
-- 区间证据由 `analysis.py` 的收敛块级活跃性位图提供；`ra_reuse_saved` 只在 `live_lo`/`live_hi` 已收敛且块位图长度完整时启用，清空、缺失或截断这些分析结果即不分配。`test_ra_reuse.py` 覆盖定义块/反向布局冲突、同块重叠拒绝、同块非重叠包络复用、跨块复用、未收敛/缺失分析失效、Win64/生成器/NO_RA/多定义边界和大量块/候选压力；[test_ra_reuse_native.py](../bootstrap/test_ra_reuse_native.py) 用真实 Python 程序核对 CPython 输出并比较 `f_1` 的 `(%rsp)` 引用、push/pop 与 O0/NO_RA/压力路径。
+- `ra_reuse_saved` 在 x86_64 SysV / Win64、`-O2` 且 `linear_ra` 生产档下，对已保存的 callee-saved 物理寄存器维护 occupied 块位集：每个占用者的定义块强制置位，`live_in`/`live_out` 活跃块置位；候选与寄存器块位集无交集即可复用。为保留旧同块机会，同时保留旧全局线性闭区间（显式包含 `def_pos`）作为补充证明：块位集相交时，仅当候选闭区间与寄存器已有线性包络严格不相交才复用。旧单包络在 AArch64 及其他非 SysV/Win64 目标、NO_RA、O0、生成器包装、多定义、非 int/bool 和未收敛活跃性（`live_lo`/`live_hi` 或块位图缺失/截断）下保持原路径或拒绝分配；不新增 callee-saved 保存，不新增环境门控或模块缓存键，不改变调用/别名/槽/隐式 clobber/回边/EH/ABI 语义。位图在 `ra_reuse_saved` 取本地引用后立即从 `Func` 释放，普通函数不长期保留。
+- 区间证据由 `analysis.py` 的收敛块级活跃性位图提供；`ra_reuse_saved` 只在 `live_lo`/`live_hi` 已收敛且块位图长度完整时启用，清空、缺失或截断这些分析结果即不分配。`test_ra_reuse.py` 覆盖定义块/反向布局冲突、同块重叠拒绝、同块非重叠包络复用、跨块复用、未收敛/缺失分析失效、Win64 CFG 共享与 linear_ra/生成器包装/多定义边界和大量块/候选压力；[test_ra_reuse_native.py](../bootstrap/test_ra_reuse_native.py) 用真实 Python 程序核对 CPython 输出并比较 `f_1` 的 `(%rsp)` 引用、push/pop 与 O0/NO_RA/压力路径。
 
 ## P29 有界机器级整数 ALU 调度
 
-- 在 x86_64 SysV、`-O2`/`-O3` 且 `linear_ra` 生产档下，机器后端在活跃性计算/RA 之前对结构化 `MachineInst` 行做有界局部调度：仅处理非循环、无写/调用/EH/生成器/向量形态的整数块，窗口上限 24，节点限于整数 `const.int`、`bin.add/sub/mul/and/or/xor` 与只读标量 `load.slot`（要求真实槽类型为 int/bool，拒绝 unknown/容器类型）。窗口只包含相同 `(line, origin)` 调试位置的节点，不跨源行/内联来源；依赖图保留 RAW/WAR/WAW、单定义与同指令读写；不跨内存写、调用、分支/比较融合边界或调试源对象，`Inst` 与对应 `MachineInst` 同步移动。按关键路径/乘法延迟优先做单发射列表调度，只有单发射依赖成本下降且局部活跃值最大/总和均不增加时才提交；O0、Win64、非目标、NO_RA、EH、生成器和循环块保持原顺序，未新增门控或缓存键。
+- 在 x86_64 SysV / Win64、`-O2`/`-O3` 且 `linear_ra` 生产档下，机器后端在活跃性计算/RA 之前对结构化 `MachineInst` 行做有界局部调度：仅处理非循环、无写/调用/EH/生成器/向量形态的整数块，窗口上限 24，节点限于整数 `const.int`、`bin.add/sub/mul/and/or/xor` 与只读标量 `load.slot`（要求真实槽类型为 int/bool，拒绝 unknown/容器类型）。窗口只包含相同 `(line, origin)` 调试位置的节点，不跨源行/内联来源；依赖图保留 RAW/WAR/WAW、单定义与同指令读写；不跨内存写、调用、分支/比较融合边界或调试源对象，`Inst` 与对应 `MachineInst` 同步移动。按关键路径/乘法延迟优先做单发射列表调度，只有单发射依赖成本下降且局部活跃值最大/总和均不增加时才提交；O0、非目标、NO_RA、EH、生成器和循环块保持原顺序，未新增门控或缓存键。
 - 调度后 `analysis.py` 重扫位置、使用/定义位置、跨块标记和块级活跃性，再进入原有 RA/机器验证；`machine_verify` 校验源对象对应、指令选择、操作数和 CFG 后继一致。参考/依赖回归在 [test_machine_schedule.py](../bootstrap/test_machine_schedule.py)，真实程序原生正反例在 [test_machine_schedule_native.py](../bootstrap/test_machine_schedule_native.py)；临时热点 `build/solo/arch/p29-30/sched_hot.py` 用旧版/新版汇编中的 `imulq $5` 先于/晚于 `imulq $3` 与 CPython 输出核对，并保留调用屏障负例。
 
 ## P30 连续 list[int] 求和/异或归约 SIMD
@@ -194,17 +194,34 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 
 ## P33 整数分支融合与仿射 LEA 指令选择
 
-- 默认仅在 x86_64 SysV、`-O2`/`-O3`、非生成器、tags off 的整数标量路径启用；O0、Win64、非目标、非标量、生成器及不满足证明的形态保持原发射。实现集中在 `src/backend/nn.py` 的两个 helper 与 `src/backend/func.py` 的接线，不解析已生成汇编、不新增分片/manifest/接口/环境门控。
+- 默认仅在 x86_64 SysV / Win64、`-O2`/`-O3`、非生成器、tags off 的整数标量路径启用；O0、非目标、非标量、生成器及不满足证明的形态保持原发射。实现集中在 `src/backend/nn.py` 的两个 helper 与 `src/backend/func.py` 的接线，不解析已生成汇编、不新增分片/manifest/接口/环境门控。
 - 分支融合：`x % 2^k`（正二次幂，d<=2^31）或 `(x & mask)`（32 位有符号 mask 可编码）紧邻 `cmp.eq/ne` 零与块尾 `branch` 时，合成 `testq $imm, src` + `jcc`；要求整数标量、单定义、块内单用/无跨块、同一 `(line, origin)`、结果/比较值不 liveout，且不越过 flags/隐式 fall-through/guard 约束。奇数除数仍走既有 `odd_divisible`，`direct_index_branch` 与标签/落点机制保持原序；不满足时回退原 `andq/cmpq/jcc`。
 - 仿射 LEA：`bin.mul` 常量系数紧接 `bin.add`/`bin.sub` 常量时，若乘结果单定义、块内单用/无跨块、同源位置、源与目标均为整数寄存器、系数属于可编码集合 `{1,2,3,4,5,8,9}`、位移在 int32 范围，则发射单条 `leaq disp(base,index,scale)`；覆盖负位移与 64 位回绕等价，系数 6/7/10、位移越界、非寄存器、非 int、多用/跨块及目标不可融合时回退原 `imul/add`。NO_RA 下输出仍与 CPython 核对。
 - 真实 -O3 对照 `build/solo/arch/p33-34/oldcollatz.s`：原 `mov/and/cmp/je` 与 `mov $3/imul/add $1` 在新发射中变为 `testq $1` 与 `leaq 1(...)`，输出 `5024987 323 35655` 与旧产物一致。持久 fixture [bootstrap/int_select_cases/hot.py](../bootstrap/int_select_cases/hot.py) 覆盖负数、正二次幂 mod、mask eq/ne、多系数/负位移、系数 6 回退；CPython 输出 `18012`。
-- 回归在 [test_int_select.py](../bootstrap/test_int_select.py)（最小 IR 正反例、mask/mod、奇除数/多用拒绝、LEA 多系数与回退、Win64/NO_RA）与 [test_int_select_native.py](../bootstrap/test_int_select_native.py)（接受候选 binary，O2/O3 汇编与 CPython 输出、O0/NO_RA、非 2 幂/多用/系数 6/位移越界负例）；Gate lanes `test_int_select`、`test_int_select_native`。
+- 回归在 [test_int_select.py](../bootstrap/test_int_select.py)（最小 IR 正反例、mask/mod、奇除数/多用拒绝、LEA 多系数与回退、Win64 命中与 NO_RA）与 [test_int_select_native.py](../bootstrap/test_int_select_native.py)（接受候选 binary，O2/O3 汇编与 CPython 输出、O0/NO_RA、非 2 幂/多用/系数 6/位移越界负例）；Gate lanes `test_int_select`、`test_int_select_native`。
 
 ## P34 连续 list[float] 更新的安全双 lane packed 窗口
 
-- 在既有 `o2_idx.fp_try_window` 的证明范围内，新增独立分片 `src/backend/o2_fpwin.py`（manifest 名 `asm_o2_fpwin.py`，位于 `asm_o2_idx.py` 后）；不修改 `func.py`、不新增接口或环境门控。仅 x86_64 SysV、`-O2`/`-O3`、非生成器、tags off、无 EH/handler 的函数沿用 `fp_try_window` 的原门控；O0、Win64、非目标及原有标量/Mandelbrot 向量路径保持原发射。
+- 在既有 `o2_idx.fp_try_window` 的证明范围内，新增独立分片 `src/backend/o2_fpwin.py`（manifest 名 `asm_o2_fpwin.py`，位于 `asm_o2_idx.py` 后）；不修改 `func.py`、不新增接口或环境门控。仅 x86_64 SysV 与 Win64、`-O2`/`-O3`、非生成器、tags off、无 EH/handler 的函数沿用 `fp_try_window` 的公共门控（Win64 只用 XMM0..2 与易失 GPR；通用向量模板门控 `vec_c_func_gate_ok` 仍不接受 Win64）；O0、非目标及原有标量/Mandelbrot 向量路径保持原发射。
 - 窗口必须完全由 `index.set` 更新组成（拒绝 `store.slot` 投影）；每次更新只接受 `target = target ± product`，且 target load 是左操作数、product 是**左结合**浮点 `bin.mul` 链，叶子限于直接 float 槽、同一 `list[float]` 的仿射 load（固定常量索引或同一 `rel_base + 常量`）、以及安全驻留的循环外 float 值。右子树若仍是窗口内 `bin.mul` 则直接拒绝整窗，避免把 `a*(b*c)` 发射成 `(a*b)*c`；相邻 target 偏移且每 lane 分量/load 偏移相邻的更新配对为 SSE2 双 lane，剩余标量尾项按原左链顺序发射。
 - 严格按 lane 保持原 IEEE 乘/加/减顺序与操作数次序：只用 `movsd/movapd/movupd/unpcklpd/mulpd/subpd/addpd`，不使用 FMA、fastmath、水平合并或重结合；NaN、±0、inf、舍入与异常传播按逐 lane 双精度语义。配对前对窗口内所有 target 写入与 target/mass/其他 list 读取做别名证明：同坐标同偏移写读拒绝；固定与相对坐标混用时若可能相交则要求 `base >= req`（在既有 guard 上加下界检查，失败回退原标量路径）；原 fixed/rel 长度与索引范围 guard 保留。负索引、中间写、同窗写后读、别名和越界均拒绝或走原 fallback。
 - 仅当至少成功发射一个 pair 时才替换原窗口 code 并加所需下界 guard；没有任何 pair 时保留原 `code`、不增加 guard。配对只使用保留的 XMM0..2，不占用临时池或提升槽；配对/标量尾项都按 target 先读、因子从左到右乘、最后加/减的 IR 顺序。
-- 真实 `bench/compare/nbody.py` 在 O2/O3 命中 packed `movupd/mulpd/subpd/addpd`，输出与 CPython 及旧产物一致；`bench/compare/mandelbrot.py` 的既有向量发射未被本优化改动。持久回归在 [test_float_window.py](../bootstrap/test_float_window.py)（7 项：左链正例、真实 N-body、别名/中间写、bounds 与 base 下界、负索引/相对别名、右结合不等价浮点舍入样例、NaN/inf/±0）与 [test_float_window_native.py](../bootstrap/test_float_window_native.py)（9 项，接受候选 binary 路径，覆盖 O2/O3、O0/Win64、真实 N-body/Mandelbrot 与 CPython 输出，以及无成功 pair 时与基线汇编逐字节一致）；Gate lanes `test_float_window`、`test_float_window_native`。
+- 真实 `bench/compare/nbody.py` 在 O2/O3 命中 packed `movupd/mulpd/subpd/addpd`，输出与 CPython 及旧产物一致；`bench/compare/mandelbrot.py` 的既有向量发射未被本优化改动。持久回归在 [test_float_window.py](../bootstrap/test_float_window.py)（7 项：左链正例、真实 N-body、别名/中间写、bounds 与 base 下界、负索引/相对别名、右结合不等价浮点舍入样例、NaN/inf/±0）与 [test_float_window_native.py](../bootstrap/test_float_window_native.py)（9 项，接受候选 binary 路径，覆盖 O2/O3、O0 回退、Win64 命中 packed 窗口、真实 N-body/Mandelbrot 与 CPython 输出，以及无成功 pair 时与基线汇编逐字节一致）；Gate lanes `test_float_window`、`test_float_window_native`。
 - 临时工具 `build/solo/arch/p33-34/ab.py` 复用公开 base/candidate O2/O3 对照（CPython 输出、SHA、汇编静态计数、固定核 39、15 轮、`--json`），并新增 `--mandel-attrib`：直接使用既有 `mandel`/`mandel-c`，以 `env` 封装同轮 default / AVX2-only / scalar / C GCC 四个 lane 调用 `pinbench.measure_case`，校验输出 `2990360`。
+
+## P35 语义与资源安全
+
+- 静态数值可空槽仍是已声明 ABI 取舍：`Optional[int]/bool/float` 在局部/全局、默认参数、返回值、类字段、字典和模块接口继续以 `0`/`False`/`0.0` 作空值；本轮未改槽宽、容器布局、对象头、跨模块 ABI 或 16 字节 `PaDynamic`。动态 `object/unknown` 域中的 `None` 与零仍由标签区分。
+- 动态边界的静默错值改为 fail-closed：`unknown/object -> Optional[int]/bool/float/str` 经 `pa_dyn_to_optional_scalar`/`pa_dyn_to_optional_f64`/`pa_dyn_to_optional_str`；带标签 `None` 进入数值 Optional 或动态非字符串进入 `Optional[str]` 抛确定 `TypeError`。`list[object]/list[unknown] -> list[Optional[数值]]` 经 `pa_dyn_optional_container_guard` 在赋值边界拦截带标签 `None`，避免把 None 盒当整数/地址输出；静态 `list[Optional[int]]` 下标/`in`、tuple 迭代与 Optional 数值 `str()/repr()` 仍是明确 `E2001` 拒绝。回归：`optional_dynamic_unknown_roundtrip.py`、`optional_dynamic_numeric_boundary_diagnostic.py`、`optional_dynamic_numeric_container_guard.py` 与既有 `optional_numeric_convert.py`/`narrow_optional.py`/`none_inferred_param.py`/`70_dict_get.py`。
+- 异步提前退出/取消/闭包环/析构线：取消在 `async with` 体内 `await` 点投递时驱动 `__aexit__` 并允许其内继续 `await`（返回 `True` 吞取消、`False` 继续传播）；`async for` break、异常展开、`gather` 子任务失败不连带取消、`wait_for` 吞取消后返回值、同步 with 取消退出、闭包 cell/环、finalizer 重入跳过、参数/局部逆槽位与容器前向/dict 键值释放、异常实参展开期释放等由 16 个 `tests/run` 回归固定；异步生成器 close 中 `async with`/`await` 为明确编译拒绝（2 个 `tests/fail`）。全部回归在 Win64 O0/O2/O3 通过；按架构决策保留 hybrid RC + 分代 GC 与当前确定性析构次序（GC 环不调 `__del__`、跨对象次序不承诺与 CPython 一致）。
+- 已知调度窗口：`__aenter__` 已完成但父协程尚未恢复安装 `async with` 清理时（零延迟 `create_task` 后立即 `cancel` 可落入），取消不会进入 `__aexit__`；当前进入状态守卫/事件循环顺序与 CPython 有差异，未改调度或 ABI，保留最小反例待后续评审。
+
+## 标准库长尾第一批（异常/bytes/迭代器/模块元数据）
+
+- 真实缺口审计产物在 `build/stdlib-audit/`（`traceback.md`、`bytes.md`、`iterator.md`、`module.md` 及探针），本轮只取独立低风险切片：
+  - **traceback**：`stdlib/traceback.py` 的显式 `limit=None` 解析为“不限制帧数”（位置、关键字、动态调用与 `format_tb`/`format_exc` 一致）；回归 `tests/run/traceback_limit_none.py`。
+  - **bytes**：`bytes(n<0)` 抛 `ValueError("negative count")`；`bytes.count(sub[, start[, end]])` 按 CPython 归一化负索引、越界、反转区间、空串与零长度区间；新增 `bytes.index` 区间查找与未命中 `ValueError("subsection not found")`。回归 `tests/run/bytes_count_index_bounds.py`、fail `tests/fail/bytes_count_too_many_args.py`。
+  - **迭代器**：`itertools.chain` 非 list 静态实参改为编译期 fail-closed（修复 generator 被按 list 读取的静默错值）；经典 `__iter__`/`__next__` 迭代器新增独立 `list()`/`tuple()` 物化收集器（self/独立迭代器、空、耗尽、非 `StopIteration` 异常、堆元素 RC），未扩展 set/dict/sorted/sum/zip/enumerate/推导式/解包。回归 `tests/run/self_iterator_list_tuple.py`、fail `tests/fail/itertools_chain_non_list.py`、`tests/fail/self_iterator_missing_next.py`。
+  - **模块元数据**：纯 Python 模块/包补 `__package__`；入口补 `__package__ = None`、`__spec__ = None`，入口 `__file__` 规范化为绝对路径（与 traceback 帧路径一致）；native `math` 仅补 `__name__`/`__package__`，`math.__file__` 仍 fail-closed；模块对象/`__dict__`/`sys.modules`/`__import__`/`importlib`/`reload` 未扩大。回归 `tests/run/module_entry_metadata.py`、`tests/modules/module_metadata/`、fail `tests/fail/math_file_unsupported.py`。
+- 本轮 Windows 验证口径：`build/win/pyadamas.exe` 重建后由 `build/stdlib-batch1/verify_batch.py` 对新增正反例与相关既有回归共 30 项逐一跑 `-O0`/`-O2`/`-O3`（stdout 与 `# --- expect ---` 比对、compile fail 匹配首行 `# expect:`），全部通过；`python tools/win_smoke.py build\win\pyadamas.exe` 60/60、`ctest --test-dir build\win --output-on-failure` 5/5、`python tools/selfhost_split_check.py` OK、`git diff --check` 通过。`tests/run_tests.sh` 的 `pyadamas run --rebuild` 在本机 Windows 不适用，仍以直接 `build` + 期望块脚本为准。
+- P36 正式 15 轮安静环境基线本轮不执行（与标准库实现/重建/回归争抢资源，且长版 N 尚需校准），排期说明见[长期路线图](long-term-roadmap.md)的 P36 条目与 [bench/p36/README.md](../bench/p36/README.md)；后续稳定后再做长版校准与正式两套基线。

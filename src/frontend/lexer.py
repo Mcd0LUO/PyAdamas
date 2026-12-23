@@ -22,11 +22,21 @@ def utf8_char(cp: int) -> str:
     # chr() 只接受标量值，所以走 bytes(...).decode(surrogateescape) 保留原始字节。
     if cp < 128:
         return chr(cp)
+    vals: list[int] = []
     if cp < 2048:
-        return bytes([192 + cp // 64, 128 + cp % 64]).decode("utf-8", "surrogateescape")
-    if cp < 65536:
-        return bytes([224 + cp // 4096, 128 + (cp // 64) % 64, 128 + cp % 64]).decode("utf-8", "surrogateescape")
-    return bytes([240 + cp // 262144, 128 + (cp // 4096) % 64, 128 + (cp // 64) % 64, 128 + cp % 64]).decode("utf-8", "surrogateescape")
+        vals = [192 + cp // 64, 128 + cp % 64]
+    elif cp < 65536:
+        vals = [224 + cp // 4096, 128 + (cp // 64) % 64, 128 + cp % 64]
+    else:
+        vals = [240 + cp // 262144, 128 + (cp // 4096) % 64, 128 + (cp // 64) % 64, 128 + cp % 64]
+    bv: bytes = bytes(vals)
+    try:
+        cast_big(0)
+    except NameError:
+        return bv.decode("utf-8", "surrogateescape")
+    # 原生运行期 str 即原始字节串，经 object 槽直通保留 UTF-8/WTF-8 字节，不走严格 UTF-8 解码。
+    u: object = bv
+    return u
 
 
 def zeros(n: int) -> str:

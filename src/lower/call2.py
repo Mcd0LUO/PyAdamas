@@ -171,7 +171,7 @@ def bytes_method_ret_ty(attr: str) -> str:
         return "bytes"
     if attr == "split":
         return "list[bytes]"
-    if attr in ("find", "rfind", "rindex", "count"):
+    if attr in ("find", "rfind", "rindex", "index", "count"):
         return IR_INT
     if attr in ("isascii", "startswith", "endswith"):
         return IR_BOOL
@@ -274,13 +274,15 @@ def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         sep: int = bm_arg_bytes(m, f, env, args, 0, attr)
         mx: int = bm_arg_int(m, f, env, args, 1, -1, attr)
         return emit_bytes_method(m, f, recv3, 9, ret, sep, mx, -1)
-    if attr in ("find", "rfind", "rindex"):
+    if attr in ("find", "rfind", "rindex", "index"):
         bm_arity(attr, args, 1, 3)
         opf: int = 12
         if attr == "rfind":
             opf = 13
         elif attr == "rindex":
             opf = 35
+        elif attr == "index":
+            opf = 47
         recv4: int = gen_expr(m, f, env, fn0.kids[0])
         sub: int = bm_arg_bytes(m, f, env, args, 0, attr)
         st4: int = bm_arg_int(m, f, env, args, 1, 0, attr)
@@ -291,10 +293,12 @@ def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         recv5: int = gen_expr(m, f, env, fn0.kids[0])
         return emit_bytes_method(m, f, recv5, 34, ret, -1, -1, -1)
     if attr == "count":
-        bm_arity(attr, args, 1, 1)
+        bm_arity(attr, args, 1, 3)
         recv6: int = gen_expr(m, f, env, fn0.kids[0])
         sub6: int = bm_arg_bytes(m, f, env, args, 0, attr)
-        return emit_bytes_method(m, f, recv6, 16, ret, sub6, -1, -1)
+        st6: int = bm_arg_int(m, f, env, args, 1, 0, attr)
+        en6: int = bm_arg_int(m, f, env, args, 2, 9223372036854775807, attr)
+        return emit_bytes_method(m, f, recv6, 16, ret, sub6, st6, en6)
     if attr in ("startswith", "endswith"):
         bm_arity(attr, args, 1, 1)
         op7: int = 14

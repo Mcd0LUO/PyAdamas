@@ -48,10 +48,27 @@ MAX_OPT_NOTES = {
     "rust": "rustc -C opt-level=3 -C target-cpu=native -C lto=fat -C codegen-units=1; no compiler cache",
 }
 REALISTIC_CAVEATS = {
-    "queue_sim": "Python 仅队首到期出队；Go 扫描任意位置。只作参考，非严格同算法。",
-    "dict_wordfreq": "并列排序方向不一且只校验长度。只作参考，非严格同算法。",
-    "str_build": "Go 用 Builder 而 Python 用 join。只作参考，非严格同算法。",
+    "queue_sim": (
+        "LEGACY P35 口径：Python 仅队首到期出队，旧 Go 扫描任意位置；"
+        "只作历史参考。P36 五语言规范见 bench/p36/cases/queue_sim.*，"
+        "统一为单调截止时间、FIFO 前缀过期与尾部压缩。"
+    ),
+    "dict_wordfreq": (
+        "LEGACY P35 口径：旧实现并列排序方向不一且只校验长度；"
+        "P36 五语言规范统一为 (-count, word) 升序，并校验完整词表与哈希。"
+    ),
+    "str_build": (
+        "LEGACY P35 口径：旧 Go 用 Builder、Python 用 join，输入和输出较弱。"
+        "P36 规范使用相同 LCG 输入、60 字符转换、列表拼接语义、长度/内容哈希"
+        "及末行输出；刻意改变增长/复制复杂度的变体仅作展示。"
+    ),
 }
+
+P36_MANIFEST_PATH = ROOT / "bench" / "p36" / "p36_manifest.json"
+P36_CASE_DIR = ROOT / "bench" / "p36" / "cases"
+P36_LONG_DIR = ROOT / "bench" / "p36" / "generated" / "long"
+P36_CLASSIC_LONG_DIR = ROOT / "bench" / "p36" / "generated" / "classic_long"
+P36_REFERENCE_DIR = ROOT / "bench" / "p36"
 
 sys.path.insert(0, str(ROOT / "bench"))
 import pinbench
@@ -92,38 +109,105 @@ def read_n(path):
         text = Path(path).read_text(encoding="utf-8")
     except OSError:
         return None
-    m = re.search(r"^(?:static\s+)?(?:const\s+(?:int\s+)?N\s*=|N\s*=)\s*(\d+)", text, re.M)
-    return int(m.group(1)) if m else None
+    patterns = (
+        r"^(\s*#define\s+N\s+)(\d+)",
+        r"^(\s*(?:static\s+)?(?:constexpr\s+)?(?:const\s+)?(?:(?:int|i32|i64|usize)\s+)?N"
+        r"(?:\s*:\s*[^=\n]+)?\s*=\s*)(\d+)",
+    )
+    for pattern in patterns:
+        m = re.search(pattern, text, re.M)
+        if m:
+            return int(m.group(2))
+    return None
 
 
-def discover_cases(root=ROOT, suite="classic"):
-    if suite == "realistic":
-        cdir = Path(root) / "bench" / "realistic"
-        names = sorted(p.stem for p in cdir.glob("*.py") if p.stem != "run_realistic")
-        cases = []
+P36_EXTS = {
+    "pyadamas": ".py",
+    "go": ".go",
+    "cpp": ".cpp",
+    "c": ".c",
+    "rust": ".rs",
+}
+
+
+def discover_cases(root=ROOT, suite="classic", source_dir=None,
+                   lang_layout=False):
+    root = Path(root)
+    if source_dir is not None:
+        cdir = Path(source_dir)
+        if not cdir.is_absolute():
+            cdir = root / cdir
+    elif suite == "realistic":
+        cdir = root / "bench" / "realistic"
+    elif suite == "p36":
+        cdir = P36_CASE_DIR
+    else:
+        cdir = root / "bench" / "compare"
+
+    pdir = cdir / "ports" if suite == "classic" and not lang_layout else cdir
+    scan_dir = cdir / "py" if lang_layout and (cdir / "py").is_dir() else cdir
+    cases = []
+
+    def path_for(name, lang, ext):
+        if lang_layout:
+            lang_dir = "py" if lang == "pyadamas" else lang
+            return cdir / lang_dir / (name + ext)
+        if suite == "classic" and lang in ("c", "rust"):
+            return pdir / (name + ext)
+        return cdir / (name + ext)
+
+    if suite == "p36":
+        manifest = json.loads(P36_MANIFEST_PATH.read_text(encoding="utf-8"))
+        names = list(manifest["tasks"].keys())
         for name in names:
-            py = cdir / (name + ".py")
+            py = path_for(name, "pyadamas", ".py")
             if not py.is_file():
                 continue
-            go = cdir / (name + ".go")
+            task_meta = manifest["tasks"].get(name, {})
+            entry = {
+                "name": name,
+                "py": py,
+                "n": read_n(py),
+                "validator": task_meta.get("validator"),
+                "ranking_group": task_meta.get("ranking_group", "primary"),
+                "rankable": bool(task_meta.get("rankable", True)),
+                "include_in_aggregate": bool(
+                    task_meta.get("include_in_primary_aggregate", True)),
+                "workload": task_meta.get("outer_work"),
+            }
+            for lang, ext in P36_EXTS.items():
+                if lang == "pyadamas":
+                    continue
+                p = path_for(name, lang, ext)
+                entry[lang] = p if p.is_file() else None
+            cases.append(entry)
+        return cases, cdir
+
+    if suite == "realistic":
+        names = sorted(p.stem for p in scan_dir.glob("*.py") if p.stem != "run_realistic")
+        for name in names:
+            py = path_for(name, "pyadamas", ".py")
+            if not py.is_file():
+                continue
+            go = path_for(name, "go", ".go")
             cases.append({"name": name, "py": py, "n": read_n(py),
                           "go": go if go.is_file() else None,
                           "cpp": None, "c": None, "rust": None})
-        return cases, None
-    cdir = Path(root) / "bench" / "compare"
-    pdir = cdir / "ports"
-    names = sorted(p.stem for p in cdir.glob("*.py") if p.stem != "run_compare")
-    cases = []
+        return cases, cdir
+
+    names = sorted(p.stem for p in scan_dir.glob("*.py") if p.stem != "run_compare")
     for name in names:
-        py = cdir / (name + ".py")
+        py = path_for(name, "pyadamas", ".py")
         if not py.is_file():
             continue
-        entry = {"name": name, "py": py, "n": read_n(py)}
+        entry = {"name": name, "py": py, "n": read_n(py),
+                 "ranking_group": "classic", "rankable": True,
+                 "include_in_aggregate": True}
         for lang, ext in (("go", ".go"), ("cpp", ".cpp")):
-            p = cdir / (name + ext)
+            p = path_for(name, lang, ext)
             entry[lang] = p if p.is_file() else None
         for lang, ext in (("c", ".c"), ("rust", ".rs")):
-            p = pdir / (name + ext)
+            p = path_for(name, lang, ext)
             entry[lang] = p if p.is_file() else None
         cases.append(entry)
     return cases, pdir
@@ -388,6 +472,20 @@ def record_mismatch(spec, actual, oracle, round_label):
     })
 
 
+def p36_structural_validation(case, actual_text):
+    if not case.get("validator"):
+        return None
+    if str(P36_REFERENCE_DIR) not in sys.path:
+        sys.path.insert(0, str(P36_REFERENCE_DIR))
+    try:
+        from p36_reference import structural_validate
+        checks = structural_validate(case["name"], actual_text,
+                                     int(case.get("n") or 0))
+    except Exception as exc:  # a validator bug must not be mistaken for a pass
+        return {"ok": False, "checks": [], "error": str(exc)}
+    return {"ok": all(item.get("ok") for item in checks), "checks": checks}
+
+
 def measure_rss(cmd, env, timeout, prefix, rss_path, tools):
     time_bin = tools["time"].get("path")
     if not time_bin:
@@ -439,8 +537,14 @@ def measure_startup(env, timeout, prefix):
 def benchmark_case(case, tools, args, env, prefix, work, cpu):
     entry = {"name": case["name"], "source": str(case["py"].relative_to(ROOT)),
              "n": case.get("n"),
+             "validator": case.get("validator"),
+             "ranking_group": case.get("ranking_group"),
+             "rankable": case.get("rankable", True),
+             "include_in_aggregate": case.get("include_in_aggregate", True),
+             "workload": case.get("workload"),
              "ports": {"c": bool(case.get("c")), "rust": bool(case.get("rust"))},
-             "oracle": None, "languages": {}, "error": None}
+             "oracle": None, "structural_validation": None,
+             "languages": {}, "error": None}
     specs = build_specs(case, tools, args.suite, work,
                         max_opt=bool(getattr(args, "max_opt", False)))
     for lang in PERF_ORDER:
@@ -455,6 +559,21 @@ def benchmark_case(case, tools, args, env, prefix, work, cpu):
             spec["trustworthy_for_aggregate"] = False
             entry["languages"][lang] = spec
         return entry
+
+    oracle_text = oracle["stdout"].decode("utf-8", "replace").replace(
+        "\r\n", "\n").strip()
+    structural = p36_structural_validation(case, oracle_text)
+    entry["structural_validation"] = structural
+    if structural is not None and not structural["ok"]:
+        entry["error"] = "P36 structural validator failed"
+        for lang, spec in specs.items():
+            spec["eligible_for_ranking"] = False
+            spec["trustworthy_for_aggregate"] = False
+            spec["structural_ok"] = False
+            spec["structural_checks"] = structural.get("checks", [])
+            entry["languages"][lang] = spec
+        return entry
+
     active = [lang for lang in PERF_ORDER if lang in specs and
               specs[lang]["available"] and specs[lang]["compile_ok"] and
               not specs[lang]["hard_failed"]]
@@ -493,6 +612,15 @@ def benchmark_case(case, tools, args, env, prefix, work, cpu):
         actual = measured["outputs"].get(lang, "").replace("\r\n", "\n").strip()
         oracle_text = oracle["stdout"].decode("utf-8", "replace").replace("\r\n", "\n").strip()
         spec["output_matches_oracle"] = actual == oracle_text
+        lang_structural = p36_structural_validation(case, actual)
+        if lang_structural is not None:
+            spec["structural_checks"] = lang_structural.get("checks", [])
+            spec["structural_ok"] = bool(lang_structural["ok"])
+            if lang_structural.get("error"):
+                spec["structural_error"] = lang_structural["error"]
+        else:
+            spec["structural_checks"] = None
+            spec["structural_ok"] = None
         if not spec["output_matches_oracle"]:
             record_mismatch(spec, actual.encode("utf-8"), oracle, "timed runs (pinbench strip)")
         st = spec["stats_ms"]
@@ -500,7 +628,9 @@ def benchmark_case(case, tools, args, env, prefix, work, cpu):
             spec["noise_ratio"] = st["median_ms"] / st["min_ms"]
             spec["noise"] = spec["noise_ratio"] > NOISE_LIMIT
         spec["eligible_for_ranking"] = (
-            spec["output_matches_oracle"] and st.get("n") == args.rounds)
+            spec["output_matches_oracle"] and
+            (lang_structural is None or spec["structural_ok"]) and
+            st.get("n") == args.rounds)
         spec["trustworthy_for_aggregate"] = (
             spec["eligible_for_ranking"] and not spec["noise"])
     for lang in active:
@@ -540,6 +670,14 @@ def aggregate(cases, languages, suite):
         return {"enabled": False,
                 "reason": "realistic 仅展示场景，不做跨语言等价聚合；queue_sim/dict_wordfreq/str_build 等非严格同算法只作参考。",
                 "vs_pyadamas": {}, "pairwise": {}}
+    if suite == "p36":
+        non_rankable = [c["name"] for c in cases
+                        if not c.get("include_in_aggregate", True)
+                        or c.get("ranking_group") != "primary"]
+        scope = "P36 primary rankable five-language canonical cases"
+    else:
+        non_rankable = []
+        scope = "classic 12-case historical ranking"
     present = [lang for lang in languages if any(lang in c["languages"] for c in cases)]
     vs = {}
     pairwise = {}
@@ -550,6 +688,8 @@ def aggregate(cases, languages, suite):
         excluded = []
         ratios = []
         for case in cases:
+            if not case.get("include_in_aggregate", True):
+                continue
             a = case["languages"].get("pyadamas")
             b = case["languages"].get(lang)
             if not a or not b or not a.get("eligible_for_ranking") or not b.get("eligible_for_ranking"):
@@ -572,6 +712,8 @@ def aggregate(cases, languages, suite):
             excluded = []
             ratios = []
             for case in cases:
+                if not case.get("include_in_aggregate", True):
+                    continue
                 a = case["languages"].get(a_lang)
                 b = case["languages"].get(b_lang)
                 if not a or not b or not a.get("eligible_for_ranking") or not b.get("eligible_for_ranking"):
@@ -590,7 +732,9 @@ def aggregate(cases, languages, suite):
                 "n": len(matched), "noise_excluded_cases": excluded,
                 "geomean_a_over_b": geomean(ratios)}
     return {"enabled": True,
-            "criterion": "min_ms; both output-matched/eligible and median/min <= 1.10; per-pair intersection",
+            "ranking_scope": scope,
+            "excluded_non_rankable_cases": non_rankable,
+            "criterion": "min_ms; both output-matched/eligible and median/min <= 1.10; per-pair intersection; P36 structural checks and rank grouping are mandatory",
             "vs_pyadamas": vs, "pairwise": pairwise}
 
 
@@ -628,7 +772,12 @@ def md_preview(text, limit=2000):
 def render_markdown(report):
     lines = []
     suite = report["suite"]
-    title = "多语言同机基准结果（realistic 场景套件）" if suite == "realistic" else "多语言同机基准结果（经典套件）"
+    if suite == "realistic":
+        title = "多语言同机基准结果（realistic 历史场景套件）"
+    elif suite == "p36":
+        title = "多语言同机基准结果（P36 五语言规范套件）"
+    else:
+        title = "多语言同机基准结果（经典 12 项历史套件）"
     lines.append("# " + title)
     lines.append("")
     lines.append("- 生成时间：`%s`" % report["generated_at"])
@@ -672,17 +821,23 @@ def render_markdown(report):
     lines.append("## 可用样本与覆盖")
     lines.append("")
     lines.append("- 用例：`%s`" % ", ".join(c["name"] for c in report["cases"]))
-    if suite == "classic":
+    if suite in ("classic", "p36"):
         lines.append("- C 端口覆盖：`%s`" % (report["coverage"]["c"] or "无"))
         lines.append("- Rust 端口覆盖：`%s`" % (report["coverage"]["rust"] or "无"))
         if report["coverage"].get("ports_dir") is False:
-            lines.append("- `bench/compare/ports/` 不存在，C/Rust 端口未覆盖（部分覆盖允许）。")
+            lines.append("- C/Rust 源码目录不存在，对应语言未覆盖（部分覆盖允许）。")
         lines.append("- Rust 工具链：`%s`" % report["rust"]["status"])
     else:
-        lines.append("- realistic 仅展示场景，不做跨语言等价聚合；结果只作参考。")
-        lines.append("- 已知非严格同算法：")
+        lines.append("- realistic 历史套件保留为展示/对照；P36 修正口径见 `bench/p36/`。")
+        lines.append("- 已知历史非严格同算法：")
         for name, note in REALISTIC_CAVEATS.items():
             lines.append("  - `%s`：%s" % (name, note))
+    if suite == "p36":
+        groups = report.get("rank_groups", {})
+        lines.append("- 可排名主组：`%s`" % (", ".join(groups.get("primary", [])) or "无"))
+        lines.append("- 仅展示/不聚合：`%s`" % (", ".join(groups.get("display_only", [])) or "无"))
+        lines.append("- P36 校验：排序完整顺序与内容、队列 FIFO 出队序列、词频完整并列顺序与全表、其余项目规范化逐字节比较。")
+        lines.append("- 旧 realistic 与经典 12 项结果保持历史边界；长版副本位于 `bench/p36/generated/`。")
     lines.append("")
     lines.append("## 启动开销")
     lines.append("")
@@ -704,7 +859,7 @@ def render_markdown(report):
     lines.append("")
     lines.append("`*`：输出与 CPython oracle 不一致、编译/运行失败、超时或样本不足，**不参与排名**；`†`：median/min > 1.10，噪声，不进入可信配对聚合；`-`：无实现或工具不可用；`ERR`：无可用样本。")
     lines.append("")
-    if suite == "classic":
+    if suite in ("classic", "p36"):
         lines.append("## 聚合（仅可信同口径匹配项几何平均）")
         lines.append("")
         lines.append("| 语言 | 匹配用例数 | PyAdamas/语言 几何平均（min，>1 语言更快） | 匹配用例 | 噪声排除 |")
@@ -735,11 +890,13 @@ def render_markdown(report):
                 ", ".join(item["matched_cases"])))
         lines.append("")
         lines.append("每组只使用该对语言都合格且非噪声的匹配用例；匹配用例集合与分母各自记录，不混用不等分母。")
+        if suite == "p36":
+            lines.append("- P36 仅聚合 `primary` 且通过专用结构校验的五语言规范用例；非同构变体和旧 realistic 定义不进入本聚合。")
         lines.append("")
     else:
         lines.append("## 聚合")
         lines.append("")
-        lines.append("- realistic 套件仅展示场景，**不做聚合**；`queue_sim`、`dict_wordfreq`、`str_build` 等已知非严格同算法，只作参考。")
+        lines.append("- realistic 历史套件仅展示场景，**不做聚合**；旧 `queue_sim`、`dict_wordfreq`、`str_build` 定义存在已知差异，只作历史参考。")
         lines.append("")
     lines.append("## 编译/产物/RSS 明细")
     lines.append("")
@@ -811,7 +968,9 @@ def run_benchmark(args):
         raise BenchError("--timeout must be > 0")
     env = clean_env()
     tools = probe_environment(args, env, args.timeout)
-    cases, ports_dir = discover_cases(ROOT, args.suite)
+    cases, source_dir = discover_cases(
+        ROOT, args.suite, getattr(args, "source_dir", None),
+        getattr(args, "lang_layout", False))
     if args.cases:
         wanted = set(args.cases)
         cases = [c for c in cases if c["name"] in wanted or any(k in c["name"] for k in wanted)]
@@ -833,8 +992,8 @@ def run_benchmark(args):
     pinbench.finish_meta(meta)
     present_langs = [lang for lang in PERF_ORDER
                      if any(lang in c["languages"] for c in case_results)]
-    if args.suite == "classic":
-        coverage = {"ports_dir": ports_dir.is_dir(),
+    if args.suite in ("classic", "p36"):
+        coverage = {"ports_dir": source_dir.is_dir(),
                     "c": [c["name"] for c in case_results if c["ports"]["c"]],
                     "rust": [c["name"] for c in case_results if c["ports"]["rust"]]}
     else:
@@ -846,6 +1005,8 @@ def run_benchmark(args):
     report = {
         "schema": SCHEMA,
         "suite": args.suite,
+        "source_dir": str(source_dir),
+        "lang_layout": bool(getattr(args, "lang_layout", False)),
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "platform": {
             "system": platform.system(), "release": platform.release(),
@@ -891,17 +1052,35 @@ def run_benchmark(args):
         "aggregate": aggregate(case_results, present_langs, args.suite),
         "scenario_only": args.suite == "realistic",
         "realistic_caveats": REALISTIC_CAVEATS if args.suite == "realistic" else {},
+        "p36_metadata": (
+            json.loads(P36_MANIFEST_PATH.read_text(encoding="utf-8"))
+            if args.suite == "p36" else None
+        ),
+        "rank_groups": {
+            "primary": [c["name"] for c in case_results
+                        if c.get("include_in_aggregate", True)
+                        and c.get("ranking_group") == "primary"],
+            "display_only": [c["name"] for c in case_results
+                             if not c.get("include_in_aggregate", True)
+                             or c.get("ranking_group") != "primary"],
+        },
     }
     return report
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(description="多语言同机基准（经典 12 例 / realistic 6 例）")
+    ap = argparse.ArgumentParser(description="多语言同机基准（经典 12 例 / realistic 6 例 / P36 六例）")
     ap.add_argument("--compiler", default=os.environ.get("PYADAMAS_BIN",
                     str(ROOT / "build/native/pyadamas")))
     ap.add_argument("--json", required=True)
     ap.add_argument("--md", required=True)
-    ap.add_argument("--suite", choices=("classic", "realistic"), default="classic")
+    ap.add_argument("--suite", choices=("classic", "realistic", "p36"),
+                    default="classic")
+    ap.add_argument("--source-dir", default=None,
+                    help="override case directory; generated long layouts use "
+                         "language subdirectories together with --lang-layout")
+    ap.add_argument("--lang-layout", action="store_true",
+                    help="source directory contains py/go/cpp/c/rust subdirectories")
     ap.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     ap.add_argument("--max-opt", action="store_true",
                     help="各语言最高常规优化：PyAdamas -O3；C/C++ -O3 -march=native；"

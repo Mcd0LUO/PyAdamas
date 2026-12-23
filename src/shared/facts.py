@@ -80,6 +80,8 @@ class EmissionPolicy:
         self.generator_protocol: bool = current
         self.numeric_protocol: bool = current
         self.modern_frames: bool = current
+        # 规范序列化锁定 R89 全局表（仅 __name__/__file__）；正常构建才注入模块元数据全局。
+        self.module_metadata: bool = current
 
 
 

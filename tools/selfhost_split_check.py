@@ -315,7 +315,11 @@ POST_SPLIT_EDITS = {
               "P17: scan the normalized parser snapshot once",
               "ec4ad20a9e6fc64b",
               "Independent O3 driver: -O3/--opt-level=3/--opt=pipe3 set level=3, opt2=1 and passes=pipe3; dynamic opt_pipeline_plan pass limit; module cache key includes passes/opt2; CLI/build-batch/help and unsupported-level checks",
-              "278105ee6bebb496"),
+              "278105ee6bebb496",
+              "LTO entry path normalization (abspath comparison) and closed-world init allowlist for compiler-generated __package__ str global (alongside __name__/__file__) so module metadata globals do not silently disable LTO",
+              "b1feae8e4c14d8e1",
+              "LTO __file__ 初始化精确放行 __file__ 由 pa_os_path_abspath(const.str) 生成 filestr 及配套 pa_rc_mark/pa_rc_temp/pa_rc_cleanup 临时栈保护序列（纯路径归一化与引用计数保护，不执行用户代码）",
+              "0cf6be5160ac5e6c"),
     # realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -849,7 +853,15 @@ POST_SPLIT_EDITS = {
               "P21: register async iteration results after handler cleanup",
               "ae4e96d6b760ce5d",
               "P22 escape: ClassLayout.plain_base_free + lower prescan source evidence and LoweringFacts.plain_class_fields proof (single trivial __init__, scalar fields, no bases/keywords/decorators/dataclass/methods); IR metadata handoff",
-              "6fc3b4d11b86daa7"),
+              "6fc3b4d11b86daa7",
+              "P35: dynamic object/unknown -> static numeric/str Optional boundary diagnostics and container tagged-None guard (rt_any/base_a)",
+              "2d07d1f4e8501ace",
+              "Stdlib batch1: bytes count/index bounds + bytes(-1); classic iterator list/tuple materialization and chain guard; module __package__/__spec__ metadata",
+              "01008598739cd627",
+              "P35 异常/异步/可选资源安全、标准库 bytes/traceback/迭代修复及 2A decode/encode/bytes 参数绑定与编码编解码严格语义（b05_raw_str 经 object 槽直通保留原始字节）",
+              "195d2b0636d3c08c",
+              "模块元数据（__package__/__spec__ 全局与 __file__ 绝对路径）由 EmissionPolicy.module_metadata 契约门控：__file__ 绝对路径在运行期经 pa_os_path_abspath 归一化（不烧编译期绝对路径进常量，保证三代固定点路径可复现）；canonical 规范序列化保持 R89 全局表、常量与初始化 IR 形状；coerce 的非 Optional unknown 数值转换保持原有直通口径（仅真 Optional 目标走数值/字符串可空解码），避免误伤动态容器键与无注解待宽化槽",
+              "188c808994186b1a"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1246,7 +1258,11 @@ POST_SPLIT_EDITS = {
               "P29/P30: bounded local integer ALU machine scheduler (same debug line/origin windows, real scalar slot loads) and o2_vec3 SIMD template shard (body list-source, AVX2/AVX512 ISA and overflow-exit gates); scheduler runs before liveness/RA and rescans order metadata",
               "0d62022a9d2c0136",
               "P31: offline PGO shard (entry single-file x86_64 SysV O2/O3): block-entry counters via separate training helper, inspectable source/opt/target/CFG-bound profile, o2_layout branch-probability consumption at both call sites, no probes in final code; PGO+LTO explicitly rejected; P33: generic integer testq+jcc and affine mul/add/sub LEA selection; P34: packed FP window shard",
-              "076053a960343850"),
+              "076053a960343850",
+              "Win64 接入 O2 优化门控：machine_schedule、ra_reuse_saved、P33/P34 与 index.set 快路径（P28 的 Win64 旧单包络路径自此改为 CFG 位集；P30 SIMD 仍仅 SysV）",
+              "76336351501fb539",
+              "Win64 O2 后端优化/新分片及编译器内部 IR 字符串池原始字节直通（b05_asm_raw_str 经 object 槽直通，避免严格 UTF-8 decode）",
+              "c90f3b91dd42ffc4"),
     # P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

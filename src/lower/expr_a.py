@@ -373,6 +373,10 @@
                 uct0: str = user_iter_list_ty(m.imports, lt0)
                 if uct0 != "":
                     return uct0
+                # 经典 __iter__/__next__ 协议单独定型，不扩展共享生成器分支。
+                cct0: str = classic_iter_elem_ty(m.imports, lt0)
+                if cct0 != "":
+                    return cct0
                 if generator_elem_ty(lt0) != "": return "list[" + generator_elem_ty(lt0) + "]"
                 eci_t: int = enum_cls_of_ty(m.imports, lt0)
                 if eci_t >= 0:

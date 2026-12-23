@@ -14,7 +14,7 @@
 #     模块内类名原样；函数类型文本带 `=?` 默认值标记、kwonly 前有 `*`；
 #   * import.module 的 m 下标 = 模块名在 imports 表中的首次出现序（去重）；
 #   * 间接调用的堆返回进临时栈（plain pa_rc_temp，与 lower 的 def_heap 同口径）。
-from os.path import exists
+from os.path import abspath, exists
 
 def pymod_is_module(imports_ctx: PyImportContext, nm: str) -> bool:
     if nm in PY_MODULE_PATHS:
@@ -32,6 +32,17 @@ def pymod_basename(p: str) -> str:
             return p[i + 1:len(p)]
         i -= 1
     return p
+
+
+def pymod_package_name(mod: str, srcpath: str) -> str:
+    # A package's own __init__.py has package name == module name; a submodule
+    # belongs to its parent package.  A top-level module has an empty package.
+    if pymod_basename(srcpath) == "__init__.py":
+        return mod
+    dot: int = mod.rfind(".")
+    if dot < 0:
+        return ""
+    return mod[:dot]
 
 
 def pymod_canon_name(imports_ctx: PyImportContext, srcpath: str, nm: str) -> str:

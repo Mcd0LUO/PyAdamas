@@ -894,7 +894,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
                         gen_cmp_branch(st, f, ins, nx)
                         i += 2
                         continue
-        # P33：相邻 int mul const + add const -> LEA（默认 SysV O2/O3）。
+        # P33：相邻 int mul const + add const -> LEA（默认 SysV/Win64 O2/O3）。
         if m.plan.opt2 == 1 and ins.op == "bin.mul":
             if int_affine_lea(st, m, f, b, i) == 2:
                 i += 2

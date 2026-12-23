@@ -14,6 +14,8 @@ def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], src
         pymod_add_const(imports_ctx, mod, "__name__", IR_STR)
     if pymod_const_idx(imports_ctx, mod, "__file__") < 0:
         pymod_add_const(imports_ctx, mod, "__file__", IR_STR)
+    if pymod_const_idx(imports_ctx, mod, "__package__") < 0:
+        pymod_add_const(imports_ctx, mod, "__package__", IR_STR)
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]

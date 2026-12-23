@@ -6,7 +6,8 @@ sys.exc_info() 取当前异常上下文，__pa_tb_frames(tb) 物化帧链
 本次补齐：extract_tb / format_list / format_tb / format_exception（3.14
 单参新式与旧式 (etype, value, tb) 两种调用）/ format_exception_only /
 print_tb / print_exception / print_exc / print_list / clear_frames；
-limit 语义对齐 CPython（None/负数取末尾 -limit 帧，0 不输出帧）。
+limit 语义对齐 CPython：None 表示不限制帧数，负数取末尾 -limit 帧，
+0 不输出帧。
 
 CPython 对拍口径（docs/lang-gaps-landing.md §8 块3）：
 - 与 CPython 3.14 **PYTHONNODEBUGRANGES=1**（-X no_debug_ranges）逐字节
@@ -148,7 +149,11 @@ _NO_LIMIT = -2147483648
 
 
 def _apply_limit(frames: list[tuple[str, int, str, str]],
-                 limit: int) -> list[tuple[str, int, str, str]]:
+                 limit: unknown) -> list[tuple[str, int, str, str]]:
+    if limit is None:
+        return frames
+    if not isinstance(limit, int):
+        limit = int(limit)
     if limit == _NO_LIMIT:
         return frames
     out: list[tuple[str, int, str, str]] = []
@@ -169,8 +174,8 @@ def _apply_limit(frames: list[tuple[str, int, str, str]],
     return out
 
 
-def extract_tb(tb: unknown, limit: int = _NO_LIMIT) -> list[tuple[str, int, str, str]]:
-    """帧链物化成 (file, line, func, 源行) 列表，外→内。None → 空表。"""
+def extract_tb(tb: unknown, limit: unknown = _NO_LIMIT) -> list[tuple[str, int, str, str]]:
+    """帧链物化成 (file, line, func, 源行) 列表，外→内；None 不限制帧数。"""
     return _apply_limit(_raw_frames(tb), limit)
 
 
@@ -193,7 +198,7 @@ def format_list(extracted_list: list) -> list[str]:
     return out
 
 
-def format_tb(tb: Any, limit: int = _NO_LIMIT) -> list[str]:
+def format_tb(tb: Any, limit: unknown = _NO_LIMIT) -> list[str]:
     """format 一个 traceback 对象，返回逐帧字符串列表。"""
     return format_list(extract_tb(tb, limit))
 
@@ -220,7 +225,7 @@ def format_exception_only(exc: Any, value: Any = None,
     return [name + "\n"]
 
 
-def _format_exception_impl(name: str, v: Any, tb: Any, limit: int) -> list[str]:
+def _format_exception_impl(name: str, v: Any, tb: Any, limit: unknown) -> list[str]:
     out: list[str] = []
     frames = _apply_limit(_raw_frames(tb), limit)
     if len(frames) > 0:
@@ -236,7 +241,7 @@ def _format_exception_impl(name: str, v: Any, tb: Any, limit: int) -> list[str]:
 
 
 def format_exception(exc: Any, value: Any = None, tb: Any = None,
-                     limit: int = _NO_LIMIT, chain: bool = True) -> list[str]:
+                     limit: unknown = _NO_LIMIT, chain: bool = True) -> list[str]:
     """格式化异常与 traceback 行列表；支持 3.14 单参和旧式 (etype, value, tb)。"""
     if value is None:
         v = exc
@@ -256,7 +261,7 @@ def format_exception(exc: Any, value: Any = None, tb: Any = None,
     return _format_exception_impl(name, value, tb, limit)
 
 
-def format_exc(limit: int = _NO_LIMIT, chain: bool = True) -> str:
+def format_exc(limit: unknown = _NO_LIMIT, chain: bool = True) -> str:
     """当前异常的完整 traceback 文本（含尾换行）；outside except →
     'NoneType: None\n'（CPython 口径）。"""
     t, v, tb = sys.exc_info()
@@ -286,7 +291,7 @@ def _write_out(file: Any, text: str) -> None:
         file.write(text)
 
 
-def print_tb(tb: Any, limit: int = _NO_LIMIT, file: Any = None) -> None:
+def print_tb(tb: Any, limit: unknown = _NO_LIMIT, file: Any = None) -> None:
     text = "".join(format_tb(tb, limit))
     _write_out(file, text)
 
@@ -297,13 +302,13 @@ def print_list(extracted_list: list, file: Any = None) -> None:
 
 
 def print_exception(exc: Any, value: Any = None, tb: Any = None,
-                    limit: int = _NO_LIMIT, file: Any = None,
+                    limit: unknown = _NO_LIMIT, file: Any = None,
                     chain: bool = True) -> None:
     text = "".join(format_exception(exc, value, tb, limit, chain))
     _write_out(file, text)
 
 
-def print_exc(limit: int = _NO_LIMIT, file: Any = None, chain: bool = True) -> None:
+def print_exc(limit: unknown = _NO_LIMIT, file: Any = None, chain: bool = True) -> None:
     """把当前异常 traceback 写到 sys.stderr（CPython print_exc 口径）。"""
     _write_out(file, format_exc(limit, chain))
 

@@ -349,6 +349,103 @@ int64_t pa_dyn_to_optional(int64_t v) {
     return pa_any_is_none(v) ? 0 : v;
 }
 
+/* 数值可空静态槽的 0 同时承担“空”和合法零。unknown/object 边界仍带运行期
+ * 标签，无法在不改变槽宽或容器/模块 ABI 的情况下把 None 无损迁入这类槽。
+ * 这里在写入前明确失败，避免把 None 的动态盒子当成整数指针或错误零值。 */
+int64_t pa_dyn_to_optional_scalar(int64_t v, int64_t want_bool) {
+    if (pa_any_is_none(v)) {
+        pa_raise_c("TypeError",
+                   want_bool
+                       ? "cannot convert None to Optional[bool]: False is the static null sentinel; keep the value as object/unknown or use a tagged container"
+                       : "cannot convert None to Optional[int]: 0 is the static null sentinel; keep the value as object/unknown or use a tagged container");
+        return 0;
+    }
+    return want_bool ? pa_truth_unknown(v) : pa_any_to_i64(v);
+}
+
+double pa_dyn_to_optional_f64(int64_t v) {
+    if (pa_any_is_none(v)) {
+        pa_raise_c("TypeError",
+                   "cannot convert None to Optional[float]: 0.0 is the static null sentinel; keep the value as object/unknown or use a tagged container");
+        return 0.0;
+    }
+    return pa_any_to_f64(v);
+}
+
+int64_t pa_any_is_str(int64_t v) {
+    AnyVal a;
+    any_decode(v, &a);
+    return a.kind == ANY_STR;
+}
+
+static int64_t pa_dyn_is_tagged_none(int64_t v) {
+    PyAdamasRc* h;
+    if (!pa_unknown_is_heap(v)) return 0;
+    h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+    return h->kind == PYADAMAS_RC_JSONNULL;
+}
+
+/* 动态/混合容器的元素仍保留 None 盒子标签；数值 Optional 槽把 0/false/0.0
+ * 同时当作空值，直接透传会让 None 盒子指针被当成整数/浮点位模式。仅对带
+ * 堆所有权或 unknown 所有权的容器做 fail-fast；静态数值容器的 0 空槽路径
+ * 保持既有语义。check_keys 用于 set 与 dict 键，check_values 用于 list/tuple
+ * 与 dict 值。 */
+int64_t pa_dyn_optional_container_guard(
+        int64_t container, int64_t is_dict,
+        int64_t check_keys, int64_t check_values) {
+    if (container == 0) return 0;
+    if (is_dict) {
+        PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)container;
+        if (d->len <= 0 || d->entries == NULL) return 0;
+        if ((check_values && d->val_own != 0) ||
+            (check_keys && d->key_own != 0)) {
+            int64_t i;
+            for (i = 0; i < d->nent; ++i) {
+                PyAdamasDictEntry* e = &d->entries[i];
+                if (e->hash == 0) continue;
+                if (check_keys && d->key_own != 0 &&
+                    pa_dyn_is_tagged_none(e->key)) {
+                    pa_raise_c("TypeError",
+                        "cannot convert a tagged dynamic None in a container key to a numeric Optional slot: 0/false/0.0 is the static empty sentinel; keep the tagged container or explicitly validate and convert elements");
+                    return 0;
+                }
+                if (check_values && d->val_own != 0 &&
+                    pa_dyn_is_tagged_none(e->val)) {
+                    pa_raise_c("TypeError",
+                        "cannot convert a tagged dynamic None in a container value to a numeric Optional slot: 0/false/0.0 is the static empty sentinel; keep the tagged container or explicitly validate and convert elements");
+                    return 0;
+                }
+            }
+        }
+        return 0;
+    }
+
+    PyAdamasList* l = (PyAdamasList*)(uintptr_t)container;
+    if (l->len <= 0 || l->data == NULL) return 0;
+    if (l->elem_kind == 0 || l->elem_kind == 4) return 0;
+    if (!check_values) return 0;
+    int64_t i;
+    for (i = 0; i < l->len; ++i) {
+        if (pa_dyn_is_tagged_none(l->data[i])) {
+            pa_raise_c("TypeError",
+                "cannot convert a tagged dynamic None in a container element to a numeric Optional slot: 0/false/0.0 is the static empty sentinel; keep list[object]/list[unknown] or explicitly validate and convert elements");
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* Optional[str] 的空值是机器字 0；只有 None 和字符串可进入该静态槽。
+ * 数字 0 在动态域是带标签的整数，不能因裸机器字恰好为 0 而被当成 None。 */
+int64_t pa_dyn_to_optional_str(int64_t v) {
+    if (pa_any_is_none(v)) return 0;
+    if (!pa_any_is_str(v)) {
+        pa_raise_c("TypeError", "expected str or None when converting to Optional[str]");
+        return 0;
+    }
+    return v;
+}
+
 int64_t pa_any_is_none(int64_t v) {
     if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 0 ? 1 : 0;
     if (!pa_unknown_is_heap(v)) return 0;

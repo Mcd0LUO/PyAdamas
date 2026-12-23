@@ -7,7 +7,7 @@
 # P32（docs/lto.md）：仅在显式 PYADAMAS_LTO=1、build/run -O2/-O3、Linux x86_64 SysV
 # 下启用。严格封闭世界最小子集：入口只含一个 from <module> import 直接导入，依赖模块
 # 无再导入、顶层只含无默认/装饰器的静态纯整数函数，函数只做单块 const/param/二元整数
-# 运算；模块初始化只允许 __name__/__file__ 与 func.addr 函数绑定，且每个导出函数全局
+# 运算；模块初始化只允许 __name__/__file__/__package__ 与 func.addr 函数绑定，且每个导出函数全局
 # 恰好一次初始化写、模块函数不得写任何全局。入口必须证明调用点的函数全局只有一个
 # import 绑定写、来自对应 extern 模块全局且无重绑定；否则全部保守走原间接调用。
 # 优化只替换入口 __pa_main 的 call 指令为 const.int/mov/bin.*，保留 import.module、
@@ -29,7 +29,7 @@ def lto_env_on() -> int:
 
 def lto_source_override(ctx: ModuleContext, srcpath: str, src: str) -> str:
     if (ctx.identity.entry == 1 and ctx.build.lto_entry_src != "" and
-            ctx.build.lto_entry_path == srcpath):
+            os.path.abspath(ctx.build.lto_entry_path) == os.path.abspath(srcpath)):
         return ctx.build.lto_entry_src
     return src
 
@@ -246,10 +246,31 @@ def lto_capture_module(name: str, src: str, ir: IRModule) -> None:
             saw_ret = 1
         elif op == "call.rt":
             sym: str = ins.operands.symbol
-            if sym != "pa_rc_inc" and sym != "pa_rc_dec":
-                return
-            if ins.dst >= 0:
-                defs[ins.dst] = "rt"
+            if sym == "pa_os_path_abspath":
+                # __file__ 固定初始化形态：对单个 const.str 做运行期绝对路径归一化（纯路径函数，不执行用户代码）。
+                if ins.dst < 0 or len(ins.uses) != 1 or defs.get(ins.uses[0], "") != "str":
+                    return
+                defs[ins.dst] = "filestr"
+            elif sym == "pa_rc_mark":
+                if ins.dst < 0 or len(ins.uses) != 0:
+                    return
+                defs[ins.dst] = "mark"
+            elif sym == "pa_rc_temp":
+                # 仅允许模块字符串元数据初始化配套的临时栈保护（__file__ 字符串）。
+                if ins.dst >= 0 or len(ins.uses) != 1:
+                    return
+                td: str = defs.get(ins.uses[0], "")
+                if td != "str" and td != "filestr":
+                    return
+            elif sym == "pa_rc_cleanup":
+                if ins.dst >= 0 or len(ins.uses) != 1 or defs.get(ins.uses[0], "") != "mark":
+                    return
+                defs[ins.uses[0]] = "cleaned_mark"
+            else:
+                if sym != "pa_rc_inc" and sym != "pa_rc_dec":
+                    return
+                if ins.dst >= 0:
+                    defs[ins.dst] = "rt"
         elif op == "func.addr":
             if ins.dst < 0:
                 return
@@ -274,8 +295,12 @@ def lto_capture_module(name: str, src: str, ir: IRModule) -> None:
             if gn == "":
                 return
             desc: str = defs.get(ins.uses[0], "")
-            if gn == "__name__" or gn == "__file__":
+            if gn == "__name__" or gn == "__package__":
                 if desc != "str":
+                    return
+            elif gn == "__file__":
+                # 普通构建下 __file__ 由 pa_os_path_abspath(const.str) 初始化（filestr）；canonical 下直接存 const.str。
+                if desc != "str" and desc != "filestr":
                     return
             else:
                 if not desc.startswith("f"):
@@ -313,7 +338,7 @@ def lto_capture_module(name: str, src: str, ir: IRModule) -> None:
     gi: int = 0
     while gi < len(ir.globals):
         gn2: str = ir.globals[gi].name
-        okg: int = 1 if (gn2 == "__name__" or gn2 == "__file__") else 0
+        okg: int = 1 if (gn2 == "__name__" or gn2 == "__file__" or gn2 == "__package__") else 0
         j = 0
         while j < len(fg_name):
             if fg_name[j] == gn2:
@@ -902,7 +927,7 @@ def lto_chain_run(src: str, sp: str, build: BuildContext) -> tuple[list[str], in
         lto_reset()
         lto_cleanup_tmp()
         build.lto_entry_src = read_source(src)
-        build.lto_entry_path = src
+        build.lto_entry_path = os.path.abspath(src)
     idir: str = os.path.dirname(os.path.realpath(src))
     rc: int = cli_compile_one(src, sp, build)
     if rc != 0:

@@ -10,17 +10,25 @@
 #
 # 口径要点：
 #   * parser 的 quote_bytes 把 128..255 的字节编码成 chr(57344+o)；本段按字节列表
-#     还原并用 bytes(列表).decode() 构造**字节直通串**（pa 的 str 允许非 UTF-8 原始
-#     字节；写文件/encode() 都按字节口径，asm 侧 u_utf8 也改为 encode 口径）。
+#     还原成 bytes 后经 object(unknown) 槽机器字直通成**字节直通串**（pa 的 str 允许非 UTF-8
+#     原始字节；写文件/encode() 都按字节口径，asm 侧 u_utf8 也改为 encode 口径）。
 #   * IR string 池的 (pub N)：bytes 项 = 字节数（len_bytes），str 项 = 码点数。
 #   * for 文件对象：读一行 → len == 0 结束；行值按循环目标 normal assign（堆值
 #     retain 口径与普通 str 循环变量一致）。
 
 
 def b05_raw_str(vals: list[int]) -> str:
-    # 字节列表 -> 字节直通串（pa bytes.decode 不校验 UTF-8，原样返回字节内容）。
+    # 字节列表 -> 字节直通串：bytes 与 str 同为 PYADAMAS_RC_STR 指针，经 object(unknown) 槽
+    # 机器字直通保留原始 data 字节，不走严格 UTF-8 的 bytes.decode。
+    # CPython 宿主 exec（pc_irfast_check 等）没有 cast_big 内建，抛 NameError 时回落
+    # 严格 UTF-8 解码（非 UTF-8 字节继续按 UnicodeDecodeError 归入 cpyskip）。
     bv: bytes = bytes(vals)
-    return bv.decode()
+    try:
+        cast_big(0)
+    except NameError:
+        return bv.decode()
+    u: object = bv
+    return u
 
 
 def b05_bytes_inner_vals(inner: str) -> list[int]:

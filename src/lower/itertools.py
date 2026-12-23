@@ -565,11 +565,18 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     if member == "chain":
         if len(args) < 2:
             unsup("itertools.chain() 需要至少 2 个实参")
+        # 原生 pa_itertools_chain 按 list 头读取长度和元素；generator 等非
+        # list 迭代器不能传进去，否则会静默得到错误结果。unknown 与其它
+        # itertools 实参一样保留动态物化/运行期检查口径。
+        i: int = 0
+        while i < len(args):
+            it_arg_list(m, env, args[i], "chain")
+            i += 1
         if it_has_fill(n):
             pass
         kind: int = list_kind_filled_ty(m.imports, ret)
         acc: int = gen_expr(m, f, env, args[0])
-        i: int = 1
+        i = 1
         while i < len(args):
             av: int = gen_expr(m, f, env, args[i])
             kv: int = e_const_int(m, f, kind)

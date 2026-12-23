@@ -2,7 +2,7 @@
 Group order only breaks ties in the legacy ABI layout. No wildcard imports.
 """
 
-RUNTIME = {"cast_i64", "cast_u64", "len_bytes", "os", "pa_jobs"}
+RUNTIME = {"cast_big", "cast_i64", "cast_u64", "len_bytes", "os", "pa_jobs"}
 
 IMPORTS = {
     "facts": {
@@ -21,6 +21,9 @@ IMPORTS = {
         ),
         "parser": (
             "RELATIONS relation_ir"
+        ),
+        "runtime": (
+            "cast_big"
         ),
     },
     "lower": {
@@ -44,7 +47,7 @@ IMPORTS = {
             "relation_kind relation_token"
         ),
         "runtime": (
-            "cast_i64 cast_u64 len_bytes os"
+            "cast_big cast_i64 cast_u64 len_bytes os"
         ),
     },
     "ir": {
@@ -55,6 +58,7 @@ IMPORTS = {
         "parser": (
             "RELATIONS"
         ),
+        "runtime": ("cast_big"),
     },
     "opt": {
         "facts": (

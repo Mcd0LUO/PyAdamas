@@ -1145,6 +1145,13 @@ int64_t pa_dyn_is_bool(int64_t v, int64_t want);
    None，unknown 域用 None 盒。 */
 int64_t pa_dyn_from_optional(int64_t v);
 int64_t pa_dyn_to_optional(int64_t v);
+int64_t pa_dyn_to_optional_scalar(int64_t v, int64_t want_bool);
+double pa_dyn_to_optional_f64(int64_t v);
+int64_t pa_dyn_to_optional_str(int64_t v);
+int64_t pa_dyn_optional_container_guard(
+    int64_t container, int64_t is_dict,
+    int64_t check_keys, int64_t check_values);
+int64_t pa_any_is_str(int64_t v);
 PaAnyPair pa_dyn_from_optional_t(int64_t v, int64_t tag);
 int64_t pa_nanbox_int_lenient(int64_t v);
 int64_t pa_any_encode_f64(double v);
@@ -1651,6 +1658,11 @@ int64_t pa_len_bytes(PyAdamasStr* s);
 int64_t pa_dict_version(PyAdamasDict* d);
 PyAdamasStr* pa_str_encode(PyAdamasStr* s);
 PyAdamasStr* pa_bytes_decode(PyAdamasStr* s);
+/* encoding/errors 为 NULL 表示参数省略（默认 utf-8 / strict）；非 NULL 必须是已校验的 str。 */
+PyAdamasStr* pa_str_encode_ex(PyAdamasStr* s, PyAdamasStr* enc, PyAdamasStr* err);
+PyAdamasStr* pa_bytes_decode_ex(PyAdamasStr* s, PyAdamasStr* enc, PyAdamasStr* err);
+/* 校验 encoding/errors 实参为 str：tc=1 静态 str、tc=0 动态 unknown、tc>=2 其它静态类型码；非 str 抛 TypeError。 */
+PyAdamasStr* pa_codec_arg_str(int64_t v, int64_t tc, int64_t which, int64_t fn_kind);
 PyAdamasStr* pa_str_from_i64(int64_t v);
 /* 小整数（|v| < pa_str_int_cache_limit）十进制串驻留表：pa_str_from_i64 /
    pa_str_from_u64 命中时返回**永生共享串**（零分配、零 RC，chash 在建表时

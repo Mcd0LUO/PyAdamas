@@ -51,6 +51,7 @@ GROUPS = collections.OrderedDict([
              "asm_o2_devirt.py",
             # M4 下标子轨：-O2 checked 下标 get/set + str 下标内联快路径
             "asm_o2_idx.py",
+            "asm_o2_idx_tail.py",
             # P34：list[float] 连续更新窗口的安全双 lane packed 运算（fp_try_window 运行时调用）。
             "asm_o2_fpwin.py",
             # M4 append 子轨：-O2 list.append 内联快路径（stage0 cpp-final:src/backend/inline_containers.cpp

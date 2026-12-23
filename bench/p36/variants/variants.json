@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "policy": "These are diagnostic non-isomorphic implementation variants. They are not folded into the P36 primary five-language ranking or aggregate. A variant may be promoted only after its input, output, operation count, and intended cost model are documented and a separate five-language harness result is produced.",
+  "variants": [
+    {
+      "id": "obj_dispatch_flat_tagged_union",
+      "base": "obj_dispatch",
+      "implementation_form": "One tagged record array plus a switch/branch dispatch function instead of class inheritance, virtual methods, or interface tables.",
+      "same_logical_workload": true,
+      "asymptotic_workload": "same 100 shapes per outer iteration and one area result per shape",
+      "intentional_cost_difference": "Dispatch table/indirect call, object layout, and allocation shape differ; this is a layout experiment, not a replacement for the primary OOP-dispatch measurement.",
+      "input": "same fixed i%3 shape sequence and fields",
+      "expected_output": "identical P36_OBJ text for the same N",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "specification ready; primary five-language sources cover the canonical virtual-dispatch form"
+    },
+    {
+      "id": "rec_memo_fixed_array",
+      "base": "rec_memo",
+      "implementation_form": "Fixed 26-entry integer array memoization instead of a dynamic hash table/dictionary.",
+      "same_logical_workload": true,
+      "asymptotic_workload": "same Fibonacci recursion tree, 25 cached values, and outer N",
+      "intentional_cost_difference": "Hash computation and dictionary allocation are replaced by direct indexing; this measures the fixed-key optimization boundary and should not be compared as if hash-map behavior were unchanged.",
+      "input": "Fib(25), N outer runs",
+      "expected_output": "identical P36_MEMO text",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "specification ready"
+    },
+    {
+      "id": "sort_struct_struct_of_arrays",
+      "base": "sort_struct",
+      "implementation_form": "Separate a[], b[], c[] arrays and an index permutation, rather than an array of tuples/records.",
+      "same_logical_workload": true,
+      "asymptotic_workload": "same 500 generated records, comparisons, and c aggregation; sorting indices adds indirection and permutation writes",
+      "intentional_cost_difference": "Memory layout, pointer/value indirection, and write-combining behavior differ. The extra index array is part of the variant and makes it a different data-layout experiment.",
+      "input": "same two-step LCG and seed per outer iteration",
+      "expected_output": "same sorted (a,b,c) rows and P36_SORT hash",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "specification ready"
+    },
+    {
+      "id": "queue_ring_buffer",
+      "base": "queue_sim",
+      "implementation_form": "Fixed-capacity circular ring buffer with head/tail indices instead of tail copying/compaction.",
+      "same_logical_workload": true,
+      "asymptotic_workload": "same arrivals, FIFO expiration, dequeue count, and final sequence; avoids copying the surviving tail on each expiration batch",
+      "intentional_cost_difference": "The canonical implementation intentionally performs tail compaction like the Python list slice. The ring variant removes that copy and therefore has a different allocation/copy workload.",
+      "input": "same tick schedule and monotonic delays",
+      "expected_output": "identical P36_QUEUE text",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "specification ready"
+    },
+    {
+      "id": "dict_wordfreq_linear_topk",
+      "base": "dict_wordfreq",
+      "implementation_form": "Same LCG text and count map, but a deterministic linear scan over the fixed 16-word table for the first three entries instead of full sorting.",
+      "same_logical_workload": false,
+      "asymptotic_workload": "Counting is identical; selection is O(16*3) fixed-domain linear scans versus sorting O(16 log 16) for all rows.",
+      "intentional_cost_difference": "The complete-table sort is removed and only top-K selection remains. Output for the top three can match, but the full-table output/hash is not produced by this algorithm.",
+      "input": "same words and seeds",
+      "expected_output": "top3 values/counts can be identical, but entry_hash and last_count table are intentionally absent or must be marked variant-specific",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "algorithmically different selection workload; do not merge with primary sort ranking"
+    },
+    {
+      "id": "str_build_fixed_byte_buffer",
+      "base": "str_build",
+      "implementation_form": "Preallocated fixed-length byte/character buffer with indexed writes and one final materialization, instead of a list of one-character strings plus join.",
+      "same_logical_workload": true,
+      "asymptotic_workload": "same 60 generated digits, 60 transformed bytes, and output length; geometric growth and per-character string objects are removed",
+      "intentional_cost_difference": "Allocation/copy profile and representation are deliberately different. This is a layout/allocation optimization experiment, not a claim that Python list join and C byte arrays have identical costs.",
+      "input": "same LCG digits and transform",
+      "expected_output": "identical P36_STRING text",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "specification ready"
+    },
+    {
+      "id": "str_build_repeated_concat",
+      "base": "str_build",
+      "implementation_form": "Repeated string concatenation (s = s + digit) rather than append/join or indexed byte writes.",
+      "same_logical_workload": false,
+      "asymptotic_workload": "Logical output is same, but naive repeated concatenation can copy O(n^2) bytes when the runtime does not optimize it; some runtimes may optimize the pattern, making cross-language behavior even less uniform.",
+      "intentional_cost_difference": "This is a deliberately non-equivalent complexity/implementation trap and is retained only as a diagnostic legacy-style variant.",
+      "input": "same LCG digits",
+      "expected_output": "same final string when concatenation is semantically correct, but timing is excluded from ranking because the copy complexity is not controlled",
+      "ranking": "display_only",
+      "aggregate": "excluded",
+      "status": "do not use for P36 primary baseline"
+    }
+  ]
+}

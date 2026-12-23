@@ -1,8 +1,8 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_machine_schedule.py —— x86_64 SysV 有界局部整数 ALU 调度。
+# 本文件：asm_machine_schedule.py —— x86_64 SysV / Win64 有界局部整数 ALU 调度。
 # 顺序契约：asm_emit_fixed.py → asm_machine_schedule.py → asm_analysis.py。
 # 仅在结构化机器行上重排纯整数 ALU/立即数；不解析已发射汇编，不跨屏障，
-# 只在 O2/O3 SysV linear_ra、非 EH/生成器、非循环块上生效。
+# 只在 O2/O3 SysV/Win64 linear_ra、非 EH/生成器、非循环块上生效。
 # ── R43-SPLIT-HEADER 结束 ──
 
 MSCHED_WINDOW: int = 24

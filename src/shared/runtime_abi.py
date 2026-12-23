@@ -35,7 +35,7 @@ def generic_entry(name: str, signature: str) -> RuntimeEntry:
 # belongs to the index key, never to the shared descriptor.
 RT_PROTOTYPES: list[str] = [
     "f pa_time_perf_counter",
-    "fi pa_any_to_f64",
+    "fi pa_any_to_f64 pa_dyn_to_optional_f64",
     "fp pa_big_to_f64 pa_chan_recv_f pa_complex_abs pa_complex_imag pa_complex_real pa_float_fromhex "
     "pa_str_to_f64 pa_timedelta_total_seconds",
     "fpf pa_list_sum_f64 pa_range_sum_f64",
@@ -43,13 +43,16 @@ RT_PROTOTYPES: list[str] = [
     "fpp pa_big_truediv pa_timedelta_truediv_td",
     "i pa_dyn_none",
     "ii pa_abs_i64 pa_any_index_i64 pa_any_is_float pa_any_is_none pa_any_len pa_any_to_i64 pa_dylib_close "
-    "pa_dyn_bool pa_dyn_to_optional pa_exc_explicit_cause pa_int_as_integer_ratio pa_int_bit_count "
+    "pa_dyn_bool pa_dyn_to_optional pa_dyn_to_optional_str pa_exc_explicit_cause pa_int_as_integer_ratio "
+    "pa_int_bit_count "
     "pa_int_bit_length pa_interp_conv pa_interp_expr pa_interp_fmt pa_interp_value pa_template_interps "
     "pa_template_strings pa_template_values pa_truth_unknown pa_weakref_count pa_weakref_get",
-    "iii pa_any_contains pa_any_delindex pa_any_index pa_dyn_is_bool pa_hash_value pa_round_i64 "
+    "iii pa_any_contains pa_any_delindex pa_any_index pa_dyn_is_bool pa_dyn_to_optional_scalar "
+    "pa_hash_value pa_round_i64 "
     "pa_template_new pa_weakref_new",
     "iiii pa_any_setindex",
-    "iiiii pa_interp_new",
+    "piiii pa_codec_arg_str",
+    "iiiii pa_dyn_optional_container_guard pa_interp_new",
     "iiiiii pa_any_cmp",
     "iipii pa_json_dump_any",
     "iippii pa_dyn_resolve_site pa_json_dump",
@@ -79,8 +82,8 @@ RT_PROTOTYPES: list[str] = [
     "pa_gen_next_opt pa_gen_throw pa_is_exc pa_is_named_class pa_list_contains_str pa_method_call0 "
     "pa_path_write_bytes pa_path_write_text pa_range_eq pa_re_expand pa_re_findall pa_re_finditer "
     "pa_re_group_str pa_set_eq pa_str_contains pa_str_eq_unknown pa_timedelta_cmp pa_timedelta_floordiv_td",
-    "ippi pa_attr_get pa_dyn_attr_get pa_dyn_get_attr_or pa_re_findall_groups_str pa_re_findall_str "
-    "pa_re_finditer_str pa_re_search pa_re_split pa_set_cmp",
+    "ippi pa_attr_get pa_dyn_attr_get pa_dyn_get_attr_or "
+    "pa_re_findall_groups_str pa_re_findall_str pa_re_finditer_str pa_re_search pa_re_split pa_set_cmp",
     "ippii pa_re_search_str pa_re_split_str",
     "ippiipp pa_dyn_call_kw",
     "ippipi pa_minmax_by_keys",
@@ -132,7 +135,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_zip2_list",
     "pppi pa_datetime_add_delta pa_str_partition",
     "pppip pa_list_sorted_by",
-    "pppp pa_big_pow_mod pa_path_read_text",
+    "pppp pa_big_pow_mod pa_path_read_text pa_bytes_decode_ex pa_str_encode_ex",
     "ppppi pa_percent_format",
     "v pa_eh_leave pa_exc_clear pa_exc_done pa_lang_gaps_enable pa_re_purge",
     "vi pa_check_seq_send pa_print_u64 pa_vt_join pa_vt_sleep",

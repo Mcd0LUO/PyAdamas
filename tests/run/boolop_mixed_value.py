@@ -30,3 +30,12 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+# --- expect ---
+# False 0 False False 1 empty
+# False 1 False True 1 or-true
+# True 0 False True 1 or-true
+# True 1 True True 1 full
+# True 2 True True 2 full
+# str  '' False 0 fallback 0
+# str ab 'ab' True 'ab' ab nonempty

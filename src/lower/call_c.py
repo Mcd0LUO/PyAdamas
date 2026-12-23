@@ -141,17 +141,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return gen_file_close(m, f, env, n, fn0, attr)
             return gen_file_misc(m, f, env, n, fn0, attr)
         if bty4 == "bytes" and attr == "decode":
-            # recv 先求值，encoding/errors 实参照常求值后丢弃，
-            # pa_bytes_decode 只吃接收者。
-            recv0: int = gen_expr(m, f, env, fn0.kids[0])
-            bargs: list[Node] = maybe_grp(n, "args:")
-            ib: int = 0
-            while ib < len(bargs):
-                gen_expr(m, f, env, bargs[ib])
-                ib += 1
-            rvb: int = e_call_rt(m, f, "pa_bytes_decode", IR_STR, [recv0])
-            rc_temp_push_borrowed(m, f, rvb)
-            return rvb
+            return gen_bytes_decode_call(m, f, env, n, fn0)
         if bty4 == "bytes":
             # bytes.startswith/endswith(tuple) —— 运行期 op 42/43 直接读取
             # 与 list 同布局的 tuple；静态元素必须是 bytes（空/变长 tuple 允许）。
@@ -176,16 +166,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # T-COV B14：bytes 方法面（实现见 lower_call2.gen_bytes_method_call）。
             return gen_bytes_method_call(m, f, env, n, fn0, attr)
         if bty4 == IR_STR and attr == "encode":
-            # recv 先求值，encoding 实参求值后丢弃，pa_str_encode(recv)。
-            recv1: int = gen_expr(m, f, env, fn0.kids[0])
-            eargs: list[Node] = maybe_grp(n, "args:")
-            ie: int = 0
-            while ie < len(eargs):
-                gen_expr(m, f, env, eargs[ie])
-                ie += 1
-            rve: int = e_call_rt(m, f, "pa_str_encode", "bytes", [recv1])
-            rc_temp_push_borrowed(m, f, rve)
-            return rve
+            return gen_str_encode_call(m, f, env, n, fn0)
         ci4: int = cls_find(m.imports, bty4)
         if ci4 >= 0:
             return gen_cls_method_call(m, f, env, n, fn0, m.imports.registry.items[ci4], attr)
@@ -581,28 +562,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         avi64: int = gen_expr(m, f, env, argsi64[0])
         return explicit_convert(m, f, avi64, ati64, IR_INT)
     if cnm == "bytes":
-        # 序列内建 bytes()：list 实参先求值一次（丢弃），再求值一次
-        # 交给 pa_bytes_from_list（-O0 IR 里是两条 list.new 序列）。
-        argsb: list[Node] = maybe_grp(n, "args:")
-        if len(argsb) == 0 or len(argsb) > 2:
-            unsup("bytes argument count")
-        atb: str = expr_type(m, env, argsb[0])
-        if atb == "bytes":
-            return gen_expr(m, f, env, argsb[0])
-        if len(argsb) == 1 and (atb == IR_INT or atb == IR_BOOL or atb == "u64"):
-            # bytes(n) 生成零填充缓冲区，并登记临时引用。
-            avzb: int = gen_expr(m, f, env, argsb[0])
-            avzb2: int = coerce(m, f, avzb, atb, IR_INT)
-            rvzb: int = e_call_rt(m, f, "pa_bytes_zeros", "bytes", [avzb2])
-            rc_temp_push_borrowed(m, f, rvzb)
-            return rvzb
-        if atb != "list[int]" and atb != "list[bool]" and not bytes_tuple_ok(m, atb):
-            unsup("bytes(" + atb + ")")
-        gen_expr(m, f, env, argsb[0])
-        itemb: int = gen_expr(m, f, env, argsb[0])
-        rvb2: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
-        rc_temp_push_borrowed(m, f, rvb2)
-        return rvb2
+        return gen_bytes_builtin_call(m, f, env, n)
     # 内建 list(x)/list()（pa_str_to_list / pa_list_copy /
     # 空表 pa_list_new(0, kind)）；返回值是新堆值，push_temp 口径 = borrowed。
     if cnm == "list":
@@ -659,6 +619,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ult: str = user_iter_list_ty(m.imports, atl)
         if ult != "":
             return user_iter_to_list(m, f, env, argsl[0], atl)
+        # 经典 __iter__/__next__ 协议使用独立异常边收集器，不改变其它
+        # 消费方仍使用的生成器/共享 seq_as_list 行为。
+        if classic_iter_elem_ty(m.imports, atl) != "":
+            return user_class_iter_to_list(m, f, env, argsl[0], atl)
         if generator_elem_ty(atl) != "": return gen_to_list_v(m, f, env, argsl[0])
         if atl == "bytes":
             # T-COV B05：list(bytes) → pa_bytes_to_list 物化 list[int]。

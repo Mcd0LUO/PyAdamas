@@ -159,8 +159,8 @@ def compact_self_frame(m: Module, f: Func) -> None:
     machine_compact(f)
 
 # Historical cross-block scalar reuse: one closed envelope per saved register.
-# Kept unchanged for Win64/other targets; never borrow a named slot or a
-# GC-visible value.
+# Fallback for targets other than x86_64 SysV / Win64; never borrow a named
+# slot or a GC-visible value.
 def ra_reuse_saved_single(f: Func, candidates: list[int], first: int, used: int) -> None:
     if f.is_gen_wrapper == 1 or used == 0 or used == len(candidates) or len(f.live_lo) != f.nv:
         return

@@ -43,6 +43,263 @@ def e_index_get_opt(m: IrMod, f: IrFn, base: int, idx: int, ty: str, unchk: int)
         return e_index_get_unchecked(m, f, base, idx, ty)
     return e_index_get(m, f, base, idx, ty)
 
+
+# bytes / bytes.decode / str.encode 参数绑定：先在源码顺序对每个实参恰好求值一次，
+# 再按形参名归位并做绑定/类型校验（与 CPython 一样，副作用先于参数绑定错误发生）。
+def codec_raise_type_si(m: IrMod, f: IrFn, si: int) -> int:
+    tv: int = e_const_str(m, f, intern_str(m, "TypeError"))
+    mv: int = e_const_str(m, f, si)
+    nm: str = "pa_raise"
+    if f.zc_depth > 0:
+        nm = "pa_eh_raise"
+    e_call_rt_void(m, f, nm, [tv, mv])
+    return e_const_int(m, f, 0)
+
+
+def codec_raise_type_text(m: IrMod, f: IrFn, msg: str) -> int:
+    return codec_raise_type_si(m, f, intern_str(m, msg))
+
+
+def codec_arg_tc(m: IrMod, ty: str) -> int:
+    if ty == IR_STR:
+        return 1
+    if ty == "unknown" or ty == "object" or ty_union_domain(ty) == 1:
+        return 0
+    if ty == IR_NONE:
+        return 2
+    if ty == IR_INT:
+        return 3
+    if ty == IR_FLOAT:
+        return 4
+    if ty == IR_BOOL:
+        return 5
+    if ty == "bytes":
+        return 6
+    if ty_is_list_ty(ty) == 1:
+        return 7
+    if ty_is_tuple_ty(ty) == 1:
+        return 8
+    if ty_is_dict_ty(ty):
+        return 9
+    if ty_is_set_ty(ty):
+        return 10
+    return 11
+
+
+def codec_kw_param_index(kind: int, kname: str) -> int:
+    if kind == 2:
+        if kname == "source":
+            return 0
+        if kname == "encoding":
+            return 1
+        if kname == "errors":
+            return 2
+        return -1
+    if kname == "encoding":
+        return 0
+    if kname == "errors":
+        return 1
+    return -1
+
+
+def codec_bind_call(m: IrMod, f: IrFn, env: Env, n: Node, kind: int) -> list[int]:
+    # 返回 [v0, v1, v2, tc0, tc1, tc2, bind_err_si]；bytes 的槽 0/1/2 为 source/encoding/errors，
+    # decode/encode 的槽 0/1 为 encoding/errors（槽 2 未用）。tc == -1 表示未传。
+    fname: str = "decode"
+    if kind == 1:
+        fname = "encode"
+    elif kind == 2:
+        fname = "bytes"
+    nparams: int = 3 if kind == 2 else 2
+    vals: list[int] = [-1, -1, -1]
+    tcs: list[int] = [-1, -1, -1]
+    kbound: list[int] = [0, 0, 0]
+    npos: int = 0
+    nkw: int = 0
+    emsg: str = ""
+    ag: list[Node] = maybe_grp(n, "args:")
+    i: int = 0
+    while i < len(ag):
+        kid: Node = ag[i]
+        if kid.kind == "BIN" and kid.head == "Starred":
+            unsup(fname + " starred argument")
+        v: int = gen_expr(m, f, env, kid)
+        if npos < nparams:
+            vals[npos] = v
+            tcs[npos] = codec_arg_tc(m, expr_type(m, env, kid))
+        npos += 1
+        i += 1
+    gi: int = 0
+    while gi < len(n.groups):
+        lab: str = n.groups[gi].label
+        if lab.startswith("keyword "):
+            nkw += 1
+            kname: str = lab[8:len(lab) - 1]
+            kv: list[Node] = n.groups[gi].kids
+            if len(kv) != 1:
+                unsup(fname + " keyword shape")
+            if kname == "**":
+                gen_expr(m, f, env, kv[0])
+                if emsg == "":
+                    emsg = fname + "() does not support ** keyword unpacking"
+            else:
+                v = gen_expr(m, f, env, kv[0])
+                tc: int = codec_arg_tc(m, expr_type(m, env, kv[0]))
+                pi: int = codec_kw_param_index(kind, kname)
+                if pi < 0:
+                    if emsg == "":
+                        emsg = "'" + kname + "' is an invalid keyword argument for " + fname + "()"
+                else:
+                    if kbound[pi] == 1:
+                        if emsg == "":
+                            emsg = fname + "() got multiple values for keyword argument '" + kname + "'"
+                    elif pi < npos:
+                        if emsg == "":
+                            emsg = ("argument for " + fname + "() given by name ('" + kname +
+                                    "') and position (" + str(pi + 1) + ")")
+                    vals[pi] = v
+                    tcs[pi] = tc
+                    kbound[pi] = 1
+        gi += 1
+    if npos + nkw > nparams:
+        emsg = (fname + "() takes at most " + str(nparams) + " arguments (" +
+                str(npos + nkw) + " given)")
+    esi: int = -1
+    if emsg != "":
+        esi = intern_str(m, emsg)
+    out: list[int] = [vals[0], vals[1], vals[2], tcs[0], tcs[1], tcs[2], esi]
+    return out
+
+
+def codec_opt_str_arg(m: IrMod, f: IrFn, v: int, tc: int, which: int, fn_kind: int) -> int:
+    # 省略返回 NULL（const.int 0）；静态 str 直传；其余交给运行期校验（非 str 抛 TypeError）。
+    if tc < 0:
+        return e_const_int(m, f, 0)
+    if tc == 1:
+        return v
+    w: int = v
+    if tc != 0:
+        w = e_const_int(m, f, 0)
+    return e_call_rt(m, f, "pa_codec_arg_str", IR_STR,
+                     [w, e_const_int(m, f, tc), e_const_int(m, f, which),
+                      e_const_int(m, f, fn_kind)])
+
+
+def gen_bytes_decode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    if len(maybe_grp(n, "args:")) == 0 and call_has_keywords(n) == 0:
+        # 无参快路径保持 R89 canonical IR（pa_bytes_decode 内部已改为严格 UTF-8 解码）。
+        rv0: int = e_call_rt(m, f, "pa_bytes_decode", IR_STR, [recv])
+        rc_temp_push_borrowed(m, f, rv0)
+        return rv0
+    b: list[int] = codec_bind_call(m, f, env, n, 0)
+    if b[6] >= 0:
+        return codec_raise_type_si(m, f, b[6])
+    encv: int = codec_opt_str_arg(m, f, b[0], b[3], 0, 0)
+    errv: int = codec_opt_str_arg(m, f, b[1], b[4], 1, 0)
+    rv: int = e_call_rt(m, f, "pa_bytes_decode_ex", IR_STR, [recv, encv, errv])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
+
+
+def gen_str_encode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    if len(maybe_grp(n, "args:")) == 0 and call_has_keywords(n) == 0:
+        rve0: int = e_call_rt(m, f, "pa_str_encode", "bytes", [recv])
+        rc_temp_push_borrowed(m, f, rve0)
+        return rve0
+    b: list[int] = codec_bind_call(m, f, env, n, 1)
+    if b[6] >= 0:
+        return codec_raise_type_si(m, f, b[6])
+    encv: int = codec_opt_str_arg(m, f, b[0], b[3], 0, 1)
+    errv: int = codec_opt_str_arg(m, f, b[1], b[4], 1, 1)
+    rv: int = e_call_rt(m, f, "pa_str_encode_ex", "bytes", [recv, encv, errv])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
+
+
+def codec_pure_const_seq(n: Node) -> bool:
+    # 纯常量 list/tuple 字面量重复物化无可观察副作用；保留 R89 canonical IR 以通过 asm 契约。
+    if n.kind != "SEQ" or (n.head != "List" and n.head != "Tuple"):
+        return False
+    i: int = 0
+    while i < len(n.kids):
+        k: Node = n.kids[i]
+        if k.kind != "LEAF":
+            return False
+        h: str = k.head
+        if not h.startswith("Constant(") and h != "Name(True)" and h != "Name(False)" and h != "Name(None)":
+            return False
+        i += 1
+    return True
+
+
+def gen_bytes_builtin_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    argsb: list[Node] = maybe_grp(n, "args:")
+    if len(argsb) == 1 and call_has_keywords(n) == 0:
+        atb0: str = expr_type(m, env, argsb[0])
+        if ((atb0 == "list[int]" or atb0 == "list[bool]" or bytes_tuple_ok(m, atb0)) and
+                codec_pure_const_seq(argsb[0])):
+            gen_expr(m, f, env, argsb[0])
+            itemb: int = gen_expr(m, f, env, argsb[0])
+            rvb0: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
+            rc_temp_push_borrowed(m, f, rvb0)
+            return rvb0
+    b: list[int] = codec_bind_call(m, f, env, n, 2)
+    if b[6] >= 0:
+        return codec_raise_type_si(m, f, b[6])
+    encv: int = codec_opt_str_arg(m, f, b[1], b[4], 0, 2)
+    errv: int = codec_opt_str_arg(m, f, b[2], b[5], 1, 2)
+    src_v: int = b[0]
+    if b[3] < 0:
+        if b[4] >= 0:
+            return codec_raise_type_text(m, f, "encoding without a string argument")
+        if b[5] >= 0:
+            return codec_raise_type_text(m, f, "errors without a string argument")
+        rve: int = e_call_rt(m, f, "pa_bytes_zeros", "bytes", [e_const_int(m, f, 0)])
+        rc_temp_push_borrowed(m, f, rve)
+        return rve
+    src_node: Node = Node()
+    if len(argsb) > 0:
+        src_node = argsb[0]
+    else:
+        gi: int = 0
+        while gi < len(n.groups):
+            if n.groups[gi].label == "keyword source:" and len(n.groups[gi].kids) == 1:
+                src_node = n.groups[gi].kids[0]
+            gi += 1
+    atb: str = expr_type(m, env, src_node)
+    if atb == IR_STR:
+        if b[4] < 0:
+            return codec_raise_type_text(m, f, "string argument without an encoding")
+        rvs: int = e_call_rt(m, f, "pa_str_encode_ex", "bytes", [src_v, encv, errv])
+        rc_temp_push_borrowed(m, f, rvs)
+        return rvs
+    if b[4] >= 0:
+        return codec_raise_type_text(m, f, "encoding without a string argument")
+    if b[5] >= 0:
+        return codec_raise_type_text(m, f, "errors without a string argument")
+    if atb == "bytes":
+        return src_v
+    if atb == IR_INT or atb == IR_BOOL or atb == "u64":
+        avz: int = coerce(m, f, src_v, atb, IR_INT)
+        rvz: int = e_call_rt(m, f, "pa_bytes_zeros", "bytes", [avz])
+        rc_temp_push_borrowed(m, f, rvz)
+        return rvz
+    if atb == "list[int]" or atb == "list[bool]" or bytes_tuple_ok(m, atb):
+        rvl: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [src_v])
+        rc_temp_push_borrowed(m, f, rvl)
+        return rvl
+    if ty_is_range_ty(atb):
+        lstr: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [src_v])
+        rc_temp_push_borrowed(m, f, lstr)
+        rvr: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [lstr])
+        rc_temp_push_borrowed(m, f, rvr)
+        return rvr
+    unsup("bytes(" + atb + ")")
+    return src_v
+
+
 def str_iadd_refine_fn(f: IrFn) -> None:
     bi: int = 0
     while bi < len(f.blocks):

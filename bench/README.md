@@ -9,6 +9,7 @@
 | `builtins/` | 53 个内置函数微基准 + 1 个启动基线（`run_bench.py`） | 只测 PyAdamas 绝对耗时 |
 | `compare/` | 12 个经典算法基准（`run_compare.py`） | PyAdamas / Go / C++ |
 | `realistic/` | 6 个真实程序形态长跑基准（`run_realistic.py`） | PyAdamas / Go |
+| `p36/` | P36 基线重建：6 个规范 realistic 任务 + 经典长版 + 仅展示变体（`README.md`） | PyAdamas / Go / C++ / C / Rust |
 
 `bench/compare/RESULTS-*.md` 是含 CPython 口径的历史快照，**保留原样不改数字**；
 需要对照时按「历史：含 CPython 口径」读，新结论不要引用其中的 CPython 列。
