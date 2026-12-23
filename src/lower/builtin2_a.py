@@ -152,6 +152,10 @@ def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rv: int = e_vcall(m, f, iter_m_slot(m.imports, base, "__reversed__"), rt, [recv])
         rc_method_result(m, f, rv, rt)
         return rv
+    if classic_iter_elem_ty(m.imports, base) != "":
+        # CPython 对只有 __iter__/__next__（无 __reversed__ 或序列协议）的对象抛
+        # TypeError；不能沿用通用 seq_as_list 物化把纯迭代器静默反转。
+        unsup("reversed() over iterator without __reversed__: " + base)
     se: list[str] = [""]
     # 空 list 字面量实参保持元素洞 list[unknown]（与 enumerate/zip 同口径）。
     x: int = zip_seq_lower(m, f, env, args[0], se)
@@ -226,6 +230,13 @@ def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
     return dpd
 
 
+def classic_iter_val_list(m: IrMod, f: IrFn, v: int, ty: str) -> int:
+    # 实参已求值为 v 的消费方共用：只调一次 __iter__ 并按经典协议物化成
+    # list[元素]（结果已在临时栈），不重复执行实参表达式的副作用。
+    it_ty: str = iter_m_ret(m.imports, ty, "__iter__")
+    return user_class_iter_to_list_v(m, f, v, ty, it_ty)
+
+
 # ── B13：sum(iterable[, start]) 的静态结果类型与降级──
 def agg_seq_ty(m: IrMod, env: Env, arg: Node) -> str:
     # typecheck：空 list 字面量的元素域是洞（list[unknown]），聚合降级
@@ -240,6 +251,9 @@ def agg_seq_ty(m: IrMod, env: Env, arg: Node) -> str:
     uct: str = user_iter_list_ty(m.imports, st)
     if uct != "":
         return uct
+    cct: str = classic_iter_elem_ty(m.imports, st)
+    if cct != "":
+        return cct
     return expr_type(m, env, arg)
 
 def gen_agg_seq(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
@@ -255,6 +269,8 @@ def gen_agg_seq(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
     st: str = expr_type(m, env, arg)
     if user_iter_list_ty(m.imports, st) != "":
         return user_iter_to_list(m, f, env, arg, st)
+    if classic_iter_elem_ty(m.imports, st) != "":
+        return user_class_iter_to_list(m, f, env, arg, st)
     return gen_expr(m, f, env, arg)
 
 

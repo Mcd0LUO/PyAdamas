@@ -206,6 +206,9 @@ def seq_elem_ty_l(imports_ctx: PyImportContext, ty: str) -> str:
     uct: str = user_iter_list_ty(imports_ctx, ty)
     if uct != "":
         return imports_ctx.semantic.types.list_element(uct)
+    cct: str = classic_iter_elem_ty(imports_ctx, ty)
+    if cct != "":
+        return imports_ctx.semantic.types.list_element(cct)
     if ty_is_list_ty(ty) == 1:
         return imports_ctx.semantic.types.list_element(ty)
     if ty_is_dict_ty(ty):
@@ -302,6 +305,10 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
         out[0] = m.semantic.types.list_element(uct)
         r = user_iter_to_list_v(m, f, v, ty)
         return r
+    cct2: str = classic_iter_elem_ty(m.imports, ty)
+    if cct2 != "":
+        out[0] = m.semantic.types.list_element(cct2)
+        return classic_iter_val_list(m, f, v, ty)
     unsup("cannot iterate in builtin: " + ty)
     return v
 

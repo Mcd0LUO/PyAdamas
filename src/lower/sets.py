@@ -470,6 +470,7 @@ def iter_elem_ty_of(imports_ctx: PyImportContext, st: str) -> str:
     # 0.952：用户类可迭代对象（__iter__ 返回生成器）物化成 list 后的元素域
     # （user_iter_to_list 的 elem_out 口径）。
     uct: str = user_iter_list_ty(imports_ctx, st)
+    if uct == "": uct = classic_iter_elem_ty(imports_ctx, st)
     if uct != "":
         return imports_ctx.semantic.types.list_element(uct)
     if ty_is_list_ty(st) == 1:
@@ -538,6 +539,8 @@ def gen_seq_as_list(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
     # 0.952：用户类可迭代对象物化成 list。
     if user_iter_list_ty(m.imports, st) != "":
         return user_iter_to_list_v(m, f, x, st)
+    if classic_iter_elem_ty(m.imports, st) != "":
+        return classic_iter_val_list(m, f, x, st)
     # 生成器：逐元素收进新 list（value_as_list 的 Generator 分支 /
     # gen_to_list 的物化路径）。
     ge2: str = generator_elem_ty(st)
@@ -819,9 +822,10 @@ def sorted_input_ty(m: IrMod, env: Env, arg: Node) -> str:
     st: str = expr_type(m, env, arg)
     if ty_is_set_ty(st):
         return "list[" + m.semantic.types.set_element(st) + "]"
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
-    # （builtin_seq 的 user_iter_to_list 口径；与 list/sum/... 同一 helper）。
+    # 用户类可迭代对象先物化成 list（__iter__ 返回生成器走 user_iter_to_list，
+    # 经典 __next__ 协议走 classic_iter 收集，与 list/sum/... 同一口径）。
     uct: str = user_iter_list_ty(m.imports, st)
+    if uct == "": uct = classic_iter_elem_ty(m.imports, st)
     if uct != "":
         return uct
     # 生成器：物化成 list[Y]（seq_as_list 的 Generator 分支）。
@@ -844,6 +848,8 @@ def sorted_input_val(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
     # 0.952：用户类可迭代对象物化成 list。
     if user_iter_list_ty(m.imports, st) != "":
         return user_iter_to_list(m, f, env, arg, st)
+    if classic_iter_elem_ty(m.imports, st) != "":
+        return user_class_iter_to_list(m, f, env, arg, st)
     # 生成器：物化成 list[Y]（seq_as_list 的 Generator 分支 /
     # gen_to_list 的物化路径）。
     ge2: str = generator_elem_ty(st)
@@ -1004,7 +1010,8 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return rv
     if (ty_is_list_ty(aty) == 0 and ty_is_tuple_ty(aty) == 0 and
             not ty_is_set_ty(aty) and not ty_is_range_ty(aty) and
-            generator_elem_ty(aty) == ""):
+            generator_elem_ty(aty) == "" and
+            classic_iter_elem_ty(m.imports, aty) == ""):
         unsup("dict(" + aty + ")")
     xs: int = gen_seq_as_list(m, f, env, args[0])
     kk2: int = e_const_int(m, f, set_hash_key_kind(m, kt))

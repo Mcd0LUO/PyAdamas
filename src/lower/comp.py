@@ -232,6 +232,9 @@ def comp_iter_elem_ty(imports_ctx: PyImportContext, sty: str) -> str:
     uct: str = user_iter_list_ty(imports_ctx, sty)
     if uct != "":
         return imports_ctx.semantic.types.list_element(uct)
+    cct: str = classic_iter_elem_ty(imports_ctx, sty)
+    if cct != "":
+        return imports_ctx.semantic.types.list_element(cct)
     if ty_is_dict_ty(sty):
         kt: str = imports_ctx.semantic.types.dict_key(sty)
         return kt
@@ -476,6 +479,13 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
             uq: int = user_iter_to_list_v(m, f, seq, sty)
             seq = uq
             sty = uct
+        else:
+            # 经典 __iter__/__next__ 源复用已求值的 seq 物化成 list，
+            # 后续按下标循环与非局部 dict/set 推导式共用同一套语义。
+            cct: str = classic_iter_elem_ty(m.imports, sty)
+            if cct != "":
+                seq = classic_iter_val_list(m, f, seq, sty)
+                sty = cct
     if not comp_iter_ok(sty):
         unsup("cannot iterate over '" + sty + "' in a comprehension")
     ety: str = comp_iter_elem_ty(m.imports, sty)
