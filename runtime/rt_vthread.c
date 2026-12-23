@@ -75,7 +75,7 @@ static inline void vt_pause_ms1(void) { Sleep(1); }
 typedef WSAPOLLFD vt_pollfd_t;
 typedef SOCKET vt_fd_t;
 static inline int vt_poll(vt_pollfd_t* fds, int n, int timeout_ms) {
-    return WSAPoll(fds, (ULONG)n, timeout_ms);
+    return pa_wsa_WSAPoll(fds, (ULONG)n, timeout_ms);
 }
 static inline int vt_poll_eintr(void) { return 0; }
 

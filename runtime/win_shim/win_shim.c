@@ -2,6 +2,7 @@
 //
 // rt_os.c 只用少量 POSIX 调用（目录遍历、lstat、uname、getuid 系、urandom、
 // environ）；MinGW 没提供的部分在这里补齐，避免为 Windows 重写整套 os 模块。
+#include "ws2_lazy.h"
 #include <windows.h>
 #include <dirent.h>
 #include <errno.h>
@@ -117,10 +118,94 @@ char** pa_win_environ(void) {
     return _environ;
 }
 
-/* ── urandom：advapi32!SystemFunction036（RtlGenRandom）──────────── */
+/* ── urandom：懒加载 advapi32!SystemFunction036（RtlGenRandom）────────
+   不在 PE 导入表里静态引用 ADVAPI32：空程序启动可少加载 ADVAPI32 及其
+   RPCRT4/sechost 依赖链（约 6.4M cycles）。首次 os.urandom 才加载。 */
+typedef BOOLEAN (WINAPI *PaRtlGenRandomFn)(PVOID, ULONG);
+static INIT_ONCE urandom_once = INIT_ONCE_STATIC_INIT;
+static PaRtlGenRandomFn urandom_fn = NULL;
+
+static BOOL CALLBACK win_urandom_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    HMODULE h = LoadLibraryW(L"advapi32.dll");
+    if (!h) return FALSE;
+    FARPROC p = GetProcAddress(h, "SystemFunction036");
+    if (!p) return FALSE;
+    memcpy(&urandom_fn, &p, sizeof p);
+    return TRUE;
+}
+
 int pa_win_urandom(void* buf, size_t n) {
-    extern BOOLEAN SystemFunction036(void*, ULONG);
-    return SystemFunction036(buf, (ULONG)n) ? 0 : -1;
+    if (!urandom_fn &&
+        !InitOnceExecuteOnce(&urandom_once, win_urandom_init_cb, NULL, NULL))
+        return -1;
+    return urandom_fn(buf, (ULONG)n) ? 0 : -1;
+}
+
+/* ── 懒加载 ws2_32.dll ───────────────────────────────────────────── */
+PaWs2Api pa_ws2;
+static INIT_ONCE ws2_once = INIT_ONCE_STATIC_INIT;
+
+#define PA_WS2_LOAD(field, sym)                                                    \
+    do {                                                                           \
+        FARPROC p_ = GetProcAddress(h, sym);                                       \
+        if (!p_) {                                                                 \
+            FreeLibrary(h);                                                        \
+            return FALSE;                                                          \
+        }                                                                          \
+        memcpy(&pa_ws2.field, &p_, sizeof p_);                                     \
+    } while (0)
+
+static BOOL CALLBACK win_ws2_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    HMODULE h = LoadLibraryW(L"ws2_32.dll");
+    if (!h) return FALSE;
+    PA_WS2_LOAD(WSAStartup_fn, "WSAStartup");
+    PA_WS2_LOAD(WSAGetLastError_fn, "WSAGetLastError");
+    PA_WS2_LOAD(socket_fn, "socket");
+    PA_WS2_LOAD(closesocket_fn, "closesocket");
+    PA_WS2_LOAD(bind_fn, "bind");
+    PA_WS2_LOAD(listen_fn, "listen");
+    PA_WS2_LOAD(accept_fn, "accept");
+    PA_WS2_LOAD(connect_fn, "connect");
+    PA_WS2_LOAD(send_fn, "send");
+    PA_WS2_LOAD(recv_fn, "recv");
+    PA_WS2_LOAD(sendto_fn, "sendto");
+    PA_WS2_LOAD(recvfrom_fn, "recvfrom");
+    PA_WS2_LOAD(setsockopt_fn, "setsockopt");
+    PA_WS2_LOAD(getsockopt_fn, "getsockopt");
+    PA_WS2_LOAD(ioctlsocket_fn, "ioctlsocket");
+    PA_WS2_LOAD(shutdown_fn, "shutdown");
+    PA_WS2_LOAD(getsockname_fn, "getsockname");
+    PA_WS2_LOAD(getpeername_fn, "getpeername");
+    PA_WS2_LOAD(gethostname_fn, "gethostname");
+    PA_WS2_LOAD(getaddrinfo_fn, "getaddrinfo");
+    PA_WS2_LOAD(freeaddrinfo_fn, "freeaddrinfo");
+    PA_WS2_LOAD(inet_pton_fn, "inet_pton");
+    PA_WS2_LOAD(inet_ntop_fn, "inet_ntop");
+    PA_WS2_LOAD(htons_fn, "htons");
+    PA_WS2_LOAD(ntohs_fn, "ntohs");
+    PA_WS2_LOAD(htonl_fn, "htonl");
+    PA_WS2_LOAD(WSAPoll_fn, "WSAPoll");
+    pa_ws2.hmod = h;
+    pa_ws2.loaded = 1;
+    return TRUE;
+}
+
+#undef PA_WS2_LOAD
+
+int pa_ws2_load_slow(void) {
+    if (pa_ws2.loaded) return 1;
+    if (pa_ws2.failed) return 0;
+    if (!InitOnceExecuteOnce(&ws2_once, win_ws2_init_cb, NULL, NULL) || !pa_ws2.loaded) {
+        pa_ws2.failed = 1;
+        return 0;
+    }
+    return 1;
 }
 
 /* -- strptime: rt_time.c uses it, MinGW has none. Supports %Y %m %d %H %M %S

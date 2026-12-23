@@ -38,6 +38,7 @@
 #include <direct.h>
 #include <io.h>
 #include <process.h>
+#include "win_shim/ws2_lazy.h"
 
 /* MinGW 的 _setjmp 是两参数（_setjmp(buf, ctx)），不能自己定义同名宏；
    运行期 C 代码统一用 PA_C_SETJMP/PA_C_LONGJMP（下面定义）。 */
@@ -127,11 +128,13 @@ static inline int pa_poll(struct pollfd* fds, unsigned long n, int timeout) {
     int ready = 0;
     for (unsigned long i = 0; i < n; ++i) {
         fds[i].revents = 0;
-        /* 先按 socket 试：socket 的值不是 CRT fd，_get_osfhandle 会失败。 */
+        /* 先按 socket 试：socket 的值不是 CRT fd，_get_osfhandle 会失败。
+           ws2_32 尚未懒加载时不可能已有 socket fd，跳过以免无谓启动 Winsock。 */
         int type = 0;
         int tlen = (int)sizeof type;
-        if (getsockopt((SOCKET)(uintptr_t)fds[i].fd, SOL_SOCKET, SO_TYPE, (char*)&type,
-                       &tlen) == 0) {
+        if (pa_ws2.loaded &&
+            pa_wsa_getsockopt((SOCKET)(uintptr_t)fds[i].fd, SOL_SOCKET, SO_TYPE, (char*)&type,
+                              &tlen) == 0) {
             socks[ns].fd = fds[i].fd;
             socks[ns].events = fds[i].events;
             socks[ns].revents = 0;
@@ -156,7 +159,7 @@ static inline int pa_poll(struct pollfd* fds, unsigned long n, int timeout) {
     }
     if (ns) {
         int tmo = ready > 0 ? 0 : timeout;
-        int rc = WSAPoll((WSAPOLLFD*)socks, (ULONG)ns, (INT)tmo);
+        int rc = pa_wsa_WSAPoll((WSAPOLLFD*)socks, (ULONG)ns, (INT)tmo);
         if (rc > 0) {
             for (unsigned long k = 0; k < ns; ++k) {
                 if (!socks[k].revents) continue;

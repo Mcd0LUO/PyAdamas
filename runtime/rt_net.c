@@ -36,6 +36,35 @@
 #include <string.h>
 #include <ws2tcpip.h>
 
+/* 所有 Winsock 调用走 ws2_lazy.h 的懒加载封装，避免静态导入 WS2_32.dll。 */
+#define WSAStartup pa_wsa_WSAStartup
+#define WSAGetLastError pa_wsa_WSAGetLastError
+#define socket pa_wsa_socket
+#define closesocket pa_wsa_closesocket
+#define bind pa_wsa_bind
+#define listen pa_wsa_listen
+#define accept pa_wsa_accept
+#define connect pa_wsa_connect
+#define send pa_wsa_send
+#define recv pa_wsa_recv
+#define sendto pa_wsa_sendto
+#define recvfrom pa_wsa_recvfrom
+#define setsockopt pa_wsa_setsockopt
+#define getsockopt pa_wsa_getsockopt
+#define ioctlsocket pa_wsa_ioctlsocket
+#define shutdown pa_wsa_shutdown
+#define getsockname pa_wsa_getsockname
+#define getpeername pa_wsa_getpeername
+#define gethostname pa_wsa_gethostname
+#define getaddrinfo pa_wsa_getaddrinfo
+#define freeaddrinfo pa_wsa_freeaddrinfo
+#define inet_pton pa_wsa_inet_pton
+#define inet_ntop pa_wsa_inet_ntop
+#define htons pa_wsa_htons
+#define ntohs pa_wsa_ntohs
+#define htonl pa_wsa_htonl
+#define WSAPoll pa_wsa_WSAPoll
+
 static void net_raise(const char* what, int code);
 
 /* ── WSAStartup 懒初始化 ─────────────────────────────────────────── */

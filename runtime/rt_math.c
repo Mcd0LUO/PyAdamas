@@ -1,10 +1,6 @@
 // rt_math.c —— math / sys / panic / pow / abs
 #include "rt_internal.h"
 
-#ifdef _WIN32
-#include "win_shim/utf8.h"
-#include <shellapi.h>
-#endif
 #include <float.h>  /* DBL_* / FLT_RADIX：sys.float_info（0.520） */
 #include <limits.h>
 #ifndef M_PI
@@ -446,6 +442,159 @@ void pa_sys_set_args(int64_t argc, char** argv) {
     sys_argv_pending = 1;
 }
 
+#ifdef _WIN32
+/* 自带一个与 CommandLineToArgvW 同口径的命令行拆分：避免导入 SHELL32.dll
+   （会连带 USER32/GDI32 等约 8MB 依赖，空程序启动多付 ~15M cycles）。
+   规则按 Windows shell32 的实测行为：argv[0] 单独解析（首字符为引号时取到
+   下一个引号，否则取到空白）；其余参数支持反斜杠转义、引号切换，以及
+   闭合引号后紧跟 `"` 时该引号作为字面量且不重新进入引号态。 */
+typedef struct {
+    char** v;
+    int argc;
+    int cap;
+} SysWinArgVec;
+
+static int sys_win_argvec_push(SysWinArgVec* a, char* s) {
+    if (a->argc == a->cap) {
+        int ncap = a->cap ? a->cap * 2 : 8;
+        char** nv = (char**)realloc(a->v, (size_t)ncap * sizeof(char*));
+        if (!nv) return 0;
+        a->v = nv;
+        a->cap = ncap;
+    }
+    a->v[a->argc++] = s;
+    return 1;
+}
+
+static void sys_win_argvec_free(SysWinArgVec* a) {
+    for (int i = 0; i < a->argc; ++i) free(a->v[i]);
+    free(a->v);
+}
+
+static char* sys_win_utf8_span(const wchar_t* w, int len) {
+    if (len == 0) {
+        char* z = (char*)malloc(1);
+        if (z) z[0] = '\0';
+        return z;
+    }
+    int need = WideCharToMultiByte(CP_UTF8, 0, w, len, NULL, 0, NULL, NULL);
+    if (need <= 0) return NULL;
+    char* out = (char*)malloc((size_t)need + 1);
+    if (!out) return NULL;
+    if (WideCharToMultiByte(CP_UTF8, 0, w, len, out, need, NULL, NULL) != need) {
+        free(out);
+        return NULL;
+    }
+    out[need] = '\0';
+    return out;
+}
+
+static int sys_win_cmd_space(wchar_t c) { return c == L' ' || c == L'\t'; }
+
+static int sys_win_parse_arg0(const wchar_t** pcur, wchar_t* out) {
+    const wchar_t* p = *pcur;
+    int n = 0;
+    if (*p == L'"') {
+        ++p;
+        while (*p && *p != L'"') out[n++] = *p++;
+        if (*p == L'"') ++p;
+    } else {
+        while (*p && !sys_win_cmd_space(*p)) out[n++] = *p++;
+    }
+    out[n] = L'\0';
+    *pcur = p;
+    return n;
+}
+
+/* 返回 1 表示解析到一个参数（长度写入 *out_len，可为 0），0 表示结束。 */
+static int sys_win_parse_arg(const wchar_t** pcur, wchar_t* out, int* out_len) {
+    const wchar_t* p = *pcur;
+    while (sys_win_cmd_space(*p)) ++p;
+    if (!*p) { *pcur = p; return 0; }
+    int n = 0;
+    int in_quotes = 0;
+    for (;;) {
+        wchar_t c = *p;
+        if (!c) break;
+        if (!in_quotes && sys_win_cmd_space(c)) break;
+        if (c == L'\\') {
+            const wchar_t* q = p;
+            while (*q == L'\\') ++q;
+            int cnt = (int)(q - p);
+            if (*q == L'"') {
+                for (int k = 0; k < cnt / 2; ++k) out[n++] = L'\\';
+                if (cnt & 1) {
+                    out[n++] = L'"';
+                    p = q + 1;
+                } else {
+                    int was = in_quotes;
+                    in_quotes = !in_quotes;
+                    p = q + 1;
+                    if (was && !in_quotes && *p == L'"') {
+                        out[n++] = L'"';
+                        ++p;
+                    }
+                }
+            } else {
+                for (int k = 0; k < cnt; ++k) out[n++] = L'\\';
+                p = q;
+            }
+        } else if (c == L'"') {
+            int was = in_quotes;
+            in_quotes = !in_quotes;
+            ++p;
+            if (was && !in_quotes && *p == L'"') {
+                out[n++] = L'"';
+                ++p;
+            }
+        } else {
+            out[n++] = c;
+            ++p;
+        }
+    }
+    out[n] = L'\0';
+    *out_len = n;
+    *pcur = p;
+    return 1;
+}
+
+static char** sys_win_argv_utf8(int* out_argc) {
+    const wchar_t* cmd = GetCommandLineW();
+    size_t wlen = cmd ? wcslen(cmd) : 0;
+    wchar_t* scratch = (wchar_t*)malloc((wlen + 1) * sizeof(wchar_t));
+    if (!scratch) return NULL;
+    SysWinArgVec a = {0};
+    const wchar_t* p = cmd ? cmd : L"";
+    if (*p) {
+        int n = sys_win_parse_arg0(&p, scratch);
+        char* u = sys_win_utf8_span(scratch, n);
+        if (!u || !sys_win_argvec_push(&a, u)) {
+            free(u);
+            free(scratch);
+            sys_win_argvec_free(&a);
+            return NULL;
+        }
+        int len = 0;
+        while (sys_win_parse_arg(&p, scratch, &len)) {
+            u = sys_win_utf8_span(scratch, len);
+            if (!u || !sys_win_argvec_push(&a, u)) {
+                free(u);
+                free(scratch);
+                sys_win_argvec_free(&a);
+                return NULL;
+            }
+        }
+    }
+    free(scratch);
+    if (!a.v) {
+        a.v = (char**)malloc(sizeof(char*));  /* 0 参数也返回可 free 的非 NULL 数组 */
+        if (!a.v) return NULL;
+    }
+    *out_argc = a.argc;
+    return a.v;
+}
+#endif
+
 static void sys_argv_build(void) {
     sys_argv_pending = 0;
     if (sys_argv_list) return;   /* 序言前已有人问过 sys.argv：保持同一份 */
@@ -460,9 +609,8 @@ static void sys_argv_build(void) {
         sys_argv_root_registered = 1;
     }
 #ifdef _WIN32
-    /* The narrow CRT argv has already lost characters outside the active code page. */
     int argc = 0;
-    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    char** argv = sys_win_argv_utf8(&argc);
     if (!argv) panic_c("cannot parse Windows command line");
 #else
     const int64_t argc = sys_argc;
@@ -472,19 +620,18 @@ static void sys_argv_build(void) {
     sys_argv_list = out;
     for (int64_t i = 0; i < argc; ++i) {
 #ifdef _WIN32
-        char* s = pa_win_utf8_from_wide(argv[i]);
-        if (!s) panic_c("cannot convert Windows argument to UTF-8");
+        const char* s = argv[i];
 #else
         const char* s = argv[i] ? argv[i] : "";
 #endif
         PyAdamasStr* str = str_new(s, (int64_t)strlen(s));
 #ifdef _WIN32
-        free(s);
+        free(argv[i]);
 #endif
         pa_list_append(out, (int64_t)str, 2);
     }
 #ifdef _WIN32
-    LocalFree(argv);
+    free(argv);
 #endif
 }
 
