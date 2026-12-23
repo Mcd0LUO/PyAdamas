@@ -185,7 +185,7 @@ class RegisterLiveness(unittest.TestCase):
             src = Path(tmp) / "liveness.py"
             exe = Path(tmp) / "liveness"
             src.write_text(source, encoding="utf-8")
-            expected = subprocess.check_output([sys.executable, "-I", src], timeout=30)
+            expected = subprocess.check_output([sys.executable, "-I", src], timeout=30).replace(b"\r\n", b"\n")
             clean = os.environ.copy()
             for name in ("PYADAMAS_NO_RA", "PYADAMAS_RA_CALLER", "PYADAMAS_RA_SLOTALIAS"):
                 clean.pop(name, None)
@@ -196,7 +196,8 @@ class RegisterLiveness(unittest.TestCase):
                 with self.subTest(level=level, flags=flags):
                     subprocess.run([CC, "build", level, "-o", exe, src], cwd=ROOT,
                                    env={**clean, **flags}, check=True, timeout=90)
-                    self.assertEqual(subprocess.check_output([exe], cwd=tmp, timeout=30), expected)
+                    got = subprocess.check_output([exe], cwd=tmp, timeout=30).replace(b"\r\n", b"\n")
+                    self.assertEqual(got, expected)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""win_corpus 跳过分类与报告校验的纯逻辑单测（不启动编译器）。"""
+from pathlib import Path
+import sys
+import unittest
+
+TOOLS = Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import win_corpus as wc  # noqa: E402
+
+
+class WinCorpusPolicyTests(unittest.TestCase):
+    def test_skip_reasons_and_opt_ins(self):
+        self.assertEqual(wc.skip_reason(["posix-only"], True), "posix-only")
+        self.assertEqual(wc.skip_reason(["requires-openblas"], True), "requires-openblas")
+        self.assertEqual(wc.skip_reason(["requires-openblas"], True, with_openblas=True), "")
+        self.assertEqual(wc.skip_reason(["requires-curl"], True), "requires-curl")
+        self.assertEqual(wc.skip_reason(["requires-curl"], True, with_curl=True), "")
+        self.assertEqual(wc.skip_reason(["requires-symlink"], False), "symlink-privilege")
+        self.assertEqual(wc.skip_reason(["requires-symlink"], True), "")
+        self.assertEqual(wc.skip_reason(["type-tags", "lang-gaps"], False), "")
+
+    def test_tags_of_reads_head_comments(self):
+        self.assertEqual(wc.tags_of(wc.ROOT / "tests/run/340_exc_class_value.py"), ["lang-gaps"])
+
+    def sample_report(self):
+        return {
+            "host": "windows", "target": "x86_64-win64", "opt": 2,
+            "compiler_sha256": "c" * 64, "runtime_sha256": "r" * 64,
+            "selected": 3,
+            "totals": {"ok": 2, "skipped": 1},
+            "cases": [
+                {"file": "a.py", "state": "ok"},
+                {"file": "b.py", "state": "ok"},
+                {"file": "c.py", "state": "skipped", "reason": "posix-only"},
+            ],
+        }
+
+    def test_verify_report_accepts_valid(self):
+        wc.verify_report(self.sample_report(), "c" * 64, "r" * 64, 2, ["c.py", "b.py", "a.py"])
+
+    def test_verify_report_rejects_tampering(self):
+        bad_cases = []
+        r = self.sample_report()
+        r["cases"][1]["state"] = "mismatch"
+        r["totals"] = {"ok": 1, "mismatch": 1, "skipped": 1}
+        bad_cases.append(r)
+
+        r = self.sample_report()
+        r["cases"][2]["reason"] = "mismatch_hidden"
+        bad_cases.append(r)
+
+        r = self.sample_report()
+        r["compiler_sha256"] = "0" * 64
+        bad_cases.append(r)
+
+        r = self.sample_report()
+        r["cases"] = r["cases"][:2]
+        bad_cases.append(r)
+
+        r = self.sample_report()
+        r["selected"] = 2
+        bad_cases.append(r)
+
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    wc.verify_report(bad, "c" * 64, "r" * 64, 2, ["a.py", "b.py", "c.py"])
+
+
+if __name__ == "__main__":
+    unittest.main()

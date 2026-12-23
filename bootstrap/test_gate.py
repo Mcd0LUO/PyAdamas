@@ -122,9 +122,28 @@ class GateTests(unittest.TestCase):
     def test_build_scope(self):
         for mode in ("dev", "micro", "case"):
             self.assertEqual(gate.build_targets(mode), ["compiler"])
+        self.assertEqual(gate.build_targets("win64"), ["compiler", "pyadamas_rt_win64"])
         self.assertEqual(gate.build_targets("smoke"), ["native_checks"])
         for mode in ("merge", "full"):
             self.assertEqual(gate.build_targets(mode), [])
+
+    def test_win64_native_tier_plan(self):
+        plan = self.plan("--win64", "--jobs", "8")
+        self.assertEqual(set(plan), {"layout", "test_win_corpus", "ctest",
+                                     "win_smoke", "fixedpoint", "O0", "O2"})
+        self.assertNotIn("--require-all", plan["O2"].command)
+        self.assertIn("win-corpus-0.json", plan["O0"].report)
+        self.assertEqual(plan["O0"].jobs, 3)  # fp=2, corpus=(8-2)//2=3
+        for bad in (["--win64", "--merge"], ["--win64", "--smoke"], ["--win64", "--case", "x.py"],
+                    ["--win64", "--linker", "lld"], ["--win64", "--resident"],
+                    ["--win64", "--link-plan"], ["--win64", "--units"], ["--win64", "--both"]):
+            with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                gate.options(list(bad))
+        # 未指定 PYADAMAS_BUILD_DIR 时默认目录对 --win64 是 build/win
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYADAMAS_BUILD_DIR", None)
+            args = gate.options(["--win64"])
+            self.assertEqual(args.mode, "win64")
 
     def test_tier_boundaries(self):
         self.assertEqual(self.plan("--dev"), {})

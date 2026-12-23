@@ -503,13 +503,18 @@ if(BUILD_TESTING)
             COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/122_gen_throw.py")
         set_tests_properties(pyadamas_compiler_smoke PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-        if(NOT WIN32)
-            add_test(NAME pyadamas_value_and_handoff
-                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_p0_regressions.py" "${binary}")
-            set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 180)
-            add_test(NAME pyadamas_register_liveness
-                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_register_liveness.py" "${binary}")
+        add_test(NAME pyadamas_value_and_handoff
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_p0_regressions.py" "${binary}")
+        add_test(NAME pyadamas_register_liveness
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_register_liveness.py" "${binary}")
+        if(WIN32)
+            # 交叉平台上 Windows CPython 管道 stdout 带 CRLF，脚本内已归一化；宿主负载下编译耗时给足余量。
+            set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 360)
             set_tests_properties(pyadamas_register_liveness PROPERTIES TIMEOUT 180)
+        else()
+            set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 180)
+            set_tests_properties(pyadamas_register_liveness PROPERTIES TIMEOUT 180)
+            # 以下两项断言 SysV/AT&T 汇编文本标签（.Lstream_pack_/.Lchar_run_/imulq .Ldivm_ 等），仅 Linux 挂载。
             add_test(NAME pyadamas_vector_paths
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_vector_paths.py" "${binary}")
             set_tests_properties(pyadamas_vector_paths PROPERTIES TIMEOUT 180)

@@ -622,7 +622,7 @@ print(use(plus), adjust(2.5))
         self.check_levels('''
 from os.path import join as combine
 print(combine("aa", "bb"))
-''', (os.path.join("aa", "bb") + "\n").encode())
+''', b"aa/bb\n")
 
     def test_native_class_scope(self):
         self.check_levels('''

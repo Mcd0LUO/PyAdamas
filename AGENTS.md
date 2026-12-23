@@ -37,6 +37,7 @@ bash tools/checkall.sh              # 默认 smoke：CTest、布局、工具和�
 bash tools/checkall.sh --plan       # 只看计划，不跑
 bash tools/checkall.sh --merge      # 合并前验收：一次冷自编 + 完整双档语料和规范对照
 bash tools/checkall.sh --release    # 发布：两条独立三代冷固定点
+bash tools/checkall.sh --win64      # 仅原生 Windows 宿主：本机 Win64 独立验收（默认 build/win）
 ctest --test-dir build/native --no-tests=error --output-on-failure
 ```
 
@@ -49,13 +50,15 @@ ctest --test-dir build/native --no-tests=error --output-on-failure
 | `--light` | 0 | 完整双档语料和规范对照，不冷自编、不跑固定点 |
 | `--merge` | 1 | 从当前源码冷编 19 单元并验证新编译器，候选另跑完整双档语料和规范对照 |
 | `--release` / `--full` | 3 + 3 | 单体及生产分区各自三代、无缓存固定点和完整行为等价 |
+| `--win64` | Win64 三代固定点 lane | 仅原生 Windows 宿主：布局、`test_win_corpus`、CTest 7 项、`win_smoke`、Win64 O0/O2 全量语料与原生三代固定点，默认 `build/win`，报告 `gate-win64.json` |
 
-- **组合规则**：`--merge` 只能单独用，或与 `--full`（等价发布档）及 `--jobs/--base/--plan/--no-build/--linker/--link-plan/--resident` 等修饰选项同用；`--merge --full --both` 等价于 `--release`。`--fixedpoint` 用于排查单体固定点，`--fixedpoint --units` 排查生产分区；`--units/--both/--integrated-as` 不能拿来加速单次合并。
+- **组合规则**：`--merge` 只能单独用，或与 `--full`（等价发布档）及 `--jobs/--base/--plan/--no-build/--linker/--link-plan/--resident` 等修饰选项同用；`--merge --full --both` 等价于 `--release`。`--win64` 只能单独用（可配 `--jobs/--no-build/--plan`），不能与 `--merge/--case/--linker/--link-plan/--resident` 或固定点开关组合。`--fixedpoint` 用于排查单体固定点，`--fixedpoint --units` 排查生产分区；`--units/--both/--integrated-as` 不能拿来加速单次合并。
 - `--base REV` 只校验基线提交存在，不裁剪语料。`--plan` 列出计划但不构建；`--no-build` 在目标已就绪时跳过构建（`--dev` 除外）。
 - **不要共用报告目录**：并发验收要给每个进程不同的 `PYADAMAS_BUILD_DIR`（当前 gate 无目录锁）。
-- **报告语义**：合并档的 `selfbuild.json` 是单次自编（`selfbuilt`），不是固定点证明；`gate-merge.json` 与 `gate-full.json` 分开。判断只看本次命令退出码和对应档次报告，不要把旧报告当当前结果。
-- 当前 gate 不含 ASan、`--perf`、netbench 或 Win64 lane；Windows 流程见 `bootstrap/README.md` / CI（`tools/win_smoke.py`、`bootstrap/verify_win64.py`）。
-- CTest 在 Linux 上当前 9 项、原生 Windows 上 5 项（以 `ctest --test-dir <build> -N` 为准）；旧文档里的 12/13 项与 `build/lead` 路径已过期。
+- **报告语义**：合并档的 `selfbuild.json` 是单次自编（`selfbuilt`），不是固定点证明；`gate-merge.json` 与 `gate-full.json` 分开；`--win64` 写 `gate-win64.json`（并写 `bootstrap/win64-fixedpoint.json` 与 `win-corpus-0/2.json`），不冒充 `gate-merge.json`。判断只看本次命令退出码和对应档次报告，不要把旧报告当当前结果。
+- `--win64` 的语料全集与 Linux `select_cases(full=True)` 一致（884 例），但 `posix-only`、未开启对应 `--with-*` 的 OpenBLAS/curl 用例、无权限时的 `requires-symlink` 用例显式记 `skipped`（原因白名单受报告校验约束），且不含 SysV `.s` 黄金对照与 SysV 专属后端单测。**日常 Win64 语义迭代可在 Windows 本机跑 `--win64`；跨平台合并结论仍以 Linux `--merge` 或 CI 为准**。
+- 当前 gate 不含 ASan、`--perf` 或 netbench；`--win64` 是独立原生 Windows 档。Windows 其它流程见 `bootstrap/README.md` / CI（`tools/win_smoke.py`、`bootstrap/verify_win64.py`）。
+- CTest 在 Linux 上当前 9 项、原生 Windows 上 7 项（`pyadamas_vector_paths` 与 `pyadamas_application_paths` 因断言 SysV 汇编标签仍仅 Linux 挂载；以 `ctest --test-dir <build> -N` 为准）；旧文档里的 12/13 项与 `build/lead` 路径已过期。
 
 ## 3. ASan：什么时候必须跑
 
@@ -89,7 +92,8 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/t
 | `bootstrap/README.md` | 种子、离线构建、缓存/并行、Windows 流程 | — |
 | `tools/dev.py` / `tools/impact.py` | 改动面聚焦、调用者与测试建议 | 当前用法见 `tools/README.md` 顶部 |
 | `tools/selfhost_manifest.py` | 拼合清单与逻辑组（唯一顺序来源） | `python3 tools/selfhost_manifest.py --list` |
-| `tests/check_size.sh` | 分片覆盖、1200 行限与拆分契约 | `bash tests/check_size.sh` |
+| `tests/check_size.sh` | 分片覆盖、1200 行限与拆分契约（自动跳过 Windows 返回 49 的 `python3` 商店 stub） | `bash tests/check_size.sh` |
+| `tools/win_corpus.py` | 原生 Windows Win64 全量语料验收（显式记录 skipped 原因） | `python tools/win_corpus.py --opt 0` |
 | `tools/modernize_compiler.py` | 编译器写法的自动改写（默认预览） | 见 `src/README.md` |
 | `tools/check_docs_links.py` | 文档相对链接检查（手动） | `python3 tools/check_docs_links.py` |
 

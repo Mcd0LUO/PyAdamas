@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import threading
 import subprocess
 import sys
@@ -79,7 +80,10 @@ def options(argv):
     group.add_argument("--light", "--no-fixedpoint", dest="mode", action="store_const", const="light",
                        help="full behavior checks without self-building")
     group.add_argument("--case", action="append", metavar="PROGRAM.py", help="target a case in both modes")
-    p.add_argument("--jobs", type=int, default=int(os.getenv("BUILD_JOBS", len(os.sched_getaffinity(0)))))
+    group.add_argument("--win64", dest="mode", action="store_const", const="win64",
+                       help="native Windows acceptance: layout, CTest, smoke, Win64 O0/O2 corpus, 3-gen fixed point")
+    default_jobs = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4)
+    p.add_argument("--jobs", type=int, default=int(os.getenv("BUILD_JOBS", default_jobs)))
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--base", help="validate the named Git baseline; never filters the full suite")
     p.add_argument("--plan", action="store_true")
@@ -109,6 +113,9 @@ def options(argv):
         p.error("--linker requires program tests")
     if args.mode == "dev" and (args.no_build or args.merge):
         p.error("--dev only builds; do not combine with --merge or --no-build")
+    if args.mode == "win64" and (args.merge or args.case or args.linker or args.link_plan
+                                 or args.resident or args.both or args.units or args.integrated_as):
+        p.error("--win64 is a standalone native Windows tier; do not combine with --merge/--case/link/proof switches")
     if args.mode == "full":
         if args.units:
             p.error("release requires both proofs; use --fixedpoint --units for a single chain")
@@ -125,12 +132,31 @@ def options(argv):
     return args
 
 
+def win64_tasks(directory, jobs):
+    py = sys.executable
+    compiler = str(directory / "pyadamas.exe")
+    fp_jobs = max(1, min(4, jobs // 4))
+    corpus_jobs = max(1, (jobs - fp_jobs) // 2)
+    yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
+    yield Lane("test_win_corpus", 1, (py, "tools/test_win_corpus.py"))
+    yield Lane("ctest", 1, ("ctest", "--test-dir", str(directory), "--no-tests=error", "--output-on-failure"))
+    yield Lane("win_smoke", 1, (py, "tools/win_smoke.py", compiler))
+    yield Lane("fixedpoint", fp_jobs, (py, "bootstrap/verify_win64.py", str(directory), "--jobs", str(fp_jobs)))
+    yield Lane("O0", corpus_jobs, (py, "tools/win_corpus.py", "--compiler", compiler,
+               "--opt", "0", "--jobs", str(corpus_jobs)), "win-corpus-0.json")
+    yield Lane("O2", corpus_jobs, (py, "tools/win_corpus.py", "--compiler", compiler,
+               "--opt", "2", "--jobs", str(corpus_jobs)), "win-corpus-2.json")
+
+
 def tasks(args, directory):
     n = args.jobs
     mode = args.mode
     py = sys.executable
     compiler, rt = directory / "pyadamas", directory / "rt.o"
     if mode == "dev":
+        return
+    if mode == "win64":
+        yield from win64_tasks(directory, n)
         return
     full = mode == "full"
     # Explicit proof switches retain the historical proof paths. A normal
@@ -463,12 +489,111 @@ def verify(args, directory, lanes):
     return int(bool(failed))
 
 
+def verify_win64(args, directory, lanes):
+    # 原生 Windows 验收：不写 gate-merge.json，不冒充 Linux ELF 闸门。
+    sys.path.insert(0, str(ROOT / "tools"))
+    import win_corpus
+
+    start = time.monotonic()
+    compiler_path = directory / "pyadamas.exe"
+    runtime_path = directory / "rt_win64_full.a"
+    candidate = sha(compiler_path)
+    runtime = sha(runtime_path)
+    build_manifest = directory / "bootstrap/build.json"
+    if build_manifest.is_file():
+        want = json.loads(build_manifest.read_text(encoding="utf-8"))["binary_sha256"]
+        if want != candidate:
+            raise ValueError("compiler hash does not match build manifest")
+    full_files = [p.name for p in standalone.select_cases(True)]
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYADAMAS_NO_FALLBACK="1")
+    for key in ("PYADAMAS_SELFHOST_BIN", "PYADAMAS_STAGE0_BIN", "PYADAMAS_FORCE_STAGE0"):
+        env.pop(key, None)
+
+    def run_task(task):
+        t0 = time.monotonic()
+        cmd = list(task.command)
+        rel = {}
+        print(f"win64 gate start {task.name} ({task.jobs} jobs)", flush=True)
+        if task.report:
+            with tempfile.TemporaryDirectory(dir=directory, prefix=".wingate-") as tmp:
+                out = Path(tmp) / task.report
+                cmd += ["--json", str(out)]
+                rc = subprocess.run(cmd, env=env, cwd=ROOT).returncode
+                if rc == 0:
+                    try:
+                        report = json.loads(out.read_text(encoding="utf-8"))
+                        opt = int(task.name[1:])
+                        win_corpus.verify_report(report, candidate, runtime, opt, full_files)
+                        skipped_info = report.get("skipped_by_reason", {})
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        print(f"{task.name}: invalid report: {exc}", file=sys.stderr)
+                        rc = 1
+                if out.is_file():
+                    shutil.copy2(out, directory / task.report)
+                rel["skipped_by_reason"] = skipped_info if rc == 0 else {}
+        else:
+            rc = subprocess.run(cmd, env=env, cwd=ROOT).returncode
+        end = time.monotonic()
+        row = dict(rc=rc, start=t0 - start, seconds=end - t0, end=end - start, jobs=task.jobs)
+        row.update(rel)
+        print(f"win64 gate {('FAIL' if rc else 'ok')} {task.name}: {row['seconds']:.2f}s", flush=True)
+        return task.name, row
+
+    # fixedpoint、轻量检查与 O0/O2 语料相互只读消费 pyadamas.exe / rt_win64_full.a，
+    # 内部编译 worker 预算按 fp_jobs + 2*corpus_jobs <= args.jobs 分配。
+    rows = {}
+    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        for name, row in pool.map(run_task, lanes):
+            rows[name] = row
+
+    fp_evidence = None
+    fp_report_path = directory / "bootstrap/win64-fixedpoint.json"
+    if rows.get("fixedpoint", {}).get("rc") == 0:
+        try:
+            fp_evidence = json.loads(fp_report_path.read_text(encoding="utf-8"))
+            if (fp_evidence.get("passed") is not True
+                    or fp_evidence.get("stage1") != candidate
+                    or fp_evidence["stage2"]["source"] != fp_evidence["stage3"]["source"]
+                    or fp_evidence["stage2"]["objects"] != fp_evidence["stage3"]["objects"]
+                    or fp_evidence["stage2"]["binary"] != fp_evidence["stage3"]["binary"]):
+                rows["fixedpoint"]["rc"] = 1
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            print(f"fixedpoint evidence invalid: {exc}", file=sys.stderr)
+            rows["fixedpoint"]["rc"] = 1
+
+    if candidate != sha(compiler_path) or runtime != sha(runtime_path):
+        failed_extra = ["candidate_changed"]
+    else:
+        failed_extra = []
+    failed = [k for k, v in sorted(rows.items()) if v["rc"]] + failed_extra
+    timings = dict(
+        mode="win64", target="x86_64-win64", jobs=args.jobs,
+        binary_sha256=candidate, rt_sha256=runtime,
+        seconds=time.monotonic() - start, lanes=rows, failures=failed,
+        fixedpoint_passed=bool(fp_evidence and fp_evidence.get("passed")) and rows.get("fixedpoint", {}).get("rc") == 0,
+        not_equivalent_to_linux_merge=[
+            "oracle（Linux R89 SysV .s 黄金对照与 --mode=native）",
+            "Linux ELF selfbuild/l5/units 固定点链（本档以 Win64 原生三代固定点替代）",
+            "SysV 后端标签/寄存器分配专属单测与 POSIX-only/外部库语料（语料 skipped 项见 win-corpus-*.json）",
+        ],
+    )
+    report_path = directory / "gate-win64.json"
+    with tempfile.NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as tmp:
+        json.dump(timings, tmp, indent=2, ensure_ascii=False)
+        tmp.write("\n")
+    os.replace(tmp.name, report_path)
+    print(f"Win64 gate: {timings['seconds']:.2f}s; failed={failed}; {report_path}", flush=True)
+    return int(bool(failed))
+
+
 def overlap_build(args):
     # Keep release ordering intact. Tiny budgets are better used serially.
     return args.mode == "merge" and not args.no_build and args.jobs >= 12
 
 
 def build_targets(mode):
+    if mode == "win64":
+        return ["compiler", "pyadamas_rt_win64"]
     # Do not cross-compile optional Windows runtimes for local iterations.
     if mode in ("dev", "case", "micro", "fixedpoint"):
         return ["compiler"]
@@ -479,7 +604,8 @@ def build_targets(mode):
 
 def main(argv):
     args = options(argv)
-    directory = Path(os.environ.get("PYADAMAS_BUILD_DIR", "build/native")).resolve()
+    default_build = "build/win" if args.mode == "win64" else "build/native"
+    directory = Path(os.environ.get("PYADAMAS_BUILD_DIR", default_build)).resolve()
     if args.base:
         subprocess.run(["git", "rev-parse", "--verify", "--end-of-options", args.base+"^{commit}"],
                        check=True, stdout=subprocess.DEVNULL)
@@ -499,12 +625,16 @@ def main(argv):
         for task in lanes:
             print(task.name, task.jobs or "shared", *task.command)
         return 0
+    if args.mode == "win64" and os.name != "nt":
+        raise SystemExit("--win64 requires a native Windows host; on Linux use bash tools/checkall.sh")
     if not args.no_build:
         subprocess.run(["cmake", "-S", ".", "-B", directory, "-G", "Ninja",
                         "-DCMAKE_BUILD_TYPE=Release"], check=True)
         subprocess.run(build_cmd, check=True)
     if args.mode == "dev":
         return 0
+    if args.mode == "win64":
+        return verify_win64(args, directory, lanes)
     return verify(args, directory, lanes)
 
 

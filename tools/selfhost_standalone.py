@@ -7,7 +7,6 @@ cases separately; --require-all also fails on every coverage gap.
 """
 import argparse
 from contextlib import contextmanager
-import fcntl
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
@@ -16,11 +15,15 @@ import json
 import math
 import os
 from pathlib import Path
-import resource
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+
+if os.name != "nt":
+    import fcntl
+    import resource
 
 import link_plan
 import resident_build
@@ -382,6 +385,9 @@ def first_diff(expected, actual):
     return f"line {i+1}: expected {line(a)}, got {line(b)}"
 
 
+_EXEC_GUARD_LOCK = threading.Lock()
+
+
 @contextmanager
 def execution_guard(src, timing_cpu=None):
     # Independent invocations (including stage guards) must not overlap
@@ -391,6 +397,12 @@ def execution_guard(src, timing_cpu=None):
     timed = src.name == "180_codepoint_perf.py"
     if not timed and src.name not in ("276_urllib_basic.py", "530_os_pysig.py"):
         yield
+        return
+    if os.name == "nt":
+        # Windows 原生语料并发在同一进程内串行这几个共享端口/目录的用例；
+        # timing_cpu 仅服务 Linux 绑核计时，Win64 语料不绑核。
+        with _EXEC_GUARD_LOCK:
+            yield
         return
     with src.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -537,7 +549,8 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     if not args.seed or not args.rt_o or args.jobs < 1:
         ap.error("need --seed, --rt-o and positive --jobs")
     full = args.all or args.require_all
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if os.name != "nt":
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     try:
         cases = select_cases(full, args.subset, args.case)
     except ValueError as exc:

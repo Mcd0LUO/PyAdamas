@@ -30,6 +30,13 @@ pyadamas run tools/seed_probe.py
 
 `pyadamas run tools/dev.py fingerprint-patch build/native/layout.log lower "说明改动原因" > build/native/lower.patch` 仅生成指定组的统一差异。使用本次完整检查日志，审阅差异并以 `git apply --check` 核对后再应用；应用后重新执行原分片检查。无法唯一确定待变更摘要或摘要已经登记时返回 2。
 
+### 原生 Windows 本机验收（Git Bash / PowerShell 均可）
+
+- `bash tools/checkall.sh --win64`（或 `python bootstrap/gate.py --win64`）：原生 Windows 独立验收档，默认构建目录 `build/win`，报告写 `build/win/gate-win64.json`，**不写也不替代** Linux 的 `gate-merge.json`。包含：`tests/check_size.sh`、`tools/test_win_corpus.py` 策略单测、原生 `ctest`（7 项）、`tools/win_smoke.py`（60 项）、`bootstrap/verify_win64.py`（Win64 原生三代固定点，报告 `build/win/bootstrap/win64-fixedpoint.json`）以及 O0/O2 两条原生 Win64 语料 lane（`build/win/win-corpus-0.json` / `win-corpus-2.json`）。
+- `python tools/win_corpus.py --opt 0|2 [--case 名称.py ...]`：用 `--target=win64` 编译并直接运行 PE，期望块按 CRLF→LF 归一化后与 CPython 期望块比对；全集与 Linux `selfhost_standalone.select_cases(full=True)` 相同（884 例）。`posix-only`（11 例）、未开启 `--with-openblas`/`--with-curl` 的外部库用例、以及当前进程无符号链接权限时的 `requires-symlink` 用例单列 `skipped` 和原因，不计为已测通过。
+- `tools/checkall.sh` 与 `tests/check_size.sh` 会自动跳过 Windows `WindowsApps/python3` 返回 49 的商店占位 stub，回退到可用的 `python`。
+- `--win64` 不替代 Linux `--merge`（无 SysV `.s` 黄金对照与 SysV 专属后端单测）；完整跨平台合并证据以 Linux `--merge` 或对应平台 CI 为准。
+
 ### 开发痛点跟踪（Linux，2026-12-18）
 
 - `PYADAMAS_VERIFY_IR=1`：无优化路径验证 Lower 交接，优化管线验证入口和每个变换后的结构、参数与槽、缓存读集合、帧标记和可达路径上的寄存器定义。直接调用摘要检查入口块无条件消费的处理器和 RC 水位参数。`python3 bootstrap/test_build.py` 包含错误 IR 和所有权反例。

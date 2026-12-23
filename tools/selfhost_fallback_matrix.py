@@ -163,6 +163,15 @@ def expected_stdout(src):
 
 
 # ---------------------------------------------------------------- 进程封装
+def _kill_tree_win(pid):
+    'Windows 下连子进程（gcc/cc1/as 等）一起终止，避免遗留进程锁住中间文件。'
+    try:
+        subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def run_cmd(argv, timeout, cwd, env, stdout_path=None):
     '跑编译器类短命令：返回 (rc, stdout_bytes, stderr_text, ms, timed_out)。超时杀进程组。'
     t0 = time.perf_counter()
@@ -184,10 +193,13 @@ def run_cmd(argv, timeout, cwd, env, stdout_path=None):
             rc = p.returncode
         except subprocess.TimeoutExpired:
             timed = True
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
+            if os.name == 'nt':
+                _kill_tree_win(p.pid)
+            else:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
             try:
                 p.communicate(timeout=10)
             except subprocess.TimeoutExpired:
@@ -231,7 +243,11 @@ def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
     # One exec wrapper instead of the shell + timeout + a separate status file.
     # Set RLIMIT_FSIZE in the child only. preexec_fn is unsafe with a thread pool.
     cap = int(cap_mb) * 1024 * 1024
-    if PRLIMIT:
+    if os.name == 'nt':
+        # Windows 无 RLIMIT_FSIZE/prlimit；重定向到临时文件避免管道阻塞，
+        # 读取时按 cap 截断并由下方 len(out) >= cap 报告 clipped。
+        args = [str(binary)]
+    elif PRLIMIT:
         args = [PRLIMIT, f"--fsize={cap}:{cap}", "--", binary]
     else:
         args = ["bash", "-c", 'ulimit -f "$1" && exec "$2"', "--", str(cap // 1024), binary]
@@ -243,14 +259,17 @@ def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
                                   stderr=subprocess.STDOUT if merge_stderr else stderr) as proc:
                 try:
                     rc = wait_program(proc, timeout)
-                    if rc < 0:
+                    if os.name != 'nt' and rc < 0:
                         rc = 128 - rc
                 except subprocess.TimeoutExpired:
                     timed = True
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    if os.name == 'nt':
+                        _kill_tree_win(proc.pid)
+                    else:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                     proc.wait()
                     rc = 124
             stdout.seek(0)

@@ -2,7 +2,19 @@
 # Native tree: the historical C++ translation-unit and include checks live at cpp-final.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-python3 - <<'PY'
+# Windows 的 WindowsApps/python3 可能是返回 49 的商店占位 stub，需实际试跑验证。
+PY_BIN=""
+for cand in python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then
+    PY_BIN="$cand"
+    break
+  fi
+done
+if [ -z "$PY_BIN" ]; then
+  echo "compiler layout: no working python3 or python found" >&2
+  exit 1
+fi
+"$PY_BIN" - <<'PY'
 from collections import Counter
 from pathlib import Path
 import sys
@@ -21,4 +33,4 @@ for path in sorted(actual):
         raise SystemExit(f"{path}: {lines} > 1200")
 print(f"compiler layout: {len(actual)} declared sources, all <= 1200 lines")
 PY
-python3 -Wignore tools/selfhost_split_check.py --quiet
+"$PY_BIN" -Wignore tools/selfhost_split_check.py --quiet

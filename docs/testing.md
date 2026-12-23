@@ -15,11 +15,13 @@
 | `--light` | 0 | 完整双档语料和规范对照，不跑固定点、不冷自编 |
 | `--merge` | 1 | 从当前源码无缓存冷编 19 单元并验证新编译器，候选另跑完整双档语料和规范对照 |
 | `--release` / `--full` | 3 + 3 | 另需单体及生产分区各自三代、无缓存、逐字节固定点和完整行为等价 |
+| `--win64` | 2 代（Win64 固定点 lane） | 仅原生 Windows 宿主的独立验收档：布局、`win_corpus` 策略单测、原生 CTest（7 项）、`win_smoke`（60 项）、Win64 O0/O2 全量语料和 Win64 原生三代固定点 |
 
 - **`--merge` 不能再和别的档位组合**：`--merge --dev/--micro/--smoke/--quick/--light/--fixedpoint/--case` 会直接报参数错误，不会静默退化成子集。`--merge --full`（以及 `--merge --full --both`）仍等价于发布档。
+- **`--win64` 是独立的原生 Windows 档，不是 `--merge` 的 Win64 别名**：只能单独使用（可配 `--jobs/--no-build/--plan`），不能与 `--merge/--full/--case` 或链接/固定点开关组合；非 Windows 宿主只允许 `--win64 --plan` 查看计划，实际执行直接报错。`--win64` 默认构建目录是 **`build/win`**（`PYADAMAS_BUILD_DIR` 可覆盖），报告写 **`gate-win64.json`**，绝不写 `gate-merge.json`。
 - `--fixedpoint` 单独排查单体固定点，`--fixedpoint --units` 排查生产分区，`--fixedpoint --both` 同时排查。`--units`、`--both`、`--integrated-as` 是显式固定点选项，不能拿来加速单次合并；不支持单链发布。
 - `--plan` 只列出计划。`--jobs N` 指定并发预算（默认取 `BUILD_JOBS` 或可用 CPU；`--plan` 会打印实际分配，merge/light/full 在大机器上可能按共享预算降槽）。`--base REV` 只校验基线存在，不裁剪语料。`--no-build` 在目标已就绪时跳过构建（`--dev` 除外）。
-- 默认构建目录为 `build/native`，可用 `PYADAMAS_BUILD_DIR` 切换独立构建目录。**不要让并发验收共用同一报告目录**（当前 gate 没有目录锁）。
+- 默认构建目录为 `build/native`（`--win64` 为 `build/win`），可用 `PYADAMAS_BUILD_DIR` 切换独立构建目录。**不要让并发验收共用同一报告目录**（当前 gate 没有目录锁）。
 
 ```bash
 bash tools/checkall.sh --dev              # 只构建
@@ -31,18 +33,72 @@ bash tools/checkall.sh --release          # 发布：两条独立三代冷固定
 bash tools/checkall.sh --merge --full --both   # 与 --release 等价
 
 ctest --test-dir build/native --no-tests=error --output-on-failure   # Linux：9 项
-ctest --test-dir build/win --no-tests=error --output-on-failure      # 原生 Windows：5 项
+ctest --test-dir build/win --no-tests=error --output-on-failure      # 原生 Windows：7 项
 bash tests/check_size.sh
+
+# 原生 Windows 本机验收（无需 WSL）：
+python bootstrap/gate.py --win64 --jobs 8
+# 或 bash tools/checkall.sh --win64 --jobs 8
 ```
 
-CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译器冒烟 + 4 个 Python 驱动测试），原生 Windows 注册 5 项（4 个运行期测试 + 编译器冒烟），均以 `ctest --test-dir <build> -N` 为准。
+CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译器冒烟 + 4 个 Python 驱动测试），原生 Windows 注册 7 项（4 个运行期测试 + 编译器冒烟 + `pyadamas_value_and_handoff` + `pyadamas_register_liveness`），均以 `ctest --test-dir <build> -N` 为准。`pyadamas_vector_paths` 与 `pyadamas_application_paths` 断言 SysV/AT&T 汇编文本标签（如 `.Lstream_pack_`、`.Lchar_run_`、`imulq .Ldivm_`），Win64 后端无对应标签，仅在 `NOT WIN32` 挂载。两个新挂载到 Windows 的脚本统一把 CPython 参照输出与程序输出的 CRLF 归一化为 LF 比较；`test_p0_regressions.py` 的 `os.path.join` 用例期望改为固定的 `aa/bb`（PyAdamas 的 `os.path.join` 跨平台用 `/`），该用例预期值不再随宿主 Python 平台分隔符漂移。
+
+`tools/checkall.sh` 与 `tests/check_size.sh` 在调用前实际试跑候选解释器，自动跳过 Windows `WindowsApps/python3` 返回退出码 49 的商店占位 stub 并回退到可用的 `python`，因此 Windows Git Bash 下不需要手工配置 `python3` shim。
 
 ## 结果与报告
 
 - 合并档 `selfbuild.json` 记录一次新鲜自编的 19 个单元、候选及运行库身份和执行结果，结论是 `selfbuilt`，不是 `verified`。
 - `gate-merge.json` 与 `gate-full.json` 分开保存；判断结果以本次命令退出码和对应档次报告为准，不要把目录里的旧固定点报告当作当前结果。
+- `--win64` 的报告是 `gate-win64.json`，并同时产出 `bootstrap/win64-fixedpoint.json` 与 `win-corpus-0.json`/`win-corpus-2.json`。`gate.py` 会校验：编译器/运行库 sha256 与开跑前一致且编译器与 `bootstrap/build.json` 匹配；两条语料报告的用例名单与 `selfhost_standalone.select_cases(full=True)` 的 884 个文件**逐个精确相等**，`ok + skipped == selected` 且无失败状态，跳过原因只能来自固定白名单（`posix-only`、`requires-openblas`、`requires-curl`、`symlink-privilege`）；固定点 lane 不仅要求 `verify_win64.py` 退出 0，还复核 `win64-fixedpoint.json` 的 `passed=true`、`stage1` 等于当前编译器哈希、stage2/stage3 的 `source`/`objects`/`binary` 相等。
+- `--win64` 与 Linux `--merge` 的边界：`--win64` 不含 R89 Linux `.s` 黄金字节对照（`oracle`）、SysV 专属后端/RA 单测、`--mode=native` 链接 `-ldl -lpthread` 路径与 POSIX 专用语料；它用 Win64 原生三代固定点替代单次冷自编。**因此 `--win64` 绿证明的是 Win64 原生语义、自举固定点与跨平台语料行为，不能写成 Linux `--merge` 通过**。跨平台合并仍看 Linux `--merge`（或 GitHub CI `ubuntu-latest` job）。
 - `--plan` 不构建、不跑检查；用于确认将要执行的 lane 与是否需要自编。
 - 当前分级实测与口径见 [R98 分级和计时](arch/202-r98-native-gates.md)。
+
+## 原生 Windows `--win64` 验收（不需要 WSL/Linux）
+
+### 跑什么、怎么判定
+
+`bash tools/checkall.sh --win64`（Windows 下也可直接 `python bootstrap/gate.py --win64`）先对 `build/win` 做 Ninja 构建（目标 `compiler`、`pyadamas_rt_win64`），再并发运行 7 个 lane，写 `build/win/gate-win64.json`：
+
+- `layout`：`bash tests/check_size.sh`（含 `selfhost_split_check.py` 与 ≤1200 行契约）。
+- `test_win_corpus`：`python tools/test_win_corpus.py`（`tools/win_corpus.py` 跳过分类与 `verify_report` 校验器的纯逻辑单测，4 个测试）。
+- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。
+- `win_smoke`：`python tools/win_smoke.py build/win/pyadamas.exe`（**60 项**）。
+- `fixedpoint`：`python bootstrap/verify_win64.py build/win --jobs <fp_jobs>`：以当前 `pyadamas.exe` 为 stage1 生成 stage2，再以 stage2 生成 stage3（共 2 代新鲜生成），19 个单元 `PYADAMAS_NO_CACHE=1` 零缓存命中，stage2/stage3 的 19 个目标文件与 PE 可执行文件逐字节一致，写 `build/win/bootstrap/win64-fixedpoint.json`。`gate.py` 额外复核 `passed=true`、`stage1 == 开跑前编译器 sha256`、stage2/stage3 `source`/`objects`/`binary` 相等。
+- `O0` 与 `O2`：`python tools/win_corpus.py --opt 0|2`，用当前 `pyadamas.exe build --target=win64` 编译并直接运行 PE（检查 `MZ` 头），合并 stderr 对照 `# --- expect ---`（`nqueens` 固定 `"14200\n"`），以 `matrix.case_env` 注入与 Linux `--merge` 相同的逐用例编译/运行环境变量（如 `PYADAMAS_TYPE_TAGS`、`PYADAMAS_LANG_GAPS`、`PYADAMAS_VT_ISOLATE` 等），工作目录提供 `tests/` junction 与 `README.md` 副本；两个固定端口/目录用例在同一进程内用锁串行。编译失败、非零退出、超时、输出超限或 stdout 不一致都会令 lane 失败。
+
+语料全集直接调用 `selfhost_standalone.select_cases(full=True)`（与 Linux `--merge` 相同的 **884** 个文件：874 个 `tests/run/*.py` + `nqueens` 与 9 个 `tests/compiler/standalone_cases`）。报告严格校验：`selected` 与文件名列表和全集精确一致、`totals` 只含 `ok`/`skipped` 且 `ok + skipped == selected`、跳过原因只能来自固定白名单、编译器与 `rt_win64_full.a` 的 sha256 在开跑前后及报告间一致、`build/win/bootstrap/build.json` 的 `binary_sha256` 与编译器一致。Windows 宿主当前无创建符号链接权限（进程探测失败），故 3 个 `requires-symlink` 用例记为 `symlink-privilege` 跳过；在开启开发者模式/管理员权限的 Windows 机器上这 3 个会自动转为实测，不再跳过。
+
+### 本机实测记录（Windows 原生，未用 WSL）
+
+机器与工具口径：本机 Intel64（`Family 6 Model 183`，32 逻辑 CPU），Windows（`10.0.26300`），宿主 Python **3.11.0**（MSC x64，位于 `D:\env\python311`），MinGW gcc **16.2.0**（`x86_64-posix-seh`），CMake + Ninja，`--jobs 8`（`fp_jobs=2`，O0/O2 语料各 3 个并发编译/运行 worker）。编译器源码基线为本文件「标准库长尾第二批」所述源码（含提交 `10e0ef55` 的 4 个 `src/lower` 分片；`--win64` 适配本身不改 `src/`）。
+
+`bash tools/checkall.sh --win64 --jobs 8`：**退出码 0**，总耗时 **348.55s**（约 5.8 分钟），`gate-win64.json` 的 `failures=[]`、`fixedpoint_passed=true`。各 lane 实跑耗时与结果：
+
+| lane | rc | 耗时 | 实测结果 |
+|---|---:|---:|---|
+| `layout` | 0 | 29.88s | 188 个声明源文件 ≤1200 行，`selfhost_split_check: OK` |
+| `test_win_corpus` | 0 | 0.59s | 4 个策略/报告校验单测通过 |
+| `ctest` | 0 | 127.53s | **7/7** 通过（0 failed） |
+| `win_smoke` | 0 | 82.42s | **60/60** 通过 |
+| `fixedpoint` | 0 | 165.56s | Win64 三代固定点通过（19 个 PE 目标对象、`stage2/stage3` 二进制逐字节相等） |
+| `O0` | 0 | 334.36s | 884 全集 = **866 `ok` + 18 `skipped` + 0 失败**（866 个运行 stdout 原始字节与期望块 LF 也完全一致，`raw_lf_exact=866`） |
+| `O2` | 0 | 348.27s | 884 全集 = **866 `ok` + 18 `skipped` + 0 失败**（`raw_lf_exact=866`） |
+
+哈希证据：stage1（当前编译器 `pyadamas.exe`）`sha256=f17b288eecf9270248cf60f2e42da539f3462635fb5d86b139327873a667d152`；stage2 与 stage3 生成物 `binary` 均为 `1c5071f8b0c33e8e0f2a5db558614fb7d562dbcd34c865885b56f0718faee43a`（两代完全相同）。
+
+18 个 `skipped` 用例的精确分类（O0/O2 一致，全部单列在 `win-corpus-*.json` 的 `cases` 中，不计为通过）：
+
+- `posix-only`（11 个，C/POSIX API 专用）：`109_extern_var.py`、`238_daily_semantics.py`、`272_shutil_copy.py`、`527_union_array.py`、`86_popen.py`、`97_cimport.py`、`csv_quoting.py`、`native_sigs_members.py`、`net_recvbuf.py`、`net_sndbuf.py`、`os_uname.py`。
+- `requires-openblas`（2 个，Windows 原生基线未配 OpenBLAS；若已装好 MinGW OpenBLAS 可加 `--with-openblas` 实跑）：`99_cblas.py`、`100_linalg.py`。
+- `requires-curl`（2 个，同理可用 `--with-curl` 开启）：`276_urllib_basic.py`、`277_urllib_errors.py`。
+- `symlink-privilege`（3 个，本次实测进程无 symlink 权限而跳过；有权限机器会实跑）：`273_shutil_tree.py`、`275_enablers.py`、`362_tarfile_disk.py`。
+
+未纳入 `--win64` 的 Python 测试及其原因（避免把宿主/目标专属限制误当编译器失败）：
+
+- `test_vector_paths.py` 与 `test_application_paths.py`：断言 SysV 汇编标签（`.Lstream_pack_`、`.Lchar_run_`、`imulq .Ldivm_` 等），在 Win64 目标汇编里不存在（本机实测失败点确为这些标签，非行为错值）；CMake 仅在 `NOT WIN32` 挂载，Linux CTest 仍为 9 项。
+- `bootstrap/test_build.py`：其 4 个 IR 相关测试的 `setUpClass` 用 `exec` 执行编译器 IR 源码，在本机 Python **3.11.0** 上因缺少延迟注解求值（PEP 649/749）抛 `NameError`（如 `IROperands`/`expr_ty` 未定义）——属于宿主解释器版本限制，故不挂进 `--win64` lane（Windows CI 用其配置的 Python 运行 `test_build.py`）。
+- `bootstrap/test_gate.py` 与 `tools/test_selfhost_standalone.py`：部分单测用 `#!/bin/sh` 假可执行脚本及 `pass_fds`（Linux `l5`/`run_reference` 内部接口测试）。在 WSL Python 3.14.11 上回归验证 `test_gate.py` **21/21 OK**（含新增的 `test_win64_native_tier_plan`）、`test_selfhost_standalone.py` **15/15 OK**、`test_win_corpus.py` **4/4 OK**，确认 Windows 兼容层改动未破坏 Linux `--merge` 辅助模块。
 
 ## 语义差分
 
