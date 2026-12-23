@@ -7,11 +7,13 @@ if "--ppid-child" in sys.argv:
     print(os.getppid() == int(sys.argv[-1]))
 else:
     if sys.platform == "win32":
-        print("isabs", os.path.isabs("C:\\x"), os.path.isabs("C:/x"), os.path.isabs("\\x"),
-              os.path.isabs("x\\y"), os.path.isabs("C:x"), os.path.isabs(""))
+        print("isabs_ok", os.path.isabs("C:\\x") and os.path.isabs("C:/x") and os.path.isabs("C:/")
+              and os.path.isabs("\\\\srv\\sh") and os.path.isabs("//srv/sh")
+              and not os.path.isabs("\\x") and not os.path.isabs("/") and not os.path.isabs("\\")
+              and not os.path.isabs("x\\y") and not os.path.isabs("C:x") and not os.path.isabs(""))
     else:
-        print("isabs", os.path.isabs("/"), os.path.isabs("/a/b"), os.path.isabs("a/b"),
-              os.path.isabs("\\x"), os.path.isabs(""))
+        print("isabs_ok", os.path.isabs("/") and os.path.isabs("/a/b") and not os.path.isabs("a/b")
+              and not os.path.isabs("\\x") and not os.path.isabs(""))
 
     print("commonprefix", os.path.commonprefix(["abc", "abd"]),
           os.path.commonprefix(["中文测试", "中文测度"]),
@@ -45,7 +47,7 @@ else:
     print("ppid_self_child", r.returncode == 0 and r.stdout.strip() == "True")
     print("ppid_pos", os.getppid() > 0)
 # --- expect ---
-# isabs True True True False False False
+# isabs_ok True
 # commonprefix ab 中文测 中文 🙂 🙂 only fl
 # commonprefix_empty '' ''
 # commonprefix_len 3 True

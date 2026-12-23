@@ -414,3 +414,15 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 
   - 固定点与编译器产物一致性：stage1（当前 `pyadamas.exe`）`sha256=5a31ac87468da4d7c30f289e60d5ca34a3abe79dea96faf00db6ad6ec56ba33a`（与升级前相同）；本次宿主 3.14.11 自举产生的 stage2/stage3 `binary` 均为 `6662b9bc0c9697dc0f94b4cc5ba5278971f1999b748d230db212245b7752ec97`，与此前宿主 3.11.0 下 `--win64` 固定点产物的 `binary` 哈希**完全相同**（跨宿主 Python 版本自举产物字节一致）。
   - 文档与格式检查：`git diff --check` 通过；`python tools/check_docs_links.py`（在 Python 3.14.11 下执行）：`检查 716 个相对链接，0 个失效`（exit 0）。
+
+### 跨平台 CI 失败定位与修复（第 1 步，2026-12-24）
+
+- 上一轮第三批提交 `55f330e1` 推送后的远端 CI（`native-compiler` run `51346693471`）三个 job 实测结果与根因（用 `gh run view` 读取真实 job 日志）：
+  - `Linux -> Win64 cross compile`：**success**。
+  - `Linux x86_64`（`bash tools/checkall.sh --merge --jobs "$(nproc)"`）：冷自编与后续 lane 均跑通，O0/O2 的 `tests/run` 均为 **874 个里 873 ok、仅 1 mismatch**（10 个命名专项也全 `ok`），失败项只有本批新增的 `os_path_isabs_umask_ppid.py` 第 1 行：`expected b'isabs True True True False False False\n'`、`got b'isabs True True False False False\n'`。根因是该测试 `if sys.platform == "win32"` 两个分支分别打印 **6 个**与 **5 个**布尔值，静态期望块只写了 Windows 分支一行，Linux 走 `else` 分支时必然不匹配——属测试写法错误，第三批 POSIX C/lower 实现本身在 Linux 全量语料上全部通过。
+  - `Windows x86_64`：挂在 `Run bootstrap unit tests`（CI 固定 `python-version: '3.12'`），日志显示 `test_build.py` 的 4 个测试类 `setUpClass` 报 `NameError: name 'IROperands' is not defined` / `name 'Node' is not defined`（`Ran 18 tests, FAILED (errors=4)`）——与宿主 3.11 相同的 PEP 649/延迟注解兼容问题，说明此前“3.12 在 Windows CI 能过 `test_build.py`”的假设不成立；而最近多轮 master CI 的 `Windows x86_64` 与 `Linux x86_64` 均处于失败状态。作为参照，Linux job 未用 `setup-python`（使用 `ubuntu-latest` 默认 python3），其 `--merge` 内单测步骤中 `test_build.py` 显示 `Ran 90 tests` 正常跑完。
+
+- 本轮修复内容（均在本地先实测）：
+  - `tests/run/os_path_isabs_umask_ppid.py`：`isabs` 改为两平台各自断言本平台的典型绝对/相对路径后统一只打印一行 `isabs_ok True`（Windows 分支还扩充了 `C:/`、`\\srv\sh`、`//srv/sh` 与 `\x`、`/`、`\` 的否定断言），使 `# --- expect ---` 在 Linux 与 Win64 完全一致。本地实跑五端全部与期望块逐字节一致：Win64 CPython **3.14.11**、WSL Linux CPython、PyAdamas Win64 **O0/O2/O3**。
+  - 顺带把 PyAdamas Win64 `isabs`（`runtime/rt_os.c` 的 `pa_os_path_isabs`）精确对齐到官方 CPython 3.14.11 `ntpath.py` 的 `isabs` 规则（取前 3 个**码点**把 `/` 归一为 `\`，若第 2 码点是 `:` 且第 3 码点是分隔符、或前两个码点都是分隔符即为真；其余为假——CPython 3.14 起单独的 `\x`、`/`、`\` 都不是绝对路径）。原实现是 `\x=True` 但 `/=False` 的混合口径；现按 UTF-8 跳过首码点续字节定位第 2 码点字节偏移以与 CPython 码点切片一致。用 **33 组边界路径矩阵**（含盘符相对 `C:x`、裸 `\x`/`/`、混合 `/\x`、`//srv`、`\\?\UNC`、中文首字符 `中:\x` 等）对拍 CPython 3.14.11 与 PyAdamas Win64 **O0/O2：33/33 完全一致**。`docs/compatibility.md` 的 `isabs` 说明已同步更正。
+  - `.github/workflows/selfhost.yml` 的 Windows job `python-version` 从 `'3.12'` 改为 `'3.14'`（本机已用 3.14.11 实测 `test_build.py` **90/90**、`test_build` 外的 CTest **7/7**、`win_smoke` **60/60** 与 `--win64` 全量双档 + 三代固定点全绿；配合已提交 `877dd4d7` 中的 `runtime_signatures.py` `-Iwin_shim` 修复，`Run bootstrap unit tests` 与后续 Windows 步骤均已在同代解释器上验证）。Linux job 与 `cross-win64` job 未改动。

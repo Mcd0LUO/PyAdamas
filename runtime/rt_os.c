@@ -263,14 +263,20 @@ int64_t pa_os_path_isfile(PyAdamasStr* path) {
 #endif
 }
 
-/* os.path.isabs：Win64 盘符后需带分隔符，非盘符路径以反斜杠开头才算绝对路径
-   （与 CPython 3.14 ntpath.isabs 的 "/" 为 False 口径一致）；POSIX 看首字节 '/'。 */
+/* os.path.isabs：Win64 逐字符对齐 CPython 3.14 ntpath.isabs（前 3 个码点把 '/' 归一为 '\' 后，
+   要求第 2 码点 ':' 且第 3 码点分隔符，或前两个码点都是分隔符）；POSIX 看首字节 '/'。 */
 int64_t pa_os_path_isabs(PyAdamasStr* s) {
     if (!s || s->len <= 0) return 0;
 #if defined(_WIN32)
-    if (os_win_drive(s->data, s->len) == 2)
-        return (s->len > 2 && os_is_sep(s->data[2])) ? 1 : 0;
-    return s->data[0] == '\\' ? 1 : 0;
+    int64_t n = s->len;
+    const char* d = s->data;
+    int64_t off = 1;
+    if ((unsigned char)d[0] >= 0x80) {
+        while (off < n && ((unsigned char)d[off] & 0xC0) == 0x80) ++off;
+    }
+    int c1_sep = (n >= 2 && (d[0] == '\\' || d[0] == '/') && (d[1] == '\\' || d[1] == '/'));
+    int drv_sep = (off < n && d[off] == ':' && off + 1 < n && (d[off + 1] == '\\' || d[off + 1] == '/'));
+    return (c1_sep || drv_sep) ? 1 : 0;
 #else
     return s->data[0] == '/' ? 1 : 0;
 #endif
