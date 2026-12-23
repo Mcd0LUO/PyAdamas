@@ -292,7 +292,7 @@ def msched_schedule_window(f: Func, rows: list[MachineInst], srcs: list[Inst],
 
 
 def machine_schedule(m: Module, f: Func) -> int:
-    if f.plan.opt2 != 1 or f.plan.target != "x86_64-sysv" or f.plan.abi.win64 != 0:
+    if f.plan.opt2 != 1 or (f.plan.target != "x86_64-sysv" and f.plan.target != "x86_64-win64"):
         return 0
     if f.plan.linear_ra != 1 or f.is_gen != 0 or f.is_gen_wrapper != 0:
         return 0

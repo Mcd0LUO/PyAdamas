@@ -690,6 +690,125 @@ def gen_index_set_o2_fp(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -
     emit(st, done + ":")
 
 
+def gen_index_set_o2_fp_win64(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -> None:
+    # Win64 ABI variant: list=%rcx, idx=%rdx, value arg=%r8, kind=%r9.
+    owned: str = fresh_label(st, "idxsowned")
+    kfast: str = fresh_label(st, "idxskfast")
+    emit2(st, "cmpq", "$0", o2i_mem_off("%rcx", 24))
+    emit1(st, "je", kfast)
+    emit2(st, "cmpq", "$4", o2i_mem_off("%rcx", 24))
+    emit1(st, "jne", owned)
+    emit(st, kfast + ":")
+    emit2(st, "movq", o2i_mem_off("%rcx", 16), "%r10")
+    emit2(st, "movsd", src_mop(f, st, ins.uses[2]), "%xmm0")
+    emit2(st, "movsd", "%xmm0", o2i_mem_idx("%r10", "%rdx", 8))
+    emit1(st, "jmp", done)
+    emit(st, owned + ":")
+    emit2(st, "movsd", src_mop(f, st, ins.uses[2]), "%xmm0")
+    emit2(st, "movq", "%xmm0", "%r8")
+    emit2(st, "movq", "$" + str(hk), "%r9")
+    emit1(st, "call", "pa_list_set")
+    emit1(st, "jmp", done)
+    emit(st, done + ":")
+
+
+def gen_index_set_o2_win64(st: EmitState, f: Func, ins: Inst) -> None:
+    # Win64 ABI port of gen_index_set_o2: list=%rcx, idx=%rdx, value=%r8,
+    # kind=%r9, data=%r10, old value=%r11, temp=%rax. All are volatile on Win64.
+    hk: int = idx_store_val_kind(f.types, f.vtypes[ins.uses[2]])
+    fast: str = fresh_label(st, "idxsf")
+    neg: str = fresh_label(st, "idxsneg")
+    done: str = fresh_label(st, "idxsdone")
+    slow: str = fresh_label(st, "idxsslow")
+    k23: str = fresh_label(st, "idxsk23")
+    k0cold: str = fresh_label(st, "idxsk0c")
+    decunk: str = fresh_label(st, "idxsdu")
+    decheap: str = fresh_label(st, "idxsdh")
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rcx")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rdx")
+    emit2(st, "movq", o2i_mem_off("%rcx", 0), "%rax")
+    emit2(st, "cmpq", "%rax", "%rdx")
+    emit1(st, "jb", fast)
+    emit2(st, "testq", "%rdx", "%rdx")
+    emit1(st, "js", neg)
+    emit1(st, "xorl", "%r8d, %r8d")
+    emit2(st, "movq", "$" + str(hk), "%r9")
+    emit1(st, "call", "pa_list_set")
+    emit(st, "\tud2")
+    emit(st, neg + ":")
+    emit2(st, "addq", "%rax", "%rdx")
+    emit2(st, "cmpq", "%rax", "%rdx")
+    emit1(st, "jb", fast)
+    emit2(st, "movq", "%rax", "%rdx")
+    emit1(st, "xorl", "%r8d, %r8d")
+    emit2(st, "movq", "$" + str(hk), "%r9")
+    emit1(st, "call", "pa_list_set")
+    emit(st, "\tud2")
+    emit(st, fast + ":")
+    if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
+        gen_index_set_o2_fp_win64(st, f, ins, hk, done)
+        return
+    if hk == 0:
+        emit2(st, "cmpq", "$0", o2i_mem_off("%rcx", 24))
+        emit1(st, "jne", k0cold)
+    else:
+        emit2(st, "movq", o2i_mem_off("%rcx", 24), "%rax")
+        if hk == 2:
+            emit2(st, "cmpq", "$2", "%rax")
+            emit1(st, "jne", slow)
+            emit2(st, "cmpq", "$0", o2i_mem_off("%rcx", 32))
+            emit1(st, "jne", slow)
+        else:
+            emit2(st, "cmpq", "$0", "%rax")
+            emit1(st, "je", slow)
+            emit2(st, "cmpq", "$2", "%rax")
+            emit1(st, "jae", k23)
+    emit2(st, "movq", o2i_mem_off("%rcx", 16), "%r10")
+    if hk != 0:
+        emit2(st, "movq", o2i_mem_idx("%r10", "%rdx", 8), "%r11")
+    emit2(st, "movq", src_mop(f, st, ins.uses[2]), "%rax")
+    emit2(st, "movq", "%rax", o2i_mem_idx("%r10", "%rdx", 8))
+    if hk == 2:
+        emit1(st, "jmp", decunk)
+    elif hk == 1:
+        emit1(st, "jmp", decheap)
+    else:
+        emit1(st, "jmp", done)
+    if hk == 0:
+        emit(st, k0cold + ":")
+        emit2(st, "movq", o2i_mem_off("%rcx", 24), "%rax")
+        emit2(st, "cmpq", "$1", "%rax")
+        emit1(st, "je", slow)
+        emit1(st, "jmp", k23)
+    if hk != 2:
+        emit(st, k23 + ":")
+        emit2(st, "cmpq", "$3", "%rax")
+        emit1(st, "jae", slow)
+        emit2(st, "movq", o2i_mem_off("%rcx", 16), "%r10")
+        emit2(st, "movq", o2i_mem_idx("%r10", "%rdx", 8), "%r11")
+        emit2(st, "movq", src_mop(f, st, ins.uses[2]), "%rax")
+        emit2(st, "movq", "%rax", o2i_mem_idx("%r10", "%rdx", 8))
+        emit2(st, "movq", o2i_mem_off("%rcx", 32), "%rax")
+        emit2(st, "testq", "%rax", "%rax")
+        emit(st, "jz " + decunk)
+        emit2(st, "btsq" if hk == 1 else "btrq", "%rdx", "(%rax)")
+        emit1(st, "jmp", decunk)
+    emit(st, slow + ":")
+    emit2(st, "movq", src_mop(f, st, ins.uses[2]), "%r8")
+    emit2(st, "movq", "$" + str(hk), "%r9")
+    emit1(st, "call", "pa_list_set")
+    emit1(st, "jmp", done)
+    emit(st, decunk + ":")
+    emit2(st, "movq", "%r11", "%rcx")
+    emit1(st, "call", "pa_rc_dec_unknown")
+    emit1(st, "jmp", done)
+    if hk == 1:
+        emit(st, decheap + ":")
+        emit2(st, "movq", "%r11", "%rcx")
+        emit1(st, "call", "pa_rc_dec")
+    emit(st, done + ":")
+
+
 # 分派入口：asm_func.py 的 gen_inst 无条件调用，由本段按 -O2 发射档选择形态。
 # gen_index_get / gen_index_set 定义在后面的 asm_func.py 段（前向引用；拼接后
 # 同一模块，canonical -O0 路径逐字节不变）。
@@ -700,8 +819,11 @@ def gen_index_get_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
         gen_index_get(st, f, ins)
 
 def gen_index_set_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
-    if f.plan.opt2 == 1 and st.abi.win64 == 0:
-        gen_index_set_o2(st, f, ins)
+    if f.plan.opt2 == 1:
+        if st.abi.win64 == 1:
+            gen_index_set_o2_win64(st, f, ins)
+        else:
+            gen_index_set_o2(st, f, ins)
     else:
         gen_index_set(st, f, ins)
 
@@ -768,7 +890,9 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
 def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done: str) -> int:
     ins: list[Inst] = b.insts
     end: int = fp_window_end(ins, start)
-    if end == start or not vec_c_func_gate_ok(m, f):
+    # fp_try_window only uses XMM0..2 and volatile GPR scratch, so it is safe
+    # for Win64 too (unlike the vector templates that use nonvolatile XMM6..15).
+    if end == start or not vec_c_func_gate_ok_core(m, f):
         return start
     obj: int = ins[start].sidx
     if obj < 0 or obj >= f.n_named or f.slot_ty[obj] != "list[float]" or ins[start].dst < 0:

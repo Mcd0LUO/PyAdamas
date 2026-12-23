@@ -122,7 +122,7 @@ class MachineScheduleTests(unittest.TestCase):
         self.assertEqual(self.ns["machine_schedule"](m, f), 0)
         m.handler_flags = []
         m, f = self.make_func(self.hot_specs(), target="x86_64-win64")
-        self.assertEqual(self.ns["machine_schedule"](m, f), 0)
+        self.assertGreater(self.ns["machine_schedule"](m, f), 0)
         m, f = self.make_func(self.hot_specs(), opt2=0)
         self.assertEqual(self.ns["machine_schedule"](m, f), 0)
         m, f = self.make_func([("%0 = const.int 1", "int"),

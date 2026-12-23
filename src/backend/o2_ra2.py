@@ -397,11 +397,12 @@ def ra2_n_saved(slot_reg: list[str]) -> int:
     return n_used
 
 
-def ra2_fp_slots(m: Module, f: Func, at: list[int], hz: list[int]) -> list[int]:
+def ra2_fp_slots(m: Module, f: Func, at: list[int], hz: list[int],
+                 regs: list[str]) -> list[int]:
     # assign_slot_regs 的浮点池线性扫描：返回按槽号升序的提升槽，并写 f.slot_reg。
     cands: list[int] = ra2_cand_slots(f, at, hz, 1)
     live: list[list[list[int]]] = ra2_liveness(f, cands)
-    out: list[str] = ra2_scan(f, cands, RA2_FP_REGS, live)
+    out: list[str] = ra2_scan(f, cands, regs, live)
     slots: list[int] = []
     s: int = 0
     while s < f.n_named:
@@ -412,18 +413,18 @@ def ra2_fp_slots(m: Module, f: Func, at: list[int], hz: list[int]) -> list[int]:
     return slots
 
 
-def ra2_fp_regidx(f: Func, slots: list[int]) -> list[int]:
-    # 提升槽在 FP_SLOT_REGS 里的下标（fpslot 的 fpidx/掩码按 fp_slots 顺序编号）。
+def ra2_fp_regidx(f: Func, slots: list[int], regs: list[str]) -> list[int]:
+    # 提升槽在浮点池里的下标（fpslot 的 fpidx/掩码按 fp_slots 顺序编号）。
     idx: list[int] = []
     j: int = 0
     while j < len(slots):
         s: int = slots[j]
         rg: str = f.slot_reg[s]
         r: int = 0
-        while r < len(RA2_FP_REGS):
-            if RA2_FP_REGS[r] == rg:
+        while r < len(regs):
+            if regs[r] == rg:
                 idx.append(r)
-                r = len(RA2_FP_REGS)
+                r = len(regs)
             else:
                 r += 1
         j += 1

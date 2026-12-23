@@ -268,9 +268,9 @@ def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> Non
     live_out: list[list[int]] = f.live_out_bits
     f.live_in_bits = []
     f.live_out_bits = []
-    # Preserve the historical single-envelope path on Win64/other targets. The
-    # CFG-block interval allocator is enabled only for x86_64 SysV linear RA.
-    if f.plan.abi.win64 == 1 or f.plan.target != "x86_64-sysv":
+    # Preserve the historical single-envelope path on other targets. The
+    # CFG-block interval allocator is enabled for x86_64 SysV and Win64 linear RA.
+    if f.plan.target != "x86_64-sysv" and f.plan.target != "x86_64-win64":
         ra_reuse_saved_single(f, candidates, first, used)
         return
     if f.is_gen_wrapper == 1 or f.plan.linear_ra == 0 or f.plan.opt2 == 0 or used == 0:

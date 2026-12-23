@@ -868,7 +868,19 @@ def o2_assign_block_temps(m: Module, f: Func) -> None:
     if f.idx >= 0 and f.idx < len(m.handler_flags) and m.handler_flags[f.idx] == 1:
         return
     pool: list[str] = f.o2_block_pool
-    fp_pool: list[str] = ["%xmm3", "%xmm4", "%xmm5"] if f.plan.abi.win64 == 1 else ["%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7"]
+    base_fp: list[str] = ["%xmm3", "%xmm4", "%xmm5"] if f.plan.abi.win64 == 1 else ["%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7"]
+    fp_pool: list[str] = []
+    fpk: int = 0
+    while fpk < len(base_fp):
+        taken: bool = False
+        fsk: int = 0
+        while fsk < len(f.slot_reg):
+            if f.slot_reg[fsk] == base_fp[fpk]:
+                taken = True
+            fsk += 1
+        if not taken:
+            fp_pool.append(base_fp[fpk])
+        fpk += 1
     fp_pool = fp_pool[f.fp_reserved:len(fp_pool)]
     for b in f.blocks:
         safe: bool = True

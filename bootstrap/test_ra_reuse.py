@@ -122,19 +122,20 @@ class RaReuseTests(unittest.TestCase):
             self.ns["ra_reuse_saved"](f, [0, 1], 0, 1)
             self.assertEqual(f.o2_vreg_reg, ["%rbx", ""])
 
-    def test_win64_generator_nonlinear_and_multidef_keep_old_path(self):
+    def test_win64_cfg_share_and_guards(self):
         f = self.make_func(2, 2, target="x86_64-win64")
         f.def_block = [0, 1]
         f.def_pos = [0, 10]
         self.live(f, 0, 0)
         self.live(f, 1, 1)
-        # Old single-envelope sees overlapping live_lo/hi and must not share.
+        # Win64 与 SysV 同走 CFG 块区间分配：跨块不相交即可复用，
+        # 不受旧的单包络 live_lo/live_hi 重叠影响。
         f.live_lo = [0, 0]
         f.live_hi = [19, 19]
         f.o2_vreg_reg[0] = "%rbx"
         self.ns["ra_reuse_saved"](f, [0, 1], 0, 1)
-        self.assertEqual(f.o2_vreg_reg, ["%rbx", ""])
-        f = self.make_func(2, 2)
+        self.assertEqual(f.o2_vreg_reg, ["%rbx", "%rbx"])
+        f = self.make_func(2, 2, target="x86_64-win64")
         f.def_block = [0, 1]
         f.def_pos = [0, 10]
         f.live_lo = [0, 0]

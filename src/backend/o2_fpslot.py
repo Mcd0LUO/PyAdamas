@@ -13,6 +13,16 @@
 # stage0 cpp-final:src/common/target_abi.cpp kFpPool（只用 SysV 段；Win64 池相同）。
 FP_SLOT_REGS: list[str] = ["%xmm8", "%xmm9", "%xmm10", "%xmm11",
                            "%xmm12", "%xmm13", "%xmm14", "%xmm15"]
+# Win64 只有 xmm0-5 是 volatile，且 xmm0-3 是浮点实参寄存器；槽提升只用
+# xmm4/xmm5，无需在序言保存非易失 XMM（也不碰 pa_win_setjmp 的假设）。
+WIN64_FP_SLOT_REGS: list[str] = ["%xmm4"]
+
+
+def fpslot_win64_pool(f: Func) -> list[str]:
+    # Win64 只有 volatile xmm3-5 可给块内浮点临时/提升槽共用。先只拿
+    # xmm4 提升 1 个最热浮点槽，保留 xmm3/xmm5 给块内临时池（nbody 这类
+    # 浮点表达式密集的热循环更依赖临时寄存器）。
+    return ["%xmm4"]
 
 
 def fpslot_is_xmm(s: str) -> bool:
@@ -30,13 +40,22 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     # -O2 浮点命名槽提升 + 调用点 spill/reload 掩码；-O0 零成本（直接返回）。
     f.fp_slots = []
     f.fp_masks = []
-    if m.plan.opt2 != 1 or m.plan.abi.win64 == 1:
+    if m.plan.opt2 != 1:
         return
     if f.is_gen == 1:
         return
+    if m.plan.abi.win64 == 1:
+        hf0: int = 0
+        if f.idx >= 0 and f.idx < len(m.handler_flags):
+            hf0 = m.handler_flags[f.idx]
+        if hf0 == 1:
+            return
     ns: int = f.n_named
     if ns == 0:
         return
+    slot_pool: list[str] = FP_SLOT_REGS
+    if m.plan.abi.win64 == 1:
+        slot_pool = fpslot_win64_pool(f)
     # ── 1. 候选打分（与整型槽频次路径同口径：load/store 各计一次；取地址槽不计）──
     addr_taken: list[int] = zero_list(ns)
     for bb in f.blocks:
@@ -97,8 +116,8 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     if f.is_gen == 0 and f.plan.linear_ra == 1:
         lin = True
     if lin:
-        hot_s = ra2_fp_slots(m, f, addr_taken, hz)
-        hot_r = ra2_fp_regidx(f, hot_s)
+        hot_s = ra2_fp_slots(m, f, addr_taken, hz, slot_pool)
+        hot_r = ra2_fp_regidx(f, hot_s, slot_pool)
     else:
         hot_n: list[int] = []
         s: int = 0
@@ -138,8 +157,8 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     # 没有掩码位，调用点不 spill → 被调用者踩掉（236_fp_spill_call 的 tight
     # 在 __main 里内联后复现）。频次路径（契约档）仍只提升前 8 个。
     kf: int = len(hot_s)
-    if not lin and kf > len(FP_SLOT_REGS):
-        kf = len(FP_SLOT_REGS)
+    if not lin and kf > len(slot_pool):
+        kf = len(slot_pool)
     # 活跃掩码只有一个 64 位字；超出可表示范围的槽必须回到栈上，
     # 不能给它们分配寄存器却遗漏调用点保护，或让位号回绕。
     while kf > 64:
@@ -154,7 +173,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
         regi: int = j
         if lin:
             regi = hot_r[j]
-        f.slot_reg[hot_s[j]] = FP_SLOT_REGS[regi]
+        f.slot_reg[hot_s[j]] = slot_pool[regi]
         fpidx[hot_s[j]] = j
         j += 1
     # ── 4. 块级活跃性（stage0 build_fp_liveness；只在提升槽上算位）──
@@ -350,6 +369,10 @@ def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> N
 
 
 def fpslot_patch_skip(f: Func, bi: int, i: int) -> bool:
+    if f.plan.abi.win64 == 1:
+        # Win64 的提升槽只有 volatile xmm4/5；index.get 慢路径的 pa_list_get
+        # 调用必须同样保护跨调用存活的提升槽。
+        return False
     b: Block = f.blocks[bi]
     if i < 0 or i >= len(b.insts):
         return False

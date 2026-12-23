@@ -208,10 +208,8 @@ def vec_emit_a(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
 # 无 AVX512 段（stage0 的 8-lane 发射器遇到 has_j 直接零字节拒绝），
 # 故 AVX2 段直接以 pa_cpu_avx2 派发、不足 4 个元素跳 SSE2 入口。
 
-def vec_c_func_gate_ok(m: Module, f: Func) -> bool:
+def vec_c_func_gate_ok_core(m: Module, f: Func) -> bool:
     # 模板 A 同一套函数级门控（-O2 判定在 o2_vec_try 入口）。
-    if m.plan.abi.win64 == 1:
-        return False
     if f.is_gen != 0 or f.is_gen_wrapper != 0:
         return False
     if m.tags_on == 1 or m.types.tagged == 1:
@@ -222,6 +220,12 @@ def vec_c_func_gate_ok(m: Module, f: Func) -> bool:
     if hf != 0:
         return False
     return vec_func_has_eh(f) == 0
+
+
+def vec_c_func_gate_ok(m: Module, f: Func) -> bool:
+    if m.plan.abi.win64 == 1:
+        return False
+    return vec_c_func_gate_ok_core(m, f)
 
 
 def vec_c_pow2_shift(f: Func, v: int) -> int:

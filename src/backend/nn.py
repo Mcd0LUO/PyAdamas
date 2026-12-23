@@ -226,7 +226,7 @@ def odd_divisible(st: EmitState, f: Func, rows: list[Inst], i: int) -> bool:
 def int_select_enabled(f: Func) -> int:
     if f.plan.opt2 != 1:
         return 0
-    if f.plan.target != "x86_64-sysv":
+    if f.plan.target != "x86_64-sysv" and f.plan.target != "x86_64-win64":
         return 0
     if f.types.tagged != 0:
         return 0

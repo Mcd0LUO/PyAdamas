@@ -134,13 +134,13 @@ class FloatWindowNativeTests(unittest.TestCase):
         got, expected = self.run_case(SPECIAL, 2)
         self.assertEqual(got, expected)
 
-    def test_o0_and_win64_keep_existing_path(self):
+    def test_o0_keeps_existing_path_and_win64_packs(self):
         text = self.asm_case(POS, 0)
         self.assertEqual(self.packed_count(text), 0)
         got, expected = self.run_case(POS, 0)
         self.assertEqual(got, expected)
         text = self.asm_case(POS, 2, target="x86_64-win64")
-        self.assertEqual(self.packed_count(text), 0)
+        self.assertGreaterEqual(self.packed_count(text), 5)
 
     def test_no_pair_fallback_matches_base_asm(self):
         base = ROOT / "build/solo/arch/p33-34/base/pyadamas"

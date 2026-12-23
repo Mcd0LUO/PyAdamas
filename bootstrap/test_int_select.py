@@ -126,7 +126,7 @@ class IntSelectTests(unittest.TestCase):
         asm = self.emit(LEA_IR.replace("__COEFF__", "3").replace("__DISP__", "1").replace("__OP__", "add"), linear_ra=0)
         self.assertIn("leaq", asm)
         asm = self.emit(BRANCH_IR.replace("__D__", "2").replace("__OP__", "mod").replace("__CMP__", "eq"), target="x86_64-win64")
-        self.assertNotIn("testq $1,", asm)
+        self.assertIn("testq $1,", asm)
 
 
 if __name__ == "__main__":
