@@ -135,6 +135,11 @@ NAT_MODFN: list[str] = [
     "re|split|pa_re_split_str|s,s,i0,i0|list[str]|",
     "re|escape|pa_re_escape|s|str|",
     "re|purge|pa_re_purge||None|",
+    # subprocess.run/Popen 的 from-import 别名登记：仅借表登记 NATIVE_FACTORY
+    # （属性调用 `subprocess.run` 仍由 natcls_modfn_from_attr 先命中 sp_is_member 走 k=4），
+    # 裸名调用与返回类型在 lower_itertools 的 natcls_imp_gen/natcls_imp_call_ty 拦截回 sp_*。
+    "subprocess|run|pa_subprocess_run||subprocess.CompletedProcess|",
+    "subprocess|Popen|pa_popen_new||subprocess.Popen|",
 ]
 
 # 原生类 IR 类型文本（is_heap / sup_ty / 注解/窄化剥离用）。

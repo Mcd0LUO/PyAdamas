@@ -12,6 +12,8 @@ def exists(path: str) -> bool: pass
 def isdir(path: str) -> bool: pass
 def isfile(path: str) -> bool: pass
 def islink(path: str) -> bool: pass
+def isabs(s: str) -> bool: pass
+def commonprefix(paths: list[str]) -> str: pass
 def basename(path: str) -> str: pass
 def dirname(path: str) -> str: pass
 def normpath(path: str) -> str: pass

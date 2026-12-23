@@ -12,7 +12,7 @@ add_argument_group/add_mutually_exclusive_group/add_subparsers、
 set_defaults/get_default、format_usage/format_help/print_usage/print_help、
 error/exit（退出码 2，usage+错误到 stderr）、ArgumentTypeError/ArgumentError。
 
-错误消息与 CPython 逐字对齐（expected one argument / expected N
+错误消息与 CPython 对齐（expected one argument / expected N
 arguments / expected at least one argument / invalid int value /
 invalid choice / ignored explicit argument / ambiguous option /
 unrecognized arguments / the following arguments are required /
@@ -24,18 +24,34 @@ usage 合并、子命令区）。
 语义边界：
 - Namespace 的 bool/None 值在动态域按 0.953 规范单例盒表示：print(args.flag)
   显示 False/True，未提供值显示 None（不再裸成 1/0）。
-- type=自定义函数时，转换错误消息的类型名用 value（CPython 用函数
-  __name__，函数值无 __name__）。
+- type=自定义函数/可调用类实例时，转换错误消息的类型名用 value（CPython 对
+  实例用 repr，对函数用 __name__）。
 - prog 省略时取 sys.argv[0] 的 basename（同 CPython 规则；编译产物与
   脚本名不同，对拍请显式传 prog）。
 - help 宽度固定 78（CPython 按终端宽度）；超长 usage 不折行。
 - 提供 HelpFormatter/RawDescriptionHelpFormatter/RawTextHelpFormatter/
-  ArgumentDefaultsHelpFormatter/MetavarTypeHelpFormatter/FileType；
-  formatter_class 按类名识别常见行为，%(default)s/%(prog)s/%(type)s/
-  %(choices)s/%(dest)s/%(const)s/%(version)s 帮助占位符会展开。
-- fromfile_prefix_chars/prefix_chars/conflict_handler 仅接受参数不实现
-  （桥接兜底）；BooleanOptionalAction 不支持。
-- 负数选项名（-1 这类）按选项处理（CPython 按无负数选项时当值）。
+  ArgumentDefaultsHelpFormatter/MetavarTypeHelpFormatter/FileType/
+  BooleanOptionalAction；formatter_class 按类名识别常见行为，
+  %(default)s/%(prog)s/%(type)s/%(choices)s/%(dest)s/%(const)s/%(version)s
+  帮助占位符会展开。RawTextHelpFormatter 保留 help 内换行与逐行缩进。
+- BooleanOptionalAction 传类对象使用（字符串 "BooleanOptionalAction" 按
+  CPython 抛 ValueError）；--no-xxx 按 CPython 展开 --no-xxx/--no-no-xxx。
+- type 接受内置类型、自定义函数、Path 等类对象、FileType 实例与定义了
+  __call__ 的类实例；type 传普通整数/浮点/列表/字典/元组或非内建名字符串
+  在注册期抛 ValueError。PyAdamas 跨模块 object 关键字装箱使 "int"/"float"/
+  "str"/"bool" 与同名类型对象同形，这四个字符串按内建转换器接受（边界）。
+- FileType 打开失败抛 ArgumentTypeError，报错为 can't open '<path>': <错误>。
+- exit_on_error=False 时参数值/nargs/choices/显式多余值/默认值转换/互斥冲突
+  抛 ArgumentError（str(e) 含 argument <名>: 前缀）；缺 required、必填互斥组、
+  ambiguous option、parse_args 未知参数仍走 error 退出码 2（同 CPython）。
+- sys.exit 在 PyAdamas 直接终止进程（C exit），exit(2) 不能被 except SystemExit
+  捕获；choices 的 (choose from a, b) 不带引号（对齐 CPython 3.14 口径）。
+- 负数样式 token（-数字 或 -.数字/-数字.数字且小数点后至少一位数字）在解析器
+  没有负数样式选项名时视为参数值；注册了 -1 这类选项名后按选项处理（同 CPython）。
+- 元组 metavar 支持 len 与 nargs 匹配的组合（nargs=None/? 需单元素元组，+ 与
+  二元素元组，N 与 N 元素元组，* 支持一或二元素元组），注册期校验长度；位置
+  参数元组 metavar 在 CPython 3.11 的 format_help 自身会崩溃，本实现输出非崩溃文本。
+- fromfile_prefix_chars/prefix_chars/conflict_handler 仅接受参数不实现。
 - 模块级常量用字符串（SUPPRESS 等；pyadamas 的模块成员表不导出 list/对象）。
 """
 
@@ -87,8 +103,13 @@ class FileType:
         if string == "-":
             if "r" in self.mode:
                 return sys.stdin
-            return sys.stdout
-        return open(string, self.mode)
+            if "w" in self.mode or "a" in self.mode or "x" in self.mode:
+                return sys.stdout
+            raise ValueError('argument "-" with mode ' + repr(self.mode))
+        try:
+            return open(string, self.mode)
+        except OSError as e:
+            raise ArgumentTypeError("can't open '" + string + "': " + str(e))
 
 
 class ArgumentTypeError(Exception):
@@ -129,6 +150,25 @@ def _type_name(conv: object) -> str:
     return "value"
 
 
+def _is_code_addr_int(v: object) -> bool:
+    # 跨模块把函数/Path 等类对象经 object 关键字传入时，运行期装箱为代码地址整数；
+    # 普通整数/浮点位模式不是合法代码指针。x86-64 用户态代码地址必落在低半规范区间
+    # [0x10000, 2^47) 内（低 64KB 页不可执行/不映射），据此与 type=123 等普通整数区分。
+    if not isinstance(v, int) or isinstance(v, bool):
+        return False
+    s = str(v)
+    if len(s) == 0 or not s.isdigit():
+        return False
+    iv = int(s)
+    return iv >= 65536 and iv < 140737488355328
+
+
+def _is_noncallable_primitive(v: object) -> bool:
+    return isinstance(v, str) or isinstance(v, int) or \
+        isinstance(v, bool) or isinstance(v, float) or \
+        isinstance(v, list) or isinstance(v, dict) or isinstance(v, tuple)
+
+
 def _convert_value(conv: object, s: str) -> object:
     if conv is None:
         return s
@@ -141,7 +181,21 @@ def _convert_value(conv: object, s: str) -> object:
         return s
     if name == "bool":
         return bool(s)
-    return conv(s)
+    # PyAdamas 对类实例直调 conv(s) 会段错误；实例走 __call__ 正常。
+    # 函数/Path 代码指针（int）直调 conv(s) 正常（先用地址区间排除非函数整数）；
+    # 本地类对象（如 MyClass）动态 __call__ 会抛固定文案 TypeError，回退直调构造。
+    if isinstance(conv, FileType):
+        return conv.__call__(s)
+    if _is_noncallable_primitive(conv):
+        if _is_code_addr_int(conv):
+            return conv(s)
+        raise ValueError(repr(conv) + " is not callable")
+    try:
+        return conv.__call__(s)
+    except TypeError as e:
+        if str(e) == "dynamic method call: receiver is not an instance":
+            return conv(s)
+        raise
 
 
 def _is_zero_action(action: str) -> bool:
@@ -295,7 +349,7 @@ class _ArgumentGroup:
                      default: object = _UNSET, type: object = None,
                      choices: object = None, required: bool = False,
                      help: object = _UNSET, metavar: object = None,
-                     dest: str = "", version: object = None) -> _Action:
+                     dest: object = _UNSET, version: object = None) -> _Action:
         names: list[str] = []
         for s in name_or_flags:
             names.append(s)
@@ -327,7 +381,7 @@ class _MutuallyExclusiveGroup:
                      default: object = _UNSET, type: object = None,
                      choices: object = None, required: bool = False,
                      help: object = _UNSET, metavar: object = None,
-                     dest: str = "", version: object = None) -> _Action:
+                     dest: object = _UNSET, version: object = None) -> _Action:
         names: list[str] = []
         for s in name_or_flags:
             names.append(s)
@@ -342,12 +396,79 @@ class _MutuallyExclusiveGroup:
         raise ValueError("mutually exclusive groups cannot be nested")
 
 
-def _looks_like_option(s: str) -> bool:
+def _is_negative_number(s: str) -> bool:
+    # CPython ^-\d+$|^-\d*\.\d+$：小数点后至少要有一位数字（"-5." 不匹配）
     if len(s) < 2 or s[0] != "-":
         return False
-    if s[1:].isdigit():
-        return False
+    seen_dot = False
+    after_dot = 0
+    i = 1
+    while i < len(s):
+        c = s[i]
+        if c == "." and not seen_dot:
+            seen_dot = True
+        elif c.isdigit():
+            if seen_dot:
+                after_dot += 1
+        else:
+            return False
+        i += 1
+    if seen_dot:
+        return after_dot > 0
     return True
+
+
+def _is_multi_metavar(m: object) -> bool:
+    # 元组 metavar 经 add_argument -> _add_argument_impl 方法转发后在运行期成为 list；
+    # 这里把 list/tuple 都按多段 metavar 序列处理，使字符串形态与 CPython 元组一致。
+    return isinstance(m, tuple) or isinstance(m, list)
+
+
+def _tuple_metavar_list(m: object) -> list[str]:
+    out: list[str] = []
+    if isinstance(m, tuple) or isinstance(m, list):
+        for x in m:
+            out.append(str(x))
+    return out
+
+
+def _tuple_nargs_text(n: object, mt: object) -> str:
+    """元组 metavar 按 CPython HelpFormatter._format_args 展开，长度不符抛 ValueError。"""
+    parts = _tuple_metavar_list(mt)
+    L = len(parts)
+    err = "length of metavar tuple does not match nargs"
+    if n == SUPPRESS:
+        return ""
+    if n is None:
+        if L != 1:
+            raise ValueError(err)
+        return parts[0]
+    if n == "?":
+        if L != 1:
+            raise ValueError(err)
+        return "[" + parts[0] + "]"
+    if n == "*":
+        if L == 2:
+            return "[" + parts[0] + " [" + parts[1] + " ...]]"
+        if L == 1:
+            return "[" + parts[0] + " ...]"
+        raise ValueError(err)
+    if n == "+":
+        if L == 2:
+            return parts[0] + " [" + parts[1] + " ...]"
+        raise ValueError(err)
+    if n == "...":
+        return "..."
+    if n == "A...":
+        if L != 1:
+            raise ValueError(err)
+        return parts[0] + " ..."
+    ni = _nargs_int(n)
+    if ni >= 0:
+        if L != ni:
+            raise ValueError(err)
+        return " ".join(parts)
+    raise ValueError(err)
 
 
 def _is_long(s: str) -> bool:
@@ -391,6 +512,7 @@ class ArgumentParser:
     _positionals: _ArgumentGroup
     _optionals: _ArgumentGroup
     _subparsers: object
+    _has_negative_number_optionals: bool
 
     def __init__(self, prog: str = "", description: object = None, epilog: object = None,
                  add_help: bool = True, allow_abbrev: bool = True,
@@ -420,6 +542,7 @@ class ArgumentParser:
         self._positionals = self.add_argument_group("positional arguments")
         self._optionals = self.add_argument_group("options")
         self._subparsers = None
+        self._has_negative_number_optionals = False
         if add_help:
             self.add_argument("-h", "--help", action="help", default=SUPPRESS,
                               help="show this help message and exit")
@@ -488,7 +611,7 @@ class ArgumentParser:
                      default: object = _UNSET, type: object = None,
                      choices: object = None, required: bool = False,
                      help: object = _UNSET, metavar: object = None,
-                     dest: str = "", version: object = None) -> _Action:
+                     dest: object = _UNSET, version: object = None) -> _Action:
         names: list[str] = []
         for s in name_or_flags:
             names.append(s)
@@ -532,11 +655,13 @@ class ArgumentParser:
                            names: list[str], action: object, nargs: object,
                            const: object, default: object, type: object,
                            choices: object, required: bool, help: object,
-                           metavar: object, dest: str,
+                           metavar: object, dest: object,
                            version: object) -> _Action:
         act_name: str = ""
         if isinstance(action, str):
             act_name = action
+            if act_name == "BooleanOptionalAction":
+                raise ValueError('unknown action "BooleanOptionalAction"')
         else:
             sname: str = str(action)
             if "BooleanOptionalAction" in sname:
@@ -569,11 +694,38 @@ class ArgumentParser:
                 cls = "_VersionAction"
             elif act_name == "append_const":
                 cls = "_AppendConstAction"
+            elif act_name == "BooleanOptionalAction":
+                cls = "BooleanOptionalAction"
             raise TypeError(cls + ".__init__() got an unexpected keyword argument 'nargs'")
+        if not (nargs is None):
+            n_ok: bool = False
+            if isinstance(nargs, str):
+                if nargs == "?" or nargs == "*" or nargs == "+" or \
+                        nargs == "..." or nargs == "A..." or nargs == SUPPRESS:
+                    n_ok = True
+            elif _nargs_int(nargs) >= 0:
+                n_ok = True
+            if not n_ok:
+                raise ValueError("invalid nargs value")
+            if _nargs_int(nargs) == 0 and act_name == "store":
+                raise ValueError("nargs for store actions must be != 0; if you have nothing to store, actions such as store true or store const may be more appropriate")
+
+        # type 注册期可调用性校验：object 关键字装箱后 int/float/str/bool 类型对象
+        # 表现为同名字符串（与显式传 "int" 不可区分，按内建转换器处理），函数/Path
+        # 表现为代码地址整数，其余原始非可调用字面量在此按 CPython 抛 ValueError。
+        if not (type is None):
+            if isinstance(type, str):
+                if type != "int" and type != "float" and \
+                        type != "str" and type != "bool":
+                    raise ValueError(repr(type) + " is not callable")
+            elif _is_noncallable_primitive(type):
+                if not _is_code_addr_int(type):
+                    raise ValueError(repr(type) + " is not callable")
         optional = names[0][0] == "-"
+        orig_strings: list[str] = []
         option_strings: list[str] = []
         negs: list[str] = []
-        d = dest
+        d = ""
         if optional:
             for s in names:
                 if s[0] != "-":
@@ -592,22 +744,17 @@ class ArgumentParser:
                             allnames = "/".join(names)
                             raise ArgumentError("argument " + allnames +
                                 ": conflicting" + sep + ", ".join(confl))
-                option_strings.append(s)
+                orig_strings.append(s)
+            option_strings = list(orig_strings)
             if act_name == "BooleanOptionalAction":
                 expanded: list[str] = []
                 for s0 in option_strings:
-                    if len(s0) > 2 and s0[0] == "-" and s0[1] == "-":
-                        if s0[:5] == "--no-":
-                            expanded.append("--" + s0[5:])
-                            expanded.append(s0)
-                            negs.append(s0)
-                        else:
-                            expanded.append(s0)
-                            neg = "--no-" + s0[2:]
-                            expanded.append(neg)
-                            negs.append(neg)
-                    else:
-                        expanded.append(s0)
+                    expanded.append(s0)
+                    if len(s0) >= 2 and s0[0] == "-" and s0[1] == "-":
+                        expanded.append("--no-" + s0[2:])
+                for s0 in expanded:
+                    if len(s0) >= 5 and s0[:5] == "--no-":
+                        negs.append(s0)
                 option_strings = expanded
                 for prev in self._actions:
                     for os2 in prev.option_strings:
@@ -615,23 +762,34 @@ class ArgumentParser:
                             if os2 == s1:
                                 raise ArgumentError("argument " + "/".join(option_strings) +
                                     ": conflicting option string: " + s1)
-            if len(d) == 0:
-                d = option_strings[0]
-                for s in option_strings:
-                    if len(s) > 2 and s[0] == "-" and s[1] == "-":
+                nargs = 0
+            # dest 由调用者原始给的选项名推断（CPython _get_optional_kwargs）
+            # 跨模块默认参数与模块内 _UNSET 不保证同一身份，用 == 比较
+            if dest == _UNSET or dest is None:
+                d = orig_strings[0]
+                for s in orig_strings:
+                    if len(s) > 1 and s[0] == "-" and s[1] == "-":
                         d = s
                         break
                 d = d.lstrip("-").replace("-", "_")
+            else:
+                d = str(dest)
         else:
             if len(names) != 1:
                 raise ValueError("expected one positional name")
-            if len(d) == 0:
-                d = names[0]
+            if not (dest == _UNSET):
+                raise ValueError("dest supplied twice for positional argument")
+            d = names[0]
             if act_name == "store_true" or act_name == "store_false" or \
                 act_name == "store_const" or act_name == "count" or \
                 act_name == "help" or act_name == "version" or \
                 act_name == "BooleanOptionalAction":
                 raise ValueError("action '" + act_name + "' is not valid for positionals")
+        for ns_opt in option_strings:
+            if _is_negative_number(ns_opt):
+                self._has_negative_number_optionals = True
+        if (isinstance(metavar, tuple) or isinstance(metavar, list)) and not _is_zero_action(act_name):
+            _tuple_nargs_text(nargs, metavar)
         dp = default
         if dp == _UNSET:
             if d in self._defaults:
@@ -736,7 +894,16 @@ class ArgumentParser:
             return False
         return name in str(self.formatter_class)
 
+    def _looks_like_option(self, s: str) -> bool:
+        if len(s) < 2 or s[0] != "-":
+            return False
+        if _is_negative_number(s) and not self._has_negative_number_optionals:
+            return False
+        return True
+
     def _metavar(self, a: _Action) -> str:
+        if _is_multi_metavar(a.metavar):
+            return " ".join(_tuple_metavar_list(a.metavar))
         if not (a.metavar is None):
             return str(a.metavar)
         if not (a.choices is None):
@@ -850,29 +1017,19 @@ class ArgumentParser:
             return " ".join(parts)
         return mv
 
+    def _format_nargs(self, a: _Action) -> str:
+        if _is_multi_metavar(a.metavar):
+            return _tuple_nargs_text(a.nargs, a.metavar)
+        return self._args_string(a, self._metavar(a))
+
     def _usage_body(self, a: _Action) -> str:
-        mv = self._metavar(a)
         if len(a.option_strings) == 0:
-            n = a.nargs
-            if n == "?":
-                return "[" + mv + "]"
-            if n == "*":
-                return "[" + mv + " ...]"
-            if n == "+":
-                return mv + " [" + mv + " ...]"
-            if n == "...":
-                return "..."
-            if n == "A...":
-                return mv + " ..."
-            ni = _nargs_int(n)
-            if ni >= 0 and ni != 1:
-                return self._args_string(a, mv)
-            return mv
+            return self._format_nargs(a)
         if a.action == "BooleanOptionalAction" and len(a.option_strings) > 1:
             return " | ".join(a.option_strings)
         s = a.option_strings[0]
         if not _is_zero_action(a.action):
-            s = s + " " + self._args_string(a, mv)
+            s = s + " " + self._format_nargs(a)
         return s
 
     def _usage_part(self, a: _Action) -> str:
@@ -972,7 +1129,15 @@ class ArgumentParser:
 
     def _invocation(self, a: _Action) -> str:
         if len(a.option_strings) == 0:
+            if _is_multi_metavar(a.metavar):
+                return self._format_nargs(a)
             return self._metavar(a)
+        if _is_multi_metavar(a.metavar) and not _is_zero_action(a.action):
+            at = self._format_nargs(a)
+            tparts: list[str] = []
+            for os_t in a.option_strings:
+                tparts.append(os_t + " " + at)
+            return ", ".join(tparts)
         s = ", ".join(a.option_strings)
         if not _is_zero_action(a.action):
             s += " " + self._args_string(a, self._metavar(a))
@@ -1068,15 +1233,23 @@ class ArgumentParser:
             help_width = width - help_pos
             if help_width < 11:
                 help_width = 11
-            wrapped = self._fill(hs, help_width, "")
-            nl = wrapped.find("\n")
-            if nl < 0:
-                out = first + wrapped + "\n"
+            if self._fmt_is("RawTextHelpFormatter"):
+                rlines = hs.split("\n")
+                if len(rlines) > 1 and rlines[len(rlines) - 1] == "":
+                    rlines = rlines[:len(rlines) - 1]
+                out = first + rlines[0] + "\n"
+                for rln in rlines[1:]:
+                    out += " " * help_pos + rln + "\n"
             else:
-                out = first + wrapped[:nl] + "\n"
-                rest = wrapped[nl + 1:]
-                for ln in rest.split("\n"):
-                    out += " " * help_pos + ln + "\n"
+                wrapped = self._fill(hs, help_width, "")
+                nl = wrapped.find("\n")
+                if nl < 0:
+                    out = first + wrapped + "\n"
+                else:
+                    out = first + wrapped[:nl] + "\n"
+                    rest = wrapped[nl + 1:]
+                    for ln in rest.split("\n"):
+                        out += " " * help_pos + ln + "\n"
         for sub in a.subchoices:
             if str(sub.help) == SUPPRESS:
                 continue
@@ -1113,7 +1286,7 @@ class ArgumentParser:
                     return a
         return None
 
-    def _match_long(self, name: str) -> Optional[_Action]:
+    def _match_long(self, name: str, orig: str = "") -> Optional[_Action]:
         exact: list[_Action] = []
         prefix: list[_Action] = []
         for a in self._actions:
@@ -1132,10 +1305,13 @@ class ArgumentParser:
                 for s in a.option_strings:
                     if len(s) > len(name) and s[:len(name)] == name:
                         names.append(s)
-            self.error("ambiguous option: " + name + " could match " + ", ".join(names))
+            disp = name
+            if len(orig) > 0:
+                disp = orig
+            self.error("ambiguous option: " + disp + " could match " + ", ".join(names))
         return None
 
-    def _check_choices(self, a: _Action, name: str, value: object) -> None:
+    def _check_choices(self, a: _Action, value: object) -> None:
         if a.choices is None:
             return
         ch: list[object] = a.choices
@@ -1144,42 +1320,40 @@ class ArgumentParser:
         parts: list[str] = []
         for c in ch:
             parts.append(str(c))
-        self.error("argument " + name + ": invalid choice: " + repr(value) +
-                   " (choose from " + ", ".join(parts) + ")")
+        raise ArgumentError("argument " + _action_display(a) + ": invalid choice: " +
+                            repr(value) + " (choose from " + ", ".join(parts) + ")")
 
-    def _convert(self, a: _Action, name: str, s: str) -> object:
+    def _convert(self, a: _Action, s: str) -> object:
         # type 省略或 str：值本身就是 str，不走 object 返回的转换路径
         # （leaf str × unknown 返回的 RC 机制见 docs/archive/stdlib-batch1.md 已知问题）。
+        label = _action_display(a)
         if a.type is None:
-            self._check_choices(a, name, s)
+            self._check_choices(a, s)
             return s
         if str(a.type) == "str":
-            self._check_choices(a, name, s)
+            self._check_choices(a, s)
             return s
         try:
             v = _convert_value(a.type, s)
         except ArgumentTypeError as e:
-            self.error("argument " + name + ": " + str(e))
-            return None
+            raise ArgumentError("argument " + label + ": " + str(e))
         except (ValueError, TypeError):
-            self.error("argument " + name + ": invalid " + _type_name(a.type) +
-                       " value: " + repr(s))
-            return None
-        self._check_choices(a, name, v)
+            raise ArgumentError("argument " + label + ": invalid " + _type_name(a.type) +
+                                " value: " + repr(s))
+        self._check_choices(a, v)
         return v
 
-    def _convert_default(self, a: _Action, name: str, s: str) -> object:
+    def _convert_default(self, a: _Action, s: str) -> object:
         if a.type is None or str(a.type) == "str":
             return s
+        label = _action_display(a)
         try:
             return _convert_value(a.type, s)
         except ArgumentTypeError as e:
-            self.error("argument " + name + ": " + str(e))
-            return None
+            raise ArgumentError("argument " + label + ": " + str(e))
         except (ValueError, TypeError):
-            self.error("argument " + name + ": invalid " + _type_name(a.type) +
-                       " value: " + repr(s))
-            return None
+            raise ArgumentError("argument " + label + ": invalid " + _type_name(a.type) +
+                                " value: " + repr(s))
 
     def _store(self, a: _Action, ns: Namespace, value: object) -> None:
         if a.action == "help" or a.action == "version":
@@ -1221,10 +1395,11 @@ class ArgumentParser:
                      explicit: object, only_pos: bool) -> tuple[int, object]:
         """从 argv[i:] 取值；返回 (新下标, 值)。值按 nargs 口径。"""
         n = a.nargs
+        label = _action_display(a)
         if _is_zero_action(a.action):
             if not (explicit is None):
-                self.error("argument " + name + ": ignored explicit argument " +
-                           repr(explicit))
+                raise ArgumentError("argument " + label + ": ignored explicit argument " +
+                                    repr(explicit))
             if a.action == "store_true":
                 return (i, True)
             if a.action == "store_false":
@@ -1232,16 +1407,24 @@ class ArgumentParser:
             if a.action == "count":
                 return (i, 1)
             if a.action == "BooleanOptionalAction":
-                isneg: bool = False
+                # 与 CPython BooleanOptionalAction.__call__ 一致：
+                # 按实际命中的选项串是否以 --no- 开头决定 True/False（精确名优先于前缀）。
+                matched = name
+                found_exact = False
                 for s2 in a.option_strings:
-                    if s2 == name or (len(name) < len(s2) and len(name) >= 2
-                                      and s2[:len(name)] == name):
-                        if s2 in a.neg_options:
-                            isneg = True
-                return (i, not isneg)
+                    if s2 == name:
+                        matched = s2
+                        found_exact = True
+                        break
+                if not found_exact:
+                    for s3 in a.option_strings:
+                        if len(name) >= 2 and len(name) < len(s3) and s3[:len(name)] == name:
+                            matched = s3
+                            break
+                return (i, not (len(matched) >= 5 and matched[:5] == "--no-"))
             return (i, a.const)
         if not (explicit is None):
-            v = self._convert(a, name, explicit)
+            v = self._convert(a, explicit)
             if n == "*" or n == "+" or (_nargs_int(n) >= 0 and _nargs_int(n) != 1):
                 vs: list[object] = [v]
                 return (i, vs)
@@ -1250,49 +1433,49 @@ class ArgumentParser:
         vals: list[str] = []
         j = i
         if n is None:
-            if j >= len(argv) or (not only_pos and _looks_like_option(argv[j])):
-                self.error("argument " + name + ": expected one argument")
+            if j >= len(argv) or (not only_pos and self._looks_like_option(argv[j])):
+                raise ArgumentError("argument " + label + ": expected one argument")
             vals.append(argv[j])
             j += 1
-            return (j, self._convert(a, name, vals[0]))
+            return (j, self._convert(a, vals[0]))
         ni = _nargs_int(n)
         if ni >= 0:
             k = 0
             while k < ni:
-                if j >= len(argv) or (not only_pos and _looks_like_option(argv[j])):
+                if j >= len(argv) or (not only_pos and self._looks_like_option(argv[j])):
                     word = " argument"
                     if ni != 1:
                         word = " arguments"
-                    self.error("argument " + name + ": expected " + str(ni) + word)
+                    raise ArgumentError("argument " + label + ": expected " + str(ni) + word)
                 vals.append(argv[j])
                 j += 1
                 k += 1
             out: list[object] = []
             for s in vals:
-                out.append(self._convert(a, name, s))
+                out.append(self._convert(a, s))
             return (j, out)
         if n == "?":
-            if j < len(argv) and (only_pos or not _looks_like_option(argv[j])):
-                v = self._convert(a, name, argv[j])
+            if j < len(argv) and (only_pos or not self._looks_like_option(argv[j])):
+                v = self._convert(a, argv[j])
                 return (j + 1, v)
             return (j, a.const)
         if n == "*":
-            while j < len(argv) and (only_pos or not _looks_like_option(argv[j])):
+            while j < len(argv) and (only_pos or not self._looks_like_option(argv[j])):
                 vals.append(argv[j])
                 j += 1
             out2: list[object] = []
             for s in vals:
-                out2.append(self._convert(a, name, s))
+                out2.append(self._convert(a, s))
             return (j, out2)
         if n == "+":
-            if j >= len(argv) or (not only_pos and _looks_like_option(argv[j])):
-                self.error("argument " + name + ": expected at least one argument")
-            while j < len(argv) and (only_pos or not _looks_like_option(argv[j])):
+            if j >= len(argv) or (not only_pos and self._looks_like_option(argv[j])):
+                raise ArgumentError("argument " + label + ": expected at least one argument")
+            while j < len(argv) and (only_pos or not self._looks_like_option(argv[j])):
                 vals.append(argv[j])
                 j += 1
             out3: list[object] = []
             for s in vals:
-                out3.append(self._convert(a, name, s))
+                out3.append(self._convert(a, s))
             return (j, out3)
         return (i, None)
 
@@ -1303,9 +1486,8 @@ class ArgumentParser:
                     if other is a:
                         continue
                     if _in_actions(seen_non_default, other):
-                        self.error("argument " + _action_display(a) +
-                                   ": not allowed with argument " + _action_display(other))
-                        return
+                        raise ArgumentError("argument " + _action_display(a) +
+                                            ": not allowed with argument " + _action_display(other))
 
     def _do_version(self, a: _Action) -> None:
         v = a.version
@@ -1324,17 +1506,17 @@ class ArgumentParser:
             return 0
         n = a.nargs
         if n is None:
-            if start < len(args) and not _looks_like_option(args[start]):
+            if start < len(args) and not self._looks_like_option(args[start]):
                 return 1
             return 0
         if n == "?":
-            if start < len(args) and not _looks_like_option(args[start]):
+            if start < len(args) and not self._looks_like_option(args[start]):
                 return 1
             return 0
         if n == "*" or n == "+" or n == "...":
             cnt = 0
             j = start
-            while j < len(args) and not _looks_like_option(args[j]):
+            while j < len(args) and not self._looks_like_option(args[j]):
                 cnt += 1
                 j += 1
             return cnt
@@ -1342,7 +1524,7 @@ class ArgumentParser:
         if ni >= 0:
             cnt2 = 0
             j2 = start
-            while cnt2 < ni and j2 < len(args) and not _looks_like_option(args[j2]):
+            while cnt2 < ni and j2 < len(args) and not self._looks_like_option(args[j2]):
                 cnt2 += 1
                 j2 += 1
             return cnt2
@@ -1365,7 +1547,7 @@ class ArgumentParser:
                     pos.append(args[i])
                     i += 1
                 break
-            if not _looks_like_option(tok):
+            if not self._looks_like_option(tok):
                 pos.append(tok)
                 i += 1
                 continue
@@ -1373,7 +1555,7 @@ class ArgumentParser:
             if _is_long(tok):
                 eq = tok.find("=")
                 name = tok if eq < 0 else tok[:eq]
-                a = self._match_long(name)
+                a = self._match_long(name, tok)
                 if a is None:
                     opts.append(tok)
                     i += 1
@@ -1450,7 +1632,7 @@ class ArgumentParser:
                 only_pos = True
                 i += 1
                 continue
-            if not only_pos and _looks_like_option(tok):
+            if not only_pos and self._looks_like_option(tok):
                 if _is_long(tok):
                     eq = tok.find("=")
                     name = tok
@@ -1458,7 +1640,7 @@ class ArgumentParser:
                     if eq >= 0:
                         name = tok[:eq]
                         explicit = tok[eq + 1:]
-                    a = self._match_long(name)
+                    a = self._match_long(name, tok)
                     if a is None:
                         extras.append(tok)
                         i += 1
@@ -1544,8 +1726,8 @@ class ArgumentParser:
                         parts: list[str] = []
                         for c in ch:
                             parts.append(str(c))
-                        self.error("argument " + nm + ": invalid choice: " +
-                                   repr(tok) + " (choose from " + ", ".join(parts) + ")")
+                        raise ArgumentError("argument " + nm + ": invalid choice: " +
+                                            repr(tok) + " (choose from " + ", ".join(parts) + ")")
                     child = names[tok]
                     if a.dest != SUPPRESS:
                         setattr(ns, a.dest, tok)
@@ -1562,7 +1744,7 @@ class ArgumentParser:
                     continue
                 n = a.nargs
                 if n is None:
-                    v = self._convert(a, a.dest, tok)
+                    v = self._convert(a, tok)
                     self._store(a, ns, v)
                     seen_actions.append(a)
                     seen_non_default.append(a)
@@ -1570,7 +1752,7 @@ class ArgumentParser:
                     i += 1
                     continue
                 if n == "?":
-                    v = self._convert(a, a.dest, tok)
+                    v = self._convert(a, tok)
                     self._store(a, ns, v)
                     seen_actions.append(a)
                     seen_non_default.append(a)
@@ -1580,7 +1762,7 @@ class ArgumentParser:
                 # * / + / N：连续吃非选项 token
                 vals: list[str] = []
                 j = i
-                while j < len(args) and (only_pos or not _looks_like_option(args[j])):
+                while j < len(args) and (only_pos or not self._looks_like_option(args[j])):
                     vals.append(args[j])
                     j += 1
                 ni = _nargs_int(n)
@@ -1589,14 +1771,16 @@ class ArgumentParser:
                         word = " argument"
                         if ni != 1:
                             word = " arguments"
-                        self.error("argument " + a.dest + ": expected " + str(ni) + word)
+                        raise ArgumentError("argument " + _action_display(a) +
+                                            ": expected " + str(ni) + word)
                     vals = vals[:ni]
                     j = i + ni
                 elif n == "+" and len(vals) == 0:
-                    self.error("argument " + a.dest + ": expected at least one argument")
+                    raise ArgumentError("argument " + _action_display(a) +
+                                        ": expected at least one argument")
                 out: list[object] = []
                 for s in vals:
-                    out.append(self._convert(a, a.dest, s))
+                    out.append(self._convert(a, s))
                 self._store(a, ns, out)
                 seen_actions.append(a)
                 seen_non_default.append(a)
@@ -1630,8 +1814,7 @@ class ArgumentParser:
                     d0 = a.default
                     if not (d0 is None) and isinstance(d0, str):
                         if hasattr(ns, a.dest) and d0 is getattr(ns, a.dest):
-                            nm2 = _action_display(a)
-                            v2 = self._convert_default(a, nm2, d0)
+                            v2 = self._convert_default(a, d0)
                             setattr(ns, a.dest, v2)
         if len(missing) > 0:
             self.error("the following arguments are required: " + ", ".join(missing))
@@ -1650,6 +1833,18 @@ class ArgumentParser:
                     self.error("one of the arguments " + " ".join(names2) + " is required")
         return (ns, extras)
 
+    def _parse_known_guarded(self, args: list[str],
+                             namespace: Optional[Namespace]) -> tuple[Namespace, list[str]]:
+        # CPython parse_known_args：exit_on_error=True 时捕获 ArgumentError 转 error()，
+        # False 时让 ArgumentError 直接抛给调用方；error() 自身始终退出码 2。
+        if self.exit_on_error:
+            try:
+                return self._parse_known(args, namespace)
+            except ArgumentError as e:
+                self.error(str(e))
+                return (Namespace(), [])
+        return self._parse_known(args, namespace)
+
     def parse_known_args(self, argv: Optional[list[str]] = None,
                          namespace: Optional[Namespace] = None) -> tuple[Namespace, list[str]]:
         args: list[str] = []
@@ -1657,7 +1852,7 @@ class ArgumentParser:
             args = sys.argv[1:]
         else:
             args = argv
-        return self._parse_known(args, namespace)
+        return self._parse_known_guarded(args, namespace)
 
     def parse_args(self, args: Optional[list[str]] = None,
                    namespace: Optional[Namespace] = None) -> Namespace:
@@ -1678,7 +1873,7 @@ class ArgumentParser:
                 if a.nargs == "..." or a.nargs == "A...":
                     raise TypeError("parse_intermixed_args: positional arg with nargs=" + str(a.nargs))
         reordered = self._reorder_intermixed(argv)
-        return self._parse_known(reordered, namespace)
+        return self._parse_known_guarded(reordered, namespace)
 
     def parse_intermixed_args(self, args: Optional[list[str]] = None,
                               namespace: Optional[Namespace] = None) -> Namespace:

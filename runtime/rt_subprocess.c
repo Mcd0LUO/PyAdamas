@@ -17,6 +17,51 @@
 static int64_t sp_mode(int64_t modes, int shift) {
     return (int64_t)(((uint64_t)modes << (43 - shift))) >> 43;
 }
+
+/* text=True 通用换行归一：把缓冲区里的 \r\n 原地折叠成 \n，其余字节不动（长度只减不增，
+   buf_append 已保证 *len 处有 NUL 终止位）。 */
+static void sp_fold_crlf(char* buf, size_t* len) {
+    if (!buf || !len || *len == 0) return;
+    size_t r = 0, w = 0;
+    while (r < *len) {
+        if (buf[r] == '\r' && r + 1 < *len && buf[r + 1] == '\n') {
+            buf[w++] = '\n';
+            r += 2;
+        } else {
+            buf[w++] = buf[r++];
+        }
+    }
+    *len = w;
+    buf[w] = '\0';
+}
+
+/* 从 env 字典取一项并校验是合法的 str 键 / str 值（键非空、不含 '='，键值均无内嵌 NUL）。
+   own==1 的元素本身是堆指针，own==2 的未知域元素先用统一堆探针判别再核对头 kind，
+   因此不会把标量整数当指针解引用。失败返回 NULL（调用方统一抛错并做清理）。 */
+static int sp_env_item(PyAdamasDict* env, int64_t i, PyAdamasStr** kp, PyAdamasStr** vp) {
+    int64_t kw = pa_dict_key_at(env, i);
+    int64_t vw = pa_dict_val_at(env, i);
+    PyAdamasStr* k = NULL;
+    PyAdamasStr* v = NULL;
+    if (!pa_nanbox_is_imm(kw) && pa_unknown_is_heap(kw)) {
+        if (pa_nanbox_is_ptr(kw)) kw = pa_nanbox_untag_ptr(kw);
+        PyAdamasRc* hk = (PyAdamasRc*)(uintptr_t)kw - 1;
+        if (rc_index_has(hk) && hk->kind == PYADAMAS_RC_STR) k = (PyAdamasStr*)(uintptr_t)kw;
+    }
+    if (!pa_nanbox_is_imm(vw) && pa_unknown_is_heap(vw)) {
+        if (pa_nanbox_is_ptr(vw)) vw = pa_nanbox_untag_ptr(vw);
+        PyAdamasRc* hv = (PyAdamasRc*)(uintptr_t)vw - 1;
+        if (rc_index_has(hv) && hv->kind == PYADAMAS_RC_STR) v = (PyAdamasStr*)(uintptr_t)vw;
+    }
+    *kp = k;
+    *vp = v;
+    if (!k || !v || k->len <= 0 || (int64_t)strlen(k->data) != k->len ||
+        memchr(k->data, '=', (size_t)k->len) != NULL ||
+        (int64_t)strlen(v->data) != v->len)
+        return 0;
+    return 1;
+}
+
 #if defined(_WIN32)
 #include "win_shim/utf8.h"
 
@@ -221,8 +266,70 @@ static HANDLE win_inherit_dup(HANDLE h, int* owned) {
     return h;
 }
 
+/* Win64 环境块：连续 UTF-16 "KEY=VALUE\0...\0\0"（双 NUL 收尾，空 dict 也给双 NUL 块）。
+   env == NULL 返回 NULL 表示继承父环境；否则返回 malloc 块由调用方 free。 */
+static wchar_t* sp_env_block_win(PyAdamasDict* env) {
+    if (!env) return NULL;
+    pa_gc_pin(env);
+    int64_t n = env->len;
+    size_t cap = 64, used = 0;
+    wchar_t* block = (wchar_t*)malloc(cap * sizeof(wchar_t));
+    if (!block) {
+        pa_gc_unpin(env);
+        panic_c("out of memory");
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasStr* k = NULL;
+        PyAdamasStr* v = NULL;
+        if (!sp_env_item(env, i, &k, &v)) {
+            free(block);
+            pa_gc_unpin(env);
+            pa_raise_c("ValueError", "illegal environment variable name or value (need dict[str, str])");
+        }
+        wchar_t* wk = pa_win_path(k->data);
+        wchar_t* wv = pa_win_path(v->data);
+        if (!wk || !wv) {
+            free(wk);
+            free(wv);
+            free(block);
+            pa_gc_unpin(env);
+            pa_raise_c("ValueError", "invalid UTF-8 in environment variable");
+        }
+        size_t kl = wcslen(wk), vl = wcslen(wv);
+        size_t need = used + kl + 1 + vl + 1 + 1; /* 含本项 NUL 与收尾双 NUL 的余量 */
+        if (need > cap) {
+            size_t ncap = cap * 2;
+            while (ncap < need) ncap *= 2;
+            wchar_t* nb = (wchar_t*)realloc(block, ncap * sizeof(wchar_t));
+            if (!nb) {
+                free(wk);
+                free(wv);
+                free(block);
+                pa_gc_unpin(env);
+                panic_c("out of memory");
+            }
+            block = nb;
+            cap = ncap;
+        }
+        memcpy(block + used, wk, kl * sizeof(wchar_t));
+        used += kl;
+        block[used++] = L'=';
+        memcpy(block + used, wv, vl * sizeof(wchar_t));
+        used += vl;
+        block[used++] = L'\0';
+        free(wk);
+        free(wv);
+    }
+    /* 非空项已在 used-1 写过 NUL，补 1 个 NUL 即精确双 NUL；空环境补成两个 NUL。
+       need 已保证容量 >= used_after + 1，写 block[used] 不越界。 */
+    block[used] = L'\0';
+    if (used == 0) block[1] = L'\0';
+    pa_gc_unpin(env);
+    return block;
+}
+
 static int win_spawn(const char* cmdline, const char* cwd, HANDLE hin, HANDLE hout, HANDLE herr,
-                     int use_std, PROCESS_INFORMATION* pi, DWORD* werr) {
+                     int use_std, PROCESS_INFORMATION* pi, DWORD* werr, wchar_t* env_block) {
     wchar_t* wcmd = pa_win_path(cmdline);
     wchar_t* wcwd = (cwd && cwd[0]) ? pa_win_path(cwd) : NULL;
     if (!wcmd || (cwd && cwd[0] && !wcwd)) {
@@ -242,7 +349,8 @@ static int win_spawn(const char* cmdline, const char* cwd, HANDLE hin, HANDLE ho
         si.hStdError = herr;
     }
     memset(pi, 0, sizeof *pi);
-    BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, wcwd, &si, pi);
+    DWORD cflags = env_block ? CREATE_UNICODE_ENVIRONMENT : 0;
+    BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, cflags, env_block, wcwd, &si, pi);
     if (!ok) *werr = GetLastError();
     free(wcmd);
     free(wcwd);
@@ -316,12 +424,13 @@ static HANDLE win_dup_fd(int64_t fd) {
 }
 
 PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
-                               PyAdamasStr* cwd, int64_t modes) {
+                               PyAdamasStr* cwd, int64_t modes, PyAdamasStr* input,
+                               PyAdamasDict* env) {
     const int64_t capture = flags & 1;
     const int64_t text = flags & 2;
     const int64_t check = flags & 4;
     const int64_t shell = flags & 8;
-    (void)text; /* 没有 bytes 类型：text=False 也按字符串返回 */
+    /* text=False 也按字符串返回（不返回 bytes）；text 非 0 时额外做 \r\n→\n 归一。 */
     int64_t stdin_mode = sp_mode(modes, 0);
     int64_t stdout_mode = sp_mode(modes, 21);
     int64_t stderr_mode = sp_mode(modes, 42);
@@ -339,6 +448,11 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         free(cmdline);
         pa_raise_c("ValueError", "subprocess.STDOUT can only be used for stderr");
     }
+    if (input && stdin_mode != 0) {
+        free(cmdline);
+        pa_raise_c("ValueError", "stdin and input arguments may not both be used.");
+    }
+    if (input) stdin_mode = PYADAMAS_SP_PIPE;
     const int capture_out = stdout_mode == PYADAMAS_SP_PIPE;
     const int capture_err = stderr_mode == PYADAMAS_SP_PIPE;
 
@@ -361,7 +475,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         SetHandleInformation(ep[0], HANDLE_FLAG_INHERIT, 0);
     }
     if (stdin_mode == PYADAMAS_SP_PIPE) {
-        /* 没有 input= 支持：父进程 spawn 后立刻关两端，子进程读到 EOF。 */
+        /* stdin=PIPE：父进程持写端，有 input 先写 input 再关写端，否则 spawn 后立刻关写端给 EOF。 */
         if (win_pipe(&ip[0], &ip[1]) != 0) {
             free(cmdline);
             win_close(&op[0]);
@@ -413,7 +527,10 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
 
     PROCESS_INFORMATION pi;
     DWORD werr = 0;
-    if (win_spawn(cmdline, cwd ? cwd->data : NULL, h_in, h_out, h_err, 1, &pi, &werr) != 0) {
+    wchar_t* wenv = sp_env_block_win(env);
+    int sp_ok = win_spawn(cmdline, cwd ? cwd->data : NULL, h_in, h_out, h_err, 1, &pi, &werr, wenv);
+    free(wenv);
+    if (sp_ok != 0) {
         if (in_owned) CloseHandle(h_in);
         if (out_owned) CloseHandle(h_out);
         if (err_owned) CloseHandle(h_err);
@@ -437,6 +554,19 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     if (capture_out) win_close(&op[1]);
     if (capture_err) win_close(&ep[1]);
     win_close(&ip[0]);
+    /* 父写端在写完 input 后关闭（子进程读到 EOF）；子进程早退关管导致写失败时忽略并关端，
+       与 communicate 的 BrokenPipe 处理一致，不在这里抛异常打断后续 stdout/stderr 回收。 */
+    if (input && win_valid(ip[1])) {
+        size_t off = 0, total = (size_t)input->len;
+        const char* p = input->data;
+        while (off < total) {
+            size_t rem = total - off;
+            DWORD chunk = rem > (size_t)(1u << 20) ? (DWORD)(1u << 20) : (DWORD)rem;
+            DWORD written = 0;
+            if (!WriteFile(ip[1], p + off, chunk, &written, NULL) || written == 0) break;
+            off += (size_t)written;
+        }
+    }
     win_close(&ip[1]);
     if (nul) win_close(&nul);
     CloseHandle(pi.hThread);
@@ -509,6 +639,11 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
 
     int64_t rc = win_exit_code(code);
 
+    if (text) {
+        sp_fold_crlf(obuf, &olen);
+        sp_fold_crlf(ebuf, &elen);
+    }
+
     if (check && rc != 0) {
         free(obuf);
         free(ebuf);
@@ -544,23 +679,39 @@ PyAdamasStr* pa_subprocess_stderr(PyAdamasProc* p) {
 
 /* ── Popen ───────────────────────────────────────────────────── */
 
+static int64_t popen_reap(PyAdamasPopen* p, int64_t block);
+
 void popen_destroy(void* p) {
     PyAdamasPopen* q = (PyAdamasPopen*)p;
-    if (q->in_fd >= 0) _close((int)q->in_fd);
-    if (q->out_fd >= 0) _close((int)q->out_fd);
-    if (q->err_fd >= 0) _close((int)q->err_fd);
-    if (q->in_obj) pa_rc_dec(q->in_obj);
-    if (q->out_obj) pa_rc_dec(q->out_obj);
-    if (q->err_obj) pa_rc_dec(q->err_obj);
-    /* 句柄被回收时子进程没人等了：杀掉并回收，避免僵尸进程/句柄泄漏。 */
+    if (q->in_fd >= 0) {
+        _close((int)q->in_fd);
+        q->in_fd = -1;
+    }
+    if (q->out_fd >= 0) {
+        _close((int)q->out_fd);
+        q->out_fd = -1;
+    }
+    if (q->err_fd >= 0) {
+        _close((int)q->err_fd);
+        q->err_fd = -1;
+    }
+    if (q->in_obj) {
+        pa_rc_dec(q->in_obj);
+        q->in_obj = NULL;
+    }
+    if (q->out_obj) {
+        pa_rc_dec(q->out_obj);
+        q->out_obj = NULL;
+    }
+    if (q->err_obj) {
+        pa_rc_dec(q->err_obj);
+        q->err_obj = NULL;
+    }
+    /* 对齐 CPython fire-and-forget：析构不杀仍存活的子进程。先非阻塞回收一次
+       （已退出则正常关进程句柄），仍未退出则只关父进程持有的句柄，子进程继续跑。 */
+    if (!q->has_rc && q->hproc) popen_reap(q, 0);
     if (q->hproc) {
-        HANDLE h = (HANDLE)(intptr_t)q->hproc;
-        if (!q->has_rc && q->pid > 0) {
-            TerminateProcess(h, 1);
-            WaitForSingleObject(h, INFINITE);
-            q->has_rc = 1;
-        }
-        CloseHandle(h);
+        CloseHandle((HANDLE)(intptr_t)q->hproc);
         q->hproc = 0;
     }
 }
@@ -594,8 +745,11 @@ static int64_t popen_reap(PyAdamasPopen* p, int64_t block) {
     return 0;
 }
 
-PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd, int64_t stdin_mode,
-                          int64_t stdout_mode, int64_t stderr_mode) {
+PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd, int64_t modes,
+                          PyAdamasDict* env) {
+    int64_t stdin_mode = sp_mode(modes, 0);
+    int64_t stdout_mode = sp_mode(modes, 21);
+    int64_t stderr_mode = sp_mode(modes, 42);
     int64_t n = argv ? argv->len : 0;
     if (n == 0) pa_raise_c("ValueError", "Popen() needs a non-empty argument list");
     char* cmdline = win_command_line(argv, n, shell);
@@ -687,7 +841,10 @@ PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd,
     }
 
     PROCESS_INFORMATION pi;
-    if (win_spawn(cmdline, cwd ? cwd->data : NULL, h_in, h_out, h_err, 1, &pi, &werr) != 0) {
+    wchar_t* wenv = sp_env_block_win(env);
+    int sp_ok = win_spawn(cmdline, cwd ? cwd->data : NULL, h_in, h_out, h_err, 1, &pi, &werr, wenv);
+    free(wenv);
+    if (sp_ok != 0) {
         if (own_in) CloseHandle(h_in);
         if (own_out) CloseHandle(h_out);
         if (own_err) CloseHandle(h_err);
@@ -939,6 +1096,8 @@ PyAdamasList* pa_popen_communicate(PyAdamasPopen* p, PyAdamasStr* input) {
 
 #else /* !defined(_WIN32) */
 
+extern char** environ;
+
 struct PyAdamasProc {
     int64_t returncode;
     PyAdamasStr* out; /* owned */
@@ -974,13 +1133,15 @@ static void buf_append(char** buf, size_t* len, size_t* cap, const char* p, size
 /* 子进程侧：装好标准输入输出、关掉继承来的多余 fd、按需 chdir，然后 exec。
    close_list 是父进程持有的管道端，子进程必须关掉，否则父进程读不到 EOF。 */
 static void child_setup(int c_in, int c_out, int c_err, const int* close_list, int nclose,
-                        const char* cwd, char** argv, int64_t shell) {
+                        const char* cwd, char** argv, int64_t shell, char** envp) {
     if (c_in >= 0 && c_in != 0) dup2(c_in, 0);
     if (c_out >= 0 && c_out != 1) dup2(c_out, 1);
     if (c_err >= 0 && c_err != 2) dup2(c_err, 2);
     for (int i = 0; i < nclose; ++i)
         if (close_list[i] >= 0) close(close_list[i]);
     if (cwd && cwd[0] && chdir(cwd) != 0) _exit(127);
+    /* execv/execvp 都把进程 environ 传给新程序：envp 非空即整体替换（env={} 得到空环境）。 */
+    if (envp) environ = envp;
     if (shell) {
         int64_t n = 0;
         while (argv[n]) ++n;
@@ -1011,13 +1172,62 @@ static void push_close_fd(int* cl, int* ncl, int fd) {
     if (fd > 2 && *ncl < 10) cl[(*ncl)++] = fd;
 }
 
+/* POSIX 环境数组：NULL 结尾的 "KEY=VALUE\0" 字符串向量。env == NULL 返回 NULL
+   （子进程沿用父进程 environ）；非 NULL 时由父进程在 fork 后调用 sp_env_free 释放
+   （子进程已把 environ 指向它并完成 exec，或已 _exit）。 */
+static char** sp_env_build(PyAdamasDict* env) {
+    if (!env) return NULL;
+    pa_gc_pin(env);
+    int64_t n = env->len;
+    char** envp = (char**)malloc(sizeof(char*) * (size_t)(n + 1));
+    if (!envp) {
+        pa_gc_unpin(env);
+        panic_c("out of memory");
+    }
+    int64_t done = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasStr* k = NULL;
+        PyAdamasStr* v = NULL;
+        if (!sp_env_item(env, i, &k, &v)) {
+            for (int64_t j = 0; j < done; ++j) free(envp[j]);
+            free(envp);
+            pa_gc_unpin(env);
+            pa_raise_c("ValueError", "illegal environment variable name or value (need dict[str, str])");
+        }
+        size_t kl = (size_t)k->len, vl = (size_t)v->len;
+        char* item = (char*)malloc(kl + 1 + vl + 1);
+        if (!item) {
+            for (int64_t j = 0; j < done; ++j) free(envp[j]);
+            free(envp);
+            pa_gc_unpin(env);
+            panic_c("out of memory");
+        }
+        memcpy(item, k->data, kl);
+        item[kl] = '=';
+        memcpy(item + kl + 1, v->data, vl);
+        item[kl + 1 + vl] = '\0';
+        envp[i] = item;
+        done++;
+    }
+    envp[n] = NULL;
+    pa_gc_unpin(env);
+    return envp;
+}
+
+static void sp_env_free(char** envp) {
+    if (!envp) return;
+    for (char** p = envp; *p; ++p) free(*p);
+    free(envp);
+}
+
 PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
-                                PyAdamasStr* cwd, int64_t modes) {
+                                PyAdamasStr* cwd, int64_t modes, PyAdamasStr* input,
+                                PyAdamasDict* env) {
     const int64_t capture = flags & 1;
     const int64_t text = flags & 2;
     const int64_t check = flags & 4;
     const int64_t shell = flags & 8;
-    (void)text;  /* 没有 bytes 类型：text=False 也按字符串返回 */
+    /* text=False 也按字符串返回（不返回 bytes）；text 非 0 时额外做 \r\n→\n 归一。 */
     int64_t stdin_mode = sp_mode(modes, 0);
     int64_t stdout_mode = sp_mode(modes, 21);
     int64_t stderr_mode = sp_mode(modes, 42);
@@ -1038,6 +1248,11 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         free(cargv);
         pa_raise_c("ValueError", "subprocess.STDOUT can only be used for stderr");
     }
+    if (input && stdin_mode != 0) {
+        free(cargv);
+        pa_raise_c("ValueError", "stdin and input arguments may not both be used.");
+    }
+    if (input) stdin_mode = PYADAMAS_SP_PIPE;
     const int capture_out = stdout_mode == PYADAMAS_SP_PIPE;
     const int capture_err = stderr_mode == PYADAMAS_SP_PIPE;
 
@@ -1055,8 +1270,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     }
     int child_in = -1, child_out = -1, child_err = -1;
     if (stdin_mode == PYADAMAS_SP_PIPE) {
-        /* 没有 input= 支持：父进程立刻关掉两端，子进程读到 EOF（CPython
-           run(input=None) 的 communicate 行为）。 */
+        /* stdin=PIPE：无 input 时父进程立刻关写端给 EOF；有 input 时写完 input 再关写端。 */
         if (pipe(ip) != 0) {
             free(cargv);
             if (op[0] >= 0) close(op[0]);
@@ -1098,8 +1312,10 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         child_err = (int)stderr_mode;
     }
 
+    char** envp = sp_env_build(env);
     pid_t pid = fork();
     if (pid < 0) {
+        sp_env_free(envp);
         free(cargv);
         pa_raise_c("OSError", "subprocess: fork failed");
     }
@@ -1117,15 +1333,40 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         push_close_fd(cl, &ncl, (int)stdout_mode);
         push_close_fd(cl, &ncl, (int)stderr_mode);
         child_setup(child_in, child_out, child_err, cl, ncl,
-                    cwd ? cwd->data : NULL, cargv, shell);
+                    cwd ? cwd->data : NULL, cargv, shell, envp);
     }
     free(cargv);
+    sp_env_free(envp);
     /* 父进程：关掉子进程侧/临时 fd；捕获端留下来给下面的 poll 循环。 */
     if (ip[0] >= 0) close(ip[0]);
-    if (ip[1] >= 0) close(ip[1]);
+    int in_w = ip[1];
+    ip[1] = -1;
     if (op[1] >= 0) close(op[1]);
     if (ep[1] >= 0) close(ep[1]);
     if (devnull >= 0) close(devnull);
+    /* 写 input 期间临时忽略 SIGPIPE，防子进程提前退出把父进程杀死；EPIPE/写失败忽略
+       （与 communicate 一致），写完立刻恢复旧信号处置并关闭写端给子进程 EOF。 */
+    if (input && in_w >= 0) {
+        struct sigaction sa_ign, sa_old;
+        memset(&sa_ign, 0, sizeof sa_ign);
+        sa_ign.sa_handler = SIG_IGN;
+        sigemptyset(&sa_ign.sa_mask);
+        sigaction(SIGPIPE, &sa_ign, &sa_old);
+        size_t off = 0, total = (size_t)input->len;
+        const char* p = input->data;
+        while (off < total) {
+            ssize_t w = write(in_w, p + off, total - off);
+            if (w > 0) {
+                off += (size_t)w;
+            } else if (w < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        sigaction(SIGPIPE, &sa_old, NULL);
+    }
+    if (in_w >= 0) close(in_w);
     int ofd = -1, efd = -1;
     if (capture_out) ofd = op[0];
     if (capture_err) efd = ep[0];
@@ -1226,6 +1467,11 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     else
         rc = -1;
 
+    if (text) {
+        sp_fold_crlf(obuf, &olen);
+        sp_fold_crlf(ebuf, &elen);
+    }
+
     if (check && rc != 0) {
         free(obuf);
         free(ebuf);
@@ -1275,23 +1521,37 @@ struct PyAdamasPopen {
     PyAdamasFile* err_obj;
 };
 
+static int64_t popen_reap(PyAdamasPopen* p, int64_t block);
+
 void popen_destroy(void* p) {
     PyAdamasPopen* q = (PyAdamasPopen*)p;
-    if (q->in_fd >= 0) close((int)q->in_fd);
-    if (q->out_fd >= 0) close((int)q->out_fd);
-    if (q->err_fd >= 0) close((int)q->err_fd);
-    if (q->in_obj) pa_rc_dec(q->in_obj);
-    if (q->out_obj) pa_rc_dec(q->out_obj);
-    if (q->err_obj) pa_rc_dec(q->err_obj);
-    /* 句柄被回收时子进程没人等了：杀掉并回收，避免僵尸。CPython 不这么做，
-       但 pyadamas 的引用计数释放时机不可预期，留着更糟。 */
-    if (!q->has_rc && q->pid > 0) {
-        int st = 0;
-        kill((pid_t)q->pid, SIGKILL);
-        waitpid((pid_t)q->pid, &st, 0);
-        q->status = st;
-        q->has_rc = 1;
+    if (q->in_fd >= 0) {
+        close((int)q->in_fd);
+        q->in_fd = -1;
     }
+    if (q->out_fd >= 0) {
+        close((int)q->out_fd);
+        q->out_fd = -1;
+    }
+    if (q->err_fd >= 0) {
+        close((int)q->err_fd);
+        q->err_fd = -1;
+    }
+    if (q->in_obj) {
+        pa_rc_dec(q->in_obj);
+        q->in_obj = NULL;
+    }
+    if (q->out_obj) {
+        pa_rc_dec(q->out_obj);
+        q->out_obj = NULL;
+    }
+    if (q->err_obj) {
+        pa_rc_dec(q->err_obj);
+        q->err_obj = NULL;
+    }
+    /* 对齐 CPython fire-and-forget：析构不杀仍存活的子进程。先非阻塞回收一次，
+       仍未退出则只关闭父进程的管道端，子进程继续运行（不与父进程抢写标记文件冲突）。 */
+    if (!q->has_rc && q->pid > 0) popen_reap(q, 0);
 }
 
 /* 非阻塞（block=0）或阻塞地回收子进程。返回 1 表示已经有退出码。 */
@@ -1313,8 +1573,11 @@ static int64_t popen_reap(PyAdamasPopen* p, int64_t block) {
     return 0;
 }
 
-PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd, int64_t stdin_mode,
-                          int64_t stdout_mode, int64_t stderr_mode) {
+PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd, int64_t modes,
+                          PyAdamasDict* env) {
+    int64_t stdin_mode = sp_mode(modes, 0);
+    int64_t stdout_mode = sp_mode(modes, 21);
+    int64_t stderr_mode = sp_mode(modes, 42);
     int64_t n = argv ? argv->len : 0;
     if (n == 0) pa_raise_c("ValueError", "Popen() needs a non-empty argument list");
     char** cargv = (char**)malloc(sizeof(char*) * (size_t)(n + 1));
@@ -1360,17 +1623,20 @@ PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd,
         child_err = devnull;
     }
 
+    char** envp = sp_env_build(env);
     pid_t pid = fork();
     if (pid < 0) {
+        sp_env_free(envp);
         free(cargv);
         pa_raise_c("OSError", "Popen: fork failed");
     }
     if (pid == 0) {
         int cl[7] = {ip[0], ip[1], op[0], op[1], ep[0], ep[1], devnull};
         child_setup(child_in, child_out, child_err, cl, 7, cwd ? cwd->data : NULL, cargv,
-                    shell);
+                    shell, envp);
     }
     free(cargv);
+    sp_env_free(envp);
 
     if (ip[0] >= 0) close(ip[0]);
     if (op[1] >= 0) close(op[1]);
@@ -1588,3 +1854,10 @@ PyAdamasList* pa_popen_communicate(PyAdamasPopen* p, PyAdamasStr* input) {
     return out;
 }
 #endif
+
+/* Popen.poll()：复用非阻塞回收（已回收时 popen_reap 直接返回 1 并保留已记录的 rc/has_rc）。
+   返回 unknown 域机器字：未退出返回 None 盒（pa_dyn_none()），已退出返回裸整数退出码。 */
+int64_t pa_popen_poll(PyAdamasPopen* p) {
+    if (p && popen_reap(p, 0)) return p->rc;
+    return pa_dyn_none();
+}

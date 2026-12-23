@@ -599,9 +599,17 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     # B07：asyncio 成员（run/sleep/gather/Future/...）的函数名
                     # 绑定无 IR（stage0 编译期 native 别名同口径）。
                     pass
+                elif mod0 == "subprocess" and nm0 in ("TimeoutExpired", "CalledProcessError", "SubprocessError"):
+                    # subprocess 异常是内建异常表里的同名异常（不在 MOD_FUNCS/MOD_CONSTS
+                    # 表中，不会建全局槽），裸名保持走内建异常路径，无 IR。
+                    pass
                 elif mod0 == "operator" and op_import_ty(nm0) != "":
                     # operator 成员（编译期别名，无 IR；调用点按实参特化）。
                     pass
+                elif mod0 == "os" and nm0 == "environ":
+                    # environ 是每次访问重建的动态快照，from-import 会把它固化成一次性
+                    # 全局 dict（后续写入只改快照不写进程环境），显式 fail-closed。
+                    unsup("from-import os member environ（请 import os 后使用 os.environ）")
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(m.options, mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)

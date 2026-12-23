@@ -6,9 +6,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <errno.h>
 #include <sys/stat.h>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <sys/statvfs.h>
 #endif
 #include <sys/types.h>
@@ -258,6 +261,36 @@ int64_t pa_os_path_isfile(PyAdamasStr* path) {
     struct stat st;
     return stat(path->data, &st) == 0 && S_ISREG(st.st_mode) ? 1 : 0;
 #endif
+}
+
+/* os.path.isabs：Win64 盘符后需带分隔符，非盘符路径以反斜杠开头才算绝对路径
+   （与 CPython 3.14 ntpath.isabs 的 "/" 为 False 口径一致）；POSIX 看首字节 '/'。 */
+int64_t pa_os_path_isabs(PyAdamasStr* s) {
+    if (!s || s->len <= 0) return 0;
+#if defined(_WIN32)
+    if (os_win_drive(s->data, s->len) == 2)
+        return (s->len > 2 && os_is_sep(s->data[2])) ? 1 : 0;
+    return s->data[0] == '\\' ? 1 : 0;
+#else
+    return s->data[0] == '/' ? 1 : 0;
+#endif
+}
+
+/* os.path.commonprefix：最长公共前缀；s->len 是 UTF-8 字节数，字节前缀回退到
+   UTF-8 码点首字节边界即可避免把多字节汉字/emoji 切半个。 */
+PyAdamasStr* pa_os_path_commonprefix(PyAdamasList* paths) {
+    if (!paths || paths->len == 0) return str_new("", 0);
+    PyAdamasStr* first = (PyAdamasStr*)paths->data[0];
+    int64_t n = first->len;
+    for (int64_t k = 1; k < paths->len && n > 0; ++k) {
+        PyAdamasStr* s = (PyAdamasStr*)paths->data[k];
+        int64_t lim = n < s->len ? n : s->len;
+        int64_t i = 0;
+        while (i < lim && first->data[i] == s->data[i]) ++i;
+        n = i;
+    }
+    while (n > 0 && ((unsigned char)first->data[n] & 0xC0) == 0x80) --n;
+    return str_new(first->data, n);
 }
 
 /* ── os 扩展：目录枚举、环境变量 ─────────────────────────────── */
@@ -647,6 +680,14 @@ int64_t pa_os_getuid(void) { return (int64_t)getuid(); }
 int64_t pa_os_geteuid(void) { return (int64_t)geteuid(); }
 int64_t pa_os_getppid(void) { return (int64_t)getppid(); }
 
+int64_t pa_os_umask(int64_t mask) {
+#if defined(_WIN32)
+    return (int64_t)_umask((int)mask);
+#else
+    return (int64_t)umask((mode_t)mask);
+#endif
+}
+
 /* os.urandom(n)：POSIX 读 /dev/urandom；Windows 走 RtlGenRandom。 */
 PyAdamasStr* pa_os_urandom(int64_t n) {
     if (n < 0) pa_raise_c("ValueError", "negative argument not allowed");
@@ -860,24 +901,124 @@ int64_t pa_os_path_samefile(PyAdamasStr* a, PyAdamasStr* b) {
 }
 
 
-/* ── os.environ：只读快照 dict[str,str] ─────────────────────────────
-   每次访问重新从进程环境构造一份（环境很小，代价可接受）。写
-   os.environ["K"] = "v" 在降级阶段显式报「只读快照」错误，不会静默不生效。 */
-PyAdamasDict* pa_os_environ(void) {
+/* ── os.environ：每次访问从进程环境重新构造的 dict[str,str] 快照 ─────────
+   Win64 走宽字符环境块（GetEnvironmentStringsW）转 UTF-8，避免 ANSI 代码页
+   损坏非 ASCII 键值；下标写删由 lower 拦截直调 pa_os_environ_set/unset 写回
+   真实进程环境。 */
+void pa_os_environ_set(PyAdamasStr* k, PyAdamasStr* v) {
+    if (!k || !v || k->len <= 0)
+        pa_raise_c("ValueError", "empty environment variable name");
+    if (memchr(k->data, '=', (size_t)k->len) ||
+        (int64_t)strlen(k->data) != k->len ||
+        (int64_t)strlen(v->data) != v->len)
+        pa_raise_c("ValueError", "illegal environment variable name or value");
 #if defined(_WIN32)
-    char** envp = pa_win_environ();
+    wchar_t* wk = pa_win_path(k->data);
+    if (!wk) os_raise("setenv", errno);
+    wchar_t* wv = pa_win_path(v->data);
+    if (!wv) { int err = errno; free(wk); os_raise("setenv", err); }
+    int rc = _wputenv_s(wk, wv);
+    free(wk);
+    free(wv);
+    if (rc != 0) os_raise("setenv", rc);
+#else
+    if (setenv(k->data, v->data, 1) != 0) os_raise("setenv", errno);
+#endif
+}
+
+void pa_os_environ_unset(PyAdamasStr* k) {
+    if (!k || k->len <= 0 || memchr(k->data, '=', (size_t)k->len) ||
+        (int64_t)strlen(k->data) != k->len)
+        pa_raise_c("ValueError", "illegal environment variable name");
+#if defined(_WIN32)
+    wchar_t* wk = pa_win_path(k->data);
+    if (!wk) os_raise("unsetenv", errno);
+    if (!_wgetenv(wk)) { free(wk); pa_raise_c("KeyError", k->data); }
+    int rc = _wputenv_s(wk, L"");
+    free(wk);
+    if (rc != 0) os_raise("unsetenv", rc);
+#else
+    if (!getenv(k->data)) pa_raise_c("KeyError", k->data);
+    if (unsetenv(k->data) != 0) os_raise("unsetenv", errno);
+#endif
+}
+
+/* environ[k] 增强赋值读取现值：缺失抛 KeyError，返回新串（+1 归调用方）。 */
+PyAdamasStr* pa_os_environ_get_req(PyAdamasStr* k) {
+    if (!k || k->len <= 0) pa_raise_c("KeyError", k ? k->data : "");
+#if defined(_WIN32)
+    wchar_t* wk = pa_win_path(k->data);
+    if (!wk) os_raise("getenv", errno);
+    const wchar_t* wv = _wgetenv(wk);
+    char* uv = wv ? pa_win_utf8_from_wide(wv) : NULL;
+    free(wk);
+    if (!uv) pa_raise_c("KeyError", k->data);
+    PyAdamasStr* out = str_new(uv, (int64_t)strlen(uv));
+    free(uv);
+    return out;
+#else
+    const char* v = getenv(k->data);
+    if (!v) pa_raise_c("KeyError", k->data);
+    return str_new(v, (int64_t)strlen(v));
+#endif
+}
+
+PyAdamasDict* pa_os_environ(void) {
+    PyAdamasDict* out = pa_dict_new(1, 1, 1, -1, -1);
+    pa_gc_pin(out);
+#if defined(_WIN32)
+    wchar_t* block = GetEnvironmentStringsW();
+    if (block) {
+        wchar_t* p = block;
+        while (*p) {
+            wchar_t* eq = wcschr(p, L'=');
+            size_t plen = wcslen(p);
+            if (eq && eq != p) {
+                size_t kn = (size_t)(eq - p);
+                wchar_t* kw = (wchar_t*)malloc((kn + 1) * sizeof(wchar_t));
+                if (!kw) {
+                    FreeEnvironmentStringsW(block);
+                    pa_gc_unpin(out);
+                    panic_c("out of memory");
+                }
+                memcpy(kw, p, kn * sizeof(wchar_t));
+                kw[kn] = L'\0';
+                char* ku = pa_win_utf8_from_wide(kw);
+                char* vu = pa_win_utf8_from_wide(eq + 1);
+                free(kw);
+                if (ku && vu) {
+                    PyAdamasStr* k = str_new(ku, (int64_t)strlen(ku));
+                    pa_gc_pin(k);
+                    PyAdamasStr* v = str_new(vu, (int64_t)strlen(vu));
+                    pa_gc_pin(v);
+                    /* str_new 的产生者引用随 pa_dict_set 移交字典，不额外 inc。 */
+                    pa_dict_set(out, (int64_t)k, (int64_t)v);
+                    pa_gc_unpin(v);
+                    pa_gc_unpin(k);
+                }
+                if (ku) free(ku);
+                if (vu) free(vu);
+            }
+            p += plen + 1;
+        }
+        FreeEnvironmentStringsW(block);
+    }
 #else
     extern char** environ;
     char** envp = environ;
-#endif
-    PyAdamasDict* out = pa_dict_new(1, 1, 1, -1, -1);
     for (char** e = envp; e && *e; ++e) {
         const char* eq = strchr(*e, '=');
-        if (!eq) continue;
+        if (!eq || eq == *e) continue;
         PyAdamasStr* k = str_new(*e, (int64_t)(eq - *e));
+        pa_gc_pin(k);
         PyAdamasStr* v = str_new(eq + 1, (int64_t)strlen(eq + 1));
+        pa_gc_pin(v);
         pa_dict_set(out, (int64_t)k, (int64_t)v);
+        pa_gc_unpin(v);
+        pa_gc_unpin(k);
     }
+#endif
+    pa_gc_unpin(out);
     return out;
 }
 
@@ -952,8 +1093,9 @@ PyAdamasList* pa_os_walk(PyAdamasStr* top) {
         pa_list_append(tup, (int64_t)files, 1);
         pa_list_append(out, (int64_t)tup, 1);
         pa_gc_unpin(tup);
-        /* 子目录路径压栈：字符串一创建就进（被 pin 的）栈，GC 看得见。 */
-        for (int64_t i = 0; i < dirs->len; ++i) {
+        /* 子目录路径逆序压栈：LIFO 弹出顺序才与 dirs（readdir 顺序）一致；
+           字符串一创建就进（被 pin 的）栈，GC 看得见。 */
+        for (int64_t i = dirs->len - 1; i >= 0; --i) {
             PyAdamasStr* nm = (PyAdamasStr*)dirs->data[i];
             char path[4096];
             int64_t dlen = dir->len;

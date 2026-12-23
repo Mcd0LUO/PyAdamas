@@ -180,6 +180,11 @@ def natcls_imp_call_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return natcls_ir_ty(ctor.mod, ctor.member)
     factory: PySymbolBinding = natcls_imp_fn_find(m.imports, cnm)
     if factory.kind == NATIVE_FACTORY:
+        if factory.mod == "subprocess":
+            if factory.member == "Popen":
+                return SP_POPEN_TY
+            if factory.member == "run":
+                return SP_CLS_TY
         return natcls_modfn_ret_ty(m, env, n, factory.mod, factory.member)
     return ""
 
@@ -211,6 +216,11 @@ def natcls_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return natcls_ctor_gen(m, f, env, n, ctor.mod, ctor.member)
     factory: PySymbolBinding = natcls_imp_fn_find(m.imports, cnm)
     if factory.kind == NATIVE_FACTORY:
+        if factory.mod == "subprocess":
+            if factory.member == "Popen":
+                return sp_popen_gen(m, f, env, n)
+            if factory.member == "run":
+                return sp_run_gen(m, f, env, n)
         return natcls_modfn_gen(m, f, env, n, factory.mod, factory.member)
     return -1
 

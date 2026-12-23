@@ -6,8 +6,8 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── T-COV：subprocess.run 高频子集 ─────────────────────────────────────
-# stage0 对照：cpp-final:src/lower/module/import_native.cpp lower_subprocess_run（argv 归一化 +
-#   9 个默认值常量 + 关键字按书写序求值 + flags/modes 位打包 + call.rt 5 实参）与
+# lower_subprocess_run（argv 归一化 +
+#   默认值常量 + 关键字按书写序求值 + flags/modes 位打包 + call.rt 7 实参，含 input/env）与
 # cpp-final:src/lower/expr_assign.cpp 的 CompletedProcess 属性读取（pa_subprocess_returncode/
 #   _stdout/_stderr）。运行期表通过 append 挂到 lower_native/lower_natcls 的既有表对象
 #   上（本段在 lower 组尾，表已定义）；分派接线在 lower_natcls 的 callee/attr 助手。
@@ -18,7 +18,8 @@
 #   * 默认值常量按 stage0 代码序先发：capture/text/check/shell=False、timeout=-1.0、
 #     cwd=""、stdin/stdout/stderr 模式=0。
 #   * 关键字按书写序求值（capture_output/text/timeout/check/shell/cwd/stdin/stdout/
-#     stderr）；流取值：None→0、file→pa_file_fileno、其余 coerce int。
+#     stderr/input/env）；流取值：None→0、file→pa_file_fileno、其余 coerce int；
+#     input/env 未给或 None 传 NULL 指针，否则求值一次传堆指针。
 #   * flags 位 0..3 = capture_output/text/check/shell；modes 每字段先 & 0x1FFFFF 再
 #     左移 0/21/42（负值高位掩码，stage0 同口径）。
 #   * 结果类型 subprocess.CompletedProcess（stage0 type_name），call.rt 返回后 push_temp。
@@ -123,6 +124,9 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     in_mode: int = e_const_int(m, f, 0)
     out_mode: int = e_const_int(m, f, 0)
     err_mode: int = e_const_int(m, f, 0)
+    # 未给的 input/env 传空指针（NULL）；给了非 None 时求值一次传堆指针。
+    input_v: int = e_const_int(m, f, 0)
+    env_v: int = e_const_int(m, f, 0)
     j: int = 0
     while j < len(n.groups):
         lab: str = n.groups[j].label
@@ -152,6 +156,24 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 out_mode = sp_stream_mode(m, f, env, vn)
             elif kn == "stderr":
                 err_mode = sp_stream_mode(m, f, env, vn)
+            elif kn == "input":
+                if vt == IR_NONE:
+                    gen_expr(m, f, env, vn)
+                    input_v = e_const_int(m, f, 0)
+                elif vt == IR_STR or vt == "bytes":
+                    # str 与 bytes 同为 PyAdamasStr 布局，C 按 len 字节写入；
+                    # unknown 静态类型无法静态保证字符串，fail-closed 拒编。
+                    input_v = gen_expr(m, f, env, vn)
+                else:
+                    unsup("subprocess.run() 的 input 需要是 str/bytes 或 None")
+            elif kn == "env":
+                if vt == IR_NONE:
+                    gen_expr(m, f, env, vn)
+                    env_v = e_const_int(m, f, 0)
+                elif ty_is_dict_ty(vt):
+                    env_v = gen_expr(m, f, env, vn)
+                else:
+                    unsup("subprocess.run() 的 env 需要是 dict[str, str] 或 None")
             else:
                 unsup("subprocess.run() got an unexpected keyword argument '" + kn + "'")
         j += 1
@@ -165,7 +187,7 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     modes: int = sp_field(m, f, in_mode, 0)
     modes = e_bin(m, f, "or", modes, sp_field(m, f, out_mode, 21))
     modes = e_bin(m, f, "or", modes, sp_field(m, f, err_mode, 42))
-    rv: int = e_call_rt(m, f, "pa_subprocess_run", SP_CLS_TY, [argv, flags, timeout, cwd, modes])
+    rv: int = e_call_rt(m, f, "pa_subprocess_run", SP_CLS_TY, [argv, flags, timeout, cwd, modes, input_v, env_v])
     # stage0 push_temp（不进 fresh_vregs）：CompletedProcess 不是 def_heap 产物，
     # 赋给槽/全局时走 retain（pa_rc_inc），与 stage0 -O0 IR 逐字节一致。
     rc_temp_push_borrowed(m, f, rv)
@@ -189,7 +211,7 @@ def sp_member(fn0: Node) -> str:
 
 
 def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower_popen 的 -O0 IR 逐字节复刻（6 实参：argv/shell/cwd/modes）。
+    # Popen 构造降级：argv/shell/cwd + 打包流模式 modes + env（5 个 C 实参）。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("subprocess.Popen() takes exactly one positional argument")
@@ -208,6 +230,7 @@ def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     in_mode: int = e_const_int(m, f, 0)
     out_mode: int = e_const_int(m, f, 0)
     err_mode: int = e_const_int(m, f, 0)
+    env_v: int = e_const_int(m, f, 0)
     j: int = 0
     while j < len(n.groups):
         lab: str = n.groups[j].label
@@ -232,10 +255,23 @@ def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             elif kn == "text":
                 # PyAdamas 的 subprocess 始终返回文本：text 只做求值。
                 gen_expr(m, f, env, vn)
+            elif kn == "env":
+                if vt == IR_NONE:
+                    gen_expr(m, f, env, vn)
+                    env_v = e_const_int(m, f, 0)
+                elif ty_is_dict_ty(vt):
+                    env_v = gen_expr(m, f, env, vn)
+                else:
+                    unsup("subprocess.Popen() 的 env 需要是 dict[str, str] 或 None")
             else:
                 unsup("subprocess.Popen() got an unexpected keyword argument '" + kn + "'")
         j += 1
-    rv: int = e_call_rt(m, f, "pa_popen_new", SP_POPEN_TY, [argv, shell, cwd, in_mode, out_mode, err_mode])
+    # 三个流模式打包成单个 modes 字（与 run 同口径），保持 C 入口 GP 实参不超过
+    # SysV 6 个整数寄存器（backend 的 native call 不支持 SysV 栈实参），末尾挂 env。
+    modes: int = sp_field(m, f, in_mode, 0)
+    modes = e_bin(m, f, "or", modes, sp_field(m, f, out_mode, 21))
+    modes = e_bin(m, f, "or", modes, sp_field(m, f, err_mode, 42))
+    rv: int = e_call_rt(m, f, "pa_popen_new", SP_POPEN_TY, [argv, shell, cwd, modes, env_v])
     rc_temp_push_borrowed(m, f, rv)
     return rv
 
@@ -243,6 +279,10 @@ def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 def sp_popen_meth_ret(attr: str) -> str:
     if attr == "wait":
         return IR_INT
+    if attr == "poll":
+        # 返回 int 退出码或 None：必须 unknown 域（None 用规范盒，0 是裸机器字），
+        # 不能用 int（is None 静态折叠成 False）或 int|None（0 与 None 同为机器字 0）。
+        return "unknown"
     if attr == "communicate":
         return "tuple[str, str]"
     if attr in ("kill", "terminate", "send_signal"):
@@ -252,14 +292,23 @@ def sp_popen_meth_ret(attr: str) -> str:
 
 
 def sp_popen_meth(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # stage0 method_native.cpp 的 Popen 方法分支（wait/communicate/kill/terminate/
-    # send_signal）；返回类型见 sp_popen_meth_ret。
+    # Popen 方法分支（wait/communicate/poll/kill/terminate/send_signal）；
+    # 返回类型见 sp_popen_meth_ret。
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     args: list[Node] = maybe_grp(n, "args:")
+    if attr == "poll":
+        if args or call_has_keywords(n):
+            unsup("Popen.poll() takes no arguments")
+        return e_call_rt(m, f, "pa_popen_poll", "unknown", [recv])
     if attr == "wait":
-        if args:
-            unsup("Popen.wait() takes only the timeout keyword")
+        if len(args) > 1:
+            unsup("Popen.wait() takes at most one positional argument")
         to: int = e_const_float(m, f, -1.0)
+        pos_to: bool = False
+        kw_to: bool = False
+        if len(args) == 1:
+            pos_to = True
+            to = coerce(m, f, gen_expr(m, f, env, args[0]), expr_type(m, env, args[0]), IR_FLOAT)
         j: int = 0
         while j < len(n.groups):
             lab: str = n.groups[j].label
@@ -267,15 +316,28 @@ def sp_popen_meth(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) ->
                 kn: str = lab[8:len(lab) - 1]
                 vn: Node = n.groups[j].kids[0]
                 if kn == "timeout":
+                    if pos_to or kw_to:
+                        unsup("Popen.wait() got multiple values for argument 'timeout'")
+                    kw_to = True
                     to = coerce(m, f, gen_expr(m, f, env, vn), expr_type(m, env, vn), IR_FLOAT)
                 else:
                     unsup("Popen.wait() got an unexpected keyword argument '" + kn + "'")
             j += 1
         return e_call_rt(m, f, "pa_popen_wait", IR_INT, [recv, to])
     if attr == "communicate":
-        if args:
-            unsup("Popen.communicate() takes only the input keyword")
+        if len(args) > 1:
+            unsup("Popen.communicate() takes at most one positional argument")
         inv: int = e_const_str(m, f, intern_str(m, ""))
+        pos_in: bool = False
+        kw_in: bool = False
+        if len(args) == 1:
+            pos_in = True
+            av: int = gen_expr(m, f, env, args[0])
+            aty: str = expr_type(m, env, args[0])
+            if aty == "bytes":
+                inv = av
+            else:
+                inv = coerce(m, f, av, aty, IR_STR)
         j2: int = 0
         while j2 < len(n.groups):
             lab2: str = n.groups[j2].label
@@ -283,7 +345,14 @@ def sp_popen_meth(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) ->
                 kn2: str = lab2[8:len(lab2) - 1]
                 vn2: Node = n.groups[j2].kids[0]
                 if kn2 == "input":
-                    inv = coerce(m, f, gen_expr(m, f, env, vn2), expr_type(m, env, vn2), IR_STR)
+                    if pos_in or kw_in:
+                        unsup("Popen.communicate() got multiple values for argument 'input'")
+                    kw_in = True
+                    aty2: str = expr_type(m, env, vn2)
+                    if aty2 == "bytes":
+                        inv = gen_expr(m, f, env, vn2)
+                    else:
+                        inv = coerce(m, f, gen_expr(m, f, env, vn2), aty2, IR_STR)
                 else:
                     unsup("Popen.communicate() got an unexpected keyword argument '" + kn2 + "'")
             j2 += 1

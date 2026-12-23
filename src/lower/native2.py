@@ -25,6 +25,28 @@
 # 行格式：mod.member|name1,name2,...。表里没有的成员不接受关键字实参（与原行为一致）。
 MOD_PARAM_N: list[str] = [
     "math.isclose|a,b,rel_tol,abs_tol",
+    # os / os.path 的 Python 级形参名（参数个数与 MOD_FUNCS 一一对应；
+    # read/write/umask/commonprefix 等在 CPython 为位置-only，不收关键字，不列）。
+    "os.listdir|path",
+    "os.getenv|key,default",
+    "os.mkdir|path",
+    "os.rmdir|path",
+    "os.remove|path",
+    "os.unlink|path",
+    "os.chdir|path",
+    "os.stat|path",
+    "os.lstat|path",
+    "os.chmod|path,mode",
+    "os.access|path,mode",
+    "os.rename|src,dst",
+    "os.replace|src,dst",
+    "os.open|path,flags,mode",
+    "os.walk|top",
+    "os.path.exists|path",
+    "os.path.isdir|s",
+    "os.path.isfile|path",
+    "os.path.islink|path",
+    "os.path.isabs|s",
 ]
 
 

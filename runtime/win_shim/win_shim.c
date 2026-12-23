@@ -4,6 +4,7 @@
 // environ）；MinGW 没提供的部分在这里补齐，避免为 Windows 重写整套 os 模块。
 #include "ws2_lazy.h"
 #include <windows.h>
+#include <tlhelp32.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -111,7 +112,27 @@ int uname(struct utsname* u) {
 /* ── uid 系：Windows 没有 POSIX uid，统一 0 ─────────────────────── */
 unsigned getuid(void) { return 0; }
 unsigned geteuid(void) { return 0; }
-unsigned getppid(void) { return 0; }
+
+/* Win64 的父进程 pid：枚举进程快照找当前进程的 th32ParentProcessID。 */
+unsigned getppid(void) {
+    DWORD self = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    memset(&pe, 0, sizeof pe);
+    pe.dwSize = sizeof pe;
+    unsigned ppid = 0;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == self) {
+                ppid = (unsigned)pe.th32ParentProcessID;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return ppid;
+}
 
 /* ── environ：使用 MinGW/CRT 标准 _environ（MSVCRT 与 UCRT 通用）─────── */
 char** pa_win_environ(void) {

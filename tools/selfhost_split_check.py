@@ -863,7 +863,9 @@ POST_SPLIT_EDITS = {
               "模块元数据（__package__/__spec__ 全局与 __file__ 绝对路径）由 EmissionPolicy.module_metadata 契约门控：__file__ 绝对路径在运行期经 pa_os_path_abspath 归一化（不烧编译期绝对路径进常量，保证三代固定点路径可复现）；canonical 规范序列化保持 R89 全局表、常量与初始化 IR 形状；coerce 的非 Optional unknown 数值转换保持原有直通口径（仅真 Optional 目标走数值/字符串可空解码），避免误伤动态容器键与无注解待宽化槽",
               "188c808994186b1a",
               "Stdlib batch2: classic __iter__/__next__ iterator consumption for set/frozenset/sorted/sum/min/max/zip/enumerate/dict(pairs)/dict.fromkeys/functools.reduce and list/set/dict comprehensions (plus desugared map/filter); reversed without __reversed__ kept fail-closed",
-              "3db1a8560e5cd5a3"),
+              "3db1a8560e5cd5a3",
+              "标准库长尾第三批（os/subprocess）：os.environ 下标写回与增强赋值/del 拦截、关键字参数表、isabs/commonprefix/umask/walk/listdir/altsep 表项与成员解析，subprocess poll/input/env/wait/communicate 位置参、from subprocess 异常与 run/Popen 导入及限定异常捕获；os.environ from-import 显式拒绝",
+              "8b3e272ce9226b44"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

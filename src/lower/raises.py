@@ -473,7 +473,9 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
     # except mod.Exc 落到同名内置异常的 pa_exc_matches。
     if is_attribute_expr(e):
         mod1: str = mod_node_module(m.imports, e.kids[0])
-        if mod1 == "asyncio":
+        if mod1 == "asyncio" or mod1 == "subprocess":
+            # subprocess.TimeoutExpired/CalledProcessError/SubprocessError 按内建异常名
+            # 匹配；非异常成员（如 subprocess.PIPE）is_exc_name 为假，继续走报错。
             at1: str = e.head[11:len(e.head) - 1]
             if is_exc_name(at1):
                 s1: int = e_const_str(m, f, intern_str(m, at1))

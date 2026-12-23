@@ -2487,6 +2487,16 @@ int64_t pa_os_path_getsize(PyAdamasStr* s);
 double pa_os_path_getmtime(PyAdamasStr* s);
 PyAdamasList* pa_os_path_split(PyAdamasStr* s);
 int64_t pa_os_path_samefile(PyAdamasStr* a, PyAdamasStr* b);
+int64_t pa_os_path_isabs(PyAdamasStr* s);
+PyAdamasStr* pa_os_path_commonprefix(PyAdamasList* paths);
+int64_t pa_os_umask(int64_t mask);
+PyAdamasDict* pa_os_environ(void);
+void pa_os_environ_set(PyAdamasStr* k, PyAdamasStr* v);
+void pa_os_environ_unset(PyAdamasStr* k);
+PyAdamasStr* pa_os_environ_get_req(PyAdamasStr* k);
+PyAdamasList* pa_os_walk(PyAdamasStr* top);
+PyAdamasList* pa_os_stat(PyAdamasStr* path);
+PyAdamasList* pa_os_lstat(PyAdamasStr* path);
 
 /* ── cffi：免写直调 / 动态库句柄（rt_cffi.c）───────────────────── */
 int64_t pa_dylib_load(PyAdamasStr* path);
@@ -2587,21 +2597,25 @@ int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int6
 /* ── subprocess：CompletedProcess 与 run() ─────────────────────── */
 typedef struct PyAdamasProc PyAdamasProc;
 PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
-                              PyAdamasStr* cwd, int64_t modes);
+                              PyAdamasStr* cwd, int64_t modes, PyAdamasStr* input,
+                              PyAdamasDict* env);
 int64_t pa_subprocess_returncode(PyAdamasProc* p);
 PyAdamasStr* pa_subprocess_stdout(PyAdamasProc* p);
 PyAdamasStr* pa_subprocess_stderr(PyAdamasProc* p);
 
 /* ── subprocess.Popen ─────────────────────────────────────────── */
 typedef struct PyAdamasPopen PyAdamasPopen;
-PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd, int64_t stdin_mode,
-                          int64_t stdout_mode, int64_t stderr_mode);
+/* 三个流模式打包进 modes（0/21/42 位段），末尾 env 为 NULL 表示继承父进程环境。 */
+PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd, int64_t modes,
+                          PyAdamasDict* env);
 int64_t pa_popen_pid(PyAdamasPopen* p);
 int64_t pa_popen_returncode(PyAdamasPopen* p);
 PyAdamasFile* pa_popen_stdout(PyAdamasPopen* p);
 PyAdamasFile* pa_popen_stderr(PyAdamasPopen* p);
 PyAdamasFile* pa_popen_stdin(PyAdamasPopen* p);
 int64_t pa_popen_wait(PyAdamasPopen* p, double timeout);
+/* Popen.poll()：unknown 域返回值——未退出返回 None 盒（pa_dyn_none()），已退出返回裸退出码。 */
+int64_t pa_popen_poll(PyAdamasPopen* p);
 void pa_popen_kill(PyAdamasPopen* p);
 void pa_popen_terminate(PyAdamasPopen* p);
 void pa_popen_send_signal(PyAdamasPopen* p, int64_t sig);

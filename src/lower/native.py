@@ -42,7 +42,8 @@ MOD_SPECIAL: list[str] = [
     "sys.exit", "sys.exc_info", "sys.argv", "sys.executable",
     "sys.float_info", "sys.flags", "sys.version_info", "sys.prefix",
     "sys.exec_prefix", "sys.path", "sys.stdin", "sys.stdout", "sys.stderr",
-    # os.environ（运行期 dict[str,str] 只读快照；.pysig 表达不了容器常量）。
+    # os.environ 走 mod_const_row/emit 的运行期快照（.pysig 表达不了容器常量）；
+    # 保留在 SPECIAL 使 mod_scan_import_from 不误入标量常量导入路径。
     "os.environ",
 ]
 
@@ -70,7 +71,7 @@ MOD_CONSTS: list[str] = [
     "os|name|str|sposix",
     "os|curdir|str|s.",
     "os|pardir|str|s..",
-    "os|altsep|None|",
+    "os|altsep|optstr|",
     "os|pathsep|str|s:",
     "os|extsep|str|s.",
     "os|devnull|str|s/dev/null",
@@ -196,7 +197,10 @@ MOD_FUNCS: list[str] = [
     "os|dup|pa_os_dup|int|int|",
     # T-COV B04：os 成员表余项（标量表外成员：容器/union/file 返回 + 专路径）。
     # 类型 token：optstr = "str | None"（os.getenv 的 Optional[str]）；file = IR file 类型。
-    "os|listdir|pa_os_listdir|str|list[str]|",
+    "os|listdir|pa_os_listdir|str|list[str]|s.",
+    "os|umask|pa_os_umask|int|int|",
+    # del os.environ[k] 的 lower 内部专用入口（仅编译器降级合成调用，不进 .pysig）。
+    "os|_environ_unset|pa_os_environ_unset|str|None|",
     "os|walk|pa_os_walk|str|list[tuple[str, list[str], list[str]]]|",
     "os|fdopen|pa_os_fdopen|int,str|file|,sr",
     "os|getenv|pa_os_getenv|str,optstr|optstr|,n",
@@ -214,6 +218,8 @@ MOD_FUNCS: list[str] = [
     "os.path|isdir|pa_os_path_isdir|str|bool|",
     "os.path|isfile|pa_os_path_isfile|str|bool|",
     "os.path|islink|pa_os_path_islink|str|bool|",
+    "os.path|isabs|pa_os_path_isabs|str|bool|",
+    "os.path|commonprefix|pa_os_path_commonprefix|list[str]|str|",
     "os.path|basename|pa_os_path_basename|str|str|",
     "os.path|dirname|pa_os_path_dirname|str|str|",
     "os.path|normpath|pa_os_path_normpath|str|str|",
@@ -346,6 +352,10 @@ def mod_fn_row(mod: str, member: str) -> str:
 
 
 def mod_const_row(options: LowerOptions, mod: str, member: str) -> str:
+    # os.environ 走伪常量行让 mod_resolve_attr/expr_type/expr2 统一命中本模块表
+    # （支持 import os as o 别名；编码 env 在 mod_const_emit 专支处理）。
+    if mod == "os" and member == "environ":
+        return "os|environ|dict[str, str]|env"
     if options.win64 == 1:
         if mod == "os":
             if member == "name":
@@ -354,6 +364,8 @@ def mod_const_row(options: LowerOptions, mod: str, member: str) -> str:
                 return "os|sep|str|s\\"
             if member == "linesep":
                 return "os|linesep|str|s\r\n"
+            if member == "altsep":
+                return "os|altsep|optstr|s/"
             if member == "pathsep":
                 return "os|pathsep|str|s;"
             if member == "devnull":
@@ -508,12 +520,19 @@ def mod_default_emit(m: IrMod, f: IrFn, ty: str, enc: str) -> int:
         if enc == "b1":
             bv = 1
         return e_const_bool(m, f, bv)
-    if ty == IR_STR:
+    if ty == IR_STR or (ty == "str | None" and enc[0:1] == "s"):
+        # optstr（str | None）的非空 s 编码给字符串常量（如 Win64 os.altsep='/'），
+        # 空编码/None 编码落到下方 const.none。
         return e_const_str(m, f, intern_str(m, enc[1:len(enc)]))
     return e_const_none(m, f)
 
 
 def mod_const_emit(m: IrMod, f: IrFn, mod: str, member: str) -> int:
+    if mod == "os" and member == "environ":
+        # 每次访问重新构造进程环境快照 dict[str,str]（+1 进临时栈）。
+        envv: int = e_call_rt(m, f, "pa_os_environ", "dict[str, str]", [])
+        rc_temp_push(m, f, envv)
+        return envv
     row: str = mod_const_row(m.options, mod, member)
     if row == "":
         unsup("import " + mod + " member " + member + " (模块成员表未建模)")
@@ -578,6 +597,8 @@ def mod_resolve_attr(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
     if mod == "":
         return PY_NO_MEMBER
     nm: str = n.head[11:len(n.head) - 1]
+    if mod == "os" and nm == "environ":
+        return PyMemberRef(mod, nm, 1)
     if mod_member_special(mod, nm) and not (mod == "sys" and nm == "exc_info"):
         return PY_NO_MEMBER
     if mod == "json" or (mod == "sys" and nm == "exc_info"):
@@ -605,6 +626,15 @@ def mod_resolve_attr(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
     if mod == "random" and rnd_extra_member(nm):
         return PyMemberRef(mod, nm, 1)
     return PyMemberRef(mod, nm, 2)
+
+
+def mod_is_environ_ref(imports_ctx: PyImportContext, n: Node) -> bool:
+    # 静态可识别的 `os.environ`（含 `import os as o` 的 `o.environ`）属性节点。
+    if not is_attribute_expr(n):
+        return False
+    if n.head[11:len(n.head) - 1] != "environ":
+        return False
+    return mod_node_module(imports_ctx, n.kids[0]) == "os"
 
 
 def mod_resolve_call_name(imports_ctx: PyImportContext, cnm: str) -> PyMemberRef:

@@ -49,7 +49,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 
 - 合并档 `selfbuild.json` 记录一次新鲜自编的 19 个单元、候选及运行库身份和执行结果，结论是 `selfbuilt`，不是 `verified`。
 - `gate-merge.json` 与 `gate-full.json` 分开保存；判断结果以本次命令退出码和对应档次报告为准，不要把目录里的旧固定点报告当作当前结果。
-- `--win64` 的报告是 `gate-win64.json`，并同时产出 `bootstrap/win64-fixedpoint.json` 与 `win-corpus-0.json`/`win-corpus-2.json`。`gate.py` 会校验：编译器/运行库 sha256 与开跑前一致且编译器与 `bootstrap/build.json` 匹配；两条语料报告的用例名单与 `selfhost_standalone.select_cases(full=True)` 的 884 个文件**逐个精确相等**，`ok + skipped == selected` 且无失败状态，跳过原因只能来自固定白名单（`posix-only`、`requires-openblas`、`requires-curl`、`symlink-privilege`）；固定点 lane 不仅要求 `verify_win64.py` 退出 0，还复核 `win64-fixedpoint.json` 的 `passed=true`、`stage1` 等于当前编译器哈希、stage2/stage3 的 `source`/`objects`/`binary` 相等。
+- `--win64` 的报告是 `gate-win64.json`，并同时产出 `bootstrap/win64-fixedpoint.json` 与 `win-corpus-0.json`/`win-corpus-2.json`。`gate.py` 会校验：编译器/运行库 sha256 与开跑前一致且编译器与 `bootstrap/build.json` 匹配；两条语料报告的用例名单与 `selfhost_standalone.select_cases(full=True)` 的当前 894 个文件**逐个精确相等**，`ok + skipped == selected` 且无失败状态，跳过原因只能来自固定白名单（`posix-only`、`requires-openblas`、`requires-curl`、`symlink-privilege`）；固定点 lane 不仅要求 `verify_win64.py` 退出 0，还复核 `win64-fixedpoint.json` 的 `passed=true`、`stage1` 等于当前编译器哈希、stage2/stage3 的 `source`/`objects`/`binary` 相等。
 - `--win64` 与 Linux `--merge` 的边界：`--win64` 不含 R89 Linux `.s` 黄金字节对照（`oracle`）、SysV 专属后端/RA 单测、`--mode=native` 链接 `-ldl -lpthread` 路径与 POSIX 专用语料；它用 Win64 原生三代固定点替代单次冷自编。**因此 `--win64` 绿证明的是 Win64 原生语义、自举固定点与跨平台语料行为，不能写成 Linux `--merge` 通过**。跨平台合并仍看 Linux `--merge`（或 GitHub CI `ubuntu-latest` job）。
 - `--plan` 不构建、不跑检查；用于确认将要执行的 lane 与是否需要自编。
 - 当前分级实测与口径见 [R98 分级和计时](arch/202-r98-native-gates.md)。
@@ -67,9 +67,9 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 - `fixedpoint`：`python bootstrap/verify_win64.py build/win --jobs <fp_jobs>`：以当前 `pyadamas.exe` 为 stage1 生成 stage2，再以 stage2 生成 stage3（共 2 代新鲜生成），19 个单元 `PYADAMAS_NO_CACHE=1` 零缓存命中，stage2/stage3 的 19 个目标文件与 PE 可执行文件逐字节一致，写 `build/win/bootstrap/win64-fixedpoint.json`。`gate.py` 额外复核 `passed=true`、`stage1 == 开跑前编译器 sha256`、stage2/stage3 `source`/`objects`/`binary` 相等。
 - `O0` 与 `O2`：`python tools/win_corpus.py --opt 0|2`，用当前 `pyadamas.exe build --target=win64` 编译并直接运行 PE（检查 `MZ` 头），合并 stderr 对照 `# --- expect ---`（`nqueens` 固定 `"14200\n"`），以 `matrix.case_env` 注入与 Linux `--merge` 相同的逐用例编译/运行环境变量（如 `PYADAMAS_TYPE_TAGS`、`PYADAMAS_LANG_GAPS`、`PYADAMAS_VT_ISOLATE` 等），工作目录提供 `tests/` junction 与 `README.md` 副本；两个固定端口/目录用例在同一进程内用锁串行。编译失败、非零退出、超时、输出超限或 stdout 不一致都会令 lane 失败。
 
-语料全集直接调用 `selfhost_standalone.select_cases(full=True)`（与 Linux `--merge` 相同的 **884** 个文件：874 个 `tests/run/*.py` + `nqueens` 与 9 个 `tests/compiler/standalone_cases`）。报告严格校验：`selected` 与文件名列表和全集精确一致、`totals` 只含 `ok`/`skipped` 且 `ok + skipped == selected`、跳过原因只能来自固定白名单、编译器与 `rt_win64_full.a` 的 sha256 在开跑前后及报告间一致、`build/win/bootstrap/build.json` 的 `binary_sha256` 与编译器一致。Windows 宿主当前无创建符号链接权限（进程探测失败），故 3 个 `requires-symlink` 用例记为 `symlink-privilege` 跳过；在开启开发者模式/管理员权限的 Windows 机器上这 3 个会自动转为实测，不再跳过。
+语料全集直接调用 `selfhost_standalone.select_cases(full=True)`（与 Linux `--merge` 相同、随 `tests/run` 动态增减：当前 **894** 个文件 = 884 个 `tests/run/*.py` + `nqueens` 与 9 个 `tests/compiler/standalone_cases` 共 10 个命名专项）。报告严格校验：`selected` 与文件名列表和全集精确一致、`totals` 只含 `ok`/`skipped` 且 `ok + skipped == selected`、跳过原因只能来自固定白名单、编译器与 `rt_win64_full.a` 的 sha256 在开跑前后及报告间一致、`build/win/bootstrap/build.json` 的 `binary_sha256` 与编译器一致。Windows 宿主当前无创建符号链接权限（进程探测失败），故 3 个 `requires-symlink` 用例记为 `symlink-privilege` 跳过；在开启开发者模式/管理员权限的 Windows 机器上这 3 个会自动转为实测，不再跳过。
 
-### 本机实测记录（Windows 原生，未用 WSL）
+### 本机实测记录（Windows 原生，未用 WSL；提交 `ecb7c07f` 当轮 884 例基线）
 
 机器与工具口径：本机 Intel64（`Family 6 Model 183`，32 逻辑 CPU），Windows（`10.0.26300`），宿主 Python **3.11.0**（MSC x64，位于 `D:\env\python311`），MinGW gcc **16.2.0**（`x86_64-posix-seh`），CMake + Ninja，`--jobs 8`（`fp_jobs=2`，O0/O2 语料各 3 个并发编译/运行 worker）。编译器源码基线为本文件「标准库长尾第二批」所述源码（含提交 `10e0ef55` 的 4 个 `src/lower` 分片；`--win64` 适配本身不改 `src/`）。
 
@@ -309,3 +309,55 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
     - `bash tests/check_size.sh`：WSL `/tmp/pa-gate` 原生 `python3`（3.14.11）运行 exit 0，输出 `compiler layout: 188 declared sources, all <= 1200 lines`；Windows Git Bash 默认无 `python3` 命令，用临时 `python3 -> python` shim 置于 PATH 运行同样 exit 0；4 个改动分片行数分别为 1197/346/1199/1083。
     - `python -Wignore tools/selfhost_split_check.py` 在 Windows 与 WSL 均输出 `selfhost_split_check: OK`（lower 逆变换 sha256[:16] = `3db1a8560e5cd5a3`）。
     - `python tools/check_docs_links.py`：`检查 702 个相对链接，0 个失效`（exit 0）。
+
+## 标准库长尾第三批（argparse / os / subprocess）
+
+本轮按用户要求采用子代理分工实施（只读调研 3 路并行 → Wave 1 `argparse` 纯 stdlib 与 `os` native 并行（argparse 全程使用私有副本编译器与 `rt_win64_full.a` 隔离构建）→ Wave 2 `subprocess` 独占 `build/win` 串行构建 → lead 审查、越界与类型边界收口并统一跑全量验收）。验收以原生 Windows 本机 `--win64` 为准；按用户「本机开发优先、别跑 Linux」要求本轮未在本地跑 Linux `--merge`。
+
+- **argparse**（只改 `stdlib/argparse.py`，1688 → 1883 行；纯 stdlib 由编译器按源码内容哈希缓存加载，免重编编译器、不受 `src/` 行限与白名单约束）：
+  - 修段错误级缺陷：`_convert_value` 原先对 `type=argparse.FileType(...)` 与任意类实例 callable 走 `conv(s)` 触发 `0xC0000005` 段错误；现 `FileType` 走 `conv.__call__(s)` 并把 `OSError` 转成 `ArgumentTypeError`（支持 `"-"` stdin/stdout 与对齐 CPython 的 `can't open ...` 文案），类实例走 `__call__`（普通函数/`Path` 保持 `conv(s)`），非可调用整数/容器/未知字符串抛 `ValueError(<repr> is not callable)`，不再留段错误路径。已知语言边界：跨模块 `object` 装箱使 `type="int"/"float"/"str"/"bool"` 与 `type=int` 等同形，按内建转换器接受（其余字符串如 `type="xyz"` 拒）。
+  - 负整数/负浮点参数值识别（`-2.5`/`-.5` 等负浮点值不误当选项，已注册 `-1` 等负数样式选项时恢复按选项处理）；`BooleanOptionalAction` 类对象的 `--no-` 定义极性/dest/usage 对齐（字符串 `action="BooleanOptionalAction"` 改抛 `ValueError`，需传类对象）并修正 docstring 过时描述；多选项错误标签统一 `-n/--num`（单选项 `--n` 与既有 `250/251/252` 期望不变），`--long=1` 歧义报错保留完整 token。
+  - `exit_on_error=False`：参数级错误（类型/choices/nargs 数量/explicit 参数/默认值转换/互斥冲突/`FileType` 打开失败）抛 `ArgumentError`；`required`、必填互斥组、`unrecognized arguments`、歧义选项按 CPython 3.11 仍 `self.error` 退出码 2；默认 `exit_on_error=True` 行为不变。
+  - 注册期校验：非法 `nargs` 字符串/`nargs=0` store、位置参数显式非 `_UNSET` 的 `dest`（含 `None`）抛对齐 CPython 的 `ValueError`；`RawTextHelpFormatter` 保留 help 换行；支持匹配 `nargs` 长度的元组 `metavar`（选项 usage/help 与 CPython 一致；位置参数元组 metavar 的 `format_help` 输出非崩溃文本，因 CPython 3.11 自身对此抛错）。
+- **os / os.path**（改 `runtime/rt_os.c`、`runtime/rt_internal.h`、`runtime/win_shim/win_shim.c`、`src/lower/native.py`（1066 行）/`native2.py`（1099 行）/`stmt.py`（707 行）/`augassign.py`（595 行）/`mod.py`（1101 行），同步 `stdlib/sigs/os.pysig` 与 `stdlib/sigs/os/path.pysig`）：
+  - **修静默错值**：原先 `os.environ[k] = v` 只改临时快照 dict 不回写真实进程环境。现静态 `os.environ`（含 `import os as o` 的 `o.environ`）的下标赋值、`+=`/`*=`、`del`（含多目标按序混合）在 lower 拦截并直调 C `pa_os_environ_set`/`unset`/`get_req` 写回进程环境（Win64 用宽字符 `_wputenv_s`/`_wgetenv` 与 `GetEnvironmentStringsW` 无损处理非 ASCII/emoji 键值；键各求值一次并保证生命周期）。`from os import environ` 会固化一次性快照产生误导，显式 `unsup` fail-closed（负例 `tests/fail/os_environ_from_import.py`）。
+  - 其余修正与补齐：`os.walk` 子目录逆序压栈修复 LIFO 兄弟逆序（仍返回立即物化的 `list`，非生成器）；`os.listdir()` 默认 `"."`；新增 `os.path.isabs`（Win64 对齐新版 `ntpath`，POSIX 按首字节 `/`）、`os.path.commonprefix`（UTF-8 码点边界安全截取）、`os.umask`；Win64 `os.altsep` 改 `'/'`（POSIX 仍 `None`）；`os.getppid` Win64 桩（原恒 0）改用 Toolhelp32 取真实父 pid；`MOD_PARAM_N` 补 20 个常用 `os`/`os.path` 关键字形参名（`read`/`write`/`umask`/`commonprefix` 等 CPython 位置-only 不列）。
+  - 剩余未写回边界（已写入 `docs/compatibility.md`）：`os.environ.pop/update/clear/setdefault` 方法写入与 `d = os.environ` 后写 `d[k]` 仍只改快照副本；`st_mtime`/`st_atime` 仍为 `int`、`st_ino` 为 0；`os.path.join`/`relpath` 分隔符仍为 `/`；`commonpath` 未实现。
+- **subprocess**（改 `runtime/rt_subprocess.c`/`rt_internal.h`、`src/lower/process_calls.py`（377 行）/`mod.py`/`raises.py`（754 行）/`itertools.py`（856 行）/`natcls.py`（1119 行）；不改 `PyAdamasPopen` 结构体布局、`NAT_ATTR` 静态属性类型与 `builtin2.py`）：
+  - 新增 `Popen.poll()`：C `pa_popen_poll` 复用非阻塞 `popen_reap`，未退出返回 `pa_dyn_none()`、已退出返回退出码（同时更新 `has_rc`/`rc` 供后续 `wait`/`returncode` 使用）；lower 静态返回 `"unknown"`，避开数值 `Optional` 中 `0` 与 `None` 同机器字的问题，实测 `is None`、`print`（`None`/`0`/`7`）与 `== 0` 均与 CPython 一致。
+  - `run(input=...)`：接受 `str`/`bytes`/`None`（`unknown` 静态类型 fail-closed 拒编以防动态非字符串解引用），`input` 与显式非默认 `stdin` 同用由 C 抛 `ValueError`；Win64/POSIX 均建 stdin 管道写尽后关闭写端（忽略断管写入失败，POSIX 写期间临时忽略并恢复 `SIGPIPE`），再复用原 stdout/stderr 泵与 timeout 循环。`run` 的 `text=True` 在两平台对捕获流做 `\r\n`→`\n` 折叠（`communicate` 不做折叠）。
+  - `env=`（`run` 与 `Popen`）：收 `dict[str, str]`（静态非 dict 拒编），C 逐项校验键值类型与非法 `=`/NUL/空键后构造 POSIX `envp`（`fork` 子进程设 `environ` 后 exec，父进程立即释放）或 Win64 双 NUL 宽环境块（`CreateProcessW` 加 `CREATE_UNICODE_ENVIRONMENT`）。C 入口参数收敛避免 SysV GP 栈实参限制：`pa_subprocess_run` 7 参（`timeout` 为 double 走 FP 寄存器，GP 实参共 6 个）、`pa_popen_new` 5 参（三流模式按 21 位打包进单个 `modes`），全仓库调用点已同步。
+  - 导入与方法兼容：`Popen.wait`/`communicate` 收 0/1 个位置实参并拒绝与同名关键字重复传值（`communicate` 仍返回 `tuple[str, str]`）；支持 `from subprocess import run, Popen`（含函数内导入与 `as` 别名，经 `NAT_MODFN` 登记 `NATIVE_FACTORY` 并在 `itertools.py` 两处入口拦截回 `sp_run_gen`/`sp_popen_gen`）；支持 `from subprocess import TimeoutExpired, CalledProcessError, SubprocessError` 裸名用法（不支持异常 `as` 别名）与 `except subprocess.X`/`sp.X` 限定捕获。
+  - 析构对齐 fire-and-forget：`popen_destroy`（两平台）先非阻塞回收一次再只关闭管道与进程句柄，删除原先对未回收子进程的 `TerminateProcess`/`kill(SIGKILL)`。
+  - lead 静态审查另修一处越界写：Win64 `sp_env_block_win` 原在收尾多写 `block[used + 1] = L'\0'`，非空环境末尾会多一个 NUL 且在容量恰好用满时越界写 1 个 `wchar_t`；已改为精确双 NUL 收尾并用覆盖初始容量边界（`kl+vl=57..61`）与扩容边界的 11 组环境项探针在三档验证。
+  - 剩余差异（已写入 `docs/compatibility.md`）：捕获流恒为 `str`（`text=False` 不返回 `bytes`）；`Popen.returncode` 静态 `int` 且运行中为 `0`（判存活用 `poll() is None`）；未开管道流的 `communicate` 返回 `""` 且二次调用不缓存；超大 `input` 非并发泵存在阻塞窗口；不支持 `preexec_fn`/`encoding`/`errors`/`start_new_session`/`communicate(timeout=)` 与异常 `.returncode` 属性。
+- **新增永久回归**（全部不编号、无 `f<数字>` 前缀、UTF-8 + LF 无 BOM、不含 `posix-only` 标记；10 个 `tests/run` 正例同时进入 Linux `--merge` 与 Win `--win64` 的 `select_cases(full=True)` 全集，全集由 884 变为 **894**；1 个 `tests/fail` 负例）：
+  - argparse：[argparse_negfloat_filetype.py](../tests/run/argparse_negfloat_filetype.py)、[argparse_exit_on_error.py](../tests/run/argparse_exit_on_error.py)、[argparse_boa_metavar_formatters.py](../tests/run/argparse_boa_metavar_formatters.py)。
+  - os：[os_environ_write.py](../tests/run/os_environ_write.py)、[os_walk_listdir_more.py](../tests/run/os_walk_listdir_more.py)、[os_path_isabs_umask_ppid.py](../tests/run/os_path_isabs_umask_ppid.py)（已按 `sys.platform` 分支处理 `isabs`/`altsep` 平台差异，避免静态期望块跨平台分裂）。
+  - subprocess：[subprocess_poll_more.py](../tests/run/subprocess_poll_more.py)、[subprocess_input_text_more.py](../tests/run/subprocess_input_text_more.py)、[subprocess_env_more.py](../tests/run/subprocess_env_more.py)、[subprocess_exc_imports.py](../tests/run/subprocess_exc_imports.py)（自执行子进程模式：`sys.argv[0].endswith(".py")` 时用 `sys.executable`，PyAdamas 下直接用自身 exe，不依赖 PATH 上的 `python`/`python3`，不打印 pid/路径/`str(e)`/墙钟）。
+  - 负例：`tests/fail/os_environ_from_import.py`（`# expect: from-import os member environ`）。
+- **本机定向验证（lead 独立复跑）**：
+  - 上述 10 个正例全部满足宿主 CPython 3.11.0 实跑输出（CRLF→LF、stderr 空）== `# --- expect ---`；PyAdamas `-O0`/`-O2`/`-O3` 三档共 **30/30** 原始 stdout 字节（及合并 stderr 后）与期望块完全相等且 rc=0。环境块容量边界补充探针三档 **3/3** 与 CPython 一致；负例三档外另验编译 rc=2 且 stderr 含 `from-import os member environ`。合计 **33/33 通过、0 失败**（辅助脚本在 `build/lead-verify/run_all.py`，不入库）。
+  - 子代理阶段已验：argparse 既有 8 个相关用例（含未改期望块的 `250/251/252`）× 三档 **24/24** 通过；os 相关既有与新增 45 个非跳过用例经 `tools/win_corpus.py` 三档 **135/135**（每档 40 ok + 8 skipped）通过；subprocess 相关 16 个非跳过既有用例 × 三档 **48/48** 通过，新增 4 例另经 WSL Linux CPython 3.13（`LC_ALL=C`）验证期望文本与 Linux CPython 字节一致，POSIX C 经 WSL `gcc 14 -Wall` 零告警编译检查。
+- **原生 Windows 全量验收（`bash tools/checkall.sh --win64 --jobs 8`，默认 `build/win`）**：
+  - 机器口径同上文 `--win64` 小节（Intel64 `Family 6 Model 183`、Windows `10.0.26300`、Python 3.11.0 `D:\env\python311`、MinGW gcc 16.2.0、CMake+Ninja、`--jobs 8`，`fp_jobs=2`）。
+  - 第一次运行：`seconds=334.02s`、退出码 **1**，`failures=["ctest"]`；其余 6 个 lane 全 `rc=0`（O0/O2 已为 894 = 876 ok + 18 skipped + 0 failed，`fixedpoint` 已通过）。`ctest` 失败项仅为 `pyadamas_value_and_handoff`：53 个用例中 52 个通过，唯一 error 是 `tests/test_p0_regressions.py` 的 `TemporaryDirectory` 退出清理阶段 `shutil.rmtree` 对刚链接的 `test.exe` 抛 `NotADirectoryError: [WinError 267] 目录名称无效`（无任何值断言失败），发生在 CTest 与 `fixedpoint` 零缓存 19 单元编译及 O0/O2 全量编译并发运行期间。
+  - 无并发负载单独复跑该项：`ctest --test-dir build/win -R '^pyadamas_value_and_handoff$' --no-tests=error --output-on-failure` 通过（**1/1**，112.61s，内部 53 个测试全 OK），确认为 Windows 临时文件/AV 清理并发竞态而非代码缺陷。
+  - 第二次完整重跑（最终 `build/win/gate-win64.json`）：退出码 **0**，总耗时 **348.34s**（lane 墙钟口径 `seconds=348.343`），`failures=[]`、`fixedpoint_passed=true`，7 个 lane 全部 `rc=0`：
+
+    | lane | rc | 耗时 | 实测结果 |
+    |---|---:|---:|---|
+    | `layout` | 0 | 33.09s | 188 个声明源文件 ≤1200 行，`selfhost_split_check: OK` |
+    | `test_win_corpus` | 0 | 0.52s | 4 个策略/报告校验单测通过 |
+    | `ctest` | 0 | 129.52s | **7/7** 通过 |
+    | `win_smoke` | 0 | 80.30s | **60/60** 通过 |
+    | `fixedpoint` | 0 | 163.50s | Win64 三代固定点通过，stage2/stage3 对象与 PE 逐字节相等 |
+    | `O0` | 0 | 335.36s | 894 全集 = **876 `ok` + 18 `skipped` + 0 失败**（`raw_lf_exact=876`） |
+    | `O2` | 0 | 348.08s | 894 全集 = **876 `ok` + 18 `skipped` + 0 失败**（`raw_lf_exact=876`） |
+
+  - 哈希证据：stage1（本轮源码构建的 `pyadamas.exe`）`sha256=5a31ac87468da4d7c30f289e60d5ca34a3abe79dea96faf00db6ad6ec56ba33a`（`source_sha256=3502b1e1364f06cad253080bfa1526d5bed0936b92666afada58aac86b80dad4`）；`rt_win64_full.a` `sha256=0039c9ea9ebcdedbd7fbc2eddc8a373f20b37d6c8fd6a26ee4772e09c510986e`；stage2 与 stage3 的 `binary` 均为 `6662b9bc0c9697dc0f94b4cc5ba5278971f1999b748d230db212245b7752ec97` 且 `objects` 完全相等。
+  - 18 个 `skipped` 构成不变（O0/O2 一致）：`posix-only` 11、`requires-openblas` 2、`requires-curl` 2、`symlink-privilege` 3。
+  - 静态与布局契约：`bash tests/check_size.sh` 退出 0（`compiler layout: 188 declared sources, all <= 1200 lines`；`POST_SPLIT_EDITS["lower"]` 白名单追加登记并更新为 `8b3e272ce9226b44`，`selfhost_split_check: OK`）；`git diff --check` 通过；`python tools/check_docs_links.py`：`检查 712 个相对链接，0 个失效`（exit 0）。未改 `tools/selfhost_manifest.py`（未新增 `src/` 文件）。
+- **跨平台遗留与诚实边界**：
+  - 本轮未在本地跑 Linux `--merge`（按用户本机开发要求）。所有 `src/` 改动都在 `lower` 组（7 个分片 + `process_calls.py`，全部 ≤1200 行）；POSIX C 已做编译告警检查与跨平台分支审查，10 个新正例的期望文本均与宿主/ Linux CPython 对齐且平台差异走 `sys.platform` 分支。跨平台合并前仍应在 Linux 跑一次 `--merge`（或交给 CI `ubuntu-latest`）。
+  - 排查中确认一个**既有**（非本批引入）编译器诊断缺陷：对任何未登记的 `from os import <名字>`（即便是不存在的成员名 `no_such_member_xyz`），若紧跟 `<名字>[k] = v` 下标赋值，编译器在 `ImportFrom` 语句降级前的预扫描阶段抛内部 `IndexError: list index out of range`（rc=1 + traceback）而非干净的 `unsupported` 编译错误；`from os import environ` 在不触发该下标预扫描的路径已由本批显式 `unsup` 给出干净诊断。建议后续单独排查全局下标写预扫描对未绑定名字 `-1` 槽位的索引保护。

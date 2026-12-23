@@ -1,8 +1,7 @@
 # stdlib/sigs/os.pysig —— os 模块的声明式签名（P0 第 5 批）
 #
-# 只声明「模块级函数 + 标量常量」。保留在 C++ 的：
-# - environ（builtin_value 返回 dict，pysig 不支持容器常量）
-# - walk（返回 list[tuple]，shape 复杂）
+# 只声明「模块级函数 + 标量常量」。不在此声明的：
+# - environ（运行期 dict 快照，pysig 不支持容器常量）
 # - os.path.*（已迁到 stdlib/sigs/os/path.pysig，属于另一个模块）
 # makedirs 的 exist_ok 手工装配在 lower_import_native.cpp（§6.4），签名仍在此声明。
 """os 模块的 native 签名（17 函数 + 6 标量常量）。"""
@@ -40,10 +39,13 @@ def remove(path: str) -> None: pass
 @native("pa_os_remove")
 def unlink(path: str) -> None: pass
 def chdir(path: str) -> None: pass
-def listdir(path: str) -> list[str]: pass
-# getenv(name, default=None)：与 CPython 一致，缺失且没给默认值时返回 None。
+def listdir(path: str = ".") -> list[str]: pass
+# getenv(key, default=None)：与 CPython 一致，缺失且没给默认值时返回 None。
 # （0.952：堆类型的 None 用 NULL 指针表示，与空串可区分，不再用空串顶替。）
-def getenv(name: str, default: str | None = None) -> str | None: pass
+def getenv(key: str, default: str | None = None) -> str | None: pass
+# walk 在运行期立即物化为 list[tuple[str, list[str], list[str]]]（非生成器），兄弟目录顺序与 dirs 一致。
+def walk(top: str) -> list[tuple[str, list[str], list[str]]]: pass
+def umask(mask: int) -> int: pass
 
 # 双参函数。
 def rename(src: str, dst: str) -> None: pass

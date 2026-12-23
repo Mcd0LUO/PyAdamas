@@ -382,6 +382,17 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     push_call_ret(m, f, rvc, rtc)
 
 def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
+    if len(tg.kids) == 2 and mod_is_environ_ref(m.imports, tg.kids[0]) and not is_slice_node(tg.kids[1]):
+        # os.environ[k] = v：原下标写序是调用方先算右值 v、再算基址与键（见下方
+        # dict 分支注释）。这里右值已算好，只求值一次键并直写进程环境，不构造
+        # 临时快照 dict，也不对快照调 pa_dict_set。调用方 gen_assign_to 已因
+        # 基址 may_reenter 对 v 做 pin_borrow，键求值期间 v 保持存活。
+        kty0: str = expr_type(m, env, tg.kids[1])
+        kv0: int = gen_expr(m, f, env, tg.kids[1])
+        kv0 = coerce(m, f, kv0, kty0, IR_STR)
+        vv0: int = coerce(m, f, v, vty, IR_STR)
+        e_call_rt_void(m, f, "pa_os_environ_set", [kv0, vv0])
+        return
     base_ty: str = expr_type(m, env, tg.kids[0])
     if base_ty in ("buffer[float]", "buffer[int]"):
         gen_buffer_store(m, f, env, tg, base_ty, v, vty)

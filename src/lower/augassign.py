@@ -226,11 +226,44 @@ def aug_prescan_module(m: IrMod, body: list[Node]) -> None:
     except ValueError:
         pass
 
+def environ_augassign(m: IrMod, f: IrFn, env: Env, tg: Node, val: Node, op: str) -> None:
+    # os.environ[k] += rhs / *= n：键只求值一次（先求值并保活），再从进程环境读
+    # 现值（缺失抛 KeyError），再求值 RHS 做拼接/重复并写回进程环境。
+    if op != "+=" and op != "*=":
+        unsup("os.environ subscript augassign op " + op)
+    vty: str = expr_type(m, env, val)
+    kty: str = expr_type(m, env, tg.kids[1])
+    kv: int = gen_expr(m, f, env, tg.kids[1])
+    kv = coerce(m, f, kv, kty, IR_STR)
+    # print_pin 为键额外 retain 一份并压入语句临时栈（cleanup 释放），跨后续分配保活。
+    print_pin(m, f, kv, IR_STR)
+    cur: int = e_call_rt(m, f, "pa_os_environ_get_req", IR_STR, [kv])
+    rc_temp_push_borrowed(m, f, cur)
+    rv: int = gen_expr(m, f, env, val)
+    res: int = -1
+    if op == "+=":
+        if vty != IR_STR:
+            unsup("os.environ += rhs must be str")
+        res = e_call_rt(m, f, "pa_str_concat", IR_STR, [cur, rv])
+    else:
+        if vty != IR_INT and vty != IR_BOOL:
+            unsup("os.environ *= rhs must be int")
+        rv = coerce(m, f, rv, vty, IR_INT)
+        res = e_call_rt(m, f, "pa_str_repeat", IR_STR, [cur, rv])
+    rc_temp_push_borrowed(m, f, res)
+    e_call_rt_void(m, f, "pa_os_environ_set", [kv, res])
+
+
 def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
     h: str = n.head
     op: str = h[10:len(h) - 1]
     tg: Node = grp(n, "target:")[0]
+    if (tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2 and
+            not is_slice_node(tg.kids[1]) and mod_is_environ_ref(m.imports, tg.kids[0])):
+        # 在 aug_target 把基址折叠成 AUG_VALUE 快照前拦截，直写真实环境。
+        environ_augassign(m, f, env, tg, grp(n, "value:")[0], op)
+        return
     if tg.kind == "BIN" and (tg.head[0:11] == "Attribute(." or tg.head == "Subscript"):
         tg = aug_target(m, f, env, tg)
     elif not is_name_expr(tg):
@@ -452,10 +485,58 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     r: int = e_bin_ty(m, f, aug_bin_kind(op), nty, cur, rv)
     gen_assign_to(m, f, env, tg, r, nty)
 
+def environ_del_target(m: IrMod, tg: Node) -> bool:
+    if tg.kind != "BIN" or tg.head != "Subscript" or len(tg.kids) != 2:
+        return False
+    if is_slice_node(tg.kids[1]):
+        return False
+    return mod_is_environ_ref(m.imports, tg.kids[0])
+
+
+def environ_del_one(m: IrMod, f: IrFn, env: Env, tg: Node) -> None:
+    # del os.environ[k]：构造成对该模块引用（保留原别名 os 或 o）的私有 native
+    # 调用语句，交给 gen_stmt 走统一的求值、行号与临时栈清理。key 只求值一次。
+    call: Node = new_node("CALL", "Call")
+    call.line = tg.line
+    fn: Node = new_node("BIN", "Attribute(._environ_unset)")
+    fn.line = tg.line
+    fn.kids.append(tg.kids[0].kids[0])
+    one_group(call, "func:", fn)
+    one_group(call, "args:", tg.kids[1])
+    est: Node = new_node("BIN", "ExprStmt")
+    est.line = tg.line
+    est.kids.append(call)
+    gen_stmt(m, f, env, est)
+
+
 def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
     i: int = 0
     while i < len(stmts):
-        gen_stmt(m, f, env, stmts[i])
+        st: Node = stmts[i]
+        if st.kind == "BIN" and st.head == "Delete":
+            has_env: bool = False
+            j: int = 0
+            while j < len(st.kids):
+                if environ_del_target(m, st.kids[j]):
+                    has_env = True
+                j += 1
+            if has_env:
+                # del 多目标按书写序逐个处理：environ 键写回进程环境，其余
+                # 目标仍走原单目标 Delete 降级，顺序与逐目标语义不变。
+                j = 0
+                while j < len(st.kids):
+                    tg: Node = st.kids[j]
+                    if environ_del_target(m, tg):
+                        environ_del_one(m, f, env, tg)
+                    else:
+                        one: Node = new_node("BIN", "Delete")
+                        one.line = st.line
+                        one.kids.append(tg)
+                        gen_stmt(m, f, env, one)
+                    j += 1
+                i += 1
+                continue
+        gen_stmt(m, f, env, st)
         i += 1
 
 def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
