@@ -1,7 +1,7 @@
 #include <cstdio>
 #include <vector>
 
-static const int N = 9;
+static const int N = 10;
 
 static void fannkuch(int n, int& checksum, int& maxFlip) {
     std::vector<int> perm(n), count(n, 0), temp(n);

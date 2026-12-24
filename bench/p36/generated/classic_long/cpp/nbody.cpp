@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <vector>
 
-static const int N = 800000;
+static const int N = 3800000;
 
 static void advance(std::vector<double>& b, double dt, int steps) {
     for (int s = 0; s < steps; ++s) {

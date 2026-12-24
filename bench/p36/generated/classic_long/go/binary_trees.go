@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const N = 16
+const N = 20
 
 type Node struct {
 	left  *Node

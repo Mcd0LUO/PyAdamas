@@ -1,7 +1,7 @@
 # nbody —— 5 体问题积分（Benchmarks Game 经典浮点基准）
 import math
 
-N = 800000
+N = 3800000
 
 
 def advance(b: list[float], dt: float, steps: int) -> None:

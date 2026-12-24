@@ -1,6 +1,6 @@
 #include <cstdio>
 
-static const int N = 16;
+static const int N = 20;
 
 struct Node {
     Node* left;

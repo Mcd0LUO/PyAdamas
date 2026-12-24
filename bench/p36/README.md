@@ -2,7 +2,7 @@
 
 本目录保存 P36 的独立规范实现、输入/工作量定义、结构校验、长版生成器与历史 realistic 快照。旧 `bench/realistic/`、`bench/compare/` 和已有 `RESULTS-*` 不覆盖、不删除；新旧边界见 `p36_manifest.json` 的 `boundary`。
 
-> 2026-12-24 状态：长版 N 已在安静环境校准（PyAdamas -O3 目标 0.5–1.2s），五语言长版正确性校验 6/6 通过；P36 六任务正式 15 轮安静环境基线已执行完成（报告 `build/p36/p36-long.json` / `.md`，摘要见 [docs/testing.md](../../docs/testing.md)）；经典 12 项长版仍为规划 N，尚未正式校准/运行。
+> 2026-12-24 状态：长版 N 已在安静环境校准（PyAdamas -O3 目标 0.5–1.2s），五语言长版正确性校验 6/6 通过；P36 六任务与经典 12 项长版的正式 15 轮安静环境基线均已执行完成（报告 `build/p36/p36-long.json`/`.md` 与 `build/p36/classic-long.json`/`.md`，摘要见 [docs/testing.md](../../docs/testing.md)）；P37 编译/冷自编成本核算首轮亦已完成。
 
 ## 正确性验证
 
@@ -35,7 +35,7 @@ python bench/p36/generate_long.py --all
 - P36 长版：`generated/long/<py|go|cpp|c|rust>/<task>.<ext>`
 - 旧经典 12 项长版：`generated/classic_long/<py|go|cpp|c|rust>/<case>.<ext>`
 
-生成器不修改原始 `bench/compare` 或 `bench/realistic` 源码。P36 长版已通过五语言正确性校验；经典 12 项长版仍为规划 N，正式运行前需单独校准。
+生成器不修改原始 `bench/compare` 或 `bench/realistic` 源码。P36 长版已通过五语言正确性校验；经典 12 项长版也在 2026-12-24 完成 N 校准（固定核实测 PyAdamas `-O3` 0.492–1.316s：`fib`/`spectral_norm` 略高于 1.2s、`wordfreq` 略低于 0.5s，其余 9 项在 [0.5,1.2]s 内；全部五语言同 N 且输出一致）。
 
 ## 安静环境正式基线（2026-12-24 已执行）
 
@@ -50,7 +50,7 @@ python bench/p36/generate_long.py --all
   --md "D:\code\py\PyAdamas\build\p36\p36-long.md"
 ```
 
-经典 12 项的长版尚未校准/执行，后续按以下命令单独运行：
+经典 12 项长版已于 2026-12-24 用同一固定核/15 轮/`--max-opt` 环境执行完成（报告 `build/p36/classic-long.json` / `.md`；全部 12×5 语言输出与 oracle 一致且无噪声排除）：
 
 ```powershell
 & "C:\Program Files\Python314\python.exe" "D:\code\py\PyAdamas\tools\multilang_bench.py" `

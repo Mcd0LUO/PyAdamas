@@ -133,20 +133,20 @@
       "rust": "bench/compare/ports"
     },
     "complexity_and_provisional_n": {
-      "binary_trees": {"original_n": 12, "long_n": 16, "model": "perfect-tree nodes/work grows approximately as 2^N; +4 is about 16x"},
-      "collatz": {"original_n": 50000, "long_n": 800000, "model": "linear input range; 16x"},
-      "fannkuch": {"original_n": 8, "long_n": 9, "model": "permutation work grows about N!; +1 is about 9x at N=8"},
-      "fasta": {"original_n": 40000, "long_n": 640000, "model": "linear output length; 16x"},
-      "fib": {"original_n": 32, "long_n": 38, "model": "naive recursion grows about phi^N; +6 is about 13x"},
-      "mandelbrot": {"original_n": 350, "long_n": 1100, "model": "area is N^2; 1100/350 is about 3.14 in each dimension and about 9.9x pixels"},
-      "matmul": {"original_n": 120, "long_n": 300, "model": "dense multiplication is N^3; 2.5x dimension gives about 15.6x"},
-      "nbody": {"original_n": 50000, "long_n": 800000, "model": "linear integration steps; 16x"},
-      "nqueens": {"original_n": 12, "long_n": 14, "model": "search-tree size is case-dependent; +2 is a conservative provisional increment and must be calibrated before a formal run"},
-      "sieve": {"original_n": 500000, "long_n": 8000000, "model": "roughly N log log N; 16x is a conservative linear-range scale"},
-      "spectral_norm": {"original_n": 600, "long_n": 1500, "model": "two N^2 matrix products per iteration; 2.5x dimension gives about 6.25x"},
-      "wordfreq": {"original_n": 200000, "long_n": 3200000, "model": "linear generated token count; 16x"}
+      "binary_trees": {"original_n": 12, "long_n": 20, "model": "perfect-tree nodes/work grows approximately as 2^N; calibrated 16x over provisional 16"},
+      "collatz": {"original_n": 50000, "long_n": 1700000, "model": "linear input range; calibrated 2.125x over provisional 800000"},
+      "fannkuch": {"original_n": 8, "long_n": 10, "model": "permutation work grows about N!; +1 over provisional 9 is about 10x"},
+      "fasta": {"original_n": 40000, "long_n": 40000000, "model": "linear output length; calibrated from provisional 640000 (PyAdamas measured ~0.56s at 40M)"},
+      "fib": {"original_n": 32, "long_n": 41, "model": "naive recursion grows about phi^N; +3 over provisional 38 is about 4.24x"},
+      "mandelbrot": {"original_n": 350, "long_n": 1600, "model": "area is N^2; 1600/1100 is about 2.12x pixels over provisional 1100"},
+      "matmul": {"original_n": 120, "long_n": 500, "model": "dense multiplication is N^3; 500/300 gives about 4.63x over provisional 300"},
+      "nbody": {"original_n": 50000, "long_n": 3800000, "model": "linear integration steps; calibrated 4.75x over provisional 800000"},
+      "nqueens": {"original_n": 12, "long_n": 13, "model": "search-tree size is case-dependent; calibrated down to 13 (provisional 14 was ~1.6s, 13 is ~0.3s; discrete jump)"},
+      "sieve": {"original_n": 500000, "long_n": 30000000, "model": "roughly N log log N; calibrated 3.75x over provisional 8000000"},
+      "spectral_norm": {"original_n": 600, "long_n": 3000, "model": "two N^2 matrix products per iteration; 3000/1500 is 4x work over provisional 1500"},
+      "wordfreq": {"original_n": 200000, "long_n": 9600000, "model": "linear generated token count; calibrated 3x over provisional 3200000"}
     },
-    "note": "Long classic sources are generated into bench/p36/generated/classic_long and do not modify original sources. Formal calibration must keep all five language N values identical; C/Rust N type annotations are supported by the generator."
+    "note": "Long classic sources are generated into bench/p36/generated/classic_long and do not modify original sources. N calibrated on 2026-12-24 by timing provisional sources with PyAdamas -O3 (target 0.5-1.2s; all five languages share the same N; C/Rust N type annotations supported by the generator); nqueens is discrete (13/14 jump) and kept at 13 near the lower bound."
   },
   "variants": "bench/p36/variants/variants.json",
   "ranking_policy": {

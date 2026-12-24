@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const int N = 1500;
+static const int N = 3000;
 
 static double eval_a(int i, int j) {
     return 1.0 / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);

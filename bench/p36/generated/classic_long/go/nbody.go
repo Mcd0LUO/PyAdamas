@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-const N = 800000
+const N = 3800000
 
 func advance(b []float64, dt float64, steps int) {
 	for s := 0; s < steps; s++ {

@@ -1,4 +1,4 @@
-const N: usize = 8000000;
+const N: usize = 30000000;
 
 fn main() {
     let mut flags = vec![1i32; N];

@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const int N = 300;
+static const int N = 500;
 
 static long long *make_matrix(int n) {
     size_t count = (size_t)n * (size_t)n;

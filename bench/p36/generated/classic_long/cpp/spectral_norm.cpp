@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <vector>
 
-static const int N = 1500;
+static const int N = 3000;
 
 static double evalA(int i, int j) {
     return 1.0 / static_cast<double>((i + j) * (i + j + 1) / 2 + i + 1);

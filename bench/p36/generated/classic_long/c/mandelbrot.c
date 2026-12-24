@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-static const int N = 1100;
+static const int N = 1600;
 static const int MAXITER = 50;
 
 static long long run(int size, int maxiter) {

@@ -1,7 +1,7 @@
 #include <cstdio>
 #include <string>
 
-static const int N = 640000;
+static const int N = 40000000;
 
 static std::string build(int n) {
     long long seed = 42;

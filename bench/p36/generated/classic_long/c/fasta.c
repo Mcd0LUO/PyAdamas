@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const int N = 640000;
+static const int N = 40000000;
 
 static char *build(int n) {
     long long seed = 42;

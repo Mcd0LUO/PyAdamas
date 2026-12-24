@@ -1,5 +1,5 @@
 # fannkuch —— 全排列 + 前缀翻转（Benchmarks Game 经典基准）
-N = 9
+N = 10
 
 
 def fannkuch(n: int) -> tuple:

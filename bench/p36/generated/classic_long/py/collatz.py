@@ -1,5 +1,5 @@
 # collatz —— 1..N 的 Collatz 步数总和与最长链（整数分支 / 除法）
-N = 800000
+N = 1700000
 
 
 def steps(n: int) -> int:

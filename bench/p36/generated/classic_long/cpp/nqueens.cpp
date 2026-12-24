@@ -1,7 +1,7 @@
 #include <cstdio>
 #include <vector>
 
-static const int N = 14;
+static const int N = 13;
 
 static long long place(int row, int n, std::vector<int>& cols, std::vector<int>& d1,
                        std::vector<int>& d2) {

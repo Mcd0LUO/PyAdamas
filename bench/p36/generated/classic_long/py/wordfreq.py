@@ -1,5 +1,5 @@
 # wordfreq —— LCG 生成 N 个词并用 dict 计数（dict / str 路径）
-N = 3200000
+N = 9600000
 
 x = 12345
 counts: dict[str, int] = {}

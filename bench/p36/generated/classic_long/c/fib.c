@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-static const int N = 38;
+static const int N = 41;
 
 static long long fib(int n) {
     if (n < 2) return n;

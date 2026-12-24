@@ -1,4 +1,4 @@
-const N: i32 = 640000;
+const N: i32 = 40000000;
 
 fn build(n: i32) -> String {
     let mut seed: i64 = 42;

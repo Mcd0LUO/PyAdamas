@@ -1,5 +1,5 @@
 # binary_trees —— 完美二叉树分配与递归统计（Benchmarks Game 经典基准）
-N = 16
+N = 20
 
 
 class Node:

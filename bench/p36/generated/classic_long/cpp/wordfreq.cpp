@@ -3,7 +3,7 @@
 #include <string>
 #include <unordered_map>
 
-static const int N = 3200000;
+static const int N = 9600000;
 
 int main() {
     long long x = 12345;

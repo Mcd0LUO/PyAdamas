@@ -1,4 +1,4 @@
-const N: usize = 300;
+const N: usize = 500;
 
 fn make_matrix(n: usize) -> Vec<i64> {
     let mut out = vec![0i64; n * n];

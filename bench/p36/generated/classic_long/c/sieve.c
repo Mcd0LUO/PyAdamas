@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const int N = 8000000;
+static const int N = 30000000;
 
 int main(void) {
     int *flags = malloc((size_t)N * sizeof(int));

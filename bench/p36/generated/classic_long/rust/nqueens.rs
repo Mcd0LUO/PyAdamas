@@ -1,4 +1,4 @@
-const N: usize = 14;
+const N: usize = 13;
 
 fn place(row: usize, n: usize, cols: &mut [i32], d1: &mut [i32], d2: &mut [i32]) -> i64 {
     if row == n {

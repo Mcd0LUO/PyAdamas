@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <vector>
 
-static const int N = 8000000;
+static const int N = 30000000;
 
 int main() {
     std::vector<int> flags(N, 1);

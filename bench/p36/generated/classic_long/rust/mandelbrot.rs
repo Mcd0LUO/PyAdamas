@@ -1,4 +1,4 @@
-const N: i32 = 1100;
+const N: i32 = 1600;
 const MAXITER: i32 = 50;
 
 fn run(size: i32, maxiter: i32) -> i64 {

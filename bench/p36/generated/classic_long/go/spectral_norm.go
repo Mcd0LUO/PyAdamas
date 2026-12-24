@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-const N = 1500
+const N = 3000
 
 func evalA(i, j int) float64 {
 	return 1.0 / float64((i+j)*(i+j+1)/2+i+1)

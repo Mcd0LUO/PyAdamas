@@ -1,4 +1,4 @@
-const N: i32 = 16;
+const N: i32 = 20;
 
 struct Node {
     left: Option<Box<Node>>,

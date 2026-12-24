@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const N = 300
+const N = 500
 
 func makeMatrix(n int) []int64 {
 	out := make([]int64, n*n)

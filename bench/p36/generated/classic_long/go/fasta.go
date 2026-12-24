@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const N = 640000
+const N = 40000000
 
 func build(n int) string {
 	seed := int64(42)

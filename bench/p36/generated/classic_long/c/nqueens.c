@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const int N = 14;
+static const int N = 13;
 
 static long long place(int row, int n, int *cols, int *d1, int *d2) {
     if (row == n) return 1;

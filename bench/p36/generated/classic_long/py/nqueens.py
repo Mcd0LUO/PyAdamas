@@ -1,5 +1,5 @@
 # nqueens —— N 皇后回溯计数（递归 / 列表）
-N = 14
+N = 13
 
 
 def place(row: int, n: int, cols: list, d1: list, d2: list) -> int:

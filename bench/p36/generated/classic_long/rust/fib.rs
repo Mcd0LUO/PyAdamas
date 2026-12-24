@@ -1,4 +1,4 @@
-const N: i32 = 38;
+const N: i32 = 41;
 
 fn fib(n: i32) -> i64 {
     if n < 2 {

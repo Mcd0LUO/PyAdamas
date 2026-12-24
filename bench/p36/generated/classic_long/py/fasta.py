@@ -1,5 +1,5 @@
 # fasta —— 伪随机 DNA 序列生成 + 字符串拼接（Benchmarks Game 经典基准）
-N = 640000
+N = 40000000
 
 
 def build(n: int) -> str:

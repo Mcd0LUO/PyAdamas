@@ -1,4 +1,4 @@
-const N: i32 = 800000;
+const N: i32 = 3800000;
 
 fn advance(b: &mut [f64], dt: f64, steps: i32) {
     for _ in 0..steps {

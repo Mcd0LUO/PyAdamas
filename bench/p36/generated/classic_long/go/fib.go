@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const N = 38
+const N = 41
 
 func fib(n int) int64 {
 	if n < 2 {

@@ -1,5 +1,5 @@
 # mandelbrot —— Mandelbrot 迭代计数（浮点 / while 循环）
-N = 1100
+N = 1600
 MAXITER = 50
 
 

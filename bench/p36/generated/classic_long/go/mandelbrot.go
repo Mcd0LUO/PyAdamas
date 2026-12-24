@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const N = 1100
+const N = 1600
 const MAXITER = 50
 
 func run(size, maxiter int) int64 {

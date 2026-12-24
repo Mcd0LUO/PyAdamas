@@ -515,4 +515,34 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 | str_build | 969.90 (998.84) | 1408.09 (1479.31) | 1036.44 (1056.19) | 200.40 (209.49) | 2411.95 (2651.17) |
 
 - **可信配对聚合（min 几何平均，PyAdamas/语言，>1 表示语言更快；噪声用例排除后分母独立记录）**：Go `1.084×`（5 例，排除 `queue_sim`）、C++ `1.906×`（6 例，无排除）、C `3.267×`（4 例，排除 `obj_dispatch`/`queue_sim`）、Rust `1.163×`（5 例，排除 `obj_dispatch`）。PyAdamas 自身 6 例均满足 `median/min <= 1.10`（1.030–1.086），全部合格。
-- **报告与边界**：原始报告在 `build/p36/p36-long.json` / `.md`（未入库）；`bench/p36/README.md` 与 `bench/p36/p36_manifest.json` 已同步校准 N 和状态。经典 12 项长版（`bench/p36/generated/classic_long`）仍为规划 N、未校准/未跑正式基线；其 PyAdamas -O3 临时 N 实测除 `nqueens`(1.57s) 外多在 0.04–0.34s，后续需按 `p36_manifest.json` 的 `classic_long` 规则校准后再执行。
+- **报告与边界**：原始报告在 `build/p36/p36-long.json` / `.md`（未入库）；`bench/p36/README.md` 与 `bench/p36/p36_manifest.json` 已同步校准 N 和状态。
+- **经典 12 项长版**：`bench/p36/generated/classic_long` 的 12 项 N 也在 2026-12-24 校准（`binary_trees=20 / collatz=1700000 / fannkuch=10 / fasta=40000000 / fib=41 / mandelbrot=1600 / matmul=500 / nbody=3800000 / nqueens=13 / sieve=30000000 / spectral_norm=3000 / wordfreq=9600000`），以同一环境、命令（`--suite classic --source-dir bench/p36/generated/classic_long --lang-layout --max-opt --rounds 15`）、固定核 31、15 轮、warmup 1、CPython oracle 3 次一致执行完成。全部 12 用例 ×5 语言输出与 oracle 一致、eligible 且无噪声排除（`median/min <= 1.10`）；PyAdamas `-O3` min 为 **492.0–1315.7ms**（`wordfreq` 492ms 略低于 0.5s，`fib` 1316ms 与 `spectral_norm` 1279ms 略高于 1.2s，其余 9 项在目标区间内；`nqueens` 13/14 为离散跳变，选 13 得 527ms）。min(median) 表：
+
+| 用例 | PyAdamas | Go | C++ | C | Rust |
+|---|---|---|---|---|---|
+| binary_trees | 923.24 (978.41) | 250.77 (258.79) | 240.19 (246.60) | 223.67 (239.31) | 320.54 (335.72) |
+| collatz | 790.99 (804.24) | 1131.77 (1159.12) | 790.32 (807.12) | 824.99 (855.51) | 796.06 (821.13) |
+| fannkuch | 879.93 (905.81) | 432.04 (449.65) | 304.17 (315.57) | 283.60 (290.37) | 331.59 (334.04) |
+| fasta | 1023.47 (1048.05) | 769.36 (782.65) | 696.85 (753.27) | 567.22 (579.91) | 632.25 (652.34) |
+| fib | 1315.70 (1328.76) | 2123.74 (2175.52) | 877.58 (885.28) | 871.52 (886.27) | 1308.50 (1325.03) |
+| mandelbrot | 1184.42 (1210.22) | 524.29 (535.81) | 507.76 (522.62) | 506.00 (517.53) | 512.25 (522.46) |
+| matmul | 1097.74 (1144.93) | 319.68 (325.46) | 242.15 (245.79) | 228.84 (235.28) | 221.56 (225.54) |
+| nbody | 1042.96 (1064.79) | 1057.09 (1078.77) | 728.38 (736.74) | 704.68 (735.46) | 729.85 (742.21) |
+| nqueens | 527.32 (535.95) | 738.07 (748.79) | 671.77 (683.10) | 666.44 (675.78) | 676.52 (682.64) |
+| sieve | 1170.93 (1188.53) | 876.56 (912.98) | 844.41 (859.35) | 833.47 (853.89) | 833.28 (856.01) |
+| spectral_norm | 1279.16 (1297.42) | 1054.21 (1089.79) | 1033.28 (1066.42) | 1031.60 (1065.58) | 1219.62 (1247.81) |
+| wordfreq | 492.02 (511.91) | 711.55 (774.84) | 601.70 (653.42) | 751.48 (809.98) | 1709.26 (1811.43) |
+
+  可信配对聚合（PyAdamas/语言，全部 12 例匹配、无噪声排除）：Go `1.314×`、C++ `1.651×`、C `1.679×`、Rust `1.419×`。报告在 `build/p36/classic-long.json` / `.md`；报告中的空进程 floor 中位数 51.90ms、CPython 空解释器 101.16ms（启动计入口径）。
+
+## P37 编译与冷自编成本核算（2026-12-24，首轮，本机 Win64）
+
+- **环境与方法**：Windows 11 `10.0.26300`、Intel i9-14900HX（32 逻辑核）、宿主 Python 3.14.11、MinGW GCC 16.2.0；用 `bootstrap/build.py --build-dir build/p37/<case> --target win64 --phase all --jobs N` 测量离线种子自编（先复制 `rt_win64_full.a`，其 SHA `4fadb6ec...`；种子 `win64_seed_sha256=dd301655...`）。冷构建使用全新目录（无 objects/plan/seed cache）；阶段耗时取自 `bootstrap/build.json` 与 `objects.json`；墙钟在外部测量；峰值内存用 Windows Job Object（`KILL_ON_JOB_CLOSE` + `QueryInformationJobObject(JobObjectExtendedLimitInformation).PeakJobMemoryUsed`）记录构建进程树整体峰值，含 Python 编排器与子进程。所有构建 `rc=0`，产出二进制 SHA 均为 `43222237e9916dcf82066b08b06668f3903fbe4900cad594515414639f9b68f3`（`source_sha256=4ba97a26...`）。
+- **3 次冷构建（jobs=8，hits=0/19）**：外部墙钟 `21.12 / 20.69 / 19.61s`（中位 20.69s）；`plan_seconds 3.24/3.48/3.61`、`prepare_seconds 3.74/4.18/4.11`、`object_seconds 13.63/13.36/12.67`、`link_seconds 3.19/2.32/2.28`（含 `pa_jobs_win.c` 编译与最终链接）、`unpack_seconds 0.51/0.69/0.50`；Job 峰值 `2415.1 / 2369.3 / 2418.6 MB`。
+- **3 次无改动增量（同目录 jobs=8，hits=19/19）**：墙钟 `5.85 / 5.93 / 5.91s`；`plan_seconds 1.56/1.49/1.42`（plan-cache 命中）、`object_seconds 1.55/1.61/1.54`（19 单元校验缓存）、`link_seconds 2.24/2.31/2.46`；Job 峰值 `304.3 / 303.4 / 303.1 MB`。
+- **3 次单单元增量（jobs=8，hits=18/19）**：
+  - 摘除最慢单元 unit-014（lower，416 函数）缓存记录后重建：墙钟 `11.59 / 13.56 / 9.29s`，`object_seconds 7.29/8.68/6.04`、`link_seconds 2.21/1.89/1.29`，Job 峰值 `1069.5 / 1071.6 / 1072.2 MB`；产物二进制仍回到基线 SHA。
+  - 修改 `src/frontend/lexer.py` 单函数体内注释（unit-006 lexer，39 函数）后重建（A/B/A 交替）：墙钟 `4.74 / 5.20 / 4.69s`，`object_seconds 1.38/1.38/1.40`、`link_seconds 1.28/1.30/1.32`，Job 峰值 `369.2 / 370.1 / 364.2 MB`；恢复源码后再构建（hits=18/19 再次只重建 unit-006）墙钟 `4.65s`，二进制 SHA 恢复为基线 `43222237...`，验证缓存失效与源码恢复一致性。
+- **并发度对照（各 1 次冷构建，同源同运行库，二进制 SHA 相同）**：`--jobs 4` 墙钟 `24.55s`（`object_seconds 17.83`、峰值 `1685.1 MB`）；`--jobs 1` 墙钟 `58.91s`（`object_seconds 52.02`、峰值 `969.0 MB`；plan/prepare/link 分别 3.49/3.96/2.42s）。8 worker 相对 1 worker 的 object 阶段约 3.9×、总墙钟约 2.8×，差异来自实际并发度与内存占用，不作为算法优化收益；`plan`/`link` 和单 worker 的串行 object 是固定串行段。
+- **最慢单元与串行段**：jobs=8 冷构建中单元耗时（含调度竞争）前列为 unit-014 lower 416 函数 `8.45s`、unit-018 lower 391 `6.85s`、unit-007 lower 473 `6.31s`、unit-015 lower 477 `6.26s`、unit-000 entry 158 `5.80s`；单 worker 串行时最慢为 unit-007 lower 473 函数总 `6.64s`（compile `5.12s`）、unit-014 `5.26s`、unit-018 `4.93s`、unit-005 ir 236 `3.54s`、unit-015 `3.42s`，19 单元 object 合计 `52.02s`。Windows 上 `bootstrap/build.py` 强制 `plan_jobs=1`，规划冷态约 3.2–3.6s（热 plan-cache 约 1.4–2.2s）；`link` 阶段约 1.3–3.2s 为串行段（含 `pa_jobs_win.c` 与最终 `gcc` 链接）。
+- **正确性与安全边界**：`python bootstrap/test_build.py` 实测 **90 tests in 103.200s ... OK**（含种子缓存篡改恢复、规划/接口/汇编契约、缓存键与对象完整性等）；冷构建 3 次 hits=0 证明无缓存自编；单单元记录摘除与源码编辑均恰命中 18/19 并重建 1 单元；`pyadamas.exe --version` 验证 0.146s 输出 `pyadamas 0.953.0`。原始证据在 `build/p37/report.json` 与 `build/p37/*.py`（临时脚本，未入库；本轮未改构建实现或资源上限）。

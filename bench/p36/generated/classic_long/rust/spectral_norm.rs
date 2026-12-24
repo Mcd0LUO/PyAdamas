@@ -1,4 +1,4 @@
-const N: usize = 1500;
+const N: usize = 3000;
 
 fn eval_a(i: usize, j: usize) -> f64 {
     1.0 / (((i + j) * (i + j + 1) / 2 + i + 1) as f64)

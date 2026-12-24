@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const N = 9
+const N = 10
 
 func fannkuch(n int) (int, int) {
 	perm := make([]int, 0, n)

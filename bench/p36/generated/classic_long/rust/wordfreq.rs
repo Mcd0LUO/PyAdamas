@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-const N: i32 = 3200000;
+const N: i32 = 9600000;
 
 fn main() {
     let mut x: i64 = 12345;

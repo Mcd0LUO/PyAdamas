@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstdint>
 
-static const int N = 800000;
+static const int N = 1700000;
 
 static int64_t steps(int64_t n) {
     int64_t c = 0;

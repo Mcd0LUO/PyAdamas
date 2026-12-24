@@ -6,7 +6,7 @@ import (
 	"strconv"
 )
 
-const N = 3200000
+const N = 9600000
 
 func main() {
 	x := int64(12345)

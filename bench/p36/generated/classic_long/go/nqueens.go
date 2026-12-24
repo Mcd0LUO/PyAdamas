@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 
-const N = 14
+const N = 13
 
 func place(row, n int, cols, d1, d2 []int) int {
 	if row == n {

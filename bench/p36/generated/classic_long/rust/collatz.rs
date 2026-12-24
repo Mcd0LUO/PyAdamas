@@ -1,4 +1,4 @@
-const N: i64 = 800000;
+const N: i64 = 1700000;
 
 fn steps(mut n: i64) -> i64 {
     let mut c: i64 = 0;

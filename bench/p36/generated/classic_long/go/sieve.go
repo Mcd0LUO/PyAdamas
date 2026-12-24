@@ -3,7 +3,7 @@ package main
 
 import "fmt"
 
-const N = 8000000
+const N = 30000000
 
 func main() {
 	flags := make([]int32, N)

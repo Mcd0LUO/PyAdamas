@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const int N = 3200000;
+static const int N = 9600000;
 
 typedef struct {
     char key[8];

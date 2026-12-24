@@ -1,7 +1,7 @@
 #include <cstdio>
 #include <vector>
 
-static const int N = 300;
+static const int N = 500;
 
 static std::vector<long long> makeMatrix(int n) {
     std::vector<long long> out(static_cast<size_t>(n) * n);

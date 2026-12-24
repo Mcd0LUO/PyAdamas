@@ -1,5 +1,5 @@
 # spectral_norm —— 谱范数迭代（Benchmarks Game 经典浮点基准）
-N = 1500
+N = 3000
 
 
 def eval_a(i: int, j: int) -> float:

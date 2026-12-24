@@ -1,4 +1,4 @@
-const N: usize = 9;
+const N: usize = 10;
 
 fn fannkuch(n: usize) -> (i32, i32) {
     let mut perm: Vec<i32> = vec![0i32; n];

@@ -1,5 +1,5 @@
 # matmul —— 整数矩阵乘法（连续内存访问 / 嵌套循环）
-N = 300
+N = 500
 
 
 def make(n: int) -> list:

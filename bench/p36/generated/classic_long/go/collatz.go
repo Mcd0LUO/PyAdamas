@@ -3,7 +3,7 @@ package main
 
 import "fmt"
 
-const N = 800000
+const N = 1700000
 
 func steps(n int64) int64 {
 	var c int64 = 0

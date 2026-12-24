@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const int N = 9;
+static const int N = 10;
 
 static void fannkuch(int n, int *checksum, int *max_flip) {
     int *perm = malloc((size_t)n * sizeof(int));
