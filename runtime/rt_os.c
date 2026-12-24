@@ -969,6 +969,33 @@ PyAdamasStr* pa_os_environ_get_req(PyAdamasStr* k) {
 #endif
 }
 
+/* os.environ.pop(key[, default])：命中则删除并返回原值；缺失时返回 default 或抛 KeyError。
+   default 的所有权移交规则与 pa_dict_pop 一致：命中时在 C 侧递减一份，缺失时转交调用方。 */
+PyAdamasStr* pa_os_environ_pop(PyAdamasStr* k, int64_t has_def, PyAdamasStr* def) {
+    if (!k || k->len <= 0) pa_raise_c("KeyError", k ? k->data : "");
+    PyAdamasStr* cur = pa_os_getenv(k, NULL);
+    if (!cur) {
+        if (has_def) return def;
+        pa_raise_c("KeyError", k->data);
+    }
+    if (has_def) pa_rc_dec((void*)def);
+    pa_gc_pin(cur);
+    pa_os_environ_unset(k);
+    pa_gc_unpin(cur);
+    return cur;
+}
+
+/* os.environ.update(dict[str, str])：按 dict 插入顺序逐项写回进程环境。 */
+void pa_os_environ_update_dict(PyAdamasDict* d) {
+    if (!d) return;
+    int64_t n = d->len;
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasStr* k = (PyAdamasStr*)(uintptr_t)pa_dict_key_at(d, i);
+        PyAdamasStr* v = (PyAdamasStr*)(uintptr_t)pa_dict_val_at(d, i);
+        pa_os_environ_set(k, v);
+    }
+}
+
 PyAdamasDict* pa_os_environ(void) {
     PyAdamasDict* out = pa_dict_new(1, 1, 1, -1, -1);
     pa_gc_pin(out);
@@ -1220,12 +1247,19 @@ static PyAdamasList* stat_fill(const char* path, int follow) {
     (void)follow;
     struct _stat64 st;
     if (win_stat_utf8(path, &st) != 0) os_raise_path(path, errno);
+    int64_t atime_ns = (int64_t)st.st_atime * 1000000000LL;
+    int64_t mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
+    int64_t ctime_ns = (int64_t)st.st_ctime * 1000000000LL;
 #else
     struct stat st;
     int rc = follow ? stat(path, &st) : lstat(path, &st);
     if (rc != 0) os_raise_path(path, errno);
+    int64_t atime_ns = (int64_t)st.st_atim.tv_sec * 1000000000LL + (int64_t)st.st_atim.tv_nsec;
+    int64_t mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+    int64_t ctime_ns = (int64_t)st.st_ctim.tv_sec * 1000000000LL + (int64_t)st.st_ctim.tv_nsec;
 #endif
-    PyAdamasList* l = pa_list_new(10, 0);
+    /* 前 10 项保持 CPython stat_result 十个整数项顺序；尾部追加纳秒字段。 */
+    PyAdamasList* l = pa_list_new(13, 0);
     pa_list_append(l, (int64_t)st.st_mode, 0);
     pa_list_append(l, (int64_t)st.st_ino, 0);
     pa_list_append(l, (int64_t)st.st_dev, 0);
@@ -1236,6 +1270,9 @@ static PyAdamasList* stat_fill(const char* path, int follow) {
     pa_list_append(l, (int64_t)st.st_atime, 0);
     pa_list_append(l, (int64_t)st.st_mtime, 0);
     pa_list_append(l, (int64_t)st.st_ctime, 0);
+    pa_list_append(l, atime_ns, 0);
+    pa_list_append(l, mtime_ns, 0);
+    pa_list_append(l, ctime_ns, 0);
     return l;
 }
 

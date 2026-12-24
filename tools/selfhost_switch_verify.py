@@ -78,6 +78,8 @@ def sha256_file(path):
 
 
 def run(cmd, cwd=None, env=None, timeout=120, stdin_data=None):
+    if os.name == "nt" and cmd and isinstance(cmd[0], str) and cmd[0].endswith(".py"):
+        cmd = [sys.executable] + list(cmd)
     try:
         return subprocess.run(cmd, cwd=cwd, env=env, timeout=timeout,
                               input=stdin_data, stdout=subprocess.PIPE,

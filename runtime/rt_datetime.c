@@ -787,6 +787,68 @@ PyAdamasPath* pa_path_parent(PyAdamasPath* p) {
     return pa_path_adopt(str_seal(out));
 }
 
+static void path_parents_push(PyAdamasList* out, const char* data, int64_t n) {
+    PyAdamasStr* s = str_alloc_raw(n);
+    if (n > 0) memcpy((char*)s->data, data, (size_t)n);
+    /* 切片已是归一后的父路径，直接接管产生者引用（再走 pa_path_new 会多分配一条串）。 */
+    pa_list_append(out, (int64_t)pa_path_adopt(str_seal(s)), 2);
+}
+
+/* pathlib.Path.parents：从直接父目录到根（CPython 顺序），相对路径最后一项是 "."。 */
+PyAdamasList* pa_path_parents(PyAdamasPath* p) {
+    PyAdamasList* out = pa_list_new(0, 1);
+    pa_gc_pin(out);
+    PyAdamasStr* s = p ? p->path : NULL;
+    int64_t n = s ? s->len : 0;
+    char* buf = (char*)malloc((size_t)n + 2);
+    if (!buf) {
+        pa_gc_unpin(out);
+        panic_c("out of memory");
+    }
+    if (n > 0) memcpy(buf, s->data, (size_t)n);
+    buf[n] = 0;
+    int64_t len = n;
+    if (len <= 0) {
+        buf[0] = '.';
+        buf[1] = 0;
+        len = 1;
+    }
+    while (1) {
+        if (len == 1 && buf[0] == '.') break;
+#if defined(_WIN32)
+        int64_t drv = dt_win_drive(buf, len);
+        if (drv == 2 && (len == 2 || (len == 3 && dt_is_sep(buf[2])))) break;
+        int64_t root_end = (len > drv && dt_is_sep(buf[drv])) ? drv + 1 : drv;
+        int64_t end = len;
+        while (end > root_end && dt_is_sep(buf[end - 1])) --end;
+        int64_t i = end;
+        while (i > root_end && !dt_is_sep(buf[i - 1])) --i;
+        int64_t cut = i;
+        while (cut > root_end && dt_is_sep(buf[cut - 1])) --cut;
+        if (cut == 0 && root_end > 0) cut = root_end;
+#else
+        if (len == 1 && buf[0] == '/') break;
+        int64_t end = len;
+        while (end > 0 && buf[end - 1] == '/') --end;
+        int64_t i = end;
+        while (i > 0 && buf[i - 1] != '/') --i;
+        int64_t cut = i;
+        while (cut > 1 && buf[cut - 1] == '/') --cut;
+#endif
+        if (cut == len) break;
+        if (cut == 0) {
+            path_parents_push(out, ".", 1);
+            break;
+        }
+        path_parents_push(out, buf, cut);
+        buf[cut] = 0;
+        len = cut;
+    }
+    free(buf);
+    pa_gc_unpin(out);
+    return out;
+}
+
 static char* path_cstr(PyAdamasPath* p) {
     PyAdamasStr* s = p->path;
     int64_t n = s ? s->len : 0;

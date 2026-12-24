@@ -51,7 +51,14 @@ usage 合并、子命令区）。
 - 元组 metavar 支持 len 与 nargs 匹配的组合（nargs=None/? 需单元素元组，+ 与
   二元素元组，N 与 N 元素元组，* 支持一或二元素元组），注册期校验长度；位置
   参数元组 metavar 在 CPython 3.11 的 format_help 自身会崩溃，本实现输出非崩溃文本。
-- fromfile_prefix_chars/prefix_chars/conflict_handler 仅接受参数不实现。
+- prefix_chars 支持自定义前缀：单前缀短选项 bundling（如 +ab）、双前缀长选项与
+  -- 风格缩写；单前缀多字符选项按精确选项名匹配。负数样式判断仍只认 '-' 开头。
+- fromfile_prefix_chars 支持逐行读取文件、递归展开并调用 convert_arg_line_to_args；
+  文件打开失败抛 ArgumentError（exit_on_error=True 时转 error 退出码 2）。
+- conflict_handler 支持 "error"（默认）与 "resolve"：resolve 移除旧 action 冲突的选项串，
+  旧 action 无选项串后从解析器/分组/互斥组摘除；其他值构造期抛 ValueError。
+- 自定义 Action 子类不作分派：action 不是内建字符串也不是 BooleanOptionalAction 类对象时
+  构造期显式抛 ValueError（不静默按 store 处理）。
 - 模块级常量用字符串（SUPPRESS 等；pyadamas 的模块成员表不导出 list/对象）。
 """
 
@@ -210,6 +217,41 @@ def _in_actions(actions: list[_Action], target: _Action) -> bool:
         if x is target:
             return True
     return False
+
+
+def _list_remove_action(items: list[_Action], target: _Action) -> None:
+    i = 0
+    while i < len(items):
+        if items[i] is target:
+            del items[i]
+            return
+        i += 1
+
+
+def _split_file_lines(text: str) -> list[str]:
+    # str.splitlines 的 ASCII/CRLF 子集：按 \r、\n、\r\n 分行，不带行尾。
+    lines: list[str] = []
+    cur: list[str] = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\r":
+            if i + 1 < len(text) and text[i + 1] == "\n":
+                i += 1
+            lines.append("".join(cur))
+            cur = []
+            i += 1
+            continue
+        if c == "\n":
+            lines.append("".join(cur))
+            cur = []
+            i += 1
+            continue
+        cur.append(c)
+        i += 1
+    if len(cur) > 0:
+        lines.append("".join(cur))
+    return lines
 
 
 class _Action:
@@ -533,6 +575,8 @@ class ArgumentParser:
         self.formatter_class = formatter_class
         self.exit_on_error = exit_on_error
         self.prefix_chars = prefix_chars
+        if conflict_handler != "error" and conflict_handler != "resolve":
+            raise ValueError("invalid conflict_resolution value: '" + conflict_handler + "'")
         self.conflict_handler = conflict_handler
         self.fromfile_prefix_chars = fromfile_prefix_chars
         self._actions = []
@@ -576,6 +620,32 @@ class ArgumentParser:
                             conflicts.append(x)
                         raise ArgumentError("argument " + "/".join(names) +
                             ": conflicting option strings: " + ", ".join(conflicts))
+
+    def _remove_action(self, target: _Action) -> None:
+        _list_remove_action(self._actions, target)
+        for g in self._action_groups:
+            _list_remove_action(g._group_actions, target)
+        for m in self._mutually_exclusive_groups:
+            _list_remove_action(m._group_actions, target)
+
+    def _resolve_option_conflict(self, s: str) -> None:
+        # conflict_handler="resolve"：把冲突的旧选项串从旧 action 移除；
+        # 旧 action 没有任何选项串后从解析器/分组/互斥组摘除（同 CPython）。
+        acts: list[_Action] = []
+        for a in self._actions:
+            acts.append(a)
+        for a in acts:
+            found = False
+            kept: list[str] = []
+            for os2 in a.option_strings:
+                if os2 == s:
+                    found = True
+                else:
+                    kept.append(os2)
+            if found:
+                a.option_strings = kept
+                if len(kept) == 0:
+                    self._remove_action(a)
 
     def _merge_parent(self, parent: ArgumentParser) -> None:
         for pa in parent._actions:
@@ -721,57 +791,73 @@ class ArgumentParser:
             elif _is_noncallable_primitive(type):
                 if not _is_code_addr_int(type):
                     raise ValueError(repr(type) + " is not callable")
-        optional = names[0][0] == "-"
+        optional = names[0][0] in self.prefix_chars
         orig_strings: list[str] = []
         option_strings: list[str] = []
         negs: list[str] = []
         d = ""
         if optional:
             for s in names:
-                if s[0] != "-":
-                    raise ValueError("expected an option starting with '-'")
-                for prev in self._actions:
-                    for os2 in prev.option_strings:
-                        if os2 == s:
-                            confl: list[str] = []
-                            for ns3 in names:
-                                for os3 in prev.option_strings:
-                                    if os3 == ns3:
-                                        confl.append(ns3)
-                            sep = " option string: "
-                            if len(confl) > 1:
-                                sep = " option strings: "
-                            allnames = "/".join(names)
-                            raise ArgumentError("argument " + allnames +
-                                ": conflicting" + sep + ", ".join(confl))
+                if not (s[0] in self.prefix_chars):
+                    raise ValueError("invalid option string " + repr(s) +
+                        ": must start with a character " + repr(self.prefix_chars))
+            for s in names:
+                if self.conflict_handler == "resolve":
+                    self._resolve_option_conflict(s)
+                else:
+                    for prev in self._actions:
+                        for os2 in prev.option_strings:
+                            if os2 == s:
+                                confl: list[str] = []
+                                for ns3 in names:
+                                    for os3 in prev.option_strings:
+                                        if os3 == ns3:
+                                            confl.append(ns3)
+                                sep = " option string: "
+                                if len(confl) > 1:
+                                    sep = " option strings: "
+                                allnames = "/".join(names)
+                                raise ArgumentError("argument " + allnames +
+                                    ": conflicting" + sep + ", ".join(confl))
                 orig_strings.append(s)
             option_strings = list(orig_strings)
             if act_name == "BooleanOptionalAction":
+                dd: str = self.prefix_chars[0] + self.prefix_chars[0]
                 expanded: list[str] = []
                 for s0 in option_strings:
                     expanded.append(s0)
-                    if len(s0) >= 2 and s0[0] == "-" and s0[1] == "-":
-                        expanded.append("--no-" + s0[2:])
+                    if len(s0) >= 2 and s0[0] == dd[0] and s0[1] == dd[1]:
+                        expanded.append(dd + "no-" + s0[2:])
                 for s0 in expanded:
-                    if len(s0) >= 5 and s0[:5] == "--no-":
+                    if len(s0) >= len(dd) + 3 and s0[:len(dd) + 3] == dd + "no-":
                         negs.append(s0)
                 option_strings = expanded
-                for prev in self._actions:
-                    for os2 in prev.option_strings:
-                        for s1 in option_strings:
-                            if os2 == s1:
-                                raise ArgumentError("argument " + "/".join(option_strings) +
-                                    ": conflicting option string: " + s1)
+                if self.conflict_handler == "resolve":
+                    for s1 in option_strings:
+                        self._resolve_option_conflict(s1)
+                else:
+                    for prev in self._actions:
+                        for os2 in prev.option_strings:
+                            for s1 in option_strings:
+                                if os2 == s1:
+                                    raise ArgumentError("argument " + "/".join(option_strings) +
+                                        ": conflicting option string: " + s1)
                 nargs = 0
             # dest 由调用者原始给的选项名推断（CPython _get_optional_kwargs）
             # 跨模块默认参数与模块内 _UNSET 不保证同一身份，用 == 比较
             if dest == _UNSET or dest is None:
                 d = orig_strings[0]
                 for s in orig_strings:
-                    if len(s) > 1 and s[0] == "-" and s[1] == "-":
+                    if len(s) > 1 and s[0] in self.prefix_chars and s[1] in self.prefix_chars:
                         d = s
                         break
-                d = d.lstrip("-").replace("-", "_")
+                i_d = 0
+                while i_d < len(d) and d[i_d] in self.prefix_chars:
+                    i_d += 1
+                d2 = d[i_d:]
+                if len(d2) == 0:
+                    raise TypeError("dest= is required for options like " + repr(orig_strings[0]))
+                d = d2.replace("-", "_")
             else:
                 d = str(dest)
         else:
@@ -895,11 +981,14 @@ class ArgumentParser:
         return name in str(self.formatter_class)
 
     def _looks_like_option(self, s: str) -> bool:
-        if len(s) < 2 or s[0] != "-":
+        if len(s) < 2 or not (s[0] in self.prefix_chars):
             return False
         if _is_negative_number(s) and not self._has_negative_number_optionals:
             return False
         return True
+
+    def _is_long_opt(self, s: str) -> bool:
+        return len(s) > 2 and s[0] in self.prefix_chars and s[1] in self.prefix_chars
 
     def _metavar(self, a: _Action) -> str:
         if _is_multi_metavar(a.metavar):
@@ -1500,6 +1589,40 @@ class ArgumentParser:
         sys.stdout.write(s + "\n")
         self.exit(0)
 
+    def convert_arg_line_to_args(self, arg_line: str) -> list[str]:
+        return [arg_line]
+
+    def _read_args_from_files(self, arg_strings: list[str]) -> list[str]:
+        # fromfile_prefix_chars：以前缀字符开头的实参从文件逐行读取并递归展开。
+        fc: str = ""
+        if isinstance(self.fromfile_prefix_chars, str):
+            fc = self.fromfile_prefix_chars
+        if len(fc) == 0:
+            return arg_strings
+        new_args: list[str] = []
+        for arg_string in arg_strings:
+            if len(arg_string) == 0 or not (arg_string[0] in fc):
+                new_args.append(arg_string)
+                continue
+            path = arg_string[1:]
+            try:
+                fp = open(path)
+                try:
+                    text = fp.read()
+                finally:
+                    fp.close()
+            except OSError as err:
+                raise ArgumentError(str(err))
+            lines = _split_file_lines(text)
+            file_args: list[str] = []
+            for line in lines:
+                for arg in self.convert_arg_line_to_args(line):
+                    file_args.append(arg)
+            expanded = self._read_args_from_files(file_args)
+            for arg in expanded:
+                new_args.append(arg)
+        return new_args
+
     def _count_option_values(self, a: _Action, args: list[str],
                              start: int) -> int:
         if _is_zero_action(a.action):
@@ -1552,9 +1675,11 @@ class ArgumentParser:
                 i += 1
                 continue
             take = 0
-            if _is_long(tok):
-                eq = tok.find("=")
-                name = tok if eq < 0 else tok[:eq]
+            eq0 = tok.find("=")
+            name0 = tok if eq0 < 0 else tok[:eq0]
+            if self._is_long_opt(tok) or self._find_exact(name0) is not None:
+                eq = eq0
+                name = name0
                 a = self._match_long(name, tok)
                 if a is None:
                     opts.append(tok)
@@ -1573,7 +1698,7 @@ class ArgumentParser:
                     rest_val = None
                 k = 0
                 while k < len(head):
-                    opt = "-" + head[k]
+                    opt = tok[0] + head[k]
                     a2 = self._find_exact(opt)
                     if a2 is None:
                         break
@@ -1604,6 +1729,8 @@ class ArgumentParser:
 
     def _parse_known(self, args: list[str],
                      namespace: Optional[Namespace]) -> tuple[Namespace, list[str]]:
+        if self.fromfile_prefix_chars is not None:
+            args = self._read_args_from_files(args)
         ns = Namespace()
         if not (namespace is None):
             ns = namespace
@@ -1633,12 +1760,13 @@ class ArgumentParser:
                 i += 1
                 continue
             if not only_pos and self._looks_like_option(tok):
-                if _is_long(tok):
-                    eq = tok.find("=")
-                    name = tok
+                eq0 = tok.find("=")
+                name0 = tok if eq0 < 0 else tok[:eq0]
+                if self._is_long_opt(tok) or self._find_exact(name0) is not None:
+                    eq = eq0
+                    name = name0
                     explicit: object = None
                     if eq >= 0:
-                        name = tok[:eq]
                         explicit = tok[eq + 1:]
                     a = self._match_long(name, tok)
                     if a is None:
@@ -1669,7 +1797,7 @@ class ArgumentParser:
                     k = 0
                     consumed_next = False
                     while k < len(head):
-                        opt = "-" + head[k]
+                        opt = tok[0] + head[k]
                         a = None
                         for act in self._actions:
                             for s in act.option_strings:

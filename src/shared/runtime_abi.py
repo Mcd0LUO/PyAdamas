@@ -111,7 +111,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_dict_values pa_enumerate_list pa_event_wait pa_exc_class_obj pa_exc_value_args pa_exc_value_cause "
     "pa_exc_value_context pa_exc_value_str pa_exc_value_type_name pa_file_encoding pa_file_errors "
     "pa_file_mode pa_file_name pa_future_exception pa_iter_chain_from_iterable pa_list_copy pa_list_reversed "
-    "pa_lock_acquire pa_path_absolute pa_path_iterdir pa_path_name pa_path_new pa_path_parent pa_path_parts "
+    "pa_lock_acquire pa_path_absolute pa_path_iterdir pa_path_name pa_path_new pa_path_parent pa_path_parents pa_path_parts "
     "pa_path_read_bytes pa_path_resolve pa_path_stem pa_path_str pa_path_suffix pa_queue_get pa_queue_join "
     "pa_range_repr pa_range_to_list pa_repr_bytes pa_repr_dict_any pa_repr_set pa_repr_str pa_sem_acquire "
     "pa_sha256_digest pa_sha256_hex pa_str_capwords pa_str_encode pa_str_to_list pa_str_wrap_list "
@@ -124,7 +124,7 @@ RT_PROTOTYPES: list[str] = [
     "ppiii pa_bytes_slice pa_list_slice pa_str_slice",
     "ppiiii pa_set_from_list",
     "ppiiiii pa_dict_from_pairs",
-    "ppip pa_sorted_list pa_str_char_at_cursor",
+    "ppip pa_os_environ_pop pa_sorted_list pa_str_char_at_cursor",
     "ppipiii pa_file_open",
     "ppp pa_asyncgen_athrow pa_big_add pa_big_and pa_big_floordiv pa_big_fmt pa_big_lshift pa_big_mod "
     "pa_big_mul pa_big_or pa_big_pow pa_big_rshift pa_big_sub pa_big_xor pa_bytes_concat pa_complex_add "
@@ -140,8 +140,8 @@ RT_PROTOTYPES: list[str] = [
     "v pa_eh_leave pa_exc_clear pa_exc_done pa_lang_gaps_enable pa_re_purge",
     "vi pa_check_seq_send pa_print_u64 pa_vt_join pa_vt_sleep",
     "vp pa_dict_clear pa_event_set pa_file_close pa_file_flush pa_gen_close pa_handler_rearm "
-    "pa_handler_suspend pa_list_reverse pa_lock_release pa_os_remove pa_os_rmdir pa_queue_task_done "
-    "pa_sem_release",
+    "pa_handler_suspend pa_list_reverse pa_lock_release pa_os_environ_update_dict pa_os_remove "
+    "pa_os_rmdir pa_queue_task_done pa_sem_release",
     "vpf pa_chan_send_f",
     "vpi pa_chan_send pa_future_add_callback pa_future_set_result pa_list_del_index pa_list_inplace_repeat "
     "pa_list_set_len pa_queue_put_nowait",

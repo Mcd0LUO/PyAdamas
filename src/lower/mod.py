@@ -322,6 +322,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     if dyn_slot >= 0:
                         f.ann_unknown[dyn_slot] = 1
             vals: list[Node] = maybe_grp(n, "value:")
+            if len(vals) > 0 and mod_is_environ_ref(m.imports, vals[0]):
+                unsup("os.environ is a process-environment snapshot; copy with dict(os.environ) or write via os.environ[key] = value")
             if not vals:
                 # `p：Point` 只声明 —— 分配零填充 payload（未初始化 = 零）。
                 if struct_find(m.semantic.c_imports, ty) >= 0:
@@ -394,6 +396,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         if h == "Assign":
             vals2: list[Node] = grp(n, "value:")
+            if len(vals2) > 0 and mod_is_environ_ref(m.imports, vals2[0]):
+                unsup("os.environ is a process-environment snapshot; copy with dict(os.environ) or write via os.environ[key] = value")
             v2: int = -1
             vty2: str = ""
             want0: str = ""

@@ -133,9 +133,10 @@ tick check-prelude
 for f in tests/*.py; do
     match "$f" || continue
     name=$(basename "$f")
-    # R74 流水线专项测试（tools/selfhost_train.py 的单元测试）是 CPython 脚本，
-    # 用了 pathlib.Path.parents / os.stat_result.st_mtime_ns 等 pyadamas 子集外
-    # 的 CPython 属性；由 `python3 tests/test_train*.py` 单独跑，不进入编译器套件。
+    # R74 流水线专项测试（tools/selfhost_train.py / selfhost_refs.py 的单元测试）是
+    # CPython 脚本（import unittest / concurrent.futures 等不在 pyadamas check 子集）；
+    # 由 CPython 单测入口跑：test_train_refs.py 已进 bootstrap/gate.py 的 unittest lane，
+    # test_selfhost_train.py 仍由 `python3 tests/test_selfhost_train.py` 单独跑。
     case "$name" in test_selfhost_train.py|test_train_refs.py) continue ;; esac
     printf '  %-28s ' "$name"
     if "$PYADAMAS" check "$f" > "$BUILD/check.txt" 2>&1; then

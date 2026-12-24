@@ -444,10 +444,11 @@ def struct_time_field_idx(attr: str) -> int:
 
 
 def stat_result_field_idx(attr: str) -> int:
-    # 字段顺序与 CPython stat_result 的十个整数项一致。
+    # 前 10 项与 CPython stat_result 的十个整数项一致；尾部追加三个纳秒字段。
     names: list[str] = ["st_mode",  "st_ino",  "st_dev",   "st_nlink",
                          "st_uid",   "st_gid",  "st_size",  "st_atime",
-                         "st_mtime", "st_ctime"]
+                         "st_mtime", "st_ctime",
+                         "st_atime_ns", "st_mtime_ns", "st_ctime_ns"]
     for i, item in enumerate(names):
         if item == attr:
             return i

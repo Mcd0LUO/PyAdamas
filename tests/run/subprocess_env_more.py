@@ -49,8 +49,8 @@ def main():
     r3 = subprocess.run(self_cmd(["--child-env"]), env=None, capture_output=True, text=True)
     print("run_env_none:", r3.returncode, repr(r3.stdout))
 
-    # 传 dict[str, str] 变量（父环境快照再加一个键）：既保留快照里的父键又有新增键。
-    snap: dict[str, str] = os.environ
+    # 传 dict[str, str] 变量（父环境副本再加一个键）：既保留副本里的父键又有新增键。
+    snap: dict[str, str] = dict(os.environ)
     snap["PYA_K1"] = "v1"
     r4 = subprocess.run(self_cmd(["--child-env"]), env=snap, capture_output=True, text=True)
     print("run_env_var_dict:", r4.returncode, repr(r4.stdout))

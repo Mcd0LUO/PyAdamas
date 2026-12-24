@@ -733,6 +733,11 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             kd12: int = e_const_int(m, f, heap_arg_of(m.imports, ety14))
             e_call_rt_void(m, f, "pa_list_insert", [recv12, idx12, vv12, kd12])
             return e_const_none(m, f)
+    # os.environ 的写回方法（pop/update）直接作用于进程环境；clear/popitem/setdefault 显式拒绝，
+    # 避免对快照 dict 调用后静默丢失修改。须排在 dict.clear() 通用分支之前。
+    if (attr in ("pop", "update", "clear", "popitem", "setdefault") and
+            mod_is_environ_ref(m.imports, fn0.kids[0])):
+        return gen_environ_method_call(m, f, env, n, fn0, attr, args, rty)
     # cover2：list.clear() / dict.clear()：
     # list → pa_list_set_len(recv, 0)；dict → pa_dict_clear(recv)。
     if attr == "clear":
@@ -971,6 +976,63 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         return vcp
     unsup("method call ." + attr + " rty=" + rty)
     return 0
+
+
+def gen_environ_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                            attr: str, args: list[Node], rty: str) -> int:
+    # os.environ 快照上的写方法：pop/update 真写回进程环境；其余变异方法显式拒编。
+    if attr == "pop":
+        m_arity(attr, args, 1, 2)
+        kty: str = expr_type(m, env, args[0])
+        if kty != IR_STR:
+            unsup("os.environ.pop() key must be str")
+        kv: int = eval_before_args(m, f, env, args[0], args, 1)
+        has: int = e_const_int(m, f, 0)
+        dv: int = e_const_int(m, f, 0)
+        if len(args) == 2:
+            dty: str = expr_type(m, env, args[1])
+            if dty != IR_STR:
+                unsup("os.environ.pop() default must be str")
+            has = e_const_int(m, f, 1)
+            dv = gen_expr(m, f, env, args[1])
+            dv = coerce_receiver(m, f, dv, dty, IR_STR)
+            dict_retain_own(m, f, dv, IR_STR, own_kind_ty(m.imports, IR_STR))
+        v4: int = e_call_rt(m, f, "pa_os_environ_pop", IR_STR, [kv, has, dv])
+        rc_temp_push_borrowed(m, f, v4)
+        return v4
+    if attr == "update":
+        if len(args) > 1:
+            unsup("os.environ.update() argument count")
+        if len(args) == 1:
+            aty: str = expr_type(m, env, args[0])
+            an0: Node = args[0]
+            empty_dict: int = 0
+            if an0.head == "Dict" and len(an0.kids) == 0 and len(an0.groups) == 0:
+                empty_dict = 1
+            if ty_is_dict_ty(aty) == 0 or m.semantic.types.dict_key(aty) != IR_STR or m.semantic.types.dict_value(aty) != IR_STR:
+                if empty_dict == 0:
+                    unsup("os.environ.update() requires dict[str, str]")
+            elif empty_dict == 0:
+                ov: int = gen_expr(m, f, env, args[0])
+                e_call_rt_void(m, f, "pa_os_environ_update_dict", [ov])
+        ig: int = 0
+        while ig < len(n.groups):
+            lab: str = n.groups[ig].label
+            if lab.startswith("keyword ") and lab != "args:":
+                kn: str = lab[8:len(lab) - 1]
+                if kn == "" or kn[0] == "*":
+                    unsup("os.environ.update() does not support ** unpacking")
+                kval: Node = n.groups[ig].kids[0]
+                kty2: str = expr_type(m, env, kval)
+                if kty2 != IR_STR:
+                    unsup("os.environ.update() value for '" + kn + "' must be str")
+                vv: int = gen_expr(m, f, env, kval)
+                kc: int = e_const_str(m, f, intern_str(m, kn))
+                e_call_rt_void(m, f, "pa_os_environ_set", [kc, vv])
+            ig += 1
+        return e_const_none(m, f)
+    unsup("os.environ." + attr + "() is not supported; use subscript assignment or update()")
+    return e_const_none(m, f)
 
 
 def call_has_keywords(n: Node) -> int:

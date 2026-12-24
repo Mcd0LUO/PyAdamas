@@ -80,8 +80,10 @@ if not args or args[0] != "canonical":
 case, out = args[1], args[2]
 opt = "2" if "--opt-level=2" in args else "0"
 stage0 = os.environ["FAKE_STAGE0"]
+# Windows 不能直接执行 .py 脚本，需要经解释器启动（与 tools/selfhost_refs.py 一致）。
+cmd0 = [sys.executable, stage0] if os.name == "nt" and stage0.endswith(".py") else [stage0]
 for mode, path in (("asm", out), ("ir", out + ".ir")):
-    p = subprocess.run([stage0, mode, "-O" + opt, case], env=os.environ,
+    p = subprocess.run(cmd0 + [mode, "-O" + opt, case], env=os.environ,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
         sys.stderr.write(p.stderr.decode("utf-8", "replace"))

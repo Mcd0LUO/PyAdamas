@@ -986,6 +986,39 @@ print(p(1), q(4), r(3))
             b"True True\n",
         )
 
+    def test_environ_alias_assign_rejects(self):
+        # 别名赋值会把每次访问重建的快照固化成一次性副本，后续 d[k]=v 静默丢失；
+        # 编译期显式拒绝，引导改用 dict(os.environ) 或直接写 os.environ[k]。
+        cases = [
+            ('import os\nd = os.environ\nd["K"] = "1"\nprint(d)\n',
+             ("os.environ is a process-environment snapshot",)),
+            ('import os\nd: dict[str, str] = os.environ\nprint(d)\n',
+             ("os.environ is a process-environment snapshot",)),
+            ('import os\ndef f() -> None:\n    d = os.environ\n    d["K"] = "1"\nf()\n',
+             ("os.environ is a process-environment snapshot",)),
+            ('import os as o\nd = o.environ\nd["K"] = "1"\n',
+             ("os.environ is a process-environment snapshot",)),
+            ('from os import environ\nprint(environ)\n',
+             ("from-import os member environ",)),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
+    def test_environ_mutators_reject(self):
+        cases = [
+            ('import os\nos.environ.clear()\n', ("os.environ.clear() is not supported",)),
+            ('import os\nos.environ.popitem()\n', ("os.environ.popitem() is not supported",)),
+            ('import os\nos.environ.setdefault("K", "V")\n', ("os.environ.setdefault() is not supported",)),
+            ('import os\nd: dict[str, str] = {"A": "1"}\nos.environ.update(**d)\n',
+             ("os.environ.update() does not support ** unpacking",)),
+            ('import os\nos.environ.pop("K", 1)\n', ("os.environ.pop() default must be str",)),
+            ('import os\nos.environ.update({"A": 1})\n', ("os.environ.update() requires dict[str, str]",)),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
 
 if __name__ == "__main__":
     unittest.main()

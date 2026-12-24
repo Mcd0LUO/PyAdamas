@@ -224,6 +224,8 @@ def atomic_write(path, data):
 
 def _run_stage0(stage0, mode, case, opt, env, timeout):
     cmd = [stage0, mode, "-O%d" % int(opt), case]
+    if os.name == "nt" and stage0.endswith(".py"):
+        cmd = [sys.executable] + cmd
     try:
         p = subprocess.run(cmd, env=env, timeout=timeout, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE)

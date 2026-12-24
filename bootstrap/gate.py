@@ -232,7 +232,7 @@ def tasks(args, directory):
             yield Lane("semantic_diff", 1, (py, "bootstrap/semantic_diff.py", "--build-dir", directory,
                                            "--seeds", "2", "--seconds", "120"))
             yield Lane("test_resident_build", 1, (py, "tools/test_resident_build.py"))
-        for test in ("tests/test_train_splice.py", "bootstrap/test_build.py",
+        for test in ("tests/test_train_splice.py", "tests/test_train_refs.py", "bootstrap/test_build.py",
                      "bootstrap/test_arch_contracts.py", "bootstrap/test_bisect_passes.py",
                      "bootstrap/test_bce_safety.py", "bootstrap/test_machine_contract.py",
                      "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",

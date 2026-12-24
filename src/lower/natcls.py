@@ -111,6 +111,7 @@ NAT_ATTR: list[str] = [
     "pathlib|Path|suffix|pa_path_suffix|str|1|",
     "pathlib|Path|parent|pa_path_parent|pathlib.Path|1|",
     "pathlib|Path|parts|pa_path_parts|tuple[str, ...]|1|",
+    "pathlib|Path|parents|pa_path_parents|list[pathlib.Path]|1|",
     "re|Pattern|pattern|pa_re_pattern_str|str|1|",
     "re|Pattern|flags|pa_re_pattern_flags|int|0|",
     "re|Pattern|groups|pa_re_pattern_groups|int|0|",

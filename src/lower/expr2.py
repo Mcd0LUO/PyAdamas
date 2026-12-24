@@ -635,6 +635,9 @@ def container_elem_ty_unk(imports_ctx: PyImportContext, ty: str) -> str:
     # 未建模形态；容器构造/写入面的未知元素仍走原 container_elem_ty 的
     # fail-closed（void 路径不能静默按机器字推断元素所有权）。
     et: str = container_elem_ty(imports_ctx, ty)
+    if et == "":
+        # 原生类元素（如 list[pathlib.Path]）的下标读出/写入走 container_elem_ty2 扩展。
+        et = container_elem_ty2(imports_ctx, ty)
     if et == "" and imports_ctx.semantic.types.list_element(ty) == "unknown":
         return "unknown"
     # T-COV B15：unknown 接收者的下标读/写结果域是 unknown（stage0 同口径）。
