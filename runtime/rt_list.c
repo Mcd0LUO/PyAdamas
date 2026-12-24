@@ -678,8 +678,29 @@ PyAdamasList* pa_tuple_new_filled(int64_t n, int64_t elem_kind, int64_t a, int64
    小元组是 untracked 分配，有了堆出边就必须让 GC 看到。
    0.903（A1）：kind 4 = 全 float。与 0/1 冲突（含 unknown 标量）一律降级
    2 —— 动态域分不出 int 与 double 的裸位模式，只能保守。 */
+/* 0.953 后继：静态 list[float] 经动态容器别名写入时，动态值必须还原成
+   裸 double 位模式并保持 elem_kind=4，否则已有元素会被当成指针/整数。
+   heap 参数是值的静态写入种类（0 非堆 / 1 堆 / 2 unknown / 4 float）。 */
+static int64_t list_float_store_bits(int64_t v, int64_t heap) {
+    if (heap == 4) return v;
+    double d = 0.0;
+    if (heap == 0) d = (double)v;
+    else d = pa_any_to_f64(v);
+    int64_t bits = 0;
+    memcpy(&bits, &d, sizeof bits);
+    return bits;
+}
+
 void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned) {
     int kind = (int)l->elem_kind;
+    if (kind == 4 && vk != 4) {
+        /* list[float] 的别名视图：int/float 盒按既有 Any 口径转 double，
+           保持 kind4；非数值直接拒绝，绝不降级成 kind2 污染旧元素。 */
+        if (vk == 0) return;
+        if (vk == 2) { (void)pa_any_to_f64(v); return; }
+        pa_raise_c("TypeError", "list[float] cannot store non-float value");
+        return;
+    }
     if (kind == 3) {
         kind = vk == 2 ? (pa_unknown_is_heap(v) ? 1 : 0) : (int)vk;
         l->elem_kind = kind;
@@ -797,6 +818,10 @@ void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
  * 就不必对 double 位模式做注册表探针。 */
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
     pa_gc_insert_barrier(v);   /* 插入屏障：标记期新元素标灰（0.330） */
+    if (l->elem_kind == 4 && heap != 4) {
+        v = list_float_store_bits(v, heap);
+        heap = 4;
+    }
     if (l->len == l->cap) {
         /* 内联 8 槽块用满后直接跳到 32 槽（8->32->64）。append 构建
            几十元素列表的常见形态少一次增长+拷贝+池往返（str_build 每轮
@@ -1343,6 +1368,10 @@ int64_t pa_list_get(PyAdamasList* l, int64_t i) {
    heap 是新值静态种类，见 rt_internal.h 的说明。 */
 void pa_list_set(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
     pa_gc_insert_barrier(v);   /* 插入屏障：标记期新值标灰（0.330） */
+    if (l->elem_kind == 4 && heap != 4) {
+        v = list_float_store_bits(v, heap);
+        heap = 4;
+    }
     if (i < 0) i += l->len;
     if (i < 0 || i >= l->len) pa_raise_c("IndexError", "list assignment index out of range");
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
@@ -1556,6 +1585,10 @@ void pa_list_insert(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
     /* 0.699：与 pa_list_append 同口径的插入屏障 —— 增量标记期插入的堆元素
        必须标灰，否则可能被清扫误收（静默 UAF）。开关关闭时是一次可预测分支。 */
     pa_gc_insert_barrier(v);
+    if (l->elem_kind == 4 && heap != 4) {
+        v = list_float_store_bits(v, heap);
+        heap = 4;
+    }
     if (i < 0) i += l->len;
     if (i < 0) i = 0;
     if (i > l->len) i = l->len;
@@ -2259,6 +2292,8 @@ static int uk_sort_family(PyAdamasList* l, int64_t (**lt_out)(int64_t, int64_t),
 // 标量种类传空串，不读。
 void pa_list_sort(PyAdamasList* l, int64_t kind, PyAdamasStr* desc) {
     if (l->len < 2) return;
+    /* list[float] 的动态别名视图：静态 unknown 比较种类要按裸 double 排。 */
+    if (l->elem_kind == 4 && (kind == 3 || kind == 6)) kind = 1;
     /* 0.303：排序重排元素，kind2 位图无法跟随，保守丢弃。 */
     if (l->elem_kind == 2) pa_list_drop_bits(l);
     if (kind == 3 || kind == 6) {
@@ -2952,7 +2987,9 @@ int list_value_eq(int64_t kind, int64_t a, int64_t b) {
 
 int64_t pa_list_contains(PyAdamasList* l, int64_t v, int64_t kind) {
     for (int64_t i = 0; i < l->len; ++i)
-        if (list_value_eq(kind, l->data[i], v)) return 1;
+        if (l->elem_kind == 4 && kind == 3
+                ? list_elem_value_eq(4, l->data[i], 3, v, 0)
+                : list_value_eq(kind, l->data[i], v)) return 1;
     return 0;
 }
 
@@ -3042,14 +3079,18 @@ int64_t pa_list_index(PyAdamasList* l, int64_t v, int64_t kind, int64_t start,
     if (e < 0) e += n;
     if (e > n) e = n;
     for (int64_t i = b; i < e; ++i)
-        if (list_value_eq(kind, l->data[i], v)) return i;
+        if (l->elem_kind == 4 && kind == 3
+                ? list_elem_value_eq(4, l->data[i], 3, v, 0)
+                : list_value_eq(kind, l->data[i], v)) return i;
     pa_raise_c("ValueError", "value is not in list");
 }
 
 int64_t pa_list_count(PyAdamasList* l, int64_t v, int64_t kind) {
     int64_t n = 0;
     for (int64_t i = 0; i < l->len; ++i)
-        if (list_value_eq(kind, l->data[i], v)) ++n;
+        if (l->elem_kind == 4 && kind == 3
+                ? list_elem_value_eq(4, l->data[i], 3, v, 0)
+                : list_value_eq(kind, l->data[i], v)) ++n;
     return n;
 }
 

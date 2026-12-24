@@ -968,6 +968,146 @@ print(p(1), q(4), r(3))
             with self.subTest(src=src.strip()):
                 self.assert_clean_reject(src, needles)
 
+    def test_star_default_checks_only_present_arguments(self):
+        self.check_levels('''
+def f(x: str, y: int = 7) -> int:
+    return y
+xs: list[str] = ["ok"]
+print(f(*xs))
+xs.append("bad")
+try:
+    print(f(*xs))
+except TypeError:
+    print("rejected")
+def same(x: str, y: str = "default") -> str:
+    return y
+print(same(*xs))
+''', b"7\nrejected\nbad\n")
+
+    def test_run_resets_ready_queue(self):
+        self.check_levels('''
+import asyncio
+async def child() -> int:
+    return 5
+async def main(fail: bool) -> int:
+    t = asyncio.create_task(child())
+    n = await child()
+    if fail:
+        raise ValueError("boom")
+    return n
+print(asyncio.run(main(False)))
+try:
+    print(asyncio.run(main(True)))
+except ValueError:
+    print("caught")
+print(asyncio.run(child()))
+''', b"5\ncaught\n5\n")
+
+    def test_dynamic_container_boundaries(self):
+        cases = [
+            ('a: list[int] = [1]\nb: list[object] = a\nb.append(3.0)\n', 'int list cannot share'),
+            ('def f(a: list[int]) -> list[object]:\n    return a\nprint(f([1]))\n', 'int list cannot share'),
+            ('d: dict[str, int] = {}\nd = {"x": "bad"}\n', 'dict literal value'),
+            ('def f() -> dict[str, int]:\n    return {"x": "bad"}\nprint(f()["x"])\n', 'dict literal value'),
+            ('class C:\n    items: dict[str, int]\n    def __init__(self) -> None:\n        self.items = {"x": "bad"}\nprint(C().items["x"])\n', 'dict literal value'),
+            ('a: dict[str, str] = {"k": "s"}\nd: dict[str, int] = {**a}\n', 'dict unpack'),
+            ('a: list[object] = [2.5, 3.5]\nb: list[float] = a\nprint(b[0])\n', 'dynamic list elements'),
+            ('def f(a: list[object]) -> list[float]:\n    return a\nprint(f([2.5])[0])\n', 'dynamic list elements'),
+            ('def f(x: list[object]) -> None:\n    x.append(3.0)\n    x[0] = 2.5\na: list[int] = [1]\nf(a)\nprint(a[0], a[1])\n', 'int list cannot share'),
+        ]
+        for src, diagnostic in cases:
+            for level in ('-O0', '-O2'):
+                with self.subTest(src=src, level=level):
+                    self.assert_clean_reject(src, (diagnostic,), level)
+
+    def test_dynamic_list_word_check(self):
+        self.check_levels('''
+def first(a: list[object]) -> int:
+    xs: list[int] = a
+    return xs[0]
+ok: list[object] = [3]
+bad: list[object] = [2.5]
+print(first(ok))
+try:
+    print(first(bad))
+except TypeError:
+    print("rejected")
+''', b"3\nrejected\n")
+
+    def test_float_slice_conversion(self):
+        self.check_levels('''
+xs: list[float] = [2.5, 1.5]
+ys: list[object] = xs
+zs: list[object] = [3.75]
+ys[0:1] = zs
+print(xs[0], ys[0], ys[1])
+bad: list[object] = [9.5, "bad"]
+try:
+    ys[:] = bad
+except TypeError:
+    print(xs, ys)
+ys[::-1] = [4, 5]
+print(xs, ys)
+zs[:] = xs
+print(zs[0], zs[1])
+''', b"3.75 3.75 1.5\n[3.75, 1.5] [3.75, 1.5]\n[5.0, 4.0] [5.0, 4.0]\n5.0 4.0\n")
+
+    def test_dynamic_float_list_view(self):
+        self.check_levels('''
+class Holder:
+    def __init__(self, xs: list[float]) -> None:
+        self.items: list[object] = xs
+
+def make() -> list[object]:
+    a: list[float] = [2.5]
+    return a
+
+xs: list[float] = [2.5, 1.5]
+ys: list[object] = xs
+print(xs is ys, ys[0], ys[1])
+ys[0] = 7.5
+print(xs[0], ys[0])
+xs[0] = 3.5
+print(xs[0], ys[0])
+ys.append(4.5)
+print(xs, ys)
+print(2.5 in ys, 3.5 in ys, ys.index(3.5), ys.count(4.5))
+print(ys.pop(), xs)
+ys.sort()
+print(xs, ys)
+print(make()[0], Holder([2.5]).items[0])
+''', b"True 2.5 1.5\n7.5 7.5\n3.5 3.5\n[3.5, 1.5, 4.5] [3.5, 1.5, 4.5]\nFalse True 0 1\n4.5 [3.5, 1.5]\n[1.5, 3.5] [1.5, 3.5]\n2.5 2.5\n")
+
+    def test_return_list_float_widen(self):
+        self.check_levels('''
+def make() -> list[float]:
+    return [1, 2]
+print(make()[0], make()[1])
+''', b"1.0 2.0\n")
+
+    def test_explicit_container_cross_rejects(self):
+        cases = [
+            ('a: list[str] = ["bad"]\nb: list[int] = a\nprint(b[0])\n',
+             ("list[str] -> list[int]", "str/bytes assigned to numeric type")),
+            ('def f(xs: list[int]) -> int:\n    return xs[0]\nprint(f(["bad"]))\n',
+             ("argument", "list[str] -> list[int]")),
+            ('def f() -> list[int]:\n    return ["bad"]\nprint(f()[0])\n',
+             ("return statement", "list[str] -> list[int]")),
+            ('a: list[list[int]] = [["bad"]]\nprint(a[0][0])\n',
+             ("list literal element", "list[str] -> list[int]")),
+            ('xs: list[int] = 7\nprint(xs)\n',
+             ("scalar assigned to container type",)),
+            ('d: dict[str, int] = [1]\nprint(len(d))\n',
+             ("container kind mismatch",)),
+            ('class C:\n    items: list[int]\n    def __init__(self) -> None:\n        self.items = [1]\nC().items.append("bad")\n',
+             ("list.append of 'items'", "str -> int")),
+            ('s: dict[str, float] = {"x": 2.5}\nd: dict[str, object] = s\nprint(d["x"])\n',
+             ("dict[str, float] -> dict[str, unknown]", "float dict_value")),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
     def test_print_sep_end_non_string_rejects(self):
         self.assert_clean_reject('print("a", sep=2)\n', ("print() 'sep' must be a string",))
         self.assert_clean_reject('print("a", end=1)\n', ("print() 'end' must be a string",))
@@ -984,6 +1124,32 @@ print(p(1), q(4), r(3))
         self.check_levels(
             'x: float = 1\nassert x == 1.0\nv = "a"\nv = 1.5\nprint(x == 1.0, v == 1.5)\n',
             b"True True\n",
+        )
+
+    def test_annotated_dict_key_value_rejects(self):
+        cases = [
+            ('a: dict[str, int] = {"x": "bad"}\nprint(a["x"])\n',
+             ("dict literal value", "str -> int")),
+            ('a: dict[str, int] = {1: 2}\nprint(len(a))\n',
+             ("dict literal key", "int -> str")),
+            ('a: dict[str, int] = {"x": 1.5}\nprint(a["x"])\n',
+             ("dict literal value", "float -> int")),
+            ('a: dict[str, int] = {}\na["x"] = "bad"\nprint(a["x"])\n',
+             ("subscript value", "str -> int")),
+            ('a: dict[str, int] = {}\na[1] = 2\nprint(len(a))\n',
+             ("subscript key", "int -> str")),
+            ('def main() -> None:\n    a: dict[str, int] = {}\n    a["x"] = "bad"\nmain()\n',
+             ("subscript value", "str -> int")),
+            ('def main() -> None:\n    a: dict[str, int] = {"x": "bad"}\nmain()\n',
+             ("dict literal value", "str -> int")),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+        # 合法数值提升与未标注开放容器保持放行。
+        self.check_levels(
+            'a: dict[str, float] = {"x": 1}\nprint(a["x"])\nb = {"x": 1}\nb["y"] = "s"\nprint(len(b))\n',
+            b"1.0\n2\n",
         )
 
     def test_environ_alias_assign_rejects(self):

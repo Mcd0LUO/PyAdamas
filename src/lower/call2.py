@@ -802,6 +802,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             expw: str = m.expect
             m.expect = want[pos_i]
             aty: str = expr_type(m, env, a)
+            check_dynamic_list_param(m, f, env, m.fn_nodes[fi - 1], pn[pos_i], a, aty, want[pos_i])
             av: int = -1
             if want[pos_i] == "big":
                 aty = "big"
@@ -869,6 +870,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                 bty[ki] = want[ki]
             else:
                 bty[ki] = expr_type(m, env, kval)
+                check_dynamic_list_param(m, f, env, m.fn_nodes[fi - 1], pn[ki], kval, bty[ki], want[ki])
                 bound[ki] = gen_expr(m, f, env, kval)
             pin_argument(m, f, bound[ki], pins)
         elif hk == 1:

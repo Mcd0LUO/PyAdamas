@@ -198,6 +198,21 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             av2: int = gen_expr(m, f, env, args3[0])
             at2: str = expr_type(m, env, args3[0])
             m.expect = exp2
+            # 显式标注的 list（局部/全局/字段）append 元素边界：即使在
+            # 表达式上下文也先做跨域预检；未标注/推断容器保持原口径。
+            if et2 != "unknown" and at2 != IR_NONE:
+                recv2: Node = fn0.kids[0]
+                declared2: bool = False
+                if is_name_expr(recv2):
+                    declared2 = name_declared_ann(m, f, env, head_args(recv2.head))
+                elif is_attribute_expr(recv2) and len(recv2.kids) == 1:
+                    attr2: str = recv2.head[11:len(recv2.head) - 1]
+                    bt02: str = expr_type(m, env, recv2.kids[0])
+                    ci2: int = cls_find(m.imports, ty_opt_strip(bt02))
+                    if ci2 >= 0 and cls_field_find(m.imports.registry.items[ci2], attr2) >= 0:
+                        declared2 = cls_field_annotated(m.imports, ci2, attr2) == 1
+                if declared2:
+                    decl_cross_guard(at2, et2, "list.append")
             at2e: str = at2
             if et2 == "unknown" and at2 == IR_FLOAT:
                 # coerce(float, unknown)：CPYFLOAT 装箱（临时栈 unknown 口径）。

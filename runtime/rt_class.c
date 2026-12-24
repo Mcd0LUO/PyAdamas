@@ -52,6 +52,18 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
     if (h->kind != PYADAMAS_RC_LIST)
         pa_raise_c("TypeError", "dynamic value is not a list for the annotated container");
     PyAdamasList* l = (PyAdamasList*)v;
+    if (kind == 5) {
+        /* 动态列表到整数列表：只允许未装箱的整数，不能把盒地址当 int。 */
+        if (l->elem_kind == 4)
+            pa_raise_c("TypeError", "raw float list requires element conversion");
+        if (l->elem_kind == 0) return;
+        for (int64_t i = 0; i < l->len; ++i) {
+            int64_t word = l->data[i];
+            if (pa_unknown_is_heap(word) || pa_any_type(word, PA_TAG_UNK) != cid)
+                pa_raise_c("TypeError", "dynamic list element does not match annotation");
+        }
+        return;
+    }
     if (kind == 2) {
         for (int64_t i = 0; i < l->len; ++i) {
             void* e = (void*)(uintptr_t)l->data[i];

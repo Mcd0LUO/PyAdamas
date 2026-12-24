@@ -31,7 +31,7 @@ python bootstrap/verify_win64.py build/win --cc (Get-Command gcc.exe).Source
 ```
 
 - 构建产物包括 `pyadamas.exe`、最小运行期 `rt_win_min.o`、完整运行期 `rt_win64_full.a`，以及供 pre-TLS 种子过渡的 `rt_win64_seed.a`。
-- Windows 上 CTest 注册 5 项（4 个运行期测试 + `pyadamas_compiler_smoke`）；Linux 上为 9 项。
+- 原生 Windows 的 CTest 除运行期测试和 `pyadamas_compiler_smoke` 外，还注册 `pyadamas_value_and_handoff` 与 `pyadamas_register_liveness`。单项超时和完整验收见 [Win64 验收](testing.md#原生-windows---win64-验收不需要-wsllinux)。
 - `bootstrap/verify_win64.py` 以当前编译器为 stage1，在新目录逐代生成 stage2/stage3，要求每代 19 个单元零缓存命中且两代对象与 PE 摘要一致，报告写入 `build/win/bootstrap/win64-fixedpoint.json`。
 - `tools/win_smoke.py` 覆盖 `-O0/-O2` 构建、参数/退出码、UTF-8 路径与换行、以及一批行为用例（与 expect 或 CPython 逐字节比对）。
 

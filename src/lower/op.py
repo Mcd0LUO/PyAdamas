@@ -222,8 +222,19 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
             src_ty: str = expr_type(m, env, uvn)
             if not ty_is_dict_ty(src_ty):
                 unsup("dict unpack non-dict")
+            update: str = dict_update_op(m.imports, ty, src_ty)
+            # 批量更新只有 float/bool → unknown 有专门的装箱路径。
+            sk: str = m.semantic.types.dict_key(src_ty)
+            sv: str = m.semantic.types.dict_value(src_ty)
+            if uvn.head == "Dict" and not uvn.groups:
+                gi += 1
+                continue
+            if sk != kt or (sv != vt and update == "pa_dict_update"):
+                decl_cross_guard(src_ty, ty, "dict unpack")
+                if sk != kt or vt != "unknown":
+                    unsup("dict unpack requires element conversion: " + src_ty + " -> " + ty)
             uv: int = gen_expr(m, f, env, uvn)
-            e_call_rt_void(m, f, dict_update_op(m.imports, ty, src_ty), [d, uv])
+            e_call_rt_void(m, f, update, [d, uv])
             gi += 1
             continue
         if lab != "key:":
@@ -234,6 +245,8 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         vn: Node = n.groups[gi].kids[0]
         gi += 1
         kty: str = expr_type(m, env, kn)
+        if want != "":
+            decl_cross_guard(kty, kt, "dict literal key")
         k: int = gen_expr(m, f, env, kn)
         k = coerce_receiver(m, f, k, kty, kt)
         # 字典降级：move_fresh 失败才 retain_elem（unknown 域按注册表
@@ -241,6 +254,8 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         if take_owned_fresh(m, f, k, kt, kty) == 0:
             retain_elem_kind(m, f, k, own_kind_of(m.imports, kt), kty)
         vty: str = expr_type(m, env, vn)
+        if want != "":
+            decl_cross_guard(vty, vt, "dict literal value")
         v: int = gen_expr(m, f, env, vn)
         v = coerce_receiver(m, f, v, vty, vt)
         if take_owned_fresh(m, f, v, vt, vty) == 0:

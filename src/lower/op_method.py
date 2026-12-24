@@ -709,7 +709,8 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                 rc_inc(m, f, ev11)
                 e_call_rt_void(m, f, "pa_rc_temp", [ev11])
                 f.rc_pushes += 1
-            elif ety14 == "unknown":
+            elif ety14 == "unknown" and not m.policy.owned_temporaries:
+                # canonical 的 index.get 借用元素，须在删除前持有它。
                 rc_inc_unknown(m, f, ev11)
                 rc_temp_push_unknown(m, f, ev11)
             e_call_rt_void(m, f, "pa_list_del_index", [recv11, idx11])

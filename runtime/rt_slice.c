@@ -183,6 +183,36 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     int64_t* snap = NULL;
     const int64_t* sv = src->data;
     int64_t slen = src->len;
+    if (st != 1 && slen != n) {
+        char msg[128];
+        snprintf(msg, sizeof msg,
+                 "attempt to assign sequence of size %lld to extended slice of size %lld",
+                 (long long)slen, (long long)n);
+        pa_raise_c("ValueError", msg);
+    }
+    /* 在改动目标前完成转换。异常展开负责释放尚未写完的临时列表。 */
+    PyAdamasList* converted = NULL;
+    int dk = (int)dst->elem_kind;
+    int sk = (int)src->elem_kind;
+    if (!slen) sk = dk;
+    if (dk != 3 && dk != sk && (dk == 4 || sk == 4)) {
+        if (dk != 4 && dk != 2)
+            pa_raise_c("TypeError", "cannot store floats in this slice");
+        converted = pa_list_new(slen, dk);
+        pa_rc_temp(converted);
+        for (int64_t i = 0; i < slen; ++i) {
+            if (dk == 4) {
+                /* 与 append 共用 int 转换和动态数值拆箱。 */
+                pa_list_append(converted, sv[i], sk);
+            } else {
+                double d;
+                memcpy(&d, &sv[i], sizeof d);
+                pa_list_append(converted, pa_any_from_f64(d), 2);
+            }
+        }
+        sv = converted->data;
+        sk = dk;
+    }
     if (src == dst) {
         snap = (int64_t*)malloc(sizeof(int64_t) * (size_t)(slen ? slen : 1));
         if (!snap) panic_c("out of memory");
@@ -192,8 +222,6 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     // 目标和源的种类合并：目标未定型（3）时采用源的种类；任一方是
     // unknown/混合（2）或两者冲突（0/1）时降级为 2，旧元素和新元素都按
     // 注册表保守释放。
-    int sk = (int)src->elem_kind;
-    int dk = (int)dst->elem_kind;
     if (sk != 3) {
         if (dk == 3) dst->elem_kind = sk;
         else if (dk != sk) dst->elem_kind = 2;
@@ -209,24 +237,18 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     /* 元素所有权口径：kind4 与 0 一样没有堆出边（double 不是指针）。 */
     int own = list_own_kind(kind);
     int sown = list_own_kind(sk);
+    /* 自赋值时先持有所有源元素，避免覆盖时释放后续仍需读取的对象。 */
+    if (sown != 0)
+        for (int64_t i = 0; i < slen; ++i) pa_own_inc(sown, sv[i]);
     if (st != 1) {
-        if (slen != n) {
-            char msg[128];
-            snprintf(msg, sizeof msg,
-                     "attempt to assign sequence of size %lld to extended slice of size %lld",
-                     (long long)slen, (long long)n);
-            pa_raise_c("ValueError", msg);
-        }
         for (int64_t i = 0; i < n; ++i) {
             int64_t idx = lo + i * st;
             int64_t v = sv[i];
             int64_t old = dst->data[idx];
-            if (sown != 0) pa_own_inc(sown, v);
             dst->data[idx] = v;
             pa_own_dec(own, old);
         }
-        free(snap);
-        return;
+        goto done;
     }
     int64_t delta = slen - n;
     if (delta > 0) {
@@ -250,12 +272,13 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     for (int64_t i = 0; i < slen; ++i) {
         int64_t v = sv[i];
         int64_t old = dst->data[lo + i];
-        if (sown != 0) pa_own_inc(sown, v);
         dst->data[lo + i] = v;
         // 增长时 memmove 会把尾部元素复制到 [hi, hi+delta)，这些副本
         // 没有独立的引用计数；只有原区间 [lo, hi) 的旧元素归本列表所有。
         if (own != 0 && (delta <= 0 || lo + i < hi)) pa_own_dec(own, old);
     }
+done:
+    if (converted) pa_gc_unpin(converted);
     free(snap);
 }
 

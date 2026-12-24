@@ -436,6 +436,12 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     st_l: int = 0
                     if is_name_expr(tg_first) and name_declared_ann(m, f, env, head_args(tg_first.head)):
                         st_l = 1
+                    elif is_attribute_expr(tg_first) and len(tg_first.kids) == 1:
+                        attr_l: str = tg_first.head[11:len(tg_first.head) - 1]
+                        bt_l: str = expr_type(m, env, tg_first.kids[0])
+                        ci_l: int = cls_find(m.imports, ty_opt_strip(bt_l))
+                        if ci_l >= 0 and cls_field_find(m.imports.registry.items[ci_l], attr_l) >= 0:
+                            st_l = 1 if cls_field_annotated(m.imports, ci_l, attr_l) == 1 else 0
                     v2 = gen_list_typed_literal(m, f, env, vals2[0], want0, st_l)
                 vty2 = want0
             elif expt == "big" and is_attr_tg and is_big_typed_lit(vals2[0]):
@@ -522,8 +528,25 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if f.ret != IR_NONE:
                     # 显式返回注解边界：跨域错值拒编（推断返回/合成函数保持原口径）。
                     fnn: Node = fn_ast_node(m, f)
-                    if len(maybe_grp(fnn, "returns:")) > 0 and fnn.dc_synth == 0:
+                    ret_ann: list[Node] = maybe_grp(fnn, "returns:")
+                    if len(ret_ann) > 0 and fnn.dc_synth == 0:
+                        if lh_ann_explicit_unknown(ret_ann[0]) == 1:
+                            check_dynamic_list_alias(rty2, f.ret)
                         decl_cross_guard(rty2, f.ret, "return statement")
+                    # 返回容器元素域加宽（如 -> list[float] 返回 [1, 2]）：
+                    # 必须逐元素重建，不能把 int 位模式当 double 直通。
+                    rty_src: str = fn_vty(f, rv2)
+                    if rty_src == "":
+                        rty_src = rty2
+                    if bad_elem_ty(m.imports, rty_src, f.ret) == 1:
+                        rp2: int = promote_container_pa(m, f, rv2, rty_src, f.ret)
+                        if rp2 < 0:
+                            rp2 = promote_container(m, f, rv2, rty_src, f.ret)
+                        if rp2 < 0:
+                            unsup("return element conversion not supported: " + rty_src +
+                                  " -> " + f.ret)
+                        if rp2 >= 0:
+                            rv2 = rp2
                     rv2 = coerce_receiver(m, f, rv2, rty2, f.ret)
                 # T-COV B18：判据 = coerce 后 vreg 静态类型（stage0 vreg_ty）。
                 rtv2: str = own_ret_ty(f, rv2, rty2)

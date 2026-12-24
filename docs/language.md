@@ -108,6 +108,12 @@ f(2)                # 2 变成 2.0
 
 反向（float → int）不隐式发生，要写 `int(x)`。
 
+列表别名不做逐元素数值提升。`list[float]` 可以通过 `list[object]` 读写，
+底层仍存浮点数；切片赋值会先转换全部新元素，转换失败时保留原列表。
+反过来，不能直接把 `list[object]` 声明为 `list[float]`，需要显式逐元素转换。
+`list[int]` 也不能直接交给显式 `list[object]` 形参作为可变别名。
+裸 `list` 的类型推断与显式 `list[object]` 不同。
+
 注意由此带来的可见差异：`x: float = 1; print(x)` 打印 `1.0`，CPython 打印 `1`。因为我们真的把值转成了 double，而且没有装箱。
 
 ## 求值语义
@@ -637,11 +643,10 @@ async def main() -> int:
   `async with` 的 `__aexit__` 目前不会在 aclose 里 await。
 
 **异步上下文管理器**：类上定义 `async def __aenter__` /
-`async def __aexit__`，用 `async with` 进入；进入、正常退出、异常展开、
-`return` / `break` / `continue` 路径都会 await `__aexit__`，
-返回真值可吞掉异常。若协程在 `async with` 体内被取消，退出路径同样
-会 await `__aexit__`；只有生成器对象被直接回收且停在 `async with`
-里时无法等待退出（限制）。
+`async def __aexit__`，用 `async with` 进入。`__aenter__` 未成功时（包括在其内部
+等待时被取消）不会调用 `__aexit__`。成功进入后，正常退出、异常展开、取消及
+`return` / `break` / `continue` 都会等待 `__aexit__` 完成；返回真值可吞掉异常或取消。
+生成器对象被直接回收且停在 `async with` 里时无法等待退出（限制）。
 
 **Future**：`asyncio.Future()` 创建一个可由别的协程 `set_result` 的
 等待对象，可以被多个协程同时 `await`：

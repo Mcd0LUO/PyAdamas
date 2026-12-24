@@ -450,6 +450,13 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         value_ty: str = m.semantic.types.dict_value(base_ty)
         dict_base: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         kt0: str = expr_type(m, env, tg.kids[1])
+        # 显式标注字典的下标写入按键/值声明类型拒编；未标注开放容器仍可宽化。
+        dict_open: bool = is_name_expr(tg.kids[0]) and not name_declared_ann(m, f, env, head_args(tg.kids[0].head))
+        if not dict_open:
+            if key_ty != "unknown":
+                decl_cross_guard(kt0, key_ty, "subscript key")
+            if value_ty != "unknown" and vty != IR_NONE:
+                decl_cross_guard(vty, value_ty, "subscript value")
         key: int = gen_expr(m, f, env, tg.kids[1])
         key = coerce_receiver(m, f, key, kt0, key_ty)
         v = coerce_receiver(m, f, v, vty, value_ty)
@@ -684,6 +691,7 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
                 if vi >= 0:
                     gdecl_ty = env.tys[vi]
             if not (m.globals_t[gi] == "unknown" and vty == IR_NONE):
+                check_dynamic_list_alias(vty, gdecl_ty)
                 decl_cross_guard(vty, gdecl_ty, "global '" + nm + "'")
         v = coerce_receiver(m, f, v, vty, m.globals_t[gi])
     else:
@@ -714,10 +722,20 @@ def check_decl_list_call(m: IrMod, f: IrFn, env: Env, call: Node) -> None:
     if len(args) != 1:
         return
     recv: Node = fn0.kids[0]
-    if not is_name_expr(recv):
-        return
-    nm: str = head_args(recv.head)
-    if not name_declared_ann(m, f, env, nm):
+    nm: str = ""
+    declared: bool = False
+    if is_name_expr(recv):
+        nm = head_args(recv.head)
+        declared = name_declared_ann(m, f, env, nm)
+    elif is_attribute_expr(recv) and len(recv.kids) == 1:
+        # 显式标注字段（c.items / self.items）的 append 元素边界。
+        attr: str = recv.head[11:len(recv.head) - 1]
+        bt0: str = expr_type(m, env, recv.kids[0])
+        ci: int = cls_find(m.imports, ty_opt_strip(bt0))
+        if ci >= 0 and cls_field_find(m.imports.registry.items[ci], attr) >= 0:
+            declared = cls_field_annotated(m.imports, ci, attr) == 1
+            nm = attr
+    if not declared:
         return
     bty: str = ty_opt_strip(expr_type(m, env, recv))
     if ty_is_list_ty(bty) != 1:

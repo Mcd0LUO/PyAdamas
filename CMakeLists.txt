@@ -509,7 +509,9 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_register_liveness.py" "${binary}")
         if(WIN32)
             # 交叉平台上 Windows CPython 管道 stdout 带 CRLF，脚本内已归一化；宿主负载下编译耗时给足余量。
-            set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 360)
+            # 实测：Windows 宿主上 64 项 pyadamas_value_and_handoff 实耗 595.906s，
+            # 360s 会在中途超时，提高到 900s 留出宿主负载余量。
+            set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 900)
             set_tests_properties(pyadamas_register_liveness PROPERTIES TIMEOUT 180)
         else()
             set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 180)

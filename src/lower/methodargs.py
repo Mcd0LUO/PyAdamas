@@ -272,9 +272,13 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
             done: int = fn_new_block(f, "star.join")
             e_branch(m, f, e_cmp(m, f, "lt", index, size), present, missing)
             fn_switch(f, present)
-            value: int = e_index_get(m, f, seq, index, kinds[i])
-            e_store_slot(m, f, slot, bind_coerce_ty(m, f, value, kinds[i], want[i]))
-            e_jump(m, f, done)
+            # 长度运行期才知道。错配只在实际提供该参数时抛出，不能污染缺省分支。
+            if kinds[i] != IR_NONE and bad_decl_cross(kinds[i], want[i]) != "":
+                mod_raise_type_msg(m, f, "TypeError", "incompatible expanded argument: " + kinds[i] + " -> " + want[i])
+            else:
+                value: int = e_index_get(m, f, seq, index, kinds[i])
+                e_store_slot(m, f, slot, bind_coerce_ty(m, f, value, kinds[i], want[i]))
+                e_jump(m, f, done)
             fn_switch(f, missing)
             dn: Node = meth_default_node(fn, meta, i)
             shift: int = meth_meta(fn, 1)[0] - meta[0] if fi < 0 else 0
@@ -443,6 +447,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             expw: str = m.expect
             m.expect = want[pos_i]
             aty: str = expr_type(m, env, a)
+            check_dynamic_list_param(m, f, env, defn, pnames[pos_i], a, aty, want[pos_i])
             av: int = -1
             if want[pos_i] == "big":
                 aty = "big"
@@ -510,6 +515,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                 bty[ki] = want[ki]
             else:
                 bty[ki] = expr_type(m, env, kval)
+                check_dynamic_list_param(m, f, env, defn, pnames[ki], kval, bty[ki], want[ki])
                 bound[ki] = gen_expr(m, f, env, kval)
                 pin_argument(m, f, bound[ki], pins)
         elif hk == 1:

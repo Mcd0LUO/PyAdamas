@@ -856,6 +856,10 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
                                   (synthetic and pt[pos] == "generator[unknown]") or
                                   pt[pos] == "generator[unknown]"):
                 ty: str = m.semantic.types.nodes[row[2]].text
+                # 显式动态元素不是裸 list 的待填洞，不能用调用点改写签名。
+                args: list[ArgRec] = m.fn_nodes[fi - 1].args_info
+                if pt[pos] == "list[unknown]" and pos < len(args) and lh_ann_explicit_unknown(args[pos].ann) == 1:
+                    continue
                 if ty != "" and ty != pt[pos] and inf_hole_fill_ok(pt[pos], ty):
                     pt[pos] = ty
                     if synthetic:

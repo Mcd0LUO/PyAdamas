@@ -160,6 +160,25 @@ void ready_push(void* c) { pa_list_append(loop_ready, (int64_t)c, 2); }
  * 转移给调用方（与原实现一致）。 */
 static int64_t ready_head;
 
+/* 把一项插到就绪队列最前。用于同一任务内的直接 await 续跑：子协程在
+   同一步里完成时，父协程应在当前这一步继续，而不是排到其它已就绪任务
+   后面（CPython 里 await 一个不挂起的协程不产生调度点）。
+   队列头前有空闲槽（刚弹出过）时直接复用；否则整体后移插入。 */
+static void ready_push_front(void* c) {
+    if (loop_ready && ready_head > 0) {
+        loop_ready->data[--ready_head] = (int64_t)c;
+        return;
+    }
+    pa_list_append(loop_ready, (int64_t)c, 2);
+    int64_t n = loop_ready->len;
+    if (n > 1) {
+        memmove(&loop_ready->data[1], &loop_ready->data[0],
+                sizeof(int64_t) * (size_t)(n - 1));
+        loop_ready->data[0] = (int64_t)c;
+    }
+    ready_head = 0;
+}
+
 void* ready_pop(void) {
     if (!loop_ready || ready_head >= loop_ready->len) {
         if (loop_ready) loop_ready->len = 0;
@@ -198,6 +217,11 @@ void list_clear_owned(PyAdamasList* l) {
         if (!l->data[i]) continue;  // 0.652：就绪队列的已消费槽位清零过
         pa_rc_dec((void*)l->data[i]);
     }
+}
+
+static void ready_clear(void) {
+    ready_head = 0;
+    list_clear_owned(loop_ready);
 }
 
 void* pending_take(void* w) {
@@ -300,6 +324,7 @@ typedef struct {
 } PyAdamasTimeout;
 
 void* loop_active_coro; /* coro_step 执行期间指向当前协程 */
+static void* await_sync_waiter; /* await_from_coro 启动同步完成 awaitable 时的父协程 */
 
 static void timeout_detach(PyAdamasTimeout* to) {
     PyAdamasAwait* t = to->timer;
@@ -595,11 +620,21 @@ void deliver_owned(void* waiter, void* child, int64_t value, PyAdamasException* 
             pa_rc_dec(waiter);
             return;
         }
+        /* 直接 await 的协程在同一步完成，或 await 的 Future/Task 在
+           挂起前已经完成：父协程立即续跑（front），不排到其它就绪任务
+           后面，避免取消插进 __aenter__/acquire 成功与父协程安装清理
+           之间（CPython 对已完成 awaitable 不产生调度点）。sleep(0)
+           仍按让出一次处理；等待中的 Task/Future 完成仍走队尾调度。 */
+        int child_kind = is_await_obj(child) ? (int)((PyAdamasAwait*)child)->kind : 0;
+        int direct = p[9] == (int64_t)child &&
+            (frame_is_coro(child) ||
+             ((child_kind == 3 || child_kind == 5) && waiter == await_sync_waiter));
         p[9] = 0;
         if (exc) p[8] = (int64_t)exc;
         else p[2] = value;
         p[1] = 4;
-        ready_push(waiter);
+        if (direct) ready_push_front(waiter);
+        else ready_push(waiter);
         return;
     }
     if (!is_await_obj(waiter)) {
@@ -771,13 +806,15 @@ void await_from_coro(void* c, void* w) {
         ((int64_t*)c)[9] = (int64_t)w;
         /* A direct await continues the same task until a real suspension.
            Reuse the popped queue cell, without recursing on the C stack. */
-        if (ready_head > 0) loop_ready->data[--ready_head] = (int64_t)w;
-        else ready_push(w);
+        ready_push_front(w);
         return;
     }
     if (is_await_obj(w)) {
         ((int64_t*)c)[9] = (int64_t)w;
+        void* prev_sync = await_sync_waiter;
+        await_sync_waiter = c;
         start_awaitable(w, c);
+        await_sync_waiter = prev_sync;
         return;
     }
     coro_inject(c, exc_new("TypeError", "object is not awaitable"));
@@ -1119,7 +1156,7 @@ int64_t pa_asyncio_run(void* coro) {
                     "process-global)");
     int64_t* p = (int64_t*)coro;
     if (p[1] != 0) {
-        loop_running = 0;
+        __atomic_store_n(&loop_running, 0, __ATOMIC_RELEASE);
         pa_raise_c("RuntimeError", "coroutine was already awaited");
     }
     loop_ensure();
@@ -1174,13 +1211,14 @@ int64_t pa_asyncio_run(void* coro) {
     loop_root_result = 0;
     loop_root_exc = NULL;
     loop_root = NULL;
-    loop_running = 0;
     int failed = (loop_root_state == 2);
     loop_root_state = 0;
-    list_clear_owned(loop_ready);
+    /* 主协程可能先于队尾任务结束。清理逻辑队头和物理槽后才允许下一次 run。 */
+    ready_clear();
     list_clear_owned(loop_timers);
     list_clear_owned(loop_pending);
     list_clear_owned(loop_fds);
+    __atomic_store_n(&loop_running, 0, __ATOMIC_RELEASE);
     if (failed) {
         if (!err) err = exc_new("RuntimeError", "event loop failed");
         exc_free(pending_exc);

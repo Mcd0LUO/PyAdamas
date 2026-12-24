@@ -62,7 +62,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 
 - `layout`：`bash tests/check_size.sh`（含 `selfhost_split_check.py` 与 ≤1200 行契约）。
 - `test_win_corpus`：`python tools/test_win_corpus.py`（`tools/win_corpus.py` 跳过分类与 `verify_report` 校验器的纯逻辑单测，4 个测试）。
-- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。
+- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。Windows 的 `pyadamas_value_and_handoff` 整组超时为 900 秒：此前慢链接环境下直接跑完 64 项需 595.906 秒，超过原 360 秒上限。单条断言、子进程超时和 Linux 的 180 秒上限不变。
 - `win_smoke`：`python tools/win_smoke.py build/win/pyadamas.exe`（**60 项**）。
 - `fixedpoint`：`python bootstrap/verify_win64.py build/win --jobs <fp_jobs>`：以当前 `pyadamas.exe` 为 stage1 生成 stage2，再以 stage2 生成 stage3（共 2 代新鲜生成），19 个单元 `PYADAMAS_NO_CACHE=1` 零缓存命中，stage2/stage3 的 19 个目标文件与 PE 可执行文件逐字节一致，写 `build/win/bootstrap/win64-fixedpoint.json`。`gate.py` 额外复核 `passed=true`、`stage1 == 开跑前编译器 sha256`、stage2/stage3 `source`/`objects`/`binary` 相等。
 - `O0` 与 `O2`：`python tools/win_corpus.py --opt 0|2`，用当前 `pyadamas.exe build --target=win64` 编译并直接运行 PE（检查 `MZ` 头），合并 stderr 对照 `# --- expect ---`（`nqueens` 固定 `"14200\n"`），以 `matrix.case_env` 注入与 Linux `--merge` 相同的逐用例编译/运行环境变量（如 `PYADAMAS_TYPE_TAGS`、`PYADAMAS_LANG_GAPS`、`PYADAMAS_VT_ISOLATE` 等），工作目录提供 `tests/` junction 与 `README.md` 副本；两个固定端口/目录用例在同一进程内用锁串行。编译失败、非零退出、超时、输出超限或 stdout 不一致都会令 lane 失败。
@@ -270,7 +270,7 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 - 静态数值可空槽仍是已声明 ABI 取舍：`Optional[int]/bool/float` 在局部/全局、默认参数、返回值、类字段、字典和模块接口继续以 `0`/`False`/`0.0` 作空值；本轮未改槽宽、容器布局、对象头、跨模块 ABI 或 16 字节 `PaDynamic`。动态 `object/unknown` 域中的 `None` 与零仍由标签区分。
 - 动态边界的静默错值改为 fail-closed：`unknown/object -> Optional[int]/bool/float/str` 经 `pa_dyn_to_optional_scalar`/`pa_dyn_to_optional_f64`/`pa_dyn_to_optional_str`；带标签 `None` 进入数值 Optional 或动态非字符串进入 `Optional[str]` 抛确定 `TypeError`。`list[object]/list[unknown] -> list[Optional[数值]]` 经 `pa_dyn_optional_container_guard` 在赋值边界拦截带标签 `None`，避免把 None 盒当整数/地址输出；静态 `list[Optional[int]]` 下标/`in`、tuple 迭代与 Optional 数值 `str()/repr()` 仍是明确 `E2001` 拒绝。回归：`optional_dynamic_unknown_roundtrip.py`、`optional_dynamic_numeric_boundary_diagnostic.py`、`optional_dynamic_numeric_container_guard.py` 与既有 `optional_numeric_convert.py`/`narrow_optional.py`/`none_inferred_param.py`/`70_dict_get.py`。
 - 异步提前退出/取消/闭包环/析构线：取消在 `async with` 体内 `await` 点投递时驱动 `__aexit__` 并允许其内继续 `await`（返回 `True` 吞取消、`False` 继续传播）；`async for` break、异常展开、`gather` 子任务失败不连带取消、`wait_for` 吞取消后返回值、同步 with 取消退出、闭包 cell/环、finalizer 重入跳过、参数/局部逆槽位与容器前向/dict 键值释放、异常实参展开期释放等由 16 个 `tests/run` 回归固定；异步生成器 close 中 `async with`/`await` 为明确编译拒绝（2 个 `tests/fail`）。全部回归在 Win64 O0/O2/O3 通过；按架构决策保留 hybrid RC + 分代 GC 与当前确定性析构次序（GC 环不调 `__del__`、跨对象次序不承诺与 CPython 一致）。
-- 已知调度窗口：`__aenter__` 已完成但父协程尚未恢复安装 `async with` 清理时（零延迟 `create_task` 后立即 `cancel` 可落入），取消不会进入 `__aexit__`；当前进入状态守卫/事件循环顺序与 CPython 有差异，未改调度或 ABI，保留最小反例待后续评审。
+- 零延迟取消：`create_task` 后 `await asyncio.sleep(0)` 再取消，直接等待的 `__aenter__` 返回时优先续跑父协程，避免在安装清理前插入取消。`async_with_cancel_sleep0_propagates.py` 和 `async_with_cancel_sleep0_suppressed.py` 分别核对 `__aexit__` 内再次挂起后传播或吞掉取消；`async_with_cancel_before_enter.py` 核对进入尚未成功时不执行退出方法。
 
 ## 标准库长尾第一批（异常/bytes/迭代器/模块元数据）
 

@@ -646,7 +646,7 @@ def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
 
 
 def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
-                 stmts: list[Node], ret_ty: str, skip0: int) -> None:
+                 definition: Node, ret_ty: str, skip0: int) -> None:
     # 裸容器形参洞：按函数体内使用点证据回填（fill_holes_recursive 的
     # 使用点方向）。行号 0 作为「非局部绑定」的占位键，回填后由调用方取走。
     cands: list[list[str]] = []
@@ -654,12 +654,14 @@ def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
     while k < len(pn) and k < len(pt):
         if k >= skip0:
             if pt[k] == "list[unknown]":
-                lh_cand_add(cands, 0, pn[k], "list")
+                if k >= len(definition.args_info) or lh_ann_explicit_unknown(definition.args_info[k].ann) == 0:
+                    lh_cand_add(cands, 0, pn[k], "list")
             elif pt[k] == "dict[unknown, unknown]":
                 lh_cand_add(cands, 0, pn[k], "dict")
         k += 1
     if not cands:
         return
+    stmts: list[Node] = grp(definition, "body:")
     env: Env = inf_env_copy(gty)
     k = 0
     while k < len(pn) and k < len(pt):
@@ -706,11 +708,11 @@ def infer_param_use_holes(m: IrMod, gty: Env) -> None:
     m.semantic.clear_fills()
     for index, function in enumerate(m.fn_nodes):
         lh_param_run(m, gty, abi_param_names(function), m.fn_info[index].params,
-                     grp(function, "body:"), m.fn_info[index].abi_return, 0)
+                     function, m.fn_info[index].abi_return, 0)
     for cls in m.imports.registry.items:
         for method, definition in enumerate(cls.method_defs):
             lh_param_run(m, gty, cls.method_pnames[method], cls.method_ptys[method],
-                         grp(definition, "body:"), cls.method_rets[method], 1)
+                         definition, cls.method_rets[method], 1)
     infer_sync_class_tables(m)
 
 

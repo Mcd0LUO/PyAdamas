@@ -629,6 +629,15 @@ def e_bin_ty(m: IrMod, f: IrFn, op: str, ty: str, a: int, b: int) -> int:
 def e_index_get(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
     if fn_vty(f, base) == "bytes" and ty == IR_INT:
         return e_call_rt(m, f, "pa_bytes_at", IR_INT, [base, idx])
+    # list[unknown]（含 list[object]）是动态元素视图：底层可能是
+    # list[float]（elem_kind=4，裸 double）。下标读走 pa_any_index 才会
+    # 按实际容器种类装箱，返回拥有引用并登记 unknown 临时栈。
+    bt: str = fn_vty(f, base)
+    if (m.policy.owned_temporaries and ty == "unknown" and ty_is_list_ty(bt) == 1 and
+            m.semantic.types.list_element(bt) == "unknown"):
+        dv: int = e_call_rt(m, f, "pa_any_index", "unknown", [base, idx])
+        rc_temp_push_unknown(m, f, dv)
+        return dv
     return builder_def(m, f, ty, rec_index("index.get", base, idx, -1))
 
 

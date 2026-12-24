@@ -403,6 +403,10 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     return tv
 
 def coerce_receiver(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
+    # 整数列表不能直接接收动态盒；裸 list 的元素可能已经是整数。
+    if m.policy.dynamic_values and src == "list[unknown]" and dst == "list[int]":
+        code: int = tt_type_code(IR_INT)
+        e_call_rt_void(m, f, "pa_dyn_check", [v, e_const_int(m, f, 5), e_const_int(m, f, code)])
     # Inferred loop slots may carry arbitrary words; decode only at a typed boundary.
     if m.policy.dynamic_values and src == "unknown":
         if dst == IR_INT:
@@ -419,22 +423,211 @@ def coerce_index_i64(m: IrMod, f: IrFn, v: int, src: str) -> int:
     return coerce(m, f, v, src, IR_INT)
 
 
+def decl_container_kind(t: str) -> int:
+    if ty_is_list_ty(t) == 1:
+        return 1
+    if ty_is_dict_ty(t):
+        return 2
+    if ty_is_set_ty(t):
+        return 3
+    if ty_is_tuple_ty(t) == 1:
+        return 4
+    return 0
+
+
+def decl_scalar_primitive(t: str) -> int:
+    # 基础标量（数值/文本/big/定宽）与容器错配必须拒绝；
+    # 类实例等用户值保留既有的宽松路径（同函数内先作值后重标注等历史形态）。
+    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == IR_STR or t == "bytes":
+        return 1
+    if t == "big" or t == "complex" or t == IR_NONE:
+        return 1
+    if is_fixed_wide_ty(t):
+        return 1
+    return 0
+
+
+def decl_container_open(t: str) -> int:
+    # 裸容器/元素为 unknown 的推断洞：容器族差异属于历史推断路径，不误拒。
+    k: int = decl_container_kind(t)
+    if k == 1:
+        e: str = t[5:len(t) - 1]
+        return 1 if e == "" or e == "unknown" else 0
+    if k == 2:
+        parts: list[str] = ty_split_top(dict_inner_ty(t))
+        if len(parts) < 2:
+            return 1
+        if parts[0] == "" or parts[1] == "" or parts[0] == "unknown" or parts[1] == "unknown":
+            return 1
+        return 0
+    if k == 3:
+        e2: str = t[4:len(t) - 1]
+        return 1 if e2 == "" or e2 == "unknown" else 0
+    if k == 4:
+        if t.find("unknown") >= 0:
+            return 1
+        parts2: list[str] = ty_split_top(t[6:len(t) - 1])
+        if len(parts2) == 0:
+            return 1
+        i: int = 0
+        while i < len(parts2):
+            if parts2[i] == "" or parts2[i] == "unknown":
+                return 1
+            i += 1
+        return 0
+    return 0
+
+
+def decl_dyn_dict_reason(t: str) -> str:
+    parts: list[str] = ty_split_top(dict_inner_ty(t))
+    if len(parts) < 2:
+        return ""
+    rk: str = decl_dyn_elem_reason(parts[0], "dict_key")
+    if rk != "":
+        return rk
+    return decl_dyn_elem_reason(parts[1], "dict_value")
+
+
+def decl_dyn_tuple_reason(t: str) -> str:
+    if t.find("...") >= 0:
+        return ""
+    parts: list[str] = ty_split_top(t[6:len(t) - 1])
+    i: int = 0
+    while i < len(parts):
+        r: str = decl_dyn_elem_reason(parts[i], "tuple")
+        if r != "":
+            return r
+        i += 1
+    return ""
+
+
+def decl_dyn_elem_reason(src_elem: str, family: str) -> str:
+    # 元素进入动态域（unknown）时能否保持表示/身份无损。
+    # list[float] 已有 elem_kind=4 标记 + 动态视图装箱，可无损；
+    # dict/set/tuple 与 list[bool] 没有逐元素域标记，必须显式拒绝。
+    if src_elem == "" or src_elem == "unknown":
+        return ""
+    if family == "list":
+        if src_elem == IR_FLOAT:
+            return ""
+        if src_elem == IR_BOOL:
+            return "bool list element cannot be widened to a dynamic list without boxing"
+        if ty_is_list_ty(src_elem) == 1:
+            return decl_dyn_elem_reason(src_elem[5:len(src_elem) - 1], "list")
+        if ty_is_dict_ty(src_elem):
+            return decl_dyn_dict_reason(src_elem)
+        if ty_is_set_ty(src_elem):
+            return decl_dyn_elem_reason(src_elem[4:len(src_elem) - 1], "set")
+        if ty_is_tuple_ty(src_elem) == 1:
+            return decl_dyn_tuple_reason(src_elem)
+        return ""
+    if family == "dict_key":
+        if src_elem == IR_FLOAT or src_elem == IR_BOOL:
+            return "float/bool dict key cannot be widened to a dynamic key domain"
+        if (ty_is_list_ty(src_elem) == 1 or ty_is_dict_ty(src_elem) or
+                ty_is_set_ty(src_elem) or ty_is_tuple_ty(src_elem) == 1):
+            return "container dict key cannot be widened to a dynamic key domain"
+        return ""
+    if family == "dict_value" or family == "set":
+        if src_elem == IR_FLOAT:
+            return "float " + family + " element cannot be widened to dynamic without a representation tag"
+        if src_elem == IR_BOOL:
+            return "bool " + family + " element cannot be widened to dynamic without boxing"
+        if ty_is_list_ty(src_elem) == 1:
+            return decl_dyn_elem_reason(src_elem[5:len(src_elem) - 1], "list")
+        if ty_is_dict_ty(src_elem):
+            return decl_dyn_dict_reason(src_elem)
+        if ty_is_set_ty(src_elem):
+            return decl_dyn_elem_reason(src_elem[4:len(src_elem) - 1], "set")
+        if ty_is_tuple_ty(src_elem) == 1:
+            return decl_dyn_tuple_reason(src_elem)
+        return ""
+    if family == "tuple":
+        # 定长 tuple 走 tuple_convert 逐元素重建/装箱，标量域拓宽无损。
+        if src_elem == IR_FLOAT or src_elem == IR_BOOL:
+            return ""
+        if ty_is_list_ty(src_elem) == 1:
+            return decl_dyn_elem_reason(src_elem[5:len(src_elem) - 1], "list")
+        if ty_is_dict_ty(src_elem):
+            return decl_dyn_dict_reason(src_elem)
+        if ty_is_set_ty(src_elem):
+            return decl_dyn_elem_reason(src_elem[4:len(src_elem) - 1], "set")
+        if ty_is_tuple_ty(src_elem) == 1:
+            return decl_dyn_tuple_reason(src_elem)
+        return ""
+    return ""
+
+
+def bad_decl_elem_cross(src_elem: str, dst_elem: str, family: str) -> str:
+    if src_elem == dst_elem or src_elem == "" or dst_elem == "":
+        return ""
+    if src_elem == "unknown":
+        if family == "list" and dst_elem in (IR_FLOAT, IR_BOOL, "big"):
+            return "dynamic list elements require explicit conversion"
+        return ""
+    if dst_elem == "unknown":
+        return decl_dyn_elem_reason(src_elem, family)
+    return bad_decl_cross(src_elem, dst_elem)
+
+
 def bad_decl_cross(src: str, dst: str) -> str:
     # 显式标注边界的跨域错配谓词：非空串为拒编原因，空串放行原有转换。
     # 保护 unknown/联合域/Optional 域/容器洞与数值拓宽（int→float、int→big）。
     if src == dst or src == "" or dst == "":
         return ""
-    if src.find("unknown") >= 0 or dst.find("unknown") >= 0:
+    if src == "unknown" or dst == "unknown":
         return ""
     if ty_union_domain(src) == 1 or ty_union_domain(dst) == 1:
         return ""
     if ty_opt_inner(src) != "" or ty_opt_inner(dst) != "":
         return ""
-    if src == IR_NONE and dst != IR_NONE:
-        # 标注容器赋 None 是文档承诺的「清空」语义，保留放行。
-        if (dst.startswith("list[") or dst.startswith("dict[") or
-                dst.startswith("set[") or dst.startswith("tuple[")):
+    sk: int = decl_container_kind(src)
+    dk: int = decl_container_kind(dst)
+    if sk != 0 or dk != 0:
+        if src == IR_NONE:
+            # 标注容器赋 None 是文档承诺的「清空」语义，保留放行。
             return ""
+        if sk == 0:
+            if decl_scalar_primitive(src) == 1:
+                return "scalar assigned to container type"
+            return ""
+        if dk == 0:
+            return "container assigned to scalar type"
+        if sk != dk:
+            if decl_container_open(dst) == 1:
+                return ""
+            return "container kind mismatch"
+        if sk == 1:
+            return bad_decl_elem_cross(src[5:len(src) - 1], dst[5:len(dst) - 1], "list")
+        if sk == 2:
+            sp: list[str] = ty_split_top(dict_inner_ty(src))
+            dp: list[str] = ty_split_top(dict_inner_ty(dst))
+            if len(sp) < 2 or len(dp) < 2:
+                return ""
+            rk: str = bad_decl_elem_cross(sp[0], dp[0], "dict_key")
+            if rk != "":
+                return rk
+            return bad_decl_elem_cross(sp[1], dp[1], "dict_value")
+        if sk == 3:
+            return bad_decl_elem_cross(src[4:len(src) - 1], dst[4:len(dst) - 1], "set")
+        if sk == 4:
+            if src.find("...") >= 0 or dst.find("...") >= 0:
+                return ""
+            sp2: list[str] = ty_split_top(src[6:len(src) - 1])
+            dp2: list[str] = ty_split_top(dst[6:len(dst) - 1])
+            if len(sp2) != len(dp2):
+                return ""
+            i: int = 0
+            while i < len(sp2):
+                # 元组内嵌容器保持既有宽松口径：空 list 洞的上下文推断
+                # 可能生成与声明不同的嵌套容器类型，不能据此误拒。
+                if decl_container_kind(sp2[i]) == 0 and decl_container_kind(dp2[i]) == 0:
+                    rt: str = bad_decl_elem_cross(sp2[i], dp2[i], "tuple")
+                    if rt != "":
+                        return rt
+                i += 1
+            return ""
+    if src == IR_NONE and dst != IR_NONE:
         return "None assigned to non-optional type"
     s_txt: bool = src == IR_STR or src == "bytes"
     d_txt: bool = dst == IR_STR or dst == "bytes"
@@ -444,11 +637,12 @@ def bad_decl_cross(src: str, dst: str) -> str:
         return "numeric type assigned to str/bytes (use str())"
     if src == IR_FLOAT and (dst == IR_INT or dst == IR_BOOL or is_fixed_wide_ty(dst)):
         return "implicit float to int narrowing (use int())"
-    if (src.startswith("list[") or src.startswith("dict[") or src.startswith("set[") or src.startswith("tuple[")) and (is_num_ty(dst) == 1 or d_txt):
-        return "container assigned to scalar type"
-    if (dst.startswith("list[") or dst.startswith("dict[") or dst.startswith("set[") or dst.startswith("tuple[")) and (s_txt or src == IR_BOOL):
-        return "text/scalar assigned to container type"
     return ""
+
+
+def check_dynamic_list_alias(src: str, dst: str) -> None:
+    if src == "list[int]" and dst == "list[unknown]":
+        unsup("int list cannot share storage with a mutable dynamic list")
 
 
 def decl_cross_guard(src: str, dst: str, where: str) -> None:
@@ -485,6 +679,20 @@ def fn_ast_node(m: IrMod, f: IrFn) -> Node:
     return Node()
 
 
+def check_dynamic_list_param(m: IrMod, f: IrFn, env: Env, fn: Node, name: str,
+                             value: Node, src: str, dst: str) -> None:
+    # 不能把裸 list 的推断洞（例如只读的多态参数）当作 list[object]。
+    if src == "list[int]" and dst == "list[unknown]":
+        # 未标注的开放列表允许写入时拓宽；字面量没有既存的整数别名。
+        if value.kind == "SEQ" and value.head == "List":
+            return
+        if is_name_expr(value) and not name_declared_ann(m, f, env, head_args(value.head)):
+            return
+        for arg in fn.args_info:
+            if arg.name == name and lh_ann_explicit_unknown(arg.ann) == 1:
+                check_dynamic_list_alias(src, dst)
+
+
 def param_explicit_ann(n: Node, name: str) -> int:
     # 形参是否有显式类型注解：-1 非本函数形参，0 未标注，1 已标注。
     if n.kind == "":
@@ -517,6 +725,7 @@ def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int
     # check 只控制跨域拒编预检（未标注形参的 env.ann 与推断槽仍走原转换路径）。
     if declared == 1:
         if check == 1:
+            check_dynamic_list_alias(src, dst)
             decl_cross_guard(src, dst, "declaration")
         return coerce_receiver(m, f, v, src, dst)
     return coerce(m, f, v, src, dst)
