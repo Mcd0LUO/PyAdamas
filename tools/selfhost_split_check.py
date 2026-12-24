@@ -170,7 +170,9 @@ POST_SPLIT_EDITS = {
                   "注释整理：移除轮次标签并修正旧 C++ 引用",
                   "79e921d06abbef65",
                   "脱糖传递源路径以解析本地导入，数据类展开独立分片",
-                  "83d250e2376a2cd4"),
+                  "83d250e2376a2cd4",
+                  "单体拼合消歧：脱糖的 name_of 和 has_group 使用 desugar_ 前缀",
+                  "3c356674d9063b51"),
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
@@ -873,7 +875,9 @@ POST_SPLIT_EDITS = {
               "os.environ 写回方法 pop/update 真写回进程环境、clear/popitem/setdefault 与别名赋值显式拒编；Path.parents 属性与 list[pathlib.Path] 下标元素类型回退",
               "f591b42a1e6ea55a",
               "声明容器元素检查与显式动态形参保留、字典构造与解包、星号缺省分支、动态列表读取和 pop 所有权分档",
-              "c8606d035216460b"),
+              "c8606d035216460b",
+              "已标注的实例字段保留声明类型，重赋值只在实际降级时检查，不在布局扫描中重复推断",
+              "c4e7814e9d64c5d9"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1500,6 +1504,12 @@ MODULE_MOVES = {
 
 def module_move_contract(group, baseline, current):
     expected = baseline.copy()
+    if group == "desugar":
+        for name in ("name_of", "has_group"):
+            renamed = "desugar_" + name
+            if expected.count(name) != 1 or name in current or current.count(renamed) != 1:
+                raise ValueError(f"invalid desugar rename: {name} -> {renamed}")
+            expected[expected.index(name)] = renamed
     local = set(group_files("pc" if group == "pa_compiler" else group))
     for target, symbols in MODULE_MOVES.get(group, {}).items():
         moved = top_names(read_text(source_path(target)))

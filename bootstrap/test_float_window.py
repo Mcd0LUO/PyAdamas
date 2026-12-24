@@ -192,9 +192,10 @@ class FloatWindowReferenceTests(unittest.TestCase):
             def release(self, *a):
                 return None
         cls.ns["pa_jobs"] = Jobs()
-        rt = ROOT / "build/solo/arch/p33-34/base/rt.o"
-        if not rt.exists():
-            rt = ROOT / "build/native/rt.o"
+        build = Path(os.environ.get("PYADAMAS_BUILD_DIR", ROOT / "build/native")).resolve()
+        rt = Path(os.environ.get("PYADAMAS_RT_O", build / "rt.o")).resolve()
+        if not rt.is_file():
+            raise FileNotFoundError(f"Missing float-window test runtime: {rt}")
         cls.rt = rt
         cls._old_rt = os.environ.get("PYADAMAS_RT_O")
         os.environ["PYADAMAS_RT_O"] = str(rt)

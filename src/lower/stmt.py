@@ -593,7 +593,10 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
     # stage0 的字段写入求值序：值（调用方已算）→ 基址。
     fty: str = m.imports.registry.items[ci].field_tys[field_idx]
     base: int = gen_expr(m, f, env, tg.kids[0])
-    v = coerce_declared(m, f, v, vty, fty, cls_field_annotated(m.imports, ci, attr))
+    layout: Cls = m.imports.registry.items[ci]
+    kind: str = "implicit field " if attr in layout.imp_names else "field "
+    v = coerce_declared(m, f, v, vty, fty, cls_field_annotated(m.imports, ci, attr),
+                        1, kind + layout.name + "." + attr)
     store_field(m, f, fty, base, 8 * (1 + field_idx), v, vty)
 
 def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: str) -> None:

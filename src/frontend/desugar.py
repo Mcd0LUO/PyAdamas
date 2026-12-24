@@ -109,7 +109,7 @@ def copy_node(dst: Node, src: Node) -> None:
     dst.defaults = src.defaults
     dst.kw_defaults = src.kw_defaults
 
-def name_of(n: Node) -> str:
+def desugar_name_of(n: Node) -> str:
     h: str = n.head
     if h.startswith('Name('):
         return h[5:len(h) - 1]
@@ -154,7 +154,7 @@ def set_one(n: Node, label: str, kid: Node) -> None:
     if i >= 0:
         n.groups[i].kids = [kid]
 
-def has_group(n: Node, label: str) -> bool:
+def desugar_has_group(n: Node, label: str) -> bool:
     return group_index(n, label) >= 0
 
 def group_starts(n: Node, prefix: str) -> bool:
@@ -190,7 +190,7 @@ def callable_param_clones(ann: Node) -> list[Node]:
     base: Node = ann.kids[0]
     if node_class(base) != 'Name':
         return out
-    bn: str = name_of(base)
+    bn: str = desugar_name_of(base)
     if bn not in ('Callable', 'callable'):
         return out
     tup: Node = ann.kids[1]
@@ -215,7 +215,7 @@ def container_elem_annotation(ann: Node) -> Node:
     base: Node = ann.kids[0]
     if node_class(base) != 'Name':
         return empty_node()
-    b: str = name_of(base)
+    b: str = desugar_name_of(base)
     seq: bool = False
     if b in ('list', 'List', 'set', 'Set'):
         seq = True
@@ -494,7 +494,7 @@ def has_lambda(e: Node) -> bool:
 def target_binds(e: Node, n: str) -> bool:
     c: str = node_class(e)
     if c == 'Name':
-        return name_of(e) == n
+        return desugar_name_of(e) == n
     if c in ('Tuple', 'List'):
         for x in e.kids:
             if target_binds(x, n):
@@ -516,7 +516,7 @@ def expr_binds(e: Node, n: str) -> bool:
     c: str = node_class(e)
     if c == 'NamedExpr':
         tgt: Node = e.kids[0]
-        if node_class(tgt) == 'Name' and name_of(tgt) == n:
+        if node_class(tgt) == 'Name' and desugar_name_of(tgt) == n:
             return True
         return expr_binds(e.kids[1], n)
     if c == 'Call':
@@ -766,7 +766,7 @@ def dc0_scan_names(n: Node, out: list[str]) -> None:
         # Only these two imports can be elided below. Do not build a
         # quadratic unique-name list for every identifier in the module.
         if n.head == "Name(field)" or n.head == "Name(asdict)":
-            nm: str = name_of(n)
+            nm: str = desugar_name_of(n)
             if dc0_has_str(out, nm) == 0:
                 out.append(nm)
         return
@@ -781,7 +781,7 @@ def dc0_scan_names(n: Node, out: list[str]) -> None:
 def dc0_attr_base_used(n: Node, alias: str) -> int:
     if n.kind == 'BIN' and attr_of(n) != '':
         b: Node = n.kids[0]
-        if b.kind == 'LEAF' and name_of(b) == alias:
+        if b.kind == 'LEAF' and desugar_name_of(b) == alias:
             return 1
     for k in n.kids:
         if dc0_attr_base_used(k, alias) == 1:
@@ -810,10 +810,10 @@ def dc0_shadowed(m: Node, nm: str) -> int:
 def dc0_attr_ok(f: Node) -> int:
     # 裸 asdict 或 dataclasses 别名.asdict。
     if f.kind == 'LEAF':
-        return dc0_has_str(DC0_FROM_ASDICT, name_of(f))
+        return dc0_has_str(DC0_FROM_ASDICT, desugar_name_of(f))
     if f.kind == 'BIN' and attr_of(f) == 'asdict':
         b: Node = f.kids[0]
-        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, name_of(b)) == 1:
+        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, desugar_name_of(b)) == 1:
             return 1
     return 0
 
@@ -839,11 +839,11 @@ def dc0_dec_head(d: Node) -> Node:
     h: Node = d
     if d.kind == 'CALL':
         h = first_kid(d, 'func:')
-    if h.kind == 'LEAF' and name_of(h) == 'dataclass':
+    if h.kind == 'LEAF' and desugar_name_of(h) == 'dataclass':
         return h
     if h.kind == 'BIN' and attr_of(h) == 'dataclass':
         b: Node = h.kids[0]
-        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, name_of(b)) == 1:
+        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, desugar_name_of(b)) == 1:
             return h
     return Node()
 
@@ -881,17 +881,17 @@ def dc0_module_needs(m: Node) -> int:
         if dn.kind == 'CALL':
             return 1
         for b in body_kids(st):
-            if b.kind == 'LABELED' and b.head == 'AnnAssign' and has_group(b, 'value:'):
+            if b.kind == 'LABELED' and b.head == 'AnnAssign' and desugar_has_group(b, 'value:'):
                 return 1
     return 0
 
 def dc0_ann_base(ann: Node) -> str:
     if ann.kind == 'LEAF':
-        return name_of(ann)
+        return desugar_name_of(ann)
     if ann.kind == 'BIN' and ann.head[0:9] == 'Subscript':
         b: Node = ann.kids[0]
         if b.kind == 'LEAF':
-            return name_of(b)
+            return desugar_name_of(b)
     return ''
 
 def dc0_fstr(value: Node) -> Node:
@@ -961,14 +961,14 @@ def dc0_expand_class(st: Node, field_ok: int) -> None:
         if tgt.kind != 'LEAF' or not tgt.head.startswith('Name('):
             continue
         rec: Dc0Field = Dc0Field()
-        rec.name = name_of(tgt)
+        rec.name = desugar_name_of(tgt)
         rec.stmt = b
         rec.ann = first_kid(b, 'annotation:')
         rec.val = first_kid(b, 'value:')
         ab0: str = dc0_ann_base(rec.ann)
         if ab0 == 'set':
             has_set = True
-        if has_group(b, 'value:'):
+        if desugar_has_group(b, 'value:'):
             rec.has_val = 1
         if rec.has_val == 1:
             v: Node = rec.val
@@ -980,7 +980,7 @@ def dc0_expand_class(st: Node, field_ok: int) -> None:
                 if not is_empty(fv) and is_empty(dv):
                     if fv.kind == 'LEAF' and fv.head.startswith('Name('):
                         rec.kind = 'factory'
-                        rec.factory = name_of(fv)
+                        rec.factory = desugar_name_of(fv)
                     else:
                         return
                 elif not is_empty(dv) and is_empty(fv):
@@ -1157,6 +1157,6 @@ class Desugarer:
     def plain_decorators(self, kids: list[Node]) -> bool:
         # The public AST expands only unrecognized bare-name decorators.
         for d in kids:
-            if node_class(d) != 'Name' or name_of(d) == '' or name_of(d) in self.known:
+            if node_class(d) != 'Name' or desugar_name_of(d) == '' or desugar_name_of(d) in self.known:
                 return False
         return True

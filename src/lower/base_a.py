@@ -720,13 +720,13 @@ def name_declared_ann(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
 
 
 def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int,
-                    check: int = 1) -> int:
+                    check: int = 1, where: str = "declaration") -> int:
     # 仅显式标注/声明边界按目标类型解盒；推断槽保留动态值。
     # check 只控制跨域拒编预检（未标注形参的 env.ann 与推断槽仍走原转换路径）。
     if declared == 1:
         if check == 1:
             check_dynamic_list_alias(src, dst)
-            decl_cross_guard(src, dst, "declaration")
+            decl_cross_guard(src, dst, where)
         return coerce_receiver(m, f, v, src, dst)
     return coerce(m, f, v, src, dst)
 

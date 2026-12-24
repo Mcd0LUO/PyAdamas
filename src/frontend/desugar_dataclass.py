@@ -140,7 +140,7 @@ def dc_callee_name(v: Node) -> str:
         if g.label == 'func:' and len(g.kids) > 0:
             f: Node = g.kids[0]
             if f.kind == 'LEAF':
-                return name_of(f)
+                return desugar_name_of(f)
             if f.kind == 'BIN' and attr_of(f) == 'field':
                 return 'field'
     return ''
@@ -161,7 +161,7 @@ def dc_is_dataclass_decorator(dec: Node) -> int:
             if g.label == 'func:' and len(g.kids) > 0:
                 head = g.kids[0]
     if head.kind == 'LEAF':
-        if name_of(head) == 'dataclass':
+        if desugar_name_of(head) == 'dataclass':
             return 1
         return 0
     if head.kind == 'BIN':
@@ -226,11 +226,11 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
         if tgt.kind != 'LEAF' or not tgt.head.startswith('Name('):
             continue
         rec: DcFieldRec = DcFieldRec()
-        rec.name = name_of(tgt)
+        rec.name = desugar_name_of(tgt)
         rec.stmt = bst
         rec.ann = first_kid(bst, 'annotation:')
         rec.val = first_kid(bst, 'value:')
-        if has_group(bst, 'value:'):
+        if desugar_has_group(bst, 'value:'):
             rec.has_val = 1
         fields.append(rec)
     # field() 描述符：default 克隆字面量到类体初值；factory 清初值改 __init__。
@@ -244,7 +244,7 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
         fv: Node = dc_kw_value(v, 'default_factory')
         if not is_empty(fv):
             rec.kind = 'factory'
-            rec.factory = name_of(fv)
+            rec.factory = desugar_name_of(fv)
             rec.has_val = 0
             dc_clear_value(rec.stmt)
         elif not is_empty(dv):

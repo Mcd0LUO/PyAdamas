@@ -123,6 +123,12 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                         tg: Node = st.groups[j].kids[0]
                         at: str = attr_self_name(tg)
                         if at != "" and cls_field_find(ci, at) < 0:
+                            # self.x: T 已提供布局；重赋值在 gen_assign_attr 按 T 检查，
+                            # 不再要求其 RHS 也能由预扫描的有限表达式子集推断。
+                            field_i: int = imp_env_find(names, at)
+                            if field_i >= 0 and hint[field_i] == 2:
+                                j += 1
+                                continue
                             if vty == "":
                                 if cls_method_find(ci, at) >= 0:
                                     unsup("assignment to method " + ci.name +
@@ -162,6 +168,7 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                               " annotation " + ty2)
                     imp_add_write(ci, names, tys, hint, seq, at2, ty2,
                                   ci.name + "." + at2)
+                    hint[imp_env_find(names, at2)] = 2  # 已标注，仅预扫描期间区分。
             elif h == "AugAssign":
                 at3: str = attr_self_name(grp(st, "target:")[0])
                 if at3 != "" and cls_field_find(ci, at3) < 0:
@@ -272,6 +279,8 @@ def imp_scan_class(imports_ctx: PyImportContext, ci: Cls, ext: list[str]) -> Non
         return
     i: int = 0
     while i < len(names):
+        if hint[i] == 2:
+            hint[i] = 1
         if tys[i] == "":
             hint[i] = 0
         elif imp_ty_ok(imports_ctx, tys[i]) == 0:
