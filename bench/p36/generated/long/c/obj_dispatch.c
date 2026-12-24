@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define N 2560000
+#define N 40000
 #define FNV_OFFSET 2166136261ULL
 #define FNV_PRIME 16777619ULL
 

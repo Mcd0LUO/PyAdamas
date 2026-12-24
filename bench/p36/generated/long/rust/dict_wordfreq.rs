@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-const N: usize = 48000;
+const N: usize = 14000;
 const FNV_OFFSET: u64 = 2166136261;
 const FNV_PRIME: u64 = 16777619;
 const LCG_MOD: i64 = 1 << 31;

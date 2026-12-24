@@ -6,7 +6,7 @@ import (
 	"strconv"
 )
 
-const N = 15600
+const N = 3700
 const fnvOffset = 2166136261
 const fnvPrime = 16777619
 const lcgMod = int64(1) << 31

@@ -1,7 +1,7 @@
 # P36 canonical object dispatch workload.
 # N is outer repetitions; each repetition visits the same 100 shapes in order.
 # The output hashes every area() result, not only their sum.
-N = 2560000
+N = 40000
 FNV_OFFSET = 2166136261
 FNV_PRIME = 16777619
 MASK = 4294967295

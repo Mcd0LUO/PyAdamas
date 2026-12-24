@@ -1,7 +1,7 @@
 # P36 word frequency: count 400 deterministic words per outer iteration.
 # Sort key is (-count, word), so counts descend and equal counts use ascending
 # lexical order.  The complete final table and all-entry hash are emitted.
-N = 48000
+N = 14000
 FNV_OFFSET = 2166136261
 FNV_PRIME = 16777619
 MASK = 4294967295

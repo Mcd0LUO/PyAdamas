@@ -1,4 +1,4 @@
-const N: usize = 15600;
+const N: usize = 3700;
 const FNV_OFFSET: u64 = 2166136261;
 const FNV_PRIME: u64 = 16777619;
 const LCG_MOD: i64 = 1 << 31;

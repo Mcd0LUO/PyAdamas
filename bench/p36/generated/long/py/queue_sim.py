@@ -1,7 +1,7 @@
 # P36 FIFO event queue.  Arrivals occur every three ticks; delays are
 # 3 + (t mod 4), making deadlines monotonic.  Only the FIFO prefix can expire,
 # and compacting the tail is part of the measured list-copy operation.
-N = 104000
+N = 40000
 STEPS = 200
 FNV_OFFSET = 2166136261
 FNV_PRIME = 16777619

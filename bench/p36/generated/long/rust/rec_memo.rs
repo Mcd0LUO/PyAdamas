@@ -1,4 +1,4 @@
-const N: usize = 780000;
+const N: usize = 450000;
 const FNV_OFFSET: u64 = 2166136261;
 const FNV_PRIME: u64 = 16777619;
 

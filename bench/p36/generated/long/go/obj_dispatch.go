@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-const N = 2560000
+const N = 40000
 const fnvOffset = 2166136261
 const fnvPrime = 16777619
 

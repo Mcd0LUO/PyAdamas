@@ -52,6 +52,13 @@ LANG_LABEL = {
     "c": "C",
     "rust": "Rust",
 }
+LANG_DIRS = {
+    "pyadamas": "py",
+    "go": "go",
+    "cpp": "cpp",
+    "c": "c",
+    "rust": "rust",
+}
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -170,8 +177,9 @@ def load_manifest() -> dict:
 
 
 def source_for(task: str, lang: str, long_mode: bool) -> Path:
-    base = LONG if long_mode else CASES
-    return base / (task + EXTS[lang])
+    if long_mode:
+        return LONG / LANG_DIRS[lang] / (task + EXTS[lang])
+    return CASES / (task + EXTS[lang])
 
 
 def declared_n(path: Path, fallback: int) -> int:
@@ -375,6 +383,9 @@ def main(argv=None) -> int:
 
     manifest = load_manifest()
     n = args.n if args.n is not None else int(manifest["smoke_n"])
+    n_display: object = n
+    if args.long and args.n is None:
+        n_display = manifest["long_n"]
     tasks = list(manifest["tasks"])
     if args.tasks:
         wanted = set(args.tasks)
@@ -401,7 +412,7 @@ def main(argv=None) -> int:
         "mode": "long-source correctness smoke" if args.long
                 else "small-N correctness smoke",
         "timing_ran": False,
-        "n": n,
+        "n": n_display,
         "long": args.long,
         "platform": {
             "system": platform.system(),

@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace {
-constexpr int N = 15600;
+constexpr int N = 3700;
 constexpr int COUNT = 500;
 constexpr int64_t MOD = 1LL << 31;
 constexpr uint32_t FNV_OFFSET = 2166136261U;

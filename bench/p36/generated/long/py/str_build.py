@@ -1,7 +1,7 @@
 # P36 string build/transform: each iteration creates 60 deterministic ASCII
 # digits using the same LCG, joins one character per list element, then copies
 # the line while replacing '0' with '_'.  All transformed bytes are hashed.
-N = 264000
+N = 220000
 FNV_OFFSET = 2166136261
 FNV_PRIME = 16777619
 MASK = 4294967295

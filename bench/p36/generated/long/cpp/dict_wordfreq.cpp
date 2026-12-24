@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace {
-constexpr int N = 48000;
+constexpr int N = 14000;
 constexpr int WORDS_PER_ITER = 400;
 constexpr int64_t MOD = 1LL << 31;
 constexpr uint32_t FNV_OFFSET = 2166136261U;

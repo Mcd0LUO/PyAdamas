@@ -4,7 +4,7 @@
 #include <string>
 
 namespace {
-constexpr int N = 780000;
+constexpr int N = 450000;
 constexpr uint32_t FNV_OFFSET = 2166136261U;
 constexpr uint32_t FNV_PRIME = 16777619U;
 

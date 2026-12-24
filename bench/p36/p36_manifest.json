@@ -15,8 +15,8 @@
     "outer_seed": "r for iteration r, starting at 0",
     "no_language_specific_input": true,
     "pre_generated_smoke_manifest": "bench/p36/input_manifest.json",
-    "long_n_is_provisional": true,
-    "long_calibration": "Formal quiet-environment runs may adjust N only by the documented complexity model; all five languages and the reference validator must use the same N and generator."
+    "long_n_is_provisional": false,
+    "long_calibration": "Quiet single-machine calibration (2026-12-24, PyAdamas -O3, provisional N measured then scaled linearly to target 0.5-1.2 s; all five languages and the reference validator share the same N and generator)."
   },
   "smoke_n": 8,
   "target_long_seconds": [0.5, 1.2],
@@ -115,13 +115,13 @@
     }
   },
   "long_n": {
-    "obj_dispatch": 2560000,
-    "rec_memo": 780000,
-    "sort_struct": 15600,
-    "queue_sim": 104000,
-    "dict_wordfreq": 48000,
-    "str_build": 264000,
-    "calibration": "Provisional 4x scaling from the pre-P36 realistic scale documented in bench/realistic/README.md. These are planning values, not a P36 timing measurement. If a quiet calibration shows a substantially different runtime, scale the outer N while preserving fixed inner counts and the LCG generator."
+    "obj_dispatch": 40000,
+    "rec_memo": 450000,
+    "sort_struct": 3700,
+    "queue_sim": 40000,
+    "dict_wordfreq": 14000,
+    "str_build": 220000,
+    "calibration": "Calibrated on 2026-12-24 by timing the provisional sources (PyAdamas -O3: obj_dispatch 57.6s, rec_memo 1.73s, sort_struct 4.22s, queue_sim 2.57s, dict_wordfreq 3.45s, str_build 1.18s) and scaling outer N linearly into target_long_seconds [0.5, 1.2]; fixed inner counts and LCG generator unchanged."
   },
   "classic_long": {
     "target_seconds": [0.5, 1.2],

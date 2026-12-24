@@ -1,6 +1,6 @@
 # P36 struct/tuple sort: N independent 500-record LCG datasets.
 # The complete final table is printed; every sorted row is also hashed.
-N = 15600
+N = 3700
 FNV_OFFSET = 2166136261
 FNV_PRIME = 16777619
 MASK = 4294967295

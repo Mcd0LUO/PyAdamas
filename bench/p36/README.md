@@ -2,20 +2,21 @@
 
 本目录保存 P36 的独立规范实现、输入/工作量定义、结构校验、长版生成器与历史 realistic 快照。旧 `bench/realistic/`、`bench/compare/` 和已有 `RESULTS-*` 不覆盖、不删除；新旧边界见 `p36_manifest.json` 的 `boundary`。
 
-> 2026-12-23 状态：本轮标准库长尾第一批实现/构建/回归占用机器，且长版 N 尚未校准，正式 15 轮安静环境基线顺延到实现稳定后执行；排期说明见 `docs/long-term-roadmap.md` 的 P36 条目。
+> 2026-12-24 状态：长版 N 已在安静环境校准（PyAdamas -O3 目标 0.5–1.2s），五语言长版正确性校验 6/6 通过；P36 六任务正式 15 轮安静环境基线已执行完成（报告 `build/p36/p36-long.json` / `.md`，摘要见 [docs/testing.md](../../docs/testing.md)）；经典 12 项长版仍为规划 N，尚未正式校准/运行。
 
-## 本轮已做的正确性验证
+## 正确性验证
 
-仅执行小规模（默认 `N=8`）编译、运行、LF 归一化逐字节比较和结构检查；**没有执行正式计时、15 轮基线或长版运行**。
+小规模（默认 `N=8`）与校准后长版（`--long`）均执行五语言编译、运行、LF 归一化逐字节比较和结构检查，不做计时：
 
 ```powershell
 $env:PYADAMAS_NO_PROGCACHE = "1"
 $env:PYADAMAS_CODEGEN_JOBS = "1"
 $env:PYADAMAS_STDLIB_DIR = (Resolve-Path "stdlib").Path
 python bench/p36/run_p36.py
+python bench/p36/run_p36.py --long --timeout 120
 ```
 
-结果：`6/6 cases passed`；机器可读结果在 `build/p36/bin/validation.json`，人类可读摘要在 `build/p36/bin/validation.md`。
+结果：2026-12-24 实测小规模 `6/6 cases passed`、长版 `6/6 cases passed`；机器可读结果在 `build/p36/bin/validation.json` 与 `validation-long.json`，人类可读摘要在对应 `.md`。
 
 ## 输入与工作量
 
@@ -25,7 +26,7 @@ python bench/p36/run_p36.py
 
 ## 长版生成
 
-长版 N 是安静环境校准前的规划值，不是实测性能结果：
+长版 N 已在 2026-12-24 安静环境校准（`p36_manifest.json` 的 `long_n`）：`obj_dispatch=40000`、`rec_memo=450000`、`sort_struct=3700`、`queue_sim=40000`、`dict_wordfreq=14000`、`str_build=220000`；校准前临时 N 实测 PyAdamas -O3 为 `obj_dispatch` 57.6s、`rec_memo` 1.73s、`sort_struct` 4.22s、`queue_sim` 2.57s、`dict_wordfreq` 3.45s、`str_build` 1.18s，按线性外层工作量缩放后校准值实测为 0.90–1.05s，均在目标区间 [0.5, 1.2]s。
 
 ```powershell
 python bench/p36/generate_long.py --all
@@ -34,26 +35,26 @@ python bench/p36/generate_long.py --all
 - P36 长版：`generated/long/<py|go|cpp|c|rust>/<task>.<ext>`
 - 旧经典 12 项长版：`generated/classic_long/<py|go|cpp|c|rust>/<case>.<ext>`
 
-生成器不修改原始 `bench/compare` 或 `bench/realistic` 源码。长版尚未编译或运行；正式运行前应先做一次小规模 smoke，再在安静环境校准 N。
+生成器不修改原始 `bench/compare` 或 `bench/realistic` 源码。P36 长版已通过五语言正确性校验；经典 12 项长版仍为规划 N，正式运行前需单独校准。
 
-## 安静环境正式基线（P35 收尾后）
+## 安静环境正式基线（2026-12-24 已执行）
 
-以下命令是**后续正式测量方案**；本轮未运行，避免与并行 P35 验证争抢资源：
+以下命令已在 2026-12-24 安静环境执行完成（宿主 Python 3.14.11，`--compiler build/win/pyadamas.exe`，固定核 31，15 轮、warmup 1、`--max-opt`、CPython oracle 3 次一致性检查）；报告为 `build/p36/p36-long.json` 与 `build/p36/p36-long.md`，机器/哈希/结果摘要记录在 [docs/testing.md](../../docs/testing.md)。
 
 ```powershell
-& "D:\env\python311\python.exe" "D:\code\py\PyAdamas\tools\multilang_bench.py" `
-  --suite p36 `
+& "C:\Program Files\Python314\python.exe" "D:\code\py\PyAdamas\tools\multilang_bench.py" `
+  --suite p36 --compiler "D:\code\py\PyAdamas\build\win\pyadamas.exe" `
   --source-dir "D:\code\py\PyAdamas\bench\p36\generated\long" `
   --lang-layout --max-opt --rounds 15 `
   --json "D:\code\py\PyAdamas\build\p36\p36-long.json" `
   --md "D:\code\py\PyAdamas\build\p36\p36-long.md"
 ```
 
-经典 12 项的长版可单独执行：
+经典 12 项的长版尚未校准/执行，后续按以下命令单独运行：
 
 ```powershell
-& "D:\env\python311\python.exe" "D:\code\py\PyAdamas\tools\multilang_bench.py" `
-  --suite classic `
+& "C:\Program Files\Python314\python.exe" "D:\code\py\PyAdamas\tools\multilang_bench.py" `
+  --suite classic --compiler "D:\code\py\PyAdamas\build\win\pyadamas.exe" `
   --source-dir "D:\code\py\PyAdamas\bench\p36\generated\classic_long" `
   --lang-layout --max-opt --rounds 15 `
   --json "D:\code\py\PyAdamas\build\p36\classic-long.json" `

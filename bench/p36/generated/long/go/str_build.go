@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const N = 264000
+const N = 220000
 const fnvOffset = 2166136261
 const fnvPrime = 16777619
 const lcgMod = int64(1) << 31

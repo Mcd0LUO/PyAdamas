@@ -1,6 +1,6 @@
 # P36 memoized recursion: N independent Fib(25) memo tables.
 # The final table is hashed in ascending key order; total is the aggregate.
-N = 780000
+N = 450000
 FNV_OFFSET = 2166136261
 FNV_PRIME = 16777619
 MASK = 4294967295

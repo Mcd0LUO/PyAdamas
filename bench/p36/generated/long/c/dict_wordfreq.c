@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define N 48000
+#define N 14000
 #define WORD_COUNT 16
 #define WORDS_PER_ITER 400
 #define FNV_OFFSET 2166136261ULL

@@ -280,7 +280,7 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
   - **迭代器**：`itertools.chain` 非 list 静态实参改为编译期 fail-closed（修复 generator 被按 list 读取的静默错值）；经典 `__iter__`/`__next__` 迭代器新增独立 `list()`/`tuple()` 物化收集器（self/独立迭代器、空、耗尽、非 `StopIteration` 异常、堆元素 RC），未扩展 set/dict/sorted/sum/zip/enumerate/推导式/解包。回归 `tests/run/self_iterator_list_tuple.py`、fail `tests/fail/itertools_chain_non_list.py`、`tests/fail/self_iterator_missing_next.py`。
   - **模块元数据**：纯 Python 模块/包补 `__package__`；入口补 `__package__ = None`、`__spec__ = None`，入口 `__file__` 规范化为绝对路径（与 traceback 帧路径一致）；native `math` 仅补 `__name__`/`__package__`，`math.__file__` 仍 fail-closed；模块对象/`__dict__`/`sys.modules`/`__import__`/`importlib`/`reload` 未扩大。回归 `tests/run/module_entry_metadata.py`、`tests/modules/module_metadata/`、fail `tests/fail/math_file_unsupported.py`。
 - 本轮 Windows 验证口径：`build/win/pyadamas.exe` 重建后由 `build/stdlib-batch1/verify_batch.py` 对新增正反例与相关既有回归共 30 项逐一跑 `-O0`/`-O2`/`-O3`（stdout 与 `# --- expect ---` 比对、compile fail 匹配首行 `# expect:`），全部通过；`python tools/win_smoke.py build\win\pyadamas.exe` 60/60、`ctest --test-dir build\win --output-on-failure` 5/5、`python tools/selfhost_split_check.py` OK、`git diff --check` 通过。`tests/run_tests.sh` 的 `pyadamas run --rebuild` 在本机 Windows 不适用，仍以直接 `build` + 期望块脚本为准。
-- P36 正式 15 轮安静环境基线本轮不执行（与标准库实现/重建/回归争抢资源，且长版 N 尚需校准），排期说明见[长期路线图](long-term-roadmap.md)的 P36 条目与 [bench/p36/README.md](../bench/p36/README.md)；后续稳定后再做长版校准与正式两套基线。
+- P36 正式 15 轮安静环境基线后来已于 2026-12-24 完成（长版 N 已校准、P36 六任务五语言 30/30 语言用例通过；详见本页「P36 性能基线重建」节与 [bench/p36/README.md](../bench/p36/README.md)）；经典 12 项长版仍待单独校准/执行。
 
 ## 标准库长尾第二批（经典 `__iter__`/`__next__` 迭代器消费扩展）
 
@@ -497,3 +497,22 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
   - 全量 `bash tools/checkall.sh --win64 --jobs 8`：`seconds=1989.59s`，`failures=["ctest"]`；`layout`/`test_win_corpus`/`win_smoke`(60/60)/`fixedpoint`/`O0`/`O2` 全 `rc=0`，O0/O2 均为 `selected=900 ok=882 skipped=18 failed=0`（skipped 构成 `posix-only 11 / requires-openblas 2 / requires-curl 2 / symlink-privilege 3`）；`ctest` rc=8 仅 `pyadamas_value_and_handoff` 在 360.07s 触发 CTest TIMEOUT（本机 gcc 链接单文件约 1.9s 的环境性变慢，详见前文；单独复跑 CTest 仍 360.21s 超时，直接运行 `python tests/test_p0_regressions.py build/win/pyadamas.exe` 实测 `Ran 64 tests in 595.906s ... OK`，确认无断言失败，CI runner 上之前为 7/7 通过）。
   - 静态：`bash tests/check_size.sh` 通过（`compiler layout: 188 declared sources, all <= 1200 lines`；`selfhost_split_check: OK`，lower 白名单追加并更新为 `f591b42a1e6ea55a`）；`git diff --check` 通过；`python tools/check_docs_links.py`：`检查 716 个相对链接，0 个失效`。
   - 未在本地跑 Linux `--merge`（按惯例）。`tests/test_gate.py` / `tests/test_train_splice.py` 在本机 Windows 上因既有 `pass_fds`/路径断言失败（非本轮引入，Linux gate lane 覆盖）；未跑全量 ASan（本轮 runtime 改动仅新增独立字符串/列表构造与 pop/update 映射，定向用例未做 ASan）。
+
+## P36 性能基线重建（2026-12-24，六任务五语言正式 15 轮）
+
+- **校准**：临时长版 N（`obj_dispatch 2560000 / rec_memo 780000 / sort_struct 15600 / queue_sim 104000 / dict_wordfreq 48000 / str_build 264000`）实测 PyAdamas -O3 分别为 `57.6s / 1.73s / 4.22s / 2.57s / 3.45s / 1.18s`，远超 `target_long_seconds [0.5,1.2]`（其余语言与参考实现共用同一 N）。按线性外层工作量缩放并在 `bench/p36/p36_manifest.json` 登记：`obj_dispatch=40000 / rec_memo=450000 / sort_struct=3700 / queue_sim=40000 / dict_wordfreq=14000 / str_build=220000`；重新生成 30 份长版源后 PyAdamas -O3 实测 `0.90–1.05s`（六任务均在目标区间内），`run_p36.py --long` 长版正确性校验五语言 **6/6 cases passed**（修复了该脚本 long 模式按语言子目录查找源文件的既有路径错误）。
+- **正式基线环境与命令**：`Windows-11-10.0.26300-SP0`、`Intel(R) Core(TM) i9-14900HX`（32 逻辑核、固定核 31）、宿主 `Python 3.14.11`、候选 `build/win/pyadamas.exe` `sha256=43222237e9916dcf82066b08b06668f3903fbe4900cad594515414639f9b68f3`、运行库 `rt_win64_full.a` `sha256=4fadb6ecad2e6d7fa158df9c2c305d34d3769417564d76c73e0e2159d79bb32b`。
+  `tools/multilang_bench.py --suite p36 --compiler build\win\pyadamas.exe --source-dir bench\p36\generated\long --lang-layout --max-opt --rounds 15 --json build\p36\p36-long.json --md build\p36\p36-long.md`；15 轮、warmup 1、每用例 CPython oracle 3 次（strip 输出一致）、超时 120s；PyAdamas `-O3`、禁程序缓存、`PYADAMAS_CODEGEN_JOBS=1`；运行计含进程启动（空进程 floor 中位数 97.36ms、CPython 空解释器中位数 198.58ms）；本机 Windows 无 `time` 二进制，报告中峰值 RSS 记为 `-`。全部 6 用例 ×5 语言输出与 oracle 逐字节一致且通过专用结构校验，无失败记录；oracle 与输出在 15 轮内稳定。
+- **运行结果（min ms，括号 median ms；`†` = median/min > 1.10 噪声、不进入可信配对聚合）**：
+
+| 用例 | PyAdamas | Go | C++ | C | Rust |
+|---|---|---|---|---|---|
+| obj_dispatch | 972.40 (1056.04) | 502.38 (522.38) | 295.26 (310.29) | 801.41 (886.85)† | 952.98 (1053.88)† |
+| rec_memo | 939.29 (990.02) | 1670.80 (1743.15) | 160.86 (172.80) | 153.96 (157.44) | 187.53 (197.75) |
+| sort_struct | 1005.60 (1083.87) | 1142.75 (1206.44) | 725.54 (776.04) | 1269.21 (1393.48) | 1281.53 (1376.49) |
+| queue_sim | 1019.44 (1059.09) | 662.89 (736.31)† | 1027.02 (1054.43) | 1421.23 (1785.75)† | 1421.30 (1502.84) |
+| dict_wordfreq | 1012.72 (1096.30) | 445.76 (464.90) | 522.96 (549.00) | 208.03 (218.16) | 539.12 (571.16) |
+| str_build | 969.90 (998.84) | 1408.09 (1479.31) | 1036.44 (1056.19) | 200.40 (209.49) | 2411.95 (2651.17) |
+
+- **可信配对聚合（min 几何平均，PyAdamas/语言，>1 表示语言更快；噪声用例排除后分母独立记录）**：Go `1.084×`（5 例，排除 `queue_sim`）、C++ `1.906×`（6 例，无排除）、C `3.267×`（4 例，排除 `obj_dispatch`/`queue_sim`）、Rust `1.163×`（5 例，排除 `obj_dispatch`）。PyAdamas 自身 6 例均满足 `median/min <= 1.10`（1.030–1.086），全部合格。
+- **报告与边界**：原始报告在 `build/p36/p36-long.json` / `.md`（未入库）；`bench/p36/README.md` 与 `bench/p36/p36_manifest.json` 已同步校准 N 和状态。经典 12 项长版（`bench/p36/generated/classic_long`）仍为规划 N、未校准/未跑正式基线；其 PyAdamas -O3 临时 N 实测除 `nqueens`(1.57s) 外多在 0.04–0.34s，后续需按 `p36_manifest.json` 的 `classic_long` 规则校准后再执行。

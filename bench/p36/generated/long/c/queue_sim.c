@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define N 104000
+#define N 40000
 #define STEPS 200
 #define FNV_OFFSET 2166136261ULL
 #define FNV_PRIME 16777619ULL
