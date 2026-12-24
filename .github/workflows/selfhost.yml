@@ -91,7 +91,13 @@ jobs:
 
       - name: Put MSYS2 UCRT64 toolchain first on PATH
         shell: pwsh
-        run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\msys64\ucrt64\bin'
+        run: |
+          $dirs = @()
+          if ($env:MSYS2_ROOT) { $dirs += (Join-Path $env:MSYS2_ROOT 'ucrt64\bin') }
+          $dirs += @('C:\msys64\ucrt64\bin', 'D:\msys64\ucrt64\bin', 'C:\tools\msys64\ucrt64\bin')
+          $bin = ($dirs | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1)
+          if (-not $bin) { throw "MSYS2 UCRT64 gcc.exe not found under: $($dirs -join ', ')" }
+          Add-Content -Path $env:GITHUB_ENV -Value ("PATH=" + $bin + ";" + $env:Path)
 
       - name: Run bootstrap unit tests
         run: python -m unittest discover -s bootstrap -p "test_build.py" -v
@@ -99,6 +105,7 @@ jobs:
       - name: Configure and cold-build native compiler
         run: |
           $gcc = (Get-Command gcc.exe).Source
+          Write-Output "Using C compiler: $gcc ($(& $gcc --version | Select-Object -First 1))"
           cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$gcc"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/win -j 4

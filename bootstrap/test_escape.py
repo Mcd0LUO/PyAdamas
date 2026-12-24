@@ -231,7 +231,10 @@ class EscapeTests(unittest.TestCase):
             "decorator": "def deco(c):\n    return c\n@deco\nclass Point:\n    def __init__(self, x: int, y: int) -> None:\n        self.x = x\n        self.y = y\n" + tail,
             "dataclass": "from dataclasses import dataclass\n@dataclass\nclass Point:\n    x: int\n    y: int\n" + tail,
             "side_effect": "class Point:\n    def __init__(self, x: int, y: int) -> None:\n        print(\"init\")\n        self.x = x\n        self.y = y\n" + tail,
-            "heap_field": "class Point:\n    def __init__(self, x: int, y: int) -> None:\n        self.x = \"a\"\n        self.y = y\n" + tail,
+            # heap_field 测的是带字符串堆字段的类不被逃逸消除；原 tail 标了 -> int 却返回
+            # 字符串 self.x（依赖旧的静默 str->int 直通），这里给该用例自洽的 -> str 返回签名。
+            "heap_field": "class Point:\n    def __init__(self, x: int, y: int) -> None:\n        self.x = \"a\"\n        self.y = y\n" + (
+                "\ndef hot(x: int) -> str:\n    return Point(x, x + 1).x\nprint(hot(3))\n"),
             "destructor": "class Point:\n    def __init__(self, x: int, y: int) -> None:\n        self.x = x\n        self.y = y\n    def __del__(self) -> None:\n        pass\n" + tail,
             "dynamic": "class Point:\n    def __init__(self, x: int, y: int) -> None:\n        self.x = x\n        self.y = y\n    def __getattr__(self, name: str) -> int:\n        return 0\n" + tail,
         }
