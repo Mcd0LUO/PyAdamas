@@ -319,7 +319,9 @@ POST_SPLIT_EDITS = {
               "LTO entry path normalization (abspath comparison) and closed-world init allowlist for compiler-generated __package__ str global (alongside __name__/__file__) so module metadata globals do not silently disable LTO",
               "b1feae8e4c14d8e1",
               "LTO __file__ 初始化精确放行 __file__ 由 pa_os_path_abspath(const.str) 生成 filestr 及配套 pa_rc_mark/pa_rc_temp/pa_rc_cleanup 临时栈保护序列（纯路径归一化与引用计数保护，不执行用户代码）",
-              "0cf6be5160ac5e6c"),
+              "0cf6be5160ac5e6c",
+              "Win64 非 ASCII 输出路径链接：先链到 ASCII 临时目录再用宽字符 os.rename 改名",
+              "f5e1da5b31aadc89"),
     # realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"

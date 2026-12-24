@@ -144,8 +144,24 @@ def cli_assemble_for(sp: str, op: str, build: BuildContext) -> int:
     return cli_target_assemble(spec, sp, op)
 
 
+def cli_has_non_ascii(s: str) -> bool:
+    i: int = 0
+    while i < len(s):
+        if ord(s[i]) > 127:
+            return True
+        i += 1
+    return False
+
+
 def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
                     td: str, build: BuildContext) -> int:
+    # 英文 locale 下 MinGW ld 的 ANSI 命令行无法表示非 ASCII 输出路径；
+    # 输出路径含非 ASCII 且临时目录为 ASCII 时先链到 td/prog.exe，再用宽字符 os.rename 改名。
+    link_out: str = out
+    staged: int = 0
+    if os.name == "nt" and cli_has_non_ascii(out) == True and cli_has_non_ascii(td) == False:
+        link_out = td + "/prog.exe"
+        staged = 1
     ob: str = ""
     i: int = 0
     while i < len(objs):
@@ -170,11 +186,13 @@ def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
         tail += " " + cli_shq(lib)
     if spec.link_stack != "":
         tail += " " + spec.link_stack
-    cmd: str = cli_target_cc(spec) + " -o " + cli_shq(out) + ob + rt_flag + libs + tail
+    cmd: str = cli_target_cc(spec) + " -o " + cli_shq(link_out) + ob + rt_flag + libs + tail
     w: int = os.system(cli_win_wrap_cmd(cmd))
     if w != 0:
         cli_err("target '" + spec.name + "' link failed" + CLI_NL + "       command: " + cmd)
         return 1
+    if staged == 1:
+        os.rename(link_out, out)
     return 0
 
 
