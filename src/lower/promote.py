@@ -206,6 +206,9 @@ def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
 def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 bind_args 的实参转换两步：容器元素域不同先 promote_container，
     # 再做标量/洞 coerce（coerce 对同 kind 容器是空操作）。
+    # 实参跨域错配拒编；None 实参保留既有默认/清空口径（内部默认占位也用 None）。
+    if from_ty != IR_NONE:
+        decl_cross_guard(from_ty, to_ty, "argument")
     if bad_elem_container(m.imports, from_ty, to_ty) == 1:
         pc: int = promote_container(m, f, v, from_ty, to_ty)
         if pc < 0:

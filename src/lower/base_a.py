@@ -419,11 +419,139 @@ def coerce_index_i64(m: IrMod, f: IrFn, v: int, src: str) -> int:
     return coerce(m, f, v, src, IR_INT)
 
 
-def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int) -> int:
+def bad_decl_cross(src: str, dst: str) -> str:
+    # 显式标注边界的跨域错配谓词：非空串为拒编原因，空串放行原有转换。
+    # 保护 unknown/联合域/Optional 域/容器洞与数值拓宽（int→float、int→big）。
+    if src == dst or src == "" or dst == "":
+        return ""
+    if src.find("unknown") >= 0 or dst.find("unknown") >= 0:
+        return ""
+    if ty_union_domain(src) == 1 or ty_union_domain(dst) == 1:
+        return ""
+    if ty_opt_inner(src) != "" or ty_opt_inner(dst) != "":
+        return ""
+    if src == IR_NONE and dst != IR_NONE:
+        # 标注容器赋 None 是文档承诺的「清空」语义，保留放行。
+        if (dst.startswith("list[") or dst.startswith("dict[") or
+                dst.startswith("set[") or dst.startswith("tuple[")):
+            return ""
+        return "None assigned to non-optional type"
+    s_txt: bool = src == IR_STR or src == "bytes"
+    d_txt: bool = dst == IR_STR or dst == "bytes"
+    if s_txt and is_num_ty(dst) == 1:
+        return "str/bytes assigned to numeric type"
+    if d_txt and is_num_ty(src) == 1:
+        return "numeric type assigned to str/bytes (use str())"
+    if src == IR_FLOAT and (dst == IR_INT or dst == IR_BOOL or is_fixed_wide_ty(dst)):
+        return "implicit float to int narrowing (use int())"
+    if (src.startswith("list[") or src.startswith("dict[") or src.startswith("set[") or src.startswith("tuple[")) and (is_num_ty(dst) == 1 or d_txt):
+        return "container assigned to scalar type"
+    if (dst.startswith("list[") or dst.startswith("dict[") or dst.startswith("set[") or dst.startswith("tuple[")) and (s_txt or src == IR_BOOL):
+        return "text/scalar assigned to container type"
+    return ""
+
+
+def decl_cross_guard(src: str, dst: str, where: str) -> None:
+    why: str = bad_decl_cross(src, dst)
+    if why != "":
+        unsup("declared type mismatch at " + where + ": " + src + " -> " + dst + " (" + why + ")")
+
+
+def fn_ast_node(m: IrMod, f: IrFn) -> Node:
+    # 取当前源码函数/方法的 FUNCDEF 节点；合成转发器或找不到时返回空 Node。
+    if f.idx <= 0:
+        return Node()
+    if f.is_method == 1:
+        i: int = 0
+        while i < len(m.imports.registry.items):
+            ci: Cls = m.imports.registry.items[i]
+            j: int = 0
+            while j < len(ci.methods) and j < len(ci.method_defs):
+                if f.label == ci.name + "_" + ci.methods[j] + "_" + str(f.idx):
+                    return ci.method_defs[j]
+                j += 1
+            i += 1
+        return Node()
+    n: int = len(m.fn_nodes)
+    if len(m.fn_expected) < n:
+        n = len(m.fn_expected)
+    if len(m.fn_names) < n:
+        n = len(m.fn_names)
+    i = 0
+    while i < n:
+        if m.fn_expected[i] == f.idx and f.label == m.fn_names[i] + "_" + str(f.idx):
+            return m.fn_nodes[i]
+        i += 1
+    return Node()
+
+
+def param_explicit_ann(n: Node, name: str) -> int:
+    # 形参是否有显式类型注解：-1 非本函数形参，0 未标注，1 已标注。
+    if n.kind == "":
+        return -1
+    i: int = 0
+    while i < len(n.args_info):
+        if n.args_info[i].name == name:
+            if n.args_info[i].ann.kind != "":
+                return 1
+            if i < len(n.pannot) and n.pannot[i].kind != "":
+                return 1
+            return 0
+        i += 1
+    return -1
+
+
+def name_declared_ann(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
+    # 变量是否受显式类型标注约束（区分未标注形参/未标注局部变量重绑定）。
+    pe: int = param_explicit_ann(fn_ast_node(m, f), nm)
+    if pe >= 0:
+        return pe == 1
+    if fn_slot_find(f, nm) < 0 and (nm in m.annotated_globals or nm in env.declared_globals):
+        return nm in m.annotated_globals
+    return env_ann_has(env, nm)
+
+
+def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int,
+                    check: int = 1) -> int:
     # 仅显式标注/声明边界按目标类型解盒；推断槽保留动态值。
+    # check 只控制跨域拒编预检（未标注形参的 env.ann 与推断槽仍走原转换路径）。
     if declared == 1:
+        if check == 1:
+            decl_cross_guard(src, dst, "declaration")
         return coerce_receiver(m, f, v, src, dst)
     return coerce(m, f, v, src, dst)
+
+def self_ann_in_stmts(stmts: list[Node], attr: str) -> bool:
+    # 方法体（含分支/循环/异常嵌套块）里是否有 self.<attr>：T 显式标注。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        if st.kind == "LABELED" and st.head == "AnnAssign":
+            tg: list[Node] = maybe_grp(st, "target:")
+            if len(tg) == 1 and attr_self_name(tg[0]) == attr:
+                return True
+        if st.kind in ("IF", "WHILE", "FOR", "TRY", "WITH", "MATCH"):
+            g: int = 0
+            while g < len(st.groups):
+                lab: str = st.groups[g].label
+                if lab in ("", "body:", "orelse:", "finally:") or lab.startswith("except "):
+                    if self_ann_in_stmts(st.groups[g].kids, attr):
+                        return True
+                g += 1
+            if st.kind == "TRY" and self_ann_in_stmts(st.elsebody, attr):
+                return True
+        i += 1
+    return False
+
+
+def cls_self_field_ann(bc: Cls, attr: str) -> bool:
+    i: int = 0
+    while i < len(bc.method_defs):
+        if self_ann_in_stmts(grp(bc.method_defs[i], "body:"), attr):
+            return True
+        i += 1
+    return False
+
 
 def cls_field_annotated(scope_ctx: PyImportContext, ci: int, attr: str) -> int:
     # 对象字段写只在字段有显式标注时按声明类型解盒；
@@ -437,7 +565,7 @@ def cls_field_annotated(scope_ctx: PyImportContext, ci: int, attr: str) -> int:
             if bc.fields[k] == attr:
                 if k < bc.pre_field_n + bc.own_field_n:
                     return 1
-                return 0
+                return 1 if cls_self_field_ann(bc, attr) else 0
             k += 1
         j += 1
     return 1

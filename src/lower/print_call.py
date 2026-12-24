@@ -185,11 +185,15 @@ def print_collect_keywords(m: IrMod, env: Env, n: Node, kw_sep: list[Node],
         idx += 1
     if len(kw_file) > 1 or len(kw_sep) > 1 or len(kw_end) > 1 or len(kw_flush) > 1:
         unsup("duplicate print keyword")
-    if kw_file:
-        if len(kw_sep) > 0 and expr_type(m, env, kw_sep[0]) != IR_STR:
-            unsup("print file separator must be str")
-        if len(kw_end) > 0 and expr_type(m, env, kw_end[0]) != IR_STR:
-            unsup("print file end must be str")
+    # sep/end 下游直接按 IR_STR 写槽与打印，非字符串必须编译期拒绝（不限于 file=）。
+    if len(kw_sep) > 0:
+        st_sep: str = expr_type(m, env, kw_sep[0])
+        if st_sep != IR_STR:
+            unsup("print() 'sep' must be a string, got '" + st_sep + "'")
+    if len(kw_end) > 0:
+        st_end: str = expr_type(m, env, kw_end[0])
+        if st_end != IR_STR:
+            unsup("print() 'end' must be a string, got '" + st_end + "'")
 
 
 def print_eval_args(m: IrMod, f: IrFn, env: Env, args: list[Node], keyword_count: int,

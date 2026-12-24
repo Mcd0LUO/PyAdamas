@@ -986,6 +986,9 @@ def call_has_keywords(n: Node) -> int:
 def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
     # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（typecheck 的
     # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
+    # gi < 0 表示未绑定/未登记全局名，不能下标 globals_* 或环绕改其它全局类型。
+    if gi < 0:
+        return
     if et in ("", "unknown"):
         return
     if m.globals_n[gi] not in m.empty_literals:

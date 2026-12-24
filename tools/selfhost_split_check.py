@@ -865,7 +865,9 @@ POST_SPLIT_EDITS = {
               "Stdlib batch2: classic __iter__/__next__ iterator consumption for set/frozenset/sorted/sum/min/max/zip/enumerate/dict(pairs)/dict.fromkeys/functools.reduce and list/set/dict comprehensions (plus desugared map/filter); reversed without __reversed__ kept fail-closed",
               "3db1a8560e5cd5a3",
               "标准库长尾第三批（os/subprocess）：os.environ 下标写回与增强赋值/del 拦截、关键字参数表、isabs/commonprefix/umask/walk/listdir/altsep 表项与成员解析，subprocess poll/input/env/wait/communicate 位置参、from subprocess 异常与 run/Popen 导入及限定异常捕获；os.environ from-import 显式拒绝",
-              "8b3e272ce9226b44"),
+              "8b3e272ce9226b44",
+              "显式类型标注声明/重赋值/返回/参数/字段/list 边界新增 bad_decl_cross 预校验拒编静默错值（含 cls_field_annotated 支持 self.x: T 注解）；refine_gelem 补 gi<0 越界守卫；print sep/end 类型检查移出 file 条件",
+              "810ce93634b24bd1"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

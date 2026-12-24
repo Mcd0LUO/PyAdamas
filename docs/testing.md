@@ -426,3 +426,43 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
   - `tests/run/os_path_isabs_umask_ppid.py`：`isabs` 改为两平台各自断言本平台的典型绝对/相对路径后统一只打印一行 `isabs_ok True`（Windows 分支还扩充了 `C:/`、`\\srv\sh`、`//srv/sh` 与 `\x`、`/`、`\` 的否定断言），使 `# --- expect ---` 在 Linux 与 Win64 完全一致。本地实跑五端全部与期望块逐字节一致：Win64 CPython **3.14.11**、WSL Linux CPython、PyAdamas Win64 **O0/O2/O3**。
   - 顺带把 PyAdamas Win64 `isabs`（`runtime/rt_os.c` 的 `pa_os_path_isabs`）精确对齐到官方 CPython 3.14.11 `ntpath.py` 的 `isabs` 规则（取前 3 个**码点**把 `/` 归一为 `\`，若第 2 码点是 `:` 且第 3 码点是分隔符、或前两个码点都是分隔符即为真；其余为假——CPython 3.14 起单独的 `\x`、`/`、`\` 都不是绝对路径）。原实现是 `\x=True` 但 `/=False` 的混合口径；现按 UTF-8 跳过首码点续字节定位第 2 码点字节偏移以与 CPython 码点切片一致。用 **33 组边界路径矩阵**（含盘符相对 `C:x`、裸 `\x`/`/`、混合 `/\x`、`//srv`、`\\?\UNC`、中文首字符 `中:\x` 等）对拍 CPython 3.14.11 与 PyAdamas Win64 **O0/O2：33/33 完全一致**。`docs/compatibility.md` 的 `isabs` 说明已同步更正。
   - `.github/workflows/selfhost.yml` 的 Windows job `python-version` 从 `'3.12'` 改为 `'3.14'`（本机已用 3.14.11 实测 `test_build.py` **90/90**、`test_build` 外的 CTest **7/7**、`win_smoke` **60/60** 与 `--win64` 全量双档 + 三代固定点全绿；配合已提交 `877dd4d7` 中的 `runtime_signatures.py` `-Iwin_shim` 修复，`Run bootstrap unit tests` 与后续 Windows 步骤均已在同代解释器上验证）。Linux job 与 `cross-win64` job 未改动。
+
+- **第 1 步推送 `dd97fd9a` 后的远端 CI 实测（run `51382357830`）与 Windows 链接修复**：
+  - `Linux x86_64`（完整 `--merge`）：**success**（`isabs` 跨平台断言修复奏效，第三批 POSIX/lower 改动在 Linux 双档全量语料与规范对照上正式通过）；`Linux -> Win64 cross compile`：**success**。
+  - `Windows x86_64`：`python-version: '3.14'` 后 **`Run bootstrap unit tests` 已通过**（`test_build.py` 90 测试问题解决）；但下一步 `Configure and cold-build native compiler` 在链接 `pyadamas.exe` 时失败，`ld` 报大量 `undefined reference`（`pa_ptag_len`、`pa_dyn_argbox`、`pa_ptag_in`、`temp_len`、`pa_frame_top`、`pa_dyn_ret_f64` 等）——这些全部是 C 运行库里的 `PA_MT_TLS`（`__thread`）变量，定义在 `rt_any.o`/`rt_core.o`/`rt_exc.o` 中且本机归档 `nm`/`nm -s` 核实符号与归档索引均存在。CI 链接器路径为 `C:/mingw64/bin/gcc.exe`（预装的 **MinGW GCC 15.2.0**），而 workflow 的 `setup-msys2` 配的是 `msystem: UCRT64`、`path-type: strict`，安装的是 `mingw-w64-ucrt-x86_64-gcc`（MSYS2 UCRT64 工具链），两者不一致——`C:\mingw64` 排在 PATH 前位被 `Get-Command gcc.exe` 选中，与按 UCRT64 安装的包/CMake 环境混配。在本机用 MSYS2 UCRT64 `C:\msys64\ucrt64\bin\gcc.exe`（GCC 16.1.0）把同批 `unit-*.o` + `pa_jobs_win.o` + `rt_win64_full.a` 按原链接参数链接实测：**退出码 0，生成的 `pyadamas.exe --version` 正常输出**。因此在 `setup-msys2` 后新增一步 `Put MSYS2 UCRT64 toolchain first on PATH`（向 `$env:GITHUB_PATH` 追加 `C:\msys64\ucrt64\bin`），使后续 `Get-Command gcc.exe`、CMake `CMAKE_C_COMPILER`/`CMAKE_AR`、`--cc`、CTest/`win_smoke` 及编译器自身链接用户程序时使用的 `cc`/`gcc`/`ar`/`ld` 全部统一到同一套 MSYS2 UCRT64 工具链。
+
+## 编译器正确性专项（Step 2：显式标注静默错值与越界修复，2026-12-24）
+
+### 背景与根因（全部探针实跑复现）
+契约依据 `docs/language.md:82`：显式类型标注赋错类型应拒绝（区别于 CPython 忽略注解）。但主管线 `build`/`check`（`src/driver/compiler.py`）只跑 `parse→lower→asm` 不调用旧 `typecheck` 的 `Checker`，实测暴露出三类 P0 正确性问题：
+- **显式标注赋错类型静默打印指针地址/段错误**：`x: int = "s"; print(x)` 编译 rc=0，运行打印字符串指针数值（如 `140700561603000`）；`x: str = 123` 或 `x: str = None` 运行段错误；`x: float = "s"` 打印垃圾浮点 `6.95e-310`；`x: int = 1.5` 被隐式截断成 `1`（违背 `language.md:101` 只允许隐式 `int -> float` 与 `language.md:82`）。根因是 `src/lower/base_a.py` `coerce` 的 634–636「非数值任一侧即原样 `return v`」机器字直通与 472–490 数值支把 `float -> int` 交给 `convert` 截断，而 `AnnAssign`/返回/参数/字段/容器字面量等入口均经过 `coerce*` 却未在显式声明边界拦截错域赋值。同类还出现在带显式标注变量的跨类型重赋值上。
+- **`print` 的 `sep`/`end` 非字符串参数段错误**：`src/lower/print_call.py` `print_collect_keywords` 把 `sep`/`end` 的类型检查误包在 `if kw_file:` 条件里，导致 `print("a", sep=2)`（未传 `file=`）直接段错误（`0xC0000005`）。
+- **未绑定全局名下标写触发内部 `IndexError` 或静默污染别的全局洞类型**：`zzz["x"] = "1"`（甚至不需要 `import`）在 `src/lower/op_method.py` `refine_gelem` 用未登记名字得到的 `gi = -1` 直接索引 `m.globals_n[gi]`：若全局列表为空抛 Python `IndexError`（以 rc=1 带编译器内部 traceback 退出，而非 rc=2 编译诊断）；若非空则 `gi=-1` 环绕索引**最后一个无关全局变量**并改写其元素类型洞。紧邻的兄弟函数 `refine_gdict` 本来就有 `if gi < 0: return` 守卫，纯属漏加。
+
+### 修复方案与「零误伤」实证边界
+- **不动通用 `coerce` 634–636 直通**（它对 `ptr[...] -> int`、`func(...)` 签名转发、`str <-> bytes`、类继承指针、内部合成代码的 `None -> T` 等是合法路径；先用临时插桩对 884 个 `tests/run` 全量编译收集到 70 组 `C634` 真实类型对证实这一点，收集完已删净全部临时插桩 `print`）。
+- **只收紧显式标注/声明边界**：在 `src/lower/base_a.py` 新增纯静态谓词 `bad_decl_cross(src, dst)` 与 `decl_cross_guard`（检查前跳过 `unknown`/union 域与 Optional 域，放行 `int -> float`/`int -> big` 数值拓宽与标注容器的 `None` 清空语义；拦截 `str/bytes` 与非数值容器互赋数值标量、隐式 `float -> int/bool/fixed` 窄化、容器赋标量/标量文本赋容器、`None` 赋非 Optional 非容器标注等），通过 `coerce_declared(..., check=)` 接入声明边界，并由 `name_declared_ann`/`param_explicit_ann` 严格区分「有显式标注的变量/形参」与未标注形参/推断槽（未标注变量跨类型重绑仍允许，如 `v="x"; v=1.5`）。
+  - 覆盖边界：局部/全局显式声明与重赋值（`stmt.py` `gen_assign_local`/`gen_assign_global`）、函数显式 `returns:` 返回（`mod.py` 且 `dc_synth == 0` 非合成函数）、显式标注形参调用（`promote.py` `bind_coerce_ty` 且 `from_ty != IR_NONE` 保留默认占位）、类体 `x: T` 与方法内 `self.x: T` 字段（`cls_field_annotated` 补扫 `self` 标注）、显式标注 `list` 的字面量、`.append` 与下标写（`mod.py` `gen_list_typed_literal` strict 参数与 `stmt.py` 下标写及 `check_decl_list_call` 纯静态预检）。`coerce_declared` 的 `check` 默认只对新接入点显式控制，合法路径生成的 IR 不变。
+  - 预校验 0 误伤：用脚本直接执行 `bad_decl_cross` 对全量插桩收集的 `coerce_declared(declared=1)` 全部 **187** 组语料类型对返回 **0 个拒编误伤**；参数边界口径（`from_ty != IR_NONE`）对 `bind_coerce_ty` 全部 **307** 组语料类型对同样 **0 误伤**。显式转换 `int(3.7)`、`cast_int(3.7)`、`cast_u8(3.7)` 不走该声明边界，实测编译运行输出 `3 3 3` 不受影响。
+- **其余两处小修**：`print_call.py` 将 `sep`/`end` 非 `IR_STR` 检查移出 `if kw_file:`（报 `unsup("print() 'sep' must be a string, got ...")`）；`op_method.py` `refine_gelem` 补 `if gi < 0: return`（与 `refine_gdict` 一致）。
+- **修复后诊断形态**：所有上述错配负例与 `zzz["x"] = "1"` 统一走 `unsup` 返回 **rc=2**，stderr 为 `... error: unsupported: declared type mismatch ...` 或 `unsupported: unknown name zzz` 等正常编译诊断，无 Python `Traceback`（rc=2 且无 traceback 已写入 CTest 断言，能同时防「漏拒编译通过 rc=0」和「内部异常 rc=1」两类回归）。
+- **已知剩余小边界（未在本批处理，如实记录）**：少数简单直调的类方法调用 `C().take(1.5)`（无默认/无关键字实参、走 `call.py` 内联绑定路径而非 `bind_coerce_ty`）仍存在 `float -> int` 截断；未标注开放列表 `xs=[1]; xs.append("s")` 的既有自动宽化保持原状（未动）。旧 `tests/fail`/`tests/strict` 仍不在 gate（本轮未把它们直接挂进 gate），负例统一挂进所有 gate CTest 都会运行的 `tests/test_p0_regressions.py`（在 `pyadamas_value_and_handoff` 中）。`docs/compatibility.md` 过时的「未标注变量跨类型 `cannot rebind to`」行已按实测更正，并注明显式标注错赋仍拒绝。
+
+### 回归与实跑数字（本机 Windows，宿主 Python 3.14.11）
+- 新增正例 `tests/run/decl_annotated_coerce_ok.py` 与 `tests/run/decl_annotated_container_ok.py`（覆盖合法声明转换、Optional、参数/返回/字段/列表、`int(3.7)`/`cast_int` 等）：宿主 CPython 3.14.11 与 PyAdamas **-O0/-O2/-O3** 输出均与 `# --- expect ---` **逐字节（原始 LF）一致**。因此 `tests/run/*.py` 从 884 增至 **886** 个，`select_cases(full=True)` 全集从 894 增至 **896** 个（`AGENTS.md` 与 `docs/compatibility.md` 对应计数已同步更新）。
+- `tests/test_p0_regressions.py` 新增 **9 个 `unittest` 测试方法**（8 个负例测试组覆盖 31 个拒编断言 + 1 个显式转换正例组），断言 rc=2、无 `Traceback` 与诊断子串；单跑该文件通过（新增部分耗时约 **2.53s**），负例调用不带 `--target=win64` 故在 Linux CI 的 CTest 上同样适用。
+- `tools/selfhost_split_check.py` 的 `lower` 组 `POST_SPLIT_EDITS` 已登记本轮原因与新指纹 `810ce93634b24bd1`（末位哈希更新），实跑输出 `selfhost_split_check: OK`；`bash tests/check_size.sh` rc=0（全部源文件 ≤1200 行，`base_a.py` 953 / `stmt.py` 756 / `promote.py` 409 / `mod.py` 1111）。改过的 `src/lower` 文件共 6 个：`base_a.py`、`stmt.py`、`promote.py`、`mod.py`、`op_method.py`、`print_call.py`。
+- **lead 亲自复跑完整 `bash tools/checkall.sh --win64 --jobs 8`**（宿主 `python` 与 `python3` 均确认 **Python 3.14.11**，报告 `build/win/gate-win64.json`）：**退出码 0**，`failures=[]`，`fixedpoint_passed=true`，总耗时 **216.09s**，7 个 lane 全部 `rc=0`：
+
+  | lane | rc | 耗时 | 实测结果 |
+  |---|---:|---:|---|
+  | `layout` | 0 | 35.16s | `check_size.sh` 与 `selfhost_split_check: OK` |
+  | `test_win_corpus` | 0 | 0.26s | 4 个单测通过 |
+  | `ctest` | 0 | 78.97s | **7/7** 通过（含新增负例的 `pyadamas_value_and_handoff`） |
+  | `win_smoke` | 0 | 50.54s | **60/60** 通过 |
+  | `fixedpoint` | 0 | 105.35s | Win64 原生三代固定点通过，`stage2 == stage3` |
+  | `O0` | 0 | 209.01s | `selected=896, ok=878, skipped=18, failed=0`（`raw_lf_exact=878`） |
+  | `O2` | 0 | 215.88s | `selected=896, ok=878, skipped=18, failed=0`（`raw_lf_exact=878`） |
+
+  - 18 个 `skipped` 原因分布不变（11 `posix-only`、2 `requires-openblas`、2 `requires-curl`、3 `symlink-privilege`）；`raw_lf_exact` 说明 878 个非跳过用例在 Windows 下均与 `# --- expect ---` 原始 LF 字节一致（无 CRLF 兜底）。
+  - 固定点哈希：stage1（`pyadamas.exe`）`sha256=87ae6d25a3a695b66b523c22c973a993c881dee1a25337fef7691d93b650bdbd`，stage2 与 stage3 自举二进制 `sha256` 均为 `2be9383c6fecb949193763050fd27094ff47e0f699971557ac011bb149abf247`（逐字节相等）。

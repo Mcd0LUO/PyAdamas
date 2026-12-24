@@ -503,6 +503,10 @@ def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
         fresh_add(f, v)
         stored_ty = "unknown"
     else:
+        # 显式标注列表的下标写入按元素声明类型拒编；未标注开放容器仍可宽化。
+        if elem_ty != "unknown" and vty != IR_NONE:
+            if not (is_name_expr(tg.kids[0]) and not name_declared_ann(m, f, env, head_args(tg.kids[0].head))):
+                decl_cross_guard(vty, elem_ty, "subscript element")
         v = coerce_receiver(m, f, v, vty, elem_ty)
         if m.policy.dynamic_values and vty == "unknown" and (elem_ty == IR_INT or elem_ty == IR_BOOL):
             stored_ty = elem_ty
@@ -594,7 +598,12 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
         promoted: int = promote_container_pa(m, f, v, vty, slot_ty)
         if promoted >= 0:
             v = promoted
-    v = coerce_declared(m, f, v, vty, slot_ty, 1 if env_ann_has(env, nm) else 0)
+    ann_ok: int = 1 if name_declared_ann(m, f, env, nm) else 0
+    if ann_ok == 1 and (slot_ty == "unknown" or slot_ty == "") and vty != IR_NONE:
+        vi: int = env.find(nm)
+        if vi >= 0:
+            decl_cross_guard(vty, env.tys[vi], "variable '" + nm + "'")
+    v = coerce_declared(m, f, v, vty, slot_ty, 1 if env_ann_has(env, nm) else 0, ann_ok)
     if slot_ty == "unknown" and vty == IR_FLOAT:
         vty = fn_vty(f, v)  # 装箱后是 unknown：按盒子的类型 retain / 释放。
     # 已特化的非堆槽接收到 unknown 或堆值时，
@@ -668,6 +677,14 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
         if promoted >= 0:
             v = promoted
     if env_ann_has(env, nm) or nm in m.annotated_globals:
+        if nm in m.annotated_globals:
+            gdecl_ty: str = m.globals_t[gi]
+            if gdecl_ty == "unknown" or gdecl_ty == "":
+                vi: int = env.find(nm)
+                if vi >= 0:
+                    gdecl_ty = env.tys[vi]
+            if not (m.globals_t[gi] == "unknown" and vty == IR_NONE):
+                decl_cross_guard(vty, gdecl_ty, "global '" + nm + "'")
         v = coerce_receiver(m, f, v, vty, m.globals_t[gi])
     else:
         v = coerce(m, f, v, vty, m.globals_t[gi])
@@ -680,6 +697,38 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
         store_global_src(m, f, gi, v, fn_vty(f, v))
     else:
         store_global(m, f, gi, v)
+
+def check_decl_list_call(m: IrMod, f: IrFn, env: Env, call: Node) -> None:
+    # 显式标注 list 变量的 .append(x) 元素边界：仅静态预检，不改变求值顺序。
+    if call.kind != "CALL":
+        return
+    fks: list[Node] = maybe_grp(call, "func:")
+    if len(fks) != 1:
+        return
+    fn0: Node = fks[0]
+    if not is_attribute_expr(fn0) or len(fn0.kids) != 1:
+        return
+    if fn0.head[11:len(fn0.head) - 1] != "append" or call_has_keywords(call) == 1:
+        return
+    args: list[Node] = maybe_grp(call, "args:")
+    if len(args) != 1:
+        return
+    recv: Node = fn0.kids[0]
+    if not is_name_expr(recv):
+        return
+    nm: str = head_args(recv.head)
+    if not name_declared_ann(m, f, env, nm):
+        return
+    bty: str = ty_opt_strip(expr_type(m, env, recv))
+    if ty_is_list_ty(bty) != 1:
+        return
+    et: str = m.semantic.types.list_element(bty)
+    if et == "" or et == "unknown":
+        return
+    aty: str = expr_type(m, env, args[0])
+    if aty != IR_NONE:
+        decl_cross_guard(aty, et, "list.append of '" + nm + "'")
+
 
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if tg.kind == "BIN":

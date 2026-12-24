@@ -89,6 +89,10 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-zlib
 
+      - name: Put MSYS2 UCRT64 toolchain first on PATH
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\msys64\ucrt64\bin'
+
       - name: Run bootstrap unit tests
         run: python -m unittest discover -s bootstrap -p "test_build.py" -v
 

@@ -882,6 +882,110 @@ print(p(1), q(4), r(3))
     def test_cross_worker_receipts(self):
         self.assertEqual(self.run_program(ACK, "-O2", workers=8), b"12000 0\n")
 
+    def assert_clean_reject(self, source, needles, level="-O0"):
+        # unsup 走驱动正常诊断路径：退出码 2、stderr 含 unsupported、无 Python 异常栈。
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "negative.py"
+            path.write_text(source, encoding="utf-8")
+            exe = Path(temp) / "negative_bin"
+            r = subprocess.run(
+                [CC, "build", level, "-o", exe, path],
+                cwd=ROOT, capture_output=True, timeout=90,
+            )
+            stderr = r.stderr.decode("utf-8", "replace")
+            self.assertEqual(r.returncode, 2, msg=f"expected rc=2, got {r.returncode}:\n{stderr}")
+            self.assertNotIn("Traceback (most recent call last)", stderr)
+            self.assertIn("unsupported:", stderr)
+            for needle in needles:
+                self.assertIn(needle, stderr)
+
+    def test_decl_init_cross_type_rejects(self):
+        cases = [
+            ('x: int = "s"\nprint(x)\n', ("str -> int",)),
+            ('def main() -> None:\n    x: int = "s"\n    print(x)\nmain()\n', ("str -> int",)),
+            ('x: str = 123\nprint(x)\n', ("int -> str",)),
+            ('x: float = "s"\nprint(x)\n', ("str -> float",)),
+            ('x: str = None\nprint(x)\n', ("None -> str",)),
+            ('x: int = None\nprint(x)\n', ("None -> int",)),
+            ('x: int = 1.5\nprint(x)\n', ("float -> int",)),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
+    def test_decl_reassign_cross_type_rejects(self):
+        cases = [
+            ('x: str = "a"\nx = 123\nprint(x)\n', ("int -> str",)),
+            ('def main() -> None:\n    x: str = "a"\n    x = 123\n    print(x)\nmain()\n', ("int -> str",)),
+            ('def main() -> None:\n    x: int = 1\n    x = 1.5\n    print(x)\nmain()\n', ("float -> int",)),
+            ('def main() -> None:\n    x: int\n    x = "s"\n    print(x)\nmain()\n', ("str -> int",)),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
+    def test_return_ann_cross_type_rejects(self):
+        cases = [
+            ('def f() -> int:\n    return "s"\nprint(f())\n', ("return statement", "str -> int")),
+            ('def f() -> int:\n    return 1.5\nprint(f())\n', ("return statement", "float -> int")),
+            ('def f() -> str:\n    return None\nprint(f())\n', ("return statement", "None -> str")),
+            ('class C:\n    def f(self) -> int:\n        return "s"\nprint(C().f())\n', ("return statement", "str -> int")),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles, level="-O2" if "1.5" in src else "-O0")
+
+    def test_param_ann_cross_type_rejects(self):
+        cases = [
+            ('def take(n: int) -> None:\n    print(n)\ntake("s")\n', ("argument", "str -> int")),
+            ('def take(n: int) -> None:\n    print(n)\ntake(1.5)\n', ("argument", "float -> int")),
+            ('def take(n: int) -> None:\n    print(n)\ntake(n="s")\n', ("argument", "str -> int")),
+            ('class C:\n    def take(self, n: int) -> None:\n        print(n)\nC().take(n=1.5)\n', ("argument", "float -> int")),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
+    def test_field_ann_cross_type_rejects(self):
+        cases = [
+            ('class C:\n    x: int\n    def __init__(self) -> None:\n        self.x = 1\nc = C()\nc.x = "s"\nprint(c.x)\n', ("str -> int",)),
+            ('class C:\n    x: int\n    def __init__(self) -> None:\n        self.x = "s"\n', ("str -> int",)),
+            ('class C:\n    def __init__(self) -> None:\n        self.x: int = 1\nc = C()\nc.x = "s"\nprint(c.x)\n', ("str -> int",)),
+            ('class C:\n    x: int\n    def __init__(self) -> None:\n        self.x = 1\nc = C()\nc.x = 1.5\nprint(c.x)\n', ("float -> int",)),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
+    def test_annotated_list_element_rejects(self):
+        cases = [
+            ('xs: list[int] = ["s"]\nprint(xs[0])\n', ("list literal element", "str -> int")),
+            ('xs: list[int] = []\nxs.append("s")\nprint(xs[0])\n', ("list.append", "str -> int")),
+            ('xs: list[int] = []\nxs.append(1.5)\n', ("list.append", "float -> int")),
+            ('xs: list[int] = [1]\nxs[0] = "s"\nprint(xs[0])\n', ("subscript element", "str -> int")),
+        ]
+        for src, needles in cases:
+            with self.subTest(src=src.strip()):
+                self.assert_clean_reject(src, needles)
+
+    def test_print_sep_end_non_string_rejects(self):
+        self.assert_clean_reject('print("a", sep=2)\n', ("print() 'sep' must be a string",))
+        self.assert_clean_reject('print("a", end=1)\n', ("print() 'end' must be a string",))
+        self.assert_clean_reject('print("a", sep=None)\n', ("print() 'sep' must be a string",))
+
+    def test_unbound_global_subscript_clean_reject(self):
+        self.assert_clean_reject('zzz["x"] = "1"\n', ("unknown name zzz",))
+
+    def test_decl_explicit_cast_and_legal_rebind_ok(self):
+        self.check_levels(
+            'print(int(3.7), cast_int(3.7), cast_u8(3.7))\n',
+            b"3 3 3\n",
+        )
+        self.check_levels(
+            'x: float = 1\nassert x == 1.0\nv = "a"\nv = 1.5\nprint(x == 1.0, v == 1.5)\n',
+            b"True True\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

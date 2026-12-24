@@ -56,7 +56,7 @@ ctest --test-dir build/native --no-tests=error --output-on-failure
 - `--base REV` 只校验基线提交存在，不裁剪语料。`--plan` 列出计划但不构建；`--no-build` 在目标已就绪时跳过构建（`--dev` 除外）。
 - **不要共用报告目录**：并发验收要给每个进程不同的 `PYADAMAS_BUILD_DIR`（当前 gate 无目录锁）。
 - **报告语义**：合并档的 `selfbuild.json` 是单次自编（`selfbuilt`），不是固定点证明；`gate-merge.json` 与 `gate-full.json` 分开；`--win64` 写 `gate-win64.json`（并写 `bootstrap/win64-fixedpoint.json` 与 `win-corpus-0/2.json`），不冒充 `gate-merge.json`。判断只看本次命令退出码和对应档次报告，不要把旧报告当当前结果。
-- `--win64` 的语料全集与 Linux `select_cases(full=True)` 一致（当前 894 例，随 `tests/run` 增减动态计算），但 `posix-only`、未开启对应 `--with-*` 的 OpenBLAS/curl 用例、无权限时的 `requires-symlink` 用例显式记 `skipped`（原因白名单受报告校验约束），且不含 SysV `.s` 黄金对照与 SysV 专属后端单测。**日常 Win64 语义迭代可在 Windows 本机跑 `--win64`；跨平台合并结论仍以 Linux `--merge` 或 CI 为准**。
+- `--win64` 的语料全集与 Linux `select_cases(full=True)` 一致（当前 896 例，随 `tests/run` 增减动态计算），但 `posix-only`、未开启对应 `--with-*` 的 OpenBLAS/curl 用例、无权限时的 `requires-symlink` 用例显式记 `skipped`（原因白名单受报告校验约束），且不含 SysV `.s` 黄金对照与 SysV 专属后端单测。**日常 Win64 语义迭代可在 Windows 本机跑 `--win64`；跨平台合并结论仍以 Linux `--merge` 或 CI 为准**。
 - 当前 gate 不含 ASan、`--perf` 或 netbench；`--win64` 是独立原生 Windows 档。Windows 其它流程见 `bootstrap/README.md` / CI（`tools/win_smoke.py`、`bootstrap/verify_win64.py`）。
 - CTest 在 Linux 上当前 9 项、原生 Windows 上 7 项（`pyadamas_vector_paths` 与 `pyadamas_application_paths` 因断言 SysV 汇编标签仍仅 Linux 挂载；以 `ctest --test-dir <build> -N` 为准）；旧文档里的 12/13 项与 `build/lead` 路径已过期。
 
@@ -103,7 +103,7 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/t
 
 ## 6. 测试用例写法
 
-- **新用例不编号**（不要 `570_xxx.py`），直接用有意义的文件名；gate 双档行为语料主集在 `tests/run/*.py`（当前 884 个，含历史编号与不编号长尾用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 的 894 例；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按各自契约验收。
+- **新用例不编号**（不要 `570_xxx.py`），直接用有意义的文件名；gate 双档行为语料主集在 `tests/run/*.py`（当前 886 个，含历史编号与不编号长尾用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 的 896 例；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按各自契约验收。
 - **不要用 `f<数字>` 前缀**（旧反例组脚本会把它当反例组处理）；
 - **不要打印墙钟时间**（双档比较会判不一致）；
 - 输出要与 CPython 逐字节可比；不确定顺序时先排序再打印。

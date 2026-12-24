@@ -9,7 +9,7 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 | 异构容器的 `==`（如 `[1, "s"]`） | 按指针比较 | 逐元素比较 | 元素类型未知，编不出通用比较链 |
 | 读未赋值的局部变量 | 得到 0 / `None` | `UnboundLocalError` | 槽位在栈上，初值是 0；做「已初始化」标记要额外一张表 |
 | 整数溢出 | 回绕成 **int64**（具体表现见本节「int64 溢出、越界转换与越界算术」） | 自动升格为任意精度 | 裸 `int` 是 64 位；需要无符号/定宽用 `u32`/`u64`（`cast_u32`/`cast_u64`，见 language.md「整数宽度」），需要任意精度用 `big`（`cast_big`，见 big-landing.md）；回绕是性能来源，不是待修 bug |
-| 未标注变量先存 float 再存 str/list（或反过来） | 编译错误：`cannot rebind to ...` | 允许，运行时换对象 | float 在槽里是裸 double、堆值是指针，同一个槽装不下两种表示；以前会打印位模式或段错误（0.375） |
+| 未标注变量先存 float/str 再存另一类型 | 允许（实测 `v="x"; print(v); v=1.5; print(v)` 输出 `x`、`1.5`） | 允许，运行时换对象 | 槽表示/重绑已放开（此前“`cannot rebind to` 编译错误”描述已过时）；**显式类型标注**变量的跨域错赋（如 `x: int = "s"`）仍按声明类型在编译期拒绝 |
 | `1 << 70` | `64` | `1180591620717411303424` | x86 的移位次数按 64 取模 |
 | `2 ** -1` | `0` | `0.5` | 整数幂走整数实现，负指数直接返 0 |
 | `x: float = 1; print(x)` | `1.0` | `1` | 标注决定存储类型，int 在 float 位置被真的转成 double |
@@ -393,11 +393,11 @@ pyadamas: uncaught ValueError: boom
 
 ## 三、验证手段
 
-当前验收以原生闸门 `bash tools/checkall.sh`（实现是 `bootstrap/gate.py`）为准；档位、组合规则与报告语义见 [testing.md](testing.md)。gate 的 `O0`/`O2` 双档行为语料主集来自 `tests/run/*.py`（当前 884 个，含历史编号与不编号用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 共 **894** 例，按各文件 `# --- expect ---` 比较；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按汇编/行为契约验收。旧套件 `tests/fail`、`tests/strict`、`tests/modules`、`tests/unsupported` 与 `tests/run_tests.sh`、`tools/difftest.sh` 不在当前 gate/CI 调用链（`tests/run_tests.sh` 手动运行时虽也会跑 `tests/run`，但命令与单跑口径与 gate 不同）。
+当前验收以原生闸门 `bash tools/checkall.sh`（实现是 `bootstrap/gate.py`）为准；档位、组合规则与报告语义见 [testing.md](testing.md)。gate 的 `O0`/`O2` 双档行为语料主集来自 `tests/run/*.py`（当前 886 个，含历史编号与不编号用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 共 **896** 例，按各文件 `# --- expect ---` 比较；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按汇编/行为契约验收。旧套件 `tests/fail`、`tests/strict`、`tests/modules`、`tests/unsupported` 与 `tests/run_tests.sh`、`tools/difftest.sh` 不在当前 gate/CI 调用链（`tests/run_tests.sh` 手动运行时虽也会跑 `tests/run`，但命令与单跑口径与 gate 不同）。
 
 | 层 | 入口 | 规模 / 口径 | 防的是什么 |
 |---|---|---|---|
-| 双档语料（gate） | `bash tools/checkall.sh`（默认 smoke）/ `--light`（全量双档）/ `--merge`（合并前冷编 + 全量）/ `--win64`（Win64 双档全集） | `tests/run/*.py` 884 个 + 10 个固定命名专项 = `select_cases(full=True)` **894** 例（2026-12-24 实测）；`--light`/`--merge`/`--full` 另有 `oracle` lane（`bootstrap/check_cases.py` 跑 `tests/compiler/` 的 asm/e2e/io 等对照组） | O0 与 O2 行为对照：静默错值、优化遍回归、与 `# --- expect ---` 的一致性 |
+| 双档语料（gate） | `bash tools/checkall.sh`（默认 smoke）/ `--light`（全量双档）/ `--merge`（合并前冷编 + 全量）/ `--win64`（Win64 双档全集） | `tests/run/*.py` 886 个 + 10 个固定命名专项 = `select_cases(full=True)` **896** 例（2026-12-24 实测）；`--light`/`--merge`/`--full` 另有 `oracle` lane（`bootstrap/check_cases.py` 跑 `tests/compiler/` 的 asm/e2e/io 等对照组） | O0 与 O2 行为对照：静默错值、优化遍回归、与 `# --- expect ---` 的一致性 |
 | 正例 / 反例 / 严格 / 未建模 / 模块（旧套件） | `bash tests/run_tests.sh <build-dir> <pyadamas>`（不在 gate） | 目录：`tests/*.py`、`tests/fail`、`tests/run`、`tests/strict`、`tests/modules`、`tests/unsupported`（其中 `tests/run` 同时是 gate 双档语料主集，经 `select_cases` 入列） | 旧负例类型检查口径（`fail` 当前大量依赖未接入主管线的 `Checker`）、严格模块口径、分模块编译/缓存 |
 | 展开 / CFI | `tests/eh`、`tests/cfi/`、`tools/lsda_ref/` | 见目录内脚本 | LSDA 字节布局、personality 判据、生成代码的栈展开 |
 | 内存 | `--asan` 生成程序 + 受限地址空间压力程序；分配器调试开关见 [memory-debug.md](memory-debug.md) | 见下文「内存验收」 | 引用计数/GC 漏插桩、重复释放、越界 |

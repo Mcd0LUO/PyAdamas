@@ -194,7 +194,7 @@ def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     rc_temp_push(m, f, v)
     return v
 
-def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
+def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, strict: int) -> int:
     # 带注解的列表赋值：
     # 非空 list 字面量在「目标存储类型与字面量同容器种类」时按 want 构造：
     # 元素按 want 的元素类型 coerce，容器类型用 want（不是字面量自身推出的类型）。
@@ -235,6 +235,8 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
             else:
                 rty = ety
         else:
+            if strict == 1:
+                decl_cross_guard(ety, et, "list literal element")
             ev = coerce_receiver(m, f, ev, ety, et)
             if ety == "unknown":
                 # stage0 retain_elem 的判据是 coerce 后 vreg 的静态类型：unknown →
@@ -359,7 +361,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 rc_temp_push(m, f, v)
                 vty0 = ty
             elif typed_lit:
-                v = gen_list_typed_literal(m, f, env, vals[0], want_lit)
+                v = gen_list_typed_literal(m, f, env, vals[0], want_lit, 1)
                 vty0 = want_lit
             elif dynamic_dict_literal(vals[0], ty):
                 if not ty_is_dict_ty(want_lit):
@@ -427,7 +429,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if vals2[0].head == "Dict":
                     v2 = gen_dict_literal(m, f, env, vals2[0], want0)
                 else:
-                    v2 = gen_list_typed_literal(m, f, env, vals2[0], want0)
+                    st_l: int = 0
+                    if is_name_expr(tg_first) and name_declared_ann(m, f, env, head_args(tg_first.head)):
+                        st_l = 1
+                    v2 = gen_list_typed_literal(m, f, env, vals2[0], want0, st_l)
                 vty2 = want0
             elif expt == "big" and is_attr_tg and is_big_typed_lit(vals2[0]):
                 # G10：stage0 对定宽/big 字段目标的字面量做 accept_literal_into；
@@ -473,6 +478,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     if k == "BIN":
         if n.head == "ExprStmt":
+            check_decl_list_call(m, f, env, n.kids[0])
             gen_expr(m, f, env, n.kids[0])
             return
         if n.head == "Raise":
@@ -510,6 +516,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     rv2 = gen_expr(m, f, env, n.kids[0])
                     rty2 = expr_type(m, env, n.kids[0])
                 if f.ret != IR_NONE:
+                    # 显式返回注解边界：跨域错值拒编（推断返回/合成函数保持原口径）。
+                    fnn: Node = fn_ast_node(m, f)
+                    if len(maybe_grp(fnn, "returns:")) > 0 and fnn.dc_synth == 0:
+                        decl_cross_guard(rty2, f.ret, "return statement")
                     rv2 = coerce_receiver(m, f, rv2, rty2, f.ret)
                 # T-COV B18：判据 = coerce 后 vreg 静态类型（stage0 vreg_ty）。
                 rtv2: str = own_ret_ty(f, rv2, rty2)
