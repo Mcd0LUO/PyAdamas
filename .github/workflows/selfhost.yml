@@ -92,12 +92,27 @@ jobs:
       - name: Put MSYS2 UCRT64 toolchain first on PATH
         shell: pwsh
         run: |
-          $dirs = @()
-          if ($env:MSYS2_ROOT) { $dirs += (Join-Path $env:MSYS2_ROOT 'ucrt64\bin') }
-          $dirs += @('C:\msys64\ucrt64\bin', 'D:\msys64\ucrt64\bin', 'C:\tools\msys64\ucrt64\bin')
-          $bin = ($dirs | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1)
-          if (-not $bin) { throw "MSYS2 UCRT64 gcc.exe not found under: $($dirs -join ', ')" }
-          Add-Content -Path $env:GITHUB_ENV -Value ("PATH=" + $bin + ";" + $env:Path)
+          $tries = @()
+          if ($env:MSYS2_ROOT) { $tries += (Join-Path $env:MSYS2_ROOT 'ucrt64\bin') }
+          $tries += @('C:\msys64\ucrt64\bin', 'D:\msys64\ucrt64\bin', 'C:\tools\msys64\ucrt64\bin')
+          $bin = ($tries | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1)
+          if (-not $bin) {
+            # setup-msys2 缓存解压目录随 runner 而异（hostedtoolcache 或临时目录），按候选根递归定位 ucrt64\bin\gcc.exe。
+            $roots = @('C:\hostedtoolcache\windows\msys2-installer', 'C:\msys64', 'D:\msys64', 'C:\tools\msys64', $env:RUNNER_TEMP, 'D:\a\_temp')
+            foreach ($r in $roots) {
+              if (-not $r -or -not (Test-Path $r)) { continue }
+              $hit = Get-ChildItem -Path $r -Filter gcc.exe -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.DirectoryName -match '\\ucrt64\\bin$' } | Select-Object -First 1
+              if ($hit) { $bin = $hit.DirectoryName; break }
+            }
+          }
+          if (-not $bin) { throw "MSYS2 UCRT64 gcc.exe not found under: $($tries -join ', ')" }
+          $orig = $env:Path
+          $env:Path = "$bin;$orig"
+          $gcc = (Get-Command gcc.exe).Source
+          if ($gcc -notlike '*\ucrt64\bin\gcc.exe') { throw "Unexpected gcc on PATH: $gcc (expected under $bin)" }
+          Write-Output "MSYS2 UCRT64 bin: $bin"
+          Add-Content -Path $env:GITHUB_ENV -Value ("PATH=$bin;$orig")
 
       - name: Run bootstrap unit tests
         run: python -m unittest discover -s bootstrap -p "test_build.py" -v
