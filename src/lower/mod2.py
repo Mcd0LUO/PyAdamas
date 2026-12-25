@@ -1061,6 +1061,12 @@ def lower_capture_facts(m: IrMod) -> None:
         layout.base_cid = cl.base_cid
         layout.dyn_meta = cl.dyn_meta
         layout.needs_dict = cl.needs_dict
+        plain_dyn: bool = cl.dyn_meta == 0 and cl.needs_dict == 0
+        if m.policy.dynamic_values:
+            # 正常构建统一预留动态槽与字段类型位：导入方不能回写已编译类布局。
+            # plain_class_fields 仍按原文动态使用证据判定，保留优化器契约。
+            layout.dyn_meta = 1
+            layout.needs_dict = 1
         layout.slot_names = m.imports.registry.slots[:]
         layout.plain_base_free = cl.plain_base_free
         ok: int = 1
@@ -1075,7 +1081,7 @@ def lower_capture_facts(m: IrMod) -> None:
         cid_idx: int = len(out.classes)
         if len(layout.mro) != 1 or layout.mro[0] != cid_idx:
             ok = 0
-        if layout.pre_field_n != 0 or layout.dyn_meta != 0 or layout.needs_dict != 0:
+        if layout.pre_field_n != 0 or plain_dyn != True:
             ok = 0
         if len(layout.methods) != 1 or layout.methods[0] != "__init__":
             ok = 0

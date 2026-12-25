@@ -897,7 +897,9 @@ POST_SPLIT_EDITS = {
               "zip()/zip(x) 参数形态与严格关键字求值顺序",
               "df6e0de0b0308d81",
               "嵌套 list/dict 容器递归提升、元组元素嵌套检测及字面量转换",
-              "945bb4834df14dd5"),
+              "945bb4834df14dd5",
+              "正常构建统一类动态属性槽与字段类型位；优化器 plain 类判定保持原文证据",
+              "997c56dd1515e553"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

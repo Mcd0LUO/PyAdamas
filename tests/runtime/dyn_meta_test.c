@@ -13,6 +13,7 @@ int pa_rc_stats_on_fast = 0;
 int pa_rc_atomic_enabled = 0;
 void pa_rc_inc_slow(void* p) { (void)p; }
 int64_t pa_any_from_f64(double v) { (void)v; return 0; }
+int64_t pa_dyn_bool(int64_t b) { return b; }
 int64_t pa_any_to_i64(int64_t v) { return v; }
 int64_t pa_truth_unknown(int64_t v) { return v != 0; }
 PA_MT_TLS int64_t pa_dyn_boxret = 0;

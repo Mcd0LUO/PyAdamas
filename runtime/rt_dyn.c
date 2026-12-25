@@ -579,7 +579,8 @@ static int dyn_attr_chain(void* obj, PyAdamasStr* name_s, const char* name,
                     memcpy(&d, &v, sizeof d);
                     v = pa_any_from_f64(d);
                 } else if (ftype == 3) {
-                    // bool 字段就是 0/1 机器字，非堆，无需 retain。
+                    // bool 字段是 0/1 机器字；unknown 域要求规范单例盒。
+                    v = pa_dyn_bool(v != 0);
                 } else {
                     // int 字段可能是超 i64 的 BigInt（堆对象），仍要保守 retain；
                     // 其它类型（str/list/…）本来就是堆，同一条路。
