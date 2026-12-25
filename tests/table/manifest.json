@@ -134,7 +134,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_1",
+   "wrap": "top_if"
   },
   "run/101_cimport_struct.py": {
    "suite": "run",
@@ -158,7 +159,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/102_float_slot_move.py": {
    "suite": "run",
@@ -364,7 +366,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_1",
+   "wrap": "top_if"
   },
   "run/117_chain_call.py": {
    "suite": "run",
@@ -376,7 +379,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/118_suspend_expr.py": {
    "suite": "run",
@@ -676,7 +680,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_1",
+   "wrap": "top_if"
   },
   "run/141_stdlib_pathlib_extra.py": {
    "suite": "run",
@@ -736,7 +741,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_collections",
+   "wrap": "top_if"
   },
   "run/146_datetime_extra.py": {
    "suite": "run",
@@ -856,7 +862,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/15_slice.py": {
    "suite": "run",
@@ -916,7 +923,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/164_stdlib_enum.py": {
    "suite": "run",
@@ -928,7 +935,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "dataclass_enum",
+   "rename_top": true
   },
   "run/165_stdlib_abc.py": {
    "suite": "run",
@@ -988,7 +996,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/16_dict_del.py": {
    "suite": "run",
@@ -1000,7 +1009,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/170_stdlib_textwrap_wrapper.py": {
    "suite": "run",
@@ -1024,7 +1034,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/172_stdlib_csv_dict.py": {
    "suite": "run",
@@ -1108,7 +1119,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/180_codepoint_perf.py": {
    "suite": "run",
@@ -1168,7 +1180,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_1",
+   "wrap": "top_if"
   },
   "run/187_str_smallint_divconst.py": {
    "suite": "run",
@@ -1348,7 +1361,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_1",
+   "wrap": "top_if"
   },
   "run/200_float_index_store.py": {
    "suite": "run",
@@ -1372,7 +1386,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/202_return_type_holes.py": {
    "suite": "run",
@@ -1396,7 +1411,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/204_list_buf_pool.py": {
    "suite": "run",
@@ -1600,7 +1616,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_2",
+   "wrap": "top_if"
   },
   "run/235_percent_int_precision.py": {
    "suite": "run",
@@ -1612,7 +1629,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/236_fp_spill_call.py": {
    "suite": "run",
@@ -1674,7 +1692,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_2",
+   "wrap": "top_if"
   },
   "run/23_generator.py": {
    "suite": "run",
@@ -1770,7 +1789,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/251_argparse_errors.py": {
    "suite": "run",
@@ -1818,7 +1837,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_exceptions",
+   "wrap": "top_if"
   },
   "run/255_gzip_roundtrip.py": {
    "suite": "run",
@@ -2434,7 +2454,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_3",
+   "wrap": "top_if"
   },
   "run/324_struct.py": {
    "suite": "run",
@@ -2458,7 +2479,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_3",
+   "wrap": "top_if"
   },
   "run/326_contextlib.py": {
    "suite": "run",
@@ -2877,7 +2899,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/372_pprint.py": {
    "suite": "run",
@@ -2931,7 +2954,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/380_statistics.py": {
    "suite": "run",
@@ -2979,7 +3003,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_exceptions",
+   "wrap": "top_if"
   },
   "run/392_configparser_interp.py": {
    "suite": "run",
@@ -3039,7 +3064,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/397_big_unknown.py": {
    "suite": "run",
@@ -3065,7 +3091,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/399_big_signed_literals.py": {
    "suite": "run",
@@ -3137,7 +3164,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/403_decimal.py": {
    "suite": "run",
@@ -3463,7 +3491,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_4",
+   "wrap": "top_if"
   },
   "run/444_container_elem_widen.py": {
    "suite": "run",
@@ -3487,7 +3516,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/448_single_name_iter_guard.py": {
    "suite": "run",
@@ -3499,7 +3529,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/449_dict_keys_changed.py": {
    "suite": "run",
@@ -3511,7 +3542,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/44_bounds_elim.py": {
    "suite": "run",
@@ -3583,7 +3615,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/456_fixedint_pow2.py": {
    "suite": "run",
@@ -3595,7 +3628,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/457_vect_while.py": {
    "suite": "run",
@@ -3701,7 +3735,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_4",
+   "wrap": "top_if"
   },
   "run/470_textwrap_opt_semantics.py": {
    "suite": "run",
@@ -3713,7 +3748,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_4",
+   "wrap": "top_if"
   },
   "run/470_vect_intdiv_pow2.py": {
    "suite": "run",
@@ -3765,7 +3801,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/472_vect_jvec.py": {
    "suite": "run",
@@ -3791,7 +3828,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/473_vect_jvec_edges.py": {
    "suite": "run",
@@ -3843,7 +3881,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_exceptions",
+   "wrap": "top_if"
   },
   "run/475_vect_sqrt.py": {
    "suite": "run",
@@ -3921,7 +3960,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/480_vect_stride_write.py": {
    "suite": "run",
@@ -4077,7 +4117,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_4",
+   "wrap": "top_if"
   },
   "run/492_int_float_overflow.py": {
    "suite": "run",
@@ -4089,7 +4130,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/493_slice_semantics.py": {
    "suite": "run",
@@ -4101,7 +4143,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/494_string_semantics.py": {
    "suite": "run",
@@ -4113,7 +4156,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/495_exception_semantics.py": {
    "suite": "run",
@@ -4149,7 +4193,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/498_unknown_dunder_eq.py": {
    "suite": "run",
@@ -4161,7 +4206,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/499_dunder_dispatch.py": {
    "suite": "run",
@@ -4245,7 +4291,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_5",
+   "wrap": "top_if"
   },
   "run/505_comprehensions_scope.py": {
    "suite": "run",
@@ -4281,7 +4328,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/508_decorators_property.py": {
    "suite": "run",
@@ -4717,7 +4765,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/540_glob_accept.py": {
    "suite": "run",
@@ -4897,7 +4946,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/554_uuid_accept.py": {
    "suite": "run",
@@ -5019,7 +5069,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_5",
+   "wrap": "top_if"
   },
   "run/563_float_slot_zero_init.py": {
    "suite": "run",
@@ -5055,7 +5106,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "exceptions",
+   "rename_top": true
   },
   "run/566_entry_global_borrow.py": {
    "suite": "run",
@@ -5067,7 +5119,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "exceptions",
+   "rename_top": true
   },
   "run/567_os_path_chain.py": {
    "suite": "run",
@@ -5103,7 +5156,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc_5",
+   "wrap": "top_if"
   },
   "run/570_big_divmod.py": {
    "suite": "run",
@@ -5115,7 +5169,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/571_union_types.py": {
    "suite": "run",
@@ -5139,7 +5194,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_regex",
+   "wrap": "top_if"
   },
   "run/60_param_types.py": {
    "suite": "run",
@@ -5151,7 +5207,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/62_re_subfn.py": {
    "suite": "run",
@@ -5163,7 +5220,7 @@
     "0",
     "2"
    ],
-   "bundle": null,
+   "bundle": "misc_small",
    "bundle_note": "函数包装改变了闭包动态调用语义，保持独立 executable"
   },
   "run/63_bytes.py": {
@@ -5188,7 +5245,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/66_genexpr.py": {
    "suite": "run",
@@ -5224,7 +5282,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/72_sorted_key.py": {
    "suite": "run",
@@ -5482,7 +5541,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/ann_deque.py": {
    "suite": "run",
@@ -5494,7 +5554,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/ann_deque_generic.py": {
    "suite": "run",
@@ -5506,7 +5567,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/ann_io_from.py": {
    "suite": "run",
@@ -5518,7 +5580,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/ann_path.py": {
    "suite": "run",
@@ -5542,7 +5605,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/ann_re.py": {
    "suite": "run",
@@ -5554,7 +5618,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/ann_stringio.py": {
    "suite": "run",
@@ -5566,7 +5631,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_annotations",
+   "wrap": "top_if"
   },
   "run/any_annotation_ok.py": {
    "suite": "run",
@@ -5688,7 +5754,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/async_exit_identity.py": {
    "suite": "run",
@@ -5976,7 +6043,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/augassign_target_once.py": {
    "suite": "run",
@@ -6036,7 +6104,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/bce_affine.py": {
    "suite": "run",
@@ -6063,7 +6131,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/big_round_powmod.py": {
    "suite": "run",
@@ -6075,7 +6144,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/big_value_containers.py": {
    "suite": "run",
@@ -6099,7 +6169,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/boolop_mixed_value.py": {
    "suite": "run",
@@ -6269,7 +6340,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/bytes_len_semantics.py": {
    "suite": "run",
@@ -6305,7 +6377,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/call_binding_errors.py": {
    "suite": "run",
@@ -6329,7 +6402,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/call_forwarded_keywords.py": {
    "suite": "run",
@@ -6341,7 +6415,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/call_keyword_conflicts.py": {
    "suite": "run",
@@ -6377,7 +6452,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/callable_alias_binding.py": {
    "suite": "run",
@@ -6389,7 +6465,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/callable_annotation.py": {
    "suite": "run",
@@ -6521,7 +6598,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/classmethod_cls.py": {
    "suite": "run",
@@ -6557,7 +6635,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "generators",
+   "rename_top": true
   },
   "run/closure_cycle_gc_skips_finalizer.py": {
    "suite": "run",
@@ -6629,7 +6708,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/complex_construct_float.py": {
    "suite": "run",
@@ -6641,7 +6721,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/comprehension_user_iterable.py": {
    "suite": "run",
@@ -6653,7 +6734,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/container_alias_values.py": {
    "suite": "run",
@@ -6763,7 +6845,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/copy_range_while.py": {
    "suite": "run",
@@ -6861,7 +6944,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/dataclass_asdict.py": {
    "suite": "run",
@@ -6997,7 +7081,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/default_const_fold.py": {
    "suite": "run",
@@ -7033,7 +7118,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/del_nested_block_scope.py": {
    "suite": "run",
@@ -7057,7 +7143,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/delegated_mutation.py": {
    "suite": "run",
@@ -7093,7 +7180,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_collections",
+   "wrap": "top_if"
   },
   "run/destructor_args_locals_lifo.py": {
    "suite": "run",
@@ -7105,7 +7193,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "functions",
+   "rename_top": true
   },
   "run/destructor_containers_forward.py": {
    "suite": "run",
@@ -7129,7 +7218,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "generators",
+   "rename_top": true
   },
   "run/desugar_scope.py": {
    "suite": "run",
@@ -7141,7 +7231,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/devirt_guard.py": {
    "suite": "run",
@@ -7241,7 +7331,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/dict_unpack.py": {
    "suite": "run",
@@ -7543,7 +7634,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/dynattr_field_types.py": {
    "suite": "run",
@@ -7579,7 +7671,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/dynattr_method_call.py": {
    "suite": "run",
@@ -7591,7 +7684,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/dynattr_method_value.py": {
    "suite": "run",
@@ -7663,7 +7757,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "exceptions"
   },
   "run/enum_len_iter.py": {
    "suite": "run",
@@ -7675,7 +7769,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "dataclass_enum",
+   "rename_top": true
   },
   "run/enum_str.py": {
    "suite": "run",
@@ -7687,7 +7782,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "dataclass_enum",
+   "rename_top": true
   },
   "run/enumerate_start.py": {
    "suite": "run",
@@ -7699,7 +7795,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "dataclass_enum"
   },
   "run/exc_binding_cleanup.py": {
    "suite": "run",
@@ -7857,7 +7953,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/finalizer_nested_other_skipped.py": {
    "suite": "run",
@@ -7869,7 +7965,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/finally_transfer.py": {
    "suite": "run",
@@ -7941,7 +8038,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/for_rebind_float_annotation.py": {
    "suite": "run",
@@ -7953,7 +8051,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/fractions_unary.py": {
    "suite": "run",
@@ -8061,7 +8160,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/generator_busy_state.py": {
    "suite": "run",
@@ -8181,7 +8281,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": null,
+   "bundle_note": "函数包装改变全局容器类型合并语义，保持独立 executable"
   },
   "run/global_link_none_join.py": {
    "suite": "run",
@@ -8193,7 +8294,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_global",
+   "rename_top": true
   },
   "run/global_promote_convert.py": {
    "suite": "run",
@@ -8253,7 +8355,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/holey_field_refine.py": {
    "suite": "run",
@@ -8313,7 +8416,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/in_unknown_dynamic.py": {
    "suite": "run",
@@ -8325,7 +8429,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/indirect_receiver_lifetime.py": {
    "suite": "run",
@@ -8411,7 +8515,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/isinstance_neg_branch.py": {
    "suite": "run",
@@ -8423,7 +8527,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small",
+   "rename_top": true
   },
   "run/isinstance_object_value.py": {
    "suite": "run",
@@ -8459,7 +8564,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/iterator_nullable_numbers.py": {
    "suite": "run",
@@ -8763,7 +8869,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/local_var_method.py": {
    "suite": "run",
@@ -8811,7 +8918,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes",
+   "rename_top": true
   },
   "run/match_literal_edges.py": {
    "suite": "run",
@@ -8919,7 +9027,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/mixed_list_nan_identity.py": {
    "suite": "run",
@@ -8931,7 +9039,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/mn_container_workers.py": {
    "suite": "run",
@@ -9043,7 +9152,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_narrow"
   },
   "run/narrow_none_reassign.py": {
    "suite": "run",
@@ -9079,7 +9188,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_narrow",
+   "rename_top": true
   },
   "run/native_sigs_members.py": {
    "suite": "run",
@@ -9105,7 +9215,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/nested_container_evidence.py": {
    "suite": "run",
@@ -9117,7 +9227,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/nested_container_promote.py": {
    "suite": "run",
@@ -9165,7 +9275,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/net_getpeername.py": {
    "suite": "run",
@@ -9373,7 +9483,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/nonneg_divmod_small.py": {
    "suite": "run",
@@ -9397,7 +9508,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/numeric_round_extremes.py": {
    "suite": "run",
@@ -9421,7 +9532,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/operator_setitem_delitem.py": {
    "suite": "run",
@@ -9433,7 +9545,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/optional_dynamic_numeric_boundary_diagnostic.py": {
    "suite": "run",
@@ -9747,7 +9860,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/pep695_generics.py": {
    "suite": "run",
@@ -9759,7 +9873,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "generators",
+   "rename_top": true
   },
   "run/print_borrow.py": {
    "suite": "run",
@@ -9821,7 +9936,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "classes"
   },
   "run/rc_ctor_gc_root.py": {
    "suite": "run",
@@ -9845,7 +9960,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_regex",
+   "wrap": "top_if"
   },
   "run/re_subn.py": {
    "suite": "run",
@@ -9881,7 +9997,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/self_iterator_list_tuple.py": {
    "suite": "run",
@@ -9917,7 +10034,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/set_operator_methods.py": {
    "suite": "run",
@@ -9953,7 +10071,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/shlex_quote_roundtrip.py": {
    "suite": "run",
@@ -9965,7 +10083,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/short_circuit_mixed_operands.py": {
    "suite": "run",
@@ -10049,7 +10168,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/star_args_forward.py": {
    "suite": "run",
@@ -10085,7 +10204,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_containers",
+   "wrap": "top_if"
   },
   "run/stdlib_semantic_gaps.py": {
    "suite": "run",
@@ -10133,7 +10253,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/str_const_cmp.py": {
    "suite": "run",
@@ -10265,7 +10386,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_bytes_str",
+   "wrap": "top_if"
   },
   "run/str_position_align.py": {
    "suite": "run",
@@ -10581,7 +10703,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_math",
+   "wrap": "top_if"
   },
   "run/unannotated_poly_container.py": {
    "suite": "run",
@@ -10629,7 +10752,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/unknown_int_precision.py": {
    "suite": "run",
@@ -10653,7 +10777,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/unknown_len_probe.py": {
    "suite": "run",
@@ -10725,7 +10849,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_misc",
+   "wrap": "top_if"
   },
   "run/urllib_quote_edges.py": {
    "suite": "run",
@@ -10737,7 +10862,7 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_small"
   },
   "run/user_iterable_builtins.py": {
    "suite": "run",
@@ -10749,7 +10874,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "containers",
+   "rename_top": true
   },
   "run/vararg_hole_filled.py": {
    "suite": "run",
@@ -10773,7 +10899,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "ann_numbers",
+   "wrap": "top_if"
   },
   "run/vect_slp_components.py": {
    "suite": "run",
@@ -11053,7 +11180,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_with",
+   "rename_top": true
   },
   "run/with_stringio.py": {
    "suite": "run",
@@ -11077,7 +11205,8 @@
     "0",
     "2"
    ],
-   "bundle": null
+   "bundle": "misc_with",
+   "rename_top": true
   },
   "run/yield_from_seq.py": {
    "suite": "run",

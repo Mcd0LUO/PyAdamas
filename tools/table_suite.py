@@ -6,6 +6,7 @@
 隔离运行每个 case、并以统一 JSON schema 输出结果。
 """
 import argparse
+import ast
 import base64
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -159,12 +160,116 @@ def run_process(argv, cwd, env, timeout, merge_stderr=False) -> tuple:
     return proc.returncode, proc.stdout or b"", (proc.stderr or b"").decode("utf-8", "replace"), dt, False
 
 
+def transform_bundle_source(case: dict, index: int) -> str:
+    src = source_text(case)
+    if case.get("wrap") == "top_if":
+        return transform_top_if_source(src, index)
+    if not case.get("rename_top"):
+        return src
+    tree = ast.parse(src)
+    names = {
+        node.name for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    mapping = {name: f"_b{index}_{name}" for name in names}
+
+    class Renamer(ast.NodeTransformer):
+        def visit_ClassDef(self, node):
+            self.generic_visit(node)
+            if node.name in mapping:
+                node.name = mapping[node.name]
+            return node
+
+        def visit_FunctionDef(self, node):
+            self.generic_visit(node)
+            if node.name in mapping:
+                node.name = mapping[node.name]
+            return node
+
+        def visit_AsyncFunctionDef(self, node):
+            self.generic_visit(node)
+            if node.name in mapping:
+                node.name = mapping[node.name]
+            return node
+
+        def visit_Name(self, node):
+            if node.id in mapping:
+                node.id = mapping[node.id]
+            return node
+
+    tree = Renamer().visit(tree)
+    ast.fix_missing_locations(tree)
+    return ast.unparse(tree) + "\n"
+
+
+def transform_top_if_source(src: str, index: int) -> str:
+    tree = ast.parse(src)
+    bound = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    raise ValueError("star import cannot be renamed")
+                bound.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+    mapping = {name: f"_t{index}_{name}" for name in bound}
+
+    class Renamer(ast.NodeTransformer):
+        def visit_Import(self, node):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if alias.asname:
+                    if alias.asname in mapping:
+                        alias.asname = mapping[alias.asname]
+                elif root in mapping:
+                    alias.asname = mapping[root]
+            return node
+
+        def visit_ImportFrom(self, node):
+            for alias in node.names:
+                if alias.asname:
+                    if alias.asname in mapping:
+                        alias.asname = mapping[alias.asname]
+                elif alias.name in mapping:
+                    alias.asname = mapping[alias.name]
+            return node
+
+        def visit_Name(self, node):
+            if node.id in mapping:
+                node.id = mapping[node.id]
+            return node
+
+    tree = Renamer().visit(tree)
+    ast.fix_missing_locations(tree)
+    body = ast.unparse(tree).splitlines()
+    out = []
+    for ln in body:
+        out.append(("    " + ln if ln.strip() else "") + "\n")
+    return "".join(out)
+
+
 def bundle_source_text(cases: list[dict]) -> str:
+    if any(c.get("wrap") == "top_if" for c in cases):
+        if not all(c.get("wrap") == "top_if" for c in cases):
+            raise ValueError("cannot mix top_if and function bundle cases")
+        lines = ["import sys\n", "key = sys.argv[1]\n"]
+        for i, case in enumerate(cases):
+            body = transform_top_if_source(source_text(case), i)
+            lines.append(f"if key == {json.dumps(case['id'])}:\n")
+            lines.append(body)
+            lines.append("\n")
+        return "".join(lines)
     lines = ["import sys\n"]
     dispatch = []
     for i, case in enumerate(cases):
         ident = f"_case_{i}"
-        src = source_text(case)
+        src = transform_bundle_source(case, i)
         # 去掉 `# --- expect ---` 之后的期望块，避免阻塞函数体（注释本身无害，但保持产物干净）。
         src_lines = src.splitlines()
         cut = len(src_lines)

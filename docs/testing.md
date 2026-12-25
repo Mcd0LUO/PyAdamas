@@ -557,10 +557,10 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 
 - 新增单一 manifest `tests/table/manifest.json`（schema `pyadamas-table-suite-v1`）与唯一 runner `tools/table_suite.py`：
   - 目录化 `tests/run` 916 例、`tests/fail` 122 例、P0 275 例（含 91 个原方法展开的 100 个正例 case 与 175 个负例 case），统一 `suite/kind/topic/tags/bundle/opts/source/needles/modules` 字段；runner 统一输出 `pyadamas-table-report-v1` JSON（`compiler_sha256/runtime_sha256/host/selected/elapsed_seconds/jobs/bundles/totals/cases`）。
-  - bundle 机制：同 topic 的纯输出正例先装进一个生成源（每 case 一个函数、`sys.argv[1]` 分发、每 case 独立子进程/临时 cwd/env），每 `(topic, opt)` 只编译链接一次；`tests/run` 当前 176 例进入 11 个 topic bundle（O0/O2 共 352 case/档），`tests/fail` 0 个可执行（编译拒绝类走 `check`）。
+  - bundle 机制：同 topic 的纯输出正例先装进一个生成源（每 case 一个函数、`sys.argv[1]` 分发、每 case 独立子进程/临时 cwd/env），每 `(topic, opt)` 只编译链接一次；后续扩展支持两类包装：含顶层 `class/def` 的 48 例用 AST `rename_top` 唯一重命名后进函数包装，仅含注解/无顶层 def/class 的 80 例用 `top_if` 模块顶层分支包装（AST 重命名顶层绑定名，避开函数内局部注解触发路径与跨分支全局类型冲突）；`tests/run` 现共 **325 例进入 43 个 topic bundle**（O0/O2 共 650 case/档），其余 591 例保持独立 executable（模块/IO/os/async/global/结构体等隔离用例）。`tests/fail` 0 个可执行（编译拒绝类走 `check`）。
   - `tests/fail` 旧套件迁移时实测 `19/122` 与当前编译器一致，`103/122` 期望漂移（59 例已被接受、44 例诊断文本已变），manifest 中统一标记 `legacy: true`（默认以 `legacy-drift` skip，`--include-legacy` 可审计），不冒充 gate 覆盖。
 - P0 迁入统一 runner：`tests/test_p0_regressions.py` 收敛为兼容入口（参数仍为 `<compiler> [RuntimeRegression.test_name ...]`），用例与期望改由 manifest 的 `p0/...` case 驱动；`--suite p0` 全量实测 **368/368 ok（75.955s，jobs=8；reject 175 例平均 53ms，run 193 例×档平均 3.1s）**，CTest `pyadamas_value_and_handoff` 实测 **73.90s 通过**；定向选择器 `RuntimeRegression.test_import_scope` 2 个档 2.06s 通过。
-- 本次校验覆盖：`table_suite.py --suite run --bundled-only --opt 0 --opt 2` 全量 **352/352 ok（59.77s）**；`--suite run --topic stdlib_accept/containers/bytes_str` 抽样全过（含 O0/O2 与 tags/env 开关，例如 `PYADAMAS_LANG_GAPS=1`）；`--suite p0` 全量通过；`--suite fail` 默认 122 skip（`legacy-drift`）。旧 gate 的 `win_corpus`/`selfhost_standalone` 尚未切换为统一 runner，后续阶段将把 `tests/run` 其余可合并用例继续迁入 bundle 并把 gate 切到单一 manifest/runner。
+- 本次校验覆盖：`table_suite.py --suite run --bundled-only --opt 0 --opt 2` 全量 **648/648 ok + 1 skipped（requires-openblas；131.75s，jobs=8）**；`--suite run --topic stdlib_accept/containers/bytes_str` 抽样全过（含 O0/O2 与 tags/env 开关，例如 `PYADAMAS_LANG_GAPS=1`）；`--suite p0` 全量通过；`--suite fail` 默认 122 skip（`legacy-drift`）。旧 gate 的 `win_corpus`/`selfhost_standalone` 尚未切换为统一 runner，后续阶段将把 `tests/run` 其余可合并用例继续迁入 bundle 并把 gate 切到单一 manifest/runner。
 
 ## 剩余测试并行化评估与接入（2026-12-25）
 
@@ -570,8 +570,8 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 - **已并行、无需改造**：
   - `tests/compiler` 的 572 asm + 36 e2e + 26 e2e_neg + 10 io + 3 io_neg（647 例）由 `bootstrap/check_cases.py` 的 `ThreadPoolExecutor(--jobs)` 在 gate 的 `oracle` lane 并行执行。
   - `bootstrap/test_*.py`（37 文件 448 个 unittest 方法）与 `tools/test_*.py`（6 文件）在 Linux `--merge` 由 `bootstrap/gate.py` 按文件 lane 并行调度；其中 `bootstrap/test_build.py` 单文件 90 项串行 103.200s（Windows CI 单独跑该文件约 103s），属可接受单 lane 成本，未改其 unittest 入口。
-  - `tests/run` 尚未进入 bundle 的 740 例目前仍由 `tools/win_corpus.py` / `tools/selfhost_standalone.py` 的用例级 `ThreadPoolExecutor(--jobs)` 并行执行；未接入 bundle 的阻断项分布：顶层 `class` 244、纯注解 249，其余为文件/os/temp/open、asyncio、subprocess、socket、global、cimport/struct/buffer、tags 等隔离用例。后续可用 AST 唯一化顶层 class/def 名称或按模块拆分生成器继续并入 bundle，再切换 gate 到统一 runner。
+  - `tests/run` 尚未进入 bundle 的 591 例目前仍由 `tools/win_corpus.py` / `tools/selfhost_standalone.py` 的用例级 `ThreadPoolExecutor(--jobs)` 并行执行；剩余阻断主要为文件/os/temp/open、asyncio、subprocess、socket、global、cimport/struct/buffer、tags，以及同时含 class 与注解或函数包装语义敏感用例。后续继续按主题做 AST 模块化包装或拆模块生成器，再切换 gate 到统一 runner。
 - **未接入并行/不建议盲目接入**：
-  - `tests/fail` 122 例中 103 例期望漂移（59 例已被当前编译器接受、44 例诊断文本变化），已统一标记 `legacy`（默认 skip，`--include-legacy` 审计）；`tests/modules` 67 入口、`tests/strict` 28、`tests/exc`/`enh`/`bench` 等属旧套件/手动工具语料，不在 CI/gate 主链，暂不并入并行门禁，避免把陈旧期望当回归。
+  - `tests/fail` 122 例中 103 例期望漂移（59 例已被当前编译器接受、44 例诊断文本变化），已统一标记 `legacy`（默认 skip，`--include-legacy` 审计）；`tests/modules` 67 入口、`tests/strict` 28、`tests/exc`/`tests/eh`/`tests/bench` 等属旧套件/手动工具语料，不在 CI/gate 主链，暂不并入并行门禁，避免把陈旧期望当回归。
   - 旧 `tests/run_tests.sh` 已支持 `PYADAMAS_TEST_JOBS` 后台并行，但本身不在当前 gate/CI 调用链。
 - 验证：`check_docs_links.py` 719 链接 0 失效；`git diff --check` 通过；本轮未改编译器/运行库，不需要重跑全量 `--win64`。
