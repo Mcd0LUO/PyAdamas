@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,7 +52,21 @@ def parse_expect(path: Path) -> bytes:
 
 
 def main() -> int:
-    compiler = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/win/pyadamas.exe").resolve()
+    argv = list(sys.argv[1:])
+    compiler = Path(argv.pop(0) if argv and not argv[0].startswith("-") else ROOT / "build/win/pyadamas.exe").resolve()
+    jobs = 0
+    if "--jobs" in argv:
+        idx = argv.index("--jobs")
+        jobs = int(argv[idx + 1]) if idx + 1 < len(argv) else 0
+        del argv[idx:idx + 2]
+    if jobs <= 0:
+        raw = os.environ.get("PYADAMAS_TEST_JOBS", "")
+        try:
+            jobs = int(raw) if raw else 0
+        except ValueError:
+            jobs = 0
+        if jobs <= 0:
+            jobs = min(8, os.cpu_count() or 1)
     if not compiler.is_file():
         raise SystemExit(f"compiler not found: {compiler}")
     rt = compiler.parent / "rt_win64_full.a"
@@ -72,38 +87,65 @@ def main() -> int:
     total = 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        # Exercise quoting, CRLF input, UTF-8 paths and subprocess status together.
+        # 先把 Args/退出码用例的构建与普通用例一起并行编译，再按既定顺序逐个运行，
+        # 避免测试程序（文件/端口/stdin 类）并发执行引入行为差异。
         folder = tmp_dir / "编译 smoke"
         folder.mkdir()
         source = folder / "参数 test.py"
         source.write_bytes(b"import sys\r\nprint(sys.argv[1:])\r\nsys.exit(7)\r\n")
-        for opt in ("-O0", "-O2"):
-            program = folder / "参数 test.exe"
-            subprocess.run([compiler, "build", opt, "-o", program, source], cwd=ROOT, env=env, check=True)
-            args = ["two words", "", "-O2", "abc\\def", "测 验🙂"]
-            run = subprocess.run([program, *args], capture_output=True, cwd=folder, env=env)
+        args_opt = {"-O0", "-O2"}
+        compile_jobs = []
+        for opt in sorted(args_opt):
+            exe = folder / f"args_{opt}.exe"
+            compile_jobs.append((["--args", opt], exe, source))
+        expected = {}
+        for idx, (rel, oracle) in enumerate(CASES):
+            src = ROOT / rel
+            if oracle == "cpython":
+                expected[rel] = subprocess.run([sys.executable, str(src)], cwd=ROOT, env=py_env,
+                                               capture_output=True, check=True).stdout.replace(b"\r\n", b"\n")
+            else:
+                expected[rel] = parse_expect(src).replace(b"\r\n", b"\n")
+            for opt in ("-O0", "-O2"):
+                exe = tmp_dir / f"{idx}_{opt}.exe"
+                compile_jobs.append(([rel, opt], exe, src))
+
+        def build_one(job):
+            key, exe, src = job
+            opt = key[1]
+            src_arg = src if key[0] == "--args" else key[0].replace("/", os.sep)
+            p = subprocess.run([str(compiler), "build", opt, "-o", str(exe), str(src_arg)],
+                               cwd=ROOT, env=env, capture_output=True, text=True)
+            return key, exe, p.returncode, p.stderr
+
+        build_failures = []
+        with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(compile_jobs)))) as pool:
+            for key, exe, rc, err in pool.map(build_one, compile_jobs):
+                if rc != 0:
+                    build_failures.append((key, err))
+        if build_failures:
+            for key, err in build_failures[:5]:
+                print(f"FAIL build {key}:\n{err[-1200:]}", file=sys.stderr)
+            return 1
+
+        args = ["two words", "", "-O2", "abc\\def", "测 验🙂"]
+        for opt in sorted(args_opt):
+            exe = folder / f"args_{opt}.exe"
+            run = subprocess.run([str(exe), *args], capture_output=True, cwd=folder, env=env)
             if run.returncode != 7 or run.stdout.splitlines() != [repr(args).encode()]:
                 raise RuntimeError(f"argument/exit smoke failed: {run!r}")
             total += 1
-        for rel, oracle in CASES:
-            src = ROOT / rel
-            if oracle == "cpython":
-                expected = subprocess.run([sys.executable, str(src)], cwd=ROOT, env=py_env,
-                                          capture_output=True, check=True).stdout.replace(b"\r\n", b"\n")
-            else:
-                expected = parse_expect(src).replace(b"\r\n", b"\n")
-            src_arg = rel.replace("/", os.sep)
+        for idx, (rel, oracle) in enumerate(CASES):
             for opt in ("-O0", "-O2"):
-                exe = tmp_dir / f"{src.stem}{opt}.exe"
-                subprocess.run([compiler, "build", opt, "-o", exe, src_arg], cwd=ROOT, env=env, check=True)
-                got = subprocess.run([exe], cwd=ROOT, capture_output=True, check=True).stdout.replace(b"\r\n", b"\n")
-                if got != expected:
-                    exp_s = expected[:400].decode("utf-8", errors="replace")
+                exe = tmp_dir / f"{idx}_{opt}.exe"
+                got = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, check=True).stdout.replace(b"\r\n", b"\n")
+                if got != expected[rel]:
+                    exp_s = expected[rel][:400].decode("utf-8", errors="replace")
                     got_s = got[:400].decode("utf-8", errors="replace")
                     print(f"FAIL {rel} {opt}:\nEXPECTED:\n{exp_s}\nGOT:\n{got_s}", file=sys.stderr)
                     return 1
                 total += 1
-    print(f"win_smoke: {total}/{total} passed (deps target={target})")
+    print(f"win_smoke: {total}/{total} passed (deps target={target}, jobs={jobs})")
     return 0
 
 

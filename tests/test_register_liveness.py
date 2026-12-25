@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 
 
@@ -181,22 +182,32 @@ class RegisterLiveness(unittest.TestCase):
         self.check_program(RECURSION)
 
     def check_program(self, source):
+        configs = [("-O0", {}), ("-O2", {}),
+                   ("-O2", {"PYADAMAS_NO_RA": "1"}),
+                   ("-O2", {"PYADAMAS_RA_CALLER": "1"}),
+                   ("-O2", {"PYADAMAS_RA_SLOTALIAS": "0"})]
         with TemporaryDirectory() as tmp:
-            src = Path(tmp) / "liveness.py"
-            exe = Path(tmp) / "liveness"
+            work = Path(tmp)
+            src = work / "liveness.py"
             src.write_text(source, encoding="utf-8")
             expected = subprocess.check_output([sys.executable, "-I", src], timeout=30).replace(b"\r\n", b"\n")
             clean = os.environ.copy()
             for name in ("PYADAMAS_NO_RA", "PYADAMAS_RA_CALLER", "PYADAMAS_RA_SLOTALIAS"):
                 clean.pop(name, None)
-            for level, flags in [("-O0", {}), ("-O2", {}),
-                                 ("-O2", {"PYADAMAS_NO_RA": "1"}),
-                                 ("-O2", {"PYADAMAS_RA_CALLER": "1"}),
-                                 ("-O2", {"PYADAMAS_RA_SLOTALIAS": "0"})]:
+
+            def run_config(item):
+                index, (level, flags) = item
+                cfg = work / ("cfg_%d" % index)
+                cfg.mkdir()
+                exe = cfg / "liveness"
+                subprocess.run([CC, "build", level, "-o", exe, src], cwd=ROOT,
+                               env={**clean, **flags}, check=True, timeout=90)
+                return subprocess.check_output([exe], cwd=cfg, timeout=30).replace(b"\r\n", b"\n")
+
+            with ThreadPoolExecutor(max_workers=min(len(configs), os.cpu_count() or 1)) as pool:
+                outputs = list(pool.map(run_config, enumerate(configs)))
+            for (level, flags), got in zip(configs, outputs):
                 with self.subTest(level=level, flags=flags):
-                    subprocess.run([CC, "build", level, "-o", exe, src], cwd=ROOT,
-                                   env={**clean, **flags}, check=True, timeout=90)
-                    got = subprocess.check_output([exe], cwd=tmp, timeout=30).replace(b"\r\n", b"\n")
                     self.assertEqual(got, expected)
 
 
