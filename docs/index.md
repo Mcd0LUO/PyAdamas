@@ -20,6 +20,7 @@
 | [language.md](language.md) | 支持哪些语法？类型规则是什么？语义和 Python 哪里不一样？ | `src/frontend/` `src/typecheck/` |
 | [runtime.md](runtime.md) | 编译产物运行时依赖什么？对象在内存里怎么摆？ | `runtime/rt_*.c` |
 | [compatibility.md](compatibility.md) | 和 CPython 的差异清单，以及正确性是怎么验证的 | `tests/` |
+| [compiler-issues-summary.md](compiler-issues-summary.md) | pya-dogfood 编译器问题汇总：已修复 01–10、仍存在 11–23 与规避 | `src/` `runtime/` |
 | [testing.md](testing.md) | 当前原生验收：分级命令、报告、构建目录与并发限制；C++ 时期旧闸门见 [archive/testing-cpp.md](archive/testing-cpp.md) | `tools/checkall.sh` `bootstrap/gate.py` `tests/` |
 | [development.md](development.md) | 当前怎么构建、怎么测、怎么调试、加功能要动哪几处；旧 C++ 说明见 [archive/development-cpp.md](archive/development-cpp.md) | `CMakeLists.txt` `bootstrap/` `tests/` |
 | [compiler-structure.md](compiler-structure.md) | 自动生成的编译器结构快照（行数/调用边/重复函数体候选）；由 `tools/architecture.py` 生成 | `src/` |
