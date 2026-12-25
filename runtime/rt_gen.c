@@ -196,24 +196,24 @@ int64_t gen_run(void* g, int64_t sent, int* done) {
 
 /* A built-in iterator uses the generator consumption protocol, but owns
    its source and cursor independently of all other iterators. */
-enum { ITER_SEQ, ITER_KEYS, ITER_SET, ITER_TEXT, ITER_BYTES, ITER_RANGE };
+enum { ITER_SEQ, ITER_KEYS, ITER_SET, ITER_TEXT, ITER_BYTES, ITER_RANGE, ITER_DYNAMIC };
+enum { ITER_RAW_FLOAT = 4, ITER_BOX_FLOAT = 5 };
 typedef struct {
     int64_t header[PYADAMAS_GEN_HEADER];
-    void* source;
+    int64_t source;
     int64_t kind, own, index, length, version;
 } PaBuiltinIter;
 
 static void iter_release(void* frame) {
     PaBuiltinIter* it = frame;
-    void* source = it->source;
-    it->source = NULL;
-    if (source) pa_rc_dec(source);
+    /* Trial/restore must count this edge without clearing a live iterator. */
+    pa_gen_slot_release(&it->source, 1);
 }
 
 static void iter_resume(void* frame, int64_t sent) {
     PaBuiltinIter* it = frame;
     int64_t* p = it->header;
-    void* source = it->source;
+    void* source = (void*)(uintptr_t)it->source;
     if (p[5] || !source) goto exhausted;
     if (p[8]) {
         exc_free(pending_exc);
@@ -243,7 +243,8 @@ static void iter_resume(void* frame, int64_t sent) {
         if (i >= text->pub) goto exhausted;
         value = it->kind == ITER_TEXT ? (int64_t)pa_str_char_at(text, i) : pa_bytes_at(text, i);
     }
-    if (it->kind != ITER_TEXT) pa_own_inc(it->own, value);
+    if (it->own == ITER_BOX_FLOAT) value = pa_dynamic_scalar(value, 1);
+    else if (it->kind != ITER_TEXT) pa_own_inc(it->own, value);
     ++it->index;
     p[0] = 1;
     p[3] = value;
@@ -254,10 +255,36 @@ exhausted:
 }
 
 void* pa_builtin_iter(void* source, int64_t kind, int64_t own) {
+    if (kind == ITER_DYNAMIC) {
+        int64_t word = (int64_t)(uintptr_t)source;
+        if (pa_nanbox_is_ptr(word)) word = pa_nanbox_untag_ptr(word);
+        if (!pa_unknown_is_heap(word)) pa_raise_c("TypeError", "object is not iterable");
+        source = (void*)(uintptr_t)word;
+        PyAdamasRc* header = (PyAdamasRc*)source - 1;
+        switch (header->kind) {
+            case PYADAMAS_RC_LIST:
+                kind = ITER_SEQ;
+                if (((PyAdamasList*)source)->elem_kind == 4) own = ITER_BOX_FLOAT;
+                break;
+            case PYADAMAS_RC_DICT:
+                kind = ITER_KEYS;
+                if (((PyAdamasDict*)source)->key_kind == 2) own = ITER_BOX_FLOAT;
+                break;
+            case PYADAMAS_RC_STR: kind = ITER_TEXT; break;
+            case PYADAMAS_RC_RANGE: kind = ITER_RANGE; own = 0; break;
+            case PYADAMAS_RC_OBJ_GEN:
+                if (((int64_t*)source)[4] == (int64_t)iter_resume && ((PaBuiltinIter*)source)->own != ITER_RAW_FLOAT) {
+                    pa_rc_inc(source);
+                    return source;
+                }
+                pa_raise_c("TypeError", "unknown iterator representation");
+            default: pa_raise_c("TypeError", "object is not iterable");
+        }
+    }
     PaBuiltinIter* it = pa_gen_new(sizeof(*it) / 8 - PYADAMAS_GEN_HEADER,
         (int64_t)iter_resume, (int64_t)iter_release, 0);
     pa_rc_inc(source);
-    it->source = source;
+    it->source = (int64_t)(uintptr_t)source;
     it->kind = kind;
     it->own = own;
     it->index = 0;
@@ -280,7 +307,7 @@ PyAdamasList* pa_builtin_iter_list(void* frame) {
         int64_t ok;
         int64_t value = pa_gen_next_opt(frame, &ok);
         if (!ok) break;
-        if (it->own == 4) {
+        if (it->own == ITER_RAW_FLOAT) {
             double d;
             memcpy(&d, &value, sizeof d);
             value = pa_any_from_f64(d);
@@ -419,6 +446,16 @@ int64_t pa_gen_throw(void* g, PyAdamasExcValue* exc) {
    yield from 的值；其余异常从子生成器逃出后原样向外层传播。 */
 int64_t pa_gen_throw_opt(void* g, int64_t exc, int64_t* ok) {
     int64_t* p = gen_frame_or_raise(g, "'yield from' expects a generator");
+    PyAdamasException* injected = (PyAdamasException*)(uintptr_t)exc;
+    if (injected && exc_is_a(injected->type, "GeneratorExit")) {
+        /* PEP 380: close the delegate, then raise in the delegating frame.
+           The temporary stack also releases the saved exception if close fails. */
+        PyAdamasExcValue* saved = pa_exc_value_from_exc(injected);
+        pa_rc_temp(saved);
+        exc_free(injected);
+        pa_gen_close(g);
+        pa_exc_reraise_value_if(saved);
+    }
     if (p[1]) {
         // 子生成器早已结束：异常在 yield from 处重新抛出。
         PyAdamasException* e = (PyAdamasException*)(uintptr_t)exc;

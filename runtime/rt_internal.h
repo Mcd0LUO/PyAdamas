@@ -1760,6 +1760,7 @@ int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap);
 PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind);
 PyAdamasList* pa_any_as_list(int64_t v);
 PyAdamasList* pa_zip_star(PyAdamasList* rows);
+PyAdamasList* pa_zip_star_strict(PyAdamasList* rows, int64_t strict);
 void pa_rt_selftest(void);
 /* 定长元组构造（元素个数 <= 4）。elem_kind == 0 时用 untracked 分配：
    元组不可变且元素全非堆 -> 不可能成环 -> 不必进 GC 堆链。 */
@@ -1867,6 +1868,7 @@ int64_t pa_list_slice_reuse_do(PyAdamasList* old, PyAdamasList* src, int64_t lo,
    owned 非 0 表示引用已经转给容器（新值），不再 retain。 */
 void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned);
 int64_t pa_list_get(PyAdamasList* l, int64_t i);
+int64_t pa_tuple_dynamic_get(PyAdamasList* t, int64_t i, PyAdamasStr* tags);
 /* 0.303：heap 是新值的静态种类（0 非堆 / 1 堆 / 2 unknown）。写入时维护
    elem_kind / heap_bits：静态容器类型是 unknown 时降级器不做 prep，运行期
    kind 可能与新值冲突（kind1 列表存标量），不升级会在销毁时把标量当堆指针
@@ -1906,7 +1908,9 @@ int64_t pa_int_bit_count(int64_t v);
 PyAdamasList* pa_enumerate_list_start(PyAdamasList* seq, int64_t start);
 PyAdamasList* pa_enumerate_list(PyAdamasList* seq);
 PyAdamasList* pa_zipn_list(PyAdamasList* rows);
+PyAdamasList* pa_zipn_list_strict(PyAdamasList* rows, int64_t strict);
 PyAdamasList* pa_zip2_list(PyAdamasList* a, PyAdamasList* b);
+PyAdamasList* pa_zip2_list_strict(PyAdamasList* a, PyAdamasList* b, int64_t strict);
 PyAdamasDict* pa_dict_from_pairs(PyAdamasList* src, int64_t key_kind, int64_t key_own,
                               int64_t val_own, int64_t hash_slot, int64_t eq_slot);
 PyAdamasDict* pa_set_from_list(PyAdamasList* src, int64_t key_kind, int64_t key_own,
@@ -1988,8 +1992,12 @@ int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b);
 int64_t pa_set_cmp(PyAdamasDict* a, PyAdamasDict* b, int64_t op);
 void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src);
 void pa_dict_update_f64(PyAdamasDict* dst, PyAdamasDict* src);
+void pa_dict_update_i2f(PyAdamasDict* dst, PyAdamasDict* src);
+void pa_dict_update_none(PyAdamasDict* dst, PyAdamasDict* src);
 void pa_dict_update_bool(PyAdamasDict* dst, PyAdamasDict* src);
 /* set 的原地运算（`s &= t` / `s -= t` / `s ^= t`）：set 复用 dict。 */
+void pa_set_convert_keys(PyAdamasDict* dst, PyAdamasDict* src, int64_t flags);
+void pa_set_check_keys(PyAdamasDict* set, int64_t code);
 void pa_set_intersect_update(PyAdamasDict* s, PyAdamasDict* t);
 void pa_set_difference_update(PyAdamasDict* s, PyAdamasDict* t);
 PyAdamasDict* pa_set_union(PyAdamasDict* a, PyAdamasDict* b);
@@ -2141,6 +2149,7 @@ int64_t pa_is_complex(void* obj);
 void dict_rebuild(PyAdamasDict* d);
 int dict_take(PyAdamasDict* d, int64_t key, int64_t* val_out);
 int64_t pa_dict_pop(PyAdamasDict* d, int64_t key, int64_t has_default, int64_t def);
+int64_t pa_dict_pop_dynamic(PyAdamasDict* d, int64_t key, int64_t fallback, int64_t box);
 PyAdamasList* pa_dict_popitem(PyAdamasDict* d);
 int64_t pa_dict_pop_last(PyAdamasDict* d);
 void pa_dict_remove(PyAdamasDict* d, int64_t key, int64_t missing_ok);

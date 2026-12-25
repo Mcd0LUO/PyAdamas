@@ -631,6 +631,14 @@ def pymod_param_name(imports_ctx: PyImportContext, fi: int, i: int) -> str:
     return ""
 
 
+def pymod_actual_type(m: IrMod, f: IrFn, env: Env, fi: int, pos: int, arg: Node) -> str:
+    src: str = expr_type(m, env, arg)
+    sig: PyFunctionSignature = m.imports.functions[fi]
+    if sig.dynamic_lists and pymod_param_name(m.imports, fi, pos) in sig.dynamic_lists:
+        check_list_actual(m, f, env, arg, src, sig.params[pos])
+    return src
+
+
 def pymod_call_value(m: IrMod, f: IrFn, callee: int, argv: list[int], ty: str) -> int:
     v: int = e_call_ind(m, f, callee, ty, argv)
     # setjmp1：用户间接调用 unknown 返回 → push_temp_unknown（临时栈释放；551_secrets 的 secrets.choice）。
@@ -708,8 +716,12 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         pty0: str = params[pos]
         exp_p0: str = m.expect
         m.expect = pty0
-        aty0: str = expr_type(m, env, args[pos])
-        av0: int = gen_expr(m, f, env, args[pos])
+        aty0: str = pymod_actual_type(m, f, env, fi, pos, args[pos])
+        if boxed_list_literal(args[pos], aty0, pty0):
+            av0: int = gen_list_typed_literal(m, f, env, args[pos], pty0, 1)
+            aty0 = pty0
+        else:
+            av0 = gen_expr(m, f, env, args[pos])
         m.expect = exp_p0
         vals[pos] = av0
         hasv[pos] = 1
@@ -732,8 +744,12 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         pty1: str = params[pi]
         exp_p1: str = m.expect
         m.expect = pty1
-        aty1: str = expr_type(m, env, kw_node[j])
-        av1: int = gen_expr(m, f, env, kw_node[j])
+        aty1: str = pymod_actual_type(m, f, env, fi, pi, kw_node[j])
+        if boxed_list_literal(kw_node[j], aty1, pty1):
+            av1: int = gen_list_typed_literal(m, f, env, kw_node[j], pty1, 1)
+            aty1 = pty1
+        else:
+            av1 = gen_expr(m, f, env, kw_node[j])
         m.expect = exp_p1
         vals[pi] = av1
         hasv[pi] = 1

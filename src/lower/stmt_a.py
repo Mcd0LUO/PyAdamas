@@ -381,8 +381,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             gen_for_seq(m, f, env, n, tg, iter_n, 4)
             return
         if ty_is_tuple_ty(ity) == 1:
-            # stage0：定长 tuple 迭代按下标取；元素类型不同时 stage0 推 unknown
-            # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
+            # 同构元组直接读取，异构元组按当前位置装箱。
             gen_for_seq(m, f, env, n, tg, iter_n, 3)
             return
         eci2: int = enum_cls_of_ty(m.imports, ity)

@@ -188,15 +188,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 # 文件对象迭代行值 str（stage0 lower_for_file 口径）。
                 fty2 = IR_STR
             elif ty_is_tuple_ty(ity2) == 1:
-                ets2: list[str] = m.semantic.types.tuple_elements(ity2)
-                if not ets2:
-                    unsup("for iterable type " + ity2)
-                fty2 = ets2[0]
-                ei2: int = 1
-                while ei2 < len(ets2):
-                    if ets2[ei2] != fty2:
-                        unsup("for iterable type " + ity2)
-                    ei2 += 1
+                fty2 = tuple_iter_elem_ty(m.imports, ity2)
             elif ty_is_dict_ty(ity2) or ty_is_set_ty(ity2):
                 fty2 = keyed_elem_ty(m.imports, ity2)
             elif ty_is_list_ty(ity2) == 1 and m.semantic.types.list_element(ity2) == "unknown":
@@ -341,6 +333,8 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
             return ""
         return m.imports.registry.items[ci].field_tys[fi]
     if tg.kind == "BIN" and tg.head == "Subscript":
+        if len(tg.kids) == 2 and is_slice_node(tg.kids[1]):
+            return ""
         bt: str = expr_type(m, env, tg.kids[0])
         if m.semantic.types.dict_key(bt) != "":
             return m.semantic.types.dict_value(bt)
@@ -426,6 +420,7 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         en1: int = slice_bound(m, f, env, sl0, "upper:")
         sp1: int = slice_bound(m, f, env, sl0, "step:")
         src0: int = v
+        check_list_bulk_write(m, f, env, tg.kids[0], base_ty, vty, v)
         if vty == IR_STR:
             src0 = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
             rc_temp_push(m, f, src0)
@@ -513,6 +508,7 @@ def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
         # 显式标注列表的下标写入按元素声明类型拒编；未标注开放容器仍可宽化。
         if elem_ty != "unknown" and vty != IR_NONE:
             if not (is_name_expr(tg.kids[0]) and not name_declared_ann(m, f, env, head_args(tg.kids[0].head))):
+                check_dynamic_list_alias(vty, elem_ty)
                 decl_cross_guard(vty, elem_ty, "subscript element")
         v = coerce_receiver(m, f, v, vty, elem_ty)
         if m.policy.dynamic_values and vty == "unknown" and (elem_ty == IR_INT or elem_ty == IR_BOOL):
@@ -592,6 +588,13 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
         return
     # stage0 的字段写入求值序：值（调用方已算）→ 基址。
     fty: str = m.imports.registry.items[ci].field_tys[field_idx]
+    if bad_elem_ty(m.imports, vty, fty) == 1:
+        promoted_f: int = promote_container_pa(m, f, v, vty, fty)
+        if promoted_f < 0:
+            promoted_f = promote_container(m, f, v, vty, fty)
+        if promoted_f < 0:
+            unsup("field element conversion not supported: " + vty + " -> " + fty)
+        v = promoted_f
     base: int = gen_expr(m, f, env, tg.kids[0])
     layout: Cls = m.imports.registry.items[ci]
     kind: str = "implicit field " if attr in layout.imp_names else "field "
@@ -606,8 +609,11 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
     # （stage0 expr_assign_target 的 bad_elem + promote_container）。
     if bad_elem_ty(m.imports, vty, slot_ty) == 1:
         promoted: int = promote_container_pa(m, f, v, vty, slot_ty)
-        if promoted >= 0:
-            v = promoted
+        if promoted < 0:
+            promoted = promote_container(m, f, v, vty, slot_ty)
+        if promoted < 0:
+            unsup("variable element conversion not supported: " + vty + " -> " + slot_ty)
+        v = promoted
     ann_ok: int = 1 if name_declared_ann(m, f, env, nm) else 0
     if ann_ok == 1 and (slot_ty == "unknown" or slot_ty == "") and vty != IR_NONE:
         vi: int = env.find(nm)
@@ -684,8 +690,11 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
     # cov：容器元素跨数值域的全局写入同样逐元素重建。
     if bad_elem_ty(m.imports, vty, m.globals_t[gi]) == 1:
         promoted: int = promote_container_pa(m, f, v, vty, m.globals_t[gi])
-        if promoted >= 0:
-            v = promoted
+        if promoted < 0:
+            promoted = promote_container(m, f, v, vty, m.globals_t[gi])
+        if promoted < 0:
+            unsup("global element conversion not supported: " + vty + " -> " + m.globals_t[gi])
+        v = promoted
     if env_ann_has(env, nm) or nm in m.annotated_globals:
         if nm in m.annotated_globals:
             gdecl_ty: str = m.globals_t[gi]

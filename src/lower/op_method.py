@@ -726,6 +726,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             m.expect = ety14
             vv12: int = gen_expr(m, f, env, args[1])
             m.expect = exp12
+            check_list_actual(m, f, env, args[1], vt12, ety14)
             vv12 = coerce(m, f, vv12, vt12, ety14)
             # move_fresh → store_list_elem（pa_list_prep/retain）→
             # ListInsert(..., heap_arg(et))。
@@ -819,6 +820,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             oty_e: str = expr_type(m, env, args[0])
             other_e: int = gen_expr(m, f, env, args[0])
             if ty_is_list_ty(oty_e) == 1 or ty_is_tuple_ty(oty_e) == 1:
+                check_list_bulk_write(m, f, env, fn0.kids[0], rty, oty_e, other_e)
                 src_elem: str = sk_seq_elem_ty(m.imports, oty_e)
                 if seq_et == "unknown" and src_elem in (IR_FLOAT, IR_BOOL, IR_NONE):
                     append_boxed_scalars(m, f, recve, other_e, src_elem)

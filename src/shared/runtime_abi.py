@@ -73,9 +73,9 @@ RT_PROTOTYPES: list[str] = [
     "pa_re_compile pa_re_end pa_re_group pa_re_span pa_re_start pa_str_to_i64 pa_strmap_contains "
     "pa_strmap_get pa_timedelta_field",
     "ipii pa_file_seek pa_gen_send pa_list_contains pa_list_count pa_strmap_get_or",
-    "ipiii pa_dict_get_scalar pa_next_default pa_path_mkdir",
+    "ipiii pa_dict_get_scalar pa_dict_pop_dynamic pa_next_default pa_path_mkdir",
     "ipiiii pa_bytes_method pa_list_index pa_str_method pa_strvec_split pa_strvec_split_read",
-    "ipip pa_gen_send_opt pa_gen_throw_opt",
+    "ipip pa_gen_send_opt pa_gen_throw_opt pa_tuple_dynamic_get",
     "ipipi pa_re_sub_fn",
     "ipp pa_attr_has pa_big_cmp pa_complex_eq pa_complex_eq_unknown pa_datetime_cmp pa_dyn_get_attr "
     "pa_dyn_get_attr_need pa_dyn_has_attr pa_exc_class_is_a pa_exc_enter pa_exc_subclass pa_file_write "
@@ -119,7 +119,8 @@ RT_PROTOTYPES: list[str] = [
     "ppi pa_asyncgen_asend pa_asyncio_create_task pa_asyncio_gather pa_b64encode pa_big_from_str "
     "pa_big_round pa_big_to_base pa_bytes_repeat pa_enumerate_list_start pa_file_read pa_file_readline "
     "pa_file_readlines pa_list_repeat pa_queue_put pa_repr_tuple pa_str_concat_i64 pa_str_repeat "
-    "pa_strvec_get pa_strvec_snapshot pa_timedelta_floordiv_int pa_timedelta_mul pa_timedelta_truediv_int",
+    "pa_strvec_get pa_strvec_snapshot pa_timedelta_floordiv_int pa_timedelta_mul pa_timedelta_truediv_int "
+    "pa_zip_star_strict pa_zipn_list_strict",
     "ppii pa_asyncgen_anext_default pa_builtin_iter pa_list_self_suffix",
     "ppiii pa_bytes_slice pa_list_slice pa_str_slice",
     "ppiiii pa_set_from_list",
@@ -133,7 +134,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_path_glob pa_path_join pa_path_relative_to pa_path_rglob pa_path_with_name pa_path_with_suffix "
     "pa_set_difference pa_set_intersection pa_set_symdiff pa_set_union pa_timedelta_add pa_timedelta_sub "
     "pa_zip2_list",
-    "pppi pa_datetime_add_delta pa_str_partition",
+    "pppi pa_datetime_add_delta pa_str_partition pa_zip2_list_strict",
     "pppip pa_list_sorted_by",
     "pppp pa_big_pow_mod pa_path_read_text pa_bytes_decode_ex pa_str_encode_ex",
     "ppppi pa_percent_format",
@@ -144,17 +145,18 @@ RT_PROTOTYPES: list[str] = [
     "pa_os_rmdir pa_queue_task_done pa_sem_release",
     "vpf pa_chan_send_f",
     "vpi pa_chan_send pa_future_add_callback pa_future_set_result pa_list_del_index pa_list_inplace_repeat "
-    "pa_list_set_len pa_queue_put_nowait",
+    "pa_list_set_len pa_queue_put_nowait pa_set_check_keys",
     "vpif pa_buffer_set_f64",
     "vpii pa_buffer_set_i64 pa_dict_remove pa_dict_set pa_dyn_check pa_strmap_set",
     "vpiii pa_dict_bump pa_list_fill pa_list_insert pa_list_prep pa_list_set pa_list_slice_del "
     "pa_strmap_bump",
     "vpiiip pa_list_slice_assign",
     "vpip pa_list_sort",
-    "vpp pa_dict_update pa_dict_update_bool pa_dict_update_f64 pa_exc_register pa_file_writelines "
+    "vpp pa_dict_update pa_dict_update_bool pa_dict_update_f64 pa_dict_update_i2f pa_dict_update_none "
+    "pa_exc_register pa_file_writelines "
     "pa_future_set_exception pa_future_set_exception_value pa_list_extend pa_set_difference_update "
     "pa_set_intersect_update pa_set_symdiff_update pa_str_iadd_slot",
-    "vppi pa_attr_set pa_dyn_set_attr pa_exc_leave pa_method_register",
+    "vppi pa_attr_set pa_dyn_set_attr pa_exc_leave pa_method_register pa_set_convert_keys",
     "vppiii pa_list_copy_range",
     "vppip pa_list_sort_by_inplace",
     "vppp pa_file_config",

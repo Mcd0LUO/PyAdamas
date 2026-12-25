@@ -154,6 +154,9 @@
                 return "bytes"
             if m.semantic.types.dict_key(bty0) != "" and attr0 == "get":
                 return dict_get_ty(m, env, n, bty0)
+            if attr0 == "pop" and ty_is_dict_ty(bty0):
+                if dict_mixed_default(m, env, maybe_grp(n, "args:"), m.semantic.types.dict_value(bty0)):
+                    return "unknown"
             if ty_is_set_ty(bty0) and (attr0 == "union" or attr0 == "intersection" or
                     attr0 == "difference" or attr0 == "symmetric_difference"):
                 sd1: list[Node] = maybe_grp(n, "args:")
@@ -353,6 +356,8 @@
                 if len(lb0) != 1:
                     unsup("list argument count")
                 lt0: str = expr_type(m, env, lb0[0])
+                if ty_is_tuple_ty(lt0) == 1:
+                    return "list[" + tuple_iter_elem_ty(m.imports, lt0) + "]"
                 if lt0 == IR_STR:
                     return "list[str]"
                 if ty_is_list_ty(lt0) == 1:

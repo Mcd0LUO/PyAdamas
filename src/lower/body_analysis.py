@@ -182,9 +182,9 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
     if sq != "":
         return sq
     if ty_is_set_ty(lts) and ty_is_set_ty(rts):
-        # cov-set：集合运算 | & - ^ 的结果类型 = 左操作数。
+        # 二元集合运算涉及浮点时，统一提升后再做哈希运算。
         if op == "|" or op == "&" or op == "-" or op == "^":
-            return lts
+            return set_pair_type(imports_ctx, lts, rts)
     if complex_pair(lts, rts) and (op == "+" or op == "-" or op == "*" or op == "/"):
         return "complex"
     if lts == "big" or rts == "big":

@@ -455,6 +455,9 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             elif dynamic_dict_literal(a, want[pos_i]):
                 av = gen_dict_literal(m, f, env, a, want[pos_i])
                 aty = want[pos_i]
+            elif boxed_list_literal(a, aty, want[pos_i]):
+                av = gen_list_typed_literal(m, f, env, a, want[pos_i], 1)
+                aty = want[pos_i]
             else:
                 av = gen_expr(m, f, env, a)
             m.expect = expw
@@ -513,6 +516,10 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             if dynamic_dict_literal(kval, want[ki]):
                 bound[ki] = gen_dict_literal(m, f, env, kval, want[ki])
                 bty[ki] = want[ki]
+            elif kval.head == "List" and boxed_list_literal(kval, expr_type(m, env, kval), want[ki]):
+                bound[ki] = gen_list_typed_literal(m, f, env, kval, want[ki], 1)
+                bty[ki] = want[ki]
+                pin_argument(m, f, bound[ki], pins)
             else:
                 bty[ki] = expr_type(m, env, kval)
                 check_dynamic_list_param(m, f, env, defn, pnames[ki], kval, bty[ki], want[ki])
@@ -661,6 +668,15 @@ def is_class_factory_method(fn: Node) -> int:
     if len(decs) == 1 and decs[0].head == "Name(classmethod)":
         return 1
     return 0
+
+
+def bind_method_list_arg(m: IrMod, f: IrFn, env: Env, ci: Cls, mi: int, i: int,
+                         arg: Node, v: int, src: str, dst: str) -> int:
+    # 普通方法和构造器快速路径都省略 self。以实际定义者的参数名查注解。
+    owner: Cls = m.imports.registry.items[ci.lk_owner[mi]]
+    fn: Node = owner.method_defs[ci.lk_own[mi]]
+    check_dynamic_list_param(m, f, env, fn, ci.lk_pnames[mi][i + 1], arg, src, dst)
+    return bind_coerce_ty(m, f, v, src, dst)
 
 
 def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int, pins: list[int]) -> list[int]:

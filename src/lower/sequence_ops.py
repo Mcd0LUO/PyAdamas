@@ -358,6 +358,66 @@ def str_iadd_refine_fn(f: IrFn) -> None:
 # lower 的 list_kind/store_list_elem/heap_arg 同口径的辅助表。pa 此前
 # 的 append/下标写只认「容器元素类型已知且与值同型」；B15 容器族里大量
 # list[unknown]（裸 list 注解/混合字面量）写入需要按容器种类分派 pa_list_prep。
+def tuple_dynamic_get(m: IrMod, f: IrFn, seq: int, index: int, ty: str) -> int:
+    et: str = m.semantic.types.tuple_variadic_element(ty)
+    if et != "" and et != "unknown":
+        return e_index_get(m, f, seq, index, et)
+    if m.policy.dynamic_values:
+        # 位置由运行时决定；按位置编码裸浮点、布尔和 None，其余沿用机器字。
+        tags: str = ""
+        for item in m.semantic.types.tuple_elements(ty):
+            if item == IR_FLOAT:
+                tags += "f"
+            elif item == IR_BOOL:
+                tags += "b"
+            elif item == IR_NONE:
+                tags += "n"
+            else:
+                tags += "w"
+        if "f" in tags or "b" in tags or "n" in tags:
+            descriptor: int = e_const_str(m, f, intern_str(m, tags))
+            result: int = e_call_rt(m, f, "pa_tuple_dynamic_get", "unknown", [seq, index, descriptor])
+            rc_temp_push_unknown(m, f, result)
+            return result
+    return e_index_get(m, f, seq, index, et)
+
+
+def tuple_iteration_source(m: IrMod, f: IrFn, seq: int, ty: str, et: str) -> int:
+    # Materializing consumers cannot recover per-position types from the tuple header.
+    if et != "unknown" or ty.endswith(", ...]") or not m.policy.iterator_protocol:
+        return seq
+    values: list[int] = []
+    for i in range(len(m.semantic.types.tuple_elements(ty))):
+        v: int = tuple_dynamic_get(m, f, seq, e_const_int(m, f, i), ty)
+        rc_inc_unknown(m, f, v)
+        values.append(v)
+    out: int = e_list_new(m, f, values, "list[unknown]")
+    rc_temp_push(m, f, out)
+    return out
+
+
+def unpack_source(m: IrMod, f: IrFn, v: int, ty: str, count: int) -> int:
+    # 先检查长度，再写任何目标。固定元组已知匹配时不增加运行期工作。
+    if not m.policy.dynamic_values:
+        return v
+    if ty_is_tuple_ty(ty) == 1 and ty.find("...") < 0 and len(m.semantic.types.tuple_elements(ty)) == count:
+        return v
+    if ty == "unknown":
+        v = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [v])
+        rc_temp_push_borrowed(m, f, v)
+    elif ty_is_tuple_ty(ty) == 0 and ty_is_list_ty(ty) == 0:
+        return v
+    have: int = e_len(m, f, v)
+    want: int = e_const_int(m, f, count)
+    ok: int = fn_new_block(f, "unpack.ok")
+    bad: int = fn_new_block(f, "unpack.mismatch")
+    e_branch(m, f, e_cmp(m, f, "eq", have, want), ok, bad)
+    fn_switch(f, bad)
+    mod_raise_type_msg(m, f, "ValueError", "unpack length mismatch: expected " + str(count))
+    fn_switch(f, ok)
+    return v
+
+
 def tuple_slice_ty(scope_ctx: PyImportContext, ty: str) -> str:
     # 静态 tuple 切片的结果类型：变长 tuple[E, ...]。
     ets: list[str] = scope_ctx.semantic.types.tuple_elements(ty)
@@ -416,6 +476,20 @@ def seq_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
     if inner == IR_FLOAT:
         return 4
     return own_kind_of(imports_ctx, inner)
+
+
+def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, src: str, v: int) -> None:
+    # 切片和 extend 只复制外层。动态整数要在写入前验证，嵌套行仍是别名。
+    if src == dst or not src.startswith("list[") or not dst.startswith("list["):
+        return
+    if is_name_expr(target) and not name_declared_ann(m, f, env, head_args(target.head)):
+        return
+    if dst == "list[int]":
+        decl_cross_guard(src, dst, "integer list bulk write")
+        check_int_list_words(m, f, v, src, dst)
+    elif dst.startswith("list[list["):
+        check_dynamic_list_alias(src, dst)
+        decl_cross_guard(src, dst, "nested list bulk write")
 
 
 def take_owned_fresh(m: IrMod, f: IrFn, v: int, dst_ty: str, src_ty: str) -> int:

@@ -382,7 +382,11 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     fresh_vals: list[int] = []
     i = 0
     while i < len(fe):
-        ev: int = coerce_receiver(m, f, raw[i], fe[i], te[i])
+        if fe[i] != te[i] and decl_container_kind(fe[i]) != 0 and decl_container_kind(te[i]) != 0:
+            check_dynamic_list_alias(fe[i], te[i])
+            ev: int = bind_coerce_ty(m, f, raw[i], fe[i], te[i])
+        else:
+            ev = coerce_receiver(m, f, raw[i], fe[i], te[i])
         if kind != 0:
             if fresh_take(f, ev) == 1:
                 fresh_vals.append(ev)
@@ -402,11 +406,15 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         i += 1
     return tv
 
-def coerce_receiver(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
+def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
     # 整数列表不能直接接收动态盒；裸 list 的元素可能已经是整数。
     if m.policy.dynamic_values and src == "list[unknown]" and dst == "list[int]":
         code: int = tt_type_code(IR_INT)
         e_call_rt_void(m, f, "pa_dyn_check", [v, e_const_int(m, f, 5), e_const_int(m, f, code)])
+
+
+def coerce_receiver(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
+    check_int_list_words(m, f, v, src, dst)
     # Inferred loop slots may carry arbitrary words; decode only at a typed boundary.
     if m.policy.dynamic_values and src == "unknown":
         if dst == IR_INT:
@@ -640,8 +648,18 @@ def bad_decl_cross(src: str, dst: str) -> str:
     return ""
 
 
+def list_alias_conflict(src: str, dst: str) -> bool:
+    # 同层容器共享存储；逐层剥去共同的 list 外壳，不把外层复制当成深拷贝。
+    if src == dst or not dst.startswith("list["):
+        return False
+    while src.startswith("list[") and dst.startswith("list["):
+        src = src[5:len(src) - 1]
+        dst = dst[5:len(dst) - 1]
+    return src == IR_INT and dst == "unknown"
+
+
 def check_dynamic_list_alias(src: str, dst: str) -> None:
-    if src == "list[int]" and dst == "list[unknown]":
+    if list_alias_conflict(src, dst):
         unsup("int list cannot share storage with a mutable dynamic list")
 
 
@@ -679,18 +697,30 @@ def fn_ast_node(m: IrMod, f: IrFn) -> Node:
     return Node()
 
 
+def check_list_actual(m: IrMod, f: IrFn, env: Env, value: Node, src: str, dst: str) -> None:
+    if src != dst and ty_is_dict_ty(src) and ty_is_dict_ty(dst):
+        check_dynamic_list_alias(m.semantic.types.dict_value(src), m.semantic.types.dict_value(dst))
+        return
+    # 只检查已有的受约束别名。字面量无旧别名，开放列表允许写入时拓宽。
+    if not list_alias_conflict(src, dst):
+        return
+    if value.kind == "SEQ" and value.head == "List":
+        if dst.startswith("list[list["):
+            for item in value.kids:
+                check_list_actual(m, f, env, item, expr_type(m, env, item), dst[5:len(dst) - 1])
+        return
+    if is_name_expr(value) and not name_declared_ann(m, f, env, head_args(value.head)):
+        return
+    check_dynamic_list_alias(src, dst)
+
+
 def check_dynamic_list_param(m: IrMod, f: IrFn, env: Env, fn: Node, name: str,
                              value: Node, src: str, dst: str) -> None:
-    # 不能把裸 list 的推断洞（例如只读的多态参数）当作 list[object]。
-    if src == "list[int]" and dst == "list[unknown]":
-        # 未标注的开放列表允许写入时拓宽；字面量没有既存的整数别名。
-        if value.kind == "SEQ" and value.head == "List":
-            return
-        if is_name_expr(value) and not name_declared_ann(m, f, env, head_args(value.head)):
-            return
+    if list_alias_conflict(src, dst) or (src != dst and ty_is_dict_ty(src) and ty_is_dict_ty(dst)):
         for arg in fn.args_info:
             if arg.name == name and lh_ann_explicit_unknown(arg.ann) == 1:
-                check_dynamic_list_alias(src, dst)
+                check_list_actual(m, f, env, value, src, dst)
+                return
 
 
 def param_explicit_ann(n: Node, name: str) -> int:

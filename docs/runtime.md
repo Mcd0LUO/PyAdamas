@@ -508,6 +508,10 @@ Future(5)、fd 等待(6)、wait_for(8)。协程/异步生成器/fd 只有一个
 两者都空且根协程未完成 → RuntimeError("event loop stalled")
 ```
 
+根协程正常返回或抛错后，循环对仍在 `loop_pending` 中的协程型 Task 做一次快照，
+请求取消并继续调度其清理代码（包括 `finally` 中的 `await`）。若清理阶段没有
+可推进的事件，保留根协程原有的结果或异常，不用停滞错误覆盖它。
+
 就绪队列、定时器表、`loop_pending` 和 `loop_fds` 都是 `list` 对象
 并注册为 GC 根；`sleep` 用 `CLOCK_MONOTONIC` 毫秒定时。没有就绪任务时，
 有 fd 等待就调用 `poll`（超时取最近定时器），否则 `nanosleep` 到

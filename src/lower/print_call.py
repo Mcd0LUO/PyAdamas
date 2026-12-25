@@ -692,8 +692,8 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
             if print_elem_ok(m.imports, ety1) == 0:
                 unsup("print sequence element " + ety1)
             ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
-            if ety1 == "unknown":
-                # 异构 tuple 中的 unknown 使用原值，不加 repr 引号。
+            if ety1 == "unknown" and not m.policy.dynamic_values:
+                # 规范模式保留旧的序列化；容器里的动态字符串需要 repr。
                 e_call_rt_void(m, f, "pa_print_any", [ev1])
             else:
                 gen_print_elem(m, f, ev1, ety1)
@@ -930,6 +930,8 @@ def gen_print_seq_file(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int,
                 rs1: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev1])
                 rc_temp_push(m, f, rs1)
                 print_write_f(m, f, rs1, fslot)
+            elif ety1 == "unknown" and m.policy.dynamic_values:
+                gen_print_elem_file(m, f, ev1, ety1, fslot)
             else:
                 gen_print_val_file(m, f, ev1, ety1, fslot)
             j1 += 1

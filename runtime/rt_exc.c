@@ -1329,7 +1329,9 @@ PyAdamasList* pa_exc_value_args(PyAdamasExcValue* v) {
 }
 
 PyAdamasStr* pa_exc_value_str(PyAdamasExcValue* v) {
-    if (!v || v->magic != PYADAMAS_EXCVAL_MAGIC)
+    /* __context__ and __cause__ are optional exception references. */
+    if (!v) return str_new("None", 4);
+    if (v->magic != PYADAMAS_EXCVAL_MAGIC)
         pa_raise_c("TypeError", "expected an exception instance");
     return str_new(v->message, (int64_t)strlen(v->message));
 }

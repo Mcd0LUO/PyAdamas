@@ -74,10 +74,9 @@ def setx2(p: P | Q, v: int) -> None:
     p.x = v
 
 
-try:
-    setx2(Q(1), 5)
-except AttributeError:
-    print("write-attr-error")
+q = Q(1)
+setx2(q, 5)
+print(q.x, q.y)
 
 try:
     setx(3, 5)
@@ -102,6 +101,6 @@ print(s.name)
 # type-error
 # hello
 # 42
-# write-attr-error
+# 5 1
 # write-type-error
 # 499

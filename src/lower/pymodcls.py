@@ -421,7 +421,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
             npos_fixed += 1
         i0 += 1
     if has_va == 1 or has_kw == 1:
-        return pymodcls_bind_args_var(m, f, env, n, params, defs, pnames,
+        return pymodcls_bind_args_var(m, f, env, n, signature,
                                        diag, has_va, has_kw, npos_fixed)
     args: list[Node] = maybe_grp(n, "args:")
     kw_name: list[str] = []
@@ -459,7 +459,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         # 535：unknown 形参也必须 coerce（float 实参要 pa_any_from_f64
         # 装箱，否则 double 位模式会当整数传进 unknown 域）；非 float 直通。
         if aty != pty:
-            av = coerce(m, f, av, aty, pty)
+            av = bind_value_arg(m, f, env, args[pos], av, aty, pty, pnames[pos] in signature.dynamic_lists)
         vals[pos] = av
         hasv[pos] = 1
         pos += 1
@@ -482,7 +482,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         av2: int = gen_expr(m, f, env, kw_node[j])
         m.expect = exp_pd2
         if aty2 != pty2:
-            av2 = coerce(m, f, av2, aty2, pty2)
+            av2 = bind_value_arg(m, f, env, kw_node[j], av2, aty2, pty2, kw_name[j] in signature.dynamic_lists)
         vals[pi] = av2
         hasv[pi] = 1
         j += 1
@@ -507,9 +507,12 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
 
 
 def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
-                           params: list[str], defs: list[str], pnames: list[str],
+                           signature: PyFunctionSignature,
                            diag: str, has_va: int, has_kw: int,
                            npos_fixed: int) -> list[int]:
+    params: list[str] = signature.params
+    defs: list[str] = signature.defaults
+    pnames: list[str] = signature.names
     # 变长模块类方法的实参绑定（stage0 bind_args 同口径）：
     #   * 位置/仅关键字形参按源码序绑定（缺省按形参序补 const）；
     #   * 多余的位置实参打包进 *args 的 list[T]（未收到实参也要传空表）；
@@ -580,7 +583,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
             av: int = gen_expr(m, f, env, a)
             m.expect = exp_d
             if aty != pty:
-                av = coerce(m, f, av, aty, pty)
+                av = bind_value_arg(m, f, env, a, av, aty, pty, pos_names[pos] in signature.dynamic_lists)
             vals[pos] = av
             hasv[pos] = 1
             pos += 1
@@ -615,7 +618,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
             av2: int = gen_expr(m, f, env, kw_node[j])
             m.expect = exp_d2
             if aty2 != pty2:
-                av2 = coerce(m, f, av2, aty2, pty2)
+                av2 = bind_value_arg(m, f, env, kw_node[j], av2, aty2, pty2, kw_name[j] in signature.dynamic_lists)
             vals[pi] = av2
             hasv[pi] = 1
             j += 1

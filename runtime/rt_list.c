@@ -1363,6 +1363,19 @@ int64_t pa_list_get(PyAdamasList* l, int64_t i) {
     return l->data[i];
 }
 
+/* Fixed tuples have per-slot types rather than a uniform list element kind. */
+int64_t pa_tuple_dynamic_get(PyAdamasList* t, int64_t i, PyAdamasStr* tags) {
+    int64_t value = pa_list_get(t, i);
+    if (i < 0) i += t->len;
+    if (i >= tags->len) pa_raise_c("TypeError", "tuple shape does not match descriptor");
+    switch (tags->data[i]) {
+        case 'f': return pa_dynamic_scalar(value, 1);
+        case 'b': return pa_dyn_bool(value);
+        case 'n': return pa_dyn_none();
+        default: pa_rc_inc_unknown(value); return value;
+    }
+}
+
 /* 0.303：写入时维护 elem_kind / heap_bits（pa_list_store_kind）。旧值按
    **写入前**的 kind 释放；新值引用由调用方在写入前 retain（降级器）。
    heap 是新值静态种类，见 rt_internal.h 的说明。 */
@@ -1418,6 +1431,13 @@ void pa_list_set_len(PyAdamasList* l, int64_t n) {
    降级为 2（销毁走注册表），元素引用按目标种类 retain。 */
 void pa_list_extend(PyAdamasList* dst, PyAdamasList* src) {
     int64_t slen = src->len;
+    /* 异域浮点批量写等价于尾部切片插入：先完成全部装箱/拆箱，
+       不能在后续元素转换失败时留下已追加的前缀。 */
+    if (slen && dst->elem_kind != src->elem_kind &&
+        (dst->elem_kind == 4 || src->elem_kind == 4)) {
+        pa_list_slice_assign(dst, dst->len, dst->len, 1, src);
+        return;
+    }
     /* 快路径（与 pa_list_copy_range 同款判据）：两边都是纯标量列表时整块
        memcpy，省掉逐元素 prep+append —— list(T)/tuple(T) 浅拷贝是常见热点。 */
     if (dst != src && slen > 0 &&
@@ -1504,24 +1524,67 @@ PyAdamasList* pa_any_as_list(int64_t v) {
     }
 }
 
-PyAdamasList* pa_zip_star(PyAdamasList* rows) {
-    if (getenv("PYADAMAS_RT_SELFTEST"))
-        fprintf(stderr, "[rt] zip_star begin rows=%p len=%lld\n", (void*)rows, (long long)rows->len);
+static PyAdamasList* zip_star_columns(PyAdamasList* rows) {
     PyAdamasList* lists = pa_list_new(rows->len, 1);
     pa_gc_pin(lists);
     for (int64_t i = 0; i < rows->len; ++i) {
         PyAdamasList* sub = pa_any_as_list(rows->data[i]);
-        if (getenv("PYADAMAS_RT_SELFTEST"))
-            fprintf(stderr, "[rt] sub%lld=%p len=%lld kind=%lld\n", (long long)i, (void*)sub,
-                    (long long)sub->len, (long long)sub->elem_kind);
         pa_rc_inc(sub);
         pa_list_append(lists, (int64_t)(uintptr_t)sub, 1);
         pa_rc_dec(sub);
     }
-    if (getenv("PYADAMAS_RT_SELFTEST")) fprintf(stderr, "[rt] lists=%p kind=%lld\n", (void*)lists, (long long)lists->elem_kind);
+    return lists;
+}
+
+static void zip_strict_fail(int64_t argi, int64_t ncur, int64_t n0) {
+    char rel[64];
+    if (argi == 2)
+        snprintf(rel, sizeof rel, "argument 1");
+    else
+        snprintf(rel, sizeof rel, "arguments 1-%lld", (long long)(argi - 1));
+    char msg[256];
+    snprintf(msg, sizeof msg, "zip() argument %lld is %s than %s",
+             (long long)argi, ncur < n0 ? "shorter" : "longer", rel);
+    pa_raise_c("ValueError", msg);
+}
+
+static int zip_strict_mismatch(PyAdamasList* rows, int64_t* argi, int64_t* ncur, int64_t* n0) {
+    if (!rows || rows->len < 2) return 0;
+    PyAdamasList* first = (PyAdamasList*)(uintptr_t)rows->data[0];
+    int64_t base = first ? first->len : 0;
+    for (int64_t i = 1; i < rows->len; ++i) {
+        PyAdamasList* cur = (PyAdamasList*)(uintptr_t)rows->data[i];
+        int64_t nc = cur ? cur->len : 0;
+        if (nc != base) {
+            *argi = i + 1;
+            *ncur = nc;
+            *n0 = base;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+PyAdamasList* pa_zip_star(PyAdamasList* rows) {
+    PyAdamasList* lists = zip_star_columns(rows);
     PyAdamasList* out = pa_zipn_list(lists);
-    if (getenv("PYADAMAS_RT_SELFTEST"))
-        fprintf(stderr, "[rt] zipn out=%p len=%lld kind=%lld\n", (void*)out, (long long)out->len, (long long)out->elem_kind);
+    pa_gc_unpin(lists);
+    pa_rc_dec(lists);
+    return out;
+}
+
+PyAdamasList* pa_zip_star_strict(PyAdamasList* rows, int64_t strict) {
+    PyAdamasList* lists = zip_star_columns(rows);
+    if (strict) {
+        int64_t argi = 0, ncur = 0, n0 = 0;
+        if (zip_strict_mismatch(lists, &argi, &ncur, &n0)) {
+            pa_gc_unpin(lists);
+            pa_rc_dec(lists);
+            zip_strict_fail(argi, ncur, n0);
+            return NULL;
+        }
+    }
+    PyAdamasList* out = pa_zipn_list(lists);
     pa_gc_unpin(lists);
     pa_rc_dec(lists);
     return out;
@@ -2669,6 +2732,21 @@ PyAdamasList* pa_zip2_list(PyAdamasList* a, PyAdamasList* b) {
     }
     pa_gc_unpin(out);
     return out;
+}
+
+PyAdamasList* pa_zipn_list_strict(PyAdamasList* rows, int64_t strict) {
+    if (strict) {
+        int64_t argi = 0, ncur = 0, n0 = 0;
+        if (zip_strict_mismatch(rows, &argi, &ncur, &n0))
+            zip_strict_fail(argi, ncur, n0);
+    }
+    return pa_zipn_list(rows);
+}
+
+PyAdamasList* pa_zip2_list_strict(PyAdamasList* a, PyAdamasList* b, int64_t strict) {
+    if (strict && a->len != b->len)
+        zip_strict_fail(2, b->len, a->len);
+    return pa_zip2_list(a, b);
 }
 
 /* ── 列表归约（AVX2 快路径 + 标量回退） ─────────────────────── */

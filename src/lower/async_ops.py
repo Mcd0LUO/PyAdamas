@@ -906,7 +906,8 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     close_blocks: list[int] = []
     close_states: list[int] = []
     if kind == 3:
-        gen_close_replay(m, resume, env, close_blocks, close_states)
+        # 显式 aclose 走 throw 分发；引用归零仍需同步重放不挂起的清理。
+        gen_close_replay(m, resume, env, close_blocks, close_states, m.policy.generator_protocol)
     else:
         gen_close_handler_blocks(m, resume, close_blocks, close_states)
     close_default: int = fn_new_block(resume, "g.close.default")

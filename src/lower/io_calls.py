@@ -108,17 +108,17 @@ def pool_pub_len(m: IrMod, i: int) -> int:
 
 def tuple_iter_elem_ty(scope_ctx: PyImportContext, ity: str) -> str:
     # for 迭代的 tuple 元素类型：同构定长 tuple 或 tuple[T, ...] 变长形态；
-    # 异构定长 tuple 推 unknown（本子集不建模）→ 返回 "" 由调用方 fail-closed。
+    # 异构元组由 tuple_dynamic_get 按位置装箱。
     ets: list[str] = scope_ctx.semantic.types.tuple_elements(ity)
     if not ets:
-        return ""
+        return "unknown"
     if len(ets) == 2 and ets[1] == "...":
         return ets[0]
     ety: str = ets[0]
     i: int = 1
     while i < len(ets):
         if ets[i] != ety:
-            return ""
+            return "unknown"
         i += 1
     return ety
 

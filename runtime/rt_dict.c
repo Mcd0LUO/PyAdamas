@@ -1221,7 +1221,11 @@ int64_t pa_dict_val_at(PyAdamasDict* d, int64_t i) {
    Hits are scalar; on a miss the caller lends an already dynamic default. */
 int64_t pa_dict_get_scalar(PyAdamasDict* d, int64_t key, int64_t fallback, int64_t box) {
     int64_t v;
-    if (pa_dict_try_get(d, key, &v)) return pa_dynamic_scalar(v, box);
+    if (pa_dict_try_get(d, key, &v)) {
+        if (box >= 0) return pa_dynamic_scalar(v, box);
+        pa_rc_inc_unknown(v);  /* borrowed reference hit */
+        return v;
+    }
     pa_rc_inc_unknown(fallback);
     return fallback;
 }
@@ -1397,10 +1401,10 @@ int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b) {
     return chain_set_eq(a, b, 0, 0, 0);
 }
 
-typedef enum { UPDATE_RAW, UPDATE_FLOAT, UPDATE_BOOL } UpdateEncoding;
+typedef enum { UPDATE_RAW, UPDATE_FLOAT, UPDATE_BOOL, UPDATE_I2F, UPDATE_NONE } UpdateEncoding;
 
 static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, UpdateEncoding encoding) {
-    if (dst == src) return;
+    if (dst == src || !src->len) return;
     // 所有权类别向源靠拢：两边不一致时统一升级为 2（unknown/混合），
     // 保证目标既有的键值也不会被按错误类别释放——kind 2 对整数是空操作。
     // 0.302：既有 entry 是按旧 own retain 的。1->2 升级时表里已持有从未
@@ -1425,6 +1429,11 @@ static void dict_update_impl(PyAdamasDict* dst, PyAdamasDict* src, UpdateEncodin
         pa_own_inc(kr, e.key);
         if (encoding == UPDATE_BOOL) {
             e.val = pa_dyn_bool(e.val);  /* immortal singleton */
+        } else if (encoding == UPDATE_NONE) {
+            e.val = pa_dyn_none();
+        } else if (encoding == UPDATE_I2F) {
+            double value = (double)e.val;
+            memcpy(&e.val, &value, sizeof value);
         } else if (encoding == UPDATE_FLOAT) {
             /* Raw float values have no RC. Transfer the new box reference
                to the destination; do not retain or rewrite the source. */
@@ -1448,6 +1457,18 @@ void pa_dict_update_f64(PyAdamasDict* dst, PyAdamasDict* src) {
     dict_update_impl(dst, src, UPDATE_FLOAT);
 }
 
+void pa_dict_update_i2f(PyAdamasDict* dst, PyAdamasDict* src) {
+    PA_PIN_SCOPE(dst);
+    PA_PIN_SCOPE(src);
+    dict_update_impl(dst, src, UPDATE_I2F);
+}
+
+void pa_dict_update_none(PyAdamasDict* dst, PyAdamasDict* src) {
+    PA_PIN_SCOPE(dst);
+    PA_PIN_SCOPE(src);
+    dict_update_impl(dst, src, UPDATE_NONE);
+}
+
 void pa_dict_update_bool(PyAdamasDict* dst, PyAdamasDict* src) {
     PA_PIN_SCOPE(dst);
     PA_PIN_SCOPE(src);
@@ -1460,6 +1481,30 @@ void pa_dict_update_bool(PyAdamasDict* dst, PyAdamasDict* src) {
    set 复用 dict（值恒 0），所以按键集合做交/差/对称差。遍历自己的键，
    命不命中 t 决定去留；删除走 pa_dict_remove（同 del d[k]）。
    键列表是快照（pa_dict_keys 新建），删除期间遍历安全。 */
+/* Only a private staging table is modified until all keys convert. */
+void pa_set_convert_keys(PyAdamasDict* dst, PyAdamasDict* src, int64_t flags) {
+    PA_PIN_SCOPE(dst);
+    PA_PIN_SCOPE(src);
+    for (int32_t i = src->head; i >= 0; i = src->entries[i].next) {
+        int64_t key = src->entries[i].key;
+        if (flags < 0) {
+            double value = pa_any_to_f64(key);
+            memcpy(&key, &value, sizeof value);
+        } else {
+            key = pa_dynamic_scalar(key, flags);
+        }
+        pa_dict_set(dst, key, 0);
+    }
+}
+
+void pa_set_check_keys(PyAdamasDict* set, int64_t code) {
+    for (int64_t i = set->head; i >= 0; i = set->entries[i].next) {
+        int64_t k = set->entries[i].key;
+        if (pa_any_type(k, PA_TAG_UNK) != code || (code == 2 && pa_unknown_is_heap(k)))
+            pa_raise_c("TypeError", "set element does not match target type");
+    }
+}
+
 void pa_set_intersect_update(PyAdamasDict* s, PyAdamasDict* t) {
     if (s == t) return;
     PyAdamasList* ks = pa_dict_keys(s);
@@ -1633,6 +1678,14 @@ int dict_take(PyAdamasDict* d, int64_t key, int64_t* val_out) {
     dict_erase(d, e);
     pa_own_dec(d->key_own, old_key);
     return 1;
+}
+
+int64_t pa_dict_pop_dynamic(PyAdamasDict* d, int64_t key, int64_t fallback, int64_t box) {
+    int64_t v;
+    /* dict_take transfers the entry; the fallback remains caller-owned. */
+    if (dict_take(d, key, &v)) return box < 0 ? v : pa_dynamic_scalar(v, box);
+    pa_rc_inc_unknown(fallback);
+    return fallback;
 }
 
 int64_t pa_dict_pop(PyAdamasDict* d, int64_t key, int64_t has_default, int64_t def) {

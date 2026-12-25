@@ -63,6 +63,11 @@ void* pa_asyncio_create_task(void* coro, int64_t result_kind) {
         /* start_awaitable 内部还会分配（waiters / 列表）；t 只在本帧 C
            局部变量里，先 pin。 */
         pa_gc_pin(t);
+        // 驱动型 Task 也必须参加 asyncio.run 退出时的取消和清理。
+        if (((PyAdamasAwait*)coro)->kind == 4) {
+            pa_rc_inc(t);
+            pa_list_append(loop_pending, (int64_t)t, 2);
+        }
         start_awaitable(coro, t);
         pa_gc_unpin(t);
         return t;
@@ -103,11 +108,9 @@ int64_t pa_asyncio_task_cancel(void* t) {
         /* 子对象取消后会把结果送回本 Task 的 waiters 时，只请求取消、不立即
            标完成：子对象是协程型 Task 时，要等它真正跑完 finally 清理。
            wait_for 超时依赖这一点（超时后等清理结束再抛 TimeoutError）。
-           旧实现此处立刻交付 CancelledError，清理只能留到之后。
-           异步生成器驱动对象（kind 4）不响应 cancel_chain，若在此等它，
-           Task 永远不会完成，保留旧的立即完成语义。 */
+           异步生成器也要等内部 await 和 finally 完成再交付。 */
         int defer = (sub_kind == 1 || sub_kind == 2 || sub_kind == 3 ||
-                     sub_kind == 5 || sub_kind == 6 || sub_kind == 8);
+                     sub_kind == 4 || sub_kind == 5 || sub_kind == 6 || sub_kind == 8);
         if (defer) {
             w->cancelled = 1;
             cancel_chain(sub);
@@ -218,9 +221,22 @@ void cancel_chain(void* w) {
         case 6: simple_wait_cancel(aw); break;
         case 2: gather_cancel(aw); break;
         case 3: pa_asyncio_task_cancel(w); break;
+        case 4: {
+            if (aw->done || !aw->driver_gen) break;
+            int64_t* p = (int64_t*)aw->driver_gen;
+            /* 只取消本驱动持有的内部等待。子对象负责恢复驱动，避免重复入队。 */
+            if (aw->pending && p[9]) {
+                void* child = (void*)p[9];
+                PA_PIN_SCOPE(child);
+                cancel_chain(child);
+            } else {
+                aw->cancelled = 1;
+            }
+            break;
+        }
         case 5: future_cancel(aw); break;
         case 8: wait_for_cancel(aw); break;
-        default: break;  // driver 让它自然结束
+        default: break;
     }
 }
 
@@ -747,4 +763,3 @@ int64_t pa_sem_locked(void* sp) {
     if (!sp) return 0;
     return ((PyAdamasSem*)sp)->value == 0 ? 1 : 0;
 }
-

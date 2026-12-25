@@ -415,6 +415,8 @@ def comp_resume_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
     item: int = -1
     if ty_is_range_ty(ty):
         item = e_call_rt(m, f, "pa_range_get", et, [seq, pos])
+    elif ty_is_tuple_ty(ty) == 1 and et == "unknown":
+        item = tuple_dynamic_get(m, f, seq, pos, ty)
     else:
         item = e_index_get(m, f, seq, pos, et)
     comp_bind_item(m, f, g, item, et)
@@ -567,6 +569,8 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
         curp: int = e_slot_addr(m, f, cp)
         ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [seq, iv, curp])
         rc_temp_push_borrowed(m, f, ev)
+    elif ty_is_tuple_ty(sty) == 1 and ety == "unknown":
+        ev = tuple_dynamic_get(m, f, seq, iv, sty)
     else:
         ev = e_index_get(m, f, seq, iv, ety)
     comp_bind_item(m, f, g, ev, ety)
@@ -598,7 +602,7 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
         rc_mark_erase(f, mark)
 
 
-def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node, want: str = "") -> int:
     # 推导式表达式降级入口（gen_expr 的 LC/SCGE(SetComp)/DCMP 分派）。
     # 显式 await 暂不支持；只按 async for 的协议挂起。
     if async_subtree_has_await(n, 0):
@@ -616,6 +620,9 @@ def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     elif n.kind == "DCMP":
         ckind = 2
     rty: str = comp_expr_ty(m, env, n)
+    if ckind == 2 and want != "" and want != rty:
+        dict_update_op(m.imports, want, rty, "dict comprehension")
+        rty = want
     elem_ty: str = "unknown"
     val_ty: str = "unknown"
     elt_n: Node = empty_node()

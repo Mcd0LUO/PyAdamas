@@ -573,6 +573,9 @@ def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
             return e_un_not(m, f, rv2)
         return rv2
     if ty_is_set_ty(lt) and ty_is_set_ty(rt):
+        joined: str = set_pair_type(m.imports, lt, rt)
+        va = set_storage_arg(m, f, va, lt, joined)
+        vb = set_storage_arg(m, f, vb, rt, joined)
         rv3: int = e_call_rt(m, f, "pa_set_eq", IR_BOOL, [va, vb])
         if ne == 1:
             return e_un_not(m, f, rv3)

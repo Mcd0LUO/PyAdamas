@@ -4,6 +4,47 @@
 # 顺序契约：lower_builtin2.py → lower_builtin2_a.py → lower_builtin3.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def zip_strict_args(m: IrMod, f: IrFn, env: Env, sn: Node) -> list[int]:
+    # strict 关键字值在所有位置实参求值后求值；缺省/字面量 False 返回空尾参。
+    if sn.kind == "":
+        return []
+    sv: int = gen_expr(m, f, env, sn)
+    return [truth_val(m, f, env, sv, expr_type(m, env, sn))]
+
+def zip_rows_ty(elems: list[str]) -> str:
+    # zip() 为空列表；zip(x) 为一元组；2+ 参数为定长元组。
+    if len(elems) == 0:
+        return "list[unknown]"
+    if len(elems) == 1:
+        return "list[tuple[" + elems[0] + "]]"
+    s: str = "list[tuple[" + elems[0]
+    i: int = 1
+    while i < len(elems):
+        s += ", " + elems[i]
+        i += 1
+    return s + "]]"
+
+def gen_dynattr_reflect_unknown(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
+    dyn_meta_enable(m.imports, -1, 1 if m.policy.dynamic_values else 0)
+    args: list[Node] = grp(n, "args:")
+    obj: int = gen_expr(m, f, env, args[0])
+    nm: int = gen_expr(m, f, env, args[1])
+    if cnm == "hasattr":
+        return e_call_rt(m, f, "pa_dyn_has_attr", IR_BOOL, [obj, nm])
+    if cnm == "setattr":
+        vsrc: str = expr_type(m, env, args[2])
+        vv: int = gen_expr(m, f, env, args[2])
+        bv: int = coerce(m, f, vv, vsrc, "unknown")
+        e_call_rt_void(m, f, "pa_dyn_set_attr", [obj, nm, bv])
+        return e_const_none(m, f)
+    if len(args) == 2:
+        gv: int = e_call_rt(m, f, "pa_dyn_get_attr_need", "unknown", [obj, nm])
+    else:
+        dv: int = gen_expr(m, f, env, args[2])
+        gv = e_call_rt(m, f, "pa_dyn_get_attr_or", "unknown", [obj, nm, dv])
+    rc_temp_push_unknown(m, f, gv)
+    return gv
+
 def enum_expr_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
     # typecheck 的 enumerate 结果元素类型（list[tuple[int, E]] 的 E）：
     # str→str、list[T]→T、dict[K,V]→K、bytes/range→int、set[T]→T；
@@ -36,8 +77,7 @@ def enum_expr_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
 
 def enum_for_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
     # lower_for_enumerate 的 ety（快路径 index.get 的静态类型）：
-    # str→str、其余取 sub[0]（list/dict/set 的元素/键类型；定长 tuple 的
-    # 首个元素类型；range 不在 countable 集内）。sub 空的种类 → unknown。
+    # 异构 tuple 不能拿首个位置的类型解释整行。
     if sty == IR_STR:
         return IR_STR
     if ty_is_list_ty(sty) == 1:
@@ -47,9 +87,7 @@ def enum_for_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
     if sty.startswith("set[") and sty[len(sty) - 1] == "]":
         return sty[4:len(sty) - 1]
     if ty_is_tuple_ty(sty) == 1:
-        ets: list[str] = scope_ctx.semantic.types.tuple_elements(sty)
-        if ets:
-            return ets[0]
+        return tuple_iter_elem_ty(scope_ctx, sty)
     return "unknown"
 
 

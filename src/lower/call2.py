@@ -109,10 +109,32 @@ def gen_range_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 # A numeric payload has no spare null sentinel. Keep homogeneous defaults
 # static, but join missing or heterogeneous results in the dynamic domain.
-def dict_scalar_join(m: IrMod, env: Env, args: list[Node], vt: str) -> bool:
-    if not m.policy.dynamic_values or vt not in (IR_INT, IR_BOOL, IR_FLOAT):
+def dict_mixed_default(m: IrMod, env: Env, args: list[Node], vt: str) -> bool:
+    if not m.policy.dynamic_values or len(args) != 2 or vt == "unknown":
         return False
-    return len(args) == 1 or (len(args) == 2 and expr_type(m, env, args[1]) != vt)
+    dt: str = expr_type(m, env, args[1])
+    if dt == vt or (dt == IR_NONE and is_heap(m.imports, vt) == 1):
+        return False
+    return vt in (IR_INT, IR_BOOL, IR_FLOAT, IR_STR, "bytes")
+
+
+def dict_dynamic_result(m: IrMod, f: IrFn, env: Env, args: list[Node], vt: str,
+                        base: int, key: int, op: str) -> int:
+    fallback: int = e_call_rt(m, f, "pa_dyn_none", "unknown", []) if len(args) == 1 else -1
+    if len(args) == 2:
+        fallback = gen_expr(m, f, env, args[1])
+        pin_borrow(m, f, fallback)
+        fallback = coerce(m, f, fallback, expr_type(m, env, args[1]), "unknown")
+    flags: int = -1 if is_heap(m.imports, vt) == 1 else dynamic_scalar_flags(vt)
+    value: int = e_call_rt(m, f, op, "unknown", [base, key, fallback, e_const_int(m, f, flags)])
+    rc_temp_push_unknown(m, f, value)
+    return value
+
+
+def dict_scalar_join(m: IrMod, env: Env, args: list[Node], vt: str) -> bool:
+    if len(args) == 1:
+        return m.policy.dynamic_values and vt in (IR_INT, IR_BOOL, IR_FLOAT)
+    return dict_mixed_default(m, env, args, vt)
 
 
 def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
@@ -137,20 +159,11 @@ def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> i
     vt: str = m.semantic.types.dict_value(bty)
     base: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
     kty: str = expr_type(m, env, args[0])
+    decl_cross_guard(kty, kt, "dict.get key")
     kv: int = eval_before_args(m, f, env, args[0], args, 1)
     kv = coerce_receiver(m, f, kv, kty, kt)
     if dict_scalar_join(m, env, args, vt):
-        fallback: int = -1
-        if len(args) == 1:
-            fallback = e_call_rt(m, f, "pa_dyn_none", "unknown", [])
-        else:
-            fallback = gen_expr(m, f, env, args[1])
-            pin_borrow(m, f, fallback)
-            fallback = coerce(m, f, fallback, expr_type(m, env, args[1]), "unknown")
-        box: int = e_const_int(m, f, dynamic_scalar_flags(vt))
-        value: int = e_call_rt(m, f, "pa_dict_get_scalar", "unknown", [base, kv, fallback, box])
-        rc_temp_push_unknown(m, f, value)
-        return value
+        return dict_dynamic_result(m, f, env, args, vt, base, kv, "pa_dict_get_scalar")
     if len(args) == 1:
         return e_call_rt(m, f, "pa_dict_get_opt", vt + " | None", [base, kv])
     dty: str = expr_type(m, env, args[1])
@@ -810,6 +823,9 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             elif dynamic_dict_literal(a, want[pos_i]):
                 av = gen_dict_literal(m, f, env, a, want[pos_i])
                 aty = want[pos_i]
+            elif boxed_list_literal(a, aty, want[pos_i]):
+                av = gen_list_typed_literal(m, f, env, a, want[pos_i], 1)
+                aty = want[pos_i]
             else:
                 av = gen_expr(m, f, env, a)
             m.expect = expw
@@ -867,6 +883,9 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                 unsup("got multiple values for argument '" + knm + "'")
             if dynamic_dict_literal(kval, want[ki]):
                 bound[ki] = gen_dict_literal(m, f, env, kval, want[ki])
+                bty[ki] = want[ki]
+            elif kval.head == "List" and boxed_list_literal(kval, expr_type(m, env, kval), want[ki]):
+                bound[ki] = gen_list_typed_literal(m, f, env, kval, want[ki], 1)
                 bty[ki] = want[ki]
             else:
                 bty[ki] = expr_type(m, env, kval)

@@ -559,6 +559,7 @@ def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> Non
     slot: int = pymodcls_slot(imports_ctx, mod, skey)
     key: str = imports_ctx.layouts[ci].key + "." + skey
     signature: PyFunctionSignature = PyFunctionSignature(key, params2, defs2, pnames2, ret)
+    signature.record_list_params(fn)
     imports_ctx.methods.append(PyModuleMethod(ci, mn, skey, kind, slot, signature, ret_ann))
 
 

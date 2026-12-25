@@ -819,6 +819,8 @@ def inf_is_hole_ty(t: str) -> bool:
         return True
     if t in ("list[unknown]", "dict[unknown, unknown]"):
         return True
+    if t.startswith("list[") or t.startswith("dict[") or t.startswith("tuple["):
+        return t.find("list[unknown]") >= 0 or t.find("dict[unknown, unknown]") >= 0
     return False
 
 
@@ -858,6 +860,16 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
                 ty: str = m.semantic.types.nodes[row[2]].text
                 # 显式动态元素不是裸 list 的待填洞，不能用调用点改写签名。
                 args: list[ArgRec] = m.fn_nodes[fi - 1].args_info
+                # Only specialize a syntactic hole with unanimous, shape-compatible evidence.
+                # Explicit object elements and conflicting calls keep their dynamic ABI.
+                if pt[pos] not in ("", "list[unknown]", "dict[unknown, unknown]", "generator[unknown]"):
+                    # *args/**kwargs have an extra ABI container, not a nested source annotation.
+                    if pos >= len(args) or args[pos].kind not in ("arg", "posonly", "kwonly"):
+                        continue
+                    if args[pos].ann.head != "Subscript" or not hole_ann_has(args[pos].ann):
+                        continue
+                    if hole_fill_ann(m, gty, args[pos].ann, ty) != ty:
+                        continue
                 if pt[pos] == "list[unknown]" and pos < len(args) and lh_ann_explicit_unknown(args[pos].ann) == 1:
                     continue
                 if ty != "" and ty != pt[pos] and inf_hole_fill_ok(pt[pos], ty):

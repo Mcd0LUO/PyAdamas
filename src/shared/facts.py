@@ -18,6 +18,8 @@ class ClassLayout:
         self.pre_field_n: int = 0
         self.methods: list[str] = []
         self.method_meta: list[list[int]] = []
+        self.method_kinds: list[int] = []
+        self.method_slots: list[int] = []
         self.factory: list[int] = []
         self.vtable: list[int] = []
         self.vtable_ext: list[str] = []

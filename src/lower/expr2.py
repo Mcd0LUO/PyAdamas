@@ -105,7 +105,7 @@
                 if idxn2.kind == "LEAF" and idxn2.head.startswith("Constant("):
                     iv2 = int(const_inner(idxn2.head))
                 if iv2 < 0:
-                    return e_index_get(m, f, base, idx, m.semantic.types.tuple_variadic_element(bt))
+                    return tuple_dynamic_get(m, f, base, idx, bt)
                 item_ty: str = m.semantic.types.tuple_element(bt, iv2)
                 if m.semantic.types.tuple_unchecked(bt, iv2):
                     return e_index_get_unchecked(m, f, base, idx, item_ty)
@@ -531,7 +531,7 @@
             # 嵌套列表字面量的期望类型是元素域 et（不是外层整个 list[...]）：
             # [[0.1], [0.2]] 的内层必须拿到 list[float] 而不是 list[list[float]]；
             # 非列表子表达式保持调用方原来的 m.expect，避免污染 comprehension。
-            if n.kids[i4].kind == "SEQ" and n.kids[i4].head == "List":
+            if n.kids[i4].kind == "SEQ" and n.kids[i4].head in ("List", "Tuple"):
                 m.expect = et
             else:
                 m.expect = ex_l

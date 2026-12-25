@@ -911,6 +911,29 @@ def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int
     return ifexp_coerce_ty(m, f, v, t, want)
 
 
+def bad_elem_members(scope_ctx: PyImportContext, from_ty: str, to_ty: str, fk: int) -> int:
+    # dict 的键/值与 set 元素也递归比较容器表示；仅同 kind 的嵌套容器需要转换。
+    if fk == 3:
+        kf: str = scope_ctx.semantic.types.dict_key(from_ty)
+        kt: str = scope_ctx.semantic.types.dict_key(to_ty)
+        vf: str = scope_ctx.semantic.types.dict_value(from_ty)
+        vt: str = scope_ctx.semantic.types.dict_value(to_ty)
+        if elem_domain_diff(kf, kt) == 1 or elem_domain_diff(vf, vt) == 1:
+            return 1
+        if cont_kind(kf) != 0 and cont_kind(kf) == cont_kind(kt) and bad_elem_nested(scope_ctx, kf, kt) == 1:
+            return 1
+        if cont_kind(vf) != 0 and cont_kind(vf) == cont_kind(vt) and bad_elem_nested(scope_ctx, vf, vt) == 1:
+            return 1
+        return 0
+    sf: str = scope_ctx.semantic.types.set_element(from_ty)
+    st: str = scope_ctx.semantic.types.set_element(to_ty)
+    if elem_domain_diff(sf, st) == 1:
+        return 1
+    if cont_kind(sf) != 0 and cont_kind(sf) == cont_kind(st) and bad_elem_nested(scope_ctx, sf, st) == 1:
+        return 1
+    return 0
+
+
 def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # lower_ifexp：先分配借槽（new_borrow_slot），
     # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块

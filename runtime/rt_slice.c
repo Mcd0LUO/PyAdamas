@@ -195,10 +195,11 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     int dk = (int)dst->elem_kind;
     int sk = (int)src->elem_kind;
     if (!slen) sk = dk;
-    if (dk != 3 && dk != sk && (dk == 4 || sk == 4)) {
-        if (dk != 4 && dk != 2)
-            pa_raise_c("TypeError", "cannot store floats in this slice");
-        converted = pa_list_new(slen, dk);
+    if (dk != sk && (dk == 4 || sk == 4)) {
+        /* 未定型空表也按动态域存盒，后续混合写入不能把裸 double 当整数。 */
+        if (dk != 4 && dk != 2 && dk != 3)
+            pa_raise_c("TypeError", "cannot store floats in this list");
+        converted = pa_list_new(slen, dk == 4 ? 4 : 2);
         pa_rc_temp(converted);
         for (int64_t i = 0; i < slen; ++i) {
             if (dk == 4) {
@@ -211,7 +212,7 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
             }
         }
         sv = converted->data;
-        sk = dk;
+        sk = (int)converted->elem_kind;
     }
     if (src == dst) {
         snap = (int64_t*)malloc(sizeof(int64_t) * (size_t)(slen ? slen : 1));
@@ -238,8 +239,12 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     int own = list_own_kind(kind);
     int sown = list_own_kind(sk);
     /* 自赋值时先持有所有源元素，避免覆盖时释放后续仍需读取的对象。 */
-    if (sown != 0)
-        for (int64_t i = 0; i < slen; ++i) pa_own_inc(sown, sv[i]);
+    if (sown != 0) {
+        for (int64_t i = 0; i < slen; ++i) {
+            pa_gc_insert_barrier(sv[i]);
+            pa_own_inc(sown, sv[i]);
+        }
+    }
     if (st != 1) {
         for (int64_t i = 0; i < n; ++i) {
             int64_t idx = lo + i * st;
@@ -271,11 +276,11 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     }
     for (int64_t i = 0; i < slen; ++i) {
         int64_t v = sv[i];
-        int64_t old = dst->data[lo + i];
+        int64_t old = i < n ? dst->data[lo + i] : 0;
         dst->data[lo + i] = v;
         // 增长时 memmove 会把尾部元素复制到 [hi, hi+delta)，这些副本
         // 没有独立的引用计数；只有原区间 [lo, hi) 的旧元素归本列表所有。
-        if (own != 0 && (delta <= 0 || lo + i < hi)) pa_own_dec(own, old);
+        if (own != 0 && i < n) pa_own_dec(own, old);
     }
 done:
     if (converted) pa_gc_unpin(converted);

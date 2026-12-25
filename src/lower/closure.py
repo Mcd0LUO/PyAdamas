@@ -601,7 +601,7 @@ def try_indirect_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         i += 1
     i = 0
     while i < len(amb):
-        avamb[i] = coerce(m, f, avamb[i], atamb[i], wamb[i])
+        avamb[i] = bind_value_arg(m, f, env, amb[i], avamb[i], atamb[i], wamb[i])
         i += 1
     rtya: str = m.fn_info[fir - 1].abi_return
     resa: int = pymod_call_value(m, f, cale, avamb, rtya)
@@ -668,7 +668,7 @@ def reb_call_value(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         i += 1
     i = 0
     while i < len(amb):
-        avamb[i] = coerce(m, f, avamb[i], atamb[i], wamb[i])
+        avamb[i] = bind_value_arg(m, f, env, amb[i], avamb[i], atamb[i], wamb[i])
         i += 1
     rtyb: str = m.fn_info[fi - 1].abi_return
     resb: int = pymod_call_value(m, f, cale, avamb, rtyb)
@@ -853,7 +853,7 @@ def reb_call_typed(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     while i < len(args):
         at2: str = expr_type(m, env, args[i])
         av2: int = gen_expr(m, f, env, args[i])
-        av2 = coerce(m, f, av2, at2, want[i])
+        av2 = bind_value_arg(m, f, env, args[i], av2, at2, want[i])
         avs.append(av2)
         i += 1
     res2: int = pymod_call_value(m, f, callee2, avs, ret)

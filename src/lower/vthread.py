@@ -158,7 +158,7 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
         pty0: str = params[pos]
         exp_p0: str = m.expect
         m.expect = pty0
-        aty0: str = expr_type(m, env, args[pos])
+        aty0: str = pymod_actual_type(m, f, env, fi, pos, args[pos])
         av0: int = gen_expr(m, f, env, args[pos])
         m.expect = exp_p0
         vals[pos] = av0
@@ -181,7 +181,7 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
         pty1: str = params[pi]
         exp_p1: str = m.expect
         m.expect = pty1
-        aty1: str = expr_type(m, env, kw_node[j])
+        aty1: str = pymod_actual_type(m, f, env, fi, pi, kw_node[j])
         av1: int = gen_expr(m, f, env, kw_node[j])
         m.expect = exp_p1
         vals[pi] = av1

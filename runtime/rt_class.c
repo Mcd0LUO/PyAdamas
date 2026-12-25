@@ -976,7 +976,10 @@ PyAdamasList* pa_any_dict_items(int64_t v, int64_t tag) {
 }
 void pa_attr_set(void* obj, PyAdamasStr* name, int64_t value) {
     void** s = attr_slot(obj);
-    if (!name || !s) panic_c("setattr() on an object without dynamic attributes");
+    if (!name || !s) {
+        pa_raise_c("AttributeError", "attribute assignment is not enabled for this class");
+        return;
+    }
     PyAdamasDict* d = (PyAdamasDict*)*s;
     if (!d) {
         d = pa_dict_new(1, 1, 2, -1, -1);

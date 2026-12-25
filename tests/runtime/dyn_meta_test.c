@@ -28,6 +28,11 @@ int64_t pa_attr_get(void* obj, PyAdamasStr* name, int64_t dflt) {
     (void)name;
     return dflt;
 }
+void pa_attr_set(void* obj, PyAdamasStr* name, int64_t value) {
+    (void)obj;
+    (void)name;
+    (void)value;
+}
 double pa_any_to_f64(int64_t v) {
     (void)v;
     return 0.0;

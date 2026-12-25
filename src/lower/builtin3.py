@@ -903,6 +903,9 @@ def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     if pos[1] >= 0:
         return m.imports.registry.items[pos[0]].field_tys[pos[1]]
     if pos[0] < 0:
+        rt0: str = expr_type(m, env, args[0])
+        if rt0 == "unknown" or ty_union_domain(rt0) == 1:
+            return "unknown" if cnm == "getattr" else (IR_BOOL if cnm == "hasattr" else IR_NONE)
         unsup(cnm + "() is only supported on class instances")
     # 动态链（非字面量名 / 静态缺失字段）：stage0 DynGetAttrNeed/DynGetAttrOr
     # 与 AttrGet 的结果都按 t_unknown 落地。
@@ -977,6 +980,9 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
             return e_const_none(m, f)
         return e_field_get(m, f, obj0, 8 * (1 + fi), ty0)
     if pos[0] < 0:
+        rt0: str = expr_type(m, env, args[0])
+        if rt0 == "unknown" or ty_union_domain(rt0) == 1:
+            return gen_dynattr_reflect_unknown(m, f, env, n, cnm)
         if cnm == "hasattr":
             ans: int = reflect_scalar_has(expr_type(m, env, args[0]), name)
             if ans >= 0:
@@ -1121,7 +1127,7 @@ def gen_dynattr_unknown_store(m: IrMod, f: IrFn, env: Env, tg: Node, v: int,
                               vty: str, attr: str) -> None:
     # unknown/联合接收者的属性写（stage0 pa_dyn_set_attr）：运行期负责 inc 新值/
     # dec 旧值/写屏障；float 先装箱进 unknown。
-    dyn_meta_enable(m.imports, -1, 0)
+    dyn_meta_enable(m.imports, -1, 1 if m.policy.dynamic_values else 0)
     obj: int = gen_expr(m, f, env, tg.kids[0])
     bv: int = coerce(m, f, v, vty, "unknown")
     e_call_rt_void(m, f, "pa_dyn_set_attr", [obj, reflect_name_const(m, f, attr), bv])

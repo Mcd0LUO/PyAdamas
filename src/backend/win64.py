@@ -309,7 +309,7 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
     slot2: int = m.ns_slots[i][k]
     f2: Func = m.funcs[vt2[slot2]]
     aks: list[int] = []
-    first: int = 0 if (fl & 64) != 0 else 1
+    first: int = 0 if ((fl >> 6) & 3) == 1 else 1
     ai2: int = first
     while ai2 < len(f2.params):
         aks.append(1 if is_fp_ty(f2.params[ai2].ty) == 1 else 0)
@@ -360,6 +360,9 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
     emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
     if (fl & 2) != 0:
         emit(st, "\tcall pa_any_from_f64")
+    elif (fl & 8192) != 0:
+        emit(st, "\tmovq %rax, " + a0)
+        emit(st, "\tcall pa_dyn_bool")
     emit(st, "\tleave")
     emit(st, "\tret")
 

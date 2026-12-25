@@ -180,6 +180,10 @@ def lh_ann_explicit_unknown(n: Node) -> int:
     # 提前解码注解（dict[...] 的 Tuple 子节点会让 ann_ty fail-closed）。
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
         a: Node = n.kids[1]
+        if n.kids[0].head in ("Name(dict)", "Name(Dict)") and a.head == "Tuple" and len(a.kids) == 2:
+            return lh_ann_explicit_unknown(a.kids[1])
+        if a.kind == "BIN" and a.head == "Subscript" and len(a.kids) == 2 and hole_is_bare_list(a.kids[0]):
+            return lh_ann_explicit_unknown(a)
         if is_name_expr(a):
             nm: str = head_args(a.head)
             if nm in ("object", "Any", "unknown"):

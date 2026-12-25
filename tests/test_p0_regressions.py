@@ -882,11 +882,13 @@ print(p(1), q(4), r(3))
     def test_cross_worker_receipts(self):
         self.assertEqual(self.run_program(ACK, "-O2", workers=8), b"12000 0\n")
 
-    def assert_clean_reject(self, source, needles, level="-O0"):
+    def assert_clean_reject(self, source, needles, level="-O0", **modules):
         # unsup 走驱动正常诊断路径：退出码 2、stderr 含 unsupported、无 Python 异常栈。
         with TemporaryDirectory() as temp:
             path = Path(temp) / "negative.py"
             path.write_text(source, encoding="utf-8")
+            for name, text in modules.items():
+                (Path(temp) / (name + ".py")).write_text(text, encoding="utf-8")
             exe = Path(temp) / "negative_bin"
             r = subprocess.run(
                 [CC, "build", level, "-o", exe, path],
@@ -984,6 +986,105 @@ def same(x: str, y: str = "default") -> str:
 print(same(*xs))
 ''', b"7\nrejected\nbad\n")
 
+    def test_imported_mapping_promotions(self):
+        self.check_levels('''
+import pa_values_lib as lib
+src: dict[int, int] = {1: 5}
+print(lib.take(src), lib.widened(src)[1], src[1])
+print(lib.Reader().read(src))
+funcs = [lib.take]
+print(funcs[0](src))
+def nested(d: dict[int, int]) -> float:
+    bias = 1.5
+    def callback(a: dict[int, float]) -> float:
+        return a[1] + bias
+    return callback(d)
+print(nested(src))
+''', b"5.0 5.0 5\n5.0\n5.0\n6.5\n", pa_values_lib='''
+def take(d: dict[int, float]) -> float:
+    return d[1]
+
+def widened(d: dict[int, int]) -> dict[int, float]:
+    return d
+
+class Base:
+    def read(self, d: dict[int, float]) -> float:
+        return d[1]
+
+class Reader(Base):
+    pass
+''')
+
+    def test_imported_nested_mapping_alias(self):
+        self.check_levels('import reader\nd: dict[str, list[int]] = {"x": [3]}\nprint(reader.read(d))\n',
+                          b"3\n", reader='def read(d: dict[str, list]) -> int:\n    return d["x"][0]\n')
+        module = 'def write(d: dict[str, list[object]]) -> None:\n    d["x"].append(1.5)\n'
+        source = 'import writer\nd: dict[str, list[int]] = {"x": [3]}\nwriter.write(d)\n'
+        for level in ('-O0', '-O2'):
+            self.assert_clean_reject(source, ('int list cannot share',), level, writer=module)
+
+    def test_dynamic_tuple_and_set_conversion(self):
+        self.check_levels('''
+t = (1, 2.5, False, "hello", [4])
+for x in t:
+    print(x)
+s: set[object] = set()
+s.update({1.5, 2.5})
+print(len(s), 1.5 in s)
+def view() -> None:
+    row = (3.25, True, None, [7])
+    vals = [item for item in row]
+    for item in row:
+        print(item)
+    print(vals[0], vals[1] is True, vals[2] is None, vals[3] is row[3])
+view()
+s.update((False, 3.75))
+print(len(s), False in s, 3.75 in s)
+dst: set[float] = {9.0}
+raw: set[object] = {1.25, 2}
+dst.update(raw)
+print(1.25 in dst, 2.0 in dst)
+bad: set[object] = {4.5, "bad"}
+try:
+    dst.update(bad)
+except TypeError:
+    print(len(dst), 4.5 in dst)
+q = set((False, 1.75, "s"))
+print(len(q), False in q, 1.75 in q, "s" in q)
+def consume(t: tuple[int, ...]) -> None:
+    z: set[float] = set()
+    z.update(t)
+    print(len(z), 4.0 in z)
+consume((2, 3, 4))
+''', b"1\n2.5\nFalse\nhello\n[4]\n2 True\n3.25\nTrue\nNone\n[7]\n"
+     b"3.25 True True True\n4 True True\nTrue True\n3 False\n3 True True True\n3 True\n")
+
+    def test_imported_async_generator_close(self):
+        self.check_levels('''
+import asyncio
+import producer
+
+async def consume() -> None:
+    it = producer.values()
+    print(await anext(it, "empty"))
+    try:
+        await it.aclose()
+    except ValueError as e:
+        print(str(e))
+    print(await anext(it, "empty"))
+
+asyncio.run(consume())
+''', b"2.5\nfrom module\nempty\n", producer='''
+import asyncio
+
+async def values():
+    try:
+        yield 2.5
+    finally:
+        await asyncio.sleep(0)
+        raise ValueError("from module")
+''')
+
     def test_run_resets_ready_queue(self):
         self.check_levels('''
 import asyncio
@@ -1002,6 +1103,301 @@ except ValueError:
     print("caught")
 print(asyncio.run(child()))
 ''', b"5\ncaught\n5\n")
+
+    def test_list_argument_routes(self):
+        fn = 'def change(xs: list[object]) -> None:\n    xs.append(3.0)\n    xs[0] = 2.5\n'
+        cls = 'class Writer:\n    def change(self, xs: list[object]) -> None:\n        xs.append(3.0)\n        xs[0] = 2.5\n'
+        ctor = cls.replace('Writer', 'Builder').replace('change', '__init__')
+        routes = [
+            (fn, 'change(a)'),
+            (fn, 'change(xs=a)'),
+            (ctor, 'Builder(a)'),
+            (ctor, 'Builder(xs=a)'),
+            (cls, 'Writer().change(a)'),
+            (cls, 'Writer().change(xs=a)'),
+            (fn, 'callbacks = [change]\ncallbacks[0](a)'),
+            ('import writerlib\n', 'writerlib.change(a)'),
+            ('import writerlib\n', 'writerlib.change(xs=a)'),
+            ('import writerlib\n', 'writerlib.Builder(a)'),
+            ('import writerlib\n', 'writerlib.Builder(xs=a)'),
+            ('import writerlib\n', 'writerlib.Writer().change(a)'),
+            ('import writerlib\n', 'writerlib.Writer().change(xs=a)'),
+            ('from relaylib import change\n', 'change(a)'),
+        ]
+        modules = dict(writerlib=fn + cls + ctor, relaylib='from writerlib import change\n')
+        for prelude, call in routes:
+            with self.subTest(call=call):
+                good = prelude + 'a: list[float] = [1.5]\n' + call + '\nprint(a)\n'
+                self.check_levels(good, b'[2.5, 3.0]\n', **modules)
+                bad = prelude + 'a: list[int] = [1]\n' + call + '\nprint(a)\n'
+                for level in ('-O0', '-O2'):
+                    self.assert_clean_reject(bad, ('int list cannot share',), level, **modules)
+
+    def test_list_argument_conversions(self):
+        mod = 'def first(xs: list[float]) -> float:\n    return xs[0]\n'
+        cls = 'class Reader:\n    def first(self, xs: list[float]) -> float:\n        return xs[0]\n'
+        prelude = 'import other\n' + mod + cls + 'callbacks = [first]\n'
+        for target in ('first', 'Reader().first', 'callbacks[0]', 'other.first', 'other.Reader().first'):
+            with self.subTest(target=target):
+                call = 'print(' + target + '(xs))\n'
+                self.check_levels(prelude + 'xs: list[int] = [2]\n' + call, b'2.0\n', other=mod + cls)
+                bad = prelude + 'xs: list[object] = [2.5]\n' + call
+                for level in ('-O0', '-O2'):
+                    self.assert_clean_reject(bad, ('dynamic list elements',), level, other=mod + cls)
+
+    def test_imported_bare_list_stays_open(self):
+        self.check_levels('import other\na: list[int] = [1]\nprint(other.size(a))\n', b'1\n',
+                          other='def size(xs: list) -> int:\n    return len(xs)\n')
+
+    def test_integer_bulk_alias_conversion(self):
+        self.check_levels('''
+xs: list[int] = [1]
+bad: list[object] = [2, 3.5]
+try:
+    xs.extend(bad)
+except TypeError:
+    print("extend rejected", xs)
+try:
+    xs[:] = bad
+except TypeError:
+    print("slice rejected", xs)
+good: list[object] = [3, 4]
+xs.extend(good)
+xs[:1] = good
+print(xs)
+''', b"extend rejected [1]\nslice rejected [1]\n[3, 4, 3, 4]\n")
+
+    def test_float_bulk_alias_conversion(self):
+        self.check_levels('''
+xs: list[float] = [1.5]
+view: list[object] = xs
+bad: list[object] = [2.5, "bad"]
+try:
+    view.extend(bad)
+except TypeError:
+    print(xs, view, bad)
+good: list[object] = [3, 4.5]
+view.extend(good)
+print(xs, view)
+view.extend(view)
+print(xs)
+out: list[object] = ["start", 0]
+out.extend(view)
+print(out[0], out[2], out[3], out[4])
+out[1:2] = view
+print(out[1], out[2], out[3])
+''', b"[1.5] [1.5] [2.5, 'bad']\n"
+     b"[1.5, 3.0, 4.5] [1.5, 3.0, 4.5]\n"
+     b"[1.5, 3.0, 4.5, 1.5, 3.0, 4.5]\nstart 1.5 3.0 4.5\n1.5 3.0 4.5\n")
+
+    def test_nested_list_aliases(self):
+        writer = '''
+def mutate(rows: list[list[object]]) -> None:
+    rows[0].append(2.5)
+    rows[0][0] = 3.5
+'''
+        for prelude, call in [(writer, 'mutate(rows)'), ('import writerlib\n', 'writerlib.mutate(rows)')]:
+            with self.subTest(call=call):
+                good = prelude + 'rows: list[list[float]] = [[1.5]]\n' + call + '\nprint(rows[0])\n'
+                self.check_levels(good, b'[3.5, 2.5]\n', writerlib=writer)
+                bad = prelude + 'rows: list[list[int]] = [[1]]\n' + call + '\n'
+                for level in ('-O0', '-O2'):
+                    self.assert_clean_reject(bad, ('int list cannot share',), level, writerlib=writer)
+        for src in [
+            'a: list[list[int]] = [[1]]\nb: list[list[object]] = a\n',
+            'row: list[int] = [1]\nb: list[list[object]] = [row]\n',
+            'row: list[int] = [1]\nb: list[list[object]] = []\nb.append(row)\n',
+            'row: list[int] = [1]\nb: list[list[object]] = [[0]]\nb.insert(0, row)\n',
+            'row: list[int] = [1]\nb: list[list[object]] = [[0]]\nb[0] = row\n',
+            'row: list[int] = [1]\nb: list[list[object]] = [[0]]\nb.extend([row])\n',
+            'row: list[int] = [1]\nb: list[list[object]] = [[0]]\nb[:] = [row]\n',
+            writer + 'row: list[int] = [1]\nmutate([row])\n',
+        ]:
+            for level in ('-O0', '-O2'):
+                with self.subTest(src=src, level=level):
+                    self.assert_clean_reject(src, ('int list cannot share',), level)
+
+    def test_dict_bulk_conversions(self):
+        self.check_levels('''
+a: dict[str, int] = {"x": 3, "y": -2}
+d: dict[str, float] = {"x": 0.5}
+d.update(a)
+print(d["x"], d["y"], a["x"])
+e: dict[str, float] = {}
+e |= a
+print(e["x"], e["y"])
+kw: dict[str, int] = {}
+kw.update(**a)
+print(len(kw), "x" in kw)
+u: dict[str, float] = {**a}
+v = u | a
+print(u["x"], v["y"])
+n: dict[int, int] = {4: -7}
+m: dict[int, float] = {}
+m.update(n)
+print(m[4], n[4])
+f: dict[str, object] = {}
+f.update(**u, flag=True, score=2.25)
+print(f["x"], f["flag"] is True, f["score"])
+nil = {"n": None}
+f.update(nil)
+print(f["n"] is None)
+d.update(a, x=42)
+print(d["x"], a["x"])
+try:
+    d.update({"z": 10}, **a, x=99)
+except TypeError:
+    print("duplicate", "z" in d, d["x"])
+d.update({})
+d |= {}
+d.update(d)
+print(len(d))
+''', b"3.0 -2.0 3\n3.0 -2.0\n2 True\n3.0 -2.0\n-7.0 -7\n"
+     b"3.0 True 2.25\nTrue\n42.0 3\nduplicate False 42.0\n2\n")
+
+    def test_dict_bulk_rejects(self):
+        prefix = 'd: dict[str, int] = {"k": 7}\na: dict[str, str] = {"k": "bad"}\n'
+        cases = [
+            ('d.update(a)', 'value type mismatch'),
+            ('d.update(**a)', 'value type mismatch'),
+            ('d.update(k="bad")', 'str -> int'),
+            ('d.update(k=None)', 'dict.update keyword'),
+            ('d |= a', 'value type mismatch'),
+            ('print(d | a)', 'value type mismatch'),
+            ('d = {**a}', 'dict unpack'),
+            ('d.update({1: 2})', 'key type mismatch'),
+            ('d.update([1, 2])', 'requires a dictionary'),
+            ('nums: dict[int, int] = {}\nnums.update(k=3)', 'requires string keys'),
+            ('obj: dict[str, object] = {"k": 1.5}\nd.update(obj)', 'value type mismatch'),
+            ('s: dict[str, list[int]] = {"k": [1]}\nt: dict[str, list[object]] = {}\nt.update(s)', 'int list cannot share'),
+            ('import mappinglib\nd.update(mappinglib.make())', 'value type mismatch'),
+        ]
+        for body, reason in cases:
+            for level in ('-O0', '-O2'):
+                with self.subTest(body=body, level=level):
+                    self.assert_clean_reject(prefix + body + '\n', (reason,), level,
+                                             mappinglib='def make() -> dict[str, str]:\n    return {"k": "bad"}\n')
+
+    def test_dict_nested_shared_values(self):
+        self.check_levels('''
+src: dict[str, list[float]] = {"k": [1.25]}
+dst: dict[str, list[object]] = {}
+dst.update(src)
+dst["k"].append(2.5)
+print(src["k"] is dst["k"], src["k"][1], dst["k"][0])
+print(src is dst)
+''', b"True 2.5 1.25\nFalse\n")
+
+    def test_dict_update_evaluation(self):
+        self.check_levels('''
+import mappinglib
+d: dict[str, float] = {"x": 1.5}
+def fail() -> float:
+    print("called")
+    raise ValueError("stop")
+try:
+    d.update(mappinglib.make(), y=fail())
+except ValueError:
+    print(d["x"], "y" in d)
+d.update(mappinglib.make())
+print(d["x"])
+''', b"called\n1.5 False\n3.0\n", mappinglib='def make() -> dict[str, int]:\n    return {"x": 3}\n')
+
+    def test_set_storage_operations(self):
+        self.check_levels('''
+s: set[float] = {1.5}
+a: set[int] = {2, 3}
+s.update(a)
+print(len(s), 2.0 in s, 3.0 in s)
+s |= {4}
+print(4.0 in s, 4 in a)
+print(len(s & a), len(a.intersection(s)), len(a | s))
+s.difference_update({2})
+print(len(s), 2.0 in s)
+s.update([5, 6])
+print(5.0 in s, 6.0 in s)
+b: set[float] = {2.0, 3.0}
+print(a == b, a <= b, a.issubset(b), a.isdisjoint(b))
+b &= a
+b ^= {2, 4}
+b -= {3}
+print(len(b), 4.0 in b)
+bad: set[object] = {2, "bad"}
+try:
+    a.update(bad)
+except TypeError:
+    print(len(a), 2 in a, 3 in a)
+''', b"3 True True\nTrue False\n2 2 4\n3 False\nTrue True\nTrue True True False\n1 True\n2 True True\n")
+
+    def test_tuple_index_and_unpack(self):
+        self.check_levels('''
+t: tuple[int, float, bool, str] = (7, 1.5, False, "ok")
+for i in range(4):
+    print(t[i])
+print(t[-3])
+x, y = 8, 9
+try:
+    xs: list[int] = [1, 2, 3]
+    x, y = xs
+except ValueError:
+    print("arity", x, y)
+try:
+    short: list[int] = [1]
+    x, y = short
+except ValueError:
+    print("short", x, y)
+def unpack(seq: object) -> None:
+    a, b = seq
+    print(a, b)
+unpack([2.5, 3.5])
+nested: tuple[list[int], str] = ([1, 2], "n")
+wide: tuple[list[float], str] = nested
+print(wide[0][1], nested[0][1])
+try:
+    print(t[-5])
+except IndexError:
+    print("bounds")
+''', b"7\n1.5\nFalse\nok\n1.5\narity 8 9\nshort 8 9\n2.5 3.5\n2.0 2\nbounds\n")
+
+    def test_dict_default_storage(self):
+        self.check_levels('''
+d: dict[str, int] = {"x": 0}
+print(d.get("z", "none"), d.get("x", "none"))
+print(d.pop("z", "missing"), d.pop("x", "missing"))
+a: dict[str, float] = dict(x=3)
+print(a["x"])
+b: dict[int, float] = {x: x for x in range(3)}
+print(b[2])
+s: dict[str, str] = {"s": "value"}
+print(s.get("z", 2.5), s.get("s", 2.5))
+print(s.pop("z", False), s.pop("s", False))
+f: dict[str, float] = {"a": 1.25}
+print(f.pop("z", None), f.pop("a", None))
+print(f.setdefault("x", 5), f.setdefault("x", 6))
+print(f["x"])
+ii: dict[str, int] = {"a": 5}
+ff: dict[str, float] = dict(ii, b=7)
+print(ff["a"], ff["b"], ii["a"])
+dyn: dict[str, object] = dict(**f, one=True)
+print(dyn["x"], dyn["one"] is True)
+objs: dict[int, object] = {i: i + 0.25 for i in range(3)}
+print(objs[1])
+''', b"none 0\nmissing 0\n3.0\n2.0\n2.5 value\nFalse value\nNone 1.25\n5.0 5.0\n5.0\n5.0 7.0 5\n5.0 True\n1.25\n")
+
+    def test_container_operations_rejects(self):
+        for line, reason in [
+            ('s.add("bad")', 'set.add'),
+            ('s.update({"bad"})', 'set element mismatch'),
+            ('s |= {"bad"}', 'set element mismatch'),
+            ('d.get(1)', 'dict.get key'),
+            ('d.pop(1)', 'dict.pop key'),
+            ('d.setdefault("x", "bad")', 'dict.setdefault value'),
+            ('d = {str(i): "bad" for i in range(2)}', 'dict[str, str] -> dict[str, int]'),
+        ]:
+            for level in ('-O0', '-O2'):
+                with self.subTest(line=line, level=level):
+                    prefix = 'd: dict[str, int] = {}\ns: set[int] = {1}\n'
+                    self.assert_clean_reject(prefix + line + '\n', (reason,), level)
 
     def test_dynamic_container_boundaries(self):
         cases = [

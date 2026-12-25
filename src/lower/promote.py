@@ -27,34 +27,83 @@ def bad_elem_container(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> 
         te: str = scope_ctx.semantic.types.list_element(to_ty)
         if bad_elem1(fe, te) == 1:
             return 1
-        if ty_is_list_ty(fe) == 1 and ty_is_list_ty(te) == 1:
-            return bad_elem_container(scope_ctx, fe, te)
+        if cont_kind(fe) != 0 and cont_kind(fe) == cont_kind(te):
+            return bad_elem_nested(scope_ctx, fe, te)
         return 0
     if ty_is_dict_ty(from_ty) and ty_is_dict_ty(to_ty):
-        if (bad_elem1(scope_ctx.semantic.types.dict_key(from_ty), scope_ctx.semantic.types.dict_key(to_ty)) == 1 or
-                bad_elem1(scope_ctx.semantic.types.dict_value(from_ty), scope_ctx.semantic.types.dict_value(to_ty)) == 1):
+        kf: str = scope_ctx.semantic.types.dict_key(from_ty)
+        kt: str = scope_ctx.semantic.types.dict_key(to_ty)
+        vf: str = scope_ctx.semantic.types.dict_value(from_ty)
+        vt: str = scope_ctx.semantic.types.dict_value(to_ty)
+        if bad_elem1(kf, kt) == 1 or bad_elem1(vf, vt) == 1:
+            return 1
+        if cont_kind(kf) != 0 and cont_kind(kf) == cont_kind(kt) and bad_elem_nested(scope_ctx, kf, kt) == 1:
+            return 1
+        if cont_kind(vf) != 0 and cont_kind(vf) == cont_kind(vt) and bad_elem_nested(scope_ctx, vf, vt) == 1:
             return 1
         return 0
     if ty_is_set_ty(from_ty) and ty_is_set_ty(to_ty):
-        return bad_elem1(scope_ctx.semantic.types.set_element(from_ty), scope_ctx.semantic.types.set_element(to_ty))
+        se: str = scope_ctx.semantic.types.set_element(from_ty)
+        de: str = scope_ctx.semantic.types.set_element(to_ty)
+        if bad_elem1(se, de) == 1:
+            return 1
+        if cont_kind(se) != 0 and cont_kind(se) == cont_kind(de):
+            return bad_elem_nested(scope_ctx, se, de)
+        return 0
     return 0
+
+def bad_elem_tuple(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int:
+    # 嵌套元组：定长同元数时逐元素检查；变长元组仍交给 coerce 的既有路径。
+    fe: list[str] = scope_ctx.semantic.types.tuple_elements(from_ty)
+    te: list[str] = scope_ctx.semantic.types.tuple_elements(to_ty)
+    if len(fe) != len(te) or len(fe) == 0:
+        return 0
+    if fe[len(fe) - 1] == "..." or te[len(te) - 1] == "...":
+        return 0
+    i: int = 0
+    while i < len(fe):
+        if bad_elem1(fe[i], te[i]) == 1:
+            return 1
+        if cont_kind(fe[i]) != 0 and cont_kind(fe[i]) == cont_kind(te[i]) and bad_elem_nested(scope_ctx, fe[i], te[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+def bad_elem_nested(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int:
+    fk: int = cont_kind(from_ty)
+    if fk == 0 or fk != cont_kind(to_ty):
+        return 0
+    if fk == 2:
+        return bad_elem_tuple(scope_ctx, from_ty, to_ty)
+    return bad_elem_container(scope_ctx, from_ty, to_ty)
 
 def promote_container(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # 返回 -1 = 该形态未建模（调用方 fail-closed）。子集：list[int|bool] ->
     # list[float]（隐式数值加宽；stage0 promote_container 的 promote.cond 循环）。
+    if ty_is_tuple_ty(from_ty) == 1 and ty_is_tuple_ty(to_ty) == 1:
+        return coerce(m, f, v, from_ty, to_ty)
     if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
         fe: str = m.semantic.types.list_element(from_ty)
         te: str = m.semantic.types.list_element(to_ty)
         if (fe == IR_INT or fe == IR_BOOL) and te == IR_FLOAT:
             return promote_list_i2f(m, f, v, from_ty, to_ty, fe, te)
+        if cont_kind(fe) != 0 and cont_kind(fe) == cont_kind(te):
+            return promote_list_nested(m, f, v, from_ty, to_ty, fe, te)
     if ty_is_dict_ty(from_ty) and ty_is_dict_ty(to_ty):
         kf: str = m.semantic.types.dict_key(from_ty)
         kt: str = m.semantic.types.dict_key(to_ty)
         vf: str = m.semantic.types.dict_value(from_ty)
         vt: str = m.semantic.types.dict_value(to_ty)
+        if kf == kt and kf in (IR_INT, IR_BOOL, IR_FLOAT) and vf in (IR_INT, IR_BOOL) and vt == IR_FLOAT:
+            result: int = coll_dict_new(m, f, to_ty)
+            e_call_rt_void(m, f, "pa_dict_update_i2f", [result, v])
+            return result
         if (kf == IR_STR and kt == IR_STR and
                 (vf == IR_INT or vf == IR_BOOL) and vt == IR_FLOAT):
             return promote_dict_str_i2f(m, f, v, from_ty, to_ty, kt, vf, vt)
+        if (kf == kt and kf in (IR_INT, IR_BOOL, IR_FLOAT, IR_STR) and
+                cont_kind(vf) != 0 and cont_kind(vf) == cont_kind(vt)):
+            return promote_dict_nested(m, f, v, from_ty, to_ty, kt, vf, vt)
     if ty_is_set_ty(from_ty) and ty_is_set_ty(to_ty):
         sef: str = m.semantic.types.set_element(from_ty)
         set_t: str = m.semantic.types.set_element(to_ty)
@@ -104,6 +153,8 @@ def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
     oldv: int = e_call_rt(m, f, "pa_dict_get", vf,
                           [e_load_slot(m, f, src_s, from_ty), key])
     newv: int = coerce(m, f, oldv, vf, vt)
+    # out 是新表：入表键需要自己的引用（keys 列表还持有借用来源的那份）。
+    retain_elem_kind(m, f, key, own_kind_of(m.imports, kt), kt)
     e_call_rt_void(m, f, "pa_dict_set",
                    [e_load_slot(m, f, out_s, to_ty), key, newv])
     inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
@@ -114,8 +165,106 @@ def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
     return e_load_slot(m, f, out_s, to_ty)
 
 
+def promote_list_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
+                        fe: str, te: str) -> int:
+    # 元素本身是容器：逐元素递归 promote 后追加；堆元素保留一份新引用。
+    lk: int = seq_list_kind(m.imports, to_ty)
+    out: int = e_call_rt(m, f, "pa_list_new", to_ty,
+                         [e_const_int(m, f, 0), e_const_int(m, f, lk)])
+    rc_temp_push_borrowed(m, f, out)
+    out_s: int = fn_slot_new(f, to_ty)
+    store_tmp_slot(m, f, out_s, out, to_ty)
+    src_s: int = fn_slot_new(f, from_ty)
+    store_tmp_slot(m, f, src_s, v, from_ty)
+    n_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, n_s, e_len(m, f, e_load_slot(m, f, src_s, from_ty)))
+    i_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, i_s, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "promote.nlist.cond")
+    body: int = fn_new_block(f, "promote.nlist.body")
+    end: int = fn_new_block(f, "promote.nlist.end")
+    loop_mark: list[int] = rc_mark_emit(m, f)
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    c1: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_s, IR_INT),
+                    e_load_slot(m, f, n_s, IR_INT))
+    e_branch(m, f, c1, body, end)
+    fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
+    ev: int = e_index_get(m, f, e_load_slot(m, f, src_s, from_ty),
+                          e_load_slot(m, f, i_s, IR_INT), fe)
+    cv: int = promote_container(m, f, ev, fe, te)
+    if cv < 0:
+        unsup("nested list element conversion not supported: " + fe + " -> " + te)
+    if is_heap(m.imports, te) == 1:
+        retain_elem_kind(m, f, cv, own_kind_of(m.imports, te), te)
+    e_call_rt_void(m, f, "pa_list_append",
+                   [e_load_slot(m, f, out_s, to_ty), cv,
+                    e_const_int(m, f, heap_arg_of(m.imports, te))])
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, i_s, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    return e_load_slot(m, f, out_s, to_ty)
+
+def promote_dict_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
+                        kt: str, vf: str, vt: str) -> int:
+    # 键域不变且为简单键域：复制外层字典，值逐个递归 promote。
+    dargs: list[int] = [e_const_int(m, f, hash_key_kind_of(m, kt)),
+                        e_const_int(m, f, own_kind_of(m.imports, kt)),
+                        e_const_int(m, f, own_kind_of(m.imports, vt)),
+                        e_const_int(m, f, -1), e_const_int(m, f, -1)]
+    out: int = e_call_rt(m, f, "pa_dict_new", to_ty, dargs)
+    rc_temp_push_borrowed(m, f, out)
+    out_s: int = fn_slot_new(f, to_ty)
+    store_tmp_slot(m, f, out_s, out, to_ty)
+    src_s: int = fn_slot_new(f, from_ty)
+    store_tmp_slot(m, f, src_s, v, from_ty)
+    keys_ty: str = "list[" + kt + "]"
+    keys: int = e_call_rt(m, f, "pa_dict_keys", keys_ty,
+                          [e_load_slot(m, f, src_s, from_ty)])
+    rc_temp_push_borrowed(m, f, keys)
+    keys_s: int = fn_slot_new(f, keys_ty)
+    store_tmp_slot(m, f, keys_s, keys, keys_ty)
+    n_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, n_s, e_len(m, f, e_load_slot(m, f, keys_s, keys_ty)))
+    i_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, i_s, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "promote.ndict.cond")
+    body: int = fn_new_block(f, "promote.ndict.body")
+    end: int = fn_new_block(f, "promote.ndict.end")
+    loop_mark: list[int] = rc_mark_emit(m, f)
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    c1: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_s, IR_INT),
+                    e_load_slot(m, f, n_s, IR_INT))
+    e_branch(m, f, c1, body, end)
+    fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
+    key: int = e_index_get(m, f, e_load_slot(m, f, keys_s, keys_ty),
+                           e_load_slot(m, f, i_s, IR_INT), kt)
+    oldv: int = e_call_rt(m, f, "pa_dict_get", vf,
+                          [e_load_slot(m, f, src_s, from_ty), key])
+    cv: int = promote_container(m, f, oldv, vf, vt)
+    if cv < 0:
+        unsup("nested dict value conversion not supported: " + vf + " -> " + vt)
+    retain_elem_kind(m, f, key, own_kind_of(m.imports, kt), kt)
+    if is_heap(m.imports, vt) == 1:
+        retain_elem_kind(m, f, cv, own_kind_of(m.imports, vt), vt)
+    e_call_rt_void(m, f, "pa_dict_set",
+                   [e_load_slot(m, f, out_s, to_ty), key, cv])
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, i_s, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    return e_load_slot(m, f, out_s, to_ty)
+
 def promote_set_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
-                    se: str, de: str) -> int:
+                   se: str, de: str) -> int:
     # stage0 promote_container 的 Set 分支（int/bool → float）：set 复用 dict
     # 的键集合，值固定 int 0。
     out: int = e_call_rt(m, f, "pa_dict_new", to_ty, set_ctor_args(m, f, de))
@@ -203,6 +352,59 @@ def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
     fn_switch(f, end)
     return e_load_slot(m, f, out_s, to_ty)
 
+def set_storage_arg(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
+    if src == dst:
+        return v
+    se: str = m.semantic.types.set_element(src)
+    de: str = m.semantic.types.set_element(dst)
+    if se in (IR_INT, IR_BOOL) and de == IR_FLOAT:
+        return promote_set_i2f(m, f, v, src, dst, se, de)
+    if se == de or (se == IR_BOOL and de == IR_INT):
+        return v
+    if (se == "unknown" and de == IR_FLOAT) or (de == "unknown" and se in (IR_FLOAT, IR_BOOL, IR_NONE)):
+        converted: int = gen_empty_set(m, f, dst)
+        flags: int = -1 if se == "unknown" else dynamic_scalar_flags(se)
+        e_call_rt_void(m, f, "pa_set_convert_keys", [converted, v, e_const_int(m, f, flags)])
+        return converted
+    if se == "unknown" and de in (IR_INT, IR_STR):
+        if m.policy.dynamic_values:
+            code: int = e_const_int(m, f, tt_type_code(de))
+            e_call_rt_void(m, f, "pa_set_check_keys", [v, code])
+        return v
+    if de == "unknown" and se in (IR_INT, IR_STR):
+        return v
+    unsup("set element mismatch: " + src + " -> " + dst)
+    return -1
+
+
+def set_operand(m: IrMod, f: IrFn, env: Env, arg: Node, dst: str) -> int:
+    src: str = expr_type(m, env, arg)
+    if ty_is_set_ty(src):
+        return set_storage_arg(m, f, gen_expr(m, f, env, arg), src, dst)
+    # 方法接受 iterable，但集合运行库只接收真实哈希表。
+    et: str = keyed_list_elem_ty(m, env, arg)
+    if et == "unknown" and ty_is_tuple_ty(src) == 1 and not src.endswith(", ...]"):
+        seq: int = gen_expr(m, f, env, arg)
+        items: int = gen_empty_set(m, f, "set[unknown]")
+        for i in range(len(m.semantic.types.tuple_elements(src))):
+            key: int = tuple_dynamic_get(m, f, seq, e_const_int(m, f, i), src)
+            rc_inc_unknown(m, f, key)
+            e_call_rt_void(m, f, "pa_dict_set", [items, key, e_const_int(m, f, 0)])
+        return set_storage_arg(m, f, items, "set[unknown]", dst)
+    values: int = gen_seq_as_list(m, f, env, arg)
+    ty: str = "set[" + et + "]"
+    tmp: int = e_call_rt(m, f, "pa_set_from_list", ty, [values] + set_from_list_args(m, f, et))
+    rc_temp_push_borrowed(m, f, tmp)
+    return set_storage_arg(m, f, tmp, ty, dst)
+
+
+def set_pair_type(scope_ctx: PyImportContext, lt: str, rt: str) -> str:
+    if lt != rt and scope_ctx.semantic.types.set_element(lt) in (IR_INT, IR_BOOL):
+        if iter_elem_ty_of(scope_ctx, rt) == IR_FLOAT:
+            return "set[float]"
+    return lt
+
+
 def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 bind_args 的实参转换两步：容器元素域不同先 promote_container，
     # 再做标量/洞 coerce（coerce 对同 kind 容器是空操作）。
@@ -216,6 +418,72 @@ def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
                   " -> " + to_ty)
         v = pc
     return coerce_receiver(m, f, v, from_ty, to_ty)
+
+
+def dict_ctor_keywords(m: IrMod, env: Env, n: Node) -> str:
+    vt: str = ""
+    for group in n.groups:
+        if group.label.startswith("keyword "):
+            ty: str = expr_type(m, env, group.kids[0])
+            if group.label == "keyword **:":
+                ty = m.semantic.types.dict_value(ty)
+            vt = ty if vt == "" else join_elem_ty(vt, ty)
+    return "dict[str, " + vt + "]"
+
+
+def dict_ctor_merge(m: IrMod, f: IrFn, env: Env, n: Node, dst: str, src: int, ty: str) -> int:
+    # 构造器先求值位置源，再构建关键字表；不会修改原字典。
+    kw: int = -1
+    if call_has_keywords(n) == 1:
+        if m.semantic.types.dict_key(dst) not in (IR_STR, "unknown"):
+            unsup("dict constructor keyword requires string keys")
+        pin_borrow(m, f, src)
+        kw = keyword_pack(m, f, env, n, dst, True)
+    if src < 0:
+        return kw
+    out: int = coll_dict_new(m, f, dst)
+    op: str = dict_update_op(m.imports, dst, ty, "dict constructor")
+    e_call_rt_void(m, f, op, [out, src])
+    if kw >= 0:
+        e_call_rt_void(m, f, "pa_dict_update", [out, kw])
+    return out
+
+
+def gen_dict_update_keywords(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node,
+                             args: list[Node], dst: str) -> int:
+    # 先求值所有参数并在临时表中检查重复关键字。只有调用成功，才写入接收者。
+    if len(args) > 1:
+        unsup("dict.update argument count")
+    if m.semantic.types.dict_key(dst) not in (IR_STR, "unknown"):
+        unsup("dict.update keyword requires string keys")
+    recv: int = gen_expr(m, f, env, fn.kids[0])
+    pin_borrow(m, f, recv)
+    src: int = -1
+    op: str = ""
+    if args:
+        op = dict_source_op(m, env, dst, args[0], "dict.update")
+        src = gen_expr(m, f, env, args[0])
+        pin_borrow(m, f, src)
+    kw: int = keyword_pack(m, f, env, n, dst, True)
+    if src >= 0:
+        e_call_rt_void(m, f, op, [recv, src])
+    e_call_rt_void(m, f, "pa_dict_update", [recv, kw])
+    return e_const_none(m, f)
+
+
+def bind_value_arg(m: IrMod, f: IrFn, env: Env, value: Node, v: int, src: str, dst: str,
+                   dynamic_list: bool = True) -> int:
+    # 函数值只保留 ABI 类型，无法证明是裸 list 时按显式动态形参处理。
+    # 间接调用和导入方法同样需要转换容器内容，不能只改指针的静态类型。
+    if src != dst and ((ty_is_dict_ty(src) and ty_is_dict_ty(dst)) or (ty_is_set_ty(src) and ty_is_set_ty(dst))):
+        if dynamic_list and ty_is_dict_ty(dst):
+            check_list_actual(m, f, env, value, src, dst)
+        return bind_coerce_ty(m, f, v, src, dst)
+    if src != dst and ty_is_list_ty(dst) == 1:
+        if dynamic_list:
+            check_list_actual(m, f, env, value, src, dst)
+        return bind_coerce_ty(m, f, v, src, dst)
+    return coerce(m, f, v, src, dst)
 
 # 零参 super()：按定义类的 C3 顺序静态绑定签名，按接收对象的 MRO 动态分派。
 def is_super_receiver(n: Node) -> bool:

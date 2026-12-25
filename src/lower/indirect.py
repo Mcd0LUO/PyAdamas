@@ -111,7 +111,9 @@ def bind_callback_defaults(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: s
     for pos, arg0 in enumerate(args):
         v: int = gen_expr(m, f, env, arg0)
         pin_argument(m, f, v, pins)
-        values[pos] = bind_coerce_ty(m, f, v, expr_type(m, env, arg0), params[pos])
+        src: str = expr_type(m, env, arg0)
+        check_list_actual(m, f, env, arg0, src, params[pos])
+        values[pos] = bind_coerce_ty(m, f, v, src, params[pos])
     for group in n.groups:
         if group.label.startswith("keyword "):
             key: str = group.label[8:len(group.label) - 1]
@@ -120,7 +122,9 @@ def bind_callback_defaults(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: s
                 unsup("invalid callback keyword: " + key)
             value: int = gen_expr(m, f, env, group.kids[0])
             pin_argument(m, f, value, pins)
-            values[index] = bind_coerce_ty(m, f, value, expr_type(m, env, group.kids[0]), params[index])
+            src = expr_type(m, env, group.kids[0])
+            check_list_actual(m, f, env, group.kids[0], src, params[index])
+            values[index] = bind_coerce_ty(m, f, value, src, params[index])
     for i in range(size):
         if values[i] < 0:
             choices: list[int] = []
@@ -242,7 +246,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                 j: int = 0
                 while j < len(ets) and pos_i < nfix:
                     ev: int = e_index_get(m, f, tv, e_const_int(m, f, j), ets[j])
-                    avf.append(coerce(m, f, ev, ets[j], wf[pos_i]))
+                    avf.append(bind_value_arg(m, f, env, a, ev, ets[j], wf[pos_i]))
                     pos_i += 1
                     j += 1
                 i += 1
@@ -262,7 +266,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             idx2: int = 0
             while pos_i < nfix:
                 raw2: int = e_index_get(m, f, s, e_const_int(m, f, idx2), ety)
-                avf.append(coerce(m, f, raw2, ety, wf[pos_i]))
+                avf.append(bind_value_arg(m, f, env, a, raw2, ety, wf[pos_i]))
                 pos_i += 1
                 idx2 += 1
             i += 1
@@ -292,7 +296,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         atf: str = expr_type(m, env, a)
         avv: int = gen_expr(m, f, env, a)
         pin_argument(m, f, avv, pins)
-        avv = coerce(m, f, avv, atf, wf[pos_i])
+        avv = bind_value_arg(m, f, env, a, avv, atf, wf[pos_i])
         avf.append(avv)
         pos_i += 1
         i += 1

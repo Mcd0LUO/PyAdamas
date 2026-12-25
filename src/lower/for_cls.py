@@ -13,7 +13,7 @@
 
 def for_seq_elem_ty(imports_ctx: PyImportContext, ity: str, kind: int) -> str:
     # lower_for_seq 的元素类型判定（在序列求值之前；失败即 fail-closed，
-    # 不发射 IR）。kind：0 list/AnyIterList，1 str，2 bytes（先物化），3 同构 tuple。
+    # 不发射 IR）。kind：0 list/AnyIterList，1 str，2 bytes（先物化），3 tuple。
     # T-COV B05：container_elem_ty2 增补原生类元素（list[pathlib.Path]）。
     ety: str = container_elem_ty2(imports_ctx, ity)
     if kind == 0 and ety == "":
@@ -153,7 +153,9 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     if (kind == 0 or kind == 3) and m.options.level >= 1 and f.is_coro == 0:
         load_blk = f.cur
         load_pos = len(f.blocks[load_blk].insts)
-    if kind == 0 or kind == 3:
+    if kind == 3 and ety == "unknown":
+        ev = tuple_dynamic_get(m, f, sv, iv, ity)
+    elif kind == 0 or kind == 3:
         ev = e_index_get(m, f, sv, iv, ety)
     else:
         curp: int = e_slot_addr(m, f, cp)
@@ -646,7 +648,7 @@ def is_countable_ty(ty: str) -> int:
 
 def count_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
     # lower_for_enumerate/zip 的 ety：str → str；其余容器取 sub[0]
-    # （list 元素 / tuple 首个元素 / dict 键 / set 元素）。
+    # （list 元素 / tuple 同构元素或动态值 / dict 键 / set 元素）。
     if ty == IR_STR:
         return IR_STR
     if ty_is_list_ty(ty) == 1:
@@ -655,10 +657,7 @@ def count_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
             e = "unknown"
         return e
     if ty_is_tuple_ty(ty) == 1:
-        ets: list[str] = scope_ctx.semantic.types.tuple_elements(ty)
-        if not ets:
-            return "unknown"
-        return ets[0]
+        return tuple_iter_elem_ty(scope_ctx, ty)
     if ty_is_dict_ty(ty):
         return scope_ctx.semantic.types.dict_key(ty)
     if len(ty) > 4 and ty.startswith("set["):
@@ -843,6 +842,8 @@ def gen_for_enumerate(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         curp: int = e_slot_addr(m, f, cp)
         ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [seq, iv, curp])
         rc_temp_push_borrowed(m, f, ev)
+    elif ty_is_tuple_ty(sty) == 1 and ety == "unknown":
+        ev = tuple_dynamic_get(m, f, seq, iv, sty)
     else:
         ev = e_index_get(m, f, seq, iv, ety)
     bind_iter_pair(m, f, env, tg, iv, IR_INT, ev, ety)
@@ -1007,6 +1008,8 @@ def gen_for_zip(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         acurp: int = e_slot_addr(m, f, acur)
         eva = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [a, iv, acurp])
         rc_temp_push_borrowed(m, f, eva)
+    elif ty_is_tuple_ty(aty_s) == 1 and ea == "unknown":
+        eva = tuple_dynamic_get(m, f, a, iv, aty_s)
     else:
         eva = e_index_get(m, f, a, iv, ea)
     evb: int = -1
@@ -1016,6 +1019,8 @@ def gen_for_zip(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         bcurp: int = e_slot_addr(m, f, bcur)
         evb = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [b, iv, bcurp])
         rc_temp_push_borrowed(m, f, evb)
+    elif ty_is_tuple_ty(bty_s) == 1 and eb == "unknown":
+        evb = tuple_dynamic_get(m, f, b, iv, bty_s)
     else:
         evb = e_index_get(m, f, b, iv, eb)
     bind_iter_pair(m, f, env, tg, eva, ea, evb, eb)

@@ -1045,6 +1045,9 @@ def lower_capture_facts(m: IrMod) -> None:
         layout.own_field_tys = cl.own_field_tys[:]
         layout.pre_field_n = cl.pre_field_n
         layout.methods = cl.methods[:]
+        if m.policy.dynamic_values:
+            layout.method_kinds = cl.method_kinds[:]
+            layout.method_slots = cl.method_slots[:]
         for sig in cl.method_meta:
             layout.method_meta.append(sig[:])
         for method in cl.method_defs:

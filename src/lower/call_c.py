@@ -212,6 +212,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     if ci2 >= 0 and cls_field_find(m.imports.registry.items[ci2], attr2) >= 0:
                         declared2 = cls_field_annotated(m.imports, ci2, attr2) == 1
                 if declared2:
+                    check_list_actual(m, f, env, args3[0], at2, et2)
                     decl_cross_guard(at2, et2, "list.append")
             at2e: str = at2
             if et2 == "unknown" and at2 == IR_FLOAT:
@@ -440,6 +441,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             source: int = gen_expr(m, f, env, argsi[0])
             it_ty: str = builtin_iter_type(m.imports, itx)
             elem_it: str = generator_elem_ty(it_ty)
+            if ty_is_tuple_ty(itx) == 1:
+                source = tuple_iteration_source(m, f, source, itx, elem_it)
             own_it: int = 4 if elem_it == IR_FLOAT else own_kind_of(m.imports, elem_it)
             it_obj: int = e_call_rt(m, f, "pa_builtin_iter", it_ty,
                 [source, e_const_int(m, f, ik), e_const_int(m, f, own_it)])
@@ -587,6 +590,15 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsl) != 1:
             unsup("list argument count")
         atl: str = expr_type(m, env, argsl[0])
+        if ty_is_tuple_ty(atl) == 1:
+            seq_l: int = gen_expr(m, f, env, argsl[0])
+            elt_l: str = tuple_iter_elem_ty(m.imports, atl)
+            boxed_l: int = tuple_iteration_source(m, f, seq_l, atl, elt_l)
+            if boxed_l != seq_l:
+                return boxed_l
+            copy_l: int = e_call_rt(m, f, "pa_list_copy", "list[" + elt_l + "]", [seq_l])
+            rc_temp_push_borrowed(m, f, copy_l)
+            return copy_l
         ecil: int = enum_cls_of_ty(m.imports, atl)
         if ecil >= 0:
             # list(枚举类对象) = 成员表（容器内建的
@@ -682,7 +694,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args11) != 1:
             unsup("str argument count")
         at11: str = expr_type(m, env, args11[0])
-        if at11 == IR_EXC or is_exc_name(at11):
+        if at11 == IR_EXC or at11 == IR_EXC_OPT or is_exc_name(at11):
             # str(异常值) → pa_exc_value_str（类型转换
             # Exception→Str 的分支）。call.rt 新堆串 + 临时栈（借用口径：
             # 写槽时走 rc_inc，不是 take）。

@@ -50,7 +50,7 @@ int is_await_obj(void* p) {
 
 void await_destroy(void* p) {
     PyAdamasAwait* w = (PyAdamasAwait*)p;
-    pa_rc_dec_unknown(w->result);
+    if (w->result_kind) pa_rc_dec_unknown(w->result);
     if (w->exc) exc_free((PyAdamasException*)w->exc);
     if (w->waiter) pa_rc_dec((void*)w->waiter);
     if (w->task_coro) pa_rc_dec((void*)w->task_coro);
@@ -65,11 +65,12 @@ void await_destroy(void* p) {
 
 void await_gc_release(void* p) {
     PyAdamasAwait* w = (PyAdamasAwait*)p;
-    if (w->result) pa_gc_unref_child((void*)w->result);
+    /* Future 的结果可为整数，不能把非零机器字直接当作堆引用。 */
+    if (w->result_kind) pa_own_gc_unref(2, w->result);
     if (w->waiter) pa_gc_unref_child((void*)w->waiter);
     if (w->task_coro) pa_gc_unref_child((void*)w->task_coro);
     if (w->driver_gen) pa_gc_unref_child((void*)w->driver_gen);
-    if (w->driver_sent) pa_gc_unref_child((void*)w->driver_sent);
+    pa_own_gc_unref(2, w->driver_sent);
     if (w->waiters) pa_gc_unref_child(w->waiters);
     if (w->results) pa_gc_unref_child(w->results);
     if (w->children) pa_gc_unref_child(w->children);
@@ -512,17 +513,13 @@ void start_awaitable(void* obj, void* waiter) {
         return;
     }
     if (w->kind == 4) {
-        if (w->done) {
+        if (w->done || w->waiter) {
+            /* 驱动是一次性的。等待者也可能是 Task 或另一个驱动，不一定是协程帧。 */
+            const char* msg = w->done ? "cannot reuse already awaited async generator operation"
+                                      : "awaitable is already awaited";
             pa_rc_inc(waiter);
-            pa_rc_inc_unknown(w->result);
-            PyAdamasException* e = exc_clone((PyAdamasException*)w->exc);
-            deliver_owned(waiter, w, w->result, e, w->result_kind);
+            deliver_owned(waiter, w, 0, exc_new("RuntimeError", msg), 0);
             pa_rc_dec(w);
-            return;
-        }
-        if (w->waiter) {
-            pa_rc_dec(w);
-            coro_inject(waiter, exc_new("RuntimeError", "awaitable is already awaited"));
             return;
         }
         w->waiter = (int64_t)waiter;
@@ -655,7 +652,7 @@ void deliver_owned(void* waiter, void* child, int64_t value, PyAdamasException* 
             else p[2] = value;
             // 结果已经在帧槽里，下一轮 agen_drive 不能再拿 driver_sent 覆盖。
             g->driver_await_result = 1;
-            p[1] = 0;
+            // 已就绪但仍归原驱动独占，直到 agen_drive 消费此次恢复。
             ready_push(waiter);  // 把 child 的 waiter 引用转交给就绪队列
         } else {
             if (value_kind) pa_rc_dec_unknown(value);
@@ -1112,6 +1109,12 @@ void cancel_suspended(void* c, PyAdamasException* e) {
         return;
     }
     void* w = (void*)p[9];
+    if (is_await_obj(w) && ((PyAdamasAwait*)w)->kind == 4 &&
+        ((PyAdamasAwait*)w)->waiter == (int64_t)c && exc_is_a(e->type, "CancelledError")) {
+        exc_free(e);
+        cancel_chain(w);
+        return;
+    }
     int heap = w && (frame_is_coro(w) || is_await_obj(w));
     int detach_owns = 0;
     if (heap) {
@@ -1130,6 +1133,30 @@ void cancel_suspended(void* c, PyAdamasException* e) {
     }
     coro_inject(c, e);
     pa_gc_unpin(c);
+}
+
+/* 取消会同步摘除 Future 等待者，因此先固定退出时的 Task 集合。
+   只取消一次，随后用正常事件循环推进允许 await 的 finally。 */
+static PyAdamasList* cancel_background_tasks(void) {
+    PyAdamasList* tasks = NULL;
+    for (int64_t i = 0; i < loop_pending->len; ++i) {
+        PyAdamasAwait* t = (PyAdamasAwait*)loop_pending->data[i];
+        if (t->kind != 3 || t->done) continue;
+        if (!tasks) {
+            tasks = pa_list_new(loop_pending->len, 1);
+            pa_gc_pin(tasks);
+            pa_rc_dec(tasks);  /* 快照只保留临时栈这一份引用。 */
+        }
+        pa_rc_inc(t);
+        pa_list_append(tasks, (int64_t)t, 1);
+    }
+    if (tasks) {
+        for (int64_t i = 0; i < tasks->len; ++i) {
+            PyAdamasAwait* t = (PyAdamasAwait*)tasks->data[i];
+            if (!t->cancelled) pa_asyncio_task_cancel(t);
+        }
+    }
+    return tasks;
 }
 
 int64_t pa_asyncio_run(void* coro) {
@@ -1168,7 +1195,26 @@ int64_t pa_asyncio_run(void* coro) {
     pa_rc_inc(coro);
     ready_push(coro);
 
-    while (loop_root_state == 0) {
+    PyAdamasList* closing = NULL;
+    int64_t next_task = 0;
+    void* result_pin = NULL;
+    for (;;) {
+        if (loop_root_state != 0) {
+            if (!closing) {
+                if (!loop_pending->len) break;
+                if (pa_unknown_is_heap(loop_root_result)) {
+                    result_pin = (void*)(uintptr_t)loop_root_result;
+                    if (pa_nanbox_is_ptr(loop_root_result))
+                        result_pin = (void*)(uintptr_t)pa_nanbox_untag_ptr(loop_root_result);
+                    pa_gc_pin(result_pin);
+                }
+                closing = cancel_background_tasks();
+                if (!closing) break;
+            }
+            while (next_task < closing->len &&
+                   ((PyAdamasAwait*)closing->data[next_task])->done) ++next_task;
+            if (next_task == closing->len) break;
+        }
         void* c = ready_pop();
         if (c) {
             /* 刚从就绪队列摘下，只在 C 局部变量里；下面跑的是用户代码（还会
@@ -1202,9 +1248,11 @@ int64_t pa_asyncio_run(void* coro) {
             nanosleep(&ts, NULL);
             continue;
         }
+        if (closing) break;  /* 无剩余事件，保留根协程原来的结果或异常。 */
         loop_root_state = 2;
         loop_root_exc = exc_new("RuntimeError", "event loop stalled: root coroutine is pending");
     }
+    if (closing) pa_gc_unpin(closing);
 
     int64_t result = loop_root_result;
     PyAdamasException* err = loop_root_exc;
@@ -1218,6 +1266,7 @@ int64_t pa_asyncio_run(void* coro) {
     list_clear_owned(loop_timers);
     list_clear_owned(loop_pending);
     list_clear_owned(loop_fds);
+    pa_gc_unpin(result_pin);
     __atomic_store_n(&loop_running, 0, __ATOMIC_RELEASE);
     if (failed) {
         if (!err) err = exc_new("RuntimeError", "event loop failed");

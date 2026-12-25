@@ -97,6 +97,10 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         # 洞），标量交给 coerce；只有「既非数值、也非洞、也非可 promote」的
         # 组合才是真不匹配（保持 fail-closed）。
         wv0: str = want[i + 1]
+        if ty_is_list_ty(wv0) == 1 or (aty != wv0 and ty_is_dict_ty(wv0) and ty_is_dict_ty(aty)):
+            argv.append(bind_method_list_arg(m, f, env, ci, mi, i, args[i], av, aty, wv0))
+            i += 1
+            continue
         if bad_elem_container(m.imports, aty, wv0) == 1:
             pcm: int = promote_container(m, f, av, aty, wv0)
             if pcm < 0:
@@ -108,8 +112,6 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             if aty == "unknown" or wv0 == "unknown" or aty == "" or wv0 == "":
                 hole = True
             elif (is_num_ty(aty) == 1 and is_num_ty(wv0) == 1) or (aty == IR_BOOL and wv0 == IR_INT):
-                hole = True
-            elif ty_is_list_ty(aty) == 1 and ty_is_list_ty(wv0) == 1:
                 hole = True
             elif ty_is_dict_ty(aty) and ty_is_dict_ty(wv0):
                 hole = True

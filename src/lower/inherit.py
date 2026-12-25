@@ -579,7 +579,9 @@ def gen_construct_modbase(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         m.expect = expw4
         pin_argument(m, f, av4, pins)
         want: str = ci.init_ptys[i]
-        if aty != want:
+        if aty != want and (ty_is_list_ty(want) == 1 or ty_is_dict_ty(want) or ty_is_set_ty(want)):
+            av4 = bind_method_list_arg(m, f, env, ci, mi, i, args[i], av4, aty, want)
+        elif aty != want:
             if aty == "unknown" or want == "unknown" or (want == IR_FLOAT and (aty == IR_INT or aty == IR_BOOL)):
                 av4 = coerce(m, f, av4, aty, want)
             elif not (aty == IR_BOOL and want == IR_INT):

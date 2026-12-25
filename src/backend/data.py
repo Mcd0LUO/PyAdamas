@@ -262,10 +262,12 @@ def dyn_field_entry(off: int, ty: str) -> int:
     return off
 
 
-def dyn_named_method(m: Module, ci: int, name: str, fn: Func, fl: int) -> list[int]:
+def dyn_named_method(m: Module, ci: int, name: str, fn: Func, fl: int, mi: int = -1) -> list[int]:
     # class_info 的 call_sig 排除接收者；参数个数不能由 ABI 参数总数代替。
     cl: ClassLayout = m.layouts[ci]
     j: int = idx_in_list(name, cl.methods)
+    if mi >= 0 and mi < len(cl.methods) and cl.methods[mi] == name:
+        j = mi
     if j < 0:
         fail("missing dynamic method declaration: " + name)
     sig: list[int] = cl.method_meta[j]

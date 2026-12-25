@@ -537,6 +537,17 @@ static int dyn_attr_chain(void* obj, PyAdamasStr* name_s, const char* name,
         *out = dyn_call_getattr_entry(obj, name_s, go);
         return 1;
     }
+    const int64_t* me = find_entry(vt, name);
+    if (me) {
+        const int kind0 = (int)((me[2] >> PA_DYN_FLAG_KIND_SHIFT) & 3);
+        if (kind0 == 3) {
+            int64_t impl = me[5] ? me[5] : vt[me[1]];
+            if (!impl) return 0;
+            int64_t (*getter)(int64_t) = (int64_t (*)(int64_t))(uintptr_t)impl;
+            *out = getter((int64_t)(uintptr_t)obj);
+            return 1;
+        }
+    }
     // P5 ①：实例字典优先（CPython 语义；dict 与静态字段名不相交，顺序不改变旧行为）。
     int64_t dv = 0;
     if (dyn_dict_hit(obj, name_s, &dv)) {
@@ -585,7 +596,6 @@ static int dyn_attr_chain(void* obj, PyAdamasStr* name_s, const char* name,
     // P6 ①：方法也是属性（CPython 的 type 层函数描述符 → 绑定方法值）。
     // 只有普通实例方法能这么表示；static/class/property getter 维持旧口径
     // （继续落到 __getattr__/AttributeError，不静默造错值）。
-    const int64_t* me = find_entry(vt, name);
     if (me) {
         int64_t bm = dyn_make_bound_method(obj, me, vt, name);
         if (bm) {
@@ -787,6 +797,19 @@ void pa_dyn_set_attr(void* obj, PyAdamasStr* name_s, int64_t value) {
         dyn_fail("TypeError", "dynamic attribute write: receiver is not an instance");
     int64_t* vt = *(int64_t**)obj;
     if (!vt) dyn_fail("TypeError", "dynamic attribute write: receiver has no vtable");
+    char setname[264];
+    snprintf(setname, sizeof setname, "@set:%s", name);
+    const int64_t* se = find_entry(vt, setname);
+    if (se) {
+        int64_t impl = se[5] ? se[5] : vt[se[1]];
+        if (!impl) dyn_fail("AttributeError", "property '%s' has no setter", name);
+        int64_t (*setter)(int64_t, int64_t) = (int64_t (*)(int64_t, int64_t))(uintptr_t)impl;
+        setter((int64_t)(uintptr_t)obj, value);
+        return;
+    }
+    const int64_t* pe = find_entry(vt, name);
+    if (pe && (int)((pe[2] >> PA_DYN_FLAG_KIND_SHIFT) & 3) == 3)
+        dyn_fail("AttributeError", "property '%s' has no setter", name);
     const int64_t* mro = (const int64_t*)(uintptr_t)(vt - 10)[0];
     if (mro) {
         int64_t n = mro[0];
@@ -847,10 +870,7 @@ void pa_dyn_set_attr(void* obj, PyAdamasStr* name_s, int64_t value) {
             }
         }
     }
-    dyn_fail("AttributeError",
-             "dynamic attribute '%s' is not a plain field (property/dict writes are not "
-             "supported dynamically yet; add a type annotation or isinstance narrowing)",
-             name);
+    pa_attr_set(obj, name_s, value);
 }
 
 // ── P5 收尾：unknown 接收者的「取属性 → 调用」兜底 ──────────────

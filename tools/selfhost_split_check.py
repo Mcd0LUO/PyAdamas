@@ -877,7 +877,27 @@ POST_SPLIT_EDITS = {
               "声明容器元素检查与显式动态形参保留、字典构造与解包、星号缺省分支、动态列表读取和 pop 所有权分档",
               "c8606d035216460b",
               "已标注的实例字段保留声明类型，重赋值只在实际降级时检查，不在布局扫描中重复推断",
-              "c4e7814e9d64c5d9"),
+              "c4e7814e9d64c5d9",
+              "列表实参统一检查与提升，导入签名保留动态列表信息；嵌套别名与切片、extend 批量写入预检",
+              "5f11a49fb10c78ea",
+              "字典批量写入统一键值判定、整数到浮点提升及动态装箱；update 关键字先暂存再合并",
+              "67f2172b83b2b327",
+              "集合哈希域统一、元组动态下标和解包长度、字典默认值及推导式表示",
+              "2a2bdbaeb6771819",
+              "嵌套元组隔离外层列表注解，规范序列化保留空集严格 join",
+              "e126a0ca17a7acf0",
+              "异步生成器通过异常恢复执行可挂起的关闭清理，引用归零保留同步重放",
+              "4ea00b2163f99287",
+              "异构元组迭代按位置装箱，动态集合暂存转换，跨模块字典数值提升",
+              "8d48ce27cca8c726",
+              "异构元组迭代与动态装箱、嵌套容器调用证据、可空异常字符串",
+              "12ecae9c70e15b99",
+              "动态属性协议与 object 反射、严格 zip、嵌套容器表示冲突拒编与赋值提升",
+              "fce5a0fb4dd093da",
+              "zip()/zip(x) 参数形态与严格关键字求值顺序",
+              "df6e0de0b0308d81",
+              "嵌套 list/dict 容器递归提升、元组元素嵌套检测及字面量转换",
+              "945bb4834df14dd5"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1277,8 +1297,10 @@ POST_SPLIT_EDITS = {
               "076053a960343850",
               "Win64 接入 O2 优化门控：machine_schedule、ra_reuse_saved、P33/P34 与 index.set 快路径（P28 的 Win64 旧单包络路径自此改为 CFG 位集；P30 SIMD 仍仅 SysV）",
               "76336351501fb539",
-              "Win64 O2 后端优化/新分片及编译器内部 IR 字符串池原始字节直通（b05_asm_raw_str 经 object 槽直通，避免严格 UTF-8 decode）",
-              "c90f3b91dd42ffc4"),
+             "Win64 O2 后端优化/新分片及编译器内部 IR 字符串池原始字节直通（b05_asm_raw_str 经 object 槽直通，避免严格 UTF-8 decode）",
+              "c90f3b91dd42ffc4",
+              "动态方法/property 的 bool 返回值装箱与 vtable property 种类标志",
+              "ea68914980154559"),
     # P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

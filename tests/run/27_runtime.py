@@ -101,15 +101,16 @@ async def shared_future() -> int:
 print(asyncio.run(shared_future()))
 
 
-async def child_task():
+async def child_task(started: Future[int]):
     try:
+        started.set_result(1)
         await asyncio.sleep(10)
     finally:
         print("b cleanup")
 
 
-async def canceller() -> int:
-    t = asyncio.create_task(child_task())
+async def canceller(started: Future[int]) -> int:
+    t = asyncio.create_task(child_task(started))
     try:
         v = await t
         return v
@@ -118,8 +119,9 @@ async def canceller() -> int:
 
 
 async def cascade() -> int:
-    ta = asyncio.create_task(canceller())
-    await asyncio.sleep(0.001)
+    started = asyncio.Future()
+    ta = asyncio.create_task(canceller(started))
+    await started
     ta.cancel()
     try:
         v = await ta
@@ -132,22 +134,26 @@ async def cascade() -> int:
 print(asyncio.run(cascade()))
 
 
-async def child(name: str) -> int:
+async def child(name: str, started: Future[int]) -> int:
     try:
+        started.set_result(1)
         await asyncio.sleep(10)
         return 1
     finally:
         print("child cleanup " + name)
 
 
-async def grouped() -> int:
-    vals = await asyncio.gather(child("a"), child("b"))
+async def grouped(first: Future[int], second: Future[int]) -> int:
+    vals = await asyncio.gather(child("a", first), child("b", second))
     return vals[0]
 
 
 async def gather_cascade() -> int:
-    t = asyncio.create_task(grouped())
-    await asyncio.sleep(0.001)
+    first = asyncio.Future()
+    second = asyncio.Future()
+    t = asyncio.create_task(grouped(first, second))
+    await first
+    await second
     t.cancel()
     try:
         v = await t

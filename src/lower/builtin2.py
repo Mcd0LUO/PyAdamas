@@ -255,7 +255,7 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
         return v
     if ty_is_tuple_ty(ty) == 1:
         out[0] = seq_elem_ty_l(m.imports, ty)
-        return v
+        return tuple_iteration_source(m, f, v, ty, out[0])
     if ty == IR_STR:
         out[0] = IR_STR
         r: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
@@ -312,7 +312,8 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
     unsup("cannot iterate in builtin: " + ty)
     return v
 
-def gen_zip_keywords(m: IrMod, f: IrFn, n: Node) -> None:
+def gen_zip_keywords(m: IrMod, f: IrFn, n: Node) -> Node:
+    strict_node: Node = empty_node()
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -322,11 +323,12 @@ def gen_zip_keywords(m: IrMod, f: IrFn, n: Node) -> None:
             kv: list[Node] = n.groups[ig].kids
             if len(kv) != 1:
                 unsup("zip keyword shape")
-            hd: str = kv[0].head
-            if hd != "Constant(False)":
-                unsup("zip(strict=...) requires literal False")
-            e_const_bool(m, f, 0)
+            if kv[0].kind == "LEAF" and kv[0].head == "Constant(False)":
+                e_const_bool(m, f, 0)
+            else:
+                strict_node = kv[0]
         ig += 1
+    return strict_node
 
 def zip_seq_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int:
     # 空 list 字面量作 zip 实参时保持元素洞 list[unknown]（typed literal）。
@@ -339,18 +341,18 @@ def zip_seq_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int
     return seq_as_list_lower(m, f, env, arg, out)
 
 def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    gen_zip_keywords(m, f, n)
+    strict_node: Node = gen_zip_keywords(m, f, n)
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) == 1 and args[0].kind == "BIN" and args[0].head == "Starred":
         inner: list[Node] = args[0].kids
         if len(inner) != 1:
             unsup("zip starred shape")
         outer: int = gen_expr(m, f, env, inner[0])
-        out: int = e_call_rt(m, f, "pa_zip_star", "list[unknown]", [outer])
+        out: int = e_call_rt(m, f, "pa_zip_star_strict" if strict_node.kind != "" else "pa_zip_star", "list[unknown]", [outer] + zip_strict_args(m, f, env, strict_node))
         rc_temp_push_borrowed(m, f, out)
         return out
-    if len(args) > 2:
-        # 0.952：3+ 参形式先逐参物化成 list 组成 rows，再 pa_zipn_list。
+    if len(args) != 2:
+        # 0/1/3+ 参形式先逐参物化成 list 组成 rows，再 pa_zipn_list。
         rows_ty: str = "list[list[unknown]]"
         n_v: int = e_const_int(m, f, len(args))
         k_v: int = e_const_int(m, f, 1)
@@ -368,19 +370,10 @@ def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             one9: int = e_const_int(m, f, 1)
             e_call_rt_void(m, f, "pa_list_append", [rows, col, one9])
             i1 += 1
-        vt: str = "list[tuple["
-        i2: int = 0
-        while i2 < len(elems):
-            if i2 > 0:
-                vt += ", "
-            vt += elems[i2]
-            i2 += 1
-        vt += "]]"
+        vt: str = zip_rows_ty(elems)
         # 直接返回 call_runtime（**不** push_temp）：for 源的两件套由
         # lower_for_seq 的「借用序列补引用」补齐。
-        return e_call_rt(m, f, "pa_zipn_list", vt, [rows])
-    if len(args) != 2:
-        unsup("zip argument count")
+        return e_call_rt(m, f, "pa_zipn_list_strict" if strict_node.kind != "" else "pa_zipn_list", vt, [rows] + zip_strict_args(m, f, env, strict_node))
     se1: list[str] = [""]
     se2: list[str] = [""]
     ex0: str = m.expect
@@ -388,7 +381,7 @@ def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     b: int = zip_seq_lower(m, f, env, args[1], se2)
     m.expect = ex0
     ty: str = "list[tuple[" + se1[0] + ", " + se2[0] + "]]"
-    v: int = e_call_rt(m, f, "pa_zip2_list", ty, [a, b])
+    v: int = e_call_rt(m, f, "pa_zip2_list_strict" if strict_node.kind != "" else "pa_zip2_list", ty, [a, b] + zip_strict_args(m, f, env, strict_node))
     rc_temp_push_borrowed(m, f, v)
     return v
 
@@ -774,8 +767,8 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         args: list[Node] = maybe_grp(n, "args:")
         if len(args) == 1 and args[0].kind == "BIN" and args[0].head == "Starred":
             return "list[unknown]"
-        if len(args) < 2:
-            unsup("zip expects at least two iterables")
+        if len(args) == 0:
+            return "list[unknown]"
         zty: str = "list[tuple["
         iz: int = 0
         while iz < len(args):
@@ -959,6 +952,7 @@ def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) ->
     # 元组/列表解包赋值（expr_assign_target 的 Tuple 目标）：逐元素
     # const.int(i) + index.get 后递归赋值；元素静态类型按源序列 sub 取。
     k: int = len(tg.kids)
+    v = unpack_source(m, f, v, vty, k)
     tuple_src: int = ty_is_tuple_ty(vty)
     list_src: bool = False
     ets: list[str] = []
@@ -1030,11 +1024,9 @@ def infer_unpack_elem(m: IrMod, env: Env, tg: Node, ty: str) -> None:
 
 
 def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
-    # 函数内元组解包目标的类型推断（typecheck 逐元素定型）。
     ttys: list[str] = m.semantic.types.tuple_elements(ty)
-    # list 源解包与 gen_tuple_unpack 一致，按元素类型逐项推断。
-    if ty_is_list_ty(ty) == 1:
-        le0: str = m.semantic.types.list_element(ty)
+    if ty == "unknown" or ty_is_list_ty(ty) == 1 or (len(ttys) == 2 and ttys[1] == "..."):
+        le0: str = ttys[0] if ttys else m.semantic.types.list_element(ty)
         if le0 == "":
             le0 = "unknown"
         k0: int = 0

@@ -291,11 +291,16 @@ def build_class_meta(m: Module, src: Src) -> None:
         while mi < len(methods):
             mn: str = methods[mi]
             slot: int = -1
-            k = 0
-            while k < len(vt):
-                if meth_of_slot[k] == mn:
-                    slot = k
-                k += 1
+            if i < len(m.layouts) and mi < len(m.layouts[i].method_slots):
+                slot = m.layouts[i].method_slots[mi]
+                if slot < 0 or slot >= len(vt):
+                    slot = -1
+            if slot < 0:
+                k = 0
+                while k < len(vt):
+                    if meth_of_slot[k] == mn:
+                        slot = k
+                    k += 1
             if slot < 0:
                 fail("method not in vtable: " + cname + "." + mn)
             f: Func = m.funcs[vt[slot]]
@@ -309,8 +314,17 @@ def build_class_meta(m: Module, src: Src) -> None:
                 is_static_m = 1
             if len(f.params) < 1 and is_static_m == 0:
                 fail("method without self param: " + cname + "." + mn)
+            mkind: int = 0
+            has_mkind: bool = i < len(m.layouts) and mi < len(m.layouts[i].method_kinds)
+            if has_mkind:
+                mkind = m.layouts[i].method_kinds[mi]
+            meta_name: str = mn
+            if mkind == 4:
+                meta_name = "@set:" + mn
+            elif mkind == 5:
+                meta_name = "@del:" + mn
             own.append(slot)
-            ns_names.append(mn)
+            ns_names.append(meta_name)
             ns_slots.append(slot)
             ns_min.append(len(f.params) - (1 - is_static_m))
             ns_max.append(len(f.params) - (1 - is_static_m))
@@ -329,10 +343,21 @@ def build_class_meta(m: Module, src: Src) -> None:
                 fl = fl | 32
             # 导入类的方法表也记录默认参数、可变参数等反射约束。
             if dynamic == 1 or (m.plan.identity.entry == 0 and i < len(m.layouts)):
-                sig: list[int] = dyn_named_method(m, i, mn, f, fl)
+                sig: list[int] = dyn_named_method(m, i, mn, f, fl, mi)
                 ns_min[mi] = sig[0]
                 ns_max[mi] = sig[1]
                 fl = sig[2] if dynamic == 1 else sig[2] & 255
+            if has_mkind:
+                dk: int = 0
+                if mkind == 1:
+                    dk = 1
+                elif mkind == 2:
+                    dk = 2
+                elif mkind == 3 or mkind == 4 or mkind == 5:
+                    dk = 3
+                fl = (fl & ~(3 << 6)) | (dk << 6)
+            if has_mkind and f.ret == "bool":
+                fl = fl | 8192
             ns_flags.append(fl)
             mi += 1
         # own_slots 的顺序来自 class_lower.cpp 的 std::map<string, SlotPlan>
@@ -490,7 +515,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
                 emit(st, q(str(nmf)))
                 emit(st, q(str(m.ns_min[i][k])))
                 emit(st, q(str(m.ns_max[i][k])))
-                if (nmf & 67) != 0 and (nmf & 32) == 0:
+                if ((nmf & 67) != 0 or (nmf & 8192) != 0) and (nmf & 32) == 0:
                     emit(st, q(".Ldynw" + str(i) + "_" + str(k)))
                 else:
                     emit(st, "\t.quad 0")
@@ -542,7 +567,7 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
         k: int = 0
         while k < len(m.ns_names[i]):
             fl: int = m.ns_flags[i][k]
-            if (fl & 67) != 0 and (fl & 32) == 0:
+            if ((fl & 67) != 0 or (fl & 8192) != 0) and (fl & 32) == 0:
                 if st.abi.win64 == 1:
                     abi_emit_dynw_win64(m, st, i, k, fl)
                     k += 1
@@ -560,7 +585,7 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                 slot2: int = m.ns_slots[i][k]
                 f2: Func = m.funcs[vt2[slot2]]
                 aks: list[int] = []
-                first: int = 0 if (fl & 64) != 0 else 1
+                first: int = 0 if ((fl >> 6) & 3) == 1 else 1
                 ai2: int = first
                 while ai2 < len(f2.params):
                     if is_fp_ty(f2.params[ai2].ty) == 1:
@@ -608,6 +633,9 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                 emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
                 if (fl & 2) != 0:
                     emit(st, "\tcall pa_any_from_f64")
+                elif (fl & 8192) != 0:
+                    emit(st, "\tmovq %rax, %rdi")
+                    emit(st, "\tcall pa_dyn_bool")
                 emit(st, "\tleave")
                 emit(st, "\t.cfi_def_cfa %rsp, 8")
                 emit(st, "\tret")

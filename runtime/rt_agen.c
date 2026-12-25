@@ -115,25 +115,37 @@ void agen_drive(PyAdamasAwait* d) {
     // driver_sent（普通 anext 是 0）覆盖 p[2]。
     int internal = d->driver_await_result != 0;
     d->driver_await_result = 0;
+    d->pending = 0;
+    if (d->cancelled) {
+        d->cancelled = 0;
+        if (!internal) {
+            driver_complete(d, 0, exc_new("CancelledError", ""));
+            return;
+        }
+        if (!p[8]) {
+            pa_rc_dec_unknown(p[2]);
+            p[2] = 0;
+            p[8] = (int64_t)exc_new("CancelledError", "");
+        }
+    }
 
-    if (closing) {
+    if (p[1] == 3 && !internal) {
+        driver_complete(d, 0, exc_new("RuntimeError", "async generator is already running"));
+        return;
+    }
+    if (closing && !internal) {
         if (p[1] == 1 || p[1] == 2) {
             driver_complete(d, 0, NULL);
             return;
         }
-        if (p[1] == 3) {
-            // 正在等内部对象：把 GeneratorExit 注入挂起点，让 finally 展开。
-            if (p[8]) exc_free((PyAdamasException*)p[8]);
-            p[8] = (int64_t)exc_new("GeneratorExit", "");
-            p[1] = 0;
-        } else if (p[0] == 0) {
+        if (p[0] == 0) {
             // 从未启动：不执行函数体。
             p[1] = 1;
+            pa_gen_release_slots(g);
             driver_complete(d, 0, NULL);
             return;
-        } else {
-            p[5] = 1;  // 走生成代码的 close 清理分发
         }
+        p[8] = (int64_t)exc_new("GeneratorExit", "");
     } else if (throwing) {
         if (p[1] == 1 || p[1] == 2) {
             exc_free((PyAdamasException*)d->driver_throw);
@@ -158,27 +170,15 @@ void agen_drive(PyAdamasAwait* d) {
             driver_complete(d, 0, e);
             return;
         }
-        if (p[1] == 3) {
-            driver_complete(d, 0, exc_new("RuntimeError", "async generator is already running"));
-            return;
-        }
     }
 
     p[1] = 0;
-    if (!closing) p[5] = 0;
+    p[5] = 0;
     p[9] = 0;
     int64_t sent = d->driver_sent;
     d->driver_sent = 0;
     if (!internal) p[2] = sent;
     else if (sent) pa_rc_dec_unknown(sent);  // 内部恢复不应携带 send 值
-    if (internal && (closing || throwing)) {
-        // close/throw 抢在结果被消费之前：注入的异常取代刚送达的值，
-        // 帧不会再读 p[2]，当场释放。
-        if (p[2]) {
-            pa_rc_dec_unknown(p[2]);
-            p[2] = 0;
-        }
-    }
     PyAdamasHandler h;
     h.prev = handler_top;
     h.mark = pa_rc_mark();
@@ -227,16 +227,12 @@ void agen_drive(PyAdamasAwait* d) {
     p[2] = 0;
     if (sent) pa_rc_dec_unknown(sent);
     int64_t status = p[1];
-    if (closing) {
-        // close 分发正常走完，或注入的 GeneratorExit 被 finally 吞掉。
-        driver_complete(d, 0, NULL);
-        return;
-    }
     if (status == 3) {
         // 生成器在等内部 awaitable：把驱动对象挂上去。
         void* w = (void*)p[3];
         p[3] = 0;
         p[9] = (int64_t)w;
+        d->pending = 1;
         p[1] = 3;  // 标记：正在等内部对象，禁止并发 anext
         if (frame_is_coro(w)) {
             int64_t* q = (int64_t*)w;
@@ -259,7 +255,8 @@ void agen_drive(PyAdamasAwait* d) {
         return;
     }
     if (status == 1) {
-        agen_exhausted(d);
+        if (closing) driver_complete(d, 0, NULL);
+        else agen_exhausted(d);
         return;
     }
     if (status == 2) {
@@ -272,6 +269,11 @@ void agen_drive(PyAdamasAwait* d) {
     {
         int64_t v = p[3];
         p[3] = 0;
+        if (closing) {
+            pa_rc_dec_unknown(v);
+            driver_complete(d, 0, exc_new("RuntimeError", "async generator ignored GeneratorExit"));
+            return;
+        }
         if (d->driver_default) v = pa_dynamic_scalar(v, d->driver_default - 1);
         driver_complete(d, v, NULL);
     }

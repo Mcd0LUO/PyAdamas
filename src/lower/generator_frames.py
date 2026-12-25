@@ -598,13 +598,13 @@ def builtin_iter_kind(ty: str) -> int:
         return 4
     if ty_is_range_ty(ty):
         return 5
+    if ty == "unknown":
+        return 6
     return -1
 
 
 def builtin_iter_type(imports_ctx: PyImportContext, ty: str) -> str:
     et: str = seq_elem_ty_l(imports_ctx, ty)
-    if ty_is_tuple_ty(ty) == 1 and et == "unknown" and ty != "tuple[]":
-        unsup("heterogeneous tuple iterator")
     return "generator[" + et + "]"
 
 
@@ -1037,7 +1037,7 @@ def replay_close_stack(m: IrMod, f: IrFn, env: Env, entries: list[CleanupEntry],
 
 
 def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
-                     close_states: list[int]) -> None:
+                     close_states: list[int], sync_only: bool = False) -> None:
     # Replaying finally may emit additional suspension states (yield from).
     cursor: int = 0
     while cursor < len(f.gen_states):
@@ -1050,12 +1050,20 @@ def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
         delegate: int = delegate_at(f, index).child_slot
         needs_close: bool = delegate >= 0
         has_except: bool = False
+        may_suspend: bool = False
         for entry in entries:
+            if sync_only:
+                if entry.kind == "awith":
+                    may_suspend = True
+                elif entry.kind == "finally":
+                    for stmt in entry.body:
+                        if async_subtree_has_await(stmt, 2) or stmt.head in ("For async", "With async"):
+                            may_suspend = True
             if entry.kind == "handler":
                 has_except = True
             if ck_runtime_handler(entry.kind):
                 needs_close = True
-        if not needs_close:
+        if not needs_close or may_suspend:
             continue
         block: int = fn_new_block(f, "g.close")
         fn_switch(f, block)

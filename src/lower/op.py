@@ -54,14 +54,12 @@ def bad_elem_ty(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int:
         if elem_domain_diff(se, de) == 1:
             return 1
         sk: int = cont_kind(se)
-        if sk != 0 and sk == cont_kind(de) and (sk == 1 or sk == 2):
-            return bad_elem_ty(scope_ctx, se, de)
+        if sk != 0 and sk == cont_kind(de):
+            return bad_elem_nested(scope_ctx, se, de)
         return 0
-    if fk == 3:
-        if elem_domain_diff(scope_ctx.semantic.types.dict_key(from_ty), scope_ctx.semantic.types.dict_key(to_ty)) == 1:
-            return 1
-        return elem_domain_diff(scope_ctx.semantic.types.dict_value(from_ty), scope_ctx.semantic.types.dict_value(to_ty))
-    return elem_domain_diff(scope_ctx.semantic.types.set_element(from_ty), scope_ctx.semantic.types.set_element(to_ty))
+    if fk == 3 or fk == 4:
+        return bad_elem_members(scope_ctx, from_ty, to_ty, fk)
+    return 0
 def promote_container_pa(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # 容器元素加宽：list[int|bool|float|str] → list[big] 与
     # set[...] → set[big] 的拷贝循环（新容器逐元素类型转换 + retain + 写入）。
@@ -179,19 +177,52 @@ def dict_dunder_slots(scope_ctx: PyImportContext, kt: str) -> list[int]:
 # A plain dictionary conversion preserves the pointer, not the payload ABI.
 # Bind the representation while each value of the literal can still be coerced.
 def dynamic_dict_literal(n: Node, want: str) -> bool:
+    if n.kind == "DCMP" and ty_is_dict_ty(want):
+        return True
     if n.kind == "LABELED" and n.head == "Dict" and ty_is_dict_ty(want):
         return True
     return False
 
-def dict_update_op(scope_ctx: PyImportContext, dst: str, src: str) -> str:
-    if scope_ctx.semantic.types.dict_value(dst) == "unknown":
-        if scope_ctx.semantic.types.dict_value(src) == IR_FLOAT:
+def dict_update_op(scope_ctx: PyImportContext, dst: str, src: str, where: str = "dict update") -> str:
+    # 批量写入只复制外层；键必须沿用目标哈希域，值按实际存储表示转换。
+    if not ty_is_dict_ty(src):
+        unsup(where + " requires a dictionary, got " + src)
+    kt: str = scope_ctx.semantic.types.dict_key(dst)
+    sk: str = scope_ctx.semantic.types.dict_key(src)
+    vt: str = scope_ctx.semantic.types.dict_value(dst)
+    sv: str = scope_ctx.semantic.types.dict_value(src)
+    if sk != kt:
+        if kt != "unknown" or sk not in (IR_INT, IR_STR):
+            unsup(where + " key type mismatch: " + sk + " -> " + kt)
+    if sv == vt:
+        return "pa_dict_update"
+    if vt == "unknown":
+        if sv == IR_FLOAT:
             return "pa_dict_update_f64"
-        if scope_ctx.semantic.types.dict_value(src) == IR_BOOL:
+        if sv == IR_BOOL:
             return "pa_dict_update_bool"
-    return "pa_dict_update"
+        if sv == IR_NONE:
+            return "pa_dict_update_none"
+        return "pa_dict_update"
+    if vt == IR_FLOAT and sv in (IR_INT, IR_BOOL):
+        return "pa_dict_update_i2f"
+    check_dynamic_list_alias(sv, vt)
+    if sv == "list[float]" and vt == "list[unknown]":
+        # 只共享带浮点表示标记的列表，不复制或改写其中的元素。
+        return "pa_dict_update"
+    unsup(where + " value type mismatch: " + sv + " -> " + vt)
+    return ""
+
+
+def dict_source_op(m: IrMod, env: Env, dst: str, source: Node, where: str) -> str:
+    if source.head == "Dict" and not source.groups:
+        return "pa_dict_update"
+    return dict_update_op(m.imports, dst, expr_type(m, env, source), where)
+
 
 def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
+    if n.kind == "DCMP":
+        return gen_comp(m, f, env, n, want)
     # 字典降级：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)
     # 后按源码顺序逐个 pa_dict_set / pa_dict_update（`**` 解包）；堆键/堆值先
     # retain_elem 一份引用。want 非空时按目标存储类型构造（typed literal：
@@ -219,20 +250,10 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         if lab == "unpack:":
             gi += 1
             uvn: Node = n.groups[gi].kids[0]
-            src_ty: str = expr_type(m, env, uvn)
-            if not ty_is_dict_ty(src_ty):
-                unsup("dict unpack non-dict")
-            update: str = dict_update_op(m.imports, ty, src_ty)
-            # 批量更新只有 float/bool → unknown 有专门的装箱路径。
-            sk: str = m.semantic.types.dict_key(src_ty)
-            sv: str = m.semantic.types.dict_value(src_ty)
             if uvn.head == "Dict" and not uvn.groups:
                 gi += 1
                 continue
-            if sk != kt or (sv != vt and update == "pa_dict_update"):
-                decl_cross_guard(src_ty, ty, "dict unpack")
-                if sk != kt or vt != "unknown":
-                    unsup("dict unpack requires element conversion: " + src_ty + " -> " + ty)
+            update: str = dict_source_op(m, env, ty, uvn, "dict unpack")
             uv: int = gen_expr(m, f, env, uvn)
             e_call_rt_void(m, f, update, [d, uv])
             gi += 1
@@ -254,9 +275,19 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         if take_owned_fresh(m, f, k, kt, kty) == 0:
             retain_elem_kind(m, f, k, own_kind_of(m.imports, kt), kty)
         vty: str = expr_type(m, env, vn)
-        if want != "":
-            decl_cross_guard(vty, vt, "dict literal value")
-        v: int = gen_expr(m, f, env, vn)
+        if boxed_list_literal(vn, vty, vt):
+            v: int = gen_list_typed_literal(m, f, env, vn, vt, 1)
+            vty = vt
+        else:
+            if want != "":
+                decl_cross_guard(vty, vt, "dict literal value")
+            v = gen_expr(m, f, env, vn)
+        if bad_elem_ty(m.imports, vty, vt) == 1:
+            pv: int = promote_container(m, f, v, vty, vt)
+            if pv < 0:
+                unsup("dict literal value conversion not supported: " + vty + " -> " + vt)
+            v = pv
+            vty = vt
         v = coerce_receiver(m, f, v, vty, vt)
         if take_owned_fresh(m, f, v, vt, vty) == 0:
             retain_elem_kind(m, f, v, own_kind_of(m.imports, vt), vty)
@@ -316,7 +347,7 @@ def builtin_dict_ty(m: IrMod, env: Env, n: Node) -> str:
     # cov-set：内建 dict()/dict(d)/dict(pairs)/dict(**kwargs) 的静态结果类型
     # （typecheck 口径；空实参在带注解期望时取注解类型，见实现）。
     db0: list[Node] = maybe_grp(n, "args:")
-    if len(db0) == 0 and m.expect[0:5] == "dict[":
+    if (len(db0) == 0 or m.policy.call_binding) and m.expect[0:5] == "dict[":
         return m.expect
     return builtin_dict_call_ty(m, env, n)
 
@@ -806,7 +837,7 @@ def gen_dict_union(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
     b: int = gen_expr(m, f, env, n.kids[1])
     v: int = e_call_rt(m, f, "pa_dict_copy", lt, [a])
     rc_temp_push(m, f, v)
-    e_call_rt_void(m, f, dict_update_op(m.imports, lt, expr_type(m, env, n.kids[1])), [v, b])
+    e_call_rt_void(m, f, dict_source_op(m, env, lt, n.kids[1], "dict union"), [v, b])
     return v
 
 

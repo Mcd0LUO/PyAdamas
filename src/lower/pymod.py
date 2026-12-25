@@ -169,6 +169,13 @@ class PyFunctionSignature:
         self.defaults: list[str] = defs
         self.names: list[str] = names
         self.ret: str = ret
+        # ABI 文本不区分裸 list 与 list[object]，按名字保留显式动态形参。
+        self.dynamic_lists: list[str] = []
+
+    def record_list_params(self, fn: Node) -> None:
+        for arg in fn.args_info:
+            if lh_ann_explicit_unknown(arg.ann) == 1:
+                self.dynamic_lists.append(arg.name)
 
 
 class PyModuleConstant:
@@ -577,11 +584,13 @@ def pymod_ftype(params: list[str], defs: list[str], ret: str) -> str:
     return s
 
 
-def pymod_add_fn(imports_ctx: PyImportContext, mod: str, name: str, params: list[str], defs: list[str], pnames: list[str], ret: str) -> None:
+def pymod_add_fn(imports_ctx: PyImportContext, mod: str, name: str, params: list[str], defs: list[str], pnames: list[str], ret: str) -> PyFunctionSignature:
     key: str = mod + "." + name
     if key not in imports_ctx.fn_index:
         imports_ctx.fn_index[key] = len(imports_ctx.functions)
-    imports_ctx.functions.append(PyFunctionSignature(key, params, defs, pnames, ret))
+    signature: PyFunctionSignature = PyFunctionSignature(key, params, defs, pnames, ret)
+    imports_ctx.functions.append(signature)
+    return signature
 
 
 def pymod_add_const(imports_ctx: PyImportContext, mod: str, name: str, ty: str) -> None:
@@ -663,7 +672,8 @@ def pymod_scan_fn(imports_ctx: PyImportContext, mod: str, n: Node, ret: str) -> 
         # 未注解返回：导出接口先按 unknown 建模（跨模块调用仍可走统一 ABI），
         # 具体类型由后续推断收敛；缺失登记会让 from-import 直接拒编。
         ret = "unknown"
-    pymod_add_fn(imports_ctx, mod, fnm, params, defs, pnames, ret)
+    signature: PyFunctionSignature = pymod_add_fn(imports_ctx, mod, fnm, params, defs, pnames, ret)
+    signature.record_list_params(n)
 
 
 def pymod_scan_const(imports_ctx: PyImportContext, mod: str, n: Node) -> None:
@@ -759,9 +769,10 @@ def pymod_reexport_scan(imports_ctx: PyImportContext, mod: str, stmts: list[Node
                     fi: int = pymod_fn_row(imports_ctx, tgt, mem)
                     if fi >= 0:
                         if pymod_fn_row(imports_ctx, mod, bd) < 0:
-                            pymod_add_fn(imports_ctx, mod, bd, imports_ctx.functions[fi].params[:],
-                                         imports_ctx.functions[fi].defaults[:], imports_ctx.functions[fi].names[:],
-                                         imports_ctx.functions[fi].ret)
+                            origin: PyFunctionSignature = imports_ctx.functions[fi]
+                            exported: PyFunctionSignature = pymod_add_fn(imports_ctx, mod, bd, origin.params[:],
+                                                                         origin.defaults[:], origin.names[:], origin.ret)
+                            exported.dynamic_lists = origin.dynamic_lists[:]
                     else:
                         ci: int = pymod_const_idx(imports_ctx, tgt, mem)
                         if ci >= 0:

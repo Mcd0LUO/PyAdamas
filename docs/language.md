@@ -109,10 +109,31 @@ f(2)                # 2 变成 2.0
 反向（float → int）不隐式发生，要写 `int(x)`。
 
 列表别名不做逐元素数值提升。`list[float]` 可以通过 `list[object]` 读写，
-底层仍存浮点数；切片赋值会先转换全部新元素，转换失败时保留原列表。
+底层仍存浮点数。以列表为源的切片赋值和 `extend` 在浮点与动态表示之间
+会先转换全部新元素，转换失败时保留原列表。动态列表写入已标注的整数列表时，
+两种批量操作也会先检查元素，不能将浮点盒作为整数保存。
 反过来，不能直接把 `list[object]` 声明为 `list[float]`，需要显式逐元素转换。
 `list[int]` 也不能直接交给显式 `list[object]` 形参作为可变别名。
+这也适用于嵌套列表中共享的整数行：`[row]` 只新建外层，不复制 `row`。
 裸 `list` 的类型推断与显式 `list[object]` 不同。
+`list[list]` 等嵌套注解只有在直接调用点提供一致的具体类型时才会细化。
+多种元素类型共用一个动态形参时，新的布尔列表字面量会按目标表示装箱；
+已有 `list[bool]` 不会被就地改写。
+
+字典的 `update`、`|=`、`|` 和 `{**d}` 按目标键值类型合并。整数值写入浮点字典时
+逐项转成浮点数；浮点、布尔和 `None` 值写入 `object` 值域时使用动态表示。
+合并只复制外层条目，不会自动深拷贝嵌套容器。无法安全转换的键或值会被拒编。
+`update` 的显式关键字与 `**` 展开出现重名时抛出 `TypeError`，不会先写入位置参数。
+字典构造和推导式按显式目标转换值；`get` 和 `pop` 的异类标量默认值不会写进字典，
+而 `setdefault` 的默认值必须符合值域。
+
+集合方法可先把支持的可迭代对象转为集合。整数集合与浮点集合做二元运算时先提升到
+浮点域；原地操作保留接收者的表示。动态集合和浮点集合之间的转换先在临时集合中
+完成，失败时不修改目标。固定异构元组在直接迭代、推导式和动态下标读取时按位置
+装箱，嵌套对象保持原引用。列表和动态序列解包先检查长度，不匹配则在赋值前抛出 `ValueError`。
+`iter`、`list`、`enumerate` 和 `zip` 也按位置读取固定异构元组。
+跨模块函数、继承方法和函数值调用中，数字键字典的整数值可逐项提升到浮点值，
+提升后的字典与来源分开存储。
 
 注意由此带来的可见差异：`x: float = 1; print(x)` 打印 `1.0`，CPython 打印 `1`。因为我们真的把值转成了 double，而且没有装箱。
 
@@ -498,6 +519,8 @@ it.throw(ValueError("x"))  # caught x -> 2
 `throw`；子生成器接住后继续 yield 的值由外层转 yield，子生成器因此结束则
 `yield from` 取它的 `return` 值，子生成器没接住则异常在 `yield from` 处向外层
 传播（外层自己的 `try` 能抓住）。委托序列时不转发，异常直接在外层挂起点抛出。
+`GeneratorExit` 是例外：先关闭子生成器，再在委托处重新抛出原异常。子生成器
+处理关闭时返回的值不会成为正常的 `yield from` 结果。
 
 ```python
 def inner():
@@ -637,10 +660,14 @@ async def main() -> int:
 - 内建异步生成器支持 `await anext(it, default)`。默认值在调用时求值，仅自然耗尽时返回。生成器体内直接抛出的 `StopAsyncIteration` 转成 `RuntimeError`。
 - `athrow(exc)`：把异常值注入挂起点；生成器捕获后可以继续 `yield`，
   没捕获则向外抛出，已结束的生成器抛 `StopAsyncIteration`。
-- `aclose()`：关闭生成器。停在 `yield` 上时走 close 清理分发，执行
-  `finally` / `with.__exit__`；从未启动时不执行函数体；正在等内部
-  awaitable 时注入 `GeneratorExit`，让 `finally` 在挂起点展开。
-  `async with` 的 `__aexit__` 目前不会在 aclose 里 await。
+- `aclose()`：从未启动时不执行函数体；停在 `yield` 时注入 `GeneratorExit`，
+  等待 `finally` 中的 `await` 和 `async with` 的 `__aexit__` 完成。
+  清理异常向调用方传播，清理时再次 `yield`
+  会抛出 `RuntimeError`。同一生成器已有操作等待内部结果时，不能并发驱动。
+  每次操作返回的可等待对象只能等待一次；可重新调用 `aclose()` 关闭已结束的生成器。
+  引用归零时只能同步执行无需挂起的清理；清理涉及异步操作时请显式 `await it.aclose()`。
+- 取消正在等待的 `anext()` 时，取消请求传递到内部等待对象。`wait_for` 等待生成器的
+  异步清理完成后才报告超时；生成器主动处理取消时，按实际结果恢复调用方。
 
 **异步上下文管理器**：类上定义 `async def __aenter__` /
 `async def __aexit__`，用 `async with` 进入。`__aenter__` 未成功时（包括在其内部
@@ -1322,6 +1349,7 @@ raise MyError("bad")
 `__context__` 和 `__suppress_context__`。处理一个异常时抛出另一个异常，
 后者的 `__context__` 指向前者；显式 `from`（包括 `from None`）会设置
 `__suppress_context__`，不删除隐式上下文。扁平异常类作为原因时按无参构造。
+`str(e.__cause__)` 和 `str(e.__context__)` 可直接用于可空异常引用，缺失时返回 `"None"`。
 未捕获异常会打印函数级 traceback（文件:行
 + 函数名）；异常值本身仍没有 traceback 对象。多参数构造时 `args` 按顺序保存各参数的字符串表示。
 `finally` 在正常、异常、`return`、`break`、`continue` 路径都会执行；
@@ -2014,6 +2042,8 @@ def getx(p: Any) -> int:
 
 - 支持：普通字段（含继承字段，走 MRO 链上的字段表）；联合接收者按实际类型查；
 - 堆字段读会按 unknown 域保守 retain（不会提前释放）；
-- **属性写（0.879）**：普通字段的 `obj.attr = v` 同样走动态车道（运行期字段表，inc/dec/写屏障）；
-- 不支持：property/描述符、动态 `__dict__` 属性（读与写）→ 运行期 `AttributeError`（消息提示加标注或 isinstance）；
+- **属性写（0.879）**：普通字段的 `obj.attr = v` 同样走动态车道（运行期字段表，inc/dec/写屏障）；缺失字段/新属性在类预留动态属性槽时写入实例 dict，未预留槽的已编译类仍抛 `AttributeError`；
+- 支持：property 的 getter/setter（动态读/写分别分派到 getter/setter 槽；bool/float 返回按 unknown 域装箱）；
+- 支持：unknown/`object` 接收者的 `getattr`、`setattr`、`hasattr`（`setattr` 新属性写入实例 dict）；
+- 不支持：动态 `__dict__` 属性（读与写）→ 运行期 `AttributeError`（消息提示加标注或 isinstance）；
 - 非实例接收者 → `TypeError`。

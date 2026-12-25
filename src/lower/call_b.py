@@ -445,12 +445,14 @@ def expanded_value(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
     return bind_coerce_ty(m, f, v, src, dst)
 
 
-def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
+def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str, updating: bool = False) -> int:
     if not m.policy.call_binding:
         return -1
     ty: str = ""
     for g in n.groups:
         if g.label == "keyword **:":
+            if updating and g.kids[0].head == "Dict" and not g.kids[0].groups:
+                continue
             src_ty: str = expr_type(m, env, g.kids[0])
             if not ty_is_dict_ty(src_ty) or m.semantic.types.dict_key(src_ty) != IR_STR:
                 unsup("keyword expansion requires a string-keyed dictionary")
@@ -458,6 +460,8 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
                 ty = src_ty
             elif ty != src_ty:
                 ty = "dict[str, unknown]"
+    if updating:
+        ty = expected
     if ty == "":
         return -1
     if expected != "" and ty != expected:
@@ -470,6 +474,8 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
             continue
         expr: Node = group.kids[0]
         if group.label == "keyword **:":
+            if updating and expr.head == "Dict" and not expr.groups:
+                continue
             if part >= 0:
                 merge_keywords(m, f, dst, part)
                 part = -1
@@ -481,7 +487,14 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str) -> int:
             name: str = group.label[8:len(group.label) - 1]
             key: int = e_const_str(m, f, intern_str(m, name))
             val: int = gen_expr(m, f, env, expr)
-            val = expanded_value(m, f, val, expr_type(m, env, expr), vt)
+            actual: str = expr_type(m, env, expr)
+            if updating:
+                if actual == IR_NONE:
+                    decl_cross_guard(actual, vt, "dict.update keyword")
+                check_list_actual(m, f, env, expr, actual, vt)
+                val = bind_coerce_ty(m, f, val, actual, vt)
+            else:
+                val = expanded_value(m, f, val, actual, vt)
             dict_retain_own(m, f, val, vt, own_kind_ty(m.imports, vt))
             e_call_rt_void(m, f, "pa_dict_set", [part, key, val])
     if part >= 0:
@@ -692,7 +705,9 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             m.expect = expw4
             pin_argument(m, f, av4, pins)
             want: str = ci.init_ptys[i]
-            if aty != want:
+            if aty != want and (ty_is_list_ty(want) == 1 or ty_is_dict_ty(want) or ty_is_set_ty(want)):
+                av4 = bind_method_list_arg(m, f, env, ci, mi, i, args[i], av4, aty, want)
+            elif aty != want:
                 # 和方法实参一致：object/Any 形参接收动态机器字，float 必须先装箱。
                 # contextlib：unknown 实参（动态调用结果） coerce 口径
                 # 落到目标类型（堆指针直通 / float 拆盒 / big 转换）；未知值本来

@@ -194,6 +194,17 @@ def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     rc_temp_push(m, f, v)
     return v
 
+def boxed_list_literal(n: Node, src: str, dst: str) -> bool:
+    # Only fresh literal rows may be constructed in the dynamic representation.
+    # Existing list[bool] aliases must still fail the normal storage check.
+    if n.head != "List" or src == dst:
+        return False
+    while src.startswith("list[") and dst.startswith("list["):
+        src = src[5:len(src) - 1]
+        dst = dst[5:len(dst) - 1]
+    return src == IR_BOOL and dst == "unknown"
+
+
 def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, strict: int) -> int:
     # 带注解的列表赋值：
     # 非空 list 字面量在「目标存储类型与字面量同容器种类」时按 want 构造：
@@ -206,12 +217,16 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, stri
     ex_l: str = m.expect
     i: int = 0
     while i < len(n.kids):
-        if n.kids[i].kind == "SEQ" and n.kids[i].head == "List":
+        if n.kids[i].kind == "SEQ" and n.kids[i].head in ("List", "Tuple"):
             m.expect = et
         else:
             m.expect = ex_l
         ety: str = expr_type(m, env, n.kids[i])
-        ev: int = gen_expr(m, f, env, n.kids[i])
+        if boxed_list_literal(n.kids[i], ety, et):
+            ev: int = gen_list_typed_literal(m, f, env, n.kids[i], et, strict)
+            ety = et
+        else:
+            ev = gen_expr(m, f, env, n.kids[i])
         rty: str = et
         if et == "unknown":
             # stage0 coerce(x, unknown)：float→unknown 要 CPYFLOAT 装盒（push_temp
@@ -236,7 +251,14 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, stri
                 rty = ety
         else:
             if strict == 1:
+                check_list_actual(m, f, env, n.kids[i], ety, et)
                 decl_cross_guard(ety, et, "list literal element")
+            if bad_elem_ty(m.imports, ety, et) == 1:
+                nv: int = promote_container(m, f, ev, ety, et)
+                if nv < 0:
+                    unsup("list literal element conversion not supported: " + ety + " -> " + et)
+                ev = nv
+                ety = et
             ev = coerce_receiver(m, f, ev, ety, et)
             if ety == "unknown":
                 # stage0 retain_elem 的判据是 coerce 后 vreg 的静态类型：unknown →
@@ -301,6 +323,9 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
             return ""
         return m.imports.registry.items[ci].field_tys[fi]
     if tg.kind == "BIN" and tg.head == "Subscript":
+        # 切片 RHS 是序列，不按单个元素的类型提前构造。
+        if len(tg.kids) == 2 and is_slice_node(tg.kids[1]):
+            return ""
         bt2: str = expr_type(m, env, tg.kids[0])
         return container_elem_ty(m.imports, bt2)
     return ""

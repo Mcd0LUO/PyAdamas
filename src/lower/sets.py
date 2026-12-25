@@ -40,7 +40,7 @@ def set_literal_elem_ty(m: IrMod, env: Env, n: Node) -> str:
         if ti != et:
             if et == "unknown" or ti == "unknown":
                 et = "unknown"
-            elif et == IR_FLOAT or ti == IR_FLOAT:
+            elif (et == IR_FLOAT and ti in (IR_INT, IR_BOOL)) or (ti == IR_FLOAT and et in (IR_INT, IR_BOOL)):
                 et = IR_FLOAT
             elif (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
                 et = IR_INT
@@ -102,6 +102,7 @@ def gen_set_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     i: int = 0
     while i < len(n.kids):
         aty: str = expr_type(m, env, n.kids[i])
+        decl_cross_guard(aty, et, "set literal element")
         v: int = gen_expr(m, f, env, n.kids[i])
         v = coerce_receiver(m, f, v, aty, et)
         set_retain_elem(m, f, v, et, fn_vty(f, v))
@@ -126,21 +127,23 @@ def set_op_rt(op: str) -> str:
 
 def gen_set_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
                   lt: str, rt: str) -> int:
-    # `s | t` 等返回新 set（push_temp + fresh_vregs，
-    # 写槽走 take），结果静态类型 = 左操作数类型。
-    a: int = gen_expr(m, f, env, n.kids[0])
+    result: str = set_pair_type(m.imports, lt, rt)
+    a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b: int = gen_expr(m, f, env, n.kids[1])
-    v: int = e_call_rt(m, f, set_op_rt(op), lt, [a, b])
+    a = set_storage_arg(m, f, a, lt, result)
+    b = set_storage_arg(m, f, b, rt, result)
+    v: int = e_call_rt(m, f, set_op_rt(op), result, [a, b])
     rc_temp_push(m, f, v)
     return v
 
 
 def gen_set_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
                     lt: str, rt: str) -> int:
-    # expr_ops_eq/compare_ops：==/!= 走 pa_set_eq；</=/>/>= 走
-    # pa_set_cmp(l, r, mode)，mode: Le=0 Lt=1 Ge=2 Gt=3。
-    a: int = gen_expr(m, f, env, n.kids[0])
+    a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b: int = gen_expr(m, f, env, n.kids[1])
+    joined: str = set_pair_type(m.imports, lt, rt)
+    a = set_storage_arg(m, f, a, lt, joined)
+    b = set_storage_arg(m, f, b, rt, joined)
     if op in ("==", "!="):
         v: int = e_call_rt(m, f, "pa_set_eq", IR_BOOL, [a, b])
         if op == "!=":
@@ -165,13 +168,12 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     et: str = m.semantic.types.set_element(rty)
     if attr == "add":
         m_arity(attr, args, 1, 1)
-        recv: int = gen_expr(m, f, env, fn0.kids[0])
+        recv: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         aty: str = expr_type(m, env, args[0])
+        decl_cross_guard(aty, et, "set.add")
         v: int = gen_expr(m, f, env, args[0])
-        v = coerce(m, f, v, aty, et)
-        # lower_method_set 的 add 分支只调 retain_elem（**不做**
-        # move_fresh）：实参临时栈那份引用必须靠 rc_inc 补，fresh 值也不能
-        # take（caller 的临时栈还要 cleanup 自己那份，净 +1）。
+        v = coerce_receiver(m, f, v, aty, et)
+        # 给容器独立引用，调用方的临时引用留给语句清理。
         vty: str = et
         if v < len(f.vtypes):
             vty = f.vtypes[v]
@@ -215,18 +217,18 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         rc_temp_push_borrowed(m, f, v5)
         return v5
     if attr == "update":
-        recv6: int = gen_expr(m, f, env, fn0.kids[0])
+        recv6: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         if not args:
             return e_const_none(m, f)
         if len(args) != 1:
             unsup("set.update argument count")
-        ov: int = gen_expr(m, f, env, args[0])
+        ov: int = set_operand(m, f, env, args[0], rty)
         e_call_rt_void(m, f, "pa_dict_update", [recv6, ov])
         return e_const_none(m, f)
     if attr in ("difference_update", "intersection_update", "symmetric_difference_update"):
         m_arity(attr, args, 1, 1)
-        recv7: int = gen_expr(m, f, env, fn0.kids[0])
-        ov2: int = gen_expr(m, f, env, args[0])
+        recv7: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
+        ov2: int = set_operand(m, f, env, args[0], rty)
         fn7: str = "pa_set_difference_update"
         if attr == "intersection_update":
             fn7 = "pa_set_intersect_update"
@@ -236,8 +238,10 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         return e_const_none(m, f)
     if attr in ("union", "intersection", "difference", "symmetric_difference"):
         m_arity(attr, args, 1, 1)
-        recv8: int = gen_expr(m, f, env, fn0.kids[0])
-        ov3: int = gen_expr(m, f, env, args[0])
+        result8: str = set_pair_type(m.imports, rty, expr_type(m, env, args[0]))
+        recv8: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
+        ov3: int = set_operand(m, f, env, args[0], result8)
+        recv8 = set_storage_arg(m, f, recv8, rty, result8)
         fn8: str = "pa_set_union"
         if attr == "intersection":
             fn8 = "pa_set_intersection"
@@ -245,13 +249,18 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             fn8 = "pa_set_difference"
         elif attr == "symmetric_difference":
             fn8 = "pa_set_symdiff"
-        v8: int = e_call_rt(m, f, fn8, set_join_ty(m.imports, rty, expr_type(m, env, args[0])), [recv8, ov3])
+        # 规范序列化的空集操作仍按两侧严格 join 标注临时值。
+        if not m.policy.dynamic_values:
+            result8 = set_join_ty(m.imports, rty, expr_type(m, env, args[0]))
+        v8: int = e_call_rt(m, f, fn8, result8, [recv8, ov3])
         rc_temp_push(m, f, v8)
         return v8
     if attr in ("issubset", "issuperset", "isdisjoint"):
         m_arity(attr, args, 1, 1)
-        recv9: int = gen_expr(m, f, env, fn0.kids[0])
-        ov4: int = gen_expr(m, f, env, args[0])
+        pair: str = set_pair_type(m.imports, rty, expr_type(m, env, args[0]))
+        recv9: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
+        ov4: int = set_operand(m, f, env, args[0], pair)
+        recv9 = set_storage_arg(m, f, recv9, rty, pair)
         if attr == "isdisjoint":
             inter: int = e_call_rt(m, f, "pa_set_intersection", rty, [recv9, ov4])
             rc_temp_push(m, f, inter)
@@ -293,11 +302,11 @@ def gen_augassign_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
             fn = "pa_set_symdiff_update"
     elif op == "|=":
         okop = True
-        fn = dict_update_op(m.imports, tty, expr_type(m, env, val))
+        fn = dict_source_op(m, env, tty, val, "dict |=")
     if not okop:
         unsup("augassign on " + tty + ": " + op)
     cur: int = aug_read(m, f, env, tg)
-    rv: int = gen_expr(m, f, env, val)
+    rv: int = set_operand(m, f, env, val, tty) if ty_is_set_ty(tty) else gen_expr(m, f, env, val)
     e_call_rt_void(m, f, fn, [cur, rv])
     if m.policy.single_evaluation and aug_writeback(f, tg):
         gen_assign_to(m, f, env, tg, cur, tty)
@@ -476,15 +485,7 @@ def iter_elem_ty_of(imports_ctx: PyImportContext, st: str) -> str:
     if ty_is_list_ty(st) == 1:
         return imports_ctx.semantic.types.list_element(st)
     if ty_is_tuple_ty(st) == 1:
-        ets: list[str] = imports_ctx.semantic.types.tuple_elements(st)
-        if not ets:
-            return "unknown"
-        i: int = 1
-        while i < len(ets):
-            if ets[i] != ets[0]:
-                return "unknown"
-            i += 1
-        return ets[0]
+        return tuple_iter_elem_ty(imports_ctx, st)
     if st == IR_STR:
         return IR_STR
     if st == "bytes":
@@ -575,6 +576,8 @@ def gen_builtin_set(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     ss: list[Node] = maybe_grp(n, "args:")
     if not ss:
         return gen_empty_set(m, f, ty)
+    if et == "unknown" and ty_is_tuple_ty(expr_type(m, env, ss[0])) == 1:
+        return set_operand(m, f, env, ss[0], ty)
     x: int = gen_seq_as_list(m, f, env, ss[0])
     d: int = e_call_rt(m, f, "pa_set_from_list", ty,
                        [x] + set_from_list_args(m, f, et))
@@ -676,8 +679,11 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         m_arity(attr, args, 1, 2)
         recv4: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         kty: str = expr_type(m, env, args[0])
+        decl_cross_guard(kty, kt, "dict.pop key")
         kv: int = eval_before_args(m, f, env, args[0], args, 1)
         kv = coerce_receiver(m, f, kv, kty, kt)
+        if dict_mixed_default(m, env, args, vt):
+            return dict_dynamic_result(m, f, env, args, vt, recv4, kv, "pa_dict_pop_dynamic")
         has: int = e_const_int(m, f, 0)
         dv: int = e_const_int(m, f, 0)
         if len(args) == 2:
@@ -693,12 +699,14 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             rc_temp_push_unknown(m, f, v4)
         return v4
     if attr == "update":
+        if m.policy.call_binding and call_has_keywords(n) == 1:
+            return gen_dict_update_keywords(m, f, env, n, fn0, args, rty)
         recv5: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         if len(args) > 1:
             unsup("dict.update argument count")
         if len(args) == 1:
             ov: int = gen_expr(m, f, env, args[0])
-            e_call_rt_void(m, f, dict_update_op(m.imports, rty, expr_type(m, env, args[0])), [recv5, ov])
+            e_call_rt_void(m, f, dict_source_op(m, env, rty, args[0], "dict.update"), [recv5, ov])
         ig: int = 0
         while ig < len(n.groups):
             lab: str = n.groups[ig].label
@@ -716,15 +724,17 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             ig += 1
         return e_const_none(m, f)
     if attr == "setdefault":
-        # setdefault ——
-        # 一次 DictTryGet（值出口用指令 idx 帧槽，IR 文本不带 idx，由 asm 反推），
+        # setdefault：一次 DictTryGet（值出口用指令 idx 帧槽，IR 文本不带 idx，由 asm 反推），
         # 未命中才 pa_dict_set；两路径汇合后读值槽、清零、按新引用交出。
         m_arity(attr, args, 2, 2)
         recvsd: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         kty_sd: str = expr_type(m, env, args[0])
+        decl_cross_guard(kty_sd, kt, "dict.setdefault key")
         key_sd: int = eval_before_args(m, f, env, args[0], args, 1)
         key_sd = coerce_receiver(m, f, key_sd, kty_sd, kt)
         dty_sd: str = expr_type(m, env, args[1])
+        decl_cross_guard(dty_sd, vt, "dict.setdefault value")
+        check_list_actual(m, f, env, args[1], dty_sd, vt)
         dflt_sd: int = gen_expr(m, f, env, args[1])
         dflt_sd = coerce_receiver(m, f, dflt_sd, dty_sd, vt)
         out_slot: int = fn_slot_new(f, vt)
@@ -873,24 +883,11 @@ def join_elem_ty(a: str, b: str) -> str:
 
 
 def set_join_ty(scope_ctx: PyImportContext, rty: str, aty: str) -> str:
-    # lower_method_set：集合运算方法的结果元素类型 = join(左, 右)。
-    if ty_is_set_ty(aty):
-        return "set[" + join_elem_ty(scope_ctx.semantic.types.set_element(rty), scope_ctx.semantic.types.set_element(aty)) + "]"
-    return rty
+    a: str = scope_ctx.semantic.types.set_element(rty)
+    return "set[" + join_elem_ty(a, scope_ctx.semantic.types.set_element(aty)) + "]"
 
 def set_expr_join_ty(scope_ctx: PyImportContext, rty: str, aty: str) -> str:
-    # typecheck 口径的集合方法结果类型（洞会按另一边回填）：空 set()/set(x) 的
-    # 元素洞在与已知元素类型做 join 时被填上，故 expr_type 与 IR 调用标注
-    # （lower 的严格 join）可以不同 —— tc 与 lower 就是两套。
-    if not ty_is_set_ty(aty):
-        return rty
-    a: str = scope_ctx.semantic.types.set_element(rty)
-    b: str = scope_ctx.semantic.types.set_element(aty)
-    if a == "unknown" and b != "unknown":
-        return "set[" + b + "]"
-    if b == "unknown" and a != "unknown":
-        return "set[" + a + "]"
-    return "set[" + join_elem_ty(a, b) + "]"
+    return set_pair_type(scope_ctx, rty, aty)
 
 
 def dict_kwargs(n: Node) -> list[Node]:
@@ -939,26 +936,18 @@ def builtin_dict_call_ty(m: IrMod, env: Env, n: Node) -> str:
             return "dict[str, str]"
         return "dict[unknown, unknown]"
     if len(args) == 0 and len(kws) > 0:
-        vt: str = expr_type(m, env, kws[0])
-        i: int = 1
-        while i < len(kws):
-            vt = join_elem_ty(vt, expr_type(m, env, kws[i]))
-            i += 1
-        return "dict[str, " + vt + "]"
+        return dict_ctor_keywords(m, env, n)
     return "dict[unknown, unknown]"
 
 
 def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # builtin dict：
-    #   空实参 = DictNew（AnnAssign 注解经 m.expect 挂过来）；
-    #   dict(**kwargs) = DictNew(1,1,vo,-1,-1) + 逐 kw DictSet（值先求值、
-    #   retain，键 const.str 在调用实参位置发射）；
-    #   dict(d) = DictCopy（结果类型沿用实参）；
-    #   dict(iterable-of-pairs) = seq_as_list + pa_dict_from_pairs。
+    # 同型字典浅拷贝；不同表示和关键字合并统一走 dict_ctor_merge。
     args: list[Node] = maybe_grp(n, "args:")
     kws: list[Node] = dict_kwargs(n)
     knames: list[str] = dict_kwarg_names(n)
     tyd: str = builtin_dict_call_ty(m, env, n)
+    if m.policy.call_binding and not args and kws:
+        return dict_ctor_merge(m, f, env, n, builtin_dict_ty(m, env, n), -1, tyd)
     if m.expect[0:5] == "dict[" and len(args) == 0:
         # pending_ctor_ty_：AnnAssign 的注解决定空/关键字构造的种类。
         tyd = m.expect
@@ -1005,6 +994,8 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     aty: str = expr_type(m, env, args[0])
     if ty_is_dict_ty(aty):
         av: int = gen_expr(m, f, env, args[0])
+        if m.policy.call_binding and (kws or (ty_is_dict_ty(m.expect) and m.expect != aty)):
+            return dict_ctor_merge(m, f, env, n, builtin_dict_ty(m, env, n), av, aty)
         rv: int = e_call_rt(m, f, "pa_dict_copy", aty, [av])
         rc_temp_push_borrowed(m, f, rv)
         return rv
@@ -1021,6 +1012,8 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     es3: int = e_const_int(m, f, -1)
     d3: int = e_call_rt(m, f, "pa_dict_from_pairs", tyd, [xs, kk2, ko2, vo3, hs3, es3])
     rc_temp_push_borrowed(m, f, d3)
+    if m.policy.call_binding and (kws or (ty_is_dict_ty(m.expect) and m.expect != tyd)):
+        return dict_ctor_merge(m, f, env, n, builtin_dict_ty(m, env, n), d3, tyd)
     return d3
 
 def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
