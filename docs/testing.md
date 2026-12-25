@@ -62,7 +62,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 
 - `layout`：`bash tests/check_size.sh`（含 `selfhost_split_check.py` 与 ≤1200 行契约）。
 - `test_win_corpus`：`python tools/test_win_corpus.py`（`tools/win_corpus.py` 跳过分类与 `verify_report` 校验器的纯逻辑单测，4 个测试）。
-- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。Windows 的 `pyadamas_value_and_handoff` 整组超时为 900 秒：此前慢链接环境下直接跑完 64 项需 595.906 秒，超过原 360 秒上限。单条断言、子进程超时和 Linux 的 180 秒上限不变。
+- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。Windows 的 `pyadamas_value_and_handoff` 整组超时为 900 秒：测试方法已并行化（默认 `min(8, CPU)`，`PYADAMAS_TEST_JOBS` 可覆写），91 项本机 jobs=8 实测 84.354 秒（此前串行 64 项慢链接环境下 595.906 秒）；单条断言、子进程超时和 Linux 的 180 秒上限不变。
 - `win_smoke`：`python tools/win_smoke.py build/win/pyadamas.exe`（**60 项**）。
 - `fixedpoint`：`python bootstrap/verify_win64.py build/win --jobs <fp_jobs>`：以当前 `pyadamas.exe` 为 stage1 生成 stage2，再以 stage2 生成 stage3（共 2 代新鲜生成），19 个单元 `PYADAMAS_NO_CACHE=1` 零缓存命中，stage2/stage3 的 19 个目标文件与 PE 可执行文件逐字节一致，写 `build/win/bootstrap/win64-fixedpoint.json`。`gate.py` 额外复核 `passed=true`、`stage1 == 开跑前编译器 sha256`、stage2/stage3 `source`/`objects`/`binary` 相等。
 - `O0` 与 `O2`：`python tools/win_corpus.py --opt 0|2`，用当前 `pyadamas.exe build --target=win64` 编译并直接运行 PE（检查 `MZ` 头），合并 stderr 对照 `# --- expect ---`（`nqueens` 固定 `"14200\n"`），以 `matrix.case_env` 注入与 Linux `--merge` 相同的逐用例编译/运行环境变量（如 `PYADAMAS_TYPE_TAGS`、`PYADAMAS_LANG_GAPS`、`PYADAMAS_VT_ISOLATE` 等），工作目录提供 `tests/` junction 与 `README.md` 副本；两个固定端口/目录用例在同一进程内用锁串行。编译失败、非零退出、超时、输出超限或 stdout 不一致都会令 lane 失败。
@@ -546,3 +546,9 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 - **并发度对照（各 1 次冷构建，同源同运行库，二进制 SHA 相同）**：`--jobs 4` 墙钟 `24.55s`（`object_seconds 17.83`、峰值 `1685.1 MB`）；`--jobs 1` 墙钟 `58.91s`（`object_seconds 52.02`、峰值 `969.0 MB`；plan/prepare/link 分别 3.49/3.96/2.42s）。8 worker 相对 1 worker 的 object 阶段约 3.9×、总墙钟约 2.8×，差异来自实际并发度与内存占用，不作为算法优化收益；`plan`/`link` 和单 worker 的串行 object 是固定串行段。
 - **最慢单元与串行段**：jobs=8 冷构建中单元耗时（含调度竞争）前列为 unit-014 lower 416 函数 `8.45s`、unit-018 lower 391 `6.85s`、unit-007 lower 473 `6.31s`、unit-015 lower 477 `6.26s`、unit-000 entry 158 `5.80s`；单 worker 串行时最慢为 unit-007 lower 473 函数总 `6.64s`（compile `5.12s`）、unit-014 `5.26s`、unit-018 `4.93s`、unit-005 ir 236 `3.54s`、unit-015 `3.42s`，19 单元 object 合计 `52.02s`。Windows 上 `bootstrap/build.py` 强制 `plan_jobs=1`，规划冷态约 3.2–3.6s（热 plan-cache 约 1.4–2.2s）；`link` 阶段约 1.3–3.2s 为串行段（含 `pa_jobs_win.c` 与最终 `gcc` 链接）。
 - **正确性与安全边界**：`python bootstrap/test_build.py` 实测 **90 tests in 103.200s ... OK**（含种子缓存篡改恢复、规划/接口/汇编契约、缓存键与对象完整性等）；冷构建 3 次 hits=0 证明无缓存自编；单单元记录摘除与源码编辑均恰命中 18/19 并重建 1 单元；`pyadamas.exe --version` 验证 0.146s 输出 `pyadamas 0.953.0`。原始证据在 `build/p37/report.json` 与 `build/p37/*.py`（临时脚本，未入库；本轮未改构建实现或资源上限）。
+
+## P0 回归测试并行化（2026-12-25）
+
+- `tests/test_p0_regressions.py` 的 91 个独立 unittest 方法改为在进程内以 `ThreadPoolExecutor` 按方法并行（每个方法仍使用各自 `TemporaryDirectory` 与独立 `pyadamas build`/链接/运行子进程，不改变测试语义、期望或覆盖）；默认并发 `min(8, os.cpu_count())`，可用 `PYADAMAS_TEST_JOBS=N` 覆写（`1` 回退标准 `unittest.main()`，`-v` 等参数同样走标准路径）。
+- `run_program` 改为捕获编译器/被测程序输出：成功时不把编译器优化统计日志刷到日志里，失败时把 stderr 摘要随 `AssertionError` 抛出；单条编译/运行超时仍为 90s/30s。
+- 本机 Win64（Python 3.14.11、`build/win/pyadamas.exe`）实测：直接运行 `91 tests in 84.354s (jobs=8) OK`（此前串行 64 项慢链接环境记录为 595.906s）；CTest 单目标实测通过 `62.90s`；定向选择器 `PYADAMAS_TEST_JOBS=2` 2 项 2.109s 通过，`PYADAMAS_TEST_JOBS=1` 标准 unittest 路径 1 项 1.970s 通过。未改动 CTest 数量、900s Windows 超时上限或测试断言。

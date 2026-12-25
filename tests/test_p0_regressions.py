@@ -4,7 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,9 +100,22 @@ class RuntimeRegression(unittest.TestCase):
             for name, text in (modules or {}).items():
                 (Path(temp) / (name + ".py")).write_text(text, encoding="utf-8")
             exe = Path(temp) / "test"
-            subprocess.run([CC, "build", level, "-o", exe, path], cwd=ROOT, check=True, timeout=90)
+            # 并行跑多个方法时捕获编译器成功日志，失败时把诊断随断言抛出。
+            built = subprocess.run(
+                [CC, "build", level, "-o", exe, path],
+                cwd=ROOT, capture_output=True, timeout=90,
+            )
+            if built.returncode != 0:
+                stderr = built.stderr.decode("utf-8", "replace")
+                raise AssertionError(
+                    f"compiler failed ({level} rc={built.returncode}):\n{stderr[-4000:]}")
             env = dict(os.environ, PYADAMAS_VT_M=str(workers))
-            return subprocess.check_output([exe], cwd=temp, env=env, timeout=30)
+            run = subprocess.run([exe], cwd=temp, env=env, capture_output=True, timeout=30)
+            if run.returncode != 0:
+                stderr = run.stderr.decode("utf-8", "replace")
+                raise AssertionError(
+                    f"program failed (rc={run.returncode}):\n{stderr[-2000:]}")
+            return run.stdout
 
     def check_levels(self, source, expected, **modules):
         for level in ("-O0", "-O2"):
@@ -1582,5 +1597,81 @@ print(make()[0], make()[1])
                 self.assert_clean_reject(src, needles)
 
 
+def _flatten_suite(suite):
+    tests = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            tests.extend(_flatten_suite(item))
+        else:
+            tests.append(item)
+    return tests
+
+
+def _parallel_main(names, jobs):
+    loader = unittest.defaultTestLoader
+    if names:
+        suite = loader.loadTestsFromNames(names, module=sys.modules[__name__])
+    else:
+        suite = loader.loadTestsFromTestCase(RuntimeRegression)
+    tests = _flatten_suite(suite)
+    if not tests:
+        sys.stderr.write("Ran 0 tests in 0.000s\n\nOK\n")
+        return 0
+
+    def run_one(index):
+        result = unittest.TestResult()
+        tests[index](result)
+        return index, result
+
+    results = [None] * len(tests)
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=min(jobs, len(tests))) as pool:
+        futures = [pool.submit(run_one, i) for i in range(len(tests))]
+        for done_count, future in enumerate(as_completed(futures), 1):
+            index, result = future.result()
+            results[index] = result
+            if done_count % 10 == 0 or done_count == len(tests):
+                sys.stderr.write(f"[{done_count}/{len(tests)}] ")
+                sys.stderr.flush()
+    elapsed = time.perf_counter() - started
+
+    failures = []
+    errors = []
+    unexpected = []
+    skipped = 0
+    for test, result in zip(tests, results):
+        failures.extend(result.failures)
+        errors.extend(result.errors)
+        unexpected.extend(result.unexpectedSuccesses)
+        skipped += len(result.skipped)
+    sys.stderr.write(f"\nRan {len(tests)} tests in {elapsed:.3f}s (jobs={min(jobs, len(tests))})\n")
+    if failures or errors or unexpected:
+        for label, rows in (("FAIL", failures), ("ERROR", errors),
+                            ("UNEXPECTED SUCCESS", unexpected)):
+            for test, detail in rows:
+                sys.stderr.write(f"\n{label}: {test}\n{detail}")
+        sys.stderr.write(
+            f"\nFAILED (failures={len(failures)}, errors={len(errors)}, "
+            f"unexpected successes={len(unexpected)}, skipped={skipped})\n")
+        return 1
+    if skipped:
+        sys.stderr.write(f"\nOK (skipped={skipped})\n")
+    else:
+        sys.stderr.write("\nOK\n")
+    return 0
+
+
+def main():
+    raw_jobs = os.environ.get("PYADAMAS_TEST_JOBS", "")
+    try:
+        jobs = int(raw_jobs) if raw_jobs else min(8, os.cpu_count() or 1)
+    except ValueError:
+        jobs = min(8, os.cpu_count() or 1)
+    if jobs <= 1 or any(arg.startswith("-") for arg in sys.argv[1:]):
+        unittest.main()
+        return 0
+    return _parallel_main(sys.argv[1:], jobs)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    raise SystemExit(main())
