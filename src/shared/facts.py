@@ -84,6 +84,8 @@ class EmissionPolicy:
         self.modern_frames: bool = current
         # 规范序列化锁定 R89 全局表（仅 __name__/__file__）；正常构建才注入模块元数据全局。
         self.module_metadata: bool = current
+        # canonical 汇编输出保持既定优化形状；新的运行期诊断不注入这条旧序列化路径。
+        self.canonical_serialization: bool = False
 
 
 

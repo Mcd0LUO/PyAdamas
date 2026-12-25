@@ -47,6 +47,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     f.fn_mark = fn_alloc(f)
     f.ownership.written_params = param_stored_list(m.imports, pn, pt, body)
     emit_param_prolog(m, f)
+    emit_dyn_list_param_guards(m, f, pt, method_default_flags(n, ci.method_meta[j], ci.method_kinds[j]))
     emit_cells(m, f)
     gen_stmts(m, f, env, body)
     if not fn_term(f):

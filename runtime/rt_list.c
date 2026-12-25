@@ -461,6 +461,29 @@ void list_gc_release(void* p) {
     }
 }
 
+/* 无签名动态调用的 list 实参：目标函数入口按静态参数类型检查运行期元素
+   表示。元素类型不匹配时抛出 TypeError，而不是让目标按另一套布局静默读。 */
+void pa_dyn_list_arg_check(PyAdamasList* l, int64_t want) {
+    int64_t v = (int64_t)(uintptr_t)l;
+    if (want >= 16) {
+        if (v == 0) return;  /* 方法默认参数省略时的 0 哨兵 */
+        want -= 16;
+    }
+    if (!pa_unknown_is_heap(v))
+        pa_raise_c("TypeError", "list argument representation mismatch in dynamic call");
+    PyAdamasRc* h = (PyAdamasRc*)l - 1;
+    if (h->kind != PYADAMAS_RC_LIST)
+        pa_raise_c("TypeError", "list argument representation mismatch in dynamic call");
+    int64_t got = l->elem_kind;
+    if (want == 3) {
+        if (got == 0 || got == 4)
+            pa_raise_c("TypeError", "list argument representation mismatch in dynamic call");
+        return;
+    }
+    if (got != 2 && got != 3 && got != want)
+        pa_raise_c("TypeError", "list argument representation mismatch in dynamic call");
+}
+
 PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     if (cap < 0) panic_c("negative list capacity");
     if (elem_kind < 0 || elem_kind > 4) panic_c("invalid list element kind");
@@ -768,9 +791,9 @@ void pa_list_drop_bits(PyAdamasList* l) {
    release 由调用方按**写入前**的 kind 做。 */
 void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
     int kind = (int)l->elem_kind;
-    if (kind == 3) { l->elem_kind = 2; kind = 2; }  /* 防御：kind3 只应是空表 */
     /* 新值的**所有权**堆性（4 → 0，double 不是指针）。 */
     int vh = heap == 2 ? pa_unknown_is_heap(v) : (heap == 4 ? 0 : (int)heap);
+    if (kind == 3) { l->elem_kind = 2; kind = 2; }  /* 防御：kind3 只应是空表 */
     if (kind == 2) {
         if (l->heap_bits) {
             uint64_t m = (uint64_t)1 << (i & 63);

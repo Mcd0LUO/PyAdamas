@@ -1018,6 +1018,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool,
     ctx: ModuleContext = ModuleContext(BuildContext(opt), "")
     if ctx.build.level == "0" and ctx.build.passes == "":
         ctx.policy = EmissionPolicy(True)
+    ctx.policy.canonical_serialization = True
     return pc_compile_file(ctx, srcpath, outpath, stats)
 
 

@@ -842,6 +842,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry]
     # 堆形参入口 retain/release 的最终形态由「函数体是否写过」决定。
     f.ownership.written_params = param_stored_list(m.imports, pn, pt, body)
     emit_param_prolog(m, f)
+    emit_dyn_list_param_guards(m, f, pt, [])
     # cell 创建（stage0 create_cells，位置在形参序言之后、函数体之前）。
     emit_cells(m, f)
     gen_stmts(m, f, env, body)

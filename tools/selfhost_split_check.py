@@ -323,7 +323,9 @@ POST_SPLIT_EDITS = {
               "LTO __file__ 初始化精确放行 __file__ 由 pa_os_path_abspath(const.str) 生成 filestr 及配套 pa_rc_mark/pa_rc_temp/pa_rc_cleanup 临时栈保护序列（纯路径归一化与引用计数保护，不执行用户代码）",
               "0cf6be5160ac5e6c",
               "Win64 非 ASCII 输出路径链接：先链到 ASCII 临时目录再用宽字符 os.rename 改名",
-              "f5e1da5b31aadc89"),
+              "f5e1da5b31aadc89",
+              "canonical 汇编序列化路径不注入新的 list 入口诊断，保留既有优化形状",
+              "4462dfa0a877c4ad"),
     # realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -899,7 +901,9 @@ POST_SPLIT_EDITS = {
               "嵌套 list/dict 容器递归提升、元组元素嵌套检测及字面量转换",
               "945bb4834df14dd5",
               "正常构建统一类动态属性槽与字段类型位；优化器 plain 类判定保持原文证据",
-              "997c56dd1515e553"),
+              "997c56dd1515e553",
+              "目标函数入口对无签名动态调用校验 list 元素表示；方法默认参数哨兵放行；canonical 序列化路径不注入诊断",
+              "818d1da8010bf895"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

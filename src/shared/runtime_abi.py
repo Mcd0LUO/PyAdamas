@@ -145,7 +145,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_os_rmdir pa_queue_task_done pa_sem_release",
     "vpf pa_chan_send_f",
     "vpi pa_chan_send pa_future_add_callback pa_future_set_result pa_list_del_index pa_list_inplace_repeat "
-    "pa_list_set_len pa_queue_put_nowait pa_set_check_keys",
+    "pa_list_set_len pa_queue_put_nowait pa_set_check_keys pa_dyn_list_arg_check",
     "vpif pa_buffer_set_f64",
     "vpii pa_buffer_set_i64 pa_dict_remove pa_dict_set pa_dyn_check pa_strmap_set",
     "vpiii pa_dict_bump pa_list_fill pa_list_insert pa_list_prep pa_list_set pa_list_slice_del "

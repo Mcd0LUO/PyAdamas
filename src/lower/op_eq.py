@@ -252,6 +252,63 @@ def ty_is_set_ty(t: str) -> bool:
     return container_shape(t, "set", "set[", True)
 
 
+def dyn_list_param_check_kind(m: IrMod, ty: str) -> int:
+    # 无签名动态调用的 list 形参在函数入口检查运行期元素表示；
+    # 返回 -1 表示跳过（裸 list/optional/联合/未知元素模式）。
+    if ty_opt_strip(ty) != ty:
+        return -1
+    if ty == "list":
+        return -1
+    if ty_is_list_ty(ty) != 1:
+        return -1
+    inner: str = m.semantic.types.list_element(ty)
+    if inner in ("", "unknown", "object", "Any"):
+        return -1
+    if inner == IR_FLOAT:
+        return 4
+    if inner == IR_NONE or inner.find(" | ") >= 0:
+        return -1
+    if own_kind_of(m.imports, inner) == 0:
+        return 0
+    return 1
+
+
+def emit_dyn_list_param_guards(m: IrMod, f: IrFn, pt: list[str], defs: list[int]) -> None:
+    if not m.policy.dynamic_values or m.policy.canonical_serialization:
+        return
+    i: int = 0
+    while i < len(pt):
+        want: int = dyn_list_param_check_kind(m, pt[i])
+        if want >= 0:
+            if i < len(defs) and defs[i] == 1:
+                want += 16
+            pv: int = e_load_slot(m, f, f.params[i], pt[i])
+            e_call_rt_void(m, f, "pa_dyn_list_arg_check", [pv, e_const_int(m, f, want)])
+        i += 1
+
+
+def method_default_flags(n: Node, meta: list[int], mkind: int) -> list[int]:
+    # 方法形参默认标记（与 method_pnames 同序）；省略实参时入口收到 0 哨兵。
+    out: list[int] = []
+    skip0: int = 0 if mkind == 1 else 1
+    k: int = 0
+    fi: int = 0
+    while k < len(n.args_info):
+        a: ArgRec = n.args_info[k]
+        if k < skip0:
+            out.append(0)
+        elif a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly":
+            d: int = 0
+            if fi + 4 < len(meta) and fi < meta[0] + meta[1]:
+                d = meta[4 + fi]
+            out.append(d)
+            fi += 1
+        else:
+            out.append(0)
+        k += 1
+    return out
+
+
 def ty_is_seq_ty(t: str) -> int:
     if ty_is_list_ty(t) == 1 or ty_is_tuple_ty(t) == 1:
         return 1
