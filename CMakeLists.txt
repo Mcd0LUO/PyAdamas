@@ -509,8 +509,8 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_register_liveness.py" "${binary}")
         if(WIN32)
             # 交叉平台上 Windows CPython 管道 stdout 带 CRLF，脚本内已归一化；宿主负载下编译耗时给足余量。
-            # 测试方法已并行化（PYADAMAS_TEST_JOBS 可覆写，默认 min(8, CPU)）：91 项本机 jobs=8 实测 84.354s
-            # （此前串行 64 项 595.906s）；保留 900s 留出宿主负载余量。
+            # P0 已迁入 tests/table/manifest.json（tools/table_suite.py 驱动，默认 min(8, CPU) 并发）：
+            # 368 个 case/档本机 CTest 实测 73.90s（此前串行 64 项 595.906s）；保留 900s 留出宿主负载余量。
             set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 900)
             set_tests_properties(pyadamas_register_liveness PROPERTIES TIMEOUT 180)
         else()

@@ -62,7 +62,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 
 - `layout`：`bash tests/check_size.sh`（含 `selfhost_split_check.py` 与 ≤1200 行契约）。
 - `test_win_corpus`：`python tools/test_win_corpus.py`（`tools/win_corpus.py` 跳过分类与 `verify_report` 校验器的纯逻辑单测，4 个测试）。
-- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。Windows 的 `pyadamas_value_and_handoff` 整组超时为 900 秒：测试方法已并行化（默认 `min(8, CPU)`，`PYADAMAS_TEST_JOBS` 可覆写），91 项本机 jobs=8 实测 84.354 秒（此前串行 64 项慢链接环境下 595.906 秒）；单条断言、子进程超时和 Linux 的 180 秒上限不变。
+- `ctest`：`ctest --test-dir build/win --no-tests=error --output-on-failure`（原生 **7 项**）。Windows 的 `pyadamas_value_and_handoff` 整组超时为 900 秒：P0 用例已迁入统一表驱动 manifest（`tests/table/manifest.json`，经 `tools/table_suite.py` 执行，`PYADAMAS_TEST_JOBS` 可覆写并发），本机 CTest 实测 368 个 case/档 73.90 秒（此前串行 64 项慢链接环境下 595.906 秒）；单条断言、子进程超时和 Linux 的 180 秒上限不变。
 - `win_smoke`：`python tools/win_smoke.py build/win/pyadamas.exe`（**60 项**）。
 - `fixedpoint`：`python bootstrap/verify_win64.py build/win --jobs <fp_jobs>`：以当前 `pyadamas.exe` 为 stage1 生成 stage2，再以 stage2 生成 stage3（共 2 代新鲜生成），19 个单元 `PYADAMAS_NO_CACHE=1` 零缓存命中，stage2/stage3 的 19 个目标文件与 PE 可执行文件逐字节一致，写 `build/win/bootstrap/win64-fixedpoint.json`。`gate.py` 额外复核 `passed=true`、`stage1 == 开跑前编译器 sha256`、stage2/stage3 `source`/`objects`/`binary` 相等。
 - `O0` 与 `O2`：`python tools/win_corpus.py --opt 0|2`，用当前 `pyadamas.exe build --target=win64` 编译并直接运行 PE（检查 `MZ` 头），合并 stderr 对照 `# --- expect ---`（`nqueens` 固定 `"14200\n"`），以 `matrix.case_env` 注入与 Linux `--merge` 相同的逐用例编译/运行环境变量（如 `PYADAMAS_TYPE_TAGS`、`PYADAMAS_LANG_GAPS`、`PYADAMAS_VT_ISOLATE` 等），工作目录提供 `tests/` junction 与 `README.md` 副本；两个固定端口/目录用例在同一进程内用锁串行。编译失败、非零退出、超时、输出超限或 stdout 不一致都会令 lane 失败。
@@ -547,8 +547,17 @@ C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试�
 - **最慢单元与串行段**：jobs=8 冷构建中单元耗时（含调度竞争）前列为 unit-014 lower 416 函数 `8.45s`、unit-018 lower 391 `6.85s`、unit-007 lower 473 `6.31s`、unit-015 lower 477 `6.26s`、unit-000 entry 158 `5.80s`；单 worker 串行时最慢为 unit-007 lower 473 函数总 `6.64s`（compile `5.12s`）、unit-014 `5.26s`、unit-018 `4.93s`、unit-005 ir 236 `3.54s`、unit-015 `3.42s`，19 单元 object 合计 `52.02s`。Windows 上 `bootstrap/build.py` 强制 `plan_jobs=1`，规划冷态约 3.2–3.6s（热 plan-cache 约 1.4–2.2s）；`link` 阶段约 1.3–3.2s 为串行段（含 `pa_jobs_win.c` 与最终 `gcc` 链接）。
 - **正确性与安全边界**：`python bootstrap/test_build.py` 实测 **90 tests in 103.200s ... OK**（含种子缓存篡改恢复、规划/接口/汇编契约、缓存键与对象完整性等）；冷构建 3 次 hits=0 证明无缓存自编；单单元记录摘除与源码编辑均恰命中 18/19 并重建 1 单元；`pyadamas.exe --version` 验证 0.146s 输出 `pyadamas 0.953.0`。原始证据在 `build/p37/report.json` 与 `build/p37/*.py`（临时脚本，未入库；本轮未改构建实现或资源上限）。
 
-## P0 回归测试并行化（2026-12-25）
+## P0 回归测试并行化（2026-12-25，历史阶段；当前已迁入下节统一表驱动 manifest/runner）
 
 - `tests/test_p0_regressions.py` 的 91 个独立 unittest 方法改为在进程内以 `ThreadPoolExecutor` 按方法并行（每个方法仍使用各自 `TemporaryDirectory` 与独立 `pyadamas build`/链接/运行子进程，不改变测试语义、期望或覆盖）；默认并发 `min(8, os.cpu_count())`，可用 `PYADAMAS_TEST_JOBS=N` 覆写（`1` 回退标准 `unittest.main()`，`-v` 等参数同样走标准路径）。
 - `run_program` 改为捕获编译器/被测程序输出：成功时不把编译器优化统计日志刷到日志里，失败时把 stderr 摘要随 `AssertionError` 抛出；单条编译/运行超时仍为 90s/30s。
 - 本机 Win64（Python 3.14.11、`build/win/pyadamas.exe`）实测：直接运行 `91 tests in 84.354s (jobs=8) OK`（此前串行 64 项慢链接环境记录为 595.906s）；CTest 单目标实测通过 `62.90s`；定向选择器 `PYADAMAS_TEST_JOBS=2` 2 项 2.109s 通过，`PYADAMAS_TEST_JOBS=1` 标准 unittest 路径 1 项 1.970s 通过。未改动 CTest 数量、900s Windows 超时上限或测试断言。
+
+## 统一表驱动测试套件（第一阶段，2026-12-25）
+
+- 新增单一 manifest `tests/table/manifest.json`（schema `pyadamas-table-suite-v1`）与唯一 runner `tools/table_suite.py`：
+  - 目录化 `tests/run` 916 例、`tests/fail` 122 例、P0 275 例（含 91 个原方法展开的 100 个正例 case 与 175 个负例 case），统一 `suite/kind/topic/tags/bundle/opts/source/needles/modules` 字段；runner 统一输出 `pyadamas-table-report-v1` JSON（`compiler_sha256/runtime_sha256/host/selected/elapsed_seconds/jobs/bundles/totals/cases`）。
+  - bundle 机制：同 topic 的纯输出正例先装进一个生成源（每 case 一个函数、`sys.argv[1]` 分发、每 case 独立子进程/临时 cwd/env），每 `(topic, opt)` 只编译链接一次；`tests/run` 当前 176 例进入 11 个 topic bundle（O0/O2 共 352 case/档），`tests/fail` 0 个可执行（编译拒绝类走 `check`）。
+  - `tests/fail` 旧套件迁移时实测 `19/122` 与当前编译器一致，`103/122` 期望漂移（59 例已被接受、44 例诊断文本已变），manifest 中统一标记 `legacy: true`（默认以 `legacy-drift` skip，`--include-legacy` 可审计），不冒充 gate 覆盖。
+- P0 迁入统一 runner：`tests/test_p0_regressions.py` 收敛为兼容入口（参数仍为 `<compiler> [RuntimeRegression.test_name ...]`），用例与期望改由 manifest 的 `p0/...` case 驱动；`--suite p0` 全量实测 **368/368 ok（75.955s，jobs=8；reject 175 例平均 53ms，run 193 例×档平均 3.1s）**，CTest `pyadamas_value_and_handoff` 实测 **73.90s 通过**；定向选择器 `RuntimeRegression.test_import_scope` 2 个档 2.06s 通过。
+- 本次校验覆盖：`table_suite.py --suite run --bundled-only --opt 0 --opt 2` 全量 **352/352 ok（59.77s）**；`--suite run --topic stdlib_accept/containers/bytes_str` 抽样全过（含 O0/O2 与 tags/env 开关，例如 `PYADAMAS_LANG_GAPS=1`）；`--suite p0` 全量通过；`--suite fail` 默认 122 skip（`legacy-drift`）。旧 gate 的 `win_corpus`/`selfhost_standalone` 尚未切换为统一 runner，后续阶段将把 `tests/run` 其余可合并用例继续迁入 bundle 并把 gate 切到单一 manifest/runner。
