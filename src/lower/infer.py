@@ -611,8 +611,8 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node) -> None:
         lab: str = n.groups[j].label
         if lab.startswith("keyword "):
             if lab == "keyword **:":
-                m.semantic.evidence.rejected.add(fi)
-                return
+                j += 1
+                continue
             knm: str = lab[8:len(lab) - 1]
             ki: int = -1
             kk: int = meth_nposonly(m.fn_nodes[fi - 1], 0)
@@ -649,8 +649,7 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node) -> None:
                 pi += len(ets)
                 k += 1
                 continue
-            m.semantic.evidence.rejected.add(fi)
-            return
+            break
         at: str = inf_ty_safe(m, env, an)
         if at == "":
             m.semantic.evidence.rejected.add(fi)

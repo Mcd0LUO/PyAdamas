@@ -616,19 +616,20 @@ void dict_gc_release(void* p) {
    （词频负载 4.8M 次调用）。形状只在「建表」和「pa_dict_update 升 own」
    两处变化，其余路径只读，所以在这里算好存进 d->flags，快入口一条 test 就够。
    热路径读到的 flags 与现场判定逐位等价 —— 不改变任何语义。 */
-enum {
-    DICT_F_STRKEY = 1,  /* key_kind==1 && hash_slot<0 && eq_slot<0：str 键按内容语义 */
-    DICT_F_STRMAP = 2,  /* 额外 key_own==1 && val_own==0：dict[str, 标量] 形状 */
-};
-
 static inline __attribute__((always_inline))
 void dict_refresh_flags(PyAdamasDict* d) {
+    int32_t keep = d->flags & DICT_F_MARKS;
     int32_t f = 0;
     if (d->key_kind == 1 && d->hash_slot < 0 && d->eq_slot < 0) {
         f = DICT_F_STRKEY;
         if (d->key_own == 1 && d->val_own == 0) f |= DICT_F_STRMAP;
     }
-    d->flags = f;
+    d->flags = f | keep;
+}
+void pa_dict_mark_flags(void* v, int64_t bits) {
+    if (!v) return;
+    PyAdamasDict* d = (PyAdamasDict*)v;
+    d->flags |= (int32_t)(bits & DICT_F_MARKS);
 }
 PyAdamasDict* pa_dict_new(int64_t key_kind, int64_t key_own, int64_t val_own,
                         int64_t hash_slot, int64_t eq_slot) {
@@ -686,6 +687,7 @@ PyAdamasDict* pa_dict_new(int64_t key_kind, int64_t key_own, int64_t val_own,
     d->packed_keys = 0;
     // 空表无堆 entry（池命中时 payload 已被 memset 清零，这里显式归零）。
     d->saw_heap = 0;
+    d->flags = 0;
     /* 形状只在建表和升 own 时变，这里一次性算好 str 快入口的判据。 */
     dict_refresh_flags(d);
     return d;
@@ -1610,6 +1612,7 @@ PyAdamasDict* pa_dict_copy(PyAdamasDict* src) {
     // out 只在本帧 C 局部变量里，用 RAII 守卫挂根。
     PA_PIN_SCOPE(out);
     out->default_factory = src->default_factory;
+    out->flags |= (src->flags & DICT_F_MARKS);
     // 0.302：保守传播 sticky 标志（逐 entry 的 pa_dict_set 也会探针）。
     out->saw_heap = src->saw_heap;
     dict_reserve(out, src->len);

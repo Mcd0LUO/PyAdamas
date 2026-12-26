@@ -121,6 +121,7 @@ def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                          [e_const_int(m, f, kk), e_const_int(m, f, own_kind_of(m.imports, kt)),
                           e_const_int(m, f, own_kind_of(m.imports, vt)),
                           e_const_int(m, f, -1), e_const_int(m, f, -1)])
+    mark_dict_typed(m, f, out, to_ty)
     rc_temp_push_borrowed(m, f, out)
     out_s: int = fn_slot_new(f, to_ty)
     rc_inc(m, f, out)
@@ -217,6 +218,7 @@ def promote_dict_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                         e_const_int(m, f, own_kind_of(m.imports, vt)),
                         e_const_int(m, f, -1), e_const_int(m, f, -1)]
     out: int = e_call_rt(m, f, "pa_dict_new", to_ty, dargs)
+    mark_dict_typed(m, f, out, to_ty)
     rc_temp_push_borrowed(m, f, out)
     out_s: int = fn_slot_new(f, to_ty)
     store_tmp_slot(m, f, out_s, out, to_ty)

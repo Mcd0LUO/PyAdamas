@@ -560,14 +560,14 @@ def gen_fp_rt(st: EmitState, f: Func, ins: Inst) -> bool:
         case "pa_any_from_f64":
             # stage0 backend GenRtF1：double 实参进 %xmm0，返回 int64 机器字在 %rax
             # （unknown dst：装箱后的 CPYFLOAT 盒指针）。
-            emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
                 emit_call_dst_tag(st, f, ins)
         case "pa_print_f64":
             # cpp-final:src/backend/call_rt.cpp PrintF64：单个浮点实参走 %xmm0。
-            emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
         case "pa_fmt_f64":
             abi_emit_arg(st, 0, 1, 0, src_mop(f, st, ins.uses[0]))
@@ -582,7 +582,7 @@ def gen_fp_rt(st: EmitState, f: Func, ins: Inst) -> bool:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         case "pa_math_fabs":
             # backend GenRtF1：单 double 实参，返回值在 %xmm0。
-            emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
@@ -595,7 +595,7 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             ins.rt == "pa_float_as_integer_ratio" or ins.rt == "pa_hash_f64"):
         # T-COV B14：stage0 GenRtF1 —— 单 double 实参进 %xmm0；返回值
         # （bool/str*/tuple*/int64）在 %rax（dst 类型不是浮点）。
-        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
         emit1(st, "call", ins.rt)
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             df1: str = dst_mop(f, st, ins.dst)
@@ -629,7 +629,7 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
             emit1(st, "call", ins.rt)
         case "pa_big_from_f64":
-            emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
@@ -639,8 +639,8 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
             emit1(st, "call", ins.rt)
         case "pa_complex_new":
-            emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
-            emit2(st, "movsd", src_mop(f, st, ins.uses[1]), "%xmm1")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[1]), "%xmm1")
             emit1(st, "call", ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
@@ -652,7 +652,7 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
                 emit_rt_rax_result(st, f, ins)
         case "pa_asyncio_sleep":
             # T-COV async：stage0 GenRtF1（double 实参进 %xmm0；协程指针在 %rax）。
-            emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+            emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", "pa_asyncio_sleep")
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)

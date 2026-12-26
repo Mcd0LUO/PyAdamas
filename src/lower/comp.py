@@ -644,6 +644,7 @@ def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node, want: str = "") -> int:
         hs: int = e_const_int(m, f, -1)
         es: int = e_const_int(m, f, -1)
         acc = e_call_rt(m, f, "pa_dict_new", rty, [kk, ko, vo, hs, es])
+        mark_dict_typed(m, f, acc, rty)
         rc_temp_push_borrowed(m, f, acc)
     elif ckind == 1:
         elt_n = comp_elt_of(n)

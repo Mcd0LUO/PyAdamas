@@ -242,6 +242,7 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     hs: int = e_const_int(m, f, dsl[0])
     es: int = e_const_int(m, f, dsl[1])
     d: int = e_call_rt(m, f, "pa_dict_new", ty, [kk, ko, vo, hs, es])
+    mark_dict_typed(m, f, d, ty)
     # 字典降级用 push_temp（不是 def_heap）：写槽走 retain 而非 take。
     rc_temp_push_borrowed(m, f, d)
     gi: int = 0

@@ -301,7 +301,8 @@ def cmp_as_bits(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     # stage0 lower_cmp_single 的 as_bits：同一性比较按机器字比。堆类型 / unknown /
     # float 必须 Mov 成 int（否则后端按 vreg 静态类型走内容比较：str 会 pa_str_eq、
     # float 会发 ucomisd 立即数）；None/标量直接是机器字。
-    if ty != "" and ty != "unknown" and ty != IR_FLOAT and is_heap(m.imports, ty) == False:
+    if (ty != "" and ty != "unknown" and ty != IR_FLOAT and
+            ty_opt_inner(ty) != IR_FLOAT and is_heap(m.imports, ty) == False):
         return v
     return e_mov(m, f, v, IR_INT)
 

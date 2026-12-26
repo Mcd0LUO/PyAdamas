@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见归档历史中的 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。 -->
 
+## [0.953.4.20261226] - 2026-12-26
+
+> 本版使用带日期后缀的版本号 `0.953.4.20261226`。
+
+- **调用与协程**：模块级协程/异步生成器与同步生成器统一支持 `*args`/`**kwargs`/keyword-only/默认参数；修复带 `*args` 展开调用时前导固定实参类型推断丢失；新增 `tests/run/coroutine_param_forms.py` 覆盖结果、异常类型、执行顺序、后台任务清理与事件循环连续启动。
+- **语义缺口与容器边界**：补齐静态 `dict[str,float]`/`dict[int,float]` 标记与静态 `list[str]` 永生字面量识别；修复 `Optional[float]` 的 `is None`/参数打印在 O2 下的汇编与寄存器搬运问题；新增 `optional_bool_float_counterexample.py`、`dynamic_guard_static_str_literals.py` 与跨模块容器布局回归；裸容器注解初始化、默认哨兵 `None` 与全局赋 `None` 不再误触发容器守卫。
+- **CI 与发布**：同步 CLI 默认 `-O2` 的引导单测；release 工作流新增 Windows x86_64 构建、CTest、smoke 与 `pyadamas-*-windows-x86_64.zip` 发布资产（`tools/make_release_win.py`）。
+
 ## [0.953.3.20261226] - 2026-12-26
 
 > 本版使用带日期后缀的版本号 `0.953.3.20261226`。

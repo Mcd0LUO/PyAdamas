@@ -6784,10 +6784,10 @@
    ],
    "bundle": null,
    "modules": {
-    "helper": "def write_int(xs: list[int]) -> int:\n    xs.append(9)\n    return len(xs)\n\ndef write_str(xs: list[str]) -> int:\n    xs.append(\"z\")\n    return len(xs)\n\ndef write_dict_int(d: dict[str, int]) -> int:\n    d[\"x\"] = 5\n    return len(d)\n"
+    "helper": "class Box:\n    def __init__(self, v: int) -> None:\n        self.v = v\n\nclass Other:\n    pass\n\ndef write_int(xs: list[int]) -> int:\n    xs.append(9)\n    return len(xs)\n\ndef write_str(xs: list[str]) -> int:\n    xs.append(\"z\")\n    return len(xs)\n\ndef write_dict_int(d: dict[str, int]) -> int:\n    d[\"x\"] = 5\n    return len(d)\n\ndef write_nested_li(xs: list[list[int]]) -> int:\n    xs[0].append(9)\n    return len(xs)\n\ndef write_nested_dict(d: dict[str, list[int]]) -> int:\n    d[\"k\"].append(9)\n    return len(d)\n\ndef write_box_list(xs: list[Box]) -> int:\n    xs.append(Box(9))\n    return len(xs)\n\ndef write_box_nested(xs: list[list[Box]]) -> int:\n    xs[0].append(Box(9))\n    return len(xs)\n\ndef write_box_dict(d: dict[str, list[Box]]) -> int:\n    d[\"k\"].append(Box(9))\n    return len(d)\n"
    },
-   "source_text": "# 容器边界跨模块等价：导入函数与间接函数值对动态列表/字典写入。\n# ⚠️ 与 CPython 的差异（故意）：按 PyAdamas fail-closed 边界断言 TypeError。\n\nimport helper\n\na: list[object] = [1, 2]\nprint(\"imp-list-ok\", helper.write_int(a), a)\nb: list[object] = [1, 2]\ntry:\n    helper.write_str(b)\n    print(\"imp-list-bad unexpected\")\nexcept TypeError:\n    print(\"imp-list-bad blocked\")\nprint(\"imp-list-state\", b)\nf = helper.write_int\nc: list[object] = [3]\nprint(\"imp-indirect-ok\", f(c), c)\nd: list[object] = [1, \"x\"]\ntry:\n    f(d)\n    print(\"imp-indirect-bad unexpected\")\nexcept TypeError:\n    print(\"imp-indirect-bad blocked\")\nprint(\"imp-indirect-state\", d)\ne: dict[str, object] = {\"k\": 1}\nprint(\"imp-dict-ok\", helper.write_dict_int(e), e)\ng: dict[str, object] = {\"k\": \"s\"}\ntry:\n    helper.write_dict_int(g)\n    print(\"imp-dict-bad unexpected\")\nexcept TypeError:\n    print(\"imp-dict-bad blocked\")\nprint(\"imp-dict-state\", g)\n\n# --- expect ---\n# imp-list-ok 3 [1, 2, 9]\n# imp-list-bad blocked\n# imp-list-state [1, 2]\n# imp-indirect-ok 2 [3, 9]\n# imp-indirect-bad blocked\n# imp-indirect-state [1, 'x']\n# imp-dict-ok 2 {'k': 1, 'x': 5}\n# imp-dict-bad blocked\n# imp-dict-state {'k': 's'}\n",
-   "expect": "imp-list-ok 3 [1, 2, 9]\nimp-list-bad blocked\nimp-list-state [1, 2]\nimp-indirect-ok 2 [3, 9]\nimp-indirect-bad blocked\nimp-indirect-state [1, 'x']\nimp-dict-ok 2 {'k': 1, 'x': 5}\nimp-dict-bad blocked\nimp-dict-state {'k': 's'}\n"
+   "source_text": "# 容器边界跨模块等价：导入函数与间接函数值对动态列表/字典写入。\n# ⚠️ 与 CPython 的差异（故意）：按 PyAdamas fail-closed 边界断言 TypeError。\n\nimport helper\n\ndef via(f, x):\n    return f(x)\n\na: list[object] = [1, 2]\nprint(\"imp-list-ok\", helper.write_int(a), a)\nb: list[object] = [1, 2]\ntry:\n    helper.write_str(b)\n    print(\"imp-list-bad unexpected\")\nexcept TypeError:\n    print(\"imp-list-bad blocked\")\nprint(\"imp-list-state\", b)\nf = helper.write_int\nc: list[object] = [3]\nprint(\"imp-indirect-ok\", f(c), c)\nd: list[object] = [1, \"x\"]\ntry:\n    f(d)\n    print(\"imp-indirect-bad unexpected\")\nexcept TypeError:\n    print(\"imp-indirect-bad blocked\")\nprint(\"imp-indirect-state\", d)\ne: dict[str, object] = {\"k\": 1}\nprint(\"imp-dict-ok\", helper.write_dict_int(e), e)\ng: dict[str, object] = {\"k\": \"s\"}\ntry:\n    helper.write_dict_int(g)\n    print(\"imp-dict-bad unexpected\")\nexcept TypeError:\n    print(\"imp-dict-bad blocked\")\nprint(\"imp-dict-state\", g)\nn1: list[object] = [[1, 2]]\nprint(\"imp-nli-ok\", helper.write_nested_li(n1), n1)\nn2: list[object] = [[1, \"x\"]]\ntry:\n    helper.write_nested_li(n2)\n    print(\"imp-nli-bad unexpected\")\nexcept TypeError:\n    print(\"imp-nli-bad blocked\")\nprint(\"imp-nli-state\", n2)\nnd1: dict[str, object] = {\"k\": [1, 2]}\nprint(\"imp-ndli-ok\", helper.write_nested_dict(nd1), nd1)\nnd2: dict[str, object] = {\"k\": [1, \"x\"]}\ntry:\n    helper.write_nested_dict(nd2)\n    print(\"imp-ndli-bad unexpected\")\nexcept TypeError:\n    print(\"imp-ndli-bad blocked\")\nprint(\"imp-ndli-state\", nd2)\nbx1: list[object] = [helper.Box(1)]\nprint(\"imp-box-ok\", helper.write_box_list(bx1), bx1[0].v, bx1[1].v)\nbx2: list[object] = [helper.Other()]\ntry:\n    helper.write_box_list(bx2)\n    print(\"imp-box-bad unexpected\")\nexcept TypeError:\n    print(\"imp-box-bad blocked\")\nprint(\"imp-box-state\", len(bx2))\nbn1: list[object] = [[helper.Box(2)]]\nprint(\"imp-boxn-ok\", helper.write_box_nested(bn1), bn1[0][0].v, bn1[0][1].v)\nbn2: list[object] = [[helper.Other()]]\ntry:\n    via(helper.write_box_nested, bn2)\n    print(\"imp-boxn-bad unexpected\")\nexcept TypeError:\n    print(\"imp-boxn-bad blocked\")\nprint(\"imp-boxn-state\", len(bn2), len(bn2[0]))\nbd1: dict[str, object] = {\"k\": [helper.Box(3)]}\nprint(\"imp-boxd-ok\", helper.write_box_dict(bd1), bd1[\"k\"][0].v, bd1[\"k\"][1].v)\nbd2: dict[str, object] = {\"k\": [helper.Other()]}\ntry:\n    helper.write_box_dict(bd2)\n    print(\"imp-boxd-bad unexpected\")\nexcept TypeError:\n    print(\"imp-boxd-bad blocked\")\nprint(\"imp-boxd-state\", len(bd2), len(bd2[\"k\"]))\n\n# --- expect ---\n",
+   "expect": "imp-list-ok 3 [1, 2, 9]\nimp-list-bad blocked\nimp-list-state [1, 2]\nimp-indirect-ok 2 [3, 9]\nimp-indirect-bad blocked\nimp-indirect-state [1, 'x']\nimp-dict-ok 2 {'k': 1, 'x': 5}\nimp-dict-bad blocked\nimp-dict-state {'k': 's'}\nimp-nli-ok 1 [[1, 2, 9]]\nimp-nli-bad blocked\nimp-nli-state [[1, 'x']]\nimp-ndli-ok 1 {'k': [1, 2, 9]}\nimp-ndli-bad blocked\nimp-ndli-state {'k': [1, 'x']}\nimp-box-ok 2 1 9\nimp-box-bad blocked\nimp-box-state 1\nimp-boxn-ok 1 2 9\nimp-boxn-bad blocked\nimp-boxn-state 1 1\nimp-boxd-ok 1 3 9\nimp-boxd-bad blocked\nimp-boxd-state 1 1\n"
   },
   "run/container_eq_cycle.py": {
    "suite": "run",
@@ -18307,6 +18307,58 @@
    "kind": "run",
    "source": "tests/run/ifexp_hole_join.py",
    "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/coroutine_param_forms.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/coroutine_param_forms.py",
+   "topic": "misc_async",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/optional_bool_float_counterexample.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/optional_bool_float_counterexample.py",
+   "topic": "misc_optional",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/semantic_gap_module_layout.py": {
+   "suite": "run",
+   "kind": "run",
+   "topic": "containers",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null,
+   "modules": {
+    "helper": "class Box:\n    def __init__(self, v: int) -> None:\n        self.v = v\n\n\nclass Holder:\n    def __init__(self) -> None:\n        self.items: list[int] = [1, 2]\n        self.map: dict[str, float] = {\"k\": 1.5}\n\n    def push(self, x: int) -> int:\n        self.items.append(x)\n        return len(self.items)\n\n\ndef bump_nested(xs: list[list[int]]) -> int:\n    xs[0].append(7)\n    return len(xs[0])\n\n\ndef take_box_list(xs: list[Box]) -> int:\n    xs.append(Box(9))\n    return len(xs)\n"
+   },
+   "source_text": "# 近期三可执行反例：跨模块容器布局与边界。\n# 覆盖导入类的 list/dict 字段布局、导入函数对嵌套容器与导入类列表的写入守卫；\n# 动态容器经模块 ABI 进入静态视图时合法共享、错配在写入前拒绝且原对象不变。\nimport helper\n\n\nh = helper.Holder()\nprint(\"field-int\", h.push(3), h.items)\nprint(\"field-float\", h.map, h.map[\"k\"])\nh.items.append(4)\nprint(\"field-after\", h.items)\n\nraw: list[object] = [[1, 2]]\nprint(\"nested\", helper.bump_nested(raw), raw)\nraw2: list[object] = [[1, \"x\"]]\ntry:\n    helper.bump_nested(raw2)\n    print(\"nested-bad unexpected\")\nexcept TypeError:\n    print(\"nested-bad blocked\")\nprint(\"nested-state\", raw2)\n\nbx: list[object] = [helper.Box(1)]\nprint(\"box\", helper.take_box_list(bx), bx[0].v, bx[1].v)\n\n# --- expect ---\n# field-int 3 [1, 2, 3]\n# field-float {'k': 1.5} 1.5\n# field-after [1, 2, 3, 4]\n# nested 3 [[1, 2, 7]]\n# nested-bad blocked\n# nested-state [[1, 'x']]\n# box 2 1 9\n",
+   "expect": "field-int 3 [1, 2, 3]\nfield-float {'k': 1.5} 1.5\nfield-after [1, 2, 3, 4]\nnested 3 [[1, 2, 7]]\nnested-bad blocked\nnested-state [[1, 'x']]\nbox 2 1 9\n"
+  },
+  "run/dynamic_guard_static_str_literals.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/dynamic_guard_static_str_literals.py",
+   "topic": "containers",
    "tags": [],
    "opts": [
     "0",

@@ -437,6 +437,7 @@ def gen_dict_fromkeys(m: IrMod, f: IrFn, env: Env, n: Node, args: list[Node]) ->
     hs: int = e_const_int(m, f, -1)
     es: int = e_const_int(m, f, -1)
     d: int = e_call_rt(m, f, "pa_dict_new", dty, [kk, ko, vo, hs, es])
+    mark_dict_typed(m, f, d, dty)
     rc_temp_push_borrowed(m, f, d)
     nv: int = e_len(m, f, x)
     idx: int = fn_slot_new(f, IR_INT)
@@ -962,6 +963,7 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         hs: int = e_const_int(m, f, -1)
         es: int = e_const_int(m, f, -1)
         d: int = e_call_rt(m, f, "pa_dict_new", tyd, [kk, ko, vo, hs, es])
+        mark_dict_typed(m, f, d, tyd)
         rc_temp_push_borrowed(m, f, d)
         return d
     if not args:
@@ -972,6 +974,7 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         hs2: int = e_const_int(m, f, -1)
         es2: int = e_const_int(m, f, -1)
         d2: int = e_call_rt(m, f, "pa_dict_new", tyd, [kk1, ko1, vo2, hs2, es2])
+        mark_dict_typed(m, f, d2, tyd)
         rc_temp_push_borrowed(m, f, d2)
         i: int = 0
         while i < len(kws):
@@ -1011,6 +1014,7 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     hs3: int = e_const_int(m, f, -1)
     es3: int = e_const_int(m, f, -1)
     d3: int = e_call_rt(m, f, "pa_dict_from_pairs", tyd, [xs, kk2, ko2, vo3, hs3, es3])
+    mark_dict_typed(m, f, d3, tyd)
     rc_temp_push_borrowed(m, f, d3)
     if m.policy.call_binding and (kws or (ty_is_dict_ty(m.expect) and m.expect != tyd)):
         return dict_ctor_merge(m, f, env, n, builtin_dict_ty(m, env, n), d3, tyd)

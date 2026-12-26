@@ -1010,6 +1010,7 @@ def coll_dict_new(m: IrMod, f: IrFn, ty: str) -> int:
     hs: int = e_const_int(m, f, -1)
     es: int = e_const_int(m, f, -1)
     d: int = e_call_rt(m, f, "pa_dict_new", ty, [kk, ko, vo, hs, es])
+    mark_dict_typed(m, f, d, ty)
     rc_temp_push_borrowed(m, f, d)
     return d
 def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
@@ -1091,6 +1092,7 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     hs3: int = e_const_int(m, f, -1)
     es3: int = e_const_int(m, f, -1)
     d3: int = e_call_rt(m, f, "pa_dict_from_pairs", ret, [xs, kk3, ko3, vo3, hs3, es3])
+    mark_dict_typed(m, f, d3, ret)
     rc_temp_push_borrowed(m, f, d3)
     return d3
 

@@ -322,8 +322,25 @@ def emit_dyn_list_param_guards(m: IrMod, f: IrFn, pt: list[str], defs: list[int]
                 dkc = kk[1]
                 dvk = vk[0]
                 dvc = vk[1]
-        if want >= 0 or code > 0 or dkk != 0 or dvk != 0:
+        desc: str = ""
+        if explicit == 1 and bare == 0:
+            if ty_is_list_ty(pt[i]) == 1 and pt[i] != "list" and dyn_target_needs_desc(m, inner):
+                desc = dyn_desc_of(m, pt[i])
+            elif ty_is_dict_ty(pt[i]) and pt[i] != "dict":
+                dp0: list[str] = ty_split_top(pt[i][5:len(pt[i]) - 1])
+                if len(dp0) >= 2 and (dyn_target_needs_desc(m, dp0[0]) or dyn_target_needs_desc(m, dp0[1])):
+                    desc = dyn_desc_of(m, pt[i])
+        if want >= 0 or code > 0 or dkk != 0 or dvk != 0 or desc != "":
             pv: int = e_load_slot(m, f, f.params[i], pt[i])
+            sb: int = 0
+            cb: int = 0
+            if i < len(defs) and defs[i] == 1:
+                sb = fn_new_block(f, "dyn.def.skip")
+                rb: int = fn_new_block(f, "dyn.def.run")
+                cb = fn_new_block(f, "dyn.def.cont")
+                zc: int = e_cmp(m, f, "eq", e_mov(m, f, pv, IR_INT), e_const_int(m, f, 0))
+                e_branch(m, f, zc, sb, rb)
+                fn_switch(f, rb)
             if want >= 0:
                 if i < len(defs) and defs[i] == 1:
                     want += 16
@@ -331,10 +348,18 @@ def emit_dyn_list_param_guards(m: IrMod, f: IrFn, pt: list[str], defs: list[int]
             if code > 0:
                 e_call_rt_void(m, f, "pa_dyn_check",
                                [pv, e_const_int(m, f, check_kind), e_const_int(m, f, code)])
+            if desc != "":
+                e_call_rt_void(m, f, "pa_dyn_check_nested",
+                               [pv, e_const_str(m, f, intern_str(m, desc))])
             if dkk != 0 or dvk != 0:
                 e_call_rt_void(m, f, "pa_dyn_check_dict",
                                [pv, e_const_int(m, f, dkk), e_const_int(m, f, dkc),
                                 e_const_int(m, f, dvk), e_const_int(m, f, dvc)])
+            if sb != 0:
+                e_jump(m, f, cb)
+                fn_switch(f, sb)
+                e_jump(m, f, cb)
+                fn_switch(f, cb)
         i += 1
 
 

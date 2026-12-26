@@ -13,7 +13,8 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  linux:
+    name: Linux x86_64
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,12 +44,108 @@ jobs:
       - name: 打包（含解包自检 + sha256）
         run: bash tools/make_release.sh build/rel
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-dist
+          path: |
+            dist/pyadamas-*.tar.gz
+            dist/pyadamas-*.tar.gz.sha256
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: strict
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+
+      - name: Put MSYS2 UCRT64 toolchain first on PATH
+        shell: pwsh
+        run: |
+          $tries = @()
+          if ($env:MSYS2_ROOT) { $tries += (Join-Path $env:MSYS2_ROOT 'ucrt64\bin') }
+          $tries += @('C:\msys64\ucrt64\bin', 'D:\msys64\ucrt64\bin', 'C:\tools\msys64\ucrt64\bin')
+          $bin = ($tries | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1)
+          if (-not $bin) {
+            $roots = @('C:\hostedtoolcache\windows\msys2-installer', 'C:\msys64', 'D:\msys64', 'C:\tools\msys64', $env:RUNNER_TEMP, 'D:\a\_temp')
+            foreach ($r in $roots) {
+              if (-not $r -or -not (Test-Path $r)) { continue }
+              $hit = Get-ChildItem -Path $r -Filter gcc.exe -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.DirectoryName -match '\\ucrt64\\bin$' } | Select-Object -First 1
+              if ($hit) { $bin = $hit.DirectoryName; break }
+            }
+          }
+          if (-not $bin) { throw "MSYS2 UCRT64 gcc.exe not found under: $($tries -join ', ')" }
+          $orig = $env:Path
+          $env:Path = "$bin;$orig"
+          $gcc = (Get-Command gcc.exe).Source
+          if ($gcc -notlike '*\ucrt64\bin\gcc.exe') { throw "Unexpected gcc on PATH: $gcc (expected under $bin)" }
+          Write-Output "MSYS2 UCRT64 bin: $bin"
+          Add-Content -Path $env:GITHUB_ENV -Value ("PATH=$bin;$orig")
+
+      - name: Configure and build
+        run: |
+          $gcc = (Get-Command gcc.exe).Source
+          Write-Output "Using C compiler: $gcc ($(& $gcc --version | Select-Object -First 1))"
+          cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$gcc"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/win -j 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\build\win\pyadamas.exe --version
+
+      - name: Run CTest
+        run: ctest --test-dir build/win --no-tests=error --output-on-failure
+
+      - name: Run Windows smoke suite (-O0/-O2)
+        run: python tools/win_smoke.py build/win/pyadamas.exe
+
+      - name: 打包（含解包自检 + sha256）
+        run: python tools/make_release_win.py build/win
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-dist
+          path: |
+            dist/pyadamas-*-windows-x86_64.zip
+            dist/pyadamas-*-windows-x86_64.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: '*-dist'
+          path: dist
+          merge-multiple: true
+
       - name: 发布
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
             dist/pyadamas-*.tar.gz
             dist/pyadamas-*.tar.gz.sha256
+            dist/pyadamas-*-windows-x86_64.zip
+            dist/pyadamas-*-windows-x86_64.zip.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true
         env:

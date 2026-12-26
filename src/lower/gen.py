@@ -18,12 +18,15 @@ def gen_frame_slot_ok(imports_ctx: PyImportContext, t: str) -> bool:
 
 
 def gen_params_ok(imports_ctx: PyImportContext, n: Node) -> bool:
-    # 形参面：位置形参（varargs/kwonly/kwargs 子集外）。缺注解允许：precompute
-    # 之后 infer_missing_annot 会回填，仍未回填的由 compile 期槽类型校验兜底。
+    # 形参面：位置/仅关键字/vararg/kwarg（与普通函数同一 ABI 槽口径）。缺注解允许：
+    # precompute 之后 infer_missing_annot 会回填，仍未回填的由 compile 期槽类型校验兜底。
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
-        if a.kind != "posonly" and a.kind != "arg":
+        if a.kind == "vararg" or a.kind == "kwarg":
+            i += 1
+            continue
+        if a.kind != "posonly" and a.kind != "arg" and a.kind != "kwonly":
             return False
         t: str = hole_ann_safe(imports_ctx, a.ann)
         if t != "" and not async_scalar_ty(t) and is_heap(imports_ctx, t) == 0 and t != "unknown":
@@ -393,12 +396,22 @@ def gen_infer_elem_ty(m: IrMod, n: Node, body: list[Node]) -> str:
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
-        if a.kind == "posonly" or a.kind == "arg":
+        if a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly":
             t: str = hole_ann_safe(m.imports, a.ann)
             if t == "":
                 # typecheck 第一阶段：缺注解形参先按 unknown 定型。
                 t = "unknown"
             env.set(a.name, t)
+        elif a.kind == "vararg":
+            t = hole_ann_safe(m.imports, a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, "list[" + t + "]")
+        elif a.kind == "kwarg":
+            t = hole_ann_safe(m.imports, a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, "dict[str, " + t + "]")
         i += 1
     return gen_infer_elem_ty_env(m, env, body)
 
@@ -740,7 +753,7 @@ def compile_gen_fn(m: IrMod, n: Node, fi: int) -> None:
     if gen_decl_elem_ty(m.imports, gty) == "":
         gen_unsup("generator element type " + gty)
     compile_gen_pair(m, nm + "_" + str(fidx), fidx, gty, grp(n, "body:"),
-                     arg_pos_params(n), m.fn_info[fi - 1].params, [], [], m.body_plans[fi])
+                     abi_param_names(n), m.fn_info[fi - 1].params, [], [], m.body_plans[fi])
 
 
 
@@ -770,7 +783,7 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
         if gen_decl_elem_ty(m.imports, gty2) == "":
             gen_unsup("generator element type " + gty2)
         compile_gen_pair(m, nm + "_" + str(fidx), fidx, gty2, grp(n, "body:"),
-                         arg_pos_params(n), m.fn_info[fi - 1].params, caps, checked_captures(f, caps), m.body_plans[fi])
+                         abi_param_names(n), m.fn_info[fi - 1].params, caps, checked_captures(f, caps), m.body_plans[fi])
         suspend_defaults(m, f, env, fi, nm, fidx + 1, caps)
         if cm_func_has(m, fi) == 1:
             s_cm: int = fn_slot_find(f, nm)

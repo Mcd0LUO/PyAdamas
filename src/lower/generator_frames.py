@@ -756,10 +756,20 @@ def gen_method_detect(m: IrMod, ci_name: str, b: Node, rt: str) -> str:
         i: int = 0
         while i < len(b.args_info):
             a: ArgRec = b.args_info[i]
-            if (a.kind == "posonly" or a.kind == "arg") and i > 0:
+            if (a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly") and i > 0:
                 t: str = hole_ann_safe(m.imports, a.ann)
                 if t != "":
                     env.set(a.name, t)
+            elif a.kind == "vararg" and i > 0:
+                t = hole_ann_safe(m.imports, a.ann)
+                if t == "":
+                    t = "unknown"
+                env.set(a.name, "list[" + t + "]")
+            elif a.kind == "kwarg" and i > 0:
+                t = hole_ann_safe(m.imports, a.ann)
+                if t == "":
+                    t = "unknown"
+                env.set(a.name, "dict[str, " + t + "]")
             i += 1
         if len(b.args_info) > 0:
             env.set(b.args_info[0].name, ci_name)

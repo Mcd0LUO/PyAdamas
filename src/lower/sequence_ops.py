@@ -478,6 +478,32 @@ def seq_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
     return own_kind_of(imports_ctx, inner)
 
 
+def dict_mark_bits(m: IrMod, ty: str) -> int:
+    # 目标 dict 的键/值域标记位（与运行期 DICT_F_* 同值）；只标 float/bool/big。
+    if not ty.startswith("dict[") or len(ty) <= 6:
+        return 0
+    kt: str = m.semantic.types.dict_key(ty)
+    vt: str = m.semantic.types.dict_value(ty)
+    bits: int = 0
+    if kt == IR_FLOAT:
+        bits = bits | 4
+    elif kt == IR_BOOL:
+        bits = bits | 8
+    elif kt == "big":
+        bits = bits | 16
+    if vt == IR_FLOAT:
+        bits = bits | 32
+    elif vt == IR_BOOL:
+        bits = bits | 64
+    elif vt == "big":
+        bits = bits | 128
+    return bits
+
+def mark_dict_typed(m: IrMod, f: IrFn, d: int, ty: str) -> None:
+    bits: int = dict_mark_bits(m, ty)
+    if bits != 0:
+        e_call_rt_void(m, f, "pa_dict_mark_flags", [d, e_const_int(m, f, bits)])
+
 def cls_boundary_hash(m: IrMod, t: str) -> int:
     # 类边界的稳定 id：本地类用 qual，导入的用户模块类用 layout.key；
     # 两者与运行期类元数据第 8 个字的 FNV-1a 64 同口径。标准库原生类跳过。

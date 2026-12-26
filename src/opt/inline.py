@@ -132,6 +132,10 @@ def inl_call_abi_safe(f: IRFunc, ins: IRInst) -> bool:
     for p in f.params:
         if p.slot >= 0 and p.slot < len(f.slot_tys) and f.slot_tys[p.slot] == "unknown":
             return False
+        # Optional[float] 参数可能被调用点的 None/float 常量替换；分支内的
+        # 类型窄化块仍保留静态 float 操作，内联后常量类型与槽类型不一致。
+        if p.slot >= 0 and p.slot < len(f.slot_tys) and f.slot_tys[p.slot] == "float | None":
+            return False
     return True
 
 def inl_can_inline(f: IRFunc) -> bool:

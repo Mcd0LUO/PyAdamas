@@ -418,7 +418,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if vty0 == IR_INT and is_fixed_wide_ty(ty) and is_neg_int_const_leaf(vals[0]):
                     vty0 = ty
             m.expect = exp0
-            check_list_actual(m, f, env, vals[0], vty0, ty)
+            if not (ann.kind == "LEAF" and ann.head in ("Name(list)", "Name(dict)")):
+                check_list_actual(m, f, env, vals[0], vty0, ty)
             gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
             if vty0.startswith("func("):
                 pymod_copy_choices(m, f, grp(n, "target:")[0], vals[0])

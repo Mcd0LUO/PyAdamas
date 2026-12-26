@@ -1919,7 +1919,7 @@ class ReentrantLowerTests(unittest.TestCase):
         self.assertEqual((legacy.level, legacy.passes, legacy.strict, legacy.report),
                          ("2", "pipe", True, True))
         self.assertEqual((fresh.level, fresh.passes, fresh.strict, fresh.report),
-                         ("0", "", False, False))
+                         ("2", "pipe", False, False))
 
 
 if __name__ == "__main__":

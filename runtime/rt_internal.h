@@ -349,6 +349,20 @@ typedef struct {
     int64_t len;
 } PyAdamasRange;
 
+/* PyAdamasDict.flags 位：形状快照（rt_dict.c 的 dict_refresh_flags 算）
+   + 编译器标记的键/值域（kind7 入口守卫区分静态 float/bool/big 表与动态表）。 */
+enum {
+    DICT_F_STRKEY = 1,
+    DICT_F_STRMAP = 2,
+    DICT_F_KEYFLOAT = 4,
+    DICT_F_KEYBOOL = 8,
+    DICT_F_KEYBIG = 16,
+    DICT_F_VALFLOAT = 32,
+    DICT_F_VALBOOL = 64,
+    DICT_F_VALBIG = 128,
+    DICT_F_MARKS = 4 | 8 | 16 | 32 | 64 | 128,
+};
+
 /* 字典 = entries + 开放寻址索引表。index 槽存「entry 下标 + 1」，0 表示
    空槽、-1 表示删除留下的墓碑（探测越过它继续）；查找先走 4 字节索引，
    命中才读 entry。存活项用 prev/next 串成插入顺序的双向链表，删除只摘链、
@@ -1961,6 +1975,7 @@ void dict_destroy(void* p);
 void dict_gc_release(void* p);
 PyAdamasDict* pa_dict_new(int64_t key_kind, int64_t key_own, int64_t val_own,
                         int64_t hash_slot, int64_t eq_slot);
+void pa_dict_mark_flags(void* v, int64_t bits);
 void pa_dict_set(PyAdamasDict* d, int64_t key, int64_t val);
 int64_t pa_dict_get(PyAdamasDict* d, int64_t key);
 void pa_dict_set_default_factory(PyAdamasDict* d, int64_t factory);

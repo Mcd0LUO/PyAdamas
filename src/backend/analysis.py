@@ -943,6 +943,24 @@ def move_fp(st: EmitState, dst: str, src: str) -> None:
     else:
         emit2(st, "movsd", src, dst)
 
+def emit_fp_arg(st: EmitState, src: str, dst: str) -> None:
+    # 浮点实参搬运：Optional[float] 槽可能落在通用寄存器（位模式容器），
+    # GPR/立即数不能直接走 movsd；按位用 movq 搬运，其余路径保持原指令。
+    if dst == src:
+        return
+    if is_gpr_opnd(src) or (len(src) > 0 and src[0] == "$"):
+        if len(dst) > 4 and dst[0:4] == "%xmm" and not (len(src) > 0 and src[0] == "$"):
+            emit2(st, "movq", src, dst)
+        else:
+            emit2(st, "movq", src, "%rax")
+            emit2(st, "movq", "%rax", dst)
+        return
+    if is_mem(dst) and is_mem(src):
+        emit2(st, "movsd", src, "%xmm0")
+        emit2(st, "movsd", "%xmm0", dst)
+        return
+    emit2(st, "movsd", src, dst)
+
 def classify_args_abi(abi: TargetABI, types: list[str]) -> list[list[int]]:
     call: MachineCall = MachineCall(abi, types)
     return call.legacy()

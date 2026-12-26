@@ -1107,6 +1107,14 @@ def gen_dict_unpack(m: IrMod, f: IrFn, env: Env, d: int, ty: str, uvn: Node) -> 
     vt: str = m.semantic.types.dict_value(ty)
     if sv in ("unknown", "object", "") and vt not in ("unknown", "object", "") and \
             sk in (kt, "unknown", "object", ""):
+        if dyn_target_needs_desc(m, kt) or dyn_target_needs_desc(m, vt):
+            nd: str = dyn_desc_of(m, ty)
+            if nd != "" and nd != "?":
+                uv0: int = gen_expr(m, f, env, uvn)
+                e_call_rt_void(m, f, "pa_dyn_check_nested",
+                               [uv0, e_const_str(m, f, intern_str(m, nd))])
+                e_call_rt_void(m, f, "pa_dict_update", [d, uv0])
+                return
         kk: list[int] = dyn_elem_check_code(m, "unknown", kt)
         vk: list[int] = dyn_elem_check_code(m, "unknown", vt)
         if kk[0] != 0 or vk[0] != 0:
@@ -1134,8 +1142,12 @@ def dyn_elem_check_code(m: IrMod, src_elem: str, dst_elem: str) -> list[int]:
         if c > 0:
             return [6, c]
         return [0, 0]
-    if dst_elem == IR_FLOAT or dst_elem == IR_BOOL or dst_elem == "big":
-        return [7, 0]
+    if dst_elem == IR_FLOAT:
+        return [7, 3]
+    if dst_elem == IR_BOOL:
+        return [7, 1]
+    if dst_elem == "big":
+        return [7, 6]
     if ty_is_cls(m.imports, dst_elem):
         ci: int = cls_find(m.imports, dst_elem)
         if ci >= 0:
@@ -1145,12 +1157,17 @@ def dyn_elem_check_code(m: IrMod, src_elem: str, dst_elem: str) -> list[int]:
 
 def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
     # 动态容器绑定到静态元素容器前的运行期守卫：list 用 kind5/6/2/4，
-    # dict 用 pa_dyn_check_dict 逐 key/value 校验；空容器字面量洞填充可通过。
-    if not m.policy.dynamic_values:
+    # dict 用 pa_dyn_check_dict 逐 key/value 校验；嵌套/类走描述串递归检查。
+    if not m.policy.dynamic_values or src == IR_NONE:
         return
-    if src.startswith("dict[") and dst.startswith("dict["):
-        sp: list[str] = ty_split_top(src[5:len(src) - 1])
+    if dst.startswith("dict[") and len(dst) > 6:
         dp: list[str] = ty_split_top(dst[5:len(dst) - 1])
+        if len(dp) >= 2 and src != dst and (dyn_target_needs_desc(m, dp[0]) or dyn_target_needs_desc(m, dp[1])):
+            if dyn_emit_nested_check(m, f, v, dst):
+                return
+        if not src.startswith("dict["):
+            return
+        sp: list[str] = ty_split_top(src[5:len(src) - 1])
         if len(sp) < 2 or len(dp) < 2:
             return
         kk: list[int] = dyn_elem_check_code(m, sp[0], dp[0])
@@ -1160,11 +1177,14 @@ def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
                            [v, e_const_int(m, f, kk[0]), e_const_int(m, f, kk[1]),
                             e_const_int(m, f, vk[0]), e_const_int(m, f, vk[1])])
         return
-    if src != "list[unknown]":
-        return
     if not dst.startswith("list[") or len(dst) <= 6:
         return
     et: str = dst[5:len(dst) - 1]
+    if src != dst and dyn_target_needs_desc(m, et):
+        if dyn_emit_nested_check(m, f, v, dst):
+            return
+    if src != "list[unknown]":
+        return
     if et == "" or et == "unknown" or et == "object":
         return
     if et == IR_INT:

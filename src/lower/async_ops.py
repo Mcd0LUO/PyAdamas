@@ -362,7 +362,7 @@ def async_body_ok(m: IrMod, n: Node) -> None:
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
-        if (a.kind == "posonly" or a.kind == "arg") and not async_genexpr_def(n):
+        if (a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly") and not async_genexpr_def(n):
             t: str = ann_ty(m.imports, a.ann)
             # 合成迭代器的形参由外层实参推断，infer_validate 会核对最终类型。
             # 缺注解（t == ""）不是「不支持的类型」——它由
@@ -1009,7 +1009,7 @@ def compile_async_fn(m: IrMod, n: Node, fi: int) -> None:
     fidx: int = m.fn_expected[fi - 1]
     cty: str = m.fn_info[fi - 1].abi_return
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, cty, grp(n, "body:"),
-                      arg_pos_params(n), m.fn_info[fi - 1].params, 2, [], [], m.body_plans[fi])
+                      abi_param_names(n), m.fn_info[fi - 1].params, 2, [], [], m.body_plans[fi])
 
 
 def compile_asyncgen_fn(m: IrMod, n: Node, fi: int) -> None:
@@ -1018,7 +1018,7 @@ def compile_asyncgen_fn(m: IrMod, n: Node, fi: int) -> None:
     fidx: int = m.fn_expected[fi - 1]
     cty: str = m.fn_info[fi - 1].abi_return
     compile_coro_pair(m, nm + "_" + str(fidx), fidx, cty, grp(n, "body:"),
-                      arg_pos_params(n), m.fn_info[fi - 1].params, 3, [], [], m.body_plans[fi])
+                      abi_param_names(n), m.fn_info[fi - 1].params, 3, [], [], m.body_plans[fi])
 
 
 def async_method_body_ok(m: IrMod, ci: Cls, j: int) -> None:

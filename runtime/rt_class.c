@@ -57,6 +57,15 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
         if (l->elem_kind == 4)
             pa_raise_c("TypeError", "raw float list requires element conversion");
         if (l->elem_kind == 0) return;
+        if (l->elem_kind == 1) {
+            /* 静态堆列表（如 list[str]）元素可为未入索引的永生字面量；k==1 已保证
+               元素是合法堆指针，直接按头 kind 判型码。 */
+            for (int64_t i = 0; i < l->len; ++i) {
+                if (pa_any_type(l->data[i], PA_TAG_HEAP) != cid)
+                    pa_raise_c("TypeError", "dynamic list element does not match annotation");
+            }
+            return;
+        }
         for (int64_t i = 0; i < l->len; ++i) {
             int64_t word = l->data[i];
             if (pa_unknown_is_heap(word) || pa_any_type(word, PA_TAG_UNK) != cid)
@@ -72,6 +81,13 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
         if (k == 3 && l->len == 0) return;
         if (k != 1 && k != 2)
             pa_raise_c("TypeError", "dynamic list element does not match annotation");
+        if (k == 1) {
+            for (int64_t i = 0; i < l->len; ++i) {
+                if (pa_any_type(l->data[i], PA_TAG_HEAP) != cid)
+                    pa_raise_c("TypeError", "dynamic list element does not match annotation");
+            }
+            return;
+        }
         for (int64_t i = 0; i < l->len; ++i) {
             int64_t word = l->data[i];
             if (!pa_unknown_is_heap(word) || pa_any_type(word, PA_TAG_UNK) != cid)
@@ -106,10 +122,39 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
     }
 }
 
+static int dict_guard_mark_ok(PyAdamasDict* d, int64_t code, int is_key) {
+    if (code != 1 && code != 3 && code != 6) return 0;
+    if (is_key) {
+        if (code == 3) {
+            if (d->key_own != 0) return 0;
+            return d->key_kind == 2 || (d->flags & DICT_F_KEYFLOAT) != 0;
+        }
+        if (code == 1) {
+            if (d->key_own != 0) return 0;
+            return (d->flags & DICT_F_KEYBOOL) != 0;
+        }
+        if (d->key_own != 1) return 0;
+        return (d->flags & DICT_F_KEYBIG) != 0;
+    }
+    if (code == 3) {
+        if (d->val_own != 0) return 0;
+        return (d->flags & DICT_F_VALFLOAT) != 0;
+    }
+    if (code == 1) {
+        if (d->val_own != 0) return 0;
+        return (d->flags & DICT_F_VALBOOL) != 0;
+    }
+    if (d->val_own != 1) return 0;
+    return (d->flags & DICT_F_VALBIG) != 0;
+}
+
 static void dyn_dict_check_key(PyAdamasDict* d, int64_t kind, int64_t cid) {
     if (kind == 0 || d->len == 0) return;
-    if (kind == 7)
-        pa_raise_c("TypeError", "dynamic dict elements require explicit conversion");
+    if (kind == 7) {
+        if (!dict_guard_mark_ok(d, cid, 1))
+            pa_raise_c("TypeError", "dynamic dict elements require explicit conversion");
+        return;
+    }
     if (kind == 6 && cid == 4) {
         if (d->key_kind == 1) return;
         if (!d->packed_keys && d->key_kind == 3) {
@@ -157,8 +202,11 @@ static void dyn_dict_check_key(PyAdamasDict* d, int64_t kind, int64_t cid) {
 
 static void dyn_dict_check_val(PyAdamasDict* d, int64_t kind, int64_t cid) {
     if (kind == 0 || d->len == 0) return;
-    if (kind == 7)
-        pa_raise_c("TypeError", "dynamic dict elements require explicit conversion");
+    if (kind == 7) {
+        if (!dict_guard_mark_ok(d, cid, 0))
+            pa_raise_c("TypeError", "dynamic dict elements require explicit conversion");
+        return;
+    }
     if (d->packed_keys) {
         if (kind == 5 && d->val_own == 0) return;
         pa_raise_c("TypeError", "dynamic dict element does not match annotation");
@@ -374,6 +422,13 @@ static void dyn_check_list_obj(void* p, const PaDynDescNode* nodes, int idx, int
             if (k == 4)
                 pa_raise_c("TypeError", "raw float list requires element conversion");
             if (k == 0) return;
+            if (k == 1) {
+                for (int64_t i = 0; i < l->len; ++i) {
+                    if (pa_any_type(l->data[i], PA_TAG_HEAP) != 2)
+                        pa_raise_c("TypeError", "dynamic list element does not match annotation");
+                }
+                return;
+            }
             for (int64_t i = 0; i < l->len; ++i) {
                 int64_t w = l->data[i];
                 if (pa_unknown_is_heap(w) || pa_any_type(w, PA_TAG_UNK) != 2)
@@ -390,6 +445,13 @@ static void dyn_check_list_obj(void* p, const PaDynDescNode* nodes, int idx, int
             if (k == 3 && l->len == 0) return;
             if (k != 1 && k != 2)
                 pa_raise_c("TypeError", "dynamic list element does not match annotation");
+            if (k == 1) {
+                for (int64_t i = 0; i < l->len; ++i) {
+                    if (pa_any_type(l->data[i], PA_TAG_HEAP) != code)
+                        pa_raise_c("TypeError", "dynamic list element does not match annotation");
+                }
+                return;
+            }
             for (int64_t i = 0; i < l->len; ++i) {
                 if (!dyn_word_type_is(l->data[i], code))
                     pa_raise_c("TypeError", "dynamic list element does not match annotation");
@@ -409,11 +471,20 @@ static void dyn_check_list_obj(void* p, const PaDynDescNode* nodes, int idx, int
             if (l->elem_kind == 4) return;
             pa_raise_c("TypeError", "dynamic list element does not match annotation");
             return;
-        case PA_DD_BOOL:
-        case PA_DD_BIG:
+        case PA_DD_BOOL: {
+            int k = (int)l->elem_kind;
             if (l->len == 0) return;
-            pa_raise_c("TypeError", "dynamic list element does not match annotation");
+            if (k == 1 || k == 4)
+                pa_raise_c("TypeError", "dynamic list element does not match annotation");
             return;
+        }
+        case PA_DD_BIG: {
+            int k = (int)l->elem_kind;
+            if (l->len == 0) return;
+            if (k == 0 || k == 4)
+                pa_raise_c("TypeError", "dynamic list element does not match annotation");
+            return;
+        }
         case PA_DD_LIST:
         case PA_DD_DICT: {
             int k = (int)l->elem_kind;
@@ -442,7 +513,11 @@ static void dyn_check_dict_obj(void* p, const PaDynDescNode* nodes, int idx, int
     int vi = nodes[idx].b;
     const PaDynDescNode* kd = &nodes[ki];
     const PaDynDescNode* vd = &nodes[vi];
-    if (kd->kind != PA_DD_ANY) {
+    if (kd->kind == PA_DD_FLOAT || kd->kind == PA_DD_BOOL || kd->kind == PA_DD_BIG) {
+        int64_t code = kd->kind == PA_DD_FLOAT ? 3 : (kd->kind == PA_DD_BOOL ? 1 : 6);
+        if (!dict_guard_mark_ok(d, code, 1))
+            pa_raise_c("TypeError", "dynamic dict elements require explicit conversion");
+    } else if (kd->kind != PA_DD_ANY) {
         if (d->packed_keys) {
             if (kd->kind != PA_DD_STR)
                 pa_raise_c("TypeError", "dynamic dict element does not match annotation");
@@ -455,7 +530,11 @@ static void dyn_check_dict_obj(void* p, const PaDynDescNode* nodes, int idx, int
             }
         }
     }
-    if (vd->kind != PA_DD_ANY) {
+    if (vd->kind == PA_DD_FLOAT || vd->kind == PA_DD_BOOL || vd->kind == PA_DD_BIG) {
+        int64_t code = vd->kind == PA_DD_FLOAT ? 3 : (vd->kind == PA_DD_BOOL ? 1 : 6);
+        if (!dict_guard_mark_ok(d, code, 0))
+            pa_raise_c("TypeError", "dynamic dict elements require explicit conversion");
+    } else if (vd->kind != PA_DD_ANY) {
         if (d->packed_keys) {
             if (!(vd->kind == PA_DD_INT && d->val_own == 0))
                 pa_raise_c("TypeError", "dynamic dict element does not match annotation");

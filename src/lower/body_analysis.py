@@ -88,7 +88,7 @@ def analyze_function(m: IrMod, fi: int, caps: list[ClosureEntry]) -> None:
     node: Node = m.fn_nodes[index]
     info: FunctionInfo = m.fn_info[index]
     suspended: bool = m.fn_async[index] != 0
-    pn: list[str] = arg_pos_params(node) if suspended else abi_param_names(node)
+    pn: list[str] = abi_param_names(node)
     plan: BodyPlan = BodyPlan(info.locals, pn, caps)
     plan.return_type = info.abi_return
     m.body_plans[fi] = plan

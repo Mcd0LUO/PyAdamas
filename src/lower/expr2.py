@@ -752,6 +752,8 @@ def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
     if src_ty != "unknown" or not want.startswith("list[") or len(want) <= 6:
         return
     et: str = want[5:len(want) - 1]
+    if dyn_target_needs_desc(m, et) and dyn_emit_nested_check(m, f, v, want):
+        return
     if not dyn_heap_elem(m.imports, et):
         return
     if et == IR_STR or et == "bytes":

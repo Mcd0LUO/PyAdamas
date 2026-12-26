@@ -264,6 +264,7 @@ def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
     ad5: int = e_const_int(m, f, -1)
     dpd: int = e_call_rt(m, f, "pa_dict_from_pairs", tyd,
                          [xsd, ad1, ad2, ad3, ad4, ad5])
+    mark_dict_typed(m, f, dpd, tyd)
     rc_temp_push_borrowed(m, f, dpd)
     return dpd
 

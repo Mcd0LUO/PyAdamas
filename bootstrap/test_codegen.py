@@ -362,8 +362,10 @@ print(s.first, s.names[0], s.rest[0])
             return self.out.read_bytes()
         plain = assembly()
         optimized = assembly("-O2")
-        self.assertNotEqual(plain, optimized)
-        self.assertEqual(plain, assembly("-O2", "-O0"))
+        unoptimized = assembly("-O0")
+        self.assertEqual(plain, optimized)
+        self.assertNotEqual(unoptimized, optimized)
+        self.assertEqual(unoptimized, assembly("-O2", "-O0"))
         self.assertEqual(optimized, assembly("-O0", "-O2"))
 
     def test_batch_rejects_threaded_parent(self):

@@ -249,23 +249,19 @@ def abi_emit_arg(st: EmitState, pos: int, is_fp: int, cls_idx: int, src: str) ->
     if st.abi.positional == 1:
         if pos < st.abi.n_arg_int:
             if is_fp == 1:
-                emit2(st, "movsd", src, "%xmm" + str(pos))
+                emit_fp_arg(st, src, "%xmm" + str(pos))
             else:
                 abi_emit_int_arg(st, pos, src)
             return
         off: int = st.abi.shadow_space + 8 * (pos - st.abi.n_arg_int)
         mo: str = str(off) + "(%rsp)"
         if is_fp == 1:
-            if is_mem(src):
-                emit2(st, "movsd", src, "%xmm0")
-                emit2(st, "movsd", "%xmm0", mo)
-            else:
-                emit2(st, "movsd", src, mo)
+            emit_fp_arg(st, src, mo)
         else:
             abi_emit_int_arg(st, pos, src)
         return
     if is_fp == 1:
-        emit2(st, "movsd", src, "%xmm" + str(cls_idx))
+        emit_fp_arg(st, src, "%xmm" + str(cls_idx))
         return
     abi_emit_int_arg(st, cls_idx, src)
 

@@ -89,20 +89,34 @@ def agen_join(a: str, b: str) -> str:
     return "unknown"
 
 
+def coro_param_env(m: IrMod, n: Node, env: Env) -> None:
+    # 协程/异步生成器推断期局部环境：普通/仅关键字/vararg/kwarg 形参按 ABI 槽类型入环境。
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly":
+            t: str = ann_ty(m.imports, a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, t)
+        elif a.kind == "vararg":
+            t: str = ann_ty(m.imports, a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, "list[" + t + "]")
+        elif a.kind == "kwarg":
+            t: str = ann_ty(m.imports, a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, "dict[str, " + t + "]")
+        i += 1
+
 def agen_infer_y(m: IrMod, n: Node, body: list[Node]) -> str:
     # 异步生成器元素类型 Y = body 里各 yield 值静态类型的 join。先用形参注解 +
     # infer_stmts 建局部类型环境（await/调用/循环变量与降级期同一份推断），
     # 再逐个 yield 值定型；任何一步失败返回 ""（调用方退回 unknown）。
     env: Env = Env()
-    i: int = 0
-    while i < len(n.args_info):
-        a: ArgRec = n.args_info[i]
-        if a.kind == "posonly" or a.kind == "arg":
-            t: str = ann_ty(m.imports, a.ann)
-            if t == "":
-                t = "unknown"
-            env.set(a.name, t)
-        i += 1
+    coro_param_env(m, n, env)
     return agen_yield_ty(m, env, body)
 
 
@@ -260,15 +274,7 @@ def async_infer_ret_scoped(m: IrMod, n: Node, body: list[Node]) -> str:
     # 未注解/裸容器注解的 async def 返回值类型 = 各带值 return 表达式的 join
     # （stage0 infer_returns 的窄面）。推不出返回 ""（调用方 fail-closed）。
     env: Env = Env()
-    i: int = 0
-    while i < len(n.args_info):
-        a: ArgRec = n.args_info[i]
-        if a.kind == "posonly" or a.kind == "arg":
-            t: str = ann_ty(m.imports, a.ann)
-            if t == "":
-                t = "unknown"
-            env.set(a.name, t)
-        i += 1
+    coro_param_env(m, n, env)
     try:
         infer_stmts(m, env, body)
     except ValueError:
