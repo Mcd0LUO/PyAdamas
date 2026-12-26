@@ -1166,8 +1166,15 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
         pa_jobs.release(handle2)
 
 def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
-    (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links,
-                                      ctx.identity, ctx.build.lower, ctx.policy)
+    ctx.policy.fail_line = 0
+    try:
+        (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links,
+                                           ctx.identity, ctx.build.lower, ctx.policy)
+    except ValueError:
+        fl: int = ctx.policy.fail_line
+        if ctx.build.json_errors and fl > 0:
+            ctx.diagnostic.span(fl, 1, fl + 1, 1)
+        raise
     pc_select_transfer(ctx, m.facts)
     verify: bool = ctx.build.verify_ir
     if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0 and not verify and not ctx.dump_dir:

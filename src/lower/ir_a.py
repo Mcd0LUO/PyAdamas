@@ -37,6 +37,7 @@ ANN_BARE_TYS: list[str] = [
     # 的 `f: file` 参数/字段注解）；IR 类型文本 = "file"，值面/堆口径见
     # is_heap/lower_io。此前注解未建模 → 模块源码第一行就 fail-closed。
     "file|file",
+    "slice|slice",
 ]
 ANN_ALIAS_BASE: list[str] = [
     "List|list", "Dict|dict", "Tuple|tuple", "Set|set", "FrozenSet|set",
@@ -124,6 +125,9 @@ def ann_name_ty(imports_ctx: PyImportContext, nm: str) -> str:
         if rfr.kind == 3:
             if rfr.mod == "collections.abc":
                 return "unknown"
+            cci_r: int = pymodcls_of_attr(imports_ctx, rfr.mod, rfr.member)
+            if cci_r >= 0:
+                return imports_ctx.layouts[cci_r].ty
             return pymodcls_type(rfr.mod, rfr.member)
         return ""
     # 未从词法绑定解析到的注解再查已加载类。
@@ -149,8 +153,9 @@ def ann_attr_ty(imports_ctx: PyImportContext, n: Node) -> str:
     modp: str = pymod_node_module(imports_ctx, n.kids[0])
     if modp != "":
         nmp: str = n.head[11:len(n.head) - 1]
-        if pymodcls_of_attr(imports_ctx, modp, nmp) >= 0:
-            return pymodcls_type(modp, nmp)
+        pci_p: int = pymodcls_of_attr(imports_ctx, modp, nmp)
+        if pci_p >= 0:
+            return imports_ctx.layouts[pci_p].ty
     if mod != "":
         nm: str = n.head[11:len(n.head) - 1]
         at1: str = ann_async_attr_ty(mod, nm)
@@ -327,7 +332,7 @@ def sup_ty(imports_ctx: PyImportContext, t: str) -> int:
         return sup_ty(imports_ctx, t[4:len(t) - 1])
     # 模块链：file 是 RC 堆对象（stage0 TyKind::File），签名/字段面可声明，
     # 值面（read/write/close/迭代）由 lower_call/lower_io 的 file 分支建模。
-    if t == IR_FILE:
+    if t == IR_FILE or t == "slice":
         return 1
     # B02：定宽整数（i8..u32/u64）是标量类型（stage0 is_int_kind）。
     if is_fixed_wide_ty(t):

@@ -753,8 +753,12 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [c1, va, vb, cdl, cdr])
     if lt == IR_NONE or rt == IR_NONE:
         # 0.953：裸 None 不再与整数 0 同值；非 Optional 标量/容器与 None
-        # 的 == 恒 False、!= 恒 True。
+        # 的 == 恒 False、!= 恒 True；Optional[int] 用 pa_dyn_none() 单例盒判空。
         other: str = rt if lt == IR_NONE else lt
+        if m.policy.dynamic_values and ty_opt_inner(other) == IR_INT:
+            ov: int = vb if lt == IR_NONE else va
+            oi_none: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [ov])
+            return e_cmp(m, f, "eq", oi_none, e_const_bool(m, f, 1 - ne))
         if other != IR_NONE and ty_opt_inner(other) == "" and \
                 (is_num_ty(other) == 1 or other == IR_FLOAT):
             return e_const_bool(m, f, ne)

@@ -25,7 +25,7 @@ BORROW_PURE_RT: list[str] = [
     "pa_dict_popitem", "pa_dict_pop_last", "pa_dict_remove", "pa_dict_clear", "pa_dict_update", "pa_dict_update_f64", "pa_dict_update_bool",
     "pa_dict_update_i2f", "pa_dict_update_none", "pa_set_eq", "pa_set_from_list", "pa_set_union",
     "pa_set_intersection", "pa_set_difference", "pa_set_symdiff", "pa_set_intersect_update", "pa_set_difference_update", "pa_set_symdiff_update", "pa_isinstance", "pa_isinstance_class",
-    "pa_is_named_class", "pa_is_exc", "pa_is_seq", "pa_is_dict", "pa_is_str", "pa_is_complex", "pa_obj_class_id", "pa_class_name",
+    "pa_is_named_class", "pa_is_exc", "pa_is_seq", "pa_is_dict", "pa_is_slice", "pa_slice_new", "pa_slice_field", "pa_slice_bound_opt", "pa_any_type_name", "pa_is_str", "pa_is_complex", "pa_obj_class_id", "pa_class_name",
     "pa_class_repr", "pa_class_new", "pa_class_ctor", "pa_class_method", "pa_super_lookup", "pa_attr_get", "pa_attr_has", "pa_attr_dict_view",
     "pa_template_new", "pa_interp_new", "pa_template_interps", "pa_template_strings",
     "pa_template_values", "pa_interp_value", "pa_interp_expr", "pa_interp_conv", "pa_interp_fmt",

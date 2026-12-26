@@ -45,7 +45,7 @@ try:
 except TypeError as e:
     print(type(e).__name__)
 
-# None 同口径（P3 表示里 None 是裸 0）。
+# None 同口径（动态域 None 为规范单例盒）。
 q.put(None)
 m = fetch(q)
 try:

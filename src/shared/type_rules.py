@@ -188,7 +188,7 @@ def ty_union_domain(t: str) -> int:
 
 def common_heap_shape(t: str) -> int:
     # Input is already stripped of the optional suffix.
-    if t in ("str", "bytes", "big", "complex", "file"):
+    if t in ("str", "bytes", "big", "complex", "file", "slice"):
         return 1
     if t == "vthread" or t.startswith("chan[") or t.startswith("buffer["):
         return 1

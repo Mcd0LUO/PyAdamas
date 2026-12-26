@@ -18213,6 +18213,78 @@
     "unknown name zzz"
    ],
    "modules": {}
+  },
+  "run/return_type_dynamic_numeric.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/return_type_dynamic_numeric.py",
+   "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/annotated_slot_unknown_assign.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/annotated_slot_unknown_assign.py",
+   "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/class_slice_getitem.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/class_slice_getitem.py",
+   "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/type_unknown_name.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/type_unknown_name.py",
+   "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/type_alias_and_matmul.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/type_alias_and_matmul.py",
+   "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/ifexp_hole_join.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/ifexp_hole_join.py",
+   "topic": "misc_0",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
   }
  }
 }

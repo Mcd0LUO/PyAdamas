@@ -201,8 +201,9 @@ class GateTests(unittest.TestCase):
         self.assertIn("units", self.plan("--fixedpoint", "--units"))
 
     def test_single_is_not_a_proof(self):
+        import units
         lane = self.plan("--merge")["selfbuild"]
-        stage = dict(parent_sha256="c", sha256="s", units=[dict(unit=i) for i in range(19)])
+        stage = dict(parent_sha256="c", sha256="s", units=[dict(unit=i) for i in range(units.UNIT_COUNT)])
         doc = dict(kind="single-selfbuild", stage0_sha256="c", rt_o_sha256="r",
                    verdict={"result":"selfbuilt"}, smoke_matches_cpython=True, stages=[stage],
                    cache=dict(enabled=0,hit=0))
@@ -314,6 +315,32 @@ class GateTests(unittest.TestCase):
         for change in (dict(seed_sha256="x"), dict(rt_sha256="x"), dict(failures=1), dict(opt=0), {}):
             with self.assertRaises(ValueError):
                 gate.check_report(lane, {**doc, **change}, "c", "r", "merge")
+
+    def test_resident_bundle_report_validation(self):
+        lane = gate.Lane("O2", 0, ("py", "tools/selfhost_standalone.py", "--resident"))
+        ok = dict(state="ok", rc=0, detail="")
+        cases = [
+            dict(file="a.py", opt=2, flags=[], bundle="b0", native=ok, standalone=ok),
+            dict(file="b.py", opt=2, flags=[], bundle="b0", native=ok, standalone=ok),
+            dict(file="c.py", opt=2, flags=[], native=ok, standalone=ok),
+            dict(file="d.py", opt=2, flags=["--flag"], native=ok, standalone=ok),
+        ]
+        base = dict(seed_sha256="c", rt_sha256="r", opt=2, failures=0, cases=cases,
+                    resident=dict(starts=2, requests=4, fallbacks=0))
+        # Use mode="quick" to isolate resident evidence validation from full corpus list.
+        gate.check_report(lane, base, "c", "r", "quick")
+        for bad_res in (dict(starts=2, requests=3, fallbacks=0),
+                        dict(starts=2, requests=5, fallbacks=0),
+                        dict(starts=0, requests=4, fallbacks=0)):
+            with self.assertRaises(ValueError):
+                gate.check_report(lane, {**base, "resident": bad_res}, "c", "r", "quick")
+        # Fallback bundles may legitimately emit extra resident requests.
+        gate.check_report(lane, {**base, "resident": dict(starts=2, requests=6, fallbacks=1)}, "c", "r", "quick")
+        # Without bundles, every unflagged case needs 2 requests.
+        plain = [dict(file="c.py", opt=2, flags=[], native=ok, standalone=ok)]
+        gate.check_report(lane, {**base, "cases": plain, "resident": dict(starts=1, requests=2)}, "c", "r", "quick")
+        with self.assertRaises(ValueError):
+            gate.check_report(lane, {**base, "cases": plain, "resident": dict(starts=1, requests=1)}, "c", "r", "quick")
 
     def test_no_cache_or_missing_comparison(self):
         lane = gate.Lane("l5", 1, ())

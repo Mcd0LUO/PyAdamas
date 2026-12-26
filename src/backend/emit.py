@@ -243,7 +243,7 @@ def module_has_unknown_vreg(m: Module) -> int:
                        # 导致 530_os_pysig 等「IR 逐字节、asm 多发 disable」）。
                        "pa_str_eq_unknown", "pa_complex_eq_unknown",
                        "pa_isinstance", "pa_isinstance_class", "pa_is_seq",
-                       "pa_is_dict", "pa_is_str", "pa_is_complex",
+                       "pa_is_dict", "pa_is_slice", "pa_any_type_name", "pa_is_str", "pa_is_complex",
                        "pa_any_from_f64", "pa_any_to_f64",
                        "pa_any_to_i64", "pa_any_index_i64", "pa_any_arith", "pa_any_cmp",
                        "pa_any_neg", "pa_any_big_binary", "pa_any_invert",

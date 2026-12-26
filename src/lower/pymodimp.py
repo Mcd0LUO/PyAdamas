@@ -726,6 +726,10 @@ def pymodcls_ty_expr(imports_ctx: PyImportContext, ci: int, env: Env, n: Node) -
                 r2: str = pymodcls_method_ret(imports_ctx, ci, nm)
                 if r2 != "":
                     return r2
+                fkey: str = imports_ctx.layouts[ci].mod + "." + nm
+                fidx: int = imports_ctx.fn_index.get(fkey, -1)
+                if fidx >= 0 and imports_ctx.functions[fidx].ret != "":
+                    return imports_ctx.functions[fidx].ret
         return "unknown"
     if n.kind != "BIN" and n.kind != "CMP":
         return "unknown"

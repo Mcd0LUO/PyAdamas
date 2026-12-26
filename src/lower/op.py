@@ -608,8 +608,10 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     elif nm in ("bool", "str", "float", "bytes"):
         if tgt == nm:
             hit = 1
-    elif nm in ("list", "dict", "tuple"):
-        if tgt == nm:
+    elif nm in ("list", "dict", "tuple", "slice"):
+        if nm == "slice" and st == "unknown":
+            return e_call_rt(m, f, "pa_is_slice", IR_BOOL, [gen_expr(m, f, env, ia[0])])
+        if tgt == nm or (nm == "slice" and st == "slice"):
             hit = 1
     elif nm == "set":
         # 模块链：copy.py 的 isinstance(x, set)（反射内建
@@ -864,8 +866,8 @@ def emit_pm_dunder2(m: IrMod, f: IrFn, ci: int, row: int, recv: int,
     if ret == "":
         unsup("module class " + m.imports.layouts[ci].name + "." + m.imports.methods[row].name +
               " return type not annotated")
-    if pt != "" and pt != "unknown" and pt != aty:
-        other = coerce(m, f, other, aty, pt)
+    if (pt or "unknown") != aty:
+        other = coerce(m, f, other, aty, pt or "unknown")
     res: int = e_vcall(m, f, m.imports.methods[row].slot, ret, [recv, other])
     rc_method_result(m, f, res, ret)
     return res
@@ -1059,6 +1061,8 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         kind = "mod"
     elif op == "**":
         kind = "pow"
+    elif op == "@":
+        kind = "matmul"
     elif op == "&":
         kind = "and"
     elif op == "|":
@@ -1130,6 +1134,8 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         dbv: int = gen_dunder_binop(m, f, env, n, op, lts, rts)
         if dbv >= 0:
             return dbv
+    if op == "@":
+        unsup("binary op @ (IR 形态超出 asm.py 子集)")
     if complex_pair(lts, rts):
         cop: str = "add" if op == "+" else ("sub" if op == "-" else "mul")
         if op == "/":

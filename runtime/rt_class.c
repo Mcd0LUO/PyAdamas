@@ -291,6 +291,21 @@ void pa_class_register_name(int64_t cid, PyAdamasStr* name) {
     }
 }
 
+PyAdamasStr* pa_instance_type_name(int64_t v) {
+    if (!v || !pa_unknown_is_heap(v)) return NULL;
+    const int64_t* vt = inst_vtable((void*)(uintptr_t)v);
+    if (!vt) return NULL;
+    const int64_t* meta = vt - 10;
+    const int64_t* mro = (const int64_t*)(uintptr_t)meta[0];
+    if (!mro || mro[0] < 1) return NULL;
+    const int64_t* m = (const int64_t*)(uintptr_t)mro[1];
+    const char* cn = m ? (const char*)(uintptr_t)m[4] : NULL;
+    if (!cn) return NULL;
+    const char* dot = strrchr(cn, '.');
+    const char* start = dot ? dot + 1 : cn;
+    return str_new(start, (int64_t)strlen(start));
+}
+
 PyAdamasStr* pa_class_name_any(int64_t v) {
     if (v >= 65536 && pa_unknown_is_heap(v)) return pa_class_name((void*)(uintptr_t)v);
     if (v < 0 || v >= g_cid_names_cap || !g_cid_names[v]) return pa_str_none();
@@ -606,6 +621,12 @@ int64_t pa_any_index(int64_t v, int64_t i) {
             case PYADAMAS_RC_ANYINT:
                 pa_raise_c("TypeError", "'int' object is not subscriptable");
                 return 0;
+            case PYADAMAS_RC_INSTANCE: {
+                int64_t out = 0;
+                if (pa_dyn_call_getitem(v, i, &out)) return out;
+                pa_raise_c("TypeError", "object is not subscriptable");
+                return 0;
+            }
             default:
                 pa_raise_c("TypeError", "object is not subscriptable");
                 return 0;

@@ -108,14 +108,14 @@ static void any_decode_typed(int64_t v, int64_t desc, AnyVal* o) {
 static void any_decode(int64_t v, AnyVal* o) {
     if (__builtin_expect(pa_any_stats_on, 0)) pa_any_census(v);
     const uint64_t nb_tag = (uint64_t)v >> 48;
-    if (nb_tag == PA_NANBOX_INT_TAG) {
+    if (pa_nanbox_int_tag && nb_tag == PA_NANBOX_INT_TAG) {
         o->kind = ANY_INT;
         o->i = pa_nanbox_untag_int(v);
         o->f = 0.0;
         o->s = NULL;
         return;
     }
-    if (nb_tag == PA_NANBOX_IMM_TAG) {
+    if (pa_nanbox_int_tag && nb_tag == PA_NANBOX_IMM_TAG) {
         /* None/False/True：算术/比较域按 Python 值语义 0/0/1 处理。 */
         const int64_t p = pa_nanbox_imm_payload(v);
         o->kind = ANY_INT;
@@ -124,7 +124,7 @@ static void any_decode(int64_t v, AnyVal* o) {
         o->s = NULL;
         return;
     }
-    if (nb_tag == PA_NANBOX_PTR_TAG) {
+    if ((pa_nanbox_on || pa_nanbox_int_tag) && nb_tag == PA_NANBOX_PTR_TAG) {
         v = pa_nanbox_untag_ptr(v);
         o->kind = ANY_OTHER;
         o->i = v;
@@ -349,10 +349,12 @@ int64_t pa_dyn_to_optional(int64_t v) {
     return pa_any_is_none(v) ? 0 : v;
 }
 
-/* 数值可空静态槽的 0 同时承担“空”和合法零。unknown/object 边界仍带运行期
- * 标签，无法在不改变槽宽或容器/模块 ABI 的情况下把 None 无损迁入这类槽。
- * 这里在写入前明确失败，避免把 None 的动态盒子当成整数指针或错误零值。 */
+/* Optional[int]（want_bool==2）自 compiler-issues #20 起用 pa_dyn_none() 单例盒
+ * 表示 None、裸 i64 表示整数；Optional[bool]/Optional[float] 仍以 False/0.0 哨兵
+ * 表示空，无法在不改变槽宽或容器/模块 ABI 的情况下把带标签 None 无损迁入这些槽，
+ * 因此在写入前明确失败，避免把 None 的动态盒子当成整数指针或错误零值。 */
 int64_t pa_dyn_to_optional_scalar(int64_t v, int64_t want_bool) {
+    if (want_bool == 2) return pa_any_is_none(v) ? pa_dyn_none() : pa_any_to_i64(v);
     if (pa_any_is_none(v)) {
         pa_raise_c("TypeError",
                    want_bool
@@ -385,11 +387,11 @@ static int64_t pa_dyn_is_tagged_none(int64_t v) {
     return h->kind == PYADAMAS_RC_JSONNULL;
 }
 
-/* 动态/混合容器的元素仍保留 None 盒子标签；数值 Optional 槽把 0/false/0.0
- * 同时当作空值，直接透传会让 None 盒子指针被当成整数/浮点位模式。仅对带
- * 堆所有权或 unknown 所有权的容器做 fail-fast；静态数值容器的 0 空槽路径
- * 保持既有语义。check_keys 用于 set 与 dict 键，check_values 用于 list/tuple
- * 与 dict 值。 */
+/* 动态/混合容器的元素仍保留 None 盒子标签；Optional[bool]/Optional[float] 槽
+ * 把 False/0.0 同时当作空值，直接透传会让 None 盒子指针被当成整数/浮点位模式。
+ * 仅对带堆所有权或 unknown 所有权的容器做 fail-fast；Optional[int] 与动态域
+ * 共用 pa_dyn_none() 单例，lowering 不再为其注入该守卫。check_keys 用于 set 与
+ * dict 键，check_values 用于 list/tuple 与 dict 值。 */
 int64_t pa_dyn_optional_container_guard(
         int64_t container, int64_t is_dict,
         int64_t check_keys, int64_t check_values) {
@@ -448,6 +450,7 @@ int64_t pa_dyn_to_optional_str(int64_t v) {
 
 int64_t pa_any_is_none(int64_t v) {
     if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 0 ? 1 : 0;
+    if (pa_dyn_none_slot != 0 && v == pa_dyn_none_slot) return 1;
     if (!pa_unknown_is_heap(v)) return 0;
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     return h->kind == PYADAMAS_RC_JSONNULL ? 1 : 0;
@@ -679,9 +682,12 @@ double pa_any_to_f64(int64_t v) {
         case ANY_STR:
             pa_raise_c("TypeError", "must be real number, not str");
             return 0.0;
-        default:
+        default: {
+            double dv = 0.0;
+            if (a.kind == ANY_OTHER && pa_dyn_call_float(a.i, &dv)) return dv;
             pa_raise_c("TypeError", "must be real number, not object");
             return 0.0;
+        }
     }
 }
 
@@ -1516,9 +1522,12 @@ double pa_any_to_f64_t(int64_t v, int64_t tag) {
         case ANY_STR:
             pa_raise_c("TypeError", "must be real number, not str");
             return 0.0;
-        default:
+        default: {
+            double dv = 0.0;
+            if (a.kind == ANY_OTHER && pa_dyn_call_float(a.i, &dv)) return dv;
             pa_raise_c("TypeError", "must be real number, not object");
             return 0.0;
+        }
     }
 }
 
@@ -1647,6 +1656,34 @@ int64_t pa_any_type(int64_t v, int64_t tag) {
             if (!pa_unknown_is_heap(v)) return PA_TYPE_INT;
             return any_type_from_heap(v);
     }
+}
+
+PyAdamasStr* pa_any_type_name(int64_t v) {
+    if (v >= 65536 && pa_unknown_is_heap(v) && pa_is_slice((void*)(uintptr_t)v))
+        return str_new("slice", 5);
+    int64_t t = pa_any_type(v, PA_TAG_UNK);
+    if (t == PA_TYPE_CLASS) return pa_class_name_any(v);
+    if (t == PA_TYPE_OBJECT) {
+        PyAdamasStr* nm = pa_instance_type_name(v);
+        if (nm) return nm;
+        return str_new("object", 6);
+    }
+    const char* n = "object";
+    switch (t) {
+        case PA_TYPE_NONE: n = "NoneType"; break;
+        case PA_TYPE_BOOL: n = "bool"; break;
+        case PA_TYPE_INT: n = "int"; break;
+        case PA_TYPE_FLOAT: n = "float"; break;
+        case PA_TYPE_STR: n = "str"; break;
+        case PA_TYPE_BYTES: n = "bytes"; break;
+        case PA_TYPE_LIST: n = "list"; break;
+        case PA_TYPE_DICT: n = "dict"; break;
+        case PA_TYPE_TUPLE: n = "tuple"; break;
+        case PA_TYPE_SET: n = "set"; break;
+        case PA_TYPE_BIG: n = "int"; break;
+        default: n = "object"; break;
+    }
+    return str_new(n, (int64_t)strlen(n));
 }
 
 /* isinstance(unknown, 内置类型)：code 是 PA_TYPE_*。CPython 口径：

@@ -1250,6 +1250,7 @@ PyAdamasStr* pa_str_any(int64_t v) {
             return p == 0 ? pa_str_from_none() : pa_str_from_bool(p == 2 ? 1 : 0);
         }
     }
+    if (pa_any_is_none(v)) return pa_str_from_none();
     if (v > 4096) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v -
                                                 (uint64_t)PYADAMAS_RC_HDR);

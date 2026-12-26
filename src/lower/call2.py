@@ -503,7 +503,10 @@ def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
     while i < npos:
         if not first:
             s += ", "
-        s += ps[i]
+        ptxt: str = ps[i]
+        if ptxt == "":
+            ptxt = "unknown"
+        s += ptxt
         if pdefs[i] == 1:
             s += "=?"
         first = False
@@ -516,7 +519,10 @@ def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
         i = 0
         while i < nkw:
             s += ", "
-            s += ps[npos + i]
+            ktxt: str = ps[npos + i]
+            if ktxt == "":
+                ktxt = "unknown"
+            s += ktxt
             if pdefs[npos + i] == 1:
                 s += "=?"
             i += 1
@@ -545,6 +551,52 @@ def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
     else:
         s += result_ty
     return s
+
+
+def builtin_name_shadowed(m: IrMod, env: Env, nm: str) -> bool:
+    # 名字被用户函数/局部槽/全局绑定遮蔽；只看 env 与函数表，避免把
+    # 排序/最值路径合成注入的 len/abs 全局（gadd）误判为用户绑定。
+    if fn_find(m, nm) > 0:
+        return True
+    return env.find(nm) >= 0
+
+
+def user_name_bound(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
+    # 名字调用处的用户绑定判定（同 builtin_name_shadowed，另查局部槽）。
+    if fn_find(m, nm) > 0:
+        return True
+    if fn_slot_find(f, nm) >= 0:
+        return True
+    return env.find(nm) >= 0
+
+
+def shadowed_call_ret_ty(m: IrMod, env: Env, n: Node, fn0: Node, cnm: str) -> str:
+    # 用户绑定遮蔽内建名后的调用结果类型（分派序与 gen_call_bound_name 一致）。
+    fi_g: int = fn_find(m, cnm)
+    if (fi_g > 0 and m.fn_gen[fi_g - 1] == 1 and env.find(cnm) < 0 and
+            cm_func_has(m, fi_g) == 0):
+        return m.semantic.call_type(fi_g - 1)
+    vfty: str = value_func_ty(m, env, cnm)
+    if vfty != "":
+        result_id: int = m.semantic.types.resolve(vfty).result
+        if result_id < 0:
+            unsup("call of non-function value " + cnm)
+        return m.semantic.types.nodes[result_id].text
+    fi: int = fn_find(m, cnm)
+    if env.find(cnm) >= 0 or gfind(m, cnm) >= 0:
+        pci_c: int = pymodcls_by_ty(m.imports, expr_type(m, env, fn0))
+        if pci_c >= 0:
+            row_c: int = pymodcls_method_row(m.imports, pci_c, "__call__")
+            if row_c >= 0:
+                if m.imports.methods[row_c].signature.ret != "":
+                    return m.imports.methods[row_c].signature.ret
+    if fi > 0:
+        return m.semantic.call_type(fi - 1)
+    if name_val_ty(m, env, cnm) == "unknown":
+        return "unknown"
+    if is_exc_name(cnm):
+        return cnm
+    return builtin_misc_ty(m, env, n, cnm)
 
 
 def sk_build_keys(m: IrMod, f: IrFn, env: Env, seq: int, et: str, key_node: Node,

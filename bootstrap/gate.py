@@ -140,12 +140,25 @@ def options(argv):
 def win64_tasks(directory, jobs):
     py = sys.executable
     compiler = str(directory / "pyadamas.exe")
-    fp_jobs = max(1, min(4, jobs // 4))
-    corpus_jobs = max(1, (jobs - fp_jobs) // 2)
+    if jobs >= 20:
+        # 实测 Win64 并发内存：fixedpoint(12) 峰值 4.4GB、win_corpus(16) 峰值 2.8GB（远低于 1GB/槽）。
+        # 24 槽下按 fixedpoint(11)+O2(6)+O0(6)+layout(1)=24 同波起步，完成后接力 ctest(6)+win_smoke(6)。
+        corpus_jobs = max(1, jobs // 4)
+        fp_jobs = max(1, min(12, jobs - 2 * corpus_jobs - 1))
+        aux_jobs = max(1, min(8, corpus_jobs))
+    elif jobs >= 12:
+        # 中等预算优先平衡 O0/O2 与 fixedpoint，避免先跑短 lane 再让 fixedpoint 跑完后留空尾部。
+        corpus_jobs = max(1, (jobs - 1) // 3)
+        fp_jobs = max(1, min(6, jobs - 2 * corpus_jobs - 1))
+        aux_jobs = max(1, min(4, corpus_jobs))
+    else:
+        fp_jobs = max(1, min(4, jobs // 4))
+        corpus_jobs = max(1, (jobs - fp_jobs) // 2)
+        aux_jobs = max(1, min(4, max(1, jobs // 3)))
     yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
     yield Lane("test_win_corpus", 1, (py, "tools/test_win_corpus.py"))
-    yield Lane("ctest", 1, ("ctest", "--test-dir", str(directory), "--no-tests=error", "--output-on-failure"))
-    yield Lane("win_smoke", 1, (py, "tools/win_smoke.py", compiler))
+    yield Lane("ctest", aux_jobs, ("ctest", "--test-dir", str(directory), "--no-tests=error", "--output-on-failure"))
+    yield Lane("win_smoke", aux_jobs, (py, "tools/win_smoke.py", compiler, "--jobs", str(aux_jobs)))
     yield Lane("fixedpoint", fp_jobs, (py, "bootstrap/verify_win64.py", str(directory), "--jobs", str(fp_jobs)))
     yield Lane("O0", corpus_jobs, (py, "tools/win_corpus.py", "--compiler", compiler,
                "--opt", "0", "--jobs", str(corpus_jobs)), "win-corpus-0.json")
@@ -297,11 +310,12 @@ def sha(path):
 
 def check_report(task, report, candidate, runtime, mode):
     if task.name == "selfbuild":
+        import units
         stages = report["stages"]
         if (report["kind"] != "single-selfbuild" or report["stage0_sha256"] != candidate
                 or report["rt_o_sha256"] != runtime or report["cache"] != {"enabled": 0, "hit": 0}
                 or len(stages) != 1 or stages[0]["parent_sha256"] != candidate
-                or [u["unit"] for u in stages[0]["units"]] != list(range(19))
+                or [u["unit"] for u in stages[0]["units"]] != list(range(units.UNIT_COUNT))
                 or not stages[0]["sha256"] or not report["smoke_matches_cpython"]
                 or report["verdict"] != {"result": "selfbuilt"} or "fixedpoint" in report):
             raise ValueError("incomplete single-generation evidence")
@@ -332,8 +346,18 @@ def check_report(task, report, candidate, runtime, mode):
             raise ValueError("missing LLD selection in corpus report")
         if "--resident" in task.command:
             resident = report["resident"]
-            wanted = 2 * sum(not row["flags"] for row in report["cases"])
-            if resident.get("requests", 0) != wanted or (wanted and not resident.get("starts")):
+            by_bundle = {}
+            standalone_plain = 0
+            for row in report["cases"]:
+                if "bundle" in row:
+                    by_bundle.setdefault(row["bundle"], []).append(row)
+                elif not row["flags"]:
+                    standalone_plain += 1
+            bundled_plain = sum(1 for members in by_bundle.values() if not any(r["flags"] for r in members))
+            wanted = 2 * (bundled_plain + standalone_plain)
+            got = resident.get("requests", 0)
+            if (wanted and not resident.get("starts")) or got < wanted or (
+                    not resident.get("fallbacks") and got != wanted):
                 raise ValueError("missing or inconsistent resident compiler evidence")
         if report["opt"] != int(task.name[1]):
             raise ValueError("wrong optimization level")
@@ -379,7 +403,41 @@ def lane_masks(lanes, budget):
     return {lane.name: dedicated if lane.name == "l5" else allowed - dedicated for lane in lanes}
 
 
+def win64_memory_budget(requested):
+    # Job Object 实测（15.7GB Win11）：fixedpoint(12) 峰值 4.4GB、win_corpus(16) 峰值 2.8GB，
+    # 单并发均摊约 200–370MB；按 512MB/槽并预留 3.5GB 给系统，同时封顶 24 避免 SMT 争抢。
+    if os.name != "nt":
+        return requested
+    try:
+        import ctypes
+
+        class _MemStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        st = _MemStatus()
+        st.dwLength = ctypes.sizeof(_MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            total_gb = st.ullTotalPhys / float(1024 ** 3)
+            cap = max(4, min(24, int((total_gb - 3.5) / 0.5)))
+            return min(requested, cap)
+    except Exception:
+        pass
+    return min(requested, 16)
+
+
 def proof_budget(args):
+    if args.mode == "win64":
+        return win64_memory_budget(args.jobs)
     # Reserve headroom for process creation and links on SMT machines. Both
     # full corpus lanes share slots, also when no dual proof is requested.
     census = args.mode in ("merge", "light")
@@ -559,6 +617,7 @@ def verify_win64(args, directory, lanes):
     # 原生 Windows 验收：不写 gate-merge.json，不冒充 Linux ELF 闸门。
     sys.path.insert(0, str(ROOT / "tools"))
     import win_corpus
+    import win_fastcc
 
     start = time.monotonic()
     compiler_path = directory / "pyadamas.exe"
@@ -571,46 +630,82 @@ def verify_win64(args, directory, lanes):
         if want != candidate:
             raise ValueError("compiler hash does not match build manifest")
     full_files = [p.name for p in standalone.select_cases(True)]
+    fast_cc = win_fastcc.prepare_fast_cc()
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYADAMAS_NO_FALLBACK="1")
     for key in ("PYADAMAS_SELFHOST_BIN", "PYADAMAS_STAGE0_BIN", "PYADAMAS_FORCE_STAGE0"):
         env.pop(key, None)
+    if fast_cc:
+        env.update(win_fastcc.fastcc_env(fast_cc))
 
-    def run_task(task):
-        t0 = time.monotonic()
-        cmd = list(task.command)
-        rel = {}
-        print(f"win64 gate start {task.name} ({task.jobs} jobs)", flush=True)
-        if task.report:
-            with tempfile.TemporaryDirectory(dir=directory, prefix=".wingate-") as tmp:
-                out = Path(tmp) / task.report
-                cmd += ["--json", str(out)]
-                rc = subprocess.run(cmd, env=env, cwd=ROOT).returncode
-                if rc == 0:
-                    try:
-                        report = json.loads(out.read_text(encoding="utf-8"))
-                        opt = int(task.name[1:])
-                        win_corpus.verify_report(report, candidate, runtime, opt, full_files)
-                        skipped_info = report.get("skipped_by_reason", {})
-                    except (OSError, ValueError, KeyError, TypeError) as exc:
-                        print(f"{task.name}: invalid report: {exc}", file=sys.stderr)
-                        rc = 1
-                if out.is_file():
-                    shutil.copy2(out, directory / task.report)
-                rel["skipped_by_reason"] = skipped_info if rc == 0 else {}
-        else:
-            rc = subprocess.run(cmd, env=env, cwd=ROOT).returncode
-        end = time.monotonic()
-        row = dict(rc=rc, start=t0 - start, seconds=end - t0, end=end - start, jobs=task.jobs)
-        row.update(rel)
-        print(f"win64 gate {('FAIL' if rc else 'ok')} {task.name}: {row['seconds']:.2f}s", flush=True)
-        return task.name, row
+    with tempfile.TemporaryDirectory(prefix="pa-wingate-mc-", ignore_cleanup_errors=True) as mc_td:
+        mc_root = Path(mc_td)
 
-    # fixedpoint、轻量检查与 O0/O2 语料相互只读消费 pyadamas.exe / rt_win64_full.a，
-    # 内部编译 worker 预算按 fp_jobs + 2*corpus_jobs <= args.jobs 分配。
-    rows = {}
-    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-        for name, row in pool.map(run_task, lanes):
-            rows[name] = row
+        def run_task(task):
+            t0 = time.monotonic()
+            cmd = list(task.command)
+            local_env = dict(env)
+            rel = {}
+            print(f"win64 gate start {task.name} ({task.jobs} jobs)", flush=True)
+            if task.name == "ctest":
+                local_env["PYADAMAS_TEST_JOBS"] = str(task.jobs)
+                local_env["PYADAMAS_MODCACHE"] = str(mc_root / "ctest")
+            elif task.name == "win_smoke":
+                if fast_cc:
+                    cmd += ["--fast-cc", fast_cc]
+                cmd += ["--modcache", str(mc_root / "smoke")]
+            elif task.name in ("O0", "O2"):
+                if fast_cc:
+                    cmd += ["--fast-cc", fast_cc]
+                cmd += ["--modcache", str(mc_root / f"opt{task.name[1]}")]
+            if task.report:
+                with tempfile.TemporaryDirectory(dir=directory, prefix=".wingate-") as tmp:
+                    out = Path(tmp) / task.report
+                    cmd += ["--json", str(out)]
+                    rc = subprocess.run(cmd, env=local_env, cwd=ROOT).returncode
+                    skipped_info = {}
+                    if rc == 0:
+                        try:
+                            report = json.loads(out.read_text(encoding="utf-8"))
+                            opt = int(task.name[1:])
+                            win_corpus.verify_report(report, candidate, runtime, opt, full_files)
+                            skipped_info = report.get("skipped_by_reason", {})
+                        except (OSError, ValueError, KeyError, TypeError) as exc:
+                            print(f"{task.name}: invalid report: {exc}", file=sys.stderr)
+                            rc = 1
+                    if out.is_file():
+                        shutil.copy2(out, directory / task.report)
+                    rel["skipped_by_reason"] = skipped_info if rc == 0 else {}
+            else:
+                rc = subprocess.run(cmd, env=local_env, cwd=ROOT).returncode
+            end = time.monotonic()
+            row = dict(rc=rc, start=t0 - start, seconds=end - t0, end=end - start, jobs=task.jobs)
+            row.update(rel)
+            print(f"win64 gate {('FAIL' if rc else 'ok')} {task.name}: {row['seconds']:.2f}s", flush=True)
+            return task.name, row
+
+        # 按预算调度全部 lane，避免 ctest/win_smoke 的内部并发叠满 15.7GB 宿主机；
+        # 优先启动三条长路径（O2/O0/fixedpoint）与纯 Python layout，短并发 lane 在槽位释放后接力。
+        priority = {"fixedpoint": 0, "O2": 1, "O0": 2, "layout": 3,
+                    "test_win_corpus": 4, "ctest": 5, "win_smoke": 6}
+        pending = sorted(lanes, key=lambda t: (priority.get(t.name, 99), -t.jobs))
+        budget = max(args.jobs, max((t.jobs for t in pending), default=1))
+        active = {}
+        rows = {}
+        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+            while pending or active:
+                for task in pending.copy():
+                    if task.jobs <= budget:
+                        budget -= task.jobs
+                        active[pool.submit(run_task, task)] = task
+                        pending.remove(task)
+                if not active:
+                    raise ValueError("invalid win64 job budget")
+                finished, _ = wait(active, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    task = active.pop(fut)
+                    budget += task.jobs
+                    name, row = fut.result()
+                    rows[name] = row
 
     fp_evidence = None
     fp_report_path = directory / "bootstrap/win64-fixedpoint.json"

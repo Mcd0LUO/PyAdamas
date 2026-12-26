@@ -1,10 +1,12 @@
 # 动态值矩阵审计（R144）：None / False / 0 / 浮点 / 字符串 / big 经各传播边界
 
+> 2026-12-26 归档：R144 动态值矩阵历史审计；当前动态值实现以 [dynamic-representation.md](../dynamic-representation.md) 为准。
+
 > 2026-12-16，R144 本地候选（父提交 `0cd08ce8e2cc83856fddd2f3e8ac2cc96623f619`，本地 HEAD `99d86d86434a426bb09e30c7d158077eec506246`）。
 > 环境：Linux 7.0.0-44-generic x86_64、CPython 3.14.4、自举编译器为 `build/r144/dev/pyadamas`（无 C++ 回退）。
-> 相关：[长期路线图](long-term-roadmap.md)、[动态值表示当前实现](dynamic-representation.md)、[语言规范](language.md)、[兼容性说明](compatibility.md)。
+> 相关：[长期路线图](../long-term-roadmap.md)、[动态值表示当前实现](../dynamic-representation.md)、[语言规范](../language.md)、[兼容性说明](../compatibility.md)。
 >
-> **0.953.0 状态更新（2026-12-19）**：本文是 R144 历史审计，下面的矩阵与 §4 记录的是 R144 实测，不随实现回改。0.953.0 已用 8 字节动态域规范单例盒关闭 §4.1（None/False/0 无标签）、§4.2（dict/set 键合并）、§4.3（边界收窄泄漏）与 §4.5（闭包字面量 0 的 None 语义），并把 `dict.get`/JSON/`Optional[unknown]` 边界纳入回归；实现与仍保留的静态 `Optional[int]`/16 字节方案边界见 [dynamic-representation.md](dynamic-representation.md)。
+> **0.953.0 状态更新（2026-12-19）**：本文是 R144 历史审计，下面的矩阵与 §4 记录的是 R144 实测，不随实现回改。0.953.0 已用 8 字节动态域规范单例盒关闭 §4.1（None/False/0 无标签）、§4.2（dict/set 键合并）、§4.3（边界收窄泄漏）与 §4.5（闭包字面量 0 的 None 语义），并把 `dict.get`/JSON/`Optional[unknown]` 边界纳入回归；实现与仍保留的静态 `Optional[int]`/16 字节方案边界见 [dynamic-representation.md](../dynamic-representation.md)。
 
 ## 1. 范围与方法
 
@@ -56,7 +58,7 @@ R144 新增 8 字节、无堆出边的动态整数盒 `PYADAMAS_RC_ANYINT`（不
 | `0` | True | True | True | False | True | `1` | 与 None/False 同格 | 同上 |
 | `True` | False | False | False | True | True | `2` | 可区分 | `hash(True) != hash(0)` |
 | `1` | False | False | False | True | True | `2` | 可区分 | — |
-| `0.0` | False | False | True | False | False | `1.0` | 独立 | `str` 为 `0.0`；R144 时 `hash(0.0) != hash(0)`，R145 已统一（见 [R145 表示决策](dynamic-representation.md)） |
+| `0.0` | False | False | True | False | False | `1.0` | 独立 | `str` 为 `0.0`；R144 时 `hash(0.0) != hash(0)`，R145 已统一（见 [R145 表示决策](../dynamic-representation.md)） |
 | `-0.0` | False | False | True | False | False | `1.0` | 与 `0.0` 同键 | 打印/字符串保留符号 `-0.0`；哈希同 `0.0` |
 | 空串 | False | False | False | False | False | TypeError（`str + int`） | 独立 | 容器中与 None 不同值 |
 | 普通串 / `2.5` / big / NaN / ±inf | 见矩阵 | 见矩阵 | 按类型 | 按类型 | big 为 True，float 为 False | 按动态算术 | 独立 | NaN 与自身不等；big 动态算术保持任意精度 |
@@ -74,7 +76,7 @@ R144 新增 8 字节、无堆出边的动态整数盒 `PYADAMAS_RC_ANYINT`（不
 
 ### 4.1 动态域裸机器字无法区分 None / False / 0（R144 历史；0.953.0 已修）
 
-裸 `None`、`False`、`0` 在静态 `object` 参数中的基础表示完全相同。实测（`show('param', ...)`）三者给出同一组结果：`y is None`、`y is False`、`y == 0`、`bool(y)`、算术、哈希、字典/集合成员都一致；只有经过 R144 新整数盒的 `next(..., None)` 结果才能把真实 0 与默认 `None` 分开。这是裸机器字表示的既有根因，**不是 R144 新增或修复的问题**；见 [兼容性说明](compatibility.md) 的 "None 与 0" 行和 [R145 决策](dynamic-representation.md)。
+裸 `None`、`False`、`0` 在静态 `object` 参数中的基础表示完全相同。实测（`show('param', ...)`）三者给出同一组结果：`y is None`、`y is False`、`y == 0`、`bool(y)`、算术、哈希、字典/集合成员都一致；只有经过 R144 新整数盒的 `next(..., None)` 结果才能把真实 0 与默认 `None` 分开。这是裸机器字表示的既有根因，**不是 R144 新增或修复的问题**；见 [兼容性说明](../compatibility.md) 的 "None 与 0" 行和 [R145 决策](../dynamic-representation.md)。
 
 ### 4.2 整数盒与 None 在 `dict[object]` / `set[object]` 合并（R144 历史；0.953.0 已修）
 
@@ -190,4 +192,4 @@ R143 与 R144 都段错误（exit 139，`build/r144/bd_crash.py`）。这不是 
 3. **同一表示错误会在另一路径重现**：unknown→静态 int 的泄漏与闭包字面量 0 的 None 语义，都是"没有统一标签"的同一根因，不能靠继续加盒关闭。
 4. **先保存失败样本**：双闭包 tuple 的 SIGSEGV 在矩阵审计中被发现；本轮不修，但保留最小复现，避免下一轮重复排查。
 
-下一步见 [动态值表示当前实现](dynamic-representation.md)：0.953.0 采用 8 字节动态域规范单例盒（`None` → `PYADAMAS_RC_JSONNULL`、`True`/`False` → `PYADAMAS_RC_JSONBOOL`，整数保持裸字）替代散装 ANYINT/BIGINT/JSON 盒；16 字节 `PaDynamic`、容器槽宽与跨模块动态 ABI 迁移仍未实施。
+下一步见 [动态值表示当前实现](../dynamic-representation.md)：0.953.0 采用 8 字节动态域规范单例盒（`None` → `PYADAMAS_RC_JSONNULL`、`True`/`False` → `PYADAMAS_RC_JSONBOOL`，整数保持裸字）替代散装 ANYINT/BIGINT/JSON 盒；16 字节 `PaDynamic`、容器槽宽与跨模块动态 ABI 迁移仍未实施。

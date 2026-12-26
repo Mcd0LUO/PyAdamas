@@ -281,13 +281,13 @@ def is_dynamic_container_element_ty(ty: str) -> bool:
 
 def is_numeric_optional_element_ty(ty: str) -> bool:
     inner: str = ty_opt_inner(ty)
-    return inner != "" and is_num_ty(inner) == 1
+    return inner != "" and inner != IR_INT and is_num_ty(inner) == 1
 
 def dynamic_numeric_optional_container_guard_args(
         from_ty: str, to_ty: str) -> tuple[int, int, int] | None:
-    # 运行期只检查真正带 None 标签/混合所有权的元素；静态数值 Optional 容器
-    # 的 0 空槽与既有推断容器路径不受影响。嵌套容器需要逐元素/递归重建，
-    # 属于容器 ABI/RC 评审范围；这里覆盖当前复现的扁平 list/dict/set/tuple。
+    # 运行期只检查真正带 None 标签/混合所有权的元素；Optional[int] 与动态域共用
+    # pa_dyn_none() 单例（排除 IR_INT），仅 Optional[bool]/Optional[float] 等哨兵槽
+    # 需要守卫。嵌套容器需逐元素/递归重建，属容器 ABI/RC 评审范围。
     src: str = ty_opt_inner(from_ty) or from_ty
     dst: str = ty_opt_inner(to_ty) or to_ty
     sa = split_container_args(src)
@@ -356,6 +356,9 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # tuple.new；新元组自己持有元素引用（fresh 值延迟 take，堆值 retain）。
     fe: list[str] = m.semantic.types.tuple_elements(from_ty)
     te: list[str] = m.semantic.types.tuple_elements(to_ty)
+    te, out_ty = tuple_box_targets(m, fe, te, to_ty)
+    if out_ty == "":
+        return v
     if len(fe) != len(te) or len(fe) == 0:
         return v
     if fe[len(fe) - 1] == "..." or te[len(te) - 1] == "...":
@@ -398,7 +401,7 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
                     rc_inc_unknown(m, f, ev)
         vals.append(ev)
         i += 1
-    tv: int = e_tuple_new(m, f, vals, to_ty)
+    tv: int = e_tuple_new(m, f, vals, out_ty)
     rc_temp_push(m, f, tv)
     i = 0
     while i < len(fresh_vals):
@@ -834,6 +837,8 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
              e_const_int(m, f, container_guard[2])])
     if from_ty == to_ty:
         return v
+    if (from_ty == "slice" and to_ty == "unknown") or (from_ty == "unknown" and to_ty == "slice"):
+        return v
     # ── 数值域标量（定宽目标总发 Convert；float 目标从定宽发 Convert；
     #    其余 from_int==to_int 直通，否则 convert）──
     if is_num_ty(from_ty) == 1 and is_num_ty(to_ty) == 1:
@@ -884,12 +889,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if ty_is_dict_ty(from_ty) and ty_is_dict_ty(to_ty):
         return v
     if ty_is_tuple_ty(from_ty) == 1 and ty_is_tuple_ty(to_ty) == 1:
-        # convert_to 0.359：同元数、元素类型不同的定长 tuple 转换必须
-        # 逐元素重建（机器字直通会让 int 位模式冒充 double/big 指针）。
+        # 同元数、元素类型不同的定长 tuple 转换必须逐元素重建。
         return tuple_convert(m, f, v, from_ty, to_ty)
-    # ── unknown 域（convert_to 的进出）──
-    # float 进 unknown 要装箱（CPYFLOAT 表示），unknown 出 float 要解盒；
-    # 其余 unknown 与非数值目标之间是机器字直通。
+    # ── unknown 域（convert_to 的进出）：float 进 unknown 装箱，其余机器字直通 ──
     if from_ty == "unknown" or to_ty == "unknown":
         if to_ty == "unknown" and m.policy.dynamic_values:
             # 0.953：动态标量规范化。None/bool 进 unknown 域使用单例盒，
@@ -910,14 +912,15 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == "unknown" and m.policy.dynamic_values:
             to_o: str = ty_opt_inner(to_ty)
             if to_o != "":
-                # 仅真正的 Optional 目标走可空槽解码（数值可空槽无 None 标签，遇 None 抛 TypeError）。
+                # 仅真正的 Optional 目标走可空槽解码（Optional[int] 用 pa_dyn_none() 单例；
+                # Optional[bool]/Optional[float] 仍无 None 标签，遇 None 抛 TypeError）。
                 # 非 Optional 目标保留原有口径：动态容器下标与待宽化推断槽不能在此强转。
                 tb_d: str = to_o
                 if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 1:
                     if tb_d == IR_FLOAT:
                         nv_num: int = e_call_rt(m, f, "pa_dyn_to_optional_f64", IR_FLOAT, [v])
                         return coerce(m, f, nv_num, IR_FLOAT, to_ty)
-                    want_bool: int = 1 if tb_d == IR_BOOL else 0
+                    want_bool: int = 1 if tb_d == IR_BOOL else (2 if tb_d == IR_INT else 0)
                     nv_i: int = e_call_rt(
                         m, f, "pa_dyn_to_optional_scalar", IR_INT,
                         [v, e_const_int(m, f, want_bool)])
@@ -991,6 +994,8 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     to3: str = ty_opt_inner(to_ty)
     if to3 != "":
         if from_ty == IR_NONE:
+            if to3 == IR_INT and m.policy.dynamic_values:
+                return e_call_rt(m, f, "pa_dyn_none", to_ty, [])
             return v
         return coerce(m, f, v, from_ty, to3)
     # Path → str（coerce 的 path-like 协议分支）。

@@ -572,6 +572,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                                   " -> " + f.ret)
                         if rp2 >= 0:
                             rv2 = rp2
+                    if f.ret == "unknown" and ty_is_tuple_ty(rty2) == 1:
+                        # 混合返回擦成 unknown 时，tuple 的 float/bool/None 元素要装箱，
+                        # 否则调用方动态下标按裸位模式读出（混合返回类型损坏）。
+                        rv2 = tuple_unknown_box(m, f, rv2, rty2)
+                        rty2 = fn_vty(f, rv2)
                     rv2 = coerce_receiver(m, f, rv2, rty2, f.ret)
                 # T-COV B18：判据 = coerce 后 vreg 静态类型（stage0 vreg_ty）。
                 rtv2: str = own_ret_ty(f, rv2, rty2)

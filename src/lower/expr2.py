@@ -10,6 +10,8 @@
                 ix0 = coerce(m, f, ix0, ei0, IR_INT)
                 return e_index_get(m, f, eb0, ix0, "unknown")
             if is_slice_node(n.kids[1]):
+                if ty_is_cls(m.imports, bt) or pymodcls_is_ty(m.imports, bt):
+                    return gen_class_getitem(m, f, env, n, bt)
                 base0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 sl0: Node = n.kids[1]
                 start0: int = slice_bound(m, f, env, sl0, "lower:")
@@ -251,8 +253,11 @@
             if sb3 != "":
                 read_field: CField = struct_field(m.semantic.c_imports, sb3, attr)
                 base_s: int = gen_expr(m, f, env, n.kids[0])
-                return e_struct_field_get(m, f, base_s, read_field.offset, read_field.size,
-                                          read_field.ty, read_field.kind)
+                sfv: int = e_struct_field_get(m, f, base_s, read_field.offset, read_field.size,
+                                              read_field.ty, read_field.kind)
+                if m.policy.dynamic_values and read_field.kind == "b" and read_field.ty == "int | None":
+                    return e_call_rt(m, f, "pa_dyn_from_optional", "int | None", [sfv])
+                return sfv
             if bt3 in ("tstring.template", "tstring.interpolation"):
                 tm: list[str] = template_member(bt3, attr)
                 tv: int = gen_expr(m, f, env, n.kids[0])
@@ -263,6 +268,19 @@
             if bt3 == "complex" and (attr in ("real", "imag")):
                 argz: int = gen_expr(m, f, env, n.kids[0])
                 return e_call_rt(m, f, "pa_complex_" + attr, IR_FLOAT, [argz])
+            if bt3 == "slice":
+                sidx: int = -1
+                if attr == "start":
+                    sidx = 0
+                elif attr == "stop":
+                    sidx = 1
+                elif attr == "step":
+                    sidx = 2
+                if sidx < 0:
+                    unsup("slice attribute ." + attr)
+                sv0: int = gen_expr(m, f, env, n.kids[0])
+                sty: str = "int | None" if m.policy.dynamic_values else IR_INT
+                return e_call_rt(m, f, "pa_slice_field", sty, [sv0, e_const_int(m, f, sidx)])
             # 读取 os.uname() 的结果属性时，
             # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
             # pa_os_uname_field(which) 取 str（新堆串 → 进临时栈）。

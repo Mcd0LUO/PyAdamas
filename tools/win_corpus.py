@@ -16,11 +16,12 @@
 """
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -31,9 +32,13 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import selfhost_standalone as corpus  # noqa: E402
+import win_fastcc  # noqa: E402
 
 matrix = corpus.matrix
 ROOT = corpus.ROOT
+_COMMON_WIN_LIBS = win_fastcc._COMMON_WIN_LIBS
+_find_rust_lld = win_fastcc._find_rust_lld
+prepare_fast_cc = win_fastcc.prepare_fast_cc
 ALLOWED_SKIP_REASONS = frozenset({
     "posix-only", "requires-openblas", "requires-curl", "symlink-privilege",
 })
@@ -82,15 +87,20 @@ def can_symlink() -> bool:
 
 def make_tests_link(work: Path) -> None:
     # 与 Linux run_lane 一致：工作目录提供 tests/ 与 README.md 供相对路径用例读取。
-    # Windows 目录 junction 不需要管理员/开发者模式权限。
+    # Windows 目录 junction 不需要管理员/开发者模式权限；优先用 _winapi.CreateJunction
+    # 避免每例启动一次 cmd.exe。
     link = work / "tests"
     target = ROOT / "tests"
-    rc = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
-    ).returncode
-    if rc != 0 and not link.exists():
-        os.symlink(str(target), str(link), target_is_directory=True)
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    except Exception:
+        rc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        ).returncode
+        if rc != 0 and not link.exists():
+            os.symlink(str(target), str(link), target_is_directory=True)
     shutil.copyfile(ROOT / "README.md", work / "README.md")
 
 
@@ -107,28 +117,88 @@ def clean_base_env(work: Path) -> dict[str, str]:
     return env
 
 
+_BUNDLE_EXCLUDE = tuple(re.compile(p) for p in (
+    r"sys\.argv", r"(?<!\.)__name__", r"__file__", r"__package__", r"__main__",
+    r"\bglobals\s*\(", r"\blocals\s*\(", r"\bvars\s*\(", r"\bdir\s*\(",
+    r"\btraceback\b", r"\binspect\b", r"\bpickle\b", r"sys\.modules",
+    r"\bcimport\b", r"sys\.exit", r"__getframe|_current_frames",
+    r"\bimportlib\b", r"\bbuiltins\b", r"__dict__", r"__class__",
+))
+_BUNDLE_HEAVY = ("zipfile", "tarfile", "pathlib", "shutil", "tempfile", "argparse",
+                 "subprocess", "urllib", "glob", "gzip", "email", "http", "dataclasses",
+                 "typing")
+_TOP_BYTES_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\s*:\s*[^=]+)?\s*=\s*b(['\"])(.*?)\2")
+_NONASCII_BYTE_ESC = re.compile(r"\\x[89a-fA-F][0-9a-fA-F]")
+
+
+def bundle_eligible(src: Path) -> bool:
+    try:
+        text = src.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if any(rx.search(text) for rx in _BUNDLE_EXCLUDE):
+        return False
+    for line in text.splitlines():
+        if not line or line[0].isspace():
+            continue
+        m = _TOP_BYTES_ASSIGN.match(line)
+        if m:
+            inner = m.group(3)
+            if any(ord(c) >= 128 for c in inner) or _NONASCII_BYTE_ESC.search(inner):
+                return False
+    want = matrix.expected_stdout(str(src))
+    if want is None or "__main__" in want:
+        return False
+    return True
+
+
+def _case_weight(src: Path) -> int:
+    try:
+        text = src.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    weight = len(text)
+    for mod in _BUNDLE_HEAVY:
+        if f"import {mod}" in text or f"from {mod} " in text:
+            weight += 12000
+    return weight
+
+
+def _build_env(args, base_env: dict[str, str], extra: dict[str, str], modcache: Path) -> dict[str, str]:
+    fast_env = win_fastcc.fastcc_env(getattr(args, "fast_cc", None))
+    return dict(
+        base_env,
+        **extra,
+        PYADAMAS_WIN64_RT=str(args.runtime),
+        PYADAMAS_STDLIB_DIR=str(ROOT / "stdlib"),
+        PYADAMAS_MODCACHE=str(modcache),
+        PYADAMAS_NO_FALLBACK="1",
+        PYADAMAS_GC_THRESHOLD_MB="256",
+        **fast_env,
+    )
+
+
+def _cache_dir(cache_root: Path, opt: int, extra: dict[str, str]) -> Path:
+    env_hash = hashlib.sha256(
+        repr(sorted((k, v) for k, v in extra.items())).encode("utf-8")
+    ).hexdigest()[:16]
+    modcache = cache_root / f"opt{opt}" / env_hash
+    modcache.mkdir(parents=True, exist_ok=True)
+    return modcache
+
+
 def run_one(task) -> dict:
     src, opt, args, cache_root, compiler_sha = task
     tags = tags_of(src)
     extra, flags = matrix.case_env(str(src))
     row = {"file": src.name, "opt": opt, "tags": tags, "flags": flags}
-    with tempfile.TemporaryDirectory(prefix="case-", dir=args.work_dir) as td:
+    with tempfile.TemporaryDirectory(prefix="case-", dir=args.work_dir,
+                                     ignore_cleanup_errors=True) as td:
         work = Path(td)
         exe = work / "case.exe"
         base_env = clean_base_env(work)
-        env_hash = hashlib.sha256(
-            repr(sorted((k, v) for k, v in extra.items())).encode("utf-8")
-        ).hexdigest()[:16]
-        modcache = cache_root / f"opt{opt}" / env_hash
-        modcache.mkdir(parents=True, exist_ok=True)
-        build_env = dict(
-            base_env,
-            **extra,
-            PYADAMAS_WIN64_RT=str(args.runtime),
-            PYADAMAS_STDLIB_DIR=str(ROOT / "stdlib"),
-            PYADAMAS_MODCACHE=str(modcache),
-            PYADAMAS_NO_FALLBACK="1",
-        )
+        modcache = _cache_dir(cache_root, opt, extra)
+        build_env = _build_env(args, base_env, extra, modcache)
         cmd = [str(args.compiler), "build", "--target=win64", f"-O{opt}", "-o", str(exe), str(src)]
         rc, _, err, build_ms, timed = matrix.run_cmd(cmd, args.compile_timeout, str(ROOT), build_env)
         row["build_ms"] = build_ms
@@ -159,12 +229,96 @@ def run_one(task) -> dict:
             detail = (out + b"\n[stderr]\n" + rerr.encode("utf-8", "replace")).decode("utf-8", "replace")
             state = "timeout" if rtimed else "runtime_error"
             return dict(row, state=state, detail=detail[-1200:])
-        want = expected_for(src).replace(b"\r\n", b"\n")
+        want_raw = expected_for(src)
+        want = want_raw.replace(b"\r\n", b"\n")
         actual = out.replace(b"\r\n", b"\n")
         if actual != want:
             return dict(row, state="mismatch", detail=corpus.first_diff(want, actual))
-        row["raw_lf_exact"] = out == expected_for(src)
+        row["raw_lf_exact"] = out == want_raw
         return dict(row, state="ok", detail="")
+
+
+def _run_bundle_members(exe: Path, bdir: Path, mapping: list[tuple], opt: int, args,
+                        cache_root: Path, compiler_sha: str, build_ms: float,
+                        bundle_tag: str) -> list[dict]:
+    rows: list[dict] = []
+    share_ms = round(build_ms / max(1, len(mapping)), 2)
+    for idx, (src, extra, flags) in enumerate(mapping):
+        row = {
+            "file": src.name, "opt": opt, "tags": tags_of(src), "flags": flags,
+            "build_ms": share_ms, "bundle": bundle_tag,
+        }
+        cdir = bdir / f"c{idx}"
+        cdir.mkdir()
+        run_dir = cdir / "run"
+        run_dir.mkdir()
+        try:
+            make_tests_link(run_dir)
+        except OSError as exc:
+            rows.append(dict(row, state="runtime_error", rc=1,
+                             detail=f"workspace setup failed: {exc}"))
+            continue
+        run_env = dict(clean_base_env(cdir), **extra, PA_BUNDLE_CASE=src.name)
+        with corpus.execution_guard(src):
+            rrc, out, rerr, run_ms, truncated, rtimed = matrix.run_prog(
+                str(exe), str(run_dir), run_env, args.timeout, merge_stderr=True,
+            )
+        row["run_ms"] = run_ms
+        row["rc"] = rrc
+        ok = False
+        if not (rtimed or truncated or rrc != 0):
+            want_raw = expected_for(src)
+            if out.replace(b"\r\n", b"\n") == want_raw.replace(b"\r\n", b"\n"):
+                row["raw_lf_exact"] = out == want_raw
+                rows.append(dict(row, state="ok", detail=""))
+                ok = True
+        if ok:
+            continue
+        # Bundle 只是加速层：成员失败一律回退独立编译确认口径。
+        fb = run_one((src, opt, args, cache_root, compiler_sha))
+        if fb.get("state") == "ok":
+            fb["bundle_fallback"] = True
+        rows.append(fb)
+    return rows
+
+
+def run_bundle(task):
+    bundle_id, members, opt, args, cache_root, compiler_sha = task
+    extra0 = members[0][1]
+    with tempfile.TemporaryDirectory(prefix=f"bundle-{bundle_id}-", dir=args.work_dir,
+                                     ignore_cleanup_errors=True) as td:
+        bdir = Path(td)
+        build_work = bdir / "build"
+        build_work.mkdir()
+        lines = [
+            "import os\n",
+            'key = os.getenv("PA_BUNDLE_CASE", "")\n',
+            'os.environ.pop("PA_BUNDLE_CASE", "")\n',
+        ]
+        mapping = []
+        for i, (src, extra, flags) in enumerate(members):
+            mod = f"case_{bundle_id}_{i}"
+            dst = bdir / (mod + ".py")
+            shutil.copyfile(src, dst)
+            kw = "if" if i == 0 else "elif"
+            lines.append(f"{kw} key == {json.dumps(src.name)}:\n    import {mod}\n")
+            mapping.append((src, extra, flags))
+        main_py = bdir / "main.py"
+        main_py.write_text("".join(lines), encoding="utf-8")
+        exe = bdir / "bundle.exe"
+        modcache = _cache_dir(cache_root, opt, extra0)
+        build_env = _build_env(args, clean_base_env(build_work), extra0, modcache)
+        cmd = [str(args.compiler), "build", "--target=win64", f"-O{opt}", "-o", str(exe), str(main_py)]
+        bundle_timeout = max(args.compile_timeout, args.compile_timeout * len(members) // 16)
+        rc, _, err, build_ms, timed = matrix.run_cmd(cmd, bundle_timeout, str(ROOT), build_env)
+        if timed or rc != 0 or not exe.is_file():
+            tail = err[-300:].replace("\n", " ")
+            print(f"win_corpus bundle {bundle_id} compile failed (rc={rc}); fallback {len(members)} cases: {tail}",
+                  flush=True)
+            return ("fallback",
+                    [(src, opt, args, cache_root, compiler_sha) for src, _, _ in members])
+        return _run_bundle_members(exe, bdir, mapping, opt, args, cache_root, compiler_sha,
+                                   build_ms, f"b{bundle_id}")
 
 
 def verify_report(report: dict, compiler_sha: str, rt_sha: str, opt: int,
@@ -203,20 +357,32 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--compile-timeout", type=int, default=180)
     ap.add_argument("--subset", choices=("micro", "smoke"))
+    ap.add_argument("--core", action="store_true",
+                    help="只跑 REQUIRED+EXTRA 核心集（与 Linux --merge 同口径），不替代 --win64 全量验收")
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--with-openblas", action="store_true")
     ap.add_argument("--with-curl", action="store_true")
     ap.add_argument("--work", type=Path, help="临时工作目录根（默认系统临时目录）")
+    ap.add_argument("--modcache", type=Path, help="可选的当次共享模块缓存根（同编译器 sha256 内复用）")
+    ap.add_argument("--fast-cc", type=str, help="可选的预构建 fastcc.exe 路径（跳过缓存探测）")
     ap.add_argument("--json", type=Path, help="报告输出路径")
+    ap.add_argument("--no-bundle", action="store_true",
+                    help="禁用模块合并，逐例独立编译链接")
+    ap.add_argument("--bundle-size", type=int, default=32,
+                    help="每个模块 bundle 的目标用例数（默认 32）")
     args = ap.parse_args(argv)
     if args.jobs < 1 or args.timeout < 1 or args.compile_timeout < 1:
         ap.error("--jobs/--timeout/--compile-timeout must be positive")
+    if args.bundle_size < 2:
+        ap.error("--bundle-size must be >= 2")
+    if args.core and (args.subset or args.case):
+        ap.error("--core cannot be combined with --subset or --case")
     if os.name != "nt":
         raise SystemExit("win_corpus.py 仅用于原生 Windows 宿主；Linux 请用 bash tools/checkall.sh")
 
     args.compiler = args.compiler.resolve(strict=True)
     args.runtime = (args.runtime or (args.compiler.parent / "rt_win64_full.a")).resolve(strict=True)
-    full = not args.subset and not args.case
+    full = not args.core and not args.subset and not args.case
     try:
         paths = corpus.select_cases(full=full, subset=args.subset, names=args.case)
     except ValueError as exc:
@@ -235,32 +401,99 @@ def main(argv=None) -> int:
     if args.work is not None:
         args.work = args.work.resolve()
         args.work.mkdir(parents=True, exist_ok=True)
-    cache_tmp = tempfile.TemporaryDirectory(prefix="pa-wincache-", dir=str(args.work) if args.work else None)
-    work_tmp = tempfile.TemporaryDirectory(prefix="pa-winwork-", dir=str(args.work) if args.work else None)
-    cache_root = Path(cache_tmp.name)
+    cache_tmp = None
+    if args.modcache is not None:
+        cache_root = args.modcache.resolve()
+        cache_root.mkdir(parents=True, exist_ok=True)
+    else:
+        cache_tmp = tempfile.TemporaryDirectory(prefix="pa-wincache-", dir=str(args.work) if args.work else None,
+                                                ignore_cleanup_errors=True)
+        cache_root = Path(cache_tmp.name)
+    work_tmp = tempfile.TemporaryDirectory(prefix="pa-winwork-", dir=str(args.work) if args.work else None,
+                                           ignore_cleanup_errors=True)
     args.work_dir = work_tmp.name
+    if args.fast_cc and os.path.isfile(args.fast_cc):
+        args.fast_cc = str(Path(args.fast_cc).resolve())
+    else:
+        args.fast_cc = win_fastcc.prepare_fast_cc()
     compiler_sha = sha256_file(args.compiler)
     rt_sha = sha256_file(args.runtime)
 
-    tasks = [(src, args.opt, args, cache_root, compiler_sha)
-             for src in sorted(runnable, key=corpus.cost, reverse=True)]
+    single_srcs: list[Path] = []
+    grouped: dict[tuple, list[tuple]] = {}
+    if args.no_bundle:
+        single_srcs = list(runnable)
+    else:
+        for src in runnable:
+            if not bundle_eligible(src):
+                single_srcs.append(src)
+                continue
+            extra, flags = matrix.case_env(str(src))
+            key = tuple(sorted(extra.items()))
+            grouped.setdefault(key, []).append((src, extra, flags))
+
+    bundle_tasks = []
+    bundle_id = 0
+    for _env_key, items in sorted(grouped.items()):
+        if len(items) < 2:
+            single_srcs.extend(src for src, _, _ in items)
+            continue
+        k = max(args.jobs if len(items) >= args.jobs else 1,
+                (len(items) + args.bundle_size - 1) // args.bundle_size)
+        k = min(k, len(items))
+        buckets: list[list[tuple]] = [[] for _ in range(k)]
+        loads = [0] * k
+        weighted = sorted(
+            ((_case_weight(src), i, item) for i, item in enumerate(items)),
+            key=lambda t: (-t[0], t[1]),
+        )
+        for w, _, item in weighted:
+            j = min(range(k), key=lambda t: (loads[t], t))
+            buckets[j].append(item)
+            loads[j] += w
+        for bucket in buckets:
+            if not bucket:
+                continue
+            bucket.sort(key=lambda it: it[0].name)
+            bundle_tasks.append((bundle_id, bucket, args.opt, args, cache_root, compiler_sha))
+            bundle_id += 1
+    tasks: list[tuple] = [("bundle", t) for t in bundle_tasks]
+    for src in sorted(single_srcs, key=corpus.cost, reverse=True):
+        tasks.append(("single", (src, args.opt, args, cache_root, compiler_sha)))
+
+    def execute(task):
+        kind, payload = task
+        if kind == "bundle":
+            return run_bundle(payload)
+        return [run_one(payload)]
+
+    total_runnable = len(runnable)
     rows = list(skipped)
     done = 0
     try:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = [pool.submit(run_one, t) for t in tasks]
-            for fut in as_completed(futures):
-                row = fut.result()
-                rows.append(row)
-                done += 1
-                if row["state"] != "ok":
-                    print(json.dumps({"file": row["file"], "state": row["state"], "rc": row.get("rc"),
-                                      "detail": row.get("detail", "")[:600]}, ensure_ascii=False), flush=True)
-                elif done % 50 == 0 or done == len(tasks):
-                    print(f"win_corpus progress: {done}/{len(tasks)} runnable (opt={args.opt})", flush=True)
+            futures = {pool.submit(execute, t) for t in tasks}
+            while futures:
+                done_set, futures = wait(futures, return_when=FIRST_COMPLETED)
+                for fut in done_set:
+                    result = fut.result()
+                    if isinstance(result, tuple) and result and result[0] == "fallback":
+                        for payload in result[1]:
+                            futures.add(pool.submit(execute, ("single", payload)))
+                        continue
+                    for row in result:
+                        rows.append(row)
+                        done += 1
+                        if row["state"] != "ok":
+                            print(json.dumps({"file": row["file"], "state": row["state"], "rc": row.get("rc"),
+                                              "detail": row.get("detail", "")[:600]}, ensure_ascii=False), flush=True)
+                        elif done % 50 == 0 or done == total_runnable:
+                            print(f"win_corpus progress: {done}/{total_runnable} runnable "
+                                  f"(opt={args.opt})", flush=True)
     finally:
         work_tmp.cleanup()
-        cache_tmp.cleanup()
+        if cache_tmp is not None:
+            cache_tmp.cleanup()
 
     rows.sort(key=lambda r: (r["file"], r["opt"]))
     totals = dict(Counter(r["state"] for r in rows))
@@ -268,13 +501,15 @@ def main(argv=None) -> int:
     report = dict(
         host="windows", target="x86_64-win64", opt=args.opt, jobs=args.jobs,
         compiler_sha256=compiler_sha, runtime_sha256=rt_sha, symlink_ok=symlink_ok,
-        selected=len(rows), runnable=len(runnable), totals=totals,
-        skipped_by_reason=by_reason, cases=rows,
+        selected=len(rows), runnable=len(runnable), bundles=len(bundle_tasks),
+        totals=totals, skipped_by_reason=by_reason, cases=rows,
     )
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.json is not None:
         args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(text, encoding="utf-8")
+        with tempfile.NamedTemporaryFile("w", dir=args.json.parent, encoding="utf-8", delete=False) as tf:
+            tf.write(text)
+        os.replace(tf.name, args.json)
     failed = report["selected"] - totals.get("ok", 0) - totals.get("skipped", 0)
     print(
         f"win_corpus: opt=O{args.opt} target=x86_64-win64 selected={report['selected']} "

@@ -703,6 +703,18 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
                                 [seqs2, kv4, fv])
             rc_temp_push_borrowed(m, f, v4)
             return v4
+        all_opt_int: bool = len(cols) > 0
+        ci_z: int = 0
+        while ci_z < len(cols):
+            if ty_opt_inner(cols[ci_z]) != IR_INT:
+                all_opt_int = False
+            ci_z += 1
+        if all_opt_int and m.policy.dynamic_values:
+            nfv: int = e_call_rt(m, f, "pa_dyn_none", "unknown", [])
+            v5i: int = e_call_rt(m, f, "pa_itertools_zip_longest_fill", ret,
+                                 [seqs2, kv4, nfv])
+            rc_temp_push_borrowed(m, f, v5i)
+            return v5i
         v5: int = e_call_rt(m, f, "pa_itertools_zip_longest", ret, [seqs2, kv4])
         rc_temp_push_borrowed(m, f, v5)
         return v5

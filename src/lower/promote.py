@@ -675,3 +675,67 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
     rc_method_result(m, f, res, rty)
     release_arguments(m, f, pins)
     return res
+
+
+def tuple_box_targets(m: IrMod, fe: list[str], te: list[str], to_ty: str) -> tuple[list[str], str]:
+    # 固定元组退化到裸 tuple / tuple[unknown, ...] 时，float（及动态域下的
+    # bool/None）不能直接带着裸位模式穿过容器边界。
+    if len(fe) > 0 and fe[len(fe) - 1] != "..." and (
+            len(te) == 0 or (len(te) == 2 and te[0] == "unknown" and te[1] == "...")):
+        need_box: bool = False
+        bi: int = 0
+        while bi < len(fe):
+            ft: str = fe[bi]
+            if ft == IR_FLOAT or (m.policy.dynamic_values and (ft == IR_BOOL or ft == IR_NONE)):
+                need_box = True
+            bi += 1
+        if not need_box:
+            return te, ""
+        nt: list[str] = []
+        bi = 0
+        while bi < len(fe):
+            nt.append("unknown")
+            bi += 1
+        return nt, "tuple[" + ", ".join(nt) + "]"
+    return te, to_ty
+
+
+def tuple_unknown_box_need(m: IrMod, ty: str) -> bool:
+    fe: list[str] = m.semantic.types.tuple_elements(ty)
+    if len(fe) == 0 or fe[len(fe) - 1] == "...":
+        return False
+    i: int = 0
+    while i < len(fe):
+        ft: str = fe[i]
+        if ft == IR_FLOAT or ft == IR_BOOL or ft == IR_NONE:
+            return True
+        if ty_is_tuple_ty(ft) == 1 and tuple_unknown_box_need(m, ft):
+            return True
+        i += 1
+    return False
+
+
+def tuple_unknown_box(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
+    # 固定 tuple 进入 unknown 域：float/bool/None（含嵌套 tuple）元素必须装箱重建，
+    # 否则动态下标会把裸位模式当整数读出（混合返回类型损坏）。
+    if not m.policy.dynamic_values:
+        return v
+    if not tuple_unknown_box_need(m, from_ty):
+        return v
+    fe: list[str] = m.semantic.types.tuple_elements(from_ty)
+    te: list[str] = []
+    bi: int = 0
+    while bi < len(fe):
+        ft: str = fe[bi]
+        if ty_is_tuple_ty(ft) == 1 and tuple_unknown_box_need(m, ft):
+            sub: list[str] = m.semantic.types.tuple_elements(ft)
+            parts: list[str] = []
+            sj: int = 0
+            while sj < len(sub):
+                parts.append("unknown")
+                sj += 1
+            te.append("tuple[" + ", ".join(parts) + "]")
+        else:
+            te.append("unknown")
+        bi += 1
+    return tuple_convert(m, f, v, from_ty, "tuple[" + ", ".join(te) + "]")

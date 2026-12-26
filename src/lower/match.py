@@ -392,9 +392,12 @@ def mt_match_equal(m: IrMod, f: IrFn, env: Env, v: int, vty: str, p: MPat,
     ltn: str = ty_opt_strip(lt)
     if ltn == IR_NONE:
         # None 是单例模式：主体静态类型是 Optional[T] 时 None 是真实可能值；
-        # 非 Optional 的 int/str 等主体一律不匹配（pa 的 None 就是 0）。
+        # 非 Optional 的 int/str 等主体一律不匹配。Optional[int] 用 pa_dyn_none() 判空。
         if st != IR_NONE and st != "unknown" and st != "" and optional == 0:
             e_jump(m, f, fail)
+            return
+        if m.policy.dynamic_values and ty_opt_inner(vty) == IR_INT:
+            mt_test(m, f, e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [v]), fail)
             return
         z0: int = e_const_int(m, f, 0)
         mt_test(m, f, e_cmp(m, f, "eq", v, z0), fail)

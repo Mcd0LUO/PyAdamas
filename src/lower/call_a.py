@@ -71,6 +71,11 @@
         if rev8:
             e_call_rt_void(m, f, "pa_list_reverse", [r8])
         return r8
+    return gen_call_bound_name(m, f, env, n, fn0, cnm)
+
+
+def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: str) -> int:
+    # 名字调用的用户绑定尾段：contextmanager / 用户函数 / 函数值 / 动态调用 / 内建杂项。
     if cm_name_has(m, cnm):
         # @contextmanager 重绑定后的调用（静态类型 = 包装签名；被局部同名
         # 绑定遮蔽时按原路径处理，不静默套用 *args 包装 ABI）。
@@ -78,6 +83,9 @@
             return gen_cm_call(m, f, env, n, fn0)
     fi: int = fn_find(m, cnm)
     origin: int = f.value_defs.get(cnm, -1)
+    if fi > 0 and origin <= 0 and fn_slot_find(f, cnm) >= 0:
+        # 局部槽/形参遮蔽同名模块函数：按局部值（函数值/动态）调用。
+        fi = 0
     if m.policy.call_binding and origin > 0:
         return gen_call_bind(m, f, env, n, fn0, origin, cnm, 0, 1)
     # A returned closure can be unpacked under its original nested name.

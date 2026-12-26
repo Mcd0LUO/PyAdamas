@@ -29,10 +29,10 @@ GNU as 汇编
 
 ## 源码组织
 
-- **物理分片不是独立模块。** `src/` 当前约 145 个 `.py` 分片，由 [tools/selfhost_manifest.py](../tools/selfhost_manifest.py) 按显式清单拼成一个命名空间后再编译；相邻分片可能跨越函数或类体，不能单独 import。物理名与拼合逻辑 ID 的映射在 [tools/compiler_layout.py](../tools/compiler_layout.py)。
+- **物理分片不是独立模块。** `src/` 当前 188 个 `.py` 分片，由 [tools/selfhost_manifest.py](../tools/selfhost_manifest.py) 按显式清单拼成一个命名空间后再编译；相邻分片可能跨越函数或类体，不能单独 import。物理名与拼合逻辑 ID 的映射在 [tools/compiler_layout.py](../tools/compiler_layout.py)。
 - **1200 行硬限。** [tests/check_size.sh](../tests/check_size.sh) 校验 `src/**/*.py` 清单覆盖完整、每文件不超过 1200 行，并运行 [tools/selfhost_split_check.py](../tools/selfhost_split_check.py) 校验 R43 拆分契约（段头标记、顺序、剥头逆变换逐字节等价）。`R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` 被工具精确匹配，属于契约而非普通注释。
-- **分区职责。** `frontend/`（7 文件）、`typecheck/`（5）、`lower/`（70）、`ir/`（2）、`opt/`（23）、`backend/`（27）、`driver/`（8）、`shared/`（3）——截至 2026-12-18 的文件分布；`lower` 占编译器源码一半以上。职责命名与新增分片的写法约定见 [src/README.md](../src/README.md)。
-- **自举兼容。** `src/` 源码必须能被仓库种子和新编译器同时编译；`bootstrap/build.py` 按默认分区自编 19 个单元，串行 L5 路径保留用于固定点和对照，详见 [bootstrap/README.md](../bootstrap/README.md)。
+- **分区职责。** `frontend/`（8 文件）、`typecheck/`（5）、`lower/`（80）、`ir/`（14）、`opt/`（28）、`backend/`（37）、`driver/`（10）、`shared/`（6）——截至 2026-12-26 的文件分布；`lower` 占编译器源码四成以上。职责命名与新增分片的写法约定见 [src/README.md](../src/README.md)。
+- **自举兼容。** `src/` 源码必须能被仓库种子和新编译器同时编译；`bootstrap/build.py` 按默认分区自编 22 个单元，串行 L5 路径保留用于固定点和对照，详见 [bootstrap/README.md](../bootstrap/README.md)。
 
 ## 阶段边界与现状
 
@@ -50,7 +50,7 @@ GNU as 汇编
 ## 构建与验收
 
 1. `bash bootstrap/bootstrap.sh` 用锁定的种子构建本机 `build/native/pyadamas`；后续 `cmake --build build/native` 做增量重建。
-2. `bash tools/checkall.sh --dev` 只构建；`--micro`/`--case` 做快速行为验证；裸 `--merge` 做一次冷自编加完整双档语料和规范对照；`--release` 做两条独立三代冷固定点。
+2. `bash tools/checkall.sh --dev` 只构建；`--micro`/`--case` 做快速行为验证；裸 `--merge` 做一次冷自编加 `REQUIRED+EXTRA` 核心双档语料（当前 216 例）和完整规范对照；`--release` 做两条独立三代冷固定点与完整双档语料。
 3. 当前闸门选项、报告和限制见 [testing.md](testing.md)；开发流程、调试与代码风格见 [development.md](development.md)。
 
 ## 关键取舍

@@ -46,7 +46,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_dyn_bool pa_dyn_to_optional pa_dyn_to_optional_str pa_exc_explicit_cause pa_int_as_integer_ratio "
     "pa_int_bit_count "
     "pa_int_bit_length pa_interp_conv pa_interp_expr pa_interp_fmt pa_interp_value pa_template_interps "
-    "pa_template_strings pa_template_values pa_truth_unknown pa_weakref_count pa_weakref_get",
+    "pa_template_strings pa_template_values pa_truth_unknown pa_weakref_count pa_weakref_get pa_slice_bound_opt",
     "iii pa_any_contains pa_any_delindex pa_any_index pa_dyn_is_bool pa_dyn_to_optional_scalar "
     "pa_hash_value pa_round_i64 "
     "pa_template_new pa_weakref_new",
@@ -61,7 +61,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_dylib_load pa_event_is_set pa_exc_matches pa_exc_value_suppressed pa_file_closed pa_file_fileno "
     "pa_file_isatty pa_file_readable pa_file_seekable pa_file_tell pa_file_writable pa_future_cancel "
     "pa_future_cancelled pa_future_done pa_future_result pa_gen_close_value pa_gen_next pa_is_complex "
-    "pa_is_dict pa_is_seq pa_is_str pa_json_load pa_json_parse pa_list_max_i64 pa_list_min_i64 "
+    "pa_is_dict pa_is_seq pa_is_slice pa_is_str pa_json_load pa_json_parse pa_list_max_i64 pa_list_min_i64 "
     "pa_lock_locked pa_obj_class_id pa_ord pa_path_exists pa_path_is_absolute pa_path_is_dir pa_path_is_file "
     "pa_path_touch pa_queue_empty pa_queue_full pa_queue_get_nowait pa_queue_qsize pa_range_all pa_range_any "
     "pa_range_first pa_range_len pa_range_step pa_range_stop pa_re_escape pa_re_groupdict pa_re_groups "
@@ -69,6 +69,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_sem_locked",
     "ipf pa_list_contains_f64",
     "ipi pa_buffer_get_i64 pa_bytes_at pa_datetime_field pa_dict_contains pa_file_truncate pa_int_from_bytes "
+    "pa_slice_field "
     "pa_is_instance_of pa_list_contains_i64 pa_list_sum_i64 pa_range_contains pa_range_get pa_range_sum_i64 "
     "pa_re_compile pa_re_end pa_re_group pa_re_span pa_re_start pa_str_to_i64 pa_strmap_contains "
     "pa_strmap_get pa_timedelta_field",
@@ -93,12 +94,12 @@ RT_PROTOTYPES: list[str] = [
     "p pa_asyncio_future_new pa_event_new pa_exc_accept pa_exc_accept_instance pa_exc_accept_value "
     "pa_exc_info pa_exc_message pa_exc_take_value pa_exc_type_name pa_lock_new pa_sys_argv pa_taskgroup_new",
     "pff pa_complex_new",
-    "pi pa_any_iter_list pa_any_path_str pa_any_to_big pa_big_from_i64 pa_big_from_u64 pa_bytes_zeros pa_chr "
+    "pi pa_any_iter_list pa_any_path_str pa_any_to_big pa_any_type_name pa_big_from_i64 pa_big_from_u64 pa_bytes_zeros pa_chr "
     "pa_class_name_any pa_datetime_now pa_repr_any pa_sem_new pa_str_any pa_str_from_i64 pa_sys_stream "
     "pa_vt_spawn",
     "pii pa_any_dict_items pa_asyncio_wait_fd pa_buffer_new pa_chan_new pa_closure_new pa_int_to_base "
     "pa_uint_to_base",
-    "piii pa_date_new pa_int_to_bytes pa_json_dumps_any_flags pa_range_new pa_timedelta_new",
+    "piii pa_date_new pa_int_to_bytes pa_json_dumps_any_flags pa_range_new pa_slice_new pa_timedelta_new",
     "piiiii pa_dict_new",
     "piiiiii pa_datetime_new",
     "piipp pa_class_new",

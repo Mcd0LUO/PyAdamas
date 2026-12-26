@@ -6,7 +6,7 @@
 
 | 依赖 | 版本/说明 | 用途 |
 |---|---|---|
-| Python | 3.10+ | 拼合源码、构建脚本、闸门与工具 |
+| Python | 3.14+（gate/单测依赖 PEP 649 延迟注解；纯构建脚本 3.10+ 可运行） | 拼合源码、构建脚本、闸门与工具 |
 | CMake + Ninja | CMake 3.28+ | 配置并构建本机编译器与 C 运行库 |
 | C11 编译器 + binutils | gcc / clang / MinGW-w64 | 编译运行库、汇编与链接生成程序 |
 | Linux CI 附加库 | libcurl、libopenblas、zlib 及开发头文件 | 运行期与标准库相关组件 |
@@ -34,7 +34,7 @@ cmake --build build/native
 ```bash
 bash tools/checkall.sh --dev                 # 只构建
 bash tools/checkall.sh --micro               # 双档小集
-bash tools/checkall.sh --case 01_basics.py   # 点名 tests/compiler 语料（按 basename）
+bash tools/checkall.sh --case 01_basics.py   # 点名 tests/run 或 10 个固定命名专项（按 basename）
 bash tools/checkall.sh --merge               # 合并前：一次冷自编 + 完整双档语料和规范对照
 bash tools/checkall.sh --release             # 发布：两条独立三代冷固定点
 ctest --test-dir build/native --no-tests=error --output-on-failure
@@ -42,10 +42,10 @@ bash tests/check_size.sh
 python3 tools/check_docs_links.py            # 文档相对链接检查（手动；尚未接入 gate）
 ```
 
-- CTest 在 Linux 上当前 9 项（以 `ctest --test-dir build/native -N` 为准），在原生 Windows 上为 5 项（4 个运行期测试 + 编译器冒烟）；Linux 侧覆盖运行期元数据、NaN-boxing、列表后缀、pending-free、编译器冒烟、handoff、寄存器活跃区间、向量与真实应用路径。
-- 行为语料在 `tests/compiler/`：`asm_cases`、`e2e_cases`、`e2e_neg_cases`、`io_cases`、`io_neg_cases`、`l5_accept_cases`、`standalone_cases`；`--merge` / `--light` 会对它们跑 O0/O2 双档和规范对照。
+- CTest 在 Linux 上当前 9 项（以 `ctest --test-dir build/native -N` 为准），在原生 Windows 上为 7 项（4 个运行期测试 + 编译器冒烟 + `pyadamas_value_and_handoff` + `pyadamas_register_liveness`）；Linux 侧覆盖运行期元数据、NaN-boxing、列表后缀、pending-free、编译器冒烟、handoff、寄存器活跃区间、向量与真实应用路径。
+- 行为语料主集在 `tests/run/*.py`（当前 926 个）加 10 个固定命名专项，由 gate 的 O0/O2 双档执行；`tests/compiler/` 的 `asm_cases`、`e2e_cases`、`e2e_neg_cases`、`io_cases`、`io_neg_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）做 R89 规范对照和 CPython 行为对拍，`standalone_cases` 中 9 个用例并入 gate 双档全集。
 - 旧套件脚本 `tests/run_tests.sh`（`tests/run`、`tests/fail`、`tests/strict` 等）与 `tools/difftest.sh` 仍保留，但不在当前 gate/CI 调用链中；它们不是合并验收的替代品。
-- **ASan**：现行 gate 不含 ASan。改 `runtime/` 的 RC/GC/分配器/内存布局，或排查 UAF/越界时，给生成代码开 ASan：单用例用 `build/native/pyadamas build --asan -O1 -o /tmp/t 用例.py`，运行前设 `ASAN_OPTIONS=detect_leaks=0`；整套可用旧套件 `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`（会按需补建 `rt_asan.o`）。只改文档/脚本/类型检查时不必全量跑 ASan。
+- **ASan**：现行 gate 不含 ASan。改 `runtime/` 的 RC/GC/分配器/内存布局，或排查 UAF/越界时，给生成代码开 ASan：单用例用 `build/native/pyadamas build --asan -O2 -o /tmp/t 用例.py`（selfhost 前端支持 `-O0`/`-O2`/`-O3`，不支持 `-O1`），运行前设 `ASAN_OPTIONS=detect_leaks=0`；整套可用旧套件 `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`（会按需补建 `rt_asan.o`）。只改文档/脚本/类型检查时不必全量跑 ASan。
 
 ## 调试
 
@@ -86,7 +86,7 @@ python3 tools/check_docs_links.py            # 文档相对链接检查（手动
 1. **定位阶段与分片**：`python3 tools/selfhost_manifest.py --list` 看逻辑组，`python3 tools/selfhost_manifest.py --group <组>` 看真实文件。职责分区：`frontend/` 词法/语法/脱糖，`typecheck/` 类型检查，`lower/` 降级，`ir/` IR 模型，`opt/` 优化遍，`backend/` 汇编生成，`driver/` CLI/缓存/链接；共享规则在 `shared/`。
 2. **修改或新增分片**：保持文件仍在 1200 行以内。新增分片要登记到 [tools/selfhost_manifest.py](../tools/selfhost_manifest.py) 的顺序清单；需要逻辑名到物理路径映射时同步 [tools/compiler_layout.py](../tools/compiler_layout.py)。不要按目录排序或文件名猜测拼合顺序。
 3. **保持种子兼容**：`src/` 源码要能同时被仓库种子和当前新编译器编译；只使用当前语言子集支持的写法，避免依赖仅新编译器才有的能力。
-4. **补测试**：行为用例放进 `tests/compiler/` 对应语料组（merge/light 双档跑全量），运行期 C 的行为/拒绝覆盖放到现有 CTest 或对应测试脚本；用 `bash tools/checkall.sh --case <文件名>` 做单例快速验证，再用 `bash tools/checkall.sh --merge` 完成合并验收。
+4. **补测试**：行为用例放进 `tests/run/`（不编号，输出与 CPython 逐字节可比，进入 gate 双档全集）；`tests/compiler/` 对应语料组用于 R89 规范/对照契约；运行期 C 的行为/拒绝覆盖放到现有 CTest 或对应测试脚本；用 `bash tools/checkall.sh --case <文件名>` 做单例快速验证，再用 `bash tools/checkall.sh --merge` 完成合并验收。
 5. **同步文档**：改语义/IR/运行期契约时更新对应 `docs/`，并跑 `bash tests/check_size.sh`、`python3 tools/check_docs_links.py`；不要手写未经实跑的数字。
 
 ## 历史

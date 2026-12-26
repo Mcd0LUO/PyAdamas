@@ -1,7 +1,8 @@
 # 动态 unknown/object 域必须保留 None 标签与整数 0：
 # 字典 get、生成器 next 默认值和 object 透传都不能把二者混为一谈。
-# 显式标注 Optional[int] 的静态数值槽是另一套 0 空值约定；
-# 从 unknown 写入该槽时的边界诊断由 optional_dynamic_numeric_boundary.py 覆盖。
+# Optional[int] 自 compiler-issues #20 起与动态域共用 pa_dyn_none() 单例；
+# Optional[bool]/Optional[float] 仍是 False/0.0 哨兵；
+# 从 unknown 写入数值 Optional 槽的边界诊断由 optional_dynamic_numeric_boundary_diagnostic.py 覆盖。
 
 
 def ident(value: object) -> object:

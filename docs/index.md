@@ -20,13 +20,12 @@
 | [language.md](language.md) | 支持哪些语法？类型规则是什么？语义和 Python 哪里不一样？ | `src/frontend/` `src/typecheck/` |
 | [runtime.md](runtime.md) | 编译产物运行时依赖什么？对象在内存里怎么摆？ | `runtime/rt_*.c` |
 | [compatibility.md](compatibility.md) | 和 CPython 的差异清单，以及正确性是怎么验证的 | `tests/` |
-| [compiler-issues-summary.md](compiler-issues-summary.md) | pya-dogfood 编译器问题汇总：已修复 01–10、仍存在 11–23 与规避 | `src/` `runtime/` |
+| [compiler-issues-summary.md](compiler-issues-summary.md) | pya-dogfood 编译器问题汇总：01–16、18–20、22、23 及第三节 3 项限制已修复；其余限制与规避见文末 | `src/` `runtime/` |
 | [testing.md](testing.md) | 当前原生验收：分级命令、报告、构建目录与并发限制；C++ 时期旧闸门见 [archive/testing-cpp.md](archive/testing-cpp.md) | `tools/checkall.sh` `bootstrap/gate.py` `tests/` |
 | [development.md](development.md) | 当前怎么构建、怎么测、怎么调试、加功能要动哪几处；旧 C++ 说明见 [archive/development-cpp.md](archive/development-cpp.md) | `CMakeLists.txt` `bootstrap/` `tests/` |
 | [compiler-structure.md](compiler-structure.md) | 自动生成的编译器结构快照（行数/调用边/重复函数体候选）；由 `tools/architecture.py` 生成 | `src/` |
 | [long-term-roadmap.md](long-term-roadmap.md) | 纯 AOT 路线、语义审计与阶段验收 | — |
-| [dynamic-values.md](dynamic-values.md) | R144 动态值矩阵历史审计；0.953.0 规范单例盒已关闭动态域 None/False/0 混同的标注见文首与 §4 | `runtime/rt_any.c` `runtime/rt_dict.c` `runtime/rt_json.c` |
-| [dynamic-representation.md](dynamic-representation.md) | 动态值表示当前实现：8 字节规范单例盒（0.953.0），以及未迁移的 16 字节方案/容器槽边界 | `runtime/rt_any.c` `runtime/rt_json.c` `src/lower/` |
+| [dynamic-representation.md](dynamic-representation.md) | 动态值表示当前实现：8 字节规范单例盒（0.953.0）、`int \| None` 的 `pa_dyn_none()` 表示（#20），以及未迁移的 16 字节方案/容器槽边界 | `runtime/rt_any.c` `runtime/rt_json.c` `src/lower/` |
 | [compiler-style-refactor.md](compiler-style-refactor.md) | 编译器写法重构：长函数、编译时间与产物大小的前后对照 | `src/` |
 | [semantics-audit-playbook.md](semantics-audit-playbook.md) | 语义审计怎么做：穷举对拍、先查文档、找全同类点位、标准流程 | `tests/` `docs/compatibility.md` |
 | [zero-cost-exceptions.md](zero-cost-exceptions.md) | 零开销异常怎么做？LSDA / personality 的实测格式与演进 | `runtime/rt_personality.c` `tests/exc/` `tools/lsda_ref/` |
@@ -51,6 +50,7 @@
 
 > 2026-12-18：只描述旧 C++ 编译器的实现/工具/优化文档已移除，仍有历史参考价值的旧文档已移入 `docs/archive/`；其文件不再随当前编译器维护。
 > 2026-12-19：归档 C++ 时期的 Win64 移植上下文（`archive/win-port-context-cpp.md`）与 `targets.md` 的 0.738–0.842 逐版本记录（`archive/targets-0.738-0.842.md`），`targets.md` 改写为当前状态。
+> 2026-12-26：归档 `testing.md` 的逐轮实测与阶段记录（`archive/testing-round-records.md`）和 R144 动态值矩阵审计（`archive/dynamic-values-r144.md`）；当前文档只保留现行命令、契约与当前实测基线。
 
 ## 文档的维护规则
 

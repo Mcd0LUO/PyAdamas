@@ -81,7 +81,7 @@ else()
     set(binary "${CMAKE_BINARY_DIR}/pyadamas")
 endif()
 option(PYADAMAS_SERIAL_BOOTSTRAP "Use the original whole-program reference build" OFF)
-set(PYADAMAS_BOOTSTRAP_JOBS 0 CACHE STRING "Concurrent seed processes (0: automatic, max 19)")
+set(PYADAMAS_BOOTSTRAP_JOBS 0 CACHE STRING "Concurrent seed processes (0: automatic, max 22)")
 set(bootstrap_deps ${compiler_sources} "${bootstrap}"
     bootstrap/_pa_jobs.cpya bootstrap/pa_jobs_win.c bootstrap/units.py bootstrap/parallel.py bootstrap/objects.py "${seed_lock}"
     bootstrap/module_graph.py bootstrap/interfaces.py
@@ -117,7 +117,8 @@ elseif(_pa_enable_compiler)
     set(objects "${CMAKE_BINARY_DIR}/bootstrap/objects.json")
     # Let Ninja notice removed cache members, even if the manifest survived.
     set(unit_outputs "")
-    foreach(i RANGE 0 18)
+    # Keep in sync with bootstrap/units.py::DEFAULT_SHARDS.
+    foreach(i RANGE 0 21)
         string(CONCAT padded "00" "${i}")
         string(LENGTH "${padded}" width)
         math(EXPR first "${width} - 3")

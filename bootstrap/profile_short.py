@@ -1,6 +1,6 @@
 """Profile native short builds without editing production sources or the runtime.
 
-The private 19-unit compiler emits CLOCK_MONOTONIC phase boundaries. Only
+The private partitioned compiler emits CLOCK_MONOTONIC phase boundaries. Only
 successful, byte-checked builds of selected golden tests are samples.
 """
 import argparse
@@ -165,14 +165,14 @@ def prepare(base, dest, jobs):
     if dest.exists():
         raise ValueError(f"choose a new private directory: {dest}")
     meta = json.loads((base / "bootstrap/build.json").read_bytes())
-    tasks, digest, elapsed = parallel.plan(18, jobs)
+    tasks, digest, elapsed = parallel.plan(parallel.units.DEFAULT_SHARDS, jobs)
     if digest != meta["source_sha256"] or parallel.sha(base / "pyadamas") != meta["binary_sha256"]:
         raise ValueError("stale source/build; rebuild the native compiler first")
     tasks = instrument(tasks)
     dest.mkdir(parents=True)
     shutil.copy2(base / "rt.o", dest / "rt.o")
     env = build.environment(dest)
-    record = parallel.generate(dest, base / "pyadamas", meta["binary_sha256"], jobs, 18, env,
+    record = parallel.generate(dest, base / "pyadamas", meta["binary_sha256"], jobs, parallel.units.DEFAULT_SHARDS, env,
                                (tasks, digest, elapsed))
     parallel.link(dest, record, env, "cc")
     identity = dict(base=meta["binary_sha256"], source=digest, runtime=parallel.sha(dest / "rt.o"),

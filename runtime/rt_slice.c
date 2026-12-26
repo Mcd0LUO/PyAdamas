@@ -1,6 +1,52 @@
 // rt_slice.c —— 序列查找、切片与 range
 #include "rt_internal.h"
 
+/* slice 值：4 槽 kind0 列表 [标记, start, stop, step]。字段是 Optional[int]
+   表示：显式整数存裸 i64，省略/None 存 pa_dyn_none() 单例盒（见 #16）。
+   标记是 C 静态地址（不可能是用户值），pa_is_slice 据此做运行期判定。 */
+static const int64_t pa_slice_marker = 0;
+
+int64_t pa_is_slice(void* obj) {
+    if (!obj) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)obj - 1;
+    if (rc_index_has(h)) {
+        if (h->kind != PYADAMAS_RC_LIST) return 0;
+    } else {
+        // exact-RC 模式关闭存活堆索引：slice 是 kind0 untracked 列表，不在
+        // 索引/堆链里。unknown 模块会保留索引，静态 slice 接收者可按头校验。
+        if (!rc_index_off) return 0;
+        if ((uintptr_t)obj < 65536 || ((uintptr_t)h & 15) != 0) return 0;
+        if (h->kind != PYADAMAS_RC_LIST) return 0;
+    }
+    PyAdamasList* l = (PyAdamasList*)obj;
+    if (l->len != 4 || l->elem_kind != 0 || !l->data) return 0;
+    return l->data[0] == (int64_t)(uintptr_t)&pa_slice_marker;
+}
+
+void* pa_slice_new(int64_t start, int64_t stop, int64_t step) {
+    PyAdamasList* l = pa_list_new(4, 0);
+    l->len = 4;
+    l->data[0] = (int64_t)(uintptr_t)&pa_slice_marker;
+    l->data[1] = start;
+    l->data[2] = stop;
+    l->data[3] = step;
+    return l;
+}
+
+int64_t pa_slice_field(void* obj, int64_t idx) {
+    if (!pa_is_slice(obj)) pa_raise_c("TypeError", "slice expected");
+    PyAdamasList* l = (PyAdamasList*)obj;
+    if (idx < 0 || idx > 2) return 0;
+    return l->data[1 + idx];
+}
+
+/* Optional[int] 切片边界（裸 int 或 pa_dyn_none()）→ 运行时原始边界：
+   None 映射为 INT64_MIN 哨兵，供 slice_bounds / pa_*_slice 使用。 */
+int64_t pa_slice_bound_opt(int64_t v) {
+    if (pa_any_is_none(v)) return INT64_MIN;
+    return pa_any_to_i64(v);
+}
+
 int64_t pa_str_contains(PyAdamasStr* hay, PyAdamasStr* needle) {
     if (needle->len == 0) return 1;
     if (needle->len > hay->len) return 0;

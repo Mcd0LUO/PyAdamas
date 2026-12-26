@@ -279,7 +279,7 @@ def print_stdout_value(m: IrMod, f: IrFn, v: int, aty: str) -> None:
         cs0: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [v])
         rc_temp_push_borrowed(m, f, cs0)
         e_call_rt_void(m, f, "pa_print_str", [cs0])
-    elif aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown":
+    elif aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or (m.policy.dynamic_values and ty_opt_inner(aty) == IR_INT):
         e_call_rt_void(m, f, "pa_print_any", [v])
     elif aty == IR_NONE:
         e_call_rt_void(m, f, "pa_print_none", [])
@@ -466,7 +466,7 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         return
     if len(ety) > 7 and ety[len(ety) - 7:len(ety)] == " | None":
         in_ty: str = ety[0:len(ety) - 7]
-        if in_ty == "unknown":
+        if in_ty == "unknown" or (in_ty == IR_INT and m.policy.dynamic_values):
             e_call_rt_void(m, f, "pa_print_any", [ev])
             return
         some: int = fn_new_block(f, "print.opt.some")
@@ -576,7 +576,7 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     if aty == IR_FLOAT:
         e_call_rt_void(m, f, "pa_print_f64", [v])
         return
-    if aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown":
+    if aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or (m.policy.dynamic_values and ty_opt_inner(aty) == IR_INT):
         e_call_rt_void(m, f, "pa_print_any", [v])
         return
     if aty == IR_NONE:
@@ -810,7 +810,7 @@ def gen_print_val_file(m: IrMod, f: IrFn, v: int, aty: str, fslot: int) -> None:
         rc_temp_push(m, f, es)
         print_write_f(m, f, es, fslot)
         return
-    if aty == "unknown" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown":
+    if aty == "unknown" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or (m.policy.dynamic_values and ty_opt_inner(aty) == IR_INT):
         us: int = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
         rc_temp_push(m, f, us)
         print_write_f(m, f, us, fslot)

@@ -94,6 +94,9 @@
                 unsup("import " + pv2.mod + " member " + pv2.member +
                       " (模块成员表未建模)")
             if pv2.kind == 4:
+                pci4: int = pymodcls_of_attr(m.imports, pv2.mod, pv2.member)
+                if pci4 >= 0:
+                    return m.imports.layouts[pci4].ty
                 return pymodcls_type(pv2.mod, pv2.member)
             if pv2.kind == 5:
                 # T-COV B04：itertools 原生成员（结果类型按实参特化）。
@@ -231,6 +234,8 @@
                 if frt == "":
                     unsup("from-import " + cnm + " 不可调用")
                 return frt
+            if builtin_name_shadowed(m, env, cnm):
+                return shadowed_call_ret_ty(m, env, n, fn0, cnm)
             # issubclass 常量折叠 → bool。
             if cnm == "issubclass":
                 return IR_BOOL
@@ -243,6 +248,11 @@
                 if len(tb0) != 1:
                     unsup("type argument count")
                 return "type"
+            if cnm == "slice":
+                tb1: list[Node] = maybe_grp(n, "args:")
+                if len(tb1) < 1 or len(tb1) > 3:
+                    unsup("slice argument count")
+                return "slice"
             if cnm in ("make_chan", "join", "sleep"):
                 if env.find(cnm) < 0 and gfind(m, cnm) < 0 and fn_find(m, cnm) <= 0:
                     if cnm == "make_chan":
@@ -788,6 +798,11 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h[0:6] == "BinOp(":
             return gen_binop(m, f, env, n)
         if h == "Subscript":
+            if is_name_expr(n.kids[0]):
+                bn_av: str = head_args(n.kids[0].head)
+                if bn_av in ("list", "dict", "tuple", "set") and builtin_name_free(m, f, bn_av):
+                    ta_txt: str = bn_av + "[" + type_alias_text(n.kids[1]) + "]"
+                    return e_const_str(m, f, intern_str(m, ta_txt))
             bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # B02
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
                     n.kids[0].head == "List" and len(n.kids[0].kids) == 0 and

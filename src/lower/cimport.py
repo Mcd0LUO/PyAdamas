@@ -416,8 +416,9 @@ def cabi_function(table: CDeclarations, alias: str, st: Node) -> None:
     if sig[0:1] == "C":
         unsup("cimport callback return type not supported")
     if sig == "b":
-        # ptr[T] 返回 = C 地址。PyAdamas 侧是 Optional[int]（0 表示 NULL，
-        # 可与 None 比较）；实参侧仍是裸地址（int）。用 "P" 区分返回值。
+        # ptr[T] 返回 = C 地址。PyAdamas 侧是 Optional[int]（C 侧 NULL=0，FFI 边界
+        # 经 pa_dyn_from_optional 包成 pa_dyn_none() 单例，可与 None 比较）；实参侧
+        # 仍是裸地址（int）。用 "P" 区分返回值。
         sig = "P"
         relem = cabi_ptr_elem_ty(table, ret[0])
         if relem == "":
@@ -818,7 +819,12 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
                 if (ty_ptr_inner(got) == "" and got != IR_INT and
                         ty_opt_inner(got) != IR_INT and got != IR_NONE):
                     unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected ptr, got " + got)
-                v = coerce(m, f, v, got, IR_INT)
+                if m.policy.dynamic_values and ty_opt_inner(got) == IR_INT:
+                    v = e_call_rt(m, f, "pa_dyn_to_optional", IR_INT, [v])
+                elif m.policy.dynamic_values and got == IR_NONE:
+                    v = e_const_int(m, f, 0)
+                else:
+                    v = coerce(m, f, v, got, IR_INT)
                 got = IR_INT
             want = cabi_type(ck)
             if got != want and (is_fixed_wide_ty(want) or want == "u64"):
@@ -842,7 +848,10 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
         result: int = builder_def(m, f, entry.result_struct, ext)
         rc_temp_push(m, f, result)
         return result
-    result: int = builder_def(m, f, cabi_ret_ty(entry), ext)
+    ret_t: str = cabi_ret_ty(entry)
+    result: int = builder_def(m, f, ret_t, ext)
+    if m.policy.dynamic_values and sig[0] == "P" and ret_t == "int | None":
+        return e_call_rt(m, f, "pa_dyn_from_optional", ret_t, [result])
     if sig[0] == "s":
         rc_temp_push_borrowed(m, f, result)
     return result

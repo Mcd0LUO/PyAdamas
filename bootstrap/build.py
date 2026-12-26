@@ -163,6 +163,7 @@ def serial(build, source_seed, env, expected, target="x86_64-sysv", cc="cc"):
 
 
 def worker_limit():
+    import units
     if not hasattr(os, "sysconf") or not hasattr(os, "sched_getaffinity"):
         return max(1, min(8, os.cpu_count() or 2))
     # The root, pool and large dispatchers need more memory than ordinary units.
@@ -173,7 +174,7 @@ def worker_limit():
         available = min(available, free)
     except (OSError, ValueError):
         pass
-    return max(1, min(19, len(os.sched_getaffinity(0)), (available - 2**31) // (800 << 20)))
+    return max(1, min(units.UNIT_COUNT, len(os.sched_getaffinity(0)), (available - 2**31) // (800 << 20)))
 
 
 def prepare(source, seed_cache, jobs, expected, binary_name="seed", plan_cache=None):
@@ -181,7 +182,7 @@ def prepare(source, seed_cache, jobs, expected, binary_name="seed", plan_cache=N
     import parallel
     seed, seed_digest, seconds = ensure_seed(source, seed_cache, expected, binary_name)
     plan_jobs = 1 if os.name == "nt" else jobs
-    return seed, seed_digest, parallel.plan(18, plan_jobs, cache_dir=plan_cache), seconds
+    return seed, seed_digest, parallel.plan(parallel.units.DEFAULT_SHARDS, plan_jobs, cache_dir=plan_cache), seconds
 
 
 def main():
@@ -202,8 +203,8 @@ def main():
     default_file, default_sha = host_seed(pin)
     source_seed = args.seed or BOOT / default_file
     expected = False if args.allow_unpinned_seed else default_sha
-    if not 0 <= args.jobs <= 19:
-        parser.error("--jobs must be between 0 and 19")
+    if not 0 <= args.jobs <= parallel.units.UNIT_COUNT:
+        parser.error(f"--jobs must be between 0 and {parallel.units.UNIT_COUNT}")
     build = args.build_dir.resolve()
     work = build / "bootstrap"
     work.mkdir(exist_ok=True, parents=True)
@@ -225,7 +226,7 @@ def main():
                 binary_name=seed_name, plan_cache=work / "plan-cache",
             )
             ready = time.monotonic()
-            record = parallel.generate(build, seed, seed_digest, jobs, 18, env, inputs, target=target)
+            record = parallel.generate(build, seed, seed_digest, jobs, parallel.units.DEFAULT_SHARDS, env, inputs, target=target)
             record["seed_revision"] = args.seed_revision
             record["unpack_seconds"] = unpack_seconds
             record["prepare_seconds"] = ready - start

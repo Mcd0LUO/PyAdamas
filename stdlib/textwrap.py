@@ -14,10 +14,8 @@ max width")。
 已知边界（纯 pyadamas 表示所限，均有负面说明）：
 - 词字符按 ASCII 判（[A-Za-z0-9_]），CPython 的 \\w 对 str 是 Unicode 语义。
   纯 ASCII 文本逐字节一致；非 ASCII 词/连字符的断点可能与 CPython 不同。
-- max_lines 用 -1 表示「不限」（CPython 的 None）。之所以不用 None 默认值：
-  静态可空 int 槽仍以裸 0 表示 None（0.953 保留的数值 Optional 跨域边界），
-  max_lines=0 会被误当 None；显式传 None 也会被静态类型检查拒绝。
-  max_lines=0 的真实 CPython 语义保留。
+- max_lines 用 -1 表示「不限」（对齐 CPython 的 None 语义；保留显式哨兵以兼容
+  既有调用约定）。max_lines=0 的真实 CPython 语义保留。
 - indent 的换行集只覆盖 ASCII：\\n \\r \\r\\n \\v \\f \\x1c-\\x1e，
   不含 U+0085/U+2028/U+2029（pa 字符串没有这些码点的行分隔语义）。
 """

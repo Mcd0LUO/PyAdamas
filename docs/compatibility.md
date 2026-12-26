@@ -25,7 +25,7 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 | `*args` | 形参是 `list[T]` | 形参是 tuple | 列表和元组在 PyAdamas 里表示相同；`len` / 下标 / 迭代一致 |
 | 函数装饰器 | `@dec` 在定义点立即执行，包装函数必须用固定形参转发 | 任意可调用 | 没有运行时签名信息，`*args` 转发给 unknown 被装饰者无法绑定 |
 | `with` | 只支持类实例的 `__enter__` / `__exit__`；正常、`return` / `break` / `continue` 和异常路径都调用 `__exit__` | 完整上下文管理协议 | `__exit__` 返回值只有真/假语义；异常路径传 `(type, message, None)` |
-| import | 本地 `.py` 与包（包需要 `__init__.py`），支持相对导入与静态展开的 `import *`；`m.x` 直接读写模块全局；`from m import x` 是快照；模块别名不能当值 | 任意模块/包、运行时模块对象 | 支持包/相对导入/静态 `import *`（按非下划线导出）；**当前自举 gate/独立构建对本地模块/包导入仍拒编**（见 [dynamic-values.md](dynamic-values.md) §4.7）；已解析模块的静态坐标元数据支持 `__name__`/`__file__`/`__package__`，入口补 `__package__ = None`、`__spec__ = None` 并把入口 `__file__` 规范化为绝对路径；native `math` 补 `__name__`/`__package__`（`math.__file__` 仍编译期拒绝）；没有 `__loader__`/`__path__`/`__dict__` 或模块对象；支持导入类作主基类或附加基类（字段、覆盖方法、`super()`、`isinstance`、字面量字段默认值、跨模块 classmethod 的 `cls(...)` 重绑定）；动态 classmethod 的 `cls.x` 仍按声明类解析、方法值暂不支持，子类 `__init__` 签名需与基类兼容 |
+| import | 本地 `.py` 与包（包需要 `__init__.py`），支持相对导入与静态展开的 `import *`；`m.x` 直接读写模块全局；`from m import x` 是快照；模块别名不能当值 | 任意模块/包、运行时模块对象 | 支持包/相对导入/静态 `import *`（按非下划线导出）；**当前自举 gate/独立构建对本地模块/包导入仍拒编**（见 [dynamic-values-r144.md](archive/dynamic-values-r144.md) §4.7）；已解析模块的静态坐标元数据支持 `__name__`/`__file__`/`__package__`，入口补 `__package__ = None`、`__spec__ = None` 并把入口 `__file__` 规范化为绝对路径；native `math` 补 `__name__`/`__package__`（`math.__file__` 仍编译期拒绝）；没有 `__loader__`/`__path__`/`__dict__` 或模块对象；支持导入类作主基类或附加基类（字段、覆盖方法、`super()`、`isinstance`、字面量字段默认值、跨模块 classmethod 的 `cls(...)` 重绑定）；动态 classmethod 的 `cls.x` 仍按声明类解析、方法值暂不支持，子类 `__init__` 签名需与基类兼容 |
 | 模块初始化 | 第一次执行 import 时惰性运行一次；循环导入编译期报错 | 支持循环导入和部分初始化 | 初始化失败的模块不会再重试；模块对象不可见 |
 | 推导式 | list/set/dict 推导式按循环展开；生成器表达式脱糖成合成生成器函数，惰性求值；含 `async for` 的推导式在协程里可挂起；含 lambda 的推导式改写成生成器表达式 + 构造器，循环变量可被捕获 | 同 Python | 异步 list/set/dict 推导式只能作为语句/赋值/`return` 的根表达式；异步生成器表达式（`(x async for ...)`）已支持，可出现在任意表达式位置；类体里的生成器表达式仍按 list 构造；推导式内部不能引用循环变量的生成器表达式 |
 | 生成器 | 状态机 + 堆帧；`for` / `next` / `send` / `throw` / `close` / `yield from`；`yield from` 把 `throw` 转发给子生成器；跨 `yield` 跑 `finally` / `__exit__`；挂起点可在任意子表达式、`except` 与 `finally` 体内；生成器/协程/异步生成器类型跨模块保留元素/结果类型；`Generator[Y, S, R]` 标注分别约束产出值、发送值和完成值 | 完整生成器协议 | 未标注 `Generator[Y, S, R]` 时 `send` 值与 `yield` 表达式静态是 unknown（`yield from` 可推断子生成器完成值，`StopIteration.value` 不检查） |
@@ -73,8 +73,8 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 | `d == e` / `s == t` | 逐元素比较（dict 与顺序无关，同构嵌套容器逐层比） | 深比较 | 元素类型不同（异构容器）时退回指针比较 |
 | `print(d)` / `print(s)` | 打印内容（`{'a': 1}` / `{1, 2}`） | 打印内容 | 元素类型未知（异构容器）时仍输出 `<dict object>` / `<set object>` 占位 |
 | dict/set 方法 | `get`/`keys`/`values`/`items`/`update`/`add` 和删除类方法 `pop`/`remove`/`discard`/`clear`/`popitem` 可用 | 完整方法 | `keys()` 等返回 list 而不是视图；删除用墓碑 + 插入顺序双向链表，摊还 O(1)；`popitem` 固定 LIFO，`set.pop` 固定取最后插入项 |
-| `d.get(k)` 缺失 | 返回 `None`；动态值及 `int`、`bool`、`float` 字典的查询可区分缺失与零值 | 返回 `None` | 显式静态 `Optional[int]` 槽仍有零值歧义，见[动态表示](dynamic-representation.md) |
-| `None` 与 `0` | 动态 `object`/`unknown` 域已区分（0.953.0）：`None` 是进程唯一不可变 `JSONNULL` 单例盒，`True`/`False` 是唯一不可变 `JSONBOOL` 单例盒，整数含 `0`/`1` 保持裸机器字；静态类型域保持各自标量 | 完全不同 | 历史「无标签同机器字」根因已在动态域关闭；静态数值 `Optional[int]` 空值歧义、容器 8 字节槽与 16 字节 `PaDynamic`/跨模块 ABI 迁移仍在，详见 [dynamic-representation.md](dynamic-representation.md)；R144 历史矩阵见 [dynamic-values.md](dynamic-values.md) |
+| `d.get(k)` 缺失 | 返回 `None`；动态值及 `int`、`bool`、`float` 字典的查询可区分缺失与零值 | 返回 `None` | `int \| None` 已用 `pa_dyn_none()` 单例盒区分 `None` 与 `0`（compiler-issues #20）；`Optional[bool]`/`Optional[float]` 仍用 `False`/`0.0` 作空值，见[动态表示](dynamic-representation.md) |
+| `None` 与 `0` | 动态 `object`/`unknown` 域已区分（0.953.0）：`None` 是进程唯一不可变 `JSONNULL` 单例盒，`True`/`False` 是唯一不可变 `JSONBOOL` 单例盒，整数含 `0`/`1` 保持裸机器字；静态 `int \| None` 自 compiler-issues #20 起也用同一 `pa_dyn_none()` 单例盒（正常构建；`--mode=canonical` 保留 R89 旧形状） | 完全不同 | 历史「无标签同机器字」根因已在动态域关闭；`Optional[bool]`/`Optional[float]` 的哨兵边界、容器 8 字节槽与 16 字节 `PaDynamic`/跨模块 ABI 迁移仍在，详见 [dynamic-representation.md](dynamic-representation.md)；R144 历史矩阵见 [archive/dynamic-values-r144.md](archive/dynamic-values-r144.md) |
 | 切片 | str 按码点、bytes 按字节；list/tuple 返回新容器，语义同 CPython | 同 Python | `step == 0` panic；未知元素类型只做保守 GC |
 | 切片赋值 | 仅 list；step 1 可改变长度，扩展切片长度必须一致；右侧可为 str | 任意可变序列，任意可迭代右值 | 没有通用迭代协议；tuple 不可变，拒绝赋值 |
 | `range` | 惰性对象（`range[int]`），只存边界；不可变，赋值在编译期就报错 | 惰性对象，不可变，赋值是运行期 TypeError | 静态类型知道 range 不可变，直接拦在类型检查（消息与 CPython 一致） |
@@ -393,11 +393,11 @@ pyadamas: uncaught ValueError: boom
 
 ## 三、验证手段
 
-当前验收以原生闸门 `bash tools/checkall.sh`（实现是 `bootstrap/gate.py`）为准；档位、组合规则与报告语义见 [testing.md](testing.md)。gate 的 `O0`/`O2` 双档行为语料主集来自 `tests/run/*.py`（当前 886 个，含历史编号与不编号用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 共 **896** 例，按各文件 `# --- expect ---` 比较；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按汇编/行为契约验收。旧套件 `tests/fail`、`tests/strict`、`tests/modules`、`tests/unsupported` 与 `tests/run_tests.sh`、`tools/difftest.sh` 不在当前 gate/CI 调用链（`tests/run_tests.sh` 手动运行时虽也会跑 `tests/run`，但命令与单跑口径与 gate 不同）。
+当前验收以原生闸门 `bash tools/checkall.sh`（实现是 `bootstrap/gate.py`）为准；档位、组合规则与报告语义见 [testing.md](testing.md)。gate 的 `O0`/`O2` 双档行为语料主集来自 `tests/run/*.py`（当前 926 个，含历史编号与不编号用例）加 10 个固定命名专项（`bench/compare/nqueens.py` 与 `tests/compiler/standalone_cases/` 中 9 个），即 `select_cases(full=True)` 共 **936** 例，按各文件 `# --- expect ---` 比较；`tests/compiler/` 下的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 按汇编/行为契约验收。旧套件 `tests/fail`、`tests/strict`、`tests/modules`、`tests/unsupported` 与 `tests/run_tests.sh`、`tools/difftest.sh` 不在当前 gate/CI 调用链（`tests/run_tests.sh` 手动运行时虽也会跑 `tests/run`，但命令与单跑口径与 gate 不同）。
 
 | 层 | 入口 | 规模 / 口径 | 防的是什么 |
 |---|---|---|---|
-| 双档语料（gate） | `bash tools/checkall.sh`（默认 smoke）/ `--light`（全量双档）/ `--merge`（合并前冷编 + 全量）/ `--win64`（Win64 双档全集） | `tests/run/*.py` 886 个 + 10 个固定命名专项 = `select_cases(full=True)` **896** 例（2026-12-24 实测）；`--light`/`--merge`/`--full` 另有 `oracle` lane（`bootstrap/check_cases.py` 跑 `tests/compiler/` 的 asm/e2e/io 等对照组） | O0 与 O2 行为对照：静默错值、优化遍回归、与 `# --- expect ---` 的一致性 |
+| 双档语料（gate） | `bash tools/checkall.sh`（默认 smoke）/ `--light`（全量双档）/ `--merge`（合并前冷编 + `REQUIRED+EXTRA` 核心 216 例）/ `--win64`（Win64 双档全集） | `tests/run/*.py` 926 个 + 10 个固定命名专项 = `select_cases(full=True)` **936** 例（2026-12-26 实测）；`--light`/`--merge`/`--full` 另有 `oracle` lane（`bootstrap/check_cases.py` 跑 `tests/compiler/` 的 asm/e2e/io 等对照组） | O0 与 O2 行为对照：静默错值、优化遍回归、与 `# --- expect ---` 的一致性 |
 | 正例 / 反例 / 严格 / 未建模 / 模块（旧套件） | `bash tests/run_tests.sh <build-dir> <pyadamas>`（不在 gate） | 目录：`tests/*.py`、`tests/fail`、`tests/run`、`tests/strict`、`tests/modules`、`tests/unsupported`（其中 `tests/run` 同时是 gate 双档语料主集，经 `select_cases` 入列） | 旧负例类型检查口径（`fail` 当前大量依赖未接入主管线的 `Checker`）、严格模块口径、分模块编译/缓存 |
 | 展开 / CFI | `tests/eh`、`tests/cfi/`、`tools/lsda_ref/` | 见目录内脚本 | LSDA 字节布局、personality 判据、生成代码的栈展开 |
 | 内存 | `--asan` 生成程序 + 受限地址空间压力程序；分配器调试开关见 [memory-debug.md](memory-debug.md) | 见下文「内存验收」 | 引用计数/GC 漏插桩、重复释放、越界 |
@@ -804,24 +804,19 @@ bytes 之后，旧清单（bytes 2038 / complex 620 / int64 138 / match 91）已
 
 性能数字必须带口径，这里只保留指针，不滚动复制大表：
 
-- **墙钟（跨语言对比）**：最近一次完整的四语言同机对比是
-  [bench/compare/RESULTS-0.480.md](../bench/compare/RESULTS-0.480.md)（0.480，2026-11-24，HEAD `44ca045`；
-  每例 `--rebuild`、跑 5 次取最小、绑核）。12 例全部快于 CPython（4.6× ~ 57.1×），逐例与 Codon 对比见该文件。
-  **0.480 之后没有重跑完整的四语言对比**，它只是「最近一次」，不能当成当前 HEAD 的实测。
-- **指令数（用户态 `instructions:u`）**：12 个基准的 `-O2` 基线在
-  [tools/perf_baseline.txt](../tools/perf_baseline.txt)（2026-11-24 写入，HEAD `44ca045` = 0.480 口径；
-  同一二进制重跑也可能差 ±0.3%，阈值 +2% 警告 / +5% 失败，负数（变好）不算失败）。
+- **墙钟（跨语言对比）**：最近一次完整基线是 2026-12-24 的 P36（六任务五语言 + 经典 12 项长版，
+  每项 15 轮安静环境、预热 1 轮、CPython oracle 校验；方案与长版 N 见 [bench/p36/README.md](../bench/p36/README.md)，
+  结果摘要见 [archive/testing-round-records.md](archive/testing-round-records.md#p36-性能基线重建2026-12-24六任务五语言正式-15-轮)，
+  原始报告在 `build/p36/` 不入库）。更早的四语言 0.480 对比见
+  [bench/compare/RESULTS-0.480.md](../bench/compare/RESULTS-0.480.md)，仅作历史对照，不能当成当前 HEAD 实测。
+- **指令数（用户态 `instructions:u`）**：[tools/perf_baseline.txt](../tools/perf_baseline.txt) 是 0.480 时期
+  写入的 12 基准 `-O2` 基线（2026-11-24，HEAD `44ca045`），仅作历史口径参考；新改动用
+  [bootstrap/compare_compile.py](../bootstrap/compare_compile.py) 做编译耗时回退检查，运行时对比按 P36 流程重测。
   **指令数跨机器可比、受调度噪声影响小；墙钟在多租户机器上单轮能差 2 倍** —— 两条口径不要混用。
   `tools/difftest.sh` 比的是 -O0/-O2 的**墙钟**，天然不同，不能用它判性能。
-- **最近一次 12 基准总表**：CHANGELOG 0.695（2026-11-27）RC 头压到 32 字节后，gcbench RSS
-  **41.7 → 34.8 MB（−16.6%）**，12 基准 `instructions` **warn=0 / fail=0**（wordfreq −1.37%、
-  matmul +1.85%，其余 ±0.03%）。此后 0.696–0.723 只有针对具体改动的局部测量
-  （如 0.699 插入屏障：gcbench 指令数 +0.02%，时间不变），没有新的墙钟/指令数总表。
-- **开关与覆盖**：`PYADAMAS_VECT` 默认开、5/12 基准命中（matmul −86.5%、spectral_norm −59.6%、
-  sieve −51.9%、nbody −45.2%、mandelbrot −36.3%），其余 7 个判负记录已随 C++ 文档移除；
-  `PYADAMAS_LOOP_OPT=3` 默认开，
-  `PYADAMAS_BORROW_OPT`（obj_dispatch −32.7%，日常语料 −0.1%）/`PYADAMAS_VECT_FASTFLOAT`（−18%，不保序）
-  等保持 opt-in（旧开关证据表已随 C++ 文档移除）。
+- **开关与覆盖**：优化开关与默认化边界见 [testing.md](testing.md) 的当前命令/诊断章节、
+  [pgo.md](pgo.md)、[lto.md](lto.md) 与 [long-term-roadmap.md](long-term-roadmap.md)；0.480 时期的
+  `PYADAMAS_VECT` 命中率等旧数字已随性能表归档到 [archive/compat-perf-0.480.md](archive/compat-perf-0.480.md)。
 
 > 0.470/0.480 时代的旧性能细节（`-O0` 相对 CPython 倍数、逐个内置函数对比、`range` 惰性对象说明）
 > 已逐字归档到 [archive/compat-perf-0.480.md](archive/compat-perf-0.480.md)。

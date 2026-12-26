@@ -19,6 +19,7 @@
 """
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 import subprocess
@@ -325,7 +326,15 @@ POST_SPLIT_EDITS = {
               "Win64 非 ASCII 输出路径链接：先链到 ASCII 临时目录再用宽字符 os.rename 改名",
               "f5e1da5b31aadc89",
               "canonical 汇编序列化路径不注入新的 list 入口诊断，保留既有优化形状",
-              "4462dfa0a877c4ad"),
+              "4462dfa0a877c4ad",
+              "模块源码解析与 lower 本地查找同口径：从导入方目录逐级向上查找包/模块",
+              "56b2cfef180e4c8f",
+              "循环模块导入构建期 fail-closed 拒绝并报告环路径",
+              "17ba8e9f67466e82",
+              "诊断：推断阶段 fail_line 透传为 ifexp 等错误的源码行范围",
+              "a72c308e426f75d8",
+              "Windows 模块缓存锁：pa_jobs_win.c 用 LockFileEx 实现 flock，mod.py 在 Win32 锁同级 .lock 文件实现单生产者",
+              "b484210b7b0ec5b9"),
     # realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -903,7 +912,22 @@ POST_SPLIT_EDITS = {
               "正常构建统一类动态属性槽与字段类型位；优化器 plain 类判定保持原文证据",
               "997c56dd1515e553",
               "目标函数入口对无签名动态调用校验 list 元素表示；方法默认参数哨兵放行；canonical 序列化路径不注入诊断",
-              "818d1da8010bf895"),
+              "818d1da8010bf895",
+              "模块成员表建模模块级常量与包重导出类；返回类型不静默收敛 int/float；声明槽赋值按 coerce 后类型记账；*args 星号转发与类实例 slice 参数支持",
+              "4b357ef83925a299",
+              "ifexp 空容器洞统一与位置诊断；type() 动态类型名；slice() 构造与类实例切片；值位置类型别名文本；@/__matmul__ 分发",
+              "eeb0ea48f0eb65a3",
+              "slice isinstance 静态命中与 type(x) 比较动态名回退",
+              "af1c466fb1955e15",
+              "ifexp 推断阶段失败记录 policy.fail_line 供诊断定位",
+              "587c7267d0c4d7ac",
+              "修复实例切片赋值、重导出类构造、跨模块二元运算符右参转换、未标注方法返回推断、属性类 isinstance 窄化与跨模块元组装箱",
+              "e00d9bbfa168f714",
+              "Optional[int] 改用永生 pa_dyn_none() 单例盒区分 None 与整数 0",
+              "f970b280510e9f75",
+              "zip_longest 默认 None 填充与 C 指针字段/返回值 FFI 边界包装 pa_dyn_none()；规范序列化保留 R89 旧 Optional[int] 形状；注释同步 Optional[int] 与指针边界现状；slice 字段改为 Optional[int]（#16）",
+              "混合返回的固定 tuple 进入 unknown 域按元素装箱；用户绑定遮蔽同名内建调用；函数值形参签名刷新与局部函数值优先",
+              "a0c2fd9ea6ee26dd"),
     # gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -1306,7 +1330,9 @@ POST_SPLIT_EDITS = {
              "Win64 O2 后端优化/新分片及编译器内部 IR 字符串池原始字节直通（b05_asm_raw_str 经 object 槽直通，避免严格 UTF-8 decode）",
               "c90f3b91dd42ffc4",
               "动态方法/property 的 bool 返回值装箱与 vtable property 种类标志",
-              "ea68914980154559"),
+              "ea68914980154559",
+              "模块未知索引保留判定纳入类型名/slice 运行期辅助入口",
+              "2d406e2e21112565"),
     # P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -1392,8 +1418,56 @@ def sha256(text):
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def baseline_text(rev, name):
-    rel = os.path.relpath(source_path(name), ROOT).replace(os.sep, "/")
+def baseline_rel(name):
+    return os.path.relpath(source_path(name), ROOT).replace(os.sep, "/")
+
+
+def baseline_texts_batch(specs):
+    """用单次 `git cat-file --batch` 批量读取基线文件，避免 Windows 上上百次 git show 进程开销。"""
+    unique = list(dict.fromkeys(specs))
+    if not unique:
+        return {}
+    keys = [rev + ":" + baseline_rel(name) for rev, name in unique]
+    payload = ("\n".join(keys) + "\n").encode("utf-8")
+    p = subprocess.run(["git", "-C", ROOT, "cat-file", "--batch"],
+                       input=payload, capture_output=True)
+    if p.returncode != 0:
+        err = p.stderr.decode("utf-8", "replace")
+        return {spec: (None, err) for spec in unique}
+    data = p.stdout
+    pos = 0
+    out = {}
+    for spec, key in zip(unique, keys):
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            out[spec] = (None, "truncated cat-file header for " + key)
+            break
+        header = data[pos:nl].decode("utf-8", "replace")
+        pos = nl + 1
+        parts = header.split()
+        if len(parts) >= 2 and parts[-1] == "missing":
+            out[spec] = (None, "fatal: path does not exist: " + key)
+            continue
+        if len(parts) != 3:
+            out[spec] = (None, "unexpected cat-file header for " + key + ": " + header)
+            continue
+        try:
+            size = int(parts[2])
+        except ValueError:
+            out[spec] = (None, "bad cat-file size for " + key + ": " + header)
+            continue
+        blob = data[pos:pos + size]
+        pos += size
+        if pos < len(data) and data[pos:pos + 1] == b"\n":
+            pos += 1
+        out[spec] = (blob.decode("utf-8", "surrogateescape"), "")
+    return out
+
+
+def baseline_text(rev, name, cache=None):
+    if cache is not None and (rev, name) in cache:
+        return cache[(rev, name)]
+    rel = baseline_rel(name)
     p = subprocess.run(["git", "-C", ROOT, "show", rev + ":" + rel],
                        capture_output=True)
     if p.returncode != 0:
@@ -1656,133 +1730,158 @@ def check_record_fields(rebuilt, current, records):
         raise ValueError(f"missing import records: {sorted(records)}")
 
 
+def _check_one_group(entry, base_cache):
+    group, rev, base_name, old_parts, baseline_parts = entry
+    lines = []
+    err_lines = []
+    bad = 0
+    parts = group_files("pc" if group == "pa_compiler" else group)
+    lines.append("== " + group + " (基线 " + base_name + " @" + rev + ") ==")
+    lines.append("%-22s %6s  %-16s %s" % ("part", "lines", "sha256[:16]", "header/契约/行限"))
+    cat = []
+    total = 0
+    for name in parts:
+        path = source_path(name)
+        if not os.path.isfile(path):
+            err_lines.append("FAIL: missing " + path)
+            return lines, err_lines, 0, 2
+        text = read_text(path)
+        body, n43, n39, hdr_ok, contract = strip_headers(text)
+        nl = len(text.splitlines())
+        total += nl
+        tag = "OK" if hdr_ok else "BAD-HEADER"
+        tag += "/契约OK" if contract == 1 else "/缺顺序契约"
+        tag += "/<=%d" % FILE_LIMIT if nl <= FILE_LIMIT else "/超行限"
+        lines.append("%-22s %6d  %-16s %s" % (name, nl, sha256(body)[:16], tag))
+        if not hdr_ok or contract != 1 or nl > FILE_LIMIT or n39 != 0:
+            bad += 1
+        cat.append(body)
+    rebuilt = "".join(cat)
+    if rev == BASELINE_REV:
+        # 净仓重建：基线 = 根提交里的当前拆分段按序拼接（剥掉头块）。
+        chunks = []
+        for op in baseline_parts:
+            t, err = baseline_text(rev, op, base_cache)
+            if t is None:
+                err_lines.append("FAIL: cannot read baseline part " + op + ": " + err)
+                return lines, err_lines, 0, 2
+            body, _a, _b, ok, _c = strip_headers(t)
+            if not ok:
+                err_lines.append("FAIL: baseline part " + op + " header block malformed")
+                return lines, err_lines, 0, 2
+            chunks.append(body)
+        base = "".join(chunks)
+    elif old_parts is None:
+        base, err = baseline_text(rev, base_name, base_cache)
+        if base is None:
+            err_lines.append("FAIL: cannot read baseline " + base_name + ": " + err)
+            return lines, err_lines, 0, 2
+    else:
+        # 已有拆分链：基线 = 旧拆分段按序拼接（剥掉旧头块）。
+        chunks = []
+        for op in old_parts:
+            t, err = baseline_text(rev, op, base_cache)
+            if t is None:
+                err_lines.append("FAIL: cannot read baseline part " + op + ": " + err)
+                return lines, err_lines, 0, 2
+            body, _a, _b, ok, _c = strip_headers(t)
+            if not ok:
+                err_lines.append("FAIL: baseline part " + op + " header block malformed")
+                return lines, err_lines, 0, 2
+            chunks.append(body)
+        base = "".join(chunks)
+    expected = base
+    exact = rebuilt == expected
+    same = exact
+    override = POST_SPLIT_EDITS.get(group)
+    # 白名单值 = (原因, sha256[:16])；原因允许按追加多段描述字符串。
+    if not same and override is not None and sha256(rebuilt)[:16] == override[-1]:
+        # split 之后登记过的合法代表性改动：仍要求「当前内容指纹 == 登记值」，
+        # 任何新的改动都会重新变成 MISMATCH（强制同步白名单）。
+        same = True
+    tag = "EQUAL(逐字节)"
+    if same and not exact:
+        tag = "EQUAL(含后置改动)"
+    lines.append("  parts=%d lines=%d | rebuilt sha256=%s | baseline sha256=%s | %s" %
+                 (len(parts), total, sha256(rebuilt)[:16], sha256(base)[:16],
+                  tag if same else "MISMATCH"))
+    if same and not exact:
+        lines.append("  （后置改动白名单 %s: %s）" % (group, override[0]))
+    if not same:
+        bad += 1
+        a = rebuilt.splitlines()
+        b = base.splitlines()
+        for i in range(min(len(a), len(b))):
+            if a[i] != b[i]:
+                lines.append("  first diff line %d: rebuilt=%r baseline=%r" % (i + 1, a[i], b[i]))
+                break
+        if len(a) != len(b):
+            lines.append("  line count rebuilt=%d baseline=%d" % (len(a), len(b)))
+    try:
+        na = top_names(rebuilt)
+        nb = top_names(base)
+        if group == "lower" and same and not exact:
+            nb = import_record_contract(nb, rebuilt, na)
+        if same and not exact:
+            nb = module_move_contract(group, nb, na)
+    except (SyntaxError, ValueError) as e:
+        lines.append("  FAIL: AST or declaration contract: " + str(e))
+        bad += 1
+        na = []
+        nb = []
+    if na != nb:
+        # 后置改动登记组允许「新增顶层名」（新拆段/新函数），但基线名序列
+        # 必须原序保留（无丢名/无重排）。
+        if same and not exact:
+            ok_seq: int = 1
+            pos: int = 0
+            for bn in nb:
+                while pos < len(na) and na[pos] != bn:
+                    pos += 1
+                if pos >= len(na):
+                    ok_seq = 0
+                    break
+                pos += 1
+            if ok_seq == 1:
+                lines.append("  顶层名字: %d -> %d（后置改动新增 %d 个；基线序列原序保留）"
+                             % (len(nb), len(na), len(na) - len(nb)))
+            else:
+                bad += 1
+                lines.append("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d"
+                             % (len(na), len(nb)))
+        else:
+            bad += 1
+            lines.append("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d" % (len(na), len(nb)))
+    else:
+        lines.append("  顶层名字: %d 个，序列与基线一致（无重名/丢名）" % len(na))
+    lines.append("")
+    return lines, err_lines, bad, 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quiet", action="store_true", help="只打印组级结论")
-    args = ap.parse_args()
-    bad = 0
-    for group, rev, base_name, old_parts, baseline_parts in GROUPS:
-        parts = group_files("pc" if group == "pa_compiler" else group)
-        print("== " + group + " (基线 " + base_name + " @" + rev + ") ==")
-        print("%-22s %6s  %-16s %s" % ("part", "lines", "sha256[:16]", "header/契约/行限"))
-        cat = []
-        total = 0
-        for name in parts:
-            path = source_path(name)
-            if not os.path.isfile(path):
-                print("FAIL: missing " + path, file=sys.stderr)
-                return 2
-            text = read_text(path)
-            body, n43, n39, hdr_ok, contract = strip_headers(text)
-            nl = len(text.splitlines())
-            total += nl
-            tag = "OK" if hdr_ok else "BAD-HEADER"
-            tag += "/契约OK" if contract == 1 else "/缺顺序契约"
-            tag += "/<=%d" % FILE_LIMIT if nl <= FILE_LIMIT else "/超行限"
-            print("%-22s %6d  %-16s %s" % (name, nl, sha256(body)[:16], tag))
-            if not hdr_ok or contract != 1 or nl > FILE_LIMIT or n39 != 0:
-                bad += 1
-            cat.append(body)
-        rebuilt = "".join(cat)
+    ap.parse_args()
+    specs = []
+    for _group, rev, base_name, old_parts, baseline_parts in GROUPS:
         if rev == BASELINE_REV:
-            # 净仓重建：基线 = 根提交里的当前拆分段按序拼接（剥掉头块）。
-            chunks = []
-            for op in baseline_parts:
-                t, err = baseline_text(rev, op)
-                if t is None:
-                    print("FAIL: cannot read baseline part " + op + ": " + err, file=sys.stderr)
-                    return 2
-                body, _a, _b, ok, _c = strip_headers(t)
-                if not ok:
-                    print("FAIL: baseline part " + op + " header block malformed", file=sys.stderr)
-                    return 2
-                chunks.append(body)
-            base = "".join(chunks)
+            specs.extend((rev, op) for op in baseline_parts)
         elif old_parts is None:
-            base, err = baseline_text(rev, base_name)
-            if base is None:
-                print("FAIL: cannot read baseline " + base_name + ": " + err, file=sys.stderr)
-                return 2
+            specs.append((rev, base_name))
         else:
-            # 已有拆分链：基线 = 旧拆分段按序拼接（剥掉旧头块）。
-            chunks = []
-            base = ""
-            for op in old_parts:
-                t, err = baseline_text(rev, op)
-                if t is None:
-                    print("FAIL: cannot read baseline part " + op + ": " + err, file=sys.stderr)
-                    return 2
-                body, _a, _b, ok, _c = strip_headers(t)
-                if not ok:
-                    print("FAIL: baseline part " + op + " header block malformed", file=sys.stderr)
-                    return 2
-                chunks.append(body)
-            base = "".join(chunks)
-        expected = base
-        exact = rebuilt == expected
-        same = exact
-        override = POST_SPLIT_EDITS.get(group)
-        # 白名单值 = (原因, sha256[:16])；原因允许按追加多段描述字符串。
-        if not same and override is not None and sha256(rebuilt)[:16] == override[-1]:
-            # split 之后登记过的合法代表性改动：仍要求「当前内容指纹 == 登记值」，
-            # 任何新的改动都会重新变成 MISMATCH（强制同步白名单）。
-            same = True
-        tag = "EQUAL(逐字节)"
-        if same and not exact:
-            tag = "EQUAL(含后置改动)"
-        print("  parts=%d lines=%d | rebuilt sha256=%s | baseline sha256=%s | %s" %
-              (len(parts), total, sha256(rebuilt)[:16], sha256(base)[:16],
-               tag if same else "MISMATCH"))
-        if same and not exact:
-            print("  （后置改动白名单 %s: %s）" % (group, override[0]))
-        if not same:
-            bad += 1
-            a = rebuilt.splitlines()
-            b = base.splitlines()
-            for i in range(min(len(a), len(b))):
-                if a[i] != b[i]:
-                    print("  first diff line %d: rebuilt=%r baseline=%r" % (i + 1, a[i], b[i]))
-                    break
-            if len(a) != len(b):
-                print("  line count rebuilt=%d baseline=%d" % (len(a), len(b)))
-        try:
-            na = top_names(rebuilt)
-            nb = top_names(base)
-            if group == "lower" and same and not exact:
-                nb = import_record_contract(nb, rebuilt, na)
-            if same and not exact:
-                nb = module_move_contract(group, nb, na)
-        except (SyntaxError, ValueError) as e:
-            print("  FAIL: AST or declaration contract: " + str(e))
-            bad += 1
-            na = []
-            nb = []
-        if na != nb:
-            # 后置改动登记组允许「新增顶层名」（新拆段/新函数），但基线名序列
-            # 必须原序保留（无丢名/无重排）。
-            if same and not exact:
-                ok_seq: int = 1
-                pos: int = 0
-                for bn in nb:
-                    while pos < len(na) and na[pos] != bn:
-                        pos += 1
-                    if pos >= len(na):
-                        ok_seq = 0
-                        break
-                    pos += 1
-                if ok_seq == 1:
-                    print("  顶层名字: %d -> %d（后置改动新增 %d 个；基线序列原序保留）"
-                          % (len(nb), len(na), len(na) - len(nb)))
-                else:
-                    bad += 1
-                    print("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d"
-                          % (len(na), len(nb)))
-            else:
-                bad += 1
-                print("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d" % (len(na), len(nb)))
-        else:
-            print("  顶层名字: %d 个，序列与基线一致（无重名/丢名）" % len(na))
-        print("")
+            specs.extend((rev, op) for op in old_parts)
+    base_cache = baseline_texts_batch(specs)
+    with ThreadPoolExecutor(max_workers=min(len(GROUPS), os.cpu_count() or 1)) as pool:
+        results = list(pool.map(lambda entry: _check_one_group(entry, base_cache), GROUPS))
+    bad = 0
+    for lines, err_lines, gbad, fatal_rc in results:
+        for ln in lines:
+            print(ln)
+        for el in err_lines:
+            print(el, file=sys.stderr)
+        if fatal_rc:
+            return fatal_rc
+        bad += gbad
     if bad:
         print("selfhost_split_check: FAIL (%d)" % bad, file=sys.stderr)
         return 1

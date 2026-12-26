@@ -64,8 +64,25 @@ def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], src
                 ret = "func(*unknown) -> _GeneratorContextManager"
             pymod_scan_fn(imports_ctx, mod, st, ret)
         elif st.kind == "LABELED":
-            pymod_scan_const(imports_ctx, mod, st)
+            pymod_scan_const(imports_ctx, mod, st, stmts)
         i += 1
+    # Re-infer unannotated class/static methods after top-level functions of
+    # the same module are indexed, so `return calc()` resolves its ABI type.
+    for mrow in imports_ctx.methods:
+        if mrow.owner < 0 or mrow.owner >= len(imports_ctx.layouts):
+            continue
+        lay: PyClassLayout = imports_ctx.layouts[mrow.owner]
+        if lay.mod != mod or mrow.annotation != "" or mrow.signature.ret != "unknown":
+            continue
+        if mrow.name == "__init__" or mrow.kind == 9:
+            continue
+        for b in grp(lay.node, "body:"):
+            if b.kind == "FUNCDEF" and head_args(b.head) == mrow.name:
+                nr: str = pymodcls_infer_ret(imports_ctx, mrow.owner, b,
+                                             mrow.signature.names, mrow.signature.params)
+                if nr != "" and nr != "unknown":
+                    mrow.signature.ret = nr
+                break
     pymod_ann_scope_pop(imports_ctx)
 
 
@@ -518,6 +535,9 @@ def pymod_from_ret(imports_ctx: PyImportContext, nm: str) -> str:
             return ""
         return imports_ctx.functions[fi].ret
     if binding.kind == 3:
+        cci_r: int = pymodcls_of_attr(imports_ctx, binding.mod, binding.member)
+        if cci_r >= 0:
+            return imports_ctx.layouts[cci_r].ty
         return pymodcls_type(binding.mod, binding.member)
     return binding.ty
 
@@ -533,6 +553,7 @@ def pymod_from_register_bind(imports_ctx: PyImportContext, mod: str, bind: str, 
     if mod == "typing" and typing_alias_heap(nm) == 1:
         pymod_from_add(imports_ctx, bind, mod, nm, 3, nm)
         return
+    # 类成员（含包 __init__ 重导出）：布局类型取定义模块的规范类型文本。
     # T-COV B04：itertools 原生成员从-导入（kind 4 = 无 import 语句 IR）。
     if mod == "itertools" and it_native_member(nm):
         it_imp_add(imports_ctx, bind, nm)
@@ -551,8 +572,9 @@ def pymod_from_register_bind(imports_ctx: PyImportContext, mod: str, bind: str, 
     if ci >= 0:
         pymod_from_add(imports_ctx, bind, mod, nm, 2, imports_ctx.constants[ci].ty)
         return
-    if pymodcls_of_attr(imports_ctx, mod, nm) >= 0:
-        pymod_from_add(imports_ctx, bind, mod, nm, 3, "type[" + pymodcls_type(mod, nm) + "]")
+    cci_b: int = pymodcls_of_attr(imports_ctx, mod, nm)
+    if cci_b >= 0:
+        pymod_from_add(imports_ctx, bind, mod, nm, 3, "type[" + imports_ctx.layouts[cci_b].ty + "]")
 
 
 def pymod_from_register(imports_ctx: PyImportContext, mod: str, nm: str) -> None:
@@ -701,6 +723,27 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         if params[npos][0:1] == "*":
             vty = params[npos][1:]
     while pos < len(args):
+        if args[pos].kind == "BIN" and args[pos].head == "Starred" and len(args[pos].kids) == 1:
+            # *dims 转发进模块函数的 *args 形参：展开序列并入打包列表。
+            if pos < npos:
+                unsup("import " + mod + " member " + member + " (*args 展开不支持固定位置形参)")
+            if vty == "":
+                unsup("import " + mod + " member " + member + " (位置实参过多)")
+            inner_s: Node = args[pos].kids[0]
+            stt_s: str = expr_type(m, env, inner_s)
+            sv: int = gen_expr(m, f, env, inner_s)
+            if stt_s == IR_STR:
+                sl_s: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [sv])
+                rc_temp_push_borrowed(m, f, sl_s)
+                sv = sl_s
+                stt_s = "list[str]"
+            elif not (ty_is_list_ty(stt_s) == 1 or ty_is_tuple_ty(stt_s) == 1 or stt_s == "unknown"):
+                unsup("cannot expand " + stt_s + " into *args")
+            if vlist < 0:
+                vlist = pymod_va_empty(m, f, vty)
+            e_call_rt_void(m, f, "pa_list_extend", [vlist, sv])
+            pos += 1
+            continue
         if pos >= npos:
             # B03：*args 实参打包（stage0 bind_args 的 vararg_list；见 lower_pymodimp）。
             if vty == "":

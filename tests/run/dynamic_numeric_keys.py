@@ -1,4 +1,4 @@
-# 动态数值键的相等与哈希一致；None 与裸 0 的身份合并仍是已知边界。
+# 动态数值键的相等与哈希一致；None 与 0 的身份已由 0.953.0 规范单例盒区分。
 
 def equal_hash(x: object) -> bool:
     return hash(x) == hash(0)

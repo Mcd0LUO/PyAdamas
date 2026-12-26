@@ -1,6 +1,6 @@
 # 静态边界契约与动态车道（0.868 起的总设计）
 
-> **状态说明（2026-12-19）**：本文是 0.868–0.911 期间的总设计记录，M1–M4 的部分计划已被后续实现替代或否决；动态值的当前实现是 **8 字节动态域规范单例盒（0.953.0）**（`None`/`bool` 规范单例，整数裸字；[dynamic-representation.md](dynamic-representation.md)），16 字节 `PaDynamic`、容器槽宽与跨模块 ABI 迁移未实施；**NaN-boxing 方案已否决**（见该文）；路线图与验收口径以 [long-term-roadmap.md](long-term-roadmap.md) 与 [dynamic-values.md](dynamic-values.md) 为准。
+> **状态说明（2026-12-19）**：本文是 0.868–0.911 期间的总设计记录，M1–M4 的部分计划已被后续实现替代或否决；动态值的当前实现是 **8 字节动态域规范单例盒（0.953.0）**（`None`/`bool` 规范单例，整数裸字；[dynamic-representation.md](dynamic-representation.md)），16 字节 `PaDynamic`、容器槽宽与跨模块 ABI 迁移未实施；**NaN-boxing 方案已否决**（见该文）；路线图与验收口径以 [long-term-roadmap.md](long-term-roadmap.md) 为准；R144 历史矩阵见 [archive/dynamic-values-r144.md](archive/dynamic-values-r144.md)。
 
 > 0.859–0.866 的跨模块 bug（窄化只在模块内、ABI 不一致、容器元素 unknown、回调 float 错值）
 > 不是彼此独立的缺陷，而是同一组架构缺口：**分离编译 + 单模块推断 + 非统一 unknown 表示**。

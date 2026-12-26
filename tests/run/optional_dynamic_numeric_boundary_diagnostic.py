@@ -1,11 +1,7 @@
-# PyAdamas-only representation boundary regression.
-# CPython does not enforce annotations, so CPython treats object None/0 as
-# distinct and does not raise here.  PyAdamas keeps a machine-word sentinel for
-# Optional[int]/Optional[bool]/Optional[float]; a tagged dynamic None entering
-# that slot cannot be represented without a container/ABI change, so the
-# lowering/runtime boundary must raise TypeError instead of leaking a box
-# pointer or silently truncating the value.  Keep the value in object/unknown,
-# use a tagged container, or compare at the dynamic boundary before coercion.
+# Optional[int] uses the immortal pa_dyn_none() singleton so None and 0 are
+# distinct across dynamic/static boundaries (matching CPython).  Optional[bool]
+# and Optional[float] still keep a machine-word sentinel, so a tagged dynamic
+# None entering those slots raises TypeError.
 
 from typing import Optional
 
@@ -30,10 +26,7 @@ def to_str(value: object) -> Optional[str]:
     return value
 
 
-try:
-    to_int(source(None))
-except BaseException as exc:
-    print("int-none", type(exc).__name__, str(exc))
+print("int-none", to_int(source(None)))
 
 try:
     to_bool(source(None))
@@ -57,12 +50,12 @@ print("bool-false-sentinel", to_bool(source(False)) is None, to_bool(source(Fals
 print("float-zero-sentinel", to_float(source(0.0)) is None, to_float(source(0.0)) == 0.0)
 
 # --- expect ---
-# int-none TypeError cannot convert None to Optional[int]: 0 is the static null sentinel; keep the value as object/unknown or use a tagged container
+# int-none None
 # bool-none TypeError cannot convert None to Optional[bool]: False is the static null sentinel; keep the value as object/unknown or use a tagged container
 # float-none TypeError cannot convert None to Optional[float]: 0.0 is the static null sentinel; keep the value as object/unknown or use a tagged container
 # str-int TypeError expected str or None when converting to Optional[str]
 # str-none None
 # str-empty 
-# int-zero-sentinel True True
+# int-zero-sentinel False True
 # bool-false-sentinel True True
 # float-zero-sentinel True True

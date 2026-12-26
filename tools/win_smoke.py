@@ -8,6 +8,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+import win_fastcc  # noqa: E402
 
 CASES = (
     ("tests/run/01_basics.py", "expect"),
@@ -59,6 +62,16 @@ def main() -> int:
         idx = argv.index("--jobs")
         jobs = int(argv[idx + 1]) if idx + 1 < len(argv) else 0
         del argv[idx:idx + 2]
+    fast_cc = None
+    if "--fast-cc" in argv:
+        idx = argv.index("--fast-cc")
+        fast_cc = argv[idx + 1] if idx + 1 < len(argv) else None
+        del argv[idx:idx + 2]
+    modcache_opt = None
+    if "--modcache" in argv:
+        idx = argv.index("--modcache")
+        modcache_opt = Path(argv[idx + 1]).resolve() if idx + 1 < len(argv) else None
+        del argv[idx:idx + 2]
     if jobs <= 0:
         raw = os.environ.get("PYADAMAS_TEST_JOBS", "")
         try:
@@ -70,7 +83,12 @@ def main() -> int:
     if not compiler.is_file():
         raise SystemExit(f"compiler not found: {compiler}")
     rt = compiler.parent / "rt_win64_full.a"
+    if not fast_cc:
+        env_cc = os.environ.get("PYADAMAS_CC", "")
+        fast_cc = env_cc if env_cc and os.path.isfile(env_cc) else win_fastcc.prepare_fast_cc()
     env = dict(os.environ, PYADAMAS_WIN64_RT=str(rt), PYADAMAS_STDLIB_DIR=str(ROOT / "stdlib"))
+    if fast_cc:
+        env.update(win_fastcc.fastcc_env(fast_cc))
     py_env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
 
     ver = subprocess.run([compiler, "--version"], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
@@ -87,6 +105,10 @@ def main() -> int:
     total = 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
+        # 隔离模块缓存，避免复用 %TEMP%/pyadamas-sh-modcache 里的过期 vtable。
+        modcache = modcache_opt or (tmp_dir / "modcache")
+        modcache.mkdir(parents=True, exist_ok=True)
+        env["PYADAMAS_MODCACHE"] = str(modcache)
         # 先把 Args/退出码用例的构建与普通用例一起并行编译，再按既定顺序逐个运行，
         # 避免测试程序（文件/端口/stdin 类）并发执行引入行为差异。
         folder = tmp_dir / "编译 smoke"

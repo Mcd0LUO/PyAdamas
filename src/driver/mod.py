@@ -117,25 +117,37 @@ def cli_mod_stdlib_dir() -> str:
 
 
 def cli_mod_resolve(importer_dir: str, name: str, stdlib: str) -> str:
-    # 先按包目录解析，再使用本次请求已选定的标准库。
+    # 与 lower 的 pymod_local_source 同口径：从导入方目录逐级向上找
+    # <root>/a/b.py 或 <root>/a/b/__init__.py，再查本次选定的标准库。
     parts: list[str] = name.split(".")
-    base: str = importer_dir
-    ok: bool = True
+    relname: str = ""
     i: int = 0
-    while i + 1 < len(parts):
-        base = base + "/" + parts[i]
-        if not os.path.isfile(base + "/__init__.py"):
-            ok = False
-            break
+    while i < len(parts):
+        if parts[i] == "":
+            return ""
+        if i > 0:
+            relname += "/"
+        relname += parts[i]
         i += 1
-    if ok:
-        last: str = parts[len(parts) - 1]
-        f: str = base + "/" + last + ".py"
+    d: str = importer_dir
+    hop: int = 0
+    while hop < 10:
+        pref: str = ""
+        if d != "":
+            pref = d + "/"
+        f: str = pref + relname + ".py"
         if os.path.isfile(f):
             return os.path.realpath(f)
-        pk: str = base + "/" + last + "/__init__.py"
+        pk: str = pref + relname + "/__init__.py"
         if os.path.isfile(pk):
             return os.path.realpath(pk)
+        if d == "":
+            break
+        nd: str = os.path.dirname(d)
+        if nd == d:
+            break
+        d = nd
+        hop += 1
     rel: str = cli_mod_src_path(name)
     if rel != "" and stdlib != "":
         p2: str = stdlib + "/" + rel
@@ -341,11 +353,17 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     if not os.path.isdir(cd):
         cli_err("cannot create module cache directory: " + cd)
         return ("", "", 1)
-    # One producer per cache key. The directory already exists; a lock on
-    # its inode cannot be orphaned by a crash or by an atomic file rename.
-    # Linux O_DIRECTORY | O_CLOEXEC. Unsupported filesystems keep the old
-    # concurrent temporary-file path. No nested dependency is built here.
-    fd: int = pa_jobs.open_directory(cd, 589824)
+    # One producer per cache key. Linux locks the directory inode (O_DIRECTORY | O_CLOEXEC);
+    # Windows CRT open() rejects directories, so lock a sibling .lock file via LockFileEx.
+    # Kernel releases either lock on exit/crash. Unsupported filesystems fall back to temp files.
+    fd: int = -1
+    if os.name == "nt":
+        try:
+            fd = os.open(cd + "/.lock", 66, 438)
+        except OSError:
+            fd = -1
+    else:
+        fd = pa_jobs.open_directory(cd, 589824)
     if fd >= 0:
         if pa_jobs.lock_directory(fd, 2) == 0:
             if os.path.isfile(sp) and os.path.isfile(op):
@@ -384,6 +402,38 @@ def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: B
     return (op, sp, 0)
 
 
+def cli_mod_cycle_walk(nm: str, edges: dict[str, list[str]], state: dict[str, int],
+                       stack: list[str], out: list[str]) -> int:
+    # 模块依赖 DFS（state: 1=栈上 2=已完成）；发现回边时把环路径写入 out。
+    state[nm] = 1
+    stack.append(nm)
+    deps: list[str] = edges.get(nm, [])
+    i: int = 0
+    while i < len(deps):
+        d: str = deps[i]
+        st: int = state.get(d, 0)
+        if st == 1:
+            while len(out) > 0:
+                out.pop()
+            was: int = 0
+            j: int = 0
+            while j < len(stack):
+                if stack[j] == d:
+                    was = 1
+                if was == 1:
+                    out.append(stack[j])
+                j += 1
+            out.append(d)
+            return 1
+        if st == 0:
+            if cli_mod_cycle_walk(d, edges, state, stack, out) == 1:
+                return 1
+        i += 1
+    stack.pop()
+    state[nm] = 2
+    return 0
+
+
 def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tuple[list[str], int]:
     # 入口 .s 的模块符号闭包：递归编译模块，返回链接用 .o 列表。
     # rc：0 ok / 3 模块链不支持（找不到源码、前端拒绝等 fail-closed 信号）
@@ -402,6 +452,8 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         i += 1
     done: list[str] = []
     objs: list[str] = []
+    edges: dict[str, list[str]] = {}
+    srcmap: dict[str, str] = {}
     qi: int = 0
     while qi < len(pend_name):
         name: str = pend_name[qi]
@@ -430,6 +482,7 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         # rc=4 是内部重启信号：由 cli_compile_chain 统一开启标签后再编译。
         if build.tags == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
             return ([], 4)
+        srcmap[name] = srcpath
         mo: tuple[str, str, int] = cli_mod_compile(name, srcpath, build)
         if mo[2] != 0:
             if mo[2] == 2:
@@ -445,6 +498,7 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         mtxt: str = fs.read()
         fs.close()
         deps: list[str] = cli_mod_refs(mtxt, name)
+        edges[name] = deps
         ndir: str = os.path.dirname(srcpath)
         di: int = 0
         while di < len(deps):
@@ -453,4 +507,24 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                 pend_name.append(d)
                 pend_dir.append(ndir)
             di += 1
+    # 循环导入在运行期按 ready=1 提前返回，部分初始化模块可能被读到未初始化
+    # 全局而崩溃；构建期显式拒绝并给出环路径（fail-closed）。
+    state: dict[str, int] = {}
+    stack: list[str] = []
+    cyc: list[str] = []
+    qi = 0
+    while qi < len(done):
+        nmc: str = done[qi]
+        if state.get(nmc, 0) == 0:
+            if cli_mod_cycle_walk(nmc, edges, state, stack, cyc) == 1:
+                msg: str = "circular module import: "
+                k: int = 0
+                while k < len(cyc):
+                    if k > 0:
+                        msg += " -> "
+                    msg += cyc[k]
+                    k += 1
+                pc_module_failure(build, srcmap.get(cyc[0], ""), msg)
+                return ([], 3)
+        qi += 1
     return (objs, 0)

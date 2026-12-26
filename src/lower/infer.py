@@ -122,8 +122,9 @@ def inf_coll_bind(imports_ctx: PyImportContext, env: Env, st: Node, srcpath: str
                     inf_env_set_opt(env, nm1, pymod_from_ty(imports_ctx, nm1))
                     j0 += 1
                     continue
-                if pymodcls_of_attr(imports_ctx, md0, mem0) >= 0:
-                    inf_env_set_opt(env, nm1, pymodcls_type(md0, mem0))
+                cci_i: int = pymodcls_of_attr(imports_ctx, md0, mem0)
+                if cci_i >= 0:
+                    inf_env_set_opt(env, nm1, imports_ctx.layouts[cci_i].ty)
                     pymod_from_register_bind(imports_ctx, md0, nm1, mem0)
                     j0 += 1
                     continue
@@ -718,6 +719,17 @@ def inf_collect_rets_node(m: IrMod, n: Node, out: list[Node]) -> None:
         j += 1
 
 
+def inf_ret_join(a: str, b: str) -> str:
+    # 未标注返回的分支 int 与 float 不静默收敛成 float（会把 int 返回转成
+    # float，CPython 语义下是错值）；留空让返回类型按 unknown 动态处理。
+    if a == b:
+        return a
+    if is_num_ty(a) == 1 and is_num_ty(b) == 1:
+        if (a == IR_FLOAT) != (b == IR_FLOAT):
+            return ""
+    return inf_join(a, b)
+
+
 def inf_ret_of_stmts(m: IrMod, env: Env, stmts: list[Node], is_method: int) -> str:
     rets: list[Node] = []
     inf_collect_rets(m, stmts, rets)
@@ -739,7 +751,7 @@ def inf_ret_of_stmts(m: IrMod, env: Env, stmts: list[Node], is_method: int) -> s
             out = rt
             first = False
         else:
-            out = inf_join(out, rt)
+            out = inf_ret_join(out, rt)
             if out == "":
                 return ""
         i += 1
@@ -780,7 +792,17 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
                     if m.fn_info[fi].abi_return == "":
                         take = True
                     elif ty_is_tuple_ty(rt) == 1 and rt.find("...") < 0:
-                        take = True
+                        # Cross-module callers reading `-> tuple` expect boxed unknown
+                        # elements; refining to raw float/bool/None tuple bits corrupts it.
+                        elts: list[str] = m.semantic.types.tuple_elements(rt)
+                        has_raw: bool = False
+                        ei: int = 0
+                        while ei < len(elts):
+                            et0: str = elts[ei]
+                            if et0 == IR_FLOAT or (m.policy.dynamic_values and et0 in (IR_BOOL, IR_NONE)):
+                                has_raw = True
+                            ei += 1
+                        take = not has_raw
                     elif (m.fn_info[fi].abi_return[0:5] == "func(" and rt.startswith("func(") and
                           m.fn_info[fi].abi_return != ""):
                         # 第一轮把函数值返回类型记成 func(...) -> unknown
@@ -1115,6 +1137,23 @@ def infer_defaults_mod(m: IrMod, body: list[Node]) -> None:
     infer_defaults_stmts(m, body)
 
 
+def inf_refresh_fn_globals(m: IrMod, body: list[Node], gty: Env) -> None:
+    # 每轮推断推进后刷新模块函数名的类型文本，调用点证据才能看到最新签名。
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "FUNCDEF":
+            nm: str = head_args(st.head)
+            fi: int = fn_find(m, nm)
+            if fi > 0:
+                ft: str = fn_fty(m, fi)
+                gi: int = gfind(m, nm)
+                if gi >= 0:
+                    m.globals_t[gi] = ft
+                gty.set(nm, ft)
+        i += 1
+
+
 def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
     m.mod_body = body
     gty: Env = Env()
@@ -1123,7 +1162,9 @@ def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
     while rounds < 4:
         ch: int = 0
         ch += infer_returns_mod(m, gty)
+        inf_refresh_fn_globals(m, body, gty)
         ch += infer_params_mod(m, gty)
+        inf_refresh_fn_globals(m, body, gty)
         ch += infer_method_returns(m, gty)
         if ch == 0:
             break

@@ -9,6 +9,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import win_corpus as wc  # noqa: E402
+import win_fastcc  # noqa: E402
 
 
 class WinCorpusPolicyTests(unittest.TestCase):
@@ -68,6 +69,14 @@ class WinCorpusPolicyTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     wc.verify_report(bad, "c" * 64, "r" * 64, 2, ["a.py", "b.py", "c.py"])
+
+    def test_win_fastcc_includes_zlib_and_env_helper(self):
+        self.assertIn("z", win_fastcc._COMMON_WIN_LIBS)
+        self.assertEqual(win_fastcc.fastcc_env(None), {})
+        self.assertEqual(
+            win_fastcc.fastcc_env("C:/tmp/fastcc.exe"),
+            {"PYADAMAS_WIN64_AS": "as", "PYADAMAS_CC": "C:/tmp/fastcc.exe"},
+        )
 
 
 if __name__ == "__main__":

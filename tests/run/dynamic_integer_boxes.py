@@ -2,7 +2,7 @@
 # 返回、闭包、容器、集合与 JSON 动态访问保持 int64 语义。
 # 0.953：动态域 None/bool 使用规范单例盒，与整数 0/1 区分（含 list[object]
 # 打印与 JSON 输出）；% 格式化、type()、format() 仍是能力缺口（见
-# docs/dynamic-values.md）。
+# docs/archive/dynamic-values-r144.md）。
 
 def relay(value: object) -> object:
     return value

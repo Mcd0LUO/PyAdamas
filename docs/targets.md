@@ -1,6 +1,6 @@
 # 目标平台支持矩阵（x86-64 SysV / Win64）
 
-> 状态（2026-12-19，0.953.0 工作树）：`x86_64-sysv`（Linux）与 `x86_64-win64`（原生 Windows / MinGW-w64）均已接入完整后端与运行期；Win64 支持原生构建与运行、交叉生成 `.exe`、M>1 并发以及网络与虚拟线程。
+> 状态（2026-12-26，0.953.2 工作树）：`x86_64-sysv`（Linux）与 `x86_64-win64`（原生 Windows / MinGW-w64）均已接入完整后端与运行期；Win64 支持原生构建与运行、交叉生成 `.exe`、M>1 并发以及网络与虚拟线程。
 > 逐版本移植记录已归档：[targets-0.738-0.842.md](archive/targets-0.738-0.842.md)；C++ 时期的移植上下文见 [win-port-context-cpp.md](archive/win-port-context-cpp.md)。
 
 ## 1. 矩阵
@@ -19,7 +19,7 @@
 
 ## 2. 构建与验证（Windows x86_64）
 
-依赖：CMake 3.28+、Ninja、MinGW-w64 GCC、Python 3.10+（CI 使用 MSYS2 UCRT64 工具链）。
+依赖：CMake 3.28+、Ninja、MinGW-w64 GCC、Python 3.10+（本机 `--win64` 闸门/单测需 3.14+，见 [testing.md](testing.md)；CI 使用 MSYS2 UCRT64 工具链）。
 
 ```powershell
 cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -32,7 +32,7 @@ python bootstrap/verify_win64.py build/win --cc (Get-Command gcc.exe).Source
 
 - 构建产物包括 `pyadamas.exe`、最小运行期 `rt_win_min.o`、完整运行期 `rt_win64_full.a`，以及供 pre-TLS 种子过渡的 `rt_win64_seed.a`。
 - 原生 Windows 的 CTest 除运行期测试和 `pyadamas_compiler_smoke` 外，还注册 `pyadamas_value_and_handoff` 与 `pyadamas_register_liveness`。单项超时和完整验收见 [Win64 验收](testing.md#原生-windows---win64-验收不需要-wsllinux)。
-- `bootstrap/verify_win64.py` 以当前编译器为 stage1，在新目录逐代生成 stage2/stage3，要求每代 19 个单元零缓存命中且两代对象与 PE 摘要一致，报告写入 `build/win/bootstrap/win64-fixedpoint.json`。
+- `bootstrap/verify_win64.py` 以当前编译器为 stage1，在新目录逐代生成 stage2/stage3，要求每代 22 个单元零缓存命中且两代对象与 PE 摘要一致，报告写入 `build/win/bootstrap/win64-fixedpoint.json`。
 - `tools/win_smoke.py` 覆盖 `-O0/-O2` 构建、参数/退出码、UTF-8 路径与换行、以及一批行为用例（与 expect 或 CPython 逐字节比对）。
 
 ## 3. `--target=win64` 用法
@@ -62,4 +62,4 @@ PYADAMAS_CROSS_CC=/path/to/x86_64-w64-mingw32-gcc pyadamas build --target=win64 
 - **异常**：零开销异常只在 `gnu_cfi` 目标发射，Win64 仍走 setjmp 降级路径；SEH 展开用于未捕获回溯的 CFA 查询。
 - **ASan**：`--asan` 仅适用于 SysV 目标；Windows 上可用的内存诊断开关是 `PYADAMAS_CANARY`（无 mmap guard page）。
 - **cimport 的 LLP64 边界**：`cdecl` 按目标 ABI 生成 `long`/`unsigned long` 宽度（LP64 为 8 字节，LLP64 为 `int32`/`uint32`）；手写 `.cpya` 跨平台请显式写 `int32`/`uint32`，固定宽度类型不受影响。
-- **测试覆盖**：部分 POSIX-only / LP64 / symlink / OpenBLAS / libcurl 用例在 Win64 语料中跳过或标记。2026-12-19 重建 Windows 原生产物后的实测结果为：CTest 5/5、`win_smoke` 38/38，`call_binding_errors.py` 在 O0/O2 均通过，Win64 递归栈守卫与 UTF-8 路径（subprocess/CFFI）回归通过；O0 全量 Win64 语料扫描本轮未重跑，数字以实跑为准。
+- **测试覆盖**：部分 POSIX-only / LP64 / symlink / OpenBLAS / libcurl 用例在 Win64 语料中跳过或标记。2026-12-26 重建 Windows 原生产物后 `python bootstrap/gate.py --win64 --no-build` 实测（jobs=16）：`failed=[]`、`fixedpoint_passed=true`、总耗时 61.37s；O0/O2 均为 `selected=939, ok=921, skipped=18, failed=0`（`posix-only` 11、`symlink-privilege` 3、`requires-openblas` 2、`requires-curl` 2），CTest 7/7、`win_smoke` 60/60；详见 [testing.md](testing.md)。

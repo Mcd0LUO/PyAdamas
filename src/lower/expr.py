@@ -426,12 +426,66 @@ def is_slice_node(n: Node) -> bool:
     return False
 def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
     # lower_subscript 的 bound()：缺省端点发 const.int INT64_MIN 哨兵，
-    # 显式端点先求值再 coerce 到 int。
+    # 显式端点先求值再 coerce 到 int。int | None 端点（#16）经
+    # pa_slice_bound_opt 把 None 映射回 INT64_MIN 哨兵。
     ns: list[Node] = maybe_grp(sl, lab)
     if not ns:
         return e_const_int(m, f, INT64_MIN_V)
     v: int = gen_expr(m, f, env, ns[0])
-    return coerce(m, f, v, expr_type(m, env, ns[0]), IR_INT)
+    bty: str = expr_type(m, env, ns[0])
+    if m.policy.dynamic_values:
+        if bty == IR_NONE:
+            return e_const_int(m, f, INT64_MIN_V)
+        if ty_opt_inner(bty) == IR_INT:
+            return e_call_rt(m, f, "pa_slice_bound_opt", IR_INT, [v])
+    return coerce(m, f, v, bty, IR_INT)
+def slice_bound_opt(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
+    # slice 对象字段（#16）：缺省端点存 pa_dyn_none()，显式端点保留 int|None。
+    ns: list[Node] = maybe_grp(sl, lab)
+    if not ns:
+        return e_call_rt(m, f, "pa_dyn_none", "int | None", [])
+    v: int = gen_expr(m, f, env, ns[0])
+    return coerce(m, f, v, expr_type(m, env, ns[0]), "int | None")
+def type_alias_text(n: Node) -> str:
+    # 值位置类型别名文本：list[int] / dict[str, float] / 嵌套别名。
+    if is_name_expr(n):
+        return head_args(n.head)
+    if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        inner: str = const_inner(n.head)
+        if inner == "None":
+            return "None"
+        return inner
+    if n.kind == "SEQ" and n.head == "Tuple":
+        s: str = ""
+        i: int = 0
+        while i < len(n.kids):
+            if i > 0:
+                s += ", "
+            s += type_alias_text(n.kids[i])
+            i += 1
+        return s
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        return type_alias_text(n.kids[0]) + "[" + type_alias_text(n.kids[1]) + "]"
+    unsup("type alias expression")
+    return ""
+def gen_slice_value(m: IrMod, f: IrFn, env: Env, sl: Node) -> int:
+    # 切片表达式作为第一类值（类实例 __getitem__ 实参）：打包
+    # [start, stop, step]，静态类型 slice。动态构建缺省字段存 None
+    # 单例盒（#16）；canonical 保留 R89 的 INT64_MIN 哨兵形状。
+    start: int = 0
+    stop: int = 0
+    step: int = 0
+    if m.policy.dynamic_values:
+        start = slice_bound_opt(m, f, env, sl, "lower:")
+        stop = slice_bound_opt(m, f, env, sl, "upper:")
+        step = slice_bound_opt(m, f, env, sl, "step:")
+    else:
+        start = slice_bound(m, f, env, sl, "lower:")
+        stop = slice_bound(m, f, env, sl, "upper:")
+        step = slice_bound(m, f, env, sl, "step:")
+    v: int = e_call_rt(m, f, "pa_slice_new", "slice", [start, stop, step])
+    rc_temp_push_borrowed(m, f, v)
+    return v
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
     if k == "AUG_VALUE":
@@ -513,6 +567,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             return binary_type(m.imports, op, lt, rt)
         if h == "Subscript":
+            # 值位置的泛型别名（list[int] / dict[str, float]）：文本化结果。
+            if is_name_expr(n.kids[0]):
+                bn_al: str = head_args(n.kids[0].head)
+                if bn_al in ("list", "dict", "tuple", "set") and env.find(bn_al) < 0 and gfind(m, bn_al) < 0:
+                    return IR_STR
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
                     n.kids[0].head == "List" and len(n.kids[0].kids) == 0 and
                     not is_slice_node(n.kids[1])):
@@ -522,6 +581,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # B02
             if bt == "unknown": return "unknown"
             if is_slice_node(n.kids[1]):
+                # 用户类/模块类实例切片：__getitem__ 接收 slice 值，返回类型
+                # 取方法返回类型（不再按内建容器切片语义拒绝）。
+                if ty_is_cls(m.imports, bt) or pymodcls_is_ty(m.imports, bt):
+                    if iter_m_total(m.imports, bt, "__getitem__", 1):
+                        rt_s: str = iter_m_ret(m.imports, bt, "__getitem__")
+                        if rt_s != "":
+                            return rt_s
+                    lci_s: int = cls_find(m.imports, bt)
+                    if lci_s >= 0 and lk_dunder_total(m.imports.registry.items[lci_s], "__getitem__", 1):
+                        rt_s = lk_ret_of(m.imports.registry.items[lci_s], "__getitem__")
+                        if rt_s != "":
+                            return rt_s
                 sliced: str = m.semantic.types.subscript_result(bt, True)
                 if sliced != "":
                     return sliced
@@ -589,6 +660,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # bool→int 无指令），放行。
             if (it != IR_INT and it != IR_BOOL and not is_fixed_wide_ty(it) and
                     not (m.policy.dynamic_values and it == "unknown")):
+                if n.line > 0:
+                    m.cur_line = n.line
                 unsup("subscript index type " + it)
             et: str = container_elem_ty_unk(m.imports, bt)
             if et == "":
@@ -623,6 +696,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                       " (模块成员表未建模)")
             if pv.kind == 4:
                 # 模块类作为值（`C = queue.Queue` / isinstance 等）。
+                pci4v: int = pymodcls_of_attr(m.imports, pv.mod, pv.member)
+                if pci4v >= 0:
+                    return "type[" + m.imports.layouts[pci4v].ty + "]"
                 return "type[" + pymodcls_type(pv.mod, pv.member) + "]"
             if is_sys_mod(n.kids[0]):
                 if attr == "argv":
@@ -691,6 +767,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if stat_result_field_idx(attr) < 0:
                     unsup("'os.stat_result' object has no attribute '" + attr + "'")
                 return IR_INT
+            if bt2 == "slice":
+                if attr in ("start", "stop", "step"):
+                    return "int | None" if m.policy.dynamic_values else IR_INT
+                unsup("slice attribute ." + attr)
             if ty_is_range_ty(bt2):
                 return range_attr_ty(attr)
             nat_attr: str = natcls_attr_ty(bt2, attr)

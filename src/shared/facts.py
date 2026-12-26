@@ -86,6 +86,8 @@ class EmissionPolicy:
         self.module_metadata: bool = current
         # canonical 汇编输出保持既定优化形状；新的运行期诊断不注入这条旧序列化路径。
         self.canonical_serialization: bool = False
+        # 推断阶段（lower_finish 之前）失败时的源码行，供诊断 span 定位。
+        self.fail_line: int = 0
 
 
 

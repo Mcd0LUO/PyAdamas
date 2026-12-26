@@ -8,13 +8,14 @@ cases separately; --require-all also fails on every coverage gap.
 import argparse
 from contextlib import contextmanager
 from collections import Counter, deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 import time
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -299,6 +300,159 @@ def cost(src):
     return len(data) + 4096 * data.count(b"import ")
 
 
+_BUNDLE_EXCLUDE = tuple(re.compile(p) for p in (
+    r"sys\.argv", r"(?<!\.)__name__", r"__file__", r"__package__", r"__main__",
+    r"\bglobals\s*\(", r"\blocals\s*\(", r"\bvars\s*\(", r"\bdir\s*\(",
+    r"\btraceback\b", r"\binspect\b", r"\bpickle\b", r"sys\.modules",
+    r"\bcimport\b", r"sys\.exit", r"__getframe|_current_frames",
+    r"\bimportlib\b", r"\bbuiltins\b", r"__dict__", r"__class__",
+))
+_TOP_BYTES_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\s*:\s*[^=]+)?\s*=\s*b(['\"])(.*?)\2")
+_NONASCII_BYTE_ESC = re.compile(r"\\x[89a-fA-F][0-9a-fA-F]")
+
+
+def bundle_eligible(src):
+    if src in EXTRA or src.name == "295_intloop_thread.py":
+        return False
+    try:
+        text = src.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if any(rx.search(text) for rx in _BUNDLE_EXCLUDE):
+        return False
+    for line in text.splitlines():
+        if not line or line[0].isspace():
+            continue
+        m = _TOP_BYTES_ASSIGN.match(line)
+        if m:
+            inner = m.group(3)
+            if any(ord(c) >= 128 for c in inner) or _NONASCII_BYTE_ESC.search(inner):
+                return False
+    want = matrix.expected_stdout(str(src))
+    if want is None or "__main__" in want:
+        return False
+    return True
+
+
+def plan_bundles(cases, opt, jobs, bundle_size):
+    standalone = []
+    grouped = {}
+    for src in cases:
+        if not bundle_eligible(src):
+            standalone.append(src)
+            continue
+        extra, flags = matrix.case_env(str(src))
+        grouped.setdefault(tuple(sorted(extra.items())), []).append((src, extra, flags))
+    bundles = []
+    bid = 0
+    for _key, items in sorted(grouped.items()):
+        if len(items) < 2:
+            standalone.extend(src for src, _, _ in items)
+            continue
+        k = max(jobs if len(items) >= jobs else 1,
+                (len(items) + bundle_size - 1) // bundle_size)
+        k = min(k, len(items))
+        buckets = [[] for _ in range(k)]
+        loads = [0] * k
+        weighted = sorted(((cost(it[0]), i, it) for i, it in enumerate(items)),
+                          key=lambda t: (-t[0], t[1]))
+        for w, _, item in weighted:
+            j = min(range(k), key=lambda t: (loads[t], t))
+            buckets[j].append(item)
+            loads[j] += w
+        for bucket in buckets:
+            if not bucket:
+                continue
+            bucket.sort(key=lambda it: it[0].name)
+            bundles.append((bid, bucket))
+            bid += 1
+    return standalone, bundles
+
+
+def run_bundle(task, opt, package, env, ref, timing_cpu, pool=None):
+    bid, members = task
+    bindir = package / "bin"
+    started = time.monotonic()
+    use_pool = pool is not None and not any(flags for _src, _extra, flags in members)
+    with tempfile.TemporaryDirectory(prefix=f"pa-bundle-{bid}-", dir=package) as td:
+        bdir = Path(td)
+        lines = [
+            "import os\n",
+            'key = os.getenv("PA_BUNDLE_CASE", "")\n',
+            'os.environ.pop("PA_BUNDLE_CASE", "")\n',
+        ]
+        for i, (src, _extra, _flags) in enumerate(members):
+            mod = f"case_{bid}_{i}"
+            shutil.copyfile(src, bdir / (mod + ".py"))
+            kw = "if" if i == 0 else "elif"
+            lines.append(f"{kw} key == {json.dumps(src.name)}:\n    import {mod}\n")
+        main_py = bdir / "main.py"
+        main_py.write_text("".join(lines), encoding="utf-8")
+        lane_exes = {}
+        extra0 = {"TZ": "CST-8", **members[0][1]}
+        for lane in ("native", "standalone"):
+            driver = bindir / ("pyadamas-selfhost" if lane == "native" else "pyadamas")
+            exe = bdir / f"bundle-{lane}"
+            bwork = bdir / f"build-{lane}"
+            bwork.mkdir()
+            build_env = {**env, **extra0, "TMPDIR": str(bwork)}
+            options = sorted((k, v) for k, v in build_env.items() if k.startswith("PYADAMAS_"))
+            key = hashlib.sha256(json.dumps(options).encode()).hexdigest()
+            build_env["PYADAMAS_MODCACHE"] = str(package / "modules" / lane / str(opt) / key)
+            timeout = max(120, 10 * len(members))
+            if use_pool:
+                rc, err, timed = pool.build(driver, build_env, opt, main_py, exe, timeout)
+            else:
+                cmd = [driver, "build", f"-O{opt}", "-o", exe, main_py]
+                rc, _, err, _, timed = matrix.run_cmd(cmd, timeout, package, build_env)
+            if timed or rc != 0 or not exe.is_file():
+                print(f"bundle {bid} {lane} compile failed rc={rc}; fallback {len(members)} cases",
+                      flush=True)
+                return ("fallback", [src for src, _, _ in members])
+            lane_exes[lane] = exe
+        rows = {}
+        for idx, (src, extra, flags) in enumerate(members):
+            row = {"file": src.name, "opt": opt, "flags": flags, "bundle": f"b{bid}"}
+            failed = False
+            lane_rows = {}
+            for lane in ("native", "standalone"):
+                work = bdir / f"run-{lane}-{idx}"
+                work.mkdir()
+                run_env = {**env, **extra, "TZ": "CST-8", "TMPDIR": str(work),
+                           "PA_BUNDLE_CASE": src.name}
+                if "PYADAMAS_LINKER" in run_env:
+                    run_env = dict(run_env)
+                    run_env.pop("PYADAMAS_LINKER")
+                    run_env.pop("PYADAMAS_LINK_PLAN", None)
+                (work / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
+                (work / "README.md").symlink_to(ROOT / "README.md")
+                with execution_guard(src, timing_cpu):
+                    rrc, out, _rerr, _rms, truncated, rtimed = matrix.run_prog(
+                        str(lane_exes[lane]), str(work), run_env, 20, merge_stderr=True)
+                expected = (matrix.expected_stdout(str(src)) or "").encode()
+                if rtimed or truncated or rrc:
+                    lane_rows[lane] = {"state": "runtime_error", "rc": rrc,
+                                       "detail": out.decode(errors="replace")[:300]}
+                    failed = True
+                elif out != expected:
+                    lane_rows[lane] = {"state": "mismatch", "rc": rrc,
+                                       "detail": first_diff(expected, out)}
+                    failed = True
+                else:
+                    lane_rows[lane] = {"state": "ok", "rc": rrc, "detail": ""}
+            row.update(lane_rows)
+            if failed:
+                rows[src] = check_case(src, opt, package, env, ref, timing_cpu, pool)
+            else:
+                rows[src] = row
+        elapsed = time.monotonic() - started
+        share = max(0.001, elapsed / max(1, len(members)))
+        for row in rows.values():
+            if "seconds" not in row:
+                row["seconds"] = share
+        return rows
+
+
 def schedule_cases(cases, opt, history, jobs):
     """Prior successful timings affect order only, never membership or verdicts."""
     if history is not None and history.is_file():
@@ -564,9 +718,15 @@ def main(argv=None, *, slots=None, timing_cpu=None):
     ap.add_argument("--fingerprint", action="store_true")
     ap.add_argument("--subset", choices=("micro", "smoke"))
     ap.add_argument("--case", action="append", default=[])
+    ap.add_argument("--no-bundle", action="store_true",
+                    help="禁用 Linux 全量语料的模块 bundle 加速层")
+    ap.add_argument("--bundle-size", type=int, default=32,
+                    help="每个模块 bundle 的目标用例数（默认 32）")
     args = ap.parse_args(argv)
     if args.link_plan and args.linker != "lld":
         ap.error("--link-plan requires --linker lld")
+    if args.bundle_size < 2:
+        ap.error("--bundle-size must be >= 2")
     if args.fingerprint:
         print(fingerprint())
         return 0
@@ -595,46 +755,90 @@ def main(argv=None, *, slots=None, timing_cpu=None):
         if args.opt == 3:
             verify_opt3(pkg, env)
         order, strategy = schedule_cases(cases, args.opt, args.history, args.jobs)
+        use_bundle = (os.name != "nt" and not args.no_bundle
+                      and args.stage0 is None and len(cases) >= 2)
+        standalone_cases = cases
+        bundle_tasks = []
+        if use_bundle:
+            standalone_cases, bundle_tasks = plan_bundles(cases, args.opt, args.jobs, args.bundle_size)
+            standalone_set = set(standalone_cases)
+            order = [src for src in order if src in standalone_set]
+            bundle_tasks.sort(key=lambda task: -sum(cost(src) for src, _, _ in task[1]))
         queue = deque(order)
-        print(f"O{args.opt} schedule={strategy} cases={len(order)}", flush=True)
+        print(f"O{args.opt} schedule={strategy} cases={len(cases)}"
+              + (f" bundles={len(bundle_tasks)} standalone={len(standalone_cases)}" if use_bundle else ""),
+              flush=True)
 
-        def check():
+        def audit(src, row):
+            nonlocal failures
+            for lane in ("standalone", "native", "pipe", "reference"):
+                if lane not in row or row[lane]["state"] == "ok":
+                    continue
+                entry = row[lane]
+                if (args.all and not args.require_all and src.name not in REQUIRED and src not in EXTRA
+                        and lane != "reference" and entry["state"] in ("reject", "module_reject")):
+                    continue
+                failures += 1
+                print(f"FAIL {src.name} {lane} {entry['state']} rc={entry['rc']} {entry['detail']}", flush=True)
+
+        def check_single(explicit=None):
             if slots is not None:
                 slots.acquire()
             try:
                 # Claim only after admission. A blocked thread must not reserve
                 # the longest job while a rotating subset runs shorter cases.
-                src = queue.popleft()
+                src = explicit if explicit is not None else queue.popleft()
                 started = time.monotonic()
-                row = check_case(src, args.opt, pkg, env, ref, timing_cpu, supervisors if args.resident else None)
+                row = check_case(src, args.opt, pkg, env, ref, timing_cpu,
+                                 supervisors if args.resident else None)
                 row["seconds"] = time.monotonic() - started
-                return src, row
+                return [(src, row)]
             finally:
                 if slots is not None:
                     slots.release()
+
+        def check_bundle(task):
+            if slots is not None:
+                slots.acquire()
+            try:
+                result = run_bundle(task, args.opt, pkg, env, ref, timing_cpu,
+                                    supervisors if args.resident else None)
+                if isinstance(result, tuple) and result and result[0] == "fallback":
+                    return result
+                return list(result.items())
+            finally:
+                if slots is not None:
+                    slots.release()
+
         completed = {}
+        bundle_fallbacks = 0
         with resident_build.Supervisors(pkg) as supervisors, ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            pending = [pool.submit(check) for _ in cases]
-            for future in as_completed(pending):
-                src, row = future.result()
-                completed[src] = row
-                for lane in ("standalone", "native", "pipe", "reference"):
-                    if lane not in row or row[lane]["state"] == "ok":
+            futures = {pool.submit(check_bundle, task) for task in bundle_tasks}
+            for _ in standalone_cases:
+                futures.add(pool.submit(check_single))
+            while futures:
+                done_set, futures = wait(futures, return_when=FIRST_COMPLETED)
+                for future in done_set:
+                    result = future.result()
+                    if isinstance(result, tuple) and result and result[0] == "fallback":
+                        bundle_fallbacks += 1
+                        for src in result[1]:
+                            futures.add(pool.submit(check_single, src))
                         continue
-                    entry = row[lane]
-                    if (args.all and not args.require_all and src.name not in REQUIRED and src not in EXTRA
-                            and lane != "reference" and entry["state"] in ("reject", "module_reject")):
-                        continue
-                    failures += 1
-                    print(f"FAIL {src.name} {lane} {entry['state']} rc={entry['rc']} {entry['detail']}", flush=True)
+                    for src, row in result:
+                        completed[src] = row
+                        audit(src, row)
     rows = [completed[src] for src in cases]
     report = dict(opt=args.opt, schedule=strategy, linker=args.linker or "default", cases=rows, failures=failures, fingerprint=fingerprint(),
                   seed_sha256=hashlib.sha256(args.seed.read_bytes()).hexdigest(),
-                  rt_sha256=hashlib.sha256(args.rt_o.read_bytes()).hexdigest())
+                  rt_sha256=hashlib.sha256(args.rt_o.read_bytes()).hexdigest(),
+                  bundles=len(bundle_tasks))
     report["link_plan"] = "PYADAMAS_LINK_PLAN" in env
     if args.resident:
+        total_builds = 2 * (len(bundle_tasks) + len(standalone_cases))
         report["resident"] = dict(supervisors.stats)
-        report["resident"]["direct"] = 2 * len(cases) - supervisors.stats["requests"]
+        report["resident"]["fallbacks"] = bundle_fallbacks
+        report["resident"]["direct"] = max(0, total_builds - supervisors.stats["requests"])
     by_name = {row["file"]: row for row in rows}
     for lane in ("native", "standalone"):
         counts = Counter(row[lane]["state"] for src, row in zip(cases, rows) if src.parent == CORPUS)

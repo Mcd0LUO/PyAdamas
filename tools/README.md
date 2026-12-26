@@ -33,7 +33,7 @@ pyadamas run tools/seed_probe.py
 ### 原生 Windows 本机验收（Git Bash / PowerShell 均可）
 
 - `bash tools/checkall.sh --win64`（或 `python bootstrap/gate.py --win64`）：原生 Windows 独立验收档，默认构建目录 `build/win`，报告写 `build/win/gate-win64.json`，**不写也不替代** Linux 的 `gate-merge.json`。包含：`tests/check_size.sh`、`tools/test_win_corpus.py` 策略单测、原生 `ctest`（7 项）、`tools/win_smoke.py`（60 项）、`bootstrap/verify_win64.py`（Win64 原生三代固定点，报告 `build/win/bootstrap/win64-fixedpoint.json`）以及 O0/O2 两条原生 Win64 语料 lane（`build/win/win-corpus-0.json` / `win-corpus-2.json`）。
-- `python tools/win_corpus.py --opt 0|2 [--case 名称.py ...]`：用 `--target=win64` 编译并直接运行 PE，期望块按 CRLF→LF 归一化后与 CPython 期望块比对；全集与 Linux `selfhost_standalone.select_cases(full=True)` 相同（884 例）。`posix-only`（11 例）、未开启 `--with-openblas`/`--with-curl` 的外部库用例、以及当前进程无符号链接权限时的 `requires-symlink` 用例单列 `skipped` 和原因，不计为已测通过。
+- `python tools/win_corpus.py --opt 0|2 [--case 名称.py ...]`：用 `--target=win64` 编译并直接运行 PE，期望块按 CRLF→LF 归一化后与 CPython 期望块比对；全集与 Linux `selfhost_standalone.select_cases(full=True)` 相同（当前 936 例）。`posix-only`（11 例）、未开启 `--with-openblas`/`--with-curl` 的外部库用例、以及当前进程无符号链接权限时的 `requires-symlink` 用例单列 `skipped` 和原因，不计为已测通过。
 - `tools/checkall.sh` 与 `tests/check_size.sh` 会自动跳过 Windows `WindowsApps/python3` 返回 49 的商店占位 stub，回退到可用的 `python`。
 - `--win64` 不替代 Linux `--merge`（无 SysV `.s` 黄金对照与 SysV 专属后端单测）；完整跨平台合并证据以 Linux `--merge` 或对应平台 CI 为准。
 
@@ -56,7 +56,7 @@ Linux CI 按提交 SHA 保存 90 天的结构报告。PR 使用目标分支基�
 
 `affected` 根据列出的路径给出本机测试建议，不执行门禁。`refs` 按 ASCII 名称边界查找，跳过整行注释，不解析作用域。`ir` 检查文本 IR 的函数闭合、重复块、显式跳转目标、目标数量及函数内未定义的寄存器（不做支配关系分析）。探针需要用待测编译器运行，不能代替完整自举。
 
-主线使用[离线引导](../bootstrap/README.md)。`selfhost_manifest.py`、`compiler_layout.py`、`selfhost_splice.py` 是构建依赖。`checkall.sh --dev` 只构建，裸命令默认冒烟，`--merge` 一次自编加双档全语料，`--release` 额外要求双链冷固定点。`nightly_t5.sh` 也只调用一次原生门禁，不再另建旧驱动。见[现行测试指南](../docs/testing.md)。
+主线使用[离线引导](../bootstrap/README.md)。`selfhost_manifest.py`、`compiler_layout.py`、`selfhost_splice.py` 是构建依赖。`checkall.sh --dev` 只构建，裸命令默认冒烟，`--merge` 一次自编加 `REQUIRED+EXTRA` 核心双档语料（当前 216 例）和完整规范对照，`--light`/`--release` 跑完整双档语料，`--release` 额外要求双链冷固定点。`nightly_t5.sh` 也只调用一次原生门禁，不再另建旧驱动。见[现行测试指南](../docs/testing.md)。
 
 ## 原生编译器对照（Linux）
 

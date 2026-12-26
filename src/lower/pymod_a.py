@@ -18,6 +18,107 @@ def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: PySymbolBinding) 
     return pymod_call(m, f, env, n, fr.mod, fr.member, gi)
 
 
+def pymod_import_mod_bind(imports_ctx: PyImportContext, stmts: list[Node], bind: str) -> str:
+    # 模块级 import/from-import 绑定名 -> 目标模块（只认模块别名，不看成员类）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        if st.kind == "LEAF" and st.head[0:7] == "Import ":
+            toks: list[str] = mod_split(st.head[7:].replace(",", " "), " ")
+            items: list[str] = []
+            j0: int = 0
+            while j0 < len(toks):
+                if toks[j0] != "":
+                    items.append(toks[j0])
+                j0 += 1
+            j0 = 0
+            while j0 < len(items):
+                mname: str = items[j0]
+                bname: str = mname
+                if j0 + 2 < len(items):
+                    if items[j0 + 1] == "as":
+                        bname = items[j0 + 2]
+                        j0 += 2
+                if bname == bind:
+                    return pymod_canon_name(imports_ctx, imports_ctx.source.path, mname)
+                j0 += 1
+        i += 1
+    return ""
+
+
+def pymod_call_cls_ty(imports_ctx: PyImportContext, mod: str, stmts: list[Node], n: Node) -> str:
+    # 模块级赋值右侧是类构造调用：Name(cls)(...) 或 模块别名.Cls(...)。
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return ""
+    fn: Node = fk[0]
+    if is_name_expr(fn):
+        nm: str = head_args(fn.head)
+        ci0: int = pymodcls_of_attr(imports_ctx, mod, nm)
+        if ci0 >= 0:
+            return imports_ctx.layouts[ci0].ty
+        i: int = 0
+        while i < len(stmts):
+            st: Node = stmts[i]
+            if st.kind == "LEAF" and st.head[0:11] == "ImportFrom(":
+                raw: str = st.head[11:len(st.head) - 1]
+                tgt: str = pymod_canon_name(imports_ctx, imports_ctx.source.path, raw)
+                if tgt != mod and pymod_is_module(imports_ctx, tgt):
+                    j: int = 0
+                    while j < len(st.labels):
+                        mem: str = st.labels[j]
+                        bd: str = mem
+                        if j < len(st.imp_names):
+                            bd = st.imp_names[j]
+                        if bd == nm and mem != "*" and pymod_ensure(imports_ctx, imports_ctx.source.path, tgt):
+                            ci1: int = pymodcls_of_attr(imports_ctx, tgt, mem)
+                            if ci1 >= 0:
+                                return imports_ctx.layouts[ci1].ty
+                        j += 1
+            i += 1
+        return ""
+    if is_attribute_expr(fn) and is_name_expr(fn.kids[0]):
+        base: str = head_args(fn.kids[0].head)
+        tgt2: str = pymodcls_import_mod_of(imports_ctx, stmts, base)
+        if tgt2 == "":
+            tgt2 = pymod_import_mod_bind(imports_ctx, stmts, base)
+        if tgt2 == "":
+            return ""
+        mem2: str = fn.head[11:len(fn.head) - 1]
+        if pymod_is_module(imports_ctx, tgt2):
+            if pymod_ensure(imports_ctx, imports_ctx.source.path, tgt2):
+                ci2: int = pymodcls_of_attr(imports_ctx, tgt2, mem2)
+                if ci2 >= 0:
+                    return imports_ctx.layouts[ci2].ty
+        return ""
+    return ""
+
+
+def pymod_attr_const_ty(imports_ctx: PyImportContext, mod: str, stmts: list[Node], n: Node) -> str:
+    # 模块级赋值右侧是 模块别名.成员：原生模块常量（math.pi）或跨模块类/常量。
+    if not is_attribute_expr(n) or not is_name_expr(n.kids[0]):
+        return ""
+    base: str = head_args(n.kids[0].head)
+    tgt: str = pymodcls_import_mod_of(imports_ctx, stmts, base)
+    if tgt == "":
+        tgt = pymod_import_mod_bind(imports_ctx, stmts, base)
+    if tgt == "":
+        return ""
+    mem: str = n.head[11:len(n.head) - 1]
+    if pymod_is_module(imports_ctx, tgt):
+        if pymod_ensure(imports_ctx, imports_ctx.source.path, tgt):
+            ci: int = pymod_const_idx(imports_ctx, tgt, mem)
+            if ci >= 0:
+                return imports_ctx.constants[ci].ty
+            cj: int = pymodcls_of_attr(imports_ctx, tgt, mem)
+            if cj >= 0:
+                return imports_ctx.layouts[cj].ty
+        return ""
+    if mod_const_row(imports_ctx.options, tgt, mem) != "":
+        return mod_const_ty(imports_ctx.options, tgt, mem)
+    return ""
+
+
 # 固定的模块路径与每次编译的可变接口分开保存。
 PY_MODULE_PATHS: dict[str, str] = {
     "__future__": "__future__.py",
@@ -197,6 +298,9 @@ def pymod_ann_local_ty(imports_ctx: PyImportContext, nm: str) -> str:
     ref: PyMemberRef = scope.imports[nm]
     mod: str = ref.mod
     nm = ref.member
+    cci_l: int = pymodcls_of_attr(imports_ctx, mod, nm)
+    if cci_l >= 0:
+        return imports_ctx.layouts[cci_l].ty
     sp: str = pymod_find_source(imports_ctx, scope.path, mod)
     if sp == "":
         return ""

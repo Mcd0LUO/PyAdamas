@@ -25,6 +25,8 @@ import interfaces
 import module_graph
 
 JOBS_ABI = Path(manifest.JOBS_ABI)
+DEFAULT_SHARDS = 21
+UNIT_COUNT = DEFAULT_SHARDS + 1
 _IDENT = re.compile(r"[A-Za-z_]\w*")
 _DEF_START = re.compile(r"^def [a-zA-Z_]", re.M)
 
@@ -46,19 +48,25 @@ def _declarations(block, offset):
     tree = ast.parse(block)
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
-            node.body = [s for s in node.body if isinstance(s, ast.FunctionDef)]
+            keep = [s for s in node.body if isinstance(s, ast.FunctionDef)]
+            for sub in keep:
+                sub.body = []
+            node.body = keep
         elif isinstance(node, ast.ClassDef):
             for m in node.body:
                 if isinstance(m, ast.FunctionDef) and m.name != "__init__":
-                    m.body = [s for s in m.body if isinstance(s, ast.FunctionDef)]
+                    keep = [s for s in m.body if isinstance(s, ast.FunctionDef)]
+                    for sub in keep:
+                        sub.body = []
+                    m.body = keep
     ast.increment_lineno(tree, offset)
     return tree.body
 
 
 @functools.lru_cache(maxsize=1)
 def _planner_fingerprint():
-    h = hashlib.sha256(f"units-v1:{sys.version_info[0]}.{sys.version_info[1]}".encode())
-    for p in (Path(__file__), Path(splice.__file__), Path(manifest.__file__),
+    h = hashlib.sha256(f"units-v2:{sys.version_info[0]}.{sys.version_info[1]}".encode())
+    for p in (Path(__file__), Path(module_graph.__file__), Path(splice.__file__), Path(manifest.__file__),
               Path(splice.__file__).with_name("compiler_layout.py")):
         try:
             h.update(p.read_bytes())
@@ -150,6 +158,32 @@ def _cached_mod_tree(text, cache_dir):
     return ast.Module(body=nodes, type_ignores=[])
 
 
+def _cached_module_parse(group, source, parsed, cache_dir):
+    if cache_dir is None:
+        return module_graph.parse(group, source, parsed)
+    fp = _planner_fingerprint()
+    key = hashlib.sha256(f"{fp}:mg:{group}:".encode() + source.encode("utf-8", "surrogateescape")).hexdigest()
+    path = cache_dir / "mg" / f"{key}.pkl"
+    try:
+        exports, reads, writes, loads, calls = pickle.loads(path.read_bytes())
+        scan = module_graph.InitScan()
+        scan.loads = loads
+        scan.calls = calls
+        return module_graph.Module(group, parsed, source.splitlines(keepends=True), exports, reads, writes, scan)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError, TypeError, AttributeError):
+        pass
+    mod = module_graph.parse(group, source, parsed)
+    try:
+        _atomic_write_bytes(
+            path,
+            pickle.dumps((mod.exports, mod.references, mod.writes, mod.eager.loads, mod.eager.calls),
+                         protocol=pickle.HIGHEST_PROTOCOL),
+        )
+    except OSError:
+        pass
+    return mod
+
+
 def sources(workers, cache_dir=None):
     """Bind frontend aliases, then project independent modules onto the seed ABI."""
     spec = splice.LAYERS["L5_full"]
@@ -162,7 +196,7 @@ def sources(workers, cache_dir=None):
         if key == "compiler":
             for group, source in module_graph.inputs():
                 parsed = compiler_tree(source, workers, cache_dir=cache_dir)
-                core.append(module_graph.parse(group, source, parsed))
+                core.append(_cached_module_parse(group, source, parsed, cache_dir))
             # Reserve the public linker spellings before renaming the frontend.
             modules.append(dict(key=key, tag=meta["tag"], imports={},
                                 tops={s: info for unit in core for s, info in unit.exports.items()},
@@ -294,7 +328,7 @@ def shared_interface(lines, start, end, slots):
 
 def module_shards(names, count):
     """Allocate a stable object range for each layer, even when bodies grow."""
-    weights = {"asm": 3, "lower": 6, "opt": 2}
+    weights = {"asm": 3, "lower": 9, "opt": 2}
     keys = sorted(names)
     if count < len(keys):  # Explicit small plans may co-locate modules.
         return {key: [1 + i % count] for i, key in enumerate(keys)}
@@ -364,6 +398,18 @@ def plan(count, workers=10, cache_dir=None):
         records.append((shared, "", "", "", "", ""))
     shards = module_shards(set(providers.values()), count)
     owners = {}
+    loads = {i: 0 for i in range(1, count + 1)}
+    by_mod = {}
+    for _, name, _, short, _, body in records:
+        if not name or short == "__init__":
+            continue
+        by_mod.setdefault(providers[name], []).append((len(body), name))
+    for mod in sorted(by_mod):
+        choices = shards[mod]
+        for bsz, name in sorted(by_mod[mod], key=lambda item: (-item[0], item[1])):
+            index = min(choices, key=lambda c: (loads[c], c))
+            owners[name] = index
+            loads[index] += bsz
     refs = [set() for _ in range(count+1)]
     shared_chunks = []
     # A module variable needs a slot in a consumer only when referenced by
@@ -374,10 +420,9 @@ def plan(count, workers=10, cache_dir=None):
                 shared_chunks.append(text)
         if not name:
             continue
-        number = int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "little")
-        choices = shards[providers[name]]
-        index = 0 if short == "__init__" else choices[number % len(choices)]
-        owners[name] = index
+        if short == "__init__":
+            owners[name] = 0
+        index = owners[name]
         refs[index].update(_IDENT.findall(body))
         # The declaration name itself is not a dependency. Default expressions
         # on a visible signature can refer to globals, regardless of ownership.

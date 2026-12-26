@@ -8,7 +8,7 @@
 
 用户应能把一段已验证的程序从单文件拆到多个模块、切换 O0/O2、引入容器和异步清理，而不改变结果、异常类型或资源释放顺序。优先消除静默错值、崩溃和内存错误，其次解决可复现的拒编和协议缺口。性能工作继续暂停。
 
-R142 已覆盖 `next(it, None)` 返回零和布尔值后经变量、函数、列表和字典值传递；R143 的自定义 `next` 只放行有确定返回类型且默认值同型的路径，并覆盖同步生成器重入检查。R144 用专用 8 字节整数盒替换该零值的 BIGINT 借用，修复动态算术误升为任意精度和字典键查不到；矩阵审计见 [dynamic-values.md](../dynamic-values.md)。R145 当前落地改为 **8 字节动态域规范单例盒（0.953.0）**：动态 `object`/`unknown` 域中 `None` 为唯一不可变 `JSONNULL` 盒、`True`/`False` 为唯一不可变 `JSONBOOL` 盒、整数保持裸字，已关闭 R144 确认的 None/False/0 无标签同表示、`dict[object]`/`set[object]` 键合并、`unknown`→静态 int/bool 泄漏、闭包字面量 0、`dict.get`/JSON/`Optional[unknown]` 边界；实现与回归见 [dynamic-representation.md](../dynamic-representation.md)。仍保留：静态 `Optional[int]` 数值空值歧义、16 字节 `PaDynamic`/容器槽宽/跨模块动态 ABI 未迁移、本地模块导入在当前自举构建拒编，以及双闭包 tuple 的既存 SIGSEGV。不要由这些案例推断任意 object、动态键、委托或取消路径均已完整支持。
+R142 已覆盖 `next(it, None)` 返回零和布尔值后经变量、函数、列表和字典值传递；R143 的自定义 `next` 只放行有确定返回类型且默认值同型的路径，并覆盖同步生成器重入检查。R144 用专用 8 字节整数盒替换该零值的 BIGINT 借用，修复动态算术误升为任意精度和字典键查不到；矩阵审计见 [dynamic-values-r144.md](../archive/dynamic-values-r144.md)。R145 当前落地改为 **8 字节动态域规范单例盒（0.953.0）**：动态 `object`/`unknown` 域中 `None` 为唯一不可变 `JSONNULL` 盒、`True`/`False` 为唯一不可变 `JSONBOOL` 盒、整数保持裸字，已关闭 R144 确认的 None/False/0 无标签同表示、`dict[object]`/`set[object]` 键合并、`unknown`→静态 int/bool 泄漏、闭包字面量 0、`dict.get`/JSON/`Optional[unknown]` 边界；实现与回归见 [dynamic-representation.md](../dynamic-representation.md)。仍保留：`Optional[bool]`/`Optional[float]` 哨兵空值（`int | None` 已在 compiler-issues #20 用 `pa_dyn_none()` 区分 None/0）、16 字节 `PaDynamic`/容器槽宽/跨模块动态 ABI 未迁移、本地模块导入在当前自举构建拒编，以及双闭包 tuple 的既存 SIGSEGV。不要由这些案例推断任意 object、动态键、委托或取消路径均已完整支持。
 
 ## 编译器长期架构路线（P4–P12）
 
@@ -107,7 +107,7 @@ R142 已覆盖 `next(it, None)` 返回零和布尔值后经变量、函数、列
 
 | 窗口 | 要解决的问题 | 完成条件 |
 |---|---|---|
-| R144（已完成） | 统一动态值测试矩阵。把 `None / False / 0 / 0.0 / -0.0 / 空串 / big / NaN` 经局部、参数、返回、闭包、容器，以及单模块全局槽传递；本地 import 边界在本构建不可达 | 已交付：[dynamic-values.md](../dynamic-values.md) 逐格列出规范、结果、错误类别和最小复现；R144 修复整数 0 误用 BIGINT 导致的任意精度提升与字典键查询；其余边界已登记，不作为已修 |
+| R144（已完成） | 统一动态值测试矩阵。把 `None / False / 0 / 0.0 / -0.0 / 空串 / big / NaN` 经局部、参数、返回、闭包、容器，以及单模块全局槽传递；本地 import 边界在本构建不可达 | 已交付：[dynamic-values-r144.md](../archive/dynamic-values-r144.md) 逐格列出规范、结果、错误类别和最小复现；R144 修复整数 0 误用 BIGINT 导致的任意精度提升与字典键查询；其余边界已登记，不作为已修 |
 | R145（0.953.0 规范单例盒已落地；16 字节方案与容器迁移未做） | 依据矩阵决定动态值表示，处理原始机器字与盒混用 | [dynamic-representation.md](../dynamic-representation.md)：动态 `object`/`unknown` 域采用 8 字节规范单例盒（`None`=`JSONNULL`、`True`/`False`=`JSONBOOL`、整数裸字），身份/相等/真值/哈希/容器键/JSON/类型内省与 CPython 一致，回归 `dynamic_none_bool_identity.py` 进 quick；16 字节 `PaDynamic`、容器槽宽和跨模块 ABI 仍待后续决策/迁移 |
 | R146 | 数值键和容器。覆盖同值异型查询、删除重插、扩容、模块级 `dict[big, int]` 与混合星号展开 | 相等的键必须同哈希；按项目规则单列 NaN。变更前后查找、长度和析构次数可复现；不支持的组合明确诊断 |
 | R147 | 同步迭代协议。补 `StopIteration.value`、异型默认值、异构元组、`iter(callable, sentinel)` | 覆盖自然结束、抛错、二次耗尽、哨兵比较副作用及堆返回值；只捕获取下一项产生的 StopIteration |

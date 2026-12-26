@@ -13,6 +13,7 @@
 
 | 文件 | 内容 | 来源 |
 |---|---|---|
+| [changelog-0.800-0.952.md](changelog-0.800-0.952.md) | 0.800–0.952 的变更记录 | 原 `CHANGELOG.md`（2026-12-26 轮转） |
 | [changelog-0.450-0.799.md](changelog-0.450-0.799.md) | 0.450–0.799 的变更记录 | 原 `CHANGELOG.md` |
 | [changelog-0.200-0.449.md](changelog-0.200-0.449.md) | 0.200–0.449 的变更记录 | 原 `CHANGELOG.md` |
 | [changelog-0.100-0.199.md](changelog-0.100-0.199.md) | 0.100–0.199 的变更记录 | 原 `CHANGELOG.md` |
@@ -64,3 +65,5 @@
 | [stdlib-gaps.md](stdlib-gaps.md) | 标准库覆盖缺口评估（任务 L） | 原 `docs/stdlib-gaps.md` |
 | [stdlib-round2.md](stdlib-round2.md) | 标准库第二轮优化（stdlib-opt2） | 原 `docs/stdlib-round2.md` |
 | [str-codepoints.md](str-codepoints.md) | 字符串码点语义设计（UTF-8 字节存储 + nchars 缓存） | 原 `docs/str-codepoints.md` |
+| [testing-round-records.md](testing-round-records.md) | 测试与闸门逐轮实测记录（Win64 旧基线、P28–P37、标准库长尾批次、宿主升级、CI 复测、P0 清理、表驱动测试、性能与冷自编核算） | 原 `docs/testing.md`（2026-12-26 归档） |
+| [dynamic-values-r144.md](dynamic-values-r144.md) | R144 动态值矩阵历史审计（当前实现见 [dynamic-representation.md](../dynamic-representation.md)） | 原 `docs/dynamic-values.md`（2026-12-26 归档） |

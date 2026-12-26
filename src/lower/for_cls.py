@@ -485,8 +485,13 @@ def gen_class_getitem(m: IrMod, f: IrFn, env: Env, n: Node, bt: str) -> int:
         if lci >= 0 and lk_dunder_total(m.imports.registry.items[lci], "__getitem__", 1):
             clg: Cls = m.imports.registry.items[lci]
             objg: int = gen_expr(m, f, env, n.kids[0])
-            idx_tyg: str = expr_type(m, env, n.kids[1])
-            idxg: int = gen_expr(m, f, env, n.kids[1])
+            idx_tyg: str = "slice"
+            idxg: int = -1
+            if is_slice_node(n.kids[1]):
+                idxg = gen_slice_value(m, f, env, n.kids[1])
+            else:
+                idx_tyg = expr_type(m, env, n.kids[1])
+                idxg = gen_expr(m, f, env, n.kids[1])
             ptg: str = lk_param_ty(clg, "__getitem__", 0)
             if ptg != "":
                 idxg = coerce(m, f, idxg, idx_tyg, ptg)
@@ -497,8 +502,13 @@ def gen_class_getitem(m: IrMod, f: IrFn, env: Env, n: Node, bt: str) -> int:
             return rg
         unsup("subscript base type " + bt)
     obj: int = gen_expr(m, f, env, n.kids[0])
-    idx_ty: str = expr_type(m, env, n.kids[1])
-    idx: int = gen_expr(m, f, env, n.kids[1])
+    idx_ty: str = "slice"
+    idx: int = -1
+    if is_slice_node(n.kids[1]):
+        idx = gen_slice_value(m, f, env, n.kids[1])
+    else:
+        idx_ty = expr_type(m, env, n.kids[1])
+        idx = gen_expr(m, f, env, n.kids[1])
     pt: str = iter_m_param_ty(m.imports, bt, "__getitem__", 0)
     if pt != "":
         idx = coerce(m, f, idx, idx_ty, pt)
@@ -546,6 +556,9 @@ def pymod_ann_const(imports_ctx: PyImportContext, h: str, mod: str) -> str:
     i: int = 0
     while i < len(imports_ctx.classes):
         if imports_ctx.classes[i] == key:
+            cci_f: int = pymodcls_of_attr(imports_ctx, mod, nm)
+            if cci_f >= 0:
+                return imports_ctx.layouts[cci_f].ty
             return pymodcls_type(mod, nm)
         i += 1
     return "unknown"

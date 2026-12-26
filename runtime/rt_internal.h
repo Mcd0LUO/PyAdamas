@@ -1115,10 +1115,14 @@ static inline int64_t pa_nanbox_imm_payload(int64_t v) {
     return (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
 }
 static inline int pa_nanbox_is_ptr(int64_t v) {
-    return ((uint64_t)v >> 48) == PA_NANBOX_PTR_TAG;
+    /* 0.916: default mode stores raw IEEE-754 doubles; negative quiet NaN
+       (0xFFF8000000000000, e.g. 0.0 / 0.0 on x86-64) shares the PTR tag bits. */
+    return (pa_nanbox_on || pa_nanbox_int_tag) &&
+           ((uint64_t)v >> 48) == PA_NANBOX_PTR_TAG;
 }
 static inline int pa_nanbox_is_int(int64_t v) {
-    return ((uint64_t)v >> 48) == PA_NANBOX_INT_TAG;
+    return (pa_nanbox_on || pa_nanbox_int_tag) &&
+           ((uint64_t)v >> 48) == PA_NANBOX_INT_TAG;
 }
 static inline int64_t pa_nanbox_untag_ptr(int64_t v) {
     return (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
@@ -1141,8 +1145,9 @@ int64_t pa_any_is_none(int64_t v);
 int64_t pa_dyn_none(void);
 int64_t pa_dyn_bool(int64_t b);
 int64_t pa_dyn_is_bool(int64_t v, int64_t want);
-/* Optional[T]（非数值内层）与 unknown 域互转：静态 Optional 用 0 表示
-   None，unknown 域用 None 盒。 */
+/* Optional[T]（非数值内层，以及 C 指针字段/参数/返回值的 FFI 边界）与 unknown 域
+   互转：静态 Optional 用 0 表示 None，unknown 域用 None 盒。Optional[int] 的
+   常规静态路径已改用 pa_dyn_none()/pa_any_is_none（compiler-issues #20）。 */
 int64_t pa_dyn_from_optional(int64_t v);
 int64_t pa_dyn_to_optional(int64_t v);
 int64_t pa_dyn_to_optional_scalar(int64_t v, int64_t want_bool);
@@ -2041,6 +2046,8 @@ void pa_dyn_register_meta(const int64_t* tbl);
 void pa_dyn_register_arity(const int64_t* tbl);
 int64_t pa_dyn_lookup_slot(void* obj, const char* name);
 void* pa_dyn_lookup(void* obj, const char* name);
+int pa_dyn_call_getitem(int64_t obj, int64_t idx, int64_t* out);
+int pa_dyn_call_float(int64_t obj, double* out);
 int64_t pa_dyn_slot_in_vtable(int64_t* vt, const char* name);
 /* 0.874：调用点 inline cache（cache 是 codegen 发的 2 字 .bss 槽）。 */
 int64_t pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* name);
@@ -2091,6 +2098,12 @@ void* pa_super_lookup(void* obj, PyAdamasStr* after_qualname, int64_t slot,
 int64_t pa_is_exc(void* obj, PyAdamasStr* type);
 int64_t pa_is_seq(void* obj);
 int64_t pa_is_dict(void* obj);
+PyAdamasStr* pa_any_type_name(int64_t v);
+PyAdamasStr* pa_instance_type_name(int64_t v);
+int64_t pa_is_slice(void* obj);
+void* pa_slice_new(int64_t start, int64_t stop, int64_t step);
+int64_t pa_slice_field(void* obj, int64_t idx);
+int64_t pa_slice_bound_opt(int64_t v);
 int64_t pa_str_eq_unknown(void* obj, PyAdamasStr* s);
 int64_t pa_complex_eq_unknown(void* obj, PyAdamasComplex* c);
 int64_t pa_is_str(void* obj);

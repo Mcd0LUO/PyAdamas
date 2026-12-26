@@ -419,9 +419,9 @@ class ZipFile:
 
     def write(self, filename: str, arcname: object = None,
               compress_type: int = -1, compresslevel: int = -1) -> None:
-        # compress_type 用 -1 哨兵而不是 None：静态可空 int 槽仍以裸 0 表示 None
-        # （0.953 保留的数值 Optional 边界），ZIP_STORED==0 会把显式 ZIP_STORED
-        # 吞掉。compresslevel -1 即 zlib 默认级别，与 CPython None 的内部口径一致。
+        # compress_type/compresslevel 用 -1 哨兵（与 CPython 内部 None 口径一致，
+        # 显式 ZIP_STORED==0 不会被误当未指定；int | None 已能区分 None/0，这里保留
+        # 显式哨兵以兼容既有调用约定）。compresslevel -1 即 zlib 默认级别。
         self._check_open_write()
         zi = ZipInfo.from_file(filename, arcname)
         ct = self._compression
@@ -438,7 +438,7 @@ class ZipFile:
 
     def writestr(self, zinfo_or_arcname: object, data: object,
                  compress_type: int = -1, compresslevel: int = -1) -> None:
-        # -1 哨兵口径同 write()（静态数值 Optional 空值仍为裸 0，ZIP_STORED==0 会与 None 冲突）。
+        # -1 哨兵口径同 write()（保留显式哨兵，ZIP_STORED==0 不会被误当 None）。
         self._check_open_write()
         zi: ZipInfo = cast(ZipInfo, zinfo_or_arcname)
         if not isinstance(zinfo_or_arcname, ZipInfo):

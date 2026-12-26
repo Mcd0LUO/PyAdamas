@@ -26,6 +26,7 @@ ROOT = TOOLS.parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 import selfhost_fallback_matrix as matrix  # noqa: E402
+import win_fastcc  # noqa: E402
 
 SCHEMA = "pyadamas-table-suite-v1"
 REPORT_SCHEMA = "pyadamas-table-report-v1"
@@ -97,14 +98,19 @@ def can_symlink() -> bool:
 
 def make_tests_link(work: Path) -> None:
     link = work / "tests"
+    target = ROOT / "tests"
     try:
         if os.name == "nt":
-            rc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(ROOT / "tests")],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode
-            if rc != 0 and not link.exists():
-                os.symlink(str(ROOT / "tests"), str(link), target_is_directory=True)
+            try:
+                import _winapi
+                _winapi.CreateJunction(str(target), str(link))
+            except Exception:
+                rc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode
+                if rc != 0 and not link.exists():
+                    os.symlink(str(target), str(link), target_is_directory=True)
         else:
-            os.symlink(str(ROOT / "tests"), str(link), target_is_directory=True)
+            os.symlink(str(target), str(link), target_is_directory=True)
     except OSError:
         pass
     try:
@@ -113,11 +119,12 @@ def make_tests_link(work: Path) -> None:
         pass
 
 
-def compiler_env(work: Path, runtime: Path | None) -> dict[str, str]:
+def compiler_env(work: Path, runtime: Path | None, *, fast_cc: str | None = None,
+                 modcache: Path | None = None) -> dict[str, str]:
     env = matrix.base_env()
     env["PYADAMAS_STDLIB_DIR"] = str(ROOT / "stdlib")
     env["PYADAMAS_NO_FALLBACK"] = "1"
-    cache = work / "modcache"
+    cache = modcache if modcache is not None else (work / "modcache")
     cache.mkdir(parents=True, exist_ok=True)
     env["PYADAMAS_MODCACHE"] = str(cache)
     if runtime is not None:
@@ -125,6 +132,8 @@ def compiler_env(work: Path, runtime: Path | None) -> dict[str, str]:
             env["PYADAMAS_WIN64_RT"] = str(runtime)
         else:
             env["PYADAMAS_RT_O"] = str(runtime)
+    if os.name == "nt" and fast_cc:
+        env.update(win_fastcc.fastcc_env(fast_cc))
     return env
 
 
@@ -507,6 +516,8 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--compile-timeout", type=int, default=180)
     ap.add_argument("--work", type=Path)
+    ap.add_argument("--modcache", type=Path)
+    ap.add_argument("--fast-cc", type=str)
     ap.add_argument("--json", type=Path)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--no-bundle", action="store_true")
@@ -566,7 +577,18 @@ def main(argv=None) -> int:
 
     work_root = args.work.resolve() if args.work else Path(tempfile.mkdtemp(prefix="pya-table-"))
     work_root.mkdir(parents=True, exist_ok=True)
-    cenv = compiler_env(work_root, runtime)
+    fast_cc = None
+    if os.name == "nt":
+        if args.fast_cc and os.path.isfile(args.fast_cc):
+            fast_cc = str(Path(args.fast_cc).resolve())
+        elif os.environ.get("PYADAMAS_CC") and os.path.isfile(os.environ["PYADAMAS_CC"]):
+            fast_cc = os.environ["PYADAMAS_CC"]
+        else:
+            fast_cc = win_fastcc.prepare_fast_cc()
+    modcache = args.modcache.resolve() if args.modcache else None
+    if modcache is None and os.environ.get("PYADAMAS_MODCACHE"):
+        modcache = Path(os.environ["PYADAMAS_MODCACHE"]).resolve()
+    cenv = compiler_env(work_root, runtime, fast_cc=fast_cc, modcache=modcache)
     compiler_sha = sha256_file(compiler)
     runtime_sha = sha256_file(runtime) if runtime is not None else ""
 

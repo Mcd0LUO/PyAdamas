@@ -77,7 +77,9 @@ PyAdamas 借 Python 的语法外壳，但**不是 CPython 的实现**：语义�
 - 动态值（`object`/`unknown`）的身份、相等、转换和容器边界按 [dynamic-representation.md](dynamic-representation.md)
   记录：0.953.0 起动态域 `None` 使用进程唯一不可变 `JSONNULL` 单例盒、`True`/`False`
   使用 `JSONBOOL` 单例盒，整数（含 `0`/`1`）保持裸机器字，静态↔动态边界由 lowering 装箱/解盒；
-  静态数值 `Optional[int]` 仍保留裸 0 空值歧义，16 字节方案与容器槽/跨模块 ABI 未迁移。
+  `int | None` 自 compiler-issues #20 起也用 `pa_dyn_none()` 单例盒表示 `None`、裸 `i64` 表示整数
+  （正常构建；`--mode=canonical` 保留 R89 旧 `0` 空值形状）；`Optional[bool]`/`Optional[float]` 仍保留
+  哨兵边界，16 字节方案与容器槽/跨模块 ABI 未迁移。
 - 局部变量和模块变量**可选标注**。
 - 标注是**约束**：`x: int = "s"` 直接报错；`x: int = 1` 之后再 `x = "s"` 也报错（有标注的变量类型固定，这是后端按槽选 i64/f64 的前提）。
 - 给有标注的变量赋 `None` 视为「清空」，不报错、也不把类型收窄成 `None`。
@@ -763,7 +765,8 @@ key 的哈希/判等按静态类型选：int/bool 用机器字、str 用字节�
 - `d.get(k)` / `d.get(k, default)`：缺失时返回默认值；没有默认值时返回
   `None`（静态返回类型是 `Optional[值类型]`，`get(k, default)` 才是值类型）。
   动态值及 `int`/`bool`/`float` 字典的查询可区分缺失与零值（0.953.0 起），
-  显式静态 `Optional[int]` 槽仍有零值歧义，见[动态表示](dynamic-representation.md)；
+  `int | None` 也以 `pa_dyn_none()` 区分 `None` 与 `0`（compiler-issues #20），
+  `Optional[bool]`/`Optional[float]` 仍按哨兵约定，见[动态表示](dynamic-representation.md)；
 - `d.keys()` / `d.values()` / `d.items()`：返回新 list（不是视图），元素
   按插入顺序；`items()` 的元素是 `(key, value)` 元组；
 - `d.update(other)`；
@@ -1312,10 +1315,13 @@ unknown 值上对带运行期类型标签的类型（str/list/dict/complex）走
 其余内置名（`delattr` 等）类型层面放行，降级阶段报「not supported by the
 code generator yet」，不会再退化成调用空指针。
 
-`slice(a, b, c)` 只在**下标位置**支持：脱糖阶段折成切片语法 `xs[a:b:c]`，
-所以 `xs[slice(1, 3)]` / `xs[slice(3)]` / `xs[slice(None, 2)]` 都能用，
-切片赋值和 `del` 同理。当独立值用（`s = slice(1, 3)`）会报错——PyAdamas 没有
-运行期的 slice 对象。切片里的 `None` 表示「这一端不设限」。
+`slice(a, b, c)` 在下标位置由脱糖阶段折成切片语法 `xs[a:b:c]`，所以
+`xs[slice(1, 3)]` / `xs[slice(3)]` / `xs[slice(None, 2)]` 都能用，切片赋值和
+`del` 同理。它也可作为独立值构造 `slice(stop)` / `slice(start, stop[, step])`
+（参数可为 `int` 或 `None`；省略/`None` 字段为 `None`），并传给类实例的
+`__getitem__`/`__setitem__`。`slice` 对象的 `.start`/`.stop`/`.step` 属性静态类型是
+`int | None`（`isinstance(k, slice)` 可判类型）；把它们用作切片边界时 `None` 表示
+「这一端不设限」。省略字段返回 `None` 而不是 `INT64_MIN` 哨兵（#16）。
 
 `vars(obj)` 返回实例字段的 dict：key 是字段名（含继承来的），value 统一
 是 `unknown`（字段类型各不相同，dict 装不下异构的具体类型）。
@@ -1526,7 +1532,7 @@ c.optind = 0      # 写回 C 全局变量
 | `float32` | `float` | 边界做 double↔float 转换 |
 | `bool` | `_Bool` | 返回值统一为 0/1 |
 | `str` | `char*` | 传入 `data`；返回时复制成 `str` |
-| `ptr` / `ptr[T]` | `void*` / `T*` | 类型系统中是 `Optional[int]`，0 表示 NULL |
+| `ptr` / `ptr[T]` | `void*` / `T*` | 类型系统中是 `Optional[int]`；PyAdamas 侧 `None` 用 `pa_dyn_none()` 单例，C 侧 NULL 为 0，FFI 边界自动转换 |
 | `ptr[Struct]` | `Struct*` | 结构体有字段声明时是 `Optional[ptr[Struct]]`，可读写字段；否则同 `Optional[int]` |
 | `Struct` | `struct Struct` | 带字段的结构体按值传参/返回，见「结构体按值传递」 |
 | `Callable[[P...], R]` | 函数指针 `R (*)(P...)` | C 回调形参；只允许标量/指针，且不转发栈参数（整数 ≤6、浮点 ≤8） |
@@ -1539,7 +1545,7 @@ c.optind = 0      # 写回 C 全局变量
 
 不支持：在 `cimport` 时直接解析 C 头文件（可先用 `pyadamas cdecl` 离线生成 `.cpya`）。`.cpya` 不参与 `.pya` 模块缓存。
 
-`str` 参数要求非空，不能把 `Optional[str]` 直接传给它（会有 NULL）；需要接受 NULL 时声明为 `Optional[str]`。`ptr` 是不透明地址，0 表示 `NULL`，不能解引用或做数组访问。
+`str` 参数要求非空，不能把 `Optional[str]` 直接传给它（会有 NULL）；需要接受 NULL 时声明为 `Optional[str]`。`ptr` 是不透明地址，C 侧 NULL 为 0（PyAdamas 侧以 `None` 表示空，FFI 边界转换），不能解引用或做数组访问。
 
 ### 缓冲区传参
 
@@ -1550,7 +1556,7 @@ c.optind = 0      # 写回 C 全局变量
 | `ptr[float]` | `list[float]` | `double*` |
 | `ptr[int]` | `list[int]` | `long*` |
 | `ptr` | `list[float]`、`list[int]`、`bytes` | 连续 `data` |
-| `ptr` / `ptr[T]` | `int` / `Optional[int]` / `None` | 原样，`None` 为 NULL |
+| `ptr` / `ptr[T]` | `int` / `Optional[int]` / `None` | 整数值按地址原样传；`None`（`pa_dyn_none()`）在 FFI 边界转为 NULL(0) |
 
 `list[float]` 的槽位就是 8 字节 double，`list[int]` 是 8 字节 long；`bytes` 的 `data` 连续且 NUL 结尾。不匹配的组合会被拒绝，例如 `list[int]` 不能传给 `ptr[float]`，`bytes` 不能传给 `ptr[float]`/`ptr[int]`（元素宽度不同）。空 list 的 `data` 可能为 NULL，原样传 0。
 
@@ -1598,7 +1604,7 @@ n = c.printf("x=%d y=%.2f s=%s\n", 3, 1.5, "ok")
 print(n)   # 16
 ```
 
-额外实参按 py23 类型选择编组：`int`/`bool` 走整数寄存器，`float` 走 `xmm`，`str` 传 `data`，`Optional[str]` 可空，`ptr`/`Optional[int]` 按地址传。调用前 `%al` 会被设成使用的向量寄存器数（SysV 要求）。`list`、结构体等不能作为可变参数传递。
+额外实参按 py23 类型选择编组：`int`/`bool` 走整数寄存器，`float` 走 `xmm`，`str` 传 `data`，`Optional[str]` 可空，`ptr`/`Optional[int]` 按地址传（`None` 在 FFI 边界转成 0）。调用前 `%al` 会被设成使用的向量寄存器数（SysV 要求）。`list`、结构体等不能作为可变参数传递。
 
 ### 回调
 
@@ -1710,7 +1716,7 @@ tm.tm_year = 70
 c.free(p)
 ```
 
-字段类型只允许定宽标量：`int`（8 字节）、`int32` / `uint32`（4 字节）、`float`（8 字节 double）、`bool`（1 字节）、`ptr`（8 字节）。布局算法与 C 相同：字段按声明顺序，offset 按字段对齐向上取整，整体大小按最大对齐补齐。`int32` 读取符号扩展，`uint32` 零扩展；字段读写都是编译期固定偏移。`ptr` 字段在类型系统里是 `Optional[int]`，可以判空。
+字段类型只允许定宽标量：`int`（8 字节）、`int32` / `uint32`（4 字节）、`float`（8 字节 double）、`bool`（1 字节）、`ptr`（8 字节）。布局算法与 C 相同：字段按声明顺序，offset 按字段对齐向上取整，整体大小按最大对齐补齐。`int32` 读取符号扩展，`uint32` 零扩展；字段读写都是编译期固定偏移。`ptr` 字段在类型系统里是 `Optional[int]`，可以判空；C 侧 NULL 在字段读取/写入边界与 `pa_dyn_none()` 互转。
 
 这类结构体也能在 py23 里按字段构造，并作为值类型按值传给 C 或从 C 返回；字段访问会做空指针检查。结构体在 C 侧的实际布局仍以头文件为准，声明写错会读到错误数据。
 

@@ -386,10 +386,24 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
     tn: Node = args[1]
     if not is_name_expr(a0):
         return []
-    if not is_name_expr(tn):
-        return []
     nm: str = head_args(a0.head)
-    tag: str = head_args(tn.head)
+    tag: str = ""
+    want: int = -1
+    want_pm: int = -1
+    if is_name_expr(tn):
+        tag = head_args(tn.head)
+        want = cls_find(m.imports, tag)
+    elif is_attribute_expr(tn):
+        tmod: str = pymod_node_module(m.imports, tn.kids[0])
+        if tmod == "":
+            return []
+        tmem: str = tn.head[11:len(tn.head) - 1]
+        want_pm = pymodcls_of_attr(m.imports, tmod, tmem)
+        if want_pm < 0:
+            return []
+        tag = m.imports.layouts[want_pm].ty
+    else:
+        return []
     if nm == "isinstance":
         return []
     cur: str = ""
@@ -403,11 +417,21 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
         cur = m.globals_t[gi]
     if cur == "":
         return []
-    want: int = cls_find(m.imports, tag)
     mem: list[str] = ty_union_split(cur)
     if cur == "unknown":
         # stage0：unknown 接收者在真值分支可安全收窄到类目标；内置目标不动。
-        if want < 0:
+        # slice 目标：真值分支收窄到 slice（可读 .start/.stop/.step），
+        # 假值分支保持 unknown。
+        if tag == "slice":
+            oux: list[str] = []
+            oux.append(nm)
+            oux.append(tag)
+            oux.append(cur)
+            if neg:
+                oux[1] = cur
+                oux[2] = tag
+            return oux
+        if want < 0 and want_pm < 0:
             return []
         out: list[str] = []
         out.append(nm)
@@ -417,6 +441,8 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
             out[1] = cur
             out[2] = tag
         return out
+    if want_pm >= 0:
+        return []
     keep: list[str] = []
     drop: list[str] = []
     compat: bool = False

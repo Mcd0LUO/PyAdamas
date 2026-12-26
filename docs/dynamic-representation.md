@@ -19,8 +19,11 @@
 
 - 编码入口：静态↔动态边界由 lowering 的 `coerce` / `coerce_receiver` 生成转换。`None` 进
   `unknown` 发 `pa_dyn_none()`，`bool` 发 `pa_dyn_bool(v)`；`Optional[非数值 T]` 与 `unknown`
-  之间通过 `pa_dyn_from_optional` / `pa_dyn_to_optional` 编解码。`Optional[int]` 等数值可空
-  槽仍按静态域 `0` 空值约定处理（见下「仍保留的边界」）。
+  之间通过 `pa_dyn_from_optional` / `pa_dyn_to_optional` 编解码。`int | None` 自 compiler-issues
+  #20 起也用 `pa_dyn_none()` 表示 `None`、裸 `i64` 表示整数（正常构建；`--mode=canonical`
+  保留 R89 旧形状）；`slice` 对象的 `start`/`stop`/`step` 字段同样采用该 Optional 表示（#16）；
+  `Optional[bool]`/`Optional[float]` 仍按静态域 `False`/`0.0` 空值约定处理
+  （见下「仍保留的边界」）。
 - JSON：`json.parse` 的 `null` / `true` / `false` 与语言 `None` / `True` / `False` 共用同一组
   规范单例；`json.stringify`、`str`、`repr`、`print`、`isinstance`、身份/相等判断一致。
 - 动态操作：`pa_any_is_none` 只认 `None` 单例（及 NaN-box 路径的 None 标签），不再把裸 `0`
@@ -59,7 +62,7 @@
 
 ## 仍保留的边界
 
-- **静态数值可空槽**：显式 `Optional[int]/bool/float` 仍用裸 `0`/`False`/`0.0` 作空值（P35 未改槽宽/ABI）。动态 `object/unknown` 中的带标签 `None` 写入数值 Optional 槽时现在抛确定 `TypeError`（不再把动态盒子当整数/地址）；动态非字符串写入 `Optional[str]` 同样拒绝。`list[object]/list[unknown]` 直接赋给数值 Optional 元素容器时在赋值边界拦截带标签 `None`；静态零值歧义、未递归解码的嵌套容器与逐元素重建仍待表示/ABI 评审。显式 `list[Optional[int]]` 下标/`in` 与 tuple 迭代、Optional 数值 `str()/repr()` 仍是明确 `E2001` 拒绝。
+- **静态数值可空槽**：`int | None` 已用永生 `pa_dyn_none()` 单例盒区分 `None` 与 `0`（compiler-issues #20；局部/全局、默认参数、返回值、类字段、`list`/`dict`、动态边界、`str()`/`print`/下标/tuple 元素均按新表示工作；`--mode=canonical` 保留 R89 旧 `0` 空值形状）；`Optional[bool]`/`Optional[float]` 仍用 `False`/`0.0` 作空值（P35 未改槽宽/ABI）。动态 `object/unknown` 中的带标签 `None` 写入 `Optional[bool]`/`Optional[float]` 槽时抛确定 `TypeError`（不再把动态盒子当整数/地址）；动态非字符串写入 `Optional[str]` 同样拒绝。`list[object]/list[unknown]` 直接赋给 `Optional[bool]`/`Optional[float]` 元素容器时在赋值边界拦截带标签 `None`；`list[int | None]` 因共享同一单例盒可直接接收动态 `None`/整数。`in list[int | None]`、`repr(int | None)` 与 `Optional[bool]`/`Optional[float]` 的旧数值 Optional 限制仍是明确 `E2001` 拒绝；未递归解码的嵌套容器与逐元素重建仍待表示/ABI 评审。
 - **全局重绑定**：未标注的模块字典在不同具体数值类型之间重绑定会报错，避免沿用第一次的布局并静默截断。需要混存时可显式使用 `dict[K, object]`。
 - **容器槽与跨模块 ABI**：容器元素仍为 8 字节槽，跨模块模块函数/模块类接口仍以简化静态类型
   表传递，不携带逐元素运行时标签；混合动态域容器依赖规范单例约定而非逐值 tag。

@@ -344,6 +344,9 @@ def pymod_ann_ty(imports_ctx: PyImportContext, n: Node, mod: str) -> str:
             i: int = 0
             while i < len(imports_ctx.classes):
                 if imports_ctx.classes[i] == key:
+                    cci_a: int = pymodcls_of_attr(imports_ctx, mod, nm)
+                    if cci_a >= 0:
+                        return imports_ctx.layouts[cci_a].ty
                     return pymodcls_type(mod, nm)
                 i += 1
             lt: str = pymod_ann_local_ty(imports_ctx, nm)
@@ -676,9 +679,9 @@ def pymod_scan_fn(imports_ctx: PyImportContext, mod: str, n: Node, ret: str) -> 
     signature.record_list_params(n)
 
 
-def pymod_scan_const(imports_ctx: PyImportContext, mod: str, n: Node) -> None:
-    # 顶层常量：AnnAssign 形态按注解；Assign 形态按字面量类型（str/int/float/
-    # bool/None；简单同类型 + 拼接由类型相等覆盖）。
+def pymod_scan_const(imports_ctx: PyImportContext, mod: str, n: Node, stmts: list[Node]) -> None:
+    # 顶层常量：AnnAssign 形态按注解；Assign 形态按表达式类型（字面量/
+    # 构造调用/模块常量/数值运算；见 pymod_const_ty）。
     if n.kind == "LABELED" and n.head == "AnnAssign":
         tg: Node = grp(n, "target:")[0]
         if not is_name_expr(tg):
@@ -691,7 +694,7 @@ def pymod_scan_const(imports_ctx: PyImportContext, mod: str, n: Node) -> None:
     vals: list[Node] = grp(n, "value:")
     if len(vals) != 1:
         return
-    ty2: str = pymod_const_ty(imports_ctx, mod, vals[0])
+    ty2: str = pymod_const_ty(imports_ctx, mod, vals[0], stmts)
     if ty2 == "":
         return
     j: int = 0
@@ -703,7 +706,7 @@ def pymod_scan_const(imports_ctx: PyImportContext, mod: str, n: Node) -> None:
         j += 1
 
 
-def pymod_const_ty(imports_ctx: PyImportContext, mod: str, n: Node) -> str:
+def pymod_const_ty(imports_ctx: PyImportContext, mod: str, n: Node, stmts: list[Node]) -> str:
     e: str = pymod_default_enc(imports_ctx, n)
     if e not in ("", "x"):
         return pymod_default_ty(e)
@@ -733,14 +736,33 @@ def pymod_const_ty(imports_ctx: PyImportContext, mod: str, n: Node) -> str:
         if ci >= 0:
             return imports_ctx.constants[ci].ty
         return ""
+    if n.kind == "CALL":
+        ct: str = pymod_call_cls_ty(imports_ctx, mod, stmts, n)
+        if ct != "":
+            return ct
+        return ""
+    if is_attribute_expr(n):
+        return pymod_attr_const_ty(imports_ctx, mod, stmts, n)
     if n.kind == "BIN" and n.head[0:6] == "BinOp(":
         op: str = head_args(n.head)
-        if op != "+":
+        if op not in ("+", "-", "*", "/", "//", "%"):
             return ""
-        lt: str = pymod_const_ty(imports_ctx, mod, n.kids[0])
-        rt: str = pymod_const_ty(imports_ctx, mod, n.kids[1])
-        if lt == rt and lt != "":
-            return lt
+        lt: str = pymod_const_ty(imports_ctx, mod, n.kids[0], stmts)
+        rt: str = pymod_const_ty(imports_ctx, mod, n.kids[1], stmts)
+        if lt == "" or rt == "":
+            return ""
+        if op == "+":
+            if lt == rt:
+                return lt
+            if is_num_ty(lt) == 1 and is_num_ty(rt) == 1 and (lt == IR_FLOAT or rt == IR_FLOAT):
+                return IR_FLOAT
+            return ""
+        if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
+            if op == "/":
+                return IR_FLOAT
+            if lt == IR_FLOAT or rt == IR_FLOAT:
+                return IR_FLOAT
+            return IR_INT
         return ""
     return ""
 
@@ -778,6 +800,14 @@ def pymod_reexport_scan(imports_ctx: PyImportContext, mod: str, stmts: list[Node
                         if ci >= 0:
                             if pymod_const_idx(imports_ctx, mod, bd) < 0:
                                 pymod_add_const(imports_ctx, mod, bd, imports_ctx.constants[ci].ty)
+                        else:
+                            cci: int = pymodcls_of_attr(imports_ctx, tgt, mem)
+                            if cci >= 0:
+                                ckey: str = pymodcls_key(mod, bd)
+                                if pymod_not_in(imports_ctx.classes, ckey):
+                                    pymod_add_cls(imports_ctx, mod, bd)
+                                if pymodcls_find(imports_ctx, ckey) < 0:
+                                    imports_ctx.layout_index[ckey] = cci
                     j += 1
         i += 1
 

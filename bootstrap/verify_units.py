@@ -74,7 +74,7 @@ def compile_one(task):
 
 
 def plan(work, jobs):
-    tasks, digest, seconds = parallel.plan(18, jobs)
+    tasks, digest, seconds = parallel.plan(parallel.units.DEFAULT_SHARDS, jobs)
     inputs = work / "inputs"
     inputs.mkdir()
     (inputs / "_pa_jobs.cpya").write_bytes(parallel.units.JOBS_ABI.read_bytes())

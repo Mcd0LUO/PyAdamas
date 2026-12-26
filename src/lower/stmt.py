@@ -351,8 +351,12 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     if lk == 1:
         ci = m.imports.registry.items[cls_find(m.imports, bt)]
     basec: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
-    ktc: str = expr_type(m, env, tg.kids[1])
-    idxc: int = gen_expr(m, f, env, tg.kids[1])
+    if is_slice_node(tg.kids[1]):
+        ktc: str = "slice"
+        idxc: int = gen_slice_value(m, f, env, tg.kids[1])
+    else:
+        ktc = expr_type(m, env, tg.kids[1])
+        idxc = gen_expr(m, f, env, tg.kids[1])
     if lk == 1:
         kpc: str = lk_param_ty(ci, "__setitem__", 0)
         if kpc != "":
@@ -405,6 +409,18 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         v = coerce(m, f, v, vty, ptr_elem_ty)
         ptr_elem_store(m, f, base_p, idx_p, v, ptr_elem_ty)
         return
+    if ty_is_cls(m.imports, base_ty) or pymodcls_is_ty(m.imports, base_ty):
+        # 实例下标写入调用 __setitem__（含切片赋值 a[i:j] = v，键经 slice 构造）。
+        # 自有方法优先；继承来的 __setitem__ 走 lk_* 展开表（子类
+        # 实例的 vtable 槽指向基类实现，按声明类形参类型 coerce）。
+        if iter_m_total(m.imports, base_ty, "__setitem__", 2):
+            gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 0)
+            return
+        lci: int = cls_find(m.imports, base_ty)
+        if lci >= 0 and lk_dunder_total(m.imports.registry.items[lci], "__setitem__", 2):
+            gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 1)
+            return
+        unsup("subscript base type (assignment) " + base_ty)
     if len(tg.kids) == 2 and is_slice_node(tg.kids[1]):
         # 切片赋值允许 list、tuple 和 unknown 目标。
         # RHS list/tuple/str/unknown（str 先 pa_str_to_list 转 list[str]）。
@@ -427,18 +443,6 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         e_call_rt_void(m, f, "pa_list_slice_assign",
                        [obj0, st1, en1, sp1, src0])
         return
-    if ty_is_cls(m.imports, base_ty) or pymodcls_is_ty(m.imports, base_ty):
-        # 实例下标写入调用 __setitem__。先求值右值，再求基址和键，并转换实参。
-        # 自有方法优先；继承来的 __setitem__ 走 lk_* 展开表（子类
-        # 实例的 vtable 槽指向基类实现，按声明类形参类型 coerce）。
-        if iter_m_total(m.imports, base_ty, "__setitem__", 2):
-            gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 0)
-            return
-        lci: int = cls_find(m.imports, base_ty)
-        if lci >= 0 and lk_dunder_total(m.imports.registry.items[lci], "__setitem__", 2):
-            gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 1)
-            return
-        unsup("subscript base type (assignment) " + base_ty)
     if m.semantic.types.dict_key(base_ty) != "":
         # 先求基址，再求键；调用 pa_dict_set 前保留堆键和堆值。
         key_ty: str = m.semantic.types.dict_key(base_ty)
@@ -561,6 +565,8 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
         write_field: CField = struct_field(m.semantic.c_imports, sbw, attr)
         base_w: int = gen_expr(m, f, env, tg.kids[0])
         v = coerce(m, f, v, vty, write_field.ty)
+        if m.policy.dynamic_values and write_field.kind == "b" and write_field.ty == "int | None":
+            v = e_call_rt(m, f, "pa_dyn_to_optional", IR_INT, [v])
         e_struct_field_set(m, f, base_w, write_field.offset, write_field.size, v, write_field.kind)
         return
     ci: int = cls_find(m.imports, ty_opt_strip(bt))
@@ -620,8 +626,11 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
         if vi >= 0:
             decl_cross_guard(vty, env.tys[vi], "variable '" + nm + "'")
     v = coerce_declared(m, f, v, vty, slot_ty, 1 if env_ann_has(env, nm) else 0, ann_ok)
-    if slot_ty == "unknown" and vty == IR_FLOAT:
-        vty = fn_vty(f, v)  # 装箱后是 unknown：按盒子的类型 retain / 释放。
+    # coerce 可能换域（unknown→float 解盒 / float→unknown 装箱）；后续槽类型
+    # 回退与 RC 记账必须按 vreg 的实际静态类型判断，否则声明槽会被误降级。
+    vt_after: str = fn_vty(f, v)
+    if vt_after != "":
+        vty = vt_after
     # 已特化的非堆槽接收到 unknown 或堆值时，
     # 特化失效回退 unknown（槽声明类型随之改动，记 slot_unknown）。之后
     # 本条 store 与所有后续写点都按 unknown 槽口径记账（retain/旧值释放/

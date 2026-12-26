@@ -1288,6 +1288,48 @@ void* pa_dyn_lookup(void* obj, const char* name) {
     return (void*)(uintptr_t)vt[slot];
 }
 
+int pa_dyn_call_getitem(int64_t obj, int64_t idx, int64_t* out) {
+    if (!obj || !pa_unknown_is_heap(obj)) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)obj - (uint64_t)PYADAMAS_RC_HDR);
+    if (h->kind != PYADAMAS_RC_INSTANCE) return 0;
+    int64_t* vt = *(int64_t**)(uintptr_t)obj;
+    if (!vt) return 0;
+    const int64_t* e = find_entry(vt, "__getitem__");
+    if (!e) return 0;
+    const int64_t flags = e[2];
+    const int64_t max_args = e[4];
+    const int64_t wrapper = e[5];
+    if (max_args != 1 || (flags & 60) || ((flags & 3) && !wrapper)) return 0;
+    int64_t impl = wrapper ? wrapper : vt[e[1]];
+    if (!impl) return 0;
+    int64_t (*fn)(int64_t, int64_t) = (int64_t (*)(int64_t, int64_t))(uintptr_t)impl;
+    *out = fn(obj, idx);
+    return 1;
+}
+
+int pa_dyn_call_float(int64_t obj, double* out) {
+    if (!obj || !pa_unknown_is_heap(obj)) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)obj - (uint64_t)PYADAMAS_RC_HDR);
+    if (h->kind != PYADAMAS_RC_INSTANCE) return 0;
+    int64_t* vt = *(int64_t**)(uintptr_t)obj;
+    if (!vt) return 0;
+    const int64_t* e = find_entry(vt, "__float__");
+    if (!e) return 0;
+    const int64_t flags = e[2];
+    const int64_t max_args = e[4];
+    const int64_t wrapper = e[5];
+    if (max_args != 0 || (flags & 60) || ((flags & 3) && !wrapper)) return 0;
+    int64_t impl = wrapper ? wrapper : vt[e[1]];
+    if (!impl) return 0;
+    int64_t (*fn)(int64_t) = (int64_t (*)(int64_t))(uintptr_t)impl;
+    int64_t w = fn(obj);
+    if (w == obj) return 0;
+    double dv = pa_any_to_f64(w);
+    pa_rc_dec_unknown(w);
+    *out = dv;
+    return 1;
+}
+
 // ──原生接收者的动态位置方法（DynResolveSite 的 Path 分支）──
 //
 // 动态方法调用点（无关键字）原先只支持用户类实例，Path 等原生对象报

@@ -3291,6 +3291,10 @@ void pa_print_any(int64_t v) {
         v = pa_nanbox_print_prep(v);
         if (!v) return;
     }
+    if (pa_any_is_none(v)) {
+        fputs("None", stdout);
+        return;
+    }
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)((uintptr_t)v - (uintptr_t)PYADAMAS_RC_HDR);
         if (h->kind == PYADAMAS_RC_STR) {
@@ -4747,6 +4751,10 @@ PYADAMAS_NO_ASAN static void gc_scan_masked(const void* base, const uint64_t* ma
 // 堆指针（槽位提升、全局 vreg）就靠这一段兜住。
 PYADAMAS_NO_ASAN static void gc_scan_registers(void) {
     jmp_buf regs;
+    /* pa_win_setjmp only writes 80 bytes of Win64's 256-byte jmp_buf (and
+       platform jmp_buf may leave tail padding untouched); zero first so stale
+       stack words are never scanned as conservative GC roots. */
+    memset(&regs, 0, sizeof regs);
     if (PA_C_SETJMP(regs) == 0) gc_scan_range(&regs, (char*)&regs + sizeof regs);
 }
 

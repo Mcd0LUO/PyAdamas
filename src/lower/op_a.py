@@ -166,6 +166,8 @@ def dunder_binop_names(op: str) -> list[str]:
         return ["__mod__", "__rmod__"]
     if op == "**":
         return ["__pow__", "__rpow__"]
+    if op == "@":
+        return ["__matmul__", "__rmatmul__"]
     return []
 
 
@@ -374,24 +376,21 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             targ: list[Node] = maybe_grp(tc0, "args:")
             if len(targ) != 1:
                 unsup("type argument count")
-            gen_expr(m, f, env, targ[0])
             stt: str = expr_type(m, env, targ[0])
             snt: str = ty_static_name(stt)
-            if snt == "":
-                unsup("type() of " + stt)
             nmt: str = head_args(tc1.head)
-            if nmt not in ("int", "str", "float", "bool", "bytes", "list", "dict", "tuple"):
-                unsup("type() comparison with " + nmt)
-            e1: int = e_const_str(m, f, intern_str(m, snt))
-            builder_def(m, f, "type", rec_unary("mov", e1))
-            e2: int = e_const_str(m, f, intern_str(m, nmt))
-            builder_def(m, f, "type", rec_unary("mov", e2))
-            eqv: int = 0
-            if snt == nmt:
-                eqv = 1
-            if op == "!=":
-                eqv = 1 - eqv
-            return e_const_bool(m, f, eqv)
+            if snt != "" and nmt in ("int", "str", "float", "bool", "bytes", "list", "dict", "tuple"):
+                gen_expr(m, f, env, targ[0])
+                e1: int = e_const_str(m, f, intern_str(m, snt))
+                builder_def(m, f, "type", rec_unary("mov", e1))
+                e2: int = e_const_str(m, f, intern_str(m, nmt))
+                builder_def(m, f, "type", rec_unary("mov", e2))
+                eqv: int = 0
+                if snt == nmt:
+                    eqv = 1
+                if op == "!=":
+                    eqv = 1 - eqv
+                return e_const_bool(m, f, eqv)
     if op in ("in", "not in"):
         return gen_contains(m, f, env, n, op)
     if op in ("is", "is not"):
@@ -807,6 +806,19 @@ def ifexp_join(tb: str, to: str) -> str:
         if tb == IR_BOOL or to == IR_BOOL:
             unsup("ifexp bool/float mix")
         return IR_FLOAT
+    # 空容器洞与具体容器统一：list[T] / list[unknown] → list[T]。
+    if tb.startswith("list[") and to.startswith("list[") and tb.endswith("]") and to.endswith("]"):
+        eb0: str = tb[5:len(tb) - 1]
+        eo0: str = to[5:len(to) - 1]
+        if eb0 == "unknown":
+            return to
+        if eo0 == "unknown":
+            return tb
+    if tb.startswith("dict[") and to.startswith("dict[") and tb.endswith("]") and to.endswith("]"):
+        if tb[5:len(tb) - 1] == "unknown, unknown":
+            return to
+        if to[5:len(to) - 1] == "unknown, unknown":
+            return tb
     unsup("ifexp branch types " + tb + " / " + to)
     return IR_INT
 
@@ -887,7 +899,14 @@ def ifexp_narrow_ty(m: IrMod, env: Env, n: Node, want_body: int) -> str:
 
 
 def ifexp_ty(m: IrMod, env: Env, n: Node) -> str:
-    return ifexp_join(ifexp_narrow_ty(m, env, n, 1), ifexp_narrow_ty(m, env, n, 0))
+    if n.line > 0:
+        m.cur_line = n.line
+    try:
+        return ifexp_join(ifexp_narrow_ty(m, env, n, 1), ifexp_narrow_ty(m, env, n, 0))
+    except ValueError:
+        if n.line > 0:
+            m.policy.fail_line = n.line
+        raise
 
 
 def ifexp_coerce_ty(m: IrMod, f: IrFn, v: int, t: str, want: str) -> int:

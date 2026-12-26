@@ -285,7 +285,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if native_call.kind == 1:
         return mod_call(m, f, env, n, native_call.mod, native_call.member)
     # issubclass 常量折叠（模块类继承链）。
-    if cnm == "issubclass":
+    if cnm == "issubclass" and builtin_name_free(m, f, cnm):
         return gen_issubclass(m, f, env, n)
     # from <纯 Python 模块> import <fn|cls> 之后的名字调用。
     fr: PySymbolBinding = pymod_from_row(m.imports, cnm)
@@ -321,6 +321,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return pymodcls_construct(m, f, env, n, m.imports.layouts[pci_cv0].mod, m.imports.layouts[pci_cv0].name)
             if cls_find(m.imports, cnv0) >= 0:
                 return gen_construct(m, f, env, m.imports.registry.items[cls_find(m.imports, cnv0)], n)
+    # 用户函数/全局/局部绑定遮蔽同名内建：用户绑定优先于内建降级。
+    if user_name_bound(m, f, env, cnm):
+        return gen_call_bound_name(m, f, env, n, fn0, cnm)
     # G8：open(...) 返回 file 对象（open 内建的 IR 形态）。
     if cnm == "open":
         return gen_open(m, f, env, n)
@@ -331,6 +334,36 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_print(m, f, env, n)
     if cnm == "range" and builtin_name_free(m, f, cnm):
         return gen_range_call(m, f, env, n)
+    if cnm == "slice" and builtin_name_free(m, f, cnm):
+        asl: list[Node] = maybe_grp(n, "args:")
+        if call_has_keywords(n) != 0 or len(asl) < 1 or len(asl) > 3:
+            unsup("slice() argument shape")
+        avals: list[int] = []
+        si: int = 0
+        if m.policy.dynamic_values:
+            while si < len(asl):
+                saty: str = expr_type(m, env, asl[si])
+                sav: int = gen_expr(m, f, env, asl[si])
+                avals.append(coerce(m, f, sav, saty, "int | None"))
+                si += 1
+            if len(avals) == 1:
+                sln0: int = e_call_rt(m, f, "pa_dyn_none", "int | None", [])
+                sln2: int = e_call_rt(m, f, "pa_dyn_none", "int | None", [])
+                avals = [sln0, avals[0], sln2]
+            elif len(avals) == 2:
+                avals.append(e_call_rt(m, f, "pa_dyn_none", "int | None", []))
+        else:
+            while si < len(asl):
+                saty = expr_type(m, env, asl[si])
+                sav = gen_expr(m, f, env, asl[si])
+                avals.append(coerce(m, f, sav, saty, IR_INT))
+                si += 1
+            while si < 3:
+                avals.append(e_const_int(m, f, INT64_MIN_V))
+                si += 1
+        svl: int = e_call_rt(m, f, "pa_slice_new", "slice", avals)
+        rc_temp_push_borrowed(m, f, svl)
+        return svl
     if cnm == "type":
         # R-COV：type(e)（异常分支）：pa_exc_value_type_name + mov。
         argst: list[Node] = maybe_grp(n, "args:")
@@ -342,10 +375,16 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
             rc_temp_push(m, f, stv)
             return e_mov(m, f, stv, "type")
-        # B13：非异常值 → const.str(类型名) + mov（类/未建模域 fail-closed）。
+        # B13：非异常值 → const.str(类型名) + mov；动态值/类实例走
+        # 运行期 pa_any_type_name（返回类型名串）。
         tnv: str = ty_tag_name(tty)
         if tnv == "":
-            unsup("type() on " + tty)
+            if tty == "":
+                unsup("type() on " + tty)
+            avt: int = gen_expr(m, f, env, argst[0])
+            stv2: int = e_call_rt(m, f, "pa_any_type_name", IR_STR, [avt])
+            rc_temp_push_borrowed(m, f, stv2)
+            return e_mov(m, f, stv2, "type")
         gen_expr(m, f, env, argst[0])
         return gen_type_value(m, f, tnv)
     if cnm == "len_bytes":
@@ -738,8 +777,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         nscg: int = natcls_str_conv_gen(m, f, env, args11[0], at11)
         if nscg >= 0:
             return nscg
-        if at11 == "unknown":
-            # str(unknown) → pa_str_any（类型转换的 unknown 分支）。
+        if at11 == "unknown" or (m.policy.dynamic_values and ty_opt_inner(at11) == IR_INT):
+            # str(unknown / Optional[int]) → pa_str_any。
             avu: int = gen_expr(m, f, env, args11[0])
             rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
             rc_temp_push_borrowed(m, f, rvu)

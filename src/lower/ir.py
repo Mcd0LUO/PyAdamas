@@ -335,13 +335,19 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
         return e_cmp(m, f, "eq", same_b, e_const_bool(m, f, 1 - is_not))
     # 静态折叠：另一侧确定是 None 字面量、这侧确定不是 None（数值/布尔域，
     # None 与 0 同形的冲突只在这些类型上）。判据 = C++ ty_num_none_ambiguous。
-    # Optional[int]（C 指针的 PyAdamas 形态）：None 就是 0（C++
-    # ty_num_none_ambiguous 口径——可选整数的 None 与 0 同形，可比较）。
+    # Optional[int] 使用 pa_dyn_none() 单例盒表示 None，与整数 0 区分；
+    # 规范序列化保留 R89 的 0 空值形状。
     if rt == IR_NONE and ty_opt_inner(lt) == IR_INT:
+        if m.policy.dynamic_values:
+            ni: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [a0])
+            return e_cmp(m, f, "eq", ni, e_const_bool(m, f, 1 - is_not))
         a0 = cmp_as_bits(m, f, a0, lt)
         return e_cmp(m, f, "ne" if is_not else "eq", a0,
                      e_const_int(m, f, 0))
     if lt == IR_NONE and ty_opt_inner(rt) == IR_INT:
+        if m.policy.dynamic_values:
+            ni2: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [b0])
+            return e_cmp(m, f, "eq", ni2, e_const_bool(m, f, 1 - is_not))
         b0 = cmp_as_bits(m, f, b0, rt)
         return e_cmp(m, f, "ne" if is_not else "eq", b0,
                      e_const_int(m, f, 0))

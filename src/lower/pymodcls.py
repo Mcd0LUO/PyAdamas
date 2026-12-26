@@ -790,7 +790,7 @@ def pymodcls_construct(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: s
         unsup("module exception class " + mod + "." + member +
               " as value (异常值构造未建模)")
     fty: str = pymodcls_ctor_ty(m.imports, ci)
-    sym: str = pymodcls_symbol(mod, member)
+    sym: str = pymodcls_symbol(m.imports.layouts[ci].mod, m.imports.layouts[ci].name)
     gi: int = gadd(m, sym, fty)
     callee: int = e_load_global(m, f, gi, fty)
     row: int = pymodcls_ctor_row(m.imports, ci)

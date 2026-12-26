@@ -23,9 +23,8 @@ _safe_repr 口径（dict 按 sort_dicts 排序、set 排序、单元素 tuple �
   _safe_key 同类型名时用 id 打破平局，地址序不可复现，故用 repr 兜底）。
 - 长字符串折行按 ASCII 空白（CPython 的 \\S/\\s 对 str 是 Unicode 语义）；
   bytes/bytearray 不折行（CPython 会按长度切）。
-- depth 用 -1 表示 CPython 的 None：静态可空 int 槽里 None 仍以裸 0 表示
-  （0.953 保留的静态数值跨域边界），用 None 默认值会把 depth=0 误当「不限」；
-  显式传 None 也会被静态类型检查拒绝。其余 depth<=0 与 CPython 一样报
+- depth 用 -1 表示 CPython 的 None（保留显式哨兵以兼容既有调用约定）；
+  显式传 None 仍会被静态类型检查拒绝。其余 depth<=0 与 CPython 一样报
   ValueError("depth must be > 0")。
 - saferepr / isreadable / isrecursive / pp 未提供（需要递归检测与 readable 标志）。
 """
@@ -445,9 +444,8 @@ def _setup(indent: int, width: int, depth: int, compact: bool,
     if indent < 0:
         raise ValueError("indent must be >= 0")
     if depth != -1 and depth <= 0:
-        # CPython 的 depth=None（不限）在 pa 用 -1 哨兵表示：静态可空 int 槽
-        # 仍以裸 0 表示 None（0.953 保留的数值 Optional 边界），用 None 默认值
-        # 会把 depth=0 误当「不限」。
+        # CPython 的 depth=None（不限）在 pa 用 -1 哨兵表示（保留显式哨兵以兼容
+        # 既有调用约定），depth=0 仍按 CPython 语义报错。
         raise ValueError("depth must be > 0")
     if width == 0:
         raise ValueError("width must be != 0")

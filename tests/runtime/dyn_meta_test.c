@@ -67,6 +67,7 @@ void pa_gc_write_barrier(int64_t v) {
 // pa_unknown_is_heap 展开后用到这些符号）与兜底闭包构造。测试只走纯函数
 // 路径（名字 → 槽），这里全部 stub。
 int pa_any_stats_on;
+int pa_nanbox_on;
 int pa_nanbox_int_tag;
 int64_t pa_stat_unknown_is_heap;
 int pa_gc_phase_fast = 0;

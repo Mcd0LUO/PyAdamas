@@ -188,7 +188,7 @@ def _d_bits(x: float) -> tuple[int, int]:
     if math.isinf(v):
         return ((sign << 31) | 0x7FF00000, 0)
     if math.isnan(v):
-        return ((sign << 31) | 0x7FF80000, 1)
+        return ((sign << 31) | 0x7FF80000, 0)
     m, e = math.frexp(v)
     if e >= -1021:
         expf = e + 1022
