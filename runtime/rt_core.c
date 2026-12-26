@@ -1,6 +1,8 @@
 // rt_core.c —— 引用计数、临时值栈、闭包、字符串分配、循环收集器
 #define PA_RC_NO_INLINE   /* 本文件提供 pa_rc_inc/dec 的外部符号 */
 #include "rt_internal.h"
+#include "rt_rc_internal.h"
+#include "rt_gc_internal.h"
 #if !defined(_WIN32)
 #include <pthread.h>
 #endif
@@ -32,7 +34,7 @@ void pa_rc_release_indirect(void* p) {
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
     (void)h;  /* 0.695: release 已在 kind 表 / 类元数据里 */
 }
-static void pa_weakref_dtor_forward(void* p);
+void pa_weakref_dtor_forward(void* p);
 
 const PaRcOps pa_rc_ops[64] = {
     /* STR      */ {NULL, NULL},
@@ -200,7 +202,7 @@ static void pa_dbg_head_init(PyAdamasRc* h) {
     memcpy(c + sizeof h->size, &h->kind, sizeof h->kind);
 }
 
-static void pa_dbg_free(PyAdamasRc* h) {
+void pa_dbg_free(PyAdamasRc* h) {
     int mode = pa_dbg_mode();
     if (mode == PA_DBG_MODE_GUARD) {
 #if !defined(_WIN32)
@@ -322,9 +324,9 @@ __thread int64_t pa_cur_m;       /* 0.865：当前线程的 M id（root=0） */
    目的：per-M 隔离堆上线前先量清楚「有多少对象在别的 M 上被释放」——
    这是必须走共享堆/special handle 的那部分；隔离干净的程序应当接近 0。
    owner 借用 RC 头里的 pad 字段（uint16，原本无使用者），分配时写入当前 M id。 */
-static int mstat_on = -1;
-static int64_t mstat_alloc_n[16], mstat_free_n[16], mstat_cross_n[16];
-static inline int mstat_slot(void) {
+int mstat_on = -1;
+int64_t mstat_alloc_n[16], mstat_free_n[16], mstat_cross_n[16];
+int mstat_slot(void) {
     int64_t m = pa_cur_m;
     if (m < 0 || m > 15) m = 0;
     return (int)m;
@@ -363,48 +365,6 @@ void pa_mstat_dump(void) {
 struct PyAdamasLeafPage;
 struct RcPageEnt;
 
-/* Each queued entry owns the last RC until the allocating M consumes it.
-   Grow by blocks: object headers remain linked into the owner heap. */
-enum { PA_PENDING_SLOTS = 256 };
-typedef struct PaPendingBatch {
-    struct PaPendingBatch* next;
-    size_t len;
-    PyAdamasRc* items[PA_PENDING_SLOTS];
-} PaPendingBatch;
-
-typedef struct PaHeap {
-    PyAdamasRc** young_buf;
-    size_t young_len;
-    size_t young_cap;
-    int64_t old_bytes;
-    int gc_mark_sweep;
-    int64_t alloc_since_major;
-    int64_t alloc_since_gc;
-    int64_t young_threshold;
-    int64_t major_threshold;
-    int gc_zero_free_streak;
-    int gc_incr_state;
-    size_t gc_incr_sweep_pos;
-    int gc_incr_remaining;
-    /* 0.882：RC 堆链头与 GC 工作缓冲（目前单实例；下一步按 M 索引后即 per-M）。 */
-    PyAdamasRc* heap_head;
-    PyAdamasRc** gc_work_buf;
-    size_t gc_work_buf_cap;
-    PaPendingBatch* pend_head;
-    PaPendingBatch* pend_tail;
-    int pend_draining;  /* owner-only; suppress reentry during a detached batch */
-#if !defined(_WIN32)
-    pthread_mutex_t pend_lock;
-#else
-    int pend_lock;
-#endif
-    /* 0.885b：RC 索引页表 / leaf 页表按 M（配合跨 M 路由重测）。 */
-    struct PyAdamasLeafPage* leaf_page_tab[LEAF_BUCKETS];
-    struct RcPageEnt* rc_page_tab;
-    size_t rc_page_cap;
-    size_t rc_page_fill;
-    size_t rc_page_live;
-} PaHeap;
 
 /* 0.951（评估 P0）：**g_heaps 必须落 .bss，不能落 .data**。
 
@@ -420,42 +380,11 @@ typedef struct PaHeap {
 
    注意 `pa_heap()` 是热路径（每次分配都走），所以初始化检查放在返回前，
    是一次可预测的分支；不可能为了省体积把它做成函数调用。 */
-static PaHeap g_heaps[16];   /* 零初值 → .bss */
 
-/* always_inline 是硬性要求（原注释这里就写着「不可能为了省体积把它做成
-   函数调用」）：热路径（每次分配/释放）都走它，一旦被 GCC 因为 TU 变长
-   而踢出内联，rc_alloc_core / rc_unlink / pa_rc_dec_slow 的每条内存路径
-   都多一次 call/ret。实测 rt_core.c 只加了几十行无关代码，queue_sim 的
-   pa_heap 就从 9.6M Ir 涨到 22.9M（+13.3M）—— 这是 inlining 决策漂移，
-   不是逻辑改动，固定住它避免后续再次漂移。 */
-static inline __attribute__((always_inline)) PaHeap* pa_heap(void) {
-    // 0.881（实验）：PYADAMAS_HEAP_PER_M=1 时按 TLS pa_cur_m 索引（每 M 一份 GC 记账）。
-    // 默认 0 = 单实例，行为与 0.880 完全一致；隔离模式语料用于验证。
-    static int per_m = -1;
-    if (per_m < 0) {
-        const char* pm = getenv("PYADAMAS_HEAP_PER_M");
-        // 0.885：M>1 时默认 per-M（堆链 + GC 记账 + 跨 M 路由已落地）；
-        // 单线程程序（M<=1）保持单实例，热路径与 0.880 之前一致（性能不回退）。
-        // PYADAMAS_HEAP_PER_M=0 强制单实例，=1 强制 per-M。
-        int vt_m = 1;
-        const char* ms = getenv("PYADAMAS_VT_M");
-        if (ms) { vt_m = atoi(ms); if (vt_m < 1) vt_m = 1; }
-        if (pm && pm[0] == '0') per_m = 0;
-        else if (pm && pm[0] == '1') per_m = 1;
-        else per_m = (vt_m > 1) ? 1 : 0;
-    }
-    PaHeap* h = !per_m ? &g_heaps[0] : &g_heaps[(pa_cur_m < 0 || pa_cur_m >= 16) ? 0 : pa_cur_m];
-    // 0.951：惰性填默认阈值（数组本身零初值以落 .bss，见 g_heaps 的说明）。
-    // 合法的阈值恒 > 0，所以 `== 0` 就是「还没初始化」。每个 M 只走一次。
-    if (__builtin_expect(h->young_threshold == 0, 0)) {
-        h->young_threshold = PYADAMAS_GC_THRESHOLD;
-        h->major_threshold = 4 * PYADAMAS_GC_THRESHOLD;
-    }
-    return h;
-}
+PaHeap g_heaps[16];
 
 /* 0.884：per-M 模式缓存（跨 M 路由只在该模式下启用；默认单堆 = 永远同 M）。 */
-static int pa_heap_per_m_fast;
+int pa_heap_per_m_fast;
 
 static inline PaHeap* pa_heap_at(int m) {
     if (m < 0 || m >= 16) m = 0;
@@ -473,7 +402,7 @@ static inline PaHeap* pa_heap_at(int m) {
 static inline int pa_rc_is_shared(const PyAdamasRc* h) {
     return h->pad >= PA_PAD_SHARED_BASE;
 }
-static inline int pa_rc_owner_m(const PyAdamasRc* h) {
+int pa_rc_owner_m(const PyAdamasRc* h) {
     return (h->pad >= PA_PAD_SHARED_BASE) ? (int)(h->pad & 0x000Fu) : (int)h->pad;
 }
 
@@ -492,11 +421,11 @@ int pa_heap_per_m_mode(void) {
 
 /* The atomic head is only an empty-queue hint outside the lock. Producers
    may append to a published block; only a detached chain can be consumed. */
-static inline PaPendingBatch* pending_head(PaHeap* hp) {
+PaPendingBatch* pending_head(PaHeap* hp) {
     return __atomic_load_n(&hp->pend_head, __ATOMIC_ACQUIRE);
 }
 
-static inline void pending_lock(PaHeap* hp) {
+void pending_lock(PaHeap* hp) {
 #if !defined(_WIN32)
     pthread_mutex_lock(&hp->pend_lock);
 #else
@@ -506,7 +435,7 @@ static inline void pending_lock(PaHeap* hp) {
 #endif
 }
 
-static inline void pending_unlock(PaHeap* hp) {
+void pending_unlock(PaHeap* hp) {
 #if !defined(_WIN32)
     pthread_mutex_unlock(&hp->pend_lock);
 #else
@@ -514,7 +443,7 @@ static inline void pending_unlock(PaHeap* hp) {
 #endif
 }
 
-static void pa_heap_route_free(PyAdamasRc* h) {
+void pa_heap_route_free(PyAdamasRc* h) {
     PaHeap* hp = pa_heap_at(pa_rc_owner_m(h));
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
         fprintf(stderr, "[route] obj owner=%lld cur=%lld\n", (long long)h->pad, (long long)pa_cur_m);
@@ -580,22 +509,6 @@ void pa_heap_drain_all(void) {
     pa_cur_m = saved;
 }
 
-#define young_buf (pa_heap()->young_buf)
-#define young_len (pa_heap()->young_len)
-#define young_cap (pa_heap()->young_cap)
-#define old_bytes (pa_heap()->old_bytes)
-#define gc_mark_sweep (pa_heap()->gc_mark_sweep)
-#define alloc_since_major (pa_heap()->alloc_since_major)
-#define alloc_since_gc (pa_heap()->alloc_since_gc)
-#define young_threshold (pa_heap()->young_threshold)
-#define major_threshold (pa_heap()->major_threshold)
-#define gc_zero_free_streak (pa_heap()->gc_zero_free_streak)
-#define gc_incr_state (pa_heap()->gc_incr_state)
-#define gc_incr_sweep_pos (pa_heap()->gc_incr_sweep_pos)
-#define gc_incr_remaining (pa_heap()->gc_incr_remaining)
-#define heap_head (pa_heap()->heap_head)
-#define gc_work_buf (pa_heap()->gc_work_buf)
-#define gc_work_buf_cap (pa_heap()->gc_work_buf_cap)
 /* 0.888：共享对象表（P2 第 22 步）。channel/vthread 句柄等跨 M 对象放这里，
    任意 M 都能通过「先本 M 后共享」的双层查询看到（详见 rc_index_*）。
    0.902：共享对象的判定/归属 M 见 pa_rc_is_shared/pa_rc_owner_m（pad 高位段编码）。 */
@@ -606,7 +519,7 @@ static size_t g_shared_rc_page_fill;
 static size_t g_shared_rc_page_live;
 /* 索引内部操作时临时选择的表：0=本 M，1=共享。 */
 /* 0.891：M>1 并发模式下多个 M 并发访问索引，表选择上下文必须是线程局部的。 */
-static _Thread_local int idx_ctx_shared;
+PA_MT_TLS int idx_ctx_shared;
 
 /* 0.891：共享索引在 M>1 并发模式下会被多个 M 并发 put/has（channel/句柄），用一把
    全局互斥保护（只覆盖共享表操作；per-M 表只有 owner 自己访问，无需锁）。 */
@@ -687,15 +600,14 @@ int pa_gc_phase_fast;   /* gc_phase 的公开别名，供内联 inc/dec 判断 *
 /* 增量标记的状态：0 = 空闲，1 = 标记中，2 = 清扫中。 */
 /* gc_incr_state 在 PaHeap 里（0.880）。 */
 /* 默认同步标记、大集合分片清扫；增量标记时分片标记，结束后同步清扫。 */
-static int gc_incr_mark_on;
+int gc_incr_mark_on;
 int pa_gc_incr_mark_fast;
 /* 只累计各次实际推进的耗时，不把两次分配点之间的程序时间算入 GC。 */
-static __thread double gc_incr_ms, gc_major_ms;
-static __thread size_t gc_major_size;
-static __thread int64_t gc_major_freed;
-static __thread int64_t gc_incr_calls, gc_incr_objs;
-static double gc_now_ms(void);
-static void gc_incr_finish(void);
+PA_MT_TLS double gc_incr_ms, gc_major_ms;
+PA_MT_TLS size_t gc_major_size;
+PA_MT_TLS int64_t gc_major_freed;
+PA_MT_TLS int64_t gc_incr_calls, gc_incr_objs;
+double gc_now_ms(void);
 /* **0.705: defer frees of secondary buffers during marking (B plan, no lock).** */
 #define GC_DEFER_CAP 4096
 static __thread void* gc_defer_buf[GC_DEFER_CAP];
@@ -709,18 +621,18 @@ void pa_gc_defer_free(void* q) {
     free(q);
 }
 
-static void gc_defer_flush(void) {
+void gc_defer_flush(void) {
     for (size_t i = 0; i < gc_defer_len; ++i) free(gc_defer_buf[i]);
     gc_defer_len = 0;
 }
 
-static void gc_incr_step(void);
-static void gc_free_body(PyAdamasRc* h);
-static void gc_alloc_black(PyAdamasRc* h);
+void gc_incr_step(void);
+void gc_free_body(PyAdamasRc* h);
+void gc_alloc_black(PyAdamasRc* h);
 static void rc_leaf_free(PyAdamasRc* h, void* p);
 
-static void gc_collect(int major);
-static void gc_pend_add(int64_t v);
+void gc_collect(int major);
+void gc_pend_add(int64_t v);
 void gc_mark(uintptr_t v);   /* 删除屏障 shade 用（定义在本文件后段） */
 
 static void young_add(PyAdamasRc* h) {
@@ -757,9 +669,9 @@ static void young_del(PyAdamasRc* h) {
    永生字面量在入口就跳过了；exact 模式下的叶子不在集合里，清扫时按
    普通引用释放。 */
 // 0.680：字符串释放要走池（清码点索引），gc_phase_dec 在它定义之前就要用。
-static void str_pool_put(PyAdamasRc* h);
+void str_pool_put(PyAdamasRc* h);
 
-static void gc_phase_dec(PyAdamasRc* h, void* p) {
+void gc_phase_dec(PyAdamasRc* h, void* p) {
     if (gc_phase == GC_PHASE_TRIAL) {
         if (h->marked & PYADAMAS_RC_YOUNG) h->rc--;
         return;
@@ -841,13 +753,13 @@ void (*pa_weak_hook)(void*);
  * 与 rc_index_off 的区别：rc_index_off 是「索引不存在」，所有查询都失败；
  * rc_index_readonly 是「索引不更新」，查询也返回失败，但语义上调用方应该
  * 已经知道不会有依赖索引的代码路径（由编译器保证）。 */
-static int rc_index_readonly;
+int rc_index_readonly;
 
 /* exact-RC 模式（= 索引关闭）下，字符串这类叶子对象不进 GC 堆链：
    RC 是精确的，不可达字符串在 rc 归零时就释放了，GC 永远不需要看到
    它们；而它们又不可能成环。标记没进链的对象用 marked=2 区分，
    清扫垃圾容器时对这类子对象直接走正常 RC 释放。 */
-static int gc_untracked_leaves;
+int gc_untracked_leaves;
 
 /*（bt2）：**堆里是否出现过「不可跟踪叶子」的 sticky 标志**。
  *
@@ -862,7 +774,7 @@ static int gc_untracked_leaves;
  *   - 1 → 完全走原路径，行为与改动前逐条一致。
  * 永生静态字面量不计入（dec 本来就不碰它们），所以纯数字/类程序不会因为
  * 模块里有字符串字面量而失效。任何漏记只会让标志偏大 → 回落原路径，安全。 */
-static int gc_untracked_seen;
+int gc_untracked_seen;
 
 /*（bt2）：本轮三项运行期快路径的总开关（PYADAMAS_RC_FASTPATH，默认开）。
  * =0 时三项全部退回改动前行为（逐条同语义，只为回退/排障）：
@@ -870,52 +782,52 @@ static int gc_untracked_seen;
  *   2. rc_link/rc_unlink 的单线程 GC 记账计数器普通读写（回落原子）；
  *   3. pa_gc_shutdown 在「从未出现非永生叶子」时跳过 release 段。
  * 由 pa_rc_stats_init 解析一次；产物不变（运行期环境变量，n-a 缓存键）。 */
-static int rc_fastpath_on = 1;
+int rc_fastpath_on = 1;
 
 /* **索引叶子模式**（PYADAMAS_RC_LEAF，0.321）：索引维护开启时（非
    exact-RC），str/bytes 也不进 GC 记账，只在索引里留成员资格。
    PYADAMAS_GC_CONSERVATIVE=1 时关掉，回到旧的「字符串全跟踪」口径，
    作为行为对照 / 排障回退。入口 pa_gc_init 里一次性设定。 */
-static int gc_leaf_mode;
+int gc_leaf_mode;
 
 /* RC/GC 统计：PYADAMAS_RC_STATS=1 时在退出时打印。
    统计本身只是一个可预测的全局分支，不改变所有权语义。 */
 int pa_rc_stats_on_fast;   /* rc_stats_on 的公开别名（内联快路径要读） */
 #define rc_stats_on pa_rc_stats_on_fast
-static __thread int64_t stat_rc_inc;
-static __thread int64_t stat_rc_inc_unknown;
-static __thread int64_t stat_rc_dec;
-static __thread int64_t stat_rc_dec_unknown;
-static __thread int64_t stat_rc_temp;
-static __thread int64_t stat_rc_cleanup;
-static __thread int64_t stat_rc_free;
-static __thread int64_t stat_gc_runs;
-static __thread int64_t stat_gc_minor;
-static __thread int64_t stat_gc_major;
-static __thread int64_t stat_gc_freed;
-static __thread int64_t stat_gc_live;
-static __thread int64_t stat_take_calls;
-static __thread int64_t stat_take_steps;
+PA_MT_TLS int64_t stat_rc_inc;
+PA_MT_TLS int64_t stat_rc_inc_unknown;
+PA_MT_TLS int64_t stat_rc_dec;
+PA_MT_TLS int64_t stat_rc_dec_unknown;
+PA_MT_TLS int64_t stat_rc_temp;
+PA_MT_TLS int64_t stat_rc_cleanup;
+PA_MT_TLS int64_t stat_rc_free;
+PA_MT_TLS int64_t stat_gc_runs;
+PA_MT_TLS int64_t stat_gc_minor;
+PA_MT_TLS int64_t stat_gc_major;
+PA_MT_TLS int64_t stat_gc_freed;
+PA_MT_TLS int64_t stat_gc_live;
+PA_MT_TLS int64_t stat_take_calls;
+PA_MT_TLS int64_t stat_take_steps;
 
 /* ── GC 诊断（PYADAMAS_GC_STATS=1）与收窄回退（PYADAMAS_GC_CONSERVATIVE=1）
    ─────────────────────────────────────────────────────────────────
    两个开关都只在入口 pa_gc_init 里各读一次环境变量、缓存成全局 int；
    之后只在 GC 路径上判断，分配 / RC 热路径一个字节都不多读。
    诊断统计关闭时 GC 走原来的单遍扫描路径，行为与加统计前完全一致。 */
-static int gc_stats_on;
-static int gc_conservative;
+int gc_stats_on;
+int gc_conservative;
 /* 0.876：统一 GC 策略（RC+分代+增量 的可组合开关）。默认 rc+gen。
    PYADAMAS_GC_STRATEGY=rc|rc+gen|rc+gen+incr|rc+gen+incr+thread|off；
    单个旧开关（GC_INCR_MARK/GC_THREAD/GC_DISABLE）仍然优先。 */
-static const char* gc_strategy_name = "rc+gen";
-static int gc_off_req;
-static int gc_thread_req;
+const char* gc_strategy_name = "rc+gen";
+int gc_off_req;
+int gc_thread_req;
 /* 统计模式的保守根阶段：非 0 时 gc_mark/gc_mark_direct 会给「首次由
    保守根发现」的对象打上 PYADAMAS_RC_CONS 并计入本轮保留量。 */
-static __thread int gc_cons_phase;
-static __thread int gc_cons_src;  /* 0 = 临时区 / 1 = unknown 槽 / 2 = 寄存器 */
-static __thread int64_t gc_cons_objs[3];
-static __thread int64_t gc_cons_bytes[3];
+PA_MT_TLS int gc_cons_phase;
+PA_MT_TLS int gc_cons_src;  /* 0 = 临时区 / 1 = unknown 槽 / 2 = 寄存器 */
+PA_MT_TLS int64_t gc_cons_objs[3];
+PA_MT_TLS int64_t gc_cons_bytes[3];
 /* 本轮根扫描分解（gc_stats_roots 填）。 */
 static __thread int64_t gc_stat_frames;
 static __thread int64_t gc_stat_slots;
@@ -933,7 +845,7 @@ static __thread int64_t gc_stat_cons_bytes_total[3];
 
 /* 记录「只由保守根发现」的对象：同一个对象只记一次（CONS 位）。
    字节数按负载 + 隐藏头算，和 GC 自己的记账口径一致。 */
-static void gc_cons_note(PyAdamasRc* h) {
+void gc_cons_note(PyAdamasRc* h) {
     if (h->marked & PYADAMAS_RC_CONS) return;
     h->marked |= PYADAMAS_RC_CONS;
     gc_cons_objs[gc_cons_src] += 1;
@@ -941,7 +853,7 @@ static void gc_cons_note(PyAdamasRc* h) {
 }
 
 /* 本轮根扫描分解 + 位图收窄量。只在统计模式调用：O(帧数 + 位图字数)。 */
-static void gc_stats_roots(int with_regs) {
+void gc_stats_roots(int with_regs) {
     gc_stat_frames = 0;
     gc_stat_slots = 0;
     gc_stat_temp_words_full = 0;
@@ -965,7 +877,7 @@ static void gc_stats_roots(int with_regs) {
 }
 
 /* 每回合一行诊断：规模、耗时、存活量、根扫描分解、误报保留量。 */
-static void gc_stats_report(int major, size_t n_set, int64_t freed, double ms) {
+void gc_stats_report(int major, size_t n_set, int64_t freed, double ms) {
     gc_stat_runs++;
     if (major) gc_stat_major++;
     else gc_stat_minor++;
@@ -1002,7 +914,7 @@ static void gc_stats_report(int major, size_t n_set, int64_t freed, double ms) {
 }
 
 /* 退出时打全程汇总。 */
-static void gc_stats_dump(void) {
+void gc_stats_dump(void) {
     fprintf(stderr,
             "[gcstats] strategy=%s total runs=%lld minor=%lld major=%lld total_ms=%.3f "
             "avg_ms=%.3f max_ms=%.3f\n",
@@ -1028,7 +940,7 @@ static void gc_stats_dump(void) {
             gc_incr_ms, (long long)gc_incr_calls, (long long)gc_incr_objs);
 }
 
-static void rc_stats_dump(void) {
+void rc_stats_dump(void) {
     fprintf(stderr,
             "[rc] inc=%lld inc_unknown=%lld dec=%lld dec_unknown=%lld temp=%lld "
             "cleanup=%lld free=%lld gc_runs=%lld gc_minor=%lld gc_major=%lld "
@@ -1064,8 +976,8 @@ static void rc_stats_dump(void) {
 #define STR_POOL_MAX_SMALL 512
 /* 小档的上界字节数（含内联串的 32 + 短堆串的几十字节）。 */
 #define STR_POOL_SMALL_LIMIT 40
-static __thread PyAdamasRc* str_pool[STR_POOL_CLASSES];
-static __thread int str_pool_count[STR_POOL_CLASSES];
+PA_MT_TLS PyAdamasRc* str_pool[STR_POOL_CLASSES];
+PA_MT_TLS int str_pool_count[STR_POOL_CLASSES];
 
 static int str_pool_class(int64_t size) {
     if (size <= 0 || size > STR_POOL_MAX_SIZE) return -1;
@@ -1167,7 +1079,7 @@ static inline __attribute__((always_inline)) PyAdamasRc* str_take_slot(unsigned 
     return h;
 }
 
-static inline __attribute__((always_inline)) void str_return_slot(PyAdamasRc* h) {
+void str_return_slot(PyAdamasRc* h) {
     StrSlab* page = str_slab_of(h);
     unsigned c = (page->stride - STR_SLOT_FIXED)/16 - 1;
     StrSlab** first = &str_partial[c];
@@ -1188,7 +1100,7 @@ static inline __attribute__((always_inline)) void str_return_slot(PyAdamasRc* h)
     SLAB_POISON((char*)h - 16*c, page->stride);
 }
 
-static void str_slab_shutdown(void) {
+void str_slab_shutdown(void) {
     for (unsigned i=0; i<STR_SLAB_CLASSES; ++i) {
         StrSlab* page = str_partial[i];
         if (page && !page->live) {
@@ -1199,7 +1111,7 @@ static void str_slab_shutdown(void) {
 }
 
 /* Only the storage selected at construction owns an optional index. */
-static void str_cp_index_free(PyAdamasStr* s) {
+void str_cp_index_free(PyAdamasStr* s) {
     void** slot = pa_str_index_slot(s, 0);
     if (slot && *slot) {
         free(*slot);
@@ -1207,7 +1119,7 @@ static void str_cp_index_free(PyAdamasStr* s) {
     }
 }
 
-static void str_pool_put(PyAdamasRc* h) {
+void str_pool_put(PyAdamasRc* h) {
     /* Both index builders bypass byte-addressable strings. */
     PyAdamasStr* s = (PyAdamasStr*)(h + 1);
     if (s->pub != s->len) str_cp_index_free(s);
@@ -1315,7 +1227,7 @@ void pa_str_fast_mode_init(void) {
 /* A bounded first tier amortizes very short lifetimes without pinning
    sparsely populated slabs in the ordinary free list. Once exhausted,
    misses go to compact pages; only standalone blocks enter str_pool. */
-static __thread unsigned str_sso_budget = STR_POOL_MAX_SMALL;
+PA_MT_TLS unsigned str_sso_budget = STR_POOL_MAX_SMALL;
 static inline PyAdamasStr* str_sso_alloc_fast(void) {
     PyAdamasRc* h = str_pool_get(STR_SSO_OBJ_SIZE);
     if (__builtin_expect(!h, 0)) {
@@ -1337,7 +1249,7 @@ static inline PyAdamasStr* str_sso_alloc_fast(void) {
 }
 
 /* SSO leaf: fixed pool class; the first link becomes available again on release. */
-static inline void str_sso_free_fast(PyAdamasRc* h) {
+void str_sso_free_fast(PyAdamasRc* h) {
     if (__builtin_expect(str_pool_count[STR_SSO_CLASS] >= STR_POOL_MAX_SMALL, 0)) {
         PA_DBG_FREE(h);
         return;
@@ -1375,8 +1287,8 @@ PyAdamasStr* pa_str_alloc_pool_fast(int64_t total) {
 /* 列表结构体 freelist：PyAdamasList 固定 32 字节，单独一档。data 缓冲
    由 rt_list.c 的 list_buf_pool 管理。 */
 #define LIST_POOL_MAX 64
-static __thread PyAdamasRc* list_pool;
-static __thread int list_pool_count;
+PA_MT_TLS PyAdamasRc* list_pool;
+PA_MT_TLS int list_pool_count;
 
 /* ── dict 对象池 ───────────────────────────────────────────────
  *
@@ -1396,15 +1308,8 @@ static __thread int list_pool_count;
    零增长（缓冲已是上一世的高水位）。缓冲指针寄存在池节点里 ——
    payload 会被 rc_alloc_core 的 memset 清零，不能留在 payload；
    cap>64 / icap>128 的大 dict 缓冲直接 free 不保留，防池囤内存。 */
-typedef struct {
-    PyAdamasRc* h;
-    PyAdamasDictEntry* entries;
-    int32_t* order;
-    int32_t* index;
-    int32_t cap, icap;
-} DictPoolNode;
-static __thread DictPoolNode dict_pool[DICT_POOL_MAX];
-static __thread int dict_pool_count;
+PA_MT_TLS DictPoolNode dict_pool[DICT_POOL_MAX];
+PA_MT_TLS int dict_pool_count;
 static __thread DictPoolNode dict_last_got;
 
 static PA_DBG_UNUSED PyAdamasRc* dict_pool_get(void) {
@@ -1414,7 +1319,7 @@ static PA_DBG_UNUSED PyAdamasRc* dict_pool_get(void) {
     return n.h;
 }
 
-static void dict_pool_put(PyAdamasRc* h) {
+void dict_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     /* 调试版不缓存 dict 缓冲：dtor（dict_destroy）不解二级缓冲，这里
        由 put 负责还掉，再释放头块（canary 在这里校验）。 */
@@ -1467,8 +1372,8 @@ static PA_DBG_UNUSED PyAdamasRc* list_pool_get(void) {
    每算一次就要一个盒。盒子无出边、大小固定，回收时挂 freelist，复用
    时由 rc_alloc_core 重新 rc_link/rc_index_put（与 list/dict 池同款）。 */
 #define FLOAT_BOX_POOL_MAX 1024
-static __thread PyAdamasRc* float_box_pool;
-static __thread int float_box_pool_count;
+PA_MT_TLS PyAdamasRc* float_box_pool;
+PA_MT_TLS int float_box_pool_count;
 
 static PA_DBG_UNUSED PyAdamasRc* float_box_pool_get(void) {
     PyAdamasRc* h = float_box_pool;
@@ -1479,7 +1384,7 @@ static PA_DBG_UNUSED PyAdamasRc* float_box_pool_get(void) {
     return h;
 }
 
-static void float_box_pool_put(PyAdamasRc* h) {
+void float_box_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1494,7 +1399,7 @@ static void float_box_pool_put(PyAdamasRc* h) {
     float_box_pool_count++;
 }
 
-static void list_pool_put(PyAdamasRc* h) {
+void list_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1536,7 +1441,7 @@ static PA_DBG_UNUSED PyAdamasRc* list_inline_pool_get(void) {
 
 /* 批量释放热路径（pa_rc_dec_heap_batch / 小元组整块释放）每元素都调，
    always_inline 掉 call/ret 与寄存器保存（实测 queue_sim 每程序 ~1.7M 次）。 */
-static inline __attribute__((always_inline)) void list_inline_pool_put(PyAdamasRc* h) {
+void list_inline_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1589,7 +1494,7 @@ PyAdamasList* pa_list_inline8_alloc_fast(void) {
 PA_MT_TLS PyAdamasRc* pa_tuple_itup_pool;
 PA_MT_TLS int pa_tuple_itup_pool_count;
 
-static inline __attribute__((always_inline)) void tuple_itup_pool_put(PyAdamasRc* h) {
+void tuple_itup_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1609,8 +1514,8 @@ static inline __attribute__((always_inline)) void tuple_itup_pool_put(PyAdamasRc
    「请求容量 1..4 的列表字面量」。
    与 8 槽池分开是**不变量**要求：rc_alloc_core 的池命中路径不重写
    h->size，同池块的 size 必须恒定（payload 80 vs 112）。上限同样 512。 */
-static __thread PyAdamasRc* pa_list_inline4_pool;
-static __thread int pa_list_inline4_pool_count;
+PA_MT_TLS PyAdamasRc* pa_list_inline4_pool;
+PA_MT_TLS int pa_list_inline4_pool_count;
 
 static PA_DBG_UNUSED PyAdamasRc* list_inline4_pool_get(void) {
     PyAdamasRc* h = pa_list_inline4_pool;
@@ -1621,7 +1526,7 @@ static PA_DBG_UNUSED PyAdamasRc* list_inline4_pool_get(void) {
     return h;
 }
 
-static inline __attribute__((always_inline)) void list_inline4_pool_put(PyAdamasRc* h) {
+void list_inline4_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1725,7 +1630,7 @@ static inline PyAdamasRc* inst_pool_get(int64_t size) {
 
 /* 返回 0 表示这个块不归池（调用方照旧 free）。kind/size 由调用方判定过
    一部分，这里只复核 size 形状（池只在 8..128/8 倍数的档上服务）。 */
-static inline int inst_pool_put(PyAdamasRc* h) {
+int inst_pool_put(PyAdamasRc* h) {
     int64_t size = (int64_t)h->size;
     if (__builtin_expect(pa_inst_pool_on != 1 || size < 8 ||
                              size > INST_POOL_MAX_SIZE || (size & 7) != 0,
@@ -2049,7 +1954,7 @@ static int leaf_index_has(const PyAdamasRc* h) {
 
 /* 进程退出时还掉页节点（atexit：必须晚于 pa_rc_shutdown —— 它可能还会
    释放临时栈上的字符串，触发 leaf_index_del）。 */
-static void leaf_index_shutdown(void) {
+void leaf_index_shutdown(void) {
     /* 先把表指针取出来：leaf_page_tab 宏每次展开都要读 TLS idx_ctx_shared
        并调 pa_heap()，2048 次循环里是笔固定开销（~5µs）。 */
     PyAdamasLeafPage** tab = leaf_page_tab;
@@ -2316,7 +2221,7 @@ static int rc_index_bitmap;   /* 定义在下方（默认 1，位图索引）；
    是位图索引（默认模式、对象 16 字节对齐）直接清页位图，省一次跨文件调用。
    索引关闭/只读时无操作 —— index-off 的 exact-RC 程序（12 基准多数）
    每个 untracked 账号只多一条可预测分支，不碰哈希表。 */
-static inline __attribute__((always_inline)) void untracked_index_del(PyAdamasRc* h) {
+void untracked_index_del(PyAdamasRc* h) {
     if (rc_index_off || rc_index_readonly) return;
     if (rc_index_bitmap && ((uintptr_t)h & 15) == 0) {
         rc_page_del(h);
@@ -2368,7 +2273,7 @@ static inline int rc_page_has(const PyAdamasRc* h) {
 
 /* 进程退出时还掉页表（atexit：必须晚于 pa_rc_shutdown —— 它可能还会
    释放临时栈上的对象，触发 rc_index_del）。 */
-static void rc_page_shutdown(void) {
+void rc_page_shutdown(void) {
     free(rc_page_tab);
     rc_page_tab = NULL;
     rc_page_cap = rc_page_fill = rc_page_live = 0;
@@ -2408,7 +2313,7 @@ static size_t rc_page_live_entries(void) {
 
 /* verbose = 0：静默（只 panic），1：打印一行 PASS 摘要（=2 时开启，
    因为套件会逐字比对程序 stderr，静默模式才能全量跑）。 */
-static void rc_index_selftest(int verbose) {
+void rc_index_selftest(int verbose) {
     if (rc_index_off || rc_index_readonly) {
         if (verbose) fprintf(stderr, "[rcidx-selftest] skipped (index off)\n");
         return;
@@ -3362,627 +3267,15 @@ void pa_print_any(int64_t v) {
     pa_print_i64(v);
 }
 
-/* 生成代码调用的是这两个符号（codegen 直接 emit call pa_rc_inc）。
-   头文件里另有同名 static inline 版本供运行时内部使用 —— C 语言里
-   static inline 不会产生外部符号，所以这里必须再定义一次。 */
-void pa_rc_inc(void* p);
-void pa_rc_dec(void* p);
 
-/* 慢路径：只在统计模式或异常计数时进入。
-   正常路径由头文件里的 pa_rc_inc 内联完成。 */
-int pa_rc_atomic_enabled;   /* 0.895：M>1 并发模式下的共享对象原子 RC */
 
-/* 四个热路径慢模式开关的合并快判位（见 rt_internal.h 的
-   pa_rc_fast_mode_ok）。任何写那四个全局的地方都要调用一次本函数；
-   GC 相位切换/并发模式开启/诊断与统计初始化都是低频事件。 */
-int pa_rc_slow_mode = 1;   /* 初始化前保守走慢路径，序言会刷新 */
-
-void pa_rc_mode_refresh(void) {
-    /* 把 PYADAMAS_SUFFIX_ITUP_FAST=0 也并进来 —— self_suffix 的 hot 路径
-       只判这一个合并位，=0 时整条 hot 路径关掉（回退慢路径、输出不变）。 */
-    pa_rc_slow_mode = (pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                       pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0 ||
-                       pa_rc_suffix_itup_fast == 0)
-                          ? 1
-                          : 0;
-}
-
-void pa_rc_inc_slow(void* p) {
-    if (rc_stats_on) stat_rc_inc++;
-    if (!p) return;
-    PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (h->rc <= 0) panic_c("refcount increment on a freed object");
-    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
-        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
-        return;
-    }
-    h->rc++;
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- 深链析构的迭代回灌（trashcan）
-   ──────────────────────────────────────────────────────────────────────
-   问题：容器析构是 C 递归。嵌套 list 的释放链是
-       list_destroy → pa_rc_dec_heap_slice_fast → pa_rc_dec_slow → list_destroy
-   每层约 3 个 C 帧。纯迭代构造 N 层嵌套 list 后 drop，N≈6 万（8 MiB
- 主栈）即爆栈 SIGSEGV（实测 N=7 万崩、5 万 OK；gdb 17.4 万帧）。
-   vthread 的 mmap 栈只有 256 KiB（runtime/rt_vthread.c 的 vt_stack_bytes），
-   触发深度还要低一个数量级；退出路径（生成代码释放模块全局根）走同一条
-   链，所以「活到进程退出」同样崩。静默崩溃可被用户数据触发，必须修。
-
-   方案（照 CPython 的 trashcan）：dtor 递归深度达到
-   RC_DESTROY_DEPTH_LIMIT 时不再递归调用 dtor，而是把**已归零待释放**
-   对象压进本线程的显式栈；最外层释放体把深度降回 0 时再逐个弹出、重走
-   同一份归零释放本体（rc_release_zeroed）。C 递归深度恒 ≤ LIMIT，
-   总工作量保持线性。
-
-   语义：
-   - 引用计数不变：压栈对象 rc==0、**仍在 GC 堆链上**（延迟点选在
-     rc_unlink 之前），且 trash 非空（⇔ 有未完成的 dtor 级联）期间禁止
-     发起新的 GC 收集（见 gc_collect），所以 GC 永远看不到「已交给回灌
-     栈、但还没析构」的半死对象；它的出边引用也照旧有效。
-   - 析构顺序：链式结构（每层单子节点）与递归逐位相同；分叉结构只有
-     **深度超过 LIMIT** 时，先被压栈的分支会晚于同一父节点里后处理的
-     兄弟节点（与 CPython trashcan 同类的可观测差异，见 docs/arch/
-     118-r54-rcdestroy.md）。
-   - 退出路径、GC 收尾的 gc_pend 回灌都走同一道闸。
-
-   顺带修掉一个既有 UAF（基线 master 可复现，ASan 实测 heap-use-after-free）：
-   级联中途的 __del__ 里发生分配触发 major GC 时，会把这棵「父容器已摘链、
-   子引用还挂在它缓冲里」的活跃子树当垃圾 free 掉，dtor 继续 dec 已释放块。
-   现在 rc_destroy_depth > 0 期间（任何 dtor 级联中）不发起新收集，收集推迟
- 到级联结束后的下一次分配。详见 docs/arch/118-r54-rcdestroy.md。
-   ══════════════════════════════════════════════════════════════════════ */
-
-/* 128 = 主栈 8 MiB / vthread 栈 256 KiB 都不会爆、且正常嵌套几乎不会
-   触发的折中：实测 -O2 下每层约 150 B 的 C 栈、ASan 下更大，128 层连
-   「ASan + 256 KiB vthread 栈」都还留着一个数量级余量。 */
-#define RC_DESTROY_DEPTH_LIMIT 128
-
-static PA_MT_TLS int rc_destroy_depth;   /* 当前 C 栈上未完成的 dtor 层数 */
-static PA_MT_TLS int rc_drain_active;    /* 正在排空 trash（防重入 drain） */
-static PA_MT_TLS PyAdamasRc** rc_trash;  /* 深度闸前压下的待释放对象（LIFO） */
-static PA_MT_TLS int64_t rc_trash_len;
-static PA_MT_TLS int64_t rc_trash_cap;
-
-static void rc_release_zeroed(PyAdamasRc* h, void* p);
-
-/* 压栈：只在深度闸命中（每 LIMIT 层一次）时调用，懒分配。 */
-static void rc_trash_push(PyAdamasRc* h) {
-    if (__builtin_expect(rc_trash_len == rc_trash_cap, 0)) {
-        int64_t ncap = rc_trash_cap ? rc_trash_cap * 2 : 256;
-        PyAdamasRc** ns = (PyAdamasRc**)realloc(rc_trash, sizeof(PyAdamasRc*) * (size_t)ncap);
-        if (!ns) panic_c("out of memory");
-        rc_trash = ns;
-        rc_trash_cap = ncap;
-    }
-    rc_trash[rc_trash_len++] = h;
-}
-
-/* 深度回到 0 时排空 trash：弹出的对象直接重走归零释放本体。
-   rc_release_zeroed 内部可能再压入新条目（它又递归到 LIMIT），while 续排。 */
-static void rc_destroy_drain(void) {
-    rc_drain_active = 1;
-    while (rc_trash_len > 0) {
-        PyAdamasRc* h = rc_trash[--rc_trash_len];
-        rc_release_zeroed(h, (char*)h + PYADAMAS_RC_HDR);
-    }
-    rc_drain_active = 0;
-}
-
-/* 慢路径：计数归零时的真正释放，或收集期间的特殊处理。
-   正常路径（rc 从 N 减到 N-1，N-1 > 0）由头文件里的 pa_rc_dec 内联完成。 */
-void pa_rc_dec_slow(void* p) {
-    /* 0.953：SSO 串「归零释放」的入口快判。生成代码对 str 临时值的
-       dec 在 rc<=1 时直接调本函数；通用释放本体要先过统计/GC 阶段/原子 RC/
-       per-M/弱引用钩子/诊断/__del__ 一整套门禁（实测每轮 65 Ir），而
-       exact-RC 叶子模式下这些门禁全部是常量假、串也没有 dtor/码点索引。
-       这里一次判完后直接按固定档位挂回 str_pool，与函数尾部已有的 SSO
-       快分支逐位同语义；任一条件不成立就落回原路径，行为完全不变。
-       （pa_str_sso_fast 已蕴含 mstat_on==0 / 诊断关闭 / 非 per-M / 非调试
-       分配器；这里额外要求 rc_stats_on==0、非收集期、非原子 RC、无弱引用
-       钩子 —— 它们都是入口序言之后仍可能变化的全局。） */
-    if (__builtin_expect(p != NULL, 1)) {
-        PyAdamasRc* fh = (PyAdamasRc*)p - 1;
-        /* kind 放最前：非串对象的 rc_dec_slow 只多付 3 条比较就回落。 */
-        if (__builtin_expect(fh->kind == PYADAMAS_RC_STR && pa_str_sso_fast &&
-                                 (fh->marked & ~PYADAMAS_STR_SPECIAL) == PYADAMAS_RC_UNTRACKED &&
-                                 fh->rc == 1 && pa_gc_phase_fast == 0 &&
-                                 !pa_rc_atomic_enabled && pa_weak_hook == NULL,
-                             0)) {
-            if (fh->marked & PYADAMAS_STR_SPECIAL) {
-                /* Inline strings cannot own a view or a Unicode index. */
-                if (fh->size == sizeof(PyAdamasStr)) str_return_slot(fh);
-                else str_pool_put(fh);
-                return;
-            }
-            if (__builtin_expect(fh->size == (uint32_t)STR_SSO_OBJ_SIZE, 1)) {
-                str_sso_free_fast(fh);
-                return;
-            }
-            /* SSO 之外的池档小串（STR_INLINE_MAX < len，总大小 <= STR_POOL_MAX_SIZE）同
-               理直落 str_pool：exact-RC 叶子下通用尾部的统计/诊断/__del__/
-               unlink/dtor 门禁全是常量假，串恒无 dtor；超档由 str_pool_put
-               内部判定直接 free。 */
-            if (__builtin_expect(pa_alloc_fast != 0, 1)) {
-                str_pool_put(fh);
-                return;
-            }
-        }
-        /* 8 槽内联 kind-0 列表（builder 是主要形态）的释放快路径：
-           通用尾部只会做 untracked_index_del（索引关闭时 no-op）+ list_destroy
-           （kind 0 无元素/无位图/内联缓冲 → 空操作）+ 挂回 list_inline_pool。
-           形状被改坏（增长过 / 有元素种类 / 有位图）时落回通用路径。 */
-        if (__builtin_expect(pa_alloc_fast && fh->kind == PYADAMAS_RC_LIST &&
-                                 fh->marked == PYADAMAS_RC_UNTRACKED &&
-                                 fh->rc == 1 &&
-                                 fh->size == (uint32_t)((int64_t)sizeof(PyAdamasList) +
-                                                        PYADAMAS_LIST_INLINE_BYTES) &&
-                                 pa_gc_phase_fast == 0 && !pa_rc_atomic_enabled &&
-                                 pa_weak_hook == NULL,
-                             0)) {
-            PyAdamasList* l = (PyAdamasList*)p;
-            if (__builtin_expect(l->elem_kind == 0 && l->heap_bits == NULL &&
-                                     l->data == list_inline_at(l), 1)) {
-                fh->rc = 0;
-                list_inline_pool_put(fh);
-                return;
-            }
-        }
-    }
-    if (rc_stats_on) stat_rc_dec++;
-    if (!p) return;
-    PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (gc_phase) {
-        // 收集期间只调整计数或登记待释放的边，绝不重入释放。
-        gc_phase_dec(h, p);
-        return;
-    }
-    int atomic_zero = 0;
-    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
-        for (;;) {
-            uint32_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
-            if (cur > 1) {
-                if (__atomic_compare_exchange_n(&h->rc, &cur, cur - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-                continue;
-            }
-            if (cur == 1) {
-                if (__atomic_compare_exchange_n(&h->rc, &cur, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                    atomic_zero = 1;
-                    break;
-                }
-                continue;
-            }
-            panic_c("refcount decrement on a freed object");
-        }
-    }
-    if (atomic_zero && pa_heap_per_m_fast && pa_rc_owner_m(h) != (int)pa_cur_m) {
-        /* 原子模式下命中「外来 M 释放最后一个引用」：把计数恢复成 1 交给 owner
-           的延迟释放队列（owner 会对 rc=1 走正常释放路径）。 */
-        __atomic_store_n(&h->rc, 1, __ATOMIC_RELEASE);
-        pa_heap_route_free(h);
-        return;
-    }
-    if (!atomic_zero) {
-        if (h->rc <= 0) panic_c("refcount decrement on a freed object");
-    }
-    // 0.884：per-M 模式下，外来 M 释放最后一个引用时不本地释放——对象还在 owner M 的
-    // 堆链上，本地 unlink 会破坏链头；挂到 owner 的延迟释放队列，由 owner 正常释放。
-    if (__builtin_expect(pa_heap_per_m_fast && h->rc == 1 &&
-                         pa_rc_owner_m(h) != (int)pa_cur_m, 0)) {
-        pa_heap_route_free(h);
-        return;
-    }
-    if (atomic_zero || --h->rc == 0) {
-        /* 深链闸：C 递归深度到顶、且对象自身带 dtor（会再 dec 子对象）
-           时不再递归，压进显式栈交给最外层收尾时迭代释放。无 dtor 的对象
-           没有出边、不可能递归，照旧直落本体。 */
-        if (__builtin_expect(rc_destroy_depth >= RC_DESTROY_DEPTH_LIMIT, 0) &&
-            pa_rc_dtor_of(h) != NULL) {
-            rc_trash_push(h);
-            return;
-        }
-        rc_release_zeroed(h, p);
-    }
-}
-
-/* 归零释放本体（原 pa_rc_dec_slow 的 rc==0 分支，逐位搬出）。
-   调用约定：h->rc == 0、不在收集期（gc_phase == 0）、非跨 M 路由对象。
-   分出来是为了让深度闸的排空路径复用同一份逻辑（dtor/池/统计/诊断都
-   只跑一次）。 */
-static void rc_release_zeroed(PyAdamasRc* h, void* p) {
-    void (*dtor)(void*) = pa_rc_dtor_of(h);
-    /* SSO 串释放快路径（与 str_sso_alloc_fast 配对）：exact-RC 下字符串
-       是 untracked leaf、dtor 恒 NULL、不进索引 —— 直接按固定档位挂回
-       str_pool，省掉后面的归属统计/诊断/__del__/unlink/dtor 分派与
-       str_pool_put 的通用入口（码点索引检查 + 档位计算）。先比 kind
-       （非串对象一次比较就退出），统计/诊断开启或形状不符时照旧走通用
-       路径，逐位同语义。 */
-    if (__builtin_expect(h->kind == PYADAMAS_RC_STR, 1) &&
-        __builtin_expect(pa_str_sso_fast && h->marked == PYADAMAS_RC_UNTRACKED &&
-                             h->size == (uint32_t)STR_SSO_OBJ_SIZE &&
-                             mstat_on == 0 && !rc_stats_on && pa_diag_rc_on == 0 &&
-                             !pa_has_del_classes && pa_weak_hook == NULL,
-                         1)) {
-        str_sso_free_fast(h);
-        return;
-    }
-    /* __del__ 的保活引用与「至多一次析构」。归零释放到这里时 rc==0，
-       直接交给用户 __del__ 会让其中的 retain（alias=self / append(self)）
-       命中 freed 检测。先补一份临时引用（0→1）再调用，返回后撤掉：仍有引用
-       ⇒ 已复活，保持堆链/索引登记，不跑字段 dtor、不回池、不计 free 统计。
-       DEL_CALLED 调用前置位，复活对象再次归零不再进用户析构。原子/普通模式
-       分别读写；复活早退同样回退深度闸计数并尝试排空。 */
-    int depth_held = 0;
-    if (h->kind == PYADAMAS_RC_INSTANCE && pa_has_del_classes &&
-        !(h->marked & PYADAMAS_RC_DEL_CALLED) && !pa_in_user_del &&
-        pa_instance_dunder_fn(p, 3) != NULL) {
-        if (dtor) { rc_destroy_depth++; depth_held = 1; }
-        h->marked |= PYADAMAS_RC_DEL_CALLED;
-        int is_atomic = pa_rc_atomic_enabled;
-        if (is_atomic) __atomic_store_n(&h->rc, 1, __ATOMIC_SEQ_CST);
-        else h->rc = 1;
-        pa_instance_call_del(p);
-        int64_t after = is_atomic
-                            ? (int64_t)__atomic_sub_fetch(&h->rc, 1, __ATOMIC_SEQ_CST)
-                            : (int64_t)--h->rc;
-        if (after > 0) {
-            if (depth_held) {
-                rc_destroy_depth--;
-                if (__builtin_expect(rc_destroy_depth == 0 && !rc_drain_active &&
-                                         rc_trash_len != 0, 0))
-                    rc_destroy_drain();
-            }
-            return;
-        }
-    }
-    /* __del__ 内目标仍可见，且可能复活。仅在确认最终死亡后、拆字段或回池前
-       通知旁表；也覆盖 __del__ 内新建的弱引用。 */
-    if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook(p);
-    // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
-    if (mstat_on > 0) {
-        int msl = mstat_slot();
-        mstat_free_n[msl]++;
-        if ((int)h->pad != msl) mstat_cross_n[msl]++;
-    }
-    if (rc_stats_on) stat_rc_free++;
-    if (__builtin_expect(pa_diag_rc_on != 0, 0)) pa_diag_rc_free(p, (int32_t)h->kind);
-    // **干净内联整型元组**（marked 含 ITUPLE）—— LIST 命中后整块挂回
-    // 专用池。形状由不变量保证（专用池只收这种块、变异入口清标记），无需
-    // 逐项检查；旧路径（marked 恰为 UNTRACKED 的其它元组）留在下面。
-    if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_ITUPLE)) {
-        /* 已知缺口：ITUPLE 元组的 rc_index 登记（pa_tuple_inline_finish）
- 在前就没有配套撤销，这里保持原口径以免 queue_sim 的
-           1.7M 次元组释放每块多付一条索引检查。取消登记需要同时把
-           pa_tuple_inline_finish 的登记改成「仅 unknown 探针真的需要时」
-           （编译期口径），不在本轮范围。 */
-        h->rc = 0;
-        tuple_itup_pool_put(h);
-        return;
-    }
-    // **untracked 小元组释放快路径**：kind 0 + 无位图 + 内联缓冲时
-    // list_destroy 是空操作（无元素可 dec、无位图可 free、无外部
-    // 缓冲可还），整块直接挂回内联池，省一次函数调用 + 三个分支。
-    // 条件不满足（增长过 / 混合种类）照走 dtor 原路径。
-    if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_UNTRACKED)) {
-        PyAdamasList* l = (PyAdamasList*)p;
-        /* untracked 列表（kind0/4）在分配时进过 rc_index —— unknown
-           探针（pa_unknown_is_heap）在索引维护模式下只查索引，漏登记会把
-           堆对象判成非堆。释放时必须与 tracked 一样撤销登记：池块在复用
-           前，陈旧登记会让探针对已释放地址命中，借用引用/整数巧合一旦
-           指向它就会对 rc==0 的块再 dec。索引关闭/只读时根本没登记，
-           内联守卫掉整个调用（index-off 程序 1 条可预测分支）。
- ITUPLE 元组的快路径不在此列：那是前的既有登记口径，
-           其陈旧登记录入已知缺口（见下方 ITUPLE 分支注释）。 */
-        untracked_index_del(h);
-        if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
-            if (l->elem_kind == 0 && !l->heap_bits && l->data == list_inline_at(l)) {
-                list_inline_pool_put(h);
-                return;
-            }
-        } else if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE4_BYTES) {
-            if (l->elem_kind == 0 && !l->heap_bits && l->data == list_inline_at(l)) {
-                list_inline4_pool_put(h);
-                return;
-            }
-        }
-    }
-    // **untracked leaf 不在堆链上，跳过 rc_unlink 的函数调用。**
-    //
-    // rc_unlink 的第一行就是 `if (h->marked & UNTRACKED) return;`，
-    // 但函数调用本身（call/ret + 寄存器保存）已经付了。exact-RC 模式下
-    // 字符串/range/struct 全是 untracked leaf —— bench_rc_gen 的 65 万次
-    // 释放里绝大多数是字符串，每次省一次 61 条指令的函数调用。
-    /* dtor 级联深度只统计「带 dtor 的对象」——只有它们会再 dec
-       子对象。深度闸命中时由上面的 pa_rc_dec_slow 压栈，不走到这里。 */
-    if (dtor && !depth_held) rc_destroy_depth++;
-    if (!(h->marked & PYADAMAS_RC_UNTRACKED)) rc_unlink(h);
-    else untracked_index_del(h);   /* untracked 的配对撤销，见上方列表快路径 */
-    if (dtor) dtor(p);
-    if (dtor) {
-        rc_destroy_depth--;
-        /* 深度回到 0：把闸前压下的对象在本帧（仍是原来那个最外层释放
-           调用）里迭代排空，池回收放在其后 —— 与递归版「子先于父回池」
-           的顺序一致。drain 内部再触发的排空由 rc_drain_active 挡住。 */
-        if (__builtin_expect(rc_destroy_depth == 0 && !rc_drain_active &&
-                                 rc_trash_len != 0, 0))
-            rc_destroy_drain();
-    }
-    if (h->kind == PYADAMAS_RC_STR) str_pool_put(h);
-    else if (h->kind == PYADAMAS_RC_CPYFLOAT) float_box_pool_put(h);
-    else if (h->kind == PYADAMAS_RC_LIST && h->size == (int64_t)sizeof(PyAdamasList))
-        list_pool_put(h);
-    else if (h->kind == PYADAMAS_RC_LIST &&
-             h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES)
-        list_inline_pool_put(h);
-    else if (h->kind == PYADAMAS_RC_LIST &&
-             h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE4_BYTES)
-        list_inline4_pool_put(h);
-    else if (h->kind == PYADAMAS_RC_DICT && h->size == (int64_t)sizeof(PyAdamasDict))
-        dict_pool_put(h);
-#if !PA_INST_POOL_OFF
-    else if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) {
-        /* 实例块归 slab 池（见 inst_pool_* 的约束说明）。 */
-    }
-#endif
-    else PA_DBG_FREE(h);
-}
-
-/* kind-1 区间批量释放的快路径本体。调用方已确认四条模式开关全 0。
-   与 pa_rc_dec_heap_batch 原来内联在循环里的逻辑逐位一致；抽出来是为了让
-   pa_list_self_suffix 的「丢前缀 + 丢后缀」两段只做一次模式检查、一次调用
-   （见 pa_rc_dec_heap_batch_ranges）。 */
-void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
-    int64_t i = 0;
-    /* 连续 4 个元素都「空 / 永生」时整组跳过（单字符 join 的列表元素
-       全是驻留单字节串：每元素 ~10.2 Ir -> ~7 Ir）。遇到第一个需要真处理
-       的元素就交回通用循环（该组会被重查一遍，语义不变）。
-       PYADAMAS_DEC_IMM4=0 回退。 */
-    if (__builtin_expect(pa_rt_dec_imm4 != 0, 1)) {
-        for (; i + 4 <= n; i += 4) {
-            const int64_t* q = vals + i;
-            int64_t v = q[0];
-            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
-            v = q[1];
-            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
-            v = q[2];
-            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
-            v = q[3];
-            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
-        }
-    }
-    for (; i < n; ++i) {
-        int64_t v = vals[i];
-        if (!v) continue;
-        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
-        /* 先判 rc==1 再判 kind/marked —— rc==1 是 kind-1 批量释放的
-           主流形态（列表独占元素；queue_sim 的 1.742M 次元组释放全命中），
-           而 immortal / rc>1 / rc<=0 三种通用检查对 rc==1 恒为假。重排后热
-           元素少 3~4 条比较，少数 rc!=1 的元素落到下面按**原顺序**处理，
-           语义逐位不变（immortal=0x80000000、rc>1、rc<=0 都不等于 1）。 */
-        if (__builtin_expect(h->rc == 1, 1)) {
-            // rc == 1：untracked 小元组直接挂回内联池（条件与 dec_slow 一致）。
-            // 两个字段相邻（kind/marked 各 1 字节）：合成一次 16 位比较，要求
-            // kind==LIST 且 marked 恰为 UNTRACKED。marked 还带其它位的块会落到
-            // 逐元素慢路径（只是少一次池化，语义不变）。
-            uint16_t kind_marked;
-            memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind),
-                   sizeof kind_marked);
-            // 干净内联整型元组（LIST + UNTRACKED|ITUPLE）：一次 16 位比较命中后
-            // 直接挂回专用池 —— 跳过 size/elem_kind/heap_bits/data 四项检查
-            // （专用池只收这种形状，见 rt_internal.h 的 PYADAMAS_RC_ITUPLE 不变量）。
-            if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
-                                          ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
-                /* 已知缺口：ITUPLE 元组的索引登记不撤销（前既有口径，
-                   见 pa_rc_dec_slow 同分支说明；queue_sim 的热路径）。
- 核对：queue_sim 这类「编译期无 unknown 域」的程序根本不
-                   登记（codegen 的 pa_tuple_inline_finish 调用被整段省掉），
-                   本分支不付索引成本。 */
-                h->rc = 0;
-                tuple_itup_pool_put(h);
-                continue;
-            }
-            if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
-                /* untracked 块进过 rc_index，释放前要与 tracked 一样撤销登记。
-                   索引维护开启时交回 pa_rc_dec_slow（同款配对撤销 + 入池），
-                   避免在批量热循环里多一个可能带 call 的冷分支改变寄存器分配；
-                   index-off/readonly（绝大多数基准）照旧走下面的内联池化。 */
-                if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 0)) {
-                    pa_rc_dec_slow((void*)(uintptr_t)v);
-                    continue;
-                }
-                if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
-                    PyAdamasList* t = (PyAdamasList*)(h + 1);
-                    if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
-                        // 必须归零再入池：池块的不变量是 rc==0（dec_slow 的
-                        // 「dec on freed」panic 靠它挡二次释放；留着 rc==1 会让
-                        //  stray dec 静默二次 free → 池里出现重复块 → 两个活对象
-                        // 共享一块内存）。0.274 引入时漏了这一步。
-                        h->rc = 0;
-                        list_inline_pool_put(h);
-                        continue;
-                    }
-                } else if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE4_BYTES) {
-                    PyAdamasList* t = (PyAdamasList*)(h + 1);
-                    if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
-                        h->rc = 0;
-                        list_inline4_pool_put(h);
-                        continue;
-                    }
-                }
-            }
-            pa_rc_dec_slow((void*)(uintptr_t)v);
-            continue;
-        }
-        if (h->rc == PYADAMAS_RC_IMMORTAL) continue;
-        if (h->rc > 1) {
-            h->rc--;
-            continue;
-        }
-        panic_c("refcount decrement on a freed object");
-    }
-}
-
-void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
-    if (__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                         pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0, 0)) {
-        for (int64_t i = 0; i < n; ++i) pa_rc_dec((void*)(uintptr_t)vals[i]);
-        return;
-    }
-    pa_rc_dec_heap_slice_fast(vals, n);
-}
-
-/* base 上两段区间各批量释放一次（pa_list_self_suffix 的丢前缀 + 丢后缀）：
-   模式检查只做一次、快路径只进一次（原先每段一次 pa_rc_dec_heap_batch 调用 +
-   一次模式检查）。语义与逐段调用逐位一致。 */
-void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t a1,
-                                 int64_t b1) {
-    if (b0 <= a0 && b1 <= a1) return;
-    if (__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                         pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0, 0)) {
-        for (int64_t i = a0; i < b0; ++i) pa_rc_dec((void*)(uintptr_t)base[i]);
-        for (int64_t i = a1; i < b1; ++i) pa_rc_dec((void*)(uintptr_t)base[i]);
-        return;
-    }
-    if (b0 > a0) pa_rc_dec_heap_slice_fast(base + a0, b0 - a0);
-    if (b1 > a1) pa_rc_dec_heap_slice_fast(base + a1, b1 - a1);
-}
-
-/* 表达式临时值栈：每个新堆值在产生时带着 rc=1 入栈，语句/循环/函数
-   边界按 mark 统一释放。这样不需要做活跃性分析，也不会漏掉某条路径。
-   入栈不增加计数——栈接管的是「产生者」本来就持有的那一个引用。 */
-/* 0.852（P2）：temp 栈是「执行中 vthread」的状态；P1 由全局串行语义保证同一时刻只有一个 M 跑用户代码，
-   做成 __thread 后每 M 各一份，切换 vthread 时仍由 vt_save_globals/vt_load_globals 搬进搬出。
-    M=1 语义不变。 */
-PA_MT_TLS void** temp_stack;
-PA_MT_TLS int64_t temp_len;
-PA_MT_TLS int64_t temp_cap;
 PA_MT_TLS int64_t pa_dyn_boxret;  /* 0.864：间接调用收 unknown 结果时装箱 float 返回值 */
 
 
 PA_MT_TLS int64_t pa_dyn_argbox;  /* 0.864：本次间接调用的 float 实参已装箱 */
 PA_MT_TLS int64_t pa_dyn_ret_f64;  /* 0.908（C1）：调用点要求把返回值直接给成 double 位模式 */
 
-int64_t pa_rc_mark(void) { pa_any_stats_init(); return temp_len; }
 
-
-void pa_rc_temp(void* p) {
-    if (rc_stats_on) stat_rc_temp++;
-    if (!p) return;
-    PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (temp_len == temp_cap) {
-        int64_t ncap = temp_cap ? temp_cap * 2 : 64;
-        void** ns = (void**)realloc(temp_stack, sizeof(void*) * (size_t)ncap);
-        if (!ns) panic_c("out of memory");
-        temp_stack = ns;
-        temp_cap = ncap;
-    }
-    temp_stack[temp_len++] = p;
-    if (pa_diag_rc_on > 0) pa_diag_temp("push", p, temp_len);
-}
-
-void pa_rc_cleanup(int64_t mark) {
-    if (rc_stats_on) stat_rc_cleanup++;
-    // **快速返回：栈水位没变时什么都不用做。**
-    //
-    // 实测 bench_rc_gen：cleanup 被调用 65.6 万次，但 temp 只 push 了 55 万次
-    // —— 至少 10 万次 cleanup 是空操作（`temp_len == mark`）。
-    // 原来这些也要走边界检查 + while 判断；提到最前面一次比较就能返回。
-    //
-    // 用 unsigned 比较同时覆盖 mark < 0（转成巨大值）和 mark > temp_len 两种
-    // 非法情况 —— 但为了保留原来的 panic 语义，正常路径只比较相等。
-    if (__builtin_expect((uint64_t)mark == (uint64_t)temp_len, 0)) return;
-    if (mark < 0 || mark > temp_len) panic_c("invalid temporary stack mark");
-    while (temp_len > mark) {
-        void* q = temp_stack[--temp_len];
-        if (pa_diag_rc_on > 0) pa_diag_temp("pop", q, temp_len);
-        pa_rc_dec(q);
-    }
-}
-
-/* 把临时栈上的一个新值取走：所有权转给槽/字段/返回值，cleanup 不再
-   释放它。降级器只在「刚产生、未被别名」的值上调用，所以最多命中一次；
-   从后往前找，允许中间还夹着别的临时值。 */
-void pa_rc_temp_take(void* p) {
-    if (rc_stats_on) stat_take_calls++;
-    if (!p) return;
-    // 0.286：永生值从不入栈（pa_rc_temp 跳过），无可取 —— 省掉整条
-    // 栈扫描。str_build 的字符串 take 原来每次白扫一遍。
-    PyAdamasRc* hh = (PyAdamasRc*)p - 1;
-    if (hh->rc == PYADAMAS_RC_IMMORTAL) return;
-    // **栈顶快速路径**：最常见的模式是「刚 push 就 take」（容器构造时
-    // 每个元素都这样），这时 p 就在栈顶，一次比较就能命中。
-    //
-    // 实测 bench_rc_gen：30 万次 take 共 75 万步，平均 2.5 步 —— 说明
-    // 有相当一部分不在栈顶。拆出栈顶检查后，那部分仍走原循环，但栈顶
-    // 命中的不用进循环（省掉循环变量初始化、边界判断）。
-    if (temp_len > 0 && temp_stack[temp_len - 1] == p) {
-        --temp_len;
-        if (rc_stats_on) stat_take_steps++;
-        return;
-    }
-    for (int64_t i = temp_len - 2; i >= 0; --i) {
-        if (rc_stats_on) stat_take_steps++;
-        if (temp_stack[i] == p) {
-            temp_stack[i] = temp_stack[--temp_len];
-            return;
-        }
-    }
-}
-
-/* unknown 值入临时栈：先按 RC 索引确认是堆对象，再接管调用者的引用。
-   unknown 里可能是整数，直接 pa_rc_temp 会按指针读头部。 */
-void pa_rc_temp_unknown(int64_t v) {
-    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
-    if (!v) return;
-    /* 与 inc/dec_unknown 同一份判定（P3-1b）：exact-RC 模式下 leaf 也要
-       能入临时栈，否则产生者那份引用无人接管（同族所有权洞）。 */
-    if (!pa_unknown_is_heap(v)) return;
-    pa_rc_temp((void*)(uintptr_t)v);
-}
-
-/* 程序退出前由入口函数调用：临时栈此时已经清空，把栈本身的存储还掉。 */
-void pa_rc_shutdown(void) {
-    // 临时栈里可能还有残留：正常路径上每个 mark/cleanup 都配对，
-    // 但进程退出前若栈非空（顶层表达式的临时值、异常展开中途退出等），
-    // 直接 free(temp_stack) 会让那些对象的引用计数永远停在 1 ——
-    // 它们是 untracked leaf（exact-RC 模式下不在 GC 堆链上），只能靠
-    // RC 释放，于是永久泄漏。
-    //
-    // ASan 实测 53_json 泄漏 96 字节（inline 短串，栈指向 pa_json_dumps）。
-    while (temp_len > 0) pa_rc_dec(temp_stack[--temp_len]);
-    free(temp_stack);
-    temp_stack = NULL;
-    temp_len = 0;
-    temp_cap = 0;
-    pa_any_stats_dump();
-}
-
-/* ── 闭包 ─────────────────────────────────────────────────────── */
-
-/* 闭包负载 = [code, n_caps, cell0, cell1…]。
-   code 是静态代码地址（不是堆指针）；cell 是单元素 list，闭包持有引用。 */
-void closure_destroy(void* p) {
-    int64_t* c = (int64_t*)p;
-    for (int64_t i = 0; i < c[1]; ++i) pa_rc_dec((void*)c[2 + i]);
-}
-
-void closure_gc_release(void* p) {
-    int64_t* c = (int64_t*)p;
-    for (int64_t i = 0; i < c[1]; ++i) pa_gc_unref_child((void*)c[2 + i]);
-}
-
-void* pa_closure_new(int64_t code, int64_t n_caps) {
-    if (n_caps < 0) panic_c("negative closure capture count");
-    void* p = rc_alloc(16 + 8 * n_caps, closure_destroy, closure_gc_release,
-                       PYADAMAS_RC_CLOSURE);
-    ((int64_t*)p)[0] = code;
-    ((int64_t*)p)[1] = n_caps;
-    return p;
-}
 
 /* A string leaf has no GC edges; its dormant links can hold a small value. */
 #define STR_INLINE_MAX PYADAMAS_STR_INLINE_MAX
@@ -4565,1431 +3858,6 @@ size_t gc_work_len;
    前提是 0.700 验证过的「标记期不释放任何对象」不变量 —— 线程读对象安全。
    工作栈 push/pop 用自旋锁：push 只发生在屏障 flush 与扫描内部（批量），
    不是每次写入；扫描时不持锁（gc_scan_object 内部的 push 自己加锁）。 */
-static int gc_bg_on;
-static int gc_bgstat_on;
-static int64_t gc_bg_spawns, gc_bg_terms;
-static void gc_bgstat_report(void);
-static void gc_bg_spawn(void);
-static double gc_bg_spawn_ms, gc_bg_term_ms;
-static atomic_flag gc_wq_flag = ATOMIC_FLAG_INIT;
-static atomic_int gc_bg_done;
-static atomic_int gc_bg_stop;
-
-static inline void gc_wq_acquire(void) {
-    while (atomic_flag_test_and_set_explicit(&gc_wq_flag, memory_order_acquire)) {
-    }
-}
-static inline void gc_wq_release(void) {
-    atomic_flag_clear_explicit(&gc_wq_flag, memory_order_release);
-}
-/* **0.706：标记线程的私有工作栈。**
-   线程每扫一个对象都要 push（gcbench 约 60 万次），走共享栈就要 60 万次原子 RMW
-   （~20ns/次 ≈ 12ms）。改成线程 push 到自己私有的 LIFO 数组（纯 store），
-   只有当私有栈空时才去搬共享栈里 mutator 屏障 flush 进来的对象 ——
-   原子操作从「每对象一次」降到「每批一次」。 */
-#define GC_TL_CAP 4096
-static __thread PyAdamasRc* gc_tl_stack[GC_TL_CAP];
-static __thread size_t gc_tl_len;
-static __thread int gc_in_bg_marker;
-
-static inline void gc_push_work(PyAdamasRc* h) {
-    if (gc_in_bg_marker && gc_tl_len < GC_TL_CAP) {
-        gc_tl_stack[gc_tl_len++] = h;
-        return;
-    }
-    if (gc_in_bg_marker) {
-        /* 私有栈满：整批搬进共享栈（批量，不是逐对象）。 */
-        gc_wq_acquire();
-        for (size_t i = 0; i < gc_tl_len && gc_work_len < gc_work_buf_cap; ++i)
-            gc_work[gc_work_len++] = gc_tl_stack[i];
-        gc_tl_len = 0;
-        if (gc_work_len < gc_work_buf_cap) {
-            gc_work[gc_work_len++] = h;
-            gc_wq_release();
-            return;
-        }
-        gc_wq_release();
-    } else {
-        gc_wq_acquire();
-        if (gc_work_len < gc_work_buf_cap) {
-            gc_work[gc_work_len++] = h;
-            gc_wq_release();
-            return;
-        }
-        gc_wq_release();
-    }
-    /* 两个栈都满：挂进待释放链不算对象，先直接标记失败场景下丢弃（容量按集合规模给足）。 */
-}
-static PyAdamasRc** gc_set;
-static size_t gc_set_len;
-static PyAdamasRc** gc_set_buf;
-static size_t gc_set_buf_cap;
-static PyAdamasRc** gc_tab;
-static size_t gc_tab_cap;
-static PyAdamasRc** gc_tab_buf;
-static size_t gc_tab_buf_cap;
-static void** gc_pend;
-static size_t gc_pend_len;
-static size_t gc_pend_cap;
-
-#if defined(__SANITIZE_ADDRESS__)
-#define PYADAMAS_NO_ASAN __attribute__((no_sanitize_address))
-#else
-#define PYADAMAS_NO_ASAN
-#endif
-
-size_t gc_hash(uintptr_t p) {
-    return (size_t)((p >> 4) * 11400714819323198485ull);
-}
-
-static void gc_reserve_set(size_t need) {
-    if (need <= gc_set_buf_cap) return;
-    size_t ncap = gc_set_buf_cap ? gc_set_buf_cap : 1024;
-    while (ncap < need) ncap *= 2;
-    PyAdamasRc** ns = (PyAdamasRc**)realloc(gc_set_buf, sizeof(PyAdamasRc*) * ncap);
-    if (!ns) panic_c("out of memory");
-    gc_set_buf = ns;
-    gc_set_buf_cap = ncap;
-}
-
-static void gc_pend_add(int64_t v) {
-    if (gc_pend_len == gc_pend_cap) {
-        size_t ncap = gc_pend_cap ? gc_pend_cap * 2 : 256;
-        void** ns = (void**)realloc(gc_pend, sizeof(void*) * ncap);
-        if (!ns) panic_c("out of memory");
-        gc_pend = ns;
-        gc_pend_cap = ncap;
-    }
-    gc_pend[gc_pend_len++] = (void*)(uintptr_t)v;
-}
-
-/* 集合地址表：键是负载地址，值是对应头部。minor 时集合通常远小于整堆，
-   比旧的全堆地址表便宜；major 时和旧表的规模一致。 */
-static void gc_tab_build(void) {
-    size_t cap = 64;
-    while (cap < gc_set_len * 2) cap <<= 1;
-    if (cap > gc_tab_buf_cap) {
-        free(gc_tab_buf);
-        gc_tab_buf = (PyAdamasRc**)calloc(cap, sizeof(PyAdamasRc*));
-        if (!gc_tab_buf) panic_c("out of memory");
-        gc_tab_buf_cap = cap;
-    } else {
-        memset(gc_tab_buf, 0, cap * sizeof(PyAdamasRc*));
-    }
-    gc_tab = gc_tab_buf;
-    gc_tab_cap = cap;
-    size_t mask = cap - 1;
-    for (size_t i = 0; i < gc_set_len; ++i) {
-        PyAdamasRc* h = gc_set[i];
-        size_t s = gc_hash((uintptr_t)h + (uintptr_t)PYADAMAS_RC_HDR) & mask;
-        while (gc_tab[s]) s = (s + 1) & mask;
-        gc_tab[s] = h;
-    }
-}
-
-static PyAdamasRc* gc_tab_find(uintptr_t v) {
-    if (!gc_tab_cap) return NULL;
-    size_t mask = gc_tab_cap - 1;
-    size_t s = gc_hash(v) & mask;
-    while (gc_tab[s]) {
-        if ((uintptr_t)gc_tab[s] + (uintptr_t)PYADAMAS_RC_HDR == v) return gc_tab[s];
-        s = (s + 1) & mask;
-    }
-    return NULL;
-}
-
-void gc_mark(uintptr_t v) {
-    if (!v) return;
-    /* 0.917（nanbox）：保守扫描可能拿到 tagged 堆指针，先还原成 payload 指针。 */
-    if (pa_nanbox_is_ptr((int64_t)v))
-        v = (uintptr_t)pa_nanbox_untag_ptr((int64_t)v);
-    PyAdamasRc* h = gc_tab_find(v);
-    if (!h || (h->marked & PYADAMAS_RC_MARK)) return;
-    h->marked |= PYADAMAS_RC_MARK;
-    if (gc_cons_phase) gc_cons_note(h);
-    if (gc_bg_on) gc_push_work(h); else gc_work[gc_work_len++] = h;
-}
-
-/* 静态类型已知的堆指针：直接读头部，不查表。字面量（永生）和不在本轮
-   集合里的老对象都不用标记。 */
-static void gc_mark_direct(uintptr_t v) {
-    if (!v) return;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)(v - (uintptr_t)PYADAMAS_RC_HDR);
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (!(h->marked & PYADAMAS_RC_YOUNG)) return;
-    if (h->marked & PYADAMAS_RC_MARK) return;
-    h->marked |= PYADAMAS_RC_MARK;
-    if (gc_cons_phase) gc_cons_note(h);
-    if (gc_bg_on) gc_push_work(h); else gc_work[gc_work_len++] = h;
-}
-
-PYADAMAS_NO_ASAN static void gc_scan_range(const void* begin, const void* end) {
-    uintptr_t a = (uintptr_t)begin;
-    uintptr_t b = (uintptr_t)end;
-    if (a >= b) return;
-    for (; a + sizeof(uintptr_t) <= b; a += sizeof(uintptr_t)) {
-        uintptr_t v;
-        memcpy(&v, (const void*)a, sizeof v);
-        gc_mark(v);
-    }
-}
-
-/* 位图扫描：只读置位的字。位图由 codegen 按静态类型算出，是超集
-   （宁多勿少）——少扫一个真正含指针的字就会提前释放，所以只有确实
-   「证明不可能装指针」的字才允许不置位。 */
-PYADAMAS_NO_ASAN static void gc_scan_masked(const void* base, const uint64_t* mask,
-                                            int64_t words) {
-    for (int64_t w = 0; w < words; ++w) {
-        if (!(mask[w >> 6] & ((uint64_t)1 << (w & 63)))) continue;
-        uintptr_t v;
-        memcpy(&v, (const char*)base + (size_t)w * sizeof(uintptr_t), sizeof v);
-        gc_mark(v);
-    }
-}
-
-// setjmp 会把 callee-saved 寄存器存进 jmp_buf；生成代码里常驻寄存器的
-// 堆指针（槽位提升、全局 vreg）就靠这一段兜住。
-PYADAMAS_NO_ASAN static void gc_scan_registers(void) {
-    jmp_buf regs;
-    /* pa_win_setjmp only writes 80 bytes of Win64's 256-byte jmp_buf (and
-       platform jmp_buf may leave tail padding untouched); zero first so stale
-       stack words are never scanned as conservative GC roots. */
-    memset(&regs, 0, sizeof regs);
-    if (PA_C_SETJMP(regs) == 0) gc_scan_range(&regs, (char*)&regs + sizeof regs);
-}
-
-/* 0.906：GC 抢占时扫描已停住 worker 的寄存器快照（rt_vthread.c 调用）。 */
-void pa_gc_scan_regs_range(const void* base, int64_t bytes) {
-    gc_scan_range((const char*)base, (const char*)base + bytes);
-}
-
-/* 帧记录扫描的拆分方式：正常路径一次扫完（GC_FRAMES_ALL）；诊断模式
-   把「已知堆槽」「保守槽」「临时区」拆成三遍，分别统计是哪种根在兜底。 */
-#define GC_FRAMES_ALL 0
-#define GC_FRAMES_TEMP 1
-#define GC_FRAMES_SLOTS_EXACT 2
-#define GC_FRAMES_SLOTS_CONS 3
-
-/* 从指定帧链头做完整扫描（临时区位图 + 槽）。vthread 挂起栈的精确根
-   扫描复用这一份逻辑（rt_vthread.c 的 pa_vt_gc_scan 逐 VT 调用）。 */
-void pa_gc_scan_frames_from(PyAdamasFrame* top) {
-    for (PyAdamasFrame* f = top; f; f = f->prev) {
-        if (f->scan_words > 0 && f->scan_base) {
-            if (f->scan_mask && !gc_conservative)
-                gc_scan_masked(f->scan_base, f->scan_mask, f->scan_words);
-            else
-                gc_scan_range(f->scan_base,
-                              (char*)f->scan_base +
-                                  sizeof(uintptr_t) * (size_t)f->scan_words);
-        }
-        for (int64_t i = 0; i < f->n; ++i) {
-            uintptr_t addr = (uintptr_t)f->slots[i];
-            int64_t v = *(int64_t*)(addr & ~PA_FRAME_FLAGS);
-            if (!v) continue;
-            if (addr & PA_FRAME_FLAGS) gc_mark((uintptr_t)v);
-            else gc_mark_direct((uintptr_t)v);
-        }
-    }
-}
-
-/* 保守标记一个机器字（vthread temp 栈扫描用）。 */
-void pa_gc_mark_word(uintptr_t v) { gc_mark(v); }
-
-/* 保守根只扫帧记录登记过的地址：
-   - 借来的 unknown 槽（bit1，只扫描不释放）；
-   - 带 unknown 标志的拥有槽（bit0）；
-   - 可能装指针的帧的临时区（scan_base/scan_words，按 scan_mask 位图
-     收窄；位图为 NULL 或 PYADAMAS_GC_CONSERVATIVE=1 时整段扫描）。
-   纯类型化帧和栈上的其它内容（返回地址、保存的寄存器、填充）一律
-   不扫。 */
-static void gc_scan_frames(int mode) {
-    for (PyAdamasFrame* f = pa_frame_top; f; f = f->prev) {
-        if (mode == GC_FRAMES_ALL || mode == GC_FRAMES_TEMP) {
-            if (f->scan_words > 0 && f->scan_base) {
-                if (f->scan_mask && !gc_conservative)
-                    gc_scan_masked(f->scan_base, f->scan_mask, f->scan_words);
-                else
-                    gc_scan_range(f->scan_base,
-                                  (char*)f->scan_base +
-                                      sizeof(uintptr_t) * (size_t)f->scan_words);
-            }
-        }
-        if (mode == GC_FRAMES_TEMP) continue;
-        for (int64_t i = 0; i < f->n; ++i) {
-            uintptr_t addr = (uintptr_t)f->slots[i];
-            uintptr_t low = addr & PA_FRAME_FLAGS;
-            if (mode == GC_FRAMES_SLOTS_EXACT && low) continue;
-            if (mode == GC_FRAMES_SLOTS_CONS && !low) continue;
-            int64_t v = *(int64_t*)(addr & ~PA_FRAME_FLAGS);
-            if (!v) continue;
-            if (low) gc_mark((uintptr_t)v);        // unknown / 只扫描
-            else gc_mark_direct((uintptr_t)v);     // 已知堆槽
-        }
-    }
-}
-
-void gc_scan_object(PyAdamasRc* h) {
-    void* p = (char*)h + PYADAMAS_RC_HDR;
-    switch (h->kind) {
-        case PYADAMAS_RC_STR:
-        case PYADAMAS_RC_BUFFER:  // 0.536：连续内存，元素只有标量，无出边
-            break;
-        case PYADAMAS_RC_LIST: {
-            PyAdamasList* l = (PyAdamasList*)p;
-            if (!l->data) break;
-            // exact-RC 模式：0/4 是纯数值元素（4 = 全 float，双精度位模式，
-            // 不是指针、无出边）；1 是静态类型已知的堆指针；
-            // 2/3 是推不出来的元素，保守查集合表标记。
-            if (gc_untracked_leaves) {
-                if (l->elem_kind == PA_STRVEC_KIND) {
-                    PaTextArena* a = (PaTextArena*)l->heap_bits;
-                    if (a->owner) { gc_mark_direct((uintptr_t)a->owner); break; }
-                    for (int64_t i = 0; i < l->len; ++i)
-                        if (l->data[i] > 0) gc_mark_direct((uintptr_t)l->data[i]);
-                } else if (l->elem_kind == 1)
-                    for (int64_t i = 0; i < l->len; ++i)
-                        gc_mark_direct((uintptr_t)l->data[i]);
-                else if (l->elem_kind == 2 || l->elem_kind == 3)
-                    for (int64_t i = 0; i < l->len; ++i)
-                        gc_mark((uintptr_t)l->data[i]);
-            } else {
-                for (int64_t i = 0; i < l->len; ++i) gc_mark((uintptr_t)l->data[i]);
-            }
-            break;
-        }
-        case PYADAMAS_RC_DICT: {
-            PyAdamasDict* d = (PyAdamasDict*)p;
-            int precise = gc_untracked_leaves;
-            for (int64_t i = 0; i < d->len; ++i) {
-                int64_t k = pa_dict_key_at(d, i);
-                int64_t v = pa_dict_val_at(d, i);
-                if (precise && d->key_own == 1)
-                    gc_mark_direct((uintptr_t)k);
-                else if (!precise || d->key_own == 2)
-                    gc_mark((uintptr_t)k);
-                if (precise && d->val_own == 1)
-                    gc_mark_direct((uintptr_t)v);
-                else if (!precise || d->val_own == 2)
-                    gc_mark((uintptr_t)v);
-            }
-            break;
-        }
-        case PYADAMAS_RC_RANGE:
-            // range 的负载是四个整数，没有子对象要标记。
-            break;
-        case PYADAMAS_RC_CLOSURE:
-        case PYADAMAS_RC_OBJ_GEN:
-        case PYADAMAS_RC_OBJ_DATETIME:
-        case PYADAMAS_RC_OBJ_TIMEDELTA:
-        case PYADAMAS_RC_OBJ_PATH:
-        case PYADAMAS_RC_OBJ_DEQUE:
-        case PYADAMAS_RC_OBJ_FILE:
-        case PYADAMAS_RC_OBJ_AWAIT:
-        case PYADAMAS_RC_OBJ_TIMEOUT:
-        case PYADAMAS_RC_OBJ_CLASS:
-        case PYADAMAS_RC_OBJ_COMPLEX:
-        case PYADAMAS_RC_OBJ_EXCVALUE:
-        case PYADAMAS_RC_OBJ_TB:
-        case PYADAMAS_RC_OBJ_RANDOM:
-        case PYADAMAS_RC_OBJ_MATCH:
-        case PYADAMAS_RC_OBJ_REGEX:
-        case PYADAMAS_RC_OBJ_PROC:
-        case PYADAMAS_RC_OBJ_POPEN:
-        case PYADAMAS_RC_OBJ_EVENT:
-        case PYADAMAS_RC_OBJ_LOCK:
-        case PYADAMAS_RC_OBJ_QUEUE:
-        case PYADAMAS_RC_OBJ_TASKGROUP:
-        case PYADAMAS_RC_OBJ_TEMPLATE:
-        case PYADAMAS_RC_OBJ_INTERP:
-        case PYADAMAS_RC_OBJ_VT:
-        case PYADAMAS_RC_OBJ_CHAN:
-        case PYADAMAS_RC_OBJ_SEM:
-        case PYADAMAS_RC_OBJ:
-        case PYADAMAS_RC_INSTANCE: {
-            // 闭包负载 = [code, n_caps, cell…]，cell 都是堆上的 list；
-            // exact-RC 模式下可以精确标记。OBJ / INSTANCE 形态不固定
-            // （异常、文件、类实例），仍按保守扫描。
-            if (h->kind == PYADAMAS_RC_CLOSURE && gc_untracked_leaves) {
-                int64_t* c = (int64_t*)p;
-                for (int64_t i = 0; i < c[1]; ++i) gc_mark_direct((uintptr_t)c[2 + i]);
-                break;
-            }
-            for (int64_t off = 0; off + (int64_t)sizeof(uintptr_t) <= h->size;
-                 off += (int64_t)sizeof(uintptr_t)) {
-                uintptr_t v;
-                memcpy(&v, (const char*)p + off, sizeof v);
-                gc_mark(v);
-            }
-            break;
-        }
-        default:
-            break;
-    }
-}
-
-void pa_gc_add_roots(void** roots, int64_t n_roots) {
-    if (!roots || n_roots <= 0) return;
-    if (gc_n_globals + n_roots > gc_globals_cap) {
-        int64_t ncap = gc_globals_cap ? gc_globals_cap : 64;
-        while (ncap < gc_n_globals + n_roots) ncap *= 2;
-        void** ns = (void**)realloc(gc_globals, sizeof(void*) * (size_t)ncap);
-        if (!ns) panic_c("out of memory");
-        gc_globals = ns;
-        gc_globals_cap = ncap;
-    }
-    // 根表本身是静态存储，这里只复制槽地址。
-    for (int64_t i = 0; i < n_roots; ++i) gc_globals[gc_n_globals++] = roots[i];
-}
-
-void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
-    /* 诊断 / 收窄回退开关：整个进程只在这里各读一次环境变量，之后全都
-       走缓存全局，分配热路径不碰。 */
-    if (getenv("PYADAMAS_GC_STATS")) {
-        gc_stats_on = 1;
-        atexit(gc_stats_dump);
-    }
-    if (getenv("PYADAMAS_GC_CONSERVATIVE")) gc_conservative = 1;
-    {
-        const char* st = getenv("PYADAMAS_GC_STRATEGY");
-        if (st && *st) {
-            gc_strategy_name = st;
-            if (strcmp(st, "off") == 0 || strcmp(st, "none") == 0) {
-                gc_off_req = 1;
-            } else if (strstr(st, "incr")) {
-                gc_incr_mark_on = 1;
-                if (strstr(st, "thread")) gc_thread_req = 1;
-            } else if (strcmp(st, "rc") == 0) {
-                // 纯 RC：不做环收集（会漏检循环引用），等价旧 GC_DISABLE。
-                gc_off_req = 1;
-            }
-        }
-        // 阈值可调：PYADAMAS_GC_THRESHOLD_MB 覆盖 young 阈值（major = 4x）。
-        const char* mb = getenv("PYADAMAS_GC_THRESHOLD_MB");
-        if (mb && *mb) {
-            long v = strtol(mb, NULL, 10);
-            if (v > 0) {
-                young_threshold = (int64_t)v * 1024 * 1024;
-                major_threshold = young_threshold * 4;
-            }
-        }
-    }
-    /* 增量标记总开关（0.330）：=1 启用分片标记 + 删除/插入屏障；默认 0
-       同步标记（现状）。只读 "1"，"0"/未设都关，flag-off 零变化。 */
-    { const char* im = getenv("PYADAMAS_GC_INCR_MARK"); if (im && im[0] == '1') gc_incr_mark_on = 1; }
-    { const char* th = getenv("PYADAMAS_GC_THREAD"); if (th && th[0] == '1' && gc_incr_mark_on) gc_bg_on = 1; }
-    if (gc_thread_req && gc_incr_mark_on) gc_bg_on = 1;
-    { const char* bs = getenv("PYADAMAS_GC_BGSTATS"); if (bs && bs[0] == '1') gc_bgstat_on = 1; }
-    if (gc_bgstat_on) atexit(gc_bgstat_report);
-    pa_gc_incr_mark_fast = gc_incr_mark_on;
-    // 0.884：per-M 堆模式（跨 M 路由 + per-M 记账）。
-    {
-        const char* pm = getenv("PYADAMAS_HEAP_PER_M");
-        int vt_m = 1;
-        const char* ms = getenv("PYADAMAS_VT_M");
-        if (ms) { vt_m = atoi(ms); if (vt_m < 1) vt_m = 1; }
-        if (pm && pm[0] == '0') pa_heap_per_m_fast = 0;
-        else if (pm && pm[0] == '1') pa_heap_per_m_fast = 1;
-        else pa_heap_per_m_fast = (vt_m > 1) ? 1 : 0;
-    }
-#if !defined(_WIN32)
-    /* Only per-M heaps accept routed releases. Initialize before starting workers. */
-    pthread_mutex_init(&g_heaps[0].pend_lock, NULL);
-    if (pa_heap_per_m_fast) {
-        for (int i = 1; i < 16; ++i) pthread_mutex_init(&g_heaps[i].pend_lock, NULL);
-    }
-#endif
-    if (getenv("PYADAMAS_DEBUG_ROUTE"))
-        fprintf(stderr, "[route] per_m=%d\n", pa_heap_per_m_fast);
-    // 索引叶子模式：保守回退关掉（字符串回到旧的全跟踪口径）。
-    gc_leaf_mode = !gc_conservative;
-    if (gc_leaf_mode) atexit(leaf_index_shutdown);
-    /* 索引自检：PYADAMAS_RC_INDEX_SELFTEST=1 静默跑（失败 panic），
-       =2 额外打印一行 PASS 摘要。放在建根之前，此时堆是空的。 */
-    { const char* stenv = getenv("PYADAMAS_RC_INDEX_SELFTEST");
-      if (stenv) rc_index_selftest(stenv[0] == '2'); }
-    gc_globals = NULL;
-    gc_n_globals = 0;
-    gc_globals_cap = 0;
-    pa_gc_add_roots(roots, n_roots);
-    gc_stack_top = (uintptr_t)stack_top;
-    // 嵌入/基准场景可以关掉循环收集，只靠引用计数（会漏检环）。
-    if (gc_off_req || getenv("PYADAMAS_GC_DISABLE")) return;
-    gc_ready = 1;
-}
-
-/* 入口调用：按环境变量打开 RC/GC 统计。统计关闭时热路径只有一个
-   可预测的全局分支。 */
-void pa_rc_stats_init(void) {
-    if (getenv("PYADAMAS_RT_SELFTEST")) pa_rt_selftest();
-    if (getenv("PYADAMAS_WEAKREF_SELFTEST")) pa_weakref_selftest();
-    /*（bt2）：运行期快路径总开关（默认开，=0 全回退）。 */
-    {
-        const char* e = getenv("PYADAMAS_RC_FASTPATH");
-        if (e != NULL && e[0] == '0' && e[1] == 0) rc_fastpath_on = 0;
-    }
-    /* self_suffix 的 queue 前进内联释放（默认开，=0 回退行为）。
-       在序言一次性解析环境变量，热路径只读一个全局字节。 */
-    {
-        const char* e = getenv("PYADAMAS_SUFFIX_ITUP_FAST");
-        if (e != NULL && e[0] == '0' && e[1] == '\0') pa_rc_suffix_itup_fast = 0;
-    }
-    /* 合并快判位要在宿主动态开关都定下来之后刷新一次（含 suffix 开关）。 */
-    pa_rc_mode_refresh();
-    if (!getenv("PYADAMAS_RC_STATS")) return;
-    rc_stats_on = 1;
-    atexit(rc_stats_dump);
-    pa_rc_mode_refresh();
-}
-
-/* 整程序无 unknown 值、不涉及 asyncio/生成器时，入口调用这里关掉
-   存活堆索引；此后 rc_index_put/del/has 都是空操作。RC 变精确后，
-   字符串这类叶子对象也移出 GC 堆链（不可能成环，RC 归零即释放）。 */
-/* 编译器证明本模块不需要「反查这个字是不是堆对象」时调用。
- *
- * 与 pa_disable_unknown_index 的区别：
- *   - disable：索引彻底不建，所有查询失败（exact-RC，要求代码里没有任何
- *     unknown 值参与 dec —— 由编译器静态证明）；
- *   - readonly：索引不维护，查询也返回失败，但**允许**代码里存在 unknown
- *     值，只是那些 unknown 必须走容器位图 / 帧记录等不依赖索引的路径。
- *
- * 实测收益：bench_rc_gen 这类「大量短命容器 + 大存活堆」的负载，索引的
- * 插入删除占 22ms（102ms → 80ms），而它一个查询都没用到。 */
-void pa_set_index_readonly(void) {
-    rc_index_readonly = 1;
-}
-
-void pa_disable_unknown_index(void) {
-    rc_index_off = 1;
-    gc_untracked_leaves = 1;
-}
-
-void pa_gc_unref_child(void* p) {
-    if (!p) return;
-    PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (gc_phase) {
-        gc_phase_dec(h, p);
-        return;
-    }
-    // release 回调只在收集期间调用；这里兜底按正常引用释放。
-    pa_rc_dec(p);
-}
-
-/* 生成器帧的堆槽释放（GC release 与异常逃出共用）：清扫阶段顺带清零，
-   之后重复调用是空操作；trial/restore 阶段只调整计数、不动槽。 */
-typedef struct PyAdamasExcSave PyAdamasExcSave;
-void pa_exc_free_save_chain(PyAdamasExcSave* s);
-
-void pa_gen_slot_release(int64_t* slot, int64_t own) {
-    int64_t v = *slot;
-    if (!v) return;
-    // **非 trial/restore 阶段一律清零。**
-    //
-    // 原来只在 sweep 阶段清槽：普通销毁路径（协程异常收尾 + 正常收尾都跑
-    // gcrel）上槽里会留一个已释放的指针，第二次释放就撞野指针 ——
-    // `refcount decrement on a freed object`。
-    //
-    // 不能在 trial/restore 阶段清：那时只是试算计数，帧的内容之后还要用。
-    if (gc_phase != GC_PHASE_TRIAL && gc_phase != GC_PHASE_RESTORE) *slot = 0;
-    // own: 1 = 堆、2 = 可能非堆（注册表）、3 = 异常对象、4 = save 链。
-    //
-    // 3/4 是生成器 except 块里挂起时 exc_leave 写进帧槽的非 RC 对象：
-    // 3 是 PyAdamasException*（裸 malloc），4 是 PyAdamasExcSave* 链。
-    // 必须走各自的释放函数，不能 pa_rc_dec（那会按 RC 头读到 malloc 块前面）。
-    // 0.680：trial/restore 阶段**只能试算，不能真释放**——帧的内容之后还要用。
-    // 上面那句 `*slot = 0` 已经按这条不变量跳过，但 3/4 分支自己无条件 exc_free
-    // 并清槽，把不变量绕过去了：生成器在 `except` 里 yield、随后任意一次 minor GC，
-    // gen 帧是被跟踪对象，trial pass 会真 free 掉那个异常对象并清零，restore 阶段
-    // 看到 0 回滚不了 → 恢复后 `raise` 变 RuntimeError（实测）。
-    const bool trial_phase = gc_phase == GC_PHASE_TRIAL || gc_phase == GC_PHASE_RESTORE;
-    if (own == 3) {
-        if (trial_phase) return;
-        exc_free((PyAdamasException*)(uintptr_t)v);
-        *slot = 0;
-        return;
-    }
-    if (own == 4) {
-        if (trial_phase) return;
-        pa_exc_free_save_chain((PyAdamasExcSave*)(uintptr_t)v);
-        *slot = 0;
-        return;
-    }
-    if (own == 2) pa_rc_dec_unknown(v);
-    else pa_rc_dec((void*)(uintptr_t)v);
-}
-
-void gc_drain(void) {
-    while (gc_work_len) gc_scan_object(gc_work[--gc_work_len]);
-}
-
-/* 增量收集收尾：晋升存活对象、释放清扫期攒下的引用、复位状态。 */
-static void gc_incr_finish(void) {
-    gc_defer_flush();   /* 0.705: deferred secondary buffers */
-    /* 0.703：确保后台标记线程已退出，再释放工作栈。 */
-    if (gc_bg_on) {
-        double _t0 = gc_bgstat_on ? gc_now_ms() : 0.0;
-        atomic_store_explicit(&gc_bg_stop, 1, memory_order_release);
-        while (!atomic_load_explicit(&gc_bg_done, memory_order_acquire)) { }
-        atomic_store_explicit(&gc_bg_stop, 0, memory_order_release);
-        if (gc_bgstat_on) { gc_bg_term_ms += gc_now_ms() - _t0; gc_bg_terms++; }
-    }
-    // **重算 old_bytes，不要在旧值上累加。**
-    //
-    // gc_set 里的对象是本轮**全部**存活对象（major 时就是整堆），它们的
-    // 字节数必须**覆盖**而不是叠加到 old_bytes 上。原来写成 `old_bytes +=`
-    // 会让每轮翻倍，major_threshold = old_bytes * 2 随之暴涨……但更糟的是
-    // 分片清扫路径下 gc_set 被反复遍历，old_bytes 累加到失真，阈值反而
-    // 变得比实际堆小，触发 28 万次 GC（实测 gc_runs=283676）。
-    int64_t live_bytes = 0, freed = 0;
-    for (size_t i = 0; i < gc_set_len; ++i) {
-        PyAdamasRc* h = gc_set[i];
-        if (!h) { ++freed; continue; }
-        /* 保留 __del__ 已调用位（存活对象可能已析构过并被复活）。 */
-        h->marked = (uint8_t)(h->marked & PYADAMAS_RC_DEL_CALLED);
-        live_bytes += h->size + PYADAMAS_RC_HDR;
-    }
-    old_bytes = live_bytes;
-    // **先把 gc_phase 复位，再处理 gc_pend。**
-    //
-    // 顺序反了会死循环：pa_rc_dec 看到 gc_phase != 0 就把对象重新登记进
-    // gc_pend（gc_phase_dec 的 INCR_MARK 分支），而这里正在遍历 gc_pend ——
-    // 对象永远释放不掉。实测 174_gc_construct_roots 漏 21KB 就是这个原因。
-    gc_phase = GC_PHASE_NONE;
-    pa_rc_mode_refresh();
-    gc_mark_sweep = 0;
-    gc_incr_state = 0;
-    gc_incr_remaining = 0;
-    pa_rc_mode_refresh();
-    __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);   /* 本轮增量做完，清标志 */
-    gc_set = NULL;
-    gc_set_len = 0;
-    gc_tab = NULL;
-    gc_tab_cap = 0;
-    gc_work = NULL;
-    gc_work_len = 0;
-    gc_sweeping = 0;
-    // 现在 gc_phase 是 0，pa_rc_dec 会走正常释放路径。
-    // 注意 pa_rc_dec 可能级联释放更多对象（改 gc_pend 吗？不会 —— 此时
-    // gc_phase 已为 0，走的是直接 free 路径）。
-    int64_t pend_n = gc_pend_len;
-    gc_pend_len = 0;
-    for (int64_t i = 0; i < pend_n; ++i) pa_rc_dec(gc_pend[i]);
-    stat_gc_live = old_bytes;
-    alloc_since_gc = 0;
-    // 按 Go pacer 公式重算下一轮 minor 阈值（同 gc_collect 里的逻辑）。
-    {
-        int64_t live = old_bytes;
-        int64_t roots = (int64_t)temp_len * (int64_t)sizeof(void*);
-        int64_t target = live + (live + roots);
-        if (target < (int64_t)PYADAMAS_GC_THRESHOLD)
-            target = (int64_t)PYADAMAS_GC_THRESHOLD;
-        young_threshold = target;
-    }
-    // 至少连续两轮空扫才退避，避免刚完成晋升就推迟第一轮真实回收。
-    alloc_since_major = 0;
-    if (freed) gc_zero_free_streak = 0;
-    else if (gc_zero_free_streak < 3) ++gc_zero_free_streak;
-    int64_t mt = old_bytes * (gc_zero_free_streak >= 2 ? 1 << gc_zero_free_streak : 2);
-    const int64_t floor = 4 * (int64_t)PYADAMAS_GC_THRESHOLD;
-    major_threshold = mt < floor ? floor : mt;
-    if (gc_stats_on) gc_major_freed = freed;
-}
-
-/* 推进增量标记/清扫。**有界步数**，由分配点驱动（Go 的 mark assist）。 */
-/* ── 写屏障（照抄 Go 的 Dijkstra 插入屏障）────────────────────
- *
- * Go 的写屏障（runtime/mwbbuf.go）：标记期间任何指针写入，都把**新值**
- * 记进每 P 的缓冲区；缓冲区满了就 flush，把里面指向白色对象的指针标记
- * 成灰色并放进标记队列。这样「标记开始后才建立的可达关系」不会漏标。
- *
- * 我们的情况：增量标记期间对象图会变（13_gc 里 a.next = b 就是例子）。
- * 没有屏障的话：a 在标记前已被扫描（标记成黑色），之后 a.next = b 写入，
- * b 永远扫不到 → 被误判为垃圾回收掉 → 段错误。
- *
- * 本地化：不做每 P 缓冲区（我们单线程、没有 P），直接「写入即标灰」。
- * 代价是每次写入多一次判断 + 可能的入队，换来正确性。 */
-/* Go 的 allocate-black：标记期间新分配的对象直接标黑。
- *
- * 理由（Go 的设计文档同样如此）：新分配的对象一定可达（刚被创建，
- * 调用方还持有引用），所以它不可能在本轮被回收；而且它可能引用更老的
- * 对象 —— 但那些老对象要么已经被扫描过、要么会在后续队列里被扫到。
- *
- * 不标黑会怎样：新对象在 gc_set 里没有位置（gc_set 是标记开始时拍的
- * 快照），清扫阶段扫不到它 —— 它会被当成垃圾 free 掉，而调用方还拿着
- * 指针。这正是 13_gc 段错误的原因。
- *
- * 注意：标黑只对**本轮集合内**的对象有意义，但新对象不在集合里，所以
- * 这里只是把它从「可能被扫到」变成「明确跳过」—— 实际实现是：让
- * gc_free_body 不碰它，靠 rc 正常释放。 */
-/* Go 的 allocate-black：标记期间新分配的对象**直接视为存活**。
- *
- * 关键点：新对象不在本轮 gc_set 快照里，所以清扫阶段扫不到它 ——
- * 它天然不会被 GC 回收。**不能**给它打 MARK 位：MARK 位的语义是
- * 「本轮集合内、已标记存活」，而新对象根本不在集合里，打上去会让
- * 后续逻辑（gc_incr_finish 的晋升循环、增量清扫）把它当成集合成员
- * 处理，反而漏掉它 —— 实测 174_gc_construct_roots 漏 21KB。
- *
- * 所以这里是**空操作**，只作为语义占位：新对象靠 RC 正常释放，
- * 不参与本轮 GC。真正需要保证的是「新对象引用的老对象不被误回收」，
- * 那由写屏障负责（见 gc_write_barrier）。 */
-static void gc_alloc_black(PyAdamasRc* h) {
-    (void)h;
-}
-
-/* **0.702：缓冲式写屏障（照 Go wbBuf 的思路）。**
-   原来每次屏障直调 gc_mark：读对象头（可能跨缓存行、冷）、查 IMMORTAL/YOUNG/
-   MARK 三个位、再推标记栈 —— 每次几条指令 + 一到两次可能未命中的 cache 访问。
-   改成先把裸指针存进缓冲，满了再批量走 gc_mark：屏障本体缩成
-   「门控 + 一次 store + 一次自增 + 比较」，把去重和入栈摊销到批量上，
-   且批量遍历缓冲是顺序访问（预取友好）。
-
-   正确性：标记栈上的对象只是「待扫描」，扫描发生在标记结束时统一进行；
-   本缓冲里的值同理 —— **只要在进入清扫之前把缓冲排空**，就不会漏标。
-   排空点：gc_incr_step 的 state1→2 转换前、gc_incr_finish 开头、以及本函数
-   满缓冲时。三者覆盖全部「标记结束」路径。 */
-#define GC_WB_CAP 4096
-static int64_t gc_wb_buf[GC_WB_CAP];
-static size_t gc_wb_len;
-
-static void gc_wb_flush(void) {
-    size_t n = gc_wb_len;
-    gc_wb_len = 0;
-    for (size_t i = 0; i < n; ++i) gc_mark((uintptr_t)gc_wb_buf[i]);
-}
-
-static void gc_write_barrier(int64_t v) {
-    // 只在标记阶段生效；清扫/空闲阶段写入不需要屏障。
-    if (gc_incr_state != 1) return;
-    if (!v) return;
-    gc_wb_buf[gc_wb_len++] = v;
-    if (gc_wb_len == GC_WB_CAP) gc_wb_flush();
-}
-
-void pa_gc_write_barrier(int64_t v) { gc_write_barrier(v); }
-
-#if !defined(_WIN32)
-/* 0.703: background marker thread body. */
-static void* gc_bg_marker(void* arg) {
-    (void)arg;
-    gc_in_bg_marker = 1;
-    gc_tl_len = 0;
-    for (;;) {
-        if (atomic_load_explicit(&gc_bg_stop, memory_order_acquire)) break;
-        PyAdamasRc* h = NULL;
-        if (gc_tl_len) {
-            h = gc_tl_stack[--gc_tl_len];   /* 私有栈优先，无原子操作 */
-        } else {
-            gc_wq_acquire();
-            if (gc_work_len) h = gc_work[--gc_work_len];
-            gc_wq_release();
-        }
-        if (!h) break;
-        gc_scan_object(h);
-        if (gc_stats_on) ++gc_incr_objs;
-    }
-    /* 退出前把私有栈里的残余搬回共享栈，让 mutator 的 termination 能看见。 */
-    if (gc_tl_len) {
-        gc_wq_acquire();
-        for (size_t i = 0; i < gc_tl_len && gc_work_len < gc_work_buf_cap; ++i)
-            gc_work[gc_work_len++] = gc_tl_stack[i];
-        gc_tl_len = 0;
-        gc_wq_release();
-    }
-    gc_in_bg_marker = 0;
-    atomic_store_explicit(&gc_bg_done, 1, memory_order_release);
-    return NULL;
-}
-#endif
-
-static void gc_bgstat_report(void) {
-    fprintf(stderr, "[bgstats] spawns=%lld spawn_ms=%.2f | term_waits=%lld term_ms=%.2f\n",
-            (long long)gc_bg_spawns, gc_bg_spawn_ms, (long long)gc_bg_terms, gc_bg_term_ms);
-}
-
-static void gc_bg_spawn(void) {
-#if defined(_WIN32)
-    /* Win64 运行期暂无线程池：后台标记线程关闭，走纯增量标记。 */
-    gc_bg_on = 0;
-#else
-    pthread_t t;
-    atomic_store_explicit(&gc_bg_done, 0, memory_order_release);
-    double _t0 = gc_bgstat_on ? gc_now_ms() : 0.0;
-    if (pthread_create(&t, NULL, gc_bg_marker, NULL) != 0) { gc_bg_on = 0; return; }
-    pthread_detach(t);
-    if (gc_bgstat_on) { gc_bg_spawn_ms += gc_now_ms() - _t0; gc_bg_spawns++; }
-#endif
-}
-
-/* 所有清扫共用两阶段协议。必须在释放首个本体前交还全部白对象的出边，
-   否则死→活边残留在 rc 上，或后续 release 会看见已拆掉的对象。
-   大集合两次分片之间会恢复用户代码，弱引用也必须在第一片前全部失效。 */
-static void gc_begin_sweep(void) {
-    gc_phase = GC_PHASE_SWEEP;
-    gc_sweeping = 1;
-    pa_rc_mode_refresh();
-    for (size_t i = 0; i < gc_set_len; ++i) {
-        PyAdamasRc* h = gc_set[i];
-        if ((h->marked & PYADAMAS_RC_MARK) || h->rc == PYADAMAS_RC_IMMORTAL) continue;
-        void* p = (char*)h + PYADAMAS_RC_HDR;
-        if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook(p);
-        if (pa_rc_release_of(h)) pa_rc_release_of(h)(p);
-    }
-}
-
-static void gc_sweep_major(size_t budget) {
-    while (gc_incr_sweep_pos < gc_set_len && budget-- > 0) {
-        size_t pos = gc_incr_sweep_pos++;
-        PyAdamasRc* h = gc_set[pos];
-        if (gc_stats_on && gc_incr_state) ++gc_incr_objs;
-        if ((h->marked & PYADAMAS_RC_MARK) || h->rc == PYADAMAS_RC_IMMORTAL) continue;
-        if (rc_stats_on) ++stat_gc_freed;
-        gc_free_body(h);
-        gc_set[pos] = NULL;
-    }
-    if (gc_incr_sweep_pos == gc_set_len) gc_incr_finish();
-}
-
-static void gc_stats_major_slice(double start, int step) {
-    double ms = gc_now_ms() - start;
-    gc_major_ms += ms;
-    if (step) { ++gc_incr_calls; gc_incr_ms += ms; }
-    if (!gc_incr_state) gc_stats_report(1, gc_major_size, gc_major_freed, gc_major_ms);
-}
-
-static void gc_incr_advance(void);
-static void gc_incr_step_body(void) {
-    double start = gc_stats_on ? gc_now_ms() : 0;
-    gc_incr_advance();
-    if (gc_stats_on) gc_stats_major_slice(start, 1);
-}
-
-/* 未拿到收集许可时，保留下一次分配点重试的倒计数。 */
-static void gc_incr_step(void) {
-    if (!pa_vt_gc_may_collect()) { gc_incr_remaining = GC_INCR_STRIDE; return; }
-    gc_incr_step_body();
-    pa_vt_gc_leave();
-}
-static void gc_incr_advance(void) {
-    // 本轮做完后重新装填，直到整个清扫完成。
-    gc_incr_remaining = GC_INCR_STRIDE;
-    __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);   /* 增量有待办 */
-    int budget = GC_MARK_BUDGET;
-    if (gc_incr_state == 1) {
-        if (gc_bg_on) {
-            /* 标记在后台线程跑；线程排空后由 mutator 做 mark-termination。
-               线程退出后屏障可能又推进新对象 —— 这里同步排掉残余，
-               **不重新起线程**（每次 pthread_create ~50us，实测让 thread 模式
-               比纯增量还慢 10%）。残余量很小（屏障缓冲 4K 一批）。 */
-            if (!atomic_load_explicit(&gc_bg_done, memory_order_acquire)) return;
-            gc_wb_flush();
-            gc_wq_acquire();
-            budget = (int)gc_work_len;
-            gc_wq_release();
-            while (budget-- > 0) {
-                PyAdamasRc* wh = NULL;
-                gc_wq_acquire();
-                if (gc_work_len) wh = gc_work[--gc_work_len];
-                gc_wq_release();
-                if (!wh) break;
-                gc_scan_object(wh);
-                if (gc_stats_on) ++gc_incr_objs;
-            }
-            gc_wq_acquire();
-            budget = (int)gc_work_len;
-            gc_wq_release();
-            if (budget > 0) return;   /* 还有残余，下一轮继续 */
-        } else {
-            while (gc_work_len && budget-- > 0) { gc_scan_object(gc_work[--gc_work_len]); if (gc_stats_on) ++gc_incr_objs; }
-        }
-        if (gc_work_len == 0) {
-            // 最后一批屏障可能又标灰了对象；其传递闭包同样要在清扫前扫完。
-            gc_wb_flush();
-            if (gc_work_len) return;
-            gc_begin_sweep();
-            gc_sweep_major(gc_set_len);
-        }
-        return;
-    }
-    gc_sweep_major(GC_SWEEP_BUDGET);
-}
-
-/* 诊断模式的根扫描顺序：先精确根（已知堆槽），再保守根（临时区、
-   unknown 槽、寄存器），每一段都排空工作栈。根集合最终仍是并集，
-   与一次扫完等价；区别只是能统计「第二、三段新标记的对象」——它们
-   就是没有精确根能到、只被保守根维持的那批（误报保留的直接度量）。 */
-static void gc_scan_roots_split(void) {
-    gc_scan_frames(GC_FRAMES_SLOTS_EXACT);
-    gc_drain();
-    gc_cons_phase = 1;
-    gc_cons_src = 0;
-    gc_scan_frames(GC_FRAMES_TEMP);
-    gc_drain();
-    gc_cons_src = 1;
-    gc_scan_frames(GC_FRAMES_SLOTS_CONS);
-    gc_drain();
-    gc_cons_src = 2;
-    gc_scan_registers();
-    pa_vt_gc_scan_parked_regs();
-    gc_drain();
-    gc_cons_phase = 0;
-}
-
-static double gc_now_ms(void);
-static double gc_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
-}
-
-static void gc_free_body(PyAdamasRc* h) {
-    // 清扫绕过 dtor，弱引用节点必须自行从旁表摘链。
-    if (h->kind == PYADAMAS_RC_WEAKREF) pa_weakref_dtor_forward((char*)h + PYADAMAS_RC_HDR);
-    rc_unlink(h);
-    if (pa_rc_kind_is_obj_payload(h->kind))
-        free_attached_exception((char*)h + PYADAMAS_RC_HDR, h->size);
-    if (h->kind == PYADAMAS_RC_LIST) {
-        PyAdamasList* l = (PyAdamasList*)((char*)h + PYADAMAS_RC_HDR);
-        // 合并分配的小列表：data 内联在头块尾部，随 free(h) 一起还掉。
-        if (l->data != list_inline_at(l)) free(l->data);
-        // 逐元素堆位图也是堆内存，必须一起还掉（GC 清扫路径不走 list_destroy）。
-        free(l->heap_bits);
-        l->heap_bits = NULL;
-    } else if (h->kind == PYADAMAS_RC_DICT) {
-        PyAdamasDict* d = (PyAdamasDict*)((char*)h + PYADAMAS_RC_HDR);
-        free(d->entries);
-        free(d->order);
-        free(d->index);
-    } else if (h->kind == PYADAMAS_RC_STR) {
-        // 非 ASCII 串可能挂着懒码点索引（GC 清扫不走 str_pool_put）。
-        str_cp_index_free((PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR));
-    } else if (h->kind == PYADAMAS_RC_BUFFER) {
-        // 0.537：buffer 的连续内存块（GC 清扫路径不走 buffer_destroy）。
-        pa_buffer_release_data((char*)h + PYADAMAS_RC_HDR);
-    }
-#if !PA_INST_POOL_OFF
-    if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) return;
-#endif
-    PA_DBG_FREE(h);
-}
-
-/* 退出快速释放（PYADAMAS_FAST_EXIT，默认开，=0 回退）：与 gc_free_body 同一套
-   kind 分支，但**跳过 rc_unlink** —— 退出时堆链与 RC 索引页表马上整表丢弃，
-   逐对象摘链/删索引是纯记账。只用于 pa_gc_shutdown 的「整堆皆垃圾」阶段。 */
-static void gc_free_body_fast_exit(PyAdamasRc* h) {
-    if (h->kind == PYADAMAS_RC_WEAKREF) pa_weakref_dtor_forward((char*)h + PYADAMAS_RC_HDR);
-    if (pa_rc_kind_is_obj_payload(h->kind))
-        free_attached_exception((char*)h + PYADAMAS_RC_HDR, h->size);
-    if (h->kind == PYADAMAS_RC_LIST) {
-        PyAdamasList* l = (PyAdamasList*)((char*)h + PYADAMAS_RC_HDR);
-        if (l->data != list_inline_at(l)) free(l->data);
-        free(l->heap_bits);
-    } else if (h->kind == PYADAMAS_RC_DICT) {
-        PyAdamasDict* d = (PyAdamasDict*)((char*)h + PYADAMAS_RC_HDR);
-        free(d->entries);
-        free(d->order);
-        free(d->index);
-    } else if (h->kind == PYADAMAS_RC_STR) {
-        str_cp_index_free((PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR));
-    } else if (h->kind == PYADAMAS_RC_BUFFER) {
-        pa_buffer_release_data((char*)h + PYADAMAS_RC_HDR);
-    }
-    /* 实例块是 slab（inst_pool_refill 一次 malloc 64 个 stride，块是子切片，
-       不能单独 free）——与 gc_free_body 同口径挂回池。 */
-#if !PA_INST_POOL_OFF
-    if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) return;
-#endif
-    PA_DBG_FREE(h);
-}
-
-/* PYADAMAS_FAST_EXIT（默认开，=0 回退）：退出清扫跳过逐对象摘链/删索引。 */
-static int pa_rt_fast_exit_on(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char* e = getenv("PYADAMAS_FAST_EXIT");
-        on = !(e != NULL && e[0] == '0' && e[1] == '\0');
-    }
-    return on;
-}
-
-/* ── 增量标记（照抄 Go 的并发标记结构，本地化为 RC+GC 混合）─────
- *
- * Go 的做法（src/runtime/mgcmark.go 的 gcDrain）：
- *   1. 标记工作放在全局队列（gcWork）+ 每 P 本地队列；
- *   2. 后台 worker goroutine 不断从队列取对象、扫描、把子对象入队；
- *   3. 写屏障保证「标记期间新写入的指针」也被记录，不会漏标；
- *   4. 分配速率太快时，分配方（mutator）自己「辅助」标记（mark assist）。
- *
- * 我们的情况：单线程、没有 goroutine 调度，但**有天然的分片点** ——
- * 每次 rc_alloc 都是一次「回到运行时的机会」。所以：
- *
- *   - gc_collect 不再一口气标完，只做根扫描 + 启动增量标记；
- *   - 每次 rc_alloc 推进固定预算（GC_MARK_BUDGET 个对象）；
- *   - 队列清空后进入清扫阶段，同样按预算分片；
- *   - 全程 gc_phase 非 0，rc_alloc 的触发逻辑要尊重它。
- *
- * 这就是 Go 的 mark assist 思想：**让分配方为 GC 付账**，把一次几毫秒的
- * 停顿摊成几百次几十微秒的小步。 */
-
-
-static void gc_collect_body(int major);
-static void gc_collect(int major) {
-    // 显式收集也不能在分片之间覆盖尚未完成的快照。
-    if (gc_phase) return;
-    if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gc] collect major=%d\n", major);
-    /* dtor 级联（含深链闸待排空的 rc_trash）期间不发起新收集。
-       级联中途的父容器已摘链、子引用还挂在它的缓冲里，新开的 major GC
-       会把这批「只有半死父容器指向」的对象当垃圾 free 掉，随后 dtor
-       继续 dec 已释放块（基线可复现的 UAF，见 118 文档）。收集推迟到级联
-       结束后的下一次分配：分配记账/阈值不清，gc_need_check 也保持置位，
-       所以只是延后，不会漏收。 */
-    if (__builtin_expect(rc_destroy_depth != 0 || rc_trash_len != 0, 0)) return;
-    if (!pa_vt_gc_may_collect()) return;
-    /* A parked owner may be inside a destructor with a detached batch. */
-    if (!pa_heap_per_m_fast || !pa_heap()->pend_draining) gc_collect_body(major);
-    pa_vt_gc_leave();
-}
-static void gc_collect_body(int major) {
-    if (!gc_ready || !heap_head || !gc_stack_top) {
-        alloc_since_gc = 0;
-        return;
-    }
-    /* 诊断模式：单独计本回合耗时，并把「保守根兜底」计数清零。 */
-    double st0 = 0;
-    if (gc_stats_on) {
-        st0 = gc_now_ms();
-        for (int i = 0; i < 3; ++i) {
-            gc_cons_objs[i] = 0;
-            gc_cons_bytes[i] = 0;
-        }
-    }
-    double t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0, t6 = 0;
-    if (getenv("PYADAMAS_GC_TIMING")) t0 = gc_now_ms();
-
-    // 1. 组装本轮集合。
-    if (major) {
-        gc_reserve_set(gc_tracked_count);
-        gc_set_len = 0;
-        for (PyAdamasRc* h = heap_head; h; h = h->next) {
-            /* 保留 __del__ 已调用位。 */
-            h->marked = (uint8_t)(PYADAMAS_RC_YOUNG |
-                                 (h->marked & PYADAMAS_RC_DEL_CALLED));
-            gc_set_buf[gc_set_len++] = h;
-        }
-        young_len = 0;
-        old_bytes = 0;
-    } else {
-        gc_reserve_set(young_len);
-        if (young_len) memcpy(gc_set_buf, young_buf, sizeof(PyAdamasRc*) * young_len);
-        gc_set_len = young_len;
-        young_len = 0;
-    }
-    gc_set = gc_set_buf;
-    if (gc_set_len == 0) {
-        alloc_since_gc = 0;
-        return;
-    }
-    if (rc_stats_on) {
-        stat_gc_runs++;
-        if (major) stat_gc_major++;
-        else stat_gc_minor++;
-    }
-    if (gc_set_len > gc_work_buf_cap) {
-        free(gc_work_buf);
-        gc_work_buf = (PyAdamasRc**)malloc(sizeof(PyAdamasRc*) * gc_set_len);
-        if (!gc_work_buf) panic_c("out of memory");
-        gc_work_buf_cap = gc_set_len;
-    }
-    gc_work = gc_work_buf;
-    gc_work_len = 0;
-    gc_tab_build();
-    /* IMMORTAL（rc = INT64_MIN）对象语义上是永久根，但它们既不在
-       gc_globals 里、也不在栈/寄存器上（例如 sys_stream_files 只是
-       C 静态数组），根扫描扫不到。必须在集合装配后显式标活并入队，
-       否则 minor 的 trial-deletion 会把它当垃圾清扫掉 —— 实测
-       sys.stdout/sys.stderr 的文件对象被 minor GC 误 free。 */
-    for (size_t i = 0; i < gc_set_len; ++i) {
-        PyAdamasRc* ih = gc_set[i];
-        if (ih->rc == PYADAMAS_RC_IMMORTAL)
-            gc_mark((uintptr_t)ih + (uintptr_t)PYADAMAS_RC_HDR);
-    }
-    /* A major collection cannot infer these roots from positive RC alone.
-       Workers are quiescent; mark only entries in this collection set. */
-    if (major && pa_heap_per_m_fast) {
-        PaHeap* hp = pa_heap();
-        pending_lock(hp);
-        for (PaPendingBatch* b = pending_head(hp); b; b = b->next)
-            for (size_t i = 0; i < b->len; ++i) gc_mark((uintptr_t)(b->items[i] + 1));
-        pending_unlock(hp);
-    }
-    if (t0) t1 = gc_now_ms();
-
-    gc_mark_sweep = major;
-    if (major) {
-        gc_incr_sweep_pos = 0;
-        if (gc_stats_on) {
-            gc_major_size = gc_set_len;
-            gc_major_ms = 0;
-            gc_stats_roots(1);
-        }
-        for (int64_t i = 0; i < gc_n_globals; ++i)
-            gc_mark((uintptr_t)*(void**)gc_globals[i]);
-        pa_exc_mark_saved();
-        for (int64_t i = 0; i < temp_len; ++i) gc_mark((uintptr_t)temp_stack[i]);
-        // 分段统计会同步排空工作栈；增量标记时不能让诊断改变工作分布。
-        if (gc_stats_on && !gc_incr_mark_on) gc_scan_roots_split();
-        else {
-            gc_scan_frames(GC_FRAMES_ALL);
-            gc_scan_registers();
-            pa_vt_gc_scan_parked_regs();
-        }
-        pa_vt_gc_scan();   /* 挂起 vthread 的帧链 + temp 栈 */
-        if (t0) t2 = gc_now_ms();
-        if (gc_incr_mark_on) {
-            gc_incr_state = 1;
-            gc_incr_remaining = GC_INCR_STRIDE;
-            __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);
-            gc_phase = GC_PHASE_INCR_MARK;
-            pa_rc_mode_refresh();
-            if (gc_bg_on) gc_bg_spawn();
-        } else {
-            gc_wb_flush();
-            gc_drain();
-            gc_begin_sweep();
-            if (gc_set_len < GC_INCR_MIN_SET) {
-                gc_sweep_major(gc_set_len);
-            } else {
-                // 白对象已交还出边。后续分片只释放本体；片间的普通 dec
-                // 暂存到 gc_pend，以免释放仍在快照里的存活对象。
-                gc_incr_state = 2;
-                gc_incr_remaining = GC_INCR_STRIDE;
-                __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);
-                gc_phase = GC_PHASE_INCR_MARK;
-                pa_rc_mode_refresh();
-            }
-        }
-        if (gc_stats_on) gc_stats_major_slice(st0, 0);
-        if (t0) fprintf(stderr, "[gc] major roots=%.2f ms state=%d\n", t2 - t1, gc_incr_state);
-        return;
-    } else {
-        // 2. 试探减计数：集合内对象之间的出边全部减掉。
-        gc_phase = GC_PHASE_TRIAL;
-        pa_rc_mode_refresh();
-        for (size_t i = 0; i < gc_set_len; ++i) {
-            PyAdamasRc* h = gc_set[i];
-            if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
-        }
-        if (t0) t2 = gc_now_ms();
-
-        // 3. 根：减完仍 > 0 的说明被集合外引用；再保守扫帧记录和寄存器兜住
-        //    unknown 局部槽这类「借来的」引用（它们不计入 rc）。exact-RC 模式下
-        //    所有引用都归某个槽/临时值/容器所有，真实 rc 已经够用。
-        for (size_t i = 0; i < gc_set_len; ++i) {
-            PyAdamasRc* h = gc_set[i];
-            /* IMMORTAL 的 rc 是 INT64_MIN，用 `rc > 0` 判定会把它当死对象；
-               它已经在集合装配后被标活，这里再放行一次作为防御。 */
-            if ((h->rc > 0 || h->rc == PYADAMAS_RC_IMMORTAL) &&
-                !(h->marked & PYADAMAS_RC_MARK)) {
-                h->marked |= PYADAMAS_RC_MARK;
-                gc_work[gc_work_len++] = h;
-            }
-        }
-        if (!gc_untracked_leaves) {
-            if (gc_stats_on) {
-                gc_stats_roots(1);
-                gc_scan_roots_split();
-            } else {
-                gc_scan_frames(GC_FRAMES_ALL);
-                gc_scan_registers();
-                pa_vt_gc_scan_parked_regs();
-            }
-            pa_vt_gc_scan();   /* 挂起 vthread 的帧链 + temp 栈 */
-        } else if (gc_stats_on) {
-            // exact-RC 模式：所有引用都归槽/临时值/容器所有，没有保守根。
-            gc_stats_roots(0);
-        }
-        gc_drain();
-        if (t0) t3 = gc_now_ms();
-
-        // 4. 恢复存活对象的出边计数。
-        gc_phase = GC_PHASE_RESTORE;
-        pa_rc_mode_refresh();
-        for (size_t i = 0; i < gc_set_len; ++i) {
-            PyAdamasRc* h = gc_set[i];
-            if ((h->marked & PYADAMAS_RC_MARK) && pa_rc_release_of(h))
-                pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
-        }
-        if (t0) t4 = gc_now_ms();
-    }
-
-    // 5. minor 的集合内引用已经试减，只需交还集合外的引用。
-    gc_begin_sweep();
-    int64_t freed = 0;
-    for (size_t i = 0; i < gc_set_len; ++i) {
-        PyAdamasRc* h = gc_set[i];
-        /* IMMORTAL 永不回收（集合装配时已标活，这里再兜一次）。 */
-        if (h->rc == PYADAMAS_RC_IMMORTAL) continue;
-        if (h->marked & PYADAMAS_RC_MARK) continue;
-        if (rc_stats_on) stat_gc_freed++;
-        freed++;
-        gc_free_body(h);
-        /* 释放过的槽清空：后面的晋升阶段还要遍历这张表，而这里的 free
-           可能把整页还给系统（Windows 的堆管理器会直接 decommit），
-           再去读 h->marked 就是访问已释放内存。放在这里清空，晋升阶段
-           只需要判空，语义上与「marked 里没有 MARK」完全等价。 */
-        gc_set[i] = NULL;
-    }
-    gc_sweeping = 0;
-    gc_phase = GC_PHASE_NONE;
-    pa_rc_mode_refresh();
-    gc_mark_sweep = 0;
-    if (t0) t5 = gc_now_ms();
-
-    // 6. 晋升：本轮存活的新生代变成老生代。被清扫掉的槽已经是 NULL，
-    // 这里不能再解引用它们。
-    for (size_t i = 0; i < gc_set_len; ++i) {
-        PyAdamasRc* h = gc_set[i];
-        if (!h) continue;
-        /* 保留 __del__ 已调用位，复活对象再次归零时不再进用户析构。 */
-        h->marked = (uint8_t)(h->marked & PYADAMAS_RC_DEL_CALLED);
-        old_bytes += h->size + PYADAMAS_RC_HDR;
-    }
-    // 7. 清扫期攒下的老对象引用，现在按正常 RC 释放（可能级联）。
-    for (size_t i = 0; i < gc_pend_len; ++i) pa_rc_dec(gc_pend[i]);
-    gc_pend_len = 0;
-    if (t0) t6 = gc_now_ms();
-
-    size_t n_set = gc_set_len;
-    gc_set = NULL;
-    gc_set_len = 0;
-    gc_tab = NULL;
-    gc_tab_cap = 0;
-    gc_work = NULL;
-    gc_work_len = 0;
-    stat_gc_live = old_bytes;
-    alloc_since_gc = 0;
-    // **按 Go pacer 的思路算下一轮 minor 的触发阈值。**
-    //
-    // 原来 young_threshold 是固定 2MB，与存活堆大小无关：小堆上太保守
-    // （频繁扫描），大堆上又太激进（扫得贵却没换来回収量）。
-    //
-    // Go 的目标堆公式（docs/gc-guide 的 GOGC 一节）：
-    //     Target heap = Live heap + (Live heap + GC roots) * GOGC / 100
-    // 即「下次收集前允许再分配的新内存 ≈ 存活堆 * GOGC%」。
-    //
-    // 取 GOGC=100（新分配量达到存活堆一倍时再收集），下限 PYADAMAS_GC_THRESHOLD
-    // （2MB）—— 与 Go 的 4MiB 最小堆同理，避免小堆上阈值退化到几百字节、
-    // 每次分配都触发收集。
-    {
-        int64_t live = old_bytes;
-        int64_t roots = (int64_t)temp_len * (int64_t)sizeof(void*);
-        int64_t target = live + (live + roots);   /* GOGC=100 */
-        if (target < (int64_t)PYADAMAS_GC_THRESHOLD)
-            target = (int64_t)PYADAMAS_GC_THRESHOLD;
-        young_threshold = target;
-    }
-    if (gc_stats_on) gc_stats_report(0, n_set, freed, gc_now_ms() - st0);
-    if (t0)
-        fprintf(stderr,
-                "[gc] %s n=%zu freed=%lld live=%lld tab=%.2f trial=%.2f mark=%.2f "
-                "restore=%.2f sweep=%.2f pend=%.2f ms\n",
-                major ? "major" : "minor", n_set, (long long)freed,
-                (long long)old_bytes, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4,
-                t6 - t5);
-}
-
-void pa_gc_collect(void) { gc_collect(1); }
-
-// 程序退出：所有还活着的堆对象（包括环）一次性还给系统。
-void pa_gc_shutdown(void) {
-    pa_class_names_shutdown();
-    pa_any_stats_dump();
-    pa_heap_drain_all();
-    // 分片清扫开始前已交还白对象的出边。必须真正扫完，否则下面的
-    // 全堆 release 会对剩余白对象重复交还。退出时已经没有并行 mutator。
-    while (gc_incr_state) gc_incr_step_body();
-    // Future 和挂起帧中的异常记录可长于值本体，整堆清扫前先交还这些引用。
-    pa_exc_detach_values();
-    // 先放掉全局根：sys.argv 的字符串在 exact-RC 模式下不在 GC 堆链上，
-    // 只能靠 RC 释放（见 pa_sys_argv_shutdown 的注释）。
-    pa_sys_argv_shutdown();
-    // 常量 float 盒缓存持有引用：必须**在堆链清扫之前**归还。默认（索引
-    // 叶子模式）盒不在链上，但 PYADAMAS_GC_CONSERVATIVE=1 时盒是 tracked
-    // 对象、随链 free；清扫后再 dec 会读已释放的头。池本身留到最后清。
-    pa_any_float_cache_shutdown();
-    // **先按「整堆都是垃圾」的 sweep 口径把出边交出来，再统一 free。**
-    //
-    // 字符串（以及 exact-RC 模式的其它叶子）不在堆链上，只靠 RC 释放：
-    // 如果直接 free 容器，它们引用着的字符串永远到不了 rc==0，LeakSanitizer
-    // 会报 Direct leak。以前字符串全在链上、随链一起 free 所以看不出来；
-    // 0.321 起字符串是索引叶子，必须在释放容器之前减掉这些边。
-    //
-    // 语义与 major sweep 完全一致（gc_mark_sweep=1：集合内子对象本来就要
-    // 跟着 free，不参与 dec；集合外叶子由 gc_phase_dec 的就地释放 / gc_pend
-    // 处理），只是这里没有 trial/mark —— 退出时一切皆垃圾。
-    gc_sweeping = 1;
-    gc_mark_sweep = 1;
-    gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
-    gc_phase = GC_PHASE_SWEEP;
-    pa_rc_mode_refresh();
-    /*（bt2）：堆里从未出现过非永生 untracked/leaf 对象时，release 阶段
-       对全 tracked 出边是纯空转（sweep 相位下 gc_phase_dec 只查 MARK 位就
-       返回）—— 整段跳过。链上对象全部由本函数后面的 fast-exit 循环释放，
-       语义不变；只要出现过任何叶子就完全走原路径。见 gc_untracked_seen。 */
-    if (__builtin_expect(gc_untracked_seen || !rc_fastpath_on, 1)) {
-        for (PyAdamasRc* h = heap_head; h; h = h->next) {
-            if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
-        }
-    }
-    gc_phase = GC_PHASE_NONE;
-    pa_rc_mode_refresh();
-    gc_mark_sweep = 0;
-    // **先还清扫期攒下的「集合外」引用，再 free 整条堆链。**
-    //
-    // 增量标记打开时（PYADAMAS_GC_INCR_MARK=1）gc_pend 里可能混进「链上、
-    // 但仍属集合内」的对象（gc_phase_dec 的 INCR_MARK 分支不区分新老对象）。
-    // 原来顺序是先 `while (heap_head) gc_free_body()` 再 dec pend：链上对象
-    // 已被 free，pend 里还指着它们 → ASan heap-use-after-free（读已释放的
-    // rc 头）。先 dec 会让这些对象的引用归零、顺手从链上摘掉，后续 free 循环
-    // 只剩真正没人引用的对象；集合外叶子也照旧在此处级联释放。
-    {
-        size_t pn = gc_pend_len;
-        gc_pend_len = 0;
-        for (size_t i = 0; i < pn; ++i) pa_rc_dec(gc_pend[i]);
-    }
-    if (pa_heap_per_m_fast) pa_heap_drain_all();
-    /* PYADAMAS_FAST_EXIT（默认开，=0 回退）：退出时整堆都是垃圾，用不摘链/
-       不删索引的快速释放替代 gc_free_body，最后整表释放索引页。必须放在
-       release 阶段与 gc_pend dec 之后（那两步仍会查索引）。per-M 堆不共用
-       这条路径（索引页按 M 分离，收尾在下面统一切）。 */
-    if (!pa_heap_per_m_fast && pa_rt_fast_exit_on()) {
-        while (heap_head) {
-            PyAdamasRc* h = heap_head;
-            heap_head = h->next;
-            gc_free_body_fast_exit(h);
-        }
-        /* 索引里现在全是已释放块的陈旧登记：整表释放（退出路径不再查索引；
-           留着反而会让 rc_shutdown 的残留临时值探针命中悬空地址）。索引本来就
-           没建（exact-RC 关索引）时跳过：leaf_index_shutdown 要扫满桶表，
-           在热退出路径上是固定 ~56K Ir。 */
-        if (rc_index_off == 0) {
-            leaf_index_shutdown();
-            rc_page_shutdown();
-        }
-    } else {
-        while (heap_head) gc_free_body(heap_head);
-    }
-    gc_sweeping = 0;
-    alloc_since_gc = 0;
-    alloc_since_major = 0;
-    old_bytes = 0;
-    young_len = 0;
-    free(young_buf);
-    young_buf = NULL;
-    young_cap = 0;
-    free(gc_globals);
-    gc_globals = NULL;
-    gc_n_globals = 0;
-    gc_globals_cap = 0;
-    free(gc_work_buf);
-    gc_work_buf = NULL;
-    gc_work_buf_cap = 0;
-    free(gc_set_buf);
-    gc_set_buf = NULL;
-    gc_set_buf_cap = 0;
-    free(gc_tab_buf);
-    gc_tab_buf = NULL;
-    gc_tab_buf_cap = 0;
-    free(gc_pend);
-    gc_pend = NULL;
-    gc_pend_len = 0;
-    gc_pend_cap = 0;
-    // 分配器缓存也要还掉。字符串池和列表 freelist 是**纯缓存**：
-    // 回收对象时不立刻 free，而是挂进池里等复用。进程退出时这些块
-    // 还挂在池里，既不在 GC 堆链上、也没有所有者 ——
-    // ASan 的 LeakSanitizer 会把它们报成「Direct leak」（实测每个用例
-    // 120-464 字节，来自 sys.argv 等全局字符串）。
-    //
-    // 这不影响正确性（进程都要退出了），但会让 ASan 的泄漏报告淹没有
-    // 价值的信号。顺手还掉，也顺便验证 shutdown 路径是完整的。
-    for (int i = 0; i < STR_POOL_CLASSES; ++i) {
-        while (str_pool[i]) {
-            PyAdamasRc* h = str_pool[i];
-            str_pool[i] = h->next;
-            free(h);
-        }
-        str_pool_count[i] = 0;
-    }
-    str_slab_shutdown();
-    pa_text_shutdown();
-    str_sso_budget = STR_POOL_MAX_SMALL;
-    pa_gen_release_report();
-    while (list_pool) {
-        PyAdamasRc* h = list_pool;
-        list_pool = h->next;
-        free(h);
-    }
-    list_pool_count = 0;
-    while (pa_list_inline_pool) {
-        PyAdamasRc* h = pa_list_inline_pool;
-        pa_list_inline_pool = h->next;
-        free(h);
-    }
-    pa_list_inline_pool_count = 0;
-    while (pa_list_inline4_pool) {
-        PyAdamasRc* h = pa_list_inline4_pool;
-        pa_list_inline4_pool = h->next;
-        free(h);
-    }
-    pa_list_inline4_pool_count = 0;
-    // 内联整型元组专用池（同 list_inline_pool：纯缓存，退出时还掉）。
-    while (pa_tuple_itup_pool) {
-        PyAdamasRc* h = pa_tuple_itup_pool;
-        pa_tuple_itup_pool = h->next;
-        free(h);
-    }
-    pa_tuple_itup_pool_count = 0;
-    // float 盒 freelist：缓存引用已在入口归还，清扫过程也可能把盒挂进来。
-    while (float_box_pool) {
-        PyAdamasRc* h = float_box_pool;
-        float_box_pool = h->next;
-        free(h);
-    }
-    float_box_pool_count = 0;
-    // 0.888：per-M 模式下清理所有 M 的索引页表与共享表（atexit 只清当前 M）。
-    if (pa_heap_per_m_fast) {
-        int64_t saved = pa_cur_m;
-        for (int m = 0; m < 16; ++m) {
-            pa_cur_m = m;
-            leaf_index_shutdown();
-            rc_page_shutdown();
-        }
-        int csaved = idx_ctx_shared;
-        idx_ctx_shared = 1;
-        leaf_index_shutdown();
-        rc_page_shutdown();
-        idx_ctx_shared = csaved;
-        pa_cur_m = saved;
-    }
-    // dict 池也要清空（头块和寄存的缓冲都是裸 malloc，必须 free）。
-    for (int i = 0; i < dict_pool_count; ++i) {
-        free(dict_pool[i].entries);
-        free(dict_pool[i].order);
-        free(dict_pool[i].index);
-        free(dict_pool[i].h);
-    }
-    dict_pool_count = 0;
-    pa_list_buf_pool_shutdown();
-    // 本线程的深链析构回灌栈（只在触发过深度闸时才会分配；正常退出
-    // 时它已排空，这里只是还缓存）。
-    free(rc_trash);
-    rc_trash = NULL;
-    rc_trash_len = 0;
-    rc_trash_cap = 0;
-    // 异常子系统的全局表（handler freelist / 挂起表 / 登记表 / 嵌套节点）。
-    // 见 pa_exc_shutdown 的说明：都是缓存，但不清会让 LeakSanitizer 报一堆
-    // 没有信息量的 Direct leak。
-    pa_exc_shutdown();
-}
 
 /* 分模块编译：init 是模块顶层生成的 void(void)，ready 是模块 .bss 里的
    一次性标志。标志在调用前设置，初始化失败不会重试（与 Python 移除
@@ -6000,59 +3868,6 @@ void pa_import_module(int64_t* ready, void (*init)(void)) {
     init();
 }
 
-/* 生成代码调用的入口（codegen 直接 emit call pa_rc_inc）。
-   运行时内部的其他 .c 用头文件里的 static inline 版本，不经过这里。 */
-void pa_rc_inc(void* p) {
-    if (!p) return;
-    PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (h->rc <= 0) { pa_rc_inc_slow(p); return; }
-    if (pa_rc_stats_on_fast) { pa_rc_inc_slow(p); return; }
-    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
-        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
-        return;
-    }
-    h->rc++;
-}
-
-void pa_rc_dec(void* p) {
-    if (!p) return;
-    PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
-        pa_rc_dec_slow(p);   /* 原子模式统一走慢路径（CAS 归零/跨 M 路由） */
-        return;
-    }
-    if (pa_rc_stats_on_fast || pa_gc_phase_fast || h->rc <= 1) {
-        pa_rc_dec_slow(p);
-        return;
-    }
-    h->rc--;
-}
-
-/* 程序退出时释放全局根（lower 的 release_globals 发这个调用；开关
-   PYADAMAS_EXIT_DEC_ELIDE，默认开，=0 时 lower 直接发 pa_rc_dec，本函数不发射）。
-
-   动机：类实例一定在 GC 堆链上（pa_obj_new → rc_alloc 的 tracked 分支），而
-   pa_gc_shutdown 就在这几条 dec 之后，按「整堆皆垃圾」口径把链上所有对象
-   统一 release + free。在没有 __del__ 的类（pa_has_del_classes == 0）时，
-   逐个实例做 RC 级联只是把同一批对象先走一遍 dtor/unlink/池回收，再让
-   gc_shutdown 走第二遍 —— 纯重复工作（binary_trees 深树实测占 Ir 约 35%）。
-   其余值（str/list/dict/…）仍走 pa_rc_dec：untracked 叶子不在链上，必须靠
-   RC 归零回池；tracked 容器重复 dec 也无害（gc_shutdown 不依赖 rc）。
-
-   安全性：跳过实例 dec 时，其字段的出边由 gc_shutdown 的 release 阶段交出
-   （与 dtor 同一份生成代码，只是不调 __del__），叶子照常在 rc 归零时释放；
-   有 __del__ 的类保留原逐对象路径（__del__ 的退出时序不变）。 */
-void pa_rc_dec_exit(void* p) {
-    if (p != NULL && __builtin_expect(pa_has_del_classes == 0, 1)) {
-        PyAdamasRc* h = (PyAdamasRc*)p - 1;
-        if (h->kind == PYADAMAS_RC_INSTANCE &&
-            !(h->marked & (PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_LEAF)))
-            return;   /* 交给 pa_gc_shutdown 整链释放 */
-    }
-    pa_rc_dec(p);
-}
 
 /* ── weakref 最小切片（0.953 第 2 步）：旁表 + 释放钩子 ────────────────
    对象布局：RC 头 + payload{target, next, prev, shared}。target 是目标 payload 指针，
@@ -6154,4 +3969,4 @@ void pa_weakref_selftest(void) {
     }
     fprintf(stderr, "[weakref-selftest] PASS\n");
 }
-static void pa_weakref_dtor_forward(void* p) { pa_weakref_dtor(p); }
+void pa_weakref_dtor_forward(void* p) { pa_weakref_dtor(p); }

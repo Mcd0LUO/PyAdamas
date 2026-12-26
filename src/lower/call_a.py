@@ -1,77 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_call_a.py —— selfhost/lower_call.py 尾段（行限再切，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_call.py → lower_call_a.py → lower_call2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
+# 本文件：lower_call_a.py —— gen_call 之后的调用助手。
+# 顺序契约：lower_call_b.py → lower_call.py → lower_call_c.py → lower_call_gen.py → lower_call_a.py → lower_call2.py
 # ── R43-SPLIT-HEADER 结束 ──
-                if gl != "keyword reverse:":
-                    unsup("sorted keyword")
-                kv: list[Node] = n.groups[ig8].kids
-                if len(kv) != 1:
-                    unsup("sorted keyword reverse shape")
-                ktxt: str = kv[0].head
-                if ktxt == "Constant(True)":
-                    rev8 = True
-                elif ktxt == "Constant(False)":
-                    rev8 = False
-                else:
-                    unsup("sorted reverse value")
-            ig8 += 1
-        sv8: int = sorted_src_value(m, f, env, args8[0], st8)
-        if hask8:
-            # T-COV B17：sorted(key=) —— 先按 key 建键表，再 pa_list_sorted_by。
-            et8: str = sk_seq_elem_ty(m.imports, st8n)
-            if et8 == "":
-                unsup("sorted on " + st8)
-            out8: str = st8n
-            if ty_is_list_ty(st8n) == 0:
-                out8 = "list[" + et8 + "]"
-            kinfo8: list[str] = ["unknown", "unknown", "-1", "0"]
-            sk_key_info(m, env, keyn8, et8, kinfo8)
-            sop8: int = -1
-            if kinfo8[2] != "-1":
-                sop8 = int(kinfo8[2])
-            keys8: int = sk_build_keys(m, f, env, sv8, et8, keyn8, kinfo8[0],
-                                       kinfo8[1], sop8, int(kinfo8[3]))
-            # stage0 builtin_seq.cpp：key= 路径的 reverse 用 ~kind 编码（负数 =
-            # 按键降序，相等键仍按原下标升序），不再排完再 pa_list_reverse。
-            kav8: int = seq_sort_kind(kinfo8[0])
-            if rev8:
-                kav8 = -kav8 - 1
-            kdv8: int = e_const_int(m, f, kav8)
-            dcs8: int = e_const_str(m, f, intern_str(m, seq_sort_desc(m.imports, kinfo8[0])))
-            r8k: int = e_call_rt(m, f, "pa_list_sorted_by", out8,
-                                 [sv8, keys8, kdv8, dcs8])
-            rc_temp_push_borrowed(m, f, r8k)
-            return r8k
-        kind8: int = 0
-        keytxt8: str = ""
-        out8b: str = st8n
-        if ty_is_list_ty(st8n) == 1:
-            kind8 = sorted_kind_ty(m.imports, st8n)
-            keytxt8 = sorted_key_text(m.imports, st8n)
-        elif ty_is_tuple_ty(st8) == 1:
-            # T-COV B17：sorted(tuple) —— stage0 seq_as_list 直接把 tuple
-            # 交给 pa_sorted_list（运行期 tuple/list 同表示），结果 list[元素]。
-            et8t: str = sk_seq_elem_ty(m.imports, st8)
-            if et8t == "":
-                unsup("sorted on " + st8)
-            kind8 = seq_sort_kind(et8t)
-            keytxt8 = seq_sort_desc(m.imports, et8t)
-            out8b = "list[" + et8t + "]"
-        else:
-            unsup("sorted on " + st8)
-        if kind8 < 0:
-            unsup("sorted on " + st8)
-        # stage0 的 pa_sorted_list 第 2 实参 = 元素 kind（见 sorted_kind_ty）；
-        # reverse=True 是排序后再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
-        kindv8: int = e_const_int(m, f, kind8)
-        key8: int = e_const_str(m, f, intern_str(m, keytxt8))
-        r8: int = e_call_rt(m, f, "pa_sorted_list", out8b, [sv8, kindv8, key8])
-        rc_temp_push_borrowed(m, f, r8)
-        if rev8:
-            e_call_rt_void(m, f, "pa_list_reverse", [r8])
-        return r8
-    return gen_call_bound_name(m, f, env, n, fn0, cnm)
 
 
 def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: str) -> int:

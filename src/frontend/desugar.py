@@ -1,7 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：desugar.py —— selfhost/desugar.py 第 1/2 段（原行 1-665，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：desugar.py → desugar_class.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
+# 本文件：desugar.py —— 脱糖入口与顶层助手。
+# 顺序契约：desugar.py → desugar_class.py → desugar_dataclass.py
 # ── R43-SPLIT-HEADER 结束 ──
 # selfhost/desugar.py —— pa 写的 AST 脱糖遍（对应 src/syntax/desugar*.cpp）
 #
@@ -1110,53 +1109,3 @@ def dc0_prepare(m: Node) -> None:
             continue
         out.append(st)
     m.kids = out
-class Desugarer:
-    lambda_id: int
-    gen_id: int
-    map_arg_id: int
-    defs: dict[str, Node]
-    pending: list[Node]
-    fn_stack: list[Node]
-    class_fields: list[dict[str, Node]]
-    allow_map: bool
-    allow_filter: bool
-    allow_range: bool
-    allow_slice: bool
-    known: dict[str, int]
-    lower_wrappers: bool
-
-    def __init__(self) -> None:
-        self.lambda_id = 0
-        self.gen_id = 0
-        self.map_arg_id = 0
-        self.defs = {}
-        self.pending = []
-        self.fn_stack = []
-        self.class_fields = []
-        self.allow_map = True
-        self.allow_filter = True
-        self.allow_range = True
-        self.allow_slice = True
-        self.known = {}
-        self.lower_wrappers = False
-        self.srcpath = ""
-        names: list[str] = [
-            'staticmethod', 'classmethod', 'property', 'setter',
-            'getter', 'deleter', 'dataclass', 'abstractmethod',
-            'override', 'final', 'global_enum', 'global_str',
-            'member', 'unique', 'wraps', 'lru_cache',
-            'cache', 'contextmanager', 'cached_property',
-            'total_ordering', 'no_type_check', 'flag', 'nonmember',
-            'overload', 'runtime_checkable', 'singledispatch',
-            'singledispatchmethod', 'dataclass_transform', 'deprecated',
-            'type_check_only', 'sealed', 'coroutine', 'enum',
-        ]
-        for nm in names:
-            self.known[nm] = 1
-
-    def plain_decorators(self, kids: list[Node]) -> bool:
-        # The public AST expands only unrecognized bare-name decorators.
-        for d in kids:
-            if node_class(d) != 'Name' or desugar_name_of(d) == '' or desugar_name_of(d) in self.known:
-                return False
-        return True

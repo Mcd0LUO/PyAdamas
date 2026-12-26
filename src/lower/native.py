@@ -1,14 +1,19 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_native.py ——新增段（无语料基线整文件；native 模块成员表 + 网关降级）。
-# 顺序契约：lower_base.py → lower_ir.py → lower_import.py → lower_native.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
+# 本文件：lower_native.py —— native 成员表与网关降级。
+# 顺序契约：lower_import.py → lower_native.py
 # ── R43-SPLIT-HEADER 结束 ──
+def cls_id_hash(s: str) -> int:
+    # fnv1a64（类 id；有符号 int64 文本口径）。
+    # 末尾用 cast_u64→cast_i64 归一化符号（pyadamas 的 int 本就是 i64 位模式；
+    # CPython 侧 shim 用同两内建做补码回绕，两边一致）。
+    data: list[int] = u_utf8(s)
     h: int = 1469598103934665603
     i: int = 0
     while i < len(data):
         h = u_mul64(h ^ data[i], 1099511628211)
         i += 1
     return cast_i64(cast_u64(h))
+
 # ──网关：native 模块成员表（B03 from-import + B04 import 模块）──────────
 # 背景：canonical lower 此前只认 sys/time 的少量 native 成员，`import <module>` /
 # `from <module> import ...` 一律 fail-closed（语料缺口 B04 179 / B03 41）。

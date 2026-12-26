@@ -29,6 +29,8 @@ _FILENAME = {
     "lower_set.py": "sets.py",
     "lower_stmt_z.py": "bindings.py",
     "desugar_class.py": "class_desugar.py",
+    "parser_methods2.py": "parser_methods2.py",
+    "parser_main.py": "parser_main.py",
 }
 
 

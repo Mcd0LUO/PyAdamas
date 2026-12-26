@@ -2232,18 +2232,15 @@ void* pa_obj_new(int64_t size, void (*dtor)(void*), void (*release)(void*));
 /* 值类型 struct：[隐藏 RC 头][C 结构体 payload]，返回 payload 地址。 */
 void* pa_struct_new(int64_t size);
 void* pa_struct_copy(void* src, int64_t size);
-size_t gc_hash(uintptr_t p);
 void gc_mark(uintptr_t v);
 void gc_scan_object(PyAdamasRc* h);
 void pa_gc_add_roots(void** roots, int64_t n_roots);
 void pa_gc_init(void** roots, int64_t n_roots, void* stack_top);
 void pa_rc_stats_init(void);
 void pa_disable_unknown_index(void);
-void pa_set_index_readonly(void);
 void pa_gc_unref_child(void* p);
 /* 生成器帧的堆槽释放：own 1 已知堆 / 2 可能是未知值。 */
 void pa_gen_slot_release(int64_t* slot, int64_t own);
-void gc_drain(void);
 void pa_gc_collect(void);
 void pa_gc_shutdown(void);
 /* 0.884：排空所有 M 的跨 M 延迟释放队列（owner 上下文里执行释放）。 */

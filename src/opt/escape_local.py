@@ -126,155 +126,23 @@ def escape_local_object(m: IRModule, f: IRFunc, facts: IROwnership, v: int,
                         dom: list[list[int]], loop_count: int,
                         def_blk: list[int], def_pos: list[int],
                         use_counts: list[int]) -> list[int]:
-    if loop_count != 0:
+    chk: list[object] = _escape_local_checks(m, f, facts, v, cid, obj_blk, slot, flow, dom, loop_count, def_blk, def_pos, use_counts)
+    if chk[0] == 0:
         return [0]
-    if slot < 0 or slot >= len(f.slot_tys):
-        return [0]
-    if f.slot_tys[slot] != m.classes[cid].name:
-        return [0]
-    pi: int = 0
-    while pi < len(f.params):
-        if f.params[pi].slot == slot:
-            return [0]
-        pi += 1
-    nb: int = len(f.blocks)
-    if obj_blk < 0 or obj_blk >= nb or flow.reach[obj_blk] == 0:
-        return [0]
-    if escape_local_acyclic(flow.succ, nb) == 0:
-        return [0]
-    bi: int = 0
-    while bi < nb:
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            if insts[ii].rw_slot == slot:
-                return [0]
-            ii += 1
-        bi += 1
-    fields: list[str] = m.class_field_tys[cid]
-    nfields: int = len(fields)
-    if nfields == 0:
-        return [0]
-    obj_pos: int = -1
-    obj_count: int = 0
-    bi = 0
-    while bi < nb:
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            ins: IRInst = insts[ii]
-            if ins.op == "obj.new" and ins.dst == v:
-                obj_count += 1
-                if bi == obj_blk:
-                    obj_pos = ii
-            ii += 1
-        bi += 1
-    if obj_count != 1 or obj_pos < 0:
-        return [0]
+    fields: list[str] = []
+    nfields: int = 0
     store_blk: int = -1
     store_pos: int = -1
-    store_count: int = 0
-    bi = 0
-    while bi < nb:
-        insts = f.blocks[bi].insts
-        ii = 0
-        while ii < len(insts):
-            ins = insts[ii]
-            if (ins.op == "store.slot" and ins.operands.slot == slot and
-                    len(ins.uses) == 1 and ins.uses[0] == v):
-                store_count += 1
-                store_blk = bi
-                store_pos = ii
-            ii += 1
-        bi += 1
-    if store_count != 1 or store_blk < 0 or store_pos < 0:
-        return [0]
-    if flow.reach[store_blk] == 0 or ir_dominates(dom, obj_blk, store_blk) == False:
-        return [0]
-    temp_pos: int = -1
-    temp_count: int = 0
-    take_pos: int = -1
-    take_count: int = 0
-    field_vals: list[int] = ir_minus_list(nfields)
-    field_pos: list[int] = ir_minus_list(nfields)
-    field_seen: list[int] = ir_zero_list(nfields)
-    field_count: int = 0
-    bi = 0
-    while bi < nb:
-        insts = f.blocks[bi].insts
-        ii = 0
-        while ii < len(insts):
-            ins = insts[ii]
-            vcount: int = 0
-            uses: list[int] = ins.uses
-            ui: int = 0
-            while ui < len(uses):
-                if uses[ui] == v:
-                    vcount += 1
-                ui += 1
-            if vcount > 0:
-                if vcount != 1 or ins.rw_slot >= 0 or ins.guarded_index != 0:
-                    return [0]
-                if (ins.op == "call.rt" and ins.operands.symbol == "pa_rc_temp" and
-                        bi == obj_blk and len(uses) == 1 and ins.dst < 0):
-                    temp_count += 1
-                    temp_pos = ii
-                elif (ins.op == "field.set" and bi == store_blk and
-                      len(uses) == 2 and uses[0] == v):
-                    off: int = ins.operands.offset
-                    if off < 8 or off % 8 != 0:
-                        return [0]
-                    idx: int = (off - 8) // 8
-                    if idx < 0 or idx >= nfields or field_seen[idx] != 0:
-                        return [0]
-                    val: int = uses[1]
-                    if (val == v or val < 0 or val >= len(facts.types) or
-                            facts.defs[val] != 1 or facts.types[val] != fields[idx] or
-                            escape_scalar_ty(facts.types[val]) == False):
-                        return [0]
-                    db: int = def_blk[val]
-                    dp: int = def_pos[val]
-                    if db < 0 or ir_dominates(dom, db, store_blk) == False:
-                        return [0]
-                    if db == store_blk and dp >= ii:
-                        return [0]
-                    field_seen[idx] = 1
-                    field_vals[idx] = val
-                    field_pos[idx] = ii
-                    field_count += 1
-                elif (ins.op == "call.rt" and ins.operands.symbol == "pa_rc_temp_take" and
-                      bi == store_blk and len(uses) == 1 and ins.dst < 0):
-                    take_count += 1
-                    take_pos = ii
-                elif (ins.op == "store.slot" and ins.operands.slot == slot and
-                      bi == store_blk and len(uses) == 1 and ins.uses[0] == v):
-                    pass
-                else:
-                    return [0]
-            ii += 1
-        bi += 1
-    if temp_count != 1 or take_count != 1 or field_count != nfields:
-        return [0]
-    if temp_pos <= obj_pos:
-        return [0]
-    if obj_blk == store_blk:
-        if take_pos <= temp_pos or store_pos <= take_pos:
-            return [0]
-        fi: int = 0
-        while fi < nfields:
-            if field_pos[fi] <= temp_pos or field_pos[fi] >= take_pos:
-                return [0]
-            fi += 1
-    else:
-        if take_pos >= store_pos:
-            return [0]
-        fi = 0
-        while fi < nfields:
-            if field_pos[fi] >= take_pos:
-                return [0]
-            fi += 1
-    if escape_local_cleanup_ok(f, obj_blk, store_blk, temp_pos, take_pos, dom) == 0:
-        return [0]
+    field_vals: list[int] = []
+    field_seen: list[int] = []
+    nb: int = 0
+    fields = chk[1]
+    nfields = chk[2]
+    store_blk = chk[3]
+    store_pos = chk[4]
+    field_vals = chk[5]
+    field_seen = chk[6]
+    nb = chk[7]
     old_load_pos: int = -1
     old_load_dst: int = -1
     old_dec_pos: int = -1
@@ -668,3 +536,158 @@ def escape_local_object(m: IRModule, f: IRFunc, facts: IROwnership, v: int,
         f.blocks[bi].insts = keep
         bi += 1
     return [1]
+def _escape_local_checks(m: IRModule, f: IRFunc, facts: IROwnership, v: int,
+                        cid: int, obj_blk: int, slot: int, flow: FlowFacts,
+                        dom: list[list[int]], loop_count: int,
+                        def_blk: list[int], def_pos: list[int],
+                        use_counts: list[int]) -> list[object]:
+    if loop_count != 0:
+        return [0]
+    if slot < 0 or slot >= len(f.slot_tys):
+        return [0]
+    if f.slot_tys[slot] != m.classes[cid].name:
+        return [0]
+    pi: int = 0
+    while pi < len(f.params):
+        if f.params[pi].slot == slot:
+            return [0]
+        pi += 1
+    nb: int = len(f.blocks)
+    if obj_blk < 0 or obj_blk >= nb or flow.reach[obj_blk] == 0:
+        return [0]
+    if escape_local_acyclic(flow.succ, nb) == 0:
+        return [0]
+    bi: int = 0
+    while bi < nb:
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            if insts[ii].rw_slot == slot:
+                return [0]
+            ii += 1
+        bi += 1
+    fields: list[str] = m.class_field_tys[cid]
+    nfields: int = len(fields)
+    if nfields == 0:
+        return [0]
+    obj_pos: int = -1
+    obj_count: int = 0
+    bi = 0
+    while bi < nb:
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            ins: IRInst = insts[ii]
+            if ins.op == "obj.new" and ins.dst == v:
+                obj_count += 1
+                if bi == obj_blk:
+                    obj_pos = ii
+            ii += 1
+        bi += 1
+    if obj_count != 1 or obj_pos < 0:
+        return [0]
+    store_blk: int = -1
+    store_pos: int = -1
+    store_count: int = 0
+    bi = 0
+    while bi < nb:
+        insts = f.blocks[bi].insts
+        ii = 0
+        while ii < len(insts):
+            ins = insts[ii]
+            if (ins.op == "store.slot" and ins.operands.slot == slot and
+                    len(ins.uses) == 1 and ins.uses[0] == v):
+                store_count += 1
+                store_blk = bi
+                store_pos = ii
+            ii += 1
+        bi += 1
+    if store_count != 1 or store_blk < 0 or store_pos < 0:
+        return [0]
+    if flow.reach[store_blk] == 0 or ir_dominates(dom, obj_blk, store_blk) == False:
+        return [0]
+    temp_pos: int = -1
+    temp_count: int = 0
+    take_pos: int = -1
+    take_count: int = 0
+    field_vals: list[int] = ir_minus_list(nfields)
+    field_pos: list[int] = ir_minus_list(nfields)
+    field_seen: list[int] = ir_zero_list(nfields)
+    field_count: int = 0
+    bi = 0
+    while bi < nb:
+        insts = f.blocks[bi].insts
+        ii = 0
+        while ii < len(insts):
+            ins = insts[ii]
+            vcount: int = 0
+            uses: list[int] = ins.uses
+            ui: int = 0
+            while ui < len(uses):
+                if uses[ui] == v:
+                    vcount += 1
+                ui += 1
+            if vcount > 0:
+                if vcount != 1 or ins.rw_slot >= 0 or ins.guarded_index != 0:
+                    return [0]
+                if (ins.op == "call.rt" and ins.operands.symbol == "pa_rc_temp" and
+                        bi == obj_blk and len(uses) == 1 and ins.dst < 0):
+                    temp_count += 1
+                    temp_pos = ii
+                elif (ins.op == "field.set" and bi == store_blk and
+                      len(uses) == 2 and uses[0] == v):
+                    off: int = ins.operands.offset
+                    if off < 8 or off % 8 != 0:
+                        return [0]
+                    idx: int = (off - 8) // 8
+                    if idx < 0 or idx >= nfields or field_seen[idx] != 0:
+                        return [0]
+                    val: int = uses[1]
+                    if (val == v or val < 0 or val >= len(facts.types) or
+                            facts.defs[val] != 1 or facts.types[val] != fields[idx] or
+                            escape_scalar_ty(facts.types[val]) == False):
+                        return [0]
+                    db: int = def_blk[val]
+                    dp: int = def_pos[val]
+                    if db < 0 or ir_dominates(dom, db, store_blk) == False:
+                        return [0]
+                    if db == store_blk and dp >= ii:
+                        return [0]
+                    field_seen[idx] = 1
+                    field_vals[idx] = val
+                    field_pos[idx] = ii
+                    field_count += 1
+                elif (ins.op == "call.rt" and ins.operands.symbol == "pa_rc_temp_take" and
+                      bi == store_blk and len(uses) == 1 and ins.dst < 0):
+                    take_count += 1
+                    take_pos = ii
+                elif (ins.op == "store.slot" and ins.operands.slot == slot and
+                      bi == store_blk and len(uses) == 1 and ins.uses[0] == v):
+                    pass
+                else:
+                    return [0]
+            ii += 1
+        bi += 1
+    if temp_count != 1 or take_count != 1 or field_count != nfields:
+        return [0]
+    if temp_pos <= obj_pos:
+        return [0]
+    if obj_blk == store_blk:
+        if take_pos <= temp_pos or store_pos <= take_pos:
+            return [0]
+        fi: int = 0
+        while fi < nfields:
+            if field_pos[fi] <= temp_pos or field_pos[fi] >= take_pos:
+                return [0]
+            fi += 1
+    else:
+        if take_pos >= store_pos:
+            return [0]
+        fi = 0
+        while fi < nfields:
+            if field_pos[fi] >= take_pos:
+                return [0]
+            fi += 1
+    if escape_local_cleanup_ok(f, obj_blk, store_blk, temp_pos, take_pos, dom) == 0:
+        return [0]
+    return [1, fields, nfields, store_blk, store_pos, field_vals, field_seen, nb]

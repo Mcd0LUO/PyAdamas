@@ -310,8 +310,6 @@ def emit_str_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
 
 
 def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # cov-eq：str.format() 最小建模（在下面的关键字通用拒绝之前分派；
-    # 实现见 lower_op_eq.py 的 gen_str_format）。
     if attr == "format":
         if expr_type(m, env, fn0.kids[0]) == IR_STR:
             return gen_str_format(m, f, env, n, fn0)
@@ -344,9 +342,172 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         return dyn_method_call(m, f, env, n, fn0, attr)
     if asyncio_prim_base(rty) != "":
         return gen_asyncio_prim_method(m, f, env, n, fn0, attr)
-    # 生成器对象方法（
-    # lower_method_generator）：__next__ → pa_gen_next；send → pa_gen_send。
-    # 接收者先求值，再求实参；结果机器字按生成器元素类型 retype 并进临时栈。
+    r_generator: int = _gen_method_generator(m, f, env, n, fn0, attr, args, rty)
+    if r_generator != -2:
+        return r_generator
+    r_str: int = _gen_method_str(m, f, env, n, fn0, attr, args, rty)
+    if r_str != -2:
+        return r_str
+    r_int_bool: int = _gen_method_int_bool(m, f, env, n, fn0, attr, args, rty)
+    if r_int_bool != -2:
+        return r_int_bool
+    r_float: int = _gen_method_float(m, f, env, n, fn0, attr, args, rty)
+    if r_float != -2:
+        return r_float
+    r_container_elem: int = _gen_method_container_elem(m, f, env, n, fn0, attr, args, rty)
+    if r_container_elem != -2:
+        return r_container_elem
+    r_environ: int = _gen_method_environ(m, f, env, n, fn0, attr, args, rty)
+    if r_environ != -2:
+        return r_environ
+    r_clear: int = _gen_method_clear(m, f, env, n, fn0, attr, args, rty)
+    if r_clear != -2:
+        return r_clear
+    r_sequence: int = _gen_method_sequence(m, f, env, n, fn0, attr, args, rty)
+    if r_sequence != -2:
+        return r_sequence
+    r_dict_view: int = _gen_method_dict_view(m, f, env, n, fn0, attr, args, rty)
+    if r_dict_view != -2:
+        return r_dict_view
+    r_most_common: int = _gen_method_most_common(m, f, env, n, fn0, attr, args, rty)
+    if r_most_common != -2:
+        return r_most_common
+    r_set: int = _gen_method_set(m, f, env, n, fn0, attr, args, rty)
+    if r_set != -2:
+        return r_set
+    r_dict: int = _gen_method_dict(m, f, env, n, fn0, attr, args, rty)
+    if r_dict != -2:
+        return r_dict
+    r_list_copy: int = _gen_method_list_copy(m, f, env, n, fn0, attr, args, rty)
+    if r_list_copy != -2:
+        return r_list_copy
+    unsup("method call ." + attr + " rty=" + rty)
+    return 0
+
+
+def gen_environ_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                            attr: str, args: list[Node], rty: str) -> int:
+    # os.environ 快照上的写方法：pop/update 真写回进程环境；其余变异方法显式拒编。
+    if attr == "pop":
+        m_arity(attr, args, 1, 2)
+        kty: str = expr_type(m, env, args[0])
+        if kty != IR_STR:
+            unsup("os.environ.pop() key must be str")
+        kv: int = eval_before_args(m, f, env, args[0], args, 1)
+        has: int = e_const_int(m, f, 0)
+        dv: int = e_const_int(m, f, 0)
+        if len(args) == 2:
+            dty: str = expr_type(m, env, args[1])
+            if dty != IR_STR:
+                unsup("os.environ.pop() default must be str")
+            has = e_const_int(m, f, 1)
+            dv = gen_expr(m, f, env, args[1])
+            dv = coerce_receiver(m, f, dv, dty, IR_STR)
+            dict_retain_own(m, f, dv, IR_STR, own_kind_ty(m.imports, IR_STR))
+        v4: int = e_call_rt(m, f, "pa_os_environ_pop", IR_STR, [kv, has, dv])
+        rc_temp_push_borrowed(m, f, v4)
+        return v4
+    if attr == "update":
+        if len(args) > 1:
+            unsup("os.environ.update() argument count")
+        if len(args) == 1:
+            aty: str = expr_type(m, env, args[0])
+            an0: Node = args[0]
+            empty_dict: int = 0
+            if an0.head == "Dict" and len(an0.kids) == 0 and len(an0.groups) == 0:
+                empty_dict = 1
+            if ty_is_dict_ty(aty) == 0 or m.semantic.types.dict_key(aty) != IR_STR or m.semantic.types.dict_value(aty) != IR_STR:
+                if empty_dict == 0:
+                    unsup("os.environ.update() requires dict[str, str]")
+            elif empty_dict == 0:
+                ov: int = gen_expr(m, f, env, args[0])
+                e_call_rt_void(m, f, "pa_os_environ_update_dict", [ov])
+        ig: int = 0
+        while ig < len(n.groups):
+            lab: str = n.groups[ig].label
+            if lab.startswith("keyword ") and lab != "args:":
+                kn: str = lab[8:len(lab) - 1]
+                if kn == "" or kn[0] == "*":
+                    unsup("os.environ.update() does not support ** unpacking")
+                kval: Node = n.groups[ig].kids[0]
+                kty2: str = expr_type(m, env, kval)
+                if kty2 != IR_STR:
+                    unsup("os.environ.update() value for '" + kn + "' must be str")
+                vv: int = gen_expr(m, f, env, kval)
+                kc: int = e_const_str(m, f, intern_str(m, kn))
+                e_call_rt_void(m, f, "pa_os_environ_set", [kc, vv])
+            ig += 1
+        return e_const_none(m, f)
+    unsup("os.environ." + attr + "() is not supported; use subscript assignment or update()")
+    return e_const_none(m, f)
+
+
+def call_has_keywords(n: Node) -> int:
+    ig: int = 0
+    while ig < len(n.groups):
+        gl: str = n.groups[ig].label
+        if gl.startswith("keyword ") and gl != "args:":
+            return 1
+        ig += 1
+    return 0
+
+
+def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
+    # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（typecheck 的
+    # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
+    # gi < 0 表示未绑定/未登记全局名，不能下标 globals_* 或环绕改其它全局类型。
+    if gi < 0:
+        return
+    if et in ("", "unknown"):
+        return
+    if m.globals_n[gi] not in m.empty_literals:
+        return
+    if m.globals_n[gi] in m.conflicting_lists:
+        return
+    cur: str = m.globals_t[gi]
+    if not cur.startswith("list["):
+        return
+    inner: str = cur[5:len(cur) - 1]
+    if inner == "unknown":
+        m.globals_t[gi] = "list[" + et + "]"
+        env.set(m.globals_n[gi], m.globals_t[gi])
+        return
+    # P0：冲突证据（int 与 str 等不可 join）→ 洞保持 list[unknown]
+    # （fill_hole 遇多类型证据停止回填）；数值 int/float 仍按加宽归一。
+    if (inner == IR_INT or inner == IR_BOOL) and (et == IR_FLOAT):
+        m.globals_t[gi] = "list[" + IR_FLOAT + "]"
+        env.set(m.globals_n[gi], m.globals_t[gi])
+        return
+    if (inner == IR_FLOAT) and (et == IR_INT or et == IR_BOOL):
+        return
+    if inner != et:
+        m.globals_t[gi] = "list[unknown]"
+        env.set(m.globals_n[gi], "list[unknown]")
+        m.conflicting_lists.add(m.globals_n[gi])
+
+
+def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
+    # 空 dict 全局的键/值类型洞回填（typecheck 按 d[k]=v 写回证据）。
+    # 无证据时保持 dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
+    if gi < 0:
+        return
+    if m.globals_n[gi] not in m.empty_literals:
+        return
+    cur: str = m.globals_t[gi]
+    if not cur.startswith("dict["):
+        return
+    ck: str = m.semantic.types.dict_key(cur)
+    cv: str = m.semantic.types.dict_value(cur)
+    nk: str = ck
+    nv: str = cv
+    if ck == "unknown" and kt != "" and kt != "unknown":
+        nk = kt
+    if cv == "unknown" and vt != "" and vt != "unknown":
+        nv = vt
+    if nk != ck or nv != cv:
+        m.globals_t[gi] = "dict[" + nk + ", " + nv + "]"
+        env.set(m.globals_n[gi], m.globals_t[gi])
+def _gen_method_generator(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if generator_elem_ty(rty) != "":
         et2: str = generator_elem_ty(rty)
         recv2: int = gen_expr(m, f, env, fn0.kids[0])
@@ -409,6 +570,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         elif et2 == "unknown":
             rc_temp_push_unknown(m, f, rv2)
         return rv2
+    return -2
+
+def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if rty == IR_STR:
         ret: str = method_ret_ty(m, env, attr, rty)
         # 无参方法：在 emit_op 内先造 op 常量、再补 3 个 0 实参。
@@ -616,6 +780,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             recvt: int = gen_expr(m, f, env, fn0.kids[0])
             tbl: int = gen_expr(m, f, env, args[0])
             return emit_str_method(m, f, recvt, 38, ret, tbl, -1, -1)
+    return -2
+
+def _gen_method_int_bool(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if rty == IR_INT or rty == IR_BOOL:
         if attr in ("bit_count", "bit_length"):
             m_arity(attr, args, 0, 0)
@@ -663,6 +830,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                     lvs = 1
                 lv = e_const_int(m, f, lvs)
             return e_call_rt(m, f, "pa_int_to_bytes", IR_STR, [recv13, nv, lv])
+    return -2
+
+def _gen_method_float(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if rty == IR_FLOAT:
         # float 方法面。
         if attr == "is_integer":
@@ -684,9 +854,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         if attr == "conjugate":
             m_arity(attr, args, 0, 0)
             return gen_expr(m, f, env, fn0.kids[0])
-    # G14：list.pop([idx]) / list.insert(idx, value)。pop 先取元素（借用），
-    # 堆元素补 rc_inc + 登记临时栈（del 会释放容器那份引用），再删；insert 对
-    # 堆值先 retain 再带元素种类调 pa_list_insert。
+    return -2
+
+def _gen_method_container_elem(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     ety14: str = container_elem_ty(m.imports, rty)
     # list[unknown].pop 先保留结果并登记临时引用，之后才能删除容器中的原引用。
     if ety14 == "" and ty_is_list_ty(rty) == 1:
@@ -735,13 +905,15 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             kd12: int = e_const_int(m, f, heap_arg_of(m.imports, ety14))
             e_call_rt_void(m, f, "pa_list_insert", [recv12, idx12, vv12, kd12])
             return e_const_none(m, f)
-    # os.environ 的写回方法（pop/update）直接作用于进程环境；clear/popitem/setdefault 显式拒绝，
-    # 避免对快照 dict 调用后静默丢失修改。须排在 dict.clear() 通用分支之前。
+    return -2
+
+def _gen_method_environ(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if (attr in ("pop", "update", "clear", "popitem", "setdefault") and
             mod_is_environ_ref(m.imports, fn0.kids[0])):
         return gen_environ_method_call(m, f, env, n, fn0, attr, args, rty)
-    # cover2：list.clear() / dict.clear()：
-    # list → pa_list_set_len(recv, 0)；dict → pa_dict_clear(recv)。
+    return -2
+
+def _gen_method_clear(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if attr == "clear":
         bt0: str = expr_type(m, env, fn0.kids[0])
         if ty_is_list_ty(bt0) == 1:
@@ -755,9 +927,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             recv14: int = gen_expr(m, f, env, fn0.kids[0])
             e_call_rt_void(m, f, "pa_dict_clear", [recv14])
             return e_const_none(m, f)
-    # T-COV B14：list/tuple 的 index/count 与 list 的 remove/extend/sort/reverse
-    # 。元素比较种类/排序描述符见
-    # seq_cmp_kind / seq_sort_kind / seq_sort_desc。
+    return -2
+
+def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     seq_et: str = container_elem_ty(m.imports, rty)
     seq_is_list: bool = False
     if ty_is_list_ty(rty) == 1:
@@ -938,8 +1110,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             if revs:
                 e_call_rt_void(m, f, "pa_list_reverse", [recvsort])
             return e_const_none(m, f)
-    # T-COV：dict.items()/keys()/values() → pa_dict_items/keys/values 物化
-    # 新 list（堆值进临时栈；借用口径 -O0 同）。
+    return -2
+
+def _gen_method_dict_view(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if ty_is_dict_ty(rty) and (attr in ("items", "keys", "values")):
         m_arity(attr, args, 0, 0)
         rtd: str = method_ret_ty(m, env, attr, rty)
@@ -952,9 +1125,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         vd: int = e_call_rt(m, f, symd, rtd, [recvd])
         rc_temp_push_borrowed(m, f, vd)
         return vd
-    # dict.most_common([n])：
-    # recv 先求值，再发缺省 n=-1 的 const（实参给定时是死指令，保持逐字节），
-    # 实参给定时覆盖 n；结果 list[tuple[K,int]] 进临时栈。
+    return -2
+
+def _gen_method_most_common(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if ty_is_dict_ty(rty) and attr == "most_common":
         m_arity(attr, args, 0, 1)
         recvm: int = gen_expr(m, f, env, fn0.kids[0])
@@ -966,140 +1139,24 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         vm: int = e_call_rt(m, f, "pa_collections_most_common", rtm, [recvm, nmc])
         rc_temp_push_borrowed(m, f, vm)
         return vm
-    # cov-set：set / dict / list.copy 的方法面（实现见 lower_set.py）。
+    return -2
+
+def _gen_method_set(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if ty_is_set_ty(rty):
         return gen_set_method_call(m, f, env, n, fn0, attr, args, rty)
+    return -2
+
+def _gen_method_dict(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if ty_is_dict_ty(rty):
         return gen_dict_method_call(m, f, env, n, fn0, attr, args, rty)
+    return -2
+
+def _gen_method_list_copy(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if ty_is_list_ty(rty) == 1 and attr == "copy":
         m_arity(attr, args, 0, 0)
         recvcp: int = gen_expr(m, f, env, fn0.kids[0])
         vcp: int = e_call_rt(m, f, "pa_list_copy", rty, [recvcp])
         rc_temp_push_borrowed(m, f, vcp)
         return vcp
-    unsup("method call ." + attr + " rty=" + rty)
-    return 0
+    return -2
 
-
-def gen_environ_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
-                            attr: str, args: list[Node], rty: str) -> int:
-    # os.environ 快照上的写方法：pop/update 真写回进程环境；其余变异方法显式拒编。
-    if attr == "pop":
-        m_arity(attr, args, 1, 2)
-        kty: str = expr_type(m, env, args[0])
-        if kty != IR_STR:
-            unsup("os.environ.pop() key must be str")
-        kv: int = eval_before_args(m, f, env, args[0], args, 1)
-        has: int = e_const_int(m, f, 0)
-        dv: int = e_const_int(m, f, 0)
-        if len(args) == 2:
-            dty: str = expr_type(m, env, args[1])
-            if dty != IR_STR:
-                unsup("os.environ.pop() default must be str")
-            has = e_const_int(m, f, 1)
-            dv = gen_expr(m, f, env, args[1])
-            dv = coerce_receiver(m, f, dv, dty, IR_STR)
-            dict_retain_own(m, f, dv, IR_STR, own_kind_ty(m.imports, IR_STR))
-        v4: int = e_call_rt(m, f, "pa_os_environ_pop", IR_STR, [kv, has, dv])
-        rc_temp_push_borrowed(m, f, v4)
-        return v4
-    if attr == "update":
-        if len(args) > 1:
-            unsup("os.environ.update() argument count")
-        if len(args) == 1:
-            aty: str = expr_type(m, env, args[0])
-            an0: Node = args[0]
-            empty_dict: int = 0
-            if an0.head == "Dict" and len(an0.kids) == 0 and len(an0.groups) == 0:
-                empty_dict = 1
-            if ty_is_dict_ty(aty) == 0 or m.semantic.types.dict_key(aty) != IR_STR or m.semantic.types.dict_value(aty) != IR_STR:
-                if empty_dict == 0:
-                    unsup("os.environ.update() requires dict[str, str]")
-            elif empty_dict == 0:
-                ov: int = gen_expr(m, f, env, args[0])
-                e_call_rt_void(m, f, "pa_os_environ_update_dict", [ov])
-        ig: int = 0
-        while ig < len(n.groups):
-            lab: str = n.groups[ig].label
-            if lab.startswith("keyword ") and lab != "args:":
-                kn: str = lab[8:len(lab) - 1]
-                if kn == "" or kn[0] == "*":
-                    unsup("os.environ.update() does not support ** unpacking")
-                kval: Node = n.groups[ig].kids[0]
-                kty2: str = expr_type(m, env, kval)
-                if kty2 != IR_STR:
-                    unsup("os.environ.update() value for '" + kn + "' must be str")
-                vv: int = gen_expr(m, f, env, kval)
-                kc: int = e_const_str(m, f, intern_str(m, kn))
-                e_call_rt_void(m, f, "pa_os_environ_set", [kc, vv])
-            ig += 1
-        return e_const_none(m, f)
-    unsup("os.environ." + attr + "() is not supported; use subscript assignment or update()")
-    return e_const_none(m, f)
-
-
-def call_has_keywords(n: Node) -> int:
-    ig: int = 0
-    while ig < len(n.groups):
-        gl: str = n.groups[ig].label
-        if gl.startswith("keyword ") and gl != "args:":
-            return 1
-        ig += 1
-    return 0
-
-
-def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
-    # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（typecheck 的
-    # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
-    # gi < 0 表示未绑定/未登记全局名，不能下标 globals_* 或环绕改其它全局类型。
-    if gi < 0:
-        return
-    if et in ("", "unknown"):
-        return
-    if m.globals_n[gi] not in m.empty_literals:
-        return
-    if m.globals_n[gi] in m.conflicting_lists:
-        return
-    cur: str = m.globals_t[gi]
-    if not cur.startswith("list["):
-        return
-    inner: str = cur[5:len(cur) - 1]
-    if inner == "unknown":
-        m.globals_t[gi] = "list[" + et + "]"
-        env.set(m.globals_n[gi], m.globals_t[gi])
-        return
-    # P0：冲突证据（int 与 str 等不可 join）→ 洞保持 list[unknown]
-    # （fill_hole 遇多类型证据停止回填）；数值 int/float 仍按加宽归一。
-    if (inner == IR_INT or inner == IR_BOOL) and (et == IR_FLOAT):
-        m.globals_t[gi] = "list[" + IR_FLOAT + "]"
-        env.set(m.globals_n[gi], m.globals_t[gi])
-        return
-    if (inner == IR_FLOAT) and (et == IR_INT or et == IR_BOOL):
-        return
-    if inner != et:
-        m.globals_t[gi] = "list[unknown]"
-        env.set(m.globals_n[gi], "list[unknown]")
-        m.conflicting_lists.add(m.globals_n[gi])
-
-
-def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
-    # 空 dict 全局的键/值类型洞回填（typecheck 按 d[k]=v 写回证据）。
-    # 无证据时保持 dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
-    if gi < 0:
-        return
-    if m.globals_n[gi] not in m.empty_literals:
-        return
-    cur: str = m.globals_t[gi]
-    if not cur.startswith("dict["):
-        return
-    ck: str = m.semantic.types.dict_key(cur)
-    cv: str = m.semantic.types.dict_value(cur)
-    nk: str = ck
-    nv: str = cv
-    if ck == "unknown" and kt != "" and kt != "unknown":
-        nk = kt
-    if cv == "unknown" and vt != "" and vt != "unknown":
-        nv = vt
-    if nk != ck or nv != cv:
-        m.globals_t[gi] = "dict[" + nk + ", " + nv + "]"
-        env.set(m.globals_n[gi], m.globals_t[gi])

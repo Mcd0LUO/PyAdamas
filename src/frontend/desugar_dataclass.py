@@ -1,6 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 数据类展开与模块脱糖入口。
-# 顺序契约：desugar_class.py → desugar_dataclass.py（由 tools/selfhost_manifest.py 拼接）。
+# 本文件：desugar_dataclass.py —— dataclass 展开与脱糖收尾。
+# 顺序契约：desugar.py → desugar_class.py → desugar_dataclass.py
 # ── R43-SPLIT-HEADER 结束 ──
 
 # ─────────────────────────────────────────────────────────────────────────

@@ -1,1172 +1,1021 @@
-    # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-    # 本文件：tc_stmt.py —— selfhost/typecheck.py 第 3/5 段（原行 2242-3409，按原行序纯文本切片，无逻辑改动）。
-    # 顺序契约：typecheck.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_main.py（L4/L5 拼合层模块）（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-    # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-    # ── R43-SPLIT-HEADER 结束 ──
-    def scan_walrus(self, n: Node) -> None:
-        if n.kind == 'BIN' and n.head == 'NamedExpr':
-            nms: list[str] = []
-            if len(n.kids) > 0:
-                self.target_names(n.kids[0], nms)
-            for nmw in nms:
-                self.bind_scope(nmw, t_unknown())
-        if n.kind == 'LAMBDA':
-            return
-        for g in n.groups:
-            for kid in g.kids:
-                self.scan_walrus(kid)
-        for kid2 in n.kids:
-            self.scan_walrus(kid2)
-
-    def target_names(self, n: Node, out: list[str]) -> None:
-        if n.kind == 'LEAF' and n.head.startswith('Name('):
-            out.append(harg(n.head))
-            return
-        if n.kind == 'SEQ' and (n.head == 'Tuple' or n.head == 'List'):
-            for kid in n.kids:
-                self.target_names(kid, out)
-            return
-        if n.kind == 'BIN' and n.head == 'Starred':
-            if len(n.kids) > 0:
-                self.target_names(n.kids[0], out)
-            return
-        if n.kind == 'BIN' and n.head == 'NamedExpr':
-            if len(n.kids) > 0:
-                self.target_names(n.kids[0], out)
-            return
-
-    def parse_sig(self, st: Node) -> FuncSig:
-        sig: FuncSig = FuncSig()
-        sig.name = strip_async_name(harg(st.head))
-        sig.line = st.line
-        entries: list[str] = []
-        parts: list[str] = st.params.split(' ')
-        for p in parts:
-            if len(p) > 0:
-                entries.append(p)
-        anns: list[Node] = st.pannot
-        kinds: list[str] = st.labels
-        di: int = 0
-        ki: int = 0
-        i: int = 0
-        while i < len(entries):
-            e: str = entries[i]
-            kind: str = ''
-            if i < len(kinds):
-                kind = kinds[i]
-            an: Node = Node()
-            if i < len(anns):
-                an = anns[i]
-            ty: Ty = self.conv_ann(an)
-            if e.endswith('/'):
-                pn: str = e[:len(e) - 1]
-                sig.pos_names.append(pn)
-                sig.pos_tys.append(ty)
-                flag: int = 0
-                if kind == 'posd':
-                    sig.pos_defs.append(1)
-                    if di < len(st.defaults):
-                        if infer_lit_ty(st.defaults[di]).k == 'float':
-                            flag = 1
-                    di += 1
-                else:
-                    sig.pos_defs.append(0)
-                sig.pos_deff.append(flag)
-                sig.posonly += 1
-            elif e.startswith('**'):
-                sig.has_kwarg = 1
-                sig.kwarg_ty = ty
-            elif e.startswith('*'):
-                sig.has_vararg = 1
-                sig.vararg_ty = ty
-            elif kind == 'kw' or kind == 'kwd':
-                sig.kw_names.append(e)
-                sig.kw_tys.append(ty)
-                flag2: int = 0
-                if kind == 'kwd':
-                    sig.kw_defs.append(1)
-                    if ki < len(st.kw_defaults):
-                        if infer_lit_ty(st.kw_defaults[ki]).k == 'float':
-                            flag2 = 1
-                    ki += 1
-                else:
-                    sig.kw_defs.append(0)
-                sig.kw_deff.append(flag2)
-            else:
-                marker: int = e.find(':<annot>')
-                pe: str = e
-                if marker >= 0:
-                    pe = e[:marker]
-                sig.pos_names.append(pe)
-                sig.pos_tys.append(ty)
-                flag3: int = 0
-                if kind == 'posd':
-                    sig.pos_defs.append(1)
-                    if di < len(st.defaults):
-                        if infer_lit_ty(st.defaults[di]).k == 'float':
-                            flag3 = 1
-                    di += 1
-                else:
-                    sig.pos_defs.append(0)
-                sig.pos_deff.append(flag3)
-            i += 1
-        for g in st.groups:
-            if g.label == 'returns:':
-                sig.has_ret = 1
-                sig.ret = self.conv_ann(g.kids[0])
-            if g.label == 'body:':
-                for bst in g.kids:
-                    if self.has_yield(bst):
-                        if sig.ret.k != 'gen':
-                            sig.has_ret = 0
-                            sig.ret = t_unknown()
-        return sig
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：tc_stmt.py —— Checker 方法实现（一）。
+# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
+# ── R43-SPLIT-HEADER 结束 ──
+def _Checker___init__(self: Checker, path: str) -> None:
+    self.path = path
+    self.err_seen = 0
+    self.err_line = 0
+    self.err_msg = ''
+    self.scopes = []
+    self.funcs = []
+    self.class_names = []
+    self.star_import = 0
+    self.loop_depth = 0
+    self.in_function = 0
+    self.lenient_undef = 0
+    self.cur_line = 0
+    self.cur_sig = FuncSig()
+    self.has_cur_sig = 0
+    self.builtins = builtin_names()
+    self.specials = special_names()
+    self.block_dels = []
+    self.cur_async = 0
+    self.classes = []
+    self.structs = []
+    self.struct_names = []
+    self.lenient_attr = 0
+    self.lenient_none = 0
+    self.narrow_stack = []
+    self.cmod_mods = []
+    self.cmod_funcs = []
 
 
-    # ────────── 语句 ──────────
-    # ────────── match 模式检查 ──────────
-    def check_match(self, st: Node) -> None:
-        i: int = 0
-        while i < len(st.patterns):
-            line: int = st.line
-            if i < len(st.pat_lines):
-                line = st.pat_lines[i]
-            pp: Pat = Pat()
-            parsed: int = 0
-            try:
-                ptoks: list[Tok] = pat_tokens(st.patterns[i])
-                pp = PatParser(ptoks).parse_pat()
-                parsed = 1
-            except ValueError:
-                if self.err_seen == 1:
-                    raise
-            if parsed == 1:
-                self.check_pat(pp, line)
-            i += 1
+def _Checker_fail(self: Checker, line: int, msg: str) -> None:
+    if self.err_seen == 0:
+        self.err_seen = 1
+        self.err_line = line
+        self.err_msg = msg
+    raise ValueError('__tc__')
 
-    def check_pat(self, p: Pat, line: int) -> None:
-        k: str = p.kind
-        if k == 'or':
-            base: list[str] = []
-            pat_names(p.kids[0], base)
-            base = pat_uniq(base)
-            bad: int = 0
-            m: int = 1
-            while m < len(p.kids):
-                cur: list[str] = []
-                pat_names(p.kids[m], cur)
-                cur = pat_uniq(cur)
-                if not pat_set_eq(base, cur):
-                    bad = 1
-                m += 1
-            if bad == 1:
-                self.fail(line, 'alternative patterns bind different names')
-                return
-            for kid in p.kids:
-                self.check_pat(kid, line)
-            return
-        if k == 'map':
-            j: int = 0
-            while j < len(p.keys):
-                c: int = 0
-                t: int = 0
-                while t < len(p.keys):
-                    if p.keys[t] == p.keys[j]:
-                        c += 1
-                    t += 1
-                if c > 1:
-                    self.fail(line, 'mapping pattern checks duplicate key')
-                    return
-                j += 1
-            for kid2 in p.kids:
-                self.check_pat(kid2, line)
-            return
-        if k == 'class':
-            if p.npos > 0:
-                self.check_class_pat(p, line)
-            for kid3 in p.kids:
-                self.check_pat(kid3, line)
-            return
-        for kid4 in p.kids:
-            self.check_pat(kid4, line)
 
-    def check_class_pat(self, p: Pat, line: int) -> None:
-        nm: str = p.name
-        if nm.find('.') >= 0:
-            return
-        ci: ClassInfo = self.find_class(nm)
-        if ci.name == '':
-            return
-        if ci.uncertain == 1 or ci.unknown_base == 1:
-            return
-        if ci.is_dc == 1:
-            return
-        if self.class_has_attr(ci, '__match_args__'):
-            return
-        self.fail(line, q(nm) + ' has no __match_args__ for positional patterns')
+def _Checker_cur_scope(self: Checker) -> list[Var]:
+    return self.scopes[len(self.scopes) - 1]
 
-    # ──────────未标注函数单态推断 ──────────
 
-    # ──────────方法默认值 float 槽与 override 的兼容性 ──────────
-    def check_method_default_use(self, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int) -> None:
-        if nkw > 0:
-            return
-        ssig: FuncSig = msig
-        if m.kind == 'inst' or m.kind == 'class':
-            ssig = self.strip_self_sig(msig)
-        elif m.kind != 'static':
-            return
-        hit: int = 0
-        i: int = len(arg_tys)
-        while i < len(ssig.pos_names):
-            if i < len(ssig.pos_defs) and i < len(ssig.pos_deff):
-                if ssig.pos_defs[i] == 1 and ssig.pos_deff[i] == 1:
-                    hit = 1
-            i += 1
-        k: int = 0
-        while k < len(ssig.kw_names):
-            if k < len(ssig.kw_defs) and k < len(ssig.kw_deff):
-                if ssig.kw_defs[k] == 1 and ssig.kw_deff[k] == 1:
-                    hit = 1
-            k += 1
-        if hit == 0:
-            return
-        self.check_method_float_defaults(m, line)
+def _Checker_find_in(self: Checker, sc: list[Var], name: str) -> Var:
+    i: int = len(sc) - 1
+    while i >= 0:
+        if sc[i].name == name:
+            return sc[i]
+        i -= 1
+    return Var('')
 
-    def check_method_float_defaults(self, m: MethodInfo, line: int) -> None:
-        owner: str = m.owner
-        if owner == '':
-            return
-        if self.find_class(owner).name == '':
-            return
-        for c in self.classes:
-            if c.name == owner:
-                continue
-            rel: int = 0
-            if self.class_is_sub(c.name, owner):
-                rel = 1
-            elif self.class_is_sub(owner, c.name):
-                rel = 1
-            if rel == 0:
-                continue
-            m3: MethodInfo = self.class_method(c, m.name)
-            if m3.name == '':
-                continue
-            if m3.owner == owner:
-                continue
-            if m3.kind != 'inst' and m3.kind != 'class':
-                continue
-            if self.sig_slots_diff(m.sig, m3.sig):
-                self.fail(m.sig.line, "default of " + q(owner + '.' + m.name) + " infers float slots incompatible with override " + q(c.name + '.' + m.name) + "; use compatible parameter annotations")
 
-    def class_is_sub(self, child: str, base: str) -> bool:
-        ci: ClassInfo = self.find_class(child)
-        if ci.name == '':
-            return False
-        for b in ci.bases:
-            if b == base:
-                return True
-            if self.class_is_sub(b, base):
-                return True
-        return False
+def _Checker_find_var(self: Checker, name: str) -> Var:
+    si: int = len(self.scopes) - 1
+    while si >= 0:
+        v: Var = self.find_in(self.scopes[si], name)
+        if v.name != '':
+            return v
+        si -= 1
+    return Var('')
 
-    def sig_slots_diff(self, a: FuncSig, b: FuncSig) -> bool:
-        if len(a.pos_tys) != len(b.pos_tys):
-            return True
-        if len(a.kw_tys) != len(b.kw_tys):
-            return True
-        i: int = 0
-        while i < len(a.pos_tys):
-            af: int = 0
-            if a.pos_tys[i].k == 'float':
-                af = 1
-            if i < len(a.pos_defs) and i < len(a.pos_deff):
-                if a.pos_defs[i] == 1 and a.pos_deff[i] == 1:
-                    af = 1
-            bf: int = 0
-            if b.pos_tys[i].k == 'float':
-                bf = 1
-            if af != bf:
-                return True
-            i += 1
-        k: int = 0
-        while k < len(a.kw_tys):
-            af2: int = 0
-            if a.kw_tys[k].k == 'float':
-                af2 = 1
-            if k < len(a.kw_defs) and k < len(a.kw_deff):
-                if a.kw_defs[k] == 1 and a.kw_deff[k] == 1:
-                    af2 = 1
-            bf2: int = 0
-            if b.kw_tys[k].k == 'float':
-                bf2 = 1
-            if af2 != bf2:
-                return True
-            k += 1
-        return False
 
-    def infer_untyped(self, stmts: list[Node]) -> None:
-        fns: list[UntypedFn] = []
-        for st in stmts:
-            if st.kind == 'FUNCDEF':
-                uf: UntypedFn = self.infer_collect_fn(st)
-                if uf.name != '':
-                    fns.append(uf)
-        if len(fns) == 0:
-            return
-        for st2 in stmts:
-            self.infer_walk_node(st2, 0, fns)
-        self.infer_ret_types(fns)
+def _Checker_bind_scope(self: Checker, name: str, ty: Ty) -> None:
+    sc: list[Var] = self.cur_scope()
+    v: Var = self.find_in(sc, name)
+    if v.name != '':
+        v.ty = ty
+        v.deleted = 0
+        return
+    nv: Var = Var(name)
+    nv.ty = ty
+    sc.append(nv)
 
-    def infer_collect_fn(self, st: Node) -> UntypedFn:
-        uf: UntypedFn = UntypedFn()
-        if st.head.endswith(' async'):
-            return uf
-        decorated: int = 0
-        if len(st.groups) > 0 and st.groups[0].label == 'decorator:':
-            decorated = 1
-        if decorated == 1:
-            return uf
-        uf.name = strip_async_name(harg(st.head))
-        uf.node = st
-        ai: list[ArgRec] = st.args_info
-        labels: list[str] = st.labels
-        di: int = 0
-        ki: int = 0
-        i: int = 0
-        nfree: int = 0
-        while i < len(ai):
-            a: ArgRec = ai[i]
-            kind: str = ''
-            if i < len(labels):
-                kind = labels[i]
-            ispos: int = 0
-            if a.kind == 'posonly' or a.kind == 'arg':
-                ispos = 1
-            elif a.kind != 'kwonly':
-                i += 1
-                continue
-            p: InferredParam = InferredParam()
-            p.name = a.name
-            if a.ann.kind != '':
-                p.annotated = 1
-            else:
-                nfree += 1
-            if kind == 'posd':
-                p.has_default = 1
-                if di < len(st.defaults):
-                    p.default_ty = infer_lit_ty(st.defaults[di])
-                di += 1
-            elif kind == 'kwd':
-                p.has_default = 1
-                if ki < len(st.kw_defaults):
-                    p.default_ty = infer_lit_ty(st.kw_defaults[ki])
-                ki += 1
-            uf.params.append(p)
-            i += 1
-        if nfree == 0:
-            return UntypedFn()
-        return uf
 
-    def infer_walk_node(self, n: Node, line: int, fns: list[UntypedFn]) -> None:
-        if n.line > 0:
-            line = n.line
-        if n.kind == 'CALL':
-            self.infer_process_call(n, line, fns)
-        for kid in n.kids:
-            self.infer_walk_node(kid, line, fns)
-        for g in n.groups:
-            for kid2 in g.kids:
-                self.infer_walk_node(kid2, line, fns)
+def _Checker_bind_param(self: Checker, name: str, ty: Ty) -> None:
+    self.bind_scope(name, ty)
+    sc: list[Var] = self.cur_scope()
+    v: Var = self.find_in(sc, name)
+    if v.name != '' and ty.k == 'unknown':
+        v.dynamic = 1
 
-    def infer_process_call(self, n: Node, line: int, fns: list[UntypedFn]) -> None:
-        fnode: Node = Node()
-        arg_nodes: list[Node] = []
-        kw_names: list[str] = []
-        kw_nodes: list[Node] = []
-        star: int = 0
-        for g in n.groups:
-            if g.label == 'func:' and len(g.kids) > 0:
-                fnode = g.kids[0]
-            elif g.label == 'args:':
-                for kid in g.kids:
-                    arg_nodes.append(kid)
-            elif g.label == 'keyword **:':
-                star = 1
-            elif g.label.startswith('keyword '):
-                kw_names.append(g.label[8:len(g.label) - 1])
-                if len(g.kids) > 0:
-                    kw_nodes.append(g.kids[0])
-                else:
-                    star = 1
-        if fnode.kind != 'LEAF' or not fnode.head.startswith('Name('):
-            return
-        fn: UntypedFn = infer_find(fns, harg(fnode.head))
-        if fn.name == '':
-            return
-        fname: str = fn.name
-        fn.ncalls += 1
-        if star == 1:
-            # *args / **kwargs 调用点证据不完整：禁止用别的调用点回填返回类型。
-            fn.all_calls_typed = 0
-            return
-        i: int = 0
-        while i < len(arg_nodes):
-            an: Node = arg_nodes[i]
-            if an.kind == 'BIN' and an.head == 'Starred':
-                fn.all_calls_typed = 0
-                return
-            aty: Ty = infer_lit_ty(an)
-            if aty.k == 'unknown':
-                fn.all_calls_typed = 0
-            if i < len(fn.params):
-                self.infer_apply(fn.params[i], aty, 0, fname, line)
-            i += 1
-        j: int = 0
-        while j < len(kw_names):
-            kty: Ty = infer_lit_ty(kw_nodes[j])
-            if kty.k == 'unknown':
-                fn.all_calls_typed = 0
-            pi: int = infer_param_idx(fn, kw_names[j])
-            if pi >= 0:
-                self.infer_apply(fn.params[pi], kty, 0, fname, line)
-            j += 1
-        k: int = len(arg_nodes)
-        while k < len(fn.params):
-            p: InferredParam = fn.params[k]
-            if p.has_default == 1 and not str_list_has(kw_names, p.name):
-                self.infer_apply(p, p.default_ty, 1, fname, line)
-            k += 1
 
-    def infer_apply(self, p: InferredParam, ev: Ty, is_def: int, fname: str, line: int) -> None:
-        if p.annotated == 1:
-            return
-        kind: str = ''
-        if ev.k == 'float':
-            kind = 'float'
-        elif ev.k == 'int' or ev.k == 'bool' or ev.k == 'str' or ev.k == 'bytes':
-            kind = 'other'
-        elif ev.k == 'none':
-            if is_def == 1:
-                kind = 'none_def'
-            else:
-                kind = 'none_arg'
-        else:
-            return
-        msg: str = 'argument ' + q(p.name) + ' of ' + q(fname) + ' is used with both float and non-float values; annotate the parameter type'
-        if kind == 'float':
-            if p.state == 'other' or p.state == 'none':
-                self.fail(line, msg)
-            p.state = 'float'
-            return
-        if kind == 'other':
-            if p.state == 'float':
-                self.fail(line, msg)
-            if p.state == '' or p.state == 'other':
-                if p.state == 'other' and p.other_multi == 0:
-                    if p.other_ty.k != ev.k:
-                        p.other_multi = 1
-                else:
-                    p.other_ty = ev
-                p.state = 'other'
-            return
-        if kind == 'none_def':
-            if p.state == 'float':
-                self.fail(line, msg)
-            if p.state == '':
-                p.state = 'none'
-            return
-        # 显式 None 实参：stage0 同样记 omitted_none；已单态成 float 的形参与
-        # None 的表示不同（None == +0.0 位模式），按混用报错。
-        if p.state == 'float':
-            self.fail(line, msg)
-        if p.state == '':
-            p.state = 'none'
+def _Checker_check_block(self: Checker, stmts: list[Node]) -> None:
+    self.block_dels.append([])
+    mark: int = len(self.narrow_stack)
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        self.check_stmt(st)
+        if st.kind == 'BIN' and st.head == 'Assert' and len(st.kids) > 0:
+            self.narrow_cond(st.kids[0], 1)
+        i += 1
+    self.restore_narrow(mark)
+    dl: list[Var] = self.block_dels.pop()
+    for v in dl:
+        v.deleted = 0
 
-    def infer_param_ty(self, p: InferredParam) -> Ty:
-        if p.state == 'float':
-            return Ty('float')
-        if p.state == 'other' and p.other_multi == 0:
-            return p.other_ty
-        return t_unknown()
 
-    def infer_ret_types(self, fns: list[UntypedFn]) -> None:
-        rounds: int = 0
-        while rounds < 3:
-            changed: int = 0
-            for fn in fns:
-                if fn.filled == 1 or fn.ncalls == 0 or fn.all_calls_typed == 0:
-                    continue
-                sig: FuncSig = self.find_func(fn.name)
-                if sig.name == '' or sig.has_ret == 1:
-                    continue
-                body: list[Node] = []
-                for g in fn.node.groups:
-                    if g.label == 'body:':
-                        body = g.kids
-                if len(body) == 0:
-                    continue
-                if self.has_yield_in(body):
-                    continue
-                if self.terminates(body[len(body) - 1]) == 0:
-                    continue
-                names: list[str] = []
-                tys: list[Ty] = []
-                for p in fn.params:
-                    names.append(p.name)
-                    tys.append(self.infer_param_ty(p))
-                rt: Ty = self.infer_body_ret(body, names, tys, fns)
-                if rt.k != 'unknown' and rt.k != 'none':
-                    fn.ret_ty = rt
-                    fn.filled = 1
-                    sig.has_ret = 1
-                    sig.ret = rt
-                    changed = 1
-            if changed == 0:
-                break
-            rounds += 1
+def _Checker_find_func(self: Checker, name: str) -> FuncSig:
+    for f in self.funcs:
+        if f.name == name:
+            return f
+    return FuncSig()
 
-    def infer_body_ret(self, body: list[Node], names: list[str], tys: list[Ty], fns: list[UntypedFn]) -> Ty:
-        rets: list[Node] = []
-        for st in body:
-            self.infer_collect_rets(st, rets)
-        if len(rets) == 0:
-            return t_unknown()
-        out: Ty = t_unknown()
-        first: int = 1
-        for r in rets:
-            rt: Ty = Ty('none')
-            if len(r.kids) > 0:
-                k0: Node = r.kids[0]
-                if k0.kind == 'SEQ' and k0.head == 'Tuple':
-                    items: list[Ty] = []
-                    for ik in k0.kids:
-                        it2: Ty = self.infer_expr(ik, names, tys, fns)
-                        if it2.k == 'unknown':
-                            items = []
-                            break
-                        items.append(it2)
-                    if len(items) == 0:
-                        return t_unknown()
-                    rt = t_tuple(items)
-                else:
-                    rt = self.infer_expr(k0, names, tys, fns)
-            if rt.k == 'unknown':
-                return t_unknown()
-            if first == 1:
-                out = rt
-                first = 0
-            else:
-                out = join_ty(out, rt)
-                if out.k == 'unknown':
-                    return t_unknown()
-        return out
+# ────────── 模块收集 ──────────
 
-    def infer_collect_rets(self, n: Node, out: list[Node]) -> None:
-        k: str = n.kind
-        if k == 'FUNCDEF' or k == 'LAMBDA' or k == 'CLASSDEF':
-            return
-        if k == 'BIN' and n.head == 'Return':
-            out.append(n)
-            return
-        for kid in n.kids:
-            self.infer_collect_rets(kid, out)
-        for g in n.groups:
-            for kid2 in g.kids:
-                self.infer_collect_rets(kid2, out)
+def _Checker_check_module(self: Checker, mod: Node) -> None:
+    sc0: list[Var] = []
+    self.scopes.append(sc0)
+    self.collect_module(mod.kids)
+    self.collect_targets(mod.kids)
+    for cn in self.class_names:
+        vc: Var = self.find_var(cn)
+        if vc.name != '':
+            vc.ty = t_classobj(cn)
+    for sn in self.struct_names:
+        vs: Var = self.find_var(sn)
+        if vs.name != '':
+            vs.ty = t_classobj(sn)
+    self.build_types(mod.kids)
+    self.infer_untyped(mod.kids)
+    self.check_block(mod.kids)
+    self.scopes.pop()
 
-    def infer_expr(self, n: Node, names: list[str], tys: list[Ty], fns: list[UntypedFn]) -> Ty:
-        k: str = n.kind
-        if k == 'LEAF':
-            h: str = n.head
-            if h.startswith('Name('):
-                idx: int = str_list_idx(names, harg(h))
-                if idx >= 0:
-                    return tys[idx]
-                return t_unknown()
-            if h.startswith('Constant('):
-                return infer_lit_ty(n)
-            return t_unknown()
-        if k == 'SEQ':
-            if n.head == 'Tuple':
-                items: list[Ty] = []
-                for kid in n.kids:
-                    it: Ty = self.infer_expr(kid, names, tys, fns)
-                    if it.k == 'unknown':
-                        return t_unknown()
-                    items.append(it)
-                return t_tuple(items)
-            if n.head == 'List' or n.head == 'Set':
-                if len(n.kids) == 0:
-                    return t_unknown()
-                et: Ty = self.infer_expr(n.kids[0], names, tys, fns)
-                if et.k == 'unknown':
-                    return t_unknown()
-                i: int = 1
-                while i < len(n.kids):
-                    it2: Ty = self.infer_expr(n.kids[i], names, tys, fns)
-                    if it2.k == 'unknown':
-                        return t_unknown()
-                    et = join_ty(et, it2)
-                    if et.k == 'unknown':
-                        return t_unknown()
-                    i += 1
-                if n.head == 'List':
-                    return t_list(et)
-                return t_set(et)
-            return t_unknown()
-        if k == 'BIN':
-            if n.head.startswith('BinOp('):
-                op: str = harg(n.head)
-                if len(n.kids) != 2:
-                    return t_unknown()
-                lt: Ty = self.infer_expr(n.kids[0], names, tys, fns)
-                rt2: Ty = self.infer_expr(n.kids[1], names, tys, fns)
-                if lt.k == 'unknown' or rt2.k == 'unknown':
-                    return t_unknown()
-                if is_num_kind(lt.k) and is_num_kind(rt2.k):
-                    return join_ty(lt, rt2)
-                if op == '+' and lt.k == 'str' and rt2.k == 'str':
-                    return Ty('str')
-                return t_unknown()
-            if n.head == 'UnaryOp(-)' or n.head == 'UnaryOp(+)' or n.head == 'UnaryOp(~)':
-                if len(n.kids) == 0:
-                    return t_unknown()
-                ut: Ty = self.infer_expr(n.kids[0], names, tys, fns)
-                if is_num_kind(ut.k):
-                    return ut
-                return t_unknown()
-            return t_unknown()
-        if k == 'CALL':
-            for g in n.groups:
-                if g.label == 'func:' and len(g.kids) > 0:
-                    fe: Node = g.kids[0]
-                    if fe.kind == 'LEAF' and fe.head.startswith('Name('):
-                        cf: UntypedFn = infer_find(fns, harg(fe.head))
-                        if cf.name != '' and cf.filled == 1:
-                            return cf.ret_ty
-            return t_unknown()
-        return t_unknown()
 
-    def check_stmts(self, stmts: list[Node]) -> None:
-        for st in stmts:
-            self.check_stmt(st)
-
-    def check_stmt(self, st: Node) -> None:
-        self.cur_line = st.line
+def _Checker_collect_module(self: Checker, stmts: list[Node]) -> None:
+    for st in stmts:
         k: str = st.kind
         if k == 'FUNCDEF':
-            if self.in_function == 0:
-                self.check_funcdef(st)
-            return
-        if k == 'CLASSDEF':
-            self.check_classdef(st)
-            return
-        if k == 'STRUCTDEF':
-            if self.in_function == 1:
-                self.fail(st.line, "'struct' is only allowed at module top level")
-            return
-        if k == 'MATCH':
-            self.check_match(st)
-            return
-        if k == 'IF':
-            conds: list[Node] = []
-            bodies: list[list[Node]] = []
-            orelse: list[Node] = []
-            gi: int = 0
-            while gi < len(st.groups):
-                g: Group = st.groups[gi]
-                if g.label.startswith('branch(test):'):
-                    cond: Node = Node()
-                    if len(g.kids) > 0:
-                        cond = g.kids[0]
-                        self.lenient_none += 1
-                        self.cur_line = st.line
-                        self.expr_ty(g.kids[0])
-                        self.lenient_none -= 1
-                    gi += 1
-                    if gi < len(st.groups) and st.groups[gi].label == 'body:':
-                        conds.append(cond)
-                        bodies.append(st.groups[gi].kids)
-                        gi += 1
-                else:
-                    if g.label == 'orelse:':
-                        orelse = g.kids
-                    gi += 1
-            self.exec_if(st, conds, bodies, orelse)
-            return
-        if k == 'WHILE':
-            cond_w: Node = Node()
-            for g2 in st.groups:
-                if g2.label == 'cond:':
-                    self.cur_line = st.line
-                    if len(g2.kids) > 0:
-                        cond_w = g2.kids[0]
-                        self.lenient_none += 1
-                        self.expr_ty(g2.kids[0])
-                        self.lenient_none -= 1
-                elif g2.label == 'body:':
-                    self.loop_depth += 1
-                    mark_w: int = len(self.narrow_stack)
-                    self.narrow_cond(cond_w, 1)
-                    self.check_block(g2.kids)
-                    self.restore_narrow(mark_w)
-                    self.loop_depth -= 1
-                elif g2.label == 'orelse:':
-                    self.check_block(g2.kids)
-            return
-        if k == 'FOR':
-            iter_ty: Ty = t_unknown()
-            for g3a in st.groups:
-                if g3a.label == 'iter:':
-                    self.cur_line = st.line
-                    if len(g3a.kids) > 0:
-                        iter_ty = self.expr_ty(g3a.kids[0])
-            et: Ty = self.iter_elem(iter_ty, st.line)
-            for g3b in st.groups:
-                if g3b.label == 'target:':
-                    for kid in g3b.kids:
-                        self.bind_target(kid, et)
-            for g4 in st.groups:
-                if g4.label == 'body:':
-                    self.loop_depth += 1
-                    self.check_block(g4.kids)
-                    self.loop_depth -= 1
-                elif g4.label == 'orelse:':
-                    self.check_block(g4.kids)
-            return
-        if k == 'TRY':
-            for g5 in st.groups:
-                lab: str = g5.label
-                if lab.startswith('except ') and lab != 'except :':
-                    en: str = lab[7:len(lab) - 1]
-                    if len(en) > 0:
-                        self.bind_scope(en, Ty('exc'))
-                self.check_block(g5.kids)
-            for stde in st.elsebody:
-                self.check_stmt(stde)
-            return
-        if k == 'WITH':
-            for kidw in st.kids:
-                self.expr_ty(kidw)
-            for wname in st.labels:
-                self.bind_scope(wname, t_unknown())
-            self.lenient_undef += 1
-            for g6 in st.groups:
-                self.check_block(g6.kids)
-            self.lenient_undef -= 1
-            return
-        if k == 'LABELED':
-            self.check_labeled_stmt(st)
-            return
-        if k == 'BIN':
-            h: str = st.head
-            if h == 'Return':
-                self.check_return(st)
-                return
-            if h == 'Raise':
-                for kidr in st.kids:
-                    self.expr_ty(kidr)
-                return
-            if h == 'Assert':
-                self.lenient_none += 1
-                for kidr2 in st.kids:
-                    self.expr_ty(kidr2)
-                self.lenient_none -= 1
-                return
-            if h == 'Delete':
-                for kd in st.kids:
-                    self.check_delete_target(kd)
-                return
-            if h == 'ExprStmt':
-                if len(st.kids) > 0:
-                    self.expr_ty(st.kids[0])
-                return
-            return
-        if k == 'LEAF':
-            h2: str = st.head
-            if h2.startswith('Nonlocal '):
-                rest_nl: str = h2[9:]
-                for nn in rest_nl.split(' '):
-                    if len(nn) == 0:
-                        continue
-                    found_nl: int = 0
-                    si_nl: int = 1
-                    while si_nl < len(self.scopes) - 1:
-                        v_nl: Var = self.find_in(self.scopes[si_nl], nn)
-                        if v_nl.name != '':
-                            found_nl = 1
-                            break
-                        si_nl += 1
-                    if found_nl == 0:
-                        self.fail(st.line, "no binding for nonlocal '" + nn + "' found")
-                return
-            if h2 == 'Break' or h2 == 'Continue':
-                if self.loop_depth == 0:
-                    self.fail(st.line, "'" + h2.lower() + "' outside loop")
-                return
-            if h2.startswith('Import ') or h2.startswith('ImportFrom(') or h2.startswith('CImport '):
-                if h2.startswith('CImport ') and self.in_function == 1:
-                    self.fail(st.line, "cimport is only allowed at module top level")
+            nm: str = strip_async_name(harg(st.head))
+            self.bind_scope(nm, t_unknown())
+            decorated: int = 0
+            if len(st.groups) > 0 and st.groups[0].label == 'decorator:':
+                decorated = 1
+            if decorated == 0:
+                sig: FuncSig = self.parse_sig(st)
+                self.funcs.append(sig)
+            for gb in st.groups:
+                if gb.label == 'body:':
+                    self.scan_globals(gb.kids)
+        elif k == 'CLASSDEF':
+            nm2: str = harg(st.head)
+            self.class_names.append(nm2)
+            self.bind_scope(nm2, t_unknown())
+        elif k == 'STRUCTDEF':
+            nm3: str = harg(st.head)
+            self.struct_names.append(nm3)
+            self.bind_scope(nm3, t_unknown())
+        elif k == 'LEAF':
+            if st.head.startswith('Import ') or st.head.startswith('ImportFrom(') or st.head.startswith('CImport '):
                 self.register_import(st)
-                return
-            return
-
-    def bind_target(self, n: Node, ty: Ty) -> None:
-        if n.kind == 'LEAF' and n.head.startswith('Name('):
-            self.bind_scope(harg(n.head), ty)
-            return
-        if n.kind == 'SEQ' and (n.head == 'Tuple' or n.head == 'List'):
-            if ty.k == 'tuple' and len(ty.elems) == len(n.kids):
-                i: int = 0
-                while i < len(n.kids):
-                    self.bind_target(n.kids[i], ty.elems[i])
-                    i += 1
-                return
-            if ty.k == 'list':
-                for kid2 in n.kids:
-                    self.bind_target(kid2, ty.elems[0])
-                return
-            for kid3 in n.kids:
-                self.bind_target(kid3, t_unknown())
-            return
-        if n.kind == 'BIN' and n.head == 'Starred':
-            if len(n.kids) > 0:
-                self.bind_target(n.kids[0], t_unknown())
-            return
-
-    def check_labeled_stmt(self, st: Node) -> None:
-        h: str = st.head
-        if h == 'Assign':
-            vty: Ty = t_unknown()
+        elif k == 'IF' or k == 'WHILE' or k == 'FOR' or k == 'TRY' or k == 'WITH' or k == 'MATCH':
+            if k == 'MATCH':
+                # match 的 case 模式名被 parser 丢弃（dump 只保留 guard/body），
+                # 静态上无法知道绑定了哪些名字；抑制 undefined name 误报。
+                self.star_import = 1
             for g in st.groups:
-                if g.label == 'value:':
-                    if len(g.kids) > 0:
-                        vty = self.expr_ty(g.kids[0])
-            for g2 in st.groups:
-                if g2.label == 'target:':
-                    for kid in g2.kids:
-                        self.cur_line = st.line
-                        self.check_assign_target(kid, vty)
-            return
-        if h == 'AnnAssign':
-            self.check_annassign(st)
-            return
-        if h.startswith('AugAssign('):
-            self.check_augassign(st)
-            return
+                if g.label == 'body:' or g.label == 'orelse:' or g.label.startswith('except ') or g.label == 'finally:' or g.label == '':
+                    self.collect_module(g.kids)
 
-    def check_annassign(self, st: Node) -> None:
-        tgt: Node = Node()
-        ann: Node = Node()
-        val: Node = Node()
-        has_val: int = 0
-        for g in st.groups:
-            if g.label == 'target:' and len(g.kids) > 0:
-                tgt = g.kids[0]
-            elif g.label == 'annotation:' and len(g.kids) > 0:
-                ann = g.kids[0]
-            elif g.label == 'value:' and len(g.kids) > 0:
-                val = g.kids[0]
-                has_val = 1
-        self.cur_line = st.line
-        annty: Ty = self.conv_ann(ann)
-        vty: Ty = t_unknown()
-        if has_val == 1:
-            vty = self.expr_ty(val)
-            self.check_container_lit(annty, val, st.line)
-        if tgt.kind == 'LEAF' and tgt.head.startswith('Name('):
-            name: str = harg(tgt.head)
-            sc: list[Var] = self.cur_scope()
-            v: Var = self.find_in(sc, name)
-            if v.name != '' and v.declared == 1:
-                if assignable(v.ty, annty) == 0:
-                    self.fail(st.line, "cannot assign '" + ty_name(annty) + "' to '" + ty_name(v.ty) + "' variable '" + name + "' (annotated at line " + str(v.decl_line) + ")")
-            if has_val == 1:
-                if assignable(annty, vty) == 0:
-                    self.fail(st.line, "annotated as '" + ty_name(annty) + "' but assigned '" + ty_name(vty) + "'")
-            if v.name != '':
-                v.ty = annty
-                v.decl_ty = annty
-                v.declared = 1
-                v.decl_line = st.line
-                v.deleted = 0
+
+def _Checker_register_import(self: Checker, st: Node) -> None:
+    h: str = st.head
+    if h.startswith('CImport '):
+        # cimport 模块导出名（结构体类型名、C 函数/变量）不在本文件里声明，
+        # 静态上不可枚举；按「通配导入」处理：抑制 undefined name 误报。
+        self.star_import = 1
+        rest0: str = h[8:]
+        for p0 in rest0.split(','):
+            item0: str = p0
+            if len(item0) > 0 and item0[0] == ' ':
+                item0 = item0[1:]
+            if len(item0) == 0:
+                continue
+            ap0: int = item0.find(' as ')
+            alias: str = item0
+            modname: str = item0
+            if ap0 >= 0:
+                alias = item0[ap0 + 4:]
+                modname = item0[:ap0]
             else:
-                nv: Var = Var(name)
-                nv.ty = annty
-                nv.decl_ty = annty
-                nv.declared = 1
-                nv.decl_line = st.line
-                sc.append(nv)
-            return
-        self.check_assign_target(tgt, vty)
-
-    def check_container_lit(self, annty: Ty, val: Node, line: int) -> None:
-        # 注解为定宽整数元素的容器 + 字面量容器：逐元素做区间检查。
-        et: Ty = t_unknown()
-        if annty.k == 'list' or annty.k == 'set':
-            if len(annty.elems) > 0:
-                et = annty.elems[0]
-        elif annty.k == 'tuple':
-            if len(annty.elems) > 0:
-                et = annty.elems[0]
-        if et.k == 'unknown' or not is_ext_kind(et.k):
-            return
-        if val.kind != 'SEQ':
-            return
-        if val.head != 'List' and val.head != 'Tuple' and val.head != 'Set':
-            return
-        for kid in val.kids:
-            if kid.kind == 'BIN' and kid.head == 'Starred':
-                return
-            kty: Ty = self.expr_ty(kid)
-            if kty.k != 'unknown' and assignable(et, kty) == 0:
-                self.fail(line, "literal is out of range for '" + et.k + "'")
-
-    def check_assign_target(self, t: Node, vty: Ty) -> None:
-        if t.kind == 'LEAF' and t.head.startswith('Name('):
-            self.assign_name(harg(t.head), vty)
-            return
-        if t.kind == 'SEQ' and (t.head == 'Tuple' or t.head == 'List'):
-            if vty.k == 'tuple' and len(vty.elems) == len(t.kids):
-                i: int = 0
-                while i < len(t.kids):
-                    self.check_assign_target(t.kids[i], vty.elems[i])
-                    i += 1
-                return
-            if vty.k == 'list':
-                for kid in t.kids:
-                    self.check_assign_target(kid, vty.elems[0])
-                return
-            for kid2 in t.kids:
-                self.check_assign_target(kid2, t_unknown())
-            return
-        if t.kind == 'BIN' and t.head == 'Starred':
-            if len(t.kids) > 0:
-                self.check_assign_target(t.kids[0], t_unknown())
-            return
-        if t.kind == 'BIN' and t.head.startswith('Attribute('):
-            an: str = harg(t.head)
-            if len(an) > 0 and an[0] == '.':
-                an = an[1:]
-            if len(t.kids) > 0:
-                bty: Ty = self.base_ty_quiet(t.kids[0])
-                if bty.k == 'cfunc':
-                    self.fail(self.cur_line, "cannot assign to cimport attribute '" + an + "'")
-                if bty.k == 'cmod':
-                    if self.cmod_has_func(bty.clsname, an):
-                        self.fail(self.cur_line, "cannot assign to cimport attribute '" + an + "'")
-                if bty.k == 'structtime':
-                    self.fail(self.cur_line, "'time.struct_time' object is immutable")
-                if bty.k == 'class':
-                    ci: ClassInfo = self.find_class(bty.clsname)
-                    if ci.name != '':
-                        m: MethodInfo = self.class_method(ci, an)
-                        if m.name != '' and m.kind != 'prop':
-                            self.fail(self.cur_line, "cannot assign to method '" + an + "'")
-                        f: FieldInfo = self.class_field(ci, an)
-                        if f.name != '':
-                            if f.ty.k != 'unknown' and vty.k != 'unknown' and assignable(f.ty, vty) == 0:
-                                self.fail(self.cur_line, "field '" + an + "' has type '" + ty_name(f.ty) + "', cannot assign '" + ty_name(vty) + "'")
-                        elif ci.uncertain == 0 and ci.unknown_base == 0 and ci.has_getattr == 0 and not self.class_has_attr(ci, an):
-                            self.fail(self.cur_line, "'" + ci.name + "' object has no attribute '" + an + "'")
-            return
-        if t.kind == 'BIN' and t.head == 'Subscript':
-            self.subscript_assign(t, vty)
-            return
-        self.expr_ty(t)
-
-    def assign_name(self, name: str, vty: Ty) -> None:
-        sc: list[Var] = self.cur_scope()
-        v: Var = self.find_in(sc, name)
-        if v.name != '':
-            if v.declared == 1:
-                chk: Ty = v.ty
-                if v.decl_ty.k != 'unknown':
-                    chk = v.decl_ty
-                if chk.k != 'unknown' and assignable(chk, vty) == 0:
-                    self.fail(self.cur_line, "cannot assign '" + ty_name(vty) + "' to '" + ty_name(v.ty) + "' variable '" + name + "' (annotated at line " + str(v.decl_line) + ")")
+                dp0: int = item0.find('.')
+                if dp0 >= 0:
+                    alias = item0[:dp0]
+                    modname = item0
+            ct: Ty = Ty('cmod')
+            ct.clsname = modname
+            self.bind_scope(alias, ct)
+            self.load_cmod(modname, st.line)
+        return
+    if h.startswith('ImportFrom('):
+        mod: str = harg(h)
+        for nm in st.labels:
+            if nm == '*':
+                self.star_import = 1
             else:
-                if v.ty.k == 'unknown' and vty.k == 'int' and vty.lit_s != '':
-                    self.fail(self.cur_line, "integer literal too large for int64")
-                if v.ty.k != 'unknown' and assignable(v.ty, vty) == 0:
-                    if (v.ty.k == 'float' or vty.k == 'float') and v.dynamic == 0:
-                        self.fail(self.cur_line, "variable '" + name + "' holds '" + ty_name(v.ty) + "', cannot rebind to '" + ty_name(vty) + "' (an unannotated variable cannot switch between int and float: the earlier reads keep the old representation; annotate it, e.g. '" + name + ": " + ty_name(vty) + " = ...')")
-                v.ty = vty
-            v.deleted = 0
-            return
-        if vty.k == 'int' and vty.lit_s != '':
-            self.fail(self.cur_line, "integer literal too large for int64")
-        nv: Var = Var(name)
-        nv.ty = vty
-        sc.append(nv)
-
-    def subscript_assign(self, t: Node, vty: Ty) -> None:
-        bty: Ty = t_unknown()
-        if len(t.kids) > 0:
-            bty = self.expr_ty(t.kids[0])
-        if is_ext_kind(bty.k):
-            return
-        if is_duck(bty.k):
-            return
-        if bty.k == 'cptr':
-            return
-        if bty.k == 'buffer':
-            return
-        if bty.k == 'structtime':
-            self.fail(self.cur_line, "'time.struct_time' object is immutable")
-            return
-        if bty.k == 'list':
-            if len(t.kids) > 1:
-                if self.is_slice_node(t.kids[1]):
-                    return
-            e: Ty = bty.elems[0]
-            if e.k == 'none':
-                return
-            if e.k == 'int' and vty.k == 'float' and e.locked == 0:
-                return
-            if e.k != 'unknown' and vty.k != 'unknown' and assignable(e, vty) == 0:
-                self.fail(self.cur_line, "list element type is '" + ty_name(e) + "', got '" + ty_name(vty) + "'")
-            return
-        if bty.k == 'dict':
-            kty: Ty = t_unknown()
-            if len(t.kids) > 1:
-                kty = self.expr_ty(t.kids[1])
-            if kty.k != 'unknown' and kty.k != 'union':
-                if assignable(bty.elems[0], kty) == 0:
-                    self.fail(self.cur_line, "dict key type is '" + ty_name(bty.elems[0]) + "', got '" + ty_name(kty) + "'")
-            vv: Ty = bty.elems[1]
-            if vv.k != 'unknown' and vty.k != 'unknown' and assignable(vv, vty) == 0:
-                self.fail(self.cur_line, "dict value type is '" + ty_name(vv) + "', got '" + ty_name(vty) + "'")
-            return
-        if bty.k == 'str' or bty.k == 'bytes':
-            self.fail(self.cur_line, "'" + bty.k + "' object does not support item assignment")
-            return
-        if bty.k == 'range':
-            self.fail(self.cur_line, "'range' object does not support item assignment")
-            return
-        if bty.k == 'unknown' or bty.k == 'union':
-            return
-        self.fail(self.cur_line, "'" + ty_name(bty) + "' object does not support item assignment")
-
-    def check_augassign(self, st: Node) -> None:
-        op: str = harg(st.head)
-        if op.endswith('='):
-            op = op[:len(op) - 1]
-        tgt: Node = Node()
-        vty: Ty = t_unknown()
-        for g in st.groups:
-            if g.label == 'target:' and len(g.kids) > 0:
-                tgt = g.kids[0]
-            elif g.label == 'value:' and len(g.kids) > 0:
-                vty = self.expr_ty(g.kids[0])
-        self.cur_line = st.line
-        tty: Ty = self.expr_ty(tgt)
-        if tty.k == 'tuple':
-            self.fail(st.line, "'" + ty_name(tty) + "' does not support in-place operator here; write it out explicitly (e.g. res = a + b)")
-        rty: Ty = self.binop_ty(op, tty, vty, st.line)
-        if op == '+' and tty.k == 'list':
-            rty = tty
-        if tgt.kind == 'BIN' and tgt.head == 'Subscript':
-            return
-        if tgt.kind == 'LEAF' and tgt.head.startswith('Name('):
-            sc: list[Var] = self.cur_scope()
-            av: Var = self.find_in(sc, harg(tgt.head))
-            if av.name != '' and av.declared == 0:
-                av.ty = rty
-                av.deleted = 0
-                return
-        self.check_assign_target(tgt, rty)
-
-    def check_delete_target(self, t: Node) -> None:
-        if t.kind == 'LEAF' and t.head.startswith('Name('):
-            name: str = harg(t.head)
-            si: int = len(self.scopes) - 1
-            while si >= 0:
-                v: Var = self.find_in(self.scopes[si], name)
-                if v.name != '':
-                    v.deleted = 1
-                    if len(self.block_dels) > 0:
-                        self.block_dels[len(self.block_dels) - 1].append(v)
-                    return
-                si -= 1
-            return
-        self.expr_ty(t)
-
-    def check_return(self, st: Node) -> None:
-        vty: Ty = t_unknown()
-        if len(st.kids) > 0:
-            if st.kids[0].kind == 'SEQ' and st.kids[0].head == 'Tuple':
-                self.expr_ty(st.kids[0])
-                vty = self.expr_ty(st.kids[0])
-            else:
-                vty = self.expr_ty(st.kids[0])
+                pos: int = nm.find(' as ')
+                bindnm: str = nm
+                if pos >= 0:
+                    bindnm = nm[pos + 4:]
+                if mod == 'c':
+                    # from c import X：C 库免写直调（无声明可查，只做保守检查）。
+                    self.bind_scope(bindnm, Ty('cfunc'))
+                else:
+                    # io.StringIO/BytesIO 是 stage0 内建类（构造函数产出实例，
+                    # 不能进 file 形参）；这里按类对象建模，其余导入名保守放行。
+                    if mod == 'io' and (bindnm == 'StringIO' or bindnm == 'BytesIO'):
+                        self.bind_scope(bindnm, t_classobj(bindnm))
+                    else:
+                        self.bind_scope(bindnm, t_unknown())
+        return
+    rest: str = h[h.find(' ') + 1:]
+    parts: list[str] = rest.split(',')
+    for p in parts:
+        item: str = p
+        if len(item) > 0 and item[0] == ' ':
+            item = item[1:]
+        if len(item) == 0:
+            continue
+        ap: int = item.find(' as ')
+        if ap >= 0:
+            mt1: Ty = Ty('module')
+            mt1.clsname = item[:ap]
+            self.bind_scope(item[ap + 4:], mt1)
         else:
-            vty = Ty('none')
-        if self.has_cur_sig == 0:
-            return
-        sig: FuncSig = self.cur_sig
-        if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
-            if assignable(sig.ret, vty) == 0:
-                self.fail(st.line, "function '" + sig.name + "' is declared to return '" + ty_name(sig.ret) + "', got '" + ty_name(vty) + "' (fixed-width needs an explicit cast)")
-            # 对齐 stage0 的 float 存储检查——返回标注里有裸容器洞时，
-            # return 值的嵌套槽位（depth>0）里 float 与非 float 不能互转。
-            if ty_has_hole(sig.ret) == 1 and vty.k != 'unknown' and vty.k != 'none':
-                if ret_slot_mismatch(sig.ret, vty, 0) == 1:
-                    self.fail(st.line, "return of " + q(sig.name) + " has incompatible float storage: declared " + q(ty_name(sig.ret)) + ", got " + q(ty_name(vty)))
+            dp: int = item.find('.')
+            if dp >= 0:
+                mt2: Ty = Ty('module')
+                mt2.clsname = item
+                self.bind_scope(item[:dp], mt2)
+            else:
+                mt3: Ty = Ty('module')
+                mt3.clsname = item
+                self.bind_scope(item, mt3)
+
+# ────────── 类 / 结构体模型 ──────────
+
+def _Checker_src_dir(self: Checker) -> str:
+    i: int = len(self.path) - 1
+    while i >= 0 and self.path[i] != '/' and self.path[i] != '\\':
+        i -= 1
+    if i < 0:
+        return '.'
+    return self.path[:i]
 
 
-    # ────────── 表达式 ──────────
-    def literal_ty(self, inner: str, marks: list[str]) -> Ty:
-        if len(marks) > 0 and marks[0] == 'float':
-            return Ty('float')
-        if inner == 'True' or inner == 'False':
-            return Ty('bool')
-        if inner == 'None':
+def _Checker_find_cfunc(self: Checker, modname: str, name: str) -> CFuncInfo:
+    i: int = 0
+    while i < len(self.cmod_mods):
+        if self.cmod_mods[i] == modname:
+            for fi in self.cmod_funcs[i]:
+                if fi.name == name:
+                    return fi
+            return CFuncInfo()
+        i += 1
+    return CFuncInfo()
+
+
+def _Checker_cmod_has_func(self: Checker, modname: str, name: str) -> bool:
+    if self.find_cfunc(modname, name).name != '':
+        return True
+    return False
+
+
+def _Checker_c_type_name(self: Checker, nm: str, cnames: list[str], copaque: list[int]) -> Ty:
+    if nm == 'int' or nm == 'long' or nm == 'int64' or nm == 'ssize_t':
+        return Ty('int')
+    if nm == 'float' or nm == 'double' or nm == 'float64':
+        return Ty('float')
+    if nm == 'bool':
+        return Ty('bool')
+    if nm == 'str':
+        return Ty('str')
+    if nm == 'bytes':
+        return Ty('bytes')
+    if nm == 'char' or nm == 'int8' or nm == 'ichar':
+        return Ty('i8')
+    if nm == 'uchar' or nm == 'uint8' or nm == 'unsigned char':
+        return Ty('u8')
+    if nm == 'short' or nm == 'int16':
+        return Ty('i16')
+    if nm == 'ushort' or nm == 'uint16':
+        return Ty('u16')
+    if nm == 'int32':
+        return Ty('i32')
+    if nm == 'uint32' or nm == 'uint':
+        return Ty('u32')
+    if nm == 'uint64' or nm == 'ulong' or nm == 'size_t' or nm == 'usize':
+        return Ty('u64')
+    if nm == 'float32':
+        return Ty('f32')
+    if nm == 'ptr':
+        return Ty('cptr')
+    if nm == 'Callable':
+        return Ty('ccb')
+    if nm == 'None' or nm == 'void':
+        return Ty('none')
+    if nm == 'unknown' or nm == 'object':
+        return t_unknown()
+    i2: int = 0
+    while i2 < len(cnames):
+        if cnames[i2] == nm:
+            if copaque[i2] == 1:
+                return Ty('copaque')
+            return Ty('cstruct')
+        i2 += 1
+    return t_unknown()
+
+
+def _Checker_c_ann_ty(self: Checker, n: Node, cnames: list[str], copaque: list[int]) -> Ty:
+    if n.kind == 'LEAF':
+        if n.head.startswith('Name('):
+            return self.c_type_name(harg(n.head), cnames, copaque)
+        if n.head == 'Constant(None)':
             return Ty('none')
-        if inner == 'Ellipsis':
-            return t_unknown()
-        if inner.startswith('b' + chr(34)) or inner.startswith('b' + chr(39)):
-            return Ty('bytes')
-        if inner.startswith(chr(34)) or inner.startswith(chr(39)):
-            return Ty('str')
-        if inner.startswith('big '):
-            # 超出 u64 的十进制字面量：任意精度 big 常量（stage0 is_big）。
-            return Ty('big')
-        if inner.endswith('u64'):
-            # parser 把超出 int64 的字面量 dump 成 ...u64；按十进制数字串保留，
-            # 由消费点（big/u64/定宽标注/未消费报错）判定。
-            if inner == 'u64':
-                return t_unknown()
-            digs: str = strip_zeros(inner[:len(inner) - 3])
-            if cmp_dec(digs, '18446744073709551615') > 0:
-                self.fail(self.cur_line, "integer literal too large for int64")
-            it0: Ty = Ty('int')
-            it0.is_lit = 1
-            it0.lit_s = digs
-            return it0
-        if inner.endswith('j'):
-            return t_unknown()
-        if inner.find('.') >= 0 or inner.find('e') >= 0 or inner.find('E') >= 0:
-            return Ty('float')
-        it: Ty = Ty('int')
-        it.is_lit = 1
-        ok: int = 0
-        val: int = 0
-        for cc in inner:
-            if cc < '0' or cc > '9':
-                ok = 0
-                val = 0
-                break
-            val = val * 10 + ord(cc) - 48
-            ok = 1
-        if ok == 1 and (len(inner) <= 18 or cmp_dec(inner, '9223372036854775807') <= 0):
-            it.lit = val
-            it.lit_ok = 1
-            return it
-        if ok == 1:
-            # 大整数字面量：以数字串形式保留，消费者做上下文/区间判定。
-            if cmp_dec(inner, '18446744073709551615') > 0:
-                self.fail(self.cur_line, "integer literal too large for int64")
-            it.lit_s = strip_zeros(inner)
-        return it
+        return t_unknown()
+    if n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) >= 2:
+        base: Node = n.kids[0]
+        idx: Node = n.kids[1]
+        bn: str = ''
+        if base.kind == 'LEAF' and base.head.startswith('Name('):
+            bn = harg(base.head)
+        if bn == 'ptr':
+            cp: Ty = Ty('cptr')
+            cp.elems.append(self.c_ann_ty(idx, cnames, copaque))
+            return cp
+        if bn == 'Optional':
+            return t_union([self.c_ann_ty(idx, cnames, copaque), Ty('none')])
+        if bn == 'Callable':
+            return Ty('ccb')
+        return Ty('carray')
+    return t_unknown()
+
+
+def _Checker_c_parse_sig(self: Checker, st: Node, cnames: list[str], copaque: list[int]) -> FuncSig:
+    sig: FuncSig = FuncSig()
+    sig.name = strip_async_name(harg(st.head))
+    sig.line = st.line
+    entries: list[str] = []
+    for p in st.params.split(' '):
+        if len(p) > 0:
+            entries.append(p)
+    anns: list[Node] = st.pannot
+    kinds: list[str] = st.labels
+    di: int = 0
+    ki: int = 0
+    i: int = 0
+    while i < len(entries):
+        e: str = entries[i]
+        kind: str = ''
+        if i < len(kinds):
+            kind = kinds[i]
+        an: Node = Node()
+        if i < len(anns):
+            an = anns[i]
+        ty: Ty = self.c_ann_ty(an, cnames, copaque)
+        if e.endswith('/'):
+            sig.pos_names.append(e[:len(e) - 1])
+            sig.pos_tys.append(ty)
+            sig.pos_defs.append(0)
+            sig.posonly += 1
+        elif e.startswith('**'):
+            sig.has_kwarg = 1
+            sig.kwarg_ty = ty
+        elif e.startswith('*'):
+            sig.has_vararg = 1
+            sig.vararg_ty = ty
+        elif kind == 'kw' or kind == 'kwd':
+            sig.kw_names.append(e)
+            sig.kw_tys.append(ty)
+            if kind == 'kwd':
+                sig.kw_defs.append(1)
+            else:
+                sig.kw_defs.append(0)
+        else:
+            pe: str = e
+            marker: int = e.find(':<annot>')
+            if marker >= 0:
+                pe = e[:marker]
+            sig.pos_names.append(pe)
+            sig.pos_tys.append(ty)
+            if kind == 'posd':
+                sig.pos_defs.append(1)
+            else:
+                sig.pos_defs.append(0)
+        i += 1
+    for g in st.groups:
+        if g.label == 'returns:' and len(g.kids) > 0:
+            sig.has_ret = 1
+            sig.ret = self.c_ann_ty(g.kids[0], cnames, copaque)
+    return sig
+
+
+def _Checker_load_cmod(self: Checker, modname: str, line: int) -> None:
+    if modname == '':
+        return
+    i: int = 0
+    while i < len(self.cmod_mods):
+        if self.cmod_mods[i] == modname:
+            return
+        i += 1
+    funcs: list[CFuncInfo] = []
+    p: str = self.src_dir() + '/' + modname + '.cpya'
+    src: str = ''
+    try:
+        f = open(p, 'r')
+        src = f.read()
+        f.close()
+    except OSError as e:
+        self.cmod_mods.append(modname)
+        self.cmod_funcs.append(funcs)
+        return
+    mod: Node = Node()
+    try:
+        mod = Parser(Lexer(src).run()).parse()
+    except ValueError as e2:
+        self.cmod_mods.append(modname)
+        self.cmod_funcs.append(funcs)
+        return
+    cnames: list[str] = []
+    copaque: list[int] = []
+    for st in mod.kids:
+        if st.kind != 'CLASSDEF':
+            continue
+        cn: str = harg(st.head)
+        body: list[Node] = []
+        for g in st.groups:
+            if g.label == 'body:':
+                body = g.kids
+        opq: int = 1
+        for bst in body:
+            if bst.kind == 'LABELED' and bst.head == 'AnnAssign':
+                opq = 0
+        cnames.append(cn)
+        copaque.append(opq)
+    for st2 in mod.kids:
+        if st2.kind != 'CLASSDEF':
+            continue
+        body2: list[Node] = []
+        for g2 in st2.groups:
+            if g2.label == 'body:':
+                body2 = g2.kids
+        for bst2 in body2:
+            if bst2.kind != 'LABELED' or bst2.head != 'AnnAssign':
+                continue
+            ann: Node = first_kid_of(bst2, 'annotation:')
+            ft: Ty = self.c_ann_ty(ann, cnames, copaque)
+            if ft.k == 'str' or ft.k == 'bytes' or ft.k == 'copaque':
+                self.fail(line, "unsupported struct field type")
+    for st3 in mod.kids:
+        if st3.kind != 'FUNCDEF':
+            continue
+        sig: FuncSig = self.c_parse_sig(st3, cnames, copaque)
+        fi: CFuncInfo = CFuncInfo()
+        fi.name = sig.name
+        fi.sig = sig
+        for pty in sig.pos_tys:
+            if pty.k == 'copaque':
+                self.fail(line, "opaque and cannot be passed by value")
+        for pty2 in sig.kw_tys:
+            if pty2.k == 'copaque':
+                self.fail(line, "opaque and cannot be passed by value")
+        if sig.ret.k == 'copaque':
+            self.fail(line, "opaque and cannot be passed by value")
+        funcs.append(fi)
+    self.cmod_mods.append(modname)
+    self.cmod_funcs.append(funcs)
+
+
+def _Checker_c_scalar_kind(self: Checker, k: str) -> str:
+    if k == 'int' or k == 'bool':
+        return 'i64'
+    if k == 'float':
+        return 'f64'
+    if is_ext_kind(k):
+        return k
+    if k == 'str' or k == 'bytes':
+        return k
+    return ''
+
+
+def _Checker_c_kind_width(self: Checker, k: str) -> int:
+    if k == 'int' or k == 'u64' or k == 'i64' or k == 'float' or k == 'f64':
+        return 8
+    if k == 'i32' or k == 'u32' or k == 'f32':
+        return 4
+    if k == 'i16' or k == 'u16':
+        return 2
+    if k == 'i8' or k == 'u8' or k == 'bool':
+        return 1
+    return 8
+
+
+def _Checker_check_c_arg(self: Checker, pname: str, pt: Ty, at: Ty, line: int) -> None:
+    if pt.k == 'unknown' or at.k == 'unknown':
+        return
+    if pt.k == 'cptr':
+        if len(pt.elems) > 0:
+            el: Ty = pt.elems[0]
+            if at.k == 'list':
+                if el.k == 'copaque' or el.k == 'cstruct':
+                    self.fail(line, "expects an opaque C pointer")
+                if len(at.elems) > 0:
+                    ae: Ty = at.elems[0]
+                    if ae.k != 'unknown' and el.k != 'unknown':
+                        if self.c_scalar_kind(ae.k) != self.c_scalar_kind(el.k):
+                            self.fail(line, "argument " + q(pname) + " expects list[" + ty_name(el) + "] for 'ptr[" + ty_name(el) + "]'")
+            if at.k == 'buffer':
+                if at.bwidth != 0 and at.bwidth != self.c_kind_width(el.k):
+                    self.fail(line, "cannot take this buffer")
+        return
+    if pt.k == 'ccb':
+        if at.k == 'none' or at.k == 'int' or at.k == 'float' or at.k == 'bool' or at.k == 'str' or at.k == 'bytes':
+            self.fail(line, "callback " + q(pname) + " expects a function")
+        if at.k == 'list' or at.k == 'dict' or at.k == 'set' or at.k == 'tuple':
+            self.fail(line, "callback " + q(pname) + " expects a function")
+        return
+    if pt.k == 'copaque' or pt.k == 'cstruct' or pt.k == 'carray':
+        return
+    if pt.k == 'union':
+        return
+    if at.k == 'union':
+        self.union_maybe_none(at, line)
+        return
+    if at.k == 'class' or at.k == 'classobj':
+        return
+    if assignable(pt, at) == 0:
+        self.fail(line, "argument " + q(pname) + " expects " + q(ty_name(pt)) + ", got " + q(ty_name(at)))
+
+
+def _Checker_check_module_call(self: Checker, modname: str, name: str, arg_tys: list[Ty], line: int) -> Ty:
+    if modname == 'collections' and name == 'deque':
+        if len(arg_tys) > 0 and arg_tys[0].k == 'list' and len(arg_tys[0].elems) > 0:
+            if arg_tys[0].elems[0].k == 'float':
+                self.fail(line, "collections.deque does not support float elements")
+        return Ty('deque')
+    if modname == 'time':
+        if name == 'localtime' or name == 'gmtime' or name == 'strptime':
+            return Ty('structtime')
+    return t_unknown()
+
+
+def _Checker_check_cmod_call(self: Checker, modname: str, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
+    fi: CFuncInfo = self.find_cfunc(modname, name)
+    if fi.name == '':
+        return t_unknown()
+    if nkw > 0:
+        return t_unknown()
+    sig: FuncSig = fi.sig
+    i: int = 0
+    while i < len(arg_tys) and i < len(sig.pos_tys):
+        self.check_c_arg(sig.pos_names[i], sig.pos_tys[i], arg_tys[i], line)
+        i += 1
+    return sig.ret
+
+
+def _Checker_find_class(self: Checker, name: str) -> ClassInfo:
+    for c in self.classes:
+        if c.name == name:
+            return c
+    return ClassInfo()
+
+
+def _Checker_find_struct(self: Checker, name: str) -> StructInfo:
+    for s in self.structs:
+        if s.name == name:
+            return s
+    return StructInfo()
+
+
+def _Checker_class_has_field(self: Checker, ci: ClassInfo, name: str) -> bool:
+    for f in ci.fields:
+        if f.name == name:
+            return True
+    return False
+
+
+def _Checker_class_field(self: Checker, ci: ClassInfo, name: str) -> FieldInfo:
+    for f in ci.fields:
+        if f.name == name:
+            return f
+    return FieldInfo()
+
+
+def _Checker_class_has_method(self: Checker, ci: ClassInfo, name: str) -> bool:
+    for m in ci.methods:
+        if m.name == name:
+            return True
+    return False
+
+
+def _Checker_class_method(self: Checker, ci: ClassInfo, name: str) -> MethodInfo:
+    for m in ci.methods:
+        if m.name == name:
+            return m
+    return MethodInfo()
+
+
+def _Checker_class_has_attr(self: Checker, ci: ClassInfo, name: str) -> bool:
+    if self.class_has_field(ci, name):
+        return True
+    if self.class_has_method(ci, name):
+        return True
+    for a in ci.class_attrs:
+        if a == name:
+            return True
+    for d in ci.dynamic:
+        if d == name:
+            return True
+    return False
+
+
+def _Checker_struct_has_field(self: Checker, si: StructInfo, name: str) -> bool:
+    for f in si.fields:
+        if f.name == name:
+            return True
+    return False
+
+
+def _Checker_build_types(self: Checker, stmts: list[Node]) -> None:
+    for st in stmts:
+        k: str = st.kind
+        if k == 'CLASSDEF':
+            self.collect_class(st)
+        elif k == 'STRUCTDEF':
+            self.collect_struct(st)
+        elif k == 'IF' or k == 'WHILE' or k == 'FOR' or k == 'TRY' or k == 'WITH' or k == 'MATCH':
+            for g in st.groups:
+                if g.label == 'body:' or g.label == 'orelse:' or g.label.startswith('except ') or g.label == 'finally:' or g.label == '':
+                    self.build_types(g.kids)
+    for ci in self.classes:
+        self.merge_class(ci, 0)
+
+
+def _Checker_merge_class(self: Checker, ci: ClassInfo, depth: int) -> None:
+    if depth > 8:
+        ci.uncertain = 1
+        return
+    for bn in ci.bases:
+        bi: ClassInfo = self.find_class(bn)
+        if bi.name == '':
+            ci.unknown_base = 1
+            continue
+        self.merge_class(bi, depth + 1)
+        for f in bi.fields:
+            if not self.class_has_field(ci, f.name):
+                nf: FieldInfo = FieldInfo()
+                nf.name = f.name
+                nf.ty = f.ty
+                ci.fields.append(nf)
+        for m in bi.methods:
+            if not self.class_has_method(ci, m.name):
+                ci.methods.append(m)
+        if ci.has_init == 0 and bi.has_init == 1:
+            ci.has_init = 1
+            ci.init_sig = bi.init_sig
+        for dnm in bi.dynamic:
+            if not str_list_has(ci.dynamic, dnm):
+                ci.dynamic.append(dnm)
+        for anm in bi.class_attrs:
+            if not str_list_has(ci.class_attrs, anm):
+                ci.class_attrs.append(anm)
+        if bi.has_getattr == 1:
+            ci.has_getattr = 1
+        if bi.unknown_base == 1 or bi.uncertain == 1:
+            ci.uncertain = 1
+
+
+def _Checker_collect_class(self: Checker, st: Node) -> None:
+    ci: ClassInfo = ClassInfo()
+    ci.name = harg(st.head)
+    for dec in st.decorators:
+        dn: str = ''
+        if dec.kind == 'LEAF' and dec.head.startswith('Name('):
+            dn = harg(dec.head)
+        elif dec.kind == 'CALL':
+            for gd in dec.groups:
+                if gd.label == 'func:' and len(gd.kids) > 0:
+                    fn: Node = gd.kids[0]
+                    if fn.kind == 'LEAF' and fn.head.startswith('Name('):
+                        dn = harg(fn.head)
+        if dn == 'dataclass':
+            ci.is_dc = 1
+    for base in st.kids:
+        if base.kind == 'LEAF' and base.head.startswith('Name('):
+            bn: str = harg(base.head)
+            if bn == 'object' or bn == 'Generic':
+                continue
+            if bn == 'Enum' or bn == 'IntEnum' or bn == 'StrEnum' or bn == 'Flag' or bn == 'IntFlag':
+                ci.is_enum = 1
+            else:
+                ci.bases.append(bn)
+        else:
+            ci.unknown_base = 1
+    body: list[Node] = []
+    for gb in st.groups:
+        if gb.label == 'body:':
+            body = gb.kids
+    for bst in body:
+        bk: str = bst.kind
+        if bk == 'LEAF' and bst.head == 'Pass':
+            continue
+        if bk == 'FUNCDEF':
+            mi: MethodInfo = MethodInfo()
+            mi.name = strip_async_name(harg(bst.head))
+            mi.sig = self.parse_sig(bst)
+            mi.owner = ci.name
+            if len(bst.groups) > 0 and bst.groups[0].label == 'decorator:':
+                for dnode in bst.groups[0].kids:
+                    dn2: str = ''
+                    if dnode.kind == 'LEAF' and dnode.head.startswith('Name('):
+                        dn2 = harg(dnode.head)
+                    if dn2 == 'staticmethod':
+                        mi.kind = 'static'
+                    elif dn2 == 'classmethod':
+                        mi.kind = 'class'
+                    elif dn2 == 'property':
+                        mi.kind = 'prop'
+                    else:
+                        mi.kind = 'dyn'
+                        ci.uncertain = 1
+            ci.methods.append(mi)
+            if mi.name == '__init__':
+                ci.has_init = 1
+                ci.init_sig = mi.sig
+            if mi.name == '__getattr__' or mi.name == '__getattribute__':
+                ci.has_getattr = 1
+            for gm in bst.groups:
+                if gm.label == 'body:':
+                    for mst in gm.kids:
+                        self.scan_self_writes(ci, mst)
+        elif bk == 'LABELED':
+            if bst.head == 'AnnAssign':
+                fld: FieldInfo = FieldInfo()
+                ft: Node = Node()
+                fname3: str = ''
+                for g3 in bst.groups:
+                    if g3.label == 'target:' and len(g3.kids) > 0:
+                        tn: Node = g3.kids[0]
+                        if tn.kind == 'LEAF' and tn.head.startswith('Name('):
+                            fname3 = harg(tn.head)
+                        else:
+                            ci.uncertain = 1
+                    elif g3.label == 'annotation:' and len(g3.kids) > 0:
+                        ft = g3.kids[0]
+                if fname3 != '' and not self.class_has_field(ci, fname3):
+                    fld.name = fname3
+                    fld.ty = self.conv_ann(ft)
+                    ci.fields.append(fld)
+            elif bst.head == 'Assign':
+                for g4 in bst.groups:
+                    if g4.label == 'target:':
+                        for tk in g4.kids:
+                            if tk.kind == 'LEAF' and tk.head.startswith('Name('):
+                                ci.class_attrs.append(harg(tk.head))
+                            else:
+                                ci.uncertain = 1
+            else:
+                ci.uncertain = 1
+        else:
+            ci.uncertain = 1
+    self.classes.append(ci)
+
+
+def _Checker_scan_self_writes(self: Checker, ci: ClassInfo, n: Node) -> None:
+    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
+        return
+    if n.kind == 'LABELED' and (n.head == 'Assign' or n.head == 'AnnAssign'):
+        for g in n.groups:
+            if g.label == 'target:':
+                for t in g.kids:
+                    self.collect_self_attrs(ci, t)
+    if n.kind == 'CALL':
+        for g2 in n.groups:
+            if g2.label == 'func:' and len(g2.kids) > 0:
+                fn: Node = g2.kids[0]
+                if fn.kind == 'LEAF' and fn.head.startswith('Name('):
+                    fnm: str = harg(fn.head)
+                    if fnm == 'setattr' or fnm == 'delattr':
+                        ci.uncertain = 1
+    if n.kind == 'BIN' and n.head.startswith('Attribute('):
+        an: str = harg(n.head)
+        if an == '.__dict__':
+            ci.uncertain = 1
+    for g3 in n.groups:
+        for kid in g3.kids:
+            self.scan_self_writes(ci, kid)
+    for kid2 in n.kids:
+        self.scan_self_writes(ci, kid2)
+
+
+def _Checker_collect_self_attrs(self: Checker, ci: ClassInfo, t: Node) -> None:
+    if t.kind == 'BIN' and t.head.startswith('Attribute('):
+        an: str = harg(t.head)
+        if len(an) > 0 and an[0] == '.':
+            an = an[1:]
+        if len(t.kids) > 0:
+            base: Node = t.kids[0]
+            if base.kind == 'LEAF' and base.head.startswith('Name(') and harg(base.head) == 'self':
+                for d in ci.dynamic:
+                    if d == an:
+                        return
+                ci.dynamic.append(an)
+                return
+        if an == '__dict__':
+            ci.uncertain = 1
+        return
+    if t.kind == 'SEQ':
+        for kid in t.kids:
+            self.collect_self_attrs(ci, kid)
+
+
+def _Checker_collect_struct(self: Checker, st: Node) -> None:
+    si: StructInfo = StructInfo()
+    si.name = harg(st.head)
+    idx: int = 0
+    for g in st.groups:
+        if not g.label.startswith('field '):
+            continue
+        fnm: str = g.label[6:len(g.label) - 1]
+        fnode: Node = Node()
+        if len(g.kids) > 0:
+            fnode = g.kids[0]
+        fline: int = st.line + idx + 1
+        idx += 1
+        ft: Ty = t_unknown()
+        if fnode.kind == 'LEAF' and fnode.head.startswith('Name('):
+            nm: str = harg(fnode.head)
+            if nm == 'int':
+                ft = Ty('int')
+            elif nm == 'float':
+                ft = Ty('float')
+            elif nm == 'bool':
+                ft = Ty('bool')
+        if ft.k == 'unknown':
+            self.fail(fline, "struct field type must be 'int', 'float' or 'bool'")
+        if self.struct_has_field(si, fnm):
+            self.fail(fline, "duplicate field '" + fnm + "' in struct '" + si.name + "'")
+        fi: FieldInfo = FieldInfo()
+        fi.name = fnm
+        fi.ty = ft
+        si.fields.append(fi)
+    self.structs.append(si)
+
+# ────────── 注解里的本地类名 ──────────
+
+def _Checker_conv_ann(self: Checker, n: Node) -> Ty:
+    t: Ty = ann_ty(n)
+    if t.k == 'union':
+        out: list[Ty] = []
+        self.fix_union_ann(n, out)
+        return t_union(out)
+    return self.fix_ann(t, n)
+
+
+def _Checker_fix_union_ann(self: Checker, n: Node, out: list[Ty]) -> None:
+    if n.kind == 'BIN' and harg(n.head) == '|' and len(n.kids) == 2:
+        self.fix_union_ann(n.kids[0], out)
+        self.fix_union_ann(n.kids[1], out)
+        return
+    if n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) > 1:
+        base: Node = n.kids[0]
+        if base.kind == 'LEAF' and base.head.startswith('Name(') and harg(base.head) == 'Optional':
+            self.fix_union_ann(n.kids[1], out)
+            out.append(Ty('none'))
+            return
+    out.append(self.fix_ann(ann_ty(n), n))
+
+
+def _Checker_fix_ann(self: Checker, t: Ty, n: Node) -> Ty:
+    if t.k == 'unknown':
+        if n.kind == 'LEAF' and n.head.startswith('Name('):
+            nm: str = harg(n.head)
+            if self.find_class(nm).name != '':
+                return t_inst(nm)
+            if str_list_has(self.class_names, nm):
+                return t_inst(nm)
+            if self.find_struct(nm).name != '':
+                return t_struct(nm)
+            if str_list_has(self.struct_names, nm):
+                return t_struct(nm)
+        return t
+    if t.k == 'list' or t.k == 'set':
+        if len(t.elems) > 0 and n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) > 1:
+            t.elems[0] = self.fix_ann(t.elems[0], n.kids[1])
+        return t
+    if t.k == 'dict':
+        if len(t.elems) > 1 and n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) > 1:
+            idx: Node = n.kids[1]
+            if idx.kind == 'SEQ' and idx.head == 'Tuple' and len(idx.kids) == 2:
+                t.elems[0] = self.fix_ann(t.elems[0], idx.kids[0])
+                t.elems[1] = self.fix_ann(t.elems[1], idx.kids[1])
+        return t
+    if t.k == 'tuple':
+        if n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) > 1:
+            idx2: Node = n.kids[1]
+            if idx2.kind == 'SEQ' and idx2.head == 'Tuple' and len(idx2.kids) == len(t.elems):
+                i: int = 0
+                while i < len(t.elems):
+                    t.elems[i] = self.fix_ann(t.elems[i], idx2.kids[i])
+                    i += 1
+        return t
+    return t
+
+
+
+
+def _Checker_scan_globals(self: Checker, stmts: list[Node]) -> None:
+    for st in stmts:
+        if st.kind == 'LEAF' and st.head.startswith('Global '):
+            rest: str = st.head[7:]
+            for nm in rest.split(' '):
+                if len(nm) > 0:
+                    self.bind_scope(nm, t_unknown())
+        for g in st.groups:
+            self.scan_globals(g.kids)
+        if st.kind != 'FUNCDEF':
+            self.scan_globals(st.kids)
+
+
+def _Checker_collect_targets(self: Checker, stmts: list[Node]) -> None:
+    for st in stmts:
+        k: str = st.kind
+        if k == 'LABELED':
+            h: str = st.head
+            if h == 'Assign' or h == 'AnnAssign':
+                for g in st.groups:
+                    if g.label == 'target:':
+                        for kid in g.kids:
+                            nms: list[str] = []
+                            self.target_names(kid, nms)
+                            for nm in nms:
+                                self.bind_scope(nm, t_unknown())
+            elif h.startswith('AugAssign('):
+                for g2 in st.groups:
+                    if g2.label == 'target:':
+                        for kid2 in g2.kids:
+                            nms2: list[str] = []
+                            self.target_names(kid2, nms2)
+                            for nm2 in nms2:
+                                self.bind_scope(nm2, t_unknown())
+        elif k == 'FOR':
+            for g3 in st.groups:
+                if g3.label == 'target:':
+                    for kid3 in g3.kids:
+                        nms3: list[str] = []
+                        self.target_names(kid3, nms3)
+                        for nm3 in nms3:
+                            self.bind_scope(nm3, t_unknown())
+                elif g3.label == 'body:' or g3.label == 'orelse:':
+                    self.collect_targets(g3.kids)
+        elif k == 'IF' or k == 'WHILE':
+            for g4 in st.groups:
+                if g4.label == 'body:' or g4.label == 'orelse:':
+                    self.collect_targets(g4.kids)
+        elif k == 'TRY':
+            for g5 in st.groups:
+                lab5: str = g5.label
+                if lab5.startswith('except ') and len(lab5) > 8 and lab5 != 'except :':
+                    en: str = lab5[7:len(lab5) - 1]
+                    if len(en) > 0:
+                        self.bind_scope(en, t_unknown())
+                self.collect_targets(g5.kids)
+            for ste2 in st.elsebody:
+                self.collect_targets([ste2])
+        elif k == 'WITH' or k == 'MATCH':
+            for g6 in st.groups:
+                self.collect_targets(g6.kids)
+            for wnm in st.labels:
+                self.bind_scope(wnm, t_unknown())
+        elif k == 'TRY':
+            for ste in st.elsebody:
+                self.collect_targets([ste])
+        elif k == 'FUNCDEF':
+            nm4: str = strip_async_name(harg(st.head))
+            self.bind_scope(nm4, t_unknown())
+        elif k == 'CLASSDEF':
+            self.bind_scope(harg(st.head), t_unknown())
+        elif k == 'STRUCTDEF':
+            self.bind_scope(harg(st.head), t_unknown())
+        elif k == 'LEAF':
+            if st.head.startswith('Import ') or st.head.startswith('ImportFrom(') or st.head.startswith('CImport '):
+                self.register_import(st)
+        self.scan_walrus(st)
+
+def _Checker_scan_walrus(self: Checker, n: Node) -> None:
+    if n.kind == 'BIN' and n.head == 'NamedExpr':
+        nms: list[str] = []
+        if len(n.kids) > 0:
+            self.target_names(n.kids[0], nms)
+        for nmw in nms:
+            self.bind_scope(nmw, t_unknown())
+    if n.kind == 'LAMBDA':
+        return
+    for g in n.groups:
+        for kid in g.kids:
+            self.scan_walrus(kid)
+    for kid2 in n.kids:
+        self.scan_walrus(kid2)
+
+
+def _Checker_target_names(self: Checker, n: Node, out: list[str]) -> None:
+    if n.kind == 'LEAF' and n.head.startswith('Name('):
+        out.append(harg(n.head))
+        return
+    if n.kind == 'SEQ' and (n.head == 'Tuple' or n.head == 'List'):
+        for kid in n.kids:
+            self.target_names(kid, out)
+        return
+    if n.kind == 'BIN' and n.head == 'Starred':
+        if len(n.kids) > 0:
+            self.target_names(n.kids[0], out)
+        return
+    if n.kind == 'BIN' and n.head == 'NamedExpr':
+        if len(n.kids) > 0:
+            self.target_names(n.kids[0], out)
+        return
+
+

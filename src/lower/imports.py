@@ -1,8 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_import.py —— selfhost/lower_base.py 后续段（按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_base.py → lower_ir.py → lower_decl.py → lower_decl_a.py → lower_import.py
-# （各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
+# 本文件：lower_import.py —— 导入与 native 表前置。
+# 顺序契约：lower_import.py → lower_native.py
 # ── R43-SPLIT-HEADER 结束 ──
 
 def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
@@ -1077,8 +1075,3 @@ def lg_setup(m: IrMod, body: list[Node], srcpath: str, program_tags: int) -> Non
 def lg_func_ty() -> str:
     return LG_FUNC_TY
 
-def cls_id_hash(s: str) -> int:
-    # fnv1a64（类 id；有符号 int64 文本口径）。
-    # 末尾用 cast_u64→cast_i64 归一化符号（pyadamas 的 int 本就是 i64 位模式；
-    # CPython 侧 shim 用同两内建做补码回绕，两边一致）。
-    data: list[int] = u_utf8(s)

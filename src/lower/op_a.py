@@ -1,9 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_op_a.py ——从 lower_op.py 尾段切出（原 lower_op.py 行 616-1215：
-# big 比较/通用 compare/contains/truth/boolop/ifexp；<=1200 行硬限，纯文本切片）。
-# 顺序契约：lower_expr.py → lower_op.py → lower_op_a.py → lower_print.py（各 harness
-# 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
+# 本文件：lower_op_a.py —— 比较/相等/ifexp 降级前置。
+# 顺序契约：lower_op.py → lower_op_a.py → lower_op_eq.py → lower_print.py
 # ── R43-SPLIT-HEADER 结束 ──
 def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
                     lt: str, rt: str) -> int:
@@ -984,6 +981,38 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fn_switch(f, else_b)
     ov: int = gen_expr(m, f, env, orelse)
     ov = ifexp_coerce_ty(m, f, ov, oty, ty)
+    e_store_slot(m, f, tmp, ov)
+    e_jump(m, f, end_b)
+    fn_switch(f, end_b)
+    return e_load_slot(m, f, tmp, ty)
+    # lower_ifexp：先分配借槽（new_borrow_slot），
+    # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
+    # load.slot。块名完全一致（IR 逐字节契约的一部分）。
+    test: Node = grp(n, "test:")[0]
+    body: Node = grp(n, "body:")[0]
+    orelse: Node = grp(n, "orelse:")[0]
+    ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
+    tmp: int = fn_slot_new(f, ty)
+    # ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
+    # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
+    # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
+    # 源码里 `x if cond else y` 的堆结果就是这个形态）。出口对借用槽
+    # 一条指令都不发（连 load/dec/清零都没有），这里。
+    f.ownership.borrow(tmp)
+    c: int = gen_expr(m, f, env, test)
+    c = truth_val(m, f, env, c, expr_type(m, env, test))
+    then_b: int = fn_new_block(f, "ifexp.then")
+    else_b: int = fn_new_block(f, "ifexp.else")
+    end_b: int = fn_new_block(f, "ifexp.end")
+    e_branch(m, f, c, then_b, else_b)
+    fn_switch(f, then_b)
+    bv: int = gen_expr(m, f, env, body)
+    bv = ifexp_coerce(m, f, env, body, bv, ty)
+    e_store_slot(m, f, tmp, bv)
+    e_jump(m, f, end_b)
+    fn_switch(f, else_b)
+    ov: int = gen_expr(m, f, env, orelse)
+    ov = ifexp_coerce(m, f, env, orelse, ov, ty)
     e_store_slot(m, f, tmp, ov)
     e_jump(m, f, end_b)
     fn_switch(f, end_b)

@@ -62,619 +62,10 @@ def rescan_machine_order(f: Func, nv: int) -> list[object]:
 
 
 def analyze_func(m: Module, f: Func) -> None:
-    if m.plan.pgo_train == 1 or m.plan.pgo_valid == 1:
-        pgo_capture_cfg(m)
-        pgo_validate_profile(m)
-    attach_dbg_origins(m, f)
-    # T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
-    # P3 shadow tag 门控（模块级，首次调用时算一次）。
-    # 生成器/async 的 P3 建模（stage0 cpp-final:src/backend/block.cpp）：
-    #   * resume 的命名槽在 %r15 堆帧里，**不分配 slot tag**（装载得 UNK，
-    #     回退探针；只有 vreg 在常规帧分配 tag 字）；
-    #   * tag 区在每个 resume 入口（g.entry）清零（asm_func.emit_func 序言）；
-    #   * gen.sent 的 send 边界无 tag 来源 → 写 UNK（asm_data.gen_gen_sent）；
-    #   * ptag 直调 ABI / unknown 返回 %rdx tag 对生成器恒关（asm_sort 已
-    #     `is_gen` 门控，与 stage0 tag.cpp 同口径）。
-    tags_on(m)
-    nv: int = 0
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.dst > nv - 1:
-                nv = ins.dst + 1
-            for u in ins.uses:
-                if u > nv - 1:
-                    nv = u + 1
-    f.nv = nv
-    text_decimal_pairs(f, nv)
-    strvec_forward(f, nv)
-    # G12：const.str vreg 表（cpp-final:src/backend/regalloc.cpp vreg_const_str_ 的 -O0 子集）
-    ctxt: list[str] = [""] * nv
-    clen: list[int] = neg_list(nv)
-    vt: list[str] = [""] * nv
-    use_count: list[int] = zero_list(nv)
-    def_pos: list[int] = neg_list(nv)
-    def_count: list[int] = zero_list(nv)
-    def_block: list[int] = neg_list(nv)
-    first_use: list[int] = big_list(nv)
-    last_use: list[int] = neg_list(nv)
-    i: int = 0
-    has_data: bool = False
-    cdef: list[int] = neg_list(nv)
-    rc_marks: list[int] = zero_list(nv)
-    nb: int = len(f.blocks)
-    block_start: list[int] = zero_list(nb)
-    # T-SPEED：块级活跃性用 32 位字位图（每字 32 个 vreg）——不动点与
-    # live interval 由 O(nb*nv) 元素运算降到 O(nb*nv/32)；逐位语义与原实现等价。
-    nw: int = (nv + 31) >> 5
-    blk_use: list[list[int]] = []
-    blk_def: list[list[int]] = []
-    active_words: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        blk_use.append(zero_list(nw))
-        blk_def.append(zero_list(nw))
-        used_words: list[int] = []
-        active_words.append(used_words)
-        b += 1
-    pos: int = 0
-    b = 0
-    while b < nb:
-        block_start[b] = pos
-        db: list[int] = blk_def[b]
-        ub: list[int] = blk_use[b]
-        for ins in f.blocks[b].insts:
-            for u in ins.uses:
-                use_count[u] += 1
-                if pos < first_use[u]:
-                    first_use[u] = pos
-                last_use[u] = pos
-                uw: int = u >> 5
-                um: int = 1 << (u & 31)
-                if (db[uw] & um) == 0:
-                    if ub[uw] == 0:
-                        active_words[b].append(uw)
-                    ub[uw] = ub[uw] | um
-            if ins.dst >= 0:
-                vt[ins.dst] = ins.typ
-                if ins.op == "field.get" and ins.ival == RT_LIST_DATA_OFFSET and ins.typ == "int":
-                    has_data = True
-                elif ins.op == "const.str" and ins.typ != "bytes":
-                    lit: str = m.strings[ins.sidx]
-                    ctxt[ins.dst] = lit
-                    clen[ins.dst] = len(lit.encode())
-                if ins.op == "call.rt" and ins.rt == "pa_rc_mark":
-                    rc_marks[ins.dst] = 1
-                # Only the first definition can be a unique constant.
-                if def_count[ins.dst] != 0:
-                    cdef[ins.dst] = -1
-                elif ins.op == "const.int":
-                    cdef[ins.dst] = ins.ival
-                def_pos[ins.dst] = pos
-                def_block[ins.dst] = b
-                def_count[ins.dst] += 1
-                dw: int = ins.dst >> 5
-                db[dw] = db[dw] | (1 << (ins.dst & 31))
-            pos += 1
-        b += 1
-    total_pos: int = pos
-    f.use_count = use_count
-    f.def_count = def_count
-    f.def_pos = def_pos
-    f.def_block = def_block
-    f.cstr_txt = ctxt
-    f.cstr_len = clen
-    f.vtypes = vt
-    # --opt=pipe 也能产生裸指针，不能用发射档位猜测是否跑过 list_data_ptr。
-    if has_data:
-        f.raw_base = anal_raw_bases(f)
-    # M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
-    nn: list[int] = asm_nn_text(f, nv)
-    f.cdef_val = cdef
-    strvec_plan(m, f)
-    # Private string containers can replace index operations with runtime
-    # calls. Select only after this last rewrite, before machine liveness.
-    machine_select(f)
-    machine_bind_calls(f)
-    if machine_schedule(m, f) > 0:
-        res: list[object] = rescan_machine_order(f, nv)
-        use_count = res[0]
-        def_pos = res[1]
-        def_count = res[2]
-        def_block = res[3]
-        first_use = res[4]
-        last_use = res[5]
-        block_start = res[6]
-        blk_use = res[7]
-        blk_def = res[8]
-        active_words = res[9]
-        total_pos = res[10]
-    # M4：for-range 非负窗口位 + -O2 lower/inline nn 交接池消费（asm_nn）。
-    asm_nn_window(f, nn)
-    f.nn = nn
-    f.first_use = first_use
-    f.last_use = last_use
-    cross_block: list[int] = zero_list(nv)
-    # Instructions have consecutive positions within a block. A use outside
-    # the defining block exists iff either endpoint lies outside its range.
-    vcb: int = 0
-    while vcb < nv:
-        owner: int = def_block[vcb]
-        # Phi copies have no single owning block. Never fold a use into
-        # the last definition just because both share a layout interval.
-        if def_count[vcb] > 1:
-            cross_block[vcb] = 1
-        elif owner >= 0 and last_use[vcb] >= 0:
-            first_pos: int = block_start[owner]
-            if first_use[vcb] < first_pos or last_use[vcb] >= first_pos + len(f.blocks[owner].insts):
-                cross_block[vcb] = 1
-        vcb += 1
-    f.cross_block = cross_block
-    succ: list[list[int]] = f.machine.succ
-    # Backward monotone data flow. A word enters the per-block work list
-    # only on its first nonzero live-in bit. The def mask never changes.
-    live_in: list[list[int]] = blk_use
-    live_out: list[list[int]] = []
-    b = 0
-    while b < nb:
-        live_out.append(zero_list(nw))
-        b += 1
-    chg: bool = True
-    guard: int = 0
-    while chg and guard < 4000:
-        guard += 1
-        chg = False
-        b = nb - 1
-        while b >= 0:
-            lin: list[int] = live_in[b]
-            lout: list[int] = live_out[b]
-            db2: list[int] = blk_def[b]
-            for sc in succ[b]:
-                sl: list[int] = live_in[sc]
-                for w in active_words[sc]:
-                    ow: int = lout[w] | sl[w]
-                    if ow != lout[w]:
-                        lout[w] = ow
-                        iw: int = lin[w] | (ow & (FULL32 ^ db2[w]))
-                        if iw != lin[w]:
-                            if lin[w] == 0:
-                                active_words[b].append(w)
-                            lin[w] = iw
-                            chg = True
-            b -= 1
-    # The reverse instruction sweep only contributed explicit uses and the
-    # two block boundaries. live_in = use | (live_out & ~def) already holds
-    # after every union above, including the last iteration of a loop.
-    live_first: list[int] = first_use[:]
-    live_last: list[int] = last_use[:]
-    b = 0
-    while b < nb:
-        bstart: int = block_start[b]
-        mark_live_bits(live_out[b], live_first, live_last, bstart + len(f.blocks[b].insts) - 1)
-        mark_live_bits(live_in[b], live_first, live_last, bstart)
-        b += 1
-    # Keep the converged envelopes for cross-block register sharing only.
-    if f.plan.opt2 == 1 and f.plan.linear_ra == 1 and not chg:
-        f.live_lo = live_first
-        f.live_hi = live_last
-        f.live_in_bits = live_in
-        f.live_out_bits = live_out
-    rs_v: list[int] = []
-    rs_s: list[int] = []
-    rs_e: list[int] = []
-    dead: list[int] = []
-    v: int = 0
-    while v < nv:
-        if def_pos[v] < 0 and first_use[v] == BIG:
-            dead.append(v)
-            v += 1
-            continue
-        # Multiple definitions and cross-block floats require stable homes.
-        if (rc_marks[v] == 1 or def_count[v] > 1 or
-                (cross_block[v] == 1 and v < len(f.vtypes) and f.vtypes[v] == "float")):
-            rs_v.append(v)
-            rs_s.append(0)
-            rs_e.append(total_pos + 1)
-            v += 1
-            continue
-        start: int = 0
-        if live_first[v] == BIG:
-            if def_pos[v] >= 0:
-                start = def_pos[v]
-        else:
-            start = live_first[v]
-        end: int = start
-        if live_last[v] >= 0:
-            end = live_last[v]
-        if def_pos[v] >= 0 and def_pos[v] < start:
-            start = def_pos[v]
-        if last_use[v] > end:
-            end = last_use[v]
-        if def_pos[v] >= 0 and def_pos[v] > end:
-            end = def_pos[v]
-        live_first[v] = start
-        live_last[v] = end
-        rs_v.append(v)
-        rs_s.append(start)
-        rs_e.append(end)
-        v += 1
-    machine_assign_spills(f, rs_v, rs_s, rs_e, dead, total_pos)
-    # P3：平行 tag 字分配（stage0 cpp-final:src/backend/block.cpp emit_function）。
-    # 顺序：先 unknown 命名槽（非生成器），再 unknown vreg；每个专属一字。
-    f.slot_tag = neg_list(f.n_named)
-    f.vreg_tag = neg_list(nv)
-    f.n_tag_words = 0
-    # 生成器不分配命名槽 tag（stage0 block.cpp：`if (!gen_)` 才给槽）。
-    if m.tags_on == 1:
-        s = 0
-        while s < f.n_named and f.is_gen == 0:
-            if ty_is_unknown(f.slot_ty[s]):
-                f.slot_tag[s] = f.n_tag_words
-                f.n_tag_words += 1
-            s += 1
-        v = 0
-        while v < nv:
-            if ty_is_unknown(f.vtypes[v]):
-                f.vreg_tag[v] = f.n_tag_words
-                f.n_tag_words += 1
-            v += 1
-    # 循环头（回边目标）与 PYADAMAS_ALIGN_COND 过滤
-    loop_header: list[int] = zero_list(nb)
-    b = 0
-    while b < nb:
-        insts3: list[Inst] = f.blocks[b].insts
-        if insts3:
-            term: Inst = insts3[len(insts3) - 1]
-            if term.op == "jump":
-                if term.tgt >= 0 and term.tgt <= b and term.tgt < nb:
-                    loop_header[term.tgt] = 1
-            elif term.op == "branch":
-                if term.tgt >= 0 and term.tgt <= b and term.tgt < nb:
-                    loop_header[term.tgt] = 1
-                if term.tgt2 >= 0 and term.tgt2 <= b and term.tgt2 < nb:
-                    loop_header[term.tgt2] = 1
-        b += 1
-    b = 1
-    while b < nb:
-        if loop_header[b] == 1:
-            blk: Block = f.blocks[b]
-            keep: bool = False
-            if len(blk.insts) > 0 and blk.insts[len(blk.insts) - 1].op == "branch":
-                keep = True
-            if not keep:
-                prev: Block = f.blocks[b - 1]
-                if len(prev.insts) == 0:
-                    loop_header[b] = 0
-                else:
-                    pt: Inst = prev.insts[len(prev.insts) - 1]
-                    if pt.op == "branch" and (pt.tgt == b or pt.tgt2 == b):
-                        loop_header[b] = 0
-        b += 1
-    f.loop_header = loop_header
-    # 自递归（序言冷守卫）
-    self_rec: int = 0
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op == "call.direct" and ins.func == f.idx:
-                self_rec = 1
-    f.self_rec = self_rec
-    # M4：-O2 形参入口 ABI 寄存器直通判定（stage0 cpp-final:src/backend/param_pin.cpp）。
-    # 必须在命名槽提升之前：直通槽不参与提升（值一直在实参寄存器里）。
-    # -O0 零调用（o2_pin_analyze 内部 ASM_OPT2 门控，pin_entry 恒空）。
-    o2_pin_analyze(m, f)
-    # 命名槽提升（-O0 / PYADAMAS_NO_RA=1 口径：按读写次数取最热的 N 个）
-    slot_reg: list[str] = []
-    i = 0
-    while i < f.n_named:
-        slot_reg.append("")
-        i += 1
-    # 取过地址的槽不参与命名槽提升（stage0 assign_slot_regs：SlotAddr 的槽
-    # score 不计 —— 寄存器副本不会跟着地址写更新）。str 迭代游标槽即此类。
-    addr_taken: list[int] = zero_list(f.n_named)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op == "slot.addr" and ins.sidx >= 0 and ins.sidx < f.n_named:
-                addr_taken[ins.sidx] = 1
-    score: list[int] = zero_list(f.n_named)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op == "load.slot" or ins.op == "store.slot":
-                if ins.sidx >= 0 and ins.sidx < f.n_named:
-                    if addr_taken[ins.sidx] == 0:
-                        score[ins.sidx] += 1
-    # legacy setjmp：handler-hazard 槽不参与命名槽提升。stage0
-    # cpp-final:src/backend/regalloc_scan.cpp：把每个 HandlerPush..HandlerLeave 覆盖的**块**
-    # 标成 in_handler；槽在保护区内被 store、且函数内被 load → hazard（longjmp
-    # 会把 callee-saved 寄存器回滚到 setjmp 时刻，寄存器副本会悄悄回退）。
-    # 只对 has_handlers 函数生效（IR dump 不含该标志，canonical 由 lower 传入；
-    # for 迭代协议这类直接 HandlerPush 的函数 stage0 不置 has_handlers）。
-    hz: list[int] = zero_list(f.n_named)
-    hf: int = 0
-    if f.idx >= 0 and f.idx < len(m.handler_flags):
-        hf = m.handler_flags[f.idx]
-    if not m.plan.policy.modern_frames:
-        # The unoptimized seed counted handlers in block order, not CFG order.
-        hz = ra2_hazard(f, m)
-    elif hf == 1:
-        nb: int = len(f.blocks)
-        in_handler: list[int] = zero_list(nb)
-        seen_depth: list[int] = [-1] * nb
-        work_b: list[int] = [0]
-        work_d: list[int] = [0]
-        while len(work_b) > 0:
-            cb: int = work_b.pop()
-            cd: int = work_d.pop()
-            if cb < 0 or cb >= nb or cd <= seen_depth[cb]:
-                continue
-            seen_depth[cb] = cd
-            d_cur: int = cd
-            if d_cur > 0:
-                in_handler[cb] = 1
-            for ins in f.blocks[cb].insts:
-                if ins.op == "call.rt" and ins.rt == "pa_handler_push":
-                    d_cur += 1
-                    in_handler[cb] = 1
-                elif ins.op == "call.rt" and (ins.rt == "pa_handler_leave" or
-                                               ins.rt == "pa_handler_discard"):
-                    if d_cur > 0:
-                        d_cur -= 1
-            if d_cur > 16:
-                d_cur = 16
-            if len(f.blocks[cb].insts) > 0:
-                last_ins: Inst = f.blocks[cb].insts[len(f.blocks[cb].insts) - 1]
-                if last_ins.op == "jump":
-                    if last_ins.tgt >= 0 and last_ins.tgt < nb and d_cur > seen_depth[last_ins.tgt]:
-                        work_b.append(last_ins.tgt)
-                        work_d.append(d_cur)
-                elif last_ins.op == "branch":
-                    if last_ins.tgt >= 0 and last_ins.tgt < nb and d_cur > seen_depth[last_ins.tgt]:
-                        work_b.append(last_ins.tgt)
-                        work_d.append(d_cur)
-                    if last_ins.tgt2 >= 0 and last_ins.tgt2 < nb and d_cur > seen_depth[last_ins.tgt2]:
-                        work_b.append(last_ins.tgt2)
-                        work_d.append(d_cur)
-        s = 0
-        while s < f.n_named:
-            wrote: bool = False
-            readv: bool = False
-            b = 0
-            while b < len(f.blocks):
-                for ins in f.blocks[b].insts:
-                    if ins.op == "store.slot":
-                        if ins.sidx == s and in_handler[b] == 1:
-                            wrote = True
-                    elif ins.op == "load.slot":
-                        if ins.sidx == s:
-                            readv = True
-                b += 1
-            if wrote and readv:
-                hz[s] = 1
-            s += 1
-    k: int = 0
-    # M4 生产档 RA：PYADAMAS_NO_RA 未设置（stage0 默认）时走线性扫描
-    # （assign_slot_regs_linear 整型池）；设置 =1（契约 env / -O0 口径）保留频次路径。
-    if m.plan.opt2 == 1 and f.is_gen == 0 and m.plan.linear_ra == 1:
-        slot_reg = ra2_int_slots(m, f, addr_taken, hz)
-        k = ra2_n_saved(slot_reg)
-    else:
-        hot_s: list[int] = []
-        hot_n: list[int] = []
-        ra2_freq_skip_runtime_write(f, hz)
-        i = 0
-        while i < f.n_named:
-            if score[i] > 0:
-                if hz[i] == 1:
-                    i += 1
-                    continue
-                # M4：形参入口寄存器直通的槽不参与提升（stage0 regalloc_scan 同口径；
-                # 提升只会多付 push/pop，且实参寄存器里的原值才是 load 的真相）。
-                if f.pin_entry[i] != "":
-                    i += 1
-                    continue
-                t: str = f.slot_ty[i]
-                # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
-                # 全部进候选（int/bool/u64/i64/...）。
-                # cover1：unknown 槽在 NO_RA=1 的按频次路径下 stage0 **会**提升
-                # （build_slot_liveness 的 unknown 排除只属于线性扫描；频次路径只排除
-                # 堆槽/取地址槽/handler hazard/浮点值槽）。提升后的 unknown 槽由
-                # gc_scan_registers 兜底登记。
-                if not ty_is_heap(f.types, t) and is_fp_ty(t) == 0 and t != "":
-                    hot_s.append(i)
-                    hot_n.append(score[i])
-            i += 1
-        # 按 (score 降序, slot 升序) 插入排序
-        i = 1
-        while i < len(hot_s):
-            j = i
-            while j > 0:
-                a3: int = j - 1
-                swap2: bool = False
-                if hot_n[j] > hot_n[a3]:
-                    swap2 = True
-                elif hot_n[j] == hot_n[a3] and hot_s[j] < hot_s[a3]:
-                    swap2 = True
-                if swap2:
-                    tn: int = hot_n[j]
-                    hot_n[j] = hot_n[a3]
-                    hot_n[a3] = tn
-                    tsv: int = hot_s[j]
-                    hot_s[j] = hot_s[a3]
-                    hot_s[a3] = tsv
-                    j -= 1
-                else:
-                    j = 0
-            i += 1
-        k = len(hot_s)
-        if k > MAX_SLOT_REGS:
-            k = MAX_SLOT_REGS
-        i = 0
-        while i < k:
-            slot_reg[hot_s[i]] = SLOT_REGS[i]
-            i += 1
-    f.slot_reg = slot_reg
-    f.n_saved = k
-    if f.is_gen == 1:
-        abel_gen_slots(f)
-    else:
-        i = 0
-        while i < f.n_saved:
-            f.saved_regs.append(SLOT_REGS[i])
-            i += 1
-    # Assign float homes before materializing the frame.
-    o2_fpslot_analyze(m, f)
-    # 出参区 + 帧布局（frame.h 的 Frame::layout）
-    abi: TargetABI = m.plan.abi
-    worst: int = 16 + abi.shadow_space
-    for bb in f.blocks:
-        for ins in bb.insts:
-            need: int = 0
-            if ins.op == "call.rt":
-                need = abi.shadow_space + 8 * (len(ins.uses) + 2)
-                if abi.win64 == 1 and abi_pair_result(ins.rt):
-                    need = WIN_PAIR_OFFSET + RT_DYNAMIC_BYTES
-            if ins.op == "call.extern":
-                # C 直调：出参区要容纳按值结构体的真实栈槽数 + 返回落地临时槽
-                # （见 asm_data.ext_out_bytes_abi；标量调用取两者较大值，保持原口径）。
-                need = abi.shadow_space + 8 * (len(ins.uses) + 2)
-                eb: int = ext_out_bytes_abi(abi, ins.rt)
-                if eb > need:
-                    need = eb
-            if ins.op == "call.direct":
-                # m4-parity：P2 直调点 tag 数组紧跟栈实参之后（stage0
-                # outgoing_bytes 的 CallDirect 分支 + 8*ptag_words）。
-                need = abi.shadow_space + 8 * (len(ins.uses) + 2) + 8 * call_ptag_words_direct(m, ins)
-            if ins.op == "call":
-                # 函数值间接调用（调用点 uses[0]=callee，其余是实参）；
-                # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
-                need = abi.shadow_space + 8 * (len(ins.uses) - 1 + 2)
-                # 间接调用标签数组紧跟超出通用实参寄存器的栈实参。
-                if m.types.tagged == 1 and len(ins.uses) > abi.n_arg_int + 3:
-                    need = abi.shadow_space + 8 * (2 * (len(ins.uses) - 1) - abi.n_arg_int)
-            if ins.op == "vcall" or ins.op == "vcall.static" or ins.op == "super.vcall":
-                # vcall 的 uses[0] 是接收者（stage0 IrOp::VCall 把 self 放在
-                # a，args 只含显式实参）→ outgoing_bytes = 8 * (args + 2)。
-                # 模块类方法调用点常带默认实参，出参区必须按 stage0 口径算。
-                need = abi.shadow_space + 8 * (len(ins.uses) - 1 + 2)
-            if need > worst:
-                worst = need
-    out_bytes: int = (worst + 15) & (0 - 16)
-    f.out_bytes = out_bytes
-    # ── 帧记录推导（cpp-final:src/backend/block.cpp build_frame_scan_info + owned/scan）──
-    # IR dump 只有槽/vreg 的静态类型，没有 slot_owned/slot_unknown/scan_mask。
-    # 推导口径（与 stage0 -O0 lowering 的可见子集一致）：
-    #   * 堆槽（str/list/...）：非形参且在函数内被 store → owned（异常展开按
-    #     地址 dec）；形参默认借用（除非被 store，此时 owned）。
-    #   * unknown 槽：被 store → owned+owned_unknown；否则进 scan 清单。
-    #   * vreg 临时区：类型可能是堆指针的 vreg（unknown/BoundMethod/StructPtr）
-    #     所在槽需要保守扫描；收窄不到一半才发位图。
-    param_slot: list[int] = zero_list(f.n_named)
-    for pp in f.params:
-        if pp.slot >= 0 and pp.slot < f.n_named:
-            param_slot[pp.slot] = 1
-    has_store: list[int] = zero_list(f.n_named)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < f.n_named:
-                has_store[ins.sidx] = 1
-    # borrow 槽（stage0 lower new_borrow_slot：BoolOp 的判真/结果槽）也是「堆类型 +
-    # 有 store」，但**不是 owned**：IR 里唯一可观测差别是 owned 堆槽在每个出口都有
-    # 释放序列 `%v = load.slot sN` 紧跟 `_ = call.rt pa_rc_dec(%v)`，borrow 槽没有。
-    released: list[int] = zero_list(f.n_named)
-    # realign-exc：堆槽出口释放用 pa_rc_dec_unknown 时 stage0 的
-    # slot_unknown 历史位为 1（帧记录 owned_unknown → orq $1：展开时按
-    # 注册表释放）。IR 文本里唯一可观测信号就是这个释放调用的选择。
-    released_unknown: list[int] = zero_list(f.n_named)
-    for bb in f.blocks:
-        insl: list[Inst] = bb.insts
-        jr: int = 0
-        while jr + 1 < len(insl):
-            a0: Inst = insl[jr]
-            a1: Inst = insl[jr + 1]
-            # T-COV B18：unknown 槽的出口释放走 pa_rc_dec_unknown（堆槽是
-            # pa_rc_dec）——两者都要认，否则 unknown owned 槽会被误判成 scan。
-            if (a0.op == "load.slot" and a1.op == "call.rt" and
-                    (a1.rt == "pa_rc_dec" or a1.rt == "pa_rc_dec_unknown")):
-                if a0.sidx >= 0 and a0.sidx < f.n_named and len(a1.uses) > 0:
-                    if a1.uses[0] == a0.dst:
-                        released[a0.sidx] = 1
-                        if a1.rt == "pa_rc_dec_unknown":
-                            released_unknown[a0.sidx] = 1
-            jr += 1
-    owned: list[int] = []
-    owned_unknown: list[int] = []
-    scan: list[int] = []
-    # M4 RA：-O2 用 lower 交出的精确 slot_owned 池重建基础槽的 owned 清单
-    # （见 asm_o2.o2_frame_owned_overrides；-O0 返回空 → 走原文本启发式，契约不变）。
-    base_owned: list[int] = o2_frame_owned_overrides(f)
-    # M4：slot_unknown 池（帧记录 scan 清单）与基础槽位清单的 stage0 口径
-    # 重建（args: owned, owned_unknown, scan 三个按槽号索引的位表）。
-    base_unk: list[int] = o2_frame_unknown_overrides(f)
-    n_base: int = len(base_owned)
-    bfe: list[list[int]] = o2_base_frame_entries(f, base_owned, base_unk)
-    s: int = 0
-    while s < f.n_named:
-        t: str = f.slot_ty[s]
-        cls: int = ty_class(f.types, t)
-        if cls < 0:
-            fail("unknown slot type in frame-record derivation: " + t)
-        if f.slot_reg[s] != "":
-            pass
-        elif s < n_base:
-            if bfe[0][s] == 1:
-                owned.append(s)
-                owned_unknown.append(bfe[1][s])
-            elif bfe[2][s] == 1:
-                scan.append(s)
-        elif cls == 1:
-            if ((param_slot[s] == 0 or has_store[s] == 1) and released[s] == 1):
-                owned.append(s)
-                owned_unknown.append(released_unknown[s])
-        elif cls == 2:
-            if has_store[s] == 1 and released[s] == 1:
-                owned.append(s)
-                owned_unknown.append(1)
-            else:
-                # 借用 unknown 槽（BoolOp/IfExp 的 new_borrow_slot）只进扫描清单：
-                # stage0 slot_owned=false → frame_.scan（orq $2），异常展开不释放。
-                scan.append(s)
-        s += 1
-    nwords: int = f.n_vreg_slots
-    scan_words: int = 0
-    scan_mask: list[int] = []
-    if nwords > 0:
-        mask: list[int] = zero_list((nwords + RT_MASK_BITS - 1) // RT_MASK_BITS)
-        nbits: int = 0
-        v: int = 0
-        while v < f.nv:
-            if ty_maybe_pointer(f.vtypes[v]):
-                nbits = o2_mask_set(f, mask, v, nbits)
-            v += 1
-        # M4：-O2 补 lower/inline 交出的幽灵与追加 vreg 的 maybe-pointer 位
-        # （IR 文本不可见；-O0 零调用、scan_mask 契约不变）。
-        nbits = o2_scan_mask_mp(f, mask, nbits)
-        if nbits > 0:
-            scan_words = nwords
-            if nbits * 2 <= nwords:
-                scan_mask = mask
-    f.owned = owned
-    f.owned_unknown = owned_unknown
-    f.scan = scan
-    f.scan_words = scan_words
-    f.scan_mask = scan_mask
-    rec_entries: int = len(owned) + len(scan)
-    rec_words: int = 0
-    if rec_entries != 0 or scan_words != 0:
-        rec_words = RT_FRAME_SLOTS + rec_entries
-    f.rec_entries = rec_entries
-    f.rec_words = rec_words
-    gsl_carry(m, f, owned, scan)
-    if f.is_gen == 1:
-        abel_gen_frame_reset(f)
-    if f.is_gen_wrapper == 1:
-        # 创建包装没有 owned 槽（stage0 cw->slot_owned 为空）→ 不登记
-        # GC 帧记录/扫描（槽本身仍按普通栈槽布局）。
-        abel_gen_frame_reset(f)
-    layout_stack_frame(f)
-    build_mop_cache(f)
+    nv: int = analyze_liveness(m, f)
+    analyze_slot_regs(m, f, nv)
+    analyze_frame(m, f)
+
 
 
 def layout_stack_frame(f: Func) -> None:
@@ -1091,3 +482,623 @@ def ty_maybe_pointer(t: str) -> bool:
     if t2.startswith("method "):
         return True
     return False
+def analyze_liveness(m: Module, f: Func) -> int:
+    if m.plan.pgo_train == 1 or m.plan.pgo_valid == 1:
+        pgo_capture_cfg(m)
+        pgo_validate_profile(m)
+    attach_dbg_origins(m, f)
+    # T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
+    # P3 shadow tag 门控（模块级，首次调用时算一次）。
+    # 生成器/async 的 P3 建模（stage0 cpp-final:src/backend/block.cpp）：
+    #   * resume 的命名槽在 %r15 堆帧里，**不分配 slot tag**（装载得 UNK，
+    #     回退探针；只有 vreg 在常规帧分配 tag 字）；
+    #   * tag 区在每个 resume 入口（g.entry）清零（asm_func.emit_func 序言）；
+    #   * gen.sent 的 send 边界无 tag 来源 → 写 UNK（asm_data.gen_gen_sent）；
+    #   * ptag 直调 ABI / unknown 返回 %rdx tag 对生成器恒关（asm_sort 已
+    #     `is_gen` 门控，与 stage0 tag.cpp 同口径）。
+    tags_on(m)
+    nv: int = 0
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.dst > nv - 1:
+                nv = ins.dst + 1
+            for u in ins.uses:
+                if u > nv - 1:
+                    nv = u + 1
+    f.nv = nv
+    text_decimal_pairs(f, nv)
+    strvec_forward(f, nv)
+    # G12：const.str vreg 表（cpp-final:src/backend/regalloc.cpp vreg_const_str_ 的 -O0 子集）
+    ctxt: list[str] = [""] * nv
+    clen: list[int] = neg_list(nv)
+    vt: list[str] = [""] * nv
+    use_count: list[int] = zero_list(nv)
+    def_pos: list[int] = neg_list(nv)
+    def_count: list[int] = zero_list(nv)
+    def_block: list[int] = neg_list(nv)
+    first_use: list[int] = big_list(nv)
+    last_use: list[int] = neg_list(nv)
+    i: int = 0
+    has_data: bool = False
+    cdef: list[int] = neg_list(nv)
+    rc_marks: list[int] = zero_list(nv)
+    nb: int = len(f.blocks)
+    block_start: list[int] = zero_list(nb)
+    # T-SPEED：块级活跃性用 32 位字位图（每字 32 个 vreg）——不动点与
+    # live interval 由 O(nb*nv) 元素运算降到 O(nb*nv/32)；逐位语义与原实现等价。
+    nw: int = (nv + 31) >> 5
+    blk_use: list[list[int]] = []
+    blk_def: list[list[int]] = []
+    active_words: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        blk_use.append(zero_list(nw))
+        blk_def.append(zero_list(nw))
+        used_words: list[int] = []
+        active_words.append(used_words)
+        b += 1
+    pos: int = 0
+    b = 0
+    while b < nb:
+        block_start[b] = pos
+        db: list[int] = blk_def[b]
+        ub: list[int] = blk_use[b]
+        for ins in f.blocks[b].insts:
+            for u in ins.uses:
+                use_count[u] += 1
+                if pos < first_use[u]:
+                    first_use[u] = pos
+                last_use[u] = pos
+                uw: int = u >> 5
+                um: int = 1 << (u & 31)
+                if (db[uw] & um) == 0:
+                    if ub[uw] == 0:
+                        active_words[b].append(uw)
+                    ub[uw] = ub[uw] | um
+            if ins.dst >= 0:
+                vt[ins.dst] = ins.typ
+                if ins.op == "field.get" and ins.ival == RT_LIST_DATA_OFFSET and ins.typ == "int":
+                    has_data = True
+                elif ins.op == "const.str" and ins.typ != "bytes":
+                    lit: str = m.strings[ins.sidx]
+                    ctxt[ins.dst] = lit
+                    clen[ins.dst] = len(lit.encode())
+                if ins.op == "call.rt" and ins.rt == "pa_rc_mark":
+                    rc_marks[ins.dst] = 1
+                # Only the first definition can be a unique constant.
+                if def_count[ins.dst] != 0:
+                    cdef[ins.dst] = -1
+                elif ins.op == "const.int":
+                    cdef[ins.dst] = ins.ival
+                def_pos[ins.dst] = pos
+                def_block[ins.dst] = b
+                def_count[ins.dst] += 1
+                dw: int = ins.dst >> 5
+                db[dw] = db[dw] | (1 << (ins.dst & 31))
+            pos += 1
+        b += 1
+    total_pos: int = pos
+    f.use_count = use_count
+    f.def_count = def_count
+    f.def_pos = def_pos
+    f.def_block = def_block
+    f.cstr_txt = ctxt
+    f.cstr_len = clen
+    f.vtypes = vt
+    # --opt=pipe 也能产生裸指针，不能用发射档位猜测是否跑过 list_data_ptr。
+    if has_data:
+        f.raw_base = anal_raw_bases(f)
+    # M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
+    nn: list[int] = asm_nn_text(f, nv)
+    f.cdef_val = cdef
+    strvec_plan(m, f)
+    # Private string containers can replace index operations with runtime
+    # calls. Select only after this last rewrite, before machine liveness.
+    machine_select(f)
+    machine_bind_calls(f)
+    if machine_schedule(m, f) > 0:
+        res: list[object] = rescan_machine_order(f, nv)
+        use_count = res[0]
+        def_pos = res[1]
+        def_count = res[2]
+        def_block = res[3]
+        first_use = res[4]
+        last_use = res[5]
+        block_start = res[6]
+        blk_use = res[7]
+        blk_def = res[8]
+        active_words = res[9]
+        total_pos = res[10]
+    # M4：for-range 非负窗口位 + -O2 lower/inline nn 交接池消费（asm_nn）。
+    asm_nn_window(f, nn)
+    f.nn = nn
+    f.first_use = first_use
+    f.last_use = last_use
+    cross_block: list[int] = zero_list(nv)
+    # Instructions have consecutive positions within a block. A use outside
+    # the defining block exists iff either endpoint lies outside its range.
+    vcb: int = 0
+    while vcb < nv:
+        owner: int = def_block[vcb]
+        # Phi copies have no single owning block. Never fold a use into
+        # the last definition just because both share a layout interval.
+        if def_count[vcb] > 1:
+            cross_block[vcb] = 1
+        elif owner >= 0 and last_use[vcb] >= 0:
+            first_pos: int = block_start[owner]
+            if first_use[vcb] < first_pos or last_use[vcb] >= first_pos + len(f.blocks[owner].insts):
+                cross_block[vcb] = 1
+        vcb += 1
+    f.cross_block = cross_block
+    succ: list[list[int]] = f.machine.succ
+    # Backward monotone data flow. A word enters the per-block work list
+    # only on its first nonzero live-in bit. The def mask never changes.
+    live_in: list[list[int]] = blk_use
+    live_out: list[list[int]] = []
+    b = 0
+    while b < nb:
+        live_out.append(zero_list(nw))
+        b += 1
+    chg: bool = True
+    guard: int = 0
+    while chg and guard < 4000:
+        guard += 1
+        chg = False
+        b = nb - 1
+        while b >= 0:
+            lin: list[int] = live_in[b]
+            lout: list[int] = live_out[b]
+            db2: list[int] = blk_def[b]
+            for sc in succ[b]:
+                sl: list[int] = live_in[sc]
+                for w in active_words[sc]:
+                    ow: int = lout[w] | sl[w]
+                    if ow != lout[w]:
+                        lout[w] = ow
+                        iw: int = lin[w] | (ow & (FULL32 ^ db2[w]))
+                        if iw != lin[w]:
+                            if lin[w] == 0:
+                                active_words[b].append(w)
+                            lin[w] = iw
+                            chg = True
+            b -= 1
+    # The reverse instruction sweep only contributed explicit uses and the
+    # two block boundaries. live_in = use | (live_out & ~def) already holds
+    # after every union above, including the last iteration of a loop.
+    live_first: list[int] = first_use[:]
+    live_last: list[int] = last_use[:]
+    b = 0
+    while b < nb:
+        bstart: int = block_start[b]
+        mark_live_bits(live_out[b], live_first, live_last, bstart + len(f.blocks[b].insts) - 1)
+        mark_live_bits(live_in[b], live_first, live_last, bstart)
+        b += 1
+    # Keep the converged envelopes for cross-block register sharing only.
+    if f.plan.opt2 == 1 and f.plan.linear_ra == 1 and not chg:
+        f.live_lo = live_first
+        f.live_hi = live_last
+        f.live_in_bits = live_in
+        f.live_out_bits = live_out
+    rs_v: list[int] = []
+    rs_s: list[int] = []
+    rs_e: list[int] = []
+    dead: list[int] = []
+    v: int = 0
+    while v < nv:
+        if def_pos[v] < 0 and first_use[v] == BIG:
+            dead.append(v)
+            v += 1
+            continue
+        # Multiple definitions and cross-block floats require stable homes.
+        if (rc_marks[v] == 1 or def_count[v] > 1 or
+                (cross_block[v] == 1 and v < len(f.vtypes) and f.vtypes[v] == "float")):
+            rs_v.append(v)
+            rs_s.append(0)
+            rs_e.append(total_pos + 1)
+            v += 1
+            continue
+        start: int = 0
+        if live_first[v] == BIG:
+            if def_pos[v] >= 0:
+                start = def_pos[v]
+        else:
+            start = live_first[v]
+        end: int = start
+        if live_last[v] >= 0:
+            end = live_last[v]
+        if def_pos[v] >= 0 and def_pos[v] < start:
+            start = def_pos[v]
+        if last_use[v] > end:
+            end = last_use[v]
+        if def_pos[v] >= 0 and def_pos[v] > end:
+            end = def_pos[v]
+        live_first[v] = start
+        live_last[v] = end
+        rs_v.append(v)
+        rs_s.append(start)
+        rs_e.append(end)
+        v += 1
+    machine_assign_spills(f, rs_v, rs_s, rs_e, dead, total_pos)
+    return nv
+
+def analyze_slot_regs(m: Module, f: Func, nv: int) -> None:
+    nb: int = len(f.blocks)
+    # P3：平行 tag 字分配（stage0 cpp-final:src/backend/block.cpp emit_function）。
+    # 顺序：先 unknown 命名槽（非生成器），再 unknown vreg；每个专属一字。
+    f.slot_tag = neg_list(f.n_named)
+    f.vreg_tag = neg_list(nv)
+    f.n_tag_words = 0
+    # 生成器不分配命名槽 tag（stage0 block.cpp：`if (!gen_)` 才给槽）。
+    if m.tags_on == 1:
+        s = 0
+        while s < f.n_named and f.is_gen == 0:
+            if ty_is_unknown(f.slot_ty[s]):
+                f.slot_tag[s] = f.n_tag_words
+                f.n_tag_words += 1
+            s += 1
+        v = 0
+        while v < nv:
+            if ty_is_unknown(f.vtypes[v]):
+                f.vreg_tag[v] = f.n_tag_words
+                f.n_tag_words += 1
+            v += 1
+    # 循环头（回边目标）与 PYADAMAS_ALIGN_COND 过滤
+    loop_header: list[int] = zero_list(nb)
+    b = 0
+    while b < nb:
+        insts3: list[Inst] = f.blocks[b].insts
+        if insts3:
+            term: Inst = insts3[len(insts3) - 1]
+            if term.op == "jump":
+                if term.tgt >= 0 and term.tgt <= b and term.tgt < nb:
+                    loop_header[term.tgt] = 1
+            elif term.op == "branch":
+                if term.tgt >= 0 and term.tgt <= b and term.tgt < nb:
+                    loop_header[term.tgt] = 1
+                if term.tgt2 >= 0 and term.tgt2 <= b and term.tgt2 < nb:
+                    loop_header[term.tgt2] = 1
+        b += 1
+    b = 1
+    while b < nb:
+        if loop_header[b] == 1:
+            blk: Block = f.blocks[b]
+            keep: bool = False
+            if len(blk.insts) > 0 and blk.insts[len(blk.insts) - 1].op == "branch":
+                keep = True
+            if not keep:
+                prev: Block = f.blocks[b - 1]
+                if len(prev.insts) == 0:
+                    loop_header[b] = 0
+                else:
+                    pt: Inst = prev.insts[len(prev.insts) - 1]
+                    if pt.op == "branch" and (pt.tgt == b or pt.tgt2 == b):
+                        loop_header[b] = 0
+        b += 1
+    f.loop_header = loop_header
+    # 自递归（序言冷守卫）
+    self_rec: int = 0
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "call.direct" and ins.func == f.idx:
+                self_rec = 1
+    f.self_rec = self_rec
+    # M4：-O2 形参入口 ABI 寄存器直通判定（stage0 cpp-final:src/backend/param_pin.cpp）。
+    # 必须在命名槽提升之前：直通槽不参与提升（值一直在实参寄存器里）。
+    # -O0 零调用（o2_pin_analyze 内部 ASM_OPT2 门控，pin_entry 恒空）。
+    o2_pin_analyze(m, f)
+    # 命名槽提升（-O0 / PYADAMAS_NO_RA=1 口径：按读写次数取最热的 N 个）
+    slot_reg: list[str] = []
+    i = 0
+    while i < f.n_named:
+        slot_reg.append("")
+        i += 1
+    # 取过地址的槽不参与命名槽提升（stage0 assign_slot_regs：SlotAddr 的槽
+    # score 不计 —— 寄存器副本不会跟着地址写更新）。str 迭代游标槽即此类。
+    addr_taken: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "slot.addr" and ins.sidx >= 0 and ins.sidx < f.n_named:
+                addr_taken[ins.sidx] = 1
+    score: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "load.slot" or ins.op == "store.slot":
+                if ins.sidx >= 0 and ins.sidx < f.n_named:
+                    if addr_taken[ins.sidx] == 0:
+                        score[ins.sidx] += 1
+    # legacy setjmp：handler-hazard 槽不参与命名槽提升。stage0
+    # cpp-final:src/backend/regalloc_scan.cpp：把每个 HandlerPush..HandlerLeave 覆盖的**块**
+    # 标成 in_handler；槽在保护区内被 store、且函数内被 load → hazard（longjmp
+    # 会把 callee-saved 寄存器回滚到 setjmp 时刻，寄存器副本会悄悄回退）。
+    # 只对 has_handlers 函数生效（IR dump 不含该标志，canonical 由 lower 传入；
+    # for 迭代协议这类直接 HandlerPush 的函数 stage0 不置 has_handlers）。
+    hz: list[int] = zero_list(f.n_named)
+    hf: int = 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags):
+        hf = m.handler_flags[f.idx]
+    if not m.plan.policy.modern_frames:
+        # The unoptimized seed counted handlers in block order, not CFG order.
+        hz = ra2_hazard(f, m)
+    elif hf == 1:
+        nb: int = len(f.blocks)
+        in_handler: list[int] = zero_list(nb)
+        seen_depth: list[int] = [-1] * nb
+        work_b: list[int] = [0]
+        work_d: list[int] = [0]
+        while len(work_b) > 0:
+            cb: int = work_b.pop()
+            cd: int = work_d.pop()
+            if cb < 0 or cb >= nb or cd <= seen_depth[cb]:
+                continue
+            seen_depth[cb] = cd
+            d_cur: int = cd
+            if d_cur > 0:
+                in_handler[cb] = 1
+            for ins in f.blocks[cb].insts:
+                if ins.op == "call.rt" and ins.rt == "pa_handler_push":
+                    d_cur += 1
+                    in_handler[cb] = 1
+                elif ins.op == "call.rt" and (ins.rt == "pa_handler_leave" or
+                                               ins.rt == "pa_handler_discard"):
+                    if d_cur > 0:
+                        d_cur -= 1
+            if d_cur > 16:
+                d_cur = 16
+            if len(f.blocks[cb].insts) > 0:
+                last_ins: Inst = f.blocks[cb].insts[len(f.blocks[cb].insts) - 1]
+                if last_ins.op == "jump":
+                    if last_ins.tgt >= 0 and last_ins.tgt < nb and d_cur > seen_depth[last_ins.tgt]:
+                        work_b.append(last_ins.tgt)
+                        work_d.append(d_cur)
+                elif last_ins.op == "branch":
+                    if last_ins.tgt >= 0 and last_ins.tgt < nb and d_cur > seen_depth[last_ins.tgt]:
+                        work_b.append(last_ins.tgt)
+                        work_d.append(d_cur)
+                    if last_ins.tgt2 >= 0 and last_ins.tgt2 < nb and d_cur > seen_depth[last_ins.tgt2]:
+                        work_b.append(last_ins.tgt2)
+                        work_d.append(d_cur)
+        s = 0
+        while s < f.n_named:
+            wrote: bool = False
+            readv: bool = False
+            b = 0
+            while b < len(f.blocks):
+                for ins in f.blocks[b].insts:
+                    if ins.op == "store.slot":
+                        if ins.sidx == s and in_handler[b] == 1:
+                            wrote = True
+                    elif ins.op == "load.slot":
+                        if ins.sidx == s:
+                            readv = True
+                b += 1
+            if wrote and readv:
+                hz[s] = 1
+            s += 1
+    k: int = 0
+    # M4 生产档 RA：PYADAMAS_NO_RA 未设置（stage0 默认）时走线性扫描
+    # （assign_slot_regs_linear 整型池）；设置 =1（契约 env / -O0 口径）保留频次路径。
+    if m.plan.opt2 == 1 and f.is_gen == 0 and m.plan.linear_ra == 1:
+        slot_reg = ra2_int_slots(m, f, addr_taken, hz)
+        k = ra2_n_saved(slot_reg)
+    else:
+        hot_s: list[int] = []
+        hot_n: list[int] = []
+        ra2_freq_skip_runtime_write(f, hz)
+        i = 0
+        while i < f.n_named:
+            if score[i] > 0:
+                if hz[i] == 1:
+                    i += 1
+                    continue
+                # M4：形参入口寄存器直通的槽不参与提升（stage0 regalloc_scan 同口径；
+                # 提升只会多付 push/pop，且实参寄存器里的原值才是 load 的真相）。
+                if f.pin_entry[i] != "":
+                    i += 1
+                    continue
+                t: str = f.slot_ty[i]
+                # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
+                # 全部进候选（int/bool/u64/i64/...）。
+                # cover1：unknown 槽在 NO_RA=1 的按频次路径下 stage0 **会**提升
+                # （build_slot_liveness 的 unknown 排除只属于线性扫描；频次路径只排除
+                # 堆槽/取地址槽/handler hazard/浮点值槽）。提升后的 unknown 槽由
+                # gc_scan_registers 兜底登记。
+                if not ty_is_heap(f.types, t) and is_fp_ty(t) == 0 and t != "":
+                    hot_s.append(i)
+                    hot_n.append(score[i])
+            i += 1
+        # 按 (score 降序, slot 升序) 插入排序
+        i = 1
+        while i < len(hot_s):
+            j = i
+            while j > 0:
+                a3: int = j - 1
+                swap2: bool = False
+                if hot_n[j] > hot_n[a3]:
+                    swap2 = True
+                elif hot_n[j] == hot_n[a3] and hot_s[j] < hot_s[a3]:
+                    swap2 = True
+                if swap2:
+                    tn: int = hot_n[j]
+                    hot_n[j] = hot_n[a3]
+                    hot_n[a3] = tn
+                    tsv: int = hot_s[j]
+                    hot_s[j] = hot_s[a3]
+                    hot_s[a3] = tsv
+                    j -= 1
+                else:
+                    j = 0
+            i += 1
+        k = len(hot_s)
+        if k > MAX_SLOT_REGS:
+            k = MAX_SLOT_REGS
+        i = 0
+        while i < k:
+            slot_reg[hot_s[i]] = SLOT_REGS[i]
+            i += 1
+    f.slot_reg = slot_reg
+    f.n_saved = k
+    if f.is_gen == 1:
+        abel_gen_slots(f)
+    else:
+        i = 0
+        while i < f.n_saved:
+            f.saved_regs.append(SLOT_REGS[i])
+            i += 1
+    # Assign float homes before materializing the frame.
+    o2_fpslot_analyze(m, f)
+
+def analyze_frame(m: Module, f: Func) -> None:
+    # 出参区 + 帧布局（frame.h 的 Frame::layout）
+    abi: TargetABI = m.plan.abi
+    worst: int = 16 + abi.shadow_space
+    for bb in f.blocks:
+        for ins in bb.insts:
+            need: int = 0
+            if ins.op == "call.rt":
+                need = abi.shadow_space + 8 * (len(ins.uses) + 2)
+                if abi.win64 == 1 and abi_pair_result(ins.rt):
+                    need = WIN_PAIR_OFFSET + RT_DYNAMIC_BYTES
+            if ins.op == "call.extern":
+                # C 直调：出参区要容纳按值结构体的真实栈槽数 + 返回落地临时槽
+                # （见 asm_data.ext_out_bytes_abi；标量调用取两者较大值，保持原口径）。
+                need = abi.shadow_space + 8 * (len(ins.uses) + 2)
+                eb: int = ext_out_bytes_abi(abi, ins.rt)
+                if eb > need:
+                    need = eb
+            if ins.op == "call.direct":
+                # m4-parity：P2 直调点 tag 数组紧跟栈实参之后（stage0
+                # outgoing_bytes 的 CallDirect 分支 + 8*ptag_words）。
+                need = abi.shadow_space + 8 * (len(ins.uses) + 2) + 8 * call_ptag_words_direct(m, ins)
+            if ins.op == "call":
+                # 函数值间接调用（调用点 uses[0]=callee，其余是实参）；
+                # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
+                need = abi.shadow_space + 8 * (len(ins.uses) - 1 + 2)
+                # 间接调用标签数组紧跟超出通用实参寄存器的栈实参。
+                if m.types.tagged == 1 and len(ins.uses) > abi.n_arg_int + 3:
+                    need = abi.shadow_space + 8 * (2 * (len(ins.uses) - 1) - abi.n_arg_int)
+            if ins.op == "vcall" or ins.op == "vcall.static" or ins.op == "super.vcall":
+                # vcall 的 uses[0] 是接收者（stage0 IrOp::VCall 把 self 放在
+                # a，args 只含显式实参）→ outgoing_bytes = 8 * (args + 2)。
+                # 模块类方法调用点常带默认实参，出参区必须按 stage0 口径算。
+                need = abi.shadow_space + 8 * (len(ins.uses) - 1 + 2)
+            if need > worst:
+                worst = need
+    out_bytes: int = (worst + 15) & (0 - 16)
+    f.out_bytes = out_bytes
+    # ── 帧记录推导（cpp-final:src/backend/block.cpp build_frame_scan_info + owned/scan）──
+    # IR dump 只有槽/vreg 的静态类型，没有 slot_owned/slot_unknown/scan_mask。
+    # 推导口径（与 stage0 -O0 lowering 的可见子集一致）：
+    #   * 堆槽（str/list/...）：非形参且在函数内被 store → owned（异常展开按
+    #     地址 dec）；形参默认借用（除非被 store，此时 owned）。
+    #   * unknown 槽：被 store → owned+owned_unknown；否则进 scan 清单。
+    #   * vreg 临时区：类型可能是堆指针的 vreg（unknown/BoundMethod/StructPtr）
+    #     所在槽需要保守扫描；收窄不到一半才发位图。
+    param_slot: list[int] = zero_list(f.n_named)
+    for pp in f.params:
+        if pp.slot >= 0 and pp.slot < f.n_named:
+            param_slot[pp.slot] = 1
+    has_store: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < f.n_named:
+                has_store[ins.sidx] = 1
+    # borrow 槽（stage0 lower new_borrow_slot：BoolOp 的判真/结果槽）也是「堆类型 +
+    # 有 store」，但**不是 owned**：IR 里唯一可观测差别是 owned 堆槽在每个出口都有
+    # 释放序列 `%v = load.slot sN` 紧跟 `_ = call.rt pa_rc_dec(%v)`，borrow 槽没有。
+    released: list[int] = zero_list(f.n_named)
+    # realign-exc：堆槽出口释放用 pa_rc_dec_unknown 时 stage0 的
+    # slot_unknown 历史位为 1（帧记录 owned_unknown → orq $1：展开时按
+    # 注册表释放）。IR 文本里唯一可观测信号就是这个释放调用的选择。
+    released_unknown: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        insl: list[Inst] = bb.insts
+        jr: int = 0
+        while jr + 1 < len(insl):
+            a0: Inst = insl[jr]
+            a1: Inst = insl[jr + 1]
+            # T-COV B18：unknown 槽的出口释放走 pa_rc_dec_unknown（堆槽是
+            # pa_rc_dec）——两者都要认，否则 unknown owned 槽会被误判成 scan。
+            if (a0.op == "load.slot" and a1.op == "call.rt" and
+                    (a1.rt == "pa_rc_dec" or a1.rt == "pa_rc_dec_unknown")):
+                if a0.sidx >= 0 and a0.sidx < f.n_named and len(a1.uses) > 0:
+                    if a1.uses[0] == a0.dst:
+                        released[a0.sidx] = 1
+                        if a1.rt == "pa_rc_dec_unknown":
+                            released_unknown[a0.sidx] = 1
+            jr += 1
+    owned: list[int] = []
+    owned_unknown: list[int] = []
+    scan: list[int] = []
+    # M4 RA：-O2 用 lower 交出的精确 slot_owned 池重建基础槽的 owned 清单
+    # （见 asm_o2.o2_frame_owned_overrides；-O0 返回空 → 走原文本启发式，契约不变）。
+    base_owned: list[int] = o2_frame_owned_overrides(f)
+    # M4：slot_unknown 池（帧记录 scan 清单）与基础槽位清单的 stage0 口径
+    # 重建（args: owned, owned_unknown, scan 三个按槽号索引的位表）。
+    base_unk: list[int] = o2_frame_unknown_overrides(f)
+    n_base: int = len(base_owned)
+    bfe: list[list[int]] = o2_base_frame_entries(f, base_owned, base_unk)
+    s: int = 0
+    while s < f.n_named:
+        t: str = f.slot_ty[s]
+        cls: int = ty_class(f.types, t)
+        if cls < 0:
+            fail("unknown slot type in frame-record derivation: " + t)
+        if f.slot_reg[s] != "":
+            pass
+        elif s < n_base:
+            if bfe[0][s] == 1:
+                owned.append(s)
+                owned_unknown.append(bfe[1][s])
+            elif bfe[2][s] == 1:
+                scan.append(s)
+        elif cls == 1:
+            if ((param_slot[s] == 0 or has_store[s] == 1) and released[s] == 1):
+                owned.append(s)
+                owned_unknown.append(released_unknown[s])
+        elif cls == 2:
+            if has_store[s] == 1 and released[s] == 1:
+                owned.append(s)
+                owned_unknown.append(1)
+            else:
+                # 借用 unknown 槽（BoolOp/IfExp 的 new_borrow_slot）只进扫描清单：
+                # stage0 slot_owned=false → frame_.scan（orq $2），异常展开不释放。
+                scan.append(s)
+        s += 1
+    nwords: int = f.n_vreg_slots
+    scan_words: int = 0
+    scan_mask: list[int] = []
+    if nwords > 0:
+        mask: list[int] = zero_list((nwords + RT_MASK_BITS - 1) // RT_MASK_BITS)
+        nbits: int = 0
+        v: int = 0
+        while v < f.nv:
+            if ty_maybe_pointer(f.vtypes[v]):
+                nbits = o2_mask_set(f, mask, v, nbits)
+            v += 1
+        # M4：-O2 补 lower/inline 交出的幽灵与追加 vreg 的 maybe-pointer 位
+        # （IR 文本不可见；-O0 零调用、scan_mask 契约不变）。
+        nbits = o2_scan_mask_mp(f, mask, nbits)
+        if nbits > 0:
+            scan_words = nwords
+            if nbits * 2 <= nwords:
+                scan_mask = mask
+    f.owned = owned
+    f.owned_unknown = owned_unknown
+    f.scan = scan
+    f.scan_words = scan_words
+    f.scan_mask = scan_mask
+    rec_entries: int = len(owned) + len(scan)
+    rec_words: int = 0
+    if rec_entries != 0 or scan_words != 0:
+        rec_words = RT_FRAME_SLOTS + rec_entries
+    f.rec_entries = rec_entries
+    f.rec_words = rec_words
+    gsl_carry(m, f, owned, scan)
+    if f.is_gen == 1:
+        abel_gen_frame_reset(f)
+    if f.is_gen_wrapper == 1:
+        # 创建包装没有 owned 槽（stage0 cw->slot_owned 为空）→ 不登记
+        # GC 帧记录/扫描（槽本身仍按普通栈槽布局）。
+        abel_gen_frame_reset(f)
+    layout_stack_frame(f)
+    build_mop_cache(f)

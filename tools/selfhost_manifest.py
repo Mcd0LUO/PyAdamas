@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """tools/selfhost_manifest.py -- selfhost 拼接顺序的单一事实来源（R43 全量拆分）。
 
-背景：R39 把 asm.py / lower.py 拆成多段；R43 按「每文件 <=1200 行」硬限把 selfhost/
-全部 .py 机械切片（纯文本按原行序切分，无逻辑改动）。每个拆分段文件头有
+背景：R39 把 asm.py / lower.py 拆成多段；R43 建立分片顺序契约；P0 把历史文本切片
+重整为顶层声明/方法包装边界，使 src 下每个 .py 语法完整。每个拆分段文件头仍保留
 R43-SPLIT-HEADER 顺序契约注释块；分片契约由 tools/selfhost_split_check.py 校验。
 
 所有 harness/工具必须经本模块取顺序（禁止 glob 排序）。CLI 供 shell 脚本使用：
@@ -28,9 +28,9 @@ GROUPS = collections.OrderedDict([
     ("facts", ["shared_type_rules.py", "shared_facts.py", "shared_operands.py",
                "shared_runtime_layout.py", "shared_runtime_abi.py"]),
     ("lexer", ["lexer.py"]),
-    ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
+    ("parser", ["parser.py", "parser_parse.py", "parser_atom.py", "parser_methods2.py", "parser_main.py"]),
     ("desugar", ["desugar.py", "desugar_class.py", "desugar_dataclass.py"]),
-    ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
+    ("typecheck", ["typecheck.py", "tc_helpers.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_methods.py", "tc_main.py"]),
     ("asm", ["asm_abi.py", "asm_parse_meta.py", "asm_machine_abi.py", "asm_machine_frame.py",
              "asm_machine.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py",
              "asm_machine_schedule.py", "asm_analysis.py",
@@ -115,14 +115,14 @@ GROUPS = collections.OrderedDict([
               # （自 lower_expr 切出 dataclass 展开段保行限；放在 lower_expr 之前）。
               "lower_inherit.py",
               "lower_enum.py",
-              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_sequence_ops.py", "lower_op.py",
+              "lower_expr.py", "lower_expr_type.py", "lower_expr_a.py", "lower_expr_gen.py", "lower_expr2.py", "lower_sequence_ops.py", "lower_op.py",
               # 模块链：big/通用 compare/contains/truth/boolop/ifexp 从 lower_op
               # 尾段切出（tuple in / isinstance set 后触发行限）。
               "lower_op_a.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
               "lower_op_method_a.py",
               # lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
-              "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_a.py",
+              "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_gen.py", "lower_call_a.py",
               "lower_call2.py", "lower_indirect.py", "lower_fill.py",
               "lower_stmt.py", "lower_augassign.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
               # B02：assert 语句降级（stage0 cpp-final:src/lower/exc.cpp lower_assert）。
