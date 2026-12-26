@@ -1,4 +1,4 @@
-"""RC/GC 基准：大存活堆 + 大量短命临时值。"""
+"""RC/GC benchmark: large live heap + many short-lived temp values."""
 keep: list[str] = []
 i = 0
 while i < 3000:

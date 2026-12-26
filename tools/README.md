@@ -39,7 +39,7 @@ returns exit code 49 and falling back to a working `python`.
 ```bash
 bash tools/checkall.sh --dev                 # build only
 bash tools/checkall.sh --micro               # small two-tier set
-bash tools/checkall.sh --case 01_basics.py   # one tests/run case or fixed named case
+bash tools/checkall.sh --case scalar_ops_strings.py   # one tests/run case or fixed named case
 bash tools/checkall.sh --plan                # show the plan only
 bash tools/checkall.sh --merge               # pre-merge: one cold self-build + core corpus
 bash tools/checkall.sh --release             # release: both cold fixed points + full corpus
@@ -134,7 +134,7 @@ Small source and IR checks. Typical usage:
 pyadamas run tools/dev.py selftest
 PYADAMAS_BUILD_DIR=build/native build/native/pyadamas run tools/dev.py focus src/lower/match.py
 pyadamas run tools/dev.py affected
-pyadamas run tools/dev.py affected src/lower/base.py tests/run/01_basics.py
+pyadamas run tools/dev.py affected src/lower/base.py tests/run/scalar_ops_strings.py
 pyadamas run tools/dev.py test build/native/pyadamas
 pyadamas run tools/dev.py test build/native/pyadamas src/lower/base.py
 pyadamas run tools/dev.py defs FunctionInfo src/shared/*.py
@@ -293,16 +293,16 @@ checks manifest coverage, the 1200-line limit, and the split contract.
 
 ### table_suite.py
 
-Unified table-driven runner for `tests/run`, `tests/fail`, and the correctness
-manifest. A single manifest (`tests/table/manifest.json`) describes cases,
-topic bundles, tags, expected output/diagnostics, and optimization-level
-variants; the runner merges cases by topic into a few executables, runs each
-case in isolation, and emits a unified JSON report.
+Runner for the P0 regression index (`tests/table/manifest.json`, sources under
+`tests/p0/<method>/<id>/main.py`). The manifest is an index: each entry points
+to `source` plus options/reject metadata; run cases carry their `# --- expect ---`
+block in the source file. The runner merges cases by topic into a few
+executables, runs each case in isolation, and emits a unified JSON report.
 
 ```bash
-python3 tools/table_suite.py --compiler build/native/pyadamas --json build/table.json
-python3 tools/table_suite.py --suite run --topic strings --opt 0 --opt 2
-python3 tools/table_suite.py --case NAME --list
+python3 tools/table_suite.py --compiler build/native/pyadamas --suite p0 --json build/table.json
+python3 tools/table_suite.py --suite p0 --topic p0_test_alias_copied --opt 0 --opt 2
+python3 tools/table_suite.py --case p0/test_alias_copied/001 --list
 ```
 
 Options: `--manifest PATH`, `--compiler PATH` (default
@@ -322,6 +322,29 @@ Options: `--manifest PATH`, `--compiler PATH` (default
 - A bundle compile failure falls back to independent per-case compilation.
   Report verification checks schema, selected count, states, and skip reasons.
 - Exit 0 when no case failed; 1 otherwise.
+
+### compile_suite.py
+
+Compile-time rejection and multi-module suite runner used by the gate's
+`compile_suite` lane (`bootstrap/gate.py`). Suites:
+
+- `tests/fail`: `check` must fail with a diagnostic containing the first-line
+  `# expect: <fragment>`.
+- `tests/strict`: `build` must fail with a diagnostic containing the first-line
+  `# expect: <fragment>`.
+- `tests/unsupported`: `check` reports `# unsupported: <fragment>` and `build`
+  fails.
+- `tests/modules`: each `<name>/main.py` compiles and runs at the requested
+  optimization levels (`--opt 0`, `--opt 2`); stdout matches its expect block,
+  and a multi-module project must populate the isolated module cache.
+
+```bash
+python3 tools/compile_suite.py --compiler build/native/pyadamas --runtime build/native/rt.o --jobs 8
+python3 tools/compile_suite.py --suite fail --opt 2 --jobs 4 --json build/compile-suite.json
+```
+
+Exit 0 when every selected case passes, 1 otherwise, 2 on usage/environment
+errors.
 
 ### difftest.sh (manual comparison only)
 
@@ -358,7 +381,7 @@ additional cases in `--all` only), `--jobs 6`, `--json PATH`, `--history PATH`
 `--fingerprint` (print fingerprint and exit 0), `--subset micro|smoke`,
 `--case NAME` (repeatable), `--no-bundle`, and `--bundle-size 32` (minimum 2).
 It runs `native` and `standalone` lanes, plus a `pipe` lane for
-`295_intloop_thread.py` at O2. `--all` permits explicit `reject` or
+`loop_jump_threading.py` at O2. `--all` permits explicit `reject` or
 `module_reject` for non-required cases; other failures, mismatches, timeouts,
 or reference failures return nonzero. Exit 0 no failures, 1 otherwise.
 
@@ -441,8 +464,8 @@ python3 tools/compare_compilers.py --cpu 26 --rounds 16 --json build/results.jso
 
 - The first `label=path` is the baseline. Duplicate labels, fewer than two
   compilers, non-positive rounds, or an existing JSON path are rejected.
-- Default inputs are 10 cases from `tests/run` (`403_decimal`, `380_statistics`,
-  `vect_stride_scatter`, `exc_direct_shapes`, `38_match`, `39_match_advanced`,
+- Default inputs are 10 cases from `tests/run` (`decimal_arith_format_context`, `stdlib_statistics_compare`,
+  `vect_stride_scatter`, `exc_direct_shapes`, `match_pattern_basics`, `match_class_patterns`,
   `generator_frame_binding`, `dynamic_typed_boundaries`,
   `closure_unpacked_names`, `augassign_target_once`); `--case NAME` is
   repeatable.
@@ -491,7 +514,7 @@ python3 tools/pgo.py build --compiler build/native/pyadamas --source src.py \
 | `p22_bench.py` | Same-machine benchmark for opt-in pipeline passes. Compares the real `--opt-level=2 --opt=pipe` product with an explicit chain extracted from `opt_pipe_plan` (verified byte-equal), a chain inserting `sccp,gvn,dse` before `scalar_ssa`, and a third variant adding `escape`. Options `--compiler`, `--rt`, `--cc`, `--sample-dir`, `--samples`, `--variants baseline,p22,escape`, `--rounds 7`, `--warmup 1`, `--timeout 60`, `--time-budget 900`, `--min-run-ms 20`, `--json`, `--pin-cpu`, `--no-pin`, `--work-dir`. Fails closed on mismatches, timeouts, hash drift, nondeterministic output, or an existing JSON file. |
 | `codon_cmp.py` | External comparison against a local Codon 0.20.7 checkout: `--rounds 5`, optional case names, `--out`. Pins the first cpuset core, swaps A/B order each round, and takes the minimum per side. Both outputs must match CPython byte-for-byte; unsupported cases are noted. |
 | `strindex_bench.sh` | `bash tools/strindex_bench.sh [--size N] [--corpus FILE] [--flag-off]`. Measures non-ASCII string indexing/slicing on a synthesized mostly-ASCII corpus (default 581422 bytes) and reports wall time and peak RSS. `PYADAMAS` selects the compiler; `PYADAMAS_BENCH_OUT` selects the output directory. Exit 0 finished (judge numbers), 2 argument/build error. |
-| `as_profile.py` | `python3 tools/as_profile.py [copies] [repeats]` (defaults 300 and 3). Times `check`, `asm`, `as`, and `build -O2` on `tests/run/01_basics.py` repeated N times and prints median milliseconds. The `asm` subcommand streams megabytes of assembly to stdout and is much slower than codegen; estimate codegen as build total minus `as` minus `check`. `PYADAMAS_BIN` selects the compiler. |
+| `as_profile.py` | `python3 tools/as_profile.py [copies] [repeats]` (defaults 300 and 3). Times `check`, `asm`, `as`, and `build -O2` on `tests/run/scalar_ops_strings.py` repeated N times and prints median milliseconds. The `asm` subcommand streams megabytes of assembly to stdout and is much slower than codegen; estimate codegen as build total minus `as` minus `check`. `PYADAMAS_BIN` selects the compiler. |
 | `jcc_audit.py` | Audits conditional branches crossing or ending on 32-byte (or `--align 64`) boundaries. Options `--profile`, `--callgrind FILE`, `--min-exec 100000`, `--min-taken 10000`, `--align 32`, `--suggest LO HI`, `--json`. Exit 1 when a hot and taken crossing branch exists; 0 otherwise. Requires `objdump`; `--profile` uses valgrind callgrind. |
 | `jcc_layout.py` | Opt-in two-pass address-feedback padding pipeline. Subcommands `audit`, `patch`, `check`. `patch` maps hot taken crossing branches back to module cache `mod.s`, inserts `.space D,0x90` at dead points, searches D, relinks from cache, and verifies output and filtered instruction-sequence equivalence. It patches only generated module assembly; runtime `rt.o` branches are out of scope. Uses private cache directories. |
 | `innerloop_pad.py` | Opt-in search for a dead-zone padding delta on hot loops of depth at least 2. Subcommand `search` with `--bench`, `--compiler`, `--cache`, `--work`, `--deltas 1-63`, `--cpu auto`, `--rounds 7`, `--finalists 3`, `--final-rounds 31`, `-o`, `--json`. Uses the `PYADAMAS_INNERLOOP_PAD` switch, paired pin-min ratios, and requires byte-identical stdout for every candidate. |

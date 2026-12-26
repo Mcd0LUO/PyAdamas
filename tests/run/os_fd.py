@@ -1,5 +1,5 @@
-# os 文件描述符面（0.518 B 部分）：open/write/lseek/read/dup/fdopen 的完整
-# round-trip。与 CPython 3.14.4 逐字节一致（含 OSError 的文本）。
+# os file-descriptor surface: full open/write/lseek/read/dup/fdopen
+# round-trip. Matches CPython 3.14.4 byte-for-byte (including OSError text).
 import os
 
 path = '/tmp/fd_roundtrip.txt'

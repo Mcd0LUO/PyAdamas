@@ -1,4 +1,4 @@
-# 0.578：类体求值表 —— 带标注的类体赋值可以被后面的类体语句读到
+# Class-body evaluation table: annotated class-body assignments are visible to later class-body statements
 class C:
     x: int = 5
     y = x + 1
@@ -7,7 +7,7 @@ class C:
 c = C()
 print(c.x, c.y, c.z)
 
-# 嵌套类同名不串帧（419 的回归防护）
+# Nested classes with the same name do not share frames (regression guard)
 def outer() -> int:
     c: int = 3
     class K:

@@ -1,5 +1,5 @@
-# 全 None 列表字面量按 list[unknown] 推断（0.514）：占位容器惯用法不再误报。
-# 注意：这不是放宽对真实 Optional 的检查 —— 见 tests/strict/narrow_optional_still_errors.py。
+# All-None list literal infers as list[unknown]: placeholder container idiom no longer false-errors.
+# Note: this does not relax checks on real Optional -- see tests/strict/narrow_optional_still_errors.py.
 table = [None] * 4
 table[1] = 7
 print(table[1] + 1)

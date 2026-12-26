@@ -12,8 +12,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ("403_decimal", "380_statistics", "vect_stride_scatter", "exc_direct_shapes",
-         "38_match", "39_match_advanced", "generator_frame_binding",
+CASES = ("decimal_arith_format_context", "stdlib_statistics_compare", "vect_stride_scatter", "exc_direct_shapes",
+         "match_pattern_basics", "match_class_patterns", "generator_frame_binding",
          "dynamic_typed_boundaries", "closure_unpacked_names", "augassign_target_once")
 
 

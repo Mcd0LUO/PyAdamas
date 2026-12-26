@@ -1,4 +1,4 @@
-# B07：await 出现在任意表达式位置（跨挂起活跃 vreg 由 spill 落帧槽）。
+# await in arbitrary expression position (vregs live across suspend spilled to frame slots).
 import asyncio
 
 

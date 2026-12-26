@@ -1,6 +1,6 @@
 # expect: unsupported: iterable type NoNextSum
-# 只有 __iter__ 而没有 __next__ 的类不是经典迭代器，sum/set/sorted 等
-# 消费方必须继续编译期 fail-closed，不能按静态对象指针物化。
+# A class with __iter__ but no __next__ is not a classic iterator; consumers such as
+# sum/set/sorted must keep failing closed at compile time.
 class NoNextSum:
     def __init__(self) -> None:
         self.items = [1, 2]

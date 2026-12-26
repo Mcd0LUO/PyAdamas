@@ -1,4 +1,4 @@
-"""RC 基准：短命列表的构造、拼接与释放。"""
+"""RC benchmark: construction, concatenation and release of short-lived lists."""
 total = 0
 i = 0
 while i < 5000:

@@ -1,4 +1,4 @@
-# G8 canonical：readline 循环 + 行槽重绑定（堆槽覆盖 dec 旧值）
+# readline loop + line slot rebinding (heap slot overwrite decs old value)
 import sys
 
 def main() -> int:

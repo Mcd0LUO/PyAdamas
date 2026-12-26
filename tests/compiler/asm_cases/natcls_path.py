@@ -1,4 +1,4 @@
-# T-COV B04：pathlib.Path 构造/字段/方法（/ 运算符、joinpath、with_suffix）。
+# pathlib.Path construction/fields/methods (/ operator, joinpath, with_suffix).
 from pathlib import Path
 
 p = Path("/tmp/pa_natcls_only/py57.txt")

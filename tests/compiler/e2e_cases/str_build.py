@@ -1,4 +1,4 @@
-# 循环里用 str(int) 拼字符串
+# build a string with str(int) in a loop
 s: str = ""
 i: int = 0
 while i < 5:

@@ -1,4 +1,4 @@
-# M4：类字段函数值（cb: Callable[...] / func(...) -> R）的赋值推断与调用。
+# Class field function values (cb: Callable[...] / func(...) -> R): assignment inference and calls.
 class C:
     cb: Callable[[int], int]
     def __init__(self) -> None:

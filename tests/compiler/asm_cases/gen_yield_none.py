@@ -1,4 +1,4 @@
-# T-COV B08：裸 yield（产出 None）+ 生成器 return（挂起后正常终止）。
+# bare yield (produces None) + generator return (normal termination after suspend).
 
 
 def twice() -> Generator[None, None, None]:

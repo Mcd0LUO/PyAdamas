@@ -1,4 +1,4 @@
-# 0.640：lambda 的 keyword-only 默认值 / 参数分隔符校验
+# lambda keyword-only defaults / parameter separator validation
 f = lambda a, *, b=2: a + b
 print(f(1))
 

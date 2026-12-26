@@ -1,5 +1,5 @@
-# 0.542：ptr[float] 的**变量下标**写入（编组：f64 走 xmm0）。
-# 注意：malloc_f(n) 的参数是**字节数**（映射到 C 的 malloc），5 个 double 要 40。
+# Variable-index stores to ptr[float] (marshalling: f64 goes in xmm0).
+# Note: the argument to malloc_f(n) is a **byte count** (maps to C malloc); 5 doubles need 40.
 cimport clib
 
 p = clib.malloc_f(40)

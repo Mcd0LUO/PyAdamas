@@ -1,4 +1,4 @@
-# expect: must take 'self' as first parameter
+# expect: unsupported: method without self
 class Bad:
     def m() -> int:
         return 1

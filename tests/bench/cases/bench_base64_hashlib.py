@@ -1,4 +1,4 @@
-"""base64 / hashlib 基准：编码往返 + sha256 摘要。"""
+"""base64 / hashlib benchmark: encode round-trip + sha256 digest."""
 import base64
 import hashlib
 

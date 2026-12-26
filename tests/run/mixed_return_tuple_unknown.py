@@ -1,5 +1,5 @@
-# 混合返回类型：同一函数返回类实例或含 float/bool/None 的 tuple，调用方按 unknown
-# 动态下标时必须解出正确元素值（混合返回的固定 tuple 元素装箱）。
+# Mixed return types: same function returns a class instance or a tuple with float/bool/None; caller with unknown
+# dynamic indexing must extract correct element values (boxing of fixed tuple elements in mixed returns).
 class Box:
     v: int
 

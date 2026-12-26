@@ -1,5 +1,5 @@
-# B13 canonical：for x, y in zip(a, b) 双游标快路径（不建元组表；
-# 长度取 min、orelse/break；list 源）。
+# for x, y in zip(a, b) dual-cursor fast path (no tuple list;
+# length is min, orelse/break; list sources).
 def f(a: list[int], b: list[str]) -> None:
     for x, y in zip(a, b):
         print(x, y)

@@ -1,4 +1,4 @@
-# net.getsockname_host（0.785）：getsockname + inet_ntop 的本端 IPv4 查询。
+# net.getsockname_host: local IPv4 query via getsockname + inet_ntop.
 import net
 
 srv = net.socket()

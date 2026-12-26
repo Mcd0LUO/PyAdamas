@@ -1,14 +1,14 @@
-# 假值守卫里的赋值即定型（PYADAMAS_NARROW_FALSY，默认开）。
+# Assignment inside a falsy guard narrows the type (PYADAMAS_NARROW_FALSY, on by default).
 #
-# `if not v:` 的进入分支里，Optional[T] 的 v 可能是 None，也可能是空容器：
-# 静态类型保守地保持 T|None（空容器的用法不受影响，不误判成 None），但分支内
-# 一旦赋值，槽里就是赋值的确切类型；出口 merge 于是得到确定类型：
+# In the true branch of `if not v:`, Optional[T] v may be None or an empty container:
+# the static type conservatively stays T|None (empty-container uses are unaffected and not misjudged as None), but once assigned in the branch
+# the slot has the exact assigned type; the exit merge then yields a definite type:
 #   v = d.get(k)           # list[int] | None
-#   if not v: v = [0]      # 分支内赋值 → v 变成 list[int]
-#   len(v)                 # 通过（旧行为报 may be None / no len，见
-#                          # tests/unsupported/narrow_falsy_use.py 的另一半边界）
-# 同族形态：`if v: ... else:`、elif 链、walrus、嵌套分支、类实例。
-# 输出与 CPython 3.14.4 逐字节一致；只改静态类型，槽表示不变。
+#   if not v: v = [0]      # assignment in branch -> v becomes list[int]
+#   len(v)                 # passes (old behavior reported may be None / no len, see
+#                          # the other half of the boundary in tests/unsupported/narrow_falsy_use.py)
+# Same family: `if v: ... else:`, elif chains, walrus, nested branches, class instances.
+# Output matches CPython 3.14.4 byte for byte; only static types change, slot representation is unchanged.
 
 
 class Box:

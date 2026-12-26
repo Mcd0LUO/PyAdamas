@@ -1,11 +1,11 @@
-# 函数内嵌套 list 字面量判等必须按内容递归比较（P0-2，historical design notes §4.2）。
+# Nested list literal equality inside functions must compare recursively by content (P0-2).
 #
-# 历史形态：函数内 `outer: list = [inner]` 与 `[['a']]` 比较时，自举前端把
-# 元素类型推得过细（list[list[unknown]] vs list[str]），判等退化成浅比较 /
-# 指针比较 → False（CPython True）。顶层版本不复现，必须在函数里。
+# Historical shape: comparing `outer: list = [inner]` with `[['a']]` inside a function, the selfhost frontend
+# inferred element types too narrowly (list[list[unknown]] vs list[str]), equality degraded to shallow
+# pointer comparison -> False (CPython True). Top-level version did not reproduce, must be in a function.
 #
-# 覆盖：嵌套字面量判等、更深一层、混合元素嵌套、经函数参数 append 的嵌套
-# 列表、dict 值里的嵌套列表。输出为纯文本，与 CPython 3.14 逐字节一致。
+# Covers: nested literal equality, one level deeper, mixed element nesting, nested list appended
+# via function parameter, nested lists in dict values. Output is plain text, byte-identical with CPython 3.14.
 
 def nested_literal() -> None:
     inner: list = ['a']

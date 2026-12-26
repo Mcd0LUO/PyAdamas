@@ -1,4 +1,4 @@
-# 单继承字段拼接 + 方法覆盖（vcall 与终态类直调两种形态）。
+# single-inheritance field layout + method override (vcall and final-class direct call forms).
 class Base:
     x: int
     def __init__(self, x: int) -> None:

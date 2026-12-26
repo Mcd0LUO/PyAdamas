@@ -1,15 +1,15 @@
-/* oob.c —— 分配器调试开关的「越界写制造器」。
+/* oob.c -- out-of-bounds write generator for the allocator debug switches.
  *
- * 为什么需要 C：Python 层没有合法方式写越界（列表/字符串下标都有检查），
- * cimport 的 ptr/str 参数是唯一能把裸指针交给 C 的入口。这里故意写坏
- * PyAdamasStr 的字符区之后的内存：
- *   - canary 模式：写进对象尾部的 32 字节保护带 → 释放时 panic；
- *   - guard 模式：写穿到紧随其后的 PROT_NONE 页 → 立刻 SIGSEGV。
- * 只有 demo 用，不进常规套件。
+ * Why C: Python has no legal way to write out of bounds (list/string indexing is checked),
+ * and cimport ptr/str params are the only entry to hand a raw pointer to C. This deliberately
+ * corrupts memory past the PyAdamasStr char area:
+ *   - canary mode: writes into the 32-byte guard band at the object tail -> panic on free;
+ *   - guard mode: writes through to the following PROT_NONE page -> immediate SIGSEGV.
+ * Only used by the demo; not part of the regular suite.
  */
 #include <stddef.h>
 
-/* 从 p 起写 n 个 0x5A 字节（p 是 str 的字符区指针）。 */
+/* Write n bytes of 0x5A starting at p (p is the char-area pointer of a str). */
 void pa_memdbg_stomp(char* p, long off, long n) {
     long i;
     for (i = 0; i < n; ++i) p[off + i] = 0x5A;

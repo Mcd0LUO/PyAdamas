@@ -1,4 +1,4 @@
-# B07：asyncio 原语（Event/Lock/Queue/Semaphore）的注解与实例方法表。
+# asyncio primitives (Event/Lock/Queue/Semaphore) annotations and instance method table.
 import asyncio
 
 

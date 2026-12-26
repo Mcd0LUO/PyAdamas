@@ -1,4 +1,4 @@
-# G8 canonical：file 在 if/else 分支里打开/读取（退回槽释放）
+# file opened/read in if/else branches (slot release on fallback)
 import sys
 
 def load(flag: bool, p1: str, p2: str) -> str:

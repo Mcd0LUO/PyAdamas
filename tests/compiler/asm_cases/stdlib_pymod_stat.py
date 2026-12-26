@@ -1,4 +1,4 @@
-# canonical：纯 Python stdlib 源模块（stat）—— import.module + 常量 extern 全局 + 函数值间接调用。
+# canonical: pure Python stdlib source module (stat) -- import.module + constant extern globals + indirect function calls.
 import stat
 
 print(stat.S_IFREG)

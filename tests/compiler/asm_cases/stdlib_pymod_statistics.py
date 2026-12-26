@@ -1,4 +1,4 @@
-# canonical：纯 Python stdlib 源模块（statistics）—— func 类型带 kwonly/default 标记。
+# canonical: pure Python stdlib source module (statistics) -- func types with kwonly/default markers.
 import statistics
 
 xs: list[float] = [1.0, 2.0, 3.0, 4.0]

@@ -1,4 +1,4 @@
-# 平自定义异常类（pass 体）：按名抛出/按名捕获 + 父类捕获。
+# flat custom exception class (pass body): raise by name / catch by name + parent catch.
 class MyError(Exception):
     pass
 

@@ -1,5 +1,5 @@
-# B13 canonical：for i, v in enumerate(xs) 直取快路径（不物化元组表；
-# list/str 源、orelse 与 break）。
+# for i, v in enumerate(xs) direct fast path (no tuple list materialized;
+# list/str sources, orelse and break).
 def f(xs: list[int], s: str) -> None:
     for i, v in enumerate(xs):
         print(i, v)

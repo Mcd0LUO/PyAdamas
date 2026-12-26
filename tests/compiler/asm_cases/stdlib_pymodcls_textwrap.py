@@ -1,4 +1,4 @@
-# canonical：模块类 textwrap.TextWrapper —— 构造关键字实参 + fill。
+# canonical: module class textwrap.TextWrapper -- keyword constructor args + fill.
 import textwrap
 
 w = textwrap.TextWrapper(width=9)

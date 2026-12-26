@@ -1,6 +1,6 @@
-# stdlib 纯 Python 模块的语义缺口回归（struct / heapq / fnmatch / glob /
-# base64）。
-# 期望由 CPython 3.14 对拍得到；目录树夹具自建自清。
+# Semantic gap regression for pure-Python stdlib modules (struct / heapq / fnmatch / glob /
+# base64).
+# Expectations come from CPython 3.14 comparison; directory fixtures are self-created and self-cleaned.
 import base64
 import fnmatch
 import glob
@@ -13,7 +13,7 @@ def text(raw: bytes) -> str:
     return raw.decode("latin-1").replace("\x00", "")
 
 
-# ── struct：重复计数字段 unpack 要逐个产出，'@' 计数项按基类型对齐 ──
+# -- struct: repeated-count fields unpack one by one, '@' count items aligned by base type --
 print("d2le", struct.unpack("<2d", struct.pack("<2d", 1.5, 2.5)))
 print("d2be", struct.unpack(">2d", struct.pack(">2d", -2.25, 0.5)))
 print("d2at", struct.unpack("@2d", struct.pack("@2d", 3.5, -1.25)))
@@ -37,7 +37,7 @@ for t in struct.iter_unpack("<2d",
     print("iter", t)
 
 
-# ── heapq：key= 并列元素保持输入次序（稳定） ──
+# -- heapq: key= ties keep input order (stable) --
 def klen(s: str) -> int:
     return len(s)
 
@@ -49,7 +49,7 @@ print("nl_key_all", heapq.nlargest(4, words, key=klen))
 print("ns_key_all", heapq.nsmallest(4, words, key=klen))
 
 
-# ── fnmatch：字符类以 ']' 开头（'[]]' / '[!]]' / '[]a]'） ──
+# -- fnmatch: character classes starting with ']' ('[]]' / '[!]]' / '[]a]') --
 names = ["a", "b", "]", "[", "^", "!", "-"]
 print("fn_br", [n for n in names if fnmatch.fnmatchcase(n, "[]]")])
 print("fn_notbr", [n for n in names if fnmatch.fnmatchcase(n, "[!]]")])
@@ -57,7 +57,7 @@ print("fn_bra", [n for n in names if fnmatch.fnmatchcase(n, "[]a]")])
 print("fn_caret", [n for n in names if fnmatch.fnmatchcase(n, "[^a]")])
 
 
-# ── glob：** 跳过隐藏项、保留目录前缀的尾随 '/'、尾随 '/' 只匹配目录 ──
+# -- glob: ** skips hidden entries, keeps directory prefix trailing '/', trailing '/' matches dirs only --
 root = "/tmp/pa_stdlib_gaps_" + str(os.getpid())
 os.mkdir(root)
 os.mkdir(root + "/a")
@@ -87,7 +87,7 @@ print("g_trailing", rel(["*/"]))
 print("g_a_trailing", rel(["a/*/"]))
 print("g_hidden_rec", rel(["**/.*"], True))
 
-# ── base64：b16 大写出码/默认大写字母表、b32 填充校验 ──
+# -- base64: b16 uppercase output/default uppercase alphabet, b32 padding validation --
 print("b16", base64.b16encode(b"foo"))
 print("b16dec", base64.b16decode(b"666F6F"))
 print("b16fold", base64.b16decode(b"666f6f", True))

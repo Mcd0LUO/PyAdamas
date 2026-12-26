@@ -1,4 +1,4 @@
-# T-COV B04：itertools.zip_longest（fillvalue= 关键字 + Optional 元素打印）。
+# itertools.zip_longest (fillvalue= keyword + Optional element printing).
 import itertools
 
 z = list(itertools.zip_longest([1, 2], [3], fillvalue=-1))

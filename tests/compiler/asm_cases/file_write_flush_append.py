@@ -1,4 +1,4 @@
-# G8 canonical：write / flush / close / 'a' 追加模式
+# write / flush / close / 'a' append mode
 import sys
 
 def main() -> int:

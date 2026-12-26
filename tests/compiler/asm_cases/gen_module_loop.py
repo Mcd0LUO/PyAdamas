@@ -1,4 +1,4 @@
-# T-COV B08：模块级 for-gen（循环目标是模块全局，函数表下标口径）。
+# module-level for-gen (loop target is a module global, function-table index semantics).
 
 
 def gen(n: int) -> Generator[int, None, None]:

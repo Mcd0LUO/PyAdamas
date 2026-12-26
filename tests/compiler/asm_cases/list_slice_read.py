@@ -1,4 +1,4 @@
-# G1 值面：list[int] 切片读（pa_list_slice）+ 写回局部槽
+# list[int] slice read (pa_list_slice) + store to local slot
 import sys
 
 def head(xs: list[int]) -> list[int]:

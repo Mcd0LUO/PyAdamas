@@ -1,6 +1,6 @@
-# P3：unknown 域算术 + 控制流（continue/else）+ tag。
+# unknown-domain arithmetic + control flow (continue/else) + tag.
 #
-# tag 区分配/清零要跨块保持；for 类迭代的 handler 区与 tag 区共存。
+# tag area allocation/clear must persist across blocks; for class-iteration handler region coexists with tag area.
 class Counter:
     def __init__(self, n: int) -> None:
         self.n: int = n

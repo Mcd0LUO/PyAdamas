@@ -1,53 +1,41 @@
 #!/usr/bin/env bash
-# tests/exc/sem_baseline.sh —— 异常语义回归基线（setjmp 路径 vs 表驱动路径的对照）
+# tests/exc/sem_baseline.sh -- exception semantics regression baseline.
 #
-# 用法:
-#   bash tests/exc/sem_baseline.sh              # 跑异常相关用例
-#   bash tests/exc/sem_baseline.sh --no-zero-cost-exc  # 强制回退 setjmp
-#   bash tests/exc/sem_baseline.sh -v           # 失败时额外打印 output diff
+# Usage:
+#   bash tests/exc/sem_baseline.sh              # run the exception subset
+#   bash tests/exc/sem_baseline.sh -v           # also print output diffs
 #   PYADAMAS_BIN=/path/to/pyadamas bash tests/exc/sem_baseline.sh
 #
-# 退出码: 0 = 全部 PASS; 1 = 有 FAIL; 2 = 环境不满足（二进制缺失、用法错误）
+# Exit code: 0 = all PASS; 1 = at least one FAIL; 2 = usage/environment error.
 #
-# 选例方法（与历史异常语义清单第 7 节一致）：
-#   在 tests/run 里 grep try:/except/finally:/raise/with /.throw(/athrow(/StopIteration，
-#   再人工确认覆盖了历史异常语义清单第 2 节的语义分组。tests/fail、
-#   tests/unsupported、tests/strict 里没有异常语义用例（它们的期望是编译期拒绝），
-#   所以本基线只覆盖 tests/run。
-#
-# 约束:
-#   - 只跑过滤后的子集，串行；不跑 tests/run_tests.sh 全量；
-#   - 只用现成的 build/dev/pyadamas，不触发 cmake/ninja；
-#   - 编译产物、期望输出、diff 全部落在 mktemp -d 目录，跑完删除，不碰 build/；
-#   - 输出不含时间戳/随机数/临时路径，重复运行逐字节一致；
-#   - 少数用例依赖 asyncio 的毫秒级 timer（24_async / 25_task / 27_runtime），
-#     并发负载高时可能偶发 output diff；脚本对“output diff”自动重试一次，
-#     重试结果不写进输出，所以稳定环境下输出仍然逐字节可复现。
+# The case list below covers the exception-related behavior groups in tests/run:
+# try/except/else/finally, raise and exception values, frame unwinding and RC
+# cleanup, generators/coroutines/async generators, asyncio, and runtime errors.
+# Only this filtered subset runs (serially); temporary artifacts live in a
+# mktemp directory and are removed on exit.
 set -u
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-PY=${PYADAMAS_BIN:-$ROOT/build/dev/pyadamas}
+PY=${PYADAMAS_BIN:-$ROOT/build/native/pyadamas}
 VERBOSE=0
-EH_FLAGS=()
 
 for arg in "$@"; do
     case "$arg" in
         -v|--verbose) VERBOSE=1 ;;
-        --no-zero-cost-exc) EH_FLAGS+=("$arg") ;;
         -h|--help)
-            sed -n '2,24p' "${BASH_SOURCE[0]}"
+            sed -n '2,14p' "${BASH_SOURCE[0]}"
             exit 0
             ;;
         *)
-            echo "usage: bash tests/exc/sem_baseline.sh [-v] [--no-zero-cost-exc]" >&2
+            echo "usage: bash tests/exc/sem_baseline.sh [-v]" >&2
             exit 2
             ;;
     esac
 done
 
 if [ ! -x "$PY" ]; then
-    echo "ERROR: pyadamas 可执行文件不存在或不可执行: $PY" >&2
-    echo "       先准备 build/dev（或 PYADAMAS_BIN=/path/to/pyadamas 指定）" >&2
+    echo "ERROR: pyadamas binary missing or not executable: $PY" >&2
+    echo "       build build/native or set PYADAMAS_BIN=/path/to/pyadamas" >&2
     exit 2
 fi
 
@@ -55,77 +43,75 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/pyadamas-exc-baseline.XXXXXX") || exit 2
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 
-# ── 用例清单（顺序固定；分组对应历史异常语义清单第 2 节）──────────
 CASES=(
-    # 2.1 try/except/else/finally 主干、raise、异常对象/链
-    22_exception
-    20_with
-    155_exc_value
-    32_exception_value
-    34_exception_chain
+    # try/except/else/finally flow, raise, exception values and chains
+    exception_flow_basics
+    with_statement_protocol
+    exception_dunder_values
+    exception_value_propagation
+    exception_hierarchy_chain
     exception_value_roundtrip
     exc_finally_flow
     exc_finally_suspend
     exc_binding_cleanup
-    153_traceback
-    # 2.6/2.5 帧展开资源回收、handler 寄存器 hazard
-    92_exc_inline_rc
-    100_handler_loop_carried
-    # 2.4 生成器/协程/异步生成器（挂起、throw、close、finally）
-    23_generator
-    28_yield_from
-    118_suspend_expr
-    119_gen_except_suspend
-    122_gen_throw
-    123_finally_yield
-    129_finally_jump
-    130_throw_class
-    94_suspend_positions
-    93_gen_exc_rc
-    # 2.4 asyncio / 异步语法
-    24_async
-    25_task
-    26_async_lang
-    29_async_comp
-    31_asyncgen_proto
-    124_asyncgen_await
-    131_async_aiter
-    154_nested_await
-    # 2.3/2.6 运行时错误入口、内置函数、优化与 handler 的交互
-    27_runtime
-    33_builtins
-    39_match_advanced
-    43_indexing
-    46_simd_reduce
-    50_licm
-    53_json
-    58_re_err
-    66_genexpr
-    73_lazy_gen_range
-    74_range_object
-    77_functools_misc
-    91_csv
-    126_decorated_slots
-    145_collections_deque
+    uncaught_traceback_stderr
+    # frame unwinding, resource cleanup, handler register hazards
+    exception_unwind_inline_rc
+    handler_loop_carried_slot
+    # generators, coroutines, async generators (suspend, throw, close, finally)
+    generator_yield_send_close
+    yield_from_delegation
+    suspend_in_subexpressions
+    generator_except_suspend
+    generator_throw_yield_from
+    generator_finally_suspend
+    finally_return_break_continue
+    generator_throw_class
+    suspend_expression_positions
+    generator_exception_rc
+    # asyncio and async syntax
+    async_coroutine_basics
+    asyncio_task_await
+    async_with_for_protocol
+    async_comprehensions
+    asyncgen_asend_aclose
+    asyncgen_await_result
+    async_aiter_custom
+    nested_suspend_slots
+    # runtime error entry points, builtins, optimizer interaction
+    asyncio_future_task_runtime
+    builtins_common_edges
+    match_class_patterns
+    sequence_index_edges
+    simd_reduce_builtins
+    licm_invariant_loops
+    json_dumps_loads_options
+    regex_error_messages
+    genexpr_lazy_stream
+    genexpr_range_lazy
+    range_lazy_object
+    functools_enumerate_zip
+    csv_reader_writer
+    decorated_slot_dunders
+    collections_deque_ops
 )
 
-# run_one <name> -> 0=PASS, 1=output diff, 2=编译/运行失败
-# 结果写 $WORK/<name>.out，期望写 $WORK/<name>.exp。
+# run_one <name> -> 0=PASS, 1=output diff, 2=compile/run failure
+# Actual output goes to $WORK/<name>.out; expected output to $WORK/<name>.exp.
 run_one() {
     local name=$1
     local src="$ROOT/tests/run/$name.py"
     local out="$WORK/$name.out"
-    local prog="$WORK/$name.prog"
     local rc=0
 
     if command -v timeout >/dev/null 2>&1; then
-        if ( cd "$WORK" && timeout 120 "$PY" run --rebuild "${EH_FLAGS[@]}" -o "$prog" "$src" ) >"$out" 2>&1; then
+        if ( cd "$WORK" && timeout 120 "$PY" run -O0 "$src" ) >"$out" 2>"$WORK/$name.err"; then
             rc=0
         else
             rc=$?
         fi
     else
-        if ( cd "$WORK" && "$PY" run --rebuild "${EH_FLAGS[@]}" -o "$prog" "$src" ) >"$out" 2>&1; then
+        if ( cd "$WORK" && "$PY" run -O0 "$src" ) >"$out" 2>"$WORK/$name.err"; then
             rc=0
         else
             rc=$?
@@ -136,7 +122,7 @@ run_one() {
         return 2
     fi
 
-    # 与 tests/run_tests.sh 的 run_test 相同口径：从测试文件自身的期望段提取。
+    # Same convention as tests/run: extract the expectation block from the file.
     sed -n '/^# --- expect ---$/,$p' "$src" | tail -n +2 | sed -E 's/^# ?//' > "$WORK/$name.exp"
     if diff -q "$WORK/$name.exp" "$out" >/dev/null 2>&1; then
         return 0
@@ -159,7 +145,7 @@ for name in "${CASES[@]}"; do
 
     st=0
     run_one "$name" || st=$?
-    # 只对 output diff 重试一次：容忍高并发负载下 asyncio 毫秒 timer 的偶发抖动。
+    # Retry once on output diff to tolerate millisecond-timer jitter under load.
     if [ "$st" -eq 1 ]; then
         st=0
         run_one "$name" || st=$?
@@ -185,7 +171,7 @@ for name in "${CASES[@]}"; do
             fail=$((fail + 1))
             if [ "$VERBOSE" -eq 1 ]; then
                 echo "  ---- output (tail) ----"
-                tail -n 12 "$WORK/$name.out" | sed 's/^/  | /'
+                tail -n 12 "$WORK/$name.err" | sed 's/^/  | /'
             fi
             ;;
     esac

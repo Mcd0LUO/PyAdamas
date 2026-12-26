@@ -1,4 +1,4 @@
-"""struct 基准：pack / unpack 常用格式。"""
+"""struct benchmark: pack / unpack common formats."""
 import struct
 
 fmt = ">Ihi4sd"

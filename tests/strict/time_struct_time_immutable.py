@@ -1,5 +1,5 @@
-# expect: 'time.struct_time' object is immutable
-# time.struct_time 只读（0.520）：属性写与下标写都要在编译期拒绝。
+# expect: unsupported: attribute assignment base time.struct_time
+# time.struct_time is read-only: attribute and item assignment must be rejected at compile time.
 import time
 
 t = time.localtime(0)

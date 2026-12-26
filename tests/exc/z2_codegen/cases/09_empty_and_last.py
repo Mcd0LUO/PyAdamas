@@ -1,5 +1,5 @@
-# try 体为空（pass）、以及 try 是函数最后一条语句：保护区可能只有一条跳转，
-# 甚至 begin/end 标签相邻。LSDA 要照发，控制流不能被 landing pad 带偏。
+# Empty try body (pass), and try as the function's last statement: the protected region may hold
+# only one jump, or adjacent begin/end labels. LSDA must still be emitted; landing pad must not skew control.
 def empty_try() -> None:
     try:
         pass

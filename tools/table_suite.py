@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Unified table-driven test suite runner (tests/run + tests/fail + P0).
+"""P0 regression table runner (tests/p0/ + tests/table/manifest.json).
 
-A single manifest (tests/table/manifest.json) describes cases, topic bundles, tags,
-expected output/diagnostics and optimization-level variants; this runner merges cases by
-topic into a few executables, runs each case in isolation, and emits results in a unified
-JSON schema.
+The manifest is an index: each case points to a source file under
+tests/p0/<method>/<id>/main.py plus options and reject metadata. Run cases carry
+their expect block in the source file. The runner merges cases by topic into a
+few executables, runs each case in isolation, and emits results in a unified
+JSON schema. `--check-manifest` validates the index against the files.
 """
 import argparse
 import ast
@@ -491,6 +492,37 @@ def run_bundle(bundle_id: str, opt: str, cases: list[dict], compiler: Path,
         return rows
 
 
+def check_manifest_index(manifest: dict) -> int:
+    """Validate that the manifest is a complete index of tests/p0/ sources."""
+    cases = manifest["cases"]
+    indexed = set()
+    for cid, case in cases.items():
+        if "source_text" in case or "expect_b64" in case or "modules" in case:
+            raise ValueError(f"{cid}: inline source/expect/modules data is not allowed in the index")
+        source = case.get("source")
+        if not source:
+            raise ValueError(f"{cid}: missing source path")
+        path = ROOT / source
+        if not path.is_file():
+            raise ValueError(f"{cid}: missing source file {source}")
+        indexed.add(path.resolve())
+        if case.get("kind") == "run" and matrix.expected_stdout(str(path)) is None:
+            raise ValueError(f"{cid}: run case missing expect block")
+        if case.get("kind") == "reject":
+            for key in ("level", "reject_mode", "needles"):
+                if key not in case:
+                    raise ValueError(f"{cid}: reject case missing {key}")
+    p0_dir = ROOT / "tests" / "p0"
+    actual = set()
+    if p0_dir.is_dir():
+        for main in p0_dir.glob("*/*/main.py"):
+            actual.add(main.resolve())
+    missing = sorted(str(p.relative_to(ROOT)) for p in actual - indexed)
+    if missing:
+        raise ValueError("unindexed tests/p0 sources: " + ", ".join(missing[:5]))
+    return len(cases)
+
+
 def verify_report(report: dict) -> None:
     if report.get("schema") != REPORT_SCHEMA:
         raise ValueError("bad report schema")
@@ -527,9 +559,18 @@ def main(argv=None) -> int:
     ap.add_argument("--include-legacy", action="store_true")
     ap.add_argument("--with-openblas", action="store_true")
     ap.add_argument("--with-curl", action="store_true")
+    ap.add_argument("--check-manifest", action="store_true")
     args = ap.parse_args(argv)
 
     manifest = load_manifest(args.manifest.resolve())
+    if args.check_manifest:
+        try:
+            count = check_manifest_index(manifest)
+        except ValueError as exc:
+            print(f"table_suite: manifest check failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"table_suite: manifest ok ({count} cases)")
+        return 0
     cases = manifest["cases"]
     compiler = args.compiler.resolve()
     if not compiler.is_file():

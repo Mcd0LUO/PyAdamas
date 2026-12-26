@@ -1,8 +1,8 @@
-# P3：unknown 域算术触发 shadow tag。
+# unknown-domain arithmetic triggers shadow tag.
 #
-# for 循环目标是模块级全局（无注解 → 静态类型 unknown），`x OP k` 任一侧
-# unknown → stage0 降级成 pa_any_arith；模块含 AnyArith 即打开 P3 门控，
-# asm 走 tag 区清零/tag 装填/pa_any_arith_t/%rdx 回 tag/unknown RC 内联。
+# for-loop target is a module global (no annotation -> static type unknown); x OP k with either
+# side unknown -> stage0 lowers to pa_any_arith; AnyArith in module enables shadow-tag gate,
+# asm clears tag area / fills tags / pa_any_arith_t / %rdx tag restore / inline unknown RC.
 class Counter:
     def __init__(self, n: int) -> None:
         self.n: int = n

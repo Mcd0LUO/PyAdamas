@@ -1,5 +1,5 @@
-# AVX-512F 8-lane 纯浮点 map（0.748）：out[i] = xs[i] * a + b 的元素级映射循环。
-# 归约循环仍是 2-lane 保序；这里只验证 map 的语义与实例化（输出与 -O0 对拍）。
+# AVX-512F 8-lane float-only map: element-wise loop out[i] = xs[i] * a + b.
+# Reduction loops remain 2-lane order-preserving; this checks map semantics and instantiation (output compared with -O0).
 N = 50000
 
 xs: list[float] = []

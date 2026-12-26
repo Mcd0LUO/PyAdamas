@@ -1,5 +1,5 @@
-# T-COV：内建 dict()/dict(d) —— 空 dict 构造（pa_dict_new 同 dict 字面量口径）
-# 与 dict(other) 浅拷贝（pa_dict_copy，结果类型沿用实参）。
+# builtin dict()/dict(d) -- empty dict construction (pa_dict_new, same as dict literal)
+# and dict(other) shallow copy (pa_dict_copy, result type from argument).
 d = {"a": 1, "b": 2}
 e = dict(d)
 e["c"] = 3

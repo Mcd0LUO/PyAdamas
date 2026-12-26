@@ -1,4 +1,4 @@
-# 0.546：跨模块 channel（Chan[T] 标注）+ 跨模块 go。
+# Cross-module channel (Chan[T] annotation) + cross-module go.
 import vtmod
 
 ch = make_chan(int, 1)

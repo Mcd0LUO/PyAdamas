@@ -1,7 +1,7 @@
-# os.stat / os.lstat（0.518 C 部分）：内建记录对象 os.stat_result。
-# 与 CPython 3.14.4 逐字节一致（大小、S_ISREG/S_ISDIR 的位判断、nlink/uid、OSError 文本）。
-# 注：未知属性 `st.st_bogus` 在我们这里**编译期**报错（消息与 CPython 的运行时
-# AttributeError 文本相同），所以不放运行时对拍。
+# os.stat / os.lstat (C part): built-in record object os.stat_result.
+# Byte-identical to CPython 3.14.4 (size, S_ISREG/S_ISDIR bit tests, nlink/uid, OSError text).
+# Note: unknown attribute `st.st_bogus` fails **at compile time** here (message identical to CPython's runtime
+# AttributeError text), so it is not in the runtime parity checks.
 import os
 
 path = '/tmp/s2_stat_test.txt'

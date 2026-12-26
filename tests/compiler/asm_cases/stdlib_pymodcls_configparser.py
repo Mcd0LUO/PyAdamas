@@ -1,4 +1,4 @@
-# canonical：模块类 configparser.ConfigParser —— 构造 kwonly 默认 + 方法（含基类继承槽）。
+# canonical: module class configparser.ConfigParser -- kwonly constructor defaults + methods (inherited base slots).
 import configparser
 
 c = configparser.ConfigParser()

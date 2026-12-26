@@ -1,4 +1,4 @@
-# str.rsplit（0.953）：此前 codegen 报 not supported。
+# str.rsplit: previously codegen reported not supported.
 print("a.b.c".rsplit(".", 1))
 print("a.b.c".rsplit("."))
 print("a.b.c".rsplit(".", 0))

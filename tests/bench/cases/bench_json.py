@@ -1,4 +1,4 @@
-"""json 基准：dumps 小对象（dict[str, int]）。"""
+"""json benchmark: dumps a small object (dict[str, int])."""
 import json
 
 obj = {"n": 42, "m": 43, "k": 7}

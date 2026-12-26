@@ -1,5 +1,5 @@
-# cov-exc2：内建异常值构造（非 raise 的表达式位置）+ args/str/type 属性。
-# 多位置实参异常的 str 口径与 CPython 不同（pyadamas "(a, b)"），这里只打印 args。
+# builtin exception value construction (expression position, not raise) + args/str/type attrs.
+# multi-arg exception str differs from CPython (pyadamas "(a, b)"); only args printed here.
 e = ValueError("x")
 print(str(e), len(e.args))
 

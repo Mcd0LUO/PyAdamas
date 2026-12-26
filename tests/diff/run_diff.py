@@ -1,9 +1,9 @@
-# 差分测试运行器。本脚本限制在 pyadamas 能编译的子集内，可以直接用 pyadamas 执行：
+# Differential test runner. This script stays in the subset pyadamas can compile and runs directly under pyadamas:
 #
 #   ./build/dev/pyadamas build -o /tmp/run_diff.prog tests/diff/run_diff.py
 #   /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3
 #
-# 用 CPython 执行也能跑（生成器与随机序列两端一致）。
+# Runs under CPython too (generators and random sequences agree on both sides).
 import os
 import os.path as ospath
 import random
@@ -77,7 +77,7 @@ def gen_source(name: str, rng, n: int) -> str:
 
 
 def run_one(pyadamas: str, case: Case) -> tuple[str, list[str], str]:
-    # 比较也放在 try 里：变量只在块内使用，try 外的类型合并不会把它拓宽。
+    # Keep the comparison inside try too: variables are used only in the block, and type merging outside try will not widen it.
     try:
         a = subprocess.run([pyadamas, "run", case.path],
                            capture_output=True, text=True, timeout=120.0)
@@ -202,8 +202,8 @@ def main() -> int:
                 break
         idx += 1
 
-    # 清掉本轮生成的文件；上一次中断留下的残留不影响同名覆盖，
-    # 目录删不掉就留着，下次继续用。
+    # Remove this run's generated files; leftovers from a previous interruption do not affect same-name overwrites,
+    # and if the directory cannot be removed, keep it for next time.
     idx = 0
     while idx < len(cases):
         p = cases[idx].path

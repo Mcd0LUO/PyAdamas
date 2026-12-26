@@ -1,4 +1,4 @@
-# asm3：while 循环里的 % 10 / // 10（数字和）
+# % 10 / // 10 in a while loop (digit sum)
 def sum_digits(n: int) -> int:
     s: int = 0
     x: int = n

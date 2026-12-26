@@ -1,4 +1,4 @@
-# cov-class：字段默认值的继承（构造点按基类链 root→derived 初始化）。
+# field default inheritance (initialized root->derived along the base chain at construction).
 class Base:
     x: int = 4
     y: int = 5

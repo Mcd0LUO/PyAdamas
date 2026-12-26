@@ -1,4 +1,4 @@
-# 0.648：跨模块类方法 / 静态方法调用（审计 A8-2）
+# Cross-module class method / static method calls (audit A8-2)
 import kcm
 
 print(kcm.K.cm())

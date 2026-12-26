@@ -1,4 +1,4 @@
-# OrderedDict(iterable)（0.952）：PyAdamas 的 dict 保序，OrderedDict 即 dict。
+# OrderedDict(iterable): PyAdamas dict preserves order, so OrderedDict is dict.
 from collections import OrderedDict
 print(OrderedDict())
 print(OrderedDict([("a", 1), ("b", 2)]))

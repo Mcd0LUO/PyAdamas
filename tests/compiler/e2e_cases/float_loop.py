@@ -1,4 +1,4 @@
-# float 条件循环（值都取二进制精确数，输出与 CPython 逐字节一致）
+# float-condition loops (binary-exact values, output byte-identical to CPython)
 f: float = 0.5
 while f < 4.0:
     f *= 2.0

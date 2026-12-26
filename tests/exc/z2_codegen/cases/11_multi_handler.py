@@ -1,5 +1,5 @@
-# Z3：多 handler 分派链。异常按 handler 顺序逐个 lower_exc_match，
-# 都不匹配时走 pa_eh_rethrow 重启 phase 1（与老路径 ExcReraise 等价）。
+# Z3: multi-handler dispatch chain. The exception is tested with lower_exc_match handler by
+# handler in order; if none matches, pa_eh_rethrow restarts phase 1 (equivalent to old ExcReraise).
 def f(n: int) -> str:
     r: str = "none"
     try:

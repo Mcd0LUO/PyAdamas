@@ -1,6 +1,6 @@
 # pyadamas: lang-gaps
-# P4 块4：跨模块 dataclass——合成方法进导出接口，导入方构造/eq/repr 全链路。
-# bootstrap：追加 field(default_factory=...) 的跨模块默认参（Optional[T]=None）。
+# P4 block 4: cross-module dataclass -- synthesized methods in the export interface, full ctor/eq/repr.
+# bootstrap: adds cross-module default arg for field(default_factory=...) (Optional[T]=None).
 from lib import Item, make
 
 i = Item("a")

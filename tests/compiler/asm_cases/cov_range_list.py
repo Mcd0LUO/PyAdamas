@@ -1,4 +1,4 @@
-# covmod canonical：list(range(...)) 物化 + 循环消费。
+# list(range(...)) materialization + loop consumption.
 def total(n: int) -> int:
     xs: list[int] = list(range(n))
     s: int = 0

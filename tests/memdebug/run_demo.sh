@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# run_demo.sh —— 证明 PYADAMAS_CANARY / PYADAMAS_GUARD 真的能抓到堆越界写。
+# run_demo.sh -- prove PYADAMAS_CANARY / PYADAMAS_GUARD really catch heap out-of-bounds writes.
 #
-# 用法：bash tests/memdebug/run_demo.sh [pyadamas 可执行文件]
-# 默认用 build/native/pyadamas。三段分别验证：
-#   1) 两个开关都关：越界写静默通过 —— 生成代码的盲区（不做断言，只展示）；
-#   2) PYADAMAS_CANARY=1：释放对象时 canary 校验失败 → panic；
-#   3) PYADAMAS_GUARD=1：越界写撞 PROT_NONE 页 → 立刻 SIGSEGV。
+# Usage: bash tests/memdebug/run_demo.sh [pyadamas binary]
+# Defaults to build/native/pyadamas. Three parts:
+#   1) both switches off: out-of-bounds write silently passes -- a blind spot (no assertion, demo only);
+#   2) PYADAMAS_CANARY=1: canary check fails on free -> panic;
+#   3) PYADAMAS_GUARD=1: out-of-bounds write hits the PROT_NONE page -> immediate SIGSEGV.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -19,16 +19,16 @@ if [ ! -x "$PY" ]; then
     exit 2
 fi
 
-# R22：分配器调试版运行期（rt_allocdbg.o）已从默认构建移出；本 demo 两个开关
-# 都要链接它，缺了就按需补构建（构建目录 = 编译器所在目录）。
+# The debug allocator runtime (rt_allocdbg.o) is no longer in the default build; both demo
+# switches link it, so build it on demand when missing (build dir = compiler's directory).
 BUILD_DIR=$(cd "$(dirname "$PY")" 2>/dev/null && pwd) || BUILD_DIR=""
 if [ -n "$BUILD_DIR" ] && [ -f "$BUILD_DIR/CMakeCache.txt" ] && [ ! -f "$BUILD_DIR/rt_allocdbg.o" ]; then
     echo "按需构建 pyadamas_rt_debug（$BUILD_DIR）" >&2
     cmake --build "$BUILD_DIR" --target pyadamas_rt_debug -j"${PYADAMAS_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}" >&2 || exit 2
 fi
 
-# cimport 的 link "tests/memdebug/oob.c" 是相对仓库根目录解析的（与
-# tests/run/*.cpya 同口径），所以固定从仓库根跑。
+# cimport's link "tests/memdebug/oob.c" resolves relative to the repo root (same as
+# tests/run/*.cpya), so always run from the repo root.
 cd "$ROOT" || exit 2
 
 echo "=== 1) 默认（两个开关都关）：越界写是盲区 ==="

@@ -1,5 +1,5 @@
-# T-COV：type(expr) == T / != T 常量折叠（type 值 = const.str 类型名 + mov ; type，
-# 比较结果按静态类型名直接折成 const bool）。
+# type(expr) == T / != T constant folding (type value = const.str type name + mov ; type,
+# comparison result folded directly to const bool by static type name).
 x = 5
 s = "hi"
 f = 2.5

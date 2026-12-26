@@ -1,5 +1,5 @@
-# pathlib.Path.rglob：递归 glob（等价 glob("**" + "/" + pattern)），复用同一个
-# glob 引擎的 ** 分枝。与 CPython 逐字节对拍。
+# pathlib.Path.rglob: recursive glob (equivalent to glob("**" + "/" + pattern)), reusing the same
+# glob engine's ** branch. Compared byte-for-byte with CPython.
 import tempfile
 from pathlib import Path
 

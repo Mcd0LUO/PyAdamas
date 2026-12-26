@@ -1,4 +1,4 @@
-# float 基本算术 + - * / 与 int 混合
+# basic float arithmetic + - * / mixed with int
 a: float = 1.5
 b: float = 2.25
 print(a + b)

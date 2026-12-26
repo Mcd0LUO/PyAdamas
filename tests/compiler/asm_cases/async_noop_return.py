@@ -1,4 +1,4 @@
-# T-COV async（B07 最小协程子集）：async def 无挂起点 + asyncio.run。
+# async minimal coroutine subset: async def without suspension points + asyncio.run.
 import asyncio
 
 

@@ -1,4 +1,4 @@
-# 混合返回 __getitem__ 的后续下标与自定义 __float__ 标量转换（compiler-issues #12, #18）。
+# Chained subscripts on mixed returns from __getitem__ and custom __float__ scalar conversion (compiler-issues #12, #18).
 import math
 
 

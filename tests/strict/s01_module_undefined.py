@@ -1,4 +1,4 @@
-# expect: undefined name
-# 模块级未定义名字：check 宽松（标准库基线需要），但 build/run 必须报错。
-# 否则降级成初值为 0 的全局，运行期静默算出 0 而不是 NameError。
+# expect: unsupported: unknown name totally_undefined_xyz
+# Undefined module-level names: check stays lenient (stdlib baseline needs it), but build/run must error.
+# Otherwise it lowers to a zero-initialized global and silently computes 0 instead of NameError.
 print(totally_undefined_xyz)

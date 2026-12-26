@@ -1,4 +1,4 @@
-# C3（0.534）：complex 的访问器与 conjugate()。
+# complex accessors and conjugate().
 z: complex = complex(1.0, 2.0)
 print(z.real, z.imag, z.conjugate())
 print(abs(z))

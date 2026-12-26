@@ -1,4 +1,4 @@
-# 两个状态基类的多继承（0.510）：属性访问 / 直调 / 虚调用 / super() 四条路径。
+# Multiple inheritance of two stateful bases: attribute access / direct call / virtual call / super() paths.
 class A:
     x: int
     def get(self) -> int:
@@ -25,12 +25,12 @@ class D(C):
 
 
 cb: C = C()
-print(cb.x, cb.get())   # 属性访问 + 直调（调用点 delta）
-print(f(cb))            # 虚调用（vtable thunk）
+print(cb.x, cb.get())   # attribute access + direct call (call-site delta)
+print(f(cb))            # virtual call (vtable thunk)
 print(cb.y)
 d: D = D()
-print(d.get2())         # super() 进入非 layout 基类的方法（调用点 delta + 静态直调）
-print(d.get())          # 继承来的实现，仍走 thunk
+print(d.get2())         # super() into non-layout base method (call-site delta + static direct call)
+print(d.get())          # inherited implementation, still goes through thunk
 
 # --- expect ---
 # 1 1

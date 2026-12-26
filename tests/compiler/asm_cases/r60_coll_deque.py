@@ -1,5 +1,5 @@
-# T-COV B04：collections.deque 方法面（stage0 import_stdlib_coll.cpp 构造 +
-# method_native.cpp 的 TyKind::Deque 分支）。canonical 判据：IR+asm 逐字节。
+# collections.deque method surface (stage0 constructor + TyKind::Deque branch).
+# canonical criterion: IR+asm byte-exact.
 from collections import deque
 
 d = deque()

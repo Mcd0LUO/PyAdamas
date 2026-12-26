@@ -1,4 +1,4 @@
-# expect: does not support in-place operator
-# tuple 的原地运算没有运行时支持：必须报错（以前退化成 bin op 会打出野指针）
+# expect: unsupported: augassign on tuple[int, int]
+# In-place ops on tuples are unsupported at runtime: must be rejected (used to lower to a bin op and print a wild pointer)
 t = (1, 2)
 t += (3,)

@@ -1,4 +1,4 @@
-# 非根 M 上的定时任务也必须在进程退出前运行完。
+# Timed tasks on non-root Ms must also finish before process exit.
 def worker(ms: int):
     if ms > 0:
         print("start")

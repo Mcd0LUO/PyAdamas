@@ -1,4 +1,4 @@
-# G1 值面：list[str] 切片（堆元素容器切片）
+# list[str] slice (heap-element container slice)
 import sys
 
 def main() -> int:

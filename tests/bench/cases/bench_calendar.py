@@ -1,4 +1,4 @@
-"""calendar 基准：文本月历/年历 + monthrange/weekday。"""
+"""calendar benchmark: text month/year calendars + monthrange/weekday."""
 import calendar
 
 total = 0

@@ -1,13 +1,13 @@
-/* driver.c —— z1_rt 夹具的宿主：构造 struct _Unwind_Exception、调用
- * _Unwind_RaiseException，断言手写汇编 landing pad 与 ABI 语义都符合预期。
+/* driver.c -- host for the z1_rt fixture: builds a struct _Unwind_Exception, calls
+ * _Unwind_RaiseException, and asserts the hand-written assembly landing pad and the ABI semantics.
  *
- * 编译要求（见 run.sh）：
+ * Build requirements (see run.sh):
  *   gcc -O2 -funwind-tables -c driver.c
- * -funwind-tables 保证 driver 自己的每一帧都有完整 .eh_frame，否则展开器
- * 从汇编帧往外走时会在这里撞墙。
+ * -funwind-tables guarantees every driver frame has a full .eh_frame, otherwise the unwinder
+ * hits a wall here when walking out of the assembly frame.
  *
- * personality 指针槽：夹具的 CIE 用 .cfi_personality 0x9b 指向 z1_personality_slot
- * （运行期填充）。这里填 pa_personality；crosscheck_gxx.cpp 填 __gxx_personality_v0。
+ * Personality pointer slot: the fixture CIE uses .cfi_personality 0x9b pointing at z1_personality_slot
+ * (filled at runtime). This file fills in pa_personality; crosscheck_gxx.cpp fills in __gxx_personality_v0.
  */
 #include <unwind.h>
 #include <stdint.h>
@@ -16,10 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ── 0x9b personality 间接槽（夹具 CIE 的 pcrel 目标） ─────────────── */
+/* -- 0x9b personality indirect slot (pcrel target of the fixture CIE) ------------- */
 void *z1_personality_slot;
 
-/* ── 观测点：汇编 landing pad / personality 写，这里断言 ─────────── */
+/* -- Observation points: written by the assembly landing pad / personality, asserted here --- */
 volatile int z1_raise_rc;
 volatile uintptr_t z1_step1_seen_exc;
 volatile int z1_step1_seen_lp;
@@ -35,7 +35,7 @@ volatile int z1_step3_b_modified;
 volatile int z1_broken_lp_hit;
 volatile int z1_spec_lp_hit;
 
-/* 第一步 stub personality 的计数器（stub_personality.c）。 */
+/* Step 1 stub personality counters (stub_personality.c). */
 extern volatile int z1_stub_calls;
 extern volatile int z1_stub_search_calls;
 extern volatile int z1_stub_cleanup_calls;
@@ -68,8 +68,8 @@ static void trace_reset(void) {
 static void trace_reset(void) {}
 #endif
 
-/* rt_personality.c 的解码错误观测点（该文件自包含，没有对外头文件，
-   这里镜像它的错误码枚举，改那边时记得同步）。 */
+/* Decode-error observation points for rt_personality.c (that file is self-contained with no
+   public header, so its error-code enum is mirrored here; keep it in sync when changing that side). */
 extern _Unwind_Reason_Code pa_personality(int version, _Unwind_Action actions,
                                           _Unwind_Exception_Class ex_class,
                                           struct _Unwind_Exception *exc,

@@ -1,14 +1,14 @@
-# 经典 __iter__/__next__ 协议迭代器的立即消费内建与原语。
-# 覆盖 set/frozenset/sorted/sum/min/max/any/all/zip/enumerate/dict(pairs)/dict.fromkeys、
-# functools.reduce、itertools.chain.from_iterable 与立即求值的 map/filter。
-# 期望输出与 CPython 3.14 逐字节可比（zip/map/filter 结果先包进 list 打印值）。
+# Eagerly consuming builtins and primitives for classic __iter__/__next__ iterators.
+# Covers set/frozenset/sorted/sum/min/max/any/all/zip/enumerate/dict(pairs)/dict.fromkeys,
+# functools.reduce, itertools.chain.from_iterable and eagerly evaluated map/filter.
+# Expected output matches CPython 3.14 byte-for-byte (zip/map/filter results wrapped in list first).
 
 from functools import reduce
 import itertools
 
 
 class IntSeq:
-    # 可重入可迭代对象：__iter__ 每次返回独立迭代器对象，多次消费互不干扰。
+    # Re-iterable object: __iter__ returns a fresh iterator each time, multiple consumptions independent.
     def __init__(self, n: int) -> None:
         self.n = n
 
@@ -82,7 +82,7 @@ class Pairs:
 
 
 class Once:
-    # 单趟迭代器：__iter__ 返回 self，消费状态随 next 推进。
+    # Single-pass iterator: __iter__ returns self, consumption state advances with next.
     def __init__(self, n: int) -> None:
         self.n = n
         self.i = 0
@@ -135,7 +135,7 @@ print("set", sorted(set(d)), sorted(frozenset(d)))
 print("sorted", sorted(d), sorted(d, reverse=True), sorted(d, reverse=False))
 print("sum", sum(d), sum(d, 10), sum(d, 1.5), sum(IntSeq(0)), sum(IntSeq(0), 42))
 print("minmax", min(d), max(d))
-# any/all 在本编译器中先物化为 list 再求值，故只对全新的或耗尽后无残留观察的实例断言真值结果
+# any/all materialize to list then evaluate here, so assert truth only on fresh or fully exhausted instances
 print("anyall", any(IntSeq(3)), all(IntSeq(3)), any(IntSeq(0)), all(IntSeq(0)), any(Words(2)), all(Words(2)))
 print("anyall-float", any(Floats([0.0, 1.5])), all(Floats([0.0, 1.5])), any(Floats([0.5, 1.5])), all(Floats([0.5, 1.5])))
 print("zip2", list(zip(d, [10, 20, 30])), list(zip(d, [7, 8])))
@@ -146,9 +146,9 @@ print("typed-param", consume_typed(d))
 print("mapfilter", list(map(inc, d)), list(filter(odd, d)), list(filter(None, IntSeq(3))))
 print("iter-tools", list(itertools.chain.from_iterable(RowLists(3))), list(itertools.islice(d, 1, 4)))
 
-# 注意：PyAdamas 的 zip 是立即求值，不完全消费的 zip 对同一趟迭代器的
-# 剩余状态影响与 CPython 惰性 zip 不同（见 docs/reference/compatibility.md）；这里
-# 对共享单趟迭代器只观察完全消费后的状态，zip 截断用临时迭代器观察输出值。
+# Note: PyAdamas zip is eagerly evaluated; partially consumed zip affects the remaining state
+# of the same iterator differently from CPython lazy zip (see docs/reference/compatibility.md); here
+# for shared single-pass iterators only observe state after full consumption, zip truncation observed via temp iterators.
 it = Once(5)
 print("once next", next(it))
 print("once list rest", list(it), sum(it), sum(Once(4), 100))

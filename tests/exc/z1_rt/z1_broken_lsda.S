@@ -1,14 +1,14 @@
-/* z1_broken_lsda.S —— 负向用例 A：LSDA 编码非法
+/* z1_broken_lsda.S -- negative case A: illegal LSDA encoding
  *
- * 和 z1_step2.S 的 LSDA 只差 1 个字节：TType encoding 0x9b → 0xfe。
- * 0xfe 的低 4 位 0x0e 不是合法的 DW_EH_PE 数据格式；而且按 ABI 的宽松解析
- * （0xfe != 0xff）TType 偏移字段会「重新出现」，把后面的 call-site 编码字节吃掉，
- * 整个 header 解析错位（call-site 编码会被读成 0x04=udata8，表越界）。
- * 我们的解码器在 TType encoding 校验处就干净地报 PA_LSDA_ERR_ENCODING = 「编码非法」；
- * 断言把这一类统称「编码非法 / 表越界」。
+ * Differs from the LSDA in z1_step2.S by one byte: TType encoding 0x9b -> 0xfe.
+ * The low 4 bits of 0xfe, 0x0e, are not a valid DW_EH_PE data format; and under the ABI's lenient parse
+ * (0xfe != 0xff) the TType offset field "reappears" and swallows the call-site encoding byte that follows,
+ * misaligning the whole header parse (the call-site encoding is read as 0x04=udata8, table out of bounds).
+ * Our decoder cleanly reports PA_LSDA_ERR_ENCODING = "bad encoding" at the TType encoding check;
+ * the assertions lump this class together as "bad encoding / table out of bounds".
  *
- * 期望：_Unwind_RaiseException 返回 _URC_FATAL_PHASE1_ERROR，
- *       pa_personality_last_error 是「编码非法 / 表越界」类错误，landing pad 永不执行。
+ * Expected: _Unwind_RaiseException returns _URC_FATAL_PHASE1_ERROR,
+ *       pa_personality_last_error is a "bad encoding / table out of bounds" class error, and the landing pad never runs.
  */
 	.text
 	.globl	z1_broken_fn
@@ -33,7 +33,7 @@ z1_broken_fn:
 	.globl	z1_broken_lp
 z1_broken_lp:
 	.cfi_def_cfa_offset 16
-	movl	$1, z1_broken_lp_hit(%rip)	/* 坏表下这行不该执行 */
+	movl	$1, z1_broken_lp_hit(%rip)	/* must not execute with the broken table */
 	addq	$8, %rsp
 	.cfi_def_cfa_offset 8
 	ret
@@ -43,8 +43,8 @@ z1_broken_lp:
 	.section	.gcc_except_table,"a",@progbits
 	.align	4
 .LLSDA_broken:
-	.byte	0xff				/* LPStart enc = omit，合法 */
-	.byte	0xfe				/* ← 故意改坏：TType encoding 非法 */
+	.byte	0xff				/* LPStart enc = omit, valid */
+	.byte	0xfe				/* <- deliberately corrupted: illegal TType encoding */
 	.uleb128 .LLSDATT_broken-.LLSDATTD_broken
 .LLSDATTD_broken:
 	.byte	0x01

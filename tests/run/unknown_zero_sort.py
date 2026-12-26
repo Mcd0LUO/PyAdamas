@@ -1,17 +1,17 @@
-# unknown 域排序里的整数 0：宽松 vs 严格两档口径。
+# Integer 0 in unknown-domain sorting: lenient vs strict two modes.
 #
-# 背景（旧文档（已移除） §10.8）：unknown 域里整数 0 与 None 是**同一个机器字**
-# （docs/reference/compatibility.md 的「None 与 0 同一个表示」），运行期无法区分。于是排序的族判定
-# 需要一个编译期开关：
-#   - kind 3（宽松）：静态元素类型真推不出（含跨模块签名退化）→ 0 记数值族，
-#     否则 `list[int]` 退化成 `list[unknown]` 后含 0 就永远排不了；
-#   - kind 6（严格）：静态元素类型是 Optional[...]/None（存在真实的 None 可能）
-#     → 0 记 OTHER，与 CPython 的「None 与 int 不可比」一致。
+# Background: in the unknown domain integer 0 and None are the **same machine word**
+# (docs/reference/compatibility.md "None and 0 share one representation"), indistinguishable at runtime. So sort family determination
+# needs a compile-time switch:
+#   - kind 3 (lenient): static element type truly cannot be inferred (including cross-module signature degradation) -> 0 counts as numeric,
+#     otherwise list[int] degrading to list[unknown] could never sort when 0 is present;
+#   - kind 6 (strict): static element type is Optional[...]/None (real None is possible)
+#     -> 0 counts as OTHER, matching CPython's "None and int are not comparable".
 #
-# 对拍：python3 tests/run/unknown_zero_sort.py 逐字节一致。
+# Parity: python3 tests/run/unknown_zero_sort.py matches byte for byte.
 
 
-def sort_any(xs: list) -> list:      # 裸 list -> 元素是洞，退化后走 kind 3
+def sort_any(xs: list) -> list:      # bare list -> elements are holes; after degradation uses kind 3
     return sorted(xs)
 
 
@@ -21,7 +21,7 @@ print(sort_any([0, 3, 1, 2]))
 import heapq
 
 
-# 跨模块：heapq.nlargest 的形参是裸 list，洞在 stdlib 侧冻结，走 kind 3。
+# Cross-module: heapq.nlargest's parameter is a bare list; the hole is frozen on the stdlib side, uses kind 3.
 b: list[int] = []
 for i in range(6):
     b.append(i)
@@ -29,7 +29,7 @@ print(heapq.nlargest(3, b))
 print(heapq.nsmallest(2, b))
 
 
-# typed 路径一直是对的，这里钉住不许退步。
+# The typed path was always correct; pinned here to prevent regression.
 d: list[int] = [0, 3, 1, 2]
 print(sorted(d))
 d.sort()

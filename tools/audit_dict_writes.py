@@ -10,7 +10,7 @@ must have an earlier front write for the same (pid, ClassInfo*), else it is a vi
 front reads that observe a true value set only by lower are listed separately.
 Pass --rebuild, otherwise modcache/progcache hits skip front/lower and the log stays
 empty. Usage: PYADAMAS_AUDIT_DICT_WRITES=1 build/native/pyadamas build --rebuild -o /tmp/t
-tests/run/257_dynattr_cross.py 2> /tmp/dict.log; python3 tools/audit_dict_writes.py /tmp/dict.log.
+tests/run/dynattr_cross_module.py 2> /tmp/dict.log; python3 tools/audit_dict_writes.py /tmp/dict.log.
 Exit: 0=PASS (lower writes are a subset of front writes on this corpus), 1=FAIL
 (violation), 2=INCONCLUSIVE (no events or reads only) or usage error.
 """
@@ -300,7 +300,7 @@ def print_report(rep: Report, log_path: str, max_detail: int) -> None:
     print(f"[结论] {rep.verdict}：{rep.reason}")
     if rep.verdict == "INCONCLUSIVE":
         print("  提示：用 --rebuild 编译含 setattr/getattr/hasattr/vars 的用例"
-              "（如 tests/run/257_dynattr_cross.py、156_dynamic_attr.py）；"
+              "（如 tests/run/dynattr_cross_module.py、instance_dynamic_attrs.py）；"
               "套件跑法见本脚本文件头。")
 
 

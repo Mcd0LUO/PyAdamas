@@ -1,4 +1,4 @@
-# G8 canonical：open(path) 缺省 mode（运行期哨兵 0）+ mode 变量传参
+# open(path) default mode (runtime sentinel 0) + mode variable argument
 import sys
 
 def slurp(path: str, mode: str) -> str:

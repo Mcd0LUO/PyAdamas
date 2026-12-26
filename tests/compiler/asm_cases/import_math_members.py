@@ -1,4 +1,4 @@
-# 网关：import math 成员调用/常量（canonical IR/asm 逐字节）
+# import math member calls/constants (canonical IR/asm byte-exact)
 import math
 
 def main() -> int:

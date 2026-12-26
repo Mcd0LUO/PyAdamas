@@ -1,4 +1,4 @@
-"""urllib.parse 基准：拆 URL + quote/unquote/parse_qs。"""
+"""urllib.parse benchmark: split URLs + quote/unquote/parse_qs."""
 from urllib.parse import urlsplit, urljoin, quote, unquote, parse_qs
 
 urls = ["https://user:pw@example.com:8080/a/b;c?x=1&y=2#frag",

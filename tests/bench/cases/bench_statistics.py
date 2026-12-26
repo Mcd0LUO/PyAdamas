@@ -1,4 +1,4 @@
-"""statistics 基准：mean / median / pstdev。"""
+"""statistics benchmark: mean / median / pstdev."""
 import statistics
 
 data = [float(i % 100) * 1.5 for i in range(1000)]

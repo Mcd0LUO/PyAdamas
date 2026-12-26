@@ -372,7 +372,7 @@ def select_cases(paths: list[str]) -> list[str]:
         elif path.startswith("src/lower/"):
             candidates.append("tests/run/short_circuit_mixed_operands.py")
             if "match" in path or "base" in path:
-                candidates.append("tests/run/39_match_advanced.py")
+                candidates.append("tests/run/match_class_patterns.py")
             if "expr" in path or "ir.py" in path or "op_" in path:
                 candidates.append("tests/run/dynamic_typed_boundaries.py")
             if "exc" in path or "stmt" in path or "base" in path:
@@ -381,14 +381,14 @@ def select_cases(paths: list[str]) -> list[str]:
                 candidates.append("tests/run/generator_close_order.py")
                 candidates.append("tests/run/generator_frame_binding.py")
         elif path.startswith("src/opt/") or path.startswith("src/ir/") or path.startswith("src/backend/"):
-            candidates.append("tests/run/45_opt_semantics.py")
+            candidates.append("tests/run/opt_semantics_uninit_local.py")
             candidates.append("tests/run/dynamic_typed_boundaries.py")
         elif path.startswith("src/typecheck/") or path.startswith("src/frontend/"):
-            candidates.append("tests/run/39_match_advanced.py")
+            candidates.append("tests/run/match_class_patterns.py")
         elif path.startswith("src/shared/") or path.startswith("src/driver/") or path.startswith("runtime/"):
-            candidates.append("tests/run/01_basics.py")
-            candidates.append("tests/run/45_opt_semantics.py")
-            candidates.append("tests/run/129_finally_jump.py")
+            candidates.append("tests/run/scalar_ops_strings.py")
+            candidates.append("tests/run/opt_semantics_uninit_local.py")
+            candidates.append("tests/run/finally_return_break_continue.py")
         elif path.startswith("stdlib/") and path.endswith(".py"):
             module: str = path[7:-3].split("/")[0]
             if module and module != "__init__":

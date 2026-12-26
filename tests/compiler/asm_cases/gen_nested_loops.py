@@ -1,4 +1,4 @@
-# 生成器体内嵌套 for 循环 + 内层 yield（内外层计数器/上下界都在帧槽）
+# nested for loops + inner yield in generator body (inner/outer counters/bounds in frame slots)
 def pairs(n: int):
     for i in range(n):
         for j in range(i):

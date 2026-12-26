@@ -1,4 +1,4 @@
-# 多位置实参 raise：stage0 ExcValueNewArgs（e.args 全量；元素逐个打印）。
+# multi-positional-arg raise: stage0 ExcValueNewArgs (full e.args; elements printed one by one).
 def check(n: int) -> int:
     try:
         if n == 0:

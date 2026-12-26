@@ -1,7 +1,7 @@
-# cov-class：类名泛型下标构造（类型参数擦除，stage0 按普通构造降级）。
-# CPython 不支持类对象下标（运行期 TypeError: type 'Box' is not subscriptable），
-# 因此泛型构造放在**未调用**的辅助函数里：canonical 的 IR/asm 仍完整覆盖该降级
-# 路径；run-ok（stage0 build -O0 的 stdout vs CPython）只执行普通构造，输出一致。
+# generic subscript on a class name (type params erased, stage0 lowers to plain construction).
+# CPython rejects class subscripting (runtime TypeError: type 'Box' is not subscriptable),
+# so the generic construction sits in an **uncalled** helper: canonical IR/asm still covers
+# path; run-ok (stage0 build -O0 stdout vs CPython) runs only plain construction, output matches.
 class Box:
     v: int
 
@@ -10,8 +10,8 @@ class Box:
 
 
 def build() -> Box:
-    # CPython 里普通类不可下标（Box[int] 抛 TypeError），把该形态放在未被调用
-    # 的函数里：canonical 仍覆盖「泛型下标构造」的 IR/asm，run-ok 与 CPython 一致。
+    # Plain classes are not subscriptable in CPython (Box[int] raises TypeError), so this form
+    # lives in an uncalled function: canonical still covers generic-subscript IR/asm, run-ok matches CPython.
     return Box[int](3)
 
 

@@ -2,7 +2,7 @@
 # tests/modcache_target.sh —— 模块缓存「目标 ABI 进目录键」回归（R67；T5 多 lane flake 根因）
 #
 # 背景（R66 完整 T5 实跑唯一失败项，nightly run-20261213-022105）：
-#   suite lane 并发构建 tests/run/163_stdlib_typing.py 时，链接期报
+#   suite lane 并发构建 tests/run/stdlib_typing_annotations.py 时，链接期报
 #     ld: temp_stack: TLS definition in build/lead/rt.o section .tbss.temp_stack
 #         mismatches non-TLS reference in build/lead/modcache/typing-v0-.../mod.o
 #   同一窗口里 win64 闸门（T5 的 T0 lane）正用 `build --target=win64 -c` 编同一份
@@ -44,7 +44,7 @@ trap 'rm -rf "$WORK"' EXIT
 STORE="$WORK/store"
 export PYADAMAS_CACHE_DIR="$STORE"
 export PYADAMAS_NO_PROGCACHE=1
-SRC="$ROOT/tests/run/163_stdlib_typing.py"
+SRC="$ROOT/tests/run/stdlib_typing_annotations.py"
 [ -f "$SRC" ] || { echo "modcache_target: 缺用例 $SRC" >&2; exit 2; }
 
 fail=0

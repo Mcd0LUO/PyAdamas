@@ -1,4 +1,4 @@
-"""datetime 基准：timedelta 算术、字段读取、日期差。"""
+"""datetime benchmark: timedelta arithmetic, field reads, date differences."""
 from datetime import datetime, timedelta
 
 base = datetime(2024, 1, 1, 0, 0, 0)

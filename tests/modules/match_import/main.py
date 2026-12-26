@@ -1,4 +1,4 @@
-# 0.646：case 分支体里的 import 必须进依赖图
+# Imports inside match case bodies must enter the dependency graph
 def run(n: int) -> int:
     match n:
         case 0:

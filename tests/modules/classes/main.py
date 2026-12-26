@@ -25,17 +25,17 @@ from shapes import Child
 e = Child(9, "e")
 print(e.label(), e.n)
 
-# 跨模块函数返回类实例：接口按名字序列化类引用
+# Cross-module function returning a class instance: interface serializes class ref by name
 r = shapes.make_point(5, 12)
 print(r.norm2())
 
-# 导出类 __init__ 的 *args/**kwargs
+# Exported class __init__ with *args/**kwargs
 v = shapes.Var(1, 2, 3, tag="v")
 print(v.count, v.first, v.tag)
 w = shapes.Var()
 print(w.count, w.first, w.tag)
 
-# 导入类当值：运行期类对象、构造与 __name__
+# Imported class used as a value: runtime class object, construction and __name__
 C = shapes.Point
 z = C(6, 8)
 print(z.norm2())

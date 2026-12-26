@@ -1,21 +1,21 @@
 # pyadamas: vdevirt
-# 虚调用去虚拟化（PYADAMAS_DEVIRT_VCALL，默认关）的语义钉子：入口模块且无 import 时，
-# 同一 vtable 槽的全部非空实现指向同一函数 → VCall 改直调；出现不同实现时必须
-# 保持虚分派（误直调会绕过覆盖实现、读到基类的值）。输出与 CPython 逐字节一致。
+# Virtual call devirtualization (PYADAMAS_DEVIRT_VCALL, off by default) semantics: in the entry module with no imports,
+# if all non-empty implementations of a vtable slot point to the same function -> VCall becomes direct call; different implementations must
+# keep virtual dispatch (wrong direct call bypasses overrides and reads base values). Output matches CPython byte-for-byte.
 #
-# 两条规则都钉：A「槽全局唯一」（P5）与 B「接收者静态类的子类闭包内唯一」（P7）。
-# B 的关键：无关类覆盖同名槽不能让本调用点失效（A 失效、B 命中），而**子类**
-# 覆盖时必须保留虚分派；多继承 thunk 槽（下标与基类实现不同）保守放过。
+# Both rules pinned: A "slot globally unique" (P5) and B "unique within static receiver class subclass closure" (P7).
+# Key to B: an unrelated class overriding the same slot must not invalidate this call site (A fails, B hits), while a **subclass**
+# override must keep virtual dispatch; multiple-inheritance thunk slots (index differs from base impl) conservatively skipped.
 #
-# 覆盖的槽（-O1 IR 里 vtable 的槽号见注释）：
-#   1) area   —— 基类实现 + 两个不覆盖的子类共用（唯一 → 直调）；
-#   2) scaled —— 同上，带一个整型实参（接收者 + 实参的调用规约不能变）；
-#   3) tag    —— 一个子类覆盖（不唯一 → 必须保留 vcall，按运行期类分派）；
-#   4) value  —— @property getter，一个子类覆盖（不唯一 → 保留 vcall）；
-#   0) __init__ —— 两组类各有不同实现（不唯一 → 构造包装里的 vcall 保留）。
+# Slots covered (vtable slot numbers in -O1 IR are in comments):
+#   1) area   -- base impl + two non-overriding subclasses share it (unique -> direct call);
+#   2) scaled -- same, with an int argument (receiver + arg calling convention must not change);
+#   3) tag    -- one subclass overrides (not unique -> must keep vcall, dispatch by runtime class);
+#   4) value  -- @property getter, one subclass overrides (not unique -> keep vcall);
+#   0) __init__ -- two class groups have different impls (not unique -> vcall in constructor wrapper kept).
 #
-# 每个类都有子类 ⇒ 都不是终态类，lower 在调用点不会直接发 call.direct；
-# 否则 baseline 上就没有 VCall，这个用例测不到本 pass。
+# Every class has subclasses => none is final, lower will not emit call.direct directly at call sites;
+# otherwise there would be no VCall in baseline and this pass would not be tested.
 
 
 class Shape:
@@ -91,12 +91,12 @@ def read_value(b: Box) -> int:
 print("prop", read_value(Box(4)), read_value(BoxFlat(5)), read_value(BoxDoubled(6)))
 
 
-# ── B 规则（P7：静态接收者类特化）────────────────────────────────────
-# 下面前两组刻意让「槽全局唯一」（A 规则）失效：Other 在自己的 vtable 里也
-# 覆盖了 weight/kind 这两个槽（槽按方法名全局分配）。但 weight_of/kind_of 的
-# 接收者静态类型是 Ledger，闭包 {Ledger, SubLedger} 内实现唯一 → B 规则命中。
-# 反向：Meter 覆盖了 weight，Ledger 闭包不再唯一 → 必须保留虚分派（否则
-# weight_of(Meter(3)) 会拿到基类实现 3 而不是 30）。
+# -- Rule B (P7: static receiver class specialization) --
+# The next two groups deliberately break "slot globally unique" (rule A): Other also
+# overrides weight/kind slots in its own vtable (slots are globally assigned by method name). But weight_of/kind_of
+# static receiver type is Ledger, and within closure {Ledger, SubLedger} impl is unique -> rule B hits.
+# Reverse: Meter overrides weight, Ledger closure is no longer unique -> must keep virtual dispatch (otherwise
+# weight_of(Meter(3)) would get base impl 3 instead of 30).
 
 
 class Ledger:
@@ -140,9 +140,9 @@ print("override", weight_of(Meter(3)), weight_of(SubLedger(4)))
 print("other", Other().weight(), Other().kind())
 
 
-# 多继承：BaseB 的槽在 Multi 的 vtable 里是 adjustor thunk（与 BaseB 自己的
-# 实现不同下标）→ B 规则保守放过（必须，否则漏掉 self 调整）；BaseA 是布局
-# 基类，Multi 的槽里仍是同一个实现 → 可以直调。
+# Multiple inheritance: BaseB's slot in Multi's vtable is an adjustor thunk (different index
+# from BaseB's own impl) -> rule B conservatively skips (necessary, else self adjustment is lost); BaseA is a layout
+# base, slot in Multi is still the same impl -> can direct-call.
 class BaseA:
     def val(self) -> int:
         return 3
@@ -168,8 +168,8 @@ def val_of_b(x: BaseB) -> int:
 print("mi", val_of_a(Multi()), val_of_b(Multi()), val_of_a(BaseA()))
 
 
-# 中段静态类型（正例）：PA.m 与 PB.m 全局冲突（A 规则失效），接收者静态类型
-# 是 PB，闭包 {PB, PC} 内实现唯一（PC 不覆盖）→ B 规则命中。
+# Mid-function static type (positive): PA.m and PB.m conflict globally (rule A fails), static receiver type
+# is PB, closure {PB, PC} has unique impl (PC does not override) -> rule B hits.
 class PA:
     def m(self) -> int:
         return 1
@@ -191,7 +191,7 @@ def call_pb(x: PB) -> int:
 print("mid", call_pb(PB()), call_pb(PC()))
 
 
-# 中段静态类型（反例）：NC 覆盖 NB.m，闭包 {NB, NC} 不唯一 → 必须虚分派。
+# Mid-function static type (negative): NC overrides NB.m, closure {NB, NC} not unique -> must virtual dispatch.
 class NA:
     def m(self) -> int:
         return 5
@@ -213,8 +213,8 @@ def call_nb(x: NB) -> int:
 
 print("mid2", call_nb(NB()), call_nb(NC()))
 
-# 属性访问器：CellSub 不覆盖 value，闭包内 getter/setter 唯一；CellOther 是
-# 无关类，同时覆盖 getter/setter 槽，A 规则失效、B 规则仍命中。
+# Property accessors: CellSub does not override value, closure getter/setter unique; CellOther is
+# unrelated class also overriding getter/setter slots, rule A fails, rule B still hits.
 class Cell:
     def __init__(self, v: int) -> None:
         self.v = v
@@ -246,7 +246,7 @@ def bump(c: Cell, d: int) -> int:
 print("prop2", bump(Cell(4), 3), bump(CellSub(5), 6), CellOther().value)
 
 
-# 绑定方法 / 静态方法 / 类方法不是 VCall 直调候选，B 规则不能误伤。
+# Bound methods / static methods / class methods are not VCall direct-call candidates; rule B must not break them.
 class Op:
     def __init__(self, base: int) -> None:
         self.base = base

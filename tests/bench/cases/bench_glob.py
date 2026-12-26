@@ -1,4 +1,4 @@
-"""glob 基准：固定小目录树上的通配展开（含 escape 与 ** 递归）。"""
+"""glob benchmark: wildcard expansion on a fixed small tree (incl. escape and ** recursion)."""
 import glob
 import os
 import tempfile

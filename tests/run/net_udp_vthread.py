@@ -1,5 +1,5 @@
-# net UDP × vthread（0.747）：两个 vthread 在数据报 socket 上 ping-pong；
-# recvfrom 无数据时必须让出（否则死锁）。
+# net UDP x vthread: two vthreads ping-pong over datagram sockets;
+# recvfrom must yield when no data (otherwise deadlock).
 import net
 
 srv = net.socket_dgram()

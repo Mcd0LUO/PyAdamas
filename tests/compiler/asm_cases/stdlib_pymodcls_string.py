@@ -1,4 +1,4 @@
-# canonical：模块类 string.Template —— 构造 + substitute/safe_substitute/is_valid。
+# canonical: module class string.Template -- construction + substitute/safe_substitute/is_valid.
 import string
 
 t = string.Template("$a and ${b}")

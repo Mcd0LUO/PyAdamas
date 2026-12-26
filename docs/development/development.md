@@ -48,7 +48,7 @@ Current acceptance entry points and tiers are in
 ```bash
 bash tools/checkall.sh --dev                 # build only
 bash tools/checkall.sh --micro               # small two-tier set
-bash tools/checkall.sh --case 01_basics.py   # name a tests/run case or one of 10 fixed named cases (by basename)
+bash tools/checkall.sh --case scalar_ops_strings.py   # name a tests/run case or one of 10 fixed named cases (by basename)
 bash tools/checkall.sh --merge               # pre-merge: one cold self-build + full two-tier corpus and oracle comparison
 bash tools/checkall.sh --release             # release: two independent three-generation cold fixed points
 ctest --test-dir build/native --no-tests=error --output-on-failure
@@ -59,21 +59,23 @@ python3 tools/check_docs_links.py            # relative Markdown link check (man
 - CTest currently has 9 items on Linux and 7 on native Windows (4 runtime tests
   + compiler smoke + `pyadamas_value_and_handoff` +
   `pyadamas_register_liveness`).
-- The main behavior corpus is `tests/run/*.py` (929 files) plus 10 fixed named
+- The main behavior corpus is `tests/run/*.py` (933 files) plus 10 fixed named
   cases, run by the gate at both O0 and O2. `tests/compiler/` fixtures
   (`asm_cases`, `e2e_cases`, `e2e_neg_cases`, `io_cases`, `io_neg_cases`, etc.)
   are checked by `bootstrap/check_cases.py` (oracle lane) against the seed and
   CPython; 9 `standalone_cases` are included in the gate corpus.
-- Legacy scripts `tests/run_tests.sh` and `tools/difftest.sh` remain for manual
-  comparison only and are not part of the current gate/CI chain.
+- `tests/p0/` holds the P0 regression cases (indexed by `tests/table/manifest.json`
+  and run by `tools/table_suite.py`); `tests/fail`, `tests/strict`,
+  `tests/unsupported`, and `tests/modules` are run by `tools/compile_suite.py`
+  in the gate's `compile_suite` lane.
+- `tools/difftest.sh` remains a manual comparison tool only and is not part of
+  the current gate/CI chain.
 - **ASan**: the gate does not include ASan. When changing `runtime/` RC/GC,
   allocators, or memory layout, or investigating UAF/OOB bugs, enable ASan for
   generated code: `build/native/pyadamas build --asan -O2 -o /tmp/t case.py`
   (the selfhost frontend supports `-O0`/`-O2`/`-O3`, not `-O1`), then run with
-  `ASAN_OPTIONS=detect_leaks=0`. For the full suite use
-  `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`
-  (builds `rt_asan.o` on demand). Doc/script/type-checker-only changes do not
-  need full ASan.
+  `ASAN_OPTIONS=detect_leaks=0`. There is no full-suite ASan harness; the gate
+  does not include ASan. Doc/script/type-checker-only changes do not need ASan.
 
 ## Debugging
 

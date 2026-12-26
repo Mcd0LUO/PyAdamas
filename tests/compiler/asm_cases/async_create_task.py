@@ -1,5 +1,5 @@
-# T-COV B07：asyncio.create_task（task[int] 堆局部 + own_kind 实参）+
-# await 任务（gen.await 的 task 结果类型 = 元素类型）。
+# asyncio.create_task (task[int] heap local + own_kind argument) +
+# await on the task (gen.await task result type = element type).
 import asyncio
 
 

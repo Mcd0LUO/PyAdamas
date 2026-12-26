@@ -1,5 +1,5 @@
-# M:N 骨架（0.749）：默认 M=1 下等价；PYADAMAS_VT_M=N 时应起 N-1 个 worker M，
-# 输出与 M=1 逐字节一致（本轮 worker 空转待命，调度仍由 M0 负责）。
+# M:N skeleton: equivalent with default M=1; with PYADAMAS_VT_M=N it should start N-1 worker Ms,
+# with output byte-identical to M=1 (workers idle for now, scheduling still handled by M0).
 def worker() -> None:
     sleep(300)
     print("worker done")

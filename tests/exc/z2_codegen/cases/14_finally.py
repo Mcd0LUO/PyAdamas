@@ -1,5 +1,5 @@
-# Z4：finally。正常路径在保护区外跑一遍 finalbody；异常路径在 landing pad
-# 里先跑 finalbody 再重抛。两条路径各内联一份，不会重复执行。
+# Z4: finally. The normal path runs finalbody once outside the protected region; the exception
+# path runs finalbody in the landing pad then rethrows. Each path inlines its own copy, no double run.
 def normal() -> str:
     log: str = ""
     try:

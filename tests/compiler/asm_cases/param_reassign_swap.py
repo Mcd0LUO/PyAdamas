@@ -1,4 +1,4 @@
-# 两个 str 形参互相赋值（两条写槽序列）
+# two str parameters assigned to each other (two slot write sequences)
 import sys
 
 def swap(a: str, b: str) -> str:

@@ -1,5 +1,5 @@
-# cov-set canonical：set/frozenset 字面量与构造（pa_dict_new + pa_dict_set；
-# set(...) 走 seq_as_list + pa_set_from_list；空 set() 走 pa_dict_new）。
+# set/frozenset literals and constructors (pa_dict_new + pa_dict_set;
+# set(...) via seq_as_list + pa_set_from_list; empty set() via pa_dict_new).
 s = {1, 2, 3}
 t: set[int] = {4, 5}
 u = set()

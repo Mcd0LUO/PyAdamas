@@ -1,13 +1,13 @@
-# str.format()（0.952）—— 编译期字面量格式串 + 位置字段。
+# str.format() -- compile-time literal format string + positional fields.
 #
-# 原来直接报 `str method 'format' is not supported by the code generator yet`。
-# 实现：格式串必须是编译期字面量，编译期拆成「字面量片段 + 位置字段」，实参按
-# 源码顺序各求值一次，每字段按静态类型走 f-string 同款的 Fmt*（空 spec，总是
-# 返回新分配的字符串），最后 StrConcat 拼接。零运行期新代码。
+# Previously reported `str method 'format' is not supported by the code generator yet`.
+# Implementation: format string must be a compile-time literal, split at compile time into literal chunks + positional fields; args are
+# evaluated once each in source order; each field uses the same Fmt* as f-strings by static type (empty spec, always
+# returns a newly allocated string), then StrConcat joins them. No new runtime code.
 #
-# 支持：`{}` 自动编号、`{0}` 显式下标、`{{`/`}}` 转义。
-# 不支持（报清晰错误并引导 f-string）：格式说明符、`{!r}` 转换、关键字字段、
-# 属性/下标字段、非字面量格式串。
+# Supported: `{}` auto numbering, `{0}` explicit index, `{{`/`}}` escaping.
+# Unsupported (clear error pointing to f-string): format specifiers, `{!r}` conversion, keyword fields,
+# attribute/index fields, non-literal format strings.
 
 print('{} {}'.format(1, 2))
 print('{0}-{1}'.format('a', 'b'))
@@ -18,17 +18,17 @@ print('{{{}}}'.format(7))
 print('no fields'.format())
 print('a{}b{}c'.format(1, 2))
 
-# 多余的位置实参被静默忽略（CPython 口径）
+# Extra positional args are silently ignored (CPython behavior)
 print('{}'.format(1, 2, 3))
 
-# 各类型的 str 化（走 Fmt*，与 f-string 同一套引擎）
+# str conversion per type (via Fmt*, same engine as f-string)
 print('{}'.format(None))
 print('{}'.format(True))
 print('{}'.format(1.5))
 print('{}'.format(-0.0))
 print('{}'.format('s'))
 
-# 同一实参只求值一次
+# Each argument evaluated only once
 count = 0
 
 def f() -> str:
@@ -38,7 +38,7 @@ def f() -> str:
 
 print('{0} {0}'.format(f()), count)
 
-# 格式说明符（静态 spec，原样交给运行期的 fmt_parse —— 与 f-string 同一条路径）
+# Format specifier (static spec passed as-is to runtime fmt_parse -- same path as f-string)
 print('[{:>5}]'.format(42))
 print('[{:<5}]'.format(42))
 print('[{:^6}]'.format(42))
@@ -55,9 +55,9 @@ print('[{:e}]'.format(1234.5))
 print('[{:%}]'.format(0.25))
 print('[{:+d}]'.format(7))
 
-# 转换 `!s` / `!r`（0.952 后半）：CPython 字段文法顺序是 `{name!conv:spec}`。
-# `!r` 只对 str 和数值类型支持 —— `pa_repr_any` 返回裸 char*，对容器直接用会
-# 打印指针（f-string 的 `{x!r}` 对 list 就是这个既有缺陷），宁可不支持。
+# Conversion `!s` / `!r`: CPython field grammar order is `{name!conv:spec}`.
+# `!r` is supported only for str and numeric types -- `pa_repr_any` returns raw char*, which for containers
+# would print a pointer (the existing f-string `{x!r}` defect for list), so deliberately unsupported.
 print('{!r}'.format('hi'))
 print('{!s}'.format(42))
 print('{!r:>8}'.format('hi'))

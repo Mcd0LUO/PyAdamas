@@ -1,4 +1,4 @@
-# 纯 Python 模块类迭代（io.StringIO 的 __iter__ 返回 self + __next__ = readline）
+# pure Python module class iteration (io.StringIO __iter__ returns self + __next__ = readline)
 import io
 
 s = io.StringIO('a\nb\n')

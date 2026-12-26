@@ -1,14 +1,14 @@
-# demo.py —— 证明 PYADAMAS_CANARY / PYADAMAS_GUARD 真的能抓到堆越界写。
+# demo.py -- prove PYADAMAS_CANARY / PYADAMAS_GUARD really catch heap out-of-bounds writes.
 #
-# 用法（从仓库根目录）：
+# Usage (from repo root):
 #   PYADAMAS_CANARY=1 build/lead/pyadamas build --rebuild -o /tmp/demo tests/memdebug/demo.py
-#   PYADAMAS_CANARY=1 /tmp/demo        # → 释放时 panic，指出 canary 被踩
-#   PYADAMAS_GUARD=1 ...               # → 越界写那一刻 SIGSEGV
-#   不带开关 ...                       # → 越界写静默通过（盲区）
+#   PYADAMAS_CANARY=1 /tmp/demo        # -> panic on free, pointing at the stomped canary
+#   PYADAMAS_GUARD=1 ...               # -> SIGSEGV at the out-of-bounds write
+#   no switches ...                    # -> out-of-bounds write silently passes (blind spot)
 #
-# 布局：len=63 的堆字符串 payload = sizeof(PyAdamasStr)+len+1 = 104 字节，
-# 字符区 data 在 payload+40，data[63] 是结尾 NUL，**data[64] 正好是对象
-# 尾部之后第一个字节**（canary 保护带首字节 / guard 页之前的尾隙）。
+# Layout: heap string with len=63 has payload = sizeof(PyAdamasStr)+len+1 = 104 bytes,
+# data area sits at payload+40, data[63] is the trailing NUL, **data[64] is exactly the first
+# byte past the object** (first canary guard byte / gap before the guard page).
 import os
 import sys
 
@@ -20,12 +20,12 @@ print("len", len(s))
 
 guard = os.getenv("PYADAMAS_GUARD")
 if guard is not None and guard != "0":
-    # guard 模式：写 40 字节，保证越过尾隙撞上 PROT_NONE 页。
+    # guard mode: write 40 bytes, guaranteed to cross the gap and hit the PROT_NONE page.
     m.stomp(s, length + 1, 40)
 else:
-    # canary 模式：只踩保护带前 8 字节（多写可能踩到相邻 malloc 块）。
+    # canary mode: only stomp the first 8 bytes of the guard band (more may hit adjacent malloc blocks).
     m.stomp(s, length + 1, 8)
 print("still alive after oob write")
 
-# 退出时模块槽释放 → 触发 canary 校验（canary 模式下 panic）。
+# Module slot release at exit -> triggers canary check (panics in canary mode).
 print("first chars", s[:3])

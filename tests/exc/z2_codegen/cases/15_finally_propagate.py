@@ -1,5 +1,5 @@
-# Z4：try/finally 没有 except —— 异常必须穿过 finally 继续向上抛，
-# 由调用方的 except 接住。finally 体要在异常传播前执行。
+# Z4: try/finally with no except -- the exception must pass through finally and keep
+# propagating to the caller's except. The finally body runs before the exception propagates.
 def f() -> str:
     log: str = ""
     try:

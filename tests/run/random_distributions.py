@@ -1,5 +1,5 @@
-# random 分布函数（0.515）：与 CPython 3.14.4 同种子**逐字节**一致。
-# 每个分布各自 seed(12345) 后取 20 个值；期望值是 CPython 的实测输出。
+# random distribution functions: **byte-identical** to CPython 3.14.4 with the same seed.
+# Each distribution is seeded with seed(12345) and yields 20 values; expected values are CPython's actual output.
 import random
 
 random.seed(12345)

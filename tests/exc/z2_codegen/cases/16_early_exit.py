@@ -1,6 +1,6 @@
-# Z4：早退穿过保护区。return/break/continue 提前离开 try 体时，
-# emit_cleanup_exits 会先 pa_eh_leave（退出表驱动展开区）再按水位清临时值。
-# 没有这一步，pa_eh_depth 会一直 > 0，之后抛出的异常会误走 _Unwind。
+# Z4: early exit through the protected region. When return/break/continue leave the try body
+# early, emit_cleanup_exits first does pa_eh_leave (exit table-driven unwind region), then
+# clears temporaries by watermark. Without it pa_eh_depth stays > 0 and later exceptions wrongly use _Unwind.
 def f(n: int) -> str:
     try:
         if n == 1:

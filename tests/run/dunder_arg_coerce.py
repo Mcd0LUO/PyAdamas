@@ -1,5 +1,5 @@
-# dunder 实参 coerce（P0-A）：`q + 2.0` / `q + 2` / `q == 6.0` 过去会静默算错
-# （VCall 按实参静态类型分类 ABI，形参是 union 时读到 double 位模式）。
+# dunder arg coercion: q + 2.0 / q + 2 / q == 6.0 silently miscomputed
+# (VCall classified ABI by static arg type; union param read the double bit pattern).
 class Q:
     def __init__(self, x: float) -> None:
         self.x = x

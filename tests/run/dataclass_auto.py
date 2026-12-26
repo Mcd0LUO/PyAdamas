@@ -1,4 +1,4 @@
-# @dataclass 按需自动开（0.555）：源码出现 dataclass 时自动展开，不需要 PYADAMAS_LANG_GAPS。
+# @dataclass is enabled on demand: expands automatically when dataclass appears in the source, no PYADAMAS_LANG_GAPS needed.
 from dataclasses import dataclass
 
 

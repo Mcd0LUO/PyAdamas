@@ -1,4 +1,4 @@
-# expect: only allowed at module top level
+# expect: unsupported: cimport outside module scope
 def f() -> None:
     cimport clib
 

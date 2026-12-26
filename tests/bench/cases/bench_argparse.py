@@ -1,4 +1,4 @@
-"""argparse 基准：建 parser + 解析 + 生成 help 文本。"""
+"""argparse benchmark: build parser + parse + render help text."""
 import argparse
 
 total = 0

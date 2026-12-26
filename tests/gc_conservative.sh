@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 export PYADAMAS_CACHE_DIR="$work/cache"
 mkdir -p "$work/cache"
 
-src=tests/run/161_gc_conservative_equiv.py
+src=tests/run/gc_conservative_equiv.py
 prog="$work/161.prog"
 if ! "$PA" build -O1 -o "$prog" "$src" > "$work/build.log" 2>&1; then
     echo "  build 161: FAILED"

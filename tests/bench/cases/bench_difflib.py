@@ -1,4 +1,4 @@
-"""difflib 基准：unified_diff + SequenceMatcher + get_close_matches。"""
+"""difflib benchmark: unified_diff + SequenceMatcher + get_close_matches."""
 import difflib
 
 a = []

@@ -1,4 +1,4 @@
-# io 用例：ord/chr/UTF-8 码点下标与切片
+# io case: ord/chr/UTF-8 codepoint indexing and slicing
 import sys
 
 def main() -> int:

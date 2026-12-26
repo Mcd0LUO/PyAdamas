@@ -1,4 +1,4 @@
-# G1 值面：三参切片（step 显式）+ 空切片
+# three-arg slice (explicit step) + empty slice
 import sys
 
 def main() -> int:

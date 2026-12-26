@@ -1,4 +1,4 @@
-# G8 canonical：read(n) 部分读 + 读空（-1 缺省）
+# read(n) partial read + read to EOF (-1 default)
 import sys
 
 def main() -> int:

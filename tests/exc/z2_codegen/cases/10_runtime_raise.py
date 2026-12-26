@@ -1,8 +1,8 @@
-# C 运行时抛出的异常（pa_raise_c 路径：IndexError / ZeroDivisionError / KeyError）
-# 也必须能被零开销 try 抓到 —— 这些异常不是生成代码里的 raise，而是从 C 运行时
-# 深处抛出来的，收口在 exc_longjmp：它按 pa_eh_depth 决定走 _Unwind 还是 longjmp。
+# Exceptions raised by the C runtime (pa_raise_c path: IndexError / ZeroDivisionError / KeyError)
+# must also be caught by zero-cost try -- these are not raises in generated code but come from
+# deep in the C runtime, funneled through exc_longjmp: it picks _Unwind or longjmp by pa_eh_depth.
 #
-# 形状必须满足 Z2 门禁：非可挂起、单层 try、catch-all、try 体里没有 return。
+# Shape must satisfy the Z2 gate: not suspendable, single try, catch-all, no return in try body.
 def idx_err() -> str:
     xs: list[int] = [1, 2]
     r: str = "none"

@@ -1,8 +1,8 @@
-# 局部变量接住「工厂/方法返回值」后，类方法面不能丢（历史 stdlib 第二轮优化记录 §7.2）。
+# Assigning a factory/method return value to a local variable must keep the class method surface.
 #
-# 复核结论（0.495）：链式调用与「先赋给局部变量」走同一条类型检查 + 降级
-# 路径，静态类型相同；本用例把这个事实钉住——哪天局部变量的类型塌成 unknown，
-# 「方法面只对链式/全局可用」的老症状就会在这里先红。
+# Verified: chained calls and "assign to local first" share the same typecheck + lowering
+# path, same static type; this test pins that -- if local variable types ever degrade to unknown,
+# the old symptom "method surface only works on chains/globals" turns red here first.
 
 
 class Reader:
@@ -24,18 +24,18 @@ class Archive:
         return Reader(self.data + ":" + name)
 
     def peek(self, name: str) -> Reader:
-        # 没有返回标注：返回类型靠函数体推断，调用点同样要拿到类方法面。
+        # No return annotation: return type inferred from body, call site still gets class method surface.
         return self.open_member(name)
 
 
 def dump(a: Archive) -> None:
-    r = a.open_member("a.txt")            # 局部变量接住
+    r = a.open_member("a.txt")            # captured in local variable
     print(r.read(), r.size())
-    print(a.open_member("b.txt").read())  # 链式
-    p = a.peek("c.txt")                   # 推断出来的返回类型
+    print(a.open_member("b.txt").read())  # chained
+    p = a.peek("c.txt")                   # inferred return type
     print(p.read())
     pool: list[Reader] = [a.open_member("d.txt")]
-    q = pool[0]                           # 从容器元素接住
+    q = pool[0]                           # captured from container element
     print(q.read())
 
 

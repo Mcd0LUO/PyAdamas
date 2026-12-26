@@ -1,4 +1,4 @@
-# canonical：模块扁平异常类 —— raise queue.Full(msg) / except queue.Empty 按名匹配。
+# canonical: flat module exception class -- raise queue.Full(msg) / except queue.Empty by name.
 import queue
 
 try:

@@ -1,4 +1,4 @@
-# expect: mutable default for field 'x'
+# expect: unsupported: dataclass field x default is not a literal constant
 # pyadamas: lang-gaps
 from dataclasses import dataclass, field
 

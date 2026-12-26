@@ -1,4 +1,4 @@
-# 网关：from os.path import join（变长 native 函数：list[str] 装配）
+# from os.path import join (variadic native function: list[str] assembly)
 from os.path import join
 
 def main() -> int:

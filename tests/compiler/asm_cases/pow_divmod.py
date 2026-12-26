@@ -1,4 +1,4 @@
-# asm3：** 走 pa_pow_i64，与 // % 混合
+# ** via pa_pow_i64, mixed with // %
 def p2(n: int) -> int:
     return 2 ** n
 

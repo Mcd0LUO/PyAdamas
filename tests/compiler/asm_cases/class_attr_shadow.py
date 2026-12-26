@@ -1,5 +1,5 @@
-# cov-class：类属性被隐式字段遮蔽（方法里 self.x = ... 长出同名字段）：
-# 构造时先把类属性当前值拷进字段（stage0 lower_construct 口径）。
+# class attribute shadowed by implicit field (self.x = ... in a method creates a same-named field):
+# constructor first copies the current class attribute value into the field (stage0 lower_construct).
 class Shadow:
     level = 7
 

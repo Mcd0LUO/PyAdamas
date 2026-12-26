@@ -1,4 +1,4 @@
-# str.format() 关键字字段（0.952）：{name}、位置+关键字混用、格式说明符。
+# str.format() keyword fields: {name}, positional+keyword mix, format specifiers.
 print("{x}".format(x=9))
 print("{a}-{b}".format(a=1, b=2))
 print("{0}-{x}".format(7, x=8))

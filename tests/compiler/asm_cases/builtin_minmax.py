@@ -1,4 +1,4 @@
-# B13 canonical：min/max 值形态（单 iterable / 多实参 / key=len）。
+# min/max value forms (single iterable / multiple args / key=len).
 def main() -> int:
     xs: list[int] = [5, -2, 10, 3]
     ss: list[str] = ["zz", "aa", "mmm"]

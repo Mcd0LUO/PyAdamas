@@ -1,4 +1,4 @@
-# list.index(x[, start[, end]])（0.952）：CPython 语义，负下标按 len 归一。
+# list.index(x[, start[, end]]): CPython semantics, negative indices normalized by len.
 xs = [1, 2, 1, 3, 1]
 print(xs.index(1))
 print(xs.index(1, 1))

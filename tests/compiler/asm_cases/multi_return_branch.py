@@ -1,4 +1,4 @@
-# asm3：多个 return 分布在嵌套 if 分支
+# multiple returns across nested if branches
 def sign3(x: int) -> int:
     if x > 0:
         if x > 100:

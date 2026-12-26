@@ -1,11 +1,11 @@
-# __del__（0.539）：RC 归零、dtor 之前调用一次；GC 环回收不调用（与 CPython 的差异）。
+# __del__: called once before dtor when RC hits zero; not called on GC cycle collection (difference from CPython).
 #
-# 0.951 语义变更（方案 C）：**__del__ 里抛异常 = 立刻 abort**（对齐 C++ 的
-# std::terminate）。原来「打一行吞掉」的做法有 UAF：析构可能在异常展开途中
-# 触发，C 侧 setjmp 兜底会去动正在 _Unwind 的异常对象。
+# Semantics change (option C): **raising in __del__ = immediate abort** (matching C++
+# std::terminate). The old "print one line and swallow" approach had a UAF: destruction could trigger during
+# exception unwinding, and the C setjmp fallback touched the exception object being _Unwind.
 #
-# 本用例只覆盖**正常析构**（不抛异常）。抛异常的场合见
-# tests/fail/del_raises_aborts.py（那里断言退出码 134 且不产生静默错值）。
+# This case covers only **normal destruction** (no exception). For raising cases see
+# tests/fail/del_raises_aborts.py (asserts exit code 134 and no silent wrong values).
 
 
 class Plain:
@@ -27,7 +27,7 @@ class Node:
 a: Plain = Plain(1)
 print("before")
 
-# 环：GC 回收不调 __del__（文档写明的差异），所以这里没有 node del。
+# Cycle: GC collection does not call __del__ (documented difference), so there is no node del here.
 n1: Node = Node()
 n2: Node = Node()
 n1.peer = n2

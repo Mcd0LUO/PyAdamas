@@ -1,4 +1,4 @@
-# asm3：顶层 int 全局 + 顶层 for + 全局 AugAssign（load/store.global）
+# top-level int globals + top-level for + global AugAssign (load/store.global)
 total: int = 0
 prod: int = 1
 

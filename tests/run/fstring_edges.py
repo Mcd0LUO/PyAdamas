@@ -1,11 +1,11 @@
-# 0.639：自文档化 f-string 的格式说明符 / f-string 表达式里的注释
+# Self-documenting f-string format specifiers / comments inside f-string expressions
 x = 3.14
 print(f"{x=:.1f}")
 print(f"{x=}")
 
 y = 1
 print(f"""{
-    y  # 注释里有右花括号和冒号
+    y  # comment with closing brace and colon
 }""")
 
 print(f"{y:#b}")

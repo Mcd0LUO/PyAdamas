@@ -1,7 +1,7 @@
-# P35-B：普通异常展开（非取消）时，async with 的 __aexit__ 内可以 await
-# 一个检查点并正常完成；返回 False 不吞异常，调用方仍捕获原 ValueError。
-# 与“任务取消时异步 __aexit__ 不被驱动”的未决缺陷形成对照
-# （见 build/p35/b/cases/known_issue_cancel_async_aexit.py）。
+# P35-B: during normal exception unwinding (not cancellation), async with __aexit__ can await
+# a checkpoint and complete normally; returning False does not swallow the exception, so the caller still catches the original ValueError.
+# Contrasts with the known defect where async __aexit__ is not driven on task cancellation
+# (see the known-issue case for cancelled async __aexit__).
 import asyncio
 
 

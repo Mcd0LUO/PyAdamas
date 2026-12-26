@@ -1,4 +1,4 @@
-# T-COV B08：生成器体里的显式 return（无值）终止挂起状态机。
+# explicit return (no value) in generator body terminates the suspend state machine.
 
 
 def gen(n: int):

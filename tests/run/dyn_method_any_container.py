@@ -1,4 +1,4 @@
-# OPEN_BUGS A2 回归：Any / list[Any] 容器元素上的方法调用走动态分派。
+# OPEN_BUGS A2 regression: method calls on Any / list[Any] container elements use dynamic dispatch.
 class Box:
     v: int
     def __init__(self, v: int) -> None:

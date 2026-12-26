@@ -1,12 +1,12 @@
-# 组件轴 SLP（PYADAMAS_VECT_SLP）语义钉子：泛化形状，无基准名/字面量特判。
+# Component-axis SLP (PYADAMAS_VECT_SLP) semantics pin: generalized shapes, no benchmark-name/literal special-casing.
 #
-# 形状：一个循环体由 K 条『结构完全相同、只有一个元素偏移差 1』的更新语句
-# 组成（coef>1 的 AoS 跨步访问），trip 与起点是编译期常量 —— 命中时把 lane
-# 轴从循环迭代换成组件偏移（相邻两条语句合成一条 2-lane packed 操作），整个
-# 循环展开。未命中的形状必须走标量/2-lane 路径，输出与 CPython 逐字节一致。
+# Shape: a loop body consists of K update statements with identical structure differing only by element offset 1
+# (AoS strided access with coef>1), with compile-time constant trip and start -- on a hit the lane
+# axis switches from loop iteration to component offset (adjacent statements combine into a 2-lane packed op), and the whole
+# loop is unrolled. Non-matching shapes must use the scalar/2-lane path; output is byte-identical to CPython.
 #
-# 覆盖：正向命中（3 组件 / 2 组件 / 非零起点 / trip=1）、跨语句写后读依赖
-# （必须拒绝或保守）、trip 超上限（9）、运行期 trip、int 元素、两 list 形式。
+# Coverage: positive hits (3 components / 2 components / non-zero start / trip=1), cross-statement write-then-
+# read dependency (must reject or be conservative), trip over limit (9), runtime trip, int elements, two-list form.
 
 
 def adv3(b, dt, steps):
@@ -22,15 +22,15 @@ def adv3(b, dt, steps):
 
 
 def adv2_start2(a, dt):
-    # 非零起点：range(2, 6)，stride 4，两个相邻组件。
+    # Non-zero start: range(2, 6), stride 4, two adjacent components.
     for i in range(2, 6):
         a[i * 4] += dt * a[i * 4 + 2]
         a[i * 4 + 1] += dt * a[i * 4 + 3]
 
 
 def adv_chain(c):
-    # 跨语句写后读：第二条语句读的是第一条语句写过的元素（stride 5）。
-    # 组件轴 SLP 必须拒绝（lane1 读到的是旧值），输出仍需与 CPython 一致。
+    # Cross-statement write-then-read: the second statement reads an element written by the first (stride 5).
+    # Component-axis SLP must reject it (lane1 reads the old value); output must still match CPython.
     for i in range(5):
         c[i * 5 + 1] = c[i * 5] + 1.0
         c[i * 5 + 2] = c[i * 5 + 1] + 1.0
@@ -43,28 +43,28 @@ def adv_trip1(d):
 
 
 def adv_trip9(e):
-    # trip=9 > 展开上限 8：不命中，走原路径。
+    # trip=9 > unroll limit 8: no hit, uses original path.
     for i in range(9):
         e[i * 6] += e[i * 6 + 2]
         e[i * 6 + 1] += e[i * 6 + 3]
 
 
 def adv_runtime_trip(f, m):
-    # 运行期 trip：不命中。
+    # Runtime trip: no hit.
     for i in range(m):
         f[i * 3] += f[i * 3 + 2]
         f[i * 3 + 1] += f[i * 3 + 2]
 
 
 def adv_int(g):
-    # int 元素：SLP 只收 float，必须走原路径。
+    # int elements: SLP accepts only float, must use original path.
     for i in range(4):
         g[i * 4] = g[i * 4 + 1] + g[i * 4 + 2]
         g[i * 4 + 3] = g[i * 4 + 1] * g[i * 4 + 2]
 
 
 def adv_two_lists(h, k):
-    # 两个 list：同一次迭代内的相邻组件分别写两个数组。
+    # Two lists: adjacent components in the same iteration write two arrays.
     for i in range(4):
         h[i * 3] = h[i * 3 + 1] + k[i * 3]
         h[i * 3 + 2] = h[i * 3 + 1] - k[i * 3 + 1]

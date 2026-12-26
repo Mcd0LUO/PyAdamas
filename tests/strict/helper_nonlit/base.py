@@ -1,5 +1,5 @@
-# 供 tests/strict 的跨模块拒绝用例使用的定义模块（不在 strict 循环里：
-# 循环只扫 tests/strict/*.py 顶层，子目录不会被当成用例）。
+# Definition module for tests/strict cross-module rejection cases (not in the strict
+# loop: it scans only top-level tests/strict/*.py, not subdirectories).
 
 
 def make_str() -> str:

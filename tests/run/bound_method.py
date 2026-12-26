@@ -1,4 +1,4 @@
-# B1-min（0.535）：绑定方法存进**局部变量**再调用（纯编译期表示）。
+# Bound method stored in a **local variable** and then called (pure compile-time representation).
 xs: list[float] = [1.0]
 push = xs.append
 push(2.0)
@@ -21,7 +21,7 @@ c: C = C(7)
 g = c.get
 print(g())
 
-# 重新赋值：按调用点当时的绑定走
+# Reassignment: follows the binding active at the call site
 d: C = C(9)
 g = d.get
 print(g())

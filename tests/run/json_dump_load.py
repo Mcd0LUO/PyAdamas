@@ -1,6 +1,6 @@
-# json.dump / json.load（0.517）：文件流版。与 CPython 3.14.4 逐字节一致。
-# load 返回 unknown（CPython 的返回类型是动态的，没有 sample 参数无法静态定），
-# 所以回读结果用 repr 比较（repr(back) 与 repr(原对象) 两行分别打印）。
+# json.dump / json.load: file stream versions. Matches CPython 3.14.4 byte-for-byte.
+# load returns unknown (CPython return type is dynamic, cannot be statically determined without a sample arg),
+# so read-back results are compared via repr (repr(back) and repr(original) printed on separate lines).
 import json
 
 d: dict[str, int] = {'a': 1, 'b': 2}

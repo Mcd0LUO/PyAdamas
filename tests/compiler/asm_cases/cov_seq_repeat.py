@@ -1,4 +1,4 @@
-# covmod canonical：str/list 序列重复（stage0 StrRepeat/ListRepeat）。
+# str/list sequence repeat (stage0 StrRepeat/ListRepeat).
 s = "ab"
 print(s * 3, 3 * s)
 xs = [1, 2]

@@ -1,4 +1,4 @@
-# T-COV B04：re 模块级函数（search/match/fullmatch/findall/sub/subn/split/escape）。
+# re module-level functions (search/match/fullmatch/findall/sub/subn/split/escape).
 import re
 
 m = re.search("b+", "abbbc")

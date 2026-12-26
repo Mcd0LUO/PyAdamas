@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 包管理 P0 独立回归（不接入 gate/CTest/tests/run/table）
-# 用法：tests/pkg/run.sh <build-dir> <pyadamas 可执行文件>
+# Package management P0 standalone regression (not wired into gate/CTest/tests/run/table)
+# Usage: tests/pkg/run.sh <build-dir> <pyadamas binary>
 #
-# 覆盖：无清单 legacy、path 依赖闭包、git 精确 tag/rev（去中心化 URL）、
-#       pyadamas.lock 确定性/可搬移/无绝对路径、严格锁校验与 diff、
-#       ModuleMap 编译消费、依赖改动后的模块缓存失效、常见错误诊断。
+# Covers: legacy without manifest, path dependency closure, exact git tag/rev (decentralized URL),
+#       pyadamas.lock determinism/relocatability/no absolute paths, strict lock check and diff,
+#       ModuleMap compile consumption, module cache invalidation after dep change, common diagnostics.
 set -u
 
 if [ $# -lt 2 ]; then
@@ -98,7 +98,7 @@ expect_not_grep() {
     fi
 }
 
-# ── ① 无清单项目：legacy 路径不变 ─────────────────────────────────────
+# -- 1) no-manifest project: legacy path unchanged ---------------------------------
 PLAIN="$WORK/plain"
 mkdir -p "$PLAIN/helper"
 cat >"$PLAIN/helper/__init__.py" <<'EOF'
@@ -123,7 +123,7 @@ expect_fail "no-manifest: --locked fails clearly" "needs a pyadamas.toml"
 run "$PY" run --locked "$PLAIN/main.py"
 expect_fail "no-manifest: run --locked fails clearly" "needs a pyadamas.toml"
 
-# ── ② path 依赖闭包 + [modules] 提供方映射 + 根本地模块回落 ─────────
+# -- 2) path dependency closure + [modules] provider mapping + root local module fallback --------
 PROJ="$WORK/proj"
 mkdir -p "$PROJ/deps/libfoo/foo" "$PROJ/deps/libbar"
 cat >"$PROJ/pyadamas.toml" <<'EOF'
@@ -214,7 +214,7 @@ expect_exit_ok "path dep: --locked build"
 run "$WORK/app"
 expect_ok "path dep: run prints foo bar 42" "foo bar 42"
 
-# 默认（不写 --locked）同样严格读锁；从别的 cwd 用绝对入口构建。
+# Default (no --locked) also reads the lock strictly; build from another cwd with an absolute entry.
 ( cd "$WORK" && "$PY" build "$PROJ/main.py" -o "$WORK/app_default" >"$OUT" 2>"$ERR" )
 rc=$?
 expect_exit_ok "path dep: default strict build from another cwd"
@@ -238,7 +238,7 @@ expect_exit_ok "asm --locked works with manifest"
 run "$PY" deps --locked "$PROJ/main.py"
 expect_exit_ok "deps --locked works with manifest"
 
-# ── ③ resolve 确定性 / 可搬移 / 无绝对路径 ───────────────────────────
+# -- 3) resolve determinism / relocatable / no absolute paths ------------------------
 run "$PY" resolve "$PROJ"
 cp "$LOCK" "$WORK/lock.first"
 run "$PY" resolve "$PROJ"
@@ -281,7 +281,7 @@ fi
 expect_not_grep "portability: no path starting with /" "$LOCK" 'path="/'
 expect_not_grep "portability: no quoted absolute string" "$LOCK" '"/[^"]*"'
 
-# ── ④ 严格锁校验与 diff ──────────────────────────────────────────────
+# -- 4) strict lock validation and diff ----------------------------------------------
 sed 's/version = "0.1.0"/version = "0.2.0"/' "$WORK/good.toml" >"$PROJ/pyadamas.toml"
 run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_stale"
 expect_fail "locked: edited root manifest fails" "pyadamas.lock is out of date"
@@ -306,7 +306,7 @@ expect_exit_ok "locked: updated lock builds again"
 run "$WORK/app_updated"
 expect_ok "locked: updated binary still prints foo bar 42" "foo bar 42"
 
-# 模块缓存失效：依赖实现改变（接口不变）后重新 resolve 再构建必须重新编译模块。
+# Module cache invalidation: after dependency implementation changes (same interface), resolve then build must recompile the module.
 cat >"$PROJ/deps/libfoo/foo/util.py" <<'EOF'
 def twice(x: int) -> int:
     return x * 3
@@ -329,7 +329,7 @@ run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_abs"
 expect_fail "locked: lock with absolute path is rejected" "must be a relative path"
 run "$PY" resolve "$PROJ"
 
-# ── ⑤ git 精确依赖（tag / rev；本地仓库模拟去中心化 URL）────────────
+# -- 5) exact git dependency (tag / rev; local repo simulates a decentralized URL) ------
 REPO="$WORK/repos/libgit"
 mkdir -p "$REPO/gitlib"
 cat >"$REPO/pyadamas.toml" <<'EOF'
@@ -390,7 +390,7 @@ else
     bad "git tag: resolve is deterministic" "cmp failed"
 fi
 
-# 新缓存目录下 build --locked 只按锁中 commit 拉取，不重新解析 tag。
+# With a fresh cache dir, build --locked fetches only the locked commit and does not re-resolve the tag.
 PYADAMAS_CACHE_DIR="$WORK/cache2" "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_app2" >"$OUT" 2>"$ERR"
 rc=$?
 expect_exit_ok "git tag: locked build fetches pinned commit in fresh cache"
@@ -399,7 +399,7 @@ if [ -x "$WORK/git_app2" ]; then
     expect_ok "git tag: fresh-cache binary runs" "77"
 fi
 
-# rev 精确依赖：第二提交用 rev 固定。
+# Exact rev dependency: pin the second commit by rev.
 cat >"$REPO/gitlib/__init__.py" <<'EOF'
 def answer() -> int:
     return 88
@@ -427,7 +427,7 @@ expect_exit_ok "git rev: --locked build"
 run "$WORK/git_rev_app"
 expect_ok "git rev: run prints 88" "88"
 
-# 手改清单 selector 后锁失效。
+# Hand-editing the manifest selector invalidates the lock.
 sed 's|rev = ".*"|tag = "v1.0.0"|' "$GITPROJ/pyadamas.toml" >"$WORK/git_changed.toml"
 cp "$WORK/git_changed.toml" "$GITPROJ/pyadamas.toml"
 run "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_stale"
@@ -438,7 +438,7 @@ expect_exit_ok "git: re-resolve restores lock"
 run "$WORK/git_tag_app"
 expect_ok "git: re-resolved binary prints 77" "77"
 
-# ── ⑥ 错误诊断 ──────────────────────────────────────────────────────
+# -- 6) error diagnostics -----------------------------------------------------------
 mkdir -p "$WORK/cycle/a" "$WORK/cycle/b"
 cat >"$WORK/cycle/pyadamas.toml" <<'EOF'
 [package]

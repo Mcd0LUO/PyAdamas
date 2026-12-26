@@ -1,4 +1,4 @@
-# G8 canonical：open(path, mode, encoding=, newline=) / read / close + 返回 str
+# open(path, mode, encoding=, newline=) / read / close + return str
 import sys
 
 def read_source(path: str) -> str:

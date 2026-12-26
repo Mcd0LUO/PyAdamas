@@ -1,4 +1,4 @@
-# cov-eq：类实例 ==/!= 的 dunder 分派（stage0 lower_dunder_eq）
+# class instance ==/!= dunder dispatch (stage0 lower_dunder_eq)
 class P:
     def __init__(self, v: int) -> None:
         self.v = v
@@ -26,9 +26,9 @@ print(p1 < p3, p3 < p1)
 q1 = Q(1)
 q2 = Q(1)
 print(q1 == q2, q1 != q2)
-# 类实例与 int 的比较（无 __eq__ 的类 → 通用 Cmp 机器字比）：CPython 走默认
-# 同一性比较给 False，pyadamas 的 Cmp 回退同样是 False，run-ok 口径一致。
-# 注：有 __eq__ 的类与 int 比较时 CPython 会真的调用 __eq__（AttributeError），
-# pyadamas 在 lower 的可赋值检查处回退通用 Cmp，故该形态不作为 canonical 用例。
+# class instance vs int comparison (class without __eq__ -> generic Cmp machine-word compare): CPython
+# identity compare gives False, pyadamas Cmp fallback is also False, run-ok agrees.
+# Note: a class with __eq__ compared to int really calls __eq__ in CPython (AttributeError);
+# pyadamas falls back to generic Cmp at lowering's assignability check, so not a canonical case.
 print(q1 == 1)
 print(p1.v + q1.v)

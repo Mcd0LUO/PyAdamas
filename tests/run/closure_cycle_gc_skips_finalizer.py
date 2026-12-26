@@ -1,8 +1,8 @@
-# P35-B：相互引用的闭包/实例环由分代 GC 回收。当前契约（docs/reference/language.md
-# __del__ 节、docs/reference/compatibility.md 内存回收行）：GC 环回收不调用 __del__，
-# 但弱引用在对象确认死亡后失效。CPython 3.13 按 PEP 442 会先执行环上对象的
-# __del__（本用例因此与 CPython 输出不同，属已声明差异）。
-# 用足够大的分配压力触发 major GC；被压力对象不含 __del__，只有目标环含。
+# P35-B: reference cycles of closures/instances are collected by the generational GC. Current contract (docs/reference/language.md
+# __del__ section, docs/reference/compatibility.md memory reclamation row): GC cycle collection does not call __del__,
+# but weak references are invalidated once the object is confirmed dead. CPython 3.13 follows PEP 442 and runs
+# __del__ on cycle members first (so this case differs from CPython output; a declared difference).
+# Use enough allocation pressure to trigger major GC; pressure objects have no __del__, only the target cycle does.
 import weakref
 
 

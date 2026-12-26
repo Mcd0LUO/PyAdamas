@@ -1,9 +1,9 @@
-# 类装饰器在类定义点拿到真类对象并继续可用（P0 清单 #1，139 同族）。
+# Class decorators receive the real class object at class definition and stay usable.
 #
-# 历史形态：自举前端把类装饰器返回值降级成 None，`Box.__name__` 打印 None
-# （C++ 打印 Box）。这里只打印 __name__ / 实例属性这类稳定文本，不打印
-# 类 repr（pyadamas 与 CPython 的类 repr 格式不同）。输出与 CPython 3.14
-# 逐字节一致。
+# Historical shape: the selfhost frontend degraded class decorator results to None, printing None for `Box.__name__`
+# (C++ printed Box). Here only stable text like __name__ / instance attributes is printed, not
+# class repr (pyadamas and CPython differ in class repr format). Output matches CPython 3.14
+# byte-for-byte.
 
 calls = 0
 

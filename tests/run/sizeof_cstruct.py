@@ -1,4 +1,4 @@
-# 0.561：.cpya 里声明的 C struct 也能 sizeof（布局来自头文件/声明）。
+# C structs declared in .cpya also support sizeof (layout from header/declaration).
 cimport szstruct as c
 
 print(sizeof(c.pair))

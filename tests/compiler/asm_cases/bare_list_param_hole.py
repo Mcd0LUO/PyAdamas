@@ -1,5 +1,5 @@
-# covunk：裸 list 注解的形参/返回洞按调用点证据填充（stage0 fill_holes）。
-# 单类型收敛 → list[int]；返回洞由函数体 return 表达式定型。
+# bare list annotation param/return holes filled from call-site evidence (stage0 fill_holes).
+# single-type convergence -> list[int]; return hole typed by the body's return expression.
 def total(xs: list) -> int:
     s = 0
     for x in xs:

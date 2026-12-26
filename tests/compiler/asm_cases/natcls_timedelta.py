@@ -1,4 +1,4 @@
-# T-COV B04：datetime.timedelta 构造归一化（days/seconds/micros 三实参）与字段。
+# datetime.timedelta construction normalization (days/seconds/micros args) and fields.
 from datetime import timedelta
 
 a = timedelta(days=2, hours=3)

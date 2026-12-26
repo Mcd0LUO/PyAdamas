@@ -1,6 +1,6 @@
-# 0.884（P2）：跨 M 释放路由——vthread 在别的 M 上分配的对象，主 M 丢弃时
-# 由 owner M 的延迟释放队列处理（不在错误 M 上 unlink 堆链）。
-# 输出与 M 数/调度无关；PYADAMAS_HEAP_PER_M=1 时走跨 M 路由路径。
+# Cross-M free routing: objects allocated by a vthread on another M, when main M drops them
+# are handled by owner M's deferred free queue (no heap chain unlink on wrong M).
+# Output independent of M count/schedule; PYADAMAS_HEAP_PER_M=1 exercises cross-M routing.
 buf: list = []
 
 
@@ -23,7 +23,7 @@ for sub in buf:
     total += len(sub)
 print(total)
 
-# 丢掉主 M 引用：这些容器/字符串由 worker M 分配，释放要走 owner 路由。
+# drop main M references: containers/strings allocated by worker M, freeing uses owner routing.
 buf = []
 print(len(buf))
 

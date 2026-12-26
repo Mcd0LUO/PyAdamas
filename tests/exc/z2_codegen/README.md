@@ -1,43 +1,39 @@
 # z2_codegen - zero-cost exception codegen tests
 
 Codegen-side verification for the zero-cost exception design in
-[docs/design/exceptions.md](../../../docs/design/exceptions.md). Runtime glue
-(throw / landing / plan G frame cleanup) is covered by [../z2_rt/](../z2_rt/).
-This directory verifies the **compiler emission** half: each `.py` is compiled
-with the setjmp path and with the `--zero-cost-exc` path, behavior must be
-byte-identical, and the new path's assembly must not contain `call _setjmp`.
+[docs/design/exceptions.md](../../../docs/design/exceptions.md). The runtime
+personality and hand-written LSDA fixtures are covered by
+[../z1_rt/](../z1_rt/); this directory verifies the **compiler emission** half.
+Each `.py` is compiled with `asm -O0`, its LSDA markers are checked, it is built
+and run, and stdout is compared with the case's `# --- expect ---` block.
 
-> Note: the harness drives the legacy A/B switches `--no-zero-cost-exc` and
-> `--zero-cost-exc`. The current self-hosted CLI selects the zero-cost path per
-> `try` by shape (`try_is_zero_cost` in `src/lower/exc.py`) and does not accept
-> those switches; see [docs/design/exceptions.md](../../../docs/design/exceptions.md).
+The current CLI selects the zero-cost path per `try` by shape
+(`try_is_zero_cost` in `src/lower/exc.py`); files with mixed shapes may contain
+setjmp fallbacks for the ineligible tries, while pure zero-cost shapes contain
+no `call _setjmp` and no `call pa_handler_push`.
 
 ## How to run
 
-    bash tests/exc/z2_codegen/run.sh build/dev build/dev/pyadamas
-    # or omit the arguments; the default is build/dev
+    bash tests/exc/z2_codegen/run.sh build/native build/native/pyadamas
+    # or omit the arguments; the default is build/native
 
-Expected: 11 checks per case, 19 cases = 209 checks. The script exits 0, prints
-a summary line reporting `209/209 PASS` (the label around it is in Chinese),
-and ends with `PASS`.
+Expected: 7 checks per case, 19 cases = 133 checks. The script exits 0, prints
+`==== result: 133/133 PASS ====`, and ends with `PASS`.
 
 ## What each case checks
 
-1. **The old path covers the target shape**: default (switch off) assembly has
-   `call _setjmp` and **no** `.cfi_personality` (proves the switch defaults off
-   and the old path is unchanged).
-2. **The new path no longer uses setjmp**: `asm --zero-cost-exc` has 0
-   `call _setjmp` and 0 `call pa_handler_push`.
-3. **LSDA is really emitted**: assembly contains `.cfi_personality` /
-   `.cfi_lsda` / `.section .gcc_except_table`, and the header's first two bytes
-   are `ff 9b` (GCC-compatible catch-all 20-byte form, consistent with
+1. **LSDA is really emitted**: assembly contains `.cfi_personality` /
+   `.cfi_lsda` / `.section .gcc_except_table`, and the header bytes include
+   `ff 9b` (GCC-compatible catch-all 20-byte form, consistent with
    [tools/lsda_ref/FINDINGS.md](../../../tools/lsda_ref/FINDINGS.md)).
-4. **Behavior is identical**: both paths are `run` once; stdout+stderr are
-   byte-identical via `cmp`, and byte-identical to the case's
-   `# --- expect ---` block.
-5. **Artifact-level evidence**: the new-path executable has a
-   `.gcc_except_table` section; the `.eh_frame` CIE augmentation is `zPLR`
-   (personality + LSDA present).
+2. **Zero-cost shapes avoid setjmp**: if a file has no `call _setjmp`, it must
+   also have no `call pa_handler_push`; files with mixed shapes report the
+   setjmp fallback count.
+3. **Behavior matches the expectation**: the program exits 0 and stdout is
+   byte-identical to the case's `# --- expect ---` block.
+4. **Artifact-level evidence**: the executable has a `.gcc_except_table`
+   section and its `.eh_frame` CIE augmentation is `zPLR` (personality + LSDA
+   present).
 
 ## Case list
 
@@ -160,13 +156,8 @@ otherwise it uses `pa_frame_unwind` + `_longjmp`.
 
 ## Re-run commands
 
-    bash tests/exc/z2_codegen/run.sh build/dev build/dev/pyadamas
-    # legacy full regression (not part of the gate):
-    bash tests/run_tests.sh build/dev build/dev/pyadamas
-    PYADAMAS_TEST_JOBS=2 bash tests/run_tests.sh build/dev build/dev/pyadamas
-    # current gate (see docs/development/testing.md):
+    bash tests/exc/z2_codegen/run.sh build/native build/native/pyadamas
+    bash tests/exc/z1_rt/run.sh
+    bash tests/exc/sem_baseline.sh
+    # gate (see docs/development/testing.md):
     bash tools/checkall.sh --merge
-
-The first three commands use the legacy A/B switches and are kept for the
-harness; on the current compiler the zero-cost path is selected per try shape
-by default, so use the gate for current regression.

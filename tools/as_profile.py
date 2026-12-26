@@ -5,7 +5,7 @@ Caveat: the `asm` subcommand streams 3MB+ of assembly to stdout line by line, fa
 than codegen; estimate codegen as build total - as - check and do not use it for timing.
 Usage: python3 tools/as_profile.py [copies, default 300] [repeats, default 3]
 Output: median milliseconds and artifact sizes for check / asm generation / as / build.
-Input: tests/run/01_basics.py repeated N times (default 300, about 6900 lines);
+Input: tests/run/scalar_ops_strings.py repeated N times (default 300, about 6900 lines);
 assembly runs `as -o <obj> <asm>` (GNU as, ELF), matching the driver.
 """
 import subprocess, sys, time, os, statistics
@@ -15,7 +15,7 @@ BIN = os.environ.get('PYADAMAS_BIN', os.path.join(ROOT, 'build/lead/pyadamas'))
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 300
 REP = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 
-base = open(os.path.join(ROOT, 'tests/run/01_basics.py'), encoding='utf-8').read()
+base = open(os.path.join(ROOT, 'tests/run/scalar_ops_strings.py'), encoding='utf-8').read()
 src = base * N
 SRC = '/tmp/as_profile_src.py'
 ASM = '/tmp/as_profile_src.s'

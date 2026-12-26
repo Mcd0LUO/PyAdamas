@@ -1,7 +1,7 @@
-# bytes 值的 pub 不变式（pub == len == 字节数）：
-# os.read / read_bytes / bytes.fromhex / int.to_bytes 的非 ASCII 字节（同族修复）。
-# 基线 bug：这些入口用 str_new 按 UTF-8 数码点数，0xc3 0xa9 两个字节被当成 1 个码点，
-# 于是 len() 偏小、下标/切片与 len 不一致。
+# pub invariant for bytes values (pub == len == byte count):
+# non-ASCII bytes from os.read / read_bytes / bytes.fromhex / int.to_bytes (same family fix).
+# Baseline bug: these entries used str_new counting UTF-8 code points, so 0xc3 0xa9 two bytes counted as 1 code point,
+# making len() too small and indexing/slicing inconsistent with len.
 import os
 import tempfile
 from pathlib import Path
@@ -22,7 +22,7 @@ h = bytes.fromhex("c3a9")
 print(len(h), h[0], h[1])
 print(h == bytes([0xc3, 0xa9]))
 
-# int.to_bytes 的静态类型暂为 unknown：只钉字节数（基线 1，CPython 2）。
+# int.to_bytes static type is still unknown: pin byte count only (baseline 1, CPython 2).
 print(len((50089).to_bytes(2, "big")))
 
 b = bytes([0xc3, 0xa9])

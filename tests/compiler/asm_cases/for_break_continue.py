@@ -1,4 +1,4 @@
-# asm3：for 循环里的 break/continue（跳 for.end / for.incr）
+# break/continue in for loops (jump to for.end / for.incr)
 def f(n: int) -> int:
     s: int = 0
     for i in range(n):

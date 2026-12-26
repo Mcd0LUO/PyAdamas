@@ -1,5 +1,5 @@
-# cov-class：__slots__（stage0 口径：双下划线类变量不是类属性，按模块级
-# 语句在类定义点求值；无布局语义 = 接受标记、不建模）。
+# __slots__ (stage0: dunder class variables are not class attributes; evaluated as module-level
+# statements at class definition; no layout semantics = accepted marker, not modeled).
 class C:
     __slots__ = ("a", "b")
 

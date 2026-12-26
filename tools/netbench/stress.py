@@ -54,7 +54,7 @@ SCEN = [
 FUNC_CASES = [
     "net_vthread", "net_udp_vthread", "net_mn_pp", "net_wait", "net_udp_edge",
     "net_poll_stress", "net_getpeername", "net_getsockname", "net_recvbuf",
-    "310_borrow_vthread", "228_vthread_drain", "mn_container_workers", "mn_stress",
+    "borrow_vthread_chan_skip", "vthread_exit_drain", "mn_container_workers", "mn_stress",
 ]
 
 
@@ -344,7 +344,7 @@ def functional(args):
                 got = run_case(exe, m, args, case)
                 if got != ref:
                     # Known cross-M print interleaving under M>1 concurrency (same class as
-                    # recorded 220_vthread): different line order but same line multiset ->
+                    # recorded vthread_green_threads): different line order but same line multiset ->
                     # count as line-order jitter, not content mismatch.
                     if got[0] == ref[0] and sorted(got[1].splitlines()) == sorted(ref[1].splitlines()):
                         order_only += 1

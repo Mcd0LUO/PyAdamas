@@ -1,4 +1,4 @@
-# str 字面量 / print / + / += / len
+# str literal / print / + / += / len
 s: str = "ab"
 print(s)
 print(len(s))

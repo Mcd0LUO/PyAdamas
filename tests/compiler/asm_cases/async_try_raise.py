@@ -1,4 +1,4 @@
-# B07：协程里的 raise 与 try/except（可挂起函数固定走老 setjmp 路径）。
+# raise and try/except in coroutines (suspendable functions use the legacy setjmp path).
 import asyncio
 
 

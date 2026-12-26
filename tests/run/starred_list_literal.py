@@ -1,4 +1,4 @@
-# 0.565：列表字面量里的 * 展开。
+# * unpacking in list literals.
 a: list[int] = [1, 2]
 b: list[int] = [3]
 print([*a, *b])
@@ -8,7 +8,7 @@ print([*a])
 s: list[str] = ["x"]
 print([*s, "y"])
 
-# 原列表不被改动
+# Source lists are not modified
 print(a, b, s)
 
 # --- expect ---

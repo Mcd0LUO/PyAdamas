@@ -1,4 +1,4 @@
-# expect: dataclass inheritance is not supported
+# expect: unsupported: dataclass inheritance
 # pyadamas: lang-gaps
 from dataclasses import dataclass, field
 

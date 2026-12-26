@@ -1,4 +1,4 @@
-# B04：math.inf/math.nan 常量（IR "inf"/"nan"，asm 位模式）。
+# math.inf/math.nan constants (IR "inf"/"nan", asm bit patterns).
 import math
 
 print(math.isinf(math.inf), math.isinf(-math.inf))

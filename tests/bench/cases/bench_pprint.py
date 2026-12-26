@@ -1,4 +1,4 @@
-"""pprint 基准：嵌套 dict/list 的 pformat（键排序 + 断行排版）。"""
+"""pprint benchmark: pformat nested dict/list (key sort + line wrapping)."""
 import pprint
 
 data = {}

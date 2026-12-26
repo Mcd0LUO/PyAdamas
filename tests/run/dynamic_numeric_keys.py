@@ -1,4 +1,4 @@
-# 动态数值键的相等与哈希一致；None 与 0 的身份已由 0.953.0 规范单例盒区分。
+# Dynamic numeric keys: equality and hash agree; None vs 0 identity is separated by canonical singleton boxes.
 
 def equal_hash(x: object) -> bool:
     return hash(x) == hash(0)

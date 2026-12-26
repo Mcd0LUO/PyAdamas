@@ -13,7 +13,7 @@ Float accuracy matters here: CPython keeps exact rational intermediates
 integers or Fraction, so this module uses float plus math.fsum. fsum rounds a
 sum correctly, but "sum then divide" can still differ from "exact sum, round
 once" by 1 ulp, and the variance family adds the second-order error of a mean
-that was already rounded. The differences pinned by tests/run/380_statistics.py
+that was already rounded. The differences pinned by tests/run/stdlib_statistics_compare.py
 are:
 - mean([0.1, 0.2, 0.3]) returns 0.19999999999999998 (fsum rounds the sum to 0.6
   before dividing) where CPython returns 0.2 from the exact sum: classic double

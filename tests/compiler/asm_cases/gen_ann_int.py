@@ -1,4 +1,4 @@
-# T-COV B08：非 Generator 注解（-> int）的生成器：元素类型由 yield 推导。
+# generator with non-Generator annotation (-> int): element type inferred from yield.
 
 
 def gen(n: int) -> int:

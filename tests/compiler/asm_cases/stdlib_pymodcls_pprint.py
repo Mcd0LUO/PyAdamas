@@ -1,4 +1,4 @@
-# canonical：模块类 pprint.PrettyPrinter —— 构造默认实参 + pformat/pprint。
+# canonical: module class pprint.PrettyPrinter -- constructor default args + pformat/pprint.
 import pprint
 
 pp = pprint.PrettyPrinter()

@@ -90,19 +90,12 @@ through strict alias checks.
   `dict[str, list[str]]`, `dict[str, dict[str, int]]`, empty inner/outer
   containers, local classes `list[Item]` / `list[list[Item]]`, nested
   unpacking/assignment/`extend`, and static float/bool/big dict parameter entries.
-- Cross-module case `run/container_boundary_import.py`: valid and mismatched
-  list/dict boundary paths for imported functions and indirect function values
-  (`f = helper.write_int`); plus cross-module nested containers and imported
-  class elements (`list[Box]`, `list[list[Box]]`, `dict[str, list[Box]]`).
-- Measured on Windows with `build/win/pyadamas.exe`:
-  - `python tools/table_suite.py --compiler build/win/pyadamas.exe --opt 0 --topic containers --jobs 8`
-    -> `selected=117 ok=99 skipped=18 failed=0`
-  - Same command with `--opt 2` -> `selected=117 ok=99 skipped=18 failed=0`
-  - Related regression topics `p0_reject`, `typing`, `misc_container`,
-    `p0_test_nested_list_aliases`, `p0_test_imported_bare_list_stays_open`,
-    `p0_test_dict_*`, `p0_test_imported_mapping_promotions`,
-    `p0_test_dynamic_float_list_view`, `collections`, `functions`, `classes`,
-    `run/nested_container_promote.py`, and other related cases pass.
+- Cross-module behavior is covered by `tests/run/container_boundary_equiv.py`
+  and the P0 container-boundary cases under `tests/p0/` (`test_dynamic_container_boundaries`,
+  `test_explicit_container_cross_rejects`, `test_container_operations_rejects`,
+  `test_nested_list_aliases`, `test_imported_mapping_promotions`, and related
+  topics); run them with
+  `python tools/table_suite.py --compiler build/win/pyadamas.exe --suite p0 --topic p0_test_dynamic_container_boundaries --jobs 8`.
 
 ## 5. Known boundaries and next steps
 

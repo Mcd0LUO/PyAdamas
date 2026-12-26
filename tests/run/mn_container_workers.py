@@ -1,20 +1,20 @@
-# M>1 并发下的容器/排序/JSON 用例（0.951 并发审计的回归锚点）。
+# Container/sort/JSON cases under M>1 concurrency (regression anchor for the concurrency audit).
 #
-# 背景：mn 闸门原有 10 个用例全是「标量 + 标量 channel」，而三个 P0 都要求
-# vthread 里用**容器/排序/json**：
-#   P0-1 `rt_list.c` 的元素缓冲 freelist 不是 TLS → 并发 append 双重 free；
-#   P0-2 排序比较器靠 `g_cmp_desc` 等全局静态传递描述符 → int 被当 str 解引用；
-#   P0-3 `json.dumps(sort_keys=True)` 用 `g_json_sort_dict` 等全局传上下文。
-# 三条在 M=1 下都正常，M=2 起崩 18/20、10/10、8/8。
+# Background: the old mn gate had 10 cases all "scalar + scalar channel", while three P0s required
+# containers/sorting/json in vthreads:
+#   P0-1 rt_list.c element buffer freelist is not TLS -> concurrent append double free;
+#   P0-2 sort comparator passes descriptor via globals like g_cmp_desc -> int dereferenced as str;
+#   P0-3 json.dumps(sort_keys=True) passes context via globals like g_json_sort_dict.
+# All three work at M=1, crash 18/20, 10/10, 8/8 from M=2.
 #
-# 输出与 M=1 逐字节一致（闸门会逐一 diff）。
+# Output matches M=1 byte-for-byte (the gate diffs each one).
 
 import json
 
 
-# 注意：两个 worker 打印的**行内容必须相同**，否则 M>1 下两行顺序不定，
-# 闸门的逐字节 diff 会失败（这是并发语义，不是 bug）。所以只让它们各自
-# 算、最后汇到一个固定的汇总行。
+# Note: the two workers must print identical line content, otherwise M>1 line order is nondeterministic
+# and the gate's byte diff fails (this is concurrency semantics, not a bug). So let them each
+# compute independently and finally merge into one fixed summary line.
 def list_worker(idx: int, results: list[int]) -> None:
     total = 0
     for i in range(200):

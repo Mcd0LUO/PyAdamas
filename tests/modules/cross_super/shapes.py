@@ -1,4 +1,4 @@
-# 跨模块继承的基类：Derived 在同一程序里 import 它并 super() 调它的方法。
+# Cross-module base class: Derived imports it and calls its methods via super().
 class Shape:
     def __init__(self, name: str) -> None:
         self.name = name

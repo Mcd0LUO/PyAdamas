@@ -1,4 +1,4 @@
-# zip() 与 zip(x)（0/1 参数）以及 strict 表达式求值顺序。
+# zip() and zip(x) (0/1 args) and strict expression evaluation order.
 print(list(zip()))
 print(list(zip([1, 2])))
 print(list(zip("ab")))

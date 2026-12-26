@@ -1,4 +1,4 @@
-# M4：func(P...) -> R 箭头语法（等价 Callable[[P...], R]）+ 更多 lambda 期望类型上下文。
+# func(P...) -> R arrow syntax (equivalent to Callable[[P...], R]) + more lambda expected-type contexts.
 def apply(f: func(int) -> int, n: int) -> int:
     acc = 0
     for i in range(n):

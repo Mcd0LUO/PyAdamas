@@ -1,4 +1,4 @@
-# 网关：import time 标量成员
+# import time scalar members
 import time
 
 def main() -> int:

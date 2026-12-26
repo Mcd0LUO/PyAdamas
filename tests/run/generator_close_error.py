@@ -1,5 +1,5 @@
-# close() 期间子生成器 finally 抛出的异常必须向外传播，不能被吞掉；
-# 传播前每一层委托的 finally 都要按由内到外执行。
+# An exception thrown by a subgenerator's finally during close() must propagate outward, not be swallowed;
+# before propagating, each delegating finally runs from inner to outer.
 
 log = []
 
@@ -24,7 +24,7 @@ except ValueError as e:
     print("caught ValueError:", e)
 print(log)
 
-# close 已经因异常失败：生成器已终止，再次 close 不再抛出。
+# close already failed with exception: generator terminated, closing again does not raise.
 it.close()
 print("second close ok")
 print(log)

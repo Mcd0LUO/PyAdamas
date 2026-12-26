@@ -1,4 +1,4 @@
-# T-COV B04：collections.defaultdict（工厂 + 初始 dict + 缺省读取）。
+# collections.defaultdict (factory + initial dict + default read).
 from collections import defaultdict
 
 d: dict[str, int] = defaultdict(int)

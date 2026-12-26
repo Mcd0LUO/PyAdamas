@@ -1,4 +1,4 @@
-# B13 canonical：type(x) 产物与类型名当值（type 对象）的相等比较。
+# type(x) result and type name used as a value (type object) equality comparison.
 def main() -> int:
     print(type(5) == int, type("s") == int)
     print(type(5) == int, type(2.5) == float)

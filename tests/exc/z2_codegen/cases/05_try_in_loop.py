@@ -1,5 +1,5 @@
-# try 在循环里：每次进入 try 都要取一次临时栈水位（RcMark）、正常退出
-# 清理一次（RcCleanup）；异常路径由 landing pad 清理。循环里反复走两条路径。
+# try inside a loop: each try entry takes a temp stack watermark (RcMark), each normal exit
+# cleans up once (RcCleanup); the exception path is cleaned by the landing pad. Both repeat.
 def loop(n: int) -> int:
     i: int = 0
     hits: int = 0

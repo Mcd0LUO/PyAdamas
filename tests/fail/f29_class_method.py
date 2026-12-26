@@ -1,4 +1,4 @@
-# expect: 'Point' object has no method 'draw'
+# expect: unsupported: class Point has no method draw
 class Point:
     x: int
 

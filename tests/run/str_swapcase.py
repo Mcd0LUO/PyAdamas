@@ -1,11 +1,11 @@
-# str.swapcase()（0.952）。
+# str.swapcase().
 #
-# 类型检查早就放行（`call_method_table` 里有），但降级一直报
+# Typecheck already allowed it (in `call_method_table`), but lowering reported
 # `str method 'swapcase' is not supported by the code generator yet` ——
-# 名字表与实现不一致。
+# name table and implementation disagreed.
 #
-# 实现：新增 `StrOp::SwapCase` + 运行期 case（与 capitalize/title 同口径：
-# 只改 ASCII 字节，多字节序列原样保留，所以不会破坏 UTF-8）。
+# Implementation: added `StrOp::SwapCase` + runtime case (same as capitalize/title:
+# only ASCII bytes changed, multibyte sequences kept as-is, so UTF-8 is not broken).
 print('Hello'.swapcase())
 print('aBcD'.swapcase())
 print('Hello World'.swapcase())

@@ -1,8 +1,8 @@
-# 返回路径分析（P1-C4）：`while True:` / `while 1:` 是常量真条件，控制流不会
-# 「落出」循环；只有 break / return / raise 能离开。
-# 内层循环的 break 只离开内层，不能算到外层 `while True:` 头上
-# （bench/compare/fannkuch.py 就是这个形态，旧实现误报漏 return）。
-# 反例见 tests/strict/while_true_break*.py。
+# Return path analysis: while True: / while 1: are constant-true conditions, control cannot
+# "fall out" of the loop; only break / return / raise can leave.
+# Inner loop break only leaves the inner loop, cannot count for outer while True:
+# (bench/compare/fannkuch.py has this shape, old implementation false-reported missing return).
+# Counterexamples in tests/strict/while_true_break*.py.
 
 
 def first_return(n: int) -> int:
@@ -14,7 +14,7 @@ def first_return(n: int) -> int:
 
 
 def fannkuch_shape(n: int) -> tuple:
-    # 外层 while True 里嵌 `while True: ... return/break`：与 fannkuch 同形。
+    # outer while True containing `while True: ... return/break`: same shape as fannkuch.
     i = 0
     total = 0
     while True:
@@ -35,7 +35,7 @@ def while_one() -> int:
 
 
 def break_then_return(n: int) -> int:
-    # 有 break 的 while True 不是无限循环，循环后的 return 才是出口。
+    # while True with break is not infinite; return after loop is the exit.
     i = 0
     while True:
         i += 1

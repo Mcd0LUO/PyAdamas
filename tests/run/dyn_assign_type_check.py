@@ -1,4 +1,4 @@
-# OPEN_BUGS B1 回归：Any → 有标注类/列表赋值的运行期健全性检查（TypeError，而不是段错误）。
+# OPEN_BUGS B1 regression: runtime sanity check (TypeError instead of segfault) for Any -> annotated class/list assignment.
 class Box:
     v: int
     def __init__(self, v: int) -> None:

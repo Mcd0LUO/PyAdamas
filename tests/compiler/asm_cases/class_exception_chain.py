@@ -1,4 +1,4 @@
-# 异常继承链：自定义异常父类/内建父类两种捕获口径。
+# exception inheritance chain: custom and builtin parent classes in except matching.
 class MyError(ValueError):
     pass
 

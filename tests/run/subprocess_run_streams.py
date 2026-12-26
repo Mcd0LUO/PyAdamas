@@ -1,5 +1,5 @@
-# subprocess.run 的 stdin/stdout/stderr 关键字：PIPE/DEVNULL/STDOUT/继承 与
-# file 对象重定向；CompletedProcess 的 returncode/stdout/stderr 与 CPython 对齐。
+# subprocess.run stdin/stdout/stderr keywords: PIPE/DEVNULL/STDOUT/inherit and
+# file object redirection; CompletedProcess returncode/stdout/stderr aligned with CPython.
 import subprocess
 import sys
 import tempfile

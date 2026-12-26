@@ -1,4 +1,4 @@
-# T-COV B08：堆元素生成器（yield str → 挂起值 rc_inc；for-gen 元素按 str 口径）。
+# heap-element generator (yield str -> rc_inc on suspended value; for-gen elements as str).
 
 
 def words() -> Generator[str, None, None]:

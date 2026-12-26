@@ -1,4 +1,4 @@
-"""gzip 基准：compress / decompress（含 CRC 与长度校验）。"""
+"""gzip benchmark: compress / decompress (with CRC and length check)."""
 import gzip
 
 data = b""

@@ -1,5 +1,5 @@
-# 码点下标/对齐/制表符：find 命中后复用已知 start（P2 find_utf）、
-# center 的奇数余量、expandtabs 的换行列号归零。输出与 CPython 逐字节可比。
+# Codepoint index/align/tabs: find reuses known start after hit (P2 find_utf),
+# center odd remainder, expandtabs newline column reset. Output comparable byte-for-byte with CPython.
 
 s = "中a文b中c"
 print(s.find("中"), s.find("中", 1), s.find("文"))
@@ -7,7 +7,7 @@ print(s.find("b", -4), s.find("中", -3), s.find("c", -1))
 print(s.find("中", 0, 5), s.find("文", 3, 6), s.find("z"))
 print(s.find(""), s.find("", 3), s.find("", 99), s.find("中", 9))
 
-# 运行时构造的长串：命中处的码点下标不从头数，走增量。
+# Runtime-built long string: codepoint index at hit does not count from start, uses incremental.
 t = "中" * 200 + "文"
 print(t.find("文"), t.find("文", 10), t.find("文", -1), t.find("中", 199), t.find("文", 0, 200))
 v = 0
@@ -15,7 +15,7 @@ for i in range(200):
     v += t.find("中", i)
 print(v)
 
-# 长重复前缀：末字节不同、非零起点及内嵌 NUL。
+# Long repeated prefix: last byte differs, non-zero start and embedded NUL.
 prefix = "a" * 512
 long_s = "x" + prefix + "a" + "\x00"
 print(long_s.find(prefix + "b"), long_s.find(prefix + "\x00", 1))

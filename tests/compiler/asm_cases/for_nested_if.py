@@ -1,4 +1,4 @@
-# asm3：for + 嵌套 if/else
+# for + nested if/else
 def classify(n: int) -> int:
     s: int = 0
     for i in range(n):

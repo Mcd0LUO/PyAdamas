@@ -1,8 +1,8 @@
-# next(it, None) 的整数结果使用专用动态整数盒，经局部、参数、
-# 返回、闭包、容器、集合与 JSON 动态访问保持 int64 语义。
-# 0.953：动态域 None/bool 使用规范单例盒，与整数 0/1 区分（含 list[object]
-# 打印与 JSON 输出）；% 格式化、type()、format() 仍是能力缺口（见
-# 历史动态值 R144 审计记录）。
+# Integer results from next(it, None) use a dedicated dynamic integer box and preserve int64 semantics
+# through locals, parameters, returns, closures, containers, sets and JSON dynamic access.
+# Dynamic-domain None/bool use canonical singleton boxes, distinct from integers 0/1 (including list[object]
+# printing and JSON output); % formatting, type() and format() remain capability gaps (see
+# historical dynamic-value audit notes).
 
 def relay(value: object) -> object:
     return value
@@ -64,7 +64,7 @@ import json
 print(json.stringify(a), json.type(a), json.as_int(a))
 print(json.stringify({'k': a}), json.stringify([a, None]))
 print(json.get(json.parse('[10,20]'), a), json.has(json.parse('[10,20]'), a))
-#此后 json.len 对数字返回 1；让动态整数盒沿用同一兜底。
+# json.len returns 1 for numbers; make the dynamic integer box use the same fallback.
 print(json.len(a))
 
 # --- expect ---

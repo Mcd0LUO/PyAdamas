@@ -1,8 +1,8 @@
 # pyadamas: lang-gaps
-# dataclass field(default=...) / field(default_factory=...)（bootstrap 轮 v2）。
+# dataclass field(default=...) / field(default_factory=...).
 #
-# CPython 3.14 对拍口径：默认工厂每个实例独立（不共享可变默认值），
-# field(default=X) 等价字面量默认。expect 由 CPython 实际输出生成。
+# CPython 3.14 parity: default factories produce an independent value per instance (no shared mutable defaults),
+# field(default=X) is equivalent to a literal default. expect generated from actual CPython output.
 from dataclasses import dataclass, field
 
 

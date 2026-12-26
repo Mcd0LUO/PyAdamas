@@ -1,9 +1,9 @@
-/* z1_broken_table.S —— 负向用例 B：call-site 表越界
+/* z1_broken_table.S -- negative case B: call-site table out of bounds
  *
- * LSDA 头本身可解析（TType 省略、call-site 编码 = 0x04 udata8、表长 8 字节），
- * 但 udata8 下每条 call-site 要 3×8 字节 + 1 个 action uleb = 25 字节 > 8 字节表长，
- * 解码器必须报 PA_LSDA_ERR_TRUNCATED = 「表越界」，而不是越读越界。
- * 表后面故意放了 32 字节 0，保证解码器即使读到表外也在节内（能复现「越界判定」而不是段错误）。
+ * The LSDA header itself parses (TType omitted, call-site encoding = 0x04 udata8, table length 8 bytes),
+ * but under udata8 each call-site needs 3x8 bytes + one action uleb = 25 bytes > the 8-byte table length,
+ * so the decoder must report PA_LSDA_ERR_TRUNCATED = "table out of bounds" instead of over-reading.
+ * 32 zero bytes after the table keep an over-read inside the section (reproduces the out-of-bounds check, not a segfault).
  */
 	.text
 	.globl	z1_broken_table_fn
@@ -32,10 +32,10 @@ z1_broken_table_fn:
 .LLSDA_broken_table:
 	.byte	0xff				/* LPStart enc = omit */
 	.byte	0xff				/* TType enc = omit */
-	.byte	0x04				/* call-site enc = udata8（每字段 8 字节） */
-	.uleb128 8				/* 表长只有 8 字节 */
+	.byte	0x04				/* call-site enc = udata8 (8 bytes per field) */
+	.uleb128 8				/* table length is only 8 bytes */
 	.rept	32
-	.byte	0				/* 让解码器读表外时仍在本节内 */
+	.byte	0				/* keeps decoder over-reads inside this section */
 	.endr
 
 	.section	.note.GNU-stack,"",@progbits

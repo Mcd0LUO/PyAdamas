@@ -23,7 +23,7 @@ match() {
     esac
 }
 
-# quick gate subset (tests/gate/quick.list, same contract as run_tests.sh).
+# optional case subset from PYADAMAS_TEST_LIST.
 match_quick() {
     match "$1" || return 1
     [ -z "$TEST_LIST" ] && return 0
@@ -58,13 +58,13 @@ run_one() {
     local out0 out2 rc0 rc2 extra b0 b2 tmo
     # Relax the timeout for serial retries (DT_TIMEOUT=90): the 20s parallel timeout is the main source of fake DIFFs.
     tmo=${DT_TIMEOUT:-20}
-    # Per-case compile switch (same contract as tests/run_tests.sh): when the file header declares
+    # Per-case compile switch: when the file header declares
     # `# pyadamas: type-tags`, compile with PYADAMAS_TYPE_TAGS=1.
     extra=""
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: type-tags'; then
         extra="PYADAMAS_TYPE_TAGS=1"
     fi
-    # Language gaps (same contract as run_tests.sh).
+    # Language gaps.
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: lang-gaps'; then
         extra="PYADAMAS_LANG_GAPS=1"
     fi
@@ -115,9 +115,9 @@ for f in tests/run/*.py; do
     # f<digit>*: legacy negative-group naming (expected to fail compilation; real negatives live in
     # tests/fail/, this is only defensive). Do not match f* blindly: new cases are unnumbered since
     # 2026-11-25 and descriptive names may start with f (fnmatch_anchor was skipped once by mistake).
-    # 180_codepoint_perf prints wall-clock time, so -O0/-O2 timings naturally differ and it is not
-    # suitable for output comparison. 233_json_perf pins correctness only (no timing) and participates.
-case "$name" in f[0-9]*) continue ;; 180_codepoint_perf) continue ;; esac
+    # codepoint_iter_linear prints wall-clock time, so -O0/-O2 timings naturally differ and it is not
+    # suitable for output comparison. json_roundtrip_payloads pins correctness only (no timing) and participates.
+case "$name" in f[0-9]*) continue ;; codepoint_iter_linear) continue ;; esac
     match_quick "$f" || continue
     i=$((i+1))
     printf '%s\t%s\n' "$i" "$f" >> "$LIST"

@@ -1,4 +1,4 @@
-# 容器赋值边界的数值提升：局部、全局、实例字段与函数参数。
+# Numeric widening at container assignment boundaries: locals, globals, instance fields and function args.
 src: list[int] = [4]
 values: list[float] = src
 print(values[0] == 4.0)

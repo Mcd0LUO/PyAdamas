@@ -1,4 +1,4 @@
-"""zipfile 基准：写 40 个成员（deflated）+ 读回。"""
+"""zipfile benchmark: write 40 deflated members + read back."""
 import os
 import tempfile
 import zipfile

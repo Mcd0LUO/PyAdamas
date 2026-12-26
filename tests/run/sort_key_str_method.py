@@ -1,4 +1,4 @@
-# sorted/list.sort 的 key= 支持「类型名上的绑定方法」（0.952）：str.lower 等。
+# sorted/list.sort key= supports bound methods on type names: str.lower etc.
 print(sorted(["b", "A", "c"], key=str.lower))
 print(sorted(["  b", "a "], key=str.strip))
 print(sorted(["b", "A"], key=str.upper))
@@ -8,7 +8,7 @@ xs = ["Bb", "aa"]
 xs.sort(key=str.lower, reverse=True)
 print(xs)
 
-# 旧形态回归
+# Old form regression
 print(sorted([3, 1, 2], key=abs))
 print(sorted(["bbb", "a"], key=len))
 ys = [3, 1, 2]

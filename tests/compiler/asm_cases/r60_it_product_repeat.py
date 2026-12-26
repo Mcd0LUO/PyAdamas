@@ -1,4 +1,4 @@
-# T-COV B04：itertools product/repeat/accumulate（含 repeat= 关键字）。
+# itertools product/repeat/accumulate (including repeat= keyword).
 import itertools
 
 p: list[tuple[int, int]] = list(itertools.product([1, 2], [3, 4]))

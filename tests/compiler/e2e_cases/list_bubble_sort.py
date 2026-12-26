@@ -1,4 +1,4 @@
-# 冒泡排序：list 下标读写 + 嵌套 while + 交换
+# bubble sort: list index read/write + nested while + swap
 def bubble(xs: list[int]) -> int:
     n: int = len(xs)
     i: int = 0

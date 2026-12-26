@@ -1,4 +1,4 @@
-# 异常值属性：e.args / str(e) / type(e).__name__（动态真实类名）。
+# exception value attributes: e.args / str(e) / type(e).__name__ (dynamic real class name).
 def f(n: int) -> int:
     try:
         if n == 0:

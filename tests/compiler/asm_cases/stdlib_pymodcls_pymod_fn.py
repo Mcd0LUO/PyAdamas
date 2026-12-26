@@ -1,4 +1,4 @@
-# canonical：模块类与模块函数混用（extern 全局顺序 + import.module 去重）。
+# canonical: module classes mixed with module functions (extern global order + import.module dedup).
 import textwrap
 import string
 

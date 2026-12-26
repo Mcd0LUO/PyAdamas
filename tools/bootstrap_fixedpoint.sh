@@ -224,7 +224,7 @@ CASES=()
 shopt -s nullglob
 for f in "$ROOT"/tests/compiler/e2e_cases/*.py; do CASES+=("$f"); done
 # Append the tests/run files accepted by the real-corpus scan (README section 4: 4 files, output byte-identical to CPython)
-for f in "$ROOT"/tests/run/455_divconst_pow2.py "$ROOT"/tests/run/514_masked_outer.py "$ROOT"/tests/run/52_range_bounds.py "$ROOT"/tests/run/contract_typed_ok.py; do
+for f in "$ROOT"/tests/run/divconst_pow2.py "$ROOT"/tests/run/masked_divergence_mandelbrot.py "$ROOT"/tests/run/range_len_bounds.py "$ROOT"/tests/run/contract_typed_ok.py; do
   if [ -f "$f" ]; then CASES+=("$f"); fi
 done
 if [ "$MAX_CASES" != "0" ] && [ "${#CASES[@]}" -gt "$MAX_CASES" ]; then

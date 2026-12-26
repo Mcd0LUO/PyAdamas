@@ -1,4 +1,4 @@
-# list 参数 / list 返回值 / 多函数协作
+# list params / list return / multi-function cooperation
 def total(xs: list[int]) -> int:
     s: int = 0
     for x in xs:

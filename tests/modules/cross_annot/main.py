@@ -1,4 +1,4 @@
-# 跨模块类写进形参/返回注解（import mod 与 from mod import Cls 两种写法）。
+# Cross-module classes in parameter/return annotations (import mod and from mod import Cls).
 import shapes
 from shapes import Point
 

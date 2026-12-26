@@ -36,21 +36,21 @@ TMP="$(mktemp -d -t pa-targeted-asan-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
 O0_CASES=(
-  10_rc.py
-  13_gc.py
-  149_rc_move.py
-  14_dict.py
-  151_gc_generations.py
-  155_exc_value.py
-  160_gc_scan_narrow.py
-  16_dict_del.py
-  174_gc_construct_roots.py
-  17_slice_assign.py
-  22_exception.py
-  237_rc_container_ops.py
-  240_str_leaf_gc.py
-  278_gc_incr_cycle_churn.py
-  324_struct.py
+  refcount_string_field.py
+  gc_cycle_collector.py
+  rc_ownership_transfer.py
+  dict_set_literals.py
+  gc_generational_cycles.py
+  exception_dunder_values.py
+  gc_scan_narrow_bitmap.py
+  dict_set_delete_methods.py
+  gc_construct_pin_roots.py
+  slice_assign_ops.py
+  exception_flow_basics.py
+  rc_container_ops.py
+  str_leaf_gc_accounting.py
+  gc_incremental_cycle_churn.py
+  stdlib_struct_pack.py
   class_chained_getitem_float.py
   class_slice_setitem.py
   closure_cycle_gc_skips_finalizer.py

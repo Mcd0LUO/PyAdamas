@@ -1,4 +1,4 @@
-# covmod canonical：str/bytes 增量赋值（+= / *= 非原地，走 Repeat/Concat）。
+# str/bytes augmented assignment (+= / *= non-in-place, via Repeat/Concat).
 s: str = "ab"
 s += "cd"
 print(s)

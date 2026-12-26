@@ -1,4 +1,4 @@
-# try 体正常完成（不抛异常）：新路径在非异常路径上不能改变任何行为。
+# try body completes normally (no exception): the new path must not change behavior on the normal path.
 def count(n: int) -> int:
     total: int = n
     try:

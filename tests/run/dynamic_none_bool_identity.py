@@ -1,6 +1,6 @@
-# 动态域（object/unknown）None/False/True 使用规范单例盒，整数（含 0/1）
-# 继续裸机器字；覆盖身份、相等、真值、容器键/成员、JSON、类型内省、
-# typed 收发、闭包默认值与生成器 yield。
+# In the dynamic domain (object/unknown), None/False/True use canonical singleton boxes; integers (including 0/1)
+# stay raw machine words; covers identity, equality, truthiness, container keys/membership, JSON, type introspection,
+# typed send/receive, closure defaults and generator yield.
 
 def show(x: object):
     print(x is None, x is False, x is True, x == 0, bool(x),

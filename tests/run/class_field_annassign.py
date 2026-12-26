@@ -1,4 +1,4 @@
-# 0.579：带标注的类体字段互引（ctor 复用类体求值结果，不再重算）
+# Annotated class-body fields referencing each other (ctor reuses class-body evaluation, no recompute)
 class C:
     x: int = 5
     y: int = x + 1

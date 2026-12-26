@@ -217,6 +217,11 @@ def tasks(args, directory):
     if mode not in ("micro", "case"):
         yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
         yield Lane("ctest", 1, ("ctest", "--test-dir", directory, "--no-tests=error", "--output-on-failure"))
+        suite_jobs = min(8, max(1, n // 2))
+        suite_opts = ("--opt", "2") if mode in ("smoke", "quick") else ("--opt", "0", "--opt", "2")
+        yield Lane("compile_suite", suite_jobs, (py, "tools/compile_suite.py",
+                   "--compiler", str(compiler), "--runtime", str(rt),
+                   "--jobs", str(suite_jobs), *suite_opts))
         if mode in ("merge", "full") and n >= 4:
             yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
         if mode in ("merge", "full"):
@@ -367,7 +372,7 @@ def check_report(task, report, candidate, runtime, mode):
                 raise ValueError("incomplete corpus")
             for row in report["cases"]:
                 lanes = ["native", "standalone"]
-                if report["opt"] == 2 and row["file"] == "295_intloop_thread.py":
+                if report["opt"] == 2 and row["file"] == "loop_jump_threading.py":
                     lanes.append("pipe")
                 if any(row[lane]["state"] != "ok" for lane in lanes):
                     raise ValueError(f"failed case {row['file']}")

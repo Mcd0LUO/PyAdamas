@@ -1,6 +1,6 @@
-# Z4：嵌套 try。同一函数的多个保护区合成一份 LSDA（多条 call-site 记录），
-# 共用同一个 landing pad 分发入口。内层 handler 不匹配时 pa_eh_rethrow 重启
-# phase 1，外层 handler 仍能接住。
+# Z4: nested try. Multiple protected regions in one function merge into one LSDA (several
+# call-site entries) sharing one landing pad dispatch entry. If the inner handler does not
+# match, pa_eh_rethrow restarts phase 1 and the outer handler can still catch.
 def f(n: int) -> str:
     r: str = "none"
     try:

@@ -1,10 +1,10 @@
-# 容器相等：unknown 元素里的子容器按内容递归比较（0.951 补完，C2 边界审查）。
+# Container equality: nested containers inside unknown elements compare recursively by content.
 #
-# 一边元素类型未知（list[unknown]）与已知 list[str] 比较时，降级层把两边都
-# 降级成全 'x' 链；运行期 unknown_kind_value_eq 递归比较子容器。
-# 基线 0.950 在 unknown 元素上按同一性比（False），本次修复后按内容比。
+# When one side has unknown element type (list[unknown]) vs known list[str], lowering
+# lowers both to all 'x' chains; runtime unknown_kind_value_eq compares nested containers recursively.
+# Previously unknown elements compared by identity (False); now compared by content.
 #
-# 对拍：python3 tests/run/container_eq_nested_unknown.py 逐字节一致。
+# Comparison: python3 tests/run/container_eq_nested_unknown.py matches byte-for-byte.
 
 
 def nested_literal() -> None:

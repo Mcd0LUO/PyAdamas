@@ -1,6 +1,6 @@
-# T-COV cov-unk：unknown 值域的 len()（stage0 builtin AnyLen 分支）。
-# 多态调用点让形参退化成 unknown；len 必须走运行期探针 pa_any_len，
-# 不能按 list 布局硬解引用（int/None 抛 TypeError）。
+# len() on the unknown value domain (stage0 builtin AnyLen branch).
+# polymorphic call sites degrade the param to unknown; len must use runtime probe pa_any_len,
+# not hard-dereference the list layout (int/None raise TypeError).
 
 
 def sizeof(x) -> int:

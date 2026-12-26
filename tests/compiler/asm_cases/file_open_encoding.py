@@ -1,4 +1,4 @@
-# G8 canonical：encoding=/errors= 关键字 → pa_file_config；file=/mode= 关键字
+# encoding=/errors= keywords -> pa_file_config; file=/mode= keywords
 import sys
 
 def main() -> int:

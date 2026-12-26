@@ -1,6 +1,6 @@
 # expect: unsupported: reversed() over iterator without __reversed__
-# CPython 对只有 __iter__/__next__（无 __reversed__ 或 __len__/__getitem__
-# 序列协议）的迭代器调用 reversed() 会抛 TypeError，不能静默物化成 list 反转。
+# CPython raises TypeError for reversed() on an iterator with only __iter__/__next__
+# (no __reversed__ or __len__/__getitem__); do not silently materialize a reversed list.
 class It:
     def __init__(self) -> None:
         self.i = 0

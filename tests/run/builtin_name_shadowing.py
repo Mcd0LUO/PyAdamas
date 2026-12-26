@@ -1,5 +1,5 @@
-# 用户同名函数遮蔽内建名：模块级 def abs/round/len/str/max/issubclass 调用应命中
-# 用户函数；局部形参命名内建时按函数值间接调用。
+# User functions shadowing builtin names: module-level def abs/round/len/str/max/issubclass calls should hit
+# the user function; a local parameter named like a builtin is called indirectly as a function value.
 def abs(x: int) -> int:
     return x + 100
 

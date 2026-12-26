@@ -1,4 +1,4 @@
-# subprocess Popen.poll / wait / communicate 长尾行为回归（跨平台自执行子进程）。
+# subprocess Popen.poll / wait / communicate long-tail behavior regression (cross-platform self-exec child).
 import os
 import sys
 import time
@@ -39,7 +39,7 @@ def read_stdin_all() -> bytes:
 
 
 def main():
-    # poll 在子进程未退出时返回 None，退出后返回退出码（含 0 与 None 区分）。
+    # poll returns None while the child has not exited, the exit code after exit (distinguishing 0 from None).
     p = subprocess.Popen(
         self_cmd(["--child-exit-after", "7", "0.25"]),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -64,7 +64,7 @@ def main():
     out0, err0 = p0.communicate()
     print("poll_zero_comm_after:", repr(out0), repr(err0))
 
-    # poll 触发回收后再 wait 仍返回同一退出码。
+    # After poll reaps the child, wait still returns the same exit code.
     pz = subprocess.Popen(self_cmd(["--child-quick"]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     rq = pz.poll()
     while rq is None:
@@ -72,7 +72,7 @@ def main():
         rq = pz.poll()
     print("poll_then_wait:", rq, pz.wait(), pz.poll())
 
-    # wait 位置参数 timeout 与关键字 timeout 等价；超时抛 TimeoutExpired。
+    # wait positional timeout equals keyword timeout; timeout raises TimeoutExpired.
     pw = subprocess.Popen(self_cmd(["--child-exit-after", "5", "0.15"]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     print("wait_pos_default:", pw.wait(5.0))
     print("wait_repeat:", pw.wait())
@@ -91,7 +91,7 @@ def main():
     pt.kill()
     pt.wait()
 
-    # communicate 支持 0/1 个位置参数（input），与 input= 关键字同效。
+    # communicate supports 0/1 positional args (input), same effect as input= keyword.
     for mode in ("pos", "kw", "none"):
         pc = subprocess.Popen(
             self_cmd(["--child-echo-stdin"]),

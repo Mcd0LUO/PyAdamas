@@ -1,6 +1,6 @@
 # pyadamas: vt-isolate
-# P2 判定性隔离负载（0.863）：跨 M 只传标量与 int channel，用来验收「隔离堆 + 并发」。
-# 8 个 worker 各算一段整数和，结果经 buffered int channel 回传；输出与调度顺序无关。
+# P2 deterministic isolation workload: only scalars and int channels cross M, to validate "isolated heap + concurrency".
+# 8 workers each compute a segment of the integer sum and return it via a buffered int channel; output is independent of scheduling order.
 def worker(ch, w: int, n: int) -> None:
     s = 0
     for k in range(n):

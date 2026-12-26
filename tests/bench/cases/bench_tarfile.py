@@ -1,4 +1,4 @@
-"""tarfile 基准：写 40 个成员 + 读回成员表与内容（真实文件，两边同一 API）。"""
+"""tarfile benchmark: write 40 members + read back member list and contents (real file, same API on both sides)."""
 import os
 import tarfile
 import tempfile

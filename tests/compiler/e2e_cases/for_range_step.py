@@ -1,4 +1,4 @@
-# range(start, stop) / range(start, stop, step) / 负步长 / break / continue
+# range(start, stop) / range(start, stop, step) / negative step / break / continue
 for i in range(5, 0, -1):
     print(i)
 

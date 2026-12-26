@@ -1,4 +1,4 @@
-# expect: decorator option 'order' is not supported
+# expect: unsupported: from-import dataclasses member dataclass
 # pyadamas: lang-gaps
 from dataclasses import dataclass, field
 

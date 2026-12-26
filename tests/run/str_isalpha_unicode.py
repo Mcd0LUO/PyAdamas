@@ -1,4 +1,4 @@
-# Unicode 字母判定（0.952）：非 ASCII 走常见文字区块表。
+# Unicode letter detection: non-ASCII uses common script block tables.
 print("中".isalpha())
 print("中国".isalpha())
 print("中1".isalpha())

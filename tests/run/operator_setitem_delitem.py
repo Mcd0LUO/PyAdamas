@@ -1,4 +1,4 @@
-# operator.setitem / operator.delitem（0.516）。与 CPython 3.14.4 逐字节一致。
+# operator.setitem / operator.delitem. Matches CPython 3.14.4 byte-for-byte.
 import operator
 
 xs = [1, 2, 3]

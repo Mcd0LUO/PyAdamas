@@ -1,4 +1,4 @@
-# int/float 互转与 str(float)
+# int/float conversion and str(float)
 print(int(2.9))
 print(int(-2.9))
 print(int(0.5))

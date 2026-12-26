@@ -1,4 +1,4 @@
-# B04：数学容器函数（list[float]/list[int] 实参面）。
+# math container functions (list[float]/list[int] arguments).
 import math
 
 xs: list[float] = [0.1, 0.2, 0.3]

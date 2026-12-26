@@ -1,4 +1,4 @@
-# 0.566：PEP 695 的泛型语法（3.12）—— 类型参数**擦除**，不做真泛型。
+# PEP 695 generic syntax (3.12) -- type parameters are **erased**, not true generics.
 
 
 class Box[T]:

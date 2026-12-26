@@ -1,11 +1,11 @@
-# P6 ③（dynattr 收尾）：静态字段经动态路径（内建 getattr 的运行期属性名 /
-# unknown 接收者属性读）进入 unknown 域时的类型转换。
+# dynattr wrap-up: type conversion when static fields enter the unknown domain via dynamic paths
+# (runtime attribute name in builtin getattr / attribute read on an unknown receiver).
 #
-# 旧行为：字段表只有 name → offset，没有类型信息。float 字段的裸 double
-# 位模式被当成整数（2.5 会打印成 4612811918334230528），bool 字段的 0/1
-# 也只是裸整数。现在定义模块出现动态属性路径时，字段条目高 8 位带上类型位：
-#   float → 读时装箱成 unknown 域的 CPYFLOAT；写时解盒成裸 double；
-#   int/bool → 读写都按机器整数（bool 的 0/1 与静态读同口径）。
+# Old behavior: field table had only name -> offset, no type info. Raw double bits of a float field
+# were treated as an int (2.5 printed as 4612811918334230528), and bool 0/1
+# were plain ints. Now, when a module has dynamic attribute paths, field entries carry type bits in the high 8 bits:
+#   float -> box to CPYFLOAT in the unknown domain on read; unbox to raw double on write;
+#   int/bool -> machine int on read and write (bool 0/1 matches static read).
 from typing import Any
 
 
@@ -20,31 +20,31 @@ s = Sample()
 k_ratio = "ratio"
 k_flag = "flag"
 k_count = "count"
-# float：旧实现打印裸位模式
+# float: old implementation printed the raw bit pattern
 print(getattr(s, k_ratio))
 print(getattr(s, k_ratio) * 2.0)
 print(getattr(s, k_ratio) + 0.25)
-# int / bool 字段
+# int / bool fields
 print(getattr(s, k_count))
 if getattr(s, k_flag):
     print("flag-true")
 else:
     print("flag-false")
-# unknown 接收者的属性读走同一条链
+# Attribute read on unknown receiver goes through the same chain
 x: Any = s
 print(x.ratio)
 print(x.count)
-# 动态写 float 字段：静态读必须得到正确的 double
+# Dynamic write to float field: static read must see the correct double
 x.ratio = 4.25
 print(s.ratio)
 print(getattr(s, k_ratio))
-# 动态写 bool：0 → 假
+# Dynamic write to bool: 0 -> false
 x.flag = 0
 if s.flag:
     print("still-true")
 else:
     print("now-false")
-# 动态写 int
+# Dynamic write to int
 x.count = 40
 print(s.count)
 # --- expect ---

@@ -1,5 +1,5 @@
-# 0.542：buffer 作类字段（S2）：标注 `buf: buffer` 必须解析成 buffer 类型，
-# 否则字段读回是 unknown，下标写会走列表路径 → 段错误。
+# buffer as a class field (S2): the annotation `buf: buffer` must resolve to the buffer type,
+# otherwise field reads yield unknown and subscript writes take the list path -> segfault.
 class W:
     buf: buffer
     def __init__(self, n: int) -> None:
@@ -14,16 +14,16 @@ w: W = W(10)
 w.buf[2] = 1.5
 print(len(w.buf), w.buf[2])
 
-# 跨语句 + 跨函数
+# across statements + across functions
 w.set(3, 2.5)
 print(w.get(3))
 
-# 跨对象
+# across objects
 v: W = W(4)
 v.buf[0] = 9.5
 print(len(v.buf), v.buf[0], w.buf[2])
 
-# 传出去再读
+# pass out then read
 def total_second(x: W) -> float:
     return x.buf[2]
 

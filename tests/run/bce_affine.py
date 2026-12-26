@@ -1,16 +1,16 @@
 # pyadamas: loop-opt
 # pyadamas: bce
-# R2b 边界消除扩展（PYADAMAS_BCE）语义回归：任意正系数仿射下标 + list[float]
-# kind4 守卫合并 + 非零 IV 初值（range(i+1, n) 形态）的循环版本化。
+# BCE extension (PYADAMAS_BCE) semantic regression: arbitrary positive-coefficient affine indexing + list[float]
+# kind4 guard merging + non-zero IV initial value (range(i+1, n) shape) loop versioning.
 #
-# 每个用例都同时覆盖「守卫通过（走 unchecked 克隆）」与「守卫失败（回退原
-# 检查循环）」两侧：越界/负下标/变长修改必须仍按 CPython 语义抛 IndexError
-# 或回绕，不能因为克隆循环算错。输出与 CPython 逐字节比对。
+# Every case covers both "guard passes (unchecked clone)" and "guard fails (fallback to
+# checked loop)": out-of-bounds/negative index/variable length changes must still raise IndexError
+# or wrap per CPython semantics; the cloned loop must not compute wrong values. Output compared byte-for-byte with CPython.
 
 
 def nbody_like() -> int:
-    # nbody 形状：list[float]（kind4）+ coeff=7；内层 j 循环 IV 初值 = i+1
-    # （非零循环不变量），体内 24 个下标访问（18 读 + 6 写）。
+    # nbody shape: list[float] (kind4) + coeff=7; inner j loop IV starts at i+1
+    # (non-zero loop invariant), body has 24 indexed accesses (18 reads + 6 writes).
     b = []
     for i in range(35):
         b.append(float(i))
@@ -30,7 +30,7 @@ def nbody_like() -> int:
                 b[j * 7 + 4] -= dy * b[i * 7 + 6] * mag
                 b[j * 7 + 5] -= dz * b[i * 7 + 6] * mag
                 acc += dx + dy + dz
-    # 形状 2：coeff=7，常量 bound=5、常量初值 0 的单层循环（9 个访问）。
+    # Shape 2: coeff=7, constant bound=5, constant initial value 0, single loop (9 accesses).
     for i in range(5):
         b[i * 7 + 3] = b[i * 7 + 3] + 0.25
         b[i * 7 + 6] = b[i * 7 + 6] - 0.5
@@ -41,7 +41,7 @@ def nbody_like() -> int:
 
 
 def affine_int() -> int:
-    # list[int]（kind0）+ coeff=7 + 常量 bound：守卫应通过。
+    # list[int] (kind0) + coeff=7 + constant bound: guard should pass.
     a = []
     for i in range(40):
         a.append(i)
@@ -54,7 +54,7 @@ def affine_int() -> int:
 
 
 def dyn_bound(n: int) -> int:
-    # 运行期 bound + coeff=1：守卫证 (n-1) < len。
+    # Runtime bound + coeff=1: guard proves (n-1) < len.
     a = []
     for i in range(n):
         a.append(i * 2)
@@ -65,7 +65,7 @@ def dyn_bound(n: int) -> int:
 
 
 def oob_upper() -> str:
-    # 上界反例：coeff=7 的区间最大下标越过 len，守卫必须失败并回退检查循环。
+    # Upper-bound counterexample: coeff=7 range max index exceeds len, guard must fail and fall back to checked loop.
     a = [10] * 20
     try:
         for i in range(6):
@@ -76,7 +76,7 @@ def oob_upper() -> str:
 
 
 def oob_small_len() -> str:
-    # 常量 bound=5 但 len 只有 3：守卫的「最大下标 < len」失败。
+    # Constant bound=5 but len is only 3: guard's "max index < len" fails.
     a = [1, 2, 3]
     try:
         for i in range(5):
@@ -87,8 +87,8 @@ def oob_small_len() -> str:
 
 
 def neg_offset_wrap() -> int:
-    # 负常量偏移（cst<0）：扩展路径保守拒绝，回退检查循环后按 CPython
-    # 负下标回绕语义执行（-2 → len-2）。
+    # Negative constant offset (cst<0): extension path conservatively rejects, falls back to checked loop
+    # and follows CPython negative index wrap semantics (-2 -> len-2).
     a = []
     for i in range(35):
         a.append(i)
@@ -99,8 +99,8 @@ def neg_offset_wrap() -> int:
 
 
 def oob_dense() -> str:
-    # 稠密循环（24 个访问）但 len 小于守卫上界：守卫失败回退检查循环，
-    # 越界那一轮仍按 CPython 语义抛 IndexError。
+    # Dense loop (24 accesses) but len below guard upper bound: guard fails, falls back to checked loop,
+    # the out-of-bounds iteration still raises IndexError per CPython semantics.
     b = []
     for i in range(30):
         b.append(float(i))
@@ -124,7 +124,7 @@ def oob_dense() -> str:
 
 
 def neg_oob() -> str:
-    # 负下标越界（-100 < -len）：仍必须抛 IndexError。
+    # Negative index out of bounds (-100 < -len): must still raise IndexError.
     a = []
     for i in range(10):
         a.append(i)
@@ -137,8 +137,8 @@ def neg_oob() -> str:
 
 
 def kind_mixed() -> int:
-    # 同一循环里两个基址槽写入种类不同（kind0 int / kind4 float）：按槽
-    # 分别守卫，两条内联存储快路径都要正确。
+    # Two base slots in the same loop with different element kinds (kind0 int / kind4 float): guard each slot
+    # separately, both inline store fast paths must be correct.
     a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     b = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5,
          8.5, 9.5, 10.5, 11.5, 12.5, 13.5, 14.5, 15.5]
@@ -151,7 +151,7 @@ def kind_mixed() -> int:
 
 
 def grows(a: list, n: int) -> int:
-    # 循环体内 append：len 不是循环不变量 ⇒ shape 分析拒绝版本化。
+    # append in loop body: len is not loop-invariant => shape analysis rejects versioning.
     for i in range(n):
         a.append(i)
         a[i] = a[i] + 1
@@ -163,7 +163,7 @@ def push(a: list, v: int) -> None:
 
 
 def grows_call(a: list, n: int) -> int:
-    # 循环体内调用会改变形状的函数 ⇒ 不能版本化。
+    # Calling a shape-changing function in the loop body => cannot version.
     for i in range(n):
         push(a, i)
         a[i] = a[i] + 1

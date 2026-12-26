@@ -1,4 +1,4 @@
-# print(bytes) / print(None) 的 rt 入口。
+# print(bytes) / print(None) rt entry points.
 print(b"abc")
 print(None)
 print(b"")

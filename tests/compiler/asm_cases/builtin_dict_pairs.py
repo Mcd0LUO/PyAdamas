@@ -1,5 +1,5 @@
-# B13 canonical：dict((k, v) 对可迭代) 构造（pa_dict_from_pairs；
-# list-of-pairs / tuple-of-pairs / dict(zip(...)) 三种实参形态）。
+# dict((k, v) pairs iterable) construction (pa_dict_from_pairs;
+# list-of-pairs / tuple-of-pairs / dict(zip(...)) argument shapes).
 def f(keys: list[str], vals: list[int]) -> None:
     d1 = dict([("a", 1), ("b", 2)])
     d2 = dict((("x", 3), ("y", 4)))

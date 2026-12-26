@@ -1,4 +1,4 @@
-# A8-3 的跨模块类属性用例：类属性（类体里不带动画的赋值）要能跨模块读。
+# A8-3 cross-module class attribute case: class attributes (unannotated assignments in the class body) must be readable across modules.
 class C:
     LIMIT = 42
     NAME = "hi"
@@ -20,4 +20,4 @@ class Sub(Base):
 
 
 class Annotated:
-    LIMIT: int = 42     # 带标注 = 实例字段，不是类属性（A8-1 的口径）
+    LIMIT: int = 42     # annotated = instance field, not a class attribute (A8-1 rule)

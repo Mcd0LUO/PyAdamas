@@ -1,4 +1,4 @@
-# 生成器体内迭代另一个生成器并 yield（for-gen 流式迭代）
+# iterate another generator inside a generator and yield (for-gen streaming iteration)
 def inner(n: int):
     for i in range(n):
         yield i + 1

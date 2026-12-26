@@ -1,4 +1,4 @@
-# 类实例切片赋值经 __setitem__ 接收 slice 对象（对应 compiler-issues #11）。
+# Class instance slice assignment passes a slice object to __setitem__ (compiler-issues #11).
 class Arr:
     data: list[float]
 

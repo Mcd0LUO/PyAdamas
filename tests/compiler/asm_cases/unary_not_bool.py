@@ -1,4 +1,4 @@
-# asm3：一元 not（un.not 的 cmp/setne/xorb 序列）与 bool 返回
+# unary not (un.not cmp/setne/xorb sequence) and bool return
 def f(a: int, b: int) -> int:
     n: int = 0
     if not a:

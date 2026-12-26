@@ -1,5 +1,5 @@
-# expect: undefined name 'short'
-# 类体是顺序求值：别名只能看到**前面**已经执行过的 def。
+# expect: unsupported: unknown name short
+# Class bodies evaluate in order: an alias only sees defs executed earlier.
 class A:
     __str__ = short
 

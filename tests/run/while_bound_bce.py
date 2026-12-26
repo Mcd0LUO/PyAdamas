@@ -1,12 +1,12 @@
-# while 循环「上界不变 ⇒ 下标上界」分析（PYADAMAS_WHILE_BCE）回归。
+# while loop "invariant upper bound => index upper bound" analysis (PYADAMAS_WHILE_BCE) regression.
 #
-# while i < n 且 n 在循环内不变、i 从 0 每轮 +1 时，体入口的 base[i] 边界检查
-# 被消除（等同 for-range 的 BCE）。本用例钉住语义等价：
-#   1. 队列前进形态（读 + 覆盖 + 截断）；
-#   2. 空表 / 单元素边界；
-#   3. 体内改长度的 while（落回带检查路径）；
-#   4. 多块循环体 / continue；
-#   5. 元组字段访问与 while + len 的混合。
+# When while i < n with n invariant in loop and i starts at 0 increments by 1 each round, bounds check for base[i] at body entry
+# is eliminated (same as for-range BCE). This case pins semantic equivalence:
+#   1. queue advance shape (read + overwrite + truncate);
+#   2. empty table / single element boundaries;
+#   3. while modifying length in body (falls back to checked path);
+#   4. multi-block loop body / continue;
+#   5. tuple field access mixed with while + len.
 
 def q1() -> int:
     pending = []

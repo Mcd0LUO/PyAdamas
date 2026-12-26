@@ -1,4 +1,4 @@
-# os.stat_result 纳秒时间字段：st_atime_ns / st_mtime_ns / st_ctime_ns。
+# os.stat_result nanosecond time fields: st_atime_ns / st_mtime_ns / st_ctime_ns.
 import os
 import shutil
 import tempfile

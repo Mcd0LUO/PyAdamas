@@ -1,8 +1,8 @@
-# P5（dynattr 收尾）：unknown 静态类型接收者的运行期属性钩子。
+# P5 (dynattr wrap-up): runtime attribute hooks for unknown static type receivers.
 #
-# `x: Any = obj` 之后所有读取都走 pa_dyn_get_attr（运行期按名字查 MRO 字段表）。
-# P3 的缺口：这条路径只有字段查询，既不看实例 dict，也不调 __getattr__，
-# 于是「Any 变量上的动态属性」比「已知类型变量」少一截语义。
+# After `x: Any = obj`, all reads go through pa_dyn_get_attr (runtime name lookup in MRO field table).
+# Gap from P3: this path only queried fields, neither instance dict nor __getattr__,
+# so dynamic attributes on Any variables had less semantics than on known-type variables.
 from typing import Any
 
 
@@ -16,12 +16,12 @@ class Proxy:
 
 p = Proxy(5)
 x: Any = p
-# 字段：旧路径（MRO 字段表）
+# Field: old path (MRO field table)
 print(x.base)
-# 缺失属性：运行期 __getattr__ 钩子
+# Missing attribute: runtime __getattr__ hook
 print(x.nope)
 print(x.nope + 5)
-# 实例 dict 优先：typed 接收者上 setattr 后，Any 变量读同一个实例
+# Instance dict takes priority: after setattr on typed receiver, Any variable reads same instance
 setattr(p, "extra", 99)
 print(x.extra)
 print(x.extra + 1)
@@ -36,7 +36,7 @@ q = Plain()
 setattr(q, "w", 4)
 y: Any = q
 print(y.v)
-# 没有 __getattr__ 的类：Any 变量上的 dict 命中也应读到（旧实现 AttributeError）
+# Class without __getattr__: dict hit on Any variable must also work (old impl raised AttributeError)
 print(y.w)
 print(y.w + 1)
 
@@ -52,7 +52,7 @@ class All:
 a = All()
 setattr(a, "extra", 7)
 z: Any = a
-# __getattribute__ 覆盖所有读：Any 路径同样以它为准（dict/getattr 都不参与）
+# __getattribute__ overrides all reads: Any path follows it too (dict/getattr not involved)
 print(z.anything)
 print(z.extra)
 # --- expect ---

@@ -1,4 +1,4 @@
-# io 用例：str 方法子集 + list[str]
+# io case: str method subset + list[str]
 import sys
 
 def classify(c: str) -> bool:

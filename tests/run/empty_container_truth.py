@@ -1,6 +1,6 @@
-# 空容器的真值判断（3.12 的 -O0 崩溃候选）：list/dict/set/str/tuple 全族。
-# 这条同时进 tests/opt_levels.sh（-O0 / -O1 / -O2 都跑），钉住「空容器的 data
-# 指针即使为 NULL 也不能被当数组解引用」。
+# Truthiness of empty containers (-O0 crash candidate): list/dict/set/str/tuple family.
+# This also runs in tests/opt_levels.sh (-O0 / -O1 / -O2), pinning that an empty container's data
+# pointer, even when NULL, must not be dereferenced as an array.
 
 
 def truthy_list(xs: list[int]) -> str:

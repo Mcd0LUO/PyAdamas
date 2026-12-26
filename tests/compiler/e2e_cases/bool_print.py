@@ -1,4 +1,4 @@
-# bool 表达式打印（CPython 的 True/False）
+# bool expression printing (CPython True/False)
 print(True)
 print(False)
 print(1 == 1)

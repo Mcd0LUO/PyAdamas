@@ -1,4 +1,4 @@
-# io 用例：读源码 -> 逐字符扫描（词法雏形：IDENT/NUM/OP/WS）
+# io case: read source -> char-by-char scan (tokenizer sketch: IDENT/NUM/OP/WS)
 import sys
 
 def is_ident_start(c: str) -> bool:

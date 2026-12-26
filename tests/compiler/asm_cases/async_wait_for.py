@@ -1,5 +1,5 @@
-# T-COV B07：asyncio.wait_for（i1f1 编组：协程指针 + double 秒数）在
-# await 位置；结果类型 = 被等待协程的元素类型。
+# asyncio.wait_for (i1f1 signature: coroutine pointer + double seconds) in
+# await position; result type = element type of the awaited coroutine.
 import asyncio
 
 

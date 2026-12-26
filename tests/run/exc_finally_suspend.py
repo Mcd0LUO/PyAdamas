@@ -1,4 +1,4 @@
-# finally 内的裸 raise 跨 yield 保留原异常，但调用者仍看到自己的异常。
+# A bare raise in finally across a yield preserves the original exception, but the caller still sees its own exception.
 def gen() -> int:
     try:
         raise ValueError("first")

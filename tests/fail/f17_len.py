@@ -1,2 +1,2 @@
-# expect: has no len()
+# expect: unsupported: len on int
 n = len(5)

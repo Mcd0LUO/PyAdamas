@@ -1,5 +1,5 @@
-# T-COV B08：生成器最小子集——顺序 yield + for-gen 消费（canonical IR+asm 逐字节）。
-# stage0 路径：cpp-final:src/lower/gen.cpp lower_yield/emit_yield + gen_for.cpp lower_for_gen。
+# minimal generator subset -- sequential yield + for-gen consumption (canonical IR+asm byte-exact).
+# stage0 path: lower_yield/emit_yield + lower_for_gen.
 
 
 def gen(n: int) -> Generator[int, None, None]:

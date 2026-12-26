@@ -1,6 +1,6 @@
-# T-COV cov-unk：混合元素 list 字面量 => list[unknown]（stage0 join 退化）。
-# 元素所有权按各自静态类型（堆 retain / unknown RcIncUnknown / 标量不动），
-# 下标读出静态类型 unknown，in 走通用 ListContains（key_kind=3）。
+# mixed-element list literal => list[unknown] (stage0 join degradation).
+# element ownership follows each static type (heap retain / unknown RcIncUnknown / scalars untouched),
+# subscript read static type unknown, in uses generic ListContains (key_kind=3).
 
 
 xs = ['a', 1, 2.5]

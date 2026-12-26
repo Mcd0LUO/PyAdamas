@@ -1,5 +1,5 @@
-# cov-set canonical：dict 方法余项（copy/update/pop/popitem/keys/views/
-# fromkeys/dict(d)/dict(**kwargs)/dict(pairs)/{**a} 解包）。
+# remaining dict methods (copy/update/pop/popitem/keys/views/
+# fromkeys/dict(d)/dict(**kwargs)/dict(pairs)/{**a} unpacking).
 d: dict[str, int] = {"a": 1, "b": 2}
 e = d.copy()
 e["c"] = 3

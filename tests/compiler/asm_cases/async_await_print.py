@@ -1,4 +1,4 @@
-# T-COV async：print(await f(x))（挂起点位于 print.item 块）。
+# async: print(await f(x)) (suspension point in print.item block).
 import asyncio
 
 

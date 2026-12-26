@@ -1,5 +1,5 @@
-# fractions.Fraction 的一元运算（0.952 起支持 __neg__/__pos__/__abs__/__float__）。
-# 输出与 CPython 逐字节一致。
+# fractions.Fraction unary operations (supports __neg__/__pos__/__abs__/__float__).
+# Output matches CPython byte for byte.
 from fractions import Fraction
 
 a = Fraction(3, 4)

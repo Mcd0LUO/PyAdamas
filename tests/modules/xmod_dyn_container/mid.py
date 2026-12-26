@@ -1,5 +1,5 @@
-# 0.875：BUG_XMOD_CONTAINER 的原始形状——跨模块 unknown 容器元素 + 动态方法调用。
-# 契约要求动态值显式标注 Any；元素在运行期按名字解析方法（单态 cache）。
+# BUG_XMOD_CONTAINER original shape: cross-module unknown container element + dynamic method call.
+# Contract requires dynamic values annotated Any; element resolves methods by name at runtime (mono cache).
 from defs import Box
 
 

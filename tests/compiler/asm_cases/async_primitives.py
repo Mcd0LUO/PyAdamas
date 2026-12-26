@@ -1,5 +1,5 @@
-# T-COV B07：asyncio 原语构造表（Future/Event/Lock/Queue/Semaphore/
-# TaskGroup/timeout）的 IR 形态与 asyncio.* 类型文本。
+# asyncio primitive constructors (Future/Event/Lock/Queue/Semaphore/
+# TaskGroup/timeout) IR shape and asyncio.* type text.
 import asyncio
 
 

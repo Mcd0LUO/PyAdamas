@@ -1,5 +1,5 @@
-# covunk：sorted 的元素 kind 面 —— str/float/big 各自走 pa_sorted_list 的
-# kind 实参（2/1/4）；big 的第三实参是类型描述串 "b"。
+# sorted element kind surface -- str/float/big each pass pa_sorted_list
+# kind argument (2/1/4); big's third arg is type descriptor "b".
 ws: list[str] = ["bb", "a", "ccc"]
 print(sorted(ws))
 fs: list[float] = [2.5, -1.5, 0.5]

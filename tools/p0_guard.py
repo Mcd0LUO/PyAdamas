@@ -30,7 +30,7 @@ Options:
 
 check criteria (per case):
   1) reference: `reference build -O<N>` output stdout+rc matches the case's embedded `# --- expect ---`
-     byte-for-byte (= case passes on the reference compiler; same behavior as run_tests);
+     byte-for-byte (= case passes on the reference compiler; same behavior as the tests/run harness);
   2) wrapper: `tools/pyadamas_selfhost.sh build` (self-host first, fall back to the old compiler on
      failure/inequivalence) output stdout+rc equals the reference (PA automatic fallback);
   3) direct: seed canonical .s + cc(rt.o) output compared against the reference. Equal = that P0 class
@@ -191,7 +191,7 @@ def show_diff(want_rc: int, want: str, got_rc: int, got: str, tag: str = "") -> 
 
 
 def parse_expect(path: Path) -> str | None:
-    """Same behavior as tests/run_tests.sh: after the marker, strip leading '#' and one space per line."""
+    """After the `# --- expect ---` marker, strip a leading '#' and one optional space per line."""
     lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
     try:
         idx = next(i for i, ln in enumerate(lines) if ln.rstrip("\n") == EXPECT_MARK)

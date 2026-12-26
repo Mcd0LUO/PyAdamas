@@ -1,6 +1,6 @@
-# cov-exc2：isinstance 的异常类目标（内建名/自定义平异常类/富异常实例）。
-# 内建名目标：静态类型是异常值 → 运行期 pa_is_exc 按异常父子链判；
-# 静态已知非异常类型 → 常量折叠 false（stage0 同口径，实参不求值）。
+# isinstance with exception class target (builtin name / flat custom class / rich exception instance).
+# builtin name target: static type is an exception -> runtime pa_is_exc checks the exception chain;
+# statically known non-exception type -> constant-folded false (arg not evaluated, stage0 same).
 class MyErr(Exception):
     pass
 

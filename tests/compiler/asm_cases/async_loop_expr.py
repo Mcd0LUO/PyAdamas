@@ -1,4 +1,4 @@
-# B07：协程里的 while/for-range 与循环内 await（帧水位用 gen_mark）。
+# while/for-range and await inside a coroutine loop (frame watermark via gen_mark).
 import asyncio
 
 

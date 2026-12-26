@@ -1,4 +1,4 @@
-# list[int] 字面量 / 下标读 / 下标写 / len / 负下标
+# list[int] literal / index read / index write / len / negative index
 xs: list[int] = [5, 6, 7, 8]
 print(len(xs))
 print(xs[0])

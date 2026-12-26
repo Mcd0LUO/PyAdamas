@@ -1,4 +1,4 @@
-# canonical：模块类 io.StringIO/BytesIO —— extern ctor + vcall 方法表 + property。
+# canonical: module classes io.StringIO/BytesIO -- extern ctor + vcall method table + property.
 import io
 
 s = io.StringIO()

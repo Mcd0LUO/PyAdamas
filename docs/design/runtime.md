@@ -776,7 +776,7 @@ Reference counting immediately frees non-cyclic garbage, so the collector only h
 
 **Incremental marking (phase 1, opt-in)**: with `PYADAMAS_GC_INCR_MARK=1`, major goes "root scan snapshot once -> `gc_incr_state=1` sliced marking (`GC_MARK_BUDGET = 64`) -> synchronous sweep after drain -> `gc_incr_finish`", with:
 
-- **Yuasa deletion barrier (shade-on-delete)**: when `gc_phase == GC_PHASE_INCR_MARK`, objects whose RC dec reaches zero are not freed immediately; they are shaded into the mark queue, `DEFER` is set, and they are registered in `gc_pend`, released together at cycle end (fixes UAFs such as 13_gc and missed frees such as 174);
+- **Yuasa deletion barrier (shade-on-delete)**: when `gc_phase == GC_PHASE_INCR_MARK`, objects whose RC dec reaches zero are not freed immediately; they are shaded into the mark queue, `DEFER` is set, and they are registered in `gc_pend`, released together at cycle end (fixes UAFs such as gc_cycle_collector and missed frees such as 174);
 - **Dijkstra insertion barrier**: `pa_gc_write_barrier` (4096-entry buffer) shades new values written during marking; effective at runtime only when `gc_incr_state==1`. **IR emission is compile-time gated** by `PYADAMAS_GC_BARRIER=1` (the old C++ implementation was `gc_barrier` in `cpp-final:src/lower/impl_rc.h`; the native self-hosted tree does not implement that gate yet, and the runtime entry `pa_gc_write_barrier` is retained), **default off -> generated asm byte-identical (26 hot benchmarks protected by construction)**; currently emitted only for **instance field writes** (container/slot write paths not connected; phase 1 is still a prototype).
 - **mark assist**: `gc_incr_step` hooks into allocation points with a bounded budget per call, spreading long pauses into small steps (same thread, not another core).
 
@@ -820,9 +820,8 @@ Manual verification commands (use a separate Debug build directory; the official
 ```bash
 cmake -S . -B build/gc -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/gc -j4
-PYADAMAS_TEST_JOBS=4 bash tests/run_tests.sh build/gc build/gc/pyadamas
-PYADAMAS_GC_CONSERVATIVE=1 PYADAMAS_TEST_JOBS=4 \
-    bash tests/run_tests.sh build/gc build/gc/pyadamas
+python3 tools/compile_suite.py --compiler build/gc/pyadamas --runtime build/gc/rt.o --jobs 4
+bash tests/gc_conservative.sh build/gc build/gc/pyadamas
 ./build/gc/pyadamas build -o /tmp/stress stress.py
 python3 -c 'import resource,subprocess
 def lim(): resource.setrlimit(resource.RLIMIT_AS,(16<<20,16<<20))

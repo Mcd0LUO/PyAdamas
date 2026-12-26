@@ -1,10 +1,10 @@
-# borrow × B2 原地后缀收缩：队列前进形态的借用槽回归钉子。
+# borrow x B2 in-place suffix shrink: regression anchor for the borrow slot in a queue-advance pattern.
 #
-# `pending` 是本地新分配列表（borrow 根 FRESHLOCAL），`pending.append` 只增；
+# `pending` is a freshly allocated local list (borrow root FRESLOCAL); `pending.append` only grows;
 # `rest = []; for k in range(head, n): rest.append(pending[k]); pending = rest`
-# 被 B2 改写成 pa_list_self_suffix（原地收缩，释放前缀元素）。每轮从 pending
-# 读出的 item 只作 tuple[i] 只读访问 → 借用槽免每轮 inc/dec。安全性依赖
-# shrink liveness：收缩之后、重新赋值之前不得再读 item。
+# is rewritten by B2 into pa_list_self_suffix (in-place shrink, releasing prefix elements). Each round
+# reads item from pending only for read-only tuple[i] access -> borrow slot avoids per-round inc/dec. Safety relies on
+# shrink liveness: after shrinking and before reassignment, item must not be read again.
 #
 # pyadamas: borrow
 N = 3000

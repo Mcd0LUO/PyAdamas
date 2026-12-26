@@ -1,4 +1,4 @@
-# asm3：print 多实参 + 表达式混合（print(int) 分组块）
+# print multiple args + mixed expressions (print(int) grouped block)
 def calc(a: int, b: int) -> int:
     return (a + b) * (a - b) // 3
 

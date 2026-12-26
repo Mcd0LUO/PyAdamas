@@ -1,4 +1,4 @@
-# io 用例：append 模式（open 'a'）
+# io case: append mode (open 'a')
 import sys
 
 def main() -> int:

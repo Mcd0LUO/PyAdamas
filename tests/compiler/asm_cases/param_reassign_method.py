@@ -1,4 +1,4 @@
-# 方法里改写 str 形参（方法体同口径）
+# str parameter rewritten in a method (same semantics in method body)
 import sys
 
 class Box:

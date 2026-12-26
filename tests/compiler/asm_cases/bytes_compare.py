@@ -1,4 +1,4 @@
-# T-COV：bytes 的 ==/!=（IR 同为 cmp.*，后端 pa_bytes_eq 比较内容）。
+# bytes ==/!= (same cmp.* IR, backend pa_bytes_eq compares contents).
 a = bytes([1, 2, 3])
 b = bytes([1, 2, 3])
 c = bytes([1, 2])

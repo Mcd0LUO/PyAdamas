@@ -8,10 +8,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 
 for i in $(seq 1 5); do
-    "$PY" build --rebuild tests/run/115_hashlib.py -o "$BUILD/cache_race_h$i" \
+    "$PY" build --rebuild tests/run/stdlib_hashlib_digests.py -o "$BUILD/cache_race_h$i" \
         >"$BUILD/cache_race_h$i.log" 2>&1 &
     p1=$!
-    "$PY" build --rebuild tests/run/116_hmac.py -o "$BUILD/cache_race_m$i" \
+    "$PY" build --rebuild tests/run/stdlib_hmac_vectors.py -o "$BUILD/cache_race_m$i" \
         >"$BUILD/cache_race_m$i.log" 2>&1 &
     p2=$!
     if ! wait "$p1"; then

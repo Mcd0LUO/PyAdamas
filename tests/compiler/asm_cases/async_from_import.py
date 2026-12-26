@@ -1,5 +1,5 @@
-# T-COV B07：from asyncio import gather/run/sleep 的绑定名调用（全局类型
-# 文本按 builtin_sigs.cpp；调用走 asyncio 专路径，与 asyncio.<member> 同形）。
+# from asyncio import gather/run/sleep bound-name calls (global type
+# text follows builtin sigs; calls use the asyncio path, same shape as asyncio.<member>).
 from asyncio import gather, run, sleep
 
 

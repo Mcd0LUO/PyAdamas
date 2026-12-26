@@ -1,5 +1,5 @@
-# P0：for-range 循环体产生临时堆值时，stage0 保留循环水位 mark/cleanup
-# （body/incr/orelse/end 各一条）；净 push 为 0 时整条脚手架删除（对照分支）。
+# when a for-range body produces temporary heap values, stage0 keeps loop watermark mark/cleanup
+# (one each at body/incr/orelse/end); whole scaffolding removed when net push is 0 (control branch).
 out = []
 for i in range(4):
     out.append(str(i))

@@ -1,5 +1,5 @@
-# T-COV B04：itertools 原生成员 chain/islice（stage0 import_native_iter.cpp）。
-# 结果用 list() 包一层（pyadamas 的 itertools 返回 list；CPython 是迭代器）。
+# itertools native members chain/islice.
+# results wrapped in list() (pyadamas itertools returns list; CPython returns iterators).
 import itertools
 
 a: list[int] = [1, 2, 3]

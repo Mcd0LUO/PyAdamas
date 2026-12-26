@@ -51,9 +51,9 @@ Encoding of dynamic values in an 8-byte machine word:
 
 ## Verified dynamic-domain matrix
 
-Regression tests: `tests/run/dynamic_none_bool_identity.py` (also in
-`tests/gate/quick.list`), plus updated expectations in
-`tests/run/dynamic_integer_boxes.py` and `tests/run/517_json_dynamic.py`.
+Regression tests: `tests/run/dynamic_none_bool_identity.py`, plus updated
+expectations in `tests/run/dynamic_integer_boxes.py` and
+`tests/run/json_parse_stringify_dynamic.py`.
 
 Coverage:
 

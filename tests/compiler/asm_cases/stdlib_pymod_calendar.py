@@ -1,4 +1,4 @@
-# canonical：纯 Python stdlib 源模块（calendar）—— 模块常量 + int 形参函数。
+# canonical: pure Python stdlib source module (calendar) -- module constants + int-param functions.
 import calendar
 
 print(calendar.isleap(2024))

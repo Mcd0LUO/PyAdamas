@@ -1,4 +1,4 @@
-# print 多参数 / 空 print / int-float-str 混合
+# print multiple args / empty print / int-float-str mix
 print()
 print(1)
 print(1, 2)

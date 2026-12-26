@@ -1,4 +1,4 @@
-# io 用例：open 不存在的文件 -> 未捕获异常（stdout 前缀一致，rc=1）
+# io case: open missing file -> uncaught exception (same stdout prefix, rc=1)
 import sys
 
 def main() -> int:

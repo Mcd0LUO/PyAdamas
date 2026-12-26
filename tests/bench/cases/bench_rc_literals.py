@@ -1,4 +1,4 @@
-"""RC 基准：含新值的 list / tuple / dict 字面量构造。"""
+"""RC benchmark: list / tuple / dict literal construction with fresh values."""
 total = 0
 i = 0
 while i < 10000:

@@ -1,4 +1,4 @@
-"""RC/GC 基准：短命对象环，只能靠循环收集器回收。"""
+"""RC/GC benchmark: short-lived object cycles, reclaimable only by the cycle collector."""
 class Node:
     def __init__(self, v: int) -> None:
         self.v = v

@@ -1,6 +1,6 @@
-# 跨模块 union 形参与类对象（0.527 P0-B）：接口编码必须保留联合成员表与 ClassObj。
-# 修前：`a.add(2.0)` 会退化成 unknown 回填，第二次 `a.add(Value(...))` 直接报
-# 「used with both float and non-float values」；类对象别名 `P = Value` 也拿不到构造器。
+# Cross-module union params and class objects (P0-B): interface encoding keeps union members and ClassObj.
+# Before: a.add(2.0) degraded to unknown backfill, then a.add(Value(...)) failed with
+# "used with both float and non-float values"; class alias P = Value had no constructor either.
 from value import Value
 
 a: Value = Value(3.0)

@@ -1,6 +1,6 @@
-# sys.exit(str)：CPython 语义 = 把 str 打到 stderr（带换行）后 exit(1)。
-# 同时钉住 sys.exit 的 noreturn 流语义：`if not m: sys.exit(...)` 之后的 m
-# 一定非 None（re.search 的 Optional[Match] 窄化）。
+# sys.exit(str): CPython semantics = print str to stderr (with newline) then exit(1).
+# Also pins sys.exit noreturn flow semantics: after `if not m: sys.exit(...)`, m
+# is definitely not None (re.search Optional[Match] narrowing).
 import re
 import subprocess
 import sys

@@ -1,5 +1,5 @@
-# cover1 canonical：模块类 __iter__ 返回 unknown（object）→ AnyIterList +
-# list[unknown] 的 for 循环（与 tests/run/393 的 ConfigParser 迭代同形）。
+# module class __iter__ returning unknown (object) -> AnyIterList +
+# list[unknown] for loop (same shape as ConfigParser iteration fixture).
 import configparser
 
 c = configparser.ConfigParser()

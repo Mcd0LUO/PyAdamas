@@ -1,10 +1,10 @@
-"""f-string 的 Path/容器格式化 + open() 的 unknown 路径（R21 selfhost10）。
+"""f-string Path/container formatting + open() unknown path.
 
-覆盖：
-  - f"{path}"（pathlib.Path）：CPython 走 str(path)，取底层路径串；
-  - f"{list/dict/set/bytes}"：str(x) = repr(x)（运行期探针 repr / 静态专用入口）；
-  - open(<unknown 域路径>)：argparse 的 Namespace 属性是动态的，open 的路径
-    静态类型 unknown；运行期按 str/Path 探针取路径（pa_any_path_str）。
+Covers:
+  - f"{path}" (pathlib.Path): CPython uses str(path), takes underlying path string;
+  - f"{list/dict/set/bytes}": str(x) = repr(x) (runtime repr probe / static dedicated entry);
+  - open(<unknown-domain path>): argparse Namespace attrs are dynamic, open path has
+    static type unknown; runtime takes path via str/Path probe (pa_any_path_str).
 """
 
 import os
@@ -27,7 +27,7 @@ def main() -> None:
     print(f"empty={empty}")
     n = 3
     print(f"n={n} p2={p.name}")
-    # open(unknown)：模拟 argparse 的 Namespace 属性（静态 unknown 域）。
+    # open(unknown): simulate argparse Namespace attr (static unknown domain).
     tmp = f"/tmp/pa_open_any_path_{os.getpid()}.txt"
     path: object = tmp
     with open(path, "w", encoding="utf-8") as f:

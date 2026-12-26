@@ -1,6 +1,6 @@
-# A8-4 的单文件口径：enum 类对象的 len() 与迭代（导入类走同一套判断）。
-# len(Color) 在 0.653 之前是 typecheck 拒绝（object of type 'type[Color]'）,
-# 现在按成员个数返回，CPython 口径。
+# Single-file check of enum class len() and iteration (imported classes use the same check).
+# len(Color) was rejected by typecheck before (object of type 'type[Color]'),
+# now returns the member count, matching CPython.
 from enum import Enum
 
 class Color(Enum):

@@ -1,4 +1,4 @@
-# 0.562：.cpya 里声明的 C struct 可以构造（值语义 + C 布局）。
+# C structs declared in .cpya can be constructed (value semantics + C layout).
 cimport szstruct as c
 
 p = c.pair(3.0, 4.0)

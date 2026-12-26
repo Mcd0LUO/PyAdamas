@@ -1,4 +1,4 @@
-# T-COV async：挂起点在 if 分支里（续跑块嵌在分支内）。
+# async: suspension point inside an if branch (resume block nested in branch).
 import asyncio
 
 

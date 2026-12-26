@@ -1,6 +1,6 @@
-# P35-B：消费侧 async with 中 async for 提前 break，先退出 async with；
-# 随后显式 aclose 异步生成器，其 finally 恰好执行一次。
-# 注意：async with 位于普通协程（消费者），不是异步生成器内部。
+# P35-B: breaking out of an async for inside a consumer async with exits the async with first;
+# then explicitly aclose the async generator so its finally runs exactly once.
+# Note: the async with is in a normal coroutine (consumer), not inside the async generator.
 import asyncio
 
 

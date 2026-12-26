@@ -1,9 +1,9 @@
-# P35-B: 取消发生在 async with 体的 await 上时，取消展开必须驱动
-# __aexit__ 协程；__aexit__ 内部可以继续 await。返回 False 时原
-# CancelledError 继续向外传播。
+# Cancel while awaiting in an async with body must drive the __aexit__
+# coroutine during unwinding; __aexit__ may await further. Returning False lets the
+# original CancelledError propagate out.
 #
-# 时间窗只用于保证任务已经进入 with 体：worker 进入后在 0.02s 睡眠，
-# main 在 0.01s 后取消；打印顺序不依赖具体墙钟值。
+# Timing only ensures the task has entered the with body: worker sleeps 0.02s after
+# entering, main cancels after 0.01s; printed order does not depend on wall clock.
 import asyncio
 
 

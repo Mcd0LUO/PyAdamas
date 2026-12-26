@@ -1,27 +1,27 @@
-# FileLike 传给 file 形参必须工作 —— **不依赖 lang_gaps**。
+# FileLike passed to a file parameter must work -- **without lang_gaps**.
 #
-# 缺陷（0.951 修）：类方法的「限定名.方法名→槽」登记整段挂在
-# `if (opts_.lang_gaps)` 下，而 file 协议泛化（跨模块传 StringIO 给
-# `f: file`）正依赖那张表。于是：
+# Defect (fixed): class method "qualified name.method name -> slot" registration was entirely under
+# `if (opts_.lang_gaps)`, while file protocol generalization (passing StringIO across modules to
+# `f: file`) depended on that table. So:
 #
 #   import csv, io
 #   csv.reader(io.StringIO('a,b\n1,2\n'))
 #     -> pyadamas: uncaught AttributeError: object has no attribute 'read'
 #
-# 修法：带 read+write 方法面的类（FileLike）无条件登记方法表。
+# Fix: classes with read+write method surface (FileLike) register method table unconditionally.
 #
-# ## 本用例的注释里不能出现那个触发词
+# ## This case's comments must not contain that trigger word
 #
-# 因为 build 侧 `program_wants_lang_gaps()` 用**源码纯文本搜索**判断要不要
-# 打开 lang_gaps —— 注释和字符串里的词也会命中。
+# because build-side program_wants_lang_gaps() uses **plain source text search** to decide whether
+# to enable lang_gaps -- words in comments and strings match too.
 #
-#     # 注释里写了那个词   -> 程序正常（bug 被掩盖）
-#     # 注释里没有         -> 程序崩溃
+#     # comment contains that word   -> program works (bug masked)
+#     # comment does not contain it  -> program crashes
 #
-# 这个文本启发式本身就是假阳性/假阴性的来源，但本轮只修「FileLike 不该
-# 依赖它」；启发式本身另案。所以这里刻意不写那个词，否则用例抓不住 bug。
+# This text heuristic itself causes false positives/negatives, but only "FileLike must not
+# depend on it" is fixed here; heuristic tracked separately. Deliberately no trigger word here so the case catches the bug.
 #
-# 已用改动前的代码验证过：本文件确实崩溃。
+# Verified with pre-fix code: this file indeed crashed.
 
 import csv
 import io

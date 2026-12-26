@@ -1,11 +1,11 @@
-# P2-C2：跨模块 setattr —— 定义模块**自己**开启动态属性槽（§2c 的正确半边）。
+# P2-C2: cross-module setattr -- the defining module opens the dynamic attribute slot itself.
 #
-# 动态属性槽（needs_dict）在定义模块 lower 的 collect_classes 里按本地类链算
-# dict_off。所以只有定义模块自己的 front 置过 needs_dict（这里是 put() 里的
-# setattr(self, ...)，cpp-final:src/typecheck/builtin.cpp:554），导入方对实例 setattr/动态读
-# 才安全。反过来「定义模块没开槽、只有导入方写」会命中运行期 panic
-# （`setattr() on an object without dynamic attributes`，见 historical design notes §2c）；
-# 那条路径没法写成期望输出的正例，未在本用例断言。
+# The dynamic attribute slot (needs_dict) computes dict_off from the local class chain in
+# the defining module's lower collect_classes. So only when the defining module's frontend
+# set needs_dict (here setattr(self, ...) in put(), see src/typecheck/builtin.cpp) is
+# importer setattr/dynamic read safe. The reverse (importer writes, defining module
+# did not open the slot) hits the runtime panic (setattr() on an object without
+# dynamic attributes, see design notes section 2c); not asserted as a positive case here.
 class Store:
     def __init__(self, tag: int) -> None:
         self.tag: int = tag

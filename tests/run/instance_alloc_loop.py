@@ -1,4 +1,4 @@
-# 实例分配循环（P2-C）：创建 / 字段读写 / 异常路径。与 CPython 逐字节一致。
+# Instance allocation loop (P2-C): create / field read-write / exception path. Matches CPython byte-for-byte.
 class V:
     def __init__(self, x: float) -> None:
         self.x = x

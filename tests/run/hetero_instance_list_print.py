@@ -1,5 +1,5 @@
-# BUG-3：无公共基类的异构类实例放进容器，print 输出裸指针（元素类型降级成
-# unknown，运行期 repr 探测认不出实例）。修复后按元素真实类调 __repr__/__str__。
+# BUG-3: heterogeneous class instances with no common base in a container printed raw pointers (element type
+# degraded to unknown, runtime repr probe did not recognize instances). Fixed to call __repr__/__str__ by real class.
 class A:
     def __repr__(self) -> str:
         return 'A()'
@@ -25,16 +25,16 @@ print(d)
 nested = [[A(), B()], [B(), A()]]
 print(nested)
 
-# 裸 print 走 str 语义（先 __str__ 再 __repr__）
+# Plain print uses str semantics (__str__ first, then __repr__)
 print(StrOnly())
 
-# 混入标量时同一容器逐元素分派
+# Mixed scalars in the same container dispatch per element
 print([1, A()])
 print([A(), 'x'])
 
-# 没有 __str__/__repr__ 的类：打出 <X object>（与 09_class.py 的
-# class_default_str 同形；CPython 是 <X object at 0x...>，本仓库文档化的缺省
-# repr 形状差异）。至少不再是裸指针。
+# Class without __str__/__repr__: prints <X object> (same shape as class_default_str
+# in class_vtable_polymorphism.py; CPython prints <X object at 0x...>, a documented default
+# repr shape difference here). At least no longer a raw pointer.
 print([A(), Plain()])
 
 # --- expect ---

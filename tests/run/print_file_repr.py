@@ -1,4 +1,4 @@
-# 0.608：print(..., file=f) 的 repr 语义 —— 容器里的字符串要带引号（与 stdout 一致）
+# print(..., file=f) repr semantics -- strings in containers need quotes (same as stdout)
 f = open('/tmp/pa_print_repr.txt', 'w')
 print([1, "a", 2.5], file=f)
 print(("s", 3), file=f)

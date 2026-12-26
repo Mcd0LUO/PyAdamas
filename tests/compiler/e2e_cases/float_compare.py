@@ -1,4 +1,4 @@
-# float 比较（含 int 混合、负值、相等）
+# float comparisons (with int mix, negatives, equality)
 a: float = 1.5
 b: float = -2.5
 print(a < 2.0)

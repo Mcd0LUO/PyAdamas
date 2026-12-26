@@ -1,7 +1,7 @@
-# `dict(other_dict)` 拷贝构造（0.952）。
+# `dict(other_dict)` copy construction.
 #
-# 原来报 `dict() cannot iterate over 'dict[...]'` —— 而 `dict(d)` 是 CPython 里
-# 拷贝字典的标准写法。结果是**浅拷贝**（与 CPython 一致）。
+# Previously reported `dict() cannot iterate over 'dict[...]'` -- yet `dict(d)` is the standard
+# dict copy idiom in CPython. The result is a **shallow copy** (matching CPython).
 d = {'a': 1}
 e = dict(d)
 e['b'] = 2
@@ -9,7 +9,7 @@ print(sorted(d.items()), sorted(e.items()))
 
 print(dict({}))
 
-# 拷贝后改副本不影响原字典
+# Mutating the copy does not affect the original dict
 src = {'k': 'v'}
 dst = dict(src)
 dst['k'] = 'changed'

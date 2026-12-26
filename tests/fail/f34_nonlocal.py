@@ -1,3 +1,3 @@
-# expect: no binding for nonlocal 'x' found
+# expect: unsupported: nonlocal outside immediate parent x
 def f() -> None:
     nonlocal x

@@ -1,4 +1,4 @@
-# 网关：import random 标量成员（seed 缺省实参 = INT64_MIN 哨兵）
+# import random scalar members (seed default = INT64_MIN sentinel)
 import random
 
 def main() -> int:

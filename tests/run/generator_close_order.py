@@ -1,4 +1,4 @@
-# close() 的清理顺序：yield from 链由内到外，重复 close / 已耗尽 / 未启动都不应重跑 finally。
+# close() cleanup order: yield from chain from inner to outer; repeated close / exhausted / not started must not rerun finally.
 
 order = []
 
@@ -29,7 +29,7 @@ print(next(it))
 it.close()
 print(order)
 
-# 重复 close：已经关闭的生成器直接返回，不再跑 finally。
+# Repeated close: an already-closed generator returns directly without rerunning finally.
 it.close()
 print(order)
 
@@ -51,7 +51,7 @@ except StopIteration:
     print("StopIteration")
 print(exhausted)
 
-# 正常耗尽后再 close 同样是空操作。
+# close after normal exhaustion is also a no-op.
 g.close()
 print(exhausted)
 

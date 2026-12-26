@@ -1,4 +1,4 @@
-# 跨模块 setattr：定义模块自己开 dict 后，导入方 setattr / 直写 / 动态读全通。
+# Cross-module setattr: once the defining module opens the dict, importer setattr/direct write/dynamic read work.
 import setmod
 from setmod import Store
 
@@ -14,7 +14,7 @@ print(hasattr(s, "n"), hasattr(s, "zzz"))
 print(getattr(s, "zzz", -1))
 d = vars(s)
 print(len(d), d["tag"], d["n"], d["x"], d["y"])
-# 多实例隔离：动态字典挂在实例上，不串
+# Instance isolation: the dynamic dict lives on the instance, no leakage
 t: Store = Store(2)
 print(t.tag, hasattr(t, "x"))
 t.x = 10

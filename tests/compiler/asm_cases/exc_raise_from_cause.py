@@ -1,4 +1,4 @@
-# raise ... from / from None：cause 链（stage0 的 RaiseValueFrom 口径）。
+# raise ... from / from None: cause chain (stage0 RaiseValueFrom).
 def inner(n: int) -> int:
     if n == 0:
         raise ValueError("inner")

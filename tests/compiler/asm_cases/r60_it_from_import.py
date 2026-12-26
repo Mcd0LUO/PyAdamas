@@ -1,4 +1,4 @@
-# T-COV B04：from itertools import 原生成员（绑定全局 + 调用点直调 rt）。
+# from itertools import native members (bound globals + direct rt calls at call sites).
 from itertools import chain, permutations, islice
 
 def f() -> None:

@@ -1,18 +1,18 @@
-# net_mt_stream.py —— M>1 发送聚合（每 vthread 私有缓冲）的数据完整性：
-# 流水型 sender 连续 send_all，receiver 必须逐条收到完整、顺序、内容正确的
-# 数据；覆盖「聚合满冲刷」「vthread 退出前冲刷」「close 前冲刷」三条路径。
-# 与 net_sndbuf.py（语义/边界）互补：这里压的是吞吐形态下的批量正确性。
-# 复核：记录的「基线运行期 M=3/8 确定性挂死」不是运行期缺陷，而是本用例
-# 第 3 段的顺序错误：先 join(sender) 再 recv。sender 需要把 100KB 写进 socketpair，
-# 而主线程在 join 上等待、没人读 → 内核发送缓冲（wmem_default=208KB，按 skb 记账
-# 1000B/条 实际只容得下 ~94 条）写满后 sender 阻塞在 VT_WAIT_FD/POLLOUT，主线程
-# 阻塞在 VT_WAIT_JOIN，两边互等 = 用例自身死锁。先 recv 到 EOF 再 join 即可；
-# 的 M>1 发送聚合只是因为单次 send 更大、skb 开销更低而掩盖了它（关掉
-# PYADAMAS_NET_SNDBUF=0 或在运行期上必现）。详见
-# historical design notes。
+# net_mt_stream.py -- data integrity of M>1 send aggregation (per-vthread private buffer):
+# streaming sender calls send_all repeatedly, receiver must get every record complete, ordered, and correct;
+# covers "flush when aggregation full", "flush before vthread exit", "flush before close" paths.
+# Complements net_sndbuf.py (semantics/boundaries): this stresses batch correctness under throughput.
+# Review note: the recorded "deterministic hang at M=3/8" was not a runtime defect but an ordering
+# error in section 3: join(sender) before recv. sender must write 100KB into the socketpair,
+# while main waits on join and nobody reads -> kernel send buffer (wmem_default=208KB, skb accounting
+# ~94 records at 1000B each) fills, sender blocks in VT_WAIT_FD/POLLOUT, main blocks
+# in VT_WAIT_JOIN, mutual wait = test self-deadlock. Just recv to EOF before join;
+# M>1 send aggregation only masked it because a single send is larger and skb overhead lower (disabling
+# PYADAMAS_NET_SNDBUF=0 or on the runtime it reproduces). See
+# historical design notes.
 import net
 
-# 1) 4KB 交替内容：跨聚合缓冲的边界（256KB 缓冲每 64 条满一次）
+# 1) 4KB alternating content: crosses aggregation buffer boundary (256KB buffer fills every 64 records)
 def sender(fd: int, n: int) -> None:
     pa = b"a" * 4096
     pb = b"b" * 4096
@@ -51,7 +51,7 @@ h2 = go recver(b, 300)
 join(h1)
 join(h2)
 
-# 2) 变长短消息突发：聚合后按边界重放，不丢不串
+# 2) Variable-length short message burst: replay by boundary after aggregation, no loss or mixing
 def sender2(fd: int) -> None:
     for i in range(300):
         n = 1 + (i * 7) % 200
@@ -79,7 +79,7 @@ h2 = go recver2(b)
 join(h1)
 join(h2)
 
-# 3) 连续发送后立刻 close：退出/close 前的阻塞冲刷保证数据全到 + EOF
+# 3) Continuous send then immediate close: blocking flush before exit/close guarantees all data + EOF
 def sender3(fd: int) -> None:
     for i in range(100):
         net.send_all(fd, b"d" * 1000)
@@ -88,8 +88,8 @@ def sender3(fd: int) -> None:
 
 a, b = net.socketpair()
 h = go sender3(a)
-# 必须先读到 EOF 再 join：sender 的 100KB 超过 socketpair 内核发送缓冲容量，
-# 主线程不读会让 sender 永远等 POLLOUT，而 join 又在等 sender 结束 → 死锁。
+# Must read to EOF before join: sender's 100KB exceeds socketpair kernel send buffer capacity,
+# if main does not read, sender waits forever on POLLOUT while join waits for sender to finish -> deadlock.
 n = 0
 while True:
     d = net.recv(b, 65536)

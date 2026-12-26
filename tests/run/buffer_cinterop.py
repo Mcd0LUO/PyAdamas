@@ -1,4 +1,4 @@
-# 0.536：buffer 作为 ptr[float] 实参传给 C（memset / memcpy），调用后 buffer 仍有效。
+# buffer passed as a ptr[float] argument to C (memset / memcpy); buffer remains valid after the call.
 cimport cbuflib as c
 
 b = buffer(4)
@@ -6,11 +6,11 @@ b[0] = 1.5
 b[1] = 2.5
 print(b[0], b[1])
 
-# memset 清零：4 个 double = 32 字节
+# memset zeroing: 4 doubles = 32 bytes
 c.memset(b, 0, 32)
 print(b[0], b[1], b[2])
 
-# 拷贝到另一个 buffer，两个都还能读
+# copy into another buffer; both remain readable
 b[0] = 7.5
 b[1] = 8.5
 d = buffer(4)

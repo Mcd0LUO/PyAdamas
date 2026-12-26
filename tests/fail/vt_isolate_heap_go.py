@@ -1,4 +1,4 @@
-# expect: 隔离模式
+# expect: unsupported: isolated go cannot transfer list[int]
 # pyadamas: vt-isolate
 def f(xs: list[int]) -> None:
     print(len(xs))

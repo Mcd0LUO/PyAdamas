@@ -46,52 +46,52 @@ BOUND_RECEIVER = ROOT / "tests/compiler/standalone_cases/bound_receiver.py"
 EXTRA = (QUEENS, REBIND, DISPATCH, BUFFERS, FACTORY, THREAD, REFLECT, ADAPTER,
          ASYNC_ITERATION, BOUND_RECEIVER)
 REQUIRED = (
-    "190_nonneg_divmod.py",
-    "191_rem_strength.py",
+    "nonneg_divmod_constants.py",
+    "loop_mod_semantics.py",
     "nonneg_divmod_small.py",
-    "231_float_dict.py",
-    "236_fp_spill_call.py",
-    "563_float_slot_zero_init.py",
-    "295_intloop_thread.py",
-    "331_type_tags_rc.py",
-    "40_mro_super.py",
+    "float_dict_readback.py",
+    "fp_spill_across_call.py",
+    "float_slot_zero_entry.py",
+    "loop_jump_threading.py",
+    "type_tags_rc_containers.py",
+    "mro_super_calls.py",
     "bytes_isascii_rindex.py",
     "bytes_methods_edge.py",
     "float_hex_isinteger_tobytes.py",
     "float_methods_hex_isinteger.py",
     "inline_dict_smoke.py",
     # all of these must compile and link their modules with no seed compiler.
-    "54_stdlib.py",
-    "140_stdlib_batch.py",
-    "202_return_type_holes.py",
-    "324_struct.py",
-    "330_type_tags_pprint.py",
-    "372_pprint.py",
-    "394_configparser_edges.py",
-    "473_string_template_opt.py",
-    "547_difflib_accept.py",
+    "stdlib_string_ospath_mix.py",
+    "stdlib_heapq_bisect_batch.py",
+    "return_container_type_holes.py",
+    "stdlib_struct_pack.py",
+    "type_tags_pprint.py",
+    "stdlib_pprint_sortdicts.py",
+    "configparser_parse_edges.py",
+    "string_template_substitute.py",
+    "difflib_api_compare.py",
     # direct and transitive C bindings, binary pools, and file methods.
-    "99_cblas.py",
-    "100_linalg.py",
-    "255_gzip_roundtrip.py",
-    "256_gzip_file.py",
-    "272_shutil_copy.py",
-    "273_shutil_tree.py",
-    "274_tempfile.py",
-    "275_enablers.py",
+    "openblas_cblas_vectors.py",
+    "stdlib_linalg_blas.py",
+    "gzip_zlib_roundtrip.py",
+    "gzip_file_object_io.py",
+    "shutil_copy_file_ops.py",
+    "shutil_tree_move.py",
+    "tempfile_objects.py",
+    "stdlib2_enablers_errno.py",
     "file_position_unicode.py",
     # inherited factories, archive calls, dynamic containers, JSON and traceback.
-    "232_json_hard.py",
-    "233_json_perf.py",
-    "240_str_leaf_gc.py",
-    "264_p3_dict_field_tag.py",
-    "270_zipfile_basic.py",
-    "271_zipfile_errors.py",
-    "325_queue.py",
-    "517_json_dynamic.py",
-    "528_sys_pysig.py",
-    "550_queue_accept.py",
-    "553_traceback_accept.py",
+    "json_edge_semantics.py",
+    "json_roundtrip_payloads.py",
+    "str_leaf_gc_accounting.py",
+    "dict_field_load_tag.py",
+    "zipfile_basic_ops.py",
+    "zipfile_error_paths.py",
+    "stdlib_queue_fifo_lifo.py",
+    "json_parse_stringify_dynamic.py",
+    "sys_pysig_compare.py",
+    "queue_api_compare.py",
+    "traceback_api_compare.py",
     "any_annotation_ok.py",
     "dict_count_fuse.py",
     "json_dump_load.py",
@@ -99,20 +99,20 @@ REQUIRED = (
     "print_file_repr.py",
     "unknown_subscript.py",
     # go bindings, closures, suspended generators, pattern captures and operators.
-    "38_match.py",
-    "169_stdlib_fractions.py",
-    "205_dict_scalar_destroy.py",
-    "220_vthread.py",
-    "228_vthread_drain.py",
-    "278_gc_incr_cycle_churn.py",
-    "282_gc_incr_vt_suspend.py",
-    "297_ra_opt.py",
-    "310_borrow_vthread.py",
-    "322_calendar.py",
-    "365_fixed_int_u64_literal.py",
-    "402_fraction_big.py",
-    "493_slice_semantics.py",
-    "552_calendar_accept.py",
+    "match_pattern_basics.py",
+    "stdlib_fractions_arith.py",
+    "dict_scalar_destroy.py",
+    "vthread_green_threads.py",
+    "vthread_exit_drain.py",
+    "gc_incremental_cycle_churn.py",
+    "gc_incremental_vthread_suspend.py",
+    "regalloc_opt_live_alias.py",
+    "borrow_vthread_chan_skip.py",
+    "stdlib_calendar_leap.py",
+    "fixed_int_u64_literal.py",
+    "fractions_big_numbers.py",
+    "slice_semantics_edges.py",
+    "calendar_api_compare.py",
     "desugar_scope.py",
     "fractions_unary.py",
     "go_bind_args.py",
@@ -124,36 +124,36 @@ REQUIRED = (
     "vt_isolate_runtime_guard.py",
     "vect_slp_components.py",
     # suspended cleanup, tasks, dynamic lookup/dispatch, boxing and numeric edges.
-    "26_async_lang.py",
-    "31_asyncgen_proto.py",
-    "32_exception_value.py",
-    "124_asyncgen_await.py",
-    "130_throw_class.py",
-    "195_global_release_order.py",
-    "197_rc_reentrant_forward.py",
-    "245_regressions.py",
-    "247_unknown_float_tag.py",
-    "433_iter_mutation.py",
-    "23_generator.py",
-    "24_async.py",
-    "25_task.py",
-    "30_future_cb.py",
-    "94_suspend_positions.py",
-    "119_gen_except_suspend.py",
-    "128_send_type.py",
-    "154_nested_await.py",
-    "156_dynamic_attr.py",
-    "248_p3_shadow_tag.py",
-    "266_p3_gen_tag.py",
-    "302_inline_gen_frames.py",
-    "307_borrow_gen.py",
-    "334_fixed_int_io_unknown.py",
-    "400_big_dynamic_ops.py",
-    "435_async_with_exception.py",
-    "451_coroutine_cancel_gc_release.py",
-    "502_async_semantics.py",
-    "503_async_cancel.py",
-    "520_alloc_churn.py",
+    "async_with_for_protocol.py",
+    "asyncgen_asend_aclose.py",
+    "exception_value_propagation.py",
+    "asyncgen_await_result.py",
+    "generator_throw_class.py",
+    "global_release_order.py",
+    "rc_reentrant_global_gen.py",
+    "csv_re_set_exception_fixes.py",
+    "unknown_float_box_tag.py",
+    "iter_mutation_guards.py",
+    "generator_yield_send_close.py",
+    "async_coroutine_basics.py",
+    "asyncio_task_await.py",
+    "future_done_callbacks.py",
+    "suspend_expression_positions.py",
+    "generator_except_suspend.py",
+    "generator_send_typing.py",
+    "nested_suspend_slots.py",
+    "instance_dynamic_attrs.py",
+    "shadow_tag_float_box.py",
+    "generator_resume_tag.py",
+    "inline_generator_frames.py",
+    "borrow_generator_skip.py",
+    "fixed_int_io_unknown.py",
+    "big_int_dynamic_ops.py",
+    "async_with_aexit_exception.py",
+    "coroutine_cancel_slot_release.py",
+    "async_semantics_regress.py",
+    "async_cancel_semantics.py",
+    "alloc_churn_objects.py",
     "async_with_annotated.py",
     "dunder_arg_coerce.py",
     "dyn_float_method.py",
@@ -169,17 +169,17 @@ REQUIRED = (
     "union_dyn_missing.py",
     "union_dyn_offset.py",
     # mixed comprehensions, user-defined asynchronous iterators and lazy expressions.
-    "29_async_comp.py",
-    "131_async_aiter.py",
-    "133_asyncgen_expr.py",
+    "async_comprehensions.py",
+    "async_aiter_custom.py",
+    "asyncgen_expression.py",
     # bound values, variadic methods, module signatures and inherited field release.
-    "105_stdlib_logging_stats.py",
-    "361_tarfile_memory.py",
-    "362_tarfile_disk.py",
-    "363_tarfile_gz_errors.py",
-    "364_tarfile_extheaders.py",
-    "535_decimal_accept.py",
-    "545_logging_accept.py",
+    "stdlib_logging_statistics.py",
+    "tarfile_memory_archive.py",
+    "tarfile_disk_ops.py",
+    "tarfile_gzip_errors.py",
+    "tarfile_extended_headers.py",
+    "decimal_api_compare.py",
+    "logging_api_compare.py",
     "class_field_annassign.py",
     "dyn_attr.py",
     "dynattr_arity.py",
@@ -192,20 +192,20 @@ REQUIRED = (
     "weakref_weakset.py",
     "weakref_weakvaluedict.py",
     # Bridges, classes/fields, defaults, cross-scope captures, numeric containers, local classes, regex, and callables.
-    "135_hetero_tuple.py",
-    "155_exc_value.py",
-    "27_runtime.py",
-    "332_fixed_int.py",
-    "351_dataclass.py",
-    "419_block_annotation_scope.py",
-    "497_class_semantics.py",
-    "522_native_os_time.py",
-    "523_native_sigs.py",
-    "524_native_sigs_pysyntax.py",
-    "533_pysig_native_class.py",
-    "56_re.py",
-    "62_re_subfn.py",
-    "83_collections.py",
+    "hetero_tuple_kind_widen.py",
+    "exception_dunder_values.py",
+    "asyncio_future_task_runtime.py",
+    "fixed_int_wrap_control.py",
+    "dataclass_compile_expand.py",
+    "block_annotation_scope.py",
+    "class_oop_semantics.py",
+    "native_os_environ_time.py",
+    "native_sigs_time_e2e.py",
+    "native_sigs_python_syntax.py",
+    "pysig_native_class_random.py",
+    "regex_comprehensive.py",
+    "regex_sub_callable.py",
+    "collections_counter_defaultdict.py",
     "class_body_annassign.py",
     "classmethod_cls.py",
     "devirt_vcall.py",
@@ -215,20 +215,20 @@ REQUIRED = (
     "sys_float_info.py",
     "time_parse_fields.py",
     "time_struct_time.py",
-    "234_re_opt.py",
-    "165_stdlib_abc.py",
-    "21_decorator.py",
-    "344_vect.py",
-    "367_fixed_int_u64_sort.py",
-    "39_match_advanced.py",
-    "430_exc_local_slot_cleanup.py",
-    "505_comprehensions_scope.py",
-    "529_pysig_merge.py",
-    "532_pysig_ret_specialized.py",
-    "60_param_types.py",
-    "80_random_extra.py",
-    "93_gen_exc_rc.py",
-    "96_unknown_rc.py",
+    "regex_fastpath_semantics.py",
+    "stdlib_abc_abstract.py",
+    "function_decorators.py",
+    "vect_map_reduce_convert.py",
+    "fixed_int_u64_sort.py",
+    "match_class_patterns.py",
+    "exception_local_slot_cleanup.py",
+    "comprehensions_scope_semantics.py",
+    "pysig_name_merge.py",
+    "pysig_ret_specialized.py",
+    "untyped_param_inference.py",
+    "random_distribution_extra.py",
+    "generator_exception_rc.py",
+    "unknown_value_rc.py",
     "buffer_basic.py",
     "buffer_class_field.py",
     "complex_accessors.py",
@@ -239,17 +239,17 @@ REQUIRED = (
     "lambda_params.py",
     "selfhost_affix_decode_text.py",
     # Numerics, containers, callables, generator fields, and in-place shuffle.
-    "74_range_object.py",
-    "198_rc_guarded_receiver.py",
-    "199_guarded_vcall_accumulate.py",
-    "206_list_store_kind.py",
-    "428_join_complex.py",
-    "42_match_corners.py",
-    "434_complex_annotation.py",
-    "439_big_builtins.py",
-    "444_container_elem_widen.py",
-    "499_dunder_dispatch.py",
-    "63_bytes.py",
+    "range_lazy_object.py",
+    "rc_guarded_receiver_release.py",
+    "guarded_vcall_accumulate.py",
+    "list_store_kind_metadata.py",
+    "join_complex_numeric.py",
+    "match_capture_wildcard.py",
+    "complex_annotation.py",
+    "big_int_builtins_containers.py",
+    "container_int_big_widen.py",
+    "unknown_dunder_dispatch.py",
+    "bytes_literals_methods.py",
     "callable_lambda_infer.py",
     "func_type_arrow.py",
     # The self-built guard also exercises closure lifetimes and wrapper ABIs.
@@ -257,7 +257,7 @@ REQUIRED = (
     "closure_default_instances.py",
     "dynamic_function_defaults.py",
     "suspended_default_instances.py",
-    "175_functools_ext.py",
+    "functools_stdlib_ext.py",
     "callback_mixed_regs.py",
     "call_default_identity.py",
     "bound_method.py",
@@ -266,11 +266,11 @@ REQUIRED = (
 
 
 # Fast feedback is explicit and cannot be combined with the coverage census.
-MICRO = ("190_nonneg_divmod.py", "231_float_dict.py", "40_mro_super.py",
-         "63_bytes.py", "callable_lambda_infer.py", "122_gen_throw.py")
-SMOKE = MICRO + ("295_intloop_thread.py", "331_type_tags_rc.py", "42_match_corners.py",
-                 "499_dunder_dispatch.py", "func_type_arrow.py", "54_stdlib.py",
-                 "257_dynattr_cross.py", "match_literal_edges.py")
+MICRO = ("nonneg_divmod_constants.py", "float_dict_readback.py", "mro_super_calls.py",
+         "bytes_literals_methods.py", "callable_lambda_infer.py", "generator_throw_yield_from.py")
+SMOKE = MICRO + ("loop_jump_threading.py", "type_tags_rc_containers.py", "match_capture_wildcard.py",
+                 "unknown_dunder_dispatch.py", "func_type_arrow.py", "stdlib_string_ospath_mix.py",
+                 "dynattr_cross_module.py", "match_literal_edges.py")
 
 
 def select_cases(full=False, subset=None, names=()):
@@ -311,7 +311,7 @@ _NONASCII_BYTE_ESC = re.compile(r"\\x[89a-fA-F][0-9a-fA-F]")
 
 
 def bundle_eligible(src):
-    if src in EXTRA or src.name == "295_intloop_thread.py":
+    if src in EXTRA or src.name == "loop_jump_threading.py":
         return False
     try:
         text = src.read_text(encoding="utf-8", errors="replace")
@@ -548,8 +548,8 @@ def shared_resource_cases():
     # new cases inherit the guard instead of silently racing.
     global _SHARED_RESOURCE_NAMES
     if _SHARED_RESOURCE_NAMES is None:
-        names = {"180_codepoint_perf.py", "276_urllib_basic.py",
-                 "277_urllib_errors.py", "530_os_pysig.py"}
+        names = {"codepoint_iter_linear.py", "urllib_request_basic.py",
+                 "urllib_request_errors.py", "os_pysig_compare.py"}
         for path in list(CORPUS.glob("*.py")) + list(EXTRA):
             try:
                 data = path.read_bytes()
@@ -566,10 +566,10 @@ def execution_guard(src, timing_cpu=None):
     # Corpus programs may use fixed /tmp names or fixed ports; O0 and O2
     # lanes must never overlap two runs of the same source. Hold a per-source
     # advisory lock only for cases that actually use shared resources.
-    timed = src.name == "180_codepoint_perf.py"
+    timed = src.name == "codepoint_iter_linear.py"
     if os.name == "nt":
         # Windows serializes cases that share fixed ports/dirs; timing_cpu applies only to Linux pinned runs.
-        if not timed and src.name not in ("276_urllib_basic.py", "530_os_pysig.py"):
+        if not timed and src.name not in ("urllib_request_basic.py", "os_pysig_compare.py"):
             yield
             return
         with _EXEC_GUARD_LOCK:
@@ -643,7 +643,7 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None, *, golden=Fal
     # The dylib tests compile tests/dylib/probe.c relative to their working directory.
     (work / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
     (work / "README.md").symlink_to(ROOT / "README.md")
-    # The checked-in expect blocks follow run_tests.sh (2>&1), including shutdown errors.
+    # The checked-in expect blocks follow the 2>&1 convention, including shutdown errors.
     fixed = golden or src.name in REQUIRED or src in EXTRA
     # Linker selection is a build setting, not an input to the tested program.
     if "PYADAMAS_LINKER" in env:
@@ -680,7 +680,7 @@ def check_case(src, opt, package, env, stage0, timing_cpu=None, pool=None):
                 result["reference"] = {"state": state, "rc": rc, "detail": expected}
                 expected = None
         lanes = ["native", "standalone"]
-        if opt == 2 and src.name == "295_intloop_thread.py":
+        if opt == 2 and src.name == "loop_jump_threading.py":
             lanes.append("pipe")  # optimized IR with the default emitter
         for lane in lanes:
             # Flagged cases retain the exact per-case compiler environment and
@@ -843,8 +843,8 @@ def main(argv=None, *, slots=None, timing_cpu=None):
         report[lane] = counts
         extra = ", ".join(f"{src.stem}={by_name[src.name][lane]['state']}" for src in EXTRA if src.name in by_name)
         print(f"{lane} -O{args.opt} tests/run={sum(counts.values())} {dict(counts)}; {extra}")
-    if args.opt == 2 and "295_intloop_thread.py" in by_name:
-        print("pipe 295_intloop_thread=" + by_name["295_intloop_thread.py"]["pipe"]["state"])
+    if args.opt == 2 and "loop_jump_threading.py" in by_name:
+        print("pipe loop_jump_threading=" + by_name["loop_jump_threading.py"]["pipe"]["state"])
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")

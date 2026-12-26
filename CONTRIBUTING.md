@@ -7,8 +7,8 @@ This is a personal project with no formal process, only a few ground rules.
 1. **The current gate must be green before committing.** For day-to-day work run
    `bash tools/checkall.sh` (smoke by default), `--case`, or `--micro`; before
    merging run `bash tools/checkall.sh --merge` (one cold self-build plus the
-   full O0/O2 corpus and oracle comparison). The old `ctest --preset dev` and
-   `tests/run_tests.sh` no longer represent the native gate.
+   full O0/O2 corpus and oracle comparison). The old `ctest --preset dev` no
+   longer represents the native gate.
 2. **Changes to compiler sources (especially backend/optimizer) require the
    merge tier.** `bash tools/checkall.sh --merge` compares both optimization
    tiers; use `--case`/`--micro` for faster feedback while developing. Old

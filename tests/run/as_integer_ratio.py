@@ -1,5 +1,5 @@
-# int/float.as_integer_ratio() 与 conjugate()（0.952）：此前降级缺失，
-# 走到末尾兜底静默返回 None（打印 0）。
+# int/float.as_integer_ratio() and conjugate(): previously missing in lowering,
+# fell through to the end fallback and silently returned None (printed 0).
 print((5).as_integer_ratio())
 print((2.5).as_integer_ratio())
 print((0.1).as_integer_ratio())

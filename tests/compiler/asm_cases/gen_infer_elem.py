@@ -1,4 +1,4 @@
-# T-COV B08：未注解 def 的元素类型推导（局部标注 + 算术 -> generator[int]）。
+# unannotated def element type inference (local annotation + arithmetic -> generator[int]).
 
 
 def gen(n: int):

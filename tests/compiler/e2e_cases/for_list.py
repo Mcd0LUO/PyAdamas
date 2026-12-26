@@ -1,4 +1,4 @@
-# for x in list[int]：变量 / 字面量 / 累加 / 计数
+# for x in list[int]: variable / literal / accumulation / counting
 xs: list[int] = [3, 1, 4, 1, 5]
 total: int = 0
 for x in xs:

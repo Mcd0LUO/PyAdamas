@@ -1,4 +1,4 @@
-# T-COV B04：from-import 原生类（date/Path/Pattern 的 compile）构造与全局类型。
+# from-import native classes (date/Path/re compile construction and global types).
 from datetime import date
 from pathlib import Path
 from re import compile

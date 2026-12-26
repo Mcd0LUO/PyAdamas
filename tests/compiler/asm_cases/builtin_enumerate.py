@@ -1,5 +1,5 @@
-# B13 canonical：enumerate() 表达式形态（pa_enumerate_list[/_start]；
-# str/range/list 源的物化、空 list 的 unknown 元素洞、start 参数）。
+# enumerate() expression form (pa_enumerate_list[/_start];
+# str/range/list source materialization, empty-list unknown element hole, start arg).
 def f(xs: list[str], s: str) -> None:
     print(list(enumerate(xs)))
     print(list(enumerate(xs, 5)))

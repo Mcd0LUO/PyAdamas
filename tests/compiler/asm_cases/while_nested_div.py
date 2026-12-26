@@ -1,4 +1,4 @@
-# asm3：嵌套 while + // %（两层累加器）
+# nested while + // % (two accumulators)
 def run(n: int) -> int:
     s: int = 0
     i: int = 0

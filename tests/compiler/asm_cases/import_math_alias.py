@@ -1,4 +1,4 @@
-# 网关：import math as m 的编译期模块别名
+# compile-time module alias for import math as m
 import math as m
 
 def main() -> int:

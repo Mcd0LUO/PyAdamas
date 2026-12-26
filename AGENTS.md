@@ -50,7 +50,7 @@ bash bootstrap/bootstrap.sh      # first run / seed change: build build/native/p
 cmake --build build/native       # incremental rebuild after compiler/runtime changes
 bash tools/checkall.sh --dev     # build only
 bash tools/checkall.sh --micro   # small two-tier set
-bash tools/checkall.sh --case 01_basics.py
+bash tools/checkall.sh --case scalar_ops_strings.py
 bash tools/checkall.sh --plan    # show the plan only
 bash tools/checkall.sh --merge   # pre-merge: 22 cold self-build units + core two-tier corpus + full oracle comparison
 bash tools/checkall.sh --release # release: two independent three-generation cold fixed points
@@ -82,9 +82,8 @@ an error).
   removing heap object kinds, changing RC kinds/GC roots, or fixing UAF/OOB bugs,
   enable ASan for generated code. Single case:
   `build/native/pyadamas build --asan -O2 -o /tmp/t case.py`, then
-  `ASAN_OPTIONS=detect_leaks=0 /tmp/t`. Full suite via the legacy harness
-  `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`
-  (not in gate/CI; builds `rt_asan.o` on demand).
+  `ASAN_OPTIONS=detect_leaks=0 /tmp/t`. There is no full-suite ASan harness;
+  the gate does not include ASan.
 - When changing only type checking/lowering/backend/optimizer: no full ASan; at
   most run `--asan` once on the affected case.
 - When changing only docs/benchmarks/test scripts: do not run ASan.
@@ -95,8 +94,8 @@ an error).
   `tests/run` corpus (plus `tests/compiler` oracle fixtures); `--merge` runs both
   **O0 and O2** on the core set and compares behavior/oracle results, which is the
   main way to catch silent optimizer bugs.
-- `tools/difftest.sh` and `tests/run_tests.sh` are manual comparison/legacy
-  suites, not part of gate/CI; their results do not replace gate reports.
+- `tools/difftest.sh` is a manual O0/O2 comparison tool, not part of gate/CI;
+  its results do not replace gate reports.
 - **Changes to `src/` compiler sources require `--merge`**; use `--case`/`--micro`
   while developing, but `--merge` is authoritative. Doc/script-only changes do
   not need it. Comment-only changes in `src/`/`runtime/` still change line
@@ -112,7 +111,8 @@ an error).
 | `tools/dev.py` / `tools/impact.py` | Change-surface focus, callers, and test suggestions (see `tools/README.md`) |
 | `tools/selfhost_manifest.py` | Concatenation manifest and logical groups (single source of order) |
 | `tests/check_size.sh` | Shard coverage, 1200-line limit, and split contracts |
-| `tools/table_suite.py` | Unified table-driven runner (`tests/run` + `tests/fail` + P0) |
+| `tools/table_suite.py` | P0 regression index runner (`tests/p0/`) |
+| `tools/compile_suite.py` | `fail`/`strict`/`unsupported`/`modules` suites (`compile_suite` lane) |
 | `tools/win_corpus.py` | Win64 full corpus acceptance (records skipped reasons explicitly) |
 | `tools/check_docs_links.py` | Relative Markdown link check (manual) |
 | `tools/check_src_lint.py` | Static lint and comment audit over concatenated sources |
@@ -133,8 +133,8 @@ an error).
 ## 6. Writing tests
 
 - **New tests are not numbered**; use meaningful filenames. The two-tier behavior
-  corpus lives in `tests/run/*.py` (currently 929 files) plus 10 fixed named cases
-  = `select_cases(full=True)` 939 cases. `tests/compiler/` fixtures (`asm_cases`,
+  corpus lives in `tests/run/*.py` (currently 933 files) plus 10 fixed named cases
+  = `select_cases(full=True)` 943 cases. `tests/compiler/` fixtures (`asm_cases`,
   `e2e_cases`, `io_cases`, etc.) are checked by `bootstrap/check_cases.py`
   (oracle lane) and CTest.
 - Do not use `f<number>` prefixes; do not print wall-clock time; output must be
@@ -160,5 +160,6 @@ shards (concatenation order in the manifest); `runtime/` is the C11 runtime;
 `stdlib/` holds `.py` standard library modules and `sigs/*.pysig`;
 `bootstrap/` holds seed bootstrap and gate scripts; `tests/run/` is the main
 two-tier behavior corpus, `tests/compiler/` holds oracle/comparison fixtures,
-and `tests/strict`/`fail`/`modules`/`unsupported` are legacy suites; `tools/`
-holds developer infrastructure; documentation starts at `docs/index.md`.
+`tests/p0/` holds the extracted P0 regression cases, `tests/fail`/`strict`/
+`unsupported`/`modules` are run by `tools/compile_suite.py`; `tools/` holds
+developer infrastructure; documentation starts at `docs/index.md`.

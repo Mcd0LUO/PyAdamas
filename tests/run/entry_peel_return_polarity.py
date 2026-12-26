@@ -1,6 +1,6 @@
-# ENTRY_PEEL 快速返回块的两种极性：返回块落在真分支（jl）或假分支（jge）。
-# 回归：假分支形态曾固定发 jl，-O2 把「n >= 0 时返回 n」错发成「n < 0 时返回 n」
-# （-8 应得 8，实际静默输出 -8）。这里用函数值列表走间接调用，保证函数不被内联。
+# Two polarities of ENTRY_PEEL fast return block: return block in true branch (jl) or false branch (jge).
+# Regression: false-branch form always emitted jl; -O2 miscompiled "return n when n >= 0" into "return n when n < 0"
+# (-8 should be 8, silently output -8). Function values in a list force indirect calls so no inlining.
 def absv(n: int) -> int:
     if n < 0:
         return -n

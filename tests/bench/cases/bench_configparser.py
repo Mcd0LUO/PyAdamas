@@ -1,4 +1,4 @@
-"""configparser 基准：解析 60 段配置 + 取值 + 插值。"""
+"""configparser benchmark: parse 60-section config + lookups + interpolation."""
 import configparser
 
 lines = []

@@ -1,7 +1,7 @@
-# P3：unknown 域比较触发 shadow tag。
+# unknown-domain comparison triggers shadow tag.
 #
-# 六种比较都落在 pa_any_cmp → pa_any_cmp_t：tag 从全局 $t/tag 区装填，
-# 结果 bool 不带 tag。
+# all six comparisons land in pa_any_cmp -> pa_any_cmp_t: tags loaded from the global $t/tag area,
+# bool result carries no tag.
 class Counter:
     def __init__(self, n: int) -> None:
         self.n: int = n

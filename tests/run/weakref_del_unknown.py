@@ -1,4 +1,4 @@
-# ref() 取回的是强引用；即使槽类型为 unknown，del 也要交还它。
+# ref() returns a strong reference; even when slot type is unknown, del must release it.
 import weakref
 
 class Box:

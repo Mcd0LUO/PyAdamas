@@ -1,4 +1,4 @@
-# T-COV B04：datetime 原生类（date/datetime 构造 + 方法 + 字段）canonical 用例。
+# datetime native classes (date/datetime construction + methods + fields) canonical case.
 import datetime
 
 d = datetime.date(2024, 2, 29)

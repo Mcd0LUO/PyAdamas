@@ -1,4 +1,4 @@
-# 网关：from os import 常量（str 常量全局初始化 + RC）
+# from os import constants (str constant global init + RC)
 from os import sep, linesep
 
 def main() -> int:

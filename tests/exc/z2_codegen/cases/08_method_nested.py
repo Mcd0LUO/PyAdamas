@@ -1,4 +1,4 @@
-# 方法体 / 嵌套函数里的单层 catch-all try：形状判定与函数种类无关。
+# Single catch-all try in a method body / nested function: shape check is independent of function kind.
 class Box:
     def __init__(self, n: int) -> None:
         self.n = n

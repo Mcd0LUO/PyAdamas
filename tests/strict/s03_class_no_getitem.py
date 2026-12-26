@@ -1,5 +1,5 @@
-# expect: is not subscriptable
-# 类没有 __getitem__：以前直接落到 IndexLoad，把对象当 list 解引用 -> 段错误。
+# expect: unsupported: subscript base type NoGet
+# Class without __getitem__: used to emit IndexLoad, dereferencing the object as a list -> segfault.
 class NoGet:
     pass
 

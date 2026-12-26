@@ -1,9 +1,9 @@
-# 非负被除数的常量除法/取模（无符号魔数路径）语义钉子（-O2 档 P0 新增：
-# 190_nonneg_divmod 同族，historical design notes §5 的 "prop 51 → -13"）。
+# Constant division/modulo of non-negative dividends (unsigned magic path) semantics pin:
+# same family as 190_nonneg_divmod, historical design notes section 5 "prop 51 -> -13".
 #
-# 覆盖：range 计数器（可证非负）的 %3/%7/8、//3/7/8 累加；and/shr/mod
-# 组合传播（prop）；负 start 走有符号路径；负除数；变量除数；INT64_MAX
-# 边界。输出与 CPython 3.14 逐字节一致。
+# Coverage: range counters (provably non-negative) with %3/%7/8, //3/7/8 accumulation; and/shr/mod
+# combined propagation; negative start takes the signed path; negative divisor; variable divisor; INT64_MAX
+# boundary. Output matches CPython 3.14 byte for byte.
 
 IMAX = 9223372036854775807
 

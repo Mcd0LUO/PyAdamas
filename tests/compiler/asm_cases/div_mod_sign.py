@@ -1,4 +1,4 @@
-# asm3：四种符号组合的 floor 除法 / 取模（CPython 语义）
+# floor division / modulo across all four sign combinations (CPython semantics)
 def q(a: int, b: int) -> int:
     return a // b
 

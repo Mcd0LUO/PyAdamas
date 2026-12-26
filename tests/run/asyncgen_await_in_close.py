@@ -1,4 +1,4 @@
-# aclose 必须等待 finally 中的挂起点，并向调用方传递清理异常。
+# aclose must await suspension points in finally and propagate cleanup exceptions.
 import asyncio
 async def rows(fail: bool):
     try:

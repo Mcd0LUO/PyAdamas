@@ -53,10 +53,9 @@ implemented, and NaN-boxing is rejected. Roadmap and acceptance criteria follow
 - In strict mode, unannotated parameters are not backfilled from call sites;
   missing information is a contract error instead. Dependency/stdlib scanning
   is available via `PYADAMAS_STRICT_CONTRACT_DEPS=1`.
-- Negative and positive tests include `tests/fail/contract_untyped_export.py`,
-  `tests/run/contract_typed_ok.py`,
-  `tests/fail/contract_backfill_disabled.py`, and
-  `tests/run/any_annotation_ok.py`.
+- Positive tests include `tests/run/contract_typed_ok.py` and
+  `tests/run/any_annotation_ok.py` (the production self-host compiler does not
+  include the legacy typecheck/contract layer).
 
 ## Explicit `Any` semantics
 

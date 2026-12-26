@@ -1,5 +1,5 @@
-# 与 async_with_cancel_sleep0_propagates.py 同构，__aexit__ 完成内部
-# await 后返回 True：取消被吞掉，worker 正常结束，main 不再捕获异常。
+# Same shape as async_with_cancel_sleep0_propagates.py: __aexit__ completes its inner
+# await then returns True: cancellation is swallowed, worker ends normally, main catches nothing.
 import asyncio
 
 

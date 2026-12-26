@@ -1,4 +1,4 @@
-"""io 基准：StringIO / BytesIO 写入与读取。"""
+"""io benchmark: StringIO / BytesIO write and read."""
 import io
 
 total = 0

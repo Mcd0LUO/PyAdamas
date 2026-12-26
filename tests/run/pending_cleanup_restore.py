@@ -1,12 +1,12 @@
-# P0 异常上下文（pending/current）恢复：清理代码（with 的 __exit__、finally）
-# 自己抛出并就地接住的异常不能吞掉正在传播的异常。清理代码正常结束要恢复原异常，
-# 抛出新异常要替代原异常，明确抑制时则丢弃原异常。
-# 修复前：__exit__ 报 "reraise without a pending exception"、finally 报
-# "pa_eh_rethrow: 没有待重抛的异常"，均退出 1。
-# 期望输出由 CPython 3.14.4 验证（第 5 段的 return-in-finally 在 CPython 编译期
-# 另发 SyntaxWarning 到 stderr，不影响 stdout 对拍）。
+# Exception context (pending/current) restore: cleanup code (with __exit__, finally)
+# that raises and catches locally must not swallow the propagating exception. Cleanup ending normally restores the original exception,
+# raising a new exception replaces it, and explicit suppression discards it.
+# Before the fix: __exit__ reported "reraise without a pending exception", finally reported
+# "pa_eh_rethrow: no pending exception to reraise", both exiting 1.
+# Expected output verified by CPython 3.14.4 (the return-in-finally in section 5 emits a
+# SyntaxWarning to stderr at CPython compile time, not affecting stdout comparison).
 
-# 1) 首轮审计 exit_hook：__exit__ 内抛出并接住 TypeError，返回 False。
+# 1) exit_hook: __exit__ raises and catches TypeError, returns False.
 class Hook:
     def __enter__(self):
         return self
@@ -26,7 +26,7 @@ except ValueError:
     print("exit outer")
 
 
-# 2) 首轮审计 finally_case：异常展开经过 finally，finalbody 抛出并接住 TypeError。
+# 2) finally_case: exception unwinds through finally, finalbody raises and catches TypeError.
 try:
     try:
         raise ValueError("outer")
@@ -39,7 +39,7 @@ except ValueError:
     print("finally outer")
 
 
-# 3) 清理代码抛出的新异常替代原异常：finally 与 __exit__ 两条路径。
+# 3) New exception raised by cleanup replaces the original: both finally and __exit__ paths.
 try:
     try:
         raise ValueError("orig")
@@ -68,7 +68,7 @@ except ValueError as e:
     print("exit value", e)
 
 
-# 4) 抑制原异常：__exit__ 返回 True。
+# 4) Suppress original exception: __exit__ returns True.
 class Swallow:
     def __enter__(self):
         return self
@@ -82,7 +82,7 @@ with Swallow():
 print("after with")
 
 
-# 5) 抑制原异常：异常路径的 finally 里 return。
+# 5) Suppress original exception: return inside finally on the exception path.
 def swallow() -> str:
     try:
         raise ValueError("orig")
@@ -93,7 +93,7 @@ def swallow() -> str:
 print(swallow())
 
 
-# 6) 正常出口：try/finally 与 with 都不抛（清理代码里的局部异常也必须收干净）。
+# 6) Normal exit: neither try/finally nor with raises (local exceptions in cleanup must also be cleaned up).
 try:
     print("body")
 finally:

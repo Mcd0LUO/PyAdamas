@@ -1,7 +1,7 @@
 # pyadamas: lang-gaps
-# dataclass v3：frozen=True 接受（不可变语义不做静态强制，见
-# 旧文档（已移除） 块4 边界）、常量表达式默认值、裸容器/Any 字段。
-# 输出与 CPython 3.14 逐字节一致。
+# dataclass v3: frozen=True accepted (immutability is not statically enforced, see
+# the documented boundaries), constant-expression defaults, bare container/Any fields.
+# Output matches CPython 3.14 byte for byte.
 from dataclasses import dataclass, field
 
 

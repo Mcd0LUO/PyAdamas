@@ -1,4 +1,4 @@
-# dict.fromkeys(iterable[, value])（0.952）：用可迭代的元素当键建字典。
+# dict.fromkeys(iterable[, value]): build a dict using the iterable's elements as keys.
 print(dict.fromkeys(["a", "b"], 0))
 print(dict.fromkeys(range(3)))
 print(dict.fromkeys("xy", 7))

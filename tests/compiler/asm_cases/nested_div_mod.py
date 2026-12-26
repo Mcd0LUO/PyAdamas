@@ -1,4 +1,4 @@
-# asm3：% 结果的非负性传递（(x % 10) % 7 走 mulhi 快路径）
+# non-negativity propagation of % result ((x % 10) % 7 takes mulhi fast path)
 def f(x: int) -> int:
     return (x % 10) % 7 + (x % 100) // 9
 

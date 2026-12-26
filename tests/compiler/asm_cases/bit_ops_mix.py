@@ -1,4 +1,4 @@
-# asm3：位运算 & | ^ 与 << >>（移位量走 %cl）
+# bit ops & | ^ and << >> (shift count via %cl)
 def mix(a: int, b: int) -> int:
     return (a & b) + (a | b) + (a ^ b)
 

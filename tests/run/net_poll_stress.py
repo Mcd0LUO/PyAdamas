@@ -1,6 +1,6 @@
-# net × vthread 事件驱动 poll 集（0.736）：多个 vthread 同时阻塞在不同 fd 上
-# main sleep 让 8 个 worker 全部进入 recv 挂起（注册到调度器 poll 集），
-# 再逐个 send 唤醒 —— 验证 poll 集多等待者/多事件混合唤醒。
+# net x vthread event-driven poll set: multiple vthreads blocked on different fds
+# main sleeps so all 8 workers enter recv and suspend (registered in the scheduler poll set),
+# then sends one by one to wake them -- verifies multi-waiter / multi-event mixed wakeups.
 import net
 
 def worker(fd: int, out: list) -> None:
@@ -18,7 +18,7 @@ for i in range(n):
     outs.append([])
     hs.append(go worker(pairs[i][1], outs[i]))
 
-# 让出，等 worker 全部阻塞在 recv（事件驱动挂起，不占 CPU 轮询）
+# Yield and wait until all workers are blocked in recv (event-driven suspend, no CPU polling)
 sleep(5)
 for i in range(n):
     net.send_all(pairs[i][0], b"ok")

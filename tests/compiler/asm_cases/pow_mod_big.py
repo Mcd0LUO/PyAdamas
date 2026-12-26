@@ -1,4 +1,4 @@
-# covunk：内建 pow —— 2 参标量 bin.pow、3 参（全 int / 含 big）big 模幂。
+# builtin pow -- 2-arg scalar bin.pow, 3-arg (all int / with big) big modular pow.
 print(pow(2, 10))
 print(pow(2.0, 3))
 print(pow(2, 10, 1000))

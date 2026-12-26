@@ -1,4 +1,4 @@
-# expect: has no __match_args__
+# expect: unsupported: positional class pattern needs __match_args__: A
 class A:
     x: int
 

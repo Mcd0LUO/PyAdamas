@@ -1,8 +1,8 @@
-# P35-B：next(g).tag 中 yield 出来的对象是表达式临时值。当前 PyAdamas
-# 把它保守地存活到整条 print 语句结束（先打印 "got yielded"，再析构）；
-# CPython 3.13 在属性读取完成、语句参数求值结束时即释放（先 del 后 got）。
-# 该差异只影响临时对象的精确释放时机，不改变可见值或清理次数；Python
-# 语言不保证该临时对象的释放点，按当前确定性 RC 实现固化。
+# In next(g).tag the yielded object is an expression temporary. Current PyAdamas
+# keeps it alive conservatively until the whole print statement ends (prints "got yielded" then destructs);
+# CPython 3.13 releases it right after attribute read / statement arg evaluation (del before got).
+# The difference only affects exact temporary release timing, not visible values or cleanup count; Python
+# does not guarantee that release point, pinned to current deterministic RC behavior.
 class D:
     def __init__(self, tag: str) -> None:
         self.tag = tag

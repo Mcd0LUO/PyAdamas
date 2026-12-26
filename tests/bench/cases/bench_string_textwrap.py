@@ -1,4 +1,4 @@
-"""string / textwrap 基准：字符串方法 + 换行与缩写。"""
+"""string / textwrap benchmark: string methods + wrapping and shortening."""
 import string
 import textwrap
 

@@ -1,4 +1,4 @@
-# G8 canonical：file 槽重绑定（RC dec 旧值）+ 同时打开两个句柄
+# file slot rebinding (RC dec old value) + two handles open at once
 import sys
 
 def main() -> int:

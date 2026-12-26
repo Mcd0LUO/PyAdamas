@@ -1,4 +1,4 @@
-# str 形参 +=（pa_str_concat 路径）；写过的形参槽 owned
+# str parameter += (pa_str_concat path); written parameter slot becomes owned
 import sys
 
 def addtail(s: str, tail: str) -> str:

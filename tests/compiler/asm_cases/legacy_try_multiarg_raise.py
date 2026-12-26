@@ -1,4 +1,4 @@
-# 多位置实参 raise（老 setjmp try 路径：多参 raise 不进零开销表驱动保护区）
+# multi-positional-arg raise (legacy setjmp try path: multi-arg raise stays off the table-driven path)
 import configparser
 
 try:

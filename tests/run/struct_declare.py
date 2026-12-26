@@ -1,5 +1,5 @@
-# 值类型 struct 的「只声明」局部变量（0.545）：声明处分配零填充 payload，
-# 语义与标量一致（未初始化 = 零），之后写字段不再段错误。
+# "Declaration only" local variable of a value-type struct: allocates a zero-filled payload at declaration,
+# semantics match scalars (uninitialized = zero); writing fields afterwards no longer segfaults.
 
 
 struct Point:

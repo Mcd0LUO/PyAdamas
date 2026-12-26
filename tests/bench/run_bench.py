@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""标准库基准：同一份用例分别交给 pyadamas 与 CPython 运行，取最优耗时。
+"""Standard-library benchmarks: run each case under pyadamas and CPython, take the best time.
 
 用法（在仓库根目录）：
     python3 tests/bench/run_bench.py --pyadamas build/dev/pyadamas

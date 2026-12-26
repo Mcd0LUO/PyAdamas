@@ -1,6 +1,6 @@
-# glob 匹配/转义口径（CPython 实跑取期望；固定小目录树）。
-# 注意：pa 的 glob 返回**排序后**的 list（CPython 是 os.scandir 的目录序），
-# 所以这里逐条打印前先 sorted()，只比较集合口径。
+# glob match/escape semantics (expected from real CPython run; fixed small directory tree).
+# Note: pa glob returns a **sorted** list (CPython uses os.scandir directory order),
+# so print each entry after sorted() here, comparing only set semantics.
 import glob
 import os
 import tempfile

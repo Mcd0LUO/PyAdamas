@@ -1,4 +1,4 @@
-# os.environ.pop()/update() 真实写回进程环境：位置/关键字/别名模块/错误路径/清场。
+# os.environ.pop()/update() really write back to the process environment: positional/keyword/alias module/error paths/cleanup.
 import os
 import os as o
 
@@ -32,7 +32,7 @@ try:
     o.environ.update({k2: "alias_upd"})
     print("update_alias", o.environ[k2], os.getenv(k2))
 
-    # update(k=...) 的键是字面关键字标识符（与 CPython 一致），不是同名变量的值。
+    # For update(k=...) the key is the literal keyword identifier (as in CPython), not the value of a same-named variable.
     os.environ.update(PYADAMAS_TEST_KW_A="kw值")
     print("update_kw", os.environ["PYADAMAS_TEST_KW_A"], os.getenv("PYADAMAS_TEST_KW_A"))
     o.environ.update(PYADAMAS_TEST_KW_B="kw2", PYADAMAS_TEST_KW_C="kw键")

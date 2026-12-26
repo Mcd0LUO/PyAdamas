@@ -1,4 +1,4 @@
-# asm3：调用实参是 // % 表达式、返回值再参与除法
+# call arguments are // % expressions, return value feeds further division
 def sumsq(a: int, b: int) -> int:
     return a * a + b * b
 

@@ -1,4 +1,4 @@
-# expect: argument 'xs' of 'consume' expects 'list[str]', got 'list[int]'
+# expect: unsupported: declared type mismatch at argument: list[int] -> list[str] (numeric type assigned to str/bytes (use str()))
 def make(value):
     return [value]
 

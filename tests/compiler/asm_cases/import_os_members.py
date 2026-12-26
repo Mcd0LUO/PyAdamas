@@ -1,4 +1,4 @@
-# 网关：import os 标量成员
+# import os scalar members
 import os
 
 def main() -> int:

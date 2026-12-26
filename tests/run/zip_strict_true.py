@@ -1,4 +1,4 @@
-# zip(strict=True)：长度不一致抛 ValueError，且 strict 表达式在所有位置参数之后求值。
+# zip(strict=True): raises ValueError on length mismatch, and the strict expression is evaluated after all positional args.
 print(list(zip([1, 2], "ab", strict=True)))
 print(list(zip([1, 2], [3, 4], strict=False)))
 try:

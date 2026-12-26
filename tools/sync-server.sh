@@ -53,7 +53,7 @@ EXCLUDES=(
     --exclude '*.o'
     --exclude '*.a'
     --exclude '*.so'
-    --exclude 'prog.tmp'          # temp output of run_tests.sh
+    --exclude 'prog.tmp'          # temporary test output file
     --exclude 'out.txt'
     --exclude 'exp.txt'
     --exclude '*.log'

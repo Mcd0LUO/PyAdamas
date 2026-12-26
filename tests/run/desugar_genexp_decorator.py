@@ -1,4 +1,4 @@
-# 0.638：推导式里的嵌套生成器 / 混合装饰器顺序
+# Nested generators in comprehensions / mixed decorator ordering
 xs = [1, 2]
 ys = [10, 20]
 print([sum(x + y for y in ys) for x in xs])

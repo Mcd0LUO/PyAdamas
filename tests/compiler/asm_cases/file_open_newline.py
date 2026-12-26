@@ -1,4 +1,4 @@
-# G8 canonical：newline= 字面量映射 0..4（None/''/'\n'）
+# newline= literal maps to 0..4 (None/''/'\n')
 import sys
 
 def main() -> int:

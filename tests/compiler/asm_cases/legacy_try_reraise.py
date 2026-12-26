@@ -1,4 +1,4 @@
-# 老 setjmp try 里的裸 re-raise（多参 raise 使该 try 不能走零开销路径）
+# bare re-raise in legacy setjmp try (multi-arg raise keeps this try off the zero-cost path)
 import configparser
 
 

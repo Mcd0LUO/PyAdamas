@@ -1,9 +1,9 @@
-# P3：unknown 全局之间的 tag 搬运（内存源 tag store）。
+# tag move between unknown globals (memory-source tag store).
 #
-# `y = x`（x/y 都是 unknown 全局）：store.global y 的 tag 来自 x 的 tag
-# 字（不是立即数）→ stage0 的 mangled 符号 Raw 路径发两条：
-#   movq <tag 源>, %rax
-#   movq %rax, <y>$t(%rip)      # 列 0（无缩进）
+# y = x (x/y are unknown globals): store.global y takes its tag from x's tag
+# word (not an immediate) -> stage0 mangled-symbol Raw path emits two instructions:
+#   movq <tag source>, %rax
+#   movq %rax, <y>$t(%rip)      # column 0 (no indent)
 class Counter:
     def __init__(self, n: int) -> None:
         self.n: int = n

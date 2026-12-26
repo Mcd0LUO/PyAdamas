@@ -1,4 +1,4 @@
-# 0.573：str.rindex()（方法表 46/47 → 47/47）
+# str.rindex() (method table 46/47 -> 47/47)
 print("abcabc".rindex("b"))
 print("abc".rindex("b", 0, 2))
 print("aaa".rindex("a"))

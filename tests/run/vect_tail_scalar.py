@@ -1,11 +1,11 @@
-# 向量化奇尾（PYADAMAS_VECT_TAIL_SCALAR）语义钉子：2-lane 循环覆盖不到的
-# 奇余 1 个元素改走单 lane 标量体后，浮点结果必须与 -O0 逐位一致。
-# 覆盖形状（全部用 float.hex() 输出，CPython 可比）：
-#   1) nbody j 循环形状：float map + sqrt + 奇 trip + coef=0 重复地址累加；
-#   2) position-update 形状：coef=7 跨步 map、trip=5（2 向量轮 + 1 奇尾）；
-#   3) 连续下标（coef=1）奇 trip map；
-#   4) trip==1 的循环（入口 tf_odd 分派）含 sqrt；
-#   5) coef==0 重复地址累加写（AccStore 角色）奇 trip。
+# Vectorized odd-tail (PYADAMAS_VECT_TAIL_SCALAR) semantics pin: 2-lane loops cannot cover the
+# remaining 1 odd element, which goes through a single-lane scalar body; float results must match -O0 bit for bit.
+# Covered shapes (all output via float.hex(), comparable with CPython):
+#   1) nbody j loop shape: float map + sqrt + odd trip + coef=0 repeated-address accumulation;
+#   2) position-update shape: coef=7 strided map, trip=5 (2 vector rounds + 1 odd tail);
+#   3) contiguous index (coef=1) odd-trip map;
+#   4) trip==1 loop (entry tf_odd dispatch) with sqrt;
+#   5) coef==0 repeated-address accumulation store (AccStore role) odd trip.
 import math
 
 

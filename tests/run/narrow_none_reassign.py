@@ -1,12 +1,12 @@
-# 赋值感知的 None 窄化（PYADAMAS_NARROW_FLOW，默认开）。
+# Assignment-aware None narrowing (PYADAMAS_NARROW_FLOW, on by default).
 #
-# 场景（自举 P0，tools/audit_dict_writes.py 的 13 条 "may be None" 就是这个形状）：
-#   v = d.get(k)              # 推断成 T | None
+# Scenario (selfhost P0, the 13 "may be None" hits in tools/audit_dict_writes.py have this shape):
+#   v = d.get(k)              # inferred as T | None
 #   if v is None:
-#       v = <确定值>           # 分支内 v 是 None → 赋值把槽类型换成确定类型
-#   use(v)                    # 分支合并后是 T，不再是 T | None
-# 以及 `if v is not None:` / `assert v is not None` / `x = f() or default` 三种同族形态。
-# 输出与 CPython 3.14 逐字节一致；-O0/-O2 同结果（opt_levels 覆盖 -O0..-O3）。
+#       v = <concrete value>  # inside branch v is None -> assignment changes slot type to concrete type
+#   use(v)                    # after branch merge it is T, no longer T | None
+# Plus `if v is not None:` / `assert v is not None` / `x = f() or default`.
+# Output matches CPython 3.14 byte-for-byte; -O0/-O2 agree (opt_levels covers -O0..-O3).
 
 class Box:
     v: int

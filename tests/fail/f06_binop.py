@@ -1,2 +1,2 @@
-# expect: unsupported operand type(s) for +
+# expect: unsupported: binary op + on non-int
 total = 1 + "s"

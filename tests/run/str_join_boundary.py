@@ -1,5 +1,5 @@
-# str.join 边界与形态：空表 / 单元素 / 多字符元素 / 非空分隔符 / 单字符元素表。
-# 覆盖 runtime 的「空分隔符单遍填充」快路径（不含基准名特判）。
+# str.join boundaries and shapes: empty list / single element / multi-char elements / non-empty separator / single-char element list.
+# Covers the runtime "empty separator single-pass fill" fast path (without benchmark-name special cases).
 
 def join_all(parts: list[str], sep: str) -> str:
     return sep.join(parts)
@@ -24,7 +24,7 @@ for parts, sep in cases:
     print(len(out), out)
 print(total)
 
-# 循环构建 parts 再 join（str_build 的形状）。
+# Build parts in a loop then join (the str_build shape).
 acc = []
 for i in range(12):
     acc.append(str(i % 10))

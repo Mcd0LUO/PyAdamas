@@ -1,4 +1,4 @@
-# 0.565：PEP 758 —— except 可以不带括号写多个异常（3.14 语法）。
+# PEP 758 -- except can list multiple exceptions without parentheses (3.14 syntax).
 def f(kind: int) -> str:
     try:
         if kind == 1:

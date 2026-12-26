@@ -1,5 +1,5 @@
-# float.is_integer / float.hex / int.to_bytes（0.952）：此前 typecheck 放行、
-# 降级走到末尾兜底 const_none() —— 静默打印 0。
+# float.is_integer / float.hex / int.to_bytes: previously typecheck accepted them,
+# lowering fell through to const_none() -- silently printed 0.
 print((2.0).is_integer(), (2.5).is_integer(), (2).is_integer())
 print((2.0).hex())
 print((-0.0).hex())

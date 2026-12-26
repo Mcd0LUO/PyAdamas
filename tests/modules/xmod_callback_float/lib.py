@@ -1,5 +1,5 @@
-# 0.864（BUG_XMOD_CALLBACK）：回调经过「unknown 调用约定」时 float 不能按位模式直传。
-# 0.870 契约迁移：回调参数显式 Any（契约放行；调用点仍按 unknown 域装箱/解盒）。
+# BUG_XMOD_CALLBACK: floats must not pass bitwise through the unknown calling convention.
+# Contract migration: callback params are explicit Any (call sites still box/unbox in unknown domain).
 def apply(fn: Any, a: float, b: float) -> float:
     return fn(a, b)
 

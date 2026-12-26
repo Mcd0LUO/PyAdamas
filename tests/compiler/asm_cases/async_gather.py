@@ -1,5 +1,5 @@
-# T-COV B07：asyncio.gather（实参列表 list.new + pa_asyncio_gather）在
-# await 位置的整句形态（结果 list[int] 落帧槽）。
+# asyncio.gather (arg list via list.new + pa_asyncio_gather) in
+# await position (result list[int] stored in a frame slot).
 import asyncio
 
 

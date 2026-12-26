@@ -1,5 +1,5 @@
-# json.dumps 混合类型容器（0.954）：此前报 needs a statically known type。
-# 注意：unknown 域无法区分 None 与 0（PA 既有取舍），故容器内的 None 序列化为 0。
+# json.dumps mixed-type containers: previously reported needs a statically known type.
+# Note: the unknown domain cannot distinguish None from 0 (existing PA tradeoff), so None in containers serializes as 0.
 import json
 
 print(json.dumps({"a": 1, "b": "x"}))

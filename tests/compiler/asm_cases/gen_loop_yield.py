@@ -1,4 +1,4 @@
-# 生成器体内的 for-range 循环 + yield（循环状态跨挂起：计数器/上界落帧槽）
+# for-range loop + yield in generator body (loop state across suspend: counter/bound in frame slots)
 def gen(n: int):
     for i in range(n):
         yield i * 3

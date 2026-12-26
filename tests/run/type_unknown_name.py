@@ -1,4 +1,4 @@
-# type(x).__name__ 支持未知/类实例值：运行期按值类型返回类型名。
+# type(x).__name__ supports unknown/class instance values: returns type name by runtime value type.
 class A:
     pass
 

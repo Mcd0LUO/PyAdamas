@@ -1,4 +1,4 @@
-# 动态整数下标经静态容器时按运行期整数解盒；非整数下标抛 TypeError。
+# Dynamic integer indices through static containers unbox runtime ints; non-int index raises TypeError.
 def read_list(xs: list[object], key: object) -> object:
     return xs[key]
 def write_list(xs: list[object], key: object, value: object) -> None:

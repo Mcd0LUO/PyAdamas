@@ -1,3 +1,3 @@
-# expect: 'await' outside async function
+# expect: unsupported: async function
 def f() -> None:
     await g()

@@ -1,4 +1,4 @@
-# B13 canonical：divmod（int big 两条路径）+ 元组解包赋值。
+# divmod (int and big paths) + tuple unpacking assignment.
 def main() -> int:
     a: int = 17
     b: int = 5

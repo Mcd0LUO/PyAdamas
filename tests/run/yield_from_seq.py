@@ -1,4 +1,4 @@
-# 0.615：yield from 支持 range / bytes / list（原来 range、bytes 直接报错）
+# yield from supports range / bytes / list (previously range and bytes errored directly)
 
 def g():
     yield from range(3)

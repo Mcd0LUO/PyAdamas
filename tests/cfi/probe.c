@@ -1,6 +1,6 @@
-// CFI 探针：用 libgcc 的 _Unwind_Backtrace 从当前帧往上走一遍。
-// 它只认 .eh_frame 里的展开规则，既不解析 prologue 也不跟 rbp 链，
-// 所以生成代码缺 CFI 时走到第一个生成帧就断掉，深度只剩 2。
+// CFI probe: walk up from the current frame using libgcc _Unwind_Backtrace.
+// It only honors .eh_frame unwind rules and neither parses the prologue nor follows the rbp chain,
+// so without CFI in generated code it stops at the first generated frame with depth 2.
 #include "probe.h"
 
 #include <unwind.h>

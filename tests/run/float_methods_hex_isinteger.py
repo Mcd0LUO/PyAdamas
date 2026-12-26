@@ -1,9 +1,9 @@
-# float/int 方法语义（-O2 档 P0 新增：float_hex_isinteger_tobytes 同族，
-# historical design notes §5）。
+# float/int method semantics (same family as float_hex_isinteger_tobytes;
+# see historical design notes section 5).
 #
-# 历史形态：pa -O2 档 int.to_bytes 判等折反（True→False）。覆盖
-# float.is_integer（含 int 接收者 / 非整值）、float.hex 的精确格式与 -0.0、
-# int.to_bytes 的大小端与长度。输出与 CPython 3.14 逐字节一致。
+# Historical shape: -O2 int.to_bytes equality folded inverted (True->False). Covers
+# float.is_integer (including int receiver / non-integral), float.hex exact format and -0.0,
+# int.to_bytes endianness and length. Output matches CPython 3.14 byte-for-byte.
 
 print((2.0).is_integer(), (2.5).is_integer(), (2).is_integer())
 print((2.0).hex())

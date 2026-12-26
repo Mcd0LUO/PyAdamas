@@ -13,33 +13,33 @@ if str(ROOT / "tools") not in sys.path:
 import win_fastcc  # noqa: E402
 
 CASES = (
-    ("tests/run/01_basics.py", "expect"),
-    ("tests/run/22_exception.py", "expect"),
-    ("tests/run/23_generator.py", "expect"),
-    ("tests/run/38_match.py", "expect"),
-    ("tests/run/39_match_advanced.py", "expect"),
-    ("tests/run/53_json.py", "expect"),
-    ("tests/run/101_cimport_struct.py", "expect"),
-    ("tests/run/107_cstruct_byval.py", "expect"),
-    ("tests/run/108_structabi.py", "expect"),
-    ("tests/run/368_cimport_fixed_width.py", "expect"),
+    ("tests/run/scalar_ops_strings.py", "expect"),
+    ("tests/run/exception_flow_basics.py", "expect"),
+    ("tests/run/generator_yield_send_close.py", "expect"),
+    ("tests/run/match_pattern_basics.py", "expect"),
+    ("tests/run/match_class_patterns.py", "expect"),
+    ("tests/run/json_dumps_loads_options.py", "expect"),
+    ("tests/run/cimport_struct_pointer.py", "expect"),
+    ("tests/run/cstruct_by_value_abi.py", "expect"),
+    ("tests/run/struct_aggregate_abi.py", "expect"),
+    ("tests/run/cimport_fixed_width_types.py", "expect"),
     ("tests/run/carray_var.py", "expect"),
     ("tests/run/buffer_cinterop.py", "expect"),
     ("tests/run/file_position_unicode.py", "expect"),
-    ("tests/run/516_stdin_streaming.py", "expect"),
+    ("tests/run/stdin_pipe_streaming.py", "expect"),
     ("tests/run/net_sockopt.py", "expect"),
-    ("tests/run/212_c_lazy.py", "expect"),
+    ("tests/run/c_lazy_dlsym_calls.py", "expect"),
     ("tests/run/subprocess_run_streams.py", "expect"),
-    ("tests/run/112_callbacks.py", "expect"),
-    ("tests/run/122_gen_throw.py", "expect"),
+    ("tests/run/c_callbacks_closures.py", "expect"),
+    ("tests/run/generator_throw_yield_from.py", "expect"),
     ("tests/run/generator_close_order.py", "expect"),
     ("tests/run/short_circuit_mixed_operands.py", "expect"),
     ("tests/run/async_frame_binding.py", "expect"),
-    ("tests/run/143_datetime_timedelta.py", "expect"),
-    ("tests/run/163_stdlib_typing.py", "expect"),
-    ("tests/run/173_exc_loop_100k.py", "expect"),
-    ("tests/run/215_c_float32.py", "expect"),
-    ("tests/run/274_tempfile.py", "cpython"),
+    ("tests/run/datetime_timedelta_arith.py", "expect"),
+    ("tests/run/stdlib_typing_annotations.py", "expect"),
+    ("tests/run/exception_loop_gc_roots.py", "expect"),
+    ("tests/run/c_float32_marshaling.py", "expect"),
+    ("tests/run/tempfile_objects.py", "cpython"),
     ("tests/compiler/standalone_cases/cimport_buffers.py", "expect"),
     ("tests/compiler/standalone_cases/tagged_returns.py", "expect"),
 )
@@ -94,13 +94,13 @@ def main() -> int:
     ver = subprocess.run([compiler, "--version"], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
     print(ver.stdout.strip(), flush=True)
 
-    deps = subprocess.run([compiler, "deps", "--json", r"tests\run\01_basics.py"], cwd=ROOT, env=env,
+    deps = subprocess.run([compiler, "deps", "--json", r"tests\run\scalar_ops_strings.py"], cwd=ROOT, env=env,
                           capture_output=True, encoding="utf-8", check=True)
     target = json.loads(deps.stdout)["compiler"]["target"]
     if target != "x86_64-win64":
         raise SystemExit(f"expected deps target x86_64-win64, got {target!r}")
 
-    subprocess.run([compiler, "check", r"tests\run\101_cimport_struct.py"], cwd=ROOT, env=env, check=True)
+    subprocess.run([compiler, "check", r"tests\run\cimport_struct_pointer.py"], cwd=ROOT, env=env, check=True)
 
     total = 0
     with tempfile.TemporaryDirectory() as tmp:

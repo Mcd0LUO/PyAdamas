@@ -1,24 +1,24 @@
-# `dict.update(**kwargs)`（0.952）。
+# `dict.update(**kwargs)`.
 #
-# 原来报 `dict.update() does not take keyword arguments`（只收一个位置参数）。
-# 现在支持 0/1 个位置参数 + 任意关键字，两者可混用（CPython 口径）。
+# Previously reported `dict.update() does not take keyword arguments` (only took one positional arg).
+# Now supports 0/1 positional arg + arbitrary keywords, both can be mixed (CPython semantics).
 d = {'a': 1}
 d.update(b=2, c=3)
 print(sorted(d.items()))
 
-# 位置参数 + 关键字混用
+# Positional arg + keyword mix
 d.update({'e': 5}, f=6)
 print(sorted(d.items()))
 
-# 只给位置参数（原有行为）
+# Positional arg only (existing behavior)
 d.update({'g': 7})
 print(sorted(d.items()))
 
-# 空调用
+# Empty call
 d.update()
 print(sorted(d.items()))
 
-# 堆值（覆盖引用计数路径）
+# Heap values (covers refcount paths)
 s = {}
 s.update(k='v1', j='v2')
 print(sorted(s.items()))

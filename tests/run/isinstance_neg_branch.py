@@ -1,7 +1,7 @@
-# isinstance 否定分支的窄化（0.529 P0-D）：`if isinstance(o, int): return` 之后，
-# 后续语句只可能在 o 不是 int 时到达，联合要收窄到剩下的成员。
-# 修前：typecheck 收窄了但降级只看到声明的 `int | str`，报
-#   method 'upper' is not supported by the code generator yet。
+# Narrowing in the isinstance negative branch: after `if isinstance(o, int): return`,
+# later statements are only reachable when o is not int, union must narrow to remaining members.
+# Before fix: typecheck narrowed but lowering only saw declared `int | str`, reported
+#   method 'upper' is not supported by the code generator yet.
 
 
 class Box:

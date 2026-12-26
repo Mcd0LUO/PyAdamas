@@ -1,6 +1,6 @@
 # stdlib runtime completion regression: logging / traceback / threading / queue /
 # weakref / contextlib / functools / copy / dataclasses / enum / typing / abc / __future__
-# 输出与 CPython 3.14 逐字节一致（不打印墙钟时间/路径）。
+# Output matches CPython 3.14 byte for byte (no wall-clock time or paths printed).
 from __future__ import annotations
 
 import abc

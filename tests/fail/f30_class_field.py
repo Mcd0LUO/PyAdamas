@@ -1,4 +1,4 @@
-# expect: field 'x' has type 'int', cannot assign 'str'
+# expect: unsupported: declared type mismatch at field Point.x: str -> int (str/bytes assigned to numeric type)
 class Point:
     x: int
 

@@ -1,4 +1,4 @@
-# covunk：sum(list[float]) —— stage0 -O0 的 pa_list_sum_f64 路径。
+# sum(list[float]) -- stage0 -O0 pa_list_sum_f64 path.
 fs: list[float] = []
 i: int = 0
 while i < 6:

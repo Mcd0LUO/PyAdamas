@@ -1,5 +1,5 @@
-# 0.861：isinstance 的窄化主体是**下标表达式**时也要窄化（BUG_XMOD_SUBSCRIPT）。
-# 0.870 契约迁移：动态输入显式 Any。
+# isinstance narrowing must also apply when the subject is a subscript expression (BUG_XMOD_SUBSCRIPT).
+# Contract migration: dynamic input is explicit Any.
 from defs import Box
 
 

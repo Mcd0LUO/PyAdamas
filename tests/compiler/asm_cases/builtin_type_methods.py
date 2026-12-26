@@ -1,4 +1,4 @@
-# B13 canonical：类型名上的 from_bytes/fromhex。
+# from_bytes/fromhex on type names.
 def main() -> int:
     v1: bytes = b"\x01\x00"
     v2: bytes = b"\x00\x02"

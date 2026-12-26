@@ -1,4 +1,4 @@
-# 0.560：sizeof 接受 C 类型名（编译期常量），用于给 C 函数算字节数。
+# sizeof accepts C type names (compile-time constants) for computing byte counts for C functions.
 cimport clib as c
 
 print(sizeof(int), sizeof(int64), sizeof(uint64))

@@ -1,5 +1,5 @@
-# Z4：嵌套 + finally。内层 try/finally 抛出的异常穿过 finally 后由外层
-# try/except 接住；finally 体在异常传播前执行且只执行一次。
+# Z4: nested + finally. An exception raised by the inner try/finally passes through finally and
+# is caught by the outer try/except; the finally body runs before propagation and only once.
 def inner() -> str:
     log: str = ""
     try:

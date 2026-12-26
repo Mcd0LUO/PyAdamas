@@ -1,4 +1,4 @@
-# T-COV B04：collections.Counter（str/list/tuple 实参 + most_common）。
+# collections.Counter (str/list/tuple arguments + most_common).
 import collections
 
 c = collections.Counter('aab')

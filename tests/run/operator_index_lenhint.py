@@ -1,11 +1,11 @@
-# operator.index / operator.length_hint（0.513）。与 CPython 3.14.4 逐字节一致。
+# operator.index / operator.length_hint. Byte-identical to CPython 3.14.4.
 import operator
 
 print(operator.index(5), operator.index(True), operator.index(-3))
 print(operator.length_hint([1, 2, 3]), operator.length_hint({}),
       operator.length_hint("abc"), operator.length_hint((1, 2)))
 print(operator.length_hint(1, 7))
-print(operator.length_hint(1))   # 没有 len 且没给 default：CPython 返回 0（不是抛）
+print(operator.length_hint(1))   # no len and no default given: CPython returns 0 (does not raise)
 try:
     operator.index(1.5)
 except TypeError as e:

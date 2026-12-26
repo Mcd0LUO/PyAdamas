@@ -1,4 +1,4 @@
-# expect: does not take keyword arguments
-# 免写直调没有声明可查关键字名：关键字实参在 check 阶段拒绝。
+# expect: unsupported: C symbol keyword arguments
+# C lazy calls have no prototype to check keyword names: keyword args are rejected in check.
 from c import sqrt
 print(sqrt(x=2.0))

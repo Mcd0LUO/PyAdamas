@@ -1,11 +1,11 @@
-# （selfhost6）回归锚点：跨模块导出面类型收敛。
-# lib.py 作为非入口模块参与 build 的静态契约检查（contract_mode 默认开）：
-# 导出函数的形参/返回类型必须完整，否则编译失败。
-#  ① 条件分支里首次赋值的变量要参与分支合并/返回类型推断
-#     （hoist 预扫描的 unknown 占位不能毒化合并）；
-#  ② 无标注形参函数被调用点回填后要重查收敛，生成器表达式的元素类型
-#     不能停在 Generator[unknown]。
-# 基线 8d32edfc：first_token/tag_all 返回类型为 unknown → 契约错误。
+# Regression anchor: cross-module exported-interface type convergence.
+# lib.py is built as a non-entry module with static contract checking (contract_mode on):
+# exported function params/return types must be complete or the build fails.
+#  1) Variables first assigned in conditional branches take part in merge/return inference
+#     (hoist pre-scan unknown placeholders must not poison the merge);
+#  2) Unannotated-param functions are rechecked after call-site backfill, and generator
+#     expression element types must not stay Generator[unknown].
+# Baseline 8d32edfc: first_token/tag_all returned unknown -> contract error.
 
 
 def first_token(text: str):
@@ -29,5 +29,5 @@ def tag_all(words):
 
 
 def use():
-    # 内部调用点：把 tag_all 的未标注形参回填成 list[str]，触发重查。
+    # Internal call site: backfills tag_all's unannotated param to list[str], forcing a recheck.
     return tag_all(['a'])

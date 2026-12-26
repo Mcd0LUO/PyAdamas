@@ -1,4 +1,4 @@
-# G8 canonical：open 的错误无关路径 / 缺省参数组合（mode 缺省 + buffering 缺省）
+# open error-independent path / default argument combinations (mode default + buffering default)
 import sys
 
 def main() -> int:

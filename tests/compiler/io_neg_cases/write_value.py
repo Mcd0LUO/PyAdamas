@@ -1,4 +1,4 @@
-# io 负例：file.write() 的返回值（CPython=字符数，runtime=字节数）不复刻 -> fail-closed
+# io negative case: file.write() return value (CPython=chars, runtime=bytes) not replicated -> fail closed
 f = open("/tmp/io_neg_write.txt", "w")
 n: int = f.write("a")
 f.close()

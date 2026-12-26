@@ -9,17 +9,17 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 
 FILES=(
-    tests/run/04_containers.py
-    tests/run/19_comprehension.py
-    tests/run/44_bounds_elim.py
-    tests/run/45_opt_semantics.py
-    tests/run/46_simd_reduce.py
-    tests/run/47_float_sum_order.py
-    tests/run/48_branch_mnemonics.py
-    tests/run/49_inline.py
-    tests/run/50_licm.py
-    tests/run/51_bounds_versioning.py
-    tests/run/52_range_bounds.py
+    tests/run/list_tuple_unpack.py
+    tests/run/comprehension_forms_scope.py
+    tests/run/bounds_elim_append_visible.py
+    tests/run/opt_semantics_uninit_local.py
+    tests/run/simd_reduce_builtins.py
+    tests/run/float_sum_order.py
+    tests/run/branch_compare_mnemonics.py
+    tests/run/inline_small_functions.py
+    tests/run/licm_invariant_loops.py
+    tests/run/bounds_versioning_row.py
+    tests/run/range_len_bounds.py
     # 3.12：空容器真值判断（data 指针 NULL 也不能被当数组解引用）
     tests/run/empty_container_truth.py
     # 窄化三类假阳性（walrus / isinstance）：-O0 下也要成立
@@ -56,7 +56,7 @@ for lvl in 0 1 2 3; do
 done
 
 # SIMD 浮点归约是显式 --fast-math；用精确可表示的数据验证结果一致。
-f=tests/run/46_simd_reduce.py
+f=tests/run/simd_reduce_builtins.py
 name=$(basename "$f" .py)
 printf '  O2 --fast-math %-26s ' "$name"
 prog="$BUILD/opt_fm_${name}.prog"

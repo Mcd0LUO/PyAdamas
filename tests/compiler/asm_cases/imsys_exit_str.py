@@ -1,4 +1,4 @@
-# G8 canonical：sys.exit(str) → pa_sys_exit_str（stderr 打消息后 exit 1）
+# sys.exit(str) -> pa_sys_exit_str (write message to stderr then exit 1)
 import sys
 
 def main() -> int:

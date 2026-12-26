@@ -1,4 +1,4 @@
-# asm3：for-range（1~2 参）+ 循环体内 % //
+# for-range (1-2 args) + % // in loop body
 def run(n: int, m: int) -> int:
     s: int = 0
     for i in range(n * 2):

@@ -6,7 +6,7 @@ Related documents: [testing.md](testing.md) for gate tiers and ASan usage in the
 
 ## Current driver status
 
-The runtime-side debug allocator and `PYADAMAS_CANARY`/`PYADAMAS_GUARD` are still present: `rt_allocdbg.o` is built by the CMake target `pyadamas_rt_debug`. However, the self-host driver (`src/driver/cli.py`) currently recognizes only `PYADAMAS_RT_O` and `PYADAMAS_RT_ASAN_O` and does not automatically switch to the debug runtime based on these two environment variables (that was behavior of the removed C++ driver `cpp-final:src/driver/build.cpp`). When using the switches manually, point `PYADAMAS_RT_O` at `rt_allocdbg.o` (see "Usage"). `tests/run_tests.sh` and `tests/memdebug/run_demo.sh` build `rt_allocdbg.o` on demand, but automatic selection is not wired into the self-host driver.
+The runtime-side debug allocator and `PYADAMAS_CANARY`/`PYADAMAS_GUARD` are still present: `rt_allocdbg.o` is built by the CMake target `pyadamas_rt_debug`. However, the self-host driver (`src/driver/cli.py`) currently recognizes only `PYADAMAS_RT_O` and `PYADAMAS_RT_ASAN_O` and does not automatically switch to the debug runtime based on these two environment variables (that was behavior of the removed C++ driver `cpp-final:src/driver/build.cpp`). When using the switches manually, point `PYADAMAS_RT_O` at `rt_allocdbg.o` (see "Usage"). `tests/memdebug/run_demo.sh` builds `rt_allocdbg.o` on demand, but automatic selection is not wired into the self-host driver.
 
 ## Usage
 
@@ -16,24 +16,18 @@ cmake --build build/native --target pyadamas_rt_debug
 
 # Tail canary: 32-byte guard band after the object, checked on free
 PYADAMAS_RT_O=build/native/rt_allocdbg.o PYADAMAS_CANARY=1 \
-    build/native/pyadamas run tests/run/520_alloc_churn.py
+    build/native/pyadamas run tests/run/alloc_churn_objects.py
 
 # Canary plus header-word check (detects stomped size/kind)
 PYADAMAS_RT_O=build/native/rt_allocdbg.o PYADAMAS_CANARY=2 ...
 
 # Guard page: per-object mmap with a PROT_NONE page right after the object
 PYADAMAS_RT_O=build/native/rt_allocdbg.o PYADAMAS_GUARD=1 ...
-
-# Legacy full suite (canary overhead is small, so the full suite is feasible; GUARD is for subsets)
-PYADAMAS_RT_O=build/native/rt_allocdbg.o PYADAMAS_TEST_JOBS=16 PYADAMAS_CANARY=1 \
-    bash tests/run_tests.sh build/native build/native/pyadamas
-PYADAMAS_RT_O=build/native/rt_allocdbg.o PYADAMAS_TEST_FILTER='[0-2]*' PYADAMAS_TEST_JOBS=16 PYADAMAS_GUARD=1 \
-    bash tests/run_tests.sh build/native build/native/pyadamas
 ```
 
 Environment variables are read at compile (link) time: the old C++ driver used them to link `rt_allocdbg.o` (the allocator-debug runtime) instead of `rt.o`; the program then reads them again at run time to choose canary/guard mode. On POSIX the mode is cached per thread, so the environment is read once per thread. The self-host driver currently has no automatic selection step, so specify `rt_allocdbg.o` explicitly with `PYADAMAS_RT_O` as shown above.
 
-The debug runtime is no longer part of the default build: first run `cmake --build <build-dir> --target pyadamas_rt_debug`. `tests/run_tests.sh` builds the target on demand when `PYADAMAS_CANARY` or `PYADAMAS_GUARD` is non-empty, but because the self-host driver does not select the debug runtime automatically, `PYADAMAS_RT_O` must still point at `<build-dir>/rt_allocdbg.o`.
+The debug runtime is no longer part of the default build: first run `cmake --build <build-dir> --target pyadamas_rt_debug`. `tests/memdebug/run_demo.sh` builds the target on demand when its build directory has a CMake cache, but because the self-host driver does not select the debug runtime automatically, `PYADAMAS_RT_O` must still point at `<build-dir>/rt_allocdbg.o`.
 
 Demo (shipped in the repository; runs all three modes):
 
@@ -112,7 +106,7 @@ Environment: `-O2 --rebuild`, `perf stat -e instructions:u`, pinned to a core, m
 
 Note: the +/-0.1% difference between two `perf` acquisitions is measurement noise (repeating the same binary also varies); identical artifact binaries are the hard evidence for zero overhead.
 
-Legacy `tests/run_tests.sh` suite baseline (422 cases at measurement time, clean worktree, same machine, `PYADAMAS_TEST_JOBS=16`; the current gate corpus is larger):
+Earlier legacy harness baseline (422 cases at measurement time; that harness was removed, and the current gate corpus is larger):
 
 | Mode | Scope | Result | Time | Peak RSS |
 |---|---|---|---|---|
@@ -123,8 +117,8 @@ Legacy `tests/run_tests.sh` suite baseline (422 cases at measurement time, clean
 
 - Full canary mode is only about 8% slower and uses +9% memory compared with the default: each object has a 32-byte guard band.
 - Guard mode uses 2 pages plus mmap/mprotect/munmap per object: about **2.6x the time and 13x the peak memory** -- suitable only for subsets or reproduction, do not enable it for full runs.
-- The full `PYADAMAS_CANARY=1` run includes `tests/run/520_alloc_churn.py` (a dedicated allocation/free churn case) to confirm that the debug runtime has no false positives.
-- ASan cross-check: `PYADAMAS_TEST_FILTER='520_*' PYADAMAS_TEST_ASAN=1` passes (the debug runtime itself is not ASan-instrumented; the two are not combined).
+- The full `PYADAMAS_CANARY=1` run includes `tests/run/alloc_churn_objects.py` (a dedicated allocation/free churn case) to confirm that the debug runtime has no false positives.
+- ASan cross-check: single cases built with `--asan` pass; the debug runtime itself is not ASan-instrumented, and the two are not combined.
 - Performance gate: `tools/checkall.sh --perf` (committed tool, 12-benchmark instruction counts) passed on a clean build of the patched compiler with warn=0 fail=0 (maximum deviation -0.57%, all others <=0.02%, within baseline acquisition noise).
 
 ## Demo: proof that out-of-bounds writes are caught
@@ -167,13 +161,13 @@ GUARD OK: out-of-bounds write caught
 
 ## Case study: conservative GC heap-use-after-free
 
-Under `PYADAMAS_GC_CONSERVATIVE=1`, `tests/run/161_gc_conservative_equiv.py` segfaulted. ASan produced this stack (line numbers omitted; `gc_free_body` and `gc_collect` live in `runtime/rt_gc.c` today):
+Under `PYADAMAS_GC_CONSERVATIVE=1`, `tests/run/gc_conservative_equiv.py` segfaulted. ASan produced this stack (line numbers omitted; `gc_free_body` and `gc_collect` live in `runtime/rt_gc.c` today):
 
 ```
 READ of size 8 (heap-use-after-free)
   #0 pa_rc_inc_fast            runtime/rt_internal.h
   #1 pa_any_from_f64           runtime/rt_any.c
-  #2 pyadamas_fn_4churn_4      tests/run/161_gc_conservative_equiv.py:38
+  #2 pyadamas_fn_4churn_4      tests/run/gc_conservative_equiv.py:38
 
 freed by:
   #0 free

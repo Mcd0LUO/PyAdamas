@@ -1,21 +1,21 @@
-# path-like 协议（0.951）：Path 能当 str 用，且**不能**把 Path 指针当字符串读。
+# path-like protocol: Path can be used as str, and a Path pointer must **not** be read as a string.
 #
-# 缺陷一（崩溃）：`Path('/a').joinpath(Path('b'))` → **SIGSEGV（exit 139）**。
-#   pysig 把 `other` 声明成 `object`（unknown），降级 `coerce(arg, unknown, str)`
-#   对 unknown→str 是**直通**，于是 Path 对象的指针被当 PyAdamasStr* 读长度/数据
-#   → 越界。relative_to(Path) 同因。
+# Defect 1 (crash): `Path('/a').joinpath(Path('b'))` -> **SIGSEGV (exit 139)**.
+#   pysig declares `other` as `object` (unknown); lowering `coerce(arg, unknown, str)`
+#   passes unknown->str **straight through**, so the Path pointer is read as PyAdamasStr* length/data
+#   -> out of bounds. relative_to(Path) same cause.
 #
-# 缺陷二（编译不过）：`open(Path(...))` / `os.path.exists(Path(...))` 全部
-#   报「expects 'str', got 'pathlib.Path'」—— 而这是 pathlib 最基本的用法
-#   （CPython 的 open/os.path 都走 os.fspath）。
+# Defect 2 (compile failure): `open(Path(...))` / `os.path.exists(Path(...))` all
+#   report "expects 'str', got 'pathlib.Path'" -- the most basic pathlib usage
+#   (CPython open/os.path go through os.fspath).
 #
-# 修法：
-#   1) `assignable(str, Path)` = true（path-like 协议，join.h）；
-#   2) `coerce` 加 **Path→str 实际转换**（走 pa_path_str）—— 只放宽 assignable
-#      不转换就是缺陷一那个段错误；
-#   3) joinpath/relative_to 的 `object` 形参走运行期探针 `pa_any_path_str`
-#      （str 原样 / Path 取内部串 / 其它 TypeError）；
-#   4) open() 的两道门（类型检查 + 降级）都接受 Path 并转成 str。
+# Fix:
+#   1) `assignable(str, Path)` = true (path-like protocol, join.h);
+#   2) `coerce` adds an actual **Path->str conversion** (via pa_path_str) -- widening assignable
+#      without conversion causes defect 1's segfault;
+#   3) joinpath/relative_to `object` params use runtime probe `pa_any_path_str`
+#      (str as-is / Path takes internal string / other TypeError);
+#   4) both gates of open() (typecheck + lowering) accept Path and convert to str.
 
 from pathlib import Path
 from os.path import exists, isdir, join, basename
@@ -32,15 +32,15 @@ print(str(q.joinpath('b')))
 print(Path('/a/b.txt').relative_to(Path('/a')))
 print(basename(Path('/x/y.txt')))
 
-# open 收 Path（写 + 读）
+# open accepts Path (write + read)
 f = open(Path('/tmp/pya_pathlike_test.txt'), 'w')
 f.write('hi')
 f.close()
 print(open(Path('/tmp/pya_pathlike_test.txt')).read())
 
-# 运行期探针的类型错误要是**可捕获的 TypeError**，不是段错误。
-# （文案与 CPython 的 `argument should be a str or an os.PathLike object...`
-#   不同 —— 我们只说核心事实；这里断言的是「可捕获」而非逐字一致。）
+# Runtime probe type error must be a **catchable TypeError**, not a segfault.
+# (Message differs from CPython's `argument should be a str or an os.PathLike object...`
+#   -- we only state the core fact; this asserts "catchable", not verbatim match.)
 try:
     q.joinpath(123)
 except TypeError as e:

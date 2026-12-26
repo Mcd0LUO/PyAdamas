@@ -1,11 +1,11 @@
-# P4（dynattr）：跨模块 __getattr__ 派发。定义模块的类实现 __getattr__，
-# 导入方读缺失属性时运行期按方法槽调用它（CPython 语义）。
+# P4 (dynattr): cross-module __getattr__ dispatch. The defining class implements
+# __getattr__; the importer invokes it via the method slot at runtime (CPython semantics).
 #
-# 修复前（0.952）：typecheck 因 __getattr__ 放行缺失属性读，lower 只在
-# expr_assign.cpp 的 attr-read-fallback 里补 needs_dict 并降级成 pa_attr_get
-# （动态 dict 读缺省 0）—— __getattr__ 的返回值被静默吞掉。
-# 现在：ClassInfo 记录 __getattr__ 的解析槽（进模块接口，跨模块一致），
-# lower 在静态成员缺失时按槽 VCall obj.__getattr__(name)。
+# Before: typecheck allowed missing-attr reads due to __getattr__, while lower only
+# patched needs_dict in expr_assign.cpp's attr-read-fallback and lowered to pa_attr_get
+# (dynamic dict read defaults to 0), silently swallowing __getattr__'s return value.
+# Now: ClassInfo records the __getattr__ resolution slot (in the module interface),
+# and lower emits VCall obj.__getattr__(name) when a static member is missing.
 class Proxy:
     def __init__(self, base: int) -> None:
         self.base: int = base

@@ -1,4 +1,4 @@
-# weakref 最小切片（0.953）：class ref + __call__，底层走运行期旁表。
+# Minimal weakref slice: class ref + __call__, backed by a runtime side table.
 import weakref
 
 

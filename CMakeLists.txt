@@ -38,7 +38,7 @@ option(PYADAMAS_WERROR "把编译告警当作错误（默认开）" ON)
 
 # 运行时用：生成代码里存在调用点 %rsp 未按 16 字节对齐
 # 的情况（协程/生成器路径）。GCC 15 在运行时函数里用 movaps 溢出 SSE，
-# 调用方不对齐就直接 #GP 崩溃（Debian 13 + gcc 15 实测 24_async SIGSEGV；
+# 调用方不对齐就直接 #GP 崩溃（Debian 13 + gcc 15 实测 async_coroutine_basics SIGSEGV；
 # gcc 14 恰好没用 movaps，所以一直没暴露）。这是止血措施，根因仍需修
 # codegen 的调用点对齐。
 if(PYADAMAS_WERROR)
@@ -369,7 +369,7 @@ add_custom_target(pyadamas_rt_asan DEPENDS "${PYADAMAS_RT_ASAN_OBJ}")
 #   * 默认 rt.o 完全不含这些代码（钩子宏展开成裸 malloc/free），
 #     所以两个开关关掉时生成程序的指令数与改动前逐项相同。
 # 编译器只在环境变量非空时链接它而不是 rt.o（见 driver/build.cpp）；
-# 典型用法：PYADAMAS_CANARY=1 bash tests/run_tests.sh ...
+# Typical use: PYADAMAS_CANARY=1 build/native/pyadamas run case.py (with PYADAMAS_RT_O=.../rt_allocdbg.o).
 set(PYADAMAS_RT_DEBUG_OBJ "${CMAKE_BINARY_DIR}/rt_allocdbg.o")
 set(PYADAMAS_RT_DEBUG_OBJS "")
 foreach(part ${PYADAMAS_RT_PARTS})
@@ -489,7 +489,7 @@ if(BUILD_TESTING)
     endif()
     if(_pa_enable_compiler)
         add_test(NAME pyadamas_compiler_smoke
-            COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/122_gen_throw.py")
+            COMMAND "${binary}" run "${CMAKE_SOURCE_DIR}/tests/run/generator_throw_yield_from.py")
         set_tests_properties(pyadamas_compiler_smoke PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
         add_test(NAME pyadamas_value_and_handoff

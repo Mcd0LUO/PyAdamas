@@ -1,5 +1,5 @@
-# list[float] 到动态元素域（list[object]）必须保留别名且读写一致。
-# 动态视图按 elem_kind=4 装箱/拆箱；嵌套、字段、返回与数值拓宽同样覆盖。
+# list[float] to dynamic element domain (list[object]) must keep aliasing and consistent read/write.
+# Dynamic view boxes/unboxes via elem_kind=4; nesting, fields, returns, and numeric widening also covered.
 
 class Holder:
     def __init__(self, xs: list[float]) -> None:

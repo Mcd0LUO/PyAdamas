@@ -1,6 +1,6 @@
-# P35-B：闭包 cell 按引用共享。两个闭包 f/g 持有同一个 Box 时，仅置空 f
-# 不会析构（g 仍经 cell 持有）；g 也置空后 cell 释放，Box 恰好析构一次。
-# 对捕获变量重新赋值时，旧值在赋值瞬间释放（del old 先于后续打印）。
+# Closure cells are shared by reference. When two closures f/g hold the same Box, clearing only f
+# does not destroy it (g still holds it via the cell); after g is cleared too the cell releases and Box is destroyed exactly once.
+# Reassigning a captured variable releases the old value at assignment time (del old before later prints).
 class Box:
     def __init__(self, tag: str) -> None:
         self.tag = tag

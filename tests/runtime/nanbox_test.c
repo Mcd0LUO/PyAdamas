@@ -1,7 +1,7 @@
-// tests/runtime/nanbox_test.c —— 0.916 NaN-boxing 阶段 2a：编码器/双解码单元测试
+// tests/runtime/nanbox_test.c -- NaN-boxing stage 2a: encoder/double-decode unit tests
 //
-// 只测运行期原语（不依赖编译器）：tagged int 编码/解码、tagged 堆指针识别、
-// 旧表示兼容（flag 关时编码与解码行为不变）。
+// Tests runtime primitives only (no compiler): tagged int encode/decode, tagged heap pointer
+// detection, legacy representation compatibility (encode/decode unchanged when flag is off).
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -34,14 +34,14 @@ int main(void) {
     pa_dyn_release(&moved);
     check(!pa_unknown_is_heap(box), "release exactly once");
 
-    /* 1) 旧表示（默认）：int 原样进、原样出。 */
+    /* 1) Legacy representation (default): int goes in and comes out unchanged. */
     pa_nanbox_set_mode(0);
     int64_t raw = pa_any_encode_int(42);
     check(raw == 42, "legacy int encode is identity");
     check(pa_any_kind_probe(raw) == 0 /* ANY_INT */, "legacy int decodes as int");
     check(pa_any_to_i64(raw) == 42, "legacy int round-trips");
 
-    /* 2) 新编码：int 打 tag，解码/取整还原。 */
+    /* 2) New encoding: int is tagged, decode/to-int restores it. */
     pa_nanbox_set_mode(1);
     pa_nanbox_set_int_tag(1);
     int64_t tagged = pa_any_encode_int(100000);
@@ -51,9 +51,9 @@ int main(void) {
     check(pa_any_to_i64(tagged) == 100000, "tagged int round-trips");
     check(pa_any_to_i64(pa_any_encode_int(-7)) == -7, "tagged negative int round-trips");
 
-    /* 3) tagged 堆指针：is_heap 按 tag 命中、解码回到真实对象。 */
+    /* 3) Tagged heap pointer: is_heap matches by tag, decode returns the real object. */
     void* p = pa_list_new(0, 0);
-    /* 0.949（阶段 3a-2）：int-tag 模式下 encode_heap 产出 tagged 指针；
+    /* int-tag mode: encode_heap produces tagged pointers;
        legacy 模式（上面第 1 段）仍是裸指针。 */
     check(pa_nanbox_is_ptr(pa_any_encode_heap(p)), "heap encode is tagged under int-tag");
     check(pa_nanbox_untag_ptr(pa_any_encode_heap(p)) == (int64_t)(uintptr_t)p,
@@ -67,11 +67,11 @@ int main(void) {
     pa_rc_dec_unknown(tp);
     pa_rc_dec(p);
 
-    /* 4) None / 零保持 0（`x is None` 之类快路径不变）。 */
+    /* 4) None / zero stays 0 (`x is None` fast paths unchanged). */
     check(pa_any_encode_int(0) == 0, "zero stays zero (None)");
     check(pa_any_kind_probe(0) == 0, "zero decodes as int/None");
 
-    /* 5) 退不回的形态（超 48 位 int）先按旧表示，仍可解码。 */
+    /* 5) Oversized forms (int beyond 48 bits) fall back to legacy and still decode. */
     check(pa_any_to_i64(pa_any_encode_int(1LL << 50)) == (1LL << 50),
           "oversized int falls back to legacy and round-trips");
 

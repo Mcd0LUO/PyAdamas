@@ -1,4 +1,4 @@
-# G8 canonical：open(...).read() 临时链（接收者走临时栈）
+# open(...).read() temporary chain (receiver on temp stack)
 import sys
 
 def main() -> int:

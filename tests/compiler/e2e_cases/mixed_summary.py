@@ -1,4 +1,4 @@
-# 混合：int 列表 + float 统计 + str 输出
+# mixed: int list + float stats + str output
 def mean(xs: list[int]) -> float:
     s: int = 0
     for x in xs:

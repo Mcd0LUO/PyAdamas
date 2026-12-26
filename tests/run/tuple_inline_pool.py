@@ -1,11 +1,11 @@
-# kind-0 小元组 inline 分配池复用回归钉子。
+# kind-0 small tuple inline allocation pool reuse regression pin.
 #
-# codegen 的 gen_tuple_inline 直接从 pa_list_inline_pool 弹块并手写 RC 头；
-# 释放侧 pa_rc_dec_slow 的「untracked 小元组快路径」按 h->size 是否等于
-# sizeof(PyAdamasList)+PYADAMAS_LIST_INLINE_BYTES 决定挂回池还是 malloc/free。
-# 两侧 size 必须一致（曾因内联侧写旧块总长 176 而永不命中，元组每次 malloc+free）。
-# 本用例反复创建/丢弃 2 元组、3 元组与空元组，既覆盖池复用后字段初始化
-# （len/elem_kind/data 不残留上一世），也覆盖升级/释放路径；ASan 套件里跑。
+# codegen's gen_tuple_inline pops blocks directly from pa_list_inline_pool and hand-writes the RC header;
+# on release, pa_rc_dec_slow's "untracked small tuple fast path" checks whether h->size equals
+# sizeof(PyAdamasList)+PYADAMAS_LIST_INLINE_BYTES to decide pool return vs malloc/free.
+# Both sizes must match (the inline side once wrote the old block size 176, so it never hit and every tuple did malloc+free).
+# This case repeatedly creates/drops 2-tuples, 3-tuples and empty tuples, covering both field initialization after pool reuse
+# (len/elem_kind/data do not retain the previous life) and upgrade/release paths; runs in the ASan suite.
 
 N = 30000
 

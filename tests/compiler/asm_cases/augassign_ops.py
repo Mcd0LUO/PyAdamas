@@ -1,4 +1,4 @@
-# asm3：AugAssign 全算子（+= -= *= //= %= &= |= ^= <<= >>=）
+# AugAssign all operators (+= -= *= //= %= &= |= ^= <<= >>=)
 def ops(x: int) -> int:
     r: int = x
     r += 10

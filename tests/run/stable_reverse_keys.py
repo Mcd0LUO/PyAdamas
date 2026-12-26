@@ -1,4 +1,4 @@
-# 降序只反转键的比较方向，键函数仍按原顺序调用一次。
+# Descending order only flips key comparison direction; the key function is still called once per element in original order.
 def key(v: int) -> int:
     print("key", v)
     return v % 2

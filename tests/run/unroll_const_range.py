@@ -1,46 +1,46 @@
-# 常量 trip count 循环全展开（PYADAMAS_UNROLL_CONST）的语义回归。
+# Semantic regression for constant trip-count loop unrolling (PYADAMAS_UNROLL_CONST).
 #
-# 命中的形状（range 的 LO/HI/STEP 全为编译期常量、trip<=8、体里还套着循环）
-# 会被展开成直线代码；不命中的（动态上界、大 trip、break、最内层循环）走原
-# 循环。这里逐项覆盖展开路径与「判据该拒绝」的路径，输出必须与 CPython 一致。
+# Matching shapes (range LO/HI/STEP all compile-time constants, trip<=8, body contains a nested loop)
+# are unrolled into straight-line code; non-matching ones (dynamic bound, large trip, break, innermost loop) use the original
+# loop. Covers each unrolled path and the paths the heuristic must reject; output must match CPython.
 
-# 1) 基本升序：循环体内用 i，循环后 i 的值
+# 1) Basic ascending: uses i in the body, value of i after the loop
 s = 0
 for i in range(5):
     s += i
 print(s, i)
 
-# 2) 常量起点
+# 2) Constant start
 s = 0
 for i in range(2, 7):
     s += i
 print(s, i)
 
-# 3) 空 range（0 次迭代：不展开，也不读循环变量）
+# 3) Empty range (0 iterations: not unrolled, loop variable not read)
 n = 0
 for i in range(10, 3):
     n += 1
 print(n)
 
-# 4) 负步长
+# 4) Negative step
 s = 0
 for i in range(5, 0, -1):
     s += i
 print(s, i)
 
-# 5) 正步长 2
+# 5) Positive step 2
 s = 0
 for i in range(0, 10, 2):
     s += i
 print(s, i)
 
-# 6) 负步长 3
+# 6) Negative step 3
 s = 0
 for i in range(10, 0, -3):
     s += i
 print(s, i)
 
-# 7) trip 刚好 8 / 超过 8（后者不展开）
+# 7) trip exactly 8 / over 8 (latter not unrolled)
 s = 0
 for i in range(8):
     s += i
@@ -50,7 +50,7 @@ for i in range(12):
     s += i
 print(s, i)
 
-# 8) 循环体内给循环变量重新赋值：不影响迭代
+# 8) Loop variable reassigned in the body: does not affect iteration
 s = 0
 for i in range(3):
     s += i
@@ -65,7 +65,7 @@ for i in range(6):
     s += i
 print(s, i)
 
-# 10) for-else（正常结束执行 else）
+# 10) for-else (else runs on normal completion)
 s = 0
 for i in range(4):
     s += i
@@ -73,14 +73,14 @@ else:
     s += 100
 print(s, i)
 
-# 11) 嵌套常量循环
+# 11) Nested constant loops
 s = 0
 for i in range(3):
     for j in range(4):
         s += i * j
 print(s, i, j)
 
-# 12) 外层常量循环 + 内层 break（内层不展开，外层照常）
+# 12) Outer constant loop + inner break (inner not unrolled, outer as usual)
 s = 0
 for i in range(3):
     for j in range(5):
@@ -89,7 +89,7 @@ for i in range(3):
         s += i + j
 print(s, i, j)
 
-# 13) 体内 raise：异常时机与展开前一致
+# 13) raise in the body: exception timing same as before unrolling
 try:
     s = 0
     for i in range(5):
@@ -99,13 +99,13 @@ try:
 except ValueError as e:
     print("caught", e)
 
-# 14) 体内 append（带副作用调用）
+# 14) append in the body (call with side effects)
 xs = []
 for i in range(5):
     xs.append(i * i)
 print(xs)
 
-# 15) 常量下标读/写
+# 15) Constant index read/write
 a = [10, 20, 30, 40, 50]
 s = 0
 for i in range(5):
@@ -113,7 +113,7 @@ for i in range(5):
     a[i] = a[i] + 1
 print(s, a)
 
-# 16) while 循环的常量 trip（同一套判据：起始常量 + 常量步长）
+# 16) Constant-trip while loops (same heuristic: constant start + constant step)
 i = 0
 s = 0
 while i < 4:

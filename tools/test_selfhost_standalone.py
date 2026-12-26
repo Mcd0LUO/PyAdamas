@@ -35,7 +35,7 @@ class IndependentTest(unittest.TestCase):
 
     def test_execution_guard_locks_only_while_running(self):
         import fcntl
-        for name in ("276_urllib_basic.py", "180_codepoint_perf.py", "530_os_pysig.py"):
+        for name in ("urllib_request_basic.py", "codepoint_iter_linear.py", "os_pysig_compare.py"):
             src = self.root / name
             src.touch()
             previous = os.sched_getaffinity(0)
@@ -84,7 +84,7 @@ class IndependentTest(unittest.TestCase):
             self.assertEqual(env["PYADAMAS_TYPE_TAGS"], "1")
             return "ok", 0, b"not the expected output"
         with patch.object(gate, "run_lane", side_effect=execute) as m:
-            row = gate.check_case(gate.CORPUS / "331_type_tags_rc.py", 2, self.root, {}, None)
+            row = gate.check_case(gate.CORPUS / "type_tags_rc_containers.py", 2, self.root, {}, None)
         self.assertEqual(m.call_count, 2)
         for lane in ("native", "standalone"):
             self.assertEqual(row[lane]["state"], "mismatch")
@@ -173,7 +173,7 @@ class IndependentTest(unittest.TestCase):
             return "ok", 0, b""
 
         with patch.object(gate, "run_lane", side_effect=execute):
-            gate.check_case(gate.CORPUS / "295_intloop_thread.py", 3, self.root, {}, None)
+            gate.check_case(gate.CORPUS / "loop_jump_threading.py", 3, self.root, {}, None)
         self.assertEqual(calls, ["native", "standalone"])
 
     def test_fingerprint_changes_on_guard_input_change(self):

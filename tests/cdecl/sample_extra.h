@@ -1,5 +1,5 @@
-/* cdecl 端到端测试的“真实头文件形态”样例：
-   #include 另一份头、导出宏、对象式宏当修饰符、__attribute__、
+/* Sample "real header shape" for the cdecl end-to-end test:
+   #include another header, export macros, object-like macros as modifiers, __attribute__,
    同名 tag/alias 的不透明句柄、指针 typedef、函数指针 typedef。 */
 #ifndef SAMPLE_EXTRA_H
 #define SAMPLE_EXTRA_H

@@ -1,4 +1,4 @@
-# P0b：dict[unknown, unknown] 形参/局部（裸 dict 注解、无注解空 dict）。
+# dict[unknown, unknown] parameter/local (bare dict annotation, unannotated empty dict).
 def count(m: dict) -> int:
     return len(m)
 

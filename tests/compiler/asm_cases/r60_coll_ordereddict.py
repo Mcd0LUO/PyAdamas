@@ -1,4 +1,4 @@
-# T-COV B04：collections.OrderedDict（空/dict/pairs 三种构造）。
+# collections.OrderedDict (empty/dict/pairs constructors).
 from collections import OrderedDict
 
 o = OrderedDict()

@@ -1,9 +1,9 @@
-# 列表自环 / 别名 / clear 的 RC 与析构（P0 清单 #8/#3，204/487 同族）。
+# List self-cycle / aliasing / clear RC and destruction (P0 list #8/#3, 204/487 family).
 #
-# 历史形态：自举前端在自环列表（a.append(a)）+ 别名（b = [a, a]）+ clear 的
-# 组合下 RC 失配（SIGSEGV / refcount decrement on a freed object）。C++ 产物
-# 正常打印。本用例只打印长度与元素，不打印地址/墙钟。输出与 CPython 3.14
-# 逐字节一致。
+# Historical behavior: the selfhost frontend had RC mismatches (SIGSEGV / refcount decrement on a freed object)
+# with a self-referential list (a.append(a)) + aliasing (b = [a, a]) + clear combinations. The C++ artifact printed normally.
+# This case prints only lengths and elements, no addresses or wall clock. Output matches CPython 3.14
+# byte for byte.
 
 def build() -> None:
     a: list[object] = []

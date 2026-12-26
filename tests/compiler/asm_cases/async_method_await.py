@@ -1,5 +1,5 @@
-# T-COV B07：async 方法（resume 状态机 + 创建包装双函数槽）+ await 方法
-# 返回的协程（stage0 compile_suspendable_function 的 owner 分支）。
+# async method (resume state machine + wrapper function slots) + awaiting a coroutine
+# returned by a method (owner branch of stage0 compile_suspendable_function).
 import asyncio
 
 

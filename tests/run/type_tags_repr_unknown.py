@@ -1,10 +1,10 @@
 # pyadamas: type-tags
-# unknown/object 值的 repr 按运行期类型码分派（P0 清单 #6，329 同族）。
+# repr of unknown/object values dispatches on runtime type code.
 #
-# 历史形态：契约口径（TYPE_TAGS=0）下 repr(unknown) 只能靠堆探针：None/bool
-# 打成 0/1、tuple 打成 list、set 打成内部 dict、bytes 打成 'xy'。生产默认
-# 按需开标签；本用例显式声明 type-tags 钉住标签口径。输出与 CPython 3.14
-# 逐字节一致。
+# Historical shape: under contract rules (TYPE_TAGS=0) repr(unknown) relied on heap probes: None/bool
+# printed 0/1, tuple as list, set as internal dict, bytes as 'xy'. Production enables
+# tags on demand; this case explicitly declares type-tags to pin tag rules. Output matches CPython 3.14
+# byte for byte.
 
 def show(x: object) -> None:
     print(repr(x))

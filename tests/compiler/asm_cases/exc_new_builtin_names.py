@@ -1,5 +1,5 @@
-# cov-exc2：补全的内建异常名（BlockingIOError/BrokenPipeError/Warning/...）
-# 在 raise/except/isinstance 的口径（运行期父子链，stage0 is_exception_name 全表）。
+# additional builtin exception names (BlockingIOError/BrokenPipeError/Warning/...)
+# in raise/except/isinstance (runtime parent chain, stage0 is_exception_name table).
 try:
     raise BlockingIOError("busy")
 except OSError as e:

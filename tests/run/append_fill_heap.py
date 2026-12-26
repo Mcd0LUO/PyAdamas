@@ -1,13 +1,13 @@
-# append 填充惯用法：堆元素泛化。
-# while i < n: xs.append(常量/名字); i += 1，xs 静态 list[str]/list[bytes]/
-# 对象列表 → 一次 pa_list_fill（heap 1）：批量扩容 + 引用一次加 n + 元素
-# 批量写 + len 最后发布（GC 看不到「长度已加、元素未写」的中间态）。
+# append fill idiom: heap element generalization.
+# while i < n: xs.append(const/name); i += 1, xs static list[str]/list[bytes]/
+# object list -> single pa_list_fill (heap 1): bulk grow + add n to refcount once + element
+# bulk write + publish len last (GC never sees "len grown, elements unwritten").
 #
-# 覆盖：str/bytes 常量、不变量名字、对象列表、list[list]、tuple 元素、
-# 已有元素后追加、AVX2 尾长度、零迭代不求值循环体、i 结束后 == n、别名、
-# 对象身份（同一对象 n 份；每轮新建对象的表达式必须不匹配）、untyped 别名
-# 把容器变成 kind2（带位图）后继续填充、引用计数（原名字被改写后 list 仍
-# 持有对象）、全局 list、GC 压测（填充量 + 事后大量分配）。
+# Covers: str/bytes constants, invariant names, object lists, list[list], tuple elements,
+# append after existing elements, AVX2 tail length, zero iterations skip body, i == n at end, aliases,
+# object identity (same object n times; per-iteration new object expressions must not match), untyped alias
+# container upgraded to kind2 (with bitmap) then filled, refcounts (after original name
+# is rewritten list still holds objects), global list, GC stress (fill + heavy allocation afterwards).
 
 
 class Item:
@@ -61,7 +61,7 @@ def list_of_lists(n: int) -> int:
     while i < n:
         rows.append(row)
         i += 1
-    row.append(4)  # 别名可见：rows 里都是同一个 list
+    row.append(4)  # alias visible: rows holds the same list
     total = 0
     k = 0
     while k < len(rows):
@@ -94,7 +94,7 @@ def preexisting(n: int) -> list[str]:
     return xs
 
 
-# 零迭代：i0 > N 时循环体一次也不执行，批量版必须 n<=0 无操作。
+# zero iterations: when i0 > N body never runs; bulk version must be a no-op for n<=0.
 def zero_iter(n: int) -> int:
     xs: list[str] = []
     s = "never"
@@ -105,7 +105,7 @@ def zero_iter(n: int) -> int:
     return len(xs) + i
 
 
-# 循环结束后 i 必须等于 n。
+# after the loop i must equal n.
 def after_loop(n: int) -> int:
     xs: list[str] = []
     i = 0
@@ -115,7 +115,7 @@ def after_loop(n: int) -> int:
     return i + len(xs)
 
 
-# 不匹配：值依赖循环变量 → 逐元素 append。
+# no match: value depends on loop variable -> per-element append.
 def dep_loop(n: int) -> int:
     xs: list[str] = []
     i = 0
@@ -133,7 +133,7 @@ def _first_is_second(xs: list[str]) -> int:
     return 0
 
 
-# 不匹配：值不依赖 i 但每轮新建对象（a + b 拼接）→ 元素身份必须互不相同。
+# no match: value independent of i but new object each iteration (a + b concat) -> distinct identities.
 def concat_distinct(n: int) -> int:
     a = "ab"
     b = "cd"
@@ -145,7 +145,7 @@ def concat_distinct(n: int) -> int:
     return len(xs) + _first_is_second(xs)
 
 
-# 引用计数：原名字被改写后，list 的 n 个引用必须仍持有对象。
+# refcount: after original name rewritten, list's n refs must still hold the objects.
 def hold_after_rebind(n: int) -> str:
     xs: list[str] = []
     s = "keep-" + str(n)
@@ -157,7 +157,7 @@ def hold_after_rebind(n: int) -> str:
     return xs[0] + "/" + xs[n - 1] + "/" + str(len(xs))
 
 
-# 对象：原名字被改写后只剩 list 的 n 份引用。
+# object: after original name rewritten only the list's n refs remain.
 def objs_hold(n: int) -> int:
     os: list[Item] = []
     it = Item(n)
@@ -174,9 +174,9 @@ def objs_hold(n: int) -> int:
     return total + len(os)
 
 
-# untyped 别名写入后运行时变成 kind2（带位图）的容器，继续两轮堆填充。
-# 构造：untyped 空表先塞 1.5（运行时 kind4）再塞 str（kind2 + 位图），
-# 同一对象绑成静态 list[str] 后填充 —— 覆盖快路径的 kind2 位图维护。
+# untyped alias write upgrades container to kind2 (with bitmap) at runtime, then two heap fills.
+# setup: untyped empty table gets 1.5 first (runtime kind4) then str (kind2 + bitmap),
+# same object bound to static list[str] then filled -- covers kind2 bitmap maintenance on fast path.
 def kind2_bits(n: int) -> int:
     keys = []
     keys.append(1.5)
@@ -194,7 +194,7 @@ def kind2_bits(n: int) -> int:
     return len(keys)
 
 
-# 全局 list 的堆填充。
+# heap fill of a global list.
 GPARTS: list[str] = []
 
 
@@ -207,7 +207,7 @@ def fill_global(n: int) -> int:
     return len(GPARTS)
 
 
-# 函数形参上的堆填充（调用方传空表）。
+# heap fill into a function parameter (caller passes empty list).
 def fill_param(xs: list[str], n: int) -> int:
     i = 0
     while i < n:
@@ -216,8 +216,8 @@ def fill_param(xs: list[str], n: int) -> int:
     return len(xs)
 
 
-# GC 压测：先大填充（同一对象 n 份引用），再大量分配逼出 GC；
-# list 的引用必须让对象存活，内容/长度不得变化。
+# GC stress: big fill first (same object n refs), then heavy allocation to force GC;
+# list refs must keep object alive, contents/len unchanged.
 def gc_stress(n: int) -> int:
     s = "payload-" + str(n)
     xs: list[str] = []
@@ -233,7 +233,7 @@ def gc_stress(n: int) -> int:
     return len(xs) + len(churn) + len(xs[0]) + len(xs[n - 1])
 
 
-# 两个 list 填同一个名字：引用计数必须各算各的。
+# two lists filled with the same name: refcounts must be tracked separately.
 def two_lists(n: int) -> int:
     s = "shared-" + str(n)
     a: list[str] = []
@@ -275,7 +275,7 @@ print("param", fill_param([], 6))
 print("gc", gc_stress(200000))
 print("two", two_lists(13))
 
-# AVX2 尾巴边界：0..65 与 5003 的堆元素长度/内容。
+# AVX2 tail boundaries: heap element length/contents for 0..65 and 5003.
 for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 16, 31, 32, 33, 35, 63, 64, 65]:
     zs = build_const(n)
     print("tail", n, len(zs), zs[n - 1] if n > 0 else "-")

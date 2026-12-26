@@ -1,4 +1,4 @@
-# 0.637：脱糖的作用域扫描要看见 match 捕获、walrus 与 del
+# Desugar scope scanning must see match captures, walrus and del
 def my_range(n: int) -> list[int]:
     return [n]
 

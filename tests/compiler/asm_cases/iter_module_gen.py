@@ -1,5 +1,5 @@
-# cover1 canonical：模块类 __iter__ 返回生成器（weakref.WeakSet）——
-# for 生成器续接 + list(类生成器) 物化。
+# module class __iter__ returning a generator (weakref.WeakSet) --
+# for-loop generator continuation + list(class generator) materialization.
 import weakref
 
 

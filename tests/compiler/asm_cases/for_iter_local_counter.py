@@ -1,4 +1,4 @@
-# 函数内局部循环变量的用户类迭代（handler 保护区内的局部目标）
+# user-class iteration with a function-local loop variable (local target inside handler region)
 class R:
     def __init__(self) -> None:
         self.i: int = 0

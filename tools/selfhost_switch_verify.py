@@ -9,7 +9,7 @@ Three parts:
       (default full tests/compiler/asm_cases, --quick takes a subset)
   [2] e2e/io: installed wrapper (bin/pyadamas) build+run per case, stdout+rc matches CPython3;
       counts self-hosted / fallback runs (fallback recognized by the wrapper stderr "fallback to reference" marker)
-  [3] tests/run sample: build per tests/run_tests.sh case-header switches (same source as
+  [3] tests/run sample: build with per-case header switches (same source as
       tools/selfhost_fallback_matrix.py case_env), default installed wrapper (native build + auto fallback)
       build+run vs pure reference same level build+run; stdout+rc must match.
       Self-host/fallback counted from actual wrapper stderr markers (fallback includes failed cases with a reason);
@@ -341,7 +341,7 @@ def part_e2e(paths, quick, jobs):
 
 
 def case_run_env(case):
-    """Case-level compile/run environment: strip inherited PYADAMAS_* first, then apply tests/run_tests.sh header switches.
+    """Case-level compile/run environment: strip inherited PYADAMAS_* first, then apply header switches.
 
     Switch mapping directly reuses case_env from tools/selfhost_fallback_matrix.py (single source),
     avoiding drift between verifier and matrix (reads only the first 8 file header lines, including type-tags/lang-gaps/...).
@@ -496,7 +496,7 @@ def summarize_sample_results(results):
         "skipped_or_other": sorted(r["name"] for r in nondet),
         "other_detail": {r["name"]: r.get("detail", r["kind"]) for r in nondet},
         "mode": "wrapper default (equivalence gate + auto fallback)",
-        "case_env": "tests/run_tests.sh run_test_extra_env via selfhost_fallback_matrix.case_env",
+        "case_env": "per-case header switches via selfhost_fallback_matrix.case_env",
     }
 
 

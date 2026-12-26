@@ -1,4 +1,4 @@
-# asm3：常数除数的强度削减（2 的幂 sarq/andq、非幂魔数乘）
+# constant divisor strength reduction (power of two sarq/andq, magic multiply otherwise)
 def f(a: int) -> int:
     return a // 2 + a % 2 * 10
 

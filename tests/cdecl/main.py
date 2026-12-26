@@ -1,4 +1,4 @@
-# cdecl 生成声明文件的端到端测试：sample.cpya 由 sample.h 自动生成。
+# cdecl end-to-end test: sample.cpya is generated automatically from sample.h.
 cimport sample as c
 
 print(c.MAGIC)
@@ -12,7 +12,7 @@ print(c.mix(3, 5))
 xs = [10, 20, 30]
 print(c.sum_ptrs(xs, 3))
 print(c.scale(2.0, 1.5))
-# C float（单精度）：cdecl 生成 float32，边界做 double↔float 转换
+# C float (single precision): cdecl generates float32, with double<->float conversion at the boundary
 print(c.scalef(2.0, 1.5))
 print(c.name_of(0))
 print(c.name_of(1))
@@ -20,7 +20,7 @@ print(c.name_of(1))
 p = c.make_point(3, 4)
 print(p.x, p.y)
 
-# float32 字段结构体：按值返回、按值传参、指针字段读写
+# float32-field struct: return by value, pass by value, read/write pointer fields
 fp = c.fpoint_make(1.5, -2.25)
 print(fp.x, fp.y)
 fp2 = c.fpoint_add(fp, c.fpoint_make(0.25, 2.5))
@@ -41,7 +41,7 @@ print(c.global_counter)
 print(c.global_ratio)
 print(c.global_ratiof)
 
-# 真实头文件形态：导出宏 + __attribute__ + 跨头文件 #include
+# Real-header shape: export macro + __attribute__ + cross-header #include
 print(c.extra_twice(21))
 
 

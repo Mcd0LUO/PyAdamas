@@ -1,4 +1,4 @@
-"""bisect 基准：bisect_left / insort。"""
+"""bisect benchmark: bisect_left / insort."""
 import bisect
 
 total = 0

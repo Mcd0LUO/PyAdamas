@@ -1,4 +1,4 @@
-# 三层链：main -> mid -> defs，复现 BUG_XMOD_METHOD.md 的最小形状。
+# Three-module chain main -> mid -> defs, minimal shape from BUG_XMOD_METHOD.md.
 from defs import Box
 from mid import use
 

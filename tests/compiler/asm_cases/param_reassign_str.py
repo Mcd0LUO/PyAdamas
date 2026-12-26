@@ -1,4 +1,4 @@
-# 堆形参被函数体写过 → 入口 retain / 出口 release（finalize_param_borrows 只删只读）
+# heap parameter written by body -> retain at entry / release at exit (finalize_param_borrows drops read-only only)
 import sys
 
 def trunc(detail: str) -> str:

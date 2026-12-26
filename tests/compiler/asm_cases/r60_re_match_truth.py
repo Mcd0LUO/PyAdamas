@@ -1,5 +1,5 @@
-# T-COV B04：re.Match | None 的真值（if m / if not m / while m）——stage0
-# truth_bool 的 Optional 分支 → pa_truth_unknown，print(Match|None) 走 any。
+# re.Match | None truthiness (if m / if not m / while m) -- stage0
+# truth_bool Optional branch -> pa_truth_unknown, print(Match|None) goes through any.
 import re
 
 def f(s: str) -> None:

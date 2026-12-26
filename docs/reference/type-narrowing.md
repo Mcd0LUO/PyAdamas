@@ -22,8 +22,8 @@
 | 5 | Short circuit: right operand/branch body of `if b is not None and b.v > 0:` | same (six); `narrow_all` collects all conjuncts |
 | 6 | Multi-member unions: `int \| str \| None` removes only None, leaving `int \| str` | `tests/narrow_optional_static.py` |
 | 7 | Reassignment after narrowing: `x = other` updates the type and does not freeze the narrowed result | `tests/run/narrow_optional.py` (eight/nine) |
-| 8 | Loop body: `while cur is not None:` makes `cur` non-None inside the body | `tests/run/09_class.py` |
-| 9 | Attributes: after `if self.x is not None:`, `self.x.foo()` is allowed | `tests/09_class.py` |
+| 8 | Loop body: `while cur is not None:` makes `cur` non-None inside the body | `tests/run/class_vtable_polymorphism.py` |
+| 9 | Attributes: after `if self.x is not None:`, `self.x.foo()` is allowed | `tests/class_vtable_polymorphism.py` |
 
 ## Tightening: using `T | None` without a None check is an error
 
@@ -70,7 +70,7 @@ permissive toward `Optional[T]` to avoid mass false rejections).
   support.
 - `T | None` for C struct/union pointers (cimport return values) does **not**
   report "may be None": that is pointer nullability, not Python None semantics
-  (otherwise `104_cstruct`, `215_c_float32`, and `527_union_array` would be
+  (otherwise `cstruct_offset_fields`, `c_float32_marshaling`, and `cimport_union_packed_array` would be
   falsely rejected).
 
 ## Flow-sensitive narrowing

@@ -1,6 +1,6 @@
-# P0：除数是超出 imm32 的正 2 的幂（2^31）时，常数被物化成 vreg 也要
-# 走移位/掩码快路径（stage0 DIVPOW2WIDE）：% 是 andq、// 是 sarq，
-# 负数/边界与 CPython 逐位一致。
+# divisor is a positive power of two beyond imm32 (2^31): materialized constant vreg still
+# takes the shift/mask fast path (stage0 DIVPOW2WIDE): % is andq, // is sarq,
+# negative/boundary values match CPython bit for bit.
 x = 123456789
 y = -123456789
 z = 2147483647

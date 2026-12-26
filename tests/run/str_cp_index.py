@@ -1,7 +1,7 @@
-# 非 ASCII str 的码点边界索引（/ PYADAMAS_STR_CP_INDEX）：正确性 + 线性度
-# 覆盖：混合宽度字符（1/2/3/4 字节）的下标、负下标、切片、find/rfind，
-# 以及 >64KB（旧懒索引上限）长串的顺序/随机下标与切片不得退化成 O(n^2)。
-# 输出只有确定性数值/布尔；耗时不打印，只判斜率。
+# Code point boundary indexing for non-ASCII str (/ PYADAMAS_STR_CP_INDEX): correctness + linearity
+# Covers: indexing mixed-width chars (1/2/3/4 bytes), negative index, slicing, find/rfind,
+# and sequential/random indexing and slicing of >64KB strings (old lazy index limit) must not degrade to O(n^2).
+# Output only deterministic numbers/booleans; time not printed, only slope checked.
 import time
 
 M = 1000000007
@@ -66,11 +66,11 @@ def main() -> None:
     print("slice2", len(base[1:6]), len(base[::2]), len(base[::-1]))
     print("find", base.find("中"), base.find("😀"), base.find("é"), base.rfind("d"))
 
-    # 运行时拼接（非字面量）：与字面量路径的边界一致
+    # runtime concatenation (non-literal): boundaries match literal path
     rt: str = base[0:2] + base[2:5] + base[5:]
     print("rt", rt == base, len(rt), cs_all(rt))
 
-    # > 64KB 的长串（混合 1/2/3/4 字节）：顺序/随机下标 + 切片
+    # > 64KB long string (mixed 1/2/3/4 bytes): sequential/random indexing + slicing
     unit: str = "a中β😀"
     long1: str = unit * 8000
     long2: str = unit * 16000
@@ -79,7 +79,7 @@ def main() -> None:
     print("long_step", cs_step(long1, 3), cs_step(long2, 3))
     print("long_slice", cs_slices(long1), cs_slices(long2))
 
-    # 线性度：2N 的耗时不超过 N 的 2.6 倍 + 5ms（朴素 O(n^2) 约 4 倍）
+    # linearity: 2N time <= 2.6x N + 5ms (naive O(n^2) ~ 4x)
     t0: float = time.perf_counter()
     s1: int = cs_all(long1)
     t1: float = time.perf_counter()

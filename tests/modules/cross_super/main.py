@@ -1,5 +1,5 @@
-# 跨模块 super()：Derived 的基类来自另一个模块，super().__init__ 和
-# super().describe() 都要沿运行期 MRO 分派到基类实现。
+# Cross-module super(): Derived's base comes from another module; super().__init__ and
+# super().describe() must dispatch to the base implementation via the runtime MRO.
 import shapes
 
 

@@ -110,8 +110,8 @@ Phase 2 does not use a global stop-the-world. Once each M's heap is isolated, GC
 
 - Drain completion: `vt_busy` atomic counter (non-root vthreads only), all per-M timers empty, and all run queues empty. Direct-resume during drain happens only on M0.
 - Exit silencing: in concurrent mode, after drain, workers park at the top of the scheduler loop before heap/index teardown; the main M waits for this handshake, then tears down and joins workers. Using `vt_all` content as the quiescence signal fails: dead vthreads still referenced by caller handles remain in `vt_all` legitimately, so waiting for `vt_all` to contain only root deadlocks. The handshake is independent of `vt_all` and preserves drain semantics for unjoined vthreads.
-- Unjoined vthreads still drain before shutdown. Do not stop workers before drain finishes; that deterministically segfaults `228_vthread_drain` at M=3.
-- Output serialization: in concurrent mode, `pa_print_lock/unlock` is a recursive mutex around a print statement (a single print may issue multiple `fwrite` calls; concurrent M otherwise interleave half lines). Uncaught exception printing shares the lock, and `rt_math.c` flushes stdout under `pa_mt_concurrent_mode()`. `228_vthread_drain` at M=8 went from 2% interleaving to 0.
+- Unjoined vthreads still drain before shutdown. Do not stop workers before drain finishes; that deterministically segfaults `vthread_exit_drain` at M=3.
+- Output serialization: in concurrent mode, `pa_print_lock/unlock` is a recursive mutex around a print statement (a single print may issue multiple `fwrite` calls; concurrent M otherwise interleave half lines). Uncaught exception printing shares the lock, and `rt_math.c` flushes stdout under `pa_mt_concurrent_mode()`. `vthread_exit_drain` at M=8 went from 2% interleaving to 0.
 
 #### GC gating and cooperative preemption
 
@@ -195,9 +195,9 @@ Phase 3 is only needed if Phase 2 isolation proves insufficient.
 
 ### Test coverage
 
-- M:N and vthread cases in `tests/run`: `mn_threads.py`, `mn_stress.py`, `mn_isolate_stress.py`, `mn_isolate_chan.py`, `mn_cross_m_free.py`, `mn_container_workers.py`, `vt_isolate_ok.py`, `vt_isolate_runtime_guard.py`, `220_vthread.py`, `228_vthread_drain.py`, `net_vthread.py`, `net_udp_vthread.py`, `vthread_drain_sleep.py`, `vthread_unwind_nested.py`.
+- M:N and vthread cases in `tests/run`: `mn_threads.py`, `mn_stress.py`, `mn_isolate_stress.py`, `mn_isolate_chan.py`, `mn_cross_m_free.py`, `mn_container_workers.py`, `vt_isolate_ok.py`, `vt_isolate_runtime_guard.py`, `vthread_green_threads.py`, `vthread_exit_drain.py`, `net_vthread.py`, `net_udp_vthread.py`, `vthread_drain_sleep.py`, `vthread_unwind_nested.py`.
 - Isolation negative cases in `tests/fail`: `vt_isolate_heap_go.py`, `vt_isolate_chan_str.py` (`check` reports isolate-mode errors).
-- Harness gating: `# pyadamas: vt-isolate`; the M:N gate includes the isolate workload at M=1/3/8 and M=1/8, `mn_skeleton`, `mn_stress`, and `228_vthread_drain`.
+- Harness gating: `# pyadamas: vt-isolate`; the M:N gate includes the isolate workload at M=1/3/8 and M=1/8, `mn_skeleton`, `mn_stress`, and `vthread_exit_drain`.
 - M=1 invariants: full suite, difftest, ASan, and benchmarks must be byte-identical (hard gate for every per-M change).
 
 ### Scheduling and correctness checks
@@ -205,13 +205,13 @@ Phase 3 is only needed if Phase 2 isolation proves insufficient.
 - `mn_skeleton`: `PYADAMAS_VT_M=3` starts 3 threads with byte-identical output to M=1; `PYADAMAS_VT_TRACE=1` prints executing M ids and the gate asserts at least 2 distinct M; trace lines show 0 cases of M != `home_m`.
 - `mn_isolate_stress`: 8 workers (`go worker(ch, w, n)`) compute integer sums (`(w+k)%13`) and return results through a buffered int channel; output is scheduling-order independent (always `960000`); M=1/3/8 outputs must match. Runs under `# pyadamas: vt-isolate`, exercising both compile-time bounds and the spawn runtime guard.
 - `mn_stress`: channel/sleep/churn mixed stress; M=1/3/8 outputs match byte-for-byte; rewritten to isolate semantics (results via channel) to reduce reliance on shared mutable objects.
-- `228_vthread_drain`: unjoined vthread output order is a natural race at M>1; for this one case the gate compares sorted output (both ran, no deadlock), all other cases compare byte-for-byte.
+- `vthread_exit_drain`: unjoined vthread output order is a natural race at M>1; for this one case the gate compares sorted output (both ran, no deadlock), all other cases compare byte-for-byte.
 
 | Check | Result |
 |---|---|
 | `mn_stress` default mode, M=8, parallel 2x2000 | 4000/4000 pass |
 | `mn_stress` churn-amplified, forced concurrent, M=8 | 400/400 pass |
-| `228_vthread_drain` x300 (M=8) | 0 failures |
+| `vthread_exit_drain` x300 (M=8) | 0 failures |
 | isolate corpus x300 (M=8) | 0 failures |
 | M:N gate matrix x20 (including `net_*`) | 0 failures |
 | TSan race reports | 56 -> 0 |

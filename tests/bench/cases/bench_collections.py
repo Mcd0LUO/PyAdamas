@@ -1,4 +1,4 @@
-"""collections 基准：deque 双端操作 + Counter 计数。"""
+"""collections benchmark: deque end operations + Counter counting."""
 from collections import deque, Counter
 
 words = []

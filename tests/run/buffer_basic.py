@@ -1,4 +1,4 @@
-# 0.537：连续内存缓冲区（RC 管理，runtime pa_buffer）。
+# contiguous memory buffer (RC managed, runtime pa_buffer).
 b = buffer(4)
 print(len(b))
 b[0] = 1.5
@@ -6,7 +6,7 @@ b[1] = 2.5
 print(b[0], b[1])
 print(b[3])
 
-# O1：裸变量 / 表达式结果写入（曾经写成垃圾）
+# O1: bare variable / expression result write (used to write garbage)
 v: float = 3.75
 x = buffer(2)
 x[0] = v

@@ -1,4 +1,4 @@
-# G8 canonical：循环内 open/read/close（每轮语句水位 mark/cleanup）
+# open/read/close inside a loop (per-iteration statement watermark mark/cleanup)
 import sys
 
 def main() -> int:

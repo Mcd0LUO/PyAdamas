@@ -1,4 +1,4 @@
-# P0：dict[str, float] 取值作 bool 返回。
+# dict[str, float] lookup used as bool return.
 def f(d: dict[str, float]) -> bool:
     return d["a"] > 0.0
 print(f({"a": 0.5}))

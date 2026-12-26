@@ -1,13 +1,13 @@
-# dict[str, 标量] 快路径语义钉子（R4b 起默认开；PYADAMAS_INLINE_STRDICT=0 回退）。
-# 默认走 pa_dict_*_str 专用入口（=0 时走 pa_dict_* 原入口）：DictGet/DictSet/
-# DictContains/DictTryGet/GetOr/GetOpt 换成 pa_dict_*_str 专用入口，
-# 本用例保证两边输出逐字节一致，覆盖：增删改查、等值不同对象、SSO/8 字节/
-# 长键、扩容与 reindex、墓碑复用、遍历顺序、keys/values/items/update、
-# 非 str 键域回落（int/float/bool/unknown）、dict[str,str] 值域、set[str]、
-# defaultdict 与缺键异常路径。
+# dict[str, scalar] fast-path semantics pin (on by default; PYADAMAS_INLINE_STRDICT=0 falls back).
+# Default uses the dedicated pa_dict_*_str entry points (=0 uses the original pa_dict_* entries): DictGet/DictSet/
+# DictContains/DictTryGet/GetOr/GetOpt switch to pa_dict_*_str,
+# and this case ensures both sides output identically byte for byte, covering: CRUD, equal distinct objects, SSO/8-byte/
+# long keys, growth and reindex, tombstone reuse, iteration order, keys/values/items/update,
+# non-str key fallback (int/float/bool/unknown), dict[str,str] value domain, set[str],
+# defaultdict and missing-key exception paths.
 import collections
 
-# ── 1) 基本读写 / 存在性 / 删除 ────────────────────────────────
+# -- 1) basic read/write / existence / delete --
 d: dict[str, int] = {}
 d["alpha"] = 1
 d["beta"] = 2
@@ -19,7 +19,7 @@ print(len(d), d["gamma"])
 del d["beta"]
 print(len(d), "beta" in d)
 
-# ── 2) 动态构造的等值键（不同对象、同内容）必须命中 ─────────────
+# -- 2) dynamically built equal keys (distinct objects, same content) must hit --
 i = 0
 while i < 5:
     k = "a" + str(i)
@@ -29,14 +29,14 @@ while i < 5:
         print("hit", k2, d[k2])
     i = i + 1
 
-# ── 3) 长度边界：0 / 7(SSO) / 8 / 9 / 16；字面量与运行时构造都要覆盖 ──
+# -- 3) length boundaries: 0 / 7(SSO) / 8 / 9 / 16; both literals and runtime construction --
 keys: list[str] = ["", "0123456", "01234567", "012345678", "0123456789abcdef"]
 for k in keys:
     d[k] = len(k)
 for k in keys:
     print(k == "", d[k], k in d)
 
-# ── 4) 扩容：200 个键触发多次 reindex，插完逐个查 ──────────────
+# -- 4) growth: 200 keys trigger multiple reindexes, then look up each one --
 i = 0
 big: dict[str, int] = {}
 while i < 200:
@@ -52,7 +52,7 @@ while i < 200:
 print(ok)
 print(big.get("k0", -7), big.get("k199", -7), big.get("nope", -1))
 
-# ── 5) 删除 + 重插（墓碑 / 空闲链）与插入顺序 ──────────────────
+# -- 5) delete + reinsert (tombstone / free chain) and insertion order --
 s: dict[str, int] = {}
 s["one"] = 1
 s["two"] = 2
@@ -78,7 +78,7 @@ for k, v in u.items():
     sumv = sumv + v
 print(sumv)
 
-# ── 7) 非 str 键域必须回落且行为不变（int / float / unknown）───
+# -- 7) non-str key domains must fall back with unchanged behavior (int / float / unknown) --
 ii: dict[int, str] = {1: "a", 2: "b"}
 ii[3] = "c"
 ii[1] = "A"
@@ -94,7 +94,7 @@ uk["1"] = "str-one"
 uk[2] = "two"
 print(len(uk), uk[1], uk["1"], 2 in uk)
 
-# ── 8) dict[str, str] 值域：命中只写值，删除照旧释放 ────────────
+# -- 8) dict[str, str] value domain: hits only write the value, delete releases as before --
 sv: dict[str, str] = {}
 j = 0
 while j < 20:
@@ -104,7 +104,7 @@ print(len(sv), sv["key0"], sv["key19"])
 del sv["key10"]
 print(len(sv), "key10" in sv, sv.get("key10", "gone"))
 
-# ── 9) set[str]（同一结构，val_own==0，命中路径同样生效）──────
+# -- 9) set[str] (same structure, val_own==0, hit path applies too) --
 st: set[str] = set()
 st.add("red")
 st.add("green")
@@ -113,14 +113,14 @@ print(len(st), "red" in st, "blue" in st)
 st.discard("green")
 print(len(st), "green" in st)
 
-# ── 10) defaultdict 工厂（命中→快路径；缺键→回退并插入）────────
+# -- 10) defaultdict factory (hit -> fast path; missing key -> fallback and insert) --
 dd = collections.defaultdict(int)
 dd["a"] = dd["a"] + 1
 dd["a"] = dd["a"] + 1
 dd["b"] = dd["b"] + 5
 print(len(dd), dd["a"], dd["b"])
 
-# ── 11) 缺键异常路径（快路径未命中必须回落到 KeyError）─────────
+# -- 11) missing-key exception path (a fast-path miss must fall back to KeyError) --
 miss = 0
 try:
     x = d["no-such-key"]
@@ -129,7 +129,7 @@ except KeyError:
     miss = -1
 print(miss)
 
-# ── 12) 嵌套字典（值域是堆 → set 回落通用入口）─────────────────
+# -- 12) nested dicts (heap value domain -> set falls back to generic entry) --
 nested: dict[str, dict[str, int]] = {}
 nested["a"] = {"k": 1}
 nested["b"] = {"k": 2}
@@ -137,8 +137,8 @@ nested["a"]["k"] = nested["a"]["k"] + 40
 print(len(nested), nested["a"]["k"], nested["b"]["k"])
 
 
-# ── 13) dict[int, int]（rec_memo 形状）：R4b 形状收窄后应保持通用入口；
-#        命中 / 未命中 / 递归传参都要与 CPython 一致 ──────────────────
+# -- 13) dict[int, int] (rec_memo shape): after shape narrowing it should keep the generic entry;
+#        hit / miss / recursive passing must all match CPython --
 def fib_memo(n: int, memo: dict[int, int]) -> int:
     if n < 2:
         return n
@@ -162,8 +162,8 @@ print(len(im), im[0], im[9], 5 in im, 50 in im)
 im[5] = im[5] + 1
 print(im[5], im.get(50, -1))
 
-# ── 14) 未注解 `{}`（205 形态）：静态类型不是 str+标量时应保持通用入口，
-#        行为不变；迭代顺序 = 插入顺序 ─────────────────────────────
+# -- 14) unannotated `{}`: when the static type is not str+scalar it should keep the generic entry,
+#        behavior unchanged; iteration order = insertion order --
 for r in range(3):
     memo = {}
     for i in range(5):
@@ -173,7 +173,7 @@ for r in range(3):
         acc14 += memo[k]
     print(acc14)
 
-# ── 15) str 键 + 堆值域：set 进不了快路径（val_own!=0），必须回落且语义不变 ──
+# -- 15) str keys + heap value domain: set cannot take the fast path (val_own!=0), must fall back unchanged --
 hv: dict[str, list[str]] = {}
 hv["a"] = ["x", "y"]
 hv["b"] = ["z"]
@@ -185,7 +185,7 @@ hs: dict[str, str] = {"k": "v"}
 hs["k"] = hs["k"] + "!"
 print(len(hs), hs["k"], hs.get("nope", "d"))
 
-# ── 16) 标量值域的另外两种：float / bool ───────────────────────
+# -- 16) other two scalar value domains: float / bool --
 fd: dict[str, float] = {}
 fd["pi"] = 3.5
 fd["e"] = fd["pi"] + 1.0
@@ -195,7 +195,7 @@ bd["t"] = True
 bd["f"] = False
 print(len(bd), bd["t"], bd["f"], "t" in bd, bd.get("z", True))
 
-# ── 17) dict 传参 / 返回 / 迭代顺序（跨函数形状不变）─────────────
+# -- 17) dict passing / returning / iteration order (shape unchanged across functions) --
 def bump(d: dict[str, int], k: str) -> int:
     d[k] = d.get(k, 0) + 1
     return d[k]

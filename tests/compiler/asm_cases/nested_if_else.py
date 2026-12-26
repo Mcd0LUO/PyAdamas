@@ -1,4 +1,4 @@
-# asm3：嵌套 if/else + // % 分支体
+# nested if/else + // % branch bodies
 def f(a: int, b: int) -> int:
     r: int = 0
     if a > b:

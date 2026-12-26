@@ -22,7 +22,7 @@
 # Definitions (see historical design notes):
 #  - pa accepts = seed `--mode=canonical` exits 0 and cc link succeeds (= production canonical chain);
 #  - reference accepts = reference `build -O2` exits 0;
-#  - per-case compile switches mirror run_test_extra_env in tests/run_tests.sh (reads first 8 header lines);
+#  - per-case compile switches come from the first 8 header lines (see RUN_EXTRA_ENV below);
 #  - default run cwd is work/rundir (expected tests/run output does not depend on repo cwd);
 #  - PYADAMAS_* are stripped from the inherited env and rebuilt only from per-case header switches, so the matrix is reproducible.
 #
@@ -58,7 +58,7 @@ TOOLS = os.path.join(ROOT, 'tools')
 NL = chr(10)
 EXPECT_MARK = '# --- expect ---'
 
-# Mirror of run_test_extra_env in tests/run_tests.sh (must match, otherwise matrix and suite diverge).
+# Per-case compile switches read from the first 8 header lines.
 RUN_EXTRA_ENV = [
     ('type-tags', 'PYADAMAS_TYPE_TAGS', '1'),
     ('lang-gaps', 'PYADAMAS_LANG_GAPS', '1'),
@@ -137,7 +137,7 @@ def base_env():
 
 
 def case_env(src):
-    'Mirror tests/run_tests.sh run_test_extra_env: read first 8 header lines, return per-case PYADAMAS_*.'
+    'Read the first 8 header lines and return per-case PYADAMAS_* switches.'
     head = NL.join(read_text(src).split(NL)[:8])
     out = {}
     flags = []
@@ -149,7 +149,7 @@ def case_env(src):
 
 
 def expected_stdout(src):
-    'Extract lines after `# --- expect ---` as tests/run_tests.sh does (strip leading # or # plus space).'
+    'Extract lines after `# --- expect ---` (strip leading # or # plus space).'
     lines = read_text(src).split(NL)
     idx = -1
     for i, ln in enumerate(lines):
@@ -241,7 +241,7 @@ def wait_program(proc, timeout):
 
 
 def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
-    'Separate streams by default; fixed-expectation tests may merge in 2>&1 order like run_tests.sh.'
+    'Separate streams by default; fixed-expectation tests may merge in 2>&1 order.'
     os.makedirs(cwd, exist_ok=True)
     # One exec wrapper instead of the shell + timeout + a separate status file.
     # Set RLIMIT_FSIZE in the child only. preexec_fn is unsafe with a thread pool.
@@ -471,7 +471,7 @@ def build_meta(cfg):
         jobs=cfg['jobs'],
         run_timeout=cfg['run_timeout'],
         compile_timeout=cfg['compile_timeout'],
-        env_policy='base env 剥离 PYADAMAS_*；用例级开关镜像 tests/run_tests.sh run_test_extra_env（文件头 8 行）',
+        env_policy='base env strips PYADAMAS_*; per-case switches come from the first 8 header lines',
         accept_def='C++ 接受=stage0 build -O2 rc0；pa 接受=seed --mode=canonical rc0，可运行=再 cc 链接成功',
         pa_extra=list(cfg.get('pa_extra', [])),
         run_cwd=cfg['rundir'],

@@ -1,4 +1,4 @@
-"""zlib 基准：compress / decompress / crc32 / adler32。"""
+"""zlib benchmark: compress / decompress / crc32 / adler32."""
 import zlib
 
 text = "the quick brown fox jumps over the lazy dog " * 40

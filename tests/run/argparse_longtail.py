@@ -1,4 +1,4 @@
-# argparse 长尾：prefix_chars / fromfile_prefix_chars / conflict_handler=resolve。
+# argparse long tail: prefix_chars / fromfile_prefix_chars / conflict_handler=resolve.
 import argparse
 import shutil
 import tempfile

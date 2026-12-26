@@ -1,4 +1,4 @@
-# covunk：round(int, n)（pa_round_i64）与 round(big, n)（pa_big_round）。
+# round(int, n) (pa_round_i64) and round(big, n) (pa_big_round).
 print(round(15, -1), round(25, -1), round(5, -1))
 print(round(7))
 b: big = 123456789012345678901234567890

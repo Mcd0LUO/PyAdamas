@@ -168,6 +168,6 @@ Order-of-magnitude comparison: Go goroutine spawn is a few hundred ns and channe
 
 ## Validation
 
-- End-to-end vthread cases (`tests/run/220_vthread.py`, `tests/run/228_vthread_drain.py`, `tests/run/vt_*.py`, `tests/run/net_vthread.py`, `tests/run/net_udp_vthread.py`, `tests/run/vthread_*.py`): O0/O2 byte-identical output; ASan + `detect_leaks=1` clean.
+- End-to-end vthread cases (`tests/run/vthread_green_threads.py`, `tests/run/vthread_exit_drain.py`, `tests/run/vt_*.py`, `tests/run/net_vthread.py`, `tests/run/net_udp_vthread.py`, `tests/run/vthread_*.py`): O0/O2 byte-identical output; ASan + `detect_leaks=1` clean.
 - C harness (prototype, not in the repo): spawn/join, unbuffered handshake, ping-pong, sleep ordering, join exception, suspended-stack temp sole reference across two major GCs, 1000 churn, nesting, drain, and deadlock panic; all pass and ASan clean.
 - Full suite normal + ASan, difftest O0/O2, and size checks are covered by the project gate; M>1 validation is in [mn-concurrency.md](mn-concurrency.md).

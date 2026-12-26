@@ -1,4 +1,4 @@
-# T-COV async：await asyncio.sleep(0) 整句挂起（mark/exc 上下文交接）。
+# async: await asyncio.sleep(0) full-statement suspend (mark/exc context handoff).
 import asyncio
 
 

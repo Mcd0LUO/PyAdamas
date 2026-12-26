@@ -1,4 +1,4 @@
-# G8 canonical：sys.stdin 流对象（哪咤为 file；不读，避免依赖 stdin）
+# sys.stdin stream object (file type; not read to avoid depending on stdin)
 import sys
 
 def main() -> int:

@@ -1,4 +1,4 @@
-# classmethod 的 cls（0.954）：__name__ 与 cls() 都取运行期实际类（含实例调用）。
+# classmethod cls: __name__ and cls() both use the actual runtime class (including instance calls).
 class P:
     v = 7
 

@@ -1,4 +1,4 @@
-# itertools.chain.from_iterable（0.952）：摊平可迭代的迭代对象。
+# itertools.chain.from_iterable: flatten an iterable of iterables.
 import itertools
 
 print(list(itertools.chain.from_iterable([[1, 2], [3]])))

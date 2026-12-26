@@ -1,4 +1,4 @@
-# int.from_bytes / float.fromhex / bytes.fromhex（0.952）：此前是「未绑定方法」明确报错。
+# int.from_bytes / float.fromhex / bytes.fromhex: previously raised an explicit "unbound method" error.
 print(int.from_bytes(b"\x00\x01", "big"), int.from_bytes(b"\x01\x00", "little"))
 print(int.from_bytes(b"\x00\x00\x00\x02", "big"))
 print(int.from_bytes(b"\x01", "big"))

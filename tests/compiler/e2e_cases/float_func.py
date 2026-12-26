@@ -1,4 +1,4 @@
-# float 参数 / float 返回值 / 混合参数 / 转换
+# float params / float return / mixed params / conversion
 def scale(a: float, b: float) -> float:
     return a * b
 

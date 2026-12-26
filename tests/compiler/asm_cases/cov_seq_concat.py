@@ -1,4 +1,4 @@
-# covmod canonical：list / tuple 拼接（ListCopy + ListExtend）。
+# list / tuple concatenation (ListCopy + ListExtend).
 a: list[int] = [1, 2]
 b: list[int] = [3]
 c: list[int] = a + b

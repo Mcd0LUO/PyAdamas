@@ -1,5 +1,5 @@
-# cov-class：类体字段默认值（字面量）——类体求值点存一份、构造点/ctor
-# 重新发射字面量（stage0 0.579 口径）；无 __init__ 与有 __init__ 两种形态。
+# class-body field defaults (literals): stored once at class-body evaluation, literals
+# re-emitted at construction/ctor (stage0 semantics); both with and without __init__.
 class Plain:
     x: int = 5
     y: int = 6

@@ -1,16 +1,16 @@
-"""R22：Path 作值 + 动态接收者的原生属性/位置方法/关键字方法。
+"""Path as value + native attributes/positional/keyword methods on dynamic receiver.
 
-动态接收者指静态类型是 unknown 的表达式（argparse 的 type=Path 解析结果）：
-  * 属性 .parent/.name 走运行期原生属性表（pa_dyn_get_attr 的 Path 分支）；
-  * 位置方法 .is_file() 走原生位置方法表（pa_dyn_resolve_site 的 Path 分支）；
-  * 关键字方法 .mkdir(parents=…)/.write_text(encoding=…)/.read_text(encoding=…)
-    走运行期关键字绑定（pa_dyn_call_kw）。
-Path 作值：type=Path 传入 argparse、赋值给变量后间接调用、容器存储与排序；
-Path 族排序按 CPython PurePath 口径（_parts 元组字典序，不是整串比较）。
+Dynamic receiver means an expression with static type unknown (argparse type=Path result):
+  * attribute .parent/.name uses runtime native attr table (Path branch of pa_dyn_get_attr);
+  * positional method .is_file() uses native positional method table (Path branch of pa_dyn_resolve_site);
+  * keyword method .mkdir(parents=...)/.write_text(encoding=...)/.read_text(encoding=...)
+    uses runtime keyword binding (pa_dyn_call_kw).
+Path as value: type=Path passed to argparse, assigned to var then indirect call, container storage and sorting;
+Path family sorting follows CPython PurePath rules (_parts tuple lexicographic order, not whole-string compare).
 
-边界（不写进本用例）：用户类实例的动态关键字调用在 pyadamas 里按清晰
-TypeError 拒绝（运行期名字表没有形参名；CPython 会正常调用）；Path 等原生
-种类才支持关键字绑定。
+Boundaries (not in this case): dynamic keyword calls on user class instances are rejected in pyadamas
+with clear TypeError (runtime name table has no param names; CPython calls normally); only native
+kinds like Path support keyword binding.
 """
 import shutil
 import tempfile
@@ -19,19 +19,19 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
-    # 用例里有硬编码 /tmp/./r22_probe/... 的对照路径（排序期望依赖同一 /tmp 前缀）；
-    # 显式 dir="/tmp" 避免外部 TMPDIR（如 CI/夜间的 build/tmp）改变排序期望。
+    # Case has hardcoded /tmp/./r22_probe/... reference paths (sort expectation depends on same /tmp prefix);
+    # explicit dir="/tmp" avoids external TMPDIR (e.g. CI/nightly build/tmp) changing sort expectation.
     base = tempfile.mkdtemp(prefix="r22_probe_", dir="/tmp")
     ap = ArgumentParser(prog="r22probe")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv if argv is not None else ["--out", base + "/a/b/c.txt"])
-    # 动态接收者：args.out 静态类型 unknown，运行期是 Path。
+    # dynamic receiver: args.out static type unknown, runtime is Path.
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("hello\n", encoding="utf-8")
     print(args.out.read_text(encoding="utf-8"), end="")
     print(args.out.name)
     print(args.out.parent.name)
-    # Path 作值：赋值 + 间接调用、容器存储 + Path 族排序比较。
+    # Path as value: assignment + indirect call, container storage + Path family sort comparison.
     ctor = Path
     q = ctor("/tmp/./r22_probe/x.txt")
     print(q)
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     names.sort()
     for p in names:
         print(p.name)
-    # 关键字绑定的错误路径：未知关键字 → TypeError（CPython 同口径）。
+    # keyword binding error path: unknown keyword -> TypeError (same as CPython).
     try:
         args.out.write_text("x", bogus=1)
         print("no error")

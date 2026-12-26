@@ -1158,7 +1158,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # unknown result uses push_temp_unknown (static type may be int or a heap box).
         # With dynamic big integers, try the dynamic big binary op first -- & | ^ ** << >>
         # use pa_any_big_binary(code, l, r, desc(l), desc(r)), runtime dispatches by
-        # big/int/u64 (400_big_dynamic_ops: object & object / object ** 2).
+        # big/int/u64 (big_int_dynamic_ops: object & object / object ** 2).
         if m.semantic.dynamic_big:
             bcode: int = any_big_binary_code(op)
             if bcode >= 0:

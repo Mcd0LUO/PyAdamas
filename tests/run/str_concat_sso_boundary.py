@@ -1,15 +1,15 @@
-# str_concat_sso_boundary —— SSO 短拼接 + 短串键比较的语义钉子
+# str_concat_sso_boundary -- semantic pins for SSO short concat + short str key compare
 #
-# 覆盖三处默认开启的运行时改动（均为通用路径，非基准特判）：
-#   1) pa_str_concat 对结果 <=7 字节（SSO 区）走一次分配 + 就地字节拷贝、
-#      pub 直接相加：结果串的长度/码点数/内容/哈希必须与长路径完全一致；
-#   2) strdict_key_eq 对 len<=7 的键按 4/2/1 字节块比较：等值不同对象必须
-#      命中，不等必须不命中（含 0..7 全长度、非 ASCII 多字节）；
-#   3) pa_rc_dec_slow 的 SSO 串归零释放入口快判：临时拼接串高频创建/释放
-#      （含 dict 覆盖、列表存放后销毁、GC churn）不能泄漏/提前释放。
-# 输出与 CPython 3.14 逐字节一致；也用于 ASan 全量套件里覆盖快路径。
+# Covers three runtime changes enabled by default (generic paths, no benchmark special-casing):
+#   1) pa_str_concat for results <=7 bytes (SSO area) uses one allocation + in-place byte copy,
+#      pub direct add: length/codepoints/content/hash must match the long path exactly;
+#   2) strdict_key_eq compares keys with len<=7 by 4/2/1 byte chunks: equal distinct objects must
+#      hit, unequal must miss (all lengths 0..7, non-ASCII multibyte);
+#   3) pa_rc_dec_slow SSO string zero-release entry fast check: high-frequency temp concat create/free
+#      (incl. dict overwrite, list store then destroy, GC churn) must not leak or free early.
+# Output matches CPython 3.14 byte-for-byte; also covers fast paths in the full ASan suite.
 #
-# ── 1) 拼接长度边界 0..10（ASCII）────────────────────────────────
+# -- 1) Concat length boundaries 0..10 (ASCII) --
 i = 0
 while i <= 10:
     a = "0123456"[: i % 8]
@@ -18,7 +18,7 @@ while i <= 10:
     print(i, len(s), s)
     i = i + 1
 
-# ── 2) SSO 边界两侧：7 字节 / 8 字节 / 9 字节结果 ─────────────────
+# -- 2) Both sides of SSO boundary: 7 / 8 / 9 byte results --
 p7 = "abcd" + "efg"
 p8 = "abcd" + "efgh"
 p9 = "abcd" + "efghi"
@@ -26,7 +26,7 @@ print(len(p7), len(p8), len(p9))
 print(p7, p8, p9)
 print(len("" + ""), len("a" + ""), len("" + "b"))
 
-# ── 3) 拼接结果直接当 dict 键（懒哈希与真哈希必须同值）──────────
+# -- 3) Concat result used directly as dict key (lazy hash and real hash must agree) --
 counts: dict[str, int] = {}
 j = 0
 while j < 40:
@@ -38,7 +38,7 @@ while j < 40:
     j = j + 1
 print(len(counts), counts["w0"], counts["w39"], "w7" in counts, "w40" in counts)
 
-# 同一个键反复构造（每次都是新对象）都必须命中同一个槽
+# Same key constructed repeatedly (new object each time) must hit the same slot
 j = 0
 while j < 40:
     k = "w" + str(j)
@@ -46,7 +46,7 @@ while j < 40:
     j = j + 1
 print(counts["w0"], counts["w7"], counts["w39"], len(counts))
 
-# ── 4) 字面量键 vs 动态构造的等值键（chash 预算 vs 懒算）────────
+# -- 4) Literal key vs dynamically built equal key (chash budget vs lazy compute) --
 lit: dict[str, int] = {"": 0, "a": 1, "ab": 2, "abc": 3, "abcd": 4,
                         "abcde": 5, "abcdef": 6, "abcdefg": 7, "abcdefgh": 8,
                         "abcdefghi": 9}
@@ -58,7 +58,7 @@ while j < 10:
     print(j, dk == keys[j], lit[dk], dk in lit)
     j = j + 1
 
-# ── 5) 非 ASCII 拼接（pub 相加 ≠ 字节长度）───────────────────────
+# -- 5) Non-ASCII concat (pub add != byte length) --
 u1 = "é" + "ü"
 u2 = "日本" + "語"
 print(len(u1), len(u2), u1 == "éü", u2 == "日本語")
@@ -68,7 +68,7 @@ uc["é" + "ü"] = 8
 uc[u2] = 9
 print(len(uc), uc["éü"], uc["日本語"], "éü" in uc)
 
-# ── 6) 拼接串放列表/字典后销毁（RC 释放路径）─────────────────────
+# -- 6) Concat strings stored in list/dict then destroyed (RC release path) --
 total = 0
 r = 0
 while r < 300:
@@ -84,7 +84,7 @@ while r < 300:
     r = r + 1
 print(total)
 
-# ── 7) 字典键 churn：反复插入/覆盖/删除短键 ──────────────────────
+# -- 7) Dict key churn: repeatedly insert/overwrite/delete short keys --
 d: dict[str, int] = {}
 r = 0
 while r < 200:
@@ -95,7 +95,7 @@ while r < 200:
     r = r + 1
 print(len(d), d["长键超过八个字节0"], "a0" in d)
 
-# ── 8) set 短键（同一 strdict 快路径，val_own==0）────────────────
+# -- 8) set short keys (same strdict fast path, val_own==0) --
 st: set[str] = set()
 r = 0
 while r < 30:

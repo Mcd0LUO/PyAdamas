@@ -1,5 +1,5 @@
-# P0：模块级 try 的 except-as 绑定名占模块级全局槽（IR 类型 unknown），
-# 出口 release_globals 走 pa_rc_dec_unknown。函数级 except-as 仍绑定局部位槽。
+# module-level try except-as binding occupies a module global slot (IR type unknown),
+# exit release_globals uses pa_rc_dec_unknown. Function-level except-as still binds a local slot.
 def g(kind: int) -> int:
     try:
         if kind == 0:

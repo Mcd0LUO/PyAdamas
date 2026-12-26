@@ -1,8 +1,8 @@
 # pyadamas: posix-only
-# csv 引号/分隔符口径（CPython 实跑取期望；真实文件，两边同一份 API）。
-# 未钉桩：QUOTE_NONE 的错误文本与非法 delimiter 的异常类型是既有差异
-# （CPython: TypeError/"need to escape, but no escapechar set"；pa: csv.Error），
-# 见历史 stdlib 第二轮优化记录。
+# csv quoting/delimiter semantics (expected from real CPython run; real file, same API both sides).
+# Not pinned: QUOTE_NONE error text and invalid delimiter exception type are existing differences
+# (CPython: TypeError/"need to escape, but no escapechar set"; pa: csv.Error).
+# Known stdlib difference, not pinned in this case.
 import csv
 import os
 import tempfile

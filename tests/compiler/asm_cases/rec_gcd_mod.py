@@ -1,4 +1,4 @@
-# asm3：递归 gcd 用 %（自递归序言守卫 + 调用）
+# recursive gcd using % (self-recursion prologue guard + call)
 def gcd(a: int, b: int) -> int:
     if b == 0:
         return a

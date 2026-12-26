@@ -1,26 +1,26 @@
 import kattr
 
-# 类属性：类对象上读
+# Class attributes: read on the class object
 print(kattr.C.LIMIT)
 print(kattr.C.NAME)
 
-# 实例上读（沿 MRO 找到声明者那一份）
+# Read on an instance (walks MRO to the declaring copy)
 c = kattr.C()
 print(c.LIMIT, c.NAME, c.get_limit())
 
-# from-import 的类同样能读
+# Classes imported via from-import work too
 from kattr import C
 print(C.LIMIT)
 
-# 继承来的类属性
+# Inherited class attributes
 print(kattr.Base.X, kattr.Sub.X)
 print(kattr.Sub().X)
 
-# 定义模块里改过之后，导入方读到的是同一份存储（Python 的类属性是共享的）
+# After mutation in the defining module, the importer sees the same storage (shared)
 c.bump()
 print(kattr.C.LIMIT)
 
-# 带标注的不算类属性：仍是 A8-1 的拒绝口径，这里只验证类属性本身
+# Annotated attributes are not class attributes (A8-1 rule); this tests class attributes only
 # --- expect ---
 # 42
 # hi

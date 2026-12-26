@@ -1,8 +1,8 @@
-// tests/pkg/sha256_test.cpp —— SHA-256 已知答案测试（FIPS 180-4 / NIST 向量）
+// tests/pkg/sha256_test.cpp -- SHA-256 known-answer tests (FIPS 180-4 / NIST vectors)
 //
-// 为什么单独测哈希：锁的树哈希是「内容完整性」的信任根。如果 SHA-256 实现错了，
-// 「两次 resolve 字节相同」「改源码哈希变了」这些行为测试仍然会全绿（一个常量
-// 函数也能满足它们），所以必须有已知答案向量兜底。
+// Why test the hash separately: the lock's tree hash is the trust root for content integrity.
+// If SHA-256 were wrong, "two resolves are byte-identical" / "editing source changes the hash"
+// behavior tests would still pass (a constant function satisfies them too), so known-answer vectors are required.
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -28,8 +28,8 @@ void expect_sha(const std::string& what, std::string_view input, const std::stri
 }  // namespace
 
 int main() {
-    // NIST/FIPS 180-4 的经典向量（也覆盖 padding 的三种边界：空、单块、
-    // 两块；最后一条一兆字节，覆盖多块 + 流式）。
+    // Classic NIST/FIPS 180-4 vectors (also cover the three padding boundaries: empty,
+    // single block, two blocks; the last is one million bytes, covering multi-block + streaming).
     expect_sha("sha256(\"\")", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     expect_sha("sha256(\"abc\")", "abc",
                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -49,7 +49,7 @@ int main() {
                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
 
-    // 增量喂入必须与一次性摘要一致，覆盖 64 字节块的边界。
+    // Incremental feeding must match the one-shot digest, covering 64-byte block boundaries.
     const std::size_t sizes[] = {0, 1, 55, 56, 57, 63, 64, 65, 127, 128, 129, 1000};
     for (const std::size_t n : sizes) {
         std::string data;

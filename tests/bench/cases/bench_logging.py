@@ -1,4 +1,4 @@
-"""logging 基准：Logger + Formatter 格式化（写 stderr）。"""
+"""logging benchmark: Logger + Formatter formatting (writes to stderr)."""
 import logging
 
 logging.basicConfig(level=logging.DEBUG)

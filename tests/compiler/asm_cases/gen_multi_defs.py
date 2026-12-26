@@ -1,4 +1,4 @@
-# T-COV B08：多个生成器函数（gen 表下标 g0/g1 与函数槽双占位）。
+# multiple generator functions (gen table indices g0/g1 and double function slot occupancy).
 
 
 def evens(n: int) -> Generator[int, None, None]:

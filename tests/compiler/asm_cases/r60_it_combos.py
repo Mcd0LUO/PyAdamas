@@ -1,4 +1,4 @@
-# T-COV B04：itertools permutations/combinations 族（变长 tuple 结果 + 打印）。
+# itertools permutations/combinations family (variadic tuple results + printing).
 import itertools
 
 p: list[tuple[int, ...]] = list(itertools.permutations([1, 2, 3], 2))

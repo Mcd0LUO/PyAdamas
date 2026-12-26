@@ -1,4 +1,4 @@
-# 生成器体内的 while 循环 + yield（循环体挂起点续跑）
+# while loop + yield in generator body (resume at suspension point in loop body)
 def gen(n: int):
     i: int = 0
     while i < n:

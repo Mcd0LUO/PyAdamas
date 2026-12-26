@@ -1,4 +1,4 @@
-# T-COV async：同一协程内两个顺序挂起点（state 1/2 分发）。
+# async: two sequential suspension points in one coroutine (state 1/2 dispatch).
 import asyncio
 
 

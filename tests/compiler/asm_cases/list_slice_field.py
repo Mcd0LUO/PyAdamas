@@ -1,4 +1,4 @@
-# G1 值面：类字段 list[int] 用自身切片写回（self.indents = self.indents[0:n-1]）
+# class field list[int] written back with its own slice (self.indents = self.indents[0:n-1])
 import sys
 
 class Stack:

@@ -1,4 +1,4 @@
-"""secrets 基准：token_hex / randbelow / compare_digest。"""
+"""secrets benchmark: token_hex / randbelow / compare_digest."""
 import secrets
 
 total = 0

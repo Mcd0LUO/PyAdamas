@@ -1,4 +1,4 @@
-# asm3：bool 返回函数 + and/or/not 条件组合
+# bool-returning functions + and/or/not condition combinations
 def is_even(x: int) -> bool:
     return x % 2 == 0
 

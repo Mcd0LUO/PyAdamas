@@ -1,22 +1,22 @@
-// R34：pa_list_self_suffix 的路径覆盖测试（hot / handoff / pool 满 / 边界）。
+// Path coverage test for pa_list_self_suffix (hot / handoff / pool full / bounds).
 //
-// 编译期 lower/list_suffix.cpp 只对「唯一持有者 list 后缀原地收缩」的 IR 形态
-// 发 pa_list_self_suffix，普通 pa 源码很难构造出「前缀里含非 ITUPLE 元素」的
-// 触发条件 —— 这条 handoff 冷路径在套件里没有实测覆盖，所以这里直接对运行时
-// 函数做单元测试：
-//   1) hot 路径：kind1 列表 + 干净 ITUPLE 元素 + lo=1..4（hi==len）；
-//   2) handoff：前缀里混入 str（rc==1 但 kind/marked 不是 LIST|ITUPLE），
-//      逐元素交回 pa_rc_dec_slow，剩余后缀前搬/收缩必须与慢路径一致；
-//   3) pool 满：先释放 >512 个 ITUPLE 灌满专用池，hot 路径的整段容量判定必须
-//      交回冷路径；
-//   4) 边界：空表 / lo==hi / 非法区间（原语义是清空，不得崩、不得读越界）。
+// Compile-time lower/list_suffix.cpp only emits pa_list_self_suffix for IR shapes that shrink
+// a uniquely-owned list suffix in place; ordinary pa source rarely constructs the trigger
+// where the prefix contains non-ITUPLE elements -- that handoff cold path has no real test
+// coverage in the suite, so test the runtime function directly:
+//   1) hot path: kind1 list + clean ITUPLE elements + lo=1..4 (hi==len);
+//   2) handoff: prefix mixes in str (rc==1 but kind/marked not LIST|ITUPLE),
+//      each element goes back to pa_rc_dec_slow; moving/shrinking the suffix must match the slow path;
+//   3) pool full: first release >512 ITUPLEs to fill the dedicated pool; hot path's whole-range
+//      capacity check must fall back to the cold path;
+//   4) bounds: empty list / lo==hi / invalid range (original semantics: clear, no crash or OOB read).
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
 
 #include "rt_internal.h"
 
-/* 项目正常 Release 构建给测试 TU 带 -DNDEBUG（assert 被编掉），这里用
+/* Normal Release builds pass -DNDEBUG to test TUs (assert is compiled out), so use a
    始终生效的 CHECK：断言失败必须让 ctest 真的红。 */
 #define CHECK(cond)                                                       \
     do {                                                                  \
@@ -52,7 +52,7 @@ int main(void) {
     pa_rc_stats_init();
     pa_disable_unknown_index();
 
-    /* 1) hot 路径：lo=1..4（hi==len 的队列前进形态）。 */
+    /* 1) hot path: lo=1..4 (queue-advance shape with hi==len). */
     for (int lo = 1; lo <= 4; ++lo) {
         PyAdamasList* l = make_int_tuple_list(6);
         const int n = 6;
@@ -61,7 +61,7 @@ int main(void) {
         pa_rc_dec(l);
     }
 
-    /* 2) handoff 冷路径：前缀里混入 str 元素（形状不符，逐元素交回慢路径）。 */
+    /* 2) handoff cold path: prefix mixes in str elements (shape mismatch, each element goes back to the slow path). */
     for (int lo = 1; lo <= 4; ++lo) {
         PyAdamasList* l = pa_list_new(0, 1);
         for (int i = 0; i < 6; ++i) {
@@ -77,7 +77,7 @@ int main(void) {
         pa_rc_dec(l);
     }
 
-    /* 3) pool 满：释放 600 个干净 ITUPLE 把专用池灌满，hot 路径必须整段回退。 */
+    /* 3) pool full: release 600 clean ITUPLEs to fill the dedicated pool; hot path must fall back entirely. */
     {
         PyAdamasList* big = make_int_tuple_list(600);
         pa_rc_dec(big);
@@ -87,7 +87,7 @@ int main(void) {
         pa_rc_dec(l);
     }
 
-    /* 4) 边界：空表、lo==hi、非法区间。 */
+    /* 4) bounds: empty list, lo==hi, invalid range. */
     {
         PyAdamasList* l = pa_list_new(0, 1);
         pa_list_self_suffix(l, 0, 0);

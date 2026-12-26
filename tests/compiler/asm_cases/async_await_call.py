@@ -1,4 +1,4 @@
-# T-COV async：await 直接协程调用（返回值经 gen.sent 交接）。
+# async: await on a direct coroutine call (return value handed over via gen.sent).
 import asyncio
 
 

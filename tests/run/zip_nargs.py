@@ -1,18 +1,18 @@
-# `zip()` 3+ 参数形式（0.952）。
+# `zip()` 3+ argument form.
 #
-# 原来只支持 2 个：`zip() supports exactly two iterables for now`。
-# 现在 3+ 参走运行期 `pa_zipn_list`（入参是各列物化后的 list 组成的 list，
-# 结果长度取各列最小值），每行的元组按列的元素种类选 heap/scalar/mixed。
+# Previously only 2 were supported: `zip() supports exactly two iterables for now`.
+# Now 3+ args use runtime `pa_zipn_list` (input is a list of materialized column lists,
+# result length is the minimum column length); each row's tuple picks heap/scalar/mixed by column element kind.
 print(list(zip([1, 2, 3], 'abc', [10, 20, 30])))
 print(list(zip([1], [2], [3])))
 print(list(zip([], [1], [2])))
 print(list(zip([1, 2], ['a', 'b'], [True, False])))
 print(list(zip([1, 2, 3], 'ab')))
 
-# 4 列
+# 4 columns
 print(list(zip([1], [2], [3], [4])))
 
-# 解包使用
+# Unpacking use
 for a, b, c in zip([1, 2], [3, 4], [5, 6]):
     print(a + b + c)
 

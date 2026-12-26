@@ -1,4 +1,4 @@
-# 用户类的经典迭代器协议（__iter__ 返回 self + __next__，老 setjmp 保护）
+# classic iterator protocol on user classes (__iter__ returns self + __next__, legacy setjmp protection)
 class Counter:
     def __init__(self, n: int) -> None:
         self.n: int = n

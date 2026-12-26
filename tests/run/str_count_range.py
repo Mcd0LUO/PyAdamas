@@ -1,7 +1,7 @@
-"""str.count(sub[, start[, end]]) 的 CPython 码点下标语义（R23 补齐 3 参形态）。
+"""str.count(sub[, start[, end]]) CPython codepoint-index semantics (3-arg form).
 
-覆盖：负下标 / start>end / 越界 / 空子串（end-start+1 计数）/ 重叠匹配 /
-多字节 UTF-8（对外是码点下标，内部按字节匹配）。输出与 CPython 逐字节一致。
+Covers: negative index / start>end / out of bounds / empty substring (end-start+1 count) / overlapping match /
+multibyte UTF-8 (codepoint index externally, byte matching internally). Output matches CPython byte-for-byte.
 """
 s = "abcabcabc"
 print(s.count("abc"))

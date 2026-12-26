@@ -281,15 +281,15 @@ Reading the output:
 | code generation / vectorization predicates and emission | No (generated assembly is not instrumented; target-side ASan cannot catch codegen OOB) |
 | docs / scripts / tests / stdlib `.py` | No |
 
-When needed, narrow with filters and increase jobs:
+When needed, build the affected cases with `--asan` and run them directly:
 
 ```bash
-PYADAMAS_TEST_FILTER='51[67]*' PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=16 \
-  bash tests/run_tests.sh build/native build/native/pyadamas
+build/native/pyadamas build --asan -O2 -o /tmp/asan_case case.py
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 /tmp/asan_case
 ```
 
-For leak checks, set `ASAN_OPTIONS=detect_leaks=1` explicitly (the suite
-defaults to `detect_leaks=0`).
+The gate does not include ASan, and there is no full-suite ASan harness; set
+`ASAN_OPTIONS=detect_leaks=0` when GC-retained objects at exit are expected.
 
 Notes:
 

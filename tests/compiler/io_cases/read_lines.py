@@ -1,4 +1,4 @@
-# io 用例：open/read/close + 行数/字符数统计
+# io case: open/read/close + line/char count
 import sys
 
 def main() -> int:

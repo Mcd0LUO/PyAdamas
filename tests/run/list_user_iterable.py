@@ -1,7 +1,7 @@
-# `list(obj)` 支持用户类可迭代对象（0.952，docs/reference/compatibility.md 0.490 缺口）。
+# `list(obj)` supports user-class iterables (docs/reference/compatibility.md gap).
 #
-# `for x in obj` 早就支持（走 __iter__），但 list()/sorted() 这些构造函数只认内建
-# 容器。这里复用同一条迭代器构造：调 __iter__ 拿到生成器，逐元素收进新列表。
+# `for x in obj` was already supported (via __iter__), but list()/sorted() only accepted builtin
+# containers. This reuses the same iterator construction: call __iter__ to get a generator, collect elements into a new list.
 class Box:
     def __init__(self, n: int) -> None:
         self.n = n

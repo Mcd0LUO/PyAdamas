@@ -1,4 +1,4 @@
-# expect: is used with both float and non-float values
+# expect: unsupported: declared type mismatch at argument: float -> int (implicit float to int narrowing (use int()))
 def twice(value=1.25):
     return value + value
 

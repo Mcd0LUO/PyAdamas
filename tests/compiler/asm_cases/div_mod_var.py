@@ -1,4 +1,4 @@
-# asm3：变量除数的 // 与 %（通用 idivq + floor/mod 修正序列）
+# variable divisor // and % (generic idivq + floor/mod correction sequence)
 def dm(a: int, b: int) -> int:
     return a // b * 100 + a % b
 

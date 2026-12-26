@@ -1,4 +1,4 @@
-# cov-set canonical：集合运算符/方法/原地更新（stage0 pa_set_union 等）。
+# set operators/methods/in-place updates (stage0 pa_set_union etc.).
 a = {1, 2, 3}
 b = {3, 4}
 c = a | b

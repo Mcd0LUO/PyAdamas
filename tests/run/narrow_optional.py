@@ -1,5 +1,5 @@
-# `T | None` 窄化（0.498）：分支内/提前返回/真值/assert/短路/多层联合/赋值合并。
-# expect 段来自 CPython 3.14.4 实跑（本文件只做静态检查，运行输出与窄化无关）。
+# `T | None` narrowing: branch / early return / truthiness / assert / short-circuit / multi-union / assignment merge.
+# Expect block comes from an actual CPython 3.14.4 run (this file is static-check only; runtime output is unrelated to narrowing).
 
 def one(x: int | None) -> int:
     if x is not None:

@@ -1,4 +1,4 @@
-# net.gethostname（0.779）：本机主机名（gethostname 包装）。
+# net.gethostname: local hostname (gethostname wrapper).
 import net
 
 h = net.gethostname()

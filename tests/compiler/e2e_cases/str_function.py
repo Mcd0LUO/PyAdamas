@@ -1,4 +1,4 @@
-# str 参数 / str 返回值 / float 递归
+# str params / str return / float recursion
 def greet(name: str) -> str:
     return "hi, " + name + "!"
 

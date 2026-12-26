@@ -1,4 +1,4 @@
-# net.getpeername_host（0.784）：getpeername + inet_ntop 的对端 IPv4 查询。
+# net.getpeername_host: peer IPv4 query via getpeername + inet_ntop.
 import net
 
 srv = net.socket()

@@ -1,4 +1,4 @@
-# B07：协程里的普通 with（无挂起；__enter__/__exit__ 老 setjmp 路径）。
+# plain with inside a coroutine (no suspend; __enter__/__exit__ legacy setjmp path).
 import asyncio
 
 

@@ -1,4 +1,4 @@
-# io 用例：写文件 + 重新读回验证（写路径与 CPython 逐字节一致）
+# io case: write file + read back to verify (write path byte-identical to CPython)
 import sys
 
 def main() -> int:

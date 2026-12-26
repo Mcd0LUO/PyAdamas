@@ -28,7 +28,7 @@ constructs, and how correctness is verified. For language rules see
 | `assert x, "msg"` | raises `AssertionError("msg")`; without a message, `assertion failed` | same as Python (message text matches) | only the string content is kept |
 | `except ... as e` | `e` is the exception value object; `e.args` / `str(e)` work; `raise ... from cause` records `__cause__` (testable with `is None`) | `e` is an exception object with full `args` / traceback | `args` stores only messages; multi-argument construction is compilable and its elements are stored as strings (`ValueError(1,2,3).args` prints `('1', '2', '3',)` and `args[0] == "1"`); exception values have no traceback object (`e.__traceback__` reports not implemented at `build`); `__cause__` can be tested for None, but `str(cause)` does not return the message (needs re-verification). See [exceptions.md](../design/exceptions.md) |
 | Uncaught exceptions | prints a function-level `Traceback (most recent call last)` (normal frames: file:line; generator/coroutine logical frames: function name only), then `pyadamas: uncaught ValueError: msg`, `exit(1)` | traceback + `ValueError: msg`, exit code 1 | no exception-object traceback; inlining attributes frames to the caller; async/generator frames have no suspended line number; `stdlib/traceback.py` explicit `limit=None` follows CPython semantics meaning no frame limit (positional, keyword, and dynamic calls are consistent) |
-| Exception types | builtin exception names + inheritance matching; `ValueError("msg")` produces an exception value; `raise e` / `raise ... from` work; custom exception classes support **rich class bodies** (fields, methods, `__init__`, e.g. `class MyError(ValueError)`) and can inherit builtin exceptions or another custom exception | full exception class hierarchy, traceback | rich exception classes work through the normal class mechanism (`tests/run/155_exc_value.py` covers it), but do **not inherit the builtin exception value's `args` / `__traceback__` attributes** (`e.args` on a rich instance is a compile error); `str(rich_instance)` uses the default object text (`<Rich object>`), not the inherited exception message; no traceback object. See [exceptions.md](../design/exceptions.md) |
+| Exception types | builtin exception names + inheritance matching; `ValueError("msg")` produces an exception value; `raise e` / `raise ... from` work; custom exception classes support **rich class bodies** (fields, methods, `__init__`, e.g. `class MyError(ValueError)`) and can inherit builtin exceptions or another custom exception | full exception class hierarchy, traceback | rich exception classes work through the normal class mechanism (`tests/run/exception_dunder_values.py` covers it), but do **not inherit the builtin exception value's `args` / `__traceback__` attributes** (`e.args` on a rich instance is a compile error); `str(rich_instance)` uses the default object text (`<Rich object>`), not the inherited exception message; no traceback object. See [exceptions.md](../design/exceptions.md) |
 | Runtime errors | `IndexError` / `KeyError` / `ZeroDivisionError` / `OverflowError` / `ValueError` / `AssertionError` are catchable | same exceptions | internal invariant failures / OOM still exit directly |
 | `range(a, b, c)` step `c` | inside `for ... in range(...)` it must be an integer literal; used as a value it can be any int expression | any expression | the loop step must be fixed during lowering; range objects evaluate at construction and have no such restriction |
 | Default argument that is not a literal | `build` error | evaluated at runtime | defaults are inlined at call sites |
@@ -279,7 +279,7 @@ concrete consequences so they are not re-investigated as bugs.
   written back to None/0; subsequent `p.x` reads `0` / `None`, not CPython's
   `AttributeError`. This is a direct result of the compile-time fixed field
   layout (attribute deletion branch in `src/lower/bindings.py`: plain fields use
-  `store_field(..., const_none())`); `tests/run/41_decorators.py` pins the
+  `store_field(..., const_none())`); `tests/run/property_staticmethod_inherit.py` pins the
   expectation to `0`. The semantics is a design tradeoff and will not change.
 - **`sorted()` / `list.sort()` on class instance lists**: no longer silently
   sorts by machine word (heap pointer); with the dunder slot table connected,
@@ -498,22 +498,21 @@ pyadamas: uncaught ValueError: boom
 Current acceptance is the native gate `bash tools/checkall.sh` (implemented in
 `bootstrap/gate.py`); tiers, combination rules, and report semantics are in
 [testing.md](../development/testing.md). The gate's `O0`/`O2` behavior corpus is
-`tests/run/*.py` (926 files, including historical numbered and unnumbered cases)
-plus 10 fixed-name special cases (`bench/compare/nqueens.py` and 9 under
-`tests/compiler/standalone_cases/`), i.e. `select_cases(full=True)` = **936**
-cases, compared against each file's `# --- expect ---`. The `asm_cases`,
-`e2e_cases`, `io_cases` etc. under `tests/compiler/` are accepted by
-`bootstrap/check_cases.py` (the `oracle` lane) and CTest against assembly and
-behavior contracts. The old suites `tests/fail`, `tests/strict`, `tests/modules`,
-`tests/unsupported`, and `tests/run_tests.sh`, `tools/difftest.sh` are not in the
-current gate/CI invocation chain (`tests/run_tests.sh` also runs `tests/run` when
-run manually, but with different commands and criteria than the gate).
+`tests/run/*.py` (933 files) plus 10 fixed-name special cases
+(`bench/compare/nqueens.py` and 9 under `tests/compiler/standalone_cases/`), i.e.
+`select_cases(full=True)` = **943** cases, compared against each file's
+`# --- expect ---`. The `asm_cases`, `e2e_cases`, `io_cases` etc. under
+`tests/compiler/` are accepted by `bootstrap/check_cases.py` (the `oracle` lane)
+and CTest against assembly and behavior contracts. The `compile_suite` lane runs
+`tools/compile_suite.py` over `tests/fail`, `tests/strict`, `tests/unsupported`,
+and `tests/modules`; `tools/difftest.sh` remains a manual comparison tool and is
+not in the gate/CI chain.
 
 | Layer | Entry point | Scale / criteria | What it guards against |
 |---|---|---|---|
-| Dual-tier corpus (gate) | `bash tools/checkall.sh` (default smoke) / `--light` (full dual-tier) / `--merge` (pre-merge cold self-build + `REQUIRED+EXTRA` core 216 cases) / `--win64` (Win64 full dual-tier corpus) | `tests/run/*.py` 926 + 10 fixed-name special cases = `select_cases(full=True)` **936** cases; `--light` / `--merge` / `--full` also run the `oracle` lane (`bootstrap/check_cases.py` over `tests/compiler/` asm/e2e/io comparison groups) | O0 vs O2 behavior comparison: silent wrong values, optimizer regressions, consistency with `# --- expect ---` |
-| Positive / negative / strict / unsupported / modules (old suites) | `bash tests/run_tests.sh <build-dir> <pyadamas>` (not in gate) | directories: `tests/*.py`, `tests/fail`, `tests/run`, `tests/strict`, `tests/modules`, `tests/unsupported` (`tests/run` is also the gate corpus via `select_cases`) | old negative typecheck criteria, strict module criteria, per-module compilation/caching |
-| Unwind / CFI | `tests/eh`, `tests/cfi/`, `tools/lsda_ref/` | scripts in those directories | LSDA byte layout, personality criteria, stack unwinding of generated code |
+| Dual-tier corpus (gate) | `bash tools/checkall.sh` (default smoke) / `--light` (full dual-tier) / `--merge` (pre-merge cold self-build + `REQUIRED+EXTRA` core 216 cases) / `--win64` (Win64 full dual-tier corpus) | `tests/run/*.py` 933 + 10 fixed-name special cases = `select_cases(full=True)` **943** cases; `--light` / `--merge` / `--full` also run the `oracle` lane (`bootstrap/check_cases.py` over `tests/compiler/` asm/e2e/io comparison groups) | O0 vs O2 behavior comparison: silent wrong values, optimizer regressions, consistency with `# --- expect ---` |
+| Compile-time and module suites (gate) | `python tools/compile_suite.py` (`compile_suite` lane) | `tests/fail`, `tests/strict`, `tests/unsupported` (rejection diagnostics) and `tests/modules` (multi-module output and module cache at O0/O2) | compile-time diagnostics, unsupported constructs, cross-module behavior and caching |
+| Unwind / CFI | `tests/cfi/`, `tests/exc/z1_rt/`, `tests/exc/z2_codegen/`, `tools/lsda_ref/` | scripts in those directories | LSDA byte layout, personality criteria, stack unwinding of generated code |
 | Memory | `--asan` generated programs + restricted address space stress programs; allocator debug switches in [debugging.md](../development/debugging.md) | see "Memory acceptance" below | missing RC/GC instrumentation, double free, out-of-bounds |
 | O0/O2 self-diff (old tool) | `bash tools/difftest.sh` (not in gate) | see [tools/README.md](../../tools/README.md) | optimizer silent miscalculation (the gate's dual-tier corpus covers the same risk) |
 | Random program differential | `python3 tests/diff/run_diff.py` (or self-hosted) | 7 generators, `--seeds N` controls scale | semantic drift, boundary errors |
@@ -521,13 +520,18 @@ run manually, but with different commands and criteria than the gate).
 
 ### Writing the Four Test Kinds
 
-- `tests/*.py`: must pass `check`; the file states what it covers.
-- `tests/fail/*.py`: first line `# expect: <error fragment>`; `check` must report
-  an error containing that fragment.
 - `tests/run/*.py`: must compile to an executable and run; comment lines after
   `# --- expect ---` are the expected output, compared line by line.
-- `tests/unsupported/*.py`: first line `# unsupported: <tag>`; `check -v` must
-  print that tag and `build` must fail.
+- `tests/fail/*.py`: first line `# expect: <error fragment>`; `check` must fail
+  with a diagnostic containing that fragment.
+- `tests/strict/*.py`: first line `# expect: <error fragment>`; `build` must fail
+  with a diagnostic containing that fragment.
+- `tests/unsupported/*.py`: first line `# unsupported: <tag>`; `check` must print
+  that tag and `build` must fail.
+- `tests/modules/<name>/main.py`: multi-module project with an expect block;
+  compiled and run at O0/O2 with an isolated module cache.
+- `tests/p0/<method>/<id>/main.py`: extracted P0 regression cases, indexed by
+  `tests/table/manifest.json` and run through `tools/table_suite.py`.
 
 Negative and run tests are the focus: testing only "it passes" makes the checker
 looser over time, and testing only the frontend lets the backend rot.
@@ -581,21 +585,21 @@ print(p.returncode)
 PY
 ```
 
-`tests/run/10_rc.py` covers correctness of aliases, fields, lists, return
-values, and cleanup skipped by `continue`; `tests/run/11_closure.py` covers
+`tests/run/refcount_string_field.py` covers correctness of aliases, fields, lists, return
+values, and cleanup skipped by `continue`; `tests/run/closure_capture_nonlocal.py` covers
 closure capture, `nonlocal`, multiple instances, multi-level nesting, and direct
-self-recursion; `tests/run/12_lambda.py` covers lambda; `tests/run/14_dict.py`
-covers dict/set/`in`/methods; `tests/run/15_slice.py` covers slicing;
-`tests/run/16_dict_del.py` through `tests/run/21_decorator.py` cover class
+self-recursion; `tests/run/lambda_desugar.py` covers lambda; `tests/run/dict_set_literals.py`
+covers dict/set/`in`/methods; `tests/run/slice_read_bounds.py` covers slicing;
+`tests/run/dict_set_delete_methods.py` through `tests/run/function_decorators.py` cover class
 method deletion, slice assignment, variadic arguments, comprehensions, `with`,
-and decorators; `tests/run/22_exception.py` covers try/except/else/finally,
+and decorators; `tests/run/exception_flow_basics.py` covers try/except/else/finally,
 raise, hierarchy matching, `with` exception paths, and runtime error
-conversion; `tests/run/23_generator.py` through `tests/run/32_exception_value.py`
-and `tests/run/34_exception_chain.py` cover exception values, builtin functions,
+conversion; `tests/run/generator_yield_send_close.py` through `tests/run/exception_value_propagation.py`
+and `tests/run/exception_hierarchy_chain.py` cover exception values, builtin functions,
 custom exceptions, and `raise ... from`, and together with the earlier cases
 cover generators, coroutines, Task, the async language surface,
 Future/cancellation/fd/callbacks, `yield from`, async comprehensions, and the
-async generator protocol. `tests/run/13_gc.py` really triggers the collector:
+async generator protocol. `tests/run/gc_cycle_collector.py` really triggers the collector:
 object cycles, dict self-cycles, closure garbage, and unknown containers. The
 RSS stress program checks that "memory does not grow with iteration count in
 long loops"; re-run the script for current numbers.

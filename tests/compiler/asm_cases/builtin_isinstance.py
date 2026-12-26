@@ -1,4 +1,4 @@
-# B13 canonical：isinstance 静态折叠（标量域）与 type 对象比较。
+# isinstance static folding (scalar domain) and type object comparison.
 def kind(x: int) -> int:
     if isinstance(x, int):
         return 1

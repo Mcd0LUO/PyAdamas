@@ -1,4 +1,4 @@
-# 生成器循环体里的 break/continue + if 分支 + 循环内多次 yield
+# break/continue + if branch + multiple yields in a generator loop body
 def gen(n: int):
     for i in range(n):
         if i == 1:

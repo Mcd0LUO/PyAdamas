@@ -1,4 +1,4 @@
-# expect: cannot assign to cimport attribute 'c.sqrt'
+# expect: unsupported: cimport member kind c.sqrt
 cimport clib as c
 
 c.sqrt = 1

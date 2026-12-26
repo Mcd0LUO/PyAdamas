@@ -1,4 +1,4 @@
-# 富异常类（有自有字段/方法）：构造真实例抛/捕，字段与方法按类访问。
+# rich exception class (own fields/methods): construct real instance, raise/catch, field/method access.
 class Rich(Exception):
     code: int
 

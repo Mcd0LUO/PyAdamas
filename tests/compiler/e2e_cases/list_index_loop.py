@@ -1,4 +1,4 @@
-# 下标循环：while / range(len(xs)) / 元素累加与改写
+# index loops: while / range(len(xs)) / element accumulation and rewrite
 xs: list[int] = [1, 2, 3, 4, 5]
 n: int = len(xs)
 i: int = 0

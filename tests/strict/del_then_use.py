@@ -1,5 +1,5 @@
 # expect: is not defined (deleted above)
-# 0.537：同一块内 del 之后再读 → 报错。
+# Reading a name after del in the same block is an error.
 y: int = 5
 del y
 print(y)

@@ -1,4 +1,4 @@
-# while动态布尔盒经打印、list[object]、成员查询和字典键时与bool/整数语义一致。
+# Dynamic bool boxes from while loops match bool/int semantics in printing, list[object], membership tests and dict keys.
 def no() -> object:
     return next(iter([False]), None)
 def yes() -> object:

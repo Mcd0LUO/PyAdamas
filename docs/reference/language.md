@@ -463,7 +463,7 @@ Inside an async generator, `await` and `yield` can be mixed; `await` results (in
 
 Protocol methods (all return coroutines and need `await`):
 
-- `asend(v)`: sends `v` into `x = yield ...` and retrieves the next value; a non-None value can jump the generator's internal state (see `tests/run/31_asyncgen_proto.py` for an example).
+- `asend(v)`: sends `v` into `x = yield ...` and retrieves the next value; a non-None value can jump the generator's internal state (see `tests/run/asyncgen_asend_aclose.py` for an example).
 - `__anext__()`: equivalent to `asend(None)`.
 - Builtin async generators support `await anext(it, default)`. The default is evaluated at call time and returned only on natural exhaustion. A `StopAsyncIteration` raised directly inside the generator body is converted to `RuntimeError`.
 - `athrow(exc)`: injects an exception value at the suspension point; if the generator catches it, it may continue to `yield`; otherwise the exception propagates outward; on a finished generator it raises `StopAsyncIteration`.

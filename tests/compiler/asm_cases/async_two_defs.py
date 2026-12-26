@@ -1,4 +1,4 @@
-# T-COV async：多个协程（resume+wrapper 各占两个函数槽，下标不串）。
+# async: multiple coroutines (resume+wrapper each take two function slots, indices stay distinct).
 import asyncio
 
 

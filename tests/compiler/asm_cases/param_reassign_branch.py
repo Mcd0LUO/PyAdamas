@@ -1,4 +1,4 @@
-# if/while 分支内改写 str 形参（多出口 release）
+# str parameter rewritten in if/while branches (multi-exit release)
 import sys
 
 def pick(flag: bool, s: str) -> str:

@@ -1,4 +1,4 @@
-# os.path.isabs / commonprefix、os.umask 恢复、os.altsep 平台值、Win64/POSIX getppid 真值。
+# os.path.isabs / commonprefix, os.umask restore, os.altsep platform value, Win64/POSIX getppid real value.
 import os
 import subprocess
 import sys

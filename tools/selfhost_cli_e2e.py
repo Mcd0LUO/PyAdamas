@@ -227,14 +227,14 @@ def main(argv=None):
             deps_info = dict(error=str(e))
     meta("deps --json 可 json.loads 且含 compiler.version/target", deps_ok,
          "rc=" + str(r["rc"]) + " info=" + repr(deps_info)[:160])
-    r = run([seed, "build", "--bogus-option", os.path.join(cases_dir, "01_basics.py")],
+    r = run([seed, "build", "--bogus-option", os.path.join(cases_dir, "scalar_ops_strings.py")],
             timeout=60, cwd=ROOT, env=env)
     meta("未知选项非零退出", r["rc"] != 0 and len(r["err"]) > 0,
          "rc=" + str(r["rc"]))
     r = run([seed, "build", "-O2", "-o", os.path.join(bin_dir, "o2"),
-             os.path.join(cases_dir, "01_basics.py")], timeout=120, cwd=ROOT, env=env)
+             os.path.join(cases_dir, "scalar_ops_strings.py")], timeout=120, cwd=ROOT, env=env)
     o2 = os.path.join(bin_dir, "o2")
-    ref = run([stage0, "run", "-O2", os.path.join(cases_dir, "01_basics.py")], cwd=ROOT)
+    ref = run([stage0, "run", "-O2", os.path.join(cases_dir, "scalar_ops_strings.py")], cwd=ROOT)
     got = run([o2], cwd=ROOT, env=env) if not r["rc"] else r
     meta("-O2 构建并运行", got["rc"] == ref["rc"] == 0 and got["out"] == ref["out"], firstline(got["err"]))
     # Compile both opt levels into one cache; repeating either level must hit the cache.
@@ -243,7 +243,7 @@ def main(argv=None):
     stamps = []
     for level in ("-O0", "-O2", "-O2"):
         r = run([seed, "build", level, "-o", os.path.join(bin_dir, "csv"),
-                 os.path.join(cases_dir, "91_csv.py")], cwd=ROOT, env=modenv)
+                 os.path.join(cases_dir, "csv_reader_writer.py")], cwd=ROOT, env=modenv)
         if r["rc"] != 0:
             break
         stamps.append({p: os.stat(p).st_mtime_ns for d, _, files in os.walk(cache)
@@ -252,19 +252,19 @@ def main(argv=None):
          stamps[0].items() < stamps[1].items() and stamps[1] == stamps[2], firstline(r["err"]))
     cimport_checks(seed, rt, work, meta)
     r = run([seed, "build", "-O3", "-o", os.path.join(bin_dir, "o3"),
-             os.path.join(cases_dir, "01_basics.py")], timeout=60, cwd=ROOT, env=env)
+             os.path.join(cases_dir, "scalar_ops_strings.py")], timeout=60, cwd=ROOT, env=env)
     o3 = os.path.join(bin_dir, "o3")
     got = run([o3], cwd=ROOT, env=env) if not r["rc"] else r
     meta("-O3 构建并运行", got["rc"] == ref["rc"] == 0 and got["out"] == ref["out"],
          firstline(got["err"]))
     for bad in ("-O1", "-Os", "-Ofast"):
         r = run([seed, "build", bad, "-o", os.path.join(bin_dir, "bad"),
-                 os.path.join(cases_dir, "01_basics.py")], timeout=60, cwd=ROOT, env=env)
+                 os.path.join(cases_dir, "scalar_ops_strings.py")], timeout=60, cwd=ROOT, env=env)
         meta(bad + " 明确拒绝", r["rc"] == 3 and bad.encode() in r["err"],
              firstline(r["err"]))
     asan_bin = os.path.join(bin_dir, "asan")
     r = run([seed, "build", "--asan", "-O0", "-o", asan_bin,
-             os.path.join(cases_dir, "01_basics.py")], timeout=180, cwd=ROOT, env=env)
+             os.path.join(cases_dir, "scalar_ops_strings.py")], timeout=180, cwd=ROOT, env=env)
     asan_ok = r["rc"] == 0 and os.path.isfile(asan_bin)
     if asan_ok:
         env_asan = dict(env)

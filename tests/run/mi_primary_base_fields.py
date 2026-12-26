@@ -1,9 +1,9 @@
-# 多继承字段布局（3.9）：非主基类的方法碰字段会被拒绝；下面全是**允许**的形态，
-# 输出必须与 CPython 逐字节一致。拒绝的那条在
-# tests/strict/mi_non_primary_base_fields.py。
+# Multiple-inheritance field layout: non-primary base methods touching fields are rejected; below are all **allowed** shapes,
+# output must match CPython byte-for-byte. The rejected case is in
+# tests/strict/mi_non_primary_base_fields.py.
 
 
-# 1) 单继承：完全不受影响
+# 1) Single inheritance: unaffected
 class Solo:
     x: int
 
@@ -18,7 +18,7 @@ s: Solo = Solo(7)
 print(s.get(), s.x)
 
 
-# 2) 多继承、主基类（第一个）带字段：允许（布局前缀不变）
+# 2) Multiple inheritance, primary base (first) has fields: allowed (layout prefix unchanged)
 class Base:
     name: str
 
@@ -43,7 +43,7 @@ d: Derived = Derived("d1")
 print(d.label(), d.tag(), d.name)
 
 
-# 4) 纯 mixin：非主基类没有字段，方法也不碰 self.<字段> —— 必须继续允许
+# 4) Pure mixin: non-primary base has no fields and methods do not touch self.<field> -- must stay allowed
 class Logger:
     def log(self, msg: str) -> str:
         return "log:" + msg
@@ -52,7 +52,7 @@ class Logger:
         return self.log("a") + self.log("b")
 
 
-class Service(Base, Logger):  # 状态在主基类，Logger 是纯 mixin（无字段）
+class Service(Base, Logger):  # state lives in the primary base; Logger is a pure mixin (no fields)
     def __init__(self, name: str) -> None:
         self.name = name
 
@@ -61,7 +61,7 @@ svc: Service = Service("svc")
 print(svc.twice(), svc.label(), svc.name)
 
 
-# 5) 菱形：共享祖先的偏移在子类里不变 → 允许
+# 5) Diamond: shared ancestor offsets unchanged in subclasses -> allowed
 class Root:
     value: int
 
@@ -90,7 +90,7 @@ dia: Diamond = Diamond(10)
 print(dia.read(), dia.left(), dia.right(), dia.value)
 
 
-# 6) super() 链：主基类前缀 + 附加 mixin，协作调用与 CPython 一致
+# 6) super() chain: primary base prefix + extra mixin, cooperative calls match CPython
 class Mixin:
     def describe(self) -> str:
         return "mixin"

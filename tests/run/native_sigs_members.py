@@ -1,9 +1,9 @@
 # pyadamas: posix-only
-# 原生/标准库接口表补齐：常量值 + 新补的运行期函数（输出与 CPython 3.14 一致）。
+# Native/stdlib interface table completion: constant values + newly added runtime functions (output matches CPython 3.14).
 #
-# 这些成员以前在 --imports / build 模式下报 module 'X' has no attribute 'Y'，
-# 或者返回 unknown 让调用点的类型检查全部失效。常量按**目标平台**（Linux
-# x86-64）与项目对标的 CPython 3.14.4 固定，见 stdlib/sigs/*.pysig 的注释。
+# These members previously raised module 'X' has no attribute 'Y' in --imports / build mode,
+# or returned unknown, disabling type checking at call sites. Constants are fixed to the **target platform** (Linux
+# x86-64) and the project's reference CPython 3.14.4; see comments in stdlib/sigs/*.pysig.
 import datetime
 import os
 import random
@@ -11,17 +11,17 @@ import re
 import sys
 import time
 
-# ── 常量：值与 CPython 3.14.4 逐字一致 ──────────────────────────
+# -- Constants: values match CPython 3.14.4 exactly --
 print(sys.platform, sys.byteorder, sys.maxunicode)
 print(sys.hexversion, sys.api_version, sys.dont_write_bytecode)
 print(sys.version_info[0], sys.version_info[1], sys.version_info[3])
 print(sys.version.startswith("3.14"))
 print(os.name, os.curdir, os.pardir, os.altsep, os.pathsep, os.extsep, os.devnull)
-# re 的标志位在 CPython 里是 IntFlag（打印成 re.ASCII），这里取 int 比数值。
+# re flags are IntFlag in CPython (prints as re.ASCII); here int values are compared numerically.
 print(int(re.A), int(re.ASCII), int(re.U), int(re.UNICODE), int(re.NOFLAG))
 print(datetime.MINYEAR, datetime.MAXYEAR)
 
-# ── 新补的运行期函数 ──────────────────────────────────────────
+# -- Newly added runtime functions --
 print(len(os.urandom(16)), type(os.urandom(0)).__name__)
 print(os.strerror(2))
 print(os.getuid() >= 0, os.geteuid() >= 0)

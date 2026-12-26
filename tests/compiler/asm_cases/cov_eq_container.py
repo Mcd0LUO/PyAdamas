@@ -1,4 +1,4 @@
-# cov-eq：容器相等（list/tuple/dict/range 的 ==/!=，stage0 lower_container_eq）
+# container equality (list/tuple/dict/range ==/!=, stage0 lower_container_eq)
 a: list[int] = [1, 2]
 b: list[int] = [1, 2]
 print(a == b, a != b)

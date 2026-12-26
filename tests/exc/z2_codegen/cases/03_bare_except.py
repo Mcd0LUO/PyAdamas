@@ -1,5 +1,5 @@
-# 裸 except（无条件 catch-all）：与 except Exception 共用同一种 LSDA 形态，
-# 区别只在 landing pad 后的分发块不做类型判断。
+# Bare except (unconditional catch-all): same LSDA shape as except Exception,
+# differing only in that the dispatch block after the landing pad does no type test.
 def swallow() -> None:
     try:
         raise RuntimeError("boom")

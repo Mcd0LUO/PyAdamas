@@ -1,4 +1,4 @@
-# canonical：模块类方法的关键字实参 + 默认实参补全（stage0 bind_args 序）。
+# canonical: module class method keyword args + default arg fill (stage0 bind_args order).
 import queue
 
 q = queue.Queue(maxsize=0)

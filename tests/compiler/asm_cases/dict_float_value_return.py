@@ -1,4 +1,4 @@
-# P0：dict[str, float] 形参下标直接作返回值。
+# dict[str, float] parameter subscript returned directly.
 def get(d: dict[str, float], k: str) -> float:
     return d[k]
 

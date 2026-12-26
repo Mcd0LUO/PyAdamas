@@ -1,4 +1,4 @@
-# 0.577：bytes.isascii() / bytes.rindex()（runtime 早就实现，类型检查没放行）
+# bytes.isascii() / bytes.rindex() (runtime already implemented them; typecheck now allows them)
 print(b"ab".isascii())
 print(b"\xff".isascii())
 print(b"abcabc".rindex(b"b"))

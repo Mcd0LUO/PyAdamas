@@ -1,11 +1,11 @@
-# P6 ①（dynattr 收尾）：内建 getattr() 的属性名是运行期值时，命中**方法**
-# 返回绑定方法值（CPython 语义），而不是旧的 AttributeError。
+# dynattr wrap-up: when builtin getattr()'s attribute name is a runtime value and hits a **method**,
+# return a bound method value (CPython semantics) instead of the old AttributeError.
 #
-# 旧行为：pa_dyn_get_attr_or/_need 的属性链只认实例 dict / 静态字段 /
-# __getattr__，方法名 find_entry 命中也不返回 —— getattr(obj, "m") 抛
-# AttributeError（同一属性的 hasattr 却是 True，自相矛盾）。
-# 现在：运行期把「方法实现 + 绑好的 self」构造成闭包值返回；持有、传参、
-# 调用都按普通函数值处理（self 由运行期插回第 0 个实参）。
+# Old behavior: the pa_dyn_get_attr_or/_need chain only handled instance dict / static fields /
+# __getattr__; a method name found by find_entry was not returned -- getattr(obj, "m") raised
+# AttributeError (while hasattr on the same attribute was True, contradictory).
+# Now: at runtime, "method implementation + bound self" is built into a closure value; holding, passing,
+# and calling it behave like ordinary function values (runtime reinserts self as arg 0).
 from typing import Any, Callable
 
 
@@ -27,29 +27,29 @@ c = Counter(10)
 k_add = "add"
 k_zero = "zero"
 k_scale = "scale"
-# 绑定 self：同一类、不同实例取到的方法值各自绑定自己的接收者
+# Bound self: method values fetched from different instances of the same class bind their own receiver
 f_add = getattr(c, k_add)
 print(f_add(5))
 print(f_add(-3))
 d = Counter(100)
 g_add = getattr(d, k_add)
 print(g_add(5), f_add(5))
-# 零参方法
+# Zero-arg method
 f_zero = getattr(c, k_zero)
 print(f_zero())
-# float 形参/返回：与动态方法调用同一套装箱/解盒
+# float params/return: same boxing/unboxing as dynamic method calls
 f_scale = getattr(c, k_scale)
 print(f_scale(2.0))
-# 带缺省值的形式：方法命中时返回方法值而不是缺省值
+# Form with a default: when the method hits, return the method value rather than the default
 print(getattr(c, k_add, None)(1))
-# hasattr 与 getattr 一致
+# hasattr and getattr agree
 print(hasattr(c, k_add))
-# unknown 接收者的属性读走同一条链，同样返回绑定方法值
+# Attribute read on unknown receiver goes through the same chain and also returns a bound method value
 x: Any = c
 h = x.add
 print(h(2))
-# 赋给静态签名的 Callable 变量：调用点按真实 ABI 传参/收返回值，
-# 运行期跳板按「形参里哪些是 float」适配（裸 double ↔ unknown 域装箱）。
+# Assigned to a statically typed Callable variable: call site passes args/returns values per the real ABI,
+# and the runtime trampoline adapts based on which params are float (raw double <-> unknown-domain box).
 add_ref: Callable[[int], int] = f_add
 print(add_ref(4))
 scale_ref: Callable[[float], float] = f_scale

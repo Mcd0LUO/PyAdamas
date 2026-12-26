@@ -1,4 +1,4 @@
-# 网关：一条 import 语句多个模块（IR 零指令，模块别名各自登记）
+# multiple modules in one import statement (zero IR instructions, each alias registered)
 import math, os
 
 def main() -> int:

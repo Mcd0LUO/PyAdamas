@@ -1,4 +1,4 @@
-"""RC 基准：字符串参数/返回值跨函数传递。"""
+"""RC benchmark: string args/returns passed across functions."""
 def tag(s: str) -> str:
     return s + "!"
 

@@ -1,4 +1,4 @@
-# 方法级生成器（__iter__ 为 resume+创建包装双函数槽，vtable 指向包装）
+# method-level generator (__iter__ is resume+wrapper function slots, vtable points to wrapper)
 class Box:
     def __init__(self, n: int) -> None:
         self.n: int = n

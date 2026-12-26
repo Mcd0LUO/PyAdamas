@@ -1,9 +1,9 @@
-# isinstance 对 object/unknown 值必须查运行期类型标签（P0-4，historical design notes §4.4）。
+# isinstance on object/unknown values must check the runtime type tag (historical design notes section 4.4).
 #
-# 历史形态：`o: object = 1; print(isinstance(o, int))` 在自举前端恒 False
-# （契约口径把类型标签关掉，生产默认按源码出现 isinstance 按需开）。
-# 覆盖：object 变量、形参动态值、float/list/bool 静态已知、否定分支。
-# 输出与 CPython 3.14 逐字节一致（bool 是 int 子类口径同 CPython）。
+# Historical shape: `o: object = 1; print(isinstance(o, int))` was always False in the selfhost frontend
+# (contract mode disabled type tags; production enables them on demand when isinstance appears).
+# Coverage: object variables, dynamic param values, statically known float/list/bool, negated branches.
+# Output matches CPython 3.14 byte for byte (bool is an int subclass, same as CPython).
 
 def h(o: object) -> int:
     return 1 if isinstance(o, int) else 0

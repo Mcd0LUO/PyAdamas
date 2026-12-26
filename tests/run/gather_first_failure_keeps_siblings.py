@@ -1,8 +1,8 @@
-# P35-B：gather 中某个子任务先失败（且未设 return_exceptions）时，
-# CPython 3.13 不会取消其余兄弟任务；当前 PyAdamas 实测同构。
-# 只有 gather 自身（或外层等待链）被取消时，runtime 的 gather 取消路径
-# （rt_task.c gather_cancel）才级联取消全部子任务。文档“gather 取消全部
-# 子任务”的表述应限定为“gather 被取消时”，见报告文档建议 D-2。
+# P35-B: when one child task fails first in gather (without return_exceptions),
+# CPython 3.13 does not cancel the remaining sibling tasks; PyAdamas matches.
+# Only when gather itself (or the outer wait chain) is cancelled does the runtime gather cancellation path
+# (rt_task.c gather_cancel) cascade-cancel all child tasks. The docs' "gather cancels all
+# child tasks" statement should be qualified as "when gather is cancelled"; see report suggestion D-2.
 import asyncio
 
 

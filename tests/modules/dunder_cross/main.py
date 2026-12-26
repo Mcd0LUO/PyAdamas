@@ -1,5 +1,5 @@
-# 跨模块 dunder：导入基类的 __eq__/__lt__ + 子类重写 __eq__，
-# unknown 域（混合容器取出的实例）按 vtable dunder 槽表分派。
+# Cross-module dunders: imported base __eq__/__lt__ plus subclass override of __eq__;
+# instances from the unknown domain (mixed containers) dispatch via the vtable dunder slot table.
 import base
 
 

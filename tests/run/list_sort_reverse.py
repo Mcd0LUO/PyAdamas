@@ -1,8 +1,8 @@
-# `list.sort(reverse=)`（0.952）。
+# `list.sort(reverse=)`.
 #
-# 原来报 `list.sort() key=/reverse= are not supported yet`（`sort()` 本身可用）。
-# 实现：`reverse=` 只接受字面量 True/False（与 `sorted` 同口径），排完整体反转；
-# `key=` 仍明确报不支持（复用 `sorted` 的键排序机制，留待后续）。
+# Previously reported `list.sort() key=/reverse= are not supported yet` (`sort()` itself worked).
+# Implementation: `reverse=` accepts only literal True/False (same as `sorted`), reversing after sorting;
+# `key=` still reports unsupported (reusing `sorted`'s key sort mechanism is left for later).
 xs = [3, 1, 2]
 xs.sort(reverse=True)
 print(xs)

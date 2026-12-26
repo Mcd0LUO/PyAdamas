@@ -1,4 +1,4 @@
-# io 用例：sys.argv 字符串列表（长度/下标/切片/遍历）
+# io case: sys.argv string list (len/index/slice/iteration)
 import sys
 
 def main() -> int:

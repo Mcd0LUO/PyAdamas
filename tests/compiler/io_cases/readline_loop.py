@@ -1,4 +1,4 @@
-# io 用例：readline 循环 + rstrip/split/join
+# io case: readline loop + rstrip/split/join
 import sys
 
 def main() -> int:

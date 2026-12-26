@@ -1,4 +1,4 @@
-"""csv 基准：writer 回写 200 行 + reader 解析（临时文件，两边同一份 API）。"""
+"""csv benchmark: writer 200 rows + reader parse (temp file, same API on both sides)."""
 import csv
 import os
 import tempfile

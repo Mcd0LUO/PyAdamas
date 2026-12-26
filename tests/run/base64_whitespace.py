@@ -1,19 +1,19 @@
-# base64 解码默认跳过字母表外字符（对齐 CPython validate=False）
+# base64 decoding skips non-alphabet characters by default (matches CPython validate=False)
 #
-# 缺陷：`base64.b64decode(b'YQ==\n')` 抛 ValueError: invalid base64 character。
-# 从文件 / PEM / HTTP 头读出来的 base64 **必然带换行**，所以这条实际触发率
-# 极高 —— 等于 base64 解码在真实用法下基本不可用。
+# Bug: `base64.b64decode(b'YQ==\n')` raised ValueError: invalid base64 character.
+# base64 read from files / PEM / HTTP headers **always contains newlines**, so this hit rate
+# is very high -- base64 decoding was basically unusable in real use.
 #
-# CPython 文档：validate=False（默认）时「neither in the normal base-64
+# CPython docs: with validate=False (default), "neither in the normal base-64
 # alphabet nor the alternative alphabet are discarded prior to the padding
-# check」。实测：
+# check". Observed:
 #   b64decode(b'YQ==\n')   → b'a'
 #   b64decode(b'Y Q = =')  → b'a'
-#   b64decode(b'!!!')      → b''（全部丢弃）
+#   b64decode(b'!!!')      -> b'' (all discarded)
 #   b64decode(b'a')        → Error: number of data characters (1) cannot be
 #                            1 more than a multiple of 4
 #
-# 修法：字母表外字符 `continue`（丢弃），并对 `ndata % 4 == 1` 报同款错误。
+# Fix: `continue` (discard) on non-alphabet characters, and raise the same error for `ndata % 4 == 1`.
 
 import base64
 

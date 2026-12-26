@@ -1,4 +1,4 @@
-# __del__ 复活不应提前清空弱引用；最终死亡时必须失效。
+# __del__ resurrection must not clear weakrefs early; they must invalidate at final death.
 import weakref
 
 saved = []
@@ -20,7 +20,7 @@ saved.clear()
 print(len(saved), r() is None)
 
 
-# 析构中可以读取旧的 ref，也可创建新的；未复活时两者均应随即失效。
+# During destruction old refs can be read and new ones created; if not resurrected both invalidate right after.
 refs = []
 
 
@@ -36,7 +36,7 @@ del obj
 print(refs[0]() is None, refs[1]() is None)
 
 
-# 普通 ref 共享计数，容器条目独立计数；释放 ref 不应留下旁表节点。
+# Normal refs share a count, container entries count independently; releasing a ref must leave no side-table node.
 class Item:
     pass
 

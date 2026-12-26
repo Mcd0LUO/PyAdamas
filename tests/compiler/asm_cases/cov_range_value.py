@@ -1,4 +1,4 @@
-# covmod canonical：range 作为值对象（pa_range_new/len/get/属性/to_list）。
+# range as a value object (pa_range_new/len/get/attrs/to_list).
 r = range(10)
 print(len(r), r[0], r[6])
 q = range(3, 20, 4)

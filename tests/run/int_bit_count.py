@@ -1,4 +1,4 @@
-# int.bit_count()（0.952）：绝对值二进制 1 的个数；bit_length 回归。
+# int.bit_count(): number of 1 bits in the absolute value; bit_length regression.
 print((7).bit_count())
 print((0).bit_count())
 print((-5).bit_count())

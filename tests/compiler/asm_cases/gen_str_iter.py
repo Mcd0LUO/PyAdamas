@@ -1,4 +1,4 @@
-# 生成器体内遍历 str 并 yield（序列与长度/游标落帧槽）
+# iterate str inside generator and yield (sequence, length/cursor in frame slots)
 def chars(s: str):
     for ch in s:
         yield ch

@@ -1,5 +1,5 @@
-# Z3：异常跨函数边界 + typed catch。调用方 try 里的 except 不匹配被调方
-# 抛出的类型时，必须继续往外找 —— 由 pa_eh_rethrow 重启 phase 1 保证。
+# Z3: exception across a function boundary + typed catch. When the caller's except does not
+# match the callee's raised type, unwinding must continue outward -- pa_eh_rethrow restarts phase 1.
 def inner(n: int) -> str:
     r: str = "none"
     try:

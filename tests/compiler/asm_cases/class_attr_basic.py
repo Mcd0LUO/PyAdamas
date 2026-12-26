@@ -1,5 +1,5 @@
-# cov-class：类属性（类体无标注赋值）读/写：类名读、实例读、方法内
-# self 读、类名写（stage0 __pa_cattr_<Cls>_<name> 隐藏全局）。
+# class attributes (unannotated class-body assignments) read/write: class read, instance read,
+# self read in methods, class write (stage0 __pa_cattr_<Cls>_<name> hidden global).
 class C:
     name = "base"
     timeout = 30

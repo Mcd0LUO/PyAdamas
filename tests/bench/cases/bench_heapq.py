@@ -1,4 +1,4 @@
-"""heapq 基准：heappush / heappop。"""
+"""heapq benchmark: heappush / heappop."""
 import heapq
 
 vals = [((i * 37) % 1000) for i in range(2000)]

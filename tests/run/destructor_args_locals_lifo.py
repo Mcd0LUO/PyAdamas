@@ -1,8 +1,8 @@
-# P35-B：函数形参与局部变量在帧销毁时按槽位逆序（LIFO）释放：
-# 两个形参 y 先于 x，局部 c/b/a 依次释放。CPython 3.13 的帧局部数组按
-# 形参/局部声明顺序正向回收（实测 x,y / a,b,c）；跨独立对象的析构先后
-# 不是 Python 语言承诺，本用例固定 PyAdamas 的确定性顺序，避免误改成
-# 依赖析构次序的代码。
+# Function args and locals are released in reverse slot order (LIFO) when the frame is destroyed:
+# of the two params y is released before x, and locals c/b/a follow. CPython 3.13 releases its frame locals array
+# forward in param/local declaration order (observed x,y / a,b,c); destruction order of independent objects
+# is not a Python language promise; this case pins PyAdamas's deterministic order to avoid
+# accidentally relying on destruction order.
 class D:
     def __init__(self, tag: str) -> None:
         self.tag = tag

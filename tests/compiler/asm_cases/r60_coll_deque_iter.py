@@ -1,4 +1,4 @@
-# T-COV B04：deque 迭代 / list() 物化 / 有界 maxlen 行为。
+# deque iteration / list() materialization / bounded maxlen behavior.
 from collections import deque
 
 d = deque([1, 2, 3])

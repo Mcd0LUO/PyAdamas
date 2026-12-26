@@ -1,4 +1,4 @@
-# 用 for/if 把列表分成奇偶两组
+# partition a list into evens/odds with for/if
 xs: list[int] = []
 for i in range(1, 11):
     xs.append(i)

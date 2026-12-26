@@ -1,15 +1,15 @@
-/* probe.c —— dylib（dlopen/dlsym）端到端测试库
+/* probe.c -- dylib (dlopen/dlsym) end-to-end test library
  *
- * 构建说明（tests/run/213_dylib.py 会用 subprocess 自动执行同一命令）：
+ * Build instructions (tests/run/dylib_dlopen_symbols.py runs the same command via subprocess):
  *   cc -shared -fPIC -O2 tests/dylib/probe.c -o <out>.so
- * 然后 pyadamas 侧：
+ * Then on the pyadamas side:
  *   import dylib
  *   lib = dylib.load("<out>.so")
  *   lib.probe_add(2, 3)
  *
- * 签名故意覆盖：int/int→int、double→double、int/str 混合、char* 返回
- * （需 str 标注）、C float（懒调用契约按 double 传，float 编组走
- * cimport float32，见 215_c_float32.py）。
+ * Signatures deliberately cover: int/int->int, double->double, mixed int/str, char* return
+ * (needs a str annotation), C float (lazy-call contract passes double; float marshaling uses
+ * cimport float32, see c_float32_marshaling.py).
  */
 #include <stdint.h>
 #include <string.h>

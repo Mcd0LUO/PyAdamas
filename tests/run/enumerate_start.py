@@ -1,14 +1,14 @@
-# `enumerate(xs, start)`（0.952）。
+# `enumerate(xs, start)`.
 #
-# 原来只收单参（`enumerate() supports exactly one argument (no start=)`）。
-# 实现：新增 `RtFn::EnumerateListStart` + 运行期 `pa_enumerate_list_start`。
+# Previously accepted only one argument (`enumerate() supports exactly one argument (no start=)`).
+# Implementation: added `RtFn::EnumerateListStart` + runtime `pa_enumerate_list_start`.
 print(list(enumerate(['a', 'b'])))
 print(list(enumerate(['a', 'b'], 1)))
 print(list(enumerate([], 5)))
 print(list(enumerate('xy', 10)))
 print(list(enumerate(range(3), -1)))
 
-# 解包使用
+# Unpacking usage
 for i, v in enumerate(['p', 'q'], 100):
     print(i, v)
 

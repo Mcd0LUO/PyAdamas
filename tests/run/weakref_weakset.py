@@ -1,4 +1,4 @@
-# weakref.WeakSet 最小切片（0.953）：纯 Python 实现，元素释放后自动消失。
+# Minimal weakref.WeakSet slice: pure Python implementation, elements disappear automatically when freed.
 import weakref
 
 

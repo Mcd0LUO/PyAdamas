@@ -1,5 +1,5 @@
-# sys.float_info / sys.flags（0.520 B 部分）。与 CPython 3.14.4 逐字节一致：
-# 三个 float 属性是编译期常量（DBL_*），整数属性走原生 getter，flags 全 0。
+# sys.float_info / sys.flags. Matches CPython 3.14.4 byte-for-byte:
+# three float attributes are compile-time constants (DBL_*), int attributes use native getters, flags are all 0.
 import sys
 
 print(sys.float_info.epsilon)

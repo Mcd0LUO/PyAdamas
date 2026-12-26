@@ -1,7 +1,7 @@
-# str builder（list 转字节缓冲 + "".join）的多字节元素回归：
-# 快路径只处理「单字节元素」，多字节元素走 pa_sb_append2（SB_PUBDELTA：
-# pub 按「码点-字节差」记账，收尾用 字节数+差 还原码点数）。覆盖：纯多字节、
-# 混合、空表、单元素、连续多字节、以及长度逐个变化时的累计一致性。
+# str builder (list to byte buffer + "".join) multibyte element regression:
+# fast path handles single-byte elements only; multibyte elements use pa_sb_append2 (SB_PUBDELTA:
+# pub tracks code-point minus byte delta, finalizes with bytes+delta to restore code point count). Covers: pure multibyte,
+# mixed, empty table, single element, consecutive multibyte, and cumulative consistency as length changes.
 
 def build_mixed(n: int) -> str:
     parts = []
@@ -10,11 +10,11 @@ def build_mixed(n: int) -> str:
         if m == 0:
             parts.append("漢")      # 3 字节 / 1 码点
         elif m == 1:
-            parts.append("é")      # 2 字节 / 1 码点
+            parts.append("é")      # 2 bytes / 1 code point
         elif m == 2:
-            parts.append("a")      # 1 字节 / 1 码点
+            parts.append("a")      # 1 byte / 1 code point
         else:
-            parts.append("🙂")      # 4 字节 / 1 码点
+            parts.append("🙂")      # 4 bytes / 1 code point
     return "".join(parts)
 
 def build_ascii(n: int) -> str:

@@ -1,4 +1,4 @@
-# 0.576：未知装饰器（L2）与 @lru_cache 的运行期语义
+# Unknown decorators (L2) and runtime semantics of @lru_cache
 from functools import lru_cache
 
 def deco(f):
@@ -24,7 +24,7 @@ def mul(a: int, b: int) -> int:
 
 print(mul(2, 3))
 
-# lru_cache 真的缓存：函数体只执行 2 次（4 和 5 各一次）
+# lru_cache really caches: the function body runs only 2 times (once for 4 and once for 5)
 calls = 0
 
 @lru_cache

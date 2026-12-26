@@ -1,13 +1,13 @@
-# 跨模块 __getattr__：定义模块的类有 __getattr__，导入方读缺失属性。
-# 期望 = CPython 语义（__getattr__ 返回 42；静态字段命中时它不参与）。
+# Cross-module __getattr__: defining class has __getattr__, importer reads missing attrs.
+# Expect CPython semantics (__getattr__ returns 42; skipped when a static field hits).
 import defmod
 
 p = defmod.make(7)
-# 已有字段：正常查找优先，__getattr__ 不参与（两个实现一致）
+# Existing field: normal lookup wins, __getattr__ not involved (both agree)
 print(p.base)
-# 缺失属性：CPython 调 __getattr__ -> 42
+# Missing attr: CPython calls __getattr__ -> 42
 print(p.nope)
-# 缺失属性参与运算 / 多次读：每次读都走同一派发路径
+# Missing attr in expressions / repeated reads: every read uses the same dispatch path
 print(p.nope + 5)
 print(p.other * 2)
 

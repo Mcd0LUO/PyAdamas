@@ -1,6 +1,6 @@
-# sys.getrecursionlimit / setrecursionlimit（0.511）：pyadamas 没有运行期递归
-# 限制，这两个函数只保存/查询一个值（默认 1000，与 CPython 一致），输出与
-# CPython 3.14 逐字节相同。
+# sys.getrecursionlimit / setrecursionlimit: pyadamas has no runtime recursion
+# limit; these functions just store/query a value (default 1000, same as CPython), output matches
+# CPython 3.14 byte-for-byte.
 import sys
 
 print(sys.getrecursionlimit())

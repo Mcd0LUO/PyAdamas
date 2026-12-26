@@ -23,7 +23,7 @@ typedef struct Node {
     struct Node *next;
 } Node;
 
-/* 纯 float32 字段的结构体：单个 SSE chunk，可按值传递/返回 */
+/* Struct with only float32 fields: single SSE chunk, can be passed/returned by value */
 typedef struct FPoint {
     float x;
     float y;
@@ -55,7 +55,7 @@ static inline int twice(int x) { return x * 2; }
 
 #endif
 
-/* union + 定长数组字段（.cpya 新语法：@union / T[N] / @packed） */
+/* union + fixed-size array fields (new .cpya syntax: @union / T[N] / @packed) */
 typedef union { int32_t i; double d; char bytes[8]; } sample_value;
 typedef struct { uint32_t events; sample_value data; } sample_packed;
 typedef struct { char name[16]; int32_t grid[2][3]; sample_value u; } sample_arrays;

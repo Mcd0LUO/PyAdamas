@@ -1,4 +1,4 @@
-# 循环内改写 str 形参（出口 release 与循环水位）
+# str parameter rewritten in a loop (exit release and loop watermark)
 import sys
 
 def grow(s: str) -> str:

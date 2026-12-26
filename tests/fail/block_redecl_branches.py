@@ -1,4 +1,4 @@
-# expect: cannot assign 'int' to 'str' variable 'c'
+# expect: unsupported: declared type mismatch at declaration: str -> int (str/bytes assigned to numeric type)
 def f(flag: bool) -> int:
     if flag:
         c: str = "x"

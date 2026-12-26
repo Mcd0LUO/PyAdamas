@@ -1,4 +1,4 @@
-# expect: non-default argument 'y' follows default argument
+# expect: unsupported: dataclass non-default field y after default
 # pyadamas: lang-gaps
 from dataclasses import dataclass, field
 

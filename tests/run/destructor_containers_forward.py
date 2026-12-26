@@ -1,8 +1,8 @@
-# P35-B：list/tuple 元素按存储顺序前向释放（runtime/rt_list.c
-# list_destroy 从 i=0 遍历；tuple 同口径），dict 按条目“先键后值”释放。
-# CPython 3.13 的 list/tuple 析构为逆序（最后一个元素先释放）；dict 键值
-# 次序以实际版本为准（本仓实测与 CPython 3.13 均为键、值）。容器元素间
-# 的析构次序不属于语言承诺；本用例固定当前确定性实现。
+# list/tuple elements are released forward in storage order (runtime/rt_list.c
+# list_destroy iterates from i=0; tuple likewise), dict releases "key then value" per entry.
+# CPython 3.13 destroys list/tuple in reverse (last element first); dict key/value
+# order depends on the version (measured here and on CPython 3.13: key, value). Element destruction order
+# is not a language promise; this test pins the current deterministic implementation.
 class D:
     def __init__(self, tag: str) -> None:
         self.tag = tag

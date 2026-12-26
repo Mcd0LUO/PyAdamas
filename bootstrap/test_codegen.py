@@ -200,7 +200,7 @@ print(s.first, s.names[0], s.rest[0])
         self.assertIn(b"implicit field Snapshot.names", rejected.stderr)
 
     def test_module_cache_includes_register_policy(self):
-        src = build.ROOT / "tests/run/106_textwrap.py"
+        src = build.ROOT / "tests/run/textwrap_fill_basic.py"
         cache = self.root / "modules"
         for index, flags in enumerate(({}, {"PYADAMAS_NO_RA": ""}, {"PYADAMAS_RA_CALLER": "1"}), 1):
             env = dict(self.env, PYADAMAS_MODCACHE=str(cache))
@@ -213,7 +213,7 @@ print(s.first, s.names[0], s.rest[0])
 
     def test_single_module_producer(self):
         from concurrent.futures import ThreadPoolExecutor
-        src = build.ROOT / "tests/run/54_stdlib.py"
+        src = build.ROOT / "tests/run/stdlib_string_ospath_mix.py"
         cache = self.root / "modules"
         wrapper = self.root / "count-as"
         wrapper.write_text('#!/bin/sh\ncase "$5" in */mod.tmp.*.s) echo m >> "$COUNTS";; esac\nexec as "$@"\n')
@@ -265,7 +265,7 @@ print(s.first, s.names[0], s.rest[0])
         self.assertIn("-Wl,--threads=1", flags)
         self.assertEqual(subprocess.check_output([exe], timeout=20), b"42\n")
         # A trivial binary can work even if LLD lays out the LSDA below text.
-        src = build.ROOT / "tests/run/122_gen_throw.py"
+        src = build.ROOT / "tests/run/generator_throw_yield_from.py"
         subprocess.run([*cmd[:-1], src], env=env, cwd=self.root, check=True, timeout=30)
         self.assertEqual(subprocess.check_output([exe], timeout=20),
                          subprocess.check_output([sys.executable, src], timeout=20))
@@ -293,7 +293,7 @@ print(s.first, s.names[0], s.rest[0])
         # affect the next O0 program. Each result is checked against exec.
         src = self.root / "text with spaces.py"
         src.write_text("print(42)\n")
-        other = build.ROOT / "tests/run/54_stdlib.py"
+        other = build.ROOT / "tests/run/stdlib_string_ospath_mix.py"
         invalid = self.root / "bad.py"
         invalid.write_text("def broken(\n")
         env = dict(self.env, PYADAMAS_MODCACHE=str(self.root / "cache"))
@@ -322,7 +322,7 @@ print(s.first, s.names[0], s.rest[0])
         solo, earlier = self.root / "solo.s", self.root / "first.s"
         subprocess.run([COMPILER, self.src, solo, "--mode=canonical"], env=self.env,
                        cwd=self.root, check=True, timeout=30, capture_output=True)
-        subprocess.run([COMPILER, "batch", build.ROOT / "tests/run/109_extern_var.py", earlier,
+        subprocess.run([COMPILER, "batch", build.ROOT / "tests/run/extern_var_global_access.py", earlier,
                         self.src, self.out], env=self.env, cwd=self.root, check=True, timeout=30, capture_output=True)
         self.assertEqual(solo.with_suffix(".s.ir").read_bytes(), self.out.with_suffix(".s.ir").read_bytes())
         self.assertTrue(solo.read_bytes() == self.out.read_bytes())
@@ -377,7 +377,7 @@ print(s.first, s.names[0], s.rest[0])
     def test_imported_ctor_sites_do_not_escape_across_tag_restart(self):
         # At O0 a pending synthetic ctor site from the last cold import
         # used to append another unknown release to the recompiled wlen.
-        src = build.ROOT / "tests/run/518_stdlib_b.py"
+        src = build.ROOT / "tests/run/stdlib_batch_shutil_heapq.py"
         for wrapper in (False, True):
             work = self.root / str(wrapper)
             work.mkdir()
@@ -439,7 +439,7 @@ print(s.first, s.names[0], s.rest[0])
 
         # Rotation can reorder blocks without updating .number; compare
         # the existing integer loop against canonical text numbering.
-        self.src = build.ROOT / "tests/run/293_intloop.py"
+        self.src = build.ROOT / "tests/run/intloop_bce_dedup.py"
         flags = ("--opt-level=2",)
         expected, _ = self.generate(1, parallel=False, flags=flags)
         self.out.with_suffix(".s.ir").unlink()
@@ -448,7 +448,7 @@ print(s.first, s.names[0], s.rest[0])
         self.assertTrue(direct == expected, "O2 memory and text handoff differ")
 
     def test_hidden_index_in_class_bodies(self):
-        self.src.write_text((build.ROOT / "tests/run/40_mro_super.py").read_text())
+        self.src.write_text((build.ROOT / "tests/run/mro_super_calls.py").read_text())
         self.assertEqual(self.generate(1, parallel=False), self.generate(3))
 
     def test_serial_fallback(self):

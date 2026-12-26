@@ -1,4 +1,4 @@
-# 网关：from math import 函数（全局声明 = func(...)，调用点直达 native 符号）
+# from math import functions (global decl = func(...), call sites hit native symbols)
 from math import sqrt, floor
 
 def main() -> int:

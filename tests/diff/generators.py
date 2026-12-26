@@ -1,4 +1,4 @@
-"""差分测试的程序生成器。
+"""Differential test program generators.
 
 每个生成器接收 random.Random 和行数，返回一段 pyadamas 源码。硬约束是：生成的
 程序在 CPython 和 pyadamas 下必须输出一致。所以刻意避开已知的语义分歧（整数
@@ -26,9 +26,9 @@ def _int_expr(rng, depth: int, names: list[str]) -> str:
     a = _int_expr(r, depth + 1, names)
     b = _int_expr(r, depth + 1, names)
     if op == "//" or op == "%":
-        b = f"(({b}) | 1)"  # 保证非零
+        b = f"(({b}) | 1)"  # ensure non-zero
     if op == "<<" or op == ">>":
-        b = str(r.randint(0, 5))  # 移位超 63 位在 pyadamas 里按 64 取模
+        b = str(r.randint(0, 5))  # shifts over 63 bits wrap modulo 64 in pyadamas
     return f"({a} {op} {b})"
 
 
@@ -40,12 +40,12 @@ def _float_expr(rng, depth: int) -> str:
     a = _float_expr(r, depth + 1)
     b = _float_expr(r, depth + 1)
     if op == "//" or op == "%":
-        b = f"({b} + 13.0)"  # 远离 0，避免除零和溢出
+        b = f"({b} + 13.0)"  # stay away from 0 to avoid division by zero and overflow
     return f"({a} {op} {b})"
 
 
 def expr(rng, n: int) -> str:
-    """纯表达式：整数与浮点的四则、位运算、整除取模。"""
+    """Pure expressions: integer and float arithmetic, bitwise ops, floor div and mod."""
     r: random.Random = rng
     lines: list[str] = []
     i = 0
@@ -59,7 +59,7 @@ def expr(rng, n: int) -> str:
 
 
 def struct(rng, n: int) -> str:
-    """带函数、循环、分支的结构化程序。"""
+    """Structured program with functions, loops, and branches."""
     r: random.Random = rng
     lines: list[str] = [
         "def f0(a: int, b: int) -> int:",
@@ -104,7 +104,7 @@ _ENDS = ['"\\n"', '""', '"\\n\\n"', '" "', '"<E>"']
 
 
 def float_ops(rng, n: int) -> str:
-    """浮点的 // 与 %（符号修正）、print 的 sep/end。"""
+    """Float // and % (sign correction) and print sep/end."""
     r: random.Random = rng
     lines: list[str] = []
     i = 0
@@ -143,7 +143,7 @@ def float_ops(rng, n: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-# 覆盖浮点转字符串的常见边角：0/-0、次正规、最大最小正规值、精确整数边界。
+# Cover common float-to-string edges: 0/-0, subnormals, min/max normals, exact integer boundaries.
 _REPR_LITERALS = [
     "0.0",
     "-0.0",
@@ -165,7 +165,7 @@ _REPR_LITERALS = [
 
 
 def repr_doubles(rng, n: int) -> str:
-    """有限 double 的逐行 print，专测浮点转字符串。
+    """Print finite doubles line by line, targeting float-to-string conversion."""
 
     pyadamas 没有 struct/bit 重解释，用固定边角值 + 十进制定标随机值代替。
     """
@@ -188,13 +188,13 @@ def repr_doubles(rng, n: int) -> str:
         else:
             v = mant / scale
         if v != 0.0 and v != v:
-            continue  # 理论上不会出现；防守一下
+            continue  # should not happen in theory; defensive guard
         out.append(f"print({v!r})")
     return "\n".join(out) + "\n"
 
 
 def gen_ops(rng, n: int) -> str:
-    """生成器：for / next / StopIteration / close 清理 / yield from。"""
+    """Generators: for / next / StopIteration / close cleanup / yield from."""
     r: random.Random = rng
     count = r.randint(2, 6)
     step = r.randint(1, 4)
@@ -231,7 +231,7 @@ def gen_ops(rng, n: int) -> str:
             lines.append("print(next(g))")
             lines.append("g.close()")
         elif pick < 0.80:
-            # 生成器表达式：range 源（字面量步长、动态步长、过滤）要和 CPython 一致。
+            # Generator expressions: range sources (literal step, dynamic step, filter) must match CPython.
             st = r.choice([1, 2, -1, -3])
             lines.append(f"g = (x * {base} for x in range({count * 3}, {count * 3 + 7}, {st}))")
             lines.append("print(list(g))")
@@ -259,7 +259,7 @@ def gen_ops(rng, n: int) -> str:
 
 
 def async_ops(rng, n: int) -> str:
-    """async/await：asyncio.run、sleep(0)、gather、异常跨 await。"""
+    """async/await: asyncio.run, sleep(0), gather, exceptions across await."""
     r: random.Random = rng
     k = r.randint(-9, 9)
     m = r.randint(1, 4)
@@ -358,7 +358,7 @@ def async_ops(rng, n: int) -> str:
 
 
 def range_ops(rng, n: int) -> str:
-    """range 对象：边界、下标、成员、归约、物化、推导式。"""
+    """range objects: bounds, indexing, membership, reductions, materialization, comprehensions."""
     r: random.Random = rng
     lines: list[str] = [
         "rs = [range(0), range(1), range(5), range(2, 9), range(9, 2, -2), range(0, 20, 3)]",

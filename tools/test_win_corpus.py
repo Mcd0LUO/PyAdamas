@@ -30,7 +30,7 @@ class WinCorpusPolicyTests(unittest.TestCase):
         self.assertEqual(wc.skip_reason(["type-tags", "lang-gaps"], False), "")
 
     def test_tags_of_reads_head_comments(self):
-        self.assertEqual(wc.tags_of(wc.ROOT / "tests/run/340_exc_class_value.py"), ["lang-gaps"])
+        self.assertEqual(wc.tags_of(wc.ROOT / "tests/run/exception_class_value_suppress.py"), ["lang-gaps"])
 
     def sample_report(self):
         return {

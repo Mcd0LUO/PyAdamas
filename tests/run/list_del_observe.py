@@ -1,6 +1,6 @@
-# list.clear() / del list[i] 的「先摘后释放」语义（审计 clear、observe）。
-# __del__ 看到的是删除之后的状态；回调里追加的元素留在列表里，不被本轮清理吞掉。
-# 期望输出由 CPython 3.14 验证（clear 的 __del__ 顺序与 CPython list_clear 一致，为倒序）。
+# list.clear() / del list[i] "detach then release" semantics (clear, observe audit).
+# __del__ sees post-deletion state; elements appended in callback stay in list, not swallowed by this cleanup.
+# Expected output verified with CPython 3.14 (clear __del__ order matches CPython list_clear, reverse order).
 class Item:
     def __init__(self, n: int) -> None:
         self.n = n
@@ -49,7 +49,7 @@ print("grow after clear", len(ys))
 ys.clear()
 print("grow final", len(ys))
 
-# 普通标量列表（无回调、无堆元素）走零分配快路，行为不变。
+# Plain scalar list (no callbacks, no heap elements) takes zero-allocation fast path, behavior unchanged.
 ints: list[int] = [1, 2, 3]
 ints.clear()
 print("ints", len(ints), ints)

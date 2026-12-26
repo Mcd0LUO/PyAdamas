@@ -1,4 +1,4 @@
-# T-COV：内建 isinstance 的静态常量折叠（stage0 -O0 不求值实参，直接 const bool）。
+# builtin isinstance static constant folding (stage0 -O0 does not evaluate arg, emits const bool).
 x = 5
 s = "hi"
 xs = [1, 2]

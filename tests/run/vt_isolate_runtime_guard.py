@@ -1,6 +1,6 @@
 # pyadamas: vt-isolate
-# 0.862：编译期只看静态类型，unknown 实参挡不住；运行期 spawn 时再查闭包捕获值，
-# 堆实参（非 channel / 非 vthread 句柄）抛 RuntimeError。
+# Compile time only checks static types, unknown args slip through; runtime spawn rechecks closure captures,
+# heap args (not channel / not vthread handle) raise RuntimeError.
 def worker(x) -> None:
     print("worker ran")
 

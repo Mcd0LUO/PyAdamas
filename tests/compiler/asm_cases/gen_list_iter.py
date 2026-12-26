@@ -1,4 +1,4 @@
-# 生成器体内遍历 list 参数（序列/长度/下标落帧槽 + cond 每轮重读 len）
+# iterate a list parameter inside a generator body (sequence/length/index in frame slots + cond rereads len)
 def doubled(xs: list[int]):
     for x in xs:
         yield x * 2

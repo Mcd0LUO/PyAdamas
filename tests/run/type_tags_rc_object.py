@@ -1,9 +1,9 @@
 # pyadamas: type-tags
-# unknown 槽/容器元素在类型标签口径下的 RC 与 repr（P0 清单 #7，331 同族）。
+# RC and repr for unknown slots/container elements under type-tag rules.
 #
-# 历史形态：take((7, 8)) 经 object 返回后标签丢失（tuple 打成 list、set 打成
-# 内部 dict、bytes 打成 str）。本用例钉标签口径下 unknown 形参/返回值的
-# 容器类型保持。输出与 CPython 3.14 逐字节一致。
+# Historical shape: take((7, 8)) through object lost tags (tuple printed as list, set as
+# internal dict, bytes as str). This case pins container type preservation for unknown
+# params/returns under type tags. Output byte-identical with CPython 3.14.
 
 def take(x: object) -> object:
     return x

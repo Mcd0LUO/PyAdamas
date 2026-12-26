@@ -1,4 +1,4 @@
-# 自定义异常类层次：多级继承 + 父类捕获（pa_exc_register 名字链）。
+# custom exception class hierarchy: multi-level inheritance + parent catch (pa_exc_register name chain).
 class Base(Exception):
     pass
 

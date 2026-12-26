@@ -1,11 +1,11 @@
-# P5 收尾（dynattr）：内建 getattr()/hasattr() 在属性名是**运行期值**时的完整解析。
+# P5 wrap-up (dynattr): full resolution of built-in getattr()/hasattr() when the attribute name is a **runtime value**.
 #
-# 旧实现：非字面量名直接落 pa_attr_get/pa_attr_has —— 只看实例的动态 dict。
-# 于是静态字段返回缺省值 / False、__getattr__ 完全不参与、方法名的 hasattr
-# 也是 False（全是静默错值）。现在与属性读同一条链：
-#   __getattribute__ → 实例 dict → MRO 字段表 → __getattr__
-# getattr 无缺省时缺属性抛 AttributeError；有缺省时返回缺省；hasattr 认
-# 「方法名」和「类声明了钩子」两种情况。
+# Old implementation: non-literal names went straight to pa_attr_get/pa_attr_has -- only looking at the instance dynamic dict.
+# So static fields returned default / False, __getattr__ did not participate at all, and hasattr on method names
+# was also False (all silent wrong values). Now it uses the same chain as attribute reads:
+#   __getattribute__ -> instance dict -> MRO field table -> __getattr__
+# getattr without default raises AttributeError on missing attribute; with default returns the default; hasattr recognizes
+# both "method names" and "class declares a hook".
 
 
 class Plain:
@@ -18,17 +18,17 @@ p = Plain()
 k_num = "num"
 k_text = "text"
 k_missing = "missing"
-# 静态字段：旧实现返回 0 / False（静默错值）
+# Static field: old implementation returned 0 / False (silent wrong values)
 print(getattr(p, k_num))
 print(getattr(p, k_text))
 print(hasattr(p, k_num), hasattr(p, k_text), hasattr(p, k_missing))
 print(getattr(p, k_num) + 1)
-# 没给缺省 + 缺属性 → AttributeError（CPython 同）
+# No default + missing attribute -> AttributeError (same as CPython)
 try:
     print(getattr(p, k_missing))
 except AttributeError:
     print("attr-error")
-# 给缺省 → 返回缺省（int / str 两种堆性）
+# Default given -> returns default (int / str heap kinds)
 print(getattr(p, k_missing, -1))
 print(getattr(p, k_missing, "fallback"))
 
@@ -48,13 +48,13 @@ b = Proxy(5)
 k_base = "base"
 k_nope = "nope"
 k_size = "size"
-# 静态字段 / __getattr__ / 方法名的 hasattr
+# Static field / __getattr__ / hasattr on method names
 print(getattr(b, k_base))
 print(getattr(b, k_nope))
 print(hasattr(b, k_base), hasattr(b, k_nope), hasattr(b, k_size))
 print(getattr(b, k_nope, -1))
 print(getattr(b, k_base, -1))
-# dict 优先：setattr 挂上的名字命中 dict，不落 __getattr__
+# dict first: a name attached by setattr hits dict and does not fall to __getattr__
 setattr(b, "extra", 99)
 k_extra = "extra"
 print(getattr(b, k_extra), hasattr(b, k_extra))
@@ -72,7 +72,7 @@ class All:
 
 a = All()
 k_any = "anything"
-# __getattribute__ 覆盖所有读（含 hasattr：CPython 会拿到 9，不抛 → True）
+# __getattribute__ overrides all reads (including hasattr: CPython gets 9, no raise -> True)
 print(getattr(a, k_any))
 print(hasattr(a, k_any))
 # --- expect ---

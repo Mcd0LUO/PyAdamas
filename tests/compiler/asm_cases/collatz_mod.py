@@ -1,4 +1,4 @@
-# asm3：Collatz（x % 2 / x // 2 与 while）
+# Collatz (x % 2 / x // 2 with while)
 def steps(n: int) -> int:
     c: int = 0
     x: int = n

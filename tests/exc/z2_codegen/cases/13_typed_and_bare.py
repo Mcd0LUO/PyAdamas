@@ -1,5 +1,5 @@
-# Z3：typed catch + 裸 except 混用，验证分派链在遇到裸 except 后
-# 不再往下判（后续 handler 成为死代码，与老路径一致）。
+# Z3: typed catch mixed with bare except; verifies the dispatch chain stops testing after a
+# bare except (later handlers become dead code, matching the old path).
 def f(n: int) -> str:
     r: str = "none"
     try:

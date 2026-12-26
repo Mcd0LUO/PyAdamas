@@ -1,6 +1,6 @@
-# pathlib.Path.read_text/write_text 的 encoding=/errors= 关键字（签名表）。
-# 运行期按 UTF-8 读写；encoding="utf-8" 与 CPython 逐字节等价。
-# 同时钉住 os.getenv 的 Optional[str] 返回窄化。
+# pathlib.Path.read_text/write_text encoding=/errors= keywords (signature table).
+# Runtime reads/writes UTF-8; encoding="utf-8" equivalent to CPython byte-for-byte.
+# Also pins Optional[str] return narrowing for os.getenv.
 import os
 import tempfile
 from pathlib import Path

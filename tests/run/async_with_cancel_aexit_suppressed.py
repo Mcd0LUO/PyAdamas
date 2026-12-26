@@ -1,6 +1,6 @@
-# P35-B: 与 async_with_cancel_aexit_propagates.py 同构，但 __aexit__
-# 完成内部 await 后返回 True。CancelledError 被 async with 吞掉，worker
-# 继续执行 with 之后的代码并正常结束；main 不应再捕获取消。
+# Same shape as async_with_cancel_aexit_propagates.py, but __aexit__
+# returns True after its inner await. CancelledError is swallowed by async with, worker
+# continues after the with body and exits normally; main must not catch a cancel.
 import asyncio
 
 

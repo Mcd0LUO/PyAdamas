@@ -1,4 +1,4 @@
-# 继承 __init__（pass 子类）与两级继承链的构造/方法直调。
+# inherited __init__ (pass subclass) and direct construction/method calls in a two-level chain.
 class Base:
     def __init__(self, x: int) -> None:
         self.x = x

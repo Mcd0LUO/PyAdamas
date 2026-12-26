@@ -1,4 +1,4 @@
-# covunk：list[unknown] 迭代（空 list 的洞无证据时 stage0 循环变量 unknown）。
+# list[unknown] iteration (empty-list hole with no evidence -> stage0 loop var unknown).
 a: list = []
 print(len(a))
 s: int = 0

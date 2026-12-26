@@ -1,8 +1,8 @@
-# 推导式迭代用户类可迭代对象（0.952）。
+# Comprehensions iterate user-defined iterable classes.
 #
-# 与内置构造函数（list/sorted/sum/...）走同一个 helper：`__iter__` 返回生成器时
-# 先物化成 list 再按普通 list 迭代。原来报 `cannot iterate over 'Box' in a`
-# `comprehension`。
+# Uses the same helper as builtin constructors (list/sorted/sum/...): when __iter__ returns a generator,
+# it is first materialized into a list and iterated as a normal list. Previously it reported
+# "cannot iterate over 'Box' in a comprehension".
 class Box:
     def __init__(self, n: int) -> None:
         self.n = n

@@ -1,4 +1,4 @@
-# 网关：import sys 常量成员（const.int/const.str 折叠）
+# import sys constant members (const.int/const.str folding)
 import sys
 
 def main() -> int:

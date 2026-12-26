@@ -1,4 +1,4 @@
-# T-COV B04：re.Pattern / re.Match 原生类（compile/search/group/span/findall）。
+# re.Pattern / re.Match native classes (compile/search/group/span/findall).
 from re import compile
 
 p = compile("a(b+)")

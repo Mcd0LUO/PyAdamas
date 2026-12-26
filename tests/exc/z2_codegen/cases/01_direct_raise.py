@@ -1,5 +1,5 @@
-# 最小闭环：函数体里直接 raise，单层 catch-all（except Exception），
-# try 之后才继续 / return。新路径只对这个形状生效。
+# Minimal closed loop: direct raise in the function body, single catch-all
+# (except Exception), continue / return only after try. New path applies only to this shape.
 def classify(n: int) -> str:
     r: str = "none"
     try:

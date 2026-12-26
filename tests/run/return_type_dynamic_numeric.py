@@ -1,4 +1,4 @@
-# 未标注返回的分支同时返回 int 与 float 时保留动态返回，不静默收敛成 float。
+# Unannotated return branches returning both int and float keep a dynamic return instead of silently converging to float.
 def as_int(v: float) -> int:
     return int(v)
 

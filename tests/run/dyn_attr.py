@@ -1,4 +1,4 @@
-# 0.877（M3）：unknown/联合接收者的动态属性读（字段，沿 MRO 链）。
+# Dynamic attribute reads on unknown/union receivers (fields, along the MRO chain).
 class P:
     x: int
 
@@ -19,9 +19,9 @@ def getx(p: Any) -> int:
 
 
 print(getx(P(5)))
-print(getx(Sub(9, 1)))  # 继承字段：走 MRO 链上父类的字段表
+print(getx(Sub(9, 1)))  # inherited field: uses the parent field table along the MRO chain
 
-# 联合接收者：按实际类型查字段；缺字段 → AttributeError。
+# Union receiver: looks up fields by actual type; missing field -> AttributeError.
 class Q:
     y: int
 
@@ -39,13 +39,13 @@ try:
 except AttributeError:
     print("attr-error")
 
-# 非实例接收者 → TypeError。
+# Non-instance receiver -> TypeError.
 try:
     getx(3)
 except TypeError:
     print("type-error")
 
-# 堆字段读 + 反复读：RC 不泄漏/不崩溃（值按 unknown 域保守 retain）。
+# Heap field read + repeated reads: no RC leak/crash (values conservatively retained in the unknown domain).
 class S:
     name: str
 
@@ -60,7 +60,7 @@ def show(s: Any) -> None:
 for i in range(500):
     if i == 0:
         show(S("hello"))
-# 0.879：动态属性写（普通字段）。
+# Dynamic attribute writes (plain fields).
 def setx(p: Any, v: int) -> None:
     p.x = v
 
@@ -83,7 +83,7 @@ try:
 except TypeError:
     print("write-type-error")
 
-# 堆字段反复写：旧值 dec / 新值 inc / 写屏障。
+# Repeated heap field writes: dec old value / inc new value / write barrier.
 def setname(s: Any, n: str) -> None:
     s.name = n
 

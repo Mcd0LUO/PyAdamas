@@ -1,6 +1,6 @@
-# vthread 栈只有 256 KiB（runtime/rt_vthread.c 的 vt_stack_bytes），
-# 深嵌套容器的链式析构必须同样受 C 递归深度闸保护 —— 基线在 10 万层
-# 嵌套 list 的 drop 上爆栈 SIGSEGV（主栈 8 MiB 时约 6 万层触发）。
+# vthread stack is only 256 KiB (vt_stack_bytes in runtime/rt_vthread.c),
+# chained destruction of deeply nested containers must also be protected by C recursion depth gate -- previously
+# dropping 100k-deep nested lists overflowed stack with SIGSEGV (~60k levels on 8 MiB main stack).
 
 N = 100000
 

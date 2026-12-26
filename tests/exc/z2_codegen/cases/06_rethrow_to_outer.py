@@ -1,6 +1,6 @@
-# 新→新：内层 catch-all（except Exception）接不住 SystemExit，
-# landing 分发不匹配 → pa_eh_rethrow 重新展开，外层 catch-all 接住。
-# 同时验证跨函数的表驱动展开（内层帧由 personality 的批量帧清理释放）。
+# New-to-new: the inner catch-all (except Exception) does not catch SystemExit; landing
+# dispatch mismatches -> pa_eh_rethrow re-unwinds, the outer catch-all catches it.
+# Also verifies cross-function table-driven unwinding (inner frame freed by personality batch cleanup).
 def inner() -> None:
     try:
         raise SystemExit("bye")

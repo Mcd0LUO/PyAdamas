@@ -1,4 +1,4 @@
-# os.environ 下标写回真实进程环境：写/覆盖/+=/*=/删除/别名/非 ASCII 键值/单次求值。
+# os.environ subscript write-back to real process env: write/overwrite/+=/*=/delete/alias/non-ASCII keys and values/single evaluation.
 import os
 import os as o
 
@@ -43,7 +43,7 @@ try:
     del os.environ[ku]
     print("unicode_del", ku not in os.environ and os.getenv(ku) is None)
 
-    # del 多目标按序处理：environ 键写回，普通 dict 下标照删，键表达式只求值一次。
+    # del with multiple targets in order: environ key written back, plain dict index deleted, key expr evaluated once.
     os.environ[k1] = "mix"
     d = {"x": 10, "y": 20}
     del os.environ[env_key_once()], d["x"]

@@ -1,5 +1,5 @@
-# cov-set canonical：集合比较/子集谓词/真值（pa_set_eq / pa_set_cmp /
-# issubset|issuperset|isdisjoint 的 union+eq 脱糖）。
+# set comparison/subset predicates/truthiness (pa_set_eq / pa_set_cmp /
+# issubset|issuperset|isdisjoint desugared to union+eq).
 a = {1, 2}
 b = {1, 2, 3}
 print(a <= b, a < b, b >= a, b > a)

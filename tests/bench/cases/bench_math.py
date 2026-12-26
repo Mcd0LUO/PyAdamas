@@ -1,4 +1,4 @@
-"""math 基准：sqrt / sin / pow 标量循环。"""
+"""math benchmark: scalar loop of sqrt / sin / pow."""
 import math
 
 total = 0.0

@@ -1,4 +1,4 @@
-"""itertools 基准：product / combinations / permutations / accumulate。"""
+"""itertools benchmark: product / combinations / permutations / accumulate."""
 import itertools
 
 xs8 = list(range(8))

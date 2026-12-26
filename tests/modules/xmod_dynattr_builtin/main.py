@@ -1,19 +1,19 @@
-# 跨模块：内建 getattr()/hasattr() 的完整解析（定义模块 + 导入方两侧）。
+# Cross-module: full resolution of builtin getattr()/hasattr() on both sides.
 import defmod
 
 p = defmod.make(7)
 k_base = "base"
 k_tag = "tag"
 k_nope = "nope"
-# 定义模块内的非字面量 getattr：静态字段 / dict / __getattr__ / 缺省
+# Non-literal getattr in the defining module: static field / dict / __getattr__ / default
 print(defmod.lookup(p, k_base, -1))
 print(defmod.lookup(p, k_tag, -1))
 print(defmod.lookup(p, k_nope, -1))
 print(defmod.has(p, k_base), defmod.has(p, k_tag), defmod.has(p, k_nope))
-# 导入方自己的非字面量 getattr/hasattr（跨模块同一套运行期元数据）
+# Importer's own non-literal getattr/hasattr (same runtime metadata across modules)
 print(getattr(p, k_base), getattr(p, k_tag), getattr(p, k_nope))
 print(hasattr(p, k_base), hasattr(p, k_tag), hasattr(p, k_nope))
-# 没有钩子的类：静态字段可解析，缺属性走缺省 / False
+# Class without hooks: static fields resolve, missing attrs use default / False
 q = defmod.make_plain(3)
 qk = "x"
 qn = "missing"

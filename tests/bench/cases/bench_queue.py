@@ -1,4 +1,4 @@
-"""queue 基准：Queue / LifoQueue / PriorityQueue 存取。"""
+"""queue benchmark: Queue / LifoQueue / PriorityQueue put/get."""
 import queue
 
 total = 0

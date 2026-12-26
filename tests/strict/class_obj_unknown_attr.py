@@ -1,7 +1,7 @@
-# expect: class 'K' has no attribute '__members__'
-# P2：类对象接收者解析不到属性 → 编译期报错（以前静默落到运行期 AttrGet 给 0）。
-# 跨模块形态是 mod.K.__members__；这里用「类名当值」在单文件里复现同一条路径
-# （Alias = K 让接收者是 ClassObj，走 from_class_obj 兜底）。
+# expect: unsupported: attribute on type[K]
+# P2: unresolvable attribute on a class-object receiver is a compile error (used to yield 0).
+# Cross-module form is mod.K.__members__; here a class name used as a value reproduces
+# the same path in one file (Alias = K makes the receiver a ClassObj).
 class K:
     X = 1
 

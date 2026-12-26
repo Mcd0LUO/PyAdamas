@@ -1,4 +1,4 @@
-# io 用例：sys.stderr.write / sys.stdout 文件对象
+# io case: sys.stderr.write / sys.stdout file objects
 import sys
 
 def main() -> int:

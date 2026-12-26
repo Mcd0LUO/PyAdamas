@@ -1,47 +1,47 @@
-# 裸容器标注的类型洞：§9 的**永远绿**回归锚点（当前行为不改，只钉住已经正确的语义）。
+# Bare container annotation type hole: always-green regression anchor (current behavior unchanged; pins already-correct semantics).
 #
-# 背景（完整推导见旧文档（已移除） §9）：`def f(xs：list)` 的裸 `list`
-# 解析成 `list[fresh_hole]`（cpp-final:src/typecheck/annotation.cpp 的裸容器分支），但
-# cpp-final:src/typecheck/typecheck_sig.cpp:184-186 把「整条注解就是裸容器名」也算进了
-# `Param::ann_unknown`（← cpp-final:src/typecheck/contract.cpp:113-119 的
-#   annotation_spells_any / :76-80 bare_container_name）；
-# 于是 cpp-final:src/typecheck/call.cpp:198 的 `if (p.ann_unknown && !p.inferred) return;`
-# 提前返回，永远走不到 call.cpp:259-265 的 fill_holes_recursive —— 洞填不上，
-# 签名停在 `func(list[unknown])`。
+# Background: in `def f(xs: list)`, bare `list` parses as `list[fresh_hole]`
+# (bare container branch in src/typecheck/annotation.cpp), but typecheck_sig.cpp:184-186
+# also counts "the whole annotation is a bare container name" as `Param::ann_unknown`
+# (see contract.cpp:113-119 annotation_spells_any / :76-80 bare_container_name);
+# so the early return `if (p.ann_unknown && !p.inferred) return;` in call.cpp:198
+# triggers and fill_holes_recursive at call.cpp:259-265 is never reached;
+# the hole stays unfilled and the signature stops at
+# `func(list[unknown])`.
 #
-# 后果：`def g(xs)`（不标注）能靠调用点实参推出 `list[int]`，
-#       `def g(xs: list)`（裸 list）反而停在 `list[unknown]` —— 标注比不标注还差。
-# 一旦函数体对元素做「需要元素静态类型」的操作，unknown 元素比较会撞上
-# docs/reference/compatibility.md:75 声明的「None 与 0 同一个表示」，把 0 认成 None，
-# 抛 TypeError。最小判据（当前红，修复后应变绿）见 §9「验收判据」。
+# Effect: `def g(xs)` (unannotated) infers `list[int]` from call-site arguments,
+#       while `def g(xs: list)` (bare list) stays at `list[unknown]` -- annotating is worse than not annotating.
+# When the body needs a static element type, unknown-element comparisons collide with
+# the "None and 0 share one representation" rule in docs/reference/compatibility.md:75,
+# treating 0 as None and raising TypeError. Minimal criterion (currently red, turns green after fix) is in section 9.
 #
-# 因此本文件**只断言当前已正确、且第 1 层修完也不会变的语义**：
-#   1) 不标注形参能推出具体元素类型，运行期正确；
-#   2) 裸 list 标注在「不需要元素静态类型」的用法上运行期正确（len / 下标算术）；
-#   3) 裸 list 标注 + 函数体 append 具体类型字面量 —— 唯一能让洞靠体后回填
-# （cpp-final:src/typecheck/func.cpp:309-320）收敛的形态，今天就能到 list[int]；
-#   4) **嵌套**裸容器（dict[str, list]）的洞今天就能被调用点填上 —— 证明
-#      fill_holes_recursive 这条链本身是好的，坏的是 ann_unknown 早退把
-#      「整条注解就是裸容器」挡在了门外；
-#   5) 不含 0 的 list[int] 经裸 list 形参排序今天正确（含 0 的那组是已知缺口，
-#      故意不写断言：写死「当前抛异常」会在修复后变红）。
+# Therefore this file only asserts semantics already correct and unchanged after the layer-1 fix:
+#   1) unannotated params infer concrete element types and run correctly;
+#   2) bare list annotations run correctly where element static type is not needed (len / index arithmetic);
+#   3) bare list annotation + body appending a concrete-typed literal -- the only shape where
+#      the hole converges via post-body backfill (src/typecheck/func.cpp:309-320), already reaching list[int];
+#   4) holes in **nested** bare containers (dict[str, list]) are filled from call sites today -- proving
+#      fill_holes_recursive itself works; the bug is ann_unknown early-return blocking
+#      "whole annotation is a bare container";
+#   5) sorting list[int] without 0 through a bare list param is correct today (the with-0 case is a known gap,
+#      intentionally not asserted: pinning "currently raises" would turn red after the fix).
 #
-# ⚠️ 刻意**不用**同一个裸 list 函数同时接收 list[int] 和 list[str]（多态调用点）：
-# 那条路走 call.cpp:307-315 的多态退化，第 1 层修复过程中会变动 —— A2 的中间版本
-# 实测把它从 `func(list[unknown])` 退化成 `func(unknown)`，codegen 直接报
-# `sorted() cannot iterate over 'unknown'`。这条缺陷本身是**既有缺陷、非本任务引入**，
-# 独立记录在 旧文档（已移除） §3.5，并已立项为 task-6（多态退化保结构）。
-# 把多态写进回归锚点，等于把「修不修都要绿」的文件绑到一条正在动的健全性缺陷上。
+# Deliberately do NOT pass both list[int] and list[str] to the same bare list function (polymorphic call site):
+# that path goes through polymorphic degradation in call.cpp:307-315, which will change during the layer-1 fix --
+# an intermediate version was measured to degrade it from `func(list[unknown])` to `func(unknown)`,
+# making codegen report `sorted() cannot iterate over 'unknown'`. That defect is pre-existing, not introduced here,
+# recorded separately as task-6 (preserve structure on polymorphic degradation).
+# Putting polymorphism into a regression anchor would tie an always-green file to a moving soundness bug.
 #
-# 修复后应在此文件**追加**（现在写必然红，等第 1 层修复 / A3 跨模块）：
+# After the fix, append here (writing these now would fail until the layer-1 fix / cross-module support):
 #   def fixed(xs: list) -> list:
 #       return sorted(xs)
-#   print(fixed([0, 1, 2]))     # 现在 TypeError；修复后应为 [0, 1, 2]
+#   print(fixed([0, 1, 2]))     # currently TypeError; should be [0, 1, 2] after fix
 #   def fixed2(xs: list) -> int:
 #       return xs[0].bit_length()
-#   print(fixed2([1, 2, 3]))    # 现在 TypeError；修复后应为 1
+#   print(fixed2([1, 2, 3]))    # currently TypeError; should be 1 after fix
 #
-# 对拍：python3 tests/run/bare_list_annotation_hole.py（CPython 3.14）逐字节一致。
+# Compare: python3 tests/run/bare_list_annotation_hole.py (CPython 3.14) byte-for-byte.
 
 
 def unannotated_arith(xs) -> int:
@@ -71,7 +71,7 @@ def bare_len(xs: list) -> int:
 print(unannotated_len(data), bare_len(data))
 
 
-# 3) 体后回填能收敛的形态：函数体 append 了具体类型字面量。
+# 3) Shape that converges via post-body backfill: the body appends a concrete-typed literal.
 def bare_append(xs: list) -> int:
     xs.append(64)
     return xs[0] + xs[-1]
@@ -80,7 +80,7 @@ def bare_append(xs: list) -> int:
 print(bare_append([1, 2, 3]))
 
 
-# 4) 嵌套裸容器的洞今天就能填上：调用点 dict[str, list[int]] 把内层 list 的洞填成 int。
+# 4) Nested bare container holes are filled today: call site dict[str, list[int]] fills inner list hole with int.
 def nested_container(d: dict[str, list]) -> int:
     total = 0
     for x in d['k']:
@@ -92,8 +92,8 @@ nested: dict[str, list[int]] = {'k': [1, 2, 3]}
 print(nested_container(nested))
 
 
-# 5) 不含 0 的元素不会撞上「0 与 None 同表示」，裸 list 形参排序今天正确。
-#    两个函数分开写（各自单态），避免依赖「多态退化」这条会变动的路径。
+# 5) Elements without 0 do not hit "0 and None share representation"; bare list param sorting is correct today.
+#    Keep the two functions separate (each monomorphic) to avoid the moving polymorphic degradation path.
 def bare_sorted_ints(xs: list) -> list:
     return sorted(xs)
 

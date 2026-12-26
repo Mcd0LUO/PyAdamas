@@ -1,4 +1,4 @@
-"""copy 基准：list/dict 浅拷贝（copy.copy 两侧同名 API）。"""
+"""copy benchmark: list/dict shallow copy (same copy.copy API on both sides)."""
 import copy
 
 base = {}

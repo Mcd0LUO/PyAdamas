@@ -1,5 +1,5 @@
-// M3（0.873）：动态分派数据层单元测试。
-// 直接构造类元数据 / vtable / MRO / 名字表，验证「名字 → 槽」解析。
+// Dynamic dispatch data-layer unit test.
+// Build class metadata / vtable / MRO / name table directly and check name -> slot resolution.
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,8 +7,8 @@
 
 #include "rt_internal.h"
 
-// rt_dyn.c 的实例/错误路径引用 rc_index_has / pa_raise_c / 属性表；本测试只走纯函数路径，给 stub。
-int rc_index_off = 1;  // 本测试不建 RC 索引：查询一律失败，走纯函数路径
+// rt_dyn.c instance/error paths reference rc_index_has / pa_raise_c / attribute table; this test takes pure-function paths only, so stub them.
+int rc_index_off = 1;  // no RC index in this test: lookups always fail, pure-function path
 int pa_rc_stats_on_fast = 0;
 int pa_rc_atomic_enabled = 0;
 void pa_rc_inc_slow(void* p) { (void)p; }
@@ -49,8 +49,8 @@ _Noreturn void pa_raise_c(const char* type, const char* msg) {
     abort();
 }
 
-// 动态属性读/写会对 unknown 值保守 retain/release、并走 GC 写屏障；
-// 测试不走实例路径，stub 成恒等 / no-op。
+// Dynamic attribute reads/writes conservatively retain/release unknown values and hit the GC write barrier;
+// this test takes no instance paths, so stub as identity / no-op.
 int64_t pa_rc_inc_unknown(int64_t v) {
     return v;
 }
@@ -63,9 +63,9 @@ void pa_gc_write_barrier(int64_t v) {
     (void)v;
 }
 
-// P5 收尾：rt_dyn.c 的完整解析/兜底路径引用 unknown 堆探针（static inline
-// pa_unknown_is_heap 展开后用到这些符号）与兜底闭包构造。测试只走纯函数
-// 路径（名字 → 槽），这里全部 stub。
+// rt_dyn.c's full resolution/fallback paths reference unknown heap probes (static inline
+// pa_unknown_is_heap expands to these symbols) and fallback closure construction. This test
+// takes pure-function paths only (name -> slot), so stub everything here.
 int pa_any_stats_on;
 int pa_nanbox_on;
 int pa_nanbox_int_tag;
@@ -107,8 +107,8 @@ void* pa_closure_new(int64_t code, int64_t n_caps) {
     return NULL;
 }
 
-// R22：rt_dyn.c 的原生接收者分派（Path 动态属性/关键字方法）引用 path 入口；
-// 测试不走原生接收者路径，给 stub（与上面 rc/attr 同一惯例）。
+// rt_dyn.c's native-receiver dispatch (Path dynamic attrs / keyword methods) references path entry points;
+// this test takes no native-receiver paths, so stub them (same convention as rc/attr above).
 PyAdamasPath* pa_path_parent(PyAdamasPath* p) { (void)p; return NULL; }
 PyAdamasStr* pa_path_name(PyAdamasPath* p) { (void)p; return NULL; }
 PyAdamasStr* pa_path_stem(PyAdamasPath* p) { (void)p; return NULL; }
@@ -169,7 +169,7 @@ PyAdamasPath* pa_path_relative_to(PyAdamasPath* p, PyAdamasStr* base) {
 }
 
 int main(void) {
-    // 基类：get -> slot 0。
+    // Base class: get -> slot 0.
     static int64_t base_names[] = {1, (int64_t)(uintptr_t)"get", 0, 0, 0, 0, 0};
     static int64_t base_meta[10];
     static int64_t base_mro[2];
@@ -180,7 +180,7 @@ int main(void) {
     base_mro[1] = (int64_t)(uintptr_t)base_meta;
     base_vt[0] = (int64_t)(uintptr_t)0xAAAA;
 
-    // 派生类：get2 -> slot 0，MRO = [自己, 基类]。
+    // Derived class: get2 -> slot 0, MRO = [self, base].
     static int64_t der_names[] = {1, (int64_t)(uintptr_t)"get2", 0, 0, 0, 0, 0, 0};
     static int64_t der_meta[10];
     static int64_t der_mro[3];
@@ -192,8 +192,8 @@ int main(void) {
     der_mro[2] = (int64_t)(uintptr_t)base_meta;
     der_vt[0] = (int64_t)(uintptr_t)0xBBBB;
 
-    // 注册表：stable_id -> names。
-    // 注册表条目：{stable_id, names_ptr, fields_ptr}（0.877 起 3 字）。
+    // Registry: stable_id -> names.
+    // Registry entry: {stable_id, names_ptr, fields_ptr} (3 words).
     static int64_t reg[] = {2, 0x1111, 0, 0, 0x2222, 0, 0};
     reg[2] = (int64_t)(uintptr_t)base_names;
     reg[5] = (int64_t)(uintptr_t)der_names;
@@ -201,23 +201,23 @@ int main(void) {
 
     assert(pa_dyn_slot_in_vtable(base_vt, "get") == 0);
     assert(pa_dyn_slot_in_vtable(base_vt, "nope") == -1);
-    // 派生类自身方法 + 继承方法（MRO 回溯）。
+    // Derived class's own method + inherited method (MRO walk).
     assert(pa_dyn_slot_in_vtable(der_vt, "get2") == 0);
     assert(pa_dyn_slot_in_vtable(der_vt, "get") == 0);
     assert(pa_dyn_slot_in_vtable(der_vt, "nope") == -1);
     assert(pa_dyn_slot_in_vtable(NULL, "get") == -1);
 
 
-    // 0.874：inline cache —— 单态命中、类变化时重新解析。
+    // Inline cache: monomorphic hit, re-resolve when class changes.
     static int64_t cache[2];
     assert(pa_dyn_slot_cached(cache, base_vt, "get") == 0);
     assert(cache[0] == 0x1111 && cache[1] == 0);
-    // 命中：即使把注册表弄脏也不该再查（结果来自缓存）。
+    // Hit: even dirtying the registry must not trigger another lookup (result comes from cache).
     assert(pa_dyn_slot_cached(cache, base_vt, "get") == 0);
-    // 换类：缓存覆盖成派生类。
+    // Class switch: cache is overwritten with the derived class.
     assert(pa_dyn_slot_cached(cache, der_vt, "get2") == 0);
     assert(cache[0] == 0x2222);
-    // 未知名字不污染缓存。
+    // Unknown names do not pollute the cache.
     static int64_t cache2[2];
     assert(pa_dyn_slot_cached(cache2, der_vt, "nope") == -1);
     assert(cache2[0] == 0 && cache2[1] == 0);

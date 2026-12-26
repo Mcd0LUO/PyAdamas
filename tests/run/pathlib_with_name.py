@@ -1,4 +1,4 @@
-# pathlib.Path.with_name()（0.952）：替换最后一段文件名，非法名抛 ValueError。
+# pathlib.Path.with_name(): replaces the last filename segment, invalid names raise ValueError.
 from pathlib import Path
 print(Path("/a/b/c.txt").with_name("d.txt"))
 print(Path("x.txt").with_name("y.txt"))

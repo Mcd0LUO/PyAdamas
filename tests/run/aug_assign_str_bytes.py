@@ -1,13 +1,13 @@
-# 增量赋值（+= / *=）在 str / bytes 上的语义：必须是 `s = s * n` 而不是原地。
+# Augmented assignment (+= / *=) on str / bytes: must behave as `s = s * n`, not in place.
 #
-# 缺陷（0.951 修）：`lower_aug_assign` 对 list/set/dict/tuple 都有显式分派，
-# 唯独 str/bytes 没有 —— 落到末尾的通用 `IrOp::Bin`，而后端 gen_bin 对
-# Str/Bytes 只支持 Add，其它操作符走 `line("# unsupported string operator")`，
-# **一条指令都不发射**却照样用 dst → 垃圾指针 → print 解引用段错误：
-#     s = 'ab'; s *= 2; print(s)   → check/build 全绿，运行时 SIGSEGV
-#     bytes 同病。非增量形式 `s = s * 2` 走 expr_ops 的 StrRepeat，一直正常。
+# Bug (fixed): `lower_aug_assign` dispatched explicitly for list/set/dict/tuple but
+# not for str/bytes -- they fell through to the generic `IrOp::Bin`, and backend gen_bin
+# supports only Add for Str/Bytes; other operators emit `line("# unsupported string operator")`,
+# emitting no instruction at all while still using dst -> garbage pointer -> segfault on print:
+#     s = 'ab'; s *= 2; print(s)   -> check/build green, SIGSEGV at runtime
+#     bytes had the same bug. Non-augmented `s = s * 2` uses expr_ops StrRepeat and always worked.
 #
-# 对拍：python3 tests/run/aug_assign_str_bytes.py 逐字节一致。
+# Compare: python3 tests/run/aug_assign_str_bytes.py must match byte-for-byte.
 
 
 def main() -> None:
@@ -23,7 +23,7 @@ def main() -> None:
     b *= 2
     print(b)
 
-    # 空串 / 零次重复的边界。
+    # Empty string / zero repeat edge cases.
     empty = ''
     empty *= 5
     print(repr(empty))
@@ -31,7 +31,7 @@ def main() -> None:
     one *= 0
     print(repr(one))
 
-    # 单字符与非 ASCII。
+    # Single character and non-ASCII.
     cjk = '中'
     cjk *= 3
     print(cjk)

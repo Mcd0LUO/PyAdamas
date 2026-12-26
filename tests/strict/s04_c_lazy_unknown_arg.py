@@ -1,6 +1,6 @@
-# expect: cannot infer C ABI
-# 免写直调的实参类型必须能推断 C 编组；多态回填成 unknown 的实参
-# 在 build 阶段拒绝（而不是静默按 int 传）。
+# expect: unsupported: unprototyped C argument unknown
+# C lazy-call argument types must be inferable for C marshalling; args backfilled as
+# unknown by polymorphism are rejected at build time (instead of passed as int).
 from c import some_c_fn
 def take(x):
     some_c_fn(x)

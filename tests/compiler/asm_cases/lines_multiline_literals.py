@@ -1,5 +1,5 @@
-# P0：多行表达式的行号元数据（stage0 每个元素按自己 token 所在行标注）。
-# 跨行 list/tuple 字面量的 const/一元/list.new 行号必须逐字节一致。
+# line number metadata for multi-line expressions (stage0 tags each element with its token's line).
+# const/unary/list.new line numbers for multi-line list/tuple literals must match byte for byte.
 vals = [0, 1, -1, 7,
         -7, 10, -10, 12345]
 s = 0

@@ -1,4 +1,4 @@
-# 0.540：跨模块 @contextmanager / 跨模块类引用（tag 29）。
+# Cross-module @contextmanager / cross-module class reference (tag 29).
 import cmmod
 
 with cmmod.managed('x') as v:

@@ -1,4 +1,4 @@
-# cover1 canonical：类 __iter__ 返回内建容器（list）的 for 续接路径。
+# class __iter__ returning a builtin container (list): for-loop continuation path.
 items: list[int] = [3, 4, 10]
 
 

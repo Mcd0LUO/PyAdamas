@@ -1,4 +1,4 @@
-# 零开销 finally 的早退路径：return 穿 finally、continue 穿 try/finally。
+# zero-cost finally early exits: return through finally, continue through try/finally.
 def f(n: int) -> int:
     try:
         if n == 1:

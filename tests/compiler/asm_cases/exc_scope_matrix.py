@@ -1,4 +1,4 @@
-# cov-exc2：模块级 except 体新建局部变量 / except 多类型 / raise 在循环与 with 内。
+# module-level except body new local / multi-type except / raise in loop and with.
 class Ctx:
     def __init__(self, swallow: int) -> None:
         self.swallow = swallow

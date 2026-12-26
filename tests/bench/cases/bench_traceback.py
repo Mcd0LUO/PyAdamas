@@ -1,4 +1,4 @@
-"""traceback 基准：抛/捕 + format_exc 帧格式化。"""
+"""traceback benchmark: raise/catch + format_exc frame formatting."""
 import traceback
 
 def inner(n: int) -> int:

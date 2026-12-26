@@ -1,4 +1,4 @@
-# 嵌套容器元素域提升：参数/赋值/字段/返回/字面量与运行期字符串键。
+# Nested container element domain promotion: parameters/assignment/fields/returns/literals and runtime string keys.
 def total(d: dict[str, list[float]]) -> bool:
     return d["a"][0] == 3.0
 src: dict[str, list[int]] = {"a": [3]}

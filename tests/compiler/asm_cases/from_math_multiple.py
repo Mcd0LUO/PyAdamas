@@ -1,4 +1,4 @@
-# 网关：from math import 多个常量（import 语句处初始化全局）
+# from math import multiple constants (globals initialized at import statement)
 from math import pi, e, tau
 
 def main() -> int:

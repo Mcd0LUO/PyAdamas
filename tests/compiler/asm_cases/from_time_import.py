@@ -1,4 +1,4 @@
-# 网关：from time import 函数
+# from time import functions
 from time import monotonic, perf_counter
 
 def main() -> int:

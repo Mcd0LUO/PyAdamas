@@ -1,4 +1,4 @@
-# cov-eq：str/bytes 的 % 格式化（stage0 lower_percent_format）
+# str/bytes % formatting (stage0 lower_percent_format)
 print("%d" % 42)
 print("%5d|%-5d|%05d|%+d" % (42, 42, 42, 7))
 print("%f|%.2f|%08.2f|%e" % (1.5, 1.5, 3.14159, 1234.5))

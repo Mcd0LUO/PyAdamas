@@ -1,4 +1,4 @@
-# list += 字面量 / 变量 / 自拼接
+# list += literal / variable / self-concatenation
 a: list[int] = [1, 2]
 a += [3, 4]
 print(len(a))

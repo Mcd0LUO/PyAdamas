@@ -1,4 +1,4 @@
-# itertools.chain 变长（0.952）：此前恰好 2 个列表。
+# itertools.chain with variadic args: previously exactly 2 lists.
 import itertools
 
 print(list(itertools.chain([1], [2], [3, 4])))

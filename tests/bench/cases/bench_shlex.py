@@ -1,4 +1,4 @@
-"""shlex 基准：split 命令行 + quote/join 词表。"""
+"""shlex benchmark: split command line + quote/join word list."""
 import shlex
 
 line = "cmd -a 1 --flag='x y' \"q q\" plain text here"

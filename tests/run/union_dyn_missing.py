@@ -1,4 +1,4 @@
-# 0.875（M3）：联合接收者动态分派——成员缺方法时运行期 AttributeError（不再静默）。
+# Union receiver dynamic dispatch -- missing method raises runtime AttributeError (no longer silent).
 class C:
     def __init__(self) -> None:
         self.v = 5

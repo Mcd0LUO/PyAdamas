@@ -1,8 +1,8 @@
-# BUG-2：del 之后的读取。0.537 的保守版 del 只在「同一个 statements 序列」里
-# 可见，于是 `del x` 之后在 try/if/for 体里读 x 检测不到，降级层把槽清零后
-# 静默打印 0（CPython 是 NameError）。修复后嵌套块继承外层的删除集合。
-# 这个用例覆盖「不能误杀」的那一半：块内重新赋值（复活）、del 不出块、
-# 函数体是新作用域。确定性删除的拒绝口径见 tests/strict/del_after_del_nested.py。
+# BUG-2: read after del. The earlier conservative del was only visible within the same statements
+# sequence, so reading x in try/if/for body after `del x` went undetected, and lowering zeroed the slot
+# then silently printed 0 (CPython raises NameError). Fixed: nested blocks inherit the outer deleted set.
+# This case covers the "must not false-positive" half: reassign in block (revival), del does not escape block,
+# function body is a new scope. See tests/strict/del_after_del_nested.py for definite-deletion rejection.
 a: int = 1
 del a
 if True:

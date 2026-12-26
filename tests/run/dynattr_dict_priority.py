@@ -1,9 +1,9 @@
-# P5（dynattr 收尾）：实例 dict 优先于 __getattr__（CPython 语义）。
+# Instance dict takes priority over __getattr__ (CPython semantics).
 #
-# P3 的缺口：类同时开了动态 dict 槽（setattr 过非字面量/静态表外的名字）时，
-# 直接读缺失属性一律走 __getattr__，dict 里命中的名字被 dunder 的值顶掉。
-# CPython 的查找顺序是「实例字典 → 类属性」都缺才走 __getattr__；下面
-# 逐条对照。__getattribute__ 覆盖所有读时 dunder 优先，dict 不参与。
+# Previous gap: when a class also has a dynamic dict slot (setattr of non-literal/non-static-table names),
+# reading a missing attribute always went to __getattr__, so a name present in dict was shadowed by dunder value.
+# CPython lookup order is "instance dict -> class attr", only if both miss is __getattr__ called;
+# checked case by case below. __getattribute__ overrides all reads with dunder priority, dict not involved.
 
 
 class Proxy:
@@ -15,17 +15,17 @@ class Proxy:
 
 
 p = Proxy(7)
-# 静态字段命中：dunder 不参与
+# static field hit: dunder not involved
 print(p.base)
-# 缺失属性：dict 没有 → __getattr__
+# missing attribute: not in dict -> __getattr__
 print(p.nope)
 setattr(p, "extra", 99)
-# dict 命中：优先于 __getattr__
+# dict hit: takes priority over __getattr__
 print(p.extra)
 print(p.extra + 1)
-# 再次确认未命中的名字仍走 __getattr__
+# confirm again that a missing name still goes to __getattr__
 print(p.nope)
-# 覆盖写：dict 里是最新值
+# overwrite: dict holds latest value
 setattr(p, "extra", 100)
 print(p.extra)
 print(getattr(p, "extra"))
@@ -45,7 +45,7 @@ class All:
 
 a = All()
 setattr(a, "extra", 7)
-# __getattribute__ 覆盖所有读：静态字段与 dict 命中的名字都返回 9（CPython 同）
+# __getattribute__ overrides all reads: static fields and dict hits both return 9 (same as CPython)
 print(a.base)
 print(a.extra)
 print(a.nope)

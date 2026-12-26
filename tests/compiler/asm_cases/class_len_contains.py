@@ -1,4 +1,4 @@
-# 类实例的 len()/in 协议（__len__ / __contains__ 的 vcall）
+# len()/in protocol on class instances (vcall to __len__ / __contains__)
 import weakref
 
 

@@ -1,4 +1,4 @@
-# int | None 使用永生 pa_dyn_none() 单例盒区分 None 与整数 0（compiler-issues #20）。
+# int | None uses the immortal pa_dyn_none() singleton box to distinguish None from integer 0 (compiler-issues #20).
 def f(x: int | None = -1) -> str:
     if x is None:
         return "none"

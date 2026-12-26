@@ -1,4 +1,4 @@
-# 0.554：ptr[float] 作类字段跨模块（celem 必须进接口）。
+# ptr[float] as a class field across modules (celem must be in the interface).
 import ndmod
 
 

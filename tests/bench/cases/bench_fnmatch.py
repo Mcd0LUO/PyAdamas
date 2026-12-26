@@ -1,4 +1,4 @@
-"""fnmatch 基准：filter 多模式（每个模式一次 translate + compile）。"""
+"""fnmatch benchmark: filter with multiple patterns (one translate + compile per pattern)."""
 import fnmatch
 
 pats = ["*.txt", "data_?.csv", "[abc]*.log", "src/*/[a-z]*.py", "a*[0-9]"]

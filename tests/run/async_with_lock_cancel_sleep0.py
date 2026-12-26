@@ -1,6 +1,6 @@
-# async with 原生 asyncio.Lock 与自定义 __aenter__ 同理：acquire 的 Future
-# 已完成但父协程尚未恢复安装清理时（main 用 sleep(0) 让出后立即 cancel），
-# 不能跳过 release，否则锁永久 locked。
+# async with on native asyncio.Lock, same as custom __aenter__: the acquire Future
+# is done while the parent coroutine has not yet resumed to install cleanup
+# (main yields with sleep(0) then cancels); release must not be skipped or the lock stays locked forever.
 import asyncio
 
 

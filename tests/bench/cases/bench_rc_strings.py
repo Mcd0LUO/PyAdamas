@@ -1,4 +1,4 @@
-"""RC 基准：短命字符串的拼接、存储与释放。"""
+"""RC benchmark: concatenation, storage and release of short-lived strings."""
 total = 0
 i = 0
 while i < 20000:

@@ -1,4 +1,4 @@
-# 显式类型标注合法赋值：数值拓宽、Optional、返回、参数、字段与未标注重绑定。
+# Legal assignments to explicit annotations: numeric widening, Optional, return, params, fields, unannotated rebinding.
 
 g_count: int = 10
 g_text: str = "top"

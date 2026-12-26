@@ -1,4 +1,4 @@
-# re.subn（0.512）：返回 (结果串, 匹配次数)。与 CPython 3.14 逐字节一致。
+# re.subn: returns (result string, match count). Byte-identical to CPython 3.14.
 import re
 
 print(re.subn("a", "X", "banana"))

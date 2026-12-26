@@ -1,4 +1,4 @@
-"""分代 GC 基准：大存活堆 + 大量短命临时容器，夹杂少量环。"""
+"""Generational GC benchmark: large live heap + many short-lived temp containers + a few cycles."""
 keep = []
 i = 0
 while i < 100000:

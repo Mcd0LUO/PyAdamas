@@ -1,4 +1,4 @@
-# cov-eq：str.format() 最小建模（stage0 lower_str_format：字面量格式串）
+# str.format() minimal model (stage0 lower_str_format: literal format string)
 print('{} {}'.format(1, 2))
 print('{0}-{1}'.format('a', 'b'))
 print('{1} {0}'.format('x', 'y'))

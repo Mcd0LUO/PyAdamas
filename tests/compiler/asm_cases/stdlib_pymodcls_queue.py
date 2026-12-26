@@ -1,4 +1,4 @@
-# canonical：模块类 queue.Queue —— 构造默认实参 + put/get/qsize/empty/full。
+# canonical: module class queue.Queue -- constructor default args + put/get/qsize/empty/full.
 import queue
 
 q = queue.Queue()

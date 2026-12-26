@@ -1,4 +1,4 @@
-# T-COV B08：生成器 body 里的 if 分支挂起点（分支内 yield）。
+# if-branch suspension point in generator body (yield inside branch).
 
 
 def pick(n: int) -> Generator[int, None, None]:

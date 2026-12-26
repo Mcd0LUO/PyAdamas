@@ -1,4 +1,4 @@
-# 0.572：str.isascii()（方法表此前缺这一项）
+# str.isascii() (previously missing from the method table)
 s = "abc"
 t = "abc\u00e9"
 e = ""

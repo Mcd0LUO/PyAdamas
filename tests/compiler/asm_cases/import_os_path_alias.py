@@ -1,4 +1,4 @@
-# 网关：import os.path as op（子模块别名 + 成员调用）
+# import os.path as op (submodule alias + member calls)
 import os.path as op
 
 def main() -> int:

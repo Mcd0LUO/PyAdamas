@@ -1,4 +1,4 @@
-# handler 和 else 都在外层清理区；内层捕获不穿越该边界。
+# handler and else are in the outer cleanup region; inner catch does not cross that boundary.
 def fail() -> None:
     raise TypeError("next")
 

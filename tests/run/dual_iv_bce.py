@@ -1,19 +1,19 @@
 # pyadamas: loop-opt
-# 双 IV 对消循环的检查型下标版本化（PYADAMAS_DUAL_IV_BCE，默认开）语义钉子。
+# Checked-index versioning of dual-IV cancel loops (PYADAMAS_DUAL_IV_BCE, on by default) semantics.
 #
-# 形态：`while i < m: t = a[i]; a[i] = a[m]; a[m] = t; i += 1; m -= 1`
-#       （i 初值 0 每轮 +1、m 从入口值 m0 每轮 -1，进入体块时 i<m）。
-# 版本化守卫：m0 < len(a)（+ 存储基址 elem_kind==0）。必须同时覆盖：
-#   1. 守卫通过（unchecked 克隆循环）：正常长度、m0 == len-1 的边界、
-#      多轮迭代、同一函数被多次调用；
-#   2. 守卫失败（回退原检查循环）：m0 >= len 时 IndexError 的类型/时机/
-#      部分状态与 CPython 一致；kind!=0（list[float] 的 kind4）也走回退；
-#   3. 零次迭代：m0 == 0 / m0 < 0；
-#   4. 非规范形态（i 初值非 0、元素是堆类型 str）不被识别、语义不变。
+# Shape: `while i < m: t = a[i]; a[i] = a[m]; a[m] = t; i += 1; m -= 1`
+#       (i starts at 0 and +1 per iter, m starts at m0 and -1 per iter, enter body when i<m).
+# Version guard: m0 < len(a) (+ store base elem_kind==0). Must cover:
+#   1. Guard passes (unchecked clone loop): normal length, m0 == len-1 boundary,
+#      multiple iterations, same function called multiple times;
+#   2. Guard fails (fall back to checked loop): when m0 >= len, IndexError type/timing/
+#      partial state match CPython; kind!=0 (list[float] kind4) also falls back;
+#   3. Zero iterations: m0 == 0 / m0 < 0;
+#   4. Non-canonical shapes (i starts non-zero, heap element type str) not recognized, semantics unchanged.
 #
-# 每个函数外面套一层 `while r < 1:`：保证内层 swap 循环的头块被外层回边
-# 再次可达（rotate 遍判定「没有循环外前驱」就不旋转），pass 的 2 块循环
-# 形状才稳定成立；否则一般 while 会被旋转成 3 块形态、本 pass 不进入。
+# Each function is wrapped in `while r < 1:`: ensures the inner swap loop header is reachable
+# again via an outer back edge (rotate pass declines "no outside predecessor"), so the 2-block loop
+# shape is stable; otherwise a general while is rotated into 3 blocks and this pass does not enter.
 
 
 def flip(a: list[int]) -> list[int]:
@@ -32,7 +32,7 @@ def flip(a: list[int]) -> list[int]:
 
 
 def flip_order(a: list[int]) -> list[int]:
-    # 两条 IV store 顺序反过来（m -= 1 在 i += 1 前）：候选访问仍在 store 前。
+    # Two IV stores in reverse order (m -= 1 before i += 1): candidate access still before stores.
     guard = 0
     while guard == 0:
         m = a[0]
@@ -48,7 +48,7 @@ def flip_order(a: list[int]) -> list[int]:
 
 
 def flipf(a: list[float]) -> list[float]:
-    # 元素 float（list[float] 的 elem_kind==4）→ kind 守卫失败，回退原检查循环。
+    # float element (list[float] elem_kind==4) -> kind guard fails, falls back to checked loop.
     guard = 0
     while guard == 0:
         m = 3
@@ -64,7 +64,7 @@ def flipf(a: list[float]) -> list[float]:
 
 
 def flip_nonzero_start(a: list[int]) -> list[int]:
-    # i 初值 1 ≠ 0 → 本 pass 不识别（形状不符），走原循环。
+    # i starts at 1 != 0 -> pass does not recognize (shape mismatch), uses original loop.
     guard = 0
     while guard == 0:
         m = a[0]
@@ -80,7 +80,7 @@ def flip_nonzero_start(a: list[int]) -> list[int]:
 
 
 def flip_str(a: list[str]) -> list[str]:
-    # 元素是堆类型（str）→ unchecked 读的负载语义未证明，pass 不识别。
+    # Heap element (str) -> unchecked read payload semantics unproven, pass does not recognize.
     guard = 0
     while guard == 0:
         m = 2
@@ -95,21 +95,21 @@ def flip_str(a: list[str]) -> list[str]:
     return a
 
 
-# 1) 守卫通过：正常迭代（外层跑两轮，第二轮 m0 用翻转后的 a[0]）
+# 1) Guard passes: normal iterations (outer runs twice, 2nd round m0 uses flipped a[0])
 print(flip([1, 2, 3, 4, 5]))
 print(flip([4, 8, 6, 2, 7, 1, 3, 5]))
 print(flip([2, 9, 4]))
-# 2) 同函数多次调用（每次新 list）
+# 2) Same function called multiple times (fresh list each time)
 print(flip([1, 2]), flip([3, 4, 5, 6]), flip([5, 1, 2, 3, 4, 6]))
-# 3) m0 == len-1 的边界（最大合法下标）
+# 3) m0 == len-1 boundary (max valid index)
 print(flip([4, 0, 1, 2, 3]))
-# 4) 零次迭代：m0 == 0 / m0 负
+# 4) Zero iterations: m0 == 0 / negative
 print(flip([0, 7, 8]))
 print(flip([-3, 7, 8]))
 print(flip([-1]))
-# 5) store 顺序相反
+# 5) Reverse store order
 print(flip_order([3, 1, 2, 4, 5]))
-# 6) 守卫失败：m0 >= len → 第一轮 a[m0] 越界，IndexError；部分状态不变
+# 6) Guard fails: m0 >= len -> first round a[m0] out of bounds, IndexError; partial state unchanged
 b = [7, 1, 2]
 try:
     flip(b)
@@ -120,22 +120,22 @@ try:
     flip(b)
 except IndexError:
     print('idxerr4', b)
-# 7) m0 == len 也是越界（守卫必须挡住）
+# 7) m0 == len is also out of bounds (guard must block)
 b = [3, 1, 2]
 try:
     flip(b)
 except IndexError:
     print('idxerr_eq', b)
-# 8) 空 list：m = a[0] 在循环前就 IndexError
+# 8) Empty list: m = a[0] raises IndexError before the loop
 b = []
 try:
     flip(b)
 except IndexError:
     print('idxerr_empty', b)
-# 9) float 元素（kind4）：kind 守卫失败 → 回退，结果仍正确
+# 9) float elements (kind4): kind guard fails -> fallback, result still correct
 print(flipf([0.5, 1.5, 2.5, 3.5]))
 print(flipf([3.5, 0.5, 2.5, 1.5]))
-# 10) 非规范形态：i 初值非 0 / str 元素，语义与 CPython 一致
+# 10) Non-canonical shapes: i starts non-zero / str elements, semantics match CPython
 print(flip_nonzero_start([3, 1, 2, 4]))
 print(flip_str(['a', 'b', 'c']))
 

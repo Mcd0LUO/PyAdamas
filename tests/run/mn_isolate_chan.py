@@ -1,6 +1,6 @@
 # pyadamas: vt-isolate
-# P2（0.891）：M>1 并发验收负载——跨 M 只传标量与 int channel；
-# 混合 channel / sleep / 多轮 join，输出与调度顺序、M 数无关。
+# M>1 concurrency acceptance load: across M only scalars and int channel;
+# mixed channel / sleep / multiple join rounds, output independent of schedule and M count.
 def worker(ch, w: int, n: int) -> None:
     s = 0
     for k in range(n):
@@ -23,7 +23,7 @@ for _ in range(N * 2):
     total += ch.recv()
 print(total)
 
-# 第二轮：同一批 M 上再跑一次（worker 复用）
+# second round: run again on the same M set (worker reuse)
 hs2 = []
 for w in range(N):
     hs2.append(go worker(ch, w, 3000))

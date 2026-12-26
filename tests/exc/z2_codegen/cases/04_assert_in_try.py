@@ -1,5 +1,5 @@
-# try 体里的 assert 失败：lowering 走 raise 路径，新路径要把它也接到
-# pa_eh_raise（否则会绕过 landing pad 直接 longjmp / 退出）。
+# assert failure in try body: lowering takes the raise path; the new path must also route it
+# to pa_eh_raise (else it bypasses the landing pad and goes straight to longjmp / exit).
 def check(n: int) -> None:
     try:
         assert n > 0, "positive"
