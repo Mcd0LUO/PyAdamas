@@ -32,6 +32,13 @@ jobs:
             libopenblas-dev \
             zlib1g-dev
 
+      - name: Cache bootstrap seeds
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pyadamas/seeds
+          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          restore-keys: linux-pyadamas-seeds-
+
       - name: Build, self-compile once, and run merge gate
         env:
           CXX: /nonexistent-compiler
@@ -114,6 +121,13 @@ jobs:
           Write-Output "MSYS2 UCRT64 bin: $bin"
           Add-Content -Path $env:GITHUB_ENV -Value ("PATH=$bin;$orig")
 
+      - name: Cache bootstrap seeds
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/PyAdamas/seeds
+          key: windows-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          restore-keys: windows-pyadamas-seeds-
+
       - name: Run bootstrap unit tests
         run: python -m unittest discover -s bootstrap -p "test_build.py" -v
 
@@ -165,6 +179,13 @@ jobs:
             clang \
             gcc-mingw-w64-x86-64 \
             binutils-mingw-w64-x86-64
+
+      - name: Cache bootstrap seeds
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pyadamas/seeds
+          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          restore-keys: linux-pyadamas-seeds-
 
       - name: Build native compiler and Win64 runtime
         env:

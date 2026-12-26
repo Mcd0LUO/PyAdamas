@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = ROOT / "bootstrap"
@@ -31,9 +33,96 @@ def host_seed(pin):
     return pin["seed_file"], pin["seed_sha256"]
 
 
+def host_seed_url(pin):
+    if os.name == "nt" and "win64_seed_url" in pin:
+        return pin["win64_seed_url"]
+    return pin.get("seed_url", "")
+
+
+def seed_cache_dir():
+    raw = os.environ.get("PYADAMAS_SEED_CACHE", "")
+    if raw:
+        return Path(raw)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local")
+        return Path(base) / "PyAdamas" / "seeds"
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "pyadamas" / "seeds"
+
+
+def verify_seed_archive(path, expected, compressed=True):
+    opener = lzma.open if compressed else open
+    digest = hashlib.sha256()
+    with opener(path, "rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest() == expected
+
+
+def download_seed(url, expected, name, cache_dir=None):
+    cache = cache_dir or seed_cache_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / Path(name).name
+    compressed = Path(name).suffix == ".xz"
+    if target.is_file():
+        try:
+            if verify_seed_archive(target, expected, compressed):
+                return target
+        except (OSError, lzma.LZMAError):
+            pass
+        target.unlink(missing_ok=True)
+    if os.environ.get("PYADAMAS_OFFLINE") == "1":
+        raise SystemExit(
+            f"bootstrap seed missing offline: {target} (expected {expected}); "
+            "use -DPYADAMAS_SEED=<path> or pre-populate PYADAMAS_SEED_CACHE"
+        )
+    mirror = os.environ.get("PYADAMAS_SEED_MIRROR", "").rstrip("/")
+    fetch_url = mirror + "/" + url.rsplit("/", 1)[-1] if mirror else url
+    last = None
+    for attempt in range(3):
+        tmp = None
+        try:
+            with urllib.request.urlopen(fetch_url, timeout=60) as resp:
+                with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tf:
+                    tmp = Path(tf.name)
+                    while block := resp.read(1024 * 1024):
+                        tf.write(block)
+            if not verify_seed_archive(tmp, expected, compressed):
+                raise SystemExit("bootstrap seed digest mismatch; refusing to execute")
+            os.replace(tmp, target)
+            return target
+        except SystemExit:
+            if tmp and tmp.exists():
+                tmp.unlink()
+            raise
+        except (OSError, lzma.LZMAError, urllib.error.URLError) as exc:
+            if tmp and tmp.exists():
+                tmp.unlink()
+            last = exc
+            if attempt < 2:
+                time.sleep(1 + attempt)
+    raise SystemExit(f"failed to download bootstrap seed {fetch_url}: {last}")
+
+
+def ensure_source_seed(revision, source=None):
+    pin = seed_info(revision)
+    file, expected = host_seed(pin)
+    default = BOOT / file
+    if source is None:
+        source = default
+    if source.is_file():
+        return source
+    if source.resolve() != default.resolve():
+        return source
+    url = host_seed_url(pin)
+    if not url:
+        raise SystemExit(f"bootstrap seed missing: {source} (no seed_url in lock)")
+    return download_seed(url, expected, file)
+
+
 def unpack_reference(target):
     pin = seed_info(REFERENCE)
-    unpack(BOOT / pin["seed_file"], target, pin["seed_sha256"])
+    unpack(ensure_source_seed(REFERENCE), target, pin["seed_sha256"])
 
 
 def normalize_target(raw):
@@ -202,6 +291,7 @@ def main():
     pin = seed_info(args.seed_revision)
     default_file, default_sha = host_seed(pin)
     source_seed = args.seed or BOOT / default_file
+    source_seed = ensure_source_seed(args.seed_revision, source_seed)
     expected = False if args.allow_unpinned_seed else default_sha
     if not 0 <= args.jobs <= parallel.units.UNIT_COUNT:
         parser.error(f"--jobs must be between 0 and {parallel.units.UNIT_COUNT}")

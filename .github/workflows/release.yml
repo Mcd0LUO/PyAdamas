@@ -30,6 +30,13 @@ jobs:
             libopenblas-dev \
             zlib1g-dev
 
+      - name: Cache bootstrap seeds
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pyadamas/seeds
+          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          restore-keys: linux-pyadamas-seeds-
+
       - name: 配置与构建
         run: |
           cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -99,6 +106,13 @@ jobs:
           if ($gcc -notlike '*\ucrt64\bin\gcc.exe') { throw "Unexpected gcc on PATH: $gcc (expected under $bin)" }
           Write-Output "MSYS2 UCRT64 bin: $bin"
           Add-Content -Path $env:GITHUB_ENV -Value ("PATH=$bin;$orig")
+
+      - name: Cache bootstrap seeds
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/PyAdamas/seeds
+          key: windows-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          restore-keys: windows-pyadamas-seeds-
 
       - name: Configure and build
         run: |

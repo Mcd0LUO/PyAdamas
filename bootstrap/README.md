@@ -48,8 +48,8 @@ python3 tools/win64_corpus.py --compiler build/native/pyadamas \
 
 语料验收用 Linux 编译器交叉生成 PE，再由 Wine 执行，不等于 Windows 原生 CI。默认逐项运行完整语料，包含 POSIX 专用用例，不跳过差异，存在不一致时退出码非零。可重复传 `--case`。交叉库（zlib、curl、OpenBLAS）可通过 `--cc` 指定的 MinGW 包装器补充头文件和库路径；对应 DLL、Windows Python 和 C 编译器通过 `WINEPATH` 提供。首代编译器使用锁定种子所需的非 TLS 库，后续程序与自举代使用 PE TLS 运行库。
 
-- 默认 [current 锁](seed.lock) 对应 Linux 种子 `seeds/pyadamas-linux-x86_64.xz` 与 Windows 种子 `seeds/pyadamas-win64-x86_64.xz`，保存已验收的最新自举产物。原 [R89 锁](r89.lock) 和 `seeds/linux-x86_64.xz` 独立保留，作为规范 IR、汇编和拒绝诊断的历史对照。两者都不联网下载或随应用包分发。
-- `build.py` 在私有临时目录解压、逐块核验后才设置可执行权限。校验失败即中止；`-DPYADAMAS_SEED=/absolute/path` 指定的裸二进制或 `.xz` 必须符合选中的锁（除非显式传入 `-DPYADAMAS_ALLOW_UNPINNED_SEED=ON`）。哈希保护完整性，不替代对源码树和发布者的信任。
+- 默认 [current 锁](seed.lock) 对应 Linux 种子 `seeds/pyadamas-linux-x86_64.xz` 与 Windows 种子 `seeds/pyadamas-win64-x86_64.xz`，保存已验收的最新自举产物。原 [R89 锁](r89.lock) 对应 `seeds/linux-x86_64.xz`，作为规范 IR、汇编和拒绝诊断的历史对照。种子压缩包不再进入仓库，而是按锁文件中的 `seed_url` / `win64_seed_url` 从 [bootstrap-seeds-20261226](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20261226) 按需下载到本地缓存（Linux `~/.cache/pyadamas/seeds`，Windows `%LOCALAPPDATA%\PyAdamas\seeds`）。
+- `build.py` 在私有临时目录解压、逐块核验后才设置可执行权限。下载的压缩包与解压产物都校验 SHA-256，失败即中止。可用 `PYADAMAS_SEED_CACHE` 指定缓存目录、`PYADAMAS_SEED_MIRROR` 指定镜像基址、`PYADAMAS_OFFLINE=1` 禁止联网（缺种子时给出本地路径/缓存诊断）；`-DPYADAMAS_SEED=/absolute/path` 指定的裸二进制或 `.xz` 优先于缓存/下载，且必须符合选中的锁（除非显式传入 `-DPYADAMAS_ALLOW_UNPINNED_SEED=ON`）。哈希保护完整性，不替代对源码树和发布者的信任。
 - 显式回退：`PYADAMAS_BUILD_DIR=build/reference-r89 bash bootstrap/bootstrap.sh -DPYADAMAS_SEED_REVISION=R89`。切回默认种子时指定 `-DPYADAMAS_SEED_REVISION=current`；如曾指定自定义种子，另传 `-DPYADAMAS_SEED=` 清空旧路径。构建报告记录版本、提交与实际种子摘要。详见 [R94 交叉验证](../docs/arch/198-r94-seed.md)。
 - 默认走**分区自编**：所选原生种子并行编译 22 个独立输入（入口 + 21 个函数单元，唯一常量见 `bootstrap/units.py::DEFAULT_SHARDS`/`UNIT_COUNT`），同时由 C 工具链构建 `rt.o`。入口是全局变量、初始化和虚表的唯一所有者。跨单元按稳定符号链接，布局指纹不一致时构建失败。编译和版本检查成功后才替换正式编译器。
 - 生产规划器从[模块契约](interfaces.py)解析核心模块，按[加载依赖](module_graph.py)排序，再用提供方签名生成种子能编译的输入。入口保留共享 ABI；每个工作对象仅归属一个逻辑模块，`objects.json` 的 `module` 字段可查。`python3 bootstrap/test_build.py` 比较反转前端与核心模块发现顺序后的输入、符号和指纹。串行 L5 仍独立保留作参考。
@@ -76,7 +76,7 @@ python3 tools/win64_corpus.py --compiler build/native/pyadamas \
 
 合并档（至少 12 槽）在本机目标构建后并发完成剩余默认目标。O0/O2 默认通过 `--resident` 复用隔离的 build-batch 编译父进程，`--no-resident` 可改为独立启动；可选 `--linker lld --link-plan` 通过 ELF 对照的链接参数提速。二者都不复用程序结果；发布档仍用独立启动。见 [R102](../docs/arch/206-r102-merge-architecture.md)。
 
-要升级种子，先用现有种子构建候选并保留版本和指纹，跑双档独立语料和三代固定点，再单独评审、更新压缩包及锁文件；不得把未验证的输出自动提升成下一轮种子。旧种子和源码分别保存在 `bootstrap-r89` 和 `selfhost-r89` 标签。没有现成 Linux 种子的平台仍需先移植引导程序。
+要升级种子，先用现有种子构建候选并保留版本和指纹，跑双档独立语料和三代固定点，再单独评审；把新压缩包上传为新的 `bootstrap-seeds-<日期>` GitHub Release 资产（旧的 seed release 保持不可变），再更新锁文件中的 `seed_file`、`seed_sha256`、`seed_url`（以及 `win64_*` / R89 对应字段）；不得把未验证的输出自动提升成下一轮种子。旧种子和源码分别保存在 `bootstrap-r89` 和 `selfhost-r89` 标签。没有现成 Linux 种子的平台仍需先移植引导程序。
 
 ## 已知瓶颈与高难度 TODO
 

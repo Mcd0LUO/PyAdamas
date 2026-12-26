@@ -82,6 +82,57 @@ class SeedTests(unittest.TestCase):
                 self.assertEqual(len(calls), 2)
 
 
+    def test_seed_download_cache_offline_and_tamper(self):
+        import hashlib
+        import io
+        import lzma
+        from unittest.mock import patch
+        payload = b"downloaded-seed"
+        archive = lzma.compress(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock = root / "seed.lock"
+            lock.write_text(
+                f"seed_file=seeds/linux.xz\nseed_sha256={digest}\n"
+                "seed_url=https://example.invalid/linux.xz\n"
+            )
+            cache = root / "cache"
+            calls = []
+            def fake_urlopen(url, timeout=0):
+                calls.append(url)
+                return io.BytesIO(archive)
+            env = {
+                "PYADAMAS_SEED_CACHE": str(cache),
+                "PYADAMAS_OFFLINE": "0",
+                "PYADAMAS_SEED_MIRROR": "https://mirror.test/seeds",
+            }
+            with patch.object(build, "BOOT", root), patch.dict("os.environ", env, clear=False), \
+                    patch.object(build.urllib.request, "urlopen", fake_urlopen):
+                p1 = build.ensure_source_seed(build.CURRENT)
+                self.assertEqual(p1.read_bytes(), archive)
+                self.assertEqual(calls, ["https://mirror.test/seeds/linux.xz"])
+                p2 = build.ensure_source_seed(build.CURRENT)
+                self.assertEqual(p1, p2)
+                self.assertEqual(len(calls), 1)
+                p1.write_bytes(b"tampered")
+                p3 = build.ensure_source_seed(build.CURRENT)
+                self.assertEqual(p3.read_bytes(), archive)
+                self.assertEqual(len(calls), 2)
+                p3.unlink()
+                with patch.dict("os.environ", {"PYADAMAS_OFFLINE": "1"}):
+                    with self.assertRaisesRegex(SystemExit, "missing offline"):
+                        build.ensure_source_seed(build.CURRENT)
+            lock.write_text(
+                f"seed_file=seeds/linux.xz\nseed_sha256={'0' * 64}\n"
+                "seed_url=https://example.invalid/linux.xz\n"
+            )
+            with patch.object(build, "BOOT", root), patch.dict("os.environ", env, clear=False), \
+                    patch.object(build.urllib.request, "urlopen", fake_urlopen):
+                with self.assertRaisesRegex(SystemExit, "digest mismatch"):
+                    build.ensure_source_seed(build.CURRENT)
+
+
     def test_environment_isolation(self):
         from unittest.mock import patch
         with patch.dict("os.environ", PYADAMAS_FORCE_STAGE0="1", PYADAMAS_RT_O="wrong", CANON_IR_TEXT="1"):
