@@ -4,8 +4,7 @@
 
 早期记录：手写汇编 + 自己的 personality，`_Unwind_RaiseException` 能跳到 landing pad，两阶段顺序与 FORCE_UNWIND 行为都已实测。LSDA 的字节布局已用本机 gcc 14.2 / binutils 2.44
 **实测标定**，权威数据在 [`tools/lsda_ref/FINDINGS.md`](../tools/lsda_ref/FINDINGS.md)，
-复核命令：`bash tools/lsda_ref/check.sh`。现有异常语义的逐条对照与改造边界在
-[`docs/exc-semantics.md`](archive/exc-semantics.md)。本文只保留结论与路线；被实测推翻的早期猜测标了「订正」。
+复核命令：`bash tools/lsda_ref/check.sh`。现有异常语义的逐条对照与改造边界已随归档清理移除。本文只保留结论与路线；被实测推翻的早期猜测标了「订正」。
 
 ## 改造起点（0.173–0.202 前的 setjmp 路径）
 

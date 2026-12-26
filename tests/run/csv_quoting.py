@@ -2,7 +2,7 @@
 # csv 引号/分隔符口径（CPython 实跑取期望；真实文件，两边同一份 API）。
 # 未钉桩：QUOTE_NONE 的错误文本与非法 delimiter 的异常类型是既有差异
 # （CPython: TypeError/"need to escape, but no escapechar set"；pa: csv.Error），
-# 见 docs/archive/stdlib-round2.md。
+# 见历史 stdlib 第二轮优化记录。
 import csv
 import os
 import tempfile

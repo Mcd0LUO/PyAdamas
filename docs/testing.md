@@ -75,7 +75,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 - 机器与工具：Intel64 32 逻辑 CPU，Windows `10.0.26300`，宿主 Python 3.14.11，MinGW-w64 GCC 16.2.0，CMake + Ninja。
 - `python bootstrap/gate.py --win64 --no-build`（jobs=16）：**退出码 0**，总耗时 **61.37s**，`gate-win64.json` 的 `failures=[]`、`fixedpoint_passed=true`；`binary_sha256=3f450f0ba97b28c8badcab8c9e89d4c1cf4b57b76d04b217edbb5a553c955100`。
 - 各 lane：`layout` 通过（188 个源文件 ≤1200 行、`selfhost_split_check: OK`，14.19s）；`test_win_corpus` 4/4；`ctest` **7/7**（13.60s）；`win_smoke` **60/60**（10.01s）；`fixedpoint` 通过（22 个单元零缓存、stage2/stage3 对象与 PE 逐字节一致，49.88s）；`O0`/`O2` 均 `selected=939, ok=921, skipped=18, failed=0`（44.27s / 48.88s；跳过原因：`posix-only` 11、`symlink-privilege` 3、`requires-openblas` 2、`requires-curl` 2）。
-- 2026-12-24 及更早的 884/894 例基线、宿主 Python 3.11 记录与逐轮 lane 表已归档到 [archive/testing-round-records.md](archive/testing-round-records.md)。
+- 2026-12-24 及更早的 884/894 例基线、宿主 Python 3.11 记录与逐轮 lane 表已随归档清理移除。
 
 ### 当前实测记录（2026-12-26，Linux `--merge`，WSL Debian）
 
@@ -202,5 +202,4 @@ Windows 原生构建、CTest、`tools/win_smoke.py` 与 `bootstrap/verify_win64.
 
 ## 历史记录
 
-- C++ 编译器时期的全闸门说明（旧选项、并行度、路径和测试数）见 [archive/testing-cpp.md](archive/testing-cpp.md)，不要按其中的旧命令操作。
-- P28–P37 各阶段记录、标准库长尾批次、宿主 Python 升级、CI 复测、P0 测试清理、统一表驱动测试与性能/冷自编核算：[archive/testing-round-records.md](archive/testing-round-records.md)。
+- C++ 编译器时期的全闸门说明、P28–P37 各阶段记录、标准库长尾批次、宿主 Python 升级、CI 复测、P0 测试清理、统一表驱动测试与性能/冷自编核算已随归档清理移除。

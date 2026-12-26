@@ -5,7 +5,7 @@ Only file existence is checked, not anchors; http(s)/mailto and pure-anchor link
 skipped, and brackets inside code fences or inline code are ignored (constructs like
 `[0](a)` or `list[int](pyobj)` in code or pseudocode would otherwise false-positive).
 Paths resolve relative to the md file's directory, and repo-root-relative paths are
-accepted. docs/archive/ is frozen and skipped.
+accepted.
 '''
 import os
 import re
@@ -28,10 +28,6 @@ def main() -> int:
     bad = []
     total = 0
     for dirpath, dirnames, files in os.walk(DOCS):
-        # docs/archive/ is frozen; do not fix stale links there.
-        if os.path.basename(dirpath) == 'archive':
-            dirnames[:] = []
-            continue
         for fn in sorted(files):
             if not fn.endswith('.md'):
                 continue

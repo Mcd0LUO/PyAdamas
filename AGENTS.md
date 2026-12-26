@@ -1,7 +1,7 @@
 # AGENTS.md —— 给在这个仓库里干活的人和代理
 
 > 目标：**用最少的命令拿到可信结论**。构建/测试不便宜（完整 `--merge` 约 2 分钟起，`--release` 更久），「什么时候跑什么」比「跑得多」重要。
-> 现行命令与分级以 [docs/testing.md](docs/testing.md)、[bootstrap/README.md](bootstrap/README.md) 和 `python3 bootstrap/gate.py --help` 为准；历史规则见 [docs/archive/](docs/archive/README.md)。
+> 现行命令与分级以 [docs/testing.md](docs/testing.md)、[bootstrap/README.md](bootstrap/README.md) 和 `python3 bootstrap/gate.py --help` 为准；历史设计记录见 `docs/arch/`。
 > 宿主 Python 需 **3.14+**（gate/bootstrap 单测依赖 PEP 649；WSL 的 `python3` 可能是 3.13，需显式 `python3.14`）。
 
 ## 0. 优先级
@@ -76,11 +76,11 @@ bash tools/checkall.sh --win64   # 仅原生 Windows：独立 Win64 验收（默
 
 ## 7. 提交与文档纪律
 
-- **CHANGELOG 只由 lead 写**；代理不写、不改版本号；轮转按 `docs/archive/README.md`，未发布条目不写成 `## [...]`（版本取首条 `## [`）。
+- **CHANGELOG 只由 lead 写**；代理不写、不改版本号；未发布条目不写成 `## [...]`（版本取首条 `## [`）。
 - **代理不 push**；合并与推送由 lead 做；git add/commit 限定路径，避免扫入他人改动。
 - 不要动 `build/release/`（若存在，0.271 对照）、`pya-lsp/`（若存在，独立仓库）。
-- 文档数字必须实跑并写清口径；完成并被新版本覆盖的逐轮记录移入 `docs/archive/`，当前文档只留现行契约与当前实测基线；文档链接用 `tools/check_docs_links.py` 检查。
+- 文档数字必须实跑并写清口径；完成并被新版本覆盖的逐轮记录直接删除，当前文档只留现行契约与当前实测基线；文档链接用 `tools/check_docs_links.py` 检查。
 
 ## 8. 目录速查
 
-`src/{frontend,typecheck,ir,lower,opt,backend,driver,shared}/` 为编译器分片（拼合顺序见 manifest）；`runtime/` 为 C11 运行期；`stdlib/` 为 `.py` 标准库与 `sigs/*.pysig`；`bootstrap/` 为种子引导与闸门；`tests/run/` 为 gate 双档行为语料主集，`tests/compiler/` 为规范/对照语料（oracle lane），`tests/strict`/`fail`/`modules`/`unsupported` 为旧套件；`tools/` 为开发基础设施；`docs/` 索引在 `docs/index.md`（接手先读），历史归档在 `docs/archive/`（不再修改）。
+`src/{frontend,typecheck,ir,lower,opt,backend,driver,shared}/` 为编译器分片（拼合顺序见 manifest）；`runtime/` 为 C11 运行期；`stdlib/` 为 `.py` 标准库与 `sigs/*.pysig`；`bootstrap/` 为种子引导与闸门；`tests/run/` 为 gate 双档行为语料主集，`tests/compiler/` 为规范/对照语料（oracle lane），`tests/strict`/`fail`/`modules`/`unsupported` 为旧套件；`tools/` 为开发基础设施；`docs/` 索引在 `docs/index.md`（接手先读），按轮次编号的历史设计记录在 `docs/arch/`（不再修改）。

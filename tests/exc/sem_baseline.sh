@@ -9,9 +9,9 @@
 #
 # 退出码: 0 = 全部 PASS; 1 = 有 FAIL; 2 = 环境不满足（二进制缺失、用法错误）
 #
-# 选例方法（与 docs/archive/exc-semantics.md 第 7 节一致）：
+# 选例方法（与历史异常语义清单第 7 节一致）：
 #   在 tests/run 里 grep try:/except/finally:/raise/with /.throw(/athrow(/StopIteration，
-#   再人工确认覆盖了 docs/archive/exc-semantics.md 第 2 节的语义分组。tests/fail、
+#   再人工确认覆盖了历史异常语义清单第 2 节的语义分组。tests/fail、
 #   tests/unsupported、tests/strict 里没有异常语义用例（它们的期望是编译期拒绝），
 #   所以本基线只覆盖 tests/run。
 #
@@ -55,7 +55,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/pyadamas-exc-baseline.XXXXXX") || exit 2
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 
-# ── 用例清单（顺序固定；分组对应 docs/archive/exc-semantics.md 第 2 节）──────────
+# ── 用例清单（顺序固定；分组对应历史异常语义清单第 2 节）──────────
 CASES=(
     # 2.1 try/except/else/finally 主干、raise、异常对象/链
     22_exception

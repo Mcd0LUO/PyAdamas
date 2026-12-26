@@ -1,5 +1,5 @@
 # fractions 常用 API 对拍（CPython 3.14 同形脚本，逐字节 0 diff）
-# 不支持的 from str / from float / limit_denominator 见 docs/archive/stdlib-gaps.md。
+# 不支持的 from str / from float / limit_denominator 见历史 stdlib 缺口记录。
 # fractions 常用 API 对拍（CPython 3.14 同形脚本）
 from fractions import Fraction
 

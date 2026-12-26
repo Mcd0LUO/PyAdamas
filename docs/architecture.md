@@ -1,6 +1,6 @@
 # 架构
 
-PyAdamas 编译器自身用 PyAdamas 编写，源码是 `src/` 下按清单拼合的 `.py` 分片，由固定种子经 [bootstrap/README.md](../bootstrap/README.md) 构建。原 C++ 编译器实现已归档到 [archive/architecture-cpp.md](archive/architecture-cpp.md)（git 引用 `cpp-final`）。
+PyAdamas 编译器自身用 PyAdamas 编写，源码是 `src/` 下按清单拼合的 `.py` 分片，由固定种子经 [bootstrap/README.md](../bootstrap/README.md) 构建。原 C++ 编译器实现已移除（历史实现仍可通过 git 引用 `cpp-final` 查看）。
 
 一句话：**前端、类型检查、降级、优化、后端、驱动按职责分区，全部编译进同一个自举命名空间；分段源码的拼合顺序由清单唯一决定。**
 
@@ -58,5 +58,3 @@ GNU as 汇编
 - **不生成 C，直接出 x86-64 汇编**：异常、自定义调用约定和对象布局不受 C 抽象限制，代价是栈帧、寄存器分配和符号约定都要自己维护。
 - **前端宽、后端严**：类型检查对推断不出的代码退化为 `unknown` 并放行；真正做不了的形态留到降级或代码生成阶段拒绝，避免误杀真实代码。
 - **IR 自带类型**：后端不回头查 AST/类型检查器；跨阶段需要保留的数据放在明确的 IR 模块事实中，而不是隐式全局状态。
-
-历史 C++ 架构、数据所有权和旧阶段契约见 [archive/architecture-cpp.md](archive/architecture-cpp.md)。

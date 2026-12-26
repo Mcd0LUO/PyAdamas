@@ -54,7 +54,7 @@ def _perform(url: str, method: str, body: bytes, blen: int, hstr: str, ms: int,
     # A small standalone frame with fully typed parameters: a 12-argument cimport
     # call issued from a complex frame hits the baseline ptr fill bug (a bytes
     # local reassigned from unknown is passed as object+8; see the known-issues
-    # notes in docs/archive/stdlib-batch2.md for the minimal repro).
+    # notes from the historical stdlib batch2 record for the minimal repro).
     return _c.request(url, method, body, blen, hstr, ms, 1, out, err, _ERRCAP, eff, _EFFCAP)
 
 

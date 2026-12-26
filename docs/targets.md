@@ -1,7 +1,7 @@
 # 目标平台支持矩阵（x86-64 SysV / Win64）
 
 > 状态（2026-12-26，0.953.2 工作树）：`x86_64-sysv`（Linux）与 `x86_64-win64`（原生 Windows / MinGW-w64）均已接入完整后端与运行期；Win64 支持原生构建与运行、交叉生成 `.exe`、M>1 并发以及网络与虚拟线程。
-> 逐版本移植记录已归档：[targets-0.738-0.842.md](archive/targets-0.738-0.842.md)；C++ 时期的移植上下文见 [win-port-context-cpp.md](archive/win-port-context-cpp.md)。
+> 逐版本移植记录与 C++ 时期的移植上下文已随归档清理移除。
 
 ## 1. 矩阵
 

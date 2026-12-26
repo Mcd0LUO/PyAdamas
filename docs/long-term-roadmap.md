@@ -1,6 +1,6 @@
 # PyAdamas 长期路线图
 
-**决定：P34 之后先把正确性和性能短板量准，再扩大优化覆盖。** 不以优化遍数或单个几何平均排名作为里程碑。P35 已完成首轮语义与资源安全审计/三档回归（见[归档实测记录](archive/testing-round-records.md#p35-语义与资源安全)）；P36 的六任务五语言与经典 12 项长版正式 15 轮安静环境基线已完成（长版 N 已校准）；P37 已完成首轮编译与冷自编成本核算（见[归档实测记录](archive/testing-round-records.md)）。编号表示依赖顺序，不是交付日期。
+**决定：P34 之后先把正确性和性能短板量准，再扩大优化覆盖。** 不以优化遍数或单个几何平均排名作为里程碑。P35 已完成首轮语义与资源安全审计/三档回归；P36 的六任务五语言与经典 12 项长版正式 15 轮安静环境基线已完成（长版 N 已校准）；P37 已完成首轮编译与冷自编成本核算。编号表示依赖顺序，不是交付日期。
 
 保持纯 AOT：生成独立原生程序，不引入 JIT、运行时重编译或解释器回退。CPython 仅作离线工具和测试对照。按[语言规范](language.md)与[兼容性说明](compatibility.md)区分缺陷和设计差异。静默错值、崩溃、资源错误随时插队，其次是语义缺口，最后才是性能。
 
@@ -27,8 +27,8 @@
 | P22–P27 | 抽象解释、调用效果摘要、保守 MemorySSA 和别名分析、对象消除 | SCCP、受限字段 GVN、跨块 DSE 仍需显式启用；仅 O3 默认在 inline 后执行 escape |
 | P28–P30 | 已保存寄存器复用、有界整数调度、连续整数列表求和与异或 SIMD | 不是任意循环都能向量化 |
 | P31–P32 | [离线 PGO](pgo.md) 影响块布局；[跨模块 LTO](lto.md) 可替换严格证明的整数叶调用 | 均为显式开关，暂不组合。前者尚无稳定普遍收益，后者的专项加速不能外推到整个项目 |
-| P33–P34 | [整数 TEST/LEA、连续浮点更新双通道配对](archive/testing-round-records.md#p33-整数分支融合与仿射-lea-指令选择) 已通过三档验证 | 已接入 x86_64 SysV 与 Win64 的 O2/O3 合格路径；P30 SIMD 与 P32 LTO 仍仅 SysV，不改变浮点结合次序。Mandelbrot 的掩码批处理早已存在 |
-| P35 | [语义与资源安全审计](archive/testing-round-records.md#p35-语义与资源安全)：动态边界 fail-closed 诊断、Optional/容器/模块与异步取消/闭包环/析构三档回归 | `Optional[bool]`/`Optional[float]` 零空值哨兵（`int \| None` 已在 compiler-issues #20 区分 None 与 0）、容器槽/跨模块 ABI 与 GC 环 finalizer 仍是已声明限制；未做 GC/ABI 迁移 |
+| P33–P34 | 整数 TEST/LEA、连续浮点更新双通道配对已通过三档验证 | 已接入 x86_64 SysV 与 Win64 的 O2/O3 合格路径；P30 SIMD 与 P32 LTO 仍仅 SysV，不改变浮点结合次序。Mandelbrot 的掩码批处理早已存在 |
+| P35 | 语义与资源安全审计：动态边界 fail-closed 诊断、Optional/容器/模块与异步取消/闭包环/析构三档回归 | `Optional[bool]`/`Optional[float]` 零空值哨兵（`int \| None` 已在 compiler-issues #20 区分 None 与 0）、容器槽/跨模块 ABI 与 GC 环 finalizer 仍是已声明限制；未做 GC/ABI 迁移 |
 
 现代 CLI（`build`/`run`/`asm`/`check`）默认 O2；legacy/内部自举路径默认仍为 O0。O2 保持 32 遍；`-O3`、`--opt-level=3`、`--opt=pipe3` 进入完整 O3（33 遍）。`--lower-opt=3` 仅影响 lowering；`-O1`、`-Os`、`-Ofast` 仍拒绝。详见[测试与优化开关](testing.md)。
 
@@ -48,7 +48,7 @@
 | P36 性能基线重建 | 保留旧 12 项作历史对照；新增等工作量长版、保留输入和非同构变体。先补齐对象分派、记忆化、结构体排序的五语言实现，再统一队列、词频、字符串任务定义 | 排序校验顺序及内容，不能只求和；队列核对出队序列，词频核对并列顺序。跨语言输出与工作量不等价的项目只展示，不排名 |
 | P37 编译与冷自编 | 拆分规划、各单元编译、汇编链接与验证；分开记录增量、冷构建、峰值 RSS、缓存和实际 jobs | 同机同资源至少 3 次，定位最慢单元和串行段；保持资源安全上限、缓存失效和无缓存自编。不可把 1 与 4 个 worker 的差异归功于优化 |
 
-P36 当前状态：`bench/p36/` 已完成六任务五语言规范实现、长版 N 校准、五语言长版正确性校验 6/6，以及 primary 六任务与经典 12 项长版的正式 15 轮安静环境基线（结果摘要见[归档实测记录](archive/testing-round-records.md)，原始报告在 `build/p36/p36-long.json`/`.md` 与 `classic-long.json`/`.md`，运行方案见 [bench/p36/README.md](../bench/p36/README.md)）。P37 当前状态：已完成首轮编译与冷自编成本核算（3 次冷构建/无改动增量/单单元增量、jobs 1/4/8 对照、Job Object 峰值内存、最慢单元与串行段；见[归档实测记录](archive/testing-round-records.md)「P37 编译与冷自编成本核算」节，原始证据在 `build/p37/report.json`）；下一阶段可进入 P38–P42 按实测瓶颈选择优化项目。
+P36 当前状态：`bench/p36/` 已完成六任务五语言规范实现、长版 N 校准、五语言长版正确性校验 6/6，以及 primary 六任务与经典 12 项长版的正式 15 轮安静环境基线（原始报告在 `build/p36/p36-long.json`/`.md` 与 `classic-long.json`/`.md`，运行方案见 [bench/p36/README.md](../bench/p36/README.md)）。P37 当前状态：已完成首轮编译与冷自编成本核算（3 次冷构建/无改动增量/单单元增量、jobs 1/4/8 对照、Job Object 峰值内存、最慢单元与串行段；原始证据在 `build/p37/report.json`）；下一阶段可进入 P38–P42 按实测瓶颈选择优化项目。
 
 ## P38–P42：按可迁移收益选项目
 

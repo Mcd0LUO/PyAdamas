@@ -1,5 +1,5 @@
 # stdlib batch C regression: itertools / functools / logging
-# 同形脚本与 CPython 3.14 对拍，输出逐行一致（差异项见 docs/archive/stdlib-gaps.md 第 9 节）。
+# 同形脚本与 CPython 3.14 对拍，输出逐行一致（差异项见历史 stdlib 缺口记录第 9 节）。
 # codecs / pathlib 需模块表登记，本轮不在此文件（见报告「待补」）。
 import itertools
 import functools

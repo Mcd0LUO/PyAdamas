@@ -1,4 +1,4 @@
-# unknown 上的下标：不许静默按机器语义解码（docs/archive/stdlib-round2.md §7.3）。
+# unknown 上的下标：不许静默按机器语义解码（历史 stdlib 第二轮优化记录 §7.3）。
 #
 # 静态类型 unknown 的值现在按**运行期真实种类**分派：list/tuple 取元素、
 # dict 取值、str 取码点。以前一律发 IndexLoad（把 8 字节当 PyAdamasList

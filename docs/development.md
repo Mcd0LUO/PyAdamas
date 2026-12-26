@@ -1,6 +1,6 @@
 # 开发
 
-当前编译器源码是 `src/` 下的 PyAdamas 分片，由固定种子构建；`CMakeLists.txt` 只启用 C 语言构建本机编译器与运行库。C++ 编译器时期的开发说明已归档到 [archive/development-cpp.md](archive/development-cpp.md)，其中的 C++ 文件、工具和命令不再适用于当前主线。
+当前编译器源码是 `src/` 下的 PyAdamas 分片，由固定种子构建；`CMakeLists.txt` 只启用 C 语言构建本机编译器与运行库。C++ 编译器时期的开发说明已随归档清理移除，其中的 C++ 文件、工具和命令不再适用于当前主线。
 
 ## 环境
 
@@ -88,9 +88,3 @@ python3 tools/check_docs_links.py            # 文档相对链接检查（手动
 3. **保持种子兼容**：`src/` 源码要能同时被仓库种子和当前新编译器编译；只使用当前语言子集支持的写法，避免依赖仅新编译器才有的能力。
 4. **补测试**：行为用例放进 `tests/run/`（不编号，输出与 CPython 逐字节可比，进入 gate 双档全集）；`tests/compiler/` 对应语料组用于种子规范/对照契约；运行期 C 的行为/拒绝覆盖放到现有 CTest 或对应测试脚本；用 `bash tools/checkall.sh --case <文件名>` 做单例快速验证，再用 `bash tools/checkall.sh --merge` 完成合并验收。
 5. **同步文档**：改语义/IR/运行期契约时更新对应 `docs/`，并跑 `bash tests/check_size.sh`、`python3 tools/check_docs_links.py`；不要手写未经实跑的数字。
-
-## 历史
-
-- C++ 时期开发说明：[archive/development-cpp.md](archive/development-cpp.md)
-- C++ 时期架构说明：[archive/architecture-cpp.md](archive/architecture-cpp.md)
-- C++ 时期测试与闸门说明：[archive/testing-cpp.md](archive/testing-cpp.md)

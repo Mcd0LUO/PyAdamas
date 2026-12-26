@@ -3,8 +3,7 @@
 > 2026-11-23（0.422–0.428）。本文固化最近四轮审计（unknown 类型语义 / 算术语义 / 切片语义 / float→int 转换）
 > 反复用到的一套方法：**怎么找出「静默错值」类 bug、怎么排除「设计取舍」、怎么避免修一半**。
 > 相关文档：[compatibility.md](compatibility.md)（已声明的偏差清单）、
-> 旧 `unknown-semantics-audit.md`（已随 C++ 文档移除，unknown 分派审计的完整案例）、
-> [optimization-roadmap.md](archive/optimization-roadmap.md)（pass 顺序依赖的同类「隐式假设」问题）。
+> 旧 `unknown-semantics-audit.md`（已随 C++ 文档移除，unknown 分派审计的完整案例）。
 
 ## 1. 穷举对拍 > 手写用例
 

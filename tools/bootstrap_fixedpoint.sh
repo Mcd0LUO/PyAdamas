@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/bootstrap_fixedpoint.sh - bootstrap fixed-point probe: reference -> stage1 -> stage2
 #
-# Contract (docs/archive/self-hosting.md section 6, docs/arch/75-r31-fixedpoint.md):
+# Contract (docs/arch/75-r31-fixedpoint.md):
 #   reference compiler = native binary, the only builder
 #   stage1 = reference builds the compiler source -> stage1 compiler binary produced here
 #   stage2 = stage1 builds the compiler source -> not reachable yet; this script records what is missing

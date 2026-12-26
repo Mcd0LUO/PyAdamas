@@ -4,8 +4,7 @@
 
 早期阶段没有逐条留痕，按阶段归纳；0.4 之后逐条记录。
 
-> **历史归档**：0.800–0.952 的逐版本记录已移到 [docs/archive/changelog-0.800-0.952.md](docs/archive/changelog-0.800-0.952.md)；
-> 0.450–0.799 见 [docs/archive/changelog-0.450-0.799.md](docs/archive/changelog-0.450-0.799.md)（更早版本见 [docs/archive/](docs/archive/README.md)）。本文件只保留 0.953 及以后。
+> **历史归档**：0.952 及更早的逐版本记录已随归档文档清理移除，本文件只保留 0.953 及以后。
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见归档历史中的 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。 -->
 
@@ -30,7 +29,7 @@
 - **包管理 P0**：新增 `pyadamas.toml` 清单与确定性 `pyadamas.lock` 锁文件，支持 path 依赖、git tag/rev 精确依赖、`resolve` / `fetch` / `gc` 命令、`--locked` 锁校验以及 `ModuleMap` 编译消费；CLI 帮助与 usage 同步改为子命令式。
 - **容器边界检查**：静态具体容器与可变动态容器共享存储改为编译期拒绝；动态 list/dict 进入静态参数、返回值、`extend`、切片赋值和字典解包前增加运行期逐元素/逐键校验，失败在写入前抛 `TypeError` 且原对象不变；新增 `tests/run/container_boundary_equiv.py` 与跨模块回归，说明见 `docs/container-boundary.md`。
 - **编译器问题（pya-dogfood）**：修复 11–16、18–20、22、23（模块成员表与重导出类构造、循环导入构建期拒绝、int/float 多返回分支与声明槽 ABI、ifexp 空洞、`*args` 转发及 slice、`type()`、`@`/`__matmul__` 语法缺口、`slice` 对象字段改用 Optional[int]（省略字段为 `None`）、`int | None` 改用永生 `pa_dyn_none()` 单例盒区分 None 与 0、负 quiet NaN 进 list 与 `struct.pack("<d", nan)` 低字节偏差）；另修复混合返回中固定 `tuple` 标量元素按 unknown 域装箱、用户绑定遮蔽同名内建调用（`abs`/`round`/`len`/`str`/`max`/`sum`/`issubclass` 等）、函数值形参签名刷新与局部函数值优先（新增 `tests/run/mixed_return_tuple_unknown.py`、`builtin_name_shadowing.py`、`function_value_param.py`）；`Optional[bool]`/`Optional[float]` 维持原哨兵边界，lowering 改动按 `EmissionPolicy.dynamic_values` 门控，`--mode=canonical` 保留旧版序列化形状。
-- **文档**：同步 `Optional[int]`/C 指针 FFI 边界/22 单元/939 例等口径与过时注释；归档 `testing.md` 逐轮实测记录到 `docs/archive/testing-round-records.md`、`dynamic-values.md` 到 `docs/archive/dynamic-values-r144.md`，链接检查 686 个 0 失效。
+- **文档**：同步 `Optional[int]`/C 指针 FFI 边界/22 单元/939 例等口径与过时注释；归档 `testing.md` 逐轮实测记录与 `dynamic-values.md` 历史审计（归档已清理），链接检查 686 个 0 失效。
 - **验证**：Win64 `--win64` 与 Linux `--merge` 闸门全绿（Win64 61.37s；Linux WSL ext4 103.03s；Win64 O0/O2 921/921 ok + 18 skipped（939 例），Linux oracle 647 例全过、semantic_diff 24 程序 0 失败、selfbuild 44.49s）。
 
 ## [0.953.2.20261225] - 2026-12-25
@@ -58,5 +57,5 @@
 - **文档清理**：归档 C++ 时期 Win64 移植上下文与旧 targets 逐版本记录；更新语言、兼容性、类型窄化、运行时与路线图文档（链接检查 584 个、0 失效）。
 - **版本管理**：首次采用 `MAJOR.MINOR.PATCH` 与 `vX.Y.Z` 发布标签；`0.952` 及以前版本号保留历史原样。
 
-> **CHANGELOG 轮转**：0.800–0.952 共 153 个版本、1922 行移到 `docs/archive/changelog-0.800-0.952.md`（2026-12-26）；
+> **CHANGELOG 轮转**：0.800–0.952 共 153 个版本、1922 行已随归档清理移除（2026-12-26）；
 > 根文件只保留 0.953 及以后；版本推导仍取首条 `## [0.953.3.20261226]`。

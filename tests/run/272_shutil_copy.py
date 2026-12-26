@@ -21,7 +21,7 @@ try:
 
     def rf(path: str) -> str:
         # 文本口径（ASCII 内容）：cast(bytes, f.read()) 的 unknown 中转撞
-        # 基线 leaf×unknown RC 泄漏（docs/archive/stdlib-batch2.md §六），测试侧绕行；
+        # 基线 leaf×unknown RC 泄漏（历史 stdlib batch2 记录 §六），测试侧绕行；
         # 二进制面由 zipfile/urllib 用例的模块 API（静态 bytes）覆盖。
         f = open(path, "r")
         s: str = f.read()

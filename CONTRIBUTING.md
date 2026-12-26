@@ -28,7 +28,7 @@
 
 ## 想加功能
 
-先看 [docs/roadmap.md](docs/archive/roadmap.md) 的排序——那里按收益排过。加新语法/新指令/新运行时函数的步骤写在 [docs/development.md](docs/development.md#扩展-checklist)。
+先看 [docs/long-term-roadmap.md](docs/long-term-roadmap.md) 的优先级与阶段——那里按收益与依赖排过。加新语法/新指令/新运行时函数的步骤写在 [docs/development.md](docs/development.md#扩展-checklist)。
 
 判断一个功能该不该进前端（`check` 就该报错），还是留到后端（`build` 才报错）：**前端宽、后端严**。前端负责「语法和类型有没有明显毛病」，后端负责「现在能不能编译」。真实代码里合法但我们还不支持的写法，前端不能拒。
 

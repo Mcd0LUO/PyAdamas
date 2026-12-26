@@ -9,7 +9,7 @@
 # `PYADAMAS_RC_INSTANCE`（用户类实例），内建容器整条车道没实现 —— 而那条车道
 # **今天做不健全**：tuple/list、set/dict、bytes/str 运行期共用同一个 RC kind，
 # 分不清就会把 tuple 上的 append 静默变成可变操作（违反「不静默错值」）。
-# 详见 docs/archive/next-round-plan.md §2.7。
+# 详见历史 next-round-plan §2.7。
 #
 # 但 copy 的语义本身就是「按类型分派」：list→`xs[:]`（元素类型不变）、
 # dict→`d.copy()`、set→`set(s)`、其余原值返回。**实参静态类型已知**时运行期

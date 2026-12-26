@@ -2,7 +2,7 @@
 
 > **本文状态（2026-12-19）**：§对象布局、§异常、§循环收集、§内存模型已按 0.695–0.725 的源码重写；此后新增的运行时入口以 `runtime/rt_*.c` 与 CHANGELOG 为准。
 > §函数表仍是 **0.287 口径的常用函数汇总**，不是完整清单；编译器按名生成 `call.rt pa_xxx`（见 `src/lower/ir.py` 的 `e_call_rt`/`e_call_rt_void` 与 `src/backend/emit.py`）。
-> 旧 setjmp 异常口径与 0.271–0.300 补记已归档：[archive/runtime-setjmp-era.md](archive/runtime-setjmp-era.md)、[archive/runtime-0.271-0.300-addendum.md](archive/runtime-0.271-0.300-addendum.md)。
+> 旧 setjmp 异常口径与 0.271–0.300 补记已随归档清理移除。
 
 运行时按职责拆成 `runtime/rt_*.c`（引用计数与 GC `rt_core.c`；异常对象/handler 栈 `rt_exc.c`、零开销异常胶水 `rt_eh.c`、personality `rt_personality.c`；生成器 `rt_gen.c`、协程/事件循环 `rt_async.c` / `rt_task.c` / `rt_fd.c`、异步生成器 `rt_agen.c`、vthread `rt_vthread.c`；字符串/列表/字典/切片/大整数/缓冲/复数 `rt_str.c` / `rt_list.c` / `rt_dict.c` / `rt_slice.c` / `rt_big.c` / `rt_buffer.c` / `rt_complex.c`；类与 unknown 分派 `rt_class.c` / `rt_any.c` / `rt_del.c`；文件/time/random/os/subprocess；itertools/collections/json/re/format/functools/deque/datetime；C FFI `rt_cffi.c`；P4 语言缺口 `rt_lang.c`；哈希/Base64 `rt_hash.c`；调试/traceback `rt_debug.c` / `rt_diag.c`；模板 `rt_templ.c`），共享接口在 `runtime/rt_internal.h`；各部分编成可重定位对象后用 `ld -r` 合成 `rt.o`，由 `pyadamas build` 链接进每个生成的程序，只依赖 libc 和 libm。**PyAdamas 编译器本身不链接它**（`PYADAMAS_RT_OBJ` 只是把路径编进二进制，供 `cc` 使用）。
 
@@ -28,8 +28,8 @@
 ## 对象布局
 
 **隐藏的 RC 头是 32 字节**（0.695 落地，`_Static_assert(sizeof(PyAdamasRc) == 32)`）。0.695 之前的 64 字节头
-（`next/prev/rc/dtor/release/size/kind/marked` 各 8 字节）已作废；当时的压缩测量与评估记录在
-[mem-rc-header.md](archive/mem-rc-header.md)（注意那是「未实现」阶段的口径，结论已在 0.695 落地，数字不要当现状用）。
+（`next/prev/rc/dtor/release/size/kind/marked` 各 8 字节）已作废；当时的压缩测量与评估记录已随归档清理移除
+（结论已在 0.695 落地）。
 负载指针在头之后，`pa_rc_inc` / `pa_rc_dec` 从负载指针往前 32 字节找到头，`h->rc` 落在 `p - 16`。
 
 ```c
@@ -521,7 +521,7 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 
 ### 异常
 
-> 旧口径（setjmp + handler 记录时代，0.287 前）已逐字归档 → [archive/runtime-setjmp-era.md](archive/runtime-setjmp-era.md)。
+> 旧口径（setjmp + handler 记录时代，0.287 前）已随归档清理移除。
 
 **现行默认路径是表驱动展开（Itanium LSDA + 自制 personality），不是 setjmp/longjmp。** 0.202 起默认生效，
 `--no-zero-cost-exc` 可整程序回退到 setjmp 路径（见 [zero-cost-exceptions.md](zero-cost-exceptions.md)）。实现分四层：
@@ -567,8 +567,8 @@ LP 的分派代码与 setjmp 路径逐句相同（`pa_exc_matches` → `pa_exc_a
 personality 在 phase 2 的 `_UA_HANDLER_FRAME` 调用里、**安装 landing pad 之前**，用 `_Unwind_GetCFA(ctx)` 调
 `pa_frame_unwind_to_cfa(target_cfa)`，逐帧按记录释放堆槽。停止条件用 `<=`：personality 拿到的 CFA 是
 「handler 帧的直接被调帧」的 CFA（≈ handler 帧 call site 的 rsp），不是 handler 帧自己的 DWARF CFA。
-**不能把释放挪进 landing pad**——LP 入口第一条 call 就会覆盖最近被跳过帧的记录（实测 5/5 个字被覆盖），
-见 [exc-frame-cleanup.md](archive/exc-frame-cleanup.md) §3.2 / §5。setjmp 路径的 `pa_frame_unwind(target)` 保留（可挂起函数还在用）。
+**不能把释放挪进 landing pad**——LP 入口第一条 call 就会覆盖最近被跳过帧的记录（实测 5/5 个字被覆盖）。
+setjmp 路径的 `pa_frame_unwind(target)` 保留（可挂起函数还在用）。
 
 **异常对象与所有权**：`PyAdamasException`（`{type, message, cause, trace, phys, phys_extra, handler_cfa}`，
 `sizeof` 实测 56B）、trace 链、`_Unwind` 展开包装（`PaEhExc`，`exception_cleanup` 释放）都是 **malloc，不入 RC/GC**。
@@ -581,7 +581,7 @@ raise → accept 之间触发主收集也不会被清掉。异常值 `PyAdamasEx
 再 `pyadamas: uncaught <type>: <message>` 后 `exit(1)`；0.494 起行号是抛出点真实行号，帧数受 `-O2` 内联影响
 （逻辑帧未实现）。
 
-**已知语义缺口**（对齐 CPython 时注意；详见 [compatibility.md](compatibility.md) 与 [exc-semantics.md](archive/exc-semantics.md)）：
+**已知语义缺口**（对齐 CPython 时注意；详见 [compatibility.md](compatibility.md)）：
 
 - 隐式异常链 `__context__` **未实现**：except 体里再抛不会自动挂上下文；`e.__context__` / `__suppress_context__` 编译期显式报 `exception attribute '__context__' is not implemented yet`；
 - `e.__traceback__` **不是属性**（同样显式报「未实现」）。traceback 本体 0.346 已落地：`sys.exc_info()` 返回 `(class, value, tb)`，tb 是 kind `OBJ_TB` 的 RC 对象，`__pa_tb_frames(tb)` 给 `list[(file, line, func)]`（门控 `PYADAMAS_LANG_GAPS` 关时帧链为空）；
@@ -1272,4 +1272,4 @@ print(p.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)'
   也由 `pa_rc_temp_unknown` 持有并释放；只有 unknown 类型的局部槽仍是借来的引用（不计入 rc），靠保守扫栈
   兜底。彻底解决需要给值加运行时标签，或者把 unknown 从语言里消掉。
 
-> 0.271–0.300 的逐条运行时改动（dict 缓冲池化、`pa_dict_try_get`、单次 mix64、`pa_rc_temp_take` 永生早退、str 下标 ASCII 快路径等）已逐字归档 → [archive/runtime-0.271-0.300-addendum.md](archive/runtime-0.271-0.300-addendum.md)。
+> 0.271–0.300 的逐条运行时改动（dict 缓冲池化、`pa_dict_try_get`、单次 mix64、`pa_rc_temp_take` 永生早退、str 下标 ASCII 快路径等）已随归档清理移除。
