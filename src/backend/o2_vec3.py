@@ -1,18 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_vec3.py —— P30 SIMD 续段：连续 list[int] 求和/异或归约。
-# 形态：while 旋转后体块恰 10 条（acc load / list load / j load / index.get /
-# bin.add|bin.xor / acc store / j load / j+1 / j store / jump cond），cond 块恰 3 条
-# （j load / cmp.lt / branch）。仅 x86_64 SysV、O2/O3 opt2、无 EH/生成器/标记/
-# Win64；运行时按 pa_cpu_avx512/pa_cpu_avx2 派发 AVX-512 8-lane / AVX2 4-lane /
-# SSE2 2-lane，失败（边界/负起点/溢出/kind/类型/别名/liveout）跳回原标量体。
-# 顺序契约：asm_o2_vec2.py → asm_o2_vec3.py → asm_o2_layout.py。
-# 本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Contiguous list[int] sum/xor reduction vectorization (x86_64 SysV O2/O3).
+# Dispatches AVX-512 / AVX2 / SSE2 at runtime and falls back to scalar on guard failure.
 
 
 def vec_g_shape(f: Func, b: Block, bi: int) -> list[int]:
-    # [cond_bi, j_slot, acc_slot, list_slot, n_v, xor_op, list_vreg] 或 []。
-    # list_slot>=0 为体内 load.slot 形态；list_vreg>=0 为循环外列表值形态。
+    # [cond_bi, j_slot, acc_slot, list_slot, n_v, xor_op, list_vreg] or [].
+    # list_slot >= 0 for in-body load.slot; list_vreg >= 0 for loop-invariant list value.
     ins: list[Inst] = b.insts
     if len(ins) != 10 and len(ins) != 9:
         return []

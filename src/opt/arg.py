@@ -1,48 +1,8 @@
-# ── T-OPT：调用实参纯计算上提（C++ cpp-final:src/opt/arg_hoist.cpp 的 pa 移植；槽 #34）──
-#
-# C++ 原件：cpp-final:src/opt/arg_hoist.cpp 的 arg_hoist_function（引入，PYADAMAS_ARG_HOIST
-# 默认开；修三类误编译后翻回默认开）。PASS-ORDER 最后一遍（fold 之后的 arg_hoist）。
-#
-# 目标形态（fib 类自递归双调用）：
-#   bb: %a = load.slot p        ; p 是只读整型形参
-#       %c = bin.sub %a, %b; %d = call.direct f(%c)
-#       %e = load.slot p        ; 第二个调用的实参计算在第一个调用之后
-#       %g = bin.sub %e, %f; %h = call.direct f(%g)
-# 把第二个调用实参的**纯计算链**（%e/%f/%g 及更长传递链）上提到块内第一个调用之前；
-# 之后形参 p 的全部读取都落在第一次调用之前，后端「形参入口寄存器直通」才可能生效
-# （省掉每调用 push/pop + 落位 mov；C++ cpp-final:src/backend/param_pin.cpp 同开关）。
-#
-# 判据（纯 IR 结构，不看函数名/基准名；逐条对应 C++）：
-#   * 链上每条指令必须纯（opt_may_raise 为假）：常量 / 只读标量槽的 LoadSlot /
-#     整数或浮点的 Bin·Un·Cmp·Convert（div·mod·int(未定) 会抛，一概不搬）；
-# *`not x` 在 x 静态类型是 unknown 时发射 pa_truth_unknown 运行时调用 ——
-#     操作数类型逐个检查，unknown 拒绝（Un/Bin 只看 in.a，与 C++ 一致）；
-#   * 链上的 LoadSlot 只允许**全函数只读**的 int/bool 形参槽（无 StoreSlot / SlotAddr /
-#     运行时写槽），跨调用搬动不会读到不同值；
-#   * 链上其它操作数必须在块内、且在目标点（块内第一个调用）之前已定义；定义在别的
-#     块或多重定义的 vreg 一律拒绝；
-#   * 只在「入口到该块沿途没有任何调用」的块里搬（valid_in），否则搬了也不会让形参
-#     直通生效；链里至少含一条这种形参 LoadSlot，避免无关重排。
-#
-# 文本层口径：
-#  1) 本 pass 不新建 vreg / 槽 / 块（纯块内重排），文本与 C++ 逐字节可对拍；
-#  2) C++ written 判据里的 `CallRt && imm == DictTryGet`（运行时直写帧槽）文本不打印
-#     槽号：pa 遇到 pa_dict_try_get/pa_dict_try_get_str 时把**全部槽**保守标成 written
-#     （= 整个函数放弃），不会把可能被写的形参槽当只读。canonical -O0 不含该调用
-#     （它只由未移植的 fuse_dict_tryget #12/#15 产生），默认 -O2 语料无差；
-#  3) has_handlers/eh_regions/is_generator 文本不可见：用 ir_func_has_handlers +
-#     inl_has_eh + rot_is_generator 兜底（canonical 路径生成器 IR 本就不支持）。
-#
-# 拼接顺序（tools/selfhost_manifest.py opt 组）：opt_and.py 之后、opt_pipe.py 之前
-# （复用 opt_bce.py 的 bce_vreg_tys/bce_rt_name/bce_slot_index 与 opt_licm.py 的
-#  licm_may_raise；C++ 相对顺序 and_chain -> fold -> arg_hoist 由 PIPE 表保证）。
+# Hoist pure read-only argument computation chains before the first call in a
+# block when every path from function entry to that block is call-free.
 
-# 统计：[moved_insts, hoist_sites, changed_funcs]（opt_pipe 只消费最后一元素）。
-
-# C++ arg_hoist_is_call 的文本 op 面。
 ARG_CALL_OPS: list[str] = ["call", "call.rt", "call.direct", "vcall", "vcall.static", "super.vcall", "setjmp"]
 
-# C++ arg_hoist_inst_ok 直接放行的 op（ConstInt/ConstFloat/ConstNone/Mov）。
 ARG_CONST_OPS: list[str] = ["const.int", "const.float", "const.none", "mov"]
 
 
@@ -50,19 +10,14 @@ def arg_is_call(op: str) -> int:
     return ir_op_in(ARG_CALL_OPS, op)
 
 
-# C++ arg_hoist_int_bool（TyKind::Int / TyKind::Bool；定宽整数不是）。
+# Excludes fixed-width integers.
 def arg_int_bool(t: str) -> bool:
     if t in ("int", "bool"):
         return True
     return False
 
 
-# 调用的**显式实参** vreg 列表（C++ call.args）。文本口径：
-#   call.direct / call.rt：括号内全部 vreg；
-#   call：uses[0] = 被调值（C++ in.a），实参从 uses[1] 起；
-#   vcall：文本是 `vcall %self[slot](%self, %a...)`，uses = [self, self, a...]，
-#          C++ args 只含显式实参 -> 从 uses[2] 起；
-#   setjmp：C++ args 为空（a 单独存），返回空表。
+# Return explicit call argument vregs (skipping callee/receiver slots).
 def arg_call_args(ins: IRInst) -> list[int]:
     res: list[int] = []
     op: str = ins.op
@@ -72,8 +27,7 @@ def arg_call_args(ins: IRInst) -> list[int]:
     elif op in ("vcall", "super.vcall"):
         start = 2
     elif op == "vcall.static":
-        # 文本是 vcall.static %self[slot](%a...)，uses[0]=self（只查表），
-        # 显式实参从 uses[1] 起。
+        # vcall.static keeps receiver at uses[0] for dispatch only.
         start = 1
     elif op == "setjmp":
         return res
@@ -84,7 +38,7 @@ def arg_call_args(ins: IRInst) -> list[int]:
     return res
 
 
-# C++ arg_hoist_inst_ok：链上允许的指令（纯 + 不抛）。
+# Only pure, non-raising ops on known-type operands may be hoisted.
 def arg_inst_ok(ins: IRInst, vt: list[str], ro: list[int]) -> int:
     op: str = ins.op
     if ir_op_in(ARG_CONST_OPS, op) == 1:
@@ -97,7 +51,7 @@ def arg_inst_ok(ins: IRInst, vt: list[str], ro: list[int]) -> int:
     if op.startswith("bin.") or op.startswith("un."):
         if licm_may_raise(ins, vt):
             return 0
-        # 操作数静态类型是 unknown / 缺失 -> 拒绝（not unknown 是运行时调用）。
+        # Reject unknown/missing operand types (`not unknown` calls into runtime).
         if len(ins.uses) < 1:
             return 0
         a: int = ins.uses[0]
@@ -132,7 +86,6 @@ def arg_inst_ok(ins: IRInst, vt: list[str], ro: list[int]) -> int:
     return 0
 
 
-# 入口到每块沿途「从未执行过调用」的必须性（must）分析。
 def arg_call_free_in(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     has_call: list[int] = ir_zero_list(nb)
@@ -207,7 +160,6 @@ def arg_call_free_in(f: IRFunc) -> list[int]:
     return ins_ok
 
 
-# 单函数（C++ arg_hoist_function 逐条对应）。返回 [moved_insts, sites, changed]。
 def arg_function(f: IRFunc) -> list[int]:
     if ir_func_has_handlers(f) == 1:
         return [0, 0, 0]
@@ -218,7 +170,6 @@ def arg_function(f: IRFunc) -> list[int]:
     ns: int = len(f.slot_tys)
     if ns == 0 or len(f.params) == 0:
         return [0, 0, 0]
-    # 只读标量形参槽（LoadSlot 可安全跨调用提前）。
     written: list[int] = ir_zero_list(ns)
     bi: int = 0
     while bi < len(f.blocks):
@@ -232,7 +183,7 @@ def arg_function(f: IRFunc) -> list[int]:
                     written[sidx] = 1
             elif ins.op == "call.rt":
                 if runtime_entry(bce_rt_name(ins)).protocol == "writeback":
-                    # 文本不打印该调用直写的槽号：保守把所有槽标成 written（整函数放弃）。
+                    # Writeback calls omit target slot numbers; conservatively mark all slots written.
                     k: int = 0
                     while k < ns:
                         written[k] = 1
@@ -269,7 +220,6 @@ def arg_function(f: IRFunc) -> list[int]:
             b += 1
             continue
         insts = f.blocks[b].insts
-        # 快速判据：块内存在「第一个调用之后的只读形参 LoadSlot」才值得做。
         has_call: bool = False
         need: bool = False
         ii = 0
@@ -297,7 +247,7 @@ def arg_function(f: IRFunc) -> list[int]:
                 i += 1
             if fc < 0:
                 break
-            # 块内定义位置（多重定义 = -2，随后一律拒绝）。
+            # Track per-block definition index; -2 marks multiple definitions.
             defpos: list[int] = ir_minus_list(nv)
             i = 0
             while i < n:
@@ -353,7 +303,6 @@ def arg_function(f: IRFunc) -> list[int]:
                 if not ok or not has_ro_load or len(cone) == 0:
                     i += 1
                     continue
-                # cone 按块内下标升序（C++ std::sort）。
                 ci: int = 1
                 while ci < len(cone):
                     cj: int = ci
@@ -365,7 +314,7 @@ def arg_function(f: IRFunc) -> list[int]:
                         cone[cj] = tmp
                         cj -= 1
                     ci += 1
-                # 插入点 = 链外操作数定义点的最大值 + 1（至少 0；用旧下标算）。
+                # Insert after the latest external operand def (pre-removal indices).
                 insert_pos: int = 0
                 ck: int = 0
                 while ck < len(cone):
@@ -412,8 +361,12 @@ def arg_function(f: IRFunc) -> list[int]:
     return [moved_total, sites, 0]
 
 
-# 模块级 pass 入口（ir_run_pass 的 "arg_hoist" dispatch）。
 def opt_pass_arg_hoist(m: IRModule) -> list[int]:
+    """Hoist loop-invariant call-argument computations out of loops in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.arg_hoist``. Returns
+    ``[moved, sites, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     moved: int = 0
     sites: int = 0
     changed_funcs: int = 0
@@ -431,7 +384,6 @@ def opt_pass_arg_hoist(m: IRModule) -> list[int]:
     return [moved, sites, 0, changed_funcs]
 
 
-# 文本级入口（plain Python 参考实现 / 单 pass harness 复用）。
 def opt_arg_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_arg_hoist(m)

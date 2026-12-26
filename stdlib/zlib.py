@@ -1,15 +1,17 @@
-"""zlib 模块的 pyadamas 子集（压缩/解压缩/CRC，系统 zlib 原生实现）。
+"""zlib subset for pyadamas: compression, decompression and checksums on the
+native system zlib (cimport zlib, linked against z).
 
-热路径（compress/decompress/crc32/adler32）直调系统 zlib（cimport zlib，
-link z）。gzip 格式的封装在 stdlib/gzip.py。
-
-语义边界：
-- compress 的 wbits 不支持（固定 zlib 格式 MAX_WBITS=15）；gzip 格式用
-  gzip.compress。level 收 -1..9（-1 是 zlib 默认级别 6）。
-- decompress 的 wbits 不支持（只收 zlib 格式）；raw/gzip 用 gzip.decompress。
-- 错误类型 zlib.error，消息按常见情形对齐 CPython（-3 incorrect header
-  check / -5 incomplete or truncated stream）；其它 zlib msg 细分不保证。
-- compressobj/decompressobj 流式对象暂未实现。
+The hot paths (compress, decompress, crc32, adler32) call system zlib directly;
+gzip containers live in stdlib/gzip.py.
+- compress takes level -1..9 (-1 is zlib's default level 6) and no wbits:
+  output is always the zlib format with MAX_WBITS=15, so use gzip.compress for
+  gzip data.
+- decompress takes no wbits either and only inflates zlib streams, so use
+  gzip.decompress for raw or gzip input.
+- Failures raise zlib.error with CPython-aligned messages for the common cases
+  (-3 incorrect header check, -5 incomplete or truncated stream); other zlib
+  messages are not guaranteed to match.
+- compressobj/decompressobj streaming objects are not implemented.
 """
 
 cimport zlib

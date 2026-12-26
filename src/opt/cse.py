@@ -1,89 +1,27 @@
-# ── M2：跨块公共子表达式消除（C++ cpp-final:src/opt/cse.cpp 的 pa 端移植）──
-#
-# 移植来源：`cpp-final:src/opt/cse.cpp` 的 `cse_function`（PASS-ORDER 槽 #20 cse#1，**默认开**；
-# #22 cse#2 同函数、由 LOOP_OPT&4 门控，pa 侧只需本函数 + 槽门控）。
-#
-# **问题**：Python 的条件循环会被降成「条件块 + 体块」：
-#
-#     while i < n and zr * zr + zi * zi <= 4.0:
-#         ...
-#
-# 条件块算出 zr*zr / zi*zi，体块里又原样算一遍。本遍用前向「可用表达式」数据流把
-# 这类冗余合并掉：体块直接复用条件块算出的 vreg。
-#
-# **表达式键**（C++ make_key 逐项对应）：
-#   * 局部槽的当前值编码成 Slot(s) —— 同一槽的两次装载因此能对上号；
-#   * 常量按值编码（const.int 的 i64 / const.float 的位模式），不同常量 vreg 也能对上；
-#   * 其余操作数用 vreg 编号；交换律算子按操作数排序规范化。
-#
-# **杀状**：store.slot s 会杀掉所有依赖 s 的表达式；依赖集合来自操作数 vreg 的传递
-# 闭包。块入口状态 = 所有前驱出口状态的交集（同名键必须指向同一个 vreg），这同时
-# 保证了替换值在每条路径上都定义过。
-#
-# **保守约定**（C++ 注释）：
-#   * 只删除「所有使用都在本块内」的重复指令，避免把跨块使用者的定义搬走；
-#   * vreg 有多个定义（生成器续跑等）不参与；
-#   * 函数里取过槽地址时整函数跳过 —— 间接写可能改槽，分析会失效；
-#   * 含异常处理 / 生成器的函数整函数跳过（0.951 Bug A：landing pad 没有前驱边，
-#     合并会破坏支配性；pa 文本口径 = has_handlers / eh.* 标记）。
-#
-# **C++ 与文本 IR 的字段对应**（本文件采用的口径，均不改变判据）：
-#   * `Inst::a/b/c` + `args` = 文本里 args 的全部 `%N`（按出现序）；rename 直接重写
-#     文本里的全部 `%N`（等价于 C++ 写回 a/b/c/args 四个字段，jump/branch 目标 bbN
-#     不受影响）；
-#   * `in.ty`（结果类型）= def 指令的 `; <typ>` 注解；`fn.vreg_ty.size()` =
-#     `ir_func_vreg_count(f)`（含 lower 交接的幽灵 vreg 尺寸）。CSE 只用 vreg 的**定义
-#     形态**（load.slot/const）与结果类型注解，不读 vreg_ty，故幽灵 vreg 对编号无影响；
-#   * `ConstFloat` 的位模式只用于「同一个常量」的判等/排序：canonical IR 文本是
-#     std::format 的最短往返十进制，同一个 double 只有一种文本、不同 double 文本必不同，
-#     所以用「const.float 文本池 id」编码与 C++ 的 memcpy 位模式判等逐条等价
-#     （排序只要求是全序，位模式序与文本 id 序都满足交换律规范化）。
-#
-# **C++ 数据流的不动点细节逐行保留**：
-#   * 后继只认块终止指令的 Jump/Branch（Return/空块/其它终止不补 fallthrough 边），
-#     与 cse.cpp 的 succ/pred 构建完全一致；
-#   * 入口块恒用空状态；worklist 为 FIFO；block 0 再被 push 时直接跳过；
-#   * 入口状态 = 已 ready 前驱出口的交集（未 ready 前驱先不算）；`same_state` 只比
-#     键+vreg（**不比 deps**），状态按 Key 全序存放（std::map 迭代序的等价物）；
-#   * 块处理时 rename 链在数据流阶段也建立（transform=0 时不删指令但后续指令的操作数
-#     已按 rename 链改写后再做 key），因此数据流与最终变换对同一块的决策完全相同。
-#
-# 统计：[deleted_insts, changed_funcs]（pa 无全局语句，list 原地累加；与 opt_fold/
-# opt_gpromote 的 STATS 同约定）。opt_pass_cse 每调用一次累加一次。
-#
-# 门控：cse#1 默认开（--opt=pipe 槽 #20 与 --opt=cse 单 pass 均可跑）；默认路径
-# （不加 --opt）零调用、产物逐字节不变。cse#2 只在 LOOP_OPT&4 时由 C++ 再跑一次，
-# pa 侧不放进默认 pipe（PIPE_PA #22 留空），与 C++ 默认 loop_opt=0 的产物对齐。
-#
-# 拼接顺序（tools/selfhost_manifest.py 的 opt 组）：放在 opt_gpromote.py 之后、
-# opt_pipe.py 之前；依赖 ir_model.py 的框架 API 与 ir_optmeta.py 的 ir_func_has_handlers。
-#
-# 待 oracle 验证（纯推理无法自证，lead 批次末统一跑）：
-#   a) 本 pass 与 C++ cse#1 单 pass 的 IR 逐字节（同输入同输出 = M2 判据）；
-#   b) canonical 语料上的 changed 函数数/删除指令数（收益面）；
-#   c) 有 EH/生成器/取槽地址函数的整函数跳过口径（has_handlers 文本启发式 vs lower 交接）；
-#   d) store.slot 杀状后的交集行为（循环体内写局部槽的形态）。
+# Intra-function forward available-expressions CSE.
+# Keys encode load.slot as Slot(s), constants by value (floats by text pool ID),
+# and sort commutative binary operands by key. store.slot kills all expressions
+# transitively depending on that slot. Meet intersects predecessor out-states
+# requiring matching key and vreg so replacements are defined on all paths.
+# Only removes definitions whose uses remain within the same block, and skips
+# functions with handlers, EH markers, or slot.addr.
 
 
-# C++ cse_candidate 的候选 op 全集（键 op 枚举的文本等价物；只有候选指令才会进 make_key，
-# 漏一个会 fail-closed 而不是静默错值）。
+# Candidate opcodes indexed into key op_id (keep in sync with cse_candidate).
 CSE_OPS: list[str] = [
     "bin.add", "bin.sub", "bin.mul", "bin.div", "bin.and", "bin.or", "bin.xor",
     "bin.shl", "bin.shr", "un.neg", "un.pos", "un.bitnot", "un.not", "convert",
 ]
 
-# C++ bin_commutative：Add/Mul/BitAnd/BitOr/BitXor 按键前按操作数排序规范化。
 CSE_BIN_COMMUTATIVE: list[str] = ["bin.add", "bin.mul", "bin.and", "bin.or", "bin.xor"]
 
-# C++ cse_candidate 的 Bin 分支白名单（Div 另判 float；FloorDiv/Mod/Pow 不安全合并）。
+# bin.div is only allowed for float; floordiv/mod/pow are excluded.
 CSE_BIN_SAFE: list[str] = [
     "bin.add", "bin.sub", "bin.mul", "bin.and", "bin.or", "bin.xor",
     "bin.shl", "bin.shr",
 ]
 
-# C++ heap_like 的非堆类型文本面（TyKind 里 heap=false 的标量/未知类；不在表里的一律
-# 按堆处理 = 与 C++ heap_like 的「null/堆 kind 都拒绝」同向保守）。bin/un/convert 的
-# 结果类型只可能是这些 + str/big，故白名单足够且与 C++ 等价。
+# Non-heap scalar types; unlisted types are treated conservatively as heap.
 CSE_NONHEAP_TYS: list[str] = [
     "int", "float", "bool", "u64", "i8", "i16", "i32", "i64",
     "u8", "u16", "u32", "unknown", "none", "None", "ptr",
@@ -113,12 +51,10 @@ class CseIndex:
 
 
 
-# 表成员判定（与 ir_op_in 同口径的自包含拷贝，避免 opt 组内跨文件依赖顺序）。
 def cse_op_in(table: list[str], x: str) -> bool:
     return x in table
 
 
-# 候选 op -> 键内 op 编号（CSE_OPS 下标；不在表里说明 cse_candidate 与键表漂移 -> fail-closed）。
 def cse_op_id(op: str) -> int:
     i: int = 0
     while i < len(CSE_OPS):
@@ -128,7 +64,6 @@ def cse_op_id(op: str) -> int:
     raise ValueError("cse: candidate op missing from key table: " + op)
 
 
-# C++ ty_class：Int/Float/Bool 各一类，其余 4，null 0。
 def cse_ty_class(t: str) -> int:
     if t == "":
         return 0
@@ -141,7 +76,6 @@ def cse_ty_class(t: str) -> int:
     return 4
 
 
-# C++ heap_like：null 恒 true；Str/Bytes/Complex 与 ir_is_heap 类为 true；其余标量 false。
 def cse_heap_like(t: str) -> bool:
     if t == "":
         return True
@@ -152,7 +86,6 @@ def cse_heap_like(t: str) -> bool:
     return True
 
 
-# C++ cse_candidate 的文本等价（Bin 白名单 + Div 仅 float；Un 非堆；Convert 目标标量）。
 def cse_candidate(ins: IRInst) -> bool:
     op: str = ins.op
     if len(op) >= 4 and op.startswith("bin."):
@@ -174,8 +107,7 @@ def cse_candidate(ins: IRInst) -> bool:
     return False
 
 
-# 含 EH 标记的函数整函数跳过（C++ !fn.eh_regions.empty() 的文本面；has_handlers 由
-# ir_optmeta 的 lower 交接给真实值，这里补第二道判据）。
+# Secondary guard alongside ir_func_has_handlers.
 def cse_has_eh_markers(f: IRFunc) -> bool:
     bi: int = 0
     while bi < len(f.blocks):
@@ -188,20 +120,16 @@ def cse_has_eh_markers(f: IRFunc) -> bool:
     return False
 
 
-# 指令第一个操作数里 "sN" 的槽号（load.slot 的槽 / store.slot 的目标槽；C++ in.idx）。
-# 非 s 前缀或非纯数字 -> -1（与 C++ idx<0 同向）。
 def cse_slot_of(ins: IRInst) -> int:
     return ins.operands.slot
 
 
-# 定义指令的槽号（C++ DefInfo.idx：只有 LoadSlot 填真实值）。
 def cse_defidx(ins: IRInst) -> int:
     if ins.op == "load.slot":
         return cse_slot_of(ins)
     return -1
 
 
-# 定义指令的常量（C++ DefInfo.imm / fimm 的文本面）。
 def cse_defimm(ins: IRInst) -> int:
     if ins.op == "const.int":
         return ir_parse_int_text(ins.operands.immediate, "cse const.int")
@@ -214,7 +142,6 @@ def cse_deftx(ins: IRInst) -> str:
     return ""
 
 
-# C++ deps_of 的 switch 操作数集合：LoadSlot 另判；Bin/Un/Cmp/Convert/Mov 传递闭包。
 def cse_dep_op(op: str) -> bool:
     if len(op) >= 4 and op.startswith("bin."):
         return True
@@ -227,7 +154,6 @@ def cse_dep_op(op: str) -> bool:
     return False
 
 
-# 升序插入排序 + 原地去重（C++ ranges::sort + unique；依赖槽号数量小）。
 def cse_sort_uniq(xs: list[int]) -> None:
     i: int = 1
     while i < len(xs):
@@ -249,7 +175,7 @@ def cse_sort_uniq(xs: list[int]) -> None:
             i += 1
 
 
-# 依赖列表编码成扁平 [all, s0, s1, ...]（all=1 时 s* 无意义；C++ Deps 的等价物）。
+# Flat dependency encoding: [all, s0, s1, ...]; slots are ignored when all == 1.
 def cse_deps_empty() -> list[int]:
     r: list[int] = [0]
     return r
@@ -260,7 +186,7 @@ def cse_deps_all() -> list[int]:
     return r
 
 
-# C++ deps_of：vreg 依赖的槽集合；多定义/递归中/算不清 -> all。
+# Multi-def or cyclic definitions conservatively depend on all slots.
 def cse_deps_of(index: CseIndex, v: int, nv: int) -> list[int]:
     if v < 0:
         return cse_deps_empty()
@@ -312,7 +238,6 @@ def cse_deps_of(index: CseIndex, v: int, nv: int) -> list[int]:
     return res
 
 
-# C++ merge_deps(a, b, c)：三操作数依赖并集（a 的 all 一旦成立后续 add 被跳过）。
 def cse_merge_deps(index: CseIndex, a: int, b: int, c: int, nv: int) -> list[int]:
     r: list[int] = cse_deps_of(index, a, nv)
     allf: int = r[0]
@@ -346,7 +271,6 @@ def cse_merge_deps(index: CseIndex, a: int, b: int, c: int, nv: int) -> list[int
     return out
 
 
-# 依赖槽集合里是否有槽 s（C++ std::binary_search(sorted slots)）。
 def cse_slot_has(slots: list[int], s: int) -> bool:
     lo: int = 0
     hi: int = len(slots)
@@ -361,10 +285,8 @@ def cse_slot_has(slots: list[int], s: int) -> bool:
     return False
 
 
-# ── 状态：C++ std::map<Key, Entry> 的等价物（按 Key 全序存放 + 二分查找）──────────
-# keys[i] 布局 = [op_id, tyk, ak, av, atx, bk, bv, btx]（8 项全 int）：
-#   a/b 是 encode 后的操作数 [kind, val, tx]（tx = const.float 文本池 id，其它 0）。
-# 一个 Key 只会有一条 Entry（插入前必先 find 未命中），与 std::map 同语义。
+# Sorted map from 8-int key [op_id, tyk, ak, av, atx, bk, bv, btx] to vreg.
+# tx is the float text pool ID (0 for non-floats).
 class CseState:
     def __init__(self) -> None:
         self.keys: list[list[int]] = []
@@ -377,7 +299,7 @@ def cse_state_new() -> CseState:
     return CseState()
 
 
-# 浅拷贝（key/depsl 元素此后不再改写，可共享引用；外层 list 独立）。
+# Shallow copy; key and depsl entries are immutable after insertion.
 def cse_state_copy(a: CseState) -> CseState:
     r: CseState = CseState()
     i: int = 0
@@ -399,7 +321,6 @@ def cse_key_eq(x: list[int], y: list[int]) -> bool:
     return True
 
 
-# Key 全序（std::map 排序的等价物；只要求是全序，用于存放/比较一致）。
 def cse_key_lt(x: list[int], y: list[int]) -> bool:
     i: int = 0
     while i < 8:
@@ -411,7 +332,6 @@ def cse_key_lt(x: list[int], y: list[int]) -> bool:
     return False
 
 
-# C++ st.find(k)：未命中 -1。
 def cse_state_find(st: CseState, key: list[int]) -> int:
     lo: int = 0
     hi: int = len(st.keys)
@@ -426,7 +346,6 @@ def cse_state_find(st: CseState, key: list[int]) -> int:
     return -1
 
 
-# C++ st.emplace(k, e)（调用方保证 key 未命中）。
 def cse_state_add(st: CseState, key: list[int], v: int, depall: int,
                   depsl: list[int]) -> None:
     pos: int = 0
@@ -438,7 +357,6 @@ def cse_state_add(st: CseState, key: list[int], v: int, depall: int,
     st.depsl.insert(pos, depsl)
 
 
-# C++ store.slot 杀状：删掉依赖 s 或 all 的全部表达式。
 def cse_state_kill(st: CseState, s: int) -> None:
     i: int = 0
     while i < len(st.keys):
@@ -456,7 +374,7 @@ def cse_state_kill(st: CseState, s: int) -> None:
             i += 1
 
 
-# C++ same_state：只比键与 vreg（不比 deps）；两边都按 Key 全序存放，故可逐项对齐。
+# Compares keys and vregs only (ignores deps); both states are sorted by key.
 def cse_state_same(x: CseState, y: CseState) -> bool:
     if len(x.keys) != len(y.keys):
         return False
@@ -470,7 +388,6 @@ def cse_state_same(x: CseState, y: CseState) -> bool:
     return True
 
 
-# 前驱出口状态交集：同名键且同一个 vreg 才保留（C++ merged.emplace(k, e)）。
 def cse_state_meet(st: CseState, other: CseState) -> CseState:
     r: CseState = CseState()
     i: int = 0
@@ -485,8 +402,7 @@ def cse_state_meet(st: CseState, other: CseState) -> CseState:
     return r
 
 
-# ── 操作数编码 / 键 ────────────────────────────────────────────────
-# encode(v)：C++ CsePass::encode。kind: 0=Reg 1=Slot 2=ConstInt 3=ConstFloat。
+# Operand kind: 0=reg, 1=slot, 2=const.int, 3=const.float.
 def cse_ftxt_id(index: CseIndex, txt: str) -> int:
     i: int = 1
     while i < len(index.floats):
@@ -516,7 +432,6 @@ def cse_encode(index: CseIndex, v: int, nv: int) -> list[int]:
     return reg
 
 
-# C++ Operand::operator<（kind 优先、再按值；float 用文本池 id 充当位模式的全序）。
 def cse_opnd_lt(x: list[int], y: list[int]) -> bool:
     i: int = 0
     while i < 3:
@@ -528,7 +443,6 @@ def cse_opnd_lt(x: list[int], y: list[int]) -> bool:
     return False
 
 
-# C++ make_key：只对候选指令调用（Cmp 不是候选，故 cmp_commutative 分支不需要）。
 def cse_make_key(index: CseIndex, ins: IRInst, a: int, b: int, nv: int) -> list[int]:
     key: list[int] = [cse_op_id(ins.op), cse_ty_class(ins.typ)]
     oa: list[int] = cse_encode(index, a, nv)
@@ -549,7 +463,6 @@ def cse_make_key(index: CseIndex, ins: IRInst, a: int, b: int, nv: int) -> list[
     return key
 
 
-# ── rename 链（C++ std::unordered_map<VReg, VReg> rename + rn 的 32 步链保护）────
 def cse_rn_idx(rf: list[int], v: int) -> int:
     for i, item in enumerate(rf):
         if item == v:
@@ -616,8 +529,7 @@ def cse_build_index(index: CseIndex, f: IRFunc, nv: int) -> None:
         bi += 1
 
 
-# C++ run 的 succ 构建：只看块终止指令的 Jump/Branch（Return/空块/其它终止无后继；
-# 不补布局 fallthrough —— 与 cse.cpp 逐行一致）。
+# Explicit jump/branch edges only; no layout fallthrough.
 def cse_succ(f: IRFunc) -> list[list[int]]:
     nb: int = len(f.blocks)
     succ: list[list[int]] = []
@@ -645,9 +557,7 @@ def cse_succ(f: IRFunc) -> list[list[int]]:
     return succ
 
 
-# ── 单块处理（C++ CsePass::process 逐行对应）──────────────────────────
-# transform=0：只算可用表达式状态（rename 仍建立，供块内后续指令做 key）；
-# transform=1：按同一决策改写操作数 + 删冗余指令。返回 1 = 本块删了指令。
+# transform=0 computes out-state while tracking renames; transform=1 applies deletions.
 def cse_process(index: CseIndex, f: IRFunc, b: IRBlock, st: CseState, transform: int, bi: int,
                 nv: int) -> int:
     rf: list[int] = []
@@ -684,7 +594,7 @@ def cse_process(index: CseIndex, f: IRFunc, b: IRBlock, st: CseState, transform:
         if not cse_candidate(ins):
             i += 1
             continue
-        # 所有使用都在本块才可搬走定义（否则别的块还引用着旧 vreg）。
+        # Only delete definitions whose uses stay within this block.
         local_use: bool = False
         if index.first_use[dst] < 0:
             local_use = True
@@ -723,20 +633,16 @@ def cse_process(index: CseIndex, f: IRFunc, b: IRBlock, st: CseState, transform:
     return 0
 
 
-# ── 单函数 pass 主体（C++ CsePass::run 逐行对应）─────────────────────────
 def cse_run_function(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     nv: int = ir_func_vreg_count(f)
     if nb == 0 or nv == 0:
         return 0
-    # C++：fn.has_handlers || fn.is_generator || !fn.eh_regions.empty() -> 跳过。
-    # 生成器函数的 IR 含 gen.* op，parse 已 fail-closed；这里覆盖 has_handlers 与
-    # eh 标记两种文本可见信号。
     if ir_func_has_handlers(f) == 1:
         return 0
     if cse_has_eh_markers(f):
         return 0
-    # 取过槽地址的函数不做：间接写可能改槽，槽依赖分析覆盖不到。
+    # Indirect writes via slot.addr invalidate slot dependency tracking.
     bi: int = 0
     while bi < nb:
         insts: list[IRInst] = f.blocks[bi].insts
@@ -768,12 +674,11 @@ def cse_run_function(f: IRFunc) -> int:
         out_states.append(cse_state_new())
         ready.append(0)
         bi += 1
-    # 入口块恒用空状态（C++ 不对 block 0 求入口交集）。
+    # Entry block always starts empty.
     ready[0] = 1
     st0: CseState = cse_state_new()
     cse_process(index, f, f.blocks[0], st0, 0, 0, nv)
     out_states[0] = st0
-    # FIFO worklist（C++ std::deque 的等价物；b==0 的 push 直接跳过）。
     work: list[int] = []
     k = 0
     while k < len(succ[0]):
@@ -826,9 +731,12 @@ def cse_run_function(f: IRFunc) -> int:
     return deleted
 
 
-# 模块级 pass 入口（ir_run_pass 的 "cse" dispatch；返回 [folded, branch_folded,
-# deleted, changed_funcs] 与框架 4 元组口径一致）。
 def opt_pass_cse(m: IRModule) -> list[int]:
+    """Eliminate redundant common subexpressions within each function in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.cse``. Returns
+    ``[0, 0, deleted, changed_funcs]``. Does not introduce RC operations.
+    """
     deleted: int = 0
     changed: int = 0
     for f in m.funcs:
@@ -841,14 +749,12 @@ def opt_pass_cse(m: IRModule) -> list[int]:
     return [0, 0, deleted, changed]
 
 
-# 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
 def opt_cse_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_cse(m)
     return ir_emit_text(m)
 
 
-# 报告（--opt=cse / --opt=cse 链 / opt_report 调用）。
 def opt_cse_report(stats: OptStats) -> str:
     return ("opt=cse deleted=" + str(stats.cse[0]) + " changed_funcs=" +
             str(stats.cse[1]))

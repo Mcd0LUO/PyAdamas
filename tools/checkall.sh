@@ -2,7 +2,7 @@
 # Build and verify the native compiler; no implicit lookup of an old compiler.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Windows Git Bash 中 WindowsApps/python3 可能是返回 49 的商店占位 stub。
+# On Windows Git Bash, WindowsApps/python3 may be a Microsoft Store stub returning 49.
 PY_BIN=""
 for cand in python3 python; do
   if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then

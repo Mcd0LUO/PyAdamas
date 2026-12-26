@@ -1,11 +1,12 @@
-"""urllib.error —— URLError / HTTPError（stdlib2，libcurl 口径）。
+"""urllib.error: URLError and HTTPError for the libcurl-backed urllib.
 
-错误类型与 CPython 对齐：URLError 是 OSError 子类（网络层失败），
-HTTPError 是 URLError 子类（HTTP >= 400，同时是响应对象：可读 body/
-headers/status）。消息合理即可，不逐字对齐 CPython。
+The error types align with CPython: URLError is an OSError subclass (network
+layer failures) and HTTPError is a URLError subclass (HTTP >= 400) that also acts
+as a response object exposing the body, headers and status. Messages are
+reasonable rather than byte-identical to CPython.
 
-HTTPMessage（响应头集合）按 CPython 的放置口径在 urllib.request 侧
-定义；这里为避免循环导入放在本模块，urllib.request 再导出。
+HTTPMessage (the response header collection) lives here to avoid a circular
+import; urllib.request re-exports it, which is where CPython defines it.
 """
 
 from typing import cast
@@ -22,7 +23,7 @@ class URLError(OSError):
 
 
 class HTTPMessage:
-    """响应头（大小写不敏感 get；保留重复头与原始文本）。"""
+    """Response headers (case-insensitive get; repeated headers and the raw text are kept)."""
     _pairs: list[tuple[str, str]]
     _raw: str
 

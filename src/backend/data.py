@@ -1,14 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_data.py —— 字符串转义、常量与类元数据（从 asm_func 段尾切出）。
-# 顺序契约：asm_func.py → asm_data.py → asm.py（保持原顺序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# ── P3：any 动态算子的复用提示（stage0 cpp-final:src/backend/tag.cpp any_reuse_ok）──
-# 结果 dst 在**同块**被存回 S，且某实参恰是同块对 S 的装载、单使用、装载到
-# 存储之间没有对 S 的其它写入 → 该实参是「即将被覆盖的槽值」，可作原位复用
-# 提示（运行时再验 tag==FBOX && rc==1）。-O0 恒 0；生成器同样适用（stage0
-# 只看块/位置，不看 is_generator）。
+# Dynamic operator in-place reuse hint: safe when dst stores back to S in the same block
+# and a single-use arg loads S with no intervening write to S (runtime rechecks tag==FBOX && rc==1).
+# Always 0 at -O0; applies to generators too.
 def any_reuse_arg(st: EmitState, f: Func, ins: Inst) -> int:
     if f.plan.opt2 != 1:
         return 0
@@ -200,9 +194,8 @@ def hexpad16(v: int) -> str:
 def q(s: str) -> str:
     return "\t.quad " + s
 
-# ── classself：类元数据（vtable / named slots / named fields / 稳定类 id）──
 def u_mul64_asm(a: int, b: int) -> int:
-    # pa 的 int 是 i64：64 位无符号乘用 16 位分肢做，避免有符号溢出。
+    # Simulate unsigned 64-bit multiply with 16-bit limbs to avoid signed i64 overflow.
     al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
     bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
     r: list[int] = [0, 0, 0, 0]
@@ -223,7 +216,7 @@ def u_mul64_asm(a: int, b: int) -> int:
     return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
 
 def fnv1a64_str(s: str) -> int:
-    # cpp-final:src/ir/module_symbols.cpp 的 fnv1a64：offset basis 1469598103934665603。
+    # FNV-1a 64-bit hash (offset basis 1469598103934665603).
     data: list[int] = u_utf8(s)
     h: int = 1469598103934665603
     i: int = 0
@@ -233,7 +226,7 @@ def fnv1a64_str(s: str) -> int:
     return h
 
 def emit_u64_to_f64(st: EmitState, src: str) -> None:
-    # cvtsi2sdq 按有符号数解释；对高半区先保留舍入粘滞位再折半。
+    # cvtsi2sdq interprets input as signed; preserve sticky rounding bit when halving high-half values.
     small: str = fresh_label(st, "u2dsm")
     done: str = fresh_label(st, "u2dend")
     emit2(st, "movq", src, "%rax")
@@ -263,7 +256,7 @@ def dyn_field_entry(off: int, ty: str) -> int:
 
 
 def dyn_named_method(m: Module, ci: int, name: str, fn: Func, fl: int, mi: int = -1) -> list[int]:
-    # class_info 的 call_sig 排除接收者；参数个数不能由 ABI 参数总数代替。
+    # class_info call_sig excludes receiver; do not substitute total ABI param count.
     cl: ClassLayout = m.layouts[ci]
     j: int = idx_in_list(name, cl.methods)
     if mi >= 0 and mi < len(cl.methods) and cl.methods[mi] == name:
@@ -322,8 +315,7 @@ def ir_method_name(irname: str, cname: str) -> str:
     return rest[:r]
 
 def ir_method_name_opt(irname: str, cname: str) -> str:
-    # cover2：ir_method_name 的非致命版本——函数名不属于 cname 时返回 ""
-    # （继承来的 vtable 槽指向基类实现，不是本类方法）。
+    # Non-fatal ir_method_name: return "" if function does not belong to cname (inherited slot).
     pre: str = cname + "_"
     if len(irname) <= len(pre) or irname[0:len(pre)] != pre:
         return ""
@@ -340,7 +332,7 @@ def ir_method_name_opt(irname: str, cname: str) -> str:
     return rest[:r]
 
 def ir_name_owned_by_ancestor(m: Module, irname: str, cid: int) -> bool:
-    # 继承 vtable 槽里的实现必须属于某个祖先类（多继承按 MRO 表检查）。
+    # Inherited vtable slot targets must belong to an ancestor class in the MRO.
     if cid < 0 or cid >= len(m.layouts):
         return False
     ms: list[int] = m.layouts[cid].mro
@@ -359,7 +351,7 @@ def ir_name_owned_by_ancestor(m: Module, irname: str, cid: int) -> bool:
     return False
 
 def ty_norm_asm(t: str) -> str:
-    # 去掉注解文本里的空白（dict[str, str] 与 dict[str,str] 同口径）。
+    # Strip whitespace from annotation text so dict[str, str] == dict[str,str].
     out: str = ""
     i: int = 0
     while i < len(t):
@@ -370,25 +362,22 @@ def ty_norm_asm(t: str) -> str:
     return out
 
 def field_heap_of(m: Module, t: str) -> int:
-    # 字段类型 → 析构与 GC 的所有权位；仅对已知布局发射。
-    tt: str = ty_norm_asm(ty_strip_optional(t))  # B02：Optional[T] 按 T 定堆位
+    # Field type -> dtor/GC ownership kind (emitted only for known layouts).
+    tt: str = ty_norm_asm(ty_strip_optional(t))  # Optional[T] inherits T's heap kind
     if tt == "int" or tt == "bool" or tt == "float" or is_fixed_ty_a(tt) == 1 or tt == "ptr" or tt.startswith("ptr["):
-        # float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
-        # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。
+        # Float fields are raw 8-byte words at -O0 (movq), treated as non-heap in dtor/gcrel.
         return 0
     if tt == "str":
         return 1
-    # 模块链：bytes/file 字段是 RC 堆指针（io.BytesIO.data / 文件对象字段；
-    # dtor/gcrel 口径与 str 同）。
+    # bytes/file fields are RC heap pointers (same dtor/gcrel handling as str).
     if tt.startswith("func(") or tt.startswith("buffer[") or tt == "bytes" or tt == "file" or generator_elem_ty(tt) != "":
         return 1
     if tt == "big":
-        # G10：big 字段是 8 字节 RC 堆指针（dtor/gcrel 口径与 str 同）。
+        # big fields are 8-byte RC heap pointers (same dtor/gcrel handling as str).
         return 1
     if tt.startswith("set[") or tt.startswith("list[") or tt.startswith("dict[") or tt.startswith("type[") or tt.startswith("tuple["):
         return 1
-    # B01：unknown 域字段（object/Any 注解，或 None join 的隐式字段）：
-    # stage0 field_heap=2 —— 析构/GC 释放都走注册表 pa_rc_dec_unknown。
+    # Unknown-domain fields (field_heap=2) release via pa_rc_dec_unknown.
     if tt == "unknown":
         return 2
     # Imported aliases are accepted in declarations, not in slot names.
@@ -397,9 +386,8 @@ def field_heap_of(m: Module, t: str) -> int:
     fail("class field type not modeled: " + t)
     return 0
 
-# ── T-COV async：gen.* 指令发射（stage0 cpp-final:src/backend/ops.cpp Gen* 分支）────────
 def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/ops.cpp IrOp::GenNew：n_slots / resume / gcrel / frame_kind 四实参。
+    # gen.new: n_slots / resume / gcrel / frame_kind.
     gi: int = ins.ival
     if gi < 0 or gi >= len(m.gen_n_slots):
         fail("gen.new: generator metadata missing (canonical lower side channel required)")
@@ -411,7 +399,7 @@ def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_gen_set(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/ops.cpp IrOp::GenSetSlot：基址 %rax + 值暂存 %rcx -> 8*(10+slot)。
+    # gen.set: base in %rax, value staged in %rcx -> 8*(10+slot).
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
     emit2(st, "movq", "%rcx", str(8 * (10 + ins.sidx)) + "(%rax)")
@@ -430,8 +418,8 @@ def gen_gen_sent(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_gen_suspend(st: EmitState, m: Module, f: Func, ins: Inst, is_await: int) -> None:
-    # cpp-final:src/backend/ops.cpp GenYield/GenAwait：值 -> 24(%r15)，state -> 0(%r15)，
-    # 返回 0 前走尾声；await 额外置 status=3（运行时区分 yield/await）。
+    # gen.yield / gen.await: store value at 24(%r15), state at 0(%r15), return 0;
+    # await also sets status=3.
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
     else:
@@ -461,7 +449,7 @@ def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit_epilogue(st, f)
 
 def apply_gen_meta(m: Module) -> None:
-    # gen_flags：每函数 1 = resume（gen 帧 ABI）。
+    # gen_flags: 1 marks resume functions (gen frame ABI).
     i: int = 0
     while i < len(m.gen_flags):
         if i < len(m.funcs) and m.gen_flags[i] == 1:
@@ -490,12 +478,9 @@ def apply_gen_meta(m: Module) -> None:
         m.gen_kinds.append(ks)
         i += 1
 
-# ── asm：C 互操作 call.extern 的 SysV x86_64 标量编组 ─────────────────
-# IR 文本：`%d = call.extern <签名>_<C符号>(%a, ...)`。第一个下划线前是 ABI
-# 紧凑签名：首字符=返回（i=int64 / d=int32 / f=double / s=str / v=None），
-# 其余每个字符按序对应一个实参（i/d/f/s/b/l）。符号本身可含下划线。
-# s/b 入参取 PyAdamasStr 的 data（+24），l 取 PyAdamasList 的 data（+16）；
-# ptr 形参由 lower 按实参类型映射成 b/l 后再进来，asm 只认上述字符。
+# SysV x86-64 scalar marshaling for call.extern (`%d = call.extern <sig>_<sym>(...)`).
+# First char of <sig> is return (i/d/f/s/v); remaining chars are args (i/d/f/s/b/l).
+# s/b pass PyAdamasStr.data (+24); l passes PyAdamasList.data (+16).
 CB_ARG64: list[str] = ARG_REGS
 CB_ARG32: list[str] = ["%edi", "%esi", "%edx", "%ecx", "%r8d", "%r9d"]
 CB_ARG16: list[str] = ["%di", "%si", "%dx", "%cx", "%r8w", "%r9w"]
@@ -503,7 +488,7 @@ CB_ARG8: list[str] = ["%dil", "%sil", "%dl", "%cl", "%r8b", "%r9b"]
 
 
 def ext_arg_chunks(body: str) -> list[str]:
-    # 按实参切分 ABI 串；格式非法返回空表（调用方 ext_sig_bad 判失败）。
+    # Split ABI signature into arg descriptors; return empty list if invalid.
     out: list[str] = []
     i: int = 0
     while i < len(body):
@@ -530,7 +515,7 @@ def ext_arg_chunks(body: str) -> list[str]:
     return out
 
 def ext_sig_bad(sig: str, sym: str, nargs: int) -> bool:
-    # 签名/符号不合法一律拒绝（lower 侧 bug 不能静默发出错调用）。
+    # Reject invalid signatures or symbol names rather than emitting wrong calls.
     if sig == "" or sym == "" or (sym[0] >= "0" and sym[0] <= "9"):
         return True
     k: int = 0
@@ -677,7 +662,7 @@ def ext_out_bytes(rt: str) -> int:
 
 
 def ext_load_chunk(st: EmitState, base: str, off: int, bytes: int) -> None:
-    # 不足 8 字节的尾部按实际宽度读（cffi.cpp load_chunk 同口径）。
+    # Load tail shorter than 8 bytes at its exact width.
     if bytes >= 8:
         emit2(st, "movq", str(off) + "(" + base + ")", "%r10")
     elif bytes >= 4:
@@ -699,8 +684,7 @@ def ext_store_chunk(st: EmitState, base: str, off: int, bytes: int) -> None:
         emit2(st, "movb", "%r10b", str(off) + "(" + base + ")")
 
 def ext_arg_into(st: EmitState, f: Func, v: int, c: str, reg: str) -> None:
-    # 把一个标量实参装进整型寄存器 reg。s/b/l 先取 payload（NULL 原样传，
-    # 不解引用——与 cpp-final:src/backend/cffi.cpp 的 arg_into 同口径）。
+    # Load scalar arg into GPR; for s/b/l extract payload without dereferencing NULL.
     s: str = src_mop(f, st, v)
     off: int = -1
     if c in ("s", "S", "y"):
@@ -722,7 +706,7 @@ def ext_arg_into(st: EmitState, f: Func, v: int, c: str, reg: str) -> None:
         emit2(st, "movq", s, reg)
 
 def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # C 直调：SysV 标量编组 + 直接 call 符号（不做 dlsym/lazy/struct/varargs）。
+    # Direct SysV scalar C call (no dlsym/lazy/struct/varargs).
     r: list[str] = ext_split(ins.rt)
     sig: str = r[0]
     sym: str = r[1]
@@ -749,12 +733,12 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     tmp_off: int = head[4] * 8
     xscr: str = "%xmm5" if st.abi.win64 == 1 else "%xmm15"
     if hidden == 1:
-        # >16B 的 MEMORY 返回：先分配对象（pa_struct_new 会破坏实参寄存器），
-        # 指针暂存出参区，装完实参后放 arg0（cffi.cpp 同序）。
+        # MEMORY return >16B: allocate result before staging arg regs (pa_struct_new clobbers them),
+        # then pass as arg0.
         emit2(st, "movq", "$" + str(ret_size), st.abi.arg_int[0])
         emit1(st, "call", "pa_struct_new")
         emit2(st, "movq", "%rax", str(tmp_off) + "(%rsp)")
-    # 栈实参先装（%r10 / %xmm15 当搬运 scratch），再装寄存器实参：与直调同序。
+    # Load stack args first (using %r10/%xmm15 as scratch), then register args.
     i: int = 0
     while i < nargs:
         rec: list[int] = plan[i + 1]
@@ -804,9 +788,8 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     c += 1
             elif rec[1] == 1:
                 if sigchars[i] == "F":
-                    # C float 实参：double 先收窄成单精度再进 xmm（cffi 同口径）。
-                    # 用 %xmm15 当 scratch：先落 %xmm0 会在多个 F 实参时
-                    # 覆盖前一个已装好的 xmm0。
+                    # C float arg: narrow double to float into xmm via %xmm15 scratch
+                    # so earlier xmm0 args are not clobbered.
                     move_fp(st, xscr, src_mop(f, st, ins.uses[i]))
                     emit1(st, "cvtsd2ss", xscr + ", " + xscr)
                     move_fp(st, "%xmm" + str(rec[2]), xscr)
@@ -820,7 +803,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if hidden == 1:
         emit2(st, "movq", str(tmp_off) + "(%rsp)", st.abi.arg_int[0])
     if sig[len(sig) - 1] == "V":
-        # C 可变参数：%al = 使用的向量寄存器数；MS x64 还要求浮点实参同位置整型同步。
+        # Varargs: %al = count of vector regs used; Win64 also mirrors float args into integer regs.
         if st.abi.win64 == 1:
             vi2: int = 0
             while vi2 < nargs:
@@ -845,7 +828,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if ret_struct == 1:
         if hidden == 1:
-            # MEMORY 返回：对象在装配实参前已分配，被调方直接写入。
+            # MEMORY return: destination was allocated before staging args; callee writes directly.
             emit2(st, "movq", str(tmp_off) + "(%rsp)", "%rax")
             move_to(st, d, "%rax")
             return
@@ -858,8 +841,8 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             ext_store_chunk(st, "%r11", 0, ret_size)
             move_to(st, d, "%r11")
             return
-        # <=16B：INTEGER chunk 依次 rax/rdx，SSE chunk 依次 xmm0/xmm1。
-        # 先暂存返回值（pa_struct_new 会破坏寄存器），再分配并写回 payload。
+        # <=16B struct return: INTEGER chunks in rax/rdx, SSE chunks in xmm0/xmm1;
+        # spill return values before pa_struct_new allocates and copies payload.
         chunks: int = (ret_size + 7) // 8
         c: int = 0
         ic: int = 0
@@ -903,14 +886,14 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ret == "v":
         fail("call.extern: v return with used dst: " + ins.text)
     if ret == "s":
-        # C 返回的 char* 复制成 PyAdamasStr（NULL -> 空串，runtime 同口径）。
+        # Copy returned char* into PyAdamasStr (NULL -> "").
         emit2(st, "movq", "%rax", st.abi.arg_int[0])
         emit1(st, "call", "pa_str_from_cstr")
         if d != "%rax":
             emit2(st, "movq", "%rax", d)
         return
     if ret == "S":
-        # Optional[str]：NULL -> None（runtime pa_str_from_cstr_opt 同口径）。
+        # Optional[str]: NULL -> None via pa_str_from_cstr_opt.
         emit2(st, "movq", "%rax", st.abi.arg_int[0])
         emit1(st, "call", "pa_str_from_cstr_opt")
         if d != "%rax":
@@ -920,33 +903,33 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         move_fp(st, d, "%xmm0")
         return
     if ret == "d":
-        # C int 只在 %eax 有效：符号扩展到 64 位（cffi Int32 同口径）。
+        # Sign-extend 32-bit C int (%eax) to 64-bit.
         emit1(st, "movslq", "%eax, %rax")
     if ret == "u":
-        # C unsigned int 只在 %eax 有效：零扩展到 64 位（cffi UInt32 同口径）。
+        # Zero-extend 32-bit C unsigned int (%eax) to 64-bit.
         emit1(st, "movl", "%eax, %eax")
     if ret == "B":
-        # C _Bool：非零 -> 1（cffi Bool 同口径）。
+        # Normalize C _Bool: non-zero -> 1.
         emit1(st, "testq", "%rax, %rax")
         emit1(st, "setne", "%al")
         emit1(st, "movzbl", "%al, %eax")
     if ret == "x":
-        # C char：符号扩展到 64 位（cffi Int8 同口径）。
+        # Sign-extend 32-bit C char to 64-bit.
         emit1(st, "movsbq", "%al, %rax")
     if ret == "X":
-        # C unsigned char：零扩展到 64 位（cffi UInt8 同口径）。
+        # Zero-extend C unsigned char to 64-bit.
         emit1(st, "movzbq", "%al, %rax")
     if ret == "h":
-        # C short：符号扩展到 64 位（cffi Int16 同口径）。
+        # Sign-extend C short to 64-bit.
         emit1(st, "movswq", "%ax, %rax")
     if ret == "H":
-        # C unsigned short：零扩展到 64 位（cffi UInt16 同口径）。
+        # Zero-extend C unsigned short to 64-bit.
         emit1(st, "movzwq", "%ax, %rax")
     if ret == "W":
-        # C unsigned long：64 位原样（cffi UInt64 同口径）。
+        # Keep 64-bit C unsigned long as-is.
         emit1(st, "movq", "%rax, %rax")
     if ret == "F":
-        # C float（单精度）：提升成 double（cffi Float32 同口径）。
+        # Promote C single-precision float to double.
         emit1(st, "cvtss2sd", "%xmm0, %xmm0")
         move_fp(st, d, "%xmm0")
         return
@@ -956,9 +939,8 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 def ext_cb_into(st: EmitState, f: Func, v: int, ch: str, p: int,
                 sym: str, reg: str) -> None:
-    # 回调实参：闭包值登记到签名槽，C 侧实参换成跳板地址。
-    # 槽/跳板按 (chunk, 实参位置, C 符号) 去重——同一 extern 声明只有一个
-    # 回调形参位置，等价于 stage0 的 IRExtern::param_cb 下标。
+    # Callback arg: register closure in signature slot and pass trampoline address.
+    # Dedupe slot/trampoline by (chunk, arg position, C symbol).
     key: str = ch + "|" + str(p) + "|" + sym
     idx: int = -1
     i: int = 0
@@ -981,10 +963,9 @@ def ext_cb_into(st: EmitState, f: Func, v: int, ch: str, p: int,
 
 
 def emit_callback_trampolines(st: EmitState) -> None:
-    # stage0 cpp-final:src/backend/codegen.cpp 的 C 回调跳板：
-    #   C 侧整数/浮点各自计数；跳板把第 p 个实参按类别取源、按位置写进
-    #   PyAdamas 统一约定的第 p 个整型寄存器（p >= 6 写溢出区）。
-    #   逆序搬移，避免先写的目标覆盖后面还要用的整数源（(float, int)）。
+    # C callback trampoline: C counts int/float args separately; copy arg p into
+    # unified integer arg slot p (spill area for p >= 6) in reverse order so
+    # writes do not clobber unread integer sources (e.g. (float, int)).
     if len(st.cb_sigs) == 0:
         return
     emit(st, "")
@@ -1009,8 +990,7 @@ def emit_callback_trampolines(st: EmitState) -> None:
         emit(st, "\tmovq .Lcbslot" + str(i) + "(%rip), %r10")
         emit(st, "\tsubq $" + str(call_sub) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset " + str(8 + call_sub))
-        # 32 位/布尔参数按声明宽度提升到 64 位（在 C 整数源寄存器上就地做，
-        # 每个源寄存器唯一，之后逆序重排只看值）。
+        # Widen 32-bit/bool args in place on their unique C int source register before reordering.
         gi: int = 0
         j: int = 0
         while j < n:
@@ -1030,7 +1010,7 @@ def emit_callback_trampolines(st: EmitState) -> None:
             if c != "f":
                 gi += 1
             j += 1
-        # 逆序按位置重排：第 p 个实参的同类源下标 = 它之前同类实参的个数。
+        # Reorder in reverse: same-class source index of arg p equals prior count of that class.
         p: int = n - 1
         while p >= 0:
             c2: str = ch[4 + p]
@@ -1075,7 +1055,7 @@ def emit_callback_trampolines(st: EmitState) -> None:
 
 
 def ext_var_split(spec: str) -> list[str]:
-    # extern var 表项 = "<符号>|<种类字母>"。
+    # extern var entry format: "<symbol>|<kind_letter>".
     p: int = spec.find("|")
     if p <= 0 or p + 1 >= len(spec):
         return ["", ""]

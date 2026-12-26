@@ -1,6 +1,6 @@
-# stdlib/sigs/re.pysig —— re 模块的声明式签名（P0 原生类批次）
+# stdlib/sigs/re.pysig -- declarative signatures for the re module.
 #
-# re.Pattern（无构造器：re.compile 是模块函数）。
+# re.Pattern (no constructor: re.compile is a module function).
 class Pattern:
     @native("pa_re_search")
     def search(self, text: str) -> object: pass
@@ -19,7 +19,7 @@ class Pattern:
     @native("pa_re_split")
     def split(self, text: str, maxsplit: int = 0) -> list[str]: pass
 
-# re.Match。
+# re.Match.
 class Match:
     @native("pa_re_group")
     def group(self, *groups: object) -> object: pass
@@ -36,12 +36,14 @@ class Match:
     @native("pa_re_expand")
     def expand(self, template: str) -> str: pass
 
-# 标志位常量（与 CPython 3.14 数值一致；A/ASCII、U/UNICODE 是同一组）。
-# 其余标志（I/M/S/X 等）在 typecheck/builtin_sigs.cpp 里硬编码，pysig 按名字覆盖。
+# Flag constants (values match CPython 3.14; A/ASCII and U/UNICODE are the same
+# group). The remaining flags (I/M/S/X etc.) are hard-coded in the compiler's
+# native signature table and overridden here by name.
 A: int = 256
 ASCII: int = 256
 U: int = 32
 UNICODE: int = 32
 NOFLAG: int = 0
-# 清正则缓存：pa 的 re 没有编译缓存，no-op（语义等价）。
+# Clears the regex cache: this re implementation has no compile cache, so it is a
+# no-op (semantically equivalent).
 def purge() -> None: pass

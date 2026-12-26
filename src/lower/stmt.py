@@ -1,9 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_stmt.py —— selfhost/lower_stmt.py 第 1/2 段（原行 1-1057，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_stmt.py → lower_mod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ── 局部类型推断（顺序与 typecheck 的语句遍历一致）─────────────────────
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
     j: int = 0
     while j < len(st.groups):
@@ -25,10 +20,8 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
             if env.find(nm0) < 0:
                 env.set(nm0, ty)
             else:
-                # p0-c：`x = None` 绑定的 None 是**弱类型**（stage0 typecheck：
-                # 后续具体类型赋值把变量重新定型/升级 —— `rv = None; if f: rv = s`
-                # 的槽与 expr 类型都变 str）。只作用于变量重绑定（不污染通用 join：
-                # chain/unpack 等类型 join 的 None 语义与 stage0 join 不同）。
+                # Binding None is weak: later concrete assignments retype the variable.
+                # Scoped to variable rebinding so general joins keep their None semantics.
                 if env.get(nm0) == IR_NONE and ty_is_list_ty(ty) == 1:
                     env.set(nm0, ann_optional_of(ty))
                 elif env.get(nm0) == IR_NONE:
@@ -38,24 +31,23 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
         j += 1
 
 def infer_join(a: str, b: str) -> str:
-    # typecheck 的变量类型在一次绑定后固定（int→float 重绑定被 typecheck 拒绝）；
-    # bool→int 合法，槽类型归一为 int。
+    # Variable type is fixed after first concrete binding (int->float rejected);
+    # bool->int is allowed and normalizes the slot type to int.
     if a == b:
         return a
     if complex_pair(a, b):
         return "complex"
     if (a == IR_INT and b == IR_BOOL) or (a == IR_BOOL and b == IR_INT):
         return IR_INT
-    # 其余保持已绑定类型：float 变量赋 int 字面量需要 coerce（annotated 场景）；
-    # int 变量赋 float 值在 stage0 typecheck 已拒绝，这里后续 coerce fail-closed。
+    # Keep bound type: int literal into float coerces; float into int fails
+    # closed during coercion.
     return a
 
 def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
     k: str = st.kind
     if k == "LEAF" and (st.head[0:11] == "ImportFrom(" or st.head[0:7] == "Import "):
-        # B04：函数体内原生 import 绑定在推断期可见；纯 Python
-        # 模块类（from decimal import Decimal）也要在推断期绑定（注解解析
-        # 要按类名查模块类表），故传当前模块源路径。
+        # Bind native imports and pure Python module classes during inference so
+        # annotations can resolve imported class names in the current module.
         inf_coll_bind(m.imports, env, st, m.srcpath)
         return
     if k == "LABELED":
@@ -63,13 +55,12 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if h == "AnnAssign":
             ty: str = ann_ty(m.imports, grp(st, "annotation:")[0])
             tg: Node = grp(st, "target:")[0]
-            # G21：self.x：T = v —— stage0 把它当字段标注（add_implicit_field
-            # want=ann）。目标不绑定局部名，降级走 gen_assign_to 的属性路径。
+            # self.x: T = v registers a field annotation without binding a local name.
             if is_attribute_expr(tg):
                 return
             if not is_name_expr(tg):
                 unsup("non-name annotated target")
-            # B01：裸容器注解洞的局部回填（使用点证据，见 lower_infer2.py）。
+            # Backfill bare container annotation holes from local use-site evidence.
             lhv: str = m.semantic.lookup_fill(st.line, head_args(tg.head))
             if lhv != "" and lh_shell_ok(ty, lhv):
                 ty = lhv
@@ -77,7 +68,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             return
         if h == "Assign":
             vals: list[Node] = grp(st, "value:")
-            # G11：目标类型作为空容器字面量的期望类型（infer 阶段同口径）。
+            # Propagate target type as expected type for empty container literals.
             expi: str = m.expect
             tgx: Node = grp(st, "target:")[0]
             exptx: str = assign_target_ty(m, env, tgx)
@@ -85,7 +76,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 m.expect = exptx
             ty2: str = expr_type(m, env, vals[0])
             m.expect = expi
-            # B01：空容器字面量的局部元素洞回填（仅新绑定名；lower_infer2）。
+            # Backfill empty container literal element holes for newly bound names.
             if is_name_expr(tgx) and lh_lit_kind(vals[0]) != "":
                 nmx: str = head_args(tgx.head)
                 if env.find(nmx) < 0:
@@ -93,18 +84,14 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     if lhv2 != "" and lh_lit_ok(lh_lit_kind(vals[0]), ty2, lhv2):
                         ty2 = lhv2
             infer_targets(m, env, st, ty2)
-            # P0 283：下标写目标的容器元素槽加宽（stage0 stmt_assign ->
-            # assign(subscript) 的 merge_elem/widen_slot；普通赋值也要建模）。
+            # Widen container element slot on subscript assignment.
             sub_assign_widen(m, env, st, ty2)
             return
         if h.startswith("AugAssign("):
-            # augassign 不引入新名字：目标必须已在 env（局部）或全局表里。
-            # G20：属性/下标目标不绑定名字（与 Assign 的 infer_targets 同口径）。
+            # AugAssign does not introduce names; attribute/subscript targets skip binding.
             tg3: Node = grp(st, "target:")[0]
             vn3: Node = grp(st, "value:")[0]
-            # T-COV B18：stage0 typecheck stmt_aug_assign 的槽加宽 ——
-            # rt = binop_type(cur, vt) 后 assign(target, rt) 会把变量/元素/字段
-            # 的槽加宽成结果类型（int += float → float）。infer 阶段同步。
+            # Widen target slot to the binary op result type (e.g. int += float -> float).
             aug_widen_target(m, env, tg3, expr_type(m, env, vn3), h[10:len(h) - 1])
             if is_attribute_expr(tg3):
                 return
@@ -116,7 +103,6 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 unsup("augassign to unknown name " + head_args(tg3.head))
             return
         if h == "Assert":
-            # B02：assert 语句（test 判真；msg 在降级期求值转 str）。
             expr_type(m, env, st.kids[0])
             mg: list[Node] = maybe_grp(st, "msg:")
             if mg:
@@ -129,7 +115,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             if st.groups[j].label == "body:":
                 infer_stmts(m, env, st.groups[j].kids)
             elif st.groups[j].label == "orelse:":
-                # 与 hoist 同口径：else 体的绑定也要推断类型（stage0 同）。
+                # Infer bindings inside the else branch as well (matches hoist).
                 infer_stmts(m, env, st.groups[j].kids)
             j += 1
     elif k == "WHILE":
@@ -157,8 +143,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if not is_rng2:
             ity2: str = expr_type(m, env, it2)
             if ty_is_cls(m.imports, ity2) or pymodcls_is_ty(m.imports, ity2):
-                # 类实例迭代循环变量类型（infer_module_globals 同口径：__iter__
-                # 原始注解 list[T] 时元素 T，其余 unknown）；局部走流敏感窄化。
+                # Class-instance iteration yields T when __iter__ annotates list[T], else unknown.
                 fty2 = "unknown"
                 if iter_m_total(m.imports, ity2, "__iter__", 0):
                     rit2: str = iter_m_ret(m.imports, ity2, "__iter__")
@@ -176,7 +161,6 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 if og2b:
                     infer_stmts(m, env, og2b)
                 return
-            # heapval：循环变量类型 = 容器元素类型（list[类]/list[list]/…）；str 产单码点 str。
             ety2: str = container_elem_ty2(m.imports, ity2)
             if ety2 != "":
                 fty2 = ety2
@@ -185,27 +169,24 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             elif ity2 == "bytes":
                 fty2 = IR_INT
             elif ity2 == IR_FILE:
-                # 文件对象迭代行值 str（stage0 lower_for_file 口径）。
+                # Iterating a file object yields str lines.
                 fty2 = IR_STR
             elif ty_is_tuple_ty(ity2) == 1:
                 fty2 = tuple_iter_elem_ty(m.imports, ity2)
             elif ty_is_dict_ty(ity2) or ty_is_set_ty(ity2):
                 fty2 = keyed_elem_ty(m.imports, ity2)
             elif ty_is_list_ty(ity2) == 1 and m.semantic.types.list_element(ity2) == "unknown":
-                # covunk：list[unknown] 迭代 → 循环变量 unknown。
                 fty2 = "unknown"
             elif generator_elem_ty(ity2) != "":
-                # T-COV B08：生成器迭代的循环变量 = generator[Y] 的 Y。
+                # Generator iteration yields Y from generator[Y].
                 fty2 = generator_elem_ty(ity2)
             elif ty_is_range_ty(ity2):
-                # range 对象作迭代源（stage0 iter_elem(Range) = int）。
                 fty2 = IR_INT
             elif ity2 == "unknown":
-                # cover1：unknown 可迭代源（for m in <any>）→ 循环变量 unknown
-                # （stage0 typecheck 对 pa_any_iter_list 的元素域就是 unknown）。
+                # Iterating an unknown source yields unknown elements.
                 fty2 = "unknown"
             elif ity2 == "collections.deque":
-                fty2 = IR_INT  # B04：deque 物化 list[int] 后迭代
+                fty2 = IR_INT  # Materialize deque as list[int] before iterating.
             else:
                 eci3: int = enum_cls_of_ty(m.imports, ity2)
                 if eci3 >= 0:
@@ -222,8 +203,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if og2:
             infer_stmts(m, env, og2)
     elif k == "FUNCDEF":
-        # T-COV-2：嵌套 def 的局部类型 = func(形参) -> 返回；槽在 hoist 里
-        # T-COV covinf：形参/返回取 precompute 表（缺注解已由推断回填）。
+        # Nested def slot type comes from the precomputed signature table.
         env.set(head_args(st.head), nested_def_fty(m, st))
     elif k == "TRY":
         infer_stmts(m, env, grp(st, "body:"))
@@ -232,8 +212,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         while gi < len(st.groups):
             lab: str = st.groups[gi].label
             if lab.startswith("except "):
-                # R-COV：handler 绑定名在 infer 阶段也要有类型，否则
-                # e.args/e.__cause__ 在 handler 赋值语句的 infer 里解析不到。
+                # Keep handler binding type in env so e.args/e.__cause__ type in handler body.
                 hn: str = strip_sp_l(lab[7:len(lab) - 1])
                 hty: Node = Node()
                 if ec < len(st.exc_types):
@@ -260,9 +239,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             gi += 1
         infer_stmts(m, env, st.elsebody)
     elif k == "WITH":
-        # with ... as x 的 x 类型 = __enter__ 返回类型（文件对象是 file）；
-        # 先推断 as 目标（stage0 typecheck 的 hoist 顺序：as 名在 body 之前），
-        # 再走 with.body。
+        # Infer with ... as target before body (matches hoist order).
         if len(st.labels) != 0 and len(st.labels) != len(st.kids):
             unsup("with: mixed/tuple as targets")
         gi = 0
@@ -291,7 +268,7 @@ def infer_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
-    # 赋值目标的静态类型（空容器字面量的期望类型来源）。推不出返回空串。
+    # Static type of an assignment target (empty string if unknown).
     if is_name_expr(tg):
         nm: str = head_args(tg.head)
         vi: int = env.find(nm)
@@ -309,7 +286,7 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
             if ci_t >= 0:
                 return m.imports.constants[ci_t].ty
             return ""
-        # cov-class：类名接收者的类属性写（`C.x = v`；类名不是可求值的值）。
+        # Class-name receiver write (C.x = v); class names are not values.
         rcn: Node = tg.kids[0]
         if is_name_expr(rcn):
             ccn: str = head_args(rcn.head)
@@ -319,7 +296,7 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
                     return cls_cattr_ty(m.imports, m.imports.registry.items[ccin], attr)
                 return ""
         bty: str = expr_type(m, env, tg.kids[0])
-        # 类对象值接收者（@classmethod 的 cls.attr 写）的类型 = 类属性类型。
+        # Class-object receiver write (cls.attr = v in @classmethod).
         if bty.startswith("type["):
             cct: int = cls_find(m.imports, bty[5:len(bty) - 1])
             if cct >= 0 and cls_cattr_owner(m.imports, m.imports.registry.items[cct], attr) >= 0:
@@ -341,12 +318,10 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
         return container_elem_ty(m.imports, bt)
     return ""
 
-# ── 语句降级 ────────────────────────────────────────────────────────
-# ──类实例下标写（__setitem__ vcall）的公共发射 ──────────────────
 def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
                     bt: str, lk: int) -> None:
-    # 求值次序为右值（调用方已求值）、基址、键。
-    # 实参按形参类型 coerce。lk=0 用自有方法表，lk=1 用继承展开表（lk_*）。
+    # Order: rhs (already evaluated), base, key. Coerce args to declared param
+    # types. lk=0 uses own methods, lk=1 uses inherited flattened table (lk_*).
     ci: Cls = Cls(-1, "")
     if lk == 1:
         ci = m.imports.registry.items[cls_find(m.imports, bt)]
@@ -381,10 +356,9 @@ def gen_cls_setitem(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
 
 def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if len(tg.kids) == 2 and mod_is_environ_ref(m.imports, tg.kids[0]) and not is_slice_node(tg.kids[1]):
-        # os.environ[k] = v：原下标写序是调用方先算右值 v、再算基址与键（见下方
-        # dict 分支注释）。这里右值已算好，只求值一次键并直写进程环境，不构造
-        # 临时快照 dict，也不对快照调 pa_dict_set。调用方 gen_assign_to 已因
-        # 基址 may_reenter 对 v 做 pin_borrow，键求值期间 v 保持存活。
+        # os.environ[k] = v: rhs is already evaluated and pinned by caller if base
+        # may reenter. Evaluate key once and write directly to process env without
+        # allocating a temporary snapshot dict.
         kty0: str = expr_type(m, env, tg.kids[1])
         kv0: int = gen_expr(m, f, env, tg.kids[1])
         kv0 = coerce(m, f, kv0, kty0, IR_STR)
@@ -397,8 +371,7 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         return
     ptr_elem_ty: str = ty_ptr_inner(base_ty)
     if ptr_elem_ty != "":
-        # C 指针下标写 p[i] = v（stage0 PtrStore：先判空、再 *(p+i)）。
-        # 值已在调用方求值（stage0 同序），这里只补基址/下标。
+        # C pointer store p[i] = v: rhs already evaluated; null-check then *(p+i).
         if struct_find(m.semantic.c_imports, ptr_elem_ty) >= 0:
             unsup("ptr[struct] scalar store " + ptr_elem_ty)
         base_p: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
@@ -410,9 +383,9 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         ptr_elem_store(m, f, base_p, idx_p, v, ptr_elem_ty)
         return
     if ty_is_cls(m.imports, base_ty) or pymodcls_is_ty(m.imports, base_ty):
-        # 实例下标写入调用 __setitem__（含切片赋值 a[i:j] = v，键经 slice 构造）。
-        # 自有方法优先；继承来的 __setitem__ 走 lk_* 展开表（子类
-        # 实例的 vtable 槽指向基类实现，按声明类形参类型 coerce）。
+        # Instance __setitem__ (including slice assignment). Own methods take
+        # priority; inherited ones use the lk_* flattened table and coerce to the
+        # declaring class's parameter types.
         if iter_m_total(m.imports, base_ty, "__setitem__", 2):
             gen_cls_setitem(m, f, env, tg, v, vty, base_ty, 0)
             return
@@ -422,8 +395,8 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
             return
         unsup("subscript base type (assignment) " + base_ty)
     if len(tg.kids) == 2 and is_slice_node(tg.kids[1]):
-        # 切片赋值允许 list、tuple 和 unknown 目标。
-        # RHS list/tuple/str/unknown（str 先 pa_str_to_list 转 list[str]）。
+        # Slice assignment allows list, tuple, and unknown targets.
+        # Str RHS is converted via pa_str_to_list first.
         if (ty_is_list_ty(base_ty) == 0 and ty_is_tuple_ty(base_ty) == 0 and
                 base_ty != "unknown"):
             unsup("slice assign base " + base_ty)
@@ -444,12 +417,12 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
                        [obj0, st1, en1, sp1, src0])
         return
     if m.semantic.types.dict_key(base_ty) != "":
-        # 先求基址，再求键；调用 pa_dict_set 前保留堆键和堆值。
+        # Evaluate base then key; retain heap key and value before pa_dict_set.
         key_ty: str = m.semantic.types.dict_key(base_ty)
         value_ty: str = m.semantic.types.dict_value(base_ty)
         dict_base: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         kt0: str = expr_type(m, env, tg.kids[1])
-        # 显式标注字典的下标写入按键/值声明类型拒编；未标注开放容器仍可宽化。
+        # Explicitly annotated dicts enforce key/value types; unannotated dicts widen.
         dict_open: bool = is_name_expr(tg.kids[0]) and not name_declared_ann(m, f, env, head_args(tg.kids[0].head))
         if not dict_open:
             if key_ty != "unknown":
@@ -459,9 +432,8 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         key: int = gen_expr(m, f, env, tg.kids[1])
         key = coerce_receiver(m, f, key, kt0, key_ty)
         v = coerce_receiver(m, f, v, vty, value_ty)
-        # stage0 expr_assign_target 的 dict 写：move_fresh 成功则把临时栈
-        # 那份引用转给容器，否则 retain_elem(v, own_kind(元素类型)) —— 再按
-        # vreg 静态类型分派（堆 rc_inc / unknown 注册表 retain / 标量无动作）。
+        # Dict store transfers fresh temp ownership to the container; otherwise
+        # retain by vreg static type (heap rc_inc, unknown rc_inc_unknown, scalar no-op).
         if take_owned_fresh(m, f, key, key_ty, dict_vty(f, key)) == 0:
             retain_dict_elem(m, f, key, key_ty)
         if take_owned_fresh(m, f, v, value_ty, dict_vty(f, v)) == 0:
@@ -469,9 +441,8 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         e_call_rt_void(m, f, "pa_dict_set", [dict_base, key, v])
         return
     if base_ty == "unknown":
-        # T-COV B15：unknown 接收者的下标写走运行期 pa_any_setindex
-        # （stage0 expr_assign_target 的 !ot || Unknown 分支）：float 值先
-        # CPYFLOAT 装箱；新值所有权按 "容器持有一份引用" 交接。
+        # Unknown-receiver subscript store uses pa_any_setindex; box float values
+        # and hand one reference to the container.
         base_u: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         ktu: str = expr_type(m, env, tg.kids[1])
         idx_u: int = gen_expr(m, f, env, tg.kids[1])
@@ -496,20 +467,20 @@ def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
     lk0: int = seq_list_kind(m.imports, base_ty)
     if lk0 < 0:
         unsup("subscript base type (assignment) " + base_ty)
-    # stage0 的下标写入求值序：值（调用方已算）→ 基址 → 下标。
+    # Subscript store evaluation order: rhs (caller), base, index.
     base: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
     ity_w: str = expr_type(m, env, tg.kids[1])
     idx: int = gen_expr(m, f, env, tg.kids[1])
     idx = coerce_index_i64(m, f, idx, ity_w)
     stored_ty: str = vty
     if elem_ty == "unknown" and vty == IR_FLOAT:
-        # 未知元素域写入：float 必须装箱（stage0 coerce(float, unknown)）。
+        # Box float when storing into an unknown element domain.
         v = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
         rc_temp_push_unknown(m, f, v)
         fresh_add(f, v)
         stored_ty = "unknown"
     else:
-        # 显式标注列表的下标写入按元素声明类型拒编；未标注开放容器仍可宽化。
+        # Explicitly annotated lists enforce element type; unannotated lists widen.
         if elem_ty != "unknown" and vty != IR_NONE:
             if not (is_name_expr(tg.kids[0]) and not name_declared_ann(m, f, env, head_args(tg.kids[0].head))):
                 check_dynamic_list_alias(vty, elem_ty)
@@ -525,8 +496,7 @@ def gen_assign_sequence(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
 
 def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     attr: str = tg.head[11:len(tg.head) - 1]
-    # 纯 Python 模块全局写回（util.base = 20 / lib.value = "new"）：
-    # extern 全局 store，所有权口径与模块全局写入一致。
+    # Write back to a pure Python module global via extern store.
     mod_w: str = pymod_node_module(m.imports, tg.kids[0])
     if mod_w != "":
         ci_w: int = pymod_const_idx(m.imports, mod_w, attr)
@@ -536,7 +506,6 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
         v = coerce(m, f, v, vty, ty_w)
         pymod_access(m, f, tg.kids[0], mod_w, attr, ty_w, v)
         return
-    # cov-class：类名接收者的类属性写（stage0 class_attr_store 口径）。
     receiver: Node = tg.kids[0]
     if receiver.kind == "LEAF" and receiver.head.startswith("Name("):
         class_name: str = head_args(receiver.head)
@@ -544,22 +513,21 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
         if class_idx >= 0:
             cls_cattr_store(m, f, m.imports.registry.items[class_idx], attr, v, vty)
             return
-    # C 全局变量写回（.cpya 的 extern var）：c.optind = 7。
     if m.semantic.c_imports.aliases and receiver.kind == "LEAF" and receiver.head.startswith("Name("):
         cvi: int = cabi_member(m, tg, env, 0)
         if cvi >= 0 and m.semantic.c_imports.rows[cvi].signature == "#V":
             cabi_store_extern(m, f, m.semantic.c_imports.rows[cvi].value, v)
             return
     bt: str = expr_type(m, env, tg.kids[0])
-    # 类对象值接收者的类属性写（@classmethod 的 cls.attr = v）：
-    # 按运行期类对象同一性派发（无派生覆盖时退化为静态 COW 存储）。
+    # cls.attr = v dispatches by runtime class object identity (or static COW
+    # storage when no subclass overrides it).
     if bt.startswith("type["):
         type_idx: int = cls_find(m.imports, bt[5:len(bt) - 1])
         if type_idx >= 0 and cls_cattr_owner(m.imports, m.imports.registry.items[type_idx], attr) >= 0:
             class_value: int = gen_expr(m, f, env, tg.kids[0])
             cls_cattr_store_dyn_cls(m, f, m.imports.registry.items[type_idx], attr, v, vty, class_value)
             return
-    # struct/ptr[struct] 字段写（值已算；基址随后求值）。
+    # struct/ptr[struct] field store: value already evaluated, base next.
     sbw: str = struct_base_ty(m.semantic.c_imports, bt)
     if sbw != "":
         write_field: CField = struct_field(m.semantic.c_imports, sbw, attr)
@@ -571,11 +539,10 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
         return
     ci: int = cls_find(m.imports, ty_opt_strip(bt))
     if ci < 0:
-        # 模块类实例的注解字段写入（field.set + retain/dec 口径）。
         pci: int = pymodcls_by_ty(m.imports, ty_opt_strip(bt))
         if pci >= 0:
             if pymodcls_field_ty(m.imports, pci, attr) == "" and m.imports.layouts[pci].dynamic == 1:
-                # 动态属性类：静态字段缺失 → 运行期 dict 写（AttrSet）。
+                # Dynamic-attr class: missing static field falls back to runtime dict (AttrSet).
                 pymodcls_dyn_set(m, f, env, tg, v, vty, attr)
                 return
             pymodcls_field_set(m, f, env, tg, v, vty, pci, attr)
@@ -586,13 +553,12 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
         unsup("attribute assignment base " + bt)
     field_idx: int = cls_field_find(m.imports.registry.items[ci], attr)
     if field_idx < 0:
-        # property setter —— 写属性走 setter 槽（vcall）。
         if prop_setter_idx(m.imports.registry.items[ci], attr) >= 0:
             call_prop_setter(m, f, env, tg.kids[0], v, vty, m.imports.registry.items[ci], attr)
             return
         gen_attr_dyn_store(m, f, env, tg, v, vty, ci, attr)
         return
-    # stage0 的字段写入求值序：值（调用方已算）→ 基址。
+    # Field store evaluation order: value (caller), base.
     fty: str = m.imports.registry.items[ci].field_tys[field_idx]
     if bad_elem_ty(m.imports, vty, fty) == 1:
         promoted_f: int = promote_container_pa(m, f, v, vty, fty)
@@ -611,8 +577,7 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
 def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: str) -> None:
     slot_ty: str = f.slot_ty[s]
     dyn_assign_check(m, f, v, vty, slot_ty)
-    # cov：容器元素跨数值域（list[int] -> list[big] 等）逐元素重建
-    # （stage0 expr_assign_target 的 bad_elem + promote_container）。
+    # Rebuild container element-by-element across numeric domains (e.g. int->big).
     if bad_elem_ty(m.imports, vty, slot_ty) == 1:
         promoted: int = promote_container_pa(m, f, v, vty, slot_ty)
         if promoted < 0:
@@ -626,29 +591,27 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
         if vi >= 0:
             decl_cross_guard(vty, env.tys[vi], "variable '" + nm + "'")
     v = coerce_declared(m, f, v, vty, slot_ty, 1 if env_ann_has(env, nm) else 0, ann_ok)
-    # coerce 可能换域（unknown→float 解盒 / float→unknown 装箱）；后续槽类型
-    # 回退与 RC 记账必须按 vreg 的实际静态类型判断，否则声明槽会被误降级。
+    # Coercion can change domain (unbox/box); track slot fallback and RC using
+    # the resulting vreg's actual static type, not the declared/AST type.
     vt_after: str = fn_vty(f, v)
     if vt_after != "":
         vty = vt_after
-    # 已特化的非堆槽接收到 unknown 或堆值时，
-    # 特化失效回退 unknown（槽声明类型随之改动，记 slot_unknown）。之后
-    # 本条 store 与所有后续写点都按 unknown 槽口径记账（retain/旧值释放/
-    # 出口释放全走注册表 dec）。
+    # Storing an unknown or heap value into a specialized non-heap slot reverts
+    # the slot to unknown (slot_unknown). All subsequent stores and releases
+    # then use registry-based retain/dec.
     if slot_ty != "unknown" and is_heap(m.imports, slot_ty) == 0 and \
             (vty == "unknown" or vty == "" or is_heap(m.imports, vty) == 1):
         f.slot_ty[s] = "unknown"
         slot_ty = "unknown"
         f.ownership.mark_dynamic(s)
-    # 0.953：unknown 动态槽保持动态域表示，不在写点状态机里升级成标量；
-    # 否则跨分支写点会按不同表示混用同一槽（None/bool 未装箱泄漏成 0）。
+    # Keep unknown slots in dynamic representation; never promote them to scalar
+    # at a store site or divergent branches will mix boxed and unboxed values.
     upgraded: bool = False
     if slot_ty == "unknown":
-        # M4：stage0 store_slot 的 unknown 槽分支同样置 slot_unknown。
+        # Unknown slot store also marks slot_unknown.
         f.ownership.mark_dynamic(s)
-        # 写入 unknown 槽时维护所有权：
-        # 槽持有一份引用（fresh 堆值 take；unknown 源 rc_inc_unknown；堆源
-        # rc_inc；标量源不 retain），覆盖旧值前按注册表释放。
+        # Unknown slot holds one owned ref (take fresh heap, retain unknown/heap,
+        # scalar no-op) and releases the previous value via registry dec.
         moved: bool = False
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
@@ -662,25 +625,24 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
         old_unknown: int = e_load_slot(m, f, s, slot_ty)
         e_store_slot(m, f, s, v)
         rc_dec_unknown(m, f, old_unknown)
-        # stage0 slot_owned：只有「搬走/堆源/unknown 源」算槽持有引用。
+        # Slot owns a ref only when value was moved or came from heap/unknown.
         if moved or vty == "unknown" or vty == "" or is_heap(m.imports, vty) == 1:
             f.ownership.acquire(s)
         return
     if is_heap(m.imports, slot_ty):
-        # 堆局部槽持有引用：fresh 值 take 转移，否则 retain；覆盖前 dec 旧值。
+        # Heap local slot takes fresh values or retains borrowed ones; dec old value.
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
             f.rc_pushes -= 1
         elif vty == "unknown" or vty == "":
-            rc_inc_unknown(m, f, v)   # stage0 retain_for_store 的 unknown 源分支
+            rc_inc_unknown(m, f, v)   # unknown source retain
         else:
             rc_inc(m, f, v)
         if vty == "" or is_heap(m.imports, vty) == 0:
-            f.ownership.mark_dynamic(s)   # stage0 store_slot 的 !ir_is_heap(src) 口径
+            f.ownership.mark_dynamic(s)   # non-heap source
         old_heap: int = e_load_slot(m, f, s, slot_ty)
         e_store_slot(m, f, s, v)
-        # R-COV：可选异常槽（Exception | None）按 stage0 的槽口径用
-        # 注册表 dec（slot 可能存标量 0/None）。
+        # Optional exception slot uses registry dec because it may hold scalar 0/None.
         if slot_ty == IR_EXC_OPT or f.ownership.dynamic[s] == 1:
             rc_dec_unknown(m, f, old_heap)
         else:
@@ -696,7 +658,7 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
     if gi < 0:
         unsup("assignment to unknown global " + nm)
     dyn_assign_check(m, f, v, vty, m.globals_t[gi])
-    # cov：容器元素跨数值域的全局写入同样逐元素重建。
+    # Rebuild container globals element-by-element across numeric domains.
     if bad_elem_ty(m.imports, vty, m.globals_t[gi]) == 1:
         promoted: int = promote_container_pa(m, f, v, vty, m.globals_t[gi])
         if promoted < 0:
@@ -717,18 +679,16 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
         v = coerce_receiver(m, f, v, vty, m.globals_t[gi])
     else:
         v = coerce(m, f, v, vty, m.globals_t[gi])
-    # B02：联合类型全局（stage0 文本 "A | B"，全局表在本轮按 unknown 口径
-    # 存储/释放）与 unknown 全局走同一 store 路径。
+    # Union-typed globals are stored and released using the unknown path.
     if m.globals_t[gi] == "unknown" or ty_union_domain(m.globals_t[gi]) == 1:
-        # unknown 全局按源类型决定 retain 口径（stage0 store_global）。
-        # cov：源类型口径取 **coerce 后 vreg 的静态类型**（stage0 用
-        # vreg_ty(v)）：float 装箱成 unknown、big 保持 big 等场合与 AST 类型不同。
+        # Retain decision uses the post-coercion vreg static type (not AST type),
+        # since boxing/promotion may have changed it.
         store_global_src(m, f, gi, v, fn_vty(f, v))
     else:
         store_global(m, f, gi, v)
 
 def check_decl_list_call(m: IrMod, f: IrFn, env: Env, call: Node) -> None:
-    # 显式标注 list 变量的 .append(x) 元素边界：仅静态预检，不改变求值顺序。
+    # Static element check for annotated list.append(x); preserves eval order.
     if call.kind != "CALL":
         return
     fks: list[Node] = maybe_grp(call, "func:")
@@ -749,7 +709,7 @@ def check_decl_list_call(m: IrMod, f: IrFn, env: Env, call: Node) -> None:
         nm = head_args(recv.head)
         declared = name_declared_ann(m, f, env, nm)
     elif is_attribute_expr(recv) and len(recv.kids) == 1:
-        # 显式标注字段（c.items / self.items）的 append 元素边界。
+        # Static element check for annotated field.append(x).
         attr: str = recv.head[11:len(recv.head) - 1]
         bt0: str = expr_type(m, env, recv.kids[0])
         ci: int = cls_find(m.imports, ty_opt_strip(bt0))
@@ -785,7 +745,6 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if tg.kind != "LEAF" or not tg.head.startswith("Name("):
         unsup("assignment target")
     nm: str = head_args(tg.head)
-    # T-COV-2：cell/env 写（lower_closure.capture_assign）。
     if capture_assign(m, f, nm, v, vty):
         return
     s: int = fn_slot_find(f, nm)

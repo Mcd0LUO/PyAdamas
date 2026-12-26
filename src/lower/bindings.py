@@ -1,9 +1,5 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# lower_stmt_z.py：作用域注解、循环目标绑定与删除。
-# 顺序契约：lower_stmt.py → lower_stmt_z.py → lower_raise.py → lower_stmt2.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 显式标注固定循环目标的类型，未标注目标可由使用证据细化。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Explicit annotations fix loop target types; unannotated targets may be refined by usage evidence.
 def env_ann_add(env: Env, name: str) -> None:
     if name not in env.ann:
         env.ann.append(name)
@@ -25,7 +21,7 @@ def ann_scan_locals(stmts: list[Node], env: Env) -> None:
             env_ann_add(env, head_args(target.head))
             continue
 
-        # 不跨入嵌套函数和类；try 的 else 单独保存在 elsebody。
+        # Do not cross into nested functions/classes; try else is stored separately in elsebody.
         if stmt.kind not in ("IF", "WHILE", "FOR", "TRY", "WITH", "MATCH"):
             continue
         for group in stmt.groups:
@@ -37,7 +33,7 @@ def ann_scan_locals(stmts: list[Node], env: Env) -> None:
 
 
 def for_target_ok(tg: Node) -> bool:
-    # 循环目标的窄化只覆盖名字和递归元组解包。
+    # Loop target narrowing covers only names and recursive tuple unpacking.
     if tg.kind == "SEQ" and tg.head == "Tuple":
         for child in tg.kids:
             if not for_target_ok(child):
@@ -47,9 +43,8 @@ def for_target_ok(tg: Node) -> bool:
 
 
 def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
-    # 循环目标的声明类型（tc_.type_of(f.target)；unknown 表示无标注）。
-    # 元组解包目标的类型 = 各元素类型组成的 tuple[...]（typecheck 的
-    # TupleExpr 类型口径）；缺类型元素按 unknown 补。
+    # Declared type of a loop target (unknown = unannotated). A tuple unpack target gets
+    # tuple[...] of element types; missing element types default to unknown.
     if tg.kind == "SEQ" and tg.head == "Tuple":
         ts: str = "tuple["
         i: int = 0
@@ -78,7 +73,7 @@ def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
 
 
 def for_unpack_elem_ty(imports_ctx: PyImportContext, ty: str) -> str:
-    # iter_elem 的窄子集：元组解包目标的逐元素来源类型。"" = 不可解包。
+    # Narrow iter_elem subset: per-element source type for tuple unpack targets. "" = not unpackable.
     if ty == "unknown" or ty == "" or ty == IR_NONE:
         return "unknown"
     if ty_is_cls(imports_ctx, ty) or pymodcls_is_ty(imports_ctx, ty):
@@ -107,9 +102,9 @@ def for_unpack_elem_ty(imports_ctx: PyImportContext, ty: str) -> str:
 
 
 def for_target_infer(m: IrMod, env: Env, tg: Node, ty: str) -> None:
-    # infer 阶段的 for 目标类型写入（typecheck stmt_for 的 collect_target_types
-    # + assign 窄子集）：ty = 本轮迭代元素类型；元组目标按 unpack_types 逐元素。
-    # infer 在槽分配之前，没有 IrFn（局部/全局都由 hoist 扫描决定），一律写 env。
+    # Inference-phase for target typing: ty = iteration element type; tuple targets go
+    # element-wise. Inference runs before slot allocation (no IrFn; locals/globals come
+    # from hoist scanning), so it always writes env.
     if tg.kind == "SEQ" and tg.head == "Tuple":
         k: int = len(tg.kids)
         if ty_is_tuple_ty(ty) == 1:
@@ -145,8 +140,8 @@ def for_target_infer(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     if is_name_expr(tg):
         nmf: str = head_args(tg.head)
         if env_ann_has(env, nmf) and env.find(nmf) >= 0:
-            # P0：显式标注的声明类型不被 for 目标覆盖（typecheck 的
-            # 标注变量赋值走 coerce，槽类型不变；body 内按声明类型检查）。
+            # Explicitly annotated declared types are not overwritten by for targets
+            # (annotated assignment coerces; slot type unchanged; body checks declared type).
             return
         env.set(nmf, ty)
         return
@@ -155,10 +150,9 @@ def for_target_infer(m: IrMod, env: Env, tg: Node, ty: str) -> None:
 
 def for_target_set_env(m: IrMod, f: IrFn, env: Env, tg: Node, ty: str,
                        local_only: int) -> None:
-    # for 目标的类型写入（typecheck stmt_for 的 collect_target_types +
-    # assign 窄子集）：ty = 本轮迭代元素类型；元组目标按 unpack_types 逐元素。
-    # local_only=1 时只写局部槽名（全局循环变量不回写 env：全局静态
-    # 类型不随循环变量变）。
+    # For target typing: ty = iteration element type; tuple targets go element-wise.
+    # local_only=1 writes local slot names only (global loop variables are not written
+    # back to env: the global static type does not follow the loop variable).
     if tg.kind == "SEQ" and tg.head == "Tuple":
         k: int = len(tg.kids)
         if ty_is_tuple_ty(ty) == 1:
@@ -196,7 +190,7 @@ def for_target_set_env(m: IrMod, f: IrFn, env: Env, tg: Node, ty: str,
         if local_only == 1 and fn_slot_find(f, nm) < 0:
             return
         if env_ann_has(env, nm) and env.find(nm) >= 0:
-            # P0：显式标注目标：body 内按声明类型（store 点已按槽类型 coerce）。
+            # Explicitly annotated target: body uses the declared type (store sites already coerce).
             return
         env.set(nm, ty)
         return
@@ -204,9 +198,8 @@ def for_target_set_env(m: IrMod, f: IrFn, env: Env, tg: Node, ty: str,
 
 
 def for_target_infer_globals(m: IrMod, env: Env, tg: Node, ty: str) -> None:
-    # 模块级 for 目标的全局槽类型推断（hoist_globals + typecheck 的
-    # collect_target_types 口径）：与 for_target_infer 同形，但只登记模块级
-    # 全局（gfind；首次绑定才定型，与模块级其它绑定同口径）。
+    # Module-level for target global slot type inference: same shape as for_target_infer,
+    # but registers only module-level globals (gfind; fixed on first binding).
     if tg.kind == "SEQ" and tg.head == "Tuple":
         k: int = len(tg.kids)
         if ty_is_tuple_ty(ty) == 1:
@@ -248,16 +241,17 @@ def for_target_infer_globals(m: IrMod, env: Env, tg: Node, ty: str) -> None:
                 m.globals_t[gi] = ty
                 env.set(nm, ty)
                 if ty == "unknown":
-                    # P0：迭代源还是洞（list[unknown]）→ 记洞，供 refine_stmts
-                    # 在洞细化后回填；类型冲突导致的 unknown 不在此列（不得回填）。
+                    # Iteration source is still a hole (list[unknown]): record the hole for
+                    # refine_stmts backfill after hole refinement; unknown from type conflicts
+                    # is excluded.
                     m.loop_holes.add(nm)
             elif cur != ty:
-                # P0：显式标注的全局声明类型固定。
+                # Explicitly annotated global declared type is fixed.
                 if nm in m.annotated_globals:
                     env.set(nm, cur)
                     return
-                # declare：同名循环目标跨轮绑定不同具体类型 → 槽退化
-                # unknown（循环体仍按本轮元素类型检查）。
+                # Same-named loop target bound to different concrete types across iterations
+                # degrades the slot to unknown (body still checks the current element type).
                 if cur != "unknown" and ty != "unknown" and cur != IR_NONE and ty != IR_NONE:
                     m.globals_t[gi] = "unknown"
                     env.set(nm, "unknown")
@@ -270,9 +264,9 @@ def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
 
 
 def clear_target_name(m: IrMod, f: IrFn, nm: str, checked: int) -> None:
-    # delete_target(Name) 的 clear_slot：先 load 旧值 → store 0，再按
-    # 所有权判据释放旧值（外部审计批次：unknown 槽按 owned 判、堆槽按
-    # slot_unknown 走注册表 dec；借用槽（borrow_slots）不释放）。
+    # clear_slot for delete_target(Name): load old value -> store 0, then release the old
+    # value by ownership criteria (unknown slots by owned, heap slots by slot_unknown use
+    # registry dec; borrowed slots are not released).
     s: int = fn_slot_find(f, nm)
     if s >= 0:
         ty: str = f.slot_ty[s]
@@ -283,11 +277,11 @@ def clear_target_name(m: IrMod, f: IrFn, nm: str, checked: int) -> None:
             old = e_load_slot(m, f, s, ty)
         z0: int = e_const_int(m, f, 0)
         local_clear(m, f, s, z0)
-        # BoolOp 借用槽（st_->borrow_slots）不持有引用，不释放。
+        # BoolOp borrowed slots hold no reference; do not release.
         if s in f.ownership.borrowed:
             return
         if ty == "unknown":
-            # !ty || TyKind::Unknown —— owned 才释放，走注册表 dec。
+            # Unknown type: release only when owned, using registry dec.
             if s < len(f.ownership.acquired) and f.ownership.acquired[s] == 1:
                 rc_dec_unknown(m, f, old)
             return
@@ -304,25 +298,24 @@ def clear_target_name(m: IrMod, f: IrFn, nm: str, checked: int) -> None:
     oldg: int = e_load_global(m, f, gi, gty)
     zg: int = e_const_int(m, f, 0)
     e_store_global_raw(m, f, gi, zg)
-    # T==Unknown || globals[gi].maybe_unknown 走注册表 dec。selfhost 的
-    # IrMod 未建模 maybe_unknown（既有缺口），只能按 unknown 类型判。
+    # Unknown type or maybe_unknown global uses registry dec; IrMod does not model
+    # maybe_unknown yet, so only the type is checked.
     if gty == "unknown":
         rc_dec_unknown(m, f, oldg)
     elif is_heap(m.imports, gty) == True:
         rc_dec(m, f, oldg)
 
 def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # del 目标：名字（全局/局部槽）+ dict/下标/切片（同）；
-    # 属性删除仍 fail-closed。
+    # del targets: names (global/local slot), dict/index/slice; attribute deletion stays fail-closed.
     i: int = 0
     while i < len(n.kids):
         tg: Node = n.kids[i]
         if is_name_expr(tg):
             del_target_name(m, f, head_args(tg.head))
         elif tg.kind == "BIN" and tg.head == "Subscript":
-            # delete_target(Subscript)：先求值基址；dict 键分支 coerce 键
-            # 后 pa_dict_remove；list 切片分支 pa_list_slice_del（缺省端点
-            # INT64_MIN 哨兵）；list 下标分支 coerce 到 int 后 pa_list_del_index。
+            # delete_target(Subscript): evaluate the base; dict keys coerce then
+            # pa_dict_remove; list slice uses pa_list_slice_del (omitted bounds INT64_MIN
+            # sentinel); list index coerces to int then pa_list_del_index.
             bt: str = expr_type(m, env, tg.kids[0])
             if ty_is_dict_ty(bt):
                 kty: str = m.semantic.types.dict_key(bt)
@@ -350,9 +343,8 @@ def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             else:
                 unsup("del target")
         elif is_attribute_expr(tg):
-            # 属性删除（Attribute 分支）——
-            # property deleter 按声明类的 @del: 槽发 vcall；普通字段写 None
-            # （store_field 的 retain/旧值释放口径）。
+            # Attribute deletion: property deleter emits vcall on the declaring class
+            # @del: slot; plain fields store None (store_field retain/old-value release).
             attr_d: str = tg.head[11:len(tg.head) - 1]
             bt_d: str = ty_opt_strip(expr_type(m, env, tg.kids[0]))
             ci_d: int = cls_find(m.imports, bt_d)

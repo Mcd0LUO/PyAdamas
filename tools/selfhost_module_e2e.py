@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""tools/selfhost_module_e2e.py -- R73 自举模块编译链验收（原「接受但链接失败」用例）。
+"""tools/selfhost_module_e2e.py -- selfhost module compile-chain acceptance (the old "accepted but link fails" cases).
 
-背景：R72 矩阵（tools/selfhost_fallback_matrix.py）里 tests/run 767 例中，自举 seed
-canonical 接受但产物链接失败 98 例：97 例缺 pyadamas$<mod>$v$0$ 模块符号（纯 Python
-stdlib 模块没有模块编译链）+ 1 例汇编错误。R73 在自举驱动侧补了模块编译链
-（selfhost/pc_mod.py：入口 .s 模块符号闭包 -> 递归模块模式发射/汇编/缓存 -> 链接）。
+Background: in the fallback matrix of tests/run (767 cases), the selfhost seed canonical
+accepted but linking failed for 98 cases: 97 lacked pyadamas$<mod>$v$0$ module symbols
+(pure Python stdlib modules had no module compile chain) + 1 assembly error. The selfhost
+driver now has a module compile chain (selfhost/pc_mod.py: entry .s module symbol closure
+-> recursive module mode emit/assemble/cache -> link).
 
-本工具是该链的可复现验收：对每个候选用例
-  1) seed build -O0 出可执行（rc=3 = 模块链 fail-closed 回退信号，记 unsupported）；
-  2) seed 产物与 C++ stage0 build -O0 产物的 stdout+rc 逐字节对拍；
-  3) 用例内嵌 `# --- expect ---` 只作为第三方 oracle 参考（输出与 stage0 一致优先）。
+This tool is the reproducible acceptance for that chain: for each candidate case
+  1) seed build -O0 produces an executable (rc=3 = module chain fail-closed fallback signal,
+     recorded as unsupported);
+  2) seed output is compared byte-for-byte (stdout+rc) against reference-compiler build -O0 output;
+  3) the case's embedded `# --- expect ---` is only a third-party oracle reference (output
+     matching the reference compiler takes priority).
 
-候选来源：--from-matrix 给 matrix.json（取 pa_link_fail_files，口径与 R72 矩阵一致）；
-缺省先找 build/r72-fallback/matrix.json，没有则扫描 --cases 目录（seed canonical 接受
-且 asm 含模块符号者）。
+Candidate source: --from-matrix gives matrix.json (uses pa_link_fail_files, same method as
+the fallback matrix); otherwise look for build/r72-fallback/matrix.json, else scan the --cases
+directory (seed canonical accepts and asm contains module symbols).
 
---check-table：核对 selfhost/pc_mod.py 的 CLI_MOD_TABLE 与 src/driver/modules.cpp
-kModuleTable 里「登记了源文件」的条目完全一致（防两处模块表漂移）。
+--check-table: verify selfhost/pc_mod.py CLI_MOD_TABLE exactly matches entries with a
+registered source file in src/driver/modules.cpp kModuleTable (prevents module table drift).
 
-判定：parity_ok >= --min-pass（默认 20）且无过程性失败（build rc 既非 0 也非 3）-> rc=0；
-build 成功但输出不一致记 divergences（单独列出，属 canonical 语义面质量债），
-不影响达标判定但必须在报告里可见。
+Verdict: parity_ok >= --min-pass (default 20) and no process failures (build rc neither 0
+nor 3) -> rc=0; build success but output mismatch counts as divergences (listed separately,
+a canonical semantics quality debt), not affecting the pass verdict but must be visible in
+the report.
 
-退出码：0 = 达标；1 = 未达标；2 = 环境/参数错误。
+Exit code: 0 = passed; 1 = not passed; 2 = environment/argument error.
 """
 from compiler_layout import source_path
 import argparse
@@ -115,7 +119,7 @@ def base_env(work):
 
 
 def check_table():
-    """CLI_MOD_TABLE（selfhost/pc_mod.py）== modules.cpp 里有源文件的条目。"""
+    """CLI_MOD_TABLE (selfhost/pc_mod.py) == entries with source files in modules.cpp."""
     cpp = read_text(os.path.join(ROOT, "src", "driver", "modules.cpp"))
     want = []
     for m in re.finditer(r'\{"([^"]+)", ModuleKind::(\w+), "([^"]*)", "([^"]*)"\}', cpp):

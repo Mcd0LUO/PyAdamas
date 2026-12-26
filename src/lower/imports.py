@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_import.py —— 导入与 native 表前置。
-# 顺序契约：lower_import.py → lower_native.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
                   seq: list[int], nm: str, ty: str, ctx: str) -> None:
@@ -14,12 +11,12 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
     i: int = 0
     while i < len(names):
         if names[i] == nm:
-            # 空 list 洞（""）与具体写点共存时取具体类型（join
-            # 口径 list[hole] ∪ list[T] = list[T]）；两个洞仍待使用点回填。
+            # Empty list hole ("") with a concrete write takes the concrete type
+            # (join list[hole] U list[T] = list[T]); two holes still await use-point backfill.
             if tys[i] == "" and ty != "":
                 tys[i] = ty
                 return
-            # B01：unknown 写点吸收（None join / object 域）；两侧都安全。
+            # unknown write absorbs (None join / object domain); safe on both sides.
             if ty == "unknown":
                 tys[i] = "unknown"
                 return
@@ -37,8 +34,8 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
 
 
 def imp_ann_ty(scope_ctx: PyImportContext, n: Node) -> str:
-    # 局部变量注解的安全解码（只覆盖 ann_ty 的形态；其它返回 "" = 未知，
-    # 不 fail-closed —— 该局部名只有参与隐式字段定型时才要求已知）。
+    # Safe decoding of local variable annotations (covers only ann_ty shapes; other forms return ""
+    # = unknown, not fail-closed; the local name only needs a known type for implicit field inference).
     h: str = n.head
     if n.kind == "LEAF":
         if h == "Constant(None)":
@@ -121,8 +118,8 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                         tg: Node = st.groups[j].kids[0]
                         at: str = attr_self_name(tg)
                         if at != "" and cls_field_find(ci, at) < 0:
-                            # self.x: T 已提供布局；重赋值在 gen_assign_attr 按 T 检查，
-                            # 不再要求其 RHS 也能由预扫描的有限表达式子集推断。
+                            # self.x: T already provides layout; reassignment is checked against T in
+                            # gen_assign_attr and no longer requires RHS inference by the prescan subset.
                             field_i: int = imp_env_find(names, at)
                             if field_i >= 0 and hint[field_i] == 2:
                                 j += 1
@@ -137,7 +134,7 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                             imp_add_write(ci, names, tys, hint, seq, at, vty,
                                           ci.name + "." + at)
                     j += 1
-                # 仅空列表可延后定型；多态局部合并失败的空串仍拒绝。
+                # Only empty lists may defer typing; the empty string from a failed polymorphic local join still rejects.
                 rhs: Node = grp(st, "value:")[0]
                 vt: str = imp_use_expr_ty(imports_ctx, rhs, pn, pt, ns, ts)
                 if rhs.kind == "SEQ" and rhs.head == "List" and len(rhs.kids) == 0:
@@ -150,7 +147,7 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                             imp_env_set(ns, ts, head_args(tg2.head), vt)
                     j += 1
             elif h == "AnnAssign":
-                # G21：局部注解绑定（UMap.rehash 的 nb：list[int] 等）。
+                # Local annotation binding (e.g. UMap.rehash nb: list[int]).
                 tg0: Node = grp(st, "target:")[0]
                 if is_name_expr(tg0):
                     ag0: list[Node] = maybe_grp(st, "annotation:")
@@ -166,7 +163,7 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                               " annotation " + ty2)
                     imp_add_write(ci, names, tys, hint, seq, at2, ty2,
                                   ci.name + "." + at2)
-                    hint[imp_env_find(names, at2)] = 2  # 已标注，仅预扫描期间区分。
+                    hint[imp_env_find(names, at2)] = 2  # Annotated; distinguishes only during prescan.
             elif h == "AugAssign":
                 at3: str = attr_self_name(grp(st, "target:")[0])
                 if at3 != "" and cls_field_find(ci, at3) < 0:
@@ -204,7 +201,7 @@ def imp_mark_ext_target(kids: list[Node], out: list[str]) -> None:
 
 
 def imp_collect_ext(stmts: list[Node], out: list[str]) -> None:
-    # 全模块外部字段写（接收者不是字面 self）→ 记 bad，放弃定型。
+    # Module-wide external field writes (receiver is not literal self) -> mark bad, skip inference.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -259,15 +256,15 @@ def imp_sort_names(ns: list[str]) -> list[str]:
 
 
 def imp_scan_class(imports_ctx: PyImportContext, ci: Cls, ext: list[str]) -> None:
-    # 第一遍（准备）：收集写点证据。空 list 初值记成「类型洞」（ty=""），
-    # 等 imp_infer_holes 从使用点回填后，再由 imp_layout_class 定稿布局。
+    # First pass: collect write-site evidence. An empty list initializer is a type hole (ty=""),
+    # backfilled from use points by imp_infer_holes, then finalized in imp_layout_class.
     names: list[str] = []
     tys: list[str] = []
     hint: list[int] = []
     seq: list[int] = []
     j: int = 0
     while j < len(ci.method_defs):
-        # G21：每个方法独立的局部名类型表（形参表之外）。
+        # Per-method local name type table (beyond the param list).
         ns: list[str] = []
         ts: list[str] = []
         imp_scan_stmts(imports_ctx, grp(ci.method_defs[j], "body:"), ci, ci.method_pnames[j],
@@ -299,7 +296,7 @@ def imp_layout_class(ci: Cls) -> None:
     tys: list[str] = ci.imp_tys
     hint: list[int] = ci.imp_hint
     seq: list[int] = ci.imp_seq
-    # 布局：显式字段（已有）→ 可定型隐式字段（字典序）→ 不可定型（首写序）。
+    # Layout: explicit fields (existing) -> inferable implicit fields (lexicographic) -> non-inferable (first-write order).
     hn: list[str] = []
     i: int = 0
     while i < len(names):
@@ -325,12 +322,11 @@ def imp_layout_class(ci: Cls) -> None:
                 ci.field_tys.append(tys[k2])
         i += 1
 
-# ── G21：隐式字段空 list 类型洞的使用点回填 ─────────────────────────
-# typecheck 口径：`self.x = []` 初值类型是 list[fresh_hole]，使用点
-# （append 实参 / 元素写点）原地填洞； hint 迭代收敛后字段按可定型布局。
-# 本实现是单遍静态近似：扫所有类方法与模块函数的方法体（维护局部名类型表），
-# 取「元素使用点」（append 实参）的类型证据；证据唯一 → 回填 list[T]；
-# 无证据 / 证据不一致（多态）→ fail-closed，绝不猜。
+# Use-point backfill of implicit-field empty-list type holes.
+# Matches typecheck: `self.x = []` starts as list[fresh_hole]; use points (append arg /
+# element write) fill the hole in place; this is a single-pass static approximation that scans
+# all class methods and module functions for append-arg type evidence; unique evidence -> list[T],
+# no evidence or inconsistent (polymorphic) evidence -> fail-closed.
 def imp_init_fn_table(imports_ctx: PyImportContext, body: list[Node]) -> None:
     # Field inference runs before full signatures exist. Preserve first binding.
     imports_ctx.declared_returns.clear()
@@ -356,8 +352,8 @@ def imp_env_find(ns: list[str], nm: str) -> int:
     return -1
 
 def imp_env_set(ns: list[str], ts: list[str], nm: str, ty: str) -> None:
-    # 使用点扫描的局部名类型表：重复绑定同类型保持；不同类型/未知 → 记未知
-    # （保守：后续证据不采信，宁可 fail-closed）。
+    # Use-point local name type table: same-type rebinding is kept; different/unknown type -> unknown
+    # (conservative: later evidence is ignored, fail-closed).
     i: int = imp_env_find(ns, nm)
     if i < 0:
         ns.append(nm)
@@ -446,7 +442,7 @@ def imp_binary_ty(imports_ctx: PyImportContext, op: str, lt: str, rt: str) -> st
 
 def imp_use_expr_ty(imports_ctx: PyImportContext, n: Node, pn: list[str],
                     pt: list[str], ns: list[str], ts: list[str]) -> str:
-    # 使用点扫描的最小静态类型（只服务「append 实参类型」证据；推不出返回 ""）。
+    # Minimal static type for use-point scanning (only for append-arg evidence; "" if unknown).
     k: str = n.kind
     h: str = ""
     nm: str = ""
@@ -682,7 +678,7 @@ def imp_hole_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], pn: lis
                         ns: list[str], ts: list[str], hci: list[int],
                         hfi: list[int], cand: list[str],
                         multi: list[int], top: int) -> None:
-    # top=1：模块顶层语句（使用全局名类型表；函数/类体由调用方另行扫描）。
+    # top=1: module top-level statements (uses the global name type table; function/class bodies are scanned separately).
     i: int = 0
     j: int = 0
     j2: int = 0
@@ -734,8 +730,8 @@ def imp_hole_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], pn: lis
                     tty = IR_STR
                 else:
                     tty = container_elem_ty(imports_ctx, ity)
-                # 模块链：bytes 迭代元素是单字节 int（hashlib/hmac 的
-                # `for b in data: self.data.append(b)` 隐式字段洞证据）。
+                # Module chain: bytes iteration yields single-byte ints (evidence for hashlib/hmac
+                # `for b in data: self.data.append(b)` implicit field hole).
                 if ity == "bytes":
                     tty = IR_INT
             tgs = maybe_grp(st, "target:")
@@ -754,7 +750,7 @@ def imp_hole_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], pn: lis
 def imp_hole_scan_all(m: IrMod, body: list[Node], hci: list[int],
                       hfi: list[int], cand: list[str],
                       multi: list[int]) -> None:
-    # 隐式字段类型洞的使用点扫描（全部类方法 + 模块函数 + 模块顶层）。
+    # Use-point scan for implicit field type holes (all class methods + module functions + module top level).
     i: int = 0
     j: int = 0
     ci: Cls = Cls(-1, "")
@@ -794,7 +790,7 @@ def imp_hole_scan_all(m: IrMod, body: list[Node], hci: list[int],
 
 
 def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
-    # 空 list 隐式字段的类型洞回填：扫全模块使用点，单态证据唯一才回填。
+    # Backfill empty-list implicit field holes: scan all module use points, fill only on unique monomorphic evidence.
     hci: list[int] = []
     hfi: list[int] = []
     cand: list[str] = []
@@ -841,8 +837,8 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
 
 
 def imp_field_hole_ann(n: Node) -> str:
-    # 类体字段注解的「裸容器」洞形态：list/dict（含大写别名）→ 容器基名；
-    # 其余（含带参数的容器、标量、类名）返回 ""。
+    # Bare container annotation hole shape on class fields: list/dict (incl. capitalized aliases) ->
+    # base container name; anything else (parameterized containers, scalars, class names) returns "".
     if is_name_expr(n):
         nm: str = head_args(n.head)
         if nm in ("list", "List"):
@@ -855,9 +851,9 @@ def imp_field_hole_ann(n: Node) -> str:
 
 
 def imp_field_hole_dirty(n: Node, fname: str) -> bool:
-    # 显式裸注解字段是否被「非空 list 字面量」的整值赋值覆盖过：这种写点
-    # 的类型证据不在 append 扫描范围内，若只按 append 回填可能把 list[int]
-    # 的赋值当成 list[T]（运行期静默错值），因此保持原注解。
+    # Whether an explicitly bare-annotated field is overwritten by a whole non-empty list literal:
+    # such write evidence is outside the append scan, so backfilling from append alone could treat
+    # a list[int] assignment as list[T] (silent runtime wrong value); keep the original annotation.
     k: str = n.kind
     if k == "LABELED" and (n.head == "Assign" or n.head[0:10] == "AugAssign("):
         j: int = 0
@@ -891,16 +887,17 @@ def imp_field_hole_dirty(n: Node, fname: str) -> bool:
             ii += 1
         j += 1
     return False
-# ── m4-parity：lang_gaps 模式（lang_gaps 判定的 canonical 复刻）──
+# lang_gaps mode (matches the reference lang_gaps decision).
 
 def imp_fill_field_holes(m: IrMod, body: list[Node]) -> None:
-    # 显式裸容器注解字段（`items：list`）的元素洞回填。typecheck
-    # 把裸 list 注解记成 fresh hole，由同类方法的 append/insert/extend 使用点
-    # 单类型收敛（字段读隔离：同类「先定义的方法」读、后定义的方法写）。
-    # 本实现复用隐式字段洞的扫描器：把待填字段临时登记进 imp_* 表（ty=""），
-    # 扫完全模块使用点后写回 field_tys，再移除临时项（布局里已有该显式字段，
-    # 不能重复追加）。证据缺失/多态/有整值覆盖写时保持原注解 list[unknown]，
-    # 不做全局拒编。
+    # Element hole backfill for explicitly bare container annotation fields (`items: list`).
+    # typecheck treats a bare list annotation as a fresh hole converged by same-class
+    # append/insert/extend use points (field read isolation: earlier-defined methods read,
+    # later-defined write). Reuse the implicit field hole scanner: temporarily register the field
+    # in the imp_* tables (ty=""), scan all module use points, write back to field_tys, then
+    # remove the temporary entry (layout already has this explicit field, so do not append again).
+    # Missing/polymorphic evidence or a whole-value overwrite keeps list[unknown] without a global
+    # compile rejection.
     hint_ci: list[int] = []
     hint_nm: list[str] = []
     hint_fi: list[int] = []
@@ -977,7 +974,7 @@ def imp_fill_field_holes(m: IrMod, body: list[Node]) -> None:
             if cand[i] == "unknown" or imp_ty_ok(m.imports, cand[i]) == 1:
                 m.imports.registry.items[hint_ci[i]].field_tys[hint_fi[i]] = "list[" + cand[i] + "]"
         i += 1
-    # 移除临时洞项（逆序：删除只影响更后下标）。
+    # Remove temporary hole entries in reverse order (deletion only shifts later indices).
     i = len(hint_ci) - 1
     while i >= 0:
         ci4: Cls = m.imports.registry.items[hint_ci[i]]
@@ -993,21 +990,20 @@ def imp_fill_field_holes(m: IrMod, body: list[Node]) -> None:
         i -= 1
 
 
-# 判据：模块顶层某个 ClassDef 的**装饰器**是
-# dataclass 形态（Name(dataclass) / Attribute(.*.dataclass) / 这两种的 Call），
-# 且被编译文件是项目文件（非 stdlib //python3.x/ 路径）。canonical 输入都是显式
-# 项目文件，这里只复刻装饰器判据（stdlib 路径豁免不做）。命中后：
-# PYADAMAS_LANG_GAPS 显式指定时优先于按需模式，并通过 tt_compute 强制标签。
+# Criterion: a top-level ClassDef decorator is dataclass-shaped (Name(dataclass) /
+# Attribute(.*.dataclass) / a Call of either) in a project file (not a stdlib path). Only the
+# decorator criterion is replicated here (no stdlib path exemption). When matched:
+# explicit PYADAMAS_LANG_GAPS takes precedence over on-demand mode and forces tags via tt_compute.
 LG_FUNC_TY: str = "func(unknown=?, **unknown) -> unknown"
 LG_DC_NAME: str = "dataclass"
 
 def tt_env() -> int:
-    # PYADAMAS_TYPE_TAGS 三态：1 强制开 / 0 强制关 / 未设 -1。
+    # PYADAMAS_TYPE_TAGS tri-state: 1 force on / 0 force off / unset -1.
     v = os.getenv("PYADAMAS_TYPE_TAGS")
     if v == None:
         return -1
-    # 收窄成 str 再比字面量：Optional[str] == 字面量的 IR 形态
-    # （str | None 的 cmp.eq）会走指针比较（契约档语义），静态 str 才走内容比较。
+    # Narrow to str before literal comparison: Optional[str] == literal lowers to str | None
+    # cmp.eq pointer comparison, while a static str compares contents.
     v2: str = v
     if v2 == "1":
         return 1
@@ -1016,10 +1012,10 @@ def tt_env() -> int:
     return -1
 
 def tt_compute(m: IrMod, srcpath: str, program_tags: int) -> int:
-    # type_tags 优先级（canonical 单模块 = p.order
-    # 单元素口径）：lang_gaps 强制开 > env=1 > env=0 > 源码按需。
-    # 按需判据与 type_tags 判定一致：**源码包含** isinstance
-    # （不看 AST，注释/字符串命中同样开启 —— 误报代价只是 unknown 值多一个 tag 字）。
+    # type_tags priority (single module = p.order single-element rule): lang_gaps forced on >
+    # env=1 > env=0 > source on-demand. The on-demand criterion matches type_tags: the source
+    # contains isinstance (not AST-based; comments/strings also enable it; a false positive only
+    # adds a tag word to unknown values).
     if m.facts.language_gaps == 1 or program_tags == 1:
         return 1
     e: int = tt_env()
@@ -1031,8 +1027,7 @@ def tt_compute(m: IrMod, srcpath: str, program_tags: int) -> int:
     return 0
 
 def lg_is_dc_dec(d: Node) -> bool:
-    # 装饰器表达式 → 是否 dataclass（dataclass 装饰器判定同口径：
-    # 裸名、点号成员、以及这两种的调用形态）。
+    # Decorator expression -> is it dataclass (bare name, dotted member, or a call of either).
     n: Node = d
     if n.kind == "CALL":
         fk: list[Node] = maybe_grp(n, "func:")

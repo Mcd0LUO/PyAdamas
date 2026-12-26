@@ -105,12 +105,13 @@ def main() -> int:
     total = 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        # 隔离模块缓存，避免复用 %TEMP%/pyadamas-sh-modcache 里的过期 vtable。
+        # Isolate module cache to avoid reusing stale vtables from %TEMP%/pyadamas-sh-modcache.
         modcache = modcache_opt or (tmp_dir / "modcache")
         modcache.mkdir(parents=True, exist_ok=True)
         env["PYADAMAS_MODCACHE"] = str(modcache)
-        # 先把 Args/退出码用例的构建与普通用例一起并行编译，再按既定顺序逐个运行，
-        # 避免测试程序（文件/端口/stdin 类）并发执行引入行为差异。
+        # Build the args/exit-code cases in parallel with normal cases first, then run them
+        # in fixed order, avoiding behavioral differences from concurrent execution of test
+        # programs (file/port/stdin cases).
         folder = tmp_dir / "编译 smoke"
         folder.mkdir()
         source = folder / "参数 test.py"

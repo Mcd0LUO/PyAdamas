@@ -1,8 +1,4 @@
-// rt_hash.c —— sha256 的 C 实现，供 stdlib/hashlib.py 通过 intrinsic 调用。
-//
-// hashlib 的纯 PyAdamas 版本对每个字节做 Python 级运算，实测比 CPython 的
-// C 实现慢 5 倍左右；这里把压缩函数下沉到运行时，接口保持最小：
-//   __pa_sha256(data: bytes) -> bytes（32 字节摘要）
+// C SHA-256 backend for stdlib/hashlib.py (__pa_sha256 intrinsic).
 #include "rt_internal.h"
 
 static const uint32_t kSha256K[64] = {
@@ -97,14 +93,13 @@ PyAdamasStr* pa_sha256_digest(PyAdamasStr* data) {
         d[i * 4 + 2] = (char)(h[i] >> 8);
         d[i * 4 + 3] = (char)h[i];
     }
-    return str_seal_n(out, 32);  /* digest 是 bytes：pub == 字节数 */
+    return str_seal_n(out, 32);  /* bytes: pub == byte length */
 }
 
-/* 直接返回小写十六进制串，省掉 Python 侧的逐字节转换。 */
 PyAdamasStr* pa_sha256_hex(PyAdamasStr* data) {
     static const char kHex[] = "0123456789abcdef";
     PyAdamasStr* dig = pa_sha256_digest(data);
-    /* digest 和 hex 串是两次分配，dig 只在本帧 C 局部变量里。 */
+    /* dig stays only in a C local across the hex string allocation. */
     pa_gc_pin(dig);
     PyAdamasStr* out = str_alloc_raw(64);
     char* d = (char*)out->data;
@@ -113,7 +108,7 @@ PyAdamasStr* pa_sha256_hex(PyAdamasStr* data) {
         d[i * 2] = kHex[v >> 4];
         d[i * 2 + 1] = kHex[v & 15];
     }
-    str_seal_n(out, 64);  /* hex 串是 ASCII */
+    str_seal_n(out, 64);  /* ASCII */
     pa_gc_unpin(dig);
     pa_rc_dec(dig);
     return out;

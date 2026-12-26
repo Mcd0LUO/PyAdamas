@@ -1,17 +1,12 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 外部函数声明与类型映射。
-# 顺序契约：lower_pymod_methods.py → lower_cabi_types.py（由 tools/selfhost_manifest.py 拼接）。
-# ── R43-SPLIT-HEADER 结束 ──
-# 只读取安装中受支持的绑定；不把用户输入当库名、路径或汇编操作数。
-# 类型和符号归模块，链接参数归本次构建的依赖闭包。
-# 只对白名单内的标准库绑定开放安装路径；项目声明从源文件所在目录解析。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Only load allowlisted stdlib bindings; resolve project decls from the source directory.
+# Types/symbols belong to the module; link flags belong to the dependency closure.
 CABI_MODULES: list[str] = ["_curlc", "_tempfilec", "_shutilc", "zlib", "cblas"]
 CABI_LIBS: list[str] = ["curl", "z", "openblas"]
 CABI_GLUE: list[str] = ["curl_glue.c", "tempfile_glue.c", "shutil_glue.c", "gzip_glue.c"]
 
 def cabi_load_extern(m: IrMod, f: IrFn, enc: str) -> int:
-    # 编码 = "<种类字母>:<C 符号名>"。符号进模块级 extern var 池，
-    # 后端按 kind 选择读取宽度。
+    # Encoding "<kind>:<c_symbol>"; backend selects load width by kind.
     p: int = enc.find(":")
     if p <= 0 or p + 1 >= len(enc):
         unsup("cimport extern var encoding " + enc)
@@ -21,8 +16,7 @@ def cabi_load_extern(m: IrMod, f: IrFn, enc: str) -> int:
         unsup("cimport extern var symbol")
     gi: int = lower_symbol_index(m.facts.extern_vars, sym + "|" + kind)
     if kind.startswith("A"):
-        # records：T[N] 外部数组变量 = 符号地址（数组名退化），元素类型
-        # 交给 ptr[T] 下标路径；asm 的 load.extern 对 A 码发 leaq 而非装载。
+        # T[N] extern arrays use symbol address ("A" emits leaq instead of load).
         ety: str = cabi_elem_view_ir(cabi_array_elem_kind(kind))
         if ety == "":
             unsup("cimport extern array " + enc)
@@ -32,7 +26,6 @@ def cabi_load_extern(m: IrMod, f: IrFn, enc: str) -> int:
 
 
 def cabi_store_extern(m: IrMod, f: IrFn, enc: str, v: int) -> None:
-    # 按声明的 C 类型写回全局变量。
     p: int = enc.find(":")
     if p <= 0 or p + 1 >= len(enc):
         unsup("cimport extern var encoding " + enc)
@@ -92,28 +85,26 @@ def cabi_kind(table: CDeclarations, n: Node) -> str:
     if n.head == "Name(ptr)":
         return "b"
     if n.head[0:5] == "Name(" and head_args(n.head) in table.structs:
-        # 带字段的 C struct：已布局的按值种类记 "@"（cabi_function 展开成
-        # A<size>.<mask>; 的 SysV 分类码）；复杂布局未登记 -> 调用点拒编。
+        # Laid-out structs use "@" expanded to "A<size>.<mask>;" in cabi_function.
         if struct_find(table, head_args(n.head)) >= 0:
             return "@"
         return "?"
-    # Optional[str]：C 侧可空 char*（NULL 原样传；返回时 NULL -> None）。
+    # Optional[str] maps to nullable char* (NULL <-> None).
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
         if n.kids[0].head == "Name(Callable)":
             return cabi_cb_kind(table, n)
         if n.kids[0].head == "Name(Optional)" and n.kids[1].head == "Name(str)":
             return "S"
         if n.kids[0].head == "Name(ptr)":
-            # ptr[T]：C 侧就是地址（PyAdamas 侧是 Optional[int]）；接 list/bytes
-            # 缓冲区在调用点按实际类型传递。
+            # ptr[T] maps to C address (Optional[int]); list/bytes pass buffers at call sites.
             return "b"
-        # 未建模的声明可与可用接口共存；真正调用时必须拒绝未知 ABI。
+        # Unmodeled declarations may coexist, but calling an unknown ABI must fail closed.
         return "?"
     return "?"
 
 
 def cabi_cb_scalar_ok(k: str) -> bool:
-    # 回调参数和结果仅支持标量与指针。
+    # Callbacks support only scalar and pointer params/results.
     if k in ("i", "d", "u", "x", "X"):
         return True
     if k in ("h", "H", "W", "f", "B", "b"):
@@ -122,9 +113,7 @@ def cabi_cb_scalar_ok(k: str) -> bool:
 
 
 def cabi_cb_kind(table: CDeclarations, n: Node) -> str:
-    # .cpya 的 Callable[[P...], R] 回调参数：编码成
-    #   "C" + 两位参数个数 + 返回码 + 参数码...
-    # 跳板按这份签名把 C 侧两套寄存器搬进 PyAdamas 统一约定。
+    # Callable encodes as "C<2-digit argc><ret><args...>" for C-to-PyAdamas trampolines.
     if len(n.kids) != 2:
         unsup("cimport Callable shape")
     arg: Node = n.kids[1]
@@ -166,8 +155,7 @@ def cabi_cb_kind(table: CDeclarations, n: Node) -> str:
 
 
 def cabi_sig_chunks(sig: str) -> list[str]:
-    # 外层 ABI 串按实参切分：普通实参是一字符，回调实参是自描述的
-    # "C<两位个数><返回码><参数码...>"（长度 = 4 + 参数个数）。
+    # Split ABI string: 1 char per scalar/ptr arg, 4+n chars per callback arg.
     body: str = sig[1:]
     if len(body) > 0 and body[len(body) - 1] == "V":
         body = body[0:len(body) - 1]
@@ -194,7 +182,7 @@ def cabi_sig_chunks(sig: str) -> list[str]:
 
 
 def cabi_cb_arg_ty(k: str) -> str:
-    # Int32、UInt32 和指针按 int 校验；其余定宽数、浮点和布尔保留原类型。
+    # Int32/UInt32/pointers validate as int; other fixed-width, float, bool keep exact type.
     if k == "f":
         return IR_FLOAT
     if k == "B":
@@ -213,7 +201,7 @@ def cabi_cb_arg_ty(k: str) -> str:
 
 
 def cabi_cb_assignable(want: str, got: str) -> int:
-    # 未知类型暂不约束，整数仅允许无损加宽，可选指针兼容整数地址。
+    # Unknown stays unconstrained; ints allow lossless widening; Optional ptr accepts int.
     if got in ("unknown", ""):
         return 1
     if want == got:
@@ -225,7 +213,7 @@ def cabi_cb_assignable(want: str, got: str) -> int:
             return 1
         if got in ("u8", "u16"):
             return 1
-        # 指针回调形参可以接收带元素类型的地址。
+        # Pointer callback params accept typed element addresses.
         if got == "ptr" or got.startswith("ptr["):
             return 1
     if want == "i32" and (got in ("i8", "i16")):
@@ -244,7 +232,6 @@ def cabi_cb_assignable(want: str, got: str) -> int:
 
 
 def cabi_cb_check(m: IrMod, ch: str, got: str, key: str, argn: int) -> None:
-    # 验证函数值的形参和结果与声明的回调签名兼容。
     if not got.startswith("func("):
         unsup("cimport " + key + " argument " + str(argn) +
               ": callback expects a function, got " + got)
@@ -269,7 +256,7 @@ def cabi_cb_check(m: IrMod, ch: str, got: str, key: str, argn: int) -> None:
 
 
 def cabi_const_emit(m: IrMod, f: IrFn, enc: str) -> int:
-    # 常量编码 = "<类型字母>:<族标记><值>"（见 cabi_decls 的常量分支）。
+    # Constant encoding "<type_char>:<family_tag><value>".
     p: int = enc.find(":")
     if p < 0:
         unsup("cimport constant encoding " + enc)
@@ -286,7 +273,7 @@ def cabi_const_emit(m: IrMod, f: IrFn, enc: str) -> int:
         if digits.startswith("-"):
             return e_const_int(m, f, int(digits))
         if len(digits) > 3 and digits.endswith("u64"):
-            # 大无符号字面量：parser 的 "...u64" 后缀 -> u64 常量。
+            # Parser suffix "...u64" encodes large unsigned literals as u64 constants.
             return e_const_int_ty(m, f, parse_u64_text(digits[0:len(digits) - 3]), "u64")
         if ty == "W":
             return e_const_int_ty(m, f, parse_u64_text(digits), "u64")
@@ -302,8 +289,7 @@ def cabi_is_alias(m: IrMod, nm: str) -> bool:
 
 
 def cabi_member_ty(entry: CDeclaration) -> str:
-    # cimport 成员的类型：常量按声明类型（# 编码的族标记），
-    # extern var 按声明类型（#V 编码），函数无值类型。
+    # cimport member type: declared type for constants/extern vars, none for functions.
     sig: str = entry.signature
     if sig in ("#", "#V"):
         enc: str = entry.value

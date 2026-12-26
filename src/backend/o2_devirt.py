@@ -1,18 +1,6 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_devirt.py —— M4 新增段（虚调用去虚拟化 devirt）。
-# 复刻 stage0 cpp-final:src/backend/vcall_inline.cpp 的 gen_guarded_vcall 在 -O2（INLINE_OPT
-# 默认开）下的两类发射形态：
-#   ① 叶子整数方法内联（int_leaf：const / 单字段 / 两字段 add·sub·mul）；
-#   ② INLINE_OPT P2 守卫直调（monomorphic/dimorphic ≤32 指令 ≤4 块的小方法）。
-# 守卫比较 vtable 槽里的**实际实现指针**（与 stage0 同一安全论证：指针相同 ⇒
-# 慢路径会调到同一入口 ⇒ 快路径与慢路径逐条等价；闭包外/替换类实例必然失配
-# → 回退原 vcall）。慢路径与 -O0 的 gen_vcall 发射逐字节相同。
-# ASM_OPT2 == 0（-O0/-O1）时本段零调用，产物逐字节不变。
-# 顺序契约：asm_o2.py → asm_o2_devirt.py → asm_emit_alu.py（助手在前，asm_func 调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# 叶子整数形态码（stage0 vcall_inline.cpp IntLeaf::Kind 同序）。
+# Integer leaf method shape codes.
 DV_LEAF_CONST: int = 0
 DV_LEAF_FIELD: int = 1
 DV_LEAF_ADD: int = 2
@@ -21,7 +9,7 @@ DV_LEAF_MUL: int = 4
 
 
 def dv_class_index(m: Module, name: str) -> int:
-    # stage0 gen_guarded_vcall 的「按类名在 m_->classes 里找唯一下标」。
+    # Find the unique class index in m.classes matching name.
     i: int = 0
     while i < len(m.cls_names):
         if m.cls_names[i] == name:
@@ -31,8 +19,7 @@ def dv_class_index(m: Module, name: str) -> int:
 
 
 def dv_base_in_mro(m: Module, ci: int, base: int) -> bool:
-    # stage0：i == base || base ∈ c.mro（单继承链；pa 的 cls_mro 来自 lower
-    # 的 CLASSES base_cid，与 stage0 IRClass::mro 同口径）。
+    # True if class i is base or inherits from base along its MRO.
     if ci < 0 or ci >= len(m.cls_mro):
         return False
     mro: list[int] = m.cls_mro[ci]
@@ -40,7 +27,7 @@ def dv_base_in_mro(m: Module, ci: int, base: int) -> bool:
 
 
 def dv_has_eh(f: Func) -> bool:
-    # stage0 IRFunction::eh_regions 非空 ⇔ 函数体带零开销 EH 区域标记。
+    # True if function contains zero-cost EH region markers.
     for bb in f.blocks:
         for ins in bb.insts:
             if ins.op == "eh.begin" or ins.op == "eh.end" or ins.op == "eh.landing.pad":
@@ -49,16 +36,14 @@ def dv_has_eh(f: Func) -> bool:
 
 
 def dv_handler_flag(m: Module, f: Func) -> int:
-    # stage0 IRFunction::has_handlers（老 setjmp 异常路径）。
+    # True if function uses setjmp exception handlers.
     if f.idx >= 0 and f.idx < len(m.handler_flags):
         return m.handler_flags[f.idx]
     return 0
 
 
 def dv_field_ok(f: Func, body: list[Inst], i: int, nfields: int) -> list[int]:
-    # stage0 int_leaf 的 field lambda：LoadSlot(self) 紧跟 FieldLoad(int, off)。
-    # 返回 [] 或 [self_dst, off, load_dst]。判据：off >= 8、8 对齐、off/8 <= n_fields
-    # （offset 0 是 vtable，字段下标从 1 起）。
+    # Match LoadSlot(self) followed by FieldLoad(int, off >= 8, 8-byte aligned).
     if i + 1 >= len(body):
         return []
     sl: Inst = body[i]
@@ -86,8 +71,7 @@ def dv_field_ok(f: Func, body: list[Inst], i: int, nfields: int) -> list[int]:
 
 
 def dv_int_leaf(m: Module, f: Func, nfields: int) -> list[int]:
-    # stage0 vcall_inline.cpp int_leaf：返回 [] 或 [kind, a, b]。
-    # 只匹配整块、不跳过任何指令（RC/动态取属性/写入/调用都会拒绝）。
+    # Match whole-block integer leaf method bodies; return [] or [kind, a, b].
     if f.is_gen == 1:
         return []
     if f.has_env == 1:
@@ -149,8 +133,7 @@ def dv_int_leaf(m: Module, f: Func, nfields: int) -> list[int]:
 
 
 def dv_leaf_candidates(m: Module, base: int, slot: int) -> list[list[int]]:
-    # 按 stage0 的类序收集叶子候选；第 5 个候选出现即整点放弃（返回第一项为
-    # -1 的哨兵表）。每项 = [cls, fn, kind, a, b]（delta 恒 0：MI thunk 未建模）。
+    # Collect leaf candidates in class order; bail with [-1] sentinel at 5+ candidates.
     cands: list[list[int]] = []
     i: int = 0
     while i < len(m.cls_vtables):
@@ -172,8 +155,7 @@ def dv_leaf_candidates(m: Module, base: int, slot: int) -> list[list[int]]:
 
 
 def dv_direct_func_ok(m: Module, f: Func, nargs: int) -> bool:
-    # stage0 gen_guarded_vcall_direct 的候选函数判据：非生成器/无 env/无 handler/
-    # 无 EH 区域、形参数 == 实参数+1、指令数 <= 32、块数 <= 4。
+    # Guarded direct-call eligibility: non-gen, no env/handlers/EH, matching arity, <=32 insts, <=4 blocks.
     if f.is_gen == 1:
         return False
     if f.has_env == 1:
@@ -196,8 +178,7 @@ def dv_direct_func_ok(m: Module, f: Func, nargs: int) -> bool:
 
 def dv_emit_leaf(st: EmitState, f: Func, ins: Inst, cands: list[list[int]],
                  self_reg: str, slot: int) -> None:
-    # stage0 gen_guarded_vcall 叶子路径的发射段（守卫按「覆盖类数降序、同数按
-    # 首现序」稳定排序；同一实现指针只比较一次）。
+    # Emit guarded leaf dispatch sorted by covered class count desc, first-seen order.
     move_to(st, self_reg, src_mop(f, st, ins.uses[0]))
     emit(st, "\tmovq (" + self_reg + "), %r11")
     emit(st, "\tmovq " + str(slot * 8) + "(%r11), %r11")
@@ -283,8 +264,7 @@ def dv_emit_leaf(st: EmitState, f: Func, ins: Inst, cands: list[list[int]],
 
 def dv_emit_direct(st: EmitState, m: Module, f: Func, ins: Inst, base: int,
                    slot: int) -> int:
-    # stage0 gen_guarded_vcall_direct：≤2 候选的守卫直调；第 3 个候选出现即
-    # 整点放弃（多态热点）。返回 1 = 已发射，0 = 回退原 vcall。
+    # Guarded direct vcall for <=2 candidates (bail at 3+). Return 1 if emitted, 0 for fallback.
     nargs: int = len(ins.uses) - 1
     if nargs > 2:
         return 0
@@ -351,8 +331,7 @@ def dv_emit_direct(st: EmitState, m: Module, f: Func, ins: Inst, base: int,
 
 
 def o2_try_guarded_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> int:
-    # stage0 cpp-final:src/backend/vcall_inline.cpp gen_guarded_vcall 的入口判据 + 路径选择。
-    # 返回 1 = 已整条发射（含慢路径），0 = 调用方发原 gen_vcall。
+    # Try guarded devirtualization; return 1 if emitted (including slow path), 0 to emit plain vcall.
     if m.plan.opt2 == 0:
         return 0
     if ins.ival < 0:
@@ -376,7 +355,7 @@ def o2_try_guarded_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> int:
                 return 0
             dv_emit_leaf(st, f, ins, cands, st.abi.arg_int[0], slot)
             return 1
-    # 无叶子候选：INLINE_OPT P2 守卫直调（-O2 下 inline_opt 恒开）。
+    # No leaf candidates: fall back to guarded direct call.
     return dv_emit_direct(st, m, f, ins, base, slot)
 
 

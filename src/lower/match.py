@@ -1,16 +1,7 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_match.py ——模式解析、分支与捕获。
-# 顺序契约：lower_vthread.py → lower_match.py → lower_pymod.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# ── match/case 模式文本 → 模式树（Pattern 面）──
-# parser.parse_match 把每个 case 的模式 token 文本用空格拼进 Node.patterns（
-# 起字符串/字节字面量按带引号形式保存，见 parser_parse.pat_tok_text）。这里把该
-# 文本重新 lex 成模式树；字面量/值模式保留**可再解析的表达式源文本**（lit 字
-# 段），降级期用 parse_source 合成表达式后复用既有常量/值降级（不重复实现
-# const.big / 复数 / 负大字面量的发射口径）。与 typecheck 的 PatParser 独立：
-# PatParser 只做语义检查并丢弃字面量值，无法用于降级。
+# Re-lex case pattern text into a pattern tree; literal/value patterns keep
+# re-parseable expression text so lowering reuses existing constant/value paths.
 class MPat:
     kind: str
     name: str
@@ -71,8 +62,7 @@ def mt_num_kind(k: str) -> bool:
     return k == 'COMPLEX'
 
 def mt_tok_src(t: Tok) -> str:
-    # 模式 token → 可再解析的源文本。字符串类字面量必须重新加引号（Lexer 的
-    # Tok.text 是去引号后的正文）；f/t 字符串不是合法模式字面量，显式拒绝。
+    # Re-quote string tokens (Tok.text is unquoted); reject f/t-strings in patterns.
     k: str = t.kind
     if k == 'STRING':
         return quote_str(t.text)
@@ -141,7 +131,6 @@ def mt_parse_closed(cursor: MatchCursor) -> MPat:
         p: MPat = MPat()
         p.kind = 'lit'
         p.lit = mt_tok_src(t)
-        # 复数模式：NUMBER (+|-) IMAG（表达式文本交给 parse_source 求值）
         while (mt_at(cursor, '+') or mt_at(cursor, '-')) and mt_num_kind(mt_pk(cursor, 1).kind):
             op: str = mt_adv(cursor).kind
             nt: Tok = mt_adv(cursor)
@@ -275,7 +264,7 @@ def mt_parse_class(cursor: MatchCursor, nm: str) -> MPat:
 
 def mt_parse_pattern(text: str) -> MPat:
     cursor: MatchCursor = MatchCursor()
-    # 轻量 compiler 不含 typecheck；直接消费公共词法器的单行模式。
+    # Consume single-line pattern using the shared lexer.
     for tok in Lexer(text + chr(10)).run():
         if tok.kind != "NEWLINE" and tok.kind != "END":
             cursor.tokens.append(tok)
@@ -302,7 +291,7 @@ def mt_pat_names(p: MPat, out: list[str]) -> None:
         i += 1
 
 
-# 先用推导式的临时作用域保存借用值；guard 读暂存槽。只有完整匹配后才提交。
+# Stage borrowed subject in a temp comprehension scope; commit captures only after full match.
 
 def mt_scope_decl(m: IrMod, f: IrFn, env: Env, nm: str) -> None:
     if closure_index(nm, f.cells) >= 0 or closure_index(nm, f.captures) >= 0:
@@ -318,9 +307,7 @@ def mt_scope_decl(m: IrMod, f: IrFn, env: Env, nm: str) -> None:
     comp_slot_bind(m, f, nm, "unknown")
 
 def mt_subject_store(m: IrMod, f: IrFn, sid: int, v: int, vty: str, ty: str) -> None:
-    # lower_match 的 new_temp_slot + store_slot：被匹配值存进临时槽后由
-    # 槽持有一份引用（出口 release_heap_slots 释放，与调用方临时栈的各一份互不
-    # 干扰）。unknown/联合域走注册表，堆域走类型化 inc，标量只存值。
+    # Temp slot retains its own ref to the subject (released at exit, separate from caller temps).
     if ty_union_domain(ty) == 1 or ty == "unknown":
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
@@ -366,9 +353,7 @@ def mt_bind(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str, fail: int) -
     e_store_slot(m, f, sid, v)
 
 def mt_expr_node(src: str) -> Node:
-    # 字面量/值模式：把模式文本当表达式重新解析，复用既有表达式降级（常量池 /
-    # big / 复数 / bytes / native 模块常量的成员读取都走同一条路径，不重复实现
-    # 常量发射口径）。
+    # Re-parse literal/value patterns as expressions to reuse constant/pool/member lowering.
     mod: Node = Node()
     try:
         mod = parse_source("_mtv = " + src + chr(10))
@@ -391,8 +376,7 @@ def mt_match_equal(m: IrMod, f: IrFn, env: Env, v: int, vty: str, p: MPat,
     st: str = ty_opt_strip(vty)
     ltn: str = ty_opt_strip(lt)
     if ltn == IR_NONE:
-        # None 是单例模式：主体静态类型是 Optional[T] 时 None 是真实可能值；
-        # 非 Optional 的 int/str 等主体一律不匹配。Optional[int] 用 pa_dyn_none() 判空。
+        # None matches only Optional[T] subjects (comparing against pa_dyn_none() for Optional[int]).
         if st != IR_NONE and st != "unknown" and st != "" and optional == 0:
             e_jump(m, f, fail)
             return
@@ -413,8 +397,7 @@ def mt_match_equal(m: IrMod, f: IrFn, env: Env, v: int, vty: str, p: MPat,
         mt_test(m, f, e_call_rt(m, f, "pa_complex_eq", IR_BOOL, [v, lv]), fail)
         return
     if ltn == IR_BOOL:
-        # True/False 是单例模式（CPython 用 is 比较）：只有主体静态类型本身是
-        # bool 时才可能匹配；unknown 主体在 pa 里无法区分 1 与 True → 拒绝。
+        # True/False match only bool subjects; reject unknown (cannot distinguish 1 from True).
         if st in ("unknown", ""):
             unsup("bool singleton pattern on unknown subject")
         if st != IR_BOOL:
@@ -606,10 +589,8 @@ def mt_pat_map(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         keys.append(kv)
         i += 1
     if vt == "unknown" or kt == "unknown":
-        # 未建模 dict 域（主体 unknown）——值用 pa_dict_get_or 在包含性测试
-        # **之前**取（缺键给默认值、不抛 KeyError；取值/测试顺序无可观察差异），
-        # 避免形成 O2 融合要的「contains → branch → get」形状（融合要求值域可
-        # 建模，unknown 值域无法反推 try_get 值出口槽）。
+        # Unmodeled dict values load via pa_dict_get_or before contains test to avoid
+        # triggering O2 dict contains+get fusion on unknown value domains.
         zd: int = e_const_int(m, f, 0)
         i = 0
         while i < len(keys):
@@ -618,9 +599,8 @@ def mt_pat_map(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             mt_pat_lower(m, f, env, p.kids[i], ev0, vt, fail, 0)
             i += 1
     else:
-        # 两段式：先全部键的存在性检查，再逐个取值套子模式。这样 contains 与 get
-        # 不相邻，不命中 -O2 的 dict contains+get 融合（融合出的 try_get 值出口槽在
-        # 「值被直接消费而非 load.slot」的形状下无法反推），语义不变。
+        # Check all key existence tests before fetching values so contains and get are
+        # not adjacent (avoids O2 fusion when value is consumed directly without load.slot).
         i = 0
         while i < len(keys):
             mt_test(m, f, e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [v, keys[i]]), fail)
@@ -661,9 +641,7 @@ def mt_pat_lower(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         names: list[str] = []
         mt_pat_names(p, names)
         if names:
-            # OR 模式的分支捕获（CPython：每个分支必须绑定同名变量）。各分支
-            # 捕获值的静态类型可能不同 → 捕获槽统一落 unknown 域（动态域），匹配
-            # 成功后按普通赋值写回变量（= 各分支类型的 join；不收窄到某一分支）。
+            # OR-pattern capture slots widen to unknown so all branches share one slot type.
             frame: int = len(m.semantic.scopes) - 1
             jn: int = 0
             while jn < len(names):
@@ -687,8 +665,7 @@ def mt_pat_lower(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
                 f.match_bound.pop()
             j += 1
         if names:
-            # 各分支的 mt_bind 会把槽类型改回分支自身类型；出口统一回 unknown，
-            # 写回变量时按动态域处理（与上面预置的类型口径一致）。
+            # Restore capture slot type to unknown after each branch overrides it.
             frame2: int = len(m.semantic.scopes) - 1
             jn2: int = 0
             while jn2 < len(names):
@@ -754,7 +731,7 @@ def mt_gen_match(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             gok: int = fn_new_block(f, "match.guard")
             e_branch(m, f, gb, gok, fail)
             fn_switch(f, gok)
-        # 保存这一层的槽表，退出临时作用域后按普通赋值写回，覆盖旧值也会释放。
+        # Snapshot outer slot table and assign captures normally on exit so overwrites release old values.
         dest: list[str] = m.semantic.scopes[depth].names
         slots: list[int] = m.semantic.scopes[depth].slots
         types: list[str] = m.semantic.scopes[depth].types
@@ -775,9 +752,7 @@ def mt_gen_match(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, end)
 
 def match_args_lit(n: Node) -> list[str]:
-    # __match_args__ 的字符串常量元组字面量 → 字段名表。只认
-    #「Tuple + 全字符串常量」形态；其它形态返回空表（调用方 fail-closed，
-    # 不按字段声明序猜，避免顺序/子集不同时位置模式静默错位）。
+    # Accept __match_args__ only as a tuple of string literals; otherwise fail closed.
     out: list[str] = []
     if n.kind != "SEQ" or n.head != "Tuple":
         return out
@@ -869,17 +844,16 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             need = 1
         elif sci >= 0:
             if mt_cls_is_sub(m.imports, sci, ci):
-                # 主体静态类型是模式类的子类：必然匹配；Optional 还要排 None。
+                # Subject subclassing pattern class always matches (Optional must still exclude None).
                 need = optional
             elif mt_cls_is_sub(m.imports, ci, sci):
-                # 模式类是主体静态类型的子类：运行期才知道是不是子类实例（否则
-                # 会把基类实例按子类字段布局读越界）。
+                # Pattern subclassing subject requires runtime check to avoid out-of-bounds field reads.
                 need = 1
             else:
                 e_jump(m, f, fail)
                 return
         else:
-            # 主体是标量/容器：类模式必然不匹配（也避免把标量当对象指针读）。
+            # Scalars/containers never match class patterns.
             e_jump(m, f, fail)
             return
         if optional == 1:
@@ -889,8 +863,7 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
             q: int = e_const_str(m, f, intern_str(m, m.imports.registry.items[ci].qual))
             mt_test(m, f, e_call_rt(m, f, "pa_is_named_class", IR_BOOL, [v, q]), fail)
         if p.npos > 0:
-            # 位置类模式按类体 __match_args__ 的字面量字段名表绑定
-            # （CPython 语义；未声明/非字面量/继承来的表都不猜 → fail-closed）。
+            # Positional class patterns require literal local __match_args__ (fail closed otherwise).
             ma: list[str] = m.imports.registry.items[ci].match_args
             if len(ma) < p.npos:
                 unsup("positional class pattern needs __match_args__: " + nm)
@@ -934,7 +907,7 @@ def mt_pat_class(m: IrMod, f: IrFn, env: Env, p: MPat, v: int, vty: str,
         if kind == 10:
             mt_test(m, f, e_call_rt(m, f, "pa_is_complex", IR_BOOL, [v]), fail)
             return
-        # 原始 int/float 没有运行期标签，无法对 unknown 主体判类型（同）。
+        # Raw int/float lack runtime tags, so they cannot match unknown subjects.
         unsup("builtin type pattern on unknown subject: " + nm)
     if not mt_ty_matches_kind(kind, st):
         e_jump(m, f, fail)

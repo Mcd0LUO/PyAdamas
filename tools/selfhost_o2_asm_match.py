@@ -33,7 +33,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NL = chr(10)
 
-# canonical -O0 契约 env（与 tools/selfhost_optpipe_check.py 的 SIMPLIFY_ENV 同集；M4 沿用）。
+# Simplified -O0 contract env matching tools/selfhost_optpipe_check.py.
 CONTRACT_ENV = {
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
     'PYADAMAS_FWD_GLOBAL': '0', 'PYADAMAS_CALL_LEA': '0', 'PYADAMAS_INT_TESTFUSE': '0',

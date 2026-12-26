@@ -1,14 +1,7 @@
 #!/bin/bash
-# =============================================================================
-# tools/lsda_ref/gen.sh —— M1「LSDA 字节级 ground truth」一键重建脚本
-#
-# 作用：用 g++ 重新生成参考用例与手写 mini 汇编用例，dump 所有相关节，
-#       并打印 .eh_frame / LSDA 的逐字段解码结果。
-# 用法：bash tools/lsda_ref/gen.sh
-# 产物：全部落在 tools/lsda_ref/out/（可随时整目录删掉重建）
-# 注意：本脚本只调用 g++/readelf/objdump/objcopy/python3，不碰顶层构建系统
-#       （不跑 cmake/ninja，不写 build/）。
-# =============================================================================
+# Rebuild LSDA reference artifacts and decoded dumps under tools/lsda_ref/out/.
+# Usage: bash tools/lsda_ref/gen.sh
+# Uses g++/readelf/objdump/objcopy/python3 only; never touches build/.
 set -euo pipefail
 cd "$(dirname "$0")"
 

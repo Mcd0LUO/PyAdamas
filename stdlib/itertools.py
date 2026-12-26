@@ -1,23 +1,21 @@
-"""itertools 的 stdlib 扩展层（原生模块 + Python 补丁）。
+"""itertools extension layer (native module plus Python additions).
 
-原生实现提供 chain / islice / product / permutations / combinations /
-combinations_with_replacement / zip_longest / accumulate / repeat 等需要
-底层循环或状态机的部分；本文件补的是「用列表几行就能写完」的算子。
+The native implementation provides chain / islice / product / permutations /
+combinations / combinations_with_replacement / zip_longest / accumulate / repeat
+and the other operators that need a loop or a state machine; this file adds the
+operators that fit in a few list loops.
 
-starmap(f, pairs) 用「arity 分派」实现：本项目不能对 unknown 可调用对象
-做 `f(*pairs[i])`，但可以在小元数（1~4）上按 `len(row)` 分支显式传参；
-超过 8 个实参的行会报 ValueError；0~8 个实参都支持。tee(it, n) 返回 n 个 list 副本（没有惰性
-迭代器）。chain.from_iterable 写成 `itertools.chain.from_iterable(...)` 会
-触发「func 对象没有方法」的编译错误（PA 把 chain 当函数而不是类），因此
-提供 `chain_iterables(lists)` 代替，语义与 CPython 的 chain.from_iterable
-等价（展平一层）。
+starmap(f, pairs) dispatches on arity: an unknown callable cannot be invoked as
+f(*pairs[i]), so rows of 0..8 arguments are passed explicitly and longer rows
+raise ValueError. tee(it, n) returns n list copies (there are no lazy iterators).
+chain.from_iterable cannot be written as itertools.chain.from_iterable(...)
+because the compiler models chain as a function rather than a class, so
+chain_iterables(lists) provides the equivalent one-level flattening.
 
-语义边界：PyAdamas 没有通用迭代协议 —— 形参不能标注成「任意可迭代」。
-所以这里的算子统一接收 list（调用方传 list 即可），返回 list 而不是惰性
-迭代器。这与 CPython 的惰性语义不同，但结果集合一致；需要惰性时用原生
-实现里的那几个。
-
-注意：原生名字优先，本文件只新增原生没有的接口。
+Semantic boundary: PyAdamas has no generic iteration protocol, so parameters
+cannot be annotated as "any iterable". The operators here take lists and return
+lists rather than lazy iterators; the result set matches CPython. Native names
+take precedence - only interfaces the native side lacks are added here.
 """
 
 
@@ -108,12 +106,12 @@ def compress(data: list, selectors: list) -> list:
     return out
 
 def starmap(f: Any, pairs: list) -> list:
-    """把 pairs 里每个子列表/元组展开成实参调用 f，返回 list。
+    """Call f with each row of pairs expanded into positional arguments, and return a list.
 
-    本项目不能对 unknown 可调用对象做 f(*row)，所以按子行的
-    len 做 arity 分派（1~4 个实参）。超过 4 个实参的行抛
-    ValueError。与 CPython itertools.starmap 的结果集合一致，
-    但这里是立即求值、返回 list，不是惰性迭代器。
+    An unknown callable cannot be invoked as f(*row), so arity is dispatched on
+    len(row) for 0..8 arguments; longer rows raise ValueError. The result set
+    matches CPython itertools.starmap, but evaluation is eager and returns a list
+    rather than a lazy iterator.
     """
     out: list = []
     i: int = 0
@@ -145,12 +143,11 @@ def starmap(f: Any, pairs: list) -> list:
 
 
 def tee(it: list, n: int = 2) -> list:
-    """把 it 复制 n 份独立的 list，返回「list 的 list」。
+    """Return n independent list copies of it as a list of lists.
 
-    CPython 的 tee 返回 n 个惰性迭代器且共享底层缓存；本项目没有
-    惰性迭代器，因此这里返回 n 份立即复制的 list。每份都是独立
-    对象，修改其中一份不影响其它份。这比 CPython 更占内存，但
-    消费序列时结果一致。
+    CPython's tee returns n lazy iterators sharing one cache; there are no lazy
+    iterators here, so each copy is an independent list. This uses more memory
+    than CPython but yields the same results when the sequences are consumed.
     """
     out: list = []
     i: int = 0
@@ -166,9 +163,11 @@ def tee(it: list, n: int = 2) -> list:
 
 
 def batched(xs: list, n: int, strict: bool = False) -> list:
-    """按 n 个一组切块，返回 list[tuple]（CPython 3.12+ 的 batched 是惰性
-    迭代器；pa 没有通用迭代协议，这里立即求值，元素按 CPython 口径是 tuple，
-    长度不足 n 的尾块保留原样；strict=True 时尾块不完整抛 ValueError）。"""
+    """Split xs into groups of n and return list[tuple].
+
+    CPython 3.12+ batched is a lazy iterator; pa has no generic iteration
+    protocol, so evaluation is eager and each group is a tuple. A trailing group
+    shorter than n is kept as is, or raises ValueError when strict=True."""
     if n < 1:
         raise ValueError("n must be at least one")
     out: list = []
@@ -188,14 +187,13 @@ def batched(xs: list, n: int, strict: bool = False) -> list:
 
 
 def chain_iterables(lists: list) -> list:
-    """展平一层：等价于 CPython 的 itertools.chain.from_iterable(lists)。
+    """Flatten one level: equivalent to CPython itertools.chain.from_iterable(lists).
 
-    为什么不叫 chain.from_iterable：PA 把原生 chain 当函数对象，
-    itertools.chain.from_iterable(...) 的「函数对象属性」写法会直接
-    编译报错（'func' object has no method 'from_iterable'），不能给
-    函数挂属性。故提供顶层函数 chain_iterables，调用方改用
-    itertools.chain_iterables([[1],[2,3]]) 即可；结果一致（立即
-    求值、返回 list）。
+    It cannot be named chain.from_iterable because pa models the native chain as a
+    function object, and attribute access on it fails to compile ('func' object
+    has no method 'from_iterable'); a function cannot carry attributes. Use
+    itertools.chain_iterables([[1], [2, 3]]) instead; evaluation is eager and
+    returns a list.
     """
     out: list = []
     i: int = 0

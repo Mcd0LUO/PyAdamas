@@ -1,30 +1,25 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_expr_type.py —— expr_type 类型推导。
-# 顺序契约：lower_expr.py → lower_expr_type.py → lower_expr_a.py → lower_expr_gen.py → lower_expr2.py → lower_sequence_ops.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
     if k == "AUG_VALUE":
         return n.head
     if k == "LABELED" and n.head == "Call" and desugar_call_ok(n):
-        k = "CALL"  # B10：仅生成器表达式合成调用与 parser 的 CALL 同形
+        k = "CALL"  # Synthetic genexpr calls share CALL shape.
     if k == "LEAF":
         h: str = n.head
         if h[0:5] == "Name(":
             nm: str = head_args(h)
             if nm in ("True", "False"):
                 return IR_BOOL
-            # cov-class：类体求值命名空间（class_body_vals，先于
-            # 局部槽/全局；类属性在局部槽之后，见下）。
+            # Class-body evaluation namespace precedes locals and globals.
             cbi: int = cb_val_find(m, nm)
             if cbi >= 0:
                 return m.cb_tys[cbi]
             cst: str = comp_slot_ty_find(m, nm)
             if cst != "":
                 return cst
-            # B06：类名在值位置 = 运行期类对象单例（静态类型 type[C]）。
-            # 类名全局槽在 setup_globals 里的类型文本就是 C；env 里该名字的类型
-            # 也是 C 时按类值口径返回（同名局部变量类型不同则按普通名字）。
+            # Class names in value position have type type[C] unless shadowed by a local
+            # with a different type.
             if cls_find(m.imports, nm) >= 0:
                 vi0: int = env.find(nm)
                 if vi0 < 0 or env.tys[vi0] == nm:
@@ -39,8 +34,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if gi >= 0:
                 return m.globals_t[gi]
             if cabi_is_alias(m, nm):
-                # cimport 的别名是模块名（只作为 c.member 的接收者；
-                # 单独取值无意义）。类型记成 cmod，值位置拒编。
+                # cimport aliases are receiver-only modules (type cmod; rejected in value position).
                 return "cmod"
             return unresolved_name_ty(m, env, nm)
         if h[0:9] == "Constant(":
@@ -67,14 +61,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         unsup("expr leaf " + h)
     if k == "BIN":
         h = n.head
-        # B02：walrus 表达式的静态类型 = 被赋值 value 的类型。
         if h == "Go":
             return "vthread"
         if h == "NamedExpr":
             return expr_type(m, env, n.kids[1])
         if h == "Await":
             return await_result_ty(expr_type(m, env, n.kids[0]))
-        # yield 表达式的静态类型 = send 值类型（本子集恒 unknown）。
+        # yield expression send value is always typed unknown in this subset.
         if h == "Yield" or h == "YieldFrom":
             return "unknown"
         if h[0:6] == "BinOp(":
@@ -83,7 +76,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             return binary_type(m.imports, op, lt, rt)
         if h == "Subscript":
-            # 值位置的泛型别名（list[int] / dict[str, float]）：文本化结果。
             if is_name_expr(n.kids[0]):
                 bn_al: str = head_args(n.kids[0].head)
                 if bn_al in ("list", "dict", "tuple", "set") and env.find(bn_al) < 0 and gfind(m, bn_al) < 0:
@@ -91,14 +83,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
                     n.kids[0].head == "List" and len(n.kids[0].kids) == 0 and
                     not is_slice_node(n.kids[1])):
-                # 空 list 字面量是元素洞 list[unknown]，
-                # 下标取值类型 unknown（index.get 的 unknown 值面已建模）。
+                # Empty list literals start as list[unknown].
                 return "unknown"
-            bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # B02
+            bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))
             if bt == "unknown": return "unknown"
             if is_slice_node(n.kids[1]):
-                # 用户类/模块类实例切片：__getitem__ 接收 slice 值，返回类型
-                # 取方法返回类型（不再按内建容器切片语义拒绝）。
+                # Instance slicing delegates to __getitem__ and uses its return type.
                 if ty_is_cls(m.imports, bt) or pymodcls_is_ty(m.imports, bt):
                     if iter_m_total(m.imports, bt, "__getitem__", 1):
                         rt_s: str = iter_m_ret(m.imports, bt, "__getitem__")
@@ -112,13 +102,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 sliced: str = m.semantic.types.subscript_result(bt, True)
                 if sliced != "":
                     return sliced
-                # time.struct_time 切片 = 9 元 int 元组（
-                # StructTime 分支：ListSlice，
-                # 返回 tuple[int, ...]）。
                 if bt == IR_STRUCT_TIME:
                     return "tuple[int, ...]"
                 return nonlist_slice_ty(m.imports, bt)
-            # time.struct_time 下标 = int（9 个 int 的 list 形态）。
+            # time.struct_time is represented as a 9-int list.
             if bt == IR_STRUCT_TIME:
                 return IR_INT
             if bt == "buffer[float]":
@@ -127,7 +114,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             pe0: str = ty_ptr_inner(bt)
             if pe0 != "":
-                # C 指针解引用 p[i] 的静态类型 = 元素类型（f32 归一为 float）。
+                # C pointer element type normalizes f32 to float.
                 if struct_find(m.semantic.c_imports, pe0) >= 0:
                     unsup("ptr[struct] scalar load " + pe0)
                 if pe0 in ("f32", "float32"):
@@ -135,12 +122,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return pe0
             if ty_is_range_ty(bt) or bt == "bytes":
                 return IR_INT
-            # deque 下标（Deque 分支：
-            # 元素类型未知 → tc 类型仍是 unknown，print 等消费点走 unknown 面）。
             if bt == "collections.deque":
                 return "unknown"
             if bt == IR_STR:
-                # str 下标返回单字符 str（新的堆串）。
                 it0: str = expr_type(m, env, n.kids[1])
                 if it0 != IR_INT and it0 != IR_BOOL and not (m.policy.dynamic_values and it0 == "unknown"):
                     unsup("str index type " + it0)
@@ -153,8 +137,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if iv < 0:
                     return m.semantic.types.tuple_variadic_element(bt)
                 return m.semantic.types.tuple_element(bt, iv)
-            # cover1：类实例下标的结果类型 = __getitem__ 返回注解。
-            # 继承来的 __getitem__ 按 lk_* 展开表取返回类型。
             if ty_is_cls(m.imports, bt) or pymodcls_is_ty(m.imports, bt):
                 if iter_m_total(m.imports, bt, "__getitem__", 1):
                     rt0: str = iter_m_ret(m.imports, bt, "__getitem__")
@@ -168,12 +150,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                         unsup("subscript base type " + bt)
                     return rt0
                 unsup("subscript base type " + bt)
-            # G11：dict 下标读的值类型来自 dict[K, V] 注解。
             if m.semantic.types.dict_key(bt) != "":
                 return m.semantic.types.subscript_result(bt, False)
             it: str = expr_type(m, env, n.kids[1])
-            # bool 下标是 int 子类型（index.get 的 coerce
-            # bool→int 无指令），放行。
+            # bool is an int subtype for indexing.
             if (it != IR_INT and it != IR_BOOL and not is_fixed_wide_ty(it) and
                     not (m.policy.dynamic_values and it == "unknown")):
                 if n.line > 0:
@@ -188,10 +168,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             ci_c: int = cabi_member(m, n, env, 0)
             if ci_c >= 0:
                 return cabi_member_ty(m.semantic.c_imports.rows[ci_c])
-            # B06：类对象值（type[C]）的 __name__ → 运行期类名。
             if attr == "__name__" and class_val_ty(m, env, n.kids[0]) != "":
                 return IR_STR
-            # 网关：native 模块常量（math.pi/os.sep/sys.maxsize/...）。
             mv: PyMemberRef = mod_resolve_attr(m.imports, n)
             if mv.kind == 1:
                 if mod_const_row(m.options, mv.mod, mv.member) == "":
@@ -201,7 +179,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if mv.kind == 2:
                 unsup("import " + mv.mod + " member " + mv.member +
                       " (模块成员表未建模)")
-            # 纯 Python stdlib 源模块成员（模块编译管线，pymod_attr_resolve）。
             pv: PyMemberRef = pymod_attr_resolve(m.imports, n)
             if pv.kind == 1:
                 return pymod_member_ty_text(m.imports, pv.mod, pv.member)
@@ -211,7 +188,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("import " + pv.mod + " member " + pv.member +
                       " (模块成员表未建模)")
             if pv.kind == 4:
-                # 模块类作为值（`C = queue.Queue` / isinstance 等）。
                 pci4v: int = pymodcls_of_attr(m.imports, pv.mod, pv.member)
                 if pci4v >= 0:
                     return "type[" + m.imports.layouts[pci4v].ty + "]"
@@ -224,24 +200,20 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr in ("flags", "float_info"):
                     return "sys." + attr
                 if attr == "version_info":
-                    # sys.version_info = (3, 14, 4, "final", 0)（编译期快照）。
                     return "tuple[int, int, int, str, int]"
                 if attr in ("stdout", "stderr", "stdin"):
                     return IR_FILE
                 unsup("sys." + attr)
-            # os.environ（运行期 dict[str,str] 只读快照；
-            # builtin_value 分支同口径）。
             if is_os_mod(n.kids[0]) and attr == "environ":
                 return "dict[str, str]"
             if is_time_mod(n.kids[0]):
                 unsup("time." + attr)
-            # 类名接收者 C.x 单独解析，不能把 C 当实例求值。
+            # Resolve class-name receiver C.x without evaluating C as an instance.
             rc0: Node = n.kids[0]
             if is_name_expr(rc0):
                 cn0: str = head_args(rc0.head)
                 cci0: int = cls_find(m.imports, cn0)
                 if cci0 >= 0:
-                    # @staticmethod 在类接收者上的值 = 普通函数值。
                     mi0x: int = cls_lk_find(m.imports.registry.items[cci0], attr)
                     if mi0x >= 0 and m.imports.registry.items[cci0].lk_kinds[mi0x] == 1:
                         own0: Cls = m.imports.registry.items[m.imports.registry.items[cci0].lk_owner[mi0x]]
@@ -249,14 +221,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                         return ty_func(method_bound_ptys(own0, j0x,
                                        m.imports.registry.items[cci0].lk_ptys[mi0x], 0),
                                        m.imports.registry.items[cci0].lk_rets[mi0x])
-                    # 类接收者读 @classmethod = 绑定静态类对象的函数值。
                     if mi0x >= 0 and m.imports.registry.items[cci0].lk_kinds[mi0x] == 2:
                         return classmethod_value_ty(m.imports, m.imports.registry.items[cci0], mi0x)
                     if cls_cattr_owner(m.imports, m.imports.registry.items[cci0], attr) < 0:
                         unsup("attribute ." + attr + " is not a field")
                     return cls_cattr_ty(m.imports, m.imports.registry.items[cci0], attr)
-            bt2: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # B02
-            # 值类型 struct / ptr[struct] 的字段类型（C 布局表）。
+            bt2: str = ty_opt_strip(expr_type(m, env, n.kids[0]))
             sb2: str = struct_base_ty(m.semantic.c_imports, bt2)
             if sb2 != "":
                 return struct_field_ty(m.semantic.c_imports, sb2, attr)
@@ -264,21 +234,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return template_member(bt2, attr)[1]
             if bt2 == "complex" and (attr in ("real", "imag")):
                 return IR_FLOAT
-            # B04：os.uname() 结果对象属性（posix.uname_result；5 个 str 字段）。
             if bt2 == "posix.uname_result":
                 if uname_field_idx(attr) < 0:
                     unsup("posix.uname_result has no attribute " + attr)
                 return IR_STR
-            # time.struct_time 的 tm_* 字段（9 个 int；
-            # StructTime 分支同口径）。
             if bt2 in ("sys.flags", "sys.float_info"):
                 return sys_record_ty(bt2, attr)
             if bt2 == IR_STRUCT_TIME:
                 if struct_time_field_idx(attr) < 0:
                     unsup("'time.struct_time' object has no attribute '" + attr + "'")
                 return IR_INT
-            # os.stat_result 的 st_* 字段（10 个 int；
-            # StatResult 分支同口径）。
             if bt2 == IR_STAT_RESULT:
                 if stat_result_field_idx(attr) < 0:
                     unsup("'os.stat_result' object has no attribute '" + attr + "'")
@@ -292,8 +257,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nat_attr: str = natcls_attr_ty(bt2, attr)
             if nat_attr != "":
                 return nat_attr
-            # 异常值的内置属性：
-            # args → tuple[str, ...]，cause/context → Exception | None。
             if is_exc_value_ty(m.imports, bt2):
                 if attr == "args":
                     return "tuple[str, ...]"
@@ -302,13 +265,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr == "__suppress_context__":
                     return IR_BOOL
                 unsup("exception attribute ." + attr)
-            # type(e) 结果的 __name__（retype(tv, t_str())）。
             if bt2 == "type":
                 if attr == "__name__":
                     return IR_STR
                 unsup("type attribute ." + attr)
-            # 模块链：file 对象属性（expr_assign 的 TyKind::File 分支；
-            # configparser.read_file 的 `src = f.name`）。
             if bt2 == IR_FILE:
                 if attr == "closed":
                     return IR_BOOL
@@ -316,17 +276,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                         attr == "errors"):
                     return IR_STR
                 unsup("file attribute ." + attr)
-            # B02：unknown 值域（含显式联合）接收者的运行期属性读
-            # （pa_dyn_get_attr 路径，结果静态类型 unknown）。
             if ty_union_domain(bt2) == 1:
                 return "unknown"
-            # 内建容器/str 方法的绑定值（xs.append / s.upper 作函数值）。
             bb1: str = builtin_bound_fty(m.imports, bt2, attr)
             if bb1 != "":
                 return bb1
             ci2: int = cls_find(m.imports, bt2)
             if ci2 < 0:
-                # 类对象值（type[C]）的属性类型 —— 类属性按声明类解析。
                 if bt2.startswith("type["):
                     cci2: int = cls_find(m.imports, bt2[5:len(bt2) - 1])
                     if cci2 >= 0 and cls_cattr_owner(m.imports, m.imports.registry.items[cci2], attr) >= 0:
@@ -336,7 +292,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                         cat: str = pymodcls_cattr_ty(m.imports, pci2c, attr)
                         if cat != "":
                             return cat
-                # 模块类实例属性（property getter 走 vcall；注解字段走布局）。
+                # Property getters dispatch via vcall; annotated fields use object layout.
                 pci2: int = pymodcls_by_ty(m.imports, bt2)
                 if pci2 >= 0:
                     return pymodcls_attr_ty(m.imports, pci2, attr)
@@ -346,12 +302,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return override if override != "" else "unknown"
             fi2: int = cls_field_find(m.imports.registry.items[ci2], attr)
             if fi2 < 0:
-                # property getter 的返回类型。
                 pg2: int = prop_getter_idx(m.imports.registry.items[ci2], attr)
                 if pg2 >= 0:
                     po2: int = m.imports.registry.items[ci2].prop_getter_owners.get(attr, ci2)
                     return m.imports.registry.items[po2].method_rets[pg2]
-                # cov-class：实例读类属性（窄子集：无派生覆盖/无 COW）。
                 if cls_cattr_owner(m.imports, m.imports.registry.items[ci2], attr) >= 0:
                     return cls_cattr_ty(m.imports, m.imports.registry.items[ci2], attr)
                 if cls_lk_find(m.imports.registry.items[ci2], attr) >= 0:
@@ -367,12 +321,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if ur != "":
                     return ur
             if op == "+":
-                # typecheck：一元 + 的结果类型 = 操作数类型（bool→int）。
                 if ot == IR_BOOL:
                     return IR_INT
                 return ot
             if op == "-":
-                # timedelta 的一元负号（typecheck：结果类型 = timedelta）。
                 if natcls_td_ty(ot) == 1:
                     return "timedelta"
                 if ot == "complex":
@@ -383,8 +335,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_FLOAT
                 if is_fixed_wide_ty(ot):
                     return ot
-                # unknown 的一元负（expr_ops：结果 unknown，
-                # 运行期按标签分派 int / boxed float）。
+                # Unary minus on unknown dispatches int vs boxed float at runtime.
                 if ot == "unknown":
                     return "unknown"
                 if ot != IR_INT and ot != IR_BOOL:
@@ -404,11 +355,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             unsup("unary op " + op)
         if h[0:7] == "BoolOp(":
-            # 值语义 BoolOp：结果类型 = 各操作数的 join（typecheck
-            # BoolOp 分支）：
-            #   * 任一侧 big + 其它域 → unknown；float 与 int/bool 混 → unknown
-            #     （运行期按选中的值动态分派）；
-            #   * 其余逐对 join（int/bool→int、容器同壳逐元素 join、不同域→unknown）。
+            # BoolOp joins operand types: big with another domain or mixed float/int yields
+            # unknown; other pairs join normally.
             t0: str = expr_type(m, env, n.kids[0])
             joined: str = t0
             has_big: bool = False
@@ -451,7 +399,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         if len(fk) != 1:
             unsup("call func shape")
         fn0: Node = fk[0]
-        # sizeof → int；addr(struct) → ptr[struct]；struct 名构造 → struct。
         if is_name_expr(fn0):
             cbn0: str = head_args(fn0.head)
             if cbn0 == "sizeof" and struct_builtin_free(m, env, cbn0):
@@ -487,11 +434,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cf_c: int = cabi_member(m, fn0, env, 1)
             if cf_c >= 0:
                 return cabi_ret_ty(m.semantic.c_imports.rows[cf_c])
-            # T-COV B04：itertools.chain.from_iterable（语法形态特判；先于
-            # asyncio/natcls 的成员解析，避免对中间 Attribute 求类型）。
+            # Special-case itertools.chain.from_iterable before resolving intermediate attribute.
             if it_is_fromiter(m.imports, fn0):
                 return it_fromiter_ret(m, env, n)
-            # 模块链：super().<m>(...) 的结果类型 = 基类实现的返回类型。
             if is_super_receiver(fn0.kids[0]):
                 rt0: str = super_method_ret_ty_cls(m, env.receiver_type,
                                                    fn0.head[11:len(fn0.head) - 1])
@@ -504,7 +449,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nck2: str = natcls_callee_ret(m, env, n, fn0)
             if nck2 != "":
                 return nck2
-            # 网关：native 模块成员调用（math.sqrt/os.path.exists/...）。
 
             tcall: str = type_attr_call_ty(m, env, fn0, n)
             if tcall != "":
@@ -525,7 +469,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if mv.kind == 2:
                 unsup("import " + mv.mod + " member " + mv.member +
                       " (模块成员表未建模)")
-            # 纯 Python stdlib 源模块成员调用。
             pv2: PyMemberRef = pymod_attr_resolve(m.imports, fn0)
             if pv2.kind == 1:
                 ret_copy: str = pymod_ret_ty_text(m.imports, pv2.mod, pv2.member)
@@ -542,7 +485,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return m.imports.layouts[pci4].ty
                 return pymodcls_type(pv2.mod, pv2.member)
             if pv2.kind == 5:
-                # T-COV B04：itertools 原生成员（结果类型按实参特化）。
                 if pv2.mod == "functools":
                     return ft_call_ret(m, env, n, pv2.member)
                 return it_call_ret(m, env, n, pv2.member)
@@ -555,7 +497,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "perf_counter":
                     return IR_FLOAT
                 unsup("time." + attr0 + "()")
-            bty0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))  # B02
+            bty0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
             if bty0 == "dylib":
                 return lazy_result(m, env, n)
             if bty0 == "complex" and attr0 == "conjugate":
@@ -566,23 +508,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "recv":
                     return bty0[5:len(bty0) - 1]
                 unsup("channel method " + attr0)
-            # B06：类对象值接收者（type[C]）按类接收者取方法返回类型。
             if bty0[0:5] == "type[" and len(bty0) > 6 and bty0[len(bty0) - 1] == "]":
                 bty0 = bty0[5:len(bty0) - 1]
             if bty0 == IR_FILE:
                 if attr0 == "write":
                     return IR_INT
-                # G8：read/readline 返回新串；close/flush 返回 None。
                 if attr0 in ("read", "readline"):
                     return IR_STR
-                # T-COV B05：file.readlines(hint) → list[str]。
                 if attr0 == "readlines":
                     return "list[str]"
                 if attr0 in ("close", "flush"):
                     return IR_NONE
-                # 文件方法余项（返回类型与 lower_call.gen_file_misc 对齐）：
-                # tell/fileno/seek/truncate -> int；isatty/readable/writable/
-                # seekable -> bool；writelines -> None。
+                # Keep file method return types aligned with gen_file_misc.
                 if (attr0 == "tell" or attr0 == "fileno" or attr0 == "seek" or
                         attr0 == "truncate"):
                     return IR_INT
@@ -633,7 +570,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return "unknown"
                 return gen_method_ret_ty2(attr0, bty0)
             return method_ret_ty(m, env, attr0, bty0)
-        # cov-class：类泛型下标构造 `C[int](...)` 的静态类型 = C（擦除）。
         if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
             if is_name_expr(fn0.kids[0]):
                 gcn0: str = head_args(fn0.kids[0].head)
@@ -643,15 +579,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cnm: str = head_args(fn0.head)
             if cls_find(m.imports, cnm) >= 0:
                 return cnm
-            # B06：类对象值当构造器（静态类型 type[C]）的构造结果类型 = C。
             cvt0: str = class_val_ty(m, env, fn0)
             if cvt0 != "":
                 return cvt0[5:len(cvt0) - 1]
-            # 网关：from <native> import <fn> 之后的名字调用。
             native_call: PyMemberRef = mod_resolve_call_name(m.imports, cnm)
             if native_call.kind == 1:
-                # B07：from-import 绑定名调用的结果类型（asyncio 成员走
-                # asyncio_call 规则，其余走 native 成员表）。
                 nrt: str = mod_res_call_ret(m, env, n, native_call.mod, native_call.member)
                 if nrt == "":
                     if native_call.mod == "os.path" and native_call.member == "join":
@@ -662,15 +594,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nimp: str = natcls_imp_call_ty(m, env, n, cnm)
             if nimp != "":
                 return nimp
-            # T-COV B04：from itertools import <原生成员> 之后的名字调用。
             itr0: str = it_imp_call_ret(m, env, n, cnm)
             if itr0 != "":
                 return itr0
-            # from functools import <原生成员> 之后的名字调用。
             ftr0: str = ft_imp_call_ret(m, env, n, cnm)
             if ftr0 != "":
                 return ftr0
-            # from <纯 Python 模块> import 成员之后的名字调用。
             frt_i: PySymbolBinding = pymod_from_row(m.imports, cnm)
             if frt_i.kind > 0:
                 frt: str = pymod_from_ret(m.imports, cnm)
@@ -679,14 +608,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return frt
             if builtin_name_shadowed(m, env, cnm):
                 return shadowed_call_ret_ty(m, env, n, fn0, cnm)
-            # issubclass 常量折叠 → bool。
             if cnm == "issubclass":
                 return IR_BOOL
             if cnm == "range" and value_func_ty(m, env, cnm) == "":
                 return range_call_ty(m, env, n)
             if cnm == "type":
-                # R-COV / B13：type(x) → type（TyKind::TypeObj，IR 文本 "type"）。
-                # 值面（异常值运行期类名 / 非异常值 const 类型名）由 lower_call 分派。
+                # type(x) returns 'type'; lowering dispatches runtime exc name vs const type name.
                 tb0: list[Node] = maybe_grp(n, "args:")
                 if len(tb0) != 1:
                     unsup("type argument count")
@@ -719,17 +646,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "float":
                 return IR_FLOAT
             if cnm == "bool":
-                # cov-set：bool(x) 的静态结果类型（实现见 lower_builtin2）。
                 return IR_BOOL
             if cnm == "cast_u64":
                 return "u64"
-            # G1：cast_i64 是 cast_u64 的符号版（同宽重解释/截断），结果 IR 类型恒 int。
+            # cast_i64 is the signed counterpart of cast_u64; IR type is always int.
             if cnm == "cast_i64":
                 return IR_INT
             if cnm == "bytes":
                 return "bytes"
             if cnm == "pow":
-                # covunk：内建 pow 的静态结果类型（实现见 lower_for_cls）。
                 return builtin_pow_ret_ty(m, env, n)
             if cnm == "abs":
                 ab0: list[Node] = maybe_grp(n, "args:")
@@ -750,10 +675,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("round argument count")
                 rt0: str = expr_type(m, env, rb0[0])
                 if rt0 == "big":
-                    # covunk：round(big, n) → big（pa_big_round）。
                     return "big"
                 if round_signed_input(rb0[0], rt0):
-                    # covunk：round(int[, n]) → int（pa_round_i64 / 1 参恒等）。
                     return IR_INT
                 if rt0 != IR_FLOAT:
                     unsup("round on non-float")
@@ -763,28 +686,21 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "str":
                 return IR_STR
             if cnm == "sum":
-                # sum 的静态结果由元素和可选初始值共同决定。
                 return sum_builtin_ret_ty(m, env, n)
             if cnm == "sorted":
                 sd0: list[Node] = maybe_grp(n, "args:")
                 if len(sd0) != 1:
                     unsup("sorted argument count")
                 std0: str = sorted_input_ty(m, env, sd0[0])
-                # B13：sorted(str) → list[str]、sorted(unknown) → list[unknown]
-                # （stage0 seq_as_list 的物化口径；元素洞在运行时按 unknown 比较）。
                 if std0 == "unknown":
                     return "list[unknown]"
                 if std0 == "bytes" or ty_is_range_ty(std0):
                     return "list[int]"
                 if std0 == IR_STR:
                     return "list[str]"
-                # 生成器：物化成 list[Y] 后排序（stage0 seq_as_list 的 Generator 分支）。
                 gsd0: str = generator_elem_ty(std0)
                 if gsd0 != "":
                     return "list[" + gsd0 + "]"
-                # covunk：sorted 的结果类型 = 实参列表类型（元素 kind 按
-                # sorted_kind_ty 补第 2 实参）。
-                # T-COV B17：tuple 入参（运行期同表示）结果类型 list[元素]。
                 if ty_is_list_ty(std0) == 0:
                     return sk_sort_seq_ret(m.imports, std0)
                 if sorted_kind_ty(m.imports, std0) < 0:
@@ -798,10 +714,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             if cnm == "chr":
                 return IR_STR
-            # G8：open() 返回 file 堆对象（stage0 t_file()）。
             if cnm == "open":
                 return IR_FILE
-            # list(x) 静态结果类型（空表 = list[unknown] → fail-closed）。
             if cnm == "list":
                 lb0: list[Node] = maybe_grp(n, "args:")
                 if not lb0:
@@ -817,21 +731,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return lt0
                 if ty_is_range_ty(lt0):
                     return "list[int]"
-                # T-COV B05：list(bytes) → list[int]（pa_bytes_to_list）。
                 if lt0 == "bytes":
                     return "list[int]"
                 if ty_is_set_ty(lt0): return set_to_list_ty(m.imports, lt0)
-                # 模块链：list(unknown) 静态类型 = list[unknown]（stage0 tc 同）。
                 if lt0 == "unknown":
                     return "list[unknown]"
                 if lt0 == "collections.deque":
-                # B04：list(deque) 的 tc 类型是 list[unknown]（IR 侧 vreg 文本 list[int]）。
+                # list(deque) is typed list[unknown] even though the IR vreg uses list[int].
                     return "list[unknown]"
-                # cover1：list(类实例) 且 __iter__ 返回生成器 → list[元素]。
                 uct0: str = user_iter_list_ty(m.imports, lt0)
                 if uct0 != "":
                     return uct0
-                # 经典 __iter__/__next__ 协议单独定型，不扩展共享生成器分支。
+                # Classic __iter__/__next__ is typed separately from the shared generator branch.
                 cct0: str = classic_iter_elem_ty(m.imports, lt0)
                 if cct0 != "":
                     return cct0
@@ -843,7 +754,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if eci_tm >= 0:
                     return "list[" + m.imports.layouts[eci_tm].ty + "]"
                 unsup("list(" + lt0 + ")")
-            # T-COV：dict()/dict(d) 与 divmod 的静态结果类型（实现见 lower_op）。
             if cnm == "dict":
                 return builtin_dict_ty(m, env, n)
             if cnm in ("isinstance", "callable"):
@@ -852,7 +762,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return "list[str]"
             if cnm == "divmod":
                 return builtin_divmod_ty(m, env, n)
-            # iter(x)/next(x) 的静态结果类型（类实例走 __iter__/__next__）。
             if cnm == "reversed":
                 rev_args: list[Node] = maybe_grp(n, "args:")
                 if len(rev_args) == 1:
@@ -897,13 +806,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if ty_is_cls(m.imports, it1) or pymodcls_is_ty(m.imports, it1):
                     if not iter_m_total(m.imports, it1, "__next__", 0):
                         unsup("next() on " + it1)
-                    # next() 的**表达式**静态类型是 unknown（stage0 typecheck 口径；
-                    # 实测 print(next(c)) 走 pa_print_any，而 vcall 本身按 __next__
-                    # 返回类型 int 发射）。
+                    # next() expression type is unknown even when __next__ vcall returns int.
                     return "unknown"
                 unsup("next() on " + it1)
-            # R-COV：函数值间接调用的结果类型。生成器函数名直接调用
-            # 用第一阶段返回类型快照（stage0 typecheck 两阶段口径）。
+            # Direct calls to generator functions use the first-phase return snapshot.
             fi_g: int = fn_find(m, cnm)
             if (fi_g > 0 and m.fn_gen[fi_g - 1] == 1 and env.find(cnm) < 0 and
                     cm_func_has(m, fi_g) == 0):
@@ -916,8 +822,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("call of non-function value " + cnm)
                 return m.semantic.types.nodes[result_id].text
             fi: int = fn_find(m, cnm)
-            # 模块类实例调用 r()（__call__）的静态结果类型 = 推断出的
-            # __call__ 返回类型（与 lower_call 的实例调用降级同口径）。
             if env.find(cnm) >= 0 or gfind(m, cnm) >= 0:
                 pci_c: int = pymodcls_by_ty(m.imports, expr_type(m, env, fn0))
                 if pci_c >= 0:
@@ -926,18 +830,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                         if m.imports.methods[row_c].signature.ret != "":
                             return m.imports.methods[row_c].signature.ret
             if fi > 0:
-                # 调用点类型用第一阶段快照（stage0 typecheck 口径）。
                 return m.semantic.call_type(fi - 1)
-            # T-COV cov-unk：静态类型 unknown 的函数值（回调/装饰器形参）
-            # 动态调用，结果类型 unknown（stage0 lower_call 的 !info 通用路径）。
             if name_val_ty(m, env, cnm) == "unknown":
                 return "unknown"
-            # cov-exc2：内建异常值构造表达式的静态类型 = 异常名
-            # （stage0 typecheck 的 mk_exception(name)）。
             if is_exc_name(cnm):
                 return cnm
             return builtin_misc_ty(m, env, n, cnm)
-        # 临时实例调用 Made()(x) 的结果类型 = 该类的 __call__ 返回注解。
         if fn0.kind == "CALL":
             bty_cc0: str = ty_opt_strip(expr_type(m, env, fn0))
             cci_cc: int = cls_find(m.imports, bty_cc0)
@@ -950,22 +848,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         if itc != "":
             return indirect_ret_type(itc)
         if expr_type(m, env, fn0) == "unknown":
-            # 未知签名的链式调用值（functools.update_wrapper(x, y)(...)）
-            # 结果域 = unknown（stage0 lower_call 通用路径）。
             return "unknown"
         return indirect_call_ty(m, env, n, fn0)
     if k == "SEQ" and n.head == "List":
-        # 与 gen_expr 保持一致；无上下文的 [] 不能给外层容器提供 int 证据。
+        # Match gen_expr: untyped [] must not supply int evidence to outer containers.
         if len(n.kids) == 0:
             if m.expect[0:5] == "list[":
                 return m.expect
             return "list[unknown]"
         return "list[" + list_elem_ty(m, env, n) + "]"
     if k == "SEQ" and n.head == "Tuple":
-        # tuple 字面量的推导类型（前端 ("文本", 下标) 返回）。
         if len(n.kids) == 0:
-            # cov-set：空 tuple 字面量的 typecheck 类型恒为 tuple[]（注解
-            # want 由 AnnAssign 的 typed-literal 路径按目标类型构造，见 lower_mod）。
+            # Empty tuple literals have type tuple[]; annotated targets use typed-literal lowering.
             return "tuple[]"
         txt: str = "tuple["
         i5: int = 0
@@ -980,7 +874,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             return "tstring.template"
         return IR_STR
     if k == "SEQ" and n.head == "Set":
-        # cov-set：set 字面量静态类型（元素 join；实现见 lower_set.py）。
         return set_literal_ty(m, env, n)
     if k == "LABELED" and n.head == "IfExp":
         return ifexp_ty(m, env, n)

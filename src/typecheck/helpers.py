@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：tc_helpers.py —— 类型检查顶层助手（二）。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def builtin_names() -> list[str]:
     names: list[str] = []
     names.append('sizeof')
@@ -161,8 +158,7 @@ def builtin_names() -> list[str]:
     names.append('Warning')
     names.append('DeprecationWarning')
     names.append('UserWarning')
-    # weakref 底层原语（stage0 cpp-final:src/typecheck/builtin.cpp 与 is_builtin_callable
-    # 的 _weakref_new/_weakref_get/_weakref_count 登记）。
+    # Low-level weakref primitives (_weakref_new/_weakref_get/_weakref_count).
     names.append('_weakref_new')
     names.append('_weakref_get')
     names.append('_weakref_count')

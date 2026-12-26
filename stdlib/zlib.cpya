@@ -1,6 +1,7 @@
-# zlib C 绑定：gzip/zlib 模块的压缩热路径。
-# link z 动态链接系统 zlib；gzip_glue.c 把 z_stream 封装在 C 侧，
-# Python 侧只传缓冲区（bytes/list[int]），不碰 z_stream ABI。
+# zlib C binding: the compression hot path of the gzip/zlib modules.
+# link z dynamically links the system zlib; gzip_glue.c wraps z_stream on the C
+# side, so Python passes buffers (bytes/list[int]) only and never touches the
+# z_stream ABI.
 cmodule("zlib")
 link("z")
 link("gzip_glue.c")

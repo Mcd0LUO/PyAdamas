@@ -1,33 +1,23 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_set.py —— cov-set：set/frozenset 容器面 + dict 方法余项（新增段）。
-# 顺序契约：lower_builtin2.py → lower_set.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 集合元素类型、方法、运算和比较。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def keyed_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
-    # for/infer 共用的「按键迭代容器」元素类型：dict -> key，set -> 元素。
     if ty_is_set_ty(ty):
         return scope_ctx.semantic.types.set_element(ty)
     return scope_ctx.semantic.types.dict_key(ty)
 
 
 def set_hash_key_kind(m: IrMod, et: str) -> int:
-    # hash_key_kind：静态 big 键与动态 big 模式下的 unknown 键走 9
-    # （raw-or-big 运行时分派；实现在 lower_expr.hash_key_kind_of）。
+    # hash_key_kind 9 dispatches raw-or-big keys at runtime.
     return hash_key_kind_of(m, et)
 
 
 def set_literal_elem_ty(m: IrMod, env: Env, n: Node) -> str:
-    # set 字面量的元素类型（typecheck 对 SetExpr 各元素做 join）：
-    # int/bool 归一 int，数值域出现 float 则整体 float，其余不同退 unknown。
+    # SetElem join promotes int/bool to int, float with numeric to float, else unknown.
     et: str = IR_INT
     if len(n.kids) > 0:
         et = expr_type(m, env, n.kids[0])
         if et == IR_NONE:
-            # 0.953：None 元素与 list 字面量同口径，join 退化成 unknown
-            # （再由 coerce 把 None/bool 规范装箱）。
+            # None joins to unknown so coerce boxes None/bool.
             et = "unknown"
-        # cov：big 元素（`{1180591620717411303424}`） SetExpr join 同口径。
         if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and et != "unknown" and et != "big":
             if (not ty_is_cls(m.imports, et) and ty_is_list_ty(et) != 1 and not ty_is_dict_ty(et) and
                     ty_is_tuple_ty(et) != 1 and not ty_is_set_ty(et) and et[0:5] != "func("):
@@ -59,9 +49,8 @@ def set_literal_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def set_ctor_args(m: IrMod, f: IrFn, et: str) -> list[int]:
-    # DictNew 实参序：(hash_key_kind, key_own, val_own, hslot, eslot)；
-    # set 的值全为 dummy int 0（val_own=0）。类元素口径传
-    # __hash__/__eq__ 槽号（无 dunder 时 -1，运行期 kind 3 动态分派）。
+    # DictNew args: (hash_key_kind, key_own, val_own, hslot, eslot); set uses val_own=0.
+    # Class elements pass __hash__/__eq__ slot indices, or -1 for runtime kind-3 dispatch.
     dsl: list[int] = dict_dunder_slots(m.imports, et)
     return [e_const_int(m, f, set_hash_key_kind(m, et)),
             e_const_int(m, f, own_kind_of(m.imports, et)),
@@ -78,8 +67,7 @@ def gen_empty_set(m: IrMod, f: IrFn, ty: str) -> int:
 
 
 def set_retain_elem(m: IrMod, f: IrFn, v: int, et: str, src_ty: str) -> None:
-    # lower_set 的所有权：move_fresh 失败后 retain_elem(kind) 按
-    # **vreg 自身静态类型**分派（堆 -> rc_inc，unknown -> rc_inc_unknown）。
+    # After move_fresh fails, retain_elem dispatches on the vreg's own static type.
     if et == "unknown":
         if is_heap(m.imports, src_ty) == 1:
             fresh_take(f, v)
@@ -93,8 +81,6 @@ def set_retain_elem(m: IrMod, f: IrFn, v: int, et: str, src_ty: str) -> None:
 
 
 def gen_set_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # lower_set：pa_dict_new 后逐个求值元素、coerce 到元素类型、
-    # retain、pa_dict_set(s, e, const 0)。
     ty: str = set_literal_ty(m, env, n)
     et: str = m.semantic.types.set_element(ty)
     d: int = e_call_rt(m, f, "pa_dict_new", ty, set_ctor_args(m, f, et))
@@ -164,7 +150,6 @@ def gen_set_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
 
 def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                         attr: str, args: list[Node], rty: str) -> int:
-    # lower_method_set。
     et: str = m.semantic.types.set_element(rty)
     if attr == "add":
         m_arity(attr, args, 1, 1)
@@ -173,7 +158,7 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         decl_cross_guard(aty, et, "set.add")
         v: int = gen_expr(m, f, env, args[0])
         v = coerce_receiver(m, f, v, aty, et)
-        # 给容器独立引用，调用方的临时引用留给语句清理。
+        # Give the container an independent reference; caller temp is released at stmt cleanup.
         vty: str = et
         if v < len(f.vtypes):
             vty = f.vtypes[v]
@@ -249,7 +234,7 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             fn8 = "pa_set_difference"
         elif attr == "symmetric_difference":
             fn8 = "pa_set_symdiff"
-        # 规范序列化的空集操作仍按两侧严格 join 标注临时值。
+        # Keep strict join typing on empty-set temporaries for canonical serialization.
         if not m.policy.dynamic_values:
             result8 = set_join_ty(m.imports, rty, expr_type(m, env, args[0]))
         v8: int = e_call_rt(m, f, fn8, result8, [recv8, ov3])
@@ -279,8 +264,7 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 def gen_augassign_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                         tty: str) -> None:
-    # set/dict 的增量赋值是**原地**操作（set |=/+= 走
-    # DictUpdate，&=/-=/^= 走专门的原地集合运算；dict 只有 |=），不产生新值。
+    # Set/dict augmented assignments mutate in place without producing a new value.
     h: str = n.head
     op: str = h[10:len(h) - 1]
     val: Node = grp(n, "value:")[0]
@@ -314,8 +298,7 @@ def gen_augassign_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 def gen_for_set(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                 iter_n: Node) -> None:
-    # lower_for_seq 的 Set 分支：与 dict 迭代同形，但只查「大小变化」
-    # （无 key 版本槽），元素取 pa_dict_key_at 的借用引用。
+    # Set iteration checks size changes only (no key version slot) and borrows keys.
     ity: str = expr_type(m, env, iter_n)
     et: str = m.semantic.types.set_element(ity)
     if et == "":
@@ -405,11 +388,10 @@ def gen_for_keyed(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 
 def gen_dict_fromkeys(m: IrMod, f: IrFn, env: Env, n: Node, args: list[Node]) -> int:
-    # dict.fromkeys(iterable[, value]) —— seq_as_list 物化
-    # 后 DictNew + 循环 DictSet（键按容器所有权 retain；值每轮 retain）。
+    # dict.fromkeys materializes iterable via seq_as_list and retains keys and values.
     if len(args) < 1 or len(args) > 2:
         unsup("dict.fromkeys argument count")
-    # 空 list 字面量的元素洞保持 unknown。
+    # Keep empty list literal element holes as unknown.
     empty_lit: bool = False
     if args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0:
         empty_lit = True
@@ -467,7 +449,6 @@ def gen_dict_fromkeys(m: IrMod, f: IrFn, env: Env, n: Node, args: list[Node]) ->
     return d
 
 def set_from_list_args(m: IrMod, f: IrFn, et: str) -> list[int]:
-    # set_from_list(src, hash_key_kind, key_own, hslot, eslot)（无 val_own）。
     dsl: list[int] = dict_dunder_slots(m.imports, et)
     return [e_const_int(m, f, set_hash_key_kind(m, et)),
             e_const_int(m, f, own_kind_of(m.imports, et)),
@@ -476,9 +457,6 @@ def set_from_list_args(m: IrMod, f: IrFn, et: str) -> list[int]:
 
 
 def iter_elem_ty_of(imports_ctx: PyImportContext, st: str) -> str:
-    # 可迭代源的元素类型（typecheck iter_elem 口径；用于 set()/fromkeys）。
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）物化成 list 后的元素域
-    # （user_iter_to_list 的 elem_out 口径）。
     uct: str = user_iter_list_ty(imports_ctx, st)
     if uct == "": uct = classic_iter_elem_ty(imports_ctx, st)
     if uct != "":
@@ -512,7 +490,7 @@ def keyed_list_elem_ty(m: IrMod, env: Env, arg: Node) -> str:
 
 
 def gen_seq_as_list(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
-    # value_as_list：list/tuple 原样返回，其余物化成 list（结果进临时栈）。
+    # list/tuple pass through; other sources materialize onto the temp stack.
     st: str = expr_type(m, env, arg)
     if ty_is_list_ty(st) == 1 or ty_is_tuple_ty(st) == 1:
         return gen_expr(m, f, env, arg)
@@ -538,13 +516,10 @@ def gen_seq_as_list(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
         uv: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [x])
         rc_temp_push_borrowed(m, f, uv)
         return uv
-    # 0.952：用户类可迭代对象物化成 list。
     if user_iter_list_ty(m.imports, st) != "":
         return user_iter_to_list_v(m, f, x, st)
     if classic_iter_elem_ty(m.imports, st) != "":
         return classic_iter_val_list(m, f, x, st)
-    # 生成器：逐元素收进新 list（value_as_list 的 Generator 分支 /
-    # gen_to_list 的物化路径）。
     ge2: str = generator_elem_ty(st)
     if ge2 != "":
         return gen_to_list_v(m, f, env, arg)
@@ -553,8 +528,6 @@ def gen_seq_as_list(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
 
 
 def builtin_set_ty(m: IrMod, env: Env, n: Node) -> str:
-    # 内建 set()/frozenset() 的静态结果类型：空实参在带注解期望时取注解类型
-    # 否则 set[unknown]；单实参按 iter_elem 推导。
     ss: list[Node] = maybe_grp(n, "args:")
     if not ss:
         if m.expect[0:4] == "set[":
@@ -570,8 +543,6 @@ def builtin_set_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_builtin_set(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # 空实参 = DictNew；单实参 =
-    # seq_as_list 物化后 pa_set_from_list。
     ty: str = builtin_set_ty(m, env, n)
     et: str = m.semantic.types.set_element(ty)
     ss: list[Node] = maybe_grp(n, "args:")
@@ -619,7 +590,7 @@ def dict_retain_val(m: IrMod, f: IrFn, v: int, vt: str, src_ty: str) -> None:
 
 
 def own_kind_ty(imports_ctx: PyImportContext, ty: str) -> int:
-    # own_kind：1 堆 / 2 unknown（保守 retain） / 0 非堆标量。
+    # own_kind: 1 = heap, 2 = unknown (conservative retain), 0 = scalar.
     if is_heap(imports_ctx, ty) == 1:
         return 1
     if ty == "unknown":
@@ -628,8 +599,6 @@ def own_kind_ty(imports_ctx: PyImportContext, ty: str) -> int:
 
 
 def dict_retain_own(m: IrMod, f: IrFn, v: int, ty: str, own: int) -> None:
-    # retain_elem(v, own_kind(ty))：own=0 无操作；vreg 实际类型是堆
-    # → rc_inc；是 unknown → rc_inc_unknown（保守，整数安全）。
     if own == 0:
         return
     vt: str = f.vtypes[v] if v < len(f.vtypes) else ""
@@ -642,8 +611,6 @@ def dict_retain_own(m: IrMod, f: IrFn, v: int, ty: str, own: int) -> None:
 
 def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                          attr: str, args: list[Node], rty: str) -> int:
-    # lower_method_dict 余项
-    # （get 在 gen_call 的专门路径；items/keys/values 已有实现）。
     kt: str = m.semantic.types.dict_key(rty)
     vt: str = m.semantic.types.dict_value(rty)
     if attr in ("items", "keys", "values"):
@@ -725,8 +692,7 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             ig += 1
         return e_const_none(m, f)
     if attr == "setdefault":
-        # setdefault：一次 DictTryGet（值出口用指令 idx 帧槽，IR 文本不带 idx，由 asm 反推），
-        # 未命中才 pa_dict_set；两路径汇合后读值槽、清零、按新引用交出。
+        # setdefault uses one DictTryGet with instruction-index frame slot; sets only on miss.
         m_arity(attr, args, 2, 2)
         recvsd: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
         kty_sd: str = expr_type(m, env, args[0])
@@ -754,7 +720,6 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         v_sd: int = e_load_slot(m, f, out_slot, vt)
         e_store_slot(m, f, out_slot, e_const_int(m, f, 0))
         if is_heap(m.imports, vt) == 1:
-            # 交出「新引用」的惯用形态（rc_inc + push_temp + fresh）。
             rc_inc(m, f, v_sd)
             rc_temp_push(m, f, v_sd)
         return v_sd
@@ -763,8 +728,7 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 
 def gen_print_set(m: IrMod, f: IrFn, v: int, aty: str) -> None:
-    # print_set(-O0 IR)：set[unknown] 走
-    # 「空 -> set() / 非空 -> <set object>」探针；已知元素域走 keys 列表循环。
+    # set[unknown] uses a runtime emptiness probe; known elements iterate keys.
     et: str = m.semantic.types.set_element(aty)
     if et in ("unknown", ""):
         nv: int = e_len(m, f, v)
@@ -829,17 +793,14 @@ def gen_print_set(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     fn_switch(f, end2)
 
 def sorted_input_ty(m: IrMod, env: Env, arg: Node) -> str:
-    # cov-set：sorted(set) 的结果类型是 list[元素]（seq_as_list 后排序）。
     st: str = expr_type(m, env, arg)
     if ty_is_set_ty(st):
         return "list[" + m.semantic.types.set_element(st) + "]"
-    # 用户类可迭代对象先物化成 list（__iter__ 返回生成器走 user_iter_to_list，
-    # 经典 __next__ 协议走 classic_iter 收集，与 list/sum/... 同一口径）。
+    # Materialize user iterables via generator or classic __next__ collector before sorting.
     uct: str = user_iter_list_ty(m.imports, st)
     if uct == "": uct = classic_iter_elem_ty(m.imports, st)
     if uct != "":
         return uct
-    # 生成器：物化成 list[Y]（seq_as_list 的 Generator 分支）。
     ge: str = generator_elem_ty(st)
     if ge != "":
         return "list[" + ge + "]"
@@ -847,8 +808,6 @@ def sorted_input_ty(m: IrMod, env: Env, arg: Node) -> str:
 
 
 def sorted_input_val(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
-    # cov-set：set 实参先物化成 keys 列表（value_as_list 的 DictKeys +
-    # push_temp），再交给 pa_sorted_list。
     st: str = expr_type(m, env, arg)
     if ty_is_set_ty(st):
         x: int = gen_expr(m, f, env, arg)
@@ -856,26 +815,22 @@ def sorted_input_val(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
         kv: int = e_call_rt(m, f, "pa_dict_keys", "list[" + et + "]", [x])
         rc_temp_push_borrowed(m, f, kv)
         return kv
-    # 0.952：用户类可迭代对象物化成 list。
     if user_iter_list_ty(m.imports, st) != "":
         return user_iter_to_list(m, f, env, arg, st)
     if classic_iter_elem_ty(m.imports, st) != "":
         return user_class_iter_to_list(m, f, env, arg, st)
-    # 生成器：物化成 list[Y]（seq_as_list 的 Generator 分支 /
-    # gen_to_list 的物化路径）。
     ge2: str = generator_elem_ty(st)
     if ge2 != "":
         return gen_to_list_v(m, f, env, arg)
     return gen_expr(m, f, env, arg)
 
 def join_elem_ty(a: str, b: str) -> str:
-    # typecheck join 的标量域口径（集合方法结果元素类型用）。
     if a == b:
         return a
     if a == "unknown" or b == "unknown":
         return "unknown"
-    # 只有数值可以提升为 float。与字符串或容器混合必须落到动态机器字，
-    # 否则字典以非拥有的 double 槽储存对象指针，且浮点读出时没有装箱。
+    # Only numeric types promote to float; mixing with str/containers falls back to
+    # unknown so dict slots do not store unboxed pointers in non-owning double slots.
     if (a == IR_FLOAT and (b == IR_INT or b == IR_BOOL)) or (b == IR_FLOAT and (a == IR_INT or a == IR_BOOL)):
         return IR_FLOAT
     if ((a == IR_INT or a == IR_BOOL) and (b == IR_INT or b == IR_BOOL)):
@@ -892,7 +847,6 @@ def set_expr_join_ty(scope_ctx: PyImportContext, rty: str, aty: str) -> str:
 
 
 def dict_kwargs(n: Node) -> list[Node]:
-    # 调用点的关键字值列表（dict(**kwargs)/update(**kwargs) 用）。
     out: list[Node] = []
     ig: int = 0
     while ig < len(n.groups):
@@ -915,7 +869,6 @@ def dict_kwarg_names(n: Node) -> list[str]:
 
 
 def builtin_dict_call_ty(m: IrMod, env: Env, n: Node) -> str:
-    # typecheck builtin dict 的静态结果类型。
     args: list[Node] = maybe_grp(n, "args:")
     kws: list[Node] = dict_kwargs(n)
     if len(args) == 1:
@@ -942,7 +895,7 @@ def builtin_dict_call_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # 同型字典浅拷贝；不同表示和关键字合并统一走 dict_ctor_merge。
+    # Shallow-copy matching dicts; differing layouts or kwargs go through dict_ctor_merge.
     args: list[Node] = maybe_grp(n, "args:")
     kws: list[Node] = dict_kwargs(n)
     knames: list[str] = dict_kwarg_names(n)
@@ -950,7 +903,7 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if m.policy.call_binding and not args and kws:
         return dict_ctor_merge(m, f, env, n, builtin_dict_ty(m, env, n), -1, tyd)
     if m.expect[0:5] == "dict[" and len(args) == 0:
-        # pending_ctor_ty_：AnnAssign 的注解决定空/关键字构造的种类。
+        # pending_ctor_ty_ carries AnnAssign target type for empty/kwarg dict constructors.
         tyd = m.expect
     kt: str = m.semantic.types.dict_key(tyd)
     vt: str = m.semantic.types.dict_value(tyd)
@@ -967,7 +920,7 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push_borrowed(m, f, d)
         return d
     if not args:
-        # dict(**kwargs)：键恒为 str（硬编码 1,1,vo，两个独立常量）。
+        # dict(**kwargs) always uses str keys (1, 1, vo).
         kk1: int = e_const_int(m, f, 1)
         ko1: int = e_const_int(m, f, 1)
         vo2: int = e_const_int(m, f, own_kind_of(m.imports, vt))
@@ -1021,8 +974,6 @@ def gen_builtin_dict_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return d3
 
 def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
-    # dict 字面量的静态类型（typecheck：显式键/值 + `**` 解包源类型
-    # 逐个 join；空 dict 取期望类型（注解），否则 dict[unknown, unknown]）。
     kt: str = ""
     vt: str = ""
     seen: bool = False
@@ -1050,9 +1001,8 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
         gi += 1
         ekt: str = expr_type(m, env, kn)
         evt: str = expr_type(m, env, vn)
-        # 同质 bool 和 None 保留类型（JSON 描述符区分 bool/int 和 null）。
-        # 用户类实例可作键（dict[K,V] 用类 __hash__/__eq__ 槽，
-        # key_kind=3；运行期按 vtable dunder 表分派）。
+        # Preserve homogeneous bool/None types so JSON descriptors distinguish bool/int/null.
+        # User class keys use key_kind=3 with vtable __hash__/__eq__ slots.
         if (ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT and
                 ekt != IR_BOOL and ekt != IR_NONE and ekt != "big" and
                 not is_fixed_wide_ty(ekt) and not ty_is_cls(m.imports, ekt)):
@@ -1066,14 +1016,11 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
     if not seen:
         if m.expect[0:5] == "dict[":
             return m.expect
-        # 无上下文的空 dict 字面量，推导类型是
-        # dict[unknown, unknown]（pa_dict_new(3, 2, 2, -1, -1) 同形）。
         return "dict[unknown, unknown]"
     return "dict[" + kt + ", " + vt + "]"
 
 
 def dict_fromkeys_args(n: Node) -> list[Node]:
-    # cov-set：dict.fromkeys(iterable[, value]) 的实参列表（value= 关键字归一）。
     args: list[Node] = maybe_grp(n, "args:")
     ig: int = 0
     while ig < len(n.groups):
@@ -1087,7 +1034,6 @@ def dict_fromkeys_args(n: Node) -> list[Node]:
 
 
 def dict_fromkeys_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # cov-set：dict.fromkeys 的静态结果类型 dict[K, V]（V 缺省 None）。
     dd0: list[Node] = maybe_grp(n, "args:")
     if len(dd0) < 1:
         unsup("dict.fromkeys argument count")
@@ -1099,14 +1045,10 @@ def dict_fromkeys_ret_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def set_to_list_ty(scope_ctx: PyImportContext, ty: str) -> str:
-    # list(set) 的静态结果类型（typecheck：list[元素]）。
     return "list[" + scope_ctx.semantic.types.set_element(ty) + "]"
 
-# -- P0 deep_nest：module-level global reassignment type join (declare semantics) --
-# moved from lower_op_method.py tail (1200-line hard limit); resolved by name at runtime.
 def container_family(ty: str) -> int:
-    # 容器族编号（list=1/dict=2/set=3/tuple=4；非容器 0）。用于
-    # declare 的 join 判据：跨族/容器 vs 非容器冲突会退化成 unknown。
+    # Container family ids: list=1, dict=2, set=3, tuple=4, non-container=0.
     if ty_is_list_ty(ty) == 1:
         return 1
     if ty_is_dict_ty(ty):
@@ -1119,26 +1061,19 @@ def container_family(ty: str) -> int:
 
 
 def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
-    # P0：模块级重复赋值的全局槽类型（hoist_globals 取收尾符号类型）。
-    # 兼容的小集合外一律退化成 unknown —— 语义等同typecheck 把变量
-    # 类型提升为 unknown（`_ = str` 后 `_ = int` 等）。
+    # Unannotated module globals widen to unknown on incompatible reassignment.
     if cur == "":
         return vty
     if cur == vty or vty == "":
         return cur
     if nm in m.annotated_globals:
-        # P0：显式标注全局的声明类型固定（typecheck 对标注变量
-        # 赋值走 coerce，槽类型不变；`g: float = 1.5; g = 2` 仍是 float）。
+        # Explicitly annotated globals keep their declared slot type and coerce on assign.
         return cur
-    # P0 deep_nest：declare 的顺序是「sym 为 None/unknown → 直接换型」，
-    # 之后才是 assignable/join。此前 cur==unknown 保持 unknown 会把后续具体值
-    # 挡掉（会换成具体类型）。
+    # Check None/unknown before assignable/join so concrete rewrites still apply.
     if cur == "None":
         return vty
     if vty == "None":
-        # declare：assigning_none 在换型/join 之前直返（保持已有类型；
-        # 只清空不回写）。此前把它当容器族冲突 -> unknown，72_sorted_key 的
-        # t=(1,) 后 t=None 让 tuple 全局退化成 unknown（repr 变 [1]）。
+        # Assigning None preserves the existing global type instead of widening to unknown.
         return cur
     if cur == "unknown":
         return vty
@@ -1150,12 +1085,8 @@ def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
         return cur
     if cur.startswith("func(") and vty.startswith("func("):
         return cur
-    # P0 deep_nest：容器族冲突（list <-> dict/set/tuple）或容器 vs 非容器
-    # 的未标注全局。declare 落到 join(...) = unknown；此前保持旧容器
-    # 类型（注释里的「容器/类/func 冲突保持旧类型」）会让 store/load 的 RC
-    # 口径错位 —— deep_nest 的 node 跨 list/dict/int 重赋值后运行期
-    # double-free。同族不同元素（list[unknown] vs list[list[unknown]]）仍按
-    # assignable 保持旧类型。
+    # Cross-family or container/scalar reassignment widens to unknown to keep RC
+    # ownership consistent; same-family element mismatches remain assignable.
     cf: int = container_family(cur)
     vf: int = container_family(vty)
     if (cf != 0 or vf != 0) and cf != vf:
@@ -1175,9 +1106,8 @@ def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
         if (m.policy.dynamic_values and old_val != new_val and
                 old_val in (IR_INT, IR_FLOAT, IR_BOOL) and new_val in (IR_INT, IR_FLOAT, IR_BOOL)):
             unsup("incompatible numeric dictionary rebinding: " + nm + " (" + cur + " -> " + vty + ")")
-    # P0：只有标量域互斥（str/bytes vs int/float/bool，如 `_ = str` 后
-    # `_ = int`）才退化成 unknown；类/func 冲突保持旧类型（拒绝
-    # 或走各自专路径，激进 unknown 会打断既有的 append/dict 降级）。
+    # Only mutually exclusive scalar domains widen to unknown; class/func conflicts
+    # keep the old type.
     sc: int = 0
     if (cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT or cur == IR_STR or
             cur == "bytes"):

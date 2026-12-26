@@ -245,9 +245,12 @@ def ir_run_pipeline(m: IRModule) -> list[int]:
     return totals
 
 
-# Run a request on an already constructed IR module. A true return means
-# the selection has the historical cross-function debug-origin contract.
 def opt_run_module(m: IRModule, name: str, strict: bool, report: bool) -> bool:
+    """Run a named optimization pass, pipeline, or comma-separated chain on ``m``.
+
+    Mutates ``m`` in place and raises ValueError for unknown or pipeline-only
+    names. Returns True when the selection carries the debug-origin contract.
+    """
     m.stats.analysis_log.clear()
     if name == "pipe" or name == "pipe3":
         opt_pipe_run(m, opt_pipeline_plan(name, strict), report, name)
@@ -313,6 +316,10 @@ def opt_report(name: str, stats: OptStats) -> str:
 
 
 def opt_pass_report(name: str, stats: OptStats) -> str:
+    """Format the summary report line(s) for pass or pipeline ``name`` from ``stats``.
+
+    Pure formatter: does not mutate ``stats`` or IR, and does not touch RC.
+    """
     if name == "scalar_replace":
         return "opt=scalar_replace tuples=" + str(stats.replaced_tuples)
     if name == "scalar_ssa":

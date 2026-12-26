@@ -1,32 +1,39 @@
 #!/usr/bin/env python3
-"""tools/netbench/gate.py —— netio 基准门禁（可重复 A/B + 稳定性）。
+"""tools/netbench/gate.py -- netio benchmark gate (repeatable A/B + stability).
 
-口径（同一份 .s，链接基线 / 候选运行期；不重建编译器）：
-  1. build_rt.sh 用基线编译器的运行期对象 + 本 worktree 改动 TU 重组成
-     rt_base.o（基线）与 rt_new.o（候选）；
-  2. 基线 build/lead/pyadamas 把 tools/netbench/bench_netio.py 编成 .s；
-  3. 同一 .s 分别与两个 rt.o 链接 —— 两边唯一差别就是运行期 C，
-     生成代码/基准逻辑逐字节相同；
-  4. 交替 A/B（每轮 base/new 顺序翻转抵消漂移），绑核，多轮取 min/中位。
+Method (same .s, linked against baseline / candidate runtime; does not rebuild the compiler):
+  1. build_rt.sh relinks runtime objects from the baseline compiler + changed TUs in
+     this worktree into rt_base.o (baseline) and rt_new.o (candidate);
+  2. baseline build/lead/pyadamas compiles tools/netbench/bench_netio.py to .s;
+  3. the same .s links against each rt.o -- the only difference is runtime C, so
+     generated code / bench logic are byte-identical;
+  4. alternating A/B (flip base/new order each round to cancel drift), CPU pinning,
+     min/median over rounds.
 
-用法：
-  python3 tools/netbench/gate.py                      # 全场景 M=1,3,8，3 轮
-  python3 tools/netbench/gate.py --runs 7 --ms 1,8     # 稳定口径
-  python3 tools/netbench/gate.py --only stream        # 只跑名字含 stream 的场景
+Usage:
+  python3 tools/netbench/gate.py                      # all scenarios M=1,3,8, 3 rounds
+  python3 tools/netbench/gate.py --runs 7 --ms 1,8     # stable method
+  python3 tools/netbench/gate.py --only stream        # only scenarios whose name contains stream
   python3 tools/netbench/gate.py --stability 100 --ms 3,8
   python3 tools/netbench/gate.py --json /tmp/net.json --max-regress 5
-  python3 tools/netbench/gate.py --runs 7 --ms 1,4,8   # 含 M>=4 缩放第二判据
-  python3 tools/netbench/gate.py --scale-baseline /tmp/scale.json  # 对照记录的缩放基线
-  python3 tools/netbench/gate.py --retry-rounds 0       # 关闭失败复核轮
+  python3 tools/netbench/gate.py --runs 7 --ms 1,4,8   # includes M>=4 scaling second criterion
+  python3 tools/netbench/gate.py --scale-baseline /tmp/scale.json  # compare with recorded scaling baseline
+  python3 tools/netbench/gate.py --retry-rounds 0       # disable failure recheck rounds
 
-第二判据（M>=4 缩放比）：候选运行期的 T(M)/T(1) 不得比基线运行期同次运行的同比值低
---scale-max-regress%（默认 10%）；缺省只查基线缩放 >= --scale-min-base（默认 1.25x）的
-多连接场景（单对 pp/udp、单流 stream 的 M>1 固有低于 M=1，不在该判据内；它们的 M>=4
-绝对吞吐仍由同 M 的 A/B 判据兜底）。给了 --scale-baseline 时基线换成预先记录的值。
-噪声复核轮 --retry-rounds（默认 2）：主/第二判据超阈值时对超阈值格追加 --runs 轮再判，
-消除共享机单轮尖峰造成的 10~20% 假回退；真实回退会持续命中。0 = 关闭。
+Second criterion (M>=4 scaling ratio): the candidate runtime's T(M)/T(1) must not be
+more than --scale-max-regress% (default 10%) below the baseline runtime's same-run
+ratio; by default only multi-connection scenarios whose baseline scaling >=
+--scale-min-base (default 1.25x) are checked (single-pair pp/udp and single-stream
+stream inherently have M>1 below M=1 and are outside this criterion; their M>=4
+absolute throughput is still covered by the same-M A/B criterion). With
+--scale-baseline the baseline is replaced by recorded values.
+Noise recheck rounds --retry-rounds (default 2): when the primary/second criterion
+exceeds threshold, run --runs more rounds for the offending cell and rejudge,
+filtering 10~20% false regressions from single-round spikes on shared hosts; real
+regressions keep hitting. 0 = disabled.
 
-退出码：0 = 全部场景无超过阈值的回退且（--stability 时）全通过；1 = 有回退/失败。
+Exit codes: 0 = no scenario regressed beyond threshold and (with --stability) all
+passed; 1 = some regression/failure.
 """
 import argparse, json, os, statistics, subprocess, sys, time
 
@@ -37,7 +44,7 @@ LDFLAGS = ['-O2', '-pie', '-Wl,--eh-frame-hdr', '-Wl,--build-id', '-Wl,--gc-sect
 
 
 def default_build():
-    """基线编译器目录：优先主仓库 build/lead（worktree 里没有构建产物）。"""
+    """Baseline compiler directory: prefer main repo build/lead (worktrees have no build artifacts)."""
     for p in (os.environ.get('PYADAMAS_LEAD_BUILD'),
               '/src/luo-proj/pyadamas/build/lead',
               os.path.join(ROOT, 'build', 'lead')):
@@ -45,7 +52,7 @@ def default_build():
             return p
     return os.path.join(ROOT, 'build', 'lead')
 
-# 场景：(名字, 环境变量)。与 docs/net-lib-design.md 的 net 性能表一致。
+# Scenarios: (name, env vars), matching docs/net-lib-design.md.
 SCEN = [
     ('pp-1p-8B',   {'NIO_KIND': 'pp', 'NIO_PAIRS': '1', 'NIO_ROUNDS': '3000', 'NIO_SIZE': '8'}),
     ('pp-8p-8B',   {'NIO_KIND': 'pp', 'NIO_PAIRS': '8', 'NIO_ROUNDS': '1500', 'NIO_SIZE': '8'}),
@@ -57,7 +64,7 @@ SCEN = [
     ('udp-8p-64B', {'NIO_KIND': 'udp', 'NIO_PAIRS': '8', 'NIO_ROUNDS': '1500', 'NIO_SIZE': '64'}),
     ('fanin-16w',  {'NIO_KIND': 'fanin', 'NIO_WORKERS': '16', 'NIO_ROUNDS': '200', 'NIO_SIZE': '8'}),
 ]
-# --stability 默认只压这几个（跨 M 共享/唤醒路径都覆盖到，单轮 <1s）
+# Subset used by --stability for quick cross-M sharing and wake-path coverage.
 STAB = ['pp-8p-8B', 'stream-4KB', 'udp-8p-64B', 'fanin-16w']
 
 
@@ -162,10 +169,11 @@ def metric(d, ns):
 
 
 def load_scale_baseline(path):
-    """读预先记录的 M 缩放基线（scaling.py --json 或本脚本 --json 的 rows）。
+    """Read a recorded M scaling baseline (scaling.py --json or this script's --json rows).
 
-    返回 {(scenario, M>=4): 缩放比 T(M)/T(1)}。scaling.py 的 rows 直接带
-    scaling_vs_m1；本脚本的 rows 用 min 口径的 ns 反推（new_min 优先，候选运行期）。
+    Returns {(scenario, M>=4): scaling ratio T(M)/T(1)}. scaling.py rows carry
+    scaling_vs_m1 directly; this script's rows are derived from min-method ns
+    (prefers new_min, the candidate runtime).
     """
     with open(path) as f:
         d = json.load(f)
@@ -194,12 +202,14 @@ def load_scale_baseline(path):
 
 
 def scale_checks(rows, args, baseline):
-    """M>=4 缩放比第二判据：T(M)/T(1)（M=BASE 运行期 vs 候选运行期）。
+    """M>=4 scaling second criterion: T(M)/T(1) (M=BASE runtime vs candidate runtime).
 
-    rows 是 A/B 聚合；min_x/med_x/pair_x 都是 base/new 的 ns 比，等于同 M 的吞吐比
-    f(M) = T_new(M)/T_base(M)。同次运行作基线时缩放的相对变化
+    rows is the A/B aggregate; min_x/med_x/pair_x are base/new ns ratios, equal to the
+    same-M throughput ratio f(M) = T_new(M)/T_base(M). Using the same run as baseline,
+    the relative scaling change is
         new_scale / base_scale = f(M) / f(1)
-    —— 基线运行期与环境漂移在分子分母同时出现，天然抵消（复用 A/B 的稳健性）。
+    -- baseline runtime and environment drift appear in both numerator and denominator
+    and cancel naturally (reusing A/B robustness).
     """
     est = {'min': 'min_x', 'med': 'med_x', 'pair': 'pair_x'}[args.scale_est]
     by = {}
@@ -229,7 +239,7 @@ def scale_checks(rows, args, baseline):
 
 
 def refresh_row(r):
-    """按 b_ns/n_ns/pairs 重算聚合（复核轮追加样本后调用）。"""
+    """Recompute aggregates from b_ns/n_ns/pairs (called after adding recheck samples)."""
     b, n = r['b_ns'], r['n_ns']
     r['base_min'] = min(b); r['new_min'] = min(n)
     r['base_med'] = statistics.median(b); r['new_med'] = statistics.median(n)
@@ -245,7 +255,7 @@ def refresh_row(r):
 
 
 def measure_cell(exes, env, m, a, rounds, failures, name):
-    """ABBA 交替跑 rounds 轮，返回 (base ns 列表, new ns 列表, 配对, 最后一个 new 观测)。"""
+    """Run rounds of alternating ABBA and return (base ns list, new ns list, pairs, last new observation)."""
     b_ns, n_ns, pairs = [], [], []
     d_new = {}
     for i in range(rounds):
@@ -371,8 +381,7 @@ def main():
                     'ops': d_new.get('ops', 0), 'bytes': d_new.get('bytes')}))
         rows_by = {(r['scenario'], r['m']): r for r in rows}
         sc = scale_checks(rows, a, baseline)
-        # 噪声复核轮：主判据/第二判据超阈值时，对超阈值格追加 --runs 轮样本再判。
-        # 共享机上单轮尖峰可造成 10~20% 的假回退；真实回退会持续，复核会再次命中。
+        # Noise recheck: rerun cells that exceed thresholds to filter single-run spikes on shared hosts.
         retries = a.retry_rounds
         while retries > 0:
             prim = [r for r in rows if (1.0 - r['pair_x']) * 100.0 > a.max_regress]
@@ -445,9 +454,7 @@ def main():
                           (c['scenario'], c['m'], c['base_scale'], c['new_scale'],
                            c['ratio'], c['min_ratio'],
                            'FAIL' if bad else ('skip' if not ok_base else 'ok')))
-        # 门禁判据用「逐轮配对中位比」（pair_x）：交替 A/B 下相邻两跑共享同一段
-        # 机器负载，配对比值能抵消漂移；min/中位比只作参考（共享机器上会被
-        # 别人的负载随机抬升）。
+        # Gate on paired per-round median ratio (pair_x) to cancel host load drift across alternating A/B runs.
         worst = min(rows, key=lambda r: r['pair_x'] - 1.0)
         print('elapsed %.1fs；loadavg %.2f -> %.2f；最差配对中位比 %s M=%d %.2fx（min %.2fx / 中位 %.2fx）' %
               (time.time() - t0, l0, float(loadavg()), worst['scenario'], worst['m'],

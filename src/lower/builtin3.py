@@ -1,13 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_builtin3.py —— lower_builtin2.py 尾段按原行序切出（B13 扩展后 >1200 行）。
-# 顺序契约：lower_builtin2.py → lower_builtin3.py → lower_expr.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower_sum：list/tuple 的同域 int/float 走运行时归约（pa_list_sum_*），
-    # 其余（定宽/big/未知元素域）走通用标量回路（index.get + Bin add / BigAdd）。
+    # Homogeneous int/float list/tuple sum uses runtime reductions; fixed-width,
+    # big, and unknown domains fall back to the scalar loop.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
         unsup("sum argument count")
@@ -47,11 +43,11 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ty_is_range_ty(seq_ty):
             sym = "pa_range_sum_f64" if floats else "pa_range_sum_i64"
         return e_call_rt(m, f, sym, acc_ty, [seqv, startv])
-    # 通用标量回路（stage0：临时槽 seq/n/idx/acc + sum.cond/body/incr/end 四块）。
+    # Scalar loop blocks: sum.cond / sum.body / sum.incr / sum.end.
     seqv2: int = gen_agg_seq(m, f, env, args[0])
     seq_slot: int = fn_slot_new(f, seq_ty)
-    # cov：临时槽按 stage0 new_temp_slot + store_slot 的所有权口径（fresh
-    # take / 非 fresh retain + 旧值释放）——裸 store 会与临时栈水位双释放。
+    # Manage temp slots with take/retain/old-dec ownership; a bare store
+    # would double-free against the temp-stack watermark.
     store_tmp_slot(m, f, seq_slot, seqv2, seq_ty)
     nv: int = e_len(m, f, seqv2)
     n_slot: int = fn_slot_new(f, IR_INT)
@@ -107,9 +103,8 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_load_slot(m, f, acc_slot, acc_ty)
 
 
-# ── B13：tuple 的文本表示（repr/str）、tuple() 构造与 id() ─────────────
 def tuple_scalar_kind(et: str) -> int:
-    # 元组文本快路径支持 int、float、str、bool 和 None。
+    # Tuple text fast path supports int, float, str, bool, and None.
     if et == IR_INT:
         return 0
     if et == IR_FLOAT:
@@ -124,15 +119,15 @@ def tuple_scalar_kind(et: str) -> int:
 
 
 def tuple_text_concat(m: IrMod, f: IrFn, a: int, b: int) -> int:
-    # stage0 tuple_repr_any 的 concat：pa_str_concat + push_temp（拥有新串）。
+    # pa_str_concat pushes a fresh owned string onto the temp stack.
     s: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [a, b])
     rc_temp_push(m, f, s)
     return s
 
 
 def gen_tuple_text(m: IrMod, f: IrFn, env: Env, arg: Node, tt: str) -> int:
-    # stage0 tuple_text：同构标量元素 → pa_repr_tuple(v, kind) 快路径；空元组
-    # → "(" 与 ")" 的 pa_str_concat；异构/非标量元素未建模（fail-closed）。
+    # Homogeneous scalars use pa_repr_tuple; empty tuple concatenates "(" + ")";
+    # heterogeneous or non-scalar tuples fail closed.
     ets: list[str] = m.semantic.types.tuple_elements(tt)
     if len(ets) == 2 and ets[1] == "...":
         v0: str = ets[0]
@@ -167,7 +162,7 @@ def gen_tuple_text(m: IrMod, f: IrFn, env: Env, arg: Node, tt: str) -> int:
 
 
 def gen_id_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # id 先求值。浮点值按位哈希，其他值只需将机器字重新标记为 int。
+    # Evaluate id arg first; floats hash by bits, other values retype to int.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("id argument count")
@@ -179,7 +174,7 @@ def gen_id_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def tuple_ctor_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # 空元组为 tuple[]，从可迭代对象构造时为 tuple[元素, ...]。
+    # Empty tuple is tuple[]; tuple(iterable) is tuple[elem, ...].
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 1:
         unsup("tuple argument count")
@@ -211,9 +206,8 @@ def tuple_ctor_ret_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_tuple_ctor(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # 先将可迭代对象物化为列表，再标记为
-    # tuple 类型（tuple 与 list 同表示）；list/tuple 来源复制一份，其余来源
-    # （str/bytes/set/range/生成器/用户可迭代）物化后 retype。
+    # Materialize iterable as a list and retype to tuple (same representation);
+    # copy list/tuple sources first.
     args: list[Node] = maybe_grp(n, "args:")
     rty: str = tuple_ctor_ret_ty(m, env, n)
     if not args:
@@ -259,9 +253,8 @@ def gen_tuple_ctor(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return 0
 
 def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
-    # B13 余项：id()/tuple()/hash()/any()/all() 的静态结果类型（分派扩展；
-    # 由 lower_builtin2 的 builtin_misc_ty 在 fallback 前调用）。
-    # 弱引用创建接受一或两个实参；读取和计数只接受一个。
+    # Result types for id()/tuple()/hash()/any()/all() (called before fallback).
+    # weakref creation takes 1 or 2 args; read and count take 1.
     if cnm in ("_weakref_new", "_weakref_get"):
         return "unknown"
     if cnm == "_weakref_count":
@@ -285,7 +278,7 @@ def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
 
 
 def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
-    # B13 余项：id/tuple/hash/any/all 的降级分派（-1 = 不归此路径）。
+    # Lowering dispatch for id/tuple/hash/any/all (-1 = not handled here).
     if cnm == "_weakref_new":
         return gen_weakref_new(m, f, env, n)
     if cnm == "_weakref_get":
@@ -311,9 +304,9 @@ def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     return -1
 
 
-# 创建弱引用时传递 payload 和 shared。
-# _weakref_new 的结果是旁表节点（有所有权的堆值，静态类型 unknown），按
-# push_temp_any_heap 口径发 pa_rc_temp_unknown 并登记 fresh（容器 take 可接管）。
+# Weakref creation passes payload and shared flags.
+# _weakref_new returns an owned side-table heap value typed unknown; register
+# it via pa_rc_temp_unknown and mark fresh so container takes can adopt it.
 def gen_weakref_new(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
@@ -347,7 +340,7 @@ def gen_weakref_count(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # 浮点值单独哈希；整数和布尔使用种类 0，字符串用 1，动态值用 -1。
+    # Float hashes separately; kind 0 int/bool, 1 str, -1 dynamic.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("hash argument count")
@@ -372,7 +365,7 @@ def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 def anyall_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str,
                      is_any: int) -> int:
-    # 生成器按需迭代，真值满足短路条件后不再计算剩余元素。
+    # Generators iterate lazily so any/all short-circuit without exhausting them.
     et: str = generator_elem_ty(gt)
     if et == "":
         et = "unknown"
@@ -402,8 +395,8 @@ def anyall_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str,
         rc_temp_push_unknown(m, f, ev)
     e_branch(m, f, e_load_slot(m, f, ok, IR_INT), body, end)
     fn_switch(f, body)
-    # 元素真值判定：any 命中真值就停；all 遇到假值就停。unknown 元素可能是
-    # JSONBOOL 单例盒（False 盒指针非零），必须先按动态真值解盒。
+    # Unknown elements may be boxed bool singletons (non-null False box), so
+    # test dynamic truthiness before short-circuiting.
     tv: int = ev
     if is_dyn_ty(et):
         tv = e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [ev])
@@ -419,7 +412,6 @@ def anyall_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str,
 
 
 def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
-    # any/all 短路迭代。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("any/all argument count")
@@ -439,7 +431,7 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
         seq_ty = "list[str]"
         elem_ty = IR_STR
     if generator_elem_ty(seq_ty) != "":
-        # 生成器必须保留短路语义。
+        # Preserve short-circuit semantics for generators.
         return anyall_generator(m, f, env, args, seq_ty, is_any)
     if ty_is_range_ty(seq_ty):
         rfn: str = "pa_range_any" if is_any == 1 else "pa_range_all"
@@ -450,8 +442,8 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
     else:
         seq = gen_agg_seq(m, f, env, args[0])
     seq_slot: int = fn_slot_new(f, seq_ty)
-    # stage0 new_temp_slot + store_slot：堆槽 fresh 值 take 转移（否则语句水位
-    # 残留 → 出口 fn_mark cleanup 与槽释放双 dec：any([]) rc139）。
+    # Take fresh heap value into the temp slot to prevent watermark leftover
+    # double-frees at function exit.
     store_tmp_slot(m, f, seq_slot, seq, seq_ty)
     nv: int = e_len(m, f, seq)
     n_slot: int = fn_slot_new(f, IR_INT)
@@ -506,7 +498,7 @@ def gen_anyall_call(m: IrMod, f: IrFn, env: Env, n: Node, is_any: int) -> int:
     fn_switch(f, end)
     return e_load_slot(m, f, result, IR_BOOL)
 def big_abs_call(m: IrMod, f: IrFn, av: int) -> int:
-    # 大整数取绝对值返回新堆值，压入临时栈。
+    # Big-int abs returns a fresh heap value pushed onto the temp stack.
     rv: int = e_call_rt(m, f, "pa_big_abs", "big", [av])
     rc_temp_push(m, f, rv)
     return rv
@@ -543,14 +535,14 @@ def gen_static_dir(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def minmax_big_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int) -> int:
-    # stage0 lower_cmp_single 的 big 分支：pa_big_cmp(cand, cur) 后与 0 比较。
+    # Big comparison uses pa_big_cmp(cand, cur) compared against 0.
     cv: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [ev, cur])
     z: int = e_const_int(m, f, 0)
     if is_min == 1:
         return e_cmp(m, f, "lt", cv, z)
     return e_cmp(m, f, "gt", cv, z)
 def minmax_multi_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # stage0 typecheck min/max 多实参：join 提升；big 吸收其它数值域。
+    # Multi-arg min/max joins types; big absorbs other numeric domains.
     args: list[Node] = maybe_grp(n, "args:")
     acc: str = ""
     i: int = 0
@@ -579,7 +571,7 @@ def minmax_multi_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         i += 1
     return acc
 def format_one_arg(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
-    # 无格式说明时直接将大整数转换为字符串。
+    # Without a format spec, convert big int directly to string.
     at: str = expr_type(m, env, arg)
     if at != "big":
         unsup("format() with one argument on " + at)
@@ -587,10 +579,8 @@ def format_one_arg(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
     rv: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av])
     rc_temp_push(m, f, rv)
     return rv
-# ──模块链：stdlib 内部 intrinsic（stage0 lower/builtin 的 __pa_* 专用名）──
-# 这些名字只在 stdlib 源码里出现（base64/hashlib/string/pprint/traceback/contextlib），
-# stage0 在 typecheck/lower 按名字特判并 call_runtime 到固定 rt 入口；本段复刻同一
-# 组发射形态（普通 ABI：整型寄存器实参、%rax 返回；堆返回进临时栈 = borrowed）。
+# Internal __pa_* stdlib intrinsics lowered as runtime calls with plain ABI
+# (heap returns pushed onto the temp stack as borrowed).
 def intrin_ret_ty(cnm: str) -> str:
     if cnm == "__pa_any_items":
         return "list[unknown]"
@@ -604,8 +594,7 @@ def intrin_ret_ty(cnm: str) -> str:
         return IR_NONE
     if cnm == "__pa_tb_frames":
         return "list[tuple[" + IR_STR + ", " + IR_INT + ", " + IR_STR + "]]"
-    # 模块链：weakref 底层原语（stage0 builtin_reflect；_weakref_new/get 结果
-    # 类型 unknown，_weakref_count 为 int）。
+    # Low-level weakref primitives (_weakref_new/get -> unknown, count -> int).
     if cnm in ("_weakref_new", "_weakref_get"):
         return "unknown"
     if cnm == "_weakref_count":
@@ -699,9 +688,9 @@ def gen_intrin_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     return 0
 
 
-# 字面量属性名 + 本模块确定的静态字段。实例字典、类属性和动态钩子需要运行时分派。
+# Literal attr name on a local static field; dicts/class attrs/hooks dispatch.
 def reflect_attr_lit(n: Node) -> str:
-    # 第 2 实参是字符串字面量 → 解码后的属性名；否则 ""（stage0 走运行期链）。
+    # Decoded attr name when arg 2 is a str literal, else "" (runtime chain).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 2:
         return ""
@@ -714,12 +703,11 @@ def reflect_attr_lit(n: Node) -> str:
 
 
 def reflect_name_const(m: IrMod, f: IrFn, name: str) -> int:
-    # 字面量属性名的 const.str（stage0 const_str 的内联口径）。
     return e_const_str(m, f, intern_str(m, name))
 
 
 def reflect_receiver(m: IrMod, env: Env, n: Node, cnm: str) -> int:
-    # 检查实参个数和关键字，返回接收者去掉 Optional 后的类下标，非类为 -1。
+    # Validate arg count/kwargs; return unwrapped receiver class index or -1.
     args: list[Node] = maybe_grp(n, "args:")
     lo: int = 3 if cnm == "setattr" else 2
     hi: int = 3 if cnm == "getattr" else lo
@@ -731,9 +719,8 @@ def reflect_receiver(m: IrMod, env: Env, n: Node, cnm: str) -> int:
 
 
 def reflect_field(m: IrMod, env: Env, n: Node, cnm: str) -> list[int]:
-    # [接收者类下标, 静态字段下标, 非字段成员位]；字段下标 -1 = 动态路径
-    # （非字面量名 / 静态缺失字段）。静态命中仍按原先的封闭布局口径（产物
-    # 逐字节不变）；动态路径只依赖运行期字段表/实例 dict，不要求封闭布局。
+    # Returns [cls_idx, field_idx, non_field_bit]; field_idx == -1 means dynamic
+    # path (non-literal name or missing static field). Static hits stay closed-layout.
     ci: int = reflect_receiver(m, env, n, cnm)
     name: str = reflect_attr_lit(n)
     fi: int = -1
@@ -748,8 +735,7 @@ def reflect_field(m: IrMod, env: Env, n: Node, cnm: str) -> list[int]:
                 unsup(cnm + " requires a closed class layout")
             fi = fi2
         elif cls_lk_find(cl, name) >= 0 or cls_cattr_owner(m.imports, cl, name) >= 0:
-            # 方法/property/类属性：hasattr 恒 True（stage0 f||prop||meth 静态判定）；
-            # getattr/setattr 不在动态 dict 语义里，保持 fail-closed。
+            # Methods/properties/class attrs: hasattr is True; getattr/setattr fail closed.
             mem = 1
             if cnm != "hasattr":
                 unsup(cnm + " on a non-field class member")
@@ -757,8 +743,7 @@ def reflect_field(m: IrMod, env: Env, n: Node, cnm: str) -> list[int]:
 
 
 def pymodcls_reflect_ty(imports_ctx: PyImportContext, ci: int, n: Node, cnm: str) -> str:
-    # 模块类实例的 getattr/setattr/hasattr 静态类型（动态属性类）：
-    # 字面量名静态命中注解字段/property 时按布局类型；其余走运行期 dict/链。
+    # Static type of getattr/setattr/hasattr on dynamic-attr module classes.
     name: str = reflect_attr_lit(n)
     if cnm == "hasattr":
         return IR_BOOL
@@ -779,9 +764,8 @@ def pymodcls_reflect_ty(imports_ctx: PyImportContext, ci: int, n: Node, cnm: str
 
 def pymodcls_reflect_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str,
                          ci: int) -> int:
-    # 模块类实例的反射操作：
-    # 字面量名静态命中字段/property 走布局；其余（含非字面量名）走运行期
-    # AttrGet/AttrSet/AttrHas 与完整动态链（DynHasAttr/DynGetAttrNeed/Or）。
+    # Module-class reflection: static hits use layout; everything else uses
+    # runtime AttrGet/AttrSet/AttrHas and the dynamic attr chain.
     args: list[Node] = grp(n, "args:")
     name: str = reflect_attr_lit(n)
     if name != "":
@@ -839,8 +823,8 @@ def pymodcls_reflect_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str,
 
 
 def pymodcls_vars_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # 动态属性模块类实例的 vars()：静态注解字段按布局序进 dict，再合并运行期
-    # 动态 dict（pa_attr_dict_view 借用，NULL 跳过；DictUpdate 自己 retain）。
+    # Dynamic-attr module-class vars(): copy static fields in layout order, then
+    # merge runtime dict (pa_attr_dict_view is borrowed; NULL skipped).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("vars() takes exactly one argument")
@@ -907,8 +891,7 @@ def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         if rt0 == "unknown" or ty_union_domain(rt0) == 1:
             return "unknown" if cnm == "getattr" else (IR_BOOL if cnm == "hasattr" else IR_NONE)
         unsup(cnm + "() is only supported on class instances")
-    # 动态链（非字面量名 / 静态缺失字段）：stage0 DynGetAttrNeed/DynGetAttrOr
-    # 与 AttrGet 的结果都按 t_unknown 落地。
+    # Dynamic reflection results land as t_unknown.
     return "unknown"
 
 
@@ -962,11 +945,11 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
         prop_store_value(m, f, objp, valp, expr_type(m, env, args[2]), cl, name)
         return e_const_none(m, f)
     if fi >= 0:
-        # 静态字段：field.get / field.set（与原先逐字节一致，不触发动态元数据）。
+        # Static fields use field.get/field.set without enabling dynamic metadata.
         obj0: int = gen_expr(m, f, env, args[0])
         if cnm == "hasattr":
             return e_const_bool(m, f, 1)
-        # 即使命中字段，缺省实参的副作用也必须保留。
+        # Preserve default-argument side effects even on a static field hit.
         value0: int = -1
         if len(args) == 3:
             value0 = gen_expr(m, f, env, args[2])
@@ -990,10 +973,10 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
                 return e_const_bool(m, f, ans)
         unsup(cnm + "() is only supported on class instances")
     if pos[2] == 1:
-        # hasattr 命中方法/property/类属性：接收者求值副作用保留，结果恒 True。
+        # hasattr hit on method/property/class attr keeps receiver side effects -> True.
         gen_expr(m, f, env, args[0])
         return e_const_bool(m, f, 1)
-    # 动态属性链：模块级动态元数据（字段类型位/方法 kind 位）+ 实例 dict 槽。
+    # Dynamic attr chain requires module-level field-type and method-kind metadata.
     dyn_meta_enable(m.imports, pos[0], 1)
     obj: int = gen_expr(m, f, env, args[0])
     if cnm == "hasattr":
@@ -1012,7 +995,6 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
         vv: int = coerce(m, f, gen_expr(m, f, env, args[2]), vsrc, "unknown")
         e_call_rt_void(m, f, "pa_attr_set", [obj, nms, vv])
         return e_const_none(m, f)
-    # getattr
     if name == "":
         nmg: int = gen_expr(m, f, env, args[1])
         if len(args) == 2:
@@ -1032,9 +1014,8 @@ def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
                      [obj, reflect_name_const(m, f, name), dfl])
 
 
-# 动态属性读写入口。
 def dyn_needs_dict(scope_ctx: PyImportContext, ci: int) -> int:
-    # stage0 lower_dynattr_get_attr 判的是类**自己**的 needs_dict 位（不是基类链）。
+    # Check the class's own needs_dict flag, not the base chain.
     if ci < 0:
         return 0
     return scope_ctx.registry.items[ci].needs_dict
@@ -1042,8 +1023,7 @@ def dyn_needs_dict(scope_ctx: PyImportContext, ci: int) -> int:
 
 def dynattr_hook_vcall(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, slot: int,
                        dunder: str, attr: str) -> int:
-    # obj.<dunder>(name) 的一次 VCall（stage0 dynattr_attr_call）：返回类型取声明
-    # 签名；堆结果按 def_heap 口径登记（unknown 走 RcTempUnknown）。
+    # VCall obj.<dunder>(name); heap results pushed to temp (unknown -> RcTempUnknown).
     rt: str = cls_lk_ret(m.imports.registry.items[ci], dunder)
     if rt == "":
         rt = "unknown"
@@ -1055,10 +1035,8 @@ def dynattr_hook_vcall(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, slot: int,
 
 
 def gen_dynattr_class_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
-    # 类实例读「静态成员查不到」的属性（stage0 lower_dynattr_get_attr）：
-    # __getattribute__ 覆盖所有读；否则 __getattr__ 在开 dict 槽时走运行期链
-    # （实例 dict 优先），无 dict 槽时直调。返回 -1 = 该类没有可派发的钩子
-    # （调用方回落 gen_attr_dyn_get 的动态表读）。
+    # Missing static attr: __getattribute__ overrides all reads; __getattr__
+    # checks instance dict first when needs_dict is set. Returns -1 if no hook.
     cl: Cls = m.imports.registry.items[ci]
     ga: int = cls_lk_slot(cl, "__getattribute__")
     if ga >= 0:
@@ -1083,8 +1061,7 @@ def gen_dynattr_class_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: s
 
 
 def gen_dynattr_getattribute(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
-    # __getattribute__ 优先于静态字段、类属性和方法解析。
-    # 返回 -1 = 该类没有 __getattribute__（调用方继续静态解析）。
+    # __getattribute__ takes priority over static fields, class attrs, and methods.
     if ci < 0:
         return -1
     ga: int = cls_lk_slot(m.imports.registry.items[ci], "__getattribute__")
@@ -1094,8 +1071,7 @@ def gen_dynattr_getattribute(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr
 
 
 def gen_attr_dyn_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
-    # 类实例读静态缺失属性（无钩子）：运行期动态属性表（stage0 AttrGet：
-    # t_unknown + 缺省 0，借用返回，不登记临时栈）。
+    # Missing static attr without hook reads runtime dict (borrowed unknown, default 0).
     dyn_meta_enable(m.imports, ci, 1)
     obj: int = gen_expr(m, f, env, n.kids[0])
     return e_call_rt(m, f, "pa_attr_get", "unknown",
@@ -1104,8 +1080,7 @@ def gen_attr_dyn_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -
 
 def gen_attr_dyn_store(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
                        ci: int, attr: str) -> None:
-    # 类实例写静态缺失属性：运行期动态属性表（stage0 AttrSet；float 装箱进
-    # unknown，dict 自己 retain 新值）。
+    # Missing static attr write goes to runtime dict (box float; dict retains).
     dyn_meta_enable(m.imports, ci, 1)
     obj: int = gen_expr(m, f, env, tg.kids[0])
     bv: int = coerce(m, f, v, vty, "unknown")
@@ -1113,8 +1088,8 @@ def gen_attr_dyn_store(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
 
 
 def gen_dynattr_unknown_get(m: IrMod, f: IrFn, env: Env, n: Node, attr: str) -> int:
-    # unknown/联合接收者的属性读（stage0 pa_dyn_get_attr）：结果拥有引用 →
-    # 登记临时栈；模块级动态元数据（字段类型位）必须开启。
+    # Unknown/union attr read returns an owned ref (pushed to temp stack) and
+    # requires module-level dynamic field-type metadata.
     dyn_meta_enable(m.imports, -1, 0)
     obj: int = gen_expr(m, f, env, n.kids[0])
     v: int = e_call_rt(m, f, "pa_dyn_get_attr", "unknown",
@@ -1125,17 +1100,15 @@ def gen_dynattr_unknown_get(m: IrMod, f: IrFn, env: Env, n: Node, attr: str) -> 
 
 def gen_dynattr_unknown_store(m: IrMod, f: IrFn, env: Env, tg: Node, v: int,
                               vty: str, attr: str) -> None:
-    # unknown/联合接收者的属性写（stage0 pa_dyn_set_attr）：运行期负责 inc 新值/
-    # dec 旧值/写屏障；float 先装箱进 unknown。
+    # Unknown/union attr write uses runtime inc/dec/barrier; box float first.
     dyn_meta_enable(m.imports, -1, 1 if m.policy.dynamic_values else 0)
     obj: int = gen_expr(m, f, env, tg.kids[0])
     bv: int = coerce(m, f, v, vty, "unknown")
     e_call_rt_void(m, f, "pa_dyn_set_attr", [obj, reflect_name_const(m, f, attr), bv])
 
 
-# 实例属性字典与数据类字段导出。
 def vars_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # 结果 dict[str, unknown]：字段类型各不相同，值统一放 unknown 域。
+    # Returns dict[str, unknown] since field types are heterogeneous.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("vars() takes exactly one argument")
@@ -1148,9 +1121,8 @@ def vars_ret_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_vars_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0：先建 dict，再求值接收者；字段按布局序逐条 retype(unknown) +
-    # retain_elem(kind=2) + DictSet；类开了动态 dict 槽时最后合并运行期表
-    # （pa_attr_dict_view 借用，NULL 跳过，DictUpdate 自己 retain 元素）。
+    # Build dict before evaluating receiver; retype/retain each field in layout
+    # order, then merge runtime dict if enabled (borrowed view; NULL skipped).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("vars() takes exactly one argument")

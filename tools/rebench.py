@@ -70,7 +70,7 @@ def main() -> None:
     build(args.cur, BENCH, OUT + "/b")
     cpu = pin_cpu()
 
-    # 正确性闸门：用例内打印的匹配计数必须一致（耗时列不比较）。
+    # Correctness gate: printed match counts must match (timing columns excluded).
     def counts(exe):
         return {line.rsplit(" ", 2)[0]: line.rsplit(" ", 1)[1]
                 for line in subprocess.run(["taskset", "-c", cpu, exe],

@@ -1,13 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_tail.py —— pa_compiler.py 尾段按原行序切出（prodspeed CLI 增行后超 1200 行；纯文本切片）。
-# 顺序契约：pc_base.py → pc_native.py → pa_compiler.py → pc_tail.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def main() -> int:
     args: list[str] = sys.argv
-    # T-SPEED：单进程批量 canonical（<src> <out> 成对）；摊薄进程启动/运行期初始化，
-    # 逐文件产物与单文件 CLI 逐字节一致（canonical harness 的预批处理用）。
+    # Batch canonical mode (<src> <out> pairs) amortizes process startup and runtime init.
     if len(args) >= 2 and args[1] == "batch":
         if len(args) < 4:
             sys.stderr.write("usage: pa_compiler batch <src.py> <out.s> [<src.py> <out.s> ...]\n")
@@ -31,8 +26,7 @@ def main() -> int:
             sys.stderr.write("batch: failures=" + str(bfail) + " of " + str(bn) + chr(10))
             return 1
         return 0
-    # 用户 CLI（build/run/asm/check/deps/--help）在 pc_cli.py；本函数只做分派：
-    # >=0 = CLI 已处理；-1 = 不是 CLI 子命令 -> 走下面的 legacy <src> <out> 路径。
+    # Dispatch CLI subcommands first; return -1 to fall through to <src> <out> mode.
     cli_rc: int = cli_main(args)
     if cli_rc >= 0:
         return cli_rc
@@ -59,8 +53,7 @@ def main() -> int:
             sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + chr(10))
             return 3
         elif opt_cli_parse(args[i], opt):
-            # --opt / --opt-level / --opt-report / --opt-strict 的解析在 opt_pipe.py
-            # （opt_cli_parse；含逗号链 --opt=licm,ifconv），本文件只做分派。
+            # --opt / --opt-level / --opt-report / --opt-strict parsing lives in opt_pipe.py.
             pass
         else:
             sys.stderr.write("unknown option: " + args[i] + chr(10))

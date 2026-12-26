@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_machine.py —— x86-64 机器指令、寄存器与栈对象。
-# 顺序契约：asm_machine_abi.py、asm_machine_frame.py 之后，asm_analysis.py 之前。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 class MachineOperand:

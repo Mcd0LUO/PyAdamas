@@ -1,14 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：desugar_dataclass.py —— dataclass 展开与脱糖收尾。
-# 顺序契约：desugar.py → desugar_class.py → desugar_dataclass.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# ─────────────────────────────────────────────────────────────────────────
-# dataclass 编译期展开：与 stage0 cpp-final:src/typecheck/dataclass.cpp 对齐，
-# 在 dump 前把 @dataclass 的单类合成 __init__/__repr__/__eq__ 注入类体，
-# 并把 field(default=...)/field(default_factory=...) 的类体初值按 stage0
-# 口径改写（default 克隆字面量、factory 删掉初值改到 __init__ 分支）。
-# ─────────────────────────────────────────────────────────────────────────
+# Compile-time @dataclass expansion: synthesize __init__/__repr__/__eq__ into the
+# class body and rewrite field(default=...)/field(default_factory=...) initializers
+# (cloning default literals and moving factories into __init__).
 
 class DcFieldRec:
     name: str
@@ -86,8 +80,8 @@ def dc_return(value: Node) -> Node:
     return n
 
 def dc_args_info(params: str) -> list[ArgRec]:
-    # 修复：合成 FUNCDEF 必须带完整形参结构（stage0 parser 的 ArgRec 面），
-    # 否则 lower 的方法 ABI 绑定（abi_param_names 读 args_info）会误判「无 self」。
+    # Synthetic FUNCDEF must carry full parameter metadata (args_info);
+    # otherwise method ABI binding misidentifies it as missing self.
     out: list[ArgRec] = []
     i: int = 0
     toks: list[str] = params.split()
@@ -233,7 +227,7 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
         if desugar_has_group(bst, 'value:'):
             rec.has_val = 1
         fields.append(rec)
-    # field() 描述符：default 克隆字面量到类体初值；factory 清初值改 __init__。
+    # field() descriptor: clone default into class initializer, or move factory into __init__.
     for rec in fields:
         if rec.has_val == 0:
             continue
@@ -325,9 +319,8 @@ def expand_dc_stmt(st: Node, cur_fn: str) -> None:
         expand_dc_list(g2.kids, cur_fn)
 
 def desugar_module(m: Node, dc: int = 1, srcpath: str = "") -> None:
-    # dc=1：完整脱糖（AST 对拍口径，含 dataclass 展开，与 stage0 dump 前一致）。
-    # dc=0：canonical lower 口径 —— dataclass 由 lower 的类语义直接消费，
-    # 合成 __init__/__repr__/__eq__ 的 FUNCDEF 不是 lower 的输入形态（集成）。
+    # dc=1: full desugaring including dataclass expansion (AST dump mode).
+    # dc=0: canonical lowering mode, where dataclass semantics are handled by lowering.
     d: Desugarer = Desugarer()
     d.lower_wrappers = dc == 0
     d.srcpath = srcpath
@@ -335,5 +328,5 @@ def desugar_module(m: Node, dc: int = 1, srcpath: str = "") -> None:
     if dc == 1:
         expand_dc_list(m.kids, '')
         return
-    # dc=0 只补 lower 不建模的 dataclass 可行子集（factory/asdict/常量默认值）。
+    # dc=0 adds only the dataclass subset not modeled directly by lowering (factory/asdict/const defaults).
     dc0_prepare(m)

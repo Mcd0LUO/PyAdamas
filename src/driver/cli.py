@@ -1,26 +1,18 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_cli.py ——新增段：自举编译器的用户 CLI（build/run/asm/check/deps/--help）。
-# 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_native.py → pa_compiler.py → pc_tail.py
-# （注意：class Native 的类体跨 pc_native.py -> pa_compiler.py 两段，本段只能插在 pc_native 之前。
-#  各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# CLI frontend (build/run/asm/check/deps/--help); must precede native.py.
 #
-# CLI（docs/arch/166-r72-selfhost-cli.md）：让 seed（stage0 编 L5 得到的自举二进制）
-# 能当 pyadamas 前端用：
-#   build [-O0|-O2|-O3] [-o out] [--asan] <src.py>    canonical 发射 .s -> as/cc 链出可执行
-#   run   [-O0|-O2|-O3] [--asan] <src.py> [args...]   编译到临时目录 -> 执行 -> 透传返回码
-#   asm   [-O0|-O2|-O3] [-o out.s] <src.py>           .s 写文件（缺省 stdout）
-#   check <src.py>                            可编译性 fail-closed 检查（不支持 -> 非零 + stderr）
-#   deps  [--json] [-o out] [<src.py>]        version/target 等确定性 JSON（发布脚本依赖）
+# Frontend CLI commands:
+#   build [-O0|-O2|-O3] [-o out] [--asan] <src.py>    emit .s and link executable
+#   run   [-O0|-O2|-O3] [--asan] <src.py> [args...]   compile to temp dir, execute, forward rc
+#   asm   [-O0|-O2|-O3] [-o out.s] <src.py>           write .s (default stdout)
+#   check <src.py>                                    fail-closed compilability check
+#   deps  [--json] [-o out] [<src.py>]                deterministic version/target JSON
 #   --help / -h、--version / -V
-# 兼容：<src.py> <out.s> [--mode=...]、batch 仍走原 pa_compiler 主路径（本段返回 -1 让位）。
+# Returns -1 for `<src.py> <out.s> [--mode=...]` and batch mode to defer to the driver entry.
 #
-# 关键实现约束（本文件被 stage0 编进 seed、又被 seed 编进 stage2，必须落在 pa 子集内）：
-#   * as/cc 走 os.system（runtime 提供 pa_os_system；返回裸 wait status，按 WIFEXITED 解码）；
-#   * rt.o 定位：$PYADAMAS_RT_O / $BOOTSTRAP_RT_O → 编译器同目录 → 上两级/lib/pyadamas → cwd；
-#   * 未知选项/不支持档位一律非零退出（不静默忽略；-O1/-Os/-Ofast 当前 fail-closed，留给回退层）；
-#   * 不改 canonical 发射路径：仍复用同一套 lower/IR/asm 发射链。
+# Constraints (compiled into the self-hosted compiler subset):
+# - as/cc run via os.system (decode raw wait status via WIFEXITED).
+# - rt.o lookup: $PYADAMAS_RT_O / $BOOTSTRAP_RT_O -> exe dir -> ../../lib/pyadamas -> cwd.
+# - Unknown options and unsupported opt levels (-O1/-Os/-Ofast) fail closed.
 
 import os
 import sys
@@ -28,7 +20,6 @@ import sys
 
 CLI_NL: str = chr(10)
 
-# ── CLI 基础工具 ────────────────────────────────────────────────────────
 
 def cli_shq(s: str) -> str:
     if os.name == "nt":
@@ -36,14 +27,14 @@ def cli_shq(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 def cli_rm(p: str) -> None:
-    # 删前判存在：pa_os_remove 失败会抛 OSError（清理路径不该因此挂掉）。
+    # Check existence before removing: pa_os_remove raises OSError if missing.
     if os.path.exists(p):
         os.remove(p)
 
 def cli_env(name: str) -> str:
-    # os.getenv 的静态类型是 str | None；这里收窄成 "" == 未设置（pa 子集的
-    # Optional 收窄只认「if v == None: return」形态，不能写成 v != None and v != ""，
-    # 否则类型检查器会把 v 当 str 用——实测 --asan 下 NULL->len 会 SIGSEGV）。
+    # Narrow os.getenv result (str | None) to "" when unset.
+    # Keep `if v == None: return` separate because Optional narrowing does not recognize
+    # compound `v != None and v != ""`.
     v = os.getenv(name)
     if v == None:
         return ""
@@ -58,7 +49,7 @@ def cli_err(msg: str) -> None:
 
 
 def cli_unknown_opt(a: str) -> int:
-    # 122 §4 B1 的静默忽略教训：未知参数必须非零退出。
+    # Unknown flags must exit non-zero rather than being ignored.
     cli_err("unknown option '" + a + "'")
     return 2
 
@@ -92,7 +83,7 @@ def cli_sys_rc(w: int) -> int:
 
 
 def cli_usage() -> int:
-    # 无参数 / 用法错误：与 go 命令一致，向 stderr 打印帮助并返回 2。
+    # Print usage to stderr and return 2 on missing/invalid arguments.
     sys.stderr.write(CLI_NL.join(cli_help_lines()) + CLI_NL)
     return 2
 
@@ -148,8 +139,7 @@ def cli_help_lines() -> list[str]:
 
 
 def cli_compiler_version() -> str:
-    # 版本单一事实来源 = CHANGELOG.md 首条 "## [x.y]"（与 CMakeLists 的 configure 期口径一致）。
-    # 发布脚本/安装布局可显式给 PYADAMAS_VERSION；找不到时回 "dev"（不猜）。
+    # Version comes from $PYADAMAS_VERSION or the first `## [x.y]` entry in CHANGELOG.md (else "dev").
     envc: str = cli_env("PYADAMAS_VERSION")
     if envc != "":
         return envc
@@ -181,7 +171,6 @@ def cli_version_from_file(p: str) -> str:
     return ""
 
 
-# ── 临时目录 / 运行时对象 / as+cc ──────────────────────────────────────
 
 def cli_tmp_base() -> str:
     if os.name == "nt":
@@ -208,13 +197,12 @@ def cli_tmp_clean(td: str) -> None:
 
 
 def cli_exe_path() -> str:
-    # 自举 lower 不建模 sys.executable（pa 子集只支持 sys.argv/exit/std*），用 argv[0]；
-    # 发布包把 rt.o 放在二进制同目录时 dirname(argv[0]) 即可命中。
+    # Use argv[0] since sys.executable is not modeled in the compiler subset.
     return sys.argv[0]
 
 
 def cli_find_obj(envs: list[str], names: list[str]) -> str:
-    # 环境变量的优先级高于安装目录；每个目录内按候选名顺序查找。
+    # Environment overrides take precedence over install directories.
     for key in envs:
         override: str = cli_env(key)
         if override and os.path.exists(override):
@@ -258,8 +246,7 @@ def cli_cc_flags() -> str:
 
 
 def cli_assemble(sp: str, op: str) -> int:
-    # 与 cpp-final:src/driver/build_unit.cpp assemble_object 同口径：无额外 flag 时直调
-    # "as --64 -c"；有 PYADAMAS_CC_FLAGS（例如 -fsanitize=address）时退回 cc -c。
+    # Call `as --64 -c` when no extra flags are set; fall back to `cc -c` with PYADAMAS_CC_FLAGS.
     flags: str = cli_cc_flags()
     if flags != "":
         cmd: str = cli_cc_cmd() + " -c -o " + cli_shq(op) + " " + cli_shq(sp) + flags
@@ -275,16 +262,15 @@ def cli_assemble(sp: str, op: str) -> int:
 
 
 def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: BuildContext) -> int:
-    # 链接统一走 cc；direct-ld 仅在显式 link-plan 路径启用，产物语义不变。
-    # objs = 入口 .o + 模块 .o 列表（模块编译链，见 cli_module_objects）。
+    # Link via cc (direct-ld is used only on the explicit link-plan path).
+    # objs contains the entry .o followed by compiled module .o files.
     san: str = ""
     if asan:
         san = " -fsanitize=address"
     ob: str = ""
     for obj in objs:
         ob += " " + cli_shq(obj)
-    # 链接项：路径/'.c' 原样给链接器；内置 glue 用本请求解析出的 stdlib 目录，
-    # 不依赖 cwd。
+    # Pass paths and .c files verbatim; resolve builtin glue against the selected stdlib dir.
     # Object and source arguments must precede the libraries they reference.
     for item in build.links:
         if item in CABI_GLUE:
@@ -333,10 +319,9 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
     return 0
 
 
-# ── 编译入口（canonical 发射；错误口径与 C++ 版近似）───────────────────
 
 def cli_compile_one(src: str, out_s: str, build: BuildContext) -> int:
-    # 1 = 读文件失败（C++ E4005）；2 = 语言子集/语法不支持（legacy pa rc=2）。
+    # rc=1: file read failure; rc=2: unsupported syntax or language subset.
     if pkg_prepare_auto(src, build) != 0: return 1
     ctx: ModuleContext = ModuleContext(build, "")
     if not os.path.isfile(src):
@@ -353,7 +338,6 @@ def cli_compile_one(src: str, out_s: str, build: BuildContext) -> int:
     return rc
 
 
-# ── build ──────────────────────────────────────────────────────────────
 
 def cli_default_out(src: str) -> str:
     n: int = len(src)
@@ -465,7 +449,6 @@ def cli_cmd_build(args: list[str], start: int) -> int:
     return rc
 
 
-# ── run ────────────────────────────────────────────────────────────────
 
 def cli_run_prog(binpath: str, pargs: list[str]) -> int:
     quoted: list[str] = [cli_shq(arg) for arg in pargs]
@@ -495,7 +478,7 @@ def cli_cmd_run(args: list[str], start: int) -> int:
             i += 1
             continue
         if src != "":
-            # 任务口径：run <src.py> [args...] —— src 之后全部是程序参数（含 - 开头的）。
+            # Every argument after <src.py> is forwarded to the program (including leading '-').
             pargs.append(a)
             i += 1
             continue
@@ -533,7 +516,6 @@ def cli_cmd_run(args: list[str], start: int) -> int:
     return rc
 
 
-# ── asm ────────────────────────────────────────────────────────────────
 
 def cli_emit_to_stdout(sp: str) -> int:
     f = open(sp, "r")
@@ -594,10 +576,9 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
     return rc
 
 
-# ── check ──────────────────────────────────────────────────────────────
 
 def cli_cmd_check(args: list[str], start: int) -> int:
-    # 可编译性 fail-closed：parse -> desugar -> lower -> asm 全链过一遍（不落产物）。
+    # Fail-closed compilability check: run parse -> desugar -> lower -> asm without writing artifacts.
     b_chk: BuildContext = cli_request()
     i: int = start
     src: str = ""
@@ -637,7 +618,7 @@ def cli_cmd_check(args: list[str], start: int) -> int:
     td: str = cli_tmp_dir("check")
     b_chk.target = tgt[0]
     mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s", b_chk)
-    # 只返回成功解析全部依赖、完成标签 ABI 重试后的入口，不另行编译。
+    # Return the entry unit after resolving dependencies and label-ABI retries.
     rc: int = mo[1]
     if rc == 0 and emit_entry:
         rc = cli_emit_to_stdout(td + "/prog.s")
@@ -645,7 +626,6 @@ def cli_cmd_check(args: list[str], start: int) -> int:
     return rc
 
 
-# ── deps --json ────────────────────────────────────────────────────────
 
 def cli_json_esc(s: str) -> str:
     out: str = ""
@@ -671,8 +651,7 @@ def cli_hex2(v: int) -> str:
 
 
 def cli_deps_json(path: str) -> str:
-    # 与 cpp-final:src/ir/deps_json.cpp module_graph_json 同 schema 的确定性 JSON（发布脚本只取
-    # compiler.version；modules 面按「入口单模块」输出，模块图主体留给 stage0）。
+    # Deterministic JSON matching the module_graph_json schema.
     ver: str = cli_compiler_version()
     entry_path: str = path
     source: str = "project"
@@ -735,7 +714,6 @@ def cli_cmd_deps(args: list[str], start: int) -> int:
     return 0
 
 
-# ── 顶层分派 ───────────────────────────────────────────────────────────
 
 # Keep a pristine driver alive. Each request forks before setting flags or
 # loading any module: even a rejected build cannot poison the next request.
@@ -793,8 +771,7 @@ def cli_build_batch() -> int:
 
 
 def cli_main(args: list[str]) -> int:
-    # 返回 >=0：本函数已处理（main 直接返回该 rc）；返回 -1：不是 CLI 子命令，
-    # 让位给 legacy pa_compiler 路径（<src> <out> [--mode=...] / batch / 探针模式）。
+    # Return >= 0 if handled; return -1 to defer to the driver entry.
     if len(args) < 2:
         return cli_usage()
     cmd: str = args[1]
@@ -823,7 +800,7 @@ def cli_main(args: list[str]) -> int:
         case "resolve" | "fetch" | "gc":
             return pkg_cli_dispatch(cmd, args, 2)
         case _:
-            # 源路径、batch 和内部探针由旧入口处理，未知选项则必须报错。
+            # Defer source paths, batch mode, and internal probes; reject unknown options.
             if cmd.startswith("-"):
                 return cli_unknown_opt(cmd)
             return -1

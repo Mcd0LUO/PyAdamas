@@ -1,18 +1,14 @@
-// rt_fd.c —— fd 等待与 poll
 #include "rt_internal.h"
 
 #include <limits.h>
 
-/* ── fd 等待与 poll 轮询 ─────────────────────────────────────── */
 
 void* pa_asyncio_wait_fd(int64_t fd, int64_t write) {
     loop_ensure();
     PyAdamasAwait* w = await_new(6);
     w->fd = fd;
     w->write = write;
-    /* poll 的 fd 字段是 int：超出范围的值（如 4294967297）截断后会变成另一个
-       可用的 fd，负值则被 poll 直接忽略（等待只能靠外部超时结束）。两者都
-       不是「等待这个 fd」，按 language.md 的约定以 OSError 就地结束等待。 */
+    /* Reject out-of-range or negative fds instead of truncating or letting poll ignore them. */
     if (fd < 0 || fd > (int64_t)INT_MAX) {
         w->done = 1;
         w->exc = (int64_t)exc_new("OSError", "invalid fd");
@@ -20,7 +16,7 @@ void* pa_asyncio_wait_fd(int64_t fd, int64_t write) {
     return w;
 }
 
-/* 对 loop_fds 里注册的 fd 做一次 poll。返回是否完成了等待对象。 */
+/* Poll loop_fds once; returns nonzero if any waiter completed. */
 int poll_fds(int timeout_ms) {
     if (!loop_fds->len) return 0;
     int64_t n = loop_fds->len;
@@ -58,7 +54,7 @@ int poll_fds(int timeout_ms) {
                 w->result = 0;
                 w->exc = (int64_t)e;
             }
-            pa_rc_dec(w);  // 轮询表的引用
+            pa_rc_dec(w);  // ref owned by poll table
             fired++;
         }
     }

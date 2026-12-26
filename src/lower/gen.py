@@ -1,15 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_gen.py ——新增段：B08 生成器最小子集（module 级 def + yield 的
-# resume 状态机 / 生成器堆帧 / for-gen 生成器迭代分支）。参考 stage0 cpp-final:src/lower/gen.cpp
-# 的 lower_yield/emit_yield 与 gen_suspend.cpp 的 compile_suspendable_function(frame_kind=0)。
-# 顺序契约：lower_async2.py → lower_gen.py → lower_gen2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_frame_slot_ok(imports_ctx: PyImportContext, t: str) -> bool:
-    # 生成器 resume 帧的槽类型面：标量域 + 堆域（str/容器/类实例/生成器）。
-    # 完成或关闭时释放帧持有的堆槽；unknown 槽只释放明确持有的引用。
+    # Generator resume frame holds scalar and heap slots; completion/close releases
+    # heap slots (unknown slots release only definitely owned references).
     if async_scalar_ty(t):
         return True
     if t == "unknown":
@@ -18,8 +12,7 @@ def gen_frame_slot_ok(imports_ctx: PyImportContext, t: str) -> bool:
 
 
 def gen_params_ok(imports_ctx: PyImportContext, n: Node) -> bool:
-    # 形参面：位置/仅关键字/vararg/kwarg（与普通函数同一 ABI 槽口径）。缺注解允许：
-    # precompute 之后 infer_missing_annot 会回填，仍未回填的由 compile 期槽类型校验兜底。
+    # Unannotated params are filled after precompute; slot checks catch unresolved ones.
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
@@ -36,16 +29,14 @@ def gen_params_ok(imports_ctx: PyImportContext, n: Node) -> bool:
 
 
 def gen_is_num_ty(t: str) -> bool:
-    # 数值域（int/bool/float）：join 规则 typecheck 的窄子集对齐。
     if t == IR_INT or t == IR_BOOL or t == IR_FLOAT:
         return True
     return False
 
 
 def gen_join_elem(a: str, b: str) -> str:
-    # typecheck join 的窄子集：同类型直通；int/bool/float 数值域按
-    # float 优先；u64 与其它类型混合、str/None 与其它类型混合一律 ""（未建模，
-    # 语法上仍可定型但生成器元素类型会变成联合/unknown 的单子集外形态）。
+    # Narrow type join for generator yield inference: numeric tower promotes to float;
+    # mixing u64, str, or None with other types returns '' (unmodeled).
     if a == "":
         return b
     if b == "":
@@ -62,9 +53,7 @@ def gen_join_elem(a: str, b: str) -> str:
 
 
 def gen_value_ty(scope_ctx: PyImportContext, env: Env, e: Node) -> str:
-    # 生成器元素类型的窄语法定型（仅用于「注解不是 Generator[...]」时从
-    # yield 值推导 generator[Y]）：name/常量/数值算术/布尔/比较/一元/条件式；
-    # 其余形态返回 ""（该 def 不按生成器建模，yield 处 fail-closed）。
+    # Narrow syntax typer used when annotation is not Generator[...]; returns '' if unmodeled.
     if e.kind == "LEAF":
         h: str = e.head
         if h.startswith("Name("):
@@ -91,10 +80,8 @@ def gen_value_ty(scope_ctx: PyImportContext, env: Env, e: Node) -> str:
                 return "u64"
             return IR_INT
         return ""
-    # 脱糖合成的调用是 LABELED/Call（parser 原生是 CALL/Call）；两种都认。
+    # Recognize both parser CALL/Call and desugared LABELED/Call.
     if e.kind == "CALL" or node_class(e) == "Call":
-        # T-COV B08：yield 值的窄类型推断补内建调用（len/str/int/float/
-        # bool/abs）——typecheck 的内建返回类型口径。
         fk0: list[Node] = maybe_grp(e, "func:")
         if len(fk0) == 1 and is_name_expr(fk0[0]):
             bn: str = head_args(fk0[0].head)
@@ -110,10 +97,7 @@ def gen_value_ty(scope_ctx: PyImportContext, env: Env, e: Node) -> str:
                 args0: list[Node] = maybe_grp(e, "args:")
                 if len(args0) == 1:
                     return gen_value_ty(scope_ctx, env, args0[0])
-            # 推导式脱糖后的容器构造调用 list/set/dict/tuple(<生成器调用>)，
-            # 以及生成器函数值调用。元素类型来自生成器元素域（typecheck
-            # 对 list(gen)/dict(gen) 的内建返回类型口径；dict 的元素是 (k, v)
-            # 元组）。推断不出的仍是 ""（不猜）。
+            # Handle desugared container constructors and registered generator function values.
             args1: list[Node] = maybe_grp(e, "args:")
             if len(args1) == 1 and (bn == "list" or bn == "set" or bn == "dict" or
                                     bn == "tuple"):
@@ -129,8 +113,6 @@ def gen_value_ty(scope_ctx: PyImportContext, env: Env, e: Node) -> str:
                         if len(es1) == 2:
                             return "dict[" + es1[0] + ", " + es1[1] + "]"
                 return ""
-            # 生成器函数值调用（合成 __pyadamas$gen_N / lambda 名已在 Y 推导
-            # 环境里登记）：返回类型取函数值类型文本的返回段；未登记不猜。
             vi0: int = env.find(bn)
             if vi0 >= 0:
                 parts0: list[str] = ty_func_parts(env.tys[vi0])
@@ -138,8 +120,6 @@ def gen_value_ty(scope_ctx: PyImportContext, env: Env, e: Node) -> str:
                     return parts0[len(parts0) - 1]
         return ""
     if e.kind == "SEQ" and (e.head == "Tuple" or e.head == "List" or e.head == "Set"):
-        # 容器字面量 yield 值（dict 推导式合成生成器的元素是 (key, value)
-        # 元组）——按元素类型 join 出容器类型；任一元素定不出就不猜。
         parts: list[str] = []
         i2: int = 0
         while i2 < len(e.kids):
@@ -226,10 +206,8 @@ def gen_value_ty(scope_ctx: PyImportContext, env: Env, e: Node) -> str:
 
 
 def synth_def_fty(imports_ctx: PyImportContext, n: Node) -> str:
-    # 未登记合成 def（生成器体里的 lambda/生成器表达式，precompute 要等
-    # 外层生成器占槽后才登记）的函数值类型文本：形参面照 ABI（缺注解 =
-    # unknown，含默认值/*args/**kwargs 标记），返回类型记 unknown（此时还没有
-    # infer_returns_mod 的证据；只用于函数值静态分派，不当作调用结果类型）。
+    # Format unregistered synthetic inner defs (lambda/genexpr) with unknown return
+    # for static function-value dispatch only, not as a call result type.
     ps: list[str] = abi_param_types(imports_ctx, n, head_args(n.head))
     i: int = 0
     while i < len(ps):
@@ -284,8 +262,7 @@ def synth_def_fty(imports_ctx: PyImportContext, n: Node) -> str:
 
 
 def gen_ann_collect(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 生成器 body 里的局部类型（Y 推导用）：标注赋值 + 单名普通赋值（
-    # typecheck 的「首次绑定定型」顺序口径）+ 循环变量（按迭代源元素类型）。
+    # Track first-binding local types inside generator bodies for Y inference.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -314,12 +291,7 @@ def gen_ann_collect(m: IrMod, env: Env, stmts: list[Node]) -> None:
                     if t3 != "":
                         env.set(nm2, t3)
         elif k == "FUNCDEF":
-            # 生成器体里的嵌套 def/lambda（推导式脱糖合成）名字也要进
-            # Y 推导环境，否则 yield 值引用它时维度丢失（dict 推导式的值
-            # 是 lambda → generator[tuple[unknown, unknown]]）。已登记项按
-            # （名字, 行）取函数值类型；本生成器还在 gen_detect 阶段、体内
-            # 合成 def 尚未登记时按形参面直接构造（返回类型记 unknown，只
-            # 用于函数值静态分派，不猜调用结果类型）。
+            # Register nested defs/lambdas in Y inference env so yield expressions keep their types.
             nmf: str = head_args(st.head)
             if env.find(nmf) < 0:
                 ffi: int = inf_fn_find_node(m, st)
@@ -359,9 +331,7 @@ def gen_ann_collect(m: IrMod, env: Env, stmts: list[Node]) -> None:
 
 
 def gen_yields_collect(stmts: list[Node], out: list[Node]) -> None:
-    # 收集 body 里的 yield 表达式节点：此后按表达式子树递归收集（yield 允许
-    # 出现在任意子表达式位置，如 three(1, (yield 1), 3)），嵌套函数/类/lambda/
-    # 推导式属于别的作用域，不下探。
+    # Collect yield nodes without descending into nested scopes (def/class/lambda/comp).
     i: int = 0
     while i < len(stmts):
         gen_yield_nodes(stmts[i], out)
@@ -389,9 +359,7 @@ def gen_yield_nodes(n: Node, out: list[Node]) -> None:
 
 
 def gen_infer_elem_ty(m: IrMod, n: Node, body: list[Node]) -> str:
-    # 注解不是 Generator[...] 时（如 -> int / 无返回注解），typecheck 的
-    # 生成器元素类型 = 各 yield 值类型的 join。本函数按窄语法定型 + join 复刻；
-    # 任何 yield 值定型不出/join 落在子集外都返回 ""（该 def 不按生成器建模）。
+    # Join inferred yield value types when annotation is not Generator[...].
     env: Env = Env()
     i: int = 0
     while i < len(n.args_info):
@@ -399,7 +367,6 @@ def gen_infer_elem_ty(m: IrMod, n: Node, body: list[Node]) -> str:
         if a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly":
             t: str = hole_ann_safe(m.imports, a.ann)
             if t == "":
-                # typecheck 第一阶段：缺注解形参先按 unknown 定型。
                 t = "unknown"
             env.set(a.name, t)
         elif a.kind == "vararg":
@@ -419,11 +386,8 @@ def gen_infer_elem_ty(m: IrMod, n: Node, body: list[Node]) -> str:
 
 
 def gen_expr_ok(e: Node) -> int:
-    # T-COV B08：生成器体内的表达式——不再按标量白名单收窄：表达式走
-    # gen_stmt_inner 的通用降级（与普通函数同一份代码，is_generator 只改水位/
-    # 清理口径）。yield 允许出现在任意子表达式（挂起/续跑由 spill 溢出处理）；
-    # await 在同步生成器里是语义错误，仍拒绝；嵌套作用域（lambda/推导式）
-    # 要独立的函数槽，也拒绝。
+    # Expressions in generators share general lowering; await and nested scopes requiring
+    # separate function slots are rejected.
     if gen_node_has_await(e):
         return 0
     if e.kind == "LAMBDA" or e.kind == "LC" or e.kind == "SCGE" or e.kind == "DCMP":
@@ -432,13 +396,12 @@ def gen_expr_ok(e: Node) -> int:
 
 
 def gen_expr_has_yield(e: Node) -> int:
-    # 表达式子树里是否含 yield/yield from（嵌套 def/class/推导式不算）。
+    # Detect yield/yield from without entering nested def/class/comprehension scopes.
     return cov_has_yield_node(e)
 
 
 def gen_node_has_await(n: Node) -> bool:
-    # 表达式子树里是否含 await（普通生成器里 await 是语义错误；本编译器的 canonical
-    # 路径没有 typecheck 段，必须在生成器子集判定里显式拒绝，避免发 gen.await）。
+    # Reject await explicitly in synchronous generators to avoid emitting gen.await.
     if n.kind == "BIN" and n.head == "Await":
         return True
     if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
@@ -461,7 +424,7 @@ def gen_node_has_await(n: Node) -> bool:
 
 
 def gen_try_has_susp(n: Node) -> bool:
-    # try 子树里是否有 yield/await（嵌套 def/class/lambda 内部的属于别的作用域）。
+    # Detect yield/await inside try without entering nested scopes.
     if n.kind == "BIN" and (n.head == "Yield" or n.head == "YieldFrom" or n.head == "Await"):
         return True
     if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
@@ -489,8 +452,7 @@ def gen_block_ok(stmts: list[Node]) -> bool:
         if gen_stmt_ok(stmts[i]) == 0:
             return False
         if stmts[i].kind == "BIN" and stmts[i].head == "Return":
-            # 同块 return 之后的语句是死代码（终结块语义不建模），
-            # 子集外 fail-closed（保留该 return 作为块尾）。
+            # Statements after return in the same block are rejected as dead code.
             if i + 1 != len(stmts):
                 return False
         i += 1
@@ -498,10 +460,9 @@ def gen_block_ok(stmts: list[Node]) -> bool:
 
 
 def gen_stmt_ok(st: Node) -> int:
-    # 生成器 body 的语句白名单（未列出的语句形态一律子集外，退回 yield 处 fail-closed）。
+    # Statement whitelist for generator bodies; unlisted shapes fail closed at yield.
     k: str = st.kind
-    # 嵌套 def/class 是别的作用域（不挂起）；生成器子集允许它们
-    # （推导式里的 lambda 脱糖成嵌套 def，见 desugar_class.desugar_genexpr）。
+    # Nested def/class are separate scopes (never suspend) and are allowed here.
     if k in ("FUNCDEF", "CLASSDEF"):
         return 1
     if k == "LEAF":
@@ -535,7 +496,6 @@ def gen_stmt_ok(st: Node) -> int:
             if len(vals2) != 1:
                 return 0
             if vals2[0].kind == "BIN" and vals2[0].head == "Yield":
-                # send 接收：x = yield v（值类型 unknown；挂起值面同 ExprStmt 口径）。
                 y: Node = vals2[0]
                 if len(y.kids) > 0:
                     if gen_expr_has_yield(y.kids[0]) == 1:
@@ -545,7 +505,6 @@ def gen_stmt_ok(st: Node) -> int:
                 return 1
             return gen_expr_ok(vals2[0])
         if h.startswith("AugAssign("):
-            # 增量赋值：单名目标 + 简单右值（循环累加形态）。
             ntgt2: int = 0
             j2: int = 0
             while j2 < len(st.groups):
@@ -566,7 +525,7 @@ def gen_stmt_ok(st: Node) -> int:
         if h2 == "ExprStmt":
             v: Node = st.kids[0]
             if v.kind == "BIN" and v.head == "Yield":
-                # yield 表达式语句：挂起值允许任意可降级表达式，但不允许再嵌套 yield。
+                # Yield value may not contain a nested yield.
                 if len(v.kids) > 0:
                     if gen_expr_has_yield(v.kids[0]) == 1:
                         return 0
@@ -574,22 +533,16 @@ def gen_stmt_ok(st: Node) -> int:
                         return 0
                 return 1
             if v.kind == "BIN" and v.head == "YieldFrom":
-                # yield from 最小子集（序列形态；生成器委托下一波）：
-                # 委托源只允许简单表达式（不含 yield/await）。
+                # yield from source may not contain yield or await.
                 if len(v.kids) < 1:
                     return 0
                 return gen_yfrom_src_ok(v.kids[0])
             return gen_expr_ok(v)
         if h2 in ("Raise", "Assert"):
-            # T-COV B08：生成器体内的 raise/assert（非挂起；gen_stmt_inner
-            # 与普通函数同一份降级）。
             return 1
         if h2 == "Delete":
             return 1
         if h2 == "Return":
-            # 生成器 return 值（gen.done 带操作数）——
-            # Return 值与裸 return 同一条 gen_finish 收尾，值类型由 gen_expr
-            # 定型；yield from 的委托返回值另说（此处只放行普通表达式）。
             if len(st.kids) == 0:
                 return 1
             return gen_expr_ok(st.kids[0])
@@ -617,10 +570,7 @@ def gen_stmt_ok(st: Node) -> int:
             return 0
         return 1
     if k == "TRY":
-        # T-COV B08：生成器体内的 try/except——跨挂起的 handler 已由挂起点
-        # 快照/suspend/rearm/close 建模。
-        # finally 体在挂起点按 cleanup 快照记录，close 路径逐层重放
-        # 因此不再 fail-closed。
+        # Cross-suspend handlers and finally cleanups are snapshotted and replayed on close.
         i3: int = 0
         while i3 < len(st.groups):
             if not gen_block_ok(st.groups[i3].kids):
@@ -643,9 +593,7 @@ def gen_stmt_ok(st: Node) -> int:
             return 0
         return 1
     if k == "WITH":
-        # with 体里可以有挂起点。管理器/目标/__exit__ 由 gen_with 在降级期
-        # 定型（定不出就在那里 fail-closed）；close 路径按 cleanup 快照重放
-        # __exit__（gen_suspend close 的 With 分支）。
+        # with __exit__ is replayed on close from the cleanup snapshot.
         if st.head != "With":
             return 0
         i4: int = 0
@@ -664,13 +612,8 @@ def gen_stmt_ok(st: Node) -> int:
 
 
 def gen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
-    # precompute 期生成器判定：命中返回 [generator[Y], pending]，否则 []（退回普通
-    # 函数路径，yield 处按既有文本 fail-closed）。必须无副作用：不抛异常。
-    # pending=1 表示形参缺注解导致 Y 暂时推不出：先把函数槽位按生成器占位，
-    # 等 infer_missing_annot 回填形参类型后由 gen_finalize_y 补算 Y。
-    # 嵌套 def 里的 yield 同样按生成器建模（生成器表达式由 desugar 合成为
-    # 嵌套 def）。嵌套形态的闭包环境由 compile_gen_pair 的 caps/env 槽承载，
-    # 绑定侧与普通嵌套 def 同一条闭包路径（bind_nested_func）。
+    # Precompute generator detection returns [generator[Y], pending] or [] (must not raise).
+    # pending=1 reserves the slot until gen_finalize_y runs after parameter inference.
     if not gen_params_ok(m.imports, n):
         return []
     body: list[Node] = grp(n, "body:")
@@ -679,9 +622,7 @@ def gen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
     y: str = gen_decl_elem_ty(m.imports, rtx)
     pending: int = 0
     if y == "":
-        # 注解不是 Generator[...]（或未注解）：按第一阶段的形参类型（缺注解 =
-        # unknown）从 yield 值推导元素类型；推断回填后由 gen_finalize_y 按
-        # 回填后的形参类型重算（typecheck 的两阶段口径）。
+        # Recompute element type in gen_finalize_y once parameter annotations are filled.
         y = gen_infer_elem_ty(m, n, body)
         if y == "":
             return []
@@ -694,20 +635,18 @@ def gen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
 
 
 def gen_yield_dispatch(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # gen_expr 的 BIN 分派入口：Yield 走挂起；YieldFrom 走委托降级。
     if n.head == "YieldFrom":
         return gen_yield_from(m, f, env, n)
     return gen_yield_expr(m, f, env, n)
 
 
 def gen_yield_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # lower_yield / emit_yield：值所有权交 out -> 摘异常上下文 ->
-    # 清临时栈 -> gen.yield -> 续跑块入口 gen.sent（send 值为 unknown 机器字）。
+    # yield hands value ownership to out, detaches exc context, clears temp stack,
+    # emits gen.yield, and receives sent unknown word at resume entry.
     if f.is_coro != 1:
         unsup("expr bin Yield outside generator")
     if f.replaying_close:
-        # close 重放 finally 体时又遇到 yield：CPython 报 RuntimeError 而不是
-        # 真的挂起；Raise 是 noreturn。
+        # Yielding while replaying finally during close raises RuntimeError.
         e_raise_runtime(m, f, "generator ignored GeneratorExit")
         e_end_unreachable(m, f)
         return e_const_none(m, f)
@@ -728,12 +667,10 @@ def gen_yield_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 def gen_for_generator(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
                       ity: str) -> None:
-    # lower_for_seq 的 Generator 分支前半：求值迭代源 + 循环期持有一份引用
-    # （新分配值已在临时栈上，借用值补 rc_inc + pa_rc_temp）→ lower_for_gen。
+    # Retain one reference for the loop; leave fresh take for store_slot/move_fresh
+    # so temp stack push/pop balance stays accurate.
     m.cur_line = n.line
     seq: int = gen_expr(m, f, env, iter_n)
-    # 判据是 fresh_vregs.count(seq)（只查不删）；fresh 值的 take 留给
-    # 后面 store_slot 的 move_fresh（否则临时栈净 push 数错、语句末多一次 cleanup）。
     if is_heap(m.imports, ity) == 1 and not fresh_has(f, seq):
         rc_inc(m, f, seq)
         e_call_rt_void(m, f, "pa_rc_temp", [seq])
@@ -746,7 +683,6 @@ def gen_for_generator(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: No
 
 
 def compile_gen_fn(m: IrMod, n: Node, fi: int) -> None:
-    # 模块级生成器 def：label = <名字>_<fidx>，形参/返回来自顶层函数表。
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
     gty: str = m.fn_info[fi - 1].abi_return
@@ -764,11 +700,8 @@ def compile_gen_fn(m: IrMod, n: Node, fi: int) -> None:
 
 def gen_funcdef_gen_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
                          fi: int, fidx: int) -> None:
-    # 模块级生成器 def：编译 resume+包装，函数值指向包装。
     if f.idx != 0:
-        # 嵌套生成器（含生成器表达式合成的 __pyadamas$gen_N）。闭包捕获
-        # 与普通嵌套 def 同一口径：caps/captys 由外层 compute_child_caps 给出，
-        # 生成器帧里存一份 env 引用（wrapper gen.set env 槽，resume 从该槽读）。
+        # Nested generators store closure env in a generator frame slot.
         if f.is_method == 1:
             gen_unsup("nested generator function in method")
         child: ChildCaps = next_child_caps(f)
@@ -802,13 +735,10 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
         cm_apply(m, f, env, n, nm, gi, -1)
 
 
-# ── T-COV covasync3：跨挂起 vreg 溢出──
-# resume 每次被调用都重建 C 栈帧：await/yield 之后栈上的 vreg 值就没了。续跑块的
-# live-in 就是「挂起期间必须继续活着」的值——挂起前 retain 一份写进堆帧槽，恢复后
-# 装回 vreg 并交给临时栈。槽在帧体降级之后分配（同序：形参槽/命名局部槽/
-# mark/exc 固定槽/体内临时槽之后），因此槽号逐字节一致。
-# 失效分析口径同块内 use/def + 挂起块的后继记为续跑块 + 支配集过滤（只溢出
-# 「定义块支配挂起点」的 vreg；降低期 vreg 不是 SSA，后置块可能复用编号）。
+# Cross-suspend vreg spilling: resume rebuilds the C stack frame, so continuation
+# live-ins whose definition dominates the suspend point are saved to heap frame
+# slots before cleanup and restored on resume. Slots are allocated after body
+# lowering in deterministic order. Dominance filter avoids reusing non-SSA vregs.
 
 
 def spill_slot_index(vs: list[int], sls: list[int], v: int) -> int:
@@ -819,7 +749,7 @@ def spill_slot_index(vs: list[int], sls: list[int], v: int) -> int:
 
 
 def spill_uses(f: IrFn, uses: list[list[int]], defs: list[list[int]]) -> None:
-    # 同一块内先读后写的值才是入口使用。
+    # A value read before being written in the same block is a live-in use.
     for block in f.blocks:
         used: list[int] = [0] * f.nv
         defined: list[int] = [0] * f.nv
@@ -898,7 +828,7 @@ def spill_liveness(f: IrFn, successors: list[list[int]]) -> list[list[int]]:
     live_in: list[list[int]] = []
     for block in f.blocks:
         live_in.append([0] * f.nv)
-    # IN = USE ∪ (各后继 IN 的并集 − DEF)。只需跟踪入口集合是否变化。
+    # IN = USE union (union of succ IN minus DEF); track only changes to IN.
     changed: bool = True
     while changed:
         changed = False
@@ -925,13 +855,11 @@ def spill_has_definition(f: IrFn, dominators: list[int], value: int) -> bool:
 
 def spill_rewrite(imports_ctx: PyImportContext, f: IrFn, b: int, c: int, insts: list[Rec], live: list[int],
                   spill_vs: list[int], spill_sl: list[int]) -> None:
-    # 恢复代码必须先分配帧槽；保存代码插在 cleanup 之前。
+    # Allocate restore frame slots before inserting save code ahead of cleanup.
     post: list[Rec] = []
     for v2 in live:
         ty: str = f.vtypes[v2]
-        # new_slot(vreg_ty)/retain_for_store：无类型 vreg 按
-        # unknown 域处理（!vt 走 rc_inc_unknown / 注册表探测）。不归一
-        # 的话空类型会落进「帧槽类型面」校验（123 等生成器拒绝）。
+        # Normalize untyped vregs to unknown so frame-slot validation accepts them.
         if ty == "":
             ty = "unknown"
         slot: int = spill_slot_index(spill_vs, spill_sl, v2)
@@ -1038,7 +966,7 @@ def spill_across_suspends(m: IrMod, f: IrFn) -> None:
         c: int = successors[b][-1]
         if c < 0 or c >= len(f.blocks):
             continue
-        # 重写会生成新的临时寄存器；只遍历分析时的原始编号。
+        # Rewriting emits new temporaries; iterate only over the original analyzed vregs.
         live: list[int] = []
         for value, needed in enumerate(live_in[c]):
             if needed and spill_has_definition(f, dom[b], value):

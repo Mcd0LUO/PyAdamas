@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_call.py —— selfhost/lower_expr.py 第 3/3 段（原行 1835-2766，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_expr.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                         ci: Cls, attr: str) -> int:
     mi: int = cls_lk_find(ci, attr)
@@ -14,15 +10,13 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     own_c: int = ci.lk_owner[mi]
     own_j: int = ci.lk_own[mi]
     if own_c <= -2:
-        # 导入基类的方法（静态签名/槽来自模块类表，接收者仍是本类实例）。
+        # Imported base method: signature/slot from module table, receiver is local instance.
         return pymodcls_method_call(m, f, env, n, fn0, -2 - own_c, attr)
-    # 方法种类分流（staticmethod / classmethod / property / 普通）。
     mkind: int = ci.lk_kinds[mi]
     raw0: Node = fn0.kids[0]
     if mkind == 1:
-        # @staticmethod：没有隐式 self → 接收者只求值（副作用），不参与绑定。
-        # 类名接收者（C.m(...)）用该类 vtable 的编译期实现直调；实例接收者
-        # 按运行期类解析槽（vcall.static）。
+        # @staticmethod evaluates receiver for side effects only; class receivers call
+        # statically while instance receivers use vcall.static.
         cls_recv: bool = False
         if expr_type(m, env, raw0)[0:5] == "type[":
             cls_recv = True
@@ -46,15 +40,13 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         unsup("class method keyword argument")
     want: list[str] = ci.lk_ptys[mi]
     args: list[Node] = maybe_grp(n, "args:")
-    # Base.method(receiver, ...) 必须直调指定基类，不能虚派发回子类重写。
+    # Base.method(receiver, ...) must call the named base directly, not dispatch virtually.
     raw: Node = fn0.kids[0]
     direct: bool = False
     recv: int = -1
-    # 类接收者显式传 self 的未绑定调用（C.m(obj, ...)）。模块作用域里
-    # 类名是绑定值（type[C]），不能只按 env.find<0 判定；用静态类型确认。
+    # Unbound class call (C.m(obj, ...)): check static type since class name may be bound as type[C].
     raw_is_cls: bool = False
-    # 接收者当前是哪套字段布局（显式未绑定调用看第一个实参的静态类；
-    # 普通实例调用就是接收者静态类 ci）。直调非布局基类实现时按它平移。
+    # Receiver layout class (first arg for unbound calls) drives non-layout-base delta adjustment.
     self_cid: int = ci.cid
     if raw.kind == "LEAF" and raw.head == "Name(" + ci.name + ")":
         if env.find(ci.name) < 0 or expr_type(m, env, raw) == "type[" + ci.name + "]":
@@ -75,8 +67,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     argv: list[int] = [recv]
     i: int = 0
     while i < len(args):
-        # 空 list 字面量实参按形参类型定型（stage0 typed_literal 口径，
-        # 与 append 的实参期望类型同款）。
+        # Empty list literal args take the parameter type.
         expw: str = m.expect
         m.expect = want[i + 1]
         aty: str = ""
@@ -92,10 +83,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             av = gen_expr(m, f, env, args[i])
         m.expect = expw
         pin_argument(m, f, av, pins)
-        # 模块链：实参转换按 stage0 bind_args 口径 —— 容器元素域不同先
-        # promote_container（list[int] → list[float] / list[T] → list[unknown]
-        # 洞），标量交给 coerce；只有「既非数值、也非洞、也非可 promote」的
-        # 组合才是真不匹配（保持 fail-closed）。
+        # Container element mismatches use promote_container; scalars use coerce; others fail closed.
         wv0: str = want[i + 1]
         if ty_is_list_ty(wv0) == 1 or (aty != wv0 and ty_is_dict_ty(wv0) and ty_is_dict_ty(aty)):
             argv.append(bind_method_list_arg(m, f, env, ci, mi, i, args[i], av, aty, wv0))
@@ -130,15 +118,14 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     rty: str = ci.lk_rets[mi]
     slot: int = ci.lk_slots[mi]
     fidx: int = -1
-    # 导入模块允许外部继承。只有显式基类调用或入口内的封闭类可直调。
+    # Imported modules allow external subclasses; only explicit base calls or sealed entry classes devirtualize.
     if (direct or (m.identity.entry == 1 and cls_sealed(m.imports, ci))) and slot >= 0 and slot < len(ci.vtable):
         fidx = ci.vtable[slot]
     if direct and fidx < 0:
         unsup("unresolved unbound method: " + attr)
     res: int = -1
     if fidx >= 0:
-        # 目标实现按声明类布局算 self.<字段>。thunk 里的 delta 是相对接收者类
-        # （thunk 装在它的 vtable 里）的，所以槽里是 thunk 时不再重复平移。
+        # Skip delta adjustment when the vtable slot holds a thunk (delta is already baked in).
         want_cid: int = own_c
         if mi_is_thunk_fidx(m, fidx):
             want_cid = ci.cid
@@ -150,7 +137,7 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     release_arguments(m, f, pins)
     return res
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 import_native.cpp：sys.exit(int|str|None|无参) → pa_sys_exit[_str]。
+    # sys.exit accepts int, str, None, or no args.
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -165,12 +152,11 @@ def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return e_const_none(m, f)
     at: str = expr_type(m, env, args[0])
     if at == IR_STR:
-        # stage0 coerce(expr, str, str) 是空操作 → 直接 pa_sys_exit_str。
         avs: int = gen_expr(m, f, env, args[0])
         e_call_rt_void(m, f, "pa_sys_exit_str", [avs])
         return e_const_none(m, f)
     if at == IR_NONE:
-        # stage0：None 字面量无副作用，但仍按实参顺序求值，再 exit(0)。
+        # Evaluate None literal arg for order before calling exit(0).
         gen_expr(m, f, env, args[0])
         e_call_rt_void(m, f, "pa_sys_exit", [e_const_int(m, f, 0)])
         return e_const_none(m, f)
@@ -182,8 +168,7 @@ def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_const_none(m, f)
 
 def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 import_native.cpp：time.perf_counter() 是无参 double 返回的 native
-    # 调用（L5 缺口）→ call.rt pa_time_perf_counter()（float，%xmm0 返回）。
+    # time.perf_counter() calls pa_time_perf_counter() returning float in %xmm0.
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -195,7 +180,6 @@ def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("time.perf_counter argument count")
     return e_call_rt(m, f, "pa_time_perf_counter", IR_FLOAT, [])
 def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # stage0 method_misc.cpp：file.write(str|unknown) → recv → 实参 → pa_file_write。
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -213,8 +197,7 @@ def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     return e_call_rt(m, f, "pa_file_write", IR_INT, [recv, av])
 
 def gen_file_read(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # stage0 method_misc.cpp::lower_method_file：read/readline/readlines(size)，
-    # size 缺省 -1；返回值进临时栈（push_temp，非 fresh）。
+    # read/readline/readlines default size to -1 and push returned heap value to temp stack.
     if call_has_keywords(n) == 1:
         unsup("file method keyword argument")
     args: list[Node] = maybe_grp(n, "args:")
@@ -228,7 +211,6 @@ def gen_file_read(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) ->
         at: str = expr_type(m, env, args[0])
         av: int = gen_expr(m, f, env, args[0])
         nv = coerce(m, f, av, at, IR_INT)
-    # T-COV B05：readlines(hint) → pa_file_readlines（list[str]）。
     if attr == "readlines":
         rvl: int = e_call_rt(m, f, "pa_file_readlines", "list[str]", [recv, nv])
         rc_temp_push_borrowed(m, f, rvl)
@@ -241,8 +223,7 @@ def gen_file_read(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) ->
     return rv
 
 def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # stage0：close/flush 无实参，接收者先求值；call.rt 返回 void，
-    # 表达式语句再补一个 const.none（与 f.close() 的 IR 一致）。
+    # close/flush return void; expression statements append const.none.
     if call_has_keywords(n) == 1:
         unsup("file method keyword argument")
     args: list[Node] = maybe_grp(n, "args:")
@@ -257,8 +238,6 @@ def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
 
 
 def gen_file_misc(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # cov：file 方法余项（stage0 method_misc.cpp::lower_method_file）：
-    # tell/fileno/seek/truncate/isatty/readable/writable/seekable/writelines。
     args: list[Node] = maybe_grp(n, "args:")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     if attr in ("tell", "fileno"):
@@ -328,7 +307,7 @@ def open_param_index(nm: str) -> int:
     return -1
 
 def open_newline_const(n: Node) -> int:
-    # stage0 builtin_misc.cpp：newline 必须是字面量（None/空串/LF/CR/CRLF）→ 0..4。
+    # open() newline must be a literal (None, "", "\n", "\r", "\r\n") mapped to 0..4.
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         unsup("open newline must be a literal")
     inner: str = const_inner(n.head)
@@ -356,8 +335,7 @@ def check_file_text_option(m: IrMod, f: IrFn, v: int, ty: str, what: str) -> Non
         return
     if ty not in ("unknown", "object"):
         unsup("open " + what + " type " + ty)
-    # object 形参在运行期只允许 None（零字）或字符串。检查必须在 open 之前，
-    # 不能把未验证的动态机器字交给 pa_file_config 当字符串指针。
+    # Validate object arg is None (0) or str before passing to pa_file_config.
     check: int = fn_new_block(f, "open.option.check")
     check2: int = fn_new_block(f, "open.option.check2")
     bad: int = fn_new_block(f, "open.option.bad")
@@ -374,9 +352,8 @@ def check_file_text_option(m: IrMod, f: IrFn, v: int, ty: str, what: str) -> Non
 
 
 def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 builtin_misc.cpp::lower_builtin_misc(open)：位置实参按序求值，关键字按
-    # 出现顺序求值（含被丢弃的 newline 值）；def(t_file)+push_temp；encoding/errors
-    # 任一给出时再发 pa_file_config(f, enc|0, err|0)。
+    # open() evaluates positional then keyword args in order (including dropped newline);
+    # calls pa_file_config when encoding or errors is provided.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 8:
         unsup("open argument count")
@@ -420,13 +397,12 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("open missing file argument")
     if bound[7] >= 0:
         unsup("open opener argument")
-    # T-COV B04：path-like 协议 —— open(Path) → pa_path_str；unknown → 运行期探针。
+    # Path args convert via pa_path_str; unknown args use pa_any_path_str probe.
     if bty[0] == "pathlib.Path":
         pv0: int = e_call_rt(m, f, "pa_path_str", IR_STR, [bound[0]])
         rc_temp_push(m, f, pv0)
         bound[0] = pv0
     elif bty[0] == "unknown":
-        # T-COV B05：unknown 域路径 → pa_any_path_str 运行期 str/Path 探针。
         pv0u: int = e_call_rt(m, f, "pa_any_path_str", IR_STR, [bound[0]])
         rc_temp_push(m, f, pv0u)
         bound[0] = pv0u
@@ -455,7 +431,7 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     pathv: int = bound[0]
     fdv: int = 0
     if bty[0] == IR_INT:
-        # T-COV B05：open(fd) —— path 常量 0 在 closefd 之后发射，fd 作第 2 实参。
+        # open(fd) emits path constant 0 after closefd and passes fd as arg 2.
         fdv = bound[0]
         pathv = e_const_int(m, f, 0)
     else:
@@ -473,7 +449,6 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 def name_val_ty(m: IrMod, env: Env, nm: str) -> str:
-    # 名字的静态类型文本：先局部槽表、再模块全局表；都没登记返回 ""。
     vi: int = env.find(nm)
     if vi >= 0:
         return env.tys[vi]
@@ -483,11 +458,8 @@ def name_val_ty(m: IrMod, env: Env, nm: str) -> str:
     return ""
 
 def gen_dyn_unknown_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # T-COV cov-unk：被调者静态类型 unknown（回调/装饰器形参/从容器取出的
-    # 函数值）→ stage0 lower_call 的通用路径：先求值被调者，实参按位置求值，
-    # float 实参按 unknown 域装箱（coerce(float, unknown) = pa_any_from_f64），
-    # IR 形态 = call %callee(args)，结果类型 unknown（def_heap 的 user_call
-    # 分支 → RcTempUnknown 接管返回值）。
+    # Unknown callee: evaluate callee then args, box float args with pa_any_from_f64,
+    # and register unknown return via RcTempUnknown.
     if call_has_keywords(n) == 1:
         unsup("dynamic call keyword argument")
     args: list[Node] = maybe_grp(n, "args:")

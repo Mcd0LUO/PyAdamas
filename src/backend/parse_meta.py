@@ -1,29 +1,16 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_parse_meta.py —— selfhost/asm_parse.py 第 1/2 段（原行 1-796，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：asm_parse_meta.py → asm_parse.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# selfhost/asm.py —— 后端自举第二步：IR 文本 -> x86-64 asm（-O0，与 stage0 `pyadamas asm -O0` 逐字节对拍）
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Backend entry: IR text -> x86-64 GNU assembly.
 #
-# 输入：stage0 `pyadamas ir -O0 <src>` 的文本 dump + 源文件路径。
-# 输出：stdout 上的 GNU as 汇编，目标是与 stage0 后端对同一 IR 的发射结果逐字节相同。
+# Input: IR dump + source path. Output: GNU as assembly on stdout.
+# Unsupported constructs exit 2 rather than emitting wrong assembly.
 #
-# 支持子集（边界见 docs/arch/69-selfhost-asm.md）：
-#   * 命名槽：int/bool 参数与局部变量，按 -O0 的「热度」规则提升到 callee-saved 寄存器
-#     （PYADAMAS_NO_RA=1 口径），含帧布局/序言/尾声/CFI；
-#   * 多基本块：if/while 的 jump/branch/label 编号、循环头 .p2align 5 对齐、逐行调试表；
-#   * 直接调用 call.direct（int 实参/返回值）、runtime 调用（print(int) 系与 RC/shutdown）；
-#   * 整数 + - * & | ^ << >> **、// %（变量除数 idivq + Python 符号修正；常数除数
-#     复刻 div_const 强度削减：2 的幂 sarq/andq、mulhi 魔数、65 位魔数）、单目
-#     - ~ not、比较+分支融合、load/store slot、load/store global。
-# 不支持的一律显式报错（exit 2），不允许静默产出错 asm。
 from dataclasses import dataclass
 import sys
 
 ENTRY_SYM: str = "pyadamas$_1_1entry_1_1$v$0"
 
 
-# Stable native names (the historical public declaration). Never append
+# Stable native public declarations. Never append
 # program types here: those belong to a single TargetTypes instance.
 CLASS_TYPE_NAMES: list[str] = NAT_IR_TYS
 
@@ -52,7 +39,7 @@ class OutputPlan:
         self.slot_alias: int = 1
         self.target: str = TARGET_SYSV.name
         self.abi: TargetABI = ABI_SYSV
-        # P31 离线 PGO：配置/档案只在 bind_output_plan_target 读取一次。
+        # Offline PGO config/profile loaded once in bind_output_plan_target.
         self.pgo_train: int = 0
         self.pgo_schema: str = ""
         self.pgo_valid: int = 0
@@ -104,23 +91,23 @@ def target_bind_facts(types: TargetTypes, facts: LoweringFacts) -> None:
     types.imported = facts.imported_classes
     types.structs = facts.structs
 
-# x86-64 SysV 的 callee-saved 提升池（cpp-final:src/common/target_abi.h 的 kCalleePool）。
+# x86-64 SysV callee-saved promotion pool.
 SLOT_REGS: list[str] = ["%rbx", "%r12", "%r13", "%r14", "%r15", "%rbp"]
 MAX_SLOT_REGS: int = 6
-# SysV 整型实参寄存器（cpp-final:src/common/target_abi.h 的 kSysVArgInt）。
+# SysV integer argument registers.
 ARG_REGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
 SYSV_FP_ARGS: int = 8
 BIG: int = 1 << 60
-# T-SPEED：32 位字位图的字掩码（活跃性位图 OR/AND/NOT 用，避免 1<<63 溢出）。
+# 32-bit word mask for liveness bitsets (avoids 1<<63 overflow).
 FULL32: int = 0xFFFFFFFF
-# T-SPEED：%fs 线程局部符号文本常量（原 rt_tls() 每次两段拼接；emit 热路径常驻）。
+# Cached %fs TLS symbol text constants.
 TLS_TEMP_LEN: str = "%fs:temp_len@tpoff"
 TLS_TEMP_CAP: str = "%fs:temp_cap@tpoff"
 TLS_TEMP_STACK: str = "%fs:temp_stack@tpoff"
 TLS_PTAG_IN: str = "%fs:pa_ptag_in@tpoff"
 TLS_PTAG_LEN: str = "%fs:pa_ptag_len@tpoff"
 
-# bin 算子编号（与 cpp-final:src/ir/ops.h 的 BinKind 顺序一致；parse_inst 把算子名映射成这个）。
+# BinKind operator codes matching ops.h order.
 BIN_ADD: int = 0
 BIN_SUB: int = 1
 BIN_MUL: int = 2
@@ -134,13 +121,13 @@ BIN_BITXOR: int = 9
 BIN_SHL: int = 10
 BIN_SHR: int = 11
 
-# un 算子编号（UnKind：Neg/Pos/BitNot/Not）。
+# UnKind operator codes (Neg/Pos/BitNot/Not).
 UN_NEG: int = 0
 UN_POS: int = 1
 UN_BITNOT: int = 2
 UN_NOT: int = 3
 
-# gen_div_const 的模式码（cpp-final:src/backend/div.h）。
+# Strength-reduction divisor mode codes.
 DIV_MODE_TRUNC: int = 0
 DIV_MODE_FLOOR: int = 1
 DIV_MODE_MOD: int = 2
@@ -161,8 +148,8 @@ class Inst:
     func: int
     typ: str
     line: int
-    # M4：内联来源函数下标（IR 文本不可见，由 opt 管线进程内池交接；-1 = 本函数）。
-    # 必须显式给（dataclass 字段默认值在自举 dataclass 展开里只收字面量，-1 是非字面量）。
+    # Inlined source function index (-1 = current function).
+    # Explicitly initialized because dataclass field defaults only accept literals.
     origin: int
 
 
@@ -194,12 +181,10 @@ class Func:
         self.blocks: list[Block] = blocks
         self.frame: FrameFacts = FrameFacts()
         self.inlined: InlineFacts = InlineFacts()
-        # ── 分析结果 ──
         self.nv: int = 0
         self.vec_eh: int = -1  # computed only on the final, immutable block graph
         self.vtypes: list[str] = []
-        # G12：const.str vreg 的字面量文本与 UTF-8 字节长度（-1 = 非 const.str）。
-        # 用于 cpp-final:src/backend/ops_cmp.cpp cmp_strconst_operand 的字面量特化判据。
+        # const.str vreg text and UTF-8 byte length (-1 = non-const.str).
         self.cstr_txt: list[str] = []
         self.cstr_len: list[int] = []
         self.use_count: list[int] = []
@@ -207,8 +192,7 @@ class Func:
         self.def_count: list[int] = []
         self.def_pos: list[int] = []
         self.def_block: list[int] = []
-        # P0：唯一 const.int 定义的值（stage0 vreg_def_inst 的 -O0 子集）。
-        # gen_div_const 的 wide-pow2 判据用：常数被物化成寄存器/槽时也能识别除数。
+        # Unique const.int definition value (for wide power-of-two div_const).
         self.cdef_val: list[int] = []
         self.first_use: list[int] = []
         self.last_use: list[int] = []
@@ -225,40 +209,31 @@ class Func:
         # One selected program per function, including its final physical homes.
         self.machine: MachineFunction = MachineFunction()
         self.gimm_val: list[int] = []
-        # M4：跨块 vreg 提升后剩余的块内临时寄存器池（%r8/%r9 子集）。
+        # Remaining intra-block temp regs (%r8/%r9 subset) after cross-block vreg promotion.
         self.o2_block_pool: list[str] = []
-        # M4：-O2 寄存器提升结果（vreg -> 寄存器名；空 = 住栈槽）。
+        # -O2 register promotion map (vreg -> register name; empty = stack slot).
         self.o2_vreg_reg: list[str] = []
         self.slot_reg: list[str] = []
         self.n_saved: int = 0
-        # M4 layout：块发射顺序（stage0 cpp-final:src/backend/layout.cpp 计划；空 = IR 序）。
-        # layout_next[b] = 发射顺序下 b 的下一块（-1 = 末块），供落点省跳判据。
+        # Block emission order plan (empty = IR order); layout_next[b] is next emitted block (-1 = end).
         self.layout_order: list[int] = []
         self.layout_next: list[int] = []
         self.layout_hot_body: list[int] = []
         self.loop_depth: list[int] = []
         self.layout_backedge: list[int] = []
         self.layout_raw_lh: list[int] = []
-        # M4 pin：形参入口 ABI 寄存器直通表（槽 -> "%rdi"…；空 = 未直通）。
-        # 由 asm_o2_pin.o2_pin_analyze 在 analyze_func 里填（-O0 恒空）。
+        # Parameter entry ABI register pinning map (slot -> reg; empty = unpinned).
         self.pin_entry: list[str] = []
-        # M4 fpslot：-O2 浮点命名槽提升结果（槽号，按 score 降序）。
-        # fp_masks[b][i] = 指令 i 执行后仍存活的提升槽位掩码（bit j = fp_slots[j]）。
-        # 由 asm_o2_fpslot.o2_fpslot_analyze 在 analyze_func 里填（-O0 恒空）。
+        # -O2 promoted float slot indices and per-instruction live-after masks (bit j = fp_slots[j]).
         self.fp_slots: list[int] = []
         self.fp_masks: list[list[int]] = []
-        # rawdata：list_data_ptr 提出的裸 data 指针基址（C++ Inst::raw_data_base
-        # 的文本重建；见 asm_sort.anal_raw_bases）。-O0 恒空。
+        # Raw list data pointer bases extracted by list_data_ptr.
         self.raw_base: list[int] = []
-        # T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
-        # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
+        # Resume function (gen frame ABI: %r15 heap frame base, slots at 8*(10+s)(%r15)).
         self.is_gen: int = 0
-        # M4：stage0 can_fuse 的 gc_scan_slot_ 残留集合（C++ 的生成器分支
-        # 不重置这个 per-module 数组，生成器函数沿用上一个非生成器函数的
-        # owned+scan 槽集合）——用于复刻「生成器不融合写变量槽」的发射形态。
+        # Inherited gc_scan_slot_ set from preceding non-generator function (see can_fuse).
         self.gc_scan_slots: list[int] = []
-        # 生成器/协程创建包装（槽表抄自 resume，slot_owned 为空 → 无
-        # GC 帧记录/槽扫描；stage0 cw->slot_owned 同口径）。
+        # Generator/coroutine creation wrapper (no owned slots or GC frame record).
         self.is_gen_wrapper: int = 0
         self.saved_regs: list[str] = []
         self.loop_header: list[int] = []
@@ -266,17 +241,12 @@ class Func:
         self.out_bytes: int = 0
         self.pad: int = 0
         self.bytes: int = 0
-        # 非负打标（stage0 lower 的 vreg_nonneg 在 -O0 的可见子集）：常数除数
-        # 的 mulhi 快路径只在被除数可证非负时启用，asm 必须逐位复刻这个判据。
+        # Non-negative bits for vregs (gates unsigned mulhi fast path for constant divisors).
         self.nn: list[int] = []
-        # T-COV-2：堆闭包函数（被 func.code 引用）的隐藏 env 槽：入口由
-        # cpp-final:src/backend/block.cpp 从 %r10 写入。IR dump 不带 env_slot，由 mark_env_funcs
-        # 按「func.code 目标 = 该函数」推断（env 槽恒为最后一个槽，类型 unknown）。
+        # Hidden env slot for heap closures (loaded from %r10 on entry; inferred from func.code).
         self.has_env: int = 0
         self.env_slot: int = -1
-        # 帧记录（cpp-final:src/backend/block.cpp build_frame_scan_info + frame_.owned/scan）：
-        # IR dump 不带 owned/unknown/scan_mask，asm.py 从槽类型 + store 点推导。
-        # 记录头 6 字：prev/n/临时区起点/临时区字数/临时区位图/CFA。
+        # Frame record metadata (6-word header: prev/n/temp_start/words/bitmap/CFA).
         self.locals: int = 0
         self.rec_words: int = 0
         self.owned: list[int] = []
@@ -285,9 +255,7 @@ class Func:
         self.scan_words: int = 0
         self.scan_mask: list[int] = []
         self.rec_entries: int = 0
-        # P3 shadow tag（stage0 cpp-final:src/backend/block.cpp 的 tag_.vreg_tag/slot_tag）：
-        # 每个 unknown vreg / unknown 命名槽一个专属字（tag 区在 vreg 栈槽区
-        # 之上、帧记录之下）。门控关时全 0/空。
+        # Shadow tag words for unknown vregs/slots (empty when disabled).
         self.n_tag_words: int = 0
         self.slot_tag: list[int] = []
         self.vreg_tag: list[int] = []
@@ -306,39 +274,34 @@ class Module:
         self.pubs: list[int] = pubs
         # Big literals are carried by the lowered module, not the IR text.
         self.bigs: list[str] = []
-        # IR dump 的 global 行带类型（big 判定需要；stage0 mentions_big 口径）。
+        # Global type text from IR dump (needed for big detection).
         self.global_tys: list[str] = []
         # Per-module import symbols, indexed by import.module.
         self.imports: list[str] = []
         # Per-function handler facts, absent for standalone text assembly.
-        # （asm_ir 纯 IR 模式）：老 setjmp 函数在该模式下不做 hazard 判据。
+        # Setjmp functions skip hazard checks in pure-IR mode.
         self.handler_flags: list[int] = []
         # Indirect calls boxing float arguments, identified by
-        # "<函数下标>:<结果 vreg>"，asm 侧按 (f.idx, ins.dst) 查。
+        # Keyed as "<fidx>:<dst_vreg>".
         self.dyn_box_sites: list[str] = []
-        # M4：stage0 AsmGen::gc_scan_slot_ 的跨函数残留（见 Func.gc_scan_slots）。
+        # Cross-function gc_scan_slot_ residual set.
         self.gc_scan_slots: list[int] = []
         # Generator descriptors and per-function flags from the lowered module.
-        # "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."；gen_flags 每
-        # 函数一标志（1 = resume，gen 帧 ABI）。纯 IR 模式两个池都为空 → gen.*
-        # op fail-closed（不允许静默产出错 asm）。
+        # Generator table entries and per-function resume flags (empty in pure-IR mode -> fail closed).
         self.gen_meta: list[str] = []
         self.gen_flags: list[int] = []
-        # 解析后的生成器表（下标 = gen.new 的 gidx）。gen_kinds 每项是扁平
-        # [slot0, kind0, slot1, kind1, ...]（gcrel 释放顺序按槽号升序 = 本序）。
+        # Parsed generator metadata indexed by gen.new index; gen_kinds holds [slot, kind, ...].
         self.gen_n_slots: list[int] = []
         self.gen_resume: list[int] = []
         self.gen_fk: list[int] = []
         self.gen_kinds: list[list[int]] = []
         self.funcs: list[Func] = funcs
-        # C 全局变量表（.cpya 的 extern var）：下标 = load.extern/store.extern
-        # 的 gidx；每项 = "<符号>|<种类字母>"（种类字母同 lower_cimport 的 kind）。
+        # C extern global table entries: "<symbol>|<kind_letter>".
         self.extern_vars: list[str] = []
         self.srcpath: str = ""
         self.defnames: list[str] = []
         self.deflines: list[int] = []
-        # classself：类表（IR dump 的 class 行）+ 由源代码补齐的字段/方法名
-        # 以及派生元数据（named slots/fields/own_slots/稳定类 id）。
+        # Class metadata reconstructed from IR class lines and source declarations.
         self.layouts: list[ClassLayout] = []
         self.cls_names: list[str] = plan.types.local
         self.cls_nfields: list[int] = []
@@ -347,30 +310,26 @@ class Module:
         self.cls_quals: list[str] = []
         self.cls_ids: list[int] = []
         self.cls_own: list[list[int]] = []
-        # cover2：单继承的 MRO 链（self + 基类链；扁平类 = [self]）。
+        # Single-inheritance MRO chain (self + bases).
         self.cls_mro: list[list[int]] = []
         self.cls_named: list[int] = []
         self.ns_names: list[list[str]] = []
         self.ns_slots: list[list[int]] = []
-        # cover2：named 槽的 flags（bit0 float 形参 / bit1 float 返回 /
-        # bit5 不可动态调用）与逐形参 float 掩码（dyn 包装器解盒用）。
+        # Named-slot flags (bit0 float arg, bit1 float ret, bit5 not dynamically callable) and float mask.
         self.ns_flags: list[list[int]] = []
         self.ns_min: list[list[int]] = []
         self.ns_max: list[list[int]] = []
         self.nf_names: list[list[str]] = []
         self.nf_offs: list[list[int]] = []
-        # 类字段堆类型位图（1 = 已知堆指针）。IR dump 的 class 行只有
-        # 字段数，堆字段要从源代码注解补（与 dtor/gcrel 发射同口径）。
+        # Class field heap bitmap (1 = known heap pointer).
         self.cls_field_heap: list[list[int]] = []
         self.cls_has_dtor: list[int] = []
-        # P0：dunder 槽表 [__eq__, __lt__, __hash__, __del__, __str__, __repr__]
-        # 的 vtable 槽号（stage0 class_lower 的 eq_slot/...；-1 = 无）。
+        # Dunder vtable slot table [__eq__, __lt__, __hash__, __del__, __str__, __repr__] (-1 = absent).
         self.cls_dun: list[list[int]] = []
-        # 任一类的 del_slot>=0 → 发 pa_has_del_classes 强符号（rt_del.c 弱定义覆盖）。
+        # True if any class defines __del__ (emits strong pa_has_del_classes symbol).
         self.has_del_class: int = 0
         self.has_named_classes: int = 0
-        # P3 shadow tag 门控（stage0 cpp-final:src/backend/codegen.cpp：模块含
-        # AnyArith/AnyCmp/AnyNeg/AnyBigBinary/AnyInvert 即开）。-1 = 未分析。
+        # Shadow tag gating (-1 = unanalyzed).
         self.tags_on: int = -1
 
 
@@ -399,17 +358,14 @@ class EmitState:
         self.abi: TargetABI = ABI_SYSV
         self.out: list[str] = []
         self.cur_block: int = -1
-        # B13：模块是否维护存活堆索引（stage0 !disable_unknown_index_）——
-        # 内联元组快路径据此决定 pa_tuple_inline_finish 补登记还是裸 leaq。
+        # True if module maintains the live heap index (!disable_unknown_index).
         self.span_needs_index: int = 0
         self.unknown_index_on: int = 0
         self.relocate: int = 0
         self.parallel_eh: list[str] = []
         self.lc: list[int] = [0]
         self.dbgseq: list[int] = [0]
-        # G15 零开销异常：当前函数的保护区标签（stage0 prepare_eh_plan 在
-        # 函数开头按块/指令顺序预分配 .LehB_/.LehE_/.LehLP_），以及模块级
-        # 每个函数一份 LSDA 计划（.cfi_lsda 的位置与表体都要按同一序号）。
+        # Per-function EH protection-region labels and LSDA plans.
         self.ehb: list[str] = []
         self.ehe: list[str] = []
         self.ehlp: list[str] = []
@@ -430,18 +386,16 @@ class EmitState:
         self.index_misses: list[IndexMiss] = []
         self.dst_loc: str = ""
         self.cur_pos: int = 0
-        # T-SPEED：块内 vreg 状态改「世代戳」惰性失效——emit_block 每块只
-        # gen+1，不再按 nv 重建 alias/cv 列表（原 O(Σ nb*nv) 分配是 emit 主成本之一）。
+        # Generation-stamped block-local state (increment gen per block instead of reallocating).
         self.gen: int = 1
         self.cur_insts: list[Inst] = []
         self.alias: list[str] = []
         self.alias_gen: list[int] = []
         self.alias_set: list[int] = []
         self.cv_gen: list[int] = []
-        # 可延迟常量的前格式化立即数文本（"$N"），使用者直接当立即数。
+        # Pre-formatted deferred constant immediates ("$N").
         self.cv_str: list[str] = []
-        # C 回调跳板签名表（按 "chunk|实参位置|C符号" 去重；签名编码
-        # 见 asm_data.py 的 EXT_CB / lower_cimport.cabi_cb_kind）。
+        # C callback trampoline signature table keyed by "chunk|arg_pos|C_sym".
         self.cb_sigs: list[str] = []
         self.cb_keys: list[str] = []
         i: int = 0
@@ -560,20 +514,14 @@ def read_text(path: str) -> str:
 
 
 def read_ir_text(path: str) -> str:
-    # G3：IR dump 的字符串常量把 CR 原样写进 "..."（stage0 Constant::quote
-    # 只转义 " \\ \n \t），通用换行读取会把常量里的 CR 折成 LF，行结构被破坏
-    # （首个受影响形态：string #N = "<CR>" (pub 1)）。IR 必须 newline="" 原样读。
+    # Read IR text with newline="" so CR inside quoted string constants is preserved.
     f = open(path, "r", newline="")
     t: str = f.read()
     f.close()
     return t
 
 
-# ── G21：隐式字段（源码扫描）────────────────────────────────────────
-# IR dump 的 class 行只有字段数，字段名/堆位图要从源码补。stage0 允许
-# __init__/方法体里的 self.x = v 自动长字段（typecheck add_implicit_field +
-# 定型）：可定型字段按名字字典序预建，其余按首写序追加。这里用文本扫描
-# 复刻同一顺序；类型只需分类到 heap/标量（field_heap_of 口径）。
+# Implicit field discovery via source scan (sorted typed fields, then first-write tail).
 
 
 def imp_src_ident_ok(t: str) -> bool:
@@ -606,7 +554,7 @@ def imp_src_lookup(t: str, flds: list[str], ftys: list[str],
         if mpn[i] == t:
             return "@" + mpa[i]
         i += 1
-    # G21：方法局部名（顺序文本扫描；未知类型记 ""）。
+    # Sequential source scan of method local names.
     i = 0
     while i < len(lpn):
         if lpn[i] == t:
@@ -727,8 +675,7 @@ def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
 
 
 def imp_src_ann_type_safe(ann: str, cls_all: list[str]) -> str:
-    # 局部变量注解的安全解码：不支持的形态返回 ""（只有该局部名参与隐式
-    # 字段定型时才在 imp_src_type 里 fail-closed），不在这里报错。
+    # Best-effort local annotation decode (returns "" when unsupported).
     t: str = strip_ws(ann)
     if imp_src_ann_ok(t, cls_all):
         return t
@@ -739,7 +686,7 @@ def imp_src_rhs_ty_safe(rhs: str, cls_all: list[str], flds: list[str],
                         ftys: list[str], imp_names: list[str],
                         imp_tys: list[str], mpn: list[str], mpa: list[str],
                         lpn: list[str], lpa: list[str]) -> str:
-    # 局部名赋值的静态类型（最小文本推断；推不出返回 ""，不报错）。
+    # Minimal text inference for local assignment types (returns "" when unknown).
     t: str = strip_ws(rhs)
     if not t:
         return ""
@@ -783,7 +730,7 @@ def imp_src_rhs_ty_safe(rhs: str, cls_all: list[str], flds: list[str],
         if len(ty1) > 0 and ty1[0] == "@":
             return imp_src_ann_type_safe(ty1[1:], cls_all)
         return ty1
-    # 顶层二元运算：数值 → int，str + str → str（推不出返回 ""）。
+    # Top-level binary op type: numeric -> int, str + str -> str, else "".
     opi: int = imp_src_find_op(t)
     if opi > 0:
         lt: str = imp_src_rhs_ty_safe(t[:opi], cls_all, flds, ftys, imp_names,
@@ -815,7 +762,7 @@ def imp_src_local_line(rest2: str, cls_all: list[str], flds: list[str],
                        ftys: list[str], imp_names: list[str],
                        imp_tys: list[str], mpn: list[str], mpa: list[str],
                        lpn: list[str], lpa: list[str]) -> None:
-    # G21：方法体局部名类型（供 self.x = 局部名 的文本扫描定型）。
+    # Method-body local name types for implicit field typing.
     e: int = find_sub(rest2, "=")
     if e <= 0:
         return
@@ -1021,7 +968,7 @@ def imp_src_sort(ns: list[str]) -> list[str]:
 
 
 def mark_live_bits(curw: list[int], live_first: list[int], live_last: list[int], p: int) -> None:
-    # T-SPEED：位图里置位的 vreg 逐个更新 live interval（与逐 vreg 扫描同值）。
+    # Update live intervals for every vreg bit set in the bitmap.
     w: int = 0
     while w < len(curw):
         cw: int = curw[w]
@@ -1060,7 +1007,7 @@ def build_mop_cache(f: Func) -> None:
 
 
 def dyn_boxed_call(m: Module, fidx: int, dst: int) -> bool:
-    # 该间接调用点是否把 float 实参装箱（lower 交接表；纯 IR 模式为空）。
+    # Whether an indirect call site boxes float args (empty in pure-IR mode).
     key: str = str(fidx) + ":" + str(dst)
     i: int = 0
     while i < len(m.dyn_box_sites):

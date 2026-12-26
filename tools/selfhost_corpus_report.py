@@ -1,14 +1,6 @@
 #!/usr/bin/env python3
-# tools/selfhost_corpus_report.py —— 真语料 canonical 接受/拒绝归类报告（/frontsem）
-#
-# 用途：对 --corpus 口径（默认 tests/run）逐个源文件跑 canonical 全链，统计：
-#   accepted / ir_identical / asm_identical，以及被 --corpus 扫描吞掉的拒绝原因分组。
-# 与 tools/selfhost_asm_diff.sh --corpus 的判定完全同口径（stage0 ir 先筛，再 pa_compiler）；
-# 额外打印每个拒绝用例的第一行 stderr + 全组文件清单，用于选下一批前端语义墙。
-#
-# 用法：python3 tools/selfhost_corpus_report.py [pyadamas] [case_dir] [--all] [--files]
-#   --all    连 stage0 也拒绝的用例一起列（默认只列 stage0 可 ir 的）
-#   --files  打印每个用例的明细行
+# Summarize canonical corpus accept/reject counts and group rejection reasons by first stderr line.
+# Usage: python3 tools/selfhost_corpus_report.py [compiler] [case_dir] [--all] [--files]
 import os
 import re
 import subprocess
@@ -18,8 +10,7 @@ from collections import Counter, defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# 与 tools/selfhost_asm_diff.sh 的 -O0 简化开关同口径（否则 stage0 ir 形态不同，
-# 会造成 IR 比较假阴性）。
+# Match the simplified -O0 contract env used by selfhost_asm_diff.sh.
 ENV = dict(os.environ)
 ENV.update({
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
@@ -27,22 +18,18 @@ ENV.update({
     'PYADAMAS_STG_FWD': '0', 'PYADAMAS_LEN_CMP': '0', 'PYADAMAS_IDX_FAST': '0',
     'PYADAMAS_RA_SLOTALIAS': '0',
 })
-# 与 tools/selfhost_asm_diff.sh 的 ENV 全量对齐（此前漏了的
-# EXIT_DEC_ELIDE=0 与的 STR_INT_INLINE/I2S_RANGE/TYPE_TAGS，
-# 导致 stage0 ir 用默认 rc_dec_exit 而 pa 发 rc_dec → 全量 IR 判 difff 的
-# 假阴性：accepted 全显示 IR-DIFF / ir_identical=0）。
 ENV.update({
     'PYADAMAS_EXIT_DEC_ELIDE': '0',
     'PYADAMAS_STR_INT_INLINE': '1',
     'PYADAMAS_I2S_RANGE': '0',
     'PYADAMAS_TYPE_TAGS': '0',
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本工具对拍 <out>.ir，显式开契约模式。
+    # Enable .ir output explicitly for IR diffs.
     'CANON_IR_TEXT': '1',
 })
 
 
 def build_compiler(stage0, tmp):
-    # 拼接顺序的唯一来源 = tools/selfhost_manifest.py（--emit compiler）。
+    # Single source of truth for splice order (--emit compiler).
     sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import selfhost_manifest as MF  # noqa: E402
     src = os.path.join(tmp, 'pa_compiler_src.py')
@@ -61,7 +48,6 @@ def group_key(msg):
     for pref in ('lower unsupported: ', 'pa_compiler: lower unsupported: '):
         if m.startswith(pref):
             m = m[len(pref):]
-    # 归并到语义墙：取消息里的关键字做粗分类，保留细节供人工看
     rules = [
         ('导入/import', ('import',)),
         ('类/class', ('class ', 'class', 'method', 'attribute', 'self')),
@@ -91,8 +77,7 @@ def main():
     show_files = '--files' in flags
     if not os.path.isdir(case_dir):
         sys.stderr.write('no such case dir: ' + case_dir + '\n'); sys.exit(2)
-    # 源码路径统一转绝对：stage0 ir 的 __file__ 是绝对路径，而 pa_compiler 的下游
-    # 直接用传入 srcpath；相对路径会造成 IR 假 diff（harness 本身也传绝对路径）。
+    # Normalize source paths to absolute so __file__ matches reference IR.
     case_dir = os.path.abspath(case_dir)
     tmp = tempfile.mkdtemp(prefix='selfhost-corpus-')
     exe = build_compiler(stage0, tmp)

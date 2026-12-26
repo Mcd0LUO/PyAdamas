@@ -1,4 +1,4 @@
-// Win64 shim: 在 MinGW 的 <sys/stat.h> 基础上补 POSIX 的 lstat/S_ISLNK。
+// Win64 shim adding POSIX lstat/S_ISLNK on top of MinGW <sys/stat.h>.
 #pragma once
 
 #include_next <sys/stat.h>

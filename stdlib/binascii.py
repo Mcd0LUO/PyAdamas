@@ -1,11 +1,11 @@
-"""binascii 模块的 pyadamas 子集（纯 pyadamas 源码）。
+"""Binary/text conversions, small subset.
 
-覆盖 hexlify / unhexlify / b2a_hex / a2b_hex（含 sep= 与
-bytes_per_sep=）、a2b_base64 / b2a_base64、crc32 / crc_hqx 与 Error。
-hexlify/a2b_hex 与 CPython 一样接受 bytes 或 ASCII str；非十六进制字符抛
-Error（ValueError 子类）。a2b_base64 实现 CPython 3.14 的 loose / strict
-两种模式（strict_mode=），错误消息与 CPython 逐字一致。crc32/crc_hqx 用
-纯 Python 查表，避免引入原生依赖。
+Covers hexlify / unhexlify / b2a_hex / a2b_hex (including sep= and
+bytes_per_sep=), a2b_base64 / b2a_base64, crc32 / crc_hqx and Error. As in
+CPython, hexlify/a2b_hex accept bytes or an ASCII str, and a non-hexadecimal
+character raises Error (a ValueError subclass). a2b_base64 implements CPython
+3.14's loose and strict modes (strict_mode=) with byte-identical error messages.
+crc32/crc_hqx use pure Python lookup tables and need no native dependency.
 """
 
 
@@ -30,7 +30,7 @@ while _i < 6:
     _VAL[65 + _i] = 10 + _i
     _i += 1
 
-# base64 字母表查表：table_a2b_base64 对非法字符返回 64（>= 64 即无效）。
+# base64 alphabet lookup: table_a2b_base64 maps invalid characters to 64 (>= 64 means invalid).
 _B64VAL: list[int] = []
 _i = 0
 while _i < 256:
@@ -50,7 +50,7 @@ _B64VAL[47] = 63
 
 
 def _to_bytes(data: unknown) -> bytes:
-    """str 按 ASCII 编码成 bytes；非 str 原样返回（bytes 路径）。"""
+    """Encode a str as ASCII bytes; anything else is returned unchanged (bytes path)."""
     if isinstance(data, str):
         s: str = data
         i: int = 0
@@ -65,7 +65,7 @@ def _to_bytes(data: unknown) -> bytes:
 
 
 def _bytes_arg(data: unknown) -> bytes:
-    """要求 bytes-like（CPython 的 hexlify/b2a_base64/crc 不接受 str）。"""
+    """Require a bytes-like argument (CPython's hexlify/b2a_base64/crc reject str)."""
     if isinstance(data, str):
         raise TypeError("a bytes-like object is required, not 'str'")
     return data
@@ -97,8 +97,8 @@ def hexlify(data: unknown, sep: object = None,
             out.append(ord(_HEX[b & 15]))
         return bytes(out)
     sb: int = _sep_byte(sep)
-    # CPython 口径：bytes_per_sep > 0 从右往左分组，< 0 从左往右分组，
-    # 0 等价 1。组与组之间插一个 sep。
+    # CPython rule: bytes_per_sep > 0 groups from the right, < 0 groups from the
+    # left, and 0 behaves like 1. A sep byte goes between groups.
     per: int = bytes_per_sep
     if per == 0:
         per = 1
@@ -109,8 +109,9 @@ def hexlify(data: unknown, sep: object = None,
     i = 0
     while i < n:
         if right:
-            # 从右起每 per 字节一组：当前字节与左边界之间是否需要 sep
-            # 取决于右侧剩余字节数是否为 per 的倍数。
+            # Grouping per bytes from the right: whether a sep is needed between
+            # the current byte and the left boundary depends on whether the bytes
+            # remaining to the right are a multiple of per.
             if i > 0 and (n - i) % per == 0:
                 out2.append(sb)
         else:
@@ -175,7 +176,7 @@ def b2a_base64(data: unknown, newline: bool = True) -> bytes:
 
 
 def a2b_base64(data: unknown, strict_mode: bool = False) -> bytes:
-    """按 CPython binascii.a2b_base64 的口径解码（含 3.14 的 strict_mode）。"""
+    """Decode following CPython binascii.a2b_base64, including 3.14's strict_mode."""
     d: bytes = _to_bytes(data)
     n: int = len(d)
     out: list[int] = []
@@ -237,7 +238,7 @@ def a2b_base64(data: unknown, strict_mode: bool = False) -> bytes:
     return bytes(out)
 
 
-# ── CRC ────────────────────────────────────────────────────────────
+# ---- CRC ----
 
 _CRC32_TAB: list[int] = []
 _c = 0

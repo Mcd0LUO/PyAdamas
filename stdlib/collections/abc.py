@@ -1,8 +1,9 @@
-"""collections.abc 的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""collections.abc subset for pyadamas: empty ABCs shipped with the compiler.
 
-只提供可 import / 可当注解用的空基类。**没有运行期协议检查**：
-`isinstance([1], Iterable)` 会返回 False，别把它当语义正确的结果；
-注解位置上的 Iterable/Sequence/Mapping 等名字由注解解析器特判成宽松类型。
+The classes exist so imports and annotations resolve; there are no runtime
+protocol checks, so `isinstance([1], Iterable)` returns False and must not be
+treated as meaningful. In annotations, names such as Iterable, Sequence and
+Mapping are special-cased by the resolver into permissive types.
 """
 
 

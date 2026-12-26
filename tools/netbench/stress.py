@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
-"""tools/netbench/stress.py —— M>1 网络 IO 稳定性 / 唤醒延迟 / 功能一致性矩阵（R17）。
+"""tools/netbench/stress.py -- M>1 network IO stability / wake latency / functional consistency matrix.
 
-背景：R17 起 M>1 空闲 spin（PYADAMAS_VT_SPIN，默认 25µs）与真并发共用同一套调度；
-R18 彻底删除 GIL 后，M>1 的唯一形态就是无 GIL 并发。本脚本把「M × SPIN × 场景」
-矩阵跑一遍，区分：硬失败（abort/SEGV/挂死/输出不符）与墙钟抖动，并单独量
-ping-pong RTT 的 p50/p99。
+Background: M>1 idle spin (PYADAMAS_VT_SPIN, default 25us) shares one scheduler with real
+concurrency; after GIL removal, the only M>1 mode is GIL-free concurrency. This script
+runs the "M x SPIN x scenario" matrix, separating hard failures (abort/SEGV/hang/output
+mismatch) from wall-clock jitter, and separately measures ping-pong RTT p50/p99.
 
-口径（与 tools/netbench/gate.py 一致，不重建编译器）：
-  1. build_rt.sh 用基线编译器的运行期对象 + 本 worktree 的 rt_net.c/rt_vthread.c
-     重组出 rt_base.o（基线运行期）/ rt_new.o（候选运行期）；
-  2. 基线 build/lead/pyadamas 把 bench .py 编成 .s，同一份 .s 分别链接两个 rt.o；
-  3. 每轮按 M 绑核（gate.pin_args），超时记为挂死；逐跑解析确定性输出字段做一致性校验。
-  定位：本脚本看「失败率/RTT 分位/输出一致性」；**吞吐/墙钟配对 A/B 仍用 gate.py**
-  （逐轮交替 base/new，抵消共享机漂移），不要拿本脚本的 min/med 当性能结论。
+Method (same as tools/netbench/gate.py; does not rebuild the compiler):
+  1. build_rt.sh relinks runtime objects from the baseline compiler + this worktree's
+     rt_net.c/rt_vthread.c into rt_base.o (baseline runtime) / rt_new.o (candidate);
+  2. baseline build/lead/pyadamas compiles the bench .py to .s; the same .s links
+     against each rt.o;
+  3. each round pins cores by M (gate.pin_args), timeout counts as hang; every run's
+     deterministic output fields are parsed for consistency checks.
+Scope: this script reports failure rate / RTT percentiles / output consistency;
+throughput and wall-clock paired A/B still use gate.py (alternating base/new per round
+to cancel shared-host drift). Do not treat this script's min/med as performance verdicts.
 
-用法：
-  python3 tools/netbench/stress.py --worktree <工作树> --iters 100
-  python3 tools/netbench/stress.py --base --base-iters 20        # 追加 HEAD 运行期对照
+Usage:
+  python3 tools/netbench/stress.py --worktree <worktree> --iters 100
+  python3 tools/netbench/stress.py --base --base-iters 20        # also compare HEAD runtime
   python3 tools/netbench/stress.py --latency --lat-runs 7        # RTT p50/p99
-  python3 tools/netbench/stress.py --functional --func-iters 10  # 用例输出一致性
+  python3 tools/netbench/stress.py --functional --func-iters 10  # case output consistency
   python3 tools/netbench/stress.py --json /tmp/netstress.json
 
-退出码：0 = 候选运行期零硬失败且（--functional 时）输出一致；1 = 有硬失败/不一致。
+Exit code: 0 = candidate runtime has zero hard failures and (with --functional) outputs
+match; 1 = hard failure/mismatch.
 """
 import argparse
 import json
@@ -34,11 +38,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-import gate  # 复用 build_rt.sh 口径、输出解析、绑核规则、LDFLAGS
+import gate  # reuses build_rt.sh method, output parsing, pinning rules, LDFLAGS
 
-# spin 臂：default=不设 PYADAMAS_VT_SPIN（用运行期默认 25µs）；"0"/"25"=显式设置预算。
+# spin arms: default=do not set PYADAMAS_VT_SPIN (runtime default 25us); "0"/"25"=explicit budget.
 
-# 稳定性矩阵场景：选 4 条覆盖唤醒路径的场景（与 gate.py 的 STAB 同参数）。
+# Stability matrix scenarios: 4 scenarios covering wake paths (same params as gate.py STAB).
 SCEN = [
     ("pp-1p",   {"NIO_KIND": "pp",     "NIO_PAIRS": "1",  "NIO_ROUNDS": "3000",  "NIO_SIZE": "8"}),
     ("udp-1p",  {"NIO_KIND": "udp",    "NIO_PAIRS": "1",  "NIO_ROUNDS": "3000",  "NIO_SIZE": "64"}),
@@ -46,7 +50,7 @@ SCEN = [
     ("fanin",   {"NIO_KIND": "fanin",  "NIO_WORKERS": "16", "NIO_ROUNDS": "200", "NIO_SIZE": "8"}),
 ]
 
-# --functional 默认用例：覆盖 socketpair/udp/mn 跨 M/等 fd/join/drain 路径。
+# --functional default cases: cover socketpair/udp/mn cross-M/equal fd/join/drain paths.
 FUNC_CASES = [
     "net_vthread", "net_udp_vthread", "net_mn_pp", "net_wait", "net_udp_edge",
     "net_poll_stress", "net_getpeername", "net_getsockname", "net_recvbuf",
@@ -67,8 +71,8 @@ def loadavg():
 
 
 def validate_pin(pin):
-    """--pin 显式 CPU 列表必须在本进程 cpuset 内；否则 taskset 每跑都失败，
-    会被误记成 100% 硬失败。auto/none 不校验。"""
+    """Explicit --pin CPU list must lie inside this process's cpuset; otherwise taskset
+    fails every run and would be miscounted as 100% hard failures. auto/none skip this check."""
     if pin in ("none", "auto"):
         return
     cpus = []
@@ -93,7 +97,7 @@ def build_rt(args):
 
 
 def asm_link(args, src, tag):
-    """基线编译器 asm -> 同一 .s 分别链接 rt_base.o / rt_new.o。返回 {variant: exe}。"""
+    """Baseline compiler asm -> link the same .s against rt_base.o / rt_new.o. Returns {variant: exe}."""
     bld = args.baseline_build
     bin_ = os.path.join(bld, "pyadamas")
     if not os.path.exists(bin_):
@@ -115,7 +119,7 @@ def asm_link(args, src, tag):
 
 
 def check_output(kind, d, env):
-    """确定性字段校验：返回 None=OK，否则错误描述。ns/wall_ns 天然不定，不比对。"""
+    """Deterministic field check: returns None=OK, else an error description. ns/wall_ns are inherently variable and not compared."""
     if d.get("kind") != kind:
         return "kind=%r" % d.get("kind")
     if d.get("ops", 0) <= 0:
@@ -187,8 +191,9 @@ def matrix(args, variants, iters):
                 plan = [("new", iters)]
                 if "base" in variants:
                     plan.append(("base", args.base_iters))
-                # 轮流交错 new/base（每轮各跑一次）：共享机负载漂移下，
-                # 失败率/耗时对比仍是同窗口样本，避免「先跑的一方吃高负载」。
+                # Interleave new/base (one run each per round): under shared-host load drift,
+                # failure rate / elapsed comparison still uses same-window samples, avoiding
+                # "whoever runs first eats the high load".
                 seq = []
                 for i in range(max(n for _, n in plan)):
                     for var, n in plan:
@@ -252,7 +257,7 @@ def latency(args):
     arms = [(m, spin) for m in args.lat_ms for spin in args.spins]
     per = {a: [] for a in arms}
     fails = {a: 0 for a in arms}
-    # 交错跑各臂（每轮把全部臂各跑一次）：共享机负载漂移下仍可横向比较分位。
+    # Interleave arms (run every arm once per round): percentiles remain comparable under shared-host load drift.
     for i in range(args.lat_runs):
         for a in arms:
             d = run_lat_once(args, a[0], a[1])
@@ -338,8 +343,9 @@ def functional(args):
                 total += 1
                 got = run_case(exe, m, args, case)
                 if got != ref:
-                    # 已知 M>1 并发的跨 M 打印交错（记录 220_vthread 同类）：
-                    # 行序不同但行多重集相同 → 算「行序抖动」，不算内容不一致。
+                    # Known cross-M print interleaving under M>1 concurrency (same class as
+                    # recorded 220_vthread): different line order but same line multiset ->
+                    # count as line-order jitter, not content mismatch.
                     if got[0] == ref[0] and sorted(got[1].splitlines()) == sorted(ref[1].splitlines()):
                         order_only += 1
                     else:

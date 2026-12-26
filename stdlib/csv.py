@@ -1,23 +1,25 @@
-"""csv 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""CSV reading and writing: reader / writer and the dict variants.
 
-reader(f) 一次读完整个文件，返回 list[list[str]]；writer(f) 是带
-writerow / writerows 的类。DictReader 是**函数**（返回 list[dict[str, str]]，
-因此 for 循环与 list() 都能用；不支持 .fieldnames 属性与 restkey）；DictWriter
-是类，需要显式 fieldnames。
+reader(f) reads the whole input and returns list[list[str]]; writer(f) is a class
+with writerow / writerows. DictReader is a **function** returning
+list[dict[str, str]] (so both for loops and list() work; there is no .fieldnames
+attribute and no restkey). DictWriter is a class and needs explicit fieldnames.
 
-参数面：delimiter / quotechar / quoting（MINIMAL/ALL/NONNUMERIC/NONE）/
-lineterminator / escapechar / doublequote / skipinitialspace；reader 与
-DictReader 也接受 list/tuple of str 作为行输入（每项一行）。DictWriter 支持
-restval / extrasaction（raise/ignore）。DictWriterText 为内存版。
+Parameters: delimiter / quotechar / quoting (MINIMAL/ALL/NONNUMERIC/NONE) /
+lineterminator / escapechar / doublequote / skipinitialspace; reader and
+DictReader also accept a list/tuple of str as line input (one item per line).
+DictWriter supports restval / extrasaction (raise/ignore). DictWriterText is the
+in-memory variant.
 
-语义边界：
-- reader 返回 eager list（CPython 是迭代器）；QUOTE_NONNUMERIC 读入不做
-  数值转换（返回 str）。
-- DictReader 支持 fieldnames= 与 restval=（默认 ""；CPython 默认 None，
-  受 pa 容器值无类型标签限制）；restkey 未实现。
-- 引号处理按 CPython 3.14 的 escapechar/doublequote/quoting 口径；
-  QUOTE_NONE 缺 escapechar 抛 csv.Error（CPython 同）。
-- 输入文件必须提供 read()；str 文本请传 io.StringIO 或 list。
+Semantic boundaries:
+- reader returns an eager list (CPython returns an iterator), and
+  QUOTE_NONNUMERIC does not convert fields to numbers on read (they stay str).
+- DictReader supports fieldnames= and restval= (default ""; CPython defaults to
+  None, which pa container values cannot express without type tags); restkey is
+  not implemented.
+- Quoting follows the CPython 3.14 escapechar/doublequote/quoting rules;
+  QUOTE_NONE without an escapechar raises csv.Error (as in CPython).
+- The input must provide read(); pass io.StringIO or a list for plain text.
 """
 from typing import Any
 
@@ -140,7 +142,7 @@ def reader(f: object, delimiter: str = ",", quotechar: str = '"',
            skipinitialspace: bool = False,
            lineterminator: str = "\r\n",
            strict: bool = False) -> list[list[str]]:
-    """把文件/行列表解析成行列表（eager；接受 file 或 list/tuple[str]）。"""
+    """Parse a file or a list of lines into a list of rows (eager; accepts a file or list/tuple[str])."""
     if len(delimiter) != 1:
         raise Error("delimiter must be a 1-character string")
     if len(quotechar) != 1:
@@ -278,7 +280,7 @@ class writer:
 
 
 class DictWriter:
-    """按 fieldnames 把 dict 写成行；缺字段用 restval，多余字段按 extrasaction。"""
+    """Write dicts as rows using fieldnames; missing fields use restval, extra fields follow extrasaction."""
 
     fieldnames: list[str]
     restval: str
@@ -333,10 +335,11 @@ def DictReader(f: unknown, delimiter: str = ",",
                quoting: int = 0, escapechar: str = "",
                doublequote: bool = True,
                skipinitialspace: bool = False) -> list[dict[str, str]]:
-    """把首行当表头，返回 list[dict[str, str]]（eager）。
+    """Return list[dict[str, str]] using the first row as the header (eager).
 
-    f 接受 file 对象、纯 str 文本或 list/tuple of str。fieldnames 给定时
-    直接作为表头且所有数据行都参与映射；缺列填 restval。
+    f accepts a file object, plain str text or a list/tuple of str. When
+    fieldnames is given it is used as the header and every data row is mapped;
+    missing columns are filled with restval.
     """
     if isinstance(f, str):
         table = _parse(f, delimiter, quotechar, quoting, escapechar,
@@ -382,12 +385,13 @@ def DictReader(f: unknown, delimiter: str = ",",
 
 
 class DictWriterText:
-    """内存版 DictWriter：只收 fieldnames，用 getvalue() 取拼接文本。
+    """In-memory DictWriter: takes fieldnames and returns the joined text via getvalue().
 
-    与现有 DictWriter(f, fieldnames) 并存，不破坏旧 API。writeheader /
-    writerow / writerows 语义与 DictWriter 一致；getvalue() 返回已写入
-    的全部文本（行终止符默认为 CPython csv 的 "\r\n"）。
-    内部用 list[str] 累积（list 默认值在 pa 编译不过，故在 __init__ 里建）。
+    It coexists with DictWriter(f, fieldnames) and does not change that API.
+    writeheader / writerow / writerows behave as in DictWriter; getvalue()
+    returns everything written so far (the line terminator defaults to CPython
+    csv's "\\r\\n"). Rows accumulate in a list[str] created in __init__ (a list
+    default argument does not compile under pa).
     """
 
     fieldnames: list[str]

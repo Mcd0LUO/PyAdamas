@@ -1,28 +1,22 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_modmode.py ——模块模式（多模块编译链）的 lower 侧助手段：
-#   模块顶层函数名/返回类型、__name__ 值、入口/模块 exit 清理分派、模块顶层判定。
-# 顺序契约：lower_mod2.py → lower_async.py → ... → lower_modmode.py（lower 组尾；
-#   各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 模块编译链（docs/arch/171-r73-selfhost-modules.md）：被导入模块用与入口同一套 lower，
-# 入口与导入模块的差异：
-#   1) 顶层函数名 __pa_init（返回 None，不是 __pa_main/int）；
-#   2) __name__ 全局 = 模块运行时名（不是 "__main__"）；
-#   3) lang_gaps 运行期门控只在入口发（进程级开关）；
-#   4) 出口不做 vt/gc/rc shutdown 与全局释放（模块初始化后进程继续）。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Module compilation chain (docs/arch/171-r73-selfhost-modules.md): imported modules
+# use the same lowering as the entry module; differences:
+#   1) top-level function name is __pa_init (returns None, not __pa_main/int);
+#   2) __name__ global = module runtime name (not "__main__");
+#   3) lang_gaps runtime gate is emitted only by the entry (process-wide switch);
+#   4) no vt/gc/rc shutdown or global release on exit (process continues after module init).
 
 
 def mod_lang_gaps_enable(m: IrMod, f: IrFn) -> None:
-    # 入口模块在 lang_gaps 开启时调用 pa_lang_gaps_enable。
+    # The entry module calls pa_lang_gaps_enable when lang_gaps is on.
     if m.identity.entry == 1 and m.facts.language_gaps == 1:
         e_call_rt_void(m, f, "pa_lang_gaps_enable", [])
 
 
 def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
-    # 模块顶层函数（f0）的出口（模块收尾与返回发射的入口分支）。
+    # Exit of the module top-level function (f0): module tail and return emission.
     if not fn_term(f0):
-        # 入口返回整数 0，导入模块返回 None；只分配实际需要的返回寄存器。
+        # The entry returns int 0, an imported module returns None; allocate only the return register actually needed.
         retv: int = 0
         if m.identity.entry == 1:
             retv = e_const_int(m, f0, 0)
@@ -34,15 +28,15 @@ def mod_entry_tail(m: IrMod, f0: IrFn) -> None:
         record_early_site(m, f0)
         release_heap_slots(m, f0)
         if m.identity.entry == 1:
-            # 入口独有：vthread drain / 全局释放 / GC/RC shutdown（模块初始化后
-            # 进程要继续，绝不能做这几步 —— 做了就是「导入即销毁全局」）。
+            # Entry-only: vthread drain / global release / GC/RC shutdown (the process
+            # must continue after module init; doing these would destroy globals on import).
             e_call_rt_void(m, f0, "pa_vt_shutdown", [])
             release_globals(m, f0)
             e_call_rt_void(m, f0, "pa_gc_shutdown", [])
             e_call_rt_void(m, f0, "pa_rc_shutdown", [])
         e_return(m, f0, retv)
     if f0.fn_mark_used == 1:
-        # 顶层函数的入口 mark 行号为 0（IR dump 里 `; int`/`; None` 不带 @N）。
+        # The top-level function entry mark has line 0 (IR dump `; int`/`; None` carries no @N).
         insert_fn_mark(f0, 0)
 
 

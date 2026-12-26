@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：parser_parse.py —— Parser 类（方法包装到顶层函数）。
-# 顺序契约：parser.py → parser_parse.py → parser_atom.py → parser_methods2.py → parser_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 class Parser:
     toks: list[Tok]
     pos: int
@@ -84,8 +81,8 @@ class Parser:
         return _Parser_parse_funcdef(self, decorators, is_async)
 
     def parse_arguments(self) -> tuple[list[ArgRec], list[Node], list[Node]]:
-        # 与版本参数串逐字节一致的参数结构；额外保留完整结构（脱糖要用：
-        # lambda 合成函数需要 posonly/vararg/kwonly，注解用于 lambda 形参推断）。
+        # Keep full parameter structure alongside the formatted string:
+        # desugaring needs posonly/vararg/kwonly and annotations for lambda inference.
         return _Parser_parse_arguments(self)
 
     def parse_classdef(self, decorators: list[Node]) -> Node:
@@ -173,9 +170,8 @@ class Parser:
         return _Parser_mk_binop(self, op, l, r, ln)
 
     def chain_guard(self, cnt: int) -> None:
-        # stage0 typecheck 对左深链（1+1+...）有 800 层上限（见 cpp-final:src/typecheck/expr.cpp）；
-        # 自举 parser 在左结合链构造时按同一上限报同一句诊断，避免递归下降 typecheck
-        # 在超深链上爆栈后只剩 traceback（对拍口径：首个 error 行号必须可对齐）。
+        # Enforce the 800-level left-associative chain limit during parsing so deep chains
+        # emit the same diagnostic instead of overflowing recursive typecheck.
         _Parser_chain_guard(self, cnt)
 
     def mk_unary(self, op: str, operand: Node, ln: int) -> Node:
@@ -194,11 +190,9 @@ class Parser:
         return _Parser_parse_primary(self)
 
     def parse_atom(self) -> Node:
-        # P0：表达式行号元数据。stage0 的 Expr 节点带 token 行号（syntax/
-        # expr_atom.cpp：int ln = cur().line 后建节点），lower 的 expr(e) 用它
-        # 改写 cur_line。原子节点的行号 = 该原子首个 token 的行（多行 list/多行
-        # 括号表达式里元素各按自己所在行标注）。子节点已有行号时不覆盖（括号
-        # 表达式保留内部节点的行）。
+        # Expression line metadata: record the first token's line on atom nodes
+        # without overwriting a child's existing line (parens preserve inner lines),
+        # so lowering updates cur_line accurately across multiline constructs.
         return _Parser_parse_atom(self)
 
     def parse_atom_impl(self) -> Node:

@@ -1,11 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_idx.py —— M4 下标子轨新增段（-O2 的 checked 下标 get/set 内联
-# 快路径：stage0 cpp-final:src/backend/call.cpp gen_index_load 的 opt>=1 分支、cpp-final:src/backend/index.cpp
-# gen_index_store 的 opt>=1 分支、cpp-final:src/backend/inline_containers.cpp gen_str_index_inline）。
-# 顺序契约：asm_o2.py → asm_o2_idx.py → asm_emit_alu.py（只依赖 asm_parse_meta /
-# asm_sort / asm_analysis 的发射原语；被 asm_func.py 的 gen_inst 分派调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 # A private string vector may lend one descriptor until its next access.
 # Check every path from each load to its sole value consumer. Reject loops,
@@ -313,12 +306,8 @@ def strvec_plan(m: Module, f: Func) -> None:
         else:
             strmap_private(f, s, defs)
 
-# -O2 发射档的 checked 下标形态（canonical -O0 契约里 stage0 opt_=0 走
-# 「call pa_list_get / call pa_list_set」的通用路径，本段只在 ASM_OPT2 时被调用，
-# -O0 路径零调用、产物逐字节不变）。全套形态对照 stage0（SysV）逐句复刻：
-#   * 寄存器约定：r0=%rdi r1=%rsi / scratch_len=%rcx scratch_ptr=%rdx scratch_val=%r8；
-#   * 每条序列内部的 fresh_label 个数与顺序必须与 C++ 一致（标签编号全局计数）；
-#   * 少数历史文本兜底行（如 gen_index_store 的 `jz` 无条件跳转）列 0 无 tab。
+# -O2 checked subscript fast paths (SysV): preserve fresh_label order and unindented
+# fallback jump formatting.
 
 def o2i_mem0(base: str) -> str:
     return "(" + base + ")"
@@ -330,7 +319,7 @@ def o2i_mem_idx(base: str, idx: str, scale: int) -> str:
     return "(" + base + "," + idx + "," + str(scale) + ")"
 
 def unchecked_address(st: EmitState, f: Func, ins: Inst) -> str:
-    # list_data_ptr 把 data 指针缓存在 int 槽，缓存命中时基址已经是 data，不能再解引用 +16。
+    # list_data_ptr caches the raw data pointer; do not dereference +16 again.
     base: int = ins.uses[0]
     emit2(st, "movq", src_mop(f, st, base), st.abi.arg_int[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
@@ -466,9 +455,8 @@ def emit_index_misses(st: EmitState, f: Func) -> None:
 
 
 def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/call.cpp gen_index_load（opt_>=1，IDX_FAST 与 checked 装载无关）：
-    #   一次无符号比较挡「负下标 + 越界」，命中直接 data[idx]，否则整段交
-    #   pa_list_get（负索引归一化/IndexError 语义不变）。
+    # Checked list load: single unsigned compare guards negative/OOB indices before data[idx];
+    # slow path calls pa_list_get for normalization and IndexError.
     base_ty: str = ""
     if ins.uses[0] >= 0 and ins.uses[0] < len(f.vtypes):
         base_ty = f.vtypes[ins.uses[0]]
@@ -508,7 +496,7 @@ def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, done + ":")
 
 def o2i_index_load_tag(st: EmitState, f: Func, ins: Inst, have_regs: int) -> None:
-    # P3 unknown 装载：热路径用容器种类和位图；冷路径 pa_list_get 已改写参数寄存器。
+    # Unknown load uses container kind and bitmap on the hot path; slow path clobbers arg regs.
     if vreg_tagged(f, ins.dst) == 0:
         return
     tint: str = fresh_label(st, "ixlt_int")
@@ -528,7 +516,7 @@ def o2i_index_load_tag(st: EmitState, f: Func, ins: Inst, have_regs: int) -> Non
         emit2(st, "testq", "%rax", "%rax")
         emit1(st, "je", probe)
         emit2(st, "btq", abi_arg_i(st, 1), "(%rax)")
-        # stage0 index/tag 的 jc 走 emit_jmp 文本兜底（未知助记符 → 列 0 Raw，无 tab）。
+        # Unindented jc matches canonical emit_jmp fallback formatting.
         emit(st, "jc " + theap)
         emit1(st, "jmp", tint)
     else:
@@ -546,11 +534,8 @@ def o2i_index_load_tag(st: EmitState, f: Func, ins: Inst, have_regs: int) -> Non
     emit(st, done + ":")
 
 def gen_str_index_o2(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/inline_containers.cpp gen_str_index_inline（opt_>=1）：
-    # 0 <= i < len 且 pub == len（全 ASCII 不变量）时查 pa_char_tab，
-    # 负索引/越界/非 ASCII 落回 pa_str_char_at（语义不变）。
-    # PYADAMAS_IDX_STR_MIN / PYADAMAS_STR_IDX_ASCII 默认开（契约 env 未覆盖它们）→
-    # 一次无符号比较 + 不重复检查字节 < 0x80。
+    # Inline ASCII str indexing (0 <= i < len and pub == len): read pa_char_tab;
+    # fall back to pa_str_char_at for negative/OOB/non-ASCII indices.
     slow: str = fresh_label(st, "idxstrslow")
     done: str = fresh_label(st, "idxstrdone")
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), abi_arg_i(st, 0))
@@ -571,9 +556,8 @@ def gen_str_index_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
 
 def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/index.cpp gen_index_store（opt_>=1；tag 域关闭）：
-    #   边界/负下标归一化 → kind 快路径（kind0 只写值；kind1/2 维护位图并释放
-    #   旧值；其余交 pa_list_set）。逐路径与 stage0 同序发射，标签顺序也必须同。
+    # Checked list store: normalize index, take kind0/kind1/2 fast paths,
+    # or fall back to pa_list_set (preserve label order).
     hk: int = idx_store_val_kind(f.types, f.vtypes[ins.uses[2]])
     fast: str = fresh_label(st, "idxsf")
     neg: str = fresh_label(st, "idxsneg")
@@ -668,8 +652,7 @@ def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, done + ":")
 
 def gen_index_set_o2_fp(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -> None:
-    # gen_index_store 的 is_fp(in.c) 分支（kind0/4 为全 float 快路径；kind1/2/3
-    # 整段交运行时）。PYADAMAS_INLINE_LIST 默认关 → C++ 走 else 的两次 cmp。
+    # Float value store fast path for kind0/4; kind1/2/3 fall back to runtime.
     owned: str = fresh_label(st, "idxsowned")
     kfast: str = fresh_label(st, "idxskfast")
     emit2(st, "cmpq", "$0", o2i_mem_off("%rdi", 24))

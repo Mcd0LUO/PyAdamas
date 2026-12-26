@@ -1,21 +1,13 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_pkg_store.py ——新增段：P1 内容寻址源码 store / fetch / offline / gc / file:// 镜像。
-# 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_pkg.py → pc_pkg_io.py → pc_pkg_store.py → pc_lto.py → pc_win.py → pc_native.py → pa_compiler.py → pc_tail.py
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 #
-# P1 源码 store：
-#   * 布局：$PYADAMAS_STORE 或 $PYADAMAS_HOME/store/v1 或
-#     $PYADAMAS_CACHE_DIR/store/v1 或 ~/.local/share/pyadamas/store/v1，
-#     条目在 src/sha256/<前2位>/<64位hex>/，内容为去掉 .git 的只读源码树。
-#   * 写入：先复制到 store/tmp/<pid>-<seq>/，校验 tree hash 后原子 rename，
-#     再把文件/目录设为只读；已有条目每次读取都重新校验 tree hash。
-#   * 联网只发生在 resolve / fetch（以及缺 store 且未 --offline 的惰性构建）；
-#     存在 store 条目时 build 不访问 git；--offline 禁止任何 git 拉取。
-#   * file:// 镜像：PYADAMAS_MIRRORS（; 分隔，支持 file:// 前缀）指向符合
-#     store 布局的目录；缺 store 时先查镜像并校验哈希，再考虑联网。
-#   * gc：默认 dry-run；当前项目锁 + --root 指定的锁作为根，跳过宽限期内的条目，
-#     --yes 才真正删除。
+# Content-addressed source store:
+# - Layout: $PYADAMAS_STORE, $PYADAMAS_HOME/store/v1, $PYADAMAS_CACHE_DIR/store/v1,
+#   or ~/.local/share/pyadamas/store/v1; entries at src/sha256/<hh>/<64-hex>/ (read-only, no .git).
+# - Writes stage into store/tmp/<pid>-<seq>/, verify tree hash, rename atomically, and chmod read-only;
+#   existing entries are re-verified on every read.
+# - Network access happens only during resolve/fetch (or uncached build without --offline).
+# - PYADAMAS_MIRRORS (semicolon-separated, optional file://) mirrors are checked before network.
+# - gc defaults to dry-run; --yes deletes entries not reachable from active locks or grace period.
 
 import time
 
@@ -253,7 +245,6 @@ def pkg_store_resolve_git(actual_url: str, selector_kind: str, selector: str) ->
     return (commit, tree, final)
 
 
-# ── 锁根 / gc ──────────────────────────────────────────────────────────
 
 def pkg_lock_tree_hexes(text: str) -> list[str]:
     out: list[str] = []

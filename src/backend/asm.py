@@ -1,12 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm.py —— selfhost/asm.py 第 2/2 段（原行 711-1456，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：asm_func.py → asm_data.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_load_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # C 全局变量：按声明宽度从符号地址加载（cffi gen_load_extern 同口径）。
+    # Load C global variable by declared width from symbol address.
     if ins.gidx < 0 or ins.gidx >= len(m.extern_vars):
         fail("bad load.extern: " + ins.text)
     r: list[str] = ext_var_split(m.extern_vars[ins.gidx])
@@ -16,7 +12,7 @@ def gen_load_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         fail("bad load.extern symbol: " + ins.text)
     d: str = dst_mop(f, st, ins.dst)
     if kind.startswith("A"):
-        # records：T[N] 外部数组变量 = 符号地址（数组名退化为指针）。
+        # T[N] extern array decays to its symbol address.
         emit2(st, "leaq", sym + "(%rip)", "%rax")
         move_to(st, d, "%rax")
         return
@@ -54,7 +50,7 @@ def gen_load_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 
 def gen_store_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # C 全局变量写回：按声明宽度（C++ cpp-final:src/backend/cffi.cpp gen_store_extern 同口径）。
+    # Store C global variable by declared width.
     if ins.gidx < 0 or ins.gidx >= len(m.extern_vars):
         fail("bad store.extern: " + ins.text)
     r: list[str] = ext_var_split(m.extern_vars[ins.gidx])
@@ -83,7 +79,7 @@ def gen_store_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "%rax", sym + "(%rip)")
 
 
-# ── scalar/ptr：C 指针解引用（stage0 cpp-final:src/backend/cffi.cpp gen_ptr_load/store）──
+# C pointer load/store emission.
 def gen_ptr_load(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%r11")
@@ -139,10 +135,9 @@ def gen_ptr_store(st: EmitState, f: Func, ins: Inst) -> None:
     else:
         emit1(st, "movq", "%rcx, (%rax)")
 
-# ── T-COV async：resume 的 gen 帧分析（段尾挪入 asm.py 保持 asm_func <=1200 行）──
+# Generator/async resume frame analysis (slots live on %r15 heap frame).
 def abel_gen_slots(f: Func) -> None:
-    # resume：命名槽在堆帧里（%r15 基址），不参与命名槽提升；
-    # 唯一 push 的 callee-saved 是 %r15（帧基址）。
+    # Only callee-saved register pushed for resume is %r15 (frame base).
     i: int = 0
     while i < f.n_named:
         f.slot_reg[i] = ""
@@ -151,7 +146,7 @@ def abel_gen_slots(f: Func) -> None:
     f.saved_regs = ["%r15"]
 
 def abel_gen_frame_reset(f: Func) -> None:
-    # resume 帧不压 PyAdamasFrame（槽所有权走 gcrel，不入帧记录）。
+    # Resume frames do not push PyAdamasFrame (ownership is tracked by gcrel).
     f.owned = []
     f.owned_unknown = []
     f.scan = []
@@ -166,10 +161,8 @@ def rt_use_count(ins: Inst) -> int:
     return len(ins.uses)
 
 def make_list_kind(f: Func, ins: Inst) -> int:
-    # stage0 gen_make_list 的 MakeList.imm：IR dump 不打印，未定型 3（list[unknown]）
-    # 时从元素静态类别还原——字面量由 lower 的 list_kind_filled 退化到 2，但合成
-    # MakeList（asyncio.gather 的实参列表，lower_asyncio.cpp 置 imm=1）不是。
-    # 判据保守：仅「全部元素 vreg 类型相同且为堆」才认 1，其余 2（不猜混合）。
+    # Recover list kind when MakeList imm is unset (3): 1 only if all elements
+    # share a heap type, otherwise 2.
     if len(ins.uses) == 0:
         return 3
     vt0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
@@ -184,9 +177,9 @@ def make_list_kind(f: Func, ins: Inst) -> int:
     return 1
 
 def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> bool:
-    # 返回 1 = 已发射；0 = 不属于本分支。
+    # Return 1 if emitted, 0 if not handled by this branch.
     if ins.rt == "pa_timeout_new":
-        # stage0 GenRtF1：double 秒数进 %xmm0；Timeout 指针在 %rax。
+        # Double timeout in %xmm0; Timeout pointer in %rax.
         emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
         emit1(st, "call", "pa_timeout_new")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -195,7 +188,7 @@ def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> bool:
                 emit2(st, "movq", "%rax", dto)
         return True
     if ins.rt == "pa_asyncio_wait_for":
-        # stage0 GenRtI1F1：awaitable 指针 arg0、double 秒数 xmm0/xmm1；协程指针 %rax。
+        # Awaitable pointer in arg0, double timeout in xmm0/xmm1; coroutine pointer in %rax.
         abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
         abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
         emit1(st, "call", "pa_asyncio_wait_for")
@@ -256,7 +249,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             if meth_of_slot[k] != "":
                 own_filled += 1
             k += 1
-        # 继承槽：vtable 里指向祖先类实现的槽（named 表只列本类方法）。
+        # Inherited vtable slots point to ancestor implementations (named table lists own methods).
         k = 0
         while k < len(vt):
             if vt[k] >= 0 and meth_of_slot[k] == "":
@@ -265,7 +258,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             k += 1
         if own_filled != len(methods) or nfilled < own_filled:
             fail("class " + cname + " vtable/method count mismatch (继承未建模)")
-        # T-COV B05：多继承 MRO（lower 已按布局口径算好；单继承链同旧值）。
+        # Multiple-inheritance MRO order (computed by lowering).
         mro: list[int] = [i]
         if i < len(m.layouts) and len(m.layouts[i].mro) > 1:
             kb2: int = 1
@@ -304,8 +297,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             if slot < 0:
                 fail("method not in vtable: " + cname + "." + mn)
             f: Func = m.funcs[vt[slot]]
-            # @staticmethod 的 ABI 形参表不含隐式 self；method_meta 的
-            # 形参总数与 fn.params 相等即可区分（普通/classmethod 含 self/cls）。
+            # @staticmethod omits implicit self, so its ABI param count equals fn.params.
             sig_s: list[int] = []
             if i < len(m.layouts) and mi < len(m.layouts[i].method_meta):
                 sig_s = m.layouts[i].method_meta[mi]
@@ -328,9 +320,8 @@ def build_class_meta(m: Module, src: Src) -> None:
             ns_slots.append(slot)
             ns_min.append(len(f.params) - (1 - is_static_m))
             ns_max.append(len(f.params) - (1 - is_static_m))
-            # cover2：动态调用元信息（stage0 lower.cpp 的 IRNamedMethod）：
-            # bit0 有 float 形参；bit1 float 返回；bit5 形参超过 5 个（不可动态
-            # 调用）。float 形参/返回需要 dyn 入口包装器（解盒/装箱）。
+            # Dynamic call flags: bit0 float param, bit1 float return, bit5 >5 params (not dynamically callable).
+            # Float params/returns require dyn wrapper boxing/unboxing.
             fl: int = is_static_m << 6  # bit 6: wrapper drops the receiver
             ai: int = 0 if is_static_m == 1 else 1
             while ai < len(f.params):
@@ -341,7 +332,7 @@ def build_class_meta(m: Module, src: Src) -> None:
                 fl = fl | 2
             if len(f.params) - (1 - is_static_m) > 5:
                 fl = fl | 32
-            # 导入类的方法表也记录默认参数、可变参数等反射约束。
+            # Imported class method tables also record defaults and varargs metadata.
             if dynamic == 1 or (m.plan.identity.entry == 0 and i < len(m.layouts)):
                 sig: list[int] = dyn_named_method(m, i, mn, f, fl, mi)
                 ns_min[mi] = sig[0]
@@ -360,8 +351,7 @@ def build_class_meta(m: Module, src: Src) -> None:
                 fl = fl | 8192
             ns_flags.append(fl)
             mi += 1
-        # own_slots 的顺序来自 class_lower.cpp 的 std::map<string, SlotPlan>
-        # （按方法名字典序），不是声明序；named_slots 才是声明序。
+        # own_slots is sorted alphabetically by method name; named_slots preserves declaration order.
         srt: list[int] = []
         mi = 0
         while mi < len(methods):
@@ -382,7 +372,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             own_sorted.append(own[srt[mi]])
             mi += 1
         m.cls_own.append(own_sorted)
-        # dunder 槽表：按方法名找 vtable 槽号（stage0 codegen 的 c.*_slot）。
+        # Dunder slot table mapping method names to vtable slot indices.
         dun: list[int] = [-1, -1, -1, -1, -1, -1]
         dn_names: list[str] = ["__eq__", "__lt__", "__hash__", "__del__", "__str__", "__repr__"]
         di: int = 0
@@ -419,7 +409,7 @@ def build_class_meta(m: Module, src: Src) -> None:
         tys: list[str] = src.cls_field_tys[i]
         if len(tys) != len(fields):
             fail("class field annotation count mismatch: " + cname)
-        # 反射只登记自有字段；析构与 GC 要遍历完整对象（包括继承前缀）。
+        # Reflection records only own fields; dtor and GC traverse the full object including inherited prefixes.
         if pre_n > 0:
             tys = m.layouts[i].field_tys
             if len(tys) != m.cls_nfields[i]:
@@ -442,7 +432,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             m.cls_named.append(0)
         i += 1
 def emit_class_meta(m: Module, st: EmitState) -> None:
-    # 同名重定义只导出末项；反射表和虚表的局部标签对入口保持不变。
+    # Redefined names export only the last entry; local reflection/vtable labels remain stable.
     last: dict[str, int] = {}
     i: int = 0
     while i < len(m.cls_names):
@@ -461,7 +451,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
         emit(st, q(str(m.cls_dict_off[i])))
         emit(st, q(".Lvtdun" + str(i)))
         emit(st, q(str(m.cls_ids[i])))
-        # 0.694：元数据第 9/10 字是该类的 dtor/gcrel；无堆字段时为 0。
+        # Metadata words 9/10 hold the class dtor/gcrel pointers (0 when there are no heap fields).
         if m.cls_has_dtor[i] == 1:
             emit(st, q(".Ldtor" + str(i)))
             emit(st, q(".Lgcrel" + str(i)))
@@ -559,9 +549,8 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
                     emit(st, q(".Lvtfields" + str(i)))
             i += 1
 def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
-    # cover2：动态入口包装器（stage0 cpp-final:src/backend/codegen.cpp 0.878/M3）。
-    # 真实方法体按静态签名排 ABI（float 走 %xmm）；动态调用点按统一约定传字，
-    # 包装器负责解盒（pa_any_to_f64）→ 以真实 ABI 调 vtable 槽 → 装箱返回值。
+    # Dynamic entry wrapper: unboxes args via pa_any_to_f64, calls the real vtable slot,
+    # and boxes the return value to match the unified dynamic call ABI.
     i: int = 0
     while i < len(m.cls_names):
         k: int = 0
@@ -644,7 +633,7 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
         i += 1
 
 def emit_class_dtors(m: Module, st: EmitState) -> None:
-    # 每个有堆字段的类生成析构器/GC 释放函数（cpp-final:src/backend/codegen.cpp 同文本）。
+    # Emit destructor and GC release functions for classes with heap fields.
     a0: str = st.abi.arg_int[0]
     sh: int = st.abi.shadow_space
     i: int = 0
@@ -713,7 +702,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
 
 
 def shim_any_fp(f: Func) -> bool:
-    # cpp-final:src/backend/block_shim.cpp emit_closure_shim 的 any_fp：返回或任一形参是 float。
+    # True when closure return or any parameter is float.
     if is_fp_ty(f.ret) == 1:
         return True
     i: int = 0
@@ -725,8 +714,7 @@ def shim_any_fp(f: Func) -> bool:
 
 
 def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
-    # cpp-final:src/backend/block_shim.cpp emit_closure_shim：签名无浮点时尾跳快路径；
-    # 含浮点（形参或返回）走慢路径，按真实 ABI 重排实参/返回值。
+    # Closure shim: tail-jump when signature has no floats; otherwise repack args/return between ABIs.
     a0: str = st.abi.arg_int[0]
     sh: int = st.abi.shadow_space
     t_retf64: str = abi_tls(st, "pa_dyn_ret_f64")
@@ -889,9 +877,8 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
 
 
 def eh_scan_plan(st: EmitState, f: Func) -> int:
-    # stage0 codegen_eh.cpp prepare_eh_plan：预扫本函数的 EH 标记、按块/指令
-    # 发射顺序分配标签；eh_marks 记物理顺序，交给 eh_plan_split 切成不相交
-    # 半开区间（每段只归属最内层区域）。无 EH 标记返回 -1。
+    # Scan EH markers and partition into disjoint half-open intervals assigned to the innermost region.
+    # Returns -1 if the function has no EH markers.
     st.ehb = []
     st.ehe = []
     st.ehlp = []
@@ -921,8 +908,7 @@ def eh_scan_plan(st: EmitState, f: Func) -> int:
 
 
 def eh_plan_split(st: EmitState, marks: list[str]) -> None:
-    # stage0 codegen_eh.cpp prepare_eh_plan：marks 按物理顺序记 EH 标记，栈配
-    # begin/end、LP 按 end 顺序归属，再切成每段只含最内层区域的不相交半开区间。
+    # Pair begin/end EH marks and landing pads in physical order, then split into innermost intervals.
     reg_lp: list[str] = []
     open: list[int] = []
     ended: list[int] = []
@@ -949,7 +935,7 @@ def eh_plan_split(st: EmitState, marks: list[str]) -> None:
         fail("zero-cost EH: eh.begin without eh.end")
     if ended_head != len(ended):
         fail("zero-cost EH: eh.end without landing pad")
-    # 第二遍：按位置切段（第一遍已验证配对平衡）。
+    # Pass 2: split intervals by position (balance already verified in pass 1).
     out_b: list[str] = []
     out_e: list[str] = []
     out_l: list[str] = []
@@ -981,9 +967,7 @@ def eh_plan_split(st: EmitState, marks: list[str]) -> None:
 
 
 def emit_eh_rows(st: EmitState) -> None:
-    # stage0 cpp-final:src/backend/eh_emit.cpp emit_eh_lsda / emit_eh_dwref：所有函数的
-    # .gcc_except_table + 每个 TU 一份 DW.ref 间接指针槽（text 发完之后）。
-    # 本子集只走「catch-all 形态」：ttype=0x9b + TType null 项 + filter=1。
+    # Emit .gcc_except_table and per-TU DW.ref slot (catch-all: ttype=0x9b, null TType, filter=1).
     n: int = 0
     while n < len(st.eh_plan_func):
         fsym: str = st.eh_plan_func[n]
@@ -1008,8 +992,8 @@ def emit_eh_rows(st: EmitState) -> None:
             emit(st, "\t.uleb128 " + beg[k] + "-" + fsym)
             emit(st, "\t.uleb128 " + end[k] + "-" + beg[k])
             emit(st, "\t.uleb128 " + lp[k] + "-" + fsym)
-            # ABI：action 字段是 action 表内 1 起的字节偏移，不是记录序号；
-            # 每条记录 (filter=1,next=0) 固定 2 字节 ⇒ 第 k 条偏移 = 2k+1。
+            # Action field is a 1-based byte offset into the action table; each (filter=1, next=0)
+            # entry is 2 bytes, so entry k is at offset 2k+1.
             emit(st, "\t.uleb128 " + str(2 * k + 1))
             k += 1
         emit(st, ".LLSDACSE" + nstr + ":")
@@ -1038,10 +1022,8 @@ def emit_eh_tables(st: EmitState) -> None:
         emit(st, "\t.quad pa_personality")
 
 def big_limbs(dec: str) -> list[int]:
-    # cpp-final:src/backend/big.cpp big_literal_limbs：十进制串（可带负号）→ 基 2^32 小端
-    # limb。返回 [nd, limb0, limb1, ...]：nd 为带符号 limb 数（与 rt_big.c
-    # 的 PyAdamasBig.nd 同口径），limbs 是 uint32 值。pa int 是 i64：
-    # limb*10+carry < 2^36，安全。
+    # Convert decimal string (optional '-') to little-endian base-2^32 limbs [nd, limb0, ...].
+    # nd is signed limb count (matches PyAdamasBig.nd); limb*10 + carry fits safely in i64.
     t: str = dec
     neg: bool = False
     if len(t) > 0 and t[0] == "-":

@@ -1,12 +1,11 @@
-# 静态小函数内联与函数值直调。先收集全局函数、闭包环境和递归关系，
-# 再克隆函数体并重排槽、虚拟寄存器及控制流。没有帧事实时保守处理。
+# Small static-function inlining and direct-call rewriting. Collects global
+# function values, closure environments, and recursion before cloning bodies
+# and remapping slots, vregs, and CFG targets; stays conservative without frame facts.
 
 INL_MAX_INST: int = 48
 INL_MAX_BLOCKS: int = 12
 INL_MAX_SITES: int = 24
 INL_MAX_GROWTH: int = 256
-
-# [sites, rewrites, changed_funcs]
 
 
 def inl_minus_list(n: int) -> list[int]:
@@ -17,7 +16,6 @@ def inl_minus_list(n: int) -> list[int]:
         i += 1
     return res
 
-# 静态类型是否为 unknown（空串或 "unknown"）。
 def inl_ty_unk(t: str) -> int:
     if t in ("", "unknown"):
         return 1
@@ -26,8 +24,7 @@ def inl_ty_unk(t: str) -> int:
 def inl_ty_heap(t: str) -> int:
     return bce_ty_heap(t)
 
-# 克隆 callee 单条指令：uses 全重映射（rsub 优先，其余 vmap）、槽号按 slot_map 重放、
-# base>=0 时块目标 +base。dst 在 rsub 里的只读形参 LoadSlot 由调用方跳过。
+# Remap uses (rsub before vmap), slots, and block targets (when base >= 0).
 def inl_clone_inst(src: IRInst, base: int, vmap: list[int], nv: int, rsub: list[int],
                    slot_map: list[int], ns: int, cidx: int) -> IRInst:
     ins: IRInst = ir_inst_clone(src)
@@ -63,7 +60,7 @@ def inl_clone_inst(src: IRInst, base: int, vmap: list[int], nv: int, rsub: list[
     ir_inst_rebuild(ins)
     return ins
 
-# 旧块（内联点之后搬走的块 / suffix）的块引用重编号：>= insert_at 的目标 += shift。
+# Shift block targets >= insert_at by shift.
 def inl_remap_old_targets(ins: IRInst, insert_at: int, shift: int) -> None:
     if ins.op == "jump":
         t: int = ins.operands.target
@@ -82,19 +79,16 @@ def inl_remap_old_targets(ins: IRInst, insert_at: int, shift: int) -> None:
         if changed:
             ir_set_branch(ins, ins.uses[0], first, second)
 
-# call 类指令的实参 vreg 表（括号内），以及实参个数。
 def inl_call_args(ins: IRInst) -> list[int]:
     if ins.op in ("call", "vcall", "vcall.static", "super.vcall"):
         return ins.uses[1:]
     return ins.uses[:]
 
-# call 指令的「被调值」vreg（`%f(args)` 的 %f；call.direct 没有）。
 def inl_call_value(ins: IRInst) -> int:
     if ins.op == "call" and ins.uses:
         return ins.uses[0]
     return -1
 
-# 函数内当前文本 vreg 数（最大 vreg + 1；与 ir_func_vreg_count 同口径）。
 def inl_text_nv(f: IRFunc) -> int:
     return ir_func_vreg_count(f)
 
@@ -117,13 +111,12 @@ def inl_has_eh(f: IRFunc) -> int:
         bi += 1
     return 0
 
-# 合成类构造包装（cpp-final:src/lower/class_lower.cpp 的 __pa_new_*）：C++ can_inline 默认 false。
+# Synthetic class constructor wrappers are never inlined.
 def inl_label_synthetic(label: str) -> bool:
     if len(label) >= 9 and label.startswith("__pa_new_"):
         return True
     return False
 
-# can_inline 的文本层判据（见头注释 §文本层口径 3）。
 # A raw direct call does not perform dynamic result boxing. Inlining a
 # tagged word also loses the incoming slot tag when it is copied to a local.
 def inl_call_abi_safe(f: IRFunc, ins: IRInst) -> bool:
@@ -132,23 +125,19 @@ def inl_call_abi_safe(f: IRFunc, ins: IRInst) -> bool:
     for p in f.params:
         if p.slot >= 0 and p.slot < len(f.slot_tys) and f.slot_tys[p.slot] == "unknown":
             return False
-        # Optional[float] 参数可能被调用点的 None/float 常量替换；分支内的
-        # 类型窄化块仍保留静态 float 操作，内联后常量类型与槽类型不一致。
+        # Avoid substituting None/float constants into Optional[float] slots used by narrowed float ops.
         if p.slot >= 0 and p.slot < len(f.slot_tys) and f.slot_tys[p.slot] == "float | None":
             return False
     return True
 
 def inl_can_inline(f: IRFunc) -> bool:
-    # C++ simple_closure = closure_meta_.env.empty() && cells.empty()；closure_flag
-    # 由 lower 交接（-1 = 未交接，退文本启发式）。capture_* 5 例的父函数有 cells（无 env），
-    # 修前被多内联进 __pa_main。
+    # closure_flag >= 1 marks closures with captured env or cells.
     if f.closure_flag >= 1 or ir_func_has_handlers(f) == 1 or inl_has_eh(f) == 1:
         return False
     if inl_label_synthetic(f.label) or inl_has_gen(f):
         return False
     return True
 
-# suspendable 包装（C++ can_inline=false）与 resume 函数（is_generator）含 gen.*。
 def inl_has_gen(f: IRFunc) -> bool:
     bi: int = 0
     while bi < len(f.blocks):
@@ -160,8 +149,6 @@ def inl_has_gen(f: IRFunc) -> bool:
         bi += 1
     return False
 
-# 函数 vreg -> (op, imm, idx) 定义表（C++ inline.cpp 的 defs unordered_map 文本等价物）：
-# 返回 (def_op, def_imm, def_idx)；未定义的 vreg 是 "" / 0 / -1（C++ 查不到 = 跳过）。
 def inl_def_tables(f: IRFunc, nv: int) -> tuple[list[str], list[int], list[int]]:
     def_op: list[str] = []
     i: int = 0
@@ -188,8 +175,7 @@ def inl_def_tables(f: IRFunc, nv: int) -> tuple[list[str], list[int], list[int]]
         bi += 1
     return (def_op, def_imm, def_idx)
 
-# 静态函数值全局表（C++ collect_static_func_globals 逐条对应）：入口模块里
-# 「全局只被 store 一次，且写入值来自 func.addr（同一函数下标）」的 global -> func 下标。
+# Map globals written exactly once with a single func.addr to that function index.
 def inl_collect_gfunc(work: InlineWork, m: IRModule) -> list[int]:
     ng: int = len(m.globals)
     out: list[int] = inl_minus_list(ng)
@@ -238,7 +224,6 @@ def inl_zero_list2(n: int) -> list[int]:
         i += 1
     return res
 
-# 收集已解析调用边：直接调用 + 可静态解析的函数值间接调用。
 def inl_call_edges(work: InlineWork, m: IRModule, gfunc: list[int]) -> list[list[int]]:
     nf: int = len(m.funcs)
     edges: list[list[int]] = []
@@ -279,8 +264,7 @@ def inl_call_edges(work: InlineWork, m: IRModule, gfunc: list[int]) -> list[list
         fi += 1
     return edges
 
-# 每函数每槽的 owned/unknown 文本反推（头注释 §文本层口径 2）。
-# owned：存在 load.slot sN 且其 dst 被 rc_dec/rc_dec_unknown/rc_dec_exit 消费；unknown：槽静态类型为 unknown。
+# Infer owned slots (loaded into rc_dec*) and unknown-typed slots from IR.
 def inl_predict_state(f: IRFunc, nv: int) -> list[list[int]]:
     ns: int = len(f.slot_tys)
     owned: list[int] = ir_zero_list(ns)
@@ -327,8 +311,6 @@ def inl_predict_state(f: IRFunc, nv: int) -> list[list[int]]:
     res.append(unk)
     return res
 
-# 前驱/后继（C++ inline.cpp analyze_callee 的 succ 规则逐条对应：空块/非终止
-# fallthrough；jump/branch 取目标；return 终止；生成器 op 在 canonical 不可解析）。
 def inl_succs(f: IRFunc) -> list[list[int]]:
     nb: int = len(f.blocks)
     succ: list[list[int]] = []
@@ -356,9 +338,7 @@ def inl_succs(f: IRFunc) -> list[list[int]]:
         b += 1
     return succ
 
-# analyze_callee 的文本等价物：返回 (subst, need_zero, uses, n_returns)；subst[s]=p：
-# 只读形参槽 s（callee 内从不写）直接用第 p 个实参（-1 = 拷贝槽）；need_zero[s]：存在
-# 某路径在赋值前读槽（入口要补清零；借用堆槽要先释放再清零）。
+# Returns (subst, need_zero, uses, n_returns): read-only param slots and slots needing entry zeroing.
 def inl_callee_facts(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int], int]:
     ns: int = len(f.slot_tys)
     subst: list[int] = inl_minus_list(ns)
@@ -502,7 +482,6 @@ def inl_prepare(m: IRModule, seed_frames: int) -> InlineWork:
     return work
 
 
-# ── InlCtx：单个调用点内联的上下文 + 分配结果（C++ inline_at 的局部变量面）──
 class InlCtx:
     ns: int
     nb: int
@@ -531,8 +510,7 @@ class InlCtx:
                  nv_callee: int) -> None:
         self.ns = len(callee.slot_tys)
         self.nb = len(callee.blocks)
-        # self_unroll：callee=函数快照（vreg 数固定）而调用方 INL_NV[fi] 会随调用点
-        # 增长 —— nvcallee 由调用方显式给（C++ inline_at 的 callee vs fn vreg_ty.size()）。
+        # nv_callee is explicit because self-unroll clones a snapshot while work.nv[fi] grows.
         self.nvcallee = nv_callee
         self.cidx = cidx
         self.args = inl_call_args(call)
@@ -666,9 +644,7 @@ class InlCtx:
             p += 1
         self.entry_insts = entry
 
-# emit_return：direct_ret 时单返回且有 dst，Mov/ConstNone 直接落 call.dst；
-# 唯一使用且上一条纯指令 dst 相同则融合；多返回写 ret_slot。
-# void 调用：堆返回值需要 dec。
+# Single return with dst fuses or moves directly; multi-return writes ret_slot.
 def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
     rv: int = -1
     if len(src.uses) > 0:
@@ -684,8 +660,7 @@ def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
             if u >= 0 and u < len(ctx.uses) and ctx.uses[u] == 1:
                 last: IRInst = out[len(out) - 1]
                 if last.dst == rv and last.typ == ctx.cty and ctx.cty != "":
-                    # 纯指令判定复用 opt_fold.opt_inst_pure（含 index.get.unchecked/
-                    # field.get/const.str）；窄 IR_PURE_OPS 会漏融合 -> 多一条 mov。
+                    # Reuse opt_inst_pure so unchecked loads/field.get/const.str fuse without an extra mov.
                     if opt_inst_pure(last) == 1:
                         last.dst = ctx.dst
                         ir_inst_rebuild(last)
@@ -704,8 +679,7 @@ def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
         out.append(ir_void_runtime("pa_rc_dec", [rv]))
 
 # Release owned heap slots at every return, before shutdown starts.
-# 堆槽在调用方**每个** Return 前补「按槽释放再清零」；插入点 = 尾部 shutdown 序列的
-# 第一个 VtShutdown/GcShutdown/RcShutdown 之前（不能插在 Return 前：shutdown 先清扫堆）。
+# Insert before pa_vt_shutdown/pa_gc_shutdown/pa_rc_shutdown, not right before return.
 def inl_release_at_returns(work: InlineWork, f: IRFunc, fi: int, slots: list[int]) -> None:
     if not slots:
         return
@@ -770,21 +744,18 @@ def inl_release_at_returns(work: InlineWork, f: IRFunc, fi: int, slots: list[int
         b.insts = nxt
         bi += 1
 
-# 旧块块引用重编号（C++ remap_old_block）。
 def inl_remap_old_block(b: IRBlock, insert_at: int, shift: int) -> None:
     k: int = 0
     while k < len(b.insts):
         inl_remap_old_targets(b.insts[k], insert_at, shift)
         k += 1
 
-# C++ inline_at 逐条移植：slot_map/vreg 重映射 -> entry 指令 -> 克隆（单块就地 /
-# 多块 CFG 手术：克隆块紧挨调用块 + cont 块）-> 调用方 Return 补槽释放。
 def inl_at(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
            call: IRInst,
            facts: tuple[list[int], list[int], list[int], int]) -> None:
     inl_at_nv(work, f, fi, bi, ii, callee, cidx, call, facts, work.nv[cidx])
 
-# 显式 nvcallee 版本（self_unroll 自内联；对应 C++ inline_at 的 callee.vreg_ty.size() 面）。
+# Explicit nv_callee supports self-unrolling against a frozen snapshot.
 def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
               call: IRInst,
               facts: tuple[list[int], list[int], list[int], int],
@@ -893,15 +864,12 @@ def inl_at_nv(work: InlineWork, f: IRFunc, fi: int, bi: int, ii: int, callee: IR
     ir_replace_blocks(f, fresh)
     inl_release_at_returns(work, f, fi, ctx.new_owned)
 
-# C++ fn.env_slot >= 0（闭包要 %r10 传环境）：closure_flag bit0；-1（未交接）按无 env 退回。
+# closure_flag bit 0 indicates an env slot; -1 (unset) falls back to no env.
 def inl_has_env(f: IRFunc) -> bool:
     if f.closure_flag == 1 or f.closure_flag == 3:
         return True
     return False
 
-# 静态函数值调用 -> call.direct（C++ rewrite_direct_calls 逐条对应）：函数值静态可解析
-# （func.addr / 静态函数值 global）、callee 非入口、实参个数一致时改写；
-# env_slot>=0（closure_flag bit0 交接；-1 未交接退文本口径 = 允许改写）。
 def inl_rewrite_direct_calls(work: InlineWork, m: IRModule, fi: int, gfunc: list[int]) -> int:
     f: IRFunc = m.funcs[fi]
     nv: int = work.nv[fi]
@@ -942,7 +910,7 @@ def inl_rewrite_direct_calls(work: InlineWork, m: IRModule, fi: int, gfunc: list
             k += 1
         bi += 1
     return changed
-# 恢复帧已在 gen.new 固定大小，不允许内联追加槽（inline.cpp）。
+# Resume frames have fixed size after gen.new and cannot accept inlined slots.
 def inl_calls_in_function(work: InlineWork, m: IRModule, fi: int, gfunc: list[int],
                           recursive: list[int]) -> int:
     f: IRFunc = m.funcs[fi]
@@ -1007,9 +975,13 @@ def inl_calls_in_function(work: InlineWork, m: IRModule, fi: int, gfunc: list[in
             break
     return any_
 
-# Resolve function values before both sweeps; the second sweep uses the same slot map.
 def opt_pass_inline(m: IRModule) -> list[int]:
-    # Physical call frames can be observable in a traceback.
+    """Inline eligible direct calls and rewrite resolvable indirect calls in ``m``.
+
+    No-op when ``m.observable_frames == 1`` to preserve traceback frames;
+    mutates ``m`` in place and preserves RC ownership at inlined boundaries.
+    Returns ``[inlined_sites, rewritten_calls, changed_funcs]``.
+    """
     if m.observable_frames == 1:
         return [0, 0, 0]
     work: InlineWork = inl_prepare(m, 1)
@@ -1040,13 +1012,11 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     m.stats.inline[2] += changed
     return [m.stats.inline[0] - sites0, m.stats.inline[1] - rew0, changed]
 
-# 门控入口（文本 -> 文本）：--opt=inline = 仅内联链（与 C++ 受控链 oracle 'n' 同口径）。
 def opt_inline_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_inline(m)
     return ir_emit_text(m)
 
-# 报告（--opt=inline 时由 opt_report 调用）。
 def opt_inline_report(stats: OptStats) -> str:
     return ("opt=inline sites=" + str(stats.inline[0]) +
             " rewrites=" + str(stats.inline[1]) +

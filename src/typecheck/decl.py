@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：tc_decl.py —— Checker 类（方法包装到顶层函数）。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 class Checker:
     path: str
     err_seen: int
@@ -234,7 +231,7 @@ class Checker:
         _Checker_check_annassign(self, st)
 
     def check_container_lit(self, annty: Ty, val: Node, line: int) -> None:
-        # 注解为定宽整数元素的容器 + 字面量容器：逐元素做区间检查。
+        # Range-check each element when a fixed-width container annotation meets a literal container.
         _Checker_check_container_lit(self, annty, val, line)
 
     def check_assign_target(self, t: Node, vty: Ty) -> None:

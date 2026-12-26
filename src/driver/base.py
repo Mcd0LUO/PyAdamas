@@ -1,39 +1,19 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_base.py —— selfhost/pa_compiler.py 第 1/3 段（原行 1-372，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：pc_base.py → pc_native.py → pa_compiler.py（编译器拼合层的驱动尾段）（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# selfhost/pa_compiler.py —— pa 编译器统一入口（lexer -> parser -> lower -> asm）
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Compiler driver entry (lexer -> parser -> lower -> asm).
 #
-# 本文件不是独立可编译单元：tools/selfhost_e2e.sh 做源码拼接（amalgamation）后由仓库种子/上一代编译器编译：
-#   parser.py(去掉尾部 main) + asm_parse/asm_analysis/asm_emit.py + asm.py(去掉尾部 main)
-# + lower_base/lower_expr/lower_stmt.py + 本文件 = 单二进制 pa_compiler（拆分，顺序契约见各段文件头）。
-# 拼接复用已对拍的 pa 前端（selfhost/parser.py）与后端发射器（asm 四段），
-# lower 三段负责 AST -> stage0 `-O0` IR 文本（canonical 路径），本文件负责驱动/子集判定。
+# Concatenated into a single binary with parser, lower, and backend segments.
 #
-# 用法：pa_compiler <src.py> <out.s> [--stats] [--mode=native|canonical|auto]
-# * --mode=canonical（新增）：AST -> lower（三段）-> 忠实 stage0 IR 文本
-#     -> asm 发射器（四段）的 parse_ir/emit_module；对 int 子集产出与 stage0 `asm -O0`
-#     **逐字节一致**的 .s（IR 同时写 <out.s>.ir 便于诊断）。
-# * --mode=native：本文件自己的 %rax/rbp 槽位后端（功能子集更宽：// % str print）。
-#   * --mode=auto（默认）：先 canonical，lower 不支持时回退 native。
-# 子集（native 后端，直接发射 x86-64；不依赖 stage0 的 IR）：
-#   int 标量：locals/参数/返回值、+ - * // %、比较、and/or/not、if/elif/else、
-#             while、函数（含递归/互递归，SysV 前 6 个整数参数）、print(int)/print("str")/print()
-#   float    ：字面量、+ - * /、一元 -、比较（NaN 语义按 CPython）、while/if 条件、
-#             print(float)（复用 runtime 的 CPython repr）、int(f)/float(i)、str(f)
-#   str      ：字面量、print(str)、+= / + 拼接、len(s)、str(int)
-#   list[int]：字面量、下标读/写（含负下标）、append、len、for x in xs、+= list
-#   for      ：for i in range(...)（1~3 参数、正/负步长）、for x in list[int]
-#   print    ：多参数（空格分隔），bool 表达式按 CPython 打 True/False
+# Usage: pa_compiler <src.py> <out.s> [--stats] [--mode=native|canonical|auto]
+# - canonical: AST -> lower -> IR text -> asm backend (also writes <out.s>.ir).
+# - native: direct x86-64 slot backend for a narrower subset.
+# - auto (default): try canonical, fall back to native if unsupported.
 #
-# 错误策略：不支持的结构一律 raise ValueError -> exit 2，绝不静默产出错误 asm（正确性优先）。
+# Unsupported constructs raise ValueError (exit 2) rather than emitting wrong asm.
 #
-# 与 runtime 的 ABI：字符串/列表/浮点打印直接调用 stage0 runtime（build/.../rt.o）的导出符号
+# Runtime ABI: strings, lists, and float printing call exported runtime symbols directly.
 # （pa_str_from_cstr / pa_str_concat / pa_str_from_i64 / pa_str_from_f64 / pa_list_new /
 #  pa_list_append / pa_list_get / pa_list_set / pa_print_str / pa_print_f64），
-# 与 stage0 后端同一套数据布局，避免在自举后端里复刻容器/浮点 repr。
-# 本后端不做 RC 管理（不 dec 即不释放；e2e 用例进程级短命，语义不受影响）。
+# The native fallback backend does not manage RC.
 import sys
 import time
 
@@ -49,7 +29,7 @@ def is_num(t: str) -> bool:
 
 
 def ann_type(n: Node) -> str:
-    # 注解子集：int / float / str / None / list[int]
+    # Annotation subset: int / float / str / None / list[int].
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
         nm: str = leaf_name(n)
         if nm == "int":
@@ -79,7 +59,7 @@ def ann_type(n: Node) -> str:
 
 
 def is_bool_expr(n: Node) -> bool:
-    # 只用于 print：CPython 的 print(比较/not/and-or) 打 True/False。
+    # Print formatting only: comparisons and boolean ops print True/False.
     if n.kind == "CMP":
         return True
     if n.kind == "BIN":
@@ -111,7 +91,7 @@ def int_const(n: Node) -> int:
 
 
 def float_asm_text(txt: str) -> str:
-    # 源码原文 -> GNU as 的 .double 字面量
+    # Source literal text -> GNU as .double literal.
     s: str = ""
     i: int = 0
     while i < len(txt):
@@ -160,11 +140,9 @@ def collect_consts(n: Node, out: list[Node]) -> None:
 
 
 def align_float_literals(mod: Node, toks: list[Tok]) -> None:
-    # 关键：parser 的 dump 形状里 float 常量只保留 format(fval,'.6g')
-    # （整数值 float 会退化成 int 文本，>6 位有效数字会丢精度）。这里按
-    # 「源码 token 顺序 == AST 常量先序」做一次对齐，把每个 float 常量节点的
-    # head 改写成**源码原文**（.double 交给 gas 做正确舍入），并对不齐的
-    # 文件 fail-closed（不支持的结构不猜）。
+    # parser.py formats floats with %.6g (losing precision and trailing .0).
+    # Align source float tokens with AST constant preorder and rewrite each node's
+    # head to the raw source text for gas rounding; fail closed on mismatch.
     has_float: bool = False
     for item in toks:
         if item.kind == "FLOAT":
@@ -512,7 +490,7 @@ class BuildContext:
         self.verify_ir: bool = cli_env("PYADAMAS_VERIFY_IR") in ("1", "2")
         self.json_errors: bool = False
         self.parallel_lower: bool = cli_env("PYADAMAS_PARALLEL_LOWER") == "1"
-        # P0 包管理：锁文本内容摘要（无清单项目为空，模块缓存键保持不变）。
+        # Content digest of the lock file (empty when no manifest is present, keeping cache keys unchanged).
         self.pkg_stamp: str = ""
 
     def set_level(self, level: str) -> None:
@@ -528,7 +506,7 @@ class BuildContext:
 
 
 def cli_request() -> BuildContext:
-    # Modern CLI defaults to -O2; the legacy compiler entry keeps OptOptions O0.
+    # CLI mode defaults to -O2; the library compiler entry keeps OptOptions O0.
     build: BuildContext = BuildContext(OptOptions())
     build.set_level("2")
     build.print_opt_summary = False
@@ -563,6 +541,11 @@ class ModuleContext:
 
 
 def pc_select_transfer(ctx: ModuleContext, facts: LoweringFacts) -> None:
+    """Choose the IR handoff mode for ``ctx`` from target ABI, build flags, and ``facts``.
+
+    Mutates ``ctx.language_gaps``, ``ctx.build.tags`` (for the entry module),
+    and ``ctx.transfer``. Does not emit IR or touch RC.
+    """
     ctx.language_gaps = facts.language_gaps
     if ctx.identity.entry == 1:
         ctx.build.tags = facts.type_tags

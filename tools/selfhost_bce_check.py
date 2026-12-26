@@ -1,30 +1,31 @@
 #!/usr/bin/env python3
-# tools/selfhost_bce_check.py —— tier C：selfhost BCE（opt_bce.py）一键验证
+# tools/selfhost_bce_check.py -- one-shot verification for selfhost BCE (opt_bce.py).
 #
-# 判据（stage0 = build/lead/pyadamas，worktree 下自动回退主仓库同路径）：
-#  [1] stage0 ir -O0 / asm -O0 对全部 canonical 用例生成中间 IR/汇编（固定与 canonical
-#      对拍同组 13 个简化开关）；
-#  [2] 零回归：pa --mode=canonical（不加 --opt）的 .ir / asm 与 stage0 ir/asm -O0
-#      逐字节相同（BCE 不得改变默认路径产物）；
-#  [3] 双实现对拍：plain Python 框架参考实现（exec selfhost/{ir_model,opt_fold,opt_licm,
-#      opt_bce}.py）的 opt_bce_text(输入 IR) == pa --opt=bce 的 .ir 逐字节；
-# [4] （可选 --oracle/--build-oracle）与 C++ while-BCE 的差分 oracle 逐字节：
-#      临时 git worktree + 内联补丁把 stage0 变成「-O0 降级后只跑 loop_bound_bce_function」
-#      的编译器（PYADAMAS_BCE_ORACLE=1），对同一份 -O0 IR 跑 C++ BCE，输出与 pa 逐字节
-#      比对；验证后自动删临时 worktree（C++ 源码改动不落仓库、不提交）；
-#  [5] 语义：--opt=bce 产物 as+cc 链接后 A/B 运行（stdout+rc）必须一致；并对 CPython
-#      口径做计数（仅参考）；
-#  [6] 不动点：plain Python 对 BCE 输出二次应用 == 一次（幂等）；
-#  [7] 形态/收益统计：changed cases / removed 检查数 / 命中循环数；IR 行、asm 行；
-#  [8] （可选 --pipeline）--opt=all（fold -> licm -> bce）同 [3][5] 口径；
-#  [9] （默认开，--no-corpus 跳过）tests/run 的 canonical accepted 子集同口径抽样。
+# Checks (reference compiler = build/lead/pyadamas, falling back to the main repo copy inside a worktree):
+#  [1] Reference ir -O0 / asm -O0 generates intermediate IR/assembly for all canonical cases
+#      (fixed set of 13 simplified switches shared with canonical comparison);
+#  [2] Zero regression: pa --mode=canonical (no --opt) .ir / asm are byte-identical to the
+#      reference ir/asm -O0 (BCE must not change default-path output);
+#  [3] Dual implementation comparison: plain Python reference (exec selfhost/{ir_model,opt_fold,opt_licm,
+#      opt_bce}.py) opt_bce_text(input IR) == pa --opt=bce .ir byte-for-byte;
+#  [4] (optional --oracle/--build-oracle) byte-for-byte diff oracle against the reference while-BCE:
+#      a temp git worktree + inline patch turns the reference compiler into one that runs only
+#      loop_bound_bce_function after -O0 lowering (PYADAMAS_BCE_ORACLE=1); it runs reference BCE on
+#      the same -O0 IR and compares output byte-for-byte with pa; the temp worktree is removed
+#      afterwards (source edits never touch the repo or get committed);
+#  [5] Semantics: --opt=bce output linked via as+cc and run A/B (stdout+rc) must match; also counts
+#      against CPython (reference only);
+#  [6] Fixed point: plain Python applied twice to BCE output == once (idempotent);
+#  [7] Shape/gain stats: changed cases / removed checks / matched loops; IR lines, asm lines;
+#  [8] (optional --pipeline) --opt=all (fold -> licm -> bce) with the same [3][5] checks;
+#  [9] (on by default, skipped by --no-corpus) sample of the canonical accepted subset in tests/run.
 #
-# 用法：
-#   python3 tools/selfhost_bce_check.py                  # 默认全跑（不含 C++ oracle）
-#   python3 tools/selfhost_bce_check.py --build-oracle   # 加 C++ BCE 差分对拍
-#   python3 tools/selfhost_bce_check.py --oracle PATH    # 用已构建的 oracle 编译器
-#   python3 tools/selfhost_bce_check.py --no-corpus --no-run    # 快速（只 IR 口径）
-# 退出码：0 全绿；1 有差异；2 环境/构建错误。产物写临时目录（--keep 保留）。
+# Usage:
+#   python3 tools/selfhost_bce_check.py                  # full run by default (no reference oracle)
+#   python3 tools/selfhost_bce_check.py --build-oracle   # also diff against reference BCE
+#   python3 tools/selfhost_bce_check.py --oracle PATH    # use a prebuilt oracle compiler
+#   python3 tools/selfhost_bce_check.py --no-corpus --no-run    # quick (IR only)
+# Exit codes: 0 all green; 1 differences; 2 environment/build error. Output goes to a temp dir (--keep keeps it).
 from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
@@ -36,34 +37,35 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
-import selfhost_manifest  # noqa: E402  （拼接顺序唯一来源）
+import selfhost_manifest  # noqa: E402  (single source of concat order)
 
 NL = chr(10)
-L = chr(10)  # ORACLE_EDITS 的拼行常量（与 NL 同值；单独命名便于阅读）
+L = chr(10)  # line-join constant for ORACLE_EDITS (same value as NL; separate name for readability)
 
-# 与 canonical 对拍同一组简化开关（tools/selfhost_asm_diff.sh / selfhost_irframe_check.py
-# / selfhost_optspike.py 同集）。
+# Same simplified switch set used by canonical comparison (shared with tools/selfhost_asm_diff.sh
+# / selfhost_irframe_check.py / selfhost_optspike.py).
 SIMPLIFY_ENV = {
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
     'PYADAMAS_FWD_GLOBAL': '0', 'PYADAMAS_CALL_LEA': '0', 'PYADAMAS_INT_TESTFUSE': '0',
     'PYADAMAS_STG_FWD': '0', 'PYADAMAS_LEN_CMP': '0', 'PYADAMAS_IDX_FAST': '0',
     'PYADAMAS_RA_SLOTALIAS': '0', 'PYADAMAS_EXIT_DEC_ELIDE': '0',
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
-    # pymod：P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；与
-    # tools/selfhost_asm_diff.sh 同口径固定关掉（否则 stdlib_pymod_* 的 ref 形态漂移）。
+    # pymod: runtime type tags (tag ABI) are not modeled in the canonical emitter yet; fixed
+    # off to match tools/selfhost_asm_diff.sh (otherwise stdlib_pymod_* reference shapes drift).
     'PYADAMAS_TYPE_TAGS': '0',
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    # Production default A2 (CANON_IR_TEXT=0) does not emit .ir; this harness compares .ir, so enable contract mode explicitly.
     'CANON_IR_TEXT': '1',
 }
 
-# C++ while-BCE 差分 oracle 的临时源码改动（只改 2 个 TU；验证后随临时 worktree 一起丢弃，
-# 不提交、不回写主树）。实现方式 = 锚点字符串替换 + 唯一性断言（比手工 patch 稳，
-# C++ 源码若变化会打印「锚点缺失/不唯一」并 FAIL，不会静默跳过）：
-#   1) opt.cpp：optimize_ir 开头按 PYADAMAS_BCE_ORACLE 只跑 loop_bound_bce_function；
-#   2) lower.cpp：PYADAMAS_BCE_ORACLE 时 -O0 也调用 optimize_ir（opt_level>=2 的
-# 强制入口），这样 ir -O0 输出的就是「-O0 降级 + 仅 BCE」的 IR。
-# 语义：-O0 降级代码不变 -> BCE 的输入 IR 与 pa canonical 的输入 IR 逐字节相同；
-# 只跑 BCE -> 输出的变换恰好是 C++ loop_bound_bce_function 单 pass 的输出。
+# Temp source edits for the reference while-BCE diff oracle (only 2 TUs; discarded with the temp
+# worktree, never committed or written back to the main tree). Implemented as anchor string
+# replacement + uniqueness assertion (safer than manual patching: if the reference source changes
+# it prints "anchor missing/not unique" and FAILs instead of skipping silently):
+#   1) opt.cpp: at the start of optimize_ir, run only loop_bound_bce_function when PYADAMAS_BCE_ORACLE is set;
+#   2) lower.cpp: with PYADAMAS_BCE_ORACLE, -O0 also calls optimize_ir (forcing the opt_level>=2
+#      entry), so ir -O0 outputs "-O0 lowering + BCE only" IR.
+# Semantics: -O0 lowering is unchanged -> BCE input IR is byte-identical to pa canonical input IR;
+# running only BCE -> output is exactly the single-pass reference loop_bound_bce_function output.
 ORACLE_EDITS = [
     ('src/opt/opt.cpp',
      '#include "opt/detail.h"' + L + '#include "opt/stats.h"' + L +
@@ -166,7 +168,7 @@ def count_ir(lines):
     return n, inst
 
 
-# ── [1] stage0 中间 IR / asm（canonical 对拍基线）────────────────────
+# [1] Reference intermediate IR / asm (canonical comparison baseline)
 def gen_stage0_ir(stage0, cases, outdir, jobs):
     os.makedirs(outdir, exist_ok=True)
 
@@ -220,7 +222,7 @@ def build_pa(stage0, work):
     return exe
 
 
-# ── C++ BCE 差分 oracle（可选；临时 worktree + 内联补丁，验证后删除）──────
+# Reference BCE diff oracle (optional; temp worktree + inline patch, deleted after verification)
 def build_oracle(work, jobs):
     if shutil.which('cmake') is None or shutil.which('ninja') is None or shutil.which('git') is None:
         say('[oracle] 需要 cmake/ninja/git，跳过')
@@ -301,7 +303,7 @@ def gen_oracle_ir(oracle, cases, outdir, jobs):
         return list(pool.map(one, cases))
 
 
-# ── plain Python 框架参考实现 ──────────────────────────────────────
+# Plain Python reference implementation
 def exec_ref_modules(extra):
     return load_ir_reference(['opt_fold.py', 'opt_licm.py', 'opt_bce.py'] + extra)
 
@@ -337,7 +339,7 @@ def structural_check(ns, text):
     return (dup, undef, badt)
 
 
-# ── 单例：零回归 + 双实现对拍 + 语义 A/B ───────────────────────────
+# Single case: zero regression + dual implementation comparison + semantic A/B
 def one_case(pa, rt, cases_dir, src, st0_ir, st0_asm):
     name = os.path.splitext(os.path.basename(src))[0]
     r = {'name': name, 'status': 'ok'}
@@ -473,7 +475,7 @@ def main():
     say('cases=%d（canonical 用例目录 %s）' % (len(cases), a.cases))
     ok_all = True
 
-    # ── [1] stage0 -O0 IR ──
+    # [1] Reference -O0 IR
     ir_dir = os.path.join(work, 'stage0_ir')
     gen = gen_stage0_ir(stage0, cases, ir_dir, a.jobs)
     gen_bad = [(n, e) for (n, _p, rc, e) in gen if rc != 0]
@@ -499,7 +501,7 @@ def main():
     say('[1] stage0 ir/asm -O0: %d/%d + %d/%d' %
         (len(st0), len(cases), len(st0asm), len(cases)))
 
-    # ── C++ oracle（可选，先把 oracle 编译器准备好再逐例比对）──
+    # Reference oracle (optional; prepare the oracle compiler first, then compare per case)
     oracle = a.oracle
     oracle_ready = False
     if a.build_oracle and not oracle:
@@ -522,7 +524,7 @@ def main():
             ok_all = False
             oracle_ready = False
 
-    # ── [2][3][5] pa：零回归 + 双实现 + 语义 A/B ──
+    # [2][3][5] pa: zero regression + dual implementation + semantic A/B
     pa_exe = build_pa(stage0, work)
     if pa_exe is None:
         return 2
@@ -537,7 +539,7 @@ def main():
     ok2 = summarize('canonical %d 例（零回归 + 双实现 + A/B）' % len(cases), results)
     ok_all = ok_all and ok2
 
-    # ── [4] oracle 差分 ──
+    # [4] oracle diff
     if oracle_ready:
         odir = os.path.join(work, 'oracle_ir')
         diff = []
@@ -556,7 +558,7 @@ def main():
             say('[4] C++ BCE 差分: pa --opt=bce 的 IR == C++ loop_bound_bce_function 单 pass 输出 '
                 '%d/%d 逐字节' % (len(cases), len(cases)))
 
-    # ── [6] 不动点 ──
+    # [6] fixed point
     fixed = 0
     notfixed = []
     for s in cases:
@@ -575,7 +577,7 @@ def main():
     else:
         say('[6] 不动点: 二次应用 == 一次 %d/%d（idempotent）' % (fixed, len(cases)))
 
-    # ── [7] 形态统计 ──
+    # [7] shape stats
     changed = 0
     removed = 0
     loops = 0
@@ -592,7 +594,7 @@ def main():
     say('[7] 形态：changed cases=%d/%d，removed 检查=%d，命中循环=%d，changed_funcs=%d'
         % (changed, len(cases), removed, loops, funcs))
 
-    # ── [8] --opt=all 管线 ──
+    # [8] --opt=all pipeline
     if not a.no_pipeline:
         pbad = []
         prun = 0
@@ -618,7 +620,7 @@ def main():
                 rc, _, err = run(['cc', '-o', b, o, rt, '-lm', '-lpthread', '-ldl'], timeout=120)
                 if rc != 0:
                     if b'pyadamas$' in err:
-                        continue  # skip-module-link（pymod 用例独立链接不可行）
+                        continue  # skip-module-link (pymod cases cannot link standalone)
                     pbad.append((n, 'cc-fail', err.decode('utf-8', 'replace')[:160]))
                     continue
                 brc, bout, _ = run([os.path.join(work, n + '.base.bin')], cwd=a.cases, timeout=120)
@@ -636,7 +638,7 @@ def main():
             say('[8] --opt=all（fold -> licm -> bce）: IR == plain Python fold->licm->bce %d/%d；A/B 运行一致 %d/%d'
                 % (len(cases), len(cases), prun, len(cases)))
 
-    # ── [9] tests/run canonical accepted 子集 ──
+    # [9] canonical accepted subset of tests/run
     if not a.no_corpus and os.path.isdir(a.corpus):
         cfiles = case_sources(a.corpus)
         say('')
@@ -651,7 +653,7 @@ def main():
             acc = [x for x in pool.map(accept, cfiles) if x]
         say('[9] canonical accepted: %d/%d' % (len(acc), len(cfiles)))
 
-        # 对 accepted 子集：base IR 与 stage0 对照 + --opt=bce 双实现 + A/B
+        # For the accepted subset: base IR vs reference + --opt=bce dual implementation + A/B
         def corpus_one(pair):
             src, base_ir_path = pair
             name = os.path.splitext(os.path.basename(src))[0]

@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# abbench.sh —— A/B 性能对比：当前工作区 vs 指定 git 版本。
+# abbench.sh - A/B performance comparison: current workspace vs a git revision.
 #
-# 背景：优化工作的核心动作是「改一处 -> 量收益」，而这件事以前每次都要
-# 手工建 worktree、手工写测量脚本、手工算中位数。几个坑反复踩：
-#   1. 忘了 --rebuild，modcache 命中旧产物，量出完全相同的二进制；
-#   2. 只测一次，被系统噪声带偏（曾把布局位移误判成 17% 回归）；
-#   3. 先测完全部 A 再测全部 B，系统漂移被算进差值。
+# Why: the core loop of optimization is "change one thing -> measure the gain", which used to require
+# manually creating a worktree, writing a timing script, and computing medians. Repeated pitfalls:
+#   1. forgetting --rebuild so modcache returned stale artifacts and measured identical binaries;
+#   2. measuring once and being misled by system noise (a layout shift was once read as a 17% regression);
+#   3. measuring all of A then all of B, folding system drift into the difference.
 #
-# 这个脚本把三件事固定下来：
-#   - 在独立 worktree 里构建基线，绝不碰当前 build 目录；
-#   - 交替测量（A,B,A,B...），抵消系统漂移；
-#   - 报中位数而不是最小值，并给出 p25/median 两个分位。
+# This script fixes three things:
+#   - build the baseline in a separate worktree, never touching the current build directory;
+#   - measure alternately (A,B,A,B...) to cancel system drift;
+#   - report the median rather than the minimum, with p25/median quantiles.
 #
-# 用法：
-#   tools/abbench.sh                    # 当前 vs HEAD
-#   tools/abbench.sh 575d4eb            # 当前 vs 指定提交
-#   tools/abbench.sh HEAD realistic     # 只跑 bench/realistic
-#   tools/abbench.sh HEAD all 11        # 全部基准，11 轮
+# Usage:
+#   tools/abbench.sh                    # current vs HEAD
+#   tools/abbench.sh 575d4eb            # current vs a given commit
+#   tools/abbench.sh HEAD realistic     # only bench/realistic
+#   tools/abbench.sh HEAD all 11        # all benchmarks, 11 rounds
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
@@ -24,8 +24,9 @@ cd "$ROOT" || exit 1
 BASE_REF=${1:-HEAD}
 SUITE=${2:-all}
 REPS=${3:-9}
-# 每次测量连跑 BURST 遍取平均：单次短跑（<100ms）落在机器周期性干扰的
-# 随机相位上，方差 ±20%；连跑覆盖整个干扰周期，把方差压到 ±1-2%。
+# Each measurement runs BURST times and averages: a single short run (<100ms) lands at a random
+# phase of periodic machine interference with +-20% variance; a burst spans the full period and
+# brings variance down to +-1-2%.
 BURST=${BURST:-5}
 CUR_BIN=${PYADAMAS_BIN:-$ROOT/build/release/pyadamas}
 
@@ -34,9 +35,9 @@ if [ ! -x "$CUR_BIN" ]; then
     exit 1
 fi
 
-# 绑核 CPU 取 cpuset 里第一个可用的：容器里 CPU 0 未必在允许集内。
-# 曾写死 taskset -c 0，在 cpuset 24-47,72-95 的容器里 taskset 直接失败，
-# 六个用例全量出 ~12.5ms 的「失败开销」，差点当成真实性能。
+# Pin to the first CPU allowed by the cpuset: CPU 0 is not always in the allowed set in containers.
+# Hard-coding taskset -c 0 once failed outright in a cpuset 24-47,72-95 container, and all six cases
+# reported ~12.5ms of "failure overhead" that nearly passed as real performance.
 PIN_CPU=$(awk '/Cpus_allowed_list/ {print $2}' /proc/self/status | tr ',' '\n' | head -1 | cut -d- -f1)
 PIN_CPU=${PIN_CPU:-0}
 if ! taskset -c "$PIN_CPU" true 2>/dev/null; then
@@ -44,7 +45,7 @@ if ! taskset -c "$PIN_CPU" true 2>/dev/null; then
     exit 1
 fi
 
-# 1) 基线：独立 worktree + 独立 build 目录。
+# 1) Baseline: separate worktree + separate build directory.
 WT=/tmp/pyadamas-ab-base
 rm -rf "$WT"
 echo "[1/4] 构建基线 $BASE_REF ..."
@@ -57,7 +58,7 @@ cmake --build "$WT/build" -j"$(nproc)" >/dev/null 2>&1 || {
     echo "error: 基线构建失败" >&2; exit 1; }
 BASE_BIN=$WT/build/pyadamas
 
-# 2) 收集用例。
+# 2) Collect cases.
 case "$SUITE" in
     realistic) CASES=$(ls bench/realistic/*.py) ;;
     classic)   CASES=$(ls bench/compare/*.py) ;;
@@ -68,8 +69,8 @@ esac
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"; git worktree remove --force "$WT" 2>/dev/null' EXIT
 
-# 3) 构建两侧二进制。**必须 --rebuild**：modcache 的键不含「编译器版本」，
-#    换了编译器但源码没变时会命中旧产物，量出完全相同的二进制。
+# 3) Build both binaries. --rebuild is mandatory: the modcache key does not include the compiler
+#    version, so a new compiler with unchanged source hits stale artifacts and yields identical binaries.
 echo "[2/4] 编译用例 ..."
 declare -A A_BIN B_BIN
 for f in $CASES; do
@@ -82,15 +83,16 @@ for f in $CASES; do
     B_BIN[$name]=$OUT/b_$name
 done
 
-# 4) 交替测量。每轮先 A 后 B，把系统漂移平均到两侧。
+# 4) Alternate measurements. Each round runs A then B, averaging system drift across both sides.
 echo "[3/4] 测量 $REPS 轮（交替）..."
 for name in "${!A_BIN[@]}"; do
     : > "$OUT/ta_$name"
     : > "$OUT/tb_$name"
 done
-# 每轮打乱用例顺序 + 奇偶轮交换 A/B 先后。短用例（<100ms）会锁进机器
-# 周期性干扰的固定相位：实测同一份二进制两侧量出 ±20% 假差（fannkuch
-# +19.7% / fib -14.6%），固定顺序的交替抵消不掉。打乱后相位随机化。
+# Shuffle case order each round and swap A/B order on odd/even rounds. Short cases (<100ms) lock onto
+# a fixed phase of periodic machine interference: the same binary once measured +-20% fake difference
+# between sides (fannkuch +19.7% / fib -14.6%), which fixed-order alternation cannot cancel. Shuffling
+# randomizes the phase.
 mapfile -t ALL_NAMES < <(printf '%s\n' "${!A_BIN[@]}")
 for rep in $(seq 1 "$REPS"); do
     mapfile -t order < <(printf '%s\n' "${ALL_NAMES[@]}" | sort -R)
@@ -108,7 +110,7 @@ for rep in $(seq 1 "$REPS"); do
     done
 done
 
-# 5) 出表：中位数 + p25，单位 ms。
+# 5) Report table: median + p25 in ms.
 echo "[4/4] 结果（中位数，交替 $REPS 轮，taskset -c $PIN_CPU）"
 echo ""
 printf '%-22s %10s %10s %9s %9s\n' "用例" "基线" "当前" "变化" "p25变化"

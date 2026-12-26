@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_diagnostics.py —— 请求内诊断与编译阶段观察。
-# 顺序契约：pc_base.py → pc_diagnostics.py → pc_irfast.py。
-# 仅供驱动使用；不向前端、IR 和优化器注入全局回调。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 class CompileDiagnostic:
     def __init__(self) -> None:

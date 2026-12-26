@@ -1,15 +1,12 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 模块接口装载、绑定和调用。
-# 顺序契约：lower_pymod.py → lower_pymod_dispatch.py（由 tools/selfhost_manifest.py 拼接）。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], srcpath: str) -> None:
     pymodcls_load_bases(imports_ctx, mod, stmts, srcpath)
     pymod_ann_scope_push(imports_ctx, srcpath, stmts)
-    # 模块 struct 布局登记到当前编译单元布局表（字段类型/偏移跨模块可见）。
+    # Register module struct layouts into the current compilation unit.
     struct_prescan_stmts(imports_ctx.semantic.c_imports, stmts)
-    # 先登记类名（注解解析用）与常量字面量默认值表，再提取函数/常量。
+    # Register class names and literal defaults before extracting functions/constants.
     if pymod_const_idx(imports_ctx, mod, "__name__") < 0:
         pymod_add_const(imports_ctx, mod, "__name__", IR_STR)
     if pymod_const_idx(imports_ctx, mod, "__file__") < 0:
@@ -24,7 +21,6 @@ def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], src
         else:
             pymod_scan_defvals(imports_ctx, mod, st)
         i += 1
-    # 模块类布局/方法表（构造签名 + vcall 槽号 + 属性/异常类）。
     pymodcls_scan(imports_ctx, mod, stmts)
     pymod_reexport_scan(imports_ctx, mod, stmts, srcpath)
     i = 0
@@ -56,10 +52,8 @@ def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], src
                     ret = IR_NONE
                 if not ret.startswith("coroutine["):
                     ret = "coroutine[" + ret + "]"
-            # contextlib.contextmanager 无返回注解，但 stage0 的
-            # contextmanager_func_type 把装饰后的名字定型为
-            # (*args: unknown) -> _GeneratorContextManager；接口表登记同一类型，
-            # 装饰器应用点与调用点才能按 *args 包装 ABI 降级。
+            # Register contextlib.contextmanager as (*args: unknown) -> _GeneratorContextManager
+            # so decorator applications and calls match the *args wrapper ABI.
             if ret == "" and mod == "contextlib" and head_args(st.head) == "contextmanager":
                 ret = "func(*unknown) -> _GeneratorContextManager"
             pymod_scan_fn(imports_ctx, mod, st, ret)
@@ -87,7 +81,7 @@ def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], src
 
 
 def pymod_ensure(imports_ctx: PyImportContext, srcpath: str, mod: str) -> bool:
-    if mod == "typing": typing_seed(imports_ctx)  # B02：typing 合成接口表
+    if mod == "typing": typing_seed(imports_ctx)
     if mod in imports_ctx.loaded:
         return True
     sp: str = pymod_find_source(imports_ctx, srcpath, mod)
@@ -97,8 +91,7 @@ def pymod_ensure(imports_ctx: PyImportContext, srcpath: str, mod: str) -> bool:
     tree: Node = parse_source(src)
     if tree.kind != "SEQ" or tree.head != "Module":
         return False
-    # 模块接口提取需与本地编译同口径：@dataclass 在提取前展开合成
-    # __init__/__repr__/__eq__，否则跨模块构造/方法签名缺失。
+    # Expand @dataclass before extracting module interfaces so synthesized methods exist.
     expand_dc_list(tree.kids, "")
     imports_ctx.loaded.add(mod)
     caller: PyModuleSource = imports_ctx.source
@@ -108,13 +101,12 @@ def pymod_ensure(imports_ctx: PyImportContext, srcpath: str, mod: str) -> bool:
     return True
 
 
-# ── 成员查询 ───────────────────────────────────────────────────────
 def pymod_fn_row(imports_ctx: PyImportContext, mod: str, member: str) -> int:
     return imports_ctx.fn_index.get(mod + "." + member, -1)
 
 
-# 仅为实际导入的接口登记可选形参。Callable 注解会擦除默认值标记，
-# 因此以参数及返回 ABI 分组，读取默认值时仍须核对运行时函数身份。
+# Track optional params only for imported interfaces; Callable erases default flags,
+# so default lookups verify runtime function identity.
 def register_callback(imports_ctx: PyImportContext, row: int) -> None:
     sig: PyFunctionSignature = imports_ctx.functions[row]
     if sig.key.startswith("typing."):
@@ -240,9 +232,8 @@ def pymod_emit_import(m: IrMod, f: IrFn, mod: str) -> None:
     builder_emit(m, f, rec_reference("import.module", idx))
 
 
-# ── 导入语句 / 成员解析 / 降级 ─────────────────────────────────────
 def pymod_parse_import_head(h: str) -> list[PyImportItem]:
-    # 局部返回值：递归加载另一个模块时不会覆盖尚未处理的导入项。
+    # Return locally so recursive module loads do not clobber pending imports.
     result: list[PyImportItem] = []
     toks: list[str] = mod_split(h[7:].replace(",", " "), " ")
     items: list[str] = []
@@ -339,8 +330,7 @@ def pymod_access(m: IrMod, f: IrFn, receiver: Node, mod: str, member: str, ty: s
 
 
 def pymod_gen_import(m: IrMod, f: IrFn, n: Node) -> bool:
-    # 纯 Python 模块 import：登记别名 + 发 import.module；全 native 时返回 0
-    # 交回的 mod_import_items 路径。
+    # Emit import.module for pure-Python modules; return 0 for native modules.
     imports: list[PyImportItem] = pymod_parse_import_head(n.head)
     cnt: int = len(imports)
     if cnt == 0:
@@ -404,9 +394,7 @@ def pymod_star_register(imports_ctx: PyImportContext, mod: str) -> None:
 
 
 def pymod_scan_imports(imports_ctx: PyImportContext, stmts: list[Node], srcpath: str) -> None:
-    # 模块级 import 预处理：只登记纯 Python 模块别名（与 mod_scan_imports 同
-    # 口径，错误留给 gen_stmt 按语句顺序出）。接口必须在这里**预加载**：全局
-    # 类型推断（infer_module_globals）早于语句降级，那时成员查询已经需要接口表。
+    # Preload pure-Python module interfaces before global inference requires member lookups.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -421,8 +409,6 @@ def pymod_scan_imports(imports_ctx: PyImportContext, stmts: list[Node], srcpath:
                         pymod_alias_add(imports_ctx, imports[j].bind, mn)
                 j += 1
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # from-import 纯 Python 模块成员登记（全局槽类型 = 成员类型；
-            # 函数/常量绑定初始化与类别名见 pymod_fromimport）。
             modf: str = st.head[11:len(st.head) - 1]
             modf = pymod_canon_name(imports_ctx, srcpath, modf)
             if pymod_is_module(imports_ctx, modf):
@@ -468,7 +454,7 @@ def pymod_attr_resolve(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
     if mod == "":
         return PY_NO_MEMBER
     member: str = n.head[11:len(n.head) - 1]
-    kind: int = 3  # 已识别的模块、未建模的成员
+    kind: int = 3  # Recognized module, unmodeled member.
     if (mod == "itertools" and it_native_member(member)) or (mod == "functools" and ft_native_member(member)):
         kind = 5
     elif pymod_fn_row(imports_ctx, mod, member) >= 0:
@@ -508,14 +494,8 @@ def pymod_ret_ty_text(imports_ctx: PyImportContext, mod: str, member: str) -> st
     if fi >= 0:
         return imports_ctx.functions[fi].ret
     return ""
-# ── from-import 纯 Python 模块成员──────────────────────────────
-# stage0 口径（from csv import reader, writer）：
-#   * 绑定名占模块级全局槽（hoist_globals）：函数 = func(...) 文本、常量 =
-#     常量类型、类 = 类名；
-#   * 函数/常量绑定在 import 语句处初始化：extern 全局 load → 绑定槽 store
-#     （函数：新值 rc_inc + 旧值 rc_dec；常量：纯 load+store，无 RC）；
-#   * 类绑定是编译期别名（import 语句处无 IR；构造调用点发射 extern ctor
-#     符号 + 间接 call，与 mod.Cls(...) 同形）。
+# Functions/constants load extern globals into slots (funcs RC-update, constants do not);
+# classes are compile-time aliases emitting extern ctor calls at use sites.
 def pymod_from_row(imports_ctx: PyImportContext, nm: str) -> PySymbolBinding:
     binding: PySymbolBinding = py_lookup(imports_ctx, nm)
     if binding.kind > 0:
@@ -548,17 +528,15 @@ def pymod_from_add(imports_ctx: PyImportContext, nm: str, mod: str, member: str,
 
 
 def pymod_from_register_bind(imports_ctx: PyImportContext, mod: str, bind: str, nm: str) -> None:
-    # 成员类型：函数（已建模签名/返回）> 常量 > 类（含异常类）。未建模成员
-    # 不登记，由 gen_stmt 在语句顺序处 fail-closed（保持首错口径）。
+    # Unmodeled members remain unregistered so gen_stmt fails closed in source order.
     if mod == "typing" and typing_alias_heap(nm) == 1:
         pymod_from_add(imports_ctx, bind, mod, nm, 3, nm)
         return
-    # 类成员（含包 __init__ 重导出）：布局类型取定义模块的规范类型文本。
-    # T-COV B04：itertools 原生成员从-导入（kind 4 = 无 import 语句 IR）。
+    # Re-exported class layout types come from the defining module.
+    # kind 4 emits no import-statement IR (native itertools/functools members).
     if mod == "itertools" and it_native_member(nm):
         it_imp_add(imports_ctx, bind, nm)
         return
-    # functools 原生成员从-导入（kind 4，同 itertools 口径）。
     if mod == "functools" and ft_native_member(nm):
         ft_imp_add(imports_ctx, bind, nm)
         return
@@ -589,7 +567,7 @@ def pymod_gen_const(m: IrMod, f: IrFn, receiver: Node, mod: str, member: str) ->
 
 
 def pymod_extern_global(m: IrMod, mod: str, member: str, ty: str) -> int:
-    # 跨模块 extern 全局：debug 名 `mod.member`（asm 侧按点号拆出模块符号前缀）。
+    # Cross-module extern global debug name "mod.member" encodes symbol prefix for asm.
     return gadd(m, mod + "." + member, ty)
 
 
@@ -663,7 +641,7 @@ def pymod_actual_type(m: IrMod, f: IrFn, env: Env, fi: int, pos: int, arg: Node)
 
 def pymod_call_value(m: IrMod, f: IrFn, callee: int, argv: list[int], ty: str) -> int:
     v: int = e_call_ind(m, f, callee, ty, argv)
-    # setjmp1：用户间接调用 unknown 返回 → push_temp_unknown（临时栈释放；551_secrets 的 secrets.choice）。
+    # Indirect calls returning unknown push to temp stack for release.
     if ty == "unknown":
         rc_temp_push_unknown(m, f, v)
     return v
@@ -687,8 +665,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
     else:
         callee = pymod_access(m, f, fn.kids[0], mod, member, fty, -1)
     args: list[Node] = maybe_grp(n, "args:")
-    # 关键字实参（stage0 bind_args 同口径：IR 实参按**形参序**，但实参求值顺序
-    # 是「先全部给定实参（位置序 + 关键字书写序），再按形参序补默认值」）。
+    # Evaluate all provided args (positional then keyword order) before filling defaults in param order.
     kw_name: list[str] = []
     kw_node: list[Node] = []
     i: int = 0
@@ -698,7 +675,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
             kw_name.append(lab[8:len(lab) - 1])
             kw_node.append(n.groups[i].kids[0])
         i += 1
-    # 位置形参个数（kwonly 前有 "*" 标记）。
+    # kwonly params follow the "*" marker.
     npos: int = 0
     while npos < len(params):
         if params[npos][0:1] == "*":
@@ -713,9 +690,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         hasv.append(0)
         atys.append("")
         i += 1
-    # Pass A1：位置实参按顺序求值（covunk：coerce 延迟到全部实参求值之后，
-    # 与 stage0 bind_args 的「先求值、再按形参序转换」两遍序一致——此前逐参
-    # 求值后立即 coerce 会让后续常量实参的 const 行序提前）。
+    # Pass A1: evaluate positional args first; defer coercion until all args are evaluated.
     pos: int = 0
     vlist: int = -1
     vty: str = ""
@@ -724,7 +699,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
             vty = params[npos][1:]
     while pos < len(args):
         if args[pos].kind == "BIN" and args[pos].head == "Starred" and len(args[pos].kids) == 1:
-            # *dims 转发进模块函数的 *args 形参：展开序列并入打包列表。
+            # Splice *dims into the packed *args list.
             if pos < npos:
                 unsup("import " + mod + " member " + member + " (*args 展开不支持固定位置形参)")
             if vty == "":
@@ -745,7 +720,6 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
             pos += 1
             continue
         if pos >= npos:
-            # B03：*args 实参打包（stage0 bind_args 的 vararg_list；见 lower_pymodimp）。
             if vty == "":
                 unsup("import " + mod + " member " + member + " (位置实参过多)")
             exp_v: str = m.expect
@@ -770,7 +744,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         hasv[pos] = 1
         atys[pos] = aty0
         pos += 1
-    # Pass A2：关键字实参按书写顺序求值。
+    # Pass A2: evaluate keyword args in source order.
     j: int = 0
     while j < len(kw_name):
         pi: int = -1
@@ -798,16 +772,15 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         hasv[pi] = 1
         atys[pi] = aty1
         j += 1
-    # Pass A3：全部实参求值后，按形参序统一 coerce（stage0 bind_args 两遍序）。
+    # Pass A3: coerce all evaluated args in parameter order.
     i = 0
     while i < len(params):
         if hasv[i] == 1 and atys[i] != params[i]:
-            # 模块链：容器元素域不同（list[int] → list[float]）走
-            # stage0 bind_args 的 promote_container 重建（statistics.quantiles）。
+            # Differing container element domains use promote_container.
             vals[i] = bind_coerce_ty(m, f, vals[i], atys[i], params[i])
             atys[i] = params[i]
         i += 1
-    # Pass B：缺省的按形参序补 const（stage0 bind_args 的第二遍）。
+    # Pass B: emit default constants in parameter order.
     argv: list[int] = []
     i = 0
     while i < len(params):
@@ -816,7 +789,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
             i += 1
             continue
         if pty.startswith("*"):
-            # *args 形参：没收到实参也要传空容器（callee 形参槽必须有值）。
+            # Pass an empty container when no *args are supplied.
             if vlist < 0:
                 vlist = pymod_va_empty(m, f, pty[1:])
             argv.append(vlist)

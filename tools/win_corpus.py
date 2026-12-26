@@ -86,9 +86,7 @@ def can_symlink() -> bool:
 
 
 def make_tests_link(work: Path) -> None:
-    # 与 Linux run_lane 一致：工作目录提供 tests/ 与 README.md 供相对路径用例读取。
-    # Windows 目录 junction 不需要管理员/开发者模式权限；优先用 _winapi.CreateJunction
-    # 避免每例启动一次 cmd.exe。
+    # Expose tests/ and README.md in the cwd via directory junctions (prefer _winapi.CreateJunction to avoid spawning cmd.exe).
     link = work / "tests"
     target = ROOT / "tests"
     try:
@@ -274,7 +272,7 @@ def _run_bundle_members(exe: Path, bdir: Path, mapping: list[tuple], opt: int, a
                 ok = True
         if ok:
             continue
-        # Bundle 只是加速层：成员失败一律回退独立编译确认口径。
+        # Bundles are an acceleration layer only; re-verify any failed member standalone.
         fb = run_one((src, opt, args, cache_root, compiler_sha))
         if fb.get("state") == "ok":
             fb["bundle_fallback"] = True

@@ -1,10 +1,5 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_builtin2.py —— T-COV（B13 内建函数面）：isinstance/type/zip/
-# min/max/divmod 与类型名方法（int.from_bytes/float.fromhex/bytes.fromhex）。
-# 顺序契约：lower 组末段（lower_closure.py 之后）；新增纯函数段，无模块级初始化。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 类型名当值（typecheck 的 type 对象子集）：只建模标量/内建容器类型名。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Type names as values (subset of type objects): only scalar/builtin container type names are modeled.
 TYPE_VALUE_NAMES: list[str] = ["int", "bool", "float", "str", "bytes", "object",
                                "list", "dict", "tuple"]
 def type_value_name(nm: str) -> str:
@@ -15,7 +10,7 @@ def type_value_name(nm: str) -> str:
         i += 1
     return ""
 def ty_tag_name(ty: str) -> str:
-    # IR 静态类型 -> 运行期 type 对象的名字串（TyKind -> RTTI 名）。
+    # IR static type -> runtime type object name string (TyKind -> RTTI name).
     if ty in ("tstring.template", "tstring.interpolation"):
         return "Template" if ty == "tstring.template" else "Interpolation"
     if ty == IR_INT or ty == "u64":
@@ -40,14 +35,14 @@ def ty_tag_name(ty: str) -> str:
         return "tuple"
     return ""
 def gen_type_value(m: IrMod, f: IrFn, nm: str) -> int:
-    # 类型名当值：发 const.str(名字) + mov -> type（与 type(x) 同形）。
+    # Type name as value: emit const.str(name) + mov -> type (same shape as type(x)).
     v: int = e_const_str(m, f, intern_str(m, nm))
     return e_mov(m, f, v, "type")
 def unresolved_name_ty(m: IrMod, env: Env, nm: str) -> str:
     if type_value_name(nm) != "":
         return "type"
-    # 模块链：内建异常类在值位置（lang_gaps 的 ExcClassObj 分支；
-    # stdlib/calendar.py 的 `error: Any = ValueError`）。静态类型 type[<名>]。
+    # Builtin exception class in value position (lang_gaps ExcClassObj branch;
+    # e.g. `error: Any = ValueError` in stdlib/calendar.py). Static type type[<name>].
     if is_exc_name(nm):
         return "type[" + nm + "]"
     unsup("unknown name " + nm)
@@ -56,7 +51,7 @@ def unresolved_name_ty(m: IrMod, env: Env, nm: str) -> str:
 def gen_unresolved_name(m: IrMod, f: IrFn, nm: str) -> int:
     if type_value_name(nm) != "":
         return gen_type_value(m, f, nm)
-    # 模块链：内建异常类当值 → 运行期按名字取类对象单例（+1，临时栈）。
+    # Builtin exception class as value -> fetch the class object singleton by name at runtime (+1, temp stack).
     if is_exc_name(nm):
         ecv: int = e_const_str(m, f, intern_str(m, nm))
         eco: int = e_call_rt(m, f, "pa_exc_class_obj", "type[" + nm + "]", [ecv])
@@ -66,8 +61,8 @@ def gen_unresolved_name(m: IrMod, f: IrFn, nm: str) -> int:
     return 0
 
 def isinstance_static_ok(ty: str, tag: str) -> int:
-    # 返回 -1 = 静态域未建模（fail-closed）；否则 0/1 = 常量折叠结果
-    # （CPython isinstance 语义）。
+    # Returns -1 = static domain unmodeled (fail-closed); else 0/1 = constant-folded result
+    # (CPython isinstance semantics).
     if ty in ("unknown", ""):
         return -1
     if tag == "object":
@@ -107,7 +102,7 @@ def isinstance_static_ok(ty: str, tag: str) -> int:
     return -1
 
 def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
-    # 校验并返回折叠结果；-1 = 不折叠（调用方 fail-closed）。
+    # Validate and return the folded result; -1 = do not fold (caller fail-closed).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 2:
         return -1
@@ -117,7 +112,7 @@ def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
         tag: str = head_args(tn.head)
         tci: int = cls_find(m.imports, tag)
         if tci >= 0:
-            # 用户类目标（按类 id/MRO 静态折叠）。
+            # User class target (statically folded by class id/MRO).
             if ty == tag:
                 return 1
             if ty == "unknown":
@@ -126,7 +121,7 @@ def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
             if tci2 >= 0 and mi_mro_has(m.imports.registry.items[tci2].mro, tci) == 1:
                 return 1
             return 0
-        # 变量形式的类对象值（静态类型 type[C]）同样按目标类折叠。
+        # Variable-form class object values (static type type[C]) fold against the target class too.
         cvt: str = ty_opt_strip(expr_type(m, env, tn))
         if cvt.startswith("type["):
             cnv: str = cvt[5:len(cvt) - 1]
@@ -141,15 +136,15 @@ def isinstance_args(m: IrMod, env: Env, n: Node) -> int:
     return -1
 
 def gen_isinstance_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # B13：静态类型 unknown 的接收者走运行期标签探针
-    # （unknown 分支；实现见 lower_builtin3）。
+    # Unknown-typed receivers use the runtime tag probe
+    # (unknown branch; see builtin3).
     iprobe: int = isinstance_unknown_probe(m, f, env, n)
     if iprobe >= 0:
         return iprobe
     r: int = isinstance_args(m, env, n)
     if r < 0:
         unsup("isinstance on non-static type domain")
-    # 常量折叠后**不求值实参**（实测 print(isinstance(f(), int)) 无调用指令）。
+    # After constant folding, args are NOT evaluated (print(isinstance(f(), int)) emits no call).
     return e_const_bool(m, f, r)
 
 def gen_type_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -159,12 +154,12 @@ def gen_type_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     tn: str = ty_tag_name(expr_type(m, env, args[0]))
     if tn == "":
         unsup("type() of unmodeled type domain")
-    # 先求值操作数（副作用保留），再 const.str(类型名) + mov。
+    # Evaluate the operand first (keep side effects), then const.str(type name) + mov.
     gen_expr(m, f, env, args[0])
     return gen_type_value(m, f, tn)
 
 def type_name_of_expr(m: IrMod, env: Env, n: Node) -> str:
-    # type(x) 或类型名当值 的静态类型名；其余返回 ""。
+    # Static type name of type(x) or a type name used as a value; otherwise "".
     if is_name_expr(n):
         return type_value_name(head_args(n.head))
     if n.kind == "CALL":
@@ -177,7 +172,7 @@ def type_name_of_expr(m: IrMod, env: Env, n: Node) -> str:
     return ""
 
 def gen_type_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
-    # 两个 type 操作数先各自求值，比较按静态类型名折叠成 const bool。
+    # Evaluate both type operands first; the comparison folds to const bool by static type names.
     if kind not in ("eq", "ne"):
         unsup("type comparison " + kind)
     ta: str = type_name_of_expr(m, env, n.kids[0])
@@ -201,8 +196,8 @@ def seq_elem_ty_l(imports_ctx: PyImportContext, ty: str) -> str:
         return IR_STR
     if ty == "bytes":
         return IR_INT
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）的元素类型 =
-    # 物化后的 list 元素域（user_iter_to_list 的 elem_out 口径）。
+    # Element type of user-class iterables (__iter__ returning a generator) =
+    # materialized list element domain (user_iter_to_list elem_out).
     uct: str = user_iter_list_ty(imports_ctx, ty)
     if uct != "":
         return imports_ctx.semantic.types.list_element(uct)
@@ -227,9 +222,8 @@ def seq_elem_ty_l(imports_ctx: PyImportContext, ty: str) -> str:
             i: int = 1
             while i < len(ets):
                 if ets[i] != ets[0]:
-                    # B13：异构定长 tuple 作为 zip/enumerate 实参时，
-                    # typecheck 的元素类型 join 退化成 unknown
-                    # （枚举/zip 结果类型 list[tuple[..., unknown]]）。
+                    # Heterogeneous fixed tuples as zip/enumerate args degrade the element-type
+                    # join to unknown (result type list[tuple[..., unknown]]).
                     return "unknown"
                 i += 1
             return ets[0]
@@ -246,8 +240,8 @@ def seq_elem_ty_l(imports_ctx: PyImportContext, ty: str) -> str:
     return ""
 
 def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int:
-    # seq_as_list：先求值，再按静态种类物化（str/bytes/dict/range）；
-    # list/tuple 原样。out[0] 返回元素类型。
+    # seq_as_list: evaluate first, then materialize by static kind (str/bytes/dict/range);
+    # list/tuple pass through. out[0] returns the element type.
     ty: str = expr_type(m, env, arg)
     v: int = gen_expr(m, f, env, arg)
     if ty_is_list_ty(ty) == 1:
@@ -273,14 +267,14 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
         rc_temp_push(m, f, r)
         return r
     if len(ty) > 4 and ty.startswith("set["):
-        # value_as_list：Set 与 Dict 共用 pa_dict_keys 物化。
+        # Set and Dict share pa_dict_keys materialization.
         et2: str = ty[4:len(ty) - 1]
         out[0] = et2
         r2: int = e_call_rt(m, f, "pa_dict_keys", "list[" + et2 + "]", [v])
         rc_temp_push(m, f, r2)
         return r2
     if ty_is_range_ty(ty):
-        # value_as_list 的 Range 分支：pa_range_to_list。
+        # Range branch: pa_range_to_list.
         out[0] = IR_INT
         r = e_call_rt(m, f, "pa_range_to_list", "list[int]", [v])
         rc_temp_push(m, f, r)
@@ -290,16 +284,16 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
         r = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [v])
         rc_temp_push(m, f, r)
         return r
-    # 生成器：逐元素收进新 list（seq_as_list 的 Generator 分支 /
-    # gen_to_list 的物化路径）。
+    # Generator: collect elements into a new list (seq_as_list Generator branch /
+    # gen_to_list materialization path).
     ge: str = generator_elem_ty(ty)
     if ge != "":
         out[0] = ge
         r = gen_to_list_v(m, f, env, arg)
         return r
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
-    # （seq_as_list 的 user_iter_to_list 分支；与 list/sorted/sum/...
-    # 走同一个 helper，口径一致）。
+    # User-class iterables (__iter__ returning a generator) materialize to list first
+    # (seq_as_list user_iter_to_list branch; shares the same helper as
+    # list/sorted/sum/...).
     uct: str = user_iter_list_ty(m.imports, ty)
     if uct != "":
         out[0] = m.semantic.types.list_element(uct)
@@ -331,7 +325,7 @@ def gen_zip_keywords(m: IrMod, f: IrFn, n: Node) -> Node:
     return strict_node
 
 def zip_seq_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) -> int:
-    # 空 list 字面量作 zip 实参时保持元素洞 list[unknown]（typed literal）。
+    # An empty list literal as a zip arg keeps the list[unknown] element hole (typed literal).
     if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
         ex: str = m.expect
         m.expect = "list[unknown]"
@@ -352,7 +346,7 @@ def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push_borrowed(m, f, out)
         return out
     if len(args) != 2:
-        # 0/1/3+ 参形式先逐参物化成 list 组成 rows，再 pa_zipn_list。
+        # For 0/1/3+ args, materialize each arg to a list into rows, then pa_zipn_list.
         rows_ty: str = "list[list[unknown]]"
         n_v: int = e_const_int(m, f, len(args))
         k_v: int = e_const_int(m, f, 1)
@@ -364,15 +358,15 @@ def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             se9: list[str] = [""]
             col: int = zip_seq_lower(m, f, env, args[i1], se9)
             elems.append(se9[0])
-            # retain_elem(col, 1)：按 col 的 vreg 类型（容器/新 list 恒堆）
-            # rc_inc；每参都重新发 const.int 1（-O0 不 CSE）。
+            # retain_elem(col, 1): rc_inc by col's vreg type (containers/new lists are heap);
+            # each arg re-emits const.int 1 (-O0 does not CSE).
             rc_inc(m, f, col)
             one9: int = e_const_int(m, f, 1)
             e_call_rt_void(m, f, "pa_list_append", [rows, col, one9])
             i1 += 1
         vt: str = zip_rows_ty(elems)
-        # 直接返回 call_runtime（**不** push_temp）：for 源的两件套由
-        # lower_for_seq 的「借用序列补引用」补齐。
+        # Return call_runtime directly (do NOT push_temp): the for-source pair is
+        # completed by lower_for_seq's borrowed-sequence retain.
         return e_call_rt(m, f, "pa_zipn_list_strict" if strict_node.kind != "" else "pa_zipn_list", vt, [rows] + zip_strict_args(m, f, env, strict_node))
     se1: list[str] = [""]
     se2: list[str] = [""]
@@ -427,7 +421,7 @@ def divmod_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     return "tuple[" + et + ", " + et + "]"
 
 def minmax_args(m: IrMod, env: Env, n: Node) -> int:
-    # 校验 min/max 形态：返回 1 = key=len 路径，0 = 普通路径；-1 = 不建模。
+    # Validate min/max form: 1 = key=len path, 0 = normal path; -1 = not modeled.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1:
         return -1
@@ -463,7 +457,7 @@ def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         e: str = seq_elem_ty_l(m.imports, ty)
         return e
     if len(args) == 1:
-        # min/max([]) 必抛 ValueError，不会读出元素；给归约槽一个确定类型。
+        # min/max([]) always raises ValueError and never reads elements; give the reduce slot a concrete type.
         if is_empty_list_lit(args[0]) or (args[0].head == "Tuple" and len(args[0].kids) == 0):
             return IR_INT
         ty = expr_type(m, env, args[0])
@@ -471,11 +465,11 @@ def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         if e == "unknown":
             unsup("min/max on unknown element domain")
         return e
-    # 多实参：数值提升（big 吸收；任一 float → float；bool/int → int）；同质 str。
+    # Multiple args: numeric promotion (big absorbs; any float -> float; bool/int -> int); homogeneous str.
     return minmax_multi_ret_ty(m, env, n)
 
 def build_sort_keys_len(m: IrMod, f: IrFn, x: int, se: str) -> int:
-    # build_sort_keys 的 key=len 分支（键表 list[int]）。
+    # key=len branch of build_sort_keys (key table list[int]).
     z1: int = e_const_int(m, f, 0)
     z2: int = e_const_int(m, f, 0)
     keys: int = e_call_rt(m, f, "pa_list_new", "list[int]", [z1, z2])
@@ -511,7 +505,7 @@ def minmax_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int, ty: str) -> in
         if is_min == 1:
             return e_cmp(m, f, "lt", ev, cur)
         return e_cmp(m, f, "gt", ev, cur)
-    # B02：定宽整数元素（u64 走无符号比较，由 IR 操作数类型决定条件码）。
+    # Fixed-width integer elements (u64 uses unsigned compare; IR operand type sets the condition code).
     if is_fixed_wide_ty(ty):
         if is_min == 1:
             return e_cmp(m, f, "lt", ev, cur)
@@ -558,15 +552,15 @@ def gen_minmax_single(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
     se: list[str] = [""]
     seq: int = seq_as_list_lower(m, f, env, args[0], se)
     conv_ty: str = "list[" + se[0] + "]"
-    # str/bytes/dict/range 物化后按 list 走；list/tuple 保持原类型。
+    # str/bytes/dict/range materialize and run as list; list/tuple keep their type.
     if ty_is_list_ty(seq_ty) == 1 or ty_is_tuple_ty(seq_ty) == 1:
         conv_ty = seq_ty
     if ty_is_list_ty(conv_ty) == 0 and ty_is_tuple_ty(conv_ty) == 0:
         unsup("min/max iterable " + conv_ty)
-    # -O2 SIMD 归约分支（opt_level>=2）：int/bool
-    # 列表的 min/max 直接调运行期 AVX2 归约（float/str 仍走标量以保 NaN/内容
-    # 比较语义；dict/set/range 在不物化成 list、不走这条路）。位置与
-    # 同：求值（bytes/str 物化）之后、标量循环的槽/块分配之前。
+    # -O2 SIMD reduce branch (opt_level>=2): int/bool list min/max call the runtime AVX2
+    # reduce directly (float/str stay scalar to keep NaN/content comparison semantics;
+    # dict/set/range do not materialize to list and skip this path). Placed after
+    # evaluation (bytes/str materialization) and before scalar loop slot/block allocation.
     if (m.options.level >= 2 and (ty_is_list_ty(seq_ty) == 1 or seq_ty == "bytes")
             and (se[0] == IR_INT or se[0] == IR_BOOL)
             and (acc_ty == IR_INT or acc_ty == IR_BOOL)):
@@ -574,7 +568,7 @@ def gen_minmax_single(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
         if is_min == 0:
             sym_mm = "pa_list_max_i64"
         return e_call_rt(m, f, sym_mm, acc_ty, [seq])
-    # 标量回路的元素装载在 -O2 免边界检查。
+    # Scalar loop element loads skip bounds checks at -O2.
     unchk: int = opt_seq_unchk(m, seq_ty, conv_ty)
     seq_slot: int = fn_slot_new(f, conv_ty)
     store_gen_slot(m, f, seq_slot, seq, conv_ty)
@@ -678,7 +672,7 @@ def gen_minmax_call(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int) -> int:
 
 def gen_type_attr_call(m: IrMod, f: IrFn, env: Env, n: Node, tname: str,
                        attr: str) -> int:
-    # 类型名上的 from_bytes/fromhex（未绑定方法白名单）。
+    # from_bytes/fromhex on type names (unbound method whitelist).
     args: list[Node] = maybe_grp(n, "args:")
     if tname == "int" and attr == "from_bytes":
         if len(args) < 1 or len(args) > 2:
@@ -712,14 +706,14 @@ def gen_type_attr_call(m: IrMod, f: IrFn, env: Env, n: Node, tname: str,
         sv2: int = gen_expr(m, f, env, args[0])
         return e_call_rt(m, f, "pa_bytes_fromhex", "bytes", [sv2])
     if tname == "dict" and attr == "fromkeys":
-        # cov-set：dict.fromkeys(iterable[, value])。
+        # dict.fromkeys(iterable[, value]).
         return gen_dict_fromkeys(m, f, env, n, dict_fromkeys_args(n))
     unsup("unbound method '" + tname + "." + attr + "()'")
     return 0
 
 
 def type_attr_call_ty(m: IrMod, env: Env, fn0: Node, n: Node) -> str:
-    # 类型名方法调用的静态结果类型；返回 "" = 不归此路径。
+    # Static result type of a type-name method call; "" = not this path.
     base: Node = fn0.kids[0]
     if not is_name_expr(base):
         return ""
@@ -783,8 +777,8 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         ea: list[Node] = maybe_grp(n, "args:")
         if len(ea) < 1 or len(ea) > 2:
             unsup("enumerate argument count")
-        # 空 list 字面量实参的元素洞类型 = unknown（typecheck 不给空
-        # 字面量补 pending 类型；与 zip_arg_elem_ty 同口径）。
+        # Element hole type of an empty list literal arg = unknown (empty literals get no
+        # pending type; same as zip_arg_elem_ty).
         ee: str = "unknown"
         if len(ea[0].kids) > 0 or ea[0].kind != "SEQ" or ea[0].head != "List":
             ee = seq_elem_ty_l(m.imports, expr_type(m, env, ea[0]))
@@ -801,7 +795,7 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return minmax_ret_ty(m, env, n)
     if cnm == "divmod":
         return divmod_ret_ty(m, env, n)
-    # 余项：bool()/hex()/oct()/bin()。
+    # Remaining: bool()/hex()/oct()/bin().
     if cnm == "bool":
         argsb: list[Node] = maybe_grp(n, "args:")
         if len(argsb) > 1:
@@ -814,7 +808,7 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return IR_STR
     if cnm in ("set", "frozenset"):
         return builtin_set_ty(m, env, n)
-    # 定宽整数显式转换 cast_i8/…/cast_u64（builtin cast_*）。
+    # Explicit fixed-width integer casts cast_i8/.../cast_u64 (builtin cast_*).
     if cnm.startswith("cast"):
         return cast_ir_ty(cnm)
     mty: str = builtin_misc_ty_ext(m, env, n, cnm)
@@ -860,12 +854,12 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     return 0
 
 
-# ── B13：实例调用 __call__ / 元组解包赋值 / 隐式全局扫描 ──────────────
+# Instance __call__ invocation / tuple unpack assignment / implicit global scan.
 def gen_instance_call_lower(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                             ci: Cls) -> int:
-    # lower_call：静态类型是类实例的调用走 __call__ vcall
-    # （先求值接收者，再按形参 coerce 求值实参；堆返回 push_temp）。
-    # classmethod 的 cls(...) 是类构造，不是实例 __call__。
+    # Call on a class-instance static type goes through __call__ vcall
+    # (evaluate receiver first, then coerce args to params; heap result push_temp).
+    # classmethod cls(...) is class construction, not instance __call__.
     cmv: int = cm_ctor_gen(m, f, env, n, fn0, ci)
     if cmv >= 0:
         return cmv
@@ -905,7 +899,7 @@ def gen_instance_call_lower(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 
 def instance_call_ret_ty(m: IrMod, env: Env, cnm: str) -> str:
-    # 名字绑定到类实例（__call__）时的静态结果类型；返回 "" = 不归此路径。
+    # Static result type when a name binds to a class instance (__call__); "" = not this path.
     ty0: str = ""
     vi: int = env.find(cnm)
     if vi >= 0:
@@ -931,8 +925,8 @@ def indirect_call_ty(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
     if fn0.kind == "BIN" and fn0.head == "Subscript":
         cty: str = expr_type(m, env, fn0)
         if cty in ("unknown", ""):
-            # 元素域未知（list[unknown] 里取出的函数值/可调用值）→ 动态调用，
-            # 结果 unknown（与 lower 的通用间接调用路径一致）。
+            # Unknown element domain (function/callable value from list[unknown]) -> dynamic call,
+            # result unknown (same as the generic indirect-call path).
             return "unknown"
         ci: int = cls_find(m.imports, cty)
         if ci >= 0:
@@ -951,8 +945,8 @@ def indirect_call_ty(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
 
 
 def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
-    # 元组/列表解包赋值（expr_assign_target 的 Tuple 目标）：逐元素
-    # const.int(i) + index.get 后递归赋值；元素静态类型按源序列 sub 取。
+    # Tuple/list unpack assignment (Tuple target): per element, const.int(i) + index.get
+    # then recursive assignment; element static type comes from the source sequence.
     k: int = len(tg.kids)
     v = unpack_source(m, f, v, vty, k)
     tuple_src: int = ty_is_tuple_ty(vty)
@@ -989,7 +983,7 @@ def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) ->
         i += 1
 
 def scan_add_target(tg: Node, out: list[str]) -> None:
-    # hoist_globals 的目标扫描（含元组解包递归）。
+    # hoist_globals target scan (including tuple unpack recursion).
     if tg.kind == "SEQ" and tg.head == "Tuple":
         i: int = 0
         while i < len(tg.kids):
@@ -1008,8 +1002,8 @@ def scan_add_target(tg: Node, out: list[str]) -> None:
 
 
 def infer_unpack_elem(m: IrMod, env: Env, tg: Node, ty: str) -> None:
-    # 解包的单元素推断：名字绑定；属性/下标子目标不绑定局部名
-    # （535：unpack_assign -> assign 递归，写目标由降级期校验）。
+    # Single-element unpack inference: bind the name; attribute/subscript subtargets bind no
+    # local name (unpack_assign recurses into assign; write targets are checked during lowering).
     if tg.kind == "BIN" and (tg.head[0:11] == "Attribute(." or
                               tg.head == "Subscript"):
         return
@@ -1046,7 +1040,7 @@ def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
 
 
 def hoist_add_target2(tg: Node, out: list[str]) -> None:
-    # lower_call.hoist_add_target 的实现（含元组解包递归；属性/下标目标不绑定名字）。
+    # hoist_add_target implementation (including tuple unpack recursion; attribute/subscript targets bind no name).
     if tg.kind == "SEQ" and tg.head == "Tuple":
         i0: int = 0
         while i0 < len(tg.kids):
@@ -1065,9 +1059,9 @@ def hoist_add_target2(tg: Node, out: list[str]) -> None:
 
 
 def instance_call_type(m: IrMod, env: Env, f: IrFn, fn0: Node) -> str:
-    # 被调者为类实例时的静态类名；"" = 不归 __call__ 路径。
-    # 临时实例调用 Made()(x) —— 被调者是构造/调用表达式，其静态类型若
-    # 是类实例同样走 __call__ vcall（不消耗中间值类型推断的特殊面）。
+    # Static class name when the callee is a class instance; "" = not the __call__ path.
+    # Temporary instance call Made()(x): the callee is a construction/call expression;
+    # if its static type is a class instance it also uses __call__ vcall.
     if fn0.kind == "CALL":
         bty_cc: str = ty_opt_strip(expr_type(m, env, fn0))
         if cls_find(m.imports, bty_cc) >= 0:
@@ -1081,7 +1075,7 @@ def instance_call_type(m: IrMod, env: Env, f: IrFn, fn0: Node) -> str:
                 return bty_ic
         return ""
     if fn0.kind == "BIN" and fn0.head == "Subscript":
-        # cov-class：类泛型下标 `C[int](...)` 是构造，不是实例 __call__。
+        # Generic class subscript `C[int](...)` is construction, not instance __call__.
         if len(fn0.kids) == 2 and is_name_expr(fn0.kids[0]):
             if cls_find(m.imports, head_args(fn0.kids[0].head)) >= 0:
                 return ""
@@ -1093,7 +1087,7 @@ def instance_call_type(m: IrMod, env: Env, f: IrFn, fn0: Node) -> str:
 
 
 def type_attr_target(fn0: Node) -> str:
-    # 类型名方法调用的接收者类型名（int/float/bytes）；"" = 不归此路径。
+    # Receiver type name of a type-name method call (int/float/bytes); "" = not this path.
     tb0: Node = fn0.kids[0]
     if is_name_expr(tb0):
         return type_value_name(head_args(tb0.head))
@@ -1101,9 +1095,9 @@ def type_attr_target(fn0: Node) -> str:
 
 
 def isinstance_unknown_probe(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # isinstance(unknown, 内建类型名) 的运行期标签探针（
-    # unknown 分支；契约口径 PYADAMAS_TYPE_TAGS=0）。
-    # 返回 -1 = 不归此路径（调用方走静态折叠/fail-closed）。
+    # Runtime tag probe for isinstance(unknown, builtin type name)
+    # (unknown branch; contract: PYADAMAS_TYPE_TAGS=0).
+    # Returns -1 = not this path (caller uses static folding/fail-closed).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 2:
         return -1
@@ -1129,9 +1123,9 @@ def isinstance_unknown_probe(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     obj: int = gen_expr(m, f, env, args[0])
     return e_call_rt(m, f, fnp, IR_BOOL, [obj])
 
-# ── B13：bool()/hex()/oct()/bin() 内建调用────
+# bool()/hex()/oct()/bin() builtin calls.
 def gen_to_bool(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
-    # convert_to(v, from, bool)：bool 恒等/big/complex/unknown 走 rt，其余一条 convert。
+    # convert_to(v, from, bool): bool identity/big/complex/unknown use rt, the rest one convert.
     if from_ty == IR_BOOL:
         return v
     if from_ty == "big":
@@ -1157,7 +1151,7 @@ def gen_builtin_bool(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
-    # hex/bin/oct：big→big_to_base、u64→uint_to_base、其余 coerce int→int_to_base。
+    # hex/bin/oct: big -> big_to_base, u64 -> uint_to_base, else coerce int -> int_to_base.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("hex/oct/bin argument count")
@@ -1169,15 +1163,15 @@ def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
     elif at == "u64":
         fn = "pa_uint_to_base"
     elif is_fixed_wide_ty(at):
-        # B02：窄定宽 → coerce 到 int（槽内已是规范值，无指令）→ 有符号版
-        # （uns 只有 U64 是 true）。
+        # Narrow fixed-width -> coerce to int (slot already holds canonical value, no instruction) -> signed
+        # variant (only U64 is unsigned).
         av = coerce(m, f, av, at, IR_INT)
         fn = "pa_int_to_base"
     elif at == IR_INT or at == IR_BOOL:
         fn = "pa_int_to_base"
     elif at == IR_FLOAT:
-        # 先 coerce（float→int 一条 convert）再发 const base
-        # （IR 指令序 expr → convert → const.int base → call）。
+        # Coerce first (float->int one convert) then emit const base
+        # (IR order: expr -> convert -> const.int base -> call).
         av = explicit_convert(m, f, av, at, IR_INT)
         fn = "pa_int_to_base"
     else:
@@ -1188,4 +1182,4 @@ def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
     return rv
 
 
-# ── B13：enumerate()（表达式形态 + for 头部直取特化）────────────────────
+# enumerate() (expression form plus for-header direct-take specialization).

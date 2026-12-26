@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# tools/netbench/check_rt.sh —— 不重建编译器验证运行期改动：
-# 用基线编译器把用例编成 .s，分别与 rt_base.o / rt_new.o 手动链接，
-# 在 M=1/3/8 下跑并逐字节比较输出（同时对照用例自带的 --- expect ---）。
-#   用法: check_rt.sh <outdir> [用例名...]
+# Verify runtime changes without rebuilding the compiler by linking .s against base and new rt.o.
+# Usage: check_rt.sh <outdir> [cases...]
 set -uo pipefail
 OUT=${1:?outdir}
 shift || true

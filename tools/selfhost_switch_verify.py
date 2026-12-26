@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""tools/selfhost_switch_verify.py —— 自举切换产物验收（canonical 逐字节 + e2e/io + tests/run 抽样）。
+"""tools/selfhost_switch_verify.py -- self-host switch artifact acceptance (canonical byte-for-byte + e2e/io + tests/run sample).
 
-口径/背景见 docs/arch/164-r72-selfhost-switch.md。由 tools/selfhost_switch.sh --verify 调用；
-只读 artifacts 目录（bin/pyadamas*、bin/rt.o、manifest.json）与仓库语料，产物写 --json。
+Behavior/background: docs/arch/164-r72-selfhost-switch.md. Invoked by tools/selfhost_switch.sh --verify;
+reads only the artifacts dir (bin/pyadamas*, bin/rt.o, manifest.json) and repo corpus; writes result to --json.
 
-三段：
-  [1] canonical -O0：seed canonical asm/IR 与 stage0 -O0「契约 env」逐字节对拍
-      （= M2/M4 的 canonical 口径；默认全量 tests/compiler/asm_cases，--quick 取子集）
-  [2] e2e/io：安装后 wrapper（bin/pyadamas）逐例 build+run，stdout+rc 与 CPython3 一致；
-      统计走自举 / 走回退（回退由 wrapper stderr 的「回退 C++ stage0」标记识别）
-  [3] tests/run 抽样：按 tests/run_tests.sh 的用例头开关构建（与
-      tools/selfhost_fallback_matrix.py 的 case_env 同源），默认安装 wrapper
-      （原生构建 + 自动回退）build+run vs 纯 stage0 同档 build+run，stdout+rc 必须一致。
-      自举/回退按 wrapper stderr 实际标记统计（回退含失败例并给出原因）；
-      wrapper/stage0 构建非零或超时一律列失败，不再记 skip/PASS。
-      输出不一致时两侧各自重跑一次，仍不稳定 → 记 nondet（不计 PASS）。
+Three parts:
+  [1] canonical -O0: seed canonical asm/IR vs reference -O0 under the "contract env" byte-for-byte
+      (default full tests/compiler/asm_cases, --quick takes a subset)
+  [2] e2e/io: installed wrapper (bin/pyadamas) build+run per case, stdout+rc matches CPython3;
+      counts self-hosted / fallback runs (fallback recognized by the wrapper stderr "fallback to reference" marker)
+  [3] tests/run sample: build per tests/run_tests.sh case-header switches (same source as
+      tools/selfhost_fallback_matrix.py case_env), default installed wrapper (native build + auto fallback)
+      build+run vs pure reference same level build+run; stdout+rc must match.
+      Self-host/fallback counted from actual wrapper stderr markers (fallback includes failed cases with a reason);
+      wrapper/reference build nonzero or timeout always fails, never recorded as skip/PASS.
+      On output mismatch both sides rerun once; still unstable -> nondet (not counted as PASS).
 
-退出码：0 全部 PASS；1 有用例失败；2 环境/参数错误。
+Exit codes: 0 all PASS; 1 any case failed; 2 environment/argument error.
 """
 
 import argparse
@@ -36,14 +36,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NL = chr(10)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from selfhost_refs import (  # noqa: E402  (tools/ 同目录模块)
+from selfhost_refs import (  # noqa: E402  (same-directory module in tools/)
     CONTRACT_ENV, RefBuildError, RefError, RefPack,
     clean_env as _refs_clean_env,
     contract_env as _refs_contract_env,
     pregen as _refs_pregen,
     seed_env as _refs_seed_env,
 )
-from selfhost_fallback_matrix import (  # noqa: E402  (用例头开关的唯一来源)
+from selfhost_fallback_matrix import (  # noqa: E402  (single source of case-header switches)
     base_env as _matrix_base_env,
     case_env as _matrix_case_env,
 )
@@ -104,7 +104,7 @@ def tail_bytes(data, n=300):
     return data[-n:]
 
 
-# ---- 产物清单 / 漂移检查 ----
+# ---- artifact manifest / drift check ----
 
 
 def load_artifacts(art_dir):
@@ -124,7 +124,7 @@ def load_artifacts(art_dir):
 
 
 def check_drift(paths):
-    """manifest 里登记的 sha 必须与实际文件一致（防止换 seed/换 stage0 后忘记重建）。"""
+    """manifest sha values must match actual files (prevents forgetting to rebuild after changing seed/reference)."""
     recs = []
     seed_rec = paths_shas(paths["seed"])
     stage0_rec = paths_shas(paths["stage0"])
@@ -154,11 +154,11 @@ def subset(cases, target):
     return list(cases)[::stride]
 
 
-# ---- [1] canonical -O0 逐字节 ----
+# ---- [1] canonical -O0 byte-for-byte ----
 
 
 def canonical_one(case, paths, tmpdir, refpack=None):
-    """返回 (ok, kind, detail)；kind: ok | asm_diff | ir_diff | seed_fail | as_fail | stage0_fail | stage0_ir_fail。"""
+    """Return (ok, kind, detail); kind: ok | asm_diff | ir_diff | seed_fail | as_fail | stage0_fail | stage0_ir_fail."""
     name = os.path.basename(case)
     d = os.path.join(tmpdir, name)
     os.makedirs(d, exist_ok=True)
@@ -204,7 +204,7 @@ def canonical_one(case, paths, tmpdir, refpack=None):
 
 
 def canonical_o2_one(case, paths, tmpdir, refpack=None):
-    """M4 口径信息项：pa -O2 asm vs stage0 -O2 asm（契约 env）。不参与 PASS/FAIL。"""
+    """Info item: pa -O2 asm vs reference -O2 asm (contract env). Not part of PASS/FAIL."""
     name = os.path.basename(case)
     d = os.path.join(tmpdir, name)
     os.makedirs(d, exist_ok=True)
@@ -275,7 +275,7 @@ def part_canonical_o2(paths, quick, jobs, refpack=None):
             "duration_s": round(time.time() - t0, 2)}
 
 
-# ---- [2] e2e / io（经安装布局 wrapper）----
+# ---- [2] e2e / io (through the installed-layout wrapper) ----
 
 
 def wrapper_fell_back(stderr):
@@ -337,14 +337,14 @@ def part_e2e(paths, quick, jobs):
             "failed_detail": details, "duration_s": round(time.time() - t0, 2)}, failed
 
 
-# ---- [3] tests/run 抽样：默认 wrapper（原生构建 + 回退）vs 纯 stage0 同档 ----
+# ---- [3] tests/run sample: default wrapper (native build + fallback) vs pure reference same level ----
 
 
 def case_run_env(case):
-    """用例级编译/运行环境：先剥继承的 PYADAMAS_*，再套 tests/run_tests.sh 头开关。
+    """Case-level compile/run environment: strip inherited PYADAMAS_* first, then apply tests/run_tests.sh header switches.
 
-    开关映射直接复用 tools/selfhost_fallback_matrix.py 的 case_env（唯一来源），
-    避免验证器与矩阵口径漂移（只读文件头 8 行，含 type-tags/lang-gaps/...）。
+    Switch mapping directly reuses case_env from tools/selfhost_fallback_matrix.py (single source),
+    avoiding drift between verifier and matrix (reads only the first 8 file header lines, including type-tags/lang-gaps/...).
     """
     env = _matrix_base_env()
     extra, flags = _matrix_case_env(case)
@@ -356,7 +356,7 @@ FALLBACK_MARK = "）→ 自动回退 C++ stage0"
 
 
 def fallback_reason(stderr):
-    """从默认 wrapper 的「自举路径不可用（原因）→ 自动回退」里取原因正文。"""
+    """Extract the reason text from the default wrapper's "self-host path unavailable (reason) -> auto fallback"."""
     text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
     start = text.find("自举路径不可用（")
     end = text.find(FALLBACK_MARK, start + 1) if start >= 0 else -1
@@ -366,7 +366,7 @@ def fallback_reason(stderr):
 
 
 def fallback_reason_tag(reason):
-    """把回退原因归成稳定短标签（用于计数；原文仍留在 fallback_detail）。"""
+    """Classify fallback reasons into stable short tags (for counting; original text stays in fallback_detail)."""
     if not reason:
         return "unknown"
     if "自举 check 拒绝" in reason:
@@ -403,15 +403,15 @@ def fallback_reason_tag(reason):
 
 
 def timed_out(proc):
-    """run() 的超时哨兵（CompletedProcess(124, b"", b"timeout")）。"""
+    """Timeout sentinel for run() (CompletedProcess(124, b"", b"timeout"))."""
     return proc.returncode == 124 and proc.stderr == b"timeout"
 
 
 def sample_one(case, opt, paths, tmpdir):
-    """单例：默认安装 wrapper（原生构建 + 自动回退）vs 纯 stage0 同档，stdout+rc 一致。
+    """Single case: default installed wrapper (native build + auto fallback) vs pure reference same level, stdout+rc match.
 
-    kind: ok | mismatch | nondet | wrapper_fail | stage0_build_fail | run_timeout。
-    fallback 来自 wrapper stderr 的实际回退标记；reason 为回退原因短标签。
+    kind: ok | mismatch | nondet | wrapper_fail | stage0_build_fail | run_timeout.
+    fallback comes from the wrapper stderr actual fallback marker; reason is a short fallback-reason tag.
     """
     name = os.path.basename(case)
     d = os.path.join(tmpdir, "%s-o%d" % (name, opt))
@@ -446,7 +446,7 @@ def sample_one(case, opt, paths, tmpdir):
                         detail="self=%s stage0=%s" % (timed_out(r1), timed_out(r2)))
         pair = (r1.returncode, r1.stdout, r2.returncode, r2.stdout)
         if r1.returncode or r2.returncode:
-            break  # 两侧同时崩溃也不是 PASS；不能靠重跑进入 nondet。
+            break  # Both sides crashing is still not PASS; do not let a rerun turn it into nondet.
         if attempt and pair != first:
             return dict(info, kind="nondet", detail="重跑不稳定")
         if r1.stdout == r2.stdout:
@@ -457,14 +457,14 @@ def sample_one(case, opt, paths, tmpdir):
 
 
 def summarize_sample_results(results):
-    """聚合单档结果；pass=交付一致（自举或回退），自举/回退按实际标记单列。"""
+    """Aggregate one level's results; pass=delivered match (self-hosted or fallback), self-host/fallback listed separately by actual markers."""
     ok = [r for r in results if r["kind"] == "ok"]
     mismatch = [r for r in results if r["kind"] == "mismatch"]
     nondet = [r for r in results if r["kind"] == "nondet"]
-    # 新的未知 kind 也必须报失败，不能被归成 SKIP。
+    # Any new unknown kind must also report failure, not be grouped as SKIP.
     hard = [r for r in results if r["kind"] not in ("ok", "nondet", "mismatch")]
     fallbacks = [r for r in results if r.get("fallback")]
-    # 「走自举」= 实际由自举产物跑过（含失败的 mismatch/nondet）；交付 PASS 另计。
+    # "self-hosted" = actually run by the self-hosted artifact (including failed mismatch/nondet); delivered PASS counted separately.
     selfhost = [r for r in results if not r.get("fallback")
                 and r["kind"] in ("ok", "mismatch", "nondet")]
     selfhost_pass = [r for r in ok if not r.get("fallback")]
@@ -534,10 +534,10 @@ def main():
     ap.add_argument("--no-tests-run", action="store_true", help="跳过 tests/run build+run 抽样")
     ap.add_argument("--tests-run-target", type=int, default=26,
                     help="tests/run 抽样目标例数（-O0；-O2 取一半；0 = 全量 767，验收/CI 用）")
-    # opt-in stage0 参考包（默认关闭；也可用 SELFHOST_SWITCH_REF_CACHE）
+    # opt-in reference pack (off by default; also via SELFHOST_SWITCH_REF_CACHE)
     ap.add_argument("--cache", "--ref-cache", dest="ref_cache", default=None,
                     help="stage0 参考包缓存目录（验证模式 opt-in；预生成模式同 --cache）")
-    # 直接 CLI 预生成模式（供 tools/selfhost_asm_diff.sh 消费；继承 shell 环境）
+    # direct CLI pregen mode (for tools/selfhost_asm_diff.sh; inherits the shell env)
     ap.add_argument("--stage0", help="预生成模式的 stage0 路径")
     ap.add_argument("--cases", help="预生成模式：用例目录（顶层 *.py）")
     ap.add_argument("--out", help="预生成模式：输出目录（<basename>.ir/.asm）")
@@ -620,7 +620,7 @@ def main():
             st["hit"], st["miss"], st["built"], st["uncacheable"], st["corrupt"]))
     if failed1:
         say("      诊断: " + ", ".join(failed1[:20]))
-        # 仅输出格式不同不判失败。种子、参考和汇编器必须实际成功。
+        # Output format differences alone do not fail. Seed, reference, and assembler must actually succeed.
         if set(d1["fail_kinds"]) - {"asm_diff", "ir_diff"}:
             ok = False
 

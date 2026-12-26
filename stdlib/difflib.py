@@ -1,21 +1,26 @@
-"""difflib —— 序列比对与文本 diff（纯 pyadamas 源码，stdlib3）。
+"""Sequence matching and text diffs.
 
-覆盖 SequenceMatcher（find_longest_match / get_matching_blocks /
-get_opcodes / get_grouped_opcodes / ratio / quick_ratio /
-real_quick_ratio / set_seqs / set_seq1 / set_seq2）、get_close_matches、
-unified_diff / ndiff 与 Match。
+Implements SequenceMatcher (find_longest_match, get_matching_blocks,
+get_opcodes, get_grouped_opcodes, ratio, quick_ratio, real_quick_ratio,
+set_seqs, set_seq1, set_seq2), get_close_matches, unified_diff, context_diff,
+ndiff, restore and Match.
 
-语义边界（轻量标尺，见 docs/stdlib-batch3.md）：
-- SequenceMatcher 的 a/b 先转成统一序列（str 按码点拆、list 原样）；
-  元素按值比较/哈希（pa 的 dict 键语义），junk 函数（isjunk 非 None）会
-  通过 unknown 函数值调用；autojunk 的 popular 元素剔除同 CPython；
-- unified_diff / get_grouped_opcodes 返回 list（CPython 是生成器）；
-  unified_diff 的内容行只加前缀、不补 lineterm（同 CPython），lineterm 仅用于
-  文件头与 @@ 行；
-- get_close_matches 收 list[str]，内部用 SequenceMatcher 比值；
-- context_diff / restore / IS_LINE_JUNK / IS_CHARACTER_JUNK 已补；
-- ndiff 仍是最小子集：按 SequenceMatcher opcodes 输出 '- '/' + '/'  ' 前缀行，
-  不做 CPython 的 '? ' 行内字符级提示（_qformat）；Differ 类不做。
+Known limits of the pyadamas representation:
+- SequenceMatcher first converts a and b to a common sequence (str is split by
+  code point, list is taken as is) and compares and hashes elements by value,
+  which is pa's dict key semantics. A junk function (isjunk other than None) is
+  called through an unknown function value, and autojunk drops popular elements
+  exactly as CPython does.
+- unified_diff and get_grouped_opcodes return lists where CPython returns
+  generators. unified_diff prefixes content lines without appending lineterm
+  (as CPython does); lineterm is used only for the file headers and @@ lines.
+- get_close_matches takes list[str] and ranks candidates by SequenceMatcher
+  ratios.
+- IS_LINE_JUNK and IS_CHARACTER_JUNK are provided, and restore rebuilds either
+  side from an ndiff-style delta.
+- ndiff is still a minimal subset: it follows the SequenceMatcher opcodes and
+  emits '  ', '- ' and '+ ' lines, skipping CPython's '? ' intra-line hints
+  (_qformat). The Differ class is not provided.
 """
 
 
@@ -38,7 +43,7 @@ def _indices(d: dict[unknown, list[int]], k: unknown) -> list[int]:
 
 
 class Match:
-    """一段匹配：a[i:a.size] == b[j:j+size]。"""
+    """One matching block: a[a:a.size] == b[b:b.size]."""
 
     a: int
     b: int
@@ -67,7 +72,7 @@ class Match:
 
 
 class SequenceMatcher:
-    """两个序列的最长匹配块/编辑操作。"""
+    """Longest matching blocks and edit operations for two sequences."""
 
     isjunk: unknown
     a: list[unknown]
@@ -176,8 +181,8 @@ class SequenceMatcher:
                     bestsize = k
             j2len = newj2len
             i += 1
-        # 先向两侧扩「非 junk」，再扩「两侧相同的 junk」（同 CPython：只查
-        # b 侧是不是 junk）
+        # Extend over non-junk on both sides first, then over equal junk on
+        # both sides (as in CPython: only the b side is tested for junk)
         while besti > alo and bestj > blo:
             if self._is_junk(b[bestj - 1]):
                 break
@@ -379,7 +384,7 @@ def _ratio_pair(a: unknown, b: unknown) -> float:
 
 def get_close_matches(word: str, possibilities: list[str], n: int = 3,
                       cutoff: float = 0.6) -> list[str]:
-    """在 possibilities 里挑与 word 最像的 n 个（比值 >= cutoff）。"""
+    """Pick the n candidates most similar to word, above cutoff."""
     if n <= 0:
         return []
     best_r: list[float] = []
@@ -388,7 +393,8 @@ def get_close_matches(word: str, possibilities: list[str], n: int = 3,
     while i < len(possibilities):
         r = _ratio_pair(word, possibilities[i])
         if r >= cutoff:
-            # 同 CPython 的 (ratio, index) 堆口径：同分时 index 大的排前面
+            # Same (ratio, index) heap rule as CPython: on a tie the larger
+            # index ranks first
             pos = -1
             k = 0
             while k < len(best_r):
@@ -426,7 +432,7 @@ def unified_diff(a: list[str], b: list[str], fromfile: str = "",
                  tofile: str = "", fromfiledate: str = "",
                  tofiledate: str = "", n: int = 3,
                  lineterm: str = "\n") -> list[str]:
-    """两个行序列的 unified diff（返回行列表）。"""
+    """Unified diff of two line sequences, returned as a list of lines."""
     out: list[str] = []
     sm = SequenceMatcher(None, a, b)
     groups = sm.get_grouped_opcodes(n)
@@ -446,8 +452,9 @@ def unified_diff(a: list[str], b: list[str], fromfile: str = "",
             i2 = code[2]
             j1 = code[3]
             j2 = code[4]
-            # 内容行只加前缀，不补 lineterm（同 CPython：调用方给的 a/b
-            # 行自己带换行符时输出才带换行）
+            # Content lines only get a prefix; lineterm is not appended (as in
+            # CPython, the output carries newlines only when the caller's a/b
+            # lines do)
             if tag == "equal":
                 i = i1
                 while i < i2:
@@ -473,11 +480,12 @@ def _date_suffix(date: str) -> str:
 
 
 def ndiff(a: list[str], b: list[str], lineterm: str = "\n") -> list[str]:
-    """逐行 ndiff（最小子集：不做 '? ' 行内字符级提示）。
+    """Line-by-line ndiff, a minimal subset without '? ' intra-line hints.
 
-    返回行列表（CPython 返回生成器）。每行前缀 '  '（相同）/ '- '（删除）/
-    '+ '（插入）。lineterm 只作用于 '? ' 提示行，本子集不生成提示行，
-    因此 lineterm 参数只保留接口兼容。
+    Returns a list of lines (CPython returns a generator). Each line is
+    prefixed with '  ' (equal), '- ' (delete) or '+ ' (insert). lineterm only
+    applies to '? ' hint lines, which this subset never emits, so the parameter
+    is kept for interface compatibility alone.
     """
     out: list[str] = []
     sm = SequenceMatcher(None, a, b)
@@ -493,12 +501,12 @@ def ndiff(a: list[str], b: list[str], lineterm: str = "\n") -> list[str]:
                 out.append("  " + a[i])
                 i += 1
         else:
-            # replace / delete：先输出 '- ' 行
+            # replace / delete: emit the '- ' lines first
             i = i1
             while i < i2:
                 out.append("- " + a[i])
                 i += 1
-            # replace / insert：再输出 '+ ' 行
+            # replace / insert: then emit the '+ ' lines
             j = j1
             while j < j2:
                 out.append("+ " + b[j])
@@ -519,7 +527,7 @@ def context_diff(a: list[str], b: list[str], fromfile: str = "",
                   tofile: str = "", fromfiledate: str = "",
                   tofiledate: str = "", n: int = 3,
                   lineterm: str = "\n") -> list[str]:
-    """两个行序列的 context diff（返回行列表）。"""
+    """Context diff of two line sequences, returned as a list of lines."""
     out: list[str] = []
     started: bool = False
     sm = SequenceMatcher(None, a, b)
@@ -566,7 +574,7 @@ def context_diff(a: list[str], b: list[str], fromfile: str = "",
 
 
 def restore(delta: list[str], which: int) -> list[str]:
-    """从 ndiff/Differ 输出里恢复原始/修改后的行列表（which=1/2）。"""
+    """Rebuild the original (which=1) or modified (which=2) lines."""
     if which != 1 and which != 2:
         raise ValueError("unknown delta choice (must be 1 or 2): " + repr(which))
     wanted: str = "- "

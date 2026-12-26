@@ -1,12 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_pymodcls.py ——新增段（纯 Python stdlib 模块类：布局/方法表/降级）。
-# 顺序契约：lower_pymod.py → lower_pymodcls.py → lower_natcls.py → lower_expr.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def pymodcls_import_mod_of(imports_ctx: PyImportContext, stmts: list[Node], bind: str) -> str:
-    # 当前模块源码里 import ... [as bind] 绑定的模块名（含相对模块规范化）。
+    # Module name bound by import ... [as bind] in the current module source (including relative normalization).
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -51,7 +47,7 @@ def pymodcls_import_mod_of(imports_ctx: PyImportContext, stmts: list[Node], bind
 
 
 def pymodcls_base_key_of(imports_ctx: PyImportContext, mod: str, stmts: list[Node], b: Node) -> str:
-    # 类基类表达式 → 全局类键 mod.Cls；支持同模块类、模块别名类、from-import 类。
+    # Class base expression -> global class key mod.Cls; supports same-module, module-alias, and from-import classes.
     if is_name_expr(b):
         bn: str = head_args(b.head)
         if pymodcls_find(imports_ctx, pymodcls_key(mod, bn)) >= 0:
@@ -87,8 +83,8 @@ def pymodcls_base_key_of(imports_ctx: PyImportContext, mod: str, stmts: list[Nod
 
 
 def pymodcls_enum_base_of(imports_ctx: PyImportContext, stmts: list[Node], b: Node) -> bool:
-    # 基类表达式是否是 enum 模块的 Enum（from enum import Enum [as E] 或
-    # import enum 后的 enum.Enum）。枚举类走专门的编译期类语义。
+    # Whether base expression is the enum module's Enum (from enum import Enum [as E] or
+    # enum.Enum after import enum). Enum classes use dedicated compile-time class semantics.
     if is_name_expr(b):
         bn: str = head_args(b.head)
         i: int = 0
@@ -119,7 +115,7 @@ def pymodcls_enum_base_of(imports_ctx: PyImportContext, stmts: list[Node], b: No
 
 
 def pymodcls_reserve_chain_slots(imports_ctx: PyImportContext, mod: str, pci: int) -> None:
-    # 提取模块接口时同步本地编译器的导入基类槽预留（含精确槽号/空槽位）。
+    # While extracting module interfaces, reserve imported base slots identically (exact slots/empty slots).
     for c in pymodcls_mro_list(imports_ctx, pci):
         layout: PyClassLayout = imports_ctx.layouts[c]
         for k in range(layout.method_start, layout.method_start + layout.method_count):
@@ -143,7 +139,7 @@ def pymodcls_load_bases(imports_ctx: PyImportContext, mod: str, stmts: list[Node
 
 
 def pymodcls_scan(imports_ctx: PyImportContext, mod: str, stmts: list[Node]) -> None:
-    # 入口（pymod_extract 在登记类名后调用）：先建类表，再逐类抽方法/字段。
+    # Entry (called by pymod_extract after registering class names): build class table, then extract methods/fields per class.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -172,7 +168,7 @@ def pymodcls_scan(imports_ctx: PyImportContext, mod: str, stmts: list[Node]) -> 
                         if parent < 0:
                             bad = 1
                 k += 1
-            # 先解析基类再发布类身份，允许 class Parent(Parent)。
+            # Resolve bases before publishing class identity so class Parent(Parent) is allowed.
             layout: PyClassLayout = PyClassLayout(mod, nm, st, parent)
             layout.unsupported = bad
             layout.is_exc = exc
@@ -185,7 +181,7 @@ def pymodcls_scan(imports_ctx: PyImportContext, mod: str, stmts: list[Node]) -> 
                 imports_ctx.layout_index[layout.key] = ci
             imports_ctx.layouts.append(layout)
         i += 1
-    # 第二遍：类体（方法槽按类定义序 + 方法书写序分配，与 stage0 typecheck 一致）
+    # Pass 2: class bodies (method slots allocated by class definition order then method source order, matching typecheck)
     i = 0
     while i < len(stmts):
         st = stmts[i]
@@ -210,7 +206,7 @@ def pymodcls_base_ci(imports_ctx: PyImportContext, ci: int) -> int:
 
 
 def pymodcls_finalize(imports_ctx: PyImportContext) -> None:
-    # 基类链收尾：异常传播、字段数前缀、富异常判定、类型名索引。
+    # Finalize base chains: exception propagation, field-count prefix, rich exception check, type-name index.
     for i in range(len(imports_ctx.layouts)):
         pymodcls_implicit_layout(imports_ctx, i)
     for ci, layout in enumerate(imports_ctx.layouts):
@@ -224,7 +220,7 @@ def pymodcls_finalize(imports_ctx: PyImportContext) -> None:
             layout.field_base = base.field_base + len(base.fields)
         if layout.is_exc == 1 and (layout.fields or layout.method_count > 0):
             layout.rich = 1
-        # -1 未登记，-2 同名歧义；多次扫描不清除歧义。
+        # -1 unregistered, -2 ambiguous same name; repeated scans do not clear ambiguity.
         old: int = imports_ctx.short_names.get(layout.name, -1)
         if old == -1:
             imports_ctx.short_names[layout.name] = ci
@@ -235,9 +231,9 @@ def pymodcls_finalize(imports_ctx: PyImportContext) -> None:
             item.dynamic = pymodcls_dyn_scan_class(imports_ctx, index)
 
 
-# ── 查询 ───────────────────────────────────────────────────────────
+# Queries.
 def pymodcls_type(mod: str, name: str) -> str:
-    # 标准库接口使用既有的公开短类型名；用户类以定义模块区分身份。
+    # Stdlib interfaces use existing public short type names; user classes are identified by defining module.
     if mod in PY_MODULE_PATHS:
         return name
     return pymodcls_key(mod, name)
@@ -261,7 +257,7 @@ def pymodcls_is_exc_ty(imports_ctx: PyImportContext, ty: str) -> bool:
 
 
 def pymodcls_method_row(imports_ctx: PyImportContext, ci: int, name: str) -> int:
-    # 沿单继承链找方法（子类覆盖优先）；kind 过滤由调用方做。
+    # Find method along the single-inheritance chain (subclass overrides first); kind filtering is the caller's job.
     cur: int = ci
     while cur >= 0:
         layout: PyClassLayout = imports_ctx.layouts[cur]
@@ -282,7 +278,7 @@ def pymodcls_ctor_row(imports_ctx: PyImportContext, ci: int) -> int:
 
 
 def pymodcls_field_off(imports_ctx: PyImportContext, ci: int, name: str) -> int:
-    # 字段偏移：基类字段在前；返回字节偏移（stage0 布局 = 8*(1+字段下标)）。
+    # Field offset: base fields first; returns byte offset (layout = 8*(1+field index)).
     cur: int = ci
     while cur >= 0:
         layout: PyClassLayout = imports_ctx.layouts[cur]
@@ -346,7 +342,7 @@ def pymodcls_method_ret(imports_ctx: PyImportContext, ci: int, name: str) -> str
     r: int = pymodcls_method_row(imports_ctx, ci, name)
     if r >= 0:
         return imports_ctx.methods[r].signature.ret
-    # 方法静态表缺失：__getattribute__/__getattr__ 返回可调用值（动态方法）。
+    # Static method table missing: __getattribute__/__getattr__ return a callable value (dynamic method).
     dt: str = ""
     if pymodcls_hook_row(imports_ctx, ci, "__getattribute__") >= 0:
         dt = pymodcls_hook_ret(imports_ctx, ci, "__getattribute__")
@@ -390,15 +386,15 @@ def pymodcls_exc_name_of_binding(imports_ctx: PyImportContext, nm: str) -> str:
     return imports_ctx.layouts[ci].key
 
 
-# ── 降级：实参绑定（stage0 bind_args 同口径）──────────────────────
+# Lowering: argument binding (same conventions as bind_args).
 def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
                        signature: PyFunctionSignature, diag: str) -> list[int]:
     params: list[str] = signature.params
     defs: list[str] = signature.defaults
     pnames: list[str] = signature.names
-    # 变长模块类方法（*args/**kwargs）走标准 meth_bind_args（stage0
-    # bind_args 同口径：位置/仅关键字在前，*args 打包表、**kwargs 字典在后）。
-    # 无变长的旧路径保持原样（IR 逐字节不变）。
+    # Variadic module class methods (*args/**kwargs) use standard meth_bind_args (same as
+    # bind_args: positional/keyword-only first, then *args list and **kwargs dict).
+    # The legacy non-variadic path stays unchanged (byte-identical IR).
     has_va: int = 0
     has_kw: int = 0
     npos_fixed: int = 0
@@ -406,7 +402,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
     i0: int = 0
     while i0 < len(params):
         p0: str = params[i0]
-        # 注意：单独的 "*" 是**仅关键字分隔标记**（不是 *args）。
+        # Note: a lone "*" is the keyword-only separator (not *args).
         if p0 == "*":
             seen_star = True
             i0 += 1
@@ -447,7 +443,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         vals.append(-1)
         hasv.append(0)
         i += 1
-    # Pass A1：位置实参按书写顺序求值（coerce 到形参类型）。
+    # Pass A1: evaluate positional args in source order (coerce to parameter types).
     pos: int = 0
     while pos < len(args):
         pty: str = params[pos]
@@ -456,14 +452,14 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         aty: str = expr_type(m, env, args[pos])
         av: int = gen_expr(m, f, env, args[pos])
         m.expect = exp_pd
-        # 535：unknown 形参也必须 coerce（float 实参要 pa_any_from_f64
-        # 装箱，否则 double 位模式会当整数传进 unknown 域）；非 float 直通。
+        # unknown params must also coerce (float args need pa_any_from_f64 boxing, else double
+        # bit patterns pass as ints into the unknown domain); non-float passes through.
         if aty != pty:
             av = bind_value_arg(m, f, env, args[pos], av, aty, pty, pnames[pos] in signature.dynamic_lists)
         vals[pos] = av
         hasv[pos] = 1
         pos += 1
-    # Pass A2：关键字实参按书写顺序求值。
+    # Pass A2: evaluate keyword args in source order.
     j: int = 0
     while j < len(kw_name):
         pi: int = -1
@@ -486,7 +482,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         vals[pi] = av2
         hasv[pi] = 1
         j += 1
-    # Pass B：缺省按形参序补 const（stage0 bind_args 第二遍）。
+    # Pass B: fill missing args with consts in parameter order (bind_args pass 2).
     argv: list[int] = []
     i = 0
     while i < len(params):
@@ -513,13 +509,14 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
     params: list[str] = signature.params
     defs: list[str] = signature.defaults
     pnames: list[str] = signature.names
-    # 变长模块类方法的实参绑定（stage0 bind_args 同口径）：
-    #   * 位置/仅关键字形参按源码序绑定（缺省按形参序补 const）；
-    #   * 多余的位置实参打包进 *args 的 list[T]（未收到实参也要传空表）；
-    #   * 未知关键字实参进 **kwargs 的 dict[str,T]（未收到也要传空字典）；
-    #   * 出参数序 = **源码序**（pos -> *args -> kwonly -> **kwargs）：模块类
-    #     方法体由本编译器按源码序编译（lower_decl.abi_param_names），调用点
-    #     必须与之一致；stage0 的 pos->kwonly->*args->kwargs 只用于 canonical。
+    # Variadic module class method argument binding (same as bind_args):
+    #   * positional/keyword-only params bound in source order (missing filled with consts);
+    #   * extra positional args packed into *args list[T] (empty list when none);
+    #   * unknown keyword args go into **kwargs dict[str,T] (empty dict when none);
+    #   * outgoing parameter order = source order (pos -> *args -> kwonly -> **kwargs):
+    #     module class bodies are compiled by this compiler in source order
+    #     (lower_decl.abi_param_names), so call sites must match; the reference
+    #     pos->kwonly->*args->kwargs order is only for canonical output.
     args: list[Node] = maybe_grp(n, "args:")
     kw_name: list[str] = []
     kw_node: list[Node] = []
@@ -530,7 +527,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
             kw_name.append(lab[8:len(lab) - 1])
             kw_node.append(n.groups[i].kids[0])
         i += 1
-    # 形参表分段：位置/仅关键字（源码序）、*args、**kwargs。
+    # Parameter list sections: positional/keyword-only (source order), *args, **kwargs.
     pos_params: list[str] = []
     pos_defs: list[str] = []
     pos_names: list[str] = []
@@ -569,7 +566,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
         vals.append(-1)
         hasv.append(0)
         i += 1
-    # 位置实参：先填满固定位置形参，其余进 *args 打包表。
+    # Positional args: fill fixed positional params first, the rest go into *args.
     pos: int = 0
     vlist: int = -1
     lty: str = "list[" + vty + "]"
@@ -598,7 +595,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
             pos += 1
             continue
         unsup(diag + ": too many positional arguments")
-    # 关键字实参：按名字绑到形参；未绑定的进 **kwargs。
+    # Keyword args: bind by name to params; unbound ones go into **kwargs.
     kwd: int = -1
     kdty: str = "dict[str, " + kty + "]"
     j: int = 0
@@ -634,7 +631,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
             j += 1
             continue
         unsup(diag + ": unknown keyword argument " + kw_name[j])
-    # 缺省按形参序补 const（stage0 bind_args 第二遍），再按源码序输出：
+    # Fill missing args with consts in parameter order (bind_args pass 2), then emit in source order:
     # pos -> *args -> kwonly -> **kwargs。
     argv: list[int] = []
     i = 0
@@ -670,7 +667,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
 
 
 def pymod_kw_empty(m: IrMod, f: IrFn, kdty: str, kty: str) -> int:
-    # **kwargs 打包字典（无实参也要传空字典；stage0 bind_args 的 kwargs 口径）。
+    # **kwargs packing dict (pass an empty dict when no args; matches bind_args kwargs).
     d1: int = e_const_int(m, f, 1)
     d2: int = e_const_int(m, f, 1)
     d3: int = e_const_int(m, f, own_kind_of(m.imports, kty))
@@ -682,8 +679,8 @@ def pymod_kw_empty(m: IrMod, f: IrFn, kdty: str, kty: str) -> int:
 
 
 def rc_method_result(m: IrMod, f: IrFn, v: int, ret: str) -> None:
-    # stage0 def_heap：用户调用返回的确定堆值进临时栈并登记 fresh；unknown 走
-    # 保守 RcTempUnknown（不进 fresh）。
+    # def_heap: definite heap results from user calls go to temp stack and are marked fresh;
+    # unknown uses conservative RcTempUnknown (not fresh).
     if ret == "unknown":
         rc_temp_push_unknown(m, f, v)
         return
@@ -691,7 +688,7 @@ def rc_method_result(m: IrMod, f: IrFn, v: int, ret: str) -> None:
         rc_temp_push(m, f, v)
 
 
-# ── 降级：构造 / 方法 / 属性 ───────────────────────────────────────
+# Lowering: constructors / methods / attributes.
 def pymodcls_ctor_ty(imports_ctx: PyImportContext, ci: int) -> str:
     row: int = pymodcls_ctor_row(imports_ctx, ci)
     if row < 0:
@@ -702,7 +699,7 @@ def pymodcls_ctor_ty(imports_ctx: PyImportContext, ci: int) -> str:
 
 
 def pymodcls_enum_of_class_ty(imports_ctx: PyImportContext, ty: str) -> int:
-    # 静态类型文本 type[C] → 模块枚举类下标；-1 = 不是模块枚举类对象。
+    # Static type text type[C] -> module enum class index; -1 means not a module enum class object.
     if not ty.startswith("type[") or len(ty) < 7 or ty[len(ty) - 1] != "]":
         return -1
     cn: str = ty[5:len(ty) - 1]
@@ -741,8 +738,8 @@ def pymodcls_gen_for_enum(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 
 def pymodcls_enum_by_value(m: IrMod, f: IrFn, ci: int, arg: int) -> int:
-    # 跨模块枚举按值反查：逐成员读定义模块 __pa_cattr_<C>_<M> 全局并比较
-    # value 字段（本地枚举 lower_enum_by_value 的同口径）。
+    # Cross-module enum reverse lookup by value: read defining module __pa_cattr_<C>_<M>
+    # globals per member and compare value fields (same as local lower_enum_by_value).
     end: int = fn_new_block(f, "enum.end")
     tmp: int = fn_slot_new(f, m.imports.layouts[ci].ty)
     i: int = 0

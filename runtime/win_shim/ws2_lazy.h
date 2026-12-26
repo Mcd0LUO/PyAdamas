@@ -1,8 +1,4 @@
-// runtime/win_shim/ws2_lazy.h —— 懒加载 ws2_32.dll。
-// 运行期大量对象都会经由 builtins 表被链接进每个可执行文件；若直接引用
-// Winsock 符号，PE 导入表会静态带上 WS2_32.dll（空程序启动成本 +2.4M cycles）。
-// 这里只在首次真正用到网络/等待 socket 时 LoadLibraryW + GetProcAddress，
-// 调用点通过 pa_wsa_* 薄封装进入函数表。
+// Lazy-load ws2_32.dll on first socket/wait use so static PE imports avoid WS2_32.dll.
 #pragma once
 
 #include <winsock2.h>

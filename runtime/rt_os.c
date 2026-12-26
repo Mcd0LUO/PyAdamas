@@ -1,4 +1,3 @@
-// rt_os.c —— os 模块：目录与文件系统操作
 #include "rt_internal.h"
 
 #include <dirent.h>
@@ -185,7 +184,7 @@ int64_t pa_os_cpu_count(void) {
     return n > 0 ? (int64_t)n : 1;
 }
 
-/* os.path.join：POSIX 按 '/'，Windows 兼容 '/'、'\\' 与盘符（优先沿用已存在的分隔符）。 */
+/* os.path.join: '/' on POSIX; Windows handles '/', '\\', and drive prefixes. */
 PyAdamasStr* pa_os_path_join(PyAdamasList* parts) {
     size_t cap = 64, len = 0;
     char* out = (char*)malloc(cap);
@@ -263,8 +262,7 @@ int64_t pa_os_path_isfile(PyAdamasStr* path) {
 #endif
 }
 
-/* os.path.isabs：Win64 逐字符对齐 CPython 3.14 ntpath.isabs（前 3 个码点把 '/' 归一为 '\' 后，
-   要求第 2 码点 ':' 且第 3 码点分隔符，或前两个码点都是分隔符）；POSIX 看首字节 '/'。 */
+/* os.path.isabs: Windows matches CPython ntpath.isabs; POSIX checks leading '/'. */
 int64_t pa_os_path_isabs(PyAdamasStr* s) {
     if (!s || s->len <= 0) return 0;
 #if defined(_WIN32)
@@ -282,8 +280,7 @@ int64_t pa_os_path_isabs(PyAdamasStr* s) {
 #endif
 }
 
-/* os.path.commonprefix：最长公共前缀；s->len 是 UTF-8 字节数，字节前缀回退到
-   UTF-8 码点首字节边界即可避免把多字节汉字/emoji 切半个。 */
+/* os.path.commonprefix: back off to a UTF-8 code-point leading byte so multibyte chars are not split. */
 PyAdamasStr* pa_os_path_commonprefix(PyAdamasList* paths) {
     if (!paths || paths->len == 0) return str_new("", 0);
     PyAdamasStr* first = (PyAdamasStr*)paths->data[0];
@@ -299,13 +296,12 @@ PyAdamasStr* pa_os_path_commonprefix(PyAdamasList* paths) {
     return str_new(first->data, n);
 }
 
-/* ── os 扩展：目录枚举、环境变量 ─────────────────────────────── */
 
 PyAdamasList* pa_os_listdir(PyAdamasStr* path) {
     DIR* d = opendir(path->data);
     if (!d) os_raise("listdir", errno);
     PyAdamasList* out = pa_list_new(0, 1);
-    /* 目录项多时循环里的 str_new 必然会撞上主收集；out 只在 C 局部变量里。 */
+    /* Pin out across str_new allocations inside directory loop. */
     pa_gc_pin(out);
     struct dirent* e;
     while ((e = readdir(d)) != NULL) {
@@ -331,14 +327,12 @@ PyAdamasStr* pa_os_getenv(PyAdamasStr* name, PyAdamasStr* def) {
     return res;
 #else
     const char* v = getenv(name->data);
-    // 0.952：没给 default 时返回 NULL（None）。堆类型的 None 就是 NULL 指针，
-    // 与空串（非 NULL）可区分 —— 这是 None/0 分家在堆类型上的那一半。
+    // Return NULL (None) when default is omitted so None is distinct from "".
     if (!v) return def ? str_new(def->data, def->len) : NULL;
     return str_new(v, (int64_t)strlen(v));
 #endif
 }
 
-/* ── os.path 文本处理 ────────────────────────────────────────── */
 
 static int64_t last_slash(const char* p, int64_t n) {
 #if defined(_WIN32)
@@ -358,7 +352,7 @@ PyAdamasStr* pa_os_path_basename(PyAdamasStr* s) {
     return str_new(s->data + i + 1, s->len - i - 1);
 }
 
-/* posixpath：去掉 head 末尾的分隔符，但纯根目录（及 Windows 盘符根）原样保留。 */
+/* Strip trailing separators from head unless it is a pure root (or Windows drive root). */
 static int64_t path_head_len(const char* path, int64_t end) {
     int64_t n = end;
 #if defined(_WIN32)
@@ -386,14 +380,13 @@ PyAdamasList* pa_os_path_splitext(PyAdamasStr* s) {
         }
     int64_t cut = s->len;
     if (dot > sep) {
-        // basename 里点号前面必须还有非点字符，".bashrc" 不算扩展名
+        // Leading dots only (e.g. ".bashrc") are not file extensions.
         int64_t k = sep + 1;
         while (k < dot && s->data[k] == '.') ++k;
         if (k < dot) cut = dot;
     }
     PyAdamasList* out = pa_list_new(2, 1);
-    /* 三次分配：out、root、ext 依次是「只在本帧 C 局部变量里」的对象，
-       后一次分配触发主收集时前一个必须已经在根上。 */
+    /* Root each allocated object across subsequent allocations in splitext. */
     pa_gc_pin(out);
     PyAdamasStr* root = str_new(s->data, cut);
     pa_gc_pin(root);
@@ -523,7 +516,7 @@ PyAdamasStr* pa_os_path_abspath(PyAdamasStr* s) {
     joined[cl + 1 + (size_t)s->len] = 0;
     PyAdamasStr* tmp = str_new(joined, (int64_t)(cl + 1 + (size_t)s->len));
     free(joined);
-    /* normpath 内部还要分配；tmp 只在本帧 C 局部变量里。 */
+    /* Pin tmp across normpath allocation. */
     pa_gc_pin(tmp);
     PyAdamasStr* out = pa_os_path_normpath(tmp);
     pa_gc_unpin(tmp);
@@ -532,7 +525,7 @@ PyAdamasStr* pa_os_path_abspath(PyAdamasStr* s) {
 #endif
 }
 
-/* os.path.relpath(path, start=".")：CPython 口径（两边先 abspath 归一化，再按组件找公共前缀）。 */
+/* os.path.relpath(path, start="."): normalize both via abspath and drop common components. */
 PyAdamasStr* pa_os_path_relpath(PyAdamasStr* path, PyAdamasStr* start) {
     if (!path || path->len == 0) pa_raise_c("ValueError", "no path specified");
     int start_owned = 0;
@@ -613,7 +606,7 @@ PyAdamasStr* pa_os_path_relpath(PyAdamasStr* path, PyAdamasStr* start) {
         ++common;
     }
 
-    /* 结果 = "../" × (sn-common) + path 的剩余组件；空结果按 CPython 返回 "."。 */
+    /* Empty relative result returns "." (CPython semantics). */
     int64_t need = 2;
     for (int64_t c = common; c < sn; ++c) need += 3;
     for (int64_t c = common; c < pn; ++c) need += pln[c] + 1;
@@ -650,7 +643,7 @@ PyAdamasStr* pa_os_path_expanduser(PyAdamasStr* s) {
     if (s->len == 0 || s->data[0] != '~') return str_new(s->data, s->len);
     int64_t i = 1;
     while (i < s->len && !os_is_sep(s->data[i])) ++i;
-    if (i != 1) return str_new(s->data, s->len);  // ~user 暂不支持
+    if (i != 1) return str_new(s->data, s->len);  // ~user not supported
     const char* home = getenv("HOME");
 #if defined(_WIN32)
     char win_home[MAX_PATH * 3];
@@ -678,7 +671,6 @@ PyAdamasStr* pa_os_path_expanduser(PyAdamasStr* s) {
     return out;
 }
 
-/* ── 补充的常用项 ───────────────────────────────────────────── */
 
 int64_t pa_os_getpid(void) { return (int64_t)getpid(); }
 
@@ -694,7 +686,7 @@ int64_t pa_os_umask(int64_t mask) {
 #endif
 }
 
-/* os.urandom(n)：POSIX 读 /dev/urandom；Windows 走 RtlGenRandom。 */
+/* os.urandom(n): /dev/urandom on POSIX, RtlGenRandom on Windows. */
 PyAdamasStr* pa_os_urandom(int64_t n) {
     if (n < 0) pa_raise_c("ValueError", "negative argument not allowed");
     PyAdamasStr* s = str_alloc_raw(n);
@@ -721,7 +713,6 @@ PyAdamasStr* pa_os_urandom(int64_t n) {
     return str_seal_n(s, n);
 }
 
-/* os.strerror(code)：strerror(3) 的文本。 */
 PyAdamasStr* pa_os_strerror(int64_t code) {
     const char* m = strerror((int)code);
     if (!m) m = "Unknown error";
@@ -767,8 +758,7 @@ int64_t pa_os_access(PyAdamasStr* path, int64_t mode) {
 #endif
 }
 
-/* makedirs：逐级创建。中间层已存在直接跳过；最后一级已存在时，只有
-   exist_ok 为真才不报错（和 CPython 一致）。 */
+/* Create parent directories recursively; ignore existing leaf only when exist_ok is set. */
 void pa_os_makedirs(PyAdamasStr* path, int64_t exist_ok) {
     int64_t n = path->len;
     if (n == 0) pa_raise_c("FileNotFoundError", "No such file or directory");
@@ -851,7 +841,6 @@ double pa_os_path_getmtime(PyAdamasStr* s) {
     return (double)st.st_mtime;
 }
 
-/* os.path.split：拆成 (head, tail)，规则与 posixpath 一致。 */
 PyAdamasList* pa_os_path_split(PyAdamasStr* s) {
     int64_t n = s->len;
     int64_t i = last_slash(s->data, n) + 1;
@@ -862,10 +851,7 @@ PyAdamasList* pa_os_path_split(PyAdamasStr* s) {
     pa_gc_pin(tail);
     PyAdamasList* out = pa_list_new(2, 1);
     pa_gc_pin(out);
-    // **不要再 inc。** str_new 返回的串本来就带 rc=1（产生者持有），
-    // 而 pa_list_append 只存指针、不加引用 —— 直接把那份产生者引用转给
-    // 列表即可。原来多 inc 一次，没人释放产生者那份：
-    // ASan 实测 81_os_extra 泄漏 120 字节（os.path.split 的 head/tail）。
+    // Do not inc: transfer producer rc=1 from str_new directly into pa_list_append.
     pa_list_append(out, (int64_t)head, 2);
     pa_list_append(out, (int64_t)tail, 2);
     pa_gc_unpin(out);
@@ -907,10 +893,8 @@ int64_t pa_os_path_samefile(PyAdamasStr* a, PyAdamasStr* b) {
 }
 
 
-/* ── os.environ：每次访问从进程环境重新构造的 dict[str,str] 快照 ─────────
-   Win64 走宽字符环境块（GetEnvironmentStringsW）转 UTF-8，避免 ANSI 代码页
-   损坏非 ASCII 键值；下标写删由 lower 拦截直调 pa_os_environ_set/unset 写回
-   真实进程环境。 */
+/* Build dict[str, str] snapshot from process environment (GetEnvironmentStringsW -> UTF-8 on Win64).
+   Mutations are lowered directly to pa_os_environ_set/unset. */
 void pa_os_environ_set(PyAdamasStr* k, PyAdamasStr* v) {
     if (!k || !v || k->len <= 0)
         pa_raise_c("ValueError", "empty environment variable name");
@@ -949,7 +933,7 @@ void pa_os_environ_unset(PyAdamasStr* k) {
 #endif
 }
 
-/* environ[k] 增强赋值读取现值：缺失抛 KeyError，返回新串（+1 归调用方）。 */
+/* Read current environ[k] for augmented assign; raises KeyError if missing, returns owned str. */
 PyAdamasStr* pa_os_environ_get_req(PyAdamasStr* k) {
     if (!k || k->len <= 0) pa_raise_c("KeyError", k ? k->data : "");
 #if defined(_WIN32)
@@ -969,8 +953,7 @@ PyAdamasStr* pa_os_environ_get_req(PyAdamasStr* k) {
 #endif
 }
 
-/* os.environ.pop(key[, default])：命中则删除并返回原值；缺失时返回 default 或抛 KeyError。
-   default 的所有权移交规则与 pa_dict_pop 一致：命中时在 C 侧递减一份，缺失时转交调用方。 */
+/* os.environ.pop(key[, default]): dec default on hit, transfer default to caller on miss. */
 PyAdamasStr* pa_os_environ_pop(PyAdamasStr* k, int64_t has_def, PyAdamasStr* def) {
     if (!k || k->len <= 0) pa_raise_c("KeyError", k ? k->data : "");
     PyAdamasStr* cur = pa_os_getenv(k, NULL);
@@ -985,7 +968,7 @@ PyAdamasStr* pa_os_environ_pop(PyAdamasStr* k, int64_t has_def, PyAdamasStr* def
     return cur;
 }
 
-/* os.environ.update(dict[str, str])：按 dict 插入顺序逐项写回进程环境。 */
+/* Update process environment in dict insertion order. */
 void pa_os_environ_update_dict(PyAdamasDict* d) {
     if (!d) return;
     int64_t n = d->len;
@@ -1024,7 +1007,7 @@ PyAdamasDict* pa_os_environ(void) {
                     pa_gc_pin(k);
                     PyAdamasStr* v = str_new(vu, (int64_t)strlen(vu));
                     pa_gc_pin(v);
-                    /* str_new 的产生者引用随 pa_dict_set 移交字典，不额外 inc。 */
+                    /* Producer ref from str_new transfers directly to pa_dict_set. */
                     pa_dict_set(out, (int64_t)k, (int64_t)v);
                     pa_gc_unpin(v);
                     pa_gc_unpin(k);
@@ -1055,16 +1038,9 @@ PyAdamasDict* pa_os_environ(void) {
     return out;
 }
 
-/* ── os.walk：立即求值（非生成器）的 [(root, dirs, files), ...] ──────
-   顺序 = 目录 readdir 顺序（不排序，与 CPython 一致）；followlinks=False，
-   符号链接目录按 lstat 判定为目录时也不进入（与 CPython 默认语义一致：
-   os.walk 用 scandir 的 is_dir(follow_symlinks=False) 过滤，不跟随链接）。 */
-/* 迭代式 os.walk（0.518 修 heap-use-after-free）：原实现是 C 递归，每层把
-   dirs/files/tup 只放在 C 局部变量里；递归期间不断 str_new 分配字符串，
-   一旦触发主收集，这些对象在根集合的四处都看不见，整棵子图被当垃圾清扫。
-   现在改成显式栈（堆上的 list），并把 `out` 与栈都用 pa_gc_pin 挂成 GC 根
-   —— 按 rt_internal.h 的「容器 + 逐个填充」约定，GC 从根标记整棵子图。
-   顺序与递归版一致：每层先产出 (root, dirs, files)，再按 readdir 顺序下钻。 */
+/* Eager os.walk returning [(root, dirs, files), ...] in readdir order with followlinks=False. */
+/* Iterative walk with explicit GC-pinned stack (avoids unrooted C locals across str_new).
+   Preserves preorder (root, dirs, files) traversal in readdir order. */
 PyAdamasList* pa_os_walk(PyAdamasStr* top) {
     PyAdamasList* out = pa_list_new(0, 1);
     PyAdamasList* stack = pa_list_new(4, 1);
@@ -1074,7 +1050,7 @@ PyAdamasList* pa_os_walk(PyAdamasStr* top) {
     while (stack->len > 0) {
         int64_t last = stack->len - 1;
         PyAdamasStr* dir = (PyAdamasStr*)stack->data[last];
-        pa_rc_inc(dir);              /* 弹出前自持一份，栈释放它自己的 */
+        pa_rc_inc(dir);              /* retain before stack releases its ref */
         pa_list_del_index(stack, last);
         DIR* dp = opendir(dir->data);
         if (!dp) {
@@ -1126,8 +1102,7 @@ PyAdamasList* pa_os_walk(PyAdamasStr* top) {
         pa_list_append(tup, (int64_t)files, 1);
         pa_list_append(out, (int64_t)tup, 1);
         pa_gc_unpin(tup);
-        /* 子目录路径逆序压栈：LIFO 弹出顺序才与 dirs（readdir 顺序）一致；
-           字符串一创建就进（被 pin 的）栈，GC 看得见。 */
+        /* Push subdirectories in reverse so LIFO pop preserves readdir order; stack is GC-pinned. */
         for (int64_t i = dirs->len - 1; i >= 0; --i) {
             PyAdamasStr* nm = (PyAdamasStr*)dirs->data[i];
             char path[4096];
@@ -1146,9 +1121,7 @@ PyAdamasList* pa_os_walk(PyAdamasStr* top) {
 }
 
 
-/* ── 文件描述符面（0.518 B 部分）：open/read/write/lseek/dup/fdopen ──────
-   O_* 常量由 pysig 声明，值必须与宿主 C 宏一致 —— 下面的静态断言在编译期
-   校验（换平台时数值不符会直接编译失败，不会静默错）。 */
+/* File descriptor API; static asserts ensure pysig O_* constants match host C macros. */
 #if !defined(_WIN32)
 _Static_assert(O_RDONLY == 0, "O_RDONLY");
 _Static_assert(O_WRONLY == 1, "O_WRONLY");
@@ -1159,12 +1132,11 @@ _Static_assert(O_TRUNC == 512, "O_TRUNC");
 _Static_assert(O_APPEND == 1024, "O_APPEND");
 _Static_assert(O_NONBLOCK == 2048, "O_NONBLOCK");
 #else
-/* os.pysig 是跨目标共享的，只有访问模式能原样传给 CRT。 */
+/* Only access-mode bits transfer directly to the CRT across shared os.pysig targets. */
 _Static_assert(O_RDONLY == 0 && O_WRONLY == 1 && O_RDWR == 2, "O_* 基础值");
 #endif
 
-/* CPython 的 OSError 文本：`[Errno N] strerror: 'path'`（os_raise 的
-   `what: strerror` 是既有风格，这里只给新的 fd 面用 CPython 口径）。 */
+/* Format OSError text as '[Errno N] strerror: \'path\'' (CPython style). */
 static void os_raise_path(const char* path, int e) {
     char buf[512];
     snprintf(buf, sizeof buf, "[Errno %d] %s: '%s'", e, strerror(e), path);
@@ -1173,7 +1145,7 @@ static void os_raise_path(const char* path, int e) {
 
 int64_t pa_os_open(PyAdamasStr* path, int64_t flags, int64_t mode) {
 #if defined(_WIN32)
-    /* 未映射的位（含 O_NONBLOCK）不能静默解释为同值的 CRT 标志。 */
+    /* Reject unmapped flag bits (including O_NONBLOCK) instead of misinterpreting them. */
     if ((flags & ~(3 | 64 | 128 | 512 | 1024)) || (flags & 3) == 3)
         os_raise_path(path->data, EINVAL);
     int native = (int)(flags & 3) | _O_BINARY;
@@ -1203,8 +1175,7 @@ PyAdamasStr* pa_os_read(int64_t fd, int64_t n) {
         free(buf);
         os_raise("read", errno);
     }
-    /* os.read 的静态类型是 bytes：pub 必须是字节数（str_new 会按 UTF-8
-       数码点，非 ASCII 二进制内容下 len() 偏小）。 */
+    /* os.read returns bytes: pub must equal byte length, not UTF-8 code-point count. */
     PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
     free(buf);
     return s;
@@ -1233,15 +1204,11 @@ int64_t pa_os_dup(int64_t fd) {
 }
 
 PyAdamasFile* pa_os_fdopen(int64_t fd, PyAdamasStr* mode) {
-    /* closefd=1：文件对象关闭时一并关掉这个 fd（与 CPython 的 os.fdopen 一致）。 */
+    /* closefd=1: closing the file object also closes fd. */
     return pa_file_open(str_new("", 0), fd, mode, -1, -1, 1);
 }
 
-/* ── os.stat / os.lstat（0.518 C 部分）─────────────────────────────
-   返回 os.stat_result：运行期用**10 个整数的 list** 承载（顺序与 CPython 的
-   stat_result tuple 一致：mode, ino, dev, nlink, uid, gid, size, atime, mtime,
-   ctime），属性读由降级层按名字映射成 ListGet(obj, i) —— 不新增 RC kind，
-   也不需要新的运行期对象模型。 */
+/* os.stat/lstat returns a list matching CPython stat_result integer fields; attributes lower to index loads. */
 static PyAdamasList* stat_fill(const char* path, int follow) {
 #if defined(_WIN32)
     (void)follow;
@@ -1258,7 +1225,7 @@ static PyAdamasList* stat_fill(const char* path, int follow) {
     int64_t mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
     int64_t ctime_ns = (int64_t)st.st_ctim.tv_sec * 1000000000LL + (int64_t)st.st_ctim.tv_nsec;
 #endif
-    /* 前 10 项保持 CPython stat_result 十个整数项顺序；尾部追加纳秒字段。 */
+    /* First 10 slots match CPython stat_result integer order; nanosecond fields follow. */
     PyAdamasList* l = pa_list_new(13, 0);
     pa_list_append(l, (int64_t)st.st_mode, 0);
     pa_list_append(l, (int64_t)st.st_ino, 0);
@@ -1279,12 +1246,9 @@ static PyAdamasList* stat_fill(const char* path, int follow) {
 PyAdamasList* pa_os_stat(PyAdamasStr* path) { return stat_fill(path->data, 1); }
 PyAdamasList* pa_os_lstat(PyAdamasStr* path) { return stat_fill(path->data, 0); }
 
-/* os.uname()（0.520）：5 个字符串放进 list 承载（sysname/nodename/release/version/machine），
-   属性读由降级层映射成 ListGet(obj, 常量下标)。 */
+/* os.uname() carries 5 strings accessed via ListGet lowering. */
 
-/* os.uname()（0.520）：属性按需取值（每次 uname(2)，开销可忽略）。
-   不在运行期承载 list —— 那个 list 在「赋值给变量」的路径上会被 temp 栈与
-   槽各释放一次（实测 refcount 报错），而 uname 的属性本来就该是只读快照。 */
+/* Read uname fields on demand via uname(2) to avoid list ownership conflicts across assignments. */
 PyAdamasStr* pa_os_uname_field(int64_t which) {
     struct utsname u;
     if (uname(&u) != 0) os_raise("uname", errno);
@@ -1296,7 +1260,7 @@ PyAdamasStr* pa_os_uname_field(int64_t which) {
     return str_new(s, (int64_t)strlen(s));
 }
 
-int64_t pa_os_uname(void) { return 0; }  /* 占位值：属性访问走 pa_os_uname_field */
+int64_t pa_os_uname(void) { return 0; }  /* placeholder; attribute reads use pa_os_uname_field */
 
 PyAdamasList* pa_os_disk_usage(PyAdamasStr* path) {
     int64_t t, u, f;
@@ -1325,7 +1289,7 @@ PyAdamasList* pa_os_disk_usage(PyAdamasStr* path) {
     pa_list_append(out, f, 0);
     return out;
 }
-/* ── os.system：返回 C system() 的 wait status（CPython/Unix 口径）── */
+/* Return C system() wait status (CPython/Unix semantics). */
 int64_t pa_os_system(PyAdamasStr* cmd) {
 #if defined(_WIN32)
     int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd->data, -1, NULL, 0);

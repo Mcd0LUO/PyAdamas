@@ -1,14 +1,15 @@
 #!/bin/bash
-# P2 基线度量（0.850）：M=1/2/4/8 下两类 vthread 工作负载的墙钟。
+# Baseline measurement: wall clock of two vthread workloads at M=1/2/4/8.
 #
-# 目的：给「真 M:N（CPU 并行）」定基线——此后 GIL 已彻底删除，M>1 一律并发，
-# CPU-bound 工作负载应当随 M 扩展（跨 M 只传标量的负载）；sleep-bound 负载由
-# vthread 定时器协作，M=1 也能重叠。
+# Purpose: set a baseline for true M:N (CPU parallelism) -- the GIL is now fully removed,
+# so M>1 is always concurrent; CPU-bound workloads should scale with M (workloads passing
+# only scalars across M); sleep-bound workloads are coordinated by vthread timers and can
+# overlap even at M=1.
 #
-# 0.863 加第三列 iso_ms：**隔离模式**（PYADAMAS_VT_ISOLATE=1）的标量负载——跨 M 只传
-# 标量，是 per-M 隔离堆下真正能并行的形态。
+# A third column iso_ms: isolated mode (PYADAMAS_VT_ISOLATE=1) scalar workload -- passing
+# only scalars across M, the form that can truly parallelize under per-M isolated heaps.
 #
-# 用法：bash tools/mn_cpu_scaling.sh [build-dir]   （默认 build/lead）
+# Usage: bash tools/mn_cpu_scaling.sh [build-dir]   (default build/lead)
 set -u
 BUILD=${1:-build/lead}
 BIN=${PYADAMAS:-$BUILD/pyadamas}

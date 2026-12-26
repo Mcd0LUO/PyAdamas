@@ -1,20 +1,21 @@
-"""hashlib 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Hash digests: md5, sha1, sha224/256/384/512, sha3_224/256/384/512 and shake_128/256.
 
-覆盖 md5 / sha1 / sha224 / sha256 / sha384 / sha512 / sha3_224 / sha3_256 /
-sha3_384 / sha3_512 / shake_128 / shake_256，以及 new / file_digest /
-pbkdf2_hmac 与 algorithms_guaranteed / algorithms_available。
-每个摘要对象提供 update / digest / hexdigest / copy 与 name / digest_size /
-block_size 属性；摘要按字节计算，与 CPython 结果一致。
+Also provides new / file_digest / pbkdf2_hmac and algorithms_guaranteed /
+algorithms_available. Every digest object offers update / digest / hexdigest /
+copy plus the name / digest_size / block_size attributes; digests are computed
+over bytes and match CPython byte for byte.
 
-语义边界：
-- 不实现 blake2b / blake2s / scrypt（需求少或需要额外内存原语）；
-  new() 对未知算法抛 ValueError("unsupported hash type ...")。
-- usedforsecurity 参数收下但不影响行为（pa 没有 FIPS 模式）。
-- SHA-224/384/512 与 SHA-3 是纯 pyadamas 实现（int64 掩码模拟无符号
-  64 位），大输入比 CPython 的 C 实现慢，但结果逐字节一致；
-  SHA-256 走运行期 __pa_sha256 原生路径，MD5/SHA-1 沿用纯实现。
-- SHAKE 的 digest(length)/hexdigest(length) 按 CPython 的口径接受输出长度；
-  digest_size 为 0。
+Semantic boundaries:
+- blake2b / blake2s / scrypt are not implemented (rarely needed, or they need
+  extra memory primitives); new() raises ValueError("unsupported hash type ...")
+  for an unknown algorithm.
+- usedforsecurity is accepted but has no effect (pa has no FIPS mode).
+- SHA-224/384/512 and SHA-3 are pure pyadamas implementations (uint64 arithmetic
+  emulated with int64 masks), so large inputs are slower than CPython's C code
+  while the results stay byte-identical; SHA-256 uses the native __pa_sha256
+  runtime path and MD5/SHA-1 keep the pure implementation.
+- SHAKE digest(length) / hexdigest(length) take the output length as in CPython;
+  digest_size is 0.
 """
 
 from typing import cast
@@ -85,7 +86,7 @@ def _be_words(hs: list[int]) -> bytes:
 
 
 def _pad(data: list[int], nbytes: int, little: bool) -> list[int]:
-    """追加 0x80 与长度字段；MD5/SHA-1/SHA-256 的补齐规则相同。"""
+    """Append 0x80 and the length field; the padding rule is shared by MD5/SHA-1/SHA-256."""
     msg: list[int] = []
     for b in data:
         msg.append(b)
@@ -107,7 +108,7 @@ def _pad(data: list[int], nbytes: int, little: bool) -> list[int]:
 
 
 def _hexdigest(digest: bytes) -> str:
-    """摘要转小写 hex（list[str] + join；逐字节拼接是二次曲线）。"""
+    """Convert a digest to lowercase hex (list[str] plus join; per-byte concatenation is quadratic)."""
     chars = "0123456789abcdef"
     parts: list[str] = []
     for b in digest:
@@ -117,7 +118,7 @@ def _hexdigest(digest: bytes) -> str:
 
 
 class Hash:
-    """摘要对象的公共基类（new() 的静态返回类型）。"""
+    """Common base class for digest objects (the static return type of new())."""
     name: str
     digest_size: int
     block_size: int
@@ -328,7 +329,8 @@ class SHA1(Hash):
 
 class SHA256(Hash):
     def __init__(self, data: bytes = b"", *, usedforsecurity: bool = True) -> None:
-        # 摘要计算走 C intrinsic（__pa_sha256），这里只负责累积字节。
+        # The digest is computed by the C intrinsic (__pa_sha256); this only
+        # accumulates bytes.
         self.name = "sha256"
         self.digest_size = 32
         self.block_size = 64
@@ -361,7 +363,7 @@ def sha256(data: bytes = b"", *, usedforsecurity: bool = True) -> SHA256:
     return SHA256(data, usedforsecurity=usedforsecurity)
 
 
-# ── SHA-224 / SHA-256 纯实现（SHA-224 用；SHA-256 走原生 intrinsic）──
+# SHA-224 / SHA-256 pure implementation (used by SHA-224; SHA-256 uses the native intrinsic)
 _K_SHA256_PURE = [
     1116352408, 1899447441, 3049323471, 3921009573,
     961987163, 1508970993, 2453635748, 2870763221,
@@ -473,7 +475,7 @@ def sha224(data: bytes = b"", *, usedforsecurity: bool = True) -> SHA224:
     return SHA224(data, usedforsecurity=usedforsecurity)
 
 
-# ── SHA-384 / SHA-512（int64 掩码模拟 64 位无符号运算）──────────────
+# SHA-384 / SHA-512 (64-bit unsigned arithmetic emulated with int64 masks)
 _M64 = 0xFFFFFFFFFFFFFFFF
 _K_SHA512 = [
     4794697086780616226, 8158064640168781261, -5349999486874862801, -1606136188198331460,
@@ -660,7 +662,7 @@ def sha512(data: bytes = b"", *, usedforsecurity: bool = True) -> SHA512:
     return SHA512(data, usedforsecurity=usedforsecurity)
 
 
-# ── SHA-3 / SHAKE（Keccak-f[1600]）───────────────────────────────
+# SHA-3 / SHAKE (Keccak-f[1600])
 _ROT3 = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14]
 _RC3 = [
     1, 32898, -9223372036854742902, -9223372034707259392,

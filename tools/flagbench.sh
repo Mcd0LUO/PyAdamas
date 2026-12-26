@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# flagbench.sh —— 同一个编译器、同一个源码，只切换一个环境变量做 A/B（0.481 收编）。
+# flagbench.sh -- same compiler, same source, toggle one env var for A/B.
 #
-# 为什么需要它：实验开关的「默认化决策」必须用同一编译器、同窗、打乱顺序、奇偶轮交换、
-# BURST 连跑取平均、15 轮中位/p25 来量（工具 /tmp 里的临时脚本用过三次后收编进仓库，
-# 见旧开关记录（已移除）。它只切一个环境变量，两侧独立 PYADAMAS_CACHE_DIR +
-# --rebuild（缓存键含开关，混用会拿到另一侧产物），并先比对两侧输出必须逐字节相同。
-# 不碰 build/release（0.271 语料 oracle）。
+# Why it exists: defaulting decisions for experimental flags must be measured with the same
+# compiler, same window, shuffled order, odd/even round swap, BURST back-to-back runs
+# averaged, and 15-round median/p25 (a temp script in /tmp was adopted into the repo after
+# three uses; see old flag notes, since removed). It toggles only one env var, with separate
+# PYADAMAS_CACHE_DIR + --rebuild per side (cache keys include the flag, so mixing would fetch
+# the other side's artifacts), and first checks both sides' output is byte-identical.
+# Does not touch build/release (release corpus oracle).
 #
-# 用法：tools/flagbench.sh <ENV_NAME> <suite|files> [REPS] [BURST]
-#   suite: realistic | classic | all；也可以直接给一串 .py 路径
-#   例：BURST=20 bash tools/flagbench.sh PYADAMAS_BORROW_OPT bench/daily/*.py 15
-# 环境：PYADAMAS_BIN（默认 build/lead/pyadamas）、BURST（默认 5）
-# 两侧分别用独立 PYADAMAS_CACHE_DIR + --rebuild 编译（缓存键含门控开关），
-# 交替测量（每轮打乱顺序 + 奇偶轮交换 A/B 先后），报中位数与 p25。
+# Usage: tools/flagbench.sh <ENV_NAME> <suite|files> [REPS] [BURST]
+#   suite: realistic | classic | all; or pass a list of .py paths directly
+#   e.g. BURST=20 bash tools/flagbench.sh PYADAMAS_BORROW_OPT bench/daily/*.py 15
+# Env: PYADAMAS_BIN (default build/lead/pyadamas), BURST (default 5)
+# Both sides compile with separate PYADAMAS_CACHE_DIR + --rebuild (cache keys include the
+# gating flag), measured alternately (shuffle order per round + odd/even swap of A/B order),
+# reporting median and p25.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT" || exit 1
@@ -40,7 +43,7 @@ for f in $CASES; do
     A_BIN[$name]=$OUT/a_$name
     B_BIN[$name]=$OUT/b_$name
 done
-# 输出一致性（两侧都跑，必须逐字节相同）
+# Output consistency (run both sides, must be byte-identical)
 for name in "${!A_BIN[@]}"; do
     oa=$(taskset -c "$PIN_CPU" "${A_BIN[$name]}" 2>&1)
     ob=$(taskset -c "$PIN_CPU" "${B_BIN[$name]}" 2>&1)

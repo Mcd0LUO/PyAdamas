@@ -1,23 +1,22 @@
-"""threading 协作式切片（纯 pyadamas 源码，无运行期改动）。
+"""Cooperative threading primitives for pyadamas (no runtime support needed).
 
-PA 是 M=1 协作式 vthread 模型（time.sleep 是让出点）。本模块提供：
-Lock / RLock / Event / Condition / Semaphore / BoundedSemaphore。
-阻塞等待用 time.sleep 轮询实现（与 queue.py 同口径），因此跨 vthread
-的竞争/唤醒可以工作；但**不是** OS 线程安全的实现。
+pyadamas runs a single-threaded cooperative vthread model where time.sleep is
+the yield point. Provides Lock, RLock, Event, Condition, Semaphore and
+BoundedSemaphore; blocking waits poll with time.sleep (as queue.py does), so
+cross-vthread contention and wakeups work, but nothing here is OS-thread safe.
 
-语义边界：
-- Lock.acquire 支持 blocking= 与 timeout=（-1 表示无限等待）；等待已持有
-  的锁会一直让出（同 vthread 重入会死锁，和 CPython 的 Lock 语义一致），
-  不再像旧版那样抛 RuntimeError。
-- RLock 是可重入计数锁；没有线程身份接口，owner 检查按「当前是否有持有者」
-  近似（同一进程内协作调度下可用）。
-- Condition.wait 释放锁后轮询等待 notify 令牌，再重新取锁；notify/notify_all
-  发放令牌；不检查调用者是否持有锁（CPython 会 RuntimeError）。
-- Event.wait / Condition.wait / Semaphore.acquire 的 timeout 沿用 -1.0 表示
-  无限等待的旧接口口径（0.953 起动态域 None 已有单例盒，但本模块数值形参
-  仍按 CPython 的 -1/负值约定；显式传 None 不走无限等待）。
-- 不做 Thread / Timer / Barrier / current_thread / get_ident / local；
-  运行期没有 OS 线程或 vthread id 原语。
+- Lock.acquire takes blocking= and timeout= (-1 waits forever); waiting on a
+  lock the same vthread already holds yields forever (a deadlock, matching
+  CPython's Lock) instead of raising RuntimeError as older versions did.
+- RLock is a reentrant counting lock; with no thread identity, the owner check
+  is approximated by whether anything currently holds it.
+- Condition.wait releases the lock, polls for a notify token, then re-acquires;
+  notify/notify_all hand out tokens and never check lock ownership, where
+  CPython raises RuntimeError.
+- timeout=-1.0 means wait forever in Event.wait, Condition.wait and
+  Semaphore.acquire; passing None explicitly is not an infinite wait.
+- Thread, Timer, Barrier, current_thread, get_ident and local are absent: the
+  runtime has no OS-thread or vthread id primitives.
 """
 
 import time

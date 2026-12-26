@@ -1,31 +1,34 @@
-"""logging 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Logging: levels, loggers, handlers, formatters and basicConfig.
 
-覆盖：等级常量与 getLevelName（int/str 双向）/ addLevelName /
-getLevelNamesMapping、Logger（等级继承、propagate、handlers、setLevel 接受
-等级名字串、isEnabledFor、add/removeHandler、hasHandlers、getChild、
-异常时附加 traceback）、Handler/StreamHandler/FileHandler/NullHandler、
-Formatter（%(levelname)s / %(levelno)d / %(name)s / %(message)s /
-%(asctime)s / %(filename)s / %(pathname)s / %(module)s / %(funcName)s /
-%(lineno)d / %(process)d / %(thread)d / %(threadName)s 等常用字段，
-支持宽度/精度与 %% 转义）、basicConfig(level=, filename=, filemode=,
-format=, datefmt=, stream=, handlers=, force=)。
+Covers the level constants with getLevelName (int/str both ways) / addLevelName /
+getLevelNamesMapping, Logger (level inheritance, propagate, handlers, setLevel
+accepting a level name, isEnabledFor, add/removeHandler, hasHandlers, getChild,
+traceback appended on exception), Handler/StreamHandler/FileHandler/NullHandler,
+Formatter (the common fields %(levelname)s / %(levelno)d / %(name)s /
+%(message)s / %(asctime)s / %(filename)s / %(pathname)s / %(module)s /
+%(funcName)s / %(lineno)d / %(process)d / %(thread)d / %(threadName)s, with
+width/precision and %% escapes) and basicConfig(level=, filename=, filemode=,
+format=, datefmt=, stream=, handlers=, force=).
 
-语义边界（与 CPython 的差异）：
-- Formatter 的实参是 (levelname, name, message[, levelno]) 而不是 LogRecord
-  对象；filename/pathname/module/funcName/lineno 没有调用栈帧信息，输出空串/
-  0；asctime 用 time.localtime + time.strftime，默认格式含毫秒。
-- 没有 Filter / LoggerAdapter / raiseExceptions；异常链只输出当前异常。
-- 没有处理器时沿用 pyadamas 的兜底输出：默认 formatter
-  （LEVEL:name:message，可由 basicConfig(format=...) 改写）写到 sys.stderr
-  （CPython 的 lastResort 只输出 message；这是既有行为，保留以兼容旧用例）。
-- StreamHandler 支持省略（sys.stderr）、sys.stdout/sys.stderr 以及带
-  .write() 的类实例（如 io.StringIO）；显式传入的裸 file 对象不在动态方法
-  分派范围内。
-- basicConfig 沿用「root 没有 handler 时才安装」的 CPython 门槛，但不自动
-  安装 stderr StreamHandler（由兜底路径负责），因此重复调用第二次带
-  filename= 时仍会装上 FileHandler（旧用例 logging_format_args.py 依赖）。
-- FileHandler 默认 "a"（append，与 CPython 一致），支持 encoding= 与
-  delay=True。
+Semantic boundaries (differences from CPython):
+- Formatter takes (levelname, name, message[, levelno]) instead of a LogRecord;
+  filename/pathname/module/funcName/lineno have no stack frame information and
+  render as an empty string / 0; asctime uses time.localtime + time.strftime and
+  its default format includes milliseconds.
+- No Filter / LoggerAdapter / raiseExceptions; only the current exception is
+  chained.
+- With no handler installed the pyadamas fallback applies: the default formatter
+  (LEVEL:name:message, replaceable with basicConfig(format=...)) writes to
+  sys.stderr (CPython's lastResort writes the message only; this behavior is kept
+  to stay compatible with existing tests).
+- StreamHandler accepts an omitted stream (sys.stderr), sys.stdout/sys.stderr, or
+  a class instance with .write() (such as io.StringIO); a bare file object passed
+  explicitly is outside dynamic method dispatch.
+- basicConfig keeps CPython's "install only when root has no handler" gate but
+  does not install a stderr StreamHandler itself (the fallback path handles that),
+  so a second call with filename= still installs a FileHandler.
+- FileHandler defaults to "a" (append, as in CPython) and supports encoding= and
+  delay=True.
 """
 
 import sys
@@ -101,7 +104,7 @@ def _checkLevel(level: Any) -> int:
 
 
 def _format_log_message(msg: str, args: Any) -> str:
-    """printf 风格日志参数格式化（不经运行期 %，兼容 unknown 数值实参）。"""
+    """printf-style formatting of log arguments (avoids the runtime % path, which cannot take unknown numeric arguments)."""
     nargs = len(args)
     mapping: Any = None
     if nargs == 1:
@@ -190,7 +193,7 @@ def _format_log_message(msg: str, args: Any) -> str:
 
 
 class Formatter:
-    """日志格式化器；字段见模块 docstring。"""
+    """Log formatter; the supported fields are listed in the module documentation."""
 
     fmt: str
     datefmt: str
@@ -314,7 +317,7 @@ class Formatter:
 
 
 class Handler:
-    """处理器基类：保存等级和 formatter，emit 由子类实现。"""
+    """Handler base class: stores the level and formatter; emit is implemented by subclasses."""
 
     level: int
     formatter: Formatter
@@ -347,7 +350,7 @@ class Handler:
 
 
 class StreamHandler(Handler):
-    """输出到流：默认 sys.stderr；也可传 sys.stdout 或带 write 的类实例。"""
+    """Write to a stream: sys.stderr by default, or sys.stdout / a class instance with write."""
 
     stream: object
 
@@ -385,7 +388,7 @@ def _file_flush(f: file) -> None:
 
 
 class FileHandler(Handler):
-    """输出到文件；默认 append 模式 ("a")，支持 encoding 与 delay。"""
+    """Write to a file; append mode ("a") by default, with encoding and delay support."""
 
     f: Any
     _filename: str
@@ -437,7 +440,7 @@ class FileHandler(Handler):
 
 
 class NullHandler(Handler):
-    """不输出任何内容的处理器（库代码常用）。"""
+    """Handler that emits nothing (common in library code)."""
 
     def emit(self, levelname: str, name: str, message: str) -> None:
         pass
@@ -501,7 +504,7 @@ class Logger:
         return getLogger(self.name + "." + suffix)
 
     def setFormatter(self, fmt: Formatter) -> None:
-        # CPython 的 Logger 没有 setFormatter；保留原有对称性辅助。
+        # CPython's Logger has no setFormatter; kept for symmetry.
         i: int = len(self.handlers) - 1
         if i >= 0:
             self.handlers[i].setFormatter(fmt)

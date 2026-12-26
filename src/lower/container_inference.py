@@ -1,15 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# lower_infer2.py：依据使用点推断容器元素类型，并校验推断结果。
-# 顺序契约：lower_infer.py → lower_infer2.py → lower_for_cls.py（各 harness 用显式
-# 文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def infer_validate(m: IrMod) -> None:
-    # 推断收尾后的 fail-closed 检查：仍为 "" 的缺注解或不可支持类型一律拒绝
-    # （错误文本沿用既有桶口径，便于 corpus 工具归因）。
-    # 洞填充可能覆盖 async 函数的返回外壳，先补回 coroutine[...]/asyncgen[...]。
+    # Fail-closed check after inference: missing annotations (still "") or
+    # unsupported types are rejected; error text keeps the existing bucket wording.
+    # Hole filling may overwrite async return shells; restore coroutine[...]/asyncgen[...].
     async_retype_rets(m)
     fi: int = 0
     while fi < len(m.fn_nodes):
@@ -21,16 +16,16 @@ def infer_validate(m: IrMod) -> None:
         while k < len(pn) and k < len(pt):
             if pt[k] == "":
                 unsup("cannot infer parameter type of " + nm + "." + pn[k])
-            # T-COV cov-unk：推断出的 unknown / func(...) 允许进入 lower；
-            # 其余不可支持类型仍 fail-closed。
+            # Inferred unknown / func(...) may enter lower; other unsupported
+            # types still fail closed.
 
             if sup_ty_final(m.imports, pt[k]) == 0:
                 unsup("non-int parameter type " + pt[k])
             k += 1
         if m.fn_info[fi].abi_return == "":
             unsup("cannot infer return type of " + nm)
-        # T-COV B08：生成器函数 fn_rets 是 generator[元素类型]（与协程同占
-        # 双函数槽，fn_async 也置 1；先按 fn_gen 分流校验）。
+        # Generator functions: fn_rets is generator[elem] (shares the dual
+        # function slot with coroutines, fn_async also set; branch on fn_gen first).
         if fi < len(m.fn_gen) and m.fn_gen[fi] == 1:
             gie: str = gen_decl_elem_ty(m.imports, m.fn_info[fi].abi_return)
             if gie == "":
@@ -39,10 +34,10 @@ def infer_validate(m: IrMod) -> None:
                 gen_unsup("generator element type " + gie)
             fi += 1
             continue
-        # T-COV async：协程函数的 fn_rets 是 coroutine[元素类型]；校验元素
-        # 类型面（fail-closed 文本沿用 async function 归桶）。
+        # Async functions: fn_rets is coroutine[elem]; validate the element type
+        # (fail-closed text keeps the async function bucket).
         if fi < len(m.fn_async) and m.fn_async[fi] == 1:
-            # asyncgen：fn_rets 是 asyncgen[Y]，校验元素类型面（unknown 放行）。
+            # asyncgen: fn_rets is asyncgen[Y]; validate the element type (unknown allowed).
             if ty_is_asyncgen(m.fn_info[fi].abi_return):
                 agie: str = asyncgen_inner(m.fn_info[fi].abi_return)
                 if agie == "":
@@ -79,7 +74,7 @@ def infer_validate(m: IrMod) -> None:
                 k2 += 1
             if cl.method_rets[mj] == "":
                 unsup("cannot infer return type of " + cl.name + "." + mn)
-            # 生成器方法返回 generator[Y]（双函数槽；与模块级生成器同口径）。
+            # Generator method returns generator[Y] (dual function slot; same as module-level generators).
             if cl.method_flags[mj].is_generator:
                 gie_m: str = gen_decl_elem_ty(m.imports, cl.method_rets[mj])
                 if gie_m == "":
@@ -88,8 +83,8 @@ def infer_validate(m: IrMod) -> None:
                     gen_unsup("generator element type " + gie_m)
                 mj += 1
                 continue
-            # B07：async 方法的返回类型文本是 coroutine[元素类型]；只校验
-            # 元素类型面（fail-closed 文本沿用 async function 归桶）。
+            # Async method returns coroutine[elem]; validate only the element type
+            # (fail-closed text keeps the async function bucket).
             if method_is_async(cl, mj):
                 inner_m: str = coroutine_inner(cl.method_rets[mj])
                 if inner_m == "" or not async_scalar_ty(inner_m):
@@ -100,29 +95,29 @@ def infer_validate(m: IrMod) -> None:
                 unsup("method return type " + cl.method_rets[mj] + " (" + cl.name + "." + mn + ")")
             mj += 1
         ci += 1
-# ── T-COV B01：局部空容器/裸容器注解的类型洞填充 ────────────────
-# typecheck 对「x = [] / x: list = [] / d = {} / d: dict = {}」和裸容器
-# 形参记元素洞，按同作用域使用点（append/insert/extend 实参、下标写、调用点
-# 期望类型、返回注解期望类型、字面量元素）单类型收敛回填。lower 是注解驱动
-# 的：此前裸注解停在 list[unknown]（append 直接 fail-closed）、无注解空表默认
-# list[int]（元素类型不符时 append/传参 fail-closed）。本段在 lower 之前预计算
-# 推断结果由模块独享，键为声明位置与名字，值为驻留类型 ID。
+# Local empty-container / bare-container annotation hole filling.
+# typecheck records element holes for `x = []`, `x: list = []`, `d = {}`,
+# `d: dict = {}` and bare container params, then fills them from same-scope use
+# sites (append/insert/extend args, subscript stores, call/return expectations,
+# literal elements). lower is annotation-driven: bare annotations stay at
+# list[unknown] (append fails closed) and unannotated empty lists default to
+# list[int]. Results are precomputed before lower, keyed by decl position + name.
 
 
 def store_field_unknown(m: IrMod, f: IrFn, obj: int, off: int, v: int,
                         vty: str) -> None:
-    # store_field 的 unknown 域分支：
-    # move_fresh(v, unknown) → retain_for_store（堆源 rc_inc / unknown 源
-    # rc_inc_unknown / 标量不 retain）→ 读旧值 → 写 → rc_dec_unknown 旧值。
-    # 由 lower_ir.store_field 在字段类型 unknown 时调用（析构/GC 按
-    # field_heap=2 注册表释放，见 asm 侧）。
+    # store_field unknown-domain branch: move_fresh(v, unknown) ->
+    # retain_for_store (heap rc_inc / unknown rc_inc_unknown / scalar no retain) ->
+    # load old value -> store -> rc_dec_unknown old value.
+    # Called by lower_ir.store_field when the field type is unknown (destroy/GC
+    # release via the field_heap=2 registry).
     moved: bool = False
     if fresh_take(f, v) == 1:
         rc_temp_take(m, f, v)
         f.rc_pushes -= 1
         moved = True
     if not moved:
-        # 字段写前可能已把 float 装成 unknown，不能再按原标量跳过 retain。
+        # The field write may have boxed a float as unknown; do not skip retain as a scalar.
         if ty_union_domain(fn_vty(f, v)) == 1 or vty == "":
             rc_inc_unknown(m, f, v)
         elif is_heap(m.imports, vty) == True:
@@ -175,9 +170,9 @@ def lh_cand_add(cands: list[list[str]], line: int, name: str, kind: str) -> None
 
 
 def lh_ann_explicit_unknown(n: Node) -> int:
-    # P0：显式 list[object]/list[Any]/list[unknown] 的空字面量元素 unknown 是
-    # typecheck 的已定型类型（不是待填洞）。只看语法形态，避免候选收集阶段
-    # 提前解码注解（dict[...] 的 Tuple 子节点会让 ann_ty fail-closed）。
+    # Explicit list[object]/list[Any]/list[unknown] empty-literal elements are
+    # already typed by typecheck (not holes). Check syntax only, to avoid decoding
+    # annotations early (dict[...] Tuple children make ann_ty fail closed).
     if is_name_expr(n):
         nm0: str = head_args(n.head)
         if nm0 in ("object", "Any", "unknown"):
@@ -207,12 +202,10 @@ def lh_collect_cands(stmts: list[Node], cands: list[list[str]]) -> None:
             if len(tg) == 1 and len(vg) == 1 and is_name_expr(tg[0]):
                 lk: str = lh_lit_kind(vg[0])
                 if lk != "":
-                    # 模块链：**显式**容器注解（list[unknown]/dict[unknown, unknown]）
-                    # 是t_unknown() 全局单例（fill_hole 显式跳过），不能按使用点
-                    # 证据回填；只有裸 `list`/`dict` 注解（fresh_hole）或无注解的空字面量
-                    # 才是可回填的洞。此前把 struct.py 的 `vals: list[unknown] = []` 按
-                    # append 证据细化成 list[bytes]，bool 追加按 bytes 元素 retain（对裸 1
-                    # 做 rc_inc）→ 退出释放时 list_destroy 段错误。
+                    # Explicit container annotations (list[unknown]/dict[unknown, unknown])
+                    # are the t_unknown() global singleton (fill_hole skips them) and
+                    # must not be filled from use-site evidence; only bare `list`/`dict`
+                    # annotations (fresh_hole) or unannotated empty literals are holes.
                     addc: bool = False
                     if st.head == "Assign":
                         if len(vg[0].kids) == 0:
@@ -506,9 +499,10 @@ def lh_env_for_one(m: IrMod, env: Env, tg: Node, ety: str) -> None:
 
 
 def lh_env_fors(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 证据环境补强：for 循环目标名类型（range→int / 容器元素 / dict 键）。
-    # inf_collect_locals 偏保守，range 循环变量未登记会让 append 实参退化成
-    # 未定型（证据直接丢弃）。本函数只补「能证明」的循环变量。
+    # Evidence environment: types of for-loop target names (range->int / container
+    # element / dict key). inf_collect_locals is conservative and leaves range loop
+    # vars unregistered, degrading append args to untyped (evidence dropped).
+    # Only loop vars that can be proven are added here.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -609,7 +603,8 @@ def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
         else:
             filled.append(0)
         i += 1
-    # 多轮：本轮回填出的候选类型进证据环境，供「容器里装容器」等链式证据收敛。
+    # Multiple rounds: filled candidate types enter the evidence environment so
+    # chained evidence (container of container, etc.) converges.
     rnd: int = 0
     while rnd < 4:
         etys: list[list[str]] = []
@@ -656,8 +651,9 @@ def lh_scope_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
 
 def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
                  definition: Node, ret_ty: str, skip0: int) -> None:
-    # 裸容器形参洞：按函数体内使用点证据回填（fill_holes_recursive 的
-    # 使用点方向）。行号 0 作为「非局部绑定」的占位键，回填后由调用方取走。
+    # Bare container parameter holes: fill from use-site evidence in the function
+    # body (use-site direction of fill_holes_recursive). Line 0 is the placeholder
+    # key for non-local bindings; the caller consumes the fills afterwards.
     cands: list[list[str]] = []
     k: int = 0
     while k < len(pn) and k < len(pt):
@@ -707,13 +703,15 @@ def lh_param_run(m: IrMod, gty: Env, pn: list[str], pt: list[str],
             if fv != "":
                 pt[k] = fv
         k += 1
-    # 非局部绑定的占位键（行号 0）跨函数会撞名：本次回填条目用完即清。
+    # The non-local binding placeholder key (line 0) collides across functions:
+    # clear fill entries right after this run.
     m.semantic.clear_fills()
     py_scope_leave(m.imports)
 
 
 def infer_param_use_holes(m: IrMod, gty: Env) -> None:
-    # 裸容器形参洞的使用点回填（模块函数 + 方法；方法首参 self 跳过）。
+    # Use-site filling for bare container parameter holes (module functions and
+    # methods; the leading self param is skipped).
     m.semantic.clear_fills()
     for index, function in enumerate(m.fn_nodes):
         lh_param_run(m, gty, abi_param_names(function), m.fn_info[index].params,
@@ -726,7 +724,8 @@ def infer_param_use_holes(m: IrMod, gty: Env) -> None:
 
 
 def infer_local_holes(m: IrMod, body: list[Node], gty: Env) -> None:
-    # 局部空容器字面量/裸容器注解的类型洞使用点回填（lower 前调用）。
+    # Use-site filling for local empty-container literals / bare-container
+    # annotation holes (called before lower).
     m.semantic.clear_fills()
     for index, function in enumerate(m.fn_nodes):
         lh_scope_run(m, gty, abi_param_names(function), m.fn_info[index].params,
@@ -736,9 +735,10 @@ def infer_local_holes(m: IrMod, body: list[Node], gty: Env) -> None:
             lh_scope_run(m, gty, cls.method_pnames[method], cls.method_ptys[method],
                          grp(definition, "body:"), cls.method_rets[method], "method")
 
-# Assign 的容器 typed literal 决策（want =
-# storage_ty(target)，与字面量同容器种类 → lower_list_like / lower_dict(want)）。
-# 由 lower_mod 的 Assign 分支调用（本段在 lower_mod 之前，运行时解析后段符号）。
+# Container typed-literal decision for Assign (want = storage_ty(target); same
+# container kind as the literal -> lower_list_like / lower_dict(want)).
+# Called from lower_mod's Assign branch (defined before lower_mod; resolves the
+# symbol at runtime).
 def typed_container_want(m: IrMod, f: IrFn, env: Env, v0: Node, ntgt: int,
                          want0: str) -> bool:
     if ntgt != 1:
@@ -754,7 +754,7 @@ def typed_container_want(m: IrMod, f: IrFn, env: Env, v0: Node, ntgt: int,
     return False
 
 def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
-    # own_return_value 的判据类型 = coerce 后 vreg 的静态类型。
+    # Type criterion for own_return_value = static type of the vreg after coerce.
     t: str = fn_vty(f, v)
     if t == "":
         t = ast_ty

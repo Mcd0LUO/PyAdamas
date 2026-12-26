@@ -1,15 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_decl.py ——新增段：lower_ir.py 尾段按原行序切出（顶层函数表/类声明辅助），
-# 单文件 <=1200 行硬限；逻辑不变，纯文本切片。
-# 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def struct_find(table: CDeclarations, nm: str) -> int:
     return table.layout_ids.get(nm, -1)
 
 def c_kind_size(k: str) -> int:
-    # C 标量种类的存储字节数（指针/64 位整数/float64 都是 8）。
+    # Storage size in bytes for C scalar kinds (pointers/i64/f64 are 8).
     if k in ("i", "W", "f", "b"):
         return 8
     if k in ("d", "u", "F"):
@@ -21,7 +16,7 @@ def c_kind_size(k: str) -> int:
     return -1
 
 def c_kind_meta(table: CDeclarations, k: str) -> list[int]:
-    # 返回 [存储字节数, 自然对齐]；未知/未完成的嵌套 struct 返回 [-1, -1]。
+    # Return [size, natural_align], or [-1, -1] for unknown/incomplete nested structs.
     if k.startswith("T"):
         si: int = struct_find(table, k[1:])
         if si < 0:
@@ -43,7 +38,7 @@ def c_kind_meta(table: CDeclarations, k: str) -> list[int]:
 
 def struct_define_flags(table: CDeclarations, nm: str, fnames: list[str], ftys: list[str],
                         fkinds: list[str], unionf: int, packedf: int) -> int:
-    # 只发布完整布局。遇到尚未解析的嵌套值类型时由声明扫描器延后重试。
+    # Publish only complete layouts; unresolved nested value types retry during prescan.
     existing: int = struct_find(table, nm)
     if existing >= 0:
         return existing
@@ -100,7 +95,7 @@ def struct_field_kind(table: CDeclarations, nm: str, attr: str) -> str:
 
 
 def struct_base_ty(table: CDeclarations, t: str) -> str:
-    # 值类型 struct / ptr[struct]（addr 的结果）都按同一 payload 访问字段。
+    # Value structs and ptr[struct] share the same payload field access layout.
     if t == "":
         return ""
     p: int = t.find(" | None")
@@ -182,7 +177,6 @@ def c_type_size(options: LowerOptions, nm: str) -> int:
     return -1
 
 def c_struct_attr_name(m: IrMod, n: Node) -> str:
-    # cimport 结构体类型在表达式里的名字：c.pair / abi.pair。
     if not is_attribute_expr(n) or len(n.kids) != 1:
         return ""
     if not is_name_expr(n.kids[0]):
@@ -217,7 +211,7 @@ def sizeof_node_size(m: IrMod, env: Env, n: Node) -> int:
     return -1
 
 def struct_builtin_free(m: IrMod, env: Env, cnm: str) -> bool:
-    # 用户自己定义了同名函数/类/变量时按普通调用处理（stage0 同判据）。
+    # User definitions shadowing the same name take precedence as normal calls.
     if fn_find(m, cnm) > 0 or cls_find(m.imports, cnm) >= 0 or struct_find(m.semantic.c_imports, cnm) >= 0:
         return False
     if gfind(m, cnm) >= 0 or env.find(cnm) >= 0:
@@ -248,8 +242,8 @@ def addr_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 def e_struct_field_get(m: IrMod, f: IrFn, base: int, off: int, sz: int,
                        ty: str, kind: str) -> int:
-    # 聚合字段（嵌套 struct/数组）没有独立机器字：返回值是字段地址视图，
-    # 后续字段/下标路径按同一 payload 指针继续访问（C 内联布局）。
+    # Aggregate fields return a field-address view so chained field/index accesses
+    # operate directly on the inline C payload.
     if kind.startswith("T") or kind.startswith("A"):
         return builder_def(m, f, ty, rec_field("field.addr", base, off, -1))
     op: str = "field.get"
@@ -330,8 +324,7 @@ def arg_pos_params(n: Node) -> list[str]:
         i += 1
     return names
 def arg_pos_types(imports_ctx: PyImportContext, n: Node) -> list[str]:
-    # T-COV covinf：缺注解记 ""（推断期回填；旧路径收到 "" 时由调用方
-    # fail-closed）。已注解形态照旧 ann_ty（未建模形态抛错）。
+    # Unannotated params record "" for inference; annotated shapes use ann_ty.
     tys: list[str] = []
     i: int = 0
     while i < len(n.args_info):
@@ -343,7 +336,7 @@ def arg_pos_types(imports_ctx: PyImportContext, n: Node) -> list[str]:
 
 
 def abi_param_names(n: Node) -> list[str]:
-    # 普通形参、仅关键字形参、*args、**kwargs 依次占用函数槽。
+    # Function slots order: positional, kwonly, *args, **kwargs.
     names: list[str] = []
     i: int = 0
     while i < len(n.args_info):
@@ -356,7 +349,7 @@ def abi_param_names(n: Node) -> list[str]:
 
 
 def abi_param_types(imports_ctx: PyImportContext, n: Node, nm: str) -> list[str]:
-    # 未注解的类型由推断回填；*args 使用 list[T]，**kwargs 使用 dict[str, T]。
+    # *args uses list[T], **kwargs uses dict[str, T]; unannotated types defer to inference.
     tys: list[str] = []
     i: int = 0
     while i < len(n.args_info):
@@ -378,8 +371,7 @@ def abi_param_types(imports_ctx: PyImportContext, n: Node, nm: str) -> list[str]
 
 
 def abi_param_meta(n: Node) -> list[int]:
-    # T-COV B12：[npos, nkwonly, has_vararg, has_kwarg, 每个 pos/kwonly
-    # 形参的默认值标记 0/1 ...]。默认值标记顺序与 fn_pnames 的前 npos+nkw 项一致。
+    # Shape: [npos, nkwonly, has_vararg, has_kwarg, default_flags...] matching fn_pnames.
     npos: int = 0
     nkw: int = 0
     hv: int = 0
@@ -397,7 +389,6 @@ def abi_param_meta(n: Node) -> list[int]:
             hk = 1
         i += 1
     out: list[int] = [npos, nkw, hv, hk]
-    # labels 与 args_info 同序（'posd'/'kwd' 表默认值）。
     i = 0
     while i < len(n.args_info):
         a = n.args_info[i]
@@ -450,15 +441,15 @@ def fn_find_at(m: IrMod, name: str, idx: int) -> int:
 
 
 def precompute_funcs(m: IrMod, body: list[Node]) -> None:
-    # 按定义顺序深度优先登记嵌套函数，使声明槽与函数体发射顺序一致。
+    # Register nested functions depth-first so slot order matches body emission.
     m.fn_scan_count = 1  # f0 = __pa_main
     m.scanning_parent = 0
-    # 装饰器重绑定名单（`f = d(f)`）按模块生命周期重置并登记。
+    # Reset decorator-rebound names (f = d(f)) per module.
     decor_rebound_reset(m)
     fnval_def_reset(m)
     decor_value_ty_reset(m)
     precompute_stmts(m, body, 1)
-    # 函数下标就位后再登记（需要 fn_find 判别"这个名字是函数"）。
+    # Register after function indices exist (requires fn_find).
     decor_rebound_scan_list(m, body)
 
 
@@ -472,9 +463,9 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             if ci < 0:
                 unsup("class not prescanned: " + head_args(st.head))
             m.body_roots.append(-ci - 1)
-            # 方法槽按声明序登记；无实例布局的扁平异常不分配构造包装。
+            # Flat exceptions without instance layout omit constructor wrappers.
             if m.imports.registry.items[ci].is_exc == 0:
-                # 嵌套函数紧随所属方法，挂起方法同时占用 resume 和创建包装两个槽。
+                # Nested functions follow their enclosing method; suspendable methods take 2 slots.
                 mi_c: int = 0
                 while mi_c < len(m.imports.registry.items[ci].methods):
                     if (method_is_async(m.imports.registry.items[ci], mi_c) or
@@ -484,28 +475,26 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                         m.fn_scan_count += 1
                         precompute_stmts(
                             m, grp(m.imports.registry.items[ci].method_defs[mi_c], "body:"), 0)
-                    # 自定义装饰器方法多一个转发 trampoline 函数槽。
+                    # Custom-decorated methods occupy one extra forwarding trampoline slot.
                     if m.imports.registry.items[ci].method_kinds[mi_c] == METHOD_DECORATED:
                         m.fn_scan_count += 1
                     mi_c += 1
                 m.fn_scan_count += 1
             elif m.imports.registry.items[ci].rich == 1:
-                # R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
-                # rich 分支不 compile_ctor_wrapper）。
+                # Rich exceptions compile methods without a ctor wrapper.
                 # Imported rich exceptions export the same constructor ABI as module classes.
                 if m.identity.entry == 0:
                     m.fn_scan_count += 1
                 m.fn_scan_count += ci_fn_slots(m.imports.registry.items[ci])
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
-            # T-COV B12：完整 ABI 形参面（pos/kwonly/*args/**kwargs）。
             names: list[str] = abi_param_names(st)
             ptypes: list[str] = abi_param_types(m.imports, st, nm)
             if len(names) != len(ptypes):
                 unsup("parameter annotation count mismatch: " + nm)
             pmeta: list[int] = abi_param_meta(st)
             _check_func_stream(m, st)
-            # 协程占两个函数槽：先登记 resume 与创建包装，再预分配合成生成器。
+            # Coroutines take 2 slots (resume + wrapper) before pre-allocating synthetic gens.
             asy0: int = 0
             if st.head.find(" async") >= 0:
                 asy0 = 1
@@ -514,24 +503,20 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 body0: list[Node] = grp(st, "body:")
                 if rtx0 == "" and cov_has_yield_block(body0) == 0:
                     if async_ret_missing_none(body0):
-                        # 无返回注解且没有带值 return：stage0 推断为 None。
+                        # Unannotated functions without value returns infer None.
                         rtx0 = IR_NONE
                     else:
-                        # 未注解/裸容器注解：按带值 return 的 join 推断。
+                        # Unannotated or bare-container returns infer by joining value returns.
                         rtx0 = async_infer_ret(m, st, body0)
                         if rtx0 == "":
-                            # 嵌套 async def（装饰器工厂里的 async wrapper）
-                            # 在推断期看不到外层自由名（闭包环境未建立）→ 无法从
-                            # return 表达式定型；按 unknown 交接（协程结果按机器字
-                            # 传递，值面由运行期标签处理）。
+                            # Nested async defs cannot see outer free names during inference;
+                            # transfer their coroutine result as an unknown word.
                             if top == 0:
                                 rtx0 = "unknown"
                             else:
                                 async_unsup()
                 rtx0 = async_ret_fill(rtx0)
-                # asyncgen：体内有 yield → 异步生成器（返回 asyncgen[Y]，
-                # stage0 info->ret = mk_async_generator(Y)，frame_kind=2）；
-                # 否则是按注解的协程 coroutine[元素类型]。
+                # Bodies containing yield become asyncgen[Y] (frame_kind=2); otherwise coroutine[T].
                 agd0: list[str] = agen_detect(m, st, top, rtx0)
                 if agd0:
                     rtx0 = agd0[0]
@@ -539,11 +524,8 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                     if rtx0 == "":
                         async_unsup()
                     rtx0 = "coroutine[" + rtx0 + "]"
-            # T-COV B08：生成器与协程一样占两个函数槽（stage0
-            # compile_suspendable_function 先 add_func(label+"$resume")、再
-            # add_func(label)）。fn_rets 存 generator[Y]（Y = 返回注解里
-            # Generator[Y, ...] 的 Y）；未命中生成器子集时保持普通函数路径，
-            # 由 yield 降级处按既有文本 fail-closed（corpus B08 归桶不变）。
+            # Generators occupy 2 slots (resume + wrapper); fn_rets stores generator[Y].
+            # Unsupported generator shapes stay on the normal path and fail closed at yield.
             gen0: int = 0
             genp0: int = 0
             if asy0 == 0:
@@ -553,15 +535,14 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                     rtx0 = gd0[0]
                     genp0 = int(gd0[1])
             if cm_dec_ok(m.imports, st) == 1:
-                # @contextmanager 只接受生成器函数（stage0 语义：生成器 + 包装类）。
+                # @contextmanager requires a generator function.
                 if asy0 == 1 or gen0 == 0:
                     unsup("@contextmanager requires a generator function: " + nm)
-                # 下标空间是 fn_names（1-based；fn_scan_count 额外含生成器/协程
-                # 的 resume 槽偏移，不能直接用）。
+                # Index space is 1-based fn_names (excludes fn_scan_count resume-slot offsets).
                 cm_func_add(m, len(m.fn_names) + 1, nm)
             m.semantic.declare(nm, st.line, m.scanning_parent, genp0 == 1, ptypes, rtx0, False)
             m.fn_expected.append(m.fn_scan_count)
-            # fn_async = 双函数槽偏移（协程/生成器都为 1）；fn_gen = 种类标记。
+            # fn_async marks dual-slot offset (coroutine/gen); fn_gen marks kind.
             m.fn_async.append(asy0 + gen0)
             m.fn_gen.append(gen0)
             m.fn_nodes.append(st)
@@ -574,12 +555,8 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 m.fn_scan_count += 2
             else:
                 m.fn_scan_count += 1
-            # 生成器函数体也在 def 编译期（stage0
-            # compile_suspendable_function -> stmts(f.body)）编译，体里的嵌套
-            # def/lambda/生成器表达式同样按编译序 append mod_.funcs；此前只在
-            # 非生成器时下钻，推导式里合成的 __pyadamas$lambda_N / 内层
-            # __pyadamas$gen_N 漏登记，降级到调用点直接 fail-closed。
-            # 协程同理（含 async genexpr 合成的局部创建函数）。
+            # Descend into generator and coroutine bodies so nested defs, lambdas,
+            # and comprehension helpers are registered in emission order.
             cur_save: int = m.scanning_parent
             m.scanning_parent = len(m.fn_names)
             precompute_stmts(m, grp(st, "body:"), 0)
@@ -617,14 +594,9 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
         i += 1
 
 
-# ── covunk：裸 list 注解的洞填充（stage0 typecheck fill_holes_recursive 窄子集）──
-# 语料里的「def f(xs: list)」/「def f() -> list」在 stage0 是「洞」：形参洞由
-# 调用点实参类型单类型收敛（多类型退化成 list[unknown]，保住容器外壳），返回洞
-# 由函数体 return 表达式定型。lower 是注解驱动的，此前一律停在 list[unknown]，
-# IR 因此与 stage0 不逐字节。这里只建模可证明的窄子集，任何不确定形态保持
-# list[unknown]（fail-closed，不猜类型）。
+# Narrow hole-filling for bare "list" annotations; ambiguous cases stay list[unknown].
 def hole_ann_safe(imports_ctx: PyImportContext, n: Node) -> str:
-    # 只做「已建模注解」的安全解码：未建模形态返回 ""（不抛异常）。
+    # Safe annotation decode returning "" for unmodeled shapes instead of raising.
     try:
         return ann_ty(imports_ctx, n)
     except ValueError:
@@ -638,7 +610,7 @@ def hole_is_bare_list(n: Node) -> bool:
 
 
 def hole_expr_ty(m: IrMod, env: Env, e: Node) -> str:
-    # 洞填充用的极窄表达式定型：Name（窄环境里）/ 同构 list 字面量 / sorted(list)。
+    # Narrow typing for hole filling: env Name, homogeneous list literal, or sorted(list).
     if is_name_expr(e):
         nm: str = head_args(e.head)
         if env.find(nm) >= 0:
@@ -665,10 +637,7 @@ def hole_expr_ty(m: IrMod, env: Env, e: Node) -> str:
                 at: str = hole_expr_ty(m, env, args[0])
                 if ty_is_list_ty(at) == 1:
                     return at
-            # T-COV：返回表达式是「唯一同名、已注解函数的直接调用」时，洞由
-            # 被调函数的返回类型定型（stage0 fill_holes_recursive 取 call 结果类型；
-            # tests/run/vect_stride_scatter.py 的 `-> list` 返回 stride_const 的 list[int]）。
-            # 被调返回含 unknown / 非 list 时不猜（保持 fail-closed）。
+            # Return hole fills from a uniquely named annotated callee with a concrete list return.
             if fn_name_count(m, cn) == 1:
                 fi: int = fn_find(m, cn)
                 if fi > 0 and len(args) == len(m.fn_info[fi - 1].params):
@@ -679,7 +648,6 @@ def hole_expr_ty(m: IrMod, env: Env, e: Node) -> str:
 
 
 def hole_infer_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 线性收集显式注解绑定的局部类型（覆盖「xs: list[int] = []」形态）。
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -703,7 +671,6 @@ def hole_infer_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
 
 
 def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str], deep: int) -> None:
-    # 收集函数体里所有 return 表达式的证据类型（递归进入嵌套块，跳过嵌套函数/类）。
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -730,7 +697,6 @@ def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str], dee
 
 def hole_walk_calls_coll(m: IrMod, env: Env, n: Node, fidx: list[int],
                          hpos: list[int], hty: list[str]) -> None:
-    # 在模块级语句树里收集「裸 list 形参洞」的调用点实参窄类型。
     if n.kind == "CALL":
         fk: list[Node] = maybe_grp(n, "func:")
         args: list[Node] = maybe_grp(n, "args:")
@@ -769,13 +735,8 @@ def hole_list_replace(xs: list[str], pos: int, val: str) -> list[str]:
     return out
 
 
-# ── T-COV B15：局部空容器字面量的类型洞回填（stage0 fill_hole 窄子集）──
-# stage0 typecheck 里 "x = []" 的类型是 list[洞]（不是 list[int]）：洞由后续
-# 使用点证据（x.append/extend/insert 的元素类型）按 merge_elem/fill_hole 填上，
-# 函数返回的裸 list 注解洞也随之定型。此前局部空 list 一律按 list[int] 降级，
-# 于是 "xs = []; xs.append('s')" 在 append 处报 "append value type"（B15 容器族
-# 最大子族）。这里只建模可证明的窄子集：该名字的**所有**绑定都是空 list 字面量、
-# 且 append 证据单类型收敛；证据缺失/冲突/unknown 时保持原默认（fail-closed）。
+# Backfill local empty-list holes when all bindings are [] and evidence agrees;
+# missing, conflicting, or unknown evidence leaves the default intact.
 def loc_hole_is_empty_list(lit: Node) -> bool:
     if lit.kind == "SEQ" and lit.head == "List" and len(lit.kids) == 0:
         return True
@@ -783,8 +744,7 @@ def loc_hole_is_empty_list(lit: Node) -> bool:
 
 
 def loc_hole_mark_targets(tg: Node, dirty: list[str]) -> None:
-    # 绑定目标：Name / 解包元组里的名字 → dirty；下标/属性目标只是写元素，
-    # 不重绑基名（元素写另行当证据，见 loc_hole_sub_evidence）。
+    # Name/unpack targets mark dirty; subscript/attr targets do not rebind the base name.
     if is_name_expr(tg):
         nm: str = head_args(tg.head)
         if idx_in_list(nm, dirty) < 0:
@@ -799,7 +759,6 @@ def loc_hole_mark_targets(tg: Node, dirty: list[str]) -> None:
 
 def loc_hole_sub_evidence(m: IrMod, env: Env, st: Node, cand: list[str],
                           evs: list[str]) -> None:
-    # 下标写证据 x[i] = <expr>：元素类型由值定型（stage0 merge_elem 同口径）。
     vals: list[Node] = maybe_grp(st, "value:")
     if len(vals) != 1:
         return
@@ -815,9 +774,7 @@ def loc_hole_sub_evidence(m: IrMod, env: Env, st: Node, cand: list[str],
                 if is_name_expr(base):
                     ci: int = idx_in_list(head_args(base.head), cand)
                     if ci >= 0:
-                        # P0：切片赋值 a[l:r] = <list> 的元素证据 = 右值
-                        # list 的元素类型（stage0 merge_elem(ot->sub[0], value->sub[0])
-                        # 口径）；把整个 list 类型当元素证据会污染成 unknown。
+                        # Slice assignment a[l:r] = <list> contributes the RHS element type as evidence.
                         ix: Node = tg.kids[1]
                         et: str = vt
                         if ix.kind == "LABELED" and ix.head == "Slice":
@@ -829,8 +786,7 @@ def loc_hole_sub_evidence(m: IrMod, env: Env, st: Node, cand: list[str],
 
 
 def loc_hole_mark(stmts: list[Node], cand: list[str], dirty: list[str]) -> None:
-    # 收集「只被空 list 字面量赋值」的局部名字；其它任何绑定（含解包目标/
-    # 下标/属性写/for 目标/注解绑定）都记 dirty 排除。
+    # Collect locals bound only to empty list literals; all other bindings mark dirty.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -888,7 +844,6 @@ def loc_hole_mark(stmts: list[Node], cand: list[str], dirty: list[str]) -> None:
 
 
 def loc_hole_assign_ty(m: IrMod, env: Env, st: Node) -> None:
-    # 证据扫描的顺序前置绑定：简单赋值 x = <expr> 的名字类型（不覆盖已有）。
     vals: list[Node] = maybe_grp(st, "value:")
     if len(vals) != 1:
         return
@@ -909,8 +864,7 @@ def loc_hole_assign_ty(m: IrMod, env: Env, st: Node) -> None:
 
 
 def loc_hole_join_ev(evs: list[str], ci: int, et: str) -> None:
-    # 证据 join：类型冲突时 stage0 的 open 容器会扩宽成 unknown（merge_elem
-    # 的 widen_slot），这里同口径记为 unknown（list[unknown]）；未知证据忽略。
+    # Conflicting evidence widens the container hole to unknown; unknown evidence is ignored.
     if et in ("", "unknown"):
         return
     if evs[ci] == "unknown":
@@ -923,8 +877,7 @@ def loc_hole_join_ev(evs: list[str], ci: int, et: str) -> None:
 
 
 def loc_hole_apply(env: Env, cand: list[str], evs: list[str]) -> None:
-    # 逐步把已收敛的证据写回证据环境（stage0 typecheck 是原地填洞，后续
-    # 语句能看见已填好的元素类型）。
+    # Write converged evidence back sequentially so later statements see filled element types.
     i: int = 0
     while i < len(cand):
         et: str = evs[i]
@@ -935,7 +888,6 @@ def loc_hole_apply(env: Env, cand: list[str], evs: list[str]) -> None:
 
 def loc_hole_evidence(m: IrMod, env: Env, n: Node, cand: list[str],
                       evs: list[str]) -> None:
-    # 容器洞的使用点证据：recv.append(x) / recv.insert(i, x) / recv.extend(list[T])。
     if n.kind == "FUNCDEF" or n.kind == "CLASSDEF":
         return
     if n.kind == "CALL":
@@ -972,7 +924,6 @@ def loc_hole_evidence(m: IrMod, env: Env, n: Node, cand: list[str],
 
 
 def loc_hole_for_bind(m: IrMod, env: Env, st: Node) -> None:
-    # for 目标（单名）的元素类型，供证据表达式里的循环变量定型。
     tg: list[Node] = maybe_grp(st, "target:")
     ig: list[Node] = maybe_grp(st, "iter:")
     if len(tg) != 1 or len(ig) != 1:
@@ -1003,8 +954,7 @@ def loc_hole_for_bind(m: IrMod, env: Env, st: Node) -> None:
 
 def loc_hole_rebind(m: IrMod, env: Env, st: Node, cand: list[str],
                     evs: list[str], bad: list[int]) -> None:
-    # 候选名的非空字面量重绑定：RHS 是 list[T] 时把 T 当证据；否则记 bad
-    # （stage0 的赋值/调用点洞填充只在我们能证明的单类型情形建模）。
+    # Non-empty list literal rebinding contributes T; other list rebindings mark bad.
     vals: list[Node] = maybe_grp(st, "value:")
     if len(vals) != 1:
         return
@@ -1021,8 +971,7 @@ def loc_hole_rebind(m: IrMod, env: Env, st: Node, cand: list[str],
         return
     vt: str = inf_ty_safe(m, env, vals[0])
     if not vt.startswith("list[") or vt[5:len(vt) - 1] == "unknown" or vt == "":
-        # 非 list 重绑定（如 junk = None）：stage0 局部槽类型保持首次绑定，
-        # 不改变洞的元素类型，也不是负面证据。
+        # Non-list rebindings preserve the first local slot type and do not invalidate the hole.
         return
     loc_hole_join_ev(evs, ci, vt[5:len(vt) - 1])
     if evs[ci] == "unknown":
@@ -1031,8 +980,6 @@ def loc_hole_rebind(m: IrMod, env: Env, st: Node, cand: list[str],
 
 def loc_hole_ev_stmts(m: IrMod, env: Env, stmts: list[Node], cand: list[str],
                       evs: list[str], bad: list[int]) -> None:
-    # 按语句顺序：先绑定简单赋值/for 目标的窄类型，再收集本语句的 append 证据，
-    # 最后递归进嵌套块（跳过嵌套 def/class 的作用域）。
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -1073,9 +1020,8 @@ def loc_hole_ev_stmts(m: IrMod, env: Env, stmts: list[Node], cand: list[str],
 
 
 def refine_empty_locals(m: IrMod, env: Env, stmts: list[Node], skip: list[str]) -> None:
-    # P0：函数体显式标注名预扫（for 目标重绑定保持声明类型）。
+    # Pre-scan explicit local annotations so for-target rebindings keep declared type.
     ann_scan_locals(stmts, env)
-    # 局部空 list 洞按 append 证据回填（无证据/冲突/unknown 保持原默认）。
     cand: list[str] = []
     dirty: list[str] = []
     loc_hole_mark(stmts, cand, dirty)

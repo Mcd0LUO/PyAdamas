@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_ownership.py —— 槽持有、出口释放与帧记录策略
-# 顺序契约：由 tools/selfhost_manifest.py 的 lower 组登记。
-# 独立定义，种子编译时与同组声明一起投影。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 # Exit actions distinguish a read-only parameter (preserve its vreg hole)
 # from a borrowed scratch slot (no code and no vreg). The frame is computed
 # after optimization and must also account for proven read-only aliases.

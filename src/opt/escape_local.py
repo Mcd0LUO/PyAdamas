@@ -541,6 +541,12 @@ def _escape_local_checks(m: IRModule, f: IRFunc, facts: IROwnership, v: int,
                         dom: list[list[int]], loop_count: int,
                         def_blk: list[int], def_pos: list[int],
                         use_counts: list[int]) -> list[object]:
+    """Validate whether local object ``v`` can be scalar-replaced within ``f``.
+
+    Requires acyclic control flow and a non-loop concrete class slot. Returns
+    ``[1, ...]`` with replacement metadata when eligible, or ``[0]`` otherwise;
+    does not mutate IR or RC.
+    """
     if loop_count != 0:
         return [0]
     if slot < 0 or slot >= len(f.slot_tys):

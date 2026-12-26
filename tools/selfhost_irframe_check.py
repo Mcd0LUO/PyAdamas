@@ -1,25 +1,7 @@
 #!/usr/bin/env python3
-# tools/selfhost_irframe_check.py ——结构化 IR 框架（irframe）一键验证
-#
-# 判据（对应 docs/arch/98-r45-irframe.md）：
-#   [1] 用 stage0 `ir -O0` 对全部 canonical 用例生成中间 IR（固定与 canonical 对拍同组
-#       简化开关；口径同 tools/selfhost_asm_diff.sh --canonical）；
-#   [2] plain Python：exec selfhost/ir_model.py，对每份 IR 做 parse -> emit，逐字节相同；
-#       同时对每个函数跑 ir_func_check（use-def/CFG 结构自检）；
-#   [3] 编译版：manifest 的 "ir" 组 + 本工具的 driver 用 stage0 编成 pa_irframe，
-#       对同一批 IR 做 parse -> emit，逐字节相同；并给出 335 例解析+发射墙钟（含 I/O
-#       基线对照，rt - rw = 净解析+发射耗时）；
-#   [4] （默认开，--no-pa 跳过）核心链路：pa compiler canonical 产出的 .ir 与 stage0
-#       ir -O0 逐字节相同，且这些 **pa 自己发射的中间 IR** 也能 parse -> emit 逐字节；
-#   [5] （可选 --opt-ab）opt_fold 迁移口径：plain Python 框架参考实现的 --opt=fold 输出
-#       与 pa `--opt=fold` 的 .ir 逐字节相同，并汇总 IR 行/指令行收益。
-#
-# 用法：
-#   python3 tools/selfhost_irframe_check.py                    # 默认全跑（stage0=build/lead）
-#   python3 tools/selfhost_irframe_check.py --no-pa            # 跳过 pa canonical（快速）
-#   python3 tools/selfhost_irframe_check.py --opt-ab           # 加 opt_fold 迁移口径
-#   PYADAMAS_STAGE0=/path/pyadamas python3 tools/selfhost_irframe_check.py
-# 退出码：0 全绿；1 有差异；2 环境/构建失败。产物写临时目录（--keep 保留）。
+# Verify structured IR round-trip (parse -> emit) across Python reference, compiled driver, and canonical output.
+# Usage: python3 tools/selfhost_irframe_check.py [--no-pa] [--opt-ab] [--keep]
+# Exit codes: 0 pass, 1 mismatch, 2 environment/build error.
 from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
@@ -31,24 +13,23 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-import selfhost_manifest  # noqa: E402  （拼接顺序唯一来源）
+import selfhost_manifest  # noqa: E402
 
 NL = chr(10)
 TAB = chr(9)
 
-# 与 canonical 对拍同一组简化开关（tools/selfhost_asm_diff.sh / selfhost_optspike.py 同集）。
+# Simplified -O0 env shared with canonical diff harnesses.
 SIMPLIFY_ENV = {
     "PYADAMAS_NO_RA": "1", "PYADAMAS_FWD_TEMP": "0", "PYADAMAS_SLOT_FWD": "0",
     "PYADAMAS_FWD_GLOBAL": "0", "PYADAMAS_CALL_LEA": "0", "PYADAMAS_INT_TESTFUSE": "0",
     "PYADAMAS_STG_FWD": "0", "PYADAMAS_LEN_CMP": "0", "PYADAMAS_IDX_FAST": "0",
     "PYADAMAS_RA_SLOTALIAS": "0", "PYADAMAS_EXIT_DEC_ELIDE": "0",
     "PYADAMAS_STR_INT_INLINE": "1", "PYADAMAS_I2S_RANGE": "0",
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    # Enable .ir output explicitly for IR diffs.
     "CANON_IR_TEXT": "1",
 }
 
-# 编译版 irframe 的 driver：拼在 manifest "ir" 组源码之后，由 stage0 编成独立二进制。
-# 只被本工具的 --compiled 口径使用；不进编译器 splice（L5 不需要 main）。
+# Standalone driver appended to the manifest "ir" group; not part of the compiler splice.
 IRFRAME_MAIN = """
 def main() -> int:
     args: list[str] = sys.argv
@@ -121,12 +102,11 @@ def resolve_stage0(arg):
     for cand in (os.path.join(ROOT, "build", "lead", "pyadamas"),):
         if os.access(cand, os.X_OK):
             return cand
-    # worktree 回退：主仓库同路径（git-common-dir 的父目录）。
+    # Fall back to the main repository path when running inside a git worktree.
     q = subprocess.run(["git", "-C", ROOT, "rev-parse", "--path-format=absolute",
                         "--git-common-dir"], capture_output=True)
     if q.returncode == 0:
         common = q.stdout.decode("utf-8", "replace").strip()
-        # common dir = 主仓库 <root>/.git（普通仓库）；worktree 下 --git-common-dir 也指这里。
         main_root = os.path.dirname(common)
         cand = os.path.join(main_root, "build", "lead", "pyadamas")
         if os.access(cand, os.X_OK):
@@ -184,7 +164,7 @@ def plain_roundtrip(ir_files):
         try:
             m = parse(text)
             out = emit(m)
-        except Exception as e:  # noqa: BLE001  （parse 的 fail-closed 错误都算失败）
+        except Exception as e:  # noqa: BLE001
             bad.append((os.path.basename(path), "EXC " + repr(e)[:160]))
             continue
         if out != text:
@@ -201,8 +181,7 @@ def plain_roundtrip(ir_files):
 
 
 def build_irframe(stage0, work):
-    # ir_model 被 opt_fold 以裸名调用（spliced compiler 单模块语义）：harness 里也把 opt 组
-    # 拼进来，保证 ir_run_pass 的 "fold" dispatch 有定义（rt/rw 模式本身不跑 pass）。
+    # Include the opt group so ir_run_pass dispatch resolves "fold" in the standalone driver.
     src = ("import sys" + NL + selfhost_manifest.group_text("ir") +
            selfhost_manifest.group_text("opt") + IRFRAME_MAIN)
     srcpath = os.path.join(work, "pa_irframe_src.py")
@@ -295,8 +274,8 @@ def pa_canonical_ir(pa, cases, outdir, jobs):
 
 
 def count_ir(lines):
-    """(总行, 指令行)：总行 = NL 分隔行数（去掉 split 末尾空元素，等于 wc -l 口径）；
-    指令行口径同 tools/selfhost_optspike.py（两空格起且非 slots）。"""
+    """(total lines, instruction lines): total = NL-separated lines (drop the trailing empty element from split, same as wc -l);
+    instruction lines same as tools/selfhost_optspike.py (starts with two spaces and is not slots)."""
     n = 0
     inst = 0
     if lines and lines[-1] == "":
@@ -309,8 +288,8 @@ def count_ir(lines):
 
 
 def opt_migration_check(ns, pa, pa_irs, stage0_irs, case_by_name, outdir, jobs):
-    """R45 opt_fold 迁移口径：plain Python 框架参考实现 vs pa --opt=fold 逐字节。
-    返回 (bad, stats, base_lines, opt_lines, base_inst, opt_inst)。"""
+    """opt_fold migration check: plain Python framework reference vs pa --opt=fold byte-for-byte.
+    Returns (bad, stats, base_lines, opt_lines, base_inst, opt_inst)."""
     os.makedirs(outdir, exist_ok=True)
     cases = sorted(pa_irs.keys())
     def one(name):
@@ -371,7 +350,6 @@ def main():
     cases = case_sources(a.cases)
     say("cases=%d（canonical 用例目录 %s）" % (len(cases), a.cases))
 
-    # ── [1] stage0 中间 IR ──
     ir_dir = os.path.join(work, "stage0_ir")
     t0 = time.perf_counter()
     gen = gen_stage0_ir(stage0, cases, ir_dir, a.jobs)
@@ -396,7 +374,6 @@ def main():
     say("[1] stage0 ir -O0: %d/%d ok（IR 共 %d 行 / %d 字节；生成 %.1fs）" %
         (len(ir_files), len(cases), total_lines, total_bytes, gen_ms / 1000.0))
 
-    # ── [2] plain Python parse -> emit 逐字节 ──
     bad, nfiles, plain_ms, nfuncs, dup, undef, badt, ns = plain_roundtrip(ir_files)
     if bad:
         say("[2] plain Python parse->emit: FAIL %d/%d" % (len(bad), nfiles))
@@ -410,7 +387,6 @@ def main():
         say("[2] use-def/CFG 自检未过（dup_def/undef_use/bad_target 应全 0）")
         return 1
 
-    # ── [3] 编译版 pa_irframe parse -> emit + 计时 ──
     compiled_ok = 1
     rt_s = 0.0
     rw_s = 0.0
@@ -434,7 +410,6 @@ def main():
             "net=%.2fs（%.2fms/例；best of %d）" %
             (len(ir_files), len(ir_files), rt_s, rw_s, net, net * 1000.0 / max(1, len(ir_files)), a.reps))
 
-    # ── [4] pa canonical 中间 IR：== stage0 IR 且可 parse->emit ──
     pa_exe = None
     pa_irs = {}
     if not a.no_pa:
@@ -468,9 +443,8 @@ def main():
                 return 1
         say("[4] pa canonical IR == stage0 ir -O0: %d/%d；pa 中间 IR parse->emit: %d/%d 逐字节" %
             (len(res), len(res), len(pa_ir_files), len(pa_ir_files)))
-        # ── [5] opt_fold 迁移口径（可选）──
         if a.opt_ab:
-        ns2 = load_ir_reference(["opt_fold.py"])
+            ns2 = load_ir_reference(["opt_fold.py"])
             case_by_name = {}
             for src in cases:
                 case_by_name[os.path.splitext(os.path.basename(src))[0]] = src

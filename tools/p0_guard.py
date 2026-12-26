@@ -1,44 +1,47 @@
 #!/usr/bin/env python3
-"""tools/p0_guard.py —— R72 17 例 P0 正确性盲区的回归守卫（R73）
+"""tools/p0_guard.py -- regression guard for 17 P0 correctness blind spots
 
-背景：docs/arch/165-r72-fallback-matrix.md §4（17 例 P0：pa 接受且可运行，但
-stdout+rc 与 C++ stage0 不同）+ §5（pa -O2 档另 5 例）。这 17/20 例落在
-「自举接受且可运行」路径，**自动回退按定义不触发**——所以必须单列一条
-行为对拍，把「pa 直编的已知错值清单」钉成基线：清单只减不增，新增即红。
+Background: docs/arch/165-r72-fallback-matrix.md section 4 (17 P0 cases: pa accepts and runs, but
+stdout+rc differs from the reference compiler) + section 5 (5 more pa -O2 cases). These 17/20 cases
+fall on the "self-hosted accept and run" path, where **automatic fallback by definition does not
+trigger** -- so a separate behavioral diff is required to pin the "known wrong-value list of direct
+pa compilation" as a baseline: the list may only shrink, any addition fails.
 
-本工具只读分析：不改编译器行为，只 build+run 用例并比 stdout+rc。
+This tool is read-only analysis: it does not change compiler behavior, only builds+runs cases and
+compares stdout+rc.
 
-用法：
-  python3 tools/p0_guard.py check   [选项]   # 回归守卫（checkall T4 可选 gate 用）
-  python3 tools/p0_guard.py direct  [选项]   # 只跑自举直编，打印已知错值清单
-  python3 tools/p0_guard.py wrapper [选项]   # 只跑 wrapper 回退等价
-  python3 tools/p0_guard.py list             # 列出用例与归因
-  python3 tools/p0_guard.py selftest         # 对首差/expect 解析做离线自检
+Usage:
+  python3 tools/p0_guard.py check   [options]   # regression guard (optional checkall T4 gate)
+  python3 tools/p0_guard.py direct  [options]   # run only direct self-hosted compile, print known wrong-value list
+  python3 tools/p0_guard.py wrapper [options]   # run only wrapper fallback equivalence
+  python3 tools/p0_guard.py list                # list cases and attributions
+  python3 tools/p0_guard.py selftest            # offline self-check of first-diff/expect parsing
 
-选项：
-  --stage0 PATH   C++ stage0（默认 $PYADAMAS_STAGE0 / build/lead/pyadamas）
-  --seed PATH     自举 seed 二进制（默认自动发现 build/selfhost-switch/... /
-                  build/seed/seed / build/checkall/p0-guard/seed/seed）
-  --rt-o PATH     自举产物链接用的 rt.o（默认 seed/stage0 同目录）
-  --opt {0,2}     优化档（默认 0）
-  --only GLOB     只跑文件名匹配的用例（默认全部）
-  --verbose       打印每条执行明细
-  --json PATH     写结果 JSON
-  --dump-known    direct 模式下打印可粘贴回本文件的已知错值基线表
+Options:
+  --stage0 PATH   reference compiler (default $PYADAMAS_STAGE0 / build/lead/pyadamas)
+  --seed PATH     self-hosted seed binary (default auto-discover build/selfhost-switch/... /
+                  build/seed/seed / build/checkall/p0-guard/seed/seed)
+  --rt-o PATH     rt.o for linking self-hosted output (default same dir as seed/reference)
+  --opt {0,2}     optimization level (default 0)
+  --only GLOB     run only cases whose filename matches (default all)
+  --verbose       print per-case execution details
+  --json PATH     write result JSON
+  --dump-known    in direct mode, print the known wrong-value baseline table pasteable back into this file
 
-check 判据（逐用例）：
-  1) stage0：`stage0 build -O<N>` 产物 stdout+rc 与用例内嵌 `# --- expect ---`
-     逐字节一致（= 用例在 C++ 编译器上 PASS；与 run_tests 同口径）；
-  2) wrapper：`tools/pyadamas_selfhost.sh build`（先自举、失败/不等价回退
-     C++）产物 stdout+rc 与 stage0 全等（PA 自动回退兜底）；
-  3) direct：seed canonical .s + cc(rt.o) 产物与 stage0 比。相等 = 该类 P0 已
-     修（清单缩小，打印 FIXED）；不等但与 KNOWN_DIRECT_BAD 基线一致 = KNOWN
-     （已知盲区，不算失败）；既不等也不在基线 = FAIL（基线漂移，需复核）。
-  type-tags 指令用例（contract_mask）：wrapper 的等价闸按 TYPE_TAGS=0 契约比
-  asm，源码无 isinstance 时不触发按需开标签 → **不回退**（KNOWN_NO_FALLBACK）；
-  这些用例只断言 wrapper == direct（即同样错），并计入不可回退清单。
+check criteria (per case):
+  1) reference: `reference build -O<N>` output stdout+rc matches the case's embedded `# --- expect ---`
+     byte-for-byte (= case passes on the reference compiler; same behavior as run_tests);
+  2) wrapper: `tools/pyadamas_selfhost.sh build` (self-host first, fall back to the old compiler on
+     failure/inequivalence) output stdout+rc equals the reference (PA automatic fallback);
+  3) direct: seed canonical .s + cc(rt.o) output compared against the reference. Equal = that P0 class
+     is fixed (list shrinks, prints FIXED); unequal but matching KNOWN_DIRECT_BAD baseline = KNOWN
+     (known blind spot, not a failure); neither equal nor in baseline = FAIL (baseline drift, review).
+  type-tags directive cases (contract_mask): the wrapper's equivalence gate compares asm under the
+  TYPE_TAGS=0 contract; without isinstance in source it does not enable tags on demand -> **no fallback**
+  (KNOWN_NO_FALLBACK); these cases only assert wrapper == direct (i.e. equally wrong) and count as
+  non-fallback entries.
 
-退出码：0 = 全部 PASS/KNOWN；1 = 有 FAIL；2 = 环境/参数错误。
+Exit codes: 0 = all PASS/KNOWN; 1 = any FAIL; 2 = environment/argument error.
 """
 
 from __future__ import annotations
@@ -61,7 +64,7 @@ SELFHOST_WRAPPER = ROOT / "tools" / "pyadamas_selfhost.sh"
 
 EXPECT_MARK = "# --- expect ---"
 
-# 用例表。fallback=False 表示已知 wrapper 不回退（contract_mask / type-tags 指令）。
+# Case table. fallback=False means the wrapper is known not to fall back (contract_mask / type-tags directives).
 CASES = [
     {
         "file": "for_rebind_float_annotation.py",
@@ -97,9 +100,9 @@ CASES = [
         "file": "type_tags_repr_unknown.py",
         "p0": "P0-#6",
         "area": "repr(unknown) 按类型码分派（329 同族，contract_mask）",
-        # 等价闸在 type-tags 用例上现已触发回退（gate 用 env -i 钉 TYPE_TAGS=0，
-        # 自举 asm 不一致 → 回退 stage0）；基线树（edacbf0d 的 seed）实测同口径，
-        # 故按「可回退」断言 wrapper == stage0。
+        # The equivalence gate now triggers fallback on type-tags cases (gate pins TYPE_TAGS=0 via env -i,
+        # self-hosted asm differs -> fall back to the reference); the baseline tree (seed edacbf0d) measures the same,
+        # so assert wrapper == reference as "fallback-capable".
         "fallback": True,
     },
     {
@@ -134,24 +137,24 @@ CASES = [
     },
 ]
 
-# 自举直编（seed canonical + cc）已知错值基线：(file, opt) -> (rc, stdout)。
-# 由 `python3 tools/p0_guard.py direct --dump-known --opt 0` / `--opt 2` 生成。
-# 基线语义：直编输出与 stage0 **不同**且与下表一致 = KNOWN（已知盲区）；
-# 若直编输出变了（仍不同） = FAIL（需复核是否新 P0）；若变相等 = FIXED（清单缩小）。
+# Direct self-hosted compile (seed canonical + cc) known wrong-value baseline: (file, opt) -> (rc, stdout).
+# Generated by `python3 tools/p0_guard.py direct --dump-known --opt 0` / `--opt 2`.
+# Baseline semantics: direct output **differs** from the reference and matches the table = KNOWN (known blind spot);
+# if direct output changes (still differs) = FAIL (review for a new P0); if it becomes equal = FIXED (list shrinks).
 KNOWN_DIRECT_BAD: dict[tuple[str, int], tuple[int, str]] = {}
 KNOWN_DIRECT_BAD.update({
-    # 复核（base edacbf0d 的 seed 与新 L5 seed 双跑）：基线表里 6 例
-    # 已由后置提交修好（直编 == stage0），另 2 例（class_decorator_name /
-    # list_self_ref_rc）由 P0-a 修复；清单按「只减不增」移除已 FIXED 项。
-    # mixed_list_nan_identity 的 -O2 档在末已从「接受但错值」变为 fail-closed
-    # 拒编（rc=2，asm.py -O2 未建模 tagged 元素），按「拒绝=可回退，不是静默错值」记 KNOWN。
-    # 2 例 type-tags 指令用例：pa canonical 不建模运行期标签（契约口径），直编仍打
-    # contract 形态（= 已知盲区，基线未变）；wrapper 侧等价闸现已触发回退 → 由
-    # CASES.fallback=True 断言 wrapper == stage0。
+    # Review (base edacbf0d seed and new L5 seed both run): 6 cases in the baseline table
+    # were fixed by later commits (direct == reference), 2 more (class_decorator_name /
+    # list_self_ref_rc) were fixed by P0-a; the list shrinks only, removing FIXED entries.
+    # The -O2 level of mixed_list_nan_identity changed from "accepted but wrong" to fail-closed
+    # reject (rc=2, asm.py -O2 does not model tagged elements), recorded as KNOWN per "reject = fallback, not silent wrong".
+    # 2 type-tags directive cases: pa canonical does not model runtime tags (contract behavior), direct still emits
+    # contract form (= known blind spot, baseline unchanged); the wrapper equivalence gate now triggers fallback ->
+    # CASES.fallback=True asserts wrapper == reference.
     ("type_tags_repr_unknown.py", 0): (0, "0\n1\n0\n0\n2.5\n[1, 2]\n[]\n{1: 0, 2: 0}\n'xy'\n[1, 'a', 2.5]\n{'k': [1, 2]}\n"),
     ("type_tags_rc_object.py", 0): (0, "[7, 8]\n{9: 0}\n'q'\n"),
     ("mixed_list_nan_identity.py", 2): (2, ""),
-    # ── -O2 档（--opt 2，§5 新增 5 例中仍存的 3 例）──
+    # -- -O2 level (--opt 2, 3 remaining of the 5 cases added in section 5) --
     ("type_tags_repr_unknown.py", 2): (0, "0\n1\n0\n0\n2.5\n[1, 2]\n[]\n{1: 0, 2: 0}\n'xy'\n[1, 'a', 2.5]\n{'k': [1, 2]}\n"),
     ("type_tags_rc_object.py", 2): (0, "[7, 8]\n{9: 0}\n'q'\n"),
     ("bytes_methods_edge.py", 2): (0, "True\nTrue\n4\n1\nValueError\n2 -1\n"),
@@ -161,7 +164,7 @@ KNOWN_DIRECT_BAD.update({
 
 
 def first_diff(want: str, got: str):
-    """返回 (行号, want 行, got 行) 或 None；行号 1-based，缺行用 <EOF>。"""
+    """Return (line number, want line, got line) or None; line number is 1-based, missing lines use <EOF>."""
     wl = want.splitlines()
     gl = got.splitlines()
     for i in range(max(len(wl), len(gl))):
@@ -173,7 +176,7 @@ def first_diff(want: str, got: str):
 
 
 def norm_rc(rc: int) -> int:
-    """负返回码（信号）归一成 shell 口径 128+sig，便于与 R72 文档对照。"""
+    """Normalize negative return codes (signals) to shell convention 128+sig for doc comparison."""
     return 128 - rc if rc < 0 else rc
 
 
@@ -188,7 +191,7 @@ def show_diff(want_rc: int, want: str, got_rc: int, got: str, tag: str = "") -> 
 
 
 def parse_expect(path: Path) -> str | None:
-    """与 tests/run_tests.sh 同口径：marker 之后逐行去掉行首 '#' 和一个空格。"""
+    """Same behavior as tests/run_tests.sh: after the marker, strip leading '#' and one space per line."""
     lines = path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
     try:
         idx = next(i for i, ln in enumerate(lines) if ln.rstrip("\n") == EXPECT_MARK)
@@ -206,7 +209,7 @@ def parse_expect(path: Path) -> str | None:
 
 
 def case_env(path: Path) -> dict[str, str]:
-    """用例级编译开关（目前只需 type-tags；其余用例不依赖开关）。"""
+    """Case-level compile switches (currently only type-tags; other cases do not depend on switches)."""
     head = "".join(path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)[:8])
     env: dict[str, str] = {}
     if "# pyadamas: type-tags" in head:
@@ -363,7 +366,7 @@ def check_case(spec, opt, stage0, seed, rt_o, workdir):
     row["lanes"]["direct"] = {"status": d.status, "rc": d.rc,
                               "head": first_diff(s0.stdout, d.stdout)}
     if d.status in ("REJECT", "CC_FAIL"):
-        # 拒绝/链接失败属于「可回退」路径，不是静默错值；与基线比状态文本。
+        # Reject/link failure is a "fallback-capable" path, not a silent wrong value; compare status text with the baseline.
         row["diff"].append(d.note)
         row["status"] = "KNOWN" if known is not None and known[0] == d.rc else "FAIL"
         if row["status"] == "FAIL":
@@ -371,7 +374,7 @@ def check_case(spec, opt, stage0, seed, rt_o, workdir):
         return row
 
     if spec["fallback"] is False:
-        # 已知不可回退：wrapper 应与直编一致（同样错），不能比直编好也不能更差。
+        # Known non-fallback: wrapper must match direct (equally wrong), no better and no worse.
         w = wrapper_lane(case, opt, stage0, seed, rt_o, env_extra, workdir)
         row["lanes"]["wrapper"] = {"status": w.status, "rc": w.rc,
                                    "note": "已知不回退；应与直编一致"}

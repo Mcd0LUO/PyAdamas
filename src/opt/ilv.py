@@ -1,34 +1,10 @@
-# ── ILV：仿射 IV 版本化（C++ cpp-final:src/opt/intloop_bce_ilv.cpp 的 pa 移植）──
-#
-# 移植来源：`cpp-final:src/opt/intloop_bce_ilv.cpp` 的 `version_bounds_affine_loop`（bit1 ILV，
-# C++ PYADAMAS_LOOP_OPT&2 门控）**默认旧守卫路径**（ext 关闭形态）+
-# `cpp-final:src/opt/intloop_bce.cpp` 的入口驱动 `version_bounds_affine_function`。依赖的分析
-# 直接复用 opt_bce.py 的同源移植（C++ 里是同一组函数，逐字节对拍已验）：
-#   bce_cfg = il_build_cfg、bce_dom = il_compute_dom、
-#   bce_loop_op_safe = il_loop_op_safe、bce_shape_inert = shape_inert_functions。
-#
-# 语义（单最内层循环）：`for v in range(bound)`（单 IV、初值 0、步长 +1、bound 循环
-# 不变），体内下标 `idx = coefficient*IV + off`（旧路径 coefficient 只能是 -1/0/1，
-# off/off2 是循环外定义且支配头块的不变量），且循环体含「形状不变直接调用」、
-# 全部检查型 store 都是候选。入口守卫（off>=0 / 回绕 / max<len / kind==0）通过 →
-# 走 unchecked 克隆循环体；不通过 → 原检查循环（守卫失败边 = 回退冷路径）。克隆是
-# 纯复制 + 候选 op 翻 index.get/index.set.unchecked，不外提、不重定向。
-#
-# 门控：pa_compiler --opt=ilv = **LICM→ILV**（契约写死前置：ILV 单独在 canonical -O0
-# IR 上 0 命中，必须 LICM 先把不变偏移/基址提出；与 C++ 受控链 oracle `li` 逐字节
-# 对拍）；--opt=all = fold → licm → ilv → bce（与 C++ 固定 pass 相对顺序一致：
-# ILV 早于 loop_bound_bce）。默认路径（不加 --opt）零调用、产物逐字节不变。
-#
-# 未移植（显式记录）：C++ 的 R2b 扩展路径（PYADAMAS_BCE=1，ext）与 GUARD_SPEC 克隆
-# （PYADAMAS_GUARD_SPEC/_ENTRY）——两者都在 C++ 侧是 opt-in/非默认形态；本文件只
-# 覆盖默认旧守卫路径，因此与默认环境 oracle 逐字节可比。ext 如需启用，在 ilv_loop
-# 内按 C++ 的 ext 分支补（本轮不做）。
-#
-# 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
-# opt_fold.py -> opt_licm.py -> opt_bce.py -> opt_ilv.py（ILV 依赖 bce_* 分析）。
-
-# 统计：[loops, checks, clones, changed_funcs]（pa 无 global 语句，靠 list 原地改；与
-# opt_fold/opt_licm/opt_bce 的 STATS 同约定）。opt_pass_ilv 每调用一次累加一次。
+# Affine IV loop versioning (ILV) for innermost range(bound) loops containing
+# a shape-inert direct call.
+# Guards off>=0, wraparound, max<len, and elem_kind==0 before entering a cloned
+# body where candidate index.get/index.set become unchecked; guard failure falls
+# back to the original checked loop.
+# Requires LICM beforehand to hoist loop-invariant offsets and bases, and shares
+# bce_* CFG/dominator/shape-inert helpers.
 
 
 
@@ -41,7 +17,7 @@ def ilv_int_in(tab: list[int], v: int) -> bool:
     return v in tab
 
 
-# 升序去重插入（C++ std::set<int> 的 pa 面：kind 守卫按槽号升序发射）。
+# Keep kind guards sorted by slot index.
 def ilv_sorted_insert(tab: list[int], v: int) -> None:
     i: int = 0
     while i < len(tab):
@@ -74,8 +50,7 @@ def ilv_clone_target(t: int, blocks: list[int], insert_at: int, shift: int) -> i
     return ilv_bump(t, insert_at, shift)
 
 
-# 存储值静态写入种类（C++ ILV store_hk 与 codegen idx_store_heap_kind 同口径）：
-# 0 非堆标量 / 1 堆 / 2 unknown / 4 float（非堆 double）。
+# Store heap kind: 0 non-heap scalar, 1 heap, 2 unknown, 4 float.
 def ilv_store_hk(vt: list[str], nv: int, v: int) -> int:
     ct: str = ""
     if v >= 0 and v < nv:
@@ -89,8 +64,6 @@ def ilv_store_hk(vt: list[str], nv: int, v: int) -> int:
     return 0
 
 
-# 含 eh.* = 受保护区（C++ ILV 入口对 has_handlers/is_generator/eh_regions 整函数跳过；
-# canonical IR 的 pa 面判据与 opt_bce 相同）。
 def ilv_has_eh(f: IRFunc) -> bool:
     b: int = 0
     while b < len(f.blocks):
@@ -103,11 +76,8 @@ def ilv_has_eh(f: IRFunc) -> bool:
     return False
 
 
-# 单循环分析的只读上下文（C++ version_bounds_affine_loop 里的 defs/槽表 + 递归判据）。
-# 构造时一次性扫全函数：定义表、槽写/取地址事实；之后只读。
+# Read-only per-loop analysis context built in a single scan over the function.
 class IlvCtx:
-    # 显式字段声明（pa 的类 lowering 只对「显式字段」建模任意初始化调用；隐式
-    # 字段的初值只支持常量/形参/局部名/类构造，见 lower_import.py 的 imp_rhs_ty）。
     f: IRFunc
     h: int
     in_loop: list[int]
@@ -182,12 +152,10 @@ class IlvCtx:
                 k += 1
             b += 1
 
-    # 单定义 vreg 的定义指令（无效 = 空指令）。
     def def_ins(self, v: int) -> IRInst:
         return bce_def_ins(self.f, self.def_blk, self.def_pos, self.ndefs,
                            self.nv, v)
 
-    # v 是否单定义且为 loop 外定义、支配头块的循环不变量（C++ invariant_v）。
     def invariant_v(self, v: int) -> int:
         if v < 0 or v >= self.nv or self.ndefs[v] != 1:
             return 0
@@ -196,7 +164,6 @@ class IlvCtx:
             return 0
         return 1 if ir_dominates(self.dom, db, self.h) else 0
 
-    # v 是否单定义且为 const.int want（C++ const_val）。
     def const_val(self, v: int, want: int) -> int:
         if v < 0 or v >= self.nv or self.ndefs[v] != 1:
             return 0
@@ -207,7 +174,6 @@ class IlvCtx:
             return 0
         return 1
 
-    # v 是否单定义且为 const.int；返回 [ok, value]。
     def const_any(self, v: int) -> list[int]:
         if v < 0 or v >= self.nv or self.ndefs[v] != 1:
             return [0, 0]
@@ -216,7 +182,6 @@ class IlvCtx:
             return [0, 0]
         return [1, ir_parse_int_text(d.operands.immediate, "opt_ilv const.int")]
 
-    # v 是否单定义且定义为「所在块 lb 的 load.slot iv_slot」（C++ is_iv_load）。
     def is_iv_load(self, v: int, lb: int, iv_slot: int) -> int:
         if v < 0 or v >= self.nv or self.ndefs[v] != 1:
             return 0
@@ -229,14 +194,12 @@ class IlvCtx:
             return 0
         return 1
 
-    # off 必须守卫时已有定义：循环外单定义且支配头块（C++ off_ok）。
     def off_ok(self, v: int) -> int:
         if v < 0:
             return 1
         return self.invariant_v(v)
 
-    # 仿射式分析（C++ affine）：返回 [ok, coeff, off, off2]；
-    # 只认 IV+off / off 两种形状（coeff ∈ {-1,0,1}，off/off2 = -1 表示无）。
+    # Returns [ok, coeff, off, off2] with coeff in {-1, 0, 1}; -1 means absent.
     def affine(self, v: int, depth: int) -> list[int]:
         if v < 0:
             return [1, 0, -1, -1]
@@ -296,8 +259,7 @@ class IlvCtx:
             return [1, nc, o1, o2]
         return [0, 0, -1, -1]
 
-    # 副本槽的写必须支配读到它的 load（C++ iv_dom_ok）。注意 IV 槽本身要求同块
-    # 且读在写前；跨块保守拒绝。
+    # IV copy stores must dominate their loads; the IV slot itself must be read before its store.
     def iv_dom_ok(self, v: int, depth: int) -> int:
         if v < 0 or depth > 12:
             return 1
@@ -333,8 +295,7 @@ class IlvCtx:
             return self.iv_dom_ok(d.uses[1], depth + 1)
         return 1
 
-    # 候选（coeff==1）的 IV 副本支配检查（C++ 候选收集里的 dom_check）：
-    # 同块读必须早于写、跨块写块必须支配 load 块。
+    # For non-IV copy slots, the store must dominate the load.
     def dom_check(self, v: int, depth: int) -> int:
         if v < 0 or depth > 8:
             return 1
@@ -368,7 +329,7 @@ class IlvCtx:
             return self.dom_check(d.uses[1], depth + 1)
         return 1
 
-    # 副本槽链（C++ 的 is_iv_copy 不动点）：T 体内唯一写 ← load.slot(IV 或已知副本)。
+    # Fixed point over slots uniquely assigned from IV or another IV copy in the same block.
     def build_iv_copy(self, iv_slot: int) -> None:
         self.iv_slot = iv_slot
         self.is_iv_copy = ir_zero_list(self.ns)
@@ -393,8 +354,7 @@ class IlvCtx:
                 s += 1
 
 
-# 守卫发射器（C++ gcompute/alloc_v 的 pa 面）：vreg 分配序必须与 C++ 完全一致
-# （先 clone vmap、再 zero/one/bound_m1、再逐候选 len/base/max/min、最后 cmp）。
+# Allocate clone vregs before guard constants/temporaries for deterministic numbering.
 class IlvEmit:
     f: IRFunc
     nv_cur: int
@@ -418,14 +378,12 @@ class IlvEmit:
         self.emit(ir_make("const.int", d, "int", [], v, 0))
         return d
 
-    # 基址（槽 load）：op load.slot，类型 = 槽声明类型（C++ base_of）。
     def base_of(self, slot: int) -> int:
         d: int = self.alloc(self.f.slot_tys[slot])
         self.emit(ir_make("load.slot", d, self.f.slot_tys[slot], [], slot, 0))
         return d
 
-    # 长度：先分配 len vreg、再取基址（C++ len_of 的分配顺序：len 先、base 后；
-    # dump 里因此 load.slot 在 len 之前、vreg 号相反）。
+    # Allocate len vreg before base load to preserve expected numbering order.
     def len_of(self, slot: int) -> int:
         ln: int = self.alloc("int")
         base: int = self.base_of(slot)
@@ -433,7 +391,6 @@ class IlvEmit:
         return ln
 
 
-# 组装新块序列：blocks[0:insert_pos] + 守卫块 + 克隆块 + blocks[insert_pos:]。
 def ilv_rebuild_blocks(f: IRFunc, insert_pos: int, gblocks: list[IRBlock],
                        clones: list[IRBlock]) -> None:
     nxt: list[IRBlock] = []
@@ -456,16 +413,13 @@ def ilv_rebuild_blocks(f: IRFunc, insert_pos: int, gblocks: list[IRBlock],
     ir_replace_blocks(f, nxt)
 
 
-# 单循环 ILV 变换（C++ version_bounds_affine_loop 的旧守卫路径逐条移植）。
-# 返回 [ok, n_checks, n_clones]；ok=0 时整循环放弃（保守方向 = 少改）。
+# Returns [ok, n_checks, n_clones]; ok == 0 leaves the loop unchanged.
 def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
              is_header: list[int], shape_inert: list[int]) -> list[int]:
     fail: list[int] = [0, 0, 0]
     nb: int = len(f.blocks)
     nf: int = len(shape_inert)
-    # ── 只版本化含「形状不变直接调用」的循环 ──
-    # 纯算术循环版本化会因克隆拉长活跃区间而丢寄存器（C++ 历史实测 +400%）；
-    # 含调用的循环本来就有调用边界 forcing spill。
+    # Require a shape-inert direct call (pure arithmetic loops lose registers when cloned).
     has_si_call: bool = False
     b: int = 0
     while b < nb and not has_si_call:
@@ -483,13 +437,12 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
         b += 1
     if not has_si_call:
         return fail
-    # ── 只版本化最内层循环（体内含别的循环头就跳过，防嵌套克隆爆炸）──
+    # Only version innermost loops.
     b = 0
     while b < nb:
         if b != h and in_loop[b] == 1 and is_header[b] == 1:
             return fail
         b += 1
-    # ── 头块形状：load.slot S; cmp.lt iv, bound; branch ──
     hi: list[IRInst] = f.blocks[h].insts
     if len(hi) < 3:
         return fail
@@ -532,11 +485,9 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
         t2_in = in_loop[tb[1]]
     if t_in != 1 or t2_in != 0 or cmp.uses[0] != hi[iv_load_pos].dst:
         return fail
-    # ── 全函数定义表 + 槽写/取地址事实（IlvCtx 构造时扫描）──
     ctx: IlvCtx = IlvCtx(f, h, in_loop, dom)
     nv: int = ctx.nv
     ns: int = ctx.ns
-    # ── IV 认定：体内恰一处 S += 1，体外恰一处 S = 0 且支配头 ──
     if ctx.slot_addr[iv_slot] == 1:
         return fail
     if ctx.slot_stores_loop[iv_slot] != 1:
@@ -568,7 +519,6 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
         return fail
     if latch[len(latch)-1].op != "jump" or ir_inst_bb_targets(latch[len(latch)-1])[0] != h:
         return fail
-    # ── bound 分类：不变 vreg（含常量，体外单定义支配头）/ 头块槽读 ──
     bound_reload_slot: int = -1
     if ctx.invariant_v(bound_v) == 0:
         if bound_v >= 0 and bound_v < nv and ctx.ndefs[bound_v] == 1 and \
@@ -581,7 +531,6 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
                     bound_reload_slot = bs
         if bound_reload_slot < 0:
             return fail
-    # ── 循环体 op 白名单 + 多定义 vreg ⇒ 拒绝 ──
     b = 0
     while b < nb:
         if in_loop[b] == 1:
@@ -591,12 +540,12 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
                 ins = insts[k]
                 if bce_loop_op_safe(ins, shape_inert, nf) == 0:
                     return fail
-                # 克隆按 dst 重映射 vreg：多定义会让映射互相覆盖，拒绝。
+                # Multi-def vregs cannot be consistently remapped when cloning.
                 if ins.dst >= 0 and ins.dst < nv and ctx.ndefs[ins.dst] != 1:
                     return fail
                 k += 1
         b += 1
-    # ── 体内定义被体外使用 ⇒ 拒绝（克隆把体内 def 重映射成新 vreg，体外读不到）──
+    # Reject if any loop-defined vreg is used outside the loop.
     b = 0
     while b < nb:
         if in_loop[b] == 0:
@@ -613,13 +562,11 @@ def ilv_loop(f: IRFunc, h: int, in_loop: list[int], dom: list[list[int]],
                     ui += 1
                 k += 1
         b += 1
-    # ── 副本槽链：T 体内唯一写 ← load.slot(IV 或已知副本) ──
     ctx.build_iv_copy(iv_slot)
     return ilv_loop_cands(f, h, ctx, bound_v, iv_slot, bound_reload_slot, t_in,
                           is_header, shape_inert)
 
 
-# 单循环 ILV 的候选/守卫/克隆阶段（C++ 同一函数后半段；拆开只为单函数规模）。
 def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
                    bound_reload_slot: int, t_in: int, is_header: list[int],
                    shape_inert: list[int]) -> list[int]:
@@ -628,9 +575,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
     nv: int = ctx.nv
     ns: int = ctx.ns
     in_loop: list[int] = ctx.in_loop
-    # ── 存储值静态种类 + kind0 守卫前提 ──
-    # 循环里**每个**存储都必须是 hk0/hk4 标量（克隆体的内联 mov/movsd 不改
-    # elem_kind，入口 kind==0 守卫保得住全程）；存储基址槽必须稳定。
+    # Every store must be scalar (hk 0 or 4) on a stable base so elem_kind==0 stays invariant.
     vt: list[str] = bce_vreg_tys(f)
     kind_slots: list[int] = []
     n_checked_stores: int = 0
@@ -665,7 +610,6 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
                     ilv_sorted_insert(kind_slots, bs)
                 k += 1
         b += 1
-    # ── 候选：体内检查型下标 + 仿射分析 ──
     c_blk: list[int] = []
     c_pos: list[int] = []
     c_base: list[int] = []
@@ -715,8 +659,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
         b += 1
     if not c_blk:
         return fail
-    # 每个检查型存储都必须是候选：否则它的冷路径 call 还在，块内临时值依旧
-    # 溢出，克隆白做（C++：BCE 收益的关键——不是去 cmp，是去 call）。
+    # Every checked store must be a candidate, or its fallback call still forces spills.
     n_store_cands: int = 0
     i: int = 0
     while i < len(c_store):
@@ -725,8 +668,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
         i += 1
     if n_store_cands != n_checked_stores:
         return fail
-    # 摊销门槛（守卫成本 ≈ 8+6×去重守卫数 条/每次进入，每轮收益 ≈ 3×候选数）：
-    # 常量 bound>=8 保证摊销；运行时 bound 未知，保守要求候选数 >= 3。
+    # Amortize guard overhead: require const bound >= 8, or >= 3 candidates when dynamic.
     const_bound: bool = False
     bval: int = 0
     if bound_v >= 0 and bound_v < nv and ctx.ndefs[bound_v] == 1:
@@ -739,7 +681,6 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
             return fail
     elif len(c_blk) < 3:
         return fail
-    # ── 循环外前驱（守卫块插在这些边上）──
     outside: list[int] = []
     b = 0
     while b < nb:
@@ -767,7 +708,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
         b += 1
     if not outside:
         return fail
-    # ── 克隆映射：紧跟循环体之后插入（保住槽区间紧凑）──
+    # Insert clones immediately after the loop body to keep block layout compact.
     body_sorted: list[int] = []
     b = 0
     while b < nb:
@@ -776,7 +717,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
         b += 1
     insert_pos: int = body_sorted[len(body_sorted) - 1] + 1
     n_clones: int = len(body_sorted)
-    # vmap 分配必须先于守卫常量（C++ 同序：clone vreg 号在前、守卫在后）。
+    # Allocate clone vmap before guard constants.
     emit: IlvEmit = IlvEmit(f, nv)
     vmap: list[int] = ir_minus_list(nv)
     i = 0
@@ -795,9 +736,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
     while i < len(c_blk):
         cand_keys.append(str(c_blk[i]) + ":" + str(c_pos[i]))
         i += 1
-    # ── 守卫：计算块 + 短路检查块链 ──
-    # 每个检查独占一块（cmp+branch，codegen 融合成 cmp+jcc，不物化 bool）；
-    # 任一失败跳回原检查循环 h，异常时机不变。
+    # Emit one block per check so codegen folds cmp+branch; failure falls back to h.
     zero: int = emit.new_const(0)
     one: int = emit.new_const(1)
     gbound: int = bound_v
@@ -829,7 +768,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
             sm: int = emit.alloc("int")
             emit.emit(ir_make("bin.add", sm, "int", [off, cof2], -1, 0))
             off = sm
-        # off == 0 的便宜化：max = bound-1 本身、off>=0 恒真整条省掉。
+        # Skip off>=0 and use bound-1 directly when off==0.
         off_zero: bool = False
         if off == zero or ctx.const_val(off, 0) == 1:
             off_zero = True
@@ -844,7 +783,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
             ca.append(off)
             cb.append(zero)
             ccop.append("ge")
-            # idx = off - IV, IV in [0, bound-1]: max=off, min=off-(bound-1)。
+            # idx = off - IV, IV in [0, bound-1]: max=off, min=off-(bound-1).
             minv: int = emit.alloc("int")
             emit.emit(ir_make("bin.sub", minv, "int", [off, gbound_m1], -1, 0))
             ca.append(minv)
@@ -858,8 +797,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
                 ca.append(off)
                 cb.append(zero)
                 ccop.append("ge")
-            # 回绕检测：off_zero 且「条件成立进循环体」时可省（bound-1<0 时
-            # 版本化循环一次都不执行，克隆体里的 unchecked 访问不会发生）。
+            # Wrap check is redundant when off==0 and the loop condition enters the body.
             if not off_zero or t_in == 0:
                 ca.append(maxv)
                 cb.append(off)
@@ -867,8 +805,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
             ca.append(maxv)
             cb.append(ln)
             ccop.append("lt")
-    # kind==0 守卫：存储基址的 elem_kind（偏移 24）。入口 kind0 + 循环内全是
-    # hk0 标量存储 ⇒ kind 恒 0 ⇒ 克隆存储免 kind 检查。
+    # elem_kind sits at offset 24; invariant 0 lets cloned scalar stores skip kind checks.
     i = 0
     while i < len(kind_slots):
         ks: int = kind_slots[i]
@@ -889,7 +826,6 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
     while i < n_clones:
         block_map[body_sorted[i]] = clone_base + i
         i += 1
-    # 计算块尾跳第一个检查块。
     emit.emit(ir_make("jump", -1, "", [], check_base, 0))
     gblocks: list[IRBlock] = []
     gblocks.append(IRBlock(0, "ilv.guard", emit.gcompute))
@@ -907,7 +843,6 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
         cbl.append(brn)
         gblocks.append(IRBlock(0, "ilv.chk", cbl))
         i += 1
-    # ── 克隆循环体（纯复制 + 候选翻 unchecked，无外提/重定向）──
     clones: list[IRBlock] = []
     i = 0
     while i < n_clones:
@@ -936,7 +871,6 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
             k += 1
         clones.append(IRBlock(0, "ilv." + f.blocks[bb].name, cb_insts))
         i += 1
-    # ── 原块目标平移（>= insert_pos 的块整体后移 shift 格）──
     bi: int = 0
     while bi < len(f.blocks):
         insts = f.blocks[bi].insts
@@ -952,7 +886,7 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
                     ir_set_branch(last, last.uses[0], ilv_bump(tg[0], insert_pos, shift),
                                   ilv_bump(tg[1], insert_pos, shift))
         bi += 1
-    # ── 循环外前驱改指守卫（此时块还没插入，前驱仍在原下标）──
+    # Redirect outside predecessors to guard_idx before inserting the new blocks.
     i = 0
     while i < len(outside):
         b = outside[i]
@@ -990,14 +924,12 @@ def ilv_loop_cands(f: IRFunc, h: int, ctx: IlvCtx, bound_v: int, iv_slot: int,
     return res
 
 
-# C++ bump：目标 >= insert_pos 的块引用整体后移 shift 格。
 def ilv_bump(t: int, insert_pos: int, shift: int) -> int:
     if t >= insert_pos:
         return t + shift
     return t
 
 
-# remap_v（C++ 同语义：只重映射原函数体内定义的 vreg；>= nv 的守卫 vreg 原样）。
 def ilv_remap_v(vmap: list[int], nv: int, r: int) -> int:
     if r < 0 or r >= nv:
         return r
@@ -1006,8 +938,6 @@ def ilv_remap_v(vmap: list[int], nv: int, r: int) -> int:
     return r
 
 
-# 单函数 ILV 驱动（C++ version_bounds_affine_function 逐条对应）：每轮重建 CFG/
-# 支配/循环体，找到一个可版本化的最内层循环做一次变换，再做下一轮（最多 8 轮）。
 def ilv_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: list[int]) -> list[int]:
     none: list[int] = [0, 0, 0, 0]
     if ilv_has_eh(f):
@@ -1054,9 +984,12 @@ def ilv_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: list[int]) 
     return res
 
 
-# 模块级 pass 入口（ir_run_pass 的 "ilv" dispatch；返回增量，累加进 ILV_STATS）。
-# 返回 [loops, checks, clones, changed_funcs]。
 def opt_pass_ilv(m: IRModule) -> list[int]:
+    """Version loops with affine index checks for shape-inert containers in ``m``.
+
+    Mutates ``m`` in place and accumulates stats into ``m.stats.ilv``.
+    Returns ``[loops, checks, clones, changed_funcs]``; no RC changes.
+    """
     shape_inert: list[int] = bce_shape_inert(m)
     loops: int = 0
     checks: int = 0
@@ -1079,8 +1012,7 @@ def opt_pass_ilv(m: IRModule) -> list[int]:
     return res
 
 
-# 门控入口（文本 -> 文本）：契约 = LICM → ILV（ILV 无 LICM 前置时 0 命中；
-# C++ 受控链 oracle `li` 即此链，逐字节对拍）。
+# Requires LICM first to hoist invariant offsets and bases.
 def opt_ilv_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_licm(m)
@@ -1088,7 +1020,6 @@ def opt_ilv_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-# 报告（--opt=ilv 时由 opt_report 调用）。
 def opt_ilv_report(stats: OptStats) -> str:
     return ("opt=ilv loops=" + str(stats.ilv[0]) + " checks=" +
             str(stats.ilv[1]) + " clones=" + str(stats.ilv[2]) +

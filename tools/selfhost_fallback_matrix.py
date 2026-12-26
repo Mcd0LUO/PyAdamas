@@ -1,39 +1,42 @@
 #!/usr/bin/env python3
-# tools/selfhost_fallback_matrix.py --「自举默认 + 自动回退」覆盖矩阵 / 回退演练 / 行为 parity 探针
+# tools/selfhost_fallback_matrix.py -- "self-hosted default + automatic fallback" coverage matrix / fallback drill / behavior parity probe
 #
-# 定位：只读分析工具。不改 selfhost/、不改 src/runtime，不构建 stage0（由调用者先构建）。
-# 所有产物写 --work（默认 build/r72-fallback，位于 .gitignore 的 build/ 下）。
+# Role: read-only analysis tool. Does not modify selfhost/ or src/runtime, does not build the
+# reference compiler (caller builds it first). All artifacts go to --work (default
+# build/r72-fallback, under the gitignored build/ dir).
 #
-# 三件事：
-#   matrix   : 枚举 tests/run/*.py，对每个用例：
-#              1) C++ stage0 `build -O2` 是否接受（= 回退可用性）；
-#              2) 自举 seed（stage0 -O2 编 L5 的产物）`--mode=canonical` 是否接受；
-#                 拒绝时用 tools/selfhost_corpus_gaps.py 的 B 桶规则归类首错；
-#              3) 两侧都出可运行二进制时，跑 stdout+rc 对拍，并以用例内嵌
-#                 `# --- expect ---` 输出为第三方 oracle，产出正确性 bug 候选（P0）。
-#              产 matrix.json + matrix-summary.txt。
-#   fallback : 从 matrix.json 里挑「C++ 接受、pa 拒绝」代表样本（默认 48，按桶分层），
-#              用本脚本内的自动回退驱动（先 pa，失败/超时/链接失败 -> stage0）实跑，
-#              验证回退产物 stdout+rc 与纯 C++ 产物逐字节相同。产 fallback.json。
-#   summary  : 只读 matrix.json/fallback.json 重印汇总。
+# Three subcommands:
+#   matrix   : enumerate tests/run/*.py; for each case:
+#              1) whether the reference compiler `build -O2` accepts it (= fallback availability);
+#              2) whether the self-hosted seed (reference -O2 output of L5) `--mode=canonical` accepts it;
+#                 on rejection, classify the first error with the B-bucket rules in tools/selfhost_corpus_gaps.py;
+#              3) when both sides produce runnable binaries, compare stdout+rc and use the embedded
+#                 `# --- expect ---` output as a third-party oracle to flag correctness bug candidates (P0).
+#              Writes matrix.json + matrix-summary.txt.
+#   fallback : pick representative "reference accepts, pa rejects" samples from matrix.json (default 48,
+#              stratified by bucket), run the automatic fallback driver in this script (try pa first;
+#              reject/timeout/link failure -> reference), and verify the fallback output stdout+rc is
+#              byte-identical to pure reference output. Writes fallback.json.
+#   summary  : reprint the summary from matrix.json/fallback.json only.
 #
-# 口径（写进 docs/arch/165）：
-#  - pa 接受 = seed `--mode=canonical` 退出 0 且 cc 链接成功（= 生产 canonical 链）；
-#  - C++ 接受 = stage0 `build -O2` 退出 0；
-#  - 用例级编译开关镜像 tests/run_tests.sh 的 run_test_extra_env（只读文件头 8 行）；
-#  - 运行 cwd 默认 work/rundir（tests/run 期望输出不依赖仓库 cwd）；
-#  - PYADAMAS_* 从继承环境剥离，只按用例头开关重建，保证矩阵可复现。
+# Definitions (see docs/arch/165):
+#  - pa accepts = seed `--mode=canonical` exits 0 and cc link succeeds (= production canonical chain);
+#  - reference accepts = reference `build -O2` exits 0;
+#  - per-case compile switches mirror run_test_extra_env in tests/run_tests.sh (reads first 8 header lines);
+#  - default run cwd is work/rundir (expected tests/run output does not depend on repo cwd);
+#  - PYADAMAS_* are stripped from the inherited env and rebuilt only from per-case header switches, so the matrix is reproducible.
 #
-# 用法（仓库根执行）：
-#   python3 tools/selfhost_fallback_matrix.py matrix [--stage0 P] [--seed P] [--rt-o P]
+# Usage (run from repo root):
+#   python3 tools/selfhost_fallback_matrix.py matrix [--seed P] [--rt-o P]
 #       [--corpus tests/run] [--work build/r72-fallback] [--jobs 16] [--limit N]
 #       [--run-timeout 20] [--compile-timeout 120] [--no-parity]
 #   python3 tools/selfhost_fallback_matrix.py fallback [--work build/r72-fallback]
-#       [--samples 48] [--jobs 8] [--seed P] [--stage0 P] [--rt-o P]
+#       [--samples 48] [--jobs 8] [--seed P] [--rt-o P]
 #   python3 tools/selfhost_fallback_matrix.py summary [--work build/r72-fallback]
+#   (the reference-compiler path flag is accepted by matrix/fallback/bugs; see --help)
 #
-# 退出码：0 正常（矩阵不因 pa 拒绝/parity 差异非 0；差异是数据不是失败）；
-#         1 fallback 抽样出现不等；2 环境/参数错误。
+# Exit codes: 0 ok (matrix does not fail on pa rejects/parity diffs; diffs are data, not failure);
+#             1 fallback samples mismatch; 2 environment/argument error.
 import argparse
 import hashlib
 import json
@@ -55,7 +58,7 @@ TOOLS = os.path.join(ROOT, 'tools')
 NL = chr(10)
 EXPECT_MARK = '# --- expect ---'
 
-# tests/run_tests.sh 的 run_test_extra_env 镜像（口径必须一致，否则 matrix 与套件对不上）。
+# Mirror of run_test_extra_env in tests/run_tests.sh (must match, otherwise matrix and suite diverge).
 RUN_EXTRA_ENV = [
     ('type-tags', 'PYADAMAS_TYPE_TAGS', '1'),
     ('lang-gaps', 'PYADAMAS_LANG_GAPS', '1'),
@@ -70,7 +73,7 @@ RUN_EXTRA_ENV = [
     ('strict-contract', 'PYADAMAS_STRICT_CONTRACT', '1'),
 ]
 
-LANG = threading.RLock()  # say() 可重入（task 里持锁打印）
+LANG = threading.RLock()  # say() is reentrant (tasks print while holding the lock)
 
 
 def say(text=''):
@@ -120,21 +123,21 @@ def last_line(text, limit=220):
 
 
 def err_summary(text):
-    '首行 + 末行（traceback 场景首行是 Traceback，末行才是原因）。'
+    'First line + last line (for tracebacks the first line is Traceback and the last line is the cause).'
     return dict(head=first_line(text), tail=last_line(text),
                 traceback=text.lstrip().startswith('Traceback'))
 
 
-# ---------------------------------------------------------------- 环境/用例开关
+# ---------------------------------------------------------------- env / case switches
 def base_env():
-    '剥掉继承的 PYADAMAS_*，只保留固定基础环境（矩阵可复现）。'
+    'Strip inherited PYADAMAS_*; keep only a fixed base env (matrix reproducibility).'
     env = dict((k, v) for (k, v) in os.environ.items() if not k.startswith('PYADAMAS_'))
     env['LC_ALL'] = 'C'
     return env
 
 
 def case_env(src):
-    '镜像 tests/run_tests.sh run_test_extra_env：读文件头 8 行，返回用例级 PYADAMAS_*。'
+    'Mirror tests/run_tests.sh run_test_extra_env: read first 8 header lines, return per-case PYADAMAS_*.'
     head = NL.join(read_text(src).split(NL)[:8])
     out = {}
     flags = []
@@ -146,7 +149,7 @@ def case_env(src):
 
 
 def expected_stdout(src):
-    '按 tests/run_tests.sh 的口径抽 `# --- expect ---` 之后的行（行首 # 或 # 空格 去掉）。'
+    'Extract lines after `# --- expect ---` as tests/run_tests.sh does (strip leading # or # plus space).'
     lines = read_text(src).split(NL)
     idx = -1
     for i, ln in enumerate(lines):
@@ -162,9 +165,9 @@ def expected_stdout(src):
     return NL.join(out)
 
 
-# ---------------------------------------------------------------- 进程封装
+# ---------------------------------------------------------------- process wrappers
 def _kill_tree_win(pid):
-    'Windows 下连子进程（gcc/cc1/as 等）一起终止，避免遗留进程锁住中间文件。'
+    'On Windows terminate the process tree (gcc/cc1/as etc.) so leftover processes do not lock intermediate files.'
     try:
         subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
@@ -173,7 +176,7 @@ def _kill_tree_win(pid):
 
 
 def run_cmd(argv, timeout, cwd, env, stdout_path=None):
-    '跑编译器类短命令：返回 (rc, stdout_bytes, stderr_text, ms, timed_out)。超时杀进程组。'
+    'Run short compiler-like commands: return (rc, stdout_bytes, stderr_text, ms, timed_out). Kill the process group on timeout.'
     t0 = time.perf_counter()
     timed = False
     out = b''
@@ -238,14 +241,14 @@ def wait_program(proc, timeout):
 
 
 def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
-    '默认分流；固定期望测试可按 run_tests.sh 的 2>&1 顺序合流。'
+    'Separate streams by default; fixed-expectation tests may merge in 2>&1 order like run_tests.sh.'
     os.makedirs(cwd, exist_ok=True)
     # One exec wrapper instead of the shell + timeout + a separate status file.
     # Set RLIMIT_FSIZE in the child only. preexec_fn is unsafe with a thread pool.
     cap = int(cap_mb) * 1024 * 1024
     if os.name == 'nt':
-        # Windows 无 RLIMIT_FSIZE/prlimit；重定向到临时文件避免管道阻塞，
-        # 读取时按 cap 截断并由下方 len(out) >= cap 报告 clipped。
+        # Windows has no RLIMIT_FSIZE/prlimit; redirect to temp files to avoid pipe blocking,
+        # truncate to cap on read, and report clipped via len(out) >= cap below.
         args = [str(binary)]
     elif PRLIMIT:
         args = [PRLIMIT, f"--fsize={cap}:{cap}", "--", binary]
@@ -290,9 +293,9 @@ def run_text_list(argv, timeout=30):
         return ''
 
 
-# ---------------------------------------------------------------- 桶归类
+# ---------------------------------------------------------------- bucket classification
 def load_buckets():
-    '复用 tools/selfhost_corpus_gaps.py 的 B 桶规则（唯一来源，避免两套口径）。'
+    'Reuse the B-bucket rules from tools/selfhost_corpus_gaps.py (single source, avoids two rule sets).'
     if TOOLS not in sys.path:
         sys.path.insert(0, TOOLS)
     try:
@@ -340,14 +343,14 @@ def scan_one(job):
     pa_s = os.path.join(cdir, 'pa.s')
     pa_bin = os.path.join(cdir, 'pa.bin')
 
-    # 1) C++ stage0 是否接受（回退可用性）
+    # 1) whether the reference compiler accepts (fallback availability)
     rc, _out, err, ms, timed = run_cmd([stage0, 'build', '-O2', '-o', s0_bin, src],
                                        cfg['compile_timeout'], ROOT, env)
     rec['stage0'].update(build_rc=rc, build_ms=ms, build_err='' if rc == 0 else first_line(err),
                          build_timed_out=timed)
     s0_ok = (rc == 0 and os.path.isfile(s0_bin))
 
-    # 2) 自举 seed canonical 是否接受
+    # 2) whether the self-hosted seed canonical accepts
     rc, _out, err, ms, timed = run_cmd([seed, src, pa_s, '--mode=canonical'] + cfg.get('pa_extra', []),
                                        cfg['compile_timeout'], ROOT, env)
     rec['pa'].update(canon_rc=rc, canon_ms=ms, canon_timed_out=timed,
@@ -370,9 +373,9 @@ def scan_one(job):
                                       or 'undefined reference to ' in low) else 'other')
         pa_bin_ok = (link_rc == 0 and os.path.isfile(pa_bin))
     elif rc == 0:
-        pa_bin_ok = True  # --no-parity：接受 = canonical rc0（不链接不跑）
+        pa_bin_ok = True  # --no-parity: accepts = canonical rc0 (no link, no run)
 
-    # 3) 行为对拍（两侧都可运行才算；oracle = 用例内嵌 expect）
+    # 3) behavior parity (only when both sides run; oracle = embedded expect)
     exp = expected_stdout(src)
     rec['run']['s0'] = None
     rec['run']['pa'] = None
@@ -398,7 +401,7 @@ def scan_one(job):
                                     rc_same=(a['rc'] == b['rc']), same=same)
         if not same and a['exp_ok']:
             rec['p0_candidate'] = True
-            # 保留两侧 stdout 与差异首行证据，供人工最小化
+            # Keep both stdouts and first-diff-line evidence for manual minimization
             try:
                 with open(os.path.join(cdir, 's0.stdout'), 'wb') as fs:
                     fs.write(s0_out)
@@ -416,7 +419,7 @@ def scan_one(job):
             except OSError:
                 pass
 
-    # 分类状态
+    # Status classification
     if not s0_ok:
         rec['status'] = 'stage0_reject'
     elif rc != 0:
@@ -428,7 +431,7 @@ def scan_one(job):
     else:
         rec['status'] = 'pa_ok'
 
-    # 仅保留差异证据；其余清掉二进制/汇编省盘。
+    # Keep only diff evidence; delete binaries/assembly otherwise to save disk.
     keep = rec['p0_candidate'] or rec['status'] in ('pa_link_fail', 'stage0_reject')
     for p in (s0_bin, pa_s, pa_bin):
         if not keep:
@@ -619,9 +622,9 @@ def cmd_matrix(args):
     return 0
 
 
-# ---------------------------------------------------------------- fallback 演练
+# ---------------------------------------------------------------- fallback drill
 def pick_samples(matrix, want):
-    '按桶分层挑「C++ 接受、pa 拒绝」样本：每桶先 1 个，再轮转补足，保证覆盖面。'
+    'Pick "reference accepts, pa rejects" samples stratified by bucket: one per bucket first, then round-robin to fill for coverage.'
     pool = [c for c in matrix['cases']
             if c['status'] == 'pa_reject']
     by_bucket = {}
@@ -655,14 +658,14 @@ def pick_samples(matrix, want):
 
 
 def pick_link_samples(matrix, want):
-    '挑「C++ 接受、pa canonical 接受但链接失败」样本（回退触发点必须在链接阶段）。'
+    'Pick "reference accepts, pa canonical accepts but link fails" samples (fallback trigger must be at link time).'
     pool = sorted([c for c in matrix['cases'] if c['status'] == 'pa_link_fail'],
                   key=lambda c: c['file'])
     return pool[:want]
 
 
 def fallback_driver(cfg, name, src, work, keep=False):
-    '自动回退驱动（生产语义）：先 pa canonical+link；任一步失败/超时 -> 回退 stage0 build。'
+    'Automatic fallback driver (production semantics): try pa canonical+link first; any failure/timeout -> fall back to reference build.'
     d = os.path.join(work, 'fallback', name)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d, exist_ok=True)
@@ -675,7 +678,7 @@ def fallback_driver(cfg, name, src, work, keep=False):
                stdout_same=False, rc_same=False, bin_sha_same=False, err='')
     pa_s = os.path.join(d, 'pa.s')
     pa_bin = os.path.join(d, 'pa.bin')
-    # 1) pa 尝试
+    # 1) pa attempt
     rc, _o, err, ms, timed = run_cmd([cfg['seed'], src, pa_s, '--mode=canonical'],
                                      cfg['compile_timeout'], ROOT, env)
     rec['pa_canon_rc'] = rc
@@ -694,7 +697,7 @@ def fallback_driver(cfg, name, src, work, keep=False):
         rec['wasted_ms'] += lms
         if lrc != 0:
             rec['trigger'] = 'pa_link_fail'
-    # 2) 回退（或 pa 成功时直接用它——但抽样本全是 pa_reject，正常必走回退）
+    # 2) fallback (or use pa directly when it succeeds -- but samples are all pa_reject, so fallback is normal)
     fb_bin = os.path.join(d, 'fb.bin')
     if rec['trigger'] == '':
         rec['used'] = 'pa'
@@ -710,7 +713,7 @@ def fallback_driver(cfg, name, src, work, keep=False):
             rec['err'] = 'fallback stage0 build failed: ' + first_line(err2)
             rec['trigger'] = 'fallback_build_fail'
             return rec
-    # 3) 纯 C++ 参考产物（独立目录/独立产物路径，确保不共享落地文件）
+    # 3) pure reference output (separate dir/binary path to avoid sharing artifacts)
     pure_dir = os.path.join(d, 'pure')
     os.makedirs(pure_dir, exist_ok=True)
     pure_bin = os.path.join(pure_dir, 'pure.bin')
@@ -720,7 +723,7 @@ def fallback_driver(cfg, name, src, work, keep=False):
     if rc3 != 0 or not os.path.isfile(pure_bin):
         rec['err'] = 'pure stage0 build failed: ' + first_line(err3)
         return rec
-    # 4) 跑两侧，stdout+rc 逐字节比
+    # 4) run both sides and compare stdout+rc byte-for-byte
     r1, o1, e1, _m1, t1, _ = run_prog(pure_bin, os.path.join(d, 'run-pure'), env, cfg['run_timeout'])
     r2, o2, e2, _m2, t2, _ = run_prog(fb_bin, os.path.join(d, 'run-fb'), env, cfg['run_timeout'])
     rec['pure_rc'] = r1
@@ -733,7 +736,7 @@ def fallback_driver(cfg, name, src, work, keep=False):
     if not rec['stdout_same']:
         rec['stdout_diff'] = dict(pure_len=len(o1), fb_len=len(o2),
                                   pure_sha=sha16(o1), fb_sha=sha16(o2))
-    # 证据只在不等时保留
+    # Keep evidence only when outputs differ
     ok = rec['stdout_same'] and rec['rc_same'] and rec['used'] == 'stage0'
     if ok and not keep:
         shutil.rmtree(d, ignore_errors=True)
@@ -843,10 +846,10 @@ def cmd_fallback(args):
     return 0 if nfail == 0 else 1
 
 
-# ---------------------------------------------------------------- bugs triage（P0 清单）
-# 与 tools/selfhost_asm_diff.sh / corpus_gaps 同口径的 canonical 契约 ENV：
-# 用于回答「pa canonical 的目标语义 = contract -O0（TYPE_TAGS=0 等）」这一前提是否
-# 掩盖了生产默认（-O2 自动按需开标签等）下的语义差异。
+# ---------------------------------------------------------------- bugs triage (P0 list)
+# Canonical contract ENV matching tools/selfhost_asm_diff.sh / corpus_gaps: used to answer
+# whether the premise "pa canonical target semantics = contract -O0 (TYPE_TAGS=0 etc.)" masks
+# semantic differences under production defaults (-O2 auto-enabling tags etc.).
 CONTRACT_ENV = {
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
     'PYADAMAS_FWD_GLOBAL': '0', 'PYADAMAS_CALL_LEA': '0', 'PYADAMAS_INT_TESTFUSE': '0',
@@ -864,7 +867,7 @@ def same_text_file(a, b):
 
 
 def verify_one(cfg, name, src, d):
-    '串行复核单个 P0 候选：pa 产物 vs 纯 C++ 产物 + contract 口径归因。'
+    'Serially re-verify a single P0 candidate: pa output vs pure reference output + contract-shape attribution.'
     os.makedirs(d, exist_ok=True)
     env = dict(cfg['base_env'])
     cenv_case, flags = case_env(src)
@@ -929,7 +932,7 @@ def verify_one(cfg, name, src, d):
             f.write(s0_out)
         with open(os.path.join(d, 'pa.stdout'), 'wb') as f:
             f.write(pa_out)
-    # contract 口径归因：contract -O0 IR 与 pa .ir 是否逐字节；contract build 行为是否等于 pa
+    # Contract-shape attribution: whether contract -O0 IR is byte-identical to pa .ir; whether contract build behavior equals pa
     cenv = dict(env)
     cenv.update(CONTRACT_ENV)
     ref_ir = os.path.join(d, 'ref.ir')
@@ -947,7 +950,7 @@ def verify_one(cfg, name, src, d):
         c_out = r[1]
         rec['contract_behavior_same_as_pa'] = (c_out == pa_out and r[0] == rec['pa_rc'])
         rec['contract_behavior_matches_expected'] = (exp_b is not None and c_out == exp_b)
-    # 归因族
+    # Attribution family
     if lrc == 0 and rc2 == 0:
         if rec.get('contract_behavior_same_as_pa'):
             rec['family'] = 'contract_mask'

@@ -1,14 +1,4 @@
-// rt_re.c —— re 模块：回溯 VM、Pattern / Match 对象
-//
-// 语法覆盖 Python re 的常用子集：
-//   字面量 . [...] \d\w\s\D\W\S \b\B \A\Z\z ^ $
-//   分组 (...) (?:...) (?P<name>...) (?>...) (?#...)
-//   断言 (?=...) (?!...) (?<=...) (?<!...)
-//   交替 |  量词 * + ? {m,n}，后缀 ? 惰性 / + 占有
-//   后向引用 \1..\99 与 (?P=name)
-//   内联标志 (?i) (?im-sx) (?i:...) 与 re.I/M/S/X
-//
-// 字符串按字节匹配（与 pyadamas 的 str 语义一致），不做 Unicode 属性类。
+// rt_re.c - byte-oriented backtracking regex VM, Pattern, and Match objects.
 #include "rt_internal.h"
 
 #define RE_I 2
@@ -17,16 +7,11 @@
 #define RE_X 64
 #define RE_STEP_LIMIT 200000000LL
 
-// CPython 3.7+ 的 finditer/findall 空匹配口径：上一次匹配是空串时，下次
-// 搜索仍从同一位置开始，但该位置上的空匹配必须被拒绝，让引擎回溯去试
-// 同起点的非空分支（re.findall(r'\\b|a', 'ab') 首次空匹配后还能取到 'a'）。
-// 放在文件级而不是 ReCtx：ReCtx 在 find_from 里 memset、在递归 run 里被
-// 热访问，加字段会改变热函数代码布局（实测 re 基准 +8%）；这些标记只在
-// findall/finditer 的空匹配重试里短暂置位，运行时单线程、re 调用不挂起。
-// 注意判定放在 RE_MATCH_TOP（整段程序的最终 MATCH），断言/原子组子程序
-// 内部的 RE_MATCH 完全不受影响（保持原样的单条 return 1）。
-static int re_no_empty;          // 当前搜索是否拒绝起始位置的空匹配
-static int64_t re_no_empty_pos;  // 要拒绝的起始位置
+// CPython 3.7+ empty-match retry state for findall/finditer. Kept file-static
+// rather than inside ReCtx so ReCtx stays compact on the hot recursion path;
+// checked only at RE_MATCH_TOP, leaving assertion/atomic subprograms unaffected.
+static int re_no_empty;
+static int64_t re_no_empty_pos;
 
 enum {
     RE_CHAR = 1,
@@ -36,19 +21,18 @@ enum {
     RE_JMP,
     RE_SAVE,
     RE_MATCH,
-    RE_MATCH_TOP,  // 整段程序的最终 MATCH：参与 findall 空匹配重试判断
+    RE_MATCH_TOP,  // top-level accept (subject to fullmatch & empty-match retry)
     RE_BOL,
     RE_EOL,
     RE_WORDB,
-    RE_BOS,      // \A
-    RE_EOS,      // \Z / \z
-    RE_BACKREF,  // x = 组号
-    RE_ASSERT,   // x = 种类, y = 子程序, ch = 之后, aux = 最大宽度
-    RE_ATOMIC,   // x = 子程序, y = 之后
-    RE_LOOP,     // 单指令体 X*/X+ 的 SPLIT（aux 预计算，见 loop_precompute）
+    RE_BOS,
+    RE_EOS,
+    RE_BACKREF,    // x = group index
+    RE_ASSERT,     // x = kind, y = subprogram, ch = after, aux = max width
+    RE_ATOMIC,     // x = subprogram, y = after
+    RE_LOOP,       // specialized single-instruction X*/X+ SPLIT (aux packed)
 };
 
-// 断言种类
 enum { AS_LA_POS = 0, AS_LA_NEG = 1, AS_LB_POS = 2, AS_LB_NEG = 3 };
 
 typedef struct {
@@ -65,10 +49,8 @@ typedef struct {
     int group;
 } ReName;
 
-// 编译期分析结果（只用于剪枝，不改变匹配语义；见 prog_analyze）。
-// 单独一块、按需分配：re.compile 的对象不匹配就不付这笔内存。
-//   first_kind = 0 未知 / 1 首字节集 / 2 仅 pos 0 / 3 行首（^ + M）
-//   lit/litlen：纯字面量模式的匹配串副本（litlen == 0 表示不是纯字面量）
+// Lazily computed pruning metadata (first_kind: 0 unknown, 1 first-byte set,
+// 2 pos 0 only, 3 line start under MULTILINE).
 typedef struct {
     int first_kind;
     int litlen;
@@ -83,7 +65,7 @@ typedef struct {
     int flags;
     ReName* names;
     int nnames;
-    ReAnalysis* an;  // NULL = 还没分析（惰性，见 find_from）
+    ReAnalysis* an;
 } ReProg;
 
 enum {
@@ -115,7 +97,7 @@ typedef struct ReNode {
     int group;
     int negate;
     int flags;
-    int sub;  // 断言种类
+    int sub;
     unsigned char cls[32];
     struct ReNode* a;
     struct ReNode* b;
@@ -144,14 +126,10 @@ typedef struct {
     int64_t ncap;
     int64_t steps;
     int err;
-    // 无推进循环保护：当前正在展开的循环 SPLIT 的 (pc, pos)。递归又回到
-    // 同一 SPLIT 且位置没动 => 这一轮体匹配了空串，停止重复（CPython 的
-    // repeat 在无推进时 break）。只在 RE_SPLIT 的循环分支里维护。
+    // Active loop SPLIT (pc, pos) to break zero-progress repetition.
     int ep_pc;
     int64_t ep_pos;
-    /* fullmatch（mode 2）：只在消费到文本末尾时接受。放在 ctx 而不是全局，
-       嵌套调用/长跳转都不会残留状态；RE_MATCH（断言/原子组的子程序接受）
-       不看这个标志。 */
+    // fullmatch mode: require consuming to len at RE_MATCH_TOP only.
     int full;
 } ReCtx;
 
@@ -241,7 +219,7 @@ static void node_free(ReNode* n) {
     }
 }
 
-// 子模式的最大匹配宽度；-1 表示无上界（含后向引用或星号）。
+// Maximum match width, or -1 if unbounded.
 static int64_t node_maxlen(ReNode* n);
 
 static int64_t node_maxlen1(ReNode* n) {
@@ -331,7 +309,6 @@ static void name_free(ReParser* P) {
     P->nnames = P->names_cap = 0;
 }
 
-// VERBOSE 模式下跳过空白与 # 注释。
 static void skip_ws(ReParser* P) {
     if (!(P->flags & RE_X)) return;
     for (;;) {
@@ -357,10 +334,8 @@ static int hex_val(int c) {
     return -1;
 }
 
-// 解析反斜杠后的一个转义。
-// 返回 >=0 表示字面字符；返回 <0 表示特殊标记：
-//   -1 已写入 cls    -2 \b    -3 \B    -4 \A    -5 \Z
-//   -100-n 后向引用第 n 组
+// Returns >=0 literal byte; -1 class written, -2 \b, -3 \B, -4 \A, -5 \Z,
+// or -100-n for backref to group n.
 static int parse_escape(ReParser* P, unsigned char* cls, int in_class) {
     if (P->pos >= P->len) {
         perr(P, "bad escape at end of pattern");
@@ -484,7 +459,6 @@ static ReNode* parse_class(ReParser* P) {
     return n;
 }
 
-// 内联标志字符 -> 位。返回 0 表示不是标志字符。
 static int flag_bit(int c) {
     switch (c) {
         case 'i': return RE_I;
@@ -493,7 +467,7 @@ static int flag_bit(int c) {
         case 'x': return RE_X;
         case 'a':
         case 'L':
-        case 'u': return 0;  // 接受但无效果（按字节匹配）
+        case 'u': return 0;  // accepted as no-op (byte-oriented matching)
         default: return -1;
     }
 }
@@ -621,10 +595,8 @@ static ReNode* parse_atom(ReParser* P) {
                     }
                     P->pos++;
                     P->flags = saved;
-                    // **保留一层 N_GROUP（group = -1，不产生 SAVE）**：
-                    // CPython 的量词语法把组当成一个 item，`(?:\b)+`
-                    // 合法（只有直接量化锚点才是 nothing to repeat）。
-                    // 透明返回 child 会让 `(?:\b)+` 被误判成直接量化 \b。
+                    // Keep N_GROUP wrapper (group = -1) so (?:\b)+ counts as repeating
+                    // a group rather than directly repeating an anchor.
                     ReNode* grp = node_new(N_GROUP);
                     grp->group = -1;
                     grp->a = child ? child : node_new(N_EMPTY);
@@ -655,10 +627,7 @@ static ReNode* parse_atom(ReParser* P) {
             return a;
         }
         if (group < 0) {
-            // 非捕获组 / 内联标志组：**保留包装层**（group = -1，不产生
-            // SAVE）。CPython 的量词语法把组当成一个 item —— `(?:\b)+`
-            // 合法，只有直接量化锚点（`\b+`）才是 nothing to repeat。
-            // 透明返回 child 会让前者被误判成后者。
+            // Keep wrapper so quantifiers on non-capturing groups stay legal.
             ReNode* grp = node_new(N_GROUP);
             grp->group = -1;
             grp->a = child ? child : node_new(N_EMPTY);
@@ -736,10 +705,7 @@ static ReNode* parse_atom(ReParser* P) {
     return n;
 }
 
-// CPython 的 _parser 在量词作用于 AT（零宽锚点：反斜杠 b / B、^、$、
-// 反斜杠 A / Z）时直接报 "nothing to repeat"（断言组 (?=...) 可以量化，
-// 不在此列）。不拦的话直接量化锚点会在 VM 里无限递归 —— 循环体不推进
-// 位置，栈溢出 SIGSEGV（0.322 P0：re.findall(r'\\b+', 'ab') 崩溃）。
+// Reject directly quantified anchors/empties to avoid unbounded zero-width loops.
 static int atom_is_anchor(const ReNode* n) {
     if (!n) return 1;
     switch (n->kind) {
@@ -748,7 +714,7 @@ static int atom_is_anchor(const ReNode* n) {
         case N_WORDB:
         case N_BOS:
         case N_EOS: return 1;
-        case N_EMPTY: return 1;  // (?:) 之类：CPython 同样按 nothing to repeat
+        case N_EMPTY: return 1;
         default: return 0;
     }
 }
@@ -939,7 +905,7 @@ static void compile_node(ReProg* g, ReNode* n) {
                 break;
             }
             case N_GROUP: {
-                if (n->group < 0) {  // (?:...) 包装层：不产生捕获
+                if (n->group < 0) {
                     compile_node(g, n->a);
                     break;
                 }
@@ -987,9 +953,7 @@ static void compile_node(ReProg* g, ReNode* n) {
                 int after = g->n;
                 g->code[sp].x = n->greedy ? body : after;
                 g->code[sp].y = n->greedy ? after : body;
-                // ch 标记「这是循环分隔」（1 贪婪 / 2 惰性）：体可能匹配空串
-                // 时 run 靠它做无推进保护（见 RE_SPLIT）。RE_LOOP 快路径
-                // 不读 ch，语义不变。
+                // ch marks loop SPLIT (1 greedy, 2 lazy) for zero-progress guard.
                 g->code[sp].ch = n->greedy ? 1 : 2;
                 break;
             }
@@ -1052,8 +1016,7 @@ static void prog_free(ReProg* g) {
     }
 }
 
-// 纯字面量查找：memchr + memcmp 的朴素实现。不用 GNU 的 memmem——保留
-// 平台可移植性（Windows 运行时有独立的移植层，见 WIN_PORT_CONTEXT.md）。
+// Portable substring search (avoids GNU memmem for Win64).
 static const unsigned char* lit_find(const unsigned char* h, size_t hn,
                                      const unsigned char* n, size_t nn) {
     if (nn == 0) return h;
@@ -1070,20 +1033,8 @@ static const unsigned char* lit_find(const unsigned char* h, size_t hn,
     return NULL;
 }
 
-// ── 编译期分析：为「搜索起点剪枝」与「纯字面量」两条快路径取证 ──
-//
-// 分析只看程序前端的形状，结果只用于**排除不可能匹配的起点**，不参与
-// 匹配本身，因此不改变任何语义（漏分析只是退回慢路径）。结论有四类：
-//   first_kind 0  未知（含零宽断言/后向引用/宽子程序）→ 逐位尝试
-//   first_kind 1  首个消费指令是字面字符/类/. → 首字节集 first[32]
-//   first_kind 2  程序以 \A 或非 MULTILINE 的 ^ 开头 → 只有 pos 0 可能
-//   first_kind 3  MULTILINE 的 ^ → 只有行首可能
-// lit/litlen：整条模式是纯字面量（可整体走 memmem）。
 static void first_all(unsigned char* s) { memset(s, 0xFF, 32); }
 
-// 返回 1 表示已确定起点约束（kind 2/3）或首字节集（kind 1），0 表示未知。
-// 从程序入口线性走到第一个「消费或锚定」指令；只认 SAVE/JMP 这些零成本
-// 转运，遇到零宽断言/后向引用/宽子程序就放弃（保守）。
 static int prog_first(ReProg* g, int pc, unsigned char* out, int* kind, int depth) {
     if (depth > 64) return 0;
     for (int guard = 0; guard < 4096; ++guard) {
@@ -1124,7 +1075,7 @@ static int prog_first(ReProg* g, int pc, unsigned char* out, int* kind, int dept
                 memset(r, 0, sizeof r);
                 if (!prog_first(g, in->x, l, &lk, depth + 1)) return 0;
                 if (!prog_first(g, in->y, r, &rk, depth + 1)) return 0;
-                if (lk != 1 || rk != 1) return 0;  // 锚定/未知分支不合并
+                if (lk != 1 || rk != 1) return 0;
                 *kind = 1;
                 for (int i = 0; i < 32; ++i) out[i] |= l[i];
                 for (int i = 0; i < 32; ++i) out[i] |= r[i];
@@ -1172,7 +1123,6 @@ static int prog_build(ReProg* g, const unsigned char* pat, int len, int flags, c
 
 static void loop_precompute(ReProg* g);
 
-// 编译完成后的一次性分析：首字节集/锚定约束 + 纯字面量判定。
 static void prog_analyze(ReProg* g) {
     ReAnalysis* an = (ReAnalysis*)re_alloc(sizeof(ReAnalysis));
     memset(an, 0, sizeof *an);
@@ -1185,7 +1135,6 @@ static void prog_analyze(ReProg* g) {
         memcpy(an->first, f, sizeof f);
     }
     loop_precompute(g);
-    // 纯字面量形态：SAVE0, RE_CHAR+（同一 flags、无 IGNORECASE）, SAVE1, MATCH。
     if (g->n >= 4 && g->code[0].op == RE_SAVE && g->code[0].x == 0) {
         int i = 1, lit0 = 1, flags0 = g->code[1].flags;
         while (i < g->n && g->code[i].op == RE_CHAR && g->code[i].flags == flags0 &&
@@ -1203,17 +1152,8 @@ static void prog_analyze(ReProg* g) {
     }
 }
 
-// ── 模式编译缓存 ────────────────────────────────────────────────────
-//
-// 模块级 API（re.findall/re.split/re.sub/re.search...）每次调用都把模式
-// 字符串重新解析+编译一遍，而实际负载几乎总是同一批固定模式反复调用。
-// 这里按 (pattern 字节, flags) 缓存编译产物（小 LRU，8 槽）：
-//   - 命中只比较字节 + flags，不解析；
-//   - 槽位在借用期间 pin 住，用户回调（sub 的 repl 函数）里再调 re 不会
-//     把外层正在用的程序挤掉；8 槽全被 pin 时退回「现编现用」；
-//   - 单线程假设：与运行时其余 119 个 static 全局态一致（M=1）。
-//
-// 模式串可以含 NUL，所以键是 (len, bytes)，不用 strlen。
+// Small pinned LRU cache keyed by (pattern bytes, flags); pins protect active
+// entries during re.sub callbacks.
 #define RE_CACHE_SLOTS 8
 
 typedef struct {
@@ -1255,8 +1195,7 @@ static int cache_slot_for_insert(void) {
     return victim;
 }
 
-// 取一个已分析好的程序：命中缓存则 pin 住，否则编译并尝试入缓存。
-// lease >= 0 表示借用槽位，-1 表示调用方独占（用完 free_prog_lease）。
+// lease >= 0 refers to a pinned cache slot; -1 means caller owns the ReProg.
 static ReProg* re_prog_acquire(const unsigned char* pat, int len, int64_t flags,
                                const char** err, int* lease) {
     int hit = cache_lookup(pat, len, flags);
@@ -1317,9 +1256,7 @@ static int fold_eq(int a, int b) {
     return a == b;
 }
 
-// UTF-8 字符的字节长度。字符串是合法 UTF-8：首字节定长；续字节/越界/
-// 残缺序列退回 1 字节 —— 字节类引擎（[^a] 之类）可能让匹配停在字符中间，
-// 此时按 1 字节前进，既不死循环也不跳过后续字节。
+// Fall back to 1 byte on invalid UTF-8 sequences so byte classes still advance.
 static int re_utf8_step(const unsigned char* s, int64_t pos, int64_t len) {
     if (pos < 0 || pos >= len) return 1;
     unsigned char b = s[pos];
@@ -1335,8 +1272,6 @@ static int re_utf8_step(const unsigned char* s, int64_t pos, int64_t len) {
     return n;
 }
 
-// pos 之前最近的字符边界（>= floor）。. 的回溯候选只能是字符边界，
-// 不能从续字节开始消费。
 static int64_t re_utf8_prev(const unsigned char* s, int64_t pos, int64_t floor) {
     if (pos <= floor) return floor;
     int64_t q = pos - 1;
@@ -1344,7 +1279,6 @@ static int64_t re_utf8_prev(const unsigned char* s, int64_t pos, int64_t floor) 
     return q;
 }
 
-// 单指令「消费型」字节码：只吃一个字节，不碰 caps/pos 之外的状态。
 static int is_consumer(const ReInst* in) {
     return in->op == RE_CHAR || in->op == RE_CLASS || in->op == RE_ANY;
 }
@@ -1360,10 +1294,6 @@ static int consumer_match(const ReInst* in, int ch) {
     }
 }
 
-// 识别「X* / X+ 且 X 是单指令消费」的循环形状（编译器按 N_STAR/N_PLUS 生成
-// 的固定布局）。识别成功返回 1 并给出体指令/出口 pc/贪婪性。
-//   X*: pc=SPLIT, pc+1=X, pc+2=JMP->pc, pc+3=after
-//   X+: pc-1=X,  pc=SPLIT, pc+1=after
 static int loop_shape(ReProg* g, int pc, int* body, int* after, int* greedy) {
     if (pc + 2 < g->n) {
         int b = pc + 1;
@@ -1403,23 +1333,16 @@ static int loop_shape(ReProg* g, int pc, int* body, int* after, int* greedy) {
     return 0;
 }
 
-// 把循环形状预计算进 SPLIT 指令的 aux（见 prog_analyze）：
-//   aux == 0 不是简单循环；否则 low32 = body+1，high32 = after。
-// greedy 由 SPLIT 的 x 是否指向 body 决定（贪婪时 x = body）。
+// Pack simple trailing loops into RE_LOOP: low32 = body+1, high32 = after.
 static void loop_precompute(ReProg* g) {
     for (int pc = 0; pc < g->n; ++pc) {
         ReInst* in = &g->code[pc];
         if (in->op != RE_SPLIT) continue;
-        // 只在「循环后紧跟收尾（after+1 是 MATCH）」时启用：这时末段扫描与
-        // 一阶失败剪枝的收益最大；嵌套量词（(a+)+b 之类）没有收尾可剪，
-        // 开启只会多付扫描开销（实测 +17%），保持原递归展开。
         int body, after, greedy;
         if (loop_shape(g, pc, &body, &after, &greedy) && after + 1 < g->n &&
             (g->code[after + 1].op == RE_MATCH || g->code[after + 1].op == RE_MATCH_TOP)) {
             in->aux = (int64_t)(((uint64_t)(uint32_t)after << 32) |
                                 (uint64_t)(uint32_t)(body + 1));
-            // 换成专用 op：普通 SPLIT 的热路径不背这个判断（嵌套量词上
-            // 每个字符都走 SPLIT，多一次 aux 测试实测 +4% 指令）。
             in->op = RE_LOOP;
         }
     }
@@ -1427,14 +1350,9 @@ static void loop_precompute(ReProg* g) {
 
 static int run(ReProg* g, int pc, ReCtx* c);
 
-// 单指令体循环的快路径单独成函数并禁止内联：把它内联进 run() 会让递归
-// VM 的栈帧变大、热寄存器分配变差（实测嵌套量词路径 +4% 指令），而快路径
-// 本身只在「循环后紧跟收尾」的形状上命中，独立函数没有损失。
+// Outlined so run() keeps a compact stack frame on nested backtracking paths.
 static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int pc,
                                               ReCtx* c) {
-    // 简单循环快路径：单指令体的 X*/X+ 用紧循环吃完再逐位回溯。
-    // 等价于原递归展开（每个回溯点都调用 run(after)），只是把
-    // 「每字符一次递归」换成一次循环 + 出口处的逐位调用。
     int64_t ls = in->aux;
     int body = (int)(uint32_t)(ls & 0xffffffffULL) - 1;
     int after = (int)(uint32_t)((uint64_t)ls >> 32);
@@ -1443,7 +1361,6 @@ static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int p
     int64_t len = c->len;
     const unsigned char* s = c->s;
     ReInst* bi = &g->code[body];
-    // 按指令种类特化紧循环（字节级扫描的最内层）。
     if (bi->op == RE_CLASS) {
         const unsigned char* cls = bi->cls;
         while (e < len && test_bit(cls, s[e])) e++;
@@ -1455,25 +1372,19 @@ static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int p
             while (e < len && s[e] == ch) e++;
         }
     } else {
-        // RE_ANY = 一个字符（可能是多字节 UTF-8），不是一字节。
         int dotall = bi->flags & RE_S;
         while (e < len && (dotall || s[e] != '\n')) e += re_utf8_step(s, e, len);
     }
-    // 步数上限是「兜底 runaway 回溯」的护栏：线性扫描也要按扫描字节数
-    // 一次性记入，否则超长 subject 上原本会触发 RuntimeError 的场景会
-    // 变成静默成功（异常路径与慢路径保持同一口径）。
+    /* Charge scanned bytes against RE_STEP_LIMIT to match slow-path errors. */
     c->steps += e - p;
     if (c->steps > RE_STEP_LIMIT) {
         c->err = 1;
         return 0;
     }
     if (greedy) {
-        // 一阶快速失败：出口处是「一个消费指令 + MATCH」（X*Y 这类相邻
-        // 匹配，Y 必然吃掉一个字节），先把「Y 不可能匹配」的回溯点整段
-        // 跳过，剩下的交给逐位 run——只跳过必然失败的尝试。
+        /* Skip impossible backtrack positions before a trailing consumer;
+           disabled for RE_ANY because UTF-8 boundaries may differ from bytes. */
         int64_t k0 = -1;
-        // . 体循环的回溯点是字符边界，按字节比较的 k0 可能把这些点裁掉，
-        // 所以 ANY 体关闭这条剪枝（ASCII 场景只是退回逐位回溯）。
         if (bi->op != RE_ANY && after + 1 < g->n && is_consumer(&g->code[after]) &&
             (g->code[after + 1].op == RE_MATCH || g->code[after + 1].op == RE_MATCH_TOP)) {
             const ReInst* yi = &g->code[after];
@@ -1532,7 +1443,6 @@ static int run(ReProg* g, int pc, ReCtx* c) {
             case RE_ANY:
                 if (c->pos >= c->len) return 0;
                 if (!(in->flags & RE_S) && c->s[c->pos] == '\n') return 0;
-                // . 吃一个完整字符（CPython 口径）：按 UTF-8 首字节跨过整段。
                 c->pos += re_utf8_step(c->s, c->pos, c->len);
                 pc++;
                 break;
@@ -1639,10 +1549,6 @@ static int run(ReProg* g, int pc, ReCtx* c) {
             case RE_SPLIT: {
                 int64_t save = c->pos;
                 if (in->ch) {
-                    // 循环分隔（ch: 1 贪婪 / 2 惰性）。体匹配空串时
-                    // `(...)+` 会无限递归，`(...)*?` 会死循环 —— 同一循环在
-                    // 同一位置再次进入 = 本轮没有推进，按 CPython 口径停止
-                    // 重复、走出口分支。
                     int greedy = in->ch == 1;
                     int body_pc = greedy ? in->x : in->y;
                     int exit_pc = greedy ? in->y : in->x;
@@ -1653,7 +1559,6 @@ static int run(ReProg* g, int pc, ReCtx* c) {
                     int opc = c->ep_pc;
                     int64_t opos = c->ep_pos;
                     if (!greedy) {
-                        // 惰性：先试出口（原顺序），失败再进体。
                         if (run(g, exit_pc, c)) return 1;
                         c->pos = save;
                     }
@@ -1686,14 +1591,8 @@ static int run(ReProg* g, int pc, ReCtx* c) {
             }
             case RE_MATCH: return 1;
             case RE_MATCH_TOP:
-                // fullmatch：整串必须被消费完。不满足就当这一条分支失败，
-                // 让 VM 自然回溯去试别的交替/量词分支 —— 这样
-                // fullmatch(r"a|ab", "ab") 才能落到 "ab"（CPython 口径）。
-                // 只在整段程序的最终接受处判：RE_MATCH（断言/原子组子程序
-                // 的接受）继续单条成功返回。
+                /* Fail inside fullmatch or empty-match retry so the VM backtracks. */
                 if (__builtin_expect(c->full, 0) && c->pos != c->len) return 0;
-                // 上一次匹配为空串时，同一位置上的空匹配要失败，让回溯
-                // 继续尝试同起点的非空分支（CPython 3.7+ 口径）。
                 if (__builtin_expect(re_no_empty, 0) && c->pos == re_no_empty_pos &&
                     c->caps[0] == c->pos)
                     return 0;
@@ -1703,8 +1602,6 @@ static int run(ReProg* g, int pc, ReCtx* c) {
     }
 }
 
-// 栈上 caps：小分组（<= 64 槽 = 32 组）不 malloc。热循环里每次 API
-// 调用都 malloc/free 一次 caps 是白花的开销。
 #define RE_CAPS_STACK 64
 
 static int64_t* caps_take(int64_t ncap, int64_t* stack) {
@@ -1719,16 +1616,10 @@ static void caps_fill(int64_t* caps, int64_t ncap, int64_t v) {
     for (int64_t i = 0; i < ncap; ++i) caps[i] = v;
 }
 
-// 从 start 起尝试一次匹配。mode: 0 search / 1 match / 2 fullmatch。
-//
-// 快路径（都不改变语义，只跳过必然失败的起点）：
-//   1. 纯字面量模式：search 用 lit_find 定位，match 用 memcmp；
-//   2. 编译期求出的首字节集：起点字节不在集合里就不进 VM；
-//   3. \A / 非 MULTILINE ^ / MULTILINE ^：起点约束直接判死。
+// mode: 0 search, 1 match, 2 fullmatch.
 static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int64_t* caps,
                      int must_advance) {
-    if (!g->an) prog_analyze(g);  // re.compile 的对象首次使用时才分析
-    // 顶层搜索从干净的标记开始（异常 longjmp 可能跳过下面的复位）。
+    if (!g->an) prog_analyze(g);
     re_no_empty = 0;
     const ReAnalysis* an = g->an;
     int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
@@ -1754,24 +1645,15 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
         return 1;
     }
 
-    // 扫描循环只建一次上下文；每个起点的 caps/steps/err 复位，pos 直接
-    // 用绝对偏移（VM 里的 \b/^/$ 一律看绝对位置）。
     ReCtx c;
     memset(&c, 0, sizeof c);
     c.full = (mode == 2);
     c.flags = g->flags;
     c.caps = caps;
     c.ncap = ncap;
-    // 末尾单点：start == len 时唯一候选就是空匹配（各处调用方的尾巴轮），
-    // 直接试一次，不必再进入扫描循环。first_kind 约束照旧生效。
-    // 注意 mode==1/2（match/fullmatch）从 start=0 起，走不到这里。
     if (start == len) {
-        // 空匹配重试到达文本末尾：上一轮已经把末尾的空匹配取走，
-        // CPython 在 finditer 到 end 后直接收尾，不再产生匹配。
         if (must_advance) return 0;
-        // 起点约束 2 = \A / 非 MULTILINE ^ 只可能 pos 0。start == len
-        // 且 start == 0 时 pos 0 正是这个位置（空 subject 上 ^/\A 合法），
-        // 不能一律判死（旧漏洞：re.findall(r'^', '') 返回空表）。
+        /* start == 0 on an empty string still matches ^ or \A. */
         if (an->first_kind == 2 && start > 0) return 0;
         if (an->first_kind == 3 && len > 0 && s[len - 1] != '\n') return 0;
         caps_fill(caps, ncap, -1);
@@ -1788,10 +1670,7 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
     }
 
     const unsigned char* fb = an->first;
-    // CPython 3.7+ 的空匹配重试：上一次匹配为空串时，先在同一位置试一次
-    // 「拒绝同位置空匹配」的匹配；失败再从下一个起点继续普通扫描。
-    // 这条冷路径单独成段，普通搜索的扫描循环不背任何 must-advance 判断
-    // （re 基准中性：热循环与原实现逐条一致）。
+    /* Retry the same position rejecting empty matches (CPython 3.7+ semantics). */
     if (must_advance) {
         if (mode != 0) return 0;
         int64_t s0 = start;
@@ -1824,18 +1703,13 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
         start += re_utf8_step(s, start, len);
         if (start > len) return 0;
     }
-    // 搜索起点只落在字符边界上：. 从续字节开始会消费掉「半个字符」。
     for (int64_t s0 = start; s0 <= len; s0 += re_utf8_step(s, s0, len)) {
         if (an->first_kind == 2) {
-            if (s0 > 0) return 0;  // 只有 pos 0 可能
+            if (s0 > 0) return 0;
         } else if (an->first_kind == 3) {
             if (s0 > 0 && s[s0 - 1] != '\n') continue;
         } else if (an->first_kind == 1 && s0 < len) {
-            // 首字节剪枝：把 s0 推到下一个「首字节可能在集合里」的起点。
-            // 每个被跳过的起点都由首字节集判定必然在第一条消费指令上失败。
-            // **mode != 0（match/fullmatch）不能推进起点**：那等于把 match
-            // 变成 search（0.493 修的语义 bug —— `a.c`.match("xabc") 曾返回
-            // 匹配，因为首字节 'a' 在第 1 位，剪枝把 s0 推到了 1）。
+            /* Never advance start for match/fullmatch (mode != 0). */
             if (mode != 0) {
                 if (!((fb[s[s0] >> 3] >> (s[s0] & 7)) & 1)) return 0;
             } else {
@@ -1851,8 +1725,6 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
         c.steps = 0;
         c.err = 0;
         if (run(g, 0, &c)) {
-            // c.full 已在上面的 RE_MATCH_TOP 里要求消费到 len，这里只是
-            // 兜底（caps[1] 必然 == len）。
             if (mode == 2 && caps[1] != len) return 0;
             return 1;
         }
@@ -1872,7 +1744,7 @@ typedef struct PyAdamasMatch {
 
 typedef struct PyAdamasRegex {
     ReProg prog;
-    PyAdamasStr* pat;  // 原始模式串，供 Pattern.pattern 用
+    PyAdamasStr* pat;
 } PyAdamasRegex;
 
 void regex_dtor(void* p) {
@@ -1926,11 +1798,7 @@ static PyAdamasStr* group_str(PyAdamasMatch* m, int64_t n) {
     return str_new(m->text->data + a, b - a);
 }
 
-// caps 内部按字节存；对外 API（start/end/span）按码点报告。未参与的分组
-// 保持 -1，越界偏移夹到串长。字符串切片仍按字节（group_str 不变）。
-// 纯 ASCII（pub == len）时字节下标即码点下标，O(1)：长文本 finditer 逐个
-// 取 start 不会退化成 O(n²)。非 ASCII 交给 str_count_cp（与 rt_str.c 的
-// cp_index_of 同口径，批量跳过 ASCII 段）。
+/* Convert internal byte offset to external codepoint index. */
 static int64_t byte_to_char(PyAdamasStr* text, int64_t off) {
     if (off < 0) return off;
     if (!text) return 0;
@@ -2017,7 +1885,6 @@ int64_t pa_re_group_str(PyAdamasMatch* m, PyAdamasStr* name) {
 
 int64_t pa_re_groups(PyAdamasMatch* m) {
     PyAdamasList* out = pa_list_new(0, 1);
-    /* 每个捕获组一次 str_new：out 只在本帧 C 局部变量里。 */
     pa_gc_pin(out);
     if (m) {
         for (int64_t i = 1; i <= m->ngroups; ++i) {
@@ -2030,10 +1897,7 @@ int64_t pa_re_groups(PyAdamasMatch* m) {
 }
 
 int64_t pa_re_groupdict(PyAdamasMatch* m) {
-    // key_kind=1 是 str；key/val 都由字典拥有，析构时各自 rc_dec。
     PyAdamasDict* d = pa_dict_new(1, 1, 1, -1, -1);
-    /* d 只在本帧 C 局部变量里；循环里 k 先分配、v 再分配，两个分配点都要
-       保证前一个对象在根上。 */
     pa_gc_pin(d);
     if (m) {
         for (int i = 0; i < m->nnames; ++i) {
@@ -2095,8 +1959,6 @@ static void buf_add(ReBuf* b, const char* p, size_t n) {
 
 static void buf_ch(ReBuf* b, char c) { buf_add(b, &c, 1); }
 
-// 空匹配推进：跳过一个完整字符（不是一字节）。out 非空时把跳过的字节
-// 原样写出去（sub 的「未匹配文本」）；到末尾返回 len + 1 结束循环。
 static int64_t re_skip_char(PyAdamasStr* text, int64_t pos, ReBuf* out) {
     if (pos >= text->len) return pos + 1;
     int64_t n = re_utf8_step((const unsigned char*)text->data, pos, text->len);
@@ -2104,17 +1966,13 @@ static int64_t re_skip_char(PyAdamasStr* text, int64_t pos, ReBuf* out) {
     return pos + n;
 }
 
-// finditer/findall 的下一轮：must_advance=1 表示上一轮是空匹配，本轮
-// 同位置的空匹配要拒绝（CPython 3.7+）。
 static int find_next(ReProg* g, PyAdamasStr* text, int64_t from, int64_t* caps,
                      int must_advance) {
     return find_from(g, text, from, 0, caps, must_advance);
 }
 
-// finditer 返回 list[Match]（pyadamas 没有惰性迭代器，按列表给，语义等价）。
 static PyAdamasList* finditer_impl(ReProg* g, PyAdamasStr* text) {
     PyAdamasList* out = pa_list_new(0, 1);
-    /* 循环里每次 match_new 都是主收集触发点；out 只在 C 局部变量里。 */
     pa_gc_pin(out);
     int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
     int64_t stackcaps[RE_CAPS_STACK];
@@ -2123,9 +1981,7 @@ static PyAdamasList* finditer_impl(ReProg* g, PyAdamasStr* text) {
     int adv = 0;
     while (pos <= text->len && find_next(g, text, pos, caps, adv)) {
         pa_list_append(out, (int64_t)match_new(text, g->ngroups, caps, g->names, g->nnames), 2);
-        // 空匹配后不跳过字符：下一轮从同一位置重搜，靠 must-advance
-        // 拒绝同位置的空匹配（CPython 3.7+；旧口径 pos+1 会漏掉同起点
-        // 的非空分支，re.findall(r'\\b|a', 'ab') 少一项）。
+        /* On empty match, retry same pos with must_advance (CPython 3.7+). */
         adv = caps[1] == caps[0];
         pos = caps[1];
     }
@@ -2150,7 +2006,6 @@ int64_t pa_re_finditer_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
     return (int64_t)out;
 }
 
-// findall 的取段规则：没有捕获组取整段；只有一个捕获组时取该组（CPython 语义）。
 static void findall_push(PyAdamasList* out, PyAdamasStr* text, int64_t ngroups, const int64_t* caps) {
     int64_t a = caps[0], b = caps[1];
     if (ngroups == 1) {
@@ -2164,9 +2019,6 @@ static void findall_push(PyAdamasList* out, PyAdamasStr* text, int64_t ngroups, 
     pa_list_append(out, (int64_t)str_new(text->data + a, b - a), 2);
 }
 
-// 两个及以上捕获组：CPython 的 findall 每个元素是「各组匹配串」元组
-// （未参与的组为空串）。只在调用点静态知道组数 >= 2 时用（见 lowering 的
-// re.findall 特化）；Pattern.findall 的静态类型仍是 list[str]，维持旧口径。
 static void findall_push_tuple(PyAdamasList* out, PyAdamasStr* text, int64_t ngroups,
                                const int64_t* caps) {
     PyAdamasList* t = pa_list_new(ngroups, 1);
@@ -2188,7 +2040,6 @@ int64_t pa_re_findall_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
                                 &lease);
     if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
     PyAdamasList* out = pa_list_new(0, 1);
-    /* findall_push 内部 str_new 逐个产出匹配串；out 只在本帧 C 局部变量里。 */
     pa_gc_pin(out);
     int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
     int64_t stackcaps[RE_CAPS_STACK];
@@ -2233,7 +2084,7 @@ int64_t pa_re_findall_groups_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t fl
 int64_t pa_re_findall(PyAdamasRegex* re, PyAdamasStr* text) {
     if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
     PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);  /* 同 pa_re_findall_str：循环内的分配点会清扫无根的 out */
+    pa_gc_pin(out);
     int64_t ncap = 2 * (int64_t)(re->prog.ngroups + 1);
     int64_t stackcaps[RE_CAPS_STACK];
     int64_t* caps = caps_take(ncap, stackcaps);
@@ -2342,7 +2193,6 @@ int64_t pa_re_sub_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, in
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
             pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
@@ -2376,7 +2226,6 @@ int64_t pa_re_sub(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int64
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
             pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
@@ -2389,9 +2238,6 @@ int64_t pa_re_sub(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int64
     return (int64_t)out;
 }
 
-// subn：与 sub 同一条替换循环，额外数匹配次数，返回 (结果串, 次数)。
-// tuple 用 elem_kind=2（str 是堆引用、次数是标量）—— 销毁时按注册表 dec，
-// 新建的结果串所有权直接转给 tuple（不额外 retain）。
 int64_t pa_re_subn_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, int64_t count,
                          int64_t flags) {
     const char* err = NULL;
@@ -2416,7 +2262,6 @@ int64_t pa_re_subn_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, i
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
             pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
@@ -2450,7 +2295,6 @@ int64_t pa_re_subn(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int6
         add_repl(&b, repl->data, repl->len, &tmp);
         done++;
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
             pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
@@ -2462,7 +2306,6 @@ int64_t pa_re_subn(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int6
     caps_drop(caps, stackcaps);
     return (int64_t)pa_tuple_new_filled(2, 2, (int64_t)(uintptr_t)out, done, 0, 0);
 }
-// sub 的 repl 是函数：每匹配一次就调一次闭包，返回值拼进结果。
 int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int64_t count) {
     if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
     ReProg* g = &re->prog;
@@ -2474,8 +2317,6 @@ int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int6
     while (pos <= text->len && (count <= 0 || done < count) && find_next(g, text, pos, caps, 0)) {
         buf_add(&b, text->data + pos, (size_t)(caps[0] - pos));
         PyAdamasMatch* m = match_new(text, g->ngroups, caps, g->names, g->nnames);
-        /* 回调是用户代码，内部必然大量分配：m 只在本帧 C 局部变量里，
-           不 pin 的话主收集会把它清扫，回调返回后再 dec 就是 UAF。 */
         pa_gc_pin(m);
         PyAdamasStr* r = (PyAdamasStr*)pa_call1((void*)closure, (int64_t)(uintptr_t)m);
         pa_gc_unpin(m);
@@ -2486,7 +2327,6 @@ int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int6
         pa_rc_dec(m);
         done++;
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符，并把跳过的字节留在输出里。
             pos = re_skip_char(text, caps[1], &b);
         } else {
             pos = caps[1];
@@ -2509,7 +2349,6 @@ int64_t pa_re_split_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t maxsplit, i
     int64_t stackcaps[RE_CAPS_STACK];
     int64_t* caps = caps_take(ncap, stackcaps);
     PyAdamasList* out = pa_list_new(0, 1);
-    /* 每个分段/捕获组一次 str_new；out 只在本帧 C 局部变量里。 */
     pa_gc_pin(out);
     int64_t pos = 0, last = 0, done = 0;
     while (pos <= text->len && (maxsplit <= 0 || done < maxsplit) &&
@@ -2525,7 +2364,6 @@ int64_t pa_re_split_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t maxsplit, i
         done++;
         last = caps[1];
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符（split 的下一段从 last 起含该字符）。
             pos = re_skip_char(text, caps[1], NULL);
         } else {
             pos = caps[1];
@@ -2545,7 +2383,7 @@ int64_t pa_re_split(PyAdamasRegex* re, PyAdamasStr* text, int64_t maxsplit) {
     int64_t stackcaps[RE_CAPS_STACK];
     int64_t* caps = caps_take(ncap, stackcaps);
     PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);  /* 同 pa_re_split_str：循环里的 str_new 会清扫无根的 out */
+    pa_gc_pin(out);
     int64_t pos = 0, last = 0, done = 0;
     while (pos <= text->len && (maxsplit <= 0 || done < maxsplit) &&
            find_next(&re->prog, text, pos, caps, 0)) {
@@ -2560,7 +2398,6 @@ int64_t pa_re_split(PyAdamasRegex* re, PyAdamasStr* text, int64_t maxsplit) {
         done++;
         last = caps[1];
         if (caps[1] == caps[0]) {
-            // 空匹配后跳过一个完整字符（split 的下一段从 last 起含该字符）。
             pos = re_skip_char(text, caps[1], NULL);
         } else {
             pos = caps[1];
@@ -2586,6 +2423,5 @@ int64_t pa_re_escape(PyAdamasStr* s) {
     return (int64_t)out;
 }
 
-/* re.purge()：清正则编译缓存。pa 的 re 每次调用直接编译（没有缓存），
-   所以这里是 no-op —— 语义上等价。 */
+/* No-op: compiled patterns live in the small pinned LRU cache above. */
 void pa_re_purge(void) {}

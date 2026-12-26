@@ -1,7 +1,5 @@
-// rt_agen.c —— 异步生成器驱动
 #include "rt_internal.h"
 
-/* ── 异步生成器（async for 的驱动）────────────────────────────── */
 
 void* pa_asyncgen_anext(void* gen) {
     if (!frame_is_agen(gen))
@@ -41,7 +39,7 @@ void* pa_asyncgen_asend(void* gen, int64_t sent) {
     PyAdamasAwait* d = await_new(4);
     d->driver_gen = (int64_t)gen;
     pa_rc_inc(gen);
-    d->driver_sent = sent;  // 调用方转交的引用
+    d->driver_sent = sent;  // caller transfers ownership
     return d;
 }
 
@@ -111,8 +109,7 @@ void agen_drive(PyAdamasAwait* d) {
     int64_t* p = (int64_t*)g;
     int closing = d->driver_close != 0;
     int throwing = d->driver_throw != 0;
-    // 上一轮内部 await 已经把结果/异常写进帧槽；这一轮不能再用
-    // driver_sent（普通 anext 是 0）覆盖 p[2]。
+    // Preserve frame slot written by the prior internal await; do not overwrite p[2] with driver_sent.
     int internal = d->driver_await_result != 0;
     d->driver_await_result = 0;
     d->pending = 0;
@@ -139,7 +136,7 @@ void agen_drive(PyAdamasAwait* d) {
             return;
         }
         if (p[0] == 0) {
-            // 从未启动：不执行函数体。
+            // Never started: skip body.
             p[1] = 1;
             pa_gen_release_slots(g);
             driver_complete(d, 0, NULL);
@@ -153,7 +150,7 @@ void agen_drive(PyAdamasAwait* d) {
             driver_complete(d, 0, exc_new("StopAsyncIteration", ""));
             return;
         }
-        // 把异常放到帧里，走到挂起点或未启动入口后由 throw 分发重新抛出。
+        // Store exception in frame for throw dispatch on resume or unstarted entry.
         if (p[8]) exc_free((PyAdamasException*)p[8]);
         p[8] = d->driver_throw;
         d->driver_throw = 0;
@@ -178,16 +175,16 @@ void agen_drive(PyAdamasAwait* d) {
     int64_t sent = d->driver_sent;
     d->driver_sent = 0;
     if (!internal) p[2] = sent;
-    else if (sent) pa_rc_dec_unknown(sent);  // 内部恢复不应携带 send 值
+    else if (sent) pa_rc_dec_unknown(sent);  // internal resume carries no send value
     PyAdamasHandler h;
     h.prev = handler_top;
     h.mark = pa_rc_mark();
     h.frame = pa_frame_top;
     h.suspend_owner = NULL;
-    h.heap_alloc = 0;  /* 栈记录：不能进 freelist */
+    h.heap_alloc = 0;  /* stack record: never return to freelist */
     handler_top = &h;
     int64_t exc_depth0 = pa_exc_depth();
-    /* 同 rt_gen.c / rt_async.c：异步生成器体永远走 setjmp 路径。 */
+    /* Async generator bodies always execute on the setjmp path. */
     int saved_eh_depth = pa_eh_depth;
     pa_eh_depth = 0;
     if (PA_SETJMP(h.env) != 0) {
@@ -200,11 +197,11 @@ void agen_drive(PyAdamasAwait* d) {
         p[2] = 0;
         p[3] = 0;
         if (sent) pa_rc_dec_unknown(sent);
-        // 异常跳过了 resume 的出口清理：帧里的堆槽当场释放。
+        // Exception bypassed normal resume epilogue cleanup; release frame heap slots now.
         pa_gen_release_slots(g);
         pa_exc_unwind(exc_depth0);
         pa_eh_depth = saved_eh_depth;
-        /* PEP 479：StopIteration 逃出异步生成器帧 -> RuntimeError。 */
+        /* PEP 479: escaping StopIteration becomes RuntimeError. */
         if (e && exc_is_a(e->type, "StopAsyncIteration"))
             pa_exc_generator_error(e, "async generator raised StopAsyncIteration");
         else
@@ -228,12 +225,12 @@ void agen_drive(PyAdamasAwait* d) {
     if (sent) pa_rc_dec_unknown(sent);
     int64_t status = p[1];
     if (status == 3) {
-        // 生成器在等内部 awaitable：把驱动对象挂上去。
+        // Waiting on an inner awaitable: attach driver object.
         void* w = (void*)p[3];
         p[3] = 0;
         p[9] = (int64_t)w;
         d->pending = 1;
-        p[1] = 3;  // 标记：正在等内部对象，禁止并发 anext
+        p[1] = 3;  // in-flight inner await; reject concurrent anext
         if (frame_is_coro(w)) {
             int64_t* q = (int64_t*)w;
             if (q[1] != 0) {
@@ -265,7 +262,6 @@ void agen_drive(PyAdamasAwait* d) {
         driver_complete(d, 0, e);
         return;
     }
-    // status 0：产出了一个值
     {
         int64_t v = p[3];
         p[3] = 0;

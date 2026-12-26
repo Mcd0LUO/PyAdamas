@@ -20,7 +20,7 @@ _HEADER = '#define PA_RC_NO_INLINE\n#include "rt_internal.h"\n'
 
 
 def _cc(runtime: Path, *args: str, source: str = "") -> str:
-    # Windows 宿主 cc（MinGW）默认不含 POSIX sys/* 头，须与 CMake 一致引入 win_shim 垫片头路径。
+    # MinGW lacks POSIX sys/* headers by default; include win_shim to match CMake.
     shim = ["-I", "win_shim"] if sys.platform == "win32" else []
     try:
         result = subprocess.run(

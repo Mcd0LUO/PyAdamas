@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""jcc_layout.py —— JCC-erratum 热分支 32B 边界的「两遍地址反馈 padding」管线（R39/jcc2）。
+"""jcc_layout.py -- two-pass address-feedback padding pipeline for JCC-erratum hot branch 32B boundaries.
 
-背景（docs/arch/89-r38-qsim14-jcc-layout.md）：布局彩票 97% 由「热 taken 条件分支跨/落在
-32B 边界」（Intel JCC erratum）解释；全局汇编器缓解 as -mbranches-within-32B-boundaries
-对 queue_sim 判负（+3.3%，钝器），但 18 例基准里 10 例基线存在热 taken 越界分支。
+Background (docs/arch/89-r38-qsim14-jcc-layout.md): the layout lottery is 97% explained by
+"hot taken conditional branches crossing/landing on a 32B boundary" (Intel JCC erratum); the
+global assembler mitigation as -mbranches-within-32B-boundaries loses on queue_sim (+3.3%,
+blunt tool), while 10 of 18 baseline benchmarks have hot taken crossing branches.
 
-管线：
-  1) 正常编译出可执行文件，用 callgrind --branch-sim 采 jcnd=taken/exec（或 --static 用
-     回边 jcc 静态标热）；objdump -d 找出「热 taken 且跨/落 32B 边界」的条件分支。
-  2) 把命中分支映射回模块缓存 mod.s（函数名 + 函数内 jcc 序号一一对应）。
-  3) 在热 jcc 之前找「死点」标签（前一条指令是 jmp/ret/ud2 ⇒ 任何跳转都落在标签之后，
-     填充字节不在执行路径上），插入 .space D,0x90；D∈[1,32) 用「重汇编→重测偏移」模拟
-     搜最优，把热 jcc 平移出坏槽。
-  4) 重汇编 mod.o、编译器缓存命中后重链；跑输出等价 + nop 过滤后指令序列等价校验。
+Pipeline:
+  1) Compile the executable normally, collect jcnd=taken/exec with callgrind --branch-sim
+     (or --static marks back-edge jccs hot statically); objdump -d finds "hot taken and
+     crossing/landing on a 32B boundary" conditional branches.
+  2) Map hit branches back to module cache mod.s (function name + in-function jcc ordinal
+     correspond one-to-one).
+  3) Before the hot jcc, find a "dead point" label (the previous instruction is jmp/ret/ud2
+     => any jump lands after the label, so padding bytes are not on the executed path) and
+     insert .space D,0x90; search D in [1,32) by "reassemble -> re-measure offsets" to shift
+     the hot jcc out of the bad slot.
+  4) Reassemble mod.o, relink after compiler cache hit; check output equivalence + filtered
+     instruction sequence equivalence after stripping nops.
 
-边界：只 patch 生成本模块 asm；运行期 rt.o 里的热分支（sort_struct 的 bin_ins_keys、
-rec_memo 的 pa_dict_set 等）列在 audit 里，不在本工具能力内。
+Scope: only patches the generated module asm; hot branches in runtime rt.o (sort_struct
+bin_ins_keys, rec_memo pa_dict_set, etc.) are listed in audit and outside this tool's scope.
 
-用法：
+Usage:
   jcc_layout.py audit <exe> [--cg CG] [--cache DIR] [--json]
   jcc_layout.py patch --bench SRC.py --compiler PYADAMAS --cache DIR --cg CG -o OUT
   jcc_layout.py check <base_exe> <cand_exe>
@@ -38,7 +43,7 @@ FUNC_LABEL = re.compile(r"^(pyadamas_fn_[A-Za-z0-9_]+|main)$")
 
 
 def disasm(path):
-    """函数列表 [{name,start,end,ins:[(addr,mn,ops)]}]；<func+0x..> 分块头并入原函数。"""
+    """Function list [{name,start,end,ins:[(addr,mn,ops)]}]; <func+0x..> block headers merge into the original function."""
     out = subprocess.run(["objdump", "-d", "--no-show-raw-insn", path],
                          capture_output=True, text=True, check=True).stdout
     funcs = []
@@ -328,7 +333,7 @@ def classify_hot(base, bench, cache, cg, min_exec, min_taken):
         if not f:
             h["where"] = "unmapped"
             continue
-        # 函数是否定义在入口模块；否则在 modcache 里搜
+        # Search modcache if the function is not defined in the entry module.
         m = mods
         items = parse_asm(open(m).read().splitlines())
         if function_range(items, h["func"]) is None:
@@ -359,7 +364,7 @@ def classify_hot(base, bench, cache, cg, min_exec, min_taken):
 def patch(bench, compiler, cache, cg, out, min_exec=100000, min_taken=10000,
           static=False, max_fix=16, shift=0, dry_run=False, verbose=True):
     log = (lambda *a: print(*a)) if verbose else (lambda *a: None)
-    # 先把上次实验留下的 mod.s.orig 恢复成 pristine，保证基线可复现
+    # Restore pristine mod.s.orig from any previous run for reproducible baselines.
     for orig in glob.glob(os.path.join(cache, "_*", "mod.s.orig")):
         m = orig[:-5]
         shutil.copy2(orig, m)
@@ -444,7 +449,7 @@ def patch(bench, compiler, cache, cg, out, min_exec=100000, min_taken=10000,
         log("  patch %s jcc#%d  锚点=%s δ=%d  剩余坏槽=%d"
             % (h["func"], ordv, items[anchor][1], d, score))
     if shift:
-        # 模块 .text 尾追加 padding：不改本模块代码，只把后续 .text 段平移
+        # Append padding at the end of module .text to shift only subsequent .text sections.
         li = None
         for i, l in enumerate(work):
             if l.strip().startswith(".size "):

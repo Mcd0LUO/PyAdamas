@@ -1,27 +1,16 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_fpslot.py —— M4 新增段：-O2 浮点命名槽提升到 xmm8-15。
-# stage0 cpp-final:src/backend/regalloc_scan.cpp assign_slot_regs 的 hot_fp 频次路径 +
-# cpp-final:src/backend/regalloc.cpp 的 fp_promoted_slots / slot_fpidx / build_fp_liveness /
-# spill_fp_slots / reload_fp_slots 逐位复刻，外加 cpp-final:src/backend/gen_block.cpp 的
-# 逐指令 live-after 掩码（含「别名 load 的 use 点也算一次读」修正）。
-# 门控：仅 ASM_OPT2（--opt-level=2）路径调用；-O0 路径零调用（fp_slots 恒空）。
-# 顺序契约：asm_o2_pin.py → asm_o2_fpslot.py → asm_emit_alu.py（analyze_func / emit_block 运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
-# stage0 cpp-final:src/common/target_abi.cpp kFpPool（只用 SysV 段；Win64 池相同）。
+# Promoted float slot register pool (SysV).
 FP_SLOT_REGS: list[str] = ["%xmm8", "%xmm9", "%xmm10", "%xmm11",
                            "%xmm12", "%xmm13", "%xmm14", "%xmm15"]
-# Win64 只有 xmm0-5 是 volatile，且 xmm0-3 是浮点实参寄存器；槽提升只用
-# xmm4/xmm5，无需在序言保存非易失 XMM（也不碰 pa_win_setjmp 的假设）。
+# On Win64 only xmm0-5 are volatile (xmm0-3 carry args); restrict promoted slots
+# to xmm4/xmm5 to avoid saving non-volatile XMM regs in prologue.
 WIN64_FP_SLOT_REGS: list[str] = ["%xmm4"]
 
 
 def fpslot_win64_pool(f: Func) -> list[str]:
-    # Win64 只有 volatile xmm3-5 可给块内浮点临时/提升槽共用。先只拿
-    # xmm4 提升 1 个最热浮点槽，保留 xmm3/xmm5 给块内临时池（nbody 这类
-    # 浮点表达式密集的热循环更依赖临时寄存器）。
+    # On Win64 promote at most 1 float slot in xmm4 so xmm3/xmm5 stay available as temps.
     return ["%xmm4"]
 
 
@@ -32,12 +21,12 @@ def fpslot_is_xmm(s: str) -> bool:
 
 
 def fpslot_smem(f: Func, s: int) -> str:
-    # 槽的栈副本（提升槽也在帧里；spill/reload 用这个地址而不是 slot_mop）。
+    # Stack home address of a promoted slot (used for spill/reload).
     return str(f.out_bytes + 8 * s) + "(%rsp)"
 
 
 def o2_fpslot_analyze(m: Module, f: Func) -> None:
-    # -O2 浮点命名槽提升 + 调用点 spill/reload 掩码；-O0 零成本（直接返回）。
+    # -O2 float named-slot promotion and call-site spill/reload masks (no-op at -O0).
     f.fp_slots = []
     f.fp_masks = []
     if m.plan.opt2 != 1:
@@ -56,7 +45,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     slot_pool: list[str] = FP_SLOT_REGS
     if m.plan.abi.win64 == 1:
         slot_pool = fpslot_win64_pool(f)
-    # ── 1. 候选打分（与整型槽频次路径同口径：load/store 各计一次；取地址槽不计）──
+    # 1. Score candidates (loads + stores; exclude address-taken slots).
     addr_taken: list[int] = zero_list(ns)
     for bb in f.blocks:
         for ins in bb.insts:
@@ -69,7 +58,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
                 if ins.sidx >= 0 and ins.sidx < ns:
                     if addr_taken[ins.sidx] == 0:
                         score[ins.sidx] += 1
-    # ── 2. handler-hazard 槽不提升（longjmp 会回滚寄存器；同整型路径）──
+    # 2. Exclude handler-hazard slots (longjmp reverts registers).
     hz: list[int] = zero_list(ns)
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):
@@ -107,9 +96,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
             if wrote and readv:
                 hz[s0] = 1
             s0 += 1
-    # ── 3. 候选选择：生产档（PYADAMAS_NO_RA 未设置）走线性扫描（stage0
-    # assign_slot_regs 的浮点池 linear_scan_pool；两套池独立扫描），否则保留
-    # hot_fp 频次路径（PYADAMAS_NO_RA=1 契约 env 口径，逐字节不变）。──
+    # 3. Select candidates via linear scan (or frequency path when PYADAMAS_NO_RA=1).
     hot_s: list[int] = []
     hot_r: list[int] = []
     lin: bool = False
@@ -123,7 +110,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
         s: int = 0
         while s < ns:
             if score[s] > 0 and hz[s] == 0 and addr_taken[s] == 0:
-                # 形参入口寄存器直通的槽不参与提升（同整型路径）。
+                # Exclude pinned entry-arg parameter slots.
                 if f.pin_entry[s] == "":
                     if is_fp_ty(f.slot_ty[s]) == 1:
                         hot_s.append(s)
@@ -150,17 +137,13 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
                 else:
                     j = 0
             i += 1
-    # 线性扫描路径（生产档）：stage0 assign_slot_regs 把**所有**拿到寄存器的
-    # 浮点槽都放进 fp_promoted_slots（按槽号升序），数量可以超过 xmm8-15 的
-    # 个数——不同活跃区间的槽复用同一寄存器，掩码位按槽计而不是按寄存器计。
-    # 以前这里无条件截断到 8，槽号靠后的提升槽（如内联展开出来的累加器）
-    # 没有掩码位，调用点不 spill → 被调用者踩掉（236_fp_spill_call 的 tight
-    # 在 __main 里内联后复现）。频次路径（契约档）仍只提升前 8 个。
+    # Linear scan may promote more slots than physical xmm regs (non-overlapping slots
+    # share regs), so mask bits index slots rather than physical registers.
+    # The frequency path caps at 8 promoted slots.
     kf: int = len(hot_s)
     if not lin and kf > len(slot_pool):
         kf = len(slot_pool)
-    # 活跃掩码只有一个 64 位字；超出可表示范围的槽必须回到栈上，
-    # 不能给它们分配寄存器却遗漏调用点保护，或让位号回绕。
+    # Spill mask is 64 bits wide; keep slots beyond bit 63 on the stack so none go unprotected.
     while kf > 64:
         kf -= 1
         f.slot_reg[hot_s[kf]] = ""
@@ -176,7 +159,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
         f.slot_reg[hot_s[j]] = slot_pool[regi]
         fpidx[hot_s[j]] = j
         j += 1
-    # ── 4. 块级活跃性（stage0 build_fp_liveness；只在提升槽上算位）──
+    # 4. Block-level liveness restricted to promoted slots.
     use_b: list[int] = zero_list(nb)
     def_b: list[int] = zero_list(nb)
     b = 0
@@ -240,10 +223,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
                 chg = True
             b -= 1
         rounds += 1
-    # ── 5. 逐指令 live-after 掩码（stage0 gen_block.cpp fp_after）──
-    # 别名 load：单次使用、块内、读后无赋值时 gen_load_slot 不发指令，vreg
-    # 直接别名到槽寄存器 → 该值在寄存器里活到 vreg 的使用点，把使用点前、
-    # 最近一次 store 之后整段置位。
+    # 5. Per-instruction live-after masks (aliased single-use loads extend liveness to their use).
     f.fp_masks = []
     b = 0
     while b < nb:
@@ -299,7 +279,7 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
 
 
 def fpslot_call_line(s: str) -> bool:
-    # 一行是否是真正的 call 指令（列 0 或 tab 缩进；注释以 "#" 开头不算）。
+    # True if asm line is a real call instruction (col 0 or tab-indented, not a comment).
     if not s:
         return False
     if s.startswith("\t"):
@@ -314,9 +294,7 @@ def fpslot_call_line(s: str) -> bool:
 
 
 def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> None:
-    # 在指令 i 发射出的 call 行前插 spill、后插 reload（stage0 call.cpp 各调用点
-    # 的 spill_fp_slots()/reload_fp_slots() 位置：实参装填之后、call 之前）。
-    # -O0 / 无提升 / 掩码为 0 时一条不发（字节不变）。
+    # Insert spill/reload around call lines emitted by instruction i (no-op when mask is 0).
     if len(f.fp_slots) == 0:
         return
     if bi < 0 or bi >= len(f.fp_masks):
@@ -326,9 +304,7 @@ def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> N
     mask: int = f.fp_masks[bi][i]
     if mask == 0:
         return
-    # M4：stage0 call.cpp gen_index_load 的 list/tuple 慢路径 `call pa_list_get`
-    # 不在 IR 级 spill 点（该分支不发 spill_fp_slots）→ 内联展开出的这条 call
-    # 也不能插 spill/reload。str 下标慢路径（inline_containers.cpp）有 spill，保留。
+    # Skip spill/reload for pa_list_get slow path (not an IR-level spill point on SysV).
     if fpslot_patch_skip(f, bi, i):
         return
     calls: list[int] = []
@@ -349,7 +325,7 @@ def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> N
             spill.append("\tmovsd " + f.slot_reg[s] + ", " + mem)
             rel.append("\tmovsd " + mem + ", " + f.slot_reg[s])
         j += 1
-    # 从后往前插，前面 call 的行号不受影响。
+    # Insert from bottom to top so earlier call line indices remain valid.
     q: int = len(calls) - 1
     while q >= 0:
         p = calls[q]
@@ -370,8 +346,7 @@ def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> N
 
 def fpslot_patch_skip(f: Func, bi: int, i: int) -> bool:
     if f.plan.abi.win64 == 1:
-        # Win64 的提升槽只有 volatile xmm4/5；index.get 慢路径的 pa_list_get
-        # 调用必须同样保护跨调用存活的提升槽。
+        # On Win64 promoted slots use volatile xmm4/5, so index.get slow path must also spill/reload.
         return False
     b: Block = f.blocks[bi]
     if i < 0 or i >= len(b.insts):

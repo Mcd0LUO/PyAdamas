@@ -1,26 +1,33 @@
-"""shutil 模块的 pyadamas 子集（纯 pyadamas 源码 + stat/utime/symlink C 胶水）。
+"""File and directory operations: copy, move, rmtree, copytree, which, disk_usage.
 
-覆盖：copyfile / copymode / copystat / copy / copy2 / move / rmtree /
-copytree / ignore_patterns / which / disk_usage；Error / SameFileError /
-SpecialFileError / DiskUsage。
-二进制 IO 走一批验证过的字节直通口径（open rb/wb + str 承载原始字节）。
+Covers copyfile / copymode / copystat / copy / copy2 / move / rmtree / copytree /
+ignore_patterns / which / disk_usage, with Error / SameFileError /
+SpecialFileError / DiskUsage, on top of the stat/utime/symlink C glue in
+stdlib/shutil_glue.c.
+Binary IO uses the verified byte-passthrough route (open rb/wb with str carrying
+raw bytes).
 
-语义边界（轻量标尺，见 docs/stdlib-batch2.md）：
-- copyfile 分块读写（64KB），不检查特殊文件（fifo 等）；follow_symlinks=False
-  时源是符号链接则复制链接本身。
-- copystat 复制权限位 + atime/mtime（纳秒）；不复制 flags（UF_IMMUTABLE 等）。
-  Linux chmod 不跟随符号链接的口径不建模（follow_symlinks 对 chmod 不生效）。
-- move 的 copy_function 参数不做（固定 copy2）；跨设备回退 copy+delete。
-- rmtree 是朴素递归（非 fd-based 防竞态口径）；onerror/onexc 参数不做，
-  ignore_errors 可用；符号链接不跟随（安全口径同 CPython）。
-- copytree 错误聚合成 Error（消息是合并文本，不是 CPython 的 (src,dst,why)
-  列表 repr）；ignore 收可调用（ignore_patterns 或自定义 (path, names) 函数）。
-- which 只查 PATH（os.getenv），不查 PATHEXT（POSIX 口径）；mode 默认
-  F_OK|X_OK（=1，字面量默认值限制）。
-- disk_usage 调 os._disk_usage（Win64 走 GetDiskFreeSpaceExW，POSIX 走 statvfs）；
-  返回 DiskUsage 类实例（有 total/used/free 属性 + 下标 0/1/2 + 3 元组解包等价）。
-  get_terminal_size / make_archive / unpack_archive 暂未实现。
-- 错误消息合理即可，不逐字对齐 CPython。
+Semantic boundaries:
+- copyfile copies in 64KB chunks and does not check for special files (fifo and
+  friends); with follow_symlinks=False a symlink source is copied as a link.
+- copystat copies the permission bits plus atime/mtime (nanoseconds) but not
+  flags (UF_IMMUTABLE and similar). The Linux rule "chmod does not follow
+  symlinks" is not modeled (follow_symlinks has no effect on chmod).
+- move has no copy_function parameter (copy2 is fixed) and falls back to
+  copy + delete across devices.
+- rmtree is a plain recursion (not the fd-based race-free variant); onerror/onexc
+  are not supported while ignore_errors is. Symlinks are not followed (the same
+  safety rule as CPython).
+- copytree aggregates errors into Error (the message is merged text, not CPython's
+  (src, dst, why) list repr); ignore takes a callable (ignore_patterns or a custom
+  (path, names) function).
+- which only searches PATH (os.getenv), not PATHEXT (POSIX rule); mode defaults to
+  F_OK|X_OK (=1, from the literal default value restriction).
+- disk_usage calls os._disk_usage (GetDiskFreeSpaceExW on Win64, statvfs on POSIX)
+  and returns a DiskUsage instance (total/used/free attributes, indices 0/1/2 and
+  3-element unpacking). get_terminal_size / make_archive / unpack_archive are not
+  implemented.
+- Error messages are reasonable rather than byte-identical to CPython.
 """
 
 import os
@@ -110,9 +117,9 @@ def copyfile(src: str, dst: str, *, follow_symlinks: bool = True) -> str:
     if not follow_symlinks and _islink(src):
         _copylink(src, dst)
         return dst
-    # 单层 try/finally：嵌套 try/finally 之间抛异常会撞基线的临时栈 mark
-    # bug（docs/archive/stdlib-batch2.md 已知问题，ehx.py 最小复现）；fdst 在异常
-    # 路径由帧 RC 清理兜底，正常路径显式 close。
+    # Single-level try/finally only: raising inside nested try/finally blocks hits
+    # the baseline exception-stack mark defect (ehx.py is the minimal repro); fdst
+    # is released by frame RC on the error path and closed explicitly on success.
     fsrc = open(src, "rb")
     try:
         fdst = open(dst, "wb")
@@ -224,11 +231,11 @@ def rmtree(path: str, ignore_errors: bool = False) -> None:
 
 
 def ignore_patterns(*patterns: str) -> object:
-    """返回闭包 (path, names) -> list[str]（同 CPython 的可调用口径）。
+    """Return a closure (path, names) -> list[str] (the CPython callable surface).
 
-    用闭包而不是 __call__ 类实例：unknown 上的类实例间接调用目前会跳进
-    vtable 数据（基线已存在，见 docs/stdlib-batch2.md 已知问题），函数值
-    间接调用是一批验证过的路径。"""
+    A closure is used instead of a __call__ class instance: an indirect call on
+    an instance of an unknown class currently jumps into vtable data (a baseline
+    defect), while indirect calls on function values are a verified path."""
     pats: list[str] = []
     for p in patterns:
         pats.append(p)
@@ -311,7 +318,7 @@ def which(cmd: str, mode: int = 1, path: object = None) -> object:
 
 
 class DiskUsage:
-    """disk_usage 的返回值：total/used/free 属性 + 下标访问（同 namedtuple 口径）。"""
+    """The disk_usage result: total/used/free attributes plus indexing (namedtuple surface)."""
     total: int
     used: int
     free: int
@@ -338,6 +345,6 @@ class DiskUsage:
 
 
 def disk_usage(path: str) -> DiskUsage:
-    """返回路径所在文件系统的磁盘用量（total/used/free，单位字节）。"""
+    """Return the disk usage of the filesystem holding path (total/used/free in bytes)."""
     u = os._disk_usage(path)
     return DiskUsage(u[0], u[1], u[2])

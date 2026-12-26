@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""decimal fuzz：pyadamas stdlib/decimal.py vs CPython 3.14 逐字节对拍。
+"""decimal fuzz: pyadamas stdlib/decimal.py vs CPython 3.14 byte-for-byte comparison.
 
-pyadamas 的 float 构造口径是「最短 repr 再解析」（不是 CPython 的二进制
-精确展开），所以黄金侧把 Decimal(float) 换成 _D(repr(float))；其余
-（str/int/big/Decimal 构造、__format__ 全谱）保持同一份源码。
+pyadamas constructs floats as "shortest repr then parse" (not CPython's exact binary
+expansion), so the golden side replaces Decimal(float) with _D(repr(float)); everything
+else (str/int/big/Decimal construction, the full __format__ spectrum) uses the same
+source.
 
-用法：python3 tools/decfuzz.py [seed] [随机说明符条数]
+Usage: python3 tools/decfuzz.py [seed] [random spec count]
 """
 import random
 import subprocess
@@ -30,10 +31,10 @@ ALIGNS = ["", "<", ">", "=", "^"]
 WIDTHS = ["", "0", "1", "2", "3", "5", "8", "10", "15", "24", "40"]
 GROUPS = ["", ",", "_"]
 PRECS = ["", ".", ".0", ".1", ".2", ".3", ".5", ".8", ".15", ".20", ".2,", "._", ".6_"]
-# 'n' 有意拒绝（依赖 locale），不进对拍；单独在 409 里验 ValueError。
+# 'n' is intentionally rejected (locale-dependent) and tested separately for ValueError.
 TYPES = ["", "e", "E", "f", "F", "g", "G", "%", "d", "s", "x", "!", "q"]
 
-# 角矩阵：零（各种指数/符号）、一般值、极值
+# Corner matrix: signed/exponent zeros, normal values, and extremes.
 CORNER = ['"0"', '"-0"', '"0.00"', '"-0.00"', '"0E+3"', '"0E-5"',
           '"1.5"', '"-1.5"', '"9.995"', '"2.5"', '"1234.5678"',
           '"0.000123456"', '"1E+20"', '"1E-20"', '"12345678"',
@@ -58,7 +59,7 @@ def esc(s):
 
 
 def fmt_line(out, vexpr, vlabel, spec):
-    """发一条 format 调用；ValueError 与正常结果都打印定长标记。"""
+    """Emit one format call; both ValueError and normal results print a fixed-length tag."""
     tag = "%s|%s|" % (vlabel.strip('"').replace("'", "").replace('"', ""),
                       spec.replace("'", "").replace('"', ""))
     out.append("try:")
@@ -82,7 +83,6 @@ def main():
     nlines = int(sys.argv[2]) if len(sys.argv) > 2 else 300
     rng = random.Random(seed)
     out = ['print(getcontext().prec, getcontext().rounding)']
-    # 1) 构造来源
     for lit in VALUES:
         out.append("t = Decimal(%s).as_tuple()" % lit)
         out.append('print(str(Decimal(%s)), repr(Decimal(%s)), t[0], t[1], t[2])'
@@ -96,17 +96,14 @@ def main():
     out.append("print(str(Decimal(b)))")
     out.append('print(str(Decimal(Decimal("1.2300"))), str(Decimal(Decimal("-0.00"))))')
     out.append('print(str(Decimal("1.5", 0)), str(Decimal(1, None)))')
-    # 2) 角矩阵：每个值跑全部类型 × 精度
     for v in CORNER:
         for typ in ["", "e", "E", "f", "F", "g", "G", "%"]:
             for pr in CORNER_PRECS:
                 fmt_line(out, v, v, pr + typ)
-    # 3) 角矩阵：修饰组合
     for v in CORNER[:8]:
         for head in CORNER_HEADS:
             fmt_line(out, v, v, head + "f")
             fmt_line(out, v, v, head)
-    # 4) 随机说明符
     for _ in range(nlines):
         v = rng.choice(VALUES + FLOATS)
         fmt_line(out, v, v, gen_spec(rng))

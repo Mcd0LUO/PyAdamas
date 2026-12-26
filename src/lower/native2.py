@@ -1,32 +1,24 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_native2.py —— T-COV B04 新增段（native 模块成员余项专路径：
-#   operator.index/length_hint 特化降级、os.makedirs 手工实参装配、native 表成员的
-#   统一实参绑定（关键字实参名 + 缺省值 + coerce，复刻 stage0 Lowerer::bind_args 两遍序））。
-# 顺序契约：lower_native.py → lower_native2.py → lower_pymod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ── T-COV B04：native 成员表余项（operator/os 专路径 + 通用实参绑定）──────
-# stage0 对照：cpp-final:src/lower/module/import_stdlib.cpp（operator.index/length_hint/setitem/
-# delitem 的调用点特化）、cpp-final:src/lower/module/import_native.cpp 的 call_native +
-# os.makedirs 手工装配 + cpp-final:src/lower/call.cpp 的 Lowerer::bind_args。
-#
-# 口径要点（stage0 实测 -O0）：
-#   * bind_args 两遍序：先按书写序求值全部给定实参（位置序，然后关键字书写序），
-#     再按形参序补缺省常量，最后按形参序 coerce；IR 实参永远按形参序。
-#   * operator.index(x)：整数域原样返回 x（不发指令）；其余类型发射
-#     const.str(TypeError) + const.str(msg) + raise（保护区里用 pa_eh_raise），
-#     随后按 stage0 的 noreturn 口径分配一个幽灵 const.int 0（块已终止，不发射）。
-#   * operator.length_hint(x[, default])：先把 default（缺省 const.int 0）求值，
-#     有 len 的容器发 len 指令，否则直接返回 default。
-#   * os.makedirs(name[, exist_ok])：pa_os_makedirs 的 void 调用形态
-#     （C++ call_void），默认 exist_ok=False 的 const 在位置实参之后、关键字之前发射。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Remaining native member table entries (operator/os special paths + generic arg binding).
+# Key conventions (-O0 IR):
+#   * bind_args two-pass order: evaluate all given args in written order (positional,
+#     then keyword written order), then fill default constants in param order, then
+#     coerce in param order; IR args are always in param order.
+#   * operator.index(x): returns x unchanged in the integer domain (no instruction);
+#     other types emit const.str(TypeError) + const.str(msg) + raise (pa_eh_raise in
+#     protected zones), then allocate a ghost const.int 0 after the noreturn raise
+#     (block already terminated, not emitted).
+#   * operator.length_hint(x[, default]): evaluate default first (default const.int 0),
+#     emit a len instruction for containers with len, else return default.
+#   * os.makedirs(name[, exist_ok]): void call form of pa_os_makedirs; the default
+#     exist_ok=False const is emitted after positional args and before keywords.
 
-# 表成员的关键字形参名（来自 stdlib/sigs/*.pysig 的声明；stage0 FuncInfo 同源）。
-# 行格式：mod.member|name1,name2,...。表里没有的成员不接受关键字实参（与原行为一致）。
+# Keyword parameter names of table members (from stdlib/sigs/*.pysig declarations).
+# Row format: mod.member|name1,name2,... . Members not in the table accept no keyword args.
 MOD_PARAM_N: list[str] = [
     "math.isclose|a,b,rel_tol,abs_tol",
-    # os / os.path 的 Python 级形参名（参数个数与 MOD_FUNCS 一一对应；
-    # read/write/umask/commonprefix 等在 CPython 为位置-only，不收关键字，不列）。
+    # Python-level param names for os / os.path (count matches MOD_FUNCS one-to-one;
+    # read/write/umask/commonprefix etc. are positional-only in CPython, so not listed).
     "os.listdir|path",
     "os.getenv|key,default",
     "os.mkdir|path",
@@ -63,7 +55,7 @@ def mod_param_names(mod: str, member: str) -> list[str]:
 
 
 def mod_def_ty(enc: str) -> str:
-    # 缺省值编码首字符 -> 常量静态类型（mod_default_emit 的发射口径）。
+    # First char of default encoding -> constant static type (mod_default_emit convention).
     if enc == "":
         return ""
     c: str = enc[0:1]
@@ -83,7 +75,7 @@ def mod_def_ty(enc: str) -> str:
 
 
 def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> list[int]:
-    # stage0 Lowerer::bind_args 的 -O0 IR 口径（两遍序 + 缺省值 + 按形参序 coerce）。
+    # -O0 IR convention for bind_args (two-pass order + defaults + coerce in param order).
     row: str = mod_fn_row(mod, member)
     ps: list[str] = mod_row_parts(row)
     params: list[str] = mod_csv(ps[3])
@@ -101,14 +93,14 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
         i += 1
     if len(args) > len(params):
         unsup("import " + mod + " member " + member + " (实参过多)")
-    # Pass A1：位置实参按书写序求值（coerce 延迟到全部实参求值之后）。
+    # Pass A1: positional args evaluated in written order (coerce deferred until all args are evaluated).
     i = 0
     while i < len(args):
         atys[i] = expr_type(m, env, args[i])
         vals[i] = gen_expr(m, f, env, args[i])
         hasv[i] = 1
         i += 1
-    # Pass A2：关键字实参按书写序求值，按形参名落位。
+    # Pass A2: keyword args evaluated in written order, placed by param name.
     j: int = 0
     while j < len(n.groups):
         lab: str = n.groups[j].label
@@ -127,7 +119,7 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
             vals[pi] = gen_expr(m, f, env, kn)
             hasv[pi] = 1
         j += 1
-    # Pass B：缺省值按形参序发射（stage0 emit_default）。
+    # Pass B: emit defaults in param order.
     i = 0
     while i < len(params):
         if hasv[i] == 0:
@@ -140,7 +132,7 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
             vals[i] = mod_default_emit(m, f, want0, denc)
             atys[i] = mod_def_ty(denc)
         i += 1
-    # Pass C：按形参序 coerce（stage0 bind_args 的最终转换遍）。
+    # Pass C: coerce in param order (final conversion pass).
     i = 0
     while i < len(params):
         want: str = mod_ty_of(params[i])
@@ -151,7 +143,7 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
 
 
 def mod_op_int_domain(t: str) -> bool:
-    # stage0 lower_operator 的 int_domain：int/bool/定宽整数/big/unknown。
+    # int_domain: int/bool/fixed-width int/big/unknown.
     if t in ("", "unknown"):
         return True
     if t == IR_INT or t == IR_BOOL or t == "big":
@@ -162,7 +154,7 @@ def mod_op_int_domain(t: str) -> bool:
 
 
 def mod_raise_type_msg(m: IrMod, f: IrFn, tn: str, msg: str) -> None:
-    # stage0 raise_rt(Raise) 的静态两点：保护区里 pa_eh_raise，否则 pa_raise。
+    # raise_rt(Raise) static split: pa_eh_raise inside protected zones, else pa_raise.
     tv: int = e_const_str(m, f, intern_str(m, tn))
     mv: int = e_const_str(m, f, intern_str(m, msg))
     if f.zc_depth > 0:
@@ -172,7 +164,7 @@ def mod_raise_type_msg(m: IrMod, f: IrFn, tn: str, msg: str) -> None:
 
 
 def op_index_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # operator.index(x)：整数域原样返回；其余类型运行期 TypeError（CPython 消息）。
+    # operator.index(x): integer domain returns unchanged; other types raise TypeError at runtime (CPython message).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("operator.index() expects 1 argument")
@@ -198,7 +190,7 @@ def op_index_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         what = "tuple"
     mod_raise_type_msg(m, f, "TypeError",
                        "'" + what + "' object cannot be interpreted as an integer")
-    # stage0 返回 const_int(0)：块已被 noreturn raise 终止，只分配幽灵 vreg。
+    # Return const_int(0): the block was terminated by a noreturn raise, so this only allocates a ghost vreg.
     return e_const_int(m, f, 0)
 
 
@@ -215,8 +207,8 @@ def mod_has_len_ty(t: str) -> bool:
 
 
 def op_length_hint_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # operator.length_hint(x[, default])：先求值 default（缺省 const.int 0），
-    # 有 len 的容器发 len 指令，否则直接返回 default（stage0 不抛）。
+    # operator.length_hint(x[, default]): evaluate default first (default const.int 0),
+    # emit a len instruction for containers with len, else return default (no throw).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
         unsup("operator.length_hint() expects 1 or 2 arguments")
@@ -233,8 +225,8 @@ def op_length_hint_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def os_makedirs_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # os.makedirs(name[, exist_ok=False])：pa_os_makedirs 的 void 调用形态。
-    # stage0 求值序：位置实参（先 coerce）→ 默认 exist_ok=False 的 const → 关键字。
+    # os.makedirs(name[, exist_ok=False]): void call form of pa_os_makedirs.
+    # Evaluation order: positional args (coerced first) -> default exist_ok=False const -> keywords.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
         unsup("os.makedirs() takes 1 or 2 arguments")
@@ -263,9 +255,10 @@ def os_makedirs_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def op_setitem_call(m: IrMod, f: IrFn, env: Env, n: Node, is_set: int) -> int:
-    # operator.setitem(obj, key, value) / delitem(obj, key)：stage0 静态类型能定的
-    # 接收者发 TypeError（消息逐字对齐 CPython），其余走运行期 pa_any_setindex/
-    # pa_any_delindex；接收者 unknown 且值是 float 时先装箱（同下标写入约定）。
+    # operator.setitem(obj, key, value) / delitem(obj, key): receivers with a known
+    # static type raise TypeError (message matches CPython verbatim), others go through
+    # runtime pa_any_setindex/pa_any_delindex; unknown receiver with a float value is
+    # boxed first (same as subscript write convention).
     args: list[Node] = maybe_grp(n, "args:")
     want: int = 3
     if is_set == 0:
@@ -318,9 +311,9 @@ def op_setitem_call(m: IrMod, f: IrFn, env: Env, n: Node, is_set: int) -> int:
 
 
 def pymod_fn_value(m: IrMod, f: IrFn, receiver: Node, mod: str, member: str) -> int:
-    # T-COV B04：纯 Python 模块函数作值（`typing.overload is not None`、
-    # 函数值传递）。stage0 口径 = extern 全局 load.global gN，全局类型是
-    # func(...) 文本（模块 init 里由跨模块函数地址初始化；load 不做 RC）。
+    # Pure Python module functions as values (`typing.overload is not None`, function
+    # value passing): extern global load.global gN whose type is func(...) text
+    # (initialized in module init from the cross-module function address; load does no RC).
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
         unsup("import " + mod + " member " + member + " (模块成员表未建模)")
@@ -328,13 +321,10 @@ def pymod_fn_value(m: IrMod, f: IrFn, receiver: Node, mod: str, member: str) -> 
     return pymod_access(m, f, receiver, mod, member, fty, -1)
 
 
-# ── sys.exc_info（P4 块3 的 native 调用点）──────────────────────
-# stage0 对照：cpp-final:src/lower/module/import.cpp 的 native_fn（sys.exc_info →
-# RtFn::ExcInfo）+ cpp-final:src/typecheck/builtin_sigs.cpp 的 sys 签名（返回类型含
-# ClassObj，.pysig 注解语法表达不了）。-O0 IR 实测：无实参/关键字，
+# sys.exc_info native call site: no args/keywords; -O0 IR:
 #   %v = call.rt pa_exc_info() ; tuple[type[Exception], unknown, unknown]
 #   _ = call.rt pa_rc_temp(%v)
-# 即堆返回 +1 进临时栈，写槽按 retain（rc_temp_push_borrowed 口径）。
+# i.e. heap return +1 pushed to the temp stack, slot store uses retain (rc_temp_push_borrowed).
 EXC_INFO_TY: str = "tuple[type[Exception], Exception, unknown]"
 
 
@@ -346,17 +336,19 @@ def exc_info_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 
-# ── random 的 rng 首参 / 特化返回成员（stage0 cpp-final:src/lower/module/import_native.cpp）──
-# 这六个成员的 rt 签名带 rng 首参 0（lower_random_extra 手工装配）或结果类型按实参
-# 特化（FuncInfo 表达不了），不能进 MOD_FUNCS 表：在 mod_call_special 手工发射。
+# random members with a leading rng param / specialized return type.
+# These six members have rt signatures with leading rng param 0 (assembled manually
+# in lower_random_extra) or arg-specialized result types (FuncInfo cannot express),
+# so they cannot enter MOD_FUNCS: emit them manually in mod_call_special.
 RND_EXTRA: list[str] = ["choice", "gauss", "expovariate", "triangular", "sample", "choices"]
 
 
-# random 模块里「rng 首参」成员的 from-import 绑定表。
-# 这些成员不在 MOD_FUNCS（rt 签名带 rng 首参 0，装配在 mod_call_special），
-# 但 from-import 必须能拿到全局类型文本并登记别名，否则
-# `from random import getrandbits` 直接被 from-import 门禁拒掉。
-# 行格式：成员|全局类型文本
+# from-import binding table for random members with a leading rng param.
+# These members are not in MOD_FUNCS (rt signature has leading rng param 0, assembled
+# in mod_call_special), but from-import must still get the global type text and
+# register an alias, or `from random import getrandbits` is rejected by the
+# from-import gate.
+# Row format: member|global type text
 RND_IMP: list[str] = [
     "getrandbits|func(int) -> int",
     "randrange|func(*int) -> int",
@@ -383,8 +375,9 @@ def rnd_extra_member(member: str) -> bool:
 
 
 def rnd_elem_ty(m: IrMod, env: Env, n: Node) -> str:
-    # 序列元素类型（choice 的返回类型 / sample/choices 的列表元素）：str 是 str，
-    # 容器走 seq_elem_ty_l；异构 tuple 等未建模形态返回空串（调用点 fail-closed）。
+    # Sequence element type (choice return type / sample/choices list element): str is
+    # str, containers use seq_elem_ty_l; unmodeled shapes like heterogeneous tuples
+    # return "" (call site fails closed).
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
         return ""
@@ -392,8 +385,8 @@ def rnd_elem_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def rnd_seq(m: IrMod, f: IrFn, env: Env, an: Node) -> int:
-    # 序列实参：str 先 pa_str_to_list 转 list[str]（stage0 StrToList 口径），
-    # 结果进临时栈；list 原样传（借用）。
+    # Sequence arg: str first converts via pa_str_to_list to list[str] (result pushed
+    # to temp stack); list is passed as-is (borrowed).
     aty: str = expr_type(m, env, an)
     sv: int = gen_expr(m, f, env, an)
     if aty == IR_STR:
@@ -412,7 +405,7 @@ def rnd_choice_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("random.choice() 序列元素类型未建模")
     seq: int = rnd_seq(m, f, env, ar[0])
     v: int = e_call_rt(m, f, "pa_random_gchoice", et, [seq])
-    # 运行期返回借用元素；堆元素补引用进临时栈（stage0 rc_inc + push_temp）。
+    # Runtime returns a borrowed element; heap elements get an extra ref pushed to the temp stack.
     if is_heap(m.imports, et) == 1:
         rc_inc(m, f, v)
         rc_temp_push_borrowed(m, f, v)
@@ -420,8 +413,8 @@ def rnd_choice_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
-    # sample(seq, k) / choices(seq, k=1)：k 先求值，再求序列，最后发 rng 首参 0
-    # （stage0 lower_random_extra 的求值序）。
+    # sample(seq, k) / choices(seq, k=1): evaluate k first, then the sequence, then emit
+    # leading rng param 0.
     ar: list[Node] = maybe_grp(n, "args:")
     want: int = 2
     if member == "choices":
@@ -458,8 +451,8 @@ def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
 
 
 def rnd_float_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
-    # gauss(mu, sigma) / expovariate(lambd) / triangular(low, high[, mode])：
-    # 实参按 float coerce，triangular 缺 mode 时取 (low + high) / 2（stage0 同形）。
+    # gauss(mu, sigma) / expovariate(lambd) / triangular(low, high[, mode]):
+    # args coerced to float; triangular without mode uses (low + high) / 2.
     if call_has_keywords(n) == 1:
         unsup("random." + member + "() does not take keyword arguments")
     ar: list[Node] = maybe_grp(n, "args:")
@@ -497,15 +490,15 @@ def rnd_float_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     return e_call_rt(m, f, sym, IR_FLOAT, va)
 
 
-# ── time.strftime / time.mktime 的手工实参装配 ─────────────────────
-# stage0 对照：cpp-final:src/lower/module/import_native.cpp 的 time.strftime 分支 ——
-#   time.strftime(fmt[, t])：fmt 必须 str；t 可省（省 = 0，运行期取当前本地
-#   时间），给了必须是 9 元组/9 元列表/struct_time（运行期是 list 形态）。
-#   time.mktime(t)：t 是 9 元组/9 元列表（运行期 list 形态）。
-# 两者都把 list 指针直接传给 runtime（pa_time_strftime / pa_time_mktime），
-# 不做元素拷贝 —— stage0 同口径。
+# Manual arg assembly for time.strftime / time.mktime:
+#   time.strftime(fmt[, t]): fmt must be str; t is optional (omitted = 0, runtime uses
+#   current local time); when given it must be a 9-tuple/9-list/struct_time (runtime
+#   form is a list).
+#   time.mktime(t): t is a 9-tuple/9-list (runtime form is a list).
+# Both pass the list pointer straight to runtime (pa_time_strftime / pa_time_mktime)
+# without copying elements.
 def time_tm_arg(m: IrMod, f: IrFn, env: Env, an: Node, who: str) -> int:
-    # 9 元组/9 元列表实参 → 运行期 list 指针（borrowed，不进临时栈）。
+    # 9-tuple/9-list arg -> runtime list pointer (borrowed, not pushed to temp stack).
     aty: str = expr_type(m, env, an)
     av: int = gen_expr(m, f, env, an)
     if aty == IR_STRUCT_TIME:
@@ -517,7 +510,7 @@ def time_tm_arg(m: IrMod, f: IrFn, env: Env, an: Node, who: str) -> int:
 
 
 def time_strftime_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # time.strftime(fmt[, t]) → call.rt pa_time_strftime(fmt, t)（t 缺省 = 0）。
+    # time.strftime(fmt[, t]) -> call.rt pa_time_strftime(fmt, t) (t defaults to 0).
     if call_has_keywords(n) == 1:
         unsup("time.strftime() does not take keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -535,7 +528,7 @@ def time_strftime_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def time_mktime_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # time.mktime(t) → call.rt pa_time_mktime(t)（t 是 9 元组/9 元列表）。
+    # time.mktime(t) -> call.rt pa_time_mktime(t) (t is a 9-tuple/9-list).
     if call_has_keywords(n) == 1:
         unsup("time.mktime() does not take keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -546,12 +539,12 @@ def time_mktime_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
-    # 非表成员的调用结果静态类型（expr_type 的 mod_resolve_attr==1 分支用）。
-    # sys.exc_info() 的返回类型含 ClassObj，只能在这里给出（stage0
-    # cpp-final:src/typecheck/builtin_sigs.cpp 的 sys 分支同文本）。
+    # Static result type of non-table member calls (used by expr_type's
+    # mod_resolve_attr==1 branch). sys.exc_info()'s return type contains ClassObj, so
+    # it can only be given here.
     if mod == "sys" and member == "exc_info":
         return EXC_INFO_TY
-    # random 的 rng 首参成员（getrandbits/randrange）返回 int。
+    # random leading-rng-param members (getrandbits/randrange) return int.
     if mod == "random" and rnd_imp_row(member) != "":
         return IR_INT
     if mod == "operator":
@@ -591,10 +584,10 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
             if len(args0) > 1:
                 return "func(unknown) -> tuple[unknown, ...]"
             return "func(unknown) -> unknown"
-    # 模块链：random 的 rng 首参成员（类型信息在 mod_call_special 发射）。
+    # Module chain: random leading-rng-param members (type info emitted in mod_call_special).
     if mod == "random" and (member in ("getrandbits", "randrange")):
         return IR_INT
-    # random 的 rng 首参 / 特化返回成员。
+    # random leading-rng-param / specialized-return members.
     if mod == "random" and rnd_extra_member(member):
         if member in ("gauss", "expovariate", "triangular"):
             return IR_FLOAT
@@ -609,30 +602,28 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
     return ""
 
 
-# ── random.Random 实例方法（stage0 cpp-final:src/lower/method/method_misc.cpp 的
-# lower_method_random）────────────────────────────────────────────────────
-# 关键口径（与模块级 random.* 完全不同）：
-#   * 接收者是**实例**（rc 堆里的 PyAdamasRandom*），不是全局 rng；
-#     模块级 random.* 才走 pa_random_g*（全局 rng）。
-#   * 方法表来自 stdlib/sigs/random.pysig 的 `class Random`（C++ 侧
-#     nativesig::class_info），这里按同一张表手工发射 rt 直调。
-#   * seed() 的缺省是 INT64_MIN 哨兵（按时间/系统熵重置）；给了实参时
-#     哨兵 const 仍先发（stage0 const_int 在前、实参覆盖，实参前那条
-#     const 是死指令 —— IR 里必须保留才能逐字节对齐）。
-#   * choice(seq) 的返回类型按实参特化（列表元素类型 / str / tuple join）；
-#     str 实参先 pa_str_to_list 转 list[str]（stage0 StrToList 口径）。
+# random.Random instance methods (receiver is the instance, not the global rng):
+#   * receiver is an instance (PyAdamasRandom* on the rc heap), not the global rng;
+#     only module-level random.* uses pa_random_g* (global rng).
+#   * method table comes from `class Random` in stdlib/sigs/random.pysig; emit rt
+#     direct calls manually following that table.
+#   * seed() default is the INT64_MIN sentinel (reset from time/system entropy); when
+#     an arg is given the sentinel const is still emitted first (the const before the
+#     arg is a dead instruction -- must stay in the IR for byte-for-byte parity).
+#   * choice(seq) return type is arg-specialized (list element type / str / tuple join);
+#     str args convert via pa_str_to_list to list[str] first.
 RND_SENTINEL: int = INT64_MIN_V
 
 
 def rnd_recv(m: IrMod, f: IrFn, env: Env, fn0: Node) -> int:
-    # 接收者值（random.Random 实例指针）。
+    # Receiver value (random.Random instance pointer).
     return gen_expr(m, f, env, fn0.kids[0])
 
 
 def rnd_meth_ret_ty(m: IrMod, env: Env, n: Node, attr: str) -> str:
-    # random.Random 实例方法的静态返回类型（stage0 typecheck 的
-    # method_call_native_ 的 Random 分支：@ret_specialized 的 choice 按
-    # 实参特化，其余取 .pysig 声明的返回类型）。
+    # Static return type of random.Random instance methods (typecheck's
+    # method_call_native_ Random branch: @ret_specialized choice specializes by arg,
+    # others take the .pysig declared return type).
     if attr == "random":
         return IR_FLOAT
     if attr == "randint":
@@ -652,7 +643,7 @@ def rnd_meth_ret_ty(m: IrMod, env: Env, n: Node, attr: str) -> str:
 
 
 def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # random.Random 实例方法降级（rt 直调；接收者 = 实例）。
+    # random.Random instance method lowering (rt direct call; receiver = instance).
     if call_has_keywords(n) == 1:
         unsup("random.Random." + attr + "() does not take keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -665,7 +656,7 @@ def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> 
         if len(args) > 1:
             unsup("seed() takes at most one argument")
         recv2: int = rnd_recv(m, f, env, fn0)
-        # stage0：哨兵 const 先发；给了实参时实参值覆盖它（哨兵那条成死指令）。
+        # Emit the sentinel const first; a given arg value overwrites it (the sentinel becomes a dead instruction).
         sv: int = e_const_int(m, f, RND_SENTINEL)
         if len(args) == 1:
             saty: str = expr_type(m, env, args[0])
@@ -705,7 +696,7 @@ def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> 
             seqv = lv
             elem = IR_STR
         v5: int = e_call_rt(m, f, "pa_random_choice", elem, [recv5, seqv])
-        # 运行期返回借用元素；堆元素补引用进临时栈（stage0 rc_inc + push_temp）。
+        # Runtime returns a borrowed element; heap elements get an extra ref pushed to the temp stack.
         if is_heap(m.imports, elem) == 1:
             rc_inc(m, f, v5)
             rc_temp_push_borrowed(m, f, v5)
@@ -723,12 +714,12 @@ def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> 
 
 
 def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
-    # 专路径分派：返回 -1 = 不命中（交回通用表路径）；否则返回结果 vreg。
-    # sys.exc_info()（P4 块3；stage0 import.cpp native_fn → RtFn::ExcInfo）。
+    # Special-path dispatch: return -1 = no match (falls back to the generic table
+    # path); otherwise return the result vreg. sys.exc_info() is handled here.
     if mod == "sys" and member == "exc_info":
         return exc_info_call(m, f, env, n)
-    # time.strftime / time.mktime 的第二实参是 9 元组/9 元列表，
-    # stage0 cpp-final:src/lower/module/import_native.cpp 手工装配（声明只负责类型检查放行）。
+    # The second arg of time.strftime / time.mktime is a 9-tuple/9-list, assembled
+    # manually here (the declaration only allows it through type checking).
     if mod == "time" and member == "strftime":
         return time_strftime_call(m, f, env, n)
     if mod == "time" and member == "mktime":
@@ -764,8 +755,8 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
     if mod == "os" and member == "makedirs":
         return os_makedirs_call(m, f, env, n)
     if mod == "random" and member == "getrandbits":
-        # 模块链：stage0 import_native.cpp 的 randrange/getrandbits 手工装配
-        # （rt 签名带 rng 首参哨兵 0；stdlib/secrets.py 用它当随机源）。
+        # Module chain: manual assembly for randrange/getrandbits (rt signature has
+        # leading rng sentinel param 0; stdlib/secrets.py uses it as its random source).
         ar: list[Node] = maybe_grp(n, "args:")
         if len(ar) != 1:
             unsup("random.getrandbits() takes exactly one argument")
@@ -775,7 +766,7 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
         return e_call_rt(m, f, "pa_random_getrandbits", IR_INT,
                          [e_const_int(m, f, 0), kv])
     if mod == "random" and member == "randrange":
-        # 同 stage0：1/2/3 个实参 → RandRange(0, a, b, step)（rng 首参 0）。
+        # 1/2/3 args -> RandRange(0, a, b, step) (leading rng param 0).
         ar2: list[Node] = maybe_grp(n, "args:")
         if len(ar2) < 1 or len(ar2) > 3:
             unsup("random.randrange() takes 1 to 3 arguments")
@@ -795,15 +786,15 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
                              expr_type(m, env, ar2[2]), IR_INT)
         return e_call_rt(m, f, "pa_random_randrange", IR_INT,
                          [e_const_int(m, f, 0), a0, b0, st0])
-    # choice/sample/choices/gauss/expovariate/triangular（见本段首注释）。
+    # choice/sample/choices/gauss/expovariate/triangular (see the comment at the top of this section).
     if mod == "random" and rnd_extra_member(member):
         if member == "choice":
             return rnd_choice_call(m, f, env, n)
         if member in ("sample", "choices"):
             return rnd_sample_call(m, f, env, n, member)
         return rnd_float_call(m, f, env, n, member)
-    # shuffle(x：list[object]) —— stage0 bind_args 对 list[T] → list[object]
-    # 不转换（运行期只吃列表指针）；通用表 coerce 会误判，这里原样发射。
+    # shuffle(x: list[object]) -- no conversion for list[T] -> list[object] (runtime
+    # only takes the list pointer); the generic table coerce would misjudge, so emit as-is.
     if mod == "random" and member == "shuffle":
         ar: list[Node] = maybe_grp(n, "args:")
         if len(ar) != 1 or call_has_keywords(n) == 1:
@@ -850,11 +841,12 @@ def operator_unary_node(n: Node, op: str) -> Node:
     return un
 
 
-# ── operator 模块通用成员（stage0 lower_operator / operator_call）──
-# 二元/比较成员按 stage0 的 kBin/kCmp 表**变换成普通 AST 节点**后复用既有降级
-# （实参求值顺序与函数调用一致：左实参先求值）；contains 的容器在前、getitem 的
-# base 在前，各自走专路径；itemgetter 按 stage0 build_itemgetter 合成闭包
-# （env cell 存 int 键，getter 内 index.get(obj, key)）。
+# operator module generic members: binary/comparison members are transformed into
+# ordinary AST nodes per the kBin/kCmp tables and reuse existing lowering (arg
+# evaluation order matches a function call: left arg first); contains takes the
+# container first and getitem the base first, each via its own special path;
+# itemgetter synthesizes a closure (env cell holds int keys, getter body does
+# index.get(obj, key)).
 def op_bin_tok_of(member: str) -> str:
     if member == "add":
         return "+"
@@ -909,7 +901,7 @@ def operator_special_member(nm: str) -> bool:
 
 
 def op_import_ty(member: str) -> str:
-    # from-import 绑定名的全局类型文本（stage0 builtin_sigs.cpp operator 分支）。
+    # Global type text for from-import binding names.
     if op_bin_tok_of(member) != "":
         return "func(unknown, unknown) -> unknown"
     if op_cmp_label_of(member) != "":
@@ -936,7 +928,7 @@ def op_import_ty(member: str) -> str:
 
 
 def op_scan_import(imports_ctx: PyImportContext, st: Node, i: int, name: str) -> int:
-    # from operator import <member>：登记全局类型 + 调用点别名（无 IR）。
+    # from operator import <member>: register the global type + call-site alias (no IR).
     ty: str = op_import_ty(name)
     if ty == "":
         return 0
@@ -989,7 +981,7 @@ def op_getitem_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def op_contains_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # operator.contains(cont, item)：实参求值顺序 = 容器先于元素（函数调用口径）。
+    # operator.contains(cont, item): arg evaluation order = container before element (function call convention).
     args: list[Node] = op_args(n, "contains", 2)
     ct: str = expr_type(m, env, args[0])
     cv: int = gen_expr(m, f, env, args[0])
@@ -999,8 +991,8 @@ def op_contains_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def op_abs_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower_operator 的 abs 分支（不能改写成对名字 abs 的调用：from-import
-    # 绑定的 abs 正是本函数，否则会自递归）。
+    # abs branch (cannot rewrite as a call to the name abs: a from-import-bound abs
+    # is this very function, which would recurse).
     args: list[Node] = op_args(n, "abs", 1)
     aty: str = expr_type(m, env, args[0])
     if aty == "complex":
@@ -1021,7 +1013,7 @@ def op_abs_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def op_itemgetter_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 build_itemgetter：合成 getter 函数 + pa_closure_new，键存 env cell。
+    # Synthesize a getter function + pa_closure_new; keys stored in env cells.
     if call_has_keywords(n) == 1:
         unsup("operator.itemgetter() does not take keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -1071,8 +1063,8 @@ def op_itemgetter_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         i += 1
     retv: int = vals[0]
     if len(vals) > 1:
-        # 元组 vreg 的类型文本按 tuple[unknown, ...] 发（asm 侧由元素域重建
-        # owner kind；unknown 的裸文本会被 tuple_owner_kind 拒绝）。
+        # Emit the tuple vreg type text as tuple[unknown, ...] (asm rebuilds the owner
+        # kind from the element domain; a bare unknown text is rejected by tuple_owner_kind).
         tup: int = e_tuple_new(m, g, vals, "tuple[unknown, ...]")
         rc_temp_push(m, g, tup)
         rc_inc(m, g, tup)

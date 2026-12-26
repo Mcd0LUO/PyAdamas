@@ -1,10 +1,6 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_print.py —— print/repr/容器打印降级（gen_print/print_elem/print_seq/dict）。
-# 顺序契约：lower_expr.py → lower_op.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def print_cls_one_dunder(m: IrMod, f: IrFn, v: int, ci: Cls, nm: str) -> int:
-    # 只有已分配槽且返回 str 的方法才能用于打印。
+    # Only allocated slots returning str can be used for printing.
     mi: int = cls_lk_find(ci, nm)
     if mi < 0:
         return -1
@@ -19,7 +15,7 @@ def print_cls_one_dunder(m: IrMod, f: IrFn, v: int, ci: Cls, nm: str) -> int:
 
 
 def print_cls_dunder_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
-    # dunder_str(prefer_repr=0)：__str__ → __repr__；prefer_repr=1：只用 __repr__。
+    # prefer_repr=0 tries __str__ then __repr__; prefer_repr=1 uses __repr__ only.
     lci: int = cls_find(m.imports, ty)
     if lci < 0:
         pci: int = pymodcls_by_ty(m.imports, ty)
@@ -62,7 +58,7 @@ def builtin_type_repr(m: IrMod, f: IrFn, v: int) -> int:
 def print_cls_str_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
     eci: int = enum_cls_inst_of_ty(m.imports, ty)
     if eci >= 0:
-        # 枚举的 str 为 ClassName.member，repr 为 <ClassName.member: value>。
+        # Enum str is ClassName.member; repr is <ClassName.member: value>.
         if prefer_repr == 1:
             return enum_repr_of(m, f, m.imports.registry.items[eci], v)
         return enum_str_of(m, f, m.imports.registry.items[eci], v)
@@ -73,8 +69,7 @@ def print_cls_str_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int
 
 
 def print_cls_ok(imports_ctx: PyImportContext, ty: str) -> bool:
-    # 用户类打印面：非异常类（异常值走 is_exc_name / pymodcls 的异常分支），
-    # 且类定义在本模块的 CLASSES 表里。
+    # User-class printing applies to non-exception classes in module CLASSES.
     if is_exc_ty_text(imports_ctx, ty):
         return False
     if cls_find(imports_ctx, ty) >= 0:
@@ -149,7 +144,7 @@ def emit_print_star(m: IrMod, f: IrFn, seq: int, et: str, first: int,
 
 
 def print_filelike_ok(m: IrMod, fty: str) -> bool:
-    # FileLike 要求同时提供 read 和 write；模块类与用户类使用不同的方法表。
+    # FileLike requires both read and write; module and user classes differ.
     if m.facts.language_gaps == 0:
         return False
     imports_ctx: PyImportContext = m.imports
@@ -185,7 +180,7 @@ def print_collect_keywords(m: IrMod, env: Env, n: Node, kw_sep: list[Node],
         idx += 1
     if len(kw_file) > 1 or len(kw_sep) > 1 or len(kw_end) > 1 or len(kw_flush) > 1:
         unsup("duplicate print keyword")
-    # sep/end 下游直接按 IR_STR 写槽与打印，非字符串必须编译期拒绝（不限于 file=）。
+    # Non-str sep/end must fail at compile time (not only for file=).
     if len(kw_sep) > 0:
         st_sep: str = expr_type(m, env, kw_sep[0])
         if st_sep != IR_STR:
@@ -249,7 +244,7 @@ def print_stdout_value(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     elif aty == IR_INT:
         e_call_rt_void(m, f, "pa_print_i64", [v])
     elif is_fixed_wide_ty(aty) and aty != "u64":
-        # 窄整数槽已规范化，可直接按 i64 打印。
+        # Narrow integer slots are canonicalized and print directly as i64.
         e_call_rt_void(m, f, "pa_print_i64", [v])
     elif aty == IR_BOOL:
         e_call_rt_void(m, f, "pa_print_bool", [v])
@@ -411,7 +406,7 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     end_v: int = -1
     flush_v: int = -1
 
-    # 常规模式在加锁前依次求值位置参数和关键字；legacy 模式保留各输出点的求值。
+    # Normal mode evaluates all pos/kw args before locking; legacy keeps per-site eval.
     if m.policy.single_evaluation:
         keyword_count: int = len(kw_file) + len(kw_sep) + len(kw_end) + len(kw_flush)
         print_eval_args(m, f, env, args, keyword_count, values, kinds)
@@ -511,7 +506,7 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
             e_call_rt_void(m, f, "pa_print_str", [pce2])
             return
     if mode == "repr":
-        # CPython 打印容器用元素 repr：字符串带引号。
+        # Container printing uses element repr (strings are quoted).
         rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
         rc_temp_push(m, f, rs)
         e_call_rt_void(m, f, "pa_print_str", [rs])
@@ -560,7 +555,7 @@ def print_elem_ok(imports_ctx: PyImportContext, ety: str) -> int:
 
 
 def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
-    # Optional 内层按顶层值打印，字符串不加引号。
+    # Inner Optional value prints as top-level (strings unquoted).
     if aty == IR_STR:
         e_call_rt_void(m, f, "pa_print_str", [v])
         return
@@ -609,7 +604,7 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
 
 
 def gen_print_dict(m: IrMod, f: IrFn, v: int, aty: str) -> None:
-    # 键和值使用 repr；元素类型未知时交给运行期分派。
+    # Keys and values use repr; unknown elements dispatch at runtime.
     ps: list[str] = ty_split_top(aty[5:len(aty) - 1])
     if len(ps) != 2:
         unsup("print(" + aty + ")")
@@ -657,7 +652,7 @@ def gen_print_dict(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, "}"))])
 
 def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
-    # 同构序列使用循环，异构定长 tuple 按静态下标展开。
+    # Homogeneous sequences loop; heterogeneous fixed tuples unroll statically.
     ets: list[str] = []
     if is_tuple == 1:
         ets = m.semantic.types.tuple_elements(aty)
@@ -693,7 +688,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
                 unsup("print sequence element " + ety1)
             ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
             if ety1 == "unknown" and not m.policy.dynamic_values:
-                # 规范模式保留旧的序列化；容器里的动态字符串需要 repr。
+                # Legacy canonical serialization keeps old format; dynamic strings use repr.
                 e_call_rt_void(m, f, "pa_print_any", [ev1])
             else:
                 gen_print_elem(m, f, ev1, ety1)
@@ -734,7 +729,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     e_jump(m, f, elem)
     fn_switch(f, elem)
     ev: int = e_index_get(m, f, v, e_load_slot(m, f, idx, IR_INT), ety)
-    # 即使索引未使用，也要保留回调实参的 load 以维持 IR 顺序。
+    # Keep the callback arg load even when unused to preserve IR order.
     e_load_slot(m, f, idx, IR_INT)
     gen_print_elem(m, f, ev, ety)
     inc: int = e_bin(m, f, "add", e_load_slot(m, f, idx, IR_INT),
@@ -743,7 +738,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     e_jump(m, f, cond)
     fn_switch(f, end)
     if is_tuple == 1 and variadic:
-        # 变长 tuple 的运行时单元素逗号检查（len == 1 时补 ","）。
+        # Variadic tuple runtime check appends "," when len == 1.
         lv: int = e_len(m, f, v)
         one: int = e_const_int(m, f, 1)
         eqv: int = e_cmp(m, f, "eq", lv, one)
@@ -769,8 +764,8 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
                        [e_const_str(m, f, intern_str(m, "]"))])
 
 
-# 文件输出入口无条件加载文件槽，默认分支还会再加载一次；两条指令都要保留。
-# 不支持的类型必须报错，不得回落到 stdout。
+# File output loads the file slot unconditionally and again in default branch;
+# keep both loads. Unsupported types fail closed (never fall back to stdout).
 def print_write_f(m: IrMod, f: IrFn, sv: int, fslot: int) -> None:
     e_call_rt_void(m, f, "pa_file_write",
                    [e_load_slot(m, f, fslot, IR_FILE), sv])
@@ -861,7 +856,7 @@ def gen_print_dict_file(m: IrMod, f: IrFn, v: int, aty: str, fslot: int) -> None
 
 def print_file_items(m: IrMod, f: IrFn, fslot: int, items: int, ety: str,
                      values: int, vty: str) -> None:
-    # 序列与字典共用逗号和索引循环；values < 0 时没有字典值列。
+    # Sequences and dicts share comma/index loop; values < 0 omits dict values.
     idx: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, idx, e_const_int(m, f, 0))
     nv: int = e_len(m, f, items)

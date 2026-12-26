@@ -1,28 +1,24 @@
-"""string —— 字符串常量、Template 与 capwords（纯 pyadamas 源码）。
+"""String constants, Template substitution and capwords().
 
-覆盖 CPython string 的公开面里能纯源码实现的部分：
-- 常量：ascii_lowercase / ascii_uppercase / ascii_letters / digits /
-  hexdigits / octdigits / punctuation / whitespace / printable（逐字节相同）。
-- Template：$identifier、${identifier}、$$ 转义、substitute（缺键 KeyError）/
-  safe_substitute（缺键原样保留）/ is_valid / get_identifiers；非法占位符
-  ValueError（"Invalid placeholder in string: line N, col M"，行列口径与
-  CPython 一致，行分隔按 ASCII 子集）。
-- capwords(s, sep=None)：空白归一 + 每词 capitalize + 单空格连接；给 sep 时
-  按 sep 切/接；sep="" 与 CPython 一样抛 ValueError("empty separator")。
+The module constants (ascii_letters, digits, hexdigits, punctuation,
+printable, ...) are byte-identical to CPython. Template supports $identifier,
+${identifier} and the $$ escape; an invalid placeholder raises ValueError
+carrying CPython's "Invalid placeholder in string: line N, col M"
+coordinates. capwords(s, sep=None) normalises whitespace, capitalises every
+word and joins them with one space or with sep; sep="" raises
+ValueError("empty separator") like CPython.
 
-语义边界（纯 pyadamas 表示所限）：
-- Template 只支持默认的 delimiter="$" / idpattern（ASCII 标识符，IGNORECASE）
-  与 braceidpattern=None；子类改 delimiter/idpattern/flags 不生效。pa 不支持
-  类作用域的常量属性，所以没有 Template.delimiter/idpattern/pattern 这些类
-  属性（CPython 里可读），分隔符在实现里固定为 "$"。
-- substitute/safe_substitute 支持 mapping 实参与 **kwargs（两者同时给出时
-  kwargs 覆盖 mapping）；mapping 走 __pa_any_items 线性查找。
-- 查到的值用 str() 转换。0.953 起动态域 None/False/True 为规范单例盒，
-  分别打成 "None"/"False"/"True"；float 与 list/dict/tuple 等容器值仍受
-  既有 8B 动态槽逐元素 tag/打印缺口限制（可能按位模式或指针输出）。
-  要与 CPython 输出一致，Template 的取值请用 str（或同构 int）。
-- get_identifiers 返回的顺序去重列表（CPython 同）。
-- Formatter / _string 的 format 解析面不做（需要运行期 format 协议）。
+Limitations of this pure-source subset:
+- Template only supports the default delimiter "$" and the default ASCII
+  identifier pattern with IGNORECASE, and braceidpattern=None; subclasses that
+  change delimiter/idpattern/flags have no effect. Class-scope constants are
+  not modelled, so Template.delimiter/idpattern/pattern do not exist.
+- substitute/safe_substitute accept a mapping and/or keyword arguments
+  (keywords win) and convert the looked-up value with str(). Values that are
+  float or container objects are still limited by the 8-byte dynamic slot
+  tagging, so pass str (or int) values for CPython-identical output.
+- get_identifiers() returns identifiers de-duplicated in first-use order.
+- Formatter and the format-spec grammar are not implemented.
 """
 
 ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
@@ -37,17 +33,17 @@ printable = digits + ascii_letters + punctuation + whitespace
 
 
 def _is_id_start(c: str) -> bool:
-    """Template 标识符首字符（(?a:[_a-z]) 加 IGNORECASE）。"""
+    """First character of a Template identifier ((?a:[_a-z]) plus IGNORECASE)."""
     return ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_")
 
 
 def _is_id_char(c: str) -> bool:
-    """Template 标识符后续字符（(?a:[_a-z0-9]) 加 IGNORECASE）。"""
+    """Following character of a Template identifier ((?a:[_a-z0-9]) plus IGNORECASE)."""
     return _is_id_start(c) or (c >= "0" and c <= "9")
 
 
 def _splitlines_keepends(text: str) -> list[str]:
-    """str.splitlines(True) 的 ASCII 子集（供 ValueError 行列计算）。"""
+    """ASCII subset of str.splitlines(True), used for ValueError coordinates."""
     lines: list[str] = []
     n: int = len(text)
     i: int = 0
@@ -73,7 +69,7 @@ def _splitlines_keepends(text: str) -> list[str]:
 
 
 def _invalid(template: str, pos: int) -> None:
-    """按 CPython Template._invalid 的口径报 ValueError（pos 是占位符后的位置）。"""
+    """Raise ValueError with CPython Template._invalid's wording (pos is the offset after the placeholder)."""
     lines: list[str] = _splitlines_keepends(template[:pos])
     lineno: int = 1
     colno: int = 1
@@ -105,7 +101,7 @@ def _merge_mapping_kws(mapping: object, kws: dict[str, object]) -> object:
 
 
 class Template:
-    """支持 $ 替换的字符串模板（CPython string.Template 子集）。"""
+    """String template with $ substitution (subset of CPython string.Template)."""
 
     template: str
 
@@ -116,20 +112,21 @@ class Template:
         _invalid(self.template, pos)
 
     def substitute(self, mapping: object = None, **kws: object) -> str:
-        """替换所有占位符；缺键抛 KeyError(name)，非法占位符抛 ValueError。
+        """Replace every placeholder; a missing key raises KeyError(name), an invalid placeholder ValueError.
 
-        mapping 可省略而直接传关键字参数；两者同时给时 kwargs 覆盖 mapping。
+        The mapping may be omitted in favour of keyword arguments; when both
+        are given, the keyword arguments win.
         """
         merged: object = _merge_mapping_kws(mapping, kws)
         return _substitute(self, merged, True)
 
     def safe_substitute(self, mapping: object = None, **kws: object) -> str:
-        """同 substitute，但缺键/非法占位符按原文保留。"""
+        """Like substitute(), but missing keys and invalid placeholders are kept verbatim."""
         merged: object = _merge_mapping_kws(mapping, kws)
         return _substitute(self, merged, False)
 
     def is_valid(self) -> bool:
-        """模板里是否没有非法占位符。"""
+        """Return True if the template holds no invalid placeholder."""
         text: str = self.template
         n: int = len(text)
         i: int = 0
@@ -147,7 +144,7 @@ class Template:
         return True
 
     def get_identifiers(self) -> list[str]:
-        """模板引用的标识符（按首次出现顺序去重）。"""
+        """Identifiers referenced by the template, de-duplicated in first-use order."""
         text: str = self.template
         n: int = len(text)
         i: int = 0
@@ -171,7 +168,7 @@ class Template:
 
 
 def _placeholder_name(text: str, i: int) -> str:
-    """text[i] == "$" 且占位符合法时返回标识符名，否则空串。"""
+    """Return the identifier name when text[i] == "$" starts a valid placeholder, else ""."""
     n: int = len(text)
     j: int = i + 1
     if j < n and text[j] == "{":
@@ -194,7 +191,7 @@ def _placeholder_name(text: str, i: int) -> str:
 
 
 def _placeholder_end(text: str, i: int) -> int:
-    """text[i] == "$" 的合法占位符结束位置；非法返回 -1（$$ 返回 i+2）。"""
+    """End offset of the valid placeholder at text[i] == "$"; -1 if invalid ($$ returns i+2)."""
     n: int = len(text)
     if i + 1 < n and text[i + 1] == "$":
         return i + 2
@@ -219,10 +216,10 @@ def _placeholder_end(text: str, i: int) -> int:
 def _substitute(tpl: Template, mapping: object, strict: bool) -> str:
     text: str = tpl.template
     n: int = len(text)
-    # 字符 list + 一次 join，避免逐字符 out=out+c 的 O(n^2) 拷贝。
+    # Character list plus a single join, avoiding the O(n^2) copying of out = out + c.
     parts: list[str] = []
     i: int = 0
-    # mapping 的 items 只取一次，不在每个占位符处重复构造。
+    # Fetch the mapping items once instead of rebuilding them per placeholder.
     pairs: list[object] = []
     if mapping is not None:
         pairs = __pa_any_items(mapping)
@@ -264,7 +261,7 @@ def _substitute(tpl: Template, mapping: object, strict: bool) -> str:
 
 
 def capwords(s: str, sep: str = None) -> str:
-    """按空白（或 sep）切词，每词 capitalize 后用一个空格（或 sep）连接。"""
+    """Split on whitespace (or sep), capitalise every word and join with one space (or sep)."""
     words: list[str] = []
     joiner: str = " "
     if sep is None:

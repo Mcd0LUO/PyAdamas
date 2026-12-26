@@ -1,20 +1,24 @@
-"""urllib.parse —— URL 解析与百分号编码（纯 pyadamas 源码，stdlib3）。
+"""URL parsing and percent-encoding helpers (subset of urllib.parse).
 
-覆盖日常面：urlparse / urlsplit / urlunparse / urlunsplit / urljoin /
-urldefrag、quote / quote_plus / quote_from_bytes / unquote / unquote_plus /
-unquote_to_bytes、urlencode（含 doseq/quote_via）/ parse_qs / parse_qsl，以及 uses_* 表与
-ParseResult / SplitResult / DefragResult 结果对象。
+Covers the everyday surface: urlparse / urlsplit / urlunparse / urlunsplit /
+urljoin / urldefrag, quote / quote_plus / quote_from_bytes / unquote /
+unquote_plus / unquote_to_bytes, urlencode (with doseq/quote_via), parse_qs /
+parse_qsl, the uses_* tables, and the ParseResult / SplitResult /
+DefragResult result objects.
 
-语义边界（轻量标尺，见 docs/stdlib-batch3.md）：
-- 只收 str 输入：CPython 的 *Bytes 变体与 bytes/bytearray 输入不做；
-- 结果对象是普通类（不是 tuple 子类）：字段读、下标读、len、repr、
-  geturl 可用；元组解包与跨对象 == 比较不支持（拿字段自己比）；
-- urlunparse / urlunsplit 按 CPython 文档口径收 5/6 元组；结果对象用
-  .geturl()；
-- query/fragment 的「空但存在」与「缺失」不做区分（CPython 用 None 区分，
-  两种情况的拼接输出相同）；
-- netloc 的 IDNA/NFKC 安全校验与 Windows 盘符特例不做；控制字符仍按
-  WHATWG 规则从首尾/中部剔除。
+Design constraints:
+- str input only: the CPython *Bytes variants and bytes/bytearray input are
+  not provided.
+- Result objects are plain classes, not tuple subclasses: field access,
+  indexing, len, repr and geturl work; tuple unpacking and cross-object
+  equality do not (compare fields instead).
+- urlunparse / urlunsplit take the 5- or 6-tuples documented by CPython;
+  result objects are re-serialized through .geturl().
+- An empty query/fragment is not distinguished from a missing one (CPython
+  encodes presence with None; both cases join to the same output here).
+- IDNA/NFKC netloc safety checks and the Windows drive-letter special case are
+  not implemented; control characters are still stripped from the ends and
+  the middle per the WHATWG rules.
 """
 
 from typing import Optional
@@ -43,7 +47,7 @@ _HEX = "0123456789ABCDEF"
 
 
 def _ascii_table(chars: str) -> list[int]:
-    """把一组 ASCII 字符做成长度 128 的 0/1 查表（成员判断从 O(len) 变 O(1)）。"""
+    """Build a 128-entry 0/1 table for a set of ASCII characters (O(1) membership)."""
     tab: list[int] = []
     i: int = 0
     while i < 128:
@@ -55,7 +59,7 @@ def _ascii_table(chars: str) -> list[int]:
 
 
 def _hexval_table() -> list[int]:
-    """ASCII 十六进制字符 → 0..15，非十六进制为 -1。"""
+    """Map ASCII hex digits to 0..15 and every other character to -1."""
     tab: list[int] = []
     i: int = 0
     while i < 128:
@@ -73,18 +77,18 @@ def _hexval_table() -> list[int]:
     return tab
 
 
-# 热路径查表：原先 _is_scheme / _quote_text 每字符都要在几十字符的常量串里
-# 线性扫一遍（O(n·m)），换成 128 项查表后是 O(1)。
+# Hot-path lookup tables: _is_scheme / _quote_text used to scan a constant
+# character string per input character (O(n*m)); a 128-entry table makes it O(1).
 _SCHEME_TAB: list[int] = _ascii_table(_SCHEME_CHARS)
 _SAFE_TAB: list[int] = _ascii_table(_ALWAYS_SAFE)
 _HVAL_TAB: list[int] = _hexval_table()
 
 
-# ── 结果对象 ────────────────────────────────────────────────────
+# -- Result objects ------------------------------------------------------------
 
 
 class _Parts:
-    """内部结果：记录 netloc 是否真的出现过（urljoin 要靠它决定 //）。"""
+    """Internal result that records whether netloc was present (urljoin needs the // decision)."""
 
     scheme: str
     netloc: str
@@ -104,7 +108,7 @@ class _Parts:
 
 
 class ParseResult:
-    """urlparse 的结果：scheme/netloc/path/params/query/fragment。"""
+    """Result of urlparse: scheme/netloc/path/params/query/fragment."""
 
     scheme: str
     netloc: str
@@ -154,7 +158,7 @@ class ParseResult:
 
 
 class SplitResult:
-    """urlsplit 的结果：scheme/netloc/path/query/fragment。"""
+    """Result of urlsplit: scheme/netloc/path/query/fragment."""
 
     scheme: str
     netloc: str
@@ -199,7 +203,7 @@ class SplitResult:
 
 
 class DefragResult:
-    """urldefrag 的结果：url/fragment。"""
+    """Result of urldefrag: url/fragment."""
 
     url: str
     fragment: str
@@ -228,11 +232,11 @@ class DefragResult:
                 repr(self.fragment) + ")")
 
 
-# ── 解析 ────────────────────────────────────────────────────────
+# -- Parsing ------------------------------------------------------------------
 
 
 def _strip_c0(text: str) -> str:
-    """去掉前导 C0 控制字符与空格（WHATWG basic URL parser 口径）。"""
+    """Strip leading C0 control characters and spaces (WHATWG basic URL parser rule)."""
     i = 0
     n = len(text)
     while i < n:
@@ -244,8 +248,9 @@ def _strip_c0(text: str) -> str:
 
 
 def _clean(text: str) -> str:
-    # 三个 replace 各自会整串扫描 + 可能重建字符串；绝大多数 URL 不含控制
-    # 字符，先用一次 find 短路，命中才做替换（含任一控制字符时仍是三次）。
+    # Each replace scans the whole string and may rebuild it; almost no URL
+    # carries control characters, so test once first and only replace on a hit
+    # (still three replace calls when one is present).
     if "\t" not in text and "\r" not in text and "\n" not in text:
         return text
     for ch in ("\t", "\r", "\n"):
@@ -315,13 +320,13 @@ def _rawsplit(url: str, scheme: str = "", allow_fragments: bool = True) -> _Part
 
 
 def urlsplit(url: str, scheme: str = "", allow_fragments: bool = True) -> SplitResult:
-    """按 5 段拆分 URL：scheme://netloc/path?query#fragment。"""
+    """Split a URL into 5 parts: scheme://netloc/path?query#fragment."""
     p = _rawsplit(url, scheme, allow_fragments)
     return SplitResult(p.scheme, p.netloc, p.path, p.query, p.fragment)
 
 
 def urlparse(url: str, scheme: str = "", allow_fragments: bool = True) -> ParseResult:
-    """按 6 段拆分 URL（比 urlsplit 多出 path 末尾的 ;params）。"""
+    """Split a URL into 6 parts (adds the ;params tail of the path to urlsplit)."""
     p = _rawsplit(url, scheme, allow_fragments)
     path = p.path
     params = ""
@@ -330,7 +335,7 @@ def urlparse(url: str, scheme: str = "", allow_fragments: bool = True) -> ParseR
     return ParseResult(p.scheme, p.netloc, path, params, p.query, p.fragment)
 
 
-# ── 拼接 ────────────────────────────────────────────────────────
+# -- Joining ------------------------------------------------------------------
 
 
 def _urlunsplit(scheme: str, netloc: str, has_netloc: bool, url: str,
@@ -353,7 +358,7 @@ def _urlunsplit(scheme: str, netloc: str, has_netloc: bool, url: str,
 
 
 def _unparse_netloc(scheme: str, netloc: str, url: str) -> bool:
-    """urlunparse 口径：空 netloc 时是否还留 //。"""
+    """urlunparse rule: whether an empty netloc still keeps the leading //."""
     if netloc:
         return True
     if not scheme:
@@ -366,7 +371,7 @@ def _unparse_netloc(scheme: str, netloc: str, url: str) -> bool:
 
 
 def urlunparse(components: tuple[str, str, str, str, str, str]) -> str:
-    """把 urlparse 的 6 段元组拼回 URL。"""
+    """Join the 6-tuple produced by urlparse back into a URL."""
     scheme, netloc, url, params, query, fragment = components
     if params:
         url = url + ";" + params
@@ -375,14 +380,14 @@ def urlunparse(components: tuple[str, str, str, str, str, str]) -> str:
 
 
 def urlunsplit(components: tuple[str, str, str, str, str]) -> str:
-    """把 urlsplit 的 5 段元组拼回 URL。"""
+    """Join the 5-tuple produced by urlsplit back into a URL."""
     scheme, netloc, url, query, fragment = components
     return _urlunsplit(scheme, netloc, _unparse_netloc(scheme, netloc, url),
                        url, query, fragment)
 
 
 def urljoin(base: str, url: str, allow_fragments: bool = True) -> str:
-    """把可能相对的 url 相对 base 解析成绝对 URL（RFC 3986 合并）。"""
+    """Resolve a possibly relative url against base into an absolute URL (RFC 3986 merge)."""
     if not base:
         return url
     if not url:
@@ -452,7 +457,7 @@ def urljoin(base: str, url: str, allow_fragments: bool = True) -> str:
 
 
 def urldefrag(url: str) -> DefragResult:
-    """拆出 #fragment，返回 (去掉 fragment 的 url, fragment)。"""
+    """Split off the #fragment and return (url without fragment, fragment)."""
     if "#" in url:
         p = _rawsplit(url, "", True)
         return DefragResult(_urlunsplit(p.scheme, p.netloc, p.has_netloc,
@@ -460,7 +465,7 @@ def urldefrag(url: str) -> DefragResult:
     return DefragResult(url, "")
 
 
-# ── 百分号编码 ──────────────────────────────────────────────────
+# -- Percent-encoding ---------------------------------------------------------
 
 
 def _quote_text(string: str, safe: str, encoding: str, errors: str) -> str:
@@ -477,21 +482,21 @@ def _quote_text(string: str, safe: str, encoding: str, errors: str) -> str:
 
 def quote(string: str, safe: str = "/", encoding: str = "utf-8",
           errors: str = "replace") -> str:
-    """把 str 编码成 %XX 转义（保留字母数字与 _.-~ 和 safe）。"""
+    """Percent-encode a str, keeping letters, digits, _.-~ and the safe set."""
     return _quote_text(string, safe, encoding, errors)
 
 
 def quote_plus(string: str, safe: str = "", encoding: str = "utf-8",
                errors: str = "replace") -> str:
-    """同 quote，但空格变成 +（表单编码）。"""
+    """Like quote, but spaces become + (form encoding)."""
     return _quote_text(string, safe + " ", encoding, errors).replace(" ", "+")
 
 
 def quote_from_bytes(data: bytes, safe: str = "/") -> str:
-    """把 bytes 编码成 %XX 转义。
+    """Percent-encode bytes.
 
-    ASCII 安全字节（< 128 且在 _ALWAYS_SAFE 里）直接进位，不再走
-    bytes([b]).decode("latin-1") 的一次分配 + 一次解码。
+    ASCII-safe bytes (< 128 and in _ALWAYS_SAFE) are emitted directly, which
+    avoids the bytes([b]).decode("latin-1") allocation and decode.
     """
     out: list[str] = []
     for b in data:
@@ -514,7 +519,7 @@ def _is_hex(ch: str) -> bool:
 
 
 def unquote_to_bytes(string: str) -> bytes:
-    """解码 %XX 转义，得到原始字节（不按字符集解码）。"""
+    """Decode %XX escapes into raw bytes (no charset decoding)."""
     out: list[int] = []
     i = 0
     n = len(string)
@@ -524,7 +529,8 @@ def unquote_to_bytes(string: str) -> bytes:
                 and _HVAL_TAB[ord(string[i + 1])] >= 0
                 and ord(string[i + 2]) < 128
                 and _HVAL_TAB[ord(string[i + 2])] >= 0):
-            # 直接查表拼字节，不再切两字符子串 + int(..., 16) 解析
+            # Assemble the byte through the table instead of slicing a 2-char
+            # substring and parsing it with int(..., 16)
             out.append((_HVAL_TAB[ord(string[i + 1])] << 4)
                        | _HVAL_TAB[ord(string[i + 2])])
             i += 3
@@ -536,17 +542,17 @@ def unquote_to_bytes(string: str) -> bytes:
 
 
 def unquote(string: str, encoding: str = "utf-8", errors: str = "replace") -> str:
-    """解码 %XX 转义并按 encoding 解码成 str。"""
+    """Decode %XX escapes and decode the resulting bytes with encoding."""
     return unquote_to_bytes(string).decode(encoding, errors)
 
 
 def unquote_plus(string: str, encoding: str = "utf-8",
                  errors: str = "replace") -> str:
-    """同 unquote，但先把 + 变回空格。"""
+    """Like unquote, but '+' is turned back into a space first."""
     return unquote(string.replace("+", " "), encoding, errors)
 
 
-# ── 表单编码 ────────────────────────────────────────────────────
+# -- Form encoding ------------------------------------------------------------
 
 
 def _oc_text(v: object) -> str:
@@ -635,10 +641,10 @@ def _encode_pairs(pairs: list[unknown], safe: str, encoding: str, errors: str,
 def urlencode(query: unknown, doseq: bool = False, safe: str = "",
               encoding: str = "utf-8", errors: str = "replace",
               quote_via: object = None) -> str:
-    """把 dict 或 (key, value) 序列编码成 a=1&b=2。
+    """Encode a dict or a sequence of (key, value) pairs as a=1&b=2.
 
-    doseq=True 时 list/tuple 值逐项展开成重复键；quote_via 可替换默认的
-    quote_plus（如传 urllib.parse.quote）。
+    With doseq=True, list/tuple values expand into repeated keys; quote_via
+    replaces the default quote_plus (e.g. pass urllib.parse.quote).
     """
     if isinstance(query, dict):
         return _encode_dict(query, safe, encoding, errors, doseq, quote_via)
@@ -649,7 +655,7 @@ def parse_qsl(qs: str, keep_blank_values: bool = False,
               strict_parsing: bool = False, encoding: str = "utf-8",
               errors: str = "replace", max_num_fields: int = -1,
               separator: str = "&") -> list[tuple[str, str]]:
-    """解析 a=1&b=2 成 (name, value) 列表。"""
+    """Parse a=1&b=2 into a list of (name, value) pairs."""
     out: list[tuple[str, str]] = []
     if not qs:
         return out
@@ -677,7 +683,7 @@ def parse_qs(qs: str, keep_blank_values: bool = False,
              strict_parsing: bool = False, encoding: str = "utf-8",
              errors: str = "replace", max_num_fields: int = -1,
              separator: str = "&") -> dict[str, list[str]]:
-    """解析 a=1&a=2 成 {a: [1, 2]}。"""
+    """Parse a=1&a=2 into {a: [1, 2]}."""
     out: dict[str, list[str]] = {}
     for name, value in parse_qsl(qs, keep_blank_values, strict_parsing,
                                  encoding, errors, max_num_fields, separator):

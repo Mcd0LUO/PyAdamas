@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：desugar_class.py —— Desugarer 类完整定义。
-# 顺序契约：desugar.py → desugar_class.py → desugar_dataclass.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 class Desugarer:
     lambda_id: int
     gen_id: int
@@ -73,9 +70,8 @@ class Desugarer:
                 self.collect_import_defs(s)
 
     def collect_import_defs(self, s: Node) -> None:
-        # 跨模块调用点上的 lambda 形参注解：从前端 desugar 阶段就能看到
-        # 被导入函数签名时，按导入名把被调函数的 FUNCDEF 记入 defs，使
-        # desugar_call 的 Callable/函数类型克隆注解同样生效。
+        # Register imported function FUNCDEFs in defs so cross-module call sites
+        # can clone Callable/function-type annotations onto lambda parameters.
         if self.srcpath == "":
             return
         raw: str = s.head[11:len(s.head) - 1]
@@ -108,10 +104,9 @@ class Desugarer:
         for s0 in body:
             s: Node = s0
             if self.lower_wrappers and not class_body and self.stmt_import_elide(s) == 1:
-                # `from functools import wraps` 只服务 @wraps 装饰器；装饰器已
-                # 在脱糖层摘除（元数据无观察效果），导入语句本身自举侧无运行期
-                # 绑定——保留会让 lower 报 "from-import functools"。stage0 对
-                # 非装饰器位置的 wraps 调用同样报错，因此省略只会把失败点前移。
+                # `from functools import wraps` only supports @wraps, which desugaring strips
+                # (metadata has no observable effect) and has no runtime binding; keeping it would
+                # fail lowering with "from-import functools".
                 continue
             if class_body:
                 s = self.class_body_lambda(s)
@@ -131,8 +126,8 @@ class Desugarer:
         return out
 
     def stmt_import_elide(self, s: Node) -> int:
-        # 只省略「绑定名全是 functools.wraps 的 from-import」；混入其它成员
-        # （lru_cache/partial/...）时整条保留，交给 lower 的 functools 路径。
+        # Omit only from-imports whose bound names are all functools.wraps;
+        # preserve imports that mix in other names (e.g. lru_cache, partial).
         if s.kind != 'LEAF' or s.head != 'ImportFrom(functools)':
             return 0
         if len(s.labels) == 0 or len(s.imp_names) != len(s.labels):
@@ -173,9 +168,8 @@ class Desugarer:
         return fd
 
     def decorator_identity(self, d: Node) -> int:
-        # @wraps(...) / @functools.wraps(...)：只复制函数元数据（__name__/__doc__），
-        # PyAdamas 不建模这部分，stage0 在装饰器链里整层跳过
-        # （lower.cpp is_wraps_decorator）。脱糖层做同样处理：摘掉、不生成重绑定。
+        # @wraps(...) / @functools.wraps(...) only copies function metadata (__name__/__doc__),
+        # which is not modeled; drop it without emitting a rebinding.
         if node_class(d) != 'Call':
             return 0
         fs: list[Node] = group_kids(d, 'func:')
@@ -189,9 +183,8 @@ class Desugarer:
         return 0
 
     def decorator_runtime_only(self, d: Node) -> int:
-        # @lru_cache / @lru_cache(maxsize=...)：缓存包装闭包由 lower 合成
-        # （stage0 lower.cpp is_lru_cache_decorator），脱糖层不能把它当普通调用
-        # 重绑定，也不能静默摘掉——保留 decorator: 组交给 lower 判。
+        # @lru_cache / @lru_cache(maxsize=...) is synthesized by lowering as a cache wrapper;
+        # keep the decorator: group for lowering instead of rebinding or dropping it.
         t: Node = d
         if node_class(d) == 'Call':
             fs: list[Node] = group_kids(d, 'func:')
@@ -205,12 +198,10 @@ class Desugarer:
         return 0
 
     def unknown_decorators(self, fd: Node, aliases: list[Node]) -> None:
-        # 函数级装饰器统一脱糖成 def 后的重绑定：
+        # Desugar function decorators into post-def rebindings from bottom to top.
         #   @d1 @d2 def f(...)  ->  def f(...); f = d2(f); f = d1(f)
-        # 口径 = stage0 lower 的「从下到上依次调用装饰器、每步重绑定同名」。
-        # 覆盖未知简单名（此后的旧子集）、属性装饰器（@m.outer）、带参工厂
-        # （@make_adder(100)）与已知名字装饰器；@wraps 摘掉（元数据无观察效果）。
-        # @lru_cache 保留给 lower 的专用合成路径（见 decorator_runtime_only）。
+        # Covers simple names, attribute decorators, parameterized factories, and known decorators;
+        # @wraps is dropped, and @lru_cache stays in decorator: for lowering.
         kids: list[Node] = []
         ndec: int = 0
         gi: int = 0
@@ -225,8 +216,8 @@ class Desugarer:
         if ndec == 0:
             return
         if keep == 1 or (not self.lower_wrappers and not self.plain_decorators(kids)):
-            # 运行期合成装饰器（lru_cache）与普通重绑定混用未建模；保留原组，
-            # lower 对未消解的 decorator: 组 fail-closed（不产生静默错值）。
+            # Mixing @lru_cache with ordinary rebinding decorators is unsupported;
+            # keep the group so lowering fails closed instead of miscompiling.
             return
         new_groups: list[Group] = []
         for g in fd.groups:
@@ -635,20 +626,20 @@ class Desugarer:
         for d in l.kw_defaults:
             self.desugar_expr(d, pre)
         ret: Node = mk_bin('Return', [l.kids[0]])
-        # 合成 return 语句的行 = lambda 行（stage0 的语句级 mark/cleanup 行注记）。
+        # Synthetic return line matches the lambda line for mark/cleanup metadata.
         ret.line = l.line
         self.lambda_id += 1
         fname: str = '__pyadamas$lambda_' + str(self.lambda_id)
         fn: Node = Node()
         fn.kind = 'FUNCDEF'
-        # 合成函数的源码行 = lambda 表达式行（stage0 lower 的形参序言/mark 行注记
-        # 取 def 行；不设则 lower 期沿用上一条语句的行号）。
+        # Synthetic function line matches the lambda line so parameter prologue marks
+        # do not inherit the previous statement's line.
         fn.line = l.line
         fn.head = 'FunctionDef(' + fname + ')'
         fn.args_info = args_info
         fn.params = format_params(args_info)
-        # 合成 FUNCDEF 必须带上 lambda 的默认值（与 class_body_lambda 同口径），
-        # 否则函数值调用点无法按定义体补默认实参。必须在 copy_node(slot, ...) 前取。
+        # Copy lambda defaults onto the synthetic FUNCDEF before copy_node(slot, ...)
+        # so indirect calls can fill default arguments.
         fn.defaults = l.defaults
         fn.kw_defaults = l.kw_defaults
         fn.groups = [mk_group('body:', [ret])]

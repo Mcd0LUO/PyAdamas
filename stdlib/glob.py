@@ -1,12 +1,14 @@
-"""glob 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Glob-style path expansion for this stdlib subset.
 
-覆盖 glob / iglob / escape：支持 `*`、`?`、字符类 `[abc]`/`[a-z]`/`[!abc]`，
-`glob(..., recursive=True)` 时 `**` 递归匹配 0 层或多层目录。结果是排序后的
-list（iglob 也返回 list，没有惰性迭代器）。
+glob / iglob / escape support `*`, `?` and the character classes
+`[abc]`/`[a-z]`/`[!abc]`; with recursive=True, `**` matches zero or more
+directory levels. Results come back sorted as a list (iglob returns a list too,
+there is no lazy iterator).
 
-语义边界：隐藏文件规则与 CPython 一致（通配符不以 . 开头时不匹配 . 开头
-的名字；include_hidden=True 时纳入隐藏项）；不做大小写折叠；Unicode 按
-字节匹配；没有 root_dir/dir_fd 参数。
+Limits: the hidden-file rule matches CPython (a pattern segment not starting
+with `.` matches no dot-name, while include_hidden=True includes hidden
+entries); no case folding is applied, Unicode is matched byte-wise, and there
+are no root_dir/dir_fd parameters.
 """
 
 import os
@@ -25,7 +27,7 @@ def _has_magic(pat: str) -> bool:
 
 
 def _in_class(c: str, pat: str, begin: int, end: int) -> bool:
-    """c 是否落在 pat[begin:end] 描述的字符类里（end 是 ] 的下标）。"""
+    """Return True if c falls inside the class pat[begin:end] (end is the index of ])."""
     i = begin
     while i < end:
         if i + 2 < end and pat[i + 1] == "-":
@@ -40,10 +42,11 @@ def _in_class(c: str, pat: str, begin: int, end: int) -> bool:
 
 
 def _match(name: str, pat: str) -> bool:
-    """单段通配匹配（等价于 fnmatch.fnmatchcase）。
+    """Match a single path segment (equivalent to fnmatch.fnmatchcase).
 
-    len(name) / len(pat) 在循环外取一次：原先每轮回溯分支都重新调 len，
-    一个不匹配的模式会在每个字符上做 4 次长度查询。
+    len(name) / len(pat) are hoisted out of the loop: recomputing them on every
+    backtracking branch cost four length queries per character on a pattern that
+    does not match.
     """
     ni = 0
     pi = 0
@@ -60,8 +63,8 @@ def _match(name: str, pat: str) -> bool:
             mark = ni
             pi += 1
         elif pi < pn and pat[pi] == "[":
-            # 与 CPython fnmatch 同口径：只有 '!' 是取反，'^' 是字面字符；
-            # 类首的 ']'（'[]]' / '[!]]'）是字面字符，不是闭合符。
+            # Same rule as CPython fnmatch: only '!' negates and '^' is a literal;
+            # a leading ']' ('[]]' / '[!]]') is a literal too, not the closing one.
             close = pi + 1
             if close < pn and pat[close] == "!":
                 close += 1
@@ -70,7 +73,7 @@ def _match(name: str, pat: str) -> bool:
             while close < pn and pat[close] != "]":
                 close += 1
             if close >= pn:
-                # 未闭合的 [：退化成字面字符
+                # Unclosed '[': treat it as a literal character
                 if name[ni] == "[":
                     pi += 1
                     ni += 1
@@ -121,10 +124,10 @@ def _split(pattern: str) -> list[str]:
 
 
 def _add_all(base: str, out: list[str], include_hidden: bool = False) -> None:
-    """** 递归：base 下所有文件与目录（含更深层，跳过隐藏项）。
+    """** recursion: every file and directory under base, deeper levels included.
 
-    与 CPython 一致：'**' 默认不匹配也不进入以 '.' 开头的名字（显式
-    以 '.' 开头的模式段才会匹配隐藏项）。
+    As in CPython, '**' neither matches nor descends into names starting with
+    '.' unless the pattern segment itself starts with '.'.
     """
     if not isdir(base):
         return
@@ -144,8 +147,9 @@ def _collect(base: str, parts: list[str], idx: int, recursive: bool,
     last = idx + 1 >= len(parts)
     if recursive and part == "**":
         if last:
-            # CPython 对 '**' 自身产出「目录前缀」：顶层不产出 '.'，
-            # 有目录前缀时保留尾随 '/'（如 'a/**' 含 'a/'）。
+            # CPython yields the directory prefix for '**' itself: no '.' at the
+            # top level, and a trailing '/' is kept when there is a prefix (e.g.
+            # 'a/**' contains 'a/').
             if base != ".":
                 if base.endswith("/"):
                     out.append(base)
@@ -190,10 +194,11 @@ def _collect(base: str, parts: list[str], idx: int, recursive: bool,
 
 def glob(pattern: str, recursive: bool = False,
          include_hidden: bool = False) -> list[str]:
-    """展开通配模式，返回排序后的路径 list。"""
+    """Expand a wildcard pattern and return the matching paths as a sorted list."""
     if not pattern:
         return []
-    # 尾随 '/'（或 Windows 下 '\'）在 CPython 里表示「只匹配目录」，结果保留尾随分隔符。
+    # A trailing '/' (or '\' on Windows) means "directories only" in CPython, and
+    # the trailing separator is preserved in the results.
     if len(pattern) > 1 and _is_sep(pattern[len(pattern) - 1]):
         sep = pattern[len(pattern) - 1]
         stripped = pattern[:-1]
@@ -244,14 +249,15 @@ def glob(pattern: str, recursive: bool = False,
 
 def iglob(pattern: str, recursive: bool = False,
           include_hidden: bool = False) -> list[str]:
-    """pyadamas 里没有惰性迭代器：与 glob 相同，返回 list。"""
+    """No lazy iterators exist here: same as glob, returning a list."""
     return glob(pattern, recursive, include_hidden)
 
 
 def escape(pathname: str) -> str:
-    """把 * ? [ 转义成字符类，让它们按字面匹配。
+    """Escape * ? [ into character classes so they match literally.
 
-    缓冲用 list[str] + join（逐字符 `out = out + c` 是二次曲线）。
+    The output is buffered in a list and joined once (per-character
+    `out = out + c` is quadratic).
     """
     out: list[str] = []
     i = 0

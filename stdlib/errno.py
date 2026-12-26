@@ -1,12 +1,11 @@
-"""errno —— POSIX 错误码常量（纯 pyadamas 源码）。
+"""POSIX error-code constants as plain ints.
 
-值与 CPython 3.14（Linux x86_64）逐一对拍；均为 int。EWOULDBLOCK 与
-EAGAIN 同值（11），EDEADLOCK/EDEADLK、ENOTSUP/EOPNOTSUPP 同值（35/95），
-与 CPython 一致。
+Values match CPython 3.14 on Linux x86_64. Aliases follow CPython:
+EWOULDBLOCK == EAGAIN (11), EDEADLK == EDEADLOCK (35), EOPNOTSUPP == ENOTSUP
+(95).
 
-errorcode: dict[int, str] —— CPython errno.errorcode 的完整 Linux 映射（反向
-查名字；重复值取 CPython 同款优先名，如 11->EAGAIN、35->EDEADLOCK、
-95->ENOTSUP）。
+errorcode is the complete Linux int -> name mapping; duplicated values use
+CPython's preferred name (11 -> EAGAIN, 35 -> EDEADLOCK, 95 -> ENOTSUP).
 """
 
 EPERM = 1

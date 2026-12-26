@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_builder.py —— IR 构造、块切换及虚拟寄存器分配
-# 顺序契约：由 tools/selfhost_manifest.py 的 lower 组登记。
-# 独立定义，种子编译时与同组声明一起投影。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def is_noreturn_rt(r: Rec) -> bool:
     rec_sync(r)
     return runtime_entry(r.operands.symbol).noreturn
@@ -22,11 +18,11 @@ def fn_term(f: IrFn) -> bool:
     last: Rec = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return True
-    # gen.await/gen.rethrow/gen.done/gen.yield 是 stage0 终止指令。
+    # gen.await/gen.rethrow/gen.done/gen.yield are terminating instructions.
     if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done" or last.op == "gen.yield":
         return True
     if last.op == "call.rt" and is_noreturn_rt(last):
-        # Keep the canonical builder’s unreachable cleanup records for the
+        # Keep the canonical builder's unreachable cleanup records for the
         # legacy setjmp/exit paths. CFG readers still see a terminating call.
         return runtime_entry(last.operands.symbol).protocol != "cleanup_tail"
     return False

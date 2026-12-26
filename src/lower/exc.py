@@ -1,23 +1,11 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_exc.py ——异常展开重写对齐：stage0 cpp-final:src/lower/exc.cpp 的
-# try/except/finally 降级（collect_zero_cost_tries 形状判定 + lower_try 分派 +
-# lower_except_dispatch + lower_finally 双变体 + lower_try_zero_cost）。
-# 顺序契约：lower_stmt_z.py → lower_raise.py → lower_exc.py → lower_assert.py（各 harness
-# 用 selfhost_manifest.py 的显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# ── collect_zero_cost_tries：逐 try 形状判定（stage0 exc.cpp 同名函数）────────
-# 遍历顺序与语义：函数级先排除可挂起函数（is_coro 对生成器/协程都为 1）；
-# 其余按 pre-order 逐个 try 判：finally 自己或「跨在 finally 保护区里的早退」
-# 直接排除；体内/各 except 体（protected_by_fin 时还有 else 体）不得有 with、
-# 富异常 raise、多位置/星号 raise。
+# Zero-cost try eligibility: exclude suspendable functions; exclude tries with
+# early exits across finally protection, with statements, rich exception raises,
+# or multi-arg/star raises.
 def zc_raise_rich(m: IrMod, env: Env, ex: Node) -> bool:
-    # stage0 collect_zero_cost_tries 的 Raise 分支：raise 目标是富异常（有
-    # 字段/方法）时没有 _Unwind 版 → 排除出零开销集合。
-    # 形状判定发生在 handler 体降级之前：名字尚未绑定（except as 的绑定名）
-    # 时按非富异常处理（stage0 用 typecheck 静态类型，此时该名类型是
-    # Exception，本来也就不是富异常）。
+    # Rich exceptions (with fields/methods) have no _Unwind path; unbound names at
+    # scan time are treated as non-rich.
     if is_name_expr(ex):
         if env.find(head_args(ex.head)) < 0:
             return False
@@ -40,10 +28,10 @@ def zc_bad_list(m: IrMod, env: Env, stmts: list[Node], pf: int) -> int:
 def zc_bad_one(m: IrMod, env: Env, n: Node, pf: int) -> int:
     k: str = n.kind
     if k == "WITH":
-        # with 用 setjmp 保护 __exit__，与 _Unwind 混用不可靠 → 一律退出零开销。
+        # with uses setjmp for __exit__; exclude from zero-cost unwinding.
         return 1
     if k == "BIN" and n.head == "Return":
-        # 提前离开 finally 保护区（内联 finally 的指令不能仍落在已离开的 LSDA 中）。
+        # Early exit leaving finally protection would misplace inline finally outside LSDA.
         return pf
     if k == "LEAF" and (n.head == "Break" or n.head == "Continue"):
         return pf
@@ -62,8 +50,7 @@ def zc_bad_one(m: IrMod, env: Env, n: Node, pf: int) -> int:
                 if aj.kind == "LEAF" and aj.head[0:8] == "Starred(":
                     return 1
     if k == "TRY":
-        # 嵌套 try：walk_stmt_tree 会下探它的 body/handler/else/finally（本层
-        # try 自己的 finally 体不在 scan 范围里，由 try_is_zero_cost 控制）。
+        # A try's own finally body is excluded from scan (controlled by try_is_zero_cost).
         if zc_bad_list(m, env, grp(n, "body:"), pf) == 1:
             return 1
         j2: int = 0
@@ -99,7 +86,7 @@ def zc_bad_one(m: IrMod, env: Env, n: Node, pf: int) -> int:
 
 
 def try_is_zero_cost(m: IrMod, env: Env, n: Node, pf: int) -> int:
-    # pf = 本 try 词法上是否处在 finally 保护区内（自带 finally 或外层有）。
+    # pf: whether this try is lexically inside a finally-protected region.
     if m.options.win64 == 1:
         return 0
     if zc_bad_list(m, env, grp(n, "body:"), pf) == 1:
@@ -160,8 +147,7 @@ def exc_shadow_clear(m: IrMod, f: IrFn, s: int) -> None:
             e_jump(m, f, done)
             fn_switch(f, done)
             return
-    # stage0 store_slot(shadow, const_int(0))：堆槽收到非堆源 → slot_unknown 置位，
-    # 旧值按注册表释放。except as 绑定槽单独持有引用，传播异常前先清掉。
+    # Clear except-as shadow slot with const 0 so it marks slot_unknown and releases via registry.
     f.ownership.mark_dynamic(s)
     z: int = e_const_int(m, f, 0)
     old: int = e_load_slot(m, f, s, f.slot_ty[s])
@@ -188,8 +174,7 @@ def exc_collect_handlers(m: IrMod, n: Node, hnames: list[str],
 
 
 def gen_try(m: IrMod, f: IrFn, env: Env, n: Node, inside_fin: int = 0) -> None:
-    # stage0 Lowerer::lower_try：try/except/else/finally 等价于外层 try/finally
-    # 包住内层 try/except/else；inside_fin 只由 finally 包装自己递归传 1。
+    # try/except/else/finally lowers as outer try/finally wrapping inner try/except/else.
     has_fin: int = has_group(n, "finally:")
     pf: int = 0
     if has_fin == 1 or f.under_fin > 0:
@@ -213,7 +198,7 @@ def gen_try(m: IrMod, f: IrFn, env: Env, n: Node, inside_fin: int = 0) -> None:
     if zc == 1:
         gen_try_zc(m, f, env, n, protect, pf)
         return
-    # 局部 setjmp 回退也可能嵌套在表驱动区，raise 必须先由最近的 handler 接住。
+    # Local setjmp fallback may nest inside table-driven regions; raise targets nearest handler.
     depth: int = f.zc_depth
     f.zc_depth = 0
     if protect == 1:
@@ -227,8 +212,6 @@ def gen_try(m: IrMod, f: IrFn, env: Env, n: Node, inside_fin: int = 0) -> None:
 def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node, hnames: list[str],
                    hbodies: list[list[Node]], htypes: list[Node],
                    pf: int) -> None:
-    # stage0 lower_try 的老 setjmp 路径（无 finally 或已在 finally 体内）：
-    # handler 保护区 + landing 块交给 lower_except_dispatch 分发。
     hs: int = e_push_handler(m, f)
     sj: int = e_setjmp_handler(m, f, hs)
     body_b: int = fn_new_block(f, "try.body")
@@ -254,8 +237,7 @@ def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node, hnames: list[str],
 
 def gen_exceptional_finally(m: IrMod, f: IrFn, env: Env,
                             fin: list[Node]) -> None:
-    # stage0 lower_try_zero_cost 的异常 finally 段：清理代码能再进入 try/except，
-    # 不能把待重抛异常留在共享 pending 槽；建立活动异常，正常落下就裸重抛。
+    # Establish active exception instead of shared pending slot so finally can enter nested try/except.
     ev: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
     rc_dec(m, f, ev)
     clean_push(f, "done", -1, [])
@@ -269,8 +251,6 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
                         else_b: int, hnames: list[str],
                         hbodies: list[list[Node]], htypes: list[Node],
                         pf: int) -> None:
-    # stage0 Lowerer::lower_except_dispatch：分发链 + handler 体（绑定槽 +
-    # 独立 setjmp 保护 + ExcDone 清理项）+ else 体。
     hb_blocks: list[int] = []
     bare: bool = False
     hi: int = 0
@@ -290,7 +270,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             e_jump(m, f, hb)
         hi += 1
     if not bare:
-        # 下一层不一定仍是表驱动；运行时按实际 handler 深度选择展开方式。
+        # Next outer handler may not be table-driven; runtime picks unwind mode by handler depth.
         e_call_rt_void(m, f, "pa_exc_reraise", [])
         end_unreachable(f)
     hi = 0
@@ -319,7 +299,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
                 store_exc_slot(m, f, shadow, ev, bty0)
             rc_dec(m, f, ev)
         else:
-            # 建立活动异常以支持裸重抛，不为未绑定的 except 构造值对象。
+            # Set active exception for bare re-raise without constructing a value for unbound except.
             ev2: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
             rc_dec(m, f, ev2)
         saved_t: str = ""
@@ -327,10 +307,8 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         hide_slot: int = -1
         keep_local: bool = False
         if shadow >= 0 and cell_pos < 0:
-            # 绑定名与已有局部同名（先绑定再 except E as e）。stage0 用作用域
-            # 映射（comp_slots_）把绑定名指向新槽，处理体结束弹层后外层映射恢复。
-            # 自举侧按 slot_names 线性解析，故在处理体发射窗口内把旧槽临时改名，
-            # 处理体结束再改回：绑定期间的读写都落到新槽，恢复后同 stage0 的弹出。
+            # Temporarily rename any shadowed outer local slot while emitting the handler body
+            # so reads/writes target the fresh except-as shadow slot, then restore afterward.
             prev_slot: int = fn_slot_find(f, hnames[hi])
             # except E as x replaces x, and leaves it unbound on every exit.
             # The shadow owns the exception; discard the prior local once on
@@ -351,8 +329,8 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             env.set(hnames[hi], bty0)
             f.slot_names[shadow] = hnames[hi]
         clean_push(f, "done", shadow, [])
-        # 名称槽独立持有引用。保护 handler 体：即使在同帧被外层接住，也先
-        # 清掉槽再传播异常。先 Accept 后 push，故 landing 仍须配对 ExcDone。
+        # Handler slot owns its reference; clear it before propagating. Push after Accept,
+        # so landing still pairs with ExcDone.
         depth: int = f.zc_depth
         hs: int = -1
         if shadow >= 0:
@@ -375,7 +353,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
         f.under_fin -= pf
         if shadow >= 0:
             f.zc_depth = depth
-            clean_pop(f)   # handler guard
+            clean_pop(f)
             if cell_pos >= 0:
                 env.set(hnames[hi], f.cells[cell_pos].ty)
             elif keep_local:
@@ -394,7 +372,7 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
                 e_call_rt_void(m, f, "pa_handler_leave",
                                [e_load_slot(m, f, hs, IR_INT)])
                 exc_shadow_clear(m, f, shadow)
-        clean_pop(f)   # done
+        clean_pop(f)
         if not fn_term(f):
             e_call_rt_void(m, f, "pa_exc_done", [])
             e_jump(m, f, end)
@@ -410,8 +388,8 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
 
 
 def gen_finally(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # stage0 Lowerer::lower_finally：非可挂起函数内联两份 finalbody；可挂起
-    # 函数共用一套状态机，异常入口建立活动异常、帧槽只记是否需要重抛。
+    # Non-suspendable functions inline two copies of finalbody; suspendable functions
+    # share a state machine using a frame slot for the pending re-raise flag.
     fin: list[Node] = maybe_grp(n, "finally:")
     hs: int = e_push_handler(m, f)
     sj: int = e_setjmp_handler(m, f, hs)
@@ -432,7 +410,7 @@ def gen_finally(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         fn_switch(f, land)
         e_call_rt_void(m, f, "pa_handler_leave",
                        [e_load_slot(m, f, hs, IR_INT)])
-        # 清理代码能再进入 try/except，不能把待重抛异常留在共享 pending 槽。
+        # Establish active exception so cleanup code can re-enter try/except safely.
         ev0: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
         rc_dec(m, f, ev0)
         clean_push(f, "done", -1, [])
@@ -481,10 +459,7 @@ def gen_finally(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 
 def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
                pf: int) -> None:
-    # stage0 Lowerer::lower_try_zero_cost：外层只跑 finally；内层才分派
-    # handler 和 else。landing pad 只做 EhLand + EhLeave + 水位清理。
-    # stage0：函数里只要有一条零开销 try，IR 函数就置 has_handlers（槽提升/
-    # 序言清零/循环优化的 hazard 门禁与老路径同口径；ifconv 等 pass 因此整函数跳过）。
+    # Any zero-cost try sets has_handlers to match hazard gates for slot/loop/ifconv passes.
     f.has_handlers = 1
     hnames: list[str] = []
     hbodies: list[list[Node]] = []
@@ -530,7 +505,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
     elif else_block >= 0:
         tgt = else_block
     e_jump(m, f, tgt)
-    # landing pad：personality 把展开包装指针放进 %rax；pa_eh_land 取回。
+    # Landing pad receives the unwind wrapper pointer in %rax (recovered by pa_eh_land).
     fn_switch(f, land)
     builder_emit(m, f, rec_simple("eh.landing.pad"))
     e_call_rt_void(m, f, "pa_eh_land", [])
@@ -542,7 +517,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
                             else_block if else_block >= 0 else end,
                             hnames, hbodies, htypes, pf)
         return
-    # 异常路径：先建立活动异常，允许 finally 自己捕获异常或裸重抛。
+    # Establish active exception so finally can catch or bare re-raise.
     gen_exceptional_finally(m, f, env, maybe_grp(n, "finally:"))
     fn_switch(f, fin_block)
     gen_stmts(m, f, env, maybe_grp(n, "finally:"))

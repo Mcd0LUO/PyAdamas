@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_abi.py —— 目标 ABI 描述、目标描述表与通用常量查询。
-# 顺序契约：asm_abi.py → asm_parse_meta.py（置 asm 组首段，先于 OutputPlan / EmitState）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 class TargetABI:
@@ -53,7 +49,7 @@ ABI_WIN64: TargetABI = TargetABI("x86_64-win64")
 ABI_AARCH64: TargetABI = TargetABI("aarch64-linux")
 
 class TargetSpec:
-    """目标平台的单一描述：ABI、对象格式、工具链、运行期与能力开关。"""
+    """Single description of a target platform: ABI, object format, toolchain, runtime, and capability flags."""
 
     def __init__(self, name: str, aliases: list[str], os_name: str,
                  abi: TargetABI, object_format: str, exe_suffix: str,

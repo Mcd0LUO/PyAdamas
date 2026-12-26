@@ -1,10 +1,5 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_pgo.py —— P31 离线 PGO 档案/训练探针/布局分支概率。
-# 顺序契约：asm_o2_layout.py → asm_pgo.py → asm_emit_alu.py。
-# 仅入口单文件、x86_64 SysV、O2/O3、显式 PYADAMAS_PGO_* 开启；训练探针只在
-# 训练编译期发出，最终代码无探针；计数只作为布局分支概率提示，不改 CFG/隐式
-# fall-through/EH 硬约束。
-# ── R43-SPLIT-HEADER 结束 ──
+# Offline PGO profile loading, training probes, and layout branch probability hints
+# (x86_64 SysV O2/O3, enabled only via explicit PYADAMAS_PGO_*).
 
 import os
 import sys

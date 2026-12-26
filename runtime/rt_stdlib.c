@@ -1,15 +1,10 @@
-// rt_stdlib.c —— 标准库里按调用点静态特化的辅助函数
-//
-// itertools/collections 没有泛型，编译器在调用点按实参类型特化，
-// 这里只提供类型无关的机械操作（元素所有权类别由调用点传入）。
+// Runtime helpers for stdlib operations specialized by element ownership kind at call sites.
 #include "rt_internal.h"
 
-/* 0.952：itertools.chain.from_iterable(xs) —— 把「可迭代的迭代对象」摊平成列表。
-   子迭代对象按运行时 RC kind 分派：list/tuple（同表示）、range；其余明确报错。 */
+/* itertools.chain.from_iterable: dispatch child iterables by runtime RC kind (list/tuple/range). */
 PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer) {
     PyAdamasList* out = pa_list_new(0, 2);
-    /* 摊平 float 时要新建 CPYFLOAT 盒（可能触发 GC），out 只在本帧局部
-       变量里，必须先挂根。 */
+    /* Pin out across CPYFLOAT box allocations while flattening floats. */
     PA_PIN_SCOPE(out);
     for (int64_t i = 0; i < outer->len; ++i) {
         int64_t v = outer->data[i];
@@ -18,9 +13,7 @@ PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
         if (h->kind == PYADAMAS_RC_LIST) {
             PyAdamasList* src = (PyAdamasList*)(uintptr_t)v;
-            /* list[float] 的元素是裸 double 位模式；摊平进动态列表（kind 2）
-               后会被当整数打印/比较。逐个重建 CPYFLOAT 盒再入表（盒的
-               rc=1 所有权直接转给 out，不额外 retain）。 */
+            /* Re-box raw doubles from list[float] into CPYFLOAT when flattening into kind-2 dynamic list. */
             if (src->elem_kind == 4) {
                 for (int64_t k = 0; k < src->len; ++k) {
                     double d;
@@ -61,24 +54,23 @@ PyAdamasList* pa_itertools_repeat(int64_t v, int64_t n, int64_t elem_kind) {
     PyAdamasList* out = pa_list_new(n, elem_kind);
     for (int64_t i = 0; i < n; ++i) {
         pa_own_inc(elem_kind, v);
-        pa_list_append(out, v, elem_kind);  /* 0.303：种类即堆性 */
+        pa_list_append(out, v, elem_kind);  /* elem_kind indicates heap ownership */
     }
     return out;
 }
 
-// 生成一个元组（运行时用 PyAdamasList 表示）挂到外层列表上。外层列表的
-// 元素类别固定为 1（元组都是堆对象），元组内部按 elem_kind 持有引用。
+// Push a tuple (PyAdamasList) onto outer kind-1 list; inner tuple uses elem_kind.
 static void iter_push_tuple(PyAdamasList* out, const int64_t* vals, int64_t n,
                             int64_t elem_kind) {
     PyAdamasList* tup = pa_list_new(n, elem_kind);
     for (int64_t i = 0; i < n; ++i) {
         pa_own_inc(elem_kind, vals[i]);
-        pa_list_append(tup, vals[i], elem_kind);  /* 0.303 */
+        pa_list_append(tup, vals[i], elem_kind);
     }
-    pa_list_append(out, (int64_t)tup, 1);  /* 0.303：元组必是堆 */
+    pa_list_append(out, (int64_t)tup, 1);  /* tuple is always heap */
 }
 
-// 源列表数组：seqs 是调用点临时构造的 kind 0 列表，data 里装源列表指针。
+// seqs is a caller-created kind-0 list holding source list pointers.
 static PyAdamasList* iter_seq_at(PyAdamasList* seqs, int64_t i) {
     return (PyAdamasList*)seqs->data[i];
 }
@@ -86,7 +78,7 @@ static PyAdamasList* iter_seq_at(PyAdamasList* seqs, int64_t i) {
 PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind, int64_t repeat) {
     const int64_t orig_n = seqs->len;
     if (repeat < 0) repeat = 0;
-    if (orig_n != 0 && repeat > INT64_MAX / orig_n) repeat = 1; /* 溢出退化为 1 次 */
+    if (orig_n != 0 && repeat > INT64_MAX / orig_n) repeat = 1; /* degrade to 1 on overflow */
     int64_t n = orig_n * repeat;
     int64_t total = 1;
     int has_empty = 0;
@@ -98,14 +90,13 @@ PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind, int64_
             break;
         }
         if (total > INT64_MAX / len) {
-            total = 0;  // 规模不可枚举，按需增长
+            total = 0;  // unknown scale; grow on demand
             break;
         }
         total *= len;
     }
     PyAdamasList* out = pa_list_new(total > (1 << 20) ? 0 : total, 1);
-    // RAII：out 的作用域守卫。循环里每次 iter_push_tuple 都分配元组，
-    // out 只在本帧 C 局部变量里，必须挂根 —— 但不再需要手工配对 unpin。
+    // Scope-guard out as a GC root across iter_push_tuple allocations.
     PA_PIN_SCOPE(out);
     if (n == 0) {
         int64_t none = 0;
@@ -113,14 +104,13 @@ PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind, int64_
         PA_PIN_RELEASE(out);
         return out;
     }
-    // 任一源序列为空 → 笛卡尔积为空（混合进制进位在长度为 0 时不会终止）。
+    // Empty product if any input is empty (avoids non-terminating carry).
     if (has_empty) {
         PA_PIN_RELEASE(out);
         return out;
     }
     int64_t* idx = (int64_t*)calloc((size_t)n, sizeof(int64_t));
-    // calloc 而非 malloc：n==0 的边界已提前返回，但 GCC 证不出；
-    // 且多一层防御，避免将来改逻辑时留下未初始化读取。
+    // calloc guards against uninitialized reads on the empty boundary.
     PA_FREE_SCOPE(idx);
     int64_t* vals = (int64_t*)calloc((size_t)n, sizeof(int64_t));
     PA_FREE_SCOPE(vals);
@@ -157,13 +147,13 @@ static void iter_perm_rec(PyAdamasList* pool, int64_t r, int64_t depth, int64_t*
 PyAdamasList* pa_itertools_permutations(PyAdamasList* pool, int64_t r,
                                         int64_t elem_kind) {
     int64_t n = pool->len;
-    if (r < 0) r = n;  /* -1 = 省略 r；显式负数在 stage0 lower 入口已拒绝 */
+    if (r < 0) r = n;  /* -1 means r was omitted; explicit negatives fail in lowering. */
     PyAdamasList* out = pa_list_new(0, 1);
     if (r > n) return out;
     int64_t* used = (int64_t*)calloc((size_t)(n ? n : 1), sizeof(int64_t));
     int64_t* cur = (int64_t*)malloc((size_t)(r ? r : 1) * sizeof(int64_t));
     if (!used || !cur) panic_c("out of memory");
-    /* 递归里每个叶子都分配一个元组；out 只在本帧 C 局部变量里。 */
+    /* Pin out across recursive tuple allocations. */
     pa_gc_pin(out);
     iter_perm_rec(pool, r, 0, used, cur, out, elem_kind);
     pa_gc_unpin(out);
@@ -223,12 +213,12 @@ PyAdamasList* pa_itertools_zip_longest(PyAdamasList* seqs, int64_t elem_kind) {
     PyAdamasList* out = pa_list_new(maxlen, 1);
     int64_t* vals = (int64_t*)malloc((size_t)(n ? n : 1) * sizeof(int64_t));
     if (!vals) panic_c("out of memory");
-    /* 每行一次 iter_push_tuple（分配元组）；out 只在本帧 C 局部变量里。 */
+    /* Pin out across iter_push_tuple allocations. */
     pa_gc_pin(out);
     for (int64_t row = 0; row < maxlen; ++row) {
         for (int64_t i = 0; i < n; ++i) {
             PyAdamasList* s = iter_seq_at(seqs, i);
-            // 短的那个补 None（0）；iter_push_tuple 会跳过 0 的 retain。
+            // Pad shorter sequence with None (0); iter_push_tuple skips retaining 0.
             vals[i] = row < s->len ? s->data[row] : 0;
         }
         iter_push_tuple(out, vals, n, elem_kind);
@@ -239,8 +229,7 @@ PyAdamasList* pa_itertools_zip_longest(PyAdamasList* seqs, int64_t elem_kind) {
 }
 
 PyAdamasList* pa_itertools_accumulate(PyAdamasList* xs, int64_t is_float) {
-    /* is_float：结果全是 double —— 打 kind4（非堆 float），动态 print 才能
-       按 double 格式化；非 float 沿用源种类。 */
+    /* Tag pure-double results as kind 4 so dynamic printing formats floats. */
     PyAdamasList* out = pa_list_new(xs->len, is_float ? 4 : xs->elem_kind);
     if (is_float) {
         double acc = 0.0;
@@ -256,14 +245,14 @@ PyAdamasList* pa_itertools_accumulate(PyAdamasList* xs, int64_t is_float) {
     int64_t acc = 0;
     for (int64_t i = 0; i < xs->len; ++i) {
         acc += xs->data[i];
-        // 元素类别非 0 时列表销毁会 dec，写入前必须配一次 inc。
+        // Retain element before inserting into a heap-owning list.
         pa_own_inc(out->elem_kind, acc);
-        pa_list_append(out, acc, 0);  /* 0.303：acc 是整数 */
+        pa_list_append(out, acc, 0);  /* acc is integer */
     }
     return out;
 }
 
-/* str * n / list * n：一次分配、批量拷贝（CPython 的重复语义）。 */
+/* Sequence repetition (str/list * n) via single allocation and bulk copy. */
 PyAdamasStr* pa_str_repeat(PyAdamasStr* s, int64_t n) {
     int64_t len = s ? s->len : 0;
     int64_t pub = s ? s->pub : 0;
@@ -276,7 +265,7 @@ PyAdamasStr* pa_str_repeat(PyAdamasStr* s, int64_t n) {
     return str_seal_n(out, pub * n);
 }
 
-/* bytes 重复：字节语义，pub == len == 字节数。 */
+/* Bytes repetition (pub == len == byte count). */
 PyAdamasStr* pa_bytes_repeat(PyAdamasStr* s, int64_t n) {
     int64_t len = s ? s->len : 0;
     if (n < 0) n = 0;
@@ -300,13 +289,13 @@ PyAdamasList* pa_list_repeat(PyAdamasList* l, int64_t n) {
         for (int64_t i = 0; i < len; ++i) {
             int64_t v = l->data[i];
             pa_own_inc(kind, v);
-            pa_list_append(out, v, kind == 3 ? 2 : kind);  /* 0.303 */
+            pa_list_append(out, v, kind == 3 ? 2 : kind);
         }
     }
     return out;
 }
 
-/* base64：stdlib/base64.py 的 b64 编解码走 C intrinsic。 */
+/* Base64 encode/decode intrinsics for stdlib/base64.py. */
 static int b64val(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -349,7 +338,7 @@ PyAdamasStr* pa_b64encode(PyAdamasStr* data, int64_t urlsafe) {
         d[oi++] = tab[(v >> 6) & 63];
         d[oi++] = '=';
     }
-    return str_seal_n(out, oi);  /* base64 输出全是 ASCII */
+    return str_seal_n(out, oi);  /* ASCII output */
 }
 
 PyAdamasStr* pa_b64decode(PyAdamasStr* data) {
@@ -360,25 +349,13 @@ PyAdamasStr* pa_b64decode(PyAdamasStr* data) {
     int64_t oi = 0;
     uint32_t acc = 0;
     int bits = 0;
-    /* 0.951（对齐 CPython `validate=False` 的默认口径）：**字母表外的字符
-       直接丢弃**，不报错。
-
-       以前这里是 `pa_raise_c("ValueError", "invalid base64 character")` ——
-       于是 `base64.b64decode(b'YQ==\n')`（从文件/PEM 读出来的 base64 必然带
-       换行）直接抛异常。CPython 的文档写明：validate=False 时「neither in the
-       normal base-64 alphabet nor the alternative alphabet are discarded prior
-       to the padding check」。实测 CPython：
-           b64decode(b'YQ==\n')   → b'a'
-           b64decode(b'Y Q = =')  → b'a'
-           b64decode(b'!!!')      → b''（全部丢弃）
-       同时对 `ndata % 4 == 1` 报 CPython 同款错误（剩下的字符数不可能是
-       合法的 base64 —— 一个字符连 6 位都凑不满）。 */
+    /* Discard non-alphabet characters (CPython validate=False default); reject ndata % 4 == 1. */
     int64_t ndata = 0;
     for (int64_t i = 0; i < n; ++i) {
         unsigned char c = p[i];
         if (c == '=') continue;
         int v = b64val(c);
-        if (v < 0) continue;   /* 丢弃字母表外字符（换行/空白/其它），同 CPython */
+        if (v < 0) continue;   /* skip non-alphabet chars (newlines/whitespace/etc.) */
         ++ndata;
         acc = (acc << 6) | (uint32_t)v;
         bits += 6;
@@ -393,18 +370,18 @@ PyAdamasStr* pa_b64decode(PyAdamasStr* data) {
                    "Invalid base64-encoded string: number of data characters "
                    "cannot be 1 more than a multiple of 4");
     out->len = oi;
-    return str_seal_n(out, oi);  /* bytes：pub == 字节数 */
+    return str_seal_n(out, oi);  /* bytes: pub == byte length */
 }
 
 PyAdamasDict* pa_collections_counter(PyAdamasList* src, int64_t key_kind, int64_t key_own) {
-    // 3（未定型）只可能出现在空列表上，按最保守的 2 处理。
+    // Treat untyped empty kind 3 conservatively as 2.
     int sk = src->elem_kind == 3 ? 2 : (int)src->elem_kind;
     if (sk > key_own) key_own = sk;
     PyAdamasDict* d = pa_dict_new(key_kind, key_own, 0, -1, -1);
     for (int64_t i = 0; i < src->len; ++i) {
         int64_t k = src->data[i];
         int64_t c = pa_dict_get_or(d, k, 0);
-        // dict_set 的约定：key_own 非 0 时它「消费」传入的 key 引用。
+        // dict_set consumes the caller key reference when key_own != 0.
         pa_own_inc(key_own, k);
         pa_dict_set(d, k, c + 1);
     }
@@ -440,23 +417,23 @@ PyAdamasList* pa_collections_most_common(PyAdamasDict* d, int64_t n) {
                  ? 1
                  : ((d->key_own == 0 && d->val_own == 0) ? 0 : 2);
     PyAdamasList* out = pa_list_new(take, 1);
-    /* 循环里每个元组都是一次分配；out 只在本帧 C 局部变量里。 */
+    /* Pin out across tuple allocations. */
     pa_gc_pin(out);
     for (int64_t i = 0; i < take; ++i) {
         PyAdamasList* tup = pa_list_new(2, tk);
-        int th = tk == 2 ? 2 : tk;  /* 0.303：同 pa_dict_items，避免位图 churn */
+        int th = tk == 2 ? 2 : tk;  /* avoid bitmap churn */
         pa_own_inc(d->key_own, arr[i].key);
         pa_list_append(tup, arr[i].key, th);
         pa_own_inc(d->val_own, arr[i].val);
         pa_list_append(tup, arr[i].val, th);
-        pa_list_append(out, (int64_t)tup, 1);  /* 0.303 */
+        pa_list_append(out, (int64_t)tup, 1);
     }
     pa_gc_unpin(out);
     free(arr);
     return out;
 }
 
-/* zip_longest(fillvalue=f)（0.955）：短序列缺位补 f（默认 None=0）。 */
+/* zip_longest with explicit fillvalue (0 means None). */
 PyAdamasList* pa_itertools_zip_longest_fill(PyAdamasList* seqs, int64_t elem_kind,
                                             int64_t fill) {
     int64_t n = seqs->len;

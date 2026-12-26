@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# tools/netbench/ab.py —— 兼容壳：旧 A/B 脚本（写死 p17-netio worktree、不绑核、无门禁）
-# 已被 gate.py 取代；保留此入口只做参数转发，避免旧文档/习惯命令失效。
+# tools/netbench/ab.py -- compatibility shim: old A/B script (hard-coded p17-netio worktree, no pinning, no gate)
+# Superseded by gate.py; this entry only forwards args so old docs/habit commands keep working.
 #   ab.py <outdir> [--runs N] [--only kind] [--ms 1,8]  ==  gate.py --out <outdir> ...
 import os
 import sys

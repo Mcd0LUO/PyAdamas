@@ -1,41 +1,40 @@
 #!/usr/bin/env python3
-# tools/selfhost_optpipe_check.py —— T-OPT：pa -O2 管线框架 + ifconv 移植一键验证
+# tools/selfhost_optpipe_check.py -- one-shot verification for the pa -O2 pipeline framework + ifconv port.
 #
-# 判据（stage0 = --stage0 或 worktree build/stage0/pyadamas、回退 build/lead/pyadamas）：
-#  [1] 构建：selfhost_manifest --emit compiler 拼接 -> stage0 编 pa_compiler（-O1）。
-#  [2] 零回归（硬判据）：不加 --opt* 时 pa canonical 的 .ir == stage0 ir -O0、.s ==
-#      stage0 asm -O0（全部 canonical 用例；简化开关口径同 selfhost_asm_diff.sh）。
-#  [3] 双实现 + 幂等 + 结构：plain Python 框架参考实现（exec ir_model/opt_licm/opt_bce/
-#      opt_ifconv）的 opt_ifconv_text(输入 IR) == pa 编译版 --opt=ifconv 的 .ir，
-#      opt_ifconv_text(opt_licm_text(输入)) == pa --opt=licm,ifconv；ifconv 二次应用 ==
-#      一次；输出 parse + ir_func_check 全零（dup_def/undef_use/bad_target）。
-#  [4] C++ 差分 oracle（--oracle PATH 或 --build-oracle，临时 worktree + 内联 env 门控）：
-# 追加：mode d = C++ 只跑 fold_all（PYADAMAS_OPT_ORACLE_D=1；fold 子变换全口径）；
-#      mode ns = fold -> inline 链 -> self_unroll（PYADAMAS_OPT_ORACLE_PIPE=ns）。
-#      mode tn  = C++ 只跑 if_convert_accumulators（vreg_ty/vreg_nonneg 截到文本口径）
-#      mode tln = C++ 先 licm_function 再 ifconv（相对顺序 licm#7 -> ifconv#13 受控链）
-#      mode n   = 同 tn 但不截 vreg_ty（量化「幽灵 vreg」对编号的影响 = M2 已知风险）
-#      逐例与 pa 对应 --opt 输出 IR 逐字节。
-#  [5] 语义 A/B：被 ifconv / licm,ifconv 改写的用例，优化产物 as+cc 链接运行 stdout+rc
-#      必须与未优化产物一致（== CPython 仅作参考口径，canonical 用例的未优化路径本身
-#      可能有既有差异）。
-#  [6] 收益：changed cases、converted/merged 计数、IR 行数增量。
-#  [7] M2 进度（--no-m2 跳过）：pa --opt=pipe 与 stage0 ir -O2 逐字节相同例数；
-#      --opt=pipe --opt-report 的 M2 缺口槽清单；--opt-level=2 --opt-strict 必须
-#      fail-closed（当前 M2 未达成时严格模式拒绝假装 -O2）。
-# [8] M2 差归因（--m2-attr）：对 [7] 中不相等的例按 IR 行差形态分族
-#      （F-ir-model/F-asm-rt/L-unchecked/L-builtin-reduce/L-str-iadd-slot/L-rc-elide/
-#      P-inline-envslot/P-renumber/P-structural），输出每族例数与逐例清单；
-# 口径/根因见 docs/arch/133-r60-m2-attribution.md。
+# Checks (reference compiler = explicit path flag or worktree reference build, falling back to build/lead/pyadamas):
+#  [1] Build: concatenate with selfhost_manifest --emit compiler -> reference compiler builds pa_compiler (-O1).
+#  [2] Zero regression (hard): without --opt*, pa canonical .ir == reference ir -O0 and .s ==
+#      reference asm -O0 (all canonical cases; same simplified env as selfhost_asm_diff.sh).
+#  [3] Dual implementation + idempotence + structure: plain Python reference (exec ir_model/opt_licm/opt_bce/
+#      opt_ifconv) opt_ifconv_text(input IR) == pa --opt=ifconv .ir,
+#      opt_ifconv_text(opt_licm_text(input)) == pa --opt=licm,ifconv; applying ifconv twice ==
+#      once; output parses and ir_func_check is all zero (dup_def/undef_use/bad_target).
+#  [4] Reference oracle diff (--oracle PATH or --build-oracle, temp worktree + inline env gate):
+#      extra modes: d = run only fold_all (PYADAMAS_OPT_ORACLE_D=1; full fold sub-transform set);
+#      ns = fold -> inline chain -> self_unroll (PYADAMAS_OPT_ORACLE_PIPE=ns);
+#      tn = run only if_convert_accumulators (vreg_ty/vreg_nonneg clipped to text shape);
+#      tln = run licm_function then ifconv (controlled chain in relative order licm#7 -> ifconv#13);
+#      n = same as tn without clipping vreg_ty (quantifies the ghost-vreg numbering effect);
+#      each case compares byte-for-byte with the matching pa --opt IR output.
+#  [5] Semantic A/B: cases rewritten by ifconv / licm,ifconv must produce the same stdout+rc
+#      after as+cc link as the unoptimized output (== CPython is reference only; the
+#      unoptimized canonical path itself may already differ).
+#  [6] Gains: changed cases, converted/merged counts, IR line delta.
+#  [7] Parity progress (skipped by --no-m2): count of cases where pa --opt=pipe is byte-identical
+#      to reference ir -O2; the gap-slot list from --opt=pipe --opt-report; --opt-level=2
+#      --opt-strict must fail-closed (strict mode refuses to fake -O2 while gaps remain).
+#  [8] Parity diff attribution (--m2-attr): group unequal cases from [7] by IR line-diff shape
+#      (F-ir-model/F-asm-rt/L-unchecked/L-builtin-reduce/L-str-iadd-slot/L-rc-elide/
+#      P-inline-envslot/P-renumber/P-structural), print per-group counts and per-case lists;
+#      definitions/root causes in docs/arch/133-r60-m2-attribution.md.
 #
-# 用法：
-#   python3 tools/selfhost_optpipe_check.py                  # [1][2][3][5][6][7]（无 oracle）
-#   python3 tools/selfhost_optpipe_check.py --build-oracle   # 再加 [4]（临时 worktree 构建）
-#   python3 tools/selfhost_optpipe_check.py --oracle PATH    # 用已构建 oracle
-#   python3 tools/selfhost_optpipe_check.py --no-run --no-m2 # 快速（只 IR 口径）
+# Usage:
+#   python3 tools/selfhost_optpipe_check.py                  # [1][2][3][5][6][7] (no oracle)
+#   python3 tools/selfhost_optpipe_check.py --build-oracle   # plus [4] (temp worktree build)
+#   python3 tools/selfhost_optpipe_check.py --oracle PATH    # use a prebuilt oracle
+#   python3 tools/selfhost_optpipe_check.py --no-run --no-m2 # quick (IR only)
 #   python3 tools/selfhost_optpipe_check.py --no-run --m2-attr --m2-attr-json /tmp/m2.json
-# # M2 差归因（[8]）
-# 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。产物写临时目录（--keep 保留）。
+# Exit codes: 0 all green; 1 differences/failures; 2 environment/build error. Output goes to a temp dir (--keep keeps it).
 from selfhost_manifest import load_ir_reference
 import argparse
 import concurrent.futures
@@ -49,16 +48,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NL = chr(10)
 Q = chr(39)
 
-# fold,inline,self_unroll 受控链的**已知差**（不是 self_unroll 的差）：C++ inline 跳过
-# env_slot>=0 的 callee（闭包要 %r10 传环境），pa 的 inline 文本层看不到 env_slot（
-# opt_inline.py §文本层口径 3）-> 会内联这些闭包函数。5 例 capture_*；修法是 lower->IR
-# 的第三个进程内交接项（env_slot），见 docs/arch/127-r58-optsmall.md §风险。
+# Known diff in the fold,inline,self_unroll controlled chain (not a self_unroll diff): the
+# reference inline skips callees with env_slot>=0 (closures pass the environment via %r10), while
+# the pa inline text layer cannot see env_slot (opt_inline.py text-layer rule 3) -> it inlines
+# those closure functions. 5 capture_* cases; fix requires a third in-process lower->IR
+# handoff item (env_slot), see docs/arch/127-r58-optsmall.md risk section.
 KNOWN_NS_DIFF = ('capture_float', 'capture_func_value', 'capture_param',
                  'capture_shadow_param', 'capture_str')
 
-# ──[8]：M2 逐字节差归因（--m2-attr；无 oracle 可复现）──
-# 每个「pa --opt=pipe != stage0 ir -O2」用例按 IR 行差形态归一族；族名/根因与
-# docs/arch/133-r60-m2-attribution.md 的归因矩阵一一对应。
+# [8]: byte-level parity diff attribution (--m2-attr; reproducible without an oracle).
+# Each case where pa --opt=pipe != reference ir -O2 is assigned to a group by IR line-diff
+# shape; group names/root causes match the attribution matrix in docs/arch/133-r60-m2-attribution.md.
 M2_ID_RE = None
 def m2_attr_idscan(line):
     global M2_ID_RE
@@ -88,7 +88,8 @@ def m2_attr_text(v):
     return v or ''
 
 
-# 逐行比对：行数相同、占位骨架相同、且 %v/bb/slot 三类编号存在一致双射 -> 仅编号差。
+# Line-by-line compare: same line count, same placeholder skeleton, and a consistent bijection
+# across %v/bb/slot ids -> renumbering only.
 def m2_attr_renumber_only(pa_text, st_text):
     la = m2_attr_text(pa_text).split(NL)
     lb = m2_attr_text(st_text).split(NL)
@@ -137,7 +138,7 @@ def m2_attr_count(text, sub):
 
 
 def m2_attr_hint(pa_text, st_text):
-    """按「C++ -O2 lowering 期差异」特征判定（这些在 pass 链之前就不同）。"""
+    """Classify by reference -O2 lowering-time differences (these diverge before the pass chain)."""
     if m2_attr_count(st_text, 'pa_list_min_i64') > m2_attr_count(pa_text, 'pa_list_min_i64'):
         return 'L-builtin-reduce'
     if m2_attr_count(st_text, 'pa_list_max_i64') > m2_attr_count(pa_text, 'pa_list_max_i64'):
@@ -155,7 +156,7 @@ def m2_attr_hint(pa_text, st_text):
 
 
 def m2_attr_classify(name, pipe_ir, st0_ir, pipe_err):
-    """返回 (族名, 细节)。pipe_ir 为 None = pipe fail-closed。"""
+    """Return (group name, detail). pipe_ir None = pipe fail-closed."""
     if pipe_ir is None:
         e = m2_attr_text(pipe_err).strip()
         if 'unsupported call.rt' in e:
@@ -177,7 +178,7 @@ def m2_attr_classify(name, pipe_ir, st0_ir, pipe_err):
     return 'P-structural', ''
 
 
-# 与 canonical 对拍同一组简化开关（selfhost_asm_diff.sh / selfhost_bce_check.py 同集）。
+# Same simplified switch set used by canonical comparison (shared with selfhost_asm_diff.sh / selfhost_bce_check.py).
 SIMPLIFY_ENV = {
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
     'PYADAMAS_FWD_GLOBAL': '0', 'PYADAMAS_CALL_LEA': '0', 'PYADAMAS_INT_TESTFUSE': '0',
@@ -185,7 +186,7 @@ SIMPLIFY_ENV = {
     'PYADAMAS_RA_SLOTALIAS': '0', 'PYADAMAS_EXIT_DEC_ELIDE': '0',
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
     'PYADAMAS_TYPE_TAGS': '0',
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    # Production default A2 (CANON_IR_TEXT=0) does not emit .ir; this harness compares .ir, so enable contract mode explicitly.
     'CANON_IR_TEXT': '1',
 }
 
@@ -258,7 +259,7 @@ def structural_bad(ns, text):
         return 'parse:' + str(e)[:80]
 
 
-# ── C++ ifconv 差分 oracle（临时 worktree + 内联 env 门控；验证后删除、不提交）──
+# Reference ifconv diff oracle (temp worktree + inline env gate; deleted after verification, never committed).
 def oracle_edits():
     tmpl = [
         'void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {',
@@ -350,7 +351,7 @@ def oracle_edits():
     o4 = '        optimize_ir(res.mod, options.opt_level, options.loop_opt, options.inline_opt);'
     n4 = ('        optimize_ir(res.mod, options.opt_level >= 2 ? options.opt_level : 2,' + NL +
           '                    options.loop_opt, options.inline_opt);')
-    # fold / 链 oracle：fold_stats() 之后的第二个 env 口（PYADAMAS_OPT_ORACLE_D/PIPE）。
+    # fold / chain oracle: second env hook after fold_stats() (PYADAMAS_OPT_ORACLE_D/PIPE).
     hook2 = [
         '    // TEMP ORACLE part2（R58 fold/self_unroll 验证用；验证后还原、不提交）：',
         '    //   PYADAMAS_OPT_ORACLE_D=1 -> fold 后返回；PYADAMAS_OPT_ORACLE_PIPE=n/s -> 折后跑链返回。',
@@ -440,8 +441,8 @@ def build_oracle(work, jobs):
         say(q.stderr.decode('utf-8', 'replace')[-1200:])
         return None
     exe = os.path.join(bdir, 'pyadamas')
-    # 把 oracle 二进制挪出临时 worktree（ir 模式不需要 rt.o），再注销/删除 worktree，
-    # 避免在主仓库留下 worktree 注册残留。
+    # Move the oracle binary out of the temp worktree (ir mode does not need rt.o), then
+    # remove the worktree to avoid leaving a worktree registration in the main repo.
     keep = os.path.join(work, 'oracle_pyadamas')
     shutil.copy2(exe, keep)
     subprocess.run(['git', '-C', ROOT, 'worktree', 'remove', '--force', repo],
@@ -450,7 +451,7 @@ def build_oracle(work, jobs):
     return keep
 
 
-# ── 单用例：[2] 零回归 + [3] pa 产物 + [4] oracle + [5] A/B + [7] M2 ──
+# Single case: [2] zero regression + [3] pa output + [4] oracle + [5] A/B + [7] parity.
 def one_case(args):
     (i, src, pa, stage0, rt, cases_dir, work, oracle, do_run, do_m2) = args
     name = os.path.splitext(os.path.basename(src))[0]
@@ -465,14 +466,14 @@ def one_case(args):
     o = run([stage0, 'asm', '-O0', src])
     if o.returncode == 0:
         r['base_asm'] = o.stdout
-    # pa 默认路径（零回归）
+    # pa default path (zero regression)
     q = run([pa, src, os.path.join(d, 'def.s'), '--mode=canonical'])
     if q.returncode != 0:
         r['pa_def_fail'] = q.stderr.decode('utf-8', 'replace')[:120]
         return r
     r['def_ir'] = read_raw(os.path.join(d, 'def.s.ir'))
     r['def_asm'] = read_raw(os.path.join(d, 'def.s'))
-    # pa 两个 pass 口径 + 报告
+    # pa two-pass shape + report
     q = run([pa, src, os.path.join(d, 'ifc.s'), '--mode=canonical', '--opt=ifconv', '--opt-report'])
     if q.returncode == 0:
         r['ifc_ir'] = read_raw(os.path.join(d, 'ifc.s.ir'))
@@ -484,7 +485,7 @@ def one_case(args):
     if q.returncode == 0:
         r['li_ir'] = read_raw(os.path.join(d, 'li.s.ir'))
         r['li_asm'] = read_raw(os.path.join(d, 'li.s'))
-    # 单 pass 槽位转发/全局转发口径（forward_slot_loads / forward_global_loads）
+    # single-pass slot forwarding / global forwarding shape (forward_slot_loads / forward_global_loads)
     q = run([pa, src, os.path.join(d, 'fw.s'), '--mode=canonical',
              '--opt=forward_slot_loads', '--opt-report'])
     if q.returncode == 0:
@@ -497,7 +498,7 @@ def one_case(args):
     if q.returncode == 0:
         r['fg_ir'] = read_raw(os.path.join(d, 'fg.s.ir'))
         r['fg_rep'] = q.stderr.decode('utf-8', 'replace')
-    # fold 口径（C++ fold_all 全子变换）与 fold->inline->self_unroll 受控链
+    # fold shape (reference fold_all full sub-transform set) and fold->inline->self_unroll controlled chain
     q = run([pa, src, os.path.join(d, 'fold.s'), '--mode=canonical', '--opt=fold',
              '--opt-report'])
     if q.returncode == 0:
@@ -512,7 +513,7 @@ def one_case(args):
         r['sup_rep'] = q.stderr.decode('utf-8', 'replace')
     else:
         r['sup_fail'] = q.stderr.decode('utf-8', 'replace')[:120]
-    # oracle 差分 IR（t 截断 + l/i/f/g 单 pass 组合；全走 PYADAMAS_OPT_ORACLE）
+    # oracle diff IR (t clipping + l/i/f/g single-pass combos; all via PYADAMAS_OPT_ORACLE)
     if oracle:
         for tag, mode in [('i', 'i'), ('ti', 'ti'), ('li', 'li'), ('tli', 'tli'),
                           ('f', 'f'), ('g', 'g')]:
@@ -520,7 +521,7 @@ def one_case(args):
             o = run([oracle, 'ir', '-O0', src], env_extra=e)
             if o.returncode == 0:
                 r['or_' + tag] = o.stdout
-        # d = fold 后返回（-O0 入口由 lower.cpp 的 ORACLE_D 打开）；ns = fold->inline->self_unroll
+        # d = return after fold (-O0 entry opened by ORACLE_D in lower.cpp); ns = fold->inline->self_unroll
         e = {'PYADAMAS_OPT_ORACLE': '0', 'PYADAMAS_OPT_ORACLE_D': '1'}
         o = run([oracle, 'ir', '-O0', src], env_extra=e)
         if o.returncode == 0:
@@ -530,7 +531,7 @@ def one_case(args):
         o = run([oracle, 'ir', '-O0', src], env_extra=e)
         if o.returncode == 0:
             r['or_ns'] = o.stdout
-    # M2 进度：pa --opt=pipe vs stage0 ir -O2
+    # Parity progress: pa --opt=pipe vs reference ir -O2
     if do_m2:
         o2 = run([stage0, 'ir', '-O2', src])
         if o2.returncode == 0:
@@ -542,7 +543,7 @@ def one_case(args):
             r['pipe_rep'] = q.stderr.decode('utf-8', 'replace')
         else:
             r['pipe_fail'] = q.stderr.decode('utf-8', 'replace')[:120]
-    # A/B：仅被改写的用例需要链接运行（base 恒做）
+    # A/B: only rewritten cases need link+run (base always runs)
     if do_run and 'base_ir' in r and 'def_ir' in r:
         need = []
         if r.get('ifc_ir', r['base_ir']) != r['base_ir']:
@@ -605,9 +606,9 @@ def main():
     if not os.path.isdir(a.cases):
         say('selfhost_optpipe_check: cases 目录不存在：' + a.cases)
         return 2
-    # stage0/oracle 的 stdlib 解析链是「PYADAMAS_STDLIB env -> 编译期路径 -> exe 邻接目录」；
-    # oracle 构建在临时 worktree 里，worktree 删除后编译期路径失效 -> 显式指向本仓库 stdlib
-    # （否则 41 个 import/pymod 用例的 oracle ir 会 fail-closed）。
+    # Reference/oracle stdlib resolution order is PYADAMAS_STDLIB env -> compile-time path -> exe-adjacent dir;
+    # the oracle is built in a temp worktree whose compile-time path becomes invalid after removal ->
+    # point explicitly at this repo's stdlib (otherwise 41 import/pymod cases fail-closed in oracle ir).
     os.environ.setdefault('PYADAMAS_STDLIB', os.path.join(ROOT, 'stdlib'))
     work = a.work or tempfile.mkdtemp(prefix='selfhost-optpipe-', dir='/tmp')
     os.makedirs(work, exist_ok=True)
@@ -638,7 +639,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
         res = list(pool.map(one_case, tasks))
     ok_all = True
-    # [2] 零回归
+    # [2] zero regression
     ir_bad = [r['name'] for r in res if r.get('def_ir') != r.get('base_ir')]
     asm_bad = [r['name'] for r in res if 'base_asm' in r and r.get('def_asm') != r.get('base_asm')]
     def_fail = [r['name'] for r in res if 'pa_def_fail' in r]
@@ -649,20 +650,21 @@ def main():
         ok_all = False
         for n in (ir_bad[:5] + asm_bad[:5] + def_fail[:5]):
             say('    FAIL ' + n)
-    # pa pass 可处理集（setjmp 等不可解析 IR op -> fail-closed）
+    # pa pass-processable set (unparseable IR ops like setjmp -> fail-closed)
     opt_ok = [r for r in res if 'ifc_ir' in r]
     opt_fail = [r for r in res if 'pa_opt_fail' in r]
     say('[3] pa --opt 可解析 %d/%d（fail-closed %d：%s）'
         % (len(opt_ok), len(res), len(opt_fail),
            ', '.join(r['name'] for r in opt_fail[:6])))
-    # [3] 双实现 + 幂等 + 结构
+    # [3] dual implementation + idempotence + structure
     dbl_bad = []
     chain_bad = []
     idem_bad = []
     struct_bad = []
-    # pa 侧 --opt 现在带每函数真实 vreg_ty 尺寸（lower 进程内交接，含幽灵 vreg），
-    # plain Python 参考实现仍是「文本最大 vreg+1」口径；有 oracle 时双实现分别对
-    # C++ 截断（ti）/不截断（i）口径，无 oracle 时退化为两边直接对拍（幽灵例计 note）。
+    # pa --opt now carries the real per-function vreg_ty size (in-process lower handoff, including
+    # ghost vregs), while the plain Python reference still uses the "text max vreg+1" shape; with an
+    # oracle the dual implementations compare against the clipped (ti) / unclipped (i) reference
+    # shapes, and without one they compare directly (ghost cases counted as note).
     phantom_note = 0
     for r in opt_ok:
         try:
@@ -694,7 +696,7 @@ def main():
             say('    FAIL ' + n)
         for n, e in struct_bad[:5]:
             say('    FAIL %s (%s)' % (n, e))
-    # [4] oracle 差分（单 pass / 受控链逐字节）
+    # [4] oracle diff (single pass / controlled chain byte-for-byte)
     if oracle:
         fw_ok_cases = []
         for tag, key, label in [('i', 'ifc_ir', 'ifconv'),
@@ -711,7 +713,7 @@ def main():
                     say('    FAIL ' + n)
             if tag == 'f':
                 fw_ok_cases = [r for r in cmp_ok if 'or_f' in r]
-        # 单 pass 收益（forward_slot_loads）
+        # single-pass gains (forward_slot_loads)
         fw_changed = [r for r in opt_ok if r.get('fw_ir', r['base_ir']) != r['base_ir']]
         fb = sum(r['base_ir'].count(b'\n') for r in fw_changed)
         fa = sum(r['fw_ir'].count(b'\n') for r in fw_changed)
@@ -720,7 +722,7 @@ def main():
                100.0 * (fa - fb) / fb if fb else 0.0))
         fg_changed = [r for r in opt_ok if r.get('fg_ir', r['base_ir']) != r['base_ir']]
         say('    forward_global_loads changed cases %d/%d' % (len(fg_changed), len(opt_ok)))
-        # fold 口径（C++ fold_all 全子变换）逐字节 + fold,inline,self_unroll 受控链
+        # fold shape (reference fold_all full sub-transform set) byte-for-byte + fold,inline,self_unroll controlled chain
         fold_ok = [r for r in opt_ok if 'or_d' in r and 'fold_ir' in r]
         fold_bad = [r['name'] for r in fold_ok if r['or_d'] != r['fold_ir']]
         say('[4] oracle d : pa fold == C++ fold_all %d/%d 逐字节'
@@ -766,7 +768,7 @@ def main():
         ok_all = False
         for n in ab_bad[:6]:
             say('    FAIL ' + n)
-    # [6] 收益
+    # [6] gains
     changed = [r for r in opt_ok if r['ifc_ir'] != r['base_ir']]
     conv = 0
     mer = 0
@@ -783,7 +785,7 @@ def main():
            100.0 * (ia - ib) / ib if ib else 0.0))
     chain_changed = [r for r in opt_ok if r.get('li_ir', r['base_ir']) != r['base_ir']]
     say('    licm,ifconv changed cases %d/%d' % (len(chain_changed), len(opt_ok)))
-    # [7] M2 进度
+    # [7] parity progress
     if not a.no_m2:
         m2_ok = [r for r in res if 'pipe_ir' in r and 'st0_o2' in r]
         m2_eq = [r for r in m2_ok if r['pipe_ir'] == r['st0_o2']]
@@ -800,8 +802,8 @@ def main():
                 break
         if gap:
             say('    ' + gap)
-        # --opt-strict：M2 未达成（还有默认开缺口）时必须 fail-closed；
-        # 默认开槽已全部实现后（gap 为空）strict 应正常返回 rc=0。
+        # --opt-strict: must fail-closed while parity is incomplete (default-on gaps remain);
+        # once all default-on slots are implemented (gap empty), strict should return rc=0.
         q = run([pa, cases[0], os.path.join(work, 'strict.s'), '--mode=canonical',
                  '--opt-level=2', '--opt-strict'])
         if gap:
@@ -814,7 +816,7 @@ def main():
             % ('OK' if strict_ok else 'FAIL', q.returncode))
         if not strict_ok:
             ok_all = False
-    # [8] M2 差归因（--m2-attr）
+    # [8] parity diff attribution (--m2-attr)
     if a.m2_attr:
         attr = []
         for r in sorted(res, key=lambda x: x['name']):

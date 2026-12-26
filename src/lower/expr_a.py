@@ -1,12 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_expr_a.py —— expr_type 与 gen_expr 之间的指针/大数助手。
-# 顺序契约：lower_expr.py → lower_expr_type.py → lower_expr_a.py → lower_expr_gen.py → lower_expr2.py → lower_sequence_ops.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# ── 表达式降级（返回 vreg）────────────────────────────────────────────
-# ── scalar/ptr：C 指针类型文本与解引用（stage0 PtrLoad/PtrStore 同口径）──
+# Expression lowering (returns a vreg).
+# scalar/ptr: C pointer type text and dereference (same as PtrLoad/PtrStore).
 def ty_ptr_inner(ty: str) -> str:
-    # `ptr[T]` / `ptr[T] | None` / 裸 `ptr` -> T；非指针返回 ""。
+    # `ptr[T]` / `ptr[T] | None` / bare `ptr` -> T; "" for non-pointers.
     t: str = ty
     oi: str = ty_opt_inner(t)
     if oi != "":
@@ -24,7 +21,7 @@ def ty_ptr_opt_ty(elem: str) -> str:
     return ty_ptr_ty(elem) + " | None"
 
 def ptr_none_guard(m: IrMod, f: IrFn, base: int) -> int:
-    # stage0 guard_not_none：Optional 指针解引用前判空，NULL 发 AttributeError。
+    # guard_not_none: null check before Optional pointer deref; NULL raises AttributeError.
     ok: int = fn_new_block(f, "nn.ok")
     bad: int = fn_new_block(f, "nn.bad")
     e_branch(m, f, base, ok, bad)
@@ -64,8 +61,8 @@ def round_signed_input(n: Node, ty: str) -> bool:
 
 
 def is_u64_const_leaf(n: Node) -> bool:
-    # stage0 typecheck 把「big 上下文里的 u64 大字面量」改写成 CK::Big
-    # （十进制按无符号值；位模式当 i64 会带负号）。
+    # typecheck rewrites big u64 literals in big contexts to CK::Big
+    # (unsigned decimal value; the bit pattern as i64 would be negative).
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return False
     inner: str = const_inner(n.head)
@@ -73,14 +70,14 @@ def is_u64_const_leaf(n: Node) -> bool:
         return True
     return False
 def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # AnnAssign 的 big 标注走 stage0 语法层脱糖（desugar fold_big_ann）：
-    #   * 整型字面量 → Constant(big <正十进制>)；
-    #   * 负字面量 → UnaryOp(- Constant(big <绝对值>))（再走 pa_big_neg）；
-    #   * 正号字面量 → Constant(big <正十进制>)（折叠后无 UnaryOp）。
+    # AnnAssign big annotation uses syntax-level desugaring (fold_big_ann):
+    #   * int literal -> Constant(big <positive decimal>);
+    #   * negative literal -> UnaryOp(- Constant(big <abs>)) (then pa_big_neg);
+    #   * unary plus literal -> Constant(big <positive decimal>).
     if is_int_const_leaf(n):
         return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
     if is_u64_const_leaf(n):
-        # u64 大字面量在 big 标注下按无符号值改写为 CK::Big。
+        # Big u64 literal under a big annotation is rewritten to CK::Big as an unsigned value.
         return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
     if n.kind == 'BIN' and n.head[0:8] == 'UnaryOp(' and len(n.kids) == 1 and is_int_const_leaf(n.kids[0]):
         op: str = head_args(n.head)
@@ -94,11 +91,11 @@ def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return e_const_big(m, f, big_norm_dec(lit))
     return gen_expr(m, f, env, n)
 def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 typed literal（accept_literal_into 目标 Big）的直接值：
-    #   * 普通整型字面量 → const.big #十进制（lower_constant 的 ct->Big 分支）；
-    #   * 一元 +/- 的整型字面量：accept_literal_into 只给一元节点定型，操作数
-    #     仍是 int → const.int 后按 pa_big_from_i64 加宽，取负走 pa_big_neg；
-    #   * 其余表达式 → 正常 gen_expr（调用方按需 coerce）。
+    # Direct value of a typed literal targeting Big:
+    #   * plain int literal -> const.big #decimal (ct->Big branch of lower_constant);
+    #   * unary +/- int literal: only the unary node is typed, the operand stays int
+    #     -> const.int then widen via pa_big_from_i64, negate via pa_big_neg;
+    #   * other expressions -> normal gen_expr (caller coerces as needed).
     if is_int_const_leaf(n):
         return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
     if is_u64_const_leaf(n):

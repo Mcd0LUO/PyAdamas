@@ -236,6 +236,11 @@ def arm_function(m: IRModule, abi: TargetABI, f: IRFunc) -> str:
 
 
 def arm_emit_module(m: IRModule, abi: TargetABI) -> str:
+    """Emit AArch64 assembly for a standalone scalar IR module without classes.
+
+    Validates IR and scalarizes local tuples before emitting text. Raises
+    ValueError when ``m`` contains classes or lacks ``__pa_main`` entry.
+    """
     if m.classes or not m.funcs or m.funcs[0].label != "__pa_main":
         raise ValueError("arm64: expected a standalone scalar module without classes")
     verify_pass_ir(m, "arm64 emission")

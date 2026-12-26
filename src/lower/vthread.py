@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_vthread.py —— go 闭包与 channel 调用（cpp-final:src/lower/vthread.cpp）。
-# 顺序契约：lower_json.py → lower_vthread.py → lower_match.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def vt_isolated() -> int:
     return 1 if os.getenv("PYADAMAS_VT_ISOLATE") != None else 0
@@ -245,7 +241,7 @@ def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
-    # 预扫描为普通 def / 方法 / 构造器预留的下标保持不变；包装体统一附在末尾。
+    # Keep prescanned indices for regular defs/methods/ctors; append wrapper bodies at end.
     idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_go_" + str(idx), IR_NONE)
     m.vt_wrappers.append(wf)
@@ -267,7 +263,7 @@ def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
         captured.append(args[i])
         argv.append(env_read(m, wf, i + 1))
         i += 1
-    # 线程丢弃返回值，但必须接管并释放被调函数交出的引用。
+    # Threads discard return values but must take and release the returned reference.
     rt: str = m.fn_info[fi - 1].abi_return
     result: int = e_call_ind(m, wf, target, rt, argv)
     if is_heap(m.imports, rt):

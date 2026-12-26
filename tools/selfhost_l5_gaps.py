@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
-"""tools/selfhost_l5_gaps.py -- R40/R41 stage1-full 预研：L5（整个自举编译器）缺口清单。
+"""tools/selfhost_l5_gaps.py -- stage1-full reconnaissance: L5 (the whole selfhost compiler) gap list.
 
-背景（R39）：stage1-frontend 已 4/5（L0..L3 被 pa_compiler canonical 接受，L4 只剩
-`str.split`）。R40 的下一层是 **L5 = 整个自举编译器**：lexer/parser/desugar/typecheck
-+ R39 拆分的 lower 三段 + asm 四段 + pa_compiler 驱动（tools/selfhost_splice.py 的
-L5_full 层）。本工具只做**预研测量**，不改 selfhost/*.py：
+Background: stage1-frontend is at 4/5 (L0..L3 are accepted by pa_compiler canonical, L4
+only lacks `str.split`). The next layer is L5 = the whole selfhost compiler:
+lexer/parser/desugar/typecheck + the lower three shards + asm four shards + pa_compiler
+driver (the L5_full layer of tools/selfhost_splice.py). This tool only does
+reconnaissance measurement; it does not modify selfhost/*.py:
 
-  1. 用 stage0 现场构建 pa_compiler（= 编译器拼接源），对 L5 拼接件跑
-     canonical，记录首错；
-  2. 对「编译器拼接源」本身跑 canonical（stage2 自编译预演），记录首错；
-  3. 逐轮中和（bypass）首错推进链：每轮记录一条缺口 + 中和手法，直到接受/无规则。
-     R41 起推进链在 **L5 拼接件**（splice 去重后的验收目标）上测量；R39 拆分在
-     compiler 段边界复制的 6 组重名绑定已由 tools/selfhost_splice.py 的
-     dedupe_shadowed 在拼接期确定性去重（原始 selfhost/*.py 不改），因此重名 def
-     不再出现在 L5 缺口链里；
-  4. 最小 repro 矩阵：每类缺口一只 stage0 合法小例，实录 stage0 `ir -O0` 期望形态；
-     重名 def 一例按「splice 去重规避」单列（不再计为 L5 缺口）；
-  5. 静态普查：编译器段的类装饰器/隐式字段/非 Name AugAssign/重名 def 等频次；
-     并输出 L5 拼接件的 dup_tops 与去重判定清单（splice 自校验）。
+  1. Build pa_compiler on the fly with the reference compiler (the compiler splice source),
+     run canonical on the L5 splice and record the first error;
+  2. Run canonical on the "compiler splice source" itself (stage2 self-compile rehearsal),
+     recording the first error;
+  3. Chase by neutralizing (bypassing) the first error round by round: each round records
+     one gap + neutralization method until accepted/no rule. The chase is measured on the
+     L5 splice (the deduplicated acceptance target); the 6 groups of duplicated bindings
+     copied at shard boundaries are deterministically deduplicated during splice by
+     tools/selfhost_splice.py dedupe_shadowed (original selfhost/*.py untouched), so
+     duplicate defs no longer appear in the L5 gap chain;
+  4. Minimal repro matrix: one reference-compiler-valid tiny case per gap class, recording
+     the expected reference-compiler `ir -O0` form; the duplicate def case is listed
+     separately as "avoided by splice dedupe" (no longer counted as an L5 gap);
+  5. Static census: frequency of class decorators/implicit fields/non-Name AugAssign/
+     duplicate defs in the compiler shards; also outputs the L5 splice's dup_tops and
+     dedupe decision list (splice self-check).
 
-用法：
+Usage:
   python3 tools/selfhost_l5_gaps.py [--stage0 PATH] [--work DIR] [--json FILE]
                                     [--rounds N] [--no-chase]
 
-退出码：0 = 跑完；2 = 环境问题（stage0 缺失 / 拼接或构建失败）。
+Exit code: 0 = completed; 2 = environment problem (missing reference compiler / splice or build failed).
 """
 import argparse
 import ast
@@ -46,8 +51,7 @@ import selfhost_manifest as MF  # noqa: E402
 NL = chr(10)
 PC_PREFIX = "pa_compiler: "
 HEAD = "import sys" + NL
-# 拆分段不是独立可解析单元；静态普查用「拼回的原文件」（行号 = 原文件行号），
-# 文件列表是逻辑文件而非拼接段。ANALYSIS_DIR 在 analyze() 里指向落盘的 plain 文件目录。
+# Static audit scans reconstructed logical source files so line numbers match originals.
 COMPILER_FILES = ["asm.py", "lower.py", "pa_compiler.py"]
 FRONT_FILES = ["lexer.py", "parser.py", "desugar.py", "typecheck.py"]
 ANALYSIS_DIR = SELFHOST
@@ -94,7 +98,7 @@ def attempt_text(pc, text, work):
     return attempt(pc, p, out)
 
 
-# ---- 缺口推进链（bypass 中和；仅用于“下一项是什么”的排序测量，不是修复）----
+# Neutralization bypass chain used only to rank the next gap, not as a fix.
 
 def patch_class_decorator(src):
     n = len(re.findall(r"^@dataclass[ \t]*$", src, flags=re.M))
@@ -137,7 +141,7 @@ def patch_split(src):
 
 
 def patch_nonname_augassign(src):
-    # 只有下标目标是缺口；属性目标（self.n += 1）pc 已接受（见最小 repro augassign_attr）
+    # Only subscript targets are unsupported; attribute targets are accepted.
     pat = re.compile(r"^(\s*)[A-Za-z_][\w.]*\[[^" + NL + r"]+?\]"
                      r"\s(\+=|-=|\*=|//=|%=|/=|&=|\|=|\^=|<<=|>>=)\s.*$", re.M)
     src, n = pat.subn(lambda mm: mm.group(1) + "pass  # l5probe aug", src)
@@ -186,7 +190,6 @@ def chase(pc, src, work, max_rounds):
         row["patch_meta"] = meta
     return steps, src
 
-# ---- 最小 repro 矩阵 ----
 
 def build_cases():
     cases = []
@@ -359,12 +362,11 @@ def run_cases(stage0, pc, work, cases):
                               not case.get("avoided"))))
     return rows
 
-# ---- 静态普查 ----
 
 def collect_tops(tree):
-    """顶层绑定名（def/class/单名全局赋值/注解赋值）-> 首次定义行。
+    """Top-level binding names (def/class/single-name global assign/annotated assign) -> first defining line.
 
-    R41 起把全局赋值也纳入：编译器段拆分边界还复制了 EXC_TYPE_NAMES 全局列表。"""
+    Global assignments are included too: shard boundaries also copy the EXC_TYPE_NAMES global list."""
     tops = collections.OrderedDict()
     for n in tree.body:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -425,7 +427,7 @@ def census(src_path):
 
 
 def implicit_field_census(tree):
-    """隐式字段赋值普查：类体内无注解、在方法里 self.f = <value> 的形态分类。"""
+    """Implicit field assignment census: class bodies without annotations, classified by `self.f = <value>` in methods."""
     c = collections.Counter()
     sites = []
     for cd in [n for n in tree.body if isinstance(n, ast.ClassDef)]:
@@ -483,7 +485,6 @@ def duplicate_tops(files):
     return {k: v for k, v in owner.items() if len(v) > 1}
 
 
-# ---- 报告 ----
 
 def md_table(headers, rows):
     out = ["| " + " | ".join(str(h) for h in headers) + " |",
@@ -511,7 +512,7 @@ def resolve_stage0(arg):
 def analyze(stage0, work, rounds, do_chase):
     global ANALYSIS_DIR
     t0 = time.time()
-    # 把拆分组拼回原文件（剥段头）落盘，供逐文件 AST 普查（行号与原文一致）。
+    # Reconstruct whole logical files (stripping shard headers) for per-file AST audit.
     ANALYSIS_DIR = os.path.join(work, "plain_selfhost")
     os.makedirs(ANALYSIS_DIR, exist_ok=True)
     MF.emit_plain_modules(ANALYSIS_DIR)
@@ -528,13 +529,11 @@ def analyze(stage0, work, rounds, do_chase):
     comp_attempt = attempt(pc, comp_src_path, out_comp)
     steps, final_src = ([], "")
     if do_chase:
-        # 推进链测 L5 拼接件（= splice 去重后的验收目标），不再测 e2e 原始拼接源
-        # （后者仍含拆分边界重名，仅用于 stage2 预演的「首错」测量）。
+        # Measure progression against the deduplicated L5 splice artifact.
         steps, final_src = chase(pc, read(l5path), work, rounds)
         if steps and steps[-1]["accepted"]:
             write(os.path.join(work, "l5_chase_accepted.py"), final_src)
     cases = run_cases(stage0, pc, work, build_cases())
-    # 静态普查
     seg_census = collections.OrderedDict()
     for f in COMPILER_FILES:
         c, first, tree = census(os.path.join(ANALYSIS_DIR, f))

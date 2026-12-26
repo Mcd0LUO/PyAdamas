@@ -1,11 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：parser_main.py —— AST dump 与独立解析器入口。
-# 顺序契约：parser.py → parser_parse.py → parser_atom.py → parser_methods2.py → parser_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 
-# ────────── AST dump（格式与 cpp-final:src/common/ast_dump.cpp 逐字节对齐） ──────────
+# AST dump formatter.
 
 def dump_node(n: Node, ind: int, out: list[str]) -> None:
     k: str = n.kind

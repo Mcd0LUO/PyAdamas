@@ -1,14 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：parser.py —— 词法与 AST 基础类型、Parser 前置定义。
-# 顺序契约：parser.py → parser_parse.py → parser_atom.py → parser_methods2.py → parser_main.py
-# ── R43-SPLIT-HEADER 结束 ──
-# selfhost/parser.py —— pyadamas 前端自举第二步：pa 写的 Python 子集解析器
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Python-subset parser emitting AST dumps.
 #
-# 输入：CPython 风格源码文本；输出：与 stage0 ast dump 逐字节一致（子集）。
-# 接口（便于后续与 lexer-pa 合并）：
+# Input: CPython-style source text. Output: canonical AST dump.
+# Tokens: INDENT/DEDENT/END; keywords use keyword text as kind; ops use op text.
 #   Tok kind: NAME/INT/FLOAT/COMPLEX/STRING/BYTES/FSTRING/TSTRING/NEWLINE/
-#   INDENT/DEDENT/END；关键字直接用关键字文本作 kind；运算符用其文本。
-# 本文件不含 lambda/genexp 脱糖与 dataclass 展开（C++ 在 typecheck 前做）。
+# Lambda/genexp desugaring and dataclass expansion happen outside this file.
 
 import sys
 
@@ -39,6 +35,8 @@ class Group:
         self.kids = []
 
 class Node:
+    """Unified AST node shared by the parser, desugarer, type checker, and lowerer."""
+
     kind: str
     head: str
     params: str
@@ -56,12 +54,11 @@ class Node:
     decorators: list[Node]
     patterns: list[str]
     pat_lines: list[int]
-    # if/elif 每个分支的关键字行号（elif 在 stage0 AST 里是嵌套 If 的
-    # lineno；自举 AST 把多分支存在同一节点，canonical lower 需要它复刻 @行号）。
-    # dump_node 不读，ast 输出仍逐字节一致。
+    # Per-branch keyword line numbers for if/elif so canonical lowering can emit
+    # accurate @line metadata even though branches share one AST node (not dumped).
     branch_lines: list[int]
-    # exc_types 原为隐式字段（只在 __init__ 里赋值）。哨兵初值需要它是
-    # 已声明字段（隐式字段的类型推断只认字面量/形参/局部名，不认模块级全局名）。
+    # Declare exc_types explicitly so sentinel init works (implicit field inference
+    # recognizes only literals/params/locals, not module globals).
     exc_types: list[Node]
     def __init__(self) -> None:
         self.kind = ''
@@ -72,34 +69,26 @@ class Node:
         self.groups = []
         self.args_info = []
         self.defaults = []
-        # T-SPEED：只在「整体赋值」路径出现的四个列表字段（kw_defaults/
-        # dec_exprs/imp_names/elsebody/decorators，全 selfhost 无 .append）共享
-        # 同一个空列表哨兵：省掉每个 AST 节点的 5 次空列表分配（L5 自编译
-        # 一次 ~60 万节点 → ~300 万次分配）。读取侧只用 len/迭代/下标，语义
-        # 与各自新建空列表逐位相同；任何整表赋值都会替换掉哨兵。
+        # List fields that are only ever whole-assigned (never .append'd) share one
+        # empty-list sentinel to avoid 5 allocations per AST node.
+        # Readers only iterate, index, or call len; any whole assignment replaces the sentinel.
         self.kw_defaults = EMPTY_NODE_L
         self.dec_exprs = EMPTY_NODE_L
         self.imp_names = EMPTY_STR_L
-        # typecheck：语句物理行 / 形参注解 / try-else 体 / class 装饰器；
-        # dump_node 不读这些字段，ast 输出仍逐字节一致。
+        # Typecheck-only metadata (physical lines, param annotations, try-else, class decorators); not dumped.
         self.line = 0
         self.pannot = []
         self.elsebody = EMPTY_NODE_L
         self.decorators = EMPTY_NODE_L
-        # typecheck：match case 的原始模式 token 文本（空格连接，typecheck 侧
-        # 重新 lex 后做模式语义检查）。dump_node 不读，ast 输出仍逐字节一致。
+        # Match case raw pattern token text joined by spaces for typecheck re-lexing; not dumped.
         self.patterns = EMPTY_STR_L
         self.pat_lines = EMPTY_INT_L
         self.branch_lines = EMPTY_INT_L
-        # float 字面量的全精度十进制文本（17 位有效数字，可精确回转）。
-        # dump_node 不读，ast 输出不变；canonical lower 需要它生成 const.float。
+        # Full-precision decimal text (17 significant digits) for exact float constants; not dumped.
         self.ftext = ''
-        # G15：try 的每个 except 子句的异常类型表达式（Name / Tuple）。
-        # dump_node 不读（stage0 ast dump 也不显示 except 类型），ast 输出不变；
-        # canonical lower 需要它生成 pa_exc_matches 的类型名。
+        # Exception type expressions (Name/Tuple) per except clause for pa_exc_matches; not dumped.
         self.exc_types = EMPTY_NODE_L
-        # m4-parity：dataclass 合成方法标记（prescan 用：合成的 __eq__ 第二
-        # 形参在 stage0 typecheck 里是 unknown 域）。dump_node 不读，ast 不变。
+        # Marks dataclass-synthesized methods (prescan treats synthesized __eq__ arg2 as unknown); not dumped.
         self.dc_synth = 0
 
 class ArgRec:
@@ -111,15 +100,13 @@ class ArgRec:
         self.kind = ''
         self.ann = Node()
 
-# T-SPEED：Node 的只整体赋值的列表字段共享的只读空列表哨兵。
-# 必须在任何 Node() 调用之前初始化（模块顶层顺序在类定义之后、函数调用之前）。
+# Shared read-only empty-list sentinel; must be initialized before any Node() call.
 EMPTY_NODE_L: list[Node] = []
 EMPTY_STR_L: list[str] = []
 EMPTY_INT_L: list[int] = []
 
-# T-SPEED：写时复制（COW）追加。带哨兵的字段用 push_* 追加：第一次
-# 追加时换成真正的单元素列表，之后原地 append。**不要**在这些字段上直接
-# 调 .append（会写穿到所有节点共享的哨兵）。
+# Copy-on-write append for sentinel-backed fields: first push replaces the sentinel
+# with a fresh 1-element list. Never call .append directly on sentinel-backed fields.
 def push_node(lst: list[Node], v: Node) -> list[Node]:
     if lst is EMPTY_NODE_L:
         return [v]
@@ -267,7 +254,7 @@ def utf8_char(cp: int) -> str:
         return bytes(bs3).decode()
     return ''
 
-# 解码从 i（指向反斜杠）开始的一个转义；返回 (文本, 下一个下标)。
+# Decode one escape sequence starting at backslash index i; return (text, next_index).
 def decode_escape(raw: str, i: int, is_bytes: bool) -> tuple[str, int]:
     n: int = len(raw)
     p: int = i + 1
@@ -1178,7 +1165,7 @@ class Lexer:
         self.finish()
         return self.toks
 def pat_tok_text(t: Tok) -> str:
-    # 模式需要区分字符串与同名捕获；词法器给出的 text 已无引号。
+    # Preserve quotes so patterns distinguish string literals from captures (lexer strips quotes).
     if t.kind == "STRING":
         return quote_str(t.text)
     if t.kind == "BYTES":

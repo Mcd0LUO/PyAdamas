@@ -30,6 +30,11 @@ pyadamas run tools/seed_probe.py
 
 `pyadamas run tools/dev.py fingerprint-patch build/native/layout.log lower "说明改动原因" > build/native/lower.patch` 仅生成指定组的统一差异。使用本次完整检查日志，审阅差异并以 `git apply --check` 核对后再应用；应用后重新执行原分片检查。无法唯一确定待变更摘要或摘要已经登记时返回 2。
 
+### 静态检查与定向 ASan
+
+- `python3 tools/check_src_lint.py [--check-emit] [--complexity]`：经 `tools/selfhost_manifest.py` 拼接 `src/` 编译器源码后校验语法，并用 `ruff` 检查 `E9,F63,F7,F82`（`--complexity` 为非阻断的 `C901` 复杂度摸底）。
+- `bash tools/run_targeted_asan.sh [--build-dir DIR] [--jobs N]`：按需构建 `pyadamas_rt_asan`，对 `tests/run/` 中 20 个核心内存/RC/GC/容器/动态分派用例跑 `-O0` ASan（并对 `closure_cycle_gc_skips_finalizer.py`、`optional_int_none_zero.py` 跑 `-O2` ASan）。Linux CI 在 `runtime/` 或 `CMakeLists.txt` 变更时自动触发。
+
 ### 原生 Windows 本机验收（Git Bash / PowerShell 均可）
 
 - `bash tools/checkall.sh --win64`（或 `python bootstrap/gate.py --win64`）：原生 Windows 独立验收档，默认构建目录 `build/win`，报告写 `build/win/gate-win64.json`，**不写也不替代** Linux 的 `gate-merge.json`。包含：`tests/check_size.sh`、`tools/test_win_corpus.py` 策略单测、原生 `ctest`（7 项）、`tools/win_smoke.py`（60 项）、`bootstrap/verify_win64.py`（Win64 原生三代固定点，报告 `build/win/bootstrap/win64-fixedpoint.json`）以及 O0/O2 两条原生 Win64 语料 lane（`build/win/win-corpus-0.json` / `win-corpus-2.json`）。

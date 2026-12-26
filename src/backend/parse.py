@@ -1,14 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_parse.py —— selfhost/asm_parse.py 第 2/2 段（原行 797-1578，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：asm_parse_meta.py → asm_parse.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def imp_src_finish(lines: list[str], flds: list[str], ftys: list[str],
                    mths: list[str], imp_names: list[str], imp_tys: list[str],
                    imp_hint: list[int], imp_seq: list[int]) -> None:
     if not imp_names:
         return
-    # 显式字段/后置方法优先（stage0 方法表在方法体检查前登记完）。
+    # Explicit fields and later methods take precedence.
     keep: list[int] = []
     i: int = 0
     while i < len(imp_names):
@@ -71,8 +67,7 @@ def parse_ir_source(path: str) -> Src:
             names.append(ln[4:p])
             nums.append(i + 1)
         i += 1
-    # 类体：字段名（声明序）与方法名（声明序）。IR dump 只有类名/字段数/
-    # vtable，named 表需要源代码里的名字，所以这里补一份。
+    # Collect source field/method names (declaration order) omitted from IR dump class lines.
 
     cnames: list[str] = []
     cfields: list[list[str]] = []
@@ -118,8 +113,7 @@ def parse_ir_source(path: str) -> Src:
             lpn: list[str] = []
             lpa: list[str] = []
             body_ind: int = -1
-            # G21：@dataclass 类在 stage0 typecheck 里被合成 __init__（本
-            # lowering 同样只合成 __init__），源码文本里看不到——补进方法表。
+            # Record synthesized __init__ for @dataclass classes (not present in source text).
             is_dc: bool = False
             qdc: int = i - 1
             while qdc >= 0:
@@ -181,8 +175,7 @@ def parse_ir_source(path: str) -> Src:
             imp_src_finish(lines, flds, ftys, mths, imp_names, imp_tys,
                            imp_hint, imp_seq)
             if is_dc:
-                # m4-parity：stage0 dataclass 展开按 init/repr/eq 顺序合成，
-                # 源码文本里看不到——补进方法表（IR vtable/类元数据同口径）。
+                # Record synthesized __init__/__repr__/__eq__ for @dataclass classes.
                 dn: list[str] = ["__init__", "__repr__", "__eq__"]
                 dq: int = 0
                 while dq < len(dn):
@@ -212,8 +205,7 @@ def find_sub_from(s: str, sub: str, start: int) -> int:
 
 
 def b05_asm_raw_str(vals: list[int]) -> str:
-    # 与 lower 侧 b05_raw_str 同口径：原生编译器内经 object(unknown) 槽直通原始字节；
-    # CPython 宿主无 cast_big，抛 NameError 时回落严格 UTF-8 解码。
+    # Pass raw bytes through object(unknown) slot; fall back to strict UTF-8 on CPython.
     bv: bytes = bytes(vals)
     try:
         cast_big(0)
@@ -224,9 +216,7 @@ def b05_asm_raw_str(vals: list[int]) -> str:
 
 
 def parse_string_line(s: str) -> list[str]:
-    # T-COV B05：按**字节**解析 IR string 池项 —— bytes 字面量的非 ASCII 字节
-    # 是原始字节（池行可能不是合法 UTF-8），码点索引/切片会错位；encode() 取回
-    # 精确字节序列后整段按字节下标处理（正常 UTF-8 str 项同一路径，结果不变）。
+    # Parse IR string pool entries as raw bytes so non-ASCII bytes literals stay exact.
     bv: bytes = s.encode()
     n: int = len(bv)
     h: int = -1
@@ -247,7 +237,7 @@ def parse_string_line(s: str) -> list[str]:
         i += 1
     if q1 < 0:
         fail("bad string line: " + s)
-    # 字面量内容的转义引号 \" 不算结束；从 q1 向后再扫，跳过转义对。
+    # Skip escaped quote pairs while scanning for the closing quote.
     j: int = q1 + 1
     q2: int = -1
     while j < n:
@@ -283,7 +273,7 @@ def parse_string_line(s: str) -> list[str]:
         vals.append(c)
         k += 1
     text: str = b05_asm_raw_str(vals)
-    # (pub N) 必须在字符串字面量之后找，否则内容里的 ')' 会截错（例如 "x (y)"）。
+    # Find (pub N) after the closing quote so ')' inside string content does not truncate.
     p0: int = -1
     i2: int = q2 + 1
     m0: int = 40
@@ -317,8 +307,7 @@ def parse_string_line(s: str) -> list[str]:
 
 
 def decode_ir_escapes(raw: str) -> str:
-    # IR dump 的 Constant::quote 只转义 \" \\ \n \t \r，其余字节（含 UTF-8）
-    # 原样写出。
+    # IR string quoting escapes only \" \\ \n \t \r; other bytes are literal.
     out: str = ""
     i: int = 0
     while i < len(raw):
@@ -352,8 +341,7 @@ def parse_params(txt: str) -> list[Param]:
     depth: int = 0
     while i < len(txt):
         c: str = txt[i]
-        # T-COV cov-unk：func 类型文本带括号（func(int, int) -> int），
-        # 形参切分必须把 () 也计入嵌套深度，否则函数值形参被逗号切断。
+        # Track () nesting so function-typed parameters like func(int, int) -> int do not split on ','.
         if c in ("[", "("):
             depth += 1
         elif c in ("]", ")"):
@@ -399,7 +387,7 @@ X64_INT_CONDITIONS: list[X64Condition] = [
 ]
 
 
-# Materialize historical instruction tables once. Only this target layer
+# Materialize instruction tables once for this target layer.
 # knows x86 suffixes; descriptor order does not have to match relation IDs.
 CMP_NAMES: list[str] = []
 CMP_JCC: list[str] = []
@@ -477,9 +465,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     s: str = raw
     while s != "" and (s[0] == " " or s[0] == "\t"):
         s = s[1:]
-    # index.set 的文本是 "index.set %a[%b] = %c"：没有 "%dst ="，不能走通用
-    # 赋值解析（"=" 在末尾）。 ILV 的克隆存储是 index.set.unchecked（同一文本
-    # 形状，op 名长 10 个字符），一并在这里解析。
+    # index.set / index.set.unchecked place '=' at the end (no "%dst =" prefix).
     if s[0:10] == "index.set " or s[0:20] == "index.set.unchecked ":
         opn: str = "index.set"
         r2: str = s[10:]
@@ -500,7 +486,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses2.append(val)
         return Inst(s, opn, -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     if s[0:10] == "field.set ":
-        # 'field.set %base+off = %v'：'=' 在中间，不能走通用 dst 解析。
+        # 'field.set %base+off = %v' places '=' in the middle.
         f2: str = s[10:]
         eqf: int = find_sub(f2, " = ")
         if eqf < 0:
@@ -515,7 +501,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         return Inst(s, "field.set", -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
                     "", -1, typ, line, -1)
     if s[0:10] == "ptr.store " or s[0:11] == "ptr.store1 " or s[0:11] == "ptr.store2 " or s[0:11] == "ptr.store4 " or s[0:12] == "ptr.store4f ":
-        # 'ptr.store[124] %base[%idx] = %v'（stage0 IrOp::PtrStore）。
+        # 'ptr.store[124] %base[%idx] = %v'.
         opn2: str = "ptr.store"
         r2p: str = s[10:]
         if s[0:11] == "ptr.store1 ":
@@ -563,7 +549,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     if op == "const.str":
         sidx = int(toks[1][1:])
     elif op == "const.big":
-        # '%N = const.big #K'（G10）：K 指向 lower 的 big 十进制池。
+        # '%N = const.big #K': K indexes the big decimal literal pool.
         sidx = int(toks[1][1:])
     elif op == "const.float":
         ival = f64_bits(toks[1])
@@ -572,12 +558,12 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "const.none":
         ival = 0
     elif op == "gen.new":
-        # T-COV async：'%d = gen.new gK'（生成器帧构造；K = 生成器表下标）。
+        # '%d = gen.new gK': K indexes the generator metadata table.
         ival = int(toks[1][1:])
     elif op == "gen.state" or op == "gen.closing" or op == "gen.exc" or op == "gen.sent" or op == "gen.take.exc":
         pass
     elif op == "gen.set":
-        # 'gen.set %g, sK, %v'：帧基址在 uses[0]，值为 uses[1]，槽号在 sidx。
+        # 'gen.set %g, sK, %v': frame base in uses[0], value in uses[1], slot in sidx.
         uses.append(parse_vreg(strip_comma(toks[1])))
         sidx = int(strip_comma(toks[2])[1:])
         uses.append(parse_vreg(toks[3]))
@@ -599,30 +585,30 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         gidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
     elif op == "load.extern":
-        # C 全局变量："%d = load.extern v<idx>"。
+        # C global load: '%d = load.extern v<idx>'.
         gidx = int(toks[1][1:])
     elif op == "store.extern":
-        # C 全局变量写回："store.extern v<idx>, %a"。
+        # C global store: 'store.extern v<idx>, %a'.
         gidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
     elif op == "func.addr":
         tgt = int(toks[1][1:])
     elif op == "func.code":
-        # '%d = func.code fK'（堆闭包的裸代码地址；stage0 IrOp::FuncCode）。
+        # '%d = func.code fK': raw code address of heap closure.
         tgt = int(toks[1][1:])
     elif op == "load.slot":
         sidx = int(toks[1][1:])
     elif op == "setjmp":
-        # '%d = setjmp %a'（老 setjmp 异常路径；stage0 IrOp::Setjmp）。
+        # '%d = setjmp %a': legacy setjmp exception path.
         uses.append(parse_vreg(toks[1]))
     elif op == "store.slot":
         sidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
     elif op == "slot.addr":
-        # '%N = slot.addr sK'（str 迭代游标槽取地址， heapval）
+        # '%N = slot.addr sK': address of stack slot.
         sidx = int(toks[1][1:])
     elif op == "mov":
-        # P0：'%d = mov %a'（同一性比较的机器字拷贝；stage0 IrOp::Mov）。
+        # '%d = mov %a': machine-word copy.
         uses.append(parse_vreg(toks[1]))
     elif op == "convert":
         uses.append(parse_vreg(toks[1]))
@@ -679,7 +665,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
             argtxt2 = argtxt2[:i3]
         uses = parse_call_args(argtxt2)
     elif op[0:8] == "list.new" or op[0:9] == "tuple.new":
-        # "%N = list.new{%a, %b, ...}" / "tuple.new{...}"（空表 "{}"）。
+        # '%N = list.new{%a, %b, ...}' / 'tuple.new{...}'.
         if op[0:9] == "tuple.new":
             op = "tuple.new"
         else:
@@ -705,7 +691,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses.append(parse_vreg(t3[:lb3]))
         uses.append(parse_vreg(t3[lb3 + 1:rb3]))
     elif op == "ptr.load" or op == "ptr.load4f":
-        # "%N = ptr.load %base[%idx]"（stage0 IrOp::PtrLoad）。
+        # '%N = ptr.load %base[%idx]'.
         t3p: str = toks[1]
         lbp2: int = find_sub(t3p, "[")
         rbp2: int = find_sub(t3p, "]")
@@ -723,10 +709,10 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         ival = un_kind(op)
         uses.append(parse_vreg(toks[1]))
     elif op == "struct.new":
-        # '%d = struct.new N'（N = payload 字节数）。
+        # '%d = struct.new N': allocate N-byte payload.
         ival = int(toks[1])
     elif op == "struct.copy":
-        # '%d = struct.copy %a, N'（值语义复制 payload）。
+        # '%d = struct.copy %a, N': copy payload by value.
         stc: str = strip_ws(rest[len(op):])
         cmc: int = find_sub(stc, ",")
         if cmc < 0:
@@ -741,7 +727,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
           op == "field.get2" or op == "field.get2s" or
           op == "field.get4" or op == "field.get4u" or
           op == "field.get4f" or op == "field.addr"):
-        # '%N = field.get %base+off'（field.addr 同形：返回字段地址视图）
+        # '%N = field.get %base+off' (field.addr has the same shape).
         t4: str = toks[1]
         pl: int = find_sub(t4, "+")
         if pl < 0:
@@ -759,8 +745,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         ival = int(t5[pl2 + 1:])
         uses.append(parse_vreg(toks[3]))
     elif op == "vcall.static":
-        # '%d = vcall.static %self[slot](%a...)'（stage0 IrOp::VCallStatic：self
-        # 只用于 vtable 解析，不进实参 —— 静态方法在实例上调用）。
+        # '%d = vcall.static %self[slot](%a...)': self only resolves vtable (not passed as arg).
         ta: str = strip_ws(rest[len(op):])
         lba: int = find_sub(ta, "[")
         rba: int = find_sub(ta, "]")
@@ -798,8 +783,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
             argtxt6 = argtxt6[:i6]
         uses = parse_call_args(argtxt6)
     elif op[0:6] == "super[":
-        # '%d = super[cid] %self[slot](%self, %a...)'（stage0 IrOp::SuperVCall）。
-        # 运行期沿实例动态 MRO 找 cid 之后的实现；限定名/方法名由类元数据补。
+        # '%d = super[cid] %self[slot](%self, %a...)': dynamic MRO lookup past cid.
         t8: str = strip_ws(rest[5:])
         lb8: int = find_sub(t8, "[")
         rb8: int = find_sub(t8, "]")
@@ -827,14 +811,13 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
             j8 += 1
         op = "super.vcall"
     elif op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
-        # G15 零开销异常三个标记指令：无操作数；标签/调用在 gen_inst 发。
+        # Zero-cost EH markers (no operands; labels/calls emitted in gen_inst).
         pass
     elif op == "import.module":
-        # 'import.module mK'（K = imports 表下标；模块名由 canonical 路径
-        # 通过 lower 的池在进程内注入；asm 侧据此发 init/ready 符号地址）。
+        # 'import.module mK': module name pool injected in-process.
         ival = int(toks[1][1:])
     elif op == "call":
-        # 函数值间接调用 '%d = call %f(%a, %b)'（跨模块导入函数）。
+        # Indirect function-value call '%d = call %f(%a, %b)'.
         t7: str = rest[len(op):]
         t7 = strip_ws(t7)
         q7: int = find_sub(t7, "(")
@@ -845,8 +828,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         i7: int = find_sub(argtxt7, ")")
         if i7 >= 0:
             argtxt7 = argtxt7[:i7]
-        # callee 也是 vreg 使用（use-def/槽分配口径）：放在 uses[0]，
-        # 实参从 uses[1:] 起（gen_call_indirect 同口径）。
+        # callee is uses[0] for use-def/slot tracking; args start at uses[1:].
         uses = [callee]
         arg_uses: list[int] = parse_call_args(argtxt7)
         j7: int = 0
@@ -860,7 +842,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
 
 
 def split_note(raw: str) -> list[str]:
-    # 返回 [instruction_text, type, line]；type 可为空，line=0 表示无行号。
+    # Return [instruction_text, type, line] (type may be empty; line=0 means unset).
     s: str = raw
     typ: str = ""
     line: int = 0
@@ -908,7 +890,7 @@ def parse_ir(path: str) -> Module:
             i += 1
             continue
         if len(ln) > 6 and ln.startswith("class "):
-            # 'class c0 A (1 fields, vtable: f1 f2)'（空 vtable 时 'vtable:)'）
+            # 'class c0 A (1 fields, vtable: f1 f2)'.
             rest: str = ln[6:]
             sp: int = find_sub(rest, " ")
             if sp < 0:
@@ -944,11 +926,8 @@ def parse_ir(path: str) -> Module:
             toks: list[str] = split_ws(ln)
             globals_.append(toks[2])
             gty: list[str] = []
-            # B04：全局类型文本可能是带空格的函数类型
-            # （func(str, str, unknown=?) -> str）；按冒号之后整段取，
-            # 否则截断成 func(str, 会让 module_has_unknown_vreg 漏判
-            # （stage0 ir_module_needs_unknown_index 对含 unknown 形参的
-            # 函数类型全局要求保留索引）。标量/类类型不受影响。
+            # Keep full global type text after ':' so spaced function types (e.g. func(str, unknown) -> str)
+            # are not truncated (which would break unknown-index detection).
             gty_s: str = ""
             j5: int = 4
             while j5 < len(toks):
@@ -977,9 +956,7 @@ def parse_ir(path: str) -> Module:
             if q1 < 0:
                 fail("bad func line: " + ln)
             irname: str = rest2[:q1]
-            # T-COV B12：形参列表的闭合括号必须按嵌套深度配对（函数值
-            # 形参的类型文本 func(int, int) -> int 里自带括号，取第一个 ")"
-            # 会把形参列表截断成 s0:func(int, int）。
+            # Match parameter-list closing paren by depth so func(int, int) -> int does not truncate.
             q2: int = q1 + 1
             pd: int = 1
             while q2 < len(rest2):
@@ -1011,8 +988,7 @@ def parse_ir(path: str) -> Module:
                 st = st[1:]
             if st == "slots:" or len(st) > 6 and st[0:6] == "slots:":
                 rest3: str = st[6:]
-                # 类型里可能含空格（tuple[int, int] / func(...) -> int）：
-                # 按 "s<digits>=" 的声明边界切，不按空白切。
+                # Split slot declarations on 's<digits>=' boundaries because types may contain spaces.
                 si: int = 0
                 sn: int = len(rest3)
                 while si < sn:
@@ -1040,7 +1016,7 @@ def parse_ir(path: str) -> Module:
                         elif rest3[sk] == "]":
                             depth -= 1
                         if depth == 0 and rest3[sk] == " ":
-                            # 下一个 "s<digits>=" 是下一条声明
+                            # Next 's<digits>=' starts the following declaration.
                             sm: int = sk + 1
                             if sm < sn and rest3[sm] == "s":
                                 se: int = sm + 1
@@ -1094,9 +1070,7 @@ def parse_ir(path: str) -> Module:
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m
-# ── 分析 ─────────────────────────────────────────────────────
-# libstdc++ std::sort 的精确复刻（ranges 的排序用；相等键的相对顺序由
-# introsort 的划分决定，逐字节契约要求一致，不能用稳定插入排序）。
+# Introsort matching libstdc++ std::sort element ordering.
 SORT_THRESHOLD: int = 16
 
 

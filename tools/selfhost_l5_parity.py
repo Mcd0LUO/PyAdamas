@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""tools/selfhost_l5_parity.py —— G8：编译器源（L5）跨实现 parity 报告 + 编译吞吐 A/B（R57 / 战役 M4 门）。
+"""tools/selfhost_l5_parity.py -- cross-implementation parity report for the compiler source (L5) + compile-throughput A/B.
 
-G8（docs/arch/124 战役计划 M4 门；R56 发现见 docs/arch/122 §4 B3）：
-  ref = stage0（C++ 编译器）对 L5 的 ir/asm -O0 发射（固定 STAGE0_CONTRACT_ENV，
-        与 pa canonical 的 -O0 契约同口径，见 tools/selfhost_splice.py）
-  pa  = pa_bin（stage0 -O2 构建的自举编译器）对 L5 的 canonical 发射
-  两侧必须用**同一绝对路径**与同一内容（L5 路径进产物：stage0 会归一化成 abspath，
-  pa 保留入参原样，用相对路径会产生假差异）。
+Parity (docs/arch/124 campaign plan; discovery in docs/arch/122 section 4 B3):
+  ref = reference compiler emitting ir/asm -O0 for L5 (fixed STAGE0_CONTRACT_ENV,
+        same -O0 contract behavior as pa canonical, see tools/selfhost_splice.py)
+  pa  = pa_bin (self-hosted compiler built by reference -O2) emitting canonical for L5
+  Both sides must use the **same absolute path** and same content (L5 path enters output: the reference
+  normalizes to abspath, pa keeps the argument as given, so relative paths create false differences).
 
-本工具只读使用 stage0 / pa_bin，产物全部落在 --work 下；不改 C++ / runtime / selfhost。
+This tool only reads the reference compiler / pa_bin; all output lands under --work; it does not change
+the compiler, runtime, or selfhost sources.
 
-子命令：
-  report  IR/asm 差异分类报告 + G8.0..G8.6 门状态 + M4 判据草案（默认）
-  speed   编译吞吐 A/B：pa 产线（canonical+as+cc）vs C++ -O2 产线（build -O2）；
-          12 基准 + tests/run 抽样；pa --stats 相位归因（parse/lower/emit/启动）
-  用法：
+Subcommands:
+  report  IR/asm diff classification report + gate states + parity criteria draft (default)
+  speed   compile-throughput A/B: pa pipeline (canonical+as+cc) vs old -O2 pipeline (build -O2);
+          12 benchmarks + tests/run sample; pa --stats phase attribution (parse/lower/emit/startup)
+  Usage:
     python3 tools/selfhost_l5_parity.py report --work /tmp/prodbin
     python3 tools/selfhost_l5_parity.py report --work /tmp/prodbin --reuse
     python3 tools/selfhost_l5_parity.py speed  --work /tmp/prodbin --rounds 3
-  退出码：0 = 全部门 PASS（parity 成立）；1 = 有差异；2 = 环境/发射错误。
+  Exit codes: 0 = all gates PASS (parity holds); 1 = differences; 2 = environment/emit error.
 """
 import argparse
 import collections
@@ -136,7 +137,7 @@ def contract_env():
     try:
         if TOOLS not in sys.path:
             sys.path.insert(0, TOOLS)
-        import selfhost_splice  # noqa: F401  只读 STAGE0 契约常量
+        import selfhost_splice  # noqa: F401  read-only reference contract constants
         env.update(dict(selfhost_splice.STAGE0_CONTRACT_ENV))
     except Exception:
         env.update(CONTRACT_ENV_FALLBACK)
@@ -244,7 +245,7 @@ def line_at(path, lineno):
     return ""
 
 
-# ---------------------------------------------------------------- IR 解析
+# ---------------------------------------------------------------- IR parsing
 def parse_ir(path):
     d = dict(globals=[], strings=[], funcs=[], classes=[], header_globals=None,
              method_registers=[], lang_gaps_enable=0, lines=0, dyn_attr_strings=[],
@@ -314,7 +315,7 @@ def parse_ir(path):
     return d
 
 
-# ---------------------------------------------------------------- asm 解析
+# ---------------------------------------------------------------- asm parsing
 def parse_asm(path):
     d = dict(lines=0, funcs=[])  # funcs: (norm_name, raw_name, start_line, end_line, size)
     cur = None
@@ -338,14 +339,14 @@ def norm_func(name):
     return re.sub(r"_\d+$", "", name)
 
 
-# ---------------------------------------------------------------- 发射
+# ---------------------------------------------------------------- emit
 def emit_pa(pa, l5, out, reuse):
     if reuse and os.path.exists(out) and os.path.getsize(out) > 0:
         say("  [pa] 复用 " + out)
         return dict(rc=0, ms=None, reused=True)
     say("  [pa] pa_bin canonical L5 -> " + out)
     env = clean_env()
-    env["CANON_IR_TEXT"] = "1"  # 报告相位要读 <out>.ir（生产默认 A2 不落盘）
+    env["CANON_IR_TEXT"] = "1"  # report phases need <out>.ir (production default A2 does not write it)
     rc, _o, err, ms = run([pa, "canonical", l5, out], env=env, timeout=3600)
     if rc != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
         die("pa canonical emit failed rc=" + str(rc) + " " + first_line(err))
@@ -380,9 +381,9 @@ def emit_ref(stage0, l5, out_ir, out_s, reuse, cache_dir):
     return res
 
 
-# ---------------------------------------------------------------- 分类
+# ---------------------------------------------------------------- classification
 def parse_imports(src_text):
-    """L5 里的 import 面 -> dict(当前名字或模块属性名 -> 来源)。"""
+    """Import surface in L5 -> dict(current name or module attribute name -> source)."""
     imports = {}
     for ln in src_text.split(chr(10)):
         m = re.match(r"^from ([A-Za-z_][\w.]*) import (.+)$", ln.strip())
@@ -400,7 +401,7 @@ def parse_imports(src_text):
 
 
 def parse_dataclasses(src_text):
-    """源里的 @dataclass 类 -> (类名集合, {类名: [字段名]})（只认类体裸注解字段）。"""
+    """@dataclass classes in source -> (set of class names, {class name: [field names]}) (only bare annotated fields in the class body)."""
     names = set()
     fields = {}
     lines = src_text.split(chr(10))
@@ -435,7 +436,7 @@ def classify(pa_ir, ref_ir, pa_asm, ref_asm, l5_path, report):
     ref_strings = [s[1] for s in ref_ir["strings"]]
     pa_strings = [s[1] for s in pa_ir["strings"]]
     ref_by_idx = {i: s for i, s, _p in ref_ir["strings"]}
-    # 注册表：ref IR 的 pa_method_register -> (qual 串, 方法名串)
+    # Registry: pa_method_register in ref IR -> (qual string, method name string)
     reg_quals = set()
     reg_methods = set()
     for q, meth, _slot in ref_ir["method_registers"]:
@@ -483,7 +484,7 @@ def classify(pa_ir, ref_ir, pa_asm, ref_asm, l5_path, report):
         nm = norm_func(norm)
         if nm in missing_funcs:
             missing_func_sizes[nm] = size
-    # --- asm 函数块对齐与分解
+    # --- asm function block alignment and breakdown
     pm = {}
     for raw, _s, _e, size in pa_asm["funcs"]:
         pm[norm_func(raw)] = pm.get(norm_func(raw), 0) + size
@@ -496,7 +497,7 @@ def classify(pa_ir, ref_ir, pa_asm, ref_asm, l5_path, report):
     ref_prologue = ref_asm["funcs"][0][1] - 1 if ref_asm["funcs"] else 0
     prologue_delta = ref_prologue - pa_prologue
     deltas = sorted(((rm[n] - pm[n], n) for n in common), reverse=True)
-    # 类别归因（只做有证据的计数，不做猜测补数）
+    # Category attribution (only evidence-based counts, no guessed padding)
     cls = collections.OrderedDict()
     cls["A.lang_gaps"] = dict(
         trigger="dataclass import/装饰器（stage0 的 program_wants_lang_gaps）",
@@ -540,7 +541,7 @@ def classify(pa_ir, ref_ir, pa_asm, ref_asm, l5_path, report):
                    and s not in dyn_strings
                    and s not in dataclass_strings
                    and s not in imports and s.strip('"') not in by_name]
-    # 残余串按 ref IR 的「首个使用函数」归因：用在缺失函数（B 的 dataclass 合成）体内 -> B。
+    # Attribute residual strings by first using function in ref IR: used inside a missing function (B dataclass synthesis) -> B.
     ref_func_by_idx = {i: norm_func(n) for i, n, _a, _r in ref_ir["funcs"]}
     ref_idx_by_str = {}
     for i, s, _p in ref_ir["strings"]:
@@ -751,7 +752,7 @@ def cmd_report(args):
     doc["asm_equal"] = dd_asm is None
     doc["ir_first_diff"] = dd_ir
     doc["asm_first_diff"] = dd_asm
-    doc["path_contract_ok"] = True  # 本工具两侧都用 abspath；相对路径会引入假差异（见文档）
+    doc["path_contract_ok"] = True  # both sides of this tool use abspath; relative paths introduce false differences (see docs)
     doc["schema"] = "r57-l5-parity/1"
     doc["generated_at"] = iso_now()
     doc["root"] = ROOT
@@ -853,7 +854,7 @@ def cmd_speed(args):
             row = rows[idx]
             rd = os.path.join(d, "r%d_%d" % (r, idx))
             os.makedirs(rd, exist_ok=True)
-            # 交替顺序：奇偶轮交换 pa/C++，抵消缓存/负载趋势
+            # Alternating order: swap pa/old compiler on odd/even rounds to cancel cache/load trends
             order = ["pa", "cpp"] if (r + idx) % 2 == 0 else ["cpp", "pa"]
             for which in order:
                 if which == "cpp":
@@ -908,7 +909,7 @@ def cmd_speed(args):
     say("  接受面: pa %d/%d, C++ %d/%d（被拒用例不进入比值；pa canonical 只覆盖子集）"
         % (n_pa_ok, len(rows),
            sum(1 for r in rows if r["ok"]["cpp"]), len(rows)))
-    # 相位归因（pa --stats：parse/lower/emit + wall 残差=启动/IO）
+    # Phase attribution (pa --stats: parse/lower/emit + wall residual = startup/IO)
     stats_sum = dict(parse_us=0, lower_us=0, emit_us=0, total_us=0, wall_ms=0, n=0)
     if args.attribution:
         say("[speed] pa --stats 相位归因（同一批用例）...")

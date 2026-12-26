@@ -1,5 +1,4 @@
-// rt_time.c —— time 模块
-// strptime(3) 是 XSI 扩展：没有这个宏时 glibc 只声明 strftime（-Werror 会拦下）。
+// Required to expose XSI strptime(3) under glibc.
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
 #endif
@@ -11,8 +10,7 @@
 #include <time.h>
 
 #if defined(_WIN32)
-/* MinGW 的 <time.h> 不声明 strptime（XSI 扩展，实现在 win_shim.c）。
-   不声明就调用是隐式声明 —— 交叉编译告警，而且是未定义行为。 */
+/* MinGW <time.h> omits strptime (provided by win_shim.c); declare it explicitly. */
 char* strptime(const char* s, const char* fmt, struct tm* tm);
 #endif
 
@@ -42,7 +40,7 @@ int64_t pa_time_monotonic_ns(void) {
     return ts_to_ns(&ts);
 }
 
-/* perf_counter 与 monotonic 同源（CPython 在 Linux 上也用 CLOCK_MONOTONIC）。 */
+/* Matches CLOCK_MONOTONIC on Linux like CPython. */
 int64_t pa_time_perf_counter_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -78,10 +76,7 @@ void pa_time_sleep(double seconds) {
 }
 
 
-/* ── struct_time：本项目用「9 元 int 元组」表示（CPython 也有下标访问）──
-   字段顺序与 struct_time 一致：year, mon, mday, hour, min, sec, wday, yday,
-   isdst；与 CPython 的差异是 t.tm_year 这类字段名不可用（用 t[0]），
- 见 docs/archive/stdlib-gaps.md。 */
+/* Represented as a 9-element int tuple (year, mon, mday, hour, min, sec, wday, yday, isdst). */
 static PyAdamasList* tm_to_tuple(const struct tm* t) {
     PyAdamasList* l = pa_list_new(9, 0);
     pa_list_append(l, (int64_t)t->tm_year + 1900, 0);
@@ -90,7 +85,7 @@ static PyAdamasList* tm_to_tuple(const struct tm* t) {
     pa_list_append(l, (int64_t)t->tm_hour, 0);
     pa_list_append(l, (int64_t)t->tm_min, 0);
     pa_list_append(l, (int64_t)t->tm_sec, 0);
-    /* CPython struct_time：tm_wday 周一=0（glibc 周日=0），tm_yday 1-based。 */
+    /* CPython tm_wday is Monday=0 (glibc is Sunday=0); tm_yday is 1-based. */
     pa_list_append(l, (int64_t)((t->tm_wday + 6) % 7), 0);
     pa_list_append(l, (int64_t)t->tm_yday + 1, 0);
     pa_list_append(l, (int64_t)t->tm_isdst, 0);
@@ -109,7 +104,7 @@ static void tuple_to_tm(PyAdamasList* l, struct tm* t) {
     t->tm_hour = (int)v[3];
     t->tm_min = (int)v[4];
     t->tm_sec = (int)v[5];
-    t->tm_wday = (int)((v[6] + 1) % 7);  /* CPython(周一=0) -> glibc(周日=0) */
+    t->tm_wday = (int)((v[6] + 1) % 7);  /* CPython (Mon=0) -> glibc (Sun=0) */
     t->tm_yday = (int)v[7] - 1;
     t->tm_isdst = (int)v[8];
 }
@@ -133,9 +128,8 @@ PyAdamasList* pa_time_gmtime(double secs) {
 }
 
 
-/* 公历 → 1970-01-01 起的天数（Howard Hinnant 的 days_from_civil）。
-   rt_datetime.c 里也有一份：两个 TU 各自静态，且这里**不能用 mktime**
-   （会引入本地时区/夏令时，结果随环境变）。 */
+/* Gregorian date -> days since 1970-01-01 (Howard Hinnant days_from_civil).
+   Avoids mktime so local timezone/DST never affects the result. */
 static int64_t time_days_from_civil(int64_t y, int64_t m, int64_t d) {
     y -= m <= 2;
     int64_t era = (y >= 0 ? y : y - 399) / 400;
@@ -145,7 +139,6 @@ static int64_t time_days_from_civil(int64_t y, int64_t m, int64_t d) {
     return era * 146097 + doe - 719468;
 }
 
-/* 某年某月的天数（闰年规则与 rt_datetime.c 的 dt_make 一致）。 */
 static int64_t time_month_days(int64_t y, int64_t m) {
     static const int64_t kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     if (m == 2) {
@@ -155,11 +148,11 @@ static int64_t time_month_days(int64_t y, int64_t m) {
     return kDays[m - 1];
 }
 
-/* 平台 strptime 不保证填派生字段。按公历计算，不经本地时区或夏令时。 */
+/* Compute derived fields via Gregorian math; platform strptime may omit them. */
 PyAdamasList* pa_time_strptime(PyAdamasStr* s, PyAdamasStr* fmt) {
     struct tm tmv;
     memset(&tmv, 0, sizeof tmv);
-    /* strptime 不碰的字段保持 CPython 的缺省值 1900-01-01 00:00:00。 */
+    /* Keep CPython defaults (1900-01-01 00:00:00) for fields untouched by strptime. */
     tmv.tm_isdst = -1;
     tmv.tm_mday = 1;
     const char* rest = strptime(s->data, fmt->data, &tmv);
@@ -170,7 +163,7 @@ PyAdamasList* pa_time_strptime(PyAdamasStr* s, PyAdamasStr* fmt) {
         pa_raise_c("ValueError", buf);
     }
     if (*rest) {
-        /* CPython 要求格式串与输入完全匹配；以前只判 NULL，日期后的垃圾被静默忽略。 */
+        /* Require full match of format against input (CPython semantics). */
         snprintf(buf, sizeof buf, "unconverted data remains: %s", rest);
         pa_raise_c("ValueError", buf);
     }
@@ -182,21 +175,20 @@ PyAdamasList* pa_time_strptime(PyAdamasStr* s, PyAdamasStr* fmt) {
     int64_t sec = (int64_t)tmv.tm_sec;
     if (mon < 1 || mon > 12 || mday < 1 || hour < 0 || hour > 23 || minute < 0 ||
         minute > 59 || sec < 0 || sec > 61) {
-        /* 平台 strptime 正常会先拒掉；Win64 桩以前不校验，这里统一兜底。 */
+        /* Validate date ranges uniformly across platforms and shims. */
         snprintf(buf, sizeof buf, "time data '%s' does not match format '%s'", s->data,
                  fmt->data);
         pa_raise_c("ValueError", buf);
     }
     int64_t dim = time_month_days(year, mon);
     if (mday > dim) {
-        /* 与 CPython 同日期的报错文本一致（如 2 月 30 日）。 */
         snprintf(buf, sizeof buf, "day %lld must be in range 1..%lld for month %lld in year %lld",
                  (long long)mday, (long long)dim, (long long)mon, (long long)year);
         pa_raise_c("ValueError", buf);
     }
     int64_t days = time_days_from_civil(year, mon, mday);
     tmv.tm_mday = (int)mday;
-    tmv.tm_wday = (int)(((days + 4) % 7 + 7) % 7); /* 1970-01-01 是周四 */
+    tmv.tm_wday = (int)(((days + 4) % 7 + 7) % 7); /* 1970-01-01 was Thursday */
     tmv.tm_yday = (int)(days - time_days_from_civil(year, 1, 1));
     return tm_to_tuple(&tmv);
 }

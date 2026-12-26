@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""tools/selfhost_o2_contract_check.py —— pa -O2 发射档 CLI 契约检查（R57 T-PROD / 战役 M3 前置）。
+"""tools/selfhost_o2_contract_check.py -- pa -O2 emit-level CLI contract check.
 
-背景与判据见 docs/arch/126（契约）与 docs/arch/122 §4 B1（阻断点）：
-  * --emit-level=o0  = 显式的现状（-O0 发射）声明，必须与不带该参数逐字节相同；
-  * --emit-level=o2  = -O2 发射档（M2 未达成）：必须 fail-closed（rc=3，stderr 含
-    not ready，不产出 .s），不得静默忽略（R56 实测旧 L5 driver 会静默吞掉多余参数）；
-  * 未知 --emit-level 取值 / 未知参数 = rc=2（usage/unknown），不得 rc=0；
-  * 两个入口都覆盖：高层面模式 pa canonical <src> <out> 与旧式
-    pa <src> <out> --mode=canonical（bfp2/harness 实际调用面）。
-只读使用 pa 二进制；不改 selfhost/C++。
+Background and criteria in docs/arch/126 (contract) and docs/arch/122 sec 4 B1 (blocker):
+  * --emit-level=o0 = explicit current behavior (-O0 emit), must match no-flag output byte-for-byte;
+  * --emit-level=o2 = -O2 emit level (not yet reached): must fail closed (rc=3, stderr contains
+    not ready, no .s produced), never silently ignored (the old L5 driver silently swallowed
+    extra args);
+  * unknown --emit-level value / unknown flag = rc=2 (usage/unknown), never rc=0;
+  * both entry points covered: high-level mode pa canonical <src> <out> and legacy-style
+    pa <src> <out> --mode=canonical (the surface bfp2/harness actually calls).
+Uses the pa binary read-only; does not modify selfhost or compiler sources.
 
-用法：
+Usage:
   python3 tools/selfhost_o2_contract_check.py --pa /path/pa_bin [--src case.py]
-退出码：0 = 契约全部 PASS；1 = 有 FAIL；2 = 环境错误。
+Exit code: 0 = all contract checks PASS; 1 = some FAIL; 2 = environment error.
 """
 import argparse
 import json
@@ -58,7 +59,7 @@ def read_bytes(path):
 
 
 def one(pa, tmp, name, args, want_rc, base=None, want_not_ready=False, want_no_out=False):
-    """跑一次 pa 调用并判定。args 里的 {out} 会被替换。"""
+    """Run one pa invocation and judge it. {out} in args is replaced."""
     out = os.path.join(tmp, name + ".s")
     for stale in (out, out + ".ir"):
         if os.path.exists(stale):

@@ -1,25 +1,27 @@
-"""weakref 最小切片（0.953）：class ref + __call__，底层走运行期旁表。
+"""Minimal weakref support: weak references on top of a runtime side table.
 
-支持：weakref.ref(obj)、r()、getweakrefcount、WeakSet、WeakValueDictionary
-和 WeakKeyDictionary。
-- WeakSet：add/discard/remove/pop/clear/update/copy、集合运算
-  （difference/intersection/union/symmetric_difference 及 *_update、
-  issubset/issuperset/isdisjoint、| & - ^ 与原地版）。
-- WeakValueDictionary：__setitem__/__getitem__/__delitem__/get/__contains__/
-  __len__/__iter__/keys/values/items/pop/popitem/setdefault/update/clear/copy。
-- WeakKeyDictionary：键弱引用、值强引用的 dict 面（同上方法集）。
-- WeakValueDictionary/WeakKeyDictionary 内部用并行列表（线性查找）而不是
-  dict/WeakMap，弱值/弱键释放后访问时清扫。
-- 仍不做：weakref.ref 的回调参数、finalize、WeakMethod、proxy/代理类型、
-  getweakrefs；运行期没有回调/重新绑定原语。
+Provides weakref.ref(obj), r(), getweakrefcount, WeakSet, WeakValueDictionary and
+WeakKeyDictionary.
+- WeakSet: add/discard/remove/pop/clear/update/copy plus the set algebra
+  (difference/intersection/union/symmetric_difference with their *_update forms,
+  issubset/issuperset/isdisjoint, and the | & - ^ operators with in-place
+  versions).
+- WeakValueDictionary: __setitem__/__getitem__/__delitem__/get/__contains__/
+  __len__/__iter__/keys/values/items/pop/popitem/setdefault/update/clear/copy.
+- WeakKeyDictionary: the same dict surface with weak keys and strong values.
+- WeakValueDictionary/WeakKeyDictionary use parallel lists (linear lookup)
+  instead of a dict/WeakMap, and purge released entries lazily on access.
+- Not supported: ref callbacks, finalize, WeakMethod, proxy types and
+  getweakrefs; the runtime has no callback or re-binding primitives.
 """
 
 
 class ref:
-    """弱引用：不持有目标，目标最终释放时自动失效。"""
+    """Weak reference: does not own the target, which becomes None once released."""
 
     def __init__(self, obj):
-        # _t 持有旁表节点，不持有目标；同一目标的普通 ref 共享节点。
+        # _t holds the side-table node, not the target; plain refs to the same
+        # target share that node.
         self._t = _weakref_new(obj)
 
     def __call__(self):
@@ -36,7 +38,8 @@ def getweakrefcount(obj) -> int:
 
 
 class _ContainerRef(ref):
-    # 容器条目相当于带清理回调的弱引用，不与普通 ref 共享。
+    # A container entry is a weak reference with a cleanup callback; it does not
+    # share a node with plain refs.
     def __init__(self, obj):
         self._t = _weakref_new(obj, False)
 
@@ -49,7 +52,7 @@ _MISSING = _Missing()
 
 
 class WeakSet:
-    """弱集合：不持有元素引用，元素释放后自动从集合消失（访问时清扫）。"""
+    """Weak set: holds no element references; released elements vanish lazily on access."""
 
     def __init__(self, data=None):
         self._refs = []
@@ -105,8 +108,9 @@ class WeakSet:
         return len(self._refs)
 
     def __iter__(self):
-        # 生成器形态：`list(ws)` 依赖「__iter__ 返回生成器」这条通用物化路径
-        # （返回 list 迭代器时 `list()` 内建会报 cannot iterate over）。
+        # Generator form: `list(ws)` depends on the generic materialization path
+        # for an __iter__ that returns a generator (returning a list iterator
+        # makes the list() builtin report cannot iterate over).
         self._purge()
         for r in self._refs:
             v = r()
@@ -234,10 +238,11 @@ class WeakSet:
 
 
 class WeakValueDictionary:
-    """弱值字典：值不持有引用，值释放后条目自动消失（访问时清扫）。
+    """Weak-value dict: values are not owned and entries vanish lazily on access.
 
-    内部用并行列表（键列表 + ref 列表）而不是 dict：dict 的值类型会被
-    typecheck 推成构造器，`self._vals[k]()` 会被当成 Class(...) 构造调用。
+    Values are kept in a parallel list of container refs rather than a dict: the
+    type checker infers a dict value type from the constructor and would read
+    `self._vals[k]()` as a Class(...) instantiation.
     """
 
     def __init__(self, data=None):
@@ -382,9 +387,10 @@ class WeakValueDictionary:
 
 
 class WeakKeyDictionary:
-    """弱键字典：键不持有引用，键释放后条目自动消失（访问时清扫）。
+    """Weak-key dict: keys are not owned and entries vanish lazily on access.
 
-    键用 _ContainerRef 弱引用，值强引用；并行列表线性查找。"""
+    Keys are held through _ContainerRef and values strongly; lookup is a linear
+    scan over the parallel lists."""
 
     def __init__(self, data=None):
         self._ks = []

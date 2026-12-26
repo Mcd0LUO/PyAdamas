@@ -1,21 +1,17 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_with.py —— With 语句降级（__enter__/__exit__ 正常路径 + setjmp
-# 异常路径；文件对象走 pa_file_close；早退（return/break/continue）走 handler_discard）。
-# 顺序契约：lower_coro.py → lower_with.py → lower_exc.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        iter_n: Node) -> None:
-    # lower_for_range：range(...) 作迭代源。常量步长走方向已知的计数
-    # 循环；动态步长走 lower_for_range_core(dyn_step=true)（运行期定方向）。
-    # 协程/生成器帧里 vreg 不跨挂起存活：上界/步长落帧槽（coro_* 口径）。
+    # lower_for_range: range(...) as iteration source. Constant step uses a
+    # direction-known counting loop; dynamic step uses lower_for_range_core(dyn_step=true)
+    # (direction resolved at runtime). In coroutine/generator frames vregs do not live across
+    # suspension, so bounds/step go into frame slots (coro_* convention).
     args: list[Node] = range_call_args(iter_n)
     if not is_name_expr(tg):
-        # lower_for_range/range_obj：range 循环变量必须是名字。
+        # lower_for_range/range_obj: range loop variable must be a name.
         unsup("for-loop variable must be a name for range()")
-    # 切片拷贝惯用法：for k in range(lo,hi): dst.append(src[k]) → 一次批量
-    # 拷贝（lower_for_range 在参数求值之前尝试）。匹配失败不留痕迹。
+    # Slice-copy idiom: for k in range(lo,hi): dst.append(src[k]) -> one bulk copy
+    # (tried before evaluating arguments). Failed matches leave no trace.
     if lower_copy_range_idiom(m, f, env, n, tg, args):
         return
     step: int = 1
@@ -55,8 +51,8 @@ def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     orelse: int = end
     if og:
         orelse = fn_new_block(f, "for.else")
-    # 循环水位 mark：body 入口 + incr/orelse/end 各一次
-    # cleanup；循环净 push 为 0 时整条脚手架删除（只留 vreg 空洞）。
+    # Loop watermark mark: once at body entry and at incr/orelse/end cleanup;
+    # when the loop's net pushes are 0 the whole scaffold is deleted (leaving vreg holes).
     pushes_before_loop: int = f.rc_pushes
     loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
@@ -97,7 +93,7 @@ def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     coro_loop_clean(m, f, loop_mark)
     coro_loop_done(m, f, loop_mark, pushes_before_loop)
 
-# async for 只在取下一项时捕获 StopAsyncIteration。循环体异常留给外层。
+# async for catches StopAsyncIteration only when fetching the next item; body exceptions propagate.
 def aiter_meth_ty(ty: str, attr: str) -> str:
     if attr == "aclose":
         return mk_coro_ty(IR_NONE)
@@ -157,7 +153,7 @@ def aiter_slot(scope_ctx: PyImportContext, ty: str, name: str) -> int:
 
 
 def aiter_info(scope_ctx: PyImportContext, ty: str) -> list[str]:
-    # [iterator type, element type]；__aiter__ 同步，__anext__ 返回协程。
+    # [iterator type, element type]; __aiter__ is sync, __anext__ returns a coroutine.
     seq: str = ty
     if aiter_slot(scope_ctx, ty, "__aiter__") >= 0:
         seq = cls_lk_ret(scope_ctx.registry.items[cls_find(scope_ctx, ty)], "__aiter__")
@@ -182,7 +178,7 @@ def gen_async_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 
 
 def async_for_enter(m: IrMod, f: IrFn, env: Env, n: Node, comp: int) -> list[int]:
-    # 语句和推导式共用取值、挂起、只捕获迭代终止的 handler。
+    # Shared by statements and comprehensions: fetch, suspend, and catch only iteration stop.
     if f.gen_kind < 2:
         unsup("async for outside coroutine")
     it: Node = grp(n, "iter:")[0]
@@ -205,8 +201,8 @@ def async_for_enter(m: IrMod, f: IrFn, env: Env, n: Node, comp: int) -> list[int
     stop: int = fn_new_block(f, "afor.stop")
     e_jump(m, f, again)
     fn_switch(f, again)
-    # 和同步迭代协议一样，这个局部 setjmp 不产生零开销异常区间。
-    # 保留函数已有的 handler 标记，避免阻断整个 resume 的块布局。
+    # Like the sync iteration protocol, this local setjmp creates no zero-cost EH region.
+    # Keep the function's existing handler flag to avoid blocking resume block layout.
     hs: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, hs, e_call_rt(m, f, "pa_handler_push", IR_INT, []))
     e_branch(m, f, e_setjmp_handler(m, f, hs), land, fetch)
@@ -256,25 +252,25 @@ def async_for_finish(m: IrMod, f: IrFn, env: Env, n: Node, blocks: list[int]) ->
     fn_switch(f, endb)
 
 
-# ── With 语句降级────────────────
+# With statement lowering.
 #
-# IR 形态（-O0 + 简化开关，见 tools/selfhost_asm_diff.sh 的固定 env）：
-#   with.body / with.land / with.end 三块 + handler_push/setjmp/branch；正常路径
-#   handler_leave + __exit__(None,None,None) + jump end；landing pad（setjmp 非 0）
-#   handler_leave + __exit__(exc_type_name, exc_message, None) + branch：__exit__
-#   返回真值 → pa_exc_clear + jump end（抑制），否则 pa_exc_reraise + 死块。
-# 文件对象分支没有 suppress 分支（close 后直接 reraise）。
-# 早退（return/break/continue 穿过 with）用 pa_handler_discard + __exit__(None×n)
-# （emit_cleanup_exits 的 With/FileClose 分支）。
+# IR shape (-O0 with simplified flags, fixed env in tools/selfhost_asm_diff.sh):
+#   three blocks with.body / with.land / with.end + handler_push/setjmp/branch; normal path
+#   handler_leave + __exit__(None,None,None) + jump end; landing pad (setjmp != 0)
+#   handler_leave + __exit__(exc_type_name, exc_message, None) + branch: truthy __exit__
+#   result -> pa_exc_clear + jump end (suppress), else pa_exc_reraise + dead block.
+# The file-object branch has no suppress branch (reraise after close).
+# Early exits (return/break/continue through with) use pa_handler_discard + __exit__(None*n)
+# (emit_cleanup_exits With/FileClose branches).
 #
-# 未建模一律 fail-closed：Optional 管理器（guard_not_none 的额外指令）、
-# 带参 __enter__、装饰后的 __enter__/__exit__（类装饰器本就不在 CLASSES 子集）、
-# 混合 as 目标（parser 只把 as 名平铺进 n.labels，混合形态无法按 item 对应）。
+# Unmodeled cases fail closed: Optional managers (extra guard_not_none instruction),
+# __enter__ with parameters, decorated __enter__/__exit__, mixed as targets
+# (the parser flattens as names into n.labels, so mixed forms cannot map per item).
 
 
 def with_name_node(nm: str) -> Node:
-    # as 目标名 -> Name 叶节点（desugar 组不在 canonical 编译器拼接里，不能借
-    # mk_name；parser 的 Node 构造只填 kind/head，行号 0 不参与 IR 行号）。
+    # as target name -> Name leaf node (the desugar group is not in the canonical
+    # compiler concatenation, so do not use mk_name; parser Node sets only kind/head, line 0).
     nd: Node = Node()
     nd.kind = "LEAF"
     nd.head = "Name(" + nm + ")"
@@ -282,9 +278,9 @@ def with_name_node(nm: str) -> Node:
 
 
 def with_item_target(n: Node, idx: int) -> str:
-    # WITH 节点：kids = 各 item 的 context 表达式；labels = 平铺的 as 目标名。
-    # parser 只登记名字（collect_target_heads），全部 item 带 as 或全不带时可按
-    # 序对应；混合/元组解包形态在 gen_with 入口 fail-closed。
+    # WITH node: kids = context expressions of each item; labels = flattened as target names.
+    # The parser only records names (collect_target_heads), so positional mapping works when
+    # all items have as or none do; mixed/tuple-unpack forms fail closed at gen_with entry.
     if len(n.labels) == 0:
         return ""
     return n.labels[idx]
@@ -292,8 +288,8 @@ def with_item_target(n: Node, idx: int) -> str:
 
 def with_mgr_ctx_ty(m: IrMod, env: Env, ctx: Node) -> str:
     ct: str = expr_type(m, env, ctx)
-    # strip_optional + guard_not_none：Optional 管理器多一条运行期判空
-    # 指令（guard_not_none），本段未建模 → fail-closed，绝不静默发错 IR。
+    # strip_optional + guard_not_none: an Optional manager adds a runtime guard_not_none
+    # instruction; unmodeled here, so fail closed rather than emit wrong IR.
     if ct.find(" | ") >= 0:
         unsup("optional with-manager type " + ct)
     if ct == "":
@@ -302,9 +298,9 @@ def with_mgr_ctx_ty(m: IrMod, env: Env, ctx: Node) -> str:
 
 
 def with_mgr_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
-    # 返回 [kind, enter_slot, enter_ret, exit_slot, exit_ret, exit_nargs, mgr_ty]：
-    #   kind = "file" / "cls"（模块内 CLASSES）/ "pm"（纯 Python 模块类）；
-    #   enter/exit_slot 是 vcall 槽号（"-1" 表示文件对象走 pa_file_close）。
+    # Returns [kind, enter_slot, enter_ret, exit_slot, exit_ret, exit_nargs, mgr_ty]:
+    #   kind = "file" / "cls" (in-module CLASSES) / "pm" (pure-Python module class);
+    #   enter/exit_slot are vcall slot numbers ("-1" means file object uses pa_file_close).
     ct: str = with_mgr_ctx_ty(m, env, ctx)
     if ct == IR_FILE:
         return ["file", "-1", IR_FILE, "-1", IR_NONE, "0", ct]
@@ -320,7 +316,7 @@ def with_mgr_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
         npos_en: int = len(cl.method_ptys[mi_en]) - 1
         npos_ex: int = len(cl.method_ptys[mi_ex]) - 1
         if npos_en > 0:
-            # bind_args 会给 __enter__ 补默认实参；未建模。
+            # bind_args would supply default arguments to __enter__; unmodeled.
             unsup("__enter__ with parameters: " + ct)
         if npos_ex < 0:
             unsup("__exit__ signature: " + ct)
@@ -349,8 +345,8 @@ def with_mgr_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
 
 
 def with_enter_ret_ty(m: IrMod, env: Env, ctx: Node) -> str:
-    # 类型推断用：as 目标的静态类型（文件对象 as f → file；类 → __enter__ 返回类型；
-    # 模块类 → 方法表返回类型）。
+    # For type inference: static type of the as target (file object -> file; class ->
+    # __enter__ return type; module class -> method table return type).
     info: list[str] = with_mgr_info(m, env, ctx)
     if info[0] == "file":
         return IR_FILE
@@ -358,16 +354,16 @@ def with_enter_ret_ty(m: IrMod, env: Env, ctx: Node) -> str:
 
 
 def with_emit_file_close(m: IrMod, f: IrFn, mgr_slot: int) -> int:
-    # emit_exit_call 的 FileClose 分支：pa_file_close + const_bool(false)
-    # （返回的 bool 在两条路径上都只发不用，指令必须发）。
+    # emit_exit_call FileClose branch: pa_file_close + const_bool(false)
+    # (the bool result is unused on both paths but the instruction must be emitted).
     e_call_rt_void(m, f, "pa_file_close", [e_load_slot(m, f, mgr_slot, IR_FILE)])
     return e_const_bool(m, f, 0)
 
 
 def with_method_ptys(imports_ctx: PyImportContext, ct: str, name: str, nargs: int) -> list[str]:
-    # with 协议方法（__exit__/__aexit__）的形参类型（不含 self），用于把
-    # None/异常名实参按动态/静态边界编码：unknown 形参收 None 单例盒，
-    # 静态 Optional[T] 等保持裸 0。
+    # Parameter types (excluding self) of with protocol methods (__exit__/__aexit__) for
+    # encoding None/exception-name args across the dynamic/static boundary: unknown params
+    # receive the None singleton box; static Optional[T] etc. keep raw 0.
     out: list[str] = []
     if nargs <= 0:
         return out
@@ -398,9 +394,9 @@ def with_method_ptys(imports_ctx: PyImportContext, ct: str, name: str, nargs: in
 
 def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
                         exit_ret: str, nargs: int, exceptional: int) -> int:
-    # emit_exit_call 的类分支：实参按 exceptional 填
-    # exc_type_name / exc_message / None；管理器槽按槽类型 load（传
-    # t_unknown 后回退槽类型）。__exit__ 返回堆值时 def_heap 进临时栈。
+    # emit_exit_call class branch: args filled by exceptional with
+    # exc_type_name / exc_message / None; manager slot loaded by its type (falls back to
+    # slot type after t_unknown). Heap __exit__ results go to the temp stack via def_heap.
     ptys: list[str] = with_method_ptys(m.imports, f.slot_ty[mgr_slot], "__exit__", nargs)
     args: list[int] = []
     i: int = 0
@@ -409,7 +405,7 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
             ts: int = e_call_rt(m, f, "pa_exc_type_name", IR_STR, [])
             if ptys[i] != "":
                 ts = coerce(m, f, ts, IR_STR, ptys[i])
-            # push_temp：进临时栈但**不进** fresh（不是新分配值）。
+            # push_temp: into the temp stack but not fresh (not a newly allocated value).
             rc_temp_push_borrowed(m, f, ts)
             args.append(ts)
         elif exceptional == 1 and i == 1:
@@ -425,8 +421,9 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
             args.append(nv)
         i += 1
     if exceptional == 1:
-        # emit_exit_call：__exit__ 可以自行抛出并捕获异常。先提取参数，
-        # 再让原异常进入独立作用域（返回的 str 是新建堆串，直接释放）。
+        # emit_exit_call: __exit__ may throw and catch exceptions itself. Extract args
+        # first, then move the original exception into its own scope (returned str is a fresh
+        # heap string, released directly).
         ev0: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
         rc_dec(m, f, ev0)
     argv: list[int] = []
@@ -446,7 +443,7 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
 
 def with_save_info(f: IrFn, mgr_slot: int, exit_slot: int, exit_ret: str,
                    exit_nargs: int) -> None:
-    # clean_push 之后把本项的清理信息填到栈顶（早退路径 emit_cleanup_exits 用）。
+    # After clean_push, store this item's cleanup info at the stack top (used by early-exit emit_cleanup_exits).
     entry: CleanupEntry = f.cleanups[-1]
     entry.manager = mgr_slot
     entry.exit_slot = exit_slot
@@ -615,7 +612,7 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     store_tmp_slot(m, f, ms, mgr, mgr_ty)
     en_ret: str = info[2]
     if kind == "file":
-        # File 分支：as f 绑定的是文件对象本身（不是 __enter__ 结果）。
+        # File branch: as f binds the file object itself, not the __enter__ result.
         if tgt != "":
             gen_assign_to(m, f, env, with_name_node(tgt), mgr, mgr_ty)
     else:
@@ -626,12 +623,12 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
             rc_temp_push(m, f, ev)
         if tgt != "":
             gen_assign_to(m, f, env, with_name_node(tgt), ev, en_ret)
-    # Lowerer::push_handler + setjmp_handler（原语段提供）：
-    # e_push_handler 会置 IrFn.has_handlers=1（asm 的 setjmp handler-hazard
-    # 槽不提升判据），handler 槽按槽号顺序分配（IR 逐字节）。
+    # Lowerer::push_handler + setjmp_handler (from primitive shard):
+    # e_push_handler sets IrFn.has_handlers=1 (used by asm's setjmp handler-hazard slot
+    # promotion check); handler slots are allocated in slot order (byte-exact IR).
     hs: int = e_push_handler(m, f)
     sj: int = e_setjmp_handler(m, f, hs)
-    # 块创建顺序 = body → land → end（在 body 内容之前）。
+    # Block creation order: body -> land -> end (before body contents).
     body: int = fn_new_block(f, "with.body")
     land: int = fn_new_block(f, "with.land")
     endb: int = fn_new_block(f, "with.end")
@@ -654,9 +651,9 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
     if kind == "file":
-        # FileClose landing pad：pa_file_close（返回值只发不用，不发
-        # branch）+ 直接 pa_exc_reraise（pending_exc 重抛；不是活跃异常域的
-        # pa_reraise，后者会报 "No active exception to reraise"）。
+        # FileClose landing pad: pa_file_close (result emitted but unused, no branch) +
+        # direct pa_exc_reraise (rethrows pending_exc; not pa_reraise for active exception
+        # scope, which would report "No active exception to reraise").
         with_emit_file_close(m, f, ms)
         e_call_rt_void(m, f, "pa_exc_reraise", [])
         end_unreachable(f)
@@ -709,15 +706,15 @@ def ty_sort_desc_d(scope_ctx: PyImportContext, t: str, depth: int) -> str:
     if ty_is_tuple_ty(t) == 1:
         ets: list[str] = scope_ctx.semantic.types.tuple_elements(t)
         if len(ets) == 2 and ets[1] == "...":
-            # 变长 tuple：按 list 形态编码（'l' + 元素描述）。
+            # Variadic tuple encodes like a list ('l' + element descriptor).
             sub2: str = ty_sort_desc_d(scope_ctx, ets[0], depth + 1)
             if sub2 == "":
                 return ""
             return "l" + sub2
         if not ets:
-            # 裸/空 tuple：按变长形态（'l' + unknown 的 'x'）。
+            # Bare/empty tuple uses the variadic form ('l' + 'x' for unknown).
             return "lx"
-        # backend：tuple 描述串 = "t" + 元素个数（1 字节原始值）+ 各元素描述。
+        # Backend tuple descriptor: "t" + element count (1 raw byte) + each element descriptor.
         s: str = "t" + chr(len(ets))
         i: int = 0
         while i < len(ets):
@@ -727,13 +724,13 @@ def ty_sort_desc_d(scope_ctx: PyImportContext, t: str, depth: int) -> str:
             s += d
             i += 1
         return s
-    # 定宽整数/类/bytes/unknown 等：default 编码 x（机器字比较）。
+    # Fixed-width ints/classes/bytes/unknown etc.: default encoding x (machine-word compare).
     return "x"
 
 
 def sorted_norm_ty(st: str) -> str:
-    # sorted(str)/sorted(unknown) 的排序输入类型 = seq_as_list
-    # 物化后的 list[str]/list[unknown]（其余类型原样）。
+    # Sort input type for sorted(str)/sorted(unknown) = list[str]/list[unknown] after
+    # seq_as_list materialization (other types unchanged).
     if st == "bytes" or ty_is_range_ty(st):
         return "list[int]"
     if st == IR_STR:
@@ -744,8 +741,8 @@ def sorted_norm_ty(st: str) -> str:
 
 
 def sorted_src_value(m: IrMod, f: IrFn, env: Env, arg: Node, st: str) -> int:
-    # sorted 输入求值：str/unknown 先物化成 list（新堆 list 进临时栈）；其余沿用
-    # lower_set.sorted_input_val（set → keys 列表）。
+    # sorted input evaluation: str/unknown materialize to a list first (new heap list into
+    # temp stack); others reuse lower_set.sorted_input_val (set -> keys list).
     if st == "bytes" or ty_is_range_ty(st):
         bv: int = gen_expr(m, f, env, arg)
         conv: str = "pa_bytes_to_list" if st == "bytes" else "pa_range_to_list"

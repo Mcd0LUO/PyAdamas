@@ -1,54 +1,10 @@
-# ── T-OPT：字典融合（C++ cpp-final:src/opt/dict_bump.cpp + cpp-final:src/opt/dict_fuse.cpp 的 pa 移植）──
-#
-# 移植来源与槽位（cpp-final:src/opt/opt.cpp 的 PASS-ORDER 契约）：
-#   #11 fuse_dict_bump    `d[k] = d.get(k, def) + delta` 计数器融合（dict_bump.cpp）
-#   #12 fuse_dict_tryget  contains+get 双查找融合（dict_fuse.cpp 的 fuse_dict_tryget）
-#   #15 fuse_dict_tryget#2 第二次调度：promote_globals(#14) 把 global 变槽后才可能命中
-#                         （融合器 same_slot 只认 load.slot）。pa 侧按 opt_pipe 槽位顺序
-#                         第 12/15 两槽都调度同一个 "dict_tryget" pass。
-#
-# 逐行对应关系（本文件三个变换 = C++ 两个 pass）：
-#   dh_bump_function   = fuse_dict_bump（#11，同块紧邻 7 条 -> pa_dict_bump）
-#   dh_tryget_function = fuse_dict_tryget 第一段（contains+get -> try_get + 借用值槽，
-#                        #12/#15）
-# dh_count_function = dict_fuse.cpp 的 fuse_dict_count（try_get 菱形 -> bump；
-#                        C++ fuse_dict_tryget 尾部调用它，pa 同口径：一个 pass 含两段）
-#
-# 判据全部是结构性的（C++ 注释逐条照搬，不认源码/名字）：
-#   * bump：dict/key 比**槽号**不比 vreg（中间重新 load 了槽）；get.dst/add.dst 只被这
-#     几条读写；add 值类型 int/unknown；值 retain（RcInc/RcIncUnknown）可选 -> 6/7 条。
-#   * tryget：contains 之后到分支、分支入口到 get 之间全是纯指令（不得有调用/存储改变
-#     dict）；真块唯一前驱是分支块且 F!=T；dict/key 同槽（或同 load.global 下标）。
-#   * count：菱形两支各一次 dict_set（then 值 = load.slot S + delta，else 值 = 常量）；
-#     值静态类型 int（i64 回绕）、键类型 str/int/bool（内建哈希，无用户 dunder 副作用）；
-#     菱形内除唯一 dict_set 外只允许纯指令 + 对键的 RcInc；两支 vreg 块外无使用者；
-#     值槽 S 全函数只有 T 内那一条 load（不写、无第二处读）。
-#
-# §文本层口径（与 inline / ifconv 同约定）：
-#  1) 新 vreg 从 ir_func_vreg_count(f) 起（= C++ fn.vreg_ty.size()；单 pass oracle 的
-#     ’t’ 模式把 vreg_ty 截到文本口径后逐字节一致，真正 -O2 的幽灵 vreg 差是 M2 已知
-#     缺口，同 inline）。
-#  2) 新槽（tryget 的借用值槽）：C++ fn.new_slot(get.ty) 追加 slot_ty；文本 slots 行
-#     对 null 类型显示 type_name(nullptr)="unknown"，这里同口径（get.typ=="" -> "unknown"）。
-#  3) **DictTryGet 的 idx（值槽）文本不可表示**：C++ Inst::text() 只打印 call.rt 名字+
-#     实参，不打印 idx。canonical -O0 输入不含 DictTryGet（只由 #12 产生），所以 count
-#     不能读 call.idx，改为从 then 臂形状反推 S =「值 = load.slot S + delta」里 load 的
-#     槽号，再做 C++ 同款守卫（S 全函数只有这一条 load、无 store；臂内 load.slot S 唯一）。
-#     对 pa/C++ 管线自产的 IR，反推值 == call.idx（tryget 就是把该 get 改成 load.slot S），
-#     逐字节等价；只有「外部手写 try_get 且值槽对不上」的输入会与 C++ 判据不同（管线不产生）。
-#  4) 类型文本判据：int 判 "; int" 注解（无类型注解 = C++ null TypePtr -> 拒绝）；dict 值
-#     类型 = "dict[K, int]" 的第二个顶层参数；键 = "str"/"int"/"bool"。
-#  5) has_handlers（count 门禁）文本不可见，用 ir_optmeta.ir_func_has_handlers（启发式，
-# 与各 pass 同口径）。
-#
-# 依赖与拼接顺序（tools/selfhost_manifest.py 的 opt 组）：ir_model + ir_optmeta 之后、
-# opt_pipe.py 之前；只被 pa_compiler 的 --opt= 调用（默认路径零调用、产物逐字节不变）。
-# DictBump 走普通 ABI（asm_emit.py 选择 str 键快入口），DictTryGet
-# 独立编组见 asm_sort.py；后者还需把 idx 对应的栈槽地址传给运行时。
+# Dict fusion passes:
+#   - dict_bump: fuse contiguous d[k] = d.get(k, def) + delta into pa_dict_bump.
+#   - dict_tryget: fuse contains+get into pa_dict_try_get with a borrowed value
+#     slot, then fuse try_get diamonds into pa_dict_bump.
+# Text IR omits DictTryGet's writeback slot, so diamond fusion recovers it from
+# the unique load.slot in the then arm and verifies no other access exists.
 
-# 统计：[transformed, 0, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
-
-# canonical IR 文本里的运行时符号名（cpp-final:src/ir/rtfn_names.h）。
 DH_RT_GET_OR: str = "pa_dict_get_or"
 DH_RT_DICT_SET: str = "pa_dict_set"
 DH_RT_RC_INC: str = "pa_rc_inc"
@@ -58,41 +14,32 @@ DH_RT_DICT_GET: str = "pa_dict_get"
 DH_RT_TRY_GET: str = "pa_dict_try_get"
 DH_RT_BUMP: str = "pa_dict_bump"
 
-# parse_count_arm 前缀允许的指令（C++ switch 的 LoadSlot/LoadGlobal/ConstInt/ConstFloat/
-# ConstStr/ConstNone/Mov 六类；Bin 族单独判形状）。
 DH_ARM_STRAIGHT_OPS: list[str] = ["load.slot", "load.global", "const.int",
                                   "const.float", "const.str", "const.none", "mov"]
 
-# dict_fuse.cpp pure_op 的文本面（LoadSlot/LoadGlobal/Const*/Mov + Bin/Un/Cmp/Convert/Len）。
 DH_PURE_OPS: list[str] = ["load.slot", "load.global", "const.int", "const.float",
                           "const.str", "const.none", "mov", "convert", "len"]
 
 DH_INT64_MAX: int = 9223372036854775807
 
 
-# ── 文本分析小工具 ────────────────────────────────────────────────
-# call.rt 的运行时符号名（args 形如 "pa_dict_set(%1, %2, %3)"）。
 def dh_rt_name(ins: IRInst) -> str:
     return ins.operands.symbol
 
 
 
 
-# load.slot / store.slot / slot.addr 的槽号（args 第一段 "sN"）；非槽指令返回 -1。
 def dh_mem_slot(ins: IRInst) -> int:
     return ins.operands.slot
 
 
-# load.global 的全局号（args "gN"）；非 load.global 返回 -1。
 def dh_global_idx(ins: IRInst) -> int:
     return ins.operands.global_id
 
 
 
 
-# int64 双补回绕（C++ static_cast<int64_t>(uint64_t - uint64_t)）。
-# 宿主 Python 是任意精度：差可能落在 [-2^64+1, 2^64-1]，越界时补/减 2^64
-# （2^64 = MAX+MAX+2，避免 18446744073709551616 这种超 i64 字面量）。
+# Wrap to signed 64-bit (split 2^64 to avoid overflowing i64 literals).
 def dh_wrap_i64(v: int) -> int:
     if v > DH_INT64_MAX:
         return v - DH_INT64_MAX - DH_INT64_MAX - 2
@@ -101,8 +48,6 @@ def dh_wrap_i64(v: int) -> int:
     return v
 
 
-# vreg 是否由 load.slot 定义：返回槽号，否则 -1（C++ dict_bump/dict_fuse 的 slot_of）。
-# 逐条照 C++ 的扫法：扫全函数，遇到 "dst==v 且 op==load.slot" 才返回；其余 dst 命中忽略。
 def dh_slot_of(f: IRFunc, v: int) -> int:
     if v < 0:
         return -1
@@ -118,7 +63,6 @@ def dh_slot_of(f: IRFunc, v: int) -> int:
     return -1
 
 
-# vreg 是否由 load.global 定义：返回全局号，否则 -1（C++ dict_fuse 的 global_of）。
 def dh_global_of(f: IRFunc, v: int) -> int:
     if v < 0:
         return -1
@@ -134,7 +78,6 @@ def dh_global_of(f: IRFunc, v: int) -> int:
     return -1
 
 
-# dict_bump 的 same_slot：只看槽（x==y 直接真）。
 def dh_same_slot_only(f: IRFunc, x: int, y: int) -> bool:
     if x == y:
         return True
@@ -145,7 +88,6 @@ def dh_same_slot_only(f: IRFunc, x: int, y: int) -> bool:
     return False
 
 
-# dict_fuse 的 same_slot：先比槽，再比「同下标 load.global」；x==y 直接真。
 def dh_same_slot(f: IRFunc, x: int, y: int) -> bool:
     if x == y:
         return True
@@ -160,7 +102,6 @@ def dh_same_slot(f: IRFunc, x: int, y: int) -> bool:
     return False
 
 
-# C++ is_int_or_unknown：null(无注解) / int / bool / Unknown 家族（union 显示含 " | "）。
 def dh_int_or_unknown(t: str) -> bool:
     if t == "":
         return True
@@ -169,7 +110,6 @@ def dh_int_or_unknown(t: str) -> bool:
     return ir_find_sub(t, " | ") >= 0
 
 
-# C++ dict_fuse pure_op：纯指令（不改 dict、不抛、不分配）。
 def dh_pure_op(ins: IRInst) -> bool:
     op: str = ins.op
     if ir_op_in(DH_PURE_OPS, op) == 1:
@@ -183,7 +123,7 @@ def dh_pure_op(ins: IRInst) -> bool:
     return False
 
 
-# 只数显式 jump/branch 出边（fallthrough 不计；branch 两目标相同计两次）。
+# Explicit jump/branch edges only; branch to the same target counts twice.
 def dh_pred_counts(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     preds: list[int] = ir_zero_list(nb)
@@ -207,7 +147,6 @@ def dh_pred_counts(f: IRFunc) -> list[int]:
     return preds
 
 
-# C++ vreg_used_outside_block：v 是否在块 bi 之外被读（a/b/c/args；不含 dst）。
 def dh_used_outside_block(f: IRFunc, v: int, bi: int) -> bool:
     if v < 0:
         return False
@@ -227,7 +166,6 @@ def dh_used_outside_block(f: IRFunc, v: int, bi: int) -> bool:
     return False
 
 
-# 每 vreg 的静态类型文本（C++ fn.vreg_ty 的文本面；无注解 = ""）。
 def dh_vreg_tys(f: IRFunc, nv: int) -> list[str]:
     vt: list[str] = []
     i: int = 0
@@ -247,8 +185,7 @@ def dh_vreg_tys(f: IRFunc, nv: int) -> list[str]:
     return vt
 
 
-# C++ only_used_by 的 (块号, 块内下标) 版本：allowed 里的指令是唯一允许读写 v 的位置
-# （身份比较在 pa 子集里不可用，改用位置集合表达「allowed[] 指针表」）。
+# True iff v is only defined/used at instruction indices in pos within block bi.
 def dh_pos_in(pos: list[int], p: int) -> int:
     for item in pos:
         if item == p:
@@ -280,7 +217,6 @@ def dh_only_used_by(f: IRFunc, v: int, bi: int, pos: list[int]) -> bool:
     return True
 
 
-# dict[K, V] 的 V 是否 int（C++ TyKind::Dict + sub[1] kind Int）。
 def dh_dict_val_is_int(t: str) -> bool:
     if len(t) < 7 or not t.startswith("dict["):
         return False
@@ -292,7 +228,6 @@ def dh_dict_val_is_int(t: str) -> bool:
     return parts[1] == "int"
 
 
-# ── #11 fuse_dict_bump（C++ dict_bump.cpp 逐行）──────────────────────
 def dh_bump_function(f: IRFunc) -> int:
     changed: int = 0
     bi: int = 0
@@ -305,8 +240,7 @@ def dh_bump_function(f: IRFunc) -> int:
             ld1: IRInst = ins[i + 2]
             ld2: IRInst = ins[i + 3]
             inck: IRInst = ins[i + 4]
-            # 「值的 retain」可选：值类型 unknown 时 RcIncUnknown，int 时没有
-            # （int 不持有引用；dict.get 缺省值推断后计数器值类型就是 int）。
+            # Optional value retain (present for unknown values, absent for unboxed ints).
             incv_i: int = -1
             set_i: int = i + 5
             if i + 6 < len(ins):
@@ -355,7 +289,6 @@ def dh_bump_function(f: IRFunc) -> int:
             if not match:
                 i += 1
                 continue
-            # get.dst / add.dst 只被允许集合里的指令读写（C++ only_used_by）。
             allowed: list[int] = [i, i + 1, i + 2, i + 3, i + 4, set_i]
             if incv_i >= 0:
                 allowed.append(incv_i)
@@ -365,7 +298,7 @@ def dh_bump_function(f: IRFunc) -> int:
             if not dh_only_used_by(f, add.dst, bi, allowed):
                 i += 1
                 continue
-            # 保留 ld1/ld2：它们定义了 bump 要用的 dict/key vreg。
+            # Keep ld1/ld2 because pa_dict_bump consumes their dst vregs.
             bump: IRInst = ir_void_runtime(DH_RT_BUMP, [ld1.dst, ld2.dst, get.uses[2], add.uses[1]])
             ins[i] = ld1
             ins[i + 1] = ld2
@@ -384,7 +317,6 @@ def dh_bump_function(f: IRFunc) -> int:
     return changed
 
 
-# ── #12/#15 fuse_dict_tryget 第一段（C++ dict_fuse.cpp 的 fuse_dict_tryget 前半）──
 def dh_tryget_function(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
@@ -414,7 +346,6 @@ def dh_tryget_function(f: IRFunc) -> int:
             bi += 1
             continue
         cond: int = br.uses[0]
-        # 从 branch 前一条向前找「dst==cond 的 contains 调用」（C++ 同向扫法）。
         ci: int = -1
         i: int = len(ins) - 2
         while i >= 0:
@@ -427,7 +358,7 @@ def dh_tryget_function(f: IRFunc) -> int:
         if ci < 0:
             bi += 1
             continue
-        # contains 到分支之间必须全是纯指令（不得有调用/存储改变 dict）。
+        # Only pure ops may lie between contains and branch so the dict cannot mutate.
         tail_pure: bool = True
         k: int = ci + 1
         while k + 1 < len(ins):
@@ -467,8 +398,7 @@ def dh_tryget_function(f: IRFunc) -> int:
         if not dh_same_slot(f, cont.uses[1], getx.uses[1]):
             bi += 1
             continue
-        # 新借用值槽：C++ fn.new_slot(get.ty) + slot_owned=false；文本只保留类型
-        # （null -> "unknown"，与 type_name(nullptr) 一致）。
+        # Borrowed value slot; empty type becomes "unknown".
         slot_ty: str = getx.typ
         if slot_ty == "":
             slot_ty = "unknown"
@@ -486,10 +416,7 @@ def dh_tryget_function(f: IRFunc) -> int:
     return changed
 
 
-# ── dict_fuse.cpp 的 fuse_dict_count（try_get 菱形 -> bump）────────
-# 返回 [ok, set_i, cval, S]：ok=0 拒绝；S 只有 then 臂给出（else 臂回 -1）。
-# 与 C++ parse_count_arm 的唯一差别：S 不来自 call.idx（文本不可见），而在 then 臂
-# 形状里反推（值 = load.slot S + delta），随后按 C++ 同款守卫复核（见文件头 3）。
+# Returns [ok, set_pos, const_val, slot]; slot is only populated for the then arm.
 def dh_parse_arm(f: IRFunc, arm: list[IRInst], vt: list[str], has: list[int],
                  vals: list[int], is_then: int) -> list[int]:
     n: int = len(arm)
@@ -500,19 +427,18 @@ def dh_parse_arm(f: IRFunc, arm: list[IRInst], vt: list[str], has: list[int],
             len(set_ins.uses) == 3):
         return [0, 0, 0, -1]
     v: int = set_ins.uses[2]
-    # 值静态类型必须是 i64 int（bump 命中用 i64 加法；null 类型 C++ 也拒绝）。
+    # Value must be statically int (bump hit path uses i64 addition).
     if v < 0 or v >= len(vt):
         return [0, 0, 0, -1]
     if vt[v] != "int":
         return [0, 0, 0, -1]
-    # 前缀：只允许纯加载/常量/Mov 与对键的 RcInc；then 臂唯一允许的 Bin 是值 add。
     old_pos: int = -1
     add_v: int = -1
     i: int = 0
     while i < n - 2:
         inx: IRInst = arm[i]
         if inx.op == "call.rt" and dh_rt_name(inx) == DH_RT_RC_INC and len(inx.uses) == 1:
-            # 只允许对键的 RcInc（键 load 可能在臂内，也可能在 C）。
+            # Allow only RcInc on a value defined earlier in this arm.
             a: int = inx.uses[0]
             key_ok: bool = False
             j: int = 0
@@ -530,7 +456,6 @@ def dh_parse_arm(f: IRFunc, arm: list[IRInst], vt: list[str], has: list[int],
         if len(op) >= 4 and op.startswith("bin."):
             is_bin = True
         if is_bin:
-            # then 臂唯一的 Bin：值 = 旧值 + 常量（后面再校验形状）。
             if is_then == 0 or inx.dst != v:
                 return [0, 0, 0, -1]
         elif ir_op_in(DH_ARM_STRAIGHT_OPS, op) == 0:
@@ -546,7 +471,6 @@ def dh_parse_arm(f: IRFunc, arm: list[IRInst], vt: list[str], has: list[int],
         return [1, n - 2, vals[v], -1]
     if add_v == -1:
         return [0, 0, 0, -1]
-    # 找 add（C++: for i; i+2<n; 首个 dst==add_v 的指令）。
     ai: int = -1
     i = 0
     while i + 2 < n:
@@ -563,7 +487,6 @@ def dh_parse_arm(f: IRFunc, arm: list[IRInst], vt: list[str], has: list[int],
         return [0, 0, 0, -1]
     if len(add.uses) != 2:
         return [0, 0, 0, -1]
-    # 一个操作数是臂内 load.slot（旧值），另一个是常量（const.int 定义）。
     old_v: int = -1
     cst_v: int = -1
     old_pos = -1
@@ -593,7 +516,7 @@ def dh_parse_arm(f: IRFunc, arm: list[IRInst], vt: list[str], has: list[int],
         return [0, 0, 0, -1]
     if has[cst_v] == 0:
         return [0, 0, 0, -1]
-    # S = 旧值 load 的槽号；C++ 的「臂内 load.slot S 唯一」= 这里扫前缀计数必须为 1。
+    # Recover borrowed slot S and require it to be loaded exactly once in the arm.
     s: int = dh_mem_slot(arm[old_pos])
     if s < 0:
         return [0, 0, 0, -1]
@@ -617,7 +540,6 @@ def dh_count_function(f: IRFunc) -> int:
     preds: list[int] = dh_pred_counts(f)
     nv: int = ir_func_vreg_count(f)
     vt: list[str] = dh_vreg_tys(f, nv)
-    # 函数内所有 ConstInt：dst -> imm（C++ count_int_consts，last-wins）。
     has: list[int] = ir_zero_list(nv)
     vals: list[int] = ir_zero_list(nv)
     bi: int = 0
@@ -655,7 +577,6 @@ def dh_count_function(f: IRFunc) -> int:
         if preds[T] != 1 or preds[F] != 1:
             ci += 1
             continue
-        # try_get 必须是 branch 前一条，且结果只给 branch 用。
         call: IRInst = C.insts[cn - 2]
         if not (call.op == "call.rt" and dh_rt_name(call) == DH_RT_TRY_GET and
                 len(call.uses) == 2 and len(br.uses) >= 1 and call.dst == br.uses[0]):
@@ -669,7 +590,7 @@ def dh_count_function(f: IRFunc) -> int:
         if not dh_dict_val_is_int(vt[a0]):
             ci += 1
             continue
-        # 键类型：内建原语（str/int/bool），无用户 dunder 副作用。
+        # Primitive keys only (str/int/bool) to avoid user dunder side effects.
         if a1 < 0 or a1 >= len(vt):
             ci += 1
             continue
@@ -677,7 +598,6 @@ def dh_count_function(f: IRFunc) -> int:
         if kty not in ("str", "int", "bool"):
             ci += 1
             continue
-        # cond 只被 branch 使用（只查块外；块内不查）。
         cond: int = call.dst
         if dh_used_outside_block(f, cond, ci):
             ci += 1
@@ -707,7 +627,7 @@ def dh_count_function(f: IRFunc) -> int:
             ci += 1
             continue
         s: int = ta[3]
-        # 值槽 S 不得在别处读写（删掉 try_get 后不能再有人读那个借用槽）。
+        # Borrowed slot S must not be accessed outside the then arm.
         slot_ok: bool = True
         bj: int = 0
         while bj < nb and slot_ok:
@@ -728,7 +648,7 @@ def dh_count_function(f: IRFunc) -> int:
         if not slot_ok:
             ci += 1
             continue
-        # 两支里的 RcInc 只允许对键（bump 借键、不消费引用）。
+        # RcInc in either arm may only retain the key (bump borrows the key).
         rc_ok: bool = True
         pas: int = 0
         while pas < 2 and rc_ok:
@@ -749,7 +669,6 @@ def dh_count_function(f: IRFunc) -> int:
             continue
         tset: IRInst = TB.insts[ta[1]]
         fset: IRInst = FB.insts[fa[1]]
-        # 两支的 dict/key 必须是 try_get 的同一位置（槽或全局）。
         if not dh_same_slot(f, tset.uses[0], a0):
             ci += 1
             continue
@@ -762,7 +681,7 @@ def dh_count_function(f: IRFunc) -> int:
         if not dh_same_slot(f, fset.uses[1], a1):
             ci += 1
             continue
-        # 两支里定义的 vreg 不得在块外使用（块会被清空）。
+        # Definitions in either arm must not escape (both blocks are emptied).
         defs_ok: bool = True
         pas = 0
         while pas < 2 and defs_ok:
@@ -782,7 +701,7 @@ def dh_count_function(f: IRFunc) -> int:
         if not defs_ok:
             ci += 1
             continue
-        # 变换：pre = def - delta（按 2^64 回绕：bump 未命中插入 pre+delta = def）。
+        # pre = default - delta (mod 2^64), so miss inserts pre + delta == default.
         pre: int = dh_wrap_i64(fa[2] - ta[2])
         vpre: int = nv
         cpre: IRInst = ir_make("const.int", vpre, "int", [], pre, 0)
@@ -811,16 +730,19 @@ def dh_count_function(f: IRFunc) -> int:
     return changed
 
 
-# fuse_dict_tryget 整体（C++ 同函数：第一段改写 -> 尾部 fuse_dict_count）。
-# 返回 [tryget_n, count_n]。
+# Returns [tryget_n, count_n].
 def dh_tryget_and_count(f: IRFunc) -> list[int]:
     n1: int = dh_tryget_function(f)
     n2: int = dh_count_function(f)
     return [n1, n2]
 
 
-# ── pass 入口（ir_run_pass dispatch）────────────────────────────────
 def opt_pass_dict_bump(m: IRModule) -> list[int]:
+    """Fuse dict lookup-and-increment sequences into direct bump calls.
+
+    Mutates ``m`` in place and updates ``m.stats.dict_bump``. Returns
+    ``[transformed, 0, 0, changed_funcs]``; preserves existing RC semantics.
+    """
     transformed: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -836,6 +758,11 @@ def opt_pass_dict_bump(m: IRModule) -> list[int]:
 
 
 def opt_pass_dict_tryget(m: IRModule) -> list[int]:
+    """Fuse dict membership-plus-lookup sequences into try-get operations.
+
+    Mutates ``m`` in place and updates ``m.stats.dict_tryget``. Returns
+    ``[tryget_n, count_n, 0, changed_funcs]``; preserves existing RC semantics.
+    """
     tryget_n: int = 0
     count_n: int = 0
     changed_funcs: int = 0
@@ -853,7 +780,6 @@ def opt_pass_dict_tryget(m: IRModule) -> list[int]:
     return [tryget_n, count_n, 0, changed_funcs]
 
 
-# 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
 def opt_dict_bump_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_dict_bump(m)
@@ -866,7 +792,6 @@ def opt_dict_tryget_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-# 报告（--opt=dict_bump / --opt=dict_tryget / --opt-report 时由 opt_report 调用）。
 def opt_dict_bump_report(stats: OptStats) -> str:
     return ("opt=dict_bump fused=" + str(stats.dict_bump[0]) + " changed_funcs=" +
             str(stats.dict_bump[3]))

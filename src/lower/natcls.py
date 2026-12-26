@@ -1,30 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_natcls.py —— T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）
-# 的构造/方法/属性/模块函数数据表与降级（stage0 lower/module + lower/method 的 rt 直调口径）。
-# 顺序契约：lower_pymodcls.py → lower_natcls.py → lower_expr.py（各 harness 用显式文件列表按序 cat，
-# 禁止 glob 排序）；本段只用 lower_ir/lower_base/lower_native 的发射原语与 mod_* 表，被
-# lower_expr/lower_expr2/lower_op/lower_call/lower_print/lower_base(调用期)/asm_analysis 调用。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ── T-COV：原生模块类（B04 余项：datetime/pathlib/re/collections.deque）──────────
-# 背景：网关（lower_native.py）只建模 native 模块的**标量函数/常量**；模块类机器
-# （lower_pymodcls.py）建模的是**纯 Python 源模块**的类（vcall 槽）。原生类在 stage0 走
-# 另一条口径（src/lower/module/import*.cpp + cpp-final:src/lower/method/method_native.cpp +
-# method_misc.cpp 的 lower_method_regex/lower_method_match）：构造/方法都是**直调 rt 符号**
-# （call.rt pa_date_new / pa_datetime_field / pa_path_* / pa_re_*），静态类型文本 =
-# stage0 type_name（datetime / timedelta / pathlib.Path / re.Pattern / re.Match /
-# collections.deque）。本段把这些表搬成运行期数据表（零逐模块特判），IR 形态全部按
-# stage0 -O0 实测逐字节口径发射：
-#   * 构造 = 实参按签名 coerce（int→int 无指令）+ 缺省 const 补全 + call.rt + push_temp；
-#   * 方法 = 接收者先求值，再实参（+ 常量尾参如 weekday 的 field 序号 / re 的 mode），
-#     返回堆值 push_temp（stage0 的临时栈口径，不是 fresh）；
-#   * 属性 = 专用 rt getter（pa_datetime_field(recv, idx) / pa_path_name(recv) / ...），
-#     堆返回 push_temp；
-#   * 模块级函数（re.compile/search/sub.../datetime.now）= 实参 + 缺省 const + 常量尾参。
-# 所有形态不匹配一律 fail-closed 并归因「原生模块类未建模」：不猜类型、不静默错值。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Native module classes (datetime/pathlib/re/collections.deque/random.Random).
+# Constructors, methods, and getters emit direct runtime calls (push_temp on heap returns).
+# Unmatched shapes fail closed.
 
-# 类表行：mod|Cls|IR 类型文本（stage0 type_name）
-#   date/datetime 共用 TyKind::DateTime -> 文本都是 datetime；timedelta 独立。
+# Row: mod|Cls|ir_type. date and datetime share IR type "datetime".
 NAT_CLS: list[str] = [
     "datetime|date|datetime",
     "datetime|datetime|datetime",
@@ -33,30 +12,24 @@ NAT_CLS: list[str] = [
     "re|Pattern|re.Pattern",
     "re|Match|re.Match",
     "collections|deque|collections.deque",
-    # random.Random（原生类；构造器 + 6 个实例方法）。运行期对象是
-    # TyKind::Random（RC 堆），方法都是 rt 直调（pa_random_*），接收者即
-    # 实例指针 —— 不用全局 rng（模块级 random.* 才是全局 rng）。
+    # random.Random is an RC heap instance with direct pa_random_* calls (not global RNG).
     "random|Random|random.Random",
 ]
 
-# 构造表行：mod|Cls|rt 符号|kind|形参类型(逗号)|缺省(const 编码，空=必填)|从-import 全局类型文本
-#   kind 0 = 普通定参（实参先求值/coerce，缺省补 const.int 0）；
-#   kind 1 = datetime.timedelta 的单位换算装配（7 个 const 0 先发，再实参/关键字，
-#            最后 days/micros/secs 的 mul+add，call 只吃 3 个归一化 int）；
-#   kind 2 = collections.deque（maxlen const 0 先发；kwargs maxlen；实参 [iterable[, maxlen]]；
-#            iterable 给定走 pa_deque_from_list，否则 pa_deque_new）。
+# Row: mod|Cls|rt_sym|kind|param_types|defaults|import_global_type
+# kind 0: fixed args; kind 1: timedelta unit normalization;
+# kind 2: deque([iterable[, maxlen]]) via pa_deque_from_list or pa_deque_new.
 NAT_CTOR: list[str] = [
     "datetime|date|pa_date_new|0|int,int,int||func(int, int, int) -> datetime",
     "datetime|datetime|pa_datetime_new|3|int,int,int,int,int,int|,,,i0,i0,i0|func(int, int, int, int=?, int=?, int=?) -> datetime",
     "datetime|timedelta|pa_timedelta_new|1|||func(int=?, int=?, int=?, int=?, int=?, int=?, int=?) -> timedelta",
     "pathlib|Path|pa_path_new|0|str||func(str) -> pathlib.Path",
     "collections|deque||2|||func() -> collections.deque",
-    # random.Random(seed=INT64_MIN 哨兵)。缺省 seed 用 INT64_MIN（时间播种）。
+    # Default seed uses INT64_MIN sentinel (time-based seeding).
     "random|Random|pa_random_new|0|int|i-9223372036854775808|func(int=?) -> random.Random",
 ]
 
-# 方法表行：mod|Cls|方法名|rt 符号|形参类型(逗号；i=int s=str o=原样 b=bytes；后缀 ?=可选 int 缺省 0)|返回类型|push_temp|常量尾参
-#   特殊形态（kwargs / 变长 / 归一化）由 natcls_meth_gen 内的专门分支处理，不进本表。
+# Row: mod|Cls|method|rt_sym|param_types(i/s/o/b; ?=opt int 0)|ret_ty|push_temp|tail_const
 NAT_METH: list[str] = [
     "datetime|date|isoformat|pa_datetime_isoformat||str|1|",
     "datetime|date|strftime|pa_datetime_strftime|s|str|1|",
@@ -86,16 +59,13 @@ NAT_METH: list[str] = [
     "re|Match|end|pa_re_end|i?|int|0|",
     "re|Match|span|pa_re_span|i?|tuple[int, int]|1|",
     "re|Match|expand|pa_re_expand|s|str|1|",
-    # random.Random 的实例方法（接收者 = 实例，不是全局 rng）。
-    # random()/randint()/uniform()/shuffle() 是普通定参直调；
-    # seed() 的缺省是 INT64_MIN 哨兵、choice() 的返回类型按实参特化
-    # （str 先转 list）—— 两者走 rnd_meth_gen 的专门分支，不进本表。
+    # seed() (INT64_MIN default) and choice() (arg-specialized return) use rnd_meth_gen.
     "random|Random|random|pa_random_next||float|0|",
     "random|Random|randint|pa_random_randint|i,i|int|0|",
     "random|Random|uniform|pa_random_uniform|f,f|float|0|",
 ]
 
-# 属性表行：mod|Cls|属性|rt 符号|返回类型|push_temp|常量尾参
+# Row: mod|Cls|attr|rt_sym|ret_ty|push_temp|tail_const
 NAT_ATTR: list[str] = [
     "datetime|date|year|pa_datetime_field|int|0|#0",
     "datetime|date|month|pa_datetime_field|int|0|#1",
@@ -117,11 +87,10 @@ NAT_ATTR: list[str] = [
     "re|Pattern|groups|pa_re_pattern_groups|int|0|",
     "re|Match|lastindex|pa_re_lastindex|int|0|",
     "re|Match|lastgroup|pa_re_lastgroup|str|1|",
-    # T-COV B04：deque.maxlen（stage0 method_native.cpp 的 DequeMaxlen）。
     "collections|deque|maxlen|pa_deque_maxlen|int|0|",
 ]
 
-# 模块级函数行：mod|成员|rt 符号|形参类型(逗号；见上；支持 i0=可选 int 缺省 0)|返回类型|常量尾参
+# Row: mod|member|rt_sym|param_types(i0=opt int 0)|ret_ty|tail_const
 NAT_MODFN: list[str] = [
     "datetime|now|pa_datetime_now||datetime|#0",
     "datetime|today|pa_datetime_now||datetime|#1",
@@ -136,15 +105,12 @@ NAT_MODFN: list[str] = [
     "re|split|pa_re_split_str|s,s,i0,i0|list[str]|",
     "re|escape|pa_re_escape|s|str|",
     "re|purge|pa_re_purge||None|",
-    # subprocess.run/Popen 的 from-import 别名登记：仅借表登记 NATIVE_FACTORY
-    # （属性调用 `subprocess.run` 仍由 natcls_modfn_from_attr 先命中 sp_is_member 走 k=4），
-    # 裸名调用与返回类型在 lower_itertools 的 natcls_imp_gen/natcls_imp_call_ty 拦截回 sp_*。
+    # Register subprocess.run/Popen aliases for from-import; calls dispatch to sp_*.
     "subprocess|run|pa_subprocess_run||subprocess.CompletedProcess|",
     "subprocess|Popen|pa_popen_new||subprocess.Popen|",
 ]
 
-# 原生类 IR 类型文本（is_heap / sup_ty / 注解/窄化剥离用）。
-# re.Match | None 是 stage0 的 Optional 文本（方法分派按内层类）。
+# "re.Match | None" is the Optional text; method dispatch unwraps the inner class.
 
 def natcls_row_parts(row: str) -> list[str]:
     return mod_row_parts(row)
@@ -171,8 +137,7 @@ def natcls_ctor_row(mod: str, cls: str) -> str:
 
 
 def natcls_meth_row(ci: int, name: str) -> str:
-    # 先按类名精确查；date/datetime 共用 IR 类型 datetime —— 方法表按 date 行
-    # 统一登记（两边运行期入口/签名相同），这里对 datetime 类回退到 date 行。
+    # datetime falls back to date rows since both share IR type "datetime".
     p: list[str] = natcls_row_parts(NAT_CLS[ci])
     mod: str = p[0]
     cls: str = p[1]
@@ -248,7 +213,7 @@ def natcls_is_ty(t: str) -> bool:
 
 
 def natcls_is_heap_ty(t: str) -> bool:
-    # 原生类全是 RC 堆对象（stage0 ty_kind_traits.heap）：灌注到 is_heap。
+    # All native module class instances are RC heap objects.
     if natcls_is_ty(t):
         return True
     return False
@@ -262,7 +227,6 @@ def natcls_ir_ty(mod: str, cls: str) -> str:
 
 
 def natcls_ty_class(ty: str) -> list[str]:
-    # IR 类型文本 -> [mod, Cls]；空列表 = 不是原生类。
     base: str = natcls_strip_opt(ty)
     i: int = 0
     while i < len(NAT_CLS):
@@ -273,7 +237,6 @@ def natcls_ty_class(ty: str) -> list[str]:
     return []
 
 
-# ── from-import 绑定登记 ──────────────────────────────────────────
 def natcls_imp_cls_add(imports_ctx: PyImportContext, bind: str, mod: str, cls: str, ty: str) -> None:
     mod_glob_add(imports_ctx, bind, mod, cls, NATIVE_CLASS, ty)
 
@@ -297,9 +260,7 @@ def natcls_imp_fn_find(imports_ctx: PyImportContext, bind: str) -> PySymbolBindi
 
 
 def natcls_scan_from(imports_ctx: PyImportContext, mod: str, member: str, bind: str) -> bool:
-    # mod_scan_import_from 的扩展钩子：识别原生类构造器/原生模块函数并登记
-    # 绑定名（全局类型文本 = stage0 hoist_globals 口径）。1 = 已识别。
-    # T-COV B04：collections 三个构造型成员（Counter/defaultdict/OrderedDict）。
+    # Register from-import native class constructors, functions, and collections factories.
     if coll_is_member(mod, member):
         coll_imp_add(imports_ctx, bind, member)
         return True
@@ -317,10 +278,8 @@ def natcls_scan_from(imports_ctx: PyImportContext, mod: str, member: str, bind: 
 
 
 def natcls_pathval_fn(m: IrMod) -> int:
-    # pathlib.Path 作值（type=Path / f = Path）的合成包装（stage0
-    # Lowerer::lower_pathlib(const NativeRef&, TypePtr)）：零捕获函数，
-    # 入口实参按 os.fspath 口径取串（pa_any_path_str）再 pa_path_new，
-    # 返回 unknown（调用点不知道构造器真实返回）。
+    # Synthesize zero-capture wrapper when pathlib.Path is used as a value;
+    # coerces arg via pa_any_path_str and returns unknown.
     nm: str = "__pa_natval_pathlib_Path"
     i: int = 0
     while i < len(m.vt_wrappers):
@@ -355,8 +314,7 @@ def natcls_pathval_fn(m: IrMod) -> int:
 
 
 def natcls_value_gen(m: IrMod, f: IrFn, nm: str) -> int:
-    # 原生类构造器出现在值位置：返回可调用包装的函数值。只建模
-    # pathlib.Path（stage0 同口径）；其它原生类返回 -1，交回原路径。
+    # Only pathlib.Path supports value-position constructor wrappers; others return -1.
     binding: PySymbolBinding = natcls_imp_cls_find(m.imports, nm)
     if binding.kind != NATIVE_CLASS:
         return -1
@@ -373,8 +331,7 @@ def natcls_value_gen(m: IrMod, f: IrFn, nm: str) -> int:
 
 
 def natcls_ty_text_of(kind: str) -> str:
-    # 形参类型编码 -> IR 类型文本：方法/模块函数用单字母（i/s/o/b/p），构造表用
-    # 全名（int/str/bytes/float）。
+    # Param codes use single letters (i/s/o/b/p) for methods/funcs and full names for ctors.
     k: str = kind
     if len(k) > 0 and (k[len(k) - 1] == "?" or k[len(k) - 1] == "0"):
         k = k[0:len(k) - 1]
@@ -394,7 +351,7 @@ def natcls_ty_text_of(kind: str) -> str:
 
 
 def natcls_modfn_ty_text(p: list[str]) -> str:
-    # from-import 原生函数的全局类型文本：func(...) -> ret（默认值形参标 =?）。
+    # Format from-import native function type string ("=?" marks defaulted params).
     kinds: list[str] = mod_csv(p[3])
     s: str = "func("
     i: int = 0
@@ -411,7 +368,6 @@ def natcls_modfn_ty_text(p: list[str]) -> str:
 
 
 def natcls_pos_of_kw(n: Node, name: str) -> int:
-    # 关键字实参在 n.groups 里的下标（"keyword <name>:" 组）；-1 = 没有。
     ig: int = 0
     while ig < len(n.groups):
         gl: str = n.groups[ig].label
@@ -433,13 +389,13 @@ def natcls_kw_count(n: Node) -> int:
 
 
 def natcls_push_ret(m: IrMod, f: IrFn, v: int, ret: str) -> None:
-    # stage0 统一口径：新堆结果 push_temp（不是 fresh——写槽走 retain）。
+    # New heap results use push_temp (slot writes retain separately).
     if is_heap(m.imports, ret) == 1:
         rc_temp_push_borrowed(m, f, v)
 
 
 def natcls_gen_arg(m: IrMod, f: IrFn, env: Env, an: Node, kind: str) -> int:
-    # 单个实参：按形参类型编码求值 + coerce；未知域直通（kindspec o）。
+    # Evaluate and coerce one arg; kindspec "o" passes unknown domain through.
     k: str = kind
     while len(k) > 0 and (k[len(k) - 1] == "?" or k[len(k) - 1] == "0"):
         k = k[0:len(k) - 1]
@@ -455,17 +411,14 @@ def natcls_gen_arg(m: IrMod, f: IrFn, env: Env, an: Node, kind: str) -> int:
 
 
 def natcls_path_arg_v(m: IrMod, f: IrFn, av: int, aty: str) -> int:
-    # Path 类方法的 path-like 实参（stage0 method_native.cpp path_arg）：
-    # str 原样；Path 取底层串（pa_path_str）；unknown 走运行期探针 pa_any_path_str。
+    # Path args: str as-is, Path via pa_path_str, unknown/other via pa_any_path_str.
     if aty == IR_STR:
         return av
     if aty == "pathlib.Path":
         s: int = e_call_rt(m, f, "pa_path_str", IR_STR, [av])
         rc_temp_push_borrowed(m, f, s)
         return s
-    # T-COV B04：其余静态类型（int 等）同样走运行期探针 —— stage0 path_arg
-    # 的 else 分支就是 AnyPathStr（运行期抛可捕获的 TypeError，非编译期拒绝）；
-    # 此前这里 fail-closed，pathlike_protocol 的 q.joinpath(123) 被误拒。
+    # Non-str/Path static types still probe via pa_any_path_str to raise runtime TypeError.
     s2: int = e_call_rt(m, f, "pa_any_path_str", IR_STR, [av])
     rc_temp_push_borrowed(m, f, s2)
     return s2
@@ -477,7 +430,6 @@ def natcls_gen_path_arg(m: IrMod, f: IrFn, env: Env, an: Node) -> int:
 
 
 def natcls_mul_add(m: IrMod, f: IrFn, a: int, k: int, b: int) -> int:
-    # stage0 import_misc_time.cpp 的 mul_add：(a * k) + b。
     mv: int = e_bin_ty(m, f, "mul", IR_INT, a, e_const_int(m, f, k))
     return e_bin_ty(m, f, "add", IR_INT, mv, b)
 
@@ -523,8 +475,7 @@ def natcls_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, cls: str) ->
 
 
 def natcls_ctor_datetime(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) -> int:
-    # stage0 import_misc_time.cpp：先 y/mo/d，再 h/mi/s 三个 const 0 缺省，
-    # 6 参时再求值 3 个时间实参（const 缺省留在 IR 里是死指令，逐字节要保留）。
+    # Emit h/mi/s default zeros before evaluating 6-arg time args to match IR order.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 3 and len(args) != 6:
         unsup("datetime.datetime() 需要 3 或 6 个实参")
@@ -540,7 +491,6 @@ def natcls_ctor_datetime(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: st
     argv.append(e_const_int(m, f, 0))
     argv.append(e_const_int(m, f, 0))
     argv.append(e_const_int(m, f, 0))
-    # 6 参：h/mi/s 三个变量被实参覆盖（IR 里 const 缺省是死指令，保留）。
     if len(args) == 6:
         while i < 6:
             aty2: str = expr_type(m, env, args[i])
@@ -553,8 +503,7 @@ def natcls_ctor_datetime(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: st
 
 
 def natcls_ctor_timedelta(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) -> int:
-    # stage0：7 个单位 const 0 先发（days,seconds,micros,ms,minutes,hours,weeks），
-    # 再位置实参/同名关键字覆盖，最后归一化 days/micros/secs 三个运行期实参。
+    # Emit 7 unit defaults (0), apply positional/keyword overrides, then normalize days/micros/secs.
     vals: list[int] = []
     i: int = 0
     while i < 7:
@@ -599,11 +548,8 @@ def natcls_ctor_timedelta(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: s
 
 
 def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) -> int:
-    # stage0 import_stdlib_coll.cpp：maxlen const 0 先发；kwargs maxlen 覆盖；
-    # 2 个位置实参时第 2 个是 maxlen；再求 iterable（str 先转字符 list）；
-    # 有 iterable → pa_deque_from_list(items, maxlen)，否则 pa_deque_new(maxlen)。
-    # runtime 补丁：stage0 import_stdlib_coll.cpp 改用 INT64_MIN 表示「省略 maxlen」
-    # （显式 maxlen=0 是零容量，必须区分）；rt_deque.c 同口径。
+    # Emit maxlen default, apply keyword/2nd-arg override, then eval iterable (str->list).
+    # Omitted maxlen uses INT64_MIN sentinel to distinguish from explicit maxlen=0.
     maxlen: int = e_const_int(m, f, 0 - 9223372036854775807 - 1)
     ig: int = 0
     while ig < len(n.groups):
@@ -617,7 +563,7 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
                 unsup("collections.deque() 关键字形态")
             kat2: str = expr_type(m, env, kvn2[0])
             kav2: int = gen_expr(m, f, env, kvn2[0])
-            # 显式 maxlen：可证非负常量直接用，否则归一到 -1（见 it_maxlen_check）。
+            # Explicit maxlen: non-negative const directly, else normalized to -1 via it_maxlen_check.
             maxlen = it_maxlen_check(m, f, coerce(m, f, kav2, kat2, IR_INT), kvn2[0])
         ig += 1
     args: list[Node] = maybe_grp(n, "args:")
@@ -680,21 +626,20 @@ def natcls_modfn_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> s
 
 
 def natcls_modfn_from_attr(imports_ctx: PyImportContext, fn0: Node) -> int:
-    # call 的 callee 是 `mod.member` 形态：0=不是、1=原生类构造、2=原生模块函数。
+    # Return 0 none, 1 native class ctor, 2 native module function.
     if not is_attribute_expr(fn0):
         return 0
     mod: str = mod_node_module(imports_ctx, fn0.kids[0])
     if mod == "":
         return 0
     nm: str = fn0.head[11:len(fn0.head) - 1]
-    # T-COV：subprocess.run 专路径（手工实参装配，lower_subprocess.py）。
     if sp_is_member(mod, nm):
         return 4
     if natcls_ctor_row(mod, nm) != "":
         return 1
     if natcls_modfn_row(mod, nm) != "":
         return 2
-    # T-COV B04：collections 构造型成员（返回 dict，不是原生类）。
+    # collections factory returning dict (not a native class).
     if coll_is_member(mod, nm):
         return 3
     return 0
@@ -706,16 +651,14 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
     if ci < 0:
         unsup("原生模块类方法 " + attr + " 未建模")
         return -1
-    # T-COV：Popen 方法面（wait/communicate/kill/terminate/send_signal）。
     if base == SP_POPEN_TY:
         return sp_popen_meth(m, f, env, n, fn0, attr)
     cls: str = natcls_row_parts(NAT_CLS[ci])[1]
-    if base == "collections.deque":  # T-COV B04：stage0 method_native.cpp Deque 分支
+    if base == "collections.deque":
         return dq_meth_gen(m, f, env, n, fn0, attr)
     if base == "random.Random":
-        # random.Random 实例方法（rt 直调，接收者 = 实例）。
         return rnd_meth_gen(m, f, env, n, fn0, attr)
-    if base == "datetime" and attr == "replace":  # 特殊形态先处理，其余走数据表
+    if base == "datetime" and attr == "replace":
         return natcls_meth_dt_replace(m, f, env, n, fn0)
     if cls == "Path":
         if attr == "read_text":
@@ -744,7 +687,7 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
         if attr == "group":
             return natcls_match_group(m, f, env, n, fn0)
     if cls == "Path" and attr == "touch":
-        # stage0：call_runtime(PathTouch, int) 后 return const_none()（结果丢弃）。
+        # Path.touch discards pa_path_touch int result and returns const_none().
         if len(maybe_grp(n, "args:")) != 0 or natcls_kw_count(n) != 0:
             unsup("Path.touch() 不收实参")
         recv_t: int = gen_expr(m, f, env, fn0.kids[0])
@@ -793,11 +736,9 @@ def natcls_meth_ret_ty(m: IrMod, env: Env, n: Node, recv_ty: str, attr: str) -> 
     if base == SP_POPEN_TY:
         return sp_popen_meth_ret(attr)
     cls: str = natcls_row_parts(NAT_CLS[ci])[1]
-    # T-COV B04：deque 方法返回类型。
     if base == "collections.deque":
         return dq_meth_ret(attr)
     if base == "random.Random":
-        # random.Random 实例方法返回类型（choice 按实参特化）。
         return rnd_meth_ret_ty(m, env, n, attr)
     if base == "datetime" and attr == "replace":
         return "datetime"
@@ -828,9 +769,7 @@ def natcls_meth_ret_ty(m: IrMod, env: Env, n: Node, recv_ty: str, attr: str) -> 
 
 
 def natcls_meth_ret_ty_call(m: IrMod, env: Env, n: Node, recv_ty: str, attr: str) -> str:
-    # natcls_meth_ret_ty 的**实参个数敏感**版本：re.Match.group(1, 2, ...) 的
-    # 结果类型是元组（stage0 method_misc.cpp lower_method_match 的
-    # retype(l, mk_tuple_rest(t_str()))），与单参/零参的 str 不同。
+    # Arity-sensitive return type: re.Match.group(1, 2, ...) returns tuple[str, ...].
     base: str = natcls_strip_opt(recv_ty)
     if base == "re.Match" and attr == "group":
         ga: list[Node] = maybe_grp(n, "args:")
@@ -879,8 +818,7 @@ def natcls_sub_cb_param_node(m: IrMod, n: Node, patterns: list[str]) -> None:
 
 
 def natcls_sub_cb_param_call(m: IrMod, n: Node, patterns: list[str]) -> None:
-    # 找出 `pattern.sub(cb, ...)` 形态：接收者静态类型是 re.Pattern、属性是
-    # sub、第 0 个实参是被调用者名字（一个已定义的函数）。
+    # Match pattern.sub(cb, ...) where cb is a defined function name.
     fk: list[Node] = maybe_grp(n, "func:")
     if len(fk) != 1:
         return
@@ -938,10 +876,8 @@ def natcls_attr_ty(recv_ty: str, attr: str) -> str:
     return natcls_row_parts(row)[4]
 
 
-# ── 特殊方法形态 ──────────────────────────────────────────────────
 def natcls_meth_dt_replace(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # stage0 method_native.cpp datetime.replace(**) 的字段列表装配：
-    # list.new(6, 0) + 6 次 list.append(-1, 0) + 关键字 set(idx, v, 0)。
+    # datetime.replace builds a 6-element field list of -1 sentinels overridden by kwargs.
     args: list[Node] = maybe_grp(n, "args:")
     if args:
         unsup("datetime.replace() 只收关键字实参")
@@ -1036,12 +972,10 @@ def natcls_path_write_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> i
 
 
 def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # stage0 method_native.cpp：mode/parents/exist_ok 三个 const 缺省先发
-    # （0777 / 0 / 0），再按源序求值关键字并覆盖。
+    # Emit mode/parents/exist_ok defaults (0777, 0, 0) in param order before kwargs.
     args: list[Node] = maybe_grp(n, "args:")
     if args:
         unsup("Path.mkdir() 只收关键字实参")
-    # T-COV B05：stage0 求值序 = 接收者 → 常量缺省（param 序）→ 关键字实参。
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     mode: int = e_const_int(m, f, 511)
     parents: int = e_const_int(m, f, 0)
@@ -1070,7 +1004,7 @@ def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 
 def natcls_path_remove(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # stage0：unlink/rmdir 没有 pa_path_* 入口 —— PathStr 取串后走 os.remove/rmdir。
+    # unlink/rmdir convert Path via pa_path_str and reuse os.remove/os.rmdir.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 0 or natcls_kw_count(n) != 0:
         unsup("Path." + attr + "() 不收实参")
@@ -1085,7 +1019,7 @@ def natcls_path_remove(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: st
 
 
 def natcls_path_joinpath(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # stage0：逐个实参链式 pa_path_join；0 个实参返回接收者本身（不复制）。
+    # Chain pa_path_join per arg; 0 args returns receiver without copying.
     if natcls_kw_count(n) != 0:
         unsup("Path.joinpath() 不收关键字实参")
     recv: int = gen_expr(m, f, env, fn0.kids[0])

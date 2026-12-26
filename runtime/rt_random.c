@@ -1,8 +1,4 @@
-// rt_random.c —— random 模块：与 CPython 逐位一致的 MT19937
-//
-// 种子、random()、getrandbits()、_randbelow() 全部按 CPython
-// _randommodule.c 的算法实现，同一个整数种子产生同样的序列，
-// 差分用例在两端生成时可以直接复现。
+// MT19937 PRNG matching CPython _randommodule.c bit-for-bit for identical seeds.
 #include "rt_internal.h"
 
 #include <unistd.h>
@@ -25,7 +21,7 @@ static void mt_init_genrand(PyAdamasRandom* r, uint32_t s) {
     r->index = MT_N;
 }
 
-/* CPython 的 init_by_array：把种子拆成 32 位字后做双混洗。 */
+/* CPython init_by_array double-pass mixing on 32-bit seed words. */
 static void mt_init_by_array(PyAdamasRandom* r, const uint32_t* key, int64_t key_len) {
     mt_init_genrand(r, 19650218U);
     int64_t i = 1, j = 0;
@@ -53,7 +49,7 @@ static void mt_init_by_array(PyAdamasRandom* r, const uint32_t* key, int64_t key
     r->mt[0] = 0x80000000U;
 }
 
-/* CPython seed(int, version=2)：abs(int) 按 32 位小端拆字，0 用 [0]。 */
+/* CPython seed(int, version=2): little-endian 32-bit words of abs(int); 0 uses [0]. */
 static void mt_seed_i64(PyAdamasRandom* r, int64_t seed) {
     uint64_t n = seed < 0 ? (uint64_t)(-(seed + 1)) + 1 : (uint64_t)seed;
     uint32_t key[2];
@@ -101,11 +97,8 @@ static double mt_next_double(PyAdamasRandom* r) {
     return ((double)a * 67108864.0 + (double)b) * (1.0 / 9007199254740992.0);
 }
 
-/* CPython _randommodule.c 的 getrandbits：k<=32 走快路（uint32 右移），
-   否则按 32 位字逐个生成、最后一个字右移（32 - k%32）。**取多少字必须
-   与 CPython 完全一致**——下游 randrange/sample/choice 的序列全靠这个
-   对齐。返回值按 uint64 截断（PyAdamas 没有大整数，k>64 丢高位，但抽
-   取的字数仍与 CPython 相同，后续序列不漂）。 */
+/* CPython getrandbits word consumption (k<=32 fast path, else 32-bit chunks with final shift).
+   Result is truncated to uint64 while keeping exact word consumption so sequences never drift. */
 static uint64_t mt_getrandbits(PyAdamasRandom* r, int64_t k) {
     if (k <= 0) return 0;
     if (k <= 32) return (uint64_t)(mt_next32(r) >> (32 - k));
@@ -122,7 +115,7 @@ static uint64_t mt_getrandbits(PyAdamasRandom* r, int64_t k) {
     return res;
 }
 
-/* CPython 的 _randbelow：取比 n 多一位的随机数，落在区间外就重抽。 */
+/* CPython _randbelow rejection sampling. */
 static uint64_t mt_randbelow(PyAdamasRandom* r, uint64_t n) {
     if (n == 0) return 0;
     int64_t k = 0;
@@ -148,7 +141,7 @@ PyAdamasRandom* pa_random_new(int64_t seed) {
 }
 
 void pa_random_seed(PyAdamasRandom* r, int64_t seed) {
-    // 未传 seed 时调用点填的是 INT64_MIN 哨兵：用时间 + pid 播种。
+    // INT64_MIN sentinel means omitted seed: seed from time + pid.
     if (seed == INT64_MIN)
         mt_time_seed(r);
     else
@@ -163,7 +156,7 @@ int64_t pa_random_randint(PyAdamasRandom* r, int64_t a, int64_t b) {
     return (int64_t)((uint64_t)a + mt_randbelow(r, width));
 }
 
-/* 返回借用：调用点按静态元素类型决定是否补一次 rc_inc。 */
+/* Returns borrowed element; caller retains per static element type. */
 int64_t pa_random_choice(PyAdamasRandom* r, PyAdamasList* seq) {
     if (!seq || seq->len == 0)
         pa_raise_c("IndexError", "cannot choose from an empty sequence");
@@ -175,7 +168,7 @@ double pa_random_uniform(PyAdamasRandom* r, double a, double b) {
 }
 
 void pa_random_shuffle(PyAdamasRandom* r, PyAdamasList* seq) {
-    /* 0.303：洗牌交换元素位置，kind2 位图无法跟随，保守丢弃。 */
+    /* Shuffling reorders elements; discard kind2 bitmap conservatively. */
     if (seq->elem_kind == 2) pa_list_drop_bits(seq);
     for (int64_t i = seq->len - 1; i > 0; --i) {
         uint64_t j = mt_randbelow(r, (uint64_t)(i + 1));
@@ -185,7 +178,6 @@ void pa_random_shuffle(PyAdamasRandom* r, PyAdamasList* seq) {
     }
 }
 
-/* ── 模块级函数共用一把全局 RNG ─────────────────────────────── */
 
 static PyAdamasRandom g_rng;
 static int g_rng_ready = 0;
@@ -216,12 +208,11 @@ double pa_random_guniform(double a, double b) {
 
 void pa_random_gshuffle(PyAdamasList* seq) { pa_random_shuffle(global_rng(), seq); }
 
-/* ── 补充的分布与采样 ─────────────────────────────────────────
-   统一用「r 为 NULL 就走全局 rng」的约定：模块级函数传 0，实例方法传实例。 */
+/* Shared global RNG convention: r == NULL selects the module-level RNG. */
 
 static PyAdamasRandom* rng_of(PyAdamasRandom* r) { return r ? r : global_rng(); }
 
-/* randrange(a, b, step)：step 非零，方向由调用点保证。 */
+/* Caller guarantees nonzero step and valid direction. */
 int64_t pa_random_randrange(PyAdamasRandom* r, int64_t a, int64_t b, int64_t step) {
     PyAdamasRandom* g = rng_of(r);
     int64_t n;
@@ -232,15 +223,12 @@ int64_t pa_random_randrange(PyAdamasRandom* r, int64_t a, int64_t b, int64_t ste
         if (b >= a) pa_raise_c("ValueError", "empty range for randrange()");
         n = (a - b + (-step) - 1) / (-step);
     }
-    /* CPython randrange：start + step * _randbelow(width)。用 getrandbits
-       的拒绝采样，不是 random()*n —— 两者序列不同，语料对拍会分叉。 */
+    /* Use rejection sampling via _randbelow (not random()*n) to match CPython sequences. */
     int64_t k = (int64_t)mt_randbelow(g, (uint64_t)n);
     return a + step * k;
 }
 
-/* random.randbytes(n)：CPython 的口径是 getrandbits(8n).to_bytes(n, "little")。
-   这里逐字复刻它的字消耗（最后一字右移掉高位），所以同一个种子产生的字节
-   序列与 CPython 完全一致。 */
+/* Matches CPython getrandbits(8*n).to_bytes(n, "little") word consumption. */
 PyAdamasStr* pa_random_randbytes(int64_t n) {
     if (n < 0) pa_raise_c("ValueError", "negative argument not allowed");
     PyAdamasStr* s = str_alloc_raw(n);
@@ -263,29 +251,21 @@ PyAdamasStr* pa_random_randbytes(int64_t n) {
 }
 
 int64_t pa_random_getrandbits(PyAdamasRandom* r, int64_t k) {
-    /* CPython 只拒绝负数：getrandbits(0) 返回 0 且一个 32 位字都不抽
-       （mt_getrandbits 的 k<=0 分支），后续序列不推进。 */
+    /* Negative k rejected; getrandbits(0) returns 0 without consuming any words. */
     if (k < 0) pa_raise_c("ValueError", "number of bits must be greater than zero");
-    /* 与 CPython 同一算法、同一消耗：抽取的字数逐字对齐，所以后续序列
-       不漂。PyAdamas 没有无符号/大整数，k>63 时只保留低 63 位（非负）——
-       128 位的 uuid4 因此是 63 位随机（字符串仍是合法 32 位 hex，只是熵
-       少于 CPython，已在 stdlib 文档声明边界）。 */
+    /* Preserves CPython word consumption; truncates to low 63 non-negative bits for k>63. */
     uint64_t bits = mt_getrandbits(rng_of(r), k);
     return (int64_t)(bits & 0x7fffffffffffffffULL);
 }
 
 
-/* ── 分布函数（0.515）：逐行照抄 CPython 3.14 Lib/random.py 的公式 ────────
-   目标是与 CPython 同种子**逐字节**一致。CPython 的 random() 与我们的
-   mt_next_double 已经逐位相同（randbytes/random() 实测），所以只要公式的
-   运算顺序、常数取值一致，结果就一致。常数是 CPython 在 import 期算出的
-   double 字面值（这里写成同样的十进制字面量，解析出的位模式相同）。 */
+/* Distribution formulas matching CPython Lib/random.py constants and evaluation order. */
 #define NV_MAGICCONST 1.7155277699214135 /* 4*exp(-0.5)/sqrt(2.0) */
 #define SG_MAGICCONST 2.504077396776274  /* 1.0 + log(4.5) */
 #define LOG4_CONST 1.3862943611198906    /* log(4.0) */
 #define E_CONST 2.718281828459045        /* exp(1.0) */
 
-/* Kinderman-Monahan 比值法。注意 zz = z*z/4.0（新版 CPython 带 /4.0）。 */
+/* Kinderman-Monahan ratio method (zz = z*z/4.0 as in CPython). */
 double pa_random_gnormalvariate(double mu, double sigma) {
     for (;;) {
         double u1 = pa_random_gnext();
@@ -361,7 +341,7 @@ double pa_random_gauss(PyAdamasRandom* r, double mu, double sigma) {
     double u1 = mt_next_double(g);
     double u2 = mt_next_double(g);
     if (u1 < 1e-300) u1 = 1e-300;
-    /* Box-Muller；2*pi 直接写常量，免得依赖 M_PI 的宏开关。 */
+    /* Box-Muller; hard-code 2*pi to avoid M_PI macro dependencies. */
     double z = sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2);
     return mu + sigma * z;
 }
@@ -388,8 +368,7 @@ double pa_random_triangular(PyAdamasRandom* r, double low, double high, double m
     return low + (high - low) * sqrt(u * c);
 }
 
-/* CPython sample() 的两条算法路径按同一门槛选择：种群小就整表洗牌取前 k，
-   大就用「已选下标集合」重抽。门槛、抽数方式都一样，序列才逐位对得上。 */
+/* Same threshold as CPython sample(): small population shuffles a copy, large uses open-addressed set. */
 static int64_t sample_setsize(int64_t k) {
     if (k <= 5) return 21;
     double x = log((double)k * 3.0) / log(4.0);
@@ -399,15 +378,14 @@ static int64_t sample_setsize(int64_t k) {
     return 21 + p;
 }
 
-/* 无放回采样：复制一份再部分洗牌，取前 k 个（CPython 的 pool 分支）。 */
+/* Copy and partially shuffle to take first k elements. */
 PyAdamasList* pa_random_sample(PyAdamasRandom* r, PyAdamasList* seq, int64_t k) {
     int64_t n = seq ? seq->len : 0;
     if (k < 0) pa_raise_c("ValueError", "sample size must be non-negative");
     if (k > n) pa_raise_c("ValueError", "sample larger than population");
     PyAdamasRandom* g = rng_of(r);
     if (n > sample_setsize(k)) {
-        /* 大种群：CPython 用 set 记录已选下标，重复就重抽；这里用同构的
-           开地址集合（下标都是非负 int64，-1 表示空）。 */
+        /* Open-addressed set of selected non-negative indices (-1 = empty). */
         int64_t cap = 8;
         while (cap < k * 2) cap *= 2;
         int64_t* tab = (int64_t*)malloc(sizeof(int64_t) * (size_t)cap);
@@ -434,10 +412,8 @@ PyAdamasList* pa_random_sample(PyAdamasRandom* r, PyAdamasList* seq, int64_t k) 
         free(tab);
         return out;
     }
-    /* CPython 3.11+ 的 pool 分支：不变量是「未选中项都在 pool[0:n-i]」。
-       每轮抽 j ∈ [0, n-i)，取走 pool[j]，把尾部未选中项填进空位。
-       选中项先落临时区，循环结束后再搬到表头 —— 边抽边写表头会覆盖还
-       没抽到的候选（n 与 k 接近时）。 */
+    /* Pool invariant: unselected items stay in pool[0:n-i]. Stage picks in temp buffer
+       so writes to the front do not overwrite unpicked candidates. */
     PyAdamasList* pool = pa_list_copy(seq);
     int64_t* sel = k > 0 ? (int64_t*)malloc(sizeof(int64_t) * (size_t)k) : NULL;
     if (k > 0 && !sel) panic_c("out of memory");
@@ -448,13 +424,12 @@ PyAdamasList* pa_random_sample(PyAdamasRandom* r, PyAdamasList* seq, int64_t k) 
     }
     for (int64_t i = 0; i < k; ++i) pool->data[i] = sel[i];
     free(sel);
-    // 截断掉 [k, n) 的副本引用，否则无条件复制会让多余元素泄漏。
+    // Truncate [k, n) copies so unused duplicate references do not leak.
     for (int64_t i = k; i < n; ++i) pa_own_dec(pool->elem_kind, pool->data[i]);
     pool->len = k;
     return pool;
 }
 
-/* 有放回采样。 */
 PyAdamasList* pa_random_choices(PyAdamasRandom* r, PyAdamasList* seq, int64_t k) {
     int64_t n = seq ? seq->len : 0;
     if (n == 0) pa_raise_c("IndexError", "Cannot choose from an empty sequence");

@@ -1,24 +1,29 @@
 #!/usr/bin/env python3
-"""innerloop_pad.py —— depth>=2 热自然循环「死区 padding」δ 的两遍地址反馈搜索（opt-in）。
+"""innerloop_pad.py -- two-pass address-feedback search for dead-zone padding delta on depth>=2 hot natural loops (opt-in).
 
-背景（R42/qsim18）：queue_sim 的 simulate 内层 while（depth=2）整体平移 0..63B
-的族实测墙钟 0.988–1.316（两个独立窗口逐点 r=0.999），而 Ir/Bc/Bcm 完全不变
-—— 纯前端地址效应，且自然对齐点多数落在慢带。编译器侧只暴露固定 δ 接口
-（PYADAMAS_INNERLOOP_PAD=<n>，默认关、fail-closed：无深度>=2 循环或找不到
-「上一发射块以无条件跳转/返回结束」的死点就什么都不发），本工具做**地址反馈**：
-先编译 δ=0 基线，再逐个 δ 编译并配对测量，按逐轮配对比值中位选 δ。
+Background: for queue_sim's simulate inner while (depth=2), shifting the whole loop over
+0..63B produced measured wall clocks of 0.988-1.316 (point-wise r=0.999 across two
+independent windows) while Ir/Bc/Bcm stayed identical -- a pure front-end address effect,
+and most naturally aligned points fall in the slow band. The compiler exposes only a fixed
+delta interface (PYADAMAS_INNERLOOP_PAD=<n>, off by default, fail-closed: emits nothing
+when there is no depth>=2 loop or no dead point where the previous emitted block ends with
+an unconditional jump/return). This tool does address feedback: compile a delta=0 baseline
+first, then compile each delta and measure paired, choosing delta by the median of
+per-round paired ratios.
 
-用法：
-  # 搜索 + 复核（私有 cache/work 目录，不碰 build/lead 的 modcache）
+Usage:
+  # search + recheck (private cache/work dirs; does not touch build/lead modcache)
   python3 tools/innerloop_pad.py search --bench bench/realistic/queue_sim.py \
       --compiler build/lead/pyadamas --cache /tmp/ilp/cache --work /tmp/ilp \
       --deltas 1-63 --rounds 7 --final-rounds 31 -o /tmp/ilp/qs.pad
 
-口径（同 tools/pin_ab.py / bench/pinbench.py）：
-  * 绑核（auto 按 /proc/stat 挑空闲核），每轮每个候选各跑一次、顺序轮转 +
-    奇数轮反转（ABBA）；
-  * 判据 = 逐轮配对比值中位；复核要求 p75 < 1.0 才宣称收益，否则报中性；
-  * 所有 δ 候选的 stdout 必须与基线逐字节相同，否则剔除该 δ（不采信）。
+Method (same as tools/pin_ab.py / bench/pinbench.py):
+  * CPU pinning (auto picks an idle core from /proc/stat), each candidate runs once per
+    round with rotating order + odd-round reversal (ABBA);
+  * criterion = median of per-round paired ratios; recheck requires p75 < 1.0 to claim a
+    gain, otherwise reports neutral;
+  * every delta candidate's stdout must match the baseline byte-for-byte, else that delta
+    is dropped (not trusted).
 """
 import argparse
 import hashlib
@@ -74,7 +79,7 @@ def timed_run(cpu, path):
 
 
 def measure(cpu, base, cands, rounds):
-    """轮转 + ABBA，返回 {label: [逐轮配对 ratio]} 与原始样本。"""
+    """Rotate + ABBA; return {label: [per-round paired ratios]} and raw samples."""
     for p in [base] + list(cands.values()):
         rc, _, err = run_pinned(cpu, p)  # warmup
         if rc != 0:
@@ -137,7 +142,7 @@ def cmd_search(a):
     print('innerloop_pad: cpu=%s loadavg=%s bench=%s'
           % (cpu, pinbench.fmt_loadavg(pinbench.loadavg()), a.bench))
 
-    # 1) δ=0 基线 + stdout 采样
+    # 1) delta=0 baseline + stdout sample
     base = str(work / 'base')
     build(a.compiler, str(cache), a.bench, base, 0)
     rc, out0, err = run_pinned(cpu, base)
@@ -146,7 +151,7 @@ def cmd_search(a):
     m0 = md5(base)
     print('  δ=0 基线 md5=%s stdout=%r' % (m0[:12], out0[:40]))
 
-    # 2) 逐 δ 编译 + stdout 等价校验（fail-closed：机制 no-op 时全部 md5 相同）
+    # 2) compile each delta + stdout equivalence check (fail-closed: when the mechanism is a no-op all md5 match)
     cands = {}
     skipped = []
     for d in parse_deltas(a.deltas):
@@ -167,7 +172,7 @@ def cmd_search(a):
         print('innerloop_pad: 机制对本用例 no-op（无 depth>=2 循环或没有死点锚点）——无推荐 δ')
         return 0
 
-    # 3) 第一遍：粗测（轮转、逐轮配对中位）
+    # 3) first pass: coarse measurement (rotation, per-round paired median)
     tbase, times, paired = measure(cpu, base, cands, a.rounds)
     summ = summarize(paired, a.rounds)
     ranked = sorted(summ.items(), key=lambda kv: kv[1]['med'])
@@ -177,7 +182,7 @@ def cmd_search(a):
     top = [lb for lb, _ in ranked[:a.finalists]]
     print('  复核候选: %s' % ','.join(top))
 
-    # 4) 第二遍：top 候选 vs 基线配对复核（独立采样）
+    # 4) second pass: top candidates vs baseline paired recheck (independent sampling)
     final_cands = {lb: cands[lb] for lb in top}
     _, _, paired2 = measure(cpu, base, final_cands, a.final_rounds)
     summ2 = summarize(paired2, a.final_rounds)

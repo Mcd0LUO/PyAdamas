@@ -1,46 +1,11 @@
-# ── T-OPT：奇偶分派循环「奇数臂 + 后续偶数步」融合（C++ cpp-final:src/opt/parity_fuse.cpp 移植）──
-#
-# C++ PASS-ORDER #28（rc_redundant_pairs 之后、rc_unknown_specialize/rc_immortal_elide
-# 之前；所有 CFG 变换之后）。C++加入，PYADAMAS_PARITY_FUSE 默认开（=0 逐字节
-# 回退）；pa 无 env 读数接口，按默认开语义固定执行（=0 逃生门未接线，与
-# opt_selfun/opt_rotate 的默认开门控同口径记录）。
-#
-# 变换（逐条对应 C++ parity_fuse_function；不新建块、不改块数，只改块内指令与
-# O 的一条 jump 目标）：
-#   H: branch cmp.ne(load.slot s, K), B, exit       K 为奇常量
-#   B: %x = load.slot s; %m = x mod 2; %e = cmp.eq(%m, 0); branch %e, E, O
-#   E: %f = load.slot s; %d = f floordiv 2; store.slot s, %d; jump I
-#   O: ... 计算 u ...; store.slot s, u; jump I        （O 只从 B 的奇边进入）
-#   I: %c = load.slot t; %c2 = c + 1; store.slot t, %c2; jump H
-# 若 u 在「s 为奇数」的局部奇偶格下可证为偶，则删掉 O 的 store.slot s,u（被紧随的
-# store 覆盖）与 O 的原 jump，追加：
-#   %d2 = u floordiv 2; store.slot s, %d2; %c3 = load.slot t; %c4 = c3 + 2;
-#   store.slot t, %c4; jump H
-# 语义：u 偶 ⇒ u != K（K 奇）⇒ 跳过 H 的退出检查安全；u 偶 ⇒ 下一轮必走 E ⇒ 跳过
-# B 的奇偶检查安全；u//2 == u>>1（偶）且 c+1+1 == c+2（模 2^64）。
-#
-# §文本层口径（与 ifconv/rotate 同约定）：
-#  1) 新 vreg 从 ir_func_vreg_count(f) 起分配（= C++ fn.vreg_ty.size() 的文本口径；
-#     含 lower 幽灵 vreg 时 oracle 需按 t 口径截断 vreg_ty 才能逐字节对拍）。
-#  2) has_handlers 走 ir_func_has_handlers（lower 进程内交接；plain Python 退回文本
-#     启发式 eh.*/setjmp+try 命名）；canonical 语料无生成器（同 ifconv 记录）。
-#  3) dom/preds 用 licm_cfg/licm_dom（= C++ loopcfg::build_cfg/compute_dom 逐位等价）；
-#     C++ 在入口只算一次 CFG/支配集与常量表，变换后不重算 —— 本实现同样复用入口
-#     快照（含「新 const 2 不进 consts 表」的逐位口径）。
-#  4) 行号：新指令 .line 取对应源指令（floordiv 取 E 的、+2 取 I 的、jump 取 O 的），
-#     const 2 复用「定义块支配 O」的已有常量，找不到才在 O 顶补一条；与 C++ 相同。
-#
-# 门控：默认进 --opt=pipe（PIPE_PA #28）；单 pass/受控链用 --opt=parity_fuse；
-# 默认路径（不加 --opt*）零调用、产物逐字节不变。
+# Fuse odd-arm stores with the immediately following even step in parity loops.
+# When the odd arm proves its stored value u is even, skips header exit and
+# parity checks by emitting u // 2 and counter += 2 before jumping to the header.
 
-# [fused, 0, 0, changed_funcs]（框架 4 元组口径，opt_pipe 只消费最后一元素）。
-
-# 奇偶格取值（C++ kEven/kOdd；0 = 未知）。
 PAR_EVEN: int = 1
 PAR_ODD: int = 2
 
 
-# C++ def_index_in_block：块内首个 dst == v 的指令下标（-1 = 无）。
 def pf_def_index(b: IRBlock, v: int) -> int:
     i: int = 0
     while i < len(b.insts):
@@ -50,19 +15,16 @@ def pf_def_index(b: IRBlock, v: int) -> int:
     return -1
 
 
-# C++ int_ty(TypePtr)：null / 非 TyKind::Int 都算非 int。
 def pf_int_ty(t: str) -> bool:
     return t == "int"
 
 
-# C++ parity_of_const（int64 的 & 1；Python 负数 & 1 与二补码一致）。
 def pf_parity_const(v: int) -> int:
     if (v & 1) == 0:
         return PAR_EVEN
     return PAR_ODD
 
 
-# C++ bin_parity（Add/Sub/Mul/BitAnd/BitOr/BitXor/Mod；b_is_const2 = 除数常量 2）。
 def pf_bin_parity(op: str, pa: int, pb: int, b_is_const2: int) -> int:
     if op in ("bin.add", "bin.sub"):
         if pa == 0 or pb == 0:
@@ -97,8 +59,6 @@ def pf_bin_parity(op: str, pa: int, pb: int, b_is_const2: int) -> int:
     return 0
 
 
-# C++ collect_const_info：dst -> (imm, 定义块)；只收 ConstInt（同 vreg 后者覆盖）。
-# 返回 [has, imm, blk]（pa 无 dict；同 vreg 覆盖语义逐位一致）。
 def pf_collect_consts(f: IRFunc, nv: int) -> list[list[int]]:
     has: list[int] = ir_zero_list(nv)
     imm: list[int] = ir_zero_list(nv)
@@ -119,7 +79,6 @@ def pf_collect_consts(f: IRFunc, nv: int) -> list[list[int]]:
     return res
 
 
-# C++ pick_dominating_const2：按 vreg 下标升序找「定义块支配 dom_to」的 const 2。
 def pf_pick_two(has: list[int], imm: list[int], blk: list[int],
                 dom: list[list[int]], dom_to: int, nv: int) -> int:
     v: int = 0
@@ -133,7 +92,6 @@ def pf_pick_two(has: list[int], imm: list[int], blk: list[int],
 
 
 
-# C++ Bin 奇偶格的 opar：先查块内局部奇偶格，再查模块常量表。
 def pf_opar(par: list[int], par_has: list[int], has: list[int], imm: list[int],
             v: int) -> int:
     if v >= 0 and v < len(par) and par_has[v] == 1:
@@ -143,9 +101,7 @@ def pf_opar(par: list[int], par_has: list[int], has: list[int], imm: list[int],
     return 0
 
 
-# 单函数 pass；返回本函数融合次数。
 def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
-    # 含 handler 或生成器时整函数跳过。
     if ir_func_has_handlers(f) == 1:
         return 0
     nb: int = len(f.blocks)
@@ -160,7 +116,7 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
     succ: list[list[int]] = flow.succ
     pred: list[list[int]] = flow.pred
     dom: list[list[int]] = flow.dominators()
-    # preds：只数显式 CFG 出边（branch 两目标相同计两次）。
+    # Count explicit CFG edges only (identical branch targets count twice).
     preds: list[int] = ir_zero_list(nb)
     bi: int = 0
     while bi < nb:
@@ -192,7 +148,6 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if cmp.op != "cmp.eq" or len(cmp.uses) < 2:
             bix += 1
             continue
-        # 条件两侧：一侧是 bin.mod(x,2)，另一侧是 const 0。
         mod_i: int = -1
         zero_ok: bool = False
         side: int = 0
@@ -252,7 +207,6 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if preds[eix] != 1:
             bix += 1
             continue
-        # ── E：load.slot s; floordiv(_, 2); store.slot s; jump I（恰 4 条）──
         E: IRBlock = f.blocks[eix]
         if len(E.insts) != 4:
             bix += 1
@@ -287,7 +241,6 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if iix <= 0 or iix >= nb:
             bix += 1
             continue
-        # ── O：以 jump I 结尾；对 s 恰一次 store，值 u 可证为偶 ──
         O: IRBlock = f.blocks[oix]
         if len(O.insts) < 4:
             bix += 1
@@ -361,7 +314,6 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if pf_def_index(O, u) < 0:
             bix += 1
             continue
-        # ── I：load.slot t; add(_, 1); store.slot t; jump H（恰 4 条）──
         I: IRBlock = f.blocks[iix]
         if len(I.insts) != 4:
             bix += 1
@@ -413,7 +365,6 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if hix == bix or hix == oix or hix == eix or hix == iix:
             bix += 1
             continue
-        # ── H：branch cmp.ne(load.slot s, K), B, exit；K 为奇常量 ──
         H: IRBlock = f.blocks[hix]
         if len(H.insts) < 3:
             bix += 1
@@ -461,7 +412,6 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if k_v >= nv or has[k_v] == 0 or (imm[k_v] & 1) == 0:
             bix += 1
             continue
-        # ── 变换：O 内删原 store / 原 jump，追加融合指令与 jump H ──
         two: int = pf_pick_two(has, imm, blk, dom, oix, nv)
         add: list[IRInst] = []
         if two < 0:
@@ -498,8 +448,12 @@ def pf_function(f: IRFunc, analyses: FunctionAnalyses) -> int:
     return changed
 
 
-# 模块级 pass 入口（ir_run_pass 的 "parity_fuse" dispatch）。
 def opt_pass_parity_fuse(m: IRModule) -> list[int]:
+    """Fuse adjacent parity/modulo branch patterns across functions in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.parity``. Returns
+    ``[fused, 0, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     fused: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -514,14 +468,12 @@ def opt_pass_parity_fuse(m: IRModule) -> list[int]:
     return [fused, 0, 0, changed_funcs]
 
 
-# 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
 def opt_parity_fuse_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_parity_fuse(m)
     return ir_emit_text(m)
 
 
-# --opt-report 摘要。
 def opt_parity_report(stats: OptStats) -> str:
     return ("opt=parity_fuse fused=" + str(stats.parity[0]) + " changed_funcs=" +
             str(stats.parity[3]))

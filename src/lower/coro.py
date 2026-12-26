@@ -1,14 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_coro.py ——新增段：异步生成器（async def + yield）的返回类型判定
-# 与元素类型推断（stage0 compile_suspendable_function frame_kind=2 的 lower 侧入口：
-# 返回 asyncgen[Y]，Y = body 里各 yield 值静态类型的 join；注解已是 asyncgen[T] 时直接用 T）。
-# 顺序契约：lower_for_cls.py → lower_coro.py → lower_with.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def is_const_int_node(n: Node) -> int:
-    # stage0 as_const 的窄子集：int/bool 字面量（含一元负号），无浮点/u64/big。
+    # Narrow subset of as_const: int/bool literals (including unary minus), no float/u64/big.
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
         inner: str = const_inner(n.head)
         if not inner:
@@ -24,7 +18,7 @@ def is_const_int_node(n: Node) -> int:
         return is_const_int_node(n.kids[0])
     return 0
 def async_genexpr_def(n: Node) -> bool:
-    # 仅接收 desugar_genexpr 生成的内部定义，不开放任意嵌套协程。
+    # Accept only the internal definition produced by desugar_genexpr, not arbitrary nested coroutines.
     if n.kind == "FUNCDEF" and n.head.find(" async") >= 0:
         if head_args(n.head)[0:15] == "__pyadamas$gen_":
             return True
@@ -53,8 +47,9 @@ def bind_async_genexpr(m: IrMod, f: IrFn, n: Node, nm: str, fi: int, fidx: int) 
         unsup("nested async function")
     if asyncgen_inner(m.fn_info[fi - 1].abi_return) == "unknown":
         unsup("unresolved async generator expression element")
-    # 首层迭代源由外层创建时求值，作为参数传入。其他外层局部需要闭包，
-    # 尚不支持时拒编，不能静默读取同名全局。
+    # The first-level iterable is evaluated by the outer scope and passed as a param.
+    # Other outer locals need closure capture, which is unsupported and rejected
+    # rather than silently reading a same-named global.
     body: list[Node] = grp(n, "body:")
     refs: list[str] = []
     cap_stmt_names_list(body, refs)
@@ -72,8 +67,8 @@ def bind_async_genexpr(m: IrMod, f: IrFn, n: Node, nm: str, fi: int, fidx: int) 
 
 
 def agen_join(a: str, b: str) -> str:
-    # 异步生成器元素类型的 join（stage0 typecheck 的 yield 值类型 join 窄面）：
-    # 合不出时取 unknown（frame 槽按引用域，运行期值自带类型）。
+    # Join async generator element types: unknown when no common type
+    # (frame slot is ref-domain, runtime values carry their own tag).
     if a == "":
         return b
     if b == "":
@@ -90,7 +85,7 @@ def agen_join(a: str, b: str) -> str:
 
 
 def coro_param_env(m: IrMod, n: Node, env: Env) -> None:
-    # 协程/异步生成器推断期局部环境：普通/仅关键字/vararg/kwarg 形参按 ABI 槽类型入环境。
+    # Local env during coroutine/async-generator inference: posonly/arg/kwonly/vararg/kwarg params use their ABI slot types.
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
@@ -112,9 +107,10 @@ def coro_param_env(m: IrMod, n: Node, env: Env) -> None:
         i += 1
 
 def agen_infer_y(m: IrMod, n: Node, body: list[Node]) -> str:
-    # 异步生成器元素类型 Y = body 里各 yield 值静态类型的 join。先用形参注解 +
-    # infer_stmts 建局部类型环境（await/调用/循环变量与降级期同一份推断），
-    # 再逐个 yield 值定型；任何一步失败返回 ""（调用方退回 unknown）。
+    # Async generator element type Y = join of static types of all yield values in the
+    # body. Build the local env from param annotations + infer_stmts (same inference as
+    # lowering: await/call/loop vars), then type each yield; any failure returns ""
+    # (caller falls back to unknown).
     env: Env = Env()
     coro_param_env(m, n, env)
     return agen_yield_ty(m, env, body)
@@ -152,9 +148,9 @@ def agen_yield_ty_scoped(m: IrMod, env: Env, body: list[Node]) -> str:
 
 
 def agen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
-    # async def 体内有 yield → 异步生成器：返回类型 asyncgen[Y]（stage0 的
-    # info->ret = mk_async_generator(Y)）。注解已是 asyncgen[T] 时直接用 T；
-    # 否则按 yield 值域推；推不出取 unknown（值面运行期自带类型）。
+    # yield in an async def body -> async generator: return type asyncgen[Y].
+    # Use T when the annotation is already asyncgen[T]; else infer from yield values;
+    # fall back to unknown (runtime values carry their own tag).
     body: list[Node] = grp(n, "body:")
     if cov_has_yield_block(body) == 0:
         return []
@@ -166,20 +162,21 @@ def agen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
     return ["asyncgen[" + y + "]", "0"]
 
 def asyncgen_inner(t: str) -> str:
-    # "asyncgen[T]" -> "T"（非异步生成器返回 ""）。asyncgen[ 长度 9。
+    # "asyncgen[T]" -> "T" ("" for non async generators). "asyncgen[" has length 9.
     if t.startswith("asyncgen[") and t[len(t) - 1:len(t)] == "]":
         return t[9:len(t) - 1]
     return ""
 
 
 def ty_is_asyncgen(t: str) -> bool:
-    # 异步生成器类型判定（gen_kind==3 / frame_kind==2 的类型侧标记）。
+    # Async generator type predicate (type-side tag for gen_kind==3 / frame_kind==2).
     if t == "asyncgen" or t.startswith("asyncgen["):
         return True
     return False
 
 def async_ret_fill(r: str) -> str:
-    # 裸容器返回注解在 stage0 里是「洞」：按元素未知降级（值面运行期自带类型）。
+    # Bare container return annotations are holes: degrade to unknown elements
+    # (runtime values carry their own tag).
     if r == "list":
         return "list[unknown]"
     if r == "dict":
@@ -192,7 +189,7 @@ def async_ret_fill(r: str) -> str:
 
 
 def async_has_value_return(n: Node) -> bool:
-    # 语句子树里是否有带值 return（`return None` 不算；嵌套 def/class/lambda 不算）。
+    # Whether the statement subtree has a value return (not `return None`; nested def/class/lambda excluded).
     if n.kind == "BIN" and n.head == "Return":
         if len(n.kids) == 0:
             return False
@@ -219,7 +216,7 @@ def async_has_value_return(n: Node) -> bool:
 
 
 def async_ret_missing_none(body: list[Node]) -> bool:
-    # 无返回注解的 async def：body 里没有带值 return 时 stage0 推断为 None。
+    # async def without a return annotation: None when the body has no value return.
     i: int = 0
     while i < len(body):
         if async_has_value_return(body[i]):
@@ -229,9 +226,10 @@ def async_ret_missing_none(body: list[Node]) -> bool:
 
 
 def asyncio_run_vreg_ty(cty: str) -> str:
-    # IR 值面的结果类型：float 由运行期按机器字（double 位模式）返回，vreg 只能标
-    # unknown（stage0 call_asyncio.cpp 同口径）；静态表达式类型报 float，print 的
-    # 调用点据此按 double 传参（位模式即真值）。
+    # Result type on the IR value side: float is returned by the runtime as a machine
+    # word (double bit pattern), so the vreg can only be unknown. Static expression
+    # type reports float; print call sites pass double accordingly (bit pattern is
+    # the true value).
     t: str = asyncio_run_ret_ty(cty)
     if t == IR_FLOAT:
         return "unknown"
@@ -239,7 +237,7 @@ def asyncio_run_vreg_ty(cty: str) -> str:
 
 
 def async_returns_collect(stmts: list[Node], out: list[Node]) -> None:
-    # 收集带值 return 的表达式（嵌套 def/class/lambda 属于别的作用域，不下探）。
+    # Collect expressions of value returns (nested def/class/lambda are other scopes, not descended).
     i: int = 0
     while i < len(stmts):
         async_returns_collect_node(stmts[i], out)
@@ -271,8 +269,8 @@ def async_infer_ret(m: IrMod, n: Node, body: list[Node]) -> str:
 
 
 def async_infer_ret_scoped(m: IrMod, n: Node, body: list[Node]) -> str:
-    # 未注解/裸容器注解的 async def 返回值类型 = 各带值 return 表达式的 join
-    # （stage0 infer_returns 的窄面）。推不出返回 ""（调用方 fail-closed）。
+    # Return type of an unannotated / bare-container-annotated async def = join of
+    # value-return expressions. Return "" when it cannot be inferred (caller fails closed).
     env: Env = Env()
     coro_param_env(m, n, env)
     try:
@@ -296,8 +294,9 @@ def async_infer_ret_scoped(m: IrMod, n: Node, body: list[Node]) -> str:
 
 
 def async_retype_rets(m: IrMod) -> None:
-    # 返回注解洞填充（ret_hole_fill）按内层类型重写 ABI 返回类型，不认识协程/异步
-    # 生成器的外壳；这里按 fn_async 标记 + body 是否有 yield 补回外壳（幂等）。
+    # Return-annotation hole filling (ret_hole_fill) rewrites the ABI return type from
+    # the inner type and does not know coroutine/asyncgen shells; restore the shell
+    # from fn_async + whether the body yields (idempotent).
     fi: int = 0
     while fi < len(m.fn_info):
         if fi < len(m.fn_async) and m.fn_async[fi] == 1 and m.fn_gen[fi] == 0:

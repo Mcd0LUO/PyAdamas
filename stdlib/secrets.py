@@ -1,17 +1,18 @@
-"""secrets —— 生成安全的随机数/令牌（纯 pyadamas 源码，stdlib3）。
+"""Cryptographically secure random numbers and tokens.
 
-覆盖 token_bytes / token_hex / token_urlsafe / randbelow / randbits /
-choice / compare_digest（以及别名 token_urlsafe 用到的 base64 路径）。
+Covers token_bytes / token_hex / token_urlsafe / randbelow / randbits / choice /
+compare_digest.
 
-语义边界（轻量标尺）：
-- **随机源是 os.urandom**（/dev/urandom 的 C 胶水原语）：与 CPython
-  SystemRandom 同源，可用于真实的安全令牌；os.urandom 不可用时运行期会
-  抛异常（不再静默退回内建 random）。
-- nbytes 默认 32（用 None 哨兵，与 CPython 一致）；显式负数抛
-  ValueError("negative argument not allowed")。
-- randbits(k) 走 int64：k <= 64 结果为正；k > 64 按 int64 回绕（文档化）。
-- compare_digest 按 CPython 口径区分 str/bytes：混比抛 TypeError；
-  str 含非 ASCII 字符抛 TypeError（同 CPython 的 ASCII 限制）。
+Semantic boundaries:
+- The random source is os.urandom (the /dev/urandom primitive from the C glue),
+  the same source as CPython's SystemRandom, so the tokens are safe for real
+  secrets; when os.urandom is unavailable the runtime raises instead of silently
+  falling back to the builtin random module.
+- nbytes defaults to 32 through a None sentinel (as in CPython); an explicit
+  negative value raises ValueError("negative argument not allowed").
+- randbits(k) yields k <= 64 bit values; k > 64 wraps at the int64 width.
+- compare_digest distinguishes str from bytes like CPython (mixing them raises
+  TypeError) and rejects non-ASCII str with TypeError.
 """
 
 import base64
@@ -25,7 +26,7 @@ _UNSET = -999999999
 
 
 def token_bytes(nbytes: int = -999999999) -> bytes:
-    """返回 nbytes 个随机字节（默认 32）。"""
+    """Return nbytes random bytes (32 by default)."""
     n: int = _DEFAULT_BYTES
     if nbytes != _UNSET:
         n = nbytes
@@ -35,7 +36,7 @@ def token_bytes(nbytes: int = -999999999) -> bytes:
 
 
 def token_hex(nbytes: int = -999999999) -> str:
-    """返回 2*nbytes 个十六进制字符（默认 64）。"""
+    """Return 2*nbytes hex characters (64 by default)."""
     data = token_bytes(nbytes)
     out: list[str] = []
     for b in data:
@@ -45,7 +46,7 @@ def token_hex(nbytes: int = -999999999) -> str:
 
 
 def token_urlsafe(nbytes: int = -999999999) -> str:
-    """返回 URL 安全的 base64 文本（去掉 = 填充）。"""
+    """Return URL-safe base64 text with the = padding removed."""
     data = token_bytes(nbytes)
     text = base64.urlsafe_b64encode(data).decode("ascii")
     n = len(text)
@@ -58,7 +59,7 @@ def token_urlsafe(nbytes: int = -999999999) -> str:
 
 
 def randbits(k: int) -> int:
-    """返回 k 个随机比特组成的 int（k <= 64 时非负）。"""
+    """Return an int of k random bits (non-negative for k <= 64)."""
     if k < 0:
         raise ValueError("number of bits must be non-negative")
     if k == 0:
@@ -78,7 +79,7 @@ def randbits(k: int) -> int:
 
 
 def randbelow(n: int) -> int:
-    """返回 [0, n) 的随机 int（拒绝采样，无模偏差）。"""
+    """Return a random int in [0, n), using rejection sampling to avoid modulo bias."""
     if n <= 0:
         raise ValueError("Upper bound must be positive.")
     k = n.bit_length()
@@ -104,7 +105,7 @@ def _choice_str(seq: str) -> str:
 
 
 def choice(seq: unknown) -> unknown:
-    """从非空序列（list/tuple/str/bytes）里等概率取一个元素。"""
+    """Return one element of a non-empty sequence (list/tuple/str/bytes) with equal probability."""
     if isinstance(seq, str):
         return _choice_str(cast(str, seq))
     return _choice_seq(seq)
@@ -132,10 +133,10 @@ def _cmp_bytes(left: bytes, right: bytes) -> bool:
 
 
 def compare_digest(a: object, b: object) -> bool:
-    """恒定时间比较两个 str/bytes（长度不同直接 False）。
+    """Compare two str/bytes values in constant time (different lengths return False).
 
-    与 CPython 一致：str 与 bytes 混比抛 TypeError；str 含非 ASCII 抛
-    TypeError。
+    As in CPython, mixing str with bytes raises TypeError and a non-ASCII str
+    raises TypeError.
     """
     if isinstance(a, str) and isinstance(b, str):
         return _cmp_bytes(_ascii_bytes(cast(str, a)), _ascii_bytes(cast(str, b)))

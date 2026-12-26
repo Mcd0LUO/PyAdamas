@@ -1,7 +1,8 @@
-"""_gzipio —— gzip 模块的内部二进制 IO 助手。
+"""Internal binary IO helpers for the gzip module.
 
-单独成模块是因为 gzip.py 自己定义了 open（会遮蔽内置 open），
-文件读写必须放在没有遮蔽的模块里。
+Kept in a separate module because gzip.py defines its own `open` that shadows
+the builtin, so raw file reads and writes must live where `open` is not
+shadowed.
 """
 
 from typing import cast

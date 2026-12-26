@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# tools/netbench/build_rt.sh —— 用「基线编译器的运行时对象 + 本 worktree 的改动 TU」
-# 重新 ld -r 出运行期对象，供 A/B 链接用（不构建编译器）。
-#   用法: build_rt.sh <worktree> <outdir>
-#   产物: <outdir>/rt_base.o（未改动基线）、<outdir>/rt_new.o（本 worktree 改动）
+# tools/netbench/build_rt.sh -- relink runtime objects with ld -r from
+# "baseline compiler runtime objects + changed TUs in this worktree" for A/B linking
+# (does not build the compiler).
+#   Usage: build_rt.sh <worktree> <outdir>
+#   Output: <outdir>/rt_base.o (unchanged baseline), <outdir>/rt_new.o (changed in this worktree)
 set -euo pipefail
 WT=${1:?worktree}
 OUT=${2:?outdir}
@@ -13,7 +14,7 @@ mkdir -p "$OUT"
 objs=""
 for p in $PARTS; do objs="$objs $RT/rt_$p.o"; done
 ld -r -o "$OUT/rt_base.o" $objs
-# new：只重编译改动的 TU（删 GIL 动了 core/math/net/vthread；其余仍用基线对象）
+# new: recompile only changed TUs (GIL removal touched core/math/net/vthread; others still use baseline objects)
 CHANGED="core math net vthread"
 for p in $CHANGED; do
   cc $CFLAGS -c "$WT/runtime/rt_$p.c" -o "$OUT/rt_${p}_new.o"

@@ -1,12 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_itertools.py —— T-COV B04 余项：itertools 原生成员（chain/islice/
-# repeat/product/permutations/combinations/combinations_with_replacement/zip_longest/
-# accumulate）的 rt 直调降级 + NativePython 模块（原生成员 + stdlib/itertools.py 扩展层）
-# 的 import/from-import 接线。
-# 顺序契约：lower_natcls.py → lower_itertools.py → lower_expr.py（各 harness 用显式文件
-# 列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
@@ -20,8 +12,7 @@ def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
     cnt: int = -1
     rty0: str = expr_type(m, env, args[0])
     if attr == "sub":
-        # stage0 method_misc.cpp Pattern.sub：求值序 text → count 默认 → repl
-        # （函数替换分支要晚到 repl 才知道类型），实参 IR 序仍是 recv/repl/text/count。
+        # Pattern.sub evaluates text, default count, then repl; IR arg order is recv/repl/text/count.
         tty: str = expr_type(m, env, args[1])
         tv = coerce(m, f, gen_expr(m, f, env, args[1]), tty, IR_STR)
         cnt = e_const_int(m, f, 0)
@@ -32,7 +23,7 @@ def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
         unsup("re.Pattern." + attr + "() repl 非 str/函数")
     rv: int = gen_expr(m, f, env, args[0])
     if attr != "sub":
-        # subn：repl → text → count（stage0 method_misc.cpp 同序）。
+        # Pattern.subn evaluates repl, text, then count.
         tty2: str = expr_type(m, env, args[1])
         tv = coerce(m, f, gen_expr(m, f, env, args[1]), tty2, IR_STR)
         cnt = e_const_int(m, f, 0)
@@ -40,10 +31,7 @@ def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
             cty2: str = expr_type(m, env, args[2])
             cnt = coerce(m, f, gen_expr(m, f, env, args[2]), cty2, IR_INT)
     if attr == "sub" and rty0 != IR_STR:
-        # repl 是函数：stage0 method_misc.cpp Pattern.sub 的 Func 分支走
-        # pa_re_sub_fn(recv, fn, text, count) —— 运行期每匹配一次调一次闭包，
-        # 回调返回值拼进结果（runtime/rt_re.c pa_re_sub_fn，m 在回调期间被
-        # pa_gc_pin 保护）。
+        # Callable repl uses pa_re_sub_fn; runtime pins Match across callback calls.
         vf: int = e_call_rt(m, f, "pa_re_sub_fn", IR_STR, [recv, rv, tv, cnt])
         rc_temp_push_borrowed(m, f, vf)
         return vf
@@ -79,11 +67,8 @@ def natcls_match_group(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         unsup("re.Match.group() 不收关键字实参")
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 1:
-        # stage0 method_misc.cpp lower_method_match：group(1, 2, ...) 返回**元组**
-        # （先按 list 建，逐个 append 捕获组，再把静态类型标成 tuple[str, ...]）。
-        # 元素是 pa_re_group/pa_re_group_str 的新串（rc=1）：按 stage0 口径
-        # 直接交给 pa_list_append（不额外 rc_inc、不单独入临时栈）——列表接管
-        # 那份引用；列表本身入临时栈，语句边界统一释放。
+        # re.Match.group(1, 2, ...) builds a list of fresh capture strings (rc=1)
+        # passed directly to pa_list_append (list takes ownership), then retyped as tuple[str, ...].
         recv0: int = gen_expr(m, f, env, fn0.kids[0])
         lst: int = e_call_rt(m, f, "pa_list_new", "list[str]",
                              [e_const_int(m, f, len(args)), e_const_int(m, f, 1)])
@@ -97,12 +82,11 @@ def natcls_match_group(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             else:
                 gv = coerce(m, f, gv, gty, IR_INT)
                 gs = e_call_rt(m, f, "pa_re_group", IR_STR, [recv0, gv])
-            # 元素是新堆值但**不入临时栈**（与 stage0 同款：append 接管其引用）。
+            # Fresh element ref is transferred directly to pa_list_append (no push_temp).
             e_call_rt_void(m, f, "pa_list_append",
                            [lst, gs, e_const_int(m, f, 1)])
             gi += 1
-        # 静态类型标成 tuple[str, ...]（stage0 retype(l, mk_tuple_rest(t_str()))：
-        # mov 出一个同机器字的新 vreg，只换静态类型，不动所有权）。
+        # Retype list vreg as tuple[str, ...] via mov without changing ownership.
         return e_mov(m, f, lst, "tuple[str, ...]")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     if len(args) == 1:
@@ -123,7 +107,6 @@ def natcls_match_group(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 
 def natcls_str_conv_fn(ty: str) -> str:
-    # str(x) / print(x) 的 stage0 convert_to/print_value 分派（原生类分支）。
     if ty == "datetime":
         return "pa_datetime_str"
     if ty == "timedelta":
@@ -134,7 +117,7 @@ def natcls_str_conv_fn(ty: str) -> str:
 
 
 def natcls_fmt_fn(ty: str) -> str:
-    # f-string FormattedValue：Path 先 pa_path_str 再按 str 格式化（其余未知）。
+    # Formatted Path values convert via pa_path_str before str formatting.
     if ty == "pathlib.Path":
         return "str"
     return ""
@@ -144,17 +127,14 @@ def natcls_scan_modfn_ty(row: str) -> str:
     return natcls_modfn_ty_text(natcls_row_parts(row))
 
 
-# ── expr_type 早期分派助手（把 hook 压到 2~3 行，保持 lower_expr.py <=1200 行）──
 def natcls_binop_ret(op: str, lt: str, rt: str) -> str:
-    # Path / str 的结果类型（其余运算符/类型返回 "" 交给既有数值域判定）。
     if op == "/" and lt == "pathlib.Path" and rt == IR_STR:
         return "pathlib.Path"
     return ""
 
 
 def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
-    # callee 是 `mod.Cls(...)`（构造）或 `mod.fn(...)`（原生模块函数）时的静态结果
-    # 类型；都不是返回 ""。 k==3 是 collections 构造型成员（结果类型看实参）。
+    # Return type for mod.Cls/mod.fn calls; k==3 delegates collections factories by args.
     k: int = natcls_modfn_from_attr(m.imports, fn0)
     if k == 1:
         return natcls_ir_ty(mod_node_module(m.imports, fn0.kids[0]),
@@ -170,8 +150,6 @@ def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
 
 
 def natcls_imp_call_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
-    # from-import 绑定名调用：原生类构造 → 类类型；原生模块函数 → 返回类型。
-    # collections 构造型成员的结果类型看实参。
     cm: str = coll_imp_member(m.imports, cnm)
     if cm != "":
         return coll_ret_ty(m, env, n, cm)
@@ -189,9 +167,8 @@ def natcls_imp_call_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     return ""
 
 
-# ── gen 侧早期分派助手（把 hook 压到 2~3 行，保持 lower_call.py <=1200 行）──
 def natcls_callee_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # call 的 callee 是 mod.Cls / mod.fn 时直接降级；-1 = 不归本段管（回落）。
+    # Return -1 when not handled here (caller falls back).
     k: int = natcls_modfn_from_attr(m.imports, fn0)
     if k == 0:
         return -1
@@ -207,7 +184,6 @@ def natcls_callee_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 
 def natcls_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
-    # from-import 绑定名调用（原生类构造 / 原生模块函数）；-1 = 不归本段管。
     cm: str = coll_imp_member(m.imports, cnm)
     if cm != "":
         return coll_gen(m, f, env, n, cm)
@@ -226,8 +202,6 @@ def natcls_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
 
 
 def natcls_str_conv_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
-    # str(原生类实例)：stage0 convert_to 的 pa_datetime_str/pa_timedelta_str/
-    # pa_path_str；-1 = 不是原生类（回落既有分支）。
     fn: str = natcls_str_conv_fn(natcls_strip_opt(ty))
     if fn == "":
         return -1
@@ -235,14 +209,8 @@ def natcls_str_conv_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     rv: int = e_call_rt(m, f, fn, IR_STR, [av])
     rc_temp_push_borrowed(m, f, rv)
     return rv
-# ── T-COV B04：itertools 原生成员（stage0 cpp-final:src/lower/module/import_native_iter.cpp）──
-# stage0 口径：itertools 是 ModuleKind::NativePython（原生成员由 lower_itertools 直调
-# rt，扩展层 stdlib/itertools.py 的函数走模块编译管线）。本段：
-#   * IT_GLOB：from-import 绑定名的全局 func 文本（stage0 builtin_sigs.cpp）；
-# * it_call_ret：调用点特化结果类型（stage0 cpp-final:src/typecheck/call_modules.cpp itertools_call）；
-#   * it_gen：IR 形态（pack_seqs 借用表 / list_kind / seq_as_list 物化，逐字节照抄）；
-#   * 原生 from-import 也走 py_lookup，局部别名不能污染其他函数。
-# 形态不匹配一律 fail-closed。
+# Native itertools members dispatch directly to runtime calls; stdlib/itertools.py
+# extensions compile normally. Native from-imports still resolve via py_lookup.
 
 IT_GLOB: dict[str, str] = {
     "chain": "func(list[unknown], list[unknown]) -> list[unknown]",
@@ -284,7 +252,6 @@ def pymod_intrinsic_member(imports_ctx: PyImportContext, bind: str, mod: str) ->
     return ""
 
 
-# ── 类型（stage0 itertools_call 的 -O0 可见子集）──────────────────────
 def it_elem_of(scope_ctx: PyImportContext, ty: str) -> str:
     if ty_is_list_ty(ty) == 1:
         return scope_ctx.semantic.types.list_element(ty)
@@ -303,7 +270,7 @@ def it_join_all(elems: list[str]) -> str:
 
 
 def it_kw_repeat(n: Node) -> int:
-    # product(repeat=N)：N 必须是非负整数字面量（stage0 同口径）。
+    # product(repeat=N) requires a non-negative integer literal.
     ig: int = 0
     while ig < len(n.groups):
         gl: str = n.groups[ig].label
@@ -343,7 +310,7 @@ def it_fill_node(n: Node) -> Node:
 
 
 def it_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
-    # itertools 可迭代实参没有形参类型回填：空 list 字面量停在 list[unknown]。
+    # Empty list literal args remain list[unknown] (no param-type backfill).
     ex: str = coll_expect_off(m)
     ty: str = it_call_ret_inner(m, env, n, member)
     m.expect = ex
@@ -351,8 +318,6 @@ def it_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
 
 
 def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
-    # stage0 itertools_call 的结果类型特化（chain=join / product=定长 tuple /
-    # permutations 族=tuple[E, ...] / zip_longest=Optional 列 / 其余=实参基因）。
     args: list[Node] = maybe_grp(n, "args:")
     if member == "chain":
         elems: list[str] = []
@@ -372,8 +337,7 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
             elems2.append(it_elem_of(m.imports, expr_type(m, env, args[i])))
             i += 1
         rn: int = it_kw_repeat(n)
-        # stage0（repeat_n != 1 才展开）：repeat=0 结果元组为空（[()]），
-        # repeat=1 原样；只有 >1 才把元素列重复 N 份。
+        # Only expand repeat_n != 1: repeat=0 yields [()], repeat=1 unchanged, >1 repeats N times.
         rep: list[str] = []
         r: int = 0
         while r < rn:
@@ -411,7 +375,6 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
 
 
 def it_imp_call_ret(m: IrMod, env: Env, n: Node, cnm: str) -> str:
-    # from-import 绑定名调用的结果类型（itertools 原生成员）。
     mem: str = it_imp_member(m.imports, cnm)
     if mem == "":
         return ""
@@ -429,9 +392,7 @@ def it_csv_ty(parts: list[str]) -> str:
     return s
 
 
-# ── itertools.chain.from_iterable（stage0 cpp-final:src/lower/call.cpp 的语法形态特判）──
 def it_is_fromiter(imports_ctx: PyImportContext, fn0: Node) -> bool:
-    # callee 是 `itertools.chain.from_iterable`（Attribute(Attribute(Name)))。
     if not is_attribute_expr(fn0):
         return False
     if fn0.head[11:len(fn0.head) - 1] != "from_iterable":
@@ -445,7 +406,7 @@ def it_is_fromiter(imports_ctx: PyImportContext, fn0: Node) -> bool:
 
 
 def it_fromiter_ret(m: IrMod, env: Env, n: Node) -> str:
-    # stage0 typecheck：结果类型固定 mk_list(unknown)（不看实参元素）。
+    # chain.from_iterable always types its result as list[unknown].
     return "list[unknown]"
 
 
@@ -460,7 +421,6 @@ def it_fromiter_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 
-# ── 种类常量（stage0 list_kind / tuple_elem_kind）────────────────────
 def it_one_kind(imports_ctx: PyImportContext, t: str) -> int:
     if t == "unknown":
         return 3
@@ -485,8 +445,7 @@ def it_merge_kinds(ks: list[int]) -> int:
 
 
 def it_tuple_elem_kind(imports_ctx: PyImportContext, fields: list[str]) -> int:
-    # stage0 lower_itertools 的 tuple_elem_kind：list[T] 的 T=tuple 时的 list_kind。
-    # 空 tuple（product() 无实参）实测是 2。
+    # list_kind for list[tuple[...]]; empty tuple (product()) uses kind 2.
     if not fields:
         return 2
     ks: list[int] = []
@@ -498,8 +457,7 @@ def it_tuple_elem_kind(imports_ctx: PyImportContext, fields: list[str]) -> int:
 
 
 def it_const_nonneg(n: Node) -> int:
-    # stage0 const_nonneg：Constant(CK::Int) 且 i >= 0。bool/float/str 与
-    # UnaryOp（-2 这类）都不算「常量非负」，要发运行期检查。
+    # Only non-negative int literals qualify; bool/float/str/UnaryOp emit runtime checks.
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return 0
     txt: str = leaf_name(n)
@@ -511,8 +469,7 @@ def it_const_nonneg(n: Node) -> int:
 
 
 def it_check_nonneg(m: IrMod, f: IrFn, v: int, msg: str) -> None:
-    # stage0 check_nonneg：const.int 0 → cmp.lt → branch(iter.negative, iter.nonneg)
-    # → pa_raise/pa_eh_raise（noreturn，jump 被丢弃）→ 落点 iter.nonneg。
+    # Emit runtime non-negative guard raising on negative values (noreturn branch).
     z: int = e_const_int(m, f, 0)
     neg: int = e_cmp(m, f, "lt", v, z)
     bad: int = fn_new_block(f, "iter.negative")
@@ -525,9 +482,8 @@ def it_check_nonneg(m: IrMod, f: IrFn, v: int, msg: str) -> None:
 
 
 def it_maxlen_check(m: IrMod, f: IrFn, v: int, n: Node) -> int:
-    # stage0 cpp-final:src/lower/module/import_stdlib_coll.cpp 的 deque 显式 maxlen 归一（两处调用点）：
-    # 可证非负常量直接用；否则 v | (v >> 63)，负值（含 INT64_MIN，会与「省略」
-    # 哨兵撞车）变 -1，交给 rt_deque.c 的构造检查抛 ValueError。
+    # Normalize explicit deque maxlen: v | (v >> 63) maps all negatives (including
+    # INT64_MIN, which collides with the omitted sentinel) to -1 for runtime ValueError.
     if it_const_nonneg(n) == 1:
         return v
     c63: int = e_const_int(m, f, 63)
@@ -535,9 +491,8 @@ def it_maxlen_check(m: IrMod, f: IrFn, v: int, n: Node) -> int:
     return e_bin(m, f, "or", v, sh)
 
 
-# ── IR 生成（stage0 import_native_iter.cpp 的 -O0 形态）───────────────
 def it_pack_seqs(m: IrMod, f: IrFn, env: Env, args: list[Node]) -> int:
-    # 借用表 list[unknown]：pa_list_new(0,0) + 逐实参 pa_list_append(seqs, v, 0)。
+    # Borrowed list[unknown] packed via pa_list_new(0, 0) + pa_list_append.
     z0: int = e_const_int(m, f, 0)
     z1: int = e_const_int(m, f, 0)
     seqs: int = e_call_rt(m, f, "pa_list_new", "list[unknown]", [z0, z1])
@@ -562,7 +517,6 @@ def it_arg_list(m: IrMod, env: Env, an: Node, what: str) -> int:
 
 
 def it_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
-    # 空 list 实参字面量停在 list[unknown]（stage0 同口径）。
     ex: str = coll_expect_off(m)
     v: int = it_gen_inner(m, f, env, n, member)
     m.expect = ex
@@ -575,9 +529,8 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     if member == "chain":
         if len(args) < 2:
             unsup("itertools.chain() 需要至少 2 个实参")
-        # 原生 pa_itertools_chain 按 list 头读取长度和元素；generator 等非
-        # list 迭代器不能传进去，否则会静默得到错误结果。unknown 与其它
-        # itertools 实参一样保留动态物化/运行期检查口径。
+        # pa_itertools_chain reads raw list headers, so generators/non-list iterators
+        # cannot be passed directly; unknown/other args keep dynamic materialization.
         i: int = 0
         while i < len(args):
             it_arg_list(m, env, args[i], "chain")
@@ -642,8 +595,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             fields.append(it_elem_of(m.imports, expr_type(m, env, args[i])))
             i += 1
         rn: int = it_kw_repeat(n)
-        # stage0（repeat_n != 1 才展开）：repeat=0 结果元组为空（[()]），
-        # repeat=1 原样；只有 >1 才把元素列重复 N 份。
+        # Only expand repeat_n != 1: repeat=0 yields [()], repeat=1 unchanged, >1 repeats N times.
         rep: list[str] = []
         r: int = 0
         while r < rn:
@@ -673,8 +625,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         if len(args) > 1:
             rv = coerce(m, f, gen_expr(m, f, env, args[1]),
                         expr_type(m, env, args[1]), IR_INT)
-            # stage0：permutations 的 -1 是「省略 r」哨兵，显式负数在入口
-            # 检查（combinations 族由运行时 pa_raise 校验，此处不发）。
+            # permutations uses -1 as omitted-r sentinel; explicit negatives are checked at entry.
             if member == "permutations" and it_const_nonneg(args[1]) == 0:
                 it_check_nonneg(m, f, rv, "r must be non-negative")
         et: str = it_elem_of(m.imports, expr_type(m, env, args[0]))
@@ -734,28 +685,17 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     unsup("itertools." + member + " is not supported")
     return -1
 
-# ── datetime / timedelta 的算术与比较（stage0 expr_ops.cpp + compare_ops.cpp）──
-# stage0 口径：
-# * 类型检查（cpp-final:src/typecheck/operators.cpp）：dt-dt→td、dt+td→dt、td+dt→td、
-#     td*int→td、int*td→td、td/td→float、td//td→int、td/int→td、td//int→td；
-#     其它组合是类型错误。
-# * 降级（cpp-final:src/lower/expr_ops.cpp）：按运算符 + 两侧类型直调运行期入口
-#     （pa_datetime_diff / pa_datetime_add_delta / pa_timedelta_add / ...）。
-# * 比较（cpp-final:src/lower/compare_ops.cpp）：同类型 dt/td 走三路比较
-#     （pa_datetime_cmp / pa_timedelta_cmp），结果再与 0 比较。
+# datetime/timedelta arithmetic and three-way comparisons dispatch to runtime helpers.
 def natcls_dt_ty(ty: str) -> int:
-    # IR 类型文本 -> 1 = datetime（date/datetime 共用 TyKind::DateTime）。
     return 1 if ty == "datetime" else 0
 
 
 def natcls_td_ty(ty: str) -> int:
-    # IR 类型文本 -> 1 = timedelta（TyKind::TimeDelta）。
     return 1 if ty == "timedelta" else 0
 
 
 def natcls_dt_arith_ret(op: str, lt: str, rt: str) -> str:
-    # 二元运算的**静态结果类型**（stage0 cpp-final:src/typecheck/operators.cpp 的 datetime 分支）；
-    # "" = 该组合无定义（调用方 fail-closed）。
+    # Return "" for unsupported datetime/timedelta operand combinations (fail closed).
     ldt: int = natcls_dt_ty(lt)
     rdt: int = natcls_dt_ty(rt)
     ltd: int = natcls_td_ty(lt)
@@ -799,9 +739,7 @@ def natcls_dt_arith_ret(op: str, lt: str, rt: str) -> str:
 
 def natcls_dt_arith_gen(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
                          lt: str, rt: str) -> int:
-    # datetime/timedelta 的二元运算降级（stage0 expr_ops.cpp 的 datetime 分支）：
-    # 求值序 = 左操作数 → 右操作数 → 直调运行期入口；返回类型由
-    # natcls_dt_arith_ret 决定。-1 = 该组合不适用（调用方继续走通用路径）。
+    # Evaluates lhs then rhs; returns -1 if not applicable.
     ret: str = natcls_dt_arith_ret(op, lt, rt)
     if ret == "":
         return -1
@@ -816,7 +754,7 @@ def natcls_dt_arith_gen(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
         rc_temp_push(m, f, v)
         return v
     if (op in ("+", "-")) and ldt == 1 and rtd == 1:
-        # stage0：DateTimeAddDelta(dt, td, sub)；sub = 1 表示减。
+        # sub=1 selects subtraction in pa_datetime_add_delta.
         sub: int = e_const_int(m, f, 1 if op == "-" else 0)
         v2: int = e_call_rt(m, f, "pa_datetime_add_delta", "datetime", [lv, rv, sub])
         rc_temp_push(m, f, v2)
@@ -851,9 +789,7 @@ def natcls_dt_arith_gen(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
 
 def natcls_dt_cmp_gen(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
                        lt: str, rt: str) -> int:
-    # datetime/timedelta 的按值比较（stage0 compare_ops.cpp lower_cmp_single 的
-    # datetime/timedelta 分支）：同类型 → 三路比较入口，结果与 0 比较。
-    # -1 = 该分支不适用（调用方继续走通用路径）。
+    # Same-type three-way compare against 0; returns -1 if not applicable.
     if lt != rt:
         return -1
     is_dt: int = natcls_dt_ty(lt)

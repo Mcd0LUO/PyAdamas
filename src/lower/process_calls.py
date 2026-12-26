@@ -1,31 +1,25 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_subprocess.py —— T-COV：subprocess 模块（run 高频关键字 +
-# CompletedProcess 属性面）的降级表与手工实参装配（stage0 cpp-final:src/lower/module/import_native.cpp
-#   的 lower_subprocess_run 口径）。
-# 顺序契约：lower_fixed.py → lower_subprocess.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ── T-COV：subprocess.run 高频子集 ─────────────────────────────────────
-# lower_subprocess_run（argv 归一化 +
-#   默认值常量 + 关键字按书写序求值 + flags/modes 位打包 + call.rt 7 实参，含 input/env）与
-# cpp-final:src/lower/expr_assign.cpp 的 CompletedProcess 属性读取（pa_subprocess_returncode/
-#   _stdout/_stderr）。运行期表通过 append 挂到 lower_native/lower_natcls 的既有表对象
-#   上（本段在 lower 组尾，表已定义）；分派接线在 lower_natcls 的 callee/attr 助手。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# subprocess.run high-frequency subset.
+# lower_subprocess_run (argv normalization + default constants + keyword evaluation in
+# source order + flags/modes bit packing + call.rt with 7 args, including input/env) and
+# CompletedProcess attribute reads (pa_subprocess_returncode/_stdout/_stderr). Runtime tables
+# are appended to existing lower_native/lower_natcls table objects (this shard is at the end
+# of lower, tables already defined); dispatch wiring is in lower_natcls callee/attr helpers.
 #
-# 口径要点（stage0 -O0 实测逐字节）：
-#   * argv：str 实参 → pa_str_wrap_list（单元素 list，进临时栈）；list/tuple/unknown
-#     原样传（tuple 与 list 同布局）。其余静态类型 fail-closed。
-#   * 默认值常量按 stage0 代码序先发：capture/text/check/shell=False、timeout=-1.0、
-#     cwd=""、stdin/stdout/stderr 模式=0。
-#   * 关键字按书写序求值（capture_output/text/timeout/check/shell/cwd/stdin/stdout/
-#     stderr/input/env）；流取值：None→0、file→pa_file_fileno、其余 coerce int；
-#     input/env 未给或 None 传 NULL 指针，否则求值一次传堆指针。
-#   * flags 位 0..3 = capture_output/text/check/shell；modes 每字段先 & 0x1FFFFF 再
-#     左移 0/21/42（负值高位掩码，stage0 同口径）。
-#   * 结果类型 subprocess.CompletedProcess（stage0 type_name），call.rt 返回后 push_temp。
+# Key conventions (byte-exact with reference -O0):
+#   * argv: str arg -> pa_str_wrap_list (single-element list into temp stack); list/tuple/unknown
+#     passed through (tuple has list layout). Other static types fail closed.
+#   * Default constants emitted in reference code order: capture/text/check/shell=False,
+#     timeout=-1.0, cwd="", stdin/stdout/stderr mode=0.
+#   * Keywords evaluated in source order (capture_output/text/timeout/check/shell/cwd/stdin/stdout/
+#     stderr/input/env); stream value: None->0, file->pa_file_fileno, others coerce int;
+#     input/env omitted or None passes a NULL pointer, else evaluated once and passed as heap pointer.
+#   * flags bits 0..3 = capture_output/text/check/shell; modes fields mask & 0x1FFFFF then shift
+#     0/21/42 (negative values keep high bits masked, matching reference).
+#   * Result type subprocess.CompletedProcess (reference type_name), push_temp after call.rt.
 
 
-# 运行期表接线：native 常量（PIPE/STDOUT/DEVNULL 与 CPython 同值）+ 原生类属性 getter。
+# Runtime table wiring: native constants (PIPE/STDOUT/DEVNULL match CPython values) + native class attribute getters.
 MOD_CONSTS += [
     "subprocess|PIPE|int|i-1",
     "subprocess|STDOUT|int|i-2",
@@ -51,14 +45,14 @@ NAT_ATTR += [
 
 
 def natcls_ret_text(t: str) -> str:
-    # 表内返回类型别名（'|' 是行分隔符，Optional 文本用占位符表示）。
+    # Return type aliases in tables ('|' is row separator; Optional text uses placeholder).
     if t == "opt_match":
         return "re.Match | None"
     return t
 
 
 def sp_is_member(mod: str, member: str) -> bool:
-    # subprocess 模块成员里本段接管降级的（run 与最小 Popen 面）。
+    # subprocess module members handled by this shard (run and minimal Popen surface).
     if mod == "subprocess" and (member in ("run", "Popen")):
         return True
     return False
@@ -71,8 +65,8 @@ def sp_call_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
 
 
 def sp_stream_mode(m: IrMod, f: IrFn, env: Env, e: Node) -> int:
-    # stage0 subprocess_stream：None→0（继承）；file→fileno；unknown 显式拒绝；
-    # 其余按 int coerce（PIPE=-1/STDOUT=-2/DEVNULL=-3 已是编译期整数常量）。
+    # subprocess_stream: None->0 (inherit); file->fileno; unknown rejected; others coerce to
+    # int (PIPE=-1/STDOUT=-2/DEVNULL=-3 are compile-time int constants).
     t: str = expr_type(m, env, e)
     if t == IR_NONE:
         gen_expr(m, f, env, e)
@@ -88,7 +82,7 @@ def sp_stream_mode(m: IrMod, f: IrFn, env: Env, e: Node) -> int:
 
 
 def sp_field(m: IrMod, f: IrFn, v: int, shift: int) -> int:
-    # 模式字段：先掩码到 21 位再左移（负值高位是 1，stage0 同口径）。
+    # Mode field: mask to 21 bits then shift left (negative values keep high bits masked, matching reference).
     mask: int = e_const_int(m, f, 2097151)
     masked: int = e_bin(m, f, "and", v, mask)
     if shift == 0:
@@ -98,7 +92,7 @@ def sp_field(m: IrMod, f: IrFn, v: int, shift: int) -> int:
 
 
 def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower_subprocess_run 的 -O0 IR 逐字节复刻。
+    # Byte-exact -O0 IR reproduction of lower_subprocess_run.
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
         unsup("subprocess.run() needs an argument list")
@@ -107,7 +101,7 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if aty == IR_STR:
         sv: int = gen_expr(m, f, env, args[0])
         argv = e_call_rt(m, f, "pa_str_wrap_list", "list[str]", [sv])
-        # stage0 push_temp（不进 fresh_vregs）→ 写槽走 retain 而非 take。
+        # push_temp (not fresh_vregs) -> slot stores retain instead of take.
         rc_temp_push_borrowed(m, f, argv)
     else:
         if aty != "unknown" and ty_is_list_ty(aty) == 0 and ty_is_tuple_ty(aty) == 0:
@@ -124,7 +118,7 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     in_mode: int = e_const_int(m, f, 0)
     out_mode: int = e_const_int(m, f, 0)
     err_mode: int = e_const_int(m, f, 0)
-    # 未给的 input/env 传空指针（NULL）；给了非 None 时求值一次传堆指针。
+    # Omitted input/env pass a NULL pointer; non-None evaluates once and passes a heap pointer.
     input_v: int = e_const_int(m, f, 0)
     env_v: int = e_const_int(m, f, 0)
     j: int = 0
@@ -161,8 +155,8 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     gen_expr(m, f, env, vn)
                     input_v = e_const_int(m, f, 0)
                 elif vt == IR_STR or vt == "bytes":
-                    # str 与 bytes 同为 PyAdamasStr 布局，C 按 len 字节写入；
-                    # unknown 静态类型无法静态保证字符串，fail-closed 拒编。
+                    # str and bytes share the PyAdamasStr layout; C writes len bytes;
+                    # unknown static type cannot guarantee a string, so fail closed.
                     input_v = gen_expr(m, f, env, vn)
                 else:
                     unsup("subprocess.run() 的 input 需要是 str/bytes 或 None")
@@ -188,8 +182,8 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     modes = e_bin(m, f, "or", modes, sp_field(m, f, out_mode, 21))
     modes = e_bin(m, f, "or", modes, sp_field(m, f, err_mode, 42))
     rv: int = e_call_rt(m, f, "pa_subprocess_run", SP_CLS_TY, [argv, flags, timeout, cwd, modes, input_v, env_v])
-    # stage0 push_temp（不进 fresh_vregs）：CompletedProcess 不是 def_heap 产物，
-    # 赋给槽/全局时走 retain（pa_rc_inc），与 stage0 -O0 IR 逐字节一致。
+    # push_temp (not fresh_vregs): CompletedProcess is not a def_heap product, so slot/global
+    # assignment retains (pa_rc_inc), matching -O0 IR byte-for-byte.
     rc_temp_push_borrowed(m, f, rv)
     return rv
 
@@ -204,14 +198,14 @@ def sp_call_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 
 def sp_member(fn0: Node) -> str:
-    # callee `subprocess.X` 的成员名（非本模块形态返回 ""）。
+    # Member name for callee `subprocess.X` ("" for non-subprocess forms).
     if not is_attribute_expr(fn0):
         return ""
     return fn0.head[11:len(fn0.head) - 1]
 
 
 def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # Popen 构造降级：argv/shell/cwd + 打包流模式 modes + env（5 个 C 实参）。
+    # Popen constructor lowering: argv/shell/cwd + packed stream modes + env (5 C args).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("subprocess.Popen() takes exactly one positional argument")
@@ -253,7 +247,7 @@ def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             elif kn == "stderr":
                 err_mode = sp_stream_mode(m, f, env, vn)
             elif kn == "text":
-                # PyAdamas 的 subprocess 始终返回文本：text 只做求值。
+                # PyAdamas subprocess always returns text: text is only evaluated.
                 gen_expr(m, f, env, vn)
             elif kn == "env":
                 if vt == IR_NONE:
@@ -266,8 +260,9 @@ def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             else:
                 unsup("subprocess.Popen() got an unexpected keyword argument '" + kn + "'")
         j += 1
-    # 三个流模式打包成单个 modes 字（与 run 同口径），保持 C 入口 GP 实参不超过
-    # SysV 6 个整数寄存器（backend 的 native call 不支持 SysV 栈实参），末尾挂 env。
+    # Pack three stream modes into one modes word (same as run) so the C entry takes <= 6 GP
+    # integer registers (SysV 6 integer regs; backend native calls do not support SysV stack
+    # args); env is appended last.
     modes: int = sp_field(m, f, in_mode, 0)
     modes = e_bin(m, f, "or", modes, sp_field(m, f, out_mode, 21))
     modes = e_bin(m, f, "or", modes, sp_field(m, f, err_mode, 42))
@@ -280,8 +275,8 @@ def sp_popen_meth_ret(attr: str) -> str:
     if attr == "wait":
         return IR_INT
     if attr == "poll":
-        # 返回 int 退出码或 None：必须 unknown 域（None 用规范盒，0 是裸机器字），
-        # 不能用 int（is None 静态折叠成 False）或 int|None（0 与 None 同为机器字 0）。
+        # Returns int exit code or None: must use the unknown domain (None uses canonical box,
+        # 0 is raw word); cannot use int (is None folds to False) or int|None (0 and None share word 0).
         return "unknown"
     if attr == "communicate":
         return "tuple[str, str]"
@@ -292,8 +287,8 @@ def sp_popen_meth_ret(attr: str) -> str:
 
 
 def sp_popen_meth(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # Popen 方法分支（wait/communicate/poll/kill/terminate/send_signal）；
-    # 返回类型见 sp_popen_meth_ret。
+    # Popen method branch (wait/communicate/poll/kill/terminate/send_signal);
+    # return types in sp_popen_meth_ret.
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     args: list[Node] = maybe_grp(n, "args:")
     if attr == "poll":

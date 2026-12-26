@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：tc_stmt.py —— Checker 方法实现（一）。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def _Checker___init__(self: Checker, path: str) -> None:
     self.path = path
     self.err_seen = 0
@@ -104,7 +101,6 @@ def _Checker_find_func(self: Checker, name: str) -> FuncSig:
             return f
     return FuncSig()
 
-# ────────── 模块收集 ──────────
 
 def _Checker_check_module(self: Checker, mod: Node) -> None:
     sc0: list[Var] = []
@@ -153,8 +149,8 @@ def _Checker_collect_module(self: Checker, stmts: list[Node]) -> None:
                 self.register_import(st)
         elif k == 'IF' or k == 'WHILE' or k == 'FOR' or k == 'TRY' or k == 'WITH' or k == 'MATCH':
             if k == 'MATCH':
-                # match 的 case 模式名被 parser 丢弃（dump 只保留 guard/body），
-                # 静态上无法知道绑定了哪些名字；抑制 undefined name 误报。
+                # Match case pattern bindings are not retained in the AST dump;
+                # suppress false-positive undefined-name errors.
                 self.star_import = 1
             for g in st.groups:
                 if g.label == 'body:' or g.label == 'orelse:' or g.label.startswith('except ') or g.label == 'finally:' or g.label == '':
@@ -164,8 +160,8 @@ def _Checker_collect_module(self: Checker, stmts: list[Node]) -> None:
 def _Checker_register_import(self: Checker, st: Node) -> None:
     h: str = st.head
     if h.startswith('CImport '):
-        # cimport 模块导出名（结构体类型名、C 函数/变量）不在本文件里声明，
-        # 静态上不可枚举；按「通配导入」处理：抑制 undefined name 误报。
+        # cimport module exports (structs, C functions/vars) are not declared here;
+        # treat as wildcard import to suppress undefined-name errors.
         self.star_import = 1
         rest0: str = h[8:]
         for p0 in rest0.split(','):
@@ -201,11 +197,11 @@ def _Checker_register_import(self: Checker, st: Node) -> None:
                 if pos >= 0:
                     bindnm = nm[pos + 4:]
                 if mod == 'c':
-                    # from c import X：C 库免写直调（无声明可查，只做保守检查）。
+                    # `from c import X`: direct C library calls have no declarations; check conservatively.
                     self.bind_scope(bindnm, Ty('cfunc'))
                 else:
-                    # io.StringIO/BytesIO 是 stage0 内建类（构造函数产出实例，
-                    # 不能进 file 形参）；这里按类对象建模，其余导入名保守放行。
+                    # Model io.StringIO/BytesIO as builtin classes (instances cannot pass as file args);
+                    # allow other imported names conservatively.
                     if mod == 'io' and (bindnm == 'StringIO' or bindnm == 'BytesIO'):
                         self.bind_scope(bindnm, t_classobj(bindnm))
                     else:
@@ -235,7 +231,6 @@ def _Checker_register_import(self: Checker, st: Node) -> None:
                 mt3.clsname = item
                 self.bind_scope(item, mt3)
 
-# ────────── 类 / 结构体模型 ──────────
 
 def _Checker_src_dir(self: Checker) -> str:
     i: int = len(self.path) - 1
@@ -844,7 +839,6 @@ def _Checker_collect_struct(self: Checker, st: Node) -> None:
         si.fields.append(fi)
     self.structs.append(si)
 
-# ────────── 注解里的本地类名 ──────────
 
 def _Checker_conv_ann(self: Checker, n: Node) -> Ty:
     t: Ty = ann_ty(n)

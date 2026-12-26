@@ -1,38 +1,39 @@
 #!/bin/sh
-# ccache_wrapper.sh —— CMake 编译器 launcher：给 ccache 补上跨 worktree 共享缓存需要的环境（R37b）
+# ccache_wrapper.sh -- CMake compiler launcher: supplies the environment ccache needs for a cache shared across worktrees.
 #
-# 背景与实测见旧构建记录（已移除；§24.4 只做了单 TU 的跨路径验证）；
-# 本 wrapper 把推荐环境固化成默认构建（CMakeLists.txt 的 PYADAMAS_USE_CCACHE）的一部分：
-#   * CCACHE_BASEDIR=<仓库根>：把仓库内绝对路径（-I/-MF/-c/-o 等参数）归一化成 CWD
-#     相对路径 → 不同 worktree 的同内容 TU 可复用缓存；
-#   * CCACHE_NOHASHDIR=1：不把 CWD 并入哈希（默认构建不带 -g，CWD 不影响产物）；
-# * CCACHE_COMPRESS=true：缓存占用降一个量级（276 个对象 21MB）；
-#   * CCACHE_COMPILERCHECK=content：编译器换二进制/升级时按内容区分，避免误命中。
+# Background and measurements: see the old build notes (removed; only single-TU cross-path validation was done).
+# This wrapper bakes the recommended environment into the default build (PYADAMAS_USE_CCACHE in CMakeLists.txt):
+#   * CCACHE_BASEDIR=<repo root>: normalize in-repo absolute paths (-I/-MF/-c/-o arguments) to CWD-relative
+#     paths -> same-content TUs in different worktrees can reuse the cache;
+#   * CCACHE_NOHASHDIR=1: do not hash CWD (default builds do not use -g, so CWD does not affect output);
+#   * CCACHE_COMPRESS=true: cuts cache size by an order of magnitude (276 objects, 21MB);
+#   * CCACHE_COMPILERCHECK=content: distinguish compiler binary changes/upgrades by content to avoid false hits.
 #
-# 重要（fail-closed）：ccache 的 BASE_DIR 只重写路径类参数（-I/-MF/-c/-o ...），不重写
-# -D 宏值里内嵌的绝对路径。R37b 时 build 目录/源码根路径是经 -D 宏编进编译器的
-# （rt.o/modcache/stdlib 等 7 个），所以跨 worktree 有 12 个 TU 必然 miss（§25.4）。
-# R38b（§26）把这些路径收敛到 1 个 configure_file 生成的 TU 后，编译命令里已无
-# build/source 绝对路径：跨 worktree 除生成 TU 外全部 direct 命中，生成 TU 仍 miss。
+# Important (fail-closed): ccache BASE_DIR only rewrites path-like arguments (-I/-MF/-c/-o ...), not absolute
+# paths embedded in -D macro values. At the time this was introduced, the build dir/source root paths were
+# compiled into the compiler via -D macros (rt.o/modcache/stdlib etc., 7 of them), so 12 TUs always missed
+# across worktrees. After converging those paths into 1 configure_file-generated TU, compile commands contain
+# no build/source absolute paths: across worktrees everything except the generated TU is a direct hit, and the
+# generated TU still misses.
 #
-# 用法：默认由 CMake 的 CMAKE_<C,CXX>_COMPILER_LAUNCHER 指向本脚本；
-# 手工调用 = tools/ccache_wrapper.sh <真实编译器> <参数...>。
-# 可用 PYADAMAS_CCACHE_BASEDIR 覆盖仓库根（CI 把源码挂到别的路径时用）。
-# 用户已显式设置的 CCACHE_* 变量优先，本脚本只补默认值。
+# Usage: by default CMake's CMAKE_<C,CXX>_COMPILER_LAUNCHER points to this script;
+# manual invocation = tools/ccache_wrapper.sh <real compiler> <args...>.
+# PYADAMAS_CCACHE_BASEDIR can override the repo root (for CI mounting sources elsewhere).
+# CCACHE_* variables already set explicitly by the user take precedence; this script only fills defaults.
 set -u
 
 if [ -n "${PYADAMAS_CCACHE_BASEDIR:-}" ]; then
   _pa_base=$PYADAMAS_CCACHE_BASEDIR
 else
-  # 不 fork 子进程：每个 TU 都要跑一次本脚本，dirname/子 shell 在 231 个 TU 上是
-  # 实打实的墙钟。CMake 传的是绝对路径，直接做两次参数展开即可（tools/ 的上一级）。
+  # Do not fork a subprocess: this script runs once per TU, and dirname/subshell on 231 TUs is real wall time.
+  # CMake passes absolute paths; two parameter expansions suffice (parent of tools/).
   _pa_self=$0
   _pa_root=${_pa_self%/*}
   _pa_root=${_pa_root%/*}
   case $_pa_root in
     /?*) _pa_base=$_pa_root ;;
-    # 相对路径调用（少见）：退回当前目录。base_dir 只影响归一化范围，宁可少命中，
-    # 不会产生错误命中（仓库内绝对路径不会被重写成同一相对形式）。
+    # Relative-path invocation (rare): fall back to the current dir. base_dir only affects the normalization scope;
+    # prefer fewer hits over false hits (in-repo absolute paths are never rewritten to the same relative form).
     *) _pa_base=$PWD ;;
   esac
 fi

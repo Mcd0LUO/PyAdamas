@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# 差分测试：同一份源码在 -O0 / -O2 下输出必须一致。
-# 用途：优化遍引入静默错误（野指针、越界、算错）时立刻抓出来。
+# Differential test: the same source must produce identical output under -O0 / -O2.
+# Purpose: catch silent optimization bugs (wild pointers, OOB, wrong values) immediately.
 #
-# 并行：默认用 nproc 个 job；实测 440 用例、48 路约 30s。
-# 首轮报 DIFF/BUILDFAIL 的用例会自动**单路复跑一次**（超时 20s → 90s）：
-# 复跑一致的算「抖动」并单独列出，不算失败——真差异是确定性的，复跑仍报错。
+# Parallelism: defaults to nproc jobs; measured 440 cases at 48-way take about 30s.
+# Cases that report DIFF/BUILDFAIL on the first pass are rerun serially once (timeout 20s -> 90s):
+# a consistent rerun counts as flake and is listed separately, not as a failure -- real diffs are deterministic.
 #   PYADAMAS_TEST_JOBS=8 bash tools/difftest.sh
-#   PYADAMAS_TEST_FILTER='3[0-4]*' bash tools/difftest.sh   # 只跑匹配的
+#   PYADAMAS_TEST_FILTER='3[0-4]*' bash tools/difftest.sh   # only matching cases
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 PY=${1:-build/dev/pyadamas}
 JOBS=${PYADAMAS_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}
 FILTER=${PYADAMAS_TEST_FILTER:-}
-TEST_LIST=${PYADAMAS_TEST_LIST:-}   # 0.867：quick 闸门清单
+TEST_LIST=${PYADAMAS_TEST_LIST:-}   # quick gate list
 
 match() {
     [ -z "$FILTER" ] && return 0
@@ -23,7 +23,7 @@ match() {
     esac
 }
 
-# 0.867：quick 闸门子集（tests/gate/quick.list，同 run_tests.sh 口径）。
+# quick gate subset (tests/gate/quick.list, same contract as run_tests.sh).
 match_quick() {
     match "$1" || return 1
     [ -z "$TEST_LIST" ] && return 0
@@ -36,18 +36,19 @@ match_quick() {
     return $hit
 }
 
-# 每个用例一个独立的临时目录：并行时不能共用 /tmp/dt0 /tmp/dt2。
+# Each case gets its own temp directory: parallel runs must not share /tmp/dt0 or /tmp/dt2.
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# 单个用例的检查：编译 O0/O2 各一次、运行各一次，比输出与退出码。
-# 结果写成一行到 stdout：
-#   OK<TAB>name                         两侧都编过、都跑过、输出与退出码一致
-#   DIFF<TAB>name<TAB>细节              两侧都编过，运行结果不同
-#   BUILDFAIL<TAB>name<TAB>细节         至少一侧编不过
-# 编译与运行分开记退出码：旧写法用 `build && run` 串联，两侧**都编不过**时
-# 输出都是空、退出码都是 1，会被判成「一致」——这就是「假绿」（见 docs/testing.md 并行度一节）
-# （0.288 的 movzbq 写错寄存器，difftest 193/0 全绿，套件却从 211 掉到 189）。
+# Per-case check: compile once at O0 and O2, run each once, compare stdout and exit code.
+# One line per case on stdout:
+#   OK<TAB>name                         both built, both ran, output and exit code match
+#   DIFF<TAB>name<TAB>detail            both built, runtime results differ
+#   BUILDFAIL<TAB>name<TAB>detail       at least one side failed to build
+# Build and run exit codes are recorded separately: the old `build && run` chain reported empty output
+# and exit code 1 on both sides when both builds failed, which was misread as a match (false green; see
+# the parallelism section of docs/testing.md; a movzbq register bug once left difftest 193/0 all green
+# while the suite dropped from 211 to 189).
 run_one() {
     local f=$1 idx=$2
     local name
@@ -55,29 +56,29 @@ run_one() {
     local d="$WORK/$idx"
     mkdir -p "$d"
     local out0 out2 rc0 rc2 extra b0 b2 tmo
-    # 串行复核时放宽超时（DT_TIMEOUT=90）：并行下 20s 超时是假 DIFF 的主因。
+    # Relax the timeout for serial retries (DT_TIMEOUT=90): the 20s parallel timeout is the main source of fake DIFFs.
     tmo=${DT_TIMEOUT:-20}
-    # 用例级编译开关（与 tests/run_tests.sh 同一约定）：文件头声明
-    # 「# pyadamas: type-tags」时以 PYADAMAS_TYPE_TAGS=1 编译。
+    # Per-case compile switch (same contract as tests/run_tests.sh): when the file header declares
+    # `# pyadamas: type-tags`, compile with PYADAMAS_TYPE_TAGS=1.
     extra=""
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: type-tags'; then
         extra="PYADAMAS_TYPE_TAGS=1"
     fi
-    # P4 语言缺口（与 run_tests.sh 同一约定）。
+    # Language gaps (same contract as run_tests.sh).
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: lang-gaps'; then
         extra="PYADAMAS_LANG_GAPS=1"
     fi
-    # 方案 A 第二步（raise 直接跳 LP，默认关）：语义对拍用例显式开。
+    # Option A step 2 (raise jumps straight to LP, off by default): enabled explicitly by semantic parity cases.
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: exc-direct'; then
         extra="$extra PYADAMAS_EXC_DIRECT=1"
     fi
-    # 虚调用去虚拟化（默认关）：-O0 不跑 optimize_ir（老路径）、-O2 跑新 pass，
-    # 输出必须一致 —— 本 pass 的静默错误主要靠这一侧抓。
+    # Virtual-call devirtualization (off by default): -O0 skips optimize_ir (old path) while -O2 runs
+    # the new pass; outputs must match -- silent bugs in this pass are mainly caught here.
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
         extra="$extra PYADAMAS_DEVIRT_VCALL=1"
     fi
-    # 2 路守卫直调（默认关，P8）：-O0 不跑 optimize_ir（原 vcall）、-O2 跑
-    # 标注+守卫发射，输出必须一致 —— 守卫链的静默错误主要靠这一侧抓。
+    # Guarded direct call (off by default): -O0 skips optimize_ir (plain vcall), -O2 runs annotation
+    # + guard emission; outputs must match -- silent bugs in the guard chain are mainly caught here.
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: devirt-guard'; then
         extra="$extra PYADAMAS_DEVIRT_GUARD=1"
     fi
@@ -105,17 +106,17 @@ run_one() {
 export -f run_one
 export PY WORK
 
-# 收集用例（跳过 f* 反例组和 filter 不匹配的）。
+# Collect cases (skip f<digit> negative groups and non-matching filters).
 LIST=$WORK/list.txt
 : > "$LIST"
 i=0
 for f in tests/run/*.py; do
     name=$(basename "$f" .py)
-    # f<数字>*：反例组命名（预期编译失败；真正的反例都在 tests/fail/，
-    # 这里只是防御）。**不能写成 f***：2026-11-25 起新增用例不再编号，
-    # 描述性名字可能以 f 开头（fnmatch_anchor 就被误跳过过一次）。
-    # 180_codepoint_perf 打印 wall-clock 时间，-O0/-O2 计时天然不同，不适合
-    # 做输出比对。233_json_perf 只钉正确性（不打印时间），参与差分。
+    # f<digit>*: legacy negative-group naming (expected to fail compilation; real negatives live in
+    # tests/fail/, this is only defensive). Do not match f* blindly: new cases are unnumbered since
+    # 2026-11-25 and descriptive names may start with f (fnmatch_anchor was skipped once by mistake).
+    # 180_codepoint_perf prints wall-clock time, so -O0/-O2 timings naturally differ and it is not
+    # suitable for output comparison. 233_json_perf pins correctness only (no timing) and participates.
 case "$name" in f[0-9]*) continue ;; 180_codepoint_perf) continue ;; esac
     match_quick "$f" || continue
     i=$((i+1))
@@ -127,13 +128,13 @@ if [ ! -s "$LIST" ]; then
     exit 0
 fi
 
-# 并行跑。xargs -P 控制并发；-n1 每次一行（idx + 路径）。
+# Run in parallel; xargs -P controls concurrency and passes idx + path per invocation.
 RESULTS=$WORK/results.txt
 tr '\t' ' ' < "$LIST" | xargs -P "$JOBS" -n 2 bash -c 'run_one "$1" "$0"' > "$RESULTS"
 
-# 串行复核首轮不一致的用例：真差异是确定性的，复跑仍是 DIFF；并行下 20s
-# 超时与资源竞争造成的假 DIFF 会在单路 + 90s 下消失。BUILDFAIL 同样复核，
-# 避免把「环境抖动导致的编译失败」当成回归。
+# Serial retry for cases that disagreed on the first pass: real diffs are deterministic and stay DIFF;
+# fake DIFFs from the 20s timeout and resource contention vanish with one job and 90s. BUILDFAIL is
+# retried too, so environment flakes are not mistaken for regressions.
 RETRY=$WORK/retry.txt
 : > "$RETRY"
 if grep -qE '^(DIFF|BUILDFAIL)' "$RESULTS"; then

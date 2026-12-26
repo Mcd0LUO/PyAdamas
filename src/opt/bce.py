@@ -1,45 +1,9 @@
-# ── tier C：BCE 边界检查消除（C++ cpp-final:src/opt/intloop_bce.cpp 的 while-BCE 移植）──
-#
-# 移植来源：`cpp-final:src/opt/intloop_bce.cpp` 的 `loop_bound_bce_function`（PYADAMAS_WHILE_BCE，
-# 默认开）——**while 形态「循环条件即下标上界」BCE**，外加它依赖的两个分析：
-# `il_loop_op_safe`（循环体形状不变白名单）与 `shape_inert_functions`（cpp-final:src/opt/shape_inert.cpp）。
-# 论据/判据逐条对应 C++；差异只允许出现在语言层（pa 无 unordered_set/引用，用定长 list；
-# 无 global 语句，靠 list 原地改）。C++ 参考语义：
-#
-#   while head < n:               # 头块 h: %iv=load.slot S; %bd=<bound>; %c=cmp.lt; branch B,X
-#       item = pending[head]      # 体入口块 B: index.get base[B][idx=S]
-#
-# 不变量：S 体外恰一次 store（常量 0、支配 h）；体内每次 store 都是 `load.slot S + 1`；
-# bound 的唯一定义在体外、支配 h，且可经至多 4 层槽中转追溯到 `len(load.slot B)`；
-# B 体内无 store、无取址；循环体指令全在 il_loop_op_safe 白名单里（形状不变：体内被调
-# 函数必须 shape_inert ⇒ B 指向的容器 len 全程不变）；体入口块单前驱 = h 且块内没有对
-# IV 槽的 store。⇒ 进体块时 IV ∈ [0, bound) 且非负 ⇒ `index.get base[B][idx=S]` 的下标
-# 必在 [0, len) 内，改 unchecked（每轮省「载 len + 无符号比较 + 条件跳」= 3 条）。
-#
-# 安全优先：任何一条证明缺证据就整循环放弃（保守方向是「少改」，不会误删检查）。
-# 检查型下标被改成 unchecked 只发生在能证明安全的循环体内；零次循环不受影响（检查型
-# 下标本来就只在体块执行）。
-#
-# 门控：pa_compiler --opt=bce（或 --opt=all = fold → licm → bce，模拟 C++ 固定 pass 的
-# 相对顺序：fold 最早、LICM 早于 BCE）；默认路径（不加 --opt）零调用、产物逐字节不变。
-#
-# 验证（tools/selfhost_bce_check.py）：
-#   A) canonical 368 例：不加 --opt 时 pa IR/asm 与 stage0 -O0 逐字节零回归；
-#   B) plain Python 参考实现 == pa 编译版 --opt=bce 的 IR（逐字节，双实现对拍）；
-# C) 与 C++单 pass 的差分 oracle（-O0 降级 + 仅 loop_bound_bce 的临时 C++ 门控）
-#      逐字节相同（验证后还原、不提交 C++）；
-#   D) --opt=bce 产物 asm+链接运行 stdout/rc 与未优化一致；
-#   E) 二次应用不动点（idempotence）。
-#
-# 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
-# opt_fold.py -> opt_licm.py -> opt_bce.py（fold → licm → bce 与 C++ 固定 pass 顺序一致）。
+# While-loop bounds-check elimination for shape-inert loops.
+# Proves an int IV starts at 0, increments by +1, is bounded by len(base_slot)
+# traced through up to 4 slot copies, and base is unmodified and shape-inert,
+# then rewrites matching index.get ops in the loop body entry to unchecked.
 
-# 统计：[removed, loops, changed_funcs]（pa 无 global 语句，靠 list 原地改；与 opt_fold/
-# opt_licm 的 STATS 同约定）。opt_pass_bce 每调用一次累加一次。
-
-# 循环体指令白名单（C++ il_loop_op_safe 的 case 全集；不在表里 = 整个循环放弃）。
-# 注意：index.set 在 C++ 白名单里（原有判据，逐条照搬）；field.get/field.set、
-# call.* / vcall 均不在。
+# Loop body allowlist; any unlisted op disqualifies the loop.
 BCE_LOOP_SAFE_OPS: list[str] = [
     "const.int", "const.float", "const.str", "const.none", "const.big",
     "func.addr", "mov", "load.slot", "store.slot", "load.global", "len",
@@ -47,8 +11,7 @@ BCE_LOOP_SAFE_OPS: list[str] = [
     "jump", "branch",
 ]
 
-# 可能算纯标量的运行时函数（C++ il_rtfn_pure_scalar 白名单；**不含 rc_dec/rc_cleanup**
-# —— 它们可能跑析构/生成器 finally，C++ 同样不放行）。
+# Excludes rc_dec/rc_cleanup because they may invoke finalizers.
 BCE_RT_PURE: list[str] = [
     "pa_math_sqrt", "pa_math_fabs",
     "pa_rc_inc", "pa_rc_temp", "pa_rc_temp_take", "pa_rc_mark",
@@ -58,21 +21,19 @@ BCE_RT_PURE: list[str] = [
 # Flow caches key on this exact set; unconditional throws have no fallthrough.
 BCE_NORETURN_RT: list[str] = RUNTIME_ABI.stops
 
-# 非堆类型名（C++ ty_kind_traits.heap == false 的 display 名；Optional 递归判子类）。
-# 其余类型名（list/dict/tuple/str/bytes/big/类实例/func/generator/... 以及未识别的别名）
-# 一律按堆 —— 错判方向必须是「少认 inert 函数」（保守），不能把堆当非堆。
+# Conservative non-heap allowlist; Optional checks its inner type.
 BCE_NONHEAP_NAMES: list[str] = [
     "unknown", "None", "bool", "int", "i8", "i16", "i32", "u8", "u16",
     "u32", "u64", "float", "method", "ptr", "dylib", "Template",
 ]
 
 
-# 类型判定：C++ TyKind::Int（**只认 int**；bool/定宽整数是别的 kind）
+# Excludes bool and fixed-width integers.
 def bce_ty_int(t: str) -> bool:
     return t == "int"
 
 
-# 类型判定：C++ TyKind::List | Tuple（Optional/Union 是别的 kind，不能按前缀误收）
+# Reject Optional/Union strings instead of matching by prefix.
 def bce_ty_list_or_tuple(t: str) -> bool:
     if ir_find_sub(t, " | ") >= 0:
         return False
@@ -85,8 +46,7 @@ def bce_ty_list_or_tuple(t: str) -> bool:
     return False
 
 
-# 堆判定（C++ ir_is_heap 的 pa 面）：Optional 递归判 sub[0]（canonical 文本 = "X | None"）；
-# 非堆白名单之外一律按堆。空串 = C++ 的 null TypePtr（非堆）。
+# Empty type string means untyped (treated as non-heap).
 def bce_ty_heap(t: str) -> int:
     if t == "":
         return 0
@@ -143,7 +103,6 @@ def bce_vreg_tys(f: IRFunc) -> list[str]:
     return vt
 
 
-# 取单定义 vreg 的定义指令（C++ dv_single_def 的 pa 面；非单定义返回空指令）。
 def bce_def_ins(f: IRFunc, def_blk: list[int], def_pos: list[int],
                 ndefs: list[int], nv: int, v: int) -> IRInst:
     e: IRInst = IRInst()
@@ -158,7 +117,6 @@ def bce_def_ins(f: IRFunc, def_blk: list[int], def_pos: list[int],
     return f.blocks[b].insts[p]
 
 
-# r 是否单定义且定义为 `load.slot <slot>`（C++ is_slot_load）。
 def bce_is_slot_load(f: IRFunc, def_blk: list[int], def_pos: list[int],
                      ndefs: list[int], nv: int, r: int, slot: int) -> bool:
     if r < 0 or r >= nv or ndefs[r] != 1:
@@ -169,7 +127,6 @@ def bce_is_slot_load(f: IRFunc, def_blk: list[int], def_pos: list[int],
     return bce_slot_index(d) == slot
 
 
-# r 是否单定义且定义为 `const.int <val>`（C++ is_const）。
 def bce_is_const(f: IRFunc, def_blk: list[int], def_pos: list[int],
                  ndefs: list[int], nv: int, r: int, val: int) -> bool:
     if r < 0 or r >= nv or ndefs[r] != 1:
@@ -180,8 +137,7 @@ def bce_is_const(f: IRFunc, def_blk: list[int], def_pos: list[int],
     return ir_parse_int_text(d.operands.immediate, "bce const.int") == val
 
 
-# 单条指令是否在循环体形状不变白名单里（C++ il_loop_op_safe 逐 case 对应）。
-# 被调函数必须 shape_inert：入口证明的 len/kind 才在整个循环中持续成立。
+# Direct callees must be shape_inert so proven lengths remain valid.
 def bce_loop_op_safe(ins: IRInst, shape_inert: list[int], nf: int) -> int:
     op: str = ins.op
     if ir_op_in(BCE_LOOP_SAFE_OPS, op) == 1:
@@ -196,7 +152,6 @@ def bce_loop_op_safe(ins: IRInst, shape_inert: list[int], nf: int) -> int:
         if ir_op_in(BCE_RT_PURE, name) == 1 and runtime_entry(name).arity >= 0:
             return 1
         return 0
-    # C++ case Bin/Un/Cmp/Convert：结果类型必须是 int/float/bool
     is_arith: bool = False
     if len(op) >= 4 and op.startswith("bin."):
         is_arith = True
@@ -299,9 +254,6 @@ def bce_stable_base(f: IRFunc, pred: list[list[int]], h: int, origin: int,
     return seen[origin] == 1
 
 
-# 单函数 while-BCE。
-# 返回 [changed, removed, loops]：removed = index.get → index.get.unchecked 的条数，
-# loops = 命中的候选循环数。任何一条证明缺证据就放弃该循环（保守方向 = 少改）。
 def bce_candidate(f: IRFunc) -> int:
     # Bounds elimination needs both a supported header and a checked load.
     # Keep the full proof below: these are necessary, not sufficient.
@@ -367,7 +319,6 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
         if cmp.op != "cmp.lt" or cmp.dst != br.uses[0] or len(cmp.uses) < 2:
             h += 1
             continue
-        # 头块形状：load.slot IV; cmp.lt IV, bound; branch（成立进体块）。
         iv_load_pos: int = -1
         bound_v: int = -1
         k = 0
@@ -412,7 +363,7 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
         if len(pred[entry]) != 1 or pred[entry][0] != h:
             h += 1
             continue
-        # 槽写统计（体内 / 体外；体外多写时按布局取最后一次）。
+        # If multiple external stores exist, keep the last in layout order.
         stores_loop: list[int] = ir_zero_list(ns)
         stores_out: list[int] = ir_zero_list(ns)
         store_out_block: list[int] = ir_minus_list(ns)
@@ -455,7 +406,6 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
         if ir_parse_int_text(od.operands.immediate, "bce iv init") != 0:
             h += 1
             continue
-        # IV 槽：体外一次常量 0、体内每次 store 都是 `load.slot IV + 1`。
         iv_ok: bool = True
         b = 0
         while b < nb and iv_ok:
@@ -491,7 +441,6 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
         if not iv_ok:
             h += 1
             continue
-        # 上界：唯一定义在体外、支配头块。
         if bound_v < 0 or bound_v >= nv or ndefs[bound_v] != 1:
             h += 1
             continue
@@ -502,7 +451,7 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
         if not ir_dominates(dom, bd_blk, h):
             h += 1
             continue
-        # bound 可经至多 4 层槽中转追溯到 len(load.slot B)（C++ trace_len 迭代版）。
+        # Trace bound through up to 4 slot copies to len(load.slot base).
         base_slot: int = -1
         lbv: int = -1
         trace_ok: bool = False
@@ -555,7 +504,7 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
             if head_ins.op == "store.slot" and bce_slot_index(head_ins) == iv_slot:
                 safe = False
                 break
-        # 体入口块内不能有 IV 槽 store（进入体块时 IV 值必须还是头块比较用的那个）。
+        # Reject IV stores in the entry block so IV matches the header compare.
         ei: list[IRInst] = f.blocks[entry].insts
         k = 0
         while k < len(ei):
@@ -567,7 +516,6 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
         if not safe:
             h += 1
             continue
-        # 体入口块里的 index.get base[B][idx=IV] → unchecked。
         changed_here: int = 0
         e2: list[IRInst] = f.blocks[entry].insts
         k = 0
@@ -598,9 +546,12 @@ def bce_loop_bound_function(f: IRFunc, analyses: FunctionAnalyses, shape_inert: 
     return res
 
 
-# 模块级 pass 入口（ir_run_pass 的 "bce" dispatch；返回 4 元组口径与框架一致：
-# [removed, loops, 0, changed_funcs]）。
 def opt_pass_bce(m: IRModule) -> list[int]:
+    """Eliminate proven-in-bounds index checks for shape-inert loops in ``m``.
+
+    Skips functions without candidates; mutates ``m`` in place and updates
+    ``m.stats.bce``. Returns ``[removed, loops, 0, changed_funcs]``; no RC changes.
+    """
     eligible: list[int] = []
     for fn in m.funcs:
         eligible.append(bce_candidate(fn))
@@ -628,15 +579,12 @@ def opt_pass_bce(m: IRModule) -> list[int]:
     return res
 
 
-# 模块级入口（文本 -> 文本）：解析 -> 跑 pass -> 发射。供 harness/plain Python 参考
-# 实现复用；pa_compiler 走 opt_apply（同一路径）。
 def opt_bce_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_bce(m)
     return ir_emit_text(m)
 
 
-# 报告（--opt=bce 时由 opt_report 调用）。
 def opt_bce_report(stats: OptStats) -> str:
     return ("opt=bce removed=" + str(stats.bce[0]) + " loops=" + str(stats.bce[1]) +
             " changed_funcs=" + str(stats.bce[2]))

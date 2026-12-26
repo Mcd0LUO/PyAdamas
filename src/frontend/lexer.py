@@ -1,6 +1,6 @@
-# selfhost/lexer.py -- pyadamas lexer in pa (self-hosting P1 step 1).
-# Emits byte-identical output to stage0 `pyadamas tokens <file>`.
-# Semantics ported 1:1 from cpp-final:src/syntax/lexer.h (INDENT/DEDENT, implicit
+# PyAdamas lexer.
+# Emits canonical `pyadamas tokens <file>` output.
+# Handles INDENT/DEDENT, implicit line joining, raw/f-strings, and numeric literals.
 # continuation, f-string brace tracking, escape decoding, byte columns).
 
 import sys
@@ -18,8 +18,8 @@ def utf8_len(c: str) -> int:
 
 
 def utf8_char(cp: int) -> str:
-    # C++ append_utf8 不拒绝代理区（U+D800 也编成 3 字节 WTF-8）；pa 的
-    # chr() 只接受标量值，所以走 bytes(...).decode(surrogateescape) 保留原始字节。
+    # Native utf-8 encoding allows surrogates (3-byte WTF-8); chr() accepts only scalar
+    # values, so decode via surrogateescape to preserve raw bytes.
     if cp < 128:
         return chr(cp)
     vals: list[int] = []
@@ -34,7 +34,7 @@ def utf8_char(cp: int) -> str:
         cast_big(0)
     except NameError:
         return bv.decode("utf-8", "surrogateescape")
-    # 原生运行期 str 即原始字节串，经 object 槽直通保留 UTF-8/WTF-8 字节，不走严格 UTF-8 解码。
+    # Runtime str stores raw bytes; pass through object slots to preserve UTF-8/WTF-8 bytes.
     u: object = bv
     return u
 
@@ -77,7 +77,7 @@ def parse_signed_int(s: str) -> int:
 
 
 def fmt_float_value(v: float) -> str:
-    # stage0 uses std::to_chars shortest (fixed vs scientific, shorter wins;
+    # Format shortest float representation (fixed vs scientific, shorter wins).
     # tie -> fixed). pa's f-string float matches CPython repr, so take that
     # and rebuild in to_chars style.
     if v != v:
@@ -324,7 +324,7 @@ class Lexer:
         return self.pos_bytes - self.line_begin_bytes + 1
 
     def emit(self, name: str, detail: str, ln: int, cl: int) -> None:
-        # stage0 dumps with printf %s: the line stops at the first NUL byte.
+        # Output stops at the first NUL byte to match printf %s dumping.
         nz: int = find_char(detail, chr(0), 0)
         if nz >= 0:
             detail = detail[0:nz]
@@ -999,6 +999,7 @@ class Lexer:
 
 
 def main() -> None:
+    """Tokenize the source file passed on ``sys.argv[1]`` and write tokens to stdout."""
     if len(sys.argv) < 2:
         return
     path: str = sys.argv[1]

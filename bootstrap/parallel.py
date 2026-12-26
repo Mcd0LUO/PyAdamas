@@ -126,8 +126,8 @@ def generate(build, seed, seed_sha, jobs, count, env, inputs, target="x86_64-sys
     # Each adapter scans several MB of assembly. Processes also isolate the
     # seed environments and keep CPython byte processing off the global lock.
     mp_ctx = get_context("fork" if os.name != "nt" else "spawn")
-    # 按源码体量降序发射（LPT），避免 u14/u18 等最慢 lower 单元排在队尾拉长整代墙钟；
-    # 收集后按 unit.index 还原链接顺序，产物字节不变。
+    # Dispatch largest units first (LPT) so slow lower units do not form a tail straggler;
+    # results are collected back in unit.index order so linked output bytes stay identical.
     ordered = sorted(tasks, key=lambda u: (-len(u.source), u.index))
     with ProcessPoolExecutor(max_workers=jobs, mp_context=mp_ctx) as pool:
         results = list(pool.map(ctx.compile, ordered))

@@ -1,4 +1,5 @@
-# tempfile C 绑定：独占创建（mkstemp 原语）。错误归一化负码见 tempfile_glue.c。
+# tempfile C binding: exclusive creation (mkstemp primitive). Normalized negative
+# error codes are documented in tempfile_glue.c.
 cmodule("_tempfilec")
 link("tempfile_glue.c")
 

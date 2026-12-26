@@ -180,7 +180,7 @@ def main(argv=None):
     if os.path.isfile(rt):
         env["PYADAMAS_RT_O"] = rt
     env["TMPDIR"] = tmpdir
-    # 模块编译链：模块 .o 缓存（跨用例复用；大小/mtime+内容哈希为键）。
+    # Module object cache keyed by size, mtime, and content hash.
     env["PYADAMAS_MODCACHE"] = mkdir(os.path.join(work, "modcache"))
 
     T0 = time.time()
@@ -242,7 +242,7 @@ def main(argv=None):
     ref = run([stage0, "run", "-O2", os.path.join(cases_dir, "01_basics.py")], cwd=ROOT)
     got = run([o2], cwd=ROOT, env=env) if not r["rc"] else r
     meta("-O2 构建并运行", got["rc"] == ref["rc"] == 0 and got["out"] == ref["out"], firstline(got["err"]))
-    # 同一缓存中分别编译两档；再次编译同档位必须直接复用现有对象。
+    # Compile both opt levels into one cache; repeating either level must hit the cache.
     cache = mkdir(os.path.join(work, "cache-abi"))
     modenv = dict(env, PYADAMAS_MODCACHE=cache)
     stamps = []
@@ -320,8 +320,7 @@ def main(argv=None):
             asm_text = af.read()
         asm_lines = asm_text.count(chr(10))
         if has_module_refs(asm_text):
-            # 模块编译链（纯 Python stdlib/用户模块）已实现 -> 真正 build。
-            # rc=3 仍是显式 fail-closed 回退信号（模块链不支持的形态），记 skipped。
+            # Exit code 3 signals fail-closed fallback for unsupported module constructs (recorded as skipped).
             seed_bin = os.path.join(bin_dir, "m%03d.bin" % processed)
             ref_bin = os.path.join(ref_dir, "m%03d.bin" % processed)
             r = run([seed, "build", "-O0", "-o", seed_bin, base], timeout=600,

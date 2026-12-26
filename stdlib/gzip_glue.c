@@ -1,21 +1,24 @@
-/* gzip_glue.c —— raw deflate/inflate 的 C 侧胶水（stdlib/gzip.py 用）。
+/* gzip_glue.c -- C glue for raw deflate/inflate (used by stdlib/gzip.py).
  *
- * z_stream 完全留在 C 侧：Python 只传 bytes 缓冲区与 list[int] 出参，
- * 避免在 .cpya 里复刻 z_stream 的指针/回调字段 ABI。链接时由 cc 现编
- * （cimport 的 link "gzip_glue.c"），配合 link z。
+ * z_stream stays entirely on the C side: Python passes bytes buffers and
+ * list[int] out parameters only, which avoids replicating the z_stream
+ * pointer/callback field ABI in .cpya. The file is compiled at link time by the
+ * toolchain (the cimport link "gzip_glue.c" directive) together with -lz.
  *
- * 两个入口都按 raw deflate（windowBits = -MAX_WBITS）工作：gzip 的
- * 头/尾由 Python 侧按 CPython gzip 模块的口径组装/校验，字节级可控。
+ * Both entries work on raw deflate (windowBits = -MAX_WBITS): the gzip header
+ * and trailer are assembled/validated on the Python side following the CPython
+ * gzip module, so every byte stays under control.
  */
 #include <zlib.h>
 #include <stdint.h>
 #include <string.h>
 
-/* 输入分块上限：uInt 是 32 位，留一半余量。 */
+/* Input chunk cap: uInt is 32-bit, keep half a margin. */
 #define PA_CHUNK 0x7FFFFFFF
 
-/* raw deflate。成功返回写入字节数；dst 不够返回 -1（调用方扩容重试，
- * 从头重新压缩）；其它负值是 zlib 错误码。level 0..9。 */
+/* Raw deflate. Returns the number of bytes written on success; -1 when dst is too
+ * small (the caller grows the buffer and restarts compression from scratch); any
+ * other negative value is a zlib error code. level 0..9. */
 int64_t pa_gzip_deflate_raw(const void* src, int64_t src_len,
                             void* dst, int64_t dst_cap,
                             int64_t level, int64_t* out_len) {
@@ -42,7 +45,8 @@ int64_t pa_gzip_deflate_raw(const void* src, int64_t src_len,
             return produced;
         }
         if (ret != Z_OK) {
-            /* Z_BUF_ERROR 且输出已满：缓冲区不够，让调用方扩容。 */
+            /* Z_BUF_ERROR with a full output buffer: not enough room, let the
+             * caller grow it. */
             *out_len = produced;
             deflateEnd(&s);
             if (ret == Z_BUF_ERROR && s.avail_out == 0) return -1;
@@ -56,7 +60,7 @@ int64_t pa_gzip_deflate_raw(const void* src, int64_t src_len,
         p += chunk;
         remain -= chunk;
         if (remain == 0 && flush == Z_FINISH) {
-            /* 输出恰好满且流已结束不了：扩容重试。 */
+            /* Output is exactly full and the stream cannot finish: grow, retry. */
             *out_len = produced;
             deflateEnd(&s);
             return -1;
@@ -64,10 +68,11 @@ int64_t pa_gzip_deflate_raw(const void* src, int64_t src_len,
     }
 }
 
-/* raw inflate。返回 Z_STREAM_END(1)＝完整解出；Z_OK(0) 或 Z_BUF_ERROR(-5)
- * 且 out_len == dst_cap＝输出缓冲不够（调用方扩容重试）；其它负值＝错误
- * （截断/损坏）。out_len 写出字节数，in_used 写出消耗的输入字节数
- * （多 member gzip 靠它定位下一个 member）。 */
+/* Raw inflate. Returns Z_STREAM_END(1) = fully decoded; Z_OK(0) or
+ * Z_BUF_ERROR(-5) with out_len == dst_cap = output buffer too small (the caller
+ * grows it); any other negative value = error (truncated/corrupt). out_len
+ * receives the bytes written and in_used the input bytes consumed (multi-member
+ * gzip uses it to locate the next member). */
 int64_t pa_gzip_inflate_raw(const void* src, int64_t src_len,
                             void* dst, int64_t dst_cap,
                             int64_t* out_len, int64_t* in_used) {
@@ -93,7 +98,8 @@ int64_t pa_gzip_inflate_raw(const void* src, int64_t src_len,
         }
         if (ret == Z_BUF_ERROR) {
             inflateEnd(&s);
-            /* 输出满 → 扩容信号；否则是真错误（输入截断）。 */
+            /* Output full -> grow signal; otherwise it is a real error
+             * (truncated input). */
             return *out_len == dst_cap ? Z_OK : ret;
         }
         inflateEnd(&s);
@@ -101,9 +107,10 @@ int64_t pa_gzip_inflate_raw(const void* src, int64_t src_len,
     }
 }
 
-/* zlib 格式（windowBits=MAX_WBITS）inflate：zlib.decompress 用。
-   返回口径同 pa_gzip_inflate_raw：1 完成 / 0 输出满 / 负值错误。
-   截断流返回 Z_BUF_ERROR(-5)，与 CPython 的 -5 消息对齐。 */
+/* zlib-format (windowBits=MAX_WBITS) inflate: used by zlib.decompress.
+   Return convention is the same as pa_gzip_inflate_raw: 1 done / 0 output full /
+   negative error. A truncated stream returns Z_BUF_ERROR(-5), matching CPython's
+   -5 message. */
 int64_t pa_zlib_inflate(const void* src, int64_t src_len,
                         void* dst, int64_t dst_cap,
                         int64_t* out_len, int64_t* in_used) {

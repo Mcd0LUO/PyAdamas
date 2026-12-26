@@ -1,11 +1,11 @@
 #!/bin/bash
-# quickbench.sh —— 对 bench/realistic 里的用例做「最好 N 次」计时，用于单版本回归。
+# quickbench.sh -- time "best of N runs" for cases in bench/realistic, for single-version regression.
 #
-#   bash tools/quickbench.sh                       # 默认 queue_sim str_build
-#   bash tools/quickbench.sh nbody matmul          # 指定用例
+#   bash tools/quickbench.sh                       # default queue_sim str_build
+#   bash tools/quickbench.sh nbody matmul          # specific cases
 #   PYADAMAS_BIN=build/dev/pyadamas REP=9 bash tools/quickbench.sh
 #
-# pyadamas 二进制路径按脚本位置推导，换机器/换构建目录不用改。
+# The pyadamas binary path is derived from the script location; no edits needed across machines/build dirs.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BIN=${PYADAMAS_BIN:-$ROOT/build/release/pyadamas}

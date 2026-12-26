@@ -1,4 +1,4 @@
-// rt_debug.c —— 运行时 traceback：PC -> (函数, 行号) 表与标准栈展开
+// Runtime traceback: PC -> (func, line) table and _Unwind_Backtrace unwinding.
 #include "rt_internal.h"
 
 #include <stdint.h>
@@ -7,9 +7,8 @@
 #include <string.h>
 #include <unwind.h>
 
-/* 与 codegen 发出的表布局一致：
-   { pc, func, line, pad }；表头 { file, entries, n }。
-   函数结束哨兵的 func == NULL，用来截断越界 PC。 */
+/* Matches codegen table layout { pc, func, line, pad } and header { file, entries, n }.
+   End-of-function sentinel has func == NULL. */
 typedef struct {
     const void* pc;
     const char* func;
@@ -63,12 +62,8 @@ int pa_debug_lookup_pc(uintptr_t pc, const char** file, const char** func, int32
     return 1;
 }
 
-/* 栈回溯走标准展开器（libgcc 的 _Unwind_Backtrace）：它按 .eh_frame
-   逐帧还原，不依赖帧指针，所以运行时 C 代码和生成代码都不必保留 rbp。
-
-   回调拿到的 IP 是返回地址（call 的下一条指令），和以前沿 rbp 链读到的
-   是同一个值，查表口径不变。只有生成代码登记过 PC → (函数, 行号) 表；
-   运行时自己的帧和 libc 的帧查不到，直接跳过。 */
+/* Unwind via libgcc _Unwind_Backtrace (.eh_frame), independent of frame pointers.
+   Callback IP is the return address; only generated code registers PC->(func, line) tables. */
 #define PA_TRACE_MAX 128
 
 typedef struct {
@@ -82,10 +77,8 @@ static _Unwind_Reason_Code pa_trace_walk_cb(struct _Unwind_Context* ctx, void* a
     if (!ip) return _URC_END_OF_STACK;
     const char *file, *func;
     int32_t line;
-    /* 最内层帧的返回地址可能正好落在函数结束哨兵（func == NULL）上：
-       raise/call 是函数最后一条指令时，ip 指向哨兵，而 ip-1 才是调用点。
-       采集时就按「ip 或 ip-1 任一可查」收帧，否则该帧在打印前就被丢掉，
-       pa_print_traceback 的 ip-1 回退根本没机会执行（trace_raise 缺 inner）。 */
+    /* When raise/call is the final instruction, IP hits the func==NULL sentinel while IP-1 is the call site.
+           Accept frames where either IP or IP-1 resolves so they are not dropped before formatting. */
     if (pa_debug_lookup_pc(ip, &file, &func, &line) ||
         pa_debug_lookup_pc(ip - 1, &file, &func, &line)) {
         w->pcs[w->n++] = ip;
@@ -103,12 +96,8 @@ void pa_print_traceback(void) {
     for (int i = w.n - 1; i >= 0; --i) {
         const char *file, *func;
         int32_t line;
-        // 0.494: 返回地址归因用 ip-1（与抛出点捕获同口径）。LdbgEnd 哨兵紧跟
-        // call 指令时，ip 正好落在哨兵上（func == NULL → 查不到），旧写法只能
-        // 回落到函数起点项，traceback 就显示 line 0。
-        // 先试 ip-1：返回地址的前一字节落在 call 指令内，行号就是调用行。
-        // 若先试 ip，call 的下一条指令紧接新的 .Ldbg（换行）时会误取下一行；
-        // 内联体里的调用同理。ip-1 没有有效行（LdbgEnd 哨兵等）再回退 ip。
+        // Probe ip-1 first so the byte lands inside the call instruction rather than the
+        // next line or end sentinel; fall back to ip only if ip-1 has no valid line entry.
         if (pa_debug_lookup_pc(w.pcs[i] - 1, &file, &func, &line) && line > 0) {
             fprintf(stderr, "  File \"%s\", line %d, in %s\n", file, (int)line, func);
             continue;
@@ -133,7 +122,7 @@ void pa_trace_attach(PyAdamasException* e, void* gen_frame) {
     f->func = func;
     f->line = line;
     f->pad = 0;
-    f->cfa = 0;  /* 逻辑帧没有物理 CFA（P4 块3 字段；不参与裁剪） */
+    f->cfa = 0;  /* logical frame has no physical CFA */
     f->next = e->trace;
     e->trace = f;
 }
@@ -170,26 +159,11 @@ void pa_trace_print(const PyAdamasException* e) {
     }
 }
 
-/* ── P4 块3（lang_gaps）：抛出点物理帧捕获 ────────────────────────
- *
- * 门控 pa_lang_gaps_rt 由入口模块体首发 LangGapsEnable 置 1；关时下面两个
- * 入口第一行即返回，不捕获、不分配，既有程序零行为/性能变化。
- *
- * 口径（CPython 3.14 实测钉住，PYTHONNODEBUGRANGES=1 去锚点对拍）：
- *   - traceback 从**接住异常的帧**开始，到抛出帧结束。抛出时还不知道会被
- *     谁接住，所以先把整条物理链记进 phys_extra，except 落地（pa_exc_accept*
- *     → pa_trace_commit）时按 handler 帧 CFA 裁剪：cfa > handler 的帧（更外
- *     层，异常还没走到就被接住了）丢弃，其余并入 phys。
- *   - 裸 raise 不加当前帧（CPython 实测：重抛帧不进 tb，只加它向外展开时
- *     经过的帧）→ RERAISE 模式去掉链尾（重抛帧）再前插。
- *   - raise e（显式异常值）整链前插（CPython 实测：显式 raise 加当前帧）。
- *   - 生成器兜底重抛 / finally 重抛 / 零开销 rethrow 不捕获：它们是同一次
- *     展开的延续，phys_extra 原样保留，落地时裁剪即可。
- *
- * 行号归因：_Unwind_Backtrace 给的是返回地址（call 的下一条指令），查表用
- * ip-1 落回 call 指令所在行——否则 call 恰好是某行最后一条指令时，返回地址
- * 顶着下一行的 .Ldbg 标签，行号归因错一行。旧 pa_print_traceback 的口径不
- * 动（门控关行为不变闸门），新捕获独立用 ip-1。 */
+/* Physical frame capture at raise time (enabled by pa_lang_gaps_rt).
+ * Capture full chain into phys_extra, then trim frames outer to the catching handler
+ * CFA in pa_trace_commit. Bare reraise drops the innermost reraising frame;
+ * explicit `raise e` keeps it. Rethrow continuations preserve phys_extra.
+ * Lookup uses ip-1 so call sites at line ends attribute to the call line. */
 
 typedef struct {
     uintptr_t pcs[PA_TRACE_MAX];
@@ -204,10 +178,7 @@ static _Unwind_Reason_Code pa_cap_walk_cb(struct _Unwind_Context* ctx, void* arg
     const char *file, *func;
     int32_t line;
     if (pa_debug_lookup_pc(ip - 1, &file, &func, &line)) {
-        /* 内部包装帧不进 traceback：构造包装（__pa_new_Cls）、绑定方法
-           （__pa_bound_m）、lru/partial 包装等是 pa 的机器层，CPython 没有
-           对应帧（构造异常直接显示 __init__）。旧 pa_print_traceback 不受
-           影响（门控关行为不变闸门）。 */
+        /* Skip internal wrapper frames (__pa_new_Cls, __pa_bound_m, lru/partial wrappers). */
         if (func[0] == '_' && func[1] == '_' && func[2] == 'p' && func[3] == 'a' &&
             func[4] == '_')
             return _URC_NO_REASON;
@@ -227,8 +198,7 @@ void pa_trace_capture(PyAdamasException* e, int mode) {
     w.n = 0;
     _Unwind_Backtrace(pa_cap_walk_cb, &w);
     if (w.n == 0) return;
-    /* w 是内→外序（_Unwind_Backtrace 从最内层帧开始）。裸 raise 的最内层
-       帧 w[0] 是重抛帧本身，CPython 不把它加进 tb → 从 w[1] 起建链。 */
+    /* w is inner-to-outer; bare reraise omits the innermost reraising frame w[0]. */
     int first = (mode == PA_CAP_RERAISE) ? 1 : 0;
     if (first >= w.n) return;
     if (cap_walk_subset(e, &w, first)) return;
@@ -249,14 +219,12 @@ void pa_trace_capture(PyAdamasException* e, int mode) {
         *tail = f;
         tail = &f->next;
     }
-    /* 前插到待提交链之前（VALUE/RERAISE 时旧 extra 通常为空；非空时旧链更深，
-       拼在新链后面，落地裁剪按 CFA 一视同仁）。 */
+    /* Prepend before pending chain; commit trims uniformly by CFA. */
     *tail = e->phys_extra;
     e->phys_extra = head;
 }
 
-/* 待提交链已含本次要走的全部帧（按 CFA 判）→ 同一次展开的延续（with 的
-   __exit__ 结束后重抛、生成器兜底重抛等），不重复前插。 */
+/* Skip re-prepending if pending chain already covers this frame (same unwind continuation). */
 static int cap_walk_subset(PyAdamasException* e, PaCapWalk* w, int first) {
     if (!e->phys_extra) return 0;
     for (int i = first; i < w->n; ++i) {
@@ -288,15 +256,9 @@ static _Unwind_Reason_Code pa_handler_cfa_cb(struct _Unwind_Context* ctx, void* 
 
 void pa_trace_commit(PyAdamasException* e) {
     if (!pa_lang_gaps_rt || !e || !e->phys_extra) return;
-    /* handler 帧 CFA 的两条来源：
-       - 零开销路径：personality phase 2 钩子写的 handler_cfa（展开器口径，
-         与捕获链的 CFA 逐字同源）。落地时 handler 自己的帧记录已被方案 G
-         释放（cfa <= target 含等号），pa_frame_top 是调用方的记录，不能直接用。
-       - setjmp 路径：pa_frame_unwind 停在 handler 记录上，pa_frame_top 就是
-         handler 的记录。记录 cfa = rsp+frame_bytes+8，比 DWARF CFA 少压栈
-         寄存器那一段，不能直接比——用地址锚点：记录地址落在 handler 帧内
-         （handler_rsp <= rec < handler_CFA），比它大的最小节点 CFA 就是
-         handler 帧（更内层帧的 CFA 都 <= handler_rsp < rec）。 */
+    /* Zero-cost path uses handler_cfa captured before dead frame records are freed.
+           Setjmp path anchors pa_frame_top (inside [handler_rsp, handler_CFA)) to locate
+           the smallest node CFA strictly above the record address. */
     uintptr_t hcfa = e->handler_cfa;
     e->handler_cfa = 0;
 #if defined(_WIN32)
@@ -310,13 +272,8 @@ void pa_trace_commit(PyAdamasException* e) {
             if (f->cfa > rec && (!hcfa || f->cfa < hcfa)) hcfa = f->cfa;
     }
 #endif
-    /* 锚点校验：handler 帧自己在待提交链里（抛出时它在栈上）→ 按 CFA 裁剪。
-       不在链里分两种：
-       - 全部节点都比 handler 更外层（cfa > hcfa）：裸 raise 被**重抛帧自己**
-         的包围 try 接住（CPython 实测：异常没离开当前帧，外层帧一个不加）
-         → 整链丢弃。
-       - 其余（CFA 混杂，典型：生成器挂起后恢复到另一条栈，旧 CFA 失效）
-         → 不裁剪整链保留，宁可多几帧也不按陈旧 CFA 误删。 */
+    /* If handler CFA is absent and all nodes are outer, a bare reraise was caught in the
+           same frame -> drop chain. Mixed/stale CFAs (e.g. generator resume) keep the whole chain. */
     int anchored = 0, all_outer = 1;
     if (hcfa) {
         for (const PyAdamasTraceFrame* f = e->phys_extra; f; f = f->next) {
@@ -335,7 +292,7 @@ void pa_trace_commit(PyAdamasException* e) {
             *ktail = f;
             ktail = &f->next;
         } else {
-            free(f);  /* 比 handler 更外层的帧：异常没走到那里就被接住了 */
+            free(f);  /* frame outer to catching handler */
         }
         f = nx;
     }

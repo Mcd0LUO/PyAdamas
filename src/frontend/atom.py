@@ -1,14 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：parser_atom.py —— Parser 原子/表达式方法实现（一）。
-# 顺序契约：parser.py → parser_parse.py → parser_atom.py → parser_methods2.py → parser_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def _Parser___init__(self: Parser, toks: list[Tok]) -> None:
     self.toks = toks
     self.pos = 0
     self.pending_annots = []
     self.pending_kinds = []
-    # 解析失败时记下当前 token 行（typecheck 的 parse-error 行号用；
-    # dump/ast 输出不读）。
+    # Current token line recorded on parse failure for typecheck diagnostics.
     self.err_line = 0
 
 
@@ -68,7 +64,6 @@ def _Parser_at_expr_end(self: Parser) -> bool:
         return True
     return False
 
-# ────────── 语句 ──────────
 
 def _Parser_parse(self: Parser) -> Node:
     mod: Node = new_node('SEQ', 'Module')
@@ -138,7 +133,7 @@ def _Parser_parse_decorated(self: Parser) -> Node:
         self.adv()
         is_async = True
     if self.at('def'):
-        # 带装饰器的语句，stage0 诊断行用的是 def/class 所在行（不是 @ 行）。
+        # Decorated statements report diagnostics on the def/class line, not the '@' line.
         dl0: int = self.cur().line
         dn: Node = self.parse_funcdef(decorators, is_async)
         dn.line = dl0
@@ -249,9 +244,8 @@ def _Parser_parse_try(self: Parser) -> Node:
         etype: Node = Node()
         if not self.at(':'):
             etype = self.parse_namedexpr()
-            # PEP 758（3.14）：`except A, B:` 不带 as 时可省括号，按
-            # TupleExpr 交给 lower（stage0 cpp-final:src/syntax/stmt.cpp 同口径）：
-            # `except A, B as e:` 仍是 Python 2 写法，必须报错。
+            # PEP 758 (3.14): `except A, B:` without `as` omits parens and lowers as a TupleExpr;
+            # `except A, B as e:` remains invalid syntax.
             if self.at(',') and not self.at('as'):
                 et: Node = new_node('SEQ', 'Tuple')
                 et.kids.append(etype)
@@ -395,8 +389,8 @@ def _Parser_parse_funcdef(self: Parser, decorators: list[Node], is_async: bool) 
 
 
 def _Parser_parse_arguments(self: Parser) -> tuple[list[ArgRec], list[Node], list[Node]]:
-    # 与版本参数串逐字节一致的参数结构；额外保留完整结构（脱糖要用：
-    # lambda 合成函数需要 posonly/vararg/kwonly，注解用于 lambda 形参推断）。
+    # Keep full parameter structure alongside the formatted string:
+    # desugaring needs posonly/vararg/kwonly and annotations for lambda inference.
     args_info: list[ArgRec] = []
     defaults: list[Node] = []
     kw_defaults: list[Node] = []
@@ -638,8 +632,7 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
         n2: Node = new_node('BIN', 'Assert')
         n2.kids.append(self.parse_namedexpr())
         if self.eat(','):
-            # B02：msg 存 group（AST dump 只打 test，与 stage0 ast_dump 同形；
-            # 降级期 stage0 lower_assert 会求值 msg 并转 str）。
+            # Store assert message in group (AST dump prints only test; lowering evaluates msg to str).
             one_group(n2, 'msg:', self.parse_namedexpr())
         return n2
     if k == 'global' or k == 'nonlocal':
@@ -805,7 +798,6 @@ def _Parser_parse_import_from(self: Parser) -> Node:
     n_imp.labels = names
     return n_imp
 
-# ────────── 表达式 ──────────
 
 def _Parser_parse_expr_list(self: Parser) -> Node:
     ln0: int = self.cur().line
@@ -1076,7 +1068,7 @@ def _Parser_parse_term(self: Parser) -> Node:
 
 def _Parser_mk_binop(self: Parser, op: str, l: Node, r: Node, ln: int) -> Node:
     n: Node = new_node('BIN', 'BinOp(' + op + ')')
-    # stage0 cpp-final:src/syntax/expr.cpp：BinOp 的行号 = 运算符 token 的行。
+    # BinOp source line is the operator token's line.
     n.line = ln
     n.kids.append(l)
     n.kids.append(r)
@@ -1084,9 +1076,8 @@ def _Parser_mk_binop(self: Parser, op: str, l: Node, r: Node, ln: int) -> Node:
 
 
 def _Parser_chain_guard(self: Parser, cnt: int) -> None:
-    # stage0 typecheck 对左深链（1+1+...）有 800 层上限（见 cpp-final:src/typecheck/expr.cpp）；
-    # 自举 parser 在左结合链构造时按同一上限报同一句诊断，避免递归下降 typecheck
-    # 在超深链上爆栈后只剩 traceback（对拍口径：首个 error 行号必须可对齐）。
+    # Enforce the 800-level left-associative chain limit during parsing so deep chains
+    # emit the same diagnostic instead of overflowing recursive typecheck.
     if cnt > 800:
         raise ValueError('expression nested too deeply')
 

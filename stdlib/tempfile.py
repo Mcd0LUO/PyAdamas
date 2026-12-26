@@ -1,31 +1,39 @@
-"""tempfile 模块的 pyadamas 子集（纯 pyadamas 源码 + 独占创建 C 胶水）。
+"""Temporary files and directories, with exclusive creation from C glue.
 
-覆盖：mkstemp / mkdtemp / mktemp / NamedTemporaryFile / TemporaryFile /
+Covers mkstemp / mkdtemp / mktemp / NamedTemporaryFile / TemporaryFile /
 SpooledTemporaryFile / TemporaryDirectory / gettempdir / gettempdirb /
-gettempprefix / gettempprefixb / tempdir 全局；TMP_MAX。
-mkstemp 走 C 胶水 open(O_CREAT|O_EXCL|O_RDWR, 0600)（同 CPython 语义），
-随机名 8 字符 [a-z0-9_]（同 CPython 字符集）；mkdtemp 用 os.mkdir 的
-FileExistsError 重试（errno 映射是 stdlib2 使能）。
+gettempprefix / gettempprefixb / the tempdir global, and TMP_MAX. mkstemp goes
+through the C glue (stdlib/tempfile_glue.c) open(O_CREAT|O_EXCL|O_RDWR, 0600),
+matching CPython semantics, with 8-character random names from [a-z0-9_] (the
+CPython character set); mkdtemp retries on FileExistsError from os.mkdir.
 
-语义边界（轻量标尺，见 docs/stdlib-batch2.md 与 docs/stdlib-gaps.md 第 8 节）：
-- mkstemp 返回 (fd, 绝对路径)；fd 用 open(fd, mode) 包装（os.fdopen 的
-  替代，closefd 默认 True），裸 fd 用 os.close(fd)（stdlib2 新增）。
-- NamedTemporaryFile newline 参数透传给 open（支持 None/''/\n/\r/\r\n）；
-  encoding/errors 文本模式可用。delete=True 在 close() 时删文件；
-  delete_on_close=False 时 close() 保留、with 退出删（无 __del__ 终结器，
-  忘记 close/exit 仍可能留下文件，CPython 有弱引用终结）。
-- TemporaryFile 落成磁盘临时文件（CPython 用 O_TMPFILE/立即 unlink）；接口
-  等价、close 删除，name 属性暴露路径（CPython 是 fd 整数）。
-- SpooledTemporaryFile 同样落成磁盘临时文件（不模拟内存 rollover 阈值）；
-  max_size 收下、rollover() 为 no-op，读写/seek/close/上下文语义一致。
-- TemporaryDirectory 用 with 或显式 cleanup()；delete=False 时清理不删除
-  目录（CPython 3.12+）；ignore_cleanup_errors=True 用 rmtree ignore_errors。
-- tempdir 全局默认空串（CPython 是 None）：历史哨兵保留；0.953 起动态域
-  None 与 0/空串已可区分，设值后 gettempdir 优先用它。
-- mktemp 用 mkstemp 创建后立即 close+unlink 再返回名字（同 CPython 的
-  「不占用文件」语义，但同样有 TOCTOU 竞态；CPython 已标记 deprecated）。
-- 随机名不与 CPython 逐字一致（随机源不同）；差分只钉前缀/后缀/存在性/
-  权限/内容等功能属性。
+Semantic boundaries:
+- mkstemp returns (fd, absolute path); the fd is wrapped with open(fd, mode) (the
+  os.fdopen replacement, closefd defaults to True) and a bare fd is closed with
+  os.close(fd).
+- NamedTemporaryFile passes newline through to open (None/''/\\n/\\r/\\r\\n are
+  supported) and honors encoding/errors in text mode. delete=True unlinks on
+  close(); with delete_on_close=False close() keeps the file and the with block
+  removes it (there is no __del__ finalizer, so a forgotten close/exit can leave
+  the file behind, where CPython uses a weakref finalizer).
+- TemporaryFile becomes a real temporary file on disk (CPython uses O_TMPFILE or
+  unlinks immediately); the interface is equivalent, close() removes the file, and
+  the name attribute exposes the path (CPython exposes the fd integer).
+- SpooledTemporaryFile also lands on disk (no in-memory rollover threshold):
+  max_size is accepted, rollover() is a no-op, and read/write/seek/close/context
+  semantics are the same.
+- TemporaryDirectory is cleaned up with with or an explicit cleanup(); delete=False
+  keeps the directory on cleanup (CPython 3.12+) and ignore_cleanup_errors=True
+  uses rmtree ignore_errors.
+- The tempdir global defaults to the empty string (CPython uses None) as a legacy
+  sentinel; None, 0 and "" are now distinguishable, and a non-empty value takes
+  precedence in gettempdir.
+- mktemp creates the name through mkstemp, then closes and unlinks it before
+  returning (CPython's "leaves no file behind" semantics, with the same TOCTOU
+  race; CPython marks it deprecated).
+- Random names are not byte-identical to CPython (different random source); the
+  diff harness only pins functional properties such as prefix/suffix, existence,
+  permissions and content.
 """
 
 import os
@@ -154,10 +162,10 @@ def mkstemp(suffix: object = None, prefix: object = None, dir: object = None) ->
 
 
 def mktemp(suffix: object = None, prefix: object = None, dir: object = None) -> str:
-    """返回一个临时文件路径但不创建文件（CPython deprecated 的同名 API）。
+    """Return a temporary path without creating a file (CPython's deprecated API).
 
-    实现：mkstemp 独占创建 → os.close(fd) → os.unlink(path) → 返回 path。
-    与 CPython 一样存在 TOCTOU 竞态，不用于安全场景。
+    Implemented as mkstemp -> os.close(fd) -> os.unlink(path) -> return the path.
+    Like CPython it has a TOCTOU race and must not be used where security matters.
     """
     fd, path = mkstemp(suffix, prefix, dir)
     os.close(fd)
@@ -166,7 +174,7 @@ def mktemp(suffix: object = None, prefix: object = None, dir: object = None) -> 
 
 
 class _TemporaryFileWrapper:
-    """NamedTemporaryFile/TemporaryFile 的包装（代理底层 file，close 时按 delete 删文件）。"""
+    """Wrapper for NamedTemporaryFile/TemporaryFile: proxies the file and unlinks it on close when delete is set."""
     name: str
     delete: bool
     delete_on_close: bool
@@ -321,7 +329,7 @@ def SpooledTemporaryFile(max_size: int = 0, mode: str = "w+b", buffering: int = 
 
 
 class TemporaryDirectory:
-    """临时目录上下文管理（with 退出或 cleanup() 时 rmtree；delete=False 保留）。"""
+    """Temporary directory context manager (rmtree on with exit or cleanup(); delete=False keeps it)."""
     name: str
     _ignore_cleanup_errors: bool
     _delete: bool

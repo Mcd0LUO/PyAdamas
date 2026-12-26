@@ -1,5 +1,4 @@
-# selfhost/frontend.py —— pa 前端入口：词法/语法（parser.py）+ 脱糖（desugar.py）+ dump
-# 输出与 stage0 `pyadamas ast`（parser.parse → desugar_lambdas → dump）逐字节对齐。
+# Frontend entry: lex/parse (parser.py) + desugar (desugar.py) + AST dump.
 import sys
 from parser import Node, parse_source, read_source, dump_module
 import desugar

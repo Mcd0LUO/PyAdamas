@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# tools/selfhost_e2e.sh —— 自举编译器端到端对拍（lexer -> parser -> lower -> x86-64 asm -> 链接运行）
+# tools/selfhost_e2e.sh - end-to-end parity for the self-hosted compiler (lexer -> parser -> lower -> x86-64 asm -> link and run)
 #
-# 流程：
-# 1) 源码拼接（amalgamation；拆分后用显式文件列表）：selfhost/parser.py（含内置词法，去掉尾部 main）
-#      + selfhost/asm_parse.py + asm_analysis.py + asm_emit.py + asm.py（去掉尾部 main）
+# Flow:
+# 1) Source splice (amalgamation; explicit file list after the split): selfhost/parser.py (with built-in lexer, trailing main dropped)
+#      + selfhost/asm_parse.py + asm_analysis.py + asm_emit.py + asm.py (trailing main dropped)
 #      + lower_base.py + lower_expr.py + lower_stmt.py + pa_compiler.py
-#      → 单文件；stage0 编译成 pa_compiler 二进制（唯一构建者仍是 stage0）。
-# 默认走 native 后端（自包含 .s，可直接 cc 链接）；canonical 全链
-#      （AST -> lower.py -> stage0 IR -> asm.py）由 tools/selfhost_asm_diff.sh --canonical 覆盖。
-#   2) 每个用例：pa_compiler 生成 .s（--stats 打各段耗时）→ cc -O0 汇编链接 → 运行；
-#      stdout + 退出码与 CPython 3 逐字节/逐值比对；同时校验两次发射 .s 逐字节相同（确定性）。
-#      默认再做 stage0 交叉校验：同一份 pa 源码用 stage0 编译运行，输出也必须等于 CPython
-#      （证明用例本身是合法 pa；SELFHOST_E2E_STAGE0=0 可关）。
-#此后链接 stage0 runtime（rt.o，位于 stage0 pyadamas 同目录）：
-#      native 后端直接调用 runtime 的 pa_str_*/pa_list_*/pa_print_* 导出符号。
-#   3) 负例（tests/compiler/e2e_neg_cases/）：必须 exit 2、stderr 有 "pa_compiler:" 且不产出 .s
-#      （fail-closed：不支持的结构绝不静默生成 asm）。
-#   4) 汇总：用例通过表 + 各段耗时（parse/lower/emit）与 cc/run 耗时。
+#      -> single file; the reference compiler builds the pa_compiler binary (it remains the only builder).
+# Default is the native backend (self-contained .s, linkable directly with cc); the canonical chain
+#      (AST -> lower.py -> reference IR -> asm.py) is handled by tools/selfhost_asm_diff.sh --canonical.
+#   2) Per case: pa_compiler emits .s (--stats prints per-stage timings) -> cc -O0 assemble+link -> run;
+#      stdout and exit code are compared byte/value-exact against CPython 3; two emissions are also
+#      checked byte-identical (determinism).
+#      By default a cross-check builds the same pa source with the reference compiler and runs it; output
+#      must also equal CPython (proves the case is valid pa; disable with SELFHOST_E2E_STAGE0=0).
+# Links against the reference runtime (rt.o next to the reference pyadamas binary):
+#      the native backend calls exported runtime symbols pa_str_*/pa_list_*/pa_print_* directly.
+#   3) Negative cases (tests/compiler/e2e_neg_cases/): must exit 2, print "pa_compiler:" on stderr, and
+#      produce no .s (fail-closed: unsupported constructs never emit asm silently).
+#   4) Summary: pass table + per-stage timings (parse/lower/emit) plus cc/run timings.
 #
-# 用法：bash tools/selfhost_e2e.sh [pyadamas] [case_glob]
-#   默认 pyadamas=build/lead/pyadamas，case=tests/compiler/e2e_cases/*.py
-# 退出码：全部通过 0；有失败 1；环境缺失 2。
+# Usage: bash tools/selfhost_e2e.sh [pyadamas] [case_glob]
+#   default pyadamas=build/lead/pyadamas, case=tests/compiler/e2e_cases/*.py
+# Exit codes: 0 all passed; 1 failures; 2 missing environment.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,8 +41,8 @@ for tool in cc python3 awk; do
   fi
 done
 
-# native 后端调用 stage0 runtime 的导出符号（str/list/float print）。
-# rt.o 与 stage0 编译器同目录（build/lead/rt.o）；可用 SELFHOST_E2E_RT_O 覆盖。
+# The native backend calls exported reference runtime symbols (str/list/float print).
+# rt.o sits next to the reference compiler (build/lead/rt.o); override with SELFHOST_E2E_RT_O.
 RT_O=${SELFHOST_E2E_RT_O:-$(dirname "$PYADAMAS")/rt.o}
 if [ ! -f "$RT_O" ]; then
   echo "selfhost_e2e: runtime object not found: $RT_O" >&2
@@ -49,10 +50,10 @@ if [ ! -f "$RT_O" ]; then
   exit 2
 fi
 
-# ---- 1) amalgamation + 构建 pa_compiler ----
-#此后 lower 也并入单二进制（canonical 全链：AST -> 忠实 stage0 IR -> asm）；
-#此后 asm/lower 各拆多段，下面按顺序契约用显式文件列表拼接（禁止 glob）。
-# 拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+# ---- 1) amalgamation + build pa_compiler ----
+# lower is now part of the single binary too (canonical chain: AST -> faithful reference IR -> asm);
+# asm and lower are split into multiple parts, spliced below via an explicit file list (no globs).
+# The only source of splice order is tools/selfhost_manifest.py (explicit file list, no globs).
 echo "[build] pa compiler = selfhost_manifest --emit compiler（parser+asm+lower+pc）"
 python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
@@ -64,7 +65,7 @@ src_lines=$(wc -l < "$TMP/pa_compiler_src.py")
 echo "[build] ok ($src_lines lines amalgamated)"
 echo
 
-# ---- 2) 逐用例 ----
+# ---- 2) per-case ----
 pass=0
 fail=0
 skip=0
@@ -82,7 +83,7 @@ for f in $CASE_GLOB; do
   src=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
   rm -f "$TMP/case.s" "$TMP/case.s2" "$TMP/case.bin"
 
-  # 2a) 编译（前端 + lower + 发射）
+  # 2a) compile (frontend + lower + emit)
   if ! "$TMP/pa_compiler" "$src" "$TMP/case.s" --stats 2> "$TMP/case.stats"; then
     echo "  FAIL $name (compiler: $(grep -v '^stats' "$TMP/case.stats" | head -1))"
     fail=$((fail + 1))
@@ -94,7 +95,7 @@ for f in $CASE_GLOB; do
   lower_us=$(echo "$stats" | sed -n 's/.*lower_us=\([0-9]*\).*/\1/p')
   emit_us=$(echo "$stats" | sed -n 's/.*emit_us=\([0-9]*\).*/\1/p')
 
-  # 2b) 确定性：再发射一次必须逐字节相同
+  # 2b) determinism: a second emission must be byte-identical
   "$TMP/pa_compiler" "$src" "$TMP/case.s2" 2> /dev/null
   if ! cmp -s "$TMP/case.s" "$TMP/case.s2"; then
     echo "  FAIL $name (emitter not deterministic)"
@@ -103,7 +104,7 @@ for f in $CASE_GLOB; do
     continue
   fi
 
-  # 2c) 汇编 + 链接（cc -O0，与 stage0 -O0 同档）
+  # 2c) assemble + link (cc -O0, same level as reference -O0)
   t0=$(date +%s%N)
   if ! cc -O0 -o "$TMP/case.bin" "$TMP/case.s" "$RT_O" -lm -lpthread -ldl 2> "$TMP/cc.err"; then
     echo "  FAIL $name (cc: $(head -1 "$TMP/cc.err"))"
@@ -113,7 +114,7 @@ for f in $CASE_GLOB; do
   fi
   cc_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 
-  # 2d) 运行 + 与 CPython 逐字节对比（stdout 与退出码）
+  # 2d) run + byte-compare against CPython (stdout and exit code)
   t0=$(date +%s%N)
   ( cd "$TMP" && "$TMP/case.bin" > "$TMP/act.txt" 2> "$TMP/act.err" )
   got_rc=$?
@@ -134,7 +135,7 @@ for f in $CASE_GLOB; do
     continue
   fi
 
-  # 2e) stage0 交叉校验：同一源码 stage0 编译运行也必须等于 CPython（用例本身是合法 pa）
+  # 2e) reference cross-check: building and running the same source with the reference compiler must also equal CPython (the case is valid pa)
   if [ "${SELFHOST_E2E_STAGE0:-1}" = "1" ]; then
     if ! "$PYADAMAS" build -O0 -o "$TMP/case.ref" "$src" 2> "$TMP/refbuild.err"; then
       echo "  FAIL $name (stage0 rejects this pa source: $(head -1 "$TMP/refbuild.err"))"
@@ -160,7 +161,7 @@ for f in $CASE_GLOB; do
   tot_run=$((tot_run + run_ms))
 done
 
-# ---- 3) 负例：不受支持的构造必须 fail-closed（exit 2、有 stderr、不产出 .s） ----
+# ---- 3) negatives: unsupported constructs must fail closed (exit 2, stderr message, no .s) ----
 neg_pass=0
 neg_fail=0
 neg_failed=""

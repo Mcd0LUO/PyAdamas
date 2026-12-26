@@ -1,23 +1,9 @@
-// rt_str.c —— 字符串与字符串方法
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE 1 /* memmem */
 #endif
 #include "rt_internal.h"
 
-/* ── 短串内联拷贝 / 比较 ────────────────────────────────────────
-   字符串方法里最常见的形态是「对每个元素做一次 memcpy/memcmp」——
-   join、逐字符比较、startswith、find 都是。元素长度分布极偏：
-   拼接单字符、跟字面量比单字符，n 几乎总是 <= 8。
-
-   这种情形走 PLT 调 libc 的固定成本（保存被调用者寄存器 + IFUNC 跳板 +
-   长度分派）比真正的搬运贵一个数量级。实测 str_build：
-   8.8% 的采样落在 __memmove_evex_unaligned_erms 上，其中**绝大多数是
-   n == 0 的空分隔符拷贝**和 n == 1 的单字符拷贝 —— 每次都在付跳板钱。
-   5.1% 落在 __memcmp_evex_movbe 上，全是 1 字节比较。
-
-   这里给 n <= 8 的内联路径：小 n 用定长循环，gcc 展开成几条 mov，
-   比 PLT 调用便宜；n > 8 才回落到 libc（长串上 libc 的向量化仍然是
-   最优的，不能为了短串牺牲长串）。 */
+/* Inline copy/compare for n <= 8 to avoid libc PLT overhead; delegate larger n to libc. */
 static inline void sm_copy_bytes(char* dst, const char* src, int64_t n) {
     if (n <= 0) return;
     if (n <= 8) {
@@ -37,7 +23,7 @@ static inline int sm_bytes_eq(const char* a, const char* b, int64_t n) {
     return memcmp(a, b, (size_t)n) == 0;
 }
 
-/* 返回 -1 / 0 / +1（调用方只判符号，不必是 memcmp 的原始差值）。 */
+/* Returns -1 / 0 / +1 (sign only, not raw memcmp delta). */
 static inline int sm_bytes_cmp(const char* a, const char* b, int64_t n) {
     if (n <= 0) return 0;
     if (n <= 8) {
@@ -50,9 +36,7 @@ static inline int sm_bytes_cmp(const char* a, const char* b, int64_t n) {
     return memcmp(a, b, (size_t)n);
 }
 
-/* 元组的 repr：CPython 打印 (1, 2)，单元素带尾逗号 (1,)。
-   元素按静态类型渲染：kind 0 int / 1 float / 2 str / 3 bool / 4 None。
-   长度事先不知道，用可增长缓冲区拼。 */
+/* Tuple repr: (1, 2) with trailing comma for 1-tuples. kind: 0 int, 1 float, 2 str, 3 bool, 4 None. */
 static void tuple_buf_put(char** buf, size_t* cap, size_t* len, const char* p, size_t n) {
     if (*len + n + 1 > *cap) {
         size_t nc = *cap ? *cap : 64;
@@ -67,10 +51,7 @@ static void tuple_buf_put(char** buf, size_t* cap, size_t* len, const char* p, s
     (*buf)[*len] = 0;
 }
 
-/* ── unknown 值的通用 repr（异形容器打印用）──────────────────────
-   unknown 里分不开 int/float，只能按堆探针分派：堆对象按真实种类递归
-   （str 带引号、list/dict 递归），非堆值一律按 int。这是 0.317 记录过的
-   固有边界（没有运行期类型标签）；对常见的「int/str 混合」已足够。 */
+/* Generic repr for untagged unknown values: probes heap kind; non-heap values format as int. */
 typedef struct {
     char* p;
     size_t n, cap;
@@ -95,7 +76,6 @@ static void ar_cstr(AnyReprBuf* b, const char* s) { ar_put(b, s, strlen(s)); }
 static void repr_any_into(AnyReprBuf* b, int64_t v);
 static void repr_any_bytes_into(AnyReprBuf* b, PyAdamasStr* s);
 
-/* dict 的 unknown repr：{key: value, ...}。键值都可能又是容器。 */
 static void repr_any_dict_into(AnyReprBuf* b, PyAdamasDict* d) {
     ar_cstr(b, "{");
     for (int64_t i = 0; i < d->len; ++i) {
@@ -149,9 +129,7 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
         case PYADAMAS_RC_LIST: {
             PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
             ar_cstr(b, "[");
-            /* 0.903（A1）：elem_kind == 4 表示元素全是 float（非堆 double
-               位模式）。动态域没有逐元素类型标签，容器头是唯一可用的类型
-               信息；不按 double 格式化就会把 64 位位模式打成整数。 */
+            /* elem_kind == 4 holds raw double bit patterns; format as float rather than int. */
             if (l->elem_kind == 4) {
                 for (int64_t i = 0; i < l->len; ++i) {
                     if (i) ar_cstr(b, ", ");
@@ -181,9 +159,7 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
             ar_cstr(b, tmp);
             return;
         }
-        /* 动态 JSON 的 null/bool 盒：repr 按 Python 值语义印（None/True/False），
-           和裸 unknown 域里 None/bool 退化成 int 的旧边界不同 —— 它们有盒，
-           能精确还原。 */
+        /* JSON null/bool boxes carry runtime tags and print as None/True/False. */
         case PYADAMAS_RC_JSONNULL:
             ar_cstr(b, "None");
             return;
@@ -196,9 +172,7 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
             pa_rc_dec(s);
             return;
         }
-        /* BUG-3：类实例（异构容器里的元素）。以前落到 default 按机器字印
-           指针 —— 调试时看到一串数字。这里按 repr 语义调用户实现的
-           __repr__；没有实现退回 <Name object>（与静态路径同形）。 */
+        /* Class instances call __repr__, falling back to <Name object>. */
         case PYADAMAS_RC_INSTANCE: {
             PyAdamasStr* s = pa_instance_str((void*)(uintptr_t)v, 1);
             if (!s) s = pa_instance_default_str((void*)(uintptr_t)v);
@@ -207,24 +181,21 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
             return;
         }
         default: {
-            /* P4（lang_gaps）：类对象（异常类当值）→ <class '...'>。
-               门控关时类对象值不存在，探针不会命中魔数。 */
+            /* Exception class objects format as <class '...'> when lang_gaps is enabled. */
             if (pa_is_class_obj((void*)(uintptr_t)v)) {
                 PyAdamasStr* s = pa_class_repr((void*)(uintptr_t)v);
                 ar_put(b, s->data, (size_t)s->len);
                 pa_rc_dec(s);
                 return;
             }
-            /* P4 块3（lang_gaps 门控开）：异常值过 unknown 的 repr →
-               CPython 口径 Name('arg', ...)。门控关逐字旧样（印机器字）。 */
+            /* Exception values format as Name('arg', ...) when pa_lang_gaps_rt is enabled. */
             if (pa_lang_gaps_rt && h->kind == PYADAMAS_RC_OBJ_EXCVALUE &&
                 ((PyAdamasExcValue*)(uintptr_t)v)->magic == PYADAMAS_EXCVAL_MAGIC) {
                 PyAdamasExcValue* ev = (PyAdamasExcValue*)(uintptr_t)v;
                 ar_cstr(b, ev->type);
                 ar_cstr(b, "(");
                 int64_t n = ev->args ? ev->args->len : 0;
-                /* 单空串 args 按无参印（raise E() 的 pa 表示是空消息串，
-                   与 CPython 无参构造同形；E("") 的 repr 差异文档化）。 */
+                /* Format a single empty message string as no-arg Name(). */
                 if (n == 1) {
                     PyAdamasStr* a0 = (PyAdamasStr*)(uintptr_t)ev->args->data[0];
                     if (a0 && a0->len == 0) n = 0;
@@ -256,9 +227,7 @@ PyAdamasStr* pa_repr_any(int64_t v) {
     return out;
 }
 
-/* P4 块4（lang_gaps）：静态 bytes 的 repr。bytes/str 同运行期表示（无标志
-   位），探针口径分不出，静态已知是 bytes 时走这里（b'...' + \xNN 转义，
-   CPython 口径；与带 tag 路径的 repr_any_bytes_into 同一实现）。 */
+/* Static bytes repr (b'...' with \xNN escapes); bytes and str share runtime headers. */
 PyAdamasStr* pa_repr_bytes(void* s) {
     AnyReprBuf b = {NULL, 0, 0};
     repr_any_bytes_into(&b, (PyAdamasStr*)s);
@@ -267,11 +236,7 @@ PyAdamasStr* pa_repr_bytes(void* s) {
     return out;
 }
 
-/* P4 块4（lang_gaps）：静态 set 的 repr。set 的运行期表示是 dict（值恒 0），
-   探针口径（repr_any_into）分不出 set 与 {k: 0} 字典，会印成 {1: 0, ...}；
-   静态类型已知是 set 时走这里：按键迭代、元素按 unknown 探针 repr，
-   空集印 set()（CPython 口径）。元素是嵌套 set 时仍按字典印（探针边界，
-   与 P2 容器元素无 tag 口径一致）。 */
+/* Static set repr (sets share dict layout with dummy 0 values); empty set prints set(). */
 PyAdamasStr* pa_repr_set(void* s) {
     AnyReprBuf b = {NULL, 0, 0};
     PyAdamasDict* d = (PyAdamasDict*)s;
@@ -291,18 +256,11 @@ PyAdamasStr* pa_repr_set(void* s) {
 }
 
 
-/* ══════════════════════════════════════════════════════════════════
- P2（0.340）：带 tag 的 unknown repr（docs/numeric-types-design.md §2）
-   与 repr_any_into 的探针路径并存：有精确 tag 时按 tag 分派（None/True/
-   False/bytes/tuple/set/类对象都能印对），UNK 仍回退旧探针路径。
-   嵌套元素没有 tag 来源（容器只存 8B 值），仍按探针口径 —— 文档化边界。
-   ══════════════════════════════════════════════════════════════════ */
+/* Tagged unknown repr: dispatches precisely on tag (None/True/False/bytes/tuple/set/class).
+   Nested container elements have no per-slot tags and fall back to repr_any_into. */
 
-/* bytes 的 repr：CPython 口径 b'...'（可打印 ASCII 原样，\t\n\r 用转义，
-   单引号/反斜杠转义，其余字节 \xNN）。 */
 static void repr_any_bytes_into(AnyReprBuf* b, PyAdamasStr* s) {
-    /* CPython 的定界符选择：内容含单引号且不含双引号时用双引号，否则用
-       单引号（内部单引号转义）。 */
+    /* Match CPython quoting: use double quotes iff value contains ' and no ". */
     const unsigned char* p = (const unsigned char*)s->data;
     int has_single = 0, has_double = 0;
     for (int64_t i = 0; i < s->len; ++i) {
@@ -330,8 +288,6 @@ static void repr_any_bytes_into(AnyReprBuf* b, PyAdamasStr* s) {
     ar_put(b, &quote, 1);
 }
 
-/* tuple 的 repr：与 pa_repr_tuple 同口径（单元素带尾逗号），元素按未知
-   值探针渲染（容器里没有逐元素 tag）。 */
 static void repr_any_tuple_into(AnyReprBuf* b, PyAdamasList* t) {
     ar_cstr(b, "(");
     for (int64_t i = 0; i < t->len; ++i) {
@@ -342,7 +298,6 @@ static void repr_any_tuple_into(AnyReprBuf* b, PyAdamasList* t) {
     ar_cstr(b, ")");
 }
 
-/* set 的 repr：set 复用 dict（值恒 0），按键迭代；空集是 "set()"。 */
 static void repr_any_set_into(AnyReprBuf* b, PyAdamasDict* d) {
     if (d->len == 0) { ar_cstr(b, "set()"); return; }
     ar_cstr(b, "{");
@@ -402,8 +357,7 @@ static void repr_any_tag_into(AnyReprBuf* b, int64_t v, int64_t tag) {
             return;
         }
         default:
-            /* HEAP / UNK：头 kind 分派（str 带引号、list/dict 递归、
-               CPYFLOAT 按 double；其余按旧口径）。 */
+            /* HEAP / UNK: dispatch by header kind via repr_any_into. */
             repr_any_into(b, v);
             return;
     }
@@ -456,11 +410,7 @@ PyAdamasStr* pa_repr_tuple(PyAdamasList* t, int64_t kind) {
             s = pa_str_from_i64(v);
         }
         tuple_buf_put(&buf, &cap, &len, s->data, (size_t)s->len);
-        // **s 是这一轮新建的临时字符串，必须还掉。**
-        //
-        // exact-RC 模式下字符串是 untracked leaf：不进 GC 堆链，只能靠 RC
-        // 精确释放。漏掉这一句在保守模式（有全局索引）下会被 GC 兜住，
-        // 但 exact-RC 下直接泄漏 —— 实测 75_tuple_repr 漏 96 字节。
+        // Release temp string s; under exact-RC strings are untracked leaves.
         pa_rc_dec(s);
     }
     if (t->len == 1) tuple_buf_put(&buf, &cap, &len, ",", 1);
@@ -469,16 +419,10 @@ PyAdamasStr* pa_repr_tuple(PyAdamasList* t, int64_t kind) {
     free(buf);
     return out;
 }
-/* 拼接结果的 chash 预算开关（入口序言按 PYADAMAS_STR_HASH_FUSE 初始化）。
-   **默认关（opt-in）**：短结果（<=8 字节）在拷贝时顺带做一次 FNV+mix64
-   把 chash 填好，对「拼接完立刻当字典键」的负载（wordfreq）省掉懒算的
-   重扫 + 函数调用（实测 −1.3% Ir）；但对「拼接只为拼长串」的负载
-   （log_parse）是纯浪费（实测 +0.5% Ir），所以默认关、=1 显式开。 */
+/* Opt-in (PYADAMAS_STR_HASH_FUSE=1): compute chash while copying short (<=8B) concats. */
 int pa_env_str_fused = 0;
 
-/* 融合拷贝+哈希（opt-in 专用）。noinline 是刻意的：默认路径的函数体要和
-   基线一样瘦，否则多出来的寄存器保存/栈帧会反噬「拼接但不查字典」的负载
-   （log_parse 实测 +0.8% Ir）。 */
+/* Keep noinline so the default concat path stays slim without extra spills. */
 static __attribute__((noinline)) PyAdamasStr* str_concat_fused(PyAdamasStr* s,
                                                                PyAdamasStr* a,
                                                                PyAdamasStr* b) {
@@ -505,13 +449,7 @@ static __attribute__((noinline)) PyAdamasStr* str_concat_fused(PyAdamasStr* s,
     return s;
 }
 
-/* str 拼接：pub 直接相加（O(1) 计长），字节照旧整段拷贝。
-
-   PYADAMAS_STR_HASH_FUSE=1（opt-in）时，短结果（<=8 字节）把字节拷贝和
-   chash 计算融合成一遍：这类结果最常直接当字典键，懒算要再扫一遍字节并
-   付一次函数调用（wordfreq 实测 −1.4% Ir）。默认关：拼接结果是否当键
-   无法静态预知，「只为拼长串」的负载（log_parse / str_build）多付的哈希
-   是纯浪费，所以默认走原来的两段 memcpy、chash 留 0 懒算。 */
+/* Concatenate str objects (pub adds in O(1)); fused short hashing is opt-in. */
 PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
     const int64_t n = a->len + b->len;
     /* The tiny-copy path is independent of SSO capacity. Retain the
@@ -537,7 +475,6 @@ PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
     return str_seal_n(s, a->pub + b->pub);
 }
 
-/* bytes 拼接：pub == len，字节语义不变。 */
 PyAdamasStr* pa_bytes_concat(PyAdamasStr* a, PyAdamasStr* b) {
     PyAdamasStr* s = str_alloc_raw(a->len + b->len);
     char* p = (char*)s->data;
@@ -546,57 +483,31 @@ PyAdamasStr* pa_bytes_concat(PyAdamasStr* a, PyAdamasStr* b) {
     return str_seal_n(s, a->len + b->len);
 }
 
-/* ── 非 ASCII 串的码点边界索引 ─────────────────────────────────────
-   码点到字节偏移的索引按需分配；存储位置由 pa_str_index_slot 决定。
-
- 背景：只有「全 ASCII」串能走 O(1) 下标；非 ASCII 串此前只有
-   <= 64KB 的串能建整表，更大的串每次下标都从字节 0 重扫 -> O(n^2)
-   （581KB 的 pydoc_data/topics.py 顺序扫一遍实测 244s 量级）。
-
-   现在的做法：
-     - 渐进建表：只填到**本次用到的码点**，容量按 2 倍增长（首块 32 条）；
-       顺序遍历的总代价 O(n)，单次访问摊还 O(1)，而「只访问 s[0]」不会
-       像整表方案那样先付 O(n)。
-     - 条目是 int32 偏移（4 字节/码点，旧实现 8 字节）：581KB 文件约
-       2.3MB 表。偏移超过 int32 的串（len > 2GB-8）不建条目，只用 hint。
-     - 表满（STR_CP_INDEX_MAX_ENTRIES）/超长串时保留 hint：记录最近一次
-       扫到的 (码点, 字节偏移)，之后的访问从最近的已知点续扫。顺序遍历
-       仍是摊还 O(1)（每步只解一个码点），随机访问按距离线性 —— 不会比
-       基线的「一律从 0 扫」差。
-     - 与 str_cp_to_byte 原本的扫描语义逐字节一致（含非法 UTF-8 时
-       seq_len 越过 len 的宽松兜底）：非法序列的剩余项统一停在末尾偏移。
-
-   正确性/生命周期：表纯粹是缓存，内容不可变（字符串不可变；唯一的原地
-   改写 pa_str_iadd_slot 会先还掉表再改内容）。RC/GC 的每个块释放路径
-   （str_pool_put / gc_free_body / gc_free_body_fast_exit）都调
-   str_cp_index_free。GC 不移动对象，指针可安全挂在 payload 里。
-
-   开关：PYADAMAS_STR_CP_INDEX（默认开；=0 回退旧策略：只给 <=64KB 串建
-   索引、条目上限 64K 码点）。失败一律降级为线性扫描（fail-closed）。 */
+/* Lazy progressive code-point-to-byte-offset index for non-ASCII strings.
+   Grows exponentially as int32 entries up to STR_CP_INDEX_MAX_ENTRIES (len <= 2GB-8);
+   beyond that, or on failure, falls back to a last-position hint and linear scan.
+   Pure immutable cache freed by str_cp_index_free on release (PYADAMAS_STR_CP_INDEX=0
+   selects the 64KB cap legacy limit). */
 #define STR_CP_INDEX_INIT_CAP 32
-/* 每条目 int32：1M 条 = 4MiB/串。超出后靠 hint 继续摊还 O(1) 顺序扫描。 */
 #define STR_CP_INDEX_MAX_ENTRIES (1 << 20)
-/* =0 回退模式的旧上限（与旧实现 STR_CP_INDEX_MAX 同口径：64KB 字节）。 */
+/* Legacy cap when PYADAMAS_STR_CP_INDEX=0. */
 #define STR_CP_INDEX_LEGACY_MAX (64 * 1024)
-/* 反向 hint 只在「往回 <= 4096 个码点」时尝试（倒序/小步长反向遍历命中；
-   大步跳回不值得逐码点倒扫，直接走正向锚点）。 */
+/* Attempt backward hint scan only within 4096 code points. */
 #define STR_CP_INDEX_BACK_MAX 4096
-/* int32 偏移的安全上界（扫描可能越过 len 最多 3 字节）。 */
+/* Leave headroom because str_seq_len may step up to 3 bytes past len. */
 #define STR_CP_INDEX_MAX_LEN ((int64_t)2147483647 - 8)
 
 typedef struct {
-    int64_t cap;      /* entries 已分配槽数 */
-    int64_t count;    /* entries[0..count) 有效：码点 [0,count) 的起始字节偏移 */
-    int64_t hint_cp;  /* 上次线性扫描到达的码点（<0 = 无） */
-    int64_t hint_off; /* 该码点的起始字节偏移 */
-    /* 索引推进（按 str_seq_len 走）与「pub = 非续字节数」的定义是否一致。
-       合法 UTF-8 恒为 0；含非法序列时置 1（只影响能否复用增量数前缀的快路，
-       见 cp_index_from；数值语义仍走原来的从头计数）。 */
+    int64_t cap;
+    int64_t count;    /* entries[0..count): start byte offset of code points [0, count). */
+    int64_t hint_cp;  /* Last scanned code point (<0 if unset). */
+    int64_t hint_off;
+    /* 1 if irregular UTF-8 causes str_seq_len to diverge from non-continuation counting. */
     int64_t irregular;
     int32_t entries[];
 } StrCpIndex;
 
-/* -1 = 还没读过环境变量；0 = 关（旧 64K 策略）；1 = 开。 */
+/* -1 unset, 0 legacy 64K cap, 1 progressive. */
 static int str_cp_index_mode = -1;
 
 static int str_cp_index_on(void) {
@@ -609,17 +520,11 @@ static int str_cp_index_on(void) {
     return v;
 }
 
-/* 取/建索引块并保证码点 cp 的条目已填（cp 由调用方夹到 [0,pub]）。
-   返回 NULL = 不可缓存（调用方退回逐字节扫描）；返回非 NULL 时
-   entries[0..count) 一定有效，cp 是否落在其中由调用方看 count。 */
+/* Ensure index entries up to cp; returns NULL when caching is disabled (caller scans linearly). */
 static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
     const int on = str_cp_index_on();
     if (!on && s->len > STR_CP_INDEX_LEGACY_MAX) return NULL;
-    /* M>1 并发模式（RC 原子化）：堆对象可能被多个 M 共享访问，而本索引的
-       渐进增长（realloc）+ hint 写是对共享 payload 的并发写 —— 这里直接
-       不建，回退基线的逐字节线性扫描（正确性优先；M=1 默认路径不受影响）。
-       基线的懒表只在 <=64KB 串上单次分配，本次改动才把可写范围扩大到
-       任意长串，所以并发下新增的这层保护是必要的 fail-closed。 */
+    /* Skip caching under M>1 atomic RC to avoid concurrent realloc/writes on shared strings. */
     if (__builtin_expect(pa_rc_atomic_enabled != 0, 0)) return NULL;
     void** slot = pa_str_index_slot(s, 1);
     if (!slot) return NULL;
@@ -636,7 +541,7 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
         *slot = ix;
     }
     if (cp < ix->count) return ix;
-    /* 超长串不建条目（int32 偏移放不下），只留 hint。 */
+    /* Offsets past int32 range cannot be indexed; keep only hint. */
     if (s->len > STR_CP_INDEX_MAX_LEN) return ix;
     const int64_t max_entries = on ? (int64_t)STR_CP_INDEX_MAX_ENTRIES
                                    : (int64_t)STR_CP_INDEX_LEGACY_MAX;
@@ -647,14 +552,14 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
         if (ncap > max_entries) ncap = max_entries;
         StrCpIndex* nix = (StrCpIndex*)realloc(
             ix, sizeof(StrCpIndex) + (size_t)ncap * sizeof(int32_t));
-        if (!nix) return ix; /* 失败：保留已建部分，hint 续扫 */
+        if (!nix) return ix;
         ix = nix;
         ix->cap = ncap;
         *slot = ix;
     }
-    if (want > ix->cap) return ix; /* 到上限：不再扩表，hint 续扫 */
+    if (want > ix->cap) return ix;
     int64_t k = ix->count;
-    /* entries[k-1] 是「码点 k-1 的起始偏移」，续建要先推进一个码点到 k。 */
+    /* entries[k-1] is start of cp k-1; advance one sequence to reach cp k. */
     int64_t off = 0;
     if (k > 0) {
         off = (int64_t)ix->entries[k - 1];
@@ -665,8 +570,7 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
         if (off < s->len) {
             unsigned char b = (unsigned char)s->data[off];
             const int n = str_seq_len(b);
-            /* 每个条目必须正好是「第 k 个非续字节」：起点是续字节，或
-               seq_len 跨过了别的非续字节，都说明与 pub 的计数口径不一致。 */
+            /* Flag irregular UTF-8 when str_seq_len disagrees with non-continuation byte boundaries. */
             if ((b & 0xC0) == 0x80) ix->irregular = 1;
             for (int t = 1; t < n && off + t < s->len; ++t) {
                 if (((unsigned char)s->data[off + t] & 0xC0) != 0x80) {
@@ -681,17 +585,14 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
     return ix;
 }
 
-/* 码点下标 cp -> 字节偏移（cp == pub 时返回 len）。 */
+/* Map code-point index cp to byte offset (cp == pub yields len). */
 int64_t str_cp_to_byte(const PyAdamasStr* s, int64_t cp) {
-    if (s->pub == s->len) return cp;  /* 全 ASCII：码点下标就是字节偏移 */
+    if (s->pub == s->len) return cp;
     if (cp >= 0 && cp <= s->pub) {
         StrCpIndex* ix = str_cp_index_ensure((PyAdamasStr*)(uintptr_t)s, cp);
         if (ix) {
             if (cp < ix->count) return (int64_t)ix->entries[cp];
-            /* 未建到 / 超上限：从已知点续扫。先试 hint 的**反向**扫描
-               （倒序遍历 s[n-1], s[n-2], ... 在这里才不退化），再做局部
-               一致性校验；校验不过（非法 UTF-8 时 str_prev_cp 的启发式与
-               seq_len 的正向链不一致）就退回纯正向扫描，保证语义不变。 */
+            /* Try backward scan from hint, verifying forward alignment for invalid UTF-8 safety. */
             if (ix->hint_cp - cp <= STR_CP_INDEX_BACK_MAX && ix->hint_cp > cp &&
                 ix->hint_off >= 0 && ix->hint_off <= s->len) {
                 const int64_t back = ix->hint_cp - cp;
@@ -715,7 +616,7 @@ int64_t str_cp_to_byte(const PyAdamasStr* s, int64_t cp) {
                     }
                 }
             }
-            /* 正向：从最靠上且 <= cp 的已知点续扫。 */
+            /* Forward scan from highest known position <= cp. */
             int64_t start_cp = 0;
             int64_t start_off = 0;
             if (ix->count > 0) {
@@ -737,7 +638,6 @@ int64_t str_cp_to_byte(const PyAdamasStr* s, int64_t cp) {
             return off;
         }
     }
-    /* 基线路径：从 0 线性扫描（不可缓存的串 / 越界 cp）。 */
     int64_t off = 0;
     while (cp > 0 && off < s->len) {
         off += str_seq_len((unsigned char)s->data[off]);
@@ -747,11 +647,10 @@ int64_t str_cp_to_byte(const PyAdamasStr* s, int64_t cp) {
 }
 
 
-/* str 下标：按码点。负索引加 pub；ASCII 直接查驻留表，非 ASCII 现编。 */
 PyAdamasStr* pa_str_char_at(PyAdamasStr* s, int64_t i) {
     if (i < 0) i += s->pub;
     if (i < 0 || i >= s->pub) pa_raise_c("IndexError", "string index out of range");
-    if (s->pub == s->len) return pa_char_str((unsigned char)s->data[i]);  /* 全 ASCII 快路径 */
+    if (s->pub == s->len) return pa_char_str((unsigned char)s->data[i]);
     int64_t off = str_cp_to_byte(s, i);
     int n = 0;
     uint32_t cp = str_cp_at(s, off, &n);
@@ -759,14 +658,11 @@ PyAdamasStr* pa_str_char_at(PyAdamasStr* s, int64_t i) {
     return pa_cp_str(cp);
 }
 
-/* 带游标的 str 下标：命中「紧接着上一次取出的码点」时 O(1)。
-   降级器在顺序迭代（for ch in s / enumerate / zip / 推导式）里挂游标，
-   否则朴素实现每轮从头扫，长串会退化成 O(n^2)。 */
+/* Cursor-accelerated code-point indexing for sequential iteration in O(1) amortized time. */
 PyAdamasStr* pa_str_char_at_cursor(PyAdamasStr* s, int64_t i, PyAdamasStrCursor* cur) {
     if (i < 0) i += s->pub;
     if (i < 0 || i >= s->pub) pa_raise_c("IndexError", "string index out of range");
-    /* 全 ASCII 快路径：码点下标就是字节偏移，也不需要维护游标。
-       ASCII 是绝对主流，这条路径的成本与改动前完全一致。 */
+    /* All-ASCII fast path: code-point index equals byte offset; no cursor update needed. */
     if (s->pub == s->len) return pa_char_str((unsigned char)s->data[i]);
     int64_t off;
     if (cur && i == cur->cp + 1 && cur->off >= 0 && cur->off <= s->len) {
@@ -781,16 +677,13 @@ PyAdamasStr* pa_str_char_at_cursor(PyAdamasStr* s, int64_t i, PyAdamasStrCursor*
         cur->off = off + n;
     }
     if (cp < 0x80) return pa_char_str((int64_t)cp);
-    /* 非 ASCII 单码点走 BMP 驻留表（首次分配、之后零分配），
-       和 ASCII 路径一样返回永生对象，调用方的 rc_dec 是空操作。 */
+    /* Non-ASCII single code points come from the immortal BMP intern table. */
     return pa_cp_str(cp);
 }
 
-/* 字节长度出口（O(1)）：len_bytes(s)。 */
 int64_t pa_len_bytes(PyAdamasStr* s) { return s ? s->len : 0; }
 
-/* str.encode()：bytes 语义的副本。全 ASCII 时 pub == len，两种语义同值，
-   直接共享同一个对象（零复制）；非 ASCII 复制字节并把 pub 改成字节数。 */
+/* Share self when all-ASCII (pub == len); otherwise copy with pub = byte length. */
 PyAdamasStr* pa_str_encode(PyAdamasStr* s) {
     if (!s) return str_new_bytes("", 0);
     if (s->pub == s->len) {
@@ -800,10 +693,7 @@ PyAdamasStr* pa_str_encode(PyAdamasStr* s) {
     return str_new_bytes(s->data, s->len);
 }
 
-/* bytes.decode()：str 语义的副本。全 ASCII 零复制，否则扫描算码点数。
-   注意不能拿 pub == len 当「全 ASCII」判据——bytes 的 pub 恒等于 len，
-   对非 ASCII 内容同样成立，必须真的检查每个字节。 */
-/* 0.952：`bytes.hex()` —— 每字节两位小写十六进制。 */
+/* Cannot use pub == len as an ASCII test for bytes because bytes always has pub == len. */
 PyAdamasStr* pa_bytes_hex(PyAdamasStr* s) {
     if (!s) return str_new("", 0);
     static const char kHex[] = "0123456789abcdef";
@@ -816,7 +706,6 @@ PyAdamasStr* pa_bytes_hex(PyAdamasStr* s) {
     }
     return str_seal_n(out, s->len * 2);
 }
-/* 运行期抛异常统一走 pa_raise_own：消息在 longjmp 前复制进异常对象并释放两个临时串。 */
 static _Noreturn void codec_raise_cstr(const char* type, const char* msg) {
     PyAdamasStr* ts = str_new(type, (int64_t)strlen(type));
     pa_gc_pin(ts);
@@ -826,7 +715,6 @@ static _Noreturn void codec_raise_cstr(const char* type, const char* msg) {
     abort();
 }
 
-/* LookupError 文本由前缀 + 字符串实参 + 后缀组成（实参保留原始拼写）。 */
 static _Noreturn void codec_raise_lookup_parts(const char* prefix, PyAdamasStr* mid,
                                                const char* suffix) {
     const size_t pl = strlen(prefix), sl = strlen(suffix);
@@ -847,7 +735,7 @@ static _Noreturn void codec_raise_lookup_parts(const char* prefix, PyAdamasStr* 
     abort();
 }
 
-/* 编码名归一化：忽略大小写与 '-'、'_'、空格。返回 1=utf-8, 2=ascii, 3=latin-1, 0=未知。 */
+/* Normalize encoding name (ignore case, '-', '_', ' '): 1 utf-8, 2 ascii, 3 latin-1, 0 unknown. */
 static int codec_encoding_id(PyAdamasStr* enc, const char** canon) {
     if (!enc) { *canon = "utf-8"; return 1; }
     char norm[64];
@@ -873,7 +761,7 @@ static int codec_encoding_id(PyAdamasStr* enc, const char** canon) {
     return 0;
 }
 
-/* errors 模式：0=strict, 1=replace, 2=ignore, 3=未知名（按 CPython 惰性到出错时才查）。 */
+/* Error modes: 0 strict, 1 replace, 2 ignore, 3 unknown (validated lazily on error). */
 static int codec_error_mode(PyAdamasStr* err) {
     if (!err) return 0;
     if (err->len == 6 && !memcmp(err->data, "strict", 6)) return 0;
@@ -900,8 +788,7 @@ static void codec_raise_decode_err(const char* canon, const char* reason,
     codec_raise_cstr("UnicodeDecodeError", buf);
 }
 
-/* UTF-8 / ASCII / Latin-1 解码到合法 UTF-8 的 str。enc=NULL 默认 utf-8，err=NULL 默认 strict。
-   空 bytes 在编码名查找前直接返回空串（与 CPython 一致）。 */
+/* Decode UTF-8/ASCII/Latin-1 bytes to str; empty bytes returns '' before encoding lookup. */
 static PyAdamasStr* bytes_decode_impl(PyAdamasStr* s, PyAdamasStr* enc, PyAdamasStr* err) {
     if (!s || s->len == 0) return str_new("", 0);
     const char* canon = "utf-8";
@@ -956,8 +843,7 @@ static PyAdamasStr* bytes_decode_impl(PyAdamasStr* s, PyAdamasStr* enc, PyAdamas
         else if (b0 == 0xF0) { need = 4; lo2 = 0x90; }
         else if (b0 >= 0xF1 && b0 <= 0xF3) need = 4;
         else if (b0 == 0xF4) { need = 4; hi2 = 0x8F; }
-        /* 非法起始字节（need==0）本身也是一个失败单元，span 必须为 1：
-           否则 span==0 会被当成完整合法序列走 memcpy(0) + i+=0 死循环。 */
+        /* Invalid lead byte (need==0) consumes span 1 to prevent an infinite loop. */
         int64_t span = (need == 0) ? 1 : 0;
         const char* reason = "invalid start byte";
         if (need != 0) {
@@ -1006,7 +892,6 @@ PyAdamasStr* pa_bytes_decode(PyAdamasStr* s) {
     return bytes_decode_impl(s, NULL, NULL);
 }
 
-/* str 编码到 bytes：支持 utf-8 / ascii / latin-1 与 strict / replace / ignore（惰性校验未知名）。 */
 PyAdamasStr* pa_str_encode_ex(PyAdamasStr* s, PyAdamasStr* enc, PyAdamasStr* err) {
     const char* canon = "utf-8";
     int kind = codec_encoding_id(enc, &canon);
@@ -1106,7 +991,7 @@ PyAdamasStr* pa_codec_arg_str(int64_t v, int64_t tc, int64_t which, int64_t fn_k
     codec_raise_cstr("TypeError", buf);
 }
 
-/* 两位十进制查表（"00".."99" 的连续排布）：一次写两位，除法次数减半。 */
+/* Two-digit decimal lookup table to halve divisions. */
 static const char pa_dec2[] =
     "00010203040506070809"
     "10111213141516171819"
@@ -1119,8 +1004,6 @@ static const char pa_dec2[] =
     "80818283848586878889"
     "90919293949596979899";
 
-/* 十进制位数（1..20）：逐级缩小量级再把缩小倍数加回去，比逐个比较幂次
-   少了近一半分支，且大部分数值在前几级就退完。 */
 static inline int u64_dec_digits(uint64_t m) {
     int n = 1;
     if (m >= 10000000000ull) { m /= 10000000000ull; n += 10; }
@@ -1131,8 +1014,7 @@ static inline int u64_dec_digits(uint64_t m) {
     return n;
 }
 
-/* 把 mag 的十进制数字倒着写进以 end 结尾的缓冲区（end 本身不写），
-   返回到写入区间的起点。 */
+/* Write decimal digits of mag backwards ending before end; returns start pointer. */
 static inline char* u64_write_dec(char* end, uint64_t mag) {
     char* p = end;
     if (mag < 10u) {
@@ -1156,7 +1038,7 @@ static inline char* u64_write_dec(char* end, uint64_t mag) {
     return p;
 }
 
-/* 十进制渲染到调用方缓冲（不分配）：print() 直接 fwrite 用，返回字节数。 */
+/* Format decimal integer into caller buffer without allocation; returns byte count. */
 int64_t pa_i64_to_buf(char* dst, int64_t v) {
     uint64_t mag = v < 0 ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
     int len = u64_dec_digits(mag) + (v < 0);
@@ -1186,46 +1068,28 @@ PyAdamasStr* pa_str_concat_i64(PyAdamasStr* prefix, int64_t v) {
 }
 
 PyAdamasStr* pa_str_from_i64(int64_t v) {
-    /* 0.941：int-tag 实验模式下 typed 字符串化路径可能拿到 tagged int。 */
+    /* Untag tagged int when int-tag mode is enabled. */
     if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
-    // **个位数直接返回驻留单字节串。**
-    //
-    // str() 的结果里单个数字占比极高（str(i % 10)、str(len(x)) 之类），
-    // 而 pa_char_str 对 0x00-0x7F 是 256 项驻留表：零分配、永生、rc_inc/dec
-    // 都是空操作。少一次 malloc + 一次 free + 一串 RC 记账。
-    // 实测 str_build 每次外层迭代 60 次 str(i%10)，一共 396 万次分配，
-    // 占该用例 __memmove/rc_alloc/str_alloc_raw 的相当一部分。
-    // 注意 pa_char_str 收的是**字符编码**不是数值：str(7) 要的是 '7'（0x37），
-    // 传 7 会拿到 BEL 控制字符。（这个 bug 差分测试没抓到 —— 那 187 个用例
-    // 里没有 str(单个数字) 后再比较/打印的，正好是用例盲区。）
+    // Return interned single-char string for digits 0..9 (pass ASCII code '0'+v, not v).
     if ((uint64_t)v < 10u) {
-        /* 生成代码在 main 序言调 pa_static_strs_init 之后 pa_char_tab 恒非空；
-           先读表、为空再回退 pa_char_str，保证任何早期调用路径仍正确。 */
+        /* Fall back to pa_char_str if called before pa_static_strs_init populates pa_char_tab. */
         PyAdamasStr* d = pa_char_tab[(int)('0' + v)];
         if (d) return d;
         return pa_char_str((int64_t)('0' + v));
     }
-    /* 小整数驻留表（默认开，PYADAMAS_STR_INT_CACHE=0 回退）：|v| < 1000 的
-       十进制串返回永生共享对象，省掉一次分配 + 一次 RC 释放 + 一次 temp
-       栈往返；字典键哈希也在建表时预计算。默认关闭时（limit==0）下面是
-       两次比较直接失败，走原路径。 */
+    /* Return interned small-int string when |v| < pa_str_int_cache_limit (0 disables). */
     if (v > -pa_str_int_cache_limit && v < pa_str_int_cache_limit)
         return pa_small_int_str(v);
-    // 手写十进制：snprintf 的格式解析在 str(i) 这种热路径上占大头。
-    // **两位数查表 + 直接写进目标串**：一次出两位把除法次数减半；先算位数再
-    // 分配，数字从目标串尾部倒着写，省掉「栈缓冲 → str_new_ascii memcpy」的
-    // 往返（perf 显示那段 2 字节栈写 + 8 字节回读有 store-forwarding 停顿，
-    // 占本函数 30%）。
+    // Format directly backwards into the allocated string to avoid stack-buffer forwarding stalls.
     uint64_t mag = v < 0 ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
     int len = u64_dec_digits(mag) + (v < 0);
     PyAdamasStr* s = str_alloc_raw(len);
     char* p = u64_write_dec((char*)s->data + len, mag);
     if (v < 0) *--p = '-';
-    s->pub = len;  // 全 ASCII：码点数恒等于字节数（O(1)，免 str_count_cp）
+    s->pub = len;  // All ASCII: pub equals byte length.
     return s;
 }
 
-/* 无符号 64 位 → 十进制串（定宽 u64 的 str()/print() 用）。 */
 PyAdamasStr* pa_str_from_u64(uint64_t v) {
     if (v < 10u) return pa_char_str((int64_t)('0' + v));
     if (v < (uint64_t)pa_str_int_cache_limit) return pa_small_int_str((int64_t)v);
@@ -1236,9 +1100,7 @@ PyAdamasStr* pa_str_from_u64(uint64_t v) {
     return s;
 }
 
-/* unknown 值的 str()：先按 RC 索引确认是不是堆字符串；是就原样返回
-   （补一份引用，调用方拿到的是新引用），否则按整数格式化。判定和
-   pa_print_any 一致——unknown 里分不开 int 和指针，只能查注册表。 */
+/* Format unknown value as str; checks RC index/headers to distinguish heap values from ints. */
 PyAdamasStr* pa_str_any(int64_t v) {
     if (pa_nanbox_on) {
         const uint64_t t = (uint64_t)v >> 48;
@@ -1261,19 +1123,13 @@ PyAdamasStr* pa_str_any(int64_t v) {
                 pa_rc_inc((void*)(uintptr_t)v);
                 return (PyAdamasStr*)(uintptr_t)v;
             }
-            /* 0.953：unknown 域规范 None/bool 盒的 str() 值语义。 */
             if (h->kind == PYADAMAS_RC_JSONNULL)
                 return pa_str_from_none();
             if (h->kind == PYADAMAS_RC_JSONBOOL)
                 return pa_str_from_bool(*(int64_t*)(uintptr_t)v != 0);
-            /* unknown 域里的 Path（例如 argparse type=Path 的解析结果）
-               按 str(path) 口径转成路径串 —— 与静态 TyKind::Path 的降级
-               （expr_convert.cpp 的 Path→str）一致，不再落到下面按整数打印
-               指针。pa_path_str 返回拥有引用，符合本函数的返回值约定。 */
+            /* Format Path objects via pa_path_str instead of printing pointer as int. */
             if (h->kind == PYADAMAS_RC_OBJ_PATH)
                 return pa_path_str((PyAdamasPath*)(uintptr_t)v);
-            /* 0.324：unknown 域的 float 用 CPYFLOAT 盒携带标签。
-                str(float) 与 CPython 一致走双精度格式化。 */
             if (h->kind == PYADAMAS_RC_CPYFLOAT) {
                 double d;
                 memcpy(&d, (void*)(uintptr_t)v, sizeof d);
@@ -1281,16 +1137,12 @@ PyAdamasStr* pa_str_any(int64_t v) {
             }
             if (h->kind == PYADAMAS_RC_ANYINT)
                 return pa_str_from_i64(*(int64_t*)(uintptr_t)v);
-            /* str(list) == repr(list)，str(dict) == repr(dict)。 */
             if (h->kind == PYADAMAS_RC_LIST || h->kind == PYADAMAS_RC_DICT)
                 return pa_repr_any(v);
-            /* P4（lang_gaps）：str(类对象) == repr(类对象)（CPython 口径）。 */
             if (pa_is_class_obj((void*)(uintptr_t)v))
                 return pa_class_repr((void*)(uintptr_t)v);
         }
-        /* P4 块3（lang_gaps 门控开）：str(异常值) == 消息（CPython 口径）。
-           用 pa_unknown_is_heap 而非 rc_index_has：exact-RC 模式（无索引）
-           也认得。门控关逐字旧样。 */
+        /* Use pa_unknown_is_heap so exception values work in exact-RC mode (no index). */
         if (pa_lang_gaps_rt && pa_unknown_is_heap(v)) {
             PyAdamasRc* h2 = (PyAdamasRc*)(uintptr_t)((uint64_t)v -
                                                     (uint64_t)PYADAMAS_RC_HDR);
@@ -1302,8 +1154,7 @@ PyAdamasStr* pa_str_any(int64_t v) {
     return pa_str_from_i64(v);
 }
 
-/* 0.952：float.hex() —— CPython 口径 `0x1.XXXXp+N`：C 的 %a 会省掉尾随 0，
-   这里补成 13 位小数位（IEEE double 精确表示位）。零与 -0 的特例按 CPython。 */
+/* Format float in hex with 13 fractional digits matching CPython float.hex(). */
 PyAdamasStr* pa_float_hex(double x) {
     if (x == 0.0) {
         const int neg = signbit(x) ? 1 : 0;
@@ -1312,7 +1163,6 @@ PyAdamasStr* pa_float_hex(double x) {
     }
     char buf[64];
     snprintf(buf, sizeof buf, "%a", x);
-    /* 形如 [-]0x1.abcp+3；拆出符号/尾数/指数，尾数补到 13 位。 */
     char out[96];
     char* o = out;
     const char* p = buf;
@@ -1343,13 +1193,11 @@ PyAdamasStr* pa_float_hex(double x) {
     return str_new(out, (int64_t)strlen(out));
 }
 
-/* 0.952：int.to_bytes(length, byteorder) —— bytes 在 PA 里就是 str 表示。 */
-/* 0.952：int.from_bytes(str*, little) —— bytes 在 PA 里与 str 同表示。 */
 int64_t pa_int_from_bytes(PyAdamasStr* s, int64_t little) {
     if (!s) return 0;
     uint64_t u = 0;
     int64_t n = s->len;
-    if (n > 8) n = 8;  /* 超出 i64 的部分截断（CPython 会溢出报错；这里只保留低 64 位） */
+    if (n > 8) n = 8;  /* Truncate beyond 8 bytes to fit int64 (does not raise OverflowError). */
     for (int64_t i = 0; i < n; ++i) {
         const uint8_t b = (uint8_t)s->data[i];
         const int64_t shift = little ? (8 * i) : (8 * (n - 1 - i));
@@ -1358,7 +1206,6 @@ int64_t pa_int_from_bytes(PyAdamasStr* s, int64_t little) {
     return (int64_t)u;
 }
 
-/* 0.952：float.fromhex(str*) —— C 的 strtod 在 C99 起接受十六进制浮点。 */
 double pa_float_fromhex(PyAdamasStr* s) {
     if (!s) return 0.0;
     char buf[128];
@@ -1373,7 +1220,6 @@ double pa_float_fromhex(PyAdamasStr* s) {
     return v;
 }
 
-/* 0.952：bytes.fromhex(str*) —— 忽略空白，每两个十六进制数字一个字节。 */
 PyAdamasStr* pa_bytes_fromhex(PyAdamasStr* s) {
     if (!s) return str_new("", 0);
     int64_t cap = s->len / 2 + 1;
@@ -1392,7 +1238,7 @@ PyAdamasStr* pa_bytes_fromhex(PyAdamasStr* s) {
         if (hi < 0) hi = d; else { buf[o++] = (char)((hi << 4) | d); hi = -1; }
     }
     if (hi >= 0) { free(buf); pa_raise_c("ValueError", "non-hexadecimal number found in bytes.fromhex()"); return str_new("", 0); }
-    /* bytes 不变式：pub == len == 字节数（非 ASCII 字节对不能按码点算）。 */
+    /* Preserve bytes invariant: pub == len (do not count UTF-8 code points). */
     PyAdamasStr* out = str_new_bytes(buf, o);
     free(buf);
     return out;
@@ -1407,7 +1253,7 @@ PyAdamasStr* pa_int_to_bytes(int64_t v, int64_t n, int64_t little) {
         int64_t pos = little ? i : (n - 1 - i);
         buf[pos] = (char)((u >> (8 * (uint64_t)i)) & 0xFF);
     }
-    return str_new_bytes(buf, n);  /* bytes：pub == 字节数 */
+    return str_new_bytes(buf, n);  /* bytes: pub == byte length. */
 }
 
 PyAdamasStr* pa_str_from_f64(double v) {
@@ -1422,9 +1268,6 @@ PyAdamasStr* pa_str_from_bool(int64_t v) {
 
 PyAdamasStr* pa_str_from_none(void) { return pa_str_none(); }
 
-/* ── 字符串/数值转换 ────────────────────────────────────────────
-   字符串是字节串；int()/float() 的解析按 CPython 的规则做（允许
-   前后空白、下划线、0x/0o/0b 前缀），失败抛 ValueError。 */
 
 static int digit_val(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -1437,8 +1280,7 @@ static int is_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }
 
-/* CPython 口径：invalid literal for int() with base %d: %r。
-   exc_new 会复制消息，临时缓冲在 longjmp 前释放，不留泄漏。 */
+/* Free temporary buffer before longjmp; exc_new copies message. */
 static _Noreturn void int_literal_error(PyAdamasStr* s, int base) {
     PyAdamasStr* r = pa_repr_str(s);
     char head[64];
@@ -1499,10 +1341,7 @@ int64_t pa_str_to_i64(PyAdamasStr* s, int64_t base) {
     return neg ? (int64_t)(0 - acc) : (int64_t)acc;
 }
 
-/* Clinger 快速路径：|尾数| < 2^53 且 |十进制指数| <= 22 时，10^k 可被 double
-   精确表示，mant * 10^exp（或 /）只发生一次舍入，结果与正确舍入的 strtod
-   完全一致。f-string 的 "%.6f" 之类输出都落在这里，避开 glibc strtod 的
-   大数慢路径（str_to_mpn / round_and_return）。不满足条件返回 0 回落 strtod。 */
+/* Clinger fast path: exact double rounding when mantissa < 2^53 and |exp10| <= 22. */
 static int f64_fast_path(const char* p, int64_t n, double* out) {
     static const double pow10[] = {
         1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
@@ -1519,7 +1358,7 @@ static int f64_fast_path(const char* p, int64_t n, double* out) {
     int digits = 0, any = 0, exp10 = 0;
     while (i < n && p[i] >= '0' && p[i] <= '9') {
         if (mant || p[i] != '0') {
-            if (++digits > 15) return 0;  /* 超过 2^53 可精确表示的范围 */
+            if (++digits > 15) return 0;  /* Exceeds exact 2^53 mantissa range. */
             mant = mant * 10 + (uint64_t)(p[i] - '0');
         }
         any = 1;
@@ -1537,7 +1376,7 @@ static int f64_fast_path(const char* p, int64_t n, double* out) {
             ++i;
         }
     }
-    if (!any) return 0;  /* "", ".", "inf", "nan", 十六进制浮点等交给 strtod */
+    if (!any) return 0;  /* Defer special strings (inf/nan/hex floats) to strtod. */
     if (i < n && (p[i] == 'e' || p[i] == 'E')) {
         ++i;
         int eneg = 0;
@@ -1545,7 +1384,7 @@ static int f64_fast_path(const char* p, int64_t n, double* out) {
             eneg = p[i] == '-';
             ++i;
         }
-        if (i >= n || p[i] < '0' || p[i] > '9') return 0;  /* "1e" 等非法尾巴 */
+        if (i >= n || p[i] < '0' || p[i] > '9') return 0;
         int ev = 0;
         while (i < n && p[i] >= '0' && p[i] <= '9') {
             if (ev < 1000) ev = ev * 10 + (p[i] - '0');
@@ -1554,7 +1393,7 @@ static int f64_fast_path(const char* p, int64_t n, double* out) {
         exp10 += eneg ? -ev : ev;
     }
     while (i < n && is_space(p[i])) ++i;
-    if (i != n) return 0;  /* 有多余字符（含 '_' 等），交回 strtod 报错 */
+    if (i != n) return 0;  /* Defer trailing characters (including '_') to strtod. */
     if (exp10 > 22 || exp10 < -22) return 0;
     double v = (double)mant;
     if (exp10 > 0) v *= pow10[exp10];
@@ -1581,7 +1420,6 @@ double pa_str_to_f64(PyAdamasStr* s) {
     if (endp && *endp) bad = 1;
     if (buf != stackbuf) free(buf);
     if (bad) {
-        /* CPython 口径：could not convert string to float: %r */
         PyAdamasStr* r = pa_repr_str(s);
         const char* head = "could not convert string to float: ";
         size_t hn = strlen(head);
@@ -1609,16 +1447,13 @@ int64_t pa_ord(PyAdamasStr* s) {
 }
 
 PyAdamasStr* pa_chr(int64_t c) {
-    /* 码点语义：0..0x10FFFF；代理区无法编成 UTF-8，按 CPython 的
-       ValueError 口径拒绝（这是有意的差异，见 compatibility.md）。 */
+    /* Reject surrogates (U+D800..U+DFFF) with ValueError; UTF-8 cannot encode them. */
     if (c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
         pa_raise_c("ValueError", "chr() arg not in range(0x110000)");
     return pa_cp_str((uint32_t)c);
 }
 
-/* 2/8/16 的分组查表：一次写一组（2 位十六进制 = 1 字节，8 位二进制 = 1 字节，
-   3 位八进制 = 9 位），把位数循环压缩到原来的 1/8、1/2、1/3。
-   hex/bin/oct 每次都要重建短串，位数循环 + 栈缓冲拷贝曾是主要成本。 */
+/* Grouped lookup tables for base 2/8/16 formatting (8, 3, or 2 digits per iteration). */
 static const char pa_hex2[] =
     "000102030405060708090a0b0c0d0e0f"
     "101112131415161718191a1b1c1d1e1f"
@@ -1707,7 +1542,6 @@ static inline int u64_bit_length(uint64_t m) {
     return m ? 64 - __builtin_clzll(m) : 0;
 }
 
-/* base 位数（2/8/16 用位长算，其余走除法循环）。 */
 static int u64_base_digits(uint64_t mag, int64_t base) {
     if (base == 16) {
         int b = u64_bit_length(mag);
@@ -1726,9 +1560,6 @@ static int u64_base_digits(uint64_t mag, int64_t base) {
     return n;
 }
 
-/* 把 mag 按 base 写成数字（从 dst 尾部往前），返回字符数。
-   2/8/16 一次写一组：2 位十六进制 = 1 字节、8 位二进制 = 1 字节、
-   3 位八进制 = 9 位；其余 base 保留通用除法路径。 */
 static int u64_to_base_rev(char* dst_end, uint64_t mag, int64_t base) {
     static const char* digits = "0123456789abcdef";
     char* q = dst_end;
@@ -1808,13 +1639,12 @@ PyAdamasStr* pa_int_to_base(int64_t v, int64_t base) {
     out[o++] = '0';
     out[o++] = base == 16 ? 'x' : base == 8 ? 'o' : 'b';
     u64_to_base_rev(out + k, mag, base);
-    /* 结果必然是 ASCII：prefix + 数字，码点数 == 字节数，省掉 seal 扫描。 */
+    /* Output is strictly ASCII; pub equals byte length. */
     s->pub = k;
     return s;
 }
 
-/* 无符号 64 位 → 0x/0o/0b 串（定宽 u64 的 hex()/bin()/oct()）。
-   u64 的 ≥ 2^63 值在 pa_int_to_base 里会被解释成负数并加 '-'，语义错。 */
+/* Unsigned base formatting so u64 values >= 2^63 never get a '-' sign. */
 PyAdamasStr* pa_uint_to_base(uint64_t v, int64_t base) {
     int n = u64_base_digits(v, base);
     PyAdamasStr* s = str_alloc_raw(n + 2);
@@ -1866,19 +1696,14 @@ int64_t pa_round_i64(int64_t v, int64_t ndigits) {
     return (int64_t)(v < 0 ? 0ULL - q * p : q * p);
 }
 int64_t pa_str_eq(PyAdamasStr* a, PyAdamasStr* b) {
-    // 同一对象（字面量自比、驻留单字符自比）直接命中。
     if (a == b) return 1;
     const int64_t n = a->len;
     if (n != b->len) return 0;
-    // 单字节是最常见的情形：下标取字符后跟单字符字面量比较（s[i] == "0"
-    // 这类），一次字节比较就够，连循环都不用建。str_build 里这条路径
-    // 每轮迭代命中 60 次。
     if (n == 1) return a->data[0] == b->data[0];
     return sm_bytes_eq(a->data, b->data, n);
 }
 
-/* 三路比较，供 `<` / `<=` / `>` / `>=` 用。
-   UTF-8 的字节序与码点序一致，所以 memcmp 的结果就是 Python 的结果。 */
+/* Three-way compare; UTF-8 byte order matches Unicode code-point order. */
 int64_t pa_str_cmp(PyAdamasStr* a, PyAdamasStr* b) {
     int64_t n = a->len < b->len ? a->len : b->len;
     int c = sm_bytes_cmp(a->data, b->data, n);
@@ -1887,7 +1712,6 @@ int64_t pa_str_cmp(PyAdamasStr* a, PyAdamasStr* b) {
     return a->len < b->len ? -1 : 1;
 }
 
-/* ── 字符串方法（按字节串语义，op 与 src/ir.h 的 StrOp 同序） ──── */
 
 static int sm_is_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
@@ -1904,23 +1728,12 @@ static char sm_upper(char c) {
     return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
 }
 
-/* join 的公共填充逻辑（str / bytes 两版共用）。
-   返回写入的字节数；码点数由调用方另外累加。
-
-   **两个关键点：**
-   1. 空分隔符（"".join 是最常见的写法）要整个跳过拷贝 —— 原来对第 2..n 个
-      元素都做一次 memcpy(dst, sep->data, 0)，即 n-1 次纯 PLT 往返。
-      str_build 每轮 120 次，是 8.8% memmove 采样的主因。
-   2. 元素拷贝走 sm_copy_bytes：单字符元素占绝对多数，内联几次 mov 即可，
-      不必每次调 libc。 */
+/* Shared join fill helper; skips zero-length sep copies and inlines tiny copies. */
 static int64_t sm_join_fill(PyAdamasStr* out, PyAdamasList* parts, PyAdamasStr* sep) {
     char* p = (char*)out->data;
     const int64_t slen = sep->len;
     int64_t pos = 0;
     const int64_t npart = parts->len;
-    /* 空分隔符（"".join 是最常见写法）整段拿掉「i > 0 && slen > 0」两个分支，
-       并把单字节元素（join 单字符列表的绝对多数）降成一次字节写。
-       str_build 每轮 2 次 join、各 60 个单字符元素，全部命中。 */
     if (slen == 0) {
         for (int64_t i = 0; i < npart; ++i) {
             PyAdamasStr* part = (PyAdamasStr*)parts->data[i];
@@ -1946,8 +1759,7 @@ static int64_t sm_join_fill(PyAdamasStr* out, PyAdamasList* parts, PyAdamasStr* 
 static int64_t sm_join_owned(PyAdamasStr* s, PyAdamasList* parts);
 
 static void sm_push_str(PyAdamasList* l, PyAdamasStr* s) {
-    // str_new 的初始引用直接转交给列表，列表析构时统一 dec。
-    // 容量够时直接写槽，避开跨 TU 的 pa_list_append 调用。
+    // Transfers ownership of str_new's initial ref to the list; skips call when cap suffices.
     if (l->len < l->cap) {
         l->data[l->len++] = (int64_t)s;
         return;
@@ -1961,7 +1773,6 @@ static int sm_char_in_set(char c, PyAdamasStr* set) {
     return 0;
 }
 
-/* 码点是否在 chars 集合里（按码点比较，不按字节）。 */
 static int cp_in_cp_set(uint32_t cp, PyAdamasStr* set) {
     int64_t off = 0;
     while (off < set->len) {
@@ -1973,15 +1784,8 @@ static int cp_in_cp_set(uint32_t cp, PyAdamasStr* set) {
     return 0;
 }
 
-/* 在 base[0..n) 的 [from, n-m] 区间里找 pat[0..m)。先用 memchr 定位首字节，
-   只对首字节命中的位置做整段 memcmp；m==1 时 memchr 的结果就是答案。 */
-/* 0.952：`str.partition(sep)` / `str.rpartition(sep)`。
-
-   返回 3 元组 (before, sep, after)；找不到分隔符时 partition 给 (s, "", "")、
-   rpartition 给 ("", "", s) —— 与 CPython 一致。
-
-   为什么用运行期函数而不是降级里拼：需要「找不到」分支，在表达式降级里做
-   分支会把块结构搞复杂；这里一次分配、一次扫描就够。 */
+/* Find pat[0..m) in base[from..n) using memchr on first byte then memcmp. */
+/* str.partition / rpartition -> 3-tuple (before, sep, after). */
 PyAdamasList* pa_str_partition(PyAdamasStr* s, PyAdamasStr* sep, int64_t from_right) {
     if (!sep || sep->len == 0)
         pa_raise_c("ValueError", "empty separator");
@@ -2014,7 +1818,7 @@ PyAdamasList* pa_str_partition(PyAdamasStr* s, PyAdamasStr* sep, int64_t from_ri
         b = sep;
         c = str_new(s->data + at + sep->len, s->len - at - sep->len);
     }
-    /* 元组持有引用：三个元素各 retain 一份（a/b/c 里有两个可能是入参本身）。 */
+    /* Tuple owns one ref per slot (inputs may be reused directly). */
     pa_rc_inc(a);
     pa_rc_inc(b);
     pa_rc_inc(c);
@@ -2033,8 +1837,7 @@ int64_t pa_find_bytes(const char* base, int64_t n, const char* pat, int64_t m,
     int64_t last = n - m;
     if (from > last) return -1;
 #if defined(__linux__)
-    /* 长模式的重复前缀会让逐字节 memcmp 退化到 O(nm)。先保留首字节
-       快速排除，再用 libc 的长模式搜索（显式长度，支持内嵌 NUL）。 */
+    /* Avoid O(nm) worst case on long repetitive needles via memmem (binary-safe). */
     if (m >= 256) {
         const char* first = memchr(base + from, pat[0], (size_t)(last - from + 1));
         if (!first) return -1;
@@ -2053,19 +1856,15 @@ int64_t pa_find_bytes(const char* base, int64_t n, const char* pat, int64_t m,
     return -1;
 }
 
-/* 字节偏移 -> 码点下标。off 必须落在码点边界上（匹配结果天然满足）。 */
 static int64_t cp_index_of(const PyAdamasStr* s, int64_t off) {
     if (s->pub == s->len) return off;
     return str_count_cp(s->data, off);
 }
 
-/* 已知命中 off >= bstart，且 start 是 bstart 处的码点下标：只数 [bstart, off)
-   的非续字节，避免每次命中都从串首重数（P2 的 find_utf 二次退化）。
-   非法 UTF-8 下索引的推进与 pub 的计数口径可能不一致，这类串（irregular）
-   或索引未建到 start 时退回从头计数，数值语义与旧实现完全一致。 */
+/* Count only [bstart, off) when index is populated and UTF-8 is regular; else count from 0. */
 static int64_t cp_index_from(PyAdamasStr* s, int64_t start, int64_t bstart,
                              int64_t off) {
-    if (s->pub == s->len) return off;  /* 全 ASCII：码点下标 == 字节偏移 */
+    if (s->pub == s->len) return off;
     StrCpIndex* ix = str_cp_index_ensure(s, start);
     if (ix && !ix->irregular && ix->count > start &&
         (int64_t)ix->entries[start] == bstart)
@@ -2073,8 +1872,7 @@ static int64_t cp_index_from(PyAdamasStr* s, int64_t start, int64_t bstart,
     return str_count_cp(s->data, off);
 }
 
-/* find/rfind 的 start/end 按 CPython 是码点下标：先夹到 [0, pub]，再换算
-   成字节偏移去匹配；匹配到的字节下标再换算回码点下标返回。 */
+/* Clamp code-point start/end to [0, pub], match on bytes, convert hit back to code point. */
 static int64_t sm_find_from(PyAdamasStr* s, PyAdamasStr* sub, int64_t start, int64_t end) {
     if (start < 0) start += s->pub;
     if (start < 0) start = 0;
@@ -2090,8 +1888,7 @@ static int64_t sm_find_from(PyAdamasStr* s, PyAdamasStr* sub, int64_t start, int
     return cp_index_from(s, start, bstart, hit);
 }
 
-/* 单遍 capwords：不建中间词表，直接写进一个输出字符串。
-   语义与 string.capwords 一致：按 ASCII 空白切词，词首大写、其余小写。 */
+/* Single-pass capwords splitting on ASCII whitespace. */
 PyAdamasStr* pa_str_capwords(PyAdamasStr* s) {
     PyAdamasStr* out = str_alloc_raw(s->len);
     char* p = (char*)out->data;
@@ -2117,48 +1914,39 @@ PyAdamasStr* pa_str_capwords(PyAdamasStr* s) {
     }
     out->len = pos;
     p[pos] = '\0';
-    return str_seal(out);  /* 空白被折叠后码点数会变，扫描算 */
+    return str_seal(out);  /* Recompute pub because whitespace runs collapse. */
 }
 
-/* ── str 方法：码点语义 ────────────────────────────────────────
-   字节级的匹配（find/replace/split 的匹配本身）继续按字节做——对合法
-   UTF-8，合法 needle 的字节匹配位置必然落在码点边界上（多字节序列的
-   首字节不会是 0x80-0xBF）。需要换算的是「对外暴露/接收的下标」与
-   「输出串的 pub」。大小写/字符类别仍只认 ASCII（已知差异，见
-   compatibility.md）。 */
+/* str methods match on UTF-8 bytes (valid needles land on code-point boundaries) while exposing code-point indices and pub. */
 
 
-/* 0.952：非 ASCII 码点按「常见文字区块」判字母 —— 不是完整 Unicode 表，
-   但覆盖中文/日文/韩文/希腊/西里尔/拉丁扩展等常用文字区，让
-   `"中".isalpha()` 与 CPython 一致；emoji / 标点仍判 False。 */
+/* Common script ranges for non-ASCII isalpha/isalnum (not full Unicode tables). */
 static int cp_is_letter(uint32_t cp) {
     if (cp < 0x80) return sm_is_alpha((char)cp);
     if (cp == 0xAA || cp == 0xB5 || cp == 0xBA) return 1;
     if (cp >= 0xC0 && cp <= 0xD6) return 1;
     if (cp >= 0xD8 && cp <= 0xF6) return 1;
     if (cp >= 0xF8 && cp <= 0x2FF) return 1;
-    if (cp >= 0x370 && cp <= 0x3FF) return 1;   /* 希腊 */
-    if (cp >= 0x400 && cp <= 0x52F) return 1;   /* 西里尔 */
-    if (cp >= 0x531 && cp <= 0x58F) return 1;   /* 亚美尼亚 */
-    if (cp >= 0x5D0 && cp <= 0x5EA) return 1;   /* 希伯来 */
-    if (cp >= 0x620 && cp <= 0x64A) return 1;   /* 阿拉伯 */
-    if (cp >= 0x900 && cp <= 0x97F) return 1;   /* 天城文 */
-    if (cp >= 0xE00 && cp <= 0xE7F) return 1;   /* 泰文 */
-    if (cp >= 0x1E00 && cp <= 0x1FFF) return 1; /* 拉丁扩展附加 */
-    if (cp >= 0x3040 && cp <= 0x30FF) return 1; /* 平假名/片假名 */
-    if (cp >= 0x3400 && cp <= 0x4DBF) return 1; /* CJK 扩展 A */
-    if (cp >= 0x4E00 && cp <= 0x9FFF) return 1; /* CJK 基本区 */
-    if (cp >= 0xAC00 && cp <= 0xD7A3) return 1; /* 韩文音节 */
-    if (cp >= 0xF900 && cp <= 0xFAFF) return 1; /* CJK 兼容 */
-    if (cp >= 0xFF21 && cp <= 0xFF3A) return 1; /* 全角大写 */
-    if (cp >= 0xFF41 && cp <= 0xFF5A) return 1; /* 全角小写 */
-    if (cp >= 0x20000 && cp <= 0x2FA1F) return 1; /* CJK 扩展 B+ */
+    if (cp >= 0x370 && cp <= 0x3FF) return 1;
+    if (cp >= 0x400 && cp <= 0x52F) return 1;
+    if (cp >= 0x531 && cp <= 0x58F) return 1;
+    if (cp >= 0x5D0 && cp <= 0x5EA) return 1;
+    if (cp >= 0x620 && cp <= 0x64A) return 1;
+    if (cp >= 0x900 && cp <= 0x97F) return 1;
+    if (cp >= 0xE00 && cp <= 0xE7F) return 1;
+    if (cp >= 0x1E00 && cp <= 0x1FFF) return 1;
+    if (cp >= 0x3040 && cp <= 0x30FF) return 1;
+    if (cp >= 0x3400 && cp <= 0x4DBF) return 1;
+    if (cp >= 0x4E00 && cp <= 0x9FFF) return 1;
+    if (cp >= 0xAC00 && cp <= 0xD7A3) return 1;
+    if (cp >= 0xF900 && cp <= 0xFAFF) return 1;
+    if (cp >= 0xFF21 && cp <= 0xFF3A) return 1;
+    if (cp >= 0xFF41 && cp <= 0xFF5A) return 1;
+    if (cp >= 0x20000 && cp <= 0x2FA1F) return 1;
     return 0;
 }
 
-/* startswith(tuple) / endswith(tuple) 的公共逐候选匹配。
-   cands 是 tuple（与 list 同一布局的 PyAdamasList）；空元组 → False
-   （CPython 3.11+ 的语义，与更早的 True/TypeError 差异见 compatibility）。 */
+/* Multi-affix check for startswith/endswith(tuple); empty tuple returns False. */
 static int64_t sm_affix_any(PyAdamasStr* s, PyAdamasList* cands, int is_end) {
     if (!cands) return 0;
     const int64_t n = cands->len;
@@ -2166,7 +1954,7 @@ static int64_t sm_affix_any(PyAdamasStr* s, PyAdamasList* cands, int is_end) {
         PyAdamasStr* affix = (PyAdamasStr*)(uintptr_t)cands->data[i];
         if (!affix || affix->len > s->len) continue;
         const int64_t at = is_end ? s->len - affix->len : 0;
-        if (affix->len == 0) return 1;  /* 空串恒匹配（与单串形态一致） */
+        if (affix->len == 0) return 1;
         if (memcmp(s->data + at, affix->data, (size_t)affix->len) == 0) return 1;
     }
     return 0;
@@ -2227,7 +2015,7 @@ static inline void split_add(PyAdamasList* out, const char* bytes, int64_t n, in
 /* One tokenizer, two storage policies. Only nonescaping outputs may pack. */
 static int64_t sm_split_to(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int packed) {
     if (op == 8) {
-        // 先数一遍词数，按精确容量建表，避免 append 过程中的 realloc。
+        // Pre-count tokens to allocate exact capacity.
         int64_t count = 0;
         int64_t i = 0;
         while (i < s->len) {
@@ -2237,8 +2025,7 @@ static int64_t sm_split_to(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, i
             while (i < s->len && !sm_is_space(s->data[i])) ++i;
         }
         PyAdamasList* out = pa_list_new(count, 1);
-        // 循环里每个 str_new 都是一次 GC 分配点，out 只在这个 C 局部
-        // 变量里 —— RAII 守卫挂根，不再手工配对 unpin。
+        // Pin out across str_new allocations inside the loop.
         PA_PIN_SCOPE(out);
         i = 0;
         while (i < s->len) {
@@ -2255,9 +2042,7 @@ static int64_t sm_split_to(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, i
         PyAdamasStr* sep = (PyAdamasStr*)a0;
         int64_t maxsplit = a1;
         if (sep->len == 0) pa_raise_c("ValueError", "empty separator");
-        // 短分隔符走 memchr；单遍填充，容量从 8 起（常见 2-6 段不 realloc）。
         PyAdamasList* out = pa_list_new(8, 1);
-        // 同 split() 按空白：str_new 在循环里触发主收集时 out 必须可见。
         PA_PIN_SCOPE(out);
         int64_t i = 0;
         int64_t done = 0;
@@ -2379,8 +2164,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             int left = op == 2 || op == 3 || op == 5 || op == 6;
             int right = op == 2 || op == 4 || op == 5 || op == 7;
             int64_t b = 0, e = s->len, nb = 0, ne = s->pub;
-            /* chars 按码点集合匹配：否则 strip("中") 永远剥不掉多字节字符。
-               默认空白仍只认 ASCII 六种（CPython 还认 Unicode 空白，属已知差异）。 */
+            /* Match chars by code point; default whitespace is ASCII-only. */
             if (left) {
                 while (b < e) {
                     int n = 0;
@@ -2406,7 +2190,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                     }
                 }
             }
-            /* 没有可剥离的字符时按 CPython 的做法直接共享原串。 */
+            /* Share original string when nothing is stripped. */
             if (b == 0 && e == s->len) {
                 pa_rc_inc(s);
                 return (int64_t)s;
@@ -2419,23 +2203,17 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
         case 10: { /* join(parts) */
             PyAdamasList* parts = (PyAdamasList*)a0;
             if (parts->elem_kind == PA_STRVEC_KIND) return (int64_t)sm_join_packed(s, parts);
-            /* 空分隔符拼单个元素等价于原串；CPython 也返回同一对象。 */
             if (parts->len == 1 && s->len == 0) {
                 PyAdamasStr* only = (PyAdamasStr*)parts->data[0];
                 pa_rc_inc(only);
                 return (int64_t)only;
             }
-            /* 全单字节元素快路径（PYADAMAS_JOIN_FLAT=0 回退）。
-               len==1 的 str 只可能是单字节：结果字节数 = 元素数，码点数也
-               = 元素数（pub 不变量：空串才有 pub==0，len==1 的串 pub 必为 1）。
-               于是省掉「先求和再填充」的第一遍：按 npart 直接分配、一遍填充；
-               一旦遇到 len != 1 就释放半成品、落回通用两遍路径。 */
+            /* Single-byte fast path (PYADAMAS_JOIN_FLAT=0 disables): len==1 implies pub==1, so fill in one pass. */
             if (__builtin_expect(pa_rt_join_flat != 0 && s->len == 0, 1) &&
                 parts->len > 0) {
                 const int64_t npart = parts->len;
                 const int64_t* pd = parts->data;
-                /* 首元素不是单字节就直接走通用路径：常见形态元素长度一致，避免
-                   「join 多字符串」白付一次分配+回收。 */
+                /* Bail early before allocating if the first part isn't single-byte. */
                 if (((const PyAdamasStr*)pd[0])->len == 1) {
                     PyAdamasStr* out = str_alloc_raw(npart);
                     char* w = (char*)out->data;
@@ -2468,14 +2246,13 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             PyAdamasStr* old = (PyAdamasStr*)a0;
             PyAdamasStr* nw = (PyAdamasStr*)a1;
             int64_t count = a2;
-            // 先数出现次数（空 old 特殊：在每对码点之间插入，所以是 pub+1 个位置）
+            // Empty old inserts between every code point (pub + 1 positions).
             int64_t hits = 0;
             if (old->len == 0) {
                 hits = s->pub + 1;
                 if (count >= 0 && hits > count) hits = count;
             } else if (count == 0) {
-                /* CPython 语义：count == 0 表示一次都不替换（负数是全部）。
-                   以前这里先 ++hits 再比 count，count==0 会替换一次（静默错值）。 */
+                /* count == 0 performs no replacements (negative means replace all). */
                 hits = 0;
             } else {
                 int64_t i = 0;
@@ -2490,8 +2267,6 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             }
             int64_t newlen = s->len + hits * (nw->len - old->len);
             if (old->len == 0 && s->len > 0) newlen = s->len + hits * nw->len;
-            /* 码点数：非空 old 时命中次数与码点数无关，直接算；空 old 是逐码点
-               插入，码点数 = s->pub + hits×nw->pub。 */
             int64_t newcp;
             if (old->len == 0) newcp = s->pub + hits * nw->pub;
             else newcp = s->pub + hits * (nw->pub - old->pub);
@@ -2499,8 +2274,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             char* p = (char*)out->data;
             int64_t pos = 0, used = 0, i = 0;
             if (old->len == 0) {
-                /* 空 old：在每对码点之间插入 new（以前是逐字节，会把多字节
-                   序列切开）。 */
+                /* Empty old inserts between code points, never splitting multibyte sequences. */
                 int64_t off = 0;
                 while (off < s->len) {
                     if (used < hits) {
@@ -2565,7 +2339,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             int64_t bstart = str_cp_to_byte(s, start);
             int64_t bend = str_cp_to_byte(s, end);
             for (int64_t i = bend - sub->len; i >= bstart; --i) {
-                /* 起点必须落在码点边界上，否则会从续字节里开始比。 */
+                /* Skip UTF-8 continuation bytes so matches start on code-point boundaries. */
                 if (((unsigned char)s->data[i] & 0xC0) == 0x80) continue;
                 if (memcmp(s->data + i, sub->data, (size_t)sub->len) == 0)
                     return cp_index_of(s, i);
@@ -2583,10 +2357,8 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                        ? 1
                        : 0;
         }
-        case 16: { /* count(sub) ——此后也接受 start/end（CPython 口径） */
-            /* 与 find 同口径的码点下标夹取（start 不设上界：start > pub
-               时按空窗口处理，与 CPython 的 ADJUST_INDICES 一致）；空子串
-               计数为 end - start + 1。 */
+        case 16: { /* count(sub, start, end) */
+            /* Do not upper-clamp start so start > pub yields 0; empty sub counts end - start + 1. */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
             int64_t start = a1, end = a2;
             if (start < 0) start += s->pub;
@@ -2640,8 +2412,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             }
             if (width <= s->pub) return (int64_t)str_new(s->data, s->len);
             int64_t pad = width - s->pub;
-            /* center：CPython 是 left = pad/2 + (pad & width & 1)，宽度与余量
-               都为奇数时多出的一个补在左侧（"中文".center(3,"·") == "·中文"）。 */
+            /* Match CPython odd-width bias: left = pad/2 + (pad & width & 1). */
             int64_t left = op == 18 ? 0
                           : op == 19 ? pad
                           : pad / 2 + (pad & width & 1);
@@ -2662,8 +2433,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             return (int64_t)str_seal_n(out, width);
         }
         case 21: { /* capitalize */
-            /* 只有 ASCII 字节会被改大小写；多字节序列的续字节 sm_upper 原样返回，
-               所以按字节循环不会破坏 UTF-8。pub 不变。 */
+            /* ASCII-only case folding leaves UTF-8 continuation bytes untouched; pub unchanged. */
             PyAdamasStr* out = str_alloc_raw(s->len);
             char* p = (char*)out->data;
             for (int64_t i = 0; i < s->len; ++i)
@@ -2671,8 +2441,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             return (int64_t)str_seal_n(out, s->pub);
         }
         case 22: { /* title */
-            /* 必须逐码点判词边界：按字节时非 ASCII 的续字节会被当成「非字母」
-               反复重置词边界，多字节字符会被拆着改。 */
+            /* Iterate by code point so multibyte continuation bytes do not reset word state. */
             PyAdamasStr* out = str_alloc_raw(s->len);
             char* p = (char*)out->data;
             int word = 1;
@@ -2685,15 +2454,14 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                     word = !sm_is_alpha(c);
                 } else {
                     memcpy(p + off, s->data + off, (size_t)n);
-                    word = 0;  /* 非 ASCII 码点按「非字母」处理（已知差异） */
+                    word = 0;  /* Non-ASCII code points are treated as non-letters. */
                 }
                 off += n;
             }
             return (int64_t)str_seal_n(out, s->pub);
         }
         case 36: { /* swapcase */
-            /* 与 capitalize/title 同口径：只改 ASCII 字节；多字节序列的续字节
-               sm_* 原样返回，按字节循环不会破坏 UTF-8。pub 不变。 */
+            /* ASCII-only case folding leaves UTF-8 continuation bytes untouched; pub unchanged. */
             PyAdamasStr* out = str_alloc_raw(s->len);
             char* p = (char*)out->data;
             for (int64_t i = 0; i < s->len; ++i) {
@@ -2705,8 +2473,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             return (int64_t)str_seal_n(out, s->pub);
         }
         case 37: { /* expandtabs */
-            /* 制表符展开：列号按**码点**推进（与 CPython 一致）；tabsize <= 0
-               时制表符被去掉；非 ASCII 字节原样透传。 */
+            /* Advance column by code point; negative tabsize strips tabs. */
             int64_t tabs = a0;
             if (tabs < 0) tabs = 0;
             const int64_t per = tabs > 0 ? tabs : 1;
@@ -2724,9 +2491,9 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                 } else {
                     buf[o++] = (char)ch;
                     if (ch == '\n' || ch == '\r')
-                        col = 0;  /* 换行后列号归零（与 CPython 一致） */
+                        col = 0;
                     else if ((ch & 0xC0) != 0x80)
-                        ++col;  /* 续字节不推进列 */
+                        ++col;  /* Continuation bytes do not advance the column. */
                 }
             }
             PyAdamasStr* out = str_alloc_raw(o);
@@ -2734,7 +2501,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             free(buf);
             return (int64_t)str_seal(out);
         }
-        case 38: { /* translate(table)：按码点查表替换/删除（表 dict[int, str|None|int]） */
+        case 38: { /* translate(table): map code points via dict[int, str|None|int]. */
             PyAdamasDict* table = (PyAdamasDict*)(uintptr_t)a0;
             if (!table) { pa_rc_inc(s); return (int64_t)(uintptr_t)s; }
             int64_t cap = s->len + 16;
@@ -2752,8 +2519,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                     int64_t tr_iv = 0;
                     PyAdamasStr* tr_rs = NULL;
                     if (table->val_own == 2) {
-                        /* 动态值域：None 是 JSONNULL 单例盒，bool/int 可能是
-                           盒（JSONBOOL/ANYINT）或裸整数；其它堆值必须是 str。 */
+                        /* Dynamic values: JSONNULL deletes, int-like boxes/raw ints encode code points, else must be str. */
                         if (pa_any_is_none(v)) {
                             tr_del = 1;
                         } else if (pa_any_intlike_box_value(v, &tr_iv)) {
@@ -2787,7 +2553,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                             tr_rs = (PyAdamasStr*)(uintptr_t)v;
                         }
                     } else {
-                        /* 静态标量域：raw 0 是整数码点 0（输出 NUL），不是删除。 */
+                        /* Static scalar dict: raw 0 is code point U+0000, not deletion. */
                         tr_iv = v;
                         tr_int = 1;
                     }
@@ -2827,11 +2593,11 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             free(buf);
             return (int64_t)str_seal(out);
         }
-        case 39: { /* rsplit(sep, maxsplit)：从右往左找分隔符，结果顺序仍从左到右 */
+        case 39: { /* rsplit(sep, maxsplit) */
             PyAdamasStr* sep = (PyAdamasStr*)a0;
             int64_t maxsplit = a1;
             if (sep->len == 0) pa_raise_c("ValueError", "empty separator");
-            /* 先从右往左记录至多 maxsplit 个分隔符位置（倒序），再翻转成升序。 */
+            /* Collect up to maxsplit positions right-to-left, then reverse to emit left-to-right. */
             int64_t m = 0;
             int64_t* marks = NULL;
             int64_t pos = s->len;
@@ -2868,7 +2634,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             PA_PIN_RELEASE(out);
             return (int64_t)out;
         }
-        case 40: { /* split(None, maxsplit)：按空白切，至多 maxsplit 次，剩余整段保留 */
+        case 40: { /* split(None, maxsplit) */
             int64_t maxsplit = a0;
             PyAdamasList* out = pa_list_new(8, 1);
             PA_PIN_SCOPE(out);
@@ -2892,14 +2658,13 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                 i = j;
             }
             if (i < n) {
-                /* maxsplit 触顶后的剩余段：CPython 只剥前导空白，**保留尾部空白**
-                   （"  a  b  ".split(None, 0) == ["a  b  "]）。 */
+                /* Remainder after maxsplit strips leading whitespace only, preserving trailing whitespace. */
                 sm_push_str(out, str_new(s->data + i, n - i));
             }
             PA_PIN_RELEASE(out);
             return (int64_t)out;
         }
-        case 41: { /* rsplit(None, maxsplit)：从右往左按空白切，剩余整段保留（只剥尾部空白） */
+        case 41: { /* rsplit(None, maxsplit) */
             int64_t maxsplit = a0;
             PyAdamasList* out = pa_list_new(8, 1);
             PA_PIN_SCOPE(out);
@@ -2929,7 +2694,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                 while (e > 0 && PA_IS_SP(s->data[e - 1])) --e;
             }
             if (e > 0) {
-                /* maxsplit 触顶：剩余段保留前导空白，尾部空白已在上面的跳过中剥离 */
+                /* Remainder after maxsplit strips trailing whitespace only, preserving leading whitespace. */
                 sm_push_str(out, str_new(s->data, e));
             }
             for (int64_t i = cnt - 1; i >= 0; --i)
@@ -2952,10 +2717,8 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             while (off < s->len) {
                 int n = 0;
                 uint32_t cp = str_cp_at(s, off, &n);
-                /* 非 ASCII 码点按「非字母/非数字/非空白」处理（已知差异，
-                   见 compatibility.md）；对 isupper/islower 它不影响 cased。 */
+                /* Non-ASCII is non-digit/non-space; isalpha/isalnum additionally check cp_is_letter(). */
                 char c = cp < 0x80 ? (char)cp : (char)1;
-                // 0.952：非 ASCII 走 Unicode 字母区块表（isalpha/isalnum 用）。
                 const int uni_alpha = cp_is_letter(cp);
                 int ok = 0;
                 switch (op) {
@@ -3009,7 +2772,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
         }
         case 31: { /* splitlines */
             PyAdamasList* out = pa_list_new(4, 1);
-            // 每个换行点一次 str_new：out 只在本帧 C 局部里，用 RAII 挂根。
+            // Pin out across str_new allocations inside the loop.
             PA_PIN_SCOPE(out);
             int64_t b = 0, i = 0;
             while (i < s->len) {
@@ -3027,9 +2790,9 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             PA_PIN_RELEASE(out);
             return (int64_t)out;
         }
-        case 32: /* encode：str -> bytes 的真实转换（S2） */
+        case 32: /* encode: str -> bytes */
             return (int64_t)pa_str_encode(s);
-        case 35: { /* rindex：rfind + 找不到抛 ValueError */
+        case 35: { /* rindex */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
             int64_t start = a1, end = a2;
             if (start < 0) start += s->pub;
@@ -3050,7 +2813,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             pa_raise_c("ValueError", "substring not found");
             return -1;
         }
-        case 34: { /* isascii：所有码点 < 0x80 */
+        case 34: { /* isascii */
             int64_t off = 0;
             while (off < s->len) {
                 int n = 0;
@@ -3063,15 +2826,13 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
         case 43: { /* endswith(tuple) */
             return sm_affix_any(s, (PyAdamasList*)(uintptr_t)a0, op == 43);
         }
-        case 44: /* join(parts) + 释放 parts 引用（所有权转交；见 sm_join_owned）。 */
+        case 44: /* join(parts) consuming caller's parts ref */
             return sm_join_owned(s, (PyAdamasList*)(uintptr_t)a0);
-        /* builder 收尾（同样转交 builder 引用；见 pa_sb_finish）。降级器
-           只在空分隔符 + 全 str 元素 + 列表不逃逸的形状下发出。 */
-        case 45: /* builder 收尾 */
+        /* str builder finish (consumes builder ref) */
+        case 45:
             return pa_sb_finish((PyAdamasList*)(uintptr_t)a0);
-        /* pub 按「码点-字节差」累计的 builder 收尾（PYADAMAS_SB_PUBDELTA，
-           与 pa_sb_append2 配对；见 rt_list.c 的 pa_sb_finish2）。 */
-        case 46: /* builder 字节+码点差 */
+        /* Delta-encoded str builder finish (consumes builder ref) */
+        case 46:
             return pa_sb_finish2((PyAdamasList*)(uintptr_t)a0);
         default:
             pa_raise_c("ValueError", "unknown string method");
@@ -3079,16 +2840,13 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
     return 0;
 }
 
-/* ── bytes 方法：字节语义（与 str 分家） ────────────────────────
-   bytes 的 len/索引/切片/方法全部按字节，与改动前逐字节一致；pub 恒等于
-   字节数。大小写/字符类别本来就只有 ASCII 映射，字节版与码点版在 ASCII
-   上等价，但 strip(chars)/find 下标/宽度这些必须走字节口径。 */
+/* Byte-oriented bytes methods (pub always equals byte length). */
 int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
     switch (op) {
         case 21: /* capitalize */
         case 22: /* title */
         case 36: /* swapcase */
-            /* ASCII 字节语义与 str 的 ASCII 部分一致：借道，结果仍是 bytes 表示。 */
+            /* Reuse ASCII-only str folding; bytes representation is preserved. */
             return pa_str_method(s, op, a0, a1, a2);
         case 0:   /* upper */
         case 1: { /* lower */
@@ -3122,7 +2880,7 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             }
             return (int64_t)str_new_bytes(s->data + b, e - b);
         }
-        case 8: { /* split() 按空白 */
+        case 8: { /* split() */
             int64_t count = 0;
             int64_t i = 0;
             while (i < s->len) {
@@ -3188,8 +2946,7 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
                 hits = s->len + 1;
                 if (count >= 0 && hits > count) hits = count;
             } else if (count == 0) {
-                /* CPython 语义：count == 0 表示一次都不替换（负数是全部）。
-                   以前这里先 ++hits 再比 count，count==0 会替换一次（静默错值）。 */
+                /* count == 0 performs no replacements (negative means replace all). */
                 hits = 0;
             } else {
                 int64_t i = 0;
@@ -3245,7 +3002,7 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             }
             return (int64_t)str_seal_n(out, pos);
         }
-        case 12: { /* find(sub, start, end)：字节下标 */
+        case 12: { /* find(sub, start, end) */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
             int64_t start = a1, end = a2;
             if (start < 0) start += s->len;
@@ -3256,7 +3013,7 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             if (sub->len == 0) return start <= end ? start : -1;
             return pa_find_bytes(s->data, end, sub->data, sub->len, start);
         }
-        case 13: { /* rfind：字节下标 */
+        case 13: { /* rfind */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
             int64_t start = a1, end = a2;
             if (start < 0) start += s->len;
@@ -3320,9 +3077,9 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             PA_PIN_RELEASE(out);
             return (int64_t)out;
         }
-        case 32: /* decode：bytes -> str 的真实转换（S2） */
+        case 32: /* decode: bytes -> str */
             return (int64_t)pa_bytes_decode(s);
-        case 35: { /* rindex：字节下标版 */
+        case 35: { /* rindex */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
             int64_t start = a1, end = a2;
             if (start < 0) start += s->len;
@@ -3339,7 +3096,7 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             pa_raise_c("ValueError", "subsection not found");
             return -1;
         }
-        case 47: { /* index(sub, start, end)：未命中与 rindex 使用同一异常 */
+        case 47: { /* index(sub, start, end) */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
             int64_t start = a1, end = a2;
             if (start < 0) start += s->len;
@@ -3363,12 +3120,12 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             }
             return found;
         }
-        case 34: { /* isascii：所有字节 < 0x80 */
+        case 34: { /* isascii */
             for (int64_t i = 0; i < s->len; ++i)
                 if ((unsigned char)s->data[i] >= 0x80) return 0;
             return 1;
         }
-        case 42:   /* startswith(tuple)：字节语义 */
+        case 42:   /* startswith(tuple) */
         case 43: { /* endswith(tuple) */
             return sm_affix_any(s, (PyAdamasList*)(uintptr_t)a0, op == 43);
         }
@@ -3378,23 +3135,14 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
     return 0;
 }
 
-/* sys.intern(s)：返回同一份字符串（+1）。pa 没有驻留表：语义上 interning
-   是优化，相等性不变；唯一差异是「动态构造的相等串」不保证同一对象
- （CPython 会返回同一份）。见 docs/frontend-gaps.md。 */
+/* No intern table; returns s with +1 ref (equality holds, identity not guaranteed). */
 PyAdamasStr* pa_sys_intern(PyAdamasStr* s) {
     pa_rc_inc(s);
     return s;
 }
 
-/* join(parts) 且调用方转交 parts 的引用 —— 语义 = pa_str_method(s, 10, parts)
-   之后 pa_rc_dec(parts)。降级器只在「parts 槽除 append / 本次 join / 出口 dec
-   外无其它读写」的形状下把 op 从 Join(10) 改成 44。
-
-   融合快路径：空分隔符 + 全单字节元素 + 列表唯一持有（rc==1）+ 元素全是驻留
-   串时，把「填充」和「元素释放」合成一趟，填完把列表按空表销毁 —— 省掉
-   list_destroy 的第二趟逐元素扫描（slice_fast）与一次 pa_rc_dec 调用。
-   任一条件不满足就退回通用 join + 普通 dec，语义不变。
-   atomic RC 模式（多线程）下 rc 可能被并发修改，跳过融合。 */
+/* join(parts) taking ownership of parts. Fast path fuses copy + teardown for
+   uniquely-owned kind-1 lists of immortal single-byte strings (disabled under atomic RC). */
 static int64_t sm_join_owned(PyAdamasStr* s, PyAdamasList* parts) {
     if (parts->len == 1 && s->len == 0) {
         PyAdamasStr* only = (PyAdamasStr*)parts->data[0];
@@ -3419,8 +3167,7 @@ static int64_t sm_join_owned(PyAdamasStr* s, PyAdamasList* parts) {
                 w[i] = part->data[0];
             }
             if (__builtin_expect(i == npart, 1)) {
-                /* 元素全是驻留串：本列表唯一持有（rc==1）且元素不需要 dec，
-                   置空表后按空表销毁，元素指针不会再被碰到。 */
+                /* All elements are immortal and parts has rc==1; clear len so destroy skips element decrefs. */
                 parts->len = 0;
                 pa_rc_dec(parts);
                 return (int64_t)str_seal_n(out, npart);

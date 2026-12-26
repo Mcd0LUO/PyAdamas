@@ -1,37 +1,43 @@
-"""contextlib —— with 语句的工具（纯 pyadamas 源码，stdlib3）。
+"""Utilities for the with statement.
 
-覆盖 nullcontext / @contextmanager 与 _GeneratorContextManager /
-suppress / closing / ExitStack。
+Covers nullcontext, @contextmanager with _GeneratorContextManager, suppress,
+closing and ExitStack.
 
-语义边界（轻量标尺，见 docs/stdlib-batch3.md）：
-- **@contextmanager 无法把 with 体的异常注回生成器**：pa 的异常类/实例
-  跨 unknown 形参会退化成裸 8 字节（生成器 throw() 只认静态异常名/实例），
-  所以被装饰的生成器里 `try: yield ... except E:` 捕获不到 with 体抛出的
-  异常。实现口径：异常路径对生成器 `close()`，`finally`/`with` 清理照常
-  执行，异常本身原样向外抛（**从不吞异常**，也不用 throw 注回）。
-- 包装函数只转发 0~8 个**位置**参数：把 `*args` 转发给 unknown 被装饰者
-  在 pa 里只能走定长实参，关键字参数会抛 TypeError。
-- suppress() / closing()（P4，PYADAMAS_LANG_GAPS=1）：异常类当值后
-  （ClassObj 单例 + CLASS tag=11），suppress 把类值存进 unknown 元组，
-  __exit__ 用内部 intrinsic __pa_exc_is_a(et, E) 按名字判父子（with 协议
-  的 et 是类型名串）；closing 用 __pa_close(thing) 做零参动态 .close()
-  （file 直调 / 类实例按运行期方法名→槽登记表沿 MRO 分派）。
-  边界：closing.__enter__ 返回 unknown，`as g` 拿到的值不支持方法调用，
-  请用原引用；门控关时异常类值退化成 0，suppress 不可用（运行期
-  __pa_exc_is_a 报 TypeError）。
-- ExitStack：支持 enter_context / push / callback（最多 4 个位置实参）/
-  pop_all / close / __enter__ / __exit__，回调按 LIFO 执行；异常路径把
-  (et, ev, tb) 传给每个 exit 回调，某个回调返回真值后后续回调收到
-  (None, None, None)。回调自身抛异常时剩余回调不会继续执行（CPython 会
-  继续跑完再重抛），这是未建模的异常链细节。
-- 不做 redirect_stdout / redirect_stderr / chdir（pa 不支持运行期重绑
-  sys 模块属性）、ContextDecorator、AsyncExitStack / asynccontextmanager /
-  aclosing（异步生成器协议未建模）。
+Known limitations:
+- @contextmanager cannot throw the with-body exception back into the
+  generator: exception classes and instances passed through an unknown
+  parameter degrade to a bare 8-byte value, while Generator.throw() only
+  accepts a static exception name or instance. A decorated generator
+  therefore never catches a with-body exception in its own try/except. The
+  exception path calls close() so finally/with cleanup still runs, and the
+  exception itself propagates outward unchanged (it is never swallowed).
+- The wrapper only forwards 0 to 8 positional arguments; forwarding *args to
+  an unknown decorated callable only works at fixed arity, and keyword
+  arguments raise TypeError.
+- suppress() and closing() need the language-gaps gate (PYADAMAS_LANG_GAPS)
+  for exception classes to exist as values. suppress stores the class values
+  in an unknown tuple and __exit__ matches the with-protocol type-name string
+  through the __pa_exc_is_a(et, E) intrinsic, which follows the subclass chain
+  by name. closing uses __pa_close(thing) for a zero-argument dynamic
+  .close(): a direct call for file objects, a method-name to slot lookup along
+  the MRO for class instances. closing.__enter__ returns unknown, so a value
+  bound by `as g` supports no method calls; keep the original reference. With
+  the gate off, exception class values degrade to 0 and suppress is unusable
+  (__pa_exc_is_a raises TypeError).
+- ExitStack supports enter_context, push, callback (up to 4 positional
+  arguments), pop_all, close, __enter__ and __exit__, running callbacks LIFO.
+  The exception path passes (et, ev, tb) to every exit callback, and once one
+  returns true the remaining callbacks receive (None, None, None). A callback
+  that raises stops the remaining ones, whereas CPython finishes them and
+  re-raises afterwards; that exception-chain detail is not modelled.
+- redirect_stdout/redirect_stderr/chdir (rebinding sys module attributes at
+  runtime), ContextDecorator, AsyncExitStack, asynccontextmanager and aclosing
+  (async generator protocol) are not implemented.
 """
 
 
 class nullcontext:
-    """空的 with 上下文，__enter__ 原样返回 enter_result。"""
+    """Empty with context whose __enter__ returns enter_result unchanged."""
 
     enter_result: unknown
 
@@ -46,7 +52,7 @@ class nullcontext:
 
 
 class _GeneratorContextManager:
-    """@contextmanager 包装出来的上下文对象。"""
+    """Context object produced by @contextmanager."""
 
     gen: Generator[unknown]
 
@@ -60,10 +66,10 @@ class _GeneratorContextManager:
     def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         g: Generator[unknown] = self.gen
         if et is None:
-            # 用 for 循环推进生成器（而不是 next()+except StopIteration）：
-            # pa 的异常值对象在被 __exit__ 的 handler 接收后会留到进程退出，
-            # ASan detect_leaks=1 报 176 字节泄漏（见 docs/archive/stdlib-batch3.md
-            # 已知问题）。for 循环的正常结束路径不建异常值，干净。
+            # Advance the generator with a for loop instead of next()+except
+            # StopIteration: an exception value received by an __exit__ handler
+            # lives until process exit here, which ASan detect_leaks=1 reports as
+            # a 176-byte leak. A for loop's exhaustion path allocates none.
             extra = False
             for _ in g:
                 extra = True
@@ -72,8 +78,9 @@ class _GeneratorContextManager:
                 return False
             g.close()
             raise RuntimeError("generator didn't stop")
-        # 异常注回做不到（见模块文档）：用 close() 跑生成器里的
-        # finally/with 清理，异常本身原样向外抛（不吞）。
+        # The exception cannot be thrown back in (see the module docstring):
+        # close() runs the generator's finally/with cleanup and the exception
+        # itself propagates outward unchanged (never swallowed).
         g.close()
         return False
 
@@ -105,7 +112,7 @@ def _make_cm(func: unknown, args: unknown) -> _GeneratorContextManager:
 
 
 def contextmanager(func: unknown):
-    """把「yield 一次的生成器函数」装饰成 with 上下文工厂。"""
+    """Turn a generator function that yields exactly once into a with-context factory."""
 
     def helper(*args: Any) -> _GeneratorContextManager:
         return _make_cm(func, args)
@@ -117,11 +124,12 @@ ContextManager = _GeneratorContextManager
 
 
 class suppress:
-    """with 块里抑制指定异常（CPython contextlib.suppress 口径）。
+    """Suppress the listed exceptions inside the with block (CPython contextlib.suppress).
 
-    异常类以运行期类对象值存进 unknown 元组；__exit__ 收到的 et 是
-    with 协议给的类型名串，__pa_exc_is_a 按 exc_is_a 父子链匹配。
-    不匹配的异常原样外抛；正常路径（et is None）不抑制。
+    Exception classes are kept as runtime class values in an unknown tuple; the et
+    passed to __exit__ is the with-protocol type-name string, matched by
+    __pa_exc_is_a along the subclass chain. A non-matching exception propagates and
+    the normal path (et is None) suppresses nothing.
     """
 
     _exceptions: unknown
@@ -142,10 +150,11 @@ class suppress:
 
 
 class closing:
-    """with 块结束时保证 thing.close()（CPython contextlib.closing 口径）。
+    """Guarantee thing.close() when the with block ends (CPython contextlib.closing).
 
-    thing 过 unknown：file 对象由运行期直调 pa_file_close；类实例按
-    方法名→槽登记表沿 MRO 找 close 实现。不抑制异常（__exit__ 恒 False）。
+    thing goes through unknown: a file object is closed by a direct runtime call,
+    while a class instance resolves close through the method-name to slot table along
+    the MRO. Exceptions are never suppressed (__exit__ always returns False).
     """
 
     thing: unknown
@@ -233,7 +242,7 @@ class _CallbackItem:
 
 
 class ExitStack:
-    """动态管理的 with 资源栈（CPython contextlib.ExitStack 子集）。"""
+    """Dynamically managed stack of with-entries (subset of CPython contextlib.ExitStack)."""
 
     _items: list[object]
 

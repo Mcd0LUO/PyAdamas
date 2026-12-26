@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：tc_methods.py —— Checker 方法实现（三）。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def _Checker_check_return(self: Checker, st: Node) -> None:
     vty: Ty = t_unknown()
     if len(st.kids) > 0:
@@ -18,14 +15,13 @@ def _Checker_check_return(self: Checker, st: Node) -> None:
     if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
         if assignable(sig.ret, vty) == 0:
             self.fail(st.line, "function '" + sig.name + "' is declared to return '" + ty_name(sig.ret) + "', got '" + ty_name(vty) + "' (fixed-width needs an explicit cast)")
-        # 对齐 stage0 的 float 存储检查——返回标注里有裸容器洞时，
-        # return 值的嵌套槽位（depth>0）里 float 与非 float 不能互转。
+        # Float storage check: when a return annotation has bare container holes,
+        # nested slots (depth > 0) cannot mix float and non-float values.
         if ty_has_hole(sig.ret) == 1 and vty.k != 'unknown' and vty.k != 'none':
             if ret_slot_mismatch(sig.ret, vty, 0) == 1:
                 self.fail(st.line, "return of " + q(sig.name) + " has incompatible float storage: declared " + q(ty_name(sig.ret)) + ", got " + q(ty_name(vty)))
 
 
-# ────────── 表达式 ──────────
 
 def _Checker_literal_ty(self: Checker, inner: str, marks: list[str]) -> Ty:
     if len(marks) > 0 and marks[0] == 'float':
@@ -41,11 +37,11 @@ def _Checker_literal_ty(self: Checker, inner: str, marks: list[str]) -> Ty:
     if inner.startswith(chr(34)) or inner.startswith(chr(39)):
         return Ty('str')
     if inner.startswith('big '):
-        # 超出 u64 的十进制字面量：任意精度 big 常量（stage0 is_big）。
+        # Decimal literals exceeding u64 are arbitrary-precision big constants.
         return Ty('big')
     if inner.endswith('u64'):
-        # parser 把超出 int64 的字面量 dump 成 ...u64；按十进制数字串保留，
-        # 由消费点（big/u64/定宽标注/未消费报错）判定。
+        # Literals exceeding int64 are kept as decimal digit strings with a u64 tag
+        # for consumer sites (big/u64/fixed-width) to validate.
         if inner == 'u64':
             return t_unknown()
         digs: str = strip_zeros(inner[:len(inner) - 3])
@@ -75,7 +71,7 @@ def _Checker_literal_ty(self: Checker, inner: str, marks: list[str]) -> Ty:
         it.lit_ok = 1
         return it
     if ok == 1:
-        # 大整数字面量：以数字串形式保留，消费者做上下文/区间判定。
+        # Keep big integer literals as digit strings for context/range checking.
         if cmp_dec(inner, '18446744073709551615') > 0:
             self.fail(self.cur_line, "integer literal too large for int64")
         it.lit_s = strip_zeros(inner)
@@ -394,7 +390,6 @@ def _Checker_struct_ctor_ty(self: Checker, sname: str, arg_tys: list[Ty], line: 
         i += 1
     return t_struct(sname)
 
-# ────────── None 窄化 ──────────
 
 def _Checker_save_narrow(self: Checker, v: Var) -> None:
     ns: NarrowSave = NarrowSave()

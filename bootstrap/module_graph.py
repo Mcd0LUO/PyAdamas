@@ -152,7 +152,7 @@ def parse(name, text, tree):
     # A function cannot manufacture an undeclared global in the shared namespace.
     # Keep ordinary top-level loop variables/imports for conflict checks only.
     writes = {s: explicit for s, explicit in writes.items() if s not in exports}
-    # u64 是种子内建定宽标量类型（局部注解会出现在 symtable 全局引用中），不是模块导出。
+    # u64 is a built-in fixed-width scalar type (local annotations show up in symtable globals), not a module export.
     reads -= local | {"__conditional_annotations__", "u64"}
     scan = InitScan()
     for node in tree.body:

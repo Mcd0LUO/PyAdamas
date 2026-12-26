@@ -309,6 +309,11 @@ def dse_function(m: IRModule, fi: int) -> list[int]:
 
 
 def opt_pass_dse(m: IRModule) -> list[int]:
+    """Delete dead slot stores whose values cannot be observed before overwrite.
+
+    No-op when ``m.observable_frames != 0``; otherwise mutates ``m`` in place
+    using call-effect summaries. Returns ``[deleted, changed_funcs]``.
+    """
     if m.observable_frames != 0:
         return [0, 0]
     manager: AnalysisManager = ir_analysis_manager(m)

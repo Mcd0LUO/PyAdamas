@@ -1,11 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_op_a.py —— 比较/相等/ifexp 降级前置。
-# 顺序契约：lower_op.py → lower_op_a.py → lower_op_eq.py → lower_print.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
                     lt: str, rt: str) -> int:
-    # compare_ops：big/big、big/int 走 pa_big_cmp；big/float 用精确
-    # 混比 pa_big_cmp_f64（NaN=-2，序比较再与「!= -2」取 and）。
+    # big/big and big/int use pa_big_cmp; big/float uses the exact mixed compare
+    # pa_big_cmp_f64 (NaN=-2; ordering comparisons and with "!= -2").
     exp: str = m.expect
     m.expect = ""
     ct_a: str = lt
@@ -60,7 +57,7 @@ def big_compare_values(m: IrMod, f: IrFn, kind: str, a: int, b: int,
 
 
 def any_arith_code(op: str) -> int:
-    # any_arith_op（与 runtime/rt_any.c 的 PA_ANY_ARITH 对应）。
+    # any_arith_op (matches PA_ANY_ARITH in runtime/rt_any.c).
     if op == "+":
         return 0
     if op == "-":
@@ -78,8 +75,8 @@ def any_arith_code(op: str) -> int:
 
 
 def any_big_binary_code(op: str) -> int:
-    # expr_ops lower_any_big_binary 的 opcode（PA_ANY_BIG_*，rt_any.c）：
-    # & | ^ ** << >> 在 unknown 域走 pa_any_big_binary（needs_dynamic_big 时）。
+    # Opcodes of lower_any_big_binary (PA_ANY_BIG_*, rt_any.c):
+    # & | ^ ** << >> in the unknown domain use pa_any_big_binary when needs_dynamic_big.
     if op == "&":
         return 0
     if op == "|":
@@ -96,15 +93,15 @@ def any_big_binary_code(op: str) -> int:
 
 
 def any_big_desc(imports_ctx: PyImportContext, t: str) -> int:
-    # lower_any_big_binary 的 desc：u64 操作数用 'u'（无符号语义），其余
-    # 与 any_desc 同口径（该常量只影响 -O0 IR 形态；asm 侧 tag 按 vreg 类型重算）。
+    # desc for lower_any_big_binary: u64 operands use 'u' (unsigned semantics),
+    # others same as any_desc (affects -O0 IR shape only; asm recomputes tags by vreg type).
     if t == "u64":
         return 117
     return any_desc_of(imports_ctx, t)
 
 
 def any_cmp_code(kind: str) -> int:
-    # any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
+    # any_cmp_op (Eq/Ne/Lt/Le/Gt/Ge -> 0..5).
     i: int = relation_kind(kind)
     if i >= 0:
         return RELATIONS[i].dynamic
@@ -113,7 +110,7 @@ def any_cmp_code(kind: str) -> int:
 
 
 def any_cmp_prep(m: IrMod, f: IrFn, v: int, t: str) -> int:
-    # 0.953：unknown 比较里的 None/bool 操作数先规范装箱，描述符随之变 unknown。
+    # None/bool operands in unknown comparisons are boxed first; the descriptor becomes unknown.
     if t == IR_NONE or t == IR_BOOL:
         return coerce(m, f, v, t, "unknown")
     return v
@@ -126,8 +123,8 @@ def any_cmp_desc(imports_ctx: PyImportContext, t: str) -> int:
 
 
 def any_desc_of(imports_ctx: PyImportContext, t: str) -> int:
-    # 静态域描述符（'x' 未知 / 'f' float / 's' str /
-    # 'b' big / 'i' int,bool,None / 'o' 其它堆）。
+    # Static domain descriptor ('x' unknown / 'f' float / 's' str /
+    # 'b' big / 'i' int,bool,None / 'o' other heap).
     if t in ("", "unknown") or ty_opt_inner(t) == "unknown":
         return 120
     if t == IR_FLOAT:
@@ -143,12 +140,12 @@ def any_desc_of(imports_ctx: PyImportContext, t: str) -> int:
     return 105
 
 
-# ──用户类/模块类的运算符 dunder（静态类型面）───────────────────────────
-# dunder_binop_ret / dunder_unary_ret：类实例
-# 有一元/二元 dunder 时，表达式静态类型 = 方法声明的返回类型。降级层
-# （lower_op.gen_dunder_binop / gen_dunder_unary）用同一套判据发 vcall。
+# Operator dunders of user/module classes (static type surface).
+# dunder_binop_ret / dunder_unary_ret: when a class instance has a unary/binary
+# dunder, the expression's static type is the declared return type. The lowering
+# (lower_op.gen_dunder_binop / gen_dunder_unary) uses the same criteria to emit vcall.
 def dunder_binop_names(op: str) -> list[str]:
-    # [正向名, 反射名]（dunder_binop_ret 的 tbl：+ - * / // % **）。
+    # [forward name, reflected name] (dunder_binop_ret table: + - * / // % **).
     if op == "+":
         return ["__add__", "__radd__"]
     if op == "-":
@@ -169,8 +166,8 @@ def dunder_binop_names(op: str) -> list[str]:
 
 
 def dunder_lk_sig_ok(scope_ctx: PyImportContext, ci: Cls, mi: int, nargs: int) -> bool:
-    # dunder_call 的签名判据（普通方法、无 *args/**kwargs、位置形参个数
-    # = self + nargs）；返回类型是否可用由调用方判。
+    # Signature criteria for dunder_call (plain method, no *args/**kwargs,
+    # positional param count = self + nargs); the caller checks the return type.
     ow: int = ci.lk_owner[mi]
     oi: int = ci.lk_own[mi]
     if ow < 0 or oi < 0 or ow >= len(scope_ctx.registry.items):
@@ -186,7 +183,8 @@ def dunder_lk_sig_ok(scope_ctx: PyImportContext, ci: Cls, mi: int, nargs: int) -
 
 
 def pm_cls_assignable_ty(imports_ctx: PyImportContext, pt: str, aty: str) -> int:
-    # assignable 的模块类单继承子集（形参类 ← 实参类沿基类链可达）。
+    # Single-inheritance subset of module-class assignability (param class is
+    # reachable from arg class along the base chain).
     if pt == aty:
         return 1
     ci: int = pymodcls_by_ty(imports_ctx, aty)
@@ -204,11 +202,11 @@ def pm_cls_assignable_ty(imports_ctx: PyImportContext, pt: str, aty: str) -> int
 
 
 def dunder_arg_ok(imports_ctx: PyImportContext, pt: str, aty: str) -> int:
-    # dunder_call 的实参可赋值判据：形参是具体类时实参必须可赋值，
-    # unknown/未类型化放行（由用户保证）；非类形参不做检查。
-    # 形参是显式联合（"Q | float"，落在 unknown 值域）时直接放行
-    # （dunder_call 的判据只看 TyKind::Class，联合不是类 → continue），装箱由
-    # 调用点的 coerce 负责（union → unknown：float 走 pa_any_from_f64）。
+    # Arg assignability for dunder_call: a concrete class param requires an
+    # assignable arg; unknown/untyped passes (user's responsibility); non-class
+    # params are not checked. An explicit union param ("Q | float", in the
+    # unknown domain) passes directly (not a class); boxing is the call site's
+    # coerce job (union -> unknown: float goes through pa_any_from_f64).
     if pt != "unknown" and ty_union_domain(pt) == 1:
         return 1
     if cls_find(imports_ctx, pt) >= 0:
@@ -225,7 +223,7 @@ def dunder_arg_ok(imports_ctx: PyImportContext, pt: str, aty: str) -> int:
 
 
 def dunder_side_ret(imports_ctx: PyImportContext, st: str, ot: str, name: str) -> str:
-    # 一类一侧的 dunder 可用性 + 返回类型；"" = 该侧没有可用实现。
+    # Dunder availability + return type for one class/side; "" = no usable impl.
     ci: int = cls_find(imports_ctx, st)
     if ci >= 0:
         if imports_ctx.registry.items[ci].is_exc == 1:
@@ -257,7 +255,7 @@ def dunder_side_ret(imports_ctx: PyImportContext, st: str, ot: str, name: str) -
 
 
 def dunder_binop_ret(imports_ctx: PyImportContext, op: str, lt: str, rt: str) -> str:
-    # dunder_binop_ret：先左操作数的正向 dunder，再右操作数的反射版。
+    # dunder_binop_ret: left operand's forward dunder first, then right's reflected one.
     nm: list[str] = dunder_binop_names(op)
     if not nm:
         return ""
@@ -268,7 +266,7 @@ def dunder_binop_ret(imports_ctx: PyImportContext, op: str, lt: str, rt: str) ->
 
 
 def dunder_unary_name(op: str) -> str:
-    # lower_unary / typecheck UnaryOp 的指派（not 不走 dunder）。
+    # Mapping for lower_unary / typecheck UnaryOp (not does not use dunders).
     if op == "-":
         return "__neg__"
     if op == "+":
@@ -279,7 +277,7 @@ def dunder_unary_name(op: str) -> str:
 
 
 def dunder_unary_ret(imports_ctx: PyImportContext, name: str, t: str) -> str:
-    # dunder_unary_ret：self 之外无位置形参的一元 dunder 的返回类型。
+    # dunder_unary_ret: return type of a unary dunder with no positional param besides self.
     if name == "":
         return ""
     ci: int = cls_find(imports_ctx, t)
@@ -324,7 +322,7 @@ def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         elif lt == "big" or rt == "big":
             hit = big_compare_values(m, f, scalar, a, b, lt, rt)
         elif is_dyn_ty(lt) or is_dyn_ty(rt):
-            # 链式比较中任一侧为 unknown 时按运行时标签分派，例如 yield 的 send 值。
+            # In a chained comparison, an unknown side dispatches by runtime tag (e.g. yield send value).
             cop: int = any_cmp_code(scalar)
             ca0: int = any_cmp_prep(m, f, a, lt)
             cb0: int = any_cmp_prep(m, f, b, rt)
@@ -357,9 +355,9 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) > 1:
         return compare_chain(m, f, env, n)
     op: str = n.labels[0]
-    # type(expr) == T / != T 的常量折叠（-O0 实测形态）：
-    # 先求值 expr（值丢弃）→ const.str(expr 静态类型名) + mov ; type →
-    # const.str(目标类型名) + mov ; type → 比较结果按名字相等直接 const bool。
+    # Constant folding of type(expr) == T / != T (-O0 shape):
+    # evaluate expr (value discarded) -> const.str(expr static type name) + mov ; type
+    # -> const.str(target type name) + mov ; type -> result is const bool by name equality.
     if op in ("==", "!="):
         tc0: Node = n.kids[0]
         tc1: Node = n.kids[1]
@@ -398,46 +396,44 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     kind: str = RELATIONS[pos].kind
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
-    # B13：type 对象比较（type(x) == int 等）按静态类型名常量折叠。
+    # type object comparison (type(x) == int etc.) folds by static type name.
     if lt == "type" or rt == "type":
         if lt != "type" or rt != "type":
             unsup("type comparison with " + lt + "/" + rt)
         return gen_type_compare(m, f, env, n, kind)
     if op in ("==", "!="):
         return gen_eq_ne(m, f, env, n, kind)
-    # 以下只剩大小比较（< <= > >=）。lower_cmp_single 的顺序：
-    # dunder __lt__/__le__/__gt__/__ge__ → 容器编译期报错 → str/bytes →
-    # big → unknown 域 → 数值域。
+    # Only ordering comparisons (< <= > >=) remain. Order:
+    # dunder __lt__/__le__/__gt__/__ge__ -> compile-time error for containers ->
+    # str/bytes -> big -> unknown domain -> numeric domain.
     dcv: int = gen_dunder_cmp(m, f, env, n, kind)
     if dcv >= 0:
         return dcv
-    # G12：str 比较（< <= > >=）在 IR 里仍是 cmp.*（操作数是 str），
-    # 内容比较由后端（pa_str_cmp）完成；这里只放行类型。
+    # str comparisons (< <= > >=) stay cmp.* in IR (operands are str); the
+    # backend (pa_str_cmp) compares contents; this only admits the types.
     if lt == IR_STR or rt == IR_STR:
         if lt != IR_STR or rt != IR_STR:
             unsup("comparison str with " + lt + "/" + rt)
         a0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         b0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, a0, b0)
-    # bytes 比较（IR 同为 cmp.*，后端走 pa_bytes_cmp）。
+    # bytes comparison (also cmp.* in IR; backend uses pa_bytes_cmp).
     if lt == "bytes" or rt == "bytes":
         if lt != "bytes" or rt != "bytes":
             unsup("comparison bytes with " + lt + "/" + rt)
         ab0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
         bb0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, ab0, bb0)
-    # datetime / timedelta 的按值比较（
-    # datetime/timedelta 分支）：三路比较入口 + 与 0 比较。必须放在
-    # 「数值域」判定之前 —— dt/td 不是数值类型。
+    # By-value datetime/timedelta comparison: three-way compare entry + compare
+    # with 0. Must come before the numeric-domain check since dt/td are not numeric.
     if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
             natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1:
         dcv2: int = natcls_dt_cmp_gen(m, f, env, n, kind, lt, rt)
         if dcv2 >= 0:
             return dcv2
         unsup("comparison on datetime/timedelta")
-    # 容器的大小比较：在 lower 期报 "ordering comparison on ... is not
-    # supported by the code generator yet" 并给常量；canonical 语料不会出现
-    # （自己就拒绝），这里 fail-closed。
+    # Ordering comparison on containers: rejected at lower time; the canonical
+    # corpus never contains it (rejected here), so fail-closed.
     if ty_is_list_ty(lt) == 1 or ty_is_list_ty(rt) == 1:
         unsup("comparison list with " + lt + "/" + rt)
     if ty_is_seq_ty(lt) == 1 or ty_is_seq_ty(rt) == 1:
@@ -445,15 +441,15 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if ty_is_dict_ty(lt) or ty_is_dict_ty(rt):
         unsup("dict ordering comparison")
     if ty_is_set_ty(lt) or ty_is_set_ty(rt):
-        # cov-set：set 的 </<=/>/>=（pa_set_cmp，mode Le/Lt/Ge/Gt）。
+        # set </<=/>/>= (pa_set_cmp, mode Le/Lt/Ge/Gt).
         if not ty_is_set_ty(lt) or not ty_is_set_ty(rt):
             unsup("comparison set with " + lt + "/" + rt)
         return gen_set_compare(m, f, env, n, op, lt, rt)
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
     if is_dyn_ty(lt) or is_dyn_ty(rt):
-        # compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
-        # （按运行期标签分派 int/boxed float/str 混比）。
+        # Either side unknown -> pa_any_cmp(cop, l, r, desc(l), desc(r))
+        # (dispatches by runtime tag for mixed int/boxed float/str comparisons).
         cop: int = any_cmp_code(kind)
         ca: int = any_cmp_prep(m, f, gen_expr(m, f, env, n.kids[0]), lt)
         cb: int = any_cmp_prep(m, f, gen_expr(m, f, env, n.kids[1]), rt)
@@ -482,7 +478,7 @@ def is_dyn_ty(t: str) -> bool:
 
 
 def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
-    # lower Compare(In/NotIn)：先求左值再求右值，容器是右操作数。
+    # Compare(In/NotIn): evaluate the left value then the right; the container is the right operand.
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
     v: int = gen_expr(m, f, env, n.kids[0])
@@ -491,8 +487,8 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
 
 
 def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) -> int:
-    # 已求值的 v-in-r 降级（gen_contains 与 operator.contains 共用；实参求值
-    # 顺序由调用方保证）。
+    # Lower already-evaluated v-in-r (shared by gen_contains and
+    # operator.contains; callers guarantee arg evaluation order).
     flag: int = -1
     kty: str = m.semantic.types.dict_key(rt)
     ety: str = m.semantic.types.list_element(rt)
@@ -500,7 +496,7 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
         v = coerce_receiver(m, f, v, lt, kty)
         flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
     elif ty_is_set_ty(rt):
-        # cov-set：`x in <set>` 走 pa_dict_contains（键按元素类型 coerce）。
+        # `x in <set>` uses pa_dict_contains (key coerced to the element type).
         setet: str = m.semantic.types.set_element(rt)
         v = coerce_receiver(m, f, v, lt, setet)
         flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
@@ -516,19 +512,19 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
             flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                              [r, v, e_const_int(m, f, 4)])
         elif ety == "unknown" or ty_is_cls(m.imports, ety):
-            # cov-unk：list[unknown] 的 in —— compare_ops
-            # 通用入口 ListContains(recv, value, key_kind=3)，运行期按元素
-            # 实际种类做内容比较（未知种类不再退化成指针比较）。
-            # P0：value 已在 ety 分支上方按 ety 统一 coerce 过一次，
-            # 这里不再二次装箱（双重 pa_any_from_f64 让 NaN 同一性丢失）。
+            # list[unknown] containment uses the generic ListContains(recv,
+            # value, key_kind=3); runtime compares by actual element kind (unknown
+            # kinds no longer degrade to pointer comparison). value was already
+            # coerced to ety above, so do not box again (double pa_any_from_f64
+            # would break NaN identity).
             flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                              [r, v, e_const_int(m, f, 3)])
         else:
             unsup("in list[" + ety + "]")
     elif ty_is_tuple_ty(rt) == 1:
-        # 模块链：固定 tuple 的 `x in ("s", "p", "c")`（stdlib/struct.py）——
-        # compare_ops 对 Tuple 走通用 ListContains(r, v, key_kind(et))
-        # （同构元素；key_kind：0=int/bool、1=str、2=float、3=其它）。
+        # Fixed tuple containment `x in ("s", "p", "c")` (stdlib/struct.py):
+        # generic ListContains(r, v, key_kind(et)) (homogeneous elements; key_kind:
+        # 0=int/bool, 1=str, 2=float, 3=other).
         tes: list[str] = m.semantic.types.tuple_elements(rt)
         if len(tes) == 0 or tes[len(tes) - 1] == "...":
             unsup("in tuple[str, str, str]")
@@ -547,9 +543,8 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
     elif rt == IR_STR or (rt == "bytes" and lt == "bytes"):
         flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
     elif ty_is_cls(m.imports, rt) or pymodcls_is_ty(m.imports, rt):
-        # `x in <类实例>` → dunder __contains__ 的 vcall（
-        # TyKind::Class 分支：实参 coerce 到形参类型、
-        # 返回类型必须是 bool）。
+        # `x in <class instance>` -> vcall to dunder __contains__ (arg coerced to
+        # the param type; return type must be bool).
         if not iter_m_total(m.imports, rt, "__contains__", 1):
             unsup("in " + rt + " (no usable __contains__)")
         wty: str = iter_m_param_ty(m.imports, rt, "__contains__", 0)
@@ -557,9 +552,8 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
             v = coerce(m, f, v, lt, wty)
         flag = e_vcall(m, f, iter_m_slot(m.imports, rt, "__contains__"), IR_BOOL, [r, v])
     elif rt == "unknown":
-        # T-COV cov-unk：容器静态类型 unknown（多态退化的裸 unknown）→
-        # compare_ops 的 AnyContains 运行期分派（str/dict/set/list/
-        # tuple/range 都支持，非容器抛 TypeError）。
+        # Container static type unknown -> AnyContains runtime dispatch
+        # (supports str/dict/set/list/tuple/range; non-containers raise TypeError).
         flag = e_call_rt(m, f, "pa_any_contains", IR_BOOL, [r, v])
     else:
         unsup("in " + rt)
@@ -569,30 +563,29 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
 
 
 def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
-    # int/bool 的真值就是值本身（truth_bool 对这两类不加 IR）。
+    # int/bool truth value is the value itself (truth_bool adds no IR for them).
     if ty == IR_INT or ty == IR_BOOL:
         return v
-    # float 真值：直接把 float vreg 交给 branch（0.0 假 / NaN 真由后端判）。
+    # float truth: pass the float vreg straight to branch (0.0 false / NaN true judged by backend).
     if ty == IR_FLOAT:
         return v
-    # str 真值：truth_bool 对 str 不加 IR，branch 直接吃 str vreg；
-    # 后端对堆类型发 `cmpq $0, (%rax)`（测 +0 的 len），空串为假。
+    # str truth: branch takes the str vreg directly; the backend emits
+    # `cmpq $0, (%rax)` (tests len at +0), empty string is false.
     if ty == IR_STR:
         return v
     if (ty_is_list_ty(ty) == 1 or ty_is_dict_ty(ty) or
             ty_is_tuple_ty(ty) == 1 or ty_is_set_ty(ty)):
-        # cov-set：list/tuple/dict/set 的静态真值 = 容器指针本身（后端按
-        # +0 的 len 探针判空；与 str 的 branch 直接吃 vreg 同口径）。
+        # list/tuple/dict/set truth value = the container pointer itself (backend
+        # probes len at +0; same as str passing the vreg to branch).
         return v
     if ty == "big":
-        # truth_bool：big → pa_big_truth（零为假）。
+        # big -> pa_big_truth (zero is false).
         return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
-    # T-COV B04：Optional 真值（re.Match | None 等）→ 运行期 pa_truth_unknown
-    # （truth_bool 的 Optional 分支）。
+    # Optional truth (re.Match | None etc.) -> runtime pa_truth_unknown.
     if len(ty) > 7 and ty[len(ty) - 7:len(ty)] == " | None":
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
-    # unknown/未定型值的真值 → 运行期按标签判（truth_bool
-    # 的 Unknown 分支 → TruthAny：机器字可能是 int/空串/空容器/None）。
+    # unknown/untyped truth -> runtime by tag (the machine word may be int, empty
+    # string, empty container, or None).
     if ty in ("unknown", ""):
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
     if cls_find(m.imports, ty) >= 0:
@@ -602,7 +595,7 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
 
 
 def boolop_join_ty(scope_ctx: PyImportContext, a: str, b: str) -> str:
-    # typecheck join_into 的本子集移植（BoolOp 逐对 join 用）。
+    # Subset of typecheck join_into (used for pairwise BoolOp join).
     if a == b:
         return a
     if a == "unknown" or b == "unknown":
@@ -622,7 +615,7 @@ def boolop_join_ty(scope_ctx: PyImportContext, a: str, b: str) -> str:
     if ty_is_list_ty(a) == 1 and ty_is_list_ty(b) == 1:
         ae: str = scope_ctx.semantic.types.list_element(a)
         be: str = scope_ctx.semantic.types.list_element(b)
-        # 空 list 字面量的元素洞（unknown）与具体元素 join → 具体（fill_hole 口径）。
+        # Empty list literal element hole (unknown) joined with a concrete element -> concrete.
         if ae == "unknown":
             return b
         if be == "unknown":
@@ -663,7 +656,7 @@ def boolop_join_ty(scope_ctx: PyImportContext, a: str, b: str) -> str:
             out += boolop_join_ty(scope_ctx, ea[ei], eb[ei])
             ei += 1
         return out + "]"
-    # join(T, None) = Optional[T]。
+    # join(T, None) = Optional[T].
     if a == IR_NONE or b == IR_NONE:
         o: str = a
         if b != IR_NONE:
@@ -675,9 +668,9 @@ def boolop_join_ty(scope_ctx: PyImportContext, a: str, b: str) -> str:
 
 
 def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # lower_boolop 的逐块移植：join 类型是
-    # int/bool 时单槽；其余双槽（tmp 存操作数原值判真，tmp_out 存结果值）；
-    # 任一侧 big 时走单槽 + 逐操作数 coerce 的独立分支。
+    # Block-by-block port of lower_boolop: single slot when the join type is
+    # int/bool; otherwise two slots (tmp holds the operand for truth, tmp_out the
+    # result); any big side uses a separate single-slot branch with per-operand coerce.
     ty: str = expr_type(m, env, n)
     op: str = head_args(n.head)
     is_and: bool = False
@@ -702,8 +695,9 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         tag = "or"
     end: int = fn_new_block(f, tag + ".end")
     has_big: bool = False
-    # 旧 canonical 序列化保留同类型内置标量的中间块。只有这种情况
-    # 才能安全地再次测试原值；混合类型、用户对象必须直接短路。
+    # Legacy canonical serialization keeps intermediate blocks for same-type
+    # builtin scalars. Only then is re-testing the original value safe; mixed
+    # types and user objects must short-circuit directly.
     legacy_chain: bool = not m.policy.single_evaluation and ty in ("str", "bool", "int")
     hbi: int = 0
     while hbi < len(n.kids):
@@ -739,7 +733,7 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ty == IR_FLOAT:
             e_store_slot(m, f, tmp_out, coerce(m, f, acc, acc_ty, ty))
         elif acc_ty == IR_FLOAT and ty == "unknown":
-            # float 进 unknown 结果槽要装箱（CPYFLOAT），否则真值/重载按裸位模式。
+            # float into an unknown result slot must be boxed, else truth/overload see raw bits.
             bx: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [acc])
             rc_temp_push_unknown(m, f, bx)
             e_store_slot(m, f, tmp_out, bx)
@@ -803,7 +797,7 @@ def ifexp_join(tb: str, to: str) -> str:
         if tb == IR_BOOL or to == IR_BOOL:
             unsup("ifexp bool/float mix")
         return IR_FLOAT
-    # 空容器洞与具体容器统一：list[T] / list[unknown] → list[T]。
+    # Unify empty container holes with concrete containers: list[T] / list[unknown] -> list[T].
     if tb.startswith("list[") and to.startswith("list[") and tb.endswith("]") and to.endswith("]"):
         eb0: str = tb[5:len(tb) - 1]
         eo0: str = to[5:len(to) - 1]
@@ -827,7 +821,7 @@ def ifexp_leaf_none(n: Node) -> int:
 
 
 def ifexp_same_expr(a: Node, b: Node) -> bool:
-    # 同一表达式的结构比较（名称/属性链）；只用于 ifexp 的 None 窄化。
+    # Structural comparison of the same expression (name/attribute chain); only for ifexp None narrowing.
     if a.kind != b.kind:
         return False
     if a.kind == "LEAF":
@@ -845,8 +839,8 @@ def ifexp_same_expr(a: Node, b: Node) -> bool:
 
 
 def ifexp_none_test(test: Node) -> int:
-    # 1 = x is not None（true 分支 x 非 None）/ 2 = x is None /
-    # 3 = None is not x / 4 = None is x；0 = 其它条件。
+    # 1 = x is not None (true branch: x not None) / 2 = x is None /
+    # 3 = None is not x / 4 = None is x; 0 = other condition.
     if test.head[0:8] != "Compare":
         return 0
     if len(test.labels) != 1 or len(test.kids) != 2:
@@ -864,9 +858,9 @@ def ifexp_none_test(test: Node) -> int:
 
 
 def ifexp_narrow_ty(m: IrMod, env: Env, n: Node, want_body: int) -> str:
-    # typecheck 的条件窄化子集：x is not None 的 true 分支（或
-    # x is None 的 false 分支）把 Optional[X] 窄成 X。只做表达式级判定
-    # （分支就是被测试的那个名字/属性链），不猜其它控制流。
+    # Conditional narrowing subset: the true branch of x is not None (or false
+    # branch of x is None) narrows Optional[X] to X. Expression-level only (the
+    # branch must be the tested name/attribute chain), no other control-flow guesses.
     body: Node = grp(n, "body:")[0]
     orelse: Node = grp(n, "orelse:")[0]
     cur: Node = body
@@ -909,7 +903,7 @@ def ifexp_ty(m: IrMod, env: Env, n: Node) -> str:
 def ifexp_coerce_ty(m: IrMod, f: IrFn, v: int, t: str, want: str) -> int:
     if t == want:
         return v
-    # bool 是 int 的子类型：coerce(bool -> int) 在 -O0 IR 里是空操作。
+    # bool is a subtype of int: coerce(bool -> int) is a no-op in -O0 IR.
     if want == "unknown":
         return coerce(m, f, v, t, want)
     if want == "complex":
@@ -928,7 +922,8 @@ def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int
 
 
 def bad_elem_members(scope_ctx: PyImportContext, from_ty: str, to_ty: str, fk: int) -> int:
-    # dict 的键/值与 set 元素也递归比较容器表示；仅同 kind 的嵌套容器需要转换。
+    # Dict keys/values and set elements also compare container representations;
+    # only nested containers of the same kind need conversion.
     if fk == 3:
         kf: str = scope_ctx.semantic.types.dict_key(from_ty)
         kt: str = scope_ctx.semantic.types.dict_key(to_ty)
@@ -951,9 +946,9 @@ def bad_elem_members(scope_ctx: PyImportContext, from_ty: str, to_ty: str, fk: i
 
 
 def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # lower_ifexp：先分配借槽（new_borrow_slot），
-    # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
-    # load.slot。块名完全一致（IR 逐字节契约的一部分）。
+    # Allocate the borrow slot first, then evaluate test and branch; both
+    # branches coerce to the join type then store.slot, and the end block
+    # load.slots. Block names match exactly (part of the byte-exact IR contract).
     test: Node = grp(n, "test:")[0]
     body: Node = grp(n, "body:")[0]
     orelse: Node = grp(n, "orelse:")[0]
@@ -961,11 +956,11 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     bty: str = ifexp_narrow_ty(m, env, n, 1)
     oty: str = ifexp_narrow_ty(m, env, n, 0)
     tmp: int = fn_slot_new(f, ty)
-    # ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
-    # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
-    # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
-    # 源码里 `x if cond else y` 的堆结果就是这个形态）。出口对借用槽
-    # 一条指令都不发（连 load/dec/清零都没有），这里。
+    # The ifexp join slot is a borrow slot, not an owned local slot. It must be
+    # registered in f.borrow_slots, else release_heap_slots emits another
+    # load/dec for the borrowed value at function exit -> double free (self-host
+    # SIGSEGV / refcount panic on `x if cond else y` heap results). The exit
+    # emits nothing for borrow slots (no load/dec/clear).
     f.ownership.borrow(tmp)
     c: int = gen_expr(m, f, env, test)
     c = truth_val(m, f, env, c, expr_type(m, env, test))
@@ -985,19 +980,19 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_jump(m, f, end_b)
     fn_switch(f, end_b)
     return e_load_slot(m, f, tmp, ty)
-    # lower_ifexp：先分配借槽（new_borrow_slot），
-    # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
-    # load.slot。块名完全一致（IR 逐字节契约的一部分）。
+    # Allocate the borrow slot first, then evaluate test and branch; both
+    # branches coerce to the join type then store.slot, and the end block
+    # load.slots. Block names match exactly (part of the byte-exact IR contract).
     test: Node = grp(n, "test:")[0]
     body: Node = grp(n, "body:")[0]
     orelse: Node = grp(n, "orelse:")[0]
     ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
     tmp: int = fn_slot_new(f, ty)
-    # ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
-    # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
-    # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
-    # 源码里 `x if cond else y` 的堆结果就是这个形态）。出口对借用槽
-    # 一条指令都不发（连 load/dec/清零都没有），这里。
+    # The ifexp join slot is a borrow slot, not an owned local slot. It must be
+    # registered in f.borrow_slots, else release_heap_slots emits another
+    # load/dec for the borrowed value at function exit -> double free (self-host
+    # SIGSEGV / refcount panic on `x if cond else y` heap results). The exit
+    # emits nothing for borrow slots (no load/dec/clear).
     f.ownership.borrow(tmp)
     c: int = gen_expr(m, f, env, test)
     c = truth_val(m, f, env, c, expr_type(m, env, test))

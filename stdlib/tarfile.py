@@ -1,65 +1,83 @@
-"""tarfile 模块的 pyadamas 子集（纯 pyadamas 源码，无新增 C 胶水）。
+"""Read and write tar archives, implementing ustar headers only.
 
-读写 tar 归档：ustar（POSIX.1-1988）头解析/生成，512 字节块，八进制
-校验和；读写经 fileobj（BytesIO/真 file）或路径，gzip 透明（r:gz/w:gz
-经 stdlib/gzip）。纯源码实现：数值字段八进制整数算法、校验和逐字节求和、
-长名 prefix 拆分；只读文件的字节面走 _gzipio，stat/readlink/symlink 复用
-既有 stdlib/_shutilc 胶水（不新增 C）。
+Pure Python subset of CPython's `tarfile` with no extra C glue: ustar
+(POSIX.1-1988) header parsing and generation, 512-byte blocks and octal
+checksums. Reads and writes go through a fileobj (BytesIO or a real file) or a
+path, with transparent gzip (r:gz/w:gz via stdlib/gzip). Everything is done in
+source: octal integer arithmetic for numeric fields, byte-wise checksum sums and
+prefix splitting for long names. The byte surface of read-only files uses
+_gzipio, while stat/readlink/symlink/utime reuse the existing stdlib/_shutilc
+glue.
 
-覆盖：TarInfo（字段 + isfile/isdir/issym/islnk/isdev 等 + frombuf/tobuf）、
-TarFile（r/w/a/x、getmembers/getnames/getmember、extractfile、add/addfile/
-gettarinfo、extract/extractall、close、上下文管理、迭代）、open/is_tarfile、
-USTAR_FORMAT/GNU_FORMAT/PAX_FORMAT 常量、TarError/ReadError/CompressionError/
-ExtractError/HeaderError 异常族。
+Coverage: TarInfo (fields, isfile/isdir/issym/islnk/isdev predicates,
+frombuf/tobuf), TarFile (r/w/a/x, getmembers/getnames/getmember, extractfile,
+add/addfile/gettarinfo, extract/extractall, close, context manager, iteration),
+open/is_tarfile, the USTAR_FORMAT/GNU_FORMAT/PAX_FORMAT constants, and the
+TarError/ReadError/CompressionError/ExtractError/HeaderError exception family.
 
-语义边界（轻量标尺）：
-- **整读整写**（同 zipfile/GzipFile 口径）：读一次性把归档载入内存，写把
-  全部块攒在内存、close 时一次落盘（两块全零尾 + 补齐到 RECORDSIZE，与
-  CPython 字节级一致）。内存与归档大小成正比；流式/超大归档暂未实现。
-- **只写 ustar**：DEFAULT_FORMAT 取 PAX_FORMAT（与 CPython 同值），但写入
-  永远产出 ustar 头（GNU/PAX 扩展头 L/K/x/g **不写**）。短 ASCII 名成员
-  与 CPython 的默认写出**逐字节一致**；长名按 prefix(155)+name(100) 在
-  '/' 处拆分（同 CPython USTAR_FORMAT），拆不开抛 ValueError("name is too
-  long")，linkname 超 100 字节同样抛 ValueError。读侧支持 ustar + GNU 长名
-  长链接（L/K，可连续叠加）+ pax x/g（path/linkpath/size/mtime/uid/gid/
-  uname/gname）；稀疏文件（S）与 Solaris X 头不解析（按未知类型处理）。
-- **压缩只做 gzip**：r/w/x/a 之外的 ":gz" 后缀（stdlib/gzip；写出 mtime=0
-  可复现，压缩字节不追求与 CPython 一致，但解压出的载荷逐字节相同）；
-  bz2/xz/zst 抛 CompressionError；r:*/r 按魔数嗅探。a:gz 不支持。
-- **数值字段是 int64**：写侧八进制 ustar 字段（8^(digits-1) 上限，超了抛
-  ValueError("overflow in number field")，CPython 在 GNU 格式下会转
-  base-256）；读侧接受 base-256（0o200/0o377 前导），但字段超过 63 位抛
-  InvalidHeaderError（CPython 任意精度）。pax 的 mtime 按 int 收（CPython
-  是 float）。
-- **元数据取自 lstat 的可见面**：_shutilc.stat 只给 mode/mtime/size/kind，
-  uid/gid 一律 0、uname/gname 空（CPython 填真实属主）；add() 不做硬链接
-  合并（没有 inode 可比），LNKTYPE 只在手写 TarInfo 时出现。
-- **解压过滤不做**：CPython 3.12+ 默认 data_filter 不做，filter=/
-  numeric_owner=/set_attrs 之外的过滤参数不存在（extract/extractall 都落
-  盘 + chmod + utime）。名字先净化（剥前导 '/'、丢 ''/'.'/'..' 段，同
-  zipfile），所以 `../x` 这种成员落到解压根下而不是抛 OutsideDestinationError
-  （CPython 默认 filter 抛 FilterError）。uid/gid 不落盘（无 chown）。
-- **流式模式**：r|/w| 按普通 r/w 处理（整读整写），不模拟 _Stream 分块语义。
-  `ignore_zeros` 只做「跳过零块继续读」（且要在 `open(..., ignore_zeros=True)`
-  时给，事后赋值无效——解析在构造期完成），「跳过垃圾块」的那半没做；
-  `debuglevel`/`errorlevel` 字段存在但不驱动输出（list() 未实现）。
-- **错误时机前移**：坏归档在 open（而非首次 getmembers）抛 ReadError；
-  r/r:* 把首个头错误包成 ReadError("file could not be opened successfully:
-  …")，r:/显式压缩模式保留原始 InvalidHeaderError（CPython 同口径）。
-  关闭后的操作抛 OSError("TarFile is closed")、模式不符抛
-  OSError("bad operation for mode 'w'")（同 CPython 3.14）。
-- **错误类型对齐、消息不逐字**：ReadError/CompressionError/ExtractError/
-  HeaderError 等类型与 CPython 同名同继承；消息是合理文本。is_tarfile 对
-  不存在的路径返回 False（CPython 3.14 会漏出 FileNotFoundError）。
-- **门控面**：模块源码在 `PYADAMAS_LANG_GAPS=1` 开/关都能编译；路径面
-  （open(路径)/add/extract/extractall/addfile_bytes/extractfile）门控关也
-  能用，只有 `fileobj=BytesIO`（file 协议泛化的实参放宽）需要门控开。
-- **静态类型边界**（pa 语言面）：extractfile 的静态返回是 BytesIO，目录/
-  设备成员返回空 BytesIO（CPython 返回 None）；gettarinfo 对 fifo/设备/
-  socket 抛 ValueError（CPython 返回 None 让 add 跳过）。imported 类经模块
-  限定名的类方法调用（`tarfile.TarInfo.frombuf`）不受支持，请
-  `from tarfile import TarInfo` 后用 `TarInfo.frombuf`；同理形参别标成
-  导入类（`f: TarFile`），用局部变量或 object + cast。
+Behavior boundaries:
+- Whole-archive I/O (the same shape as zipfile/GzipFile): a read loads the whole
+  archive into memory, a write buffers every block and flushes once in close()
+  (two all-zero end blocks plus padding to RECORDSIZE, byte-identical to
+  CPython). Memory grows with archive size; streaming and very large archives
+  are not implemented.
+- ustar output only: DEFAULT_FORMAT is PAX_FORMAT (the CPython value), but
+  writing always emits ustar headers and never GNU/PAX extension headers
+  (L/K/x/g). Short ASCII names are written **byte-identically** to CPython's
+  default output; long names are split at '/' into prefix(155)+name(100) (as
+  CPython USTAR_FORMAT) and raise ValueError("name is too long") when they
+  cannot be split, and a linkname above 100 bytes raises ValueError too. The
+  read side supports ustar, GNU long names and long links (L/K, stackable) and
+  pax x/g headers (path/linkpath/size/mtime/uid/gid/uname/gname); sparse files
+  (S) and Solaris X headers are not parsed and count as unknown types.
+- gzip is the only compression: the ":gz" suffix after r/w/x/a (stdlib/gzip,
+  written with mtime=0 for reproducibility; the compressed bytes need not match
+  CPython, but the payload decompresses byte-identically). bz2/xz/zst raise
+  CompressionError, r:*/r sniff the magic number, and a:gz is not supported.
+- Numeric fields are int64: the write side uses octal ustar fields capped at
+  8**(digits-1) and raises ValueError("overflow in number field") beyond that
+  (CPython switches to base-256 in GNU format); the read side accepts base-256
+  (0o200/0o377 prefix) but raises InvalidHeaderError past 63 bits (CPython is
+  arbitrary precision). pax mtime is read as an int (CPython uses float).
+- Metadata is limited to the visible side of lstat: _shutilc.stat only yields
+  mode/mtime/size/kind, so uid/gid are always 0 and uname/gname stay empty
+  (CPython records the real owner). add() does not merge hard links (there is no
+  inode to compare), so LNKTYPE only shows up in hand-built TarInfo objects.
+- No extraction filtering: CPython 3.12+ data_filter is not implemented, and
+  there are no filter parameters beyond filter=/numeric_owner=/set_attrs
+  (extract/extractall write the file, then chmod and utime it). Names are
+  sanitized first (strip leading '/', drop ''/'.'/'..' components, as in
+  zipfile), so a member such as `../x` lands under the extraction root instead of
+  raising OutsideDestinationError (CPython's default filter raises FilterError).
+  uid/gid are never applied (no chown).
+- Stream modes: r| and w| behave like plain r/w (whole-archive I/O) and do not
+  emulate _Stream chunking. `ignore_zeros` only skips zero blocks and keeps
+  reading, and it must be given to `open(..., ignore_zeros=True)` because parsing
+  happens during construction, so assigning it later has no effect; the "skip
+  garbage blocks" half is not implemented. `debuglevel`/`errorlevel` exist but
+  drive no output (list() is not implemented).
+- Errors surface earlier: a bad archive raises ReadError in open() rather than on
+  the first getmembers(); r/r:* wrap the first header error in
+  ReadError("file could not be opened successfully: ..."), while an explicit
+  compression mode keeps the original InvalidHeaderError (as in CPython).
+  Operations after close() raise OSError("TarFile is closed") and a mismatched
+  mode raises OSError("bad operation for mode 'w'") (as in CPython 3.14).
+- Exception types match, messages do not: ReadError/CompressionError/
+  ExtractError/HeaderError etc. share CPython's names and inheritance, while the
+  messages are reasonable text. is_tarfile returns False for a missing path
+  (CPython 3.14 leaks FileNotFoundError).
+- Language gating: this source compiles with PYADAMAS_LANG_GAPS both on and off.
+  The path API (open(path)/add/extract/extractall/addfile_bytes/extractfile)
+  works with gating off; only `fileobj=BytesIO` (relaxed arguments for the file
+  protocol) requires gating on.
+- Static typing limits (the pa language surface): extractfile is statically typed
+  to return BytesIO, and directory/device members yield an empty BytesIO
+  (CPython returns None); gettarinfo raises ValueError for fifo/device/socket
+  (CPython returns None so add() skips them). Calling a classmethod through the
+  module-qualified name of an imported class (`tarfile.TarInfo.frombuf`) is not
+  supported: use `from tarfile import TarInfo` and then `TarInfo.frombuf`. For
+  the same reason do not annotate a parameter with an imported class
+  (`f: TarFile`); use a local variable or object plus a cast.
 """
 
 import os
@@ -71,7 +89,7 @@ cimport _shutilc as _sc
 from typing import cast
 
 
-# ── 常量（与 CPython 3.14 同值；type 常量是 bytes）─────────────────
+# -- constants (same values as CPython 3.14; type constants are bytes) --
 NUL: bytes = b"\x00"
 BLOCKSIZE: int = 512
 RECORDSIZE: int = BLOCKSIZE * 20
@@ -103,13 +121,14 @@ XGLTYPE: bytes = b"g"
 USTAR_FORMAT: int = 0
 GNU_FORMAT: int = 1
 PAX_FORMAT: int = 2
-# 与 CPython 同值（PAX）：短 ASCII 名成员的默认写入与 CPython 字节级一致；
-# 但本实现只有 ustar 编码一种（不写 pax 扩展头），见模块文档。
+# Same value as CPython (PAX): short ASCII names are written byte-identically to
+# CPython's default output, but ustar is the only encoding implemented here (no
+# pax extension headers); see the module docstring.
 DEFAULT_FORMAT: int = PAX_FORMAT
 
 ENCODING: str = "utf-8"
 
-# 视为「普通文件数据」的类型。
+# Types treated as plain file data.
 REGULAR_TYPES: tuple[bytes, bytes, bytes, bytes] = (REGTYPE, AREGTYPE, CONTTYPE, GNUTYPE_SPARSE)
 SUPPORTED_TYPES: tuple[bytes, bytes, bytes, bytes, bytes, bytes, bytes, bytes, bytes, bytes, bytes, bytes] = (
     REGTYPE, AREGTYPE, LNKTYPE, SYMTYPE, DIRTYPE, FIFOTYPE,
@@ -117,9 +136,10 @@ SUPPORTED_TYPES: tuple[bytes, bytes, bytes, bytes, bytes, bytes, bytes, bytes, b
 )
 
 
-# pa 的 bytes-in-tuple 对「切片产出的 bytes」判不相等（native 快路径按
-# 指针/长度比；docs 记的既有运行时问题），所以内部一律用显式 == 比较，
-# 不用 in。下面的谓词就是为此存在的。
+# A bytes-in-tuple membership test reports bytes produced by slicing as unequal
+# (the native fast path compares pointer and length; a known runtime issue
+# recorded in docs), so everything here uses explicit == instead of `in`. The
+# predicates below exist for that reason.
 def _is_regular_type(t: bytes) -> bool:
     return t == REGTYPE or t == AREGTYPE or t == CONTTYPE or t == GNUTYPE_SPARSE
 
@@ -130,14 +150,14 @@ def _is_supported_type(t: bytes) -> bool:
             or t == BLKTYPE or t == GNUTYPE_LONGNAME or t == GNUTYPE_LONGLINK
             or t == GNUTYPE_SPARSE)
 
-# 数值字段（名字, 宽度）；与 CPython USTAR_FORMAT 的字段偏移一致。
+# Header field names in CPython USTAR_FORMAT offset order (name, width).
 _FIELD_NAMES: tuple[str, str, str, str, str, str, str, str, str, str, str, str, str, str, str] = (
     "name", "mode", "uid", "gid", "size", "mtime", "chksum", "typeflag",
     "linkname", "magic", "version", "uname", "gname", "devmajor", "devminor",
 )
 
 
-# ── 异常族 ────────────────────────────────────────────────────────
+# -- exception family --
 class TarError(Exception):
     pass
 
@@ -178,9 +198,9 @@ class EOFHeaderError(HeaderError):
     pass
 
 
-# ── 字段编解码 ────────────────────────────────────────────────────
+# -- field encoding and decoding --
 def _stn(s: str, length: int) -> bytes:
-    """str -> 定长 NUL 填充字节串（超长按字节截断）。"""
+    """Encode str into a fixed-width NUL-padded byte string (truncated on bytes)."""
     enc: bytes = s.encode(ENCODING)
     n: int = len_bytes(enc)
     if n > length:
@@ -191,7 +211,7 @@ def _stn(s: str, length: int) -> bytes:
 
 
 def _nts(b: bytes) -> str:
-    """定长 NUL 终止字节串 -> str（非法 UTF-8 按 replace）。"""
+    """Decode a NUL-terminated fixed-width field to str (invalid UTF-8 replaced)."""
     p: int = b.find(NUL)
     if p >= 0:
         b = b[:p]
@@ -199,7 +219,7 @@ def _nts(b: bytes) -> str:
 
 
 def _nti(b: bytes) -> int:
-    """数值字段 -> int：八进制 ASCII，或 0o200/0o377 前导的 base-256。"""
+    """Decode a numeric field: octal ASCII, or base-256 with a 0o200/0o377 lead."""
     n: int = len_bytes(b)
     if n == 0:
         return 0
@@ -226,7 +246,7 @@ def _nti(b: bytes) -> int:
 
 
 def _oct(v: int, width: int) -> str:
-    """非负 int -> width 位八进制串（pa 的 % 不支持动态宽度）。"""
+    """Render a non-negative int as a width-digit octal string (no dynamic width)."""
     s: str = ""
     x: int = v
     while x > 0:
@@ -240,7 +260,10 @@ def _oct(v: int, width: int) -> str:
 
 
 def _itn(v: int, digits: int) -> bytes:
-    """int -> 八进制数值字段（digits 含结尾 NUL）。溢出抛 ValueError。"""
+    """Encode an int as an octal numeric field (digits includes the trailing NUL).
+
+    Raises ValueError when the value does not fit.
+    """
     limit: int = 8 ** (digits - 1)
     if v < 0 or v >= limit:
         raise ValueError("overflow in number field")
@@ -252,7 +275,7 @@ def _stn_magic() -> bytes:
 
 
 def _calc_chksums(buf: bytes) -> tuple[int, int]:
-    """(无符号校验和, 有符号校验和)：跳过 148..156 的 chksum 字段。"""
+    """Return (unsigned checksum, signed checksum), skipping the chksum field."""
     unsigned: int = 0
     signed: int = 0
     i: int = 0
@@ -266,7 +289,7 @@ def _calc_chksums(buf: bytes) -> tuple[int, int]:
             else:
                 signed += c
         i += 1
-    # chksum 字段按 8 个空格计入。
+    # The chksum field itself counts as 8 spaces.
     unsigned += 8 * 32
     signed += 8 * 32
     return (unsigned, signed)
@@ -280,7 +303,10 @@ def _roundup(n: int, bs: int) -> int:
 
 
 def _posix_split_name(name: str) -> tuple[str, str]:
-    """长名按 '/' 拆成 (prefix <= 155, name <= 100)；拆不开抛 ValueError。"""
+    """Split a long name at '/' into (prefix <= 155, name <= 100).
+
+    Raises ValueError when the name cannot be split.
+    """
     components: list[str] = name.split("/")
     i: int = 1
     prefix: str = ""
@@ -296,7 +322,7 @@ def _posix_split_name(name: str) -> tuple[str, str]:
 
 
 class TarInfo:
-    """tar 成员元数据（CPython TarInfo 的常用面）。"""
+    """Metadata for one tar member (the commonly used face of CPython TarInfo)."""
 
     name: str = ""
     mode: int = 0o644
@@ -331,7 +357,7 @@ class TarInfo:
         self.offset = 0
         self.offset_data = 0
 
-    # ── 类型谓词 ────────────────────────────────────────────────
+    # -- type predicates --
     def isfile(self) -> bool:
         return _is_regular_type(self.type)
 
@@ -365,10 +391,10 @@ class TarInfo:
     def issparse(self) -> bool:
         return self.type == GNUTYPE_SPARSE
 
-    # ── 头解析/生成 ─────────────────────────────────────────────
+    # -- header parsing and generation --
     @classmethod
     def frombuf(cls, buf: bytes, encoding: str = "utf-8", errors: str = "replace") -> "TarInfo":
-        """512 字节头 -> TarInfo（校验和不符抛 InvalidHeaderError）。"""
+        """Parse a 512-byte header; a bad checksum raises InvalidHeaderError."""
         n: int = len_bytes(buf)
         if n == 0:
             raise EmptyHeaderError("empty header")
@@ -398,7 +424,7 @@ class TarInfo:
         obj.devminor = _nti(buf[337:345])
         prefix: str = _nts(buf[345:500])
 
-        # 老 V7 格式用「名字带尾斜杠的普通文件头」表示目录。
+        # Old V7 format marks a directory with a regular header plus a trailing '/'.
         if obj.type == AREGTYPE and obj.name.endswith("/"):
             obj.type = DIRTYPE
         if len_bytes(prefix) > 0:
@@ -408,9 +434,10 @@ class TarInfo:
         return obj
 
     def tobuf(self, format: int = 0, encoding: str = "utf-8", errors: str = "replace") -> bytes:
-        """TarInfo -> 512 字节 ustar 头（只写 ustar；format 参数收下不区分）。"""
+        """Serialize to a 512-byte ustar header; the format argument is ignored."""
         name: str = self.name
-        # CPython get_info()：目录名在头里补尾斜杠（读回时又剥掉）。
+        # As in CPython get_info(): append a trailing '/' for directories (stripped
+        # again on read).
         if self.type == DIRTYPE and not name.endswith("/"):
             name = name + "/"
         prefix: str = ""
@@ -433,7 +460,7 @@ class TarInfo:
         parts.append(_itn(self.gid, 8))
         parts.append(_itn(self.size, 12))
         parts.append(_itn(self.mtime, 12))
-        parts.append(b"        ")  # chksum 占位（8 空格）
+        parts.append(b"        ")  # chksum placeholder (8 spaces)
         parts.append(filetype[:1] if len_bytes(filetype) > 0 else REGTYPE)
         parts.append(_stn(self.linkname, 100))
         parts.append(POSIX_MAGIC)
@@ -451,7 +478,7 @@ class TarInfo:
         return body[:148] + ck + body[155:]
 
     def get_info(self) -> dict[str, object]:
-        """属性字典（CPython get_info；目录名补尾斜杠）。"""
+        """Return the attribute dict; directories get a trailing '/' (CPython get_info)."""
         info: dict[str, object] = {}
         info["name"] = self.name
         info["mode"] = self.mode & 0o7777
@@ -474,7 +501,7 @@ class TarInfo:
         return "<TarInfo " + repr(self.name) + ">"
 
 class TarFile:
-    """tar 归档句柄（整读整写口径，见模块文档）。"""
+    """Tar archive handle (whole-archive I/O; see the module docstring)."""
 
     name: str = ""
     mode: str = "r"
@@ -509,8 +536,9 @@ class TarFile:
         self.errors = errors
         self.debuglevel = 0
         self.dereference = False
-        # 整读整写口径：解析在 __init__ 就完成，所以 ignore_zeros 必须经
-        # 构造参数传入（open(..., ignore_zeros=True)），事后赋值无效。
+        # Whole-archive I/O: parsing already happens in __init__, so ignore_zeros
+        # must be passed to the constructor (open(..., ignore_zeros=True)); a later
+        # assignment has no effect.
         self.ignore_zeros = ignore_zeros
         self.errorlevel = 1
         self.closed = False
@@ -533,7 +561,7 @@ class TarFile:
             if len(comp) == 0:
                 comp = "tar"
         elif "|" in mode:
-            # 流式模式按整读整写处理（文档化边界）。
+            # Stream modes are handled as whole-archive I/O (a documented boundary).
             parts = mode.split("|", 1)
             filemode = parts[0]
             if len(filemode) == 0:
@@ -551,7 +579,7 @@ class TarFile:
         if filemode == "a" and (comp == "gz" or comp == "bz2"):
             raise CompressionError("'a' mode is not allowed for compressed archives")
 
-        # "r"/"r:*" 走 CPython 的自动嗅探口径：首个头坏掉包成 ReadError。
+        # "r"/"r:*" auto-sniff as in CPython: a bad first header becomes ReadError.
         self._auto = mode == "r" or mode == "r:*"
         if filemode == "r":
             self._read_all(comp)
@@ -567,7 +595,7 @@ class TarFile:
             if len(name) > 0 and _osp.exists(name):
                 raise FileExistsError("File exists: " + repr(name))
 
-    # ── 读：取字节、解压、解析 ───────────────────────────────────
+    # -- reading: fetch bytes, decompress, parse --
     def _read_raw(self) -> bytes:
         if self.fileobj is not None:
             return cast(bytes, self.fileobj.read())
@@ -610,8 +638,8 @@ class TarFile:
             buf: bytes = data[pos:pos + BLOCKSIZE]
             if buf == NUL * BLOCKSIZE:
                 if self.ignore_zeros:
-                    # 同 CPython 的 ignore_zeros：跳过零块继续找下一个头
-                    # （不实现它「跳过垃圾块」的那一半）。
+                    # As CPython ignore_zeros: skip zero blocks and keep looking for
+                    # the next header (the "skip garbage blocks" half is not done).
                     pos += BLOCKSIZE
                     continue
                 self._end = pos
@@ -623,7 +651,7 @@ class TarFile:
             if len(self._pax_global) > 0:
                 _apply_pax(ti, self._pax_global)
             ti = self._proc_header(ti, pos)
-            # _proc_header 返回的是「真成员」头，数据区相对它自己的头。
+            # _proc_header returns the real member header; data follows its own header.
             hdr_end: int = ti.offset + BLOCKSIZE
             ti.offset_data = hdr_end
             if ti.isreg() or not _is_supported_type(ti.type):
@@ -636,7 +664,7 @@ class TarFile:
             self.members.append(ti)
         self._end = pos
         if pos < total:
-            # 尾部残留不足一个块：只有全零才算正常结束。
+            # Fewer than one block left: only an all-zero tail is a normal end.
             rest: bytes = data[pos:total]
             k: int = 0
             while k < len_bytes(rest) and rest[k] == 0:
@@ -645,7 +673,7 @@ class TarFile:
                 raise ReadError("unexpected end of data")
 
     def _header_at(self, data: bytes, pos: int, first: bool) -> TarInfo:
-        """读一个头块；自动嗅探模式下首个头坏掉包成 ReadError（CPython 口径）。"""
+        """Read one header block; a bad first header becomes ReadError when auto-sniffing."""
         buf: bytes = data[pos:pos + BLOCKSIZE]
         if first:
             try:
@@ -669,10 +697,12 @@ class TarFile:
         return nxt
 
     def _proc_header(self, ti: TarInfo, data_pos: int) -> TarInfo:
-        """吃掉 GNU 长名/长链接与 pax 扩展头，返回真成员头。
+        """Consume GNU long name/link and pax extension headers, return the real one.
 
-        GNU 会连续写 K（长 linkname）再 L（长 name）再真头，pax 的 x 头同理
-        可叠加，所以这里用循环累积待定字段而不是递归逐层覆盖。"""
+        GNU writes K (long linkname), then L (long name), then the real header, and
+        pax x headers stack the same way, so pending fields are accumulated in a
+        loop instead of being overridden layer by layer.
+        """
         data: bytes = self._data
         total: int = len_bytes(data)
         cur: TarInfo = ti
@@ -712,9 +742,9 @@ class TarFile:
                 continue
             return _finish_header(cur, pend_name, pend_link, pend_pax)
 
-    # ── 公共读接口 ──────────────────────────────────────────────
+    # -- public read API --
     def _check(self, allow: str) -> None:
-        # CPython 3.14：关闭后与模式不符都是 OSError（不是 ValueError）。
+        # CPython 3.14 raises OSError (not ValueError) when closed or mode-mismatched.
         if self.closed:
             raise OSError("TarFile is closed")
         if len(allow) > 0 and not (self.mode in allow):
@@ -745,8 +775,11 @@ class TarFile:
         return self.members[i]
 
     def extractfile(self, member: object) -> BytesIO:
-        """普通文件返回 BytesIO 视图；目录/设备等非数据成员返回空 BytesIO
-        （CPython 返回 None，见模块文档的边界）。"""
+        """Return a BytesIO view for data members, or an empty BytesIO otherwise.
+
+        Directories and devices yield an empty BytesIO where CPython returns None;
+        see the boundary notes in the module docstring.
+        """
         self._check("r")
         if isinstance(member, TarInfo):
             ti: TarInfo = cast(TarInfo, member)
@@ -781,9 +814,9 @@ class TarFile:
     def __iter__(self) -> list[TarInfo]:
         return self.getmembers()
 
-    # ── 写接口 ──────────────────────────────────────────────────
+    # -- write API --
     def _write_member(self, tarinfo: TarInfo, data: bytes) -> None:
-        """写一个成员：头 + 数据块（data 必须恰好 tarinfo.size 字节）。"""
+        """Write one member: header plus data (data is exactly tarinfo.size bytes)."""
         buf: bytes = tarinfo.tobuf(self.format, self.encoding, self.errors)
         self._wparts.append(buf)
         self.offset += len_bytes(buf)
@@ -798,10 +831,11 @@ class TarFile:
         self.members.append(tarinfo)
 
     def addfile(self, tarinfo: TarInfo, fileobj: file = None) -> None:
-        """写成员；非零大小的普通文件必须给 fileobj（读 size 字节）。
+        """Write a member; a non-empty regular file requires fileobj (size bytes read).
 
-        内部走 _write_member 的字节面，这样模块在**门控关**时也能编译
-        （不往 file 形参塞 BytesIO）。"""
+        Writing goes through the byte-level _write_member so this module also
+        compiles with language gating off (no BytesIO is passed as a `file`).
+        """
         self._check("awx")
         if fileobj is None:
             if tarinfo.isreg() and tarinfo.size != 0:
@@ -812,12 +846,12 @@ class TarFile:
         self._write_member(tarinfo, chunk)
 
     def addfile_bytes(self, tarinfo: TarInfo, data: bytes) -> None:
-        """pa 便利口：直接给字节（CPython 走 fileobj）。"""
+        """Convenience entry point taking the bytes directly (CPython uses fileobj)."""
         self._check("awx")
         self._write_member(tarinfo, data)
 
     def gettarinfo(self, name: str = "", arcname: str = "") -> TarInfo:
-        """按 lstat 建 TarInfo（uid/gid 恒 0，无 uname/gname，见模块文档）。"""
+        """Build a TarInfo from lstat (uid/gid 0, no uname/gname; see the docs)."""
         self._check("awx")
         an: str = arcname
         if len(an) == 0:
@@ -854,7 +888,7 @@ class TarFile:
         return ti
 
     def add(self, name: str, arcname: str = "", recursive: bool = True) -> None:
-        """把磁盘上的文件/目录（递归）加入归档。"""
+        """Add a file or directory from disk, recursing into directories."""
         self._check("awx")
         an: str = arcname
         if len(an) == 0:
@@ -874,7 +908,7 @@ class TarFile:
         else:
             self.addfile(ti)
 
-    # ── 解压到磁盘 ──────────────────────────────────────────────
+    # -- extraction to disk --
     def _resolve_member(self, member: object) -> TarInfo:
         if isinstance(member, TarInfo):
             return cast(TarInfo, member)
@@ -905,7 +939,7 @@ class TarFile:
         for ti in chosen:
             target: str = _osp.join(base, _safe_name(ti.name))
             if ti.isdir():
-                # 目录属性延迟到全部解完再补（解子项会重置 mtime）。
+                # Directory attributes come last: extracting children resets mtime.
                 dirs.append(ti)
                 self._extract_member(ti, target, False)
             else:
@@ -960,8 +994,8 @@ class TarFile:
             if rc != 0:
                 _os_error("symlink", rc, targetpath)
             return
-        # 硬链接（LNKTYPE）：pa 没有 os.link，按 CPython 的「链接建不出来
-        # 就复制内容」回退口径落成普通文件。
+        # Hard links (LNKTYPE): there is no os.link, so follow the CPython fallback
+        # of copying the target content and storing a plain file.
         tgt: TarInfo = self._find_link_target(ti)
         if _osp.islink(targetpath) or _osp.exists(targetpath):
             os.unlink(targetpath)
@@ -975,7 +1009,7 @@ class TarFile:
         if rc != 0:
             _os_error("utime", rc, targetpath)
 
-    # ── 收尾 ────────────────────────────────────────────────────
+    # -- finalization --
     def close(self) -> None:
         if self.closed:
             return
@@ -1010,7 +1044,7 @@ class TarFile:
 
 
 def _parse_pax(payload: bytes) -> dict[str, str]:
-    """pax 扩展头（"<len> key=value\n" 记录）-> 字典。"""
+    """Parse a pax extension header ("<len> key=value\n" records) into a dict."""
     hdrs: dict[str, str] = {}
     blob: str = payload.decode("utf-8", "replace")
     while len(blob) > 0:
@@ -1033,7 +1067,7 @@ def _parse_pax(payload: bytes) -> dict[str, str]:
 
 
 def _finish_header(h: TarInfo, nm: str, ln: str, pax: dict[str, str]) -> TarInfo:
-    """把累积的长名/长链接/pax 字段落到真成员头上（pax 优先级最高）。"""
+    """Apply accumulated long name/link/pax fields to the real header (pax wins)."""
     if len(nm) > 0:
         h.name = nm
     if len(ln) > 0:
@@ -1099,13 +1133,13 @@ def open(name: str = "", mode: str = "r", fileobj: file = None,
          format: int = PAX_FORMAT, encoding: str = "utf-8",
          errors: str = "replace", compresslevel: int = 9,
          ignore_zeros: bool = False) -> "TarFile":
-    """打开 tar 归档（r/w/x/a，可带 :gz；fileobj 或路径二选一）。"""
+    """Open a tar archive (r/w/x/a with an optional :gz; fileobj or path, not both)."""
     if len(name) == 0 and fileobj is None:
         raise ValueError("nothing to open")
     return TarFile(name, mode, fileobj, format, encoding, errors, compresslevel,
                    ignore_zeros)
 
-# ── 文件系统助手（_shutilc 胶水：stat/readlink/symlink/utime）────────
+# -- filesystem helpers (_shutilc glue: stat/readlink/symlink/utime) --
 def _os_error(what: str, rc: int, path: str) -> object:
     msg: str = what + ": " + _sc.strerror(rc) + ": " + repr(path)
     if rc == -1:
@@ -1122,7 +1156,7 @@ def _os_error(what: str, rc: int, path: str) -> object:
 
 
 def _stat_path(path: str, follow: bool) -> list[int]:
-    """lstat/stat -> [mode, mtime_s, mtime_ns, atime_s, atime_ns, size, kind]。"""
+    """Return lstat/stat as [mode, mtime_s, mtime_ns, atime_s, atime_ns, size, kind]."""
     out: list[int] = [0, 0, 0, 0, 0, 0, 0]
     f: int = 0
     if follow:
@@ -1148,7 +1182,7 @@ def _readlink_path(path: str) -> str:
 
 
 def _safe_name(name: str) -> str:
-    """成员名净化：剥前导 '/'、丢 ''/'.'/'..' 段（同 zipfile 口径）。"""
+    """Sanitize a member name: strip leading '/' and drop ''/'.'/'..' components."""
     parts: list[str] = []
     for p in name.split("/"):
         if p == "" or p == "." or p == "..":

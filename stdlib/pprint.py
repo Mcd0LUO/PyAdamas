@@ -1,32 +1,35 @@
-"""pprint —— 数据结构的递归格式化打印（纯 pyadamas 源码，CPython 3.14 口径）。
+"""Recursive pretty-printing of data structures, following CPython 3.14 pprint.
 
-覆盖 pformat / pprint / PrettyPrinter，参数面与 CPython 一致：
-indent（每层缩进，>=0）、width（目标列宽，!=0）、depth（最大层数，-1=不限，即 CPython 的 None）、
-compact（列表/元组/集合的紧凑排布）、sort_dicts（**默认 True**：dict 键排序后
-输出；False 按插入顺序）。空容器与「单行就放得下」的对象走 CPython 的
-_safe_repr 口径（dict 按 sort_dicts 排序、set 排序、单元素 tuple 尾逗号），
-放不下才按容器类型断行（缩进 + indent_per_level、每项 allowance=1 给尾逗号
-留位、dict 键值对齐、compact 的宽度预算、长字符串按空白折行）。
+Implements pformat, pprint, pp, saferepr and PrettyPrinter with CPython's
+parameters: indent (>= 0), width (!= 0), depth (-1 for unlimited, an explicit
+sentinel standing in for CPython's None), compact and sort_dicts (default True,
+so dict keys are sorted; False keeps insertion order). Empty containers and
+objects that fit on one line use the CPython _safe_repr rules (dicts sorted per
+sort_dicts, sets sorted, trailing comma for a single-element tuple); everything
+else is broken across lines by container type, with the indentation per level,
+one column of allowance for the trailing comma, dict keys aligned with their
+values, the compact width budget and long strings wrapped at whitespace.
+Errors match CPython: indent < 0 raises ValueError("indent must be >= 0"), a
+depth <= 0 other than the -1 sentinel raises ValueError("depth must be > 0"),
+and width == 0 raises ValueError("width must be != 0").
 
-错误口径：indent < 0 → ValueError("indent must be >= 0")；depth <= 0 且不是 -1
-哨兵 → ValueError("depth must be > 0")；width == 0 → ValueError("width must be != 0")。
-
-语义边界（docs/type-tags-landing.md §5，与运行期类型标签同源）：
-- 分派靠 isinstance/repr 的运行期类型码，需要 PYADAMAS_TYPE_TAGS=1；关时退化
-  成 0.339 的探针口径。
-- **容器元素没有逐元素 tag**（容器只存 8B 值）：嵌套的 bool/None 会显示成
-  int 的 0/1、tuple→list、set→dict、bytes→str。顶层值与静态类型已知的容器
-  元素不受影响。
-- **没有递归检测**：运行期没有 id()，自引用容器会无限递归（CPython 会打成
-  <Recursion on ...>/{...}）。纯 pa 侧做不了，属负面。
-- dict 键排序：同类型键按自然序；混类型键先比类型名再比 repr（CPython 的
-  _safe_key 同类型名时用 id 打破平局，地址序不可复现，故用 repr 兜底）。
-- 长字符串折行按 ASCII 空白（CPython 的 \\S/\\s 对 str 是 Unicode 语义）；
-  bytes/bytearray 不折行（CPython 会按长度切）。
-- depth 用 -1 表示 CPython 的 None（保留显式哨兵以兼容既有调用约定）；
-  显式传 None 仍会被静态类型检查拒绝。其余 depth<=0 与 CPython 一样报
-  ValueError("depth must be > 0")。
-- saferepr / isreadable / isrecursive / pp 未提供（需要递归检测与 readable 标志）。
+Known limits of the runtime representation:
+- Dispatch relies on the runtime type code behind isinstance/repr, which needs
+  PYADAMAS_TYPE_TAGS=1; when it is off the module degrades to probe-based
+  dispatch.
+- Container elements carry no per-element tag (a container stores 8-byte
+  values), so nested bool/None print as the ints 0/1, tuples as lists, sets as
+  dicts and bytes as str. Top-level values and elements with a known static
+  type are unaffected.
+- There is no recursion detection (the runtime has no id()), so a
+  self-referential container recurses without bound where CPython prints a
+  <Recursion on ...> placeholder.
+- Same-type dict keys sort naturally; mixed-type keys compare by type name and
+  then by repr, since CPython's _safe_key breaks ties on id and that address
+  order is not reproducible.
+- Long strings wrap on ASCII whitespace; bytes/bytearray are never wrapped.
+- isreadable and isrecursive are not provided (they need recursion detection
+  and a readable flag); saferepr is offered as the single-line subset.
 """
 
 _W: int = 80
@@ -37,7 +40,10 @@ _SORT: bool = True
 
 
 def _spaces(n: int) -> str:
-    """n 个空格的缩进串（str * int 一次分配，不用逐字符拼接）。"""
+    """Return an indent string of n spaces.
+
+    One str * int allocation instead of per-character concatenation.
+    """
     if n <= 0:
         return ""
     return " " * n
@@ -49,7 +55,7 @@ def _is_space(c: str) -> bool:
 
 
 def _splitlines_keepends(text: str) -> list[str]:
-    """str.splitlines(True) 的 ASCII 子集（长字符串折行用）。"""
+    """ASCII subset of str.splitlines(True), used to wrap long strings."""
     lines: list[str] = []
     n: int = len(text)
     i: int = 0
@@ -75,7 +81,10 @@ def _splitlines_keepends(text: str) -> list[str]:
 
 
 def _type_rank(x: object) -> str:
-    """CPython _safe_key 里的 str(type(obj))：mixed 键排序的第一关键字。"""
+    """Return str(type(obj)) the way CPython's _safe_key does.
+
+    This is the first sort key for mixed-type dict keys.
+    """
     if isinstance(x, bool):
         return "<class 'bool'>"
     if isinstance(x, int):
@@ -100,7 +109,10 @@ def _type_rank(x: object) -> str:
 
 
 def _safe_lt(a: object, b: object) -> bool:
-    """可比就比较；不可比（混类型）按 (类型名, repr) 排（CPython 的 Py2 式兜底）。"""
+    """Compare with < when the values are comparable.
+
+    Otherwise order by (type name, repr), like CPython's mixed-type fallback.
+    """
     try:
         if a < b:
             return True
@@ -116,7 +128,7 @@ def _safe_lt(a: object, b: object) -> bool:
 
 
 def _merge_sort(items: list[object]) -> list[object]:
-    """稳定归并排序（不依赖 sorted() 的 unknown 比较路径）。"""
+    """Stable merge sort, avoiding sorted()'s unknown comparison path."""
     n: int = len(items)
     if n <= 1:
         return items
@@ -143,7 +155,10 @@ def _merge_sort(items: list[object]) -> list[object]:
 
 
 def _items_of(obj: object) -> list[object]:
-    """unknown 容器的元素列表（list/tuple/set 都支持 for 迭代）。"""
+    """Return the elements of an unknown container.
+
+    list, tuple and set all support for iteration.
+    """
     items: list[object] = []
     for x in obj:
         items.append(x)
@@ -151,7 +166,7 @@ def _items_of(obj: object) -> list[object]:
 
 
 def _pairs_of(obj: object) -> list[object]:
-    """unknown dict 的 (key, value) 对列表（按插入顺序）。"""
+    """Return the (key, value) pairs of an unknown dict in insertion order."""
     return __pa_any_items(obj)
 
 
@@ -160,7 +175,10 @@ def _sorted_items(items: list[object]) -> list[object]:
 
 
 def _safe_repr(obj: object, level: int) -> str:
-    """CPython _safe_repr 的单行口径（sort_dicts / set 排序 / 深度截断）。"""
+    """Single-line form of CPython's _safe_repr.
+
+    Covers sort_dicts, sorted sets and depth truncation.
+    """
     if isinstance(obj, dict):
         pairs: list[object] = _pairs_of(obj)
         if len(pairs) == 0:
@@ -230,7 +248,10 @@ def _safe_repr(obj: object, level: int) -> str:
 
 
 def _sorted_by_key(pairs: list[object]) -> list[object]:
-    """按 p[0] 稳定排序的键值对（归并排序，混类型走 _safe_lt 兜底）。"""
+    """Stable merge sort of key/value pairs by p[0].
+
+    Mixed-type keys fall back to _safe_lt.
+    """
     n: int = len(pairs)
     if n <= 1:
         return pairs
@@ -257,7 +278,10 @@ def _sorted_by_key(pairs: list[object]) -> list[object]:
 
 
 def _format(obj: object, indent: int, allowance: int, level: int) -> str:
-    """单行 repr 放得下就用它，否则按容器类型断行（CPython 口径）。"""
+    """Use the single-line repr when it fits.
+
+    Otherwise break lines per container type, following the CPython rules.
+    """
     rep: str = _safe_repr(obj, level)
     if len(rep) <= _W - indent - allowance:
         return rep
@@ -278,7 +302,10 @@ def _format(obj: object, indent: int, allowance: int, level: int) -> str:
 
 
 def _dict_text(obj: object, indent: int, allowance: int, level: int) -> str:
-    """dict 的断行排版：每行一个 key: value，续行缩进 indent+IPL。"""
+    """Lay out a dict with one key: value per line.
+
+    Continuation lines are indented by indent + IPL.
+    """
     parts: list[str] = ["{"]
     if _IPL > 1:
         parts.append(_spaces(_IPL - 1))
@@ -336,8 +363,9 @@ def _seq_items_text(items: list[object], opener: str, closer: str, indent: int,
     delim: str = ""
     n: int = len(items)
     if n == 0:
-        # CPython 的 _format_items 先写 (indent_per_level-1) 个空格，再发现
-        # 没有元素就返回——空容器被派发时是 "[" + 空格 + "]"（indent>1 才有空格）。
+        # CPython's _format_items writes (indent_per_level - 1) spaces first,
+        # only then notices there are no items, so a dispatched empty container
+        # prints as "[" + spaces + "]" (spaces only when indent > 1).
         parts.append(closer)
         return "".join(parts)
     width: int = _W - indent2 + 1
@@ -372,7 +400,10 @@ def _seq_items_text(items: list[object], opener: str, closer: str, indent: int,
 
 
 def _parts(line: str) -> list[str]:
-    """CPython re.findall(r'\\S*\\s*', line) 的等价切分（末尾带空串）。"""
+    """Equivalent of CPython re.findall(r'\\S*\\s*', line).
+
+    The result also includes the trailing empty string.
+    """
     parts: list[str] = []
     n: int = len(line)
     i: int = 0
@@ -389,7 +420,7 @@ def _parts(line: str) -> list[str]:
 
 
 def _str_text(s: str, indent: int, allowance: int, level: int) -> str:
-    """长字符串折行（CPython _pprint_str 口径）。"""
+    """Wrap a long string (CPython _pprint_str rules)."""
     if not s:
         return repr(s)
     chunks: list[str] = []
@@ -444,8 +475,9 @@ def _setup(indent: int, width: int, depth: int, compact: bool,
     if indent < 0:
         raise ValueError("indent must be >= 0")
     if depth != -1 and depth <= 0:
-        # CPython 的 depth=None（不限）在 pa 用 -1 哨兵表示（保留显式哨兵以兼容
-        # 既有调用约定），depth=0 仍按 CPython 语义报错。
+        # CPython's depth=None (unlimited) is represented by the -1 sentinel in
+        # pa (kept for compatibility with existing call sites); depth=0 still
+        # raises as in CPython.
         raise ValueError("depth must be > 0")
     if width == 0:
         raise ValueError("width must be != 0")
@@ -459,31 +491,34 @@ def _setup(indent: int, width: int, depth: int, compact: bool,
 
 def pformat(obj: object, indent: int = 1, width: int = 80, depth: int = -1,
             compact: bool = False, sort_dicts: bool = True) -> str:
-    """把 obj 格式化成字符串（参数口径见模块头）。"""
+    """Format obj as a string; see the module notes for the parameters."""
     _setup(indent, width, depth, compact, sort_dicts)
     return _format(obj, 0, 0, 0)
 
 
 def pprint(obj: object, indent: int = 1, width: int = 80, depth: int = -1,
            compact: bool = False, sort_dicts: bool = True) -> None:
-    """pformat 之后写到标准输出（带换行）。"""
+    """Write pformat(obj) to standard output, followed by a newline."""
     print(pformat(obj, indent, width, depth, compact, sort_dicts))
 
 
 def pp(obj: object, indent: int = 1, width: int = 80, depth: int = -1,
        compact: bool = False, sort_dicts: bool = False) -> None:
-    """pprint 的别名（CPython pprint.pp：默认 sort_dicts=False）。"""
+    """Alias of pprint; defaults to sort_dicts=False like CPython pprint.pp."""
     pprint(obj, indent, width, depth, compact, sort_dicts)
 
 
 def saferepr(obj: object) -> str:
-    """单行安全 repr（等价 CPython pprint.saferepr 的基础面）。"""
+    """Single-line safe repr (the basic part of CPython pprint.saferepr)."""
     _setup(1, 80, -1, False, True)
     return _safe_repr(obj, 0)
 
 
 class PrettyPrinter:
-    """CPython PrettyPrinter 的子集（无 stream 参数：pa 侧直接写 stdout）。"""
+    """Subset of CPython PrettyPrinter.
+
+    There is no stream argument: output always goes to stdout.
+    """
 
     indent: int
     width: int
@@ -493,8 +528,9 @@ class PrettyPrinter:
 
     def __init__(self, indent: int = 1, width: int = 80, depth: int = -1,
                  compact: bool = False, sort_dicts: bool = True) -> None:
-        # CPython 在构造期就校验参数（不是等到 pformat）；这里复用 _setup 的
-        # 校验与状态设置，错误类型/消息一致。
+        # CPython validates the parameters in the constructor rather than in
+        # pformat; reuse _setup so validation and the resulting error types and
+        # messages stay identical.
         _setup(indent, width, depth, compact, sort_dicts)
         self.indent = indent
         self.width = width

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""tools/selfhost_split_check.py —— 自举源分片契约校验。
+"""Static contract checks for concatenated compiler source shards.
 
-所有 harness 经 tools/selfhost_manifest.py 取拼接顺序；本工具不构建、不依赖
-git 基线，只做静态检查：
-  1) 顺序契约：分片头部有 R43-SPLIT-HEADER 块且含「顺序契约：」；
-  2) 行数硬限：每片 <= 1200 行，且不含旧 R39 头；
-  3) 拼接：按 manifest 顺序剥头拼接后是合法 Python，且顶层声明不重名。
+All harnesses read concatenation order from ``tools/selfhost_manifest.py``.
+This tool does not build or depend on a git baseline; it validates:
+  1) Line limit: every shard is <= 1200 lines.
+  2) Header hygiene: no legacy R43-SPLIT-HEADER or R39-SPLIT-HEADER markers remain.
+  3) Concatenation: joining shards in manifest order yields valid Python with
+     no duplicate top-level declarations.
 
-用法：python3 tools/selfhost_split_check.py [--quiet]
-退出码：0 = 通过；1 = 契约不满足；2 = 环境/文件缺失。
+Usage: python3 tools/selfhost_split_check.py [--quiet]
+Exit codes: 0 = pass; 1 = contract failure; 2 = missing file/environment error.
 """
 import argparse
 import ast
@@ -21,13 +22,9 @@ from compiler_layout import source_path
 from selfhost_manifest import group_files
 
 FILE_LIMIT = 1200
+LEGACY_MARKERS = ("R43-SPLIT-HEADER", "R39-SPLIT-HEADER")
 
-R43_START = "# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──"
-R43_END = "# ── R43-SPLIT-HEADER 结束 ──"
-R39_START = "# ── R39-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──"
-R39_END = "# ── R39-SPLIT-HEADER 结束 ──"
-
-# 显示名 -> manifest 组名；只校验 R43 拆分组（其余单文件组由 check_size.sh 覆盖）。
+# Display name -> manifest group name (single-file groups are covered by check_size.sh).
 CHECK_GROUPS = (
     ("parser", "parser"),
     ("desugar", "desugar"),
@@ -41,46 +38,6 @@ CHECK_GROUPS = (
 def read_text(path):
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         return f.read()
-
-
-def strip_headers(text):
-    """剥离所有 R43/R39 段头块；返回 (body, r43数, r39数, 是否结构良好, 契约行数)。"""
-    lines = text.splitlines(keepends=True)
-    body = []
-    inside = False
-    cur = ""
-    n43 = 0
-    n39 = 0
-    starts = 0
-    ends = 0
-    contract = 0
-    bad = ""
-    for ln in lines:
-        s = ln.strip()
-        if not inside and (s == R43_START or s == R39_START):
-            inside = True
-            cur = "r43" if s == R43_START else "r39"
-            if cur == "r43":
-                n43 += 1
-            else:
-                n39 += 1
-            starts += 1
-            continue
-        if inside and (s == R43_END or s == R39_END):
-            expect = R43_END if cur == "r43" else R39_END
-            if s != expect:
-                bad = "头块开始/结束标记不配对"
-            inside = False
-            ends += 1
-            continue
-        if inside:
-            if "顺序契约：" in s:
-                contract += 1
-            continue
-        body.append(ln)
-    if inside:
-        return "".join(body), n43, n39, False, contract
-    return "".join(body), n43, n39, (bad == "" and starts == ends), contract
 
 
 def sha256(text):
@@ -108,7 +65,7 @@ def check_group(label, group):
     bad = 0
     parts = group_files(group)
     lines.append("== " + label + " ==")
-    lines.append("%-22s %6s  %-16s %s" % ("part", "lines", "sha256[:16]", "header/契约/行限"))
+    lines.append("%-22s %6s  %-16s %s" % ("part", "lines", "sha256[:16]", "status"))
     cat = []
     total = 0
     for name in parts:
@@ -117,16 +74,15 @@ def check_group(label, group):
             err_lines.append("FAIL: missing " + path)
             return lines, err_lines, 0, 2
         text = read_text(path)
-        body, n43, n39, hdr_ok, contract = strip_headers(text)
         nl = len(text.splitlines())
         total += nl
-        tag = "OK" if hdr_ok else "BAD-HEADER"
-        tag += "/契约OK" if contract == 1 else "/缺顺序契约"
-        tag += "/<=%d" % FILE_LIMIT if nl <= FILE_LIMIT else "/超行限"
-        lines.append("%-22s %6d  %-16s %s" % (name, nl, sha256(body)[:16], tag))
-        if not hdr_ok or contract != 1 or nl > FILE_LIMIT or n39 != 0:
+        legacy = [m for m in LEGACY_MARKERS if m in text]
+        tag = "OK" if not legacy else "LEGACY-MARKER"
+        tag += "/<=%d" % FILE_LIMIT if nl <= FILE_LIMIT else "/OVER-LIMIT"
+        lines.append("%-22s %6d  %-16s %s" % (name, nl, sha256(text)[:16], tag))
+        if legacy or nl > FILE_LIMIT:
             bad += 1
-        cat.append(body)
+        cat.append(text)
     rebuilt = "".join(cat)
     try:
         names = top_names(rebuilt)
@@ -142,7 +98,7 @@ def check_group(label, group):
             bad += 1
             lines.append("  FAIL: duplicate top-level names: " + ", ".join(sorted(dups)))
         else:
-            lines.append("  顶层声明: %d 个，无重名" % len(names))
+            lines.append("  top-level declarations: %d, unique" % len(names))
     except SyntaxError as e:
         bad += 1
         lines.append("  FAIL: concatenated source syntax error: " + str(e))
@@ -153,7 +109,7 @@ def check_group(label, group):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quiet", action="store_true", help="只打印失败详情与最终结论")
+    ap.add_argument("--quiet", action="store_true", help="Print only failures and summary")
     args = ap.parse_args()
     bad = 0
     for label, group in CHECK_GROUPS:
@@ -171,7 +127,7 @@ def main():
     if bad:
         print("selfhost_split_check: FAIL (%d)" % bad, file=sys.stderr)
         return 1
-    print("selfhost_split_check: OK（%d 组顺序契约 + 行限 + 顶层声明无重复）" % len(CHECK_GROUPS))
+    print("selfhost_split_check: OK (%d groups: line limit + syntax + unique top-level names)" % len(CHECK_GROUPS))
     return 0
 
 

@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：tc_main.py —— Checker 方法实现（四）与独立类型检查入口。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
     if bty.k == 'unknown' or bty.k == 'union' or is_ext_kind(bty.k):
         return t_unknown()
@@ -328,8 +325,8 @@ def _Checker_builtin_ty(self: Checker, fname: str, arg_tys: list[Ty], arg_nodes:
         return Ty('str')
     if fname == 'divmod':
         return t_tuple([Ty('int'), Ty('int')])
-    # weakref 底层原语。_weakref_new 返回旁表节点（unknown 堆值，不再
-    # 是旧版的 int）；_weakref_count 返回存活弱引用数 int。
+    # Low-level weakref primitives: _weakref_new returns an unknown side-table node
+    # (not int); _weakref_count returns the live weakref count (int).
     if fname == '_weakref_count':
         return Ty('int')
     if fname == 'round' or fname == 'pow':
@@ -727,7 +724,7 @@ def _Checker_scan_return_node(self: Checker, n: Node, want: str, dline: int) -> 
         if len(n.kids) > 0:
             vty: Ty = self.expr_ty(n.kids[0])
             if vty.k != 'unknown' and vty.k != 'none' and assignable(Ty(want), vty) == 0:
-                # stage0 报在 def 行（f.line），不是 return 行。
+                # Report on the def line (f.line), not the return line.
                 self.fail(dline, "dunder return value must be '" + want + "'")
         return
     for g in n.groups:

@@ -1,15 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_op_method_a.py ——从 lower_op_method.py 尾段切出（原行 1189-1211：
-# 全局空容器洞细化 refine_* 助手；纯文本切片，<=1200 行硬限）。
-# 顺序契约：lower_op_method.py → lower_op_method_a.py → lower_call_b.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
-# 扁平异常类值当构造器（E = ValueError; E("x") / M = MyErr; M("x")）。
-# 先求值异常类对象，再按位置实参
-# 逐个 convert_to(str)（多实参走 list[str] + *_args 入口），结果为扁平异常值
-# （静态类型 = 类名，is_exc_value_ty 可识别），新堆值进临时栈。
+# Flat exception class value as constructor (E = ValueError; E("x")).
+# Evaluate the class object, then convert positional args to str (multi-arg uses
+# list[str] + *_args); result is a flat exception value (static type = class
+# name, recognized by is_exc_value_ty) pushed on the temp stack.
 def gen_exc_class_value_ctor(m: IrMod, f: IrFn, env: Env, n: Node, en: str) -> int:
     fk: list[Node] = maybe_grp(n, "func:")
     cv: int = gen_expr(m, f, env, fk[0])
@@ -42,9 +37,9 @@ def gen_exc_class_value_ctor(m: IrMod, f: IrFn, env: Env, n: Node, en: str) -> i
 
 
 def refine_expr(m: IrMod, env: Env, n: Node) -> None:
-    # 表达式侧的空 list 全局细化证据：
+    # Expression-side evidence for an empty list global:
     #   * g.append(x) / g.insert(i, x) / g.extend(list[T])
-    #   * 把 g 作为实参传给形参类型已知为 list[T] 的用户函数。
+    #   * passing g to a user function whose param type is list[T].
     k: str = n.kind
     if k == "CALL":
         fk: list[Node] = grp(n, "func:")
@@ -58,8 +53,9 @@ def refine_expr(m: IrMod, env: Env, n: Node) -> None:
                     gi: int = gfind(m, gn)
                     if (gi >= 0 and m.globals_t[gi][0:5] == "list[" and
                             m.globals_n[gi] in m.empty_literals):
-                        # P0：空 list 洞的 append 证据链式收集（首条证据填完后
-                        # 仍要看到后续冲突证据 → 退化成 list[unknown]）。
+                        # Chain append evidence for an empty list hole: after the
+                        # first evidence fills it, later conflicting evidence must
+                        # still degrade it to list[unknown].
                         attr: str = method_attr_name(fn0)
                         et: str = ""
                         if attr == "append" and len(args) >= 1:
@@ -73,8 +69,8 @@ def refine_expr(m: IrMod, env: Env, n: Node) -> None:
                         refine_gelem(m, env, gi, et)
                     elif (gi >= 0 and m.globals_t[gi][0:5] == "dict[" and
                           method_attr_name(fn0) == "update" and len(args) >= 1):
-                        # T-COV B14：空 dict 全局经 g.update({...}) 细化键/值
-                        # 类型（stage0 typecheck 按 update 字面量实参填洞）。
+                        # Empty dict global refined by g.update({...}) key/value
+                        # types (hole filled from the update literal argument).
                         au: str = dict_literal_ty(m, env, args[0])
                         if au.startswith("dict["):
                             refine_gdict(m, env, gi, m.semantic.types.dict_key(au), m.semantic.types.dict_value(au))
@@ -117,8 +113,9 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 vt: str = ""
                 if len(vals) == 1:
                     vt = expr_type(m, env, vals[0])
-                    # `b = []` 自身不是细化证据（expr_type 的默认 int 只表示
-                    # 「洞未被填」）；重绑定成具体列表字面量才是证据。
+                    # `b = []` alone is not evidence (expr_type's default int only
+                    # means the hole is unfilled); rebinding to a concrete list
+                    # literal is.
                     if is_empty_list_lit(vals[0]):
                         vt = ""
                 j: int = 0
@@ -137,7 +134,8 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                                 refine_gelem(m, env, gid, vt)
                                 if gid >= 0 and len(vt) > 0 and m.globals_t[gid][0:5] == "dict[":
                                     ktd: str = expr_type(m, env, tg.kids[1])
-                                    # d[key] = d 不是值域的新证据，只收集键类型。
+                                    # d[key] = d is not new value evidence; only
+                                    # collect the key type.
                                     if vals[0].kind == "LEAF" and vals[0].head == base.head:
                                         refine_gdict(m, env, gid, ktd, "")
                                     else:
@@ -167,9 +165,9 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
         elif k == "FOR":
             refine_expr(m, env, grp(st, "target:")[0])
             refine_expr(m, env, grp(st, "iter:")[0])
-            # covunk：模块级 for 的循环变量全局在 infer 期按**未细化**的
-            # list[unknown] 记成 unknown；此处洞证据细化后再按迭代源元素类型回填
-            # （stage0 typecheck 的模块循环变量类型口径）。
+            # Module-level for loop variable globals were recorded as unknown
+            # during infer from an unrefined list[unknown]; after hole refinement
+            # backfill from the iterable element type.
             tgf0: Node = grp(st, "target:")[0]
             if is_name_expr(tgf0):
                 gif0: int = gfind(m, head_args(tgf0.head))
@@ -216,8 +214,8 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
             while j < len(st.groups):
                 refine_expr(m, env, st.groups[j].kids[0])
                 j += 1
-            # ExprStmt / Return / Raise 这类语句的表达式在 kids 里（parser
-            # 的 BIN 语句节点），也要走一遍细化证据扫描。
+            # Expressions of ExprStmt / Return / Raise live in kids (parser BIN
+            # statement nodes); scan them for refinement evidence too.
             j = 0
             while j < len(st.kids):
                 refine_expr(m, env, st.kids[j])
@@ -418,7 +416,8 @@ def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
         env.set(info.item, ty)
 
 
-# 运行期按 MRO 解析动态方法。站点号属于发射该调用的模块，不能随编译顺序漂移。
+# Runtime resolves dynamic methods by MRO. Site ids belong to the emitting module
+# and must not drift with compile order.
 def dyn_site_next(m: IrMod) -> int:
     index: int = m.dynamic_sites
     m.dynamic_sites += 1
@@ -426,10 +425,10 @@ def dyn_site_next(m: IrMod) -> int:
 
 
 def dyn_adapter_fn(m: IrMod, argc: int) -> int:
-    # 静态转发函数 __pa$dynbound_<argc>(self, a0..a_{argc-1})（stage0
-    # Lowerer::dyn_bound_adapter）：统一约定收 unknown 机器字，丢掉 self，
-    # 从闭包捕获的 cell[0] 取目标可调用值，按原样转发 a0..；返回 unknown。
-    # 附在函数表末尾（与 go 包装同一队列），FuncCode 按该下标发射。
+    # Static forwarding function __pa$dynbound_<argc>(self, a0..a_{argc-1}):
+    # takes unknown machine words, drops self, reads the target callable from
+    # closure cell[0], forwards a0.. unchanged, returns unknown. Appended to the
+    # function table (same queue as go wrappers); FuncCode emits by that index.
     nm: str = "__pa$dynbound_" + str(argc)
     i: int = 0
     while i < len(m.vt_wrappers):
@@ -452,16 +451,17 @@ def dyn_adapter_fn(m: IrMod, argc: int) -> int:
         wf.params.append(s)
         wf.param_ty.append("unknown")
         k += 1
-    # 闭包环境槽（入口 %r10 写入）：唯一捕获 = 运行期造的 [目标闭包] cell。
+    # Closure env slot (written from %r10 at entry): the only capture is a
+    # runtime-built [target closure] cell.
     wf.env_slot = fn_slot_new(wf, "unknown")
     wf.ownership.borrow(wf.env_slot)
     wf.captures.append(ClosureEntry("", "unknown", 0))
     emit_param_prolog(m, wf)
     target: int = env_read(m, wf, 0)
-    # float 实参在调用点已按 unknown 域装箱；目标 shim 需要 pa_dyn_argbox=1
-    # 才会解盒（与 stage0 适配器内部调用的 dyn_boxed_args 同口径）。后端
-    # gen_call_indirect 按函数名前缀 __pa$dynbound_ 在本次间接调用前置位、
-    # 调用后复原（保存并清理被继承的 TLS），故这里不发射显式置位指令。
+    # Float args are boxed in the unknown domain at the call site; the target
+    # shim needs pa_dyn_argbox=1 to unbox. The backend sets it around indirect
+    # calls based on the __pa$dynbound_ prefix (saving and restoring inherited
+    # TLS), so no explicit flag instruction is emitted here.
     argv: list[int] = []
     k = 1
     while k <= argc:
@@ -469,8 +469,8 @@ def dyn_adapter_fn(m: IrMod, argc: int) -> int:
         k += 1
     res: int = e_call_ind(m, wf, target, "unknown", argv)
     rc_temp_push_unknown(m, wf, res)
-    # 返回口径与普通函数 return 一致：unknown 返回 retain 一份，再收临时栈/
-    # 释放形参槽，最后 return。
+    # Return convention matches a normal return: retain the unknown result, then
+    # clean the temp stack / release param slots, then return.
     rc_inc_unknown(m, wf, res)
     if wf.rc_pushes > 0 and wf.fn_mark >= 0:
         rc_cleanup(m, wf, wf.fn_mark)
@@ -483,9 +483,10 @@ def dyn_adapter_fn(m: IrMod, argc: int) -> int:
 
 
 def bound_value_type(scope_ctx: PyImportContext, cl: Cls, attr: str) -> str:
-    # 绑定闭包保存 self；调用方签名只包含其余位置形参。默认值按字面量
-    # 编码进形参类型文本（见 method_bound_ptys），间接调用点补默认实参；
-    # @staticmethod 值不绑定接收者，@classmethod 值绑定静态类对象。
+    # Bound closure stores self; the caller signature has only the remaining
+    # positional params. Defaults are encoded as literals in the param type text
+    # (see method_bound_ptys) and filled at indirect call sites; @staticmethod
+    # values do not bind a receiver, @classmethod values bind the static class.
     mi: int = cls_lk_find(cl, attr)
     if mi < 0:
         unsup("missing instance method: " + attr)
@@ -503,8 +504,8 @@ def bound_value_type(scope_ctx: PyImportContext, cl: Cls, attr: str) -> str:
 
 
 def bound_wrapper(m: IrMod, cl: Cls, mi: int, attr: str) -> int:
-    # 包装排在已预分配的函数之后。环境只持有一个接收者 cell，
-    # 调用时按原槽虚派发，不能再次按名字查询实例字典。
+    # Wrapper is appended after preallocated functions. Env holds one receiver
+    # cell; calls dispatch virtually by slot, never by instance dict lookup.
     idx: int = ft_wrap_fidx(m)
     ret: str = cl.lk_rets[mi]
     wf: IrFn = IrFn(idx, "__pa_bound_" + attr + "_" + str(idx), ret)
@@ -522,7 +523,8 @@ def bound_wrapper(m: IrMod, cl: Cls, mi: int, attr: str) -> int:
     wf.env_slot = fn_slot_new(wf, "unknown")
     wf.ownership.borrow(wf.env_slot)
     wf.captures.append(ClosureEntry("", cl.name, 0))
-    # 包装仅转发，不转移实参所有权；方法调用结果原样交还给闭包调用方。
+    # Wrapper only forwards and does not transfer arg ownership; the method
+    # result goes back to the closure caller as-is.
     argv: list[int] = [env_read(m, wf, 0)]
     i = 0
     while i < len(wf.params):
@@ -535,8 +537,9 @@ def bound_wrapper(m: IrMod, cl: Cls, mi: int, attr: str) -> int:
 
 
 def bound_method_value(m: IrMod, f: IrFn, env: Env, base: Node, ci: int, attr: str) -> int:
-    # 绑定值分种类 —— staticmethod 取函数地址（无接收者）、classmethod
-    # 绑定静态类对象、普通/自定义装饰器方法走单捕获闭包（vtable 槽虚派发）。
+    # Bound value kinds: staticmethod yields a function address (no receiver),
+    # classmethod binds the static class object, normal/custom-decorator methods
+    # use a single-capture closure (virtual dispatch by vtable slot).
     cl: Cls = m.imports.registry.items[ci]
     mi: int = cls_lk_find(cl, attr)
     if mi < 0:
@@ -564,11 +567,11 @@ def bound_method_value(m: IrMod, f: IrFn, env: Env, base: Node, ci: int, attr: s
     return v
 
 
-# ──绑定方法值的默认值编码 / @classmethod 值 / 内建容器方法绑定值 ──
-# 类型文本里的默认值记号（紧跟形参类型，空格/逗号/括号安全字符集之外一律
-# 百分号 + 4 位十六进制）：
-#   =i123 int 字面量；=b1/=b0 bool；=n None；=s... 字符串；=? 有默认值但值未知
-# 间接调用点（gen_indirect_value_call）按记号补默认实参（stage0 bind_args 口径）。
+# Bound method default encoding / @classmethod values / builtin container bound values.
+# Default tokens in type text (right after the param type; anything outside the
+# safe charset space/comma/paren is percent + 4 hex digits):
+#   =i123 int literal; =b1/=b0 bool; =n None; =s... string; =? default present but unknown
+# Indirect call sites (gen_indirect_value_call) fill defaults from the tokens.
 BM_SAFE: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-+"
 BM_HEX: str = "0123456789abcdef"
 
@@ -583,7 +586,7 @@ def bm_hexval(c: str) -> int:
 
 
 def bm_str_encode(s: str) -> str:
-    # 字符串字面量默认值 → 类型文本里的安全记号（避免空格/逗号/引号/括号）。
+    # String literal default -> safe token in type text (avoid space/comma/quote/paren).
     out: str = "s"
     i: int = 0
     while i < len(s):
@@ -613,7 +616,7 @@ def bm_str_decode(body: str) -> str:
 
 
 def default_lit_token(n: Node) -> str:
-    # 默认实参必须是字面量（int/bool/None/str）；其余 fail-closed（不猜值）。
+    # Default arg must be a literal (int/bool/None/str); otherwise fail-closed.
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
         inner: str = const_inner(n.head)
         if inner == "None":
@@ -636,8 +639,9 @@ def default_lit_token(n: Node) -> str:
 
 
 def method_bound_ptys(own: Cls, j: int, pt: list[str], skip0: int) -> list[str]:
-    # 绑定后的形参类型表：跳过 receiver（skip0 = 1），把字面量默认值编码进
-    # 尾部形参的类型文本。仅关键字/*args/**kwargs 不在绑定值子集里。
+    # Bound param type list: skip the receiver (skip0 = 1) and encode literal
+    # defaults into trailing param type text. Keyword-only/*args/**kwargs are
+    # outside the bound value subset.
     meta: list[int] = own.method_meta[j]
     if meta[1] != 0 or meta[2] != 0 or meta[3] != 0:
         unsup("bound method with keyword-only/varargs: " + own.name)
@@ -665,7 +669,7 @@ def method_bound_ptys(own: Cls, j: int, pt: list[str], skip0: int) -> list[str]:
 
 
 def ty_param_default(t: str) -> list[str]:
-    # 形参类型文本 → [基础类型, 默认值记号]（无默认值记号 = ""）。
+    # Param type text -> [base type, default token] (no default token = "").
     p: int = -1
     q: int = len(t) - 1
     while q >= 0:
@@ -686,7 +690,8 @@ def ty_param_default(t: str) -> list[str]:
 
 
 def emit_default_token(m: IrMod, f: IrFn, tok: str, want: str) -> int:
-    # 间接调用点补默认实参：按记号发射字面量并 coerce 到形参类型。
+    # Fill a default at an indirect call site: emit the literal from the token
+    # and coerce to the param type.
     if tok == "n":
         return coerce(m, f, e_const_none(m, f), IR_NONE, want)
     if tok in ("b1", "b0"):
@@ -704,7 +709,7 @@ def emit_default_token(m: IrMod, f: IrFn, tok: str, want: str) -> int:
 
 
 def classmethod_value_ty(scope_ctx: PyImportContext, cl: Cls, mi: int) -> str:
-    # @classmethod 绑定值的函数类型（去掉 cls 形参；默认值按字面量编码）。
+    # Function type of a @classmethod bound value (drops the cls param; defaults encoded as literals).
     own: Cls = scope_ctx.registry.items[cl.lk_owner[mi]]
     j: int = cl.lk_own[mi]
     if cl.lk_rets[mi] == "":
@@ -714,8 +719,9 @@ def classmethod_value_ty(scope_ctx: PyImportContext, cl: Cls, mi: int) -> str:
 
 def classmethod_wrapper(m: IrMod, own: Cls, fi: int, attr: str, ptys: list[str],
                         ret: str, cls_name: str) -> int:
-    # 无捕获转发函数：收绑定后的实参，把静态类对象作为第 0 实参直调声明类的
-    # 实现，返回其结果（与 bound_wrapper 同构，但没有 env cell）。
+    # Capture-free forwarding function: takes bound args, calls the declaring
+    # class implementation with the static class object as arg 0, returns the
+    # result (same shape as bound_wrapper, but without an env cell).
     idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_cmbound_" + attr + "_" + str(idx), ret)
     m.vt_wrappers.append(wf)
@@ -745,7 +751,7 @@ def classmethod_wrapper(m: IrMod, own: Cls, fi: int, attr: str, ptys: list[str],
 
 def classmethod_value(m: IrMod, f: IrFn, env: Env, base: Node, cl: Cls, attr: str,
                       do_recv: int) -> int:
-    # 绑定类方法时转发接收者的静态类对象。
+    # Forward the receiver's static class object when binding a classmethod.
     mi: int = cls_lk_find(cl, attr)
     if mi < 0:
         unsup("class " + cl.name + " has no method " + attr)
@@ -765,7 +771,7 @@ def classmethod_value(m: IrMod, f: IrFn, env: Env, base: Node, cl: Cls, attr: st
 
 
 def bbm_sig(scope_ctx: PyImportContext, ty: str, attr: str) -> list[str]:
-    # 内建容器/str 方法的绑定值签名：[形参类型..., 返回类型]；空表 = 不建模。
+    # Bound value signature of a builtin container/str method: [param types..., ret]; empty = unmodeled.
     if ty_is_list_ty(ty) == 1:
         et: str = scope_ctx.semantic.types.list_element(ty)
         if et == "":
@@ -807,7 +813,7 @@ def bbm_sig(scope_ctx: PyImportContext, ty: str, attr: str) -> list[str]:
 
 
 def builtin_bound_fty(scope_ctx: PyImportContext, ty: str, attr: str) -> str:
-    # 内建容器/str 方法作函数值的静态类型（浅层类型面；不支持返回空串）。
+    # Static type of a builtin container/str method as a function value (shallow surface; unsupported returns "").
     sig: list[str] = bbm_sig(scope_ctx, ty, attr)
     if not sig:
         return ""
@@ -815,8 +821,9 @@ def builtin_bound_fty(scope_ctx: PyImportContext, ty: str, attr: str) -> str:
 
 
 def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) -> int:
-    # 内建方法绑定值的转发包装：env cell[0] = 接收者；体内用合成 AST 按普通
-    # 方法调用口径重新降级一次（gen_call 复用既有 list/str 方法实现）。
+    # Forwarding wrapper for a bound builtin method: env cell[0] = receiver; the
+    # body re-lowers a synthetic AST as a normal method call (gen_call reuses the
+    # existing list/str method implementations).
     idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_bbound_" + attr + "_" + str(idx), rty)
     m.vt_wrappers.append(wf)
@@ -838,8 +845,8 @@ def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) ->
     rs: int = fn_slot_new(wf, recv_ty)
     wf.slot_names[rs] = "self"
     recv_v: int = env_read(m, wf, 0)
-    # 帧记录里「非形参 + 有 store 的堆槽」按 owned 处理（每个出口 release）：
-    # 这里槽持有一份自己的引用，与出口释放配平（否则接收者被闭包与出口各减一次）。
+    # Frame records treat non-param heap slots with a store as owned (released at
+    # each exit): this slot holds its own ref, balancing the exit release.
     rc_inc(m, wf, recv_v)
     e_store_slot(m, wf, rs, recv_v)
     wenv: Env = Env()
@@ -855,7 +862,7 @@ def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) ->
         args_n.append(mk_name("a" + str(i)))
         i += 1
     call_n: Node = mk_call(at_n, args_n)
-    call_n.kind = "CALL"  # 合成调用按 parser 的 CALL 形态（不是 desugar 合成）
+    call_n.kind = "CALL"  # synthetic call uses parser CALL shape (not desugar)
     ret_n: Node = mk_bin("Return", [call_n])
     gen_stmt(m, wf, wenv, ret_n)
     if not fn_term(wf):
@@ -866,7 +873,8 @@ def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) ->
 
 
 def bbm_value(m: IrMod, f: IrFn, env: Env, base: Node, recv_ty: str, attr: str) -> int:
-    # 绑定值表示与 bound_method_value 相同：单捕获堆闭包 + env cell[0] = 接收者。
+    # Same bound value representation as bound_method_value: single-capture heap
+    # closure + env cell[0] = receiver.
     sig: list[str] = bbm_sig(m.imports, recv_ty, attr)
     if not sig:
         unsup("bound builtin method ." + attr + " on " + recv_ty)
@@ -904,7 +912,8 @@ def dyn_hook_sig(cl: Cls) -> str:
 
 
 def call_hook_value(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ty: str) -> int:
-    # 先按属性规则读取，再调用结果；它也可能是不在实例堆索引中的全局函数。
+    # Read via attribute rules, then call the result; it may also be a global
+    # function not in the instance heap index.
     if ty == "unknown":
         return gen_dyn_unknown_call(m, f, env, n, fn0)
     dynamic: int = bind_dynamic_value(m, f, env, n, fn0, ty)
@@ -944,8 +953,9 @@ def indirect_ret_type(ty: str) -> str:
 
 
 def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # 元数据登记：方法 ABI（默认值/varargs/kwonly/kwargs 的运行期拒绝位）与
-    # float 形参/返回包装器；方法调用路径不需要实例字典槽（need_dict=0）。
+    # Metadata registration: method ABI (runtime rejection bits for defaults /
+    # varargs / kwonly / kwargs) and float param/return wrappers; the method call
+    # path needs no instance dict slot (need_dict=0).
     dyn_meta_enable(m.imports, -1, 0)
     args: list[Node] = maybe_grp(n, "args:")
     kw_name: list[str] = []
@@ -960,9 +970,10 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             kw_node.append(n.groups[ig].kids[0])
         ig += 1
     if kw_name:
-        # stage0 lower_dynamic_method_call 的关键字分支：接收者先求值，位置
-        # 实参、关键字值从左到右，统一进 list[unknown]（float 装箱），关键字
-        # 名用 0x1f 分隔；运行期 pa_dyn_call_kw 按原生方法形参名表绑定。
+        # Keyword branch: evaluate the receiver first, then positional args and
+        # keyword values left to right into one list[unknown] (float boxed);
+        # keyword names are 0x1f-separated; runtime pa_dyn_call_kw binds by
+        # native method param name table.
         recv0: Node = fn0.kids[0]
         self_v0: int = gen_expr(m, f, env, recv0)
         self_v0 = coerce(m, f, self_v0, expr_type(m, env, recv0), "unknown")
@@ -1017,7 +1028,7 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                             [self_v0, namev0, npos, nkw, lst, knv])
         rc_temp_push_unknown(m, f, r0)
         return r0
-    # Python 求值顺序：接收者先求值（stage0 的 VReg self = expr(*at.value)）。
+    # Python evaluation order: evaluate the receiver first.
     recv: Node = fn0.kids[0]
     self_v: int = gen_expr(m, f, env, recv)
     self_v = coerce(m, f, self_v, expr_type(m, env, recv), "unknown")
@@ -1029,8 +1040,9 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             unsup("dynamic method call '" + attr + "' with *args expansion")
         aty: str = expr_type(m, env, a)
         if aty == "unknown" or ty_union_domain(aty) == 1:
-            # stage0：被调签名未知，实参静态类型必须可知（float 需要装箱），
-            # 否则运行期无法按值种类分派；fail-closed。
+            # Callee signature unknown: static arg types must be known (float
+            # needs boxing), else runtime cannot dispatch by value kind;
+            # fail-closed.
             unsup("dynamic method call '" + attr + "' needs a statically-known argument type")
         av: int = gen_expr(m, f, env, a)
         av = coerce(m, f, av, aty, "unknown")
@@ -1039,15 +1051,16 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     sitev: int = e_const_int(m, f, dyn_site_next(m))
     namev: int = e_const_str(m, f, intern_str(m, attr))
     argc: int = e_const_int(m, f, len(args))
-    # 兜底适配器（实例 dict / __getattr__ 取到的已绑定可调用值）：实参数
-    # <= 5（统一调用约定只有 6 个整型寄存器，含 self）；超过时传 0，运行期
-    # 在该路径报清晰 TypeError，不会按错位寄存器静默错值。
+    # Fallback adapter (bound callable from instance dict / __getattr__): args
+    # <= 5 (the unified convention has only 6 integer registers including self);
+    # above that pass 0 so the runtime raises a clear TypeError instead of
+    # silently using misaligned registers.
     adap: int = e_const_int(m, f, 0)
     if len(args) <= 5:
         adap = builder_def(m, f, IR_INT, rec_reference("func.code", dyn_adapter_fn(m, len(args))))
     clos: int = e_call_rt(m, f, "pa_dyn_resolve_site", "unknown",
                           [sitev, self_v, namev, argc, adap])
-    # 站点统一约定：self 排第 0 个实参（未绑定方法体需要它）。
+    # Unified site convention: self is arg 0 (the unbound method body needs it).
     call_args: list[int] = [self_v]
     i = 0
     while i < len(argvs):
@@ -1060,13 +1073,14 @@ def dyn_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
 
 def str_affix_tuple(m: IrMod, f: IrFn, env: Env, fn0: Node, args: list[Node],
                     ret: str, op: int, attr: str) -> int:
-    # str.startswith/endswith(tuple) —— 静态定长 tuple 逐项发射单串
-    # str 方法（op 14/15）再做布尔或；空 tuple 直接 False。元素类型必须都是
-    # str（CPython 对非 str 元素首个命中前不报错，逐项 str 检查等价）；变长
-    # tuple 的元素个数运行期才定，本轮 fail-closed。
+    # str.startswith/endswith(tuple): emit the single-str str method (op 14/15)
+    # per element of a static fixed-length tuple, then bool-or; empty tuple is
+    # False. Elements must all be str; a variadic tuple's length is runtime-only,
+    # fail-closed here.
     aty: str = ty_opt_strip(expr_type(m, env, args[0]))
     if aty == "tuple":
-        # 裸 tuple 注解的元素域未知（空 tuple 字面量是 tuple[]），不能按空处理。
+        # Bare tuple annotation has unknown element domain (empty tuple literal
+        # is tuple[]), not treated as empty.
         unsup("method ." + attr + " untyped tuple argument")
     etys: list[str] = m.semantic.types.tuple_elements(aty)
     i: int = 0

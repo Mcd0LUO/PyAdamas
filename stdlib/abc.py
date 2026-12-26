@@ -1,17 +1,21 @@
-"""abc 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Declarative ABC / abstractmethod subset enforced by the compiler.
 
-`class Shape(ABC)` + `@abstractmethod` 声明式用法可用，而且是**真的**：
-- `@abstractmethod` 标记方法（编译期事实，运行期装饰器仍是恒等函数）；
-- 含未实现抽象方法的类**不能实例化**：编译期报
-  "cannot instantiate abstract class 'A' (abstract method 'f' is not implemented)"；
-- 子类实现了全部抽象方法后即可实例化（抽象方法可被普通方法覆盖）。
+`class Shape(ABC)` with `@abstractmethod` works for real:
+- @abstractmethod marks a method (a compile-time fact; at runtime the decorator
+  is the identity function);
+- a class with unimplemented abstract methods cannot be instantiated: the
+  compiler reports "cannot instantiate abstract class 'A' (abstract method 'f'
+  is not implemented)";
+- a subclass that implements every abstract method becomes instantiable (a plain
+  method may override an abstract one).
 
-运行期补充了 get_cache_token（恒 0）与 update_abstractmethods（恒等返回类）
-以便 import 兼容；abstractclassmethod/abstractstaticmethod 仍是恒等装饰器。
+get_cache_token (always 0) and update_abstractmethods (returns the class) exist
+for import compatibility; abstractclassmethod / abstractstaticmethod are identity
+decorators.
 
-限制：`ABCMeta` 不能当 metaclass 用（metaclass= 仍未建模）；
-`__isabstractmethod__` 运行期属性、`abc.register()` 虚拟子类、真实
-`abstractproperty` 描述符不支持。
+Limits: ABCMeta cannot be used as a metaclass (metaclass= is not modeled),
+__isabstractmethod__ is not a runtime attribute, and abc.register() virtual
+subclasses plus a real abstractproperty descriptor are unsupported.
 """
 
 
@@ -24,7 +28,7 @@ class ABCMeta:
 
 
 def abstractmethod(f: Any) -> Any:
-    """抽象方法标记：编译期由 typecheck 识别并记录，运行期原样返回函数。"""
+    """Mark a method abstract: the type checker records it at compile time and the runtime returns the function unchanged."""
     return f
 
 
@@ -37,10 +41,10 @@ def abstractstaticmethod(f: Any) -> Any:
 
 
 def get_cache_token() -> int:
-    """虚拟子类缓存令牌占位：pa 不做 abc.register，恒返回 0。"""
+    """Virtual-subclass cache token placeholder: pa has no abc.register, so this always returns 0."""
     return 0
 
 
 def update_abstractmethods(cls: Any) -> Any:
-    """占位：抽象方法集合在编译期已确定，运行期原样返回类。"""
+    """Placeholder: the abstract method set is fixed at compile time, so the class is returned unchanged."""
     return cls

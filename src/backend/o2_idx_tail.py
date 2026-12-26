@@ -1,13 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_idx_tail.py —— M4 下标子轨尾段（Win64 index.set 变体、
-# 分派入口、ord 融合与浮点循环；从 asm_o2_idx.py 尾段切出保每段 <=1200 行）。
-# 顺序契约：asm_o2_idx.py → asm_o2_idx_tail.py → asm_o2_fpwin.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_index_set_o2_fp_win64(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -> None:
-    # Win64 ABI variant: list=%rcx, idx=%rdx, value arg=%r8, kind=%r9.
+    # Win64 ABI variant: list=%rcx, idx=%rdx, value=%r8, kind=%r9.
     owned: str = fresh_label(st, "idxsowned")
     kfast: str = fresh_label(st, "idxskfast")
     emit2(st, "cmpq", "$0", o2i_mem_off("%rcx", 24))
@@ -29,8 +24,8 @@ def gen_index_set_o2_fp_win64(st: EmitState, f: Func, ins: Inst, hk: int, done: 
 
 
 def gen_index_set_o2_win64(st: EmitState, f: Func, ins: Inst) -> None:
-    # Win64 ABI port of gen_index_set_o2: list=%rcx, idx=%rdx, value=%r8,
-    # kind=%r9, data=%r10, old value=%r11, temp=%rax. All are volatile on Win64.
+    # Win64 ABI variant: list=%rcx, idx=%rdx, value=%r8, kind=%r9,
+    # data=%r10, old value=%r11, temp=%rax (all volatile on Win64).
     hk: int = idx_store_val_kind(f.types, f.vtypes[ins.uses[2]])
     fast: str = fresh_label(st, "idxsf")
     neg: str = fresh_label(st, "idxsneg")
@@ -125,9 +120,7 @@ def gen_index_set_o2_win64(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, done + ":")
 
 
-# 分派入口：asm_func.py 的 gen_inst 无条件调用，由本段按 -O2 发射档选择形态。
-# gen_index_get / gen_index_set 定义在后面的 asm_func.py 段（前向引用；拼接后
-# 同一模块，canonical -O0 路径逐字节不变）。
+# Dispatch entry selecting -O2 vs -O0 subscript lowering.
 def gen_index_get_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
     if f.plan.opt2 == 1:
         gen_index_get_o2(st, f, ins)
@@ -143,13 +136,9 @@ def gen_index_set_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
     else:
         gen_index_set(st, f, ins)
 
-# ── PYADAMAS_ORD_INDEX ──────────────────────────────────────────────
-# cpp-final:src/backend/inline_containers.cpp try_fuse_ord_index（opt_>=2）的逐位复刻：
-# `ord(s[i])` 的两条 IR 指令（index.get(str) + call.rt pa_ord）融合成
-# 「ASCII 快路径直接取字节」，慢路径仍按原序 call pa_str_char_at + pa_ord。
-# 判据全是 IR 结构（基址静态类型 str、结果单次使用且不跨块、唯一使用者是
-# 紧邻的 pa_ord），另要求本函数无浮点提升槽（调用点 spill 掩码按指令位置
-# 算，跨两条合并会错位）。标签个数/顺序与 stage0 一致（slow, done）。
+# Fuse `ord(s[i])` when s is str and index result is single-use inside the same block
+# immediately before pa_ord (and no promoted float slots exist, to keep spill masks aligned).
+# Preserve label order (slow, done).
 def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     if f.plan.opt2 == 0:
         return 0
@@ -184,7 +173,7 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     comment(st, "ord(str[i]) -> fused char load")
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), abi_arg_i(st, 0))
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), abi_arg_i(st, 1))
-    # 一次无符号比较同时挡负下标与越界（与 gen_str_index_o2 同口径）。
+    # Single unsigned compare guards both negative and out-of-bounds indices.
     emit2(st, "movq", o2i_mem0(abi_arg_i(st, 0)), "%rax")
     emit2(st, "cmpq", "%rax", abi_arg_i(st, 1))
     emit1(st, "jae", slow)
@@ -194,7 +183,7 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     emit2(st, "movzbq", "(%r10," + abi_arg_i(st, 1) + ")", "%rax")
     emit1(st, "jmp", done)
     emit(st, slow + ":")
-    # 语义等价的原序列：s[i]（含负下标/越界/非 ASCII）→ ord(...)。
+    # Slow path equivalent: s[i] -> ord(...).
     emit1(st, "call", "pa_str_char_at")
     emit2(st, "movq", "%rax", abi_arg_i(st, 0))
     emit1(st, "call", "pa_ord")

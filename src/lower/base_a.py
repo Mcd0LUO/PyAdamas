@@ -1,15 +1,11 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_base_a.py —— selfhost/lower_base.py 尾段（行限再切，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_base.py → lower_base_a.py → lower_ir.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def is_heap(imports_ctx: PyImportContext, ty: str) -> bool:
-    # B02：typing 注解别名（Any/Dict/List/... 的全局槽类型文本就是别名
-    # 本身）在是堆值（release_globals 发 pa_rc_dec）。
+    # typing annotation aliases (Any/Dict/List/... global slot type text is the alias
+    # itself) are heap values (release_globals emits pa_rc_dec).
     if typing_alias_heap(ty) == 1:
         return True
-    # R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
+    # Optional exception ("Exception | None") is heap-checked by its inner type.
     p0: int = ty.find(" | None")
     t0: str = ty
     if p0 >= 0:
@@ -17,21 +13,20 @@ def is_heap(imports_ctx: PyImportContext, ty: str) -> bool:
     if source_heap_shape(t0) == 1:
         return True
     if is_exc_name(t0):
-        # 异常值（ir_is_heap：TyKind::Exception / 富异常实例）。
+        # Exception values (flat or rich exception instances) are heap.
         return True
-    # 值类型 struct 是 RC 堆对象（payload 前有隐藏 RC 头；ptr[struct] 不是）。
+    # Value-type structs are RC heap objects (hidden RC header before payload; ptr[struct] is not).
     if struct_find(imports_ctx.semantic.c_imports, t0) >= 0:
         return True
     if t0 in imports_ctx.registry.declared:
         return True
-    # 纯 Python stdlib 模块类（queue.Queue/io.StringIO/...）与模块异常类
-    # 都是 RC 堆对象（槽/临时栈/全局按堆口径处理）。
+    # Pure Python stdlib module classes (queue.Queue/io.StringIO/...) and module exception
+    # classes are RC heap objects (slots/temp stack/globals treat them as heap).
     # Ambiguous short names (-2) do not identify a layout, but still denote heap objects.
     if pymodcls_by_ty(imports_ctx, t0) != -1:
         return True
-    # T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
-    # re.Match/collections.deque；ty_kind_traits.heap = true，含 Optional
-    # 的 re.Match | None 形态）。
+    # Native module classes (datetime/timedelta/pathlib.Path/re.Pattern/re.Match/
+    # collections.deque) are heap, including Optional forms like re.Match | None.
     if natcls_is_heap_ty(t0):
         return True
     return False
@@ -49,7 +44,7 @@ def ty_func(params: list[str], ret: str) -> str:
     return s
 
 def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
-    # 局部/全局函数值变量的静态类型（func(...) -> R 文本）；其余返回 ""。
+    # Static type of local/global function-value variables (func(...) -> R text); else "".
     t: str = comp_slot_ty_find(m, nm)
     vi: int = env.find(nm)
     if t == "" and vi >= 0:
@@ -62,12 +57,12 @@ def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
         return t
     return ""
 def float_ir_text(v: float) -> str:
-    # const.float 文本 = IR dump 的 std::format("{}", double)：最短往返
-    # 十进制，定长/科学按「谁短用谁、平手取定长」，指数至少两位带符号。
-    # 这里用 pa 的 str(float)（= CPython repr，位数与 std::format 一致）拆分
-    # 出 digits/decpt 后按 to_chars 的选型规则重排。
-    # math.inf / math.nan 常量（IR dump 文本 "inf"/"-inf"/"nan"；
-    # 位模式见 asm_analysis.f64_bits）。
+    # const.float text matches the IR dump format("{}", double): shortest round-trip
+    # decimal, fixed or scientific whichever is shorter (fixed on ties), exponent at
+    # least two digits with sign. Split pa str(float) (CPython repr, same digits) into
+    # digits/decpt and re-layout by the to_chars rules.
+    # math.inf / math.nan constants use "inf"/"-inf"/"nan" (bit patterns in
+    # asm_analysis.f64_bits).
     if v != v:
         return "nan"
     if v > 1.7976931348623157e308:
@@ -80,7 +75,7 @@ def float_ir_text(v: float) -> str:
         neg = True
         x = 0.0 - v
     if x == 0.0:
-        # 负零（-0.0 < 0.0 为 False）—— std::format("{}", -0.0) = "-0"。
+        # Negative zero (-0.0 < 0.0 is False) formats as "-0".
         s0: str = str(v)
         if len(s0) > 0 and s0[0] == "-":
             return "-0"
@@ -146,7 +141,7 @@ def float_ir_text(v: float) -> str:
 def is_num_ty(t: str) -> int:
     if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
         return 1
-    # 定宽整数（i8..u32/u64）是数值标量。
+    # Fixed-width integers (i8..u32/u64) are numeric scalars.
     if is_fixed_wide_ty(t):
         return 1
     return 0
@@ -155,20 +150,20 @@ def is_fp_ty_l(t: str) -> bool:
     return t == IR_FLOAT
 
 def arith_ty(lt: str, rt: str, op: str) -> str:
-    # usual arithmetic conversions：+ - * // % ** 在任一侧是 float 时
-    # 结果是 float；真除 / 恒为 float。bool 与 float 混用 typecheck 已拒绝。
+    # usual arithmetic conversions: + - * // % ** yield float when either side is
+    # float; true division / is always float. bool/float mixing is rejected by typecheck.
     if op == "/":
         return IR_FLOAT
-    # G10（P3 big）：任一侧 big 的整数算术/位运算结果保持 big
-    # （typecheck promote：big 与任何数值合并 → big；SLASH 恒 float）。
+    # Integer arithmetic/bitwise ops with either side big keep result big
+    # (promote: big with any numeric -> big; / is always float).
     if lt == "big" or rt == "big":
         return "big"
     if is_fp_ty_l(lt) or is_fp_ty_l(rt):
         if lt == IR_BOOL or rt == IR_BOOL:
             unsup("bool/float arithmetic")
         return IR_FLOAT
-    # 位运算/移位 int_promote/int_shift_result 的整数提升；
-    # & | ^ 取提升后的宽度类型，<< >> 结果跟随左操作数类型（C 口径）。
+    # Bitwise/shift integer promotion: & | ^ take the promoted width type;
+    # << >> follow the left operand type (C rule).
     if op in ("&", "|", "^"):
         return int_promote_ty(lt, rt)
     if op in ("<<", ">>"):
@@ -178,7 +173,7 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
     return int_promote_ty(lt, rt)
 
 def big_from_i64(m: IrMod, f: IrFn, v: int) -> int:
-    # convert_to：int/bool → big 走 pa_big_from_i64；新堆值进临时栈。
+    # int/bool -> big via pa_big_from_i64; the new heap value enters the temp stack.
     r: int = e_call_rt(m, f, "pa_big_from_i64", "big", [v])
     rc_temp_push(m, f, r)
     return r
@@ -189,17 +184,16 @@ def big_from_u64(m: IrMod, f: IrFn, v: int) -> int:
     return r
 
 def big_from_f64(m: IrMod, f: IrFn, v: int) -> int:
-    # float → big 按 int(float) 向零截断（pa_big_from_f64）。
+    # float -> big truncates toward zero like int(float) (pa_big_from_f64).
     r: int = e_call_rt(m, f, "pa_big_from_f64", "big", [v])
     rc_temp_push(m, f, r)
     return r
 
 def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
-    # convert_to 的 big 来源分支：出 big 不是机器字直通。
+    # big source branch: converting out of big is not a machine-word pass-through.
     if to_ty == IR_INT or to_ty == IR_BOOL:
         return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
-    # cov：定宽整数目标 = BigToI64 再按目标宽度 convert（
-    # BigToI64 后 is_fixed_int(to) 再 convert_to int→to）。
+    # Fixed-width target: BigToI64 then convert to the target width.
     if is_fixed_wide_ty(to_ty):
         w0: int = e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
         return builder_def(m, f, to_ty, rec_unary("convert", w0))
@@ -218,7 +212,8 @@ def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
     return v
 
 def dyn_meta_enable(scope_ctx: PyImportContext, ci: int, need_dict: int) -> None:
-    # 本次 lower 的类表随模块重置；字段编码为模块级开关，字典随实例布局继承。
+    # The class table resets per module; field encoding is a module-level switch,
+    # dict inheritance follows instance layout.
     for cl in scope_ctx.registry.items:
         cl.dyn_meta = 1
         if need_dict == 1:
@@ -230,15 +225,14 @@ def dyn_meta_enable(scope_ctx: PyImportContext, ci: int, need_dict: int) -> None
 
 
 def ty_opt_inner(ty: str) -> str:
-    # TypeKind::Optional 的文本形态 "X | None" → X；非 Optional 返回空串。
+    # Optional text form "X | None" -> X; non-Optional returns "".
     if len(ty) > 7 and ty.endswith(" | None"):
         return ty[0:len(ty) - 7]
     return ""
 
 def ty_opt_strip(ty: str) -> str:
-    # 值面分派用的「Optional 内层类型」（expr 静态类型在
-    # 窄化后是内层 T，但 IR vreg/槽类型仍是 "T | None"）——只影响分派判据，
-    # 不影响 IR 类型文本（类型文本继续用原 Optional 形态）。
+    # Optional inner type for value dispatch (narrowed expr static type is T, but IR
+    # vreg/slot type stays "T | None"); affects dispatch only, not IR type text.
     oi: str = ty_opt_inner(ty)
     if oi != "":
         return oi
@@ -285,9 +279,10 @@ def is_numeric_optional_element_ty(ty: str) -> bool:
 
 def dynamic_numeric_optional_container_guard_args(
         from_ty: str, to_ty: str) -> tuple[int, int, int] | None:
-    # 运行期只检查真正带 None 标签/混合所有权的元素；Optional[int] 与动态域共用
-    # pa_dyn_none() 单例（排除 IR_INT），仅 Optional[bool]/Optional[float] 等哨兵槽
-    # 需要守卫。嵌套容器需逐元素/递归重建，属容器 ABI/RC 评审范围。
+    # Runtime checks only elements with real None tags/mixed ownership; Optional[int]
+    # shares the pa_dyn_none() singleton with the dynamic domain (excludes IR_INT), only
+    # Optional[bool]/Optional[float] sentinel slots need guarding. Nested containers need
+    # element-wise/recursive rebuild (container ABI/RC scope).
     src: str = ty_opt_inner(from_ty) or from_ty
     dst: str = ty_opt_inner(to_ty) or to_ty
     sa = split_container_args(src)
@@ -332,7 +327,7 @@ def dynamic_numeric_optional_container_guard_args(
     return None
 
 def tuple_elem_kind(imports_ctx: PyImportContext, ts: list[str]) -> int:
-    # list_kind（Tuple 分支）：元素 unknown→3 / 堆→1 / 标量→0；不同→2。
+    # list_kind (Tuple branch): elements unknown -> 3 / heap -> 1 / scalar -> 0; mixed -> 2.
     k: int = 3
     i: int = 0
     while i < len(ts):
@@ -351,9 +346,9 @@ def tuple_elem_kind(imports_ctx: PyImportContext, ts: list[str]) -> int:
     return k
 
 def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # convert_to 的元组元素级重建（build_seq_vregs(is_tuple=true)）：
-    # 同元数定长 tuple 且元素类型有差异时逐元素 index.get.unchecked → coerce →
-    # tuple.new；新元组自己持有元素引用（fresh 值延迟 take，堆值 retain）。
+    # Element-wise tuple rebuild: same-arity fixed tuples with differing element types
+    # do index.get.unchecked -> coerce -> tuple.new per element; the new tuple owns
+    # element refs (fresh values defer take, heap values retain).
     fe: list[str] = m.semantic.types.tuple_elements(from_ty)
     te: list[str] = m.semantic.types.tuple_elements(to_ty)
     te, out_ty = tuple_box_targets(m, fe, te, to_ty)
@@ -362,7 +357,7 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if len(fe) != len(te) or len(fe) == 0:
         return v
     if fe[len(fe) - 1] == "..." or te[len(te) - 1] == "...":
-        # 变长元组（tuple[T, ...]）不做元素级重建（同口径：variadic 跳过）。
+        # Variadic tuples (tuple[T, ...]) skip element-wise rebuild.
         return v
     differs: bool = False
     i: int = 0
@@ -373,8 +368,8 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if not differs:
         return v
     kind: int = tuple_elem_kind(m.imports, te)
-    # build_seq_vregs 两遍：先逐元素取原值（vreg 类型 = 源元素类型），
-    # 再按目标元素类型 coerce + 所有权记账（IR 行序逐字节同）。
+    # Two passes: first read each element (vreg type = source element type), then
+    # coerce to the target element type with ownership accounting.
     raw: list[int] = []
     i: int = 0
     while i < len(fe):
@@ -421,7 +416,7 @@ def coerce_receiver(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
 
 
 def coerce_index_i64(m: IrMod, f: IrFn, v: int, src: str) -> int:
-    # 容器下标只允许整数语义；未知来源需在运行期按标签拒绝 float/str。
+    # Container indices are integer-only; unknown sources reject float/str at runtime by tag.
     if m.policy.dynamic_values and src == "unknown":
         return e_call_rt(m, f, "pa_any_index_i64", IR_INT, [v])
     return coerce(m, f, v, src, IR_INT)
@@ -440,8 +435,8 @@ def decl_container_kind(t: str) -> int:
 
 
 def decl_scalar_primitive(t: str) -> int:
-    # 基础标量（数值/文本/big/定宽）与容器错配必须拒绝；
-    # 类实例等用户值保留既有的宽松路径（同函数内先作值后重标注等历史形态）。
+    # Basic scalars (numeric/text/big/fixed-width) mismatched with containers must be
+    # rejected; class instances and other user values keep the lenient path.
     if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == IR_STR or t == "bytes":
         return 1
     if t == "big" or t == "complex" or t == IR_NONE:
@@ -452,7 +447,8 @@ def decl_scalar_primitive(t: str) -> int:
 
 
 def decl_container_open(t: str) -> int:
-    # 裸容器/元素为 unknown 的推断洞：容器族差异属于历史推断路径，不误拒。
+    # Bare containers / unknown-element inference holes: container family differences
+    # belong to inference, do not reject.
     k: int = decl_container_kind(t)
     if k == 1:
         e: str = t[5:len(t) - 1]
@@ -506,9 +502,9 @@ def decl_dyn_tuple_reason(t: str) -> str:
 
 
 def decl_dyn_elem_reason(src_elem: str, family: str) -> str:
-    # 元素进入动态域（unknown）时能否保持表示/身份无损。
-    # list[float] 已有 elem_kind=4 标记 + 动态视图装箱，可无损；
-    # dict/set/tuple 与 list[bool] 没有逐元素域标记，必须显式拒绝。
+    # Whether an element keeps its representation/identity losslessly when entering the
+    # dynamic domain (unknown). list[float] has the elem_kind=4 tag plus dynamic view
+    # boxing; dict/set/tuple and list[bool] lack per-element domain tags and must be rejected.
     if src_elem == "" or src_elem == "unknown":
         return ""
     if family == "list":
@@ -547,7 +543,7 @@ def decl_dyn_elem_reason(src_elem: str, family: str) -> str:
             return decl_dyn_tuple_reason(src_elem)
         return ""
     if family == "tuple":
-        # 定长 tuple 走 tuple_convert 逐元素重建/装箱，标量域拓宽无损。
+        # Fixed tuples rebuild/box per element via tuple_convert; scalar widening is lossless.
         if src_elem == IR_FLOAT or src_elem == IR_BOOL:
             return ""
         if ty_is_list_ty(src_elem) == 1:
@@ -575,8 +571,9 @@ def bad_decl_elem_cross(src_elem: str, dst_elem: str, family: str) -> str:
 
 
 def bad_decl_cross(src: str, dst: str) -> str:
-    # 显式标注边界的跨域错配谓词：非空串为拒编原因，空串放行原有转换。
-    # 保护 unknown/联合域/Optional 域/容器洞与数值拓宽（int→float、int→big）。
+    # Cross-domain mismatch predicate at explicit annotation boundaries: non-empty
+    # string = rejection reason, empty = allow existing conversion. Exempts unknown/
+    # union/Optional/container holes and numeric widening (int->float, int->big).
     if src == dst or src == "" or dst == "":
         return ""
     if src == "unknown" or dst == "unknown":
@@ -589,7 +586,7 @@ def bad_decl_cross(src: str, dst: str) -> str:
     dk: int = decl_container_kind(dst)
     if sk != 0 or dk != 0:
         if src == IR_NONE:
-            # 标注容器赋 None 是文档承诺的「清空」语义，保留放行。
+            # Assigning None to an annotated container is the documented clear semantics.
             return ""
         if sk == 0:
             if decl_scalar_primitive(src) == 1:
@@ -623,8 +620,8 @@ def bad_decl_cross(src: str, dst: str) -> str:
                 return ""
             i: int = 0
             while i < len(sp2):
-                # 元组内嵌容器保持既有宽松口径：空 list 洞的上下文推断
-                # 可能生成与声明不同的嵌套容器类型，不能据此误拒。
+                # Nested containers in tuples stay lenient: context inference of empty-list
+                # holes may produce a nested container type different from the declaration.
                 if decl_container_kind(sp2[i]) == 0 and decl_container_kind(dp2[i]) == 0:
                     rt: str = bad_decl_elem_cross(sp2[i], dp2[i], "tuple")
                     if rt != "":
@@ -651,7 +648,8 @@ def decl_cross_guard(src: str, dst: str, where: str) -> None:
 
 
 def fn_ast_node(m: IrMod, f: IrFn) -> Node:
-    # 取当前源码函数/方法的 FUNCDEF 节点；合成转发器或找不到时返回空 Node。
+    # FUNCDEF node of the current source function/method; empty Node for synthetic
+    # forwarders or when not found.
     if f.idx <= 0:
         return Node()
     if f.is_method == 1:
@@ -689,7 +687,7 @@ def check_list_actual(m: IrMod, f: IrFn, env: Env, value: Node, src: str, dst: s
             return
         unsup("int list cannot share storage with a mutable dynamic list")
         return
-    # 只检查已有的受约束别名。字面量无旧别名，开放列表允许写入时拓宽。
+    # Only check existing constrained aliases. Literals have no old alias; open lists may widen on write.
     if not list_alias_conflict(src, dst):
         return
     if value.kind == "SEQ" and value.head == "List":
@@ -713,7 +711,7 @@ def check_dynamic_list_param(m: IrMod, f: IrFn, env: Env, fn: Node, name: str,
 
 
 def param_explicit_ann(n: Node, name: str) -> int:
-    # 形参是否有显式类型注解：-1 非本函数形参，0 未标注，1 已标注。
+    # Explicit annotation on a param: -1 not a param of this function, 0 unannotated, 1 annotated.
     if n.kind == "":
         return -1
     i: int = 0
@@ -729,7 +727,8 @@ def param_explicit_ann(n: Node, name: str) -> int:
 
 
 def name_declared_ann(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
-    # 变量是否受显式类型标注约束（区分未标注形参/未标注局部变量重绑定）。
+    # Whether a variable is constrained by an explicit annotation (distinguishes
+    # unannotated params/locals rebound).
     pe: int = param_explicit_ann(fn_ast_node(m, f), nm)
     if pe >= 0:
         return pe == 1
@@ -740,8 +739,8 @@ def name_declared_ann(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
 
 def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int,
                     check: int = 1, where: str = "declaration") -> int:
-    # 仅显式标注/声明边界按目标类型解盒；推断槽保留动态值。
-    # check 只控制跨域拒编预检（未标注形参的 env.ann 与推断槽仍走原转换路径）。
+    # Only explicit annotation/declaration boundaries unbox to the target type; inferred
+    # slots keep dynamic values. check controls only the cross-domain precheck.
     if declared == 1:
         if check == 1:
             if list_int_alias_conflict(src, dst):
@@ -751,7 +750,8 @@ def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int
     return coerce(m, f, v, src, dst)
 
 def self_ann_in_stmts(stmts: list[Node], attr: str) -> bool:
-    # 方法体（含分支/循环/异常嵌套块）里是否有 self.<attr>：T 显式标注。
+    # Whether the method body (including nested branch/loop/exception blocks) has
+    # self.<attr>: T explicit annotation.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -783,8 +783,8 @@ def cls_self_field_ann(bc: Cls, attr: str) -> bool:
 
 
 def cls_field_annotated(scope_ctx: PyImportContext, ci: int, attr: str) -> int:
-    # 对象字段写只在字段有显式标注时按声明类型解盒；
-    # self.x = 0 这类隐式字段的推断类型会被后续未知值重绑定，不能硬转。
+    # Object field writes unbox by declared type only when the field has an explicit
+    # annotation; implicit fields like self.x = 0 may be rebound to unknown.
     mro: list[int] = scope_ctx.registry.items[ci].mro
     j: int = 0
     while j < len(mro):
@@ -800,10 +800,11 @@ def cls_field_annotated(scope_ctx: PyImportContext, ci: int, attr: str) -> int:
     return 1
 
 def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # 转换顺序：数值和类指针、容器类型洞、动态值装箱或拆箱、大整数、可选值、路径。
-    # B02：联合类型与 unknown 同值域（机器字直通 / float 装箱口径一致）。
-    # 值类型 struct 的赋值/传参/返回一律复制 payload（值语义；源与目标
-    # 同一 struct 时也要复制）。复制品是新堆值：进临时栈并由写槽 take。
+    # Conversion order: numerics and class pointers, container type holes, dynamic
+    # boxing/unboxing, big ints, optionals, paths. Union types share the unknown domain
+    # (machine word pass-through / float boxing). Value-type struct assign/pass/return
+    # always copies the payload (even for identical structs); the copy is a new heap
+    # value entering the temp stack and taken by the slot store.
     if struct_find(m.semantic.c_imports, from_ty) >= 0 and struct_find(m.semantic.c_imports, to_ty) >= 0:
         copy_op: Rec = rec_unary("struct.copy", v)
         copy_op.operands.immediate = str(struct_size(m.semantic.c_imports, to_ty))
@@ -826,13 +827,13 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         return v
     if (from_ty == "slice" and to_ty == "unknown") or (from_ty == "unknown" and to_ty == "slice"):
         return v
-    # ── 数值域标量（定宽目标总发 Convert；float 目标从定宽发 Convert；
-    #    其余 from_int==to_int 直通，否则 convert）──
+    # Numeric scalars (fixed-width targets always Convert; float from fixed-width
+    # Convert; otherwise same-domain pass-through, else convert).
     if is_num_ty(from_ty) == 1 and is_num_ty(to_ty) == 1:
         if to_ty == "u64":
             return builder_def(m, f, "u64", rec_unary("convert", v))
-        # B02：定宽整数（含 u64）目标总发 Convert（按宽度截断 + 扩展）——
-        # 这是「宽→窄」的唯一落地点（coerce 的 is_fixed_int(to) 分支）。
+        # Fixed-width integer targets (incl. u64) always emit Convert (truncate + extend
+        # to width); the only narrow-width landing point.
         if is_fixed_wide_ty(to_ty):
             return builder_def(m, f, to_ty, rec_unary("convert", v))
         if to_ty == IR_FLOAT and is_fixed_wide_ty(from_ty):
@@ -844,25 +845,26 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if to_ty == IR_FLOAT:
             ti = 0
         if fi == ti:
-            # int/bool（含定宽→int、int→bool）位模式已是规范值：无指令。
+            # int/bool (incl. fixed-width -> int, int -> bool) bit patterns are canonical: no op.
             return v
         return builder_def(m, f, to_ty, rec_unary("convert", v))
-    # G10：类指针之间的赋值/传参是**无指令**的（ABI 都是 8 字节堆指针；
-    # typecheck 对未知联合槽按首个静态类型定型，lower 直接 store）。
+    # Class pointer assign/pass emits no instruction (ABI is an 8-byte heap pointer;
+    # typecheck fixes unknown union slots by first static type, lower stores directly).
     if ty_is_cls(m.imports, from_ty) and ty_is_cls(m.imports, to_ty):
         return v
-    # P0：带 unknown 元素域的容器是 typecheck 的「洞」，赋给具体元素类型的
-    # 容器是**无指令**的（同一 8 字节堆指针；assignable 允许 unknown → 任意）。
+    # Containers with unknown element domain are typecheck holes; assigning to a
+    # concrete-element container emits no instruction (same 8-byte heap pointer;
+    # assignable allows unknown -> any).
     if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
         if from_ty[5:len(from_ty) - 1] == "unknown":
             return v
-    # T-COV B04：dict 的 unknown 洞（defaultdict(int) 的 dict[unknown,int]）
-    # 赋给具体键/值类型是**无指令**的（同一堆指针；assignable 同口径）。
+    # dict unknown holes (dict[unknown,int] from defaultdict(int)) assigning to concrete
+    # key/value types emit no instruction (same heap pointer).
     if from_ty[0:5] == "dict[" and to_ty[0:5] == "dict[":
         if m.semantic.types.dict_key(from_ty) == "unknown" or m.semantic.types.dict_value(from_ty) == "unknown":
             return v
-    # P0（取反方向）：具体元素类型的容器传给「裸 list 注解」的形参
-    # （模块接口里是 list[unknown]，typecheck 的洞）同样是无指令的。
+    # Reverse direction: concrete-element containers passed to bare-list params
+    # (list[unknown] in module interfaces) also emit no instruction.
     if to_ty[5:len(to_ty) - 1] == "unknown":
         return v
     fi_r: str = from_ty[5:len(from_ty) - 1]
@@ -870,20 +872,20 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if fi_r.startswith("list[") and ti_r.startswith("list["):
         if fi_r[5:len(fi_r) - 1] == "unknown" or ti_r[5:len(ti_r) - 1] == "unknown":
             return v
-    # cov-set：set/dict/tuple 同族容器指针赋值/传参无指令（同一堆指针）。
+    # Same-family set/dict/tuple container pointer assign/pass emits no instruction.
     if ty_is_set_ty(from_ty) and ty_is_set_ty(to_ty):
         return v
     if ty_is_dict_ty(from_ty) and ty_is_dict_ty(to_ty):
         return v
     if ty_is_tuple_ty(from_ty) == 1 and ty_is_tuple_ty(to_ty) == 1:
-        # 同元数、元素类型不同的定长 tuple 转换必须逐元素重建。
+        # Fixed tuples with same arity but differing element types must rebuild per element.
         return tuple_convert(m, f, v, from_ty, to_ty)
-    # ── unknown 域（convert_to 的进出）：float 进 unknown 装箱，其余机器字直通 ──
+    # unknown domain (in/out): float boxes into unknown, other machine words pass through.
     if from_ty == "unknown" or to_ty == "unknown":
         if to_ty == "unknown" and m.policy.dynamic_values:
-            # 0.953：动态标量规范化。None/bool 进 unknown 域使用单例盒，
-            # 整数（含 0）保持裸机器字；非数值源（含 Optional 非数值与
-            # 推断漏进静态类的 0 空指针）的 0 转成 None 盒。
+            # Dynamic scalar normalization: None/bool entering unknown use singleton boxes,
+            # integers (including 0) stay raw machine words; non-numeric sources (Optional
+            # non-numerics, 0 null pointers leaking into static classes) turn 0 into a None box.
             if from_ty == IR_NONE:
                 return e_call_rt(m, f, "pa_dyn_none", "unknown", [])
             if from_ty == IR_BOOL:
@@ -899,9 +901,10 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == "unknown" and m.policy.dynamic_values:
             to_o: str = ty_opt_inner(to_ty)
             if to_o != "":
-                # 仅真正的 Optional 目标走可空槽解码（Optional[int] 用 pa_dyn_none() 单例；
-                # Optional[bool]/Optional[float] 仍无 None 标签，遇 None 抛 TypeError）。
-                # 非 Optional 目标保留原有口径：动态容器下标与待宽化推断槽不能在此强转。
+                # Only true Optional targets decode nullable slots (Optional[int] uses the
+                # pa_dyn_none() singleton; Optional[bool]/Optional[float] have no None tag
+                # and raise TypeError on None). Non-Optional targets keep the old path:
+                # dynamic container indices and widening-inferred slots cannot be forced here.
                 tb_d: str = to_o
                 if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 1:
                     if tb_d == IR_FLOAT:
@@ -932,13 +935,13 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == "unknown" and to_ty == IR_FLOAT:
             return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [v])
         if to_ty == "big":
-            # cov：unknown → big = AnyToBig（运行期按 i64/f64/str 标签
-            # 分派）→ push_temp + fresh（def_heap + push_temp 同口径）。
+            # unknown -> big via AnyToBig (runtime dispatch by i64/f64/str tag)
+            # -> push_temp + fresh (def_heap + push_temp).
             ab: int = e_call_rt(m, f, "pa_any_to_big", "big", [v])
             rc_temp_push(m, f, ab)
             return ab
         return v
-    # G10（P3 big）：convert_to 的 big 目标/来源分支。
+    # big target/source branches of convert_to.
     if to_ty == "big":
         if from_ty == "u64":
             return big_from_u64(m, f, v)
@@ -947,17 +950,16 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == IR_INT or from_ty == IR_BOOL:
             return big_from_i64(m, f, v)
         if from_ty == IR_STR:
-            # str → big 按十进制解析（RtFn::BigFromStr(v, 10)，
-            # def_heap 产物进临时栈 + fresh_vregs）。
+            # str -> big parses as decimal (BigFromStr(v, 10); def_heap result enters
+            # temp stack + fresh_vregs).
             bs: int = e_call_rt(m, f, "pa_big_from_str", "big", [v, e_const_int(m, f, 10)])
             rc_temp_push(m, f, bs)
             return bs
         unsup("coerce " + from_ty + " -> big @line " + str(m.cur_line))
     if from_ty == "big":
         return big_to(m, f, v, to_ty)
-    # B17：complex 不是机器字直通（16 字节堆对象）。目标 complex 时
-    # int/bool/float → pa_complex_new(float(v), 0.0)（convert_to 的
-    # TyKind::Complex 分支；def_heap = fresh，进临时栈）。
+    # complex is not a machine-word pass-through (16-byte heap object). For complex
+    # targets int/bool/float -> pa_complex_new(float(v), 0.0) (def_heap = fresh, temp stack).
     if to_ty == "complex":
         if from_ty == "complex":
             return v
@@ -967,9 +969,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         rc_temp_push(m, f, cr)
         return cr
     if from_ty == "complex" and to_ty == IR_BOOL:
-        # convert_to：complex → bool 走 pa_complex_truth。
+        # complex -> bool via pa_complex_truth.
         return e_call_rt(m, f, "pa_complex_truth", IR_BOOL, [v])
-    # ── Optional 剥壳（from 侧先剥，再 to 侧；None 字面量不剥）──
+    # Optional unwrapping (from side first, then to side; None literals are not unwrapped).
     fo: str = ty_opt_inner(from_ty)
     if fo != "":
         to2: str = ty_opt_inner(to_ty)
@@ -985,20 +987,20 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
                 return e_call_rt(m, f, "pa_dyn_none", to_ty, [])
             return v
         return coerce(m, f, v, from_ty, to3)
-    # Path → str（coerce 的 path-like 协议分支）。
+    # Path -> str (path-like protocol branch).
     if to_ty == IR_STR and from_ty == "pathlib.Path":
         ps: int = e_call_rt(m, f, "pa_path_str", IR_STR, [v])
         rc_temp_push(m, f, ps)
         return ps
-    # 非数值域任一侧 → 原样直通（coerce 末尾口径；指针/整数机器字）。
+    # Either side non-numeric -> pass through unchanged (pointer/integer machine words).
     if is_num_ty(from_ty) == 0 or is_num_ty(to_ty) == 0:
         return v
     unsup("coerce " + from_ty + " -> " + to_ty + " @line " + str(m.cur_line))
     return v
 
 def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # int(x)/float(x) 的显式转换：IR 类型不同就发 convert（bool→int 也发），
-    # 相同的（int(int)、float(float)）不发指令（同）。
+    # Explicit int(x)/float(x) conversion: emit convert when IR types differ
+    # (bool -> int too); same types (int(int), float(float)) emit nothing.
     if from_ty == to_ty:
         return v
     return builder_def(m, f, to_ty, rec_unary("convert", v))
@@ -1008,18 +1010,15 @@ def vs(v: int) -> str:
 
 
 def sup_ty_extra(scope_ctx: PyImportContext, t: str) -> bool:
-    # 签名类型面（形参/返回/类成员/模块全局）的两种合法形态。
-    # * unknown：显式 object/Any 注解的解码结果。
-    #     签名面只决定机器字表示（8 字节、按 unknown 探针判堆）；值面未建模的
-    #     运算仍由 expr_type/coerce 逐点 fail-closed。
-    # * range[T]：pa_range_new 产出的 RC 堆值（traits_of(Range).heap）。
-    #     len/下标/迭代值面已建模（is_heap 同口径）。
+    # Two legal signature-surface forms (params/returns/class members/module globals):
+    # * unknown: decoded explicit object/Any annotation (8-byte machine word, heap probed
+    #   as unknown; unmodeled value ops still fail closed in expr_type/coerce).
+    # * range[T]: RC heap value from pa_range_new (len/index/iteration modeled, is_heap same).
     if t == "unknown":
         return True
     if t == "range" or t.startswith("range["):
         return True
-    # 类对象值类型 type[C]（ClassObj[mk_class(cls)] 签名面；
-    # 机器表示 = 运行期类对象指针，8 字节堆值）。
+    # Class object value type type[C] (runtime class object pointer, 8-byte heap value).
     if t.startswith("type[") and len(t) > 6 and t[len(t) - 1] == "]":
         if cls_find(scope_ctx, t[5:len(t) - 1]) >= 0:
             return True
@@ -1027,28 +1026,25 @@ def sup_ty_extra(scope_ctx: PyImportContext, t: str) -> bool:
 
 
 def ann_sub_extra(bn: str) -> str:
-    # collections.deque 的元素类型在IR 类型文本里被擦除
-    # （type_name = "collections.deque"），deque[int]/Deque[str] 解码成同一文本。
+    # collections.deque element type is erased in IR type text (type_name =
+    # "collections.deque"); deque[int]/Deque[str] decode to the same text.
     if bn in ("deque", "Deque"):
         return "collections.deque"
     return ""
 
 
-# ── M4：进程内元数据交接（IR dump 不可见的进程状态）────────────
-# ① SLUNK：每函数基础槽的 slot_unknown。
-# build_frame_scan_info 的帧记录 scan 清单判据是
-#    !owned && (slot_unknown || 类型是 unknown)；堆类型槽「曾收到非堆/unknown
-#    源」也置位。canonical -O2 要精确重建（文本启发式看不到这个历史位）。
-# ② VMP：每函数基础 vreg 的 maybe-pointer 位（build_frame_scan_info 的
-#    maybe_pointer(fn.vreg_ty[v])）。-O2 优化删掉定义指令后的幽灵 vreg 在 IR
-# 文本里不可见，但vreg_ty 仍参与临时区扫描位图（scan_mask）的收窄。
+# In-process metadata handoff (state invisible to the IR dump):
+# (1) SLUNK: per-function base-slot slot_unknown. Frame scan uses
+#     !owned && (slot_unknown || type is unknown); heap slots that received a
+#     non-heap/unknown source also set it. Needed for exact -O2 reconstruction.
+# (2) VMP: per-function base-vreg maybe-pointer bit. Ghost vregs whose defining
+#     instruction was removed by -O2 still narrow the temp-area scan bitmap.
 # The original function owns its base facts. Inlining adds overrides without
 # modifying these lists, including register holes left by dead code.
 
 
 def lower_ty_maybe_pointer(t: str) -> int:
-    # build_frame_scan_info 的 maybe_pointer 类型面
-    # （TyKind::Unknown/BoundMethod/StructPtr；Optional 递归到内层）。
+    # maybe_pointer type surface (unknown/BoundMethod/StructPtr; Optional recurses to inner).
     t2: str = t
     k: int = 0
     while k + 7 <= len(t2):
@@ -1077,12 +1073,12 @@ def lower_frame_facts(m: IrMod) -> None:
     while i < len(m.funcs):
         of: IrFn = m.funcs[i]
         frame: FrameFacts = m.facts.frames[i]
-        # store_slot 的「unknown→已知类型升级」历史位（typecheck 把
-        # 循环目标声成 unknown、lower 首次写已知值时置 slot_unknown；IR 文本面
-        # 不可见）。可观测来源（全语料实测只有这两类）：
-        #   ① 函数内 for-gen 循环目标、槽类型 None：generator 元素类型 tc 未定；
-        #   ② 函数内用户类迭代目标（for.iter 老 setjmp 路径）：__next__ 动态派发。
-        # 模块级循环目标落在全局（无槽），入口 __pa_main 因此排除。
+        # store_slot unknown -> known-type upgrade history bit (typecheck declares loop
+        # targets unknown; lower sets slot_unknown on first known write; invisible in IR
+        # text). Observable sources: (1) in-function for-gen loop targets with slot type
+        # None; (2) in-function user-class iteration targets (for.iter legacy setjmp path,
+        # __next__ dynamic dispatch). Module-level loop targets live in globals (no slot),
+        # so entry __pa_main is excluded.
         su: list[int] = []
         s = 0
         while s < len(of.slot_ty):
@@ -1137,7 +1133,7 @@ def lower_frame_facts(m: IrMod) -> None:
 
 
 def lower_nn_int_text(t: str) -> int:
-    # const.int 的十进制文本（可带负号）-> int64 值（只用于判 >=0）。
+    # Decimal text of const.int (optional minus) -> int64 value (only used for >= 0 checks).
     neg: bool = False
     i: int = 0
     if len(t) > 0 and t[0] == "-":

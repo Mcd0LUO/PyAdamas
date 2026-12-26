@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_win.py —— 通用目标汇编/链接/运行期定位与 CLI --target 助手。
-# 顺序契约：pc_mod.py → pc_win.py → pc_native.py（位于模块链之后，不切断 Native 类体）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def cli_target_is_win64(target: str) -> int:
@@ -10,7 +6,7 @@ def cli_target_is_win64(target: str) -> int:
 
 
 def cli_target_opt(args: list[str], idx: int, out_tgt: list[str]) -> int:
-    # 解析 --target=<t>（返回 1）或 --target <t>（返回 2）；非此选项返回 0；错误返回负数。
+    # Parse --target=<t> (return 1) or --target <t> (return 2); 0 if not this option, <0 on error.
     a: str = args[idx]
     val: str = ""
     step: int = 0
@@ -155,8 +151,8 @@ def cli_has_non_ascii(s: str) -> bool:
 
 def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
                     td: str, build: BuildContext) -> int:
-    # 英文 locale 下 MinGW ld 的 ANSI 命令行无法表示非 ASCII 输出路径；
-    # 输出路径含非 ASCII 且临时目录为 ASCII 时先链到 td/prog.exe，再用宽字符 os.rename 改名。
+    # Under English locale, MinGW ld's ANSI argv cannot represent non-ASCII output paths;
+    # link to td/prog.exe first when td is ASCII, then rename via wide-char os.rename.
     link_out: str = out
     staged: int = 0
     if os.name == "nt" and cli_has_non_ascii(out) == True and cli_has_non_ascii(td) == False:

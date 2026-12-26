@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# 前端鲁棒性基线的统一采集脚本（0.507）。
-#
-# 为什么需要它：这个数字被三个代理各自量过，口径来回漂（628/626 个文件、
-# 默认口径 495/496/499 三个版本），每次都要在文档里解释「为什么和上次不一样」。
-# 统一成一条命令，输出四个口径的数字，谁量都一样。
-#
-# 用法：bash tools/frontend_baseline.sh [stdlib 目录] [pyadamas 路径]
-#   默认：/usr/lib/python3.14  与 build/lead/pyadamas
-#
-# 口径：
-#   syntax   check --syntax        只做词法/语法
-#   default  check                 当前默认（strict names）
-#   old      check --no-imports --lenient-names   0.171 时代的旧范式
-#   imports  check --imports       加载 import 图做模块属性检查（更严，会因签名表不全误杀）
+# Collect frontend check baseline counts across syntax, default, lenient, and imports modes.
+# Usage: bash tools/frontend_baseline.sh [stdlib_dir] [compiler]
 set -u
 STDLIB=${1:-/usr/lib/python3.14}
 PA=${2:-build/lead/pyadamas}

@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""tools/pa_speed_profile.py —— T-SPEED：自举二进制（pa_bin）编译吞吐剖析 + 批处理加速。
+"""tools/pa_speed_profile.py -- self-hosted binary (pa_bin) compile-throughput profiling + batch acceleration.
 
-口径与数据见 docs/arch/127-r58-tspeed-batch.md。本脚本只新增测量/工程化能力：
-不改 C++ / runtime / selfhost；插桩只作用于 --work 下的 L5 生成副本（fail-closed 锚点校验）。
+Measurements and data: see docs/arch/127-r58-tspeed-batch.md. This script only adds measurement/engineering:
+it does not change the compiler, runtime, or selfhost sources; instrumentation applies only to the generated
+L5 copy under --work (fail-closed anchor checks).
 
-子命令：
-  build    拼合 L5（tools/selfhost_splice.py gen）→ stage0 构建 pa_bin 与插桩版 pa_bin_prof，
-           并校验插桩透明（同输入 asm/.ir 逐字节相同）
-  profile  逐例相分布：进程开销（启动+退出）/ 读源 / 前端(lex+parse) / IR 生成 / IR 写盘 /
-           IR 文本重解析 / asm 元数据 / analyze / emit_module / join / asm 写盘；
-           同窗口对照 stage0 `asm -O0/-O2`
-  batch    单进程批量模式（pa_bin batch <src> <out> ...）vs 逐文件 CLI 的吞吐 A/B + 逐字节校验
+Subcommands:
+  build    splice L5 (tools/selfhost_splice.py gen) -> reference compiler builds pa_bin and instrumented
+           pa_bin_prof, and verifies instrumentation transparency (same input -> identical asm/.ir bytes)
+  profile  per-case phase breakdown: process overhead (start+exit) / source read / frontend (lex+parse) /
+           IR generation / IR write / IR text reparse / asm metadata / analyze / emit_module / join /
+           asm write; same-window comparison against the reference compiler's `asm -O0/-O2`
+  batch    single-process batch mode (pa_bin batch <src> <out> ...) vs per-file CLI throughput A/B
+           + byte-for-byte verification
   all      build + profile + batch
 
-语料：bench = bench/compare 12 基准；run = tests/run（默认按 --run-sample 抽样 accepted 例）；
-      asm = tests/compiler/asm_cases（canonical 455 例）。
+Corpora: bench = 12 benchmarks in bench/compare; run = tests/run (samples accepted cases per --run-sample);
+         asm = tests/compiler/asm_cases (455 canonical cases).
 
-用法：
+Usage:
   python3 tools/pa_speed_profile.py all --work /tmp/paspeed
   python3 tools/pa_speed_profile.py profile --work /tmp/paspeed --corpus bench
   python3 tools/pa_speed_profile.py batch --work /tmp/paspeed --corpus asm --rounds 3
@@ -38,18 +40,18 @@ BENCH_CASES = os.path.join(ROOT, "bench", "compare")
 
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
-import prodbin_pipeline as pp  # noqa: E402  （复用 stage0 解析 / run / JSON / L5 生成）
+import prodbin_pipeline as pp  # noqa: E402  (reuse reference compiler parsing / run / JSON / L5 generation)
 
-# 12 基准（与 tools/checkall.sh BENCH_NAMES 同源；canonical 只接受其中子集，其余记 skip）
+# 12 benchmarks (same source as BENCH_NAMES in tools/checkall.sh; canonical accepts only a subset, others are skipped)
 BENCH_NAMES = ("binary_trees collatz fannkuch fasta fib mandelbrot matmul nbody nqueens "
                "sieve spectral_norm wordfreq").split()
 
-# 插桩锚点：对 selfhost/pa_compiler.py compile_canonical 的生成副本做纯文本改写。
-# 每项 (old, new) 必须恰好命中 1 次（fail-closed）；锚点消失 = selfhost 源已变，需更新本工具。
+# Instrumentation anchors: plain-text rewrite of the generated copy of compile_canonical in selfhost/pa_compiler.py.
+# Each (old, new) pair must match exactly once (fail-closed); a missing anchor means selfhost source changed and this tool needs updating.
 INSTR_PATCHES = [
     (
-        # compile_canonical 在 parse 与 lower 之间插入 desugar_module；
-        # anchor 只依赖稳定行（read_source/parse_source 相邻），t0a 标 parse 起点。
+        # compile_canonical inserts desugar_module between parse and lower;
+        # the anchor relies only on stable lines (read_source/parse_source adjacent); t0a marks the parse start.
         "    src: str = read_source(srcpath)\n"
         "    mod: Node = parse_source(src)",
         "    src: str = read_source(srcpath)\n"
@@ -62,15 +64,15 @@ INSTR_PATCHES = [
         "    irpath: str = outpath + \".ir\"",
     ),
     (
-        # T-SPEED：canonical 改走 pc_irfast 快加载/快扫；anchor 跟着实现行更新
-        # （irparse_us = 快加载 + 源文本快扫，与的 parse_ir+parse_ir_source 同语义）。
+        # canonical uses the pc_irfast fast load/scan path; the anchor follows the implementation line
+        # (irparse_us = fast load + source text fast scan, same semantics as parse_ir+parse_ir_source).
         "    s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)",
         "    s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)\n"
         "    t2c: float = time.perf_counter()",
     ),
     (
-        # T-SPEED：把的 asmgen（t2d−t2c）拆成「类/闭包元数据」与「analyze_func」
-        # 两相（L5 实测 analyze 占 emit 相 50%+，是首要优化目标）。
+        # Split asmgen (t2d - t2c) into "class/closure metadata" and "analyze_func" phases
+        # (L5 measurements show analyze is 50%+ of the emit phase, the primary optimization target).
         "    mark_env_funcs(m)\n"
         "    apply_gen_meta(m)\n"
         "    for f in m.funcs:\n"
@@ -83,7 +85,7 @@ INSTR_PATCHES = [
         "    t2bb: float = time.perf_counter()\n",
     ),
     (
-        # T-SPEED：emit 相内部再拆 emit_module（积极）与 join（拼接）。
+        # Inside the emit phase, split emit_module (eager) and join (concatenation).
         "    txt: str = \"\\n\".join(emit_module(m)) + \"\\n\"\n"
         "    fo = open(outpath, \"w\")",
         "    t2d: float = time.perf_counter()\n"
@@ -127,7 +129,7 @@ INSTR_PATCHES = [
     ),
 ]
 
-# 插桩版输出行（用户态各相，单位 us；read_us 之外都在 t0..t3 区间内）
+# Instrumented output line (user-space phases, microseconds; all except read_us are within t0..t3)
 PROF_KEYS = ("read_us", "frontend_us", "lower_us", "irwrite_us", "irparse_us",
              "asmmeta_us", "asmanalyze_us", "emitmod_us", "joincat_us", "asmwrite_us")
 PROF_RE = re.compile(r"prof ((?:[a-z_]+_us=\d+ ?)+)")
@@ -136,8 +138,8 @@ STATS_RE = re.compile(r"stats parse_us=(\d+) lower_us=(\d+) emit_us=(\d+) total_
 
 def clean_env(extra=None):
     env = pp.clean_env()
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本工具的插桩透明/相级（irwrite）/
-    # 批处理判据都要读 .ir，显式开契约模式（A/B 用 ir_handoff_probe 的变体 env）。
+    # Production default A2 (CANON_IR_TEXT=0) does not write .ir; this tool's instrumentation transparency,
+    # phase (irwrite), and batch criteria all need .ir, so explicitly enable contract mode (A/B uses ir_handoff_probe variant env).
     env["CANON_IR_TEXT"] = "1"
     if extra:
         env.update(extra)
@@ -145,7 +147,7 @@ def clean_env(extra=None):
 
 
 def reset_tmp(wp):
-    """清 <work>/tmp：共享机 /tmp 有 user quota，长跑前把上一轮的临时产物清掉。"""
+    """Clear <work>/tmp: shared hosts have a /tmp user quota; clear the previous run's temp output before long runs."""
     shutil.rmtree(wp["tmp"], ignore_errors=True)
     os.makedirs(wp["tmp"], exist_ok=True)
 
@@ -154,7 +156,7 @@ _DEVNULL = None
 
 
 def spawn_ms(cmd, env=None, err_file=None):
-    """跑一次（stdout 丢弃；stderr 丢到 err_file 或 null），返回 (墙钟 ms, rc, stderr 文本)。"""
+    """Run once (stdout discarded; stderr to err_file or null), returning (wall ms, rc, stderr text)."""
     global _DEVNULL
     if _DEVNULL is None:
         _DEVNULL = open(os.devnull, "wb")
@@ -175,7 +177,7 @@ def spawn_ms(cmd, env=None, err_file=None):
 
 
 def timed_min(cmd, reps, env=None, err_file=None):
-    """跑 reps 次取最小墙钟；返回 (min_ms, 该次 stderr 文本, 首非零 rc 或 0)。"""
+    """Run reps times and take the minimum wall time; returns (min_ms, that run's stderr text, first nonzero rc or 0)."""
     best = None
     best_err = ""
     rc_nz = 0
@@ -201,7 +203,7 @@ def parse_phases(err):
 
 
 def startup_floor(binp, env, reps):
-    """进程启动+退出地板：无参调用（driver 打 usage 后 rc=2），取 reps 次最小墙钟。"""
+    """Process start+exit floor: no-arg invocation (driver prints usage then rc=2), minimum wall time over reps runs."""
     ms, _, _ = timed_min([binp], max(25, reps), env)
     return ms
 
@@ -248,7 +250,7 @@ def cmd_build(args):
     pp.say("[build] pa_bin_prof（插桩）")
     doc["pa_bin_prof"] = build_bin(stage0, prof_l5, os.path.join(wp["bin"], "pa_bin_prof"),
                                    os.path.join(wp["work"], "cache", "prof"))
-    # 插桩透明性：同输入下 asm / .ir 必须逐字节相同
+    # Instrumentation transparency: asm / .ir must be byte-identical for the same input
     verify = sorted(glob.glob(os.path.join(ASM_CASES, "*.py")))[:args.verify_cases]
     plain = os.path.join(wp["bin"], "pa_bin")
     prof = os.path.join(wp["bin"], "pa_bin_prof")
@@ -272,10 +274,11 @@ def cmd_build(args):
 
 
 def select_corpus(args, wp, mode="profile"):
-    """返回 [(label, path)]。
+    """Return [(label, path)].
 
-    profile：run 语料先做接受性扫描，按 stride 抽 --run-sample 个 accepted 例（相位/对照）。
-    batch：run 语料用**全量**（含未支持例，测失败路径的批处理行为；accepted 子集用于逐字节校验）。
+    profile: scan the run corpus for acceptance first, then sample --run-sample accepted cases by stride (phases/comparison).
+    batch: use the **full** run corpus (including unsupported cases, to measure batch behavior on failure paths;
+           the accepted subset is used for byte-for-byte verification).
     """
     corpus = args.corpus
     if corpus == "all":
@@ -335,7 +338,7 @@ def phase_row(label, src, i, args, wp, env, err_file):
     best = dict(wall=None, prof=None, o0=None, o2=None)
     best_us = None
     best_err = ""
-    # 每轮交错 pa / pa_prof / stage0 -O0 / stage0 -O2，让共享机负载漂移对四者同向
+    # Interleave pa / pa_prof / reference -O0 / reference -O2 each round so shared-host load drift affects all four similarly
     reps = max(1, args.reps)
     for _ in range(reps):
         ms, rc, err = spawn_ms([pa, "canonical", src, outp], env)
@@ -363,7 +366,7 @@ def phase_row(label, src, i, args, wp, env, err_file):
 
 
 def summarize(rows, startup_ms):
-    """语料级汇总：各相 worker 时间总和（min 口径）与占比。"""
+    """Corpus-level summary: per-phase worker time sums (min-based) and shares."""
     tot = {k: 0 for k in PROF_KEYS}
     wall = 0.0
     n = 0
@@ -395,7 +398,7 @@ def cmd_profile(args):
     for p in (pa, prof):
         if not (os.path.isfile(p) and os.access(p, os.X_OK)):
             pp.die("二进制不存在：" + p + "（先跑 build 或给 --pa/--pa-prof）")
-    # 进程启动+退出地板：无参调用（driver 打印 usage 后 rc=2）。
+    # Process start+exit floor: no-arg invocation (driver prints usage then rc=2).
     startup_ms = startup_floor(pa, env, args.reps)
     cases = select_corpus(args, wp, mode="profile")
     pp.say("[profile] " + str(len(cases)) + " 例；reps=" + str(args.reps) +
@@ -465,7 +468,7 @@ def bash_single_corpus(binp, outdir, files, script):
 
 
 def batch_group(pa, label, files, args, env, tmp, script):
-    """单个语料的 batch vs 逐文件 CLI A/B（交替顺序、min 口径）+ 逐字节校验。"""
+    """Batch vs per-file CLI A/B for one corpus (alternating order, min-based) + byte-for-byte verification."""
     single_dir = os.path.join(tmp, label, "single")
     batch_dir = os.path.join(tmp, label, "batch")
     for d in (single_dir, batch_dir):
@@ -528,14 +531,14 @@ def cmd_batch(args):
     startup_ms = startup_floor(pa, env, args.reps)
     cases = select_corpus(args, wp, mode="batch")
     files = [src for (lab, src) in cases]
-    # batch 模式探测
+    # batch mode probe
     probe_dir = os.path.join(wp["tmp"], "batch_probe")
     shutil.rmtree(probe_dir, ignore_errors=True)
     os.makedirs(probe_dir)
     probe_out = os.path.join(probe_dir, "0.s")
     rc_probe = pp.run([pa, "batch", files[0], probe_out], env=env)[0]
-    # 旧 L5 driver 不认 batch：会把 "batch" 当 src 路径并因未知参数 rc=2；
-    # 新 driver 对（可能不被支持的）单例返回 0/1，因此 rc==2 即不支持。
+    # Old L5 drivers do not know batch: they treat "batch" as the src path and exit rc=2 on unknown option;
+    # new drivers return 0/1 for a (possibly unsupported) single case, so rc==2 means unsupported.
     if rc_probe == 2:
         pp.die("pa_bin 不支持 batch 模式（rc=2）；需用含 batch driver 的 L5 构建")
     tmp = os.path.join(wp["tmp"], "batch")

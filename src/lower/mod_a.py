@@ -1,21 +1,17 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_mod_a.py —— selfhost/lower_mod.py 尾段（行限再切，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_mod.py → lower_mod_a.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def insert_fn_mark(f: IrFn, line: int) -> None:
     r0: Rec = rec_mark(f.fn_mark, line)
     f.blocks[0].insts.insert(0, r0)
 
 def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
-    # 方法体：self 是第一个形参（类型=类名，借用），其余与顶层函数同口径。
+    # Method body: self is the first param (type = class name, borrowed); rest matches top-level functions.
     n: Node = ci.method_defs[j]
     label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
     f: IrFn = IrFn(fi, label, ci.body_plans[j].return_type)
     f.is_method = 1
     state: list[int] = []
     if m.lower_count > 0:
-        # Method entry marks inherit the preceding method’s final line.
+        # Method entry marks inherit the preceding method's final line.
         # Keep a class together; the enclosing class statement resets it.
         if cls_find(m.imports, ci.name) % m.lower_count != m.lower_rank:
             lower_skip_fn(m, f)
@@ -25,7 +21,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         lower_restore_body(m, f)
         return
     m.funcs.append(f)
-    # qdebt：同 compile_fn，接管 ctor 泄漏的 release 站点。
+    # Same as compile_fn: adopt leaked release sites from the ctor.
     consume_leaks(m, f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
@@ -61,9 +57,9 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
             e_return(m, f, rv_imp)
         else:
             e_return(m, f, -1)
-    # 判据：函数结束时 rc_pushes>0 就保留入口 mark（erase_mark 只在
-    # rc_pushes==0 时删）；提前 raise 的方法没有 fall-through cleanup，但 push
-    # 过的临时值仍需要入口水位 mark。
+    # Criterion: keep the entry mark when rc_pushes>0 at function end (erase_mark
+    # only drops it when rc_pushes==0); early-raise methods have no fall-through
+    # cleanup, but pushed temporaries still need the entry watermark mark.
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         insert_fn_mark(f, entry_line)
     guard_locals(m, f)
@@ -71,10 +67,10 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         lower_end_packet(m, state)
     py_scope_leave(m.imports)
 
-# ── cov-class：字段默认值 / 隐式字段遮蔽类属性 / 类体求值 ─────────────
+# Field defaults / implicit fields shadowing class attrs / class body evaluation.
 def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:
-    # 字面量默认值直接发射（字面量常量：**不改 cur_line**，构造点/
-    # ctor 的行号注释保持当前语句行）。
+    # Emit literal defaults directly (literal constants leave cur_line unchanged;
+    # the construction/ctor line comment keeps the current statement line).
     inner: str = const_inner(node.head)
     if inner == "None":
         return e_const_none(m, f)
@@ -93,9 +89,10 @@ def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:
     return e_const_int(m, f, int(inner))
 
 def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
-    # 构造降级 / 构造包装：基类链 root→derived，按每个
-    # 声明类的自有字段序打默认值。字面量默认值在构造点/ctor 重算（const 直接
-    # 发射）；非字面量读声明类类体求值那份（__pyadamas$cbv$<Decl>$<field>）。
+    # Ctor lowering / ctor wrapper: base chain root->derived, emit defaults in each
+    # declaring class's own field order. Literal defaults are recomputed at the
+    # construction point/ctor (emit const); non-literals read the declaring class
+    # body-evaluation global (__pyadamas$cbv$<Decl>$<field>).
     chain: list[int] = []
     k: int = ci.cid
     while k >= 0:
@@ -129,8 +126,9 @@ def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
         i -= 1
 
 def gen_shadow_fields(m: IrMod, f: IrFn, ci: Cls, obj: int) -> None:
-    # 隐式字段遮蔽了同名类属性（方法里写 self.x = ...，x 是类属性）：构造时先
-    # 把类属性当前值拷进字段（构造降级同口径；只在本模块构造点）。
+    # An implicit field shadows a same-named class attribute (self.x = ... where x
+    # is a class attr): at construction copy the current class attr value into the
+    # field (same as ctor lowering; only at this module's construction points).
     chain: list[int] = []
     k: int = ci.cid
     while k >= 0:
@@ -154,12 +152,13 @@ def gen_shadow_fields(m: IrMod, f: IrFn, ci: Cls, obj: int) -> None:
         i -= 1
 
 
-# ──自定义方法装饰器（mkind=9）的类定义点应用 ────────────────────
-# 类体求值时从下到上真实调用装饰器链，结果存 __pa_cattr_<C>_<m>（类型在
-# fill_class_deco_tys 里按装饰器返回类型链算出）；vtable 槽改指向一个转发
-# trampoline：trampoline 按原方法签名收参，转去间接调用类属性里的包装函数。
-# 这样普通调用/绑定方法/dunder 分派/构造器都沿用既有 vtable 路径，装饰器
-# 的副作用与包装语义不被绕过（不是把方法体直接内联）。
+# Custom method decorators (mkind=9) applied at class definition time: class body
+# evaluation calls the decorator chain bottom-up and stores the result in
+# __pa_cattr_<C>_<m> (type computed in fill_class_deco_tys from the decorator
+# return-type chain); the vtable slot points to a forwarding trampoline that takes
+# the original signature and calls the wrapper in the class attribute, so plain
+# calls / bound methods / dunder dispatch / ctors keep decorator side effects and
+# wrapper semantics (this is not inlining the method body).
 def deco_cattr_name(ci: Cls, j: int) -> str:
     return "__pa_cattr_" + ci.name + "_" + ci.methods[j]
 
@@ -172,8 +171,9 @@ def deco_cattr_g(m: IrMod, ci: Cls, j: int) -> int:
 
 
 def deco_ret_ty(m: IrMod, env: Env, dec: Node) -> str:
-    # 装饰器表达式的值类型 = func(参数...) -> 包装后函数类型；应用结果类型是
-    # 该函数类型的返回段（typecheck 的同一口径）。unknown 保持 unknown。
+    # Decorator expression value type = func(params...) -> wrapped function type;
+    # the applied result type is that function type's return part (same as
+    # typecheck). unknown stays unknown.
     dty: str = expr_type(m, env, dec)
     if dty == "unknown":
         return "unknown"
@@ -184,8 +184,9 @@ def deco_ret_ty(m: IrMod, env: Env, dec: Node) -> str:
 
 
 def fill_class_deco_tys(m: IrMod, env: Env) -> None:
-    # 在所有函数签名/全局类型定稿之后、任何方法体降级之前调用：算出每个自定义
-    # 装饰器方法的最终类属性类型（方法体里引用它时类型必须已知）。
+    # Called after all function signatures/global types are final and before any
+    # method body is lowered: compute the final class attribute type of each
+    # custom-decorated method (method bodies referencing it need the type known).
     ci: int = 0
     while ci < len(m.imports.registry.items):
         cl: Cls = m.imports.registry.items[ci]
@@ -212,9 +213,10 @@ def fill_class_deco_tys(m: IrMod, env: Env) -> None:
 
 
 def compile_deco_method_trampoline(m: IrMod, ci: Cls, j: int) -> int:
-    # 转发函数：签名/形参类型与声明方法一致；调用 __pa_cattr_<C>_<m> 里的
-    # 包装函数（首参仍是 self）。cattr 类型已知时按该签名 coerce 实参；类型
-    # unknown 时按动态调用口径转发（float 形参未建模则 fail-closed）。
+    # Forwarding function: signature/param types match the declared method; calls
+    # the wrapper function in __pa_cattr_<C>_<m> (first param is still self).
+    # When the cattr type is known, coerce args to that signature; unknown falls
+    # back to dynamic-call forwarding (float params unmodeled -> fail-closed).
     idx: int = len(m.funcs)
     mn: str = ci.methods[j]
     dty: str = ci.method_deco_tys[j]
@@ -232,8 +234,9 @@ def compile_deco_method_trampoline(m: IrMod, ci: Cls, j: int) -> int:
             if pt[k0] == IR_FLOAT:
                 unsup("decorated method with float arg under unknown decorator: " + mn)
             k0 += 1
-    # 名字必须保持 asm_data.ir_method_name_opt 的「Cls_method_数字」形状，
-    # 否则类元数据会把 trampoline 的槽算成无名方法（vtable/method 数不匹配）。
+    # The name must keep the "Cls_method_<num>" shape of asm_data.ir_method_name_opt,
+    # or class metadata counts the trampoline slot as an unnamed method
+    # (vtable/method count mismatch).
     f: IrFn = IrFn(idx, ci.name + "_" + mn + "_" + str(idx), ret)
     m.funcs.append(f)
     fn_new_block(f, "entry")
@@ -264,7 +267,8 @@ def compile_deco_method_trampoline(m: IrMod, ci: Cls, j: int) -> int:
 
 
 def gen_method_deco(m: IrMod, f: IrFn, env: Env, ci: Cls, j: int) -> None:
-    # 类体求值点：原方法函数值 -> 从下到上应用装饰器链 -> 存 cattr 全局。
+    # Class body evaluation point: original method function value -> apply the
+    # decorator chain bottom-up -> store the cattr global.
     mn: str = ci.methods[j]
     base: str = ty_func(ci.method_ptys[j], ci.method_rets[j])
     cur: str = "__pyadamas$deco$" + ci.name + "$" + mn
@@ -296,10 +300,12 @@ def gen_method_deco(m: IrMod, f: IrFn, env: Env, ci: Cls, j: int) -> None:
 
 
 def cls_body_alias(scope_ctx: PyImportContext, ci: Cls, anm: str, aj: int) -> None:
-    # 类体方法别名的第二个方法槽（CPython 的类体是顺序求值：def 当场绑定
-    # 名字，别名只是同一个函数对象的第二个名字）。别名与源方法共享 def/签名/种类
-    # 与 ABI 元信息；槽号独立分配，vtable 指向同一份实现（编译期复制实现体）。
-    # 自定义装饰器链的结果在类体内是运行期值，别名暂不建模 → fail-closed。
+    # Second method slot for a class-body method alias (CPython class bodies
+    # evaluate sequentially: def binds the name immediately, the alias is just a
+    # second name for the same function object). The alias shares def/signature/
+    # kind/ABI metadata with the source method; own slot number, same vtable target
+    # (body copied at compile time). Custom decorator chain results are runtime
+    # values in the class body, so aliases of those are unmodeled -> fail-closed.
     kd: int = ci.method_kinds[aj]
     if kd == 9:
         unsup("alias of custom-decorated method")
@@ -324,22 +330,24 @@ def cls_body_alias(scope_ctx: PyImportContext, ci: Cls, anm: str, aj: int) -> No
 
 
 def cls_alias_slot(ci: Cls, nm: str) -> bool:
-    # 类体赋值目标是否是 prescan 建好的方法别名槽（类体求值点跳过该条 IR）。
+    # Whether a class body assignment target is a prescan method alias slot
+    # (the class body evaluation point skips that IR).
     j0: int = cls_method_find(ci, nm)
     if j0 >= 0 and j0 < len(ci.method_flags) and ci.method_flags[j0].is_alias:
         return True
     return False
 
 def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
-    # 类体语句在类定义点求值（类降级的类体值与属性设计）：
-    # 带标注赋值 = 字段默认值（存 cbv 全局）；无标注赋值 = 类属性（存 cattr 全局）。
+    # Class body statements evaluate at the class definition point: annotated
+    # assignment = field default (stored in a cbv global); plain assignment =
+    # class attribute (stored in a cattr global).
     bs: list[Node] = grp(n, "body:")
     cb_reset(m)
     j: int = 0
     while j < len(bs):
         b: Node = bs[j]
         if b.kind == "FUNCDEF":
-            # 自定义装饰器方法在类体求值点真实应用装饰器链。
+            # Custom-decorated method: apply the decorator chain at the class body evaluation point.
             mnf: str = head_args(b.head)
             jf: int = cls_method_find(ci, mnf)
             if jf >= 0 and b.line > 0:
@@ -386,16 +394,16 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
             tgs2: list[Node] = grp(b, "target:")
             vals2: list[Node] = grp(b, "value:")
             nm2: str = head_args(tgs2[0].head)
-            # 类体方法别名（prescan 已建成第二个方法槽）→ 求值点不发 IR。
+            # Class body method alias (prescan already created the second method slot) -> the evaluation point emits no IR.
             if cls_alias_slot(ci, nm2):
                 j += 1
                 continue
-            # cov-class：双下划线类变量（__slots__ 等）按模块级语句降级
-            # （类降级：不是类属性时直接降级该语句，无语句 mark）。
+            # Double-underscore class variables (__slots__ etc.) lower as module-level
+            # statements (not a class attribute -> lower the statement directly, no stmt mark).
             if (nm2.startswith("__") and len(nm2) > 3 and
                     nm2[len(nm2) - 2:len(nm2)] == "__" and nm2 != "__match_args__"):
                 if gfind(m, nm2) < 0:
-                    # 类体里的模块级赋值在降级时按值类型建模块全局。
+                    # Module-level assignment in a class body creates a module global by value type when lowered.
                     gadd(m, nm2, expr_type(m, env, vals2[0]))
                 gen_stmt(m, f, env, b)
                 j += 1
@@ -403,9 +411,9 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
             vt2: str = expr_type(m, env, vals2[0])
             v2: int = gen_expr(m, f, env, vals2[0])
             if ci.is_enum == 1:
-                # 枚举成员的类体求值 = 构造成员对象（name/value 字段）
-                # 并存进类属性全局（is_enum 分支：
-                # obj.new + 写 value/name 字段槽 + class_attr_store）。
+                # Enum member class body evaluation = build the member object (name/value
+                # fields) and store it in the class attribute global (is_enum branch:
+                # obj.new + write value/name field slots + class_attr_store).
                 v2 = enum_member_build(m, f, ci, nm2)
                 vt2 = ci.name
             cls_cattr_store(m, f, ci, nm2, v2, vt2)
@@ -419,12 +427,12 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
 
 
 def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
-    # __pa_new_<C>：obj.new → 字段默认值 → vcall __init__ → 返回实例。
+    # __pa_new_<C>: obj.new -> field defaults -> vcall __init__ -> return the instance.
     fidx: int = len(m.funcs)
     fty: str = ""
     if len(ci.init_meta) > 0:
-        # T-COV B12：带默认值/仅关键字/*args/**kwargs 的 __init__ →
-        # 全局类型文本带 =?/*/** 标记（调用签名的类型名口径）。
+        # __init__ with defaults / keyword-only / *args / **kwargs -> the global type
+        # text carries =?/*/** markers (call signature type-name convention).
         fty = meth_fty(m.imports, ci.init_ptys, ci.init_meta, IR_NONE)
     else:
         fty = ty_func(ci.init_ptys, IR_NONE)
@@ -441,11 +449,11 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
         f.param_ty.append(ci.init_ptys[i])
         i += 1
     f.fn_mark = fn_alloc(f)
-    # ctor 的形参只用于 obj.new/vcall，从不写槽 → 全按只读形参（空洞）。
+    # Ctor params are only used for obj.new/vcall, never stored to slots -> treat all as read-only params (holes).
     emit_param_prolog(m, f)
     obj: int = e_obj_new(m, f, ci)
-    # cov-class：字段默认值（基类链 root→derived 顺序；
-    # 构造包装同口径）。字面量重算，非字面量读类体求值那份。
+    # Field defaults (base chain root->derived order; same as ctor wrapper).
+    # Literals recomputed, non-literals read the class body evaluation global.
     gen_field_defaults(m, f, ci, obj, Env())
     args: list[int] = [obj]
     i = 0
@@ -459,19 +467,20 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     if f.rc_pushes > 0 and f.fn_mark >= 0:
         rc_cleanup(m, f, f.fn_mark)
         f.fn_mark_used = 1
-    # qdebt：构造包装不 fixup → 站点泄漏给下一个函数。
+    # The ctor wrapper does not fixup -> the site leaks to the next function.
     leak_early_site(m, f)
     release_heap_slots(m, f)
     e_return(m, f, obj)
     if f.fn_mark_used == 1:
         insert_fn_mark(f, entry_line)
     ci.ctor_fidx = fidx
-    # 隐藏全局：__new 包装函数值 + 类对象槽（顺序：先 __new 后 __class）。
+    # Hidden globals: __new wrapper function value + class object slot (order: __new before __class).
     ngi: int = gadd(m, "__pyadamas$new$" + ci.name, fty)
     fv: int = e_func_addr(m, fmain, fidx, fty)
     store_global(m, fmain, ngi, fv)
-    # 类对象全局不在此处建（在类体求值之后才创建，隐藏全局顺序
-    # 影响 IR 逐字节：类属性全局必须排在 __pyadamas$class$ 之前）。
+    # The class object global is not created here (only after class body evaluation;
+    # hidden global order affects IR byte-for-byte: class attribute globals must
+    # come before __pyadamas$class$).
 
 
 def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
@@ -483,19 +492,21 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if ci.ctor_fidx >= 0:
         unsup("duplicate class definition: " + nm)
     if ci.is_exc == 1:
-        # cover2：平自定义异常类 = 只登记父子名（
-        # 早退分支：无 vtable 实例布局、无类对象、无 ctor 包装）。
+        # Plain custom exception class = only register parent/child names
+        # (early-return branch: no vtable instance layout, no class object, no ctor wrapper).
         ns: int = e_const_str(m, f, intern_str(m, exc_local_key(m, ci.name)))
         ps: int = e_const_str(m, f, intern_str(m, ci.exc_parent))
         e_call_rt_void(m, f, "pa_exc_register", [ns, ps])
         if ci.rich == 0:
             return
-        # R-COV：富异常继续走普通类布局（方法/vtable/类元数据）；不建 ctor
-        # 包装与类对象单例（entry 模块且类值未使用时的形态）。
-    # cover2：单继承——vtable 先继承基类（基类 classdef 已先降级完），
-    # 继承来的 __init__ 直接调用目标 = 声明类的实现。
-    # T-COV B05：多继承按 MRO 序合并各基类 vtable（槽按方法名全局分配，
-    # MRO 前者胜；无 adjustor thunk —— 需要移位的形态在 prescan 已拒绝）。
+        # Rich exceptions continue with normal class layout (methods/vtable/class
+        # metadata); no ctor wrapper or class object singleton (shape for the entry
+        # module when the class value is unused).
+    # Single inheritance: the vtable first inherits the base class (base classdef
+    # lowered earlier); inherited __init__ direct-call target = declaring class impl.
+    # Multiple inheritance merges base vtables in MRO order (slots allocated globally
+    # by method name, earlier MRO wins; no adjustor thunks -- prescan rejects shapes
+    # needing slot shifts).
     if len(ci.mro) > 1:
         mi_merge_vtable(m.imports, ci)
     elif ci.base_cid >= 0:
@@ -505,24 +516,24 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             ci.vtable[jb] = b.vtable[jb]
             jb += 1
     if ci.modcls_base_ci >= 0:
-        # 导入基类的方法实现符号先填 ext 槽；本类覆盖稍后清空。
+        # Imported base method implementation symbols fill ext slots first; own overrides clear them later.
         pymodcls_fill_vtable(m.imports, ci)
     mi0: int = cls_lk_find(ci, "__init__")
     if mi0 >= 0:
         oi0: int = ci.lk_owner[mi0]
         if oi0 >= 0 and oi0 != ci.cid:
-            # 继承来的自定义装饰器 __init__ 必须走 vtable 槽（转发
-            # trampoline），构造点不能直调原实现。
+            # Inherited custom-decorated __init__ must go through the vtable slot
+            # (forwarding trampoline); the construction point cannot call the original impl.
             if m.imports.registry.items[oi0].method_kinds[ci.lk_own[mi0]] == METHOD_DECORATED:
                 ci.init_fidx = -1
             else:
                 ci.init_fidx = m.imports.registry.items[oi0].method_fidx[ci.lk_own[mi0]]
-    # 1) 方法体（声明序编译；vtable 槽在编译时填充 → 决定后续 devirt 形态）。
+    # 1) method bodies (compiled in declaration order; vtable slots filled at compile time -> decides later devirt shape).
     j: int = 0
     while j < ci.own_n:
         fi: int = len(m.funcs)
         if ci.method_flags[j].is_generator:
-            # 生成器方法 = resume（fi）+ 创建包装（fi+1）；vtable 槽指向包装。
+            # Generator method = resume (fi) + creation wrapper (fi+1); the vtable slot points to the wrapper.
             wfi2: int = compile_gen_method(m, ci, j, fi)
             ci.method_fidx[j] = wfi2
             if ci.method_kinds[j] == METHOD_DECORATED:
@@ -530,8 +541,8 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             else:
                 ci.vtable[ci.method_slots[j]] = wfi2
         elif method_is_async(ci, j):
-            # B07：async 方法 = resume（fi）+ 创建包装（fi+1）；vtable 槽指向
-            # 包装（类降级：函数体编译返回 cidx=包装下标）。
+            # Async method = resume (fi) + creation wrapper (fi+1); the vtable slot
+            # points to the wrapper (function body compile returns cidx = wrapper index).
             wfi: int = compile_async_method(m, ci, j, fi)
             ci.method_fidx[j] = wfi
             if ci.method_kinds[j] == METHOD_DECORATED:
@@ -546,8 +557,9 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             else:
                 ci.vtable[ci.method_slots[j]] = fi
             if ci.methods[j] == "__init__":
-                # 装饰后的 __init__ 也必须走 vtable 槽（trampoline）；直调
-                # 原实现会静默跳过装饰器（副作用与包装语义都丢失）。
+                # Decorated __init__ must also go through the vtable slot (trampoline);
+                # a direct call to the original impl silently skips the decorator
+                # (both side effects and wrapper semantics lost).
                 if ci.method_kinds[j] == METHOD_DECORATED:
                     ci.init_fidx = -1
                 else:
@@ -560,10 +572,11 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if s0 >= 0 and s0 < len(ci.vtable_ext):
             ci.vtable_ext[s0] = ""
         j += 1
-    # m4-parity：类方法运行期登记：把本类
-    # 声明的普通方法按「限定名.方法名 → 槽」写进运行期动态分派表；FileLike 类
-    # （同时有 read+write 方法面）无条件登记，其余类在 lang_gaps 门控开时登记
-    # （门控关时 asm 逐字节不变）。位置：方法体编译之后、ctor 包装之前。
+    # Runtime registration of class methods: write this class's declared plain
+    # methods into the runtime dynamic dispatch table as "qualified.method -> slot";
+    # FileLike classes (both read and write methods) register unconditionally, other
+    # classes only when the lang_gaps gate is on (asm is byte-identical when off).
+    # Position: after method body compilation, before the ctor wrapper.
     has_read: bool = False
     has_write: bool = False
     jr: int = 0
@@ -587,10 +600,10 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 e_call_rt_void(m, f, "pa_method_register", [qv, mv, sv])
             jr += 1
     if ci.rich == 1 and m.identity.entry == 1:
-        # 富异常类没有 __pa_new 包装/类对象全局（raise 构造点直接 obj.new）。
+        # Rich exception classes have no __pa_new wrapper / class object global (raise construction points use obj.new directly).
         return
-    # cov-class：字段默认值的类体求值隐藏全局先登记（ctor 包装要读它们；
-    # 类降级的预登记循环）。
+    # Register hidden globals for class body evaluation of field defaults first
+    # (the ctor wrapper reads them; pre-registration loop of class lowering).
     jd0: int = 0
     while jd0 < ci.own_field_n:
         if ci.own_defaults[jd0] == 1:
@@ -598,13 +611,13 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                        ci.fields[ci.pre_field_n + jd0])
             gadd(m, gd, ci.field_tys[ci.pre_field_n + jd0])
         jd0 += 1
-    # 2) ctor 包装（同时把 __new 函数值写进主函数当前帧）。
+    # 2) ctor wrapper (also writes the __new function value into the main function's current frame).
     compile_ctor(m, f, ci)
-    # 2.5) 类体语句求值（ctor 之后、类对象创建之前）。
+    # 2.5) class body statement evaluation (after ctor, before class object creation).
     gen_class_body(m, f, env, ci, n)
     if not ci.need_class_obj:
         return
-    # 3) 类对象注册（类定义降级尾段）。
+    # 3) class object registration (tail of class definition lowering).
     fty: str = ""
     if len(ci.init_meta) > 0:
         fty = meth_fty(m.imports, ci.init_ptys, ci.init_meta, IR_NONE)
@@ -620,10 +633,11 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     cty: str = "type[" + ci.name + "]"
     obj: int = e_call_rt(m, f, "pa_class_new", cty, [cidv, ctor, vtable, namev])
     rc_temp_push_borrowed(m, f, obj)
-    # 类体求值后再创建类对象全局，保持隐藏全局的顺序。
-    # P0：有类装饰器时类对象先绑隐藏全局 __pyadamas$classdeco$C（
-    # bind_name_value(hidden) 口径；classdeco 全局先于 class 全局登记），装饰器链
-    # 结果最后由 gen_class_decos 存 __pyadamas$class$C。
+    # Create the class object global after class body evaluation to keep hidden global order.
+    # With class decorators the class object first binds the hidden global
+    # __pyadamas$classdeco$C (bind_name_value(hidden) convention; classdeco global
+    # registered before class global); gen_class_decos stores the decorator chain
+    # result into __pyadamas$class$C at the end.
     gci: int = -1
     if len(ci.dec_nodes) > 0:
         gdi: int = gadd(m, "__pyadamas$classdeco$" + ci.name, "unknown")
@@ -635,12 +649,12 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             unsup("class global missing: " + ci.name)
         store_global(m, f, gci, obj)
 
-# ── 模块级全局扫描（全局提升 / scan_globals）──────────────
+# Module-level global scan (global promotion / scan_globals).
 def scan_add_name(tg: Node, out: list[str]) -> None:
     scan_add_target(tg, out)
 
 def scan_add_str(out: list[str], nm: str) -> None:
-    # 网关：from-import 绑定名占模块级全局槽（全局提升同口径）。
+    # from-import binding names occupy a module-level global slot (same as global promotion).
     for item in out:
         if item == nm:
             return
@@ -682,9 +696,9 @@ def scan_globals(m: IrMod, stmts: list[Node], out: list[str], hout: list[str]) -
             if og2:
                 scan_globals(m, og2, out, hout)
         elif k == "TRY":
-            # 全局提升：模块级 try 的 except-as 绑定名也占
-            # 一个模块级全局槽（IR 类型 unknown），且其顺序在 try.body 的
-            # 名字之后、orelse/finalbody 之前。handler 体同样扫。
+            # Global promotion: module-level try except-as binding names also occupy
+            # a module-level global slot (IR type unknown), ordered after try.body
+            # names and before orelse/finalbody. Handler bodies are scanned too.
             scan_globals(m, grp(st, "body:"), out, hout)
             j = 0
             while j < len(st.groups):
@@ -701,7 +715,7 @@ def scan_globals(m: IrMod, stmts: list[Node], out: list[str], hout: list[str]) -
             if fin:
                 scan_globals(m, fin, out, hout)
         elif k == "WITH":
-            # with ... as x 的目标名占模块级全局槽，然后扫 with.body。
+            # with ... as x target names occupy module-level global slots, then scan with.body.
             j = 0
             while j < len(st.labels):
                 scan_add_str(out, st.labels[j])
@@ -735,14 +749,14 @@ def scan_globals(m: IrMod, stmts: list[Node], out: list[str], hout: list[str]) -
             if not foundc:
                 out.append(nmc)
         elif k == "LEAF" and st.head[0:7] == "Import ":
-            # 网关：native 模块 import 只是名字声明，不产生全局名
-            # （IR 的 globals 表也只有 __name__/__file__/用户全局）。
-            # 非 native 模块在 mod_scan_imports 里 fail-closed。
+            # native module import is only a name declaration and produces no global
+            # name (the IR globals table only has __name__/__file__/user globals).
+            # Non-native modules fail closed in mod_scan_imports.
             pass
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # 网关：可建模的 from-import 绑定名占模块级全局槽（
-            # 全局提升同口径）；未建模成员不进 globals，留给 gen_stmt
-            # 在语句顺序处 fail-closed（保持首错口径）。
+            # Modeled from-import binding names occupy module-level global slots
+            # (same as global promotion); unmodeled members do not enter globals and
+            # are left to gen_stmt to fail closed in statement order (first-error order).
             labs: list[str] = st.imp_names if len(st.imp_names) == len(st.labels) else st.labels
             j: int = 0
             while j < len(labs):
@@ -753,8 +767,8 @@ def scan_globals(m: IrMod, stmts: list[Node], out: list[str], hout: list[str]) -
                         k2 += 1
                     j += 1
                     continue
-                # native 成员表优先；纯 Python 模块 from-import 绑定按
-                # 模块接口类型占全局槽（全局提升同口径）。
+                # native member table first; pure Python module from-import bindings
+                # occupy the global slot with the module interface type (same as global promotion).
                 gty_f: str = mod_glob_ty(imports_ctx, labs[j])
                 if gty_f == "":
                     gty_f = pymod_from_ty(imports_ctx, labs[j])

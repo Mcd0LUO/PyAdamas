@@ -1,9 +1,5 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_mod.py ——语句降级（try/for/函数/类/全局扫描；从原 lower_mod.py 切出第一段）。
-# 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ── B06：类对象值模型（stage0 need_class_obj / ClassObj 值面）──────────
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Class object value model.
 def cls_val_used_list(ns: list[Node], cname: str) -> int:
     i: int = 0
     while i < len(ns):
@@ -14,8 +10,8 @@ def cls_val_used_list(ns: list[Node], cname: str) -> int:
 
 
 def cls_val_used(n: Node, cname: str) -> int:
-    # 类名在**值位置**出现 = stage0 typecheck 的 value_used（need_class_obj）。
-    # 跳过注解组（类型注解里的类名不是值）与 class 的基类表（cls_used_as_base 口径）。
+    # Class name appearing in a value position (value_used / need_class_obj).
+    # Skip annotation groups (a class name in a type annotation is not a value) and class base lists.
     if n.kind == "LEAF" and n.head == "Name(" + cname + ")":
         return 1
     if len(n.dec_exprs) > 0 and cls_val_used_list(n.dec_exprs, cname) == 1:
@@ -35,8 +31,8 @@ def cls_val_used(n: Node, cname: str) -> int:
 
 
 def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # 类装饰器：stage0 class_lower 的 need_class_obj 分支——类对象构造后按
-    # 从下到上顺序调用装饰器，结果经隐藏全局 __pyadamas$classdeco$C 回写类值。
+    # Class decorators: after the class object is constructed, call decorators bottom-up and write
+    # the result back to the class value via the hidden global __pyadamas$classdeco$C.
     cn: str = head_args(n.head)
     ci0: int = cls_find(m.imports, cn)
     if ci0 < 0 or len(m.imports.registry.items[ci0].dec_nodes) == 0:
@@ -55,15 +51,15 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             dnm = head_args(dn.head)
             fi = fn_find(m, dnm)
         if fi <= 0:
-            # from-import 的模块函数作类装饰器（`@unique`；stage0
-            # class_lower：装饰器求值后按「一个实参 = 类对象」调用）。
+            # from-imported module function as class decorator (`@unique`): evaluate then call with
+            # one argument (the class object).
             fr0: PySymbolBinding = pymod_from_row(m.imports, dnm)
             if fr0.kind == 1:
                 val = pymod_deco_call(m, f, fr0, dgi)
                 i -= 1
                 continue
             unsup("class decorator must be a module-level function")
-        # stage0 逐个求值装饰器表达式（加载函数值；call.direct 后该 vreg 不再用）。
+        # Evaluate each decorator expression (loads the function value; the vreg is dead after call.direct).
         gen_expr(m, f, env, dn)
         arg0: int = e_load_global(m, f, dgi, "unknown")
         rty: str = "unknown"
@@ -74,8 +70,8 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         store_global_src(m, f, dgi, res, "unknown")
         val = res
         i -= 1
-    # P0：装饰器链结果存类全局（stage0 store_global 口径：unknown 源走
-    # rc_inc_unknown/rc_dec_unknown；class 全局此时才登记，全局编号顺序同 stage0）。
+    # Store the decorator chain result in the class global (unknown source uses rc_inc_unknown/
+    # rc_dec_unknown; the class global is registered only here, keeping global numbering order).
     rc_inc_unknown(m, f, val)
     cgi: int = gadd(m, "__pyadamas$class$" + cn, "type[" + cn + "]")
     oldv: int = e_load_global(m, f, cgi, "type[" + cn + "]")
@@ -84,8 +80,8 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 
 
 def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
-    # B06：表达式静态类型是类对象值（type[C]）时返回该文本；否则 ""。
-    # 名字、元组下标（如 sys.exc_info()[0]）均可能得到已知类对象。
+    # When the expression's static type is a class object value (type[C]), return that text; else "".
+    # Names and tuple subscripts (e.g. sys.exc_info()[0]) may yield a known class object.
     if n.head == "Subscript":
         item_ty: str = expr_type(m, env, n)
         if item_ty.startswith("type["):
@@ -112,7 +108,7 @@ def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def class_ref_name(m: IrMod, env: Env, n: Node) -> str:
-    # B06：issubclass 目标的用户类名（静态类名或类对象值）；"" = 非用户类。
+    # User class name for an issubclass target (static class name or class object value); "" = not a user class.
     if is_name_expr(n):
         nm: str = head_args(n.head)
         if cls_find(m.imports, nm) >= 0:
@@ -124,7 +120,7 @@ def class_ref_name(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # 先为语句分配 mark 寄存器；只有临时栈净增时才保留 mark 和清理指令。
+    # Allocate a statement mark register first; keep the mark and cleanup only if the temp stack grew.
     m.cur_line = n.line
     m.expr_line = n.line
     if f.is_coro == 1:
@@ -140,8 +136,8 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     r: Rec = rec_mark(mark_v, n.line)
     f.blocks[blk0].insts.insert(pos0, r)
     if fn_term(f):
-        # 终止语句（return/break）：cleanup 由 return 路径的 fn_mark 兜底，
-        # 语句 mark 指令仍保留（stage0 stmt() 同口径）。
+        # Terminating statement (return/break): cleanup is handled by the return path's fn_mark;
+        # the statement mark instruction is still kept.
         return
     rc_cleanup(m, f, mark_v)
 
@@ -165,18 +161,17 @@ def is_int_const_leaf(n: Node) -> bool:
     return True
 
 def is_neg_int_const_leaf(n: Node) -> bool:
-    # B02：-整型字面量（stage0 的 UnaryOp(USub) 形态）：期望定宽时 un.neg
-    # 取期望宽度发射（456 的 `d: i16 = -12345` 口径）。
+    # Negative integer literal (UnaryOp(USub)): when a fixed width is expected, un.neg emits at that
+    # width (e.g. `d: i16 = -12345`).
     if n.kind == "BIN" and n.head[0:8] == "UnaryOp(" and len(n.kids) == 1:
         if head_args(n.head) == "-" and is_int_const_leaf(n.kids[0]):
             return True
     return False
 
 def is_big_typed_lit(n: Node) -> bool:
-    # stage0 accept_literal_into 目标 Big 的形态：普通整型字面量，或一元 +/- 的
-    # 整型字面量（一元节点被定型为 big、操作数仍是 int）。
-    # T-COV：u64 大字面量（如 2**63）在 big 标注下也是 typed literal
-    # （stage0 按无符号值改写为 CK::Big → const.big）。
+    # Shapes accepted into a Big target: a plain integer literal, or a unary +/- integer literal
+    # (the unary node is typed big while the operand stays int). Large u64 literals (e.g. 2**63) under
+    # a big annotation are typed literals too (rewritten as const.big).
     if is_int_const_leaf(n):
         return True
     if is_u64_const_leaf(n):
@@ -189,7 +184,7 @@ def is_big_typed_lit(n: Node) -> bool:
     return False
 
 def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
-    # stage0 typed_literal：空 list 字面量按标注构造（list.new{} ; list[T]）。
+    # Typed literal: an empty list literal is constructed per annotation (list.new{} ; list[T]).
     v: int = e_list_new(m, f, [], want)
     rc_temp_push(m, f, v)
     return v
@@ -206,11 +201,11 @@ def boxed_list_literal(n: Node, src: str, dst: str) -> bool:
 
 
 def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, strict: int) -> int:
-    # 带注解的列表赋值：
-    # 非空 list 字面量在「目标存储类型与字面量同容器种类」时按 want 构造：
-    # 元素按 want 的元素类型 coerce，容器类型用 want（不是字面量自身推出的类型）。
-    # 典型：`h: list = [1, 2]` 的 want=list[unknown]（裸 list 注解的洞），
-    # 元素 int→unknown 是直通；`x: list[float] = [1, 2]` 元素 int→float 发 convert。
+    # Annotated list assignment: a non-empty list literal is constructed with want when the target
+    # storage type and literal share the same container kind; elements coerce to want's element type
+    # and the container type is want (not the literal's inferred type). E.g. `h: list = [1, 2]` has
+    # want=list[unknown] (bare list hole) so int -> unknown passes through; `x: list[float] = [1, 2]`
+    # emits a convert for int -> float.
     et: str = want[5:len(want) - 1]
     vals: list[int] = []
     fresh_vals: list[int] = []
@@ -229,18 +224,18 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, stri
             ev = gen_expr(m, f, env, n.kids[i])
         rty: str = et
         if et == "unknown":
-            # stage0 coerce(x, unknown)：float→unknown 要 CPYFLOAT 装盒（push_temp
-            # any_heap = 保守 temp + fresh，容器构造 take 走这份引用）；0.953：
-            # None/bool 走规范单例盒；其余是机器字直通，vreg 的静态类型保持
-            # 元素原类型。
+            # coerce(x, unknown): float -> unknown boxes via CPYFLOAT (push_temp any_heap =
+            # conservative temp + fresh; container construction takes that reference); None/bool use
+            # the canonical singleton box; the rest pass through as machine words with the vreg static
+            # type staying the element type.
             if ety == IR_FLOAT:
                 ev = e_call_rt(m, f, "pa_any_from_f64", "unknown", [ev])
                 rc_temp_push_unknown(m, f, ev)
                 fresh_add(f, ev)
-                # 装盒后 vreg 的静态类型是 unknown（不是 float）：所有权分类必须
-                # 走 unknown 域才能命中 fresh_take → 容器构造后的 rc_temp_take。
-                # P0 263：此前停在 ety=float，fresh 盒既没 take 也没 retain，
-                # 临时栈与容器各释放一次 -> 运行期 rc double-free。
+                # After boxing, the vreg static type is unknown (not float): ownership classification
+                # must use the unknown domain to hit fresh_take -> rc_temp_take after container
+                # construction. Otherwise the fresh box is neither taken nor retained and both temp
+                # stack and container release it (runtime rc double-free).
                 rty = "unknown"
             elif ety == IR_NONE or ety == IR_BOOL or (
                     ty_opt_inner(ety) != "" and ty_opt_inner(ety) != IR_NONE
@@ -261,12 +256,12 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, stri
                 ety = et
             ev = coerce_receiver(m, f, ev, ety, et)
             if ety == "unknown":
-                # stage0 retain_elem 的判据是 coerce 后 vreg 的静态类型：unknown →
-                # 带标注元素类型（如 list[Reading] 里塞 Any 值）时 coerce 无指令，
-                # vreg 仍按 unknown 记账，retain 走注册表（pa_rc_inc_unknown）。
+                # retain_elem criterion is the vreg static type after coerce: unknown -> annotated
+                # element type (e.g. an Any value into list[Reading]) emits no coerce instruction, so
+                # the vreg is still accounted as unknown and retain goes through the registry (pa_rc_inc_unknown).
                 rty = "unknown"
-        # 所有权类别与 stage0 retain_elem(v, list_kind(want)) 同口径：按 coerce
-        # 后 vreg 的静态类型（heap / unknown / 标量）决定 retain。
+        # Ownership class matches retain_elem(v, list_kind(want)): retain is decided by the vreg
+        # static type after coerce (heap / unknown / scalar).
         if is_heap(m.imports, rty):
             if fresh_take(f, ev) == 1:
                 fresh_vals.append(ev)
@@ -289,10 +284,10 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str, stri
     return v
 
 def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
-    # 赋值/标注目标的静态类型（空 list 字面量的期望类型来源）。
+    # Static type of an assignment/annotation target (source of the expected type for empty list literals).
     if is_name_expr(tg):
         nm: str = head_args(tg.head)
-        # cell 名的存储槽类型是 list[T]，赋值目标类型仍是原类型 T。
+        # A cell name's storage slot type is list[T]; the assignment target type is still the original T.
         ci_cap: int = closure_index(nm, f.cells)
         if ci_cap >= 0:
             return f.cells[ci_cap].ty
@@ -323,7 +318,7 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
             return ""
         return m.imports.registry.items[ci].field_tys[fi]
     if tg.kind == "BIN" and tg.head == "Subscript":
-        # 切片 RHS 是序列，不按单个元素的类型提前构造。
+        # A slice RHS is a sequence; do not pre-construct it from a single element type.
         if len(tg.kids) == 2 and is_slice_node(tg.kids[1]):
             return ""
         bt2: str = expr_type(m, env, tg.kids[0])
@@ -332,7 +327,7 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
 
 def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     k: str = n.kind
-    # struct 声明已在 module 预扫建表，语句位置无运行期动作。
+    # struct declarations are tabled during module prescan; no runtime action at statement position.
     if k == "STRUCTDEF":
         return
     if k == "LABELED":
@@ -350,15 +345,15 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if len(vals) > 0 and mod_is_environ_ref(m.imports, vals[0]):
                 unsup("os.environ is a process-environment snapshot; copy with dict(os.environ) or write via os.environ[key] = value")
             if not vals:
-                # `p：Point` 只声明 —— 分配零填充 payload（未初始化 = 零）。
+                # `p: Point` declaration only: allocate a zero-filled payload (uninitialized = zero).
                 if struct_find(m.semantic.c_imports, ty) >= 0:
                     zobj: int = builder_def(m, f, ty, rec_number("struct.new", str(struct_size(m.semantic.c_imports, ty))))
                     rc_temp_push(m, f, zobj)
                     gen_assign_to(m, f, env, tgw0, zobj, ty)
                 return
-            # P0：裸 `x：list = []` 的注解没有元素类型，但 stage0 typecheck
-            # 会按使用点把洞细化（x.append(1) → list[int]），lowering 按**细化后**
-            # 的目标类型建表。目标当前类型已是具体 list[T] 时优先用它。
+            # A bare `x: list = []` annotation has no element type, but typecheck refines the hole
+            # from use points (x.append(1) -> list[int]); lowering uses the refined target type.
+            # Prefer the target's current type when it is already a concrete list[T].
             if is_empty_list_lit(vals[0]) and ty[0:5] == "list[" and ty[5:len(ty) - 1] == "unknown":
                 tgw: Node = grp(n, "target:")[0]
                 want1: str = target_want_ty(m, env, f, tgw)
@@ -372,7 +367,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             typed_lit: bool = False
             if is_name_expr(tgw0):
                 want_lit = target_want_ty(m, env, f, tgw0)
-            # 非空列表按目标存储类型构造；没有已知槽类型时参考注解。
+            # Non-empty lists are constructed with the target storage type; fall back to the annotation when no slot type is known.
             if vals[0].kind == "SEQ" and vals[0].head == "List" and len(vals[0].kids) > 0:
                 if want_lit[0:5] != "list[":
                     want_lit = ty
@@ -386,7 +381,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 vty0 = ty
             elif (vals[0].kind == "SEQ" and vals[0].head == "Tuple" and
                     len(vals[0].kids) == 0 and ty_is_tuple_ty(ty) == 1):
-                # cov-set：空 tuple 字面量的 typed literal（目标存储类型 want）。
+                # Empty tuple literal typed literal (target storage type want).
                 v = e_tuple_new(m, f, [], ty)
                 rc_temp_push(m, f, v)
                 vty0 = ty
@@ -399,13 +394,13 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 v = gen_dict_literal(m, f, env, vals[0], want_lit)
                 vty0 = want_lit
             elif is_fixed_wide_ty(ty) and is_int_const_leaf(vals[0]):
-                # stage0 typed literal：定宽标注下的整型常量直接以该宽度发射
-                # （accept_literal_into；u64 大字面量走 gen_expr 的 u64 后缀路径）。
+                # Typed literal: an integer constant under a fixed-width annotation emits at that width
+                # (accept_literal_into; large u64 literals use gen_expr's u64 suffix path).
                 v = e_const_int_ty(m, f, int(const_inner(vals[0].head)), ty)
                 vty0 = ty
             elif ty == "big" and is_big_typed_lit(vals[0]):
-                # G10：big 标注下的整型字面量 → const.big（stage0 desugar
-                # fold_big_ann 的折叠形态；负字面量是 const.big + pa_big_neg）。
+                # Integer literal under a big annotation -> const.big (fold_big_ann form; negative
+                # literals are const.big + pa_big_neg).
                 v = gen_big_ann_value(m, f, env, vals[0])
                 vty0 = "big"
             else:
@@ -413,8 +408,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     vals[0].params = "lazy_ret:" + ty
                 v = gen_expr(m, f, env, vals[0])
                 vty0 = expr_type(m, env, vals[0])
-                # B02：期望定宽的「-整型字面量」由 UnaryOp 发射成定宽 un.neg，
-                # 这里把静态类型同步成目标宽度（否则会多发一条恒等 convert）。
+                # A negative integer literal with an expected fixed width emits a fixed-width un.neg;
+                # sync the static type to the target width here (otherwise an identity convert would be emitted).
                 if vty0 == IR_INT and is_fixed_wide_ty(ty) and is_neg_int_const_leaf(vals[0]):
                     vty0 = ty
             m.expect = exp0
@@ -456,7 +451,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 v2 = gen_empty_list_want(m, f, want0)
                 vty2 = want0
             elif is_fixed_wide_ty(want0) and is_int_const_leaf(vals2[0]):
-                # B02：已有定宽目标的赋值 = typed literal（stage0 accept_literal_into）。
+                # Assignment to an existing fixed-width target = typed literal (accept_literal_into).
                 v2 = e_const_int_ty(m, f, int(const_inner(vals2[0].head)), want0)
                 vty2 = want0
             elif typed_container_want(m, f, env, vals2[0], ntgt, want0):
@@ -475,8 +470,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     v2 = gen_list_typed_literal(m, f, env, vals2[0], want0, st_l)
                 vty2 = want0
             elif expt == "big" and is_attr_tg and is_big_typed_lit(vals2[0]):
-                # G10：stage0 对定宽/big 字段目标的字面量做 accept_literal_into；
-                # 属主字段目标的整型字面量直接以 const.big 发射。
+                # For fixed-width/big field targets, an integer literal to an owning field target is emitted directly as const.big.
                 v2 = gen_big_value(m, f, env, vals2[0])
                 vty2 = "big"
             else:
@@ -542,11 +536,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     rv2 = gen_empty_list_want(m, f, f.ret)
                     rty2 = f.ret
                 elif is_fixed_wide_ty(f.ret) and is_int_const_leaf(n.kids[0]):
-                    # B02：定宽返回类型的整型字面量直接以该宽度发射。
+                    # Integer literal for a fixed-width return type emits at that width.
                     rv2 = e_const_int_ty(m, f, int(const_inner(n.kids[0].head)), f.ret)
                     rty2 = f.ret
                 elif f.ret == "big" and is_big_typed_lit(n.kids[0]):
-                    # G10：返回类型 big 的字面量 → const.big（accept_literal_into）。
+                    # Literal for a big return type -> const.big (accept_literal_into).
                     rv2 = gen_big_value(m, f, env, n.kids[0])
                     rty2 = "big"
                 elif dynamic_dict_literal(n.kids[0], f.ret):
@@ -556,7 +550,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     rv2 = gen_expr(m, f, env, n.kids[0])
                     rty2 = expr_type(m, env, n.kids[0])
                 if f.ret != IR_NONE:
-                    # 显式返回注解边界：跨域错值拒编（推断返回/合成函数保持原口径）。
+                    # Explicit return annotation boundary: reject cross-domain mismatches (inferred returns/synthetic functions unchanged).
                     fnn: Node = fn_ast_node(m, f)
                     ret_ann: list[Node] = maybe_grp(fnn, "returns:")
                     if len(ret_ann) > 0 and fnn.dc_synth == 0:
@@ -566,8 +560,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                             else:
                                 check_dynamic_list_alias(rty2, f.ret)
                         decl_cross_guard(rty2, f.ret, "return statement")
-                    # 返回容器元素域加宽（如 -> list[float] 返回 [1, 2]）：
-                    # 必须逐元素重建，不能把 int 位模式当 double 直通。
+                    # Widen container element domain on return (e.g. -> list[float] returning [1, 2]):
+                    # rebuild element by element; never pass an int bit pattern through as a double.
                     rty_src: str = fn_vty(f, rv2)
                     if rty_src == "":
                         rty_src = rty2
@@ -581,19 +575,19 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         if rp2 >= 0:
                             rv2 = rp2
                     if f.ret == "unknown" and ty_is_tuple_ty(rty2) == 1:
-                        # 混合返回擦成 unknown 时，tuple 的 float/bool/None 元素要装箱，
-                        # 否则调用方动态下标按裸位模式读出（混合返回类型损坏）。
+                        # When a mixed return erases to unknown, tuple float/bool/None elements must be boxed,
+                        # otherwise dynamic indexing on the caller reads raw bit patterns (corrupt mixed returns).
                         rv2 = tuple_unknown_box(m, f, rv2, rty2)
                         rty2 = fn_vty(f, rv2)
                     rv2 = coerce_receiver(m, f, rv2, rty2, f.ret)
-                # T-COV B18：判据 = coerce 后 vreg 静态类型（stage0 vreg_ty）。
+                # Criterion = vreg static type after coerce.
                 rtv2: str = own_ret_ty(f, rv2, rty2)
-                # T-COV：unknown 源按 stage0 own_return_value 发 RcIncUnknown。
+                # Unknown source emits RcIncUnknown (own_return_value).
                 if rtv2 == "unknown":
                     rc_inc_unknown(m, f, rv2)
                 elif is_heap(m.imports, rtv2):
-                    # own_return_value：fresh 值 take 转移（净 push 不减，与
-                    # stage0 的直接 rc_temp_take 同口径），其余 retain 一份。
+                    # own_return_value: fresh values transfer via take (net push unchanged, matching a
+                    # direct rc_temp_take), others retain one copy.
                     if fresh_take(f, rv2) == 1:
                         rc_temp_take(m, f, rv2)
                     else:
@@ -626,14 +620,14 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 unsup("cimport outside module scope")
             return
         if n.head[0:7] == "Import ":
-            # Python 模块生成 import.module；原生别名仅在编译时登记。
+            # Python modules emit import.module; native aliases are registered at compile time only.
             if pymod_gen_import(m, f, n):
                 return
             for native_item in mod_import_items(n.head):
                 mod_alias_add(m.imports, native_item.bind, native_item.mod)
             return
         if n.head[0:11] == "ImportFrom(":
-            # 数据类装饰器已在编译期展开；此处只处理仍需运行时绑定的成员。
+            # Dataclass decorators are expanded at compile time; only members still needing runtime binding are handled here.
             if pymod_fromimport(m, f, n, env):
                 return
             mod0: str = n.head[11:len(n.head) - 1]
@@ -650,11 +644,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             while j0 < len(labs0):
                 nm0: str = labs0[j0]
                 if mod0 == "c" or natcls_ctor_row(mod0, nm0) != "" or natcls_modfn_row(mod0, nm0) != "":
-                    # T-COV B04：原生类构造器 / 原生模块函数：编译期别名，无 IR。
+                    # Native class constructor / native module function: compile-time alias, no IR.
                     pass
                 elif mod0 == "random" and rnd_imp_row(nm0) != "":
-                    # random 的 rng 首参成员（getrandbits/randrange）：
-                    # 编译期别名，无 IR（stage0 from-import 同口径）。
+                    # random rng-first-arg members (getrandbits/randrange): compile-time alias, no IR.
                     pass
                 elif coll_is_member(mod0, nm0):
                     pass
@@ -671,19 +664,18 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 elif mod0 == "os.path" and nm0 == "join":
                     pass
                 elif mod0 == "asyncio" and asyncio_imp_ty(nm0) != "":
-                    # B07：asyncio 成员（run/sleep/gather/Future/...）的函数名
-                    # 绑定无 IR（stage0 编译期 native 别名同口径）。
+                    # asyncio member names (run/sleep/gather/Future/...) bind without IR (compile-time native alias).
                     pass
                 elif mod0 == "subprocess" and nm0 in ("TimeoutExpired", "CalledProcessError", "SubprocessError"):
-                    # subprocess 异常是内建异常表里的同名异常（不在 MOD_FUNCS/MOD_CONSTS
-                    # 表中，不会建全局槽），裸名保持走内建异常路径，无 IR。
+                    # subprocess exceptions are same-named builtin exceptions (not in MOD_FUNCS/MOD_CONSTS, so no
+                    # global slot); the bare name stays on the builtin exception path, no IR.
                     pass
                 elif mod0 == "operator" and op_import_ty(nm0) != "":
-                    # operator 成员（编译期别名，无 IR；调用点按实参特化）。
+                    # operator members (compile-time alias, no IR; call sites specialize by argument).
                     pass
                 elif mod0 == "os" and nm0 == "environ":
-                    # environ 是每次访问重建的动态快照，from-import 会把它固化成一次性
-                    # 全局 dict（后续写入只改快照不写进程环境），显式 fail-closed。
+                    # environ is a dynamic snapshot rebuilt on each access; from-import would freeze it into a
+                    # one-shot global dict (later writes change only the snapshot), so fail-closed explicitly.
                     unsup("from-import os member environ（请 import os 后使用 os.environ）")
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(m.options, mod0, nm0) == "":
@@ -697,7 +689,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         unsup("from-import " + mod0 + " member " + nm0)
                     store_global(m, f, gi0, gv)
                 elif not mod_is_toplevel_label(m, f.label):
-                    # 函数内 from-import 函数名：stage0 无 IR（编译期别名），接受。
+                    # Function-local from-import of a function name: compile-time alias, no IR; accepted.
                     pass
                 j0 += 1
             return
@@ -707,14 +699,14 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     unsup("nonlocal outside immediate parent " + nv)
             return
         if n.head[0:7] == "Global ":
-            # global 声明不生成指令，但仍保留语句级 mark 的寄存器编号。
+            # global declarations emit no instruction but keep the statement-level mark register number.
             return
         if n.head == "Pass":
             return
         if n.head == "Break":
             if len(f.loops_end) == 0:
                 unsup("break outside loop")
-            # break 先清理到循环入口的深度，离开异常处理区并执行 finally，再跳到出口。
+            # break cleans up to loop entry depth, leaves exception regions and runs finally, then jumps to the exit.
             if len(f.loops_ck) > 0:
                 emit_cleanup_exits(m, f, env,
                                    f.loops_ck[len(f.loops_ck) - 1])
@@ -745,7 +737,7 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     nm: str = head_args(n.head)
     fi: int = fn_find(m, nm)
     if f.idx != 0:
-        # 嵌套 def 允许跨作用域重名：用「名字 + 当前编译下标」唯一确定表项。
+        # Nested defs may reuse names across scopes: key the table entry by name + current compile index.
         fi = fn_find_at(m, nm, len(m.funcs))
     if fi <= 0:
         unsup("function not precomputed: " + nm)
@@ -754,7 +746,7 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         unsup("function index order mismatch: " + nm)
     if f.idx == 0:
         init_defaults(m, f, env, fi, n)
-    # T-COV B08：生成器与协程都占两个函数槽，先用种类标记分流。
+    # Generators and coroutines occupy two function slots; dispatch on the kind flag first.
     if fi - 1 < len(m.fn_gen) and m.fn_gen[fi - 1] == 1:
         gen_funcdef_gen_hook(m, f, env, n, nm, fi, fidx)
         return
@@ -763,8 +755,7 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     fty: str = fn_fty(m, fi)
     if f.idx == 0:
-        # 模块级 def：绑定到同名全局（stage0 lower_funcdef 的无捕获分支：
-        # func.addr 静态闭包 + store_global 的 RC 口径）。
+        # Module-level def: bind to the same-named global (func.addr static closure + store_global RC rules).
         if ft_has_lru_decorator(m.imports, n) == 1:
             decor_rebound_add(m, nm)
         if len(m.lower_lanes) > fi and m.lower_lanes[fi] != 0:
@@ -793,7 +784,7 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         else:
             ft_apply_decorators(m, f, env, n, nm, fi, fty)
         return
-    # 嵌套 def：函数编译 + 局部槽绑定（段 lower_closure.py）。
+    # Nested def: compile the function and bind a local slot (lower_closure.py).
     if ft_has_lru_decorator(m.imports, n) == 1:
         unsup("nested lru_cache decorator")
     emit_nested_bind(m, f, env, n, fidx, fty)
@@ -811,7 +802,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry]
     closure_setup(m, f, n, nested, fi, caps)
     f.checked_cells = checked
     m.funcs.append(f)
-    # 构造包装器可能留下待补齐的提前释放站点。
+    # Construction wrappers may leave pending early-release sites.
     consume_leaks(m, f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
@@ -825,7 +816,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry]
         f.params.append(s)
         f.param_ty.append(pt[i])
         i += 1
-    # 变参槽按 list 持有；读取表达式使用变长元组类型。
+    # Vararg slots are held as lists; read expressions use the variadic tuple type.
     i = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
@@ -849,14 +840,14 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry]
     body: list[Node] = grp(n, "body:")
     env: Env = bind_body_plan(m, f, plan)
     alloc_env_slot(f, nested, m.policy.call_binding)
-    # 合成函数使用定义行，普通函数使用自身的声明行。
+    # Synthetic functions use the definition line; ordinary functions use their own declaration line.
     m.cur_line = n.line
-    f.fn_mark = fn_alloc(f)  # fn_mark（不产生临时值时只剩 vreg 空洞 %0）
-    # 堆形参入口 retain/release 的最终形态由「函数体是否写过」决定。
+    f.fn_mark = fn_alloc(f)  # fn_mark (leaves only a dead vreg %0 when no temporaries are produced)
+    # Final heap param entry retain/release shape is decided by whether the body writes the param.
     f.ownership.written_params = param_stored_list(m.imports, pn, pt, body)
     emit_param_prolog(m, f)
     emit_dyn_list_param_guards(m, f, pt, [])
-    # cell 创建（stage0 create_cells，位置在形参序言之后、函数体之前）。
+    # Create cells after the param prologue and before the body.
     emit_cells(m, f)
     gen_stmts(m, f, env, body)
     if not fn_term(f):
@@ -871,18 +862,18 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry]
         else:
             e_return(m, f, -1)
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
-        # 函数体产生临时引用时保留入口 mark。
+        # Keep the entry mark when the function body produces temporary references.
         insert_fn_mark(f, n.line)
     guard_locals(m, f)
     py_scope_leave(m.imports)
 
 
 def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:
-    # P0：模块级空 dict 的键/值洞在 refine_empty_globals 之后才定型，
-    # 而 for-target 全局的类型退化在 infer_module_globals 期间按**未细化**口径
-    # 已算过（stage0 typecheck 是「先回填洞、后 hoist_globals」，顺序相反）。
-    # 这里按细化后的可迭代类型重跑 for-target 登记：只把已具体化的冲突类型
-    # 退化成 unknown（stage0 declare 同口径），其它全局不动。
+    # Module-level empty dict key/value holes are finalized only after refine_empty_globals, while
+    # for-target global type degradation already ran on unrefined types during infer_module_globals
+    # (typecheck backfills holes before hoisting globals, the reverse order). Rerun for-target
+    # registration with the refined iterable type: only concrete conflicting types degrade to unknown;
+    # other globals are untouched.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]

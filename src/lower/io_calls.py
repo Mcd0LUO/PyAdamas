@@ -1,27 +1,22 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_io.py —— T-COV B05 新增段（标准库/file-io 面：bytes 字面量的
-#   非 ASCII 原始字节 IR 口径、for 文件对象迭代、pathlib 元素迭代/变长 tuple、
-#   f-string 的 Path/容器格式化转换）。
-# 顺序契约：lower_set.py → lower_io.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 字节常量按原始字节入池，公开长度也是字节数。文件迭代通过 readline 区分 EOF。
-# 格式化时 Path、容器和 bytes 选择各自的运行时转换。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Byte constants enter the pool as raw bytes; public length is the byte count. File iteration
+# distinguishes EOF via readline. Formatting picks per-type runtime conversions for Path,
+# containers, and bytes.
 #
-# 口径要点：
-#   * parser 的 quote_bytes 把 128..255 的字节编码成 chr(57344+o)；本段按字节列表
-#     还原成 bytes 后经 object(unknown) 槽机器字直通成**字节直通串**（pa 的 str 允许非 UTF-8
-#     原始字节；写文件/encode() 都按字节口径，asm 侧 u_utf8 也改为 encode 口径）。
-#   * IR string 池的 (pub N)：bytes 项 = 字节数（len_bytes），str 项 = 码点数。
-#   * for 文件对象：读一行 → len == 0 结束；行值按循环目标 normal assign（堆值
-#     retain 口径与普通 str 循环变量一致）。
+# Key points:
+#   * parser quote_bytes encodes bytes 128..255 as chr(57344+o); restore them from the byte list
+#     to bytes and pass through an object(unknown) slot as a raw-byte string (pa str allows
+#     non-UTF-8 raw bytes; file writes/encode() are byte-based, asm u_utf8 uses encode too).
+#   * IR string pool (pub N): bytes entry = byte count (len_bytes), str entry = codepoint count.
+#   * for over a file object: read a line, stop at len == 0; the line assigns to the loop target
+#     normally (heap retain matches an ordinary str loop variable).
 
 
 def b05_raw_str(vals: list[int]) -> str:
-    # 字节列表 -> 字节直通串：bytes 与 str 同为 PYADAMAS_RC_STR 指针，经 object(unknown) 槽
-    # 机器字直通保留原始 data 字节，不走严格 UTF-8 的 bytes.decode。
-    # CPython 宿主 exec（pc_irfast_check 等）没有 cast_big 内建，抛 NameError 时回落
-    # 严格 UTF-8 解码（非 UTF-8 字节继续按 UnicodeDecodeError 归入 cpyskip）。
+    # Byte list -> raw-byte string: bytes and str share the PYADAMAS_RC_STR pointer; passing the
+    # machine word through an object(unknown) slot keeps the raw data bytes without strict UTF-8
+    # bytes.decode. CPython host exec lacks the cast_big builtin, so on NameError fall back to strict
+    # UTF-8 decoding (non-UTF-8 bytes still raise UnicodeDecodeError and go to cpyskip).
     bv: bytes = bytes(vals)
     try:
         cast_big(0)
@@ -32,8 +27,8 @@ def b05_raw_str(vals: list[int]) -> str:
 
 
 def b05_bytes_inner_vals(inner: str) -> list[int]:
-    # parser quote_bytes 的逆变换：ASCII 原样、PUA chr(57344+o) -> 字节 o、
-    # 转义 \\ \" \n \t 还原（其余形态仍 fail-closed）。
+    # Inverse of parser quote_bytes: ASCII as-is, PUA chr(57344+o) -> byte o, and escapes
+    # \\ \" \n \t restored (other forms remain fail-closed).
     vals: list[int] = []
     i: int = 0
     while i < len(inner):
@@ -65,13 +60,13 @@ def b05_bytes_inner_vals(inner: str) -> list[int]:
 
 
 def bytes_inner_raw(inner: str) -> str:
-    # bytes 字面量的 IR 池内容：原始字节（非 UTF-8 也原样保留）。
+    # IR pool content for bytes literals: raw bytes (non-UTF-8 preserved).
     return b05_raw_str(b05_bytes_inner_vals(inner))
 
 
 def quote_pool_str(s: str) -> str:
-    # IR string 池项的 Constant::quote：只转义 \" \\ \n \t，
-    # 其余字节原样 —— 按**字节**口径输出（正常 UTF-8 串与 bytes 原始字节同路径）。
+    # Constant::quote for IR string pool entries: escape only \" \\ \n \t, leave other bytes as-is
+    # (byte-based output; normal UTF-8 strings and raw bytes share this path).
     bv: bytes = s.encode()
     vals: list[int] = []
     vals.append(34)
@@ -98,8 +93,7 @@ def quote_pool_str(s: str) -> str:
 
 
 def pool_pub_len(m: IrMod, i: int) -> int:
-    # IR (pub N)：IRStringLit——bytes 项 = s.size()（字节数）；
-    # str 项 = count_cp（码点数）。
+    # IR (pub N): bytes entry = s.size() (byte count); str entry = count_cp (codepoint count).
     s: str = m.strings[i]
     if m.str_bytes[i] == 1:
         return len_bytes(s)
@@ -107,8 +101,8 @@ def pool_pub_len(m: IrMod, i: int) -> int:
 
 
 def tuple_iter_elem_ty(scope_ctx: PyImportContext, ity: str) -> str:
-    # for 迭代的 tuple 元素类型：同构定长 tuple 或 tuple[T, ...] 变长形态；
-    # 异构元组由 tuple_dynamic_get 按位置装箱。
+    # Tuple element type for for-iteration: homogeneous fixed tuple or variadic tuple[T, ...];
+    # heterogeneous tuples are boxed by position via tuple_dynamic_get.
     ets: list[str] = scope_ctx.semantic.types.tuple_elements(ity)
     if not ets:
         return "unknown"
@@ -124,8 +118,8 @@ def tuple_iter_elem_ty(scope_ctx: PyImportContext, ity: str) -> str:
 
 
 def container_elem_ty2(imports_ctx: PyImportContext, ty: str) -> str:
-    # container_elem_ty 的原生类扩展：list[pathlib.Path] 等（container_elem_ty
-    # 的 native class 元素分支；迭代/下标元素域是原生类堆对象）。
+    # Native class extension of container_elem_ty: list[pathlib.Path] etc. (native class element
+    # branch; iteration/index element domain is native class heap objects).
     et: str = container_elem_ty(imports_ctx, ty)
     if et != "":
         return et
@@ -137,11 +131,11 @@ def container_elem_ty2(imports_ctx: PyImportContext, ty: str) -> str:
 
 
 def gen_for_file(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
-    # 文件对象 for 迭代。
-    #   seq = expr(iter)；temp_slot(file) 存 seq（堆槽 retain 口径）→ rc_mark；
-    #   check: cleanup(mark) → readline(f,-1)+push_temp → len==0 分支 end/body；
-    #   body: assign_to(target, line, str) + body + jump check；
-    #   orelse/end 各 cleanup(mark)（orelse==end 时 end 两条）。
+    # for-iteration over a file object.
+    #   seq = expr(iter); store seq in temp_slot(file) (heap slot retain) -> rc_mark;
+    #   check: cleanup(mark) -> readline(f,-1)+push_temp -> len==0 branches to end/body;
+    #   body: assign_to(target, line, str) + body + jump check;
+    #   orelse/end each cleanup(mark) (two at end when orelse == end).
     seq: int = gen_expr(m, f, env, iter_n)
     ms: int = fn_slot_new(f, IR_FILE)
     store_tmp_slot(m, f, ms, seq, IR_FILE)
@@ -193,9 +187,9 @@ def gen_for_file(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
 
 
 def fmt_conv_fn(vty: str) -> str:
-    # lower_joined 的 Convert 分支：先转 str 再
-    # pa_fmt_str 的形态（Path→path_str；list/dict/tuple→repr_any；set→repr_set；
-    # bytes→repr_bytes）。"" = 无需转换（直接按标量 fmt 函数）。
+    # lower_joined Convert branch: convert to str then pa_fmt_str (Path -> path_str;
+    # list/dict/tuple -> repr_any; set -> repr_set; bytes -> repr_bytes).
+    # "" = no conversion needed (use the scalar fmt function directly).
     if vty == "complex":
         return "pa_complex_str"
     if vty == "pathlib.Path":

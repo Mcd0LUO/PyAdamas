@@ -1,30 +1,17 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_base.py —— selfhost/lower_base.py 第 1/3 段（原行 1-899，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# selfhost/lower.py —— AST → stage0 `-O0` IR 文本（自举 canonical 路径）
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# selfhost/lower.py -- AST to canonical -O0 IR text (bootstrap lowering path).
 #
-# 目标：把 selfhost/parser.py 产出的 AST 子集，lower 成与 stage0
-# `pyadamas ir -O0 <src>` **逐字节相同**的 IR 文本；再交给 selfhost/asm.py 的
-# parse_ir/emit_module 发射 x86-64 汇编，与 stage0 `asm -O0` 逐字节对拍。
-#
-# 子集（int 标量；不支持的一律 fail-closed —— 抛 ValueError，绝不静默错值）：
-#   * 模块级：int 全局、顶层语句、顶层 def（无装饰器）；
-#   * 函数：int/bool 形参与局部、return（int/bool/None）、if/elif/else、while、
-#     for-range(1~2 参，顶层循环变量按全局)、静态可解析的顶层函数直接调用、print(int)、
-#     算术 + - * // % **、位运算 & | ^ << >>、比较、and/or 短路、not/~；
-# AugAssign（+= -= *= //= %= **= &= |= ^= <<= >>=）与 // % 的 IR 形态见历史记录；
-#   * 不支持：float/str 值、容器、类、异常、生成器、/（浮点真除）、链式比较、嵌套 def、
-#     闭包、默认参数、*args/**kwargs、import、装饰器、3 参 range、for-in-list、
-#     for/while-else（一律 exit 2）。
-#
-# 逐字节契约（由 stage0 lowering 决定，反推细节见 docs/arch/73-r30-lower.md）：
-#   * 每条语句开头分配 1 个 rc_mark vreg（int 代码里该指令随后被删 → vreg 空洞）；
-#   * while/for 另有 loop_mark 空洞；模块/函数入口有 fn_mark 空洞（%0）；
-#   * 局部槽号顺序 = typecheck `Scope::vars`（std::unordered_map<string,Symbol>）的
-#     迭代顺序 —— 本文件复刻 libstdc++ 的哈希/桶/单链表迭代语义；
-#   * IR 行号 = 当前语句行；def 语句 func.addr 的行号 = 函数体最后一条语句行。
+# Lower the AST subset from selfhost/parser.py into IR text matching the reference
+# compiler's `ir -O0 <src>` byte for byte; selfhost/asm.py emits x86-64 assembly.
+# Subset (int scalars; unsupported constructs fail closed with ValueError / exit 2):
+#   module globals/top-level stmts/top-level defs; int/bool params and locals; return;
+#   if/elif/else, while, for-range (1-2 args, top-level loop var is global), direct
+#   calls to statically resolvable top-level defs, print(int), arithmetic/bitwise/
+#   comparison ops, and/or short circuit, not/~, AugAssign.
+# Byte-exact contract: each statement starts with one rc_mark vreg (deleted in int code
+# -> vreg hole); while/for add a loop_mark hole; entry has a fn_mark hole (%0); local
+# slot order = typecheck scope var iteration order (libstdc++ hash/bucket/list); IR
+# line number = current statement line; def func.addr line = last body stmt line.
 
 IR_INT: str = "int"
 IR_BOOL: str = "bool"
@@ -32,12 +19,10 @@ IR_STR: str = "str"
 IR_FLOAT: str = "float"
 IR_NONE: str = "None"
 IR_FILE: str = "file"
-IR_EXC: str = "Exception"   # G15：扁平异常值（except 绑定槽的 IR 类型名）
-# time.struct_time（stage0 TyKind::StructTime 的 type_name 同文本）。
-# 运行期是「9 个 int 的 list」（runtime/rt_time.c 的 tm_to_tuple）。
+IR_EXC: str = "Exception"   # Flat exception value (IR type name of except-bound slots)
+# time.struct_time: runtime value is a list of 9 ints (runtime/rt_time.c tm_to_tuple).
 IR_STRUCT_TIME: str = "time.struct_time"
-# os.stat_result（stage0 TyKind::StatResult 的 type_name 同文本）。
-# 运行期是「10 个 int 的 list」（runtime/rt_os.c 的 stat_fill）。
+# os.stat_result: runtime value is a list of 10 ints (runtime/rt_os.c stat_fill).
 IR_STAT_RESULT: str = "os.stat_result"
 
 def lower_read_overrides(options: LowerOptions) -> bool:
@@ -60,11 +45,11 @@ for _exn in EXC_TYPE_NAMES:
 def is_exc_name(t: str) -> bool:
     return t in EXC_NAME_MAP
 
-# R-COV 富异常：e.__cause__ 的静态类型（stage0 mk_optional(mk_exception)）。
+# Rich exception: static type of e.__cause__ (Exception | None).
 IR_EXC_OPT: str = "Exception | None"
 
 def is_exc_ty_text(scope_ctx: PyImportContext, t: str) -> bool:
-    # 异常值的静态类型：扁平 Exception / 内建异常名 / 自定义异常类名。
+    # Static exception type: flat Exception / builtin exc name / custom exc class name.
     if t == IR_EXC or is_exc_name(t):
         return True
     cix: int = cls_find(scope_ctx, t)
@@ -73,8 +58,8 @@ def is_exc_ty_text(scope_ctx: PyImportContext, t: str) -> bool:
     return False
 
 def is_exc_value_ty(scope_ctx: PyImportContext, t: str) -> bool:
-    # 扁平异常值（Exception / 内建异常名 / 平自定义异常类名）；富异常类是真实例，
-    # 走普通类字段/方法访问，不算扁平值。
+    # Flat exception value (Exception / builtin exc name / flat custom exc class);
+    # rich exception classes are real instances using normal class field/method access.
     if t == IR_EXC or is_exc_name(t):
         return True
     cix: int = cls_find(scope_ctx, t)
@@ -82,16 +67,16 @@ def is_exc_value_ty(scope_ctx: PyImportContext, t: str) -> bool:
         return True
     return False
 
-# slice 缺省端点在 stage0 lower_subscript 里是 INT64_MIN 哨兵（与 CPython 的
-# None 语义由 runtime pa_str_slice 处理）。pa 的 i64 字面量不能直接写这个数
-# 的相反数再取负（会溢出），所以用常量表达式。
+# Omitted slice bounds use the INT64_MIN sentinel (CPython None semantics are
+# handled by runtime pa_str_slice). The i64 literal cannot negate the positive
+# value directly (overflow), so use a constant expression.
 INT64_MIN_V: int = -9223372036854775807 - 1
 
-# murmur64A 常量（0xc6a4a7935bd1e995 的 i64 补码写法）
+# murmur64A constant (two's-complement i64 form of 0xc6a4a7935bd1e995).
 MUR_M: int = -4132994306676758123
 MUR_SEED: int = 3339675911  # 0xc70f6907
 
-# libstdc++ _Prime_rehash_policy 的素数表（本子集最多用到 13；超出即 fail-closed）。
+# libstdc++ _Prime_rehash_policy prime table (this subset uses up to 13; beyond that fail closed).
 PRIMES: list[int] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59,
                     61, 67, 71, 73, 79, 83, 89, 97, 103, 109, 113, 127, 137, 139,
                     149, 157, 167, 179, 193, 199, 211, 227, 241, 257, 277, 293, 313,
@@ -102,14 +87,14 @@ PRIMES: list[int] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
                     6871, 7381, 7927, 8513, 9151, 9833, 10567, 11353, 12203,
                     13121, 14107, 15161, 16297, 17519, 18839, 20261, 21787, 23431]
 
-# 导入基类的运行期镜像（stage0 IRClassExtBase 同口径）。
+# Runtime mirror of an imported base class.
 class ExtBase:
     def __init__(self, mod: str, cls: str) -> None:
         self.mod: str = mod
         self.cls: str = cls
         self.qual: str = mod + "." + cls
 
-# 声明类保留自有方法和按 MRO 展开的分派表。
+# Declared class: own methods plus MRO-expanded dispatch tables.
 class MethodFlags:
     def __init__(self, is_generator: bool, is_alias: bool) -> None:
         self.is_generator: bool = is_generator
@@ -142,14 +127,14 @@ class Cls:
         self.method_flags: list[MethodFlags] = []
         self.method_slots: list[int] = []
         self.method_fidx: list[int] = []
-        # T-COV B12：每自有方法一跳过 self 的 ABI 形参元信息
-        # [npos,nkw,hv,hk,默认值标记...]（meth_meta；方法 call_sig 不含 self）。
+        # Per-own-method ABI param metadata without self:
+        # [npos,nkw,hv,hk,default flags...] (method call_sig omits self).
         self.method_meta: list[list[int]] = []
-        # 方法种类（0 普通 / 1 static / 2 classmethod / 3 property getter /
-        # 4 property setter / 5 property deleter / 9 自定义装饰器链）。
+        # Method kind (0 plain / 1 static / 2 classmethod / 3 property getter /
+        # 4 property setter / 5 property deleter / 9 custom decorator chain).
         self.method_kinds: list[int] = []
-        # 自定义方法装饰器应用后的类属性函数值类型（与 methods 同序；
-        # "" = 无自定义装饰器）。trampoline 与类体求值都从这里取类型。
+        # Class-attr function value type after custom method decorators (same order
+        # as methods; "" = no custom decorator). Used by trampolines and class-body eval.
         self.method_deco_tys: list[str] = []
         self.init_slot: int = -1
         self.init_fidx: int = -1
@@ -158,41 +143,39 @@ class Cls:
         self.init_ptys: list[str] = []
         self.init_meta: list[int] = []
         self.vtable: list[int] = []
-        # G21：隐式字段的两阶段扫描中间态（写点证据 → 空 list 类型洞
-        # 使用点回填 → 布局定稿）。imp_tys 里的 "" 表示「元素类型洞待回填」。
+        # Two-phase implicit-field scan state (write evidence -> empty-list type hole
+        # backfill -> final layout). "" in imp_tys means element type hole pending backfill.
         self.imp_names: list[str] = []
         self.imp_tys: list[str] = []
         self.imp_hint: list[int] = []
         self.imp_seq: list[int] = []
-        # cover2：单继承与自定义异常类。
-        # base_cid = 单继承基类在 CLASSES 里的下标（-1 = 无基类）；
-        # is_exc = 自定义异常类（基类是内建异常名或另一个平异常类）；
-        # rich = 带自有字段/方法的异常类（stage0 is_rich_exception，本轮 fail-closed）；
-        # own_n = 本类自有方法数（methods[0:own_n] 都是自有方法）。
+        # Single inheritance and custom exceptions: base_cid = single base index (-1 =
+        # none); is_exc = custom exception class; rich = exception with own fields/methods
+        # (fail-closed for rich instances); own_n = own method count (methods[0:own_n]).
         self.base_cid: int = -1
         self.base_name: str = ""
         # Positive source evidence for object escape proofs.
         self.plain_base_free: bool = False
-        # 基类是**属性形式**的模块类（class X(configparser.ConfigParser)）：
-        # 按空基类处理，但该类可能有子类 → 不参与 sealed（虚分派）判定。
+        # Base is an attribute-form module class (class X(configparser.ConfigParser)):
+        # treat as empty base, but subclasses may exist so exclude from sealed decisions.
         self.modcls_base: int = 0
-        # 导入基类的完整建模 —— PM_C 下标、导入基类链（叶→根）、
-        # 与 vtable 平行的外部实现符号表。
+        # Full imported-base model: PM_C index, imported base chain (leaf to root),
+        # and external impl symbol table parallel to vtable.
         self.modcls_base_ci: int = -1
         self.ext_bases: list[ExtBase] = []
         self.vtable_ext: list[str] = []
         self.init_pm_row: int = -1
-        # T-COV B05：多继承 —— 直接基类 cid（声明序）、完整 MRO（[self,...]）、
-        # 布局基类 cid（MRO 里第一个有字段的基类；-1 = 无前缀），以及非布局基类
-        # 的字段块起点（blk_cids[k] 的 own_fields 从字段下标 blk_starts[k] 起）。
+        # Multiple inheritance: direct base cids (declaration order), full MRO ([self,...]),
+        # layout base cid (first MRO base with fields; -1 = no prefix), and non-layout base
+        # field block starts (blk_cids[k] own_fields begin at index blk_starts[k]).
         self.bases: list[int] = []
         self.mro: list[int] = []
         self.layout_base_cid: int = -1
         self.blk_cids: list[int] = []
         self.blk_starts: list[int] = []
-        # 非布局基类 vtable 槽里的 adjustor thunk（self 先挪到该基类的
-        # 字段块起点再直调真实实现）。与 vtable 槽同序记录，供单继承子类
-        # 复用（它的布局前缀就是本类布局，delta 不变）。
+        # Adjustor thunks for non-layout base vtable slots (shift self to that base's
+        # field block start, then call the real impl); recorded in vtable-slot order so
+        # single-inheritance subclasses can reuse them (same layout prefix and delta).
         self.thunk_slots: list[int] = []
         self.thunk_fidxs: list[int] = []
         self.thunk_targets: list[int] = []
@@ -200,41 +183,44 @@ class Cls:
         self.rich: int = 0
         self.exc_parent: str = ""
         self.own_n: int = 0
-        # 自有显式字段数：隐式字段扫描前记录，布局定稿时用来剥掉已拼好的
-        # 基类显式前缀、换成定稿后的完整基类布局。
+        # Own explicit field count, recorded before implicit-field scanning; used at
+        # layout finalization to strip the assembled base prefix and swap in the final base layout.
         self.own_field_n: int = 0
-        # 隐式字段扫描前拼进来的基类显式字段数（布局定稿时一并剥掉）。
+        # Base explicit fields prepended before implicit-field scanning (stripped at finalization).
         self.pre_field_n: int = 0
-        # 布局定稿后的自有字段（不含继承前缀；asm 类元数据的字段名表口径）。
+        # Own fields after layout finalization (no inherited prefix; asm class metadata field names).
         self.own_fields: list[str] = []
         self.own_field_tys: list[str] = []
-        # cov-class：类体求值（类属性 + 字段默认值）。
-        # own_defaults/own_default_nodes 与**扫描期**自有显式字段同序
-        # （i ↔ ci.fields[ci.pre_field_n + i]，布局定稿后仍成立）。
+        # Class-body evaluation (class attrs + field defaults).
+        # own_defaults/own_default_nodes match own explicit fields in scan order
+        # (i <-> ci.fields[ci.pre_field_n + i], still valid after layout finalization).
         self.own_defaults: list[int] = []
         self.own_default_nodes: list[Node] = []
-        # 类属性（类体里无标注的赋值）：名字 / 值类型 / 隐藏全局下标（-1 未建）。
+        # Class attributes (unannotated assignments in class body): name / value type /
+        # hidden global index (-1 = not created).
         self.class_attrs: list[str] = []
         self.class_attr_tys: list[str] = []
         self.class_attr_gis: list[int] = []
-        # 继承类属性的 COW 写标记（子类在类外 `Cls.attr = v` 首次写时
-        # 建自己那份 + 标志全局；口径 = stage0 ClassInfo::cowed_attrs）。
+        # COW write flag for inherited class attrs (first external `Cls.attr = v` in a
+        # subclass creates its own copy plus a flag global).
         self.cowed: dict[str, int] = {}
-        # __match_args__ 字面量字段名表（空 = 未声明/非字面量 → 位置模式 fail-closed）。
+        # __match_args__ literal field names (empty = undeclared/non-literal, positional
+        # patterns fail closed).
         self.match_args: list[str] = []
-        # 枚举类语义。is_enum = 1 表示基类是 `from enum import Enum`；
-        # enum_members = 成员名（声明序），enum_member_vals = 对应的 int 字面量值
-        # （同序）。枚举成员是编译器生成的实例对象（带 name/value 字段），
-        # 不是普通类属性。
+        # Enum semantics: is_enum = 1 when the base is `from enum import Enum`;
+        # enum_members = member names (declaration order), enum_member_vals = matching int
+        # literal values. Enum members are compiler-generated instances with name/value
+        # fields, not plain class attrs.
         self.is_enum: int = 0
         self.enum_members: list[str] = []
         self.enum_member_vals: list[int] = []
-        # B06：类对象值模型。dec_nodes = 类装饰器表达式（stage0
-        # need_class_obj 的装饰器分支；类定义点从下到上应用）。
+        # Class-object value model: dec_nodes = class decorator expressions (applied
+        # bottom-up at the class definition).
         self.dec_nodes: list[Node] = []
         self.need_class_obj: bool = True
-        # 继承后的方法查找表：base 的已解析项 + 本类覆盖项。lk_own 指向声明类
-        # methods 里的下标，lk_owner 是声明类在 CLASSES 里的下标（直接调用用）。
+        # Inherited method lookup table: resolved base entries + own overrides. lk_own
+        # indexes the declaring class methods; lk_owner is the declaring class index
+        # (used for direct calls).
         self.lk_names: list[str] = []
         self.lk_slots: list[int] = []
         self.lk_rets: list[str] = []
@@ -242,17 +228,16 @@ class Cls:
         self.lk_pnames: list[list[str]] = []
         self.lk_own: list[int] = []
         self.lk_owner: list[int] = []
-        # 继承展开后的方法种类（与 lk_names 同序）。
+        # Method kinds after inheritance expansion (same order as lk_names).
         self.lk_kinds: list[int] = []
-        # property 表（名字 → getter/setter/deleter 的方法下标；
-        # -1 = 无）。下标是**声明类** methods 里的下标；继承展开时连同
-        # 声明类 cid 一起带过来（派生类的 method_slots 下标不同）。
+        # Property table (name -> getter/setter/deleter method index; -1 = none). Indexes
+        # refer to the declaring class methods; expansion carries the declaring class cid.
         self.prop_getters: dict[str, int] = {}
         self.prop_setters: dict[str, int] = {}
         self.prop_deleters: dict[str, int] = {}
         self.prop_getter_owners: dict[str, int] = {}
         self.prop_setter_owners: dict[str, int] = {}
-        # property deleter 的声明类（`del obj.p` 按声明类槽号发 vcall）。
+        # Declaring class of property deleter (`del obj.p` emits vcall with the declaring class slot).
         self.prop_deleter_owners: dict[str, int] = {}
 
 class ClassRegistry:
@@ -281,7 +266,7 @@ def slot_for(scope_ctx: PyImportContext, name: str) -> int:
 
 
 def slot_reserve(scope_ctx: PyImportContext, name: str, val: int) -> None:
-    # Imported bases use their defining module’s slot numbers. Keep gaps
+    # Imported bases use their defining module's slot numbers. Keep gaps
     # reserved and resolve duplicate spellings to the first physical slot.
     registry: ClassRegistry = scope_ctx.registry
     while len(registry.slots) <= val:
@@ -307,9 +292,9 @@ def cls_lk_find(ci: Cls, name: str) -> int:
 
 
 def meth_kind_of_dec(decs: list[Node]) -> int:
-    # 方法装饰器分类：
-    # 0 普通 / 1 static / 2 classmethod / 3 property getter / 4 setter /
-    # 5 deleter / 9 自定义装饰器链（结果未知）。
+    # Method decorator classification:
+    # 0 plain / 1 static / 2 classmethod / 3 property getter / 4 setter /
+    # 5 deleter / 9 custom decorator chain (unknown result).
     if not decs:
         return 0
     if len(decs) > 1:
@@ -336,7 +321,7 @@ def meth_kind_of_dec(decs: list[Node]) -> int:
     return 9
 
 def cls_lk_kind(ci: Cls, name: str) -> int:
-    # 继承展开后的方法种类（-1 = 没有这个方法）。
+    # Method kind after inheritance expansion (-1 = no such method).
     i: int = cls_lk_find(ci, name)
     if i < 0:
         return -1
@@ -374,16 +359,16 @@ def cls_sealed(imports_ctx: PyImportContext, ci: Cls) -> bool:
     return ci.sealed
 
 def cls_build_lk(imports_ctx: PyImportContext, ci: Cls) -> None:
-    # 继承展开的方法查找表（基类在 CLASSES 序里已展开完）。
-    # T-COV B05：多继承按 MRO 序合并（MRO 前者胜；基类已含其祖先项）。
-    # property getter/setter/deleter **不进**普通方法查找表（它们不是
-    # 可调用方法；`obj.p` 读属性走 getter 槽，`obj.p = v` 走 setter 槽）。
+    # Inherited method lookup table (bases are already expanded in CLASSES order).
+    # Multiple inheritance merges in MRO order (earlier MRO wins; bases include ancestors).
+    # Property getter/setter/deleter do not enter the plain method table (they are not
+    # callable methods; `obj.p` reads the getter slot, `obj.p = v` the setter slot).
     if ci.modcls_base_ci >= 0:
         pymodcls_lk_merge(imports_ctx, ci)
     km: int = 1
     while km < len(ci.mro):
         b: Cls = imports_ctx.registry.items[ci.mro[km]]
-        # property 表随继承展开（基类已含其祖先项；MRO 前者胜）。
+        # Property tables expand with inheritance (bases include ancestors; earlier MRO wins).
         for pk in b.prop_getters:
             if ci.prop_getters.get(pk, -1) < 0:
                 ci.prop_getters[pk] = b.prop_getters[pk]
@@ -465,7 +450,7 @@ def is_attribute_expr(node: Node) -> bool:
 
 
 def grp_all(n: Node, label: str) -> list[Node]:
-    # 同一标签重复出现的组（dict 字面量的 key:/value: 对）：按出现序拼接。
+    # Groups with repeated labels (dict literal key:/value: pairs): concatenate in order.
     out: list[Node] = []
     i: int = 0
     while i < len(n.groups):
@@ -477,7 +462,7 @@ def grp_all(n: Node, label: str) -> list[Node]:
         i += 1
     return out
 
-# ── 64 位无符号辅助（pa 的 int 是 i64；用 16 位分肢避免有符号溢出）──────────
+# 64-bit unsigned helpers (pa int is i64; split into 16-bit limbs to avoid signed overflow).
 def u_mul64(a: int, b: int) -> int:
     # The low four base-2^16 digits suffice. Each partial sum fits signed i64.
     a0: int = a & 65535
@@ -529,8 +514,8 @@ def u_hash(s: str) -> int:
     return h
 
 def u_pow2_mod(m: int) -> int:
-    # 2^64 mod m：pa 的 int 是 i64，u_hash 可能为负（bit pattern 即无符号值），
-    # 桶下标必须按无符号取模才能复刻 libstdc++ size_t 语义。
+    # 2^64 mod m: pa int is i64 and u_hash may be negative (bit pattern is the
+    # unsigned value); bucket indices must use unsigned modulo for libstdc++ size_t semantics.
     r: int = 1 % m
     i: int = 0
     while i < 64:
@@ -539,8 +524,8 @@ def u_pow2_mod(m: int) -> int:
     return r
 
 def u_mod(h: int, m: int) -> int:
-    # pa/Python 的 % 对负数给非负余数（floor 语义），但值是无符号 U = h + 2^64；
-    # U % m = (h % m + 2^64 % m) % m。
+    # pa/Python % gives a non-negative remainder (floor semantics), but the value is
+    # unsigned U = h + 2^64; U % m = (h % m + 2^64 % m) % m.
     r: int = h % m
     if h < 0:
         r = (r + u_pow2_mod(m)) % m
@@ -555,9 +540,9 @@ def u_next_bkt(n: int) -> int:
     unsup("unordered_map bucket count too large (>" + str(n) + ")")
     return 0
 
-# ── libstdc++ unordered_map<string,Symbol> 迭代顺序模拟 ──────────────────────
-# 节点用平行数组表示：um_names[i] / um_next[i]；桶存「桶首节点的前驱」：
-# -2 = 空桶，-1 = _M_before_begin，>=0 = 节点下标（与 libstdc++ 的桶语义一致）。
+# libstdc++ unordered_map<string,Symbol> iteration-order simulation.
+# Nodes are parallel arrays (names/nexts); buckets store the predecessor of the
+# bucket-first node: -2 = empty bucket, -1 = _M_before_begin, >=0 = node index.
 class UMap:
     def __init__(self) -> None:
         self.names: list[str] = []
@@ -666,7 +651,7 @@ def um_order(names: list[str]) -> list[str]:
         i += 1
     return m.order()
 
-# ── IR 数据结构（与 stage0 dump 一一对应）──────────────────────────────
+# IR data structures (mirror the reference IR dump).
 class Rec:
     def __init__(self) -> None:
         self.op: str = ""
@@ -697,7 +682,7 @@ class ClosureEntry:
         self.name: str = name
         self.ty: str = ty
         self.annotated: int = annotated
-        self.slot: int = -1  # 本地 cell 的槽；自由变量按环境顺序取值。
+        self.slot: int = -1  # Local cell slot; free variables are read in environment order.
 
 
 def closure_index(name: str, entries: list[ClosureEntry]) -> int:
@@ -789,12 +774,12 @@ class IrFn:
         self.idx: int = idx
         self.label: str = label
         self.ret: str = ret
-        self.params: list[int] = []      # 形参槽号（按位置顺序）
+        self.params: list[int] = []      # Param slot numbers (in positional order)
         self.param_ty: list[str] = []
         self.slot_ty: list[str] = []
         self.ownership: SlotOwnership = SlotOwnership()
-        self.ann_unknown: list[int] = []  # 显式 object/Any 槽，不能按某一次标量写入定型
-        self.slot_names: list[str] = []  # 槽号 -> 名字（查表用）
+        self.ann_unknown: list[int] = []  # Explicit object/Any slots; not fixed by one scalar write
+        self.slot_names: list[str] = []  # Slot number -> name (lookup)
         self.slot_ids: list[int] = []
         self.blocks: list[BBlk] = []
         self.cur: int = 0
@@ -804,20 +789,20 @@ class IrFn:
         self.literal_ids: list[int] = []
         self.big_ids: list[int] = []
         self.wire_weight: int = 0
-        # M4：每 vreg 非负打标（stage0 IRFunction::vreg_nonneg 的 lower 期口径；
-        # fn_def 按 nonneg_of 规则逐条填，fn_alloc 补 0）。div-const 判据经进程内
-        # 池交给 asm（lower_base_a 的 NN 池；IR 文本不变）。
+        # Per-vreg non-negative flag (filled by fn_def via the nonneg rules, 0 from
+        # fn_alloc). The div-const criterion is handed to asm through an in-process pool
+        # (lower_base_a NN pool; IR text unchanged).
         self.vnn: list[int] = []
         self.suspend_slots: list[list[int]] = []
         self.suspend_lands: list[list[int]] = []
         self.loops_end: list[int] = []
         self.loops_cont: list[int] = []
-        # cover2：每个循环进入点的 cleanup 栈深度（break/continue 穿出
-        # 异常保护区时要 emit_cleanup_exits 到这一层）。
+        # Cleanup stack depth at each loop entry (break/continue leaving an exception
+        # region emit cleanups down to this depth).
         self.loops_ck: list[int] = []
-        # RC 记账（复刻 stage0 lower 的语句水位/fresh_vregs）：
-        # rc_pushes 是临时栈净 push 数（只有 move_fresh/take 减），决定 mark/
-        # cleanup 指令是否真发；fresh 记录「刚产生、带临时栈引用」的堆 vreg。
+        # RC accounting (statement watermark / fresh_vregs): rc_pushes is the net
+        # temp-stack push count (only move_fresh/take decrement), deciding mark/cleanup
+        # emission; fresh records heap vregs just produced with a temp-stack reference.
         self.rc_pushes: int = 0
         self.fresh: list[int] = []
         self.fn_mark: int = -1
@@ -827,22 +812,23 @@ class IrFn:
         self.cleanups: list[CleanupEntry] = []
         self.close_snapshots: list[list[CleanupEntry]] = []
         self.replaying_close: bool = False
-        # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
+        # Whether currently inside a zero-cost try region: decides raise uses
+        # pa_eh_raise* (_Unwind variant).
         self.zc_depth: int = 0
-        # 词法上包住当前 try 的 finally 层数（stage0 collect_zero_cost_tries
-        # 的 under_finally 集合口径：pf = 自带 finally 或本计数 > 0）。
+        # Lexically enclosing finally depth for the current try (under_finally
+        # criterion: pf = own finally or this count > 0).
         self.under_fin: int = 0
-        # legacy setjmp：函数里出现过 HandlerPush（老 try 路径/with）。
-        # stage0 backend 在 -O0 只把它用于 regalloc 的 handler-hazard 判据
-        # （保护区内写过的槽不提升到 callee-saved 寄存器）；IR dump 不含该
-        # 标志，canonical 路径由 lower 在进程内交给 asm。
+        # Legacy setjmp: HandlerPush occurred in the function (old try path / with).
+        # At -O0 the backend uses it only for the regalloc handler-hazard rule (slots
+        # written in a protected region are not promoted to callee-saved registers); not
+        # in the IR dump, handed to asm in-process.
         self.has_handlers: int = 0
-        # T-COV-2：嵌套函数（闭包子集）。
-        #   self_name/self_idx/self_fty：本函数若是嵌套 def，其源码名/全局函数下标/
-        #     func(...) 类型文本；函数体内对自身的引用发 func.addr（stage0
-        #     st_->self_def 口径，不走槽/全局）。
-        #   is_method：由 compile_method 建的方法体（嵌套 def 在方法里本实现
-        #     fail-closed，错误信息用）。
+        # Nested functions (closure subset):
+        #   self_name/self_idx/self_fty: source name / global function index / func(...)
+        #     type text when this function is a nested def; references to itself emit
+        #     func.addr (not via slot/global).
+        #   is_method: body built by compile_method (nested defs in methods fail closed;
+        #     used in error messages).
         self.value_defs: dict[str, int] = {}
         self.value_choices: dict[str, list[int]] = {}
         self.import_choices: dict[str, list[int]] = {}
@@ -851,31 +837,35 @@ class IrFn:
         self.self_idx: int = -1
         self.self_fty: str = ""
         self.is_method: int = 0
-        # 多继承 adjustor thunk（本函数 = 把 self 挪 8*delta 后直调目标）。
+        # Multiple-inheritance adjustor thunk (this function shifts self by 8*delta then
+        # calls the target).
         self.mi_thunk: int = 0
         self.mi_thunk_target: int = -1
-        # T-COV-2 闭包：
-        #   pnames：形参名（cell 初值 / 形参判定用）。
-        # 局部 cell 和外层捕获均按字典序登记，类型与名字随记录传递。
-        #   env_slot：嵌套函数隐藏的闭包环境槽（unknown，最后分配；入口 %r10 写入）。
+        # Closures:
+        #   pnames: param names (cell init / param checks).
+        # Local cells and outer captures are registered in lexicographic order, carrying
+        # name and type. env_slot: hidden closure env slot (unknown, allocated last;
+        # entry %r10 writes it).
         self.pnames: list[str] = []
-        # qdebt：*args 形参槽号（load.slot 的 vreg 类型文本用 tuple[T, ...]）。
+        # *args param slots (load.slot vreg type text uses tuple[T, ...]).
         self.vararg_slots: list[int] = []
         self.cells: list[ClosureEntry] = []
         self.captures: list[ClosureEntry] = []
         self.checked_cells: list[str] = []
         self.env_slot: int = -1
-        # 嵌套 def 的捕获分析结果：按语句遍历顺序与 emit_nested_bind 一一对应
-        # （Node 对象比较在 pa 子集里是类实例比较，不可用 → 用顺序游标）。
+        # Nested def capture analysis results, in statement traversal order matching
+        # emit_nested_bind (Node equality is instance identity in the pa subset, so use a
+        # sequential cursor).
         self.child_caps: list[ChildCaps] = []
         self.child_cap_cur: int = 0
-        # T-COV async：协程 resume 状态机字段。
+        # Coroutine resume state machine fields.
         self.is_coro: int = 0
-        # cov-gen2：可挂起帧种类（0=普通函数；1=生成器 resume；2=协程/
-        # 异步生成器 resume）。is_coro 对两者都为 1（stage0 is_generator 口径），
-        # 需要区分的子集判定（如「协程 for over sequence 未建模」）用本字段。
+        # Suspendable frame kind (0 = plain function; 1 = generator resume;
+        # 2 = coroutine/async generator resume). is_coro is 1 for both; subset checks that
+        # must distinguish them use this field.
         self.gen_kind: int = 0
-        # 生成器元素域（generator[Y] 的 Y）；yield 值进入动态域时按它编码。
+        # Generator element domain (Y in generator[Y]); yield values entering the dynamic
+        # domain are encoded by it.
         self.gen_yield_ty: str = ""
         self.gen_mark_slot: int = -1
         self.gen_exc_cur: int = -1
@@ -885,10 +875,10 @@ class IrFn:
         self.gen_states: list[int] = []
         self.gen_cont: list[int] = []
         self.gen_state_next: int = 0
-        # yield from 委托状态（stage0 FuncCtx::GenState 的 delegate_* 字段）。
-        # 委托挂起点被 throw() 命中时要把帧里的异常取走交给子生成器（见
-        # gen_dispatch_throw 的 delegate 分支），close 时要先关掉子生成器
-        # （清理由内到外）。按下标与 gen_states 对齐（-1 = 非委托挂起点）。
+        # yield from delegation state. When a delegated suspension point is hit by
+        # throw(), the frame exception goes to the child generator (see gen_dispatch_throw
+        # delegate branch); close shuts down the child first (cleanups inside-out).
+        # Aligned by index with gen_states (-1 = non-delegate suspension point).
         self.delegates: list[YieldDelegate] = []
 
 def has_child_def(f: IrFn, name: str) -> bool:
@@ -933,19 +923,20 @@ class IrMod:
         self.facts: LoweringFacts = LoweringFacts()
         self.mixed_globals: list[str] = []
         self.annotated_globals: set[str] = set()
-        # 每次降级独享容器字面量及其使用证据，不在模块之间传递。
+        # Each lowering owns its container literals and usage evidence; never passed
+        # between modules.
         self.empty_literals: set[str] = set()
         self.conflicting_lists: set[str] = set()
         self.loop_holes: set[str] = set()
         self.globals_n: list[str] = []
         self.globals_t: list[str] = []
         self.strings: list[str] = []
-        # 字符串常量池按 str/bytes 分域去重（stage0 intern_lit 的 is_bytes
-        # 标志）：同内容的 b"hello" 与 "hello" 是**两个**池项，IR 逐字节要求。
-        # 0 = str，1 = bytes。
+        # String constant pool dedups by str/bytes domain: b"hello" and "hello" with the
+        # same content are two pool entries, required for byte-exact IR.
+        # 0 = str, 1 = bytes.
         self.str_bytes: list[int] = []
-        # G10：big 字面量池（十进制串，含符号；按首次使用去重）。
-        # 常量池跟随模块交接，文本 IR 只保存索引。
+        # Big literal pool (decimal strings with sign; dedup by first use).
+        # Pools travel with the module; text IR stores only indices.
         self.bigs: list[str] = []
         self.funcs: list[IrFn] = []
         self.srcpath: str = srcpath
@@ -956,30 +947,31 @@ class IrMod:
         self.decor_targets: dict[int, int] = {}
         self.body_roots: list[int] = []
         self.body_plans: dict[int, BodyPlan] = {}
-        self.fn_expected: list[int] = []  # 顶层函数名 -> 预期函数下标（类插入方法后仍确定）
-        # T-COV covinf：缺注解推断用的函数 AST 节点表（与 fn_names 同序）。
+        self.fn_expected: list[int] = []  # Top-level function name -> expected index (stable after class methods)
+        # Function AST nodes for missing-annotation inference (same order as fn_names).
         self.fn_nodes: list[Node] = []
-        # 推断阶段需要模块语句列表（调用点证据扫描的根作用域）。
+        # Module statements needed during inference (root scope of call-site evidence scan).
         self.mod_body: list[Node] = []
-        # 每个函数 def 的行号（与 fn_names 同序）：嵌套 def 的定位键（(名字, 行)
-        # 唯一，避免同作用域重名/推断顺序早于编译顺序时的下标错配）。
+        # Per-def line numbers (same order as fn_names): lookup key for nested defs
+        # ((name, line) is unique, avoiding mismatches from duplicate names or inference
+        # running before compilation).
         self.fn_info: list[FunctionInfo] = self.semantic.signatures
-        # 表达式行号口径（stage0 lower_expr 的 cur_line_ = e.line）：单行语句里
-        # 外层表达式节点行号恒为语句行；f-string 内嵌表达式在子解析器里从 1 起。
+        # Expression line numbers: outer expression nodes in a single-line statement use
+        # the statement line; f-string embedded expressions start at 1 in the sub-parser.
         self.expr_line: int = 0
-        # G17/G11：空容器字面量的「期望类型」（stage0 从 typecheck 的
-        # expected 上下文拿）；AnnAssign 在求值 RHS 前置入 annotation 类型。
+        # Expected type of empty container literals (from typecheck expected context);
+        # AnnAssign sets the annotation type before evaluating the RHS.
         self.expect: str = ""
-        # T-COV-2：precompute 的函数下标游标（precompute_stmts 递归用）。
+        # Function index cursor for precompute (used recursively by precompute_stmts).
         self.fn_scan_count: int = 1
         self.vt_wrappers: list[IrFn] = []
-        # T-COV async：与 fn_names 同下标的 async 标记（1=协程；双函数槽）。
+        # Async flags indexed like fn_names (1 = coroutine; dual function slot).
         self.fn_async: list[int] = []
-        self.fn_gen: list[int] = []  # T-COV B08：生成器标记（1=生成器；双函数槽）
-        self.gen_count: int = 0  # 生成器表下标（gen.new gN 的 N）
-        self.gen_meta: list[str] = []  # 生成器元数据行（asm 侧通道）
-        # cov-class：类体求值命名空间（stage0 st_->class_body_vals /
-        # class_body_attrs）。一次只求值一个类体（类内定义类未建模）。
+        self.fn_gen: list[int] = []  # Generator flag (1 = generator; dual function slot)
+        self.gen_count: int = 0  # Generator table index (N in gen.new gN)
+        self.gen_meta: list[str] = []  # Generator metadata lines (channel to asm)
+        # Class-body evaluation namespace. One class body is evaluated at a time
+        # (nested class definitions are unmodeled).
         self.cb_names: list[str] = []
         self.cb_vals: list[int] = []
         self.cb_tys: list[str] = []
@@ -1021,7 +1013,7 @@ def intern_str(m: IrMod, s: str) -> int:
     return len(m.strings) - 1
 
 def intern_bytes(m: IrMod, s: str) -> int:
-    # stage0 const_bytes / intern_lit(s, is_bytes=true)：与 str 池项互不去重。
+    # bytes literal interning: never dedups with str pool entries.
     i: int = 0
     while i < len(m.strings):
         if m.str_bytes[i] == 1 and m.strings[i] == s:
@@ -1041,8 +1033,9 @@ def intern_big(m: IrMod, dec: str) -> int:
     return len(m.bigs) - 1
 
 def list_alias_conflict(src: str, dst: str) -> bool:
-    # 静态具体元素类型写入可变动态槽后，静态视图会读错；逐层剥去共同的
-    # list 外壳，不把外层复制当成深拷贝。list[float] 有 elem_kind=4 动态写入守卫。
+    # Writing a static concrete element type into a mutable dynamic slot corrupts the
+    # static view; strip common list shells (outer copy is not a deep copy).
+    # list[float] has the elem_kind=4 dynamic-write guard.
     if src == dst or not src.startswith("list[") or not dst.startswith("list["):
         return False
     while src.startswith("list[") and dst.startswith("list["):
@@ -1077,7 +1070,7 @@ def dict_alias_conflict(src: str, dst: str) -> bool:
     return dict_elem_share_conflict(sp[0], dp[0]) or dict_elem_share_conflict(sp[1], dp[1])
 
 def list_int_alias_conflict(src: str, dst: str) -> bool:
-    # 旧的逐层 int→unknown 检查：用于没有值节点、无法区分字面量/别名的通用绑定路径。
+    # Older layer-wise int->unknown check for generic bind paths with no value node.
     if src == dst or not dst.startswith("list["):
         return False
     while src.startswith("list[") and dst.startswith("list["):
@@ -1090,8 +1083,8 @@ def check_dynamic_list_alias(src: str, dst: str) -> None:
         unsup("int list cannot share storage with a mutable dynamic list")
 
 def tt_type_code(nm: str) -> int:
-    # isinstance 目标的运行期类型码（pa_any_type_is 第三实参）。
-    # 下标序 = 类型码值序；未建模名字 -1。
+    # Runtime type code of isinstance targets (third arg of pa_any_type_is).
+    # Index order = code order; unmodeled names -1.
     codes: list[str] = ["bool", "int", "float", "str", "bytes",
                         "list", "dict", "tuple", "set"]
     for i, item in enumerate(codes):
@@ -1158,8 +1151,8 @@ def dyn_elem_check_code(m: IrMod, src_elem: str, dst_elem: str) -> list[int]:
 
 
 def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
-    # 动态容器绑定到静态元素容器前的运行期守卫：list 用 kind5/6/2/4，
-    # dict 用 pa_dyn_check_dict 逐 key/value 校验；嵌套/类走描述串递归检查。
+    # Runtime guard before binding a dynamic container to a static element container:
+    # lists use kind 5/6/2/4, dicts use pa_dyn_check_dict per key/value.
     if not m.policy.dynamic_values or src == IR_NONE:
         return
     if dst.startswith("dict[") and len(dst) > 6:

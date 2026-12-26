@@ -1,36 +1,7 @@
 #!/usr/bin/env python3
-# tools/selfhost_corpus_gaps.py -- corpus1：tests/run 真语料 canonical 缺口桶 / 优先级 / 最小 repro
-#
-# 定位：只读分析工具。不修改 selfhost/*.py、不修改编译器；所有生成物写 --work
-# （默认 build/r44-corpus-gaps，落在 .gitignore 的 build/ 下）。
-#
-# 扫描口径与 tools/selfhost_asm_diff.sh --corpus 完全同口径：
-#   1) 固定 -O0 简化开关（ENV，见下）后跑 stage0 `ir -O0`；失败 -> stage0_skip（不计 rejected）；
-#   2) 跑 pa_compiler canonical 全链；退出非 0 -> rejected，首行 stderr 记为首错；
-#   3) 退出 0 -> accepted；再比 <out>.s.ir 与 stage0 IR、<out>.s 与 stage0 asm（逐字节）。
-# 在首错之上补三件事：
-#   A. 缺口桶：规则表把首错归到「需要补的一项 selfhost 能力」桶，按 用例数/预计工作量 排序；
-#   B. 归因审计：用 CPython ast 机械核对桶对应构造是否真出现在源文件（evidence hit rate），
-#      并统计「跨桶潜在影响面」（同一构造出现在多少个 rejected 文件里，供路线图预估）；
-#   C. 最小 repro：每桶 1~2 只自包含小例，逐只跑 pa_compiler 验证首错确实落在该桶（--repro）。
-#
-# 用法（仓库根执行）：
-#   python3 tools/selfhost_corpus_gaps.py [--stage0 build/lead/pyadamas] [--corpus tests/run]
-#       [--pa-compiler PATH] [--work DIR] [--jobs N] [--limit N] [--rebuild] [--rescan]
-#       [--json FILE] [--tsv FILE] [--md FILE] [--reps N] [--audit]
-#   python3 tools/selfhost_corpus_gaps.py --classify-only   # 复用 work/scan.json，只重跑桶规则
-#   python3 tools/selfhost_corpus_gaps.py --explain tests/run/01_basics.py
-#   python3 tools/selfhost_corpus_gaps.py --repro           # 生成并验证每桶最小 repro
-#
-# （cov-triage）：补-新增首错文本的桶映射——原先落 B99 的 68 例
-# （多继承/Enum 基类/del target/sorted keyword/模块类/file 方法/函数内类定义…）
-# 归入既有 B01..B28；B25（with）此前没有 RULE_ORDER 入口（死桶），一并补上。
-# 现状：535 rejected 全部可归因，B99=0；桶数 27。分桶口径/子族/依赖图见
-# docs/arch/134-r60-corpus-triage.md。
-# 注意：REPROS 列表仍是口径（未随-实现刷新，24 只现仅 10/24 命中，
-# 其余已能 ACCEPT）；若要当回归基线需按新子族重造。
-#
-# 退出码：0=正常；1=--repro 有归因不符；2=环境问题（stage0/corpus 缺失、pa_compiler 构建失败）。
+# Read-only corpus triage tool: classify canonical rejections, audit AST evidence, and validate minimal repros.
+# Usage: python3 tools/selfhost_corpus_gaps.py [--classify-only | --explain PATH | --repro] [options]
+# Exit codes: 0 ok, 1 repro mismatch, 2 environment/build error.
 from compiler_layout import source_path
 import argparse
 import ast
@@ -51,7 +22,7 @@ DEFAULT_WORK = os.path.join(ROOT, 'build', 'r44-corpus-gaps')
 CACHE_VERSION = 4
 NL = chr(10)
 
-# 与 tools/selfhost_asm_diff.sh 的 -O0 简化开关同口径（同 ENV 才可能 IR 逐字节）。
+# Simplified -O0 env matching selfhost_asm_diff.sh.
 ENV = dict(os.environ)
 ENV.update({
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
@@ -59,23 +30,19 @@ ENV.update({
     'PYADAMAS_STG_FWD': '0', 'PYADAMAS_LEN_CMP': '0', 'PYADAMAS_IDX_FAST': '0',
     'PYADAMAS_RA_SLOTALIAS': '0', 'PYADAMAS_EXIT_DEC_ELIDE': '0',
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
-    # P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让
-    # ref 走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类的简化开关口径）。
+    # Disable runtime type tags so reference output uses the same ABI.
     'PYADAMAS_TYPE_TAGS': '0',
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本工具对拍 <out>.ir，显式开契约模式。
+    # Enable .ir output explicitly for IR diffs.
     'CANON_IR_TEXT': '1',
 })
 
-# 拼接顺序的唯一来源 = tools/selfhost_manifest.py（splitall 后 selfhost 全量拆段，
-# canonical 拼接 = manifest --emit compiler：parser+asm+lower+pc）。本工具不内置拼接列表，
-# splitall 再重排也自动跟随；只有旧树（-，无 manifest）才退回 LEGACY_* 兼容列表。
+# Read splice order from tools/selfhost_manifest.py (--emit compiler); fall back to LEGACY_* only if absent.
 TOOLS_DIR = os.path.join(ROOT, 'tools')
 LEGACY_SPLICE_ORDER = ['parser.py', 'asm_parse.py', 'asm_analysis.py', 'asm_emit.py', 'asm.py',
                        'lower_base.py', 'lower_expr.py', 'lower_stmt.py', 'pa_compiler.py']
 LEGACY_CUT_BEFORE_MAIN = ('parser.py', 'asm.py')
 
 
-# ---------------------------------------------------------------- 基础
 def say(text=''):
     sys.stdout.write(str(text) + NL)
     sys.stdout.flush()
@@ -137,7 +104,6 @@ def run_cmd(argv, timeout=300, stdout_path=None):
 
 
 def splice_source():
-    # 唯一拼接源 tools/selfhost_manifest.py（--emit compiler）；旧树才走 LEGACY 列表。
     if TOOLS_DIR not in sys.path:
         sys.path.insert(0, TOOLS_DIR)
     try:
@@ -209,7 +175,6 @@ def build_pa_compiler(stage0, work, rebuild):
     return exe, meta
 
 
-# ---------------------------------------------------------------- 语料扫描
 def corpus_files(corpus, limit):
     names = sorted(n for n in os.listdir(corpus) if n.endswith('.py'))
     if limit and limit > 0:
@@ -305,9 +270,7 @@ def scan_corpus(corpus, stage0, pc, work, jobs, limit, rescan, pc_meta):
     write_text(cache_path, json.dumps(data, ensure_ascii=False))
     return data
 
-# ---------------------------------------------------------------- 缺口桶规则
-# 桶 = 「需要补的一项 selfhost 能力」。规则按 RULE_ORDER 顺序匹配首错文本，首个命中即归属；
-# 匹配前把数字规范化成 N（4 个字段 / 8 个字段不拆桶）。EFFORT_WEIGHT 仅用于排序，不是精确工时。
+# Match normalized error text against RULE_ORDER (first hit wins); numbers are normalized to N.
 EFFORT_WEIGHT = {'S': 1, 'M': 2, 'L': 4, 'XL': 8}
 
 BUCKETS = [
@@ -438,7 +401,6 @@ RULE_ORDER = [
              ('prefix', 'statement leaf STRUCTDEF'), ('contains', 'cimport'),
              ('exact', 'unknown name c'), ('exact', 'unknown name cstdio'),
              ('exact', 'unknown name clib')]),
-    #-新增首错文本的补映射（只影响原先落 B99 的用例；B90 序号不复用）。
     ('B01', [('exact', 'annotation'), ('prefix', 'isinstance of '),
              ('prefix', 'cannot infer type of global ')]),
     ('B02', [('prefix', 'annotation '), ('prefix', 'parameter annotation count mismatch'),
@@ -571,7 +533,6 @@ def classify_detail(first_err, feats):
     return refine_bucket(bucket, detail, feats), detail
 
 
-# ---------------------------------------------------------------- AST 归因证据
 SAFE_CALL_NAMES = set('int float str bool bytes print len abs sum sorted repr format ord chr open list'.split())
 METHOD_POOL = set('rsplit get format index translate rindex partition popitem is_integer'.split())
 METHOD_POOL |= set('as_integer_ratio copy items keys values join split strip lstrip rstrip find rfind replace'.split())
@@ -1044,7 +1005,6 @@ def evidence_for(bucket, feats):
     return ('n/a', '需类型推断/人工判定')
 
 
-# ---------------------------------------------------------------- 报告
 def git_info():
     head = ''
     branch = ''
@@ -1239,7 +1199,6 @@ def print_audit(report):
             % (strong_hit, tot, 100.0 * strong_hit / tot))
 
 
-# ---------------------------------------------------------------- 输出
 def write_tsv(report, path):
     out = ['file\tstatus\tbucket\tir_ok\tasm_ok\tst0_ms\tpa_ms\tfirst_error']
     for r in report['rows']:
@@ -1336,7 +1295,6 @@ def write_md(report, path):
     write_text(path, NL.join(L) + NL)
 
 
-# ---------------------------------------------------------------- 单文件归因
 def explain_file(args, pc):
     path = os.path.abspath(args.explain)
     if not os.path.isfile(path):
@@ -1382,7 +1340,6 @@ def explain_file(args, pc):
     return 0
 
 
-# ---------------------------------------------------------------- 最小 repro
 REPROS = [
     ['B01', 'unannotated_param', ['def f(x):', '    return x', 'print(f(1))']],
     ['B02', 'object_annotation', ['def f(x: object) -> None:', '    print(0)']],
@@ -1461,18 +1418,13 @@ def run_repros(pc, args):
     return 0 if okn == len(rows) else 1
 
 
-# ---------------------------------------------------------------- qdebt：accepted 但 IR 不逐字节
-# 只读报告：对「canonical 接受、但与 stage0 `ir -O0` 不逐字节」的用例逐例汇总差异形态
-# （hunk 数 / 增删行 / 首个 hunk / 形态计数），供 docs/arch/138-r61-qdebt-attribution.md
-# 的逐例归因复现。依赖一次全量扫描留在 work/out 下的 <name>.ref.ir 与 <name>.s.ir
-# （--rescan 后即存在；--classify-only 复用缓存时要求这两个文件仍在）。
+# Read-only IR diff summary for accepted cases that differ from reference IR (requires work/out/*.ref.ir and *.s.ir).
 QDEBT_TOKEN_RE = re.compile(r'(%\d+|#\d+|s\d+|g\d+|f\d+)')
 QDEBT_TYPE_RE = re.compile(r'  ; .*$')
 
 
 def qdebt_norm_numbers(text):
-    # 只规范化「引用编号」（vreg/字符串池/槽/全局/函数下标），保留字面量数值：
-    # `const.int 3` vs `const.int 1` 是语义差，不能被编号归一吞掉。
+    # Normalize reference indices only; keep literal constants intact so semantic diffs remain visible.
     return QDEBT_TOKEN_RE.sub('N', text)
 
 
@@ -1495,7 +1447,6 @@ def qdebt_pair_kind(a, b):
 
 
 def qdebt_ir_diff(ref_path, mine_path):
-    # 逐例 IR 文本差：hunk 数、增删行、首个 hunk 原文、形态计数。
     import difflib
     ref = read_text(ref_path).split(NL)
     mine = read_text(mine_path).split(NL)
@@ -1536,7 +1487,6 @@ def qdebt_ir_diff(ref_path, mine_path):
 
 
 def qdebt_first_snippet(item):
-    # 首个 hunk 的「首条 ref 行 → 首条 mine 行」摘要（无则退化为增/删行）。
     f = item.get('first')
     if not f:
         return ''
@@ -1550,7 +1500,6 @@ def qdebt_first_snippet(item):
 
 
 def run_qdebt(args):
-    # 入口：复用最近一次全量扫描（scan.json + work/out/*.ref.ir/*.s.ir）。
     work = args.work
     cache = os.path.join(work, 'scan.json')
     outdir = os.path.join(work, 'out')
@@ -1624,7 +1573,6 @@ def run_qdebt(args):
     return 0
 
 
-# ---------------------------------------------------------------- main
 def main(argv):
     ap = argparse.ArgumentParser(
         description='R44 corpus1: tests/run canonical 缺口桶 / 优先级 / 最小 repro')
@@ -1654,7 +1602,6 @@ def main(argv):
     args.corpus = os.path.abspath(args.corpus)
     args.work = os.path.abspath(args.work)
     if args.qdebt:
-        # 只读报告：复用最近一次全量扫描，不要求 stage0/语料仍在场。
         return run_qdebt(args)
     if not os.path.isfile(args.stage0):
         sys.stderr.write('stage0 不存在: ' + args.stage0 + NL)

@@ -1,11 +1,12 @@
 #!/bin/bash
-# tsan_build.sh —— 用 TSan 构建运行期 + 单个测试程序（0.897）。
+# tsan_build.sh -- build the runtime + a single test program with TSan.
 #
-# 用途：M>1 并发模式（无 GIL）的数据竞争检测（ASan 只查内存错误，不查竞争）。
-# 生成代码本身没有 TSan 插桩（手写 asm），但运行期 C 全部插桩，跨 M 竞争运行期
-# 状态（VT 生命周期/RC/GC 记账）可以看到。
+# Purpose: data race detection in M>1 concurrent mode (no GIL; ASan only finds memory
+# errors, not races). Generated code itself has no TSan instrumentation (hand-written asm),
+# but all runtime C is instrumented, so cross-M races on runtime state (VT lifecycle/RC/GC
+# accounting) are visible.
 #
-# 用法: bash tools/tsan_build.sh <test.py> <out-bin> [build-dir]
+# Usage: bash tools/tsan_build.sh <test.py> <out-bin> [build-dir]
 #       TSAN_OPTIONS='halt_on_error=0' <out-bin>
 set -u
 SRC=$1; OUT=$2; BUILD=${3:-build/lead}

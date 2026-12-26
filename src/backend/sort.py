@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_sort.py —— selfhost/asm_analysis.py 第 1/2 段（原行 1-233，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：asm_sort.py → asm_analysis.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def srt_unguarded_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
@@ -56,10 +52,7 @@ def srt_unguarded_partition_pivot(idx: list[int], s: list[int], e: list[int], fi
     return srt_unguarded_partition(idx, s, e, first + 1, last, first)
 
 
-# libstdc++ __introsort_loop 的深度预算耗尽时不是报错，而是回落
-# __partial_sort（= __make_heap + __sort_heap）。L0 lexer 的 vreg 活区间
-# （实测 n=349；大量 (0,total+1) 与近有序 start 混排）就会触发该回落，
-# 所以必须逐条复刻 heap 序列，否则无法复现 stage0 的槽位号（逐字节契约）。
+# Introsort depth fallback: __partial_sort via heap operations to match libstdc++ order.
 def srt_push_heap(idx: list[int], s: list[int], e: list[int], first: int, hole: int,
                   top: int, value: int) -> None:
     parent: int = (hole - 1) // 2
@@ -169,18 +162,13 @@ def inst_uses(ins: Inst) -> list[int]:
 
 
 
-# ── P3 shadow tag（cpp-final:src/backend/tag.cpp / impl.cpp / block.cpp）───────────
+# Shadow tags for unknown values:
 #
-# unknown 值仍是 8B i64，tag 是平行字：unknown vreg/命名槽各一个专属 tag 字
-# （帧内 tag 区），unknown 全局一个平行 $t 全局。tag 只做 RC/分派快路径的
-# 判据，UNK(0) 一律回退探针 —— 正确性不依赖传播完备，但产物逐字节要求
-# 把 stage0 的 tag 搬运/清零/_t 变体逐条复刻。
+# Unknown values are 8-byte words with parallel tag words for slots/vregs/globals;
+# UNK(0) falls back to probing. Enabled when AnyArith/AnyCmp/AnyNeg/AnyBigBinary/AnyInvert appear
+# or when type_tags is on.
 #
-# 门控 = 模块含 AnyArith/AnyCmp/AnyNeg（+ gnu_cfi 的 AnyBigBinary/AnyInvert）：
-# stage0 cpp-final:src/backend/codegen.cpp gen() 扫全部函数指令后置 tag_.tags_enabled。
 def tags_on(m: Module) -> int:
-    # m4-parity：type_tags 构建恒开（stage0 codegen.cpp：门控并上
-    # tag_.type_tags；tag 通道必须跨调用边界全局生效）。
     if m.types.tagged == 1:
         m.tags_on = 1
         return 1
@@ -201,9 +189,7 @@ def tags_on(m: Module) -> int:
 
 
 def ty_is_unknown(t: str) -> bool:
-    # stage0 is_unk_ty：null TypePtr 或 TyKind::Unknown（自举 IR 文本里未知
-    # 类型写 "unknown"；空串是 vreg 空洞 —— stage0 的空洞 vreg_ty 是分配时
-    # 的类型，不会是 null，所以这里只认 "unknown"）。
+    # True for missing/unknown type text ("") is reserved for empty holes.
     return t == "unknown"
 
 
@@ -267,8 +253,7 @@ def static_tag_of_ty(types: TargetTypes, t: str) -> int:
 
 
 def ptag_param(f: Func, p: Param) -> bool:
-    # stage0 tag.cpp ptag_param（非 type_tags 分支）：按**槽类型**算（0.328
-    # 口径）—— 形参槽是 unknown 才在 tag 数组里占一个字。
+    # ptag_param (non-type_tags): only unknown parameter slots occupy a tag word.
     s: int = p.slot
     if s < 0 or s >= len(f.slot_ty):
         return False
@@ -276,9 +261,8 @@ def ptag_param(f: Func, p: Param) -> bool:
 
 
 def fn_ptag_words(m: Module, f: Func) -> int:
-    # stage0 tag.cpp func_ptag_words：门控关/生成器恒 0。type_tags 口径：任一
-    # 形参槽带 tag 字 → 数组长度 = 形参个数（序言整组读，槽升级的形参丢弃）；
-    # 非 type_tags 口径：unknown 槽形参个数（0.328 %r11/$pt 双入口 ABI）。
+    # func_ptag_words: 0 when disabled or for generators; type_tags uses one word per param,
+    # otherwise count of unknown parameter slots.
     if f.is_gen == 1 or tags_on(m) == 0:
         return 0
     i: int = 0
@@ -298,7 +282,7 @@ def fn_ptag_words(m: Module, f: Func) -> int:
 
 
 def func_ret_tag(m: Module, f: Func) -> bool:
-    # stage0 tag.cpp func_ret_tag：unknown 返回经 %rdx 带 tag（门控关/生成器不进）。
+    # func_ret_tag: carry unknown return tag in %rdx (disabled for generators).
     if f.is_gen == 1 or tags_on(m) == 0:
         return False
     if ty_is_unknown(f.ret):
@@ -307,9 +291,7 @@ def func_ret_tag(m: Module, f: Func) -> bool:
 
 
 def call_ptag_words_direct(m: Module, ins: Inst) -> int:
-    # stage0 tag.cpp call_ptag_words（CallDirect）：门控关 / 生成器 / 实参与
-    # 形参个数不一致 → 0。type_tags：每形参一字；非 type_tags：callee 的
-    # unknown 槽形参个数（0.328 %r11 tag 数组长度）。
+    # call_ptag_words (CallDirect): 0 when disabled, generator, or arity mismatch.
     if tags_on(m) == 0:
         return 0
     if ins.func < 0 or ins.func >= len(m.funcs):
@@ -331,9 +313,8 @@ def call_ptag_words_direct(m: Module, ins: Inst) -> int:
 
 
 def emit_ptag_entry(st: EmitState, f: Func) -> None:
-    # stage0 tag.cpp emit_ptag_entry：旧入口清 %r11 跳函数体，$pt 入口直通。
-    # 逐字节口径：xorl/call 带 tab，jmp 目标含 '$' 走 Raw 列 0（stage0 的
-    # emit_jmp 文本 fallback），三个标签单独成行列 0。
+    # emit_ptag_entry: plain entry clears %r11 and jumps; $pt entry enters directly.
+    # Preserve unindented raw fallback jumps and standalone labels.
     emit1(st, "xorl", "%r11d, %r11d")
     emit(st, "jmp .Lf" + str(f.idx) + "$pb")
     emit(st, ".Lf" + str(f.idx) + "$pt:")
@@ -341,9 +322,7 @@ def emit_ptag_entry(st: EmitState, f: Func) -> None:
 
 
 def emit_ptag_param_load(st: EmitState, f: Func) -> None:
-    # stage0 tag.cpp emit_ptag_param_load：%r11==0（旧入口）保持 UNK 回退；
-    # type_tags 口径从 pa_ptag_in 侧信道读整组（长度 ≠ 形参个数整体忽略），
-    # 非 type_tags 口径直接从 %r11 数组按 unknown 形参序装载。
+    # emit_ptag_param_load: %r11==0 keeps UNK fallback; type_tags reads pa_ptag_in side channel.
     skip: str = fresh_label(st, "ptp_skip")
     if f.types.tagged == 1:
         abi_ptag_load_entry(st)
@@ -371,9 +350,7 @@ def emit_ptag_param_load(st: EmitState, f: Func) -> None:
 
 def emit_ptag_array(st: EmitState, m: Module, f: Func, ins: Inst,
                     locs: list[list[int]]) -> int:
-    # stage0 tag.cpp emit_ptag_array：tag 数组紧跟本调用点的栈实参之后
-    # （out_base = shadow_space = 0；base = 8*栈实参个数）。type_tags：每形参
-    # 一字（占位对齐）；非 type_tags：仅 unknown 槽形参各一字（%r11 ABI）。
+    # emit_ptag_array: tag array follows stack args (base = 8 * stack_args).
     nstack: int = 0
     i: int = 0
     while i < len(locs):
@@ -404,19 +381,17 @@ def emit_ptag_array(st: EmitState, m: Module, f: Func, ins: Inst,
 
 
 def emit_ptag_call_pre(st: EmitState, ptw: int, base: int) -> None:
-    # 仅 type_tags：tag 数组走 pa_ptag_in 侧信道（stage0 call.cpp：数组指针
-    # 放 %r10、长度放 pa_ptag_len；无 tag 时清一对）。
+    # type_tags side channel: %r10 pointer, length in pa_ptag_len (clear pair when untagged).
     abi_ptag_set_pre(st, ptw, base)
 
 
 def emit_ptag_call_post(st: EmitState) -> None:
-    # 调用返回后清侧信道（stage0 call.cpp：call 之后无条件清一对）。
+    # Clear side channel unconditionally after call.
     abi_ptag_clear_post(st)
 
 
 def emit_ret_tag(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # stage0 tag.cpp emit_ret_tag：unknown 返回的 tag 经 %rdx 带出（调用方
-    # 直调点读走；旧调用方忽略）。无值/浮点返回保守全 0（UNK）。
+    # emit_ret_tag: carry unknown return tag in %rdx (0/UNK for void or float returns).
     if not func_ret_tag(m, f):
         return
     if len(ins.uses) == 0 or ins.uses[0] < 0:
@@ -430,7 +405,7 @@ def emit_ret_tag(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 
 def tag_src(f: Func, v: int) -> str:
-    # cpp-final:src/backend/impl.cpp tag_src：有 tag 字读字；否则按静态类型导常量。
+    # tag_src: read tag word if present, else derive constant tag from static type.
     if vreg_tagged(f, v) == 1:
         return tag_mem(f, v)
     t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
@@ -443,8 +418,7 @@ def emit_tag_imm(st: EmitState, f: Func, v: int, t: int) -> None:
 
 
 def global_tag_eligible(m: Module, gi: int) -> bool:
-    # cpp-final:src/backend/impl.cpp global_tag_eligible：非 external 的 unknown 全局（入口
-    # 模块）配平行 tag 字。canonical 单文件编译恒为入口模块。
+    # Non-external unknown globals in the entry module carry a parallel tag word.
     if gi < 0 or gi >= len(m.globals):
         return False
     if extern_global_name(m.globals[gi]) == 1:
@@ -461,11 +435,8 @@ def global_tag_sym(m: Module, gi: int) -> str:
 
 
 
-# T-COV-2：func.code → 堆闭包函数的 env 槽推断（从 asm_analysis 移入，保持
-# 每段 <=1200 行；调用点在 asm.py main / pa_compiler canonical 路径）。
+# Infer closure env_slot from func.code targets (env_slot is usually the last/only unstored unknown slot).
 def mark_env_funcs(m: Module) -> None:
-    # T-COV-2：func.code fK 的目标函数 = 堆闭包函数，入口必须把 %r10（闭包
-    # 环境）写入最后一个槽（stage0 cpp-final:src/backend/block.cpp 464；IR dump 不带 env_slot）。
     i: int = 0
     while i < len(m.funcs):
         f: Func = m.funcs[i]
@@ -479,10 +450,7 @@ def mark_env_funcs(m: Module) -> None:
                     if t < 0 or t >= len(m.funcs):
                         fail("func.code target out of range: f" + str(t))
                     tf: Func = m.funcs[t]
-                    # lower 的 env_slot 显式通道优先（lower_env_slots() 按函数
-                    # 下标交接；生成器包装/嵌套生成器的形参常是 unknown，文本推断
-                    # 会与 unknown 形参槽歧义）。只有通道缺失（.ir 文本外部解析）
-                    # 时才退回唯一候选推断。
+                    # Prefer explicit env_slot handoff channel; fall back to unique candidate inference for raw IR.
                     if t < len(m.env_slots) and m.env_slots[t] >= 0:
                         if m.env_slots[t] >= tf.n_named:
                             fail("func.code target env slot out of range: f" + str(t))
@@ -490,20 +458,14 @@ def mark_env_funcs(m: Module) -> None:
                         tf.env_slot = m.env_slots[t]
                         ii += 1
                         continue
-                    # env 槽不一定是最后一个槽：stage0 compile_function_body 先分配
-                    # scope vars + env，函数体降级期间还可能 new_temp_slot 追加槽
-                    # （如 453 的 g：s3=unknown env、s4=int 在体里才建）。IR dump
-                    # 不带 env_slot，用「unknown 类型 + 从不 store.slot」唯一候选推断
-                    # （env 槽是借用，函数体只 load.slot / 取字段）。
+                    # env_slot may not be last (temp slots added later); infer as unique never-stored unknown slot.
                     cand: int = -1
                     ncand: int = 0
                     cands: list[int] = []
                     si: int = 0
                     while si < tf.n_named:
                         if tf.slot_ty[si] == "unknown":
-                            # 形参槽不可能是 env 槽（env 槽是函数体里新分配的
-                            # 临时槽）。只读 unknown 形参现在按借用口径不出口 store，
-                            # 若不排除会与真正的 env 槽形成 ncand=2。
+                            # Exclude parameter slots from env_slot candidates.
                             is_param_slot: bool = False
                             ip0: int = 0
                             while ip0 < len(tf.params):
@@ -529,10 +491,7 @@ def mark_env_funcs(m: Module) -> None:
                                 ncand += 1
                         si += 1
                     if ncand != 1:
-                        # 生成器包装的 env 槽在 IR 文本里的判据——它是 wrapper
-                        # 里唯一被 gen.set 引用、且不是形参的 unknown 槽（形参由入口
-                        # 实参落位、局部槽不会被 gen.set）。lower 的显式通道缺失时
-                        # （-O0 canonical 不交接 meta）按这条收窄；仍不唯一则 fail。
+                        # Narrow generator wrapper env_slot to the unique non-param unknown slot referenced by gen.set.
                         pick: int = -1
                         npick: int = 0
                         ci: int = 0
@@ -571,29 +530,19 @@ def mark_env_funcs(m: Module) -> None:
         i += 1
 
 
-# ── P0：DictTryGet 值出口帧槽（stage0 CallRt 的 idx）反推 ─────────────
-# stage0 cpp-final:src/backend/call_inst.cpp:311-329 的 DictTryGet 特判要发
-# `leaq smem(idx), %rdx`（idx = 值出口帧槽），但 IR 文本不带 call.idx
-# （stage0 Inst::text() 只打印 call.rt 名字 + 实参；selfhost/opt_dict.py
-# §文本层口径 3 同源）。管线自产的形状唯一确定它（cpp-final:src/opt/dict_fuse.cpp
+# Infer DictTryGet value-output stack slot from try_get + branch + T-arm load.slot shape.
+# Output slot has no store.slot, a single load.slot in the T arm, and matches dict value type;
+# fail closed if ambiguous.
 # fuse_dict_tryget）：
 #   B: %c = call.rt pa_dict_try_get(%d, %k)   ; idx = S（fn.new_slot(get.ty)）
 #   B: branch %c, T, F
 #   T: ... %v = load.slot sS ...
-# S 是**新追加**的值出口槽：全函数没有 store.slot S（运行时直写），且全函数
-# 只有 T 臂这一条 load.slot S（C++ 守卫「值槽 S 不得在别处读写」）。反推再要求
-# 「槽静态类型 == dict 值类型」，任何一步不唯一即 fail-closed（不猜）。
 #
-# 段行数硬限：asm_emit.py 已满 1200、asm_analysis.py 只剩 18 行，故新助手落在
-# asm_sort.py 段（原有 tag 助手同处）；gen_call_rt 只加 3 行特判。
 # st.cur_block and st.cur_pos belong to the same emission stream.
 
 
 def slot_home_mop(f: Func, s: int) -> str:
-    # stage0 cpp-final:src/backend/core.h smem()：槽的**内存家址**，忽略寄存器提升。
-    # 运行时直写槽（DictTryGet 值出口）必须按家址取地址 —— 提升的寄存器副本
-    # 不会随运行时写更新（stage0 默认线性扫描 RA 把它排除出候选；NO_RA=1 的
-    # 频次路径不排除，但 leaq 仍按 smem 取家址：两边逐字节同口径）。
+    # Stack home address ignoring register promotion (runtime writes the memory slot directly).
     if s < 0 or s >= f.n_named:
         fail("slot home index out of range: " + str(s))
     if f.is_gen == 1:
@@ -655,7 +604,7 @@ def strmap_private(f: Func, slot: int, defs: list[int]) -> None:
         change.rt = "pa_strmap_" + change.rt[8:]
 
 def dict_value_ty(ty: str) -> str:
-    # "dict[K, V]" -> V（顶层逗号切分；不是 dict 或无法解析返回 ""）。
+    # "dict[K, V]" -> V (split on top-level comma; "" if not dict).
     if len(ty) < 8 or not ty.startswith("dict[") or ty[len(ty) - 1] != "]":
         return ""
     depth: int = 0
@@ -673,7 +622,7 @@ def dict_value_ty(ty: str) -> str:
 
 
 def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
-    # 见上方块注释：按 try_get + branch + T 臂 load.slot 形状反推值出口槽 S。
+    # Match try_get + branch + T-arm load.slot shape to recover output slot S.
     if bi < 0 or bi >= len(f.blocks):
         fail("DictTryGet: block index out of range")
     insts: list[Inst] = f.blocks[bi].insts
@@ -731,9 +680,7 @@ def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
 
 
 def dict_tryget_hit_slot(f: Func, ti: int) -> int:
-    # lru_cache 形态：try_get 的值出口槽不出现在 IR 文本里，只表现为真分支
-    # 第一条 load.slot（全函数 0 store / 1 load，类型 = 融合值域）。该槽唯一时
-    # 可反推；多候选仍然 fail-closed。
+    # lru_cache form: recover unique 0-store/1-load slot matching merged value type.
     nload: list[int] = zero_list(f.n_named)
     nstore: list[int] = zero_list(f.n_named)
     for bb in f.blocks:
@@ -760,9 +707,7 @@ def dict_tryget_hit_slot(f: Func, ti: int) -> int:
 
 
 def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
-    # T-COV B14：-O0 下 dict.setdefault 的 DictTryGet 形态（lower 直接发射的
-    # store_slot_raw 版本，非 opt dict_fuse 的融合形态）。IR 文本不带 call.idx，
-    # 按固定形状反推值出口槽 S：
+    # dict.setdefault DictTryGet form: recover output slot S from fixed shape.
     #   %c = call.rt pa_dict_try_get(%d, %k)
     #   branch %c, D, A
     #   A: ... pa_dict_set(%d, %k, %def) ; store.slot S, %def ; jump D
@@ -789,7 +734,7 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
             elif jn.op == "const.int" and jn.ival == 0 and jn.dst >= 0 and jn.dst < f.nv:
                 const0[jn.dst] = 1
         bb0 += 1
-    # add 臂：pa_dict_set 的第三个实参 = 默认值 vreg。
+    # Add arm: 3rd arg of pa_dict_set is the default value vreg.
     dflt: int = -1
     for jn in f.blocks[ai].insts:
         if (jn.op == "call.rt" and jn.rt == "pa_dict_set" and len(jn.uses) == 3 and
@@ -832,9 +777,7 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
 
 
 def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # P0：stage0 cpp-final:src/backend/call_inst.cpp:311-329 的 DictTryGet 发射。一次查找
-    # 两个结果：found 在 %rax（bool，落 dst）；值由运行时写进 idx 指定的帧槽
-    # （借用、无 RC），槽地址 leaq 作第三实参。strdict 快入口判据与 stage0 同
+    # Emit DictTryGet: found in %rax (bool), value written directly to frame slot via leaq 3rd arg.
     # （inline_strdict_ && strdict_fast_shape(ty_of(args[0]))）。
     sidx: int = dict_tryget_slot(f, st.cur_block, st.cur_pos)
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
@@ -849,18 +792,15 @@ def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         d: str = dst_mop(f, st, ins.dst)
         if d != "%rax":
             emit2(st, "movq", "%rax", d)
-    # P3-1b：一次探针导槽 tag（miss 槽留旧值，探针与旧 payload 一致）。tags 关闭
-    # 时不发射（M2/canonical 口径）；C++ 的 spill/reload_fp 在 -O0/NO_RA=1 无 fp
-    # 提升，同为 no-op。
+    # Derive slot tag on probe hit when tags are enabled (no-op otherwise).
     if slot_tagged(f, sidx):
         emit2(st, "movq", slot_home_mop(f, sidx), st.abi.arg_int[0])
         emit1(st, "call", "pa_any_load_tag")
         emit2(st, "movq", "%rax", slot_tag_mem(f, sidx))
 
 
-# cov-set：un.not 堆真值发射（asm_emit_alu 的 gen_un 调用；段行限内移入本段）。
+# Heap truthiness for un.not on container/str operands.
 def gen_un_not_heap(st: EmitState, f: Func, ins: Inst) -> None:
-    # cov-set：un.not 的容器/str 源（stage0 gen_un：emit_truth 后 xorb $1）。
     sa: str = src_mop(f, st, ins.uses[0])
     d: str = dst_mop(f, st, ins.dst)
     if sa != "%rax":
@@ -874,9 +814,7 @@ def gen_un_not_heap(st: EmitState, f: Func, ins: Inst) -> None:
 
 
 def vreg_unknown_index_need(t: str) -> bool:
-    # stage0 ir_module_needs_unknown_index 的 vreg 判据：只有「容器元素域**直接**
-    # 是 unknown」（list[unknown]/set[unknown]/dict[unknown,*]）才需要存活堆索引；
-    # 嵌套更深（list[list[unknown]]）不算。裸 unknown vreg 保守保留。
+    # Keep live heap index when any vreg is bare unknown or directly contains unknown element type.
     if t == "unknown":
         return True
     if t.startswith("list[") and t[len(t) - 1] == "]":
@@ -893,8 +831,7 @@ def vreg_unknown_index_need(t: str) -> bool:
 
 
 def emit_ptag_prologue(st: EmitState, m: Module, f: Func) -> None:
-    # stage0 cpp-final:src/backend/block.cpp emit_body_prologue 的 ptag 段：type_tags 无 tag
-    # 形参时清侧信道（防 stale 被运行时回调误读）；有 tag 形参时装载形参 tag。
+    # Prologue ptag handling: clear side channel when no tagged params, else load param tags.
     if m.types.tagged == 1 and fn_ptag_words(m, f) == 0:
         abi_ptag_clear_r11_safe(st)
     if fn_ptag_words(m, f) > 0:
@@ -903,7 +840,7 @@ def emit_ptag_prologue(st: EmitState, m: Module, f: Func) -> None:
 
 def emit_ptag_array_direct(st: EmitState, m: Module, f: Func, ins: Inst,
                            locs: list[list[int]]) -> int:
-    # 直调 tag 数组（无 tag 字返回 -1）：调用方只在 >0 时发 %r11/侧信道装填。
+    # Direct-call tag array length (-1 when untagged).
     ptw: int = call_ptag_words_direct(m, ins)
     if ptw == 0:
         return -1
@@ -912,8 +849,7 @@ def emit_ptag_array_direct(st: EmitState, m: Module, f: Func, ins: Inst,
 
 def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
                          base: int) -> None:
-    # 直调点的 tag ABI 形态（stage0 call.cpp gen_call_direct 尾段）：type_tags
-    # 走 pa_ptag_in 侧信道；非 type_tags 走 %r11 数组 + $pt 入口。
+    # Direct-call tag ABI: pa_ptag_in side channel (type_tags) or %r11 array + $pt entry.
     ptw: int = call_ptag_words_direct(m, ins)
     if m.types.tagged == 1:
         emit_ptag_call_pre(st, ptw, base)
@@ -935,21 +871,16 @@ def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
 
 def emit_call_dst_tag_direct(st: EmitState, m: Module, f: Func, ins: Inst,
                              dty: str) -> None:
-    # P3-1b：unknown 返回的 tag 在 %rdx（被调 gen_return 发射；旧入口调用也发，
-    # 读到的是有效 tag 或 UNK）。
+    # Unknown return tag arrives in %rdx.
     if (vreg_tagged(f, ins.dst) == 1 and ty_is_unknown(dty) and
             ins.func >= 0 and ins.func < len(m.funcs) and
             func_ret_tag(m, m.funcs[ins.func])):
         emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
 
 
-# ── P0：P2 类型内省 rt 入口的 tag 变体（stage0 cpp-final:src/backend/call_inst.cpp）──
-# type_tags 构建下，带平行 tag 字的 unknown 操作数换带 tag 入口（否则
-# repr/print_repr/迭代物化/isinstance 走 TYPE_TAGS=0 探针口径：None/bool/
-# bytes/tuple/set 静默错值，见 docs/arch/165 §4.4）。返回 1 = 已发射。
+# Tagged variants of type-introspection runtime calls (type_tags); returns 1 if emitted.
+# Static-to-unknown None normalization preserves source static tag (tuple/set/bytes/class).
 def gen_dyn_from_optional_tagged(st: EmitState, m: Module, f: Func, ins: Inst) -> bool:
-    # 0.953：静态→unknown 的 None 规范化保留来源静态类型 tag（tuple/set/bytes/class
-    # 的堆头与 list/dict/str 共用 kind，不能退回 UNK）。
     if not (ins.rt == "pa_dyn_from_optional" and m.tags_on == 1 and ins.dst >= 0 and
             vreg_tagged(f, ins.dst) == 1 and len(ins.uses) == 1):
         return False
@@ -1022,16 +953,7 @@ def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> bool:
 
 
 def emit_indirect_ptag(st: EmitState, f: Func, ins: Inst) -> int:
-    # P0：type_tags 间接调用（函数值/模块全局导出函数）的 tag 数组 ——
-    # stage0 call_inst.cpp gen_call：按**静态函数签名**每形参一字写 pa_ptag_in
-    # 侧信道；含浮点形参 / 变参 / 实参个数不符则不传（清一对）。返回 1 =
-    # 返回值的 tag 可读（签名返回 unknown 且无浮点，shim 重排不碰 %rdx）。
-    # 签名文本里的 `=?` 只是**默认值标记**（stage0 FuncInfo 的 pos 仍含该
-    # 形参），不能据此整体丢弃 tag 数组 —— 否则导入函数的默认形参调用
-    # （pprint.pprint(obj, indent=1, ...) 这类全员显式填充的间接调用）静默
-    # 回退 UNK，pprint 的 isinstance 分派把 tuple/set/bytes/bool/None 认成
-    # list/dict/str/int。布局判据对齐 stage0 call_ptag_words：变参/kwonly/
-    # kwargs 或实参个数 ≠ 位置形参个数才不传；浮点形参按去标记后的真实类型判。
+    # type_tags indirect call tag array from static function signature (skip on float/vararg/arities).
     cty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     fpt: list[str] = ty_func_parts(cty)
     ret_tag: int = 0
@@ -1071,11 +993,8 @@ def emit_indirect_ptag(st: EmitState, f: Func, ins: Inst) -> int:
 
 
 def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/tag.cpp gen_rc_unknown_tagged：
-    #   tag==0(UNK) -> 旧 pa_rc_*_unknown（探针）；tag<3 -> 非堆标量跳过；
-    #   tag>=3 -> 堆指针，直接 pa_rc_inc/dec/temp（免探针）。
-    # type_tags 构建堆判定 = 3..5 或 >=8；6/7（NONE/BOOL）非堆跳过
-    # （stage0 同口径；漏判会把 0/1 当指针 dec -> SIGSEGV）。
+    # gen_rc_unknown_tagged: tag==0 falls back to pa_rc_*_unknown; tags 3..5/>=8 call pa_rc_*;
+    # tags 6/7 (NONE/BOOL) are non-heap and skip (avoids dec on 0/1).
     v: int = ins.uses[0]
     fb: str = fresh_label(st, "rcut_fb")
     done: str = fresh_label(st, "rcut_done")
@@ -1107,8 +1026,7 @@ def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "call", ins.rt)
     emit(st, done + ":")
 
-# M4：把 --opt 管线交接的指令 debug_origin 池按 (函数, 发射顺序) 贴到 asm 指令。
-# 池由 ir_dbg_origin_record 在末次 emit 前登记（IR 文本不可见）；-O0/无 opt 时池为空。
+# Attach debug_origin metadata from --opt pipeline to emitted asm instructions.
 def attach_dbg_origins(m: Module, f: Func) -> None:
     pool: list[list[int]] = m.debug_origins
     if not pool:
@@ -1127,17 +1045,10 @@ def attach_dbg_origins(m: Module, f: Func) -> None:
         fail("dbg origin pool: func " + str(f.idx) + " extra entries")
 
 def anal_raw_bases(f: Func) -> list[int]:
-    # rawdata：重建 C++ Inst::raw_data_base（cpp-final:src/opt/loop_ptr.cpp 的裸 data 指针基址）。
-    # C++ -O2 的 list_data_ptr 把「list 对象的 data 指针」提到缓存槽，访问点基址改指
-    # 该裸指针并打 raw_data_base —— 后端因此**跳过**「从基址 +16 取 data」那一级。
-    # 文本 IR 不打印这个 flag（opt_lptr.py 文件头口径 3），asm 只能按可观测形状重建：
+    # Reconstruct Inst::raw_data_base: skip +16 data dereference when base points directly to raw data.
+    # Matches field.get off=16 (int <- list[...]) feeding a cache slot written only by such loads.
     #   %d = field.get %list+16; store.slot s, %d; %p = load.slot s
     #   ...  index.{get,set}.unchecked %p[...]
-    # 判据（双向，任一不满足即不认）：
-    #   1) field.get 偏移 = 16、结果与基址 vreg 类型分别是 int / "list[...]"；
-    #   2) 缓存槽声明类型 int，且**所有** store 的来源都是 (1) 的 field.get
-    #      （list_data_ptr 建的新槽只被自己的缓存序列写；其它写者说明不是裸指针）。
-    # -O0（canonical 契约）不跑 list_data_ptr → 位图恒空 → 发射逐字节不变。
     nb: int = len(f.blocks)
     ns: int = len(f.slot_ty)
     nv: int = f.nv

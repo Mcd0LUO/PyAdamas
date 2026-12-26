@@ -1,37 +1,7 @@
-# ── optpipe：简单菱形 if-conversion（C++ cpp-final:src/opt/ifconv.cpp 的 pa 移植）──
-#
-# 变换（C++ 逐条对应）：then 块 = 累加器「load acc; acc ± k; store acc」（k=±1），else
-# 为空时，把菱形压平成：
-#   C: ... branch cond, T, M      ──►   C: ... %c = cond(0/1)
-#   T: %l = load acc                    %l = load acc
-#      %v = %l ± k                       %v = %l ± %c   （新 vreg）
-#      store acc, %v                     store acc, %v
-#      jump M                            jump M
-# 然后做前向尾块合并（C 以 jump M 结尾且 M 单前驱时把 M 并进 C），循环体才变单块。
-#
-# 安全判据（C++ 注释 1-5 逐条）：then 块指令全部纯/不抛/不读可能非法指针；then 的唯一
-# 前驱是 C；acc 读写同一槽/全局且只有一个 store、必须在块尾（终止符前一条）；条件值
-# 必须是 bool vreg（0/1 语义）；只有槽累加器（st_global 跳过）；k 必须是 ±1；减法不
-# 可交换。函数带 EH 标记时整段跳过（文本口径 = 出现 eh.* op；见 §文本层口径）。
-#
-# §文本层口径（与 inline 同约定）：
-#  1) 新 vreg 从「当前文本最大 vreg + 1」分配（C++ fn.vreg_ty.size() 的文本口径）；
-#     C++ 侧含 lower 期幽灵 vreg 时编号会偏大——单 pass oracle 用 't' 模式（vreg_ty 截到
-#     文本口径）逐字节对拍；真实 -O2 的幽灵 vreg 差异是 M2 已知缺口（同 inline）。
-#  2) fn.has_handlers / is_generator 文本不可见：EH 判据退化为「存在 eh.* op」；
-#     canonical 语料上与 oracle 内部 flag 的一致性由 check 工具逐例核对。
-#  3) vreg_ty 从每函数 def 的 `; typ` 注解重建（bce_vreg_tys 同口径）；新分配 vreg 记 int。
-#  4) C++ build_pred_counts 只数**显式** jump/branch 出边（fallthrough 边不计），这里逐位
-#     照搬——不改成通用 CFG pred，否则尾块合并/单前驱判据会与 C++ 不同。
-#
-# 门控：pa_compiler --opt=ifconv（单 pass，oracle 口径）/ --opt=pipe / --opt-level=2。
-# 默认路径（不加 --opt*）零调用、产物逐字节不变。
+# Simple-diamond if-conversion for accumulator updates (`acc +/- 1`) with an
+# empty else branch, followed by single-predecessor tail-block merging.
 
-# [converted, merged, 0, changed_funcs]（框架约定：最后一元素 = changed_funcs）
-
-# then 块里允许出现的「确定性安全」指令（C++ ifconv_safe_inst 的 switch 全集）。
-# 注意 Un 全族放行（取负只回绕）；Bin 只收非 float 的安全整数算符；Convert 只收
-# 目标 int/bool 的不抛转换；常量族只有 ConstInt/ConstFloat（C++ 只列这两个）。
+# Side-effect-free ops allowed inside the then block.
 IFC_SAFE_OPS: list[str] = ["const.int", "const.float", "mov", "load.slot",
                            "load.global", "cmp.lt", "cmp.le", "cmp.gt",
                            "cmp.ge", "cmp.eq", "cmp.ne", "un.neg", "un.pos",
@@ -40,14 +10,12 @@ IFC_SAFE_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
                             "bin.or", "bin.xor"]
 
 
-# then 块单条指令是否安全（C++ ifconv_safe_inst 逐条对应；vt = vreg 类型表）。
 def ifc_safe_inst(ins: IRInst, vt: list[str]) -> bool:
     if licm_may_raise(ins, vt):
         return False
     if ir_op_in(IFC_SAFE_OPS, ins.op) == 1:
         return True
     if ir_op_in(IFC_SAFE_BINS, ins.op) == 1:
-        # C++: in.ty && !ir_is_float(in.ty) && bin_is_safe_int(in.bop)
         if ins.typ == "":
             return False
         return ins.typ != "float"
@@ -56,7 +24,6 @@ def ifc_safe_inst(ins: IRInst, vt: list[str]) -> bool:
     return False
 
 
-# 函数内所有 const.int：dst -> imm（C++ collect_int_consts 的 pa 面；last-wins）。
 def ifc_collect_consts(f: IRFunc, nv: int) -> tuple[list[int], list[int]]:
     has: list[int] = ir_zero_list(nv)
     vals: list[int] = ir_zero_list(nv)
@@ -74,12 +41,10 @@ def ifc_collect_consts(f: IRFunc, nv: int) -> tuple[list[int], list[int]]:
     return (has, vals)
 
 
-# const.int 的立即数（args 是十进制文本；可能带负号）。
 def ifc_const_value(ins: IRInst) -> int:
     return ir_parse_int_text(ins.operands.immediate, "ifconv const.int")
 
 
-# vreg 是否在块内某条指令里被定义；返回首个定义下标或 -1（C++ def_index_in_block）。
 def ifc_def_index_in_block(b: IRBlock, v: int) -> int:
     i: int = 0
     while i < len(b.insts):
@@ -89,7 +54,7 @@ def ifc_def_index_in_block(b: IRBlock, v: int) -> int:
     return -1
 
 
-# 入口一次性预计算每块入边数（只数显式 jump/branch 出边，branch 两目标相同计两次）。
+# Count explicit jump/branch edges only (fallthrough excluded).
 def ifc_build_pred_counts(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     preds: list[int] = ir_zero_list(nb)
@@ -120,11 +85,9 @@ def ifc_mem_idx(ins: IRInst) -> int:
 
 
 
-# 单函数 pass；返回 [converted, merged, changed]。
 def ifc_function(f: IRFunc) -> list[int]:
     converted: int = 0
     merged_n: int = 0
-    # 含 handler 或生成器时跳过；文本口径 = ir_func_has_handlers（eh.* 或 setjmp）。
     if ir_func_has_handlers(f) == 1:
         return [0, 0, 0]
     nv: int = ir_func_vreg_count(f)
@@ -175,7 +138,6 @@ def ifc_function(f: IRFunc) -> list[int]:
         if vt[cond] != "bool":
             ci += 1
             continue
-        # 扫描 then 块：全部安全纯指令，且恰有一个 store（必须是最后一条非终止）。
         store_i: int = -1
         ok: bool = True
         k: int = 0
@@ -265,12 +227,11 @@ def ifc_function(f: IRFunc) -> list[int]:
         if vd.op == "bin.sub" and load_v != vd.uses[0]:
             ci += 1
             continue
-        # 变换：C 去掉 Branch，接上「load acc + (acc ± cond) + store acc + jump merge」。
         load_acc: IRInst = ir_inst_clone(T.insts[ifc_def_index_in_block(T, load_v)])
         plus: int = 1 if ((vd.op == "bin.add") == (kv == 1)) else 0
         cl_op: str = "bin.add" if plus == 1 else "bin.sub"
         cl: IRInst = ir_make(cl_op, nv + converted, "int", [load_acc.dst, cond], -1, 0)
-        vt.append("int")  # 新 vreg 的类型同步扩到 vreg_ty（int）。
+        vt.append("int")
         sj: IRInst = ir_inst_clone(st)
         sj.uses = [cl.dst]
         ir_inst_rebuild(sj)
@@ -287,7 +248,7 @@ def ifc_function(f: IRFunc) -> list[int]:
         converted += 1
         changed = 1
         ci += 1
-    # 尾块合并：C 以 jump M 结尾且 M 只有一个前驱 C 时，把 M 的指令接进 C。
+    # Merge single-predecessor fall-through tail blocks.
     merged: bool = True
     while merged:
         merged = False
@@ -330,9 +291,12 @@ def ifc_function(f: IRFunc) -> list[int]:
     return [converted, merged_n, changed]
 
 
-# 模块级 pass 入口（ir_run_pass 的 "ifconv" dispatch；返回 [converted, merged, 0,
-# changed_funcs] 与框架 4 元组口径一致）。
 def opt_pass_ifconv(m: IRModule) -> list[int]:
+    """If-convert eligible conditional accumulator updates into branchless form.
+
+    Mutates ``m`` in place and updates ``m.stats.ifconv``. Returns
+    ``[converted, merged, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     converted: int = 0
     merged: int = 0
     changed_funcs: int = 0
@@ -350,14 +314,12 @@ def opt_pass_ifconv(m: IRModule) -> list[int]:
     return [converted, merged, 0, changed_funcs]
 
 
-# 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
 def opt_ifconv_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_ifconv(m)
     return ir_emit_text(m)
 
 
-# 报告（--opt=ifconv / --opt=pipe 时由 opt_report / opt_pipe_report 调用）。
 def opt_ifconv_report(stats: OptStats) -> str:
     return ("opt=ifconv converted=" + str(stats.ifconv[0]) + " merged=" +
             str(stats.ifconv[1]) + " changed_funcs=" + str(stats.ifconv[3]))

@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：tc_expr.py —— Checker 方法实现（二）。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def _Checker_parse_sig(self: Checker, st: Node) -> FuncSig:
     sig: FuncSig = FuncSig()
     sig.name = strip_async_name(harg(st.head))
@@ -90,8 +87,6 @@ def _Checker_parse_sig(self: Checker, st: Node) -> FuncSig:
     return sig
 
 
-# ────────── 语句 ──────────
-# ────────── match 模式检查 ──────────
 
 def _Checker_check_match(self: Checker, st: Node) -> None:
     i: int = 0
@@ -175,9 +170,7 @@ def _Checker_check_class_pat(self: Checker, p: Pat, line: int) -> None:
         return
     self.fail(line, q(nm) + ' has no __match_args__ for positional patterns')
 
-# ──────────未标注函数单态推断 ──────────
 
-# ──────────方法默认值 float 槽与 override 的兼容性 ──────────
 
 def _Checker_check_method_default_use(self: Checker, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int) -> None:
     if nkw > 0:
@@ -385,7 +378,7 @@ def _Checker_infer_process_call(self: Checker, n: Node, line: int, fns: list[Unt
     fname: str = fn.name
     fn.ncalls += 1
     if star == 1:
-        # *args / **kwargs 调用点证据不完整：禁止用别的调用点回填返回类型。
+        # *args / **kwargs call sites have incomplete evidence; do not backfill return types from other sites.
         fn.all_calls_typed = 0
         return
     i: int = 0
@@ -455,8 +448,8 @@ def _Checker_infer_apply(self: Checker, p: InferredParam, ev: Ty, is_def: int, f
         if p.state == '':
             p.state = 'none'
         return
-    # 显式 None 实参：stage0 同样记 omitted_none；已单态成 float 的形参与
-    # None 的表示不同（None == +0.0 位模式），按混用报错。
+    # Explicit None records omitted_none; a parameter monomorphized to float cannot share
+    # representation with None (None matches the +0.0 bit pattern).
     if p.state == 'float':
         self.fail(line, msg)
     if p.state == '':
@@ -892,7 +885,7 @@ def _Checker_check_annassign(self: Checker, st: Node) -> None:
 
 
 def _Checker_check_container_lit(self: Checker, annty: Ty, val: Node, line: int) -> None:
-    # 注解为定宽整数元素的容器 + 字面量容器：逐元素做区间检查。
+    # Range-check each element when a fixed-width container annotation meets a literal container.
     et: Ty = t_unknown()
     if annty.k == 'list' or annty.k == 'set':
         if len(annty.elems) > 0:

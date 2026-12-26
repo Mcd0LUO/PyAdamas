@@ -607,6 +607,12 @@ def escape_function(m: IRModule, fi: int, manager: AnalysisManager) -> list[int]
                     changed = 1
     return [lists, tuples, changed, objects]
 def opt_pass_escape(m: IRModule) -> list[int]:
+    """Scalarize non-escaping temporary lists, tuples, and local objects in ``m``.
+
+    No-op when ``m.observable_frames != 0``; otherwise mutates ``m`` in place
+    and removes eliminated allocations and matching RC calls. Returns
+    ``[lists, tuples, changed_funcs]``.
+    """
     if m.observable_frames != 0:
         return [0, 0, 0]
     manager: AnalysisManager = ir_analysis_manager(m)

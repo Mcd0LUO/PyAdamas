@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# tools/selfhost_check_diff.sh —— 自举类型检查对拍：selfhost/typecheck.py（pa）vs stage0 `pyadamas check`
+# tools/selfhost_check_diff.sh - diff self-built typecheck against reference `check`.
 #
-# 口径：
-#   语料 = tests/run/*.py + tests/fail/*.py + tests/strict/*.py（tests/run 为 stage0 check 正例，
-#          tests/fail / tests/strict 为反例；反例中 check 通过的（如 contract_*）也按 golden 计）。
-#   对每个文件比较两边的**退出码类别**（0 vs 非 0）；两边都非 0 时再比较**首条错误行号**
-#   （取 stderr 中第一条含 ": error:" 的行；stage0 的 note: 行跳过）。
-#   自举 typecheck 只实现子集：无法建模的语义保守放行（不报错），因此负例漏报会单独统计。
+# Compares exit-code class (0 vs non-0) and first ': error:' line number
+# (skipping 'note:' lines) across tests/run, tests/fail, and tests/strict.
+# Unsupported semantics pass conservatively, so missed negatives are reported.
 #
-# 用法: tools/selfhost_check_diff.sh [--limit N] [--stage0 PATH] [--work DIR] [--refresh]
-#                               [--threshold P]
-#   --limit N    只跑前 N 个语料（快速冒烟）
-#   --stage0 P   指定 stage0 编译器（默认 build/lead/pyadamas）
-#   --work D     工作目录（默认 $TMPDIR/selfhost_check_diff；golden 缓存放在这里）
-#   --refresh    强制重生成 golden（默认按源文件 mtime 增量）
-#   --threshold P  整体一致率门槛（默认 85.0），未达标退出 1
+# Usage: tools/selfhost_check_diff.sh [options]
+#   --limit N      run only the first N corpus files
+#   --stage0 P     reference compiler binary path
+#   --work D       work directory for cached golden results
+#   --refresh      regenerate golden results
+#   --threshold P  minimum agreement percentage (default 85.0)
 #
-# 退出码：0 = 一致率达标；1 = 未达标；2 = 环境/构建问题。
+# Exit codes:
+#   0  agreement >= threshold
+#   1  agreement < threshold
+#   2  environment or build error
+#
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,8 +44,7 @@ if [ ! -x "$STAGE0" ]; then
   exit 2
 fi
 
-# typecheck.py 已拆成 5 段（不是独立模块）。module-build（from parser import）
-# 用的整模块文件由 tools/selfhost_manifest.py 生成到 $WORK/modules（parser.py 同目录）。
+# Generate combined module sources via tools/selfhost_manifest.py in $WORK/modules.
 MODSRC=$WORK/modules
 mkdir -p "$MODSRC" "$WORK/gold" || exit 2
 if ! python3 "$ROOT/tools/selfhost_manifest.py" --emit-modules "$MODSRC"; then
@@ -59,7 +58,7 @@ if [ ! -f "$TC" ]; then
 fi
 BIN=$WORK/typecheck.pa
 
-# ---- 1. 用 stage0 编译 pa typecheck（私有目录，不碰 build/lead 的产物） ----
+# Build self-built typecheck into a private directory.
 t_start=$(date +%s%N)
 if ! ( cd "$MODSRC" && "$STAGE0" build -O2 typecheck.py -o "$BIN" ) >"$WORK/build.log" 2>&1; then
   echo "FAIL: stage0 cannot build $TC" >&2
@@ -70,11 +69,11 @@ t_built=$(date +%s%N)
 build_ms=$(( (t_built - t_start) / 1000000 ))
 
 first_err_line() {
-  # $1 = stderr 文件；输出首条 ": error:" 行的行号（没有则空）
+    # Print line number of the first ': error:' line in stderr file $1.
   awk -F: '/error:/ { print $2; exit }' "$1"
 }
 
-# ---- 2. 逐个语料对拍 ----
+# Diff corpus files.
 corpus=0; checked=0; agree=0; pos_ok=0; pos_tot=0; neg_ok=0; neg_tot=0
 fp=0; fn=0; line_ok=0; line_tot=0; parse_err=0; our_crash=0
 : > "$WORK/fails.txt"
@@ -134,7 +133,7 @@ done
 
 t_end=$(date +%s%N)
 
-# ---- 3. 报告 ----
+# Report.
 if [ "$checked" -gt 0 ]; then
   rate=$(awk "BEGIN{printf \"%.1f\", $agree*100.0/$checked}")
 else

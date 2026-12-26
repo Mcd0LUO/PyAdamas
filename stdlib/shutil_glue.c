@@ -1,12 +1,14 @@
-/* stdlib/shutil_glue.c —— shutil 的 stat/utime/symlink C 胶水（stdlib2）。
+/* stdlib/shutil_glue.c -- C glue for shutil's stat/utime/symlink needs.
  *
- * os 原生面没有 stat/utime/symlink/readlink；shutil 的 copymode/copystat/
- * copy2/move/rmtree/copytree 需要它们。按一批 gzip_glue.c 的口径：C 侧
- * 只做系统调用，错误归一化成负码返回，Python 侧映射异常类型。
+ * The native os surface has no stat/utime/symlink/readlink, but shutil's
+ * copymode/copystat/copy2/move/rmtree/copytree need them. Following the same
+ * approach as gzip_glue.c: the C side only performs the system calls and
+ * normalizes errors into negative codes, which the Python side maps to exception
+ * types.
  *
- * 归一化错误码（跨平台稳定，不暴露裸 errno）：
+ * Normalized error codes (stable across platforms, no raw errno exposed):
  *   -1 ENOENT  -2 EEXIST  -3 EACCES/EPERM  -4 ENOTDIR  -5 EISDIR
- *   -6 EXDEV   -7 ENOTEMPTY  -8 EINVAL  -9 其它
+ *   -6 EXDEV   -7 ENOTEMPTY  -8 EINVAL  -9 other
  */
 #include <stdint.h>
 #include <errno.h>
@@ -135,10 +137,11 @@ int64_t pa_shutil_symlink(const char* target, const char* linkpath) {
     return -9;
 }
 #else
-/* stat/lstat 信息写进 out[7]：
+/* stat/lstat information written into out[7]:
  *   [0] mode  [1] mtime_sec  [2] mtime_nsec  [3] atime_sec  [4] atime_nsec
- *   [5] size  [6] kind 位掩码（1=regular 2=dir 4=symlink）
- * follow=0 用 lstat。成功返回 0，失败返回归一化负码。 */
+ *   [5] size  [6] kind bit mask (1=regular 2=dir 4=symlink)
+ * follow=0 uses lstat. Returns 0 on success, a normalized negative code on
+ * failure. */
 int64_t pa_shutil_stat(const char* path, int64_t follow, int64_t* out) {
     struct stat st;
     int rc = follow ? stat(path, &st) : lstat(path, &st);
@@ -157,7 +160,8 @@ int64_t pa_shutil_stat(const char* path, int64_t follow, int64_t* out) {
     return 0;
 }
 
-/* utimensat：atime/mtime 按 sec+nsec 写回。follow=0 不跟随符号链接。 */
+/* utimensat: atime/mtime written back from sec+nsec. follow=0 does not follow
+ * symbolic links. */
 int64_t pa_shutil_utime(const char* path, int64_t at_sec, int64_t at_nsec,
                         int64_t mt_sec, int64_t mt_nsec, int64_t follow) {
     struct timespec ts[2];
@@ -170,7 +174,8 @@ int64_t pa_shutil_utime(const char* path, int64_t at_sec, int64_t at_nsec,
     return 0;
 }
 
-/* readlink：成功返回长度（buf 补 NUL）；缓冲区不够返回 -1；失败返回负码。 */
+/* readlink: returns the length on success (buf is NUL-terminated); -1 when the
+ * buffer is too small; a negative code on failure. */
 int64_t pa_shutil_readlink(const char* path, char* buf, int64_t cap) {
     ssize_t n = readlink(path, buf, (size_t)cap);
     if (n < 0) return norm_err(errno);
@@ -185,7 +190,8 @@ int64_t pa_shutil_symlink(const char* target, const char* linkpath) {
 }
 #endif
 
-/* 错误码 → 消息文本（strerror 的静态缓冲，调用方立即拷走）。 */
+/* Error code -> message text (strerror's static buffer; the caller copies it out
+ * immediately). */
 const char* pa_shutil_strerror(int64_t code) {
     int e = EINVAL;
     switch (code) {

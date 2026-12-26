@@ -1,33 +1,31 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_fill.py ——新增段（循环惯用法：while append 批量填充）。
-# 顺序契约：lower_call.py → lower_fill.py → lower_stmt.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ── P0：while append 填充惯用法（stage0 cpp-final:src/lower/stmt.cpp lower_append_fill_idiom）──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# while append fill idiom (lower_append_fill_idiom).
 #
-# 形态（循环体恰好两条语句，顺序任意）：
+# Shape (loop body has exactly two statements, in either order):
 #
-#     while i < N:                 # i 静态 int 循环变量（全局或局部），N 不含 i 的纯表达式
-#         xs.append(v)             # xs 静态 list[T]，v 是纯且不含 i 的表达式
-#         i = i + 1                # 或 i += 1 / i = 1 + i
+#     while i < N:                 # i static int loop var (global or local), N pure expr without i
+#         xs.append(v)             # xs static list[T], v pure expr without i
+#         i = i + 1                # or i += 1 / i = 1 + i
 #
-# 条件 i < N + 每轮 i += 1 ⇒ 迭代次数恰为 n = N - i0，于是整个循环换成一次
-# pa_list_fill（容量一次到位、批量写、len 一次发布）。stage0 发射形态：
-# 条件在**当前块**求值后 branch fast/slow，fast 里 list.fill + i=N + jump end，
-# slow 是原循环的通用降级（减法溢出/负步长等边界），最后 end 汇合。
+# Condition i < N + per-iteration i += 1 means exactly n = N - i0 iterations, so
+# the whole loop becomes one pa_list_fill (capacity at once, batch write, len
+# published once). Emitted shape: condition evaluated in the current block then
+# branch fast/slow; fast has list.fill + i=N + jump end; slow is the generic loop
+# lowering (subtraction overflow/negative step edges); end joins.
 #
-# 安全护栏（全部先于任何 IR 发射，失败不留痕迹，退回通用 while 降级）：
-#   1) 循环体恰好「一条 append + 一条 i 自增」，i 不是 cell/env/推导式槽；
-#      当前不在 try/with/finally 清理栈里（cleanups 空）；
-#   2) append 的值与终止边界 N 是纯表达式（常量/名字/一元/二元/比较/布尔的
-#      递归组合）且不引用 i（每轮求值结果相同，可只求一次）；
-#   3) i 与 N 的静态类型都是 int（trip count 算式/comparison 语义依赖）；
-#   4) 元素类型 int/bool/None/定宽整数/float，或确定是堆对象且填充值不分配对象
-#      （常量/名字；逐轮 append 写的是同一个对象，批量填充身份语义等价）。
-# 与 stage0 的逐字节契约：块创建顺序 fast→slow→end→cond→body、vreg 分配序
-# （i0、N、N-i0、0、cmp、list、值、heap 标记）、行号（条件行/append 行）。
+# Guards (all before any IR emission; failure leaves no trace and falls back):
+#   1) body is exactly one append + one i increment, i is not a cell/env/comp slot,
+#      and not inside a try/with/finally cleanup stack (cleanups empty);
+#   2) appended value and bound N are pure expressions (constant/name/unary/binary/
+#      compare/bool combinations) not referencing i (same result each round);
+#   3) static types of i and N are int (trip count / comparison semantics);
+#   4) element type int/bool/None/fixed-width/float, or provably heap with a
+#      non-allocating fill value (constant/name; per-round append writes the same
+#      object, so batch fill is identity-equivalent).
+# Byte contract: block creation order fast->slow->end->cond->body, vreg order
+# (i0, N, N-i0, 0, cmp, list, value, heap tag), line numbers (cond/append lines).
 def lower_fill_is_one(e: Node) -> bool:
-    # 自增步长恰为整型常量 1（stage0 fill_inc_name 的 is_one）。
+    # Increment step is exactly the int constant 1 (is_one of fill_inc_name).
     if e.kind != "LEAF" or e.head[0:9] != "Constant(":
         return False
     inner: str = const_inner(e.head)
@@ -39,7 +37,7 @@ def lower_fill_is_one(e: Node) -> bool:
 
 
 def lower_fill_inc_name(s: Node) -> str:
-    # 循环体里的自增语句 i = i + 1 / i = 1 + i / i += 1；不匹配返回 ""。
+    # Increment statement in the loop body: i = i + 1 / i = 1 + i / i += 1; "" if no match.
     if s.kind != "LABELED":
         return ""
     if s.head == "Assign":
@@ -77,8 +75,8 @@ def lower_fill_inc_name(s: Node) -> str:
 
 
 def lower_fill_pure(e: Node) -> int:
-    # 纯表达式白名单：常量/名字/一元/二元/比较/布尔运算的递归组合（无调用、
-    # 属性读、yield/await）。不在白名单的节点一律拒绝（保守）。
+    # Pure expression whitelist: recursive constants/names/unary/binary/compare/bool
+    # (no calls, attr reads, yield/await). Anything else is rejected conservatively.
     if e.kind == "LEAF":
         return 1
     if e.kind != "BIN" and e.kind != "CMP":
@@ -99,7 +97,7 @@ def lower_fill_pure(e: Node) -> int:
 
 
 def lower_fill_refs(e: Node, nm: str) -> bool:
-    # e 是否引用名字 nm；白名单之外的节点保守当作引用（调用方因此拒绝）。
+    # Whether e references name nm; nodes outside the whitelist count as references (so the caller rejects).
     if e.kind == "LEAF":
         if e.head[0:5] == "Name(":
             return head_args(e.head) == nm
@@ -116,13 +114,14 @@ def lower_fill_refs(e: Node, nm: str) -> bool:
 
 
 def lower_fill_noalloc(e: Node) -> bool:
-    # 堆元素的填充值必须「不分配新对象」：常量字面量（模块内永生对象）与名字
-    # 加载（借用已有对象）——逐轮 append 写入同一对象，批量填充身份等价。
+    # Heap element fill value must not allocate: constant literals (immortal module
+    # objects) and name loads (borrowed existing object) -- per-round append writes
+    # the same object, so batch fill is identity-equivalent.
     return e.kind == "LEAF"
 
 
 def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
-    # 匹配成功返回 1 并**已发射**该 while 的全部 IR；失败返回 0 且无副作用。
+    # Returns 1 when matched and all IR for the while is emitted; returns 0 with no side effects on failure.
     if len(f.cleanups) != 0:
         return False
     og: list[Node] = maybe_grp(n, "orelse:")
@@ -219,7 +218,7 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
         return False
     if fn_slot_find(f, loop_var) < 0 and gfind(m, loop_var) < 0:
         return False
-    # ── 发射（stage0 逐字节：顺序/行号/vreg 分配全部同口径）──
+    # Emission (same order/line numbers/vreg allocation).
     m.cur_line = n.line
     i0: int = gen_expr(m, f, env, left)
     nv: int = gen_expr(m, f, env, bound)
@@ -257,12 +256,11 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
 
 
 def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
-    # covmod：while 形态切片拷贝惯用法（stage0 cpp-final:src/lower/stmt.cpp
-    # lower_copy_range_while_idiom 的 -O0 形态）：
+    # while-form slice copy idiom:
     #     while i < N: dst.append(src[i]); i += 1
-    # → i0=load i; nv=load N; cmp.lt; branch fast/end; fast 块（行号 = append 行）：
+    # -> i0=load i; nv=load N; cmp.lt; branch fast/end; fast block (line = append line):
     #   dv=load dst; sv=load src; pa_list_copy_range(dv, sv, i0, nv, heap);
-    #   store i, nv; jump end。匹配失败返回 0（不发射 IR），退回通用 while 降级。
+    #   store i, nv; jump end. Returns 0 on mismatch (no IR emitted), falls back.
     if len(f.cleanups) != 0:
         return False
     og: list[Node] = maybe_grp(n, "orelse:")
@@ -316,8 +314,8 @@ def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
         return False
     if head_args(sx.head) != loop_var or head_args(sv.head) == loop_var:
         return False
-    # 类型护栏（stage0 同口径）：i/N int，dst/src 都是 list 且元素种类相同、
-    # 非 unknown/Optional/None；N 是纯表达式且不引用 i；i 是局部槽。
+    # Type guards: i/N int, dst/src both list with the same element kind, not
+    # unknown/Optional/None; N pure and not referencing i; i a local slot.
     if expr_type(m, env, left) != IR_INT or expr_type(m, env, bound) != IR_INT:
         return False
     lt: str = expr_type(m, env, recv)
@@ -339,7 +337,7 @@ def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
         heap = 1
     elif et == IR_FLOAT:
         heap = 4
-    # ── 发射（stage0 逐字节：块创建序 fast→end、行号 while/append）──
+    # Emission (block order fast->end, line numbers while/append).
     m.cur_line = n.line
     i0: int = gen_expr(m, f, env, left)
     nv: int = gen_expr(m, f, env, bound)
@@ -361,12 +359,12 @@ def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> bool:
 
 def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                            args: list[Node]) -> bool:
-    # stage0 cpp-final:src/lower/idiom.cpp lower_copy_range_idiom（for 形态切片拷贝惯用法）：
+    # for-form slice copy idiom:
     #     for k in range(lo, hi): dst.append(src[k])
-    # → 一次 pa_list_copy_range + 循环变量终值菱形（kfinal 块写 k=hi-1）。
-    # 匹配失败返回 0（不发射任何 IR），调用点退回通用 for-range 降级。
-    # 与 stage0 的逐字节契约：块创建顺序 kfinal→end、vreg 分配序（lo、hi、
-    # dst、src、heap、cmp、1、sub）、行号（lo/hi 取 range 行，其余取 body 行）。
+    # -> one pa_list_copy_range + loop var final-value diamond (kfinal writes k=hi-1).
+    # Returns 0 on mismatch (no IR emitted); the caller falls back to generic for-range.
+    # Byte contract: block order kfinal->end, vreg order (lo, hi, dst, src, heap, cmp, 1, sub),
+    # line numbers (lo/hi use range line, others body line).
     og: list[Node] = maybe_grp(n, "orelse:")
     if og:
         return False
@@ -379,7 +377,7 @@ def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     if len(args) < 1 or len(args) > 3:
         return False
     if len(args) == 3:
-        # 步长必须是整型/布尔常量 1（stage0 as_const 口径）。
+        # Step must be the int/bool constant 1 (as_const subset).
         if is_const_int_node(args[2]) == 0:
             return False
         if const_int_node(args[2]) != 1:
@@ -421,12 +419,12 @@ def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         return False
     if dst_nm == kid or src_nm == kid:
         return False
-    # 静态类型：两侧都是 list（append 内置、下标是列表读）。
+    # Static types: both sides are list (builtin append, subscript is a list read).
     dt: str = expr_type(m, env, recv)
     st: str = expr_type(m, env, sv)
     if ty_is_list_ty(dt) != 1 or ty_is_list_ty(st) != 1:
         return False
-    # 语义护栏（stage0 同口径）：不在清理栈里、k 是普通局部槽。
+    # Semantic guards: not in a cleanup stack, k is a plain local slot.
     if len(f.cleanups) != 0:
         return False
     if gfind(m, kid) >= 0:
@@ -439,7 +437,7 @@ def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         return False
     if comp_slot_find(m, kid) >= 0:
         return False
-    # ── 发射（stage0 逐字节：vreg 序 lo→hi→dv→sv→heap→cmp→1→sub）──
+    # Emission (vreg order lo->hi->dv->sv->heap->cmp->1->sub).
     lo: int = 0
     if len(args) >= 2:
         lo = gen_expr(m, f, env, args[0])
@@ -451,8 +449,8 @@ def lower_copy_range_idiom(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     hi: int = gen_expr(m, f, env, hi_node)
     dv: int = gen_expr(m, f, env, recv)
     svv: int = gen_expr(m, f, env, sv)
-    # heap 参数 = 源元素静态种类（append 降级点的 heap_arg 同口径）：
-    # 0 非堆 / 1 堆 / 2 unknown / 4 float。
+    # heap arg = static kind of the source element (same as append lowering heap_arg):
+    # 0 non-heap / 1 heap / 2 unknown / 4 float.
     et: str = container_elem_ty(m.imports, st)
     heap: int = 0
     if et in ("", "unknown"):

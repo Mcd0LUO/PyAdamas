@@ -1,24 +1,24 @@
-"""heapq 模块的 pyadamas 子集（纯 pyadamas 源码）。
+"""Binary heap operations on list[int], including the CPython 3.14 max-heap variants.
 
-支持 heappush / heappop / heapify / heappushpop / heapreplace /
-nlargest / nsmallest（含 key=）/ merge（含 key=/reverse=），以及 CPython 3.14
-的 max-heap 变体 heappush_max / heappop_max / heapify_max /
-heappushpop_max / heapreplace_max。元素按 `<` 比较；
-空堆 heappop / heapreplace（及 max 变体）抛 IndexError。
+Supports heappush / heappop / heapify / heappushpop / heapreplace / nlargest /
+nsmallest (with key=) and merge (with key=/reverse=), plus the max-heap variants
+heappush_max / heappop_max / heapify_max / heappushpop_max / heapreplace_max.
+Elements are ordered by `<`; heappop / heapreplace on an empty heap (and the max
+variants) raise IndexError.
 
-语义边界（轻量标尺，见 docs/stdlib-gaps.md 第 8 节）：
-- nlargest / nsmallest 的 key= 收函数值（object 形参）；同一个程序里
-  先传 int 列表再传 float 列表会被 fresh_hole 定型成首个类型（PA 类型
-  系统限制），混合数值类型调用需分属不同程序。
-- merge(*iterables) 收可变数量的 list（CPython 收任意 iterable），返回
-  list（CPython 返回生成器）；输入已排序，输出稳定合并。
-- 核心堆操作（heappush/heappop/heapify/heappushpop/heapreplace）的堆形参
-  收 list[int]（与 bisect 同口径）。此前用裸 list 时元素比较走
-  pa_any_cmp_t 的通用标签路径，基准 62.7ms；改 list[int] 后编译器生成
-  内联整数比较，降到 18.3ms。传 list[float] 现在在编译期被拒绝；此前虽
-  能编译，但 heappop 返回的是 8B 位模式整数（type-tags 缺口），并非真
-  正的 float 语义。这与 docs/compatibility.md 中「单独传 float 列表可用」
-  的描述冲突，留给文档侧统一口径。
+Semantic boundaries:
+- nlargest / nsmallest take the key function as an object parameter, so a single
+  program that passes an int list first and a float list later is pinned to the
+  first type (a type system limit); mixing numeric element types needs separate
+  programs.
+- merge(*iterables) takes a variable number of lists (CPython accepts any
+  iterable) and returns a list (CPython returns a generator); the inputs must be
+  sorted and the merge is stable.
+- The core heap operations type the heap parameter as list[int] (the same rule as
+  bisect), which lets the compiler emit inline integer comparisons instead of the
+  generic tagged path; list[float] is now rejected at compile time, where before
+  it compiled but heappop returned an 8-byte bit pattern as an int rather than a
+  real float.
 """
 
 def _siftdown(heap: list[int], start: int, pos: int) -> None:
@@ -199,7 +199,7 @@ def heapify_max(heap: list[int]) -> None:
 
 
 def _keyed(values: list, key: object) -> list:
-    """返回 [(key(x), x)] 这样的对列表（用两个平行 list 避免 tuple 排序）。"""
+    """Return the key of every value as a parallel list (avoids sorting tuples)."""
     ks: list = []
     xs: list = []
     if key is None:
@@ -221,9 +221,10 @@ def nlargest(n: int, iterable: list, key: object = None) -> list:
         out = xs[len(xs) - n:]
         out.reverse()
         return out
-    # key= 口径：按 key 值降序稳定排序，返回原元素（CPython 等价于
-    # sorted(iterable, key=key, reverse=True)[:n]，并列时保持输入次序）。
-    # 用平行列表 + 稳定插入排序：此前相邻交换会打乱并列元素的次序。
+    # key= path: stable descending sort by key value, returning the original
+    # elements (CPython's sorted(iterable, key=key, reverse=True)[:n], with ties in
+    # input order). Parallel lists plus a stable insertion sort: adjacent swaps
+    # used to reorder tied elements.
     ks: list = []
     items: list = []
     for x in iterable:
@@ -247,8 +248,9 @@ def nsmallest(n: int, iterable: list, key: object = None) -> list:
         if n >= len(xs):
             return xs
         return xs[:n]
-    # key= 口径：按 key 值升序稳定排序（CPython 的 sorted(key=key)[:n]），
-    # 并列元素保持输入次序。用平行列表 + 稳定插入排序。
+    # key= path: stable ascending sort by key value (CPython's
+    # sorted(key=key)[:n]), with tied elements in input order. Parallel lists plus
+    # a stable insertion sort.
     ks: list = []
     items: list = []
     for x in iterable:
@@ -266,9 +268,9 @@ def nsmallest(n: int, iterable: list, key: object = None) -> list:
 
 def merge(*iterables: list, key: object = None,
           reverse: bool = False) -> list:
-    """合并多个已排序列表，返回排序后的 list（CPython 返回生成器）。
+    """Merge several sorted lists and return the merged list (CPython returns a generator).
 
-    key= 按 key 值比较；reverse=True 合并降序输入（同样稳定）。
+    key= compares by key value; reverse=True merges descending input, also stably.
     """
     out: list = []
     n = len(iterables)

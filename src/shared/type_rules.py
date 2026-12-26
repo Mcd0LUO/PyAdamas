@@ -40,7 +40,7 @@ TYPING_ALIASES: list[str] = [
 
 
 def typing_alias_heap(t: str) -> int:
-    # typing 注解别名的类型文本（全局槽类型 = 别名本身；堆值口径）。
+    # Type text for typing annotation aliases (global slot holds the heap alias value itself).
     i: int = 0
     while i < len(TYPING_ALIASES):
         if TYPING_ALIASES[i] == t:
@@ -50,8 +50,8 @@ def typing_alias_heap(t: str) -> int:
 
 
 def async_prim_heap(t: str) -> int:
-    # B07：任务/Future/asyncio 原语都是 RC 堆值；
-    # 文本形态覆盖 task[T]/future[T]/asyncio.*。
+    # Task/Future/asyncio primitives are RC heap values;
+    # covers task[T], future[T], and asyncio.* forms.
     if t == "task" or t.startswith("task[") or t == "future" or t.startswith("future["):
         return 1
     if (t == "asyncio.Event" or t == "asyncio.Lock" or t == "asyncio.Semaphore" or
@@ -69,7 +69,7 @@ def idx_in_list(nm: str, names: list[str]) -> int:
 
 
 def generator_elem_ty(t: str) -> str:
-    # generator[Y] → Y；非生成器返回空串。
+    # Extract Y from generator[Y], or return empty string for non-generators.
     if t == "generator":
         return "unknown"
     if t.startswith("generator[") and t[len(t) - 1] == "]":
@@ -120,10 +120,9 @@ def type_split_args(inner: str) -> list[str]:
 
 
 def ty_func_parts(ty: str) -> list[str]:
-    # R-COV：func(int, str) -> R 文本拆成 [形参..., 返回]；非函数值返回空表。
-    # T-COV cov-unk：形参本身可能是函数值类型（如嵌套 def 推断出的
-    # func(func(int) -> int) -> int），闭合括号必须按括号深度配对，不能取文本里
-    # 第一个右括号；本层返回分隔符必须是紧跟闭合括号的 " -> "。
+    # Split func(int, str) -> R into [param..., ret]; return empty list otherwise.
+    # Match the closing paren by depth because parameters may themselves be
+    # function types such as func(func(int) -> int) -> int; require " -> " right after it.
     if not ty.startswith("func("):
         return []
     depth: int = 0
@@ -149,7 +148,7 @@ def ty_func_parts(ty: str) -> list[str]:
     return out
 
 def ty_union_split(t: str) -> list[str]:
-    # B02：顶层 " | " 切分（尊重 [] () {} 嵌套，与 ann_split_bar 同口径）。
+    # Split on top-level " | ", respecting [] () {} nesting (matches ann_split_bar).
     out: list[str] = []
     if t.find(" | ") < 0:
         out.append(t)
@@ -175,8 +174,8 @@ def ty_union_split(t: str) -> list[str]:
 
 
 def ty_union_domain(t: str) -> int:
-    # 是否落在 unknown 值域（显式联合 = Unknown+成员表；"X | None" 是
-    # Optional，有独立分派，不算）。
+    # True if type belongs to the unknown value domain (explicit union = Unknown + members;
+    # "X | None" is Optional with separate dispatch and does not count).
     if t == "unknown":
         return 1
     if t.find(" | ") < 0 or t.find(" | None") >= 0:
@@ -594,6 +593,8 @@ class CDeclarations:
 
 
 class SemanticModel:
+    """Shared semantic facts collected across type checking and lowering for one module."""
+
     def __init__(self) -> None:
         self.dynamic_big: bool = False
         self.scopes: list[BindingScope] = []

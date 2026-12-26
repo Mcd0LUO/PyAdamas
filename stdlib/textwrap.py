@@ -1,26 +1,28 @@
-"""textwrap —— 段落折行与缩进（纯 pyadamas 源码，与 CPython textwrap 同口径）。
+"""Paragraph wrapping and indentation, matching CPython textwrap semantics.
 
-覆盖 CPython 3.14 textwrap 的公开面：TextWrapper 类（wrap/fill 及
-_munge_whitespace/_split/_wrap_chunks/_handle_long_word/_fix_sentence_endings
-子类钩子）、wrap / fill / shorten / dedent / indent。
+Implements the public surface of CPython 3.14 textwrap: TextWrapper (with the
+wrap/fill hooks _munge_whitespace, _split, _wrap_chunks, _handle_long_word and
+_fix_sentence_endings) plus wrap, fill, shorten, dedent and indent. It accepts
+the same parameters (width, initial_indent, subsequent_indent, expand_tabs,
+tabsize, replace_whitespace, fix_sentence_endings, break_long_words,
+drop_whitespace, break_on_hyphens, max_lines, placeholder) and raises the same
+errors: width <= 0 raises ValueError("invalid width ..."), and a placeholder
+that does not fit under max_lines raises ValueError("placeholder too large for
+max width").
 
-参数面与 CPython 一致：width / initial_indent / subsequent_indent /
-expand_tabs / tabsize / replace_whitespace / fix_sentence_endings /
-break_long_words / drop_whitespace / break_on_hyphens / max_lines /
-placeholder。错误口径一致：width <= 0 → ValueError("invalid width ...")，
-max_lines 下 placeholder 放不下 → ValueError("placeholder too large for
-max width")。
-
-已知边界（纯 pyadamas 表示所限，均有负面说明）：
-- 词字符按 ASCII 判（[A-Za-z0-9_]），CPython 的 \\w 对 str 是 Unicode 语义。
-  纯 ASCII 文本逐字节一致；非 ASCII 词/连字符的断点可能与 CPython 不同。
-- max_lines 用 -1 表示「不限」（对齐 CPython 的 None 语义；保留显式哨兵以兼容
-  既有调用约定）。max_lines=0 的真实 CPython 语义保留。
-- indent 的换行集只覆盖 ASCII：\\n \\r \\r\\n \\v \\f \\x1c-\\x1e，
-  不含 U+0085/U+2028/U+2029（pa 字符串没有这些码点的行分隔语义）。
+Known limits of the pyadamas representation:
+- Word characters are ASCII only ([A-Za-z0-9_]); CPython's \\w is Unicode for
+  str, so output is byte-identical for ASCII text but break points may differ
+  for non-ASCII words and hyphens.
+- max_lines = -1 means unlimited (an explicit sentinel standing in for
+  CPython's None, kept for compatibility with existing call sites). All other
+  max_lines values, including 0, keep CPython semantics.
+- indent() recognizes only ASCII line breaks (\\n \\r \\r\\n \\v \\f
+  \\x1c-\\x1e); U+0085/U+2028/U+2029 have no line-separator meaning in pa
+  strings.
 """
 
-# CPython 的 _whitespace（US-ASCII 空白，故意不含 Unicode 空格）。
+# CPython's _whitespace (US-ASCII blanks, no Unicode spaces).
 _WHITESPACE = " \t\n\x0b\x0c\r"
 
 
@@ -30,17 +32,23 @@ def _is_space(c: str) -> bool:
 
 
 def _is_letter(c: str) -> bool:
-    """CPython wordsep_re 的 letter（[^\\d\\W] 的 ASCII 等价类）。"""
+    """Return True for an ASCII letter or underscore.
+
+    This is CPython wordsep_re's letter, the ASCII form of [^\\d\\W].
+    """
     return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
 
 
 def _is_word(c: str) -> bool:
-    """ASCII 词字符 [A-Za-z0-9_]。"""
+    """Return True for an ASCII word character [A-Za-z0-9_]."""
     return _is_letter(c) or (c >= "0" and c <= "9")
 
 
 def _is_wp(c: str) -> bool:
-    """CPython wordsep_re 的 word_punct：词字符 + ! " ' & . , ?"""
+    """Return True for CPython wordsep_re's word_punct.
+
+    That is word characters plus ! " ' & . , ?
+    """
     if _is_word(c):
         return True
     return (c == "!" or c == '"' or c == "'" or c == "&" or c == "."
@@ -48,7 +56,10 @@ def _is_wp(c: str) -> bool:
 
 
 def _emdash_at(text: str, i: int) -> bool:
-    """text[i] 起是否是「词间 em-dash」：-{2,} 且后面跟词字符。"""
+    """Report whether a word-internal em-dash starts at text[i].
+
+    An em-dash is two or more '-' followed by a word character.
+    """
     n: int = len(text)
     if i >= n or text[i] != "-":
         return False
@@ -61,7 +72,7 @@ def _emdash_at(text: str, i: int) -> bool:
 
 
 def _hyph_behind(text: str, j: int) -> bool:
-    """连字符（下标 j）前是否符合 (?<=lt{2}-) | (?<=lt-lt-)。"""
+    """Match the (?<=lt{2}-) | (?<=lt-lt-) lookbehind of the hyphen at j."""
     if j >= 2 and _is_letter(text[j - 2]) and _is_letter(text[j - 1]):
         return True
     if (j >= 3 and _is_letter(text[j - 3]) and text[j - 2] == "-"
@@ -71,7 +82,10 @@ def _hyph_behind(text: str, j: int) -> bool:
 
 
 def _hyph_ahead(text: str, k: int) -> bool:
-    """连字符后是否符合 (?=lt -? lt)，k 指向连字符后的第一个字符。"""
+    """Report whether the text after a hyphen matches (?=lt -? lt).
+
+    k points at the first character after the hyphen.
+    """
     n: int = len(text)
     if k >= n or not _is_letter(text[k]):
         return False
@@ -85,13 +99,15 @@ def _hyph_ahead(text: str, k: int) -> bool:
 
 
 def _split_hyph(text: str) -> list[str]:
-    """break_on_hyphens=True 的切块：CPython 3.14 wordsep_re 的等价扫描。
+    """Split for break_on_hyphens=True, as an equivalent CPython 3.14 scan.
 
-    chunk 要么是空白段，要么是「词」段；连字符断点把连字符留在前一段末尾，
-    em-dash（词间 -- 以上）自成一段。
+    Each chunk is either a whitespace run or a word run; a hyphen break keeps
+    the hyphen at the end of the preceding chunk, and an em-dash (two or more
+    '-' between words) forms a chunk of its own.
     """
-    # 热路径：_is_space 每行调用 1~2 次，profile 里占 12%；直接内联比较，
-    # 省掉函数调用和它的字符串字面量比较链。
+    # Hot path: _is_space runs once or twice per line and takes 12% of the
+    # profile, so the comparisons are inlined to save the call and its chain of
+    # string literal comparisons.
     chunks: list[str] = []
     n: int = len(text)
     i: int = 0
@@ -109,7 +125,7 @@ def _split_hyph(text: str) -> list[str]:
             chunks.append(text[i:j])
             i = j
             continue
-        # 空白 / em-dash / 词 三个分支按 CPython 的次序尝试。
+        # Try the whitespace, em-dash and word branches in CPython's order.
         if c == "-" and i > 0 and _is_wp(text[i - 1]) and _emdash_at(text, i):
             j = i
             while j < n and text[j] == "-":
@@ -138,7 +154,7 @@ def _split_hyph(text: str) -> list[str]:
 
 
 def _split_simple(text: str) -> list[str]:
-    """break_on_hyphens=False 的切块：只按空白段切。"""
+    """Split for break_on_hyphens=False: whitespace runs and word runs only."""
     chunks: list[str] = []
     n: int = len(text)
     i: int = 0
@@ -166,13 +182,14 @@ def _split_simple(text: str) -> list[str]:
 
 
 def _expand_tabs(text: str, tabsize: int) -> str:
-    """str.expandtabs 的 ASCII 版：tab 补到下一个 tabsize 制表位。
+    """ASCII version of str.expandtabs: pad each tab to the next tabsize stop.
 
-    tabsize <= 0 时删掉 tab（与 CPython 一致）；\\n / \\r 把列号归零，
-    其它字符（含 \\v / \\f）各占一列。
+    tabsize <= 0 drops tabs (as in CPython); \\n and \\r reset the column and
+    every other character, \\v and \\f included, advances it by one.
     """
-    # 逐字符 out = out + c 会分配 O(n) 个中间串（profile 里 memmove/str_alloc
-    # 占近 20%）；改成字符 list + 一次 join，分配次数降到 O(块数)。
+    # Building out = out + c per character allocates O(n) intermediate strings
+    # (memmove/str_alloc take nearly 20% of the profile); a character list plus
+    # one join cuts allocations to O(chunks).
     out: list[str] = []
     col: int = 0
     n: int = len(text)
@@ -198,8 +215,11 @@ def _expand_tabs(text: str, tabsize: int) -> str:
 
 
 def _replace_ws(text: str) -> str:
-    """把 \\t \\n \\v \\f \\r 逐字符换成空格（CPython unicode_whitespace_trans）。"""
-    # 同 _expand_tabs：用 list 缓冲避免逐字符串拼接。
+    """Replace \\t \\n \\v \\f \\r with single spaces.
+
+    Same table as CPython's unicode_whitespace_trans.
+    """
+    # As in _expand_tabs: buffer in a list instead of concatenating per char.
     out: list[str] = []
     n: int = len(text)
     i: int = 0
@@ -229,7 +249,10 @@ def _has_non_hyphen(s: str) -> bool:
 
 
 def _sentence_end(chunk: str) -> bool:
-    """CPython sentence_end_re 的等价判定：[a-z][.!?][\"']? 且贴住块尾。"""
+    """Equivalent of CPython sentence_end_re.
+
+    Matches [a-z][.!?][\"']? anchored at the end of the chunk.
+    """
     n: int = len(chunk)
     if n >= 1 and (chunk[n - 1] == '"' or chunk[n - 1] == "'"):
         n = n - 1
@@ -243,7 +266,10 @@ def _sentence_end(chunk: str) -> bool:
 
 
 def _splitlines_keepends(text: str) -> list[str]:
-    """str.splitlines(True) 的 ASCII 子集（见模块头的边界说明）。"""
+    """ASCII subset of str.splitlines(True).
+
+    The line breaks recognized are listed in the module notes.
+    """
     lines: list[str] = []
     n: int = len(text)
     i: int = 0
@@ -269,7 +295,7 @@ def _splitlines_keepends(text: str) -> list[str]:
 
 
 class TextWrapper:
-    """CPython TextWrapper 的 pyadamas 版（参数与语义同口径）。"""
+    """Wrapping engine with CPython's TextWrapper parameters and semantics."""
 
     width: int
     initial_indent: str
@@ -305,7 +331,7 @@ class TextWrapper:
         self.placeholder = placeholder
 
     def _munge_whitespace(self, text: str) -> str:
-        """展开 tab，再把其余 ASCII 空白换成空格。"""
+        """Expand tabs, then replace the remaining ASCII blanks with spaces."""
         if self.expand_tabs:
             text = _expand_tabs(text, self.tabsize)
         if self.replace_whitespace:
@@ -418,9 +444,11 @@ class TextWrapper:
                             lines.append(indent + self.placeholder.lstrip())
                     break
             elif _total_len(rev) == remaining:
-                # CPython 3.14 在「indent 比 width 宽 + 文本以空白开头」时
-                # 会死循环（rev 尾部变成空块、不再前进）。这里检测到无进展
-                # 就收手，返回已排好的行，不死循环（见模块头边界说明）。
+                # CPython 3.14 loops forever when the indent is wider than the
+                # width and the text starts with whitespace (the tail of rev
+                # turns into an empty chunk and never advances). Stop when no
+                # progress is made and return the lines produced so far; see
+                # the module notes.
                 break
         return lines
 
@@ -443,7 +471,10 @@ def wrap(text: str, width: int = 70, initial_indent: str = "",
          break_long_words: bool = True, drop_whitespace: bool = True,
          break_on_hyphens: bool = True, tabsize: int = 8,
          max_lines: int = -1, placeholder: str = " [...]") -> list[str]:
-    """折行，返回行列表（参数见 TextWrapper）。"""
+    """Wrap text and return the list of lines.
+
+    See TextWrapper for the parameters.
+    """
     w = TextWrapper(width, initial_indent, subsequent_indent, expand_tabs,
                     replace_whitespace, fix_sentence_endings,
                     break_long_words, drop_whitespace, break_on_hyphens,
@@ -457,7 +488,10 @@ def fill(text: str, width: int = 70, initial_indent: str = "",
          break_long_words: bool = True, drop_whitespace: bool = True,
          break_on_hyphens: bool = True, tabsize: int = 8,
          max_lines: int = -1, placeholder: str = " [...]") -> str:
-    """折行并用换行符连接（参数见 TextWrapper）。"""
+    """Wrap text and join the lines with newlines.
+
+    See TextWrapper for the parameters.
+    """
     w = TextWrapper(width, initial_indent, subsequent_indent, expand_tabs,
                     replace_whitespace, fix_sentence_endings,
                     break_long_words, drop_whitespace, break_on_hyphens,
@@ -471,11 +505,12 @@ def shorten(text: str, width: int, placeholder: str = " [...]",
             fix_sentence_endings: bool = False, break_long_words: bool = True,
             drop_whitespace: bool = True, break_on_hyphens: bool = True,
             tabsize: int = 8) -> str:
-    """压空白后截断到 width，放不下时用 placeholder 收尾。
+    """Collapse whitespace, fit the text into width, add the placeholder.
 
-    参数顺序：CPython 的这些参数是 keyword-only（位置调用会 TypeError），
-    pa 侧把 placeholder 放在第三位以保持旧 pa 的 shorten(text, width, "...")
-    调用可用；关键字调用与 CPython 逐字一致。
+    Argument note: CPython makes these parameters keyword-only and rejects
+    positional calls, but pa keeps placeholder in third position so the earlier
+    pa convention shorten(text, width, "...") still works. Keyword calls behave
+    exactly as in CPython.
     """
     w = TextWrapper(width, initial_indent, subsequent_indent, expand_tabs,
                     replace_whitespace, fix_sentence_endings,
@@ -485,7 +520,10 @@ def shorten(text: str, width: int, placeholder: str = " [...]",
 
 
 def dedent(text: str) -> str:
-    """去掉所有非空行共有的前导空白；纯空白行归一成空串。"""
+    """Remove the leading whitespace common to all non-blank lines.
+
+    Whitespace-only lines become empty strings.
+    """
     lines: list[str] = text.split("\n")
     non_blank: list[str] = []
     for line in lines:
@@ -517,7 +555,11 @@ def dedent(text: str) -> str:
 
 
 def indent(text: str, prefix: str, predicate: object = None) -> str:
-    """给选中的行加前缀：默认给所有非纯空白的行加（含行尾换行符）。"""
+    """Add prefix to the selected lines.
+
+    By default every line that is not whitespace-only is prefixed; line endings
+    are kept.
+    """
     out: list[str] = []
     for line in _splitlines_keepends(text):
         if predicate is None:

@@ -1,22 +1,12 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_pkg.py ——新增段：P0 包管理（pyadamas.toml / pyadamas.lock / resolve / --locked）。
-# 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_pkg.py → pc_pkg_io.py → pc_pkg_store.py → pc_lto.py → pc_win.py → pc_native.py → pa_compiler.py → pc_tail.py
-# （函数体对 cli_* / CLI_MOD_TABLE 的调用在运行时解析；本段不得插在 pc_cli 之前或 pc_mod 之前。
-#  各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Package manifest/lock management; must follow cli.py and mod.py.
 #
-# P0 包管理：
-#   * 清单 pyadamas.toml 是最小 TOML 子集：[package] name/version；
-#     [dependencies] / [dependencies.<name>] 支持 path 或 url|git + tag/rev
-#     精确 git 依赖；[modules] 是「逻辑模块名 = 包内相对 .py 路径」的提供方声明。
-#   * 锁 pyadamas.lock 是行式、排序、无时间戳/绝对路径的确定性文本；pkg 行
-#     记录路径或 git commit+tree=sha256；map 行是逻辑模块 -> 提供包 + 相对路径；
-#     dep 行保留声明方写的依赖坐标（审计/失效对比）。
-#   * resolve 读取清单闭包、拉取 git 精确提交、写锁；有清单的构建只读锁并
-#     校验锁与清单/源码树一致（--locked 为显式同义开关；无清单项目完全走旧路径）。
-#   * 编译器消费由锁校验后得到的 ModuleMap（build.lower.module_map）：显式映射
-#     优先，未命中仍回落旧的本地路径搜索/stdlib，因此 legacy 产物逐字节不变。
+# Package management:
+# - pyadamas.toml: minimal TOML subset with [package], [dependencies], and [modules].
+# - pyadamas.lock: sorted, deterministic line format without timestamps or absolute paths
+#   (records pkg path/commit/tree hash, logical module mappings, and declared deps).
+# - resolve walks dependencies, fetches exact git commits, and writes the lock;
+#   builds with a manifest verify the lock against manifest/tree (--locked is synonymous).
+# - Verified ModuleMap overrides local search and stdlib fallback when present.
 
 PKG_MANIFEST_NAME: str = "pyadamas.toml"
 PKG_LOCK_NAME: str = "pyadamas.lock"

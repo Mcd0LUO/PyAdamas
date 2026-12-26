@@ -1,34 +1,20 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_ra.py —— M4 新增段：-O2 caller-saved 变量池。
-# stage0 cpp-final:src/backend/regalloc_temp.cpp assign_global_vreg_regs 的 caller 池段逐位复刻：
-# callee-saved 池排满后，单定义、非拷贝定义、int/bool 的跨块 vreg 若「定义块到每个
-# 使用块的每条路径」都没有写 caller 池寄存器的指令（块级 must-clean 数据流），
-# 就放进 caller-saved 变量池（SysV 只有 %r11，见 target_abi.cpp kSysVVarCaller）。
-# 破坏指令 = 不满足 temp_reg_op_ok 的指令（调用/整数除模/容器分配/虚拟调用…）与
-# 泛型 Cmp 的非数值操作数（str/unknown 比较快路径借 %r10/%r11）。
-# 门控：stage0 由 PYADAMAS_RA_CALLER=1 显式开启（默认关）；pa 侧读同一个环境变量，
-# 因此默认 -O2 / -O0 产物逐字节不变（-O0 路径零调用：ASM_OPT2 门控内才会走到）。
-# 帧布局/cfi 不受影响：%r11 是 caller-saved，不需要进 saved_regs/序言保存。
-# 顺序契约：asm_o2.py → asm_o2_ra.py（o2_assign_global_vregs 运行时调 ra_caller_assign）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 import os
 
-# stage0 cpp-final:src/common/target_abi.cpp kSysVVarCaller（Win64 池为空；pa 只发 SysV）。
+# Caller-saved variable pool (SysV).
 RA_VAR_CALLER: list[str] = ["%r11"]
 RA_N_VAR_CALLER: int = 1
-# PYADAMAS_RA_CALLER 门控（默认关，与 stage0 regalloc_temp.cpp ra_caller_on 同口径）。
+# Gated by PYADAMAS_RA_CALLER (default off).
 def ra_ty_num(t: str) -> int:
-    # stage0 TyKind::Int/Bool/Float：整型（含 i8..u64 定宽）、bool、float 都算数值。
+    # Numeric types: int (including fixed-width), bool, and float.
     if t in ("int", "bool", "float"):
         return 1
     return is_fixed_ty_a(t)
 
 
 def ra_cmp_nonnum(f: Func, ins: Inst) -> bool:
-    # stage0：Cmp 的操作数不是 Int/Bool/Float 时为非数值比较（str/unknown 快路径
-    # 把 data 指针装进 %r10/%r11 逐字节比较，会破坏 caller 池）。kNoReg 忽略。
+    # Non-numeric Cmp uses %r10/%r11 as byte-compare scratch and clobbers the caller pool.
     for r in ins.uses:
         if r < 0 or r >= f.nv:
             continue
@@ -38,7 +24,7 @@ def ra_cmp_nonnum(f: Func, ins: Inst) -> bool:
 
 
 def ra_block_clob(f: Func, b: int) -> int:
-    # 块级「会写 caller 池寄存器」标记（stage0 regalloc_temp.cpp clob lambda）。
+    # Per-block flag for instructions that clobber caller-pool registers.
     for ins in f.blocks[b].insts:
         if m4_temp_reg_op_ok(f, ins) == 0:
             return 1
@@ -49,7 +35,7 @@ def ra_block_clob(f: Func, b: int) -> int:
 
 
 def ra_block_preds(f: Func) -> list[list[int]]:
-    # CFG 前驱（与 assign_vreg_slots 同口径；后继用 asm_o2 的 m4_block_succ）。
+    # CFG predecessors (paired with m4_block_succ).
     nb: int = len(f.blocks)
     succ: list[list[int]] = m4_block_succ(f)
     preds: list[list[int]] = []
@@ -66,8 +52,7 @@ def ra_block_preds(f: Func) -> list[list[int]]:
 
 
 def ra_copy_def(f: Func, v: int, db: int) -> bool:
-    # LoadSlot/常量定义的值放栈上本来就能被使用点直接当内存操作数，放寄存器不省
-    # 指令（stage0 copy_def 判据）。
+    # LoadSlot/constant values can already be read as memory operands; skip caller reg.
     for ins in f.blocks[db].insts:
         if ins.dst == v:
             if ins.op == "load.slot" or ins.op == "const.int" or ins.op == "const.none":
@@ -78,9 +63,8 @@ def ra_copy_def(f: Func, v: int, db: int) -> bool:
 def ra_region(f: Func, d: int, succ: list[list[int]], preds: list[list[int]],
               block_clob: list[int], seen_def: list[int],
               reg_reach: list[list[int]], reg_out: list[list[int]]) -> int:
-    # 从定义块 d 出发的 must-clean 块状态（stage0 region lambda 逐位复刻）：
-    # out[b] = 从 d 入口到 b 出口的**每条**路径都无破坏指令；回到 d 的路径按
-    # 「def 会重新定义」处理（out[d] 只由 d 块自身是否干净决定，单定义 SSA 性质）。
+    # Must-clean block state from def block d (every path from d entry to b exit is clean;
+    # backedges to d are reset by the SSA def).
     for i, item in enumerate(seen_def):
         if item == d:
             return i
@@ -158,7 +142,7 @@ def compact_self_frame(m: Module, f: Func) -> None:
     f.out_bytes = m.plan.abi.shadow_space if has_call else 0
     machine_compact(f)
 
-# Historical cross-block scalar reuse: one closed envelope per saved register.
+# Cross-block scalar reuse: one closed envelope per saved register.
 # Fallback for targets other than x86_64 SysV / Win64; never borrow a named
 # slot or a GC-visible value.
 def ra_reuse_saved_single(f: Func, candidates: list[int], first: int, used: int) -> None:
@@ -228,7 +212,7 @@ def ra_saved_blocks(f: Func, v: int, live_in: list[list[int]],
 
 
 def ra_saved_linear(f: Func, v: int) -> list[int]:
-    # Historical closed linear envelope, with def_pos explicitly included.
+    # Closed linear envelope with def_pos explicitly included.
     if v < 0 or v >= f.nv or f.def_count[v] != 1:
         return []
     if f.vtypes[v] != "int" and f.vtypes[v] != "bool":
@@ -268,7 +252,7 @@ def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> Non
     live_out: list[list[int]] = f.live_out_bits
     f.live_in_bits = []
     f.live_out_bits = []
-    # Preserve the historical single-envelope path on other targets. The
+    # Keep the single-envelope path on non-target platforms.
     # CFG-block interval allocator is enabled for x86_64 SysV and Win64 linear RA.
     if f.plan.target != "x86_64-sysv" and f.plan.target != "x86_64-win64":
         ra_reuse_saved_single(f, candidates, first, used)
@@ -319,7 +303,7 @@ def ra_reuse_saved(f: Func, candidates: list[int], first: int, used: int) -> Non
             if ra_block_masks_disjoint(reg_masks[r], mask):
                 fits = 1
             elif lin[1] < reg_lo[r] or lin[0] > reg_hi[r]:
-                # Keep the historical same-block non-overlapping envelope
+                # Same-block non-overlapping envelope.
                 # opportunity when the CFG block masks intersect.
                 fits = 1
             if fits == 1:
@@ -351,25 +335,23 @@ def ra_pure_scalar(f: Func) -> bool:
 
 
 def ra_caller_assign(f: Func, cand_v: list[int], ci: int) -> None:
-    # stage0 regalloc_temp.cpp:560-767 的 caller-saved 池分配（一值一寄存器）。
-    # cand_v = 按（权重降序, vreg 升序）排好的跨块候选；ci = callee-saved 池 +
-    # 无调用块内池用剩的起点，本段只从 ci 起挑「排满后剩下的最热」候选。
+    # Allocate caller-saved pool (one value per reg) from remaining sorted candidates starting at ci.
     if f.plan.caller_ra == 0:
         return
     nv: int = f.nv
     nb: int = len(f.blocks)
     if nv == 0 or nb == 0:
         return
-    # 1) 块级破坏标记。
+    # 1) Per-block clobber flags.
     block_clob: list[int] = zero_list(nb)
     b: int = 0
     while b < nb:
         block_clob[b] = ra_block_clob(f, b)
         b += 1
-    # 2) CFG 后继/前驱（与 assign_vreg_slots 同口径）。
+    # 2) CFG successors/predecessors.
     succ: list[list[int]] = m4_block_succ(f)
     preds: list[list[int]] = ra_block_preds(f)
-    # 3) 剩余候选里挑 int/bool、还没分配位置的（stage0 rem/rem_idx）。
+    # 3) Filter remaining unallocated int/bool candidates.
     rem: list[int] = []
     rem_idx: list[int] = []
     v: int = 0
@@ -398,7 +380,7 @@ def ra_caller_assign(f: Func, cand_v: list[int], ci: int) -> None:
         rem.append(v)
     if not rem:
         return
-    # 4) 一次扫描：每个候选的定义块/定义次数/使用块。
+    # 4) Single scan for def block, def count, and use blocks.
     nr: int = len(rem)
     dcount: list[int] = zero_list(nr)
     dblk: list[int] = []
@@ -429,11 +411,11 @@ def ra_caller_assign(f: Func, cand_v: list[int], ci: int) -> None:
                     dcount[ri2] += 1
                     dblk[ri2] = b
         b += 1
-    # 5) 每个不同定义块算一次 must-clean 块状态（region memo）。
+    # 5) Compute must-clean state per distinct def block.
     seen_def: list[int] = []
     reg_reach: list[list[int]] = []
     reg_out: list[list[int]] = []
-    # 6) 按 weight 顺序（cand_v 已排序）分配 caller 池，一值一寄存器。
+    # 6) Assign caller pool in sorted weight order.
     vc: list[str] = f.plan.abi.var_caller
     nc_used: int = 0
     k = ci

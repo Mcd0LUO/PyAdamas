@@ -1,62 +1,56 @@
-"""configparser 模块的 pyadamas 子集（INI 配置解析，纯 pyadamas 源码）。
+"""INI configuration parsing (subset of configparser).
 
-本模块在 stdlib-batch1 的基础上按 CPython 3.14 语义重做（batch7），覆盖
-ConfigParser / RawConfigParser / SectionProxy 的日常面：
+Implements ConfigParser, RawConfigParser and SectionProxy: read / read_string /
+read_file / read_dict, '[section]' headers with arbitrary trailing text,
+'key=value' and 'key:value' pairs split at the leftmost delimiter, indented
+continuation lines, blank lines inside multi-line values, full-line '#'/';'
+comments, strict duplicate detection (strict=False lets the last one win),
+sections/options/defaults/has_section/has_option/items/get, getint/getfloat/
+getboolean, set/add_section/remove_section/remove_option/write, the mapping
+protocol, and BasicInterpolation of %(key)s with a 10-level depth limit.
 
-- 读取：read（单个路径或路径列表，不存在的忽略）、read_string、read_file
-  （source 省略时取 f.name，取不到用 '<???'）、read_dict（基础面）。
-- 解析：'[section]' 头（头后可跟任意尾随文本，同 CPython 的 SECTCRE.match）、
-  'key=value' / 'key:value'（取最左分隔符，键右剥空白、值两端 strip）、
-  缩进续行（比上一个键/节头行缩进更深）、空行计入多行值（注释行不计）、
-  整行 '#'/';' 注释（默认无行内注释）、值 join 后 rstrip、重复节/重复键
-  按 strict 报错（strict=False 时后者覆盖）、'[DEFAULT]' 可重复声明、
-  解析错误累积到文件末尾一次性抛 ParsingError（成功解析的部分已提交）。
-- 查询：sections / options / defaults / has_section / has_option（空节名与
-  'DEFAULT' 视为 DEFAULT 节）/ items（DEFAULT 优先序）/ get（含 DEFAULT
-  继承、vars 覆盖、raw、fallback）。
-- 类型化取值：getint / getfloat / getboolean（yes/no/true/false/on/off/1/0，
-  大小写不敏感；非法值 ValueError）。
-- 修改：set（空节名/'DEFAULT' 写默认节）、add_section（'DEFAULT' 抛
-  ValueError）、remove_section / remove_option（'DEFAULT' 可删默认项）、
-  write（space_around_delimiters 开关、键含分隔符或像节头抛 InvalidWriteError）。
-- 映射面：parser['sec'] / len / in / iter / 下标赋值删除；SectionProxy
-  的 get/getint/getfloat/getboolean/items/keys/values/copy/update/
-  setdefault/pop/clear 与 '__getitem__'/'__setitem__'/'__delitem__'/in/len/iter。
-- 插值：BasicInterpolation 的 %(key)s（同节 + DEFAULT + vars，%% 转义，
-  10 层深度上限，缺失键/语法/深度三类错误）；RawConfigParser 无插值；
-  ConfigParser(interpolation=None) 关闭插值。
-
-语义边界（轻量标尺：同参数同功能同结果，错误类型对、消息合理）：
-- fallback 的「省略」用私有串哨兵 _UNSET 表示（pa 默认参数只允许字面常量，
-  无法用对象哨兵）；哨兵内容不可能作为用户值出现，省略与显式 None 区分正确。
-- get/getint/getfloat/getboolean 的省略 fallback 抛错；显式 fallback 返回原值
-  （含 None），与 CPython 一致。
-- 错误消息在既有 253/254 钉住的路径上与 CPython 逐字一致（[line %2d]、
-  repr(line)、插值三条消息）；其余路径消息合理即可。
-- strict=False 时重复节/键后者覆盖（不再报错），解析错误仍照常抛
-  ParsingError（CPython 同口径）。
-- 未实现（保守跳过 + 负面钉住）：allow_no_value（无值选项为 None）、
-  自定义 delimiters/comment_prefixes/inline_comment_prefixes、
-  empty_lines_in_values=False、dict_type、converters（get*/converters 映射）、
-  ExtendedInterpolation（\$\{section:key\}）、popitem、allow_unnamed_section /
-  UNNAMED_SECTION、MultilineContinuationError / UnnamedSectionDisabledError、
-  错误对象的 .section/.option/.source 等属性（只保证类型与消息）。
-- SectionProxy 每次 c['sec'] 新建（CPython 有代理缓存，这里 is 不成立）。
-- get 的静态返回类型是 object（fallback 可为任意值），字符串场景直接使用
-  不受影响；需要拼接时先 str(...)。
-- 解析失败时已解析的节/键会留在 parser 里（CPython 的 _read 同样先提交再抛，
-  finally 里 join 多行）。
+Design constraints:
+- An omitted fallback (and an omitted read_file source) is encoded with the
+  private string sentinel _UNSET: default arguments in PyAdamas accept literal
+  constants only, so an object sentinel is impossible. The sentinel text can
+  never be a user value, so "omitted" and an explicit None stay distinct.
+- Omitting fallback in get/getint/getfloat/getboolean re-raises; an explicit
+  fallback (None included) is returned as given.
+- Error messages match CPython verbatim on the paths pinned by the existing
+  tests ([line %2d], repr(line), the three interpolation messages); the other
+  paths only need a reasonable message.
+- strict=False does not raise on a duplicate section/option, but parse errors
+  still raise ParsingError (same as CPython).
+- Deliberately skipped and pinned by negative tests: allow_no_value (valueless
+  options read as None), custom delimiters/comment_prefixes/
+  inline_comment_prefixes, empty_lines_in_values=False, dict_type, converters,
+  ExtendedInterpolation (${section:key}), popitem, allow_unnamed_section /
+  UNNAMED_SECTION, MultilineContinuationError / UnnamedSectionDisabledError,
+  and the .section/.option/.source attributes of error objects (only type and
+  message are guaranteed).
+- SectionProxy is created fresh for every c['sec'] (CPython caches proxies, so
+  `is` does not hold here).
+- get is statically typed as returning object (fallback may be any value);
+  plain string use is unaffected, call str(...) before concatenating.
+- Sections and options parsed before a failure stay in the parser (CPython's
+  _read also commits first and raises afterwards, joining multi-line values in
+  a finally block).
 """
 
 from os.path import exists
 
-# fallback / read_file(source) 的「省略」哨兵：pa 的默认参数只收字面常量，
-# 因此用一个不可能出现在配置里的私有串（身份比较在 pa 里按内容稳定成立）。
+# Sentinel for an omitted fallback / read_file(source): default arguments in
+# PyAdamas accept literal constants only, so a private string that can never
+# appear in a config file is used instead (equality on it is stable by content).
 _UNSET: str = "__configparser_unset_9f3c__"
 
 
 def _is_unset(x: object) -> bool:
-    """哨兵判定：默认参数字面量在不同编译单元里可能不是同一对象，先 is 再 ==。"""
+    """Test for the sentinel.
+
+    A default-argument literal may not be the same object across compilation
+    units, so compare with is first and then with ==.
+    """
     if x is _UNSET:
         return True
     return x == _UNSET
@@ -120,7 +114,11 @@ class InvalidWriteError(Error):
 
 
 def _repr_str(s: str) -> str:
-    """CPython str repr 口径（错误消息用）：含单引号不含双引号时用双引号。"""
+    """Reproduce CPython str repr for error messages.
+
+    Double quotes are preferred when the text contains single but no double
+    quotes.
+    """
     quote: str = "'"
     has_sq: bool = False
     has_dq: bool = False
@@ -166,19 +164,28 @@ def _indent_of(line: str) -> int:
 
 
 class Interpolation:
-    """标记类：值原样透传（RawConfigParser 与 ConfigParser(interpolation=None)）。"""
+    """Marker class: values pass through unchanged.
+
+    Used by RawConfigParser and ConfigParser(interpolation=None).
+    """
 
 
 class BasicInterpolation(Interpolation):
-    """标记类：%(key)s 插值（实现内联在 RawConfigParser 的取值路径里）。"""
+    """Marker class: %(key)s interpolation.
+
+    Implemented inline in the RawConfigParser value lookup path.
+    """
 
 
 class ExtendedInterpolation(Interpolation):
-    """标记类：${section:option} / ${option} 插值（含 $$ 转义）。"""
+    """Marker class: ${section:option} / ${option} interpolation ($$ is a literal dollar sign)."""
 
 
 class SectionProxy:
-    """单个节的视图（parser['sec'] 返回）；DEFAULT 节返回默认项集合。"""
+    """View of one section (returned by parser['sec']).
+
+    The DEFAULT section exposes the default options.
+    """
 
     parser: "RawConfigParser"
     name: str
@@ -289,7 +296,7 @@ class SectionProxy:
 
 
 class RawConfigParser:
-    """无插值（或显式 BasicInterpolation）的 INI 解析器。"""
+    """INI parser without interpolation (or with an explicit BasicInterpolation)."""
 
     _sections: dict[str, dict[str, str]]
     _defaults: dict[str, str]
@@ -363,8 +370,10 @@ class RawConfigParser:
         self._install_defaults(defaults)
 
     def _install_defaults(self, defaults: object) -> None:
-        # 轻量标尺：defaults 的值需为 str（CPython 会把任意值 str() 化；
-        # pa 的 object 表示层对非 str 值做 str() 会崩，故不做转换，见模块头边界）。
+        # Lightweight contract: defaults values must already be str (CPython
+        # calls str() on any value; the object representation layer in PyAdamas
+        # crashes on str() of a non-str value, so nothing is converted here --
+        # see the module header for the constraint).
         if defaults is None:
             return
         d: dict[str, str] = defaults
@@ -375,7 +384,7 @@ class RawConfigParser:
     def optionxform(self, optionstr: str) -> str:
         return optionstr.lower()
 
-    # ── 查询 ──────────────────────────────────────────────────
+    # -- Queries --------------------------------------------------------------
 
     def defaults(self) -> dict[str, str]:
         return self._defaults
@@ -411,7 +420,7 @@ class RawConfigParser:
             return False
         return o in self._sections[section] or o in self._defaults
 
-    # ── 读取 ──────────────────────────────────────────────────
+    # -- Reading --------------------------------------------------------------
 
     def read(self, filenames: object, encoding: object = None) -> list[str]:
         files: list[str] = []
@@ -539,13 +548,14 @@ class RawConfigParser:
                         optname = ""
                 continue
             cur_indent: int = _indent_of(line)
-            # 续行：比上一个键/节头行缩进更深
+            # Continuation line: indented deeper than the previous key/section line
             if have_section and has_opt and cur_indent > indent_level:
                 if optname in cur:
                     cur[optname].append(clean)
                 continue
             indent_level = cur_indent
-            # 节头：'[' 起头且后面有 ']'，头后可跟尾随文本（SECTCRE.match 口径）
+            # Section header: starts with '[' and has a later ']'; trailing text
+            # after it is allowed (SECTCRE.match rule)
             if len(clean) >= 2 and clean[0] == "[":
                 last: int = clean.rfind("]")
                 if last >= 2:
@@ -576,7 +586,8 @@ class RawConfigParser:
                     "File contains no section headers.\nfile: " +
                     _repr_str(source) + ", line: " + str(lineno) + "\n" +
                     _repr_str(line))
-            # 键值行：取最左分隔符（默认 '=' / ':'），键右剥空白、值两端 strip
+            # Key/value line: split at the leftmost delimiter (default '=' / ':'),
+            # rstrip the key and strip both ends of the value
             delim: int = -1
             for dc in self._delimiters:
                 if len(dc) == 0:
@@ -624,7 +635,8 @@ class RawConfigParser:
                     " in section " + _repr_str(sectname) + " already exists")
             seen_opts.append(pair)
             cur[optname] = [val]
-        # 提交（含多行 join/rstrip）：解析错误也要先留下已解析部分，同 CPython
+        # Commit (including multi-line join/rstrip): the parts parsed so far must
+        # survive a parse error, as in CPython
         for sname in secs:
             merged: dict[str, str] = {}
             if sname in self._sections:
@@ -654,7 +666,7 @@ class RawConfigParser:
                 i += 1
             raise ParsingError(msg)
 
-    # ── 取值 ──────────────────────────────────────────────────
+    # -- Values ---------------------------------------------------------------
 
     def _unify_values(self, section: str, vars: object) -> dict[str, str]:
         d: dict[str, str] = {}
@@ -766,7 +778,7 @@ class RawConfigParser:
             out.append((k, v))
         return out
 
-    # ── 基本插值 ──────────────────────────────────────────────
+    # -- Basic interpolation --------------------------------------------------
 
     def _interp_value(self, section: str, option: str, value: str,
                       d: dict[str, str]) -> str:
@@ -863,11 +875,11 @@ class RawConfigParser:
             p: int = rest.find("%")
             if p < 0:
                 accum.append(rest)
-                # break（而非 return）：经循环自然结束出口退出，该出口释放
-                # 全部局部槽。早返回出口在 var/v 首次堆写入之前降级，编译器
-                # 单遍 release_slots 看不到所有权标记会漏 dec（字符串 RC
-                # 泄漏，见旧修复记录（已移除）。循环后无语句，
-                # break 与 return 语义相同。
+                # break (not return): the loop exit releases every local slot.
+                # An early return degrades before the first heap write of var/v,
+                # so the compiler's single-pass release_slots cannot see the
+                # ownership marker and misses the dec (string RC leak). No
+                # statements follow the loop, so break and return are equivalent.
                 break
             if p > 0:
                 accum.append(rest[:p])
@@ -906,7 +918,7 @@ class RawConfigParser:
             raise InterpolationSyntaxError(
                 "'%' must be followed by '%' or '(', found: " + _repr_str(rest))
 
-    # ── 修改 ──────────────────────────────────────────────────
+    # -- Mutation -------------------------------------------------------------
 
     def set(self, section: str, option: str, value: str = "") -> None:
         if len(value) > 0 and self._interp:
@@ -1017,7 +1029,7 @@ class RawConfigParser:
         for sname in self._sections:
             self._write_section(fp, sname, self._sections[sname], delim)
 
-    # ── 映射协议 ──────────────────────────────────────────────
+    # -- Mapping protocol -----------------------------------------------------
 
     def __getitem__(self, key: str) -> SectionProxy:
         if key != self.default_section and key not in self._sections:
@@ -1059,7 +1071,7 @@ class RawConfigParser:
 
 
 class ConfigParser(RawConfigParser):
-    """带 BasicInterpolation 的配置解析器（CPython 的默认类）。"""
+    """Configuration parser with BasicInterpolation (CPython's default class)."""
 
     def __init__(self, defaults: object = None, dict_type: object = None,
                  allow_no_value: bool = False, *,

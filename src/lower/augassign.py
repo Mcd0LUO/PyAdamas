@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 增强赋值与后续语句窄化。
-# 顺序契约：lower_stmt.py → lower_augassign.py（由 tools/selfhost_manifest.py 拼接）。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 AUGMENTED_OPERATORS: dict[str, str] = {
     "+=": "add", "-=": "sub", "*=": "mul", "/=": "div",
@@ -19,7 +16,6 @@ def aug_bin_sym(op: str) -> str:
     return op[0:len(op) - 1]
 
 def aug_result_ty(op: str, cur: str, vt: str) -> str:
-    # stage0 binop_type 的数值域子集（AugAssign 的 rt；用于目标槽加宽）。
     sym: str = aug_bin_sym(op)
     if sym == "/":
         return IR_FLOAT
@@ -30,7 +26,7 @@ def aug_result_ty(op: str, cur: str, vt: str) -> str:
     return IR_INT
 
 def aug_widen_one(op: str, cur: str, vt: str) -> str:
-    # 只沿加宽方向更新：int/bool → float/big、int → big（stage0 widen_slot 口径）。
+    # Monotonic widening only: int/bool -> float/big, int -> big.
     if cur == "" or cur == "unknown" or vt == "" or vt == "unknown":
         return cur
     nw: str = aug_result_ty(op, cur, vt)
@@ -41,8 +37,6 @@ def aug_widen_one(op: str, cur: str, vt: str) -> str:
     return cur
 
 def aug_widen_target(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
-    # stage0 typecheck stmt_aug_assign：assign(target, binop_type(cur, vt)) 把
-    # 变量槽/容器元素/类字段的类型加宽（int += float → float）。
     if vt in ("", "unknown"):
         return
     if is_name_expr(tg):
@@ -87,7 +81,6 @@ def aug_widen_target(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
         return
 
 def aug_widen_container(scope_ctx: PyImportContext, cty: str, vt: str) -> str:
-    # list[T] / dict[K,V] 的元素加宽（返回新容器类型文本；不改返回空串）。
     if ty_is_list_ty(cty) == 1:
         et: str = scope_ctx.semantic.types.list_element(cty)
         nwe: str = aug_widen_one("+=", et, vt)
@@ -105,10 +98,7 @@ def aug_widen_container(scope_ctx: PyImportContext, cty: str, vt: str) -> str:
 
 
 def sub_assign_widen(m: IrMod, env: Env, st: Node, vt: str) -> None:
-    # P0 283：普通赋值（非 AugAssign）的下标写目标同样会把容器元素槽加宽：
-    # stage0 typecheck stmt_assign -> assign(subscript, vt) 的 merge_elem ->
-    # widen_slot（c[1] = 0.5 使 list[int] -> list[float]，字面量 c = [0,0,0,0]
-    # 因共享 Type 对象随后按 list[float] 发射）。此前只对 AugAssign 建模。
+    # Subscript assignment widens container element slots (e.g. c[1] = 0.5).
     if vt in ("", "unknown"):
         return
     tg: Node = Node()
@@ -131,7 +121,6 @@ def sub_assign_widen(m: IrMod, env: Env, st: Node, vt: str) -> None:
         env.set(nm, nw)
 
 def aug_widen_global(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
-    # 模块级 AugAssign 的全局槽加宽（env 与 m.globals_t 同步）。
     if vt in ("", "unknown"):
         return
     if is_name_expr(tg):
@@ -158,8 +147,7 @@ def aug_widen_global(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
     aug_widen_target(m, env, tg, vt, op)
 
 def aug_prescan_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # T-COV B18：stage0 typecheck 的 AugAssign 槽加宽在全量 lowering 之前生效，
-    # 所以模块全局/类字段的加宽要在模块体/函数体降级之前先扫一遍（best-effort）。
+    # Pre-scan augassign widening before lowering bodies so globals/fields see final types.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -172,7 +160,6 @@ def aug_prescan_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 vt: str = expr_type(m, env, val)
                 aug_widen_target(m, env, tg, vt, h[10:len(h) - 1])
         elif k == "FUNCDEF":
-            # aug 预扫描的环境也覆盖 *args/**kwargs/kwonly（嵌套变参包装）。
             pn: list[str] = abi_param_names(st)
             fi: int = fn_find(m, head_args(st.head))
             env2: Env = Env()
@@ -187,8 +174,7 @@ def aug_prescan_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
             except ValueError:
                 pass
         elif k == "CLASSDEF":
-            # 类方法：形参表不在 函数形参类型（方法名不唯一）——按 self=类名、
-            # 其余 unknown 建环境，足够给字段加宽用。
+            # Populate self=<class> and other params as unknown for method field widening.
             cnm: str = head_args(st.head)
             bs: list[Node] = grp(st, "body:")
             bi: int = 0
@@ -227,15 +213,14 @@ def aug_prescan_module(m: IrMod, body: list[Node]) -> None:
         pass
 
 def environ_augassign(m: IrMod, f: IrFn, env: Env, tg: Node, val: Node, op: str) -> None:
-    # os.environ[k] += rhs / *= n：键只求值一次（先求值并保活），再从进程环境读
-    # 现值（缺失抛 KeyError），再求值 RHS 做拼接/重复并写回进程环境。
+    # Evaluate os.environ[k] key once, retain it across RHS allocation, read, compute, write back.
     if op != "+=" and op != "*=":
         unsup("os.environ subscript augassign op " + op)
     vty: str = expr_type(m, env, val)
     kty: str = expr_type(m, env, tg.kids[1])
     kv: int = gen_expr(m, f, env, tg.kids[1])
     kv = coerce(m, f, kv, kty, IR_STR)
-    # print_pin 为键额外 retain 一份并压入语句临时栈（cleanup 释放），跨后续分配保活。
+    # Retain an extra key ref on temp stack to survive subsequent allocations.
     print_pin(m, f, kv, IR_STR)
     cur: int = e_call_rt(m, f, "pa_os_environ_get_req", IR_STR, [kv])
     rc_temp_push_borrowed(m, f, cur)
@@ -255,13 +240,12 @@ def environ_augassign(m: IrMod, f: IrFn, env: Env, tg: Node, val: Node, op: str)
 
 
 def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
     h: str = n.head
     op: str = h[10:len(h) - 1]
     tg: Node = grp(n, "target:")[0]
     if (tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2 and
             not is_slice_node(tg.kids[1]) and mod_is_environ_ref(m.imports, tg.kids[0])):
-        # 在 aug_target 把基址折叠成 AUG_VALUE 快照前拦截，直写真实环境。
+        # Intercept before aug_target snapshots the base into AUG_VALUE so writes hit real env.
         environ_augassign(m, f, env, tg, grp(n, "value:")[0], op)
         return
     if tg.kind == "BIN" and (tg.head[0:11] == "Attribute(." or tg.head == "Subscript"):
@@ -299,12 +283,11 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         aug_text(m, f, env, tg, val, tty, vty, op)
         return
     if tty == IR_STR:
-        # covmod：str += str / str *= int（stage0 stmt_assign.cpp 显式分派）。
         # concat/repeat return one owned reference. Move it to the destination.
         if op not in ("+=", "*="):
             unsup("augassign on str: " + op)
         if tg.kind != "LEAF":
-            # 写回会重新求值基址和下标，只接受没有副作用的简单形式。
+            # Writeback re-evaluates base and subscript; allow only side-effect-free forms.
             if (tg.head != "Subscript" or len(tg.kids) != 2 or
                     tg.kids[0].head[0:5] != "Name(" or tg.kids[1].kind != "LEAF" or
                     val.kind != "LEAF"):
@@ -363,14 +346,9 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rc_dec(m, f, old)
         return
     if tty == "bytes":
-        # covmod：bytes += bytes / bytes *= int（stage0 同 str 口径）。
         if op not in ("+=", "*="):
             unsup("augassign on bytes: " + op)
         if tg.kind != "LEAF":
-            # 模块链：属性目标 self.buf += data（hashlib SHA256）——stage0
-            # lower_aug_assign 同形：expr(target)=field.get 旧值 → expr(rhs) →
-            # BytesConcat/BytesRepeat → assign_to（属性分支 store_field 的
-            # retain/旧值释放口径）。
             if is_attribute_expr(tg):
                 ab0: int = gen_expr(m, f, env, tg)
                 bb0: int = gen_expr(m, f, env, val)
@@ -423,7 +401,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rc_dec(m, f, oldg)
         return
     if tty == IR_FLOAT:
-        # Unbox once. Only historical canonical text repeats the conversion.
+        # Unbox once; canonical text repeats the conversion.
         bop0: str = aug_bin_kind(op)
         if bop0 not in ("add", "sub", "mul", "div", "floordiv", "mod", "pow"):
             unsup("float augassign op " + op)
@@ -442,8 +420,6 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_assign_to(m, f, env, tg, r1, IR_FLOAT)
         return
     if tty == "big":
-        # T-COV B18：big 目标的增量赋值 = lower_big_binary + assign_to
-        # （stage0 stmt_assign.cpp 的 ty->kind == Big 分支）。
         sym: str = op[0:len(op) - 1]
         rfn: str = big_bin_rt(sym)
         cur1: int = aug_read(m, f, env, tg)
@@ -460,9 +436,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     if (ty_is_cls(m.imports, tty) or ty_is_cls(m.imports, vty) or
             pymodcls_is_ty(m.imports, tty) or pymodcls_is_ty(m.imports, vty)):
-        # 类实例目标的增量赋值（stage0 lower_aug_assign 的 cls_involved
-        # 分支）：__i<op>__ 优先、其次正向 dunder、最后右侧反射版；结果按普通
-        # 赋值写回目标（目标槽可能按 join 口径退化成 unknown）。
+        # Class augmented assignment prefers __i<op>__, then forward dunder, then reflected dunder.
         da: list[str] = gen_dunder_aug(m, f, env, tg, tty, val, vty, op)
         if da:
             rv_aug: int = int(da[0])
@@ -476,9 +450,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         unsup("augassign rhs type " + vty)
     cur: int = gen_expr(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
-    # stage0 数值域 tail：两侧按目标类型 coerce（unknown 直通、float→int 发
-    # convert），再发 bin（结果类型 = 目标类型）。
-    # 定宽整数（u64 等）目标按自身类型收发（stage0 is_int_kind 分支含 u64）。
+    # Coerce operands to target type (including fixed ints such as u64) before emitting binop.
     nty: str = tty
     cur = coerce(m, f, cur, tty, nty)
     rv = coerce(m, f, rv, vty, nty)
@@ -494,8 +466,8 @@ def environ_del_target(m: IrMod, tg: Node) -> bool:
 
 
 def environ_del_one(m: IrMod, f: IrFn, env: Env, tg: Node) -> None:
-    # del os.environ[k]：构造成对该模块引用（保留原别名 os 或 o）的私有 native
-    # 调用语句，交给 gen_stmt 走统一的求值、行号与临时栈清理。key 只求值一次。
+    # Lower del os.environ[k] via a private native call preserving the module alias;
+    # key is evaluated once.
     call: Node = new_node("CALL", "Call")
     call.line = tg.line
     fn: Node = new_node("BIN", "Attribute(._environ_unset)")
@@ -521,8 +493,7 @@ def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
                     has_env = True
                 j += 1
             if has_env:
-                # del 多目标按书写序逐个处理：environ 键写回进程环境，其余
-                # 目标仍走原单目标 Delete 降级，顺序与逐目标语义不变。
+                # Process del targets left-to-right in source order.
                 j = 0
                 while j < len(st.kids):
                     tg: Node = st.kids[j]
@@ -540,9 +511,8 @@ def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
-    # R-COV：x is None / x is not None 对可选异常变量（Exception | None）的
-    # 窄化（stage0 typecheck 的流敏感窄化子集）：then/else 各给一个类型。
-    # 返回 [name, ty_then, ty_else]；不适用返回空表。
+    # Flow-sensitive narrowing for Optional exception vars on 'is None' / 'is not None'.
+    # Returns [name, ty_then, ty_else] or [].
     if cond.kind != "CMP" or len(cond.labels) != 1 or len(cond.kids) != 2:
         return []
     op: str = cond.labels[0]
@@ -583,7 +553,7 @@ def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
     return out
 
 def narrow_push(env: Env, nm: str, ty: str) -> list[str]:
-    # 进入窄化区间：返回 [was_local, saved_ty]（was_local=0 表示新增 env 项）。
+    # Returns [was_local, saved_ty] (was_local=0 means newly added env entry).
     vi: int = env.find(nm)
     if vi >= 0:
         out: list[str] = ["1"]

@@ -106,7 +106,7 @@ class SampleTest(unittest.TestCase):
         tempfile.tempdir = self.tmp
         self.log = os.path.join(self.tmp, "calls.log")
         os.environ["FAKE_LOG"] = self.log
-        os.environ["PYADAMAS_LEAK"] = "1"  # 必须被 base_env 剥掉
+        os.environ["PYADAMAS_LEAK"] = "1"  # must be stripped by base_env
         self.paths = {
             "wrapper": os.path.join(self.tmp, "wrapper"),
             "stage0": os.path.join(self.tmp, "stage0"),
@@ -275,9 +275,9 @@ class SampleTest(unittest.TestCase):
         s = v.summarize_sample_results(results)
         self.assertEqual(s["total"], 7)
         self.assertEqual(s["pass"], 2)
-        self.assertEqual(s["selfhost"], 2)  # a + f（f 是自举路径的 nondet）
+        self.assertEqual(s["selfhost"], 2)  # a + f (f is nondeterministic on the self-built path)
         self.assertEqual(s["selfhost_pass"], 1)
-        self.assertEqual(s["fallback"], 3)  # b + c + e，失败例也计入回退
+        self.assertEqual(s["fallback"], 3)  # b + c + e; failures also count toward fallback
         self.assertEqual(s["fail"], 4)      # c + d + e + unknown
         self.assertEqual(s["fallback_reasons"], {"as_fail": 1, "gate_mismatch": 1, "seed_reject": 1})
         self.assertEqual(s["fallback_cases"], ["b", "c", "e"])
@@ -303,7 +303,7 @@ class SampleTest(unittest.TestCase):
         o0 = out["-O0"]
         self.assertEqual(o0["total"], 5)
         self.assertEqual(o0["pass"], 2)
-        self.assertEqual(o0["selfhost"], 2)  # a_ok + c_wrong（自举路径失败也算走过）
+        self.assertEqual(o0["selfhost"], 2)  # a_ok + c_wrong (failures on the self-built path count as covered)
         self.assertEqual(o0["selfhost_pass"], 1)
         self.assertEqual(o0["fallback"], 1)
         self.assertEqual(o0["fail"], 3)

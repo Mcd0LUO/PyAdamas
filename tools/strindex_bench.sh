@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# strindex_bench.sh -- 非 ASCII str 下标/切片性能回归（懒码点边界索引）。
+# strindex_bench.sh -- non-ASCII str indexing/slicing performance regression (lazy code-point boundary index).
 #
-# 背景：非 ASCII 串的 s[i] 曾经每次从字节 0 重扫（O(i)），大文件顺序访问退化成
-# O(n^2)。本脚本生成一份「大部分 ASCII + 少量多字节字符」的语料（默认 581422
-# 字节，模仿 CPython pydoc_data/topics.py 的形状），用 pa 程序做顺序求和、
-# 伪随机下标求和、切片求和，报告墙钟与峰值 RSS。
+# Background: s[i] on non-ASCII strings used to rescan from byte 0 every time (O(i)), degrading sequential
+# access on large files to O(n^2). This script generates a corpus of "mostly ASCII + a few multibyte chars"
+# (default 581422 bytes, mimicking the shape of CPython pydoc_data/topics.py), runs a pa program doing
+# sequential sum, pseudo-random index sum, and slice sum, and reports wall time and peak RSS.
 #
-# 用法：
-#   tools/strindex_bench.sh                 # 合成 581422 字节语料
-#   tools/strindex_bench.sh --size 131072   # 指定字节数（斜率对比用）
-#   tools/strindex_bench.sh --corpus FILE   # 用真实文件
-#   tools/strindex_bench.sh --flag-off      # PYADAMAS_STR_CP_INDEX=0（旧策略，预期慢）
-# 环境：
-#   PYADAMAS=<编译器>     默认 <repo>/build/lead/pyadamas
-#   PYADAMAS_BENCH_OUT=<目录>  产物目录（默认 mktemp -d）
-# 退出码：0 = 跑完（不看绝对阈值，看输出数字）；2 = 参数/构建错误。
+# Usage:
+#   tools/strindex_bench.sh                 # synthesize a 581422-byte corpus
+#   tools/strindex_bench.sh --size 131072   # specify byte count (for slope comparison)
+#   tools/strindex_bench.sh --corpus FILE   # use a real file
+#   tools/strindex_bench.sh --flag-off      # PYADAMAS_STR_CP_INDEX=0 (old strategy, expected slower)
+# Environment:
+#   PYADAMAS=<compiler>     default <repo>/build/lead/pyadamas
+#   PYADAMAS_BENCH_OUT=<dir>  output dir (default mktemp -d)
+# Exit codes: 0 = finished (look at numbers, not absolute thresholds); 2 = argument/build error.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,7 +40,7 @@ if [ -z "$CORPUS" ]; then
   python3 - "$CORPUS" "$SIZE" <<'PY'
 import sys
 path, size = sys.argv[1], int(sys.argv[2])
-# 与 topics.py 同形：绝大多数是 ASCII，少量 1/2/3 字节 UTF-8 字符。
+# Same shape as topics.py: mostly ASCII, a few 1/2/3-byte UTF-8 characters.
 filler = 'The quick brown fox jumps over the lazy dog. 0123456789\n'
 extras = ['\u00e9', '\u4e2d', '\u03b2', '\U0001f600']
 buf = []

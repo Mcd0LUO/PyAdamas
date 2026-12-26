@@ -1,39 +1,9 @@
-# ── P0：跳转线程化（C++ cpp-final:src/opt/intloop.cpp:90 thread_jump_blocks 的 pa 移植）──
-#
-# 移植来源：`cpp-final:src/opt/intloop.cpp` 的 `thread_jump_blocks`（PASS-ORDER 槽 #23，
-# LOOP_OPT&1 门控；**C++ -O2 默认开**：src/main.cpp 的 prog.loop_opt = 3（bit0+bit1），
-# 文档「3 个 loop_opt 门控槽默认关」对 #23 是误判，见 docs/arch/133 §5）。
-#
-# **语义**（纯 CFG 等价变换，不改块数/不改 vreg，只改出边目标）：
-#   只含一条 `jump T` 的中转块 B 无副作用，进入 B 必然立即到 T。把**多指令块**
-#   出边直接指向链尾 T，执行路径少一条中转 jmp（nqueens 的 continue 路径
-#   bb4→bb7(if.end: jump bb5)→bb5 因此少一跳）。
-#
-# **逐条保留的 C++ 判据/纪律**：
-#   1) il_has_eh：has_handlers / is_generator / eh_regions 非空的函数整函数跳过
-#      （pa 文本口径 = ir_func_has_handlers + is_generator + eh.* 标记扫描）；
-#   2) has_straight_line_loop：函数里存在「Branch 头块 → 单块直线循环体（body 尾
-#      Jump 回 header）」形态时整函数跳过 —— 那是通用向量化器的候选，线程化会
-#      破坏向量化（C++ 实测 matmul 内层 10.1M → 54.8M 指令）；
-#   3) 单 jump 块**原样冻结**（哪怕不可达）：块号是 regalloc 线性扫描的区间坐标、
-#      codegen 又拿回边 jump 当循环头对齐代理，冻结保布局/对齐；
-#   4) fallthrough 进中转块的边不受影响（中转块保留，语义不变）；
-#   5) 沿单 jump 链走到最终目标；遇环返回原目标（保守不线程化）。
-#
-# **文本 IR 口径**：`jump bbN` / `branch %c, bbN, bbM`；块号 = f.blocks 下标
-# （canonical IR 的 bb 号即数组下标，parse 已校验）；目标改写用 ir_inst_set 的
-# canonical render，其余指令逐字节不变。
-#
-# 统计：[threaded_edges, skipped_funcs, changed_funcs]；opt_pass_thread_jump_blocks
-# 每调用一次累加一次（与 opt_fold/opt_cse 的 STATS 同约定）。
-#
-# 门控：默认路径（不加 --opt）零调用、产物逐字节不变；--opt=thread_jump_blocks
-# 单 pass、--opt=pipe 槽 #23 均走 opt_pass_thread_jump_blocks。
+# Thread jump-only forwarding blocks to their final targets without deleting
+# blocks or changing vregs. Skips EH/generator functions and functions with a
+# single-block straight-line loop so vectorizable loops keep their layout.
 
 
-# C++ il_has_eh 的文本面：has_handlers / is_generator / eh_regions 非空。
-# ir_func_has_handlers 已含 is_generator；eh.* 标记单独扫（zero-cost 保护区在
-# C++ 里可能 has_handlers=0 而 eh_regions 非空，真实 handler_flag 交接时同理）。
+# Scan eh.* directly because zero-cost regions may exist with handler flags unset.
 def jump_has_eh(f: IRFunc) -> bool:
     if ir_func_has_handlers(f) == 1:
         return True
@@ -50,8 +20,7 @@ def jump_has_eh(f: IRFunc) -> bool:
     return False
 
 
-# Branch 头块的两条出边之一若是「单块直线循环体」
-# （body 尾 Jump 回头块、且 body 内除尾 Jump 外无终止指令）→ 整函数跳过线程化。
+# Skip functions with a single-block straight-line loop to preserve vectorization.
 def jump_has_straight_line_loop(f: IRFunc) -> bool:
     nb: int = len(f.blocks)
     h: int = 0
@@ -82,7 +51,6 @@ def jump_has_straight_line_loop(f: IRFunc) -> bool:
     return False
 
 
-# 块 b 是「单条 jump T」的纯中转块时返回 T，否则 -1。
 def jump_single_target(f: IRFunc, b: int) -> int:
     nb: int = len(f.blocks)
     if b < 0 or b >= nb:
@@ -96,8 +64,7 @@ def jump_single_target(f: IRFunc, b: int) -> int:
     return t
 
 
-# 沿单 jump 链走到最终目标；遇环（nxt == 原目标 t）返回 t（保守不线程化）。
-# 步数上限 nb（不经过 t 的环走满 nb 步后也返回 t）。
+# On cycles, return the original target without threading.
 def jump_final_target(f: IRFunc, t: int) -> int:
     nb: int = len(f.blocks)
     cur: int = t
@@ -113,7 +80,6 @@ def jump_final_target(f: IRFunc, t: int) -> int:
     return t
 
 
-# 单函数 jump threading。返回 [edges, changed, skipped]。
 def jump_thread_function(f: IRFunc) -> list[int]:
     if len(f.blocks) < 2:
         return [0, 0, 0]
@@ -130,7 +96,7 @@ def jump_thread_function(f: IRFunc) -> list[int]:
         if not insts:
             bi += 1
             continue
-        # 单 jump 块原样冻结（块号/布局/对齐代理）。
+        # Leave jump-only blocks intact as layout/alignment anchors.
         if len(insts) == 1 and insts[0].op == "jump":
             bi += 1
             continue
@@ -168,8 +134,12 @@ def jump_thread_function(f: IRFunc) -> list[int]:
     return [edges, changed, 0]
 
 
-# 模块级 pass 入口（ir_run_pass 的 "thread_jump_blocks" dispatch）。
 def opt_pass_thread_jump_blocks(m: IRModule) -> list[int]:
+    """Thread jump-only forwarding blocks to their final targets in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.jump``. Returns
+    ``[edges, 0, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     edges: int = 0
     skipped: int = 0
     changed_funcs: int = 0
@@ -188,7 +158,6 @@ def opt_pass_thread_jump_blocks(m: IRModule) -> list[int]:
     return [edges, 0, 0, changed_funcs]
 
 
-# 文本级入口（plain Python 参考实现 / 单 pass harness 复用）。
 def opt_jump_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_thread_jump_blocks(m)

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""统一表驱动测试套件 runner（tests/run + tests/fail + P0）。
+"""Unified table-driven test suite runner (tests/run + tests/fail + P0).
 
-单一 manifest（tests/table/manifest.json）描述用例、主题 bundle、tags、
-期望输出/诊断与优化档变体；本 runner 负责按主题合并成少量可执行文件、
-隔离运行每个 case、并以统一 JSON schema 输出结果。
+A single manifest (tests/table/manifest.json) describes cases, topic bundles, tags,
+expected output/diagnostics and optimization-level variants; this runner merges cases by
+topic into a few executables, runs each case in isolation, and emits results in a unified
+JSON schema.
 """
 import argparse
 import ast
@@ -279,7 +280,8 @@ def bundle_source_text(cases: list[dict]) -> str:
     for i, case in enumerate(cases):
         ident = f"_case_{i}"
         src = transform_bundle_source(case, i)
-        # 去掉 `# --- expect ---` 之后的期望块，避免阻塞函数体（注释本身无害，但保持产物干净）。
+        # Strip the expected block after `# --- expect ---` to avoid blocking the function
+        # body (the comments themselves are harmless, but keep artifacts clean).
         src_lines = src.splitlines()
         cut = len(src_lines)
         for j, ln in enumerate(src_lines):
@@ -401,7 +403,7 @@ def run_single_case(case: dict, opt: str, compiler: Path, runtime: Path | None,
             merge = suite == "run"
             try:
                 want = expected_bytes(case)
-            except Exception as exc:  # manifest/expect 错误按失败处理
+            except Exception as exc:  # manifest/expect errors are treated as failures
                 want = b""
                 err = str(exc)
             rrc, out, rerr, run_ms, rtimed = run_process(
@@ -592,7 +594,7 @@ def main(argv=None) -> int:
     compiler_sha = sha256_file(compiler)
     runtime_sha = sha256_file(runtime) if runtime is not None else ""
 
-    # 收集需要运行的工作项
+    # Collect work items to run
     bundle_groups = defaultdict(list)
     single_items = []
     skipped_rows = []
@@ -620,7 +622,8 @@ def main(argv=None) -> int:
             bundle_id, opt, cases_list = payload
             rows = run_bundle(bundle_id, opt, cases_list, compiler, work_root,
                               args.timeout, args.compile_timeout, cenv)
-            # 合并编译失败时自动退回逐用例独立编译，保证 bundle 只是加速层而非错误源。
+            # On bundle compile failure, fall back to per-case independent compile so
+            # bundles are only an accelerator, not an error source.
             if rows and all(r["state"] == "compile_error" for r in rows):
                 out = []
                 for case in cases_list:

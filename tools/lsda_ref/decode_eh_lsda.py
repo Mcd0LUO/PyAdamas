@@ -1,34 +1,36 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""decode_eh_lsda.py —— 从 ELF64 可重定位目标文件里逐字节解码 .eh_frame 与 LSDA。
+"""decode_eh_lsda.py -- decode .eh_frame and LSDA byte-by-byte from an ELF64 relocatable object.
 
-用途：M1 侦察（docs/zero-cost-exceptions.md 的 LSDA 字节布局核对）。
-本工具只依赖标准库：自己解析 section / symtab / rela，不依赖 pyelftools。
+Purpose: reconnaissance for docs/zero-cost-exceptions.md (verify LSDA byte layout).
+Standard library only: parses section / symtab / rela itself, no pyelftools.
 
-输入必须是 ET_REL（.o），因为：
-  - LSDA 里的 TType 表项、LSDA 指针、personality 指针在 .o 里是“重定位”而非最终值；
-    只有读 .rela.* 才能知道它指向哪个符号（以及 catch-all 的零项到底有没有重定位）。
-输出：默认人类可读；--json 输出机器可读结果（check.sh 用它做硬断言）。
+Input must be ET_REL (.o) because:
+  - TType entries, LSDA pointers and personality pointers in .o files are relocations,
+    not final values; only .rela.* reveals which symbol they target (and whether the
+    catch-all zero entry has a relocation at all).
+Output: human-readable by default; --json emits machine-readable results (check.sh
+asserts on them).
 
-字段布局（GCC 14 / x86-64，实测；与 libsupc++ eh_personality.cc 的
-parse_lsda_header() 和 libc++abi cxa_personality.cpp 的实现一致）：
+Field layout (GCC 14 / x86-64, measured; matches libsupc++ eh_personality.cc
+parse_lsda_header() and libc++abi cxa_personality.cpp):
 
   LSDA :=
-    u8         lpstart_encoding        # 0xff = DW_EH_PE_omit，此时 LPStart := FDE 的 region start
-    [encoded   lpstart]                # 仅当 lpstart_encoding != 0xff
-    u8         ttype_encoding          # 0x9b = indirect|pcrel|sdata4（GCC 默认）
-    [uleb128   ttype_table_offset]     # 仅当 ttype_encoding != 0xff；指向 TType 表“末尾”，反向索引
-    u8         call_site_encoding      # 0x01 = uleb128（GCC 默认）
-    uleb128    call_site_table_length  # 字节数
-    call_site...                       # 每项: start, len, landing_pad, action
-    action_table...                    # 每项: (sleb128 filter, sleb128 next)，被 call-site 的 action 引用
-    ttype_table...                     # 仅当 ttype_encoding != 0xff；定宽项，反向索引
+    u8         lpstart_encoding        # 0xff = DW_EH_PE_omit, then LPStart := FDE region start
+    [encoded   lpstart]                # only when lpstart_encoding != 0xff
+    u8         ttype_encoding          # 0x9b = indirect|pcrel|sdata4 (GCC default)
+    [uleb128   ttype_table_offset]     # only when ttype_encoding != 0xff; points at TType table "end", indexed backwards
+    u8         call_site_encoding      # 0x01 = uleb128 (GCC default)
+    uleb128    call_site_table_length  # byte count
+    call_site...                       # each: start, len, landing_pad, action
+    action_table...                    # each: (sleb128 filter, sleb128 next), referenced by call-site action
+    ttype_table...                     # only when ttype_encoding != 0xff; fixed-width entries, indexed backwards
 
-  call-site 项（4 个字段）：
-    start       encoded with call_site_encoding，相对 **FDE region start（函数起点）**
+  call-site entry (4 fields):
+    start       encoded with call_site_encoding, relative to FDE region start (function start)
     len         encoded with call_site_encoding
-    landing_pad encoded with call_site_encoding，相对 LPStart；0 = 该区间无 landing pad
-    action      uleb128（始终 uleb128，与 call_site_encoding 无关），1 起下标；0 = 只有 cleanup
+    landing_pad encoded with call_site_encoding, relative to LPStart; 0 = no landing pad for this range
+    action      uleb128 (always uleb128, regardless of call_site_encoding), index from 1; 0 = cleanup only
 """
 
 import argparse
@@ -40,7 +42,7 @@ SHT_SYMTAB = 2
 SHT_RELA = 4
 SHN_UNDEF = 0
 
-# DWARF 编码常量（DWARF 4 §7.7.1；数值与 libgcc/unwind-pe.h 一致）
+# DWARF encoding constants (DWARF 4 sec 7.7.1; values match libgcc/unwind-pe.h)
 DW_EH_PE_absptr = 0x00
 DW_EH_PE_uleb128 = 0x01
 DW_EH_PE_udata2 = 0x02
@@ -74,7 +76,7 @@ APPL_NAMES = {0x00: "", 0x10: "pcrel", 0x20: "textrel", 0x30: "datarel",
 
 
 def enc_desc(enc):
-    """把 DWARF EH pointer encoding 字节翻译成人类可读名字。"""
+    """Translate a DWARF EH pointer encoding byte into a human-readable name."""
     if enc == DW_EH_PE_omit:
         return "DW_EH_PE_omit"
     fmt = FORMAT_NAMES.get(enc & 0x0F)
@@ -91,7 +93,7 @@ def enc_desc(enc):
 
 
 def enc_size(enc):
-    """定长编码占几个字节；leb128 返回 None（变长）。"""
+    """Byte size of a fixed-width encoding; None for leb128 (variable length)."""
     if enc == DW_EH_PE_omit:
         return 0
     if (enc & 0x0F) in (DW_EH_PE_uleb128, DW_EH_PE_sleb128):
@@ -176,7 +178,7 @@ class ELF:
                         index=i, name=self.cstr(strtab["offset"] + st_name),
                         info=st_info, shndx=st_shndx, value=st_value,
                         size=st_size))
-        # 重定位：target_section_index -> {r_offset: {...}}
+        # Relocations: target_section_index -> {r_offset: {...}}
         self.relocs = {}
         for s in self.sections:
             if s["type"] != SHT_RELA:
@@ -243,11 +245,12 @@ class ELF:
 
 
 def resolve_reloc_chain(elf, secidx, field_off, indirect):
-    """解析字段的重定位目标。
+    """Resolve the relocation target of a field.
 
-    indirect=False：字段就是最终地址（直接 pcrel 指向目标符号）。
-    indirect=True ：字段 pcrel 指向一个指针槽（如 DW.ref.*），槽里才是目标地址；
-                    槽内无重定位 = 槽内容为 0（catch-all 的 TType 空项就是这种）。
+    indirect=False: the field is the final address (direct pcrel to target symbol).
+    indirect=True : the field's pcrel points at a pointer slot (e.g. DW.ref.*) holding
+                    the target address; no relocation in the slot means the slot content
+                    is 0 (as in the catch-all empty TType entry).
     """
     rel = elf.reloc_at(secidx, field_off)
     info = dict(raw_reloc=rel, field_value=None, indirect=indirect,
@@ -303,7 +306,7 @@ def resolve_reloc_chain(elf, secidx, field_off, indirect):
 
 
 def parse_eh_frame(elf):
-    """解析 .eh_frame 的 CIE/FDE。"""
+    """Parse CIE/FDE records in .eh_frame."""
     secidx = elf.sec(".eh_frame")["index"]
     b = elf.sec_bytes(".eh_frame")
     cies = {}
@@ -423,7 +426,7 @@ def parse_eh_frame(elf):
 
 
 def enc_valid(enc):
-    """判断一个字节是否是合法的 DWARF EH pointer encoding（0xff=omit 合法）。"""
+    """Return whether a byte is a valid DWARF EH pointer encoding (0xff=omit is valid)."""
     if enc == DW_EH_PE_omit:
         return True
     if (enc & 0x0F) not in FORMAT_NAMES:
@@ -435,11 +438,12 @@ def enc_valid(enc):
 
 def decode_lsda(elf, lsda_off_in_section, func_start_off, lsda_end=None,
                 raw_bytes=None):
-    """按 Itanium ABI 逐字节解码一段 LSDA。
+    """Decode one LSDA byte-by-byte per the Itanium ABI.
 
-    elf 为 None 时表示解码一段裸字节（--raw-hex）：不做符号/重定位解析。
-    lsda_end 是 LSDA 在 .gcc_except_table 里的可用上界（下一个 LSDA 起点或节尾），
-    用来区分「LSDA 逻辑长度」与「对齐 padding / 后续数据」。
+    elf=None means decoding raw bytes (--raw-hex): no symbol/relocation resolution.
+    lsda_end is the available upper bound of the LSDA in .gcc_except_table (next LSDA
+    start or section end), separating logical LSDA length from alignment padding /
+    following data.
     """
     if raw_bytes is not None:
         b = raw_bytes
@@ -517,7 +521,7 @@ def decode_lsda(elf, lsda_off_in_section, func_start_off, lsda_end=None,
         out["lpstart_relative_to_func_start"] = False
     out["lpstart"] = lpstart
 
-    # TType：关键点是 0xff 时「TType 偏移字段整段消失」
+    # TType: key point is that 0xff omits the whole TType offset field
     ttype_enc = b[p]
     field(p, "ttype_encoding", b[p:p + 1], "0x%02x" % ttype_enc,
           enc_desc(ttype_enc) +
@@ -555,7 +559,7 @@ def decode_lsda(elf, lsda_off_in_section, func_start_off, lsda_end=None,
                 "TType 偏移 0x%x 把表末尾指到本段之外（可用 0x%x 字节），"
                 "结构非法" % (ttype_offset, len(b)))
 
-    # ---------------------------------------------------------- call-site 表
+    # ---------------------------------------------------------- call-site table
     call_site_enc = b[p]
     field(p, "call_site_encoding", b[p:p + 1], "0x%02x" % call_site_enc,
           enc_desc(call_site_enc) +
@@ -629,7 +633,7 @@ def decode_lsda(elf, lsda_off_in_section, func_start_off, lsda_end=None,
                 ok=ok, detail="%s..%s" % (e["start_symbol"],
                                           e["end_symbol"])))
 
-    # ------------------------------------------------------------- action 表
+    # ------------------------------------------------------------- action table
     action_entries = []
     visited = set()
     for e in entries:
@@ -669,7 +673,7 @@ def decode_lsda(elf, lsda_off_in_section, func_start_off, lsda_end=None,
     out["action_table_hex"] = hexs(b[action_table_start:actions_end])
     out["action_table_end"] = actions_end
 
-    # ------------------------------------------------------- TType 表（反向）
+    # ------------------------------------------------------- TType table (reverse)
     ttype_entries = []
     if ttype_enc != DW_EH_PE_omit:
         size = enc_size(ttype_enc)
@@ -733,7 +737,7 @@ def decode_lsda(elf, lsda_off_in_section, func_start_off, lsda_end=None,
         out["ttype_table_start"] = None
         logical_end = actions_end
 
-    # ------------------------------------- 逻辑长度 vs 可用长度（padding）
+    # ------------------------------------- logical length vs available length (padding)
     out["logical_length"] = logical_end
     trailing = b[logical_end:]
     out["trailing_hex"] = hexs(trailing)
@@ -874,7 +878,7 @@ def decode(path, json_mode=False):
             lsda_symbol=f.get("lsda_target_symbol"),
             lsda_raw=hexs(f.get("lsda_raw", b"")),
         ))
-    # 所有带 LSDA 的 FDE 都解码（一个 .o 里可能有多个函数/LSDA）
+    # Decode every FDE with an LSDA (one .o may hold several functions/LSDAs)
     lsda_fdes = [f for f in fdes
                  if f.get("lsda_target_section") == ".gcc_except_table"]
     sec_size = elf.sec(".gcc_except_table")["size"]

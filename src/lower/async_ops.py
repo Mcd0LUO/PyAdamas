@@ -1,22 +1,16 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_async.py ——新增段：async/await 最小协程子集（lower gen.* 状态机、
-# asyncio run/sleep、gen 元数据侧通道；从 lower_mod2/lower_base 尾部切出保各自 <=1200 行）。
-# 顺序契约：lower_mod2.py → lower_async.py → lower_async2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def lower_file_ir(path: str) -> str:
     return lower_source_text(read_source(path), path)
 
-# resume 与创建包装共享槽布局；await/yield 前清临时引用、摘 handler，
-# 续跑时按状态重挂。生成器另存清理动作，供 close 逆序执行。
-# 异步迭代和异步上下文管理器共用 async_suspend_value。
+# resume and creator wrapper share slot layout; clear temps and detach handlers before await/yield,
+# rearm on resume. Generators also record cleanup actions for reverse execution on close.
+# Async iteration and async context managers share async_suspend_value.
 
 
 def sig_heap_ok(t: str) -> bool:
-    # T-COV B08/B07：生成器/异步生成器/协程值类型是 RC 堆签名类型
-    # （stage0 traits_of(Generator/Coroutine).heap = true）；形参/字段/返回
-    # 只声明/传递时不涉及值面建模，允许进 lower（值面由 yield/await 路径管）。
+    # Generator/asyncgen/coroutine values are RC heap types; passing them as
+    # params/fields/returns needs no value-level lowering (handled by yield/await).
     if t == "generator" or t.startswith("generator["):
         return True
     if t == "asyncgen" or t.startswith("asyncgen["):
@@ -27,13 +21,11 @@ def sig_heap_ok(t: str) -> bool:
 
 
 def async_unsup() -> None:
-    # 归桶口径：未建模的 async 形态保持首错文本（corpus_gaps B07 规则）。
     unsup("async function")
 
 
 def async_method_ret(rt: str) -> str:
-    # async 方法的存储返回类型 = coroutine[元素类型]（未注解 → fail-closed，文本沿用
-    # async function 归桶口径）。
+    # Stored return type of an async method is coroutine[T]; unannotated fails closed.
     if rt == "":
         async_unsup()
     return "coroutine[" + rt + "]"
@@ -44,7 +36,6 @@ def method_is_async(ci: Cls, j: int) -> bool:
 
 
 def coroutine_inner(t: str) -> str:
-    # "coroutine[T]" -> "T"（非协程返回 ""）。
     if t.startswith("coroutine[") and t[len(t) - 1:len(t)] == "]":
         return t[10:len(t) - 1]
     return ""
@@ -57,8 +48,7 @@ def ty_is_coroutine(t: str) -> bool:
 
 
 def ty_awaitable_elem(t: str) -> str:
-    # B07：awaitable 的元素类型（stage0 typecheck await：coroutine/task/
-    # future 的结果类型 = sub[0]）；非 awaitable 返回 ""。
+    # Return element type T of coroutine/task/future, or "" if not awaitable.
     if t == "coroutine" or t.startswith("coroutine["):
         return coroutine_inner(t)
     if t.startswith("task[") and t[len(t) - 1:len(t)] == "]":
@@ -75,8 +65,6 @@ def ty_is_awaitable(t: str) -> bool:
 
 
 def await_result_ty(t: str) -> str:
-    # stage0：await 的静态类型 = awaitable 的元素类型（coroutine/task/future）；
-    # unknown 保持 unknown。
     inner: str = ty_awaitable_elem(t)
     if inner != "":
         return inner
@@ -89,14 +77,13 @@ def await_result_ty(t: str) -> str:
 
 
 def async_scalar_ty(t: str) -> bool:
-    # 本子集的标量域（堆类型不建模：堆形参/堆局部/堆返回的槽释放口径未复刻）。
+    # Scalar-only subset; heap params/locals/returns are not modeled here.
     if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == IR_NONE:
         return True
     return t == "u64"
 
 
-# B07：asyncio 模块成员表（stage0 cpp-final:src/typecheck/call_modules.cpp 的 asyncio_call
-# 名单 + cpp-final:src/lower/call_asyncio.cpp）。未列的成员保持 fail-closed（模块成员表口径）。
+# Supported asyncio module members; unlisted members fail closed.
 ASYNCIO_MEMBERS: list[str] = [
     "run", "sleep", "gather", "create_task", "Future", "Event", "Lock",
     "Queue", "Semaphore", "TaskGroup", "timeout", "wait_for",
@@ -114,7 +101,6 @@ def asyncio_name_ok(member: str) -> int:
 
 
 def asyncio_member_name(imports_ctx: PyImportContext, n: Node) -> str:
-    # `asyncio.<member>(...)` 的成员名；非 asyncio 模块调用返回 ""。
     fk: list[Node] = maybe_grp(n, "func:")
     if len(fk) != 1:
         return ""
@@ -127,9 +113,7 @@ def asyncio_member_name(imports_ctx: PyImportContext, n: Node) -> str:
 
 
 def async_call_shape_ok(imports_ctx: PyImportContext, e: Node) -> int:
-    # 值/await 位置的调用形态白名单：名字调用（模块级函数/原生函数）与属性
-    # 调用（asyncio 成员或类实例方法）。类型面与降级面由 gen 层 fail-closed
-    # （await 的类型检查失败仍走 async_unsup → B07 归桶口径）。
+    # Whitelist call shapes in value/await position; lowering checks types fail-closed.
     if e.kind != "CALL":
         return 0
     fk: list[Node] = maybe_grp(e, "func:")
@@ -147,9 +131,7 @@ def async_call_shape_ok(imports_ctx: PyImportContext, e: Node) -> int:
 
 
 def async_awaitable_ok(imports_ctx: PyImportContext, e: Node) -> None:
-    # await 的操作数：只允许「协程函数直接调用 / asyncio.sleep」；放宽
-    # 到整句位置的值面（名字 / 调用）；awaitable 类型由 gen_await 按静态类型
-    # 校验（stage0 typecheck 的 await 结果类型 = coroutine/task/future 的 sub[0]）。
+    # await operands allow value expressions; gen_await validates awaitable type statically.
     if is_name_expr(e):
         return
     if e.kind == "CALL" and async_call_shape_ok(imports_ctx, e) == 1:
@@ -158,8 +140,7 @@ def async_awaitable_ok(imports_ctx: PyImportContext, e: Node) -> None:
 
 
 def async_simple_expr(imports_ctx: PyImportContext, e: Node) -> int:
-    # 非 await 的「简单标量表达式」白名单（不产生堆值/协程）：常量（非 str/
-    # bytes）、名字、算术/比较/布尔/一元/条件表达式、print(...) 调用。
+    # Simple non-await scalar expression whitelist (excludes str/bytes heap values).
     if e.kind == "LEAF":
         h: str = e.head
         if h[0:5] == "Name(":
@@ -182,8 +163,6 @@ def async_simple_expr(imports_ctx: PyImportContext, e: Node) -> int:
             return 0
         fn0: Node = fk[0]
         if fn0.kind != "LEAF" or fn0.head != "Name(print)":
-            # B07：值位置的普通调用（协程/任务构造、同步函数调用）——
-            # 具体指令形态由 gen_call 生成，gen 不支持的形态在此前已 fail-closed。
             return async_call_shape_ok(imports_ctx, e)
         args: list[Node] = maybe_grp(e, "args:")
         i: int = 0
@@ -195,8 +174,7 @@ def async_simple_expr(imports_ctx: PyImportContext, e: Node) -> int:
     if e.kind == "BIN":
         h = e.head
         if h[0:11] == "Attribute(.":
-            # B07：方法体里的 `self.<字段>` 读（标量字段；堆字段的槽释放
-            # 口径由 gen 层处理）。只放行 self 接收者，其它属性保持 fail-closed。
+            # Allow scalar self.<field> reads in methods; reject non-self receivers.
             b0: Node = e.kids[0]
             if b0.kind == "LEAF" and b0.head == "Name(self)":
                 return 1
@@ -244,7 +222,6 @@ def async_check_stmt(st: Node) -> None:
         async_unsup()
     if k == "BIN":
         if st.head == "ExprStmt":
-            # covasync3：表达式语句接受任意表达式（print/await/普通调用）。
             return
         if st.head == "Return":
             return
@@ -258,8 +235,7 @@ def async_check_stmt(st: Node) -> None:
         async_unsup()
     if k == "LEAF":
         if st.head == "Pass" or st.head == "Break" or st.head == "Continue":
-            # break/continue 的早退清理走 cleanups 的 loop_brk/loop_cont
-            # （与 stage0 可挂起函数同一份 emit_cleanup_exits）。
+            # Early break/continue exits emit cleanups via loop_brk/loop_cont.
             return
         async_unsup()
     if k == "IF":
@@ -287,10 +263,8 @@ def async_check_stmt(st: Node) -> None:
             i += 1
         return
     if k == "TRY":
-        # covasync3：try/except（finally 与「保护区内含 await」暂未建模）
-        # 走 stage0 对可挂起函数固定的老 setjmp 路径。
-        # finally 走可挂起函数的状态机路径（gen_finally 的 is_coro 分支，
-        # pend 槽 + ExcDone.pending_slot），与 stage0 lower_finally 同口径。
+        # try/except uses setjmp; finally uses the suspendable state-machine
+        # path via gen_finally's is_coro branch (pend slot + ExcDone.pending_slot).
         i = 0
         while i < len(st.groups):
             g3: Group = st.groups[i]
@@ -301,9 +275,7 @@ def async_check_stmt(st: Node) -> None:
             i += 1
         return
     if k == "WITH":
-        # 普通 with 与 async with（head "With async"）都准入——with 的
-        # handler 记录已由挂起快照/suspend/rearm/close 建模（stage0 同一份
-        # 状态机）；未建模的管理器形态由 gen_with 自己 fail-closed。
+        # Both with and async with are admitted; handlers are snapshotted across suspend.
         i = 0
         while i < len(st.groups):
             g4: Group = st.groups[i]
@@ -321,7 +293,7 @@ def async_check_stmt(st: Node) -> None:
 
 
 def async_subtree_has_await(n: Node, depth: int) -> bool:
-    # 仅允许当前推导式自己的异步迭代层；嵌套表达式里的挂起会清掉外层临时栈。
+    # Only allow the comprehension's own async iteration; nested suspends clear outer temps.
     if (n.kind == "BIN" and n.head == "Await") or (depth > 1 and n.head == "Comprehension async"):
         return True
     if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
@@ -344,8 +316,7 @@ def async_subtree_has_await(n: Node, depth: int) -> bool:
 
 
 def async_body_ok(m: IrMod, n: Node) -> None:
-    # async def 的最小可用子集校验（fail-closed 统一报 "async function"）。
-    # 堆返回由 gen_finish 交接； asyncgen：体内有 yield → asyncgen[Y]。
+    # Validate minimal async def subset; bodies containing yield lower as asyncgen[Y].
     body: list[Node] = grp(n, "body:")
     agen_y: int = cov_has_yield_block(body)
     r: str = ret_ty(m.imports, n)
@@ -355,8 +326,7 @@ def async_body_ok(m: IrMod, n: Node) -> None:
         else:
             r = async_infer_ret(m, n, body)
     r = async_ret_fill(r)
-    # 返回类型推断成 unknown（未注解 + 返回 unknown 值域表达式，例如装饰器
-    # 工厂里的 async wrapper）是合法的 —— 协程结果按 unknown 机器字交接。
+    # Unknown return type is valid; coroutine results transfer as unknown words.
     if agen_y == 0 and not async_scalar_ty(r) and is_heap(m.imports, r) == 0 and r != "unknown":
         async_unsup()
     i: int = 0
@@ -364,12 +334,7 @@ def async_body_ok(m: IrMod, n: Node) -> None:
         a: ArgRec = n.args_info[i]
         if (a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly") and not async_genexpr_def(n):
             t: str = ann_ty(m.imports, a.ann)
-            # 合成迭代器的形参由外层实参推断，infer_validate 会核对最终类型。
-            # 缺注解（t == ""）不是「不支持的类型」——它由
-            # infer_missing_annot 回填，仍回填不了时由 infer_validate 拒绝
-            # （口径见 lower_infer.infer_validate）。此前这里把空注解当成
-            # 未知类型面直接 async_unsup()，使任何带未注解形参的 async
-            # 函数整体被拒。
+            # Empty annotation "" means unannotated; infer_missing_annot fills it or infer_validate rejects it.
             if (t != "" and not async_scalar_ty(t) and is_heap(m.imports, t) == 0 and
                     t != "unknown"):
                 async_unsup()
@@ -381,7 +346,7 @@ def async_body_ok(m: IrMod, n: Node) -> None:
 
 
 def cleanup_gen_mark(m: IrMod, f: IrFn) -> None:
-    # stage0 Lowerer::cleanup_gen_mark：临时栈水位从帧槽读回后 cleanup。
+    # Reload temp-stack watermark from frame slot before cleanup.
     if f.gen_mark_slot < 0:
         return
     mv: int = e_load_slot(m, f, f.gen_mark_slot, IR_INT)
@@ -389,7 +354,7 @@ def cleanup_gen_mark(m: IrMod, f: IrFn) -> None:
 
 
 def exc_enter_coro(m: IrMod, f: IrFn) -> None:
-    # stage0 Lowerer::exc_enter（gen_suspend 版）：把本帧的异常上下文挂上。
+    # Attach this frame's exception context on resume.
     c: int = e_slot_addr(m, f, f.gen_exc_cur)
     t: int = e_slot_addr(m, f, f.gen_exc_top)
     tok: int = e_call_rt(m, f, "pa_exc_enter", IR_INT, [c, t])
@@ -404,12 +369,10 @@ def exc_leave_coro(m: IrMod, f: IrFn) -> None:
 
 
 def gen_finish(m: IrMod, f: IrFn, v: int, rty: str) -> None:
-    # gen_finish：返回值交接 -> 清临时栈 -> 释放帧槽 -> 摘异常
-    # 上下文 -> gen.done（无返回值时 gen.done 不带操作数）。
-    # 完成值的所有权先接管（堆值 rc_inc、unknown rc_inc_unknown），再做
-    # 清理——与 emit_yield 同口径，否则清理释放帧槽时可能是唯一强引用。
-    # 0.953：同步生成器与动态结果协程的裸/隐式 return 必须传 None 单例盒，
-    # 否则 await / yield from 在 unknown 域会拿到裸 0（被当成整数 0）。
+    # Transfer return value ownership before temp/slot cleanup and exc_leave,
+    # since frame slots may hold the sole strong reference.
+    # Sync generators and dynamic coroutines box bare returns as None singleton
+    # so unknown-domain await/yield from does not observe raw 0.
     if m.policy.generator_protocol and v < 0 and (f.gen_kind == 1 or (f.gen_kind == 2 and is_dyn_ty(f.gen_async_result))):
         v = e_call_rt(m, f, "pa_dyn_none", "unknown", [])
         rty = "unknown"
@@ -428,10 +391,8 @@ def gen_finish(m: IrMod, f: IrFn, v: int, rty: str) -> None:
 
 
 def async_suspend_owned(m: IrMod, f: IrFn, wv: int, rt: str) -> int:
-    # 挂起 awaitable 的值面（gen_await 与 async with/for 复用）：awaitable 所有权
-    # 交给 out -> 摘异常上下文 -> 清临时栈 ->
-    # 摘 handler 记录/快照 -> gen.await -> 续跑块入口 gen.sent（事件循环把结果
-    # 引用转进来）。
+    # Suspend on an awaitable: transfer awaitable ownership to out, detach exc
+    # context, clear temps, detach handlers, emit gen.await, then gen.sent on resume.
     if f.replaying_close:
         unsup("await in generator close cleanup")
     wvt: str = f.vtypes[wv]
@@ -470,9 +431,6 @@ def async_suspend_value(m: IrMod, f: IrFn, wv: int, rt: str) -> int:
 
 
 def gen_await(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # await 降级：
-    #   awaitable 所有权交给 out -> 摘异常上下文 -> 清临时栈 -> gen.await ->
-    #   续跑块入口 gen.sent（事件循环把结果引用转进来）。
     if f.is_coro != 1:
         async_unsup()
     aw: Node = n.kids[0]
@@ -505,7 +463,7 @@ def mk_queue_ty(t: str) -> str:
 
 
 def list_kind_filled_ty(imports_ctx: PyImportContext, t: str) -> int:
-    # stage0 list_kind_filled(mk_list(T))：0 非堆 / 1 堆 / 2 mixed·unknown / 4 全 float。
+    # List element kind: 0 non-heap, 1 heap, 2 mixed/unknown, 4 all float.
     if t.startswith("list[") and t[len(t) - 1:len(t)] == "]":
         e: str = t[5:len(t) - 1]
         if e == "unknown":
@@ -519,7 +477,7 @@ def list_kind_filled_ty(imports_ctx: PyImportContext, t: str) -> int:
 
 
 def queue_kind_of_ty(imports_ctx: PyImportContext, t: str) -> int:
-    # stage0 queue_kind：元素 unknown/容器未知 → 1（引用域），非堆标量 → 0。
+    # Queue element kind: 1 for unknown/reference domain, 0 for non-heap scalars.
     if t.startswith("asyncio.Queue[") and t[len(t) - 1:len(t)] == "]":
         e: str = t[14:len(t) - 1]
         if e == "unknown":
@@ -531,8 +489,7 @@ def queue_kind_of_ty(imports_ctx: PyImportContext, t: str) -> int:
 
 
 def ty_join_narrow(a: str, b: str) -> str:
-    # gather 元素类型的窄 join（stage0 join 的标量面）：同型/数值提升；合不了
-    # 返回 ""（调用点 fail-closed，不猜类型）。
+    # Narrow join for gather element types; return "" if incompatible.
     if a == "":
         return b
     if b == "":
@@ -547,8 +504,7 @@ def ty_join_narrow(a: str, b: str) -> str:
 
 
 def asyncio_run_ret_ty(cty: str) -> str:
-    # stage0 call_asyncio.cpp：run 的结果类型 = 协程元素类型；unknown/float 退化成
-    # unknown（float 结果按机器字位模式返回，不能当 float 值解释）。
+    # asyncio.run degrades float results to unknown (returned as raw word bits).
     inner: str = coroutine_inner(cty)
     if inner == "":
         return "unknown"
@@ -558,8 +514,7 @@ def asyncio_run_ret_ty(cty: str) -> str:
 
 
 def asyncio_gather_ret_ty(m: IrMod, env: Env, args: list[Node]) -> str:
-    # stage0 typecheck gather：结果 = coroutine[list[join(各实参结果类型)]]；
-    # 非 awaitable 实参类型在 stage0 是类型错误，这里 fail-closed。
+    # gather returns coroutine[list[join(elem_types)]]; non-awaitables fail closed.
     elems: list[str] = []
     i: int = 0
     while i < len(args):
@@ -588,8 +543,7 @@ def asyncio_gather_ret_ty(m: IrMod, env: Env, args: list[Node]) -> str:
 
 
 def asyncio_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
-    # asyncio 成员调用的静态结果类型（stage0 cpp-final:src/typecheck/call_modules.cpp 的
-    # asyncio_call）：模块属性调用与 from-import 绑定名共用。
+    # Static result type for asyncio calls (shared by attr and from-import forms).
     args: list[Node] = maybe_grp(n, "args:")
     if member == "run":
         if len(args) != 1:
@@ -604,8 +558,7 @@ def asyncio_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
     if member == "Lock":
         return "asyncio.Lock"
     if member == "Queue":
-        # covasync3：带标注的赋值（q：asyncio.Queue[float] = asyncio.Queue()）
-        # 把标注的目标类型交给构造（stage0 pending_queue_ty_ 口径）。
+        # Annotated Queue assignment forwards target element type to constructor.
         if m.expect[0:14] == "asyncio.Queue[" and m.expect[len(m.expect) - 1:len(m.expect)] == "]":
             return m.expect
         return mk_queue_ty("unknown")
@@ -641,29 +594,21 @@ def asyncio_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
 
 
 def asyncio_attr_ret(m: IrMod, env: Env, n: Node) -> str:
-    # `asyncio.<member>(...)` 的静态结果类型（非 asyncio 调用返回 ""）。
     member: str = asyncio_member_name(m.imports, n)
     if member == "":
-        # covasync3：asyncio 原语实例方法（Event/Lock/Queue/Semaphore）。
         pm: str = asyncio_prim_receiver_meth_ret(m, env, n)
         if pm != "":
             return pm
-        # B07：Task/Future 的最小方法集（done/cancel/cancelled）返回 bool。
         return task_future_attr_ret(m, env, n)
     return asyncio_call_ret(m, env, n, member)
 
 
 def task_future_attr_ret(m: IrMod, env: Env, n: Node) -> str:
-    # Task/Future 的 done/cancel/cancelled 结果类型（bool）；其它属性返回 ""。
-    # 成员表放宽（result/exception/set_result/set_exception/add_done_callback
-    # 等）由 lower_async2.py 的 tf_attr_ret 维护（拼接顺序在其后，调用期解析）。
+    # Handles done/cancel/cancelled (bool); other Task/Future attrs live in lower_async2.tf_attr_ret.
     return tf_attr_ret(m, env, n)
-# ── T-COV B07/B08：挂起点 handler 快照（close/arm 共用）──
-# 每 resume 函数（按 f.idx）每个挂起点（按 gen_states 下标）的编译期 cleanup 栈
-# handler 项快照：handler 槽 + 该 try 的 landing pad 块。挂起时 handler 记录从
-# 运行期链上摘下（gen.await/gen.yield 前的 exc_leave），续跑时要按原顺序重新压栈
-# 并重新 setjmp（jmp_buf 属于已经返回的旧 resume 帧）；close 路径要把这些记录
-# free 掉。挂起点快照直接跟随 resume 函数，不按模块内序号索引全局池。
+# Per-resume handler snapshot (handler slot + landing pad) indexed by gen_states.
+# Handlers are detached before suspend, rearmed with fresh setjmp on resume,
+# and freed on close. Stored per resume function, not in a global pool.
 def gen_state_snap_init(f: IrFn) -> None:
     f.suspend_slots.clear()
     f.suspend_lands.clear()
@@ -672,8 +617,7 @@ def gen_state_snap_init(f: IrFn) -> None:
 
 
 def gen_snap_land(f: IrFn, slot: int) -> int:
-    # handler 槽对应 setjmp 的 landing pad：前一条 load.slot 的槽号匹配、当前
-    # setjmp、后一条 branch 的 target 即 bbLAND；找不到返回 -1。
+    # Find setjmp landing pad for slot: matching load.slot, setjmp, then branch.
     b: int = 0
     while b < len(f.blocks):
         ins: list[Rec] = f.blocks[b].insts
@@ -692,17 +636,14 @@ def gen_snap_land(f: IrFn, slot: int) -> int:
 
 
 def ck_runtime_handler(k: str) -> bool:
-    # has_runtime_handler：cleanup 栈项是否在运行期 handler 链上占用一条记录
-    # （挂起要摘、续跑要重挂、close 要 free）。已建模 handler/finally/with/awith。
+    # True if cleanup item holds a runtime handler record requiring detach/rearm/free.
     if k in ("handler", "finally", "with", "awith"):
         return True
     return False
 
 
 def gen_suspend_handlers(m: IrMod, f: IrFn) -> None:
-    # emit_yield/suspend_on_awaitable：挂起前把 handler 记录从
-    # 运行期全局链上按内到外摘下（resume 帧已返回，longjmp 进去是野跳）；续跑
-    # 时由 g.arm 重挂 + 重新 setjmp。
+    # Detach active handlers inner-to-outer before suspending; g.arm rearms on resume.
     for index in range(len(f.cleanups) - 1, -1, -1):
         entry: CleanupEntry = f.cleanups[index]
         if ck_runtime_handler(entry.kind):
@@ -710,7 +651,7 @@ def gen_suspend_handlers(m: IrMod, f: IrFn) -> None:
 
 
 def gen_snap_capture(f: IrFn) -> None:
-    # 挂起点成立时快照当前 cleanup 栈里的 handler 项（stage0 gs.cleanups 口径）。
+    # Snapshot active handler cleanup entries at a suspend point.
     hs: list[int] = []
     hl: list[int] = []
     for entry in f.cleanups:
@@ -735,9 +676,8 @@ def gen_snap_hl(f: IrFn, i: int) -> list[int]:
 
 def gen_close_handler_blocks(m: IrMod, f: IrFn, close_blocks: list[int],
                              close_states: list[int]) -> None:
-    # close 路径（handler 子集）：有 handler 快照的挂起点
-    # 生成 g.close 块——按快照逆序 free handler 记录，再走统一收尾（水位/帧槽/
-    # 异常上下文/gen.done）。块/指令顺序固定（影响 vreg 编号）。
+    # Emit g.close block freeing snapshotted handlers in reverse before frame teardown.
+    # Keep block/instruction order fixed to preserve vreg numbering.
     i: int = 0
     while i < len(f.gen_states):
         hs: list[int] = gen_snap_hs(f, i)
@@ -759,8 +699,7 @@ def gen_close_handler_blocks(m: IrMod, f: IrFn, close_blocks: list[int],
 
 def gen_arm_handlers(m: IrMod, f: IrFn, hs: list[int], hl: list[int],
                      next_name: str) -> None:
-    # g.arm 块：按快照顺序 HandlerRearm + 重新 setjmp（分支失败即 longjmp
-    # 回本帧的 landing pad），全部重挂后由调用方 jump 续跑/重抛。
+    # Emit g.arm block: rearm handlers in snapshot order and re-establish setjmp.
     j: int = 0
     while j < len(hs):
         e_call_rt_void(m, f, "pa_handler_rearm", [e_load_slot(m, f, hs[j], IR_INT)])
@@ -772,7 +711,7 @@ def gen_arm_handlers(m: IrMod, f: IrFn, hs: list[int], hl: list[int],
 
 
 def gen_dispatch_norm(m: IrMod, f: IrFn, st_v: int, cur: int) -> int:
-    # 正常恢复分发：state == id -> （有 handler 快照时先进 g.arm 重挂）续跑块。
+    # Normal resume dispatch: rearm handlers (if any) before jumping to resume block.
     i: int = 0
     while i < len(f.gen_states):
         fn_switch(f, cur)
@@ -794,8 +733,7 @@ def gen_dispatch_norm(m: IrMod, f: IrFn, st_v: int, cur: int) -> int:
 
 
 def gen_dispatch_throw(m: IrMod, f: IrFn, st_v: int, tcur: int) -> int:
-    # 异常注入分发：先重挂 handler 再 rethrow（throw()/await 失败落到挂起点的
-    # try/except 要能抓到）。
+    # Exception injection dispatch: rearm handlers before rethrowing at suspend point.
     i: int = 0
     while i < len(f.gen_states):
         fn_switch(f, tcur)
@@ -806,9 +744,8 @@ def gen_dispatch_throw(m: IrMod, f: IrFn, st_v: int, tcur: int) -> int:
         e_branch(m, f, cc, arm, nextb)
         fn_switch(f, arm)
         gen_arm_handlers(m, f, gen_snap_hs(f, i), gen_snap_hl(f, i), "g.throw.arm.next")
-        # yield from 委托挂起点——取走帧里的异常（所有权转移），交回
-        # 委托循环的 cond，由它改走 throw 路转给子生成器（delegate_cond
-        # 口径）；非委托挂起点照旧在本帧重新抛出。
+        # For yield from suspension, transfer exception out to delegate_cond
+        # so it forwards via throw to the sub-generator instead of rethrowing here.
         delegation: YieldDelegate = delegate_at(f, i)
         dcond: int = delegation.resume_block
         if dcond >= 0:
@@ -827,7 +764,6 @@ def gen_dispatch_throw(m: IrMod, f: IrFn, st_v: int, tcur: int) -> int:
 def gen_dispatch_close(m: IrMod, f: IrFn, st_v: int, close_disp: int,
                        close_states: list[int], close_blocks: list[int],
                        close_default: int) -> None:
-    # close 分发：state == id -> 该挂起点的 g.close 块，否则落 close.default。
     fn_switch(f, close_disp)
     ccur: int = close_disp
     i: int = 0
@@ -847,7 +783,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
                       pn: list[str], pt: list[str], kind: int,
                       caps: list[ClosureEntry],
                       checked: list[str], plan: BodyPlan) -> None:
-    # 协程和异步生成器共享帧布局，包装入口只负责初始化帧。
+    # Coroutines and async generators share frame layout; wrapper only initializes frame.
     art: str = ""
     if kind == 3:
         art = asyncgen_inner(cty)
@@ -866,7 +802,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         resume.gen_async_result = art
     else:
         resume.gen_yield_ty = art
-    # state id 从 1 起（0 保留给「未启动」的隐式状态）。
+    # State IDs start at 1; 0 is reserved for unstarted frame.
     resume.gen_state_next = 1
     gen_state_snap_init(resume)
     entry: int = fn_new_block(resume, "g.entry")
@@ -880,8 +816,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         resume.params.append(s)
         resume.param_ty.append(pt[i])
         i += 1
-    # 嵌套协程的闭包环境槽（与嵌套生成器同口径：env 槽由 resume 分配，
-    # 指针由创建包装 gen.set 进同号帧槽；槽归帧所有，出口按注册表 dec）。
+    # Env slot is allocated by resume and populated by wrapper; frame owns the ref.
     if caps:
         es: int = fn_slot_new(resume, "unknown")
         resume.env_slot = es
@@ -889,24 +824,21 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         resume.captures = caps
         resume.checked_cells = checked
     env: Env = bind_body_plan(m, resume, plan)
-    # 帧内固定槽：mark -> exc_cur -> exc_top -> exc_tok。
+    # Fixed frame slots: mark, exc_cur, exc_top, exc_tok.
     resume.gen_mark_slot = fn_slot_new(resume, IR_INT)
     resume.gen_exc_cur = fn_slot_new(resume, IR_INT)
     resume.gen_exc_top = fn_slot_new(resume, IR_INT)
     resume.gen_exc_tok = fn_slot_new(resume, IR_INT)
-    # 被内层捕获的本帧形参/局部在第一次启动时建 cell（位置 = 生成器路径
-    # 的 create_cells：固定帧槽之后、body 之前；跨挂起由帧槽注册表持有）。
+    # Captured locals/params create cells on first start after fixed frame slots.
     emit_cells(m, resume)
     gen_stmts(m, resume, env, body)
     spill_across_suspends(m, resume)
     if not fn_term(resume):
         gen_finish(m, resume, -1, "")
-    # close 路径：有 handler 快照的挂起点先生成 g.close 块，
-    # 再统一 close.default。
     close_blocks: list[int] = []
     close_states: list[int] = []
     if kind == 3:
-        # 显式 aclose 走 throw 分发；引用归零仍需同步重放不挂起的清理。
+        # Explicit aclose uses throw dispatch; refcount teardown replays non-suspending cleanups.
         gen_close_replay(m, resume, env, close_blocks, close_states, m.policy.generator_protocol)
     else:
         gen_close_handler_blocks(m, resume, close_blocks, close_states)
@@ -916,7 +848,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     release_heap_slots(m, resume)
     exc_leave_coro(m, resume)
     builder_emit(m, resume, rec_simple("gen.done"))
-    # 入口分发（入口块指令在 body/close 之后发射：保持 vreg 编号顺序）。
+    # Emit entry dispatch after body/close to preserve vreg numbering order.
     fn_switch(resume, entry)
     mk: int = e_call_rt(m, resume, "pa_rc_mark", IR_INT, [])
     e_store_slot(m, resume, resume.gen_mark_slot, mk)
@@ -931,19 +863,16 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     fn_switch(resume, after_close)
     exc_v: int = builder_def(m, resume, IR_INT, rec_simple("gen.exc"))
     e_branch(m, resume, exc_v, throw_disp, normal_disp)
-    # 正常恢复分发：state == id -> （有 handler 快照先重挂）续跑块。
     cur: int = gen_dispatch_norm(m, resume, st_v, normal_disp)
     fn_switch(resume, cur)
     e_jump(m, resume, start)
-    # 异常注入分发：重挂 handler 后在各挂起点重抛。
     tcur: int = gen_dispatch_throw(m, resume, st_v, throw_disp)
     fn_switch(resume, tcur)
     builder_emit(m, resume, rec_simple("gen.rethrow"))
-    # close 分发：有 handler 快照的挂起点走 g.close 块。
     gen_dispatch_close(m, resume, st_v, close_disp, close_states, close_blocks,
                        close_default)
     guard_frame_locals(m, resume, start, close_states, close_blocks)
-    # 创建包装：槽表与 resume 完全一致（按 params/slot_ty 复制）。
+    # Wrapper slot table must match resume exactly.
     i = 0
     while i < len(resume.slot_ty):
         fn_slot_new(wrapper, resume.slot_ty[i])
@@ -971,15 +900,13 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
         builder_emit(m, wrapper, rec_frame("gen.set", gv, s2, pv))
         i += 1
     if resume.env_slot >= 0:
-        # 闭包环境：wrapper 从 %r10 取出（mark_env_funcs 判定的 env 槽），retain
-        # 一份写进帧；resume 从同号槽读（这份引用归帧所有）。wrapper.env_slot
-        # 同步登记，asm 侧经 lower_env_slots() 显式通道拿到该槽。
+        # Wrapper retains %r10 closure env into frame slot; asm reads it via lower_env_slots().
         wrapper.env_slot = resume.env_slot
         ev: int = e_load_slot(m, wrapper, resume.env_slot, "unknown")
         rc_inc_unknown(m, wrapper, ev)
         builder_emit(m, wrapper, rec_frame("gen.set", gv, resume.env_slot, ev))
     e_return(m, wrapper, gv)
-    # asm 侧通道：gen.new 的 n_slots/resume/frame_kind + gcrel 的槽释放种类。
+    # Export gen.new metadata (n_slots/resume/frame_kind) and slot release kinds to asm.
     ks: str = ""
     i = 0
     while i < len(resume.slot_ty):
@@ -998,13 +925,12 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
                 ks += ","
             ks += str(i) + ":" + str(kd)
         i += 1
-    # frame_kind：同步生成器 0 / 协程 1 / 异步生成器 2（gen_kind - 1）。
+    # frame_kind: 0 sync gen, 1 coroutine, 2 async gen (gen_kind - 1).
     m.gen_meta.append(str(len(resume.slot_ty)) + "|" + str(fidx) + "|" + str(kind - 1) + "|" + ks)
     py_scope_leave(m.imports)
 
 
 def compile_async_fn(m: IrMod, n: Node, fi: int) -> None:
-    # 模块级协程：label = <名字>_<fidx>，形参/返回来自顶层函数表。
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
     cty: str = m.fn_info[fi - 1].abi_return
@@ -1013,7 +939,7 @@ def compile_async_fn(m: IrMod, n: Node, fi: int) -> None:
 
 
 def compile_asyncgen_fn(m: IrMod, n: Node, fi: int) -> None:
-    # 模块级异步生成器：与协程共用 compile_coro_pair（frame_kind=2 / gen_kind=3）。
+    # Module-level async gen shares compile_coro_pair (frame_kind=2, gen_kind=3).
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
     cty: str = m.fn_info[fi - 1].abi_return
@@ -1022,8 +948,6 @@ def compile_asyncgen_fn(m: IrMod, n: Node, fi: int) -> None:
 
 
 def async_method_body_ok(m: IrMod, ci: Cls, j: int) -> None:
-    # async 方法的最小可用子集：返回/形参标量域（self 除外），方法体语句形态与
-    # 模块级协程同一白名单；任何未建模形态 fail-closed 到 "async function"。
     body: list[Node] = grp(ci.method_defs[j], "body:")
     rt: str = coroutine_inner(ci.method_rets[j])
     if rt == "":
@@ -1041,8 +965,7 @@ def async_method_body_ok(m: IrMod, ci: Cls, j: int) -> None:
         if (not async_scalar_ty(ci.method_ptys[j][i])
                 and is_heap(m.imports, ci.method_ptys[j][i]) == 0
                 and ci.method_ptys[j][i] != "unknown"):
-            # __aexit__(self, exc_type：object, ...) 的 object 形参在协程帧里
-            # 按 unknown 机器字存（stage0 同一口径，值面不建模）。
+            # __aexit__ object param is stored as an unknown word in the coroutine frame.
             async_unsup()
         i += 1
     i = 0
@@ -1052,7 +975,7 @@ def async_method_body_ok(m: IrMod, ci: Cls, j: int) -> None:
 
 
 def compile_async_method(m: IrMod, ci: Cls, j: int, fi: int) -> int:
-    # 方法槽指向创建包装，协程主体由 resume 执行。
+    # Method slot points to creator wrapper; resume executes coroutine body.
     label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
     compile_coro_pair(m, label, fi, ci.method_rets[j],
                       grp(ci.method_defs[j], "body:"),
@@ -1061,26 +984,23 @@ def compile_async_method(m: IrMod, ci: Cls, j: int, fi: int) -> int:
 
 
 def ci_fn_slots(ci: Cls) -> int:
-    # 类的自有方法占的顶层函数槽数：async 方法 = 2（resume + 创建包装），
-    # 普通方法 = 1（stage0 compile_suspendable_function 先 add_func 两次）。
+    # Suspendable methods occupy 2 function slots (resume + wrapper); regular methods occupy 1.
     n: int = 0
     i: int = 0
     while i < len(ci.methods):
         if method_is_async(ci, i):
             n += 2
         elif ci.method_flags[i].is_generator:
-            # 生成器方法同样 = resume + 创建包装。
             n += 2
         else:
             n += 1
-        # 自定义装饰器方法额外占一个转发 trampoline 函数槽。
+        # Custom-decorated methods occupy one extra forwarding trampoline slot.
         if ci.method_kinds[i] == METHOD_DECORATED:
             n += 1
         i += 1
     return n
 
 
-# ── T-COV async：lower_mod 钩子体（提取到段尾保持 lower_mod <=1200 行）──
 def gen_stmt_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     cpush0: int = f.rc_pushes
     gen_stmt_inner(m, f, env, n)

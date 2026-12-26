@@ -1,35 +1,36 @@
 #!/usr/bin/env bash
-# nightly_t5.sh —— 夜间 T5 全闸门自动跑（草案）
+# nightly_t5.sh - nightly T5 full gate automation (draft)
 #
-# 定位：只做「编排 + 留证 + 结果落盘」的薄包装，**不修改 tools/checkall.sh**，也不安装任何
-# 定时任务（cron/systemd 示例见 docs/arch/154-r66-nightly-draft.md，启用需人工批准）。
+# Scope: a thin wrapper for orchestration, evidence retention, and result files. It does not modify
+# tools/checkall.sh and does not install any scheduled task (cron/systemd examples in
+# docs/arch/154-r66-nightly-draft.md; enabling requires human approval).
 #
-# 默认仅调用一次原生双链发布验证，日志/结果 JSON/失败证据
-# 落在 build/nightly/；flock 保证同一 checkout 上同一时间只有一次运行。
+# By default it runs the native dual-chain release verification once; logs, result JSON, and failure
+# evidence go under build/nightly/. flock ensures only one run per checkout at a time.
 #
-# 用法：
-#   bash tools/nightly_t5.sh --dry-run       # ★ 只打印计划（不建目录、不取锁、不跑闸门）
-#   bash tools/nightly_t5.sh                 # 完整双链发布验证
-#   bash tools/nightly_t5.sh --quick         # 默认冒烟，无自编
-#   bash tools/nightly_t5.sh --wait          # 锁被占用时最多等 600s（默认 0 = 立即退出 75）
+# Usage:
+#   bash tools/nightly_t5.sh --dry-run       # print the plan only (no dirs, no lock, no gate)
+#   bash tools/nightly_t5.sh                 # full dual-chain release verification
+#   bash tools/nightly_t5.sh --quick         # smoke only, no self-build
+#   bash tools/nightly_t5.sh --wait          # wait up to 600s for the lock (default 0 = exit 75 immediately)
 #   bash tools/nightly_t5.sh --wait=120 --base origin/master --jobs 16
-#   bash tools/nightly_t5.sh --transfer /var/log/pyadamas   # 可选：rsync 本次产物到目标目录
-#   bash tools/nightly_t5.sh --push          # 可选：执行 NIGHTLY_PUSH_CMD（默认不推送）
+#   bash tools/nightly_t5.sh --transfer /var/log/pyadamas   # optional: rsync this run's artifacts to DEST
+#   bash tools/nightly_t5.sh --push          # optional: run NIGHTLY_PUSH_CMD (no push by default)
 #
-# 退出码：0=通过；1=有闸门失败；2=用法/环境错误；4=闸门通过但传输/推送失败；
-#         75=锁被占用（定时任务可视为 skip，不算失败）。
+# Exit codes: 0=pass; 1=gate failure; 2=usage/environment error; 4=gate passed but transfer/push failed;
+#             75=lock busy (schedulers may treat this as skip, not failure).
 #
-# 常用环境变量：
-#   NIGHTLY_DIR            产物根目录（默认 <repo>/build/nightly）
-#   NIGHTLY_JOBS           checkall 并行度（默认 16；等价 checkall --jobs）
-#   NIGHTLY_BASE           checkall diff 基线（默认 origin/master）
-#   NIGHTLY_LOCK_WAIT      锁等待秒数（--wait 的默认值；0=非阻塞）
-#   NIGHTLY_KEEP_DAYS      run-* 保留天数（默认 14；0=不清理）
-#   NIGHTLY_TRANSFER       等价 --transfer
-#   NIGHTLY_PUSH_CMD       --push 时执行的命令（默认空 = 不推送；示例见文档）
-#   PYADAMAS_BUILD_DIR     编译器和测试共用构建目录（默认 build/native）
+# Common environment variables:
+#   NIGHTLY_DIR            artifact root (default <repo>/build/nightly)
+#   NIGHTLY_JOBS           checkall parallelism (default 16; same as checkall --jobs)
+#   NIGHTLY_BASE           checkall diff base (default origin/master)
+#   NIGHTLY_LOCK_WAIT      lock wait seconds (default for --wait; 0=non-blocking)
+#   NIGHTLY_KEEP_DAYS      run-* retention days (default 14; 0=no cleanup)
+#   NIGHTLY_TRANSFER       same as --transfer
+#   NIGHTLY_PUSH_CMD       command run by --push (default empty = no push; see docs for examples)
+#   PYADAMAS_BUILD_DIR     shared build dir for compiler and tests (default build/native)
 #
-# 详细说明/判据/失败处理/定时任务启用方式：docs/arch/154-r66-nightly-draft.md
+# Details/criteria/failure handling/scheduler setup: docs/arch/154-r66-nightly-draft.md
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || {
@@ -38,7 +39,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || {
 }
 cd "$ROOT" || exit 2
 
-# ── 默认参数（全部可由环境变量覆盖）────────────────────────────────
+# -- default parameters (all overridable via environment) --
 MODE=full               # full | smoke
 DRY_RUN=0
 WAIT_SECS=${NIGHTLY_LOCK_WAIT:-0}
@@ -54,13 +55,13 @@ export PYADAMAS_BUILD_DIR=${PYADAMAS_BUILD_DIR:-$ROOT/build/native}
 BIN=$PYADAMAS_BUILD_DIR/pyadamas
 SUITE_BUILD_DIR_REAL=$PYADAMAS_BUILD_DIR
 STRICT_GIT=${CHECKALL_STRICT_GIT:-0}
-# /tmp 常是 tmpfs（本机 36G），历史多轨临时件可累积写满（曾 ENOSPC）；
-# nightly 默认把 TMPDIR 固定到磁盘卷 build/tmp（NIGHTLY_TMPDIR 可覆盖）。
+# /tmp is often tmpfs (36G here) and old temp files can accumulate until it hits ENOSPC;
+# nightly pins TMPDIR to the disk-backed build/tmp (override with NIGHTLY_TMPDIR).
 NIGHTLY_TMPDIR=${NIGHTLY_TMPDIR:-$ROOT/build/tmp}
 mkdir -p "$NIGHTLY_TMPDIR" 2>/dev/null || true
 if [ -d "$NIGHTLY_TMPDIR" ]; then export TMPDIR="$NIGHTLY_TMPDIR"; fi
 
-# ── 小工具 ──────────────────────────────────────────────────────
+# -- helpers --
 iso_now() { date +%Y-%m-%dT%H:%M:%S%z; }
 now_epoch() { date +%s; }
 loadavg() { awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null || echo unknown; }
@@ -121,7 +122,7 @@ die_usage() {
     exit 2
 }
 
-# ── 参数解析 ────────────────────────────────────────────────────
+# -- argument parsing --
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
@@ -152,7 +153,7 @@ case "$STRICT_GIT" in 0|1) ;; *) die_usage "CHECKALL_STRICT_GIT 只能是 0 或 
 
 [ -f "$ROOT/tools/checkall.sh" ] || die_usage "找不到 tools/checkall.sh（仓库根 $ROOT）"
 
-# ── 运行信息快照（dry-run 与实际运行共用）──────────────────────────
+# -- run info snapshot (shared by dry-run and real runs) --
 START_ISO=$(iso_now)
 START_EPOCH=$(now_epoch)
 HOSTNAME=$(hostname 2>/dev/null || echo unknown)
@@ -176,7 +177,7 @@ CHECKALL_ARGS+=(--jobs "$JOBS")
 [ -n "$BASE" ] && CHECKALL_ARGS+=(--base "$BASE")
 CMD_STR="bash tools/checkall.sh ${CHECKALL_ARGS[*]}"
 
-# ── dry-run：只读计划，不产生任何副作用 ────────────────────────────
+# -- dry-run: read-only plan with no side effects --
 if [ "$DRY_RUN" -eq 1 ]; then
     plan_id=$(date +%Y%m%d-%H%M%S)
     plan_dir="$NIGHTLY_DIR/run-$plan_id"
@@ -215,7 +216,7 @@ EOF
     exit 0
 fi
 
-# ── 目录 / 锁 / run 目录 ─────────────────────────────────────────
+# -- directories / lock / run dir --
 mkdir -p "$NIGHTLY_DIR" || { echo "nightly_t5: 无法创建 $NIGHTLY_DIR" >&2; exit 2; }
 exec 9>"$LOCK_FILE" || { echo "nightly_t5: 无法打开锁文件 $LOCK_FILE" >&2; exit 2; }
 if [ "$WAIT_SECS" -gt 0 ]; then
@@ -242,7 +243,7 @@ RUN_PID=""
 
 log_line() { printf '%s\n' "$*" >>"$LOG"; }
 
-# ── 信号处理：尽力终止 checkall 进程组；EXIT trap 写兜底 result.json ──
+# -- signal handling: try to terminate the checkall process group; EXIT trap writes a fallback result.json --
 on_signal() {
     INTERRUPTED=1
     printf '\nnightly_t5: 收到中断信号，终止 checkall（pid=%s）...\n' "${RUN_PID:-none}" >&2
@@ -255,8 +256,8 @@ on_signal() {
 }
 trap on_signal INT TERM
 
-# ── 结果 JSON（正常结束与异常退出共用）─────────────────────────────
-# 仅接收本次原生门禁刚写出的报告；启动失败不能沿用上轮的绿灯。
+# -- result JSON (shared by normal and abnormal exits) --
+# Accept only the report just written by this native gate run; startup failure must not reuse a previous pass.
 native_summary() {
     local report="$PYADAMAS_BUILD_DIR/gate-${MODE}.json"
     [ -e "$RUN_DIR/.started" ] && [ "$report" -nt "$RUN_DIR/.started" ] || return 1
@@ -371,7 +372,7 @@ on_exit_trap() {
 }
 trap on_exit_trap EXIT
 
-# ── 日志头 ──────────────────────────────────────────────────────
+# -- log header --
 {
     echo "# nightly_t5 run_id=$RUN_ID mode=$MODE"
     echo "# started_at=$START_ISO host=$HOSTNAME nproc=$NPROC loadavg=$LOAD_START"
@@ -386,7 +387,7 @@ printf 'nightly_t5: run=%s mode=%s\n' "$RUN_ID" "$MODE" >&2
 printf 'nightly_t5: 日志 %s（另开终端 tail -f 可看实时进度）\n' "$(relpath "$LOG")" >&2
 printf 'nightly_t5: 命令 %s\n' "$CMD_STR" >&2
 
-# 由 checkall 配置并构建一次，禁止先在另一目录构建不使用的编译器。
+# checkall configures and builds once; do not pre-build an unused compiler in another directory.
 : > "$RUN_DIR/.started" || exit 2
 export CHECKALL_STRICT_GIT="$STRICT_GIT"
 export PYADAMAS_TEST_JOBS="$JOBS"
@@ -408,7 +409,7 @@ RUN_DURATION=$(awk -v a="$START_EPOCH" -v b="$RUN_END_EPOCH" 'BEGIN{printf "%.1f
     echo "# ended_at=$RUN_END_ISO exit_code=$RC duration_s=$RUN_DURATION loadavg_end=$(loadavg)"
 } >>"$LOG"
 
-# 只收集本次运行期间产生的失败报告。
+# Collect only failure reports produced during this run.
 if [ "$RC" -ne 0 ]; then
     FAIL_DIR="$RUN_DIR/failure"
     mkdir -p "$FAIL_DIR"
@@ -423,7 +424,7 @@ if [ "$RC" -ne 0 ]; then
     fi
 fi
 
-# ── 结论 / result.json ──────────────────────────────────────────
+# -- verdict / result.json --
 VERDICT=fail
 if [ "$INTERRUPTED" -eq 1 ]; then
     VERDICT=interrupted
@@ -436,7 +437,7 @@ write_result_json "$VERDICT" "$RC"
 ln -sfn "$RUN_NAME" "$NIGHTLY_DIR/latest" 2>/dev/null || true
 FINALIZED=1
 
-# ── 可选传输 / 推送（默认关闭；失败只影响退出码，不改变 verdict）────
+# -- optional transfer / push (off by default; failures only affect the exit code, not the verdict) --
 DELIVERY_RC=0
 DELIVERY_DESC="off"
 if [ -n "$TRANSFER" ]; then
@@ -486,7 +487,7 @@ if [ "$DELIVERY_RC" -ne 0 ] && [ "$OUT_RC" -eq 0 ]; then
     OUT_RC=4
 fi
 
-# ── 保留策略：清理 N 天前的 run-*（latest 是符号链接，-type d 不会命中）──
+# -- retention: remove run-* older than N days (latest is a symlink, -type d will not match it) --
 if [ "$KEEP_DAYS" -gt 0 ]; then
     while IFS= read -r d; do
         case "$d" in
@@ -495,7 +496,7 @@ if [ "$KEEP_DAYS" -gt 0 ]; then
     done < <(find "$NIGHTLY_DIR" -mindepth 1 -maxdepth 1 -type d -name 'run-*' -mtime +"$KEEP_DAYS" 2>/dev/null || true)
 fi
 
-# ── 控制台摘要 ──────────────────────────────────────────────────
+# -- console summary --
 printf '\nnightly_t5: verdict=%s checkall_rc=%s duration=%ss mode=%s\n' \
     "$VERDICT" "$RC" "$RUN_DURATION" "$MODE" >&2
 printf '  日志    : %s\n' "$(relpath "$LOG")" >&2

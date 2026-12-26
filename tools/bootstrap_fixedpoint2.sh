@@ -1,80 +1,16 @@
 #!/usr/bin/env bash
-# tools/bootstrap_fixedpoint2.sh —— stage2 fixed-point harness（stage1 -> stage2 -> stage3）
+# Fixed-point bootstrap harness: compare gen-1 and gen-2 compiler asm outputs
+# byte-for-byte, and verify gen-2 vs gen-3 linked binaries plus runtime parity.
 #
-# 口径：docs/archive/self-hosting.md §6、docs/arch/75-r31-fixedpoint.md、docs/arch/94-r40-stage2-prep.md §4/§9。
+# Determinism contract:
+#   * Both generations compile the exact same absolute input path and bytes
+#     (asm embeds __file__, .Ldbfile, .file 1, and string hashes).
+#   * Inherited PYADAMAS_* env vars are cleared before running.
+#   * Each generation uses an isolated --cache root and runs with cwd=$ROOT.
+#   * Assembly uses a fixed intermediate .o path so random temp names never
+#     enter .symtab.
 #
-# 命名（与文档 §1 对齐）：
-#   stage0 = C++ 编译器（唯一构建者；本脚本**不构建**它，只使用 --stage0 指定的既有二进制）
-#   stage1 = stage0(pa 编译器源码)                [2/8]
-#   P1     = stage1(pa 编译器源码)                —— 第一代自举产物（asm）
-#   stage2 = as+cc(P1 + rt.o)                     [5/8] 第二代编译器
-#   P2     = stage2(pa 编译器源码)                —— 第二代自举产物（asm）
-#   stage3 = as+cc(P2 + rt.o)                     [7/8] 第三代编译器（只用于次口径对比）
-#   fixed point 主口径：P1 与 P2 **逐字节相同**（同源码路径、同 mode、同编译输入）；
-#   次口径：stage2 与 stage3 二进制逐字节相同（as+cc 固定中间路径，消除 cc 临时名随机性）。
-#
-# 与 tools/bootstrap_fixedpoint.sh的分工：
-#   * bfp.sh   = stage0->stage1 验证 + stage2「能不能开始」探针 + 缺口普查；
-#   * bfp2.sh  = stage2 可达之后的**定点验收**（两代产物对比 + 差异定位），
-#                现在就可用「未就绪报告」（readiness）与 --selftest 机制自检。
-#
-# 设计约束（确定性契约，见 docs/arch/94-r40-stage2-prep.md §3、§9）：
-#   * 两代编译的**输入源码路径逐字节相同**（都编译 <work>/amalgam/pa_compiler_src.py）；
-#     asm 内嵌源路径（__file__ / .Ldbfile / .file 1 / str hash），路径不同 = 产物必然不同；
-# 契约升级为「同一绝对路径 + 同一份内容」——[3.5/8] 实测同内容异路径的差异
-#     并强制归类为 path_only，[4/8]/[6/8] 前后用 amalgam sha guard 校验内容未变；
-#   * 启动前清空继承的 PYADAMAS_* 环境（它们会改 codegen/缓存键；实测 NO_RA=1 即改 asm）；
-#   * 每代 stage0 构建用独立 --cache 根，避免跨代缓存命中掩盖不确定性；
-# * 所有 stage0 调用固定 cd 到 $ROOT（stage0 的 .pysig 查找有 cwd 依赖，见 §9.6 第 7 条）；
-#   * as+cc 用**固定的中间路径**（<work>/gen/prog.o），避免 gcc 驱动随机临时名进入 .symtab。
-#
-# 用法：bash tools/bootstrap_fixedpoint2.sh [选项]
-#   --stage0 PATH        stage0 编译器（默认 build/lead/pyadamas；worktree 下回退主仓库同路径）
-#   --rt-o PATH          stage0 runtime 目标文件（默认 stage0 同目录 rt.o）
-#   --o-level LVL        stage1 构建档位（默认 -O2）
-#   --mode MODE          pa_compiler 发射模式：canonical|native|auto（默认 canonical = L5 验收口径）
-# --amalgam PATH 直接用预拼接的编译器源码（L5 全量拼接产物；默认按显式文件列表本地拼接）
-#   --extra-src PATH     追加一个编译器源文件（可重复；拼在 lower 段之后、pa_compiler 之前）
-#   --smoke-case PATH    功能冒烟用例（默认 tests/compiler/e2e_cases/rec_fact.py）
-#   --corpus DIR         fixed-point 达成后的差分语料目录（可选，默认不跑）
-#   --corpus-limit N     差分语料上限（默认 8）
-#   --cc-flags FLAGS     as+cc 链接的额外 flags（默认 -O0）
-#   --work DIR           工作目录（默认 mktemp -d；须不存在或为空；**跨运行复现 P1 须固定绝对路径**）
-#   --keep               保留工作目录（默认只留 JSON）
-#   --json PATH          汇总 JSON（默认 ${TMPDIR:-/tmp}/bootstrap_fixedpoint2.json）
-#   --selftest           只跑 harness 机制自检（不需要 L5；不产生 fixed-point 证据）
-# --expect-not-ready 未就绪（fail-closed 自洽）也返回 0（当前预期状态；CI 用）
-#   --require-fixedpoint 未就绪算失败（发布闸门用）
-# --fixedpoint 轻量闸门模式：自动生成/复用 L5 拼合件
-#                        （tools/selfhost_splice.py gen，按 selfhost/ 源码 sha 指纹缓存），
-#                        跑 P1==P2 + stage2==stage3 + 行为等价回归；跳过冗余确定性复跑
-#                        （[2/8] 同路径冷重建、P1/P2 双发射）。未就绪/失败一律 exit 1
-#                        （fixed point 已达成的树上，破坏不动点 = 回归）。
-#   --full-equiv         行为等价用全量（12 基准逐个尝试 + 全部 e2e 用例）
-#   --equiv-e2e N        行为等价 e2e 用例数（默认 --fixedpoint 12；0=跳过）
-#   --equiv-bench N      行为等价 12 基准抽样数（默认 --fixedpoint 4；0=跳过）
-#   --equiv-mode M       行为等价编译档：auto|native|canonical（默认 auto：先 canonical
-#                        失败回退 native，覆盖最广；见 pa_compiler 用法）
-#   --no-equiv           关闭行为等价回归
-#   --standalone         用当轮 stage1 跑无 C++ 双路径 -O2 守卫（checkall 默认开启）
-#   --cache-dir DIR      指纹缓存目录（默认 --fixedpoint 时 build/checkall/fixedpoint-cache；
-#                        空=不缓存）。命中时直接复用上次 verified 结论（~1s）。
-#   --no-cache           禁用指纹缓存（强制重跑；T5/发布闸门用）
-#   PYADAMAS_TRAIN_SPLICE_CACHE=DIR
-#                        可选：selfhost_splice 增量 rename 缓存目录（多代理开发用）。
-#                        仅 --fixedpoint、且未 --no-cache/未强制 fresh 时接入：L5 只规划
-#                        L5 层（--l5-only），rename 的 text2/AST+token 双校验按输入复用；
-#                        L5 最终拼合件仍每轮做 AST/顶层重名/validations_ok 全局校验。
-#   --keep-on-fail       失败时保留 work 目录（--fixedpoint 默认开，便于定位首差）
-#   --inject-diff X      !! 仅失败路径自测，不产生可信证据：
-#                        p2=P1/P2 注入一行差异；bin=stage3 注入一个字节；
-#                        equiv=行为等价运行输出注入。用于验证闸门失败路径与报错。
-#   -h|--help            帮助
-#
-# 退出码：0 = fixed point 已验证；3 = 未就绪但状态自洽（fail-closed、无静默产物；
-# 预期；--expect-not-ready 映射为 0，--require-fixedpoint 映射为 1）；
-#          --fixedpoint 模式下未就绪也映射为 1（闸门语义）；
-#          1 = 失败（状态不自洽 / 构建失败 / P1!=P2 / 二进制不一致 / 行为不等价）；2 = 环境/参数错误。
+# Exit codes: 0 verified, 3 not ready (fail-closed), 1 failure, 2 arg/env error.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -110,12 +46,11 @@ SELFTEST=0
 EXPECT_NOT_READY=0
 REQUIRE_FP=0
 FAILS=0
-# fixed-point 闸门工程化（轻量模式 / 行为等价 / 指纹缓存）
 FIXEDPOINT=0
 EQUIV=0
 NO_EQUIV=0
 EQUIV_MODE=auto
-EQUIV_E2E=-1          # -1 = 按模式取默认
+EQUIV_E2E=-1
 EQUIV_BENCH=-1
 FULL_EQUIV=0
 CACHE_DIR_ARG=
@@ -211,8 +146,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# opt-in 增量拼接缓存（多代理开发）。必须在本脚本「清空继承的 PYADAMAS_*」之前
-# 捕获；接入条件 = 变量非空 且 非 --no-cache（T5/CHECKALL_FIXEDPOINT_FRESH 均走 --no-cache）。
+# Capture optional incremental splice cache before clearing inherited PYADAMAS_*.
 TRAIN_SPLICE_CACHE=${PYADAMAS_TRAIN_SPLICE_CACHE:-}
 TRAIN_CACHE_ACTIVE=0
 if [ -n "$TRAIN_SPLICE_CACHE" ] && [ "$NO_CACHE" = "0" ]; then
@@ -231,7 +165,6 @@ case "$INJECT_DIFF" in ''|p2|bin|equiv) ;; *) die "--inject-diff must be p2|bin|
 for v in "$EQUIV_E2E" "$EQUIV_BENCH"; do
   case "$v" in -1|''|*[!0-9]*) [ "$v" = "-1" ] || die "行为等价参数必须是 0 或正整数: $v" ;; esac
 done
-# 模式收口：--fixedpoint 隐含「轻量 + 行为等价 + 缓存」，--full-equiv 放大等价套件。
 if [ "$FIXEDPOINT" = "1" ]; then
   [ "$EQUIV_E2E" = "-1" ] && EQUIV_E2E=12
   [ "$EQUIV_BENCH" = "-1" ] && EQUIV_BENCH=4
@@ -250,10 +183,8 @@ if [ "$FIXEDPOINT" = "1" ] && [ -z "$CACHE_DIR_ARG" ] && [ "$NO_CACHE" = "0" ]; 
 fi
 [ "$NO_CACHE" = "1" ] && CACHE_DIR_ARG=
 
-# ---------- 环境净化（确定性契约 §3）：清空继承的 PYADAMAS_* ----------
-# 这些开关会改 codegen/缓存键（实测 PYADAMAS_NO_RA=1 即改 asm 28 行）。
-# 本脚本需要设置的开关全部在**单条命令**里显式前缀（如 PYADAMAS_CACHE_DIR=...），
-# 不污染全局；记录被清掉的变量名进 meta，便于复现/追责。
+# Clear inherited PYADAMAS_* so caller flags cannot alter codegen or cache keys.
+# Commands set required toggles explicitly per invocation and log cleared names.
 ENV_UNSET=""
 for v in $(compgen -e); do
   case "$v" in
@@ -263,7 +194,7 @@ done
 export LC_ALL=C
 export TZ=UTC
 
-# ---------- 前置检查 ----------
+# Preconditions.
 for tool in cc as python3 sha256sum diff cmp wc cut head grep readlink; do
   command -v "$tool" > /dev/null 2>&1 || die "missing required tool: $tool"
 done
@@ -275,21 +206,15 @@ if [ "$FP_AS" = clang ]; then
   fi
 fi
 
-# Never discover a compiler through another worktree or an old C++ build.
+# Never discover a compiler through another worktree or an old build.
 STAGE0=${STAGE0:-"$ROOT/build/native/pyadamas"}
 [ -x "$STAGE0" ] || die "build the native compiler first or specify --stage0: $STAGE0"
 case "$STAGE0" in
   /*) ;;
   *) STAGE0=$(cd "$(dirname "$STAGE0")" && pwd)/$(basename "$STAGE0") ;;
 esac
-# 发现的 stage0 cwd 依赖（见 docs/arch/94-r40-stage2-prep.md §9.6）：stage0 的
-# .pysig 查找仍走 cpp-final:src/cimport/native_sigs_parse.cpp 的
-#   #ifndef PYADAMAS_STDLIB_DIR -> #define "stdlib"   （相对 cwd）
-# 回退（R38b 把该宏收进生成 TU 时漏了这个 TU）。于是从仓库外 cwd 调用 stage0 编译
-# `import time` 会 fail-closed（time.perf_counter 缺失），从"恰好带旧 stdlib/sigs 的
-# 目录"调用则可能静默改变类型检查/产物。harness 的所有 stage0 调用固定 cd 到 $ROOT，
-# 使「同一输入 ⇒ 同一产物」不依赖调用者的 cwd（根因修复属 src/，需另轮 T1/full 闸门）。
-stage0_run() { # 参数原样传给 stage0（在 $ROOT 下执行）
+# Run seed compiler invocations from $ROOT so relative stdlib/sigs lookup is deterministic.
+stage0_run() {
   if [ "$FP_AS" = clang ] && [ "$1" = build ] && [ "$CODEGEN_JOBS" -gt 1 ]; then
     ( cd "$ROOT" && PYADAMAS_CC=clang PYADAMAS_AS="python3 bootstrap/span_assembler.py --jobs $CODEGEN_JOBS" "$STAGE0" "$@" )
   elif [ "$FP_AS" = clang ] && [ "$1" = build ]; then
@@ -301,10 +226,9 @@ stage0_run() { # 参数原样传给 stage0（在 $ROOT 下执行）
 if [ -z "$RT_O" ]; then RT_O=$(dirname "$STAGE0")/rt.o; fi
 [ -f "$RT_O" ] || die "stage0 runtime object not found: $RT_O（用 --rt-o 指定）"
 
-# ---------- 工作目录 ----------
 if [ "$WORK_GIVEN" = "0" ]; then
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-fp2.XXXXXX") || die "mktemp failed"
-  # 失败保留（--keep-on-fail，--fixedpoint 默认开）：诊断 P1/P2 首差/行为差异时需要 work。
+    # Keep work dir on failure when requested for diff diagnostics.
   cleanup_work() {
     local rc=$?
     guard_wait || :
@@ -323,8 +247,7 @@ else
   else
     mkdir -p "$WORK" || die "cannot create work dir: $WORK"
   fi
-  # 源路径契约（§9）：work 规范成绝对路径。P1/P2 都编译 $SRC，同一路径即可比；
-  # 跨运行对比归档 P1 时必须固定同一个绝对 --work（默认 mktemp 每次不同）。
+    # Normalize work dir to an absolute path so both generations compile the same $SRC.
   case "$WORK" in
     /*) ;;
     *) WORK=$(cd "$WORK" && pwd) || die "cannot resolve work dir to absolute path: $WORK" ;;
@@ -355,13 +278,8 @@ if [ "$FIXEDPOINT" = "1" ]; then
 fi
 say ""
 
-# ----------指纹缓存目录（--fixedpoint 用）----------
-# 缓存两类东西：
-#   1) L5 拼合件：键 = selfhost/ 编译器源码 sha（+ tools/selfhost_splice.py sha）；
-#      命中则跳过 selfhost_splice gen（实测 ~10s）；
-#   2) verified 结论：键 = stage0/rt.o/L5/mode/链接工具链/等价套件参数；
-#      命中则整条链跳过（~1s），未命中才真正构建/发射。
-# 缓存只复用「已验证」结论，不缓存失败（失败必须每次可见、可复现）。
+# Cache L5 splice outputs by source digest and verified verdicts by full input digest.
+# Failures are never cached.
 CACHE_DIR=
 if [ -n "$CACHE_DIR_ARG" ]; then
   mkdir -p "$CACHE_DIR_ARG" || die "cannot create cache dir: $CACHE_DIR_ARG"
@@ -381,14 +299,9 @@ if [ -n "$INJECT_DIFF" ]; then
   meta inject.mode "$INJECT_DIFF"
 fi
 
-# L5 拼合件（--fixedpoint 缺省输入）：fixed-point 的口径是**整个自举编译器**的 L5
-# 拼合件（前端 lexer/parser/desugar + typecheck + lower/asm 段 + pa_compiler），由
-# tools/selfhost_splice.py gen 生成（含拆分边界去重/重名校验）。[1/8] 的默认文件
-# 列表是固定点达成前的子集（不含 typecheck/lexer/desugar），不能用于闸门判据。
+# Generate or reuse the full compiler splice from tools/selfhost_manifest.py.
 l5_source_fingerprint() {
-  # 旧口径只哈希前的文件名，拆段后（lower_mod/lower_op/parser_parse…）
-  # 的改动不会改变指纹 → --fixedpoint 会错误 cache hit。现改为从 manifest 的
-  # COMPILER_GROUPS 全量枚举 L5 输入段（唯一拼接来源），并纳入 manifest/splice 自身。
+    # Hash all L5 inputs from manifest COMPILER_GROUPS plus manifest and splice itself.
   local f files
   files=$(python3 -c "
 import sys
@@ -408,8 +321,7 @@ for g in m.COMPILER_GROUPS:
     done
   } | sha256sum | cut -d' ' -f1
 }
-# fixed-point 结论缓存键：任何会改变 P1/P2/链/等价套件结果的输入变化都必须改变指纹。
-# 注意 harness_sha 包含本脚本自身（改判据/阈值/等价实现即失效重跑）。
+# Include this harness script digest so criteria changes invalidate cached verdicts.
 fixedpoint_fingerprint() {
   {
     echo "schema=r48-fixedpoint-2"
@@ -524,10 +436,7 @@ meta assembly_driver "$FP_AS"
 meta smoke_case "$SMOKE_CASE"
 meta selftest "$SELFTEST"
 
-# ---------- 共用小工具 ----------
-# 固定路径 as+cc：同一套中间路径在 stage2/stage3 间复用，使二进制可比。
-# 注意：不能直接 cc 编译 .s —— gcc 驱动会生成随机临时 .o 名，ld 把它写进 .symtab（实测），
-# 导致同一份 .s 两次链接出的二进制不同；先用 as -o 固定路径再 cc 链接即可消除。
+# Assemble to a fixed .o path before linking so gcc temp names do not enter .symtab.
 ASSEMBLE_ERR=0
 LINK_ERR=0
 assemble_and_link() {
@@ -548,9 +457,8 @@ assemble_and_link() {
   return 0
 }
 
-# 状态机：接受两种自洽状态——(rc=0 且产出非空 asm) 或 (rc=2 且 0 字节产物 = fail-closed)。
-# 其它（崩溃 / rc=2 却写了半成品 / rc=0 空文件）一律“不自洽”。
-classify_state() { # rc asm_path -> accepted|blocked|broken
+# Accept only rc=0 with non-empty asm, or rc=2 with an empty file (fail-closed).
+classify_state() {
   local rc=$1 f=$2 bytes=0 state=broken
   [ -f "$f" ] && bytes=$(wc -c < "$f")
   if [ "$rc" = "0" ] && [ "$bytes" -gt 0 ]; then state=accepted
@@ -558,13 +466,10 @@ classify_state() { # rc asm_path -> accepted|blocked|broken
   fi
   echo "$state"
 }
-# ----------行为等价回归（stage2 vs stage1，stdout+rc）----------
-# 主口径 P1==P2 只证明两代编译器在**编译器源码**上一致；行为等价再验：
-# stage2（自举产物）作为日常编译器编译语料/基准时，产物程序 stdout+rc 与 stage1 一致。
-# 同一输入、同一 mode、同一 (as+cc+rt.o) 链接链；输入路径逐字节相同（两代都读同一个 src）。
+# Behavioral equivalence: compare stdout and exit code of gen-1 vs gen-2 outputs.
 EQUIV_TIMEOUT=${EQUIV_TIMEOUT:-120}
 RC_STATE=; RC_RC1=; RC_RC2=; RC_OUT_EQ=0; RC_RC_EQ=0; RC_ERR=
-behavior_cmp() { # asm1 asm2 -> RC_STATE=equal|link_s1|link_s2|out_diff|rc_diff
+behavior_cmp() {
   local asm1=$1 asm2=$2
   RC_STATE=skip; RC_RC1=; RC_RC2=; RC_OUT_EQ=0; RC_RC_EQ=0; RC_ERR=
   mkdir -p "$WORK/run" || { RC_STATE=broken; RC_ERR="cannot create $WORK/run"; return 0; }
@@ -588,7 +493,7 @@ behavior_cmp() { # asm1 asm2 -> RC_STATE=equal|link_s1|link_s2|out_diff|rc_diff
   return 0
 }
 equiv_row() { printf '%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$1" "$TAB" "$2" "$TAB" "$3" "$TAB" "$4" "$TAB" "$5" "$TAB" "$6" "$TAB" "$7" >> "$RESULTS/equiv.tsv"; }
-equiv_entry() { # kind name src：stage1/stage2 各编译一次 → 链接运行 → 比较 stdout+rc
+equiv_entry() {
   local kind=$1 name=$2 src=$3 r1 r2 asm_eq=0 state
   EQ_TOTAL=$((EQ_TOTAL + 1))
   rm -f "$GEN/eq1.s" "$GEN/eq2.s"
@@ -668,15 +573,8 @@ equiv_submit() {
   if [ "${#EQ_PIDS[@]}" -ge "$EQ_JOBS" ]; then equiv_flush; fi
 }
 
-# 差异定位（asm 级）：首差行 / 所在 section 与函数 / diff 行数 / 是否仅路径相关。
-#
-# （docs/arch/94-r40-stage2-prep.md §9）：path_only 不再用「路径串是否出现在差异行
-# ±4 窗口」的启发式 —— .Lstr 串块里 hash/长度 .quad 行离 .ascii 路径行可能超过 4 行，
-# 同长路径恰好 5 个位置（10 行）时会误判。改为**字符串池感知归一化**：把源路径字面量
-# 相关行替换成占位符后重比，归一化全等 ⇔ 差异仅由源路径引起。非路径 .ascii/.quad
-# 一律不动，因此真差异不会被吞（selftest T7 守这条）。口径：diff_lines 按「行位置」
-# 计（两侧合计=2 倍），不是 diff 输出行数。
-locate_diff() { # a b out.json
+# Locate first asm diff and classify whether diffs come solely from the source path.
+locate_diff() {
   python3 - "$1" "$2" "$3" "$SRC" <<'PY'
 import json
 import re
@@ -701,9 +599,8 @@ def ascii_content(line):
 
 
 def path_like(raw):
-    # 只认「源文件绝对路径」形态：以 / 开头、含目录分隔、扩展名为源文件扩展名；
-    # 或恰好等于本次编译的源路径实参。用户普通字符串（如 "/etc/passwd" 无 .py）
-    # 与 .py 字面量（如 ".py"、"a.py" 非绝对路径）都不归一化，避免掩盖真差异。
+        # Match only absolute source file paths (or the compiled source arg) so ordinary
+        # strings and relative literals are never masked as path-only diffs.
     if raw is None:
         return False
     if raw == src:
@@ -714,10 +611,7 @@ def path_like(raw):
 
 
 def mark_path_lines(lines):
-    # 返回 {行号: 归一化后的行文本}，只标源路径字面量相关行：
-    #   * 字符串池路径串块：.LstrN: 之后、.LstrN_c 之前的数值 .quad（pub/bytes/hash）
-    #     与 .ascii 内容（路径长度不同时 pub/bytes 也不同，必须一起归一化）
-    #   * .Ldbfile: .asciz "<path>" 与 .file 1 "<path>"
+        # Return {line_index: normalized_line} for source-path pool entries, .Ldbfile, and .file 1.
     marks = {}
     n = len(lines)
     i = 0
@@ -835,7 +729,7 @@ print('  path_only=%s path_lines=%d nonpath_lines=%d path_blocks=%d/%d'
          doc['path_marks_a'], doc['path_marks_b']))
 PY
 }
-json_summary() { # exit_code
+json_summary() {
   python3 - "$RESULTS" "$JSON_PATH" "$1" <<'PY'
 import json
 import os
@@ -904,16 +798,7 @@ if verdict:
 PY
 }
 
-# ==========================================================================
-# --selftest：只验证 harness 机制（不产生 fixed-point 证据）
-#   T1 asm 确定性（同二进制两次发射）
-#   T2 固定路径 as+cc 链接确定性（消除 cc 临时名随机性）
-#   T3 差异定位器（注入一行差异，必须定位到该行）
-#   T4 状态机（accepted / blocked / broken 三态判定）
-#   T5 定点比较成功路径（P1==P2 判 equal；注入差异判 differ）
-# T6 源路径契约前提（同内容异路径 → 差异仅路径相关；）
-# T7 path_only 分类器安全（真差异不得被路径归一化掩盖；）
-# ==========================================================================
+# --selftest: verify harness checks only (does not produce fixed-point evidence).
 run_selftest() {
   local st=$WORK/selftest fails=0
   mkdir -p "$st"
@@ -924,7 +809,7 @@ run_selftest() {
   printf 'id%sstate%sevidence\n' "$TAB" "$TAB" > "$RESULTS/selftest.tsv"
   selftest_row() { printf '%s%s%s%s%s\n' "$1" "$TAB" "$2" "$TAB" "$3" >> "$RESULTS/selftest.tsv"; }
 
-  # T1: 同二进制、不同缓存根两次发射 asm 必须逐字节相同
+    # T1: two emissions from the same binary with isolated caches match byte-for-byte.
   rm -rf "$WORK/cache/st-a" "$WORK/cache/st-b"
   PYADAMAS_CACHE_DIR=$WORK/cache/st-a stage0_run asm -O2 "$probe" > "$st/a.s" 2> "$st/a.err"
   local rc_a=$?
@@ -937,7 +822,7 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  # T2: 固定路径 as+cc 链接两次，二进制必须逐字节相同
+    # T2: fixed-path assemble+link produces byte-identical binaries twice.
   if assemble_and_link "$st/a.s" "$st/b1.bin"; then
     as_sha1=$("$st/b1.bin" > /dev/null 2>&1; sha_of "$st/b1.bin")
     if assemble_and_link "$st/a.s" "$st/b2.bin"; then
@@ -956,7 +841,7 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  # T3: 差异定位器——在第 30 行注入一行差异，必须报 first_diff_line=30
+    # T3: diff locator reports an injected line-30 difference.
   local total_lines
   total_lines=$(wc -l < "$st/a.s")
   if [ "$total_lines" -ge 40 ]; then
@@ -977,7 +862,7 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  # T4: 状态机
+    # T4: state classifier.
   local s_ok s_block s_broken1 s_broken2
   s_ok=$(classify_state 0 "$st/a.s")
   s_block=$(classify_state 2 "$st/does-not-exist.s")
@@ -991,7 +876,7 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  # T5: 定点比较成功/失败路径
+    # T5: fixed-point comparison accept/reject paths.
   cp "$st/a.s" "$st/p1.s"
   cp "$st/a.s" "$st/p2.s"
   if cmp -s "$st/p1.s" "$st/p2.s"; then
@@ -1006,9 +891,7 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  # T6（源路径契约）：同一份源码放到**另一个路径** → asm 必须有差异，且差异
-  #     全部是路径相关行（path_only=true）。异长路径还会多出 .quad pub/bytes 两个位置，
-  #     用来覆盖「路径长度不同」的归一化分支。
+    # T6: identical source at a different absolute path yields path_only=true.
   local alt_dir=$st/alt_path_dir
   mkdir -p "$alt_dir"
   cp "$probe" "$alt_dir/probe.py"
@@ -1028,8 +911,7 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  # T7（分类器安全）：「异路径差异」再叠一处**非路径**差异 → path_only 必须为
-  #     false（路径归一化不得把真差异一起抹掉），且 non_path_diff_lines>=1。
+    # T7: adding a non-path diff must yield path_only=false.
   local mix_diff=-1 mix_only=false mix_nonpath=-1
   if [ -s "$st/alt.s" ]; then
     awk 'NR==3 {print "# SELFTEST-MUTATED-LINE"; next} {print}' "$st/alt.s" > "$st/alt_mut.s"
@@ -1064,13 +946,11 @@ if [ "$SELFTEST" = "1" ]; then
   run_selftest
 fi
 
-# ==========================================================================
-# [1/8] 拼接编译器源码（显式文件列表；同 bootstrap_fixedpoint.sh 的口径）
-# ==========================================================================
+# [1/8] Splice compiler sources in manifest order.
 say "[1/8] amalgamate compiler source -> $SRC"
 STAGE_T0=$(now_ns)
 printf 'file%slines%sbytes%ssha256\n' "$TAB" "$TAB" "$TAB" > "$RESULTS/amalgam.tsv"
-add_src_row() { # path [trim]
+add_src_row() {
   local p=$1 lines bytes
   lines=$(wc -l < "$p")
   bytes=$(wc -c < "$p")
@@ -1088,7 +968,7 @@ if [ -n "$AMALGAM" ]; then
   meta amalgam.prebuilt 1
   meta amalgam.source_path "$AMALGAM"
 else
-  # 拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+    # Single source of truth for splice order (explicit file list, no globs).
   MAN_EXTRA=()
   for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && MAN_EXTRA+=(--extra-src "$e"); done
   python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler \
@@ -1108,12 +988,9 @@ meta amalgam.lines "$AMALG_LINES"
 meta amalgam.bytes "$AMALG_BYTES"
 meta amalgam.sha256 "$AMALG_SHA"
 meta amalgam.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
-# 源路径契约（docs/arch/94-r40-stage2-prep.md §9）：P1 与 P2 必须是**同一路径的
-# 同一份内容**编译出来的，否则 asm 里内嵌的源路径（__file__/.Ldbfile/.file/hash）
-# 本身就造成差异，fixed-point 判据失效。构造保证是「两代都用 $SRC」；这个 guard 再
-# 加一层运行时校验：两代之间 amalgam 内容（sha）不得变化。
+# Ensure the amalgam source content does not change between generations.
 SRC_REAL=$(readlink -f "$SRC" 2>/dev/null || echo "$SRC")
-amalgam_guard() { # when
+amalgam_guard() {
   local now
   now=$(sha_of "$SRC")
   [ "$(sha_of "$AMALG_DIR/_pa_jobs.cpya")" = "$JOBS_ABI_SHA" ] || failrun "process declarations changed"
@@ -1121,16 +998,13 @@ amalgam_guard() { # when
     failrun "源路径契约破坏：amalgam 内容在 $1 期间改变（$AMALG_SHA -> $now）：P1/P2 不再可比"
   fi
 }
-# ----------指纹缓存：整链 verified 结论 ----------
-# 只缓存「verified」：失败必须每次重跑可见（不缓存失败，避免掩盖）；--no-cache 强制重跑。
-# 缓存命中时把上次的完整 JSON 复制到 --json 路径并打印摘要（~1s）。
+# Reuse cached verified verdicts only; never read cache during --inject-diff.
 FP_CACHE_FILE=
 if [ "$STANDALONE" = 1 ]; then
   STANDALONE_FP=$(python3 "$ROOT/tools/selfhost_standalone.py" --fingerprint) || failrun "standalone fingerprint failed"
   [ -n "$STANDALONE_FP" ] || failrun "empty standalone fingerprint"
   meta standalone.fingerprint "$STANDALONE_FP"
 fi
-# 注入自测永不读缓存（否则会被历史的 verified 命中掩盖，失败路径测不出来）。
 if [ -n "$CACHE_DIR" ] && [ -z "$INJECT_DIFF" ]; then
   FP_FP=$(fixedpoint_fingerprint)
   FP_CACHE_FILE=$CACHE_DIR/verdict-$FP_FP.json
@@ -1178,9 +1052,7 @@ PY
   fi
 fi
 say ""
-# ==========================================================================
-# [2/8] stage1 = stage0(pa 编译器源码)；同路径冷重建确定性
-# ==========================================================================
+# [2/8] Build gen-1 compiler and verify cold rebuild determinism when requested.
 say "[2/8] stage1 = stage0 build $OLEVEL <amalgam>"
 STAGE_T0=$(now_ns)
 S1=$BIN_DIR/stage1
@@ -1197,11 +1069,11 @@ S1_BYTES=$(wc -c < "$BIN_DIR/stage1")
 S1_SHA=$(sha_of "$BIN_DIR/stage1")
 say "      stage1: ${S1_BYTES}B sha256=${S1_SHA:0:16}... build=$(( (B1 - B0) / 1000000 ))ms"
 if [ "$FIXEDPOINT" = "1" ]; then
-  # 轻量闸门：跳过同路径冷重建（~6s）。确定性复跑由完整模式 / T5/发布闸门负责。
+    # Skip cold rebuild in lightweight gate mode.
   S1_REBUILD_SHA=; S1_DET=-1
   say "      rebuild: skipped（--fixedpoint 轻量：确定性复跑见完整模式/T5）"
 else
-  # 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
+    # Cold rebuild at the same path must produce byte-identical output.
   rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
   B2=$(now_ns)
   PYADAMAS_PARALLEL_PARSE=1 PYADAMAS_PARALLEL_LOWER=1 PYADAMAS_CODEGEN_JOBS="$CODEGEN_JOBS" PYADAMAS_CODEGEN_TRACE=1 PYADAMAS_GC_THRESHOLD_MB="$SELF_GC_MB" PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
@@ -1226,9 +1098,7 @@ if [ "$STANDALONE" = 1 ]; then
 fi
 say ""
 
-# ==========================================================================
-# [3/8] stage1 功能冒烟（证明 stage1 二进制可用；失败 = harness/构建问题而非子集缺口）
-# ==========================================================================
+# [3/8] Smoke-test gen-1 compiler.
 say "[3/8] stage1 smoke: compile+link+run $SMOKE_CASE"
 STAGE_T0=$(now_ns)
 SMOKE_MODE="$MODE"
@@ -1237,7 +1107,7 @@ SMOKE_MODE_FLAG=1
 SMOKE_RC=$?
 SMOKE_STATE=$(classify_state "$SMOKE_RC" "$GEN/s1_smoke.s")
 if [ "$SMOKE_STATE" != "accepted" ]; then
-  # 冒烟用例在所选 mode 下被拒时回退 native（native 子集是+ 的既有能力）
+    # Fall back to native mode if the smoke case is rejected under the selected mode.
   "$S1" "$SMOKE_CASE" "$GEN/s1_smoke.s" 2> "$WORK/s1_smoke.err"
   SMOKE_RC=$?
   SMOKE_STATE=$(classify_state "$SMOKE_RC" "$GEN/s1_smoke.s")
@@ -1264,32 +1134,21 @@ meta s1_smoke.rc "$SMOKE_RUN_RC"
 meta s1_smoke.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
 
-# ==========================================================================
-# [3.5/8] 源路径契约探针：P1==P2 的**先决条件**
-# ==========================================================================
-# 契约（docs/arch/94-r40-stage2-prep.md §9）：P1 与 P2 必须由**同一绝对源路径**的
-# 同一份内容编译。源路径是产物真实输入（实测 L5 asm 1,445,582 行中）：
-#   * __file__ 全局 → .Lstr 串块（.ascii 路径 + 2 个编译期 FNV hash .quad）；
-#   * 调试表 → .Ldbfile: .asciz "<path>" 与 .file 1 "<path>"（traceback 用）。
-# 同内容异路径 = 5 个行位置不同（路径等长；diff 输出 10 行）/ 7 个位置（长度不同）。
-# 本步骤把「这台 pa 编译器」上的路径行为实测进 JSON（不改变固定点判据本身）：
-#   * 同路径两次发射必须逐字节相同（不确定性下限，硬失败）；
-#   * 同内容另起路径 → 差异必须全部是路径相关行（path_only），否则记录
-#     premise_ok=0 并 WARN —— 说明路径还影响别的产物位（新风险，需复查）。
+# [3.5/8] Source-path contract probe (same-path determinism and path-only alt-path diff).
 say "[3.5/8] path contract probe（同内容异路径 → 仅路径行差异；P1/P2 必须同绝对路径）"
 STAGE_T0=$(now_ns)
 PROBE_PATH_DIR=$WORK/pathprobe
 mkdir -p "$PROBE_PATH_DIR" || failrun "cannot create path probe dir"
 PROBE_ALT=$PROBE_PATH_DIR/$(basename "$SMOKE_CASE")
 cp "$SMOKE_CASE" "$PROBE_ALT" || failrun "cannot copy smoke case to alt path"
-smoke_emit() { # src out（与 [3/8] 冒烟完全相同的 mode 语义）
+smoke_emit() {
   if [ "$SMOKE_MODE_FLAG" = "1" ]; then
     "$S1" "$1" "$2" "--mode=$SMOKE_MODE" 2> "$GEN/pathprobe.err"
   else
     "$S1" "$1" "$2" 2> "$GEN/pathprobe.err"
   fi
 }
-# (1) 同路径两次发射：必须逐字节相同
+# Same path twice must be byte-identical.
 smoke_emit "$SMOKE_CASE" "$GEN/path_same.s"
 PC_SAME_RC=$?
 PC_SAME_EQ=0
@@ -1297,7 +1156,7 @@ if [ "$PC_SAME_RC" = "0" ] && cmp -s "$GEN/s1_smoke.s" "$GEN/path_same.s"; then 
 if [ "$PC_SAME_EQ" != "1" ]; then
   failrun "path contract: 同路径两次发射不同（rc=$PC_SAME_RC）—— 连不确定性下限都不满足"
 fi
-# (2) 同内容、另起路径：差异必须全部是路径相关行
+# Same content at a different path must differ only on path lines.
 smoke_emit "$PROBE_ALT" "$GEN/path_alt.s"
 PC_ALT_RC=$?
 PC_ALT_DIFF=0; PC_ALT_ONLY=0; PC_ALT_NONPATH=0; PC_ALT_MARKS=0
@@ -1323,7 +1182,6 @@ meta path_contract.mode "same-absolute-path"
 meta path_contract.src_path "$SRC"
 meta path_contract.src_realpath "$SRC_REAL"
 meta path_contract.src_sha256 "$AMALG_SHA"
-# 默认 --work 是 mktemp：跨运行复现（归档 P1 vs 新跑 P1）需要固定 --work 绝对路径。
 meta path_contract.cross_run_requires_fixed_work "$([ "$WORK_GIVEN" = "1" ] && echo 0 || echo 1)"
 meta path_contract.smoke_path_literals "$PC_LITERALS"
 meta path_contract.same_path_emit_equal "$PC_SAME_EQ"
@@ -1336,13 +1194,11 @@ meta path_contract.premise_ok "$PC_PREMISE"
 meta path_contract.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
 
-# ==========================================================================
-# [4/8] stage1 自编译（P1 = stage1(编译器源码)）：readiness 判定
-# ==========================================================================
+# [4/8] Emit gen-1 compiler asm.
 say "[4/8] stage1 self-apply (mode=$MODE) -> P1"
 printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "id" "$TAB" "target" "$TAB" "mode" "$TAB" "rc" "$TAB" "asm_bytes" "$TAB" "deterministic" "$TAB" "state" "$TAB" "emit_ms" "$TAB" "first_error" > "$RESULTS/probes.tsv"
 PROBE_RC=0; PROBE_STATE=broken; PROBE_ERR=; PROBE_BYTES=0; PROBE_DET=0
-probe_emit() { # id mode out
+probe_emit() {
   local id=$1 md=$2 out=$3 t0 t1 rc bytes det=0 state err
   rm -f "$out" "$out.b"
   t0=$(now_ns)
@@ -1379,7 +1235,7 @@ if [ "$P1_STATE" = "accepted" ] && [ "$P1_DET" != "1" ] && [ "$FIXEDPOINT" = "0"
   failrun "stage1 自编译产物不确定：同一输入两次发射 asm 不同（fixed-point 前置失败）"
 fi
 if [ "$P1_STATE" = "accepted" ]; then
-  # 契约证据：P1 里源路径字面量出现次数（预期 3 = .Lstr ascii + .Ldbfile + .file）
+    # Expected source-path literal count: 3 (.Lstr ascii, .Ldbfile, .file).
   P1_LITERALS=$(grep -Fc "$SRC_REAL" "$P1" 2>/dev/null || true)
   [ -n "$P1_LITERALS" ] || P1_LITERALS=0
   meta path_contract.p1_path_literals "$P1_LITERALS"
@@ -1387,7 +1243,7 @@ fi
 if [ "$P1_STATE" = "blocked" ]; then
   NOT_READY=1
   say "      => BLOCKED：stage1 拒绝编译自身（rc=2、0 字节产物 = fail-closed）；stage2 不可达"
-  # 其它 mode 的探针仅用于诊断（谁最接近 L5）
+    # Probe other modes for diagnostics only.
   for md in native canonical auto; do
     [ "$md" = "$MODE" ] && continue
     probe_emit "self:$md" "$md" "$GEN/probe_$md.s"
@@ -1403,9 +1259,7 @@ meta s1_selfapply.first_error "$P1_ERR"
 meta readiness.ready "$([ "$NOT_READY" = "0" ] && echo 1 || echo 0)"
 meta readiness.blocker "$P1_ERR"
 say ""
-# ==========================================================================
-# [5/8] stage2 = as+cc(P1)：第二代编译器 + 冒烟（与 stage1 行为一致）
-# ==========================================================================
+# [5/8] Build and smoke-test gen-2 compiler.
 S2=$BIN_DIR/stage2
 P2=$GEN/P2.s
 STAGE3=$BIN_DIR/stage3
@@ -1425,7 +1279,7 @@ if [ "$NOT_READY" = "0" ]; then
   meta s2_build.sha256 "$S2_SHA"
   meta s2_build.usage_rc "$S2_USAGE_RC"
   meta s2_build.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
-  # stage2 冒烟：同一用例的 asm 必须与 stage1 逐字节相同（第二代语义未漂移的直接证据）
+    # Smoke-case asm emitted by gen-2 must match gen-1 byte-for-byte.
   if [ "$SMOKE_MODE" = "$MODE" ]; then
     "$S2" "$SMOKE_CASE" "$GEN/s2_smoke.s" "--mode=$MODE" 2> "$WORK/s2_smoke.err"
   else
@@ -1445,9 +1299,7 @@ if [ "$NOT_READY" = "0" ]; then
     failrun "stage2 冒烟失败：第二代编译器的产出于 stage1 不一致（先于 fixed-point 的更强失败）"
   fi
   say ""
-  # ========================================================================
-  # [6/8] stage2 自编译（P2 = stage2(编译器源码)）
-  # ========================================================================
+  # [6/8] Emit gen-2 compiler asm.
   say "[6/8] stage2 self-apply (mode=$MODE) -> P2"
   STAGE_T0=$(now_ns)
   amalgam_guard "[6/8] P2 前"
@@ -1482,13 +1334,9 @@ if [ "$NOT_READY" = "0" ]; then
     failrun "stage2 自编译失败（state=$P2_STATE rc=$P2_RC）：stage1 产物链接出的编译器无法编译编译器源码"
   fi
   say ""
-  # ========================================================================
-  # [7/8] fixed-point 对比：P1 vs P2（主口径）+ stage2 vs stage3（次口径）
-  # ========================================================================
+  # [7/8] Compare gen-1 vs gen-2 asm, and gen-2 vs gen-3 linked binaries.
   say "[7/8] fixed point: P1 vs P2 (asm, byte-identical)"
-  # 源路径契约的定义性检查：P1/P2 内嵌的源路径必须逐字节相同
-  # （.file 1 "<path>" 是调试表里的源路径；__file__ 串块与 .Ldbfile 同源）。
-  # 构造上两代都编译 $SRC，所以这条恒成立；一旦不同就是契约被破坏，直接失败。
+    # Embedded .file 1 source paths must match byte-for-byte.
   P1_EMB_SRC=$(grep -m1 -F '.file 1 "' "$P1" 2>/dev/null | sed 's/^[[:space:]]*\.file 1 "//; s/"$//')
   P2_EMB_SRC=$(grep -m1 -F '.file 1 "' "$P2" 2>/dev/null | sed 's/^[[:space:]]*\.file 1 "//; s/"$//')
   meta path_contract.p1_embedded_src "$P1_EMB_SRC"
@@ -1535,7 +1383,7 @@ if [ "$NOT_READY" = "0" ]; then
   meta fixedpoint.p1_p2_equal "$FP_EQ"
   fp_row P1 "$P1" "$(wc -l < "$P1")" "$(wc -c < "$P1")" "$(sha_of "$P1")" "$([ "$FP_EQ" = "1" ] && echo equal || echo differ)"
   fp_row P2 "$P2" "$(wc -l < "$P2")" "$(wc -c < "$P2")" "$(sha_of "$P2")" "$([ "$FP_EQ" = "1" ] && echo equal || echo differ)"
-  # 次口径：stage3 = as+cc(P2)，用与 stage2 相同的固定中间路径，比较二进制
+    # Link gen-3 with the same fixed intermediate path and compare binaries.
   STAGE_T0=$(now_ns)
   assemble_and_link "$P2" "$STAGE3" compiler || failrun "stage3 link failed (as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err"))"
   record_assembler s3_build "$GEN/as.err"
@@ -1558,9 +1406,7 @@ if [ "$NOT_READY" = "0" ]; then
     say "      WARN: asm 相同但二进制不同 —— 链接链不确定性（as/cc/ld 版本或中间路径）"
   fi
   say ""
-  # ========================================================================
-  # [8/8] 可选：差分语料（stage1 vs stage2 在同一输入上的 asm 对拍）
-  # ========================================================================
+  # [8/8] Optional corpus asm diff (gen-1 vs gen-2).
   if [ -n "$CORPUS_DIR" ]; then
     say "[8/8] corpus cross-check: $CORPUS_DIR (limit $CORPUS_LIMIT)"
     printf 'file%ss1_rc%ss2_rc%sasm_equal%srun_equal%srun_rc1%srun_rc2%sstate\n' "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/corpus.tsv"
@@ -1584,7 +1430,7 @@ if [ "$NOT_READY" = "0" ]; then
         if [ "$c1_rc" = "0" ] && [ "$c2_rc" = "0" ] && [ -s "$GEN/c1.s" ] && [ -s "$GEN/c2.s" ]; then
           CORPUS_COMPARED=$((CORPUS_COMPARED + 1))
           if cmp -s "$GEN/c1.s" "$GEN/c2.s"; then equal=1; state=equal; else state=differ; CORPUS_DIFF=$((CORPUS_DIFF + 1)); fi
-          # --equiv/--fixedpoint 时同一语料再验行为（stdout+rc）；asm 已不同的不再重复计。
+                    # Also verify runtime parity when equivalence checking is enabled.
           if [ "$EQUIV" = "1" ] && [ "$state" = "equal" ]; then
             behavior_cmp "$GEN/c1.s" "$GEN/c2.s"
             run_state=$RC_STATE; run_rc1=$RC_RC1; run_rc2=$RC_RC2
@@ -1606,9 +1452,7 @@ if [ "$NOT_READY" = "0" ]; then
     fi
     say ""
   fi
-  # ========================================================================
-  # [9/9] 行为等价回归：stage2 vs stage1 编译语料/基准 → 链接运行 → 比较 stdout+rc
-  # ========================================================================
+  # [9/9] Behavioral equivalence regression (gen-2 vs gen-1).
   if [ "$EQUIV" = "1" ]; then
     say "[9/9] 行为等价回归（stage1 vs stage2：stdout+rc；mode=$EQUIV_MODE；e2e≤$EQUIV_E2E，bench≤$EQUIV_BENCH）"
     printf 'kind%sname%sresult%sasm_equal%sout_equal%src_equal%sdetail\n' "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/equiv.tsv"
@@ -1619,7 +1463,7 @@ if [ "$NOT_READY" = "0" ]; then
       meta equiv.skipped 0
       guard_wait || failrun "standalone -O2 regression: $WORK/standalone.json"
       EQ_T0=$(now_ns)
-      # 9a) 自举 e2e 语料（tests/compiler/e2e_cases，pa 编译器子集；按上限等距抽样）
+            # 9a) Sampled e2e cases.
       if [ "$EQUIV_E2E" -gt 0 ] && [ -d "$ROOT/tests/compiler/e2e_cases" ]; then
         EQ_FILES=( "$ROOT"/tests/compiler/e2e_cases/*.py )
         if [ -e "${EQ_FILES[0]:-}" ]; then
@@ -1635,17 +1479,14 @@ if [ "$NOT_READY" = "0" ]; then
           done
         fi
       fi
-      # 9b) 12 基准抽样（pa 编译器只支持子集：原生拒绝必须再经种子及两代一致性检查）
+            # 9b) Sampled benchmark cases (compilable subset ordered first).
       if [ "$EQUIV_BENCH" -gt 0 ]; then
-        # 顺序 = 轻量抽样优先级：pa 子集内可编译的 4 个基准排前 → --fixedpoint 默认 4/12
-        # 抽样即可覆盖全部「可编译」基准；T5 --full-equiv 仍是 12 个逐个尝试（不支持的 skip）。
         EQ_BENCH=(collatz fib mandelbrot sieve binary_trees fannkuch fasta matmul nbody nqueens spectral_norm wordfreq)
         EQ_TOTAL_FILES=${#EQ_BENCH[@]}
         EQ_LIMIT=$EQUIV_BENCH
         [ "$EQ_LIMIT" -gt "$EQ_TOTAL_FILES" ] && EQ_LIMIT=$EQ_TOTAL_FILES
         EQ_K=0
         while [ "$EQ_K" -lt "$EQ_LIMIT" ]; do
-          # 轻量抽样取列表前 N（列表已按「可编译优先」排序）；全量 N=12 即逐个尝试。
           EQ_IDX=$EQ_K
           EQ_N=${EQ_BENCH[$EQ_IDX]}
           EQ_F=$ROOT/bench/compare/$EQ_N.py
@@ -1666,9 +1507,7 @@ if [ "$NOT_READY" = "0" ]; then
     say ""
   fi
 fi
-# ==========================================================================
-# 汇总 verdict + JSON
-# ==========================================================================
+# Summary verdict and JSON output.
 if [ "$STANDALONE" = 1 ]; then
   guard_wait || failrun "standalone -O2 regression: $WORK/standalone.json"
   meta standalone.verified 1
@@ -1677,7 +1516,7 @@ RESULT=failed
 EXIT_CODE=1
 if [ "$NOT_READY" = "1" ]; then
   RESULT=not_ready
-  # 闸门模式下「未就绪」= 回归（fixed point 已在达成，自举源码/工具链改动破坏它必须红）。
+    # Gate mode treats not-ready as a regression.
   if [ "$FIXEDPOINT" = "1" ]; then EXIT_CODE=1; else EXIT_CODE=3; fi
 elif [ "$FP_EQ" = "0" ]; then
   RESULT=asm_mismatch
@@ -1750,7 +1589,7 @@ if [ "$EXIT_CODE" = "3" ] && [ "$EXPECT_NOT_READY" = "1" ]; then
   exit 0
 fi
 json_summary "$EXIT_CODE"
-# 只缓存 verified（失败必每次重跑可见）；注入自测永不写缓存。
+# Cache verified verdicts only; never write cache during --inject-diff.
 if [ "$EXIT_CODE" = "0" ] && [ -n "$CACHE_DIR" ] && [ -z "$INJECT_DIFF" ]; then
   cp "$JSON_PATH" "$FP_CACHE_FILE.tmp.$$" && mv "$FP_CACHE_FILE.tmp.$$" "$FP_CACHE_FILE"     && say "cache: 写入 $FP_CACHE_FILE（同指纹下次 ~1s 复用；--no-cache 强制重跑）"
 fi

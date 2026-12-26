@@ -1,27 +1,33 @@
-"""io —— 内存文本/二进制流（P4 块2，纯 pyadamas 源码）。
+"""In-memory text and binary streams.
 
-StringIO/BytesIO 实现 file 协议面（read/readline/readlines/write/
-writelines/seek/tell/truncate/flush/close/getvalue + closed 属性 +
-with 协议）。门控 PYADAMAS_LANG_GAPS=1 时 file 标注收 FileLike
-（有 read/write 方法面的类实例），csv.writer/reader 等经运行期
-pa_filelike_* 分派直接收 StringIO/BytesIO。
+StringIO and BytesIO implement the file protocol surface (read, readline,
+readlines, write, writelines, seek, tell, truncate, flush, close, getvalue, the
+closed attribute and the context manager protocol) with CPython's sizes and
+whence values. The module also exports SEEK_SET/SEEK_CUR/SEEK_END,
+DEFAULT_BUFFER_SIZE and UnsupportedOperation. With PYADAMAS_LANG_GAPS=1 the
+file annotation accepts FileLike (any class with read/write methods), so
+csv.reader and csv.writer reach StringIO/BytesIO directly through the runtime
+pa_filelike_* dispatch. fileno() raises UnsupportedOperation and isatty()
+returns False. BytesIO.seek accepts nonzero relative offsets like CPython
+binary streams, while StringIO rejects nonzero cur/end-relative seeks like
+CPython text streams.
 
-补充导出：SEEK_SET/SEEK_CUR/SEEK_END、DEFAULT_BUFFER_SIZE、
-UnsupportedOperation（StringIO/BytesIO 的 fileno() 抛它，isatty() 返回
-False）。BytesIO 的 seek 允许非零相对偏移（与 CPython 二进制流一致）；
-StringIO 仍按 CPython 文本内存流口径拒绝非零 cur/end 相对寻址。
-
-语义边界（轻量标尺）：
-- pa 的 str/bytes 是不可变码点序列：write 用切片拼接重建缓冲，
-  O(n) 每次写入（CPython 是摊销 O(1)）；功能口径一致。
-- bytes 与 str 共用运行期表示，但类型检查器会拦：BytesIO.write(str)
-  在 PA 是编译期错误（expected bytes, got str），CPython 是运行期
-  TypeError；两者都不接受，只是报错时机不同。
-- 不支持 detach/getbuffer/readinto（pa 没有可写缓冲原语）。
-- truncate(size) 用内部哨兵默认值区分「省略」与「显式负参」：
-  truncate() 用当前 pos、truncate(-1) 抛 ValueError（同 CPython）。
-- newline 参数不做翻译（StringIO 默认 newline="\n" 口径：写入原样，
-  读取按 \n 分行；CPython 的 \r\n 翻译不做）。
+Known limits of the pyadamas representation:
+- str and bytes are immutable code-point sequences, so write() rebuilds the
+  buffer by slicing: O(n) per call where CPython amortizes to O(1). The
+  functional contract is identical.
+- bytes and str share a runtime representation, but the type checker catches a
+  mix: BytesIO.write(str) is a compile-time error (expected bytes, got str)
+  where CPython raises TypeError at run time. Neither accepts the call, only
+  the error timing differs.
+- detach/getbuffer/readinto are not supported (pa has no writable buffer
+  primitive).
+- truncate(size) uses an internal sentinel default to distinguish an omitted
+  size from an explicit negative one: truncate() uses the current pos and
+  truncate(-1) raises ValueError, as in CPython.
+- The newline argument performs no translation: StringIO always behaves like
+  newline="\\n", writing verbatim and splitting reads on \\n. CPython's \\r\\n
+  translation is not implemented.
 """
 
 
@@ -36,7 +42,11 @@ class UnsupportedOperation(OSError, ValueError):
 
 
 class StringIO:
-    """文本内存流。初始值可选；write 从当前 pos 覆盖/追加。"""
+    """In-memory text stream.
+
+    The initial value is optional; write overwrites or appends from the current
+    pos.
+    """
 
     _buf: str
     _pos: int
@@ -67,22 +77,13 @@ class StringIO:
         self._pos = end
         return s
 
-    # 0.952：**迭代**（`for line in io.StringIO(text)`）。
+    # Iterator protocol (CPython's IOBase shape): __iter__ returns self and
+    # __next__ is readline, with an empty string ending the iteration.
     #
-    # CPython 的 IOBase 用「`__iter__` 返回 self + `__next__` = readline」的经典迭代器
-    # 协议，而 PyAdamas 的降级层目前只支持「`__iter__` 返回内建容器或生成器」
-    # （返回 self 会被 stmt_for.cpp 的类分支拒绝，见 docs/archive/next-round-plan.md §2.7
-    # 的方案 A 施工图）。
-    #
-    # 所以这里写成**生成器方法**：语义等价（逐行产出、读完即止），今天就能工作。
-    # 代价是 `iter(sio)` 返回生成器对象而不是 sio 本身（`iter(x) is x` 不成立），
-    # 等方案 A 落地后可切回返回 self 的版本。
-    # 0.952：迭代器协议（CPython 的 IOBase 形状）——`__iter__` 返回 self、
-    # `__next__` = readline（空串表示结束）。
-    #
-    # 0.952 之前降级层只支持「`__iter__` 返回内建容器/生成器」，所以这里曾写成
-    # 生成器方法止损；用户类迭代器协议（`lower_for_iter_class`）落地后改回正统形态，
-    # 这样 `iter(sio) is sio` 也成立。
+    # Older lowering layers accepted only "__iter__ returns a builtin container
+    # or a generator", so this was once written as a generator method; user
+    # class iterators work now, so returning self restores the standard form
+    # and makes `iter(sio) is sio` hold.
     def __iter__(self):
         return self
 
@@ -149,8 +150,8 @@ class StringIO:
 
     def seek(self, offset: int, whence: int = 0) -> int:
         self._check()
-        # CPython StringIO/BytesIO 口径：whence 1/2 只接受 offset 0
-        # （非零 cur/end 相对寻址报 OSError，消息逐字一致）。
+        # CPython StringIO/BytesIO rule: whence 1/2 accept only offset 0 (a
+        # nonzero cur/end relative seek raises OSError, with the same message).
         if whence != 0 and whence != 1 and whence != 2:
             raise ValueError("Invalid whence (" + str(whence) + ", should be 0, 1 or 2)")
         if whence != 0 and offset != 0:
@@ -220,7 +221,7 @@ class StringIO:
 
 
 class BytesIO:
-    """二进制内存流。与 StringIO 同口径，缓冲是 bytes。"""
+    """In-memory binary stream, StringIO's contract backed by bytes."""
 
     _buf: bytes
     _pos: int
@@ -307,7 +308,7 @@ class BytesIO:
 
     def seek(self, offset: int, whence: int = 0) -> int:
         self._check()
-        # CPython BytesIO 是二进制流：whence 0/1/2 都支持任意偏移。
+        # CPython BytesIO is a binary stream: whence 0/1/2 all take any offset.
         if whence != 0 and whence != 1 and whence != 2:
             raise ValueError("Invalid whence (" + str(whence) + ", should be 0, 1 or 2)")
         base: int = 0

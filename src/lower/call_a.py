@@ -1,20 +1,17 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_call_a.py —— gen_call 之后的调用助手。
-# 顺序契约：lower_call_b.py → lower_call.py → lower_call_c.py → lower_call_gen.py → lower_call_a.py → lower_call2.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: str) -> int:
-    # 名字调用的用户绑定尾段：contextmanager / 用户函数 / 函数值 / 动态调用 / 内建杂项。
+    # User-binding tail of name calls: contextmanager / user function / function value / dynamic call / builtin misc.
     if cm_name_has(m, cnm):
-        # @contextmanager 重绑定后的调用（静态类型 = 包装签名；被局部同名
-        # 绑定遮蔽时按原路径处理，不静默套用 *args 包装 ABI）。
+        # Call to a @contextmanager-rebound name (static type = wrapper signature; when
+        # shadowed by a local binding, use the original path and do not silently apply the *args wrapper ABI).
         if value_func_ty(m, env, cnm) == cm_wrap_ty():
             return gen_cm_call(m, f, env, n, fn0)
     fi: int = fn_find(m, cnm)
     origin: int = f.value_defs.get(cnm, -1)
     if fi > 0 and origin <= 0 and fn_slot_find(f, cnm) >= 0:
-        # 局部槽/形参遮蔽同名模块函数：按局部值（函数值/动态）调用。
+        # Local slot/param shadows a same-name module function: call through the local value (function value/dynamic).
         fi = 0
     if m.policy.call_binding and origin > 0:
         return gen_call_bind(m, f, env, n, fn0, origin, cnm, 0, 1)
@@ -26,8 +23,8 @@ def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: st
                 not has_child_def(f, cnm) and value_func_ty(m, env, cnm) == fn_fty(m, fi)):
             return gen_call_bind(m, f, env, n, fn0, fi, cnm, 0, 1)
     if fi <= 0:
-        # R-COV：函数值间接调用（局部/全局变量持有 func(...) -> R；
-        # stage0 的 IR 形态 = %r = call %callee(args)）。按名直调优先（fn_find）。
+        # Indirect function-value call (a local/global variable holds func(...) -> R;
+        # IR form is %r = call %callee(args)). Direct-by-name takes priority (fn_find).
         vfty2: str = value_func_ty(m, env, cnm)
         if vfty2 != "":
             wrapper: int = ft_bind_fi(m.imports, cnm)
@@ -42,19 +39,19 @@ def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: st
             wantf: list[str] = fparts2[0:len(fparts2) - 1]
             retf: str = fparts2[len(fparts2) - 1]
             return gen_indirect_value_call(m, f, env, n, fn0, cnm, wantf, retf)
-        # T-COV cov-unk：未知签名的函数值（形参退化成 unknown 的回调/
-        # 装饰器链）→ 动态调用（stage0 lower_call 的 !info 通用路径）。
+        # Function value with unknown signature (callback/decorator chains whose params degrade
+        # to unknown) -> dynamic call (generic !info path).
         if name_val_ty(m, env, cnm) == "unknown":
             return gen_dyn_unknown_call(m, f, env, n, fn0)
         return gen_builtin_misc(m, f, env, n, cnm)
     ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
     if ind_res != -2:
         return ind_res
-    # T-COV B12/B13：完整实参绑定（关键字/默认值/*args/**kwargs 打包；
-    # 实现见 lower_call2.gen_call_bind，与 stage0 cpp-final:src/lower/call.cpp 同口径）。
+    # Full argument binding (keyword/default/*args/**kwargs packing;
+    # see gen_call_bind in call2).
     return gen_call_bind(m, f, env, n, fn0, fi, cnm, 0)
 
-# ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
+# Local name collection (mirrors typecheck hoist_scope_bindings traversal order).
 def hoist_add_target(tg: Node, out: list[str]) -> None:
     hoist_add_target2(tg, out)
 
@@ -82,8 +79,8 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                 if st.groups[j].label == "body:":
                     hoist_collect(st.groups[j].kids, out)
                 elif st.groups[j].label == "orelse:":
-                    # stage0 typecheck 的 hoist 走 if/else 两个体：else 里
-                    # 首次绑定的局部名也必须进槽集合（否则赋值落到全局表）。
+                    # Hoisting visits both if and else bodies: a local name first bound in else
+                    # must enter the slot set too (otherwise the assignment lands in the global table).
                     hoist_collect(st.groups[j].kids, out)
                 j += 1
         elif k == "WHILE":
@@ -98,8 +95,8 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
             if og2:
                 hoist_collect(og2, out)
         elif k == "FUNCDEF":
-            # T-COV-2：嵌套 def 在**外层**函数里是一个局部名绑定（func 类型
-            # 槽）；它的函数体属于被嵌套函数自己，不在外层 hoist。
+            # A nested def is a local name binding in the outer function (func-typed
+            # slot); its body belongs to the nested function and is not hoisted in the outer scope.
             hoist_add_name(head_args(st.head), out)
         elif k == "TRY":
             hoist_collect(grp(st, "body:"), out)
@@ -112,8 +109,8 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                 j += 1
             hoist_collect(st.elsebody, out)
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            # T-COV B04：函数体内 from-import collections 构造型成员在 stage0
-            # 是局部 func 绑定槽（无 IR）；名字参与 um_order 槽序。
+            # A from-import of a collections constructor member inside a function body is a local
+            # func binding slot (no IR); the name participates in um_order slot ordering.
             md1: str = st.head[11:len(st.head) - 1]
             j1: int = 0
             while j1 < len(st.labels):
@@ -124,8 +121,7 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                     hoist_add_name(nm1, out)
                 j1 += 1
         elif k == "WITH":
-            # stage0 typecheck hoist_for_locals 的 With：先 as 目标名，
-            # 再 with.body。
+            # With hoisting: as-target names first, then with.body.
             j = 0
             while j < len(st.labels):
                 hoist_add_target(with_name_node(st.labels[j]), out)
@@ -143,7 +139,7 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
 
 
 def written_names_add(tg: Node, out: list[str]) -> None:
-    # 函数体内的 StoreSlot 目标名（属性/下标目标不是槽写）。
+    # StoreSlot target names in a function body (attribute/subscript targets are not slot writes).
     if tg.kind == "BIN":
         return
     if not is_name_expr(tg):
@@ -156,10 +152,10 @@ def written_names_add(tg: Node, out: list[str]) -> None:
 
 
 def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
-    # 本子集可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
-    # 以及 if/while/for 的各分支体。mode：0=全部、1=只算重绑定写（排除
-    # AugAssign）、2=只算 AugAssign 写。 covmod：list 的 +=/*= 是原地
-    # 操作（stage0 不把它当堆形参重绑定），str/bytes 的增量赋值仍是重绑定。
+    # Names this subset may write: Assign/AnnAssign/AugAssign targets, for targets, and
+    # all if/while/for branch bodies. mode: 0=all, 1=rebinding writes only (excluding
+    # AugAssign), 2=AugAssign writes only. list +=/*= is in-place (not a heap param
+    # rebinding); str/bytes augmented assignment is still a rebinding.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -210,7 +206,7 @@ def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
                 written_names(group.kids, out, mode)
             written_names(st.elsebody, out, mode)
         elif k == "WITH":
-            # with ... as x 写 x（同 hoist 顺序：as 名 → body）。
+            # with ... as x writes x (same order as hoist: as names -> body).
             if mode != 2:
                 j = 0
                 while j < len(st.labels):
@@ -236,7 +232,7 @@ def name_in_list(xs: list[str], nm: str) -> int:
 
 
 def param_stored_list(imports_ctx: PyImportContext, pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
-    # 被函数体写过的堆形参（形参序号）→ f.param_stored。
+    # Heap params written by the body (param indices) -> f.param_stored.
     w: list[str] = []
     written_names(body, w, 0)
     wn: list[str] = []
@@ -248,7 +244,7 @@ def param_stored_list(imports_ctx: PyImportContext, pn: list[str], pt: list[str]
     while i < len(pn):
         if is_heap(imports_ctx, pt[i]) == 1:
             stored: int = name_in_list(w, pn[i])
-            # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
+            # A list param written only by in-place +=/*= is not a rebinding (no retain).
             if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and
                     name_in_list(wa, pn[i]) == 1):
                 stored = 0

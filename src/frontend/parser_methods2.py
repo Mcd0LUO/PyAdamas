@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：parser_methods2.py —— Parser 方法实现（二）。
-# 顺序契约：parser.py → parser_parse.py → parser_atom.py → parser_methods2.py → parser_main.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def _Parser_mk_unary(self: Parser, op: str, operand: Node, ln: int) -> Node:
     if (op == '-' or op == '+') and operand.kind == 'LEAF':
         h: str = operand.head
@@ -16,7 +13,7 @@ def _Parser_mk_unary(self: Parser, op: str, operand: Node, ln: int) -> Node:
             bign.line = ln
             return bign
     n: Node = new_node('BIN', 'UnaryOp(' + op + ')')
-    # stage0 cpp-final:src/syntax/expr.cpp：一元节点的行号 = 运算符 token 的行。
+    # Unary node line number is the operator token's line.
     n.line = ln
     n.kids.append(operand)
     return n
@@ -128,11 +125,9 @@ def _Parser_parse_primary(self: Parser) -> Node:
     return e
 
 def _Parser_parse_atom(self: Parser) -> Node:
-    # P0：表达式行号元数据。stage0 的 Expr 节点带 token 行号（syntax/
-    # expr_atom.cpp：int ln = cur().line 后建节点），lower 的 expr(e) 用它
-    # 改写 cur_line。原子节点的行号 = 该原子首个 token 的行（多行 list/多行
-    # 括号表达式里元素各按自己所在行标注）。子节点已有行号时不覆盖（括号
-    # 表达式保留内部节点的行）。
+    # Expression line metadata: record the first token's line on atom nodes
+    # without overwriting a child's existing line (parens preserve inner lines),
+    # so lowering updates cur_line accurately across multiline constructs.
     ln: int = self.cur().line
     n: Node = self.parse_atom_impl()
     if n.line == 0:
@@ -162,10 +157,10 @@ def _Parser_parse_atom_impl(self: Parser) -> Node:
     if k == 'FLOAT':
         t4: Tok = self.adv()
         fnode: Node = new_node('LEAF', 'Constant(' + format(t4.fval, '.6g') + ')')
-        # labels 标记 float 字面量：dump 的 LEAF 分支不读 labels，ast 输出不变；
-        # 但 %.6g 会把 0.0 打成 '0'，自举 typecheck 需要这个标记区分 int/float。
+        # Mark float literals in labels (not dumped) so typecheck distinguishes 0.0 from 0
+        # despite %.6g formatting.
         fnode.labels.append('float')
-        # const.float 需要全精度：%.6g 只有 6 位，存一份可回转的 17 位文本。
+        # Store round-trip 17-digit decimal text for const.float (%.6g has only 6 digits).
         fnode.ftext = format(t4.fval, '.17e')
         return fnode
     if k == 'COMPLEX':

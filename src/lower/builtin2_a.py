@@ -1,18 +1,13 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_builtin2_a.py ——从 lower_builtin2.py 尾段切出（原行 1191-1229：
-# 内置枚举/迭代助手 gen_enumerate_call 等；纯文本切片，<=1200 行硬限）。
-# 顺序契约：lower_builtin2.py → lower_builtin2_a.py → lower_builtin3.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def zip_strict_args(m: IrMod, f: IrFn, env: Env, sn: Node) -> list[int]:
-    # strict 关键字值在所有位置实参求值后求值；缺省/字面量 False 返回空尾参。
+    # Evaluate strict kwarg after positional args; default or literal False returns empty.
     if sn.kind == "":
         return []
     sv: int = gen_expr(m, f, env, sn)
     return [truth_val(m, f, env, sv, expr_type(m, env, sn))]
 
 def zip_rows_ty(elems: list[str]) -> str:
-    # zip() 为空列表；zip(x) 为一元组；2+ 参数为定长元组。
+    # zip() is empty; zip(x) yields 1-tuples; 2+ args yield fixed-length tuples.
     if len(elems) == 0:
         return "list[unknown]"
     if len(elems) == 1:
@@ -46,10 +41,7 @@ def gen_dynattr_reflect_unknown(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) 
     return gv
 
 def enum_expr_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
-    # typecheck 的 enumerate 结果元素类型（list[tuple[int, E]] 的 E）：
-    # str→str、list[T]→T、dict[K,V]→K、bytes/range→int、set[T]→T；
-    # 定长 tuple 只在**同构**时取元素类型，异构退化成 unknown（join 失败）；
-    # 其余（含未知）→ unknown。实测 IR 逐条对齐（c_enum3/4/6）。
+    # For fixed tuples, enumerate keeps element type only when homogeneous; else unknown.
     if sty == IR_STR:
         return IR_STR
     if sty == "bytes":
@@ -76,8 +68,7 @@ def enum_expr_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
 
 
 def enum_for_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
-    # lower_for_enumerate 的 ety（快路径 index.get 的静态类型）：
-    # 异构 tuple 不能拿首个位置的类型解释整行。
+    # Do not interpret heterogeneous tuple rows using position 0's type.
     if sty == IR_STR:
         return IR_STR
     if ty_is_list_ty(sty) == 1:
@@ -92,7 +83,6 @@ def enum_for_elem_ty(scope_ctx: PyImportContext, sty: str) -> str:
 
 
 def countable_ty(sty: str) -> bool:
-    # is_countable：按下标直取的元素容器（list/tuple/str/dict/set）。
     if ty_is_list_ty(sty) == 1:
         return True
     if ty_is_tuple_ty(sty) == 1:
@@ -107,20 +97,19 @@ def countable_ty(sty: str) -> bool:
 
 
 def builtin_name_free(m: IrMod, f: IrFn, nm: str) -> bool:
-    # is_builtin：名字没有被用户函数/局部槽/全局绑定遮蔽。
     if fn_find(m, nm) > 0:
         return False
     if fn_slot_find(f, nm) >= 0:
         return False
     return not (gfind(m, nm) >= 0)
 
-# 只在 classmethod 首参上调用真实的类对象构造器，不把普通实例当类。
+# Call real class constructor only on classmethod first param, never on instances.
 def cm_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls) -> int:
     if env.class_receiver == "" or fn0.head != "Name(" + env.class_receiver + ")":
         return -1
     if ci.is_exc == 1 or len(f.params) == 0 or param_slot_stored(f, f.params[0]):
         unsup("invalid or reassigned classmethod receiver")
-    # 真实类可能是继承工厂的子类。构造签名必须可由声明类确定。
+    # Runtime class may be a subclass; constructor signature must come from declared class.
     for child in m.imports.registry.items:
         if child.cid != ci.cid and mi_mro_has(child.mro, ci.cid) == 1:
             if "__init__" in child.methods:
@@ -144,8 +133,7 @@ def cm_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls) -> int
 
 
 def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # enumerate：start 先求值，再物化源为 list，最后
-    # pa_enumerate_list[_start]（结果 list[tuple[int, elem]]）。
+    # Evaluate start before materializing source for pa_enumerate_list[_start].
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
         unsup("enumerate() takes 1 or 2 arguments")
@@ -157,9 +145,7 @@ def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         sv: int = gen_expr(m, f, env, args[1])
         estart = coerce(m, f, sv, st, IR_INT)
     se: list[str] = [""]
-    # 空 list 字面量作 enumerate 实参时保持元素洞 list[unknown]（typed
-    # literal；与 zip 的 zip_seq_lower 同口径），否则会按外层 expect 定型成
-    # list[int]，导致 enumerate/list() 结果元素类型与 print 路径全段 IR 漂移。
+    # Keep empty list literal arg as list[unknown] so outer expect cannot specialize it.
     x: int = 0
     if args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0:
         ex0: str = m.expect
@@ -178,8 +164,7 @@ def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # reversed：源物化成 list 后 pa_list_reversed
-    # （类 __reversed__ / deque 分支未建模 → fail-closed）。
+    # Class __reversed__ and deque are unmodeled here (fail closed).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("reversed() takes exactly one argument")
@@ -191,11 +176,10 @@ def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_method_result(m, f, rv, rt)
         return rv
     if classic_iter_elem_ty(m.imports, base) != "":
-        # CPython 对只有 __iter__/__next__（无 __reversed__ 或序列协议）的对象抛
-        # TypeError；不能沿用通用 seq_as_list 物化把纯迭代器静默反转。
+        # Pure iterators without __reversed__/sequence protocol must raise TypeError.
         unsup("reversed() over iterator without __reversed__: " + base)
     se: list[str] = [""]
-    # 空 list 字面量实参保持元素洞 list[unknown]（与 enumerate/zip 同口径）。
+    # Keep empty list literal arg as list[unknown].
     x: int = zip_seq_lower(m, f, env, args[0], se)
     ty: str = "list[" + se[0] + "]"
     v: int = e_call_rt(m, f, "pa_list_reversed", ty, [x])
@@ -203,8 +187,7 @@ def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 def for_pair_target_tys(m: IrMod, env: Env, iter_n: Node, ity: str) -> list[str]:
-    # for <2 名元组目标> in enumerate/zip(...) 的逐元素静态类型（探测用；
-    # 推断/槽定型阶段 f 还不存在，只用模块级 fn/global 判「内建未被遮蔽」）。
+    # Module-level shadowing check only; f does not exist yet during inference/slot typing.
     out: list[str] = []
     if iter_n.kind == "CALL":
         fk: list[Node] = maybe_grp(iter_n, "func:")
@@ -245,9 +228,7 @@ def for_pair_target_tys(m: IrMod, env: Env, iter_n: Node, ity: str) -> list[str]
 
 def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
                         argsd: list[Node], tyd: str) -> int:
-    # dict(可迭代的 (k, v) 对)：builtin dict 的 DictFromPairs 形态
-    # (seq, hash_key_kind, own_key, own_val, hslot, eslot)；类键的
-    # __hash__/__eq__ vcall 槽未建模 → fail-closed。
+    # Class key __hash__/__eq__ slots are unmodeled for dict(pairs) (fail closed).
     ktd2: str = m.semantic.types.dict_key(tyd)
     vtd2: str = m.semantic.types.dict_value(tyd)
     if ktd2 == "" or vtd2 == "":
@@ -270,22 +251,15 @@ def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
 
 
 def classic_iter_val_list(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # 实参已求值为 v 的消费方共用：只调一次 __iter__ 并按经典协议物化成
-    # list[元素]（结果已在临时栈），不重复执行实参表达式的副作用。
+    # Invoke __iter__ once for an already-evaluated argument and materialize via classic protocol.
     it_ty: str = iter_m_ret(m.imports, ty, "__iter__")
     return user_class_iter_to_list_v(m, f, v, ty, it_ty)
 
 
-# ── B13：sum(iterable[, start]) 的静态结果类型与降级──
 def agg_seq_ty(m: IrMod, env: Env, arg: Node) -> str:
-    # typecheck：空 list 字面量的元素域是洞（list[unknown]），聚合降级
-    # 按 tc_.type_of(args[0]) 取。
-    # 不能走 expr_type 的「空 list 无 expect → 默认 list[int]」近似：sum([], 0.5)
-    # 会让分派/槽类型漂移成 list[int]，通用标量回路形态不同。
+    # Empty list literal uses list[unknown] rather than default list[int] expect.
     if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
         return "list[unknown]"
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）按物化后的 list 元素域
-    # （lower_sum 的 user_iter_to_list 分支）。
     st: str = expr_type(m, env, arg)
     uct: str = user_iter_list_ty(m.imports, st)
     if uct != "":
@@ -296,15 +270,13 @@ def agg_seq_ty(m: IrMod, env: Env, arg: Node) -> str:
     return expr_type(m, env, arg)
 
 def gen_agg_seq(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
-    # 空 list 字面量实参按 typed literal list[unknown] 生成（与 enumerate/zip 的
-    # m.expect 口径一致），避免外层 expect 把它定型成具体元素域。
+    # Emit empty list literal arg as typed list[unknown].
     if arg.kind == "SEQ" and arg.head == "List" and len(arg.kids) == 0:
         ex: str = m.expect
         m.expect = "list[unknown]"
         v: int = gen_expr(m, f, env, arg)
         m.expect = ex
         return v
-    # 0.952：用户类可迭代对象物化成 list。
     st: str = expr_type(m, env, arg)
     if user_iter_list_ty(m.imports, st) != "":
         return user_iter_to_list(m, f, env, arg, st)
@@ -314,8 +286,7 @@ def gen_agg_seq(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
 
 
 def sum_num_domain(et: str) -> str:
-    # typecheck sum：浮点域保持 float、big 保持 big；其余数值域
-    # （int/bool/定宽）与非数值元素统一按 int 累加（C 整数提升口径）。
+    # sum keeps float/big domains; other numeric/non-numeric elements accumulate as int.
     if et == IR_FLOAT:
         return IR_FLOAT
     if et == "big":
@@ -324,7 +295,7 @@ def sum_num_domain(et: str) -> str:
 
 
 def sum_promote_ty(res: str, st: str) -> str:
-    # promote：big 吸收一切；float 优先于 int。
+    # promote: big dominates everything; float dominates int.
     if res == "big" or st == "big":
         return "big"
     if res == IR_FLOAT or st == IR_FLOAT:
@@ -333,8 +304,6 @@ def sum_promote_ty(res: str, st: str) -> str:
 
 
 def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # typecheck sum 结果类型 = 元素域提升（默认起始 0 是 int，
-    # bool/定宽元素先提升成 int），再与第二实参 promote。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
         unsup("sum argument count")
@@ -348,7 +317,7 @@ def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def sum_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str, acc: str) -> int:
-    # 先创建生成器并求值 start，再逐项消费；生成器没有可用的长度和下标。
+    # Build generator and evaluate start before consuming items (no length or index).
     et: str = generator_elem_ty(gt)
     if (et != IR_INT and et != IR_BOOL and et != IR_FLOAT) or acc == "big":
         unsup("sum generator element type " + et)

@@ -1,36 +1,8 @@
-# ── T-OPT：槽位转发 / 分支线程化 / 不可达块清理（C++ cpp-final:src/opt/forward.cpp 移植）──
-#
-# 移植来源：`cpp-final:src/opt/forward.cpp` 的 `forward_slot_loads`（C++ 槽 #8/#19 两次调度）与
-# `forward_global_loads`（#10）。C++ 的 `forward_slot_loads` = 6 个子变换按固定顺序：
-#
-#   1) forward_within_blocks      块内 store.slot -> load.slot 转发（只发布尔槽）
-#   2) forward_wide_slot_loads    窄口径宽类型转发（PYADAMAS_SLOT_FWD_WIDE 默认开）
-#   3) forward_cross_block_slot_values  跨块槽值转发（PYADAMAS_SLOT_XBLOCK **默认关**）
-#   4) forward_slot_copies        槽位拷贝传播（PYADAMAS_SLOT_COPY 默认开）
-#   5) thread_branches            分支线程化（跳到 load+branch 块 -> 直接按值分支）
-#   6) prune_unreachable / drop_dead_slot_stores / dce_function
-#
-# 本轮移植口径：默认 -O2 打开的 1/2/4/5/6 全量移植；3) 是 **opt-in 默认关**（C++
-# slot_xblock_on() 只在环境变量非 0 时开），默认产物不含它，故 pa 侧暂不移植，并
-# 在 --opt-report 里显式记 `xblock=off`（M2 默认口径一致；opt-in 面待后续轮）。
-#
-# 文本口径（基础设施补齐后）：fn.vreg_ty 用 bce_vreg_tys 从 `; typ` 注解重建、
-# 真实尺寸（含幽灵 vreg）由 ir_func_vreg_count 提供；fn.has_handlers 由 lower 进程内
-# 交接的真实 flags（plain Python 参考实现走文本启发式：eh.* / try.*块 / for.iter.*）；
-# fn.slot_owned/slot_unknown 对本 pass 的 int/bool 标量槽判据等价（保守方向一致）；
-# fn.is_generator：canonical 语料无生成器。
-# 验证（tools/selfhost_optpipe_check.py）：
-#   [4] C++ 单 pass oracle（PYADAMAS_OPT_ORACLE=f）逐字节；g = forward_global_loads；
-#   [5] 优化产物 as+cc 运行 stdout+rc == 未优化；
-#   [6/7] changed 例数 + M2 进度。
-#
-# 拼接顺序（tools/selfhost_manifest.py opt 组）：opt_licm.py 之后（pass 调用在运行时
-# 才发生，注册顺序不影响）。
+# Slot-load forwarding, slot copy propagation, branch threading,
+# unreachable-block pruning, dead slot-store removal, and global-load forwarding.
+# Cross-block slot value forwarding is not enabled here.
 
-# 统计：[forwarded, deleted_insts, pruned_blocks, changed_funcs]（opt_pipe 只消费最后
-# 一元素 = changed_funcs）。
-
-# 纯指令白名单（C++ optdetail::inst_is_pure 的逐条移植；DCE 只删这些）。
+# Pure operations eligible for DCE.
 FWD_PURE_OPS: list[str] = [
     "const.int", "const.float", "const.str", "const.none", "const.big",
     "func.addr", "func.code", "mov", "load.slot", "load.global",
@@ -39,27 +11,25 @@ FWD_PURE_OPS: list[str] = [
     "len", "index.get.unchecked", "field.get",
 ]
 
-# C++ bin_is_safe_int：只有 add/sub/mul/and/or/xor 可删（div/mod/pow/shl/shr 可能抛/慢）。
+# Div/mod/pow/shifts are excluded because they may raise or trap.
 FWD_BIN_SAFE_INT: list[str] = ["add", "sub", "mul", "and", "or", "xor"]
-# C++ bin_is_safe_float：add/sub/mul（IEEE 舍入可复现，无异常）。
 FWD_BIN_SAFE_FLOAT: list[str] = ["add", "sub", "mul"]
-# Convert 的纯目标（C++ 保守口径：fn=nullptr 时整数目标一律「可能抛」不删）。
+# Integer conversion targets are conservatively treated as potentially raising.
 FWD_CONV_PURE_TYS: list[str] = ["bool", "float"]
 
-# 宽口径转发不得跨过的指令（C++ slot_fwd_may_call 的 canonical 子集）。
+# Instructions that wide slot forwarding must not cross.
 FWD_MAY_CALL_OPS: list[str] = [
     "call", "call.direct", "call.rt", "call.extern", "vcall", "vcall.static",
     "super.vcall", "gen.yield", "gen.await", "list.new", "tuple.new",
     "obj.new", "index.get", "index.set", "convert", "setjmp", "import.module",
 ]
 
-# C++ global_forward_safe 的白名单：这些运行时调用不重入用户代码，可跨过继续转发。
+# Runtime RC helpers that cannot re-enter user code.
 FWD_GLOBAL_SAFE_RT: list[str] = [
     "pa_rc_inc", "pa_rc_inc_unknown", "pa_rc_temp", "pa_rc_temp_take",
     "pa_rc_temp_unknown", "pa_rc_mark",
 ]
 
-# 归约器：vreg -> vreg（C++ resolve 的定长 list 面；-1 = 无映射）。
 def fwd_resolve_v(resolve: list[int], v: int) -> int:
     guard: int = 0
     while guard < 64:
@@ -98,15 +68,12 @@ def fwd_store_idx(ins: IRInst) -> int:
     return fwd_mem_idx(ins)
 
 
-# 函数内当前 vreg 数（含 lower 交来的真实尺寸/幽灵 vreg）。
 def fwd_nv(f: IRFunc) -> int:
     return ir_func_vreg_count(f)
 
 
-# 指令执行时可能抛异常（C++ opt_may_raise 的保守 nullptr 口径，只覆盖 DCE 用到的面）。
 def fwd_may_raise(ins: IRInst) -> int:
     if ins.op == "convert":
-        # 目标 bool/float 不抛；整数目标（含 int/u64）保守按可能抛。
         if ir_op_in(FWD_CONV_PURE_TYS, ins.typ) == 1:
             return 0
         return 1
@@ -120,12 +87,11 @@ def fwd_may_raise(ins: IRInst) -> int:
     if op in ("index.get", "index.set", "setjmp"):
         return 1
     if op in ("bin.shl", "bin.shr"):
-        # C++ bin_is_safe_int 不含移位：DCE 不删（PA 侧保守）。
+        # Shifts are conservatively treated as raising for DCE.
         return 1
     return 0
 
 
-# C++ optdetail::inst_is_pure 的 pa 面（DCE 删死指令的判据）。
 def fwd_inst_pure(ins: IRInst) -> bool:
     op: str = ins.op
     if ir_op_in(FWD_PURE_OPS, op) == 1:
@@ -146,7 +112,6 @@ def fwd_inst_pure(ins: IRInst) -> bool:
     return False
 
 
-# C++ dce_function：反复删「dst 没人读」的纯指令到不动点（使用计数精确递减）。
 def fwd_dce_function(f: IRFunc) -> int:
     nv: int = fwd_nv(f)
     if nv == 0:
@@ -198,7 +163,7 @@ def fwd_dce_function(f: IRFunc) -> int:
     return deleted
 
 
-# ── 1) 块内 store.slot -> load.slot 转发（只发布尔临时槽）────────────────
+# Intra-block store.slot -> load.slot forwarding for bool slots only.
 def fwd_within_blocks(f: IRFunc, analyses: FunctionAnalyses) -> int:
     nb: int = len(f.blocks)
     nv: int = fwd_nv(f)
@@ -209,7 +174,6 @@ def fwd_within_blocks(f: IRFunc, analyses: FunctionAnalyses) -> int:
     si: int = 0
     ii: int = 0
     insts: list[IRInst] = []
-    # use_blocks：vreg -> 使用块列表（C++ use_blocks 的定长 list 面）。
     use_blocks: list[list[int]] = []
     v: int = 0
     while v < nv:
@@ -309,9 +273,8 @@ def fwd_within_blocks(f: IRFunc, analyses: FunctionAnalyses) -> int:
     return total_fwd
 
 
-# ── 2) 窄口径宽类型转发（C++ forward_wide_slot_loads；默认开）──────────────
-# 判据：装载结果全函数只读一次、读点紧跟（<=4 条）、写入点到读点无调用、源值单定义、
-# 类型一致、只碰堆值（list/tuple/dict/set/类实例），str/bytes/bool/unknown 不碰。
+# Narrow heap-only forwarding: single use within 4 insts (6 from store),
+# single-def source, no intervening calls; excludes str/bytes/bool/unknown.
 def fwd_wide_slot_loads(f: IRFunc, analyses: FunctionAnalyses) -> int:
     memory: SlotEffects = analyses.slots()
     nb: int = len(f.blocks)
@@ -409,7 +372,6 @@ def fwd_wide_slot_loads(f: IRFunc, analyses: FunctionAnalyses) -> int:
             if def_count[to] != 1:
                 ii += 1
                 continue
-            # 唯一读点：装载之后 <=4 条；且读点距写入点 <=6 条。
             upos: int = -1
             j: int = ii + 1
             while j < len(insts):
@@ -463,10 +425,7 @@ def fwd_wide_slot_loads(f: IRFunc, analyses: FunctionAnalyses) -> int:
     return total_fwd
 
 
-# ── 4) 槽位拷贝传播（C++ forward_slot_copies；PYADAMAS_SLOT_COPY 默认开）──
-# dataflow：块级「d 的值 == s 的值」必须映射；相邻 load.slot s + store.slot d 建立 d->s。
-# State = 按 d 升序的扁平 [d0,s0,d1,s1,...]（C++ std::map<int,int> 的定长 list 面，
-# 扁平编码避免 list[list[list]] 类型嵌套；比较用 bce_lists_eq）。
+# Flat sorted [dst0, src0, dst1, src1, ...] must-alias map for scalar slot copies.
 def fwd_state_copy(st: list[int]) -> list[int]:
     out: list[int] = []
     i: int = 0
@@ -476,7 +435,6 @@ def fwd_state_copy(st: list[int]) -> list[int]:
     return out
 
 
-# C++ State::erase(d) + 擦掉所有 value == d 的映射。
 def fwd_state_kill(st: list[int], d: int) -> None:
     out: list[int] = []
     i: int = 0
@@ -495,7 +453,6 @@ def fwd_state_kill(st: list[int], d: int) -> None:
         i += 1
 
 
-# C++ st[d] = s（std::map 有序：按 key 插入保持升序）。
 def fwd_state_set(st: list[int], d: int, s: int) -> None:
     out: list[int] = []
     done: bool = False
@@ -527,7 +484,7 @@ def fwd_state_set(st: list[int], d: int, s: int) -> None:
         i += 1
 
 
-# 交错：前驱出状态的交集（只保留两边一致的映射）。C++ std::map 相等 == 对列表相等。
+# Retain only mappings agreed upon by all predecessors.
 def fwd_state_meet(cur: list[int], po: list[int]) -> list[int]:
     out: list[int] = []
     i: int = 0
@@ -546,7 +503,6 @@ def fwd_state_meet(cur: list[int], po: list[int]) -> list[int]:
     return out
 
 
-# 标量槽判据（C++ scalar_slot：非 owned/unknown 的 int/bool 槽；文本面用槽类型等价）。
 def fwd_scalar_slot(slot_tys: list[str], s: int) -> bool:
     if s < 0 or s >= len(slot_tys):
         return False
@@ -556,7 +512,6 @@ def fwd_scalar_slot(slot_tys: list[str], s: int) -> bool:
     return False
 
 
-# 一条指令对状态的影响（C++ step）：写槽 d 杀映射；相邻 load s + store d 建立 d->s。
 def fwd_copy_step(st: list[int], insts: list[IRInst], i: int,
                  slot_tys: list[str]) -> None:
     ins: IRInst = insts[i]
@@ -583,7 +538,6 @@ def fwd_copy_step(st: list[int], insts: list[IRInst], i: int,
     fwd_state_set(st, d, s)
 
 
-# C++ forward_slot_copies：返回 1 = 改写过读点。
 def fwd_slot_copies(f: IRFunc, analyses: FunctionAnalyses) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
@@ -602,8 +556,7 @@ def fwd_slot_copies(f: IRFunc, analyses: FunctionAnalyses) -> int:
         if len(insts) == 0:
             return 0
         last: IRInst = insts[len(insts) - 1]
-        # C++ 门禁用 is_terminator(const Inst&)（noreturn 运行时调用也算终止，
-        # cpp-final:src/ir/types.h:144）—— bce_terminator 同口径（生成器已被上方 has_handlers 排除）。
+        # Treat noreturn runtime calls as terminators for predecessor tracking.
         if bce_terminator(last) == 0:
             return 0
         bi += 1
@@ -688,9 +641,7 @@ def fwd_slot_copies(f: IRFunc, analyses: FunctionAnalyses) -> int:
         k += 1
     return 1
 
-# ── 5) 分支线程化（C++ thread_branches）────────────────────────────────
-# C 块只做 load.slot s + branch，且装载值只在 C 里用；P 块在 jump/branch 之前刚
-# 把同一个值写进同一个槽 -> 直接按该值分支。
+# Thread store.slot followed by jump/branch into a load.slot+branch block.
 def fwd_thread_branches(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
@@ -785,7 +736,7 @@ def fwd_thread_branches(f: IRFunc) -> int:
     return changed
 
 
-# ── prune_unreachable：删入口不可达块；eh.landing.pad / eh.end 块保留。
+# Keep eh.begin, eh.end, and eh.landing.pad blocks as roots.
 def fwd_prune_unreachable(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
@@ -800,8 +751,7 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
         ii: int = 0
         while ii < len(insts):
             op: str = insts[ii].op
-            # realign-exc：根集合补 eh.begin（finally 正常出口整体不可达时，
-            # 嵌套 try 的保护区要成组保留）。
+            # Keep eh.begin rooted so nested try regions stay grouped if normal exits die.
             if op in ("eh.landing.pad", "eh.end", "eh.begin"):
                 if reach[b] == 0:
                     reach[b] = 1
@@ -867,7 +817,6 @@ def fwd_prune_unreachable(f: IRFunc) -> int:
     return 1
 
 
-# ── drop_dead_slot_stores（C++ 同函数）：没有 load/slot.addr 读者的写槽删掉。
 def fwd_drop_dead_slot_stores(f: IRFunc) -> int:
     nslots: int = len(f.slot_tys)
     live: list[int] = ir_zero_list(nslots)
@@ -906,8 +855,6 @@ def fwd_drop_dead_slot_stores(f: IRFunc) -> int:
     return deleted
 
 
-# ── forward_slot_loads 总入口（C++ 同名函数）：子变换顺序逐条照搬。
-# 返回 [forwarded, deleted, pruned, changed]。
 def fwd_slot_loads_function(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     if len(f.blocks) == 0:
         return [0, 0, 0, 0]
@@ -930,8 +877,7 @@ def fwd_slot_loads_function(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     return [fw, deleted, pruned, changed]
 
 
-# ── forward_global_loads（C++ 同名；槽 #10）────────────────────────────
-# 块内 store.global -> load.global 转发：只跨过不重入用户代码的 RC 记账。
+# Intra-block store.global -> load.global forwarding across safe RC helpers only.
 def fwd_global_loads_function(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     if nb == 0:
@@ -1039,7 +985,6 @@ def fwd_global_loads_function(f: IRFunc) -> int:
     return total_fwd
 
 
-# 模块 globals 数（文本头 "; globals: N" 的 parse 值；缺省按 g 下标最大值+1）。
 def fwd_global_count(f: IRFunc) -> int:
     n: int = 0
     bi: int = 0
@@ -1057,7 +1002,6 @@ def fwd_global_count(f: IRFunc) -> int:
     return n
 
 
-# C++ global_forward_safe：只放行 RC 记账调用，其余调用/分配一律清缓存。
 def fwd_global_safe(ins: IRInst) -> bool:
     op: str = ins.op
     if op == "call.rt":
@@ -1072,8 +1016,12 @@ def fwd_global_safe(ins: IRInst) -> bool:
     return True
 
 
-# ── pass 入口（ir_run_pass dispatch）────────────────────────────────
 def opt_pass_forward_slot_loads(m: IRModule) -> list[int]:
+    """Forward stored values to redundant subsequent slot loads in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.forward``. Returns
+    ``[fw, deleted, pruned, changed_funcs]``. Does not introduce RC operations.
+    """
     fw: int = 0
     deleted: int = 0
     pruned: int = 0
@@ -1094,6 +1042,11 @@ def opt_pass_forward_slot_loads(m: IRModule) -> list[int]:
 
 
 def opt_pass_forward_global_loads(m: IRModule) -> list[int]:
+    """Forward redundant global loads within basic-block regions of ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.forward``. Returns
+    ``[fw, 0, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     fw: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -1108,7 +1061,6 @@ def opt_pass_forward_global_loads(m: IRModule) -> list[int]:
     return [fw, 0, 0, changed_funcs]
 
 
-# 文本级入口（harness / plain Python 双实现复用）。
 def opt_fwd_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_forward_slot_loads(m)
@@ -1121,7 +1073,6 @@ def opt_fwg_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-# --opt-report 摘要。
 def opt_fwd_report(stats: OptStats) -> str:
     return ("opt=forward_slot_loads forwarded=" + str(stats.forward[0]) +
             " deleted=" + str(stats.forward[1]) + " pruned_blocks=" + str(stats.forward[2]) +

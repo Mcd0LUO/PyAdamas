@@ -1,16 +1,16 @@
 #!/bin/bash
-# 清理 pya 编译缓存（modcache）
+# Clean pya compiler cache (modcache)
 #
-# 用法：
-#   bash tools/clean_cache.sh              # 默认：progcache 保留最近 200 个，entry 保留最近 100 个
-#   bash tools/clean_cache.sh --all        # 全清（下次构建全部重编）
-#   bash tools/clean_cache.sh --prog-only  # 只清 progcache
+# Usage:
+#   bash tools/clean_cache.sh              # default: keep newest 200 progcache entries, newest 100 entry entries
+#   bash tools/clean_cache.sh --all        # clear all (next build recompiles everything)
+#   bash tools/clean_cache.sh --prog-only  # clear progcache only
 #   KEEP_PROG=500 KEEP_ENTRY=200 bash tools/clean_cache.sh
 #
-# 背景：modcache 分两块
-#   <module>-v0-<hash>/   模块级缓存（.o/.s/manifest/mod.pya 接口签名）
-#   progcache/<key>.bin   程序级缓存（整个可执行文件）
-# 两块都只增不减，实测 lead 构建曾累积到 11 GB（progcache 56634 个 .bin）。
+# Background: modcache has two parts
+#   <module>-v0-<hash>/   module-level cache (.o/.s/manifest/mod.pya interface signatures)
+#   progcache/<key>.bin   program-level cache (whole executable)
+# Both only grow; measured lead builds accumulated up to 11 GB (56634 .bin files in progcache).
 set -u
 
 BUILD=${PYA_BUILD_DIR:-build/lead}
@@ -31,7 +31,7 @@ echo "清理前: $(du -sh "$C" | cut -f1)"
 
 case "$MODE" in
   --all)
-    # 保留目录本身，清空内容
+    # Keep the directory itself, clear its contents
     find "$C" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     ;;
   --prog-only)
@@ -47,7 +47,7 @@ case "$MODE" in
     fi
     ;;
   *)
-    # progcache 按 LRU 保留
+    # Keep progcache by LRU
     if [ -d "$C/progcache" ]; then
       mapfile -t bins < <(ls -t "$C/progcache"/*.bin 2>/dev/null)
       n=${#bins[@]}
@@ -58,7 +58,7 @@ case "$MODE" in
         echo "progcache: $n 个，未超上限 $KEEP_PROG"
       fi
     fi
-    # entry 模块缓存按 LRU 保留（每次编译新程序都会新建，复用率最低）
+    # Keep entry module cache by LRU (created for every new program compile, lowest reuse)
     cd "$C" || exit 1
     mapfile -t dirs < <(ls -dt _1_1entry_1_1-v0-*/ 2>/dev/null)
     n=${#dirs[@]}

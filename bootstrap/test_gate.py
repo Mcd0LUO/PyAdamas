@@ -144,7 +144,7 @@ class GateTests(unittest.TestCase):
                     ["--win64", "--link-plan"], ["--win64", "--units"], ["--win64", "--both"]):
             with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 gate.options(list(bad))
-        # 未指定 PYADAMAS_BUILD_DIR 时默认目录对 --win64 是 build/win
+        # Default build directory for --win64 is build/win when PYADAMAS_BUILD_DIR is unset.
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PYADAMAS_BUILD_DIR", None)
             args = gate.options(["--win64"])

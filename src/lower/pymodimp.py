@@ -1,13 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_pymodimp.py —— B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽、
-#   *args 变长模块函数支持：接口签名/调用点打包；从 lower_pymod.py 尾段切出保每段 <=1200 行）。
-# 顺序契约：lower_pymod.py → lower_pymodimp.py → lower_pymodcls.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def ft_cb_float_ok(ft: str) -> bool:
-    # 回调可按 double 调用：两个形参都是 float/unknown 域。
+    # Callback accepts double args when both params are float/unknown.
     ps: list[str] = ft_cb_params(ft)
     if len(ps) < 2:
         return False
@@ -26,8 +21,7 @@ def ft_elem_fp_like(elem: str) -> bool:
 
 
 def ft_join(a: str, b: str) -> str:
-    # stage0 typecheck join 在 reduce 初始化值上的可见子集：同域 / 整型与
-    # 浮点的公共上界 = float；unknown 与任意 = unknown。
+    # Join for reduce initial value: int+float -> float; unknown absorbs.
     if a == b:
         return a
     if a == "unknown" or b == "unknown":
@@ -66,7 +60,7 @@ def ft_reduce_ret(m: IrMod, env: Env, n: Node) -> str:
 
 
 def ft_call_ret(m: IrMod, env: Env, n: Node, member: str) -> str:
-    # functools.<原生成员>(...) 的静态结果类型；装饰器专用成员返回 unknown。
+    # Return type for native functools members; decorator-only members return unknown.
     if member == "reduce":
         return ft_reduce_ret(m, env, n)
     if member == "partial":
@@ -107,7 +101,7 @@ def ft_reduce_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 unsup("reduce() callback must take two float parameters or none")
     if cb_fp == 1 and not ft_elem_fp_like(elem0):
         unsup("reduce() over non-numeric elements cannot use a float callback")
-    # 求值序与 stage0 一致：f、iterable、initial。
+    # Evaluation order: f, iterable, initial.
     fv: int = gen_expr(m, f, env, args[0])
     outp: list[str] = [""]
     xs: int = seq_as_list_lower(m, f, env, args[1], outp)
@@ -159,7 +153,7 @@ def ft_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
 def ft_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     return ft_gen(m, f, env, n, ft_imp_member(m.imports, cnm))
 def pymod_va_empty(m: IrMod, f: IrFn, vty: str) -> int:
-    # *args 打包表（无实参也要传空表）：stage0 vararg_list 的懒建形态。
+    # Always pass an empty list when no *args are supplied (lazy vararg list).
     lty: str = "list[" + vty + "]"
     vk: int = seq_list_kind(m.imports, lty)
     if vk == 3:
@@ -172,16 +166,14 @@ def pymod_va_empty(m: IrMod, f: IrFn, vty: str) -> int:
 
 
 def pymod_va_arg(m: IrMod, f: IrFn, vlist: int, v: int, aty: str, vty: str) -> int:
-    # stage0 Lowerer::bind_args 的 *args 打包（cpp-final:src/lower/call.cpp append_vararg）：
-    # 实参求值后 coerce 到元素类型 → 按元素种类 retain → 首次写入时懒建表 → append。
+    # Pack *args: eval, coerce, retain per elem kind, lazily allocate list, append.
     v = coerce(m, f, v, aty, vty)
     lty: str = "list[" + vty + "]"
     vk: int = seq_list_kind(m.imports, lty)
     if vk == 3:
         vk = 2
     if vk != 0:
-        # stage0 retain_elem(v, kind)：静态堆值恒 rc_inc（**不走** fresh take ——
-        # 与 move_fresh 不同，临时栈引用仍由语句水位兜底）。
+        # Static heap elements always rc_inc (temp stack retains its own ref until statement boundary).
         if is_heap(m.imports, aty) == 1:
             rc_inc(m, f, v)
         else:
@@ -229,7 +221,7 @@ def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
             sl3: int = fn_slot_new(f, ty)
             f.slot_names[sl3] = bind
             if ci3 >= 0 and m.imports.layouts[ci3].is_exc == 1 and m.imports.layouts[ci3].rich == 0:
-                # 扁平模块异常类只有登记名，没有导出类对象全局；绑定占位 0。
+                # Flat module exceptions have no exported class global; bind placeholder 0.
                 e_store_slot(m, f, sl3, e_const_int(m, f, 0))
             else:
                 obj3: int = pymodcls_class_object(m, f, ci3)
@@ -270,8 +262,7 @@ def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
 
 
 def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
-    # from <纯 Python 模块> import a, b：import.module + 绑定初始化 IR。
-    # 返回 0 = 不是纯 Python 模块（交回 native 路径）。
+    # Emit import.module and bindings for pure-Python from-import; return 0 for native.
     raw0: str = n.head[11:len(n.head) - 1]
     mod0: str = pymod_canon_name(m.imports, m.srcpath, raw0)
     if not pymod_is_module(m.imports, mod0):
@@ -313,25 +304,10 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
                 unsup("from-import " + mod0 + " member " + mem + " (模块成员表未建模)")
         j += 1
     return True
-# ──纯 Python stdlib 源模块的**类**（B04 模块类，XL）──────────────────
-# 背景：pymod 管线把纯 Python stdlib 模块的顶层函数/常量接入后，B04 剩余大头
-# 是模块**类**（queue.Queue/io.StringIO/weakref.ref/threading.Lock/configparser/
-# argparse/itertools/...）。stage0 对模块类的口径（cpp-final:src/ir/module_symbols.cpp +
-# cpp-final:src/lower/module/import.cpp 的 construct_imported + src/typecheck 的类布局）：
-#   * 模块类构造 = extern 全局 `pyadamas$<mod>$v$0$n$<Cls>`（类型 = __init__ 的
-#     调用签名 `func(pos=?, *, kw=?) -> None`）+ load.global + 间接 call（结果静态
-#     类型 = 类名）+ def_heap（rc_temp/take）；
-#   * 方法调用 = vcall recv[slot](recv, ...)；slot = 模块内按方法名首现序分配
-#     （方法槽按名字在**模块内**全局唯一；property 用 @get:/@set:/@del: 前缀）；
-# * 静态类型 = 类名；方法/属性签名由模块源码 AST 机械提取（与顶层函数同
-#     口径：注解 + 字面量默认值），未注解的返回类型 stage0 由函数体推断 —— 本段
-#     不建模推断，调用即 fail-closed（不猜类型，绝不静默错值）；
-#   * 属性读 = field.get recv+8*(1+idx)（注解字段；基类字段在前）；
-#   * 扁平异常类（pass-only）：raise/except 走异常**名字**字符串（pa_exc_matches /
-#     pa_eh_raise），不构造实例。
-# 所有形态不匹配一律 fail-closed 并归因「模块类未建模」，不做逐模块特判。
+# Imported pure-Python module classes: constructor uses extern global
+# pyadamas$<mod>$v$0$n$<Cls>, methods use module-global vcall slot order,
+# attributes read field.get at 8*(1+idx), and flat exceptions match by name.
 
-# ── 符号名（cpp-final:src/ir/module_symbols.cpp 的 mangle_component + $n$ 约定）────
 def pymodcls_mangle(s: str) -> str:
     if s == "":
         return "_0"
@@ -366,7 +342,7 @@ def pymodcls_mangle(s: str) -> str:
 
 
 def pymodcls_symbol(mod: str, cls: str) -> str:
-    # module_class_new_symbol：pyadamas$<enc(mod)>$v$0$n$<Cls>（version 默认 0）。
+    # Format constructor symbol pyadamas$<enc(mod)>$v$0$n$<Cls>.
     return "pyadamas$" + pymodcls_mangle(mod) + "$v$0$n$" + cls
 
 
@@ -401,7 +377,7 @@ def pymodcls_slot_reserve(imports_ctx: PyImportContext, mod: str, key: str, val:
 
 
 def pymodcls_kind_of_dec(decs: list[Node]) -> int:
-    # 方法装饰器：只认 property/staticmethod/classmethod 与 x.setter/x.deleter/x.getter。
+    # Recognize only property/staticmethod/classmethod and x.setter/deleter/getter.
     kind: int = 0
     i: int = 0
     while i < len(decs):
@@ -436,12 +412,11 @@ def pymodcls_kind_of_dec(decs: list[Node]) -> int:
 def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> None:
     mod: str = imports_ctx.layouts[ci].mod
     mn: str = head_args(fn.head)
-    # 方法装饰器保存在 FUNCDEF 的 'decorator:' 组里（parser_parse 的 one_group），
-    # 不是 dec_exprs（classdef 才用 dec_exprs）。
+    # Method decorators live in FUNCDEF's 'decorator:' group, not dec_exprs.
     kind: int = pymodcls_kind_of_dec(grp_all(fn, "decorator:"))
     ret: str = ""
     if kind != 9:
-        # 首参 self/cls 不占调用实参（staticmethod 不跳）。
+        # Skip self/cls parameter for non-static methods.
         skip: int = 1
         if kind == 1:
             skip = 0
@@ -470,15 +445,12 @@ def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> Non
             pty: str = "unknown"
             ann_n: Node = a.ann
             if ann_n.kind == "" and ann_n.head == "" and i < len(fn.pannot):
-                # 前端合成的 FUNCDEF（如 @dataclass __init__）只填 pannot，
-                # ArgRec.ann 为空；提取接口时按 pannot 同口径取注解。
+                # Synthesized FUNCDEFs (e.g. @dataclass __init__) store annotations in pannot.
                 ann_n = fn.pannot[i]
             if ann_n.kind != "" or ann_n.head != "":
                 pty = pymod_ann_ty(imports_ctx, ann_n, mod)
             if k == "vararg":
-                # *args 建模为 ABI 形参表项 "*<元素类型>"（调用点打包成
-                # list[<元素类型>]，与模块内类方法体编译侧 lower_methodargs 的
-                # meth_ptlist/meth_bind_args 口径一致）。
+                # Encode *args as "*<elem_ty>" in ABI params (packed into list[<elem_ty>] at call sites).
                 params.append("*" + pty)
                 defs.append("")
                 pnames.append(a.name)
@@ -486,8 +458,7 @@ def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> Non
                 i += 1
                 continue
             if k == "kwarg":
-                # **kwargs 建模为 ABI 形参表项 "**<元素类型>"（调用点打包
-                # 成 dict[str,<元素类型>]）。
+                # Encode **kwargs as "**<elem_ty>" (packed into dict[str, <elem_ty>] at call sites).
                 params.append("**" + pty)
                 defs.append("")
                 pnames.append(a.name)
@@ -499,8 +470,7 @@ def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> Non
                 i += 1
                 continue
             if k == "kwonly":
-                # 已有 *args 时不再插入 "*" 分隔标记（Python 语义：
-                # *args 本身就是位置/仅关键字的分界）。
+                # Omit "*" separator when *args is already present.
                 if not started_kw and not has_va:
                     params.append("*")
                     defs.append("")
@@ -536,19 +506,18 @@ def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> Non
         if rg:
             ret = pymod_ann_ty(imports_ctx, rg[0], mod)
         if mn == "__init__":
-            # stage0 __init__ 的返回类型恒 None（ctor_sig 用它）。
+            # __init__ return type is always None.
             ret = IR_NONE
         ret_ann = ret
         if ret == "" and mn != "__init__":
-            # 未注解返回类型按 stage0 口径从函数体 return 处推断。
             ret = pymodcls_infer_ret(imports_ctx, ci, fn, pnames2, params2)
         if (ret == "" or ret == IR_NONE) and mn != "__init__":
-            # cover1：含 yield 的方法 = 生成器函数，返回 generator[Y]。
+            # Methods containing yield return generator[Y].
             if pymodcls_has_yield(grp(fn, "body:")):
                 ret = "generator[unknown]"
     else:
         ret = ""
-    # 槽号必须与 stage0 同序分配：即使方法形态未建模也要 intern（否则后续槽号漂移）。
+    # Intern slot even for unmodeled methods so subsequent slot numbers do not drift.
     skey: str = mn
     if kind == 3:
         skey = "@get:" + mn
@@ -564,7 +533,6 @@ def pymodcls_scan_method(imports_ctx: PyImportContext, ci: int, fn: Node) -> Non
 
 
 def pymodcls_imp_ty(imports_ctx: PyImportContext, ci: int, name: str) -> str:
-    # __init__ 里 `self.x = <字面量>` 推出的隐式字段类型（仅推断用）。
     for field in imports_ctx.layouts[ci].implicit:
         if field.name == name:
             return field.ty
@@ -572,9 +540,8 @@ def pymodcls_imp_ty(imports_ctx: PyImportContext, ci: int, name: str) -> str:
 
 
 def pymodcls_scan_implicit(imports_ctx: PyImportContext, ci: int, fn: Node) -> None:
-    # stage0 typecheck 对 `self.x: T` / `self.x = <常量>` / `self.x = 形参` 会
-    # add_implicit_field。导入方需要与定义模块一致的字段偏移，因此在扫描完
-    # 显式字段后按字典序并入可定型的隐式字段。
+    # Append inferred implicit fields in sorted order after explicit fields to match
+    # defining-module field offsets.
     self_nm: str = "self"
     if len(fn.args_info) > 0:
         self_nm = fn.args_info[0].name
@@ -605,7 +572,7 @@ def pymodcls_implicit_walk(imports_ctx: PyImportContext, ci: int, self_nm: str, 
     while i < len(stmts):
         st: Node = stmts[i]
         if st.kind == "LABELED" and st.head == "Assignment":
-            # 解析器可能把 `self.x: int = v` 的 head 记成 AnnAssign。
+            # Parser may tag "self.x: int = v" with head AnnAssign.
             pass
         elif st.kind == "LABELED" and st.head == "AnnAssign":
             tg: list[Node] = grp(st, "target:")
@@ -645,7 +612,7 @@ def pymodcls_implicit_walk(imports_ctx: PyImportContext, ci: int, self_nm: str, 
 
 
 def pymodcls_implicit_layout(imports_ctx: PyImportContext, ci: int) -> None:
-    # 显式字段保留声明序；隐式字段按字典序排列，重复 finalize 不得重复追加。
+    # Explicit fields keep declaration order; implicit fields sort and must not duplicate.
     layout: PyClassLayout = imports_ctx.layouts[ci]
     ordered: list[PyClassField] = []
     for field in layout.implicit:
@@ -664,7 +631,6 @@ def pymodcls_implicit_layout(imports_ctx: PyImportContext, ci: int) -> None:
 
 
 def pymodcls_ty_join(a: str, b: str) -> str:
-    # stage0 join 的可见子集：相同类型/unknown 传播/bool+int→int；其余 unknown。
     if a == b:
         return a
     if a == "" or a == "unknown" or b == "" or b == "unknown":
@@ -675,7 +641,6 @@ def pymodcls_ty_join(a: str, b: str) -> str:
 
 
 def pymodcls_ty_expr(imports_ctx: PyImportContext, ci: int, env: Env, n: Node) -> str:
-    # 方法体表达式的静态类型（stage0 typecheck 的可见子集；推不出返回 unknown）。
     if n.kind == "LEAF":
         h: str = n.head
         if h.startswith("Name("):
@@ -795,7 +760,6 @@ def pymodcls_ty_expr(imports_ctx: PyImportContext, ci: int, env: Env, n: Node) -
 
 
 def pymodcls_infer_walk(imports_ctx: PyImportContext, ci: int, env: Env, stmts: list[Node], rets: list[str]) -> None:
-    # 顺序遍历方法体，收集 Return 表达式的类型（stage0 rets_ 口径）。
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -861,8 +825,7 @@ def pymodcls_infer_walk(imports_ctx: PyImportContext, ci: int, env: Env, stmts: 
 
 
 def pymodcls_infer_ret(imports_ctx: PyImportContext, ci: int, fn: Node, pnames: list[str], ptys: list[str]) -> str:
-    # stage0 typecheck 的「无返回注解函数：从所有 return 处推断返回类型」
-    # （cpp-final:src/typecheck/func.cpp：join(rets)）。无 return → None。
+    # Infer unannotated return type by joining return exprs; no return -> None.
     env: Env = Env()
     if len(fn.args_info) > 0:
         env.set(fn.args_info[0].name, imports_ctx.layouts[ci].ty)
@@ -885,10 +848,7 @@ def pymodcls_infer_ret(imports_ctx: PyImportContext, ci: int, fn: Node, pnames: 
 
 
 def pymodcls_has_yield(stmts: list[Node]) -> bool:
-    # 生成器方法识别（cover1）：类体里含 yield 的方法在 stage0 typecheck
-    # 的返回类型是 generator[Y]（Y = 产出值 join；本子集按 unknown 建模），
-    # 而不是「无 return → None」。WeakSet.__iter__ 是 io/weakref 这类模块类
-    # 迭代协议的常见形态（`for x in ws` / `list(ws)` 依赖它）。
+    # Methods containing yield type as generator[unknown], not None.
     i: int = 0
     while i < len(stmts):
         n: Node = stmts[i]
@@ -908,14 +868,8 @@ def pymodcls_has_yield(stmts: list[Node]) -> bool:
     return False
 
 
-# ── 动态属性类判定（needs_dict）─────────────────────────────────
-# stage0 typecheck 在类方法里遇到**非字面量属性名**的 setattr/getattr/
-# hasattr/delattr（接收者是方法首参 self）时给该类置 needs_dict：实例布局
-# 追加动态 dict 槽。stdlib/argparse.py 的 Namespace 就是这种形态
-# （setattr(self, k, kwargs[k])）。导入方只有源码 AST：这里按同一形态判定，
-# 让这类实例的属性读/写、反射内建与 vars 走运行期动态表。
-# 只认「非字面量名 + self 接收者」：字面量缺字段的形态不在这里判定，避免把
-# 只有隐式字段的类误判成动态类（读隐式字段会静默取 0）。
+# Detect dynamic-attribute classes (needs_dict) so getattr/setattr/hasattr/delattr
+# and vars use the runtime dynamic dict slot.
 def pymodcls_dyn_name_literal(n: Node) -> bool:
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
         inner: str = const_inner(n.head)
@@ -925,7 +879,6 @@ def pymodcls_dyn_name_literal(n: Node) -> bool:
 
 
 def pymodcls_dyn_call_self(self_nm: str, n: Node) -> bool:
-    # 子树里是否有 setattr/getattr/hasattr/delattr(self, <非字面量名>, ...)。
     if n.kind == "CALL":
         fg: list[Node] = maybe_grp(n, "func:")
         ag: list[Node] = maybe_grp(n, "args:")
@@ -937,8 +890,7 @@ def pymodcls_dyn_call_self(self_nm: str, n: Node) -> bool:
                 if is_name_expr(r0):
                     if head_args(r0.head) == self_nm:
                         if cnm == "setattr":
-                            # 定义模块常规降级对 `setattr(self, ...)`（含字面量名）
-                            # 会开动态 dict 槽；导入方必须同口径判定 needs_dict。
+                            # Match defining-module lowering: any setattr(self, ...) including literals enables needs_dict.
                             return True
                         if not pymodcls_dyn_name_literal(ag[1]):
                             return True
@@ -959,7 +911,6 @@ def pymodcls_dyn_call_self(self_nm: str, n: Node) -> bool:
 
 
 def pymodcls_dyn_scan_class(imports_ctx: PyImportContext, ci: int) -> int:
-    # 类定义里任一方法命中「self + 非字面量反射名」→ 动态属性类。
     if ci >= len(imports_ctx.layouts):
         return 0
     st: Node = imports_ctx.layouts[ci].node
@@ -978,7 +929,7 @@ def pymodcls_dyn_scan_class(imports_ctx: PyImportContext, ci: int) -> int:
 
 
 def pymodcls_chain(imports_ctx: PyImportContext, ci: int) -> list[int]:
-    # 基类链（根基类在前），layout 字段序 = 根->派生。
+    # Base chain is ordered root-first so layout fields run root to derived.
     rev: list[int] = []
     cur: int = ci
     while cur >= 0:
@@ -1010,16 +961,14 @@ def pymodcls_scan_body(imports_ctx: PyImportContext, ci: int, st: Node) -> None:
             pymodcls_scan_method(imports_ctx, ci, b)
             pymodcls_scan_implicit(imports_ctx, ci, b)
         elif b.kind == "LABELED" and b.head == "Assign":
-            # 无标注类属性（`LIMIT = 42`）：登记名字/字面量类型；共享存储
-            # 由定义模块的常规类降级建立 __pa_cattr_<Cls>_<name> 全局。
+            # Untyped class attrs share __pa_cattr_<Cls>_<name> globals from defining module.
             tgs: list[Node] = grp(b, "target:")
             vals: list[Node] = grp(b, "value:")
             if len(tgs) == 1 and len(vals) == 1 and is_name_expr(tgs[0]):
                 if head_args(tgs[0].head) == "__match_args__":
                     layout.match_args = match_args_lit(vals[0])[:]
                 elif layout.is_enum == 1:
-                    # 枚举类类体赋值 = 枚举成员（值必须是 int 字面量；成员对象
-                    # 存放在定义模块的 __pa_cattr_<Cls>_<name> 全局）。
+                    # Enum class assignments declare int-literal members in __pa_cattr_<Cls>_<name>.
                     if not enum_member_lit(vals[0]):
                         layout.unsupported = 1
                     else:
@@ -1038,13 +987,10 @@ def pymodcls_scan_body(imports_ctx: PyImportContext, ci: int, st: Node) -> None:
         elif b.kind == "LEAF" and b.head == "Pass":
             pass
         elif b.kind == "LEAF" and b.head[0:9] == "Constant(":
-            # 类体文档字符串（表达式语句）不影响布局/方法表。
             pass
         elif b.kind == "BIN" and b.head == "ExprStmt":
-            # 类体表达式语句（文档字符串等）：不影响布局/方法表。
             pass
         else:
-            # 类体其它语句（字段默认值以外的表达式/赋值等）未建模。
             layout.unsupported = 1
         j += 1
     layout.method_count = len(imports_ctx.methods) - layout.method_start

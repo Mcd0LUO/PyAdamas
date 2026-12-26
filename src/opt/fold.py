@@ -14,10 +14,7 @@ OPT_FOLD_PURE_LITERAL: list[str] = [
 ]
 
 
-# 迁移口径：的 nv 只由「使用」决定（不数 def），所以「def 号 > 最大使用号」
-# 的死指令不会 DCE、也不进常量表。为保持迁移前后输出**逐字节相同**，本 pass
-# 沿用该 nv 口径（框架通用接口 ir_func_vreg_count 含 def，tier C/D pass 应用后者；
-# 把本函数换成 ir_func_vreg_count 只会多删 241 条死 def，收益略增但会改变基线）。
+# Legacy use-only vreg bound (excludes def-only trailing vregs).
 def opt_use_nv(f: IRFunc) -> int:
     nv: int = 0
     bi: int = 0
@@ -36,9 +33,7 @@ def opt_use_nv(f: IRFunc) -> int:
     return nv
 
 
-# ── fold 口径补齐（C++ cpp-final:src/opt/opt.cpp fold_all 的完整子变换面）──
-# 定宽整数名字 -> [width, is_signed]（C++ cpp-final:src/common/type.h int_info_of；int 是 TyKind::Int
-# 不在定宽集合里）。非定宽返回空 list。
+# Return [width, is_signed] for fixed-width integer types, else [].
 def opt_fixed_spec(t: str) -> list[int]:
     if t == "i8":
         return [8, 1]
@@ -57,8 +52,7 @@ def opt_fixed_spec(t: str) -> list[int]:
     return []
 
 
-# C++ int_narrow_value：按定宽类型截断回绕（有符号符号扩展 / 无符号零扩展）；
-# 非定宽/64 位原样（pa 的 int 本身就是 i64，位模式即 C++ static_cast<int64_t>）。
+# Truncate/sign-extend to fixed-width integer range; 64-bit passes through.
 def opt_narrow(t: str, v: int) -> int:
     spec: list[int] = opt_fixed_spec(t)
     if len(spec) == 0 or spec[0] == 64:
@@ -71,10 +65,7 @@ def opt_narrow(t: str, v: int) -> int:
     return w
 
 
-# const.float 文本 = stage0 IR dump 的 std::format("{}", double)（最短往返十进制；
-# 定长/科学按谁短用谁、平手取定长，指数至少两位带符号）。镜像 lower_base.float_ir_text
-# （lower 组在 opt 组之前，但 plain Python 参考 harness 的 exec 列表只含 ir/opt 组，
-# 所以这里保留一份 opt 组自包含拷贝；两处算法一致，改动需同步）。
+# Format double as shortest round-trip decimal; self-contained for standalone opt harnesses.
 def opt_float_text(v: float) -> str:
     if v != v:
         return "nan"
@@ -88,7 +79,7 @@ def opt_float_text(v: float) -> str:
         neg = True
         x = 0.0 - v
     if x == 0.0:
-        # 负零（-0.0 < 0.0 为 False）—— std::format("{}", -0.0) = "-0"。
+        # Preserve negative zero ("-0"), since -0.0 < 0.0 is False.
         s0: str = str(v)
         if len(s0) > 0 and s0[0] == "-":
             return "-0"
@@ -152,22 +143,18 @@ def opt_float_text(v: float) -> str:
     return out
 
 
-# C++ consts 里某个 vreg 的整数值（float 常量按 static_cast<int64_t> 截断）。
 def opt_val_i(cv: list[int], cf: list[float], isf: list[int], v: int) -> int:
     if isf[v] == 1:
         return int(cf[v])
     return cv[v]
 
 
-# C++ consts 里某个 vreg 的 double 值（int 常量 static_cast<double>）。
 def opt_val_f(cv: list[int], cf: list[float], isf: list[int], v: int) -> float:
     if isf[v] == 1:
         return cf[v]
     return float(cv[v])
 
 
-# const.float 文本 -> double（镜像 asm_analysis.f64_bits 的文本面：inf/-inf/nan 特判，
-# 其余 float() 还原最短往返十进制）。
 def opt_parse_float_text(txt: str) -> float:
     if txt == "nan":
         return float("nan")
@@ -178,15 +165,12 @@ def opt_parse_float_text(txt: str) -> float:
     return float(txt)
 
 
-# vreg 常量表：扫 const.int / const.float 定义（vreg 单赋值 => 常量静态；与 C++
-# fold_all 的 consts 同口径，不做支配检查）。返回四个等长 list：
-#   isc: 1=整数常量；cv: i64 值；isf: 1=float 常量；cf: double 值。
+# Returns (is_int, int_vals, is_float, float_vals); no dominance checks.
 def opt_const_table(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int], list[float]]:
     isc: list[int] = ir_zero_list(nv)
     cv: list[int] = ir_zero_list(nv)
     isf: list[int] = ir_zero_list(nv)
-    # pa 编译器拒绝 list[int] -> list[float] 的 coerce（stage1 L5 自编译门槛），
-    # 这里按元素 append(0.0) 直接建 float 表。
+    # Build list[float] directly to avoid list[int] -> list[float] coercion.
     cf: list[float] = []
     zi0: int = 0
     while zi0 < nv:
@@ -210,8 +194,6 @@ def opt_const_table(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int]
     return (isc, cv, isf, cf)
 
 
-# vreg -> 定义指令的注解类型（C++ fn.vreg_ty 的文本面：用于 convert 的源类型
-# U64->float 口径与 cmp 的无符号比较）。
 def opt_def_types(f: IRFunc, nv: int) -> list[str]:
     out: list[str] = []
     i: int = 0
@@ -231,18 +213,13 @@ def opt_def_types(f: IRFunc, nv: int) -> list[str]:
     return out
 
 
-# 折叠单条指令；返回 1 = 折了（常量表已级联更新），0 = 没折。逐条对应 C++
-# cpp-final:src/opt/opt.cpp fold_all 的扫描体（此后补全 Cmp/Convert/un.not/float/定宽回绕，
-# 不再是的 int 子集）：
-#   * 只有 def 指令参与常量折叠（branch 单独处理）；操作数必须在常量表里（不查支配）；
-#   * 结果类型取指令注解 typ（= C++ Inst::ty），定宽整数结果按 int_narrow_value 回绕；
-#   * i64 补码回绕由 pa 的 int 运算本身保证（与 C++ uint64 算术 + 符号回绕逐位一致）。
+# Returns 1 if folded (updating constant tables in place), else 0.
 def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
                   cf: list[float], nv: int, dtype: list[str]) -> int:
     op: str = ins.op
     vs2: list[int] = ins.uses
     if op == "branch" and ins.dst < 0:
-        # 常量条件 branch -> jump（C++ 口径：int/float 常量都折；float NaN 为真）。
+        # Fold constant branches to jumps; float NaN is truthy.
         if len(vs2) != 1 or vs2[0] >= nv:
             return 0
         a: int = vs2[0]
@@ -324,8 +301,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
         if t == "float":
             if op != "un.neg":
                 return 0
-            # 必须用一元负号（C++ set_const_float(in, -x)）而不是 0.0-x ——
-            # 后者对 +0.0 得 +0.0，丢负零（-0.0 的 const.float 文本是 "-0"）。
+            # Use unary minus to preserve -0.0; (0.0 - x) drops the sign bit.
             vf = -opt_val_f(cv, cf, isf, a)
             ir_set_number(ins, dst, "const.float", opt_float_text(vf))
             isc[dst] = 0
@@ -409,8 +385,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             if isf[a] == 1:
                 vf = cf[a]
             elif a < len(dtype) and dtype[a] == "u64" and cv[a] < 0:
-                # u64 -> double 必须按无符号解释；负数 i64 的位模式 >= 2^63。
-                # 2^64 用 float 常量（double 可精确表示），不做逐位仿真。
+                # Interpret negative i64 bit patterns as unsigned >= 2^63 for u64 -> float.
                 vf = float(cv[a]) + 18446744073709551616.0
             else:
                 vf = float(cv[a])
@@ -455,8 +430,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             if a < len(dtype) and dtype[a] == "u64":
                 uns = True
             if uns and ((x < 0) != (y < 0)):
-                # 无符号比较：异号时负数侧是 >=2^63 的大数。lt/le -> 非负侧更小，
-                # gt/ge -> 负数侧更大；eq/ne 直接比位模式。
+                # For unsigned compares with differing signs, the negative i64 pattern is >= 2^63.
                 xn: bool = False
                 if x < 0:
                     xn = True
@@ -495,10 +469,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
     return 0
 
 
-# C++ fold.cpp inst_is_pure（fold 的 DCE 口径；fn=nullptr 的 convert 保守判据）：
-#   * bin：str/complex 目标不纯；float 只认 add/sub/mul；其余按 int 安全集合；
-#   * convert：str 目标不纯；目标 Int（i64）在无函数上下文时 opt_may_raise 保守算
-#     可能抛 -> 不纯；目标 Bool/定宽整数/float 纯；其它目标不纯。
+# Integer convert targets are conservatively treated as raising without function context.
 def opt_inst_pure(ins: IRInst) -> int:
     op: str = ins.op
     if ir_op_in(OPT_FOLD_PURE_LITERAL, op) == 1:
@@ -520,13 +491,6 @@ def opt_inst_pure(ins: IRInst) -> int:
     return 0
 
 
-# 单函数折叠 + DCE；返回 [folded, branch_folded, deleted, changed]（与的
-# opt_fold_func 返回值同构，changed 是本函数是否被改过）。
-# （T-OPT fold 口径复核）：DCE/常量表 nv 改用 ir_func_vreg_count（= C++
-# fn.vreg_ty.size() 口径：lower meta 就绪时含幽灵 vreg；plain 参考实现退文本最大
-# vreg+1）。的 opt_use_nv（只看使用）会让「def 号 > 最大使用号」的死指令
-# 不被 DCE —— 实测 canonical 455 上 C++ fold 与 pa fold 有 164 例差在此，是 -O2 全链
-# 逐字节的首要缺口（文档 §5.4 列的待复核项）。
 def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     nv: int = ir_func_vreg_count(f)
     ct: tuple[list[int], list[int], list[int], list[float]] = opt_const_table(f, nv)
@@ -537,7 +501,6 @@ def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     dtype: list[str] = opt_def_types(f, nv)
     folded: int = 0
     branches: int = 0
-    # ── 1) 顺序扫描折叠（结果回写常量表 => 级联，与 C++ 同序）──
     bi: int = 0
     while bi < len(f.blocks):
         insts: list[IRInst] = f.blocks[bi].insts
@@ -594,8 +557,12 @@ def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     return res
 
 
-# 框架 pass 入口（ir_run_pass 的 "fold" dispatch；返回本次增量，累加进 OPT_STATS）。
 def opt_pass_fold(m: IRModule) -> list[int]:
+    """Run constant folding, branch simplification, and pure DCE on ``m``.
+
+    Mutates ``m`` in place and accumulates deltas into ``m.stats.fold``.
+    Returns ``[folded, branches, deleted, changed_funcs]``; no RC changes.
+    """
     folded: int = 0
     branches: int = 0
     deleted: int = 0
@@ -616,8 +583,6 @@ def opt_pass_fold(m: IRModule) -> list[int]:
     return res
 
 
-# 模块级入口（文本 -> 文本）：解析 -> 跑 pass -> 发射。供 harness/plain Python 参考
-# 实现复用；pa_compiler 走 opt_apply（同一路径）。
 def opt_fold_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_fold(m)

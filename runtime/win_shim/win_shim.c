@@ -1,7 +1,4 @@
-// runtime/win_shim/win_shim.c —— Win64 上 POSIX API 的最小实现（0.744）
-//
-// rt_os.c 只用少量 POSIX 调用（目录遍历、lstat、uname、getuid 系、urandom、
-// environ）；MinGW 没提供的部分在这里补齐，避免为 Windows 重写整套 os 模块。
+// Minimal Win64 shims for POSIX APIs used by rt_os.c and rt_time.c.
 #include "ws2_lazy.h"
 #include <windows.h>
 #include <tlhelp32.h>
@@ -16,11 +13,10 @@
 
 #include "utf8.h"
 
-/* ── dirent：FindFirstFileW + . / .. 补项 ────────────────────────── */
 struct DIR {
     HANDLE h;
     WIN32_FIND_DATAW fd;
-    int stage; /* 0=. 1=.. 2=实时 3=结束 */
+    int stage; /* 0=".", 1="..", 2=live, 3=done */
     struct dirent ent;
 };
 
@@ -77,14 +73,13 @@ int closedir(DIR* d) {
     return 0;
 }
 
-/* ── lstat：Windows 无符号链接概念，等同 stat ────────────────────── */
+/* Windows treats lstat as stat here. */
 int lstat(const char* path, struct stat* st) { return stat(path, st); }
 
 #ifndef S_ISLNK
 #define S_ISLNK(m) 0
 #endif
 
-/* ── uname：填一套 Windows 值 ───────────────────────────────────── */
 int uname(struct utsname* u) {
     if (!u) return -1;
     memset(u, 0, sizeof *u);
@@ -109,11 +104,11 @@ int uname(struct utsname* u) {
     return 0;
 }
 
-/* ── uid 系：Windows 没有 POSIX uid，统一 0 ─────────────────────── */
+/* No POSIX uid on Windows; return 0. */
 unsigned getuid(void) { return 0; }
 unsigned geteuid(void) { return 0; }
 
-/* Win64 的父进程 pid：枚举进程快照找当前进程的 th32ParentProcessID。 */
+/* Find th32ParentProcessID via process snapshot. */
 unsigned getppid(void) {
     DWORD self = GetCurrentProcessId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -134,14 +129,12 @@ unsigned getppid(void) {
     return ppid;
 }
 
-/* ── environ：使用 MinGW/CRT 标准 _environ（MSVCRT 与 UCRT 通用）─────── */
+/* Uses CRT _environ (works with MSVCRT and UCRT). */
 char** pa_win_environ(void) {
     return _environ;
 }
 
-/* ── urandom：懒加载 advapi32!SystemFunction036（RtlGenRandom）────────
-   不在 PE 导入表里静态引用 ADVAPI32：空程序启动可少加载 ADVAPI32 及其
-   RPCRT4/sechost 依赖链（约 6.4M cycles）。首次 os.urandom 才加载。 */
+/* Lazy-load advapi32!SystemFunction036 (RtlGenRandom) to keep ADVAPI32 out of static PE imports. */
 typedef BOOLEAN (WINAPI *PaRtlGenRandomFn)(PVOID, ULONG);
 static INIT_ONCE urandom_once = INIT_ONCE_STATIC_INIT;
 static PaRtlGenRandomFn urandom_fn = NULL;
@@ -165,7 +158,6 @@ int pa_win_urandom(void* buf, size_t n) {
     return urandom_fn(buf, (ULONG)n) ? 0 : -1;
 }
 
-/* ── 懒加载 ws2_32.dll ───────────────────────────────────────────── */
 PaWs2Api pa_ws2;
 static INIT_ONCE ws2_once = INIT_ONCE_STATIC_INIT;
 
@@ -229,14 +221,10 @@ int pa_ws2_load_slow(void) {
     return 1;
 }
 
-/* -- strptime: rt_time.c uses it, MinGW has none. Supports %Y %m %d %H %M %S
-   %f %z and literals; unknown directive returns NULL (caller reports ValueError).
+/* strptime shim supporting %Y %m %d %H %M %S %f %z and literals; returns NULL on unknown directives.
+   Field widths and ranges follow glibc/CPython (%Y up to 4 digits, others up to 2 with 1-digit fallback). */
 
-   0.953（P2）：按 CPython/glibc 的字段正则收紧 —— %Y 最多吃 4 位、其余字段最多 2 位
-   且带范围校验；两位越界时退回一位（与 glibc 的 3[01]|[12]\d|0[1-9]|[1-9] 同口径）。
-   以前用 atoi 吃尽连续数字，%Y%m%d 会把整串 20240229 当成年份，13 月/0 日也照收。 -- */
-
-/* %Y：吃 1~4 位（glibc 口径）。 */
+/* %Y: consume 1..4 digits. */
 static const char* win_strptime_year(const char* s, int* out) {
     const char* p = s;
     int v = 0, n = 0;
@@ -250,7 +238,7 @@ static const char* win_strptime_year(const char* s, int* out) {
     return p;
 }
 
-/* 两位字段：先试满 maxw 位，越界再退回一位（模拟 glibc 正则的分支顺序）。 */
+/* Try maxw digits first; fall back to 1 digit if out of range. */
 static const char* win_strptime_int(const char* s, int maxw, int lo, int hi, int* out) {
     const char* p = s;
     int v = 0, n = 0;

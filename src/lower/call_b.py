@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_call_b.py ——新增段：lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）。
-# 顺序契约：lower_op_method.py → lower_call_b.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 # Default values are evaluated in the defining frame. A closure owns a
@@ -300,10 +296,8 @@ def declared_default(m: IrMod, f: IrFn, env: Env, fi: int, i: int, dn: Node,
 
 
 def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 按模块级语句顺序收集 list[unknown] 全局的细化证据（typecheck 的
-    # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
-    # 下标写/重绑定的值类型）。无证据时保持 list[unknown]（542_bisect_accept
-    # 里 `b = []` 只被未知签名函数消费，就停在 list[unknown]）。
+    # Collect refinement evidence for list[unknown] globals in statement order;
+    # leave untouched when no evidence exists.
     refine_stmts(m, env, stmts)
 
 
@@ -366,8 +360,8 @@ def star_tail(m: IrMod, f: IrFn, pending: list[int], lty: str) -> int:
 # TypeError. Do not try to execute a call with a malformed ABI vector.
 def invalid_static_call(m: IrMod, f: IrFn, env: Env, n: Node, names: list[str],
                         meta: list[int], skip: int) -> bool:
-    # Win64 走 legacy setjmp try（zc_depth==0），mod_raise_type_msg 会发 pa_raise，
-    # 仍能被捕获；这里不能因 zc_depth 跳过，否则非法调用会落进 malformed ABI 路径。
+    # Win64 uses legacy setjmp try (zc_depth==0), which still catches pa_raise;
+    # do not skip on zc_depth or invalid calls hit the malformed ABI path.
     if not m.policy.call_binding:
         return False
     args: list[Node] = maybe_grp(n, "args:")
@@ -566,8 +560,7 @@ def bind_keyword_pack(m: IrMod, f: IrFn, env: Env, kw: int, skip: int, names: li
 
 
 def tuple_repr_scalar_kind(et: str) -> int:
-    # tuple_text 的 scalar_kind：
-    # int→0 / float→1 / str→2 / bool→3 / None→4，其它 -1。
+    # tuple scalar_kind: int=0, float=1, str=2, bool=3, None=4, other=-1.
     if et == IR_INT:
         return 0
     if et == IR_FLOAT:
@@ -582,7 +575,6 @@ def tuple_repr_scalar_kind(et: str) -> int:
 
 
 def tuple_repr_piece(m: IrMod, f: IrFn, ev: int, et: str) -> int:
-    # 固定长度元组元素的 repr 片段。
     if et == IR_STR:
         p: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
         rc_temp_push(m, f, p)
@@ -613,9 +605,7 @@ def tuple_repr_piece(m: IrMod, f: IrFn, ev: int, et: str) -> int:
 
 
 def tuple_repr_v(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # tuple_text 的 -O0 降级（repr(tuple)/str(tuple)）：
-    # 同构标量元组走 pa_repr_tuple(v, kind) 快路径；其余定长元组逐元素取下标、
-    # 按各自静态类型转 repr 片段再 pa_str_concat（借用：concat 结果进临时栈）。
+    # Homogeneous scalar tuples use pa_repr_tuple; others format elements and concat.
     ets: list[str] = m.semantic.types.tuple_elements(ty)
     variadic: bool = False
     if len(ets) > 0 and ets[len(ets) - 1] == "...":
@@ -660,18 +650,15 @@ def tuple_repr_v(m: IrMod, f: IrFn, v: int, ty: str) -> int:
 
 
 def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
-    # strict：没有 __init__ 的类带实参实例化 —— typecheck
-    # 报 "'C' takes no arguments (no __init__)"；canonical 路径以前静默丢参。
-    # CPython 是 TypeError，静默丢参会算出错值（tests/strict/s04_no_init_args.py）。
+    # Classes without __init__ reject constructor arguments with TypeError.
     if ci.is_exc == 1 and ci.rich == 0:
         return gen_exc_value(m, f, env, n, ci.name)
     if ci.modcls_base_ci >= 0:
         return gen_construct_modbase(m, f, env, ci, n)
     if ci.init_slot < 0 and len(maybe_grp(n, "args:")) > 0:
         raise ValueError("'" + ci.name + "' takes no arguments (no __init__)")
-    obj: int = e_obj_new(m, f, ci)  # 先创建实例，再求值实参。
-    # cov-class：字段默认值 + 隐式字段遮蔽类属性（lower_construct
-    # 在 obj.new 之后、__init__ 之前求值；默认值顺序 = 基类链 root→derived）。
+    obj: int = e_obj_new(m, f, ci)  # Allocate instance before evaluating arguments.
+    # Evaluate field defaults after obj.new and before __init__ (base -> derived order).
     gen_field_defaults(m, f, ci, obj, env)
     gen_shadow_fields(m, f, ci, obj)
     if ci.init_slot >= 0:
@@ -688,7 +675,6 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         pins: list[int] = []
         i: int = 0
         while i < len(args):
-            # 构造实参里的空 list 字面量按 __init__ 形参类型定型。
             expw4: str = m.expect
             m.expect = ci.init_ptys[i]
             aty: str = ""
@@ -708,20 +694,16 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             if aty != want and (ty_is_list_ty(want) == 1 or ty_is_dict_ty(want) or ty_is_set_ty(want)):
                 av4 = bind_method_list_arg(m, f, env, ci, mi, i, args[i], av4, aty, want)
             elif aty != want:
-                # 和方法实参一致：object/Any 形参接收动态机器字，float 必须先装箱。
-                # contextlib：unknown 实参（动态调用结果） coerce 口径
-                # 落到目标类型（堆指针直通 / float 拆盒 / big 转换）；未知值本来
-                # 就只能动态解释，静态拒绝会把 stdlib 的 _make_cm 一类合法动态
-                # 构造误杀。
+                # Box float arguments passed to object/Any parameters.
+                # Allow unknown arguments to coerce/unbox dynamically for dynamic constructors.
                 if aty == "unknown" or want == "unknown" or (want == IR_FLOAT and (aty == IR_INT or aty == IR_BOOL)):
                     av4 = coerce(m, f, av4, aty, want)
                 elif not (aty == IR_BOOL and want == IR_INT):
                     unsup("constructor argument type mismatch: " + ci.name)
             argv.append(av4)
             i += 1
-        # 自定义装饰器方法（mkind=9）的 vtable 槽是转发 trampoline（类定义点
-        # 把装饰器链结果写进类属性）。构造点必须走该槽，不能直调原 __init__ 函数
-        # 体（lower_construct 对 decorated __init__ 走 dunder_call/类属性）。
+        # Decorated __init__ installs a trampoline in the vtable slot; call through it
+        # instead of calling the raw __init__ body.
         if ci.init_fidx >= 0 and ci.lk_kinds[mi] != METHOD_DECORATED:
             e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
         else:

@@ -1,32 +1,35 @@
 #!/usr/bin/env python3
-"""tools/netbench/scaling.py —— net IO 的 M=1/2/4/8 扩展性基线（墙钟 + CPU 时间）。
+"""tools/netbench/scaling.py -- net IO M=1/2/4/8 scaling baseline (wall clock + CPU time).
 
-口径（复用 gate.py 的构建/绑核/解析，不重建编译器）：
-  1. tools/netbench/build_rt.sh 用基线编译器的运行期对象重组 rt_base.o（当前分支未改动时
-     与基线逐字节等价）与 rt_new.o（本 worktree 运行期）；
-  2. 同一份 bench .s 分别链接两个 rt.o；本脚本默认只跑 new；
-  3. 每个 (场景, M) 绑 M 个核（与 gate.py 同规则），多轮取 min；同时用 wait4 的 rusage
-     记录子进程 user+sys CPU 时间，报告 wall / cpu / 扩展比。
+Method (reuses gate.py build/pinning/parse; does not rebuild the compiler):
+  1. tools/netbench/build_rt.sh relinks runtime objects from the baseline compiler into
+     rt_base.o (byte-identical to baseline when the branch has no runtime changes) and
+     rt_new.o (this worktree's runtime);
+  2. the same bench .s links against each rt.o; this script runs only new by default;
+  3. each (scenario, M) pins M cores (same rule as gate.py) and takes min over rounds;
+     it also records child user+sys CPU time from wait4 rusage and reports wall / cpu /
+     scaling ratio.
 
-用途：R26 netperf4 轮建立的「M 缩放上限」基线；用来判断后续改动是提高 M>1 吞吐还是
-只是噪声。**吞吐结论仍以 gate.py 的逐轮配对 A/B 为准**，本脚本只给绝对量与扩展比。
+Purpose: the M scaling ceiling baseline, used to judge whether later changes improve
+M>1 throughput or only add noise. Throughput verdicts still come from gate.py's
+per-round paired A/B; this script only gives absolute numbers and scaling ratios.
 
-用法：
-  python3 tools/netbench/scaling.py                       # 全场景 M=1,2,4,8，5 轮
+Usage:
+  python3 tools/netbench/scaling.py                       # all scenarios M=1,2,4,8, 5 rounds
   python3 tools/netbench/scaling.py --runs 9 --ms 1,4,8
   python3 tools/netbench/scaling.py --only stream --json /tmp/scaling.json
-退出码：0 = 正常跑完。
+Exit code: 0 = completed normally.
 """
 import argparse, json, os, statistics, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-import gate  # 复用 build_rt.sh 口径/场景表/绑核/解析
+import gate  # reuses build_rt.sh method/scenario table/pinning/parse
 
 
 def run_with_cpu(exe, env, m, args):
-    """跑一次，返回 (解析结果, cpu_ms)。CPU 用 RUSAGE_CHILDREN 差值（含所有线程）。"""
+    """Run once and return (parsed result, cpu_ms). CPU uses the RUSAGE_CHILDREN delta (all threads)."""
     e = dict(os.environ)
     e.update(env)
     e["PYADAMAS_VT_M"] = str(m)

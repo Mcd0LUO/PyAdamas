@@ -64,10 +64,10 @@ def main():
     cpu = pinbench.pick_cpu(cpu_arg)
     try:
         pinbench.warm_cpu(cpu, 200)
-    except Exception:  # 拉频失败不影响正确性
+    except Exception:  # freq boost failure does not affect correctness
         pass
     samples = {lb: [] for lb in labels}
-    for p in paths:  # warmup 各一次，排除首次 page-fault/冷缓存
+    for p in paths:  # warmup once per side to exclude cold cache and page faults
         run_once(cpu, p)
     order = list(range(len(paths)))
     for r in range(rounds):

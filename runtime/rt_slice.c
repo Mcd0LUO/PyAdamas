@@ -1,9 +1,7 @@
-// rt_slice.c —— 序列查找、切片与 range
 #include "rt_internal.h"
 
-/* slice 值：4 槽 kind0 列表 [标记, start, stop, step]。字段是 Optional[int]
-   表示：显式整数存裸 i64，省略/None 存 pa_dyn_none() 单例盒（见 #16）。
-   标记是 C 静态地址（不可能是用户值），pa_is_slice 据此做运行期判定。 */
+/* Slice object: 4-slot kind-0 list [marker, start, stop, step]; None uses pa_dyn_none().
+   marker is a static C address checked by pa_is_slice. */
 static const int64_t pa_slice_marker = 0;
 
 int64_t pa_is_slice(void* obj) {
@@ -12,8 +10,7 @@ int64_t pa_is_slice(void* obj) {
     if (rc_index_has(h)) {
         if (h->kind != PYADAMAS_RC_LIST) return 0;
     } else {
-        // exact-RC 模式关闭存活堆索引：slice 是 kind0 untracked 列表，不在
-        // 索引/堆链里。unknown 模块会保留索引，静态 slice 接收者可按头校验。
+        // Exact-RC mode skips the live-heap index; slice is an untracked kind-0 list.
         if (!rc_index_off) return 0;
         if ((uintptr_t)obj < 65536 || ((uintptr_t)h & 15) != 0) return 0;
         if (h->kind != PYADAMAS_RC_LIST) return 0;
@@ -40,8 +37,7 @@ int64_t pa_slice_field(void* obj, int64_t idx) {
     return l->data[1 + idx];
 }
 
-/* Optional[int] 切片边界（裸 int 或 pa_dyn_none()）→ 运行时原始边界：
-   None 映射为 INT64_MIN 哨兵，供 slice_bounds / pa_*_slice 使用。 */
+/* Map Optional[int] slice bound (raw int or pa_dyn_none()) to INT64_MIN sentinel. */
 int64_t pa_slice_bound_opt(int64_t v) {
     if (pa_any_is_none(v)) return INT64_MIN;
     return pa_any_to_i64(v);
@@ -53,9 +49,8 @@ int64_t pa_str_contains(PyAdamasStr* hay, PyAdamasStr* needle) {
     return pa_find_bytes(hay->data, hay->len, needle->data, needle->len, 0) >= 0;
 }
 
-/* ── 切片 ─────────────────────────────────────────────────────── */
 
-/* 缺省边界用 INT64_MIN 当哨兵；显式写 INT64_MIN 的极端索引会被当成缺省。 */
+/* INT64_MIN serves as the omitted-bound sentinel. */
 void slice_bounds(int64_t len, int64_t start, int64_t stop, int64_t step,
                          int64_t* out_start, int64_t* out_stop, int64_t* out_step) {
     int has_start = start != INT64_MIN;
@@ -110,8 +105,7 @@ PyAdamasList* pa_list_slice(PyAdamasList* src, int64_t start, int64_t stop, int6
     slice_bounds(src->len, start, stop, step, &lo, &hi, &st);
     int64_t count = slice_total(lo, hi, st);
     PyAdamasList* out = pa_list_new(count, src->elem_kind);
-    /* 0.303：heap 提示用源的运行期种类（准确），避免 append 的种类维护
-       对 kind0/1 列表逐元素探针。0.903：kind4（全 float）原样传给 append。 */
+    /* Preserve source runtime elem_kind (including kind 4 for unboxed floats). */
     int sk = list_kind_heap(src->elem_kind);
     int sow = list_own_kind(src->elem_kind);
     for (int64_t i = lo; st > 0 ? i < hi : i > hi; i += st) {
@@ -122,8 +116,7 @@ PyAdamasList* pa_list_slice(PyAdamasList* src, int64_t start, int64_t stop, int6
     return out;
 }
 
-/* 从码点首字节 off 起推进 st 个码点（st 可负），返回新的码点首字节偏移。
-   调用方保证结果不越界（count 已由 slice_total 算好）。 */
+/* Advance st code points (may be negative) from UTF-8 byte offset off; caller ensures bounds. */
 static int64_t cp_step(const PyAdamasStr* s, int64_t off, int64_t st) {
     if (st > 0) {
         for (int64_t k = 0; k < st && off < s->len; ++k)
@@ -134,14 +127,12 @@ static int64_t cp_step(const PyAdamasStr* s, int64_t off, int64_t st) {
     return off;
 }
 
-/* str 切片：边界在码点域归一化（slice_bounds 用 pub），再换算成字节偏移。
-   步长 1 用一次单调扫描（最多扫到 hi 对应的字节位置）；步长 != 1 按码点
-   逐个推进。复杂度 O(字节长) 扫描 + O(结果字节) 拷贝。 */
+/* Slice str in code-point space (pub), then convert bounds to byte offsets (O(bytes) scan for step 1). */
 PyAdamasStr* pa_str_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64_t step) {
     int64_t lo, hi, st;
     slice_bounds(src->pub, start, stop, step, &lo, &hi, &st);
     int64_t count = slice_total(lo, hi, st);
-    /* 整串切片和单元素切片都很常见：前者共享原串，后者直接取驻留字符。 */
+    /* Fast paths for full-string slice (shared ref) and single-code-point slice (interned char). */
     if (st == 1 && lo == 0 && hi == src->pub) {
         pa_rc_inc(src);
         return src;
@@ -156,7 +147,7 @@ PyAdamasStr* pa_str_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64_t
         return str_seal_n(one, 1);
     }
     if (count == 0) return str_new("", 0);
-    /* 先求两端字节偏移：一次从 lo 扫到 hi（st>0 时单调），避免每码点重扫。 */
+    /* Compute both byte offsets in a single monotonic pass when step > 0. */
     int64_t blo = str_cp_to_byte(src, lo);
     if (st == 1) {
         int64_t bhi = str_cp_to_byte(src, hi);
@@ -168,8 +159,7 @@ PyAdamasStr* pa_str_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64_t
         memcpy((char*)out->data, src->data + blo, (size_t)(bhi - blo));
         return str_seal_n(out, count);
     }
-    /* 步长 != 1：先把结果字节数算出来（一遍），再逐码点拷（一遍）。
-       每个选中码点之间要跳过 |st| 个码点，不是 1 个。 */
+    /* Non-unit step: pass 1 measures output bytes, pass 2 copies selected code points. */
     int64_t need = 0;
     {
         int64_t off = blo;
@@ -191,7 +181,7 @@ PyAdamasStr* pa_str_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64_t
     return str_seal_n(out, count);
 }
 
-/* bytes 切片：纯字节语义，与改动前完全一致（pub == len）。 */
+/* Bytes slice operates purely on byte offsets (pub == len). */
 PyAdamasStr* pa_bytes_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64_t step) {
     int64_t lo, hi, st;
     slice_bounds(src->len, start, stop, step, &lo, &hi, &st);
@@ -215,15 +205,12 @@ PyAdamasStr* pa_bytes_slice(PyAdamasStr* src, int64_t start, int64_t stop, int64
     return str_seal_n(out, count);
 }
 
-/* 切片赋值。src 的元素引用由本函数接管：kind 1 时对新元素 inc、
-   对被移除的旧元素 dec；src == dst 时先做快照，避免边读边写。 */
+/* Slice assign transfers/retains src refs for kind 1; snapshots if src == dst. */
 void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_t step,
                             PyAdamasList* src) {
     int64_t lo, hi, st;
     slice_bounds(dst->len, start, stop, step, &lo, &hi, &st);
-    /* 步长 1 且 start > stop 时切片为空，插入点是 start（CPython 口径）。
-       以前直接用 hi（可能被 clamp 到 0）做插入点：l[-3:-8] = [90] 会把整个
-       前缀右移、再写到 lo，结果列表多出一个元素（静默错值）。 */
+    /* With step 1 and start > stop, the slice is empty and insertion happens at start (CPython). */
     if (st > 0 && lo > hi) hi = lo;
     int64_t n = slice_total(lo, hi, st);
     int64_t* snap = NULL;
@@ -236,20 +223,20 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
                  (long long)slen, (long long)n);
         pa_raise_c("ValueError", msg);
     }
-    /* 在改动目标前完成转换。异常展开负责释放尚未写完的临时列表。 */
+    /* Convert before mutating dst; unwind cleans up the temporary list on error. */
     PyAdamasList* converted = NULL;
     int dk = (int)dst->elem_kind;
     int sk = (int)src->elem_kind;
     if (!slen) sk = dk;
     if (dk != sk && (dk == 4 || sk == 4)) {
-        /* 未定型空表也按动态域存盒，后续混合写入不能把裸 double 当整数。 */
+        /* Box unboxed values in untyped empty lists so later mixed writes stay safe. */
         if (dk != 4 && dk != 2 && dk != 3)
             pa_raise_c("TypeError", "cannot store floats in this list");
         converted = pa_list_new(slen, dk == 4 ? 4 : 2);
         pa_rc_temp(converted);
         for (int64_t i = 0; i < slen; ++i) {
             if (dk == 4) {
-                /* 与 append 共用 int 转换和动态数值拆箱。 */
+                /* Share int conversion and dynamic numeric unboxing with append. */
                 pa_list_append(converted, sv[i], sk);
             } else {
                 double d;
@@ -266,25 +253,22 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
         if (slen) memcpy(snap, src->data, sizeof(int64_t) * (size_t)slen);
         sv = snap;
     }
-    // 目标和源的种类合并：目标未定型（3）时采用源的种类；任一方是
-    // unknown/混合（2）或两者冲突（0/1）时降级为 2，旧元素和新元素都按
-    // 注册表保守释放。
+    // Merge element kinds: adopt src kind if dst is untyped (3); widen to conservative 2
+    // when either is 2 or kinds conflict (0/1).
     if (sk != 3) {
         if (dk == 3) dst->elem_kind = sk;
         else if (dk != sk) dst->elem_kind = 2;
     }
-    /* 0.303：切片赋值移动/覆盖元素，kind2 位图无法逐位维护，保守丢弃
-       回退注册表（源是空表时也成立 —— 收缩同样移动尾部元素）。
-       kind0 untracked 容器升级成 2 后补进 GC 链（可能成环）。 */
+    /* Discard kind2 bitmap after moving/overwriting elements; link promoted kind0->2 list into GC chain. */
     if (dst->elem_kind == 2) {
         pa_list_drop_bits(dst);
         if (dk == 0) pa_rc_track(dst);
     }
     int kind = (int)dst->elem_kind;
-    /* 元素所有权口径：kind4 与 0 一样没有堆出边（double 不是指针）。 */
+    /* kind 4 (unboxed doubles) has no heap out-edges, like kind 0. */
     int own = list_own_kind(kind);
     int sown = list_own_kind(sk);
-    /* 自赋值时先持有所有源元素，避免覆盖时释放后续仍需读取的对象。 */
+    /* Snapshot source refs on self-assignment before overwriting dst. */
     if (sown != 0) {
         for (int64_t i = 0; i < slen; ++i) {
             pa_gc_insert_barrier(sv[i]);
@@ -312,7 +296,7 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
                 sizeof(int64_t) * (size_t)(dst->len - hi));
         dst->len += delta;
     } else if (delta < 0) {
-        // [lo+slen, hi) 的旧元素会被下面的 memmove 覆盖，先释放。
+        // Release old elements in [lo+slen, hi) before memmove overwrites them.
         if (own != 0)
             for (int64_t i = lo + slen; i < hi; ++i)
                 pa_own_dec(own, dst->data[i]);
@@ -324,8 +308,8 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
         int64_t v = sv[i];
         int64_t old = i < n ? dst->data[lo + i] : 0;
         dst->data[lo + i] = v;
-        // 增长时 memmove 会把尾部元素复制到 [hi, hi+delta)，这些副本
-        // 没有独立的引用计数；只有原区间 [lo, hi) 的旧元素归本列表所有。
+        // memmove duplicates tail elements into [hi, hi+delta) without adding refs;
+        // only the original [lo, hi) slice is owned and released here.
         if (own != 0 && i < n) pa_own_dec(own, old);
     }
 done:
@@ -333,13 +317,11 @@ done:
     free(snap);
 }
 
-/* del 切片（del a[start:stop:step]）。以前 del 走"赋空序列"的路径：
-   扩展步长会撞上长度不匹配检查，直接抛 ValueError（del a[::2] 无法工作）。
-   这里按 CPython 语义先选出被删下标，再原地压缩保留元素。 */
+/* Delete selected slice indices in place (supports extended steps). */
 void pa_list_slice_del(PyAdamasList* dst, int64_t start, int64_t stop, int64_t step) {
     int64_t lo, hi, st;
     slice_bounds(dst->len, start, stop, step, &lo, &hi, &st);
-    if (st > 0 ? lo >= hi : lo <= hi) return;  /* 空区间 */
+    if (st > 0 ? lo >= hi : lo <= hi) return;  /* empty range */
     int kind = (int)dst->elem_kind;
     int own = list_own_kind(kind);
     int64_t w = 0;
@@ -354,11 +336,10 @@ void pa_list_slice_del(PyAdamasList* dst, int64_t start, int64_t stop, int64_t s
         ++w;
     }
     dst->len = w;
-    if (kind == 2) pa_list_drop_bits(dst);  /* 移动元素后位图不可信 */
+    if (kind == 2) pa_list_drop_bits(dst);  /* bitmap invalid after shift */
 }
 
-/* str -> list[str]：按码点拆。内部走单遍字节游标（O(n)），不要逐个
-   pa_str_char_at（那会每轮从头扫，退化 O(n^2)）。 */
+/* Split str into code points in a single O(n) byte-cursor pass. */
 PyAdamasList* pa_str_to_list(PyAdamasStr* s) {
     PyAdamasList* out = pa_list_new(s->pub, 1);
     pa_gc_pin(out);
@@ -374,22 +355,22 @@ PyAdamasList* pa_str_to_list(PyAdamasStr* s) {
             memcpy((char*)ch->data, s->data + off, (size_t)n);
             ch->pub = 1;
         }
-        pa_list_append(out, (int64_t)ch, 1);  /* 0.303：字符必是堆串 */
+        pa_list_append(out, (int64_t)ch, 1);  /* elements are heap strs */
         off += n;
     }
     pa_gc_unpin(out);
     return out;
 }
 
-/* bytes 迭代：每个元素是 0..255 的 int，不是单字节串。 */
+/* Iterating bytes yields ints in 0..255. */
 PyAdamasList* pa_bytes_to_list(PyAdamasStr* s) {
     PyAdamasList* out = pa_list_new(s->len, 0);
     for (int64_t i = 0; i < s->len; ++i)
-        pa_list_append(out, (int64_t)(unsigned char)s->data[i], 0);  /* 0.303 */
+        pa_list_append(out, (int64_t)(unsigned char)s->data[i], 0);
     return out;
 }
 
-/* list[int] -> bytes；越界元素与 CPython 一样抛 ValueError。 */
+/* list[int] -> bytes; raises ValueError for out-of-range elements. */
 PyAdamasStr* pa_bytes_from_list(PyAdamasList* items) {
     int64_t n = items ? items->len : 0;
     PyAdamasStr* s = str_alloc_raw(n);
@@ -399,10 +380,10 @@ PyAdamasStr* pa_bytes_from_list(PyAdamasList* items) {
         if (v < 0 || v > 255) pa_raise_c("ValueError", "bytes must be in range(0, 256)");
         out[i] = (char)(unsigned char)v;
     }
-    return str_seal_n(s, n);  /* bytes：pub == 字节数 */
+    return str_seal_n(s, n);  /* bytes: pub == byte length */
 }
 
-/* bytes(n)：n 个零字节。 */
+/* bytes(n): n zero bytes. */
 PyAdamasStr* pa_bytes_zeros(int64_t n) {
     if (n < 0) {
         pa_raise_c("ValueError", "negative count");
@@ -410,30 +391,25 @@ PyAdamasStr* pa_bytes_zeros(int64_t n) {
     }
     if (n == 0) return str_new_bytes("", 0);
     PyAdamasStr* s = str_alloc_raw(n);
-    /* str_alloc_raw 不清零 payload（契约：调用方负责填满字符区），
-       零字节缓冲区在这里显式清零。 */
+    /* str_alloc_raw leaves payload uninitialized; zero-fill explicitly. */
     memset((char*)s->data, 0, (size_t)n);
     return str_seal_n(s, n);
 }
 
-/* 把单个字符串包成 [s]：subprocess.Popen("cmd", shell=True) 这种写法用。 */
+/* Wrap a single string into [s]. */
 PyAdamasList* pa_str_wrap_list(PyAdamasStr* s) {
     PyAdamasList* out = pa_list_new(1, 1);
     pa_rc_inc(s);
-    pa_list_append(out, (int64_t)s, 1);  /* 0.303 */
+    pa_list_append(out, (int64_t)s, 1);
     return out;
 }
 
-/* ── range ─────────────────────────────────────────────────────── */
 
-/* range 是惰性对象：只存边界，元素按需算。CPython 的 range 也是这样——
-   range(10**9) 只占几十字节，不会当场造十亿个元素。
-   以前这里是把 range 实体化成整数列表，range(10**9) 就是 8GB 内存。 */
+/* Lazy range storing only start/stop/step; elements are computed on demand. */
 PyAdamasRange* pa_range_new(int64_t start, int64_t stop, int64_t step) {
     if (step == 0) pa_raise_c("ValueError", "range() arg 3 must not be zero");
     int64_t n;
-    // 写成 (stop - start - 1) / step + 1：比 (stop - start + step - 1) / step
-    // 少一次加法，边界上不容易溢出。
+    // Use (stop - start - 1) / step + 1 to reduce overflow risk at boundaries.
     if (step > 0)
         n = stop > start ? (stop - start - 1) / step + 1 : 0;
     else
@@ -511,11 +487,11 @@ int64_t pa_range_all(PyAdamasRange* r) {
     return 1;
 }
 
-/* 需要一个真列表时（list(range(n)) / sorted(range(n))）才物化。 */
+/* Materialize a range into a list. */
 PyAdamasList* pa_range_to_list(PyAdamasRange* r) {
     PyAdamasList* out = pa_list_new(r->len, 0);
     for (int64_t i = 0; i < r->len; ++i)
-        pa_list_append(out, r->start + i * r->step, 0);  /* 0.303 */
+        pa_list_append(out, r->start + i * r->step, 0);
     return out;
 }
 

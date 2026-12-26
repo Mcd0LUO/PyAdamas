@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# tools/build_win64_rt.sh -- mingw 并行构建 Win64 全运行期静态库（0.742）
-# 由 CMake 自定义命令调用；也支持环境变量覆盖：CC / SRC_DIR / OBJ_DIR / OUT / AR / JOBS。
-# R38b：LAUNCHER 非空时每次交叉编译前套一层（CMake 在 PYADAMAS_USE_CCACHE=ON 时传
-# 入仓库自带的 tools/ccache_wrapper.sh，与 Linux 构建同一套 BASE_DIR/COMPILERCHECK 语义）；
-# 为空/未设置则直编，行为与前一致；缓存命中只影响墙钟，对象字节由编译器决定。
+# tools/build_win64_rt.sh -- parallel mingw build of the full Win64 runtime static library
+# Called from a CMake custom command; env overrides supported: CC / SRC_DIR / OBJ_DIR / OUT / AR / JOBS.
+# When LAUNCHER is non-empty, wrap each cross-compile with it (CMake passes the repo's
+# tools/ccache_wrapper.sh when PYADAMAS_USE_CCACHE=ON, with the same BASE_DIR/COMPILERCHECK
+# semantics as the Linux build); empty/unset compiles directly, same behavior as before;
+# cache hits only affect wall clock, object bytes are determined by the compiler.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CC=${CC:-x86_64-w64-mingw32-gcc}
@@ -42,8 +43,9 @@ if [[ ! -f $OBJ_DIR/compiler.key || $(<"$OBJ_DIR/compiler.key") != "$key" ]]; th
     printf "%s\n" "$key" > "$OBJ_DIR/compiler.key"
 fi
 export BUILD_SCRIPT="$ROOT/tools/build_win64_rt.sh"
-# 头文件时间戳：任何 runtime/*.h 比对象新都要重编（0.852：只比 .c 会让陈旧对象带上旧声明，
-# 例如 __thread 与普通全局混用 → mingw 链接 undefined reference）。
+# Header timestamps: any runtime/*.h newer than an object forces recompilation (comparing
+# only .c would let stale objects carry old declarations, e.g. mixing __thread with plain
+# globals -> mingw link undefined reference).
 NEWEST_H=""
 # Reuse MinGW's expensive Windows headers, not prebuilt objects. Only force
 # the prefix where the source already includes it as its first directive.

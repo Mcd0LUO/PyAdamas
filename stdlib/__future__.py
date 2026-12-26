@@ -1,25 +1,25 @@
-"""CPython __future__ 的未来特性声明（pyadamas 里是编译期 no-op）。
+"""CPython __future__ feature declarations (compile-time no-ops for pyadamas).
 
-pyadamas 是静态编译语言：函数/变量的注解只在编译期参与类型检查，运行期
-从不求值（不存在 CPython 的「注解求值时机」问题）。因此
+pyadamas is statically compiled: function and variable annotations only take part
+in type checking and are never evaluated at runtime, so
 
     from __future__ import annotations
 
-对本编译器没有语义影响，本模块只为让按 CPython 习惯书写的代码能通过
-import 解析与契约检查（R19 自举缺口：3 个 tools 文件首行即 `cannot find
-module '__future__'`）。特性对象与 CPython 同形（_Feature），供
-`import __future__` 或反射式用法读取；编译器本身从不读取它们。
-
-本次补齐 all_feature_names（CPython 3.14 相同的 10 个特性名，按同序）。
+has no semantic effect here. The module exists so that code written in CPython
+style still resolves the import and passes contract checks. The feature objects
+mirror CPython's _Feature for `import __future__` or reflective reads; the
+compiler never consults them. all_feature_names lists the same 10 names as
+CPython 3.14, in the same order.
 """
 
 
 class _Feature:
-    """CPython __future__._Feature 的最小同形：optional/mandatory 版本号。
+    """Minimal stand-in for CPython __future__._Feature: optional/mandatory release numbers.
 
-    版本号在 CPython 里是 5 元组（3, 7, 0, "beta", 1），pyadamas 的元组元素
-    类型必须一致，这里退化成整数（0 表示「与本编译器无关」）；真要用版本
-    判断的反射代码不在自举范围内。
+    CPython stores 5-tuple versions (3, 7, 0, "beta", 1); tuple elements must
+    share one type here, so the values degrade to integers (0 meaning "irrelevant
+    to this compiler"). Reflective code that inspects release numbers is out of
+    scope for the bootstrap.
     """
 
     def __init__(self, name: str, optional: int, mandatory: int) -> None:

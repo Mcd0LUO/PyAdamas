@@ -1,31 +1,37 @@
 #!/usr/bin/env python3
-"""tools/selfhost_refs.py —— stage0 参考产物包（reference pack）与直接 CLI 预生成。
+"""tools/selfhost_refs.py -- reference artifact pack and direct CLI pregeneration.
 
-用途
-----
-1) 作为库：RefPack 把 stage0 `asm -O0` / `ir -O0`（也支持 -O1/-O2）的逐字节产物按
-   「工具链 + stage0 + 语料/依赖 + env + 契约 + 路径」缓存到磁盘，供
-   tools/selfhost_switch_verify.py 的 canonical_one / canonical_o2_one 复用。
-   默认不启用；只有显式给 --ref-cache（或 SELFHOST_SWITCH_REF_CACHE）才生效。
-2) 作为 CLI：把指定目录下 *.py 的 ir/asm 逐字节预生成到 --out 目录
-   （<basename>.ir / <basename>.asm；默认 basename 含 .py，--names stem 去掉
-   扩展名），供 tools/selfhost_asm_diff.sh 直接消费。CLI 完全继承调用方 shell 的
-   环境（不清理 PYADAMAS_*、不注入 CONTRACT_ENV/CANON_IR_TEXT），以保持
-   asm_diff 脚本自己的完整编译语义。
+Usage
+-----
+1) As a library: RefPack caches byte-exact reference-compiler `asm -O0` / `ir -O0`
+   (also -O1/-O2) outputs on disk, keyed by
+   "toolchain + reference compiler + case/deps + env + contract + path", for reuse by
+   tools/selfhost_switch_verify.py canonical_one / canonical_o2_one.
+   Disabled by default; only enabled with explicit --ref-cache (or
+   SELFHOST_SWITCH_REF_CACHE).
+2) As a CLI: pregenerate ir/asm byte-for-byte for *.py in a directory into --out
+   (<basename>.ir / <basename>.asm; default basename keeps .py, --names stem strips
+   the extension), consumed directly by tools/selfhost_asm_diff.sh. The CLI fully
+   inherits the caller shell environment (does not clear PYADAMAS_*, does not inject
+   CONTRACT_ENV/CANON_IR_TEXT), preserving the asm_diff script's full compile
+   semantics.
 
-缓存正确性
-----------
-* 键 = schema + 工具链/stage0 指纹（sha256 + size + mtime_ns + realpath）+ 源文件
-  sha256/size + 绝对路径（stage0 会把 __file__ 绝对路径写进 IR/asm）+ opt +
-  产物集合 + 编译相关 env（PYADAMAS_*、CANON_IR_TEXT）+ 契约标签。
-* 带 import / from / __import__ / importlib 的输入依赖 stdlib 或相邻文件，
-  解析依赖不保守，一律 **不缓存**（仍可预生成到 --out）。
-* 按 case 加锁（进程内 threading.Lock + 跨进程 flock），临时目录整体 rename
-  原子安装，meta 最后写并记录每个 blob 的 sha256/size；读时校验，损坏按 miss
-  重建并记 corrupt。
-* stage0 rc!=0 / timeout / 源文件在编译期间变化时不写缓存，抛 RefBuildError。
+Cache correctness
+-----------------
+* Key = schema + toolchain/reference-compiler fingerprint (sha256 + size + mtime_ns
+  + realpath) + source sha256/size + absolute path (the reference compiler embeds the
+  absolute __file__ path in IR/asm) + opt + artifact set + compile-related env
+  (PYADAMAS_*, CANON_IR_TEXT) + contract tag.
+* Inputs with import / from / __import__ / importlib depend on stdlib or sibling
+  files; dependency resolution is not conservative, so never cached (still
+  pregenerated to --out).
+* Per-case lock (in-process threading.Lock + cross-process flock), temp dir renamed
+  atomically as a whole, meta written last with each blob's sha256/size; verified on
+  read, corrupt entries rebuilt as miss and counted as corrupt.
+* No cache write when the reference compiler returns rc!=0 / timeout / source changes
+  during compile; raises RefBuildError.
 
-退出码（CLI）：0 全部成功；1 有用例失败；2 参数/环境错误。
+Exit codes (CLI): 0 all ok; 1 some cases failed; 2 argument/environment error.
 """
 
 import argparse
@@ -46,7 +52,7 @@ import uuid
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - 非 POSIX 平台仅有进程内锁
+except ImportError:  # pragma: no cover - non-POSIX uses in-process lock only
     fcntl = None
 
 NL = chr(10)
@@ -55,7 +61,7 @@ META_NAME = "meta.json"
 ASM_NAME = "ref.asm"
 IR_NAME = "ref.ir"
 
-# canonical 契约 env：与 tools/selfhost_asm_diff.sh / tools/selfhost_o2_asm_match.py 同集。
+# Canonical contract env shared with selfhost_asm_diff.sh and selfhost_o2_asm_match.py.
 CONTRACT_ENV = {
     "PYADAMAS_NO_RA": "1", "PYADAMAS_FWD_TEMP": "0", "PYADAMAS_SLOT_FWD": "0",
     "PYADAMAS_FWD_GLOBAL": "0", "PYADAMAS_CALL_LEA": "0", "PYADAMAS_INT_TESTFUSE": "0",
@@ -64,20 +70,20 @@ CONTRACT_ENV = {
     "PYADAMAS_STR_INT_INLINE": "1", "PYADAMAS_I2S_RANGE": "0", "PYADAMAS_TYPE_TAGS": "0",
 }
 
-# 编译语义相关的环境变量：PYADAMAS_* 全部 + 显式 IR 文本开关。
+# Include all PYADAMAS_* variables plus explicit IR text toggle.
 _ENV_EXTRA = ("CANON_IR_TEXT",)
 
-# Also cover inline suites, semicolon-separated imports and line continuations.
+# Also handle inline suites, semicolon-separated imports and line continuations.
 _IMPORT_RE = re.compile(r"\b(?:import|from)\b")
 _DYNAMIC_IMPORT_RE = re.compile(r"__import__\s*\(|\bimportlib\b")
 
 
 class RefError(Exception):
-    """参数/环境错误（CLI 退出码 2）。"""
+    """Argument/environment error (CLI exit code 2)."""
 
 
 class RefBuildError(RefError):
-    """stage0 生成失败；kind 与 selfhost_switch_verify 的失败分类兼容。"""
+    """Reference generation failed; kind matches selfhost_switch_verify failure classes."""
 
     def __init__(self, kind, detail="", rc=None, stderr=b""):
         super().__init__("%s: %s" % (kind, detail))
@@ -88,7 +94,7 @@ class RefBuildError(RefError):
 
 
 class RefEntry:
-    """一次参考生成的结果（asm 必有，ir 视 want_ir）。"""
+    """Result of one reference generation (asm always present, ir depends on want_ir)."""
 
     __slots__ = ("asm", "ir", "key", "hit", "cacheable", "reason")
 
@@ -101,11 +107,10 @@ class RefEntry:
         self.reason = reason
 
 
-# ---- 环境 ----
 
 
 def clean_env(root):
-    """去掉全部 PYADAMAS_*，指向仓库 stdlib（与 switch_verify 旧口径一致）。"""
+    """Strip all PYADAMAS_*, point at repo stdlib (matches switch_verify baseline)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYADAMAS_")}
     env["PYADAMAS_STDLIB"] = os.path.join(root, "stdlib")
     return env
@@ -125,7 +130,7 @@ def seed_env(root):
 
 
 def inherit_env():
-    """直接 CLI 用：原样继承调用方 shell 环境，不增不减。"""
+    """For direct CLI: inherit the caller shell environment unchanged."""
     return dict(os.environ)
 
 
@@ -135,7 +140,7 @@ def env_pairs(env):
 
 
 def contract_tag(env):
-    """有效 env 是否恰好落在 canonical 契约上（仅供键/报告分类）。"""
+    """Whether effective env exactly matches the canonical contract (for key/report classification only)."""
     if env.get("CANON_IR_TEXT") != "1":
         return "shell"
     for k, v in CONTRACT_ENV.items():
@@ -144,7 +149,6 @@ def contract_tag(env):
     return "contract"
 
 
-# ---- 通用 ----
 
 
 def sha256_bytes(data):
@@ -171,7 +175,7 @@ def first_line(data):
 
 
 def detect_imports(source):
-    """保守判定「依赖不确定」：出现 import/from/__import__/importlib 即 True。"""
+    """Conservative unknown-deps check: True if import/from/__import__/importlib appears."""
     if isinstance(source, str):
         source = source.encode("utf-8")
     text = source.decode("utf-8", "replace")
@@ -202,7 +206,7 @@ def _fsync_dir(path):
 
 
 def atomic_write(path, data):
-    """同目录 temp + fsync + os.replace（单文件原子写）。"""
+    """Same-dir temp + fsync + os.replace (atomic single-file write)."""
     path = os.path.abspath(path)
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
@@ -241,7 +245,7 @@ def _run_stage0(stage0, mode, case, opt, env, timeout):
 
 
 def generate_ref(stage0, case, opt=0, env=None, want_ir=True, timeout=120):
-    """不读写的直接生成（预生成无 cache 模式使用）。"""
+    """Direct generation without cache reads/writes (used by pregeneration with no cache)."""
     env = inherit_env() if env is None else dict(env)
     case = os.path.realpath(os.path.abspath(case))
     with open(case, "rb") as f:
@@ -254,14 +258,14 @@ def generate_ref(stage0, case, opt=0, env=None, want_ir=True, timeout=120):
     return entry
 
 
-# ---- 参考包 ----
 
 
 class RefPack:
-    """stage0 参考产物包：按 case 原子落盘 + 加锁 + 校验。
+    """Reference artifact pack: per-case atomic store + lock + verification.
 
-    env_mode="contract" 时按 canonical 契约构造 env（root 必填）；"inherit" 时
-    原样使用传入 env（缺省 os.environ），供直接 CLI 保持 shell 语义。
+    env_mode="contract" builds env from the canonical contract (root required);
+    "inherit" uses the passed env as-is (default os.environ) so the direct CLI keeps
+    shell semantics.
     """
 
     def __init__(self, stage0, cache_dir, *, root=None, env=None, env_mode="contract",
@@ -300,7 +304,6 @@ class RefPack:
         self._thread_locks = {}
         self._thread_locks_guard = threading.Lock()
 
-    # -- 缓存目录/锁 --
 
     def _init_schema(self):
         path = os.path.join(self.cache_dir, "CACHE_SCHEMA.json")
@@ -330,7 +333,7 @@ class RefPack:
                     shutil.rmtree(p, ignore_errors=True)
             except OSError:
                 pass
-        # 目录交换中途崩溃可能留下 <key>.old-<id>；按龄清理（不影响新鲜 entry）。
+        # Reap stale <key>.old-<id> directories left by interrupted swaps.
         for p in glob.glob(os.path.join(self._refs_dir, "*", "*.old-*")):
             try:
                 if now - os.path.getmtime(p) > max_age:
@@ -367,10 +370,9 @@ class RefPack:
                         pass
                 os.close(fd)
 
-    # -- 键 --
 
     def _source(self, case):
-        # Pass the same spelling to stage0 as the ordinary harness, even for symlinks.
+        # Pass the same spelling to the reference compiler as the ordinary harness, even for symlinks.
         path = os.path.abspath(case)
         with open(path, "rb") as f:
             source = f.read()
@@ -378,7 +380,7 @@ class RefPack:
         return path, source, imports
 
     def key_for(self, case, opt=0, want_ir=True):
-        """返回 (key, cacheable, imports, path, source_sha256)。"""
+        """Return (key, cacheable, imports, path, source_sha256)."""
         path, source, imports = self._source(case)
         return self._key(path, source, imports, opt, want_ir)
 
@@ -400,7 +402,6 @@ class RefPack:
         raw = json.dumps(descriptor, ensure_ascii=False, sort_keys=True).encode("utf-8")
         return sha256_bytes(raw), (not imports), imports, path, source_sha
 
-    # -- 读/校验 --
 
     def _read_blob(self, d, rec):
         if not isinstance(rec, dict):
@@ -450,7 +451,7 @@ class RefPack:
         return RefEntry(asm=asm, ir=ir, key=key, hit=True), "ok"
 
     def lookup(self, case, opt=0, want_ir=True):
-        """无锁只读查询；未命中/依赖不确定/损坏均返回 None。"""
+        """Lock-free read-only lookup; returns None on miss/unknown deps/corruption."""
         try:
             key, cacheable, _imports, _path, _sha = self.key_for(case, opt, want_ir)
         except OSError:
@@ -460,7 +461,6 @@ class RefPack:
         entry, _status = self._read_entry(key, want_ir)
         return entry
 
-    # -- 写/安装 --
 
     def _remove_entry(self, key):
         shutil.rmtree(self._entry_dir(key), ignore_errors=True)
@@ -521,7 +521,6 @@ class RefPack:
             if tmpdir is not None and os.path.isdir(tmpdir):
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
-    # -- 构建 --
 
     def _bump(self, name):
         with self._stats_lock:
@@ -548,7 +547,7 @@ class RefPack:
         return RefEntry(asm=asm, ir=ir)
 
     def get(self, case, opt=0, want_ir=True):
-        """命中则返回缓存，否则按 case 加锁生成并原子落盘。"""
+        """Return cache on hit, else build under per-case lock and store atomically."""
         try:
             key, cacheable, imports, path, source_sha = self.key_for(case, opt, want_ir)
         except OSError as e:
@@ -593,7 +592,6 @@ class RefPack:
         return stats
 
 
-# ---- 预生成 ----
 
 
 def out_stem(case, names="basename"):
@@ -605,7 +603,7 @@ def out_stem(case, names="basename"):
 
 def pregen(stage0, cases_dir, out_dir, cache_dir=None, jobs=8, opt=0,
            names="basename", timeout=120, env=None):
-    """把 cases_dir/*.py 的 ir/asm 预生成到 out_dir；可选同时填充参考包。"""
+    """Pregenerate ir/asm for cases_dir/*.py into out_dir; optionally fill the reference pack too."""
     stage0 = os.path.abspath(stage0)
     if not (os.path.isfile(stage0) and os.access(stage0, os.X_OK)):
         raise RefError("stage0 不可执行: %s" % stage0)
@@ -647,7 +645,7 @@ def pregen(stage0, cases_dir, out_dir, cache_dir=None, jobs=8, opt=0,
         for fut in concurrent.futures.as_completed(futs):
             try:
                 results.append(fut.result())
-            except Exception as e:  # pragma: no cover - 防御
+            except Exception as e:  # pragma: no cover - defensive
                 results.append({"case": "?", "ok": False, "kind": "internal",
                                 "detail": repr(e)})
     failed = [r for r in results if not r["ok"]]
@@ -671,7 +669,6 @@ def pregen(stage0, cases_dir, out_dir, cache_dir=None, jobs=8, opt=0,
     return summary
 
 
-# ---- CLI ----
 
 
 def main(argv=None):

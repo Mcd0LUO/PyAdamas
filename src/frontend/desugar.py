@@ -1,23 +1,16 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：desugar.py —— 脱糖入口与顶层助手。
-# 顺序契约：desugar.py → desugar_class.py → desugar_dataclass.py
-# ── R43-SPLIT-HEADER 结束 ──
-# selfhost/desugar.py —— pa 写的 AST 脱糖遍（对应 src/syntax/desugar*.cpp）
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# AST desugaring pass (in-place rewrite of bare Node/Group AST from parser.py):
 #
-# 输入：selfhost/parser.py 的通用 Node/Group 裸 AST（原地改写）。
-# 输出：与 stage0 在 dump 前做的语法层改写一致：
-#   * lambda → 合成嵌套函数 __pyadamas$lambda_N + Name 引用
-#   * 生成器表达式 → 合成生成器函数 __pyadamas$gen_N + 一次调用（range 快路径）
-#   * 含 lambda 的 list/set/dict 推导式 → list()/set()/dict() + 生成器表达式
-#   * map/filter → 列表推导式；下标里的 slice(...) → Slice；切片端点 None 删除
-#   * 类体 `f = lambda self, ...` → 方法定义
-#   * 未知简单名字装饰器 → `f = deco(f)`（自下而上）
-#   * @global_enum 类成员提升为模块级别名
-#   * `x: big = <全常量整数表达式>` 按精确值折成 Constant(big ...)
-#   * lambda 形参按 Callable/函数返回/类字段标注做语法层标注推断
+# - lambda -> synthetic nested function __pyadamas$lambda_N + Name reference
+# - genexp -> synthetic generator function __pyadamas$gen_N + call (range fast path)
+# - list/set/dict comprehensions with lambdas -> constructor + genexp
+# - map/filter -> list comprehension; subscript slice(...) -> Slice; drop None bounds
+# - class-body `f = lambda self, ...` -> method definition
+# - unknown simple-name decorators -> `f = deco(f)` (bottom-up)
+# - @global_enum members lifted to module-level aliases
+# - `x: big = <const int expr>` folded to Constant(big ...)
+# - lambda parameter annotations inferred from Callable/return/class-field annotations
 #
-# 不做的（typecheck 期改写，见 docs/arch/71-r29-desugar.md）：
-#   dataclass 展开、big 上下文里 int 字面量升格、装饰器应用后的函数类型等。
 
 from parser import Node, Group, ArgRec, new_node, add_group, one_group, format_params, quote_str, quote_bytes
 
@@ -200,7 +193,7 @@ def callable_param_clones(ann: Node) -> list[Node]:
         return out
     for x in pl.kids:
         if clone_ok(x):
-            # 保留 Callable 的实际参数类型。仅作只读注解，不用空 ANN 占位。
+            # Keep actual Callable parameter types as read-only annotations without empty ANN placeholders.
             out.append(x)
         else:
             out.append(empty_node())
@@ -659,24 +652,20 @@ class RangeInfo:
         self.step_expr = empty_node()
         self.dyn_step = False
 
-# ─────────────────────────────────────────────────────────────────────────
-# canonical lower 口径（dc=0）的 @dataclass 可行子集（lower 只认裸
-# @dataclass + 字面量默认值）。本段只在 dc=0 跑，dc=1 的 AST 对拍口径不变。
-#   * @dataclass(frozen=True) → 裸 @dataclass（frozen 不做静态强制，语义不变）
-#   * 全常量默认值（一元/二元/移位/幂）→ Constant 精确字面量（类定义时机不变）
-#   * field(default=X) → 类体初值 X；field() → 无初值
-#   * field(default_factory=f) → 删类体初值并合成 __init__（每实例重新求值；
-#     形参默认用模块级唯一哨兵，显式传 None 仍按 None 处理）
-#   * asdict(x)/dataclasses.asdict(x) → vars(x)（浅层字段字典，与 stage0 的
-#     vars() 降级同口径），随后按剩余引用清理 dataclasses 导入
-# ─────────────────────────────────────────────────────────────────────────
+# Canonical lowering (dc=0) @dataclass subset (lowering accepts bare @dataclass + literal defaults):
+# - @dataclass(frozen=True) -> bare @dataclass (frozen is not statically enforced)
+# - constant defaults (unary/binary/shift/pow) -> exact Constant literals
+# - field(default=X) -> class initializer X; field() -> no initializer
+# - field(default_factory=f) -> drop initializer and synthesize __init__ using a module sentinel
+#   so explicit None is still treated as None
+# - asdict(x)/dataclasses.asdict(x) -> vars(x), then drop unused dataclasses imports
 DC0_MOD_ALIASES: list[str] = []
 DC0_FROM_ASDICT: list[str] = []
 DC0_FROM_FIELD: list[str] = []
 
 class Dc0Field:
-    # dc=0 dataclass 字段记录（本段自带类型：desugar.py 不能引用后段 desugar_class.py
-    # 里定义的 DcFieldRec —— 模块构建的导出契约要求形参类型在本段可见）。
+    # Local DcFieldRec record so this segment stays independent of desugar_class.py
+    # (module export contract requires parameter types to be visible in this segment).
     name: str
     stmt: Node
     ann: Node
@@ -700,8 +689,8 @@ def dc0_has_str(xs: list[str], s: str) -> int:
     return 0
 
 def dc0_call(func: Node, args: list[Node]) -> Node:
-    # parser 的调用形态（kind=CALL）：lower 只对生成器表达式/内建合成放行
-    # kind=LABELED 的 Call，这里合成的 vars()/工厂/哨兵调用必须是真 CALL。
+    # Use kind=CALL for synthesized vars()/factory/sentinel calls; lowering allows
+    # kind=LABELED only for genexp/builtin lowering forms.
     n: Node = new_node('CALL', 'Call')
     add_group(n, 'func:', [func])
     if args:
@@ -727,7 +716,7 @@ def dc0_reset_lists() -> None:
     DC0_FROM_FIELD.clear()
 
 def dc0_import_aliases(head: str) -> None:
-    # head = "Import dataclasses[ as alias][其他模块...]"；只记 dataclasses 的本地名。
+    # head = "Import dataclasses[ as alias][...]"; record only local dataclasses bindings.
     toks: list[str] = head.split(' ')
     i: int = 1
     while i < len(toks):
@@ -760,7 +749,7 @@ def dc0_collect_imports(m: Node) -> None:
             dc0_import_aliases(h)
 
 def dc0_scan_names(n: Node, out: list[str]) -> None:
-    # 收集裸名引用（导入语句的 labels/imp_names 不算 Name 引用）。
+    # Collect bare Name references (import labels/imp_names do not count).
     if n.kind == 'LEAF':
         # Only these two imports can be elided below. Do not build a
         # quadratic unique-name list for every identifier in the module.
@@ -795,7 +784,7 @@ def dc0_attr_base_used(n: Node, alias: str) -> int:
     return 0
 
 def dc0_shadowed(m: Node, nm: str) -> int:
-    # 名字在非导入语句里另有绑定（同 stage0 的 is_bound_here 保守口径）→ 不改写。
+    # Skip rewriting if the name is also bound by a non-import statement.
     body: list[Node] = []
     for st in m.kids:
         c: str = node_class(st)
@@ -807,7 +796,7 @@ def dc0_shadowed(m: Node, nm: str) -> int:
     return 0
 
 def dc0_attr_ok(f: Node) -> int:
-    # 裸 asdict 或 dataclasses 别名.asdict。
+    # Match bare asdict or <dataclasses_alias>.asdict.
     if f.kind == 'LEAF':
         return dc0_has_str(DC0_FROM_ASDICT, desugar_name_of(f))
     if f.kind == 'BIN' and attr_of(f) == 'asdict':
@@ -847,7 +836,7 @@ def dc0_dec_head(d: Node) -> Node:
     return Node()
 
 def dc0_dec_call_ok(d: Node) -> int:
-    # 只接受无位置参数、关键字仅 frozen 的调用（frozen 无静态强制）。
+    # Accept only zero positional args and the frozen keyword arg.
     for g in d.groups:
         if g.label == 'args:' and len(g.kids) > 0:
             return 0
@@ -901,9 +890,8 @@ def dc0_fstr(value: Node) -> Node:
     return js
 
 def dc0_repr_node(cname: str, recs: list[Dc0Field], line: int) -> Node:
-    # lower 的 repr 合成不支持 set/frozenset（lower_call_c 的 lang_gaps 分支只
-    # 覆盖 list/dict/bytes）；set 的 str 与 repr 逐字节相同，这里改走 f-string
-    # 的 pa_repr_set 路径，其余字段仍用 repr()（节点形态与 lower 合成一致）。
+    # Lowering repr synthesis does not handle set/frozenset (only list/dict/bytes);
+    # route sets through pa_repr_set since set str and repr are identical.
     fn: Node = new_node('FUNCDEF', 'FunctionDef(__repr__)')
     fn.line = line
     sa: ArgRec = ArgRec()
@@ -1059,6 +1047,11 @@ def dc0_expand_class(st: Node, field_ok: int) -> None:
         body.append(dc0_repr_node(class_name(st), recs, st.line))
 
 def dc0_prepare(m: Node) -> None:
+    """Expand dataclass definitions and rewrite ``asdict`` calls in AST module ``m``.
+
+    Mutates ``m`` in place when dataclass markers are present and unshadowed.
+    Does not lower IR or touch RC.
+    """
     dc0_collect_imports(m)
     if len(DC0_FROM_ASDICT) == 0 and len(DC0_MOD_ALIASES) == 0 and dc0_module_needs(m) == 0:
         return

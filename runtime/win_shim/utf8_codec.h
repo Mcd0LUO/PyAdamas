@@ -1,5 +1,5 @@
-// Win64 无 iconv。支持 UTF-8 / ISO-8859-1 (latin-1) / ASCII 的严格校验与转码，
-// 保留分块与 errors 处理（EILSEQ / EINVAL / E2BIG）。
+// Win64 iconv replacement for UTF-8, ISO-8859-1 (latin-1), and ASCII with strict validation
+// and chunked EILSEQ/EINVAL/E2BIG error reporting.
 #pragma once
 #include <errno.h>
 #include <stdint.h>
@@ -84,7 +84,7 @@ static inline size_t _pa_utf8_next(const unsigned char* p, size_t avail, uint32_
 }
 
 static inline size_t iconv(iconv_t cd, char** in, size_t* left, char** out, size_t* space) {
-    if (!in || !*in) return 0; /* 无移位状态 */
+    if (!in || !*in) return 0; /* stateless */
     const unsigned char* p = (const unsigned char*)*in;
     unsigned char* dst = (unsigned char*)*out;
     size_t consumed = 0;

@@ -1,40 +1,7 @@
 #!/usr/bin/env bash
-# tools/selfhost_asm_diff.sh —— 后端自举对拍（IR->asm / canonical 全链）
-#
-# 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir] [--canonical] [--run-sample N]
-#   默认 pyadamas=build/lead/pyadamas，case_dir=tests/compiler/asm_cases
-#   --run-sample N  每 N 个用例做 1 次「与 CPython 运行等价」检查（默认 1=全查）。
-# --merge 的 T4 canonical 用 5——canonical 的真正判据是 IR/asm
-#                   逐字节，run-ok 只是语料自检；抽样不改变失败判据（任一 run 不一致仍红）。
-#
-# 三种模式：
-# * 默认（ir 模式，）：stage0 `ir -O0` 文本 -> asm 发射器（pa, stage0 编译）
-#     -> 与 stage0 `asm -O0` 逐字节 diff；
-# * --canonical（全链）：源码 -> pa_compiler --mode=canonical（AST ->
-#     lower 忠实 stage0 IR 文本 -> asm 发射器）-> .s，同时把中间 IR
-#     写 <out>.ir；对中间 IR 与 stage0 `ir -O0` 逐字节 diff，对 .s 与 stage0
-#     `asm -O0` 逐字节 diff。这条链证明「lower 复刻的 IR 与后端发射都逐字节」。
-# *拆分：asm 发射器 = asm_parse.py + asm_analysis.py + asm_emit.py + asm.py；
-#     canonical 再拼 parser.py + lower_base/lower_expr/lower_stmt.py + pa_compiler.py。
-#     顺序契约写在每个拆分段文件头；下面用显式文件列表，禁止 glob 排序。
-# * --corpus（真语料扫描）：对 --corpus 后的目录（默认 tests/run）逐个源文件跑
-#     canonical 全链，统计 fail-closed 接受数 / IR 逐字节数 / asm 逐字节数。这是
-#     「子集扩到真语料」的口径；不做运行等价（逐字节相同即等价）。
-#
-# 每个用例的公共校验（两种模式相同）：
-#   4) GNU as --64 独立汇编（语法/符号层面校验）；
-#   5) 同一输入发射两次逐字节相同（确定性）；
-#   6) `build -O0` 出的可执行文件 stdout = CPython3 的 stdout（运行等价）。
-#
-# 子集契约（见 docs/arch/69-selfhost-asm.md §5/§8、docs/arch/73-r30-lower.md）：
-#   * 只对 -O0；
-#   * 发射器/lower 建模的是 stage0 在下列『简化开关』下的 -O0 路径（脚本内固定 export）：
-#     PYADAMAS_NO_RA=1 / PYADAMAS_FWD_TEMP=0 / PYADAMAS_SLOT_FWD=0 / PYADAMAS_FWD_GLOBAL=0
-#     PYADAMAS_CALL_LEA=0 / PYADAMAS_INT_TESTFUSE=0 / PYADAMAS_STG_FWD=0
-#     PYADAMAS_LEN_CMP=0 / PYADAMAS_IDX_FAST=0 / PYADAMAS_RA_SLOTALIAS=0
-# * stage0 必须包含的 IR 行号 dump（cpp-final:src/ir/ir.cpp dump_ir）；旧 stage0 直接报错。
-#
-# 退出码：全部用例逐字节一致且运行等价 = 0；任一失败 = 1；stage0 不满足契约 = 2。
+# Backend diff harness: compare self-built emitter IR/asm byte-for-byte against reference -O0 output.
+# Usage: bash tools/selfhost_asm_diff.sh [compiler] [case_dir] [--canonical|--corpus] [--run-sample N] [--jobs N]
+# Exit codes: 0 pass, 1 mismatch/failure, 2 contract/env error.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -70,7 +37,7 @@ if [ ! -x "$PYADAMAS" ]; then
   exit 2
 fi
 
-# ── 子集契约：固定简化开关（ref 与 pa 侧消费同一份 IR，开关只影响 ref 的 -O0 形态）──
+# Fixed simplified -O0 contract env so reference output matches the self-built emitter.
 export PYADAMAS_NO_RA=1
 export PYADAMAS_FWD_TEMP=0
 export PYADAMAS_SLOT_FWD=0
@@ -81,22 +48,18 @@ export PYADAMAS_STG_FWD=0
 export PYADAMAS_LEN_CMP=0
 export PYADAMAS_IDX_FAST=0
 export PYADAMAS_RA_SLOTALIAS=0
-# EXIT_DEC_ELIDE 默认翻回开后，-O0 IR 的全局释放从 pa_rc_dec 变 pa_rc_dec_exit，
-# 属于 lower 期形态；固定关掉以保持 selfhost 契约（lower.py 目前只发 rc_dec）。
+# Keep rc_dec lowering (disable rc_dec_exit elision) for contract parity.
 export PYADAMAS_EXIT_DEC_ELIDE=0
-# str(int) 的 <10 驻留表内联快路径已由 selfhost/asm_emit.py 复刻（i2s 修复），
-# 固定开；「x % C 直接查表」形态（I2S_RANGE）未复刻，固定关以保证 ref 确定。
+# Inline <10 int-to-str table matches asm_emit.py; keep range lookup disabled.
 export PYADAMAS_STR_INT_INLINE=1
 export PYADAMAS_I2S_RANGE=0
-# P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让 ref 侧
-# 走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类的简化开关口径）。
+# Disable runtime type tags so reference and emitted output share the same ABI.
 export PYADAMAS_TYPE_TAGS=0
 
-# 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；canonical/corpus 判据要读 <out>.ir，
-# harness 显式开契约模式（A1；产物与生产默认逐字节相同）。
+# Enable .ir output explicitly for canonical/corpus diffs.
 export CANON_IR_TEXT=1
 
-# ── 契约自检：stage0 的 IR dump 必须带源行号 ──
+# Verify the reference compiler IR dump includes source line numbers.
 if [ -n "${SELFHOST_ASM_PROBE:-}" ] && [ -f "$SELFHOST_ASM_PROBE" ]; then
   PROBE=$SELFHOST_ASM_PROBE
 else
@@ -116,18 +79,17 @@ fi
 
 PC_BIN="$TMP/pa_compiler"
 if [ "${SELFHOST_CANON_SINGLE:-0}" = "1" ] && [ -x "${SELFHOST_PA_REUSE:-/nonexistent}" ]; then
-  # 并行 canonical 子进程：复用父进程已构建/缓存的 pa_compiler。
+    # Parallel worker reuses the parent-built compiler binary.
   PC_BIN="$SELFHOST_PA_REUSE"
   echo "[build] pa compiler: reuse"
 elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
-  # 拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+    # Single source of truth for splice order (explicit file list, no globs).
   echo "[build] pa compiler canonical = selfhost_manifest --emit compiler（parser+asm+lower+pc）"
   python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler --abi-dir "$TMP" > "$TMP/pa_compiler_src.py" || exit 2
-  # pa_compiler 构建缓存（源码/pyadamas 指纹命中直接复用；冷构 12-15s 是
-  # 每次 canonical/micro 闸门的主要固定开销）。
+    # Cache compiled emitter by source, runtime object, and env digest.
   PC_CACHE=${SELFHOST_PA_CACHE_DIR:-$ROOT/build/selfhost/pa-cache}
   mkdir -p "$PC_CACHE" 2>/dev/null || true
-  # 同一 stage0 可以重新链接不同的 rt.o。不能让旧运行库的编译器验证新候选。
+    # Include rt.o digest because the same compiler binary may be relinked against a new runtime.
   PC_KEY=$( (cat "$TMP/pa_compiler_src.py" "$TMP/_pa_jobs.cpya"; sha256sum "$PYADAMAS" "$(dirname "$PYADAMAS")/rt.o" 2>/dev/null;
              env | LC_ALL=C sort | grep -E '^(PYADAMAS_|CANON_)') | sha256sum | cut -d' ' -f1)
   PC_CACHED="$PC_CACHE/pa_compiler_$PC_KEY"
@@ -172,14 +134,13 @@ fi
 
 if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
    [ "${SELFHOST_CANON_SEQ:-0}" != "1" ] && [ "$JOBS" -gt 1 ]; then
-  # canonical 用例级并行（每个用例独立临时目录 + 复用 pa_compiler）。
-  # 串联 572 例 ~120s；16 路并行后主要剩进程启动与逐例编译。
+    # Run canonical cases in parallel with isolated per-case temp dirs.
   echo "[parallel] canonical: $(ls "$CASE_DIR"/*.py | wc -l) 例 × jobs=$JOBS（复用 pa_compiler）"
   PARDIR="$TMP/par"; mkdir -p "$PARDIR"
   i=0
   : > "$PARDIR/list"
   for f in "$CASE_DIR"/*.py; do
-    # 保留原始路径（含相对导入和行号），序号决定全局运行抽样，不能每个子进程从 0 起。
+        # Preserve original path (for relative imports/lines) and global index for sampling.
     printf '%s\0%s\0' "$i" "$f" >> "$PARDIR/list" || exit 2
     i=$((i + 1))
   done
@@ -218,7 +179,7 @@ if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
 fi
 
 if [ "$MODE" = "corpus" ]; then
-  # ── 真语料扫描：canonical 接受数 / IR 逐字节 / asm 逐字节 ──
+    # Corpus scan: count canonical accepts, byte-exact IR matches, and byte-exact asm matches.
   nfiles=0; nskip=0; naccept=0; nir=0; nasm=0; nreject=0
   shopt -s nullglob
   for f in "$CASE_DIR"/*.py; do
@@ -271,7 +232,6 @@ for f in "${cases[@]}"; do
     continue
   fi
   if [ "$MODE" = "canonical" ]; then
-    # 全链：源码 -> (lower -> IR) -> asm.py；中间 IR 落在 <out>.ir
     if ! "$PC_BIN" "$src" "$TMP/case.mine" --mode=canonical 2> "$TMP/emit.err"; then
       echo "  FAIL $name (canonical compiler: $(head -1 "$TMP/emit.err"))"
       fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
@@ -299,7 +259,7 @@ for f in "${cases[@]}"; do
     diff "$TMP/case.ref" "$TMP/case.mine" | head -8 | sed 's/^/      /'
     fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
   fi
-  # 独立语法校验：发射的 asm 必须能被 GNU as 汇编
+    # Verify emitted asm assembles with GNU as.
   if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
     :
   elif command -v as > /dev/null 2>&1; then
@@ -308,7 +268,7 @@ for f in "${cases[@]}"; do
       fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
     fi
   fi
-  # 确定性：同一输入发射两次必须逐字节相同
+    # Verify emission determinism across two runs.
   if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
     :
   elif [ "$MODE" = "canonical" ]; then
@@ -322,14 +282,13 @@ for f in "${cases[@]}"; do
   fi
   nl=$(wc -l < "$TMP/case.mine")
   total_lines=$((total_lines + nl))
-  # 运行等价：stage0 build -O0 的 stdout 必须与 CPython 逐字节一致
+    # Verify runtime stdout matches CPython byte-for-byte.
   run_ok="-"
   if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
     run_ok="quick"
     rskip=$((rskip + 1))
   elif [ "$RUN_SAMPLE" -gt 1 ] && [ $(( (cases_seen - 1) % RUN_SAMPLE )) -ne 0 ]; then
-    # 抽样：只跳过「stage0 产物 vs CPython」的语料自检；IR/asm 逐字节、
-    # GNU as、发射确定性仍然全量检查，失败判据不变。
+        # Sampling skips only the reference-vs-CPython check; IR/asm/as/determinism always run.
     run_ok="run-sampled"; rsample=$((rsample + 1))
   elif command -v python3 > /dev/null 2>&1; then
     if "$PYADAMAS" build -O0 -o "$TMP/case.bin" "$src" > "$TMP/case.build" 2>&1; then

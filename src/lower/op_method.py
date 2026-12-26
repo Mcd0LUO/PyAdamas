@@ -1,15 +1,11 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_op_method.py —— str/int/big 方法调用降级（从原 lower_op.py 切出）。
-# 顺序契约：lower_expr.py → lower_op.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def method_attr_name(fn0: Node) -> str:
     h: str = fn0.head
     return h[11:len(h) - 1]
 
 
 def join_check_strings(m: IrMod, f: IrFn, parts: int) -> None:
-    # join 在运行期直接读字符串布局。动态生成器先物化，再逐项验证。
+    # str.join reads string layout directly; materialize generators first.
     index: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, index, e_const_int(m, f, 0))
     count: int = e_len(m, f, parts)
@@ -55,13 +51,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return IR_STR
         if attr == "join":
             return IR_STR
-        # L4：str.split 返回 list[str]（RC 堆对象，元素 str）。
         if attr == "split":
             return "list[str]"
-        # cov-eq：str.format() 的静态结果类型 = str。
         if attr == "format":
             return IR_STR
-        # str 方法面余项。
         if attr in ("partition", "rpartition"):
             return "tuple[" + IR_STR + ", " + IR_STR + ", " + IR_STR + "]"
         if attr in ("rindex", "index"):
@@ -75,48 +68,39 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
     if rty == IR_INT or rty == IR_BOOL:
         if attr in ("bit_count", "bit_length"):
             return IR_INT
-        # int 方法面。
         if attr == "as_integer_ratio":
             return "tuple[" + IR_INT + ", " + IR_INT + "]"
         if attr == "to_bytes":
-            # typecheck 没给 to_bytes 结果定 str（tc 类型 unknown，
-            # IR 调用另标 str）→ print 走 pa_print_any。
+            # to_bytes result is typed unknown in typecheck (IR call still returns str).
             return "unknown"
         if attr == "is_integer":
             return IR_BOOL
         if attr == "conjugate":
             return rty
     if rty == IR_FLOAT:
-        # T-COV B14：float 方法面（is_integer/hex/as_integer_ratio/conjugate）。
         if attr == "is_integer":
             return IR_BOOL
         if attr == "as_integer_ratio":
             return "tuple[" + IR_INT + ", " + IR_INT + "]"
         if attr == "hex":
-            # tc 类型 unknown（lower 的 IR 调用另标 str）→ print 走
-            # pa_print_any（tests/run/vect_tail_scalar.py 实测口径）。
+            # Result is typed unknown in typecheck (IR call still returns str).
             return "unknown"
         if attr == "conjugate":
             return IR_FLOAT
-    # G14：list.pop / list.insert。
     if container_elem_ty(m.imports, rty) != "":
         if attr == "pop":
             return container_elem_ty(m.imports, rty)
         if attr == "insert":
             return IR_NONE
-    # cov：list[unknown]（元素洞）的 insert 不分元素类型（返回值恒 None，
-    # 元素所有权交运行期 pa_list_prep 定型）。
+    # list[unknown].insert ignores element type (runtime pa_list_prep handles it).
     if ty_is_list_ty(rty) == 1 and m.semantic.types.list_element(rty) == "unknown" and attr == "insert":
         return IR_NONE
-    # 模块链：list[unknown].pop() 的结果静态类型 = unknown（元素域
-    # 未知时 index.get 的 IR 类型就是 unknown；queue.py 的 deque 后台列表）。
+    # list[unknown].pop() returns unknown.
     if ty_is_list_ty(rty) == 1 and attr == "pop":
         return "unknown"
-    # list.append/clear 返回 None（绑定值包装的 Return 定型也要走这里）。
     if ty_is_list_ty(rty) == 1 and (attr in ("append", "clear")):
         return IR_NONE
-    # dict.items()/keys()/values()（method_containers 物化为
-    # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
+    # dict.items/keys/values materialize into new lists.
     if ty_is_dict_ty(rty):
         if attr == "items":
             return "list[tuple[" + m.semantic.types.dict_key(rty) + ", " + m.semantic.types.dict_value(rty) + "]]"
@@ -124,11 +108,9 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return "list[" + m.semantic.types.dict_key(rty) + "]"
         if attr == "values":
             return "list[" + m.semantic.types.dict_value(rty) + "]"
-        # Counter 计数排序（
-        # pyadamas 扩展，Counter 返回普通 dict，most_common 是 dict 方法）。
+        # Counter returns a plain dict; most_common is a dict method.
         if attr == "most_common":
             return "list[tuple[" + m.semantic.types.dict_key(rty) + ", " + IR_INT + "]]"
-    # cov-set：set / dict / list.copy 方法返回类型（实现在 lower_set.py）。
     if ty_is_set_ty(rty):
         setet: str = m.semantic.types.set_element(rty)
         if attr == "pop":
@@ -148,8 +130,6 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return drt
     if ty_is_list_ty(rty) == 1 and attr == "copy":
         return rty
-    # T-COV B14：list/tuple 的 index/count → int；list 的
-    # remove/extend/sort/reverse → None（tuple 没有这些方法）。
     if ty_is_list_ty(rty) == 1:
         if attr in ("index", "count"):
             return IR_INT
@@ -190,8 +170,7 @@ def m_arity(attr: str, args: list[Node], lo: int, hi: int) -> None:
 
 
 def seq_cmp_kind(et: str) -> int:
-    # Lowerer::key_kind —— in/index/count/remove 的元素
-    # 比较种类（0 int/bool/None、1 str、2 float、4 big、3 其它按机器字）。
+    # key_kind: 0 int/bool/None, 1 str, 2 float, 4 big, 3 other (word).
     if et == IR_INT or et == IR_BOOL or et == IR_NONE:
         return 0
     if et == IR_STR:
@@ -204,7 +183,6 @@ def seq_cmp_kind(et: str) -> int:
 
 
 def seq_sort_kind(et: str) -> int:
-    # Lowerer::sort_kind —— list.sort 的元素比较种类。
     if et == "u64":
         return 5
     if (et == IR_INT or et == IR_BOOL or et == "i8" or et == "i16" or
@@ -217,16 +195,15 @@ def seq_sort_kind(et: str) -> int:
         return 2
     if et == "big" or ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
         return 4
-    # 0.951+：Optional[T]/None 走 kind 6（未知域的严格口径）。
+    # Optional[T]/None uses sort kind 6 (strict unknown domain).
     if et == IR_NONE or (len(et) > 7 and et[len(et) - 7:len(et)] == " | None"):
         return 6
     return 3
 
 
 def seq_sort_desc_ty(scope_ctx: PyImportContext, t: str, depth: int) -> str:
-    # Lowerer::append_sort_desc 的单类型编码
-    # （i/f/s/u = int/float/str/u64，b = big，l+子 = list/变长 tuple，
-    #  t+arity+逐位置 = 定长 tuple，x = 机器字/未建模）；"" = 预算超限。
+    # sort_desc encoding: i/f/s/u scalar, b big, l+elem list/variadic tuple,
+    # t+arity+elems fixed tuple, x word/unmodeled; "" when budget exceeded.
     if depth > 12:
         return ""
     if t == IR_INT or t == IR_BOOL or t == IR_NONE:
@@ -255,7 +232,7 @@ def seq_sort_desc_ty(scope_ctx: PyImportContext, t: str, depth: int) -> str:
                 return ""
             return "l" + sub2
         if not ets:
-            # 裸/空 tuple：按变长形态（'l' + unknown 的 'x'）。
+            # Bare/empty tuple encodes as variadic ('l' + 'x').
             return "lx"
         if len(ets) > 255:
             return ""
@@ -272,7 +249,7 @@ def seq_sort_desc_ty(scope_ctx: PyImportContext, t: str, depth: int) -> str:
 
 
 def seq_sort_desc(scope_ctx: PyImportContext, et: str) -> str:
-    # Lowerer::sort_desc：只有 kind 4 有描述串；产不出退 "x"。
+    # Only kind 4 uses a sort_desc string; fallback is "x".
     if seq_sort_kind(et) != 4:
         return ""
     d: str = seq_sort_desc_ty(scope_ctx, et, 0)
@@ -282,7 +259,7 @@ def seq_sort_desc(scope_ctx: PyImportContext, et: str) -> str:
 
 
 def to_bytes_order(n: Node) -> str:
-    # to_bytes byteorder：字符串字面量或裸名（big/little）。
+    # byteorder must be a string literal or bare name ('big'/'little').
     if n.kind != "LEAF":
         unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
     h: str = n.head
@@ -314,28 +291,23 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         if expr_type(m, env, fn0.kids[0]) == IR_STR:
             return gen_str_format(m, f, env, n, fn0)
     args: list[Node] = maybe_grp(n, "args:")
-    # Optional[T] 接收者的方法分派按内层 T（机器字表示同 T；
-    # 的表达式静态类型在窄化后是 T，IR 接收者 vreg 类型仍是 "T | None"）。
+    # Dispatch Optional[T] receivers using inner T (same word representation).
     rty: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
         if lab.startswith("keyword ") and lab != "args:":
-            # cov-set：dict.update(**kwargs) 是唯一接受关键字的 set/dict 方法；
-            # T-COV B14：list.sort(reverse=) 接受字面量 reverse 关键字；
-            # T-COV B17：list.sort(key=) 的键表机制（sk_build_keys）。
+            # Only dict.update(**kwargs) and list.sort(reverse=/key=) accept kwargs here.
             if (attr == "sort" and ty_is_list_ty(rty) == 1 and
                     (lab in ("keyword reverse:", "keyword key:"))):
                 pass
             elif ty_union_domain(rty) == 1:
-                # unknown 接收者的动态方法调用：关键字由运行期
-                # pa_dyn_call_kw 按原生方法形参名表绑定（见 dyn_method_call）。
+                # Dynamic method calls bind kwargs at runtime via pa_dyn_call_kw.
                 pass
             elif attr != "update" or not ty_is_dict_ty(rty):
                 unsup("method keyword argument")
         ig += 1
-    # covasync3：asyncio 原语实例方法（Event/Lock/Queue/Semaphore）的
-    # rt 直调表。接收者/实参求值序由 gen 函数保证。
+    # Direct runtime call table for asyncio primitive instance methods.
     if asyncgen_inner(rty) != "":
         return aiter_meth(m, f, env, n, fn0.kids[0], rty, attr)
     if ty_union_domain(rty) == 1:
@@ -387,7 +359,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
 
 def gen_environ_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                             attr: str, args: list[Node], rty: str) -> int:
-    # os.environ 快照上的写方法：pop/update 真写回进程环境；其余变异方法显式拒编。
+    # os.environ snapshot writes: pop/update mutate process env; others fail closed.
     if attr == "pop":
         m_arity(attr, args, 1, 2)
         kty: str = expr_type(m, env, args[0])
@@ -453,9 +425,8 @@ def call_has_keywords(n: Node) -> int:
 
 
 def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
-    # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（typecheck 的
-    # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
-    # gi < 0 表示未绑定/未登记全局名，不能下标 globals_* 或环绕改其它全局类型。
+    # Refine a list[unknown] global's element type from use-site evidence.
+    # gi < 0 means unregistered global; never index globals_* negatively.
     if gi < 0:
         return
     if et in ("", "unknown"):
@@ -472,8 +443,7 @@ def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
         m.globals_t[gi] = "list[" + et + "]"
         env.set(m.globals_n[gi], m.globals_t[gi])
         return
-    # P0：冲突证据（int 与 str 等不可 join）→ 洞保持 list[unknown]
-    # （fill_hole 遇多类型证据停止回填）；数值 int/float 仍按加宽归一。
+    # Conflicting evidence keeps list[unknown]; int/float still widen to float.
     if (inner == IR_INT or inner == IR_BOOL) and (et == IR_FLOAT):
         m.globals_t[gi] = "list[" + IR_FLOAT + "]"
         env.set(m.globals_n[gi], m.globals_t[gi])
@@ -487,8 +457,7 @@ def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
 
 
 def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
-    # 空 dict 全局的键/值类型洞回填（typecheck 按 d[k]=v 写回证据）。
-    # 无证据时保持 dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
+    # Refine empty dict global key/value holes from d[k]=v writes.
     if gi < 0:
         return
     if m.globals_n[gi] not in m.empty_literals:
@@ -518,9 +487,8 @@ def _gen_method_generator(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr:
             m_arity(attr, args, 1, 1)
             sv2: int = gen_expr(m, f, env, args[0])
             sv2 = coerce(m, f, sv2, expr_type(m, env, args[0]), "unknown")
-            # 未启动的生成器只接受 send(None)；unknown 域里 None 与整数 0
-            # 同为 0，所以按实参静态类型传 non_none 指示（
-            # pa_gen_send 第三实参）。
+            # Unstarted generators accept only send(None); pass non_none flag because
+            # None and int 0 share representation 0 in the unknown domain.
             saty: str = expr_type(m, env, args[0])
             snn: int = 1
             if (saty == "unknown" or saty == "None" or ty_opt_inner(saty) != ""
@@ -529,9 +497,7 @@ def _gen_method_generator(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr:
             rv2 = e_call_rt(m, f, "pa_gen_send", "unknown",
                             [recv2, sv2, e_const_int(m, f, snn)])
         elif attr == "throw":
-            # lower_method_generator 的 throw() ——
-            # throw(ExcClass) 等价于 throw(ExcClass())（ExcValueNew 0 参），
-            # 其余实参按 unknown 域 coerce；call.rt pa_gen_throw(recv, exc)。
+            # throw(ExcClass) lowers like throw(ExcClass()); other args coerce to unknown.
             m_arity(attr, args, 1, 1)
             cn2: str = ""
             a0: Node = args[0]
@@ -551,8 +517,6 @@ def _gen_method_generator(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr:
                 ev2 = coerce(m, f, ev2, expr_type(m, env, a0), "unknown")
             rv2 = e_call_rt(m, f, "pa_gen_throw", "unknown", [recv2, ev2])
         elif attr == "close":
-            # lower_method_generator 的 close() ——
-            # call_void(GenClose, {recv}) + const.none 返回。
             m_arity(attr, args, 0, 0)
             if m.policy.generator_protocol:
                 closed: int = e_call_rt(m, f, "pa_gen_close_value", "unknown", [recv2])
@@ -575,7 +539,7 @@ def _gen_method_generator(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr:
 def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if rty == IR_STR:
         ret: str = method_ret_ty(m, env, attr, rty)
-        # 无参方法：在 emit_op 内先造 op 常量、再补 3 个 0 实参。
+        # Zero-arg method: emit op constant before the 3 zero args.
         op: int = -1
         if attr == "isascii":
             op = 34
@@ -648,7 +612,7 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             endv: int = m_arg_int(m, f, env, args, 2, 9223372036854775807, attr)
             pos: int = emit_str_method(m, f, recv5, op3, ret, sub, start, endv)
             if attr == "index":
-                # pos < 0 → raise ValueError("substring not found")。
+                # pos < 0 raises ValueError("substring not found").
                 okb: int = fn_new_block(f, "str.index.ok")
                 badb: int = fn_new_block(f, "str.index.bad")
                 zc0: int = e_const_int(m, f, 0)
@@ -675,7 +639,7 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             op4: int = 14
             if attr == "endswith":
                 op4 = 15
-            # 定长 tuple 实参按逐项 str 方法 + 布尔或展开（空 tuple → False）。
+            # Expand fixed-tuple arg into per-element checks OR'd together (empty -> False).
             if ty_is_tuple_ty(ty_opt_strip(expr_type(m, env, args[0]))) == 1:
                 return str_affix_tuple(m, f, env, fn0, args, ret, op4, attr)
             recv7: int = gen_expr(m, f, env, fn0.kids[0])
@@ -702,7 +666,6 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             cnt: int = m_arg_int(m, f, env, args, 2, -1, attr)
             return emit_str_method(m, f, recv9, 11, ret, old, new, cnt)
         if attr == "join":
-            # G13：sep.join(list[str]) → pa_str_method(sep, op=10, list)。
             m_arity(attr, args, 1, 1)
             aty_j: str = expr_type(m, env, args[0])
             gy: str = generator_elem_ty(aty_j)
@@ -714,8 +677,7 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
                 return emit_str_method(m, f, sep, 10, ret, parts, -1, -1)
             if aty_j != "list[str]":
                 if is_empty_list_lit(args[0]):
-                    # tc 给空 list 字面量 list[unknown]
-                    # （0 元素 join 合法）；IR 侧 list.new{} 标 list[unknown]。
+                    # Empty list literal is typed list[unknown] and legal for str.join.
                     recvj0: int = gen_expr(m, f, env, fn0.kids[0])
                     listj0: int = gen_empty_list_want(m, f, "list[unknown]")
                     return emit_str_method(m, f, recvj0, 10, ret, listj0, -1, -1)
@@ -724,12 +686,10 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             listj: int = gen_expr(m, f, env, args[0])
             return emit_str_method(m, f, recvj, 10, ret, listj, -1, -1)
         if attr == "split":
-            # L4：str.split —— 返回 list[str]（RC 堆对象）。
-            # -O0 IR 口径（常量创建顺序 = 参数求值顺序，op 常量在 emit_op
-            # 内、晚于 a0/a1）：
-            #   split()          → SplitWs=8,   a0/a1/a2 = 0
-            #   split(sep[, n])  → SplitSep=9,  a0=sep, a1=maxsplit（默认 -1）
-            #   split(None[, n]) → SplitWsMax=40, a0=maxsplit（默认 -1）
+            # Emit op constant after a0/a1 to preserve argument evaluation order:
+            #   split()          -> SplitWs=8,     a0/a1/a2 = 0
+            #   split(sep[, n])  -> SplitSep=9,    a0=sep, a1=maxsplit (default -1)
+            #   split(None[, n]) -> SplitWsMax=40, a0=maxsplit (default -1)
             m_arity(attr, args, 0, 2)
             recvs: int = gen_expr(m, f, env, fn0.kids[0])
             if not args:
@@ -742,10 +702,7 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             mxs2: int = m_arg_int(m, f, env, args, 1, -1, attr)
             return emit_str_method(m, f, recvs, 9, ret, seps, mxs2, -1)
         if attr == "rsplit":
-            # rsplit 分支（op 与 split 同形，语义从右往左）：
-            #   rsplit()          → SplitWs=8
-            #   rsplit(sep[, n])  → RSplit=39, a0=sep, a1=maxsplit（默认 -1）
-            #   rsplit(None[, n]) → RSplitWsMax=41, a0=maxsplit（默认 -1）
+            # rsplit uses the same layout: SplitWs=8, RSplit=39, RSplitWsMax=41.
             m_arity(attr, args, 0, 2)
             recvr: int = gen_expr(m, f, env, fn0.kids[0])
             if not args:
@@ -758,14 +715,11 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             mxr2: int = m_arg_int(m, f, env, args, 1, -1, attr)
             return emit_str_method(m, f, recvr, 39, ret, sepr, mxr2, -1)
         if attr == "splitlines":
-            # T-COV B14：str.splitlines()（op 31，无实参）→ list[str]。
             m_arity(attr, args, 0, 0)
             recvl: int = gen_expr(m, f, env, fn0.kids[0])
             return emit_str_method(m, f, recvl, 31, ret, -1, -1, -1)
         if attr in ("partition", "rpartition"):
-            # ——
-            # %t = call.rt pa_str_partition(recv, sep, const_int(from_right))；
-            # 返回值 (before, sep, after) 三元组（不 push_temp）。
+            # pa_str_partition returns (before, sep, after) without push_temp.
             m_arity(attr, args, 1, 1)
             recvp: int = gen_expr(m, f, env, fn0.kids[0])
             sepp: int = m_arg_str(m, f, env, args, 0, attr)
@@ -775,7 +729,6 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             flg: int = e_const_int(m, f, reflag)
             return e_call_rt(m, f, "pa_str_partition", ret, [recvp, sepp, flg])
         if attr == "translate":
-            # T-COV B14：str.translate(dict[int, str|None|int])（op 38，a0=表）。
             m_arity(attr, args, 1, 1)
             recvt: int = gen_expr(m, f, env, fn0.kids[0])
             tbl: int = gen_expr(m, f, env, args[0])
@@ -791,7 +744,6 @@ def _gen_method_int_bool(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
             if attr == "bit_length":
                 nm = "pa_int_bit_length"
             return e_call_rt(m, f, nm, IR_INT, [recv10])
-        # int 方法面。
         if attr == "as_integer_ratio":
             m_arity(attr, args, 0, 0)
             recv11: int = gen_expr(m, f, env, fn0.kids[0])
@@ -803,7 +755,7 @@ def _gen_method_int_bool(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
             m_arity(attr, args, 0, 0)
             return gen_expr(m, f, env, fn0.kids[0])
         if attr == "is_integer":
-            # 整数/布尔的 is_integer() 恒 True（实参照常求值后丢弃）。
+            # int/bool is_integer() is always True (evaluate receiver for side effects).
             recv12: int = gen_expr(m, f, env, fn0.kids[0])
             ia: int = 0
             while ia < len(args):
@@ -811,15 +763,14 @@ def _gen_method_int_bool(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                 ia += 1
             return e_const_bool(m, f, 1)
         if attr == "to_bytes":
-            # (v, n, little) → pa_int_to_bytes；byteorder 必须是字面量
-            # 'big'/'little'（Name 形态同）。
+            # byteorder must be literal/Name 'big' or 'little'; emit default 0 first.
             if len(args) < 1 or len(args) > 2:
                 unsup("to_bytes() argument count")
             recv13: int = gen_expr(m, f, env, fn0.kids[0])
             nty: str = expr_type(m, env, args[0])
             nv: int = gen_expr(m, f, env, args[0])
             nv = coerce(m, f, nv, nty, IR_INT)
-            # 恒先发一个 const.int 0（little 缺省），2 实参时再覆盖。
+            # Always emit default const.int 0 before overwriting on 2-arg calls.
             lv: int = e_const_int(m, f, 0)
             if len(args) == 2:
                 od: str = to_bytes_order(args[1])
@@ -834,7 +785,6 @@ def _gen_method_int_bool(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
 
 def _gen_method_float(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     if rty == IR_FLOAT:
-        # float 方法面。
         if attr == "is_integer":
             m_arity(attr, args, 0, 0)
             recv14: int = gen_expr(m, f, env, fn0.kids[0])
@@ -849,7 +799,7 @@ def _gen_method_float(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str
         if attr == "hex":
             m_arity(attr, args, 0, 0)
             recv16: int = gen_expr(m, f, env, fn0.kids[0])
-            # 只 call_runtime（不 push_temp；tc 类型 unknown）。
+            # call_runtime without push_temp (result typed unknown).
             return e_call_rt(m, f, "pa_float_hex", IR_STR, [recv16])
         if attr == "conjugate":
             m_arity(attr, args, 0, 0)
@@ -858,7 +808,7 @@ def _gen_method_float(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str
 
 def _gen_method_container_elem(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
     ety14: str = container_elem_ty(m.imports, rty)
-    # list[unknown].pop 先保留结果并登记临时引用，之后才能删除容器中的原引用。
+    # Retain and push popped unknown element before removing it from the list.
     if ety14 == "" and ty_is_list_ty(rty) == 1:
         ety14 = "unknown"
     if ety14 != "":
@@ -880,7 +830,7 @@ def _gen_method_container_elem(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, 
                 e_call_rt_void(m, f, "pa_rc_temp", [ev11])
                 f.rc_pushes += 1
             elif ety14 == "unknown" and not m.policy.owned_temporaries:
-                # canonical 的 index.get 借用元素，须在删除前持有它。
+                # index.get borrows the element; retain it before deleting.
                 rc_inc_unknown(m, f, ev11)
                 rc_temp_push_unknown(m, f, ev11)
             e_call_rt_void(m, f, "pa_list_del_index", [recv11, idx11])
@@ -898,8 +848,6 @@ def _gen_method_container_elem(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, 
             m.expect = exp12
             check_list_actual(m, f, env, args[1], vt12, ety14)
             vv12 = coerce(m, f, vv12, vt12, ety14)
-            # move_fresh → store_list_elem（pa_list_prep/retain）→
-            # ListInsert(..., heap_arg(et))。
             owned12: int = take_owned_fresh(m, f, vv12, ety14, vt12)
             store_list_elem_pa(m, f, recv12, rty, vv12, vt12, owned12)
             kd12: int = e_const_int(m, f, heap_arg_of(m.imports, ety14))
@@ -936,7 +884,7 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
         seq_is_list = True
         if seq_et == "" and m.semantic.types.list_element(rty) == "unknown":
             seq_et = "unknown"
-        # cov：list[big] 的 index/count/remove/sort（key_kind 4 = big 按值比较）。
+        # list[big] uses key_kind 4 (value comparison).
         if seq_et == "" and m.semantic.types.list_element(rty) == "big":
             seq_et = "big"
     if seq_et == "" and ty_is_tuple_ty(rty) == 1:
@@ -999,9 +947,8 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                 else:
                     e_call_rt_void(m, f, "pa_list_extend", [recve, other_e])
                 return e_const_none(m, f)
-            # list.extend：任意 iterable 都接受；
-            # str/bytes/dict/set/range/生成器先按 value_as_list 物化成 list，
-            # 用户类可迭代对象走 user_iter_to_list_v（0.952）。
+            # list.extend materializes non-list iterables via value_as_list or
+            # user_iter_to_list_v.
             if oty_e == IR_STR:
                 lse: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [other_e])
                 rc_temp_push_borrowed(m, f, lse)
@@ -1036,8 +983,7 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                 e_call_rt_void(m, f, "pa_list_extend", [recve, lsu])
                 return e_const_none(m, f)
             if oty_e == "unknown":
-                # unknown 实参走 value_as_list 的
-                # AnyIterList 分支，运行期按种类物化成 list[unknown] 再 extend。
+                # Unknown arg materializes via AnyIterList before extending.
                 lsu0: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]",
                                       [other_e])
                 rc_temp_push_borrowed(m, f, lsu0)
@@ -1050,8 +996,7 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
             e_call_rt_void(m, f, "pa_list_reverse", [recvv])
             return e_const_none(m, f)
         if attr == "sort" and seq_is_list:
-            # pa_list_sort(recv, kind, desc)；reverse= 只接受字面量
-            # True/False（排完再 pa_list_reverse）；key= 走键表 + by_inplace。
+            # reverse= accepts only literal True/False; key= uses pa_list_sort_by_inplace.
             m_arity(attr, args, 0, 0)
             recvsort: int = gen_expr(m, f, env, fn0.kids[0])
             revs: bool = False
@@ -1083,7 +1028,6 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                         unsup("list.sort(reverse=) requires a literal True/False")
                 igs += 1
             if hask:
-                # T-COV B17：list.sort(key=) —— 键表 + pa_list_sort_by_inplace。
                 ets: str = m.semantic.types.list_element(rty)
                 if ets == "":
                     unsup("list.sort on " + rty)
@@ -1094,8 +1038,7 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                     sopk = int(kinf[2])
                 keysv: int = sk_build_keys(m, f, env, recvsort, ets, keysort, kinf[0],
                                            kinf[1], sopk, int(kinf[3]))
-                # key= 路径的 reverse 用 ~kind 编码
-                # （负数 = 按键降序，相等键仍按原下标升序），不再排完再 reverse。
+                # key= encodes reverse as ~kind (negative = descending key, stable tie-break).
                 kas: int = seq_sort_kind(kinf[0])
                 if revs:
                     kas = -kas - 1

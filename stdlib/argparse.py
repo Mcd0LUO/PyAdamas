@@ -1,65 +1,61 @@
-"""argparse 模块的 pyadamas 子集（CLI 解析，纯 pyadamas 源码）。
+"""Command-line option parsing: the CPython argparse subset used by CLI-shaped tests.
 
-覆盖日常 CLI 面：ArgumentParser(prog/description/epilog/add_help/
-allow_abbrev/usage/argument_default/parents)、add_argument（store/store_true/
-store_false/store_const/append/append_const/extend/count/help/version；
-nargs None/?/*/+/整数；type=int/float/str/自定义可调用；choices；default；
-required；metavar；dest；help；SUPPRESS 隐藏）、位置参数、--long=value、
-短选项 bundling（-abc/-fval/-f=val）、-- 分隔、长选项唯一前缀缩写、
-parse_args/parse_known_args（可传 namespace）、parse_intermixed_args、
-Namespace（动态属性：直读/直写/getattr/setattr/hasattr/vars）、
-add_argument_group/add_mutually_exclusive_group/add_subparsers、
-set_defaults/get_default、format_usage/format_help/print_usage/print_help、
-error/exit（退出码 2，usage+错误到 stderr）、ArgumentTypeError/ArgumentError。
+Covers ArgumentParser (prog/description/epilog/add_help/allow_abbrev/usage/
+argument_default/parents), add_argument with the store/append/extend/count/
+help/version actions, nargs None/?/*/+/integer, type conversion, choices, dest,
+metavar, required, SUPPRESS, positionals, --long=value, short-option bundling,
+the -- separator, unique-prefix abbreviation, parse_args / parse_known_args /
+parse_intermixed_args, Namespace, argument groups, mutually exclusive groups,
+subparsers, set_defaults, format_usage / format_help, and error / exit (status
+2 with usage on stderr). Error messages and help layout mirror CPython's
+default HelpFormatter (help column min(longest invocation + 2, 24), width 78).
 
-错误消息与 CPython 对齐（expected one argument / expected N
-arguments / expected at least one argument / invalid int value /
-invalid choice / ignored explicit argument / ambiguous option /
-unrecognized arguments / the following arguments are required /
-not allowed with argument / one of the arguments ... is required /
-conflicting option string）。help 排版按 CPython 默认 HelpFormatter
-（帮助列 min(最长调用+2, 24)、宽度 78、options: 节名、参数组节、互斥组
-usage 合并、子命令区）。
-
-语义边界：
-- Namespace 的 bool/None 值在动态域按 0.953 规范单例盒表示：print(args.flag)
-  显示 False/True，未提供值显示 None（不再裸成 1/0）。
-- type=自定义函数/可调用类实例时，转换错误消息的类型名用 value（CPython 对
-  实例用 repr，对函数用 __name__）。
-- prog 省略时取 sys.argv[0] 的 basename（同 CPython 规则；编译产物与
-  脚本名不同，对拍请显式传 prog）。
-- help 宽度固定 78（CPython 按终端宽度）；超长 usage 不折行。
-- 提供 HelpFormatter/RawDescriptionHelpFormatter/RawTextHelpFormatter/
-  ArgumentDefaultsHelpFormatter/MetavarTypeHelpFormatter/FileType/
-  BooleanOptionalAction；formatter_class 按类名识别常见行为，
-  %(default)s/%(prog)s/%(type)s/%(choices)s/%(dest)s/%(const)s/%(version)s
-  帮助占位符会展开。RawTextHelpFormatter 保留 help 内换行与逐行缩进。
-- BooleanOptionalAction 传类对象使用（字符串 "BooleanOptionalAction" 按
-  CPython 抛 ValueError）；--no-xxx 按 CPython 展开 --no-xxx/--no-no-xxx。
-- type 接受内置类型、自定义函数、Path 等类对象、FileType 实例与定义了
-  __call__ 的类实例；type 传普通整数/浮点/列表/字典/元组或非内建名字符串
-  在注册期抛 ValueError。PyAdamas 跨模块 object 关键字装箱使 "int"/"float"/
-  "str"/"bool" 与同名类型对象同形，这四个字符串按内建转换器接受（边界）。
-- FileType 打开失败抛 ArgumentTypeError，报错为 can't open '<path>': <错误>。
-- exit_on_error=False 时参数值/nargs/choices/显式多余值/默认值转换/互斥冲突
-  抛 ArgumentError（str(e) 含 argument <名>: 前缀）；缺 required、必填互斥组、
-  ambiguous option、parse_args 未知参数仍走 error 退出码 2（同 CPython）。
-- sys.exit 在 PyAdamas 直接终止进程（C exit），exit(2) 不能被 except SystemExit
-  捕获；choices 报错候选列表按 repr(str(c)) 拼接（如 'a', 'b'，与 CPython 一致）。
-- 负数样式 token（-数字 或 -.数字/-数字.数字且小数点后至少一位数字）在解析器
-  没有负数样式选项名时视为参数值；注册了 -1 这类选项名后按选项处理（同 CPython）。
-- 元组 metavar 支持 len 与 nargs 匹配的组合（nargs=None/? 需单元素元组，+ 与
-  二元素元组，N 与 N 元素元组，* 支持一或二元素元组），注册期校验长度；位置
-  参数元组 metavar 在 CPython 3.11 的 format_help 自身会崩溃，本实现输出非崩溃文本。
-- prefix_chars 支持自定义前缀：单前缀短选项 bundling（如 +ab）、双前缀长选项与
-  -- 风格缩写；单前缀多字符选项按精确选项名匹配。负数样式判断仍只认 '-' 开头。
-- fromfile_prefix_chars 支持逐行读取文件、递归展开并调用 convert_arg_line_to_args；
-  文件打开失败抛 ArgumentError（exit_on_error=True 时转 error 退出码 2）。
-- conflict_handler 支持 "error"（默认）与 "resolve"：resolve 移除旧 action 冲突的选项串，
-  旧 action 无选项串后从解析器/分组/互斥组摘除；其他值构造期抛 ValueError。
-- 自定义 Action 子类不作分派：action 不是内建字符串也不是 BooleanOptionalAction 类对象时
-  构造期显式抛 ValueError（不静默按 store 处理）。
-- 模块级常量用字符串（SUPPRESS 等；pyadamas 的模块成员表不导出 list/对象）。
+Design constraints:
+- Bool/None Namespace values stay in the runtime singleton boxes, so an option
+  that was not supplied prints None rather than a bare 1/0.
+- For type= a custom function or callable instance the type name in the
+  conversion error is "value" (CPython uses repr or __name__).
+- An omitted prog is the basename of sys.argv[0] (the CPython rule); the
+  compiled binary name differs from the script name, so pass prog when
+  comparing output.
+- Help width is fixed at 78 (CPython follows the terminal width); an explicit
+  usage string is emitted verbatim and is not rewrapped.
+- formatter_class is recognized by class name, the %(default)s/%(prog)s/
+  %(type)s/%(choices)s/%(dest)s/%(const)s/%(version)s placeholders expand, and
+  RawTextHelpFormatter keeps line breaks and indentation inside help text.
+- BooleanOptionalAction is passed as a class object (the string form raises
+  ValueError as in CPython); --xxx also accepts the --no-xxx spelling.
+- type accepts builtins, functions, class objects such as Path, FileType and
+  instances defining __call__; a plain int/float/list/dict/tuple or a
+  non-builtin string raises ValueError at registration. Cross-module object
+  boxing makes "int"/"float"/"str"/"bool" indistinguishable from the types, so
+  those four strings are accepted as builtin converters (a boundary case).
+- FileType raises ArgumentTypeError on a failed open: can't open '<path>': <e>.
+- exit_on_error=False raises ArgumentError for argument value/nargs/choices/
+  excess explicit value/default conversion/mutex conflicts (message prefix
+  "argument <name>: "); missing required arguments, required exclusive groups,
+  ambiguous options and unknown parse_args arguments still exit with status 2.
+- sys.exit ends the process directly (a C exit), so exit(2) cannot be caught by
+  except SystemExit; choice lists are built from repr(str(c)).
+- Negative-number tokens (-5, -.5, -5.5) are values unless a negative-number
+  option name is registered (as CPython).
+- Tuple metavars are length-checked at registration against nargs (None/? take
+  one, + takes two, N takes N, * takes one or two); CPython 3.11 crashes on a
+  positional tuple metavar, this implementation emits non-crashing text.
+- prefix_chars allows custom prefixes (single-prefix bundling such as +ab,
+  double-prefix long options and abbreviation); negative-number detection still
+  only looks at a leading '-'.
+- fromfile_prefix_chars reads one argument per line, expands recursively through
+  convert_arg_line_to_args, and raises ArgumentError on a failed open (turned
+  into error with status 2 when exit_on_error=True).
+- conflict_handler is "error" (default) or "resolve"; resolve strips the
+  clashing option string and then drops an action left without option strings,
+  while any other value raises ValueError at construction.
+- A custom Action subclass is not dispatched: an action that is neither a
+  builtin string nor the BooleanOptionalAction class object raises ValueError
+  instead of silently storing.
+- Module-level constants are strings, because the PyAdamas module member table
+  does not export lists or objects.
 """
 
 import sys
@@ -98,7 +94,7 @@ class BooleanOptionalAction:
 
 
 class FileType:
-    """argparse.FileType 的基础实现：按 mode 打开路径或返回 stdin/stdout。"""
+    """Minimal argparse.FileType: open a path with mode, or return stdin/stdout."""
 
     mode: str
 
@@ -128,7 +124,7 @@ class ArgumentError(Exception):
 
 
 class Namespace:
-    """解析结果命名空间：成员存在运行期动态属性表里。"""
+    """Parsed-argument namespace: members live in the runtime dynamic attribute table."""
 
     def __init__(self, **kwargs: object) -> None:
         for k in kwargs:
@@ -158,9 +154,12 @@ def _type_name(conv: object) -> str:
 
 
 def _is_code_addr_int(v: object) -> bool:
-    # 跨模块把函数/Path 等类对象经 object 关键字传入时，运行期装箱为代码地址整数；
-    # 普通整数/浮点位模式不是合法代码指针。x86-64 用户态代码地址必落在低半规范区间
-    # [0x10000, 2^47) 内（低 64KB 页不可执行/不映射），据此与 type=123 等普通整数区分。
+    # Class objects such as functions or Path passed across modules through an
+    # object keyword are boxed as code-address integers at runtime, and an
+    # ordinary int/float bit pattern is not a valid code pointer. x86-64
+    # user-space code addresses always fall in the lower canonical range
+    # [0x10000, 2^47) (the low 64KB page is neither executable nor mapped),
+    # which is what separates them from plain integers such as type=123.
     if not isinstance(v, int) or isinstance(v, bool):
         return False
     s = str(v)
@@ -188,9 +187,11 @@ def _convert_value(conv: object, s: str) -> object:
         return s
     if name == "bool":
         return bool(s)
-    # PyAdamas 对类实例直调 conv(s) 会段错误；实例走 __call__ 正常。
-    # 函数/Path 代码指针（int）直调 conv(s) 正常（先用地址区间排除非函数整数）；
-    # 本地类对象（如 MyClass）动态 __call__ 会抛固定文案 TypeError，回退直调构造。
+    # Calling conv(s) directly on a class instance segfaults in PyAdamas, while
+    # going through __call__ works. Function/Path code pointers (int) can be
+    # called directly (the address range above filters out non-function ints);
+    # a local class object such as MyClass raises a fixed-text TypeError from
+    # the dynamic __call__, so fall back to a direct construction call.
     if isinstance(conv, FileType):
         return conv.__call__(s)
     if _is_noncallable_primitive(conv):
@@ -229,7 +230,7 @@ def _list_remove_action(items: list[_Action], target: _Action) -> None:
 
 
 def _split_file_lines(text: str) -> list[str]:
-    # str.splitlines 的 ASCII/CRLF 子集：按 \r、\n、\r\n 分行，不带行尾。
+    # ASCII/CRLF subset of str.splitlines: split on \r, \n and \r\n, terminators dropped.
     lines: list[str] = []
     cur: list[str] = []
     i = 0
@@ -439,7 +440,7 @@ class _MutuallyExclusiveGroup:
 
 
 def _is_negative_number(s: str) -> bool:
-    # CPython ^-\d+$|^-\d*\.\d+$：小数点后至少要有一位数字（"-5." 不匹配）
+    # CPython ^-\d+$|^-\d*\.\d+$: at least one digit must follow the dot ("-5." does not match)
     if len(s) < 2 or s[0] != "-":
         return False
     seen_dot = False
@@ -461,8 +462,9 @@ def _is_negative_number(s: str) -> bool:
 
 
 def _is_multi_metavar(m: object) -> bool:
-    # 元组 metavar 经 add_argument -> _add_argument_impl 方法转发后在运行期成为 list；
-    # 这里把 list/tuple 都按多段 metavar 序列处理，使字符串形态与 CPython 元组一致。
+    # A tuple metavar forwarded through add_argument -> _add_argument_impl
+    # becomes a list at runtime, so both list and tuple are treated as a
+    # multi-part metavar sequence and render like CPython's tuple form.
     return isinstance(m, tuple) or isinstance(m, list)
 
 
@@ -475,7 +477,10 @@ def _tuple_metavar_list(m: object) -> list[str]:
 
 
 def _tuple_nargs_text(n: object, mt: object) -> str:
-    """元组 metavar 按 CPython HelpFormatter._format_args 展开，长度不符抛 ValueError。"""
+    """Expand a tuple metavar like CPython HelpFormatter._format_args.
+
+    Raises ValueError when the tuple length does not match nargs.
+    """
     parts = _tuple_metavar_list(mt)
     L = len(parts)
     err = "length of metavar tuple does not match nargs"
@@ -518,8 +523,11 @@ def _is_long(s: str) -> bool:
 
 
 def _nargs_int(n: object) -> int:
-    """nargs 是整数时返回其值，否则 -1。unknown 域没有 int 标签，
-    isinstance(n, int) 不可用；按 str(n) 是否全数字判定（None 先排除）。"""
+    """Return the value of nargs when it is an integer, otherwise -1.
+
+    The unknown type domain has no int tag, so isinstance(n, int) is unusable;
+    decide on whether str(n) is all digits (None is excluded first).
+    """
     if n is None:
         return -1
     s = str(n)
@@ -629,8 +637,9 @@ class ArgumentParser:
             _list_remove_action(m._group_actions, target)
 
     def _resolve_option_conflict(self, s: str) -> None:
-        # conflict_handler="resolve"：把冲突的旧选项串从旧 action 移除；
-        # 旧 action 没有任何选项串后从解析器/分组/互斥组摘除（同 CPython）。
+        # conflict_handler="resolve": drop the conflicting option string from the
+        # old action, then remove that action from the parser/groups/mutex groups
+        # once it has no option strings left (as CPython).
         acts: list[_Action] = []
         for a in self._actions:
             acts.append(a)
@@ -674,7 +683,7 @@ class ArgumentParser:
                     if ca is pa:
                         m._group_actions.append(ca)
 
-    # ── 注册 ──────────────────────────────────────────────────
+    # -- Registration ---------------------------------------------------------
 
     def add_argument(self, *name_or_flags: str, action: object = "store",
                      nargs: object = None, const: object = None,
@@ -780,9 +789,12 @@ class ArgumentParser:
             if _nargs_int(nargs) == 0 and act_name == "store":
                 raise ValueError("nargs for store actions must be != 0; if you have nothing to store, actions such as store true or store const may be more appropriate")
 
-        # type 注册期可调用性校验：object 关键字装箱后 int/float/str/bool 类型对象
-        # 表现为同名字符串（与显式传 "int" 不可区分，按内建转换器处理），函数/Path
-        # 表现为代码地址整数，其余原始非可调用字面量在此按 CPython 抛 ValueError。
+        # Registration-time callability check for type: after object keyword
+        # boxing the int/float/str/bool type objects look like same-named
+        # strings (indistinguishable from an explicit "int", so they are handled
+        # as builtin converters), functions/Path look like code-address integers,
+        # and any remaining plain non-callable literal raises ValueError as in
+        # CPython.
         if not (type is None):
             if isinstance(type, str):
                 if type != "int" and type != "float" and \
@@ -843,8 +855,9 @@ class ArgumentParser:
                                     raise ArgumentError("argument " + "/".join(option_strings) +
                                         ": conflicting option string: " + s1)
                 nargs = 0
-            # dest 由调用者原始给的选项名推断（CPython _get_optional_kwargs）
-            # 跨模块默认参数与模块内 _UNSET 不保证同一身份，用 == 比较
+            # dest is inferred from the option names as originally given (CPython
+            # _get_optional_kwargs); a cross-module default argument and the local
+            # _UNSET are not guaranteed to be the same object, so compare with ==
             if dest == _UNSET or dest is None:
                 d = orig_strings[0]
                 for s in orig_strings:
@@ -973,7 +986,7 @@ class ArgumentParser:
         self._actions.append(a)
         return a
 
-    # ──  metavar / usage / help ────────────────────────────────
+    # -- metavar / usage / help -----------------------------------------------
 
     def _fmt_is(self, name: str) -> bool:
         if self.formatter_class is None:
@@ -1355,7 +1368,7 @@ class ArgumentParser:
             f = sys.stdout
         f.write(self.format_help())
 
-    # ── 错误 / 退出 ────────────────────────────────────────────
+    # -- Errors / exit --------------------------------------------------------
 
     def exit(self, status: int = 0, message: str = "") -> None:
         if len(message) > 0:
@@ -1366,7 +1379,7 @@ class ArgumentParser:
         self.print_usage(sys.stderr)
         self.exit(2, self.prog + ": error: " + message + "\n")
 
-    # ── 解析 ──────────────────────────────────────────────────
+    # -- Parsing --------------------------------------------------------------
 
     def _find_exact(self, name: str) -> Optional[_Action]:
         for a in self._actions:
@@ -1413,8 +1426,9 @@ class ArgumentParser:
                             repr(value) + " (choose from " + ", ".join(parts) + ")")
 
     def _convert(self, a: _Action, s: str) -> object:
-        # type 省略或 str：值本身就是 str，不走 object 返回的转换路径
-        # （leaf str × unknown 返回的 RC 机制见 docs/archive/stdlib-batch1.md 已知问题）。
+        # type omitted or str: the value is already a str, so the conversion path
+        # that returns object is skipped (the RC behavior of a leaf str crossing
+        # an unknown return value is a known limitation of the dynamic runtime).
         label = _action_display(a)
         if a.type is None:
             self._check_choices(a, s)
@@ -1482,7 +1496,7 @@ class ArgumentParser:
 
     def _take_values(self, a: _Action, name: str, argv: list[str], i: int,
                      explicit: object, only_pos: bool) -> tuple[int, object]:
-        """从 argv[i:] 取值；返回 (新下标, 值)。值按 nargs 口径。"""
+        """Take the value(s) of a from argv[i:]; returns (new index, value) shaped by nargs."""
         n = a.nargs
         label = _action_display(a)
         if _is_zero_action(a.action):
@@ -1496,8 +1510,9 @@ class ArgumentParser:
             if a.action == "count":
                 return (i, 1)
             if a.action == "BooleanOptionalAction":
-                # 与 CPython BooleanOptionalAction.__call__ 一致：
-                # 按实际命中的选项串是否以 --no- 开头决定 True/False（精确名优先于前缀）。
+                # Same as CPython BooleanOptionalAction.__call__: True/False is
+                # decided by whether the matched option string starts with --no-
+                # (an exact name wins over a prefix match).
                 matched = name
                 found_exact = False
                 for s2 in a.option_strings:
@@ -1518,7 +1533,7 @@ class ArgumentParser:
                 vs: list[object] = [v]
                 return (i, vs)
             return (i, v)
-        # 从后续 token 收集
+        # Collect from the following tokens
         vals: list[str] = []
         j = i
         if n is None:
@@ -1593,7 +1608,8 @@ class ArgumentParser:
         return [arg_line]
 
     def _read_args_from_files(self, arg_strings: list[str]) -> list[str]:
-        # fromfile_prefix_chars：以前缀字符开头的实参从文件逐行读取并递归展开。
+        # fromfile_prefix_chars: arguments starting with a prefix character are
+        # read line by line from a file and expanded recursively.
         fc: str = ""
         if isinstance(self.fromfile_prefix_chars, str):
             fc = self.fromfile_prefix_chars
@@ -1785,7 +1801,7 @@ class ArgumentParser:
                     seen_non_default.append(a)
                     i = j
                 else:
-                    # 短选项：-abc bundling / -fval / -f=val / -f val
+                    # Short option: -abc bundling / -fval / -f=val / -f val
                     body = tok[1:]
                     eq = body.find("=")
                     if eq >= 0:
@@ -1819,7 +1835,7 @@ class ArgumentParser:
                             seen_non_default.append(a)
                             k += 1
                             continue
-                        #  takes value：bundling 剩余部分或 = 后的部分是值
+                        # takes a value: the rest of the bundle or the text after = is its value
                         attached: object = None
                         if k + 1 < len(head):
                             attached = head[k + 1:]
@@ -1841,7 +1857,7 @@ class ArgumentParser:
                     else:
                         i += 1
                 continue
-            # 位置参数
+            # Positional argument
             if pos_idx < len(positionals):
                 a = positionals[pos_idx]
                 if a.action == "parsers":
@@ -1887,7 +1903,7 @@ class ArgumentParser:
                     pos_idx += 1
                     i += 1
                     continue
-                # * / + / N：连续吃非选项 token
+                # * / + / N: consume consecutive non-option tokens
                 vals: list[str] = []
                 j = i
                 while j < len(args) and (only_pos or not self._looks_like_option(args[j])):
@@ -1917,7 +1933,7 @@ class ArgumentParser:
                 continue
             extras.append(tok)
             i += 1
-        # 未出现的位置参数：按 nargs 补默认
+        # Positionals that never appeared: fill in the default selected by nargs
         while pos_idx < len(positionals):
             a = positionals[pos_idx]
             n = a.nargs
@@ -1932,7 +1948,7 @@ class ArgumentParser:
                     elif a.default != SUPPRESS:
                         setattr(ns, a.dest, a.default)
             pos_idx += 1
-        # required 检查 + 未出现 action 的字符串默认值转换（同 CPython）
+        # Required check plus string-default conversion for actions never seen (as CPython)
         missing: list[str] = []
         for a in self._actions:
             if not _in_actions(seen_actions, a):
@@ -1963,8 +1979,9 @@ class ArgumentParser:
 
     def _parse_known_guarded(self, args: list[str],
                              namespace: Optional[Namespace]) -> tuple[Namespace, list[str]]:
-        # CPython parse_known_args：exit_on_error=True 时捕获 ArgumentError 转 error()，
-        # False 时让 ArgumentError 直接抛给调用方；error() 自身始终退出码 2。
+        # CPython parse_known_args: with exit_on_error=True an ArgumentError is
+        # caught and routed to error(); with False it propagates to the caller.
+        # error() itself always exits with status 2.
         if self.exit_on_error:
             try:
                 return self._parse_known(args, namespace)

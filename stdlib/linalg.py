@@ -1,4 +1,10 @@
-"""BLAS 行主序矩阵运算封装。"""
+"""Row-major matrix and vector kernels backed by BLAS.
+
+Wrappers take flat row-major list[float] buffers with explicit shapes instead
+of shaped arrays and let the BLAS row-major entry points do the arithmetic.
+Dimension or buffer-length mismatches raise ValueError. Covered: gemm, gemv,
+dot, axpy, scal, nrm2 and an in-memory transpose.
+"""
 
 cimport cblas
 
@@ -19,9 +25,9 @@ def _check_mnk(m: int, n: int, k: int) -> None:
 
 def matmul(a: list[float], b: list[float], m: int, n: int, k: int,
            trans_a: bool = False, trans_b: bool = False) -> list[float]:
-    """计算 op(A)(m×k) 与 op(B)(k×n) 的乘积，返回长度 m*n 的行主序 list。
+    """Return op(A) @ op(B) for an m x k by k x n product as a row-major list of m*n floats.
 
-    trans_a 为 True 时 A 以 k×m 存储；trans_b 为 True 时 B 以 n×k 存储。
+    A is stored k x m when trans_a is True; B is stored n x k when trans_b is True.
     """
     _check_mnk(m, n, k)
     if len(a) < m * k:
@@ -35,7 +41,7 @@ def matmul(a: list[float], b: list[float], m: int, n: int, k: int,
 
 def matmul_into(c: list[float], a: list[float], b: list[float], m: int, n: int,
                 k: int, trans_a: bool = False, trans_b: bool = False) -> None:
-    """同 matmul，但把 m×n 结果写入已有的 c，避免额外分配。"""
+    """Compute the same product as matmul() into the existing buffer c, avoiding an allocation."""
     _check_mnk(m, n, k)
     if len(a) < m * k:
         raise ValueError("a has fewer than m*k elements")
@@ -53,7 +59,7 @@ def matmul_into(c: list[float], a: list[float], b: list[float], m: int, n: int,
 
 def matvec(a: list[float], x: list[float], m: int, n: int,
            trans_a: bool = False) -> list[float]:
-    """计算 op(A)·x，A 为 m×n 行主序；trans_a 时返回长度 n，否则 m。"""
+    """Return op(A) . x for an m x n row-major A; the result has length n when trans_a, else m."""
     _check_mnk(m, n, 0)
     if len(a) < m * n:
         raise ValueError("a has fewer than m*n elements")
@@ -68,31 +74,31 @@ def matvec(a: list[float], x: list[float], m: int, n: int,
 
 
 def dot(x: list[float], y: list[float]) -> float:
-    """计算两个等长向量的点积。"""
+    """Return the dot product of two vectors of equal length."""
     if len(x) != len(y):
         raise ValueError("vectors must have the same length")
     return cblas.ddot(len(x), x, 1, y, 1)
 
 
 def axpy(alpha: float, x: list[float], y: list[float]) -> None:
-    """原地计算 y += alpha * x，x 与 y 必须等长。"""
+    """Compute y += alpha * x in place; x and y must have the same length."""
     if len(x) != len(y):
         raise ValueError("vectors must have the same length")
     cblas.daxpy(len(x), alpha, x, 1, y, 1)
 
 
 def scal(alpha: float, x: list[float]) -> None:
-    """原地计算 x *= alpha。"""
+    """Compute x *= alpha in place."""
     cblas.dscal(len(x), alpha, x, 1)
 
 
 def norm(x: list[float]) -> float:
-    """计算向量欧几里得范数。"""
+    """Return the Euclidean norm of a vector."""
     return cblas.dnrm2(len(x), x, 1)
 
 
 def transpose(a: list[float], m: int, n: int) -> list[float]:
-    """把 m×n 行主序矩阵转成 n×m 行主序 list。"""
+    """Return the transpose of an m x n row-major matrix as an n x m row-major list."""
     _check_mnk(m, n, 0)
     if len(a) < m * n:
         raise ValueError("a has fewer than m*n elements")

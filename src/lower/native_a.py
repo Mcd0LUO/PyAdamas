@@ -1,12 +1,6 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_native_a.py ——从 lower_native.py 尾段切出（原行 1191-1204：
-# deque/range 长度与 rng-首参成员余项；纯文本切片，<=1200 行硬限）。
-# 顺序契约：lower_native.py → lower_native_a.py → lower_native2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def dq_retain(m: IrMod, f: IrFn, v: int) -> None:
-    # stage0 retain_elem(v, ko)：静态堆类型 rc_inc；unknown 走 rc_inc_unknown。
-    # （不做 fresh_take——deque 写入点 stage0 直接 retain。）
+    # deque writes retain directly (no fresh_take): rc_inc for heap, rc_inc_unknown otherwise.
     vt: str = f.vtypes[v]
     if is_heap(m.imports, vt) == 1:
         rc_inc(m, f, v)
@@ -97,14 +91,14 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
             unsup("deque." + attr + " 实参数")
         recv7: int = gen_expr(m, f, env, fn0.kids[0])
         xv: int = gen_expr(m, f, env, args[0])
-        kv: int = e_const_int(m, f, key_kind_of("unknown"))  # 第 3 实参=key_kind(et)
+        kv: int = e_const_int(m, f, key_kind_of("unknown"))  # arg 3 = key_kind(et)
         sym7: str = "pa_deque_remove"
         if attr == "count":
             sym7 = "pa_deque_count"
         if attr == "index":
             sym7 = "pa_deque_index"
         if attr == "remove":
-            # stage0：remove 的 call_runtime 带 dst（None），随后单独发 const.none。
+            # remove call_runtime returns None dst; emit const.none separately.
             e_call_rt(m, f, sym7, IR_NONE, [recv7, xv, kv])
             return e_const_none(m, f)
         v7: int = e_call_rt(m, f, sym7, IR_INT, [recv7, xv, kv])
@@ -119,7 +113,6 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
     unsup("原生模块类 collections.deque 没有方法 " + attr)
     return -1
 def seq_len_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
-    # len(range)/len(deque) 的 rt 直调（stage0 builtin_seq）。
     v: int = gen_expr(m, f, env, an)
     if ty == "collections.deque":
         return e_call_rt(m, f, "pa_deque_len", IR_INT, [v])
@@ -143,12 +136,10 @@ def mod_scan_extra(imports_ctx: PyImportContext, st: Node, i: int, mod: str, nam
     mod_glob_add(imports_ctx, bind, mod, name, NATIVE_FUNCTION, ty)
     return 1
 
-# ── re.findall 的捕获组口径（stage0 cpp-final:src/common/re_groups.h + import_native.cpp）──
-# stage0 对**字面量模式**数捕获组：>=2 组时类型是 list[tuple[str, ...]]（CPython
-# 语义），运行期入口改发 pa_re_findall_groups_str；0/1 组保持 list[str] /
-# pa_re_findall_str。不是字面量（变量/f-string，group_count<0）保持旧口径。
+# re.findall literal patterns count capture groups; >=2 returns list[tuple[str, ...]]
+# via pa_re_findall_groups_str, 0/1 returns list[str]. Non-literals keep default path.
 def re_pattern_groups(s: str) -> int:
-    # re_groups.h re_pattern_groups 的逐字复刻：转义、字符类、非捕获/断言/命名组。
+    # Count capturing groups handling escapes, char classes, assertions, and named groups.
     groups: int = 0
     i: int = 0
     n: int = len(s)
@@ -171,7 +162,7 @@ def re_pattern_groups(s: str) -> int:
             continue
         if c == "(":
             if i + 1 < n and s[i + 1] == "?":
-                # (?P<name>...) 是捕获组；(?P=name) 反向引用不是。
+                # (?P<name>...) captures; (?P=name) is a backreference.
                 if i + 3 < n and s[i + 2] == "P" and s[i + 3] == "<":
                     groups += 1
             else:
@@ -180,7 +171,7 @@ def re_pattern_groups(s: str) -> int:
     return groups
 
 def re_lit_group_count(n: Node) -> int:
-    # 只有字符串字面量能静态数组（stage0 re_literal_group_count）。
+    # Only string literals can be counted statically.
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return -1
     inner: str = const_inner(n.head)
@@ -193,7 +184,6 @@ def re_lit_group_count(n: Node) -> int:
     return re_pattern_groups(decode_str_inner(body))
 
 def re_findall_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # 与 stage0 cpp-final:src/typecheck/call_forms.cpp 同口径的返回类型文本。
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
         return "list[str]"

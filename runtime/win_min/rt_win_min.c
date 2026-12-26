@@ -1,16 +1,8 @@
-// runtime/win_min/rt_win_min.c —— Win64 最小运行期（0.739，hello-world 级）
-//
-// 目标：让 `--target=win64` 产出的 COFF 对象能用 mingw 链接成 .exe，并在
-// Windows/Wine 上跑通 hello-world 级程序（print(str/int/bool/None)、静态字符串、
-// 空 RC/GC 生命周期）。这是 Windows 运行期移植的第一块，不是完整运行时：
-// 容器/异常/格式化/生成器等仍走 POSIX 运行时（未移植）。
-//
-// 与主运行时的契约（必须逐位一致，否则 header/payload 错位）：
-//   * PyAdamasRc 32 字节：next/prev(0/8)、rc u32(+16)、size u32(+20)、
-//     kind u8(+24)、marked u8(+25)、pad u16(+26)、young u32(+28)；
-//   * PyAdamasStr 40 字节：pub(+0)、len(+8)、hash(+16)、data(+24)、chash(+32)，
-//     对象指针 = RC 头 + 32；
-//   * 静态字面量 rc = 0x80000000（永生），kind=STR(0)、marked=UNTRACKED(2)。
+// Minimal Win64 runtime (hello/scalar/basic string & list bring-up).
+// Layout must match the main runtime bit-for-bit:
+//   PyAdamasRc (32B): next/prev(0/8), rc u32(+16), size u32(+20), kind u8(+24), marked u8(+25), young u32(+28)
+//   PyAdamasStr (40B): pub(+0), len(+8), hash(+16), data(+24), chash(+32); object ptr = RC + 32
+//   Static literals: rc=0x80000000 (immortal), kind=STR(0), marked=UNTRACKED(2)
 #include <fcntl.h>
 #include <io.h>
 #include <stdint.h>
@@ -18,8 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// 构造期把 stdout/stderr 切二进制模式：Windows CRT 文本模式会把 \n 写成
-// \r\n，生成代码按字节输出，必须切掉才能与 Linux 输出逐字节一致。
+// Switch stdout/stderr to binary mode to avoid CRLF translation.
 __attribute__((constructor)) static void win_min_console_binary(void) {
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
@@ -52,7 +43,6 @@ typedef PaStrMin PyAdamasStrMin;
 typedef char pa_rc_size_check[(sizeof(PaRcMin) == 32) ? 1 : -1];
 typedef char pa_str_size_check[(sizeof(PaStrMin) == 40) ? 1 : -1];
 
-/* ── 输出 ─────────────────────────────────────────────────────── */
 
 void pa_print_str(PaStrMin* s) {
     if (!s) return;
@@ -69,8 +59,7 @@ void pa_print_sep(void) { fputc(' ', stdout); }
 
 void pa_print_end(void) { fputc('\n', stdout); }
 
-/* CPython repr 近似：在 1..17 位有效数字里找能从 strtod 精确还原的最短形式。
-   与 CPython 的浮点 repr 对绝大多数值一致（Gay 短表示）；整数形态补 ".0"。 */
+/* Shortest round-trip decimal repr (1..17 significant digits), adding ".0" for integral values. */
 static void fmt_f64_repr(double v, char* out, size_t cap) {
     if (v != v) { strncpy(out, "nan", cap); return; }
     if (v > 1.7976931348623157e308) { strncpy(out, "inf", cap); return; }
@@ -81,7 +70,7 @@ static void fmt_f64_repr(double v, char* out, size_t cap) {
         double back = strtod(out, &end);
         if (end && *end == '\0' && memcmp(&back, &v, sizeof v) == 0) break;
     }
-    /* 整数形态没有 '.'/'e' 时补 ".0"（CPython: 7.0 而不是 7） */
+    /* Append ".0" when neither "." nor "e" is present. */
     if (!strchr(out, '.') && !strchr(out, 'e') && !strchr(out, 'E') && !strchr(out, 'n') &&
         !strchr(out, 'i')) {
         size_t n = strlen(out);
@@ -95,7 +84,6 @@ void pa_print_f64(double v) {
     fputs(buf, stdout);
 }
 
-/* ── 静态字符串表（生成代码在 main 序言调用一次） ─────────────── */
 
 typedef struct {
     PaRcMin h;
@@ -135,10 +123,10 @@ void pa_static_strs_init(void) {
 
 void pa_register_literals(void** objs, int64_t n) { (void)objs; (void)n; }
 
-/* ── RC / GC 生命周期（最小实现：静态对象不动，堆对象暂时不回收） ── */
+/* Minimal RC/GC stubs: static objects untouched, heap objects not reclaimed. */
 
 int pa_gc_phase_fast = 0;
-/* 生成代码的向量化派发字节；最小运行期不做 AVX-512 路径，保守 0。 */
+/* Vector dispatch flag kept at 0 in win_min (no AVX-512 path). */
 int pa_cpu_avx512 = 0;
 int pa_cpu_avx2 = 0;
 int pa_rc_stats_on_fast = 0;
@@ -176,7 +164,6 @@ void* pa_rc_temp(void* p) { return p; }
 
 void pa_rc_cleanup(int64_t mark) { (void)mark; }
 
-/* ── 堆字符串与格式化（01_basics 级：f-string / 拼接 / int 格式化） ── */
 
 static PaStrMin* min_str_new(const char* p, int64_t n, int64_t pub) {
     size_t total = sizeof(PaRcMin) + sizeof(PaStrMin) + (size_t)n + 1;
@@ -248,7 +235,6 @@ PyAdamasStrMin* pa_fmt_str(PyAdamasStrMin* v, PyAdamasStrMin* spec) {
 
 int pa_diag_rc_on = 0;
 
-/* ── str(x) 转换（03_functions 级） ───────────────────────────── */
 
 PyAdamasStrMin* pa_str_from_i64(int64_t v) {
     char buf[32];
@@ -276,7 +262,6 @@ PyAdamasStrMin* pa_str_from_none(void) {
     return (PyAdamasStrMin*)min_str_new("None", 4, 4);
 }
 
-/* 字符串相等：先比指针（静态驻留/同一对象），再比长度与字节。 */
 int64_t pa_str_eq(PyAdamasStrMin* a, PyAdamasStrMin* b) {
     if (a == b) return 1;
     if (!a || !b) return 0;
@@ -285,7 +270,6 @@ int64_t pa_str_eq(PyAdamasStrMin* a, PyAdamasStrMin* b) {
     return memcmp(a->data, b->data, (size_t)a->len) == 0 ? 1 : 0;
 }
 
-/* ── 帧链头与字符串方法（05_strings / 06_operators 级） ─────────── */
 
 void* pa_frame_top = NULL;
 
@@ -315,7 +299,7 @@ PyAdamasStrMin* pa_str_char_at(PyAdamasStrMin* s, int64_t i) {
     return (PyAdamasStrMin*)min_str_new((const char*)p + off, n, 1);
 }
 
-/* UTF-8 字节序与码点序一致，直接按字节比较即可。 */
+/* UTF-8 byte order matches code-point order. */
 int64_t pa_str_cmp(PyAdamasStrMin* a, PyAdamasStrMin* b) {
     if (a == b) return 0;
     int64_t n = a->len < b->len ? a->len : b->len;
@@ -360,7 +344,7 @@ PyAdamasStrMin* pa_fmt_f64(double v, PyAdamasStrMin* spec) {
     return (PyAdamasStrMin*)min_str_new(buf, n, n);
 }
 
-/* ── 最小 list（07_coerce 级：字面量/索引/赋值；元素位模式按 8 字节存）── */
+/* Minimal list: elements stored as raw 8-byte slots. */
 
 typedef struct {
     int64_t len;

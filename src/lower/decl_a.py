@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_decl_a.py ——新增段：lower_decl 尾段（类属性读/存降级，保持每段 <=1200 行）。
-# 顺序契约：lower_decl.py → lower_decl_a.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
@@ -36,9 +32,9 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
                 if len(rg) > 0 and hole_is_bare_list(rg[0]):
                     bare_r[fi - 1] = 1
                     anymark = True
-                # 返回注解里的**嵌套**洞（dict[str, list] / set / tuple[int, list]）
-                # 也走本段尾部的 ret_hole_fill（否则 anymark==0 直接早退，洞停在
-                # unknown，调用点把浮点元素当整数机器字，见 tests/run/202）。
+                # Nested holes in return annotations (dict[str, list] / set /
+                # tuple[int, list]) also go through ret_hole_fill at the end of this
+                # section; otherwise anymark==0 exits early and the hole stays unknown.
                 if len(rg) > 0 and hole_ann_has(rg[0]):
                     anymark = True
         i += 1
@@ -55,8 +51,8 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
                 if at != "":
                     gty.set(head_args(tg[0].head), at)
         elif st.kind == "LABELED" and st.head == "Assign":
-            # T-COV B15：模块级简单赋值的窄类型也是裸 list 形参洞的调用点
-            # 证据来源（typecheck 全程序遍历，如 cols = [0] * N）。
+            # Module-level simple assignment narrow types are also call-site
+            # evidence for bare list param holes (e.g. cols = [0] * N).
             tg2: list[Node] = maybe_grp(st, "target:")
             vg2: list[Node] = maybe_grp(st, "value:")
             if (len(tg2) == 1 and len(vg2) == 1 and tg2[0].kind == "LEAF" and
@@ -76,8 +72,8 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
         while i < len(body):
             hole_walk_calls_coll(m, gty, body[i], cfi, cpos, cty)
             i += 1
-        # T-COV B15：函数体内的调用点证据（局部实参类型由窄推断给出，
-        # 如 295 的 place 只在 count 里被调用）。证据不可定的函数跳过。
+        # Call-site evidence inside function bodies (local arg types from narrow
+        # inference, e.g. place only called in count). Skip functions with uncertain evidence.
         i = 0
         while i < len(fns):
             stf: Node = fns[i]
@@ -110,9 +106,9 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
             t: str = cty[i]
             if (fi < len(bare_p) and pos < len(bare_p[fi]) and bare_p[fi][pos] == 1 and
                     t != "" and t != "list[unknown]"):
-                # 单类型收敛：该洞的**已知**调用点证据必须同类且都是 list[T]；
-                # 证据不可定的调用点（函数体局部实参）不参与否决，"" 不 poison
-                # （T-COV B15：513 的模块级访问与 run_case 内调用混合形态）。
+                # Single-type convergence: known call-site evidence for this hole must
+                # agree on list[T]; uncertain call sites (function-local args) do not veto,
+                # and "" does not poison.
                 agree: bool = True
                 if ty_is_list_ty(t) == 0:
                     agree = False
@@ -128,20 +124,20 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
 
 
 def _check_func_stream(m: IrMod, n: Node) -> None:
-    # T-COV covinf：precompute 期的结构检查（默认值/async/装饰器）保留；
-    # 形参/返回的类型支持面检查推迟到 infer_validate（缺注解要等推断回填）。
-    # 默认参数值在调用点补（bind_args 的 default_of 口径）；
-    # 这里不再整函数拒绝，只要求默认值形态可发射（字面量或模块级全局名）。
+    # Structure check at precompute time (defaults/async/decorators) stays;
+    # param/return type support checks move to infer_validate (missing annotations
+    # wait for inference fill). Default values are supplied at call sites (bind_args
+    # default_of); only the default shape must be emittable (literal or module global).
     if n.head.find(" async") >= 0:
         async_body_ok(m, n)
     if len(n.dec_exprs) > 0 and ft_decorators_ok(m.imports, n) == 0:
         unsup("decorator")
-    # 装饰器组在 desugar 期只对可改写形态摘除；仍留在函数上的装饰器
-    # （known 装饰器 / 非值表达式形态）不能静默忽略——此前只查 dec_exprs，
-    # parser 把装饰器放在 decorator: 组里，混合装饰器会被直接跳过（静默错值）。
-    # @contextmanager：恰好一个 contextlib.contextmanager 装饰器（裸名
-    # from-import 或模块属性）由 lower 在 def 点口径调用并重绑定，
-    # 其余装饰器仍 fail-closed（unknown 装饰器已在 desugar 改写）。
+    # Decorators are stripped during desugar only for rewriteable shapes; decorators
+    # still on the function (known decorators / non-value expressions) must not be
+    # silently ignored -- check the decorator: groups too.
+    # @contextmanager: exactly one contextlib.contextmanager decorator (bare from-import
+    # or module attribute) is called and rebound by lower at the def site; other
+    # decorators still fail closed (unknown decorators are rewritten in desugar).
     gi_d: int = 0
     ndec: int = 0
     cm_ok: bool = True
@@ -159,7 +155,7 @@ def _check_func_stream(m: IrMod, n: Node) -> None:
 
 
 def _check_func_body(m: IrMod, n: Node) -> None:
-    # 兼容旧调用点：结构 + 已注解部分的类型面（缺注解跳过，交给 infer_validate）。
+    # Legacy entry: structure + already-annotated type checks (missing annotations are skipped, left to infer_validate).
     _check_func_stream(m, n)
     i: int = 0
     while i < len(n.args_info):
@@ -183,19 +179,20 @@ def cls_node_used(n: Node, cname: str) -> int:
         fk: list[Node] = maybe_grp(n, "func:")
         if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(" + cname + ")":
             return 1
-        # cov-class：类泛型下标构造 `C[int](...)`（类型参数擦除后仍构造）。
+        # Generic subscript construction `C[int](...)` (constructs after type param erasure).
         if len(fk) == 1 and fk[0].kind == "BIN" and fk[0].head == "Subscript":
             if (len(fk[0].kids) > 0 and fk[0].kids[0].kind == "LEAF" and
                     fk[0].kids[0].head == "Name(" + cname + ")"):
                 return 1
     if is_attribute_expr(n):
-        # cov-class：类名当属性接收者（`C.x` 读类属性）也算类被使用
-        # （need_class_obj 会为它建类对象单例）。
+        # Class name as an attribute receiver (`C.x` reads a class attr) also counts
+        # as a class use (need_class_obj builds a class object singleton for it).
         if len(n.kids) == 1 and n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(" + cname + ")":
             return 1
     if n.kind == "BIN" and n.head == "Raise" and len(n.kids) >= 1:
-        # R-COV：裸类名 raise（raise MyError / raise MyError from None）也算
-        # 类被使用（否则平异常类会被「never constructed」fail-closed 误杀）。
+        # Bare class name in raise (`raise MyError` / `raise MyError from None`) also
+        # counts as a class use (otherwise a plain exception class would be wrongly
+        # rejected as "never constructed").
         if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(" + cname + ")":
             return 1
     i: int = 0
@@ -216,8 +213,8 @@ def cls_node_used_list(ns: list[Node], cname: str) -> int:
 
 
 def cls_used_as_base(ns: list[Node], cname: str) -> bool:
-    # cover2：作为别的类的基类出现 = 侧「类对象/方法都被降级」的
-    # 使用形态（即便本类从没被构造）。只扫模块级 class 行的 bases。
+    # Appearing as another class's base counts as a use form (class object/methods
+    # lowered even if never constructed). Only scans module-level class bases.
     i: int = 0
     while i < len(ns):
         st: Node = ns[i]
@@ -233,34 +230,35 @@ def cls_used_as_base(ns: list[Node], cname: str) -> bool:
 
 
 def cls_ann_ty(imports_ctx: PyImportContext, n: Node, ctx: str) -> str:
-    # T-COV covinf：缺注解记 ""（方法形参推断期回填，infer_validate 兜底）。
+    # Missing annotation is "" (method params are filled during inference, infer_validate as fallback).
     if n.kind == "":
         return ""
     t: str = ann_ty(imports_ctx, n)
-    # object/Any 注解 → unknown 域字段（field_heap=2，按注册表
-    # 保守释放；值面由 lower 的 unknown 路径处理）。
+    # object/Any annotations -> unknown-domain field (field_heap=2, released
+    # conservatively via the registry; value side handled by lower's unknown path).
     if t == "unknown":
         return t
     if sup_ty(imports_ctx, t) == 0:
-        # b02ann：错误文本保持 "annotation " 前缀（桶归因与 ann_ty 同口径），
-        # 但明确区分「注解形状已解码、下游类型面未建模」的 fail-closed 边界。
+        # Keep the "annotation " error text prefix (same bucket as ann_ty) while
+        # separating the fail-closed boundary where the annotation shape decoded but
+        # the downstream type face is unmodeled.
         unsup("annotation class member type " + t + " (" + ctx + ")")
     return t
 
 
-# ── G21：隐式字段（__init__/方法体里 self.x = v，类体无标注）──────────
-# typecheck 语义（add_implicit_field +
-# 定型）：
-#   * 写点 = 声明类自己方法里的 self.x = v（任意方法，检查序 = 方法声明序）；
-# * 类体无标注的字段类型由写点值类型定； hint 可定型时字段在方法体检查
-#     前按名字字典序预建（apply_field_hints），不可定型时按首写序追加；
-#   * 外部写（o.x = v）会让该字段整条放弃定型 → 首写序。
-# 本实现只建模可证明的形态，其余 fail-closed：写点类型互不相同 / 值类型推不出 /
-# 空 list 字面量（类型洞要等使用点回填，未建模）/ None 初值。
+# Implicit fields (self.x = v in __init__/method bodies, no class-body annotation).
+# Semantics (add_implicit_field + typing):
+#   * write sites = self.x = v in methods of the declaring class (any method, in decl order);
+#   * unannotated field type comes from write-site value types; when hints resolve,
+#     fields are pre-created in name order before method bodies (apply_field_hints),
+#     otherwise appended in first-write order;
+#   * an external write (o.x = v) abandons typing for that field -> first-write order.
+# Only provable shapes are modeled, the rest fail closed: differing write-site types /
+# uninferable value types / empty list literals (holes need use-site fill) / None init.
 
 
 def attr_self_name(tg: Node) -> str:
-    # 赋值目标 self.<name> → name；其余（局部/全局/下标/其他属性）→ ""。
+    # Assignment target self.<name> -> name; anything else (local/global/subscript/attr) -> "".
     if not is_attribute_expr(tg):
         return ""
     if len(tg.kids) != 1:
@@ -271,15 +269,15 @@ def attr_self_name(tg: Node) -> str:
     return ""
 
 
-# ── cov-class：类属性 / 字段默认值 / 类体求值命名空间 ──────────────
-# 口径：类体里无标注的赋值是类属性，存
-# 隐藏全局 __pa_cattr_<Cls>_<name>（方法体/实例读到的也是这一份）；带标注的
-# 赋值是字段，类体求值结果存 __pyadamas$cbv$<Cls>$<field> 供构造点直接读。
-# 本轮只建模「声明类自己那份 + 无派生覆盖」的窄子集：派生类覆盖同名类属性
-# （运行期按类号派发 class_attr_load_dyn）与继承属性的 COW 写（子类第一次写
-# 时建自己那份 + flag）一律 fail-closed。
+# Class attributes / field defaults / class-body eval namespace.
+# Unannotated class-body assignments are class attributes stored in hidden global
+# __pa_cattr_<Cls>_<name> (methods/instances read the same copy); annotated ones are
+# fields whose class-body value is stored in __pyadamas$cbv$<Cls>$<field> for the
+# constructor to read. Only the declaring class's own copy without derived overrides
+# is modeled: derived overrides (runtime class-id dispatch class_attr_load_dyn) and
+# COW writes of inherited attrs fail closed.
 def cls_lit_ty(n: Node) -> str:
-    # 常量字面量的类型文本；非字面量返回 ""（调用方 fail-closed）。
+    # Type text of a constant literal; "" for non-literals (caller fails closed).
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return ""
     inner: str = const_inner(n.head)
@@ -303,7 +301,7 @@ def cls_lit_ty(n: Node) -> str:
 
 
 def cls_cattr_decl(ci: Cls, name: str) -> int:
-    # 本类自己声明的类属性下标；-1 = 本类没声明（可能继承）。
+    # Index of a class attribute declared by this class; -1 if not declared here (may be inherited).
     i: int = 0
     while i < len(ci.class_attrs):
         if ci.class_attrs[i] == name:
@@ -313,7 +311,7 @@ def cls_cattr_decl(ci: Cls, name: str) -> int:
 
 
 def cls_cattr_owner(scope_ctx: PyImportContext, ci: Cls, name: str) -> int:
-    # 沿 base 链找声明该属性的类下标；-1 = 整条链都没声明。
+    # Class index declaring the attribute along the base chain; -1 if none in the chain.
     k: int = ci.cid
     while k >= 0:
         if cls_cattr_decl(scope_ctx.registry.items[k], name) >= 0:
@@ -339,16 +337,17 @@ def cls_cattr_global(m: IrMod, owner: Cls, name: str) -> int:
                   owner.class_attr_tys[di])
         owner.class_attr_gis[di] = gi
     return gi
-# ──返回注解洞的递归填充（fill_holes_recursive 的窄子集扩展）──
-# 的 hole_expr_ty 只认 Name/同构 list 字面量/sorted/直接调用；返回注解里的
-# **嵌套洞**（dict[str, list]、tuple[int, list]、set）此前完全不填，于是函数按
-# list[unknown] 返回，调用点把「真实为 list[float] 的容器」当 unknown 读，浮点
-# 元素被当整数机器字打印（tests/run/202 的根因）。这里按「注解树结构 ↔ 返回
-# 表达式静态类型文本」逐层对齐填洞：只在注解里确有裸容器洞、且所有 return
-# 表达式收敛到同一个不含 unknown 的具体类型时填；任何不确定形态 fail-closed，
-# 保持洞原样（标注为 Any 的 unknown 是饱和类型，不是洞，原样保留）。
+# Recursive filling of return-annotation holes.
+# hole_expr_ty only knows Name / homogeneous list literals / sorted / direct calls;
+# nested holes in return annotations (dict[str, list], tuple[int, list], set) were
+# never filled, so functions returned list[unknown] and call sites read list[float]
+# as unknown (float elements printed as ints). Align the annotation tree with the
+# return expression's static type text layer by layer: fill only when the annotation
+# has bare container holes and all returns converge to one concrete type without
+# unknown; otherwise fail closed and keep the hole (explicit Any unknown is saturated,
+# not a hole).
 def hole_ctr_base(nm: str) -> str:
-    # 裸容器名 -> 容器基名；非容器（含 Any/int/类名/别名）返回 ""。
+    # Bare container name -> container base name; "" for non-containers (Any/int/class/alias).
     if nm in ("list", "List"):
         return "list"
     if nm in ("dict", "Dict"):
@@ -361,8 +360,9 @@ def hole_ctr_base(nm: str) -> str:
 
 
 def hole_ann_has(n: Node) -> bool:
-    # 注解树里是否含「裸容器」洞：未写参数的 list/dict/set/tuple（含嵌套参数里
-    # 的洞）。Subscript 只查参数——list[int] 的基名不是洞。
+    # Whether the annotation tree has a bare container hole: list/dict/set/tuple with
+    # no args (including nested args). Subscript checks args only -- the base of
+    # list[int] is not a hole.
     if n.kind == "BIN" and n.head == "Subscript":
         i: int = 1
         while i < len(n.kids):
@@ -399,7 +399,7 @@ def hole_ty_split(ty: str) -> list[str]:
 
 
 def hole_fill_ann(m: IrMod, env: Env, ann: Node, inf: str) -> str:
-    # 用返回表达式的具体类型 inf 填 ann 里的洞；不可证明时返回 ""（fail-closed）。
+    # Fill holes in ann with the concrete return expression type inf; "" when unprovable (fail closed).
     if is_name_expr(ann):
         nm: str = head_args(ann.head)
         if nm == "Any":
@@ -454,7 +454,7 @@ def hole_fill_ann(m: IrMod, env: Env, ann: Node, inf: str) -> str:
 
 
 def hole_expr_ty_deep(m: IrMod, env: Env, e: Node) -> str:
-    # 返回表达式的完整静态类型（fill_holes 的证据面）；未建模形态 -> ""。
+    # Full static type of a return expression (evidence side of fill_holes); "" for unmodeled shapes.
     try:
         return expr_type(m, env, e)
     except ValueError:
@@ -473,10 +473,11 @@ def hole_common_return(m: IrMod, env: Env, body: list[Node], deep: int) -> str:
 
 
 def ret_hole_fill(m: IrMod, fns: list[Node], bare_r: list[int]) -> None:
-    # 返回注解洞填充入口（原 lower_decl.infer_validate 内联块切片）：
-    # 1) 裸 list 返回洞沿用窄证据（hole_expr_ty，保持既有 IR 逐字节口径）；
-    # 2) 嵌套洞（dict[str, list] 等）与窄证据失败时，用 return 表达式的完整静态
-    #    类型逐层对齐；所有 return 必须收敛到同一具体类型，否则不动（fail-closed）。
+    # Return-annotation hole filling entry:
+    # 1) bare list return holes use narrow evidence (hole_expr_ty, same IR bytes);
+    # 2) nested holes (dict[str, list] etc.) or narrow evidence failure align with
+    #    the full static type of return expressions; all returns must converge to
+    #    one concrete type, else leave untouched (fail closed).
     i: int = 0
     while i < len(fns):
         st: Node = fns[i]
@@ -515,8 +516,9 @@ def cls_cattr_dyn_ok(scope_ctx: PyImportContext, ci: Cls, name: str) -> bool:
 
 
 def cls_cattr_overrides(scope_ctx: PyImportContext, ci: Cls, name: str) -> list[int]:
-    # 运行期类号派发的候选类：所有「MRO 含 ci 且能解析到该属性」的本地类
-    # （class_attr_load_dyn 的 overrides，按类名字典序）。
+    # Candidate classes for runtime class-id dispatch: local classes whose MRO
+    # contains ci and that resolve the attribute (class_attr_load_dyn overrides,
+    # sorted by class name).
     out: list[int] = []
     i: int = 0
     while i < len(scope_ctx.registry.items):
@@ -525,7 +527,7 @@ def cls_cattr_overrides(scope_ctx: PyImportContext, ci: Cls, name: str) -> list[
             if mi_mro_has(k.mro, ci.cid) == 1:
                 out.append(i)
         i += 1
-    # 插入排序（类名）：对 unordered_map 结果显式排序，保证 IR 稳定。
+    # Insertion sort by class name: explicit order for stable IR.
     a: int = 1
     while a < len(out):
         b: int = a
@@ -539,9 +541,9 @@ def cls_cattr_overrides(scope_ctx: PyImportContext, ci: Cls, name: str) -> list[
 
 
 def cls_cattr_storage(m: IrMod, ci: Cls, name: str) -> list[int]:
-    # 类属性存储解析：[槽, 标志, 父槽]。
-    # 声明类自己那份无标志；COW 写过的子类用自己的槽 + 标志（读时按标志
-    # 二选一）；其余沿 base 链向上找最近的 COW 祖先。
+    # Class attribute storage resolution: [slot, flag, parent_slot].
+    # Declaring class has no flag; a COW-written subclass uses its own slot + flag
+    # (read picks by flag); otherwise walk up the base chain to the nearest COW ancestor.
     oi: int = cls_cattr_owner(m.imports, ci, name)
     if oi < 0:
         return [-1, -1, -1]
@@ -564,15 +566,15 @@ def cls_cattr_storage(m: IrMod, ci: Cls, name: str) -> list[int]:
 
 
 def cls_cattr_load(m: IrMod, f: IrFn, ci: Cls, name: str) -> int:
-    # 类属性读（静态接收者）：有 COW 标志的类先按标志选自己那份或父份
-    # 。
+    # Class attribute read (static receiver): classes with a COW flag pick their own
+    # or parent copy by the flag.
     st: list[int] = cls_cattr_storage(m, ci, name)
     if st[0] < 0:
         unsup("class attribute not declared: " + ci.name + "." + name)
     ty: str = cls_cattr_ty(m.imports, ci, name)
     if ty == "":
-        # 非字面量类属性值延迟到类体求值点定型：方法体（先于类体求值编译）
-        # 引用它时类型还不知道 -> fail-closed。
+        # Non-literal class attribute values are typed at class-body eval time: a
+        # method body referencing it before then has no type -> fail closed.
         unsup("class attribute type not inferred: " + ci.name + "." + name)
     if st[1] < 0:
         return e_load_global(m, f, st[0], ty)
@@ -594,8 +596,9 @@ def cls_cattr_load(m: IrMod, f: IrFn, ci: Cls, name: str) -> int:
 
 
 def cls_cattr_load_dyn(m: IrMod, f: IrFn, ci: Cls, name: str, obj: int) -> int:
-    # 实例读类属性：静态类型可能只是基类，值却是子类 -> 按运行期类号派发
-    # （class_attr_load_dyn；没有派生类覆盖时退化成静态读）。
+    # Instance reads a class attribute: static type may be a base while the value is
+    # a subclass -> dispatch on runtime class id (class_attr_load_dyn; degrades to a
+    # static read when no derived override exists).
     ov: list[int] = cls_cattr_overrides(m.imports, ci, name)
     if not ov:
         return cls_cattr_load(m, f, ci, name)
@@ -623,9 +626,9 @@ def cls_cattr_load_dyn(m: IrMod, f: IrFn, ci: Cls, name: str, obj: int) -> int:
 
 
 def cls_cattr_load_dyn_cls(m: IrMod, f: IrFn, ci: Cls, name: str, clsv: int) -> int:
-    # 类对象值（@classmethod 的 cls）读类属性：cls 是运行期类对象，按指针
-    # 同一性选择实际类那份（等价于子类特化副本；继承调用把接收
-    # 者类对象传进来）。
+    # Class object value (@classmethod cls) reads a class attribute: cls is a runtime
+    # class object, pick the actual class copy by pointer identity (equivalent to
+    # subclass-specialized copies; inherited calls pass the receiver class object).
     ov: list[int] = cls_cattr_overrides(m.imports, ci, name)
     if not ov:
         return cls_cattr_load(m, f, ci, name)
@@ -654,8 +657,8 @@ def cls_cattr_load_dyn_cls(m: IrMod, f: IrFn, ci: Cls, name: str, clsv: int) -> 
 
 
 def cattr_mark_target(scope_ctx: PyImportContext, n: Node) -> None:
-    # 类属性写目标（`Cls.attr = v` / `Cls.attr += v`，含元组解包目标）：把
-    # 非声明类标记成 COW 写点。
+    # Class attribute write target (`Cls.attr = v` / `Cls.attr += v`, including tuple
+    # unpack targets): mark non-declaring classes as COW write sites.
     if is_attribute_expr(n):
         attr: str = n.head[11:len(n.head) - 1]
         b: Node = n.kids[0]
@@ -694,7 +697,8 @@ def cattr_mark_walk(scope_ctx: PyImportContext, n: Node) -> None:
 
 
 def cattr_mark_module(scope_ctx: PyImportContext, body: list[Node]) -> None:
-    # 类属性 COW 预扫描：类外写点（含函数体内）在方法体降级之前定稿。
+    # Class attribute COW pre-scan: writes outside the class (including function
+    # bodies) are finalized before method bodies are lowered.
     i: int = 0
     while i < len(body):
         cattr_mark_walk(scope_ctx, body[i])
@@ -703,8 +707,9 @@ def cattr_mark_module(scope_ctx: PyImportContext, body: list[Node]) -> None:
 
 def cls_cattr_store_dyn_cls(m: IrMod, f: IrFn, ci: Cls, name: str, v: int,
                             vty: str, clsv: int) -> None:
-    # 类对象值（cls）写类属性：按类对象同一性选择实际类那份（继承调用时
-    # cls 可能是子类；等价于子类特化副本 + COW 存储）。
+    # Class object value (cls) writes a class attribute: pick the actual class copy
+    # by class object identity (inherited calls may pass a subclass; equivalent to
+    # subclass-specialized copies + COW storage).
     ov: list[int] = cls_cattr_overrides(m.imports, ci, name)
     if not ov:
         cls_cattr_store(m, f, ci, name, v, vty)
@@ -730,12 +735,13 @@ def cls_cattr_store_dyn_cls(m: IrMod, f: IrFn, ci: Cls, name: str, v: int,
 
 
 def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> None:
-    # 继承属性的 COW 写（子类/任意类第一次在类外写时建自己那份 +
-    # __pa_cattr_own_<Cls>_<name> 标志；口径 = class_attr_store）。
+    # COW write of an inherited attribute (subclass/any class first written outside
+    # the class creates its own copy + __pa_cattr_own_<Cls>_<name> flag; same as
+    # class_attr_store).
     di: int = cls_cattr_decl(ci, name)
     ty: str = cls_cattr_ty(m.imports, ci, name)
     if di >= 0 and ci.class_attr_tys[di] == "":
-        # 首次（类体）求值：值静态类型即类属性类型。
+        # First (class-body) evaluation: the static value type is the class attribute type.
         ci.class_attr_tys[di] = vty
         ty = vty
     if ty == "":
@@ -803,7 +809,7 @@ def cb_note_attr(m: IrMod, name: str, gi: int, ty: str) -> None:
     m.cb_attr_gis.append(gi)
     m.cb_attr_tys.append(ty)
 def imp_ty_ok(scope_ctx: PyImportContext, ty: str) -> int:
-    # hint_type_supported 的本子集镜像：标量/容器/local class 可跨轮定型。
+    # Mirror subset of hint_type_supported: scalars/containers/local classes can be typed across rounds.
     if ty == IR_INT or ty == IR_BOOL or ty == IR_STR or ty == IR_FLOAT:
         return 1
     if ty in ("bytes", "u64", "big", "complex"):
@@ -832,8 +838,8 @@ def imp_ty_ok(scope_ctx: PyImportContext, ty: str) -> int:
 def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str], ns: list[str],
                ts: list[str], ci: Cls, cn: list[str], cty: list[str],
                ctx: str) -> str:
-    # 隐式字段初值的静态类型（最小推断：常量/形参/局部名/一元表达式/已见 self
-    # 字段/类构造/列表字面量）。
+    # Static type of an implicit field initializer (minimal inference: constants/params/
+    # locals/unary/seen self fields/class construction/list literals).
     k: str = n.kind
     ext: str = imp_rhs_ext_ty(scope_ctx, n, pn, pt, ns, ts, ci, cn, cty, ctx)
     if ext != "":
@@ -850,10 +856,10 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                     if pt[i] == IR_NONE:
                         return "unknown"
                     if pt[i] == "":
-                        # 未注解形参在预扫描期没有类型证据（推断在
-                        # prescan 之后）。对「字段初值 = 未注解形参」
-                        # 的定型同样只能落到 unknown（值面由注册表 retain/
-                        # 释放）；按 unknown 布局，不把整个类拒编。
+                        # Unannotated params have no type evidence at prescan time
+                        # (inference runs after prescan). Typing them also falls to
+                        # unknown (value side retained/released by the registry);
+                        # lay out as unknown instead of rejecting the whole class.
                         return "unknown"
                     return pt[i]
                 i += 1
@@ -890,8 +896,8 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
         unsup("implicit field " + ctx + " initializer leaf " + h)
     if k == "SEQ" and n.head == "List":
         if len(n.kids) == 0:
-            # G21：空 list 初值 = 元素类型洞，返回 "" 记成待回填；
-            # 使用点（append 实参）证据唯一时回填 list[T]，否则 fail-closed。
+            # Empty list initializer = element type hole, "" means pending fill;
+            # fill list[T] when use-site (append arg) evidence is unique, else fail closed.
             return ""
         et: str = imp_rhs_ty(scope_ctx, n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
         i2: int = 1
@@ -909,8 +915,8 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                 cnm: str = head_args(fk[0].head)
                 if ty_is_cls(scope_ctx, cnm):
                     return cnm
-                # 模块链：返回 unknown 的内建原语当隐式字段初值（weakref.py
-                # 的 self._t = _weakref_new(obj) → 字段类型 unknown）。
+                # Builtin primitive returning unknown used as implicit field initializer
+                # (e.g. weakref self._t = _weakref_new(obj) -> field type unknown).
                 if intrin_ret_ty(cnm) == "unknown":
                     return "unknown"
         unsup("implicit field " + ctx + " initializer call (非类构造未建模)")
@@ -923,7 +929,7 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
             for i3, item in enumerate(cn):
                 if item == at:
                     return cty[i3]
-            # cov-class：类属性遮蔽出的隐式字段，初值类型 = 类属性类型。
+            # Implicit field shadowed by a class attribute: initializer type = class attribute type.
             if cls_cattr_owner(scope_ctx, ci, at) >= 0:
                 return cls_cattr_ty(scope_ctx, ci, at)
         # Field layout is finalized after the scan. Earlier classes may
@@ -941,9 +947,8 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                     return scope_ctx.registry.items[owner].imp_tys[pos]
         unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
     if k == "BIN" and n.head[0:8] == "UnaryOp(":
-        # G21：一元表达式（UMap.before = -1 等）；按操作数静态类型定型
-        # （UnaryOp 规则：not→bool；~ 定宽保宽、
-        # bool→int；+/- 上 bool→int、float/u64/big 保持）。
+        # Unary expressions (e.g. UMap.before = -1); typed from the operand:
+        # not->bool; ~ keeps wide widths, bool->int; +/- bool->int, float/u64/big kept.
         uop: str = head_args(n.head)
         ut: str = imp_rhs_ty(scope_ctx, n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
         if uop == "not":
@@ -969,9 +974,9 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
         result: str = imp_binary_ty(scope_ctx, op, lt, rt)
         if result != "":
             return result
-        # object/unknown 域的二元运算结果是 unknown（typecheck：
-        # 操作数类型未知时不收窄，运行期按标签分派）。字段写点按 unknown
-        # 记账（imp_add_write 的 unknown 吸收），不猜具体类型。
+        # object/unknown-domain binary ops yield unknown (unknown operand types do not
+        # narrow; dispatched by tag at runtime). Field write sites record unknown
+        # (imp_add_write unknown absorption), never guess a concrete type.
         if lt == "unknown" or rt == "unknown":
             return "unknown"
         unsup("implicit field " + ctx + " initializer binop " + op)

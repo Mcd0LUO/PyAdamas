@@ -1,10 +1,5 @@
-# bench_netlat.py —— pp ping-pong RTT 采样（唤醒延迟分布）
-#
-# 口径：1 对 socketpair、两个 vthread 严格 ping-pong；客户端逐轮用
-# perf_counter_ns 量「send_all 进入 → recv 返回」的 RTT，先跑 WARMUP 轮丢掉
-# 预热样本，再收 ROUNDS 个样本，排序后打印分位数（整数 ns，无浮点）。
-# 每次进程启动只测一个 (M, SPIN) 组合 —— 由驱动脚本 stress.py 汇总。
-# 注意：驱动侧的信号解析与 bench_netio.py 相同（每行 "键 值"）。
+# Ping-pong RTT sampler over one socketpair (warmup discarded, prints integer ns percentiles).
+# Runs one (M, SPIN) config per process; output format matches bench_netio.py ("key value").
 import net
 import os
 import time

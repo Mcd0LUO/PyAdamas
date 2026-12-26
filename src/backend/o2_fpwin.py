@@ -1,16 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_fpwin.py —— P34 浮点窗口的安全双 lane packed 更新。
-# 顺序契约：asm_o2_idx.py → asm_o2_fpwin.py → asm_o2_append.py（被 o2_idx.fp_try_window 运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 #
-# P34：仅在已有 fp_try_window 已经验证过的 list[float] 窗口内，把连续的
-# `target = target ± component * shared_scalar...` 相邻元素更新配对成 SSE2
-# 双 lane packed 运算。每个 lane 的乘/加顺序与原标量 IR 完全相同，不做 FMA、
-# 不重结合、不改 NaN/正负零/舍入语义；只配对同一窗口内已经由 fp_try_window
-# 证明为同一 list、同一坐标系统、同一非负索引范围且写读地址不相交的更新。
-# 若任一地址可能相交或需要额外 base 下界，则在既有 guard 上加下界检查；
-# guard 失败仍走原标量 fallback。
+# Pair adjacent list[float] updates within a verified fp_try_window into SSE2
+# 2-lane packed ops without FMA or reassociation (preserving NaN, signed zero, and rounding).
+# Requires same list, coordinate system, non-negative index range, and disjoint accesses;
+# adds lower-bound checks to the guard when needed, falling back to scalar code on failure.
 
 class FpUpd:
     def __init__(self) -> None:

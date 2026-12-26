@@ -1,11 +1,6 @@
-// runtime/rt_buffer.c —— RC 管理的连续内存缓冲区（0.536，buf 阶段 1）
-//
-// 用途：让 pya 侧拿到一块**自动回收**的连续内存，直接作为 ptr[T] 传给 C
-// 函数（dgemm/memcpy/memset），不再依赖 calloc 自建 + 手工释放（那条路
-// 漏掉就泄漏）。
-//
-// 布局：RC 头之后是 PyAdamasBuffer{magic, data, len, elem_kind}；data 由
-// malloc 分配，dtor 里 free。没有堆出边（元素只有标量），GC 按叶子处理。
+// RC-managed contiguous scalar buffer for passing ptr[T] directly to C.
+// Layout: RC header followed by PyAdamasBuffer; data is freed in dtor.
+// No heap out-edges (scalar elements only), so GC treats it as a leaf.
 #include "rt_internal.h"
 
 #include <stdlib.h>
@@ -16,8 +11,8 @@
 typedef struct {
     int64_t magic;
     void* data;
-    int64_t len;       // 元素个数
-    int64_t elem_kind; // 0 = int64/float64（8 字节），1 = int32，2 = float32
+    int64_t len;       // element count
+    int64_t elem_kind; // 0=int64/float64 (8B), 1=int32, 2=float32
 } PyAdamasBuffer;
 
 static int64_t elem_size(int64_t kind) {
@@ -43,7 +38,7 @@ void* pa_buffer_new(int64_t n, int64_t elem_kind) {
     b->magic = PYADAMAS_BUFFER_MAGIC;
     b->len = n;
     b->elem_kind = elem_kind;
-    // calloc：与「零初始化」的 C 习惯一致，也避免把未初始化内存交给 dgemm。
+    // Zero-initialize via calloc so C callers never observe uninitialized memory.
     b->data = calloc((size_t)(n > 0 ? n : 1), (size_t)es);
     if (!b->data) panic_c("buffer allocation failed");
     return b;
@@ -69,7 +64,7 @@ int64_t pa_buffer_len(void* p) {
     return b->len;
 }
 
-/* 下标读写：越界 panic（与 list 同口径，不静默）。下标是元素下标，不是字节。 */
+/* Element-indexed read/write; panics on out-of-bounds like list. */
 static PyAdamasBuffer* buf_checked(void* p, int64_t i) {
     PyAdamasBuffer* b = (PyAdamasBuffer*)p;
     if (!b || b->magic != PYADAMAS_BUFFER_MAGIC) panic_c("not a buffer");

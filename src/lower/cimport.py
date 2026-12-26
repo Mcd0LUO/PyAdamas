@@ -1,9 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_cimport.py ——标准库 .cpya 的标量与借用缓冲区子集。
-# 扩展到「项目自带 .cpya」（源文件同目录优先）+ 标量/简单指针/缓冲区签名映射。
-# 顺序契约：lower_pymodcls.py → lower_cimport.py → lower_natcls.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def cabi_type(k: str) -> str:
@@ -46,7 +41,7 @@ def cabi_type(k: str) -> str:
 
 
 def cabi_elem_ty(k: str) -> str:
-    # 未指定元素类型的指针默认指向 int。
+    # Untyped pointers default to int element type.
     if k == "d":
         return "i32"
     if k == "u":
@@ -71,7 +66,7 @@ def cabi_elem_ty(k: str) -> str:
 
 
 def cabi_ptr_elem_ty(table: CDeclarations, n: Node) -> str:
-    # ptr[T] -> T 文本；裸 ptr/非指针返回 ""（调用方按 int 兜底）。
+    # Return "" for bare ptr or non-pointer types.
     if n.kind == "LEAF" and n.head == "Name(ptr)":
         return IR_INT
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
@@ -109,7 +104,6 @@ def cabi_literal(n: Node, name: str) -> str:
 
 
 def cabi_is_call(n: Node, name: str) -> int:
-    # 判断是不是 name("...") 形态的调用（.cpya 的 cmodule/link 只这种形态）。
     if n.kind != "CALL" or len(n.groups) != 2:
         return 0
     fn: list[Node] = maybe_grp(n, "func:")
@@ -119,7 +113,7 @@ def cabi_is_call(n: Node, name: str) -> int:
 
 
 def cabi_elem_view_ir(kind: str) -> str:
-    # 数组字段的元素地址视图类型：宽度/符号供 ptr[T] 下标读写区分。
+    # Array field view carries element width/signedness for ptr[T] indexing.
     if kind == "i":
         return "int"
     if kind == "d":
@@ -155,7 +149,7 @@ def cabi_array_elem_kind(k: str) -> str:
     return k[p + 1:]
 
 def cabi_scalar_field_desc(table: CDeclarations, nm: str) -> str:
-    # .cpya 字段/声明里的 C 标量名 -> "<C种类码>\x1f<IR类型>"。
+    # Map .cpya C scalar name to "<kind>\x1f<ir_type>".
     sep: str = chr(31)
     if nm in ("int", "int64", "i64"):
         return "i" + sep + "int"
@@ -190,7 +184,7 @@ def cabi_scalar_field_desc(table: CDeclarations, nm: str) -> str:
     return ""
 
 def cabi_field_ann(table: CDeclarations, n: Node) -> str:
-    # 字段/外部变量注解 -> "<种类码>\x1f<IR类型>"；不支持的形态返回空串。
+    # Return "" for unsupported field/extern-var annotations.
     sep: str = chr(31)
     if is_name_expr(n):
         return cabi_scalar_field_desc(table, head_args(n.head))
@@ -214,15 +208,13 @@ def cabi_field_ann(table: CDeclarations, n: Node) -> str:
                     if ev != "":
                         return "A" + cnt + "_" + ek + sep + "ptr[" + ev + "]"
         if base.kind == "LEAF" and base.head == "Name(ptr)":
-            # ptr[T] 指针字段：值仍是 C 地址（Optional[int]），元素类型由
-            # 接收者侧 ptr[T] 注解携带；字段本身不展开。
+            # ptr[T] fields store an address (Optional[int]); element type lives on the annotation.
             return "b" + sep + "int | None"
     return ""
 
 def cabi_struct_fields(table: CDeclarations, st: Node, fnames: list[str], ftys: list[str],
                        fkinds: list[str], flags: list[int]) -> bool:
-    # .cpya 的 class NAME: 字段注解 = C struct。字段按真实 C 位宽登记；
-    # @union/@packed 通过 flags = [union, packed] 返回给布局函数。
+    # @union/@packed pass flags = [union, packed] to layout calculation.
     di: int = 0
     while di < len(st.decorators):
         dn: Node = st.decorators[di]
@@ -260,13 +252,12 @@ def cabi_struct_fields(table: CDeclarations, st: Node, fnames: list[str], ftys: 
 
 
 def cabi_field_ty(k: str) -> str:
-    # C 标量种类 -> IR 类型；非标量（嵌套/数组）返回空让按值 ABI fail-closed。
+    # Return "" for non-scalars so by-value ABI fails closed.
     if k.startswith("T") or k.startswith("A"):
         return ""
     return cabi_elem_view_ir(k)
 
 def cabi_struct_ann(table: CDeclarations, n: Node) -> str:
-    # 按值结构体注解（Name(struct)）-> struct 名；其余返回 ""。
     if is_name_expr(n):
         nm: str = head_args(n.head)
         if nm in table.structs:
@@ -275,7 +266,7 @@ def cabi_struct_ann(table: CDeclarations, n: Node) -> str:
 
 
 def cabi_struct_fp_mask(table: CDeclarations, si: int) -> int:
-    # SysV 每个八字节块占一位，浮点块使用 XMM；复杂聚合不按标量传递。
+    # SysV eightbyte mask: bit set selects SSE class; complex aggregates fail closed.
     if si < 0 or si >= len(table.layouts):
         return -1
     layout: CLayout = table.layouts[si]
@@ -295,8 +286,7 @@ def cabi_struct_fp_mask(table: CDeclarations, si: int) -> int:
 
 
 def cabi_struct_code(table: CDeclarations, nm: str) -> str:
-    # call.extern 签名里的按值结构体码：A<size>.<mask>;（十进制；mask 的
-    # bit i = 第 i 个 8 字节块是 SSE 类）。asm 侧按同一语法解析。
+    # By-value struct ABI token: "A<size>.<mask>;" (decimal; bit i = SSE eightbyte).
     si: int = struct_find(table, nm)
     if si < 0:
         return ""
@@ -307,7 +297,6 @@ def cabi_struct_code(table: CDeclarations, nm: str) -> str:
 
 
 def cabi_sig_tokens(sig: str) -> list[str]:
-    # 签名 -> 返回+实参 token（标量单字符；结构体 "A<size>.<mask>;"）。
     toks: list[str] = []
     i: int = 0
     while i < len(sig):
@@ -329,7 +318,7 @@ def cabi_sig_tokens(sig: str) -> list[str]:
                     continue
             return []
         if c == "C":
-            # 回调实参 token："C<两位个数><返回码><参数码...>"（长度 4+n）。
+            # Callback arg token: "C<2-digit argc><ret><args...>" (length 4+n).
             if i + 4 > len(sig):
                 return []
             d1: int = ord(sig[i + 1]) - 48
@@ -347,7 +336,6 @@ def cabi_sig_tokens(sig: str) -> list[str]:
     return toks
 
 def cabi_struct_tok(tok: str) -> list[int]:
-    # "A<size>.<mask>;" -> [size, mask]；非法返回空表。
     if len(tok) < 5 or tok[0] != "A":
         return []
     p: int = tok.find(".")
@@ -358,7 +346,7 @@ def cabi_struct_tok(tok: str) -> list[int]:
 
 
 def cabi_link_arg(v: str) -> str:
-    # 链接器选项和路径原样保留，裸库名转换为 -l<名字>。
+    # Keep linker flags/paths as-is; convert bare library names to -l<name>.
     if v == "":
         return v
     if v[0] == "-":
@@ -371,7 +359,7 @@ def cabi_link_arg(v: str) -> str:
 
 
 def cabi_resolve_link_file(v: str, cpyadir: str) -> str:
-    # 相对路径依次按工作目录、声明目录及其祖先目录解析，支持隔离构建。
+    # Resolve relative paths against cwd, decl dir, and its ancestors.
     if v == "" or v[0] == "-" or (v.find("/") < 0 and v.find("\\") < 0):
         return v
     if not (v.endswith(".c") or v.endswith(".a") or v.endswith(".so") or v.endswith(".o")):
@@ -416,9 +404,8 @@ def cabi_function(table: CDeclarations, alias: str, st: Node) -> None:
     if sig[0:1] == "C":
         unsup("cimport callback return type not supported")
     if sig == "b":
-        # ptr[T] 返回 = C 地址。PyAdamas 侧是 Optional[int]（C 侧 NULL=0，FFI 边界
-        # 经 pa_dyn_from_optional 包成 pa_dyn_none() 单例，可与 None 比较）；实参侧
-        # 仍是裸地址（int）。用 "P" 区分返回值。
+        # "P" marks ptr[T] return (Optional[int]: NULL wraps as pa_dyn_none());
+        # pointer args pass raw addresses.
         sig = "P"
         relem = cabi_ptr_elem_ty(table, ret[0])
         if relem == "":
@@ -428,7 +415,7 @@ def cabi_function(table: CDeclarations, alias: str, st: Node) -> None:
     for arg in st.args_info:
         if arg.kind != "arg":
             if arg.kind == "vararg":
-                # 可变参数按调用点的实参类型编组。
+                # Variadic arguments marshal per call-site argument type.
                 varargs = 1
                 continue
             unsup("cimport parameter " + arg.name)
@@ -451,7 +438,7 @@ def cabi_function(table: CDeclarations, alias: str, st: Node) -> None:
             sym = cabi_literal(group.kids[0], "extern")
             decorated = True
     if varargs == 1:
-        # 可变参数标记放在返回码之后（asm 侧据此设 %al = 向量寄存器数）。
+        # Place variadic marker after return code so asm sets %al to vector reg count.
         sig = sig + "V"
     entry: CDeclaration = cabi_add(table, alias + "." + name, sig, sym)
     entry.varargs = varargs
@@ -466,7 +453,7 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
     if len(tree.kids) == 0:
         unsup("empty cimport declaration " + name)
     saw_cmodule: bool = False
-    # 先登记结构体名，再解析字段，允许引用后声明的结构体。
+    # Register struct names before parsing fields to allow forward references.
     si: int = 0
     while si < len(tree.kids):
         sst: Node = tree.kids[si]
@@ -482,9 +469,8 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
             if not sopq and head_args(sst.head) not in table.structs:
                 table.structs.add(head_args(sst.head))
         si += 1
-    # records：先按依赖顺序建 C struct/union 布局（嵌套值字段要求被嵌套
-    # struct 已完整；前向引用暂时不可解时延后重试，仍不可解则留给调用点
-    # fail-closed，声明期不整体拒绝）。
+    # Build struct/union layouts in dependency order; defer unresolved forward refs
+    # and fail closed at call sites if still incomplete.
     pending: list[Node] = []
     si2: int = 0
     while si2 < len(tree.kids):
@@ -528,7 +514,7 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
     while i < len(tree.kids):
         st: Node = tree.kids[i]
         if st.head == "ExprStmt" and cabi_is_call(st.kids[0], "cmodule"):
-            # cmodule 可省略（默认从 cimport 名字推导）；写了必须一致。
+            # cmodule may be omitted (inferred from cimport name); if present, it must match.
             if saw_cmodule:
                 unsup("duplicate cimport cmodule " + name)
             if cabi_literal(st.kids[0], "cmodule") != name:
@@ -545,8 +531,7 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
         elif st.kind == "FUNCDEF":
             cabi_function(table, alias, st)
         elif st.kind == "CLASSDEF":
-            # 不透明句柄（class NAME: pass）无需布局；带字段 struct/union 的
-            # 布局已在上面的依赖序预扫描里统一登记（含 @union/@packed）。
+            # Opaque handles need no layout; field-bearing structs are laid out in prescan.
             pass
         elif st.head == "AnnAssign":
             tg: Node = grp(st, "target:")[0]
@@ -554,16 +539,13 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
             ty: str = cabi_kind(table, ann0)
             vs0: list[Node] = maybe_grp(st, "value:")
             if len(vs0) == 0 or cabi_is_call(vs0[0], "extern_var"):
-                # extern var —— C 全局变量。两种形态：注解无值
-                # （符号名 = Python 名）或 NAME: T = extern_var("cname")
-                # （符号名由声明指定）。
+                # extern var uses either Python name as symbol or explicit extern_var("cname").
                 if tg.head[0:5] != "Name(":
                     unsup("cimport extern var " + tg.head)
                 vsym: str = head_args(tg.head)
                 if len(vs0) == 1:
                     vsym = cabi_literal(vs0[0], "extern_var")
-                # records：T[N] 外部全局数组 = 符号地址视图；其余沿用
-                # 标量宽度码（cabi_load_extern/asm 按码决定装载或取址）。
+                # T[N] extern arrays expose symbol address view; scalars store width code.
                 aenc: str = ty
                 adesc: str = cabi_field_ann(table, ann0)
                 if adesc != "":
@@ -580,9 +562,7 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
                     ty != "h" and ty != "H" and ty != "W") or tg.head[0:5] != "Name(" or len(vs0) != 1:
                 unsup("cimport constant " + tg.head)
             enc: str = literal_default_enc(vs0[0])
-            # 常量按声明类型编码，不按字面量推断。
-            #   i/d/u -> 整数字面量；B -> 0/1；f -> 浮点字面量；s -> 字符串。
-            # 值的编码前缀字母即 pymod_default_enc 的族标记。
+            # Constants encode by declared type with family prefix matching pymod_default_enc.
             if ty == "f":
                 if not enc.startswith("f"):
                     unsup("cimport float constant " + tg.head)
@@ -609,7 +589,7 @@ def cabi_load(table: CDeclarations, name: str, alias: str, srcpath: str, link_ar
     local: str = pymod_dirname(srcpath)
     if local == "":
         local = "."
-    # 优先读取源文件同目录中的项目声明。
+    # Prefer project declarations next to the source file.
     local_path: str = local + "/" + name + ".cpya"
     if pymod_is_file(local_path):
         if alias in table.aliases:
@@ -629,7 +609,7 @@ def cabi_load(table: CDeclarations, name: str, alias: str, srcpath: str, link_ar
     if local == sd or not pymod_is_file(override) or read_source(override) == txt:
         cabi_decls(table, name, alias, txt, sd, link_args)
         return txt
-    # 允许项目自带标准接口的子集。只暴露本地声明的成员；符号、ABI 和链接项必须吻合。
+    # Project subset of a stdlib interface must match symbol, ABI, and link flags.
     if name != "cblas":
         unsup("cimport local glue override " + name)
     start: int = len(table.rows)
@@ -697,7 +677,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     entry: CDeclaration = m.semantic.c_imports.rows[row]
     sig: str = entry.signature
-    # 先绑定位置实参，再按声明中的形参名补齐关键字。
+    # Bind positional args first, then fill keyword args by declared param name.
     kwmap: dict[str, Node] = {}
     for group in n.groups:
         if group.label[0:8] == "keyword ":
@@ -729,7 +709,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
                 unsup("cimport unknown keyword " + kn2)
         args = ordered
     if sig.find("?") >= 0:
-        # 未建模的签名（回调/按值结构体等）：fail-closed 拒编。
+        # Fail closed on unmodeled callback/by-value struct signatures.
         unsup("cimport unsupported signature " + entry.key)
     toks: list[str] = cabi_sig_tokens(sig)
     if not toks:
@@ -762,7 +742,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
         v: int = gen_expr(m, f, env, args[i])
         got: str = fn_vty(f, v)
         if i < nfixed and k[0:1] == "A":
-            # 按值传递要求布局一致，指针不能代替结构体值。
+            # By-value struct args require matching layout; pointers cannot substitute.
             stv: list[int] = cabi_struct_tok(k)
             gs: int = struct_find(m.semantic.c_imports, got)
             if (len(stv) != 2 or gs < 0 or m.semantic.c_imports.layouts[gs].size != stv[0] or
@@ -775,19 +755,15 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
             continue
         ck: str = k
         if k[0:1] == "C":
-            # C 回调实参：必须是 PyAdamas 函数值，签名按 .cpya 声明校验；
-            # codegen 把闭包登记到签名槽，实参换成跳板地址。
+            # Callback args must be PyAdamas functions matching the .cpya signature; codegen emits trampoline.
             cabi_cb_check(m, k, got, entry.key, i + 1)
             vals.append(v)
             abi += ck
             i += 1
             continue
         if k == "b":
-            # ptr/ptr[T] 实参：地址（int）或连续缓冲区（list/bytes/buffer）。
-            # 指针形参根据实参类型选择数据地址：
-            #   list[*] -> 元素指针（+16 取 data）、bytes -> uint8_t*（+24）、
-            #   buffer -> 连续 data（+8）；
-            #   其余按地址（int）直传。
+            # ptr/ptr[T] args pass element/data pointer for list (+16), bytes (+24), buffer (+8),
+            # or raw int address otherwise.
             if got[0:5] == "list[":
                 ck = "l"
             elif got == "bytes":
@@ -797,7 +773,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
             else:
                 ck = "b"
         if ck == "l" or ck == "y" or ck == "g":
-            # 缓冲区实参：对象指针原样交给 codegen（codegen 按 kind 取 data）。
+            # Pass buffer object pointer to codegen, which extracts data offset by kind.
             if ck == "l" and got != "list[float]" and got != "list[int]":
                 unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected list, got " + got)
             if ck == "y" and got != "bytes":
@@ -807,15 +783,14 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
         elif (ck == "f" or ck == "F") and (got == IR_INT or is_fixed_wide_ty(got)):
             v = coerce(m, f, v, got, IR_FLOAT)
         elif ck == "S":
-            # Optional[str] 实参：None -> NULL（0），str -> char*。
+            # Optional[str] maps None to NULL (0) and str to char*.
             if got == IR_NONE:
                 v = e_const_int(m, f, 0)
             elif got != IR_STR:
                 unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected str, got " + got)
         else:
             if ck == "b":
-                # ptr/ptr[T] 形参接受任意 C 指针（ptr[T]/Optional[int]）与整数地址；
-                # 在调用边界统一转换为裸地址。
+                # Convert ptr[T]/Optional[int]/int args to raw address at the call boundary.
                 if (ty_ptr_inner(got) == "" and got != IR_INT and
                         ty_opt_inner(got) != IR_INT and got != IR_NONE):
                     unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected ptr, got " + got)
@@ -828,7 +803,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
                 got = IR_INT
             want = cabi_type(ck)
             if got != want and (is_fixed_wide_ty(want) or want == "u64"):
-                # 定宽形参：实参按宽度/符号截断（char/short/... 的 C ABI）。
+                # Truncate fixed-width args to declared width/signedness.
                 v = coerce(m, f, v, got, want)
                 got = want
             if got != want:
@@ -906,8 +881,7 @@ def lazy_invoke(m: IrMod, f: IrFn, env: Env, n: Node, symbol: str, handle: int) 
     if ret == IR_STR:
         rc_temp_push_borrowed(m, f, result)
     return result
-# ──导入类基类（用户类继承模块类）的布局/方法槽/vtable/super 基础设施 ──
-# 外部基类需要保留定义模块的虚方法槽号和符号。
+# Preserve defining module's virtual method slot numbers and symbols for imported bases.
 def pymodcls_ms_symbol(mod: str, cls: str, slot: int) -> str:
     return "pyadamas$" + pymodcls_mangle(mod) + "$v$0$ms$" + cls + "$" + str(slot)
 def pymodcls_vt_symbol(mod: str, cls: str) -> str:
@@ -915,7 +889,7 @@ def pymodcls_vt_symbol(mod: str, cls: str) -> str:
 def pymodcls_os_symbol(mod: str, cls: str) -> str:
     return "pyadamas$" + pymodcls_mangle(mod) + "$v$0$os$" + cls
 def pymodcls_mro_list(imports_ctx: PyImportContext, pci: int) -> list[int]:
-    # 模块类单继承链（叶→根）：parent 在 finalize 后已就绪。
+    # Single-inheritance chain ordered leaf-to-root.
     out: list[int] = []
     cur: int = pci
     while cur >= 0 and cur < len(imports_ctx.layouts):
@@ -923,7 +897,7 @@ def pymodcls_mro_list(imports_ctx: PyImportContext, pci: int) -> list[int]:
         cur = pymodcls_base_ci(imports_ctx, cur)
     return out
 def pymodcls_all_fields(imports_ctx: PyImportContext, pci: int) -> tuple[list[str], list[str]]:
-    # 基类完整字段布局（根→叶；与 field_base 的偏移口径一致）。
+    # Full base field layout ordered root-to-leaf to match field_base offsets.
     chain: list[int] = pymodcls_mro_list(imports_ctx, pci)
     names: list[str] = []
     tys: list[str] = []
@@ -938,7 +912,7 @@ def pymodcls_all_fields(imports_ctx: PyImportContext, pci: int) -> tuple[list[st
         i -= 1
     return (names, tys)
 def pymodcls_ext_bases(imports_ctx: PyImportContext, pci: int) -> list[ExtBase]:
-    # 每个导入祖先一份运行期镜像（MRO 顺序：叶→根）。
+    # Runtime mirror per imported ancestor in leaf-to-root MRO order.
     out: list[ExtBase] = []
     chain: list[int] = pymodcls_mro_list(imports_ctx, pci)
     i: int = 0
@@ -952,7 +926,7 @@ def pymodcls_method_key(imports_ctx: PyImportContext, row: int) -> str:
 
 
 def pymodcls_reserve_slots(imports_ctx: PyImportContext, pci: int) -> None:
-    # 继承时保持定义模块的槽号。
+    # Preserve defining module slot number when inheriting.
     for c in pymodcls_mro_list(imports_ctx, pci):
         layout: PyClassLayout = imports_ctx.layouts[c]
         for k in range(layout.method_start, layout.method_start + layout.method_count):
@@ -961,7 +935,7 @@ def pymodcls_reserve_slots(imports_ctx: PyImportContext, pci: int) -> None:
 
 
 def pymodcls_lk_merge(imports_ctx: PyImportContext, ci: Cls) -> None:
-    # 导入基类方法进用户类的查找表：lk_owner = -2-pci，lk_own = PM 行号。
+    # Imported base methods encode lk_owner = -2-pci and lk_own = PM row index.
     pci: int = ci.modcls_base_ci
     chain: list[int] = pymodcls_mro_list(imports_ctx, pci)
     i: int = 0
@@ -982,7 +956,7 @@ def pymodcls_lk_merge(imports_ctx: PyImportContext, ci: Cls) -> None:
             ci.lk_kinds.append(method.kind)
         i += 1
 def pymodcls_fill_vtable(imports_ctx: PyImportContext, ci: Cls) -> None:
-    # 导入方法槽的外部实现符号（MRO 叶→根，先到先得；本类覆盖稍后清空）。
+    # Resolve external symbols leaf-to-root; local overrides clear the slot later.
     for c in pymodcls_mro_list(imports_ctx, ci.modcls_base_ci):
         layout: PyClassLayout = imports_ctx.layouts[c]
         for k in range(layout.method_start, layout.method_start + layout.method_count):
@@ -993,7 +967,6 @@ def pymodcls_fill_vtable(imports_ctx: PyImportContext, ci: Cls) -> None:
 
 
 def pymodcls_method_owner(imports_ctx: PyImportContext, pci: int, name: str) -> int:
-    # 方法实现所属的模块类（叶→根，返回 PM 方法行号；-1 = 没有）。
     for c in pymodcls_mro_list(imports_ctx, pci):
         layout: PyClassLayout = imports_ctx.layouts[c]
         for k in range(layout.method_start, layout.method_start + layout.method_count):
@@ -1004,7 +977,6 @@ def pymodcls_method_owner(imports_ctx: PyImportContext, pci: int, name: str) -> 
 
 
 def pymodcls_class_ref(imports_ctx: PyImportContext, n: Node, pci: int) -> bool:
-    # 类接收者判定：from-import 的类名 / mod.Cls（实例接收者不在此列）。
     if pymodcls_expr_class(imports_ctx, n) == pci:
         return True
     if is_name_expr(n):
@@ -1022,7 +994,7 @@ def pymodcls_class_ref(imports_ctx: PyImportContext, n: Node, pci: int) -> bool:
             return True
     return False
 def pymodcls_class_object(m: IrMod, f: IrFn, pci: int) -> int:
-    # 导入类的运行期类对象（ctorm vtable + 限定名）：cls.method() 的 cls 实参。
+    # Runtime class object (ctorm vtable + qualname) passed as cls for classmethod.
     mod: str = m.imports.layouts[pci].mod
     nm: str = m.imports.layouts[pci].name
     fty: str = pymodcls_ctor_ty(m.imports, pci)
@@ -1048,14 +1020,12 @@ def pymodcls_ext_ret_code(ret: str) -> str:
         return "B"
     return "P"
 def pymodcls_ext_arg_code(ty: str) -> str:
-    # 模块类方法的 ABI：标量在整型寄存器（对象/容器都是机器字指针），
-    # float 单独走 xmm（PyAdamas ABI 口径）。
+    # Module class ABI: scalars/pointers in integer regs, float in xmm.
     if ty == IR_FLOAT:
         return "f"
     return "i"
 def pymodcls_static_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                          ci: int, attr: str) -> int:
-    # 处理导入类的静态方法和类方法。
     row: int = pymodcls_method_owner(m.imports, ci, attr)
     if row < 0:
         unsup("module class " + m.imports.layouts[ci].name + " has no method " + attr)
@@ -1064,8 +1034,7 @@ def pymodcls_static_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     if kind != 1 and kind != 2:
         unsup("module class " + m.imports.layouts[ci].name + "." + attr + " is not static/class")
     if not pymodcls_class_ref(m.imports, fn0.kids[0], ci):
-        # 实例接收者上的 staticmethod/classmethod：实例先求值（副作用与
-        # 求值顺序），方法体不吃 self，classmethod 传静态类对应的类对象。
+        # On instance receiver, evaluate instance for side effects; pass static class object for classmethod.
         rt0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
         rpci: int = pymodcls_by_ty(m.imports, rt0)
         if rpci < 0:
@@ -1085,7 +1054,7 @@ def pymodcls_static_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     while i < len(more):
         argv.append(more[i])
         i += 1
-    # classmethod 的接收者是访问类，外部实现符号则来自方法定义类。
+    # classmethod receives the accessed class while symbol comes from the defining class.
     owner: PyClassLayout = m.imports.layouts[method.owner]
     sym: str = pymodcls_ms_symbol(owner.mod, owner.name, method.slot)
     abi: str = pymodcls_ext_ret_code(ret)

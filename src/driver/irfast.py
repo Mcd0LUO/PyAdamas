@@ -1,27 +1,6 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_irfast.py —— T-SPEED：canonical 路径的「IR 文本进程内快加载」+「源文本快扫」。
-#
-# 背景（docs/arch/127-r58-tspeed-batch.md §2.2）：pa 编 L5 时「IR 文本重解析」占内部时间
-# 57.3%（= asm.parse_ir 回读 .ir + asm.parse_ir_source 重扫源文本）。两者的热点都是
-# Python 逐字符循环（find_sub/split_ws/imp_src_external 的 O(类×行) 外扫）——本段用 C 级
-# 字符串原语（find/split/rfind/slicing）重写同样语义的解析器，**不改 IR 文本契约**：.ir 照写，
-# 只是不再「写盘→回读→逐字符解析」，而是直接从内存文本构建与 parse_ir 逐字段相同的 Module。
-#
-# 判据：tools/pc_irfast_check.py（纯 Python，无需构建）= 对同一份 IR 文本/源文本，
-# 旧 parse_ir/parse_ir_source 与快加载的 Module 13 字段/Src 活字段逐字段相等。
-# 保真边界：irf_scan_src 只重算 canonical 路径真正消费的三个字段（names/lines/cls_names）；
-# 类体字段/方法/注解（cls_fields/cls_methods/cls_field_tys）在 canonical 路径于
-# pa_compiler.compile_canonical 里被 lower 的 CLASSES 全量覆盖（口径），因此这里只
-# 给等长占位（详见 compile_canonical 的覆盖循环）。PC_IRFAST_ON 置 0 可回退旧解析路径（A/B/排障）。
-#
-# 顺序契约：pc_base.py -> pc_irfast.py -> pc_native.py -> pa_compiler.py -> pc_tail.py
-# （注意：class Native 的类体跨 pc_native.py -> pa_compiler.py 两段，本段只能插在 pc_native 之前。）
-# （各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Fast in-memory IR loader and source scanner; must precede compiler.py.
 
-# 快路径开关：1 = canonical 路径用本段快加载/快扫；0 = 回到 parse_ir/parse_ir_source
-# （A/B 对照/排障：临时改成 0 即逐字回旧路径，无需改 pa_compiler 调用点）。
+# 1 uses fast in-memory IR loading/scanning; 0 falls back to parse_ir/parse_ir_source.
 PC_IRFAST_ON: int = 1
 
 IRF_NL: str = chr(10)
@@ -99,7 +78,7 @@ def irf_project_blocks(source: list[BBlk]) -> list[Block]:
         ii: int = 0
         while ii < len(b.insts):
             r: Rec = b.insts[ii]
-            # dump_ir 的 note 判据（= 文本路径解析出的 typ/line）。
+            # Note classification matching the text parser's typ/line fields.
             ntyp: str = ""
             if r.dst >= 0 and r.typ != "":
                 ntyp = r.typ
@@ -151,16 +130,15 @@ def irf_prepare_bodies(m: Module, im: IrMod, jobs: int) -> None:
 
 
 
-# ── 小工具（C 级原语；与 asm_parse_meta 的 find_sub/split_ws 语义对齐）──────────
 def irf_skip_ws(s: str, i: int) -> int:
-    # 跳过空格/制表符（split_ws 的空白口径，不含换行）。
+    # Skip spaces and tabs (matches split_ws whitespace, excluding newlines).
     while i < len(s) and (s[i] == " " or s[i] == IRF_TAB):
         i += 1
     return i
 
 
 def irf_trim_ws(s: str) -> str:
-    # 等价 strip_ws（只剥空格/制表符）：首部走 irf_skip_ws、尾部从末端回退（均只扫空白量）。
+    # Strip leading/trailing spaces and tabs only.
     i: int = 0
     if s != "" and (s[0] == " " or s[0] == IRF_TAB):
         i = irf_skip_ws(s, 0)
@@ -173,18 +151,17 @@ def irf_trim_ws(s: str) -> str:
 
 
 def irf_join_toks(s: str) -> str:
-    # IR 文本行的空白折叠口径：文本路径的 global 类型 = " ".join(行 split()[4:])，
-    # lower 的 globals_t 是原始类型文本 → 这里按同一口径折叠才逐字段等价。
+    # Fold whitespace in global types to match " ".join(tokens[4:]) from text parsing.
     toks: list[str] = s.split()
     return " ".join(toks)
 
 
 def irf_call_args(txt: str) -> list[int]:
-    # parse_call_args 的等价快版：旧实现逐字符在 ','/' ' 上切 token；这里 split 是 C 级。
+    # Fast equivalent of parse_call_args using str.split.
     res: list[int] = []
     if txt == "":
         return res
-    # 单实参（无空白/逗号）是最常见形态，直接 parse_vreg，省两次 split 的列表/串分配。
+    # Single-argument fast path (no whitespace or comma) avoids extra list allocations.
     if txt.find(" ") < 0 and txt.find(",") < 0:
         res.append(parse_vreg(txt))
         return res
@@ -201,7 +178,7 @@ def irf_call_args(txt: str) -> list[int]:
 
 
 def irf_two_vregs(args: str) -> list[int]:
-    # bin/cmp 的双操作数形态 "%a, %b"（旧 = strip_comma(toks[1]) + toks[2]）。
+    # Two-operand bin/cmp form: "%a, %b".
     c: int = args.find(",")
     if c < 0:
         fail("bad binary operands: " + args)
@@ -211,13 +188,10 @@ def irf_two_vregs(args: str) -> list[int]:
     return res
 
 
-# ── 单条指令解析（asm.parse.parse_inst 的逐字段等价快版）────────────────────
-# 快在三点（全部是「同一语法事实的 C 级写法」，语义不变）：
-#   1) 只做 1 次 find 同时切出 def 前缀/op/args（旧 = find(" = ") + split_ws 逐字符）；
-#   2) op 分派按首字符分组、组内按 L5 频次排序（旧是 30 项线性链）；
-#   3) note 解析内联，不再经 list[str] 中转 / 不生成中间十进制串。
+# Fast equivalent of parse_inst: find " = " once, dispatch op by first char,
+# and parse notes inline without intermediate lists.
 def irf_index_set_store(raw: str, typ: str, line: int) -> Inst:
-    # ILV：index.set / index.set.unchecked 的 "'=' 在操作数里" 形态（无 def 前缀）。
+    # index.set / index.set.unchecked place '=' inside operands with no def prefix.
     if raw.startswith("index.set "):
         r2: str = raw[10:]
         lb: int = r2.find("[")
@@ -253,7 +227,7 @@ def irf_index_set_store(raw: str, typ: str, line: int) -> Inst:
 
 
 def irf_field_set_store(raw: str, typ: str, line: int, plen: int) -> Inst:
-    # 'field.set[124] %base+off = %v'（'=' 在中间，不能走通用 dst 解析）。
+    # 'field.set[124] %base+off = %v' places '=' in the middle (no generic dst prefix).
     f2: str = raw[plen:]
     eqf: int = f2.find(" = ")
     if eqf < 0:
@@ -270,13 +244,13 @@ def irf_field_set_store(raw: str, typ: str, line: int, plen: int) -> Inst:
 
 
 def irf_inst(raw: str, typ: str, line: int) -> Inst:
-    # T-SPEED：首字符只取一次（旧版每行取 2-3 次 raw[0]），稀有形态按首字符短路。
+    # Inspect first character once to short-circuit rare forms.
     c0: str = raw[0]
     if c0 == "i":
         if raw.startswith("index.set ") or raw.startswith("index.set.unchecked "):
             return irf_index_set_store(raw, typ, line)
     elif c0 == "p":
-        # scalar/ptr：ptr.store 的 "=" 在操作数后（无 def 前缀）。
+        # ptr.store places '=' after operands with no def prefix.
         opn3: str = ""
         plen3: int = 0
         if raw.startswith("ptr.store "):
@@ -313,8 +287,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             return irf_field_set_store(raw, typ, line, 11)
         if raw.startswith("field.set4f "):
             return irf_field_set_store(raw, typ, line, 12)
-    # 通用切分：首空格处看是否 "= "（def 前缀 "%N = " / "_ = "）；其余 = 无 def 指令。
-    # 规范形下与旧实现（find(" = ") 后 split_ws）逐字段一致；非规范排版走 fail-closed。
+    # Split def prefix ("%N = " / "_ = ") at the first space; fail closed on non-canonical layout.
     sp1: int = raw.find(" ")
     dst: int = -1
     body: str = raw
@@ -340,8 +313,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
     tgt2: int = -1
     rt: str = ""
     func: int = -1
-    # list.new/tuple.new 是低占频形态；旧版对每条指令都切 body[0:8]/body[0:9]（~220ns），
-    # 这里先看首字符再切，正则/热路径（load.slot 等）零额外切片。
+    # Check first char before slicing list.new/tuple.new to avoid overhead on hot ops.
     bc0: str = body[0]
     if bc0 in ("l", "t"):
         opn: str = ""
@@ -369,7 +341,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
         elif op == "load.global":
             gidx = int(args[1:])
         elif op == "load.extern":
-            # C 全局变量装载（"load.extern vN"）。
+            # C global load: "load.extern vN".
             gidx = int(args[1:])
         elif op == "len":
             uses.append(parse_vreg(args))
@@ -381,8 +353,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             if q < 0:
                 fail("bad call.rt: " + raw)
             rt = args[:q]
-            # 直接在原 args 上定位右括号（旧版先切 argtxt 后再切一次），
-            # 无实参（"f()"）走空表快路径，省 2 次切片 + irf_call_args 调用。
+            # Locate closing paren directly in args; skip arg parsing for empty "f()".
             i2: int = args.find(")", q + 1)
             if i2 == q + 1:
                 uses = []
@@ -447,8 +418,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             uses.append(parse_vreg(irf_trim_ws(args[:csc])))
             ival = int(irf_trim_ws(args[csc + 1:]))
         elif op[0:6] == "super[":
-            # '%d = super[cid] %self[slot](%self, %a...)'（唯一 non-'%d = 名字' 的
-            # 方括号形态；与 asm.parse_inst 的 super 分支同语义）。
+            # '%d = super[cid] %self[slot](%self, %a...)' (only bracketed non-def form).
             lb8: int = op.find("[")
             rb8: int = op.find("]")
             if lb8 < 0 or rb8 < 0:
@@ -486,7 +456,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             gidx = int(strip_comma(args[:c2])[1:])
             uses.append(parse_vreg(irf_trim_ws(args[c2 + 1:])))
         elif op == "store.extern":
-            # C 全局变量写回（"store.extern vN, %a"）。
+            # C global store: "store.extern vN, %a".
             c3: int = args.find(",")
             if c3 < 0:
                 fail("bad store.extern: " + raw)
@@ -623,7 +593,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             fail("unsupported IR op: " + body)
     elif oc == "v":
         if op == "vcall.static":
-            # 'vcall.static %self[slot](%a...)'（self 只用于 vtable 解析）。
+            # 'vcall.static %self[slot](%a...)' (self is used only for vtable lookup).
             lba: int = args.find("[")
             rba: int = args.find("]")
             if lba < 0 or rba < 0:
@@ -664,8 +634,7 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
 
 
 def irf_slots(rest3: str) -> list[str]:
-    # 's0=int s1=list[int] ...'：类型可含空格（tuple[int, int] / func(int, int) -> int），
-    # 按 ' s<digits>=' 的声明边界切。快路径：无 '[', '(', '|' 时按空白切即可（C 级 split）。
+    # Parse 's0=int s1=list[int] ...' respecting types with spaces; fast-path when no '[', '(', '|'.
     out: list[str] = []
     if rest3.find("[") < 0 and rest3.find("(") < 0 and rest3.find("|") < 0:
         toks: list[str] = rest3.split()
@@ -726,12 +695,11 @@ def irf_slots(rest3: str) -> list[str]:
 
 
 def irf_inst_line(cl: str) -> Inst:
-    # 一条指令行（含 2 空格缩进）：拆 note + 解析指令；与 asm.parse.split_note+parse_inst 同语义。
+    # Parse one indented instruction line (note + instruction).
     tp: int = cl.find("  ; ")
     if tp < 0:
         return irf_inst(cl[2:], "", 0)
-    # 最常见两种 note（"@行号" 与 "类型 @行号"）各走一条不定中间 note 串的路径
-    # （旧版先切 note 再切 note[1:]，这里直接切原行，省 1 次切片）。
+    # Handle the common "@line" and "type @line" notes without intermediate slicing.
     n0: int = tp + 4
     if len(cl) > n0 + 1 and cl[n0] == "@":
         return irf_inst(cl[2:tp], "", int(cl[n0 + 1:]))
@@ -743,7 +711,7 @@ def irf_inst_line(cl: str) -> Inst:
 
 
 def irf_load_module(text: str) -> Module:
-    # asm.parse_ir 的等价快版：只吃内存文本（.ir 落盘仍保留作契约/诊断），不回读文件。
+    # Fast in-memory equivalent of parse_ir (the .ir file is still written for diagnostics).
     lines: list[str] = text.split(IRF_NL)
     globals_: list[str] = []
     globals_tys: list[str] = []
@@ -812,7 +780,7 @@ def irf_load_module(text: str) -> Module:
             i += 1
             continue
         if c0 == "f" and len(ln) > 5 and ln.startswith("func "):
-            # header 判据与 asm.parse_ir 的 header 段逐条相同（内联以避开混合类型返回值）。
+            # Header checks match parse_ir (inlined to avoid mixed return types).
             hrest: str = ln[5:]
             hsp: int = hrest.find(" ")
             if hsp < 0 or hrest[0] != "f":
@@ -823,8 +791,7 @@ def irf_load_module(text: str) -> Module:
             if hq1 < 0:
                 fail("bad func line: " + ln)
             irname: str = hrest2[:hq1]
-            # T-COV B12：形参列表闭合括号按嵌套深度配对（函数值形参的
-            # 类型文本 func(int, int) -> int 自带括号，取第一个 ")" 会截断）。
+            # Match parameter-list closing paren by depth so func(int, int) -> int types do not truncate.
             hq2: int = hq1 + 1
             hpd: int = 1
             while hq2 < len(hrest2):
@@ -861,9 +828,7 @@ def irf_load_module(text: str) -> Module:
             slot_ty: list[str] = irf_slots(srest)
             i += 1
             blocks: list[Block] = []
-            # cur 缓存当前块的指令表（旧版每条指令都做 blocks[len-1].insts 三连）；
-            # 空块状态由"指令先于 bb"的 fail-closed 检查兜底（cur 初始为上一函数遗留的
-            # 空列表引用也无副作用：只有真正 append 才可见——见下方 len(blocks)==0 判据）。
+            # Cache current block's inst list; empty-block errors are caught by len(blocks) == 0 below.
             cur: list[Inst] = []
             while i < len(lines):
                 cl: str = lines[i]
@@ -1114,13 +1079,10 @@ def ir_handoff_take(ctx: ModuleContext, im: IrMod, irtxt: str, irpath: str) -> M
     return parse_ir(irpath)
 
 
-# ── 源文本快扫（asm.parse_ir_source 的 canonical 路径等价快版）────────────────
 def irf_scan_src(text: str) -> Src:
-    # canonical 路径实际消费的只有三个字段：
-    #   names/lines -> m.defnames/m.deflines（顶层 def 的源码名/行号，调试行表用）；
-    #   cls_names   -> 与 lower 的 CLASSES 做类数/类序 fail-closed 校验。
-    # 旧 parse_ir_source 的类体字段/方法/注解扫描（含 imp_src_external 的 O(类×行) 外扫）
-    # 结果随后被 pa_compiler 用 CLASSES 全量覆盖，属死数据——这里给等长占位，省掉整段扫描。
+    # Fast source scan: extracts only defnames/deflines (debug line table) and cls_names
+    # (for class count/order validation against lower's CLASSES).
+    # Detailed class field/method scanning is overwritten by CLASSES and skipped here.
     lines: list[str] = text.split(IRF_NL)
     names: list[str] = []
     nums: list[int] = []

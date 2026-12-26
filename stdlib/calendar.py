@@ -1,20 +1,19 @@
-"""calendar —— 日历计算与文本日历（纯 pyadamas 源码，stdlib3）。
+"""Calendar arithmetic and text calendars.
 
-覆盖 isleap / leapdays / weekday / monthrange / monthcalendar / timegm、
-day_name/day_abbr/month_name/month_abbr、weekheader、firstweekday /
-setfirstweekday、month / prmonth / calendar / prcal，以及 error /
-IllegalMonthError / IllegalWeekdayError / mdays。
+A subset of CPython's calendar module: isleap, leapdays, weekday, monthrange,
+monthcalendar, timegm, the day/month name tables, weekheader, firstweekday,
+month/prmonth, calendar/prcal, and the Calendar/TextCalendar classes.
 
-语义边界（轻量标尺，见 docs/stdlib-batch3.md）：
-- 不依赖 datetime：星期与 timegm 走公历日期→儒略日式的整数算法（Howard
-  Hinnant days_from_civil），与 CPython 对 1..9999 年的结果一致；
-- day_name/day_abbr/month_name/month_abbr 是普通 list（CPython 是本地化
-  只读对象），len/下标/切片可用，无 locale 切换；
-- 提供 Calendar / TextCalendar 类（formatmonth/formatyear/prmonth/pryear/
-  monthdayscalendar/monthdays2calendar/itermonthdays/itermonthdays2 等）；
-  HTMLCalendar 及其本地化子类不做；
-- IllegalMonthError 只继承 ValueError（pa 的自定义异常类不支持多继承，
-  CPython 的 ValueError+IndexError 双基类做不到）。
+Design constraints:
+- No datetime dependency: weekday and timegm use integer civil-date math
+  (Howard Hinnant days_from_civil) and agree with CPython for years 1..9999.
+- day_name/day_abbr/month_name/month_abbr are plain lists (CPython exposes
+  localized read-only objects): len, indexing and slicing work, but there is
+  no locale switching.
+- HTMLCalendar and its localized subclasses are not provided.
+- IllegalMonthError only derives from ValueError: custom exception classes in
+  PyAdamas do not support multiple inheritance, so the CPython
+  ValueError+IndexError bases are not reproducible.
 """
 
 mdays: list[int] = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
@@ -31,7 +30,7 @@ month_abbr: list[str] = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
 
 error: Any = ValueError
 
-# 星期常量（CPython calendar.MONDAY..SUNDAY，周一=0）。
+# Weekday constants (CPython calendar.MONDAY..SUNDAY, Monday=0).
 MONDAY: int = 0
 TUESDAY: int = 1
 WEDNESDAY: int = 2
@@ -45,23 +44,23 @@ _MAXYEAR = 9999
 
 
 class IllegalMonthError(ValueError):
-    """月份不在 1..12。"""
+    """Raised when the month number is outside 1..12."""
 
 
 class IllegalWeekdayError(ValueError):
-    """星期不在 0..6。"""
+    """Raised when the weekday number is outside 0..6."""
 
 
 _firstweekday = 0
 
 
 def firstweekday() -> int:
-    """当前每周第一天（0=周一）。"""
+    """Return the current first day of the week (0=Monday)."""
     return _firstweekday
 
 
 def setfirstweekday(firstweekday: int) -> None:
-    """设置每周第一天（0=周一 .. 6=周日）。"""
+    """Set the first day of the week (0=Monday .. 6=Sunday)."""
     global _firstweekday
     if firstweekday < 0 or firstweekday > 6:
         raise IllegalWeekdayError(
@@ -71,19 +70,19 @@ def setfirstweekday(firstweekday: int) -> None:
 
 
 def isleap(year: int) -> bool:
-    """闰年判定。"""
+    """Return True if year is a leap year."""
     return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 
 
 def leapdays(y1: int, y2: int) -> int:
-    """[y1, y2) 区间内的闰年数。"""
+    """Return the number of leap years in the range [y1, y2)."""
     a = y1 - 1
     b = y2 - 1
     return (b // 4 - a // 4) - (b // 100 - a // 100) + (b // 400 - a // 400)
 
 
 def _days_from_civil(y: int, m: int, d: int) -> int:
-    """公历日期到 1970-01-01 的天数（可正可负）。"""
+    """Return the number of days from 1970-01-01 to a civil date (may be negative)."""
     yy = y
     if m <= 2:
         yy = y - 1
@@ -109,7 +108,7 @@ def _validate_month(month: int) -> None:
 
 
 def weekday(year: int, month: int, day: int) -> int:
-    """返回星期（0=周一 .. 6=周日）。"""
+    """Return the weekday of the given date (0=Monday .. 6=Sunday)."""
     y = year
     if y < _MINYEAR or y > _MAXYEAR:
         y = 2000 + y % 400
@@ -118,19 +117,19 @@ def weekday(year: int, month: int, day: int) -> int:
     if day < 1 or day > limit:
         raise ValueError("day is out of range for month")
     n = _days_from_civil(y, month, day)
-    # 1970-01-01 是周四：n=0 -> 3
+    # 1970-01-01 was a Thursday: n=0 -> 3
     return (n + 3) % 7
 
 
 def monthrange(year: int, month: int) -> tuple[int, int]:
-    """返回 (该月 1 号的星期, 该月天数)。"""
+    """Return (weekday of day 1, number of days in the month)."""
     _validate_month(month)
     day1 = weekday(year, month, 1)
     return day1, _monthlen(year, month)
 
 
 def _monthdays(year: int, month: int, first: int) -> list[int]:
-    """该月的日历网格（扁平，7 个一行，月外补 0）。"""
+    """Return the month grid as a flat list, 7 entries per row, 0 outside the month."""
     day1, ndays = monthrange(year, month)
     out: list[int] = []
     before = (day1 - first) % 7
@@ -167,12 +166,12 @@ def _monthcalendar_first(first: int, year: int,
 
 
 def monthcalendar(year: int, month: int) -> list[list[int]]:
-    """该月的星期矩阵：每行 7 个日号，月外为 0。"""
+    """Return the weekday matrix of the month: 7 day numbers per row, 0 outside the month."""
     return _monthcalendar_first(_firstweekday, year, month)
 
 
 def timegm(tm: tuple[int, ...]) -> int:
-    """把 UTC 时间元组（年, 月, 日, 时, 分, 秒）换算成 Unix 时间戳。"""
+    """Convert a UTC time tuple (year, month, day, hour, minute, second) to a Unix timestamp."""
     year = tm[0]
     month = tm[1]
     day = tm[2]
@@ -186,7 +185,7 @@ def timegm(tm: tuple[int, ...]) -> int:
 
 
 def _center(s: str, width: int) -> str:
-    """CPython str.center 的补白规则（奇数补白多的一侧在左）。"""
+    """Pad like CPython str.center: the extra odd pad character goes on the left."""
     marg = width - len(s)
     if marg <= 0:
         return s
@@ -197,7 +196,7 @@ def _center(s: str, width: int) -> str:
 
 
 def formatweekday(day: int, width: int) -> str:
-    """一天的名字按 width 居中（width>=9 用全名，否则缩写）。"""
+    """Return a day name centered in width (full name when width >= 9, else abbreviation)."""
     names = day_abbr
     if width >= 9:
         names = day_name
@@ -205,17 +204,17 @@ def formatweekday(day: int, width: int) -> str:
 
 
 def formatweekheader(width: int) -> str:
-    """周标题行（按当前 firstweekday 起始）。"""
+    """Return the week header line starting at the current first weekday."""
     return formatweekheader_from(_firstweekday, width)
 
 
 def weekheader(width: int) -> str:
-    """周标题行（模块级入口）。"""
+    """Return the week header line starting at the current first weekday."""
     return formatweekheader_from(_firstweekday, width)
 
 
 def formatweekheader_from(first: int, width: int) -> str:
-    """从 first 开始的周标题（firstweekday 非 0 时用）。"""
+    """Return the week header line starting at first."""
     out: list[str] = []
     i = 0
     while i < 7:
@@ -226,7 +225,7 @@ def formatweekheader_from(first: int, width: int) -> str:
 
 
 def formatmonthname(year: int, month: int, width: int, withyear: bool) -> str:
-    """月份标题。"""
+    """Return the centered month title, optionally including the year."""
     name = month_name[month]
     if withyear:
         name = name + " " + str(year)
@@ -236,7 +235,7 @@ def formatmonthname(year: int, month: int, width: int, withyear: bool) -> str:
 def formatday(day: int, width: int) -> str:
     if day == 0:
         return " " * width
-    # CPython 先把日号右对齐到 2 位再按 width 居中
+    # CPython right-justifies the day number to 2 digits before centering it
     return _center(str(day).rjust(2), width)
 
 
@@ -274,23 +273,23 @@ def _formatmonth_first(first: int, year: int, month: int, w: int = 0,
 
 
 def formatmonth(year: int, month: int, w: int = 0, l: int = 0) -> str:
-    """该月的多行文本日历。"""
+    """Return the multi-line text calendar for the month."""
     return _formatmonth_first(_firstweekday, year, month, w, l)
 
 
 def month(year: int, month: int, w: int = 0, l: int = 0) -> str:
-    """该月的多行文本日历（模块级入口）。"""
+    """Return the multi-line text calendar for the month."""
     return formatmonth(year, month, w, l)
 
 
 def prmonth(year: int, month: int, w: int = 0, l: int = 0) -> None:
-    """打印该月的文本日历。"""
+    """Print the text calendar for the month."""
     print(formatmonth(year, month, w, l), end="")
 
 
 def _formatyear_first(first: int, year: int, w: int = 2, l: int = 1,
                       c: int = 6, m: int = 3) -> str:
-    """整年的多行文本日历（m 个月一行，列间距 c）。"""
+    """Return the multi-line text calendar for a year (m months per row, column spacing c)."""
     width = w
     if width < 2:
         width = 2
@@ -359,22 +358,25 @@ def _formatyear_first(first: int, year: int, w: int = 2, l: int = 1,
 
 def formatyear(year: int, w: int = 2, l: int = 1, c: int = 6,
                m: int = 3) -> str:
-    """整年的多行文本日历（m 个月一行，列间距 c）。"""
+    """Return the multi-line text calendar for a year (m months per row, column spacing c)."""
     return _formatyear_first(_firstweekday, year, w, l, c, m)
 
 
 def calendar(year: int, w: int = 2, l: int = 1, c: int = 6,
              m: int = 3) -> str:
-    """整年的多行文本日历（模块级入口）。"""
+    """Return the multi-line text calendar for a year (m months per row, column spacing c)."""
     return formatyear(year, w, l, c, m)
 
 
 def prcal(year: int, w: int = 2, l: int = 1, c: int = 6, m: int = 3) -> None:
-    """打印整年的文本日历。"""
+    """Print the text calendar for a year."""
     print(formatyear(year, w, l, c, m), end="")
 
 class Calendar:
-    """日历基类：按 firstweekday 生成日期矩阵（CPython calendar.Calendar 子集）。"""
+    """Base calendar: date matrices relative to firstweekday.
+
+    A subset of CPython calendar.Calendar.
+    """
 
     firstweekday: int
 
@@ -427,7 +429,7 @@ class Calendar:
 
 
 class TextCalendar(Calendar):
-    """文本日历（CPython calendar.TextCalendar 的常用方法）。"""
+    """Text calendar with the commonly used methods of CPython calendar.TextCalendar."""
 
     def formatweekday(self, day: int, width: int) -> str:
         return formatweekday(day, width)

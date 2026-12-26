@@ -1,17 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2_pin.py —— M4 新增段：形参入口 ABI 寄存器直通（param pin）。
-# stage0 cpp-final:src/backend/param_pin.cpp compute_param_entry_regs 的逐位复刻：把「全部读取都
-# 在任何破坏实参寄存器的指令之前」的 int/bool 形参留在入口 ABI 寄存器里（序言不落实参、
-# 槽不参与提升、load.slot 别名到实参寄存器；实参寄存器从块内临时池摘掉）。
-# 门控：仅 ASM_OPT2（--opt-level=2）路径调用；-O0 路径零调用（pin_entry 置空）。
-# 顺序契约：asm_o2_layout.py → asm_o2_pin.py → asm_emit_alu.py（analyze_func 运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def pin_scalar_ty(f: Func, v: int) -> bool:
-    # stage0 param_pin.cpp scalar lambda：类型缺失视为标量；int/bool/float 是标量，
-    # 其余（unknown/堆类型/定宽整型）都不是。
+    # Scalar eligibility: missing type, int, bool, or float (excludes unknown/heap/fixed-width).
     t: str = ""
     if v >= 0 and v < len(f.vtypes):
         t = f.vtypes[v]
@@ -21,8 +12,7 @@ def pin_scalar_ty(f: Func, v: int) -> bool:
 
 
 def pin_clobbers_arg_regs(ins: Inst, f: Func) -> bool:
-    # stage0 param_pin.cpp clobbers_arg_regs：这条指令是否可能破坏整型 ABI 实参
-    # 寄存器（自己写实参寄存器，或内部会发调用）。白名单之外一律保守当破坏点。
+    # Conservative check for instructions that may clobber integer ABI arg regs.
     op: str = ins.op
     if op in ("const.int", "const.float", "const.none", "const.str"):
         return False
@@ -33,7 +23,7 @@ def pin_clobbers_arg_regs(ins: Inst, f: Func) -> bool:
     if op in ("branch", "jump", "return"):
         return False
     if len(op) > 4 and op.startswith("bin."):
-        # 字符串/复数运算走运行时；除零/取模/幂可能抛；移位量必须进 %cl。
+        # String/complex ops call runtime; div/mod/pow may raise; shifts clobber %cl.
         if ins.typ == "str" or ins.typ == "complex":
             return True
         if op in ("bin.shl", "bin.shr"):
@@ -42,7 +32,7 @@ def pin_clobbers_arg_regs(ins: Inst, f: Func) -> bool:
             return True
         return False
     if len(op) > 3 and op.startswith("un."):
-        # `not x` 在 x 是 unknown 时发 pa_truth_unknown（会写 %rdi）。
+        # `not x` on unknown emits pa_truth_unknown (clobbers %rdi).
         if op == "un.not":
             if len(ins.uses) > 0:
                 at: str = ""
@@ -60,14 +50,13 @@ def pin_clobbers_arg_regs(ins: Inst, f: Func) -> bool:
             return False
         return True
     if op == "field.set":
-        # 非浮点字段写借 ABI 的 scratch_field（SysV = %rcx = 第 4 个整型实参寄存器）。
+        # Non-float field store borrows scratch_field (SysV %rcx, 4th int arg reg).
         return True
     return True
 
 
 def pin_preds(f: Func) -> list[list[int]]:
-    # stage0 param_pin.cpp 的前驱表（与 layout 的 build_succ 不同：default 分支把
-    # 非终止指令（含不返回运行时调用）都补 b+1 边）。
+    # Predecessor table including implicit b+1 edges for non-terminators.
     nb: int = len(f.blocks)
     preds: list[list[int]] = []
     b: int = 0
@@ -101,7 +90,7 @@ def pin_preds(f: Func) -> list[list[int]]:
 
 
 def pin_has_eh_regions(f: Func) -> bool:
-    # stage0 的 f.eh_regions（零开销 EH 保护区）：canonical IR 侧只有 eh.* 标记。
+    # Zero-cost EH regions exist whenever eh.* markers appear.
     for bb in f.blocks:
         for ins in bb.insts:
             if ins.op == "eh.begin" or ins.op == "eh.end" or ins.op == "eh.landing.pad":
@@ -110,7 +99,7 @@ def pin_has_eh_regions(f: Func) -> bool:
 
 
 def o2_pin_analyze(m: Module, f: Func) -> None:
-    # -O2 形参入口寄存器直通判定；-O0/不满足门控时 pin_entry 为空（零调用）。
+    # -O2 parameter entry ABI register pinning (empty at -O0).
     ns: int = f.n_named
     pin: list[str] = []
     i: int = 0
@@ -135,7 +124,7 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
     if ns == 0 or nb == 0 or len(f.params) == 0:
         return
     nv: int = f.nv
-    # ── 1. 每块第一个「可能破坏实参寄存器」的指令位置 ──
+    # 1. First arg-reg clobber position in each block.
     has_clob: list[int] = zero_list(nb)
     first_clob: list[int] = neg_list(nb)
     b: int = 0
@@ -148,7 +137,7 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
                 break
             pos += 1
         b += 1
-    # ── 2. 入口到各块「沿途没有破坏点」的必须性分析（AND over preds）──
+    # 2. Must-be-clean analysis from entry to each block (AND over preds).
     preds: list[list[int]] = pin_preds(f)
     inn: list[int] = zero_list(nb)
     out: list[int] = zero_list(nb)
@@ -180,16 +169,14 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
                 out[b] = nout
                 changed = True
             b += 1
-    # ── 3. 只读性：写过的槽 / 取过地址的槽一律出局 ──
-    # （stage0 还把运行时直写的 DictTryGet 值出口槽标 written；那是 opt pass 新建的
-    # 值槽，不可能与形参槽重合，pa 侧省略该条。）
+    # 3. Exclude written or address-taken slots.
     written: list[int] = zero_list(ns)
     for bb in f.blocks:
         for x in bb.insts:
             if x.op == "store.slot" or x.op == "slot.addr":
                 if x.sidx >= 0 and x.sidx < ns:
                     written[x.sidx] = 1
-    # ── 4. 逐形参判定 ──
+    # 4. Evaluate each parameter slot.
     ptypes: list[str] = []
     for p in f.params:
         ptypes.append(p.ty)
@@ -212,7 +199,7 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
             ok = False
         if ok and written[s] == 1:
             ok = False
-        # 收集该槽的全部 load：rec = [块, 块内第一个破坏点, dst vreg, ok]。
+        # Collect loads: [block, first_clobber, dst_vreg, ok].
         recs: list[list[int]] = []
         if ok:
             b = 0
@@ -241,7 +228,7 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
                 b += 1
         if ok and len(recs) == 0:
             ok = False
-        # 每个 load 的 dst vreg 的全部使用必须同块、且在块内第一个破坏点之前。
+        # Every use of each load's dst vreg must stay in the same block before first clobber.
         if ok:
             b = 0
             while b < nb and ok:
@@ -266,7 +253,7 @@ def o2_pin_analyze(m: Module, f: Func) -> None:
 
 
 def pin_skip_param(f: Func, p: Param) -> bool:
-    # 形参入口寄存器直通的槽不落实参（值一直在入口实参寄存器里）。
+    # Pinned parameter slots stay in entry argument registers (no spill).
     if p.slot >= 0 and p.slot < len(f.pin_entry):
         if f.pin_entry[p.slot] != "":
             return True
@@ -274,9 +261,8 @@ def pin_skip_param(f: Func, p: Param) -> bool:
 
 
 def pin_load_slot(st: EmitState, f: Func, ins: Inst) -> bool:
-    # stage0 cpp-final:src/backend/ops.cpp gen_load_slot 的分支：单次使用别名到入口实参
-    # 寄存器（value 已在寄存器里，整条 load 消失），否则搬一次真 mov。
-    # 返回 1 = 已处理（调用方直接 return）。
+    # Single-use load aliases directly to entry arg reg; otherwise emit mov.
+    # Return 1 if handled.
     if ins.sidx < 0 or ins.sidx >= len(f.pin_entry):
         return False
     er: str = f.pin_entry[ins.sidx]

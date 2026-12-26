@@ -1,22 +1,26 @@
-"""struct —— 二进制打包/解包（纯 pyadamas 源码，stdlib3）。
+"""Binary packing and unpacking.
 
-覆盖 pack / unpack / unpack_from / calcsize / iter_unpack / Struct，以及
-error。支持格式前缀 < > ! (字节序) 与 = @，类型码 x ? b B h H i I l L q Q f d
-c s p，计数前缀（如 4s / 2i）。
+Implements pack, unpack, unpack_from, calcsize, iter_unpack, Struct and error,
+with the byte-order prefixes < > ! = @ and the type codes x ? b B h H i I l L
+q Q f d c s p, including repeat counts such as 4s or 2i.
 
-语义边界（轻量标尺，见 docs/archive/stdlib-batch3.md）：
-- 没有 pack_into：pa 的 bytes 不可变，没有可写缓冲原语（用 pack + 拼接）；
-- 整数是 int64：Q/L 解出高位为 1 的数会按 int64 回绕成负数（CPython 是
-  任意精度）；pack 侧做 CPython 同口径的范围检查（有符号/无符号按类型宽度），
-  8 字节无符号数无法表示超过 int64 的高位，只能检查非负；
-- '<' '>' '!' '=' 用标准尺寸（l=4）；只有 '@' 用本机尺寸（x86_64 上 l=8）
-  并对成员按自身尺寸对齐（同 CPython native 口径）；
-- 's' / 'p' 收 bytes 或 str：pa 的 bytes 与 str 共用运行期表示、unknown
-  实参上分不出来，bytes 实际按「码点 → UTF-8」再打包（ASCII 完全一致，
-  非 UTF-8 字节串请在 pack 前自己 encode；反解出的 's'/p 值按 bytes 标记，
-  但 print 会按 str 渲染）；
-- unpack / iter_unpack / unpack_from 的具体返回类型：unpack* 是元组，
-  iter_unpack 返回 list（CPython 是迭代器，文档化的差异）。
+Known limits of the pyadamas representation:
+- There is no pack_into: pa bytes are immutable and there is no writable buffer
+  primitive (use pack and concatenate the pieces).
+- Integers are int64: unpacking a Q/L value whose high bit is set wraps to a
+  negative number (CPython is arbitrary precision). pack applies CPython's
+  range checks per type width, but an 8-byte unsigned value cannot exceed
+  int64, so for it only non-negativity is checked.
+- < > ! = use the standard sizes (l = 4); only @ uses native sizes (l = 8 on
+  x86_64) and aligns each member to its own size, as CPython's native mode
+  does.
+- 's' and 'p' accept bytes or str: bytes and str share a runtime
+  representation in pa and cannot be told apart on an unknown argument, so
+  bytes are packed as "code point -> UTF-8" (identical for ASCII; encode
+  non-UTF-8 byte strings before packing). Unpacked 's'/'p' values are tagged
+  as bytes but print as str.
+- unpack and unpack_from return tuples, while iter_unpack returns a list where
+  CPython returns an iterator (documented difference).
 """
 
 
@@ -24,7 +28,7 @@ import math
 
 
 class error(Exception):
-    """struct 的错误（格式错、参数不匹配）。"""
+    """Error raised by struct (bad format string, mismatched arguments)."""
 
 
 _NATIVE_SIZES = {
@@ -92,7 +96,7 @@ def _parse(fmt: str) -> _Layout:
                 lay.native = False
                 lay.align = False
             elif ch == "=":
-                # '=' 是「本机字节序 + 标准尺寸」，只有 '@' 用本机尺寸
+                # '=' is native byte order, standard sizes; only '@' is native
                 lay.native = False
                 lay.align = False
                 lay.big = False
@@ -142,7 +146,7 @@ def _parse(fmt: str) -> _Layout:
 
 
 def calcsize(fmt: str) -> int:
-    """格式串对应的字节数。"""
+    """Return the size in bytes of the format string."""
     return _parse(fmt).size
 
 
@@ -172,11 +176,11 @@ def _as_bytes(x: unknown) -> bytes:
     return _bytes_id(x)
 
 
-# ── IEEE 754 位级编解码（纯 Python，不依赖 C）────────────────────
+# -- IEEE 754 bit-level codec (pure Python, no native helpers) ------
 
 
 def _d_bits(x: float) -> tuple[int, int]:
-    """double -> (高位 32 位, 低位 32 位) 的位模式。"""
+    """Return the bit pattern of a double as (high 32 bits, low 32 bits)."""
     sign = 0
     if math.copysign(1.0, x) < 0.0:
         sign = 1
@@ -196,13 +200,13 @@ def _d_bits(x: float) -> tuple[int, int]:
         hi = (sign << 31) | (expf << 20) | (mant >> 32)
         lo = mant & 4294967295
         return (hi, lo)
-    # 次正规数：mant = round(v / 2**-1074)
+    # Subnormal: mant = round(v / 2**-1074)
     mant = int(math.ldexp(m, e + 1074))
     return (sign << 31, mant & 4294967295)
 
 
 def _bits_d(hi: int, lo: int) -> float:
-    """位模式 -> double。"""
+    """Decode a double from its high and low 32-bit words."""
     sign = -1.0 if (hi & 2147483648) != 0 else 1.0
     expf = (hi >> 20) & 2047
     mant = (hi & 1048575) * 4294967296 + lo
@@ -216,7 +220,10 @@ def _bits_d(hi: int, lo: int) -> float:
 
 
 def _f_bits(x: float) -> int:
-    """float -> 32 位单精度位模式（就近舍入）。"""
+    """Return the 32-bit single-precision bit pattern of a float.
+
+    The value is rounded to nearest.
+    """
     sign = 0
     if math.copysign(1.0, x) < 0.0:
         sign = 1
@@ -244,7 +251,7 @@ def _f_bits(x: float) -> int:
         if expf >= 255:
             return (sign << 31) | 0x7F800000
         return (sign << 31) | (expf << 23) | (mant - 8388608)
-    # 次正规
+    # subnormal
     y = math.ldexp(m, e + 149)
     mant = int(y)
     if y - float(mant) >= 0.5:
@@ -267,7 +274,7 @@ def _bits_f(bits: int) -> float:
     return sign * math.ldexp(mant + 8388608, expf - 150)
 
 
-# ── 字节组装 ────────────────────────────────────────────────────
+# -- byte assembly ------------------------------------------------------
 
 
 def _bytes_of(v: int, n: int, big: bool) -> list[int]:
@@ -318,7 +325,7 @@ def _pad_to(buf: list[int], off: int) -> None:
         buf.append(0)
 
 
-# ── 打包 ────────────────────────────────────────────────────────
+# -- packing ------------------------------------------------------------
 
 
 def _check_int_range(code: str, v: int, size: int) -> None:
@@ -351,7 +358,7 @@ def _check_int_range(code: str, v: int, size: int) -> None:
 
 
 def pack(fmt: str, *args) -> bytes:
-    """按格式串打包成 bytes。"""
+    """Pack the arguments into bytes according to the format string."""
     lay = _parse(fmt)
     needed: int = 0
     for k in range(len(lay.codes)):
@@ -457,7 +464,7 @@ def pack(fmt: str, *args) -> bytes:
     return bytes(buf)
 
 
-# ── 解包 ────────────────────────────────────────────────────────
+# -- unpacking ----------------------------------------------------------
 
 
 def _unpack_at(fmt: str, data: bytes, offset: int) -> tuple[unknown, ...]:
@@ -520,12 +527,12 @@ def _unpack_at(fmt: str, data: bytes, offset: int) -> tuple[unknown, ...]:
 
 
 def unpack(fmt: str, data: bytes) -> tuple[unknown, ...]:
-    """按格式串解包 bytes，返回元组。"""
+    """Unpack bytes according to the format string, returning a tuple."""
     return _unpack_at(fmt, data, 0)
 
 
 def unpack_from(fmt: str, data: bytes, offset: int = 0) -> tuple[unknown, ...]:
-    """从 offset 开始解包。"""
+    """Unpack starting at offset."""
     lay = _parse(fmt)
     if offset < 0 or offset + lay.size > len(data):
         raise error("unpack_from requires a buffer of at least "
@@ -536,7 +543,10 @@ def unpack_from(fmt: str, data: bytes, offset: int = 0) -> tuple[unknown, ...]:
 
 
 def iter_unpack(fmt: str, data: bytes) -> list[tuple[unknown, ...]]:
-    """按记录大小逐条解包，返回元组列表（CPython 是迭代器）。"""
+    """Unpack record by record, returning a list of tuples.
+
+    CPython returns an iterator here instead.
+    """
     lay = _parse(fmt)
     if lay.size <= 0:
         raise error("cannot iteratively unpack with a struct of length 0")
@@ -552,7 +562,7 @@ def iter_unpack(fmt: str, data: bytes) -> list[tuple[unknown, ...]]:
 
 
 class Struct:
-    """预编译格式串（对应 CPython 的 struct.Struct）。"""
+    """Precompiled format string (CPython's struct.Struct)."""
 
     format: str
     size: int

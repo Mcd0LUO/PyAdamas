@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_machine_abi.py —— x86 SysV/Win64 结构化调用参数布局与校验（AArch64 保持旧口径兼容）。
-# 顺序契约：asm_parse_meta.py → asm_machine_abi.py（本段置于 asm_parse_meta.py 之后）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 class MachineArg:

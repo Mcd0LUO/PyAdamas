@@ -1,12 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 函数值间接调用与参数绑定。
-# 顺序契约：lower_call2.py → lower_indirect.py（由 tools/selfhost_manifest.py 拼接）。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_value_varargs_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                            et: str, ret: str) -> int:
-    # func(*T) -> R 的位置实参（包括 *seq 展开）打包为一个 list[T]，返回类型仍为 R。
+    # Positional args of a func(*T) -> R value (including *seq expansion) pack into one list[T]; return type stays R.
     if len(maybe_grp(n, "keywords:")) > 0:
         unsup("call of varargs function value with keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -68,7 +65,7 @@ def gen_value_varargs_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 
 def bind_callback_defaults(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: str) -> int:
-    # 名字、下标及返回的函数对象都只求值一次。完整位置调用仍走原路径。
+    # Name, subscript, and returned function objects are evaluated once; full positional calls take the original path.
     args: list[Node] = maybe_grp(n, "args:")
     parts: list[str] = m.semantic.types.signature(ty)
     size: int = len(parts) - 1
@@ -140,8 +137,9 @@ def bind_callback_defaults(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node, ty: s
 
 def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                             cnm: str, wantf: list[str], retf: str) -> int:
-    # 先求值被调函数，再按序求值并转换位置实参。*x 先填固定槽，剩余值按变参规则打包。
-    # 能定位定义时按声明补齐默认值；包装函数的 *args 使用单个 list[T] 转发。
+    # Evaluate the callee first, then evaluate and convert positional args in order. *x fills fixed
+    # slots first; remaining values pack per varargs rules. When a definition is found, fill defaults
+    # from its declaration; wrapper *args forwards via a single list[T].
     bfi: int = ft_bind_fi(m.imports, cnm)
     if bfi > 0:
         return gen_call_bind(m, f, env, n, fn0, bfi, cnm, 0, 1)
@@ -332,8 +330,7 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 
 def sk_sort_seq_ret(scope_ctx: PyImportContext, ty: str) -> str:
-    # sorted(tuple) 的结果类型 = list[元素]（seq_as_list
-    # 的 elem_out 口径；list 入参由调用方直接沿用原类型）。
+    # sorted(tuple) result type = list[element] (seq_as_list elem_out rule; list inputs keep the original type).
     et: str = sk_seq_elem_ty(scope_ctx, ty)
     if et == "":
         unsup("sorted on " + ty)

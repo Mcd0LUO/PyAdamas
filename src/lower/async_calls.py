@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# lower_async2.py：协程绑定、asyncio 原语和 Task/Future 方法降级。
-# 顺序契约：lower_async.py → lower_async2.py → lower_gen.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
@@ -15,21 +11,15 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             rv0 = coerce(m, f, rv0, rty0, f.gen_async_result)
             rty0 = f.vtypes[rv0]
     if f.gen_kind == 1:
-        # 同步生成器 return 值进入 yield-from 表达式的 unknown 动态域：
-        # None/bool/float 等需按动态编码装箱（整数保持裸机器字）。
+        # Sync generator return enters yield-from as unknown; box None/bool/float (ints stay raw).
         if rv0 >= 0:
             rtd0: str = rty0
             if rtd0 == "":
                 rtd0 = "unknown"
             rv0 = coerce(m, f, rv0, rtd0, "unknown")
             rty0 = f.vtypes[rv0]
-        # T-COV B08：同步生成器 return 值（stage0 lower Return 的生成器分支）
-        # ——先跑清理、不 coerce（现已按动态域编码），再交给 gen_finish。
-        # 清理非空时不能直接跑——`except E as e：return e` 的清理会先
-        # 释放 e，随后 gen_finish 的 rc_inc 打在已释放对象上
-        # （exc_binding_cleanup）。按 stage0 的 (is_coroutine ||
-        # !cleanups.empty()) 分支：返回值先落临时帧槽接管一份引用，跑完
-        # 清理再装回交给 gen_finish。
+        # Spill return value to a temp frame slot before cleanups run so cleanup
+        # cannot release a returned binding (e.g. except E as e: return e) before gen_finish.
         if rv0 >= 0 and len(f.cleanups) > 0:
             rt1: str = rty0
             if rt1 == "":
@@ -51,17 +41,15 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         emit_cleanup_exits(m, f, env, 0)
         gen_finish(m, f, rv0, rty0)
         return
-    if f.gen_kind == 3:  # 异步生成器：return 值只求值，gen_finish 不带操作数
+    if f.gen_kind == 3:  # Async generator evaluates return value but passes no operand to gen_finish.
         emit_cleanup_exits(m, f, env, 0)
         gen_finish(m, f, -1, "")
         return
-    # 协程：返回值要送到 await 处；清理里可能有 await（vreg 不跨挂起），
-    # 先落帧槽、再跑清理、最后装回（stage0 lower Return 的协程分支同序）。
+    # Spill coroutine return to a frame slot before cleanups (cleanups may await).
     rs0: int = -1
     if rv0 >= 0:
         rs0 = fn_slot_new(f, rty0)
-        # stage0 new_temp_slot + store_slot：堆返回值的槽要 retain/覆盖释放
-        # （const.str 等借用值也必须 inc，否则下一轮覆盖 dec 会少一份）。
+        # Retain borrowed values (e.g. const.str) when storing into temp frame slot.
         store_tmp_slot(m, f, rs0, rv0, rty0)
     emit_cleanup_exits(m, f, env, 0)
     if rs0 >= 0:
@@ -69,9 +57,7 @@ def gen_return_coro_hook(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     gen_finish(m, f, rv0, rty0)
 def bind_nested_async(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
                       fidx: int) -> None:
-    # 嵌套 async def（装饰器工厂里的 async wrapper 等）= resume/创建包装
-    # 两个函数槽 + 闭包捕获（与嵌套同步 def、嵌套生成器同口径：捕获名字按
-    # child_caps 中的 names 建 cell，闭包 env 由 wrapper 的 %r10 写进帧槽）。
+    # Nested async def emits resume + wrapper slots and stores closure env in frame.
     child: ChildCaps = next_child_caps(f)
     caps: list[ClosureEntry] = child.entries
     if ty_is_asyncgen(m.fn_info[fi - 1].abi_return):
@@ -103,18 +89,14 @@ def gen_funcdef_async_hook(m: IrMod, f: IrFn, env: Env, n: Node, nm: str,
 
 
 def asyncio_attr_try(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # asyncio.<member>(...) 调用分派：返回 vreg；非 asyncio attribute 返回 -2。
+    # Returns vreg, or -2 for non-asyncio attributes.
     if not is_attribute_expr(fn0):
         return -2
     amod: str = mod_node_module(m.imports, fn0.kids[0])
     if amod != "asyncio":
         return -2
     return gen_asyncio_call(m, f, env, n, fn0.head[11:len(fn0.head) - 1])
-# ── T-COV covasync3：asyncio 原语实例方法表（stage0 lower/method/ ──
-# method_native.cpp 的 AsyncEvent/AsyncLock/AsyncQueue/AsyncSemaphore 分支；
-# 类型文本 = typecheck 的 coroutine/task/future/[None] 口径）。
 def ann_async_attr_ty(mod: str, nm: str) -> str:
-    # 模块限定 asyncio 原语注解（stage0 type_name_impl 文本）；非原语返回 ""。
     if mod != "asyncio":
         return ""
     if nm == "Event":
@@ -133,10 +115,7 @@ def ann_async_attr_ty(mod: str, nm: str) -> str:
 
 
 def ann_async_sub_ty(imports_ctx: PyImportContext, base: Node, arg: Node) -> str:
-    # 协程/任务/Future/异步生成器与 asyncio.Queue[T] 的下标注解：
-    #   Coroutine[A, B, R] -> coroutine[R]；Task[T] -> task[T]；
-    #   Future[T] -> future[T]；AsyncGenerator[Y, S] -> asyncgen[Y]；
-    #   asyncio.Queue[T] -> asyncio.Queue[T]（stage0 type_name_impl 文本）。
+    # Normalize Coroutine/Task/Future/AsyncGenerator and asyncio.Queue[T] annotations.
     if is_attribute_expr(base):
         mod: str = mod_node_module(imports_ctx, base.kids[0])
         nm0: str = base.head[11:len(base.head) - 1]
@@ -164,7 +143,6 @@ def ann_async_sub_ty(imports_ctx: PyImportContext, base: Node, arg: Node) -> str
 
 
 def asyncio_prim_base(t: str) -> str:
-    # 原语接收者族名（asyncio.Queue[...] -> asyncio.Queue）；非原语返回 ""。
     if t in ("asyncio.Event", "asyncio.Lock", "asyncio.Semaphore"):
         return t
     if t == "asyncio.Queue":
@@ -175,14 +153,12 @@ def asyncio_prim_base(t: str) -> str:
 
 
 def asyncio_queue_elem(t: str) -> str:
-    # asyncio.Queue[T] 的元素类型；裸 Queue 返回 unknown（stage0 mk_async_queue）。
     if t.startswith("asyncio.Queue[") and t[len(t) - 1:len(t)] == "]":
         return t[14:len(t) - 1]
     return "unknown"
 
 
 def asyncio_prim_meth_ret(rt: str, attr: str) -> str:
-    # 原语方法的结果类型（stage0 typecheck call_method_async_）。
     b: str = asyncio_prim_base(rt)
     if b == "":
         return ""
@@ -221,7 +197,6 @@ def asyncio_prim_meth_ret(rt: str, attr: str) -> str:
 
 
 def asyncio_prim_receiver_meth_ret(m: IrMod, env: Env, n: Node) -> str:
-    # `recv.attr(...)` 里 recv 是 asyncio 原语时的结果类型；否则 ""。
     fk: list[Node] = maybe_grp(n, "func:")
     if len(fk) != 1:
         return ""
@@ -237,7 +212,6 @@ def asyncio_prim_receiver_meth_ret(m: IrMod, env: Env, n: Node) -> str:
 
 
 def asyncio_prim_arg1(m: IrMod, f: IrFn, env: Env, n: Node, et: str) -> int:
-    # Queue.put/put_nowait 的实参：按元素类型 coerce（stage0 coerce(...)）。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("asyncio.Queue method takes exactly one argument")
@@ -248,7 +222,7 @@ def asyncio_prim_arg1(m: IrMod, f: IrFn, env: Env, n: Node, et: str) -> int:
 
 def gen_asyncio_prim_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                             attr: str) -> int:
-    # stage0 lower_method_native 的原语分支：接收者先求值（调用点已含），再实参。
+    # Receiver is evaluated at the call site before arguments.
     if call_has_keywords(n) == 1:
         unsup("asyncio primitive method does not take keyword arguments")
     recv_ty: str = expr_type(m, env, fn0.kids[0])
@@ -333,8 +307,7 @@ def gen_asyncio_prim_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         if args:
             unsup("asyncio.Queue.get_nowait() takes no arguments")
         v5: int = e_call_rt(m, f, "pa_queue_get_nowait", "unknown", [recv])
-        # stage0 lower_method_native：运行时按机器字返回，retype 补静态类型
-        # （mov %v；unknown 元素域不需要 mov）。
+        # Runtime returns a raw machine word; emit mov to attach static type (except unknown).
         if et != "unknown":
             return e_mov(m, f, v5, et)
         return v5
@@ -342,8 +315,7 @@ def gen_asyncio_prim_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     return -1
 
 
-# stage0 builtin_sigs.cpp 的 asyncio 成员签名：from-import 绑定名的全局类型文本
-# （与 IR dump 的 global 行逐字一致；gather 变长实参、Queue/Semaphore 默认值带 =?）。
+# asyncio member signatures for from-import global type text.
 ASYNCIO_IMP_TYS: list[str] = [
     "run|func(coroutine[unknown]) -> unknown",
     "sleep|func(float) -> coroutine[None]",
@@ -370,8 +342,6 @@ def asyncio_imp_ty(name: str) -> str:
     return ""
 
 def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
-    # stage0 call_asyncio.cpp 的 asyncio 成员专路径（逐指令同形；call_runtime +
-    # push_temp = e_call_rt + rc_temp_push_borrowed）。
     if call_has_keywords(n) == 1:
         unsup("asyncio." + member + "() does not take keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
@@ -525,34 +495,24 @@ def ty_is_future_ty(t: str) -> bool:
 
 
 def task_future_method_ret_ty(attr: str) -> str:
-    # stage0 cpp-final:src/lower/method/method_native.cpp：Task/Future 的 done/cancel/cancelled
-    # 都是 call_runtime(fn, bool, {recv})（本子集只建模这三个方法，其余 fail-closed）。
+    # Only done/cancel/cancelled are modeled on Task/Future here; others fail closed.
     if attr in ("done", "cancel", "cancelled"):
         return IR_BOOL
     unsup("task/future object has no method '" + attr + "'")
     return ""
 
 
-# ── T-COV 任务/Future 方法面：stage0 lower_method_task/lower_method_future ──
-# 口径（cpp-final:src/lower/method/method_native.cpp；阶段 0 实测 -O0）：
-#   * Task/Future 的 done/cancel/cancelled：call_runtime(fn, bool, {recv})；
-#   * task.result/future.result：CallRt 以 **unknown** 定义 vreg（stage0 def(t_unknown)），
-#     元素类型是堆 → push_temp（borrowed），unknown → push_temp_unknown，标量不压栈；
-#   * task.exception/future.exception：call_runtime(fn, "Exception | None", {recv})，
-#     结果恒为堆 → push_temp；
-#   * Future.set_result(v)：先求值 v（不 coerce），堆/unknown 值 rc_inc(-unknown)，
-#     再 call.void pa_future_set_result(recv, v)，返回 const.none；
-#   * Future.set_exception(v)：异常对象走 _value；消息串走字符串入口；
-#   * Future.add_done_callback(cb)：cb 先 rc_inc(-unknown)，再
-#     call.void pa_future_add_callback(recv, cb)，返回 const.none。
+# Task/Future methods: result defines unknown vreg and pushes temp stack only for
+# heap/unknown; exception returns 'Exception | None' on temp stack; Future setters
+# retain heap/unknown arguments.
 def tf_attr_ok(attr: str, is_task: bool) -> bool:
-    # Future 的写操作不允许用于 Task，不能用方法表的位置判定。
+    # Future write methods are disallowed on Task regardless of method-table slot.
     if attr in ("done", "cancel", "cancelled", "result", "exception"):
         return True
     return not is_task and attr in ("set_result", "set_exception", "add_done_callback")
 
 def tf_exc_value_ty(scope_ctx: PyImportContext, t: str) -> bool:
-    # 内建异常（ValueError 等）和用户异常实例均以异常对象传入。
+    # Both builtin and user exception instances are passed as exception objects.
     if is_exc_name(t):
         return True
     cix: int = cls_find(scope_ctx, t)
@@ -561,9 +521,6 @@ def tf_exc_value_ty(scope_ctx: PyImportContext, t: str) -> bool:
     return False
 
 def tf_attr_ret(m: IrMod, env: Env, n: Node) -> str:
-    # Task/Future 方法调用的静态结果类型（stage0 call_method_async_ 的 elem() 口径）：
-    # done/cancel/cancelled -> bool；result -> 接收者元素类型（裸 task/future → unknown）；
-    # exception -> "Exception | None"；Future 三个写入方法 -> None；非本族返回 ""。
     fk: list[Node] = maybe_grp(n, "func:")
     if len(fk) != 1:
         return ""
@@ -594,7 +551,7 @@ def tf_attr_ret(m: IrMod, env: Env, n: Node) -> str:
     return IR_NONE
 
 def tf_rc_own(m: IrMod, f: IrFn, v: int) -> None:
-    # stage0 的「值面所有权交接」：堆值 rc_inc、unknown 域 rc_inc_unknown、标量不动。
+    # Ownership handoff: heap uses rc_inc, unknown uses rc_inc_unknown, scalars are no-ops.
     vt: str = f.vtypes[v]
     if is_heap(m.imports, vt):
         rc_inc(m, f, v)
@@ -603,7 +560,6 @@ def tf_rc_own(m: IrMod, f: IrFn, v: int) -> None:
 
 def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                            is_task: bool) -> int:
-    # stage0 method.cpp：接收者先求值，再按 attr 走 lower_method_task/future。
     attr: str = fn0.head[11:len(fn0.head) - 1]
     recv_ty: str = expr_type(m, env, fn0.kids[0])
     recv: int = gen_expr(m, f, env, fn0.kids[0])
@@ -625,7 +581,6 @@ def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             rv: int = e_call_rt(m, f, pre + "exception", IR_EXC_OPT, [recv])
             rc_temp_push_borrowed(m, f, rv)
             return rv
-        # stage0：vreg 以 unknown 定义，再按元素类型选临时栈（堆/unknown 才压栈）。
         v: int = e_call_rt(m, f, pre + "result", "unknown", [recv])
         et: str = ty_awaitable_elem(recv_ty)
         if is_heap(m.imports, et):
@@ -662,9 +617,7 @@ def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     unsup("task/future object has no method '" + attr + "'")
     return -1
 
-# ── covasync3：协程帧里的循环水位（stage0 lower_while/lower_for_range_core ──
-# 的 is_generator 分支：不建 rc_mark 水位，改用 cleanup_gen_mark；循环内临时堆值
-# 的清理点因此与普通函数不同）。
+# Coroutines use cleanup_gen_mark instead of rc_mark for loop temporary cleanup.
 def coro_loop_mark_emit(m: IrMod, f: IrFn) -> list[int]:
     if f.is_coro == 1:
         return [0, 0, 0]
@@ -686,7 +639,7 @@ def coro_loop_done(m: IrMod, f: IrFn, mark: list[int], pushes_before: int) -> No
 
 
 def coro_stop_slot(m: IrMod, f: IrFn, stop: int) -> int:
-    # 生成器/协程里 vreg 不跨挂起存活：range 上界必须落槽（stage0 同口径）。
+    # Range upper bound must live in a frame slot because vregs do not cross suspend points.
     if f.is_coro == 1:
         s: int = fn_slot_new(f, IR_INT)
         e_store_slot(m, f, s, stop)
@@ -698,30 +651,17 @@ def coro_stop_load(m: IrMod, f: IrFn, stop: int, slot: int) -> int:
     if slot < 0:
         return stop
     return e_load_slot(m, f, slot, IR_INT)
-# ── T-COV B08：生成器（yield）最小子集 ──────────────────────────────
-# stage0 把「含 yield 的 def」降级成「resume 状态机 + 创建包装」两个函数
-# （cpp-final:src/lower/gen_suspend.cpp compile_suspendable_function，frame_kind=0），
-# 挂起点发 gen.yield（cpp-final:src/lower/gen.cpp emit_yield），创建包装发 gen.new/gen.set。
-# 生成器帧 ABI 与协程同一条（asm 侧 covasync2 已建模），本段只补 lower 侧。
-# 子集边界（其余一律按既有「expr bin Yield」文本 fail-closed，保持 corpus B08 归桶）：
-#   * 仅模块级 def；body 必须含 yield；参数限标量域（int/bool/float/u64/None）且已注解；
-#   * 返回注解必须是 Generator[Y, ...] / Generator[Y]（ann_ty 已解码成 generator[Y]），
-#     Y 限 int/bool/float/None/u64/str；
-#   * body 只允许：yield 表达式语句（挂起值可任意表达式，挂起位置只此一种）、
-#     标量简单表达式语句、单名标量赋值/标注赋值、`return`（无值）、`pass`、if/else；
-#     不含 while/for/yield from（子集外 → yield 处正常 fail-closed）、try/with/raise/
-#     delete/match/嵌套 def/class/global/async；
-#   * 生成器帧槽限标量域（堆帧槽释放口径未建模时 fail-closed）。
+# Generator lowering emits resume + wrapper functions sharing the coroutine frame ABI.
+# Unsupported generator shapes fail closed with the corpus yield diagnostic prefix.
 
 
 def gen_unsup(msg: str) -> None:
-    # 已判定为生成器但形态超出子集：文本前缀保留 corpus_gaps B08 归桶口径。
+    # Preserve the diagnostic prefix for unsupported generator shapes.
     unsup("expr bin Yield (generator subset: " + msg + ")")
 
 
 
 def gen_decl_elem_ty(imports_ctx: PyImportContext, rtx: str) -> str:
-    # generator[Y] -> Y（只认标量/str/None 元素面；非生成器/复杂元素面返回 ""）。
     if len(rtx) < 12:
         return ""
     if not rtx.startswith("generator["):
@@ -737,14 +677,10 @@ def gen_decl_elem_ty(imports_ctx: PyImportContext, rtx: str) -> str:
         return inner
     if async_scalar_ty(inner):
         return inner
-    # 生成器元素也可以是函数值（推导式里的 lambda 合成生成器直接 yield
-    # 闭包；[lambda: ... for ...] 形态）。函数值在帧槽里是堆指针，跨挂起由
-    # 帧注册表持有，与普通堆槽同口径。
+    # Function-value generator elements are heap pointers held by the frame registry.
     if inner.startswith("func("):
         return inner
-    # 生成器元素也可以是容器（dict 推导式合成生成器 yield (k, v) 元组，
-    # 以及内层按 list/set 推导式合成的情形）。元素面仍按 sup_ty_final 收窄，
-    # 不支持的容器元素继续 fail-closed。
+    # Container elements are narrowed by sup_ty_final; unsupported ones fail closed.
     if (ty_is_tuple_ty(inner) == 1 or ty_is_list_ty(inner) == 1 or
             ty_is_dict_ty(inner) or ty_is_set_ty(inner)):
         if sup_ty_final(imports_ctx, inner) == 1:

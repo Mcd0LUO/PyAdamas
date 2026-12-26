@@ -1,6 +1,6 @@
 #!/bin/bash
-# 测试审计（0.867）：找近重复用例、统计规模，给「删/合并哪些」提供依据。
-# 用法：bash tools/test_audit.sh [--hash]     --hash 额外打印内容归一化哈希分布
+# Test audit: find near-duplicate cases and measure scale, as evidence for what to delete/merge.
+# Usage: bash tools/test_audit.sh [--hash]     --hash also prints normalized content hash distribution
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -37,7 +37,7 @@ if [ "${1:-}" = "--hash" ]; then
     tmp=$(mktemp)
     for d in run; do
         for f in tests/$d/*.py; do
-            # 去注释/空行/expect 块后归一化，再哈希
+            # Normalize by stripping comments/blank lines/expect block, then hash
             norm=$(sed -n '/^# --- expect ---$/q;p' "$f" | sed -E 's/#.*$//' | sed 's/[[:space:]]+//g' | grep -v '^$' | sort)
             printf '%s\t%s\n' "$(printf '%s' "$norm" | sha256sum | cut -d' ' -f1)" "$f" >> "$tmp"
         done

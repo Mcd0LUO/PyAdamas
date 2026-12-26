@@ -1,13 +1,17 @@
-# stdlib/sigs/collections.pysig —— collections 模块的声明式签名
+# stdlib/sigs/collections.pysig -- declarative signatures for the collections module.
 #
-# 只声明 deque 原生类的 10 个实例方法。构造器保留在 builtin_sigs.cpp
-# （iterable 默认值 [] 不是 pysig 合法字面量，且 list[unknown] 的静态类型
-# 影响降级：改成 unknown 会多出 pa_disable_unknown_index 调用，asm 不等价）。其余 collections 成员
-# （Counter/OrderedDict/defaultdict 等）仍是原生构造器，保留在 C++。
-"""collections 模块的 native 签名（deque 类）。"""
+# Declares only the native instance methods of the deque class. The constructor
+# stays in the compiler's native signature table (the [] default for iterable is
+# not a legal pysig literal, and the static type list[unknown] changes lowering:
+# switching it to unknown would emit extra pa_disable_unknown_index calls, so the
+# asm would no longer be equivalent). The other collections members
+# (Counter/OrderedDict/defaultdict and friends) remain native constructors
+# declared on the compiler side.
+"""collections native signatures (deque class)."""
 
 class deque:
-    # 返回接收者元素类型（recv->sub[0]），pysig 无法表达，method_call 里保留。
+    # Returns the receiver element type (recv->sub[0]), which pysig cannot
+    # express; kept in the method_call lowering.
     @native("pa_deque_pop")
     def pop(self) -> object: pass
     @native("pa_deque_popleft")

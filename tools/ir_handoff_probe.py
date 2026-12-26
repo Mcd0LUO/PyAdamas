@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
-"""tools/ir_handoff_probe.py —— R67「IR 内存交接」可行性只读测量（数据见 docs/arch/156）。
+"""tools/ir_handoff_probe.py -- read-only feasibility measurement for IR memory handoff (data in docs/arch/156).
 
-口径与结论见 docs/arch/156-r67-ir-handoff.md。本脚本只做测量：
-  * 不修改 src/ / runtime/ / selfhost/ 任何行为代码；插桩只作用于 --work 下由
-    tools/selfhost_splice.py 生成的 L5 副本（与 tools/pa_speed_profile.py 同口径，
-    计时语句只写 stderr，.s/.ir 产物必须与未插桩逐字节相同，脚本内校验）。
-  * 先构建（L5 拼合 + pa_bin / pa_bin_prof）：
-      python3 tools/pa_speed_profile.py build --work /tmp/r67ih --regen
-  * 再测量：
-      python3 tools/ir_handoff_probe.py l5     --work /tmp/r67ih --rounds 2 --dump
-      python3 tools/ir_handoff_probe.py corpus --work /tmp/r67ih --reps 2
+Method and conclusions: docs/arch/156-r67-ir-handoff.md. This script only measures:
+  * Does not modify any behavior code in src/ / runtime/ / selfhost/; instrumentation
+    only touches L5 copies generated under --work by tools/selfhost_splice.py (same
+    method as tools/pa_speed_profile.py; timing statements write only to stderr, and
+    .s/.ir artifacts must be byte-identical to uninstrumented ones, checked in-script).
+  * Build first (L5 splice + pa_bin / pa_bin_prof):
+      python3 tools/pa_speed_profile.py build --work /tmp/irhandoff --regen
+  * Then measure:
+      python3 tools/ir_handoff_probe.py l5     --work /tmp/irhandoff --rounds 2 --dump
+      python3 tools/ir_handoff_probe.py corpus --work /tmp/irhandoff --reps 2
 
-子命令：
-  l5      L5 自编译（pa_bin canonical L5_full.py）逐相分布：plain 墙钟 / 插桩相分布
-          （read/frontend/lower/irwrite/irparse/asmmeta/analyze/emit/join/write），
-          plain 与 prof 交错多轮取 min；--dump 追加「dump_ir 文本装配」与「irparse 中
-          逐指令解析」计时变体（收益分解用）。
-  corpus  572 个 tests/compiler/asm_cases 的语料级相分布（委托 pa_speed_profile.py）。
-  all     l5 + corpus。
+Subcommands:
+  l5      L5 self-compile (pa_bin canonical L5_full.py) per-phase breakdown: plain wall
+          clock / instrumented phase breakdown
+          (read/frontend/lower/irwrite/irparse/asmmeta/analyze/emit/join/write),
+          interleaving plain and prof over rounds taking min; --dump adds "dump_ir text
+          assembly" and "per-instruction parse inside irparse" timing variants (for gain
+          decomposition).
+  corpus  572 tests/compiler/asm_cases corpus-level phase breakdown (delegates to
+          pa_speed_profile.py).
+  all     l5 + corpus.
 
-R69 起 `--handoff` 的默认口径随生产开关翻转：A1 = 不设环境变量的生产默认（交接 + .ir
-落盘），A0 显式 PYADAMAS_IR_HANDOFF=0 回退文本路径，A2 = CANON_IR_TEXT=0 生产形态。
+The default method of `--handoff` follows the production switch: A1 = no env var set,
+the production default (handoff + .ir on disk), A0 explicitly sets PYADAMAS_IR_HANDOFF=0
+to fall back to the text path, A2 = CANON_IR_TEXT=0 production form.
 
-退出码：0 = 测量完成且产物一致；1 = 产物不一致/插桩锚点失配；2 = 环境/参数错误。
+Exit code: 0 = measurement completed with matching artifacts; 1 = artifact mismatch /
+instrumentation anchor mismatch; 2 = environment/argument error.
 """
 import argparse
 import glob
@@ -44,11 +50,9 @@ import prodbin_pipeline as pp  # noqa: E402
 PROF_KEYS = ("read_us", "frontend_us", "lower_us", "irwrite_us", "irparse_us",
              "asmmeta_us", "asmanalyze_us", "emitmod_us", "joincat_us", "asmwrite_us")
 
-# 在 L5_prof.py（已含 10 相计时）上追加两组纯计时插桩；每个锚点必须恰好命中 1 次。
+# Add timing probes to L5_prof.py; each anchor must match exactly once.
 DUMP_PATCHES = [
-    # 关键：L5 拼合件里 `import time` 在 pc 段（lower 段文本之后）；pa canonical 对
-    # 「先用后 import」的模块级名字会生成 dynamic 调用 → 运行期 invalid receiver。
-    # 这里把 import time 提到全文件最前（幂等），dump/instparse 计时才可运行。
+    # Hoist import time to the top (idempotent) so canonical mode resolves it before any lower-section call.
     ("# selfhost/lexer.py -- pyadamas lexer in pa (self-hosting P1 step 1).\n",
      "import time\n\n"
      "# selfhost/lexer.py -- pyadamas lexer in pa (self-hosting P1 step 1).\n"),
@@ -84,8 +88,7 @@ def md5_file(path):
 
 def clean_env(extra=None):
     env = pp.clean_env()
-    # 本探针的逐相/产物测量需要 .ir（A1 契约形态）；交接 A/B 用下面的
-    # handoff_env()（不带本默认，按变体显式设置）。
+    # Require .ir output for per-phase measurements; handoff_env() sets per-variant env explicitly.
     env["CANON_IR_TEXT"] = "1"
     if extra:
         env.update(extra)
@@ -93,7 +96,7 @@ def clean_env(extra=None):
 
 
 def run_timed(cmd, env, errpath):
-    """跑一次，返回 (墙钟 ms, rc, stderr 文本)；stdout 丢弃。"""
+    """Run once and return (wall ms, rc, stderr text); stdout is discarded."""
     t0 = time.perf_counter()
     with open(errpath, "wb") as ef:
         p = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=ef)
@@ -104,7 +107,7 @@ def run_timed(cmd, env, errpath):
 
 
 def parse_prof(err):
-    """从插桩 stderr 取 `prof k_us=v ...` 行（与 pa_speed_profile.PROF_RE 同口径）。"""
+    """Extract the `prof k_us=v ...` line from instrumented stderr (same as pa_speed_profile.PROF_RE)."""
     for line in err.splitlines():
         if line.startswith("prof "):
             out = {}
@@ -128,7 +131,7 @@ def phase_row(plain_ms, prof_ms, prof_err):
 
 
 def build_dump_variant(wp, stage0):
-    """L5_prof.py + dump/逐指令解析计时 → L5_dupprof.py → pa_bin_dupprof。"""
+    """L5_prof.py + dump/per-instruction parse timing -> L5_dupprof.py -> pa_bin_dupprof."""
     src = os.path.join(wp["amal"], "L5_prof.py")
     dst = os.path.join(wp["amal"], "L5_dupprof.py")
     out = os.path.join(wp["bin"], "pa_bin_dupprof")
@@ -154,7 +157,7 @@ def build_dump_variant(wp, stage0):
 
 
 def measure_dump_variant(wp, stage0, l5, env):
-    """构建并运行 dump/逐指令解析计时变体，返回带计时字段的 dict。"""
+    """Build and run the dump/per-instruction parse timing variant; returns a dict with timing fields."""
     dv = build_dump_variant(wp, stage0)
     d = os.path.join(wp["tmp"], "l5")
     os.makedirs(d, exist_ok=True)
@@ -182,15 +185,11 @@ def measure_dump_variant(wp, stage0, l5, env):
     return dv
 
 
-# ── IR 内存交接 A/B（docs/arch/156 §4.2/§4.4/§6.6）────────────────────
-# 默认口径（A2 已翻默认）：
-# A0 = 回退（PYADAMAS_IR_HANDOFF=0：文本路径 + .ir 落盘）；
-# A1 = 交接 + .ir 落盘（CANON_IR_TEXT=1，旧默认形态）；
-# A2 = 不设环境变量 = 生产默认（交接 + 不落 .ir：省 dump_ir 文本装配 + .ir 写盘 + 文本层）。
+# Variants: A0=text path + .ir, A1=handoff + .ir, A2=default env (handoff, no .ir).
 HANDOFF_VARIANTS = (
     ("A0", {"PYADAMAS_IR_HANDOFF": "0", "CANON_IR_TEXT": "1"}),
     ("A1", {"CANON_IR_TEXT": "1"}),
-    ("A2", {}),  # 默认路径：不得显式设开关（clean_env 已清 PYADAMAS_*，此处是空覆盖）
+    ("A2", {}),  # default path: keep clean_env unmodified
 )
 
 
@@ -431,7 +430,7 @@ def cmd_l5(args):
 
 
 def cmd_dump_only(args):
-    """只（重新）测 dump 变体并合并进已有 l5_handoff.json（锚点修正后重跑用）。"""
+    """Only (re)measure the dump variant and merge into existing l5_handoff.json (for rerun after anchor fix)."""
     wp = pp.work_paths(args.work)
     pp.ensure_dirs(wp)
     l5 = args.l5 or wp["l5"]

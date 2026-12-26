@@ -1,5 +1,6 @@
-# shutil C 绑定：stat/utime/symlink/readlink（os 原生面没有这些）。
-# 错误归一化成负码（见 shutil_glue.c），Python 侧映射异常类型。
+# shutil C binding: stat/utime/symlink/readlink (missing from the native os surface).
+# Errors are normalized into negative codes (see shutil_glue.c); the Python side
+# maps them to exception types.
 cmodule("_shutilc")
 link("shutil_glue.c")
 

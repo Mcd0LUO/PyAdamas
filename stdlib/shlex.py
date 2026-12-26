@@ -1,19 +1,22 @@
-"""shlex —— 简单词法切分（posix 模式子集，纯 pyadamas 源码）。
+"""Shell-like lexical splitting (posix subset).
 
-实现 split(s, comments=False, posix=True) / quote(s) / join(parts)：
-- split(s)：空白分隔；单引号内所有字符（含反斜杠）按字面；双引号内
-  反斜杠只对双引号和反斜杠自身转义；引号外的反斜杠转义下一个字符；未闭合引号
-  抛 ValueError("No closing quotation")；反斜杠结尾抛
-  ValueError("No escaped character")。注释/分隔符 raw 字符串按普通字符
-  处理（posix 模式注释符默认关闭）。
-- quote(s)：CPython shlex.quote 的字节级规则（安全字符集
-  [A-Za-z0-9_@%+=:,./-] 不引用；其余用单引号包住，内部单引号写成
-  '"'"'）。
-- join(parts)：" ".join(quote(p) for p in parts)；round-trip 满足
-  split(join(parts)) == parts。
+Implements split(s, comments=False, posix=True) / quote(s) / join(parts):
+- split(s): whitespace separates words; inside single quotes every character
+  (including the backslash) is literal; inside double quotes a backslash only
+  escapes a double quote or another backslash; outside quotes a backslash escapes
+  the next character. An unterminated quote raises
+  ValueError("No closing quotation") and a trailing backslash raises
+  ValueError("No escaped character"). Comment and separator raw strings are
+  treated as ordinary characters (the posix comment character is off by default).
+- quote(s): CPython shlex.quote's byte-level rule (the safe set
+  [A-Za-z0-9_@%+=:,./-] is returned unquoted; anything else is wrapped in single
+  quotes with an embedded single quote written as '"'"').
+- join(parts): " ".join(quote(p) for p in parts), so split(join(parts)) == parts
+  round-trips.
 
-只支持 str 输入，没有 shlex 类 / punctuation_chars；posix=False 保留引号
-与反斜杠字面（与 CPython 同），comments=True 识别行内 # 注释。
+Only str input is supported, and there is no shlex class / punctuation_chars.
+posix=False keeps quotes and backslashes literally (as in CPython) and
+comments=True recognizes an inline # comment.
 """
 
 
@@ -29,10 +32,10 @@ def _is_safe(c: str) -> bool:
 
 
 def quote(s: str) -> str:
-    """按 CPython shlex.quote 的规则给单个词加 shell 引号。
+    """Quote a single word for the shell using CPython shlex.quote's rules.
 
-    缓冲用 list[str] + join：原先逐字符 `out = out + s[i]` 是 O(n) 次分配
-    的二次曲线（n=100k 时约 0.19s）。
+    Output accumulates in a list[str] joined once; appending character by
+    character was a quadratic curve with a fresh allocation per byte.
     """
     if s == "":
         return "''"
@@ -51,7 +54,8 @@ def quote(s: str) -> str:
     while i < n:
         c: str = s[i]
         if c == "'":
-            # CPython 的写法是 '"'"，即 单引号-双引号-单引号-双引号-单引号。
+            # Same bytes as CPython's '"'"' idiom: close the quote, emit an
+            # escaped quote, reopen.
             parts.append("'" + chr(34) + "'" + chr(34) + "'")
         else:
             parts.append(c)
@@ -61,9 +65,10 @@ def quote(s: str) -> str:
 
 
 def join(parts: list[str]) -> str:
-    """把词列表拼成可用 split 还原的 shell 命令行字符串。
+    """Join words into a shell command line that split() can restore.
 
-    缓冲用 list[str] + join（逐次 `out = out + ...` 是二次曲线）。
+    Output accumulates in a list[str] joined once (repeated string concatenation
+    is quadratic).
     """
     out: list[str] = []
     i: int = 0
@@ -77,10 +82,11 @@ def join(parts: list[str]) -> str:
 
 
 def split(s: str, comments: bool = False, posix: bool = True) -> list[str]:
-    """按 posix shell 词法切分字符串，返回词列表。
+    """Split a string with posix shell lexical rules and return the word list.
 
-    comments=True 时引号外的 '#'（含词中）起到行尾注释；posix=False 保留
-    引号与反斜杠字面（此时不展开引号/转义，只按空白分词）。
+    With comments=True an unquoted '#' (including mid-word) starts a comment that
+    runs to the end of the line; with posix=False quotes and backslashes are kept
+    literally (no expansion or escaping, only whitespace splitting).
     """
     words: list[str] = []
     buf: list[str] = []

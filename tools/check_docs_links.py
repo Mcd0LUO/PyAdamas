@@ -16,7 +16,7 @@ FENCE = re.compile(r'```.*?```', re.S)
 INLINE = re.compile(r'`[^`\n]*`')
 
 def strip_code(text: str) -> str:
-    # 用等长空白替换，保持行号不变
+    # Replace with equal-length spaces to preserve line numbers.
     def blank(m):
         return re.sub(r'[^\n]', ' ', m.group(0))
     text = FENCE.sub(blank, text)
@@ -26,7 +26,7 @@ def main() -> int:
     bad = []
     total = 0
     for dirpath, dirnames, files in os.walk(DOCS):
-        # docs/archive/ 是冻结的历史归档，其中的失效链接是历史事实，不再修。
+        # docs/archive/ is frozen; do not fix stale links there.
         if os.path.basename(dirpath) == 'archive':
             dirnames[:] = []
             continue
@@ -44,8 +44,7 @@ def main() -> int:
                 target = target.split('#', 1)[0]
                 if not target:
                     continue
-                # 裸词（无扩展名、无路径分隔符）几乎都是正文里的伪代码，例如
-                # 「list[int](pyobj)」，不是链接。
+                # Bare words without extensions or path separators are usually inline prose/pseudocode, not links.
                 if '.' not in target and '/' not in target:
                     continue
                 total += 1

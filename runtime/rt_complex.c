@@ -1,7 +1,5 @@
-// rt_complex.c —— 复数运算与打印
 #include "rt_internal.h"
 
-/* ── 复数 ─────────────────────────────────────────────────────── */
 
 PyAdamasComplex* pa_complex_new(double re, double im) {
     PyAdamasComplex* c = (PyAdamasComplex*)rc_alloc((int64_t)sizeof(PyAdamasComplex), NULL, NULL,
@@ -36,7 +34,6 @@ PyAdamasComplex* pa_complex_neg(PyAdamasComplex* a) {
     return pa_complex_new(-a->re, -a->im);
 }
 
-/* complex 访问器（0.534）：re/im 是两个 double；conjugate 造新对象。 */
 double pa_complex_real(PyAdamasComplex* a) { return a ? a->re : 0.0; }
 double pa_complex_imag(PyAdamasComplex* a) { return a ? a->im : 0.0; }
 PyAdamasComplex* pa_complex_conj(PyAdamasComplex* a) {
@@ -52,8 +49,7 @@ int64_t pa_complex_eq(PyAdamasComplex* a, PyAdamasComplex* b) {
 int64_t pa_complex_truth(PyAdamasComplex* a) { return a->re != 0.0 || a->im != 0.0; }
 
 static void complex_part(char* buf, size_t n, double v) {
-    /* 负零先按符号位拦下：v == 0.0 时整数化会把它写成 "0"，丢掉 '-'；
-       CPython 的 repr(complex(-0.0, -0.0)) 是 "(-0-0j)"。 */
+    /* Catch -0.0 via signbit before integer formatting drops the minus sign. */
     if (v == 0.0 && signbit(v)) {
         snprintf(buf, n, "-0");
         return;
@@ -68,8 +64,7 @@ PyAdamasStr* pa_complex_str(PyAdamasComplex* a) {
     char re[64], im[64], buf[160];
     complex_part(re, sizeof re, a->re);
     complex_part(im, sizeof im, a->im);
-    /* 实部省略的条件是 +0.0（CPython：-0.0 要显示 "(-0+...j)"）；虚部
-       的符号按符号位取，-0.0 也要显示 "-0"，nan 不计符号位。 */
+    /* Omit real part only for +0.0 (CPython prints -0.0); take imaginary sign via signbit, ignoring NaN. */
     const int im_neg = signbit(a->im) && !isnan(a->im);
     if (a->re == 0.0 && !signbit(a->re)) {
         snprintf(buf, sizeof buf, "%sj", im);

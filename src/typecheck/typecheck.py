@@ -1,29 +1,24 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：typecheck.py —— 类型模型与顶层助手（一）。
-# 顺序契约：typecheck.py → tc_helpers.py → tc_decl.py → tc_stmt.py → tc_expr.py → tc_methods.py → tc_main.py
-# ── R43-SPLIT-HEADER 结束 ──
-# selfhost/typecheck.py —— 自举类型检查第一步（pa）
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Subset typechecker operating on bare AST from parser.py.
 #
-# 输入：parser.py 的裸 AST（不做 desugar / 不做 dataclass 展开）；
-# 输出：与 stage0 `build/lead/pyadamas check` 对齐的 pass/fail 口径：
-#   通过  → stdout 打印 ok，退出码 0
-#   错误  → stderr 打印 "<path>:<line>:1: error: <msg>" + "1 error"，退出码 1
-#   解析失败（我们的 parser 不支持/语法错）→ 退出码 1（stage0 check 同样非 0）。
+# Exit status: 0 with "ok" on stdout, or 1 on type/parse error
+# (stderr: "<path>:<line>:1: error: <msg>" + "1 error").
 #
-# 子集范围（显式标注 + 局部单态推断）：int/bool/str/float/bytes/none/list/dict/tuple/set/range/file；
-# 标注函数调用（位置/关键字/仅位置/kwonly/默认值/参数类型）、二元/一元/比较、if/while/for、
-# 赋值/annassign/augassign/del/return、list/dict 字面量与下标、内建 print/len/range/int 等、
-# 内建标量/容器方法表、缺失 return 分析、undefined name。
-# 遇到无法建模的语义（class 方法体、with-as、lambda、推导式、装饰器、cimport/struct、
-# 泛型/定宽类型、cimport 等）一律「保守放行」（返回 unknown、不检查），保证正例不误报。
+# Covers explicit annotations and local monomorphic inference for
+# int/bool/str/float/bytes/none/list/dict/tuple/set/range/file, calls, ops,
+# control flow, assignments, builtins, container methods, missing-return, and undefined names.
+# Unmodeled constructs (class bodies, with-as, lambda, comprehensions, decorators,
+# cimport/struct, generics, fixed-width types) degrade conservatively to unknown.
 #
-# 用法: typecheck.py <file.py>
+# Usage: typecheck.py <file.py>
 
 import sys
 from parser import Lexer, Parser, Node, Group, Tok, ArgRec
 
 
 class Ty:
+    """Type-checker type representation covering primitives, literals, classes, and containers."""
+
     k: str
     elems: list[Ty]
     locked: int
@@ -179,8 +174,8 @@ def assignable(dst: Ty, src: Ty) -> int:
                 return 1
         return 0
     if src.k == 'int' and src.lit_s != '':
-        # 超出 int64 的字面量（但仍 <= u64）：只有 big/u64 上下文能消费它；
-        # 定宽整数做区间判定；其余上下文（int/float/容器/...）都报 too large。
+        # Literals in (int64, u64] are valid only in big/u64 contexts or in-range fixed-width
+        # annotations; all other contexts report too large.
         if dst.k == 'unknown' or dst.k == 'big' or dst.k == 'u64':
             return 1
         if dst.k == 'f32' or dst.k == 'f64':
@@ -237,12 +232,12 @@ def assignable(dst: Ty, src: Ty) -> int:
                     if src.lit >= fixed_low(dst.k) and src.lit <= fixed_high(dst.k):
                         return 1
                     return 0
-                # 大整数字面量（>18 位）不解析数值，交给 stage0；保守放行。
+                # Do not parse huge integer literals (>18 digits); treat conservatively.
                 return 1
             return 0
         return 0
     if is_ext_kind(src.k):
-        # 定宽/大整数 → 普通 int/float：保守放行（std 转换由 stage0 检查）。
+        # Allow fixed-width/big to int/float conversions conservatively.
         if dst.k == 'int' or dst.k == 'float' or dst.k == 'big':
             return 1
         return 0
@@ -310,8 +305,7 @@ def is_num_kind(k: str) -> bool:
 
 
 def ty_has_hole(t: Ty) -> int:
-    # 标注里的「裸容器洞」近似：容器元素为 unknown（stage0 的 fresh_hole 在自举
-    # 侧不可区分，这里按 unknown 元素过近似；仅用于 return 的 float 存储检查）。
+    # Approximate bare container holes as unknown elements for return float-storage checks.
     if t.k == 'list' or t.k == 'set':
         if len(t.elems) == 0:
             return 0
@@ -341,8 +335,8 @@ def ty_has_hole(t: Ty) -> int:
     return 0
 
 def ret_slot_mismatch(want: Ty, got: Ty, depth: int) -> int:
-    # stage0 return_slot_mismatch 的对应：嵌套槽位（depth>0）里 float 与非 float
-    # 不能互转（int 字面量进 float 存储槽会把整型位模式当 double 读）。
+    # Reject float/non-float mismatches in nested return slots (depth > 0),
+    # where an int literal would be reinterpreted as a double bit pattern.
     if depth > 6 or want.k == 'unknown' or got.k == 'unknown':
         return 0
     if depth > 0:
@@ -382,12 +376,12 @@ def is_int_kind(k: str) -> bool:
 
 
 def is_ext_kind(k: str) -> bool:
-    # 定宽数和大整数的算术由下游检查。
+    # Fixed-width and big-integer arithmetic is checked downstream.
     return k in ('big', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64')
 
 
 def is_duck(k: str) -> bool:
-    # 这些类型可能自定义运算协议，不能按内置标量拒绝。
+    # These types may define custom operator protocols; do not reject as builtins.
     return k in ('class', 'classobj', 'struct', 'exc', 'cfunc', 'cmod', 'gen')
 
 
@@ -407,7 +401,7 @@ def strip_zeros(s: str) -> str:
 
 
 def cmp_dec(a: str, b: str) -> int:
-    # 非负十进制数字串比较：返回 -1/0/1。
+    # Compare non-negative decimal digit strings; return -1, 0, or 1.
     aa: str = strip_zeros(a)
     bb: str = strip_zeros(b)
     if len(aa) < len(bb):
@@ -427,7 +421,7 @@ def cmp_dec(a: str, b: str) -> int:
 
 
 def lit_in_range(digits: str, k: str) -> int:
-    # 字面量（十进制数字串）是否落在定宽整数类型的取值范围内。
+    # Return whether a decimal digit string falls within a fixed-width integer range.
     if k == 'u8':
         return cmp_dec(digits, '255')
     if k == 'u16':
@@ -568,8 +562,7 @@ class FuncSig:
         self.pos_names = []
         self.pos_tys = []
         self.pos_defs = []
-        # 默认值字面量是否为 float（stage0 的 default_lit float 证据；
-        # 用于未标注形参推断与 override float 槽检查）。
+        # True when a default literal is float (used for param inference and override slot checks).
         self.pos_deff = []
         self.posonly = 0
         self.kw_names = []
@@ -600,7 +593,7 @@ def ann_ty(n: Node) -> Ty:
             if nm == 'bytes':
                 return Ty('bytes')
             if nm == 'file':
-                # 内建文件类型（stage0 的 file）：open() 返回、file 形参标注。
+                # Builtin file type returned by open() and accepted in file annotations.
                 return Ty('file')
             if nm == 'list':
                 return t_ann(t_list(t_unknown()))
@@ -679,9 +672,8 @@ def ann_ty(n: Node) -> Ty:
     return t_unknown()
 
 
-# ────────── match 模式解析（parser 记录的 case 模式 token 文本 → 轻量模式树） ──────────
-# parser.parse_match 把每个 case 的模式 token 文本用空格连接存进 Node.patterns；
-# 这里重新 lex 后做模式语义检查（__match_args__/OR 绑定名/映射重复键）。dump 不读这些字段。
+# Match pattern parser: re-lexes raw case pattern tokens from Node.patterns
+# to check __match_args__, OR bindings, and duplicate mapping keys (not dumped).
 
 class Pat:
     kind: str
@@ -967,12 +959,12 @@ def str_list_idx(items: list[str], s: str) -> int:
             return i
     return -1
 
-# ──────────未标注形参/返回的单态推断（stage0 infer 的最小子集） ──────────
-# 规则与 stage0 对齐：未标注形参按调用点实参字面量回填（单态）；同一形参同时出现
-# float 与非 float 证据时报错（float 槽与整型槽 ABI 不同，不能混用）。省略实参时
-# 默认字面量也是证据；None 默认值记 omitted_none，之后出现 float 实参报同一错误。
-# 未标注返回类型只在「所有调用点实参都是字面量 + 函数体返回表达式可静态定型 +
-# 最后一条语句必然终止」时回填，保证不引入新的误报。
+# Monomorphic inference for unannotated params and returns:
+# backfills unannotated params from literal call-site args and rejects mixing float
+# and non-float evidence (float and integer slots have different ABIs); None defaults
+# record omitted_none, conflicting with later float args. Backfills unannotated return
+# types only when all call-site args are literals, body returns are statically typed,
+# and the final statement definitely terminates.
 
 class InferredParam:
     name: str

@@ -1,12 +1,7 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_raise.py —— setjmp1 新增段：lower_stmt.py 尾段按原行序切出（for-dict 降级 +
-# G15 异常处理/raise 降级 → 单文件 <=1200 行硬限）；逻辑不变，纯文本切片。
-# 顺序契约：lower_stmt.py → lower_raise.py → lower_stmt2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def iter_m_param_ty(imports_ctx: PyImportContext, ity: str, name: str, pos: int) -> str:
-    # 方法第 pos 个显式形参（不含 self）的静态类型；未注解/未建模返回 ""。
+    # Static type of the pos-th explicit method param (excluding self); unannotated/unmodeled returns "".
     if ty_is_cls(imports_ctx, ity):
         ci: int = cls_find(imports_ctx, ity)
         mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
@@ -28,9 +23,10 @@ def iter_m_param_ty(imports_ctx: PyImportContext, ity: str, name: str, pos: int)
 
 def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        it: int, it_ty: str, et: str) -> None:
-    # stage0 Lowerer::lower_for_iter_class 的逐句复刻。注意 handler push 这里
-    # **不走** e_push_handler（stage0 直接 call_runtime(HandlerPush) 不置
-    # has_handlers → asm 的 regalloc hazard 判据不生效，逐字节契约要求一致）。
+    # Matches reference behavior line by line. Note handler push here does NOT
+    # go through e_push_handler (a direct pa_handler_push call does not set
+    # has_handlers, so the regalloc hazard rule stays inactive); the byte-exact
+    # IR contract requires this.
     next_try: int = fn_new_block(f, "for.iter.next")
     fetch: int = fn_new_block(f, "for.iter.fetch")
     land: int = fn_new_block(f, "for.iter.land")
@@ -53,12 +49,12 @@ def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     ev: int = e_vcall(m, f, slot, et, [it])
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
     if is_heap(m.imports, et) == 1:
-        # stage0 push_temp（不是 def_heap）：进临时栈但不进 fresh —— 随后
-        # store_global 的 move_fresh 不命中，走 retain（rc_inc）。
+        # push_temp (not def_heap): goes on the temp stack but not fresh, so the
+        # following store_global move_fresh misses and takes the retain path.
         rc_temp_push_borrowed(m, f, ev)
     gen_assign_to(m, f, env, tg, ev, et)
-    # 局部循环变量按元素类型流敏感窄化；全局保持声明的静态类型（stage0
-    # 的全局类型不随循环变量回写：print(全局) 按 unknown 走 pa_print_any）。
+    # Local loop vars narrow flow-sensitively to the element type; globals keep
+    # their declared static type (printing a global goes through pa_print_any as unknown).
     for_target_set_env(m, f, env, tg, et, 1)
     e_jump(m, f, body)
     fn_switch(f, land)
@@ -90,9 +86,9 @@ def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 
 def classic_iter_elem_ty(imports_ctx: PyImportContext, ity: str) -> str:
-    # 仅识别 __iter__ 返回另一个带 __next__ 的类/模块类迭代器。生成器仍由
-    # 既有 user_iter_list_ty/user_iter_to_list_v 处理；其它容器和动态
-    # unknown 不在本专用分支中扩大支持面。
+    # Only recognizes __iter__ returning another class/module-class iterator with
+    # __next__. Generators are still handled by user_iter_list_ty /
+    # user_iter_to_list_v; other containers and dynamic unknown are not widened here.
     if not (ty_is_cls(imports_ctx, ity) or pymodcls_is_ty(imports_ctx, ity)):
         return ""
     if not iter_m_total(imports_ctx, ity, "__iter__", 0):
@@ -119,8 +115,8 @@ def user_class_iter_to_list(m: IrMod, f: IrFn, env: Env, arg: Node,
 
 def user_class_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str,
                               it_ty: str) -> int:
-    # 与 gen_for_iter_class 使用同一套 __next__/StopIteration 异常边，但把
-    # 循环体换成 list.append。迭代器返回值和每个元素都经临时槽持有。
+    # Same __next__/StopIteration exception edges as gen_for_iter_class, but the
+    # loop body is list.append. Iterator result and each element are held in temp slots.
     et: str = iter_m_ret(m.imports, it_ty, "__next__")
     if et == "":
         et = "unknown"
@@ -192,8 +188,9 @@ def user_class_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str,
 
 def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        iter_n: Node, ity: str) -> None:
-    # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →
-    # 调 __iter__（heap 返回进临时栈）→ 返回类型含 __next__ 时走经典协议。
+    # Class iterable: evaluate the sequence + hold a ref for the loop, call
+    # __iter__ (heap result goes on the temp stack), then use the classic
+    # protocol when the result type has __next__.
     if not iter_m_total(m.imports, ity, "__iter__", 0):
         unsup("for iterable type " + ity + " (no usable __iter__)")
     m.cur_line = n.line
@@ -207,7 +204,7 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     if is_heap(m.imports, it_ty) == 1:
         rc_temp_push(m, f, it)
     elif it_ty == "unknown":
-        # stage0 dunder_call 的 def_heap：unknown 返回走保守 RcTempUnknown。
+        # def_heap: an unknown return uses the conservative RcTempUnknown path.
         rc_temp_push_unknown(m, f, it)
     if ty_is_cls(m.imports, it_ty) or pymodcls_is_ty(m.imports, it_ty):
         if iter_m_total(m.imports, it_ty, "__next__", 0):
@@ -218,34 +215,34 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                     et = tt
             gen_for_iter_class(m, f, env, n, tg, it, it_ty, et)
             return
-    # cover1：__iter__ 返回 generator/list/str/bytes/tuple/unknown 的续接
-    # 路径（stage0 lower_for_seq 在 dunder 之后按返回类型继续；dict/set 仍未建模）。
+    # Continuation when __iter__ returns generator/list/str/bytes/tuple/unknown
+    # (dispatch continues by return type; dict/set are still unmodeled).
     gen_for_iter_cont(m, f, env, n, tg, it, it_ty)
 def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
                 kind: int) -> None:
-    # heapval：stage0 lower_for_seq 的逐字节复刻（序列求值 + 循环期持有一份
-    # 引用）。循环体公共后缀见 lower_for_cls.gen_for_seq_iter（cover1 抽出，
-    # 供「类 __iter__ 返回内建容器」的续接路径共用；两条路径的后缀 IR 完全同形）。
+    # Byte-exact match of the reference sequence loop: evaluate the sequence and
+    # hold a ref for the loop. The shared loop suffix is gen_for_seq_iter (shared
+    # with the class __iter__ returning a builtin container path; same suffix IR).
     ity: str = expr_type(m, env, iter_n)
     ety: str = for_seq_elem_ty(m.imports, ity, kind)
     m.cur_line = n.line
     it: int = gen_expr(m, f, env, iter_n)
     if fresh_take(f, it) == 0:
-        # 借用序列补一份引用交给临时栈（循环期间持有，语句边界 cleanup 释放）；
-        # 新分配的值已经在临时栈上，无需再补。
+        # A borrowed sequence gets an extra ref on the temp stack (held during
+        # the loop, released at statement cleanup); a fresh value is already there.
         rc_inc(m, f, it)
         e_call_rt_void(m, f, "pa_rc_temp", [it])
         f.rc_pushes += 1
     gen_for_seq_iter(m, f, env, n, tg, it, ity, kind, ety)
 
 def e_end_unreachable(m: IrMod, f: IrFn) -> None:
-    # stage0 end_unreachable：raise 之后开一个无终结指令的死块（块名 unreachable）。
+    # After a raise, open a dead block with no terminator (block name unreachable).
     fn_switch(f, fn_new_block(f, "unreachable"))
 
 
 def e_raise_runtime(m: IrMod, f: IrFn, msg: str) -> None:
-    # stage0 raise_rt(Raise)：pa_raise(const str "RuntimeError", const str msg)；
-    # 零开销 try 保护区内映射成 _Unwind 版 pa_eh_raise（raise_rt 的 zc 口径）。
+    # pa_raise(const str "RuntimeError", const str msg); inside a zero-cost try
+    # protected region this maps to the _Unwind variant pa_eh_raise.
     t: int = e_const_str(m, f, intern_str(m, "RuntimeError"))
     mv: int = e_const_str(m, f, intern_str(m, msg))
     if f.zc_depth > 0:
@@ -255,9 +252,9 @@ def e_raise_runtime(m: IrMod, f: IrFn, msg: str) -> None:
 
 
 def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
-    # heapval：stage0 lower_for_seq 的 dict 形态（按键插入序迭代 key）。
-    # 条件块里先查「大小变化 → RuntimeError」，再查「key 集合变化 → RuntimeError」
-    # （pa_dict_version 版本槽），之后才是 i < len 的下标循环；key_at 返回借用。
+    # Dict iteration (keys in insertion order). The condition block first checks
+    # size change -> RuntimeError, then key-set change -> RuntimeError (via the
+    # pa_dict_version slot), then the i < len index loop; key_at returns a borrow.
     ity: str = expr_type(m, env, iter_n)
     kty: str = m.semantic.types.dict_key(ity)
     if kty == "":
@@ -281,7 +278,7 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
         orelse = fn_new_block(f, "for.else")
     loop_mark: list[int] = rc_mark_emit(m, f)
     pushes_before_loop: int = f.rc_pushes
-    # 版本槽：入口处记一次 pa_dict_version（循环内变 key 集合 → RuntimeError）。
+    # Version slot: record pa_dict_version at entry (key set change in loop -> RuntimeError).
     ver: int = fn_slot_new(f, IR_INT)
     ver0: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [it])
     e_store_slot(m, f, ver, ver0)
@@ -351,10 +348,10 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
         rc_mark_erase(f, loop_mark)
 
 
-# ── G15：异常处理（raise / try-except-finally，零开销表驱动路径）───────────
-# 与 stage0 cpp-final:src/lower/exc.cpp 的 lower_try_zero_cost 逐句对齐：保护区标记
-# eh.begin/eh.end/eh.landing.pad、临时水位清理、异常分发链与 landing pad 里
-# 的 finally 内联，全部按同一顺序发 IR。
+# Exception handling (raise / try-except-finally, zero-cost table-driven path).
+# Same IR order as the reference: protected-region markers
+# eh.begin/eh.end/eh.landing.pad, temp water-mark cleanup, exception dispatch
+# chain, and inline finally in the landing pad.
 
 
 def has_group(n: Node, label: str) -> int:
@@ -367,8 +364,8 @@ def has_group(n: Node, label: str) -> int:
 
 
 def end_unreachable(f: IrFn) -> None:
-    # stage0 end_unreachable：noreturn 调用之后建一个死块占位（当前块已
-    # 终止，Jump 会被丢弃），后续 switch_to 用它当落点。
+    # After a noreturn call, create a dead placeholder block (the current block is
+    # already terminated, so the Jump is dropped); later switch_to lands there.
     fn_new_block(f, "unreachable")
 
 
@@ -424,12 +421,13 @@ def emit_with_cleanup(m: IrMod, f: IrFn, entry: CleanupEntry) -> None:
 
 
 def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
-    # stage0 stmt_with.cpp emit_cleanup_exits：内到外，只发射不改编译期栈。
+    # Inner to outer: emit only, do not mutate the compile-time stack.
     for i in range(len(f.cleanups) - 1, down_to - 1, -1):
         entry: CleanupEntry = f.cleanups[i]
         if entry.kind == "done":
-            # ExcDone：绑定槽先清掉（独立持有引用）；可挂起 finally 的异常入口
-            # 还带 pending 标志（早退时要重抛）。
+            # ExcDone: clear the binding slot first (it holds its own ref); a
+            # suspendable finally exception entry also has a pending flag
+            # (re-raise on early exit).
             b: int = entry.slot
             if b >= 0:
                 exc_shadow_clear(m, f, b)
@@ -463,19 +461,20 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
                 f.cleanups = prior
 
 def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
-    # 模块扁平异常类（except queue.Empty）按异常名匹配（stage0 同口径）。
+    # Module flat exception class (except queue.Empty) matches by exception name.
     en: str = pymodcls_exc_of_node(m, e)
     if en != "":
         s0: int = e_const_str(m, f, intern_str(m, en))
         return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s0])
-    # T-COV B07：模块表里的**内置异常别名**（asyncio.TimeoutError /
-    # CancelledError 是内置异常的同义词，stage0 builtin_sigs.cpp 挂进模块表）；
-    # except mod.Exc 落到同名内置异常的 pa_exc_matches。
+    # Builtin exception aliases in the module table (asyncio.TimeoutError /
+    # CancelledError are synonyms of builtin exceptions); except mod.Exc falls
+    # through to pa_exc_matches with the builtin exception name.
     if is_attribute_expr(e):
         mod1: str = mod_node_module(m.imports, e.kids[0])
         if mod1 == "asyncio" or mod1 == "subprocess":
-            # subprocess.TimeoutExpired/CalledProcessError/SubprocessError 按内建异常名
-            # 匹配；非异常成员（如 subprocess.PIPE）is_exc_name 为假，继续走报错。
+            # subprocess.TimeoutExpired/CalledProcessError/SubprocessError match
+            # by builtin exception name; non-exception members (e.g. subprocess.PIPE)
+            # fail is_exc_name and keep the error path.
             at1: str = e.head[11:len(e.head) - 1]
             if is_exc_name(at1):
                 s1: int = e_const_str(m, f, intern_str(m, at1))
@@ -484,12 +483,13 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
         unsup("except requires a built-in exception name")
     nm: str = head_args(e.head)
     if not is_exc_name(nm):
-        # cover2：平自定义异常类按类名匹配（运行期 pa_exc_register 登记了
-        # 父子名，pa_exc_matches 走名字链）。
+        # Flat custom exception classes match by class name (runtime
+        # pa_exc_register registers parent/child names; pa_exc_matches walks the name chain).
         cix: int = cls_find(m.imports, nm)
         if cix < 0 or m.imports.registry.items[cix].is_exc == 0:
-            # from-import 绑定的**模块异常类**（from urllib.error import
-            # URLError）同样按运行期登记的类原名匹配（富/扁平都算）。
+            # A module exception class bound by from-import (from urllib.error
+            # import URLError) also matches by its runtime-registered original name
+            # (rich or flat).
             men: str = pymodcls_exc_name_of_binding(m.imports, nm)
             if men == "":
                 unsup("except of non-builtin exception " + nm)
@@ -501,8 +501,8 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
 
 
 def gen_exc_match(m: IrMod, f: IrFn, e: Node) -> int:
-    # stage0 lower_exc_match：单类型一次 matches；tuple 逐项 matches 后 bin.or
-    # （首项之前的 acc 是 const bool False）。
+    # Single type: one matches call; tuple: per-item matches then bin.or
+    # (acc starts as const bool False).
     if e.kind == "SEQ" and e.head == "Tuple":
         acc: int = e_const_bool(m, f, 0)
         i: int = 0
@@ -515,9 +515,9 @@ def gen_exc_match(m: IrMod, f: IrFn, e: Node) -> int:
 
 
 def exc_handler_bind_ty(imports_ctx: PyImportContext, ht: Node) -> str:
-    # R-COV：except [as e] 的绑定类型（stage0 typecheck stmt_try.cpp 的
-    # resolve_exc）：富异常类 → 类实例类型；其余（内建/平异常类）→ Exception。
-    # 元组 handler：逐项解析，全部是同一个富异常类时才用它，否则 Exception。
+    # Binding type of except [as e]: rich exception class -> class instance type;
+    # otherwise (builtin/flat exception class) -> Exception. Tuple handler: resolve
+    # each item; use it only when all are the same rich exception class, else Exception.
     if is_name_expr(ht):
         nm: str = head_args(ht.head)
         if is_exc_name(nm):
@@ -548,7 +548,7 @@ def exc_handler_bind_ty(imports_ctx: PyImportContext, ht: Node) -> str:
 
 
 def raise_rt_name(f: IrFn) -> str:
-    # stage0 raise_rt：保护区里用 _Unwind 版（pa_eh_*），否则老 setjmp 版。
+    # Inside a protected region use the _Unwind variant (pa_eh_*), else the setjmp variant.
     if f.zc_depth > 0:
         return "pa_eh_raise_value_from"
     return "pa_raise_value_from"
@@ -556,9 +556,9 @@ def raise_rt_name(f: IrFn) -> str:
 
 def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
                    cause: Node) -> None:
-    # stage0 lower_raise 的扁平异常值分支（内建异常构造 / Exception 变量 /
-    # 平自定义异常实例）：先求异常对象（表达式降级已含 ExcValueNew 口径），
-    # 再求 cause，最后 RaiseValueFrom。
+    # Flat exception value branch (builtin exception construction / Exception
+    # variable / flat custom exception instance): evaluate the exception object
+    # first, then cause, then RaiseValueFrom.
     v0: int = gen_expr(m, f, env, exc)
     cv0: int = 0
     if has_cause == 1:
@@ -569,12 +569,11 @@ def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
 
 
 def gen_exc_value(m: IrMod, f: IrFn, env: Env, n: Node, cname: str) -> int:
-    # cov-exc2：内建异常值构造（非 raise 的表达式位置），复刻 stage0
-    # cpp-final:src/lower/call.cpp 的扁平异常构造口径：
-    #   0 参 → %t = const.str <type>; %z = const.int 0; %v = pa_exc_value_new(t, z)
-    #   1 参 → 实参求值 + convert_to(str) 当 message
-    #   多参 → list[str] 收集（retain_elem kind=1）后 pa_exc_value_new_args
-    # 构造结果是 def_heap（rc_temp + fresh，写槽时 move_fresh take）。
+    # Builtin exception value construction (non-raise expression position):
+    #   0 args -> %t = const.str <type>; %z = const.int 0; %v = pa_exc_value_new(t, z)
+    #   1 arg  -> evaluate arg + convert_to(str) as message
+    #   many   -> collect in list[str] (retain_elem kind=1) then pa_exc_value_new_args
+    # The result is def_heap (rc_temp + fresh; move_fresh take when stored to a slot).
     key: str = cname
     if cls_find(m.imports, cname) >= 0:
         key = exc_local_key(m, cname)
@@ -608,7 +607,7 @@ def gen_exc_value(m: IrMod, f: IrFn, env: Env, n: Node, cname: str) -> int:
 
 
 def raise_msg_bad_ty(scope_ctx: PyImportContext, aty: str) -> bool:
-    # stage0 exc_raise.cpp：消息位实参不能是容器/类/函数（诊断错误而非静默）。
+    # The message argument cannot be a container/class/function (diagnose, do not stay silent).
     if aty.startswith("list[") or aty.startswith("tuple[") or aty.startswith("dict[") or aty.startswith("set["):
         return True
     if aty.startswith("func"):
@@ -618,8 +617,8 @@ def raise_msg_bad_ty(scope_ctx: PyImportContext, aty: str) -> bool:
 
 def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, has_cause: int,
                       cause: Node) -> None:
-    # stage0 lower_raise 的按注册名抛出分支（裸类名 / 直接构造 / 模块属性
-    # 异常名）。先求异常表达式里的消息位实参，再求 cause。
+    # Raise-by-registered-name branch (bare class name / direct construction /
+    # module attribute exception name). Evaluate the message arg first, then cause.
     ename: list[str] = [""]
     msg: int = -1
     if is_name_expr(exc):
@@ -683,8 +682,8 @@ def exc_local_key(m: IrMod, name: str) -> str:
 
 
 def exc_type_name_self(m: IrMod, f: IrFn, nm: str, out: list[str]) -> int:
-    # stage0 exc_type_name 的 Name 分支：内置异常名（未被本地/全局遮蔽）/
-    # 本模块自定义异常类（out = 运行期注册名）。
+    # Name branch: builtin exception name (not shadowed locally/globally) /
+    # custom exception class of this module (out = runtime-registered name).
     if is_exc_name(nm) and fn_slot_find(f, nm) < 0 and gfind(m, nm) < 0:
         out[0] = nm
         return 1
@@ -700,10 +699,10 @@ def exc_type_name_self(m: IrMod, f: IrFn, nm: str, out: list[str]) -> int:
 
 
 def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
-    # stage0 Lowerer::convert_to 的 str 目标可见子集（多参 raise 的实参字符串化）。
-    # 数值源走 convert 指令（asm 侧已复刻 str(int) 内联/浮点分支），异常值走
-    # pa_exc_value_str，big 走 pa_big_str；新堆串进临时栈（str(int) 结果口径 =
-    # def_heap：push_temp + fresh）。
+    # str target subset of convert_to (stringifying args of multi-arg raise).
+    # Numeric sources use the convert instruction, exception values use
+    # pa_exc_value_str, big uses pa_big_str; a new heap string goes on the temp
+    # stack (def_heap: push_temp + fresh).
     if from_ty == IR_STR:
         return v
     if from_ty == IR_EXC or is_exc_name(from_ty):
@@ -729,8 +728,8 @@ def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
 
 def gen_raise_args_multi(m: IrMod, f: IrFn, env: Env, args: list[Node], en: str,
                          has_cause: int, cause: Node) -> None:
-    # stage0 exc_raise.cpp 多位置实参 raise 的逐句复刻（带 cause 时先建扁平
-    # 异常值再 RaiseValueFrom；不带 cause 走 pa_raise_args）。
+    # Multi-positional-arg raise: with cause, build a flat exception value then
+    # RaiseValueFrom; without cause, use pa_raise_args.
     n: int = len(args)
     avail: int = e_call_rt(m, f, "pa_list_new", "list[str]",
                           [e_const_int(m, f, n), e_const_int(m, f, 1)])
@@ -740,7 +739,7 @@ def gen_raise_args_multi(m: IrMod, f: IrFn, env: Env, args: list[Node], en: str,
         aty: str = expr_type(m, env, args[i])
         av: int = gen_expr(m, f, env, args[i])
         sm: int = convert_to_str(m, f, av, aty)
-        # stage0 retain_elem(kind=1)：堆值只补一份引用（**不**走 fresh take）。
+        # retain_elem(kind=1): heap values only get one extra ref (no fresh take).
         rc_inc(m, f, sm)
         k1: int = e_const_int(m, f, 1)
         e_call_rt_void(m, f, "pa_list_append", [avail, sm, k1])

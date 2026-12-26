@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""原生 Windows 共用链接加速层（直调 rust-lld / ld，跳过 gcc 驱动与胶水重编）。
+"""Shared native Windows link acceleration layer (calls rust-lld / ld directly, skipping the gcc driver and glue recompiles).
 
-设计原则：
-- 只作为链接加速包装器；未知参数、缺失库或找不到 rust-lld/ld 时自动回退 gcc。
-- 内容哈希缓存 fastcc.exe 与预编译 stdlib/*_glue.o，同一工具链跨 lane / 跨次运行复用。
-- 不改变编译器语义或测试隔离；调用方通过环境变量 `PYADAMAS_CC` / `PYADAMAS_WIN64_AS`
-  注入，或经 `fastcc_env()` 生成环境变量补丁。
+Design principles:
+- Only a link acceleration wrapper; falls back to gcc on unknown args, missing libs, or no rust-lld/ld.
+- Content-hash cache for fastcc.exe and precompiled stdlib/*_glue.o, reused across lanes and runs on the same toolchain.
+- Does not change compiler semantics or test isolation; callers inject via env vars `PYADAMAS_CC` /
+  `PYADAMAS_WIN64_AS`, or generate env patches via `fastcc_env()`.
 """
 import hashlib
 import os
@@ -263,7 +263,7 @@ _COMMON_WIN_LIBS = frozenset({
     "iphlpapi", "secur32", "crypt32", "bcrypt", "dbghelp", "psapi", "version",
     "shlwapi", "netapi32", "wtsapi32", "rpcrt4", "mpr", "winhttp", "setupapi",
     "odbc32", "userenv", "winspool", "msimg32", "dnsapi",
-    # stdlib 压缩与可选外部依赖：缺少 "z" 会让 zipfile/tarfile/gzip 整批回退 gcc 并重编胶水 C。
+    # stdlib compression and optional external deps: missing "z" makes zipfile/tarfile/gzip fall back to gcc and recompile glue C in bulk.
     "z", "bz2", "lzma", "zstd", "ffi", "gmp", "intl", "ssl", "crypto",
     "curl", "openblas",
 })
@@ -493,9 +493,9 @@ def _build_into(work_root: Path, gcc: str, lld: str | None, glues: list[Path]) -
 
 
 def prepare_fast_cc(work_root: Path | None = None, *, use_cache: bool = True) -> str | None:
-    """返回直调 rust-lld / ld 的 fastcc.exe 路径；不可用或失败时返回 None（调用方回退 gcc）。
+    """Return the path of fastcc.exe that calls rust-lld / ld directly; None when unavailable or on failure (callers fall back to gcc).
 
-    当 work_root 未指定且 use_cache=True 时，结果缓存在内容哈希目录中，跨 lane 与跨次复用。
+    When work_root is unset and use_cache=True, the result is cached in a content-hash directory and reused across lanes and runs.
     """
     if os.name != "nt":
         return None
@@ -522,7 +522,7 @@ def prepare_fast_cc(work_root: Path | None = None, *, use_cache: bool = True) ->
             if exe.is_file() and glue_ok and " " not in str(exe):
                 _PREPARED_CACHE[key] = str(exe)
                 return str(exe)
-            # 路径含空格时退回无缓存或临时目录，避免 src/driver/win.py 的 os.system 拆词。
+            # With spaces in the path, fall back to no-cache or temp dir, avoiding word splitting by os.system in src/driver/win.py.
             target_dir = cache_dir
             if " " in str(target_dir):
                 fallback_root = ROOT / "build" / ".fastcc-cache" / key

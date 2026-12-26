@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-# tools/pc_irfast_check.py —— T-SPEED：pc_irfast.py 快加载/快扫的等价性静态校验
-#
-# 判据（不构建、不调 stage0，纯 Python）：
-#   [1] 合成 IR 文本（覆盖 parse_inst 的全部 op 分支 + 类/全局/字符串/函数头部形态）：
-#       旧 asm.parse_ir 与 irf_load_module 解析出的 Module 逐字段相同（Module/Func/Block/Inst
-#       全部字段：globals/strings/pubs/global_tys/类表/参数/slot 类型/块/指令 13 字段）。
-#   [2] --ir PATH…：对真实 IR 文本（如 /tmp/p427prodspeed/gen/L5_stats.s.ir）做同一逐字段比对，
-#       并给出两边墙钟（--reps 取最小；口径仅供方向判断，绝对数在 pa_bin 上以 pa_speed_profile 为准）。
-#   [3] --src PATH…（缺省 = selfhost/*.py）：旧 asm.parse_ir_source 与 irf_scan_src 的 canonical
-#       路径活字段（names/lines/cls_names）逐项相同。
-# 退出码：0 全等价；1 有差异；2 环境/输入错误。
-#
-# 用法：
-#   python3 tools/pc_irfast_check.py                          # 合成语料 + selfhost 全量源快扫等价
-#   python3 tools/pc_irfast_check.py --ir /tmp/x/L5.s.ir --reps 3
-#   python3 tools/pc_irfast_check.py --src tests/compiler/asm_cases/*.py   # 由 shell 展开
+# Static equivalence checks for pc_irfast.py fast IR loading and source scanning.
+# Usage: python3 tools/pc_irfast_check.py [--ir PATH ...] [--reps N] [--src PATH ...]
+# Exit codes: 0 pass, 1 mismatch, 2 input/environment error.
 from compiler_layout import source_path
 import argparse
 import glob
@@ -30,14 +17,17 @@ NL = chr(10)
 
 
 def load_ns():
-    """把 canonical 编译器按 manifest 拼接顺序整体 exec 进同一命名空间（纯 Python，无 stage0）。
+    """Exec the canonical compiler in manifest splice order into one namespace (pure Python, no reference compiler).
 
-    R68 --from-lower 需要在同一进程内跑**真实 lower**（IrMod 池进程内交接），所以这里用
-    tools/selfhost_manifest.py 的 COMPILER_GROUPS（唯一拼接事实来源）拼出与 stage0 编译的
-    pa 编译器同序源码；去掉尾部 `sys.exit(main())`（CLI 入口不跑）。
-    CPython 语义补丁：pa 内建 len_bytes（UTF-8 字节数）在此给等价实现；f64_bits 见下。
-    注意：CPython 的 bytes.decode() 对非 UTF-8 原始字节会抛错（pa 运行期是字节直通串），
-    这类用例在 --from-lower 下按环境限制计数（见 main 的 cpyskip 统计），不静默通过。
+    The --from-lower path needs to run the real lower in the same process (IrMod pool
+    in-process handoff), so tools/selfhost_manifest.py's COMPILER_GROUPS (the single
+    splice-order source) builds source in the same order as the reference-compiled
+    compiler; the trailing `sys.exit(main())` is removed (CLI entry does not run).
+    CPython semantic patches: pa builtin len_bytes (UTF-8 byte count) gets an equivalent
+    implementation here; f64_bits see below.
+    Note: CPython's bytes.decode() raises on non-UTF-8 raw bytes (the pa runtime passes
+    raw bytes through as str), so such cases are counted under --from-lower as an
+    environment limitation (see cpyskip in main), not silently passed.
     """
     if TOOLS not in sys.path:
         sys.path.insert(0, TOOLS)
@@ -55,8 +45,7 @@ def load_ns():
         return len(s.encode("utf-8", "surrogateescape"))
 
     ns["len_bytes"] = len_bytes_cpython
-    # pa 内建定宽整数转换（cpp-final:src/typecheck/builtin.cpp cast_i8…cast_u64）：CPython 下给
-    # 等价位模式实现；两路（文本直构）吃同一份 lower 结果，故只需自洽、不需与 pa 逐位同。
+    # CPython bit-pattern stand-ins for fixed-width integer casts (shared by both paths under test).
     m64 = (1 << 64) - 1
 
     def _cu(x):
@@ -74,8 +63,7 @@ def load_ns():
     ns["cast_i16"] = lambda x: (int(x) & 0xFFFF) - (1 << 16) if (int(x) & 0x8000) else int(x) & 0xFFFF
     ns["cast_u8"] = lambda x: int(x) & 0xFF
     ns["cast_i8"] = lambda x: (int(x) & 0xFF) - (1 << 8) if (int(x) & 0x80) else int(x) & 0xFF
-    # CPython 上 asm_analysis.f64_bits 对 +0.0 会 1.0/v 除零（pa 运行期返回 inf）；
-    # 校验只关心两解析器一致性，这里用 IEEE-754 位模式替身（同口径喂给两边）。
+    # IEEE-754 bit-pattern stand-in to avoid +0.0 division by zero in asm_analysis.f64_bits under CPython.
     def f64_bits_cpython(txt):
         if txt == "nan":
             return 0x7FF8000000000000
@@ -88,7 +76,7 @@ def load_ns():
     return ns
 
 
-# 合成 IR 文本：覆盖 asm.parse.parse_inst 全部分派分支（op 形式取自 lower 的 dump 面）。
+# Synthetic IR covering all parse_inst dispatch branches.
 SYNTH_IR = NL.join([
     "; globals: 3",
     "global g0 x : int",
@@ -216,7 +204,7 @@ def first_diff(a, b):
 
 
 def read_ir(path):
-    # IR dump 的字符串常量可能含裸 CR：必须 newline="" 原样读（同 asm.read_ir_text）。
+    # Preserve bare CR bytes in IR string constants (matches asm.read_ir_text).
     with open(path, "r", newline="", encoding="utf-8", errors="surrogateescape") as f:
         return f.read()
 
@@ -263,7 +251,7 @@ def cmp_ir_text(ns, label, text, reps, reference=None):
 def cmp_src(ns, label, text):
     old = ns["parse_ir_source"]
     new = ns["irf_scan_src"]
-    # parse_ir_source 吃路径：写到临时文件再调，保证读入字节面与生产一致。
+    # Write to a temp file so parse_ir_source reads the exact same byte representation.
     with tempfile.TemporaryDirectory() as work:
         tmp = os.path.join(work, "source.py")
         with open(tmp, "w", newline="", encoding="utf-8", errors="surrogateescape") as f:
@@ -278,9 +266,8 @@ def cmp_src(ns, label, text):
     return same
 
 
-# ──--from-lower：同源两路 Module 全字段比对 ─────────────────────────────────
 def lower_result(ns, srcpath):
-    """真实 lower（与 compile_canonical 同序）：read_source → parse → desugar → lower。"""
+    """Real lower (same order as compile_canonical): read_source -> parse -> desugar -> lower."""
     src = ns["read_source"](srcpath)
     mod = ns["parse_source"](src)
     ns["desugar_module"](mod, 0)
@@ -294,7 +281,7 @@ def _params_key(f):
 
 
 def detail_module_diff(a, b):
-    """定位首个差异（只打印、不判负）：Module 顶层字段 → 函数 → 块 → 指令 13 字段。"""
+    """Locate the first difference (print only, no failure): Module top-level fields -> function -> block -> instruction 13 fields."""
     if a.types.tagged != b.types.tagged:
         print("      module.types.tagged differs", a.types.tagged, b.types.tagged)
         return
@@ -350,12 +337,11 @@ def cmp_from_lower(ns, label, srcpath):
         im = lower_result(ns, srcpath)
         text = ns["dump_ir"](im)
     except ValueError as e:
-        # CPython 与 pa 的 lower 执行差异（该用例在真实 pa_bin 上可接受）：不是交接差异，
-        # 单列 CPY-DIFF 计数（--strict-cpy 时判负），不静默当作通过。
+        # Track CPython-vs-compiled lower execution differences separately (--strict-cpy fails on them).
         print("[from-lower] %-44s CPY-DIFF（CPython lower 差异：%s）" % (label, e))
         return "cpydiff"
     except UnicodeDecodeError as e:
-        # CPython 与 pa 的 bytes.decode 语义差：pa 运行期是字节直通串。
+        # Runtime bytes.decode passes raw bytes through as str.
         print("[from-lower] %-44s CPY-SKIP（CPython bytes.decode：%s）" % (label, e))
         return "cpyskip"
     old = ns["irf_load_module"](text)
@@ -374,7 +360,7 @@ def cmp_from_lower(ns, label, srcpath):
 
 
 def from_lower_corpus(args):
-    """--from-lower 默认语料：572 asm_cases + 20 tests/run +（可选）L5 拼合件。"""
+    """--from-lower default corpus: 572 asm_cases + 20 tests/run + (optional) L5 splice."""
     files = sorted(glob.glob(os.path.join(ROOT, "tests", "compiler", "asm_cases", "*.py")))
     files += sorted(glob.glob(os.path.join(ROOT, "tests", "run", "*.py")))[:20]
     if args.l5:
@@ -392,8 +378,7 @@ def main(argv=None):
                     help="源码文件（可多次；缺省 = <repo>/src/*/*.py）")
     ap.add_argument("--reps", type=int, default=1, help="IR 计时取最小轮数（默认 1）")
     ap.add_argument("--quiet", action="store_true")
-    # 同一源码下 irf_from_lower(lower 池) 与 irf_load_module(文本) 的 Module 全字段比对
-    # （默认语料 = 572 asm_cases + 20 tests/run + --l5 指定的 L5 拼合件；逐例 fail-closed）。
+    # Compare irf_from_lower (in-memory pool) against irf_load_module (text dump) field-by-field.
     ap.add_argument("--from-lower", dest="from_lower", action="store_true",
                     help="同源两路 Module 全字段比对（真实 lower；572 asm_cases + 20 tests/run）")
     ap.add_argument("--l5", default=None, metavar="PATH",
@@ -406,17 +391,14 @@ def main(argv=None):
     ns = load_ns()
     reference = load_asm_reference()
     bad = 0
-    # [1] 合成语料（覆盖全部 op 分支）
     if not cmp_ir_text(ns, "SYNTH(all-op)", SYNTH_IR, 1, reference):
         bad += 1
-    # [2] 真实 IR
     for p in args.ir:
         if not os.path.isfile(p):
             print("missing IR: " + p, file=sys.stderr)
             return 2
         if not cmp_ir_text(ns, os.path.basename(p), read_ir(p), args.reps, reference):
             bad += 1
-    # [3] 源文本快扫（canonical 活字段）
     srcs = list(args.src)
     if not srcs:
         srcs = sorted(glob.glob(os.path.join(ROOT, "src", "*", "*.py")))
@@ -439,7 +421,6 @@ def main(argv=None):
         if not cmp_src(ns, os.path.basename(p), text):
             bad += 1
         nsrc += 1
-    # [4]同源两路 Module 全字段比对（真实 lower 的 IrMod 池 vs dump_ir 文本）
     nfl = 0
     nskip = 0
     ncpy = 0

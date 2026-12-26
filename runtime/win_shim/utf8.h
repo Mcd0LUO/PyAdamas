@@ -1,11 +1,11 @@
-// Win64 的宽字符文件接口：运行期路径始终是 UTF-8，不能交给当前 ANSI 代码页。
+// Win64 wide-char path helpers: runtime paths are always UTF-8, never the ANSI code page.
 #pragma once
 #include <windows.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* 调用者 free。每个 UTF-8 字节至多产生一个 UTF-16 码元。 */
+/* Caller frees; each UTF-8 byte produces at most one UTF-16 code unit. */
 static inline wchar_t* pa_win_path(const char* path) {
     size_t cap = strlen(path) + 1;
     if (cap > INT_MAX) { errno = ENAMETOOLONG; return NULL; }

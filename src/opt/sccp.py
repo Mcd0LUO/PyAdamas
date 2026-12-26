@@ -732,6 +732,11 @@ def sccp_function(f: IRFunc) -> list[int]:
 
 
 def opt_pass_sccp(m: IRModule) -> list[int]:
+    """Run sparse conditional constant propagation across all functions in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.sccp``. Returns
+    ``[folded, unreachable, changed_funcs]``. Does not introduce RC operations.
+    """
     folded: int = 0
     unreachable: int = 0
     changed_funcs: int = 0

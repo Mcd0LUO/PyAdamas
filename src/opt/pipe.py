@@ -46,23 +46,18 @@ PIPE_SLOTS: list[PipelineSlot] = [
     PipelineSlot("arg_hoist", "arg_hoist", ""),
 ]
 
-# fold 不在 PASS-ORDER 表里：管线在开头和结尾各执行一次。管线把「开头 fold」表示成
-# slot 0，「结尾 fold」表示成 slot 100；第二次 fold 位于 and_chain 之后、arg_hoist 之前，
-# 所以按 PIPE_FOLD_TAIL_AFTER 指定的槽名把它插在该槽之后。
+# fold runs twice per pipeline: before slot 1 and right after PIPE_FOLD_TAIL_AFTER.
 PIPE_FOLD_HEAD: int = 0
 PIPE_FOLD_TAIL: int = 100
 PIPE_FOLD_TAIL_AFTER: str = "and_chain"
 
-# 本次管线执行记录（每项 "pass=name changed=N ir=M"；OPT_REPORT 打印用）。
 
-
-# pa pass 名是否已注册（IR_PASS_ORDER 的唯一查询口，避免各处硬编码）。
 def opt_pipe_known(name: str) -> bool:
     return ir_pass_registered(name)
 
 
 def opt_pipe_covered(pa: str) -> bool:
-    # ~ 表示已由前面的优化遍覆盖，不再重复执行。
+    # "~" marks slots already covered by an earlier pass.
     return pa.startswith("~")
 
 
@@ -71,7 +66,7 @@ def opt_pipe_has(pa: str) -> bool:
 
 
 def opt_pipe_gate_default_on(gate: str) -> bool:
-    # 默认 loop_opt=3；未知门控按开启处理，以免严格模式漏报。
+    # Treat unknown gates as enabled by default so strict mode does not miss gaps.
     return gate not in ("default-off", "loop_opt&4")
 
 
@@ -85,7 +80,7 @@ def opt_pipe_plan(strict: bool) -> list[str]:
         elif strict and not name and opt_pipe_gate_default_on(slot.gate):
             raise ValueError("pa -O2 管线缺槽 #" + str(index + 1) + " " +
                              slot.reference + "（--opt-strict 拒绝假装 -O2）")
-        # 即使该槽由其他遍覆盖，也必须在原位置执行第二次折叠。
+        # Always run the trailing fold here even if the slot is covered elsewhere.
         if slot.reference == PIPE_FOLD_TAIL_AFTER:
             plan.append("fold")
             tail_done = True
@@ -119,7 +114,7 @@ def opt_pipeline_plan(name: str, strict: bool) -> list[str]:
 
 
 def opt_pipe_missing() -> list[str]:
-    # 报告接口按 [槽号, 名称, ...] 返回，槽号从 1 开始。
+    # Returns flat [1-based slot index, reference name, ...] pairs.
     missing: list[str] = []
     for index, slot in enumerate(PIPE_SLOTS):
         if not slot.implementation and opt_pipe_gate_default_on(slot.gate):
@@ -137,6 +132,12 @@ def opt_pipe_insts(m: IRModule) -> int:
 
 
 def opt_pipe_run(m: IRModule, plan: list[str], report: bool, pipeline: str = "pipe") -> list[int]:
+    """Execute the ordered pass list ``plan`` against ``m`` in place.
+
+    Resets per-run pipeline counters on ``m.stats`` and respects
+    ``m.pass_limit``; raises ValueError if ``m.pass_limit > len(plan)``.
+    Returns ``[passes_run, passes_skipped, changed_functions]``.
+    """
     m.stats.pipe_log.clear()
     m.stats.analysis_log.clear()
     m.stats.scalar = [0, 0, 0, 0]
@@ -167,7 +168,6 @@ def opt_pipe_run(m: IRModule, plan: list[str], report: bool, pipeline: str = "pi
     return [m.stats.passes_run, m.stats.passes_skipped, m.stats.changed_functions]
 
 
-# 文本级入口（harness / plain Python 参考实现复用；pa_compiler 走 opt_apply 同一路径）。
 def opt_pipe_text(text: str, strict: bool, report: bool) -> str:
     m: IRModule = ir_parse_text(text)
     plan: list[str] = opt_pipe_plan(strict)
@@ -175,24 +175,22 @@ def opt_pipe_text(text: str, strict: bool, report: bool) -> str:
     return ir_emit_text(m)
 
 
-# --opt / --opt-level / --opt-report / --opt-strict / --lower-opt 的统一 CLI 解析。
-# 把识别出的选项写入调用方传入的显式 OptOptions；返回 True = 已识别，False = 不是这些选项。
-# 未知 --opt=<名> 不在此 fail-closed：统一交给 opt_run_module 的 pass 名校验。
+# Parse --opt* CLI flags into opt; unknown --opt=<name> is validated by opt_run_module.
 def opt_cli_parse(arg: str, opt: OptOptions) -> bool:
     # Ordinary names and comma chains share the generic --opt= handler below.
     if arg == "--opt=pipe":
-        # pipe = 完整 -O2 管线，lowering 档位 2；后端 O2 标记独立，不在此改动。
+        # Full -O2 pass pipeline; backend opt2 flag stays independent.
         opt.passes = "pipe"
         opt.level = "2"
         return True
     if arg == "--opt=pipe3":
-        # pipe3 = 完整 -O3（O2 管线 inline 后插 escape）；与 --opt-level=3 同义。
+        # Full -O3 pipeline (adds escape after inline).
         opt.passes = "pipe3"
         opt.level = "3"
         opt.opt2 = 1
         return True
     if arg == "--opt-level=1":
-        # -O1 = lowering 档位 1、无优化遍、后端 O2 关。
+        # Lowering level 1 with no IR opt passes or backend O2.
         opt.level = "1"
         opt.passes = ""
         opt.opt2 = 0
@@ -200,7 +198,7 @@ def opt_cli_parse(arg: str, opt: OptOptions) -> bool:
     if arg == "--opt-level=2":
         opt.level = "2"
         opt.passes = "pipe"
-        # asm 发射器切到 O2 形态（入口别名/清零消除/落点省跳等）。
+        # Enable O2 codegen path in the asm emitter.
         opt.opt2 = 1
         return True
     if arg == "--opt-level=3":
@@ -222,16 +220,15 @@ def opt_cli_parse(arg: str, opt: OptOptions) -> bool:
         opt.opt2 = 0
         return True
     if arg in ("--lower-opt=0", "--lower-opt=1", "--lower-opt=2", "--lower-opt=3"):
-        # 只切 lowering 档位，不动 pass 管线（纯 lowering 对拍用）。
+        # Override lowering level without changing the pass pipeline.
         opt.level = arg[12:13]
         return True
     if len(arg) > 6 and arg.startswith("--opt="):
-        # 逗号链（受控链 oracle/调试）：--opt=licm,ifconv；pass 名由 opt_run_module 校验。
+        # Comma-separated pass chain; names are validated by opt_run_module.
         opt.passes = arg[6:]
         return True
     return False
 
-# M2 缺口清单（默认开但未移植的槽）。
 def opt_pipe_report(stats: OptStats, name: str = "pipe") -> str:
     s: str = ("opt=" + name + " passes=" + str(stats.passes_run) + " changed_funcs=" +
               str(stats.changed_functions))

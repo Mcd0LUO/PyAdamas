@@ -1,15 +1,18 @@
-/* stdlib/curl_glue.c —— urllib.request 的 libcurl easy API 封装（stdlib2）。
+/* stdlib/curl_glue.c -- libcurl easy API wrapper for urllib.request.
  *
- * 一次调用完成一个 HTTP 请求：init/setopt/perform/getinfo/cleanup 全在
- * C 侧，响应体/响应头用 realloc 增长缓冲收集（write/header 回调），成功
- * 后把缓冲所有权交给 Python 侧（pa_curl_copy 拷进 bytes，pa_curl_free
- * 释放）。Python 只传字符串/缓冲区/出参数组，不碰 CURL 句柄 ABI。
+ * One call performs one HTTP request: init/setopt/perform/getinfo/cleanup all
+ * stay on the C side, the response body and headers are collected in buffers
+ * grown with realloc (write/header callbacks), and on success the buffer
+ * ownership passes to Python (pa_curl_copy copies into bytes, pa_curl_free
+ * releases). Python passes strings/buffers/out arrays only and never touches
+ * the CURL handle ABI.
  *
- * out 数组口径：
+ * out array layout:
  *   out[0]=CURLcode  out[1]=HTTP status  out[2]=body len  out[3]=body ptr
- *   out[4]=hdr len   out[5]=hdr ptr      out[6]=err len    out[7]=eff url len
- *   out[8]=连接是否已建立（1=是；超时发生在传输阶段，CPython 抛 TimeoutError）
- * 失败时 body/hdr ptr 为 0（NULL），errbuf 填错误消息。
+ *   out[4]=hdr len   out[5]=hdr ptr      out[6]=err len   out[7]=eff url len
+ *   out[8]=whether a connection was established (1=yes; a timeout during the
+ *   transfer makes CPython raise TimeoutError)
+ * On failure body/hdr ptr are 0 (NULL) and errbuf holds the error message.
  */
 #include <curl/curl.h>
 #include <stdint.h>
@@ -29,7 +32,7 @@ static size_t curl_wr_cb(char* ptr, size_t sz, size_t nm, void* ud) {
         size_t nc = b->cap ? b->cap : 65536;
         while (nc < b->len + n) nc *= 2;
         char* np = (char*)realloc(b->p, nc);
-        if (!np) return 0; /* OOM：中止传输（CURLE_WRITE_ERROR） */
+        if (!np) return 0; /* OOM: abort the transfer (CURLE_WRITE_ERROR) */
         b->p = np;
         b->cap = nc;
     }
@@ -116,7 +119,7 @@ int64_t pa_curl_request(const char* url, const char* method,
         out[4] = (int64_t)hb.len;
         out[5] = (int64_t)(intptr_t)hb.p;
         out[7] = (int64_t)strlen(effbuf);
-        /* 成功：bb.p/hb.p 所有权交调用方（pa_curl_free）。 */
+        /* Success: ownership of bb.p/hb.p passes to the caller (pa_curl_free). */
     } else {
         free(bb.p);
         free(hb.p);

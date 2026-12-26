@@ -1,9 +1,8 @@
 #include "rt_internal.h"
 
-/* ── 闭包 ─────────────────────────────────────────────────────── */
 
-/* 闭包负载 = [code, n_caps, cell0, cell1…]。
-   code 是静态代码地址（不是堆指针）；cell 是单元素 list，闭包持有引用。 */
+/* Closure payload = [code, n_caps, cell0, cell1, ...].
+   code is a static address (not heap); each cell is an owned 1-element list. */
 void closure_destroy(void* p) {
     int64_t* c = (int64_t*)p;
     for (int64_t i = 0; i < c[1]; ++i) pa_rc_dec((void*)c[2 + i]);

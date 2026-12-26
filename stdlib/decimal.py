@@ -1,109 +1,119 @@
-"""decimal 模块的 pyadamas 子集：定点十进制，精确整数内核。
+"""Fixed-point decimal arithmetic with an exact big-integer core.
 
-## 表示
+## Representation
 
-Decimal 是三元组 `(sign, coefficient, exponent)`：
+`Decimal` is the triple `(sign, coefficient, exponent)` holding the value
 
     value = (-1) ** sign * coefficient * 10 ** exponent
 
-- `sign`：0 或 1（1 = 负，包含负零；与 CPython as_tuple() 的 sign 同一口径）。
-- `coefficient`：非负 **big**（任意精度整数），不带前导零；零的 coefficient 为 0。
-- `exponent`：int（i64）十进制指数。
+- `sign` is 0 or 1 (1 also covers -0, matching the sign of CPython as_tuple()).
+- `coefficient` is a non-negative **big** (arbitrary-precision) integer without
+  leading zeros; zero has coefficient 0.
+- `exponent` is the int (i64) base-10 exponent.
 
-尾随零是有意义的表示：Decimal("1.20") 的 coefficient=120、exponent=-2，
-与 Decimal("1.2") 数值相等但字符串不同（同 CPython）。所有运算都先在
-big 上做精确整数运算，再按上下文精度舍入，不存在 i64 回绕。
+Trailing zeros are significant: Decimal("1.20") stores coefficient=120 and
+exponent=-2, so it equals Decimal("1.2") in value but differs as a string (as in
+CPython). Every operation computes exactly on big integers first and only then
+rounds to the context precision, so intermediate results never wrap.
 
-## 默认上下文与精度
+## Context and precision
 
-- 模块级上下文由 getcontext() 返回，字段 `prec`（有效数字位数，默认 **28**）
-  与 `rounding`（默认 **ROUND_HALF_EVEN**）。可以直接改
-  `getcontext().prec = 10`，对之后的所有运算生效。
-- 支持的舍入模式（常量是字符串，与 CPython 同名同值）：
-  ROUND_HALF_EVEN（默认，四舍六入五成双）、ROUND_HALF_UP（五入）、
-  ROUND_DOWN（向零截断）、ROUND_UP（远离零进位）。
-- 四则（+ - * /）与 CPython 一样按 prec 舍入：加减先对齐指数做精确
-  整数加减；乘做整数乘、指数相加；除做整数长除，正确舍入到 prec 位，
-  精确商按 CPython 的「理想指数」保留尾随零（10.0/2 == 5.0，
-  1.00/2 == 0.50，10/4 == 2.5）。
-- quantize(exp, rounding="") 按给定指数定点舍入，指数来自参数 Decimal
-  的 exponent（Decimal("0.01") → -2，Decimal("1e2") → 2）。
+- getcontext() returns the module-level context with `prec` (significant digits,
+  default **28**) and `rounding` (default **ROUND_HALF_EVEN**); assigning
+  `getcontext().prec = 10` affects every later operation.
+- Rounding modes are strings with CPython's names and values: ROUND_HALF_EVEN
+  (default, half to even), ROUND_HALF_UP (half away from zero), ROUND_DOWN
+  (toward zero) and ROUND_UP (away from zero).
+- + - * / round to `prec` the way CPython does: addition aligns exponents and
+  adds exactly, multiplication multiplies coefficients and adds exponents,
+  division long-divides with correct rounding to `prec` digits and keeps the
+  CPython "ideal exponent" for exact quotients (10.0/2 == 5.0, 1.00/2 == 0.50,
+  10/4 == 2.5).
+- quantize(exp, rounding="") rescales to a fixed exponent taken from the
+  exponent of the Decimal argument (Decimal("0.01") -> -2, Decimal("1e2") -> 2).
 
-## 构造口径
+## Construction
 
-五种来源统一先取 `str(value)` 得到 ASCII 十进制文本，再走同一条解析路径：
+All five sources are first reduced to ASCII decimal text via `str(value)` and
+then parsed by the same path:
 
-| 来源 | 文本来源 | 结果 |
+| source | text | result |
 |---|---|---|
-| str | 原文（严格 ASCII 十进制） | 原样解析 |
-| int / big | 十进制展开 | 精确 |
-| float | repr 的最短十进制表示 | Decimal(repr(x))（**不是**二进制展开） |
-| Decimal | `__str__`（无损往返） | 完全相同 |
+| str | the literal (strict ASCII decimal) | parsed as written |
+| int / big | decimal expansion | exact |
+| float | shortest repr | Decimal(repr(x)) (**not** a binary expansion) |
+| Decimal | `__str__` (lossless round trip) | identical |
 
-`Decimal(value, context)` 的第二参数只做兼容：接受任意值并**忽略**
-（pyadamas 没有上下文管理器/线程本地上下文，构造也不做上下文舍入）。
-传第三个实参是编译期错误。bool 与 CPython 一致（True → 1、False → 0）；
-**None 与 CPython 一致抛 TypeError**（0.953 起动态域 None 有单例盒标签，
-不再与整数 0 同形）。
+The second argument of `Decimal(value, context)` exists only for compatibility:
+any value is accepted and **ignored**, because there is a single module-level
+context and the constructor never applies context rounding. A third argument is
+a compile-time error. bool follows CPython (True -> 1, False -> 0) and **None
+raises TypeError** as in CPython.
 
-## 格式化口径
+## Formatting
 
-`__format__` 对齐 CPython 3.14 的 `decimal.__format__`（`_pydecimal` 与
-C `_decimal` 实测逐字节一致）：解析 → 按 precision 舍入 → 定位小数点 →
-分组/补符号/填充。
+`__format__` matches CPython 3.14 `decimal.__format__` (`_pydecimal` and the C
+`_decimal` were measured byte-identical): parse the spec, round by precision,
+place the decimal point, then group, sign and pad.
 
-- 支持：空说明（等价 'G'，CPython 3.14 的 DefaultContext.capitals == 1）、
-  类型 `e E f F g G %`、精度 `.N`（可带 `,`/`_` 分数位分组）、
-  符号 `+`/`-`/空格、宽度、填充与对齐 `</>/^/=`、零填充 `0`、
-  千分位 `,` 与 `_`、备用形式 `#`（强制小数点）、`z`（负零不带号）。
-- 精度与舍入：'e/E' 按 `precision+1` 位**有效数字**舍入；'f/F/%' 按
-  `-precision` 定点**重标定**；'g/G' 只在位数超过 precision 时按有效位
-  舍入。舍入模式永远取 `getcontext().rounding`（CPython 同样忽略说明里的
-  隐式模式）。这些路径不检查 `prec`（与 `quantize` 不同）。
-- 明确拒绝（`ValueError("invalid format string")`，与 C 实现同一句话）：
-  任何非法说明符（多余字符、`0` 与 fill/align 冲突、':' 之外的非 mini-
-  language 字符）、未知类型（`d s x o b c` 等）、`.` 后没有数字/分隔符。
-- 'n' 单独拒绝：它依赖 locale（thousands_sep/decimal_point），pyadamas 没有
-  locale 模块，宁可报错也不输出 C locale 之外错误的结果。
+- Supported: the empty spec (equivalent to 'G', since DefaultContext.capitals is
+  1 in 3.14), types `e E f F g G %`, precision `.N` with `,`/`_` fraction
+  grouping, signs `+`/`-`/space, width, fill and alignment `</>/^/=`, zero
+  padding `0`, thousands separators `,` and `_`, alternate form `#` (force the
+  point) and `z` (no sign on negative zero).
+- Rounding: 'e/E' rounds to `precision+1` **significant digits**; 'f/F/%'
+  **rescales** to `-precision` places; 'g/G' rounds to significant digits only
+  when the digit count exceeds the precision. The rounding mode always comes
+  from `getcontext().rounding` (CPython likewise ignores an implicit mode in the
+  spec), and these paths never check `prec` (unlike `quantize`).
+- Rejected with `ValueError("invalid format string")`, the same message as the
+  C implementation: any invalid specifier (extra characters, `0` combined with
+  fill/align, non-format characters), unknown types (`d s x o b c`), and a `.`
+  without digits or a separator.
+- 'n' is rejected on its own because it depends on locale thousands_sep and
+  decimal_point and there is no locale module: failing loudly beats printing a
+  wrong result for a non-C locale.
 
-## 明确不做的 CPython 行为（不假装完整兼容）
+## Deliberate gaps (no pretence of full CPython compatibility)
 
-- 没有上下文管理器 localcontext()、没有线程本地上下文、没有 setcontext()。
-- 没有 traps / signals / flags / Emin / Emax / Subnormal / Underflow：
-  不做指数范围检查，不设置 Inexact/Rounded 之类的上下文标志。
-- 没有 NaN、sNaN、Infinity、-Infinity；字符串或数值里出现这些直接
-  ValueError（消息里点明「不支持 NaN/Infinity」），不会静默成 0。
-- 构造接受 str / int / big / float / Decimal 五种来源，以及
-  `Decimal(value, context)` 两参形式（context 只做兼容，接受后忽略，
-  详见下面「构造口径」）。
-- **float 构造走「最短十进制表示再解析」**：等价于 Decimal(repr(x))，
-  不是 CPython 3.14 的二进制精确展开。Decimal(1.1) 因此是 1.1
-  （CPython 是 1.100000000000000088817841970012523233890533447265625）。
-  Decimal(3.0) 是 3.0（保留 repr 的 .0），不是 3。
-- 构造不做上下文舍入：CPython 的 Decimal(float) 会按 context.prec 舍入，
-  这里一律精确取 repr 文本。
-- 支持与 int/big 的混合四则与比较（自动转成 Decimal）；** 支持整数指数；
-  一元正号、int()/float() 方法（__int__/__float__）与 normalize/
-  to_integral/to_integral_exact/as_integer_ratio/max/min/copy_sign 已补。
-  仍不支持与 float 的混合运算（CPython 抛 TypeError；注意 pa 的运算符
-  跨模块传 float 有编译器装箱缺陷）、`//`、`%`、round()、math 函数。
-- `as_tuple()` 返回普通 tuple 而不是 DecimalTuple 具名元组，
-  `compare()` 返回 int -1/0/1 而不是 Decimal。
-- `__format__` 已实现（见下面「格式化口径」），但 **f-string 带格式说明时
-  编译器会对类实例二次套用格式**（`lower_joined` 在调用 `__format__` 之后
-  又按 str 走了一遍 `FmtStr`）。纯宽度/对齐说明因为结果已够宽而恰好幂等，
-  带精度/分组/符号的说明会二次套用甚至报错；这是编译器缺陷，不在本模块
-  范围内修。`format(x, spec)` 与 `f"{x}"`（空说明）都正确。
-- 字符串解析是严格 ASCII 十进制：不接受首尾空白、下划线和 Unicode 数字
-  （CPython 容忍前两者）；指数不设上下限（CPython 有 Emax/Emin），超大
-  指数差会真的分配大整数。`prec` 字段不做合法性校验（CPython 会拒绝
-  < 1 的值）；未知舍入模式抛 ValueError（CPython 同样拒绝）。
-- 异常层次不建模：除零抛 ZeroDivisionError；非法字面量/非法运算
-  （如 quantize 结果超出 prec）抛 ValueError，没有 decimal.DecimalException
-  子类。
+- One module-level context only: no thread-local context, and no traps, signals,
+  flags, Emin, Emax, subnormal or underflow handling. Exponents are never range
+  checked and no Inexact/Rounded flag is ever set.
+- No NaN, sNaN, Infinity or -Infinity: such text raises ValueError (the message
+  says they are unsupported) instead of silently becoming 0.
+- float construction goes through the shortest decimal text, i.e. it equals
+  Decimal(repr(x)) and not the exact binary expansion of CPython 3.14.
+  Decimal(1.1) is therefore 1.1 (CPython yields
+  1.100000000000000088817841970012523233890533447265625) and Decimal(3.0) keeps
+  the trailing .0 rather than becoming 3.
+- The constructor never applies context rounding: CPython rounds Decimal(float)
+  to context.prec, while this implementation always takes the repr text exactly.
+- Mixed arithmetic and comparison with int/big are supported (converted to
+  Decimal) and `**` takes an integer exponent; unary plus, `__int__`/`__float__`
+  and normalize/to_integral/to_integral_exact/as_integer_ratio/max/min/copy_sign
+  are present. Mixed arithmetic with float (the compiler's operator path has a
+  boxing defect for floats across modules), `//`, `%`, round() and math
+  functions are missing.
+- `as_tuple()` returns a plain tuple rather than a DecimalTuple named tuple, and
+  `compare()` returns the int -1/0/1 rather than a Decimal.
+- An f-string with a format spec still applies the format a second time to class
+  instances: `lower_joined` calls `__format__` and then runs the result through
+  `FmtStr` as a str. Width/alignment-only specs are idempotent because the text
+  is already wide enough, while specs with precision, grouping or sign are
+  applied twice or fail. That is a compiler defect outside this module;
+  `format(x, spec)` and `f"{x}"` (empty spec) are both correct.
+- String parsing is strict ASCII decimal: no surrounding whitespace, no
+  underscores and no Unicode digits (CPython tolerates the first two), and no
+  exponent bounds (CPython has Emax/Emin), so an extreme exponent really does
+  allocate a huge integer. `prec` is not validated (CPython rejects values below
+  1); an unknown rounding mode raises ValueError (CPython rejects it too).
+- The exception hierarchy is flat: division by zero raises ZeroDivisionError and
+  invalid literals or invalid operations (for example a quantize result wider
+  than `prec`) raise ValueError; there are no decimal.DecimalException
+  subclasses.
 """
 
-# 舍入模式常量：与 CPython 一样是字符串，可直接比较/传参。
+# Rounding mode constants: strings like CPython, so they compare and pass through.
 ROUND_HALF_EVEN: str = "ROUND_HALF_EVEN"
 ROUND_HALF_UP: str = "ROUND_HALF_UP"
 ROUND_DOWN: str = "ROUND_DOWN"
@@ -111,7 +121,7 @@ ROUND_UP: str = "ROUND_UP"
 
 
 class Context:
-    """十进制上下文：只保留 prec 与 rounding 两个字段。"""
+    """Decimal context holding only the `prec` and `rounding` fields."""
 
     prec: int
     rounding: str
@@ -122,11 +132,11 @@ class Context:
         self.rounding = rounding
 
     def copy(self) -> Context:
-        """复制一份上下文（CPython 的 Context.copy 口径）。"""
+        """Return a copy of this context (CPython Context.copy semantics)."""
         return Context(self.prec, self.rounding)
 
     def create_decimal(self, value: unknown) -> Decimal:
-        """按**本**上下文构造 Decimal：构造后按 prec 舍入（CPython 口径）。"""
+        """Build a Decimal from `value` and round it to this context's `prec`."""
         d: Decimal = Decimal(value)
         d._apply_context(self)
         return d
@@ -136,21 +146,21 @@ _context: Context = Context()
 
 
 def getcontext() -> Context:
-    """返回当前上下文（默认 prec=28, ROUND_HALF_EVEN）。"""
+    """Return the current context (default prec=28, ROUND_HALF_EVEN)."""
     return _context
 
 
 def setcontext(ctx: Context) -> None:
-    """替换当前上下文（CPython 同口径：之后所有运算用新的 prec/rounding）。"""
+    """Replace the current context; later operations use its prec and rounding."""
     global _context
     _context = ctx
 
 
 class _LocalContext:
-    """localcontext() 的上下文管理器：进入时换上下文，退出时还原。
+    """Context manager behind `localcontext()`: swap on entry, restore on exit.
 
-    异常路径也要还原（__exit__ 无条件执行），否则一次异常会把模块级上下文
-    永久改掉。返回值 False 表示异常继续向上抛。
+    Restoration is unconditional, so one exception cannot leave the module-level
+    context replaced. Returning False lets the exception propagate.
     """
 
     _saved: Context
@@ -173,23 +183,28 @@ class _LocalContext:
 
 
 def localcontext(ctx: unknown = 0) -> _LocalContext:
-    """临时上下文：`with localcontext() as c:` 用当前上下文的副本，
-    或在里面改 `c.prec`；`with localcontext(Context(5)):` 用给定上下文。
+    """Return a temporary context manager.
+
+    `with localcontext() as c:` uses a copy of the current context, so edits to
+    `c.prec` stay inside the block; `with localcontext(Context(5)):` uses the
+    given context.
     """
-    # 形参静态是 unknown，unknown 上既不能调用户方法也不能读属性（codegen
-    # 限制），所以显式传进来的 Context 直接沿用（CPython 会复制一份，这里有
-    # 细微差异：在 with 里改字段会改到调用方的对象）；无参时才复制当前上下文
-    # —— 那份必须复制，否则 with 里的修改会漏回外层。
+    # The parameter is statically unknown, and unknown values support neither
+    # user method calls nor attribute reads (codegen limit). A Context passed in
+    # explicitly is therefore used as-is (CPython copies it, a small difference:
+    # mutating its fields inside the with-block reaches the caller's object).
+    # Only the no-argument form copies, and that copy is required, otherwise the
+    # edits inside the block would leak to the enclosing scope.
     if isinstance(ctx, Context):
         return _LocalContext(ctx)
     return _LocalContext(_context.copy())
 
 
-# ── big 上的整数工具 ──────────────────────────────────────────────
+# -- big integer helpers --
 
 
 def _pow10(k: int) -> big:
-    """10 ** k，k 非负。"""
+    """Return 10 ** k for non-negative k."""
     p: big = 1
     i: int = 0
     while i < k:
@@ -199,14 +214,14 @@ def _pow10(k: int) -> big:
 
 
 def _ndigits(c: big) -> int:
-    """非负 big 的十进制位数（0 记为 1 位）。"""
+    """Return the decimal digit count of a non-negative big (0 counts as 1)."""
     if c == 0:
         return 1
     return len(str(c))
 
 
 def _digits_list(c: big) -> list[int]:
-    """非负 big 的十进制数字列表；0 → [0]。"""
+    """Return the decimal digits of a non-negative big as a list; 0 -> [0]."""
     out: list[int] = []
     v: big = c
     if v == 0:
@@ -220,10 +235,10 @@ def _digits_list(c: big) -> list[int]:
 
 
 def _round_mag(q: big, drop: int, mode: str, sticky: bool) -> big:
-    """把非负整数 q 丢弃低 drop 位，按 mode 对「被丢弃部分」舍入。
+    """Drop the low `drop` digits of the non-negative integer q, rounding by mode.
 
-    sticky 表示被丢弃部分之后还有非零尾巴（长除的余数非零），
-    用于把「正好一半」判成「大于一半」。
+    `sticky` reports a non-zero remainder beyond the dropped digits (the tail of
+    a long division), which turns an exact half into more than half.
     """
     if (mode != ROUND_HALF_EVEN and mode != ROUND_HALF_UP
             and mode != ROUND_DOWN and mode != ROUND_UP):
@@ -249,7 +264,7 @@ def _round_mag(q: big, drop: int, mode: str, sticky: bool) -> big:
     elif mode == ROUND_UP:
         if lo != 0 or sticky:
             inc = True
-    # ROUND_DOWN（以及未知模式）向零截断
+    # ROUND_DOWN (and any unknown mode) truncates toward zero
     if inc:
         hi = hi + 1
     return hi
@@ -257,7 +272,7 @@ def _round_mag(q: big, drop: int, mode: str, sticky: bool) -> big:
 
 def _round_parts(sign: int, coeff: big, exp: int, prec: int,
                  mode: str) -> tuple[int, big, int]:
-    """按有效数字位数 prec 对 (sign, coeff, exp) 舍入。"""
+    """Round (sign, coeff, exp) to `prec` significant digits."""
     n: int = _ndigits(coeff)
     if n <= prec:
         return sign, coeff, exp
@@ -272,7 +287,7 @@ def _round_parts(sign: int, coeff: big, exp: int, prec: int,
 
 def _addsub_parts(sa: int, ca: big, ea: int, sb: int, cb: big, eb: int,
                   subtract: bool, prec: int, mode: str) -> tuple[int, big, int]:
-    """加/减的精确整数内核 + 上下文舍入。"""
+    """Exact addition/subtraction kernel followed by context rounding."""
     sb_eff: int = sb
     if subtract:
         sb_eff = 1 - sb
@@ -293,14 +308,14 @@ def _addsub_parts(sa: int, ca: big, ea: int, sb: int, cb: big, eb: int,
         sign = 1
         n = 0 - n
     elif n == 0:
-        # 零结果的符号位：两个有效操作数都负才是 -0（decimal 规范）。
+        # Sign of a zero result: -0 only when both effective operands are negative.
         sign = sa & sb_eff
     return _round_parts(sign, n, e, prec, mode)
 
 
 def _div_parts(sa: int, ca: big, ea: int, sb: int, cb: big, eb: int,
                prec: int, mode: str) -> tuple[int, big, int]:
-    """真除的精确整数内核：长除 + 正确舍入到 prec 位有效数字。"""
+    """Exact quotient kernel: long division with correct rounding to `prec` digits."""
     if cb == 0:
         raise ZeroDivisionError("decimal division by zero")
     sign: int = sa ^ sb
@@ -326,14 +341,16 @@ def _div_parts(sa: int, ca: big, ea: int, sb: int, cb: big, eb: int,
         k = k + 1
     exp: int = ideal - k
     if r == 0:
-        # 精确商：按 CPython 的理想指数保留尾随零（不把指数抬到 ideal 之上）。
+        # Exact quotient: keep trailing zeros at the CPython ideal exponent, not above.
         while exp < ideal and q % 10 == 0:
             q = q // 10
             exp = exp + 1
         if _ndigits(q) <= prec:
             return sign, q, exp
-    # 注意：精确分支可能已经除掉若干尾随零，位数与指数都要用**剥零之后**
-    # 的值重新算，否则会在错误的位置舍入（实测 29 位整数除以 1 掉一个数量级）。
+    # Note: the exact branch may already have stripped trailing zeros, so the
+    # digit count and the exponent must be recomputed on the stripped value, or
+    # the rounding happens at the wrong position (a 29-digit integer divided by
+    # 1 lost a whole decimal order of magnitude in testing).
     nq: int = _ndigits(q)
     drop: int = nq - prec
     if drop < 0:
@@ -347,7 +364,7 @@ def _div_parts(sa: int, ca: big, ea: int, sb: int, cb: big, eb: int,
 
 
 def _from_parts(sign: int, coeff: big, exp: int) -> Decimal:
-    """内部构造：直接写入 sign/coefficient/exponent。"""
+    """Internal constructor: write sign/coefficient/exponent directly."""
     d: Decimal = Decimal("0")
     d._sign = sign
     d._coeff = coeff
@@ -363,7 +380,7 @@ def _exp_text(e: int) -> str:
 
 def _cmp_parts(sa: int, ca: big, ea: int, sb: int, cb: big,
                eb: int) -> int:
-    """数值比较（忽略零的符号位），返回 -1/0/1。"""
+    """Compare numerically, ignoring the sign of zero; returns -1, 0 or 1."""
     za: bool = False
     if ca == 0:
         za = True
@@ -400,9 +417,9 @@ def _cmp_parts(sa: int, ca: big, ea: int, sb: int, cb: big,
     return m
 
 
-# ── 格式化（__format__）的内部工具 ────────────────────────────────
-# 全部作用在 (sign, coefficient, exponent) 三元组上，不构造 Decimal。
-# 口径逐条对齐 CPython 3.14 的 _pydecimal（_decimal 与它实测同输出）。
+# -- internal helpers for __format__ --
+# All helpers work on (sign, coefficient, exponent) triples without building a
+# Decimal, and follow CPython 3.14 _pydecimal item by item (_decimal matches it).
 
 
 def _is_digit(ch: str) -> bool:
@@ -424,7 +441,7 @@ def _zeros(k: int) -> str:
 
 def _fmt_rescale(sign: int, coeff: big, exp: int, target: int,
                  mode: str) -> tuple[int, big, int]:
-    """把指数重标定到 target（CPython Decimal._rescale 口径，不检查 prec）。"""
+    """Rescale the exponent to `target` (CPython Decimal._rescale, no prec check)."""
     s: int = sign
     c: big = coeff
     e: int = target
@@ -435,7 +452,7 @@ def _fmt_rescale(sign: int, coeff: big, exp: int, target: int,
         return s, c, e
     keep: int = _ndigits(c) + exp - target
     if keep < 0:
-        # 值 < 10**(target-1)：半程/截断都归零，只有「远离零」的 ROUND_UP 进位。
+        # Value < 10**(target-1): half and truncate give zero, only ROUND_UP carries.
         z: big = 0
         if mode == ROUND_UP:
             z = 1
@@ -447,7 +464,7 @@ def _fmt_rescale(sign: int, coeff: big, exp: int, target: int,
 
 def _fmt_round(sign: int, coeff: big, exp: int, places: int,
                mode: str) -> tuple[int, big, int]:
-    """按有效数字位数 places 舍入（CPython Decimal._round 口径）。"""
+    """Round to `places` significant digits (CPython Decimal._round semantics)."""
     s: int = sign
     c: big = coeff
     e: int = exp
@@ -458,7 +475,7 @@ def _fmt_round(sign: int, coeff: big, exp: int, places: int,
     if c != 0:
         nadj: int = e + _ndigits(c) - 1
         if nadj != adj:
-            # 进位改变了 adjusted（99.97 → 100.0），再收一次尾随零。
+            # A carry changed the adjusted exponent (99.97 -> 100.0): rescale again.
             s, c, e = _fmt_rescale(s, c, e, nadj + 1 - places, mode)
     return s, c, e
 
@@ -472,7 +489,7 @@ def _fmt_sign(neg: int, sign: str) -> str:
 
 
 def _fmt_group(digits: str, sep: str, min_width: int) -> str:
-    """每 3 位插入 sep；min_width > 0 时左侧补零（_insert_thousands_sep 口径）。"""
+    """Insert sep every 3 digits; a positive min_width left-pads with zeros."""
     out: str = ""
     d: str = digits
     mw: int = min_width
@@ -505,7 +522,7 @@ def _fmt_group(digits: str, sep: str, min_width: int) -> str:
 
 def _fmt_align(sign: str, body: str, fill: str, align: str,
                width: int) -> str:
-    """补到 width 宽（_format_align 口径）。"""
+    """Pad the result to `width` characters (_format_align semantics)."""
     pad: int = width - len(sign) - len(body)
     if pad <= 0:
         return sign + body
@@ -523,7 +540,7 @@ def _fmt_align(sign: str, body: str, fill: str, align: str,
 def _fmt_body(neg: int, intpart: str, fracpart: str, exp: int, ftype: str,
               sign: str, alt: bool, zeropad: bool, width: int, sep: str,
               fsep: str, fill: str, align: str) -> str:
-    """拼装小数部分、指数、% 号，再分组与填充（_format_number 口径）。"""
+    """Assemble fraction, exponent and percent sign, then group and pad."""
     sgn: str = _fmt_sign(neg, sign)
     fp: str = fracpart
     if fp != "" and fsep != "":
@@ -557,16 +574,17 @@ def _fmt_body(neg: int, intpart: str, fracpart: str, exp: int, ftype: str,
 
 
 class Decimal:
-    """定点十进制数（见模块 docstring 的表示与边界）。"""
+    """Fixed-point decimal number; see the module docstring for limits."""
 
     _sign: int
     _coeff: big
     _exp: int
 
     def __init__(self, value: unknown = "0", context: unknown = 0) -> None:
-        # 五种来源：int/big 走 str() 的精确十进制、float 走 str() 的最短
-        # repr、str 原文、Decimal 直接拷三元组（三者在 unknown 域都能认）。
-        # context 只做兼容，接受后忽略。
+        # Sources: int/big use the exact decimal of str(), float uses the shortest
+        # repr of str(), str is taken literally, and a Decimal copies its triple;
+        # all of them are recognised in the unknown domain. context exists for
+        # compatibility only and is ignored.
         self._sign = 0
         self._coeff = 0
         self._exp = 0
@@ -582,19 +600,19 @@ class Decimal:
                 "conversion from NoneType to Decimal is not supported")
         else:
             self._parse(str(value))
-        # context 参数：CPython 3.14 实测对 str/int/big/Decimal 都不做精度
-        # 舍入（连 Decimal(float, ctx) 也不按 prec 舍），所以这里只接受、
-        # 不舍入；真正按上下文舍入的入口是 Context.create_decimal。
-        # 保留这个形参是为了签名兼容（Decimal(v, ctx) 到处都在用）。
+        # CPython 3.14 does not round str/int/big/Decimal input to the context
+        # precision either (not even Decimal(float, ctx)), so this only accepts
+        # the argument; Context.create_decimal is the rounding entry point. The
+        # parameter stays for signature compatibility (Decimal(v, ctx) is common).
 
     def _apply_context(self, ctx: Context) -> None:
-        """按给定上下文舍入到 prec 位有效数字。"""
+        """Round to `ctx.prec` significant digits with `ctx.rounding`."""
         self._sign, self._coeff, self._exp = _round_parts(
             self._sign, self._coeff, self._exp, ctx.prec, ctx.rounding)
 
 
     def _copy_from(self, o: Decimal) -> None:
-        """复制构造：三元组原样拷贝（不经过字符串，指数与尾随零都保住）。"""
+        """Copy-construct from the triple directly, keeping exponent and zeros."""
         self._sign = o._sign
         self._coeff = o._coeff
         self._exp = o._exp
@@ -623,7 +641,7 @@ class Decimal:
                 i = i + 1
             frac_end = i
         if int_end == int_start and frac_end == frac_start:
-            # NaN/Infinity 本轮不支持，但要说清楚是「不支持」而不是「非法」。
+            # NaN/Infinity are unsupported: say so instead of calling them invalid.
             if int_start < n:
                 c0: str = s[int_start]
                 if c0 == "n" or c0 == "N" or c0 == "i" or c0 == "I":
@@ -660,7 +678,7 @@ class Decimal:
         self._coeff = coeff
         self._exp = exp_val - frac_len
 
-    # ── 四则 ──────────────────────────────────────────────────
+    # -- arithmetic --
 
     def __add__(self, o: object) -> Decimal:
         od: Decimal = _coerce_decimal(o)
@@ -704,10 +722,10 @@ class Decimal:
     def __rtruediv__(self, o: object) -> Decimal:
         return _coerce_decimal(o).__truediv__(self)
 
-    # ── 一元运算（不做 __pos__：CPython 的 +x 也要上下文舍入）────
+    # -- unary operations (unary plus rounds too, as in CPython) --
 
     def __neg__(self) -> Decimal:
-        # CPython 的一元负号等价于 0 - x：零结果恒为正零。
+        # CPython's unary minus equals 0 - x, so a zero result is always +0.
         if self._coeff == 0:
             return _from_parts(0, 0, self._exp)
         return _from_parts(1 - self._sign, self._coeff, self._exp)
@@ -756,7 +774,7 @@ class Decimal:
     def __bool__(self) -> bool:
         return self._coeff != 0
 
-    # ── 比较 / 哈希 ───────────────────────────────────────────
+    # -- comparison / hashing --
 
     def __eq__(self, o: object) -> bool:
         if not (isinstance(o, Decimal) or isinstance(o, int)):
@@ -809,7 +827,7 @@ class Decimal:
             e = 0
         return cast_i64(c * 31 + e + sg * 1000003)
 
-    # ── 文本形式 ──────────────────────────────────────────────
+    # -- text form --
 
     def __str__(self) -> str:
         ds: str = str(self._coeff)
@@ -843,10 +861,10 @@ class Decimal:
     def __repr__(self) -> str:
         return "Decimal('" + str(self) + "')"
 
-    # ── PEP 3101 格式化 ───────────────────────────────────────
+    # -- PEP 3101 formatting --
 
     def __format__(self, spec: str) -> str:
-        """按 CPython 3.14 Decimal.__format__ 的说明符排版（见模块头）。"""
+        """Format per CPython 3.14 Decimal format specs (see the module docstring)."""
         fill: str = " "
         align: str = ">"
         sign: str = "-"
@@ -879,15 +897,15 @@ class Decimal:
             if ch == "+" or ch == " " or ch == "-":
                 sign = ch
                 i = i + 1
-        # 'z'：负零不显示符号（3.11+）
+        # 'z': suppress the sign of negative zero (3.11+)
         if i < n and spec[i] == "z":
             no_neg_0 = True
             i = i + 1
-        # '#'：强制小数点
+        # '#': always show the decimal point
         if i < n and spec[i] == "#":
             alt = True
             i = i + 1
-        # '0'：零填充，不能与 fill/align 同时出现
+        # '0': zero padding, rejected together with fill/align
         if i < n and spec[i] == "0":
             zeropad = True
             i = i + 1
@@ -899,11 +917,11 @@ class Decimal:
             i = i + 1
         if i > ws:
             width = int(spec[ws:i])
-        # 千分位分隔符
+        # thousands separator
         if i < n and (spec[i] == "," or spec[i] == "_"):
             sep = spec[i]
             i = i + 1
-        # 精度（'.' 后面必须紧跟数字或分隔符，否则整条说明非法）
+        # precision ('.' must be followed by a digit or separator, else invalid)
         if i + 1 < n and spec[i] == ".":
             if _is_digit(spec[i + 1]) or spec[i + 1] == "," or spec[i + 1] == "_":
                 i = i + 1
@@ -924,12 +942,12 @@ class Decimal:
                 i = i + 1
         if i != n:
             raise ValueError("invalid format string")
-        # 精度 0 对 g/G/空说明没有意义，CPython 归一成 1。
+        # precision 0 is meaningless for g/G and the empty spec; CPython uses 1.
         if precision == 0 and (ftype == "" or ftype == "g" or ftype == "G"
                                or ftype == "n"):
             precision = 1
         if ftype == "":
-            # CPython 3.14 的 DefaultContext.capitals == 1 → 空说明按 'G'。
+            # DefaultContext.capitals is 1 in CPython 3.14, so the empty spec is 'G'.
             ftype = "G"
         if ftype == "n":
             raise ValueError("decimal format type 'n' needs locale; "
@@ -940,7 +958,7 @@ class Decimal:
         e: int = self._exp
         if ftype == "%":
             e = e + 2
-        # 按 precision 舍入：e/E 按有效位，f/F/% 按定点，g/G 只在超位数时。
+        # Round by precision: e/E by significant digits, f/F/% fixed, g/G only if wide.
         if precision >= 0:
             if ftype == "e" or ftype == "E":
                 s, c, e = _fmt_round(s, c, e, precision + 1, mode)
@@ -949,14 +967,14 @@ class Decimal:
             else:
                 if _ndigits(c) > precision:
                     s, c, e = _fmt_round(s, c, e, precision, mode)
-        # 正指数的零没法写成定点：归到 0E+0。
+        # A zero with a positive exponent cannot be written in fixed form: use 0E+0.
         if c == 0 and e > 0 and (ftype == "f" or ftype == "F"
                                  or ftype == "%"):
             s, c, e = _fmt_rescale(s, c, e, 0, mode)
         asg: int = s
         if c == 0 and no_neg_0 and s == 1:
             asg = 0
-        # 小数点位置
+        # decimal point position
         nd: int = _ndigits(c)
         left: int = e + nd
         dot: int = 1
@@ -984,7 +1002,7 @@ class Decimal:
         return _fmt_body(asg, intpart, fracpart, left - dot, ftype, sign,
                          alt, zeropad, width, sep, fsep, fill, align)
 
-    # ── CPython 同名查询方法 ──────────────────────────────────
+    # -- CPython-compatible query methods --
 
     def is_zero(self) -> bool:
         return self._coeff == 0
@@ -1011,7 +1029,7 @@ class Decimal:
         return (self._sign, ds, self._exp)
 
     def to_integral_value(self, rounding: str = "") -> Decimal:
-        """四舍五入到整数（CPython Decimal.to_integral_value 口径）。"""
+        """Round to an integral value (CPython Decimal.to_integral_value semantics)."""
         return self.quantize(_from_parts(0, 1, 0), rounding)
 
     def quantize(self, exp: Decimal, rounding: str = "") -> Decimal:
@@ -1156,7 +1174,8 @@ def _eng_string(d: Decimal) -> str:
     sign_s: str = ""
     if d._sign == 1:
         sign_s = "-"
-    # 尾数的小数点位置：3 的倍数指数下整数部分保留 1..3 位。
+    # Mantissa point position: for a multiple-of-3 exponent the integer part
+    # keeps 1..3 digits.
     int_digits: int = order - e3 + 1
     if int_digits <= nd:
         mant: str = ds[0:int_digits] + "." + ds[int_digits:nd]

@@ -1,28 +1,38 @@
-"""urllib.request —— libcurl 原生 HTTP 客户端（stdlib2）。
+"""HTTP client built on libcurl.
 
-高层 API 按 CPython urllib.request 的日常面：urlopen(url, data=None,
-timeout=..., headers=..., method=...) 返回 Response（.status/.code/
-.read()/.headers/.geturl()/.getcode()/.info()/上下文管理）。
-GET/POST/自定义头/超时/重定向/HTTPS（系统 libcurl 自带 TLS，默认验证
-证书）。热路径走 cimport _curlc（link curl + curl_glue.c）：CURL 句柄、
-回调、缓冲增长全在 C 侧，Python 只传字符串与出参数组。
+The high-level API mirrors the everyday surface of CPython urllib.request:
+urlopen(url, data=None, timeout=..., headers=..., method=...) returns a Response
+with .status/.code/.read()/.headers/.geturl()/.getcode()/.info() and
+context-manager support. GET/POST, custom headers, timeouts, redirects and HTTPS
+(the system libcurl provides TLS with certificate verification on by default).
+The hot path goes through `cimport _curlc`, linking curl plus the C glue in
+stdlib/curl_glue.c: the CURL handle, callbacks and buffer growth all stay on the
+C side, and Python only passes strings and out-parameter arrays.
 
-语义边界（轻量标尺，见 docs/stdlib-batch2.md）：
-- 整读整写：响应体一次收进内存（同 GzipFile 口径），超大响应用桥接。
-- urlopen 签名是子集：headers/method 是直接关键字（CPython 要经
-  Request 对象）；Request/OpenerDirector/handler 体系不做。
-- data 收 bytes（str 按 utf-8 直通，CPython 要求 bytes）；有 data 默认
-  POST 并补 Content-Type: application/x-www-form-urlencoded（同 CPython）。
-- timeout 是整请求超时（CURLOPT_TIMEOUT_MS），CPython 是逐 socket 操作；
-  省略/负值＝不超时。超时抛 URLError（reason="timed out"）。
-- 重定向跟随（MAXREDIRS=10）；301/302/303 的 POST→GET 与 307/308 保持
-  方法按 libcurl 默认口径。
-- 默认 User-Agent 是 libcurl/x.y（CPython 是 Python-urllib/3.x）；
-  可用 headers 覆盖。Accept-Encoding 不自动压缩（同 CPython identity）。
-- HTTP >= 400 抛 HTTPError（URLError 子类，带 .code/.status/.headers/
-  .read() 响应面）；网络层失败抛 URLError（OSError 子类，.reason）。
-- 只支持 http/https；其它 scheme 抛 URLError（unknown url type）。
-- urlretrieve/Request/urllib.parse 等长尾暂未实现。
+Documented boundaries:
+- Whole-body transfer: the response body is buffered in memory at once (the same
+  approach as GzipFile).
+- urlopen's signature is a subset: headers/method are direct keyword arguments
+  (CPython requires a Request object); the Request/OpenerDirector/handler
+  machinery is not implemented.
+- data accepts bytes (a str is passed through as utf-8, whereas CPython requires
+  bytes); with data the default method is POST and a
+  Content-Type: application/x-www-form-urlencoded header is added (as CPython).
+- timeout is a whole-request timeout (CURLOPT_TIMEOUT_MS), while CPython applies
+  it per socket operation; omitting it or passing a negative value means no
+  timeout. A timeout raises URLError with reason="timed out".
+- Redirects are followed (MAXREDIRS=10); the 301/302/303 POST-to-GET switch and
+  the method-preserving 307/308 follow libcurl's defaults.
+- The default User-Agent is libcurl/x.y (CPython sends Python-urllib/3.x) and can
+  be overridden through headers. Accept-Encoding does not request compression
+  (identity, as in CPython).
+- HTTP status >= 400 raises HTTPError (a URLError subclass carrying
+  .code/.status/.headers/.read() on the response part); a network failure raises
+  URLError (an OSError subclass with .reason).
+- Only http/https are supported; any other scheme raises URLError (unknown url
+  type).
+- Long-tail pieces such as urllib.parse integration and OpenerDirector handlers
+  are not implemented.
 """
 
 cimport _curlc as _c
@@ -41,9 +51,10 @@ def _trim_decode(buf: bytes, n: int) -> str:
 
 def _perform(url: str, method: str, body: bytes, blen: int, hstr: str, ms: int,
              out: list[int], err: bytes, eff: bytes) -> int:
-    # 独立小帧 + 全类型化形参：复杂帧里直接发 12 参 cimport 调用会撞基线
-    # 的 ptr 装填 bug（unknown 重赋值的 bytes 局部传成对象+8；见
-    # docs/archive/stdlib-batch2.md 已知问题，curl_probe2.py 最小复现）。
+    # A small standalone frame with fully typed parameters: a 12-argument cimport
+    # call issued from a complex frame hits the baseline ptr fill bug (a bytes
+    # local reassigned from unknown is passed as object+8; see the known-issues
+    # notes in docs/archive/stdlib-batch2.md for the minimal repro).
     return _c.request(url, method, body, blen, hstr, ms, 1, out, err, _ERRCAP, eff, _EFFCAP)
 
 
@@ -63,7 +74,7 @@ def _reason_of(raw: str) -> str:
 
 
 class Response:
-    """urlopen 的响应对象（整读口径，见模块文档）。"""
+    """Response object returned by urlopen (whole-body buffering; see the module docstring)."""
     status: int
     code: int
     url: str
@@ -141,12 +152,13 @@ class Response:
 
 
 class Request:
-    """请求对象（CPython urllib.request.Request 的日常面）。
+    """Request object (the everyday surface of CPython urllib.request.Request).
 
-    url/data/headers/method；headers 收 dict[str,str]（键按 CPython 的
-    add_header 口径做 capitalize）。get_method() 按 method > data(POST) > GET
-    推导；提供 add_header/has_header/get_header/remove_header/header_items、
-    get_full_url/host/selector/type。unredirected_hdrs 等长尾不做。
+    Holds url/data/headers/method; headers takes dict[str, str] and keys are
+    capitalised the way CPython's add_header does. get_method() derives the method
+    from method > data (POST) > GET; provides add_header/has_header/get_header/
+    remove_header/header_items and get_full_url/host/selector/type. Long-tail
+    attributes such as unredirected_hdrs are not implemented.
     """
     full_url: str
     data: object
@@ -278,8 +290,9 @@ def urlopen(url: object, data: object = None, timeout: float = -1.0, *,
     rc = _perform(u, m, body, blen, hstr, ms, out, err, eff)
     if rc != 0:
         if rc == _c.CURLE_OPERATION_TIMEDOUT:
-            # 连接已建立后的超时＝传输阶段（CPython 抛裸 TimeoutError）；
-            # 连接阶段超时 CPython 包成 URLError。按 connect time 区分。
+            # A timeout after the connection is established is a transfer-phase
+            # timeout (CPython raises a bare TimeoutError); a connect-phase timeout
+            # is wrapped in URLError. Connect time tells them apart.
             if out[8] > 0:
                 raise TimeoutError("timed out")
             raise URLError("timed out")
@@ -306,7 +319,7 @@ def urlopen(url: object, data: object = None, timeout: float = -1.0, *,
 def urlretrieve(url: object, filename: object = None,
                 reporthook: object = None,
                 data: object = None) -> tuple[str, HTTPMessage]:
-    """把 URL 内容下载到文件（filename 省略时用临时文件），返回 (path, headers)。"""
+    """Download the URL content into a file (a temporary file when filename is omitted) and return (path, headers)."""
     resp: Response = urlopen(url, data)
     body: bytes = resp.read()
     target: str = ""
@@ -323,5 +336,5 @@ def urlretrieve(url: object, filename: object = None,
 
 
 def urlcleanup() -> None:
-    """兼容 CPython urlcleanup（本实现没有缓存，空操作）。"""
+    """CPython urlcleanup compatibility (nothing is cached here, so this is a no-op)."""
     return

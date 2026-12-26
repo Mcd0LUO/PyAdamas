@@ -1,18 +1,11 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_methodargs.py —— T-COV B12：类方法/构造 ABI 实参绑定
-# （默认值 / 仅关键字形参 / *args / **kwargs；stage0 cpp-final:src/lower/call.cpp bind_args 口径）。
-# 顺序契约：lower_itertools.py → lower_methodargs.py → lower_expr.py。方法 call_sig
-# 不含 self/cls（stage0 method.cpp: bind_args(c, m->call_sig) 后再由 vcall/direct 补
-# receiver），所以这里的 ABI 元信息一律跳过第 0 个形参。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def meth_meta(b: Node, mkind: int = 0) -> list[int]:
-    # [npos, nkw, has_vararg, has_kwarg, 每个 pos/kwonly 形参的默认值标记...]；
-    # 口径 = lower_decl.abi_param_meta，但跳过第 0 参（self/cls）。
+    # Metadata: [npos, nkw, has_vararg, has_kwarg, default flags...]; skips self/cls.
     npos: int = 0
     nkw: int = 0
     hv: int = 0
     hk: int = 0
-    # @staticmethod 没有隐式 self → 不跳首参。
+    # @staticmethod has no implicit self, so do not skip arg 0.
     skip0: int = 0 if mkind == 1 else 1
     i: int = skip0
     while i < len(b.args_info):
@@ -27,12 +20,9 @@ def meth_meta(b: Node, mkind: int = 0) -> list[int]:
             hk = 1
         i += 1
     out: list[int] = [npos, nkw, hv, hk]
-    # B12：**合成的 FUNCDEF**（@dataclass 注入的 __init__/__repr__/__eq__）
-    # 由 desugar 直接构造，没有 parser 产出的 labels（'pos'/'posd'/... 标记）。
-    # 不补标记时，带字段默认值的 dataclass 构造在调用点被误判为「无默认值」
-    # 而报 constructor argument count mismatch。合成形态补：位置
-    # 形参里**尾随 len(defaults)** 个带默认值；kwonly 里尾随 len(kw_defaults)
-    # 个带默认值（与 parser 的 'posd'/'kwd' 同口径）。
+    # Synthesized FUNCDEFs (e.g. dataclass methods) lack parser param labels;
+    # mark trailing len(defaults) pos params and len(kw_defaults) kwonly params
+    # as having defaults.
     npos_def: int = len(b.defaults)
     if npos_def > npos:
         npos_def = npos
@@ -63,7 +53,7 @@ def meth_meta(b: Node, mkind: int = 0) -> list[int]:
     return out
 
 def meth_simple(meta: list[int]) -> bool:
-    # 无关键字/默认值/变长形参 → 调用点走旧的逐位实参路径（IR 逐字节不变）。
+    # Fast path when there are no keywords, defaults, or variadic params.
     if meta[1] != 0 or meta[2] != 0 or meta[3] != 0:
         return False
     i: int = 4
@@ -75,8 +65,8 @@ def meth_simple(meta: list[int]) -> bool:
 
 
 def meth_abi_order(vals: list[str], meta: list[int]) -> list[str]:
-    # 源码序（pos, *args, kwonly, **kwargs）-> 内部绑定序（pos, kwonly,
-    # *args, **kwargs）。形参表的默认值/元信息按内部绑定序编号。
+    # Source order (pos, *args, kwonly, **kwargs) -> internal bind order
+    # (pos, kwonly, *args, **kwargs).
     npos: int = meta[0]
     nkw: int = meta[1]
     hv: int = meta[2]
@@ -98,8 +88,7 @@ def meth_abi_order(vals: list[str], meta: list[int]) -> list[str]:
 
 
 def meth_meta_self(meta: list[int]) -> list[int]:
-    # 显式未绑定调用 C.m(obj, ...) 的 bind_args 口径：self 是第 0 个普通位置
-    # 形参（用 m->sig 而非 m->call_sig），其余元信息原样后移。
+    # Unbound C.m(obj, ...) treats self as ordinary positional arg 0.
     out: list[int] = [meta[0] + 1, meta[1], meta[2], meta[3], 0]
     i: int = 4
     while i < len(meta):
@@ -109,8 +98,7 @@ def meth_meta_self(meta: list[int]) -> list[int]:
 
 
 def meth_fty(scope_ctx: PyImportContext, want: list[str], meta: list[int], ret: str) -> str:
-    # 构造包装函数的全局类型文本（type_name 口径：call_sig 的
-    # func(...) -> R，位置形参带 =? 默认标记、kwonly 前插 *、*args/**kwargs）。
+    # Build func(...) -> R type text (with "=?" defaults, "*", *args, **kwargs).
     want = meth_abi_order(want, meta)
     npos: int = meta[0]
     nkw: int = meta[1]
@@ -155,7 +143,7 @@ def meth_fty(scope_ctx: PyImportContext, want: list[str], meta: list[int], ret: 
     return s
 
 def meth_default_node(b: Node, meta: list[int], idx: int) -> Node:
-    # idx = 跳过 self 后的 ABI 形参下标（pos 在前、kwonly 在后）。
+    # idx is the ABI parameter index after skipping self (pos then kwonly).
     if meta[4 + idx] == 0:
         return Node()
     npos: int = meta[0]
@@ -177,8 +165,7 @@ def meth_default_node(b: Node, meta: list[int], idx: int) -> Node:
     return Node()
 
 def meth_nposonly(b: Node, skip: int) -> int:
-    # 前 skip 个形参之后的 posonly 个数（bind_args 的关键字只绑到
-    # n_posonly..npos 与 kwonly；posonly 形参不接受关键字）。
+    # Count posonly params after skip (posonly rejects keyword binding).
     n: int = 0
     i: int = skip
     while i < len(b.args_info):
@@ -272,7 +259,7 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
             done: int = fn_new_block(f, "star.join")
             e_branch(m, f, e_cmp(m, f, "lt", index, size), present, missing)
             fn_switch(f, present)
-            # 长度运行期才知道。错配只在实际提供该参数时抛出，不能污染缺省分支。
+            # Runtime-only length: report mismatch only when the argument is supplied.
             if kinds[i] != IR_NONE and bad_decl_cross(kinds[i], want[i]) != "":
                 mod_raise_type_msg(m, f, "TypeError", "incompatible expanded argument: " + kinds[i] + " -> " + want[i])
             else:
@@ -300,9 +287,8 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
 def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                    pnames: list[str], meta: list[int], defn: Node,
                    np_sk: int, pins: list[int]) -> list[int]:
-    # bind_args 的方法子集：位置实参按序、关键字按名绑到 pos/kwonly、
-    # 缺失项补默认值、逐项 coerce 到形参类型，*args 打包 list、**kwargs 打包 dict。
-    # 返回 ABI 实参表（不含 receiver；调用方把 receiver/obj 放在最前）。
+    # Bind method args (pos, kw, defaults, coerce, pack *args/**kwargs);
+    # returns ABI args excluding receiver.
     want = meth_abi_order(want, meta)
     pnames = meth_abi_order(pnames, meta)
     npos: int = meta[0]
@@ -347,9 +333,8 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
     while i < len(args):
         a: Node = args[i]
         if a.kind == "BIN" and a.head == "Starred":
-            # bind_args 的 Starred 三路（与 lower_call2.gen_call_bind 同
-            # 口径）：定长 tuple 静态展开；固定位置形参未填满时按列表逐项取；
-            # 否则 ListExtend 进 *args 打包列表。
+            # Starred arg: expand fixed tuple statically, fill remaining fixed pos params
+            # from list, or ListExtend into *args.
             inner: Node = a.kids[0]
             stt: str = expr_type(m, env, inner)
             if ty_is_tuple_ty(stt) == 1 and stt.find("...") < 0:
@@ -397,12 +382,12 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                     ety = "unknown"
                 idx2: int = 0
                 while pos_i < npos:
-                    # 固定形参统一在末尾 bind_coerce_ty，避免重复转换。
+                    # Fixed params are coerced once at the end to avoid double conversion.
                     bound[pos_i] = e_index_get(m, f, s, e_const_int(m, f, idx2), ety)
                     bty[pos_i] = ety
                     pos_i += 1
                     idx2 += 1
-                # 未被固定位置参数消耗的尾部仍须传给 *args。
+                # Leftover elements not consumed by fixed pos params still feed *args.
                 rs: int = e_call_rt(m, f, "pa_list_slice", stt,
                                     [s, e_const_int(m, f, idx2),
                                      e_const_int(m, f, INT64_MIN_V),
@@ -555,8 +540,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             dn: Node = meth_default_node(defn, meta, i)
             if dn.kind == "":
                 unsup("missing required argument '" + pnames[i] + "'")
-            # bind_args 用调用点行号（c.line）发默认值常量；默认表达式
-            # 节点自身的行号是 def 行，这里临时对齐到调用点（IR 文本逐字节）。
+            # Align default-arg constant emission to the call-site line.
             shift: int = meth_meta(defn, 1)[0] - npos
             di: int = gfind(m, default_slot_name(m, method_id, i + shift))
             if di >= 0:
@@ -570,10 +554,10 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
     argvs: list[int] = []
     i = 0
     while i < nb:
-        # 模块链：容器元素域不同的实参先 promote_container。
+        # Promote containers when element domains differ.
         bound[i] = bind_coerce_ty(m, f, bound[i], bty[i], want[i])
         i += 1
-    # 出参回到源码序：pos -> *args -> kwonly -> **kwargs，与函数体槽位一致。
+    # Reorder outputs back to source order: pos, *args, kwonly, **kwargs.
     i = 0
     while i < npos:
         argvs.append(bound[i])
@@ -603,19 +587,16 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
 
 def meth_star_extend(m: IrMod, f: IrFn, vlist: int, s: int, stt: str,
                      et: str, vty: str, lty: str) -> None:
-    # 把展开源 s（静态类型 stt、元素类型 et）并入 *args 打包列表 vlist。
-    # ListExtend 是内存拷贝、不做逐元素 coerce：元素域不一致时先
-    # bind_args 用 promote_container 重建；重建不了就 fail-closed（在
-    # 这里静默裸拷贝，会把 int 位模式塞进 list[float] 之类的静默错值）。
+    # ListExtend copies raw words without coercion; promote differing element
+    # domains first or fail closed to avoid corrupting values.
     src: int = s
     if et != vty:
         direct: bool = False
         if vty == "unknown" and et != IR_FLOAT and et != "big" and et != "complex":
-            # unknown 域：机器字/堆指针原样存入是安全的（float/big/complex
-            # 需要装箱/标签，不能裸拷贝）。
+            # Unknown domain accepts raw words/heap pointers (float/big/complex need boxing).
             direct = True
         elif cls_assignable_ty(m.imports, vty, et) == 1:
-            # 类指针上转型：同为 8 字节堆指针，无指令。
+            # Class upcast is a no-op (both are 8-byte heap pointers).
             direct = True
         if not direct:
             conv: int = promote_container(m, f, src, stt, lty)
@@ -626,17 +607,17 @@ def meth_star_extend(m: IrMod, f: IrFn, vlist: int, s: int, stt: str,
 
 def meth_ptlist(imports_ctx: PyImportContext, cn: str, mn: str, b: Node, pn: list[str], dc_synth: int,
                 mkind: int = 0) -> list[str]:
-    # 方法完整 ABI 形参类型表（含 self/cls；*args → list[T]、**kwargs →
-    # dict[str,T]；缺注解记 "" 待推断，合成 __eq__ 第二参按 unknown）。
+    # Full ABI param types including self/cls (*args -> list[T], **kwargs ->
+    # dict[str, T]; missing annotations stay "", synthetic __eq__ arg is unknown).
     pt: list[str] = []
-    # @staticmethod 没有隐式 self → 第 0 参是普通形参。
+    # @staticmethod has no implicit self.
     skip0: int = 0 if mkind == 1 else 1
     k: int = 0
     while k < len(b.args_info):
         a: ArgRec = b.args_info[k]
         ctx2: str = "param " + cn + "." + mn + "." + pn[k]
         if k == 0 and skip0 == 1:
-            # @classmethod 的首参是**类对象**（cls），不是实例。
+            # @classmethod receives the class object (cls), not an instance.
             if mkind == 2:
                 pt.append("type[" + cn + "]")
             else:
@@ -672,7 +653,7 @@ def is_class_factory_method(fn: Node) -> int:
 
 def bind_method_list_arg(m: IrMod, f: IrFn, env: Env, ci: Cls, mi: int, i: int,
                          arg: Node, v: int, src: str, dst: str) -> int:
-    # 普通方法和构造器快速路径都省略 self。以实际定义者的参数名查注解。
+    # Fast path omits self; look up annotations by the defining class's param names.
     owner: Cls = m.imports.registry.items[ci.lk_owner[mi]]
     fn: Node = owner.method_defs[ci.lk_own[mi]]
     check_dynamic_list_param(m, f, env, fn, ci.lk_pnames[mi][i + 1], arg, src, dst)
@@ -680,7 +661,7 @@ def bind_method_list_arg(m: IrMod, f: IrFn, env: Env, ci: Cls, mi: int, i: int,
 
 
 def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int, pins: list[int]) -> list[int]:
-    # 绑定调用者给出的参数，跳过接收者；保留默认值和仅关键字参数。
+    # Bind caller-supplied args skipping receiver; keep defaults and kwonly.
     owner: Cls = m.imports.registry.items[ci.lk_owner[mi]]
     j: int = ci.lk_own[mi]
     fn: Node = owner.method_defs[j]
@@ -695,7 +676,7 @@ def method_payload(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int, pins:
 
 
 def call_class_method(m: IrMod, f: IrFn, env: Env, n: Node, receiver: Node, ci: Cls, mi: int) -> int:
-    # 类名调用传实际类对象。它不是普通未绑定 C.m(self, ...) 的第一个实参。
+    # Class-name call passes the class object, not unbound C.m(self, ...).
     if receiver.head != "Name(" + ci.name + ")" or fn_slot_find(f, ci.name) >= 0:
         unsup("classmethod requires a class receiver")
     owner: Cls = m.imports.registry.items[ci.lk_owner[mi]]
@@ -717,7 +698,7 @@ def call_class_method(m: IrMod, f: IrFn, env: Env, n: Node, receiver: Node, ci: 
 
 
 def class_obj_value(m: IrMod, f: IrFn, cname: str) -> int:
-    # 取运行期类对象（隐藏全局 __pyadamas$class$C；借用，不进临时栈）。
+    # Fetch borrowed runtime class object global __pyadamas$class$C.
     gi: int = gfind(m, "__pyadamas$class$" + cname)
     if gi < 0:
         unsup("class object global missing: " + cname)
@@ -725,9 +706,8 @@ def class_obj_value(m: IrMod, f: IrFn, cname: str) -> int:
 
 
 def class_obj_ref(m: IrMod, f: IrFn, cname: str) -> int:
-    # 类对象全局的**前向引用**（类体降级早于后续类定义时先声明全局）。
-    # 使用点一定在类定义求值之后（@classmethod 调用；初始化前读到 0 只影响
-    # 同一性比较的兜底分支，不会解引用）。
+    # Forward-declare class-object global when referenced before class definition;
+    # runtime use only runs after class initialization.
     gi: int = gfind(m, "__pyadamas$class$" + cname)
     if gi < 0:
         gi = gadd(m, "__pyadamas$class$" + cname, "type[" + cname + "]")
@@ -735,10 +715,8 @@ def class_obj_ref(m: IrMod, f: IrFn, cname: str) -> int:
 
 
 def cm_receiver_cls(scope_ctx: PyImportContext, ci: Cls, raw: Node, env: Env) -> str:
-    # @classmethod 调用点的 cls 取**接收者实际类**：
-    #   C.m(...)   → C（类名接收者）
-    #   obj.m(...) → obj 的静态类（运行期类由 vtable 特化副本给出）
-    # 静态类名不可判定时 fail-closed（调用点报「classmethod requires a class receiver」）。
+    # @classmethod cls is the receiver's actual class (C or obj's static class);
+    # fail closed if static class name cannot be determined.
     if is_name_expr(raw):
         nm: str = head_args(raw.head)
         if cls_find(scope_ctx, nm) >= 0 and env.find(nm) < 0:
@@ -748,9 +726,8 @@ def cm_receiver_cls(scope_ctx: PyImportContext, ci: Cls, raw: Node, env: Env) ->
 
 def call_static_method(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls,
                        mi: int, recv: int) -> int:
-    # @staticmethod —— 没有隐式 self，实参按书写顺序绑定。
-    # 实例接收者（recv >= 0）按运行期类解析槽（vcall.static，self 不传参）；
-    # 类接收者（recv < 0）与终态实例直调编译期解析出的实现。
+    # @staticmethod: no implicit self. Instance receivers use vcall.static;
+    # class receivers and final instances call the resolved target directly.
     own_c: int = ci.lk_owner[mi]
     own_j: int = ci.lk_own[mi]
     oci: Cls = m.imports.registry.items[own_c]
@@ -779,7 +756,7 @@ def call_static_method(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls,
 
 def call_cmethod_on(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
                     cls_name: str) -> int:
-    # @classmethod —— 第一个实参是**类对象**（cls），不是实例。
+    # @classmethod passes the class object (cls) as arg 0.
     own_c: int = ci.lk_owner[mi]
     own_j: int = ci.lk_own[mi]
     oci: Cls = m.imports.registry.items[own_c]
@@ -787,7 +764,7 @@ def call_cmethod_on(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
     if fi < 0:
         unsup("classmethod called before definition")
     argv: list[int] = [class_obj_value(m, f, cls_name)]
-    # 方法表里的形参表含 cls（占第 0 位）；绑定实参时跳过它。
+    # Skip cls (index 0) when binding caller arguments.
     want: list[str] = []
     names: list[str] = []
     k: int = 1
@@ -808,23 +785,19 @@ def call_cmethod_on(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
 
 
 def prop_getter_idx(cl: Cls, attr: str) -> int:
-    # property getter 的方法下标（-1 = 没有）。
     return cl.prop_getters.get(attr, -1)
 
 
 def prop_setter_idx(cl: Cls, attr: str) -> int:
-    # property setter 的方法下标（-1 = 没有）。
     return cl.prop_setters.get(attr, -1)
 
 
 def prop_deleter_idx(cl: Cls, attr: str) -> int:
-    # property deleter 的方法下标（-1 = 没有；del obj.p 走 @del：槽）。
     return cl.prop_deleters.get(attr, -1)
 
 
 def call_prop_getter(m: IrMod, f: IrFn, env: Env, base: Node, ci: Cls,
                      attr: str) -> int:
-    # 读 property → 调 getter 槽（vcall；self = 接收者）。
     gj: int = prop_getter_idx(ci, attr)
     if gj < 0:
         unsup("property getter missing: " + ci.name + "." + attr)
@@ -861,8 +834,7 @@ def prop_store_value(m: IrMod, f: IrFn, recv: int, value: int, vty: str,
 
 def meth_ctor_abi(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
                   obj: int) -> None:
-    # __init__ 带默认值/仅关键字/*args/**kwargs 的构造实参绑定（
-    # lower_construct：obj.new/字段默认值之后 bind_args，再补 obj 调用）。
+    # Bind __init__ args when it has defaults, kwonly, *args, or **kwargs.
     argv: list[int] = [obj]
     pins: list[int] = []
     avs: list[int] = method_payload(m, f, env, n, ci, mi, pins)
@@ -879,8 +851,7 @@ def meth_ctor_abi(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
 
 def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
                   mi: int) -> int:
-    # 非简单方法调用：显式未绑定 C.m(obj, ...)（m->sig 含 self，直调槽实现）
-    # 与普通实例调用的 bind_args 绑定（receiver 先求值，再位置/关键字/默认值）。
+    # Handle unbound C.m(obj, ...) and non-simple bound method calls.
     own_c: int = ci.lk_owner[mi]
     own_j: int = ci.lk_own[mi]
     oci: Cls = m.imports.registry.items[own_c]
@@ -910,7 +881,7 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
     fidx: int = -1
     if slot >= 0 and slot < len(ci.vtable):
         fidx = ci.vtable[slot]
-    # 直调非布局基类实现时，self 要先挪到该基类的字段块起点。
+    # Shift self to the base's field-block offset before calling non-layout base.
     self_cid: int = ci.cid
     if explicit_cls:
         xa: list[Node] = maybe_grp(n, "args:")
@@ -938,9 +909,8 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
 
 def call_cmethod_inst(m: IrMod, f: IrFn, env: Env, n: Node, ci: Cls, mi: int,
                       cls_name: str, recv_node: Node) -> int:
-    # 实例接收者上的 @classmethod（Config("z").describe()）：接收者求值
-    # （副作用），cls 用静态类对象（class_object_for(recv_ty->cls)）；
-    # 接收者本身是类对象值（cls.m()）时直接用该运行期类对象。
+    # Instance @classmethod evaluates receiver for side effects and passes its
+    # static class object; class-object values pass themselves directly.
     rv: int = gen_expr(m, f, env, recv_node)
     clsv: int = rv
     if class_val_ty(m, env, recv_node) == "":

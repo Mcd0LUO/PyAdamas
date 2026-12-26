@@ -302,8 +302,7 @@ def cpu_model():
 
 
 def pin_prefix(cpu):
-    # Windows 的计时运行由 pinbench.measure_case 内部经 Win32 绑核；
-    # 编译与 CPython oracle 计时不绑核（外部无 taskset.exe）。
+    # On Windows, pinbench.measure_case pins via Win32; compilation and oracle runs stay unpinned.
     if os.name == "nt":
         return []
     return ["taskset", "-c", str(cpu)] if cpu is not None else []

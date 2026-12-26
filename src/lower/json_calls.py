@@ -1,10 +1,6 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_json.py —— json 原生模块的类型描述符、编解码和动态访问。
-# 顺序契约：lower_native2.py → lower_json.py → lower_pymod.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-# 下标即 rt_json.c 中 pa_json_op 的操作码；0 留作非访问器。
+# Indices match pa_json_op opcodes in rt_json.c; 0 means non-accessor.
 JSON_ACCESS: list[str] = ["", "get", "get_or", "has", "len", "keys", "type", "is_null",
                           "as_str", "as_int", "as_float", "as_bool", "null", "bool",
                           "as_dict", "as_list", "path"]
@@ -55,8 +51,8 @@ def json_atom(t: str) -> str:
     return ""
 
 
-# /json_desc_dyn。未知叶子编码为 u；loads(sample) 必须全静态，
-# dumps/dump 遇到 u 走运行期动态路径，stringify 保留静态层次（含 bool/None）。
+# Unknown leaves encode as "u"; loads(sample) must be static, dumps/dump switch
+# to runtime dynamic path on "u", and stringify preserves static shape.
 def json_desc(scope_ctx: PyImportContext, t: str, loading: int) -> str:
     atom: str = json_atom(t)
     if atom != "":
@@ -184,7 +180,7 @@ def json_call(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
     if name == "load":
         if len(args) != 1 or expr_type(m, env, args[0]) != IR_FILE:
             unsup("json.load file")
-        # pa_json_load 自行登记临时引用。
+        # pa_json_load registers its own temp reference.
         return e_call_rt(m, f, "pa_json_load", "unknown", [gen_expr(m, f, env, args[0])])
     if name in ("parse", "loads"):
         if len(args) != 1 and not (len(args) == 2 and name == "loads"):
@@ -194,7 +190,7 @@ def json_call(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> int:
         text: int = gen_expr(m, f, env, args[0])
         if len(args) == 1:
             return json_result(m, f, "pa_json_parse", "unknown", [text])
-        # sample 是类型样本，不执行第二个表达式。
+        # sample is type-only; do not evaluate the second expression.
         ty: str = expr_type(m, env, args[1])
         ds: int = e_const_str(m, f, intern_str(m, json_desc(m.imports, ty, 1)))
         return json_result(m, f, "pa_json_loads", ty, [text, ds])

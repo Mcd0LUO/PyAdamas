@@ -1,38 +1,45 @@
 #!/usr/bin/env python3
-"""tools/selfhost_splice.py -- R37 stage1 前端拼接 harness（lexer/parser/desugar -> 单文件 L0..L5）。
+"""tools/selfhost_splice.py -- stage1 frontend splice harness (lexer/parser/desugar -> single-file L0..L5).
 
-子命令：
-  gen      生成 L0/L1/L2/L3/L4/L5 单文件 + 每层 driver + 改名/校验清单（不调用 stage0）
-           R75 加速（opt-in）：--l5-only 只规划 L5；PYADAMAS_TRAIN_SPLICE_CACHE=DIR 时
-           按「输入文本 + 可见名映射」复用 rename 产物与 AST/token 双校验结果，并按
-           「源文件内容 sha + 层内文件集合」复用预处理段（module_source/dedupe/
-           strip_imports/tops/identifiers）。L5 最终拼合件的 AST/顶层重名/占位符/
-           validations_ok 全局校验每轮照跑；默认（未设该变量）完全走原路径。
-  l5base   L5 基线回归（R41）：只构建 L5 一层，stage0 编 L5 -> tests/run tokens/ast/check
-           100%（--canonical 加跑 asm_cases 的 IR/asm 逐字节、--check-diff 加跑反例语料）；
-           比完整 stage1 快，供 L5 日常回归/合并前闸门使用。
-  stage1   分层 stage1 验收（tools/selfhost_stage1_frontend.sh 的实体）：
-           a) stage0 编 L0..L3 基线，tests/run 全语料 tokens/ast 对拍；
-           b) pa_compiler canonical 逐层尝试，记录 accept / 首个错误；
-           c) 被接受的层自动组装/链接其产物，跑该层驱动模式的全语料对拍；
-           d) 输出 JSON + markdown 报告（含 G1..G20 缺口清单对接）。
+Subcommands:
+  gen      generate L0/L1/L2/L3/L4/L5 single files + per-layer drivers + rename/validation manifest
+           (does not invoke the reference compiler).
+           Opt-in acceleration: --l5-only plans only L5; with PYADAMAS_TRAIN_SPLICE_CACHE=DIR,
+           reuse rename outputs and AST/token validation results keyed by "input text + visible
+           name map", and reuse preprocessing stages (module_source/dedupe/strip_imports/tops/
+           identifiers) keyed by "source content sha + layer file set". Final L5 splice global
+           checks (AST parse / top-level duplicates / driver placeholders / validations_ok) always
+           run; by default (variable unset) the original path is used unchanged.
+  l5base   L5 baseline regression: build only the L5 layer, reference compiler builds L5 ->
+           tests/run tokens/ast/check 100% (--canonical also checks asm_cases IR/asm byte-for-byte,
+           --check-diff also checks the reject corpus); faster than full stage1, for L5 daily
+           regression / pre-merge gate.
+  stage1   layered stage1 acceptance (implementation behind tools/selfhost_stage1_frontend.sh):
+           a) reference compiler builds L0..L3 baseline, tests/run full-corpus tokens/ast diff;
+           b) pa_compiler canonical layer-by-layer attempts, recording accept / first error;
+           c) accepted layers automatically assemble/link their output and run the full-corpus
+              diff for that layer's driver mode;
+           d) emit JSON + markdown report (includes gap-list handoff).
 
-设计（详见 docs/arch/87-r37-splice.md）：
-  * 不改 selfhost/*.py：拼合/改名/派生 driver 全部在 work 目录生成。
-  * 改名确定性：按逆拼接顺序分配顶层名字（依赖方先占名字：desugar -> parser -> lexer），
-    冲突方按 <name>_<tag> / <Tag><Name> 规则改名；每层独立分配，driver 用
-    @module.name@ 占位符解析到该层最终名字。
-  * 4 个顶层重名：Lexer/read_source/utf8_char 用改名解决；main 用入口尾裁剪解决
-    （--mains keep 可切换为改名，用于验证改名器本身）。
-  * 每次改名都做 AST + token 双校验：改名后 AST 反变换回去必须与原文 AST 相同；
-    token 序列除被改名的 NAME 外必须逐 token 相同。
-  * 正确性优先：stage0 基线必须 100%（L0 tokens / L2 ast / L3 tokens+ast；
-    L1 是裸 ast 层，desugar-scope 的 53 例差异是预期）。
-  * R40 L5：整个自举编译器（前端 L4 + lower 三段 + asm 四段 + pa_compiler 驱动）；
-    compiler 段作为单一拼合单元（段间裸名互引），基线口径 = stage0 编 L5 后 canonical
-    对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/compiler/asm_cases）。
-  * L5 仅用作串行参考。生产对象按 bootstrap/interfaces.py 的导入契约解析；
-    各组的共享声明只有一个提供者，不再依赖同名覆盖。
+Design (see docs/arch/87-r37-splice.md):
+  * Never modify selfhost/*.py: splice/rename/derived drivers are all generated under the work dir.
+  * Deterministic renaming: assign top-level names in reverse splice order (dependents claim names
+    first: desugar -> parser -> lexer); conflicting names are renamed via <name>_<tag> /
+    <Tag><Name> rules; each layer allocates independently, drivers resolve @module.name@
+    placeholders to that layer's final name.
+  * 4 top-level duplicates: Lexer/read_source/utf8_char are renamed; main is removed by trimming
+    the entry tail (--mains keep switches to renaming, to validate the renamer itself).
+  * Every rename is double-checked with AST + token: reverse-transforming the renamed AST must
+    match the original AST; token sequence must be identical except renamed NAMEs.
+  * Correctness first: reference baseline must be 100% (L0 tokens / L2 ast / L3 tokens+ast;
+    L1 is the raw ast layer, the 53 desugar-scope differences are expected).
+  * L5 is the whole self-hosted compiler (frontend L4 + three lower parts + four asm parts +
+    pa_compiler driver); the compiler segment is one splice unit (segments reference bare names),
+    baseline = after the reference compiler builds L5, canonical matches the reference compiler's
+    `ir -O0`/`asm -O0` byte-for-byte (tests/compiler/asm_cases).
+  * L5 is only a serial reference. Production objects resolve via the import contract in
+    bootstrap/interfaces.py; each group's shared declarations have a single provider and no longer
+    rely on same-name overriding.
 """
 import argparse
 import ast
@@ -69,11 +76,11 @@ CORPUS_DIR = os.path.join(ROOT, "tests", "run")
 NL = chr(10)
 Q = chr(34)
 
-# 多代理开发用的 opt-in 增量拼接缓存（默认关闭，见 RenameCache）。
+# Opt-in incremental splice cache (disabled by default; see RenameCache).
 TRAIN_CACHE_ENV = "PYADAMAS_TRAIN_SPLICE_CACHE"
 TRAIN_CACHE_SCHEMA = "train-splice-rename/1"
 
-# 拼接顺序的单一事实来源（tools/selfhost_manifest.py；显式文件列表，禁止 glob）。
+# Single source of truth for splice order (explicit file list, no globs).
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import selfhost_manifest  # noqa: E402
@@ -83,7 +90,6 @@ class SpliceError(Exception):
     pass
 
 
-# ---- 基础工具 ----
 
 def read_text(path):
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
@@ -107,7 +113,7 @@ def sha256_text(text):
 
 
 def script_fingerprint():
-    """拼接器实现指纹：本脚本 + manifest（改判据/改名实现即整体失效）。"""
+    """Splicer implementation fingerprint: this script + manifest (criteria/rename changes invalidate all)."""
     h = hashlib.sha256()
     for p in (os.path.abspath(__file__), os.path.join(TOOLS, "selfhost_manifest.py"), os.path.join(TOOLS, "compiler_layout.py")):
         try:
@@ -120,13 +126,14 @@ def script_fingerprint():
 
 
 class RenameCache:
-    """按「输入文本 + 可见名映射」复用 rename 产物与 AST/token 双校验结果。
+    """Reuse rename outputs and AST/token validation results keyed by "input text + visible name map".
 
-    opt-in：仅当环境变量 PYADAMAS_TRAIN_SPLICE_CACHE 指向目录时启用；默认不读不写。
-    键 = schema + 拼接器/解释器指纹 + 输入文本 sha256 + 可见名映射（有序）；
-    命中后仍校验 text2 的 sha256 与校验结论。L5 拼合件的最终 AST 解析 / 顶层重名 /
-    driver 占位符 / validations_ok 全局校验**每轮照跑**，缓存只复用 rename 这一段的
-    （确定且昂贵的）结果。
+    opt-in: enabled only when env var PYADAMAS_TRAIN_SPLICE_CACHE points to a directory; no reads
+    or writes by default. Key = schema + splicer/interpreter fingerprint + input text sha256 +
+    ordered visible name map; on hit, text2 sha256 and validation verdicts are still checked.
+    Final L5 splice checks (AST parse / top-level duplicates / driver placeholders /
+    validations_ok) always run; the cache only reuses the deterministic and expensive rename
+    stage.
     """
 
     def __init__(self, root):
@@ -227,14 +234,10 @@ class RenameCache:
         except OSError:
             self.errors += 1
 
-    # ---- 预处理段缓存（module_source/dedupe + strip_imports + tops/identifiers）----
-    # 键含每个源文件内容的 sha256 + 层内文件集合 + mains + 拼接器指纹；命中只复用
-    # 纯函数结果，L5 最终拼合件的 AST/顶层重名/validations_ok 仍在 plan_layer 末尾
-    # 全量重算（不缓存整层/不跳过全局校验）。
+    # Preprocessing cache keyed by source SHA-256, layer files, mains, and splicer digest; full validations still run in plan_layer.
 
     def _prep_key(self, meta, mains, layer_files):
-        # 读盘取指纹（load 路径用）；写入路径必须用 module_source 读到的同一批内容
-        # 计算 key（见 store_prep(snap=...)），避免构建中源文件变更污染缓存。
+        # Load keys from disk; store uses the bytes already read (store_prep(snap=...)) to avoid mid-build skew.
         snap = {}
         for f in module_files(meta):
             try:
@@ -367,12 +370,10 @@ def iso_now():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-# ---- 模块 / 层 / driver 规格 ----
 
 MODULES = collections.OrderedDict([
     ("lexer", dict(file="lexer.py", tag="tok",
                    desc="独立词法模块（read_source / utf8_char / Lexer）")),
-    # parser/desugar/typecheck 全部按 manifest 显式顺序多段拼接（纯文本原行序）。
     ("parser", dict(files=selfhost_manifest.group_files("shared") +
                           selfhost_manifest.group_files("parser"), tag="psr",
                     cut_main=["parser_main.py"],
@@ -392,18 +393,14 @@ MODULES = collections.OrderedDict([
                              selfhost_manifest.group_files("opt") +
                              selfhost_manifest.group_files("arm") +
                              selfhost_manifest.group_files("pc")),
-                      # asm 组入口 main（def main + sys.exit(main())）尾段切到
-                      # asm_main.py（保 asm.py <=1200 行），入口裁剪按新段名同步；
-                      # 旧 asm.py 无 main 时 cut_tail_main 为 no-op，两者都列兼容。
+                      # Trim entry main from asm_main.py when present; cut_tail_main is a no-op otherwise.
                       cut_main=["asm.py", "asm_main.py"],
-                      # prodspeed：pa_compiler.py 的 def main 跨到 pc_tail.py
-                      # 继续（纯文本切片），必须先把 pc 组剩余文件拼上再整段裁尾。
+                      # Concatenate the pc shard tail before trimming def main across the shard boundary.
                       cut_main_join=["pa_compiler.py"],
                       tag="cmp",
                       desc="L5 serial reference projection of the compiler modules")),
 ])
 
-# 模块文件名 -> 模块 key（多段模块按 manifest 文件列表注册）。
 MODULE_BY_FILE = collections.OrderedDict()
 for _mk, _meta in MODULES.items():
     for _mf in (_meta["files"] if "files" in _meta else [_meta["file"]]):
@@ -472,9 +469,7 @@ DRIVERS = collections.OrderedDict([
             "sys.exit(main())",
         ])),
     ("check", dict(
-        # L4：读源 -> 解析 -> typecheck（裸 AST，口径同 typecheck.py 头注释），
-        # 输出与 selfhost_check_diff.sh 同口径的规范化结果（rc 类别 + 首条 error 行号）。
-        # 保留 tokens 模式让 lexer.py 拼合件保持"被构造"（pa_compiler 拒绝死类）。
+        # L4 parses and type-checks raw ASTs; keep tokens mode so lexer classes remain referenced.
         modes=[("tokens", ["tokens"]), ("check", ["check"])],
         lines=[
             "",
@@ -520,13 +515,7 @@ DRIVERS = collections.OrderedDict([
             "sys.exit(main())",
         ])),
     ("full", dict(
-        # L5：整个自举编译器（前端 lexer/parser/desugar/typecheck + 后端 lower/asm 段 + 驱动）。
-        # driver 兼作多模探针：tokens/ast/check 供 tests/run 全语料对拍（复用 L0..L4 口径），
-        # ir/canonical/native 直接走编译器主体（canonical 产物 = <out>.s + <out>.s.ir）；
-        # 未命中探针模式时回退 pa_compiler CLI（<src> <out> [--mode=...] [--stats]）。
-        # check 探针改名 check_probe —— 用户 CLI（pc_cli.py）接管 `check <src>`
-        # 的可编译性检查语义；L5 基线回归（selfhost_splice.py l5base/check_diff）
-        # 显式走 check_probe，输出/rc 口径与旧 check 完全一致。
+        # L5 driver supports probe modes (tokens/ast/check_probe/ir/canonical/native) and CLI fallback; check_probe preserves probe semantics separately from CLI check.
         modes=[("tokens", ["tokens"]), ("ast", ["ast"]), ("check_probe", ["check_probe"])],
         lines=[
             "",
@@ -700,13 +689,10 @@ MODE_META = collections.OrderedDict([
                  note="stage0 ast 逐字节")),
     ("check", dict(ref="check", semantic=True,
                    note="stage0 check 规范化（rc 类别 + 首条 error 行号）逐字节")),
-    # L5 驱动的 check 探针改名（用户 CLI 的 check 由 selfhost/pc_cli.py 接管；
-    # 探针输出/rc 与旧 check 完全一致，供 l5base/check_diff 基线对拍）。
     ("check_probe", dict(ref="check", semantic=True,
                          note="L5 驱动 check 探针（R72 改名；check_match 口径同上）")),
 ])
 
-# L5 驱动的探针模式（l5base/报告用；check_probe 是前 check 的原样口径）。
 L5_PROBE_MODES = ("tokens", "ast", "check_probe")
 
 LAYERS = collections.OrderedDict([
@@ -718,16 +704,11 @@ LAYERS = collections.OrderedDict([
                          desc="parser+desugar + ast driver")),
     ("L3_full", dict(modules=["lexer", "parser", "desugar"], driver="dual",
                      desc="全前端（lexer 改名）+ 双模 driver")),
-    # 注：不含 desugar —— stage0 check 只做 desugar_lambdas（不做 dataclass 展开），
-    # 且 typecheck.py 声明输入是裸 AST；拼进完整 desugar 会让 2 个 dataclass 语料
-    # 从 ok 变 error（实测 dataclass_field_factory / dataclass_v3_frozen_const）。
+    # Omit desugar here: check only lowers lambdas, and typecheck expects a raw AST.
     ("L4_typecheck", dict(modules=["lexer", "parser", "typecheck"],
                           driver="check",
                           desc="前端（lexer+parser）+typecheck + check driver（读源→规范化 check 结果）")),
-    # L5：stage1-full 预研层 —— 整个自举编译器（前端 L4 + lower/asm 段 + 驱动）。
-    # 每个源文件只出现一次：lexer/parser/desugar/typecheck 由改名器解决顶层重名；
-    # Production rejects duplicate exports before projecting declarations for the seed.
-    # 顶层重名必须为 0（不再 allow_dup_tops；validations_ok 会失败）。
+    # L5 requires zero duplicate top-level definitions; validations_ok enforces this.
     ("L5_full", dict(modules=["lexer", "parser", "desugar", "typecheck", "compiler"],
                       driver="full",
                       bare_deps={"compiler": ["parser"]},
@@ -739,7 +720,6 @@ def layer_modes(layer_key):
     return DRIVERS[LAYERS[layer_key]["driver"]]["modes"]
 
 
-# ---- AST 小工具 ----
 
 MATCH_TYPE = getattr(ast, "Match", None)
 
@@ -770,7 +750,7 @@ def collect_target_names(tg, out):
 
 
 def collect_tops(tree):
-    """顶层绑定名 -> {kind, line}（按源码顺序）。"""
+    """Top-level binding name -> {kind, line} in source order."""
     tops = collections.OrderedDict()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -828,7 +808,6 @@ def collect_identifiers(tree):
     return ids
 
 
-# ---- 入口尾裁剪（第 4 个顶层重名 main 的解法之一）----
 
 def check_entry_tail(nodes, where):
     for node in nodes:
@@ -843,7 +822,7 @@ def check_entry_tail(nodes, where):
 
 
 def trim_entry(text, where):
-    """裁掉模块尾部的 def main 及其后的入口调用（默认 L0..L3 口径）。"""
+    """Remove the trailing def main and entry call from a module (default L0..L3 behavior)."""
     tree = ast.parse(text)
     idx = -1
     for i, node in enumerate(tree.body):
@@ -862,7 +841,7 @@ def trim_entry(text, where):
 
 
 def trim_keep_mains(text, where):
-    """保留 def main（供改名器验证），只裁掉尾部的入口调用语句。"""
+    """Keep def main (for renamer validation) and only trim trailing entry call statements."""
     tree = ast.parse(text)
     idx = -1
     for i, node in enumerate(tree.body):
@@ -882,19 +861,10 @@ def trim_keep_mains(text, where):
     return NL.join(kept) + NL, info
 
 
-# ---- L5 编译器段：拆分边界的重复顶层定义去重----
-#
-# 把 asm.py / lower.py 拆成多段时，拆分边界复制了 6 组共享顶层绑定：
-#   u_utf8（asm.py / lower_base.py）、unsup / head_args / grp / maybe_grp
-#   （lower_base.py / pa_compiler.py）、EXC_TYPE_NAMES 全局（asm_analysis.py /
-#   lower_base.py）。原拼接依赖 Python 的「后定义覆盖」：只有最后一份绑定可见，
-#   之前的都是死绑定。pa 编译器按「函数名 -> 函数索引」建模（lower_stmt.gen_funcdef），
-#   不建模重名（首错 `function index order mismatch: u_utf8`），所以 L5 拼合件必须
-#   在拼接期做确定性去重：只删除「被后续同名定义覆盖 + 模块加载期从未被读取」的绑定，
-#   保留最后一份（= 原语义）。原始 selfhost/*.py 不改（拆分契约与 e2e 构建源不变）。
+# Deduplicate top-level bindings shadowed across shard boundaries and never read at module load, keeping the final definition.
 
 def top_binding_nodes(tree):
-    """顶层绑定（def/class/单名全局赋值）按源码顺序：[(name, node, kind)]。"""
+    """Top-level bindings (def/class/single-name global assign) in source order: [(name, node, kind)]."""
     out = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -914,7 +884,7 @@ def _ast_dump(node):
 
 
 def _is_pure_load_expr(node):
-    """无调用、无副作用的表达式（去重允许丢弃其求值）。"""
+    """Side-effect-free expression with no calls (safe to discard its evaluation during dedupe)."""
     if node is None:
         return True
     if isinstance(node, ast.Constant):
@@ -946,7 +916,7 @@ def _is_pure_load_expr(node):
 
 
 def _def_header_pure(node):
-    """丢弃一个定义时，其加载期求值（装饰器/默认值/注解/基类）必须无副作用。"""
+    """Load-time evaluation of a dropped definition (decorators/defaults/annotations/bases) must be side-effect-free."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         if node.decorator_list:
             return False
@@ -964,10 +934,9 @@ def _def_header_pure(node):
             return False
         return _is_pure_load_expr(node.returns)
     if isinstance(node, ast.ClassDef):
-        # 类体在模块加载期执行（可能读/改共享状态）：本项目拆分边界没有重复类，
-        # 保守 fail-closed，将来出现时由人判定是改名还是去重。
+        # Class bodies execute at module load time; fail closed on duplicate class definitions.
         return False
-    # 全局赋值：注解与值都必须是无副作用表达式（如常量列表）
+    # Global annotations and values must be side-effect-free expressions.
     if isinstance(node, ast.AnnAssign):
         return (_is_pure_load_expr(node.annotation) and
                 _is_pure_load_expr(node.value))
@@ -975,7 +944,7 @@ def _def_header_pure(node):
 
 
 class _LoadScanner(ast.NodeVisitor):
-    """模块加载期（top-level 顺序执行）会读到的 Name Load；跳过函数/方法体。"""
+    """Name loads executed at module load time (top-level order); skips function/method bodies."""
 
     def __init__(self):
         self.loads = set()
@@ -1058,7 +1027,7 @@ def _constants(node):
 
 
 def _alpha_dump(node):
-    """函数的 alpha 归一化 dump（局部绑定名 -> v0..vN）；含嵌套作用域时返回 None。"""
+    """Alpha-normalized function dump (local bindings -> v0..vN); returns None with nested scopes."""
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return None
     for child in ast.walk(node):
@@ -1134,7 +1103,7 @@ def _alpha_dump(node):
 
 
 def _literal_dump(node):
-    """把全部字面量抹成 <lit> 的 dump（用于「仅字面量不同」判定）。"""
+    """Dump with all literals blanked to <lit> (for "only literals differ" checks)."""
     n2 = copy.deepcopy(node)
 
     class Blank(ast.NodeTransformer):
@@ -1147,15 +1116,19 @@ def _literal_dump(node):
 
 
 def dedupe_shadowed_tops(text, files, parts, where, parsed=None):
-    """删除被后续同名定义覆盖的顶层绑定（保留最后一份 = 原「后定义覆盖」语义）。
+    """Drop top-level bindings shadowed by a later definition of the same name (keep the last = original override semantics).
 
-    仅对声明 dedupe_shadowed 的多文件拼合段调用；返回 (新文本, 记录列表)。
-    安全前提（任一不满足即 SpliceError，fail-closed）：
-      1) 只删 def/单名全局赋值，且其加载期求值（装饰器/默认值/注解）无调用/副作用；
-      2) 被删绑定的名字在「被删定义之后、最终定义之前」的模块加载期代码中从未被读取；
-      3) 删除后 AST 必须与「仅移除这些顶层节点」的期望 AST 完全一致（文本切片自校验）。
-    语义论证：模块加载完成后同名绑定只剩最后一份（原语义不变）；前几份只可能在
-    加载期被读到，条件 2 排除了这种情况，故删除不改变任何可观察行为。"""
+    Called only for multi-file splice segments declaring dedupe_shadowed; returns (new text, records).
+    Safety preconditions (any failure raises SpliceError, fail-closed):
+      1) only def/single-name global assigns are dropped, and their load-time evaluation
+         (decorators/defaults/annotations) has no calls/side effects;
+      2) the dropped name is never read by module-load code between the dropped definition and the
+         final definition;
+      3) after dropping, the AST must match the expected AST with only those top-level nodes removed
+         (text-slice self-check).
+    Semantics: after module load only the last binding remains (original semantics); earlier ones
+    could only be read at load time, which precondition 2 rules out, so dropping changes no
+    observable behavior."""
     owners = _line_owners(files, parts)
     tree = ast.parse(text)
     dropped = shadowed_bindings(tree, owners, where)
@@ -1252,7 +1225,7 @@ def _drop_shadowed(text, tree, dropped, where, parsed=None):
 
 
 def strip_layer_imports(text, layer_files, tree=None):
-    """去掉指向同层模块的 from-import 行（同文件内名字直接可见）。"""
+    """Remove from-import lines targeting same-layer modules (names are directly visible in the file)."""
     if tree is None:
         tree = ast.parse(text)
     drop_nodes = []
@@ -1280,7 +1253,6 @@ def strip_layer_imports(text, layer_files, tree=None):
     return NL.join(kept) + NL, info, imports
 
 
-# ---- 顶层名字分配（确定性改名）----
 
 def propose_name(name, tag, used, ids):
     if name[:1].isupper():
@@ -1296,14 +1268,14 @@ def propose_name(name, tag, used, ids):
 
 
 def allocate_names(mods, reserved):
-    """按逆拼接顺序分配最终名；返回每模块 local_map 与改名记录。"""
+    """Assign final names in reverse splice order; returns per-module local_map and rename records."""
     used = set(reserved)
     used.add("main")
     order = list(reversed([m["key"] for m in mods]))
     by_key = {m["key"]: m for m in mods}
     for key in order:
         m = by_key[key]
-        # identifiers 在 plan_layer 里每模块只算一次（allocate/bare-deps 复用）。
+        # Compute identifiers once per module in plan_layer for reuse across allocation and dependency checks.
         ids = m.get("identifiers")
         if ids is None:
             ids = collect_identifiers(m["tree"])
@@ -1323,7 +1295,7 @@ def allocate_names(mods, reserved):
 
 
 def effective_visible(m, by_key):
-    """本模块可见的模块级名字 -> 最终名（本地顶层 + 同层 import）。"""
+    """Module-level names visible in this module -> final name (local tops + same-layer imports)."""
     vis = collections.OrderedDict()
     for name, final in m["local_map"].items():
         vis[name] = final
@@ -1340,7 +1312,6 @@ def effective_visible(m, by_key):
     return vis
 
 
-# ---- driver 占位符解析 ----
 
 def subst_placeholders(line, resolve):
     out = []
@@ -1395,7 +1366,6 @@ def driver_reserved_names(driver_key):
     return set(top_name_list(tree))
 
 
-# ---- 作用域感知改名器 ----
 
 def scope_info(body, is_class):
     locals_ = set()
@@ -1457,7 +1427,7 @@ TRY_TYPES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
 
 
 class ModuleRenamer:
-    """把模块源码里指向模块级绑定的名字改写成最终名（保持语义）。"""
+    """Rewrite names in module source that refer to module-level bindings to their final names (semantics preserved)."""
 
     def __init__(self, text, vis_map):
         self.lines = text.split(NL)
@@ -1906,7 +1876,6 @@ class ModuleRenamer:
         return NL.join(out)
 
 
-# ---- 改名校验（AST + token 双校验）----
 
 class InverseRenamer(ast.NodeTransformer):
     def __init__(self, inv):
@@ -1959,9 +1928,7 @@ def validate_rename(before, after, forward, label):
         marks[old] = "<R:" + old + ">"
         marks[new] = "<R:" + old + ">"
     if not inv:
-        # 快路径：无任何改名 ⇒ rename 是恒等变换；before==after 时 token 序列与
-        # AST 逐字节相同（比「tokenize 两遍 + ast dump 两遍」更强且确定）。L5 编译器段
-        # 不含改名，旧路径在这里对 87k 行文件做两次 ast.dump（实测占 L5 拼接大头）。
+        # Fast path: with no renames, before == after guarantees identical tokens and AST.
         if before != after:
             res["detail"] = "no renames but text changed"
             return res
@@ -1994,7 +1961,6 @@ def validate_rename(before, after, forward, label):
     return res
 
 
-# ---- 分层拼合 ----
 
 def module_files(meta):
     if "files" in meta:
@@ -2003,7 +1969,7 @@ def module_files(meta):
 
 
 def trim_keep_entry_text(text):
-    """多段模块的 keep 模式：从最后一个 if __name__ 守卫行起截断（保留 def main）。"""
+    """Keep mode for multi-segment modules: truncate from the last if __name__ guard line (keeps def main)."""
     lines = text.split(NL)
     for i in range(len(lines) - 1, -1, -1):
         if lines[i].startswith("if __name__"):
@@ -2012,13 +1978,14 @@ def trim_keep_entry_text(text):
 
 
 def module_source(meta, mains, snap=None, parsed=None):
-    """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 manifest 显式顺序拼接。
+    """Return (trimmed text, original line count, trim info); files segments are joined in manifest order.
 
-    串行参考保留完整层布局；生产构建按逻辑组分别调用本函数。
-    R43：拆分段可能从类体中间开始（不是独立可解析单元），因此多段模块的入口尾
-    裁剪在文本层完成（selfhost_manifest.cut_tail_main，与 trim_entry 语义相同）。
-    R75：snap（可选 dict）记录本次实际读取的每个文件内容 sha256，供增量缓存以
-    「与 prep 内容同源」的指纹落盘（避免读完后再读盘取指纹的竞态污染）。
+    Serial reference keeps the full layer layout; production builds call this per logical group.
+    Split segments may start mid-class-body (not independently parseable), so multi-segment
+    entry-tail trimming happens at the text level (selfhost_manifest.cut_tail_main, same semantics
+    as trim_entry). Optional snap dict records the sha256 of each file content read here, so the
+    incremental cache can persist a fingerprint of the same content (avoids re-reading disk after
+    the read and racing).
     """
     def note(name, text):
         if snap is not None:
@@ -2034,8 +2001,7 @@ def module_source(meta, mains, snap=None, parsed=None):
         while fi < len(meta["files"]):
             f = meta["files"][fi]
             if f in join_cut:
-                # prodspeed 拆分边界：入口 main 的剩余部分在后续文件里，
-                # 把本文件与后续同组文件先拼成整段再裁尾（与 manifest 口径一致）。
+                # Concatenate trailing shards in the same group before trimming a split def main.
                 joined = ""
                 while fi < len(meta["files"]):
                     tf = meta["files"][fi]
@@ -2055,7 +2021,7 @@ def module_source(meta, mains, snap=None, parsed=None):
             total += len(t.split(NL))
             if f in meta.get("cut_main", []):
                 if mains == "keep":
-                    # keep 模式仅用于验证改名器：保留 def main，剥掉末尾入口调用/守卫。
+                    # keep mode retains def main and strips only the trailing entry call/guard.
                     t2 = trim_keep_entry_text(t)
                     info = dict(file=f, mode="keep-mains", dropped="entry call tail",
                                 kept_lines=len(t2.split(NL)),
@@ -2090,7 +2056,7 @@ def module_source(meta, mains, snap=None, parsed=None):
 
 
 def check_bare_deps(mods, layer_key):
-    """自举拼合约定：层内模块可无 import 裸名互引；被引用名若被改名会静默断链。"""
+    """Self-host splice convention: modules in a layer may reference bare names without imports; renaming a referenced name would silently break the link."""
     deps = LAYERS[layer_key].get("bare_deps") or {}
     by_key = {m["key"]: m for m in mods}
     ids = {}
@@ -2122,7 +2088,7 @@ def plan_layer(layer_key, mains, cache=None):
         meta = MODULES[mk]
         prep = cache.load_prep(meta, mains, layer_files) if cache is not None else None
         if prep is not None:
-            # 命中：text/tops/identifiers 与 module_source 的结果逐字节相同（键含文件 sha）。
+            # Key includes the source SHA, so cached text/tops/identifiers match module_source byte-for-byte.
             stripped = prep["text"]
             orig_lines = prep["orig_lines"]
             trim_info = prep["trim"]
@@ -2130,7 +2096,7 @@ def plan_layer(layer_key, mains, cache=None):
             imports = prep["imports"]
             tops = prep["tops"]
             identifiers = prep["identifiers"]
-            tree = None  # rename 未命中时才按需解析
+            tree = None  # parse lazily on rename cache miss
         else:
             if cache is not None:
                 cache.prep_misses += 1
@@ -2300,7 +2266,6 @@ def validations_ok(manifest):
     return True, ""
 
 
-# ---- stage0 基线 ----
 
 def resolve_stage0(arg):
     cands = []
@@ -2343,7 +2308,7 @@ def corpus_files(limit):
 
 
 def first_error_line(stderr):
-    """check_diff 口径：stderr 首条含 ": error:" 行的行号（按冒号分列取第 2 段）。"""
+    """check_diff behavior: line number of the first stderr line containing ": error:" (second colon-separated field)."""
     for ln in dec(stderr).split(NL):
         if "error:" not in ln:
             continue
@@ -2356,7 +2321,7 @@ def first_error_line(stderr):
 
 
 def stage0_check_ref(stage0, path):
-    """stage0 check -> (rc, 规范化 dump)；与 L4 check driver 同一字节口径。"""
+    """Reference compiler check -> (rc, normalized dump); same byte behavior as the L4 check driver."""
     rc, out, err = run_bytes([stage0, "check", path], timeout=180)
     if rc == 0:
         text = "check: ok" + NL
@@ -2422,8 +2387,8 @@ def corpus_runners(layer_bins):
 
 
 def baseline_corpus(stage0, layer_bins, limit, jobs, layers=None):
-    """tests/run 全语料 tokens/ast/check 对拍。layers=None 跑全部层；
-    layers=["L5_full"] 只跑 L5（L5 基线回归脚本用，省掉 L0-L4 的构建/对拍）。"""
+    """Diff tokens/ast/check across the full tests/run corpus. layers=None runs all layers;
+    layers=["L5_full"] runs only L5 (for the L5 baseline regression script, skipping L0-L4 build/diff)."""
     target = list(layers) if layers else list(LAYERS)
     files = corpus_files(limit)
     runners = [r for r in corpus_runners(layer_bins) if r["layer"] in target]
@@ -2490,7 +2455,6 @@ def baseline_corpus(stage0, layer_bins, limit, jobs, layers=None):
                 semantic_layers=list(expected.keys()), fails=fails)
 
 
-# ---- pa_compiler 构建与分层尝试 ----
 
 def cut_at_main(text, where):
     tree = ast.parse(text)
@@ -2505,8 +2469,7 @@ def cut_at_main(text, where):
 
 
 def build_pa_compiler(stage0, work):
-    # 自举源按 manifest 的显式顺序拼合（tools/selfhost_manifest.py --emit compiler；
-    # parser → asm → lower → pc，禁止 glob 排序；parser/asm 段尾 main 裁掉）。
+    # Concatenate compiler sources in explicit manifest order (no globs).
     src = selfhost_manifest.compiler_text()
     src_path = os.path.join(work, "pa_compiler_src.py")
     selfhost_manifest.stage_jobs_abi(work)
@@ -2544,7 +2507,6 @@ def probe_layers_canonical(pc, manifest, work):
     return rows
 
 
-# ---- stage1 验收钩子：产物 -> 汇编 -> 链接 -> 全语料对拍 ----
 
 def find_rt_o(stage0):
     cands = [os.path.join(os.path.dirname(stage0), "rt.o"),
@@ -2692,16 +2654,16 @@ def hook_layer(layer_key, compiler, stage0, pc, manifest, work, baseline, limit,
     return res
 
 
-# ---- L4 check 扩展语料差分（口径 = tools/selfhost_check_diff.sh）----
 
 CHECK_DIFF_DIRS = [("tests/run", True), ("tests/fail", False), ("tests/strict", False)]
 
 
 def check_diff_extended(stage0, l4_exe, limit, jobs, prefix=None):
-    """tests/run + tests/fail + tests/strict：比 rc 类别 + 首条 error 行号。
+    """tests/run + tests/fail + tests/strict: compare rc class + first error line number.
 
-    typecheck 只实现子集、对未建模语义保守放行，所以反例语料的 false-negative
-    是预期现象，单独计数（与 selfhost_check_diff.sh 的 fp/fn 同义）；正例要求全对。
+    typecheck implements only a subset and conservatively accepts unmodeled semantics, so
+    false-negatives on the reject corpus are expected and counted separately (same meaning as
+    fp/fn in selfhost_check_diff.sh); positive cases must all match.
     """
     files = []
     for d, is_pos in CHECK_DIFF_DIRS:
@@ -2761,10 +2723,8 @@ def check_diff_extended(stage0, l4_exe, limit, jobs, prefix=None):
                 dirs=[dict(dir=d, pos=p) for d, p in CHECK_DIFF_DIRS])
 
 
-# ---- L5（stage1-full 预研）：整个编译器 canonical 全链基线 ----
 
-# 与 tools/selfhost_asm_diff.sh 完全一致的 -O0 简化开关契约：stage0 ref 与
-# 自举 lower/asm 建模的是同一份「简化 -O0」IR/汇编形态（见该脚本头注释）。
+# Match the simplified -O0 contract env used by selfhost_asm_diff.sh.
 STAGE0_CONTRACT_ENV = collections.OrderedDict([
     ("PYADAMAS_NO_RA", "1"),
     ("PYADAMAS_FWD_TEMP", "0"),
@@ -2779,9 +2739,7 @@ STAGE0_CONTRACT_ENV = collections.OrderedDict([
     ("PYADAMAS_EXIT_DEC_ELIDE", "0"),
     ("PYADAMAS_STR_INT_INLINE", "1"),
     ("PYADAMAS_I2S_RANGE", "0"),
-    # P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让
-    # stage0 ref 与自举产物都走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类口径）。
-    # 纯 Python 模块（pprint 等）源码里的 isinstance 会触发 stage0 的按需自动开。
+    # Disable runtime type tags so the reference and emitted artifacts use the same ABI.
     ("PYADAMAS_TYPE_TAGS", "0"),
 ])
 
@@ -2805,20 +2763,21 @@ def text_to_bytes(text):
 
 
 def read_file_bytes(path):
-    """按字节读：canonical 的 IR/asm 里可以含有裸 CR（stage0 Constant::quote 不转义），
-    文本模式读会被 universal newline 改写，必须逐字节比。"""
+    """Read as bytes: canonical IR/asm may contain raw CR (reference Constant::quote does not escape it);
+    text-mode reads rewrite it via universal newlines, so compare byte-for-byte."""
     with open(path, "rb") as f:
         return f.read()
 
 
 def l5_canonical_baseline(stage0, l5_exe, work, limit, jobs):
-    """L5 基线：stage0 编出的整个编译器（26.7k 行拼合件）跑 canonical 全链，
-    与 stage0 `ir -O0` / `asm -O0` 逐字节对拍（口径 = selfhost_asm_diff.sh --canonical）。"""
+    """L5 baseline: the whole compiler built by the reference compiler (26.7k-line splice) runs the
+    full canonical chain and is compared byte-for-byte with the reference `ir -O0` / `asm -O0`
+    (same behavior as selfhost_asm_diff.sh --canonical)."""
     files = canon_corpus_files(limit)
     cdir = os.path.join(work, "l5canon")
     os.makedirs(cdir, exist_ok=True)
     env = stage0_contract_env()
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；L5 基线要对拍 <out>.ir。
+    # Enable .ir output explicitly for baseline diffs (disabled by default).
     env["CANON_IR_TEXT"] = "1"
 
     def one(item):
@@ -2880,14 +2839,14 @@ def l5_canonical_baseline(stage0, l5_exe, work, limit, jobs):
 
 
 def l5_acceptance_summary(base, l5):
-    """L5 全口径验收汇总：tokens/ast/check（tests/run）+ canonical IR/asm（asm_cases）
-    + check_diff（tests/run+fail+strict）。仅当对应数据存在时纳入；全部 pass_ 才 ok=True。
+    """L5 full acceptance summary: tokens/ast/check (tests/run) + canonical IR/asm (asm_cases)
+    + check_diff (tests/run+fail+strict). Included only when the data exists; ok=True only if all pass_.
 
-    判定口径（与 stage1 其它层一致 + 扩展）：
-      * tokens/ast/check：bad == 0 且 ref > 0（ast 的 5 个 stage0 自身失败例按 ref 口径排除）；
-      * canonical ir/asm：ir_ok/asm_ok == ref_ok（stage0 ir/asm 均成功的例子）；
-      * check_diff：agree == checked 且 fp == 0（fn 是 typecheck 子集的预期保守放行，
-        不纳入判定，与 tools/selfhost_check_diff.sh 同义）。
+    Criteria (consistent with other stage1 layers plus extensions):
+      * tokens/ast/check: bad == 0 and ref > 0 (5 reference self-failures in ast are excluded via ref);
+      * canonical ir/asm: ir_ok/asm_ok == ref_ok (cases where reference ir/asm both succeed);
+      * check_diff: agree == checked and fp == 0 (fn is the expected conservative acceptance of the
+        typecheck subset, not counted; same meaning as tools/selfhost_check_diff.sh).
     """
     gates = collections.OrderedDict()
     l5base = ((base or {}).get("layers") or {}).get("L5_full") or {}
@@ -2922,7 +2881,7 @@ def l5_acceptance_summary(base, l5):
 
 
 def say_l5_acceptance(acc, indent="  "):
-    """按行打印 L5 全口径 gates（check/ir/asm 一行一口径）。"""
+    """Print L5 full gates line by line (check/ir/asm, one behavior per line)."""
     for name, g in acc["gates"].items():
         extra = ""
         if name == "check_diff":
@@ -2942,7 +2901,6 @@ def load_l4_gaps_module():
         return None
 
 
-# ---- G 清单对接（复用 tools/selfhost_stage1_probe.py 的 FEATURES/CASES/Census）----
 
 def load_probe_module():
     try:
@@ -3030,7 +2988,6 @@ def layer_blockers(attempts, probe):
     return out
 
 
-# ---- 报告 ----
 
 def md_table(headers, rows):
     out = ["| " + " | ".join(str(h) for h in headers) + " |",
@@ -3401,7 +3358,6 @@ def build_markdown(summary):
     return NL.join(lines) + NL
 
 
-# ---- 子命令 ----
 
 def add_common_args(parser):
     parser.add_argument("--work", default="", help="work 目录（默认 mktemp）")
@@ -3454,10 +3410,10 @@ def cmd_gen(args):
 
 
 def cmd_l5base(args):
-    """L5 基线回归：stage0 编 L5 拼合件 -> tokens/ast/check 100%（可选 canonical IR/asm）。
+    """L5 baseline regression: reference compiler builds the L5 splice -> tokens/ast/check 100% (optional canonical IR/asm).
 
-    这是 L5 的日常回归入口（比完整 stage1 快：只构建 L5 一层，不跑 L0-L4/pa_compiler）。
-    退出码：0 = 全部门（含 --canonical/--check-diff 时对应门）达标；1 = 有 diff；2 = 环境/拼合失败。
+    This is the daily L5 regression entry point (faster than full stage1: builds only L5, skips L0-L4/pa_compiler).
+    Exit codes: 0 = all gates (including --canonical/--check-diff when requested) pass; 1 = diff found; 2 = environment/splice failure.
     """
     t_start = time.time()
     work = args.work or tempfile.mkdtemp(prefix="l5-baseline-")
@@ -3641,8 +3597,7 @@ def cmd_stage1(args):
     elif "L5_full" in bins:
         l5 = l5_canonical_baseline(stage0, bins["L5_full"]["exe"], work,
                                    args.corpus_limit, jobs)
-        l5["available"] = True  # 修复：的 l5_canonical_baseline 不返回该键，
-        # 导致 §3c 全口径/§7 汇总/L5 基线闸门全部成为死代码（实测从未打印/从未返回 1）。
+        l5["available"] = True
         lc = l5["counts"]
         say("  cases=%-3d ref_ok=%-3d accepted=%-3d ir=%-3d asm=%-3d rejected=%-2d" % (
             lc["files"], lc["ref_ok"], lc["accepted"], lc["ir_ok"], lc["asm_ok"],
@@ -3664,8 +3619,6 @@ def cmd_stage1(args):
     else:
         say("  （L5 基线未构建，跳过）")
     if l5.get("available"):
-        # --l5-check-diff 的口径扩到 check/ir/asm 全口径（tokens/ast/check 走 §2
-        # 的 L5_full 行；ir/asm 走 §3c canonical；check_diff 走 tests/fail+strict）。
         l5["acceptance"] = l5_acceptance_summary(base, l5)
         if args.l5_check_diff:
             say("")

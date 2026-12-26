@@ -1,7 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_emit.py —— 汇编发射：分支后半、调用与运行库。
-# 顺序契约：asm_emit_alu.py → asm_emit.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
@@ -16,7 +13,7 @@ def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
         return
     comment(st, ins.text + " -> " + br.text)
     cmp_compare(st, f, ins)
-    # M4：stage0 -O2 的落点省跳（cpp-final:src/backend/fuse.cpp gen_cmp_branch）。
+    # -O2 fallthrough branch elision.
     is_u64: int = 0
     if aty == "u64":
         is_u64 = 1
@@ -25,12 +22,12 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
     sa: str = src_mop(f, st, ins.uses[0])
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     if is_fp_ty(aty) == 1:
-        # cpp-final:src/backend/block.cpp gen_branch 的 float 路径：0.0 为假，NaN 为真。
+        # Float branch truthiness: 0.0 is false, NaN is true.
         emit2(st, "movsd", sa, "%xmm0")
         emit1(st, "xorpd", "%xmm1, %xmm1")
         emit2(st, "ucomisd", "%xmm1", "%xmm0")
         if next_block_is(st, f, ins.tgt2):
-            # M4：真块/假块之一是发射顺序下一块 → 省掉无条件跳（stage0 -O2）。
+            # Omit unconditional jump when either branch target is the next emitted block.
             emit1(st, "jne", block_label(f.idx, ins.tgt))
         elif next_block_is(st, f, ins.tgt):
             emit1(st, "je", block_label(f.idx, ins.tgt2))
@@ -40,8 +37,7 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
             emit1(st, "jmp", block_label(f.idx, ins.tgt2))
         return
     if is_heap_truth_ty(aty):
-        # cpp-final:src/backend/call.cpp gen_branch：str/list/tuple/dict/set 的真值按 +0 的
-        # len 判（空串/空容器为假）：movq src,%rax; cmpq $0,(%rax)。
+        # str/list/tuple/dict/set truthiness checks length at +0 (empty is false).
         emit2(st, "movq", sa, "%rax")
         emit2(st, "cmpq", "$0", "(%rax)")
         if next_block_is(st, f, ins.tgt2):
@@ -71,15 +67,15 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
 
 def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
     if next_block_is(st, f, ins.tgt):
-        # M4：目标块就是发射顺序下一块 → 整条 jmp 不发（stage0 -O2 布局省跳）。
+        # Omit jmp when target is the next emitted block.
         return
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
 
 def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
-    # stage0 cpp-final:src/backend/call_inst.cpp gen_setjmp（-O0，TYPE_TAGS=0）：
+    # setjmp path (TYPE_TAGS=0):
     #   movq <h>, %rdi ; call _setjmp ; movslq %eax, %rax ; movq %rax, <dst>
-    # handler 记录首字段就是 jmp_buf，记录指针直接当参数；longjmp 回来 %rax 非 0。
-    # 用 _setjmp 而不是 setjmp（glibc 的 setjmp 每次存信号掩码）。
+    # jmp_buf is the first field of the handler record; longjmp returns non-zero in %rax.
+    # Use _setjmp instead of setjmp to avoid saving the signal mask on every call.
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
     emit1(st, "call", st.abi.setjmp_sym)
     emit1(st, "movslq", "%eax, %rax")
@@ -94,8 +90,7 @@ def block_terminated(b: Block) -> bool:
     last: Inst = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return True
-    # T-COV async：gen.await/gen.rethrow/gen.done 是 resume 函数的终止指令
-    # （stage0 impl.cpp 的 is_terminator 同口径）； T-COV B08：gen.yield 同。
+    # gen.await/gen.rethrow/gen.done/gen.yield are terminators for resume functions.
     if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
         return True
     if last.op == "gen.yield":
@@ -107,7 +102,7 @@ def block_terminated(b: Block) -> bool:
 def emit_epilogue(st: EmitState, f: Func) -> None:
     abi_cfi(st, "\t.cfi_remember_state")
     if f.rec_words > 0:
-        # 弹帧记录（先弹记录再退栈；%rcx 此时自由）——backend emit_epilogue。
+        # Pop frame record before tearing down stack (%rcx is free here).
         emit2(st, "movq", rec_off(f, 0), "%rcx")
         if st.abi.win64 == 1:
             abi_tls_win_base(st, "%r10", "%r11")
@@ -140,14 +135,13 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         if is_fp_ty(rty) == 1:
             emit2(st, "movsd", s, "%xmm0")
         elif is_fp_ty(f.ret) == 1:
-            # 修：float 返回 + unknown vreg（slot 被放宽）按位搬进 %xmm0。
+            # Float return from an unknown vreg moves raw bits into %xmm0.
             emit2(st, "movq", s, "%xmm0")
         elif s != "%rax":
             emit2(st, "movq", s, "%rax")
     else:
         emit1(st, "xorl", "%eax, %eax")
-    # stage0 call.cpp gen_return：unknown 返回的 tag 经 %rdx 带出（P3-1b；
-    # 门控关/非 unknown 返回空操作）。
+    # Carry unknown return tag in %rdx when tags are enabled (no-op for generators).
     emit_ret_tag(st, m, f, ins)
     emit_epilogue(st, f)
 
@@ -163,7 +157,7 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst, call: MachineC
                 emit2(st, "movq", s2, "%r10")
             emit2(st, "movq", "%r10", str(off) + "(%rsp)")
         i += 1
-    # P3-1b：tag 数组在寄存器实参装填之前写（stage0 emit_ptag_array 位置）。
+    # Write tag array before loading register arguments.
     base: int = emit_ptag_array_direct(st, m, f, ins, call.legacy())
     i = 0
     while i < len(ins.uses):
@@ -176,12 +170,11 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst, call: MachineC
                 emit2(st, "movq", s, place.phys)
         i += 1
     if m.plan.opt2 == 0:
-        # M4：stage0 -O2 省掉直调前的 xorl %eax（cpp-final:src/backend/call.cpp opt_ < 2 门控）。
+        # -O2 omits xorl %eax before direct calls.
         emit1(st, "xorl", "%eax, %eax")
     emit_call_direct_abi(st, m, f, ins, base)
     if ins.dst >= 0:
-        # cpp-final:src/backend/impl.cpp dst_unused：结果无人使用时 stage0 不发写回（顶层
-        # `main()` 这类丢弃返回值的调用就是这种形态）。
+        # Skip writeback when the destination vreg is unused (e.g. discarded top-level calls).
         if f.use_count[ins.dst] > 0:
             dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
             d: str = dst_mop(f, st, ins.dst)
@@ -198,19 +191,16 @@ def is_print_rt(name: str) -> bool:
 GENERIC_RTS: dict[str, int] = RUNTIME_ABI.generic
 
 def module_has_unknown_vreg(m: Module) -> int:
-    # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg/全局都必须
-    # 保留存活堆索引（见下方两处判据）。纯 Python 模块函数值 extern 全局
-    # 的类型文本带 unknown 时（pprint.pformat 等）也强制保留索引。
-    # （行限：原 8 行注释压成 3 行，语义不变）
+    # Keep live heap index when any unknown vreg or global (including function-typed
+    # extern globals with unknown params) exists.
     gi: int = 0
     while gi < len(m.global_tys):
         if m.global_tys[gi].find("unknown") >= 0:
             return 1
         gi += 1
     for f in m.funcs:
-        # stage0 ir_module_needs_unknown_index：函数返回/形参/槽静态类型经
-        # unknown_only_in_containers 判定 —— 任何位置出现 unknown（含容器元素域）
-        # 都要保留索引（此前只查裸 unknown vreg，局部 dict[unknown,unknown] 误关索引）。
+        # Keep live heap index if unknown appears anywhere in return/param/slot types
+        # (including inside container element types).
         if f.ret.find("unknown") >= 0:
             return 1
         pi0: int = 0
@@ -226,17 +216,11 @@ def module_has_unknown_vreg(m: Module) -> int:
         for t in f.vtypes:
             if vreg_unknown_index_need(t):
                 return 1
-    # 依赖存活堆索引的 runtime 入口（stage0 ir_module_needs_unknown_index
-    # 的 registry_rtfn 白名单子集）：dict keys/values 的混合种类探针、unknown
-    # 域打印/repr/RC 都要查索引 —— 出现即保留索引（否则 asm 多发
-    # pa_disable_unknown_index，asm 不逐字节）。
+    # Runtime entries that consult the live heap index (mixed dict probes, unknown repr/RC).
     regs: list[str] = ["pa_dict_keys", "pa_dict_values", "pa_dict_items",
                        "pa_print_any", "pa_print_any_repr", "pa_repr_any",
                        "pa_rc_temp_unknown",
-                       # T-COV B04：与 stage0 ir_module_needs_unknown_index
-                       # 的 registry_rtfn 全表对齐（此前只收了子集：Optional 的
-                       # pa_str_eq_unknown / unknown 域算术、比较、反射族漏收，
-                       # 导致 530_os_pysig 等「IR 逐字节、asm 多发 disable」）。
+                       # Keep in sync with the full registry_rtfn allowlist (including Optional/unknown ops and reflection).
                        "pa_str_eq_unknown", "pa_complex_eq_unknown",
                        "pa_isinstance", "pa_isinstance_class", "pa_is_seq",
                        "pa_is_dict", "pa_is_slice", "pa_any_type_name", "pa_is_str", "pa_is_complex",
@@ -248,14 +232,11 @@ def module_has_unknown_vreg(m: Module) -> int:
                        "pa_any_is_float_t", "pa_any_to_f64_t", "pa_any_to_i64_t",
                        "pa_any_load_tag", "pa_any_type_is", "pa_any_dict_items",
                        "pa_json_parse", "pa_json_op",
-                       # R-COV：类对象/运行期类型检查族（stage0
-                       # ir_module_needs_unknown_index 的 registry_rtfn 子集）：
-                       # 出现即需要存活堆索引。普通类构造会发 pa_class_new；
-                       # 平异常/富异常类不发 → 可以关索引（stage0 同口径）。
+                       # Class/type-introspection runtime calls requiring the live heap index (plain exceptions excluded).
                        "pa_class_new", "pa_class_name", "pa_class_name_any",
                        "pa_class_repr", "pa_is_named_class",
                        "pa_exc_type_name", "pa_is_exc",
-                       # T-COV B04：Optional/unknown 真值探针也要活索引。
+                       # Optional/unknown truthiness probes also require the live heap index.
                        "pa_truth_unknown"]
     for f in m.funcs:
         for bb in f.blocks:
@@ -267,10 +248,7 @@ def module_has_unknown_vreg(m: Module) -> int:
     return 0
 
 def module_has_big(m: Module) -> int:
-    # stage0 load_program：mentions_big = 源码里出现 big（任一模块命中 →
-    # 整程序 needs_dynamic_big → needs_unknown_index，入口不再发
-    # pa_disable_unknown_index）。canonical 单文件编译按 IR 特征判定：big
-    # 类型出现在全局/槽/形参/返回/vreg，或存在 const.big。
+    # Presence of big anywhere (globals/slots/params/returns/vregs/const.big) keeps live heap index.
     i: int = 0
     while i < len(m.global_tys):
         if m.global_tys[i] == "big":
@@ -312,7 +290,7 @@ def rt_tls(sym: str) -> str:
     return "%fs:" + sym + "@tpoff"
 
 def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
-    # cpp-final:src/backend/call_rc.cpp gen_rc_inline：RcTemp 内联快路径。
+    # Inline fast path for RcTemp.
     slow: int = st.lc[0]
     st.lc[0] += 1
     done: int = st.lc[0]
@@ -347,7 +325,7 @@ def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Ltmpdone_" + asm_number(st, done, 0) + ":")
 
 def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
-    # cpp-final:src/backend/call_rc.cpp：RcTempTake 内联（栈顶命中/回扫/挤出）。
+    # Inline fast path for RcTempTake (top hit, rescan, spill).
     slow: int = st.lc[0]
     st.lc[0] += 1
     scan_l: int = st.lc[0]
@@ -401,7 +379,7 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Ltkdone_" + asm_number(st, done, 0) + ":")
 
 def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/call_rc.cpp：RcMark = return temp_len（一条 load）。
+    # RcMark loads the current temp_len watermark.
     if st.abi.win64 == 1:
         abi_tls_win_base(st, "%r10", "%r11")
         emit2(st, "movq", "temp_len@secrel32(%r10)", "%rax")
@@ -413,7 +391,7 @@ def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "%rax", d)
 
 def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/call_rc.cpp：只内联「水位没变直接返回」这一条出口。
+    # Inline only the unchanged-watermark fast return.
     skip: int = st.lc[0]
     st.lc[0] += 1
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), abi_arg_i(st, 0))
@@ -427,8 +405,7 @@ def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, ".Lcln_" + asm_number(st, skip, 0) + ":")
 
 def any_tag_arg(f: Func, rt: str, v: int) -> str:
-    # cpp-final:src/backend/tag.cpp gen_any_tagged 的 arg_tag：AnyBigBinary 的 u64 操作数用
-    # -1、其余定宽整数用 1（大数运算法用定宽 tag 区分），其余按 tag_src。
+    # AnyBigBinary uses tag -1 for u64 operands and 1 for other fixed-width ints.
     if rt == "pa_any_big_binary":
         t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
         if t == "u64":
@@ -438,11 +415,10 @@ def any_tag_arg(f: Func, rt: str, v: int) -> str:
     return tag_src(f, v)
 
 def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/tag.cpp gen_any_tagged（type_tags=0 口径，SysV）：
+    # Tagged dynamic ops (type_tags=0, SysV): returns PaAnyPair {rax=payload, rdx=tag} (AnyCmp returns bool).
     #   AnyArith/AnyCmp/AnyBigBinary: (op, a, tag_a, b, tag_b[, reuse])
     #   AnyNeg/AnyInvert:             (a, tag_a[, reuse])
-    #   单操作数 AnyIsFloat/AnyToF64/AnyToI64: (a, tag_a)
-    # 返回 PaAnyPair {i64,i64} = %rax payload / %rdx tag（AnyCmp 返回 bool）。
+    # Unary ops (AnyIsFloat/AnyToF64/AnyToI64): (a, tag_a).
     rt: str = ins.rt
     first: int = st.abi.win64 if abi_pair_result(rt) else 0
     if rt in ("pa_any_arith", "pa_any_cmp", "pa_any_big_binary"):
@@ -489,8 +465,7 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "%rax", d3)
 
 def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/tag.cpp emit_call_dst_tag：调用返回的 unknown dst 落 tag
-    # （AnyFromF64 -> FBOX(3)、StrAny -> STR(4)，其余 UNK 探针回退）。
+    # Store tag for unknown call dst (AnyFromF64->FBOX(3), StrAny->STR(4), else UNK).
     if ins.dst < 0 or ins.dst >= f.nv:
         return
     if f.use_count[ins.dst] == 0:
@@ -512,9 +487,7 @@ def gen_rc_rt(st: EmitState, f: Func, ins: Inst) -> bool:
         emit_dec(st, f, ins.uses[0])
         return True
     if ins.rt == "pa_rc_dec_exit":
-        # 程序退出期的全局根释放（stage0 RtFn::RcDecExit）。运行期入口
-        # 只看是否实例（交给 pa_gc_shutdown 整链释放）再回落 pa_rc_dec，
-        # 不是热路径：按普通 ABI（1 个指针实参）直调即可。
+        # Exit-time global root release (not hot; ordinary 1-pointer call).
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
         emit1(st, "call", "pa_rc_dec_exit")
         return True
@@ -529,8 +502,7 @@ def gen_rc_rt(st: EmitState, f: Func, ins: Inst) -> bool:
         return True
     if (ins.rt == "pa_rc_inc_unknown" or ins.rt == "pa_rc_dec_unknown" or
             ins.rt == "pa_rc_temp_unknown"):
-        # P3：tag 判别内联（call_rc.cpp gen_rc_inline → gen_rc_unknown_tagged）：
-        # tag==0 回退探针；tag 3..5/>=8 直接调 pa_rc_inc/dec/temp；非堆跳过。
+        # Tag-based RC inline: tag==0 falls back to probe; tags 3..5/>=8 call pa_rc_*; non-heap skips.
         if vreg_tagged(f, ins.uses[0]) == 1:
             gen_rc_unknown_tagged(st, f, ins)
             return True
@@ -554,15 +526,14 @@ def emit_rt_rax_result(st: EmitState, f: Func, ins: Inst) -> None:
 def gen_fp_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     match ins.rt:
         case "pa_any_from_f64":
-            # stage0 backend GenRtF1：double 实参进 %xmm0，返回 int64 机器字在 %rax
-            # （unknown dst：装箱后的 CPYFLOAT 盒指针）。
+            # Single double arg in %xmm0, returns i64 (or boxed float pointer) in %rax.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
                 emit_call_dst_tag(st, f, ins)
         case "pa_print_f64":
-            # cpp-final:src/backend/call_rt.cpp PrintF64：单个浮点实参走 %xmm0。
+            # PrintF64 takes a single float arg in %xmm0.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
         case "pa_fmt_f64":
@@ -577,7 +548,7 @@ def gen_fp_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         case "pa_math_fabs":
-            # backend GenRtF1：单 double 实参，返回值在 %xmm0。
+            # Single double arg in %xmm0, returns double in %xmm0.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -589,8 +560,7 @@ def gen_fp_rt(st: EmitState, f: Func, ins: Inst) -> bool:
 def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     if (ins.rt == "pa_float_is_integer" or ins.rt == "pa_float_hex" or
             ins.rt == "pa_float_as_integer_ratio" or ins.rt == "pa_hash_f64"):
-        # T-COV B14：stage0 GenRtF1 —— 单 double 实参进 %xmm0；返回值
-        # （bool/str*/tuple*/int64）在 %rax（dst 类型不是浮点）。
+        # Single double arg in %xmm0, returns non-float (bool/str*/tuple*/i64) in %rax.
         emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
         emit1(st, "call", ins.rt)
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -647,7 +617,7 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
         case "pa_asyncio_sleep":
-            # T-COV async：stage0 GenRtF1（double 实参进 %xmm0；协程指针在 %rax）。
+            # Double arg in %xmm0, returns coroutine pointer in %rax.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit1(st, "call", "pa_asyncio_sleep")
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -658,8 +628,7 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     return True
 
 def gen_sqrt_rt(st: EmitState, f: Func, ins: Inst) -> bool:
-    # 网关：math.sqrt 的 stage0 内联 fast path（cpp-final:src/backend/call_inst.cpp）：
-    # 判负 → sqrtsd；负数落到真调用。标签分配顺序与 stage0 fresh_label 一致。
+    # Inline math.sqrt fast path: sqrtsd when non-negative, else runtime call (preserve label order).
     if ins.rt == "pa_math_sqrt" and len(ins.uses) > 0:
         dty0: str = ""
         if ins.dst >= 0 and ins.dst < len(f.vtypes):
@@ -696,7 +665,7 @@ def gen_sqrt_rt(st: EmitState, f: Func, ins: Inst) -> bool:
 
 def gen_generic_rt(st: EmitState, f: Func, ins: Inst) -> None:
     callee: str = ins.rt
-    # G11：dict[str, 标量] 的取/写/存在性/bump 走 _str 快入口。
+    # dict[str, scalar] fast entries use _str variants.
     if (ins.rt == "pa_dict_get" or ins.rt == "pa_dict_set" or
             ins.rt == "pa_dict_contains" or ins.rt == "pa_dict_get_or" or
             ins.rt == "pa_dict_get_opt" or ins.rt == "pa_dict_bump") and len(ins.uses) > 0:
@@ -723,9 +692,7 @@ def gen_generic_rt(st: EmitState, f: Func, ins: Inst) -> None:
         if f.use_count[ins.dst] > 0:
             d: str = dst_mop(f, st, ins.dst)
             dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
-            # P0：raw_ret 入口（dict 取值全家等）返回 %rax 机器字，
-            # float dst 要先按位模式搬到 %xmm0 再浮点落位（与 stage0
-            # call_inst.cpp 的 raw_ret 分支逐字节一致）。
+            # raw_ret entries (e.g. dict getters) return bits in %rax; move to %xmm0 for float dst.
             if rt_raw_ret(ins.rt):
                 if is_fp_ty(dty) == 1:
                     emit2(st, "movq", "%rax", "%xmm0")
@@ -739,9 +706,7 @@ def gen_generic_rt(st: EmitState, f: Func, ins: Inst) -> None:
             emit_call_dst_tag(st, f, ins)
 
 def gen_native_rt(st: EmitState, f: Func, ins: Inst) -> None:
-    # 网关：native 模块成员调用（pa_math_*/pa_os_*/pa_os_path_*/pa_time_*/
-    # pa_random_*/pa_net_*/pa_sys_*）—— SysV：double 实参按序进 %xmm0..，其余
-    # 按序进 %rdi..；返回按 dst 静态类型取 %xmm0/%rax（stage0 call_rt 编组）。
+    # Native module calls (SysV): doubles in %xmm0.., others in %rdi..; return in %xmm0/%rax.
     ntypes: list[str] = []
     ni: int = 0
     while ni < len(ins.uses):
@@ -772,13 +737,12 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         return
     if gen_special_abi_rt(st, f, ins):
         return
-    # B07：asyncio 浮点编组的 rt 在 asm_func.py 尾 gen_async_special_rt 发射（保持本段 <=1200 行）。
+    # asyncio float marshaling helpers live in gen_async_special_rt.
     if gen_async_special_rt(st, f, ins):
         return
     if gen_sqrt_rt(st, f, ins):
         return
-    # P3：unknown 域动态算子改发 tag 版（stage0 cpp-final:src/backend/call_inst.cpp 的
-    # P3 拦截；tag 从平行 tag 区/静态类型装填，双字返回 %rax/%rdx）。
+    # Unknown dynamic ops dispatch to tagged variants (returns %rax/%rdx).
     if m.tags_on == 1:
         if (ins.rt == "pa_any_arith" or ins.rt == "pa_any_cmp" or
                 ins.rt == "pa_any_neg" or ins.rt == "pa_any_big_binary" or
@@ -800,10 +764,9 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         return
     fail("unsupported call.rt: " + ins.rt)
 
-# G11：cpp-final:src/backend/call_inst.cpp strdict_fast_shape —— dict[str, 标量] / set[str]
-# 的取/写/存在性调用换运行期快入口（符号替换，实参编组不变）。
+# dict[str, scalar] and set[str] fast runtime entries (same arg marshaling).
 def strdict_fast_shape(ty: str) -> bool:
-    # cov-set：set[str] 走 _str 快入口（stage0 call_inst.cpp 同判据）。
+    # set[str] uses the _str fast entry.
     if ty == "set[str]":
         return True
     if not ty.startswith("dict["):
@@ -822,9 +785,7 @@ def strdict_fast_shape(ty: str) -> bool:
 def rt_is_generic(name: str) -> bool:
     return name in GENERIC_RTS
 
-# 网关：native 模块成员调用的运行期符号前缀（stdlib/sigs/*.pysig 约定
-# pa_<module>_<member>；模块名里的 '.' 换成 '_'）。这些符号在 -O0 下都是普通
-# SysV 调用，编组由实参静态类型决定（见 gen_call_rt 的 native 分支）。
+# Native module runtime symbol prefix: pa_<module>_<member> ('.' replaced by '_').
 NATIVE_RT_PREFIXES: list[str] = ["pa_math_", "pa_os_", "pa_time_", "pa_random_",
                                  "pa_net_", "pa_sys_", "pa_re_", "pa_deque_", "pa_collections_",
                                  "pa_dict_from_", "pa_dict_set_default_", "pa_itertools_",
@@ -835,7 +796,7 @@ def is_native_mod_rt(name: str) -> bool:
     while i < len(NATIVE_RT_PREFIXES):
         p: str = NATIVE_RT_PREFIXES[i]
         if len(name) >= len(p) and name[0:len(p)] == p:
-            # 已有专用发射路径的符号由上面的 case 先拦（sqrt/fabs 等）。
+            # Symbols with dedicated lowering paths are intercepted above (sqrt/fabs/etc.).
             if name == "pa_math_sqrt":
                 return False
             return name != "pa_math_fabs"
@@ -843,11 +804,10 @@ def is_native_mod_rt(name: str) -> bool:
     return False
 
 def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
-    # cpp-final:src/backend/call.cpp gen_make_list（-O0 路径）：pa_list_new(n, kind) + 逐元素
+    # List construction (-O0): pa_list_new(n, kind) plus per-element append.
     # pa_list_append(list, elem, heap_kind)。
     kind: int = container_elem_kind(f.types, ins.typ)
-    # IR 文本不携带 MakeList 的 imm；未定型 3 且有元素时按元素类别还原
-    # （全堆同型 → 1，其余 → 2；gather 的实参列表 stage0 显式置 imm=1）。
+    # Recover unset MakeList imm=3: 1 if all elements share a heap type, else 2.
     if kind == 3 and len(ins.uses) > 0:
         kind = make_list_kind(f, ins)
     d: str = dst_mop(f, st, ins.dst)

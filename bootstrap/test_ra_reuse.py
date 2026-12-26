@@ -128,8 +128,7 @@ class RaReuseTests(unittest.TestCase):
         f.def_pos = [0, 10]
         self.live(f, 0, 0)
         self.live(f, 1, 1)
-        # Win64 与 SysV 同走 CFG 块区间分配：跨块不相交即可复用，
-        # 不受旧的单包络 live_lo/live_hi 重叠影响。
+        # Both Win64 and SysV use CFG block-interval allocation: non-overlapping blocks can reuse slots.
         f.live_lo = [0, 0]
         f.live_hi = [19, 19]
         f.o2_vreg_reg[0] = "%rbx"

@@ -1,16 +1,8 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2a.py —— asm_analysis.py 之后的 M4 新增段（-O2 发射形态基础：
-# 开关/入口别名/落点省跳助手）。
-# 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def is_heap_truth_ty(t: str) -> bool:
-    # cpp-final:src/backend/call.cpp gen_branch 的堆真值分支（TyKind::Str/List/Tuple/Dict/Set
-    # 按 +0 的 len 判真）。bytes/float 不在内：仍走指针/浮点路径。
-    # T-COV B04：Optional[T]（"T | None"）的 TyKind 是 Optional 而非 T，
-    # stage0 的真值判据按**原始类型**匹配 → Optional 走普通指针非零测试
-    # （非空即真，与 CPython 对空串的语义不同，但这是 stage0 的既定口径）。
+    # Heap truthiness branch checks len at +0 (Str/List/Tuple/Dict/Set).
+    # Optional[T] tests pointer non-zero directly.
     t2: str = t
     if t2 == "str":
         return True
@@ -25,8 +17,7 @@ def is_heap_truth_ty(t: str) -> bool:
     return False
 
 def idx_store_val_kind(types: TargetTypes, ty: str) -> int:
-    # T-COV B15：pa_list_set 第 4 实参 = 新值静态写入种类（stage0
-    # cpp-final:src/backend/index.cpp idx_store_heap_kind 同口径：0/1/2/4；此前误用容器元素种类）。
+    # pa_list_set 4th arg is the static write kind of the new value (0/1/2/4).
     if ty == "float":
         return 4
     if ty in ("", "unknown"):
@@ -35,14 +26,14 @@ def idx_store_val_kind(types: TargetTypes, ty: str) -> int:
         return 1
     return 0
 def container_elem_kind(types: TargetTypes, ty: str) -> int:
-    # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
+    # list_kind: 0 non-heap / 1 heap / 2 mixed/unknown / 4 all-float.
     t: str = ty
     if t.startswith("list["):
         inner: str = t[5:len(t) - 1]
         if inner == "float":
             return 4
         if inner == "unknown":
-            # stage0 list_kind：元素类型 unknown（空 list 的洞，未细化时）→ 3。
+            # Unknown element type uses list_kind 3.
             return 3
         if ty_is_heap(types, inner):
             return 1
@@ -50,7 +41,7 @@ def container_elem_kind(types: TargetTypes, ty: str) -> int:
             return 0
         return 2
     if t == "list":
-        # 裸 list（无元素类型）→ stage0 list_kind 的 unknown 口径 3。
+        # Bare list without element type uses list_kind 3.
         return 3
     if t.startswith("dict["):
         return 2
@@ -96,7 +87,7 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Lincdone_" + asm_number(st, done, 0) + ":")
 
 def o2_frame_unknown_overrides(f: Func) -> list[int]:
-    # -O2 帧记录 scan 清单的精确 slot_unknown 池（-O0 返回空 → 文本启发式，契约不变）。
+    # Exact slot_unknown pool for -O2 frame scan list (empty at -O0).
     out: list[int] = []
     if f is None or f.plan.opt2 != 1:
         return out
@@ -118,11 +109,7 @@ def o2_frame_unknown_overrides(f: Func) -> list[int]:
 
 def o2_base_frame_entries(f: Func, base_owned: list[int],
                           base_unk: list[int]) -> list[list[int]]:
-    # stage0 cpp-final:src/backend/block.cpp build_frame_scan_info 基础槽段逐条复刻：
-    #   owned = slot_owned && (堆类型 || unknown 类型)
-    #   owned_unknown = unknown 类型 || slot_unknown
-    #   scan = !owned && (slot_unknown || unknown 类型)
-    # 返回 [owned_flags, owned_unknown_flags, scan_flags]（按槽号索引）。
+    # Base-slot frame scan flags: owned / owned_unknown / scan (indexed by slot).
     nb: int = len(base_owned)
     own: list[int] = zero_list(nb)
     ou: list[int] = zero_list(nb)
@@ -165,8 +152,7 @@ def o2_mask_set(f: Func, mask: list[int], v: int, nbits: int) -> int:
 
 
 def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
-    # -O2 临时区扫描位图：补 lower 交出的基础 vreg maybe-pointer 位（含定义指令
-    # 已被删掉的幽灵 vreg）与 inline 追加 vreg 的位（IR 文本不可见）。-O0 零调用。
+    # Augment -O2 temp scan bitmap with lowered/inlined maybe-pointer vregs invisible in IR text.
     if f.plan.opt2 != 1:
         return nbits
     flags: list[int] = f.frame.maybe_ptr
@@ -187,16 +173,14 @@ def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
     return nbits
 
 def entry_ref(plan: OutputPlan, fi: int) -> str:
-    # stage0 cpp-final:src/backend/core.h entry_ref：INLINE_OPT（-O2 默认开）下函数入口引用
-    # 统一改用 .LfNe 别名标签（对齐入口，P0 对齐入口别名）。
+    # Use .LfNe aligned entry alias label when INLINE_OPT is enabled (-O2).
     if plan.opt2 == 1:
         return ".Lf" + str(fi) + "e"
     return ".Lf" + str(fi)
 
 
 def next_block_is(st: EmitState, f: Func, tgt: int) -> bool:
-    # stage0 cpp-final:src/backend/core.h layout_next_is：tgt 是否就是当前块在发射顺序里的下一块。
-    # M4：layout_next 由 asm_o2_layout.o2_layout_plan 填入（未重排 = 恒等 b+1）。
+    # True if tgt is the next block in emission order (layout_next).
     if f.plan.opt2 == 0:
         return False
     if tgt < 0 or tgt >= len(f.blocks):
@@ -213,7 +197,7 @@ def next_block_is(st: EmitState, f: Func, tgt: int) -> bool:
 
 
 def o2_emit_cmp_branch_int(st: EmitState, f: Func, br: Inst, is_u64: int, ival: int) -> None:
-    # stage0 -O2 落点省跳（cpp-final:src/backend/fuse.cpp gen_cmp_branch 末段）。
+    # -O2 fallthrough branch elision (gen_cmp_branch).
     if next_block_is(st, f, br.tgt):
         emit1(st, CMP_INV_U[ival] if is_u64 == 1 else CMP_INV[ival], block_label(f.idx, br.tgt2))
         return
@@ -224,7 +208,7 @@ def o2_emit_cmp_branch_int(st: EmitState, f: Func, br: Inst, is_u64: int, ival: 
 
 def o2_emit_cmp_branch_fp_tail(st: EmitState, f: Func, br: Inst, kind: int,
                                jcc: str, inv: str, ordered: int) -> None:
-    # stage0 -O2 落点省跳（cpp-final:src/backend/fuse.cpp gen_cmp_branch_fp）。
+    # -O2 float fallthrough branch elision (gen_cmp_branch_fp).
     if kind == 5:
         if next_block_is(st, f, br.tgt):
             emit1(st, "jp", block_label(f.idx, br.tgt))
@@ -254,7 +238,7 @@ def o2_emit_cmp_branch_fp_tail(st: EmitState, f: Func, br: Inst, kind: int,
 
 
 def o2_emit_str_slow_branch(st: EmitState, f: Func, br: Inst, eq: int) -> None:
-    # stage0 -O2 慢路落点省跳（cpp-final:src/backend/ops_cmp.cpp gen_cmp_strconst_branch）。
+    # -O2 slow-path fallthrough elision (gen_cmp_strconst_branch).
     tgt_t: str = block_label(f.idx, br.tgt)
     tgt_f: str = block_label(f.idx, br.tgt2)
     if next_block_is(st, f, br.tgt):
@@ -355,7 +339,7 @@ def fp_chain_dst(st: EmitState, f: Func, rows: list[Inst], i: int) -> str:
 
 
 def o2_fp_bin_inplace(st: EmitState, f: Func, d: str, sa: str, sb: str, mn: str) -> bool:
-    # stage0 -O2 浮点就地算（cpp-final:src/backend/ops.cpp gen_bin_fp 的 opt_ >= 1 快路径）。
+    # -O2 in-place float arithmetic (gen_bin_fp).
     if f.plan.opt2 == 0:
         return False
     if len(d) <= 4 or not d.startswith("%xmm"):
@@ -367,13 +351,9 @@ def o2_fp_bin_inplace(st: EmitState, f: Func, d: str, sa: str, sb: str, mn: str)
     emit2(st, mn, sb, d)
     return True
 
-# ── M4：入口剥离（stage0 cpp-final:src/backend/block.cpp PYADAMAS_ENTRY_PEEL）──
-# 形态（纯 IR 结构判据）：bb0 = load.slot <形参槽> -> const.int K -> cmp.lt ->
-# branch，一支只有 load.slot 同一形参槽 + return，且形参/返回类型都是 int。
-# 序言之前用原始实参寄存器复刻比较，命中直接 mov arg,%rax; ret（不建帧、不压
-# callee-saved、不查栈守卫）；bb0 不再发射，序言后落入 body 块。
-# 返回块可在真分支（tgt）或假分支（tgt2）：前者发 jl（n < K 返回），后者发
-# jge（n >= K 返回）。返回 [ok, body_bi, fast_label, arg_reg, K, jcc]。
+# Entry peeling: match bb0 = load.slot(param) -> const.int K -> cmp.lt -> branch
+# where one arm returns the same int param immediately; compare raw arg regs before
+# prologue and omit bb0. Return [ok, body_bi, fast_label, arg_reg, K, jcc].
 def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
     no: list[object] = [0]
     if m.plan.opt2 != 1 or f.is_gen == 1 or f.rec_words != 0:
@@ -431,7 +411,7 @@ def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
     body: int = tgt2 if rb2 == tgt else tgt
     if body < 1:
         return no
-    # 剥离后 bb0 的标签不再发射：入口块不能被任何跳转命中。
+    # After peeling, no jump may target bb0.
     for ob in f.blocks:
         if len(ob.insts) == 0:
             continue
@@ -448,7 +428,7 @@ def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
         return no
     if locs[0][0] == 1 or locs[0][2] >= 0 or locs[0][1] < 0:
         return no
-    # stage0 按返回块所在后继选条件跳：真分支 jl，假分支（fall-through）jge。
+    # jl when fast-return is the true branch, jge when it is the false branch.
     jcc: str = "jl"
     if rb2 != tgt:
         jcc = "jge"
@@ -456,7 +436,7 @@ def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
 
 
 def o2_peel_entry(st: EmitState, f: Func, peel: list[object]) -> None:
-    # 序言之前的入口比较（用目标 ABI 原始实参寄存器）。
+    # Pre-prologue compare using raw target ABI arg register.
     emit2(st, "cmpq", "$" + str(peel[4]), str(peel[3]))
     emit1(st, str(peel[5]), str(peel[2]))
     # A self-call can test the already proven leaf at the call site. Its
@@ -471,8 +451,7 @@ def o2_peel_entry(st: EmitState, f: Func, peel: list[object]) -> None:
 
 
 def o2_peel_tail(st: EmitState, f: Func, peel: list[object]) -> None:
-    # 快速返回块：发在所有正常代码之后（不占热路径取指窗口）。CFI 把展开
-    # 规则从「函数体」状态拉回「函数入口」状态（快速路径没压栈、没建帧）。
+    # Place fast-return block out of line; reset CFI state to function entry (no frame pushed).
     emit(st, str(peel[2]) + ":")
     if st.abi.gnu_cfi == 1:
         emit(st, "\t.cfi_remember_state")
@@ -488,10 +467,8 @@ def o2_peel_tail(st: EmitState, f: Func, peel: list[object]) -> None:
 
 
 def o2_peel_body_entry(st: EmitState, f: Func, peel: list[object]) -> None:
-    # 剥离 bb0 后，序言/守卫的落点必须是 body 块（否则补一条 jmp；stage0 同口径：
-    # first_emitted != body_bi 或 body 是廉价循环头时补跳）。
-    # peel 是 list[object]，canonical lowerer 对 unknown 下标 fail-closed；
-    # 先落成 int（元素就是 int 块号），否则 stage1 自编译会报 subscript index type unknown。
+    # Jump to body_bi if first emitted block differs or body is a loop header.
+    # Narrow peel elements to int because unknown subscript indices fail closed.
     bodyi: int = peel[1]
     hdr_align: int = 0
     if bodyi >= 0 and bodyi < len(f.loop_header):

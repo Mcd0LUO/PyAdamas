@@ -1,13 +1,11 @@
-"""hmac 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""HMAC over the hashlib digests (MD5, SHA-1, SHA-2 and SHA-3 families).
 
-覆盖 HMAC-MD5 / SHA-1 / SHA-224 / SHA-256 / SHA-384 / SHA-512 / SHA-3 等：
-`new(key, msg=None, digestmod="")` 返回带 update / digest / hexdigest /
-copy / name / digest_size / block_size 的对象。digestmod 可以是字符串名
-（如 "sha256"、"sha-256"）或 hashlib 风格的散列构造函数（如
-hashlib.sha256）；与 CPython 一致，省略 digestmod 抛
-TypeError("Missing required argument 'digestmod'.")。
-另提供 compare_digest（str/bytes 恒定时间比较，混比/非 ASCII 抛
-TypeError）。
+new(key, msg=None, digestmod="") returns an object with update / digest /
+hexdigest / copy / name / digest_size / block_size. digestmod may be a digest
+name ("sha256", "sha-256") or a hashlib-style constructor such as
+hashlib.sha256; omitting it raises TypeError("Missing required argument
+'digestmod'.") as in CPython. compare_digest performs a constant-time str/bytes
+comparison and raises TypeError when the types are mixed or a str is non-ASCII.
 """
 
 import hashlib
@@ -19,9 +17,10 @@ def _norm_name(name: str) -> str:
 
 
 def _known_callable(mod: object) -> str:
-    # 注意：PA 的 isinstance(函数, str) 为真（函数值运行期标签限制），不能
-    # 靠 isinstance 区分字符串与散列构造函数；这里先按值比较已知的
-    # hashlib 构造函数（函数值 == 比较是安全的）。
+    # Note: isinstance(fn, str) is true for functions here (a runtime value tag
+    # limit), so isinstance cannot separate names from digest constructors.
+    # Compare against the known hashlib constructors by identity instead (that
+    # comparison is safe for function values).
     if mod is hashlib.md5:
         return "md5"
     if mod is hashlib.sha1:

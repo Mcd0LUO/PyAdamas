@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# sync-server.sh —— 把当前 checkout 同步到一台远端开发机（rsync over ssh）。
+# sync-server.sh -- sync the current checkout to a remote dev machine (rsync over ssh).
 #
-# **用途**：当主力机器与跑测试的机器不是同一台时，用它把源码同步过去。
-# rsync 必须排除构建产物 —— 本地 build/ 可能有好几 GB，传上去既慢，又会让远端
-# 直接用**本地工具链**编出来的中间产物（两台机器 gcc 版本不同），那是错的
-# 对象文件，链接出来的东西不可信。
+# **Purpose**: when the main machine and the test machine differ, use this to sync sources over.
+# rsync must exclude build output -- a local build/ can be several GB, slow to transfer, and would let the
+# remote machine use intermediate artifacts built by the local toolchain (different gcc versions on the two
+# machines), producing wrong object files and untrustworthy links.
 #
-# 用法（目标没有默认值，必须显式给 —— 仓库不内置任何人的服务器地址）：
-#   PYADAMAS_SYNC_TARGET=user@host:/path tools/sync-server.sh            # 推送到远端
-#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --dry-run              # 只列出会传什么
-#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --pull                 # 反向拉回本地
-#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --build                # 推送后远端增量构建
+# Usage (the target has no default and must be given explicitly -- the repo embeds nobody's server address):
+#   PYADAMAS_SYNC_TARGET=user@host:/path tools/sync-server.sh            # push to remote
+#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --dry-run              # list what would be sent
+#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --pull                 # pull back to local
+#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --build                # push then incremental build remotely
 #
-# 可选环境变量：
-#   PYADAMAS_SYNC_TARGET  必填，user@host:/path
-#   PYADAMAS_SYNC_KEY     可选，ssh 私钥路径（默认交给 ssh-agent / ~/.ssh/config）
-#   PYADAMAS_SYNC_PORT    可选，ssh 端口
+# Optional env vars:
+#   PYADAMAS_SYNC_TARGET  required, user@host:/path
+#   PYADAMAS_SYNC_KEY     optional, ssh private key path (default: ssh-agent / ~/.ssh/config)
+#   PYADAMAS_SYNC_PORT    optional, ssh port
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,7 +27,7 @@ if [ -z "$TARGET" ]; then
     echo "       usage: PYADAMAS_SYNC_TARGET=user@host:/path $0 [--dry-run|--pull|--build]" >&2
     exit 2
 fi
-# 私钥不内置任何人：显式给 PYADAMAS_SYNC_KEY，否则交给 ssh-agent / ~/.ssh/config。
+# No private key is embedded: pass PYADAMAS_SYNC_KEY explicitly, otherwise rely on ssh-agent / ~/.ssh/config.
 KEY=${PYADAMAS_SYNC_KEY:-}
 SSH_OPTS="-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 [ -n "$KEY" ] && SSH_OPTS="-i $KEY $SSH_OPTS"
@@ -44,23 +44,23 @@ case "$MODE" in
     *) echo "用法: $0 [--dry-run|--pull|--build]" >&2; exit 2 ;;
 esac
 
-# **排除清单**：构建产物、缓存、测试临时文件一律不传。
-# 服务器要用自己的 gcc 15 重新编，绝不能拿本地 gcc 14 的 .o。
+# **Exclusion list**: never transfer build output, caches, or test temp files.
+# The server rebuilds with its own gcc 15; never reuse local gcc 14 .o files.
 EXCLUDES=(
-    --exclude 'build/'            # 本地构建目录（3GB）
-    --exclude 'build*/'           # build/asan、build/nocet 等
-    --exclude 'modcache/'         # 编译产物缓存
+    --exclude 'build/'            # local build directory (3GB)
+    --exclude 'build*/'           # build/asan, build/nocet, etc.
+    --exclude 'modcache/'         # compiled output cache
     --exclude '*.o'
     --exclude '*.a'
     --exclude '*.so'
-    --exclude 'prog.tmp'          # run_tests.sh 的临时产物
+    --exclude 'prog.tmp'          # temp output of run_tests.sh
     --exclude 'out.txt'
     --exclude 'exp.txt'
     --exclude '*.log'
     --exclude '__pycache__/'
     --exclude '.cache/'
     --exclude 'a.out'
-    # 编辑器/系统噪音
+    # editor/system noise
     --exclude '.vscode/'
     --exclude '.idea/'
     --exclude '*~'
@@ -73,7 +73,7 @@ sync_push() {
 
 sync_pull() {
     echo "==> 拉回 $TARGET  ->  $ROOT/"
-    # 反向也排除，避免把服务器的 build/ 拉回来覆盖本地
+    # Exclude on pull too, to avoid pulling the server's build/ over the local one
     rsync -az --delete $DRY "${EXCLUDES[@]}" -e "$SSH" "$TARGET" "$ROOT/"
 }
 

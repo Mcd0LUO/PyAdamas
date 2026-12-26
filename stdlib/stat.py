@@ -1,13 +1,14 @@
-"""stat —— 文件类型/权限位常量与 S_IS* / filemode 判定（纯 pyadamas 源码）。
+"""File type and permission bit constants, S_IS* predicates and filemode().
 
-S_IFMT 在 CPython 里是函数（S_IFMT(mode) 取类型位）。但 PyAdamas 的
-类型检查不支持「常量既是 int 又能当函数调用」，因此这里按 POSIX 定义
-把 S_IFMT 暴露为掩码常量 0o170000（61440），判定函数用 mode & S_IFMT
-完成；S_IFMT(x) 的调用形式在 CPython 里返回 x & 0o170000，本模块不建议
-按函数调用（需要时自己写 mode & S_IFMT）。S_IMODE 仍是函数（此前未导出，
-不冲突），filemode(mode) 输出 ls -l 风格的 10 字符权限串。
+CPython exposes S_IFMT as a function (S_IFMT(mode) masks the type bits), but the
+type checker does not support a constant that is also callable, so S_IFMT is
+exported here as the POSIX mask constant 0o170000 (61440) and the predicates use
+mode & S_IFMT. Calling S_IFMT(x) is therefore unsupported by this module (write
+mode & S_IFMT instead). S_IMODE is still a function, and filemode(mode) returns
+the 10-character ls -l style string.
 
-其余常量与 S_IS* 判定、filemode 与 CPython 3.14（Linux x86_64）逐一对拍。
+The other constants, the S_IS* predicates and filemode match CPython 3.14 on
+Linux x86_64.
 """
 
 S_IFMT = 61440
@@ -18,7 +19,7 @@ S_IFREG = 32768
 S_IFIFO = 4096
 S_IFLNK = 40960
 S_IFSOCK = 49152
-# Linux 上没有 Door/Port/Whiteout 文件类型（CPython 同平台也导出 0）。
+# Linux has no Door/Port/Whiteout file types (CPython also exports 0 on this platform).
 S_IFDOOR = 0
 S_IFPORT = 0
 S_IFWHT = 0
@@ -45,7 +46,7 @@ S_IREAD = 256
 S_IWRITE = 128
 S_IEXEC = 64
 
-# stat_result 下标常量（CPython stat.ST_*）。
+# stat_result index constants (CPython stat.ST_*).
 ST_MODE = 0
 ST_INO = 1
 ST_DEV = 2
@@ -91,7 +92,7 @@ def S_ISSOCK(mode: int) -> bool:
 
 
 def filemode(mode: int) -> str:
-    """返回 ls -l 风格的文件类型与权限串（10 字符）。"""
+    """Return the ls -l style file type and permission string (10 characters)."""
     t = "?"
     if S_ISDIR(mode):
         t = "d"

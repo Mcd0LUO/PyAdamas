@@ -1,20 +1,7 @@
 #!/usr/bin/env bash
-# tools/selfhost_io_e2e.sh ——自举运行期 I/O 子集 e2e（open/read/write/close/ord/chr/sys.argv/str 方法）
-#
-# 流程（与 tools/selfhost_e2e.sh 同口径，用例集独立）：
-#   1) 拼接 selfhost/{parser,asm_parse,asm_analysis,asm_emit,asm,lower_base,lower_expr,lower_stmt,pa_compiler}.py
-#      -> stage0 编译成 pa_compiler（唯一构建者；顺序契约见各拆分段文件头）。
-#   2) 对 tests/compiler/io_cases/*.py 逐例：native 编译 -> cc 链接 -> 运行（带 <case>.args 的实参），
-#      stdout + 退出码与 CPython 3 逐字节/逐值比对；两次发射 .s 逐字节（确定性）。
-#   3) --mode=auto：canonical 拒绝时回退 native，产物 .s 与 native 逐字节相同、运行结果相同。
-# 4) --mode=canonical：此后 canonical 子集含 import sys / ord / chr / str 下标与切片 /
-#      BoolOp 值语义，部分 I/O 用例会被接受：接受时 IR/asm 必须与 stage0 -O0 逐字节一致、
-#      链接运行 stdout+退出码等于 CPython、发射确定；仍拒绝的用例保持 fail-closed
-#      （exit 2 且不产出 .s / .ir）——宁拒绝不静默。
-#   5) stage0 交叉校验：同一 pa 源码 stage0 build -O0 运行也必须等于 CPython。
-#
-# 用法：bash tools/selfhost_io_e2e.sh [pyadamas]
-#   默认 pyadamas=build/lead/pyadamas（找不到时回退主仓库）；退出码 0 全过 / 1 有失败 / 2 环境缺失。
+# Runtime I/O subset e2e test (native, canonical, auto fallback, and reference cross-check).
+# Usage: bash tools/selfhost_io_e2e.sh [compiler]
+# Exit codes: 0 pass, 1 failure, 2 missing environment.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -46,16 +33,15 @@ if [ ! -f "$RT_O" ]; then
   exit 2
 fi
 
-# canonical 全链的 -O0 口径：与 tools/selfhost_asm_diff.sh 相同的简化开关（canonical
-# 的 lower.py 建模的就是这套开关下的 -O0 形态），对拍 stage0 ir/asm 时必须一致。
+# Match the simplified -O0 contract env used by selfhost_asm_diff.sh.
 SELFHOST_IR_ENV="PYADAMAS_NO_RA=1 PYADAMAS_FWD_TEMP=0 PYADAMAS_SLOT_FWD=0 PYADAMAS_FWD_GLOBAL=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PYADAMAS_STG_FWD=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_LEN_CMP=0 PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_EXIT_DEC_ELIDE=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0"
-# 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；canonical 对拍读 <out>.s.ir，显式开契约模式。
+# Enable .ir output explicitly for canonical diffs.
 export CANON_IR_TEXT=1
-# 拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+# Single source of truth for splice order (explicit file list, no globs).
 echo "[build] pa_compiler = selfhost_manifest --emit compiler (amalgamation)"
 python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler --abi-dir "$TMP" > "$TMP/pa_compiler_src.py" || exit 2
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
@@ -83,7 +69,7 @@ for f in "$CASES"/*.py; do
         "$TMP/case.bin" "$TMP/case.auto" "$TMP/case.ref" "$TMP/case.no_such"
   ( cd "$TMP" && rm -f io_case_no_such_file.txt )
 
-  # ---- native e2e ----
+    # native e2e
   ok=1
   if ! "$TMP/pa_compiler" "$src" "$TMP/case.s" 2> "$TMP/case.err"; then
     echo "  FAIL $name (compile: $(head -1 "$TMP/case.err"))"
@@ -118,11 +104,7 @@ for f in "$CASES"/*.py; do
   fi
   if [ "$ok" = "1" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); failed="$failed $name"; fi
 
-  # ---- canonical 全链 ----
-  # canonical 子集已扩到 import sys / ord / chr / str 下标与切片 / BoolOp
-  # 值语义，部分 I/O 用例会被接受。判定口径：**接受就必须逐字节对拍成立**
-  # （IR 与 asm 都要等于 stage0 -O0，链接运行 stdout+退出码等于 CPython）；
-  # 仍拒绝的用例保持 fail-closed（exit 2、不留产物）。任一分支失败都算 FAIL。
+    # canonical: accepted cases must match reference IR/asm and CPython; rejected cases must fail closed.
   canok=0
   cok=1
   rm -f "$TMP/case.can.s" "$TMP/case.can.s.ir" "$TMP/case.can.ir" "$TMP/case.can.ref.s"
@@ -158,9 +140,7 @@ for f in "$CASES"/*.py; do
   fi
   if [ "$cok" = "1" ]; then canp=$((canp + 1)); else canf=$((canf + 1)); fi
 
-  # ---- auto fallback ----
-  # auto = 先 canonical，失败回退 native：接受时必须与 canonical 产物逐字节相同，
-  # 拒绝时必须与 native 产物逐字节相同。
+    # auto: match canonical when accepted, native when rejected.
   aok=1
   exp_auto="$TMP/case.s"
   if [ "$canok" = "1" ]; then exp_auto="$TMP/case.can.s"; fi
@@ -182,7 +162,7 @@ for f in "$CASES"/*.py; do
   fi
   if [ "$aok" = "1" ]; then autop=$((autop + 1)); else autof=$((autof + 1)); fi
 
-  # ---- stage0 cross-check ----
+    # reference cross-check
   sok=1
   if ! "$PYADAMAS" build -O0 -o "$TMP/case.ref" "$src" 2> "$TMP/ref.err"; then
     echo "  FAIL $name (stage0 rejects this pa source: $(head -1 "$TMP/ref.err"))"; sok=0

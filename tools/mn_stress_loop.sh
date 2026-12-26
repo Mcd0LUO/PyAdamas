@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# mn_stress_loop.sh —— 反复跑 M:N 压力用例，统计偶发失败（0.767 记录：M=8 约 5%）。
-# 用法：bash tools/mn_stress_loop.sh [次数] [M]
+# mn_stress_loop.sh -- repeatedly run the M:N stress case to count intermittent failures (recorded: ~5% at M=8).
+# Usage: bash tools/mn_stress_loop.sh [count] [M]
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${PYADAMAS_BIN:-$ROOT/build/lead/pyadamas}

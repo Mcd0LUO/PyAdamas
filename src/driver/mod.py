@@ -1,26 +1,15 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_mod.py ——新增段：自举编译器的模块编译链（纯 Python stdlib/用户模块）。
-# 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_native.py → pa_compiler.py → pc_tail.py
-# （与 pc_cli.py 同属 CLI 驱动层；函数体对 compile_canonical/cli_assemble 的调用在运行时解析，
-#  模块加载期无前向依赖；class Native 的类体跨 pc_native→pa_compiler，本段不得插在两者之间）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Pure-Python module compilation driver; runtime-resolved against compiler/cli.
 #
-# 模块编译链（docs/arch/171-r73-selfhost-modules.md）：CLI 只发单文件 .s，含纯 Python
-# stdlib 模块 import 的程序（97/98 例链接失败 = 缺 pyadamas$<mod>$v$0$ 模块符号）
-# 只能 fail-closed 回退 C++ stage0。本段补等价子集（C++ 驱动 cpp-final:src/driver/build.cpp
-# visit_unit + build_unit + link_program 的同构实现）：
-#   1) 入口 .s 扫模块符号 -> 模块名（mangle 逆解码）；
-#   2) 逐模块：解析源码（stdlib 表 / 用户文件）-> 模块模式 canonical 发射 .s
-#      （__pa_init + pyadamas$<enc>$v$0$ 前缀符号，见 asm_mod/lower_modmode）->
-#      as 成 .o（内容哈希缓存）；递归模块自己的 import；
-#   3) 链接时把入口 .o 与全部模块 .o 一起交给 cc。
-# fail-closed：找不到源码 / 前端拒绝模块 / 链过大 -> rc=3（回退 stage0 的显式信号）；
-# 汇编等过程失败 -> rc=1。绝不静默链出半成品。
+# Module compilation pipeline:
+#   1) Scan entry .s for mangled module symbols to discover dependencies.
+#   2) Compile each module in module mode (__pa_init + pyadamas$<enc>$v$0$ symbols)
+#      into content-hashed cached .o files, recursing on its imports.
+#   3) Link entry .o with all module .o files.
+# Fail closed with rc=3 if source is missing, rejected, or the graph exceeds limits;
+# return rc=1 on assembler or tool failures.
 
-# 模块表 = cpp-final:src/driver/modules.cpp kModuleTable 里「登记了源文件」的条目（同一事实
-# 来源；tools/selfhost_module_e2e.py 的 --check-table 会核对本表与 C++ 表一致）。
-# 格式："<模块名>|<相对 stdlib/ 的源路径>"。
+# Registered stdlib module table: "<module>|<relative path under stdlib/>".
+# Checked for parity by tools/selfhost_module_e2e.py --check-table.
 CLI_MOD_TABLE: list[str] = [
     "itertools|itertools.py",
     "io|io.py",
@@ -79,13 +68,12 @@ CLI_MOD_TABLE: list[str] = [
     "zipfile|zipfile.py",
     "zlib|zlib.py",
 ]
-# 模块数上限（循环导入/符号误判的保险丝；正常程序远低于此）。
+# Safety cap on compiled module count (guards against cycles or symbol mis-scans).
 CLI_MOD_MAX: int = 256
 
 
 def cli_mod_src_path(name: str) -> str:
-    # 表查询：name -> 相对 stdlib/ 的源路径（未登记返回 ""）。线性扫描可接受
-    # （<= 56 条；一次编译只有几十次查询）。
+    # Linear scan over the small stdlib table; returns "" if unregistered.
     i: int = 0
     while i < len(CLI_MOD_TABLE):
         row: str = CLI_MOD_TABLE[i]
@@ -97,8 +85,7 @@ def cli_mod_src_path(name: str) -> str:
 
 
 def cli_mod_stdlib_dir() -> str:
-    # 随编译器分发的 stdlib/ 源码目录。搜索序：$PYADAMAS_STDLIB_DIR -> 编译器
-    # 二进制同级/上若干级（build/<b>/seed 与安装布局 bin/ 两种）-> cwd/stdlib。
+    # Locate stdlib/ dir: $PYADAMAS_STDLIB_DIR -> relative to binary -> cwd/stdlib.
     v: str = cli_env("PYADAMAS_STDLIB_DIR")
     if v == "":
         v = cli_env("PYADAMAS_STDLIB")
@@ -117,8 +104,7 @@ def cli_mod_stdlib_dir() -> str:
 
 
 def cli_mod_resolve(importer_dir: str, name: str, stdlib: str) -> str:
-    # 与 lower 的 pymod_local_source 同口径：从导入方目录逐级向上找
-    # <root>/a/b.py 或 <root>/a/b/__init__.py，再查本次选定的标准库。
+    # Resolve <root>/a/b.py or <root>/a/b/__init__.py walking up from importer dir, then stdlib.
     parts: list[str] = name.split(".")
     relname: str = ""
     i: int = 0
@@ -175,7 +161,7 @@ def cli_hex64(v: int) -> str:
 
 
 def cli_fnv_text(t: str) -> int:
-    # 内容哈希（cpp-final:src/ir/module_symbols.cpp fnv1a64 同口径；缓存键用）。
+    # FNV-1a 64-bit content hash for cache keys.
     h: int = 1469598103934665603
     data: list[int] = u_utf8(t)
     i: int = 0
@@ -186,8 +172,7 @@ def cli_fnv_text(t: str) -> int:
 
 
 def cli_compiler_stamp() -> str:
-    # 编译器身份（缓存键的一部分）：大小 + mtime + 版本。本地开发/CI 下换编译器
-    # mtime 必变，模块 .o 随之失效（C++ 侧用内容摘要；自举前端用廉价 stat）。
+    # Compiler fingerprint (size + mtime + version) to invalidate cached .o files across rebuilds.
     p: str = cli_exe_path()
     sz: int = 0
     mt: int = 0
@@ -198,7 +183,7 @@ def cli_compiler_stamp() -> str:
 
 
 def cli_mod_decode(enc: str) -> str:
-    # cpp-final:src/ir/module_symbols.cpp mangle_component 的逆（符号前缀 -> 模块名）。
+    # Inverse of mangle_component (symbol prefix -> module name).
     out: str = ""
     i: int = 0
     while i < len(enc):
@@ -230,10 +215,10 @@ def cli_mod_decode(enc: str) -> str:
 
 
 def cli_mod_refs(txt: str, self_name: str) -> list[str]:
-    # 从 .s 文本取模块符号前缀（pyadamas$<enc(mod)>$v$0$...）：排除入口别名
-    # （__entry__ = 单文件入口符号）与本模块。返回去重后的模块名列表。
+    # Extract unique imported module names from pyadamas$<enc(mod)>$v$0$... symbols in .s,
+    # excluding __entry__ and self.
     out: list[str] = []
-    # 只认 import.module 发出的真实 ready 引用；常量池中的同名字符串不是依赖。
+    # Match only real ready references emitted by import.module, not string constants.
     parts: list[str] = txt.split(chr(9) + "leaq pyadamas$")
     i: int = 1
     while i < len(parts):
@@ -255,8 +240,7 @@ def cli_mod_refs(txt: str, self_name: str) -> list[str]:
 
 
 def cli_modcache_dir() -> str:
-    # 模块 .o 缓存根：$PYADAMAS_MODCACHE -> $PYADAMAS_CACHE_DIR/selfhost-modcache
-    # -> $TMPDIR/pyadamas-sh-modcache。键含编译器指纹，换编译器即失效。
+    # Module cache root: $PYADAMAS_MODCACHE -> $PYADAMAS_CACHE_DIR/selfhost-modcache -> $TMPDIR/pyadamas-sh-modcache.
     v: str = cli_env("PYADAMAS_MODCACHE")
     if v != "":
         return v
@@ -271,7 +255,7 @@ def cli_mod_deps_path(sp: str) -> str:
 
 
 def cli_mod_deps_valid(sp: str) -> bool:
-    # 缓存产物依赖的所有传递模块源码都要与编译时一致；否则重编该模块。
+    # Recompile if any transitive dependency source differs from when the cache entry was built.
     p: str = cli_mod_deps_path(sp)
     if not os.path.isfile(p):
         return False
@@ -386,9 +370,8 @@ def cli_compile_module(src: str, out_s: str, modname: str, build: BuildContext) 
 
 
 def cli_mod_compile_lto(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
-    # P32：LTO 模块总是按当前源码重编（不使用普通 modcache），摘要由同次编译的优化后 IR
-    # 提取；这样不存在旧缓存摘要/旧对象混用。只在本构建独占创建的 lto-* 目录内写明确
-    # 登记的文件，清理时不递归遍历入口临时目录。
+    # LTO modules always recompile outside modcache so summaries match the current IR.
+    # Write only explicitly registered files inside the exclusively created lto-* directory.
     d: str = lto_work_dir(build)
     if d == "":
         return ("", "", 1)
@@ -414,14 +397,14 @@ def cli_mod_compile_lto(name: str, srcpath: str, build: BuildContext) -> tuple[s
 
 
 def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
-    # 编译单个模块 -> (.o, .s, rc)。rc：0 ok / 2 前端拒绝 / 1 汇编失败。
-    # 缓存键 = 模块名 + 编译器指纹 + 源文本内容哈希（内容摘要口径；mtime 不可信）。
+    # Compile one module -> (.o, .s, rc); rc: 0 ok, 2 frontend rejected, 1 assembly failed.
+    # Cache key mixes module name, compiler fingerprint, and source content hash.
     f = open(srcpath, "r")
     txt: str = f.read()
     f.close()
     if lto_build_ok(build) != 0:
         return cli_mod_compile_lto(name, srcpath, build)
-    # 源路径、编译档位、lowering 选项（含 stdlib 目录）、进程级标签决策与工具链配置都是缓存输入。
+    # Source path, opt level, lowering options (including stdlib dir), tag decision, and toolchain affect cache key.
     settings: str = srcpath + chr(31) + build.level + chr(31) + str(build.tags)
     settings += chr(31) + build.passes + chr(31) + str(build.opt2)
     # Dynamic receiver ABI: invalidate modules compiled before scalar unboxing.
@@ -432,7 +415,7 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     settings += chr(31) + build.lower.stdlib
     if build.pkg_stamp != "":
         settings += chr(31) + build.pkg_stamp
-    # 线程隔离按环境变量是否存在判定，不能把显式空串与缺省共用缓存。
+    # Distinguish explicit empty thread-isolation env var from unset.
     settings += chr(31) + str(vt_isolated())
     # linear_ra tests presence, so an explicitly empty value is not unset.
     if build.opt2 == 1:
@@ -442,7 +425,7 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
                 "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE",
                 "AS", "CC", "CC_FLAGS", "CROSS_CC", "WIN64_AS", "WIN64_RT"]:
         settings += chr(31) + cli_env("PYADAMAS_" + opt)
-    # 即使命中缓存也要恢复该模块的 C 链接依赖；声明内容变化必须重编。
+    # Restore C link dependencies even on cache hit; changes in declarations must recompile.
     if txt.find("cimport") >= 0:
         try:
             settings += cabi_scan(build.lower, parse_source(txt).kids, srcpath, build.links)
@@ -500,7 +483,7 @@ def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: B
         cli_rm(to)
         return ("", "", 1)
     cli_rm(ts + ".ir")
-    # 写缓存：先 .s 后 .o（读侧要求两者都在；rename 原子，并发写同内容无害）。
+    # Write .s before .o (readers require both; atomic rename makes concurrent identical writes safe).
     try:
         os.rename(ts, sp)
     except OSError:
@@ -509,15 +492,15 @@ def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: B
         os.rename(to, op)
     except OSError:
         return (to, sp, 0)
-    # 锁内先落空 deps 占位，避免并发构建在 cli_mod_deps_publish 写真实依赖前
-    # 因 deps 缺失把刚发布的同一模块重复编译；后续会覆盖为真实依赖清单。
+    # Publish an empty deps placeholder under the lock so concurrent builds do not recompile
+    # the same module before real dependencies are written.
     cli_mod_deps_write(sp, [])
     return (op, sp, 0)
 
 
 def cli_mod_cycle_walk(nm: str, edges: dict[str, list[str]], state: dict[str, int],
                        stack: list[str], out: list[str]) -> int:
-    # 模块依赖 DFS（state: 1=栈上 2=已完成）；发现回边时把环路径写入 out。
+    # Module dependency DFS (state: 1=on-stack, 2=done); writes cycle path to out on back-edge.
     state[nm] = 1
     stack.append(nm)
     deps: list[str] = edges.get(nm, [])
@@ -548,9 +531,8 @@ def cli_mod_cycle_walk(nm: str, edges: dict[str, list[str]], state: dict[str, in
 
 
 def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tuple[list[str], int]:
-    # 入口 .s 的模块符号闭包：递归编译模块，返回链接用 .o 列表。
-    # rc：0 ok / 3 模块链不支持（找不到源码、前端拒绝等 fail-closed 信号）
-    #     / 1 汇编等过程失败 / 4 需统一打开标签后重编（仅限进程内部）。
+    # Compile transitive module closure of entry .s; return .o list for linking.
+    # rc: 0 ok, 3 unsupported, 1 assembly/tool failure, 4 internal retry with tags enabled.
     if lto_build_ok(build) != 0:
         build.lto_base = os.path.dirname(entry_s)
         build.lto_dir = ""
@@ -593,12 +575,12 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                     "       stdlib .py modules and user .py files only (fall back to the C++" + CLI_NL +
                     "       stage0 driver for native/ext modules)")
             return ([], 3)
-        # lower 从 stdlib 读导出签名；同名本地文件不能沿用该签名参与链接。
+        # Do not reuse a stdlib export signature for a local file of the same name.
         rel: str = cli_mod_src_path(name)
         if rel != "" and srcpath != os.path.realpath(build.lower.stdlib + "/" + rel):
             pc_module_failure(build, srcpath, "local module shadows standard library interface: " + srcpath)
             return ([], 3)
-        # rc=4 是内部重启信号：由 cli_compile_chain 统一开启标签后再编译。
+        # Internal restart signal: cli_compile_chain retries with tags enabled.
         if build.tags == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
             return ([], 4)
         srcmap[name] = srcpath
@@ -614,7 +596,7 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         objs.append(mo[0])
         if os.path.basename(mo[1]) == "mod.s":
             mod_dir[name] = os.path.dirname(mo[1])
-        # 模块自己的 import：继续从它的 .s 取模块符号（导入方目录 = 模块所在目录）。
+        # Recurse on the module's own imports relative to the module's directory.
         fs = open(mo[1], "r")
         mtxt: str = fs.read()
         fs.close()
@@ -628,8 +610,7 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                 pend_name.append(d)
                 pend_dir.append(ndir)
             di += 1
-    # 循环导入在运行期按 ready=1 提前返回，部分初始化模块可能被读到未初始化
-    # 全局而崩溃；构建期显式拒绝并给出环路径（fail-closed）。
+    # Reject cyclic imports at build time instead of exposing partially initialized globals.
     state: dict[str, int] = {}
     stack: list[str] = []
     cyc: list[str] = []

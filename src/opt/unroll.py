@@ -1,61 +1,21 @@
-# ── T-OPT：常量 trip count 循环全展开（C++ cpp-final:src/opt/unroll.cpp 移植；PASS-ORDER #9）──
-#
-# C++ 槽 #9（forward_slot_loads#1 之后、forward_global_loads 之前，
-# PYADAMAS_UNROLL_CONST **默认开**）：range 的 LO/HI/STEP 全是编译期常量、trip 小（≤8）
-# 的计数循环整段展开成直线代码；每轮 IV 以常量代入，IV 派生的下标/边界运算随后续 fold
-# 折掉；体内内层循环的边界/起始值变成常量，内层循环本身仍交给 BCE/旋转/向量化。
-# 判据（全结构性，不认识基准名/形状，逐条对应 unroll.cpp analyze_loop）：
-#   * 头块 H（h>=1）以 branch 结尾、前一条是 cmp；cmp 一侧是本块内定义的 load.slot(IV)，
-#     另一侧是函数内可静态求值的 int 常量 HI（±2^40 内）；
-#   * H 的唯一循环外前驱 pre 在跳 H 前把 IV 写成常量 LO（LICM 的 preheader 不写 IV，沿
-#     「每级唯一前驱」链上溯找，链上有分叉就放弃）；
-#   * 回边唯一：所有 jump H 的块里只有一个「自然循环含体入口、不含出口」的 latch；体块
-#     单入口；出口块只有 H 一个前驱（break 一律不动）；体块必须显式终止且出边只落体内；
-#     对 IV 的 store.slot 全函数只有一条且在 latch，形如 `IV = load IV ± STEP`
-#     （STEP 可折叠常量、非 0、±2^40 内）；
-#   * 头块里除 IV load/cmp/branch 外的指令必须纯（C++ inst_is_pure）且结果只在头块用
-#     （头块会被删）；体内定义的 vreg 不能在体外使用；全函数不得 slot.addr(IV)；
-#   * IV 槽是 TypeKind::Int、非 owned、非 unknown（文本 IR 看不到后两个 flag：int 标量槽
-#     不持有引用、声明类型即排除 unknown —— 与 opt_fwd.py 头注释同类文本层论证）；
-#   * 函数无 handler（ir_func_has_handlers）、非 generator；alt_entry_block 文本不可见
-#     （PYADAMAS_GUARD_SPEC_ENTRY 默认关 = 0）；
-#   * **只展开体里还套着循环的外层循环**（体内子图有环）：最内层循环是后端向量化的对象，
-#     IR 层拆成直线代码会退化成逐元素检查的标量体（C++ 实测 nbody Ir +190%）；
-#   * 预算：1<=trip<=8、体 <=260 条、一次展开新增 <=1100 条、函数总量 <=9000 条、
-#     每函数最多 24 轮。
-#
-# 变换（apply_unroll 逐条对应）：第 1 份**就地**改写（体内 load.slot(IV) 全改
-# const.int(vals[0])、删 IV 写、jump/branch 的 H 目标改下一份入口）；第 2..n 份整块复制
-# 追加到块表末尾（块名 "<原名>.u<k>"，vreg 按份换新号，编号从 fn.vreg_ty.size() 起 ——
-# 文本面 = ir_func_vreg_count 含 lower 幽灵 vreg 交接；load.slot(IV) 改 const.int(vals[k])，
-# 删 IV 写，目标重映射到本份）；pre 的边 H→第一份入口 B0；H 之后不可达，由
-# forward_slot_loads#2 的 prune_unreachable 清掉；循环外仍 load.slot(IV) 时在出口块开头
-# 补 `const.int(final) ; store.slot IV` 保留循环后值（无读者时后续 DCE 删掉）。
-#
-# 文本层口径：vreg 号 = 文本 %N；块号 = f.blocks 下标（发射按列表下标重编号，追加 clone
-# 后连续；C++ 的 start[k] = nb + (k-1)*|body| 与 append 顺序一致）；fn.vreg_ty.size() ->
-# ir_func_vreg_count（含幽灵 vreg）；fn.slot_owned/slot_unknown/eh_regions/alt_entry_block
-# 文本不可见（IV 限定 int 标量槽 + ir_func_has_handlers/gen.* 覆盖，canonical 可解析 IR 上
-# 判据等价）；int 语义 = i64 回绕（C++ int64_t）：常量求值用 unr_wrap64 显式回绕，同时匹配
-# pa 编译版 i64 原生回绕与 plain Python 参考实现。
-#
-# 依赖/顺序：纯结构性 pass，不依赖其他 pass 内部状态；拼接在 opt_fwd.py 之后、opt_pipe.py
-# 之前（opt 组）。注册：ir_model.IR_PASS_ORDER + ir_run_pass dispatch + opt_pipe.PIPE_PA
-# 槽 #9（PIPE_CPP 下标 8）。门控：C++ 默认开；pa 无 env 读接口 -> 固定默认开（=0 未接线）。
-# 统计：[unrolled_loops, changed_funcs]（opt_pipe 只看返回列表最后一元素 changed_funcs）。
+# Full unrolling for nested outer loops with small constant trip counts (1..8).
+# Requires: single-latch natural loop with a unique single-pred chain writing LO,
+# single-entry body, exit dominated solely by the header (no breaks), one IV
+# store (IV = IV +/- STEP) in the latch, pure header instructions only used in
+# the header, no slot.addr(IV), int scalar IV, no handlers/generators, and a
+# cyclic body (inner loops stay intact for vectorization).
+# Copy 0 is rewritten in place; copies 1..n-1 are appended with fresh vregs.
+# Constants wrap explicitly to i64 to match native runtime arithmetic.
 
-# 展开预算（C++ unroll.cpp 的 constexpr 逐条对应）。
-UNR_MAX_TRIP: int = 8          # trip 上限
-UNR_MAX_BODY_INSTS: int = 260  # 循环体指令数上限
-UNR_MAX_EXPANSION: int = 1100  # 一次展开新增指令上限（n*体）
-UNR_MAX_FUNC_INSTS: int = 9000  # 展开后函数指令数上限
-UNR_MAX_ABS_VAL: int = 1099511627776  # 常量绝对值上限 ±2^40（防 i64 溢出）
-UNR_MAX_BOUND: int = 70368744177664   # trip 模拟的 cur+step 上界 ±2^46
-UNR_MAX_ROUNDS: int = 24       # 每函数最多展开的循环个数
+UNR_MAX_TRIP: int = 8
+UNR_MAX_BODY_INSTS: int = 260
+UNR_MAX_EXPANSION: int = 1100
+UNR_MAX_FUNC_INSTS: int = 9000
+UNR_MAX_ABS_VAL: int = 1099511627776  # +/-2^40
+UNR_MAX_BOUND: int = 70368744177664   # +/-2^46
+UNR_MAX_ROUNDS: int = 24
 
-# 统计：[unrolled_loops, changed_funcs]。
-
-# C++ inst_is_pure 的文本 op 面（bin/convert 另按类型判）。
+# Pure ops excluding bin/convert (checked separately by result type).
 UNR_PURE_LITERAL: list[str] = [
     "const.int", "const.float", "const.str", "const.none", "const.big",
     "func.addr", "func.code", "mov", "load.slot", "load.global",
@@ -66,28 +26,26 @@ UNR_PURE_LITERAL: list[str] = [
 UNR_SAFE_FLOAT_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul"]
 UNR_SAFE_INT_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
                                "bin.or", "bin.xor"]
-# C++ inst_is_pure 的 convert 分支（fn==nullptr 保守口径）：目标 Int 的转换可能抛 -> 不纯；
-# str 目标走运行期分配 -> 不纯；Bool / 定宽整数 / Float 目标才是纯。
+# Conversions to int may raise; conversions to str allocate.
 UNR_CONVERT_PURE: list[str] = ["bool", "float", "i8", "i16", "i32", "u8",
                               "u16", "u32", "u64"]
-# C++ eval_const 的 convert 分支：只有 Int/Bool/定宽整数是同一性（**float 目标不求值**）。
+# Float targets are excluded from integer constant evaluation.
 UNR_CONVERT_EVAL: list[str] = ["int", "bool", "i8", "i16", "i32", "u8",
                               "u16", "u32", "u64"]
 
 
-# analyze_loop 的产物（C++ struct UnrollPlan 逐字段对应）。
 class UnrPlan:
-    h: int            # 头块
-    iv: int           # 归纳变量槽
-    body_entry: int   # 头块 true 后继（循环体唯一入口）
-    exit_block: int   # 头块 false 后继（正常出口）
-    latch: int        # 唯一回边块（以 jump H 结尾）
-    kind: str         # cmp 种类（"cmp.lt" 等）
-    bound: int        # 条件里的编译期上界
-    final_val: int    # 循环正常结束后 IV 的值（LO + n*STEP）
+    h: int
+    iv: int
+    body_entry: int
+    exit_block: int
+    latch: int
+    kind: str
+    bound: int
+    final_val: int    # LO + n * STEP
     trip: int
-    vals: list[int]   # 每轮 IV 值
-    body: list[int]   # 循环体块下标（升序）
+    vals: list[int]
+    body: list[int]
 
     def __init__(self) -> None:
         self.h = -1
@@ -103,8 +61,7 @@ class UnrPlan:
         self.body = []
 
 
-# i64 回绕（C++ int64_t）：用「低 63 位 + 第 63 位」构造，两种运行时一致 ——
-# 编译版 pa 的 int 本就是 i64（加减乘原生回绕），plain Python 是任意精度；显式回绕让同一份源码在两边得到逐位相同的常量值。
+# Wrap to signed 64-bit so plain Python matches native i64 arithmetic.
 def unr_wrap64(x: int) -> int:
     lo: int = x & 9223372036854775807
     hi: int = (x >> 63) & 1
@@ -113,7 +70,6 @@ def unr_wrap64(x: int) -> int:
     return lo
 
 
-# cmp 两侧对调（C++ flip_cmp）。
 def unr_flip_cmp(k: str) -> str:
     if k == "cmp.lt":
         return "cmp.gt"
@@ -126,7 +82,6 @@ def unr_flip_cmp(k: str) -> str:
     return k
 
 
-# 条件求值（C++ cond lambda；i64 有符号比较）。
 def unr_cond(kind: str, cur: int, bound: int) -> bool:
     if kind == "cmp.lt":
         return cur < bound
@@ -156,19 +111,16 @@ def unr_slot_index(ins: IRInst) -> int:
     return ins.operands.slot
 
 
-# call.rt 的运行时符号名（args 形如 "pa_rc_inc(%6)"）。
 def unr_rt_name(ins: IRInst) -> str:
     return ins.operands.symbol
 
 
-# C++ is_terminator 的文本子集。
 def unr_terminator(ins: IRInst) -> bool:
     if ins.op == "jump" or ins.op == "branch" or ins.op == "return":
         return True
     return ins.op == "call.rt" and runtime_entry(unr_rt_name(ins)).noreturn
 
 
-# C++ inst_is_pure（cpp-final:src/opt/fold.cpp）的逐条移植。
 def unr_inst_pure(ins: IRInst) -> int:
     op: str = ins.op
     if ir_op_in(UNR_PURE_LITERAL, op) == 1:
@@ -185,8 +137,6 @@ def unr_inst_pure(ins: IRInst) -> int:
     return 0
 
 
-# fn.is_generator 的文本判据（C++ cpp-final:src/lower/gen_suspend.cpp 在 yield/await 处置位；
-# canonical 可解析 IR 上 gen.* 不是合法 op，所以这里恒 0 —— 保留判据与 C++ 对齐）。
 def unr_is_generator(f: IRFunc) -> bool:
     bi: int = 0
     while bi < len(f.blocks):
@@ -199,8 +149,7 @@ def unr_is_generator(f: IRFunc) -> bool:
     return False
 
 
-# 函数内 vreg -> 唯一定义点（C++ struct Defs）：返回 [def_blk, def_pos]，-1 = 无定义，
-# -2 = 多定义（不可信，不参与常量求值）。用稠密 list（vreg 号就是下标）。
+# Returns [def_blk, def_pos]: -1 = undefined, -2 = multiple definitions.
 def unr_defs_build(f: IRFunc) -> list[list[int]]:
     nv: int = ir_func_vreg_count(f)
     dblk: list[int] = ir_minus_list(nv)
@@ -223,7 +172,6 @@ def unr_defs_build(f: IRFunc) -> list[list[int]]:
     return [dblk, dpos]
 
 
-# 单定义 vreg 的定义指令（C++ Defs::inst；无定义/多定义返回空指令 op=""）。
 def unr_def_inst(f: IRFunc, dblk: list[int], dpos: list[int], r: int) -> IRInst:
     if r < 0 or r >= len(dblk):
         return IRInst()
@@ -237,8 +185,7 @@ def unr_def_inst(f: IRFunc, dblk: list[int], dpos: list[int], r: int) -> IRInst:
     return insts[p]
 
 
-# 前驱表（C++ build_preds 逐条对应）：空块=fallthrough；jump/branch 用目标；
-# 终止指令（return / noreturn call.rt）无 fallthrough；多重边保留重复（判据要看出现次数）。
+# Preserves parallel edges because analysis inspects multiplicity.
 def unr_build_preds(f: IRFunc) -> list[list[int]]:
     nb: int = len(f.blocks)
     preds: list[list[int]] = []
@@ -275,8 +222,7 @@ def unr_build_preds(f: IRFunc) -> list[list[int]]:
     return preds
 
 
-# 函数内 int 常量的递归求值（C++ eval_const 逐条对应；只认无副作用的算术）：
-# 整数运算按 i64 回绕（unr_wrap64），float 结果不参与。返回 [ok, val]。
+# Recursive i64 constant evaluation; returns [ok, val].
 def unr_eval_const(f: IRFunc, dblk: list[int], dpos: list[int], r: int, depth: int) -> list[int]:
     if r < 0 or depth > 8:
         return [0, 0]
@@ -384,8 +330,7 @@ def unr_eval_const(f: IRFunc, dblk: list[int], dpos: list[int], r: int, depth: i
     return [0, 0]
 
 
-# dsts 集合是否只在 allowed[块]=1 的块里被读到（C++ dsts_only_used_in；保证「要复制/
-# 删除的块里定义的 vreg 不会在别处被使用」）。按候选做一次函数扫描（候选=循环数，很小）。
+# True iff every vreg in dsts is read only inside blocks with allowed[b] == 1.
 def unr_dsts_only_used_in(f: IRFunc, dsts: list[int], allowed: list[int]) -> bool:
     if not dsts:
         return True
@@ -412,8 +357,7 @@ def unr_dsts_only_used_in(f: IRFunc, dsts: list[int], allowed: list[int]) -> boo
     return True
 
 
-# 循环体内部子图是否有环（= 体内还套着循环）。C++ std::function dfs 的三色 DFS 逐条
-# 对应：只沿体块终止指令的出边；回到灰色节点（含自环）= 有环。
+# Three-color DFS within body blocks; returns 1 if the body contains an inner cycle.
 def unr_dfs_cycle(f: IRFunc, b: int, color: list[int], inbody: list[int]) -> int:
     color[b] = 1
     bi: list[IRInst] = f.blocks[b].insts
@@ -445,8 +389,7 @@ def unr_dfs_cycle(f: IRFunc, b: int, color: list[int], inbody: list[int]) -> int
     return 0
 
 
-# 回边块里 `IV = load IV ± STEP` 的操作数检查（C++ analyze_loop 的 load_ok lambda）：
-# ld_reg 单定义且 = load.slot(IV)、其定义块在循环体内；const_reg 可折叠成常量 -> [ok, cval]。
+# Match operand pair for IV = load.slot(IV) +/- const; returns [ok, const_val].
 def unr_load_ok(f: IRFunc, dblk: list[int], dpos: list[int], inbody: list[int],
                 iv: int, ld_reg: int, const_reg: int) -> list[int]:
     if ld_reg < 0:
@@ -464,7 +407,7 @@ def unr_load_ok(f: IRFunc, dblk: list[int], dpos: list[int], inbody: list[int],
     return unr_eval_const(f, dblk, dpos, const_reg, 0)
 
 
-# 头块形态识别 + trip 计数（C++ analyze_loop）。成功返回 preheader 下标并填好 plan/inbody；失败 -1。
+# Returns preheader index and fills pl/inbody on match, or -1 otherwise.
 def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
                 preds: list[list[int]], pl: UnrPlan, inbody: list[int]) -> int:
     nb: int = len(f.blocks)
@@ -491,8 +434,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         return -1
     if len(cmp_ins.uses) < 2:
         return -1
-    # cmp 的一侧必须是头块内定义的 load.slot（C++ 先搜 cmp.a 再搜 cmp.b，各自全表扫描；
-    # 两趟顺序不能合并，否则两侧都有 load 时结果可能与 C++ 不同）。
+    # Two separate scans (lhs then rhs) keep IV selection deterministic when both sides load slots.
     iv: int = -1
     bound_reg: int = -1
     kind: str = cmpkind
@@ -520,16 +462,13 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         return -1
     if f.slot_tys[iv] != "int":
         return -1
-    # C++ slot_owned/slot_unknown 文本不可见：int 标量槽不持有引用（slot_owned 只对
-    # 「搬走/堆源/unknown 源」置位）、声明为 int 即排除 unknown —— 判据等价，见头注释。
     rb: list[int] = unr_eval_const(f, dblk, dpos, bound_reg, 0)
     if rb[0] == 0:
         return -1
     bound: int = rb[1]
     if bound > UNR_MAX_ABS_VAL or bound < -UNR_MAX_ABS_VAL:
         return -1
-    # 回边候选：所有以 jump H 结尾的块。真回边的判据是「自然循环包含体入口、不含出口」
-    # （自然循环 = 从回边反向可达且不穿过 H）；LICM 的头块前 preheader 也 jump H，被排除。
+    # True latch: natural loop back to h contains body_entry and excludes exit_block.
     latch_cands: list[int] = []
     b: int = 0
     while b < nb:
@@ -572,7 +511,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         ci += 1
     if latch < 0:
         return -1
-    # 循环体单入口：每个体块的前驱只能在循环体内或头块；H 的循环外前驱唯一。
+    # Require single-entry body and a unique outside predecessor for h.
     b = 0
     while b < nb:
         if inbody[b] == 1:
@@ -598,12 +537,11 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         qi += 1
     if pre < 0:
         return -1
-    # 出口块只有头块一个前驱（含 break/else 的循环一律不动）。
+    # Reject loops with break/else paths reaching exit_block.
     ex_preds: list[int] = preds[exit_block]
     if len(ex_preds) != 1 or ex_preds[0] != h:
         return -1
-    # 体块都必须显式终止；出边只能落在循环体内（回到 H 的边只能来自回边块，跳出口 =
-    # break 一律拒绝）；顺带统计对 IV 的 store.slot。
+    # Body blocks must terminate explicitly and stay inside the loop (only latch returns to h).
     iv_store_count: int = 0
     iv_store_block: int = -1
     b = 0
@@ -642,8 +580,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         b += 1
     if iv_store_count != 1 or iv_store_block != latch:
         return -1
-    # 头块里除「IV load / cmp / branch」外的指令：必须纯、结果只在头块用（头块整体会被
-    # 删除）。cmp 结果与 IV load 结果同样只能在头块用。
+    # Header is removed after unrolling, so its instructions must be pure and header-local.
     h_dsts: list[int] = []
     i = 0
     while i + 2 < nh:
@@ -659,7 +596,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
     only_h[h] = 1
     if not unr_dsts_only_used_in(f, h_dsts, only_h):
         return -1
-    # IV 的递推：回边块里 `IV = load IV ± STEP`（STEP 可折叠常量、非 0）。
+    # Latch must update IV as load.slot(IV) +/- non-zero foldable constant.
     iv_store: IRInst = IRInst()
     bi = f.blocks[latch].insts
     ii = 0
@@ -697,8 +634,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         return -1
     step: int = step_const
     if inc.op == "bin.sub":
-        # INT64_MIN 取负会溢出：用 0-INT64_MAX-1 形式（同 lower_base.INT64_MIN_V），
-        # 命中即放弃（C++ 同判据）。
+        # Negating INT64_MIN overflows signed 64-bit.
         step = 0 - step_const
         if step_const == (-9223372036854775807 - 1):
             return -1
@@ -706,7 +642,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         return -1
     if step > UNR_MAX_ABS_VAL or step < -UNR_MAX_ABS_VAL:
         return -1
-    # 只展开「体里还套着循环」的外层循环（循环体内部子图有环）。
+    # Only unroll outer loops whose body contains another loop.
     color: list[int] = ir_zero_list(nb)
     has_inner: int = 0
     b = 0
@@ -718,8 +654,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         b += 1
     if has_inner == 0:
         return -1
-    # IV 的起始常量 LO：从 H 的唯一外部前驱往上找「最后一次写 IV」的块。直接前驱必须
-    # 真的跳到 H；否则沿「每级唯一前驱」上溯（链上有分叉/遇到头块或体内块就放弃）。
+    # Walk the unique-predecessor chain above pre to find the last store to IV.
     edge: bool = False
     pinsts0: list[IRInst] = f.blocks[pre].insts
     if pinsts0:
@@ -772,7 +707,7 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         return -1
     if lo > UNR_MAX_ABS_VAL or lo < -UNR_MAX_ABS_VAL:
         return -1
-    # 循环体内定义的 vreg 不能在循环外使用；全函数不得对 IV 取地址。
+    # Body vregs must not escape the loop, and IV must not have its address taken.
     body_dsts: list[int] = []
     b = 0
     while b < nb:
@@ -788,7 +723,6 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         b += 1
     if not unr_dsts_only_used_in(f, body_dsts, inbody):
         return -1
-    # 用 i64 精确模拟条件：得到每轮 IV 值与 trip 次数。
     vals: list[int] = []
     cur = lo
     while unr_cond(kind, cur, bound):
@@ -801,7 +735,6 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
         cur = nxt
     if not vals:
         return -1
-    # 体积预算。
     body_insts: int = 0
     b = 0
     while b < nb:
@@ -838,14 +771,12 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
     return pre
 
 
-# 迭代末尾：下一份入口，最后一份 -> 出口（C++ next_iter）。
 def unr_next_iter(k: int, n: int, B0: int, exit_block: int, start: list[int], pos: list[int]) -> int:
     if k + 1 < n:
         return start[k + 1] + pos[B0]
     return exit_block
 
 
-# 第 k 份里的目标重映射（C++ remap_t）：H -> 下一份入口；体内块 -> 本份对应块；其余保持。
 def unr_remap_t(k: int, t: int, n: int, B0: int, h: int, exit_block: int, start: list[int], pos: list[int]) -> int:
     if t < 0:
         return t
@@ -857,7 +788,6 @@ def unr_remap_t(k: int, t: int, n: int, B0: int, h: int, exit_block: int, start:
     return t
 
 
-# 就地改一条 jump/branch 的目标。
 def unr_set_jump_target(ins: IRInst, t: int) -> None:
     ir_set_jump(ins, t)
 
@@ -866,7 +796,6 @@ def unr_set_branch_targets(ins: IRInst, t0: int, t1: int) -> None:
     ir_set_branch(ins, ins.uses[0], t0, t1)
 
 
-# 就地改写第 1 份 + 追加第 2..n 份。
 def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
     n: int = pl.trip
     nb: int = len(f.blocks)
@@ -878,7 +807,7 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
     while i < nbody:
         pos[body[i]] = i
         i += 1
-    # 第 1 份就地改写，第 2..n 份追加到块表末尾；start[k]（k>=1）是第 k 份首块下标。
+    # Copy 0 stays in place; copies 1..n-1 are appended starting at start[k].
     start: list[int] = ir_zero_list(n)
     base: int = nb
     k: int = 1
@@ -891,8 +820,7 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
     clones: list[IRBlock] = []
     k = 1
     while k < n:
-        # vreg 映射按「份」建：循环体里跨块使用的 vreg 必须映射到同一份的新号。
-        # 每出现一个 dst 就消耗一个 vreg 号（重复定义也不复用旧号）。
+        # One vreg map per copy; consume a fresh ID per dst even on duplicate defs.
         vm: list[int] = ir_minus_list(nv_orig)
         i = 0
         while i < nbody:
@@ -959,7 +887,7 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
             clones.append(IRBlock(0, f.blocks[b].name + ".u" + str(k), out_insts))
             i += 1
         k += 1
-    # 第 1 份就地改写：load IV -> const(vals[0])、删 IV 写、jump/branch H -> 下一份入口。
+    # Rewrite copy 0 in place: fold IV loads, drop IV stores, retarget h.
     i = 0
     while i < nbody:
         b = body[i]
@@ -1000,10 +928,8 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
                 if chg:
                     unr_set_branch_targets(last, nt0, nt1)
         i += 1
-    # 追加快照。
     for clone in clones:
         ir_append_block(f, clone)
-    # 前驱 pre 的边指向第一份入口（第一份就地，入口下标仍是 B0）。
     pinsts: list[IRInst] = f.blocks[pre].insts
     if pinsts:
         plast = pinsts[len(pinsts) - 1]
@@ -1024,8 +950,7 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
                 chg = True
             if chg:
                 unr_set_branch_targets(plast, nt0, nt1)
-    # 循环外仍读 IV 时，正常出口补 `IV = final`（保留循环后变量值；无读者时后续
-    # drop_dead_slot_stores 删掉）。
+    # Restore IV at exit if read outside the loop (later DCE removes dead stores).
     outside_read: bool = False
     b = 0
     while b < nb:
@@ -1052,7 +977,6 @@ def unr_apply(f: IRFunc, pl: UnrPlan, pre: int) -> int:
     return 1
 
 
-# 便宜的候选扫描（以 branch 结尾且前一条是 cmp 的块）：一个都没有就直接返回，不建全局表。
 def unr_has_header_candidate(f: IRFunc) -> bool:
     bi: int = 0
     while bi < len(f.blocks):
@@ -1067,8 +991,6 @@ def unr_has_header_candidate(f: IRFunc) -> bool:
     return False
 
 
-# 单函数展开驱动（C++ unroll_const_loops）：每轮重建 defs/preds，找到一个可展开循环就
-# apply 并进入下一轮（新展开的体内循环也是候选）。返回展开的循环个数。
 def unr_unroll_function(f: IRFunc) -> int:
     if ir_func_has_handlers(f) == 1:
         return 0
@@ -1111,9 +1033,12 @@ def unr_unroll_function(f: IRFunc) -> int:
     return count
 
 
-# pass 入口（名字与 C++ PASS-ORDER #9 一致；注册见 ir_model.IR_PASS_ORDER / ir_run_pass）。
-# 返回 [folded, branch_folded, deleted, changed_funcs]（opt_pipe 只消费最后一元素）。
 def opt_pass_unroll_const_loops(m: IRModule) -> list[int]:
+    """Unroll loops with constant trip counts across all functions in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.unroll``. Returns
+    ``[0, 0, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     changed: int = 0
     fi: int = 0
     while fi < len(m.funcs):

@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
-"""tools/selfhost_stage1_probe.py -- stage1 前端里程碑探针（R37 / probe1）。
+"""tools/selfhost_stage1_probe.py -- stage1 frontend milestone probe.
 
-问题：pa_compiler 还要补哪些项，才能编译「拼合的自举前端」（lexer+parser+desugar）
-并在 tests/run 语料上 100% 复现 stage0 tokens/ast？
+Question: what must pa_compiler still implement to compile the "spliced self-hosted frontend"
+(lexer+parser+desugar) and reproduce reference tokens/ast 100% on tests/run?
 
-本脚本只读 selfhost/*.py（不修改），所有生成物写 work 目录。四段：
-  1. 分层拼合（amalgamation）+ stage0 基线：
-     L0 = lexer + tokens-driver；L1 = parser + 裸 ast-driver；
-     L2 = parser + desugar + ast-driver；L3 = 全前端 + 双模 driver。
-     lexer.py 与 parser.py 有顶层重名（Lexer/read_source/utf8_char），拼合时只对
-     lexer 副本做确定性改名（TokLexer/read_source_tok/utf8_char_tok）。
-     用 stage0 编 4 层为基线二进制，在 tests/run 语料对拍 tokens/ast；这是
-     「拼合+driver 本身正确」的证据。
-  2. 用 stage0 编 selfhost/pa_compiler.py（parser+asm+lower+driver 拼合）得到 pa_compiler，
-     对 4 个分层、4 个 selfhost 模块（lexer/parser/desugar/frontend）做 canonical/native
-     编译尝试，记录 accept / 首个错误。另做「去掉 import sys」诊断变体看下一堵墙。
-  3. 最小 repro 矩阵：内嵌约 55 个自然 pa 小例（每例先过 stage0 build 证明是合法 pa），
-     逐例跑 pa_compiler canonical/native，记录 rc/首错；每个缺口由一只小例钉住。
-  4. 缺口量化：现有 tools/selfhost_gap_census.py 的 TOTAL 口径 + 本脚本细化口径
-     （注解分类/运行期 API/语义构造，含首次出现 file:line），对原文件与分层各算一遍。
+This script only reads selfhost/*.py (no modifications); all generated output goes to the work dir. Four parts:
+  1. Layered amalgamation + reference baseline:
+     L0 = lexer + tokens-driver; L1 = parser + raw ast-driver;
+     L2 = parser + desugar + ast-driver; L3 = full frontend + dual-mode driver.
+     lexer.py and parser.py have top-level duplicates (Lexer/read_source/utf8_char); at splice time only
+     the lexer copy gets deterministic renames (TokLexer/read_source_tok/utf8_char_tok).
+     Build the 4 layers with the reference compiler as baseline binaries and diff tokens/ast on tests/run;
+     this is evidence that "the splice + drivers are correct".
+  2. Build selfhost/pa_compiler.py (parser+asm+lower+driver splice) with the reference compiler to get
+     pa_compiler; attempt canonical/native compilation of the 4 layers and 4 selfhost modules
+     (lexer/parser/desugar/frontend), recording accept / first error. Also run a diagnostic variant
+     with "import sys removed" to see the next wall.
+  3. Minimal repro matrix: about 55 natural small pa cases embedded (each first passes reference build to
+     prove valid pa); run pa_compiler canonical/native per case, recording rc/first error; each gap is
+     pinned by one small case.
+  4. Gap census: existing tools/selfhost_gap_census.py TOTAL behavior + this script's finer breakdown
+     (annotation classes/runtime API/semantic constructs, including first occurrence file:line),
+     computed for the original files and each layer.
 
-用法：
+Usage:
   bash tools/selfhost_stage1_probe.sh [--stage0 PATH] [--corpus-limit N] [--work DIR] [--keep]
-输出：stdout 报告 + $WORK/report.md + $WORK/summary.json（--keep 保留 work）。
-退出码：0 = 探针跑完且 stage0 基线 100% 对拍；1 = 基线自身有 diff（需人工看）；
-        2 = 环境问题（stage0/pa_compiler 构建失败）。
+Output: stdout report + $WORK/report.md + $WORK/summary.json (--keep keeps the work dir).
+Exit codes: 0 = probe finished and reference baseline diff 100%; 1 = baseline itself differs (manual review);
+        2 = environment problem (reference/pa_compiler build failure).
 """
 import argparse
 import ast
@@ -42,15 +45,15 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SELFHOST = os.path.join(ROOT, "src")
 PC_PREFIX = "pa_compiler: "
-# 模块拼接顺序来自 tools/selfhost_manifest.py；module-build 用的整模块文件在 work 下生成。
+# Module splice order comes from tools/selfhost_manifest.py; whole-module files for module-build are generated under work.
 if SELFHOST not in sys.path:
     sys.path.insert(0, SELFHOST)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import selfhost_manifest as MF  # noqa: E402
-MODULE_DIR = SELFHOST  # main() 里改为 <work>/modules（--emit-modules 产物）
+MODULE_DIR = SELFHOST  # changed in main() to <work>/modules (output of --emit-modules)
 
 
-# ────────────────────────────── 小工具 ──────────────────────────────
+# ------------------------------ helpers ------------------------------
 def read(path):
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         return f.read()
@@ -110,7 +113,7 @@ def rename_lexer(text):
     return text
 
 
-# ───────────────────────── driver 源码（pa 子集，保持自然风格） ─────────────────────────
+# ------------------------- driver source (pa subset, natural style) -------------------------
 DRV_TOKENS = """
 def main() -> int:
     args: list[str] = sys.argv
@@ -220,7 +223,7 @@ def gen_sources(work):
     return out
 
 
-# ────────────────────────── [1] stage0 基线 ──────────────────────────
+# -------------------------- [1] reference baseline --------------------------
 def build_layers(work, stage0, sources):
     bdir = os.path.join(work, "bin")
     os.makedirs(bdir, exist_ok=True)
@@ -277,7 +280,7 @@ def baseline(work, stage0, bins, limit):
 
 
 def frontend_diff(exe, stage0, limit):
-    """跑前端二进制的 tokens/ast 对拍（stage1 验收口径）。"""
+    """Run tokens/ast diff on the frontend binary (stage1 acceptance behavior)."""
     files = sorted(glob.glob(os.path.join(ROOT, "tests", "run", "*.py")))
     if limit and limit > 0:
         files = files[:limit]
@@ -306,11 +309,11 @@ def frontend_diff(exe, stage0, limit):
     return dict(files=len(files), st=dict(st), fails=fails[:10])
 
 
-# ────────────────────────── [2] pa_compiler ──────────────────────────
+# -------------------------- [2] pa_compiler --------------------------
 def build_pa_compiler(work, stage0):
-    # 拆分后顺序契约（显式列表，禁止 glob）：parser.py -> asm_parse -> asm_analysis
+    # Order contract after splitting (explicit list, no glob): parser.py -> asm_parse -> asm_analysis
     # -> asm_emit -> asm.py -> lower_base -> lower_expr -> lower_stmt -> pa_compiler.py
-    # 拼接顺序来自 tools/selfhost_manifest.py（--emit compiler，显式文件列表）。
+    # Splice order comes from tools/selfhost_manifest.py (--emit compiler, explicit file list).
     src = os.path.join(work, "pa_compiler_src.py")
     MF.stage_jobs_abi(work)
     write(src, MF.compiler_text())
@@ -356,7 +359,7 @@ def probe_compiler(pc, sources, modules):
     return rows, mod_rows, diag_rows
 
 
-# ────────────────────────── [3] 最小 repro 矩阵 ──────────────────────────
+# -------------------------- [3] minimal repro matrix --------------------------
 CASES = [
     dict(name="import_sys", cat="构造", feat="G4", desc="模块级 import sys",
          code="""import sys
@@ -954,7 +957,7 @@ main()
 """),
 ]
 
-# 缺口定义：编号 -> 标题 / 计数器 / 最小 repro / 期望（stage0 IR 关键形态）
+# Gap definitions: id -> title / counters / minimal repro / expected (reference IR key forms)
 FEATURES = collections.OrderedDict([
     ("G1", dict(title="list[类] 容器类型（list[Node]/list[Tok]/list[Group]/list[ArgRec]）",
                 counters=["ann:list[class]"], case="class_list_field",
@@ -1038,7 +1041,7 @@ def probe_cases(work, stage0, pc):
     return rows
 
 
-# ────────────────────────── [4] 缺口普查 ──────────────────────────
+# -------------------------- [4] gap census --------------------------
 SCALAR_OK = {"int", "float", "str", "bool", "None", "list[int]", "list[str]",
              "list[bool]", "list[float]", "dict[str, int]", "dict[str, str]",
              "dict[str, bool]"}
@@ -1139,7 +1142,7 @@ class Census:
             elif txt in ("u64", "big", "bytes"):
                 self.bump("ann:" + txt, lineno)
             elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", txt):
-                # 裸类名注解：ann_ty 在 CLASS_TYS 命中即支持（跨模块引用在拼合后也在表里）
+                # Bare class-name annotation: supported when ann_ty hits CLASS_TYS (cross-module refs are in the table after splicing)
                 return
             else:
                 self.bump("ann:other", lineno)
@@ -1307,7 +1310,7 @@ def census(work):
     return per_module, per_layer, existing
 
 
-# ────────────────────────── [5] 缺口清单 ──────────────────────────
+# -------------------------- [5] gap list --------------------------
 def feature_count(per_module, feats):
     total = 0
     loc = None
@@ -1391,7 +1394,7 @@ def symptom_loc(msg, per_layer):
     return ""
 
 
-# ────────────────────────── 主流程 ──────────────────────────
+# -------------------------- main flow --------------------------
 def default_stage0():
     cands = []
     if os.environ.get("PYADAMAS_STAGE0"):
@@ -1521,7 +1524,7 @@ def main():
 
     l3 = [r for r in lay_rows if r["label"] == "L3_full"][0]
     if l3["ok_c"]["rc"] == 0:
-        # stage1 验收：pa_compiler 接受 L3 -> 汇编+链接 -> 跑 tokens/ast 对拍
+        # stage1 acceptance: pa_compiler accepts L3 -> assemble+link -> run tokens/ast diff
         s_path = os.path.join(work, "L3_full.stage1.s")
         rc = run([pc, sources["L3_full"]["path"], s_path, "--mode=canonical"])[0]
         rt_o = os.path.join(os.path.dirname(stage0), "rt.o")

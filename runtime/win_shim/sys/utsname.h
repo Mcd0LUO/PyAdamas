@@ -1,4 +1,4 @@
-// Win64 shim: POSIX <sys/utsname.h>（rt_os.c 的 os.uname 用）。
+// Win64 shim for POSIX <sys/utsname.h>.
 #pragma once
 
 struct utsname {

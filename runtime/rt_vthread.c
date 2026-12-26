@@ -1,25 +1,12 @@
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE   /* pthread_getattr_np（root 主栈区间捕获，ASan 注解用） */
+#define _GNU_SOURCE   /* pthread_getattr_np for capturing main stack bounds under ASan */
 #endif
-// rt_vthread.c —— Go 式无色虚拟线程（M=1 协作调度，先验薄原型）
-//
-// 设计文档：docs/vthread-design.md。核心取舍：
-// - 单 OS 线程跑调度器 + 全部 vthread：RC/GC/池/temp_stack 全是单线程全局态，
-//   零原子零锁。切换只换 rsp + callee-saved + rip，外加每 vthread 一份
-//   「栈水位」全局（帧链/handler 链/temp 栈/异常上下文/eh 深度）。
-// - 让出点只在语句边界的运行时调用（chan send/recv、sleep、join）。
-//   纯标量死循环不让出（协作饥饿，文档写明；Go 的异步抢占是后续）。
-// - 主流程是第一个 vthread（root，用 OS 主栈）。另有专用调度器上下文
-//   （sched，独立 mmap 栈，libco 式）：所有 vthread 阻塞/死亡都切回它，
-//   它从 run queue 取下一个切入。不用对称 inline 调度——那会形成循环
-//   ret 链，vthread 死亡后残留指向死栈的返回点（先验第一版实测踩过）。
-// - GC：运行栈走既有精确根扫描；挂起栈按保存的帧链精确扫描（scan_mask）
-//   + 每 vthread temp 栈；callee-saved 寄存器存在 VT payload 里，由 OBJ
-//   保守扫描覆盖。VT 之间用 all_next 链保守互钉（生命周期仍归 RC 管）。
-// - 异常：setjmp 与零开销 _Unwind 两条路径都在跳板捕获，存进 VT，join 重抛；
-//   未 join 的死亡异常在退出时打印（Go 语义的薄化版）。
-//
-// 先验限制（不做）：M>1、可增长栈、select、抢占、跨栈 CFI 完整化、Windows。
+// rt_vthread.c: cooperative/M:N virtual threads and channels.
+// Each M has a dedicated scheduler stack (libco-style); blocked or dead
+// vthreads switch back to it instead of forming return chains onto dead stacks.
+// Cooperative yield points are chan send/recv, sleep, join, and fd waits.
+// Suspended stacks are scanned via saved frame_top chains and per-VT temp stacks;
+// VT payloads are conservatively scanned and pinned via vt_all.
 #include "rt_internal.h"
 
 #include <errno.h>
@@ -183,7 +170,6 @@ static void vt_nanosleep_ms(int64_t ms) {
 }
 #endif
 
-/* ── 数据结构 ─────────────────────────────────────────────────────── */
 
 #define PA_VT_MAGIC   0x5041565400000001LL  /* "PAVT" */
 #define PA_CHAN_MAGIC 0x5041434800000001LL  /* "PACH" */
@@ -191,7 +177,6 @@ static void vt_nanosleep_ms(int64_t ms) {
 enum { VT_RUNNABLE = 0, VT_RUNNING = 1, VT_BLOCKED = 2, VT_DEAD = 3 };
 enum { VT_WAIT_JOIN = 0, VT_WAIT_SEND, VT_WAIT_RECV, VT_WAIT_SLEEP, VT_WAIT_DRAIN, VT_WAIT_FD };
 
-/* 切换上下文。 */
 #if defined(_WIN32)
 /* Win64 offsets: 0 sp / 8 rbx / 16 rbp / 24 rdi / 32 rsi / 40 r12 / 48 r13 /
    56 r14 / 64 r15 / 72 rip / 80 rcx / 88..247 xmm6..xmm15 (movups). */
@@ -200,40 +185,36 @@ typedef struct {
     unsigned char xmm[160];
 } PaVtCtx;
 #else
-/* 布局与 pa_vt_swap 的偏移一一对应：
-   0 sp / 8 rbx / 16 rbp / 24 r12 / 32 r13 / 40 r14 / 48 r15 / 56 rip / 64 rdi。
-   rdi 只对新生 vthread 有意义（跳板第 0 实参 = VT*）；恢复旧上下文时
-   rdi 是 caller-saved 垃圾，C 代码不依赖它。 */
+/* Offsets match pa_vt_swap: 0 sp / 8 rbx / 16 rbp / 24 r12 / 32 r13 / 40 r14 /
+   48 r15 / 56 rip / 64 rdi. rdi only carries VT* on initial trampoline entry. */
 typedef struct {
     uintptr_t sp, rbx, rbp, r12, r13, r14, r15, rip, rdi;
 } PaVtCtx;
 #endif
 
-/* fd 等待集上限（per-M）：满了退化成 1ms 轮询（见 pa_vt_wait_fd）。 */
+/* Per-M fd wait-set cap; falls back to 1ms polling when full. */
 #define VT_POLL_MAX 1024
 
 typedef struct PaVt {
     int64_t magic;
-    /* 0.951（并发审计 P1-1）：本 VT 是不是某个 M 的调度器上下文。
-       pa_vt_only_root_alive() 必须忽略它 —— 否则 M>1 下 GC 永不运行（见那里）。 */
+    /* True for each M's scheduler VT; pa_vt_only_root_alive() must skip these or GC never runs under M>1. */
     int64_t is_sched;
     _Atomic int64_t state;
-    _Atomic int finished;   /* 0.901：vthread 收尾（栈退役/rc_dec）已完成，join 必须等它 */
+    _Atomic int finished;   /* Set after stack retirement and rc_dec complete; join must wait on this, not state==DEAD. */
     int64_t id;
-    int home_m;              /* 0.856：vthread 钉住的 M（P2 隔离堆前置：不迁移） */
-    int64_t scheduler_ref;   /* 调度器持有的一份引用：spawn 到死亡/放弃 */
-    void* stack_map;         /* mmap 基址（root 为 NULL，用 OS 主栈） */
-    int64_t stack_size;      /* mmap 总长（含 guard page） */
+    int home_m;              /* Pinned home M (no migration). */
+    int64_t scheduler_ref;   /* One ref held by scheduler from spawn until death/abandon. */
+    void* stack_map;
+    int64_t stack_size;
     PaVtCtx ctx;
-    /* ASan 纤维切换用的目标栈区间（root 是 OS 主栈，需实测捕获） */
+    /* Target stack bounds for ASan fiber switch annotations. */
     const void* swap_bottom;
     int64_t swap_size;
-    /* 每 vthread 的栈水位全局（切换时 save/load） */
+    /* Per-vthread runtime stack/exception globals saved/restored across swaps. */
     PyAdamasFrame* frame_top;
     PyAdamasHandler* handler_top;
     int64_t eh_depth;
-    /* 0.951（异常审计 P2）：pa_eh_current 改成 PA_MT_TLS 后，vthread 切换
-       必须一并保存/恢复 —— 否则被挂起的 vthread 的展开状态会丢。 */
+    /* Saved/restored because pa_eh_current is TLS under multi-M execution. */
     void* eh_current;
     void** temp_stack;
     int64_t temp_len;
@@ -245,82 +226,70 @@ typedef struct PaVt {
     void* current_exc_inst;
     PyAdamasList* pending_exc_args;
     PyAdamasException* pending_exc;
-    /* spawn 载荷与结果 */
-    int64_t fn;              /* 包装闭包（owned） */
-    PyAdamasException* exc;  /* 逃出的异常（owned，malloc） */
+    int64_t fn;              /* Wrapper closure (owned). */
+    PyAdamasException* exc;  /* Escaped exception (owned, malloc). */
     int64_t joined;
-    /* 阻塞链接 */
-    struct PaVt* wait_next;  /* chan sendq/recvq、joinq、timers 通用 intrusive 链 */
-    int64_t join_target;     /* join 等待期间对目标的一份引用 */
-    int64_t chan_value;      /* 阻塞期间寄存的值（heap 种类时 owned） */
+    struct PaVt* wait_next;  /* Intrusive link for chan sendq/recvq, joinq, and timers. */
+    int64_t join_target;     /* Extra ref keeping join target alive while waiting. */
+    int64_t chan_value;      /* Stashed value while blocked on chan (owned for heap kinds). */
     int64_t chan_kind;
-    int64_t chan_done;       /* send: 值被取走；recv: 值已送达 */
+    int64_t chan_done;
     int64_t wake_ms;
-    int64_t fd_ready;      /* VT_WAIT_FD 就绪位：1 可读 2 可写 */
-    int64_t fd_wait_fd;    /* 正在等的 fd（-1 表示未在等） */
+    int64_t fd_ready;      /* VT_WAIT_FD readiness mask: 1 readable, 2 writable. */
+    int64_t fd_wait_fd;
     int64_t fd_wait_events;
-    /* net 发送侧跨调用合并（rt_net.c，PYADAMAS_NET_SNDBUF）：本 vthread 的
-       私有待发缓冲指针（裸 malloc，不是 RC 堆对象）。vthread 钉在 home M 上、
-       同一时刻只在一处运行 → 无锁独占；退出/放弃时由 rt_net.c 释放。 */
+    /* Per-VT private send buffer owned by rt_net.c (raw malloc, lock-free while pinned to home M). */
     void* net_sbuf;
     struct PaVt* joinq;
-    struct PaVt* all_next;   /* 全局 VT 链（GC 扫描挂起栈用） */
+    struct PaVt* all_next;   /* Global VT list for GC stack scanning. */
 } PaVt;
 
 typedef struct {
     int64_t magic;
-    int64_t elem_kind;       /* 0 标量机器字 / 1 已知堆 / 2 unknown */
+    int64_t elem_kind;       /* 0 scalar word / 1 known heap / 2 unknown */
     int64_t cap;
-    PyAdamasList* buf;       /* owned；FIFO 缓冲（GC 按 LIST 精确扫描） */
-    PaVt* sendq;             /* 阻塞的发送者（借用：调度器引用保活） */
+    PyAdamasList* buf;       /* Owned FIFO list (scanned precisely as LIST by GC). */
+    PaVt* sendq;             /* Borrowed waiters (kept alive by scheduler ref). */
     PaVt* recvq;
-    /* M>1 并发模式下 send/recv 的等待队列/缓冲需要 per-channel 互斥。 */
+    /* Per-channel mutex used only when vt_mt_concurrent is enabled. */
     vt_mutex_t lock;
 } PaChan;
 
 #define CHAN_LOCK(c) do { if (vt_mt_concurrent) vt_mutex_lock(&(c)->lock); } while (0)
 #define CHAN_UNLOCK(c) do { if (vt_mt_concurrent) vt_mutex_unlock(&(c)->lock); } while (0)
 
-/* ── 全局态（全是单线程，零原子） ─────────────────────────────────── */
 
-static PaVt* vt_drain_vt;        /* 退出 drain 的阻塞者（root） */
+static PaVt* vt_drain_vt;
 
-/* 每个 M（OS 线程）一份调度器状态（0.740）：run queue/timer 链/当前 VT/调度器
-   上下文。本轮只有 M0（主线程）在用；结构先拆开，M>1 轮次填线程与锁。 */
+/* Per-M scheduler state (M0 uses vt_m0; workers use vt_tls_m). */
 typedef struct PaVtM {
-    PaVt* current;        /* 该 M 上正在运行的 vthread（NULL = 在调度器里） */
-    PaVt* sched;          /* 该 M 的调度器上下文（独立 mmap 栈，libco 式） */
-    PyAdamasList* rq;     /* runnable 队列（借用指针，调度器引用保活） */
-    PaVt* timers;         /* sleep 中的 VT（intrusive） */
+    PaVt* current;
+    PaVt* sched;
+    PyAdamasList* rq;
+    PaVt* timers;
     int id;
-    /* netio2：per-M run queue 锁/条件变量。原先所有 M 共享一把 vt_q_lock +
-       一个 vt_q_cond，每次 rq_push 都 broadcast 唤醒全部空闲 M（惊群）；
-       M 越多空转越贵。现在入队只 signal home M 的条件变量。 */
+    /* Per-M run-queue lock/cond so enqueues signal only the home M. */
     vt_mutex_t q_lock;
     vt_cond_t q_cond;
-    /* netio2：per-M fd 等待集。原先 vt_poll_* 是全局单例，只在 M0 上 poll，
-       而 M>1 时各 worker M 上的 vthread 直接并发地 vt_poll_add/remove 它 ——
-       无锁数据竞争（vt_poll_n++ 丢更新、poll 期间数组被改写），实测 pp 8 对
-       M=8 首次即挂死。现在等待集归所属 M 独占：只有该 M 的调度器线程读写。 */
+    /* Per-M fd wait set; accessed exclusively by its owning scheduler thread. */
     vt_pollfd_t poll_fds[VT_POLL_MAX];
     PaVt* poll_vts[VT_POLL_MAX];
     int poll_n;
-    int64_t last_run_ns;   /* 本 M 上次跑完用户 vthread 的时间（spin 启发式） */
-    int64_t spin_next_ns;  /* 下次允许空闲 spin 的时间点（自适应退避） */
-    int64_t spin_backoff_ns; /* 连续 spin 未命中后的退避量（命中即清零） */
-    int64_t spin_hit_ns;   /* netperf4：最近一次 spin 命中的时间（命中后的「保持自旋」窗口） */
-    int64_t spin_budget_ns;  /* net4：自适应单次 spin 预算（0 = 未初始化） */
-    int64_t wake_ns;       /* 最近 poll 等待的唤醒耗时（只统计短等待样本） */
-    int wake_short;        /* 近期「等到了且来得快（<200µs）」的样本数（带衰减） */
-    int wake_long;         /* 近期「等到但等了很久」的样本数（带衰减） */
-    /* net3：M>1 的 recv 折叠（一次带 SO_RCVTIMEO 的阻塞 recv 代替
-       EAGAIN+挂起+重试）。block_recv_next_ns = 折叠超时后的退避时间点。 */
+    int64_t last_run_ns;
+    int64_t spin_next_ns;
+    int64_t spin_backoff_ns;
+    int64_t spin_hit_ns;   /* Timestamp of last idle spin hit (keeps spinning briefly on bursty exchanges). */
+    int64_t spin_budget_ns;  /* Adaptive single-spin budget in ns (0 = uninitialized). */
+    int64_t wake_ns;
+    int wake_short;
+    int wake_long;
+    /* Backoff deadline after a timed-out blocking recv fold. */
     int64_t block_recv_next_ns;
 } PaVtM;
 
 static PaVtM vt_m0 = { .q_lock = VT_MUTEX_INITIALIZER,
                        .q_cond = VT_COND_INITIALIZER };
-static _Thread_local PaVtM* vt_tls_m;   /* 非 M0 线程用它自己的 M 状态 */
+static _Thread_local PaVtM* vt_tls_m;
 static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
 #define VTM vt_this()
 #define vt_current (VTM->current)
@@ -328,12 +297,9 @@ static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
 #define vt_rq (VTM->rq)
 #define vt_timers (VTM->timers)
 
-/* ── M:N 骨架（0.749，P1.a）：多 OS 线程 + 全局锁；默认 M=1 全路径零变化 ──
-   M>1 时本轮只起 worker M（各自建调度器上下文后空转待命），vthread 仍由 M0
-   负责；下一轮再把调度循环接上全局锁/共享 run queue。 */
-static int vt_nm = 1;                 /* M 数（1 = 现有单线程路径） */
-static int vt_m_started;              /* worker 是否已尝试启动 */
-static vt_cond_t vt_ready = VT_COND_INITIALIZER;  /* worker 初始化完成 */
+static int vt_nm = 1;
+static int vt_m_started;
+static vt_cond_t vt_ready = VT_COND_INITIALIZER;
 static vt_mutex_t vt_ready_lock = VT_MUTEX_INITIALIZER;
 static _Atomic int vt_stop;
 static int vt_ready_n;
@@ -341,45 +307,37 @@ static vt_thread_t vt_worker_tid[8];
 static PaVtM vt_worker_m[8];
 static int vt_worker_n;
 static PaVtM* vt_m_of(int id) { return id <= 0 ? &vt_m0 : &vt_worker_m[id - 1]; }
-static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调度器段） */
-static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） */
-static int vt_spin_budget_us(void);  /* netio5：空闲 spin 预算（定义在 fd 等待段） */
+static void vt_sched_ensure(void);
+static void vt_sched_loop(void);
+static int vt_spin_budget_us(void);
 
-/* ── P1.b（0.763）：M:N 调度骨架（此后多 M 真并发）───────────── */
-/* 0.858（P2）：per-M run queue——每个 vthread 只进 home M 的队列（0.856 钉 M 之后），
-   各 M 只从自己的队列取，减少全局队列上的扫描/竞争；GC 根表注册每个队列。 */
+/* Per-M run queues; each vthread stays on its home M. All queues are registered as GC roots. */
 static PyAdamasList* vt_m_rq[8];
 static vt_mutex_t vt_q_lock = VT_MUTEX_INITIALIZER;
 static void* vt_mn_roots[8];
-static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
-static _Atomic int vt_busy;   /* 正在执行用户代码或做死亡收尾的 M 数 */
-/* 从登记 timer 到恢复执行，M0 不应直接读 worker 的私有链。 */
+static int vt_trace;
+static _Atomic int vt_busy;   /* Count of Ms executing user code or VT death cleanup. */
+/* Prevents M0 from reading worker timer state while a worker is sleeping. */
 static _Atomic int vt_sleeping;
-/* 0.899：已从队列弹出但尚未开始执行的 VT 数（drain 判定的窗口期保护）。 */
+/* VTs popped from rq but not yet counted in vt_busy (closes drain gap). */
 static _Atomic int vt_inflight;
-/* 0.900：退出前静默握手（drain 后 worker 停到调度循环顶部，主 M 再拆堆）。 */
+/* Shutdown quiescence handshake so workers park before M0 tears down heaps. */
 static _Atomic int vt_quiet_req;
 static _Atomic int vt_quiet_acked;
-/* GIL 已彻底删除。M>1 的唯一形态是「M>1 且 per-M 堆」的并发模式；M=1 保持
-   原单线程零锁路径。所有跨 M 的加锁/原子/共享索引路径都以 vt_mt_concurrent 判定。 */
+/* M>1 always uses per-M heaps; M=1 stays lock-free. */
 static int vt_mt_concurrent;
-/* rt_net.c 热路径直接读的副本（见 rt_internal.h）：与 vt_mt_concurrent 同点置位。 */
+/* Fast-path mirror read directly by rt_net.c; updated alongside vt_mt_concurrent. */
 int pa_mt_concurrent_flag;
-/* 0.903：rq 条目持引用只在 M>1 并发模式启用（幽灵条目需要真并发窗口；M=1 下阻塞方
-   在入队前已完成最后一次谓词判定，不存在该窗口，保持原路径零额外开销）。 */
+/* Retain rq entries only under M>1 to prevent recycled VT pointers on wake/dead races. */
 static int vt_rq_refs;
 
 int pa_mt_concurrent_mode(void) { return vt_mt_concurrent; }
 
 int pa_vt_only_root_alive(void);
 
-/* ── 0.906：协作式 GC 抢占（stop-the-world）────────────────────────
-   GC 原来只在「除 root 外没有存活 vthread」时才能收集，长时多线程程序会一直
-   涨内存。这里改成：主 M 要收集时置 stop_req，worker 在安全点（调度循环顶、
-   vt_block、chan send/recv、sleep、join）登记 setjmp 寄存器快照并阻塞等待；
-   主 M 等全部 worker 停住后扫描「帧链 + 各自的 jmp_buf 寄存器」，收完释放。
-   只在 M>1 并发模式启用；worker 若在纯计算循环里不到安全点，等待超时后放弃
-   本次收集（退回旧行为，不会挂死）。 */
+/* Cooperative stop-the-world GC for M>1: workers park at safepoints after
+   saving registers with setjmp. If any worker stays in pure compute past the
+   timeout, the collection request is aborted to avoid deadlock. */
 static _Atomic int vt_gc_stop_req;
 static _Atomic int vt_gc_parked;
 static vt_mutex_t vt_gc_park_mu = VT_MUTEX_INITIALIZER;
@@ -392,7 +350,7 @@ static _Thread_local int vt_gc_parked_self;
 void pa_vt_gc_safepoint(void) {
     if (!atomic_load_explicit(&vt_gc_stop_req, memory_order_acquire)) return;
     int mid = (VTM && VTM->id > 0 && VTM->id < vt_nm) ? VTM->id : 0;
-    if (mid <= 0 || vt_gc_parked_self) return;   /* M0 不能停自己；重入直接放行 */
+    if (mid <= 0 || vt_gc_parked_self) return;   /* M0 must not park itself; allow reentry. */
     if (PA_C_SETJMP(vt_gc_park_regs[mid]) != 0) return;
     vt_gc_parked_self = 1;
     atomic_store_explicit(&vt_gc_park_valid[mid], 1, memory_order_release);
@@ -406,8 +364,7 @@ void pa_vt_gc_safepoint(void) {
     vt_gc_parked_self = 0;
 }
 
-/* 主 M 调用：尝试停住全部 worker（最多 ~100ms）。成功返回 1（stop_req 保持），
-   失败返回 0（已撤销请求）。 */
+/* Main M attempts to park all workers (~100ms timeout). Returns 1 if stopped, 0 if aborted. */
 static int vt_gc_preempt_on_cached = -1;
 int pa_vt_gc_preempt_enabled(void) {
     if (vt_gc_preempt_on_cached < 0) {
@@ -444,7 +401,6 @@ static void vt_gc_release_workers(void) {
     vt_mutex_unlock(&vt_gc_park_mu);
 }
 
-/* GC 根扫描回调：扫描所有已停住 worker 的寄存器快照。 */
 void pa_vt_gc_scan_parked_regs(void) {
     for (int m = 1; m < vt_nm && m < 8; ++m)
         if (atomic_load_explicit(&vt_gc_park_valid[m], memory_order_acquire))
@@ -455,9 +411,9 @@ int pa_vt_gc_may_collect(void) {
     if (!vt_mt_concurrent) return 1;
     if (!pa_vt_gc_preempt_enabled())
         return (int)(pa_cur_m == 0 && vt_busy == 0 && pa_vt_only_root_alive());
-    if (pa_cur_m != 0 && !pa_gc_remote_collect_active()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] not-main m=%lld\n", (long long)pa_cur_m); return 0; }   /* 只有主 M 做收集 */
-    if (vt_gc_stop_depth > 0) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] reentry\n"); return 1; }   /* 同线程重入 */
-    if (vt_busy == 0 && pa_vt_only_root_alive()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] static\n"); return 1; }   /* 静止路径：无需抢占 */
+    if (pa_cur_m != 0 && !pa_gc_remote_collect_active()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] not-main m=%lld\n", (long long)pa_cur_m); return 0; }   /* Only the main M collects. */
+    if (vt_gc_stop_depth > 0) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] reentry\n"); return 1; }
+    if (vt_busy == 0 && pa_vt_only_root_alive()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] static\n"); return 1; }   /* Quiescent path: no preemption needed. */
     if (vt_gc_stop_workers()) { vt_gc_stop_depth = 1; if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] ok workers=%d\n", vt_worker_n); return 1; }
     if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] skip parked=%d/%d\n", (int)atomic_load_explicit(&vt_gc_parked, memory_order_acquire), vt_worker_n);
     return 0;
@@ -465,44 +421,34 @@ int pa_vt_gc_may_collect(void) {
 void pa_vt_gc_leave(void) {
     if (vt_gc_stop_depth > 0) { vt_gc_stop_depth = 0; vt_gc_release_workers(); }
 }
-static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
-static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
+static PaVt* vt_root_vt;        /* M0 root vthread; executes only on M0. */
+static PaVt* vt_all;
 int pa_vt_only_root_alive(void) {
-    /* 0.892：必须等非 root VT **从 vt_all 摘除**（vt_destroy 完成栈退役/dec）后才允许 GC——
-       只看 state==DEAD 不够：worker 调度器还在销毁 DEAD VT 时与主 M 的 GC 并发就
-       会踩到正在释放的堆对象/栈。
-
-       0.951（并发审计 P1-1）：**必须忽略每 M 的调度器 VT**。vt_sched_ensure() 给
-       每个 worker M 都建了一份调度器上下文并挂进 vt_all，而它们活得和进程一样久；
-       原判据「vt_all 里只剩 root」因此从 worker 启动起**永远为假** → M>1 下循环 GC
-       完全不运行（不是文档说的「忙时推迟」）。实测主线程造 20 万轮环垃圾：
-       M=1 RSS 7.0 MB，M=2 RSS 31.6 MB（单调增长，gc_runs=0）。
-       调度器 VT 自己不持有用户对象，也从不进入 VT_DEAD，忽略它是安全的。 */
+    /* Wait until non-root VTs are unlinked from vt_all (after stack retirement/dec),
+   not merely state==DEAD. Skip per-M scheduler VTs (is_sched): they live for the
+   process lifetime and hold no user objects, so including them would block GC forever. */
     for (PaVt* v = vt_all; v; v = v->all_next)
         if (v != vt_root_vt && !v->is_sched) return 0;
     return 1;
 }
 static _Atomic int64_t vt_next_id;
-static int64_t vt_next_home;   /* 0.856：spawn 轮转选 M */
+static int64_t vt_next_home;
 static int vt_roots_registered;
 static void* vt_roots[3];
 static size_t vt_stack_bytes = 256 * 1024;
-static int vt_nopool;   /* PYADAMAS_VT_NOPOOL=1：停用栈池复用（诊断 M=8 偶发 stack smashing） */
+static int vt_nopool;   /* PYADAMAS_VT_NOPOOL=1 disables stack pool reuse for diagnostics. */
 
 #define VT_STACK_POOL_MAX 256
 typedef struct StackBlock { struct StackBlock* next; void* map; size_t size; } StackBlock;
 static StackBlock* vt_stack_pool;
 static int vt_stack_pool_count;
-/* 0.893：M>1 并发模式下 spawn（M0）与死亡调度器（worker M）会并发操作栈池。 */
+/* Guards vt_stack_pool under M>1 when spawn and worker teardown race. */
 static vt_mutex_t vt_pool_lock = VT_MUTEX_INITIALIZER;
 
-/* ── 切换 asm ─────────────────────────────────────────────────────── */
 
 void pa_vt_swap(PaVtCtx* from, PaVtCtx* to);
 #if defined(__SANITIZE_ADDRESS__)
-/* ASan 纤维切换注解：告诉插桩运行时栈换了，否则 vthread 栈上的
-   longjmp/_Unwind 会触发 __asan_handle_no_return 警告（污染 expect 输出），
-   且栈毒化记账错乱。非 ASan 构建不存在这两个符号。 */
+/* ASan fiber switch annotations keep stack poisoning and longjmp/_Unwind tracking accurate. */
 void __sanitizer_start_switch_fiber(void** fake_stack_save, const void* bottom, size_t size);
 void __sanitizer_finish_switch_fiber(void* fake_stack_save, const void** bottom_old, size_t* size_old);
 #endif
@@ -577,7 +523,7 @@ __asm__(
     PA_TYPE_FUNC(pa_vt_swap)
     "pa_vt_swap:\n"
     "\t.cfi_startproc\n"
-    /* 切换点之后栈不再连续：禁止 traceback/展开跨栈乱走。 */
+    /* Stack is discontinuous across context switch; stop unwinding here. */
     "\t.cfi_undefined %rip\n"
     "\tmovq %rsp, 0(%rdi)\n"
     "\tmovq %rbx, 8(%rdi)\n"
@@ -586,11 +532,10 @@ __asm__(
     "\tmovq %r13, 32(%rdi)\n"
     "\tmovq %r14, 40(%rdi)\n"
     "\tmovq %r15, 48(%rdi)\n"
-    /* sp 存「返回地址已弹出」的口径（rsp+8）：恢复用 jmp 而不是 ret，
-       不弹栈。存原始 rsp 会让每次恢复后 rsp 低 8 字节，踩坏调用者帧。 */
+    /* Save post-pop sp (rsp+8) because resume uses jmp rather than ret. */
     "\tleaq 8(%rsp), %rax\n"
     "\tmovq %rax, 0(%rdi)\n"
-    "\tmovq (%rsp), %rax\n"      /* 返回地址 = 恢复时的 rip */
+    "\tmovq (%rsp), %rax\n"
     "\tmovq %rax, 56(%rdi)\n"
     "\tmovq 0(%rsi), %rsp\n"
     "\tmovq 8(%rsi), %rbx\n"
@@ -604,13 +549,9 @@ __asm__(
     "\t.cfi_endproc\n"
     PA_SIZE_FUNC(pa_vt_swap));
 
-/* 跳板外壳：给 _Unwind 一个 catch-all landing pad（零开销异常路径）。
-   setjmp 路径在 pa_vt_invoke_inner 里兜。LSDA 形态与 eh_emit.cpp 一致：
-   LPStart omit / TType indirect|pcrel|sdata4 + null 项 / filter=1。
-   CIE 还必须按 eh_emit.cpp 的同一形态登记 personality（0x9b + DW.ref 指针槽）：
-   只发 .cfi_lsda 不发 .cfi_personality 时，libgcc 把本帧当「没有 personality」，
-   phase 1 根本不会在这里记录 handler —— body 里逃出的零开销异常会直接穿到
-   _URC_END_OF_STACK，被当成未捕获打印后 exit(1)，join 永远接不到。 */
+/* Trampoline wrapper providing a catch-all _Unwind landing pad for zero-cost
+   exceptions (setjmp path is handled inside pa_vt_invoke_inner). Must emit both
+   .cfi_personality (indirect 0x9b DW.ref) and .cfi_lsda so libgcc matches here. */
 __asm__(
     ".text\n"
     ".globl pa_vt_body_invoke\n"
@@ -652,9 +593,7 @@ __asm__(
     "\t.balign 4\n"
     "\t.long 0\n"
     ".Lvt_tt_end:\n"
-    /* personality 间接指针槽：0x9b（indirect|pcrel|sdata4）要求操作数是
-       存放函数地址的槽，不能直接写 pa_personality；与生成代码的
-       DW.ref.pa_personality 同形，这里用局部名避免和每个 TU 的自有槽重名。 */
+    /* Local indirect slot for 0x9b personality encoding to avoid collisions with TU DW.ref symbols. */
     ".section .data.rel.local,\"aw\",@progbits\n"
     ".align 8\n"
     ".Lvt_dwref:\n"
@@ -662,7 +601,6 @@ __asm__(
     ".text\n");
 #endif
 
-/* ── 小工具 ───────────────────────────────────────────────────────── */
 
 static void vt_unwind_handlers(PyAdamasHandler* stop) {
     while (handler_top && handler_top != stop) {
@@ -673,7 +611,7 @@ static void vt_unwind_handlers(PyAdamasHandler* stop) {
     handler_top = stop;
 }
 
-/* 尾插：chan 等待队列按 FIFO 唤醒（Go 语义）；joinq/timers 顺序无关。 */
+/* Append to tail for FIFO wakeup semantics on channel queues. */
 static void q_link(PaVt** head, PaVt* v) {
     v->wait_next = NULL;
     PaVt** pp = head;
@@ -688,7 +626,6 @@ static void q_unlink(PaVt** head, PaVt* v) {
     }
 }
 
-/* ── 栈池 ─────────────────────────────────────────────────────────── */
 
 static void vt_stack_underflow(void) {
     panic_c("vthread trampoline returned (stack underflow)");
@@ -727,9 +664,9 @@ static void vt_stack_alloc(PaVt* vt) {
     vt->swap_bottom = (const char*)m + page;
     vt->swap_size = (int64_t)(total - page);
     uintptr_t top = ((uintptr_t)m + total) & ~(uintptr_t)15;
-    /* 伪造返回地址：跳板永不 ret，真 ret 了说明栈被踩穿。 */
+    /* Guard return address: trampoline must never ret. */
     *(uintptr_t*)(top - 8) = (uintptr_t)vt_stack_underflow;
-    vt->ctx.sp = top - 8;               /* 函数入口口径 rsp%16==8 */
+    vt->ctx.sp = top - 8;               /* Entry ABI requires rsp % 16 == 8. */
     vt->ctx.rip = (uintptr_t)pa_vt_body_invoke;
 #if defined(_WIN32)
     vt->ctx.rcx = (uintptr_t)vt;
@@ -738,8 +675,7 @@ static void vt_stack_alloc(PaVt* vt) {
 #endif
 }
 
-/* 死亡/放弃时把栈还池。只挂 freelist 不 munmap：单线程下切换完成前
-   不会有别的 vthread 复用这块内存，swap 读旧栈是安全的。 */
+/* Push retired stack onto freelist instead of unmapping immediately. */
 static void vt_stack_retire(PaVt* vt) {
     if (!vt->stack_map) return;
     void* m = vt->stack_map;
@@ -762,9 +698,7 @@ static void vt_stack_retire(PaVt* vt) {
     vt_stack_os_free(m, sz);
 }
 
-/* 切换包装：ASan 下先注解「要去哪个栈」，切回后收尾。save  lives 在
-   源栈的 C 帧里，源栈冻结期间一直有效。root/sched 之外的目标栈给出
-   guard page 之上的真实区间。 */
+/* Wrap pa_vt_swap with ASan fiber switch hooks; save stays valid on the frozen source stack. */
 static void vt_do_swap(PaVtCtx* from, PaVtCtx* to, PaVt* to_vt) {
 #if defined(__SANITIZE_ADDRESS__)
     void* save = NULL;
@@ -777,7 +711,6 @@ static void vt_do_swap(PaVtCtx* from, PaVtCtx* to, PaVt* to_vt) {
 #endif
 }
 
-/* ── 栈水位全局的 save/load ───────────────────────────────────────── */
 
 static void vt_save_globals(PaVt* vt) {
     vt->frame_top = pa_frame_top;
@@ -811,25 +744,23 @@ static void vt_load_globals(PaVt* vt) {
     pending_exc = vt->pending_exc;
 }
 
-/* ── 调度器 ───────────────────────────────────────────────────────── */
 
 void vt_destroy(void* p);
 
 static void* vt_worker_main(void* arg) {
     PaVtM* m = (PaVtM*)arg;
     vt_tls_m = m;
-    pa_cur_m = m->id;  /* 0.865：堆归属统计用 */
-    vt_sched_ensure();          /* 每 M 一份调度器上下文（并入 vt_all） */
+    pa_cur_m = m->id;
+    vt_sched_ensure();
     vt_mutex_lock(&vt_ready_lock);
     vt_ready_n++;
     vt_cond_signal(&vt_ready);
     vt_mutex_unlock(&vt_ready_lock);
-    vt_sched_loop();            /* 无全局互斥锁，多 M 直接并发跑调度循环 */
+    vt_sched_loop();
     return NULL;
 }
 
-/* M>1：起 N-1 个 worker 并等它们初始化完成（worker 空转待命；本轮不由它们
-   执行 vthread，只验证线程模型/上下文创建，为下一轮调度接入做准备）。 */
+/* Start N-1 worker Ms and wait until their scheduler contexts are initialized. */
 static void vt_m_start_workers(int n) {
     vt_worker_n = n - 1;
     if (vt_worker_n > 7) vt_worker_n = 7;
@@ -849,8 +780,7 @@ static void vt_m_start_workers(int n) {
 
 static void vt_ensure(void) {
     if (!vt_roots_registered) {
-        /* 先登记根再分配（loop_ensure 同款教训）：根表登记槽地址，
-           之后每次赋值立刻对 GC 可见。 */
+        // Register root slot addresses before allocating so GC sees subsequent writes.
         vt_roots[0] = (void*)&vt_current;
         vt_roots[1] = (void*)&vt_rq;
         vt_roots[2] = (void*)&vt_all;
@@ -866,14 +796,13 @@ static void vt_ensure(void) {
     }
     if (!vt_rq) vt_rq = pa_list_new(8, 1);
     if (!vt_current) {
-        /* root vthread：主流程本身，用 OS 主栈，没有 mmap 栈。 */
+        /* Root vthread uses the OS main stack (stack_map == NULL). */
         PaVt* root = (PaVt*)rc_alloc((int64_t)sizeof(PaVt), vt_destroy, NULL, PYADAMAS_RC_OBJ_VT);
         root->magic = PA_VT_MAGIC;
         root->state = VT_RUNNING;
         root->scheduler_ref = 1;
 #if defined(__linux__)
-        /* root 用 OS 主栈：捕获真实区间给 ASan 纤维注解。传 NULL 会把
-           ASan 的主栈记录清零，root 栈上 longjmp 时触发 no_return 警告。 */
+        /* Capture OS main stack bounds for ASan fiber switch annotations. */
         pthread_attr_t attr;
         if (pthread_getattr_np(pthread_self(), &attr) == 0) {
             void* lo = NULL; size_t sz = 0;
@@ -898,25 +827,19 @@ static void vt_ensure(void) {
         if (n > 8) n = 8;
         vt_nm = n;
 #if defined(__SANITIZE_ADDRESS__)
-        /* ASan 纤维注解只覆盖 M0 的「切换入口」；worker 直接从 pthread 栈进调度循环时，
-           __sanitizer_finish_switch_fiber 会报 "finishing a fiber switch that has not started"。
-           在补齐 worker 栈的 ASan 注解前，ASan 构建强制 M=1（语义与默认一致）。 */
+        /* ASan fiber switch annotations only cover M0 entry; force M=1 under ASan. */
         if (vt_nm > 1) vt_nm = 1;
 #endif
-        /* M>1 的唯一受支持形态是「M>1 + per-M 堆」并发模式
-           （语义契约：跨 M 不共享可变堆对象，只传标量/标量 channel；违反属于数据
-           竞争，同 C/Go 的 race 语义）。显式 PYADAMAS_HEAP_PER_M=0 与 M>1 组合会
-           退化成无锁并发 + 共享堆，直接拒绝而不是静默 UB。 */
+        /* M>1 requires per-M heaps; reject PYADAMAS_HEAP_PER_M=0 explicitly rather than allowing UB. */
         if (vt_nm > 1 && !pa_heap_per_m_mode())
             panic_c("PYADAMAS_VT_M>1 requires per-M heap (PYADAMAS_HEAP_PER_M=0 is incompatible)");
         vt_mt_concurrent = (vt_nm > 1 && pa_heap_per_m_mode()) ? 1 : 0;
         pa_mt_concurrent_flag = vt_mt_concurrent;
-        if (vt_mt_concurrent) pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
-        if (vt_mt_concurrent) pa_rc_mode_refresh();       /* 同步四开关合并快判位 */
-        /* 0.903：rq 条目引用只在 M>1 并发模式启用（见 rq_entry_inc；放在 ASan
-           强制 M=1 之后，保证 ASan 口径下也不启用）。 */
+        if (vt_mt_concurrent) pa_rc_atomic_enabled = 1;   /* Enable atomic RC for shared objects. */
+        if (vt_mt_concurrent) pa_rc_mode_refresh();       /* Refresh combined RC fast-path flags. */
+        /* Keep disabled when ASan forces M=1. */
         vt_rq_refs = vt_mt_concurrent;
-        if (vt_nm > 1) (void)vt_spin_budget_us();   /* M0 先读环境变量，worker 不再竞争惰性初始化 */
+        if (vt_nm > 1) (void)vt_spin_budget_us();   /* Read env var on M0 before workers start to avoid lazy-init races. */
         { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
         if (vt_nm > 1) {
             for (int mi = 0; mi < n; ++mi) {
@@ -933,25 +856,16 @@ static void vt_block(int reason);
 
 #define rq_push(v) rq_push_at((v), __LINE__)
 
-/* ── 0.903：run-queue 条目持一份引用 ────────────────────────────────
-   唤醒方「置谓词 + rq_push」与阻塞方「vt_woken 判定 + 换出」之间存在窗口：
-   阻塞方在唤醒方入队之前就看到谓词并返回继续运行/死亡，队列里于是留下指向
-   已醒/已死 VT 的「幽灵条目」。旧实现条目只借指针不持引用，VT 在条目被消费
-   前就可能被释放；PaVt 内存被下一次 spawn 复用时，条目会「变成」另一个 VT
-   的指针（home_m 与所在队列不符），调度器于是在错误的 M 上 resume 它——
-   两个 M 跑同一个 vthread/栈 → PC=0、stack smashing、channel 互斥假象、
-   挂死。现在入队 inc、消费（resume 前/丢弃）dec：条目存活期间 VT 对象不会
-   被释放，幽灵条目最坏只是一次无害的「空唤醒」（重查谓词后再次阻塞）。
-   条目引用在 resume 开始前释放：此刻 VT 由自己的 scheduler_ref 保证存活。
-   只在 M>1 并发模式启用：幽灵条目要求唤醒方与阻塞方**真正并发**执行；M=1 下
-   阻塞方在入队前已完成最后一次谓词判定，不存在该窗口，保持原路径零额外开销。 */
+/* Under M>1, hold an RC ref for each queued rq entry so a wake/dead race cannot
+   leave a stale pointer that gets recycled by a later spawn. Released right before
+   resume (scheduler_ref keeps it alive thereafter) or on discard. */
 static inline void rq_entry_inc(PaVt* v) { if (vt_rq_refs) pa_rc_inc(v); }
 static inline void rq_entry_dec(PaVt* v) { if (vt_rq_refs) pa_rc_dec(v); }
 
 static int64_t rq_len(void) {
     if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
     int64_t n = 0;
-    /* per-M 锁逐个读（不嵌套，避免锁序问题；只用于 drain/诊断判定）。 */
+    /* Lock one M at a time to avoid nested lock ordering. */
     for (int mi = 0; mi < vt_nm; ++mi) {
         PaVtM* m = vt_m_of(mi);
         vt_mutex_lock(&m->q_lock);
@@ -968,18 +882,16 @@ static void rq_push_at(PaVt* v, int line) {
     PyAdamasList* q = vt_m_rq[home];
     for (int64_t k = 0; k < q->len; ++k) {
         if (q->data[k] == (int64_t)v) {
-            /* 幂等入队：同一 VT 已在队列则不再重复 push（重复入队会导致同一 vthread 被两个 M
-               同时/先后 resume，实测产生 dead-vthread-resumed、channel 数据竞争与栈踩踏）。
-               根因仍在查；这里先消除「重复入队 → 双重 resume」这条放大路径。 */
+            /* Deduplicate rq entries to prevent double-resume across Ms. */
             if (getenv("PYADAMAS_VT_RQCHECK"))
                 fprintf(stderr, "[rq-dup] line=%d vt=%lld state=%lld\n", line, (long long)v->id, (long long)v->state);
             vt_mutex_unlock(&hm->q_lock);
             return;
         }
     }
-    rq_entry_inc(v);   /* 条目持引用：见上方说明 */
+    rq_entry_inc(v);
     pa_list_append(q, (int64_t)v, 1);
-    /* 只叫醒 home M（该队列唯一的消费者），不再 broadcast 全部空闲 M。 */
+    /* Wake only the home M that consumes this queue. */
     vt_cond_signal(&hm->q_cond);
     vt_mutex_unlock(&hm->q_lock);
 }
@@ -988,9 +900,7 @@ static PaVt* rq_pop(void) {
         if (!vt_rq || vt_rq->len == 0) return NULL;
         return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
     }
-    /* 0.858：只看自己的 per-M 队列（vthread 钉 M，队列即 home M）。
-       0.903：返回的条目自带一份引用（rq_entry_inc），由调用方在 resume 前/丢弃时
-       rq_entry_dec。 */
+    /* Pop from this M's queue; under M>1 the caller inherits the rq entry ref. */
     PyAdamasList* q = vt_m_rq[VTM->id];
     vt_mutex_lock(&VTM->q_lock);
     PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
@@ -998,9 +908,7 @@ static PaVt* rq_pop(void) {
     vt_mutex_unlock(&VTM->q_lock);
     return v;
 }
-/* 被唤醒的 vthread 可能已被 wake 方 rq_push；它自己的 vt_block 循环经
-   woken 检查直接返回时必须把自己从队列摘掉，否则留下幽灵条目，之后被
-   rq_pop 出来「resume 正在运行/阻塞的自己」→ 自切换踩栈。 */
+/* Remove self from rq when returning via vt_woken() to prevent resuming a running VT. */
 static void rq_discard(PaVt* v) {
     PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
     if (!q) return;
@@ -1010,15 +918,11 @@ static void rq_discard(PaVt* v) {
     for (int64_t i = 0; i < q->len; ++i)
         if (q->data[i] == (int64_t)v) { list_take_at(q, i); found = 1; break; }
     if (vt_nm > 1) vt_mutex_unlock(&hm->q_lock);
-    /* 0.903：摘掉的条目同时归还它持有的引用（dec 放锁外：可能级联销毁 VT）。 */
+    /* Release the rq entry ref outside the lock in case it destroys the VT. */
     if (found) rq_entry_dec(v);
 }
 
-/* ── fd 就绪等待（0.736）：事件驱动让出，替代 net 的 1ms 轮询 ──
-   netio2：等待集**按 M 私有**（PaVtM.poll_*），只有该 M 的调度器线程
-   （也就是发起等待的 vthread 所在的 OS 线程）访问，零锁。原先全局单例在
-   M>1 下被多个 worker M 并发读写（vt_poll_n++ 丢更新 / poll 期间数组被改），
-   是 M=8 网络并发挂死/段错误的根因。上限 1024：满了退化成 1ms 轮询。 */
+/* Per-M fd wait set (zero locks; owned exclusively by that M's scheduler thread). */
 
 static int vt_poll_add(int64_t fd, short events, PaVt* self) {
     PaVtM* m = VTM;
@@ -1038,15 +942,13 @@ static void vt_poll_remove_at(int i) {
     m->poll_vts[i] = m->poll_vts[last];
 }
 
-/* poll 一次 fd 集合；就绪的 vthread 标 fd_ready 并推入 rq。 */
 static int vt_poll_ready(int wait_ms) {
     PaVtM* m = VTM;
     if (m->poll_n == 0) return 0;
     int64_t t0 = (vt_nm > 1 && wait_ms != 0) ? vt_now_ns() : 0;
     int rc = vt_poll(m->poll_fds, m->poll_n, wait_ms);
     if (t0 && rc > 0) {
-        /* 只把「短等待」算进唤醒开销：长等待（等对端 1ms 才来数据）是负载本身，
-           不代表唤醒贵；用它决定要不要 spin 会误判。 */
+        /* Count only short waits (<200us) as wakeup overhead for spin heuristics. */
         int64_t d = vt_now_ns() - t0;
         if (d < 200000) {
             m->wake_ns = m->wake_ns == 0 ? d : (m->wake_ns * 7 + d) / 8;
@@ -1083,7 +985,6 @@ static int vt_poll_ready(int wait_ms) {
     return woke;
 }
 
-/* 把 revents 归一成调用方的 events 位（1=可读 2=可写）。 */
 static inline int64_t vt_poll_mask(short revents, short ev) {
     int64_t m = 0;
     if ((revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
@@ -1091,9 +992,7 @@ static inline int64_t vt_poll_mask(short revents, short ev) {
     return m;
 }
 
-/* 调度器内挂起等 fd（仅调度器线程访问 poll 集）。
-   precheck=1：先 poll(0) 探一次（pa_vt_wait_fd 的调用方可能已经就绪）；
-   precheck=0：调用方刚拿到 EAGAIN，直接挂进集合（省一次系统调用）。 */
+/* Block in scheduler waiting for fd readiness; precheck=0 skips poll(0) after EAGAIN. */
 static int64_t vt_wait_fd_sched(int64_t fd, short ev, int64_t events, int precheck) {
     vt_pollfd_t one;
     one.fd = (vt_fd_t)fd;
@@ -1105,7 +1004,7 @@ static int64_t vt_wait_fd_sched(int64_t fd, short ev, int64_t events, int preche
     }
     PaVt* self = vt_current;
     if (vt_poll_add(fd, ev, self) < 0) {
-        /* 集合满：退化成 1ms 轮询（正确性优先）。 */
+        /* Wait set full: fall back to 1ms polling. */
         while (vt_poll(&one, 1, 0) <= 0) pa_vt_sleep(1);
         return vt_poll_mask(one.revents, ev);
     }
@@ -1123,7 +1022,7 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
     if (events & 2) ev |= POLLOUT;
     if (ev == 0) return 0;
     if (!vt_current || timeout_ms >= 0) {
-        /* 没有 vthread，或有限超时：直接 poll（有限超时由 net 的 1ms 轮询循环兜底）。 */
+        /* No vthread or finite timeout: poll directly. */
         vt_pollfd_t one;
         one.fd = (vt_fd_t)fd;
         one.events = ev;
@@ -1135,15 +1034,13 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
     return vt_wait_fd_sched(fd, ev, events, 1);
 }
 
-/* 0.952（netio）：调用方已确知 fd 未就绪（阻塞 fd 上刚拿到 EAGAIN），跳过 poll(0)
-   预检直接挂进调度器 poll 集 —— 省一次系统调用。只给 rt_net.c 快速 IO 路径用。 */
+/* Register fd directly without poll(0) precheck when caller just observed EAGAIN. */
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
     short ev = 0;
     if (events & 1) ev |= POLLIN;
     if (events & 2) ev |= POLLOUT;
     if (ev == 0) return 0;
     if (!vt_current) {
-        /* 防御：没有 vthread 时退化成阻塞 poll（rt_net 只在 vt_active 时来）。 */
         vt_pollfd_t one;
         one.fd = (vt_fd_t)fd;
         one.events = ev;
@@ -1156,23 +1053,9 @@ int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
     return vt_wait_fd_sched(fd, ev, events, 0);
 }
 
-/* ── net3：M>1 的 recv 折叠（阻塞 recv + SO_RCVTIMEO）就绪判定 ─────────
-   rt_net.c 在「同一 fd 上次 recv 进来时缓冲为空、且读缓冲从未被填满过」时，把
-   「MSG_DONTWAIT recv(EAGAIN) → 挂进调度器 poll 集 → poll → 重试 recv」这条
-   3 次系统调用的路径折成一次带超时的阻塞 recv（内核直接唤醒）。C 的阻塞
-   pthread 版本就是 1 次 syscall，M>1 的 ping-pong/短请求路径因此能省 2 次。
-   代价：本 M 在内核里最多阻塞 timeout（rt_net.c 侧 SO_RCVTIMEO=250µs），期间
-   本 M 不跑别的 vthread。所以只在这些条件下允许（任一不满足回退调度器等待）：
-     * M>1 并发模式（M=1 阻塞会挡住全部 vthread，绝不折叠）；
-     * 本 M 没有定时器（sleep 到期处理会被推迟）、没有待跑 vthread、
-       **没有其它 fd 等待者**（poll_n==0：有的话它们会被这次内核阻塞饿住——
-       这是本判定的关键一条，也是 pp-8p/32p M=8 这类「每 M 多个 vthread」
-       场景不折叠的原因）；
-     * 没有 GC 抢占/静默请求（会把 ack 推迟最多一个 timeout）；
-     * 近期 fd 等待以「短等待」为主（长等待型负载折叠不会更快，只会占住 M）；
-     * 上次折叠超时后 5ms 内不再尝试（稀疏/突发负载自适应退避）。
-   被推迟的跨 M 入队/GC ack 上界 = SO_RCVTIMEO（250µs），比空闲 M 现有的
-   poll(2ms) 上界更小。 */
+/* Allow rt_net.c to fold EAGAIN+poll+recv into one SO_RCVTIMEO blocking recv only
+   when M>1, no timers, no other fd waiters (poll_n==0), no queued work, no GC/quiet
+   requests, short waits dominate, and not in timeout backoff. */
 int pa_vt_block_recv_ok(void) {
     if (!vt_current || vt_nm <= 1 || !vt_mt_concurrent) return 0;
     PaVtM* m = VTM;
@@ -1189,31 +1072,19 @@ int pa_vt_block_recv_ok(void) {
     return 1;
 }
 
-/* 折叠的阻塞 recv 超时（timeout 内没有数据）：5ms 内不再折叠本 M，并把这次
-   计进「长等待」样本（wake_short/wake_long 衰减计数由 vt_poll_ready 维护）。 */
+/* Back off blocking recv folding for 5ms on timeout and record a long wait. */
 void pa_vt_block_recv_timeout(void) {
     PaVtM* m = VTM;
     m->block_recv_next_ns = vt_now_ns() + 5000000;
     m->wake_long++;
 }
 
-/* ── netio5：空闲 spin（降低 M>1 的跨核唤醒延迟）────────────────────
-   M>1 时 vthread 阻塞在 fd 上后，它所在的 M 会进 poll 睡觉；对端 M 执行 send
-   到本 M 看到就绪之间隔着一次内核唤醒 + 调度（共享机器上还有降频/浅 C-state）。
-   单对 ping-pong 实测 M=2 比 M=1 慢 2–3×，大头就是这次「睡下去再被叫醒」。
-   本函数在「本 M 队列空 + 有 fd 等待 + 刚跑过用户代码（400µs 内）」时，用本 M
-   的 fd 等待集 poll(0) 空转一小段（默认 25µs）：对端通常在这段时间内把数据推
-   到 fd 上，于是不必进内核睡眠，唤醒延迟从「调度唤醒」降到「下一次 poll(0)」。
-   稀疏/突发型负载（每次 spin 都等不到数据）会按 25µs→50µs→…→1ms 退避，避免
-   把 CPU 烧在必然的等待上；一旦命中立即清零退避——延迟敏感期持续自旋。
-   只影响 M>1：M=1 没有跨核唤醒，走原路径（行为逐字节不变）。
-   PYADAMAS_VT_SPIN=0 关闭；=N 改单次预算（µs，0..10000）。
- M>1 一律是并发模式，spin 按上述预算默认启用（的「非并发模式自动关
-   spin」门槛已随串行路径一并删除）。 */
+/* Idle spin for M>1 fd waits (PYADAMAS_VT_SPIN=0 disables; N sets base us 0..10000).
+   Polls briefly when recently active to avoid kernel wakeup latency, with exponential
+   backoff up to 1ms on misses. M=1 never takes this path. */
 #define VT_SPIN_WINDOW_NS 400000LL
 #define VT_SPIN_BACKOFF_MAX_NS 1000000LL
-/* 睡眠唤醒开销低于该阈值时，空转（poll 系统调用 + 占 CPU）比睡下去更贵 —— 不 spin。
-   安静机器上 socketpair 唤醒 2–4µs、共享机器/UDP 唤醒 15–30µs；用实测值自适应。 */
+/* Skip spinning when measured wakeup latency is already cheap. */
 #define VT_SPIN_MIN_WAKE_NS 12000LL
 static int vt_spin_us = -1;
 
@@ -1233,7 +1104,7 @@ static int vt_spin_budget_us(void) {
     return vt_spin_us;
 }
 
-/* netperf4：spin 命中后的保持窗口（ns）。=0 回退旧判据。 */
+/* Post-hit spin keep window in ns (PYADAMAS_VT_SPIN_HIT=0 disables). */
 static int vt_spin_hit_keep_ns(void) {
     static int v = -1;
     if (v < 0) {
@@ -1243,14 +1114,8 @@ static int vt_spin_hit_keep_ns(void) {
     return v;
 }
 
-/* net4（PYADAMAS_VT_SPIN_ADAPT，默认开；=0 回退固定预算）：
-   空闲 spin 的单次预算自适应 —— 基准 = PYADAMAS_VT_SPIN（默认 25µs），连续
-   命中倍增、整段落空减半（上下界 [基准, 200µs]）。依据：M>1 的跨核唤醒延迟
-   在共享机器上可达 5–20µs，固定 25µs 的预算常常刚好差一点就睡下去，随后要
-   付一次内核唤醒；命中型负载（pp/fanin 这类「对端马上回包」形态）一旦连续
-   命中就把预算拉到 200µs，把整串握手留在用户态。稀疏/长等待负载（每次预算
-   都落空）迅速减半回基准，不长期烧 CPU。纯启发式，只影响 M>1 空闲等待的
-   长度；M=1 不经过本路径（行为逐字节不变）。 */
+/* Adaptive idle-spin budget (PYADAMAS_VT_SPIN_ADAPT=0 disables): doubles on hits
+   up to 200us and halves back down to base on misses. M>1 only. */
 #define VT_SPIN_ADAPT_CAP_NS 200000LL
 static int vt_spin_adapt_on(void) {
     static int v = -1;
@@ -1260,7 +1125,6 @@ static int vt_spin_adapt_on(void) {
     }
     return v;
 }
-/* 本 M 当前的单次预算（首次用基准值；自适应由 vt_spin_idle 的命中/落空调整）。 */
 static int64_t vt_spin_budget_ns(PaVtM* m) {
     int64_t base = (int64_t)vt_spin_budget_us() * 1000;
     if (m->spin_budget_ns <= 0) m->spin_budget_ns = base;
@@ -1273,16 +1137,9 @@ static int64_t vt_spin_budget_ns(PaVtM* m) {
 #define VT_CPU_RELAX() ((void)0)
 #endif
 
-/* net6（PYADAMAS_NET_SPINREAD，默认开；=0 回退）：
-   M>1 空闲 spin 的「预读」路径 —— 本 M 的 fd 等待集里若全部是 POLLIN 等待者、
-   且都正在 rt_net.c 的 wait-first 等待（登记了 vthread token），就在 spin 里
-   直接让 rt_net.c 对这些 fd 做 MSG_DONTWAIT recv：成功即数据进读取缓冲、等待者
-   只做 memcpy，省掉「poll(0) 探就绪 → resume → vthread 自己 recv」里的 poll
-   系统调用（pp/pp-8p 每消息 syscall 3→2，与 C 的阻塞 send/recv 同量级）。
-   部分等待者不能预读（POLLOUT / 非 net fd / 不在 wait-first）时整轮回落 poll(0)
- ——避免为可预读的那部分多付一次 recv 探测，行为与完全一致。
-   返回：>0 = 已把就绪等待者推入本 M 队列（spin 命中）；0 = 有不能预读的等待者，
-   调用方回落 poll(0)；-1 = 全部可预读但当前都 EAGAIN（本轮不必 poll）。 */
+/* Optional spin prefill (PYADAMAS_NET_SPINREAD=0 disables): when all waiters on
+   this M are eligible POLLIN wait-first net fds, read directly with MSG_DONTWAIT
+   to skip poll(0). Returns >0 hit, 0 fall back to poll(0), -1 all EAGAIN. */
 static int vt_net_spinread_on(void) {
     static int v = -1;
     if (v < 0) {
@@ -1293,19 +1150,15 @@ static int vt_net_spinread_on(void) {
 }
 static int vt_spin_prefill(void) {
     PaVtM* m = VTM;
-    /* 等待集超过 2 个时不做预读：poll(0) 一次能查全部 fd，而预读每个 fd 一次
-       recv，pp-32p M=8（每 M 8 个等待者）实测回退 5–8%。 */
+    /* Skip per-fd prefill when >2 waiters; a single poll(0) is cheaper. */
     if (m->poll_n == 0 || m->poll_n > 2) return 0;
-    /* 第一遍只做廉价资格判定（不读内核）：有任何一个不能预读就整体回落 poll，
-       避免「部分可预读」时每轮多付一次 recv 探测。 */
+    /* Preflight eligibility without syscalls so mixed sets fall back cleanly to poll(0). */
     for (int i = 0; i < m->poll_n; ++i) {
         if (!(m->poll_fds[i].events & POLLIN)) return 0;
         if (!pa_net_spin_prefillable((int64_t)m->poll_fds[i].fd,
                                      (int64_t)(uintptr_t)m->poll_vts[i]))
             return 0;
     }
-    /* 第二遍：逐个真预读。任一成功 → 标就绪/摘出等待集/入队（与 vt_poll_ready
-       的唤醒记账一致）；EAGAIN → 继续看下一个；不可预读/错误 → 回落 poll。 */
     for (int i = 0; i < m->poll_n;) {
         PaVt* v = m->poll_vts[i];
         int r = pa_net_spin_prefill((int64_t)m->poll_fds[i].fd, (int64_t)(uintptr_t)v);
@@ -1322,7 +1175,6 @@ static int vt_spin_prefill(void) {
     return -1;
 }
 
-/* 返回 1 = 已把至少一个就绪 fd 的 vthread 推入本 M 的队列。 */
 static int vt_spin_idle(void) {
     PaVtM* m = VTM;
     int us = vt_spin_budget_us();
@@ -1330,17 +1182,10 @@ static int vt_spin_idle(void) {
     const int64_t spin_base_ns = (int64_t)us * 1000;
     const int64_t spin_budget_ns = vt_spin_budget_ns(m);
     int64_t now = vt_now_ns();
-    if (m->spin_next_ns > now) return 0;          /* 退避中 */
-    if (m->wake_ns < VT_SPIN_MIN_WAKE_NS) return 0;   /* 睡下去很便宜：不值得空转 */
-    if (m->poll_n == 0) return 0;   /* 只有在等 fd 时才空转；队列入队由 cond 唤醒 */
-    /* 多数 fd 等待都是长等待（数据要 0.1～1ms 后才来）：空转 25µs 必然落空，纯烧 CPU。
-       短等待占多数（ping-pong/流水收包）才说明「对端很快会来」。 */
-    /* netperf4：spin 命中后的短窗口内忽略「长等待占多数」门控。
-       稳态 ping-pong 里 wake_short/wake_long 的衰减计数偶尔会翻到「长等待占多数」
-       而把 spin 关掉，随后每次握手都要睡下去再被内核叫醒（M=8 pp-1p 实测
-       spin 关掉后慢 2.4×）；一旦某一轮 spin 命中了数据已经到了，接下来 200µs
-       内的等待大概率也是「对端马上就来」，保持自旋把这一串握手留在用户态。
-       PYADAMAS_VT_SPIN_HIT=0 回退（只按原 wake_short/wake_long 判据）。 */
+    if (m->spin_next_ns > now) return 0;
+    if (m->wake_ns < VT_SPIN_MIN_WAKE_NS) return 0;
+    if (m->poll_n == 0) return 0;
+    /* Within the post-hit window, keep spinning even if long waits temporarily lead. */
     if (m->wake_short <= m->wake_long &&
         !(vt_spin_hit_keep_ns() && m->spin_hit_ns &&
           now - m->spin_hit_ns < vt_spin_hit_keep_ns()))
@@ -1350,8 +1195,6 @@ static int vt_spin_idle(void) {
     do {
         int hit = 0;
         if (__builtin_expect(vt_net_spinread_on(), 1)) {
-            /* net6：先试「直接预读」——对 wait-first 等待集，一次成功的 recv
-               兼作就绪探测，省掉一次 poll(0)（见 rt_net.c pa_net_spin_prefill）。 */
             int r = vt_spin_prefill();
             if (r > 0) hit = 1;
             else if (r == 0) hit = vt_poll_ready(0) > 0;
@@ -1359,9 +1202,9 @@ static int vt_spin_idle(void) {
             hit = vt_poll_ready(0) > 0;
         }
         if (hit) {
-            m->spin_backoff_ns = 0;           /* 命中：延迟敏感期，保持自旋 */
-            m->spin_hit_ns = vt_now_ns();     /* netperf4：记录命中，开启保持窗口 */
-            if (vt_spin_adapt_on()) {         /* net4：命中 → 预算倍增 */
+            m->spin_backoff_ns = 0;
+            m->spin_hit_ns = vt_now_ns();
+            if (vt_spin_adapt_on()) {
                 int64_t nb = spin_budget_ns * 2;
                 if (nb > VT_SPIN_ADAPT_CAP_NS) nb = VT_SPIN_ADAPT_CAP_NS;
                 if (nb < spin_base_ns) nb = spin_base_ns;
@@ -1369,16 +1212,15 @@ static int vt_spin_idle(void) {
             }
             return 1;
         }
-        /* poll(0)/预读 recv 都是系统调用（~0.3µs）：查一次后用 pause 空转一小段
-           再查，把「命中前浪费的系统调用」压到 1/4 左右，检测延迟仍 <1µs。 */
+        /* Pause briefly between probes to cut redundant syscalls while keeping latency low. */
         for (int i = 0; i < 24; ++i) VT_CPU_RELAX();
     } while (vt_now_ns() < deadline);
-    if (vt_spin_adapt_on()) {   /* net4：整段落空 → 预算减半回基准，别长期烧 CPU */
+    if (vt_spin_adapt_on()) {
         int64_t nb = spin_budget_ns / 2;
         if (nb < spin_base_ns) nb = spin_base_ns;
         m->spin_budget_ns = nb;
     }
-    /* 一整个预算都没等到数据：指数退避，避免把 CPU 烧在必然的等待上。 */
+    /* Exponential backoff on a missed spin window to avoid burning CPU. */
     int64_t bo = m->spin_backoff_ns ? m->spin_backoff_ns * 2 : 25000;
     if (bo > VT_SPIN_BACKOFF_MAX_NS) bo = VT_SPIN_BACKOFF_MAX_NS;
     m->spin_backoff_ns = bo;
@@ -1402,10 +1244,7 @@ static int vt_woken(PaVt* self, int reason) {
     }
 }
 
-/* 0.903：rq 条目消费前校验（幽灵条目防御）。
-   返回 0 = 可 resume；1 = 已死条目（正常丢弃）；-1 = 损坏条目（拒绝 resume）。
-   队列条目现在持引用，正常情况不会损坏；这里是最后一道防线：宁可少跑一个
-   条目（会在下一次唤醒/调度里补上），也不能把已退役栈/已复用内存当上下文。 */
+/* Validate rq entry before resume: 0 ok, 1 dead (discard), -1 corrupted (skip). */
 static int vt_rq_entry_sane(PaVt* v, int popped) {
     if (__builtin_expect(v->magic != PA_VT_MAGIC, 0)) return -1;
     if (v->state == VT_DEAD) return 1;
@@ -1422,14 +1261,11 @@ static int vt_rq_entry_sane(PaVt* v, int popped) {
     return 0;
 }
 
-/* 专用调度器循环（libco 式）：所有 vthread 阻塞/死亡都切回这一个上下文，
-   不存在「resume 者各自的调度循环」——那样会形成循环 ret 链，vthread 死亡
-   后链上残留指向死栈的 ret，再切换就踩空（先验第一版实测踩过的坑）。
-   调度器跑在自己的 mmap 栈上，纯 C，无 pyadamas 帧；第一次阻塞时懒创建，
-   之后永远冻结在 pa_vt_swap 里等下一次切换，不会递归增长。 */
+/* Dedicated scheduler loop on its own mmap stack (libco-style). All vthreads
+   switch back here on block/exit so no dead stack stays on a return chain. */
 static void vt_sched_loop(void) {
 #if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* 新生栈首次进入 */
+    __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* First entry on a newly allocated stack. */
 #endif
     for (;;) {
         if (vt_mt_concurrent) pa_vt_gc_safepoint();
@@ -1440,28 +1276,21 @@ static void vt_sched_loop(void) {
             atomic_fetch_sub_explicit(&vt_quiet_acked, 1, memory_order_seq_cst);
         }
         if (vt_nm > 1 && vt_stop) {
-            /* 调度器栈顶伪造了返回哨兵：直接 return 会 ret 进去并 panic；worker 退出改用 vt_thread_exit（M0 不会走到这里）。 */
+            /* Must call vt_thread_exit(); returning would hit the stack underflow sentinel. */
             vt_thread_exit();
         }
         PaVt* next = rq_pop();
-        int was_popped = (next != NULL);   /* 0.899：inflight 只对真正弹出的 VT 计数 */
-        int have_entry_ref = (vt_rq_refs && was_popped);   /* 0.903：条目持有的引用 */
+        int was_popped = (next != NULL);   /* Track inflight only for entries actually popped from rq. */
+        int have_entry_ref = (vt_rq_refs && was_popped);
         if (!next && vt_nm > 1) {
-            /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
-            /* netio5：有 fd 等待者且刚活动过 → 先空转一小段等对端把数据推过来，
-               命中则不必进内核睡眠（省一次唤醒延迟）。定时器待处理时不做，避免
-               推迟 timer 到期。 */
+            /* Skip spinning while timers are pending to avoid delaying wakeups. */
             if (!vt_timers && vt_spin_idle()) continue;
             if (vt_timers) {
                 int64_t now = vt_now_ms(), earliest = INT64_MAX;
                 for (PaVt* t = vt_timers; t; t = t->wait_next)
                     if (t->wake_ms < earliest) earliest = t->wake_ms;
                 int64_t w = earliest > now ? earliest - now : 0;
-                /* 0.905：不能只 nanosleep 到最早的 timer —— 别的 M 可能在这期间
-                   rq_push 新 vthread 到本 M 的队列（spawn/唤醒），nanosleep 期间
-                   收不到唤醒，要等 timer 到期才处理，表现为「同一 M 上
-                   第 2 个 sleep vthread 被推迟一整轮」（n=4/M=2 实测 120ms）。
-                   改成在本 M 条件变量上带 deadline 等待：新工作入队立刻唤醒。 */
+                /* Wait on q_cond with deadline so cross-M enqueues wake this M before the timer expires. */
                 if (w > 0) {
                     vt_mutex_lock(&VTM->q_lock);
                     PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
@@ -1470,13 +1299,10 @@ static void vt_sched_loop(void) {
                     vt_mutex_unlock(&VTM->q_lock);
                 }
             } else if (VTM->poll_n > 0) {
-                /* netio2：每个 M 只 poll 自己登记的 fd（等待集已按 M 私有），
-                   不再由 M0 代轮询全部 M 的等待者。 */
+                /* Each M polls only its own private fd wait set. */
                 vt_poll_ready(2);
             } else {
-                /* 0.858：per-M 队列后，push 只会唤醒 home M；空闲 M 若只靠 2ms 轮询，
-                   唤醒延迟最多 2ms（mn_skeleton 实测 2.0s → 7.7s）。改成在全局队列条件变量上
-                   带 2ms 超时等待：rq_push 的 broadcast 会立刻叫醒对应 M。 */
+                /* Wait on q_cond with 2ms timeout so rq_push wakes this M immediately. */
                 vt_mutex_lock(&VTM->q_lock);
                 PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
                 if (!vt_stop && (!own || own->len == 0))
@@ -1490,11 +1316,11 @@ static void vt_sched_loop(void) {
                 else pp = &(*pp)->wait_next;
             }
             if (VTM == &vt_m0 && vt_drain_vt && vt_woken(vt_drain_vt, VT_WAIT_DRAIN)) {
-                /* drain 完成：直接 resume 阻塞的 root（不入队），落到下方 resume 路径。 */
+                /* Resume root directly without pushing it back onto rq. */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
                 was_popped = 0;
-                have_entry_ref = 0;   /* drain 直接 resume，不来自队列 */
+                have_entry_ref = 0;
             } else {
                 continue;
             }
@@ -1525,7 +1351,7 @@ static void vt_sched_loop(void) {
                 continue;
             }
             if (vt_drain_vt && rq_len() == 0) {
-                /* drain 完成：直接 resume 阻塞者（不入队，避免幽灵条目）。 */
+                /* Resume drain waiter directly without enqueueing. */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
                 was_popped = 0;
@@ -1533,8 +1359,7 @@ static void vt_sched_loop(void) {
                 panic_c("deadlock: all vthreads are blocked");
             }
         }
-        // 0.899/0.903：队列里可能残留已死 VT 的条目（wake/dead 交叉窗口）或损坏
-        // 条目；丢弃而不是 resume，并归还条目持有的引用。
+        // Discard dead or corrupted stale rq entries and release their entry ref.
         {
             int sane = vt_rq_entry_sane(next, was_popped);
             if (sane != 0) {
@@ -1551,29 +1376,27 @@ static void vt_sched_loop(void) {
                 continue;
             }
         }
-        /* 条目引用到此为止：resume 开始后 VT 由自己的 scheduler_ref 保活。 */
+        /* Entry ref ends here; scheduler_ref keeps the VT alive during execution. */
         if (have_entry_ref) { pa_rc_dec(next); have_entry_ref = 0; }
         if (vt_trace) fprintf(stderr, "[vt] M%d run vt%lld home=%d\n", VTM->id, (long long)next->id, next->home_m);
         next->state = VT_RUNNING;
         vt_current = next;
         vt_save_globals(vt_sched);
         vt_load_globals(next);
-        /* 先记 busy 后交还 inflight，避免 drain 穿过两个计数都为零的窗口。 */
+        /* Increment vt_busy before decrementing vt_inflight so drain never sees both at 0. */
         int busy = vt_nm > 1 && next != vt_root_vt;
         if (busy) atomic_fetch_add_explicit(&vt_busy, 1, memory_order_seq_cst);
         if (vt_nm > 1 && was_popped) atomic_fetch_sub_explicit(&vt_inflight, 1, memory_order_seq_cst);
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
-        if (vt_nm > 1) VTM->last_run_ns = vt_now_ns();   /* 空闲 spin 的「刚活动过」判定 */
-        /* next 阻塞/死亡切回这里：全局水位已由切换方恢复成 sched 的。 */
+        if (vt_nm > 1) VTM->last_run_ns = vt_now_ns();
+        /* Globals were already restored to sched's state by the switching VT. */
         if (next->state == VT_DEAD) {
-            /* 还栈 + 释放调度器引用都在调度器栈上做：池满 munmap 与
-               dec 级联（可能跑用户代码）都不能在将死的栈上执行。 */
+            /* Retire stack and drop scheduler_ref on the scheduler stack, never on the dying stack. */
             vt_stack_retire(next);
             next->scheduler_ref = 0;
-            /* 0.901：join 等待的是「收尾完成」而不是「state==DEAD」，
-               否则 join 返回时 worker 可能还在销毁该 VT 的闭包/共享对象。 */
+            /* Signal finished only after retirement/cleanup so join observes a fully finished VT. */
             atomic_store_explicit(&next->finished, 1, memory_order_seq_cst);
-            /* 收尾完成后唤醒 join 等待者（逐个摘出再 rq_push，避免嵌套锁自死锁）。 */
+            /* Pop waiters under lock, then enqueue outside to avoid nested locking. */
             for (;;) {
                 vt_mutex_lock(&vt_q_lock);
                 PaVt* w = next->joinq;
@@ -1597,8 +1420,8 @@ static void vt_sched_ensure(void) {
     s->scheduler_ref = 1;
     pa_gc_pin(s);
     vt_stack_alloc(s);
-    s->ctx.rip = (uintptr_t)vt_sched_loop;   /* 覆盖跳板入口：直接进调度循环 */
-    /* 0.897：多个 worker M 同时首次建调度器上下文，vt_all 插入需加锁。 */
+    s->ctx.rip = (uintptr_t)vt_sched_loop;   /* Override trampoline entry to start directly in vt_sched_loop. */
+    /* Lock vt_all insertion because workers initialize scheduler VTs concurrently. */
     vt_mutex_lock(&vt_q_lock);
     s->all_next = vt_all;
     vt_all = s;
@@ -1609,7 +1432,7 @@ static void vt_sched_ensure(void) {
 
 static void vt_block(int reason) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
-    /* 挂起前尽力冲刷 net 发送缓冲（非阻塞一次尝试；M=1 才有非空缓冲）。 */
+    /* Best-effort non-blocking flush of buffered net sends before suspending. */
     pa_net_sbuf_on_vt_block();
     PaVt* self = vt_current;
     self->state = VT_BLOCKED;
@@ -1626,22 +1449,18 @@ static void vt_block(int reason) {
         vt_save_globals(self);
         vt_load_globals(vt_sched);
         vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
-        /* 调度器 resume 了 self：全局水位已由 sched 的 resume 路径恢复。 */
+        /* Globals were already restored by the scheduler resume path. */
     }
 }
 
-/* ── 跳板 ─────────────────────────────────────────────────────────── */
 
-/* 死亡收尾：在将死 vthread 自己的栈上执行，切回 resume 者后不再回来。 */
+/* Final cleanup on the dying VT's stack before switching permanently to sched. */
 static void vt_finish(PaVt* self, PyAdamasException* esc) {
     self->exc = esc;
     self->state = VT_DEAD;
-    /* 0.901：join 等待者不再在死亡瞬间唤醒——调度器在「收尾完成(finished)」后
-       统一摘出并 rq_push（否则 join 见到 finished=0 会重新阻塞而无人再唤醒）。 */
+    /* Join waiters are woken by the scheduler after retirement sets finished=1. */
     if (temp_len != 0) pa_rc_cleanup(0);
-    /* 帧链/handler 链随栈退役作废：先清掉，GC 不会扫死栈。
-       **栈不在这里还**：池满时 vt_stack_retire 会 munmap，而此刻还
-       跑在自己的栈上（10k 规模实测踩空）。还栈推迟到调度器循环里做。 */
+    /* Clear frame/handler pointers so GC skips the dying stack; defer stack retirement to sched. */
     self->frame_top = NULL;
     self->handler_top = NULL;
     vt_save_globals(self);
@@ -1651,16 +1470,15 @@ static void vt_finish(PaVt* self, PyAdamasException* esc) {
     panic_c("vt_finish: dead vthread resumed");
 }
 
-/* setjmp 兜底 + 正常调用。零开销异常从 body 逃出时 _Unwind 穿过本函数
-   （无 LSDA），落在 pa_vt_body_invoke 的 catch-all LP。 */
+/* Invoke VT body with setjmp fallback; zero-cost _Unwind passes through to pa_vt_body_invoke. */
 void pa_vt_invoke_inner(PaVt* vt) {
 #if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* 新生栈首次进入 */
+    __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* First entry on a newly allocated stack. */
 #endif
     PyAdamasHandler h;
     h.prev = handler_top;
     h.mark = pa_rc_mark();
-    h.eh_depth_at_push = 0;   /* 新栈不继承调度者的 EH 深度 */
+    h.eh_depth_at_push = 0;   /* Fresh stack does not inherit scheduler's EH depth. */
     h.frame = pa_frame_top;
     h.suspend_owner = NULL;
     h.heap_alloc = 0;
@@ -1670,7 +1488,7 @@ void pa_vt_invoke_inner(PaVt* vt) {
     pa_eh_depth = 0;
     PyAdamasException* esc = NULL;
     if (PA_SETJMP(h.env) != 0) {
-        /* exc_longjmp 已按 h.frame 释放 body 帧槽；这里归还 handler 记录。 */
+        /* exc_longjmp already released body frames up to h.frame; discard handler record. */
         vt_unwind_handlers(h.prev);
         esc = pending_exc;
         pending_exc = NULL;
@@ -1678,8 +1496,7 @@ void pa_vt_invoke_inner(PaVt* vt) {
         pa_exc_unwind(exc_depth0);
     } else {
         pa_call1((void*)(uintptr_t)vt->fn, 0);
-        /* body 正常返回：退出前把该 vthread 遗留的 net 发送缓冲阻塞发完
-           （退出的 vthread 不会再有机会冲刷；错误按 send_all 语义上报给 join）。 */
+        /* Flush any buffered net sends synchronously before exiting so join sees send errors. */
         pa_net_sbuf_on_vt_exit();
         handler_top = h.prev;
         pa_exc_unwind(exc_depth0);
@@ -1689,12 +1506,10 @@ void pa_vt_invoke_inner(PaVt* vt) {
     vt_finish(vt, esc);
 }
 
-/* 零开销路径的 catch-all landing pad（pa_vt_body_invoke 的 LSDA 指到这里）。
-   personality 的方案 G 钩子已在安装 LP 前释放 body 帧记录。 */
+/* Catch-all landing pad for zero-cost _Unwind (frame records already released by personality). */
 void pa_vt_exc_landing(void* unwound) {
     PaVt* vt = vt_current;
-    /* _Unwind 已弹出 pa_vt_invoke_inner；其栈上兜底 h 已失效。新栈没有
-       外层 handler，不能再沿旧链 discard（栈空间已被 landing 复用）。 */
+    /* _Unwind already popped pa_vt_invoke_inner; its stack handler h is invalid. */
     handler_top = NULL;
     pa_eh_depth = 0;
     (void)pa_eh_landing(unwound);
@@ -1703,19 +1518,16 @@ void pa_vt_exc_landing(void* unwound) {
     pa_exc_unwind(0);
     if (current_exc_inst) { pa_rc_dec(current_exc_inst); current_exc_inst = NULL; }
     if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
-    /* 异常退出：发完遗留的 net 发送缓冲，但错误只丢弃（栈上已无异常处理者）。 */
+    /* Flush buffered net sends on unwind, suppressing errors since no handler remains. */
     pa_net_sbuf_on_vt_exit_noraise();
     PyAdamasException* esc = pending_exc;
     pending_exc = NULL;
     vt_finish(vt, esc);
 }
 
-/* ── spawn / join / sleep ─────────────────────────────────────────── */
 
-/* 0.862（P2 隔离模式）：编译期检查（0.860）只认静态类型，unknown 实参挡不住。
-   运行期在 spawn 时再查一遍：闭包 cell 里捕获的实参如果还是堆值（且不是 channel /
-   vthread 句柄这类跨 M 共享句柄），直接抛 RuntimeError。cell 是单元素 list，
-   闭包 payload 布局 [code, n_caps, cell0..] 与 pa_closure_new 一致。 */
+/* Runtime isolation check (PYADAMAS_VT_ISOLATE): reject closure captures holding
+   heap values other than channel or vthread handles. Closure layout: [code, n_caps, cell0..]. */
 static int vt_isolate_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("PYADAMAS_VT_ISOLATE") ? 1 : 0;
@@ -1728,7 +1540,7 @@ static void vt_isolate_check_caps(int64_t fn) {
     if (hdr->kind != PYADAMAS_RC_CLOSURE) return;
     int64_t* c = (int64_t*)(uintptr_t)fn;
     int64_t ncap = c[1];
-    if (ncap < 0 || ncap > 64) return; /* 异常形状：交给调用方/运行时其它检查 */
+    if (ncap < 0 || ncap > 64) return; /* Unexpected layout: leave validation to other runtime checks. */
     for (int64_t i = 0; i < ncap; ++i) {
         PyAdamasList* cell = (PyAdamasList*)(uintptr_t)c[2 + i];
         if (!cell || cell->len < 1) continue;
@@ -1749,18 +1561,18 @@ void* pa_vt_spawn(int64_t fn) {
     vt->state = VT_RUNNABLE;
     vt->id = atomic_fetch_add_explicit(&vt_next_id, 1, memory_order_seq_cst) + 1;
     vt->home_m = (int)(vt_next_home++ % (vt_nm > 0 ? vt_nm : 1));
-    vt->fn = fn;                 /* 调用方把闭包引用转移进来（temp_take） */
+    vt->fn = fn;                 /* Takes ownership of caller's closure reference. */
     pa_gc_pin(vt);
     vt_stack_alloc(vt);
     vt->scheduler_ref = 1;
-    pa_rc_inc(vt);               /* 调度器引用：spawn → 死亡/放弃 */
+    pa_rc_inc(vt);               /* Scheduler ref held from spawn until death/abandon. */
     vt_mutex_lock(&vt_q_lock);
     vt->all_next = vt_all;
     vt_all = vt;
     vt_mutex_unlock(&vt_q_lock);
     rq_push(vt);
     pa_gc_unpin(vt);
-    return vt;                   /* rc=1 的那份归调用方（handle） */
+    return vt;                   /* Returns caller's handle ref (rc=1). */
 }
 
 static PaVt* vt_check(int64_t h, const char* what) {
@@ -1779,23 +1591,22 @@ void pa_vt_join(int64_t h) {
     if (!atomic_load_explicit(&vt->finished, memory_order_acquire)) {
         PaVt* self = vt_current;
         if (self == vt) pa_raise_c("RuntimeError", "cannot join the current vthread");
-        pa_rc_inc(vt);           /* 等待期间保活目标 */
+        pa_rc_inc(vt);           /* Keep target alive while blocked in join. */
         self->join_target = (int64_t)vt;
-        /* 0.901：finished 与入队必须在同一把锁下判定，否则目标收尾的唤醒循环
-           可能已经结束（错过本等待者）→ join 永久挂起。 */
+        /* Check finished and enqueue under vt_q_lock so we cannot miss the wakeup loop. */
         vt_mutex_lock(&vt_q_lock);
         int done = atomic_load_explicit(&vt->finished, memory_order_acquire) != 0;
         if (!done) q_link(&vt->joinq, self);
         vt_mutex_unlock(&vt_q_lock);
         if (done) {
-            pa_rc_dec(vt);   /* 等待引用不再需要 */
+            pa_rc_dec(vt);
         } else {
             vt_block(VT_WAIT_JOIN);
             self->join_target = 0;
             blocked = 1;
         }
     }
-    /* 先克隆再释放等待引用：dec 可能触发 vt_destroy 释放 exc 本体。 */
+    /* Clone exc before releasing wait ref, which may free vt and vt->exc. */
     PyAdamasException* e = vt->exc ? exc_clone(vt->exc) : NULL;
     if (blocked) pa_rc_dec(vt);
     if (e) {
@@ -1807,12 +1618,10 @@ void pa_vt_join(int64_t h) {
 
 int64_t pa_vt_active(void) { return vt_current ? 1 : 0; }
 
-/* net6：当前 vthread 的身份 token（= PaVt* 指针值；无 vthread 上下文返回 0）。
-   rt_net.c 的 wait-first 挂起前用它登记 per-fd owner，spin 预读时用同一个值校验
-   「这个 fd 上等着的确实是本 M 这个等待者」。 */
+/* Identity token for rt_net.c wait-first spin prefill ownership checks (0 if no VT). */
 int64_t pa_vt_current_token(void) { return (int64_t)(uintptr_t)vt_current; }
 
-/* rt_net.c 用：本 vthread 的 net 发送缓冲归属槽（没有 vthread 上下文返回 NULL）。 */
+/* Per-VT net send buffer slot for rt_net.c (NULL if no VT). */
 void** pa_vt_net_sbuf_slot(void) {
     return vt_current ? &vt_current->net_sbuf : NULL;
 }
@@ -1820,7 +1629,6 @@ void** pa_vt_net_sbuf_slot(void) {
 void pa_vt_sleep(int64_t ms) {
     if (ms < 0) pa_raise_c("ValueError", "sleep length must be non-negative");
     if (!vt_current) {
-        /* 还没有任何 vthread：退化成普通 nanosleep，不引入调度器。 */
         vt_nanosleep_ms(ms);
         return;
     }
@@ -1834,13 +1642,11 @@ void pa_vt_sleep(int64_t ms) {
     if (vt_nm > 1) atomic_fetch_sub_explicit(&vt_sleeping, 1, memory_order_seq_cst);
 }
 
-/* ── channel ──────────────────────────────────────────────────────── */
 
 void chan_destroy(void* p) {
     PaChan* c = (PaChan*)p;
     if (vt_mt_concurrent) vt_mutex_lock(&c->lock);
-    /* 通道被丢弃时还阻塞在上面的 vthread 永远等不到对端（退出时按
-       放弃处理）。先把寄存的发送值释放掉，避免重复释放。 */
+    /* Release stashed send values for permanently blocked senders when channel is destroyed. */
     for (PaVt* v = c->sendq; v; v = v->wait_next) {
         if (v->chan_kind) pa_rc_dec_unknown(v->chan_value);
         v->chan_value = 0;
@@ -1870,8 +1676,7 @@ void* pa_chan_new(int64_t kind, int64_t cap) {
     c->elem_kind = kind;
     c->cap = cap;
     pa_gc_pin(c);
-    /* 缓冲用 PyAdamasList：GC 按 LIST 精确扫描，所有权语义现成。
-       0 容量也建空表（统一路径，FIFO take_at(0) 在先验规模下够用）。 */
+    /* Back buffer with PyAdamasList for exact GC scanning and ownership handling. */
     c->buf = pa_list_new(cap > 0 && cap < 8 ? cap : 8, kind == 0 ? 0 : 2);
     pa_gc_unpin(c);
     return c;
@@ -1879,14 +1684,14 @@ void* pa_chan_new(int64_t kind, int64_t cap) {
 
 static int chan_heap_hint(PaChan* c) { return (int)c->elem_kind; }
 
-/* send 接管 heap 种类值的一份引用（调用方 retain 后转入）。 */
+/* Takes ownership of caller's heap value ref. */
 void pa_chan_send(void* cp, int64_t v) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
-    pa_gc_insert_barrier(v);   /* 插入屏障：chan 缓冲/寄存值标灰（0.330） */
+    pa_gc_insert_barrier(v);   /* Insert barrier: shade buffered/stashed channel value gray. */
     PaChan* c = chan_check(cp, "send() expects a channel");
     CHAN_LOCK(c);
     if (c->recvq) {
-        /* 直接交给第一个等待的接收者：引用转移，发送者不阻塞。 */
+        /* Handoff directly to first waiting receiver; transfers ownership without blocking. */
         PaVt* r = c->recvq;
         c->recvq = r->wait_next;
         r->wait_next = NULL;
@@ -1902,8 +1707,7 @@ void pa_chan_send(void* cp, int64_t v) {
         CHAN_UNLOCK(c);
         return;
     }
-    /* 满/无缓冲且无接收者：寄存值并阻塞。值挂在 VT payload 上，
-       GC 的 OBJ 保守扫描可见。 */
+    /* Buffer full/unbuffered with no receiver: stash in VT payload (scanned conservatively). */
     PaVt* self = vt_current;
     self->chan_value = v;
     self->chan_kind = c->elem_kind;
@@ -1913,7 +1717,7 @@ void pa_chan_send(void* cp, int64_t v) {
     vt_block(VT_WAIT_SEND);
 }
 
-/* recv 返回一份 owned 引用（heap 种类）/裸机器字（标量）。 */
+/* Returns an owned ref for heap kinds, or a raw scalar word. */
 int64_t pa_chan_recv(void* cp) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaChan* c = chan_check(cp, "recv() expects a channel");
@@ -1921,7 +1725,7 @@ int64_t pa_chan_recv(void* cp) {
     if (c->buf->len > 0) {
         int64_t v = list_take_at(c->buf, 0);
         if (c->sendq) {
-            /* 腾出位置：把第一个等待发送者的寄存值搬进缓冲。 */
+            /* Move first waiting sender's stashed value into the newly freed buffer slot. */
             PaVt* s = c->sendq;
             c->sendq = s->wait_next;
             s->wait_next = NULL;
@@ -1973,12 +1777,9 @@ double pa_chan_recv_f(void* cp) {
     return d;
 }
 
-/* ── GC 跨栈扫描 ──────────────────────────────────────────────────── */
 
-/* gc_collect 的根扫描阶段调用（rt_core.c）。运行栈走既有路径；这里补
-   挂起栈：帧链精确扫描（scan_mask）+ 每 vthread temp 栈。callee-saved
-   寄存器/fn/寄存值在 VT payload 里，OBJ 保守扫描已覆盖；VT 之间经
-   all_next 保守互钉，生命周期仍由 RC（调度器引用 + handle）管理。 */
+/* Scan suspended VT stacks during GC root phase: exact frame_top scan plus temp
+   stack; VT payloads cover callee-saved registers, fn, and stashed chan values. */
 void pa_vt_gc_scan(void) {
     for (PaVt* vt = vt_all; vt; vt = vt->all_next) {
         if (vt == vt_current || vt->state == VT_DEAD) continue;
@@ -1988,10 +1789,8 @@ void pa_vt_gc_scan(void) {
     }
 }
 
-/* ── 退出收尾 ─────────────────────────────────────────────────────── */
 
-/* 放弃一个永久阻塞的 vthread：释放它持有的所有权状态，还栈。
-   在 root 栈上执行，dec 级联有 sane 上下文。 */
+/* Abandon a permanently blocked VT on the root stack and release all owned state. */
 static void vt_abandon(PaVt* vt) {
     for (PyAdamasHandler* h = vt->handler_top; h; h = h->prev)
         pa_handler_discard_record(h);
@@ -2006,7 +1805,7 @@ static void vt_abandon(PaVt* vt) {
         pa_rc_dec((void*)(uintptr_t)vt->join_target);
         vt->join_target = 0;
     }
-    /* 异常上下文：临时装上它的再 unwind 到 0，然后恢复 root 的。 */
+    /* Temporarily load vt's exception context to unwind it to 0, then restore root's. */
     void* save_node = NULL; int64_t save_depth = 0;
     pa_exc_ctx_save(&save_node, &save_depth);
     PyAdamasExcSave* save_s = exc_save_top;
@@ -2031,8 +1830,7 @@ static void vt_abandon(PaVt* vt) {
     pending_exc_args = save_args;
     pending_exc = save_pend;
     vt->frame_top = NULL;
-    /* 被放弃的 vthread 可能还有未冲刷的 net 发送缓冲（它在 fd 等待上永久
-       阻塞）：尽力推给内核后释放，避免泄漏/被对端永久等待。 */
+    /* Best-effort flush and free any remaining net send buffer before retiring. */
     pa_net_sbuf_vt_dispose(&vt->net_sbuf);
     vt->state = VT_DEAD;
     vt_stack_retire(vt);
@@ -2041,11 +1839,8 @@ static void vt_abandon(PaVt* vt) {
     pa_rc_dec(vt);
 }
 
-/* 入口退出时调用（release_globals 之前）：把剩余 vthread 跑完（drain），
-   打印未 join 的死亡异常，放弃永久阻塞者。与 Go 的「main 返回即杀」不同：
-   先验取确定性 drain，方便 expect 钉输出（文档写明）。 */
-/* netio2：把信号发给每个 M 自己的条件变量（原先是对全局 vt_q_cond broadcast，
-   现在没有全局 cond 了）。用于静默握手/退出唤醒。 */
+/* Drain remaining VTs on exit, report unjoined uncaught exceptions, and abandon blocked VTs. */
+/* Wake every M's private condition variable for quiescence/shutdown handshakes. */
 static void vt_wake_all_ms(void) {
     for (int i = 0; i <= vt_worker_n && i < 8; ++i) {
         PaVtM* m = vt_m_of(i);
@@ -2057,13 +1852,11 @@ static void vt_wake_all_ms(void) {
 
 /* Workers must acknowledge quiescence before M0 can consume their queues. */
 static void vt_quiet_begin(void) {
-    /* M>1 时 worker 可能正在用户代码/调度循环里跑，退出前必须
-       逐个停到循环顶部再拆堆。 */
     if (vt_worker_n <= 0) return;
     atomic_store_explicit(&vt_quiet_acked, 0, memory_order_seq_cst);
     atomic_store_explicit(&vt_quiet_req, 1, memory_order_seq_cst);
     vt_wake_all_ms();
-    /* 等 worker 全部停到循环顶部（最多 2s；broadcast 唤醒 cond 等待者）。 */
+    /* Wait up to 2s for all workers to park at loop top. */
     for (int i = 0; i < 2000; ++i) {
         if (atomic_load_explicit(&vt_quiet_acked, memory_order_acquire) >= vt_worker_n) return;
         if ((i & 7) == 0) {
@@ -2082,13 +1875,12 @@ void pa_vt_shutdown(void) {
     PaVt* root = vt_current;
     if (!vt_woken(root, VT_WAIT_DRAIN)) vt_block(VT_WAIT_DRAIN);
     fflush(NULL);
-    /* 0.900：drain 后先静默 worker，再拆堆/索引/VT（修非隔离退出期竞态）。 */
+    /* Park workers before tearing down heaps, indices, or VTs. */
     vt_quiet_begin();
-    /* 0.899：drain 完成后、拆堆前把 stdio 缓冲刷掉（worker 的 print 可能还在缓冲里，
-       而退出路径随后立即发生）。 */
+    /* Flush buffered stdout/stderr before heap teardown. */
     fflush(NULL);
-    pa_heap_drain_all();  /* 0.884：排空跨 M 延迟释放队列（worker 已停，无并发） */
-    pa_mstat_dump();  /* 0.865：PYADAMAS_VT_STATS 下打印堆归属统计 */
+    pa_heap_drain_all();  /* Drain cross-M deferred free queues now that workers are stopped. */
+    pa_mstat_dump();  /* Print heap ownership stats when PYADAMAS_VT_STATS is enabled. */
     for (PaVt* vt = vt_all; vt; vt = vt->all_next) {
         if (vt == root) continue;
         if (vt->state == VT_DEAD && vt->exc && !vt->joined) {
@@ -2101,24 +1893,14 @@ void pa_vt_shutdown(void) {
             vt->joined = 1;
         }
     }
-    /* 0.951（修 UAF）：**先取下 next 再 abandon**。
-
-       vt_abandon 末尾的 pa_rc_dec(vt) 可能让引用计数归零、触发 vt_destroy，
-       那里会把节点从 vt_all 摘掉并 free 掉。原来写成
-           for (PaVt* vt = vt_all; vt; vt = vt->all_next)
-       循环体内把 vt 释放后，再读 vt->all_next 就是 UAF（ASan 实测：
-       heap-use-after-free in pa_vt_shutdown，freed by vt_abandon）。
-
-       既然 abandon 之后这个节点必然不可用（它要么被 free、要么既然被摘链就
-       不该再访问），提前把 next 存下来是唯一安全写法。 */
+    /* Save next before vt_abandon(): its pa_rc_dec(vt) may destroy and unlink vt from vt_all. */
     for (PaVt* vt = vt_all; vt; ) {
         PaVt* next = vt->all_next;
         if (vt != root && vt->state == VT_BLOCKED) vt_abandon(vt);
         vt = next;
     }
-    /* root 的 temp 数组就是进程全局那一份（主流程一直在用）：以当前
-       全局为准收进 root，清掉全局指针，vt_destroy(root) 释放它，
-       pa_rc_shutdown 随后 free(NULL) —— 否则双重释放（ASan 实测）。 */
+    /* Move process-global temp_stack into root and null the globals so vt_destroy(root)
+   frees it once and pa_rc_shutdown's free(NULL) does not double-free. */
     root->temp_stack = temp_stack;
     root->temp_len = temp_len;
     root->temp_cap = temp_cap;
@@ -2126,7 +1908,6 @@ void pa_vt_shutdown(void) {
     temp_stack = NULL;
     temp_len = 0;
     temp_cap = 0;
-    /* 调度器上下文：循环永远冻结在 swap 里，不会再被 resume，栈可还。 */
     if (vt_sched) {
         PaVt* s = vt_sched;
         vt_sched = NULL;
@@ -2134,11 +1915,10 @@ void pa_vt_shutdown(void) {
         s->scheduler_ref = 0;
         pa_rc_dec(s);
     }
-    /* root 自己的调度器引用 */
     vt_current = NULL;
     root->scheduler_ref = 0;
     pa_rc_dec(root);
-    /* M>1：放行静默的 worker 并通知退出（此时拆堆已完成）。 */
+    /* Release parked workers and let them exit after heap teardown finishes. */
     if (vt_worker_n > 0) {
         vt_stop = 1;
         atomic_store_explicit(&vt_quiet_req, 0, memory_order_seq_cst);
@@ -2150,7 +1930,7 @@ void pa_vt_shutdown(void) {
 
 void vt_destroy(void* p) {
     PaVt* vt = (PaVt*)p;
-    /* 防御：正常退出路径已在 pa_net_sbuf_on_vt_exit 释放并置 NULL。 */
+    /* Defensive: normal exit already flushes and clears net_sbuf. */
     pa_net_sbuf_vt_dispose(&vt->net_sbuf);
     if (vt->exc) {
         if (!vt->joined) {

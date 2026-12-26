@@ -10,7 +10,7 @@ def rint(bits):
     v = random.getrandbits(bits)
     if random.random() < 0.4:
         v = -v
-    # 边界值掺入
+    # Inject boundary values.
     r = random.random()
     if r < 0.05: v = 0
     elif r < 0.08: v = 1
@@ -69,7 +69,7 @@ for i in range(N):
     add("oct", a, 0, oct(a))
     if abs(a) < 2**1023:
         add("to_f64", a, 0, "%.17g" % float(a))
-    # 解析往返（十进制 / 十六进制）
+    # Parse round-trips (decimal and hexadecimal).
     add("parse", str(a), 10, a)
     add("parse", hex(a), 0, a)
 

@@ -1,41 +1,42 @@
 #!/usr/bin/env bash
-# tools/bootstrap_fixedpoint.sh —— 自举 fixed-point（bootstrap）雏形：stage0 -> stage1 -> stage2 探针
+# tools/bootstrap_fixedpoint.sh - bootstrap fixed-point probe: reference -> stage1 -> stage2
 #
-# 口径（docs/archive/self-hosting.md §6、docs/arch/75-r31-fixedpoint.md）：
-#   stage0 = C++ 编译器（唯一构建者）
-#   stage1 = stage0(pa 写的编译器源码)   —— 本脚本产出的 pa_stage0 二进制
-#   stage2 = stage1(pa 写的编译器源码)   —— 当前不可达；本脚本把「差什么」变成实测证据
-#   stage2 验收 = 两代产物逐字节一致（asm 确定性成立时比 asm/二进制，否则归一化 asm + 行为等价）
+# Contract (docs/archive/self-hosting.md section 6, docs/arch/75-r31-fixedpoint.md):
+#   reference compiler = native binary, the only builder
+#   stage1 = reference builds the compiler source -> stage1 compiler binary produced here
+#   stage2 = stage1 builds the compiler source -> not reachable yet; this script records what is missing
+#   stage2 acceptance = gen-1 and gen-2 outputs byte-identical (asm/binary when asm is deterministic,
+#                       otherwise normalized asm + behavior parity)
 #
-# 四个阶段（每步都落机器可读结果）：
-#   [1/4] s1_build      amalgamation -> stage0 build -> pa_stage0（+ 同输入重建确定性）
-#   [2/4] s1_functional pa_stage0 编译 pa 用例 -> .s -> cc -O0 + rt.o -> 运行；stdout/退出码
-#                       与 CPython、以及 stage0 编译产物分别对比；.s 两次发射确定性
-#   [3/4] s1_canonical  pa_stage0 --mode=canonical 的 IR/asm 与 stage0 ir/asm -O0 逐字节对比
-#                       （fixed-point 的产物确定性前置；tests/compiler/asm_cases 的 int 用例）
-#   [4/4] s2_selfapply  stage1 编译自身（native/canonical/auto）+ selfhost 逐模块探针 + 缺口普查
+# Four stages (each writes machine-readable results):
+#   [1/4] s1_build      amalgamation -> reference build -> pa_stage0 (+ rebuild determinism)
+#   [2/4] s1_functional stage1 compiles pa cases -> .s -> cc -O0 + rt.o -> run; stdout/rc compared
+#                       against CPython and reference-compiler output; .s emitted twice for determinism
+#   [3/4] s1_canonical  stage1 --mode=canonical IR/asm vs reference ir/asm -O0 byte-for-byte
+#                       (prerequisite for fixed-point output determinism; int cases in tests/compiler/asm_cases)
+#   [4/4] s2_selfapply  stage1 compiles itself (native/canonical/auto) + per-module probes + gap census
 #
-# 产物：
-#   <work>/pa_compiler_src.py    拼接源码（parser+asm+lower+pa_compiler；parser/asm 去尾部 main）
-#   <work>/pa_stage0             stage1 编译器二进制（唯一构建者仍是 stage0）
-#   <work>/results/*.tsv         逐项结果（用例 / canonical / 探针 / 元信息）
-#   <work>/results/census.json   缺口普查（超出 native 子集的 AST 构造 / 注解 / 运行期 API）
-#   <json>                       汇总 JSON（每步耗时 / 产物 sha256 / diff 状态 / verdict）
+# Artifacts:
+#   <work>/pa_compiler_src.py    spliced source (parser+asm+lower+pa_compiler; parser/asm drop trailing main)
+#   <work>/pa_stage0             stage1 compiler binary (still built by the reference compiler)
+#   <work>/results/*.tsv         per-item results (cases / canonical / probes / metadata)
+#   <work>/results/census.json   gap census (AST constructs / annotations / runtime APIs outside the native subset)
+#   <json>                       summary JSON (per-stage timing / artifact sha256 / diff status / verdict)
 #
-# 用法：bash tools/bootstrap_fixedpoint.sh [选项]
-#   --stage0 PATH     stage0 编译器（默认 <repo>/build/lead/pyadamas；worktree 下回退主仓库同路径）
-#   --rt-o PATH       stage0 runtime 目标文件（默认 stage0 同目录 rt.o）
-#   --o-level LVL     stage1 编译器构建档位（默认 -O2）
-#   --max-cases N     功能对拍用例上限（默认全部；末尾 4 个是 tests/run 真实语料）
-#   --quick           快速模式 = --max-cases 5
-#   --no-canonical    跳过 canonical IR/asm 逐字节对比
-#   --work DIR        工作目录（默认 mktemp -d；目录须不存在或为空）
-#   --keep            保留工作目录（默认运行结束只留 JSON）
-#   --json PATH       汇总 JSON（默认 ${TMPDIR:-/tmp}/bootstrap_fixedpoint.json）
-#   -h|--help         帮助
+# Usage: bash tools/bootstrap_fixedpoint.sh [options]
+#   --stage0 PATH     reference compiler (default <repo>/build/lead/pyadamas; worktrees fall back to the main repo path)
+#   --rt-o PATH       reference runtime object (default rt.o next to the reference compiler)
+#   --o-level LVL     stage1 compiler build level (default -O2)
+#   --max-cases N     functional comparison case limit (default all; the last 4 are real tests/run cases)
+#   --quick           quick mode = --max-cases 5
+#   --no-canonical    skip canonical IR/asm byte comparison
+#   --work DIR        work directory (default mktemp -d; must not exist or must be empty)
+#   --keep            keep the work directory (default: only JSON remains after the run)
+#   --json PATH       summary JSON (default ${TMPDIR:-/tmp}/bootstrap_fixedpoint.json)
+#   -h|--help         help
 #
-# 退出码：0 = stage1 验证通过且 stage2 探针状态自洽（当前期望：fail-closed rc=2、无产物）；
-#         1 = 有失败或静默产物；2 = 环境/参数错误。
+# Exit codes: 0 = stage1 verified and stage2 probe state consistent (currently expected: fail-closed rc=2, no output);
+#             1 = failures or silent output; 2 = environment/argument error.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -85,7 +86,7 @@ case "$MAX_CASES" in
   ''|*[!0-9]*) die "--max-cases must be a non-negative integer: $MAX_CASES" ;;
 esac
 
-# ---------- 前置检查 ----------
+# ---------- preconditions ----------
 for tool in cc python3 sha256sum diff cmp wc cut head grep; do
   command -v "$tool" > /dev/null 2>&1 || die "missing required tool: $tool"
 done
@@ -106,7 +107,7 @@ fi
 if [ -z "$RT_O" ]; then RT_O=$(dirname "$STAGE0")/rt.o; fi
 [ -f "$RT_O" ] || die "stage0 runtime object not found: $RT_O（用 --rt-o 指定）"
 
-# ---------- 工作目录 ----------
+# ---------- work directory ----------
 if [ "$WORK_GIVEN" = "0" ]; then
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-fp.XXXXXX") || die "mktemp failed"
   if [ "$KEEP" = "0" ]; then trap 'rm -rf "$WORK"' EXIT; fi
@@ -122,7 +123,8 @@ if [ -z "$JSON_PATH" ]; then JSON_PATH=${TMPDIR:-/tmp}/bootstrap_fixedpoint.json
 RES=$WORK/results
 mkdir -p "$RES" || die "cannot create results dir: $RES"
 
-# stage0 缓存隔离：每轮用 work 目录内的独立缓存，保证耗时可复现（不随其它构建的缓存状态漂移）。
+# Isolate the reference compiler cache per run inside the work directory so timings are reproducible
+# and do not drift with other builds' cache state.
 STAGE0_CACHE=$WORK/.stage0-cache
 mkdir -p "$STAGE0_CACHE" || die "cannot create stage0 cache dir: $STAGE0_CACHE"
 export PYADAMAS_CACHE_DIR=$STAGE0_CACHE
@@ -147,8 +149,9 @@ meta work_dir "$WORK"
 meta json_path "$JSON_PATH"
 meta stage0_cache_dir "$STAGE0_CACHE"
 
-# 拼接（拆分后显式文件列表）：parser.py / asm.py 去掉尾部入口（`def main() -> int:` 起）后与
-# asm_parse/asm_analysis/asm_emit.py、lower_base/lower_expr/lower_stmt.py、pa_compiler.py 合并。
+# Splice (explicit file list after the split): parser.py / asm.py drop their trailing entry point
+# (from `def main() -> int:`) and merge with asm_parse/asm_analysis/asm_emit.py,
+# lower_base/lower_expr/lower_stmt.py, and pa_compiler.py.
 cut_tail_main() {
   local ln
   ln=$(grep -n '^def main() -> int:$' "$1" | head -1 | cut -d: -f1)
@@ -166,7 +169,7 @@ say "  work   : $WORK"
 say ""
 
 # ========================================================================
-# [1/4] s1_build：amalgamation + stage0 build + 重建确定性
+# [1/4] s1_build: amalgamation + reference build + rebuild determinism
 # ========================================================================
 say "[1/4] s1_build: amalgamate per tools/selfhost_manifest.py --emit compiler（parser+asm+lower+pc）"
 STAGE_T0=$(now_ns)
@@ -189,9 +192,11 @@ B1=$(now_ns)
 BUILD_MS=$(( (B1 - B0) / 1000000 ))
 BIN_BYTES=$(wc -c < "$BIN")
 BIN_SHA=$(sha_of "$BIN")
-# 重建确定性：清空 stage0 缓存后对同一输入再冷构建一次（fixed-point 要求 stage0 输出确定）。
-# 注：stage0 会把入口源码路径内嵌进二进制，所以「同路径重建」才逐字节；不同 work 目录的
-# 二进制 sha 本来就不同（记录 amalgamated_sha256 作为路径无关的输入指纹）。
+# Rebuild determinism: clear the reference cache and cold-rebuild the same input once more
+# (fixed-point requires deterministic reference output).
+# Note: the reference compiler embeds the entry source path in the binary, so only a same-path
+# rebuild is byte-identical; binaries from different work dirs differ by design
+# (amalgamated_sha256 is recorded as the path-independent input fingerprint).
 rm -rf "$STAGE0_CACHE" && mkdir -p "$STAGE0_CACHE" || failrun "cannot reset stage0 cache"
 B2=$(now_ns)
 "$STAGE0" build "$OLEVEL" -o "$BIN" "$AMALG" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
@@ -211,14 +216,14 @@ printf '%s\n' "amalgamate_ms$TAB$AMALG_MS" "amalgamated_lines$TAB$AMALG_LINES" "
 meta stage_s1_build_ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
 # ========================================================================
-# [2/4] s1_functional：stage1 编译用例 -> .s -> cc+rt.o -> 运行；与 CPython / stage0 产物对比
+# [2/4] s1_functional: stage1 compiles cases -> .s -> cc+rt.o -> run; compare vs CPython / reference output
 # ========================================================================
 say "[2/4] s1_functional: stage1 -> .s -> cc -O0 + rt.o -> run; diff vs CPython & stage0"
 STAGE_T0=$(now_ns)
 CASES=()
 shopt -s nullglob
 for f in "$ROOT"/tests/compiler/e2e_cases/*.py; do CASES+=("$f"); done
-# 末尾追加真语料扫描中 accepted 的 tests/run 文件（README §4：4 个，输出与 CPython 逐字节）
+# Append the tests/run files accepted by the real-corpus scan (README section 4: 4 files, output byte-identical to CPython)
 for f in "$ROOT"/tests/run/455_divconst_pow2.py "$ROOT"/tests/run/514_masked_outer.py "$ROOT"/tests/run/52_range_bounds.py "$ROOT"/tests/run/contract_typed_ok.py; do
   if [ -f "$f" ]; then CASES+=("$f"); fi
 done
@@ -267,7 +272,7 @@ for src0 in "${CASES[@]}"; do
   det=0
   "$BIN" "$src" "$WORK/case.s2" 2> /dev/null
   if cmp -s "$WORK/case.s" "$WORK/case.s2"; then det=1; fi
-  # cc -O0 汇编链接（native 后端自包含 .s + stage0 runtime）
+  # cc -O0 assemble and link (self-contained native .s + reference runtime)
   t2=$(now_ns)
   if ! cc -O0 -o "$WORK/case.bin" "$WORK/case.s" "$RT_O" -lm -lpthread -ldl 2> "$WORK/cc.err"; then
     err=$(first_line "$WORK/cc.err" | cut -c1-160)
@@ -286,7 +291,7 @@ for src0 in "${CASES[@]}"; do
   erc=$?
   out_cp=0
   if cmp -s "$WORK/act.txt" "$WORK/exp.txt" && [ "$arc" = "$erc" ]; then out_cp=1; fi
-  # stage0 交叉校验：同一份 pa 源码由 stage0 build -O0 编译，行为必须一致（证明用例是合法 pa）
+  # Cross-check with the reference compiler: build the same pa source with reference build -O0; behavior must match (proves the case is valid pa)
   out_s0=0
   s0_note=
   if "$STAGE0" build -O0 -o "$WORK/case.ref" "$src" 2> "$WORK/ref.err"; then
@@ -346,10 +351,12 @@ meta functional_avg_run_ms "$avg_run"
 meta stage_s1_functional_ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
 # ========================================================================
-# [3/4] s1_canonical：pa_stage0 --mode=canonical 与 stage0 ir/asm -O0 逐字节对比
-# canonical 全链 = AST -> lower（忠实 stage0 IR 文本）-> asm 发射器（拆分文件，见 [1] 拼接列表）
-#   fixed-point 的产物确定性前置：同一 int 子集上，自举编译器产出的 IR/asm 与 stage0 完全一致。
-#   注：canonical 建模的是 stage0 的「简化 -O0 路径」，故 ref 侧固定下列开关（与 tools/selfhost_asm_diff.sh 同口径）。
+# [3/4] s1_canonical: stage1 --mode=canonical vs reference ir/asm -O0, byte-for-byte
+# Full canonical chain = AST -> lower (faithful reference IR text) -> asm emitter (split files, see [1] splice list)
+#   Prerequisite for fixed-point output determinism: on the same int subset, the self-hosted compiler's
+#   IR/asm matches the reference compiler exactly.
+#   Note: canonical models the reference compiler's simplified -O0 path, so the ref side pins the flags below
+#   (same contract as tools/selfhost_asm_diff.sh).
 # ========================================================================
 say "[3/4] s1_canonical: pa_stage0 --mode=canonical IR/asm vs stage0 -O0 (byte-identical)"
 STAGE_T0=$(now_ns)
@@ -375,15 +382,15 @@ if [ "$CANON_SKIP" = "1" ]; then
   meta canonical_skip_reason "$CANON_SKIP_REASON"
 else
   meta canonical_skipped 0
-  # 固定简化开关（只影响 stage0 ref 的 -O0 形态；pa_stage0 canonical 内部等价）
+  # Pinned simplification flags (only affect the reference -O0 shape; stage1 canonical is equivalent internally)
   export PYADAMAS_NO_RA=1 PYADAMAS_FWD_TEMP=0 PYADAMAS_SLOT_FWD=0 PYADAMAS_FWD_GLOBAL=0
   export PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PYADAMAS_STG_FWD=0 PYADAMAS_LEN_CMP=0
   export PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0
-  # EXIT_DEC_ELIDE 默认翻回开后 -O0 IR 全局释放变 pa_rc_dec_exit（lower.py 只发 rc_dec），
-  # 与 selfhost_asm_diff.sh 同口径固定关掉。
+  # With EXIT_DEC_ELIDE enabled by default, -O0 IR global release becomes pa_rc_dec_exit (lower.py emits
+  # only rc_dec), so pin it off, same contract as selfhost_asm_diff.sh.
   export PYADAMAS_EXIT_DEC_ELIDE=0
   export PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0
-  # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本步 canonical 判据要读 <out>.ir。
+  # Production default A2 (CANON_IR_TEXT=0) does not write .ir; this canonical check needs to read <out>.ir.
   export CANON_IR_TEXT=1
   c_ir_ok=0; c_asm_ok=0; c_fail=0; c_lines=0
   for f in "$CANON_DIR"/*.py; do
@@ -455,7 +462,7 @@ fi
 meta stage_s1_canonical_ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
 # ========================================================================
-# [4/4] s2_selfapply：stage1 编译自身（stage2 探针）+ 逐模块探针 + 缺口普查
+# [4/4] s2_selfapply: stage1 compiles itself (stage2 probe) + per-module probes + gap census
 # ========================================================================
 say "[4/4] s2_selfapply: stage1 tries to compile its own amalgamated source (stage2 probe)"
 STAGE_T0=$(now_ns)
@@ -483,7 +490,7 @@ run_probe() {
   PROBE_ERR=$(first_line "$WORK/probe.err" | cut -c1-200)
   PROBE_BYTES=$bytes
   echo "$id$TAB$rel$TAB$mode$TAB$PROBE_RC$TAB$bytes$TAB$el$TAB$PROBE_ERR" >> "$RES/s2_probes.tsv"
-  # 状态自洽：要么成功产出 asm（进展），要么 rc=2 且无产物（fail-closed）。其它 = 静默产物或崩溃。
+  # State consistency: either asm is produced (progress), or rc=2 with no output (fail-closed). Anything else = silent output or crash.
   if [ "$PROBE_RC" = "0" ] && [ "$bytes" -gt 0 ]; then
     :
   elif [ "$PROBE_RC" = "2" ] && [ "$bytes" = "0" ]; then
@@ -505,10 +512,11 @@ say "      self:native    rc=$SELF_NATIVE_RC asm=${SELF_NATIVE_BYTES}B <- $SELF_
 say "      self:canonical rc=$SELF_CANON_RC asm=${SELF_CANON_BYTES}B <- $SELF_CANON_ERR"
 say "      self:auto      rc=$SELF_AUTO_RC asm=${SELF_AUTO_BYTES}B <- $SELF_AUTO_ERR"
 
-# 逐模块探针：selfhost/ 每个独立模块单独试编译（native 档），记录首个拒绝原因。
-# 拆分后 asm_*.py / lower_*.py 是拼接段而非独立模块（单独编译必然缺符号），
-# 其整体由 [1] 的 amalgamation 构建覆盖，故不逐段探测。
-# 拆分段不是独立模块；module-build（from X import）用的整模块文件由 manifest 生成。
+# Per-module probes: try compiling each standalone selfhost/ module (native mode) and record the first
+# rejection reason. After the split, asm_*.py / lower_*.py are splice fragments, not standalone modules
+# (compiling them alone always lacks symbols); [1]'s amalgamation build handles them, so they are not probed.
+# Split fragments are not standalone modules; whole-module files for module builds (from X import) are
+# generated by the manifest.
 MODPROBE=$WORK/modprobe
 mkdir -p "$MODPROBE"
 python3 "$ROOT/tools/selfhost_manifest.py" --emit-modules "$MODPROBE" || failrun "module amalgamation failed"
@@ -516,7 +524,7 @@ SELF_MODULES="lexer parser desugar frontend typecheck pa_compiler"
 mod_total=0; mod_rej=0
 for m in $SELF_MODULES; do
   if [ "$m" = "pa_compiler" ]; then
-    # pa_compiler 不是独立可编译单元（无 import 的拼接段）；保留 fail-closed 探针。
+    # pa_compiler is not a standalone compilable unit (a splice fragment without imports); keep the fail-closed probe.
     f=$ROOT/src/driver/compiler.py
   else
     f=$MODPROBE/$m.py
@@ -546,7 +554,7 @@ meta selfapply_modules_rejected "$mod_rej"
 meta stage2_reached "$S2_REACHED"
 meta stage_s2_selfapply_ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 
-# ---------- 缺口普查（CPython ast 静态统计；只用于「差什么」，不参与判定） ----------
+# ---------- gap census (CPython ast static stats; only shows what is missing, not part of the verdict) ----------
 CENSUS_T0=$(now_ns)
 python3 - "$AMALG" "$RES/census.json" <<'PY'
 import ast
@@ -559,7 +567,7 @@ with open(path, encoding="utf-8") as f:
     src = f.read()
 tree = ast.parse(src)
 c = Counter(type(n).__name__ for n in ast.walk(tree))
-# pa_compiler.py 的 Native 后端（stage1 前端）已实现的注解子集：int/float/str/None/list[int]
+# Annotation subset implemented by pa_compiler.py's Native backend (stage1 frontend): int/float/str/None/list[int]
 SUPPORTED_ANN = {"int", "float", "str", "None", "list[int]"}
 UNSUP_NODES = {
     "ClassDef": "class definition",
@@ -729,7 +737,7 @@ PY
 meta census_ms "$(( ($(now_ns) - CENSUS_T0) / 1000000 ))"
 say ""
 # ========================================================================
-# 汇总：JSON（每步耗时 / 产物 sha / diff 状态 / verdict）
+# Summary: JSON (per-step timing / artifact sha / diff status / verdict)
 # ========================================================================
 JSON_T0=$(now_ns)
 python3 - "$WORK" "$JSON_PATH" <<'PY'
@@ -977,7 +985,7 @@ if not stage2_reached:
 PY
 JSON_MS=$(( ($(now_ns) - JSON_T0) / 1000000 ))
 
-# ---------- 收尾汇总 ----------
+# ---------- final summary ----------
 say "========================================================================"
 say "summary"
 say "  [1] s1_build      : ${BIN_BYTES}B sha256=${BIN_SHA:0:16}... build=${BUILD_MS}ms deterministic=$BUILD_DET"

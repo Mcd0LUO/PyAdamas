@@ -1,22 +1,28 @@
-"""gzip 模块的 pyadamas 子集（系统 zlib 原生压缩，CPython 字节级对齐）。
+"""gzip compression on top of the system zlib, byte-identical to CPython.
 
-热路径：raw deflate/inflate 走 C 胶水（stdlib/gzip_glue.c，cimport zlib，
-link z）；gzip 头/尾在 Python 侧按 CPython gzip 模块口径组装/校验。
-compress 默认 mtime=0（同 CPython 3.11+，可复现）；OS 字节 255、XFL 按
-级别（9→2，<2→4，其余 0），与 CPython 逐字节一致。
+Raw deflate/inflate goes through the C glue in stdlib/gzip_glue.c (cimport zlib,
+linked against z); the gzip header and trailer are assembled and verified in
+Python following the CPython gzip module. compress defaults to mtime=0 (as in
+CPython 3.11+, so output is reproducible); the OS byte is 255 and XFL follows the
+level (9 -> 2, <2 -> 4, else 0), matching CPython byte for byte.
 
-覆盖：compress / decompress / open / GzipFile（read/readline/readlines/
-write/close/flush/tell/readable/writable/__enter__/__exit__/迭代）。
+Covers compress / decompress / open / GzipFile (read/readline/readlines/write/
+close/flush/tell/readable/writable/__enter__/__exit__/iteration).
 
-语义边界：
-- GzipFile 读是整文件解包、写是 close 时一次压缩（CPython 是流式）；
-  内存占用与文件大小成正比，超大文件用桥接。
-- open 收 r/rb/w/wb/rt/wt；创建/追加模式（x/xb/a/ab）不做。fileobj 不做。
-  二进制模式下 encoding/errors/newline 参数被忽略（CPython 会报错）。
-- compress 的 mtime 只收 int（CPython 的 None＝当前时间不做）。
-- 文本模式按 utf-8（encoding/errors 可传）；读按通用换行折叠 \r\n/\r。
-- 损坏流的 zlib.error 消息细分（invalid distance 等）不保证逐字一致。
-- seek 不做；tell 给出读位置/已写字节数。
+Semantic boundaries:
+- GzipFile unpacks the whole file on read and compresses once on close (CPython
+  streams), so memory is proportional to the file size; use a bridge for very
+  large files.
+- open accepts r/rb/w/wb/rt/wt; create/append modes (x/xb/a/ab) and fileobj are
+  not supported. In binary mode the encoding/errors/newline parameters are
+  ignored (CPython raises).
+- compress takes mtime as an int only (CPython's None = current time is not
+  supported).
+- Text mode uses utf-8 (encoding/errors may be passed) and reading folds \r\n/\r
+  to \n.
+- zlib.error messages for corrupt streams (invalid distance and similar) are not
+  guaranteed to match CPython word for word.
+- seek is not implemented; tell reports the read position or the bytes written.
 """
 
 import zlib as _zlib
@@ -47,7 +53,7 @@ def _read_le32(data: bytes, pos: int) -> int:
 
 
 def _bytes_repr(b: bytes) -> str:
-    """bytes 的 repr（错误消息用）：可打印 ASCII 原样，其余 \\xNN。"""
+    """repr of bytes for error messages: printable ASCII as is, everything else as \\xNN."""
     out = "b'"
     i = 0
     while i < len(b):
@@ -85,7 +91,7 @@ def _deflate(data: bytes, level: int) -> bytes:
 
 
 def _inflate(src: bytes) -> tuple[bytes, int]:
-    """raw inflate；返回 (解出字节, 消耗输入字节)。截断抛 EOFError。"""
+    """Raw inflate; return (bytes produced, input bytes consumed). Truncated input raises EOFError."""
     n = len(src)
     cap = n * 4
     if cap < 1024:
@@ -176,7 +182,7 @@ def _decompress_members(data: bytes, detailed: bool) -> bytes:
         data = data[k:]
     if len(parts) == 1:
         return parts[0]
-    # b"".join 一次分配；此前逐段 `result = result + p` 是二次曲线
+    # One b"".join allocation; accumulating segment by segment was a quadratic curve
     return b"".join(parts)
 
 
@@ -189,7 +195,7 @@ def _universal(s: str) -> str:
 
 
 class GzipFile:
-    """gzip 文件句柄（整读整写口径，见模块文档）。"""
+    """gzip file handle (whole-file read and write semantics; see the module documentation)."""
     name: str
     closed: bool
     _mode: str

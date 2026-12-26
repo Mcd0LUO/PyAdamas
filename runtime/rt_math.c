@@ -1,7 +1,7 @@
-// rt_math.c —— math / sys / panic / pow / abs
+// math, sys, panic, pow, abs, and scalar printing helpers.
 #include "rt_internal.h"
 
-#include <float.h>  /* DBL_* / FLT_RADIX：sys.float_info（0.520） */
+#include <float.h>  /* DBL_* / FLT_RADIX for sys.float_info */
 #include <limits.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -52,15 +52,12 @@ double pa_math_float_pow(double x, double y) {
     return result;
 }
 
-/* ── 数学 / 内置模块 ──────────────────────────────────────────── */
 
 double pa_math_sqrt(double x) {
     if (x < 0) pa_raise_c("ValueError", "math domain error");
     return sqrt(x);
 }
-/* 浮点→int64 的 C 转换对 NaN/越界是 UB（实测 PC 上得 INT64_MIN）。
-   math.floor/ceil/trunc 在 CPython 里返回 int 且对 NaN/inf 抛异常，
-   这里统一检查；正常值直接截断（-2^63 本身合法，不能误抛）。 */
+/* Check NaN/range before float->int64 conversion to avoid UB; -2^63 remains valid. */
 static int64_t math_f2i_checked(double v) {
     if (v != v) pa_raise_c("ValueError", "cannot convert float NaN to integer");
     if (v >= 9223372036854775808.0 || v < -9223372036854775808.0)
@@ -73,8 +70,7 @@ double pa_math_fabs(double x) { return fabs(x); }
 double pa_math_sin(double x) { return checked_math_result(x, sin(x)); }
 double pa_math_cos(double x) { return checked_math_result(x, cos(x)); }
 double pa_math_tan(double x) { return checked_math_result(x, tan(x)); }
-/* 0.952：`math.log(x, base)`。base == 0 是「自然对数」哨兵（见 math.pysig），
-   走与单参版**完全相同**的路径，保证 `math.log(x)` 的输出逐位不变。 */
+/* math.log(x, base): base == 0 is sentinel for natural log. */
 double pa_math_log_base(double x, double base) {
     if (x <= 0) pa_raise_c("ValueError", "math domain error");
     if (base == 0.0) return log(x);
@@ -110,10 +106,8 @@ double pa_math_atan2(double y, double x) { return atan2(y, x); }
 double pa_math_hypot(double x, double y) { return hypot(x, y); }
 double pa_math_degrees(double x) { return x * (180.0 / M_PI); }
 double pa_math_radians(double x) { return x * (M_PI / 180.0); }
-/* 0.952：float.is_integer()。trunc 返回 int64，超大浮点会溢出，这里直接比。 */
-/* 0.952：int/float.as_integer_ratio()。float 版用 frexp 精确分解（53 位有效位），
-   先约去二的公因子；超出 i64 表示范围时明确 OverflowError（CPython 返回 big，
-   本实现暂不做 big 元组）。 */
+/* Check float.is_integer() without overflowing int64 truncation on huge values. */
+/* as_integer_ratio() via frexp; raises OverflowError if reduced numerator/denominator exceeds i64. */
 
 int64_t pa_int_as_integer_ratio(int64_t v) {
     return (int64_t)pa_tuple_new_filled(2, 0, v, 1, 0, 0);
@@ -182,9 +176,7 @@ int64_t pa_math_lcm(int64_t a, int64_t b) {
 
 double pa_math_fsum(PyAdamasList* l) {
     if (!l || l->len == 0) return 0.0;
-    // Shewchuk 部分和，和 CPython 的 math.fsum 同一套算法：
-    // 每个输入与现有 partials 做无误差的 hi/lo 分解，最后从高位往低位
-    // 合并并做一次舍入修正。Kahan 在灾难性抵消下不保证正确舍入。
+    // Shewchuk exact partial-sum algorithm matching CPython math.fsum.
     int64_t n = l->len;
     double* p = (double*)malloc(sizeof(double) * (size_t)n);
     if (!p) {
@@ -311,7 +303,7 @@ double pa_math_ldexp(double x, int64_t i) {
 }
 double pa_math_fma(double x, double y, double z) { return fma(x, y, z); }
 
-/* 0.952：`math.isclose(a, b, rel_tol=1e-9, abs_tol=0.0)`（CPython 口径）。 */
+/* math.isclose(a, b, rel_tol=1e-9, abs_tol=0.0) (CPython semantics). */
 int64_t pa_math_isclose(double a, double b, double rel_tol, double abs_tol) {
     if (rel_tol < 0.0 || abs_tol < 0.0) pa_raise_c("ValueError", "tolerances must be non-negative");
     if (a == b) return 1;
@@ -324,9 +316,7 @@ int64_t pa_math_isclose(double a, double b, double rel_tol, double abs_tol) {
 static void math_tuple_push_f64(PyAdamasList* l, double v) {
     int64_t bits;
     memcpy(&bits, &v, sizeof bits);
-    /* elem_kind=0：裸值（float 位模式 / 整数），**不能**按 unknown 追加。
-       传 2 会走 pa_unknown_is_heap(bit_pattern)：把 double 的位模式当指针
-       查堆索引 → 越界读 → 段错误（实测 math.frexp/modf 一调用就崩）。 */
+    /* elem_kind=0: raw double bits/ints must never enter the unknown heap probe. */
     pa_list_append(l, bits, 0);
 }
 
@@ -411,21 +401,15 @@ double pa_math_dist(PyAdamasList* a, PyAdamasList* b) {
 
 PyAdamasList* sys_argv_list;
 
-/* sys.argv 惰性构建。入口序言只记录 argc/argv 指针（零分配、零页
-   触碰）；首次访问 sys.argv 时才建列表。12 个基准里没有一个读 sys.argv，
-   省掉入口的一次 list+str 分配与一次根登记。 */
+/* Lazily materialize sys.argv on first access; prologue only saves argc/argv pointers. */
 static int64_t sys_argc;
 static char** sys_argv_raw;
 static int sys_argv_pending;
 
-/* sys_argv_list 的根只登记一次；登记的是「槽的地址」。 */
+/* Register the sys_argv_list slot address as a GC root once. */
 static int sys_argv_root_registered;
 
-/* 进程退出时释放 sys.argv。它挂在全局根上、永远不 dec，而 exact-RC 模式下
-   字符串不进 GC 堆链（rc_link 直接返回），所以 pa_gc_shutdown 的
-   `while (heap_head)` 扫不到它们 —— ASan 会把它们报成 Direct leak
-   （实测每个用例 112 字节左右，来自 argv[0]）。
-   退出前显式 dec 一次，把引用交还给 RC。 */
+/* Explicitly dec sys.argv at shutdown because exact-RC strings are not on the GC heap chain. */
 void pa_sys_argv_shutdown(void) {
     sys_argv_pending = 0;
     if (!sys_argv_list) return;
@@ -436,18 +420,15 @@ void pa_sys_argv_shutdown(void) {
 }
 
 void pa_sys_set_args(int64_t argc, char** argv) {
-    /* 只记录指针，不建表（见上面的惰性说明）。 */
+    /* Save pointers only; list is built lazily. */
     sys_argc = argc;
     sys_argv_raw = argv;
     sys_argv_pending = 1;
 }
 
 #ifdef _WIN32
-/* 自带一个与 CommandLineToArgvW 同口径的命令行拆分：避免导入 SHELL32.dll
-   （会连带 USER32/GDI32 等约 8MB 依赖，空程序启动多付 ~15M cycles）。
-   规则按 Windows shell32 的实测行为：argv[0] 单独解析（首字符为引号时取到
-   下一个引号，否则取到空白）；其余参数支持反斜杠转义、引号切换，以及
-   闭合引号后紧跟 `"` 时该引号作为字面量且不重新进入引号态。 */
+/* Self-contained CommandLineToArgvW-compatible parser to avoid linking SHELL32.dll
+   and its USER32/GDI32 startup dependencies. */
 typedef struct {
     char** v;
     int argc;
@@ -506,7 +487,7 @@ static int sys_win_parse_arg0(const wchar_t** pcur, wchar_t* out) {
     return n;
 }
 
-/* 返回 1 表示解析到一个参数（长度写入 *out_len，可为 0），0 表示结束。 */
+/* Returns 1 when an argument is parsed (*out_len may be 0), 0 at end of input. */
 static int sys_win_parse_arg(const wchar_t** pcur, wchar_t* out, int* out_len) {
     const wchar_t* p = *pcur;
     while (sys_win_cmd_space(*p)) ++p;
@@ -587,7 +568,7 @@ static char** sys_win_argv_utf8(int* out_argc) {
     }
     free(scratch);
     if (!a.v) {
-        a.v = (char**)malloc(sizeof(char*));  /* 0 参数也返回可 free 的非 NULL 数组 */
+        a.v = (char**)malloc(sizeof(char*));  /* return freeable non-NULL array even for 0 args */
         if (!a.v) return NULL;
     }
     *out_argc = a.argc;
@@ -597,12 +578,8 @@ static char** sys_win_argv_utf8(int* out_argc) {
 
 static void sys_argv_build(void) {
     sys_argv_pending = 0;
-    if (sys_argv_list) return;   /* 序言前已有人问过 sys.argv：保持同一份 */
-    /* 先登记根再分配：pa_list_new / str_new 都走 rc_alloc，可能触发主收集。
-       原顺序是「先分配列表、再登记根」，那一步的分配本身不会回收刚返回的
-       列表，但随后的 str_new 循环里任何一次主收集都会看不见只挂在
-       sys_argv_list 上的列表（以及已 append 进去的字符串，列表是它们的
-       唯一持有者），造成 use-after-free。 */
+    if (sys_argv_list) return;   /* already initialized before prologue */
+    /* Register root slot before allocating list/strings so GC sees them during construction. */
     if (!sys_argv_root_registered) {
         void* root_slot[1] = {(void*)&sys_argv_list};
         pa_gc_add_roots(root_slot, 1);
@@ -641,11 +618,7 @@ PyAdamasList* pa_sys_argv(void) {
     return sys_argv_list;
 }
 
-/* sys.executable：pa 口径是编译产物自身的路径（argv[0]），与 CPython
-   「解释器可执行文件」同概念——自执行重入（153/350 的 print_exc 子进程检查）
-   在两种运行时下都能用同一套分支逻辑。与 pa_sys_argv 同口径：借用全局
-   argv 列表里的字符串（活到 pa_sys_argv_shutdown），不 inc，调用方按
-   builtin_value 的既有约定消费（存槽时自己 retain）。 */
+/* sys.executable returns argv[0], borrowed from sys_argv_list (lives until shutdown). */
 PyAdamasStr* pa_sys_executable(void) {
     PyAdamasList* l = pa_sys_argv();
     if (l->len == 0) return str_new("", 0);
@@ -654,19 +627,14 @@ PyAdamasStr* pa_sys_executable(void) {
 
 void pa_sys_exit(int64_t code) { exit((int)code); }
 
-/* sys.exit(str) —— CPython 语义：把 str 打到 stderr（带换行）后 exit(1)。
-   注意 pyadamas 没有 SystemExit 异常对象：这里直接 exit，try/finally 不执行
-   （与既有 pa_sys_exit 相同口径，文档记录为已知限制）。 */
+/* sys.exit(str): print message to stderr and exit(1) (no SystemExit exception class). */
 void pa_sys_exit_str(PyAdamasStr* msg) {
     if (msg && msg->len > 0) fwrite(msg->data, 1, (size_t)msg->len, stderr);
     fputc('\n', stderr);
     fflush(stderr);
     exit(1);
 }
-/* sys.float_info（0.520 B 部分）：属性走原生 getter（float 与 int 分开），值就是
-   <float.h> 的 DBL_*，与 CPython 同机同 libc，所以逐位相同。which：0=epsilon 1=max
-   2=min（f64）；0=dig 1=mant_dig 2=max_exp 3=max_10_exp 4=min_exp 5=min_10_exp
-   6=radix 7=rounds（i64）。 */
+/* Native getters for sys.float_info backed by <float.h> DBL_* constants. */
 double pa_sys_float_info_f(int64_t which) {
     if (which == 0) return DBL_EPSILON;
     if (which == 1) return DBL_MAX;
@@ -682,12 +650,11 @@ int64_t pa_sys_float_info_i(int64_t which) {
         case 4: return DBL_MIN_EXP;
         case 5: return DBL_MIN_10_EXP;
         case 6: return FLT_RADIX;
-        default: return 1;  /* rounds：CPython 恒为 1 */
+        default: return 1;  /* CPython rounds is always 1 */
     }
 }
 
-/* sys.flags（0.520 B 部分）：pyadamas 没有这些开关，全部返回 0（与 pysig 的
-   dont_write_bytecode = False 一致）。 */
+/* sys.flags fields are all 0 (unsupported flags). */
 int64_t pa_sys_flag_field(int64_t which) {
     (void)which;
     return 0;
@@ -702,21 +669,17 @@ int64_t pa_sys_setrecursionlimit(int64_t n) {
     return old;
 }
 
-/* ── 输出 ─────────────────────────────────────────────────────── */
 
-/* print() 每次调用都走这里：printf 的格式解析 + 可变参数 + 锁在
-   48_print_sep / 01_print_int 这类循环里占 30%+。直接用共享的十进制
-   渲染器写进栈缓冲，再 fwrite 一次。 */
+/* Render decimal ints directly into a stack buffer + fwrite to avoid printf overhead. */
 void pa_print_i64(int64_t v) {
-    /* 0.941：int-tag 实验模式下 typed 打印路径（tuple/list/struct/Namespace 等）
-       可能拿到 tagged int（值来自 unknown 容器），打印前归一。 */
+    /* Normalize tagged int if present before typed printing. */
     if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     char buf[24];
     int64_t n = pa_i64_to_buf(buf, v);
     fwrite(buf, 1, (size_t)n, stdout);
 }
 
-/* 无符号 64 位（定宽 u64）：print() 用。 */
+/* Unsigned 64-bit print helper. */
 void pa_print_u64(uint64_t v) {
     char buf[24];
     int64_t n = pa_u64_to_buf(buf, v);
@@ -733,7 +696,7 @@ void pa_print_bool(int64_t v) { fputs(v ? "True" : "False", stdout); }
 
 void pa_print_str(PyAdamasStr* s) { fwrite(s->data, 1, (size_t)s->len, stdout); }
 
-// bytes 下标：返回那个字节的整数值（0..255），不是单字节切片。
+// Bytes indexing returns an int in 0..255.
 int64_t pa_bytes_at(PyAdamasStr* s, int64_t i) {
     if (!s) return 0;
     if (i < 0) i += s->len;
@@ -741,8 +704,7 @@ int64_t pa_bytes_at(PyAdamasStr* s, int64_t i) {
     return (unsigned char)s->data[i];
 }
 
-// bytes 的 repr：b'...'，不可打印字节转成 \xNN。CPython 的引号选择规则：
-// 内容里有单引号且没有双引号时改用双引号，避免转义。
+// Bytes repr: escape non-printables as \xNN; use double quotes only if content has ' and no ".
 void pa_print_bytes(PyAdamasStr* s) {
     int has_s = 0, has_d = 0;
     for (int64_t i = 0; i < s->len; ++i) {
@@ -781,7 +743,7 @@ void pa_print_sep(void) { fputc(' ', stdout); }
 void pa_print_flush(void) { fflush(stdout); }
 void pa_print_end(void) {
     fputc('\n', stdout);
-    /* 0.900：M>1 并发模式下退出/异常打印可能紧接着发生，行结束即落 fd，避免半行。 */
+    /* Flush line immediately so concurrent/exit output does not leave partial lines. */
     if (pa_mt_concurrent_mode()) fflush(stdout);
 }
 
@@ -797,12 +759,9 @@ void pa_panic_overflow(void) {
     pa_raise_c("OverflowError", "integer division result too large for int64");
 }
 
-/* ── 数学 ─────────────────────────────────────────────────────── */
 
-/* int(float) 的域检查：cvttsd2siq 对 NaN / 超出 int64 的值返回 INT64_MIN 哨兵，
-   codegen 的快路径只比一次哨兵（3 条），撞上才调这里。慢路径已用 ucomisd 排除
-   了「输入恰好是 -2^63（合法 MIN）」的情况，所以到这里必是 NaN / ±inf / 有限越界。
-   异常类型与 CPython 一致：NaN -> ValueError，±inf -> OverflowError。 */
+/* Domain check slow path for int(float) when cvttsd2siq returns INT64_MIN sentinel
+   (valid -2^63 is already filtered out): NaN -> ValueError, +-inf/overflow -> OverflowError. */
 void pa_int_from_f64_check(double v) {
     if (isnan(v)) pa_raise_c("ValueError", "cannot convert float NaN to integer");
     if (isinf(v)) pa_raise_c("OverflowError", "cannot convert float infinity to integer");
@@ -820,5 +779,5 @@ int64_t pa_pow_i64(int64_t base, int64_t exp) {
     return (int64_t)r;
 }
 
-/* abs(int)：回绕语义和整数加减一致。 */
+/* Wrapping abs(int), matching two's-complement integer arithmetic. */
 int64_t pa_abs_i64(int64_t v) { return v < 0 ? (int64_t)(0ULL - (uint64_t)v) : v; }

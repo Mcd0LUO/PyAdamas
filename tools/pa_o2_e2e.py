@@ -42,8 +42,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# canonical -O0 契约的简化开关（与 tools/selfhost_optpipe_check.py 的 SIMPLIFY_ENV 同集；
-# M2 的 IR 对拍即在此 env 下做）。注意：这是 -O0 契约 env，不是生产 -O2 默认 env。
+# Simplified -O0 contract env (not the production -O2 default env).
 CONTRACT_ENV = {
     'PYADAMAS_NO_RA': '1', 'PYADAMAS_FWD_TEMP': '0', 'PYADAMAS_SLOT_FWD': '0',
     'PYADAMAS_FWD_GLOBAL': '0', 'PYADAMAS_CALL_LEA': '0', 'PYADAMAS_INT_TESTFUSE': '0',
@@ -69,7 +68,7 @@ def clean_env():
         if k.startswith('PYADAMAS_'):
             del env[k]
     env['PYADAMAS_STDLIB'] = os.path.join(ROOT, 'stdlib')
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；M2 的 IR 对拍显式开契约模式。
+    # Enable .ir output explicitly for IR parity checks.
     env['CANON_IR_TEXT'] = '1'
     return env
 
@@ -193,7 +192,6 @@ def md_table(headers, rows):
     return chr(10).join(out)
 
 
-# ────────────────────────────── corpus ──────────────────────────────
 
 FAIL_KIND = (
     ('unknown IR op', 'ir_model'),
@@ -327,7 +325,6 @@ def cmd_corpus(args, stage0, pa, work):
     return 0
 
 
-# ────────────────────────────── bench ──────────────────────────────
 
 def asm_to_bin(asm_path, out_path, rt_o):
     obj = out_path + '.o'
@@ -362,7 +359,6 @@ def bench_build_one(args, stage0, pa, name, outdir, rt_o, hyb_env):
     cpp = os.path.join(os.path.abspath(args.bench), name + '.cpp')
     d = {'name': name, 'variants': {}, 'errors': {}}
     entry = d['variants']
-    # pa -O0
     asm0 = os.path.join(outdir, name + '.pa0.s')
     rc, ms, err = compile_pa(pa, py, asm0, False)
     if rc == 0:
@@ -374,7 +370,6 @@ def bench_build_one(args, stage0, pa, name, outdir, rt_o, hyb_env):
             d['errors']['pa0'] = lerr
     else:
         d['errors']['pa0'] = first_line(err) or 'rc=%d' % rc
-    # pa -O2
     asm2 = os.path.join(outdir, name + '.pa2.s')
     rc, ms, err = compile_pa(pa, py, asm2, True)
     if rc == 0:
@@ -389,7 +384,6 @@ def bench_build_one(args, stage0, pa, name, outdir, rt_o, hyb_env):
         kind, msg = classify_fail(err)
         d['errors']['pa2'] = msg
         d['errors']['pa2_kind'] = kind
-    # stage0 -O0 / -O2（生产默认 env）
     prod = clean_env()
     for tag, level in (('s0', '-O0'), ('s2', '-O2')):
         out = os.path.join(args.work, 'bin', name + '.' + tag)
@@ -398,7 +392,6 @@ def bench_build_one(args, stage0, pa, name, outdir, rt_o, hyb_env):
             entry[tag] = {'bin': out, 'compile_ms': ms}
         else:
             d['errors'][tag] = first_line(err) or 'rc=%d' % rc
-    # C++ -O2
     gxx = shutil.which('g++')
     if gxx and os.path.isfile(cpp):
         out = os.path.join(args.work, 'bin', name + '.cpp')
@@ -409,7 +402,6 @@ def bench_build_one(args, stage0, pa, name, outdir, rt_o, hyb_env):
             entry['cpp'] = {'bin': out, 'compile_ms': ms}
         else:
             d['errors']['cpp'] = first_line(p.stderr) or 'rc=%d' % p.returncode
-    # 可选 hybrid：stage0 -O2 + pa 级后端 env
     if args.hybrid:
         out = os.path.join(args.work, 'bin', name + '.hyb')
         rc, ms, err = compile_stage0(stage0, py, out, '-O2', hyb_env)
@@ -417,7 +409,6 @@ def bench_build_one(args, stage0, pa, name, outdir, rt_o, hyb_env):
             entry['hyb'] = {'bin': out, 'compile_ms': ms}
         else:
             d['errors']['hyb'] = first_line(err) or 'rc=%d' % rc
-    # 产物 parity（contract env；只有 pa2 成功时才有 .ir/.s）
     d['parity'] = {}
     if 'pa2' in entry:
         env = contract_env()
@@ -477,7 +468,6 @@ def cmd_bench(args, stage0, pa, work):
         rows = list(ex.map(lambda n: bench_build_one(
             args, stage0, pa, n, outdir, rt_o, hyb_env), names))
     by = {r['name']: r for r in rows}
-    # 墙钟 + 输出正确性（pin-min）
     cpu = pinbench.pick_cpu(args.pin_cpu)
     say('[measure] pin-min cpu=%s rounds=%d load=%s' % (cpu, args.rounds,
                                                        pinbench.loadavg()))
@@ -488,7 +478,7 @@ def cmd_bench(args, stage0, pa, work):
             continue
         try:
             m = pinbench.measure_case(r['name'], langs, cpu, rounds=args.rounds)
-        except Exception as e:  # noqa: BLE001 —— 测量失败记录不中断
+        except Exception as e:  # noqa: BLE001
             r['measure_error'] = str(e)
             continue
         r['wall_s'] = {v: m['stats'][v]['min'] for v in langs}
@@ -505,7 +495,6 @@ def cmd_bench(args, stage0, pa, work):
                                        if ('pa2' in r['wall_s'] and 'pa0' in r['wall_s'])
                                        else None)
             r['wall_ratio_pa2_s2'] = (r['wall_s'].get('pa2', 0) / ref) or None
-    # callgrind Ir（并行）
     if not args.no_callgrind:
         cgdir = os.path.join(work, 'cg')
         say('[ir] callgrind 动态 Ir ...')
@@ -532,7 +521,6 @@ def cmd_bench(args, stage0, pa, work):
             if r['variants'].get('pa2', {}).get('ir') and r['variants'].get('pa0', {}).get('ir'):
                 r['ir_ratio_pa2_pa0'] = (r['variants']['pa2']['ir']
                                          / r['variants']['pa0']['ir'])
-    # ── Markdown ──
     vs = ('pa0', 'pa2', 's0', 's2', 'cpp', 'hyb')
     def wall_cell(r, v):
         w = r.get('wall_s', {}).get(v)
@@ -644,7 +632,6 @@ def cmd_bench(args, stage0, pa, work):
     return 0
 
 
-# ────────────────────────────── main ──────────────────────────────
 
 def main():
     ap = argparse.ArgumentParser(description='pa --opt-level=2 端到端产物/性能验证（R60）')

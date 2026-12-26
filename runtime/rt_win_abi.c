@@ -1,11 +1,6 @@
-// runtime/rt_win_abi.c —— Win64 ABI 桥（0.743）
-//
-// `pa_any_*_t` 返回 PaAnyPair（{i64,i64}）：SysV 用 %rax/%rdx 双寄存器返回，
-// 但 Microsoft x64 ABI 对 16 字节结构体**用隐藏指针返回**（RCX=结果地址，实参
-// 整体右移），生成代码按 %rax/%rdx 读会拿到垃圾。
-//
-// 仅为锁定种子生成的旧目标文件保留这些符号。新代码直接使用 MS x64 的
-// 隐藏返回指针，在调用者栈上保留结果，不再依赖共享返回槽。
+// Win64 ABI bridge for pa_any_*_t returning 16-byte PaAnyPair ({payload, tag}).
+// Microsoft x64 ABI returns 16-byte structs via a hidden RCX out-pointer rather than RAX/RDX.
+// Retained only for ABI compatibility with legacy objects; new code passes a caller-stack slot.
 #include "rt_internal.h"
 
 #if defined(_WIN32)

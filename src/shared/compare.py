@@ -2,6 +2,8 @@
 # and evaluation rules. Row order is the backend predicate ID; the dynamic
 # comparison ABI is deliberately a separate number. No target opcodes here.
 class ScalarRelation:
+    """Mapping between a scalar comparison token, IR opcode, reflection, and dynamic ABI ID."""
+
     def __init__(self, token: str, kind: str, reflected: str, dynamic: int) -> None:
         self.token: str = token
         self.kind: str = kind

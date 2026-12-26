@@ -14,7 +14,7 @@
 #   pyadamas.sh build x.py -o out
 #
 # Env overrides: PYADAMAS_WSL_DISTRO (Debian), PYADAMAS_IMAGE (pyadamas-env:gcc14),
-#                PYADAMAS_REPO (仓库在当前系统上的绝对路径；未设时由脚本从自身位置推导)
+#                PYADAMAS_REPO (absolute path of the repo on the current system; derived from script location when unset)
 #
 # NOTE: keep this file pure ASCII, and keep it LF-terminated (a shebang
 # needs LF, CRLF breaks the interpreter path).

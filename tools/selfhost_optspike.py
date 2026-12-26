@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-# tools/selfhost_optspike.py —— optspike 验证口径（pa 侧 fold+DCE pass，opt-in）
-#
-# 背景：selfhost/opt_fold.py 是 C++ opt/fold_dce 的 pa 端最小移植，门控
-# pa_compiler --opt=fold（默认关）。本 harness 三口径：
-#   A) 零回归：不加 --opt 时，pa canonical 的 IR/asm 与 stage0 ir -O0/asm -O0 逐字节相同
-#      （口径与 tools/selfhost_asm_diff.sh --canonical 一致，固定同一组简化开关）；
-#   B) 收益：同一输入 IR 行数 / 指令行数 / 汇编行数（不加 opt vs --opt=fold）；
-#   C) 语义：as+cc 链接两份产物（未优化/优化）在用例目录下运行，stdout+rc 必须一致；
-#      优化产物 stdout 与 CPython3 一致（对且仅对 stage0 -O0 也一致的用例）。
-# 另外对 tests/run 语料做「canonical accepted 子集」抽样（B/C 两项）。
-#
-# 用法：
-#   python3 tools/selfhost_optspike.py [--stage0 PATH] [--cases DIR] [--corpus DIR]
-#                                      [--work DIR] [--jobs N] [--no-corpus]
-#   SELFHOST_OPTSPIKE_STAGE0 / PYADAMAS_BIN 环境变量可指定 stage0 编译器。
-# 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。
+# Verify opt-in --opt=fold pass for zero regression, IR/asm size deltas, and A/B output equivalence.
+# Usage: python3 tools/selfhost_optspike.py [options]  (see --help)
+# Exit codes: 0 pass, 1 mismatch/failure, 2 environment/build error.
 import argparse
 import concurrent.futures
 import os
@@ -24,8 +11,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SELFHOST = os.path.join(ROOT, "src")
-# 拼接顺序的唯一来源 = tools/selfhost_manifest.py（--emit compiler；
-# optspike 的 opt_fold.py 已注册为 manifest 的 "opt" 组，排在 pc 段之前）。
+# Splice order comes from tools/selfhost_manifest.py (--emit compiler).
 MANIFEST = os.path.join(ROOT, "tools", "selfhost_manifest.py")
 SIMPLIFY_ENV = {
     "PYADAMAS_NO_RA": "1", "PYADAMAS_FWD_TEMP": "0", "PYADAMAS_SLOT_FWD": "0",
@@ -33,7 +19,7 @@ SIMPLIFY_ENV = {
     "PYADAMAS_STG_FWD": "0", "PYADAMAS_LEN_CMP": "0", "PYADAMAS_IDX_FAST": "0",
     "PYADAMAS_RA_SLOTALIAS": "0", "PYADAMAS_EXIT_DEC_ELIDE": "0",
     "PYADAMAS_STR_INT_INLINE": "1", "PYADAMAS_I2S_RANGE": "0",
-    # 生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    # Enable .ir output explicitly for IR diffs.
     "CANON_IR_TEXT": "1",
 }
 
@@ -100,8 +86,7 @@ def one_case(stage0, pa, rt, cases_dir, src, want_run=True, check_byte=True):
     ref_ir = os.path.join(pa["work"], name + ".ref.ir")
     ref_asm = os.path.join(pa["work"], name + ".ref.s")
     if check_byte:
-        # 逐字节零回归判据只对 asm_cases 成立；tests/run 真语料只要求
-        # canonical 接受 + 语义等价（口径：accepted 38/739 但 IR 逐字节不是全量）。
+        # Byte-exact zero-regression applies to asm_cases; corpus checks require acceptance and output equivalence.
         rc, out, err = run([stage0, "ir", "-O0", src], timeout=120)
         if rc != 0:
             r["status"] = "stage0-ir-fail"; return r

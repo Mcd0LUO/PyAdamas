@@ -1,11 +1,11 @@
-/* 随机对拍驱动：stdin 每行 "op a b"（十进制串），stdout 输出结果。 */
+/* Differential fuzz driver: reads "op a b" decimal lines on stdin, writes results to stdout. */
 #include "rt_internal.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
 static void out_big(PyAdamasBig* b) {
-    /* 模拟生成代码：结果先挂根（temp 栈），再调可能分配的 str 入口。 */
+    /* Pin the result on the temp root stack before calling the allocating str helper. */
     pa_gc_pin(b);
     PyAdamasStr* s = pa_big_str(b);
     fwrite(s->data, 1, (size_t)s->len, stdout);
@@ -35,7 +35,7 @@ int main(void) {
         PyAdamasBig* a = pa_big_from_cstr(abuf, 10);
         pa_gc_pin(a);
         if (!strcmp(op, "cmpf")) {
-            /* b 是 double 的十进制串，不是 big 字面量。 */
+            /* b is a decimal double string, not a big integer literal. */
             printf("%lld\n", (long long)pa_big_cmp_f64(a, strtod(bbuf, NULL)));
             pa_gc_unpin(a);
             pa_rc_dec(a);

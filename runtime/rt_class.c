@@ -1,20 +1,14 @@
-// rt_class.c —— 对象布局与类/类型运行期检查
 #include "rt_internal.h"
 
-/* ── 对象 ─────────────────────────────────────────────────────── */
 
-/* 对象 = [vtable 指针][字段 0][字段 1]…。分配时全部清零：0 同时是
-   None / 0 / 假，和栈槽的约定一致，所以「声明了但没赋值的字段」
-   天然就是 None。vtable 指针由生成代码紧接着写入。
-   dtor 由代码生成按类布局生成，只 dec 堆类型字段。 */
+/* Instance = [vtable][field0][field1]...; zero-initialized so unset fields are None/0/False.
+   Codegen writes the vtable pointer and generates dtor for heap fields. */
 void* pa_obj_new(int64_t size, void (*dtor)(void*), void (*release)(void*)) {
     if (size < 8) panic_c("object size too small");
     return rc_alloc(size, dtor, release, PYADAMAS_RC_INSTANCE);
 }
 
-/* 值类型 struct：payload 与 C 结构体二进制一致，前面只有隐藏的 RC 头。
-   字段只有标量，没有需要递归释放的堆引用，所以 dtor/release 为空。
-   kind 独立于 INSTANCE：isinstance() 不会把 payload 当成 vtable。 */
+/* Value struct: C-layout scalar payload behind RC header (distinct RC kind, no dtor/release). */
 void* pa_struct_new(int64_t size) {
     if (size < 1) panic_c("struct size must be positive");
     return rc_alloc(size, NULL, NULL, PYADAMAS_RC_STRUCT);
@@ -26,11 +20,9 @@ void* pa_struct_copy(void* src, int64_t size) {
     return dst;
 }
 
-/* 类模式的运行期类型检查。只认用户类实例；原始整数、str、list 等
-   都不是类实例。查注册表保证对任意 unknown 机器字都安全。
-   vtable 前 10 个字（0.694 起）：MRO 元数据指针表、类编号、vtable、自身槽表、
-   类名、动态属性槽偏移（第 6）、dunder 槽表（第 7，unknown 域相等用，见 rt_any.c）、
-   跨模块类 id（第 8）、类的 dtor/gcrel（第 9/10）。 */
+/* Runtime class check (safe on arbitrary unknown words via registry probe).
+   10-word metadata before vtable: MRO table, cid, vtable, own_slots, qualname,
+   dict_off, dunder_table, cross-module class id, dtor, gcrel. */
 static const int64_t* inst_vtable(void* obj) {
     if (!obj) return NULL;
     PyAdamasRc* h = (PyAdamasRc*)obj - 1;
@@ -53,13 +45,12 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
         pa_raise_c("TypeError", "dynamic value is not a list for the annotated container");
     PyAdamasList* l = (PyAdamasList*)v;
     if (kind == 5) {
-        /* 动态列表到整数列表：只允许未装箱的整数，不能把盒地址当 int。 */
+        /* Reject boxed floats/values when checking dynamic list against list[int]. */
         if (l->elem_kind == 4)
             pa_raise_c("TypeError", "raw float list requires element conversion");
         if (l->elem_kind == 0) return;
         if (l->elem_kind == 1) {
-            /* 静态堆列表（如 list[str]）元素可为未入索引的永生字面量；k==1 已保证
-               元素是合法堆指针，直接按头 kind 判型码。 */
+            /* Static heap lists (k==1) guarantee valid heap pointers (including immortal literals). */
             for (int64_t i = 0; i < l->len; ++i) {
                 if (pa_any_type(l->data[i], PA_TAG_HEAP) != cid)
                     pa_raise_c("TypeError", "dynamic list element does not match annotation");
@@ -74,7 +65,7 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
         return;
     }
     if (kind == 6) {
-        /* 动态列表到 str/bytes 等带类型码的元素列表：逐元素校验类型码。 */
+        /* Validate element type codes for dynamic list -> typed heap list. */
         int k = (int)l->elem_kind;
         if (k == 4)
             pa_raise_c("TypeError", "raw float list requires element conversion");
@@ -105,17 +96,15 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
     }
     if (kind == 3) {
         int k = (int)l->elem_kind;
-        /* kind 3 = 未定型空表（见 pa_list_prep：首个写入才定型），对任何
-           标注元素域都合法；已定型为空表（0/4）但域不符，或非法地带着
-           元素的 kind 3，仍然拒绝。 */
+        /* kind 3 = untyped empty list (compatible with any element domain); reject typed empties
+           with mismatched domain or non-empty kind 3 lists. */
         if (k != 0 && k != 4 && !(k == 3 && l->len == 0))
             pa_raise_c("TypeError", "dynamic list element kind does not match the annotated scalar type");
         return;
     }
     if (kind == 4) {
         int k = (int)l->elem_kind;
-        /* 同上：未定型空表可直接写进 list[类/str/容器]；已定型的标量域
-           （0/4）与非空表不放行。 */
+        /* Same untyped-empty rule for list[class/str/container]; reject typed scalar domains. */
         if (k != 1 && !(k == 3 && l->len == 0))
             pa_raise_c("TypeError", "dynamic list element kind does not match the annotated heap type");
         return;
@@ -256,9 +245,8 @@ void pa_dyn_check_dict(void* v, int64_t kk, int64_t kc, int64_t vk, int64_t vc) 
     dyn_dict_check_val(d, vk, vc);
 }
 
-/* 嵌套容器边界：编译器生成的前缀描述串（i/s/b/f/o/g/?/c<id>;/l<e>/d<k><v>）
-   递归校验动态容器进入静态视图前的元素/键值表示。空容器与标量元数据快路
-   沿用 pa_dyn_check / pa_dyn_check_dict 的口径；失败先抛 TypeError，原对象不变。 */
+/* Recursively validate nested container descriptors (i/s/b/f/o/g/?/c<id>;/l<e>/d<k><v>)
+   before entering static views; leave original object untouched on TypeError. */
 enum {
     PA_DD_ANY = 0, PA_DD_INT, PA_DD_STR, PA_DD_BYTES, PA_DD_FLOAT,
     PA_DD_BOOL, PA_DD_BIG, PA_DD_CLASS, PA_DD_LIST, PA_DD_DICT
@@ -594,10 +582,7 @@ int64_t pa_isinstance(void* obj, int64_t class_id) {
 }
 
 
-/* unknown 域 dunder 分派：元数据第 7 个字 -> [__eq__, __lt__, __hash__, __del__,
-   __str__, __repr__]（BUG-3 追加后两项）。which 越界/不是实例/没有实现都
-   返回 NULL；调用方按签名 cast 后直接调用。调用点是 C 运行时 → 编译方法，
-   方法内的 raise 走展开器（ASan 全量覆盖）。 */
+/* Unknown-domain dunder dispatch: meta[7] -> [__eq__, __lt__, __hash__, __del__, __str__, __repr__]. */
 void* pa_instance_dunder_fn(void* obj, int64_t which) {
     const int64_t* vt = inst_vtable(obj);
     if (!vt || which < 0 || which > 5) return NULL;  /* 3=__del__ 4=__str__ 5=__repr__ */
@@ -608,11 +593,7 @@ void* pa_instance_dunder_fn(void* obj, int64_t which) {
     return (void*)(uintptr_t)vt[slot];
 }
 
-/* BUG-3：实例的 str/repr 文本（unknown 域的 print / 容器 repr 用）。
-   prefer_repr=1 只认 __repr__（容器内的 repr 语义，CPython 口径）；0 先
-   __str__ 再 __repr__（print 语义）。没有可用实现返回 NULL，调用方退回
-   pa_instance_default_str 的 <Name object>（与降级层 class_default_str 同形）。
-   返回**拥有引用**的新串，调用方负责 dec。 */
+/* Return owned __repr__ (prefer_repr=1) or __str__/__repr__ (0), or NULL for default <Name object>. */
 PyAdamasStr* pa_instance_str(void* obj, int64_t prefer_repr) {
     void* fn = pa_instance_dunder_fn(obj, prefer_repr ? 5 : 4);
     if (fn) return ((PyAdamasStr* (*)(void*))fn)(obj);
@@ -623,20 +604,16 @@ PyAdamasStr* pa_instance_str(void* obj, int64_t prefer_repr) {
     return NULL;
 }
 
-/* unknown 域实例真值（CPython 协议）：先 __bool__，没有再看 __len__ 是否
-   非零，都没有才是对象默认真。静态类型已知时降级层直接发 dunder 调用；
-   这条供 if/bool()/not 的 unknown 路径（pa_truth_unknown）使用。
-   pa_dyn_lookup 沿 MRO 名字表取零参方法，未命中返回 NULL（不抛）。 */
+/* Unknown-domain instance truthiness: __bool__, then __len__ != 0, else True. */
 int64_t pa_instance_truth(void* obj) {
     void* fn = pa_dyn_lookup(obj, "__bool__");
     if (fn) return ((int64_t (*)(void*))fn)(obj) != 0;
     fn = pa_dyn_lookup(obj, "__len__");
-    if (fn) return ((int64_t (*)(void*))fn)(obj) > 0;  /* 与静态路径 Cmp Gt 0 同口径 */
+    if (fn) return ((int64_t (*)(void*))fn)(obj) > 0;  /* matches static Cmp Gt 0 */
     return 1;
 }
 
-/* 没有 __str__/__repr__ 时的缺省文本：<Name object>。名字取元数据里的
-   限定名最后一段（与 pa_class_repr 的 __name__ 口径一致）。 */
+/* Default <Name object> using the final segment of the qualified name. */
 PyAdamasStr* pa_instance_default_str(void* obj) {
     const int64_t* vt = inst_vtable(obj);
     const char* cn = vt ? (const char*)(uintptr_t)(vt - 10)[4] : NULL;
@@ -652,18 +629,15 @@ PyAdamasStr* pa_instance_default_str(void* obj) {
     return str_new(buf, n);
 }
 
-/* 实例的运行期类编号；不是类实例返回 -1。读类属性时用它按实际类型
-   选择存储槽——静态类型可能是基类，值却是子类。 */
+/* Return runtime class id (meta[1]), or -1 if not a class instance. */
 int64_t pa_obj_class_id(void* obj) {
     const int64_t* vt = inst_vtable(obj);
     if (!vt) return -1;
-    return (vt - 10)[1];   /* 元数据第 1 个字是类编号 */
+    return (vt - 10)[1];   /* meta[1] is cid */
 }
 
 
-/* 跨模块稳定的类 id 比较（0.531）：元数据第 8 个字是限定名的 FNV-1a 64，
-   定义模块与导入方各算一次、天然一致；沿 MRO 做**整数**比较，取代
-   pa_is_named_class 的 strlen+memcmp。 */
+/* Cross-module class identity check via FNV-1a 64 hash of qualname (meta[8]). */
 int64_t pa_is_instance_of(void* obj, int64_t cid) {
     if (!cid) return 0;
     const int64_t* vt = inst_vtable(obj);
@@ -677,7 +651,7 @@ int64_t pa_is_instance_of(void* obj, int64_t cid) {
     }
     return 0;
 }
-/* 跨模块类模式：类编号只在模块内唯一，用「模块名.类名」比较。 */
+/* Match cross-module class by qualified name (cids are module-local). */
 int64_t pa_is_named_class(void* obj, PyAdamasStr* qualname) {
     if (!qualname) return 0;
     const int64_t* vt = inst_vtable(obj);
@@ -698,7 +672,6 @@ int64_t pa_is_named_class(void* obj, PyAdamasStr* qualname) {
     return 0;
 }
 
-/* ── 运行期类对象 ───────────────────────────────────────────── */
 
 static PyAdamasClass* as_class(void* p) {
     if (!p) return NULL;
@@ -713,11 +686,7 @@ void class_destroy(void* p) {
     if (c->name) pa_rc_dec(c->name);
 }
 
-/* GC 清扫口径的出边归还（与 exc_value_gc_release 同模式）：字符串是
-   索引叶子，不在堆链上，只靠 RC 释放。类对象若活到 GcShutdown（P4 异常类
-   单例由注册表持永久引用），没有 release 回调的话 name 串永远到不了
-   rc==0 → LeakSanitizer Direct leak。普通用户类单例在模块退出时经 RC
-   先释放（走 class_destroy），这条回调对它们是纯加法。 */
+/* Release name string on GC shutdown (indexed leaf strings are not on the GC heap chain). */
 void class_gc_release(void* p) {
     PyAdamasClass* c = (PyAdamasClass*)p;
     if (c->name) pa_gc_unref_child(c->name);
@@ -731,7 +700,7 @@ void* pa_class_new(int64_t cid, int64_t ctor, int64_t* vtable, PyAdamasStr* name
     c->cid = cid;
     c->ctor = ctor;
     c->vtable = vtable;
-    c->name = name;  /* 接管调用方的引用 */
+    c->name = name;  /* takes caller ref */
     return c;
 }
 
@@ -751,14 +720,11 @@ void* pa_class_method(void* cls, int64_t slot) {
     return (void*)(uintptr_t)c->vtable[slot];
 }
 
-/* ── cid → 类名表（0.954）────────────────────────────────────────
-   @classmethod 的 cls 有两种运行期表示：
- - 静态直调路径传**类 id**（小整数，见 cpp-final:src/lower/method/method.cpp）；
-   - 动态分派路径传**类对象指针**（emit_dynamic_method）。
-   继承调用时方法体只有声明类一份，cls.__name__ 必须用运行期真正的类 →
-   pa_class_name_any 按值的形态分派（>=64KB 视为堆指针，否则按 cid 查表）。
-   指针路径等价旧 ClassName；cid 路径查登记表（调用点用 ClassRegName 登记）。
-   表项名字 +1 引用，pa_gc_shutdown 统一释放。 */
+/* Mapping from class id (cid) to class name.
+   @classmethod receivers arrive as either a small integer cid (direct static
+   calls) or a heap class-object pointer (dynamic dispatch). Values >= 64KB
+   are treated as heap pointers; smaller values index g_cid_names. Entries hold
+   an owning reference released by pa_gc_shutdown. */
 static PyAdamasStr** g_cid_names = NULL;
 static int64_t g_cid_names_cap = 0;
 
@@ -819,14 +785,14 @@ void pa_class_names_shutdown(void) {
 PyAdamasStr* pa_class_name(void* cls) {
     PyAdamasClass* c = as_class(cls);
     if (!c || !c->name) return pa_str_none();
-    /* 跨模块类对象存的是限定名，__name__ 只取最后一段。 */
+    /* __name__ returns the last segment of the qualified name. */
     const char* p = c->name->data;
     const char* dot = NULL;
     for (const char* q = p; *q; ++q)
         if (*q == '.') dot = q;
     const char* start = dot ? dot + 1 : p;
     int64_t len = dot ? c->name->len - (int64_t)(start - p) : c->name->len;
-    /* 总是返回新字符串：调用方按临时堆值管理。 */
+    /* Always returns a new owned string. */
     return str_new(start, len);
 }
 
@@ -834,15 +800,12 @@ PyAdamasStr* pa_class_repr(void* cls) {
     PyAdamasClass* c = as_class(cls);
     const char* name = c && c->name ? c->name->data : "?";
     int64_t n = c && c->name ? c->name->len : 1;
-    /* 类对象存的是限定名；repr 与 __name__ 一样只显示最后一段。
-       P4（lang_gaps）例外：自定义异常类按 CPython 显示完整限定名
-       （<class '__main__.MyErr'>）。判据是裸名在异常注册表里——异常类
-       对象只在门控开时存在，普通用户类的 repr 口径一字不变。 */
+    /* repr shows short name, except custom exception classes show full qualified name. */
     const char* start = name;
     for (int64_t i = 0; i < n; ++i)
         if (name[i] == '.') start = name + i + 1;
     if (start != name && (pa_exc_is_registered(name) || pa_exc_is_registered(start)))
-        start = name;   /* 完整限定名 */
+        start = name;   /* full qualified name */
     n -= (int64_t)(start - name);
     const char* pre = "<class '";
     const char* post = "'>";
@@ -858,23 +821,20 @@ PyAdamasStr* pa_class_repr(void* cls) {
 int64_t pa_isinstance_class(void* obj, void* cls) {
     PyAdamasClass* c = as_class(cls);
     if (!c) {
-        /* type(x) 之类返回的字符串：按类名比较。 */
+        /* Compare class name string (e.g. from type(x)). */
         if (pa_is_str(cls)) {
             PyAdamasStr* s = (PyAdamasStr*)cls;
             return pa_is_named_class(obj, s);
         }
         return 0;
     }
-    /* 类编号只在模块内唯一；类对象存的是限定名，统一按限定名比较，
-       避免导入模块的对象 MRO 里出现同号的别的类。 */
+    /* Match by qualified name because cids are module-local. */
     if (c->name) return pa_is_named_class(obj, c->name);
     if (c->cid >= 0) return pa_isinstance(obj, c->cid);
     return 0;
 }
 
-/* super()：从实例的动态 MRO 里找 after 类之后的第一个「自己声明了
-   该槽」的类，返回它的实现。没有就按 AttributeError 抛。
-   类编号只在模块内唯一，跨模块 super 必须按限定名定位 after 类。 */
+/* super(): locate first class after `after` in MRO that declares the slot; match by qualname. */
 void* pa_super_lookup(void* obj, PyAdamasStr* after_qualname, int64_t slot,
                       PyAdamasStr* name) {
     const int64_t* vt = inst_vtable(obj);
@@ -920,10 +880,7 @@ int64_t pa_is_exc(void* obj, PyAdamasStr* type) {
     if (!obj || !type) return 0;
     PyAdamasRc* h = (PyAdamasRc*)obj - 1;
     if (!rc_index_has(h)) return 0;
-    /* P4（lang_gaps）：富异常实例（vtable 对象）也按异常类名判父子。
-       自定义异常类在 pa_exc_register 里登记的是裸类名，MRO 元数据存的是
-       限定名——取最后一段再走 exc_is_a。门控关时异常类当值不存在，
-       isinstance(x, ValueError) 的第二参是 0，到不了这条新分支。 */
+    /* Match rich exception instances by short class name via exc_is_a when language-gaps gate is active. */
     if (h->kind == PYADAMAS_RC_INSTANCE) {
         const int64_t* vt = *(const int64_t**)obj;
         if (!vt) return 0;
@@ -967,7 +924,7 @@ int64_t pa_is_dict(void* obj) {
     return h->kind == PYADAMAS_RC_DICT ? 1 : 0;
 }
 
-/* unknown 值上的字符串/复数模式：先按 RC 注册表确认载荷类型，再比较。 */
+/* Check unknown word for str/complex after verifying payload kind in RC registry. */
 int64_t pa_str_eq_unknown(void* obj, PyAdamasStr* s) {
     if (!obj || !s) return 0;
     PyAdamasRc* h = (PyAdamasRc*)obj - 1;
@@ -993,15 +950,11 @@ int64_t pa_is_str(void* obj) {
     return h->kind == PYADAMAS_RC_STR ? 1 : 0;
 }
 
-/* ── 动态属性 ─────────────────────────────────────────────────
-   带动态属性的类在实例末尾留一个字，指向 dict[str, unknown]；偏移由
-   vtable 元数据第 6 个字给出（0 = 没有槽）。槽在第一次 setattr 时
-   惰性分配，不用动态属性的类一个字节都不多花。 */
+/* Dynamic attributes: optional dict[str, unknown] slot at meta[6] (vt[-5]), lazily allocated on setattr. */
 static void** attr_slot(void* obj) {
     const int64_t* vt = inst_vtable(obj);
     if (!vt) return NULL;
-    // 元数据第 6 字（dict_off）：0.694 起是 **10** 字元数据块（vt[-10..-1]；
-    // 第 8 字是类 id、第 9/10 字是 dtor/gcrel），所以 dict_off 在 vt[-5]。
+    // 10-word metadata block sits at vt[-10..-1]; dict_off (word 6) is at vt[-5].
     int64_t off = vt[-5];
     if (off <= 0) return NULL;
     return (void**)((char*)obj + off);
@@ -1024,16 +977,13 @@ int64_t pa_attr_get(void* obj, PyAdamasStr* name, int64_t dflt) {
     return pa_dict_get_or(d, (int64_t)(uintptr_t)name, dflt);
 }
 
-/* vars() 合并用：返回实例的动态属性表（借用，可能 NULL）。 */
+/* Borrowed dynamic attribute dict for vars() (may be NULL). */
 PyAdamasDict* pa_attr_dict_view(void* obj) {
     return attr_dict(obj);
 }
 
-/* for x in unknown / list(unknown)：按运行期种类物化成 list[unknown]。
-   list/tuple 原样 +1 返回（零拷贝）；str 拆码点；dict/set 取键。
-   返回的列表带一份引用（调用方 push_temp 接管）。bytes 与 str 同形
-   （无运行期标签），按 str 口径拆——文档化边界。
-   放在 rt_class.c（与动态属性同族），不动 rt_any.c（P3 并行在改）。 */
+/* Materialize unknown iterable into an owned list[unknown] (zero-copy +1 for list/tuple,
+   code points for str, keys for dict/set). Bytes share str representation. */
 PyAdamasList* pa_any_iter_list(int64_t v) {
     if (!pa_unknown_is_heap(v)) {
         if (v == 0) pa_raise_c("TypeError", "'NoneType' object is not iterable");
@@ -1050,7 +1000,7 @@ PyAdamasList* pa_any_iter_list(int64_t v) {
             return pa_dict_keys((PyAdamasDict*)(uintptr_t)v);
         case PYADAMAS_RC_OBJ_GEN:
             return pa_builtin_iter_list((void*)(uintptr_t)v);
-        /* 动态 JSON 的 null/bool 盒：消息和 CPython 的不可迭代类型一致。 */
+        /* Dynamic JSON null/bool boxes are not iterable. */
         case PYADAMAS_RC_JSONNULL:
             pa_raise_c("TypeError", "'NoneType' object is not iterable");
             return NULL;
@@ -1067,14 +1017,8 @@ PyAdamasList* pa_any_iter_list(int64_t v) {
 }
 
 
-/* unknown 值上的下标（读）：静态类型推不出容器种类时，**不能**按机器
-   语义把 8 字节当容器指针解引用（int 被当成列表指针 → 段错误或垃圾）。
-   探针确认是堆对象时按头上 kind 分派：list/tuple 取元素、dict 取值、str 取
-   码点；堆上的非容器（实例、range…）抛 TypeError。探针说不是堆时按下面的
-   注释处理（小整数/None 抛 TypeError，标量元组沿用机器语义）。
-   返回值是**拥有引用**（元素先 inc，str 返回新串），与降级层「unknown 结果
-   进临时栈」的约定一致。bytes 与 str 同形（无运行期标签），按 str 口径取
-   码点——与 pa_any_iter_list 的文档化边界同一口径。 */
+/* Dynamic subscript load: probe heap kind (list/tuple/dict/str), return owned ref.
+   Words < 65536 raise TypeError; untracked scalar tuples fall back to raw list layout. */
 int64_t pa_any_index(int64_t v, int64_t i) {
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
@@ -1082,9 +1026,7 @@ int64_t pa_any_index(int64_t v, int64_t i) {
             case PYADAMAS_RC_LIST: {
                 PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
                 int64_t e = pa_list_get(l, i);
-                /* 0.903（A1）：list[float] 的元素是裸 double 位模式，进入
-                   unknown 域必须装箱成 CPYFLOAT —— unknown 域的 float 约定
-                   就是盒（否则 print/str/算术会把它当 int）。 */
+                /* Box unboxed doubles from list[float] into CPYFLOAT when crossing into unknown domain. */
                 if (l->elem_kind == 4) {
                     double d;
                     memcpy(&d, &e, sizeof d);
@@ -1120,14 +1062,8 @@ int64_t pa_any_index(int64_t v, int64_t i) {
                 return 0;
         }
     }
-    /* 探针说不是堆对象：可能是 int/None/bool，也可能是**没进 RC 索引的
-       标量元组**（kind-0 元组 rc_alloc_untracked：不进索引/堆链，探针看不见
-       它 —— pa_any_iter_list 有同一个文档化边界）。两者在运行期分不开，所以
-       下面沿用改动前的机器语义（按 PyAdamasList 布局取元素）：标量元组因此
-       保持正确。唯一能安全排除的是**小整数**：malloc 不会返回 64KB 以下的
-       地址（与 pa_unknown_is_heap 同一口径），所以 v < 65536 一定是 None/
-       int/bool，直接抛 TypeError。大整数上的下标仍是已知缺口（要彻底修需要
- P2 类型标签，见 docs/frontend-fixes.md）。 */
+    /* Non-heap probe: words < 65536 are int/None/bool (TypeError); larger words may be
+       untracked kind-0 scalar tuples and fall back to PyAdamasList layout. */
     if (v == 0) pa_raise_c("TypeError", "'NoneType' object is not subscriptable");
     if (v < 65536) pa_raise_c("TypeError", "'int' object is not subscriptable");
     int64_t e = pa_list_get((PyAdamasList*)(uintptr_t)v, i);
@@ -1136,23 +1072,7 @@ int64_t pa_any_index(int64_t v, int64_t i) {
 }
 
 
-/* unknown 值上的 len（0.951 补）：与 pa_any_index 同一探针 + kind 分派。
-
-   背景：`IrOp::Len` 的 codegen 原来是**无条件**两条指令（`movq a; movq (%rax)`），
-   即直接按 PyAdamasList 布局读 +0 的 len 字段，不做任何类型判定。于是
-
-       def h(x): return len(x)
-       print(h([1,2])); print(h(7))    # 多态 -> 形参退化成 unknown
-
-   在第二个调用点把整数 7 当指针解引用（ASan: SEGV on address 0x7），
-   **进程直接段错误**（不可捕获、无 traceback）。0.476/0.558/0.924/0.951
-   四个自包含构建全部复现，是长期存在的既有缺陷。
-
-   同族的 `x[0]` / `x + 1` 早已走 `pa_any_index` / 算术探针并正确抛 TypeError，
-   只有 Len 这一条漏了。本函数补齐它，codegen 侧对 unknown 操作数改走这里。
-
-   int/None/bool 直接抛 TypeError（CPython: object of type 'int' has no len()）。
-   小整数用 65536 阈值排除（malloc 不返回 64KB 以下地址，与 pa_any_index 同口径）。 */
+/* Dynamic len(unknown): probe heap kind (list/tuple/dict/str/range); words < 65536 raise TypeError. */
 int64_t pa_any_len(int64_t v) {
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
@@ -1160,14 +1080,10 @@ int64_t pa_any_len(int64_t v) {
             case PYADAMAS_RC_LIST:
                 return ((PyAdamasList*)(uintptr_t)v)->len;
             case PYADAMAS_RC_DICT:
-                /* PyAdamasDict.len 也在偏移 0（见 rt_internal.h），直接读。 */
+                /* PyAdamasDict.len is also at offset 0. */
                 return ((PyAdamasDict*)(uintptr_t)v)->len;
             case PYADAMAS_RC_STR:
-                /* 用 +0 的 pub（码点数），**不是** pa_len_bytes（+8 字节数）。
-                   rt_internal.h:244 写明「pub +0 是码点数」，静态路径 IrOp::Len
-                   读的也正是 +0；这里用字节数会让同一对象两个答案（'中文' 3 码点
-                   报 6）。pa_any_index 的 str 分支用 pa_str_char_at 是按码点的，
-                   是对的。 */
+                /* Use pub (+0, code-point count), not byte length (+8), matching static IrOp::Len. */
                 return ((PyAdamasStr*)(uintptr_t)v)->pub;
             case PYADAMAS_RC_RANGE:
                 return pa_range_len((PyAdamasRange*)(uintptr_t)v);
@@ -1181,8 +1097,7 @@ int64_t pa_any_len(int64_t v) {
                 pa_raise_c("TypeError", "object of type 'int' has no len()");
                 return 0;
             default:
-                /* deque / buffer / 类实例等：要么有 __len__ 走 dunder，要么抛错。
-                   这里保守抛 TypeError，宁可报错也不静默读错偏移。 */
+                /* Reject other heap kinds without a direct length contract. */
                 pa_raise_c("TypeError", "object has no len()");
                 return 0;
         }
@@ -1192,23 +1107,20 @@ int64_t pa_any_len(int64_t v) {
     return ((PyAdamasList*)(uintptr_t)v)->len;
 }
 
-/* unknown 值上的 `in`（容器静态类型推不出来时，例如 json.parse 的结果、
-   subprocess 输出）。与 pa_any_len/pa_any_index 同一探针口径：先判堆，再按
-   头上 kind 分派。语义按 CPython：str 只收 str needle、dict/set 按键、
-   list/tuple 按值、range 收整数；其它种类抛 TypeError（不静默返回 False）。 */
+/* Dynamic `in` check matching CPython semantics (str needle for str, keys for dict/set,
+   values for list/tuple, ints for range); other types raise TypeError. */
 int64_t pa_any_contains(int64_t hay, int64_t needle) {
     if (pa_unknown_is_heap(hay)) {
         PyAdamasRc* h =
             (PyAdamasRc*)(uintptr_t)((uint64_t)hay - (uint64_t)PYADAMAS_RC_HDR);
         switch (h->kind) {
             case PYADAMAS_RC_LIST:
-                /* kind=3（未知）：list_value_eq 按运行期值判型比较。 */
+                /* kind 3 (unknown): compare via list_value_eq */
                 return pa_list_contains((PyAdamasList*)(uintptr_t)hay, needle, 3);
             case PYADAMAS_RC_DICT: {
                 PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)hay;
                 if (d->key_kind == 1) {
-                    /* 静态 str 键域：非 str needle 按机器字哈希会解引用错误
-                       地址；CPython 口径下不同域也不可能命中。 */
+                    /* Static str key domain: reject non-str needles instead of hashing arbitrary words. */
                     if (pa_unknown_is_heap(needle) &&
                         ((PyAdamasRc*)(uintptr_t)((uint64_t)needle -
                                                   (uint64_t)PYADAMAS_RC_HDR))->kind ==
@@ -1217,7 +1129,7 @@ int64_t pa_any_contains(int64_t hay, int64_t needle) {
                     return 0;
                 }
                 if (d->key_kind == 2 && pa_unknown_is_heap(needle)) {
-                    /* float 键域是裸 double 位模式；unknown 的 float 是盒。 */
+                    /* Float key domain stores raw double bits; unknown floats are boxed. */
                     PyAdamasRc* nh = (PyAdamasRc*)(uintptr_t)((uint64_t)needle -
                                                               (uint64_t)PYADAMAS_RC_HDR);
                     if (nh->kind == PYADAMAS_RC_CPYFLOAT) {
@@ -1227,7 +1139,7 @@ int64_t pa_any_contains(int64_t hay, int64_t needle) {
                     }
                     return 0;
                 }
-                /* 其余键域（int/unknown/raw-or-big）运行期分派本身安全。 */
+                /* Remaining key domains dispatch safely at runtime. */
                 return pa_dict_contains(d, needle);
             }
             case PYADAMAS_RC_STR:
@@ -1258,17 +1170,14 @@ int64_t pa_any_contains(int64_t hay, int64_t needle) {
                 return 0;
         }
     }
-    /* 非堆：None/整数一定不可迭代；标量元组不进 RC 索引（与 pa_any_len
-       同一文档化边界），沿用机器语义按 list 布局读。 */
+    /* Non-heap: small ints/None raise TypeError; untracked scalar tuples fall back to list layout. */
     if (hay == 0) pa_raise_c("TypeError", "argument of type 'NoneType' is not iterable");
     if (hay < 65536) pa_raise_c("TypeError", "argument of type 'int' is not iterable");
     return pa_list_contains((PyAdamasList*)(uintptr_t)hay, needle, 3);
 }
 
-/* unknown 值上的下标写/删（0.516）：与 pa_any_index 同一分派结构 —— 先探针
-   判堆，再按头上 kind 分派 list/dict，其它堆对象抛 TypeError。tuple 与 list
-   在运行期同形（都是 RC_LIST），所以 tuple 的 TypeError 由**调用点按静态类型**
- 发射（lower/import_stdlib.cpp），这里只兜 unknown 的底。 */
+/* Dynamic subscript store/delete: probe heap kind (list/dict); tuple rejection is emitted
+   statically where known because tuple and list share RC_LIST. */
 int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
@@ -1279,24 +1188,13 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
                 if (i < 0) i += l->len;
                 if (i < 0 || i >= l->len)
                     pa_raise_c("IndexError", "list assignment index out of range");
-                /* 0.951：**全 float 列表（elem_kind 4）必须保持 kind 4**。
-
-                   这种列表的元素是**裸 double 位模式**（不是堆指针）。原来无条件
-                   走 pa_list_set(val, probe)，int 值会让 kind 从 4 降级到 2，
-                   但**已有元素仍是裸 double** —— 之后按 mixed 口径读/销毁会把
-                   它们当指针。实测：`probe([1.5, 2.5], 9)` 打出
-                   `[9, 4612811918334230528]`（2.5 的位模式被当 int 打印）。
-
-                   修法：kind 4 时把新值转成 double 存原始位模式，kind 不变。
-                   非数值新值直接抛 TypeError —— 静态 list[float] 本来也装不下，
-                   而混进非数值会让上面那个不一致重新出现。 */
+                /* Preserve elem_kind 4 (unboxed doubles) on store: convert numeric values to raw double bits
+                   and reject non-numerics with TypeError so existing doubles are never mixed with heap pointers. */
                 if (l->elem_kind == 4) {
-                    double d = pa_any_to_f64(val);   /* 非数值在这里抛 TypeError */
+                    double d = pa_any_to_f64(val);   /* raises TypeError for non-numeric */
                     int64_t bits;
                     memcpy(&bits, &d, sizeof bits);
-                    /* heap=4："非堆 double"。必须传 4 而不是 0 —— pa_list_store_kind
-                       用 (kind != heap) 判冲突，传 0 会把 kind 4 降级成 2，已有元素
-                       的裸 double 就被当指针了（正是要修的那个形态）。 */
+                    /* Pass heap=4 (not 0) so pa_list_store_kind does not widen kind 4 to mixed kind 2. */
                     pa_list_set(l, i, bits, 4);
                     return 0;
                 }
@@ -1305,18 +1203,8 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
             }
             case PYADAMAS_RC_DICT: {
                 PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)v;
-                /* 0.951：**先判键/值种类**，再写入。
-
-                   PyAdamas 的 dict 是静态类型的容器（`dict[str,int]` 的 key_kind
-                   在创建时就定死），而 pa_dict_set 会**按该种类解释**传入的
-                   键的机器字：key_kind==1 时直接 `((PyAdamasStr*)key)->chash`。
-                   于是 `dict[str,int]` 上写 int 键 = 解引用地址 0 —— 实测
-                   `def h(x): x[0] = 42` 传 `{'k': 1}` 确定性 SEGV（ASan：
-                   dict_hash_key_inline / rt_dict.c:247）。
-
-                   种类不匹配就抛 TypeError（静态类型本来就装不下），不尝试
-                   运行期转换 —— dict 的种类是编译期契约，改判会让既有代码
-                   的读写口径不一致。 */
+                /* Validate key/value kinds against static dict key_kind/val_own before mutating;
+                   mismatch raises TypeError instead of dereferencing wrong-kind words. */
                 int kh = pa_unknown_is_heap(k) ? 1 : 0;
                 int kk = (int)d->key_kind;
                 int64_t kbox = 0;
@@ -1331,8 +1219,7 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
                     if (kh)
                         pa_raise_c("TypeError", "dict keys have the wrong type");
                 }
-                /* 值同理：val_own==0 表示值域是非堆标量，写进堆值会让销毁路径
-                   漏 dec（泄漏）且读出来是垃圾。 */
+                /* Reject heap values in scalar val_own==0 dicts (and vice versa). */
                 if (d->val_own == 0 && pa_unknown_is_heap(val))
                     pa_raise_c("TypeError", "dict values have the wrong type");
                 pa_dict_set(d, k, val);
@@ -1358,7 +1245,7 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
     if (v == 0)
         pa_raise_c("TypeError", "'NoneType' object does not support item assignment");
     if (v < 65536) pa_raise_c("TypeError", "'int' object does not support item assignment");
-    /* 探针看不见的标量元组（kind-0 untracked）：按 tuple 口径抛。 */
+    /* Untracked scalar tuple: raise tuple TypeError. */
     pa_raise_c("TypeError", "'tuple' object does not support item assignment");
     return 0;
 }
@@ -1379,7 +1266,7 @@ int64_t pa_any_delindex(int64_t v, int64_t k) {
             case PYADAMAS_RC_DICT: {
                 PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)v;
                 if (!pa_dict_contains(d, k)) {
-                    /* CPython 的 KeyError 消息是键的 repr（`KeyError: 'zz'`）。 */
+                    /* KeyError message uses key repr (CPython semantics). */
                     PyAdamasStr* rs = pa_repr_any(k);
                     pa_raise_c("KeyError", rs ? rs->data : "key not found");
                 }
@@ -1408,11 +1295,8 @@ int64_t pa_any_delindex(int64_t v, int64_t k) {
     pa_raise_c("TypeError", "'tuple' object doesn't support item deletion");
     return 0;
 }
-/* P2（0.340，PYADAMAS_TYPE_TAGS）：带 tag 的迭代物化。tag 有精确信息时
-   免探针（关键收益：**未被 RC 索引跟踪的标量元组**也能迭代 —— 旧的
-   pa_any_iter_list 靠探针判堆，标量元组探针落空后报 'int' not iterable）。
-   tag 6/7（None/bool）与非堆标签按 CPython 口径报 TypeError；UNK 回退
-   旧探针路径。 */
+/* Tagged iteration helper: precise tags avoid RC-index probing (including untracked scalar tuples).
+   Falls back to pa_any_iter_list when tag is UNK. */
 PyAdamasList* pa_any_iter_list_t(int64_t v, int64_t tag) {
     switch (tag) {
         case PA_TAG_TUPLE: {
@@ -1448,7 +1332,7 @@ PyAdamasList* pa_any_iter_list_t(int64_t v, int64_t tag) {
         case PA_TAG_UNK:
             return pa_any_iter_list(v);
         default:
-            /* INT / BOOL / FRAW / FBOX / CLASS / BIG：不可迭代 */
+            /* non-iterable scalar/class/big tags */
             if (tag == PA_TAG_BOOL)
                 pa_raise_c("TypeError", "'bool' object is not iterable");
             else if (tag == PA_TAG_INT)
@@ -1461,9 +1345,7 @@ PyAdamasList* pa_any_iter_list_t(int64_t v, int64_t tag) {
     }
 }
 
-/* P2：unknown dict 的 (key, value) 对物化（pprint 递归取键值用）。
-   未知值不支持方法调用（.items() 在 unknown 上被 codegen 拒绝），所以
-   由运行时按类型码取表。只有 dict 可以；set 用迭代（键即元素）。 */
+/* Materialize unknown dict into (key, value) pairs (for dynamic pprint). */
 PyAdamasList* pa_any_dict_items(int64_t v, int64_t tag) {
     PyAdamasDict* d = NULL;
     if (tag == PA_TAG_HEAP) {
@@ -1475,7 +1357,7 @@ PyAdamasList* pa_any_dict_items(int64_t v, int64_t tag) {
             if (h->kind == PYADAMAS_RC_DICT) d = (PyAdamasDict*)(uintptr_t)v;
         }
     } else if (tag >= PA_TAG_FBOX && tag <= PA_TAG_STR) {
-        /* FBOX/STR 不可能是 dict；其它精确堆子类也不是 dict。 */
+        /* FBOX/STR and other non-dict heap tags cannot be dicts. */
     }
     if (!d) {
         pa_raise_c("TypeError", "object is not a dict");

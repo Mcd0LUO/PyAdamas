@@ -1,19 +1,18 @@
-"""uuid 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""RFC 4122 UUIDs: UUID / uuid1 / uuid3 / uuid4 / uuid5 / NAMESPACE_* / getnode.
 
-覆盖 UUID / uuid1 / uuid3 / uuid4 / uuid5 / NAMESPACE_* / getnode：
-- uuid4() 用 os.urandom(16) 生成 RFC 4122 version 4 的随机 UUID，并设置
-  version/variant 位；
-- uuid1() 用 time.time_ns 的 100ns 时间戳与随机 clock_seq/node 生成
-  version 1 UUID（node 取 getnode 的缓存随机多播节点）；
-- uuid3/uuid5 按 CPython 口径基于命名空间 UUID 的 bytes + name UTF-8 做
-  MD5/SHA-1；
-- UUID() 支持 hex 字符串（带连字符/花括号/urn:uuid: 前缀）、bytes、
-  bytes_le、fields 与（64 位范围内的）int 构造，提供 hex/bytes/bytes_le/
-  fields/version/variant/urn/time/clock_seq/node 等常用属性。
+- uuid4() builds an RFC 4122 version 4 UUID from os.urandom(16) and sets the
+  version/variant bits;
+- uuid1() builds a version 1 UUID from the 100ns time.time_ns timestamp plus a
+  random clock_seq and a node (the cached random multicast node from getnode);
+- uuid3/uuid5 hash the namespace UUID bytes plus the UTF-8 name with MD5/SHA-1 as
+  in CPython;
+- UUID() accepts a hex string (with hyphens, braces or the urn:uuid: prefix),
+  bytes, bytes_le, fields, or a (64-bit) int, and exposes hex/bytes/bytes_le/
+  fields/version/variant/urn/time/clock_seq/node.
 
-语义边界：pa 的 int 是 64 位，无法保存 CPython UUID.int 的 128 位整数，
-因此 UUID(int=...) 只支持 64 位值（高位置零），且不提供 u.int 属性；
-uuid6/uuid7/uuid8 不做。
+Semantic boundary: pa integers are 64-bit and cannot hold CPython's 128-bit
+UUID.int, so UUID(int=...) only accepts 64-bit values (the high half stays zero)
+and there is no u.int attribute; uuid6/uuid7/uuid8 are not implemented.
 """
 
 import os
@@ -267,7 +266,7 @@ _node: int = -1
 
 
 def getnode() -> int:
-    """返回 48 位节点号；无网卡读取原语时使用缓存随机多播节点。"""
+    """Return the 48-bit node id; with no NIC-reading primitive, use a cached random multicast node."""
     global _node
     if _node < 0:
         raw = os.urandom(6)

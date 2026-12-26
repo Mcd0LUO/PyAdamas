@@ -1,8 +1,6 @@
 # Lower emits reference transfers. These passes only remove transfers with a
 # local interval proof or a must-immortal value at the exact program point.
 
-# 统计：[deleted_insts, pairs_or_mark, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
-
 # Runtime reference operations.
 RC_RT_TEMP: str = "pa_rc_temp"
 RC_RT_TEMP_UNKNOWN: str = "pa_rc_temp_unknown"
@@ -17,13 +15,12 @@ RC_ANY_RT: list[str] = [
     "pa_rc_temp", "pa_rc_temp_unknown", "pa_rc_temp_take",
 ]
 
-# safe_between_temp_and_take 的显式放行集（纯内存写；写不分配/不减引用）。
+# Pure memory writes that neither allocate nor decrement references.
 RC_SAFE_WRITE_OPS: list[str] = [
     "store.slot", "store.global", "store.extern", "field.set", "ptr.store",
     "index.set.unchecked",
 ]
 
-# optdetail::inst_is_pure 的 op 白名单（Bin/Convert 另按类型判）。
 RC_PURE_OPS: list[str] = [
     "const.int", "const.float", "const.str", "const.none", "const.big",
     "func.addr", "func.code", "mov", "load.slot", "load.global",
@@ -39,7 +36,7 @@ RC_BIN_OPS: list[str] = [
     "bin.pow", "bin.and", "bin.or", "bin.xor", "bin.shl", "bin.shr",
 ]
 
-# unknown/None/bool/int/定宽整数/float/method/ptr/dylib/Template 之外一律按堆。
+# Conservative non-heap allowlist; other types are treated as heap.
 RC_NONHEAP_TYS: list[str] = [
     "unknown", "None", "bool", "int", "i8", "i16", "i32", "u8", "u16",
     "u32", "u64", "float", "dylib", "Template",
@@ -47,18 +44,16 @@ RC_NONHEAP_TYS: list[str] = [
 RC_FIXED_INTS: list[str] = ["i8", "i16", "i32", "u8", "u16", "u32", "u64"]
 
 
-# ── 文本分析小工具 ────────────────────────────────────────────────
-# call.rt 的运行时符号名（args 形如 "pa_rc_inc(%6)"；复用 opt_bce 的同口径解析）。
 def rc_rt_name(ins: IRInst) -> str:
     return bce_rt_name(ins)
 
 
 def rc_invalidate_write(ins: IRInst, cur: list[int]) -> None:
-    # DictTryGet 经指针把借用值写进槽。若错当初始空槽，会删掉命中分支的 retain。
+    # Writeback calls may store a borrowed value into a slot; invalidate it.
     if ins.rw_slot >= 0 and ins.rw_slot < len(cur):
         cur[ins.rw_slot] = 0
     elif runtime_entry(rc_rt_name(ins)).protocol == "writeback":
-        # 文本反序列化没有槽号，宁可保留 RC。
+        # Without a slot operand from deserialized text, clear all slots conservatively.
         s: int = 0
         while s < len(cur):
             cur[s] = 0
@@ -93,7 +88,6 @@ def rc_ty_heap(t: str) -> int:
     return 1
 
 
-# optdetail::inst_is_pure 的逐条移植（text 口径：null 类型 = 无 " ; typ" 注解）。
 def rc_inst_is_pure(ins: IRInst) -> int:
     op: str = ins.op
     if ir_op_in(RC_PURE_OPS, op) == 1:
@@ -157,10 +151,7 @@ def rc_redundant_pairs_function(f: IRFunc) -> int:
     return pairs
 
 
-# ── rc_mark_elide（rc_immortal_elide 尾部调用）─────────────────
-# mark/cleanup 之间没有任何临时栈压/弹 -> 两条都是空操作（运行期 mark==temp_len 立即
-# 返回）。全函数使用计数（mark 结果可能被别块 cleanup 用）；只认同块、唯一使用者
-# 是本对 cleanup、区间内无 RcTemp/RcTempUnknown/RcTempTake 的形态。
+# Drop mark/cleanup pairs with no intervening temp stack push or pop.
 def rc_mark_elide_function(f: IRFunc) -> int:
     nv: int = ir_func_vreg_count(f)
     if nv == 0:
@@ -250,8 +241,7 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc, analyses: FunctionAnalyse
         bi += 1
     if not any_rc:
         return 0
-    # 候选槽：堆类型、非形参、非 env 槽（lower 的 env 槽类型恒 unknown，heap=0 已排除）、
-    # 不取址。
+    # Exclude params, env slots, and addressed/unsafe slots.
     cand: list[int] = []
     s: int = 0
     while s < ns:
@@ -275,7 +265,7 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc, analyses: FunctionAnalyse
             stat[reg] = 1
     cfg: FlowFacts = analyses.normal()
     succ: list[list[int]] = cfg.succ
-    # 槽 must 数据流：in = 所有前驱 out 的交集；入口块固定 cand（堆槽初始 0）。
+    # Must-immortal slot dataflow: meet is intersection across predecessors.
     bin: list[list[int]] = []
     bout: list[list[int]] = []
     b: int = 0
@@ -339,7 +329,6 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc, analyses: FunctionAnalyse
         if not changed:
             break
         rnd += 1
-    # 重写：按收敛后的块入口状态重走一遍，删掉惰性值上的 RC 调用。
     deleted: int = 0
     vinert: list[int] = []
     i = 0
@@ -394,7 +383,6 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc, analyses: FunctionAnalyse
     return deleted
 
 
-# ── pass 入口（ir_run_pass dispatch）────────────────────────────────
 # Specialize only a statically proven heap or null argument.
 def rc_unknown_specialize_function(f: IRFunc) -> int:
     nv: int = ir_func_vreg_count(f)
@@ -419,6 +407,11 @@ def rc_unknown_specialize_function(f: IRFunc) -> int:
 
 
 def opt_pass_rc_unknown_specialize(m: IRModule) -> list[int]:
+    """Specialize unknown-typed RC calls when static types prove concrete kinds.
+
+    Mutates ``m`` in place and updates ``m.stats.rc_unk``. Returns
+    ``[specialized, 0, 0, changed_funcs]``; preserves net RC balance.
+    """
     specialized: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -553,6 +546,11 @@ def rc_borrow_tuple_locals(f: IRFunc, analyses: FunctionAnalyses) -> int:
 
 
 def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
+    """Cancel redundant retain/release pairs and borrow straight-line tuple reads.
+
+    Mutates ``m`` in place and updates ``m.stats.rc_pair``. Returns
+    ``[deleted, 0, 0, changed_funcs]``; reduces runtime RC traffic.
+    """
     deleted: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -573,6 +571,11 @@ def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
 
 
 def opt_pass_rc_immortal_elide(m: IRModule) -> list[int]:
+    """Remove RC calls targeting proven-immortal values in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.rc_imm``. Returns
+    ``[deleted, 0, 0, changed_funcs]``; eliminates no-op RC calls.
+    """
     deleted: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -587,7 +590,6 @@ def opt_pass_rc_immortal_elide(m: IRModule) -> list[int]:
     return [deleted, 0, 0, changed_funcs]
 
 
-# 文本级入口（harness / plain Python 参考实现复用；一次 parse -> pass -> emit）。
 def opt_rc_redundant_pairs_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_rc_redundant_pairs(m)
@@ -600,14 +602,12 @@ def opt_rc_immortal_elide_text(text: str) -> str:
     return ir_emit_text(m)
 
 
-# 文本级入口（rc_unknown_specialize 单 pass oracle / 受控链复用）。
 def opt_rc_unknown_specialize_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_rc_unknown_specialize(m)
     return ir_emit_text(m)
 
 
-# --opt-report 摘要。
 def opt_rc_pair_report(stats: OptStats) -> str:
     return ("opt=rc_redundant_pairs deleted=" + str(stats.rc_pair[0]) +
             " pairs=" + str(stats.rc_pair[1]) + " changed_funcs=" +

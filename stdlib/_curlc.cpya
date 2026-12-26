@@ -1,8 +1,10 @@
-# libcurl C 绑定：urllib.request 的热路径（系统 libcurl，link curl）。
-# CURL 句柄/回调/缓冲增长全在 curl_glue.c 侧；Python 只传字符串与出参数组。
+# libcurl C binding: the urllib.request hot path (system libcurl, link curl).
+# The CURL handle/callbacks/buffer growth all live in curl_glue.c; Python passes
+# strings and out arrays only.
 cmodule("_curlc")
-# glue 在前、-lcurl 在后的顺序重要：Ubuntu gcc 默认 --as-needed，
-# 库在引用它的目标文件之前出现会被丢弃（undefined reference）。
+# The order matters: glue first, -lcurl afterwards. Ubuntu gcc defaults to
+# --as-needed, so a library that appears before the object referencing it gets
+# dropped (undefined reference).
 link("curl_glue.c")
 link("curl")
 

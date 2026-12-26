@@ -141,13 +141,13 @@ def win64_tasks(directory, jobs):
     py = sys.executable
     compiler = str(directory / "pyadamas.exe")
     if jobs >= 20:
-        # 实测 Win64 并发内存：fixedpoint(12) 峰值 4.4GB、win_corpus(16) 峰值 2.8GB（远低于 1GB/槽）。
-        # 24 槽下按 fixedpoint(11)+O2(6)+O0(6)+layout(1)=24 同波起步，完成后接力 ctest(6)+win_smoke(6)。
+        # Measured Win64 peak RSS: fixedpoint(12) ~4.4GB, win_corpus(16) ~2.8GB (<1GB/slot).
+        # At 24 slots, launch fixedpoint(11)+O2(6)+O0(6)+layout(1)=24 together, then ctest(6)+win_smoke(6).
         corpus_jobs = max(1, jobs // 4)
         fp_jobs = max(1, min(12, jobs - 2 * corpus_jobs - 1))
         aux_jobs = max(1, min(8, corpus_jobs))
     elif jobs >= 12:
-        # 中等预算优先平衡 O0/O2 与 fixedpoint，避免先跑短 lane 再让 fixedpoint 跑完后留空尾部。
+        # Under medium budgets, balance O0/O2 and fixedpoint to avoid leaving a long tail after short lanes finish.
         corpus_jobs = max(1, (jobs - 1) // 3)
         fp_jobs = max(1, min(6, jobs - 2 * corpus_jobs - 1))
         aux_jobs = max(1, min(4, corpus_jobs))
@@ -404,8 +404,8 @@ def lane_masks(lanes, budget):
 
 
 def win64_memory_budget(requested):
-    # Job Object 实测（15.7GB Win11）：fixedpoint(12) 峰值 4.4GB、win_corpus(16) 峰值 2.8GB，
-    # 单并发均摊约 200–370MB；按 512MB/槽并预留 3.5GB 给系统，同时封顶 24 避免 SMT 争抢。
+    # Measured via Job Object (15.7GB Win11): fixedpoint(12) ~4.4GB, win_corpus(16) ~2.8GB
+    # (~200-370MB/slot). Reserve 3.5GB for the OS, budget 512MB/slot, and cap at 24 to limit SMT contention.
     if os.name != "nt":
         return requested
     try:
@@ -614,7 +614,7 @@ def verify(args, directory, lanes):
 
 
 def verify_win64(args, directory, lanes):
-    # 原生 Windows 验收：不写 gate-merge.json，不冒充 Linux ELF 闸门。
+    # Native Windows gate: never writes gate-merge.json or substitutes for Linux ELF gates.
     sys.path.insert(0, str(ROOT / "tools"))
     import win_corpus
     import win_fastcc
@@ -683,8 +683,8 @@ def verify_win64(args, directory, lanes):
             print(f"win64 gate {('FAIL' if rc else 'ok')} {task.name}: {row['seconds']:.2f}s", flush=True)
             return task.name, row
 
-        # 按预算调度全部 lane，避免 ctest/win_smoke 的内部并发叠满 15.7GB 宿主机；
-        # 优先启动三条长路径（O2/O0/fixedpoint）与纯 Python layout，短并发 lane 在槽位释放后接力。
+        # Schedule all lanes under the shared slot budget so ctest/win_smoke do not oversubscribe the 15.7GB host.
+        # Start the three long lanes (O2/O0/fixedpoint) plus layout first; short lanes fill slots as they free up.
         priority = {"fixedpoint": 0, "O2": 1, "O0": 2, "layout": 3,
                     "test_win_corpus": 4, "ctest": 5, "win_smoke": 6}
         pending = sorted(lanes, key=lambda t: (priority.get(t.name, 99), -t.jobs))

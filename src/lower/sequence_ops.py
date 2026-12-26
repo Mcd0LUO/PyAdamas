@@ -1,20 +1,17 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 字符串追加优化与序列元素存储。
-# 顺序契约：lower_expr2.py → lower_sequence_ops.py（由 tools/selfhost_manifest.py 拼接）。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
-# 优化档位下的字符串原地追加。
-# `s = s + t`（s = 唯一所有者的 str 局部槽）整形成
-#   slot.addr s ; <t 的 load 留在原位> ; call.rt pa_str_iadd_slot(%slotaddr, %t)
-# 仅在以下指令窗口证明唯一所有权后才可复用字符串：
-#   load.slot s | load.slot t(≠s,str) 或 const.str | bin.add(str) | rc_temp |
-#   rc_temp_take | load.slot s | store.slot s | rc_dec(旧值)，
-# 且两处 load.slot s 的 vreg 各只用一次。改写：i 行改 slot.addr（复用其 dst；
-# 未设 ty → 类型注释留空）、i+2 改 call.rt（dst 清 -1）、删 i+3..i+7；
-# i+1（t 的 load）必须留原位（连删会让实参未定义）。vreg 编号
-# 不变（bin 结果成幽灵 vreg，vreg_ty 同样不缩）。全局版本（load/store.
-# global 窗口）尚未移植：当前语料 42 例 -O2 lowering 差中 0 例命中，属负结论。
+# In-place string append at optimized levels.
+# Rewrites `s = s + t` (s = uniquely owned str local slot) into
+#   slot.addr s ; <keep load of t in place> ; call.rt pa_str_iadd_slot(%slotaddr, %t)
+# Only when the instruction window proves unique ownership:
+#   load.slot s | load.slot t(!=s,str) or const.str | bin.add(str) | rc_temp |
+#   rc_temp_take | load.slot s | store.slot s | rc_dec(old),
+# and each of the two load.slot s vregs is used once. Rewrite: line i becomes slot.addr
+# (reuse its dst; leave type comment empty if unset), i+2 becomes call.rt (dst = -1),
+# delete i+3..i+7; i+1 (load of t) must stay in place so its operand stays defined.
+# vreg numbering is unchanged (bin result becomes a ghost vreg; vreg_ty is not shrunk).
+# The global-slot version (load/store.global window) is not ported: 0 hits in 42 -O2 diffs.
 
 def rec_count_use(f: IrFn, v: int) -> int:
     count: int = 0
@@ -25,12 +22,11 @@ def rec_count_use(f: IrFn, v: int) -> int:
                     count += 1
     return count
 
-# ── M2：-O2 lowering 的「序列元素装载免边界检查」小助手 ──
-# 通用判据：
-# opt_level>=1 且（物化后的）序列是 list/tuple 时元素装载发 index.get.unchecked。
-# 这里按 pa 的「原始类型 + 物化后类型文本」两个入参判定：str/bytes 物化成 list 后
-# 同样命中（在转换后改写 seq_ty）；dict/set/range 物化成 list 但不
-# 走下标装载，按原始类型排除。
+# Helpers for bounds-check-free sequence element loads under -O2 lowering.
+# Criterion: with opt_level >= 1, a (materialized) list/tuple element load emits
+# index.get.unchecked. Decided from original and materialized type text: str/bytes
+# materialized to list also qualify (seq_ty rewritten after conversion); dict/set/range
+# materialize to list but do not use indexed loads, so exclude them by original type.
 def opt_seq_unchk(m: IrMod, orig_ty: str, conv_ty: str) -> int:
     if m.options.level < 1 or not conv_ty.startswith("list["):
         return 0
@@ -44,8 +40,8 @@ def e_index_get_opt(m: IrMod, f: IrFn, base: int, idx: int, ty: str, unchk: int)
     return e_index_get(m, f, base, idx, ty)
 
 
-# bytes / bytes.decode / str.encode 参数绑定：先在源码顺序对每个实参恰好求值一次，
-# 再按形参名归位并做绑定/类型校验（与 CPython 一样，副作用先于参数绑定错误发生）。
+# bytes / bytes.decode / str.encode argument binding: evaluate each argument once in
+# source order, then place by parameter name and validate (side effects precede binding errors).
 def codec_raise_type_si(m: IrMod, f: IrFn, si: int) -> int:
     tv: int = e_const_str(m, f, intern_str(m, "TypeError"))
     mv: int = e_const_str(m, f, si)
@@ -103,8 +99,8 @@ def codec_kw_param_index(kind: int, kname: str) -> int:
 
 
 def codec_bind_call(m: IrMod, f: IrFn, env: Env, n: Node, kind: int) -> list[int]:
-    # 返回 [v0, v1, v2, tc0, tc1, tc2, bind_err_si]；bytes 的槽 0/1/2 为 source/encoding/errors，
-    # decode/encode 的槽 0/1 为 encoding/errors（槽 2 未用）。tc == -1 表示未传。
+    # Returns [v0, v1, v2, tc0, tc1, tc2, bind_err_si]; bytes slots 0/1/2 are source/encoding/errors,
+    # decode/encode slots 0/1 are encoding/errors (slot 2 unused). tc == -1 means not passed.
     fname: str = "decode"
     if kind == 1:
         fname = "encode"
@@ -172,7 +168,8 @@ def codec_bind_call(m: IrMod, f: IrFn, env: Env, n: Node, kind: int) -> list[int
 
 
 def codec_opt_str_arg(m: IrMod, f: IrFn, v: int, tc: int, which: int, fn_kind: int) -> int:
-    # 省略返回 NULL（const.int 0）；静态 str 直传；其余交给运行期校验（非 str 抛 TypeError）。
+    # Omitted returns NULL (const.int 0); static str passes through; others go to the runtime
+    # check (raises TypeError for non-str).
     if tc < 0:
         return e_const_int(m, f, 0)
     if tc == 1:
@@ -188,7 +185,7 @@ def codec_opt_str_arg(m: IrMod, f: IrFn, v: int, tc: int, which: int, fn_kind: i
 def gen_bytes_decode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     if len(maybe_grp(n, "args:")) == 0 and call_has_keywords(n) == 0:
-        # 无参快路径保持旧版canonical IR（pa_bytes_decode 内部已改为严格 UTF-8 解码）。
+        # Fast path without args keeps the legacy canonical IR (pa_bytes_decode now does strict UTF-8).
         rv0: int = e_call_rt(m, f, "pa_bytes_decode", IR_STR, [recv])
         rc_temp_push_borrowed(m, f, rv0)
         return rv0
@@ -219,7 +216,8 @@ def gen_str_encode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 
 def codec_pure_const_seq(n: Node) -> bool:
-    # 纯常量 list/tuple 字面量重复物化无可观察副作用；保留旧版canonical IR 以通过 asm 契约。
+    # Re-materializing a pure constant list/tuple literal has no observable side effects; keep the
+    # legacy canonical IR to preserve the asm contract.
     if n.kind != "SEQ" or (n.head != "List" and n.head != "Tuple"):
         return False
     i: int = 0
@@ -354,16 +352,16 @@ def str_iadd_refine_fn(f: IrFn) -> None:
             i += 1
         bi += 1
 
-# ── T-COV B15：容器元素种类 / 切片类型 / 动态元素写入 ────────────────
-# lower 的 list_kind/store_list_elem/heap_arg 同口径的辅助表。pa 此前
-# 的 append/下标写只认「容器元素类型已知且与值同型」；B15 容器族里大量
-# list[unknown]（裸 list 注解/混合字面量）写入需要按容器种类分派 pa_list_prep。
+# Container element kinds, slice types, and dynamic element writes.
+# Helper tables matching lower list_kind/store_list_elem/heap_arg. Previously append/index
+# writes only accepted known matching element types; list[unknown] writes (bare list
+# annotations or mixed literals) must dispatch pa_list_prep by container kind.
 def tuple_dynamic_get(m: IrMod, f: IrFn, seq: int, index: int, ty: str) -> int:
     et: str = m.semantic.types.tuple_variadic_element(ty)
     if et != "" and et != "unknown":
         return e_index_get(m, f, seq, index, et)
     if m.policy.dynamic_values:
-        # 位置由运行时决定；按位置编码裸浮点、布尔和 None，其余沿用机器字。
+        # Positions are runtime-determined; encode raw float/bool/None per position, others stay machine words.
         tags: str = ""
         for item in m.semantic.types.tuple_elements(ty):
             if item == IR_FLOAT:
@@ -397,7 +395,7 @@ def tuple_iteration_source(m: IrMod, f: IrFn, seq: int, ty: str, et: str) -> int
 
 
 def unpack_source(m: IrMod, f: IrFn, v: int, ty: str, count: int) -> int:
-    # 先检查长度，再写任何目标。固定元组已知匹配时不增加运行期工作。
+    # Check length before writing any target. Fixed tuples known to match add no runtime work.
     if not m.policy.dynamic_values:
         return v
     if ty_is_tuple_ty(ty) == 1 and ty.find("...") < 0 and len(m.semantic.types.tuple_elements(ty)) == count:
@@ -419,7 +417,7 @@ def unpack_source(m: IrMod, f: IrFn, v: int, ty: str, count: int) -> int:
 
 
 def tuple_slice_ty(scope_ctx: PyImportContext, ty: str) -> str:
-    # 静态 tuple 切片的结果类型：变长 tuple[E, ...]。
+    # Result type of a static tuple slice: variadic tuple[E, ...].
     ets: list[str] = scope_ctx.semantic.types.tuple_elements(ty)
     e0: str = ""
     i: int = 0
@@ -439,7 +437,7 @@ def tuple_slice_ty(scope_ctx: PyImportContext, ty: str) -> str:
 
 
 def nonlist_slice_ty(scope_ctx: PyImportContext, bt: str) -> str:
-    # 非 str/list 的切片结果类型：bytes → bytes；同构 tuple → tuple[E, ...]。
+    # Slice result type for non-str/list bases: bytes -> bytes; homogeneous tuple -> tuple[E, ...].
     if bt == "bytes":
         return "bytes"
     if ty_is_tuple_ty(bt) == 1:
@@ -449,14 +447,14 @@ def nonlist_slice_ty(scope_ctx: PyImportContext, bt: str) -> str:
 
 
 def write_kind_of(imports_ctx: PyImportContext, ty: str) -> int:
-    # 写入点的值种类：0 非堆标量 / 1 堆 / 2 unknown / 4 float。
+    # Write-site value kind: 0 non-heap scalar / 1 heap / 2 unknown / 4 float.
     if ty == IR_FLOAT:
         return 4
     return own_kind_of(imports_ctx, ty)
 
 
 def heap_arg_of(imports_ctx: PyImportContext, ty: str) -> int:
-    # ListAppend/ListPrep 的 heap 实参：0 / 1 / 2 / 4。
+    # Heap argument for ListAppend/ListPrep: 0 / 1 / 2 / 4.
     if ty in ("", "unknown"):
         return 2
     if ty == IR_FLOAT:
@@ -467,7 +465,7 @@ def heap_arg_of(imports_ctx: PyImportContext, ty: str) -> int:
 
 
 def seq_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
-    # list_kind：0 非堆 / 1 堆 / 2 unknown 或混合 / 3 未定（洞）/ 4 全 float。
+    # list_kind: 0 non-heap / 1 heap / 2 unknown or mixed / 3 undecided (hole) / 4 all float.
     if not ty.startswith("list["):
         return -1
     inner: str = ty[5:len(ty) - 1]
@@ -479,7 +477,7 @@ def seq_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
 
 
 def dict_mark_bits(m: IrMod, ty: str) -> int:
-    # 目标 dict 的键/值域标记位（与运行期 DICT_F_* 同值）；只标 float/bool/big。
+    # Key/value domain flag bits for the target dict (same values as runtime DICT_F_*); only float/bool/big.
     if not ty.startswith("dict[") or len(ty) <= 6:
         return 0
     kt: str = m.semantic.types.dict_key(ty)
@@ -507,8 +505,8 @@ def mark_dict_typed(m: IrMod, f: IrFn, d: int, ty: str) -> None:
         e_call_rt_void(m, f, "pa_dict_mark_flags", [d, e_const_int(m, f, bits)])
 
 def cls_boundary_hash(m: IrMod, t: str) -> int:
-    # 类边界的稳定 id：本地类用 qual，导入的用户模块类用 layout.key；
-    # 两者与运行期类元数据第 8 个字的 FNV-1a 64 同口径。标准库原生类跳过。
+    # Stable class-boundary id: local classes use qual, imported user classes use layout.key;
+    # both match the FNV-1a 64 word 8 in runtime class metadata. Native stdlib classes are skipped.
     if ty_is_cls(m.imports, t):
         ci: int = cls_find(m.imports, t)
         if ci >= 0:
@@ -524,7 +522,7 @@ def cls_boundary_hash(m: IrMod, t: str) -> int:
     return 0
 
 def dyn_desc_of(m: IrMod, t: str) -> str:
-    # 目标类型 → 运行期嵌套描述串；空串 = 不支持/跳过（Optional/联合/元组等）。
+    # Target type -> runtime nested descriptor string; "" means unsupported/skip (Optional/union/tuple, etc.).
     if t == "" or t == "unknown" or t == "object" or t == "Any":
         return "?"
     if t == IR_INT:
@@ -563,7 +561,7 @@ def dyn_desc_of(m: IrMod, t: str) -> str:
     return ""
 
 def dyn_target_needs_desc(m: IrMod, t: str) -> bool:
-    # 嵌套容器元素/键值或类目标：需要描述串递归校验（标量沿用既有守卫）。
+    # Nested container elements/key-values or class targets need recursive descriptor checks (scalars keep existing guards).
     if t == "" or t == "unknown" or t == "object" or t == "Any":
         return False
     if ty_opt_inner(t) != "" or t.find(" | ") >= 0:
@@ -583,7 +581,7 @@ def dyn_emit_nested_check(m: IrMod, f: IrFn, v: int, target: str) -> bool:
     return True
 
 def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, src: str, v: int) -> None:
-    # 切片和 extend 只复制外层。动态整数要在写入前验证，嵌套行仍是别名。
+    # Slice and extend copy only the outer layer. Validate dynamic ints before writing; nested rows still alias.
     if src == dst or not src.startswith("list[") or not dst.startswith("list["):
         return
     if is_name_expr(target) and not name_declared_ann(m, f, env, head_args(target.head)):
@@ -604,7 +602,7 @@ def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, s
 
 
 def take_owned_fresh(m: IrMod, f: IrFn, v: int, dst_ty: str, src_ty: str) -> int:
-    # move_fresh：fresh 且任一侧是堆 → rc_temp_take 转移所有权（净 push -1）。
+    # move_fresh: fresh with either side heap -> rc_temp_take transfers ownership (net push -1).
     if is_heap(m.imports, dst_ty) == 0 and is_heap(m.imports, src_ty) == 0:
         return 0
     if fresh_take(f, v) == 0:
@@ -616,11 +614,11 @@ def take_owned_fresh(m: IrMod, f: IrFn, v: int, dst_ty: str, src_ty: str) -> int
 
 def store_list_elem_pa(m: IrMod, f: IrFn, recv: int, recv_ty: str, v: int,
                        vty: str, owned: int) -> None:
-    # store_list_elem：容器未定型（3）/种类冲突/值 unknown 时
-    # 交给运行时 pa_list_prep 定型并 retain；混合容器（2）只按堆性 retain。
+    # store_list_elem: undecided container (3), kind conflict, or unknown value goes to runtime
+    # pa_list_prep to fix the kind and retain; mixed containers (2) retain by heap-ness only.
     lk: int = seq_list_kind(m.imports, recv_ty)
     if lk <= 0:
-        # 非堆元素容器（lk 0）：写入不涉及 retain/prep（retain_elem(0) 直返）。
+        # Non-heap element container (lk 0): writes need no retain/prep (retain_elem(0) returns directly).
         return
     vk: int = write_kind_of(m.imports, vty)
     if lk == 2:
@@ -636,12 +634,12 @@ def store_list_elem_pa(m: IrMod, f: IrFn, recv: int, recv_ty: str, v: int,
 
 
 def retain_elem_kind(m: IrMod, f: IrFn, v: int, kind: int, vty: str) -> None:
-    # retain_elem(v, kind)：kind 0 直返；堆源 rc_inc；unknown 源按注册表
-    # retain（float 的 kind 4 非堆 → 不 retain）。
+    # retain_elem(v, kind): kind 0 returns directly; heap sources rc_inc; unknown sources retain
+    # via the registry (float kind 4 is non-heap -> no retain).
     if kind == 0:
         return
-    # 先看 coerce 后真正写入的值；float → unknown 已装箱，原浮点类型
-    # 不能再决定所有权。临时栈清理后容器必须仍持有这份引用。
+    # Check the post-coerce value actually stored; float -> unknown is already boxed, so the
+    # original float type cannot decide ownership. The container must still own this ref after temp cleanup.
     if kind == 2 and vty == IR_FLOAT and fn_vty(f, v) == "unknown":
         rc_inc_unknown(m, f, v)
         return

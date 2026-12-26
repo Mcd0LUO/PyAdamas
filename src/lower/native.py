@@ -1,11 +1,6 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_native.py —— native 成员表与网关降级。
-# 顺序契约：lower_import.py → lower_native.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def cls_id_hash(s: str) -> int:
-    # fnv1a64（类 id；有符号 int64 文本口径）。
-    # 末尾用 cast_u64→cast_i64 归一化符号（pyadamas 的 int 本就是 i64 位模式；
-    # CPython 侧 shim 用同两内建做补码回绕，两边一致）。
+    # FNV-1a 64-bit class id normalized to signed i64 via cast_u64 -> cast_i64.
     data: list[int] = u_utf8(s)
     h: int = 1469598103934665603
     i: int = 0
@@ -14,54 +9,38 @@ def cls_id_hash(s: str) -> int:
         i += 1
     return cast_i64(cast_u64(h))
 
-# ──网关：native 模块成员表（B03 from-import + B04 import 模块）──────────
-# 背景：canonical lower 此前只认 sys/time 的少量 native 成员，`import <module>` /
-# `from <module> import ...` 一律 fail-closed（语料缺口 B04 179 / B03 41）。
-# 本段把『声明式 native 签名』（stdlib/sigs/*.pysig）里标量可降级的
-# 成员搬成运行期数据表，并 -O0 的 IR 形态降级：
-#   * `import <native>`：无 IR（仅名字声明；语句级 mark vreg 空洞由 gen_stmt 统一）；
-#     模块别名（`import os.path as op`）登记为编译期别名；
-#   * `from <native> import fn`：模块级全局声明（func 类型，默认参数带 `=?`），
-# 调用点发射 `call.rt pa_<mod>_<fn>(...)`（from 名不初始化，同口径）；
-#   * `from <native> import const`：全局声明 + import 语句处 const 初始化；
-#   * `<mod>.<const>`：常量折叠（const.int/float/str/bool/none）；
-# 实参按签名转换，缺省实参补字面量，堆返回值进入临时栈；写槽时需保留引用。
-# 表由 stdlib/sigs/*.pysig 机械生成（只收 float/int/bool/str/bytes/None 标量面）；
-# 特殊降级成员（sys.exit、os.makedirs、re.search/findall、random.randrange 等）
-# 不进表，仍走原专用路径或 fail-closed —— 见 MOD_SPECIAL 与 gen_call 的既有分支。
-#
-# 口径要点（实测）：
-#   * import 原生模块 = 0 条 IR 指令；语句级 mark vreg 空洞由 gen_stmt 统一分配；
-#   * from-import 名**总是**占模块级全局槽（hoist_globals 同口径），函数名不初始化；
-#   * 全局类型文本：`func(float, float=?) -> float`（有默认值形参标 `=?`）。
-#
-# 覆盖的 native 模块 = builtin_module（IN import 无 import.module IR 的那些）。
+# Native module member tables loaded from declarative stdlib/sigs/*.pysig:
+#   import <native>          declares name only (no IR; alias tracked statically)
+#   from <native> import fn  module global func(...) with "=?" default markers
+#   from <native> import c   module global initialized at import statement
+#   <mod>.<const>            constant-folded inline
+# Call sites coerce args, fill defaults, and push heap results to temp stack.
+# Special members live in MOD_SPECIAL and dedicated lower branches.
 MOD_NATIVE: list[str] = [
     "asyncio", "c", "collections", "datetime", "dylib", "json", "math",
     "net", "operator", "os", "os.path", "pathlib", "random", "re",
     "subprocess", "sys", "time",
 ]
 
-# 需要按实参类型或平台分派的成员使用专门的降级路径，例如 sys.exit 和 time.strftime。
+# Members dispatched by arg type or platform use dedicated lowering paths, e.g. sys.exit and time.strftime.
 MOD_SPECIAL: list[str] = [
     "sys.exit", "sys.exc_info", "sys.argv", "sys.executable",
     "sys.float_info", "sys.flags", "sys.version_info", "sys.prefix",
     "sys.exec_prefix", "sys.path", "sys.stdin", "sys.stdout", "sys.stderr",
-    # os.environ 走 mod_const_row/emit 的运行期快照（.pysig 表达不了容器常量）；
-    # 保留在 SPECIAL 使 mod_scan_import_from 不误入标量常量导入路径。
+    # Keep os.environ in MOD_SPECIAL so from-import skips scalar constant path;
+    # it emits a runtime snapshot via mod_const_row/emit.
     "os.environ",
 ]
 
-# ── 表（stdlib/sigs/*.pysig 机械生成；行格式见各函数注释）──────────────
-# MOD_CONSTS 行：mod|member|类型|编码值；编码值 c[0]：i=int(十进制)、f=float
-# （float() 可解析）、b=bool(0/1)、s=str；类型 None 时编码值为空。
-# MOD_FUNCS 行：mod|member|运行期符号|形参类型(逗号分隔)|返回类型|默认值(逗号分隔)
-# 默认值编码同上（空 = 该形参无默认值）。
+# Table row formats (generated from stdlib/sigs/*.pysig):
+#   MOD_CONSTS: mod|member|type|encoded (i=int, f=float, b=bool 0/1, s=str)
+#   MOD_FUNCS:  mod|member|rt_sym|param_types|ret_type|defaults
+#   Empty encoded value means None/no default.
 MOD_CONSTS: list[str] = [
     "math|pi|float|f3.141592653589793",
     "math|e|float|f2.718281828459045",
     "math|tau|float|f6.283185307179586",
-    # B04：inf/nan（IR 文本 "inf"/"nan"；asm 位模式在 asm_analysis.f64_bits 特判）。
+    # inf/nan IR text is special-cased to f64 bit patterns in asm_analysis.
     "math|inf|float|finf",
     "math|nan|float|fnan",
     # Top-level native modules have a static name and an empty package name.
@@ -104,7 +83,7 @@ MOD_CONSTS: list[str] = [
     "re|U|int|i32",
     "re|UNICODE|int|i32",
     "re|NOFLAG|int|i0",
-    # re 标志位（CPython 3.14 数值；re 常量）。
+    # re flag constants (CPython 3.14 values).
     "re|I|int|i2",
     "re|IGNORECASE|int|i2",
     "re|M|int|i8",
@@ -113,7 +92,7 @@ MOD_CONSTS: list[str] = [
     "re|DOTALL|int|i16",
     "re|X|int|i64",
     "re|VERBOSE|int|i64",
-    # datetime 的年界常量（stdlib/sigs/datetime.pysig 同值；CPython 口径）。
+    # datetime year bounds (matching stdlib/sigs/datetime.pysig).
     "datetime|MINYEAR|int|i1",
     "datetime|MAXYEAR|int|i9999",
 ]
@@ -170,7 +149,7 @@ MOD_FUNCS: list[str] = [
     "math|ldexp|pa_math_ldexp|float,int|float|,",
     "math|fma|pa_math_fma|float,float,float|float|,,",
     "math|isclose|pa_math_isclose|float,float,float,float|bool|,,f1e-09,f0.0",
-    # 数学容器函数 / 元组返回（-O0 均为普通 rt 调用；tuple 返回在 %rax）。
+    # Math container/tuple-returning runtime calls (tuple returned in %rax).
     "math|fsum|pa_math_fsum|list[float]|float|",
     "math|prod|pa_math_prod|list[int]|int|",
     "math|dist|pa_math_dist|list[float],list[float]|float|,",
@@ -200,23 +179,23 @@ MOD_FUNCS: list[str] = [
     "os|write|pa_os_write|int,bytes|int|,",
     "os|lseek|pa_os_lseek|int,int,int|int|,,",
     "os|dup|pa_os_dup|int|int|",
-    # T-COV B04：os 成员表余项（标量表外成员：容器/union/file 返回 + 专路径）。
-    # 类型 token：optstr = "str | None"（os.getenv 的 Optional[str]）；file = IR file 类型。
+    # Additional os members outside the scalar table.
+    # Tokens: optstr = "str | None"; file = IR file type.
     "os|listdir|pa_os_listdir|str|list[str]|s.",
     "os|umask|pa_os_umask|int|int|",
-    # del os.environ[k] 的 lower 内部专用入口（仅编译器降级合成调用，不进 .pysig）。
+    # Internal lowering entry for del os.environ[k] (not in .pysig).
     "os|_environ_unset|pa_os_environ_unset|str|None|",
     "os|walk|pa_os_walk|str|list[tuple[str, list[str], list[str]]]|",
     "os|fdopen|pa_os_fdopen|int,str|file|,sr",
     "os|getenv|pa_os_getenv|str,optstr|optstr|,n",
     "os|makedirs|pa_os_makedirs|str,bool|None|,b0",
     "os|urandom|pa_os_urandom|int|bytes|",
-    # B04：os.uname()（属性走 pa_os_uname_field(which)，见 uname_field_idx）。
+    # os.uname() fields are read via pa_os_uname_field(which).
     "os|uname|pa_os_uname||posix.uname_result|",
     "os|strerror|pa_os_strerror|int|str|",
     "os|_disk_usage|pa_os_disk_usage|str|list[int]|",
     "os|replace|pa_os_rename|str,str|None|,",
-    # os.stat / os.lstat（运行期是 10 个 int 的 list；属性读 = ListGet）。
+    # os.stat/lstat return a 10-int list (field reads use ListGet).
     "os|stat|pa_os_stat|str|stat_result|",
     "os|lstat|pa_os_lstat|str|stat_result|",
     "os.path|exists|pa_os_path_exists|str|bool|",
@@ -235,8 +214,7 @@ MOD_FUNCS: list[str] = [
     "os.path|samefile|pa_os_path_samefile|str,str|bool|,",
     "os.path|getsize|pa_os_path_getsize|str|int|",
     "os.path|getmtime|pa_os_path_getmtime|str|float|",
-    # B04：元组返回的路径函数（heap tuple 返回，调用点进临时栈，
-    # 解包走既有 tuple 下标路径 index.get）。
+    # Tuple-returning path functions (pushed to temp stack).
     "os.path|split|pa_os_path_split|str|tuple[str, str]|",
     "os.path|splitext|pa_os_path_splitext|str|tuple[str, str]|",
     "time|time|pa_time_time||float|",
@@ -247,15 +225,12 @@ MOD_FUNCS: list[str] = [
     "time|monotonic_ns|pa_time_monotonic_ns||int|",
     "time|perf_counter_ns|pa_time_perf_counter_ns||int|",
     "time|process_time|pa_time_process_time||float|",
-    # time 的 struct_time 族（localtime/gmtime/strptime 返回 struct_time）。
-    # 形参/返回类型文本与 stdlib/sigs/time.pysig 同口径（struct_time 是 9 个
-    # int 的 list 形态：下标 + tm_* 字段）。secs 的缺省哨兵是 -1e300（取当前
-    # 时间），与 runtime/rt_time.c 的 pa_time_localtime/gmtime 约定一致。
+    # time.struct_time functions return a 9-int list. The secs default sentinel
+    # -1e300 means current time (matching runtime/rt_time.c).
     "time|localtime|pa_time_localtime|float|struct_time|f-1e300",
     "time|gmtime|pa_time_gmtime|float|struct_time|f-1e300",
     "time|strptime|pa_time_strptime|str,str|struct_time|,",
-    # strftime(fmt[, t]) / mktime(t)：第二实参是 9 元组/9 元列表，参数在
-    # mod_call_special 里手工装配（声明只负责类型检查放行）。
+    # strftime/mktime manually pack the 9-element sequence in mod_call_special.
     "time|strftime|pa_time_strftime|str|str|",
     "time|mktime|pa_time_mktime|tuple[int, ...]|float|",
     "sys|intern|pa_sys_intern|str|str|",
@@ -295,12 +270,12 @@ MOD_FUNCS: list[str] = [
     "net|getsockname_port|pa_net_getsockname_port|int|int|",
     "net|wait_readable|pa_net_wait_readable|int,int|bool|,i-1",
     "net|wait_writable|pa_net_wait_writable|int,int|bool|,i-1",
-    # B04：元组返回的套接字函数。
+    # Tuple-returning socket functions.
     "net|socketpair|pa_net_socketpair||tuple[int, int]|",
     "net|recvfrom|pa_net_recvfrom|int,int|tuple[bytes, str, int]|,",
 ]
 
-# 原生名字与 Python 导入共享 PyImportScope；正数留给 Python 成员。
+# Native names share PyImportScope with Python imports; positive ids are Python.
 NATIVE_MODULE: int = -2
 NATIVE_FUNCTION: int = -3
 NATIVE_CONSTANT: int = -4
@@ -310,7 +285,7 @@ NATIVE_COLLECTION: int = -7
 
 
 def mod_row_parts(row: str) -> list[str]:
-    # 按 '|' 切行（表内字段不含 '|'；字符串值里的 | 已在生成时排除）。
+    # Split on '|' (table entries never contain literal '|').
     return row.split("|")
 
 
@@ -320,7 +295,7 @@ def mod_split(s: str, sep: str) -> list[str]:
 
 
 def mod_csv(s: str) -> list[str]:
-    # 逗号分隔字段（空串 = 空列表：无默认值时与「全空」区分由调用点处理）。
+    # Split comma-separated fields (empty string yields empty list).
     out: list[str] = []
     if s == "":
         return out
@@ -357,8 +332,8 @@ def mod_fn_row(mod: str, member: str) -> str:
 
 
 def mod_const_row(options: LowerOptions, mod: str, member: str) -> str:
-    # os.environ 走伪常量行让 mod_resolve_attr/expr_type/expr2 统一命中本模块表
-    # （支持 import os as o 别名；编码 env 在 mod_const_emit 专支处理）。
+    # Pseudo-constant row so mod_resolve_attr/expr_type/expr2 handle os.environ
+    # (including module aliases); mod_const_emit emits the runtime snapshot.
     if mod == "os" and member == "environ":
         return "os|environ|dict[str, str]|env"
     if options.win64 == 1:
@@ -399,23 +374,21 @@ def mod_ty_of(s: str) -> str:
         return IR_STR
     if s == "bytes":
         return "bytes"
-    # 声明里的容器/元组类型文本 IR 文本逐字相同，直接透传
-    # （list[str]、tuple[str, str]、tuple[float, int] 等；值面由调用点按既有
-    # RC 口径处理：堆返回进临时栈、tuple 下标走 index.get）。
+    # Container/tuple type text passes through verbatim as IR type text.
     if len(s) > 5 and (s.startswith("list[") or s.startswith("dict[")):
         return s
     if len(s) > 6 and s.startswith("tuple["):
         return s
-    # B04：native 特殊结果对象（os.uname 的 posix.uname_result）。
+    # posix.uname_result type name.
     if s == "posix.uname_result":
         return s
-    # time.struct_time（TyKind::StructTime 的 type_name 同文本）。
+    # time.struct_time type name.
     if s == "struct_time":
         return IR_STRUCT_TIME
-    # os.stat_result（TyKind::StatResult 的 type_name 同文本）。
+    # os.stat_result type name.
     if s == "stat_result":
         return IR_STAT_RESULT
-    # T-COV B04：Optional[str]（os.getenv 的 str | None）与 file（os.fdopen）。
+    # Optional[str] (str | None) and file type tokens.
     if s == "optstr":
         return "str | None"
     if s == "file":
@@ -424,7 +397,6 @@ def mod_ty_of(s: str) -> str:
 
 
 def uname_field_idx(attr: str) -> int:
-    # + uname 字段序。
     names: list[str] = ["sysname", "nodename", "release", "version", "machine"]
     for i, item in enumerate(names):
         if item == attr:
@@ -432,13 +404,10 @@ def uname_field_idx(attr: str) -> int:
     return -1
 
 
-# ── time.struct_time────────────────────
-# 运行期就是「9 个 int 的 list」（runtime/rt_time.c 的 tm_to_tuple），所以：
-#   * 下标读 = pa_list_get(recv, idx)（负下标归一、越界抛 IndexError）；
-#   * 切片 = pa_list_slice（结果仍是 9 元 int 元组的 list 形态）；
-# tm_* 字段读取按存储顺序索引列表。
+# time.struct_time is stored as a 9-int list (runtime/rt_time.c);
+# subscript/slice use list ops and tm_* fields index by declaration order.
 def struct_time_field_idx(attr: str) -> int:
-    # 字段从 tm_year 到 tm_isdst，共九项。
+    # Nine fields from tm_year through tm_isdst.
     names: list[str] = ["tm_year", "tm_mon",  "tm_mday", "tm_hour",
                          "tm_min",  "tm_sec",  "tm_wday", "tm_yday",
                          "tm_isdst"]
@@ -449,7 +418,7 @@ def struct_time_field_idx(attr: str) -> int:
 
 
 def stat_result_field_idx(attr: str) -> int:
-    # 前 10 项与 CPython stat_result 的十个整数项一致；尾部追加三个纳秒字段。
+    # First 10 fields match CPython stat_result ints, followed by 3 ns fields.
     names: list[str] = ["st_mode",  "st_ino",  "st_dev",   "st_nlink",
                          "st_uid",   "st_gid",  "st_size",  "st_atime",
                          "st_mtime", "st_ctime",
@@ -474,8 +443,8 @@ def mod_glob_add(imports_ctx: PyImportContext, bind: str, mod: str, member: str,
     if kind == NATIVE_MODULE:
         binding.native_qualifier = mod
     elif kind == NATIVE_FUNCTION and bind in scope.symbols:
-        # 原生接口允许同一作用域显式导入模块及其同名函数：
-        # time() 与 time.CLOCK_REALTIME 共存。不能从外层或其他模块继承。
+        # A scope may explicitly import both a module and a same-named function
+        # (e.g. time() and time.CLOCK_REALTIME); never inherit from outer scopes.
         if scope.symbols[bind].native_qualifier == mod and member == bind:
             binding.native_qualifier = mod
     scope.symbols[bind] = binding
@@ -496,7 +465,7 @@ def mod_imp_fn_find(imports_ctx: PyImportContext, bind: str) -> PySymbolBinding:
 
 
 def mod_func_ty_text(row: str) -> str:
-    # from-import native 函数的全局类型文本：func(...) 带默认值标记 `=?`。
+    # Global func(...) type text for from-import native functions ("=?" defaults).
     ps: list[str] = mod_row_parts(row)
     params: list[str] = mod_csv(ps[3])
     defs: list[str] = mod_csv(ps[5])
@@ -516,7 +485,7 @@ def mod_func_ty_text(row: str) -> str:
 
 
 def mod_default_emit(m: IrMod, f: IrFn, ty: str, enc: str) -> int:
-    # 缺省实参 / 常量初始化：按编码值发射完全相同的 const 指令。
+    # Emit const instruction for default arguments and constant initializers.
     if ty == IR_FLOAT:
         return e_const_float(m, f, float(enc[1:len(enc)]))
     if ty == IR_INT:
@@ -527,15 +496,15 @@ def mod_default_emit(m: IrMod, f: IrFn, ty: str, enc: str) -> int:
             bv = 1
         return e_const_bool(m, f, bv)
     if ty == IR_STR or (ty == "str | None" and enc[0:1] == "s"):
-        # optstr（str | None）的非空 s 编码给字符串常量（如 Win64 os.altsep='/'），
-        # 空编码/None 编码落到下方 const.none。
+        # Non-empty encoded optstr emits a string constant (e.g. Win64 altsep='/');
+        # empty/None falls through to const.none.
         return e_const_str(m, f, intern_str(m, enc[1:len(enc)]))
     return e_const_none(m, f)
 
 
 def mod_const_emit(m: IrMod, f: IrFn, mod: str, member: str) -> int:
     if mod == "os" and member == "environ":
-        # 每次访问重新构造进程环境快照 dict[str,str]（+1 进临时栈）。
+        # Allocate a fresh process environment snapshot dict[str, str] (+1 temp).
         envv: int = e_call_rt(m, f, "pa_os_environ", "dict[str, str]", [])
         rc_temp_push(m, f, envv)
         return envv
@@ -563,25 +532,24 @@ def mod_fn_ret_ty(mod: str, member: str) -> str:
 
 
 def mod_res_call_ret(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
-    # from-import 绑定名调用的结果类型：asyncio 成员按 asyncio_call 规则，
-    # 其余走 native 成员表。
+    # Result type for from-import native calls (asyncio uses asyncio_call).
     if mod == "c":
         return lazy_result(m, env, n)
     if mod == "asyncio":
         return asyncio_call_ret(m, env, n, member)
     if mod == "json":
         return json_ret(m, env, n, member)
-    # random 的 rng 首参成员（getrandbits/randrange）不在 MOD_FUNCS。
+    # random rng-first members (getrandbits/randrange) live outside MOD_FUNCS.
     if mod == "random" and rnd_imp_row(member) != "":
         return IR_INT
-    # operator 成员按实参特化返回类型。
+    # operator members specialize return type from arguments.
     if mod == "operator":
         return mod_special_ret_ty(m, env, n, mod, member)
     return mod_fn_ret_ty(mod, member)
 
 
 def mod_node_module(imports_ctx: PyImportContext, n: Node) -> str:
-    # 把 `os` / `os.path` 形态的模块引用解析成模块名（依赖 import 别名表）。
+    # Resolve module reference (os, os.path) using import alias table.
     if is_name_expr(n):
         return mod_alias_find(imports_ctx, head_args(n.head))
     if is_attribute_expr(n):
@@ -595,8 +563,8 @@ def mod_node_module(imports_ctx: PyImportContext, n: Node) -> str:
 
 
 def mod_resolve_attr(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
-    # Attribute 节点解析：0=不是 native 模块成员（回落原路径）、1=命中本表、
-    # 2=模块已识别但该成员未建模（fail-closed，错误归 B04 模块成员表）。
+    # Attribute resolution: 0 = not native, 1 = matched, 2 = known module
+    # with unmodeled member (fail-closed).
     if not is_attribute_expr(n):
         return PY_NO_MEMBER
     mod: str = mod_node_module(imports_ctx, n.kids[0])
@@ -609,10 +577,7 @@ def mod_resolve_attr(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
         return PY_NO_MEMBER
     if mod == "json" or (mod == "sys" and nm == "exc_info"):
         return PyMemberRef(mod, nm, 1)
-    # T-COV async：asyncio.run/sleep 是 lower 专路径（不是普通 native 表成员），
-    # 这里返回 1 让 gen_call 走 mod_call 的 asyncio 分派。
-    # asyncio 模块成员表（+ ）；
-    # 都是 lower 专路径（不是普通 native 表成员），返回 1 让 gen_call 走 asyncio 分派。
+    # asyncio members use dedicated lower dispatch instead of MOD_FUNCS.
     if mod == "asyncio" and asyncio_name_ok(nm) == 1:
         return PyMemberRef(mod, nm, 1)
     if mod_fn_row(mod, nm) != "":
@@ -621,12 +586,11 @@ def mod_resolve_attr(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
         return PyMemberRef(mod, nm, 1)
     if mod == "os.path" and nm == "join":
         return PyMemberRef(mod, nm, 1)
-    # T-COV B04：operator 的调用点特化成员（不是表成员：结果类型按实参）。
+    # operator members specialize result type at the call site.
     if mod == "operator":
         if operator_special_member(nm):
             return PyMemberRef(mod, nm, 1)
-    # 模块链：random 的 rng 首参成员（import_native 手工装配；
-    # 实参在 mod_call_special 发射，返回类型 int/float）。
+    # random rng-first members pack arguments manually in mod_call_special.
     if mod == "random" and (nm in ("getrandbits", "randrange")):
         return PyMemberRef(mod, nm, 1)
     if mod == "random" and rnd_extra_member(nm):
@@ -635,7 +599,7 @@ def mod_resolve_attr(imports_ctx: PyImportContext, n: Node) -> PyMemberRef:
 
 
 def mod_is_environ_ref(imports_ctx: PyImportContext, n: Node) -> bool:
-    # 静态可识别的 `os.environ`（含 `import os as o` 的 `o.environ`）属性节点。
+    # Recognize static os.environ attribute nodes (including module aliases).
     if not is_attribute_expr(n):
         return False
     if n.head[11:len(n.head) - 1] != "environ":
@@ -665,8 +629,8 @@ def mod_scan_import_lazy(imports_ctx: PyImportContext, h: str) -> None:
 
 
 def mod_scan_import_from(imports_ctx: PyImportContext, st: Node) -> None:
-    # 惰性版 from-import 预扫描：登记可建模成员的全局类型/函数别名，不报错
-    # （未知模块/成员留给 gen_stmt 按语句顺序 fail-closed）。
+    # Lazy from-import prescan: register known members without failing on
+    # unknown modules/members (gen_stmt reports those in statement order).
     h: str = st.head
     mod: str = h[11:len(h) - 1]
     if not mod_is_native(mod):
@@ -703,7 +667,7 @@ def mod_scan_import_from(imports_ctx: PyImportContext, st: Node) -> None:
 
 
 def mod_scan_imports(imports_ctx: PyImportContext, stmts: list[Node]) -> None:
-    # 在当前作用域内预登记原生导入；不进入嵌套函数，不提前报告不支持的成员。
+    # Preregister native imports in current scope without entering nested defs.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -725,7 +689,7 @@ def mod_scan_imports(imports_ctx: PyImportContext, stmts: list[Node]) -> None:
 
 
 def gen_dunder_unary_vreg(m: IrMod, f: IrFn, v: int, oty: str, name: str) -> int:
-    # 已求值操作数的一元 dunder 调用（native 实参 coerce 复用；-1 = 不匹配）。
+    # Unary dunder call on an already-evaluated operand (-1 = no match).
     ci: int = cls_find(m.imports, oty)
     if ci >= 0 and m.imports.registry.items[ci].is_exc == 0:
         mi: int = cls_lk_find(m.imports.registry.items[ci], name)
@@ -752,16 +716,15 @@ def gen_dunder_unary_vreg(m: IrMod, f: IrFn, v: int, oty: str, name: str) -> int
 
 
 def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
-    # 已求值实参按签名 coerce：bind_args 同口径（int→float 发 convert；
-    # bool 是 int 子类型，不发指令；其余类型不匹配 fail-closed）。
+    # Coerce evaluated arg to signature type (int->float converts; bool is int
+    # subtype; mismatch fails closed).
     if aty == want:
         return av
-    # T-COV B04：str/None -> Optional[str]（os.getenv 的形参/默认值口径）。
+    # Allow str/None -> Optional[str].
     if want == "str | None":
         if aty == IR_STR or aty == IR_NONE:
             return av
-    # T-COV B04：path-like 协议（0.951）—— Path -> str 走 pa_path_str
-    # 实际转换（只放宽 assignable 不转换会把 Path 指针当字符串读）。
+    # Path-like protocol: convert Path -> str via pa_path_str.
     if want == IR_STR and aty == "pathlib.Path":
         pv: int = e_call_rt(m, f, "pa_path_str", IR_STR, [av])
         rc_temp_push(m, f, pv)
@@ -790,8 +753,7 @@ def mod_arg(m: IrMod, f: IrFn, env: Env, an: Node, want: str) -> int:
 
 
 def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # os.path.join(*parts)：bind_args 的变长实参装配（pa_list_new(0, 1)
-    # + 逐元素 retain+append），结果串进临时栈。
+    # os.path.join(*parts): pack args into a new heap list (push result str).
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
         unsup("os.path.join 需要至少 1 个实参")
@@ -800,8 +762,7 @@ def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     while i < len(args):
         aty: str = expr_type(m, env, args[i])
         av: int = gen_expr(m, f, env, args[i])
-        # Path 实参按 path-like 协议转 str（bind_args 的
-        # coerce 口径），其余类型不匹配 fail-closed。
+        # Convert Path arguments to str via pa_path_str; fail closed otherwise.
         av = mod_coerce_raw(m, f, av, aty, IR_STR)
         rc_inc(m, f, av)
         if lv < 0:
@@ -818,7 +779,7 @@ def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
-    # T-COV async：asyncio 专路径（run -> pa_asyncio_run，sleep -> pa_asyncio_sleep）。
+    # asyncio special calls: run -> pa_asyncio_run, sleep -> pa_asyncio_sleep.
     if mod == "c":
         return lazy_invoke(m, f, env, n, member, -1)
     if mod == "asyncio":
@@ -827,8 +788,8 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
         return json_call(m, f, env, n, member)
     if mod == "os.path" and member == "join":
         return mod_join_call(m, f, env, n)
-    # T-COV B04：operator.index/length_hint 与 os.makedirs 的调用点特化
-    # （实参绑定/发射形态在 lower_native2.py；-1 = 不命中回落通用表路径）。
+    # Special call-site lowering for operator.index/length_hint and os.makedirs
+    # (-1 falls back to the generic table path).
     sp: int = mod_call_special(m, f, env, n, mod, member)
     if sp >= 0:
         return sp
@@ -838,17 +799,14 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
     ps: list[str] = mod_row_parts(row)
     sym: str = ps[2]
     ret: str = mod_ty_of(ps[4])
-    # T-COV B04：通用实参绑定（关键字实参 + 缺省值 + coerce 两遍序，
-    # Lowerer::bind_args 同口径；见 lower_native2.mod_bind_args）。
+    # Generic call-site argument binding (keywords, defaults, two-pass coerce).
     argv: list[int] = mod_bind_args(m, f, env, n, mod, member)
     v: int = e_call_rt(m, f, sym, ret, argv)
     if ret != IR_NONE:
         if is_heap(m.imports, ret) == 1:
             rc_temp_push_borrowed(m, f, v)
     return v
-# ── T-COV B04：collections 容器族（Counter/defaultdict/OrderedDict + deque 方法）──
-# 对照：三个构造器 + TyKind::Deque
-# 分支；表/生成器 -O0 的 IR 形态逐字节发射，形态不匹配一律 fail-closed。
+# collections containers (Counter, defaultdict, OrderedDict) and deque.
 
 def coll_is_member(mod: str, member: str) -> bool:
     if mod != "collections":
@@ -858,7 +816,6 @@ def coll_is_member(mod: str, member: str) -> bool:
     return False
 
 def coll_glob_ty(member: str) -> str:
-    # from-import 全局类型文本 = hoist_globals 的 func 文本（实测）。
     if member == "Counter":
         return "func(list[unknown]) -> dict[unknown, int]"
     if member == "defaultdict":
@@ -875,8 +832,7 @@ def coll_imp_member(imports_ctx: PyImportContext, bind: str) -> str:
         return binding.member
     return ""
 
-# defaultdict 工厂表：名字|factory 常量码|值类型文本（
-# 的常量码 + 值类型；0 = 非内置工厂）。
+# defaultdict factory table: name|factory_code|val_type (0 = non-builtin).
 COLL_FACT: list[str] = [
     "int|1|int", "float|2|float", "bool|3|bool", "str|4|str",
     "list|5|list[unknown]", "dict|6|dict[unknown, unknown]",
@@ -905,7 +861,7 @@ def coll_factory_ty(nm: str) -> str:
     return mod_row_parts(row)[2]
 
 def coll_name_arg(an: Node) -> str:
-    # 实参是未遮蔽的内置名（defaultdict(int) 的工厂判定）→ 名字；否则空串。
+    # Return builtin name if arg is an unshadowed builtin factory, else "".
     if not is_name_expr(an):
         return ""
     nm: str = head_args(an.head)
@@ -914,15 +870,13 @@ def coll_name_arg(an: Node) -> str:
     return nm
 
 def coll_is_none_arg(an: Node) -> bool:
-    # defaultdict(None)：
-    # `none && none->ck == Constant::CK::None` 分支 —— 与普通 dict 一样，
-    # 缺省读取抛 KeyError（不挂工厂）。这里只判形状，不改求值顺序。
+    # defaultdict(None) attaches no factory (missing keys raise KeyError).
     if an.kind == "LEAF" and an.head == "Constant(None)":
         return True
     return False
 
 def coll_iter_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
-    # Counter/OrderedDict 可迭代实参的元素类型：list[T] → T；tuple 各元素 join。
+    # Element type of Counter/OrderedDict iterable arg (list[T] or joined tuple).
     if ty_is_list_ty(ty) == 1:
         return scope_ctx.semantic.types.list_element(ty)
     if ty_is_tuple_ty(ty) == 1:
@@ -938,7 +892,7 @@ def coll_iter_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
     return ""
 
 def coll_tuple2_tys(scope_ctx: PyImportContext, ty: str) -> list[str]:
-    # tuple[K, V] → [K, V]；非二元 tuple 返回空列表。
+    # tuple[K, V] -> [K, V]; non-2-tuple returns [].
     if ty_is_tuple_ty(ty) != 1:
         return []
     ets: list[str] = scope_ctx.semantic.types.tuple_elements(ty)
@@ -947,14 +901,13 @@ def coll_tuple2_tys(scope_ctx: PyImportContext, ty: str) -> list[str]:
     return ets
 
 def coll_expect_off(m: IrMod) -> str:
-    # collections 构造器的可迭代实参没有形参类型可回填：空 list 字面量
-    # 在这里停在 list[unknown]（期望类型置空后的默认），不是 list[int]。
+    # collections constructors have no param type to fill empty list literals;
+    # they remain list[unknown].
     ex: str = m.expect
     m.expect = "list[unknown]"
     return ex
 
 def coll_ret_ty(m: IrMod, env: Env, n: Node, member: str) -> str:
-    # 构造表达式静态类型（collections_call）。
     args: list[Node] = maybe_grp(n, "args:")
     if member == "Counter":
         et: str = "unknown"
@@ -982,7 +935,6 @@ def coll_ret_ty(m: IrMod, env: Env, n: Node, member: str) -> str:
                 kt = m.semantic.types.dict_key(it)
                 vt = m.semantic.types.dict_value(it)
         return "dict[" + kt + ", " + vt + "]"
-    # OrderedDict
     if not args:
         return "dict[" + IR_STR + ", unknown]"
     exo: str = coll_expect_off(m)
@@ -1004,7 +956,7 @@ def coll_ret_ty(m: IrMod, env: Env, n: Node, member: str) -> str:
             return "dict[" + IR_STR + ", " + IR_STR + "]"
     return "dict[unknown, unknown]"
 def coll_dict_new(m: IrMod, f: IrFn, ty: str) -> int:
-    # lower_dict 的空表形态：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)。
+    # Empty dict layout: pa_dict_new(hash_kind, key_own, val_own, hslot, eslot).
     kt: str = m.semantic.types.dict_key(ty)
     vt: str = m.semantic.types.dict_value(ty)
     if kt == "" or vt == "":
@@ -1032,13 +984,13 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         m.expect = ex1
         et: str = "unknown"
         if at == IR_STR:
-            # Counter('abc')：str 先转字符 list（StrToList + push_temp）。
+            # Counter('abc') converts str to a char list first (push_temp).
             av = e_call_rt(m, f, "pa_str_to_list", "list[str]", [av])
             rc_temp_push_borrowed(m, f, av)
             et = IR_STR
         elif ty_is_list_ty(at) == 1:
-            # lower 的 kind 常量只对 List/Str 取元素类型；tuple 实参的
-            # 静态类型虽是 dict[join,int]，kind 仍按 unknown（3/2）发。
+            # Kind constants only inspect List/Str element types; tuple args use
+            # unknown kinds (3/2) even when static type is dict[join, int].
             et = m.semantic.types.list_element(at)
         kk2: int = e_const_int(m, f, key_kind_of(et))
         ko2: int = e_const_int(m, f, own_kind_of(m.imports, et))
@@ -1051,8 +1003,7 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         code: int = 0
         if args:
             if coll_is_none_arg(args[0]):
-                # defaultdict(None)：不挂工厂（缺省读抛 KeyError）。
-                # 仍先求值 None 实参（const.none 是死指令，IR 里保留）。
+                # defaultdict(None): no factory, but still emit dead const.none arg.
                 gen_expr(m, f, env, args[0])
             else:
                 fnm: str = coll_name_arg(args[0])
@@ -1067,7 +1018,6 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             init: int = gen_expr(m, f, env, args[1])
             e_call_rt_void(m, f, "pa_dict_update", [d2, init])
         return d2
-    # OrderedDict
     if len(args) > 1:
         unsup("collections.OrderedDict() 实参过多")
     if not args:
@@ -1075,7 +1025,7 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     exo2: str = coll_expect_off(m)
     at2: str = expr_type(m, env, args[0])
     if ty_is_dict_ty(at2):
-        # 委托 builtin dict(x)：dict 实参 → pa_dict_copy。
+        # dict argument delegates to pa_dict_copy.
         src: int = gen_expr(m, f, env, args[0])
         m.expect = exo2
         cp: int = e_call_rt(m, f, "pa_dict_copy", ret, [src])
@@ -1101,7 +1051,6 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     rc_temp_push_borrowed(m, f, d3)
     return d3
 
-# ── deque 方法（TyKind::Deque 分支）──────────
 def dq_elem_ty(recv_ty: str) -> str:
-    # 未标注 deque 的元素类型是 unknown（annotated deque[T] 未建模）。
+    # Unannotated deque element type is unknown (deque[T] not modeled).
     return "unknown"

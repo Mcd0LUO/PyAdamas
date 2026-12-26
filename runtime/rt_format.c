@@ -1,19 +1,17 @@
-// rt_format.c —— f-string 格式化与 repr
 #include "rt_internal.h"
 
-/* ── f-string 格式化 ─────────────────────────────────────────── */
 
 typedef struct {
-    char fill[4];     /* 填充字符的 UTF-8 字节；fill_len 字节 = 恰好一个码点 */
+    char fill[4];     /* UTF-8 bytes of one fill code point (fill_len bytes) */
     int fill_len;
     char align;   /* < > ^ = */
-    char sign;    /* + - 空格 或 0 */
+    char sign;    /* +, -, space, or 0 */
     char type;
     int width;
     int prec;
-    int grouping;     /* ',' 或 '_' */
+    int grouping;     /* ',' or '_' */
     char group_char;
-    int alternate;    /* '#' 交替形式（前缀 / 保留小数点） */
+    int alternate;    /* '#' alternate form */
 } PyAdamasFmt;
 
 static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
@@ -31,9 +29,7 @@ static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
     int n = spec ? (int)spec->len : 0;
     int i = 0;
     int explicit_align = 0;
-    /* fill 是「一个字符」而不是「一个字节」（f"{s:中>7}" 的填充是 3 字节
-       的码点）：先解码一个完整码点，再要求它后面紧跟对齐符。非法/截断的
-       UTF-8 按 1 字节兜底，与旧行为一致。 */
+    /* Decode one full UTF-8 code point for fill before checking alignment; fall back to 1 byte on invalid UTF-8. */
     int fill_len = 0;
     if (spec && i < n) {
         (void)str_cp_at(spec, i, &fill_len);
@@ -78,12 +74,7 @@ static void fmt_parse(PyAdamasStr* spec, PyAdamasFmt* f, int is_str) {
     if (i != n) pa_raise_c("ValueError", "Invalid format specifier");
 }
 
-/* prefix 是 '#' 交替形式的前缀（"0x" / "0o" / "0b"）：零填充必须插在
-   前缀**之后**（Python 的 `format(255, '#08x')` 是 '0x0000ff'），所以
-   它不能简单拼进 body。
-   body_bytes 是 body 的字节数，body_units 是它占的「字符」数：数值 body
-   全 ASCII 时两者相等；str 用码点数（pub），填充字符本身也可能多字节，
-   所以宽度按字符算、输出按字节写。 */
+/* Insert zero padding after alternate-form prefix (0x/0o/0b). body_units counts chars, body_bytes counts UTF-8 bytes. */
 static PyAdamasStr* fmt_pad_parts(const char* sign, const char* prefix,
                                   const char* body, int64_t body_bytes,
                                   int64_t body_units, const PyAdamasFmt* f) {
@@ -164,7 +155,7 @@ static void fmt_uint(uint64_t v, unsigned base, int upper, char* out) {
     out[n] = '\0';
 }
 
-/* 按 group_size 位一组插分隔符（十进制 3、十六/二进制 4）。 */
+/* Insert separators every group_size digits (3 for dec, 4 for hex/bin). */
 static void fmt_group_n(char* body, size_t cap, char sep, int group_size) {
     char tmp[256];
     int n = (int)strlen(body);
@@ -180,8 +171,7 @@ static void fmt_group_n(char* body, size_t cap, char sep, int group_size) {
     if ((size_t)j < cap) memcpy(body, tmp, (size_t)j + 1);
 }
 
-/* 浮点：只给整数部分分组（Python 的 ',.2f'）。指数形式（1.00e+20）与
-   inf/nan 不动 —— CPython 同样不分组。 */
+/* Group only the integer part of floats; skip scientific notation and inf/nan. */
 static void fmt_group_float(char* body, size_t cap, char sep) {
     const char* e = strpbrk(body, "eE");
     size_t end = e ? (size_t)(e - body) : strlen(body);
@@ -211,8 +201,7 @@ static void fmt_group_float(char* body, size_t cap, char sep) {
     if (j < cap) memcpy(body, tmp, j + 1);
 }
 
-// 整数格式化的公共尾段：给定量值（无符号）与符号位，按格式说明符
-// 排版。pa_fmt_i64 / pa_fmt_u64 只在「怎么得到 sign/mag」上不同。
+// Shared formatting tail for unsigned magnitude and sign bit.
 static PyAdamasStr* fmt_int_mag(uint64_t mag, char sign, PyAdamasFmt* fp) {
     PyAdamasFmt f = *fp;
     unsigned base = 10;
@@ -235,7 +224,7 @@ static PyAdamasStr* fmt_int_mag(uint64_t mag, char sign, PyAdamasFmt* fp) {
             pa_raise_c("ValueError",
                        "Cannot specify ',' with 'x', 'X', 'o' or 'b'.");
     }
-    /* '#' 交替形式：二进制/八进制/十六进制加前缀（十进制无前缀）。 */
+    /* '#' alternate form prefixes for bin/oct/hex. */
     const char* prefix = NULL;
     if (f.alternate) {
         if (f.type == 'b') prefix = "0b";
@@ -247,9 +236,7 @@ static PyAdamasStr* fmt_int_mag(uint64_t mag, char sign, PyAdamasFmt* fp) {
                          (int64_t)strlen(body), (int64_t)strlen(body), &f);
 }
 
-/* 最常见的 format(x, "d") / format(x) / f"{x:d}" —— 说明符是空的或只有
-   'd'，输出就是十进制整数字面量。直接复用 str(int)，跳过 fmt_parse、
-   fmt_uint、fmt_pad 的 malloc/strlen/str_new 全链路。 */
+/* Fast path for empty or "d" spec: reuse decimal str(int). */
 static int fmt_spec_plain_d(PyAdamasStr* spec) {
     if (!spec) return 1;
     if (spec->len == 0) return 1;
@@ -260,7 +247,7 @@ PyAdamasStr* pa_fmt_i64(int64_t v, PyAdamasStr* spec) {
     if (fmt_spec_plain_d(spec)) return pa_str_from_i64(v);
     PyAdamasFmt f;
     fmt_parse(spec, &f, 0);
-    /* 整数配浮点显示类型（format(7, ".2f")）：按 CPython 转 double 再格式化。 */
+    /* Integer with float presentation type converts to double first (CPython). */
     if (f.type == 'f' || f.type == 'F' || f.type == 'e' || f.type == 'E' ||
         f.type == 'g' || f.type == 'G' || f.type == '%')
         return pa_fmt_f64((double)v, spec);
@@ -282,13 +269,12 @@ PyAdamasStr* pa_fmt_i64(int64_t v, PyAdamasStr* spec) {
     return fmt_int_mag(mag, sign, &f);
 }
 
-// 无符号 64 位：定宽 u64 的 f-string / format() 走这里（≥ 2^63 的值
-// 不能再按有符号打印）。格式校验与 pa_fmt_i64 完全相同。
+// Unsigned 64-bit formatting for fixed-width u64 (>= 2^63).
 PyAdamasStr* pa_fmt_u64(uint64_t v, PyAdamasStr* spec) {
     if (fmt_spec_plain_d(spec)) return pa_str_from_u64(v);
     PyAdamasFmt f;
     fmt_parse(spec, &f, 0);
-    /* 同 pa_fmt_i64：整数（含 u64）配浮点显示类型转 double。 */
+    /* Convert integer (including u64) to double for float presentation types. */
     if (f.type == 'f' || f.type == 'F' || f.type == 'e' || f.type == 'E' ||
         f.type == 'g' || f.type == 'G' || f.type == '%')
         return pa_fmt_f64((double)v, spec);
@@ -303,9 +289,7 @@ PyAdamasStr* pa_fmt_u64(uint64_t v, PyAdamasStr* spec) {
     return fmt_int_mag(v, sign, &f);
 }
 
-/* P3 big 的 format()：与 pa_fmt_i64 同一套说明符文法（d/b/o/x/X/n、
- * 填充/对齐/符号/宽度/#/分组），量值部分是任意长十进制/进制串。
- * 分组用 malloc 版（fmt_group_n 的 256 字节栈缓冲对大数会截断）。 */
+/* Arbitrary-precision integer format(): same spec grammar as pa_fmt_i64, heap-allocated grouping buffer. */
 static char* big_group_alloc(const char* body, char sep, int group_size) {
     size_t n = strlen(body);
     size_t cap = n + (group_size > 0 ? n / (size_t)group_size : 0) + 2;
@@ -344,7 +328,7 @@ PyAdamasStr* pa_big_fmt(PyAdamasBig* v, PyAdamasStr* spec) {
     PyAdamasStr* ds = base == 10 ? pa_big_str(mag) : pa_big_to_base(mag, base);
     pa_gc_unpin(mag);
     pa_rc_dec(mag);
-    /* 进制串带 0x/0o/0b 前缀：剥掉（前缀由 # 交替形式单独管）。 */
+    /* Strip 0x/0o/0b prefix; alternate-form prefix is handled separately. */
     const char* d = ds->data;
     int64_t dn = ds->len;
     if (base != 10 && dn >= 2 && d[0] == '0') { d += 2; dn -= 2; }
@@ -396,9 +380,7 @@ PyAdamasStr* pa_fmt_f64(double v, PyAdamasStr* spec) {
         pa_raise_c("ValueError", "Invalid format specifier for float");
     char sign = 0;
     double mag = v;
-    /* 用符号位而不是 mag < 0：-0.0 与 0.0 相等，靠大小判负会漏掉负零，
-       于是 '+.1f' 变成 '+-0.0'、'08.2f' 变成 '000-0.00'。nan 按 CPython
-       不带符号位（format(-nan, '+') == '+nan'）。 */
+    /* Inspect signbit rather than mag < 0 so -0.0 retains its minus sign; ignore sign on NaN. */
     if (isnan(v)) {
         mag = fabs(v);
         if (f.sign == '+') sign = '+';
@@ -414,8 +396,7 @@ PyAdamasStr* pa_fmt_f64(double v, PyAdamasStr* spec) {
     if (type == '%') mag *= 100.0;
     char body[256];
     int prec = f.prec;
-    /* '#' 交替形式交给 printf 的 # 标志：它对 f/e/g 都保证结果里有小数点，
-       对 g 还保留尾随零（CPython 的 '#.3g' → '1.00e+20'）。 */
+    /* '#' forces a decimal point for f/e/g and keeps trailing zeros for g. */
     int iprec = prec < 0 ? 6 : prec;
     if (type == 'f' || type == 'F' || type == '%') {
         char cfmt[16];
@@ -433,7 +414,7 @@ PyAdamasStr* pa_fmt_f64(double v, PyAdamasStr* spec) {
     } else {
         format_double(body, sizeof body, mag);
         if (f.alternate && !strchr(body, '.')) {
-            /* '#': repr 形态也要保证有小数点（CPython: 1e+20 → 1.e+20）。 */
+            /* '#' also guarantees a decimal point in repr form. */
             const char* e = strpbrk(body, "eE");
             size_t at = e ? (size_t)(e - body) : strlen(body);
             if (at + 1 < sizeof body) {
@@ -458,8 +439,7 @@ PyAdamasStr* pa_fmt_str(PyAdamasStr* v, PyAdamasStr* spec) {
     fmt_parse(spec, &f, 1);
     if (f.type && f.type != 's')
         pa_raise_c("ValueError", "Invalid format specifier for str");
-    /* 宽度与精度按「字符」算：str 的 pub 是码点数（bytes 的 pub == len）。
-       精度截断也要落在码点边界上，否则 "中文abc" 的 .2 会切出半个 中。 */
+    /* Width and precision count code points (pub) for str and bytes for bytes. */
     int64_t units = v ? v->pub : 0;
     if (v && units < 0) units = str_count_cp(v->data, v->len);
     int64_t n = v ? v->len : 0;
@@ -480,7 +460,7 @@ PyAdamasStr* pa_fmt_complex(PyAdamasComplex* v, PyAdamasStr* spec) {
     PyAdamasFmt f;
     fmt_parse(spec, &f, 1);
     PyAdamasStr* cs = pa_complex_str(v);
-    /* fmt_pad 里还要 str_new；cs 只在本帧 C 局部变量里，先 pin 再取字符。 */
+    /* Pin cs across fmt_pad allocation. */
     pa_gc_pin(cs);
     char* body = (char*)malloc((size_t)cs->len + 1);
     if (!body) panic_c("out of memory");
@@ -528,7 +508,6 @@ PyAdamasStr* pa_repr_str(PyAdamasStr* v) {
     return s;
 }
 
-/* ── printf 风格 % 格式化 ──────────────────────────────────────── */
 
 typedef struct {
     char* p;
@@ -550,11 +529,9 @@ static void pb_append(PBuf* b, const char* s, int64_t n) {
     b->p[b->len] = '\0';
 }
 
-// % 风格整数格式化：CPython 的 precision 是「最少位数」（左侧补 0），且
-// 给了 precision 时 0 标志**仍然生效**（C printf 会忽略 0 标志，两者不同：
-// "%08.5d" % -42 在 CPython 是 "-0000042"，printf 是 "   -00042"）。
-// 符号与 precision 的 0 都算在宽度之外（"%.5d" % -42 -> "-00042"）。
-// 只给 % 路径用：format()/f-string 的整数说明符给 precision 是 ValueError。
+// CPython % integer precision sets minimum digits and keeps the 0 flag active
+// (unlike C printf, where precision disables zero padding); sign and precision
+// zeros count outside width. Used only for % formatting.
 static PyAdamasStr* pct_fmt_int(char conv, uint64_t mag, char sign, int left, int zero,
                                 int width, int prec) {
     char digits[80];
@@ -595,7 +572,7 @@ static PyAdamasStr* fmt_with(const char* spec, int n, int64_t raw, double d, PyA
     PyAdamasStr sp = {.pub = n, .len = n, .data = spec};
     switch (kind) {
         case 'i': return pa_fmt_i64(raw, &sp);
-        // 'u'：定宽 u64（P1）。无符号量值，不带负号。
+        // 'u': fixed-width unsigned 64-bit integer.
         case 'u': return pa_fmt_u64((uint64_t)raw, &sp);
         case 'f': return pa_fmt_f64(d, &sp);
         case 's': return pa_fmt_str(s, &sp);
@@ -603,11 +580,8 @@ static PyAdamasStr* fmt_with(const char* spec, int n, int64_t raw, double d, PyA
     }
 }
 
-/* desc 是编译期生成的类型描述：i=int/bool，f=float，s=str/bytes。
-   数字格式（d/i/u/x/X/o/f/F/e/E/g/G）要求对应数值类型；s/r 可以
-   格式化任意受支持的类型。返回新字符串，bytes 与 str 共用表示。 */
-/* big 的整数转换：把已拼好的 spec 加上转换字符交给 pa_big_fmt，
-   format() 与 % 共用同一套格式化（宽度/符号/补零/精度都在里面）。 */
+/* desc: i=int/bool, f=float, s=str/bytes; s/r accept any supported type. */
+/* Delegate BigInt % formatting to pa_big_fmt for shared width/sign/precision rules. */
 static PyAdamasStr* pct_big_int(int64_t raw, const char* spec, int si, char conv) {
     char buf[80];
     int n = si < 76 ? si : 76;
@@ -619,8 +593,7 @@ static PyAdamasStr* pct_big_int(int64_t raw, const char* spec, int si, char conv
     return r;
 }
 
-/* %#x / %#X / %#o：在数字前插入进制前缀，并保持总宽度语义（前缀计入宽度；
-   zero 填充的 0 落在前缀之后）。piece 是已经按 width/sign/zero 排好的串。 */
+/* Insert %#x/%#X/%#o prefix within total width (zero padding follows the prefix). */
 static PyAdamasStr* pct_alt_join(const char* pre, int64_t plen, PyAdamasStr* piece, int width,
                                  int zero, int left) {
     int64_t i = 0;
@@ -631,7 +604,7 @@ static PyAdamasStr* pct_alt_join(const char* pre, int64_t plen, PyAdamasStr* pie
     while (i < piece->len && piece->data[i] == ' ') ++i;
     int64_t dstart = i;
     while (zero && dstart < piece->len - 1 && piece->data[dstart] == '0') ++dstart;
-    /* 左对齐时 piece 已带尾部空格填充：先去掉，再统一按宽度重排。 */
+    /* Strip trailing spaces from left-aligned piece before repadding with prefix. */
     int64_t dend = piece->len;
     while (!zero && dend > dstart && piece->data[dend - 1] == ' ') --dend;
     int64_t dlen = dend - dstart;
@@ -722,7 +695,7 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
         char spec[64];
         int si = 0;
         if (left) spec[si++] = '<';
-        /* %s/%r 的默认对齐是右（format 的 str 默认左），显式宽度时补 '>'。 */
+        /* Default %s/%r alignment is right (format() defaults to left). */
         else if ((conv == 's' || conv == 'r') && width > 0) spec[si++] = '>';
         if (plus) spec[si++] = '+';
         else if (space) spec[si++] = ' ';
@@ -835,7 +808,7 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
                 } else {
                     pa_raise_c("TypeError", "%%c requires an int or a single character");
                 }
-                /* tmp 是 %c 的临时单字符串；fmt_with 里还会 str_new。 */
+                /* Pin temporary single-char string across fmt_with allocation. */
                 pa_gc_pin(tmp);
                 piece = fmt_with(spec, si + 1, 0, 0.0, tmp, 's');
                 pa_gc_unpin(tmp);
@@ -853,7 +826,7 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
                         tmp_owned = 1;
                     }
                 } else if (dt == 'B') {
-                    /* big：%s / %r 用十进制表示（repr 同形）。 */
+                    /* BigInt %s/%r uses decimal representation. */
                     tmp = pa_big_str((PyAdamasBig*)(uintptr_t)raw);
                     sv = tmp;
                     tmp_owned = 1;
@@ -874,15 +847,14 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
                     sv = tmp;
                     tmp_owned = 1;
                 } else if (dt == 'x' || dt == 'u') {
-                    /* 0.952：未知元素（变长 tuple / unknown 值）按运行时类型转串。 */
+                    /* Format unknown elements by runtime type. */
                     tmp = conv == 'r' ? pa_repr_any(raw) : pa_str_any(raw);
                     sv = tmp;
                     tmp_owned = 1;
                 } else {
                     pa_raise_c("TypeError", "unsupported format argument type");
                 }
-                /* sv 常是 pa_str_from_* / pa_repr_str 刚产生的临时串，
-                   只在本帧 C 局部变量里；fmt_with 内部还要再分配。 */
+                /* Pin temporary formatted string across fmt_with allocation. */
                 pa_gc_pin(tmp);
                 piece = fmt_with(spec, si + 1, 0, 0.0, sv, 's');
                 pa_gc_unpin(tmp);
@@ -909,15 +881,13 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
     return res;
 }
 
-/* unknown 值的真值（Python 语义）：0/0.0/空串/空容器/None 都是假。
-   emit_truth 对静态类型 unknown 的操作数走这里 —— 原来按整数比较，
-   空串（非空指针）因此被当成真，filter(None, 异构列表) 会保留空串（N7）。 */
+/* Python truthiness for unknown values: 0, 0.0, empty str/containers, and None are false. */
 int64_t pa_truth_unknown(int64_t v) {
     if (!v) return 0;
     if (pa_any_is_none(v)) return 0;
-    /* 0.935：立即数 None/False/True。 */
+    /* Immediate None/False/True. */
     if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 2 ? 1 : 0;
-    if (!pa_unknown_is_heap(v)) return 1; /* 非零标量 */
+    if (!pa_unknown_is_heap(v)) return 1; /* nonzero scalar */
     if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {
@@ -930,18 +900,17 @@ int64_t pa_truth_unknown(int64_t v) {
             memcpy(&d, (void*)(uintptr_t)v, sizeof d);
             return d != 0.0 ? 1 : 0;
         }
-        /* 动态 JSON 的 null/bool 盒：None 假、bool 按 payload。 */
+        /* Dynamic JSON null/bool boxes. */
         case PYADAMAS_RC_JSONNULL: return 0;
         case PYADAMAS_RC_JSONBOOL: return *(int64_t*)(uintptr_t)v != 0;
         case PYADAMAS_RC_ANYINT: return *(int64_t*)(uintptr_t)v != 0;
-        /* 实例按 __bool__/__len__ 协议（原来落 default 恒真）。 */
+        /* Instances follow __bool__/__len__. */
         case PYADAMAS_RC_INSTANCE: return pa_instance_truth((void*)(uintptr_t)v);
         default: return 1;
     }
 }
 
-/* unknown 值的 repr 打印：容器内部的元素按 repr 语义（字符串带引号），
-   与 print_elem 对已知 str 的处理一致。 */
+/* Container element repr formatting for unknown values (quotes strings). */
 void pa_print_any_repr(int64_t v) {
     if (pa_nanbox_on) {
         v = pa_nanbox_print_prep(v);
@@ -976,7 +945,7 @@ void pa_print_any_repr(int64_t v) {
             fputs(*(int64_t*)(uintptr_t)v ? "True" : "False", stdout);
             return;
         }
-        /* BUG-3：容器里 repr 语义的实例（__repr__ → <Name object>）。 */
+        /* Instance repr inside containers (__repr__ -> <Name object>). */
         if (h->kind == PYADAMAS_RC_INSTANCE) {
             PyAdamasStr* s = pa_instance_str((void*)(uintptr_t)v, 1);
             if (!s) s = pa_instance_default_str((void*)(uintptr_t)v);

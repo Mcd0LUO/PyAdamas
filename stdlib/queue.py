@@ -1,24 +1,27 @@
-"""queue —— FIFO/LIFO/优先级队列（纯 pyadamas 源码，stdlib3）。
+"""FIFO, LIFO and priority queues.
 
-覆盖 Queue / LifoQueue / PriorityQueue / SimpleQueue 与 Empty / Full /
-ShutDown。接口同 CPython：put / put_nowait / get / get_nowait / qsize /
-empty / full / task_done / join / shutdown(immediate=)，maxsize=0 表示不限。
+Covers Queue / LifoQueue / PriorityQueue / SimpleQueue with Empty / Full /
+ShutDown. The interface matches CPython: put / put_nowait / get / get_nowait /
+qsize / empty / full / task_done / join / shutdown(immediate=); maxsize=0 means
+unbounded.
 
-语义边界（轻量标尺，见 docs/stdlib-batch3.md）：
-- **线程安全**：pa 运行时是 M=1 协作式（vthread 单 OS 线程、全局态无锁），
-  所以这里不加锁；跨 vthread 访问是协作切换、不会真并发。阻塞口径用
-  time.sleep 轮询（sleep 是 vthread 的让出点），功能上等价于 CPython 的
-  Condition 等待，但**不是** OS 线程安全的实现。
-- 阻塞 put/get 在单线程里会一直等（同 CPython 会死锁的用法）；测试只钉
-  put_nowait/get_nowait 与带 timeout 的路径。
-- timeout 默认 None 表示无限等待（CPython 3.14 口径）；非负数按秒超时，
-  负数抛 ValueError("'timeout' must be a non-negative number")。动态域
-  timeout: Any 的 None/0 已由 0.953 规范单例盒区分，显式 timeout=0 按 0 秒
-  立即超时。
-- 3.14 的 shutdown(immediate=False)：之后 put 抛 ShutDown；get 先排空队列
-  再抛 ShutDown；immediate=True 立即清空并按排空数量减少 unfinished，
-  从而唤醒 join。
-- PriorityQueue 用 heapq，元素按 `<` 比较（与 CPython 的堆一致）。
+Semantic boundaries:
+- No locking: the runtime is cooperative on a single OS thread (vthreads, global
+  state without locks), so cross-vthread access switches cooperatively instead of
+  running concurrently. Blocking polls with time.sleep, which is the vthread yield
+  point; that is functionally equivalent to CPython's Condition wait but is not
+  OS-thread safe.
+- A blocking put/get in a single thread waits forever (the same usage would
+  deadlock in CPython); tests only pin put_nowait/get_nowait and the timeout
+  paths.
+- timeout defaults to None, meaning wait forever (CPython 3.14 rule); a
+  non-negative value is a second-based deadline and a negative one raises
+  ValueError("'timeout' must be a non-negative number"). An explicit timeout=0
+  expires immediately.
+- shutdown(immediate=False) as in 3.14: later put calls raise ShutDown and get
+  drains the queue before raising ShutDown; immediate=True clears the queue at
+  once and reduces unfinished by the drained count so join wakes up.
+- PriorityQueue uses heapq, so elements are ordered by `<` (as in CPython's heap).
 """
 
 import heapq
@@ -28,19 +31,19 @@ _POLL = 0.001
 
 
 class Empty(Exception):
-    """队列为空（get_nowait / get(timeout=...)）。"""
+    """Raised when the queue is empty (get_nowait / get(timeout=...))."""
 
 
 class Full(Exception):
-    """队列已满（put_nowait / put(timeout=...)，仅 maxsize>0）。"""
+    """Raised when the queue is full (put_nowait / put(timeout=...), maxsize>0 only)."""
 
 
 class ShutDown(Exception):
-    """队列已 shutdown（3.14 新增）。"""
+    """Raised when the queue has been shut down (new in 3.14)."""
 
 
 class Queue:
-    """FIFO 队列。"""
+    """FIFO queue."""
 
     maxsize: int
     _items: list[unknown]
@@ -169,7 +172,7 @@ class Queue:
 
 
 class LifoQueue(Queue):
-    """后进先出队列（栈）。"""
+    """Last-in first-out queue (stack)."""
 
     def _enqueue(self, item: unknown) -> None:
         self._items.append(item)
@@ -187,7 +190,7 @@ class LifoQueue(Queue):
 
 
 class PriorityQueue(Queue):
-    """优先级队列（heapq 最小堆）。"""
+    """Priority queue backed by a heapq min-heap."""
 
     def _enqueue(self, item: unknown) -> None:
         heapq.heappush(self._items, item)
@@ -205,7 +208,7 @@ class PriorityQueue(Queue):
 
 
 class SimpleQueue:
-    """无上限、无 task_done 的简单 FIFO（同 CPython queue.SimpleQueue 面）。"""
+    """Unbounded FIFO without task_done (same surface as CPython's queue.SimpleQueue)."""
 
     _items: list[unknown]
     _head: int

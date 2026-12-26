@@ -1,11 +1,5 @@
-// runtime/rt_templ.c —— PEP 750 t-string 的 Template / Interpolation 对象（0.567）
-//
-// t"..." 不求值成 str，而是保留结构：静态片段 + 每个插值（值、源码原文、
-// 转换标志、格式说明）。库拿到它就能按结构处理（SQL 参数化、HTML 转义）。
-//
-// 简化：`strings` / `interpolations` / `values` 暴露为 **list**（CPython 是 tuple）。
-// 我们的 tuple 是 codegen 内联构造的，运行时没有通用构造器；这里的用途（遍历、
-// ''.join(...)）对 list 同样成立，差异写进 CHANGELOG。
+// Template / Interpolation objects for PEP 750 t-strings.
+// Simplification: strings, interpolations, and values are exposed as lists rather than tuples.
 #include "rt_internal.h"
 
 #include <stdio.h>
@@ -17,10 +11,10 @@ typedef struct {
 } PyAdamasTemplate;
 
 typedef struct {
-    int64_t value;     // 插值求值结果（可以是任意机器字）
-    int64_t expr;      // 源码原文 str
+    int64_t value;     // evaluated value (arbitrary machine word)
+    int64_t expr;      // raw source expression str
     int64_t conv;      // 'r' / 's' / 'a' / ""
-    int64_t fmt;       // 格式说明 str
+    int64_t fmt;       // format spec str
 } PyAdamasInterp;
 
 void template_destroy(void* p) {
@@ -63,7 +57,7 @@ int64_t pa_interp_new(int64_t value, int64_t expr, int64_t conv, int64_t fmt) {
 }
 
 static int64_t own_ref(int64_t v) {
-    if (v) pa_rc_inc((void*)(uintptr_t)v);  // 借用转自有：调用方（temp 栈）负责释放
+    if (v) pa_rc_inc((void*)(uintptr_t)v);  // borrowed -> owned for caller temp stack
     return v;
 }
 
@@ -75,7 +69,7 @@ int64_t pa_template_interps(int64_t t) {
     return own_ref(((PyAdamasTemplate*)(uintptr_t)t)->interps);
 }
 
-// .values：把每个 Interpolation 的 value 收集成新 list（调用方拥有）。
+/* Returns a new owned list of each Interpolation value. */
 int64_t pa_template_values(int64_t t) {
     PyAdamasTemplate* tp = (PyAdamasTemplate*)(uintptr_t)t;
     PyAdamasList* src = (PyAdamasList*)(uintptr_t)tp->interps;
@@ -93,7 +87,6 @@ int64_t pa_interp_expr(int64_t i) { return own_ref(((PyAdamasInterp*)(uintptr_t)
 int64_t pa_interp_conv(int64_t i) { return own_ref(((PyAdamasInterp*)(uintptr_t)i)->conv); }
 int64_t pa_interp_fmt(int64_t i) { return own_ref(((PyAdamasInterp*)(uintptr_t)i)->fmt); }
 
-// Template 的 repr：`Template(strings=N, interpolations=M)`（简化，够调试用）。
 int64_t pa_template_repr(int64_t t) {
     PyAdamasTemplate* tp = (PyAdamasTemplate*)(uintptr_t)t;
     PyAdamasList* ss = (PyAdamasList*)(uintptr_t)tp->strings;

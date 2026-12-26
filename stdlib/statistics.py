@@ -1,49 +1,54 @@
-"""statistics 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Statistical functions for the pyadamas standard library subset.
 
-覆盖 CPython 3.14 statistics 的 tractable 核心：
-- 集中趋势：mean / fmean（含 weights=）/ geometric_mean / harmonic_mean /
-  median / median_low / median_high / median_grouped / mode / multimode
-- 离散度：pvariance / variance / pstdev / stdev（均支持可选 mu/xbar）
-- 分位数：quantiles（inclusive / exclusive，n 分位）
-- 二元关系：covariance / correlation（linear / ranked）/ linear_regression
+Covers the tractable core of CPython 3.14 statistics: central tendency (mean,
+fmean with weights=, geometric_mean, harmonic_mean, median, median_low,
+median_high, median_grouped, mode, multimode), spread (pvariance, variance,
+pstdev, stdev, each taking an optional mu/xbar), quantiles (inclusive and
+exclusive, n quantiles) and bivariate relations (covariance, correlation with
+linear and ranked methods, linear_regression). All errors are raised as
+StatisticsError(ValueError).
 
-异常：StatisticsError(ValueError)。
+Float accuracy matters here: CPython keeps exact rational intermediates
+(Fraction) and rounds only the final division, while pyadamas has no big
+integers or Fraction, so this module uses float plus math.fsum. fsum rounds a
+sum correctly, but "sum then divide" can still differ from "exact sum, round
+once" by 1 ulp, and the variance family adds the second-order error of a mean
+that was already rounded. The differences pinned by tests/run/380_statistics.py
+are:
+- mean([0.1, 0.2, 0.3]) returns 0.19999999999999998 (fsum rounds the sum to 0.6
+  before dividing) where CPython returns 0.2 from the exact sum: classic double
+  rounding that fsum cannot remove without an exact rational sum.
+- pvariance([1e50, 1, -1e50]) returns 6.666666666666668e+99 against CPython's
+  6.666666666666667e+99 (1 ulp); variance of the same data matches bit for bit.
+- variance([0.1, 0.2, 0.3]) and pvariance of the same data match CPython bit
+  for bit (measured).
+- harmonic_mean([40, 60]) returns 47.99999999999999 against CPython's 48.0:
+  CPython sums exact 1/x while this module fsums the already rounded 1/x.
+- mean/fmean of [1e50, 1, -1e50] are 1/3 in both, thanks to fsum's correct
+  rounding.
+- median_grouped interpolates with the same formula and operation order as
+  CPython in double precision, and quantiles matches bit for bit because
+  CPython also interpolates in double.
+- geometric_mean uses fsum(log) + exp like CPython 3.14 and matches bit for
+  bit, including its explicit inf/nan branches (math.fsum([0.0, inf]) is nan
+  in pa, so inf is detected first).
 
-== 浮点精度口径（重要）==
-CPython 的 mean/variance/covariance 等用 Fraction 做**精确有理数中间量**，
-最后一次除法才舍入；pyadamas 没有 BigInt/Fraction，这里统一用 float +
-math.fsum 近似（fsum 保证求和正确舍入，但"先求和再除"与"精确和有理性
-最后舍入"仍可能差 1 ulp，方差类还有均值先舍入带来的二阶误差）。
-
-钉住的已知差异（tests/run/380-385 覆盖）：
-- mean([0.1, 0.2, 0.3])：本模块 0.19999999999999998（fsum 先把和舍入成
-  0.6 再除），CPython 精确和有理性最后舍入得 0.2。这是典型的 double
-  rounding 差异；用 fsum 无法消除（需要精确有理数和）。
-- pvariance([1e50, 1, -1e50])：本模块 6.666666666666668e+99，CPython
-  6.666666666666667e+99（差 1 ulp）；同数据的 variance 恰好逐位一致。
-- variance([0.1, 0.2, 0.3]) / pvariance 同数据与 CPython 逐位一致（实测）。
-- harmonic_mean([40, 60])：本模块 47.99999999999999，CPython 48.0；
-  CPython 对 1/x 做精确有理数求和，本模块对已舍入的 1/x 做 fsum。
-- mean/fmean 对 [1e50, 1, -1e50] 因 fsum 正确舍入，与 CPython 同为 1/3。
-- median_grouped 的插值在 double 内与 CPython 完全相同（同一公式与运算序）。
-- quantiles 的插值 CPython 本身也是 double 运算（同一公式/运算序），逐位一致。
-- geometric_mean 与 CPython 3.14 同用 fsum(log)+exp，逐位一致（含 inf/nan
-  的显式分支：pa 的 math.fsum([0.0, inf]) 返回 nan，故本模块先扫 inf）。
-
-== 与 CPython 的类型差异 ==
-- mean 在 CPython 中当数据全为 int 且整除时返回 int；本模块形参/返回统一
-  list[float] -> float，恒返回 float（2.0 而非 2）。
-- median/median_low/median_high 对奇数个 int 数据 CPython 返回 int，本模块
-  返回 float（3.0 而非 3）。
-- pvariance/pstdev 单点数据 CPython 返回 int 0，本模块返回 0.0。
-- harmonic_mean 遇到 0 时 CPython 返回 int 0，本模块返回 0.0。
-- mode/multimode 只接受 list[int]（pa 的 list[object] 对 float 元素表示有
-  已知缺陷，会打印成 int 位模式；字符串列表也无法用 list[object] 安全往返）。
-  CPython 的任意可哈希序列面不支持。
-- linear_regression 返回 LinearRegression 类（slope/intercept 字段 + 与
-  CPython 相同的 repr），不是 namedtuple：不支持元组解包/索引（pa 用户类
-  的 __iter__ 解包会段错误，已单独记录）。
-- fmean 的 weights= 参数不支持（传了是 TypeError）。
+Type differences from CPython:
+- mean: CPython returns int when all data is int and the sum divides exactly;
+  the signature here is list[float] -> float, so it always returns float (2.0,
+  not 2).
+- median/median_low/median_high return float for odd-length int data (3.0, not
+  3), pvariance/pstdev of a single point return 0.0 instead of int 0, and
+  harmonic_mean on a zero datum returns 0.0 instead of int 0.
+- mode/multimode only accept list[int]: pa's list[object] has known defects for
+  float elements (they print as their int bit pattern) and string lists cannot
+  round-trip safely, so CPython's general hashable-sequence surface is not
+  supported.
+- linear_regression returns the LinearRegression class (slope/intercept fields
+  and a CPython-compatible repr) rather than a namedtuple, so tuple unpacking
+  and indexing are unsupported (unpacking a pa user class through __iter__
+  segfaults; recorded separately).
+- fmean's weights= takes a list or a tuple; any other type raises TypeError.
 """
 
 import math
@@ -54,7 +59,7 @@ class StatisticsError(ValueError):
 
 
 class LinearRegression:
-    """linear_regression 的返回值：slope/intercept 两个字段。"""
+    """Return value of linear_regression: the slope and intercept fields."""
 
     slope: float
     intercept: float
@@ -68,7 +73,7 @@ class LinearRegression:
                 + ", intercept=" + str(self.intercept) + ")")
 
 
-# ── 内部助手 ──────────────────────────────────────────────────────────
+# -- internal helpers -------------------------------------------------
 
 def _fmean(data: list[float]) -> float:
     n = len(data)
@@ -103,10 +108,11 @@ def _center(data: list[float], mu: object) -> float:
 
 
 def _ss(data: list[float], mu: object) -> float:
-    """sum((x - mu)**2)；mu 为 None 时用 fsum 均值。
+    """sum((x - mu)**2); use the fsum mean when mu is None.
 
-    含 nan/inf 时按 CPython _ss 的特殊值分支：mu 省略时返回非有限值的
-    和（inf/-inf/nan 的传播），mu 显式给出时返回 (x-mu)**2 的和。
+    With nan/inf present, follow CPython's _ss special-value branch: sum the
+    non-finite values when mu is omitted (so inf/-inf/nan propagate), or sum
+    (x - mu)**2 when mu is given explicitly.
     """
     n = len(data)
     if n < 1:
@@ -132,7 +138,10 @@ def _ss(data: list[float], mu: object) -> float:
 
 
 def _sqrtprod(x: float, y: float) -> float:
-    """sqrt(x*y)，带溢出/下溢缩放（同 CPython _sqrtprod 的思路）。"""
+    """Return sqrt(x*y) with overflow/underflow scaling.
+
+    Follows CPython's _sqrtprod.
+    """
     h = math.sqrt(x * y)
     if not math.isfinite(h):
         if math.isinf(h) and not math.isinf(x) and not math.isinf(y):
@@ -149,17 +158,19 @@ def _sqrtprod(x: float, y: float) -> float:
 
 
 def _rank(data: list[float], start: float) -> list[float]:
-    """平均并列秩（CPython _rank 的 ties='average' 口径）。
+    """Average tied ranks (CPython _rank with ties='average').
 
-    原实现逐对比较是 O(n^2)；这里对有序副本做两次二分，O(n log n)。
-    比较口径不变（< 与 == 都保持原序），并列平均秩公式不变。
+    The earlier implementation compared every pair in O(n^2); this one runs two
+    binary searches against a sorted copy, O(n log n). The comparison rules are
+    unchanged (< and == keep the input order) and so is the average-rank
+    formula.
     """
     n = len(data)
     s = sorted(data)
     out: list[float] = []
     for i in range(n):
         v = data[i]
-        # 第一个 >= v 的位置：小于 v 的元素数
+        # First position >= v: the number of elements smaller than v
         lo: int = 0
         hi: int = n
         while lo < hi:
@@ -169,7 +180,7 @@ def _rank(data: list[float], start: float) -> list[float]:
             else:
                 hi = mid
         less: int = lo
-        # 第一个 > v 的位置：less + equal
+        # First position > v: less + equal
         lo = less
         hi = n
         while lo < hi:
@@ -184,14 +195,15 @@ def _rank(data: list[float], start: float) -> list[float]:
     return out
 
 
-# ── 集中趋势 ──────────────────────────────────────────────────────────
+# -- central tendency --------------------------------------------------
 
 def mean(data: list[float]) -> float:
-    """算术平均（float 口径，见模块头的精度说明）。
+    """Arithmetic mean (float result; accuracy is in the module notes).
 
-    特殊值按 CPython 口径：nan 传染；+inf/-inf 单独出现时返回对应 inf；
-    两者同时出现返回 nan（CPython mean 用精确和，fmean 走 fsum 会抛
-    ValueError，这里两种口径分开实现）。
+    Special values follow CPython: nan propagates, a lone +inf/-inf returns
+    that infinity, and both together return nan (CPython's mean uses an exact
+    sum, while fmean raises ValueError from fsum, so the two are implemented
+    apart).
     """
     n = len(data)
     if n < 1:
@@ -219,7 +231,10 @@ def mean(data: list[float]) -> float:
 
 
 def fmean(data: list[float], weights: object = None) -> float:
-    """快速浮点平均；weights 给定时为加权平均（CPython 3.14 口径）。"""
+    """Fast floating-point mean.
+
+    With weights given this is the weighted mean (CPython 3.14).
+    """
     if weights is None:
         return _fmean(data)
     ws: list[float] = []
@@ -251,7 +266,11 @@ def fmean(data: list[float], weights: object = None) -> float:
 
 
 def geometric_mean(data: list[float]) -> float:
-    """几何平均；允许 0（返回 0.0），负数抛 StatisticsError，nan/inf 传染。"""
+    """Geometric mean.
+
+    Zero is allowed and yields 0.0, negatives raise StatisticsError, and
+    nan/inf propagate.
+    """
     n = 0
     found_zero = False
     found_nan = False
@@ -289,7 +308,11 @@ def geometric_mean(data: list[float]) -> float:
 
 
 def harmonic_mean(data: list[float]) -> float:
-    """调和平均；允许 0（整体返回 0.0），负数抛 StatisticsError。"""
+    """Harmonic mean.
+
+    Zero is allowed and makes the whole result 0.0; negatives raise
+    StatisticsError.
+    """
     n = len(data)
     if n < 1:
         raise StatisticsError("harmonic_mean requires at least one data point")
@@ -337,7 +360,7 @@ def median_high(data: list[float]) -> float:
 
 
 def median_grouped(data: list[float], interval: float = 1.0) -> float:
-    """分组数据中位数；interval 是组距，默认 1.0。"""
+    """Median of grouped data; interval is the class width, 1.0 by default."""
     xs = sorted(data)
     n = len(xs)
     if n == 0:
@@ -358,7 +381,7 @@ def median_grouped(data: list[float], interval: float = 1.0) -> float:
 
 
 def mode(data: list[int]) -> int:
-    """众数：并列时返回最先出现的值（CPython 3.14 口径）。"""
+    """The most common value; a tie goes to the value seen first (3.14)."""
     n = len(data)
     if n == 0:
         raise StatisticsError("no mode for empty data")
@@ -376,7 +399,10 @@ def mode(data: list[int]) -> int:
 
 
 def multimode(data: list[int]) -> list[int]:
-    """所有众数，按首次出现顺序返回；空数据返回空列表。"""
+    """All modes in order of first appearance.
+
+    Empty data returns an empty list.
+    """
     n = len(data)
     out: list[int] = []
     if n == 0:
@@ -408,10 +434,13 @@ def multimode(data: list[int]) -> list[int]:
     return out
 
 
-# ── 离散度 ────────────────────────────────────────────────────────────
+# -- spread ------------------------------------------------------------
 
 def pvariance(data: list[float], mu: object = None) -> float:
-    """总体方差；可选 mu 参数避免重复求均值。"""
+    """Population variance.
+
+    The optional mu argument avoids recomputing the mean.
+    """
     n = len(data)
     if n < 1:
         raise StatisticsError("pvariance requires at least one data point")
@@ -419,7 +448,10 @@ def pvariance(data: list[float], mu: object = None) -> float:
 
 
 def variance(data: list[float], xbar: object = None) -> float:
-    """样本方差（n-1 自由度）；可选 xbar 参数。"""
+    """Sample variance (n-1 degrees of freedom).
+
+    The optional xbar argument is the known mean.
+    """
     n = len(data)
     if n < 2:
         raise StatisticsError("variance requires at least two data points")
@@ -440,16 +472,17 @@ def stdev(data: list[float], xbar: object = None) -> float:
     return math.sqrt(mss)
 
 
-# ── 分位数 ────────────────────────────────────────────────────────────
+# -- quantiles ---------------------------------------------------------
 
 def quantiles(data: list[float], n: int = 4,
               method: str = "exclusive") -> list[float]:
-    """把数据分成 n 个等概率区间，返回 n-1 个切分点。
+    """Split the data into n equal-probability intervals.
 
-    method="exclusive"（默认，样本分位数）/ "inclusive"（总体分位数），
-    与 CPython 3.14 同公式（exclusive 的 j 钳制到 1..ld-1）；数据只有
-    1 个点时返回 n-1 个该值；空数据抛 StatisticsError；未知 method 抛
-    ValueError（CPython 3.14 同口径）。
+    Returns n-1 cut points. method="exclusive" (the default, sample quantiles)
+    or "inclusive" (population quantiles), using the same formulas as CPython
+    3.14 (exclusive clamps j to 1..ld-1). A single data point yields n-1 copies
+    of it; empty data raises StatisticsError and an unknown method raises
+    ValueError, both as in CPython 3.14.
     """
     if n < 1:
         raise StatisticsError("n must be at least 1")
@@ -491,7 +524,7 @@ def quantiles(data: list[float], n: int = 4,
     raise ValueError("Unknown method: '" + method + "'")
 
 
-# ── 二元关系 ──────────────────────────────────────────────────────────
+# -- bivariate relations -----------------------------------------------
 
 def covariance(x: list[float], y: list[float]) -> float:
     n = len(x)
@@ -543,7 +576,10 @@ def _spearman(x: list[float], y: list[float]) -> float:
 
 def correlation(x: list[float], y: list[float], *,
                 method: str = "linear") -> float:
-    """Pearson（method="linear"）或 Spearman（method="ranked"）相关系数。"""
+    """Correlation coefficient.
+
+    Pearson for method="linear", Spearman for method="ranked".
+    """
     n = len(x)
     if len(y) != n:
         raise StatisticsError(
@@ -559,7 +595,7 @@ def correlation(x: list[float], y: list[float], *,
 
 def linear_regression(x: list[float], y: list[float], *,
                       proportional: bool = False) -> LinearRegression:
-    """最小二乘直线 y = slope*x + intercept。"""
+    """Least-squares line y = slope*x + intercept."""
     n = len(x)
     if len(y) != n:
         raise StatisticsError(

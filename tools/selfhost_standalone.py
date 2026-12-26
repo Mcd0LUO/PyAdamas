@@ -60,7 +60,7 @@ REQUIRED = (
     "float_hex_isinteger_tobytes.py",
     "float_methods_hex_isinteger.py",
     "inline_dict_smoke.py",
-    # all of these must compile and link their modules with no stage0.
+    # all of these must compile and link their modules with no seed compiler.
     "54_stdlib.py",
     "140_stdlib_batch.py",
     "202_return_type_holes.py",
@@ -191,8 +191,7 @@ REQUIRED = (
     "weakref_resurrection_count.py",
     "weakref_weakset.py",
     "weakref_weakvaluedict.py",
-    # 桥接、类别与字段、默认值、跨层捕获、数值容器。
-    # 局部类和方法、数值提升、原生记录、正则与函数值。
+    # Bridges, classes/fields, defaults, cross-scope captures, numeric containers, local classes, regex, and callables.
     "135_hetero_tuple.py",
     "155_exc_value.py",
     "27_runtime.py",
@@ -239,7 +238,7 @@ REQUIRED = (
     "func_type_field.py",
     "lambda_params.py",
     "selfhost_affix_decode_text.py",
-    # 数值与容器、函数值、生成器字段及原地打乱。
+    # Numerics, containers, callables, generator fields, and in-place shuffle.
     "74_range_object.py",
     "198_rc_guarded_receiver.py",
     "199_guarded_vcall_accumulate.py",
@@ -253,7 +252,7 @@ REQUIRED = (
     "63_bytes.py",
     "callable_lambda_infer.py",
     "func_type_arrow.py",
-    # The stage1 guard also exercises closure lifetimes and wrapper ABIs.
+    # The self-built guard also exercises closure lifetimes and wrapper ABIs.
     "closure_binding.py",
     "closure_default_instances.py",
     "dynamic_function_defaults.py",
@@ -495,7 +494,7 @@ def fingerprint():
 
 
 def install(directory, seed, runtime):
-    # The driver can find a stage0 even in a detached worktree via git-common-dir.
+    # The driver can find a seed compiler even in a detached worktree via git-common-dir.
     # Test a package with no reference executable, not just a wrapper with fallback disabled.
     bindir = directory / "bin"
     bindir.mkdir()
@@ -569,8 +568,7 @@ def execution_guard(src, timing_cpu=None):
     # advisory lock only for cases that actually use shared resources.
     timed = src.name == "180_codepoint_perf.py"
     if os.name == "nt":
-        # Windows 原生语料并发在同一进程内串行这几个共享端口/目录的用例；
-        # timing_cpu 仅服务 Linux 绑核计时，Win64 语料不绑核。
+        # Windows serializes cases that share fixed ports/dirs; timing_cpu applies only to Linux pinned runs.
         if not timed and src.name not in ("276_urllib_basic.py", "530_os_pysig.py"):
             yield
             return

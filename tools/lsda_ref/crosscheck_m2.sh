@@ -1,16 +1,14 @@
 #!/bin/bash
 # =============================================================================
-# crosscheck_m2.sh —— 独立交叉核对 M2 手写夹具实际发射的 LSDA 字节
+# crosscheck_m2.sh -- independent cross-check of the LSDA bytes emitted by the hand-written fixtures
 #
-# 做三件事（全部只读 tests/exc/ 与 runtime/ 的源码，产物写 tools/lsda_ref/out/）：
-#   1) 用 gcc 重编 tests/exc/z1_rt 里的三个 .S 夹具，dump + 用本目录解码器逐字段解码；
-#   2) 按它们的 run.sh 方式建 PIE / 非 PIE 两套可执行文件，比较链接后 .eh_frame
-#      CIE 的 personality/LSDA 编码字节；
-#   3) 用**真正的 __gxx_personality_v0** 解析 M2 形态的 LSDA（crosscheck_m2/ 下的复刻夹具），
-#      运行时观察 ABI 语义（cleanup vs handler；filter=1 时会发生什么）。
+# Does three things (only reads tests/exc/ and runtime/ sources; writes artifacts to tools/lsda_ref/out/):
+#   1) Recompile the three .S fixtures in tests/exc/z1_rt with gcc, dump them, and decode every field with this directory's decoder;
+#   2) Build PIE / non-PIE executables the same way their run.sh does, comparing post-link .eh_frame CIE personality/LSDA encoding bytes;
+#   3) Parse the hand-written LSDA shape (replica fixtures under crosscheck_m2/) with the real __gxx_personality_v0, observing ABI semantics at runtime (cleanup vs handler; what happens when filter=1).
 #
-# 用法：bash tools/lsda_ref/crosscheck_m2.sh
-# 说明：结论见 tools/lsda_ref/CROSSCHECK_M2.md。
+# Usage: bash tools/lsda_ref/crosscheck_m2.sh
+# Notes: see tools/lsda_ref/CROSSCHECK_M2.md for conclusions.
 # =============================================================================
 set -u
 cd "$(dirname "$0")"
@@ -30,7 +28,7 @@ echo "仓库根: $ROOT"
 "$CC" --version | head -1
 echo
 
-# ── 1) 重编 M2 夹具（只读源码，产物写本目录）──────────────────────────
+# -- 1) recompile the fixtures (read-only sources, artifacts written to this directory) ----
 echo "## 1. 用 gcc 重编 tests/exc/z1_rt/*.S（-Wa,-L 保留 .L 标签便于定位 LSDA 边界）"
 for f in z1_step2 z1_step3 z1_broken_lsda; do
     if "$CC" -c -Wa,-L -o "$FIX/$f.o" "$SRC/$f.S"; then
@@ -79,7 +77,7 @@ echo "   消息引用的 cleanup 是 ff ff 01 04 08 09 18 00 00 00 00（11 字�
 echo "     cleanup 实际只有 8 字节，nopad 与消息一致。"
 echo
 
-# ── 5) 按 M2 自己的 run.sh 方式建 PIE / 非 PIE 两套可执行文件 ─────────
+# -- 5) build PIE / non-PIE executables the same way the fixture's own run.sh does ----
 echo "## 5. 链接两套可执行文件（复刻 tests/exc/z1_rt/run.sh 的方式），"
 echo "      看链接后 .eh_frame 的 CIE augmentation 编码字节"
 CFLAGS_BASE="-O2 -g -Wall -Wextra -Werror -funwind-tables"
@@ -121,7 +119,7 @@ for mode in nopie pie; do
 done
 echo
 
-# ── 6) 关键裁决：用 libstdc++ 的 __gxx_personality_v0 解析 M2 形态 LSDA ──
+# -- 6) key verdict: parse the hand-written LSDA shape with libstdc++ __gxx_personality_v0 ----
 echo "## 6. 运行时裁决：M2 形态 LSDA（ttype=0xff, action=1, action记录(filter,0)）"
 echo "    (a) action 记录 filter=0（即 M2 的“handler”字节）：ABI 语义应是 cleanup"
 "$CXX" -O1 -o "$OUT/m2_cleanup_semantics.exe" \

@@ -1,8 +1,9 @@
-/* stdlib/tempfile_glue.c —— tempfile 的独占创建原语（stdlib2）。
+/* stdlib/tempfile_glue.c -- exclusive-creation primitive for tempfile.
  *
- * mkstemp 语义：O_CREAT|O_EXCL|O_RDWR、0600，成功返回 fd（调用方拥有），
- * 失败返回归一化负码（与 shutil_glue.c 同口径）。Python 侧循环重试
- * EEXIST 并组装随机名（同 CPython _get_candidate_names 口径）。
+ * mkstemp semantics: O_CREAT|O_EXCL|O_RDWR, 0600, returns the fd on success (the
+ * caller owns it) and a normalized negative code on failure (same convention as
+ * shutil_glue.c). The Python side retries in a loop on EEXIST and assembles
+ * random names (same as CPython's _get_candidate_names).
  */
 #include <stdint.h>
 #include <errno.h>

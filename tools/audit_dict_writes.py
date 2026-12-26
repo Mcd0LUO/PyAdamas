@@ -41,8 +41,7 @@ TAG = "DICTAUDIT"
 FMT = "v1"
 NCOLS = 13
 
-# 编译器侧全部 lower 写点（cpp-final:src/typecheck/dict_audit.h 的 site 列）。用于报告
-# 「本次语料触发了哪些写点」：未触发的写点不能由本次结论覆盖。
+# Expected lower-phase write sites used to report which sites the corpus exercised.
 LOWER_WRITE_SITES = [
     "lower:reflect:nonliteral-name",
     "lower:reflect:hasattr-missing",
@@ -91,12 +90,12 @@ class ObjState:
     front_writes: int = 0
     lower_writes: int = 0
     reads: int = 0
-    # 严格口径（S0）：lower 写事件发生前，同对象没有任何 front 写。
+    # Strict invariant: no lower write before a front write on the same object.
     novel_lower: list = field(default_factory=list)
     novel_root: list = field(default_factory=list)
-    # 日志自洽性：写只增不减，val=0 出现在已有写之后说明日志/分组有问题。
+    # Monotonicity check: val=0 after a recorded write indicates corrupted/misgrouped logs.
     inconsistent: int = 0
-    # 机理证据：读到的 true 不是前置 front 写出来的。
+    # Mechanism check: a read observed true without a prior front write.
     front_reads_after_lower: list = field(default_factory=list)
     lower_reads_after_lower: list = field(default_factory=list)
 
@@ -177,7 +176,7 @@ def analyze(events: list[Event], malformed: int = 0, ignored: int = 0) -> Report
         if e.is_write:
             had_write = st.front_writes + st.lower_writes > 0
             if e.val == 0 and had_write:
-                st.inconsistent += 1  # 写只增不减，正常不会出现
+                st.inconsistent += 1  # monotonic invariant
             if e.phase == "front":
                 st.front_writes += 1
             else:
@@ -194,8 +193,7 @@ def analyze(events: list[Event], malformed: int = 0, ignored: int = 0) -> Report
                 else:
                     st.lower_reads_after_lower.append(e)
 
-    # lower 读的判据用「整个进程内是否有过 front 写」：S1 冻结后所有 front 都在
-    # 任何 lower 之前执行，后置 front 写也会生效，不能按 seq 先后算。
+    # Check whether any front write occurred in the process (all front writes run before lower once frozen).
     for st in objs.values():
         if st.front_writes > 0:
             st.lower_reads_after_lower.clear()
@@ -379,29 +377,29 @@ def selftest() -> int:
         assert bad == malformed, (bad, malformed)
         return analyze(ev, bad, ignored)
 
-    # 1) PASS：front 先置位、lower 重复写 + 读。
+    # PASS: front write before repeated lower write and read.
     r = run([
         _line(1, 1, "front", "write", 0, "a.py", "", "A", 0, "0x1", "tc:x"),
         _line(1, 2, "lower", "write", 1, "a.py", "", "A", 0, "0x1", "low:x"),
         _line(1, 3, "lower", "read", 1, "a.py", "", "A", 0, "0x1", "low:r"),
     ])
     assert r.verdict == "PASS", r.verdict
-    # 2) FAIL：lower 首次置位（val=0）。
+    # FAIL: lower performed initial write (val=0).
     r = run([_line(1, 1, "lower", "write", 0, "a.py", "", "A", 0, "0x1", "low:x")])
     assert r.verdict == "FAIL" and len(r.objects[0].novel_lower) == 1, r
-    # 3) FAIL：lower 链重复（val=1）但从未有 front 写。
+    # FAIL: repeated lower write (val=1) with no front write.
     r = run([
         _line(1, 1, "lower", "write", 0, "a.py", "", "A", 0, "0x1", "low:x"),
         _line(1, 2, "lower", "write", 1, "a.py", "", "A", 0, "0x1", "low:y"),
     ])
     assert r.verdict == "FAIL" and len(r.objects[0].novel_lower) == 2, r
-    # 4) 多进程指针撞车：同 ptr 不同 pid 必须是两个对象。
+    # Distinct pids with the same ptr represent distinct objects.
     r = run([
         _line(1, 1, "lower", "write", 0, "a.py", "", "A", 0, "0x1", "low:x"),
         _line(2, 1, "front", "write", 0, "b.py", "", "B", 0, "0x1", "tc:x"),
     ])
     assert len(r.objects) == 2 and r.processes == 2, r
-    # 5) 坏行/非审计行被隔离，不影响结论。
+    # Ignore malformed or non-audit lines.
     r = run([
         "cdecl: warning: noise",
         _line(1, 1, "front", "write", 0, "a.py", "", "A", 0, "0x1", "tc:x"),
@@ -409,15 +407,15 @@ def selftest() -> int:
         TAG + "\tv1\tbroken",
     ], malformed=1)
     assert r.verdict == "PASS" and r.ignored == 1, r
-    # 6) front 读到仅由 lower 置位的 true：违例 + 机理证据都要记。
+    # Front read observing true written only by lower flags violation and mechanism.
     r = run([
         _line(1, 1, "lower", "write", 0, "a.py", "", "A", 0, "0x1", "low:x"),
         _line(1, 2, "front", "read", 1, "b.py", "", "A", 0, "0x1", "tc:r"),
     ])
     assert r.verdict == "FAIL" and len(r.objects[0].front_reads_after_lower) == 1, r
-    # 7) 空日志：CONCLUSION 必须显式 INCONCLUSIVE，而不是静默 PASS。
+    # Empty log must report INCONCLUSIVE rather than PASS.
     assert run([]).verdict == "INCONCLUSIVE"
-    # 8) 只有 front 写、没有 lower 写：语料没触发 lower 写点，同样是 INCONCLUSIVE。
+    # Front-only log with no lower writes must report INCONCLUSIVE.
     r = run([_line(1, 1, "front", "write", 0, "a.py", "", "A", 0, "0x1", "tc:x")])
     assert r.verdict == "INCONCLUSIVE", r.verdict
     print("selftest: OK（8 个用例）")

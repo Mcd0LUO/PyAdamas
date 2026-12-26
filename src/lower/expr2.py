@@ -1,32 +1,24 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_expr2.py —— gen_expr 之后的容器与 dataclass 助手。
-# 顺序契约：lower_expr.py → lower_expr_type.py → lower_expr_a.py → lower_expr_gen.py → lower_expr2.py → lower_sequence_ops.py
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def container_elem_ty_unk(imports_ctx: PyImportContext, ty: str) -> str:
-    # T-COV cov-unk：list 下标/迭代专用的元素类型查询。元素是 typecheck
-    # 的洞（list[unknown]：裸 list 注解或混合字面量）时返回 unknown —— stage0
-    # 的下标读出静态类型就是 unknown（index.get 的 unknown 值面已建模），不是
-    # 未建模形态；容器构造/写入面的未知元素仍走原 container_elem_ty 的
-    # fail-closed（void 路径不能静默按机器字推断元素所有权）。
+    # List subscript/iteration element lookup: returns unknown for list[unknown]
+    # holes; construction/write paths keep using container_elem_ty fail-closed.
     et: str = container_elem_ty(imports_ctx, ty)
     if et == "":
-        # 原生类元素（如 list[pathlib.Path]）的下标读出/写入走 container_elem_ty2 扩展。
+        # Extend element lookup to native classes (e.g. pathlib.Path).
         et = container_elem_ty2(imports_ctx, ty)
     if et == "" and imports_ctx.semantic.types.list_element(ty) == "unknown":
         return "unknown"
-    # T-COV B15：unknown 接收者的下标读/写结果域是 unknown（stage0 同口径）。
+    # Unknown-receiver subscript read/write yields unknown.
     if et == "" and ty == "unknown":
         return "unknown"
     return et
 
 
 def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
-    # list 字面量的元素类型：int/bool 归一为 int，出现 float 则整体 float
-    # （stage0 的 usual arithmetic conversions）。 T-COV cov-unk：其余
-    # 不同元素类型的 join 按 stage0 typecheck 退化成 unknown（混合字面量 =
-    # list[unknown]；元素可能是标量/堆指针，所有权按元素静态类型分别算）。
+    # List literal element join: int/bool -> int; int+float -> float;
+    # other heterogeneous mixes degrade to list[unknown].
     et: str = IR_INT
     if len(n.kids) > 0:
         if n.kids[0].kind == "BIN" and n.kids[0].head == "Starred":
@@ -34,20 +26,17 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
         else:
             et = expr_type(m, env, n.kids[0])
         if et == IR_NONE:
-            # stage0 typecheck：[None] 的元素 join 退化成 unknown。
+            # [None] degrades to list[unknown].
             et = "unknown"
         if (et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and
                 et != "unknown" and et != "bytes" and et != "big" and not ty_is_range_ty(et)):
-            # list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
-            # T-COV cov-unk：函数值（func(...) -> R）是堆元素，可入列表。
+            # Function values are heap elements.
             if (not ty_is_cls(m.imports, et) and ty_is_list_ty(et) != 1 and not ty_is_dict_ty(et) and
                     not pymodcls_is_ty(m.imports, et) and ty_is_tuple_ty(et) != 1 and et[0:5] != "func(" and
                     et != "vthread" and et[0:5] != "chan[" and
-                    # 生成器是 RC 堆对象（stage0 traits_of(Generator).heap），
-                    # 可作列表元素（如 [g1(), g1()]）。
+                    # Generators are RC heap objects and valid list elements.
                     ty_is_generator_ty(et) == 0 and
-                    # datetime / timedelta 是原生类堆对象（stage0
-                    # ty_kind_traits.heap = true），可作列表元素。
+                    # datetime/timedelta are native heap objects and valid list elements.
                     not natcls_is_heap_ty(et)):
                 unsup("list literal element type " + et)
     i: int = 0
@@ -65,9 +54,7 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
             elif et == IR_FLOAT or ti == IR_FLOAT:
                 if et == IR_BOOL or ti == IR_BOOL:
                     unsup("list literal bool/float mix")
-                # P0：只有 int/float 数值组合归一为 float；float 与
-                # str/容器等异构组合按 stage0 typecheck join 退化成 unknown
-                # （此前一律 float，导致 [nan, 'x'] 推成 list[float]。
+                # Only int/float joins to float; float mixed with non-numeric degrades to unknown.
                 if (et == IR_INT and ti == IR_FLOAT) or (et == IR_FLOAT and ti == IR_INT):
                     et = IR_FLOAT
                 else:
@@ -85,10 +72,9 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
     return et
 
 
-# ── 0.904 B1 运行期健全性检查（stage0 lower/expr_assign_target emit_dyn_assign_check）──
+# Runtime assignment sanity checks.
 def dyn_heap_elem(scope_ctx: PyImportContext, et: str) -> bool:
-    # stage0 只对「堆元素列表」做运行期检查：class/str/bytes/list/dict/set/
-    # tuple/Exception/file/generator/coroutine/func/type 对象（标量列表不拦）。
+    # Only heap-element lists are checked at runtime (scalar lists are skipped).
     if ty_is_cls(scope_ctx, et) or is_exc_name(et):
         return True
     if et == IR_STR or et == "bytes" or et == IR_FILE:
@@ -104,9 +90,8 @@ def dyn_heap_elem(scope_ctx: PyImportContext, et: str) -> bool:
 
 
 def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
-    # Any/unknown 值写入有标注目标时的运行期检查：list[类] 逐元素按类 id
-    # isinstance（kind=2/cid），其他堆元素列表按 elem_kind==1（kind=4）。
-    # 类实例本身不检查（cast/isinstance 动态写法不误伤，stage0 同口径）。
+    # Check Any/unknown writes into annotated targets: list[cls] checks class id
+    # (kind=2); other heap lists check elem_kind==1 (kind=4). Class instances skip.
     if src_ty != "unknown" or not want.startswith("list[") or len(want) <= 6:
         return
     et: str = want[5:len(want) - 1]
@@ -129,13 +114,9 @@ def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
     e_call_rt_void(m, f, "pa_dyn_check", [v, e_const_int(m, f, 4), e_const_int(m, f, 0)])
 
 
-# 按数据类的字段声明顺序合成方法，保留源码行号。
-#   __repr__: return "<Qual>(" + "f=" + repr(self.f) + ", " + ... + ")"
-#   __eq__  : if isinstance(other, <Qual>):
-#                 __pa_dc_o: <Qual> = other
-#                 return self.f == __pa_dc_o.f and ...
-#             return False
-# 合成节点行号统一 = 类定义行（stage0 同口径；IR 的 @行号契约）。
+# Synthesize dataclass methods in field declaration order using class line:
+#   __repr__: "<Qual>(f=" + repr(self.f) + ", ...)"
+#   __eq__  : isinstance(other, <Qual>) and field-wise equality
 def dc_str_leaf(s: str, line: int) -> Node:
     n: Node = new_node("LEAF", "Constant(" + quote_str(s) + ")")
     n.line = line
@@ -214,7 +195,7 @@ def dc_eq_node(st: Node, bs: list[Node]) -> Node:
     fn.dc_synth = 1
     fn.args_info.append(make_arg("self", "arg"))
     fn.pannot.append(Node())
-    # stage0：other 无注解（typecheck 后是 unknown 域，isinstance 走运行期探针）。
+    # other is unannotated (unknown domain; isinstance checks at runtime).
     fn.args_info.append(make_arg("other", "arg"))
     fn.pannot.append(Node())
     fn.params = format_params(fn.args_info)

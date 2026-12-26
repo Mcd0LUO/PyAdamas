@@ -1,27 +1,32 @@
-"""zipfile 模块的 pyadamas 子集（纯 pyadamas 源码 + 一批 zlib 胶水）。
+"""ZIP archive reading and writing with the zlib glue.
 
-读写 ZIP 归档：ZIP_STORED（不压缩）与 ZIP_DEFLATED（raw deflate，复用
-stdlib/gzip_glue.c 的 cimport zlib 胶水）。格式按 PKZIP APPNOTE 组装/解析，
-合法可读可解压（CPython/unzip 互操作），不追求字节级 header 一致。
+Reads and writes ZIP archives with ZIP_STORED (uncompressed) and ZIP_DEFLATED
+(raw deflate through the cimport zlib glue in stdlib/gzip_glue.c). The format is
+assembled and parsed per the PKZIP APPNOTE and interoperates with CPython/unzip;
+header bytes are not identical to CPython.
 
-覆盖：ZipFile（r/w/a/x、namelist/infolist/getinfo/read/write/writestr/
-extract/extractall/testzip/close/comment/filename、上下文管理、迭代、in）、
-ZipInfo（常用字段 + is_dir/from_file）、ZIP_STORED/ZIP_DEFLATED 常量、
-BadZipFile/LargeZipFile。
+Covers ZipFile (r/w/a/x, namelist/infolist/getinfo/read/write/writestr/extract/
+extractall/testzip/close/comment/filename, context manager, iteration, in),
+ZipInfo (common fields plus is_dir/from_file), the ZIP_STORED/ZIP_DEFLATED
+constants and BadZipFile/LargeZipFile.
 
-语义边界（轻量标尺，见 docs/stdlib-batch2.md）：
-- 整读整写（同一批 GzipFile 口径）：内存与归档大小成正比；流式/超大归档
-  暂未实现。
-- Zip64 不支持：读遇到 Zip64 结构抛 NotImplementedError；写超出 32 位
-  容量/65535 条目抛 LargeZipFile（allowZip64 参数收下但不生效）。
-- 加密不支持：读加密条目抛 RuntimeError（与 CPython 无密码同型）；
-  setpassword 收下但解密不做。
-- ZIP_BZIP2/ZIP_LZMA 抛 NotImplementedError（系统库未绑）。
-- write()/from_file 的 date_time 固定 (1980,1,1,0,0,0)（无 localtime）；
-  external_attr 用固定 0o644/0o755（无 stat 权限位）。
-- 文件名按 utf-8 解码（非 UTF-8 遗留名用 replace，不做 cp437）。
-- fileobj 不做（只收路径 str）；pwd 参数收下但不解密。
-- 错误消息合理即可，不逐字对齐 CPython。
+Semantic boundaries:
+- Whole-archive read and write (the same rule as GzipFile): memory is
+  proportional to the archive size, and streaming or huge archives are not
+  supported.
+- No Zip64: reading a Zip64 structure raises NotImplementedError, and writing past
+  32-bit capacity or 65535 entries raises LargeZipFile (allowZip64 is accepted but
+  has no effect).
+- No encryption: reading an encrypted entry raises RuntimeError (the same shape as
+  CPython without a password); setpassword is accepted but no decryption happens.
+- ZIP_BZIP2/ZIP_LZMA raise NotImplementedError (the system libraries are not
+  bound).
+- date_time is fixed at (1980,1,1,0,0,0) for write()/from_file (no localtime) and
+  external_attr uses fixed 0o644/0o755 (no stat permission bits).
+- File names are decoded as utf-8 (invalid sequences are replaced; no cp437).
+- fileobj is not supported (path str only); the pwd argument is accepted but no
+  decryption happens.
+- Error messages are reasonable rather than byte-identical to CPython.
 """
 
 import zlib as _zlib
@@ -130,7 +135,7 @@ def _inflate(comp: bytes, usize: int) -> bytes:
 
 
 class ZipInfo:
-    """归档条目元数据（常用字段面，见模块文档）。"""
+    """Archive entry metadata (common field surface; see the module documentation)."""
     filename: str
     date_time: tuple[int, int, int, int, int, int]
     compress_type: int
@@ -222,7 +227,7 @@ def _find_eocd(data: bytes) -> int:
 
 
 class ZipFile:
-    """ZIP 归档句柄（整读整写口径，见模块文档）。"""
+    """ZIP archive handle (whole-archive read and write; see the module documentation)."""
     filename: str
     comment: bytes
     closed: bool
@@ -419,9 +424,10 @@ class ZipFile:
 
     def write(self, filename: str, arcname: object = None,
               compress_type: int = -1, compresslevel: int = -1) -> None:
-        # compress_type/compresslevel 用 -1 哨兵（与 CPython 内部 None 口径一致，
-        # 显式 ZIP_STORED==0 不会被误当未指定；int | None 已能区分 None/0，这里保留
-        # 显式哨兵以兼容既有调用约定）。compresslevel -1 即 zlib 默认级别。
+        # compress_type/compresslevel use a -1 sentinel (matching CPython's internal
+        # None, so an explicit ZIP_STORED == 0 is not taken as unspecified; int | None
+        # can already distinguish None from 0, but the explicit sentinel keeps
+        # existing call conventions). compresslevel -1 is the zlib default level.
         self._check_open_write()
         zi = ZipInfo.from_file(filename, arcname)
         ct = self._compression
@@ -438,7 +444,7 @@ class ZipFile:
 
     def writestr(self, zinfo_or_arcname: object, data: object,
                  compress_type: int = -1, compresslevel: int = -1) -> None:
-        # -1 哨兵口径同 write()（保留显式哨兵，ZIP_STORED==0 不会被误当 None）。
+        # -1 sentinel as in write() (ZIP_STORED == 0 is not taken as unspecified).
         self._check_open_write()
         zi: ZipInfo = cast(ZipInfo, zinfo_or_arcname)
         if not isinstance(zinfo_or_arcname, ZipInfo):
@@ -553,7 +559,8 @@ class ZipFile:
         eocd = b"PK\x05\x06" + _p16(0) + _p16(0) + _p16(n) + _p16(n)
         eocd = eocd + _p32(cd_size) + _p32(cd_start) + _p16(len_bytes(self.comment)) + self.comment
         parts.append(eocd)
-        # b"".join 一次分配；此前逐段 `out = out + p` 是 O(段数 × 已拼长度)
+        # One b"".join allocation; appending each segment to the result was
+        # O(segments x length so far)
         out: bytes = b"".join(parts)
         _gzipio.write_bin(self.filename, out)
 
@@ -581,7 +588,7 @@ class ZipFile:
 
 
 class _ZipExtFile:
-    """ZipFile.open 的条目流（整读整写口径：r 一次解包，w 在 close 落盘）。"""
+    """Entry stream from ZipFile.open (whole-file semantics: r unpacks once, w flushes on close)."""
     name: str
     _zf: ZipFile
     _zi: ZipInfo

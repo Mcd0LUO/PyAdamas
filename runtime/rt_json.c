@@ -1,22 +1,12 @@
-// rt_json.c —— json 模块：按静态类型描述符序列化/解析
+// rt_json.c - JSON serialization and parsing via static type descriptors
 //
-// 描述符语法（编译期由静态类型生成，运行时只做机械遍历）：
-//   i int / b bool / f float / s str / n None
-//   (l<d>) list； (d<k><v>) dict（k 是键类型：s/i/f/b/n）； (t<d><d>...) 定长 tuple
-// 容器是自定界的（括号配对），tuple 子项靠 desc_len 逐个切分。
-//
-// 0.314 健壮化：dict 键按 CPython json 规则强制转 str（int→十进制、
-// float→repr 含 NaN/Infinity、bool→true/false、None→null）；dumps 支持
-// ensure_ascii/separators/allow_nan；indent=0/负数按 CPython 输出换行
-// （INT64_MIN 哨兵表示 None=紧凑）；loads 数字按严格 JSON 文法扫描
-// （拒绝 +1/01/1./.5/十六进制/小写 inf/nan），语法错误消息对齐 CPython
-// JSONDecodeError 的 "what: line L column C (char N)" 格式。
+// Descriptor syntax:
+//   i int, b bool, f float, s str, n None, u unknown (dynamic)
+//   (l<d>) list, (d<k><v>) dict, (t<d>...) fixed tuple
 #include "rt_internal.h"
 
 #include <errno.h>
 #include <stdlib.h>
-
-/* ── 描述符工具 ─────────────────────────────────────────────── */
 
 static size_t desc_len(const char* d) {
     if (*d != '(') return 1;
@@ -30,30 +20,14 @@ static size_t desc_len(const char* d) {
     return i;
 }
 
-/* 类型描述符的首字符表示这个位置该解析成什么：
- *   i int / f float / b bool / n null / s str /
- *   ( 嵌套 tuple 或容器（以 ( 开头）
- *
- * **注意 t 也是堆类型**（tuple），原来漏了它：
- *
- *   desc_heap("(tis)") 里的第一个元素是 t —— tuple，是堆对象。
- *   旧实现只认 's' 和 '('，于是 t 被判成非堆，all_heap 变 0、
- *   any_heap 变 1，pa_list_new 拿到 elem_kind=2（混合类型）。
- *   而 exact-RC 模式下 kind=2 的元素释放走 pa_rc_dec_unknown，
- *   那里依赖 rc_index（索引已关）—— 结果那个 tuple 永远不释放。
- *
- * ASan 实测：53_json 的 json.loads("[1, \"x\"]", (0, "")) 泄漏 96 字节，
- * 79_datetime_pathlib 同类。补上 't' 之后 all_heap 正确为 1，
- * elem_kind=1（全部是堆），走 pa_rc_dec 正常释放。 */
+/* 't' (tuple) is a heap object; omitting it causes elem_kind=2 under
+   exact-RC builds, leaking tuples because pa_rc_dec_unknown needs rc_index. */
 static int desc_heap(const char* d, size_t n) {
     (void)n;
     return *d == 's' || *d == 't' || *d == '(';
 }
 
-/* ── 输出缓冲 ───────────────────────────────────────────────── */
-
-/* indent 哨兵：INT64_MIN = CPython 的 indent=None（紧凑输出）。
- * 0/负数不是紧凑——CPython indent=0 输出换行但不缩进。 */
+/* INT64_MIN denotes indent=None (compact); 0/negative emit newlines. */
 #define J_INDENT_NONE INT64_MIN
 
 typedef struct {
@@ -70,9 +44,7 @@ typedef struct {
     size_t key_sep_len;
 } JBuf;
 
-/* 增长是冷路径（容量翻倍），单独 outline，让追加热路径留在调用点内联。
- * 追加不再每次写 NUL：str_alloc_raw 分配时自带终止符，中间态没有人把
- * 缓冲当 C 串读（旧实现每字符一次 NUL store 是白付的）。 */
+/* Outlined cold growth path; NUL is added only by str_alloc_raw. */
 static __attribute__((noinline)) void jb_grow(JBuf* b, size_t need) {
     size_t cap = b->cap ? b->cap : 128;
     while (need > cap) cap *= 2;
@@ -101,9 +73,7 @@ static inline void jb_ch(JBuf* b, char c) {
 static void jb_cstr(JBuf* b, const char* s) { jb_raw(b, s, strlen(s)); }
 
 static void jb_u4(JBuf* b, uint32_t cp) {
-    /* cp 由调用方保证 <= 0xFFFF。手写 4 位小写十六进制（与 %04x
-     * 逐字节一致），省掉每个转义字符一次 snprintf（ensure_ascii
-     * 的非 ASCII 密集路径上 perf 可见 __printf_buffer 残留）。 */
+    /* Caller guarantees cp <= 0xFFFF. */
     static const char hex[] = "0123456789abcdef";
     char tmp[6];
     tmp[0] = '\\';
@@ -125,20 +95,14 @@ static void jb_utf8_cp(JBuf* b, uint32_t cp) {
     }
 }
 
-/* ensure_ascii=True（默认）：非 ASCII 按 UTF-8 解码后用 uXXXX 转义
- * （含代理对），DEL(0x7f) 也要转义（CPython ESCAPE_ASCII 是 [^\ -~]，
- * 0x7f 在范围外）。ensure_ascii=False：>=0x80 的字节原样输出
- * （控制字符/引号/反斜杠仍转义）。 */
+/* ensure_ascii escapes DEL (0x7f) and non-ASCII UTF-8 (with surrogate pairs). */
 static void jb_str(JBuf* b, PyAdamasStr* s) {
     jb_ch(b, '"');
     const unsigned char* p = (const unsigned char*)s->data;
     int64_t n = s->len;
     int64_t i = 0;
     while (i < n) {
-        /* 快路径：成段搬运无需转义的 ASCII（ensure_ascii=False 时
-         * >=0x80 的字节也原样输出，一并入段）。逐字符 jb_ch 的容量
-         * 检查/调用开销在字符串密集 payload 里是大头（perf 实测
-         * jb_raw 15% + jb_str 9%）。 */
+        /* Copy contiguous unescaped spans in bulk. */
         int64_t run = i;
         if (b->ensure_ascii) {
             while (run < n) {
@@ -233,9 +197,7 @@ static void jb_str(JBuf* b, PyAdamasStr* s) {
     jb_ch(b, '"');
 }
 
-/* int64 → 十进制，手写 itoa（snprintf 的 %lld 在 int 密集 payload 里
- * 占 ~17% cycles：__printf_buffer + _itoa_word + 驱动开销）。
- * INT64_MIN 用 -(v+1)+1 取绝对值，避免 -INT64_MIN 溢出。 */
+/* Manual itoa avoids snprintf overhead; -(v+1)+1 avoids INT64_MIN overflow. */
 static void jb_i64(JBuf* b, int64_t v) {
     char tmp[24];
     char* p = tmp + sizeof tmp;
@@ -275,8 +237,7 @@ static void jb_f64(JBuf* b, double v) {
     jb_cstr(b, buf);
 }
 
-/* 换行 + 缩进；indent == INT64_MIN（None）时是紧凑模式，什么都不输出。
- * indent=0/负数：只换行不缩进（CPython ' ' * 负数 == ''）。 */
+/* Negative/zero indent emits a newline without spaces (CPython semantics). */
 static void jb_nl(JBuf* b, int64_t depth) {
     if (b->indent == J_INDENT_NONE) return;
     jb_ch(b, '\n');
@@ -288,14 +249,7 @@ static void jb_nl(JBuf* b, int64_t depth) {
     }
 }
 
-/* sort_keys 用：按 key 给 entry 下标排序（单线程，用静态指针传 dict）。
- * CPython 在键转 str **之前**按原键排序：int/float/bool 按数值，
- * str 按字典序。混合类型键 CPython 会 TypeError，pyadamas 静态类型
- * 保证键同型，不会遇到。float NaN 键的排序 CPython 本身未定义，这里
- * 视为相等（保持相对位置由 qsort 决定）。 */
-/* 0.951（并发审计 P0-3）：同 rt_list 的排序描述符问题 —— M>1 并发
-   json.dumps(sort_keys=True) 会让 A 的排序读到 B 的 dict/键类型，
-   实测 `dict iteration index out of range` 或 pa_str_cmp SIGSEGV。 */
+/* Thread-local sort context required for concurrent M>1 sort_keys=True calls. */
 static __thread PyAdamasDict* g_json_sort_dict;
 static __thread char g_json_sort_kk;
 
@@ -315,14 +269,10 @@ static int jb_cmp_order(const void* pa, const void* pb) {
         return ua.d < ub.d ? -1 : ua.d > ub.d ? 1 : 0;
     }
     if (g_json_sort_kk == 'n') return 0;
-    /* i / b：裸 int64 比较 */
+    /* 'i' or 'b': raw int64 comparison */
     return ka < kb ? -1 : ka > kb ? 1 : 0;
 }
 
-/* 非 str 键的强制转换（CPython json.encoder 的键规则）：
- *   int → 十进制 repr；float → floatstr（repr，NaN/Infinity/-Infinity）；
- *   True/False → "true"/"false"；None → "null"。
- * 输出不带引号，调用方补。 */
 static void jb_key_scalar(JBuf* b, int64_t kv, char kk) {
     if (kk == 'i') {
         jb_i64(b, kv);
@@ -345,14 +295,10 @@ static void jb_key_scalar(JBuf* b, int64_t kv, char kk) {
     pa_raise_c("ValueError", "json: bad type descriptor");
 }
 
-/* 动态（描述符 'u'）值的运行期判型序列化，定义在文件末尾「动态 JSON」段。
-   前向声明：jb_value 的 'u' 分支要用它。 */
 static void jb_any_value(JBuf* b, int64_t v, int64_t depth);
 
 static void jb_value(JBuf* b, int64_t v, const char* d, size_t n, int64_t depth) {
     char t = d[0];
-    /* 'u'：静态类型是 unknown —— 运行期按值的实际种类判型。
-       json.stringify() 走这条；dumps 的静态描述符永远不产生 'u'。 */
     if (t == 'u') {
         jb_any_value(b, v, depth);
         return;
@@ -455,11 +401,8 @@ static void jb_value(JBuf* b, int64_t v, const char* d, size_t n, int64_t depth)
     pa_raise_c("ValueError", "json: bad type descriptor");
 }
 
-/* allow_nan=False 的预检：在写任何输出之前按描述符走一遍值树，
- * 遇到非有限 float（值或键）立即抛 ValueError。输出缓冲是 malloc
- * 的裸内存，longjmp 不会释放它（cleanup 属性不在 longjmp 时执行）——
- * 预检保证抛异常时还没有分配。只在 allow_nan=False（罕见）时多走
- * 一遍，默认路径零开销。 */
+/* Pre-scan when allow_nan=False so raising never leaks a malloc'd JBuf across
+   longjmp (cleanup attributes do not run on longjmp). */
 static void jb_check_nan(int64_t v, const char* d, size_t n) {
     char t = d[0];
     if (t == '(') {
@@ -520,9 +463,8 @@ static void jb_check_nan(int64_t v, const char* d, size_t n) {
     }
 }
 
-/* flags: bit0 sort_keys / bit1 ensure_ascii / bit2 allow_nan。
- * seps: NULL = 默认分隔符（紧凑 ", "/": "，缩进 ","/": "）；
- *       否则是 tuple[str, str]（运行期 PyAdamasList，借用不 retain）。 */
+/* flags: bit0 sort_keys, bit1 ensure_ascii, bit2 allow_nan.
+   seps: borrowed tuple[str, str] or NULL for defaults. */
 PyAdamasStr* pa_json_dumps(int64_t v, PyAdamasStr* desc, int64_t indent,
                            int64_t flags, PyAdamasList* seps) {
     if (!(flags & 4)) jb_check_nan(v, desc->data, (size_t)desc->len);
@@ -561,9 +503,8 @@ PyAdamasStr* pa_json_dumps(int64_t v, PyAdamasStr* desc, int64_t indent,
     if (indent != J_INDENT_NONE && indent > 65536)
         pa_raise_c("ValueError", "json: indent too large");
     jb_value(&b, v, desc->data, (size_t)desc->len, 0);
-    /* ensure_ascii=True 且默认分隔符时输出保证全 ASCII（jb_str 把
-     * >=0x7f 全转义），pub==len 免掉 str_seal 的整串码点扫描。
-     * 自定义分隔符可能含非 ASCII（CPython 原样插入），走常规扫描。 */
+    /* ensure_ascii with default separators guarantees ASCII output, skipping
+       the full codepoint scan in str_new. */
     PyAdamasStr* out;
     if (b.ensure_ascii && !seps)
         out = str_new_ascii(b.buf ? b.buf : "", (int64_t)b.len);
@@ -574,13 +515,8 @@ PyAdamasStr* pa_json_dumps(int64_t v, PyAdamasStr* desc, int64_t indent,
     return out;
 }
 
-/* 0.954：**动态 JSON 序列化**（任意值）——用于混合类型容器，例如
-   `json.dumps({"a": 1, "b": "x"})` / `json.dumps([1, "a", None])`。
-   静态路径（带类型描述符）在编译期就知道布局；这条路径按运行期实际种类递归。
-   复用现有的 jb_any_value（json.stringify 已在用，0.936）。 */
-/* *_flags 版本按 pa_json_dumps 的 flags 位解释（bit1 ensure_ascii）。
-   sort_keys/allow_nan 在动态路径暂不建模：动态值没有静态描述符，allow_nan
-   的预检只服务静态 float 域；非有限值按 CPython 默认 allow_nan=True 输出。 */
+/* Dynamic serializer for heterogeneous values. Only bit1 (ensure_ascii) of
+   flags is used; non-finite floats follow CPython's allow_nan=True default. */
 static PyAdamasStr* json_dumps_any_impl(int64_t v, int64_t indent, int64_t flags) {
     if (indent != J_INDENT_NONE && indent > 65536)
         pa_raise_c("ValueError", "json: indent too large");
@@ -593,8 +529,6 @@ static PyAdamasStr* json_dumps_any_impl(int64_t v, int64_t indent, int64_t flags
     b.key_sep = ": ";
     b.key_sep_len = 2;
     jb_any_value(&b, v, 0);
-    /* ensure_ascii=True 时 jb_str 把 >=0x7f 全转义，输出保证全 ASCII，
-       省掉 str_seal 的整串码点扫描（与 pa_json_dumps 同一口径）。 */
     PyAdamasStr* out = b.ensure_ascii
                            ? str_new_ascii(b.buf ? b.buf : "", (int64_t)b.len)
                            : str_new(b.buf ? b.buf : "", (int64_t)b.len);
@@ -610,8 +544,6 @@ PyAdamasStr* pa_json_dumps_any_flags(int64_t v, int64_t indent, int64_t flags) {
     return json_dumps_any_impl(v, indent, flags);
 }
 
-/* json.dump 的动态值路径：序列化后写文件（动态值没有静态描述符时用）。
-   返回值是写入字节数，与 pa_json_dump 的 i64 口径一致（调用点丢弃）。 */
 int64_t pa_json_dump_any(int64_t v, PyAdamasFile* f, int64_t indent, int64_t flags) {
     PyAdamasStr* s = json_dumps_any_impl(v, indent, flags);
     int64_t n = pa_file_write(f, s);
@@ -619,17 +551,13 @@ int64_t pa_json_dump_any(int64_t v, PyAdamasFile* f, int64_t indent, int64_t fla
     return n;
 }
 
-/* ── 解析 ───────────────────────────────────────────────────── */
-
 typedef struct {
     const char* p;
     const char* end;
     const char* start;
 } JP;
 
-/* 语法错误：对齐 CPython JSONDecodeError 的消息与位置
- * （"what: line L column C (char N)"，N 是 0 基字节偏移）。
- * pyadamas 没有 JSONDecodeError 内置名，按桥的映射口径抛 ValueError。 */
+/* Format syntax errors like CPython JSONDecodeError (raised as ValueError). */
 static _Noreturn void jp_fail_at(JP* s, const char* pos, const char* what) {
     long long idx = (long long)(pos - s->start);
     int line = 1;
@@ -647,8 +575,6 @@ static _Noreturn void jp_fail_at(JP* s, const char* pos, const char* what) {
     pa_raise_c("ValueError", msg);
 }
 
-/* 类型导向的失配（样例类型 vs 文本类型）：CPython 无对应错误（它返回
- * 异构值），属 pyadamas 静态样例口径，保留 "json: ... at offset" 格式。 */
 static _Noreturn void jp_fail_type(JP* s, const char* what) {
     char msg[256];
     snprintf(msg, sizeof msg, "json: %s at offset %lld", what,
@@ -656,15 +582,12 @@ static _Noreturn void jp_fail_type(JP* s, const char* what) {
     pa_raise_c("ValueError", msg);
 }
 
-/* 除数字/bool 外的合法值起始字符——用于区分「类型失配」与「语法错误」。 */
 static int jp_other_value_start(char c) {
     return c == '"' || (c >= '0' && c <= '9') || c == '-' || c == '[' ||
            c == '{' || c == 'n';
 }
 
-/* 数字扫描失败时的分类：'-' 开头但扫不出数字是语法错误（CPython
- * "Expecting value"），不是「别的类型」。'n' 只有真构成 "null" 才算
- * 异类值——"nan"/"nonsense" 是语法错误（CPython 同口径）。 */
+/* Only actual "null" counts as a mismatched value; bare '-' or "nan" are syntax errors. */
 static int jp_nonnum_value_start(JP* s) {
     if (s->p >= s->end) return 0;
     char c = *s->p;
@@ -679,7 +602,6 @@ static void jp_ws(JP* s) {
         s->p++;
 }
 
-/* 容器开括号：匹配则消费；文本是别的合法值 → 类型失配；否则语法错误。 */
 static void jp_open(JP* s, char c, const char* typed_what) {
     jp_ws(s);
     if (s->p < s->end && *s->p == c) {
@@ -715,15 +637,8 @@ static int jp_hexval(char h) {
     return -1;
 }
 
-/* key_ctx：dict 键位置——期望双引号的失败消息是
- * "Expecting property name enclosed in double quotes"（CPython 口径）。
- *
- * 两遍结构（0.314）：第一遍只校验 + 统计解码长度，**不分配**——
- * 旧实现边解码边建 JBuf，中途遇到非法转义抛异常时 malloc 的缓冲
- * 随 longjmp 丢失（cleanup 属性不在 longjmp 时执行，ASan 实测 232
- * 漏 3×128B）。校验通过后第二遍才分配（一次 jb_grow 到精确容量）
- * 并解码，解码路径不再可能抛异常。无转义串直接从输入切片建 str，
- * 全 ASCII 用 str_new_ascii 免码点扫描。 */
+/* Two-pass string decoder: validate and measure before allocating JBuf so
+   invalid escapes never leak across longjmp. */
 static PyAdamasStr* jp_string(JP* s, int key_ctx) {
     jp_ws(s);
     const char* strstart = s->p;
@@ -737,7 +652,6 @@ static PyAdamasStr* jp_string(JP* s, int key_ctx) {
     }
     s->p++;
     const char* body = s->p;
-    /* ── 第一遍：校验 ── */
     const char* q = body;
     int has_esc = 0;
     int has_high = 0;
@@ -748,7 +662,6 @@ static PyAdamasStr* jp_string(JP* s, int key_ctx) {
         if (c < 0x20) jp_fail_at(s, q, "Invalid control character at");
         if (c == '\\') {
             has_esc = 1;
-            /* 类型口径错误（孤立代理等）的位置指向转义的反斜杠。 */
             s->p = q;
             if (q + 1 >= s->end)
                 jp_fail_at(s, strstart, "Unterminated string starting at");
@@ -779,8 +692,7 @@ static PyAdamasStr* jp_string(JP* s, int key_ctx) {
                         q += 6;
                         dlen += 4;
                     } else {
-                        /* CPython 接受孤立代理（返回含代理码点的 str）；
-                         * pyadamas str 是 UTF-8 字节串，无法表示，拒绝。 */
+                        /* UTF-8 strings cannot represent lone surrogates. */
                         jp_fail_type(s, "unpaired surrogate");
                     }
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
@@ -803,12 +715,10 @@ static PyAdamasStr* jp_string(JP* s, int key_ctx) {
     }
     if (q >= s->end) jp_fail_at(s, strstart, "Unterminated string starting at");
     s->p = q + 1;
-    /* ── 无转义：切片直建 ── */
     if (!has_esc) {
         return has_high ? str_new(body, (int64_t)(q - body))
                         : str_new_ascii(body, (int64_t)(q - body));
     }
-    /* ── 第二遍：解码（已校验，不会抛异常）── */
     JBuf b = {0};
     jb_grow(&b, dlen + 1);
     const char* r = body;
@@ -853,11 +763,8 @@ static PyAdamasStr* jp_string(JP* s, int key_ctx) {
     return out;
 }
 
-/* 严格 JSON 数字文法的最长前缀扫描：
- *   -? (0 | [1-9][0-9]*) ('.' [0-9]+)? ([eE] [+-]? [0-9]+)?
- * 返回前缀长度（0 = 不构成数字），*isfloat 标记有无小数/指数部分。
- * 不消费非法尾缀："1." 只扫出 "1"，剩下的 '.' 由外层报 Extra data /
- * Expecting ',' delimiter —— 与 CPython 扫描器的接受集逐一对齐。 */
+/* Scan the longest strict JSON number prefix; leaves invalid suffixes (e.g.
+   trailing '.') for the caller to report. */
 static size_t jp_num_scan(JP* s, int* isfloat) {
     const char* p = s->p;
     const char* end = s->end;
@@ -900,10 +807,7 @@ static int64_t jp_int(JP* s) {
         jp_fail_at(s, s->p, "Expecting value");
     }
     if (isfloat) jp_fail_type(s, "expected integer");
-    /* int64 最多 19 位数字 + 符号；超长必然溢出（CPython 返回大整数，
-     * pyadamas 是 int64 语言，按口径报 ValueError 而不是回绕）。
-     * 手写累加代替 strtoll（perf 实测 strtoll 4.3% + token 拷贝）：
-     * 19 位数字 < 2^64，uint64 累加不会回绕，边界用 limit 判。 */
+    /* 19 digits < 2^64, so uint64 accumulation never wraps before limit check. */
     int neg = start[0] == '-';
     size_t digits = n - (neg ? 1u : 0u);
     if (digits > 19) jp_fail_type(s, "integer out of int64 range");
@@ -913,7 +817,7 @@ static int64_t jp_int(JP* s) {
     uint64_t limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
     if (u > limit) jp_fail_type(s, "integer out of int64 range");
     s->p = start + n;
-    /* neg 且 u==2^63 时 -(int64_t)(u-1)-1 == INT64_MIN，全程无溢出。 */
+    /* -(int64_t)(u - 1) - 1 produces INT64_MIN without signed overflow. */
     return neg ? -(int64_t)(u - 1) - 1 : (int64_t)u;
 }
 
@@ -939,8 +843,6 @@ static double jp_float(JP* s) {
             jp_fail_type(s, "expected float");
         jp_fail_at(s, s->p, "Expecting value");
     }
-    /* 超长数字串（如 400 位整数）CPython float() 给 inf/0，不报错；
-     * 栈缓冲不够时临时堆分配（冷路径）。 */
     char buf[64];
     char* big = NULL;
     char* tok = buf;
@@ -982,13 +884,7 @@ static int64_t jp_value(JP* s, const char* d, size_t n) {
             size_t cn = n - 3;
             int kind = desc_heap(cd, cn) ? 1 : 0;
             PyAdamasList* out = pa_list_new(0, kind);
-            // **RAII：pin 跟着作用域走，不再手工配对。**
-            //
-            // 原来要手工保证「每条 return 路径都 unpin + temp_take」——
-            // 这个函数有 11 个 return，靠人工保证容易漏。现在：
-            //   - pa_rc_temp 挂临时栈（管异常路径）；
-            //   - PA_PIN_SCOPE 挂作用域守卫（管正常路径的任意出口）；
-            //   - 交出所有权时 PA_PIN_RELEASE + pa_rc_temp_take。
+            /* Temp stack guards exception paths; PA_PIN_SCOPE guards GC across returns. */
             pa_rc_temp(out);
             PA_PIN_SCOPE(out);
             jp_open(s, '[', "expected list");
@@ -1001,9 +897,6 @@ static int64_t jp_value(JP* s, const char* d, size_t n) {
             }
             for (;;) {
                 int64_t v = jp_value(s, cd, cn);
-                /* 描述符静态已知元素堆性（kind 0/1），传准确 heap 提示
-                 * 免掉逐元素 pa_unknown_is_heap 探针（0.303 内部 append
-                 * 同款口径）。 */
                 pa_list_append(out, v, kind);
                 jp_ws(s);
                 if (s->p < s->end && *s->p == ',') {
@@ -1030,9 +923,6 @@ static int64_t jp_value(JP* s, const char* d, size_t n) {
             size_t cn = n - 4;
             int vown = desc_heap(cd, cn) ? 1 : 0;
             PyAdamasDict* out = pa_dict_new(1, 1, vown, -1, -1);
-            // RAII：字典本体和每个 key 都由作用域守卫管理，不再手工配对。
-            // key 在循环体内声明，每轮离开作用域自动 unpin —— 比手工在
-            // 三条路径上各写一次 pa_gc_unpin(key) 可靠。
             pa_rc_temp(out);
             PA_PIN_SCOPE(out);
             jp_open(s, '{', "expected dict");
@@ -1087,11 +977,6 @@ static int64_t jp_value(JP* s, const char* d, size_t n) {
             }
             int kind = all_heap ? 1 : (any_heap ? 2 : 0);
             PyAdamasList* out = pa_list_new(count, kind);
-            // **和 list/dict 分支一样入临时栈。**
-            //
-            // 下面长度不匹配、缺 ']' 都可能抛异常，异常展开跳过 return，
-            // out 只有局部变量持有 —— 永久泄漏。
-            // 之前 list/dict 分支都加了保护，唯独 tuple 漏了。
             pa_rc_temp(out);
             PA_PIN_SCOPE(out);
             jp_open(s, '[', "expected tuple");
@@ -1161,9 +1046,6 @@ static int64_t jp_value(JP* s, const char* d, size_t n) {
 }
 
 
-/* json.dump(obj, fp, indent=None)：复用 dumps 的结果串，写进文件对象。
-   返回 None。indent 用 INT64_MIN 哨兵表示 None；seps 不开放（dump 的
-   separators 关键字本轮不支持）。 */
 int64_t pa_json_dump(int64_t value, PyAdamasStr* desc, PyAdamasFile* f, int64_t indent,
                      int64_t flags) {
     PyAdamasStr* s = pa_json_dumps(value, desc, indent, flags, NULL);
@@ -1172,8 +1054,6 @@ int64_t pa_json_dump(int64_t value, PyAdamasStr* desc, PyAdamasFile* f, int64_t 
     return 0;
 }
 
-/* json.load(fp)：读全文后走**动态** JSON 解析（pa_json_parse），返回 unknown ——
-   与 loads 的 sample 规则不同（CPython 里 load 的返回类型本来就是动态的）。 */
 int64_t pa_json_load(PyAdamasFile* f) {
     PyAdamasStr* text = pa_file_read(f, -1);
     int64_t v = pa_json_parse(text);
@@ -1188,43 +1068,13 @@ int64_t pa_json_loads(PyAdamasStr* text, PyAdamasStr* desc) {
     return v;
 }
 
-/* ══════════════════════════════════════════════════════════════════
-   动态 JSON（0.447）：json.parse / json.stringify + json.* 辅助函数
-   ══════════════════════════════════════════════════════════════════
-
-   静态描述符（pa_json_loads/pa_json_dumps）要求调用点给出 sample 的完整
-   静态类型；LSP 这类「消息形状由对端决定」的协议拿不到 sample。这里让
-   解析器按 JSON 文本自身构造值，值统一落在 unknown 机器字里：
-
-     null           → PYADAMAS_RC_JSONNULL 盒    （payload 无用）
-     true / false   → PYADAMAS_RC_JSONBOOL 盒    （payload 0/1）
-     JSON 整数      → 裸 int64（非堆，不装盒）
-     JSON 小数/指数 → CPYFLOAT 盒（pa_any_from_f64，和 unknown 域 float 同形）
-     JSON 字符串    → PyAdamasStr*
-     JSON 数组      → PyAdamasList（elem_kind=2，元素是 unknown）
-     JSON 对象      → PyAdamasDict（key_kind=1 str / key_own=1 / val_own=2）
-
-   为什么 null/bool 要装盒：unknown 值域里 None/bool/int 全是机器字，容器
- 元素又没有逐字 tag（P2 边界，见 docs/type-tags-landing.md §5.1）。若不
-   装盒，json.parse("null") 再 stringify 会输出 0、true 会输出 1 —— 动态
-   JSON 的往返（本功能的核心承诺）就没了。两个盒都和 CPYFLOAT 一样是
-   「无堆出边、tracked 分配」的小对象，探针 + 头 kind 即可判型。
-
-   判型统一走 json_classify()：非堆 → int；堆 → 头 kind。不带 tag 的
-   unknown 值（从容器取出的嵌套值）也能正确判型，这是 helper 与
-   stringify 都依赖的口径。
-
-   已知边界（文档同步）：
-     - 用户代码在 unknown 位置手写的 True/False/None 仍是裸 0/1（语言既有
-       语义），json.stringify 会把它们序列化成 1/0。要构造 JSON 的
-       true/false/null，用 json.bool()/json.null() 显式拿盒。
-     - int64 放不下的 JSON 整数抛 ValueError（语言 int 是 i64；CPython 是
-       任意精度 bigint）。
-     - 嵌套深度上限 512（避免解析/序列化递归爆 C 栈），超限抛 ValueError。
-*/
+/* Dynamic JSON (json.parse / json.stringify / json.* helpers).
+   null and bool are boxed (PYADAMAS_RC_JSONNULL / JSONBOOL) so they remain
+   distinguishable from raw 0/1 ints inside untagged unknown containers.
+   Recursion depth is capped at JSON_DYN_MAX_DEPTH. */
 
 enum {
-    /* 与 src/lower_import_misc.cpp 的 JSONOP_* 逐项一致。 */
+    /* Must match JSONOP_* in src/lower_import_misc.cpp. */
     JSONOP_GET = 1,
     JSONOP_GET_OR = 2,
     JSONOP_HAS = 3,
@@ -1245,9 +1095,6 @@ enum {
 
 #define JSON_DYN_MAX_DEPTH 512
 
-/* 值的运行期种类。JC_NONHEAP 是「裸机器字」：动态 JSON 里只可能是整数
-   （float 已装盒）；用户手写的 None/bool 也落在这里，和 CPython 的
-   None==0 / True==1 口径一致。 */
 enum {
     JC_NONHEAP = 0,
     JC_NULL,
@@ -1286,8 +1133,6 @@ static int64_t json_bool_new(int64_t v) {
 
 static int64_t json_bool_payload(int64_t v) { return *(int64_t*)(uintptr_t)v; }
 
-/* ── 解析：按文本自身构造动态值 ─────────────────────────────── */
-
 static int64_t jp_dyn_value(JP* s, int64_t depth);
 
 static int64_t jp_dyn_object(JP* s, int64_t depth) {
@@ -1305,18 +1150,13 @@ static int64_t jp_dyn_object(JP* s, int64_t depth) {
     for (;;) {
         PyAdamasStr* key = jp_string(s, 1);
         PA_PIN_SCOPE(key);
-        /* 键可能在本轮后续（缺 ':'、value 语法错）抛错时还没交给 dict：
-           rc=1 的字符串只被 C 局部变量引用，异常展开时没人 dec → 泄漏
-           （ASan 实测每次错误解析漏一个键）。挂进临时栈：正常路径转移
-           所有权时 take 掉，异常路径由调用方 landing pad 的 cleanup 释放。 */
+        /* Guard key on temp stack until pa_dict_set takes ownership. */
         pa_rc_temp(key);
         jp_ws(s);
         if (s->p >= s->end || *s->p != ':')
             jp_fail_at(s, s->p, "Expecting ':' delimiter");
         s->p++;
         int64_t v = jp_dyn_value(s, depth + 1);
-        /* 插入路径不 retain：所有权从本帧转给 dict（与 jp_value 静态版
-           本同口径）。重复键时 dict 内部会 dec 掉这份新键、保留旧键。 */
         pa_dict_set(out, (int64_t)key, v);
         pa_rc_temp_take(key);
         jp_ws(s);
@@ -1352,8 +1192,6 @@ static int64_t jp_dyn_array(JP* s, int64_t depth) {
     }
     for (;;) {
         int64_t v = jp_dyn_value(s, depth + 1);
-        /* append 不 retain：所有权转给列表。elem_kind=2 让销毁按未知
-           种类逐元素 dec（heap_bits 整体回退）。 */
         pa_list_append(out, v, 2);
         jp_ws(s);
         if (s->p < s->end && *s->p == ',') {
@@ -1374,8 +1212,6 @@ static int64_t jp_dyn_array(JP* s, int64_t depth) {
     return (int64_t)out;
 }
 
-/* 严格 JSON 数字：有小数/指数部分是 float（CPython json 口径），否则整数。
-   整数溢出 int64 直接抛 ValueError（同 json.loads 静态版本）。 */
 static int64_t jp_dyn_number(JP* s) {
     const char* start = s->p;
     int isfloat = 0;
@@ -1409,8 +1245,6 @@ static int64_t jp_dyn_number(JP* s) {
     return pa_any_from_f64(d);
 }
 
-/* 字面量：true/false/null。按最长已知词匹配后交给外层判 Extra data
-   （与 CPython 的 "Expecting value" 位置口径一致即可）。 */
 static int64_t jp_dyn_literal(JP* s) {
     if (s->end - s->p >= 4 && strncmp(s->p, "true", 4) == 0) {
         s->p += 4;
@@ -1441,8 +1275,6 @@ static int64_t jp_dyn_value(JP* s, int64_t depth) {
     if (c == '[') return jp_dyn_array(s, depth);
     if (c == '"') return (int64_t)jp_string(s, 0);
     if (c == 't' || c == 'f' || c == 'n') return jp_dyn_literal(s);
-    /* NaN/Infinity 扩展：和静态 loads 的 float 样例、CPython json.loads
-       默认口径一致（parse_constant）。标准 JSON 不会有，但往返要保真。 */
     if (c == 'N' || c == 'I' || (c == '-' && s->end - s->p >= 9 &&
                                  strncmp(s->p, "-Infinity", 9) == 0))
         return pa_any_from_f64(jp_float(s));
@@ -1458,12 +1290,9 @@ int64_t pa_json_parse(PyAdamasStr* text) {
     return v;
 }
 
-/* ── 序列化：unknown 值按运行期种类判型 ─────────────────────── */
-
 static void jb_any_string(JBuf* b, PyAdamasStr* s) { jb_str(b, s); }
 
 static void jb_any_value(JBuf* b, int64_t v, int64_t depth) {
-    /* 0.936：int-tag 实验模式：unknown 域里的 tagged int/立即数先归一。 */
     if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     else if (pa_nanbox_is_imm(v)) {
         const int64_t p = pa_nanbox_imm_payload(v);
@@ -1525,8 +1354,6 @@ static void jb_any_value(JBuf* b, int64_t v, int64_t depth) {
                 if (i) jb_raw(b, b->item_sep, b->item_sep_len);
                 jb_nl(b, depth + 1);
                 int64_t kv = pa_dict_key_at(m, i);
-                /* 动态对象来自 json.parse 时键恒为 str；用户传进来的
-                   dict 键按 CPython json 的强制转字符串规则处理。 */
                 if (m->key_kind == 1 ||
                     (m->key_kind == 3 && pa_unknown_is_heap(kv) &&
                      json_classify(kv) == JC_STR)) {
@@ -1556,19 +1383,16 @@ static void jb_any_value(JBuf* b, int64_t v, int64_t depth) {
     }
 }
 
-/* ── json.* 辅助（全部经 pa_json_op 一个入口）────────────────── */
-
 static _Noreturn void json_type_error(const char* fname, const char* what) {
     char msg[160];
     snprintf(msg, sizeof msg, "json.%s(): %s", fname, what);
     pa_raise_c("TypeError", msg);
 }
 
-/* 取元素：dict（str/int 键）或 list（int 下标）。*found 为 0 时返回 0，
-   由调用方决定抛 KeyError/IndexError 还是给默认值；命中值按 +1 交回。 */
+/* Returns an owned ref in *found==1 case. */
 static int64_t json_get_value(int64_t v, int64_t key, int* found, int has_def,
                               int64_t def) {
-    (void)def; /* 默认值只在 json_get_op 的未命中路径用，这里只回传 found */
+    (void)def;
     int64_t kbox = 0;
     if (pa_any_int_box_value(key, &kbox)) key = kbox;
     int jc = json_classify(v);
@@ -1633,7 +1457,6 @@ static int64_t json_get_op(int64_t v, int64_t key, int has_def, int64_t def,
         return def;
     }
     if (fname_kind == 1) {
-        /* has()：缺失返回 0，不抛。 */
         return 0;
     }
     if (json_classify(v) == JC_LIST) {
@@ -1708,8 +1531,8 @@ static int64_t json_len_op(int64_t v) {
         case JC_STR: return ((PyAdamasStr*)(uintptr_t)v)->pub;
         case JC_LIST: return ((PyAdamasList*)(uintptr_t)v)->len;
         case JC_DICT: return ((PyAdamasDict*)(uintptr_t)v)->len;
-        case JC_BIG: return 1; /* 数字没有长度；兜底成 1 不静默给 0 */
-        case JC_INTBOX: return 1; /* 动态整数盒沿用 BIGINT 的数值兜底 */
+        case JC_BIG: return 1;
+        case JC_INTBOX: return 1;
         default: json_type_error("len", "value has no len()");
     }
 }
@@ -1762,8 +1585,6 @@ int64_t pa_json_op(int64_t op, int64_t a, int64_t b, int64_t c) {
             pa_rc_inc((void*)(uintptr_t)a);
             return a;
         case JSONOP_PATH: {
-            /* a=根值（借用），b=list[str] 键路径。逐层 get；每层结果持有
-               一份，最后一层交回。 */
             if (!b) json_type_error("path", "path must be a list of str");
             PyAdamasList* keys = (PyAdamasList*)(uintptr_t)b;
             int64_t cur = a;

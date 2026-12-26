@@ -1,4 +1,3 @@
-// rt_file.c —— 文件对象与文本编码
 #include "rt_internal.h"
 
 #include <errno.h>
@@ -20,9 +19,8 @@
 #include <sys/stat.h>
 #endif
 
-/* ── 文件对象 ─────────────────────────────────────────────────── */
 
-/* newline 参数（与 Python 对应）。 */
+/* newline mode matching Python open(). */
 enum { PYADAMAS_NL_UNIVERSAL = 0, PYADAMAS_NL_NONE = 1, PYADAMAS_NL_LF = 2, PYADAMAS_NL_CR = 3,
        PYADAMAS_NL_CRLF = 4 };
 
@@ -35,38 +33,31 @@ struct PyAdamasFile {
     int64_t readable;
     int64_t writable;
     int64_t newline;
-    char* vbuf;       /* 自己分配的全缓冲（buffering > 1 自定义，或普通文件默认 4KB） */
-    PyAdamasStr* name;    /* 拥有 */
-    PyAdamasStr* mode;    /* 拥有，规范化后的 Python 风格 mode */
-    PyAdamasStr* encoding; /* 拥有，规范化后的编码名 */
-    PyAdamasStr* errors;  /* 拥有，strict / ignore / replace */
-    iconv_t dec_cd;   /* 源编码 → UTF-8；NULL 表示恒等 */
-    iconv_t enc_cd;   /* UTF-8 → 目标编码 */
-    /* 解码缓冲：已转成 UTF-8 且做完换行翻译的字节 */
+    char* vbuf;       /* custom full buffer (user >1 or default 4 KiB for regular files) */
+    PyAdamasStr* name;    /* owned */
+    PyAdamasStr* mode;    /* owned, normalized Python mode */
+    PyAdamasStr* encoding; /* owned, normalized encoding name */
+    PyAdamasStr* errors;  /* owned: strict / ignore / replace */
+    iconv_t dec_cd;   /* source -> UTF-8; NULL means identity */
+    iconv_t enc_cd;   /* UTF-8 -> target */
+    /* Decoded UTF-8 buffer after newline translation. */
     char* dbuf;
     int64_t dlen;
     int64_t dpos;
     int64_t dcap;
-    /* 上一块末尾不完整的多字节序列，留到下一块 */
+    /* Incomplete trailing multibyte bytes carried to next chunk. */
     char rawleft[16];
     int64_t rawleft_len;
     int64_t pending_cr;
     int64_t eof;
-    int64_t text_off;  /* 文本模式的逻辑位置（解码后的 UTF-8 字节数） */
-    int64_t raw_base;  /* 当前解码块对应的原始文件偏移 */
-    /* 流式 fd（管道/tty/socket，非普通文件）。文本模式的预读缓冲用
-       stdio 的 fread 填充，而 glibc 的 fread 会**循环 read(2) 直到凑满
-       请求量或 EOF** —— 写端不关就永远等。交互式协议（LSP/REPL/管道工具）
-       的 readline()/read(n) 只需要「当前可读的那点字节」，所以流式 fd
-       改走一次 read(2)：有多少拿多少，readline 外层循环继续要、read(n)
-       也继续要，语义不变而不会等到 EOF。
-       普通文件保持 fread（一次拿一大块，快且没有阻塞问题）。 */
+    int64_t text_off;  /* logical text position (decoded UTF-8 bytes) */
+    int64_t raw_base;  /* raw file offset of current decode chunk */
+    /* Streaming fds (pipes/tty/sockets) use a single read(2) instead of fread so readline/read
+       do not block waiting to fill the buffer or reach EOF. */
     int64_t streaming;
 };
 
-/* 管道与控制台不能让 fread 等到整块填满才返回；逐行读取应在写端仍开启
-   或用户按回车后立即返回。Windows 控制台是 FILE_TYPE_CHAR，CRT 的 fread
-   会循环 _read 直到凑满 8192 字节，交互式 input() 因此会一直等下一行。 */
+/* Pipes/consoles must return available bytes promptly instead of looping in CRT fread. */
 static int64_t file_fd_streaming(int64_t fd) {
 #if defined(_WIN32)
     if (fd < 0) return 0;
@@ -112,7 +103,7 @@ static PyAdamasStr* file_norm_lower(PyAdamasStr* s) {
         char c = s->data[i];
         p[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
     }
-    return str_seal_n(out, s->pub);  /* ASCII 大小写不改变码点数 */
+    return str_seal_n(out, s->pub);  /* ASCII lowercasing preserves code-point count */
 }
 
 static int file_str_is(PyAdamasStr* s, const char* lit) {
@@ -140,9 +131,7 @@ static int win_open_error(wchar_t* path, int err) {
 #endif
 
 
-/* fopen 失败按 errno 映射到 OSError 子类（与 rt_os.c os_raise 同口径，
- * stdlib2：zipfile/shutil/tempfile 需要 FileNotFoundError/FileExistsError
- * 等具体类型）。消息带 errno 与路径，口径合理即可，不逐字对齐 CPython。 */
+/* Map fopen errno to OSError subclasses (FileNotFoundError/FileExistsError/etc.). */
 static void file_open_raise(PyAdamasStr* path, int err) {
     const char* type = "OSError";
     switch (err) {
@@ -195,7 +184,7 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
 #endif
     if (plus) cmode[cn++] = '+';
 #if defined(_WIN32)
-    /* 换行由 file_translate_write/file_fill 统一处理，不能让 CRT 再翻译一次。 */
+    /* Disable CRT newline translation; handled explicitly in file_translate_write/file_fill. */
     cmode[cn++] = 'b';
 #else
     if (bin) cmode[cn++] = 'b';
@@ -222,7 +211,7 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
         if (!p) file_open_raise(path, errno);
         wchar_t wm[8];
         for (int i = 0; i <= cn; ++i) wm[i] = cmode[i];
-        /* MSVCRT 可能忽略 fopen 的 x 修饰符并截断已有文件。 */
+        /* Guard against MSVCRT ignoring fopen "x" mode and truncating existing files. */
         if (base == 'x') {
             int flags = _O_BINARY | _O_CREAT | _O_EXCL | (plus ? _O_RDWR : _O_WRONLY);
             int raw = _wopen(p, flags, _S_IREAD | _S_IWRITE);
@@ -253,16 +242,13 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
     PyAdamasFile* f =
         (PyAdamasFile*)rc_alloc((int64_t)sizeof(PyAdamasFile), file_destroy, NULL, PYADAMAS_RC_OBJ_FILE);
     memset(f, 0, sizeof *f);
-    /* 下面三次 str_new（mode/encoding/errors）都会走 rc_alloc，f 此时只在
-       本帧 C 局部变量里，先 pin 住，否则主收集落在这里会把它清扫掉。 */
+    /* Pin f across mode/encoding/errors str_new allocations. */
     pa_gc_pin(f);
     f->fp = fp;
     f->fd = fdnum;
     f->closefd = closefd;
     f->binary = bin;
-    /* 整个 open 只做一次 fstat：既判定 streaming（非普通文件），又给下面的
-       默认缓冲提供 S_ISREG 依据。glibc 用自己的缓冲时会在首次 I/O 时再
-       fstat(2) 一次探 st_blksize；预置用户缓冲后那次就省掉了。 */
+    /* Single fstat sets streaming flag and guides default regular-file buffering. */
 #if !defined(_WIN32)
     int have_stat = 0;
     struct stat stbuf;
@@ -297,9 +283,7 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
         setvbuf(fp, f->vbuf, _IOFBF, (size_t)buffering);
 #if !defined(_WIN32)
     } else if (have_stat && S_ISREG(stbuf.st_mode)) {
-        /* 普通文件默认缓冲：自己给 stdio 一块 4KB 全缓冲，避免 glibc
-           首次 I/O 时为 st_blksize 再发一次 fstat(2)（47_open 每 open
-           一次）。非普通文件（管道/tty）保持 stdio 默认语义（行缓冲）。 */
+        /* Provide a 4 KiB buffer for regular files to avoid glibc lazy st_blksize fstat. */
         f->vbuf = (char*)malloc(4096);
         if (!f->vbuf) panic_c("out of memory");
         setvbuf(fp, f->vbuf, _IOFBF, 4096);
@@ -308,7 +292,7 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
     return f;
 }
 
-/* encoding/errors 必须在任何 I/O 之前配置；未知编码抛 LookupError。 */
+/* Configure encoding/errors before any I/O; unknown names raise LookupError. */
 void pa_file_config(PyAdamasFile* f, PyAdamasStr* enc, PyAdamasStr* errors) {
     if (!f) return;
     if (enc && pa_any_is_none((int64_t)(uintptr_t)enc)) enc = NULL;
@@ -320,7 +304,7 @@ void pa_file_config(PyAdamasFile* f, PyAdamasStr* enc, PyAdamasStr* errors) {
         return;
     }
     PyAdamasStr* e = enc ? file_norm_lower(enc) : str_new("utf-8", 5);
-    /* er 的分配可能触发主收集，而 e 此时只在 C 局部变量里。 */
+    /* Pin e across er allocation. */
     pa_gc_pin(e);
     PyAdamasStr* er = errors ? file_norm_lower(errors) : str_new("strict", 6);
     pa_gc_unpin(e);
@@ -333,9 +317,8 @@ void pa_file_config(PyAdamasFile* f, PyAdamasStr* enc, PyAdamasStr* errors) {
     iconv_t d = (iconv_t)0;
     iconv_t en = (iconv_t)0;
     {
-        /* Python 的编码名和 glibc iconv 不完全一致（如 "latin-1"）。
-           依次尝试：原名、去分隔符大写名、常见别名映射。UTF-8 也走
-           iconv：这样非法字节会按 errors 策略处理，和 CPython 一致。 */
+        /* Try raw name, normalized uppercase name, and common aliases; route UTF-8 through iconv
+           so invalid bytes honor the errors policy. */
         char norm[64];
         int nn = 0;
         for (int64_t i = 0; i < e->len && nn < 63; ++i) {
@@ -402,7 +385,6 @@ static FILE* file_check(PyAdamasFile* f) {
     return f->fp;
 }
 
-/* ── 文本模式的解码缓冲 ───────────────────────────────────────── */
 
 static void file_dbuf_append(PyAdamasFile* f, const char* p, int64_t n, int translate) {
     if (n <= 0) return;
@@ -421,11 +403,8 @@ static void file_dbuf_append(PyAdamasFile* f, const char* p, int64_t n, int tran
         f->dlen += n;
         return;
     }
-    /* 通用换行：\r\n 与单独 \r 折成 \n，跨块用 pending_cr 挂起 */
-    /* 修：这里原来用快照指针 out 当基址、再用 f->dlen（每次写入都 ++）
-       当下标，第二次 append（同一 fill 里的 iconv E2BIG / EILSEQ replace 路径）
-       起写地址会翻倍到 dbuf + 2*dlen0 —— 缓冲区越界写。改成直接用 f->dbuf
-       的下标写。 */
+    /* Universal newlines: fold CRLF and lone CR to LF (pending_cr spans chunks). */
+    /* Index f->dbuf directly (not a cached snapshot pointer) across appends within the same fill. */
     for (int64_t i = 0; i < n; ++i) {
         char c = p[i];
         if (f->pending_cr) {
@@ -441,7 +420,7 @@ static void file_dbuf_append(PyAdamasFile* f, const char* p, int64_t n, int tran
     }
 }
 
-/* 把一块原始字节转成 UTF-8 并追加到解码缓冲；返回 1 表示读到了数据。 */
+/* Decode one raw chunk to UTF-8 and append to dbuf; returns 1 if data was read. */
 static int file_fill(PyAdamasFile* f) {
     if (f->eof) return 0;
     f->dpos = f->dlen = 0;
@@ -455,11 +434,7 @@ static int file_fill(PyAdamasFile* f) {
     size_t want = sizeof raw - (size_t)rn;
     size_t got;
     if (f->streaming) {
-        /* 见 PyAdamasFile::streaming 的注释：流式 fd 只做一次 read(2)，
-           有数据就返回（不凑满 want）。这样 readline()/read(n) 不会因为
-           写端还开着而卡到 EOF。stdio 缓冲在这条路径上从不被填充
-           （文本模式的读全部经 file_fill），所以直接 read(2) 不会与
-           stdio 缓冲抢数据。 */
+        /* Single read(2) for streaming fds so open writers never stall waiting to fill want. */
         ssize_t r = read((int)f->fd, raw + rn, want);
         got = r > 0 ? (size_t)r : 0;
     } else {
@@ -490,7 +465,7 @@ static int file_fill(PyAdamasFile* f) {
             if (r != (size_t)-1) break;
             if (errno == E2BIG) continue;
             if (errno == EINVAL) {
-                /* 不完整的多字节序列：留到下一块 */
+                /* Carry incomplete multibyte sequence to next chunk. */
                 if (inleft > 0 && inleft <= sizeof f->rawleft) {
                     memcpy(f->rawleft, in, inleft);
                     f->rawleft_len = (int64_t)inleft;
@@ -502,9 +477,7 @@ static int file_fill(PyAdamasFile* f) {
                     pa_raise_c("UnicodeDecodeError", "invalid byte sequence");
                 if (file_str_is(f->errors, "replace"))
                     file_dbuf_append(f, "\xEF\xBF\xBD", 3, translate);
-                /* 一个非法「最大子部件」只出一个替换符：跳过前导字节 + 后续
-                   续字节（0b10xxxxxx），否则 2/3 字节的非法字符会出多个 U+FFFD
-                   或（strict ignore 下）拆出后续字节。 */
+                /* Emit one replacement char per maximal invalid subpart (skip lead + continuation bytes). */
                 {
                     unsigned char c0 = (unsigned char)*in;
                     int64_t skip = 1;
@@ -525,22 +498,15 @@ static int file_fill(PyAdamasFile* f) {
             break;
         }
     }
-    /* 普通文件：短读即 EOF。流式 fd：一次 read(2) 的短读只表示「当前
-       没有更多可读」，EOF 只在 read 返回 0 时成立 —— 写端还开着时后面
-       可能继续有数据。 */
+    /* Short read means EOF only on regular files; streaming fds hit EOF only at read == 0. */
     if (f->streaming ? got == 0 : got < want) {
         f->eof = 1;
-        /* 修：文件以单个 \r 结尾时，通用换行的 pending_cr 还挂起；
-           以前这里只置 eof，下一次 file_fill 直接 return 0，待折的 \n 丢掉
-           （read_text("...\r") 比 CPython 少一个换行）。EOF 时补发。 */
+        /* Flush pending lone trailing CR as LF at EOF. */
         if (f->pending_cr) {
             f->pending_cr = 0;
             file_dbuf_append(f, "\n", 1, 0);
         }
-        /* 文件尾留下不完整的多字节序列（如 UTF-8 的孤 0xE9）：iconv 报
-           EINVAL 时暂存在 rawleft 等下一块，但 EOF 后不会再有下一块。
-           以前直接丢弃 —— strict 下应抛 UnicodeDecodeError("unexpected end
-           of data")，replace 下补一个替换符，ignore 下丢弃。 */
+        /* Handle trailing incomplete multibyte sequence at EOF according to errors policy. */
         if (f->rawleft_len > 0) {
             if (file_str_is(f->errors, "strict"))
                 pa_raise_c("UnicodeDecodeError", "unexpected end of data");
@@ -559,9 +525,7 @@ static int file_takec(PyAdamasFile* f) {
 }
 
 PyAdamasStr* pa_file_read(PyAdamasFile* f, int64_t n) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_read(f, n);
     FILE* fp = file_check(f);
     if (f->binary) {
@@ -610,10 +574,8 @@ PyAdamasStr* pa_file_read(PyAdamasFile* f, int64_t n) {
             len += take;
         }
     } else {
-        /* CPython 文本模式 read(n) 的 n 是**码点数**（二进制模式仍是字节数）。
-           text_off 仍按解码后的 UTF-8 字节累计，tell/seek 的往返口径不变。
-           字符可能跨 file_fill 的块边界：块尾只到前导字节时用 pend 记住还差
-           几个续字节，继续从下一块补满，绝不把半截字符交给调用方。 */
+        /* Text read(n) counts code points (preserving byte text_off for tell/seek); carry split
+           multibyte sequences across chunk boundaries via pend. */
         int64_t chars = 0, pend = 0;
         for (;;) {
             if (chars >= n && pend == 0) break;
@@ -632,10 +594,10 @@ PyAdamasStr* pa_file_read(PyAdamasFile* f, int64_t n) {
                 if ((c & 0xC0) == 0x80) {
                     if (pend > 0) --pend;
                 } else {
-                    if (pend > 0) pend = 0; /* 上一个字符被截断，按边界处理 */
+                    if (pend > 0) pend = 0; /* truncated previous char */
                     if (chars >= n) break;
                     ++chars;
-                    pend = (int64_t)str_seq_len(c) - 1;  /* 续字节归入前导的码点 */
+                    pend = (int64_t)str_seq_len(c) - 1;  /* continuation byte belongs to leading code point */
                 }
                 out[len++] = (char)c;
                 ++f->dpos;
@@ -649,9 +611,7 @@ PyAdamasStr* pa_file_read(PyAdamasFile* f, int64_t n) {
 }
 
 PyAdamasStr* pa_file_readline(PyAdamasFile* f, int64_t size) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_readline(f, size);
     FILE* fp = file_check(f);
     if (f->binary) {
@@ -703,39 +663,30 @@ PyAdamasStr* pa_file_readline(PyAdamasFile* f, int64_t size) {
 }
 
 PyAdamasList* pa_file_readlines(PyAdamasFile* f, int64_t hint) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_readlines(f, hint);
     PyAdamasList* out = pa_list_new(4, 1);
-    /* 每行一次 pa_file_readline（内部 str_new）；out 只在本帧 C 局部变量里。 */
+    /* Pin out across per-line pa_file_readline allocations. */
     pa_gc_pin(out);
     int64_t total = 0;
     for (;;) {
         PyAdamasStr* line = pa_file_readline(f, -1);
         if (line->len == 0) {
-            // 文件末尾的空串没人持有：还掉。0.321 之前它靠 GC 堆链兜底
-            // （字符串是 tracked 叶子，退出时随链一起 free），字符串变成
-            // 索引叶子之后必须显式释放。
+            // Release unused trailing empty string at EOF.
             pa_rc_dec(line);
             break;
         }
-        // **append 只借用，列表拿走的是产生者的那一份引用，不再额外 inc。**
-        // 原来的 pa_rc_inc 让每行多留一个引用（rc 永不归零）：tracked 叶子
-        // 时代被 pa_gc_shutdown 的「沿链 free」掩盖，字符串不再进链之后
-        // 就是真实泄漏（ASan detect_leaks 实测 174_gc_construct_roots 漏
-        // 10MB / 10 万行）。
+        // Transfer producer ref from pa_file_readline directly to list (do not extra-inc).
         pa_list_append(out, (int64_t)line, 2);
-        total += line->pub;  /* CPython 的 hint 是字符数，不是字节数 */
+        total += line->pub;  /* CPython hint counts characters, not bytes */
         if (hint > 0 && total >= hint) break;
     }
     pa_gc_unpin(out);
     return out;
 }
 
-/* ── 写入 ─────────────────────────────────────────────────────── */
 
-/* 写侧换行翻译：newline="\r" / "\r\n" 时把 \n 换掉。 */
+/* Translate outgoing LF to CR or CRLF when configured. */
 static PyAdamasStr* file_translate_write(PyAdamasFile* f, PyAdamasStr* s) {
     int64_t nl = f->newline;
 #if defined(_WIN32)
@@ -763,10 +714,10 @@ static PyAdamasStr* file_translate_write(PyAdamasFile* f, PyAdamasStr* s) {
             p[j++] = s->data[i];
         }
     }
-    return str_seal_n(out, s->pub + extra);  /* 每个 \n 换成 \r\n 只多一个 ASCII */
+    return str_seal_n(out, s->pub + extra);  /* each LF -> CRLF adds at most 1 byte */
 }
 
-// 返回实际写出的字节数；出错按 errors 策略处理。
+// Returns bytes written; applies errors policy on encoding failure.
 static void file_write_bytes(PyAdamasFile* f, const char* p, int64_t n) {
     if (n <= 0) return;
     if (!f->enc_cd) {
@@ -784,7 +735,7 @@ static void file_write_bytes(PyAdamasFile* f, const char* p, int64_t n) {
         if (produced) fwrite(outbuf, 1, produced, f->fp);
         if (r != (size_t)-1) break;
         if (errno == E2BIG) continue;
-        if (errno == EINVAL) { /* 输入不是完整的 UTF-8 序列 */
+        if (errno == EINVAL) { /* incomplete UTF-8 sequence */
             if (file_str_is(f->errors, "strict"))
                 pa_raise_c("UnicodeEncodeError", "invalid UTF-8 input");
             break;
@@ -794,8 +745,7 @@ static void file_write_bytes(PyAdamasFile* f, const char* p, int64_t n) {
                 pa_raise_c("UnicodeEncodeError",
                              "character cannot be encoded in the target encoding");
             if (file_str_is(f->errors, "replace")) fwrite("?", 1, 1, f->fp);
-            /* 一个非法 UTF-8「字符」出一个 '?'：跳过前导字节 + 续字节，
-               否则 "café" 用 ascii 编码会得到 "caf??"（CPython 是 "caf?"）。 */
+            /* Emit one "?" per invalid UTF-8 sequence (skip lead + continuation bytes). */
             {
                 unsigned char c0 = (unsigned char)*in;
                 int64_t skip = 1;
@@ -816,8 +766,7 @@ static void file_write_bytes(PyAdamasFile* f, const char* p, int64_t n) {
     }
 }
 
-/* 把底层句柄退回到逻辑位置并清空解码缓冲。文本模式预读会让 ftell
-   领先于逻辑位置，写/截断之前必须先对齐。 */
+/* Seek underlying FILE* back to logical position and discard decode buffer before write/truncate. */
 static void file_sync_raw(PyAdamasFile* f) {
     if (f->binary) return;
     if (!(f->dpos < f->dlen || f->rawleft_len || f->pending_cr)) return;
@@ -834,9 +783,7 @@ static void file_sync_raw(PyAdamasFile* f) {
 }
 
 int64_t pa_file_write(PyAdamasFile* f, PyAdamasStr* s) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_write(f, s);
     FILE* fp = file_check(f);
     if (f->binary) {
@@ -851,16 +798,13 @@ int64_t pa_file_write(PyAdamasFile* f, PyAdamasStr* s) {
 }
 
 void pa_file_writelines(PyAdamasFile* f, PyAdamasList* lines) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) { pa_fileinst_writelines(f, lines); return; }
     for (int64_t i = 0; i < lines->len; ++i)
         pa_file_write(f, (PyAdamasStr*)lines->data[i]);
 }
 
-/* 文本定位：位置按解码后的 UTF-8 字节计。从文件头重解码并丢弃前 target
-   个字节；这是 O(n) 但和 tell 的返回值自洽，也与 CPython 的 cookie 同形。 */
+/* Text seek re-decodes from offset 0 and discards target decoded UTF-8 bytes to match tell(). */
 static void file_text_reset(PyAdamasFile* f) {
     fflush(f->fp);
     if (file_seek64(f->fp, 0, SEEK_SET) != 0)
@@ -894,12 +838,10 @@ static int64_t file_raw_position(FILE* fp) {
 }
 
 int64_t pa_file_seek(PyAdamasFile* f, int64_t off, int64_t whence) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_seek(f, off, whence);
     FILE* fp = file_check(f);
-    /* 只写文本流不能回读定位，tell/seek 直接配对使用编码后的底层位置。 */
+    /* Write-only text streams pair tell/seek directly on raw encoded position. */
     if (!f->binary && f->readable) {
         int64_t target;
         if (whence == 2) {
@@ -933,9 +875,7 @@ int64_t pa_file_seek(PyAdamasFile* f, int64_t off, int64_t whence) {
 }
 
 int64_t pa_file_tell(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_tell(f);
     FILE* fp = file_check(f);
     if (f->binary || !f->readable) return file_raw_position(fp);
@@ -943,13 +883,10 @@ int64_t pa_file_tell(PyAdamasFile* f) {
 }
 
 int64_t pa_file_truncate(PyAdamasFile* f, int64_t size) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_truncate(f, size);
     FILE* fp = file_check(f);
-    /* CPython 无参 truncate 用底层缓冲位置（文本预读后是原始偏移）；
-       显式 size 按字节截断，先把逻辑位置对齐到底层句柄。 */
+    /* No-arg truncate uses raw buffer position; explicit size aligns logical position first. */
     if (size < 0) {
         size = file_raw_position(fp);
     } else {
@@ -966,57 +903,39 @@ int64_t pa_file_truncate(PyAdamasFile* f, int64_t size) {
 }
 
 int64_t pa_file_fileno(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_fileno(f);
     return (int64_t)fileno(file_check(f));
 }
 int64_t pa_file_isatty(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_isatty(f);
     return isatty(fileno(file_check(f))) ? 1 : 0;
 }
 int64_t pa_file_readable(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_readable(f);
     return f ? f->readable : 0;
 }
 int64_t pa_file_writable(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_writable(f);
     return f ? f->writable : 0;
 }
 int64_t pa_file_seekable(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_seekable(f);
     if (!f || !f->fp || f->closed) return 0;
     return file_seek64(f->fp, 0, SEEK_CUR) == 0 ? 1 : 0;
 }
 int64_t pa_file_closed(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_closed(f);
     return f ? f->closed : 1;
 }
 
-/* P4（lang_gaps）：unknown 字是不是 file 对象。file 没有魔数，按
-   堆探针 + kind OBJ + 尺寸下限判别。两个坑（167/81 门控关回归实测）：
-   1) 不能用 rc_index_has——无 unknown 值的程序会跳过索引维护
-      （ir_module_can_skip_index_maint），真 file 也查不到；pa_unknown_is_heap
-      带 exact-RC 堆链回退，两种模式都认得。
-   2) h->size 是池对齐后的 alloc_size，不是请求尺寸——用 >= 而不是 ==。
-      File 是最大的 OBJ 种类（Class/ExcValue/Complex 都远小于它），
-      >= sizeof(PyAdamasFile) 在当前 OBJ 家族里唯一 identifies file。 */
+/* Identify file objects via pa_unknown_is_heap (works with index disabled), kind OBJ,
+   and h->size >= sizeof(PyAdamasFile) (pool-aligned alloc size; File is the largest OBJ). */
 int64_t pa_is_file(void* v) {
     if (!pa_unknown_is_heap((int64_t)(uintptr_t)v)) return 0;
     PyAdamasRc* h = (PyAdamasRc*)v - 1;
@@ -1024,9 +943,7 @@ int64_t pa_is_file(void* v) {
 }
 
 PyAdamasStr* pa_file_name(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_name(f);
     if (!f) return str_new("", 0);
     if (f->name) return str_new(f->name->data, f->name->len);
@@ -1034,36 +951,28 @@ PyAdamasStr* pa_file_name(PyAdamasFile* f) {
 }
 
 PyAdamasStr* pa_file_mode(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_mode(f);
     if (!f || !f->mode) return str_new("", 0);
     return str_new(f->mode->data, f->mode->len);
 }
 
 PyAdamasStr* pa_file_encoding(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_encoding(f);
     if (!f || !f->encoding) return str_new("", 0);
     return str_new(f->encoding->data, f->encoding->len);
 }
 
 PyAdamasStr* pa_file_errors(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) return pa_fileinst_errors(f);
     if (!f || !f->errors) return str_new("", 0);
     return str_new(f->errors->data, f->errors->len);
 }
 
 void pa_file_close(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) { pa_fileinst_close(f); return; }
     if (!f || !f->fp) return;
     fclose(f->fp);
@@ -1072,9 +981,7 @@ void pa_file_close(PyAdamasFile* f) {
 }
 
 void pa_file_flush(PyAdamasFile* f) {
-    /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
-     io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
-     门控关时 file 槽只可能是真 file，此分支永不命中。 */
+    /* Delegate non-file FileLike instances to rt_lang.c dynamic dispatch. */
     if (f && !pa_is_file(f)) { pa_fileinst_flush(f); return; }
     fflush(file_check(f));
 }
@@ -1084,17 +991,14 @@ PyAdamasStr* pa_input(PyAdamasStr* prompt) {
         fwrite(prompt->data, 1, (size_t)prompt->len, stdout);
         fflush(stdout);
     }
-    /* 走 sys.stdin 文件对象（文本模式、通用换行）而不是 stdio 的 fgetc：
-       流式 fd（管道/tty）的读路径已统一由 file_fill 的一次 read(2) 承担，
-       两套缓冲混用会丢数据 —— fgetc 会把一整块读进 stdio 自己的缓冲，
-       之后 sys.stdin.readline() 的 read(2) 就看不到那部分字节了。 */
+    /* Read through sys.stdin rather than fgetc so stdio buffering cannot steal bytes from read(2). */
     PyAdamasFile* f = pa_sys_stream(0);
     PyAdamasStr* line = pa_file_readline(f, -1);
     if (line->len == 0 && f->eof) {
         pa_rc_dec(line);
         pa_raise_c("EOFError", "EOF when reading a line");
     }
-    /* CPython input() 去掉行尾换行（通用换行已折成 \n）。 */
+    /* Strip trailing newline (universal newlines normalize line endings to \n). */
     if (line->len > 0 && line->data[line->len - 1] == '\n') {
         PyAdamasStr* out = str_new(line->data, line->len - 1);
         pa_rc_dec(line);
@@ -1103,9 +1007,7 @@ PyAdamasStr* pa_input(PyAdamasStr* prompt) {
     return line;
 }
 
-/* sys.stdin / sys.stdout / sys.stderr：直接包住 C 标准流（不 dup），
-   这样和 print 共用同一个 FILE*，缓冲顺序一致；对象永久存活，进程退出
-   时不会被析构掉。close() 会像 CPython 一样关掉底层流。 */
+/* Wrap C stdio streams directly (no dup) as immortal objects sharing print buffering order. */
 static PyAdamasFile* sys_stream_files[3];
 
 PyAdamasFile* pa_sys_stream(int64_t which) {
@@ -1115,8 +1017,7 @@ PyAdamasFile* pa_sys_stream(int64_t which) {
     FILE* fp = which == 0 ? stdin : which == 1 ? stdout : stderr;
     PyAdamasFile* f =
         (PyAdamasFile*)rc_alloc((int64_t)sizeof(PyAdamasFile), file_destroy, NULL, PYADAMAS_RC_OBJ_FILE);
-    /* 下面的 name/mode 两次 str_new 都可能触发主收集：f 只在 C 局部变量里，
-       而且它的 rc 还没被改成 IMMORTAL。 */
+    /* Pin f across name/mode str_new allocations before rc becomes IMMORTAL. */
     pa_gc_pin(f);
     f->fp = fp;
     f->fd = (int64_t)which;
@@ -1131,7 +1032,7 @@ PyAdamasFile* pa_sys_stream(int64_t which) {
     f->name = str_new(which == 0 ? "<stdin>" : which == 1 ? "<stdout>" : "<stderr>",
                       which == 0 ? 7 : which == 1 ? 8 : 8);
     f->mode = str_new(which == 0 ? "r" : "w", 1);
-    pa_gc_unpin(f);  // f 的 rc 改成 IMMORTAL 之前撤销 pin（此处 dec 是空操作）
+    pa_gc_unpin(f);  // unpin before marking IMMORTAL (dec is a no-op here)
     ((PyAdamasRc*)f - 1)->rc = PYADAMAS_RC_IMMORTAL;
     sys_stream_files[which] = f;
     return f;

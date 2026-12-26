@@ -1,20 +1,15 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_lto.py ——新增段：P32 跨模块链接期常量返回/纯整数叶函数摘要导入。
-# 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_lto.py → pc_win.py → pc_native.py → pa_compiler.py → pc_tail.py
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 #
-# P32（docs/lto.md）：仅在显式 PYADAMAS_LTO=1、build/run -O2/-O3、Linux x86_64 SysV
-# 下启用。严格封闭世界最小子集：入口只含一个 from <module> import 直接导入，依赖模块
-# 无再导入、顶层只含无默认/装饰器的静态纯整数函数，函数只做单块 const/param/二元整数
-# 运算；模块初始化只允许 __name__/__file__/__package__ 与 func.addr 函数绑定，且每个导出函数全局
-# 恰好一次初始化写、模块函数不得写任何全局。入口必须证明调用点的函数全局只有一个
-# import 绑定写、来自对应 extern 模块全局且无重绑定；否则全部保守走原间接调用。
-# 优化只替换入口 __pa_main 的 call 指令为 const.int/mov/bin.*，保留 import.module、
-# 模块初始化、全局绑定、实参求值与顺序；不删除模块对象、不拼源码、不改汇编文本。
+# Cross-module LTO (enabled only with PYADAMAS_LTO=1, -O2/-O3, Linux x86_64 SysV).
+# Closed-world subset: entry has one direct `from <mod> import`, dependencies do not
+# re-import and contain only pure static integer functions with single-block arithmetic.
+# Module init may only write __name__/__file__/__package__ and func.addr bindings once,
+# and module functions must not write globals. Entry calls must have a single import binding.
+# Optimization rewrites entry __pa_main calls into const.int/mov/bin.* while preserving
+# import.module, init, bindings, and evaluation order.
 #
-# 注意：模块摘要从同次编译的优化后 IR 提取；LTO 模块编译绕过普通 modcache，避免旧缓存
-# 摘要污染。入口在模块闭包编译后再编译一次以消费摘要；模块本身不做跨模块内联。
+# Summaries come from the same compilation's optimized IR (bypassing modcache).
+# Entry is compiled once more after modules to consume summaries; modules do not inline across modules.
 
 LTO_SEP: str = chr(31)
 LTO_RECORDS: list[str] = []
@@ -247,7 +242,7 @@ def lto_capture_module(name: str, src: str, ir: IRModule) -> None:
         elif op == "call.rt":
             sym: str = ins.operands.symbol
             if sym == "pa_os_path_abspath":
-                # __file__ 固定初始化形态：对单个 const.str 做运行期绝对路径归一化（纯路径函数，不执行用户代码）。
+                # Fixed __file__ init: runtime abspath normalization of a single const.str (no user code).
                 if ins.dst < 0 or len(ins.uses) != 1 or defs.get(ins.uses[0], "") != "str":
                     return
                 defs[ins.dst] = "filestr"
@@ -256,7 +251,7 @@ def lto_capture_module(name: str, src: str, ir: IRModule) -> None:
                     return
                 defs[ins.dst] = "mark"
             elif sym == "pa_rc_temp":
-                # 仅允许模块字符串元数据初始化配套的临时栈保护（__file__ 字符串）。
+                # Allow only temporary stack protection paired with __file__ string init.
                 if ins.dst >= 0 or len(ins.uses) != 1:
                     return
                 td: str = defs.get(ins.uses[0], "")
@@ -299,7 +294,7 @@ def lto_capture_module(name: str, src: str, ir: IRModule) -> None:
                 if desc != "str":
                     return
             elif gn == "__file__":
-                # 普通构建下 __file__ 由 pa_os_path_abspath(const.str) 初始化（filestr）；canonical 下直接存 const.str。
+                # Normal builds initialize __file__ via pa_os_path_abspath(const.str); canonical stores const.str directly.
                 if desc != "str" and desc != "filestr":
                     return
             else:
@@ -877,8 +872,7 @@ def lto_work_dir(build: BuildContext) -> str:
         d: str = build.lto_base + "/lto-" + str(os.getpid()) + "-" + str(LTO_SEQ[0])
         LTO_SEQ[0] += 1
         try:
-            # exist_ok=False：pa_os_makedirs 在最终目录已存在（含符号链接）时抛 EEXIST，
-            # 因而该目录是本次构建独占创建的；碰撞时换下一个序号，绝不复用旧目录。
+            # exist_ok=False ensures exclusive creation (EEXIST even for symlinks); retry with next index on collision.
             os.makedirs(d, False)
         except OSError:
             n += 1

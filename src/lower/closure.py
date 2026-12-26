@@ -1,14 +1,11 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_closure.py ——新增段（T-COV-2：嵌套函数/闭包子集）。
-# 顺序契约：lower_gen2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 声明阶段记录嵌套函数的自由名；待外层局部类型收敛后再分配 cell。
-# 闭包按名字字典序存放 cell 引用，环境槽在函数入口接收，位置与调用方一致。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Declaration pass records free names of nested functions; cells are allocated
+# after outer local types converge. Closures store cell refs in sorted name order;
+# the env slot is received at function entry, matching the caller layout.
 
 
 def sort_uniq(names: list[str]) -> list[str]:
-    # 生成确定性的环境顺序，不依赖哈希表的迭代次序。
+    # Produce a deterministic environment order independent of hash iteration order.
     out: list[str] = []
     i: int = 0
     while i < len(names):
@@ -54,7 +51,7 @@ def cap_expr_names_list(ns: list[Node], out: list[str]) -> None:
 
 
 def cap_stmt_names(st: Node, out: list[str]) -> None:
-    # 语句序：递归标签组；嵌套 def 的函数体不扫（属于被嵌套函数自己）。
+    # Statement order: recurse into labeled groups; nested def bodies are skipped (owned by the nested function).
     if st.kind == "FUNCDEF":
         return
     if st.kind == "LEAF":
@@ -76,7 +73,7 @@ def cap_stmt_names_list(ns: list[Node], out: list[str]) -> None:
 
 
 def child_defs(stmts: list[Node], out: list[Node]) -> None:
-    # 直接嵌套 def（含 if/while/for/try/with 体内；不进 def/class 体）。
+    # Directly nested defs (including inside if/while/for/try/with; not into def/class bodies).
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -110,8 +107,8 @@ def local_without_nonlocals(body: list[Node], names: list[str]) -> list[str]:
 
 def def_local_names(n: Node) -> list[str]:
     out: list[str] = []
-    # 嵌套 def 的局部名含完整 ABI 形参面（*args/**kwargs 的名字也是局部绑定；
-    # contextlib 的 helper(*args) 需要按名字参与捕获分析）。
+    # Nested def locals include the full ABI parameter surface (*args/**kwargs names are locals;
+    # contextlib helper(*args) must participate in capture analysis by name).
     pn: list[str] = abi_param_names(n)
     i: int = 0
     while i < len(pn):
@@ -151,7 +148,7 @@ def child_free_names(m: IrMod, child: Node) -> list[str]:
 
 
 def compute_child_caps(m: IrMod, env: Env, pnames: list[str], body: list[Node], f: BodyPlan) -> None:
-    # 每个直接嵌套 def 的 env（从本函数捕获的名字，字典序）+ 本函数 cell 集合。
+    # Per direct nested def: env (names captured from this function, sorted) plus this function's cell set.
     kids: list[Node] = []
     child_defs(body, kids)
     cells: list[str] = []
@@ -164,7 +161,7 @@ def compute_child_caps(m: IrMod, env: Env, pnames: list[str], body: list[Node], 
         gname: str = head_args(g.head)
         while j < len(refs):
             nm: str = refs[j]
-            # 自引用绑定到闭包自身，不为它建立父级 cell。
+            # Self-reference binds to the closure itself; no parent cell is created for it.
             if idx_in_list(nm, pnames) >= 0 and nm != gname:
                 caps.append(nm)
             elif closure_index(nm, f.captures) >= 0:
@@ -298,7 +295,7 @@ def delete_cell(m: IrMod, f: IrFn, name: str) -> bool:
 
 
 def zero_value(m: IrMod, f: IrFn, ty: str) -> int:
-    # 未绑定槽按存储种类清零。
+    # Unbound slots are zeroed by storage kind.
     if ty == IR_FLOAT:
         return e_const_float(m, f, 0.0)
     if ty == IR_INT or ty == IR_BOOL or ty == "u64":
@@ -322,8 +319,8 @@ def emit_cells(m: IrMod, f: IrFn) -> None:
             from_param = True
         elif idx_in_list(nm, f.checked_cells) < 0:
             init = zero_value(m, f, ty)
-        # unknown 域初值（object/Any 形参）也要按注册表补一份引用；
-        # list.new 接管元素所有权，裸标量不需要。
+        # Unknown-domain initial values (object/Any params) also get a registry retain;
+        # list.new takes element ownership, bare scalars need none.
         if from_param:
             if is_heap(m.imports, ty) == 1:
                 rc_inc(m, f, init)
@@ -354,7 +351,7 @@ def cell_read(m: IrMod, f: IrFn, i: int) -> int:
 
 
 def cell_write(m: IrMod, f: IrFn, i: int, v: int, vty: str) -> None:
-    # 先转换和保留新值，再改写 cell 的第一个元素。
+    # Coerce and retain the new value before rewriting cell element 0.
     ty: str = f.cells[i].ty
     cell_ty: str = "list[" + ty + "]"
     decl: int = 0
@@ -362,9 +359,9 @@ def cell_write(m: IrMod, f: IrFn, i: int, v: int, vty: str) -> None:
         decl = f.cells[i].annotated
     v = coerce_declared(m, f, v, vty, ty, decl)
     base: int = e_load_slot(m, f, f.cells[i].slot, cell_ty)
-    # stage0 impl_rc.h retain_elem 只做 rc_inc（不 move_fresh/take）：临时栈那份
-    # 引用留给语句水位 cleanup。unknown 域必须走注册表保守 retain（值可能是
-    # 未装箱整数），否则 cell 里的 float 盒在语句 cleanup 后被释放（UAF）。
+    # retain_elem only does rc_inc (no move_fresh/take): the temp-stack reference
+    # is left for statement-level cleanup. Unknown domain uses conservative registry
+    # retain (value may be an unboxed int); otherwise a boxed float in the cell is freed (UAF).
     if is_heap(m.imports, ty) == 1:
         rc_inc(m, f, v)
     elif ty == "unknown" or ty_union_domain(ty) == 1:
@@ -401,9 +398,9 @@ def env_write(m: IrMod, f: IrFn, i: int, v: int, vty: str) -> None:
 
 
 def emit_nested_bind(m: IrMod, f: IrFn, env: Env, n: Node, fidx: int, fty: str) -> None:
-    # 嵌套 def：先编译被嵌套函数（stage0 在函数体降级到 def 语句时编译并 append
-    # mod_.funcs），再在外层局部槽里绑定静态闭包（func.addr）或堆闭包
-    # （func.code + pa_closure_new + env cell 填入）。
+    # Nested def: compile the nested function first (at the def statement, append to
+    # mod_.funcs), then bind a static closure (func.addr) or heap closure
+    # (func.code + pa_closure_new + env cell fill) in the outer local slot.
     nm: str = head_args(n.head)
     child: ChildCaps = next_child_caps(f)
     caps: list[ClosureEntry] = child.entries
@@ -416,12 +413,12 @@ def emit_nested_bind(m: IrMod, f: IrFn, env: Env, n: Node, fidx: int, fty: str) 
 
 def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
                      caps: list[ClosureEntry], defaults: list[int]) -> None:
-    # 嵌套 def 在调用方局部/外层 cell 里的绑定（emit_nested_bind 的后半段；
-    # 嵌套生成器编译完 resume+包装后走同一段）。
+    # Binding of a nested def into the caller local / outer cell (second half of emit_nested_bind;
+    # nested generators use the same path after compiling resume+wrapper).
     cellpos: int = closure_index(nm, f.cells)
     static: int = 1 if len(caps) == 0 and m.funcs[fidx].env_slot < 0 else 0
     if cellpos >= 0 and static == 1:
-        # 被捕获的嵌套函数名本身是外层 cell：绑定写 cell（不是 locals 槽）。
+        # A captured nested function name is itself an outer cell: bind by writing the cell, not the locals slot.
         fv0: int = e_func_addr(m, f, fidx, fty)
         cell_write(m, f, cellpos, fv0, fty)
         return
@@ -471,7 +468,7 @@ def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
 
 
 def names_all_of(pn: list[str], hn: list[str]) -> list[str]:
-    # 形参 + hoisted 名（stage0 typecheck 的局部名集合；捕获判定用）。
+    # Params plus hoisted names (local name set used for capture analysis).
     out: list[str] = []
     i: int = 0
     while i < len(pn):
@@ -490,14 +487,14 @@ def all_names(pn: list[str], hn: list[str]) -> list[str]:
 
 
 def prealloc_param_cells(f: IrFn, pn: list[str]) -> None:
-    # 形参被捕获：cell 槽紧跟形参槽之后（stage0 add_param 的 cell slot）。
+    # Captured params: the cell slot follows the parameter slots.
     for entry in f.cells:
         if entry.name in pn:
             entry.slot = fn_slot_new(f, "list[" + entry.ty + "]")
 
 
 def alloc_local_slot(env: Env, f: IrFn, nm: str) -> None:
-    # 局部槽分配：cell 名用 list[原类型] 槽（并回填 cell_slots）。
+    # Local slot allocation: cell names use a list[original type] slot (and backfill cell_slots).
     ty: str = env.get(nm)
     ci2: int = closure_index(nm, f.cells)
     if ci2 >= 0:
@@ -509,14 +506,14 @@ def alloc_local_slot(env: Env, f: IrFn, nm: str) -> None:
 
 
 def alloc_env_slot(f: IrFn, nested: int, bind_defaults: bool) -> None:
-    # 有捕获的嵌套函数：env 槽最后分配（unknown；入口 %r10 写入、借用不释放）。
+    # Nested function with captures: env slot is allocated last (unknown; %r10 written at entry, borrowed and not released).
     if len(f.captures) > 0 or (nested == 1 and bind_defaults):
         f.env_slot = fn_slot_new(f, "unknown")
         f.ownership.borrow(f.env_slot)
 
 
 def capture_read(m: IrMod, f: IrFn, nm: str) -> int:
-    # 名字读取：cell（本函数被捕获局部）/ env（本函数从外层捕获）→ vreg；否则 -1。
+    # Name read: cell (captured local of this function) / env (captured from outer) -> vreg; else -1.
     ci: int = closure_index(nm, f.cells)
     if ci >= 0:
         return cell_read(m, f, ci)
@@ -527,7 +524,7 @@ def capture_read(m: IrMod, f: IrFn, nm: str) -> int:
 
 
 def capture_assign(m: IrMod, f: IrFn, nm: str, v: int, vty: str) -> bool:
-    # 名字写入：cell/env 命中返回 1（已发射）；否则 0。
+    # Name write: returns 1 if cell/env hit (emitted); else 0.
     ci: int = closure_index(nm, f.cells)
     if ci >= 0:
         cell_write(m, f, ci, v, vty)
@@ -541,8 +538,8 @@ def capture_assign(m: IrMod, f: IrFn, nm: str, v: int, vty: str) -> bool:
 
 def closure_setup(m: IrMod, f: IrFn, n: Node, nested: int, fi: int,
                   caps: list[ClosureEntry]) -> None:
-    # 嵌套 def 的自引用（stage0 st_->self_def 口径）+ 捕获 env 登记 +
-    # 有捕获自递归闭包（stage0 把 self 放进 env[0]）fail-closed。
+    # Nested def self-reference plus capture env registration;
+    # self-recursive closures with captures are rejected (fail-closed).
     nm: str = m.fn_names[fi - 1]
     if nested == 1:
         f.self_name = nm
@@ -554,10 +551,11 @@ def closure_setup(m: IrMod, f: IrFn, n: Node, nested: int, fi: int,
 
 def try_indirect_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                       cnm: str, fi: int) -> int:
-    # 需要按函数值间接调用的三种情形：同名多 def（没有单一已知目标）、被捕获的
-    # 函数值（cell/env 里的闭包）、有捕获的嵌套 def（调用点必须传闭包环境 r10）。
-    # 第四种：装饰器重绑定（`f = d(f)`）后的名字——槽/全局里是包装函数值，
-    # 直调原 def 会拿到装饰前的函数（静默错值）。签名不匹配时回退原口径。
+    # Three cases need an indirect function-value call: multiple same-name defs (no single
+    # known target), captured function values (closures in cell/env), and nested defs with
+    # captures (call site must pass closure env r10). Fourth: decorator-rebound names
+    # (`f = d(f)`) whose slot/global holds the wrapper; a direct call would hit the
+    # undecorated function (silent wrong value). Fall back on signature mismatch.
     if decor_rebound_has(m, cnm):
         dty0: str = decor_value_ty_get(m, cnm)
         if dty0 != "" and dty0 != fn_fty(m, fi):
@@ -581,9 +579,9 @@ def try_indirect_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     if ind == 0:
         return -2
     amb: list[Node] = maybe_grp(n, "args:")
-    # 同名多 def：fn_find 只给最后一个 def，参数个数可能属于别的同名嵌套 def。
-    # 按实参个数在**同名 def**里重新定目标；只有候选唯一且类型面一致时才采用，
-    # 有歧义仍 fail-closed（不猜目标，避免静默错值）。
+    # Multiple same-name defs: fn_find returns only the last def, and arity may belong to
+    # another same-name nested def. Retarget by argument count among same-name defs; adopt
+    # only when the candidate is unique and its type surface matches; otherwise fail-closed.
     fir: int = fi
     wamb: list[str] = m.fn_info[fir - 1].params
     if len(amb) != len(wamb):
@@ -611,8 +609,8 @@ def try_indirect_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 
 def same_name_arity(m: IrMod, nm: str, nargs: int) -> int:
-    # 同名 def 中实参个数匹配的那一个；候选多于一个时必须形参/返回类型完全一致
-    # （等价于唯一目标），否则返回 -1（调用点继续 fail-closed）。
+    # The same-name def matching arity; with multiple candidates, param/return types must
+    # match exactly (equivalent to a unique target), otherwise return -1 (caller fail-closed).
     hit: int = -1
     i: int = 0
     while i < len(m.fn_names):
@@ -637,10 +635,10 @@ def same_str_list(a: list[str], b: list[str]) -> bool:
 
 def reb_call_value(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                    cnm: str, fi: int) -> int:
-    # 装饰器重绑定调用：callee 从名字的槽/全局装载（重绑定后 = 包装函数值），
-    # 位置实参按原 def 的形参类型 coerce，结果类型沿用原 def 的返回类型
-    # （stage0 的包装函数与被装饰函数 ABI 同形）。实参个数/形态不匹配时返回 -2，
-    # 交回原直调口径（不新增拒绝面）。
+    # Decorator-rebound call: callee is loaded from the name's slot/global (wrapper value
+    # after rebinding); positional args coerce to the original def's param types, result
+    # uses the original def's return type (wrapper shares the ABI). On arity/shape
+    # mismatch return -2 to the original direct-call path (no new rejection surface).
     bfi: int = ft_bind_fi(m.imports, cnm)
     if bfi > 0:
         return gen_call_bind(m, f, env, n, fn0, bfi, cnm, 0, 1)
@@ -649,12 +647,12 @@ def reb_call_value(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     kws: list[Node] = maybe_grp(n, "keywords:")
     if kws:
         return -2
-    # 实参个数必须与 ABI 形参同形（带默认值的包装函数调用点 stage0 也拒绝，
-    # 见 21_decorator 之外的 `add(a, b=1)` 形态）；不同形交回原直调口径。
+    # Arity must match the ABI params (wrapper calls with defaults such as `add(a, b=1)`
+    # are also rejected); different shapes return to the original direct-call path.
     if len(amb) != len(wamb):
         return -2
-    # 名字必须真的装载得到一个变量（局部槽/捕获/模块全局）；否则回退原直调口径，
-    # 不把「只是别处有同名赋值」的名字变成新的拒绝面。
+    # The name must actually load a variable (local slot/capture/module global); otherwise
+    # fall back to the original path and do not add new rejection cases.
     if (fn_slot_find(f, cnm) < 0 and gfind(m, cnm) < 0 and
             closure_index(cnm, f.cells) < 0 and closure_index(cnm, f.captures) < 0):
         return -2
@@ -683,9 +681,9 @@ def hoist_add_name(nm: str, out: list[str]) -> None:
             return
     out.append(nm)
 
-# 函数值绑定名 → 定义体函数下标（`g = <lambda/def 引用>`）。函数值调用的
-# 默认值/仅关键字默认值只能来自定义体，这里按名字登记（保守：只在 ABI 形参
-# 与调用点静态类型同形时采用）。
+# Function-value binding name -> defining function index (`g = <lambda/def ref>`).
+# Defaults/kw defaults of a function-value call come only from the defining body;
+# registered by name (conservative: only when ABI params match static types).
 def fnval_def_reset(m: IrMod) -> None:
     m.fn_defaults.clear()
 
@@ -700,12 +698,12 @@ def fnval_def_find(m: IrMod, nm: str) -> int:
 
 
 def decorator_apply_name(n: Node) -> str:
-    # 装饰器应用：desugar_class.unknown_decorators 把
-    #   @d1 @d2 def f(...) ...  改写成  f = d1(d2(f))
-    # 其中每个调用都是 mk_call(d, [mk_name(fname)]) —— 合成 LABELED/Call，
-    # func: Name(d) 且只有 1 个位置实参 Name(fname)。用户源码里的调用一律是
-    # parser 产出的 CALL 节点，因此该形态只可能来自装饰器脱糖；返回被重绑定的
-    # 函数名（'' = 不是装饰器形态）。
+    # Decorator application: desugar_class.unknown_decorators rewrites
+    #   @d1 @d2 def f(...) ...  into  f = d1(d2(f))
+    # where each call is mk_call(d, [mk_name(fname)]) -- synthetic LABELED/Call with
+    # func: Name(d) and one positional arg Name(fname). User calls are always parser
+    # CALL nodes, so this shape can only come from decorator desugaring; returns the
+    # rebound function name ('' = not a decorator shape).
     if n.kind != "LABELED" or n.head != "Call":
         return ""
     fs: list[Node] = maybe_grp(n, "func:")
@@ -725,11 +723,11 @@ def decorator_apply_name(n: Node) -> str:
     return head_args(a.head)
 
 
-# 装饰器重绑定后的**值类型**（`f = d(f)` 里 RHS 的静态类型）。普通装饰器
-# 包装签名与被装饰函数同形，沿用原 def 的 ABI 即可（口径）；但变参包装
-# `def wrap(*args)` 的签名是 func(*T) -> R，调用点必须把实参打成 list[T] 再
-# 传一个实参（stage0 typecheck 把被装饰名定型成包装函数签名后 bind_args 的
-# 同一形态）。按模块生命周期登记，调用点查表。
+# Value type after decorator rebinding (static type of the RHS in `f = d(f)`). A
+# normal wrapper shares the decorated function's signature and keeps its ABI; a
+# variadic wrapper `def wrap(*args)` has signature func(*T) -> R, so call sites
+# pack args into list[T] and pass one argument. Registered per module lifetime;
+# call sites look it up.
 def decor_value_ty_reset(m: IrMod) -> None:
     m.decor_types.clear()
 
@@ -743,7 +741,7 @@ def decor_value_ty_get(m: IrMod, nm: str) -> str:
 
 
 def decor_apply_shape(n: Node) -> bool:
-    # 脱糖合成的装饰器应用（LABELED/Call，唯一位置实参是 Name）。
+    # Desugar-synthesized decorator application (LABELED/Call, single positional Name arg).
     if n.kind != "LABELED" or n.head != "Call":
         return False
     ags: list[Node] = maybe_grp(n, "args:")
@@ -755,8 +753,8 @@ def decor_apply_shape(n: Node) -> bool:
 
 
 def decor_rebound_ty_scan(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 在 setup_globals 之后、任何函数体降级之前登记每个 `f = <装饰器调用>`
-    # 的值类型（后写覆盖前写 = 从下到上最外层装饰器的结果）。
+    # After setup_globals and before lowering any function body, record the value type
+    # of each `f = <decorator call>` (later writes win = outermost decorator result).
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -793,8 +791,8 @@ def decor_rebound_ty_scan(m: IrMod, env: Env, stmts: list[Node]) -> None:
 
 def reb_call_typed(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                    dty: str, fi: int) -> int:
-    # 按装饰器结果的实际签名绑定调用实参（目前只放行「位置形参个数同形」与
-    # 「纯 *args 变参包装」两种可证形态；其余交回原口径）。
+    # Bind call args to the actual signature of the decorator result (only two provable
+    # shapes allowed: matching positional arity and pure *args wrappers; else fall back).
     parts: list[str] = m.semantic.types.signature(dty)
     if len(parts) < 2:
         return -2
@@ -878,9 +876,9 @@ def decor_rebound_has(m: IrMod, nm: str) -> bool:
 
 
 def decor_rebound_target(m: IrMod, tg: Node) -> None:
-    # 赋值为 NAME 且 NAME 同时是已扫描到的函数名 → 该名字在运行期是函数值变量
-    # （stage0 typecheck 口径：被写的名字不再按直调目标处理——装饰器
-    #  `f = d(f)` 只是其中一种来源）。
+    # Assignment to NAME where NAME is also a scanned function name: at runtime the name
+    # is a function-value variable (a written name is no longer a direct-call target;
+    # decorator `f = d(f)` is just one source).
     if not is_name_expr(tg):
         return
     tn: str = head_args(tg.head)
@@ -898,8 +896,8 @@ def first_value_kid(st: Node) -> Node:
 
 
 def decor_fnval_bind(m: IrMod, tg: Node, val: Node) -> None:
-    # `name = <函数名>`（lambda/嵌套 def 经脱糖后就是这条形态）→ 登记
-    # name 的定义体下标，供函数值调用补默认值（形参同形校验在调用点做）。
+    # `name = <function name>` (the desugared form of lambda/nested def) -> record the
+    # defining body index for function-value call defaults (arity checked at call site).
     if not is_name_expr(tg):
         return
     if not is_name_expr(val):
@@ -915,9 +913,9 @@ def decor_fnval_bind(m: IrMod, tg: Node, val: Node) -> None:
 
 
 def decor_rebound_scan_stmt(m: IrMod, st: Node) -> None:
-    # 扫描语句树，登记被赋值过的函数名（含装饰器脱糖的 `f = d(f)`）。
-    # 嵌套 def 的体属于被嵌套函数自己，但其中的重绑定同样要登记（局部重绑定），
-    # 所以 FUNCDEF 只跳过自身、继续扫 body。
+    # Scan the statement tree and record assigned function names (including decorator
+    # desugaring `f = d(f)`). Nested def bodies belong to the nested function, but
+    # rebindings inside them still register, so FUNCDEF skips itself and scans its body.
     k: str = st.kind
     if k == "FUNCDEF":
         decor_rebound_scan_list(m, grp(st, "body:"))
@@ -954,9 +952,9 @@ def decor_rebound_scan_list(m: IrMod, stmts: list[Node]) -> None:
         i += 1
 
 def fnval_default_node(m: IrMod, fi: int, idx: int) -> Node:
-    # 函数值调用补默认值取定义体 defaults/kw_defaults 的尾随规则
-    # （desugar 合成的 lambda FUNCDEF 不带 parser 的 posd/kwd 标签，
-    #  fn_meta 的默认标记在这里不可用；默认值本身仍在定义体上）。
+    # Function-value call defaults follow the defining body's defaults/kw_defaults tail
+    # rule (desugar-synthesized lambda FUNCDEFs lack parser posd/kwd tags, so fn_meta
+    # default flags are unavailable; the defaults themselves are still on the body).
     n: Node = m.fn_nodes[fi - 1]
     meta: list[int] = fn_meta(m, fi)
     npos: int = meta[0]
@@ -974,7 +972,7 @@ def fnval_default_node(m: IrMod, fi: int, idx: int) -> Node:
         return Node()
     return n.kw_defaults[ki]
 
-# @contextmanager 先绑定生成器，再将名字重绑定到包装函数；位置参数按 *args 打包。
+# @contextmanager binds the generator first, then rebinds the name to the wrapper; positional args pack as *args.
 def cm_func_add(m: IrMod, fi: int, nm: str) -> None:
     m.semantic.context_functions.add(fi)
     m.semantic.context_names.add(nm)
@@ -993,8 +991,8 @@ def cm_wrap_ty() -> str:
 
 
 def cm_dec_expr(imports_ctx: PyImportContext, d: Node) -> int:
-    # contextlib.contextmanager：from contextlib import contextmanager 的裸名，
-    # 或 import contextlib 后的模块属性。其它同名函数不算（pymod 表判定来源）。
+    # contextlib.contextmanager: bare name from `from contextlib import contextmanager`
+    # or the module attribute after `import contextlib`; other same-name functions do not count.
     if is_name_expr(d):
         nm: str = head_args(d.head)
         fr: PySymbolBinding = pymod_from_row(imports_ctx, nm)
@@ -1026,8 +1024,8 @@ def cm_dec_node(fn: Node) -> Node:
 
 
 def cm_apply(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, gi: int, si: int) -> None:
-    # def 点装饰器应用：callee 先求值（contextmanager 函数值），实参 = 刚绑定
-    # 的生成器函数值；调用结果（包装闭包）重绑定到同名全局/局部槽。
+    # Decorator application at the def site: callee evaluates first (contextmanager
+    # function value), arg = the just-bound generator; the result wrapper rebinds to the name.
     dec: Node = cm_dec_node(n)
     if dec.kind == "":
         unsup("contextmanager decorator shape: " + nm)
@@ -1051,8 +1049,8 @@ def cm_apply(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, gi: int, si: int) ->
 
 
 def gen_cm_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # 被 @contextmanager 重绑定后的名字调用：位置实参按 *args 打包成
-    # list[unknown]（stage0 bind_args 的 vararg_list），返回包装类实例。
+    # Call to a name rebound by @contextmanager: positional args pack into
+    # list[unknown] as *args, returning the wrapper class instance.
     if call_has_keywords(n) == 1:
         unsup("contextmanager call keyword argument")
     rty: str = "_GeneratorContextManager"

@@ -1,15 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_comp.py —— B10：推导式（LC/SetComp/DictComp）表达式级降级段；
-# 追加在 lower 组尾（依赖 lower_expr/lower_expr2/lower_op/lower_set/lower_raise 的助手）。
-# 顺序契约：lower 组尾 → pc 组（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 列表、集合和字典推导式直接降级到嵌套循环，不合成生成器。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# List, set and dict comprehensions lower directly to nested loops (no generator synthesis).
 #
-# 推导式逐层绑定目标名；元组解包要求已知固定长度。
+# Each comprehension level binds its target name; tuple unpacking requires a known fixed length.
 #
-# comp 作用域：用 comp_slots_ 栈把 for 目标名字绑到函数局部槽（不进 typecheck
-# 的变量表）。语义分析与发射共享模块内的词法帧，失败时随模块一起丢弃。
+# Comprehension scope: bind for-target names to function local slots (kept out of
+# typecheck's variable table). Analysis and emission share the lexical frame; on failure it is discarded with the module.
 def comp_scope_push(m: IrMod) -> None:
     m.semantic.scopes.append(BindingScope())
 
@@ -73,7 +68,7 @@ def comp_first(n: Node, label: str) -> Node:
 
 
 def comp_gens_of(n: Node) -> list[Node]:
-    # ListComp/DictComp：kids 全是 Comprehension；SetComp/GeneratorExp：kids[0] 是元素。
+    # ListComp/DictComp: kids are all Comprehension; SetComp/GeneratorExp: kids[0] is the element.
     if n.kind == "LC" or n.kind == "DCMP":
         return n.kids
     if n.kind == "SCGE":
@@ -97,7 +92,7 @@ def comp_elt_of(n: Node) -> Node:
 
 
 def comp_expr_ty(m: IrMod, env: Env, n: Node) -> str:
-    # typecheck 的推导式静态类型：list[elt] / set[elt] / dict[key, val]。
+    # Comprehension static type: list[elt] / set[elt] / dict[key, val].
     if n.kind == "LC":
         comp_type_scope_push(m, env, n)
         e: Node = comp_elt_of(n)
@@ -128,8 +123,8 @@ def comp_expr_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def comp_type_scope_push(m: IrMod, env: Env, n: Node) -> None:
-    # 类型预绑：把每一层 for 目标名字按迭代源元素类型绑进作用域（槽号 -1 占位），
-    # 让元素表达式里的 for 目标名字能算出静态类型；真正的槽号在发射时回填。
+    # Type pre-binding: bind each for-target name to its iterable element type in scope
+    # (slot -1 placeholder) so the element expression can type-check; real slots are filled at emit.
     comp_scope_push(m)
     comp_prebind_current(m, env, comp_gens_of(n))
 
@@ -159,8 +154,8 @@ def comp_type_scope_pop(m: IrMod) -> None:
 
 
 def comp_has_call(n: Node) -> bool:
-    # side_effect_seq_ 的语法近似：调用（含 desugar 合成的 LABELED Call）
-    # 会 ++side_effect_seq_，据此决定推导式条件里的 len 是否每轮重读。
+    # Syntactic approximation of side_effect_seq_: calls (including desugar LABELED Call)
+    # bump side_effect_seq_, deciding whether the comprehension condition re-reads len each round.
     if n.kind == "":
         return False
     if n.kind == "CALL":
@@ -185,9 +180,9 @@ def comp_has_call(n: Node) -> bool:
 
 
 def comp_level_side_effect(gens: list[Node], res: list[Node], gi: int) -> bool:
-    # se_gen_start 口径：本层 se 起点在元素装载/目标写之后，
-    # 因此本层 iter 的调用不算；元素表达式（含嵌套推导式整棵子树）、本层及更深层
-    # 的 if、更深层的 iter 里的调用都算。
+    # se_gen_start rule: this level's se starts after element load/target store, so calls in
+    # this level's iter do not count; element expressions (including nested comprehensions),
+    # this and deeper ifs, and calls in deeper iters all count.
     i: int = 0
     while i < len(res):
         if comp_has_call(res[i]):
@@ -224,11 +219,11 @@ def comp_iter_ok(sty: str) -> bool:
 
 
 def comp_iter_elem_ty(imports_ctx: PyImportContext, sty: str) -> str:
-    # 元素类型判定（list/tuple/str/dict/set/range）。
+    # Element type resolution (list/tuple/str/dict/set/range).
     if sty == IR_STR:
         return IR_STR
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）物化成 list 后的元素域
-    # （user_iter_to_list_v 分支：elem_out = 生成器元素类型）。
+    # User-class iterables (__iter__ returning a generator) materialized to list: element domain
+    # (user_iter_to_list_v branch: elem_out = generator element type).
     uct: str = user_iter_list_ty(imports_ctx, sty)
     if uct != "":
         return imports_ctx.semantic.types.list_element(uct)
@@ -251,8 +246,8 @@ def comp_iter_elem_ty(imports_ctx: PyImportContext, sty: str) -> str:
             return "unknown"
         return et2
     if ty_is_tuple_ty(sty) == 1:
-        # 定长异构 tuple 退 unknown（元素 kind 不同 → unknown），
-        # 变长 tuple[T, ...] 按 T。
+        # Fixed heterogeneous tuples fall back to unknown (different element kinds -> unknown);
+        # variadic tuple[T, ...] uses T.
         ets: list[str] = imports_ctx.semantic.types.tuple_elements(sty)
         n: int = len(ets)
         if n == 0:
@@ -272,8 +267,8 @@ def comp_iter_elem_ty(imports_ctx: PyImportContext, sty: str) -> str:
 
 
 def comp_patch_len(m: IrMod, f: IrFn, cond: int, cmp_pos: int, seq: int) -> None:
-    # patch_cond_reload_len 的列表形态：cond 里插 `%ln = len %seq` 并替换
-    # cmp 的右操作数（vreg 在循环体之后分配，编号沿用当前水位）。
+    # List form of patch_cond_reload_len: insert `%ln = len %seq` into cond and replace the
+    # cmp right operand (vreg allocated after the loop body, numbered at the current watermark).
     insts: list[Rec] = f.blocks[cond].insts
     if cmp_pos < 0 or cmp_pos >= len(insts):
         return
@@ -295,7 +290,7 @@ def comp_emit_result(m: IrMod, f: IrFn, env: Env, ckind: int, rty: str,
                      elem_ty: str, val_ty: str, acc: int,
                      elt_n: Node, key_n: Node, val_n: Node) -> None:
     if ckind == 2:
-        # dict 推导式：key/value 各自求值 → coerce → move_fresh/retain → DictSet。
+        # Dict comprehension: key/value each evaluated -> coerce -> move_fresh/retain -> DictSet.
         kty: str = expr_type(m, env, key_n)
         k: int = gen_expr(m, f, env, key_n)
         k = coerce(m, f, k, kty, elem_ty)
@@ -312,13 +307,13 @@ def comp_emit_result(m: IrMod, f: IrFn, env: Env, ckind: int, rty: str,
     v2: int = gen_expr(m, f, env, elt_n)
     v2 = coerce(m, f, v2, ety, elem_ty)
     if ckind == 1:
-        # set 推导式：元素 retain 后 DictSet(acc, elem, const 0)。
+        # Set comprehension: retain element, then DictSet(acc, elem, const 0).
         if take_owned_fresh(m, f, v2, elem_ty, ety) == 0:
             retain_elem_kind(m, f, v2, own_kind_of(m.imports, elem_ty), ety)
         z: int = e_const_int(m, f, 0)
         e_call_rt_void(m, f, "pa_dict_set", [acc, v2, z])
         return
-    # list 推导式：store_list_elem（容器种类记账）+ ListAppend(acc, v, heap_arg)。
+    # List comprehension: store_list_elem (container kind bookkeeping) + ListAppend(acc, v, heap_arg).
     owned: int = take_owned_fresh(m, f, v2, elem_ty, ety)
     store_list_elem_pa(m, f, acc, rty, v2, ety, owned)
     e_call_rt_void(m, f, "pa_list_append",
@@ -375,7 +370,7 @@ def comp_filter(m: IrMod, f: IrFn, env: Env, g: Node, incr: int) -> None:
 def comp_resume_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
                       ckind: int, rty: str, elem_ty: str, val_ty: str, out: int,
                       elt_n: Node, key_n: Node, val_n: Node) -> None:
-    # 挂起会清临时栈。累积容器和外层同步迭代源由帧槽持有，不跨 await 借用。
+    # Suspension clears the temp stack. Accumulator and outer sync iterable live in frame slots, not borrowed across await.
     if gi == len(gens):
         comp_emit_result(m, f, env, ckind, rty, elem_ty, val_ty, e_load_slot(m, f, out, rty),
                          elt_n, key_n, val_n)
@@ -435,7 +430,7 @@ def comp_resume_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
 def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
                    ckind: int, rty: str, elem_ty: str, val_ty: str, acc: int,
                    elt_n: Node, key_n: Node, val_n: Node) -> None:
-    # 递归降级第 gi 层 for（gen(gi)）。
+    # Recursively lower for-level gi (gen(gi)).
     if gi >= len(gens):
         comp_emit_result(m, f, env, ckind, rty, elem_ty, val_ty, acc,
                          elt_n, key_n, val_n)
@@ -447,8 +442,8 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
     sty: str = expr_type(m, env, it_n)
     seq: int = gen_expr(m, f, env, it_n)
     if is_heap(m.imports, sty) == 1 and fresh_take(f, seq) == 0:
-        # 迭代源是借用（变量/属性读）时补一份引用交给临时栈，
-        # 循环期间持有；新分配的值已在临时栈上。
+        # When the iterable source is borrowed (var/attr read), retain a ref on the temp stack
+        # for the loop duration; freshly allocated values are already on the temp stack.
         rc_inc(m, f, seq)
         e_call_rt_void(m, f, "pa_rc_temp", [seq])
         f.rc_pushes += 1
@@ -457,24 +452,24 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
         rc_temp_push(m, f, seq)
         sty = "list[int]"
     if sty == "unknown" or sty == "":
-        # unknown 迭代源运行期按种类物化成 list[unknown]。
+        # Unknown iterable source materializes to list[unknown] by runtime kind.
         xs: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [seq])
         rc_temp_push_borrowed(m, f, xs)
         seq = xs
         sty = "list[unknown]"
     eci_c: int = enum_cls_of_ty(m.imports, sty)
     if eci_c >= 0:
-        # 枚举类对象在推导式里迭代（enum 类对象分支）：
-        # 物化成员表后按 list 迭代。
+        # Iterating an enum class object in a comprehension:
+        # materialize its member list and iterate as a list.
         seq = enum_member_list(m, f, m.imports.registry.items[eci_c])
         sty = "list[" + m.imports.registry.items[eci_c].name + "]"
     eci_cm: int = pymodcls_enum_of_class_ty(m.imports, sty)
     if eci_cm >= 0:
         seq = pymodcls_enum_member_list(m, f, eci_cm)
         sty = "list[" + m.imports.layouts[eci_cm].name + "]"
-    # 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list
-    # （user_iter_to_list_v 分支；与内置构造函数
-    # list/sorted/sum/... 走同一个 helper，口径一致）。
+    # User-class iterables (__iter__ returning a generator) materialize to list first
+    # (user_iter_to_list_v branch; shares the same helper as builtins
+    # list/sorted/sum/...).
     if ty_is_cls(m.imports, sty) or pymodcls_is_ty(m.imports, sty):
         uct: str = user_iter_list_ty(m.imports, sty)
         if uct != "":
@@ -482,8 +477,8 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
             seq = uq
             sty = uct
         else:
-            # 经典 __iter__/__next__ 源复用已求值的 seq 物化成 list，
-            # 后续按下标循环与非局部 dict/set 推导式共用同一套语义。
+            # Classic __iter__/__next__ sources reuse the evaluated seq, materializing it to list;
+            # indexed looping then shares the same semantics as non-local dict/set comprehensions.
             cct: str = classic_iter_elem_ty(m.imports, sty)
             if cct != "":
                 seq = classic_iter_val_list(m, f, seq, sty)
@@ -507,7 +502,7 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
     is_str: bool = False
     cp: int = -1
     if sty == IR_STR:
-        # new_str_cursor：码点游标 + 字节偏移两个 int 临时槽（先取地址）。
+        # new_str_cursor: codepoint cursor and byte offset in two int temp slots (addresses taken first).
         is_str = True
         cp = fn_slot_new(f, IR_INT)
         coff: int = fn_slot_new(f, IR_INT)
@@ -529,7 +524,7 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
     e_jump(m, f, cond)
     fn_switch(f, cond)
     if is_dict_seq or is_set_seq:
-        # 迭代中容器大小变化 → 运行期 RuntimeError（可被 except 捕获）。
+        # Container size change during iteration -> runtime RuntimeError (catchable by except).
         cur_len: int = e_len(m, f, seq)
         ne: int = e_cmp(m, f, "ne", cur_len, nv)
         changed: int = fn_new_block(f, "comp.iter.changed")
@@ -577,8 +572,8 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
     comp_filter(m, f, env, g, incr)
     comp_gen_level(m, f, env, gens, gi + 1, ckind, rty, elem_ty, val_ty, acc,
                    elt_n, key_n, val_n)
-    # 循环体有调用副作用、且迭代源是 list 时：条件里的 len 每轮重读
-    # （patch_cond_reload_len 同口径）。
+    # When the loop body has call side effects and the source is a list, the condition re-reads
+    # len each round (same as patch_cond_reload_len).
     res: list[Node] = []
     if ckind == 2:
         res.append(key_n)
@@ -603,8 +598,8 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
 
 
 def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node, want: str = "") -> int:
-    # 推导式表达式降级入口（gen_expr 的 LC/SCGE(SetComp)/DCMP 分派）。
-    # 显式 await 暂不支持；只按 async for 的协议挂起。
+    # Comprehension lowering entry (gen_expr dispatch for LC/SCGE(SetComp)/DCMP).
+    # Explicit await is unsupported; suspension follows only the async for protocol.
     if async_subtree_has_await(n, 0):
         unsup("nested suspension inside a comprehension")
     suspended: bool = False
@@ -669,7 +664,7 @@ def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node, want: str = "") -> int:
         store_gen_slot(m, f, out, acc, rty)
         comp_resume_level(m, f, env, gens, 0, ckind, rty, elem_ty, val_ty, out,
                           elt_n, key_n, val_n)
-        # 槽保留一份直至帧清理；本次表达式借用槽中的累积结果。
+        # The slot keeps a reference until frame cleanup; this expression borrows the accumulated result from it.
         acc = e_load_slot(m, f, out, rty)
     else:
         comp_gen_level(m, f, env, gens, 0, ckind, rty, elem_ty, val_ty, acc,
@@ -679,8 +674,8 @@ def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node, want: str = "") -> int:
 
 
 def comp_store_target(m: IrMod, f: IrFn, slot: int, ev: int, ety: str) -> None:
-    # store_slot 的 comp 目标槽形态：堆槽 retain 后覆盖旧值
-    # 并释放旧值；unknown 槽走注册表口径；标量槽裸存。
+    # comp target-slot form of store_slot: heap slots retain then overwrite old value
+    # and release it; unknown slots use registry rules; scalar slots store directly.
     if is_heap(m.imports, ety) == 1:
         rc_inc(m, f, ev)
         old: int = e_load_slot(m, f, slot, ety)
@@ -699,10 +694,10 @@ def comp_store_target(m: IrMod, f: IrFn, slot: int, ev: int, ety: str) -> None:
     e_store_slot(m, f, slot, ev)
 
 
-# ── B10：列表字面量里的 * 展开（lower_list_like 的 has_star 分支）──
+# List literal * unpacking (has_star branch of lower_list_like).
 def star_elem_ty(m: IrMod, env: Env, n: Node) -> str:
-    # `[*x, ...]` 里 *x 对元素类型 join 的贡献：list[T] -> T；tuple 同构/变长 -> T，
-    # 异构 -> unknown；unknown -> unknown。
+    # Contribution of *x in `[*x, ...]` to the element-type join: list[T] -> T; homogeneous/variadic
+    # tuple -> T, heterogeneous -> unknown; unknown -> unknown.
     if len(n.kids) == 0:
         return "unknown"
     vt: str = expr_type(m, env, n.kids[0])
@@ -733,8 +728,8 @@ def star_elem_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
-    # lower_list_like 的 has_star 分支逐句复刻：
-    # pa_list_new(cap, ek) 后逐段 append/extend（元素所有权类别同普通字面量）。
+    # has_star branch of lower_list_like: pa_list_new(cap, ek) then
+    # append/extend per segment (element ownership kind same as normal literals).
     ek: int = seq_list_kind(m.imports, ty)
     if ek == 3:
         ek = 2
@@ -775,19 +770,19 @@ def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
 
 
 def desugar_call_ok(n: Node) -> bool:
-    # desugar 合成的 Call 只有生成器表达式（__pyadamas$gen_N）可以进 lower；
-    # 装饰器应用（`f = deco(f)`）单独识别（见 decorator_apply_name），
-    # 只放行 desugar_class.unknown_decorators 合成的精确形态，不无条件放行。
+    # Of desugar-synthesized Calls only generator expressions (__pyadamas$gen_N) reach lower;
+    # decorator applications (`f = deco(f)`) are recognized separately (decorator_apply_name),
+    # allowing only the exact desugar_class.unknown_decorators shape, not unconditionally.
     ks: list[Node] = maybe_grp(n, "func:")
     if len(ks) != 1:
         return False
     f: Node = ks[0]
-    # 函数装饰器重绑定 `f = d(f)` 的**通用**形态（d 是属性装饰器
-    # `@m.outer` 或带参工厂 `@make_adder(100)` 的合成调用）：脱糖产物是
-    # LABELED/Call，唯一位置实参是 Name(被装饰函数)。parser 的用户调用是
-    # CALL 节点，不会走到这里；其余脱糖合成调用的 func 是内建名，也不满足
-    # 「实参恰为单个 Name」的形态。必须放在 Name 形状检查之前（func 可以是
-    # Attribute / 嵌套 Call）。
+    # Generic function-decorator rebinding `f = d(f)` (d is an attribute decorator
+    # `@m.outer` or a parameterized factory `@make_adder(100)`): the desugared form is
+    # LABELED/Call with a single positional Name(decorated). User calls are parser
+    # CALL nodes and never reach here; other desugared calls use builtin func names and
+    # lack the single-Name-arg shape. Must precede the Name shape check (func may be
+    # an Attribute or nested Call).
     if n.kind == "LABELED" and n.head == "Call":
         ags2: list[Node] = maybe_grp(n, "args:")
         if (len(ags2) == 1 and ags2[0].kind == "LEAF" and
@@ -795,9 +790,9 @@ def desugar_call_ok(n: Node) -> bool:
             return True
     if not is_name_expr(f):
         return False
-        # 生成器表达式合成函数 + desugar 内建的 list/set/dict/range 合成调用：
-        # 后者只在生成器表达式/含 lambda 推导式脱糖里出现（gen 面未建模，会在
-        # 生成器降级处 fail-closed），不构成静默错误代码风险。
+        # Generator-expression synthetic functions plus desugar builtin list/set/dict/range calls:
+        # the latter appear only in generator-expression/lambda-comprehension desugaring
+        # (unmodeled and rejected during generator lowering), so no silent wrong code.
     if f.head[0:20] == "Name(__pyadamas$gen_":
         return True
     if (f.head == "Name(range)" or f.head == "Name(list)" or
@@ -807,10 +802,9 @@ def desugar_call_ok(n: Node) -> bool:
 
 
 def hash_key_kind_of(m: IrMod, t: str) -> int:
-    # hash_key_kind：静态 big 键 → 9；needs_dynamic_big
-    # （本模块语法上提到 big）下的 unknown 键 → 9 —— 运行期按值哈希 +
-    # pa_big_eq 的 raw-or-big 分派；其余按 key_kind（0 int/bool、1 str、
-    # 2 float、3 其它）。 qdebt：401 的 dict/set unknown 键。
+    # hash_key_kind: static big key -> 9; unknown key under dynamic_big (module mentions
+    # big) -> 9, hashed by value at runtime with pa_big_eq raw-or-big dispatch;
+    # otherwise key_kind (0 int/bool, 1 str, 2 float, 3 other).
     if t == "big":
         return 9
     if m.semantic.dynamic_big and t == "unknown":
@@ -819,10 +813,10 @@ def hash_key_kind_of(m: IrMod, t: str) -> int:
 
 
 def ann_mentions_big(n: Node) -> bool:
-    # annotation_mentions_big：只跟类型位置 ——
-    # Name(big)；下标/列表元素/BinOp(|) 两侧由通用 kids 递归覆盖。
-    # （字符串前向注解的子解析未建模：少置位只会让该文件的 IR 停在旧形态，
-    # 不会产生误直调/误哈希。）
+    # annotation_mentions_big: type positions only --
+    # Name(big); subscripts/list elements/both sides of BinOp(|) are covered by kids recursion.
+    # (String forward-annotation sub-parsing is unmodeled: under-setting only keeps the
+    # file's IR in the old form and cannot cause wrong direct calls/hashing.)
     if n.kind == "LEAF":
         return n.head == "Name(big)"
     i: int = 0
@@ -834,12 +828,12 @@ def ann_mentions_big(n: Node) -> bool:
 
 
 def dynbig_scan(m: IrMod, n: Node) -> None:
-    # Parser::mentions_big 的三处语法特征（parse 期置位）：
-    #   1) 超出 u64 的整数字面量（脱糖后是 Constant(big <dec>)）；
-    #   2) cast_big(...) 调用；
-    #   3) 注解里提到 big（AnnAssign annotation / 形参注解 / 返回注解）。
-    # Program::needs_dynamic_big = 任一模块提到 big；canonical 只编单模块，
-    # 因此本模块的语法特征就是整程序的标志（qdebt：401 的键 kind 9）。
+    # Three syntactic mentions_big features:
+    #   1) integer literals exceeding u64 (desugared as Constant(big <dec>));
+    #   2) cast_big(...) calls;
+    #   3) big in annotations (AnnAssign annotation / param annotation / return annotation).
+    # Program-level dynamic_big = any module mentions big; canonical compiles a single
+    # module, so this module's syntactic feature is the whole-program flag.
     if m.semantic.dynamic_big:
         return
     h: str = n.head
@@ -897,16 +891,16 @@ def dynbig_scan_stmts(m: IrMod, body: list[Node]) -> None:
 
 
 def dict_vty(f: IrFn, v: int) -> str:
-    # vreg 的静态类型文本（vreg_ty 口径；越界按空串 = 未定）。
+    # Static type text of a vreg (out of range -> empty = undetermined).
     if v < 0 or v >= len(f.vtypes):
         return ""
     return f.vtypes[v]
 
 
 def retain_dict_elem(m: IrMod, f: IrFn, v: int, elem_ty: str) -> None:
-    # retain_elem(v, own_kind(elem_ty)) 的逐分支口径：
-    # kind 0 直返；按 vreg 静态类型分派 —— 堆源 rc_inc、unknown 源注册表
-    # retain（pa_rc_inc_unknown）、标量/float 源无动作（401 dict 未知键）。
+    # Per-branch behavior of retain_elem(v, own_kind(elem_ty)):
+    # kind 0 returns directly; dispatch by vreg static type -- heap source rc_inc, unknown
+    # source registry retain (pa_rc_inc_unknown), scalar/float source no-op.
     kind: int = own_kind_of(m.imports, elem_ty)
     if kind == 0:
         return
@@ -917,10 +911,10 @@ def retain_dict_elem(m: IrMod, f: IrFn, v: int, elem_ty: str) -> None:
     if vt in ("unknown", ""):
         rc_inc_unknown(m, f, v)
 
-# 仅在直接函数地址或唯一写入的全局值能证明 callee，且 ABI 匹配时直调。
+# Direct-call only when a direct func.addr or uniquely written global proves the callee and the ABI matches.
 def devirt_defs(f: IrFn) -> tuple[list[Rec], list[int]]:
-    # 每函数定义表：flat = 有 dst 的指令（按块/序展开），didx = vreg -> flat 下标
-    # （FuncFacts::defs 的「最后一次定义生效」口径）。
+    # Per-function definition table: flat = instructions with dst (block/order flattened),
+    # didx = vreg -> flat index (last definition wins).
     flat: list[Rec] = []
     didx: list[int] = []
     i: int = 0
@@ -943,8 +937,8 @@ def devirt_defs(f: IrFn) -> tuple[list[Rec], list[int]]:
 
 def devirt_resolve(f: IrFn, flat: list[Rec], didx: list[int],
                    gf: list[list[int]], m: IrMod, v: int, allow_global: int) -> int:
-    # 把 vreg 解析成已知函数下标（resolve_value：FuncAddr / Mov 别名链 /
-    # LoadGlobal 冻结全局；深度上限 8、失败 -1）。
+    # Resolve a vreg to a known function index (FuncAddr / Mov alias chain /
+    # LoadGlobal frozen global; depth limit 8, failure -1).
     depth: int = 0
     while v >= 0 and depth <= 8:
         if v >= len(didx):
@@ -981,7 +975,7 @@ def devirt_resolve(f: IrFn, flat: list[Rec], didx: list[int],
 
 
 def devirt_globals(m: IrMod) -> list[list[int]]:
-    # 全局写入事实：[stores, value_ok, addr_taken, fidx]。
+    # Global write facts: [stores, value_ok, addr_taken, fidx].
     gf: list[list[int]] = []
     i: int = 0
     while i < len(m.globals_t):
@@ -1024,8 +1018,8 @@ def devirt_globals(m: IrMod) -> list[list[int]]:
 
 
 def devirt_gen_callee(m: IrMod, cidx: int) -> bool:
-    # 生成器/协程的 resume 与创建包装双函数槽都跳过（callee.is_generator
-    # 的保守口径；gen_meta 行 "gN|resume|..."）。
+    # Skip both resume and creation-wrapper slots of generators/coroutines
+    # (conservative is_generator check; gen_meta rows "gN|resume|...").
     i: int = 0
     while i < len(m.gen_meta):
         gparts: list[str] = m.gen_meta[i].split("|")
@@ -1038,7 +1032,7 @@ def devirt_gen_callee(m: IrMod, cidx: int) -> bool:
 
 
 def devirt_callee_ok(m: IrMod, f: IrFn, r: Rec, cidx: int, args: list[int]) -> bool:
-    # callee_matches：入口/生成器/闭包环境/形参个数/实参逐项类型/结果类型。
+    # callee_matches: entry/generator/closure env/param count/per-arg types/result type.
     if cidx <= 0 or cidx >= len(m.funcs):
         return False
     c: IrFn = m.funcs[cidx]
@@ -1063,7 +1057,7 @@ def devirt_callee_ok(m: IrMod, f: IrFn, r: Rec, cidx: int, args: list[int]) -> b
 
 
 def devirt_irmod(m: IrMod) -> None:
-    # 模块级 devirt（devirt_module 的 Global/FuncAddr 子集）。
+    # Module-level devirt (Global/FuncAddr subset of devirt_module).
     gf: list[list[int]] = devirt_globals(m)
     fi: int = 0
     while fi < len(m.funcs):

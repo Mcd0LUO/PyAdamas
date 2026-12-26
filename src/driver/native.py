@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：pc_native.py —— selfhost/pa_compiler.py 第 2/3 段（原行 373-1444，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：pc_base.py → pc_native.py → pa_compiler.py（编译器拼合层的驱动尾段）（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 class Native:
     text: list[str]
     fnorder: list[str]
@@ -75,7 +71,6 @@ class Native:
         else:
             self.emit(ctx, "\tmovq %rax, " + self.slot_off(slot))
 
-    # ---- 局部变量预扫描：先定槽位，tempidx 才稳定 ----
     def collect_locals(self, ctx: Ctx, stmts: list[Node]) -> None:
         for st in stmts:
             if st.kind == "LABELED":
@@ -94,7 +89,7 @@ class Native:
                     self.alloc_local(ctx, name_of(tg2[0]))
                 self.collect_locals(ctx, grp(st, "body:"))
 
-    # ---- 表达式：结果在 %rax（int/str/list/bool）或 %xmm0（float）；返回静态类型 ----
+    # Expressions produce %rax (int/str/list/bool) or %xmm0 (float) and return the static type.
     def gen_expr(self, ctx: Ctx, n: Node) -> str:
         if n.kind == "LEAF":
             if n.head[0:5] == "Name(":
@@ -144,9 +139,8 @@ class Native:
             if n.head == "Subscript":
                 return self.gen_subscript(ctx, n)
             if n.head[0:7] == "BoolOp(":
-                # CPython 的 and/or 返回操作数本身的「值语义」本后端不建模：
-                # 只有 bool 上下文（bool 返回、bool 形参、bool 变量赋值）经
-                # gen_bool_value 物化成 0/1；这里作为普通值使用一律 fail-closed。
+                # Value-returning and/or semantics are not modeled here; only bool contexts
+                # materialize 0/1 via gen_bool_value. General value use fails closed.
                 unsup("and/or used as a value (only in bool context)")
             if n.head[0:11] == "Attribute(.":
                 aname2: str = n.head[11:len(n.head) - 1]
@@ -204,7 +198,7 @@ class Native:
         return "int"
 
     def gen_bool_value(self, ctx: Ctx, n: Node) -> str:
-        # bool 上下文里把 and/or 物化成 0/1（CPython 的值语义不建模，见 gen_expr）。
+        # Materialize and/or as 0/1 in bool contexts.
         if n.kind == "BIN" and n.head[0:7] == "BoolOp(":
             lt2: str = self.new_label()
             lf2: str = self.new_label()
@@ -234,8 +228,7 @@ class Native:
             self.apply_binop(ctx, op, t)
             res = "int"
         elif is_num(lt) and is_num(rt):
-            # 浮点路径：先把右值（%rax）转进 %xmm0，再取左值 -> %xmm1（顺序不能反：
-            # 左值 int 需要借 %rax，会覆盖右值）
+            # Convert rhs (%rax) to %xmm0 before loading lhs into %xmm1 (lhs int clobbers %rax).
             if rt == "int":
                 self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
             if lt == "float":
@@ -261,7 +254,7 @@ class Native:
         return res
 
     def apply_binop(self, ctx: Ctx, op: str, t: int) -> None:
-        # 左值在槽 t，右值在 %rax；结果回 %rax（int 语义）
+        # lhs is in slot t, rhs in %rax; result returned in %rax.
         if op == "+":
             self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rcx")
             self.emit(ctx, "\taddq %rcx, %rax")
@@ -331,9 +324,9 @@ class Native:
             return
         unsup("binary op " + op)
 
-    # 左值（槽 t）→ %xmm1；右值类型 rt 已在 %rax/%xmm0
+    # Load lhs (slot t) into %xmm1; rhs is already in %rax/%xmm0.
     def float_operands(self, ctx: Ctx, t: int, lt: str, rt: str) -> None:
-        # 右值在 %rax/%xmm0；先转右值（int 需要 %rax），再取左值，避免覆盖。
+        # Convert rhs before loading lhs because int-to-float conversion needs %rax.
         if rt == "int":
             self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
         if lt == "float":
@@ -393,7 +386,7 @@ class Native:
         unsup("comparison on " + r.lt + " / " + r.rt)
         return r
 
-    # 生成比较结果值（%rax = 0/1）
+    # Emit comparison result (0/1) in %rax.
     def gen_compare_val(self, ctx: Ctx, n: Node) -> str:
         r: CmpRes = self.cmp_prepare(ctx, n)
         op: str = n.labels[0]
@@ -449,7 +442,7 @@ class Native:
         self.temp_close(ctx)
         return "bool"
 
-    # str 比较：相等走 pa_str_eq，字典序走 pa_str_cmp。
+    # str comparison: pa_str_eq for equality, pa_str_cmp for ordering.
     def gen_str_cmp_value(self, ctx: Ctx, r: CmpRes, op: str) -> None:
         self.emit(ctx, "\tmovq " + self.slot_off(r.slot) + ", %rdi")
         self.emit(ctx, "\tmovq %rax, %rsi")
@@ -510,7 +503,7 @@ class Native:
     def float_cmp_setup(self, ctx: Ctx, r: CmpRes) -> None:
         self.float_operands(ctx, r.slot, r.lt, r.rt)
 
-    # 比较分支：tl/fl 两个目标都非空
+    # Branch comparison with both tl and fl targets non-empty.
     def gen_compare_branch(self, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
         r: CmpRes = self.cmp_prepare(ctx, n)
         op: str = n.labels[0]
@@ -563,7 +556,6 @@ class Native:
                 unsup("comparison op " + op)
         self.temp_close(ctx)
 
-    # ----运行期 I/O / str 数据面（直调 runtime 导出符号，本后端不做 RC） ----
     def gen_sys_attr(self, ctx: Ctx, aname: str) -> str:
         if aname == "argv":
             self.emit(ctx, "\tcall pa_sys_argv")
@@ -585,8 +577,7 @@ class Native:
         return False
 
     def gen_empty_list_typed(self, ctx: Ctx, ty: str) -> None:
-        # 空列表字面量在 AnnAssign/已定型赋值下按目标元素类型建表：
-        # list[int] -> elem_kind 0（全非堆）；list[str] -> elem_kind 1（全堆）。
+        # Empty list literal uses target element type: list[int] -> elem_kind 0, list[str] -> elem_kind 1.
         self.emit(ctx, "\tmovq $0, %rdi")
         if ty == "list[str]":
             self.emit(ctx, "\tmovq $1, %rsi")
@@ -621,7 +612,7 @@ class Native:
         return "int"
 
     def gen_slice(self, ctx: Ctx, base: Node, sl: Node) -> str:
-        # s[a:b:c]：缺省边界用 INT64_MIN 哨兵（runtime slice_bounds 的口径）。
+        # s[a:b:c]: omitted bounds use INT64_MIN sentinel (matches runtime slice_bounds).
         bt: str = self.gen_expr(ctx, base)
         if bt != "str" and bt != "list[int]" and bt != "list[str]":
             unsup("slice on " + bt)
@@ -666,9 +657,8 @@ class Native:
         return bt
 
     def gen_list(self, ctx: Ctx, n: Node) -> str:
-        # 列表字面量：元素类型由首个元素决定（int -> list[int]、str -> list[str]）。
-        # 空字面量默认 list[int]；AnnAssign/已定型赋值下的空 list[str] 走
-        # gen_empty_list_typed（见 store_target/gen_stmt）。
+        # List literal element type is determined by the first element (int or str);
+        # empty literals default to list[int] unless typed via gen_empty_list_typed.
         cnt: int = len(n.kids)
         if cnt == 0:
             self.emit(ctx, "\tmovq $0, %rdi")
@@ -799,8 +789,8 @@ class Native:
             if t4 == "int":
                 return "int"
             if t4 == "float":
-                # int(float)：cvttsd2si 对 NaN/越界给 INT64_MIN 哨兵；排除恰好 -2^63 后
-                # 调 runtime 的域检查（异常类型/退出码与 stage0、CPython 一致）。
+                # int(float): cvttsd2si returns INT64_MIN for NaN/out-of-range; exclude exact -2^63
+                # and delegate to the runtime domain check.
                 self.emit(ctx, "\tcvttsd2siq %xmm0, %rax")
                 self.emit(ctx, "\tmovabsq $0x8000000000000000, %rcx")
                 self.emit(ctx, "\tcmpq %rcx, %rax")
@@ -831,7 +821,7 @@ class Native:
         return legacy_gen_user_call(self, ctx, fname, args)
 
     def gen_method_call(self, ctx: Ctx, aname: str, recv: Node, args: list[Node]) -> str:
-        # 接收者已按 Python 求值顺序先算（结果在 %rax），再分派到 list/file/str。
+        # Receiver is evaluated first into %rax, then dispatched to list/file/str.
         rt: str = self.gen_expr(ctx, recv)
         if rt == "list[int]" or rt == "list[str]":
             if aname != "append":
@@ -862,13 +852,13 @@ class Native:
         return "none"
 
     def gen_file_method(self, ctx: Ctx, aname: str, args: list[Node]) -> str:
-        # 进入时接收者（PyAdamasFile*）在 %rax；先落临时槽，再按序求值实参。
+        # Spill receiver (PyAdamasFile*) from %rax before evaluating arguments in order.
         t: int = self.temp_open(ctx)
         self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
         if aname == "read" or aname == "readline":
             if len(args) != 0:
-                # 不带 size 的 read()/readline() 与 CPython 逐字节一致；带 size 时
-                # CPython 按**码点**计数而 runtime 按字节，语义未建模 -> fail-closed。
+                # read()/readline() without size match bytes directly; size counts code points in CPython
+                # but bytes in runtime, so sized calls fail closed.
                 unsup("file." + aname + "(size) is not modeled (codepoint vs byte count)")
             self.emit(ctx, "\tmovq $-1, %rsi")
             self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rdi")
@@ -888,8 +878,8 @@ class Native:
             self.emit(ctx, "\tmovq %rax, %rsi")
             self.emit(ctx, "\tcall pa_file_write")
             self.temp_close(ctx)
-            # 注意：pa_file_write 返回**字节数**，CPython 返回**字符数**（非 ASCII
-            # 不同）。子集只允许语句形式（返回值丢弃），值语义 fail-closed。
+            # pa_file_write returns byte count while CPython returns character count;
+            # allow statement form only (return value discarded).
             return "none"
         if aname == "close" or aname == "flush":
             if len(args) != 0:
@@ -914,8 +904,8 @@ class Native:
         return s
 
     def gen_str_method(self, ctx: Ctx, aname: str, args: list[Node]) -> str:
-        # runtime pa_str_method(self, op, a0, a1, a2) 的 op 号与 cpp-final:src/ir/ops.h
-        # 的 StrOp 枚举一一对应；缺省参数按 stage0 降级器的口径补。
+        # pa_str_method(self, op, a0, a1, a2) op numbers match StrOp enum in ops.h;
+        # fill omitted defaults per lowering semantics.
         rs: int = self.temp_open(ctx)
         self.emit(ctx, "\tmovq %rax, " + self.slot_off(rs))
         slots: list[int] = []

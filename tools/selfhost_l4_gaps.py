@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-'''tools/selfhost_l4_gaps.py -- R39 L4 typecheck 层缺口清单（前端 + typecheck -> pa_compiler）。
+'''tools/selfhost_l4_gaps.py -- L4 typecheck layer gap list (frontend + typecheck -> pa_compiler).
 
-只读 selfhost/*.py；所有生成物写 work 目录。三段：
-  1. 构造清单：typecheck.py 的注解形态 / 语句 / 表达式 / 内建调用 / 宿主方法，
-     与 L1-L3（lexer+parser+desugar）对照，标出 typecheck 独有构造、频次、首行。
-  2. 最小 repro 矩阵：每类构造一只 stage0 合法小例；逐例跑 stage0 build / ir -O0
-     （期望 IR 形态实录）+ pa_compiler canonical/native，记录接受与首错。
-  3. 缺口判定：canonical 拒绝的 case 即缺口项；与 L4 实际 canonical 首错合并输出
-     「L4 被 pa 编译器接受还差 X 项」清单。
+Read-only on selfhost/*.py; all outputs go to the work directory. Three parts:
+  1. Construct inventory: annotation shapes / statements / expressions / builtin calls / host
+     methods in typecheck.py, compared with L1-L3 (lexer+parser+desugar), marking
+     typecheck-only constructs, frequency, first line.
+  2. Minimal repro matrix: one reference-compiler-valid tiny case per construct class; for
+     each case run reference-compiler build / ir -O0 (recording expected IR form) +
+     pa_compiler canonical/native, recording acceptance and first error.
+  3. Gap verdict: cases rejected by canonical are gap items; combined with the actual L4
+     canonical first error, output the "what L4 still needs to be accepted by pa compiler" list.
 
-用法：
+Usage:
   python3 tools/selfhost_l4_gaps.py [--stage0 PATH] [--pa-compiler PATH]
                                     [--work DIR] [--json FILE]
 
-退出码：0 = 跑完；2 = 环境问题（stage0 缺失 / pa_compiler 构建失败）。
+Exit code: 0 = completed; 2 = environment problem (missing reference compiler / pa_compiler build failed).
 '''
 import argparse
 import ast
@@ -30,7 +32,7 @@ TOOLS = os.path.join(ROOT, 'tools')
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import selfhost_manifest as MF  # noqa: E402
-# typecheck/parser/desugar 已拆段；静态普查用拼回的原文件（行号 = 原文行号）。
+# typecheck/parser/desugar are split into shards; static census uses the reconstructed original files (line numbers = original line numbers).
 ANALYSIS_DIR = SELFHOST
 PC_PREFIX = 'pa_compiler: '
 NL = chr(10)

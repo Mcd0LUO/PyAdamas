@@ -1,29 +1,16 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_listsuffix.py —— M2：stage0 cpp-final:src/lower/list_suffix.cpp（B2 唯一持有者
-# list 后缀原地收缩）的移植（自 lower_borrow.py 之后新增的 lower 组尾段）。
-# 顺序契约：lower_borrow.py → lower_listsuffix.py → lower_io.py（被 lower_mod2 的
-# -O2 finalize 段调用，位置 = stage0 finalize_borrow_slots：str_iadd_refine 之后、
-# borrow_readonly_slots 之前；运行期解析函数名即可，无模块级依赖）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# lower_listsuffix.py — M2：stage0 cpp-final:src/lower/list_suffix.cpp 的 -O2 后置精化移植
-#
-# 目标形态（stage0 -O2 默认开；匹配 lower_copy_range_idiom 的两条边）：
-#   %m = list.new{}                 ; rest = []（若带 rc_temp/rc_temp_take 对也认）
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# -O2 post-lowering refinement: shrink unique-owner list suffix in place.
+# Matches lower_copy_range_idiom's two-edge diamond:
+#   %m = list.new{}  ; rest = [] (with optional rc_temp/rc_temp_take pair)
 #   %old = load.slot d; store.slot d, %m; rc_dec(%old)
-#   ... lo/hi/dst/src/heap 五个直接读取 ...
 #   copy_range(dst, src, lo, hi, heap)
 #   cmp.lt lo, hi; branch -> kfinal / end
-#   kfinal: const 1; bin.sub hi,1; store.slot k; jump end
-#   end:   load d; rc_inc; load s; store s; rc_dec; jump next（即 `src = rest`）
-# 改写：块 b 截断到 copy_range 之前，删 prologue，追加
-#   %rv = list.self_suffix(src, lo, hi); jump next
-# 原 kfinal / end 块保留（不可达，后续 prune 清理）。
-#
-# 安全条件全部照抄 stage0（fail-closed）：只匹配两条边的精确菱形；k 不可观察；
-# 两个列表均无别名、非形参、owned 非 unknown；能证明 lo>=0、hi<=len(src)；
-# 不能证明时连同 prologue 一起保留。语义等价性由 stage0 difftest 兜底（本移植
-# 只在 -O2 lowering 后置位置生效；canonical(-O0)/本语料零调用，产物逐字节不变）。
+#   kfinal: const 1; bin.sub hi, 1; store.slot k; jump end
+#   end: load d; rc_inc; load s; store s; rc_dec; jump next (src = rest)
+# Rewrites to: %rv = list.self_suffix(src, lo, hi); jump next.
+# Dead kfinal/end blocks are left for later pruning.
+# Fail-closed: exact diamond, unobservable k, unaliased owned non-param
+# non-unknown lists, provable lo >= 0 and hi <= len(src).
 
 
 NO_CONST: int = -1000000
@@ -36,7 +23,7 @@ def ls_slot(r: Rec) -> int:
 
 
 def ls_operand(r: Rec, i: int) -> int:
-    # 第 i 个操作数 vreg（不含 dst）；越界 -1。
+    # i-th operand vreg (excluding dst), or -1 if out of range.
     ops: list[int] = borrow_operands(r)
     if i >= 0 and i < len(ops):
         return ops[i]
@@ -50,7 +37,7 @@ def ls_loads(r: Rec, slot: int) -> bool:
 
 
 def ls_unary_rt(r: Rec, name: str, v: int) -> bool:
-    # call.rt name 恰一个实参 v。
+    # Single argument vreg of call.rt name.
     if r.op != "call.rt":
         return False
     if borrow_rt_name(r) != name:
@@ -76,7 +63,7 @@ def ls_bb_second(r: Rec) -> int:
 
 
 def ls_def_const(f: IrFn, v: int) -> int:
-    # def_of 的第一条定义：是 const.int 就返回其值，否则 NO_CONST。
+    # Constant int value of first definition, or NO_CONST.
     if v < 0:
         return NO_CONST
     bi: int = 0
@@ -94,8 +81,7 @@ def ls_def_const(f: IrFn, v: int) -> int:
 
 
 def ls_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
-    # stage0 list_kind 的 List 分支（IR 文本口径）：未知/缺元素面 -> 3（必然
-    # 不匹配 copy_range 的 0/1/4 heap 实参，与 stage0 MakeList.imm 比较同向）。
+    # Unknown/missing element domain maps to 3 so it fails copy_range matching.
     if ty == "list":
         return 3
     et: str = container_elem_ty(imports_ctx, ty)
@@ -109,7 +95,7 @@ def ls_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
 
 
 def ls_local_list(imports_ctx: PyImportContext, f: IrFn, slot: int) -> bool:
-    # stage0 local_list：列表槽、非形参、owned、非 unknown。
+    # Local list slot: non-param, owned, non-unknown.
     if slot < 0 or slot >= len(f.slot_ty):
         return False
     if ty_is_list_ty(f.slot_ty[slot]) != 1:
@@ -127,8 +113,7 @@ def ls_local_list(imports_ctx: PyImportContext, f: IrFn, slot: int) -> bool:
 
 
 class LsProof:
-    # 一次构建的 use/pred 快照（stage0 SuffixProof 同口径；按操作数计数，
-    # 只记最后一条消费指令的块/位置）。
+    # Snapshot of operand use counts and predecessors (tracks last use only).
     f: IrFn
     nv: int
     use_count: list[int]
@@ -181,8 +166,7 @@ class LsProof:
 
 
 def ls_fresh(imports_ctx: PyImportContext, pr: LsProof, v: list[Rec], st: int, heap: int, empty: int) -> int:
-    # stage0 SuffixProof::fresh：st 是 store.slot d, %m；返回 MakeList 位置，
-    # 失败 -1。empty=1 时要求空表字面量。
+    # Return MakeList position for store.slot d, %m, or -1 (empty=1 requires empty).
     if st < 2 or st + 1 >= len(v):
         return -1
     old: Rec = v[st - 1]
@@ -216,7 +200,7 @@ def ls_fresh(imports_ctx: PyImportContext, pr: LsProof, v: list[Rec], st: int, h
 
 
 def ls_diamond(pr: LsProof, b: int, i: int, d: int, s: int, out: list[int]) -> bool:
-    # 只跳过精确的 kfinal -> end / end 菱形（stage0 SuffixProof::diamond）。
+    # Match only the exact kfinal -> end / end diamond.
     f: IrFn = pr.f
     v: list[Rec] = f.blocks[b].insts
     if i + 3 != len(v):
@@ -292,7 +276,7 @@ def ls_diamond(pr: LsProof, b: int, i: int, d: int, s: int, out: list[int]) -> b
 
 
 def ls_lower_bound(pr: LsProof, b: int, lo_pos: int) -> bool:
-    # lo 是非负常量，或唯一前驱刚验证过 head > 0（stage0 lower_bound）。
+    # lo is a non-negative constant or guarded by unique predecessor head > 0.
     f: IrFn = pr.f
     v: list[Rec] = f.blocks[b].insts
     lo: Rec = v[lo_pos]
@@ -340,7 +324,7 @@ def ls_lower_bound(pr: LsProof, b: int, lo_pos: int) -> bool:
 
 
 def ls_upper_bound(pr: LsProof, b: int, pos: int, s: int) -> bool:
-    # 对每条入边反向找 n = len(src)；中间只允许追加，碰到 src 重绑定即拒绝。
+    # Walk incoming edges backward for n = len(src); reject if src is rebound.
     f: IrFn = pr.f
     v: list[Rec] = f.blocks[b].insts
     if pos < 0 or pos >= len(v):
@@ -401,7 +385,7 @@ def ls_upper_bound(pr: LsProof, b: int, pos: int, s: int) -> bool:
 
 
 def ls_safe(imports_ctx: PyImportContext, pr: LsProof, b: int, i: int, out: list[int]) -> bool:
-    # stage0 SuffixProof::safe；成功时 out=[mk, next]。
+    # Prove rewrite safety; outputs [mk, next] on success.
     f: IrFn = pr.f
     v: list[Rec] = f.blocks[b].insts
     if i < 7 or i >= len(v):
@@ -454,8 +438,7 @@ def ls_safe(imports_ctx: PyImportContext, pr: LsProof, b: int, i: int, out: list
         return False
     hislot: int = ls_slot(hi)
     loslot: int = ls_slot(lo)
-    # src 只能由入口的新表和上面的赋值写入；dst 除本次分配、复制、赋值与
-    # 出口清理外不能读写（不能证明时 prologue 也保留）。
+    # Reject if src or dst is read/written outside the matched pattern.
     initialized: bool = False
     nb: int = len(f.blocks)
     bb: int = 0
@@ -541,8 +524,7 @@ def ls_safe(imports_ctx: PyImportContext, pr: LsProof, b: int, i: int, out: list
 
 
 def list_suffix_refine_fn(imports_ctx: PyImportContext, f: IrFn) -> None:
-    # stage0 list_suffix_refine：只在无老 handler / 无零开销 EH 区间 /
-    # 非生成器（协程）的函数上证明区间。
+    # Run only on functions without legacy handlers, zero-cost EH, or coroutines.
     if f.has_handlers != 0 or f.is_coro != 0:
         return
     has_eh: bool = False

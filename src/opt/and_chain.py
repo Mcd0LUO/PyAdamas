@@ -1,44 +1,9 @@
-# ── T-OPT：短路 and 链急切求值融合（C++ cpp-final:src/opt/and_chain.cpp 的 pa 移植；槽 #33）──
-#
-# C++ 原件：cpp-final:src/opt/and_chain.cpp 的 and_chain_function（引入、此后默认开，
-# PYADAMAS_AND_FUSE；修「新分支真边仍指向已清空测试块」的语义 bug）。
-#
-# 变换：把 `if a == 0 and b == 0 and c == 0:` 的「比较 → 分支」链（每个比较都数据相关，
-# 误预测率极高）改成：链上条件全部急切求值、OR 合并成一个值、只留一个分支：
-#   head: ... %or = bin.or %x0, %x1; ... %acc = bin.or %or, %xk;
-#         %c = cmp.eq %acc, 0; branch %c, body, else
-#   测试块：指令搬进 head（按「搬一块 → 立刻发它的 OR」交错，让 load 紧邻消费的 Bin，
-#   后端才能把装载折成内存操作数）；旧 cmp 若单次使用（只服务旧分支）不搬；
-#   测试块清空后只留 `jump else`，随后 prune 删掉（无前驱）。
-#
-# 判据（全部满足才变换；任一条不满足保持原 CFG、产物逐字节不变）：
-#   1. 头块以 Branch 结尾，条件 %c0 定义为 cmp.eq (x0, 0)，x0 是 int 类（int/bool）；
-#   2. 真边指向的块 T1 是「测试块」：恰好 1 个前驱、除终止符外全部可提前求值、
-#      终止符 Branch 条件为 cmp.eq (xi, 0)、假边与头块假边同一个块 F；链长 <= 6；
-#   3. 沿真边走到第一个非测试块 = body，body 必须恰好 1 个前驱；
-#   4. 被搬动指令的 dst 的全部使用点必须落在「链块自身 ∪ body」里；
-#   5. 带异常 handler / 生成器的函数整段不做。
-#
-# 文本层口径：
-#  1) 新 vreg 从 ir_func_vreg_count（C++ fn.vreg_ty.size() 口径；含 lower 交来的幽灵
-#     vreg）分配；OR 结果类型 = vals[0] 的静态类型，新 cmp 类型 = 原分支条件类型。
-#  2) 仅在同一次 ILV 克隆的整型零比较之间，允许提前执行已由入口守卫证明、
-#     且 list_data_ptr 已转换为裸数据地址的读取。文本 IR 不携带证明，仍保守拒绝。
-#  3) has_handlers 用 ir_func_has_handlers + eh.* 扫描；is_generator 用 rot_is_generator
-#     （canonical 路径生成器 IR 本就不支持）。
-#
-# 拼接顺序（tools/selfhost_manifest.py opt 组）：opt_lptr.py 之后、opt_pipe.py 之前
-# （复用 opt_bce.py 的 bce_vreg_tys、opt_fold.py 的 opt_inst_pure、opt_licm.py 的
-#  licm_may_raise；C++ 相对顺序 list_data_ptr -> and_chain 由 PIPE 表保证）。
+# Eagerly evaluate short-circuit `a == 0 and b == 0 and ...` chains by OR-ing
+# values into a single branch and emptying intermediate test blocks for pruning.
 
-# 统计：[chains, moved_insts, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
-
-# C++ inst_speculatable 的 op 白名单前缀（ConstInt/ConstFloat/ConstNone/ConstBig/
-# ConstStr/FuncAddr/FuncCode/Mov/LoadSlot/Un/Cmp/Bin/Convert；且还要过 pure + 不抛）。
 AND_SPEC_LITERAL: list[str] = ["const.int", "const.float", "const.none", "const.big",
                                "const.str", "func.addr", "func.code", "mov", "load.slot"]
 
-# C++ try_match 的链长上限（depth < 6）与 and_chain_function 的轮数上限。
 AND_MAX_DEPTH: int = 6
 AND_MAX_ROUNDS: int = 64
 
@@ -54,13 +19,10 @@ class AndMatch:
 
 
 
-# 函数是否含 EH 标记（C++ and_chain 的 EhBegin/EhEnd/EhLandingPad 扫描）。
 def and_has_eh(f: IRFunc) -> int:
     return inl_has_eh(f)
 
 
-# C++ collect_defs：全函数 vreg -> 定义指令（unordered_map 覆盖写 = 遍历序最后一个）。
-# 返回 [def_blk, def_pos]（-1 = 无定义）。
 def and_collect_defs(f: IRFunc, nv: int) -> list[list[int]]:
     db: list[int] = ir_minus_list(nv)
     dp: list[int] = ir_minus_list(nv)
@@ -78,7 +40,7 @@ def and_collect_defs(f: IRFunc, nv: int) -> list[list[int]]:
     return [db, dp]
 
 
-# 只数显式 jump/branch 出边（fallthrough 不计、空块不计）。
+# Count explicit jump/branch edges only (fallthrough excluded).
 def and_build_npred(f: IRFunc) -> list[int]:
     nb: int = len(f.blocks)
     npred: list[int] = ir_zero_list(nb)
@@ -101,7 +63,6 @@ def and_build_npred(f: IRFunc) -> list[int]:
     return npred
 
 
-# vreg 使用次数（C++ uses map；算 a/b/c/args —— 文本口径 = 全部 uses）。
 def and_build_uses(f: IRFunc, nv: int) -> list[int]:
     uses: list[int] = ir_zero_list(nv)
     bi: int = 0
@@ -121,7 +82,6 @@ def and_build_uses(f: IRFunc, nv: int) -> list[int]:
     return uses
 
 
-# 取 vreg 的最后一次定义指令（C++ defs.find；无定义返回空指令）。
 def and_def_at(f: IRFunc, db: list[int], dp: list[int], v: int) -> IRInst:
     e: IRInst = IRInst()
     if v < 0 or v >= len(db):
@@ -135,7 +95,6 @@ def and_def_at(f: IRFunc, db: list[int], dp: list[int], v: int) -> IRInst:
     return f.blocks[b].insts[p]
 
 
-# v 是否单定义且定义为 const.int 0（C++ eq_zero_value 里的 is_zero lambda）。
 def and_is_const_zero(f: IRFunc, v: int, db: list[int], dp: list[int]) -> bool:
     d: IRInst = and_def_at(f, db, dp, v)
     if d.op != "const.int":
@@ -143,8 +102,7 @@ def and_is_const_zero(f: IRFunc, v: int, db: list[int], dp: list[int]) -> bool:
     return ir_parse_int_text(d.operands.immediate, "and_chain const.int") == 0
 
 
-# cmp.eq (x, 0) 里的 x；不是该形态（或 x 不是 int 类）返回 -1。
-# C++：x 的类型非 None/Optional 且 ir_is_int_like（null/int/bool）；文本口径空串 = null。
+# Return x from cmp.eq(x, 0) when x is non-Optional int/bool/untyped, else -1.
 def and_cond_zero(f: IRFunc, cond: int, db: list[int], dp: list[int],
                   vt: list[str]) -> int:
     c: IRInst = and_def_at(f, db, dp, cond)
@@ -167,7 +125,6 @@ def and_cond_zero(f: IRFunc, cond: int, db: list[int], dp: list[int],
     return x
 
 
-# C++ inst_speculatable：白名单 op + inst_is_pure + !opt_may_raise。
 # Unchecked alone is insufficient: it may rely on a short-circuit edge.
 def and_speculatable(ins: IRInst, vt: list[str], group: int) -> bool:
     op: str = ins.op
@@ -192,7 +149,6 @@ def and_speculatable(ins: IRInst, vt: list[str], group: int) -> bool:
     return True
 
 
-# C++ try_match：成功返回 1 并写 AND_CH/AND_COND_TY。
 def and_try_match(chain: AndMatch, f: IRFunc, bi: int, db: list[int], dp: list[int],
                   npred: list[int], vt: list[str]) -> bool:
     nb: int = len(f.blocks)
@@ -210,7 +166,6 @@ def and_try_match(chain: AndMatch, f: IRFunc, bi: int, db: list[int], dp: list[i
     t: int = tg[0]
     if els < 0 or t < 0 or t >= nb or els >= nb or t == els:
         return False
-    # 原分支条件（新 cmp）的类型：C++ 取 cond 定义的 ty，缺则 fn.vreg_ty[cond]。
     src: IRInst = and_def_at(f, db, dp, v0)
     group: int = 0
     if (src.op == "index.get.unchecked" and src.typ == "int" and len(src.uses) == 2 and
@@ -278,8 +233,7 @@ def and_try_match(chain: AndMatch, f: IRFunc, bi: int, db: list[int], dp: list[i
     return True
 
 
-# C++ moved_uses_ok：被搬动 dst 的全部使用点必须落在「链块自身 ∪ body」（否则头块
-# 不保证支配使用点）。
+# Uses of moved defs must stay inside chain blocks or body so head dominates them.
 def and_moved_uses_ok(chain: AndMatch, f: IRFunc, nv: int) -> bool:
     nb: int = len(f.blocks)
     moved: list[int] = ir_zero_list(nv)
@@ -313,14 +267,13 @@ def and_moved_uses_ok(chain: AndMatch, f: IRFunc, nv: int) -> bool:
     return True
 
 
-# C++ apply_chain：搬测试块指令 + OR 交错 → 单分支。返回 [moved_insts, n_or]。
 def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> list[int]:
     head: int = chain.head
     body: int = chain.body
     els: int = chain.otherwise
     ntest: int = len(chain.tests)
     nv: list[int] = [ir_func_vreg_count(f)]
-    # 1) 各测试块：搬可提前求值的指令（旧 cmp 单次使用则不搬），清空后留 jump else。
+    # Skip single-use cmp defs that only fed the removed branch.
     moved: list[list[IRInst]] = []
     k: int = 0
     while k < ntest:
@@ -343,7 +296,6 @@ def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> lis
         tb.insts.append(ir_make("jump", -1, "", [], els, term_line))
         moved.append(one_moved)
         k += 1
-    # 2) 头块：弹出旧 Branch，搬指令 + 交错发 OR。
     hb: IRBlock = f.blocks[head]
     term: IRInst = hb.insts.pop()
     vals0: int = chain.values[0]
@@ -364,7 +316,6 @@ def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> lis
         hb.insts.append(ir_make("bin.or", nvv, it, [acc, chain.values[1 + k]], -1, 0))
         acc = nvv
         k += 1
-    # 零常量：复用头块里已有的 const.int 0（含刚搬进来的），否则新建（类型 int）。
     zero: int = -1
     i = 0
     while i < len(hb.insts):
@@ -381,13 +332,12 @@ def and_apply(chain: AndMatch, f: IRFunc, vt: list[str], uses: list[int]) -> lis
     cv: int = nv[0]
     nv[0] = cv + 1
     hb.insts.append(ir_make("cmp.eq", cv, chain.cond_ty, [acc, zero], -1, 0))
-    # 修正（必须保留）：合并后的唯一分支真边直接指向 body（不是已清空的测试块）。
+    # True edge must target body directly, not the emptied test block.
     ir_set_branch(term, cv, body, els)
     hb.insts.append(term)
     return [nmoved, ntest]
 
 
-# 删入口不可达块（只沿最后一条 jump/branch 显式边；空块无后继）。
 def and_prune(f: IRFunc) -> int:
     nb: int = len(f.blocks)
     reach: list[int] = ir_zero_list(nb)
@@ -451,7 +401,6 @@ def and_prune(f: IRFunc) -> int:
     return 1
 
 
-# 单函数（C++ and_chain_function 逐条对应）。返回 [chains, moved, 0, changed]。
 def and_function(f: IRFunc) -> list[int]:
     if len(f.blocks) < 3:
         return [0, 0, 0, 0]
@@ -493,8 +442,12 @@ def and_function(f: IRFunc) -> list[int]:
     return [chains, movedn, 0, changed]
 
 
-# 模块级 pass 入口（ir_run_pass 的 "and_chain" dispatch）。
 def opt_pass_and_chain(m: IRModule) -> list[int]:
+    """Fold chained boolean ``and`` guard patterns across all functions in ``m``.
+
+    Mutates ``m`` in place and updates ``m.stats.and_chain``. Returns
+    ``[chains, moved, 0, changed_funcs]``. Does not introduce RC operations.
+    """
     chains: int = 0
     moved: int = 0
     changed_funcs: int = 0
@@ -512,7 +465,6 @@ def opt_pass_and_chain(m: IRModule) -> list[int]:
     return [chains, moved, 0, changed_funcs]
 
 
-# 文本级入口（plain Python 参考实现 / 单 pass harness 复用）。
 def opt_and_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_and_chain(m)

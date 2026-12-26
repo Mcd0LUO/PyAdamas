@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""jcc_audit.py —— 热条件分支 32B/64B 边界越界审计（R38/qsim14 布局结论的工具化）。
+"""jcc_audit.py -- hot conditional branch 32B/64B boundary-crossing audit.
 
-背景：queue_sim 对代码布局的敏感度（同一份代码整体平移 0..63 字节，墙钟
-1.00→1.30）可以用「条件分支是否跨越 32B 边界 / 恰好结束在 32B 边界」解释：
-64 个偏移样本上按该判据做非负线性拟合，墙钟比值 R²=0.97（Intel JCC erratum；
-本机 Xeon Gold 6252 = Cascade Lake，受该 erratum 影响）。明细见
-docs/arch/87-r38-qsim14-jcc-layout.md。
+Background: queue_sim's sensitivity to code layout (shifting the same code over 0..63
+bytes gives wall clock 1.00->1.30) is explained by "whether a conditional branch crosses
+a 32B boundary / ends exactly on a 32B boundary": a non-negative linear fit over 64 offset
+samples gives wall-clock ratio R^2=0.97 (Intel JCC erratum; this host is Xeon Gold 6252 =
+Cascade Lake, affected by that erratum).
 
-本工具把判据做成可复现审计：给一个 pyadamas 编译出的可执行文件，
-  * 静态模式（默认）：列出所有跨/落在 32B（--align 改）边界的条件分支；
-  * 剖面模式（--profile）：先用 valgrind callgrind --branch-sim 采执行次数，
-    只报告「热」且越界的分支（默认 exec>=100000 且 taken>=10000）；
-    用于判断一个 codegen/布局改动是否把热循环推进了坏槽。
+This tool turns the criterion into a reproducible audit: given a pyadamas-compiled
+executable,
+  * static mode (default): list all conditional branches crossing/landing on 32B (--align
+    to change) boundaries;
+  * profile mode (--profile): first collect execution counts with valgrind callgrind
+    --branch-sim, reporting only "hot" crossing branches (default exec>=100000 and
+    taken>=10000); used to judge whether a codegen/layout change pushes hot loops into a
+    bad slot.
 
-用法：
-  python3 tools/jcc_audit.py /tmp/qs                     # 静态全量
-  python3 tools/jcc_audit.py /tmp/qs --profile           # 跑 callgrind 采样（程序会真跑一遍）
+Usage:
+  python3 tools/jcc_audit.py /tmp/qs                     # full static scan
+  python3 tools/jcc_audit.py /tmp/qs --profile           # run callgrind sampling (program really runs)
   python3 tools/jcc_audit.py /tmp/qs --callgrind /tmp/cg.out
   python3 tools/jcc_audit.py /tmp/qs --profile --min-exec 100000 --min-taken 10000 --json
   python3 tools/jcc_audit.py /tmp/qs --callgrind cg.out --suggest 0x5080 0x5280
-      # --suggest：对 [lo,hi) 地址区间做「热循环入口 padding δ」搜索：
-      # δ∈[0,64) 表示在区间起点前插入 δ 字节 NOP，返回按 taken 加权的越界数最小者。
+      # --suggest: search "hot loop entry padding delta" for address range [lo,hi):
+      # delta in [0,64) inserts delta NOP bytes before the range start, returning the
+      # minimum taken-weighted crossing count.
 
-退出码：0 = 没有「热且 taken」的越界分支（或静态模式）；1 = 有潜在 JCC erratum 罚。
+Exit code: 0 = no "hot and taken" crossing branch (or static mode); 1 = potential JCC erratum penalty.
 """
 
 import argparse
@@ -37,7 +41,7 @@ JCC = set('ja jae jb jbe je jne jle jl jg jge jo jno js jns jp jnp jc jnc jz jnz
 
 
 def disassemble(exe):
-    """返回 {addr: (mnemonic, length, func)}，并保持地址有序。"""
+    """Return {addr: (mnemonic, length, func)}, keeping addresses ordered."""
     objdump = shutil.which('objdump')
     if objdump is None:
         raise SystemExit('jcc_audit: 需要 binutils objdump')
@@ -61,7 +65,7 @@ def disassemble(exe):
 
 
 def violation(addr, length, align):
-    """返回 (kind, 说明)；kind: None / "cross" / "end"。"""
+    """Return (kind, description); kind: None / "cross" / "end"."""
     r = addr % align
     if r + length > align:
         return "cross", "%d-byte 指令跨 %dB 边界（偏移 %d+%d>%d）" % (length, align, r, length, align)
@@ -71,7 +75,7 @@ def violation(addr, length, align):
 
 
 def parse_callgrind(path):
-    """解析 callgrind --dump-instr=yes 输出里的 jcnd=taken/exec，返回 {addr: (taken, exec)}。"""
+    """Parse jcnd=taken/exec from callgrind --dump-instr=yes output; returns {addr: (taken, exec)}."""
     recs = {}
     addr = 0
     pending = None
@@ -125,7 +129,7 @@ def run_profile(exe, out_path, env):
 
 
 def suggest(ins, prof, lo, hi, align):
-    """热循环入口 padding δ 搜索：插入 δ 字节 NOP ⇒ [lo,hi) 内地址 +δ。"""
+    """Hot loop entry padding delta search: inserting delta NOP bytes shifts addresses in [lo,hi) by +delta."""
     brs = []
     for a, (mn, ln, _f) in ins.items():
         if mn not in JCC or not (lo <= a < hi):

@@ -1,25 +1,8 @@
-# ── c T-OPT：循环旋转（C++ cpp-final:src/opt/loop_rotate.cpp 移植；PASS-ORDER 槽 #18/#26）──
-#
-# 移植来源：cpp-final:src/opt/loop_rotate.cpp 的 rotate_one_loop / rotate_loops_impl。C++ 两个调度点：
-#   #18 rotate_loops_function          旧形状 = 头块 branch 的两个目标里必须有一个是回边块 B
-#                                      （单块循环体 while）；BCE/ILV 之前。
-#   #26 rotate_loops_relaxed_function  通用形状 = 头块后继不必是回边块（for 的 cond→body、
-#                                      continue 多块循环体），PYADAMAS_LOOP_ROTATE 默认开；
-#                                      BCE/ILV 之后（旋转改回边位置，BCE 按回边识别循环）。
-#
-# 变换（对每个可旋转循环）：头块条件 clone 成 latch 块插在回边块 B 之后；体块→头块的无条件
-# jmp 改成体块→latch（相邻块 fall-through，省一条 jmp），latch 末尾 cmp+branch 保持「条件求值
-# 次数不变（k+1 次）」。块号 >= B+1 的块整体后移一格，所有 jump/branch 目标同步 +1。
-#
-# 文本口径（基础设施）：
-#   * fn.vreg_ty.size()（clone 新 vreg 编号起点）由 ir_func_vreg_count 提供（含 lower 幽灵 vreg）；
-#   * fn.has_handlers 由 ir_func_has_handlers（ir_optmeta.py：lower 交接 flag / 文本启发式）；
-#   * fn.is_generator：canonical 语料无生成器，文本口径取「函数内有 gen.yield/gen.await」
-# （cpp-final:src/lower/gen_suspend.cpp 置位点）；只影响有生成器的函数（C++ 同判据直接跳过）。
-#
-# 统计：[rotated_loops, 0, 0, changed_funcs]（opt_pipe 只消费最后一元素 = changed_funcs）。
+# Loop rotation: clone the loop header condition into a latch block inserted
+# after the backedge block so the body falls through to the condition check.
+# Supports classic single-block loops (relaxed=0) and general loops (relaxed=1).
 
-# C++ loop_rotate.cpp 里非贯穿终止指令集合（Reach / other_entry / cfg_has_cycle 共用）。
+# Terminators that do not fall through.
 ROT_NO_FALL: list[str] = ["return", "gen.yield", "gen.await", "gen.rethrow", "gen.done"]
 
 
@@ -36,7 +19,6 @@ def rot_no_fall(op: str) -> bool:
     return False
 
 
-# fn.is_generator 的文本口径（C++ cpp-final:src/lower/gen_suspend.cpp 在 yield/await 处置位）。
 def rot_is_generator(f: IRFunc) -> bool:
     bi: int = 0
     while bi < len(f.blocks):
@@ -142,7 +124,6 @@ def rot_external_use(f: IRFunc, h: int, hi: list[IRInst], nb: int) -> bool:
     return False
 
 
-# 克隆单条指令：操作数 vreg 换新、dst 换新、块目标暂原样。
 def rot_clone_inst(src: IRInst, sub: list[int], dst: int) -> IRInst:
     ins: IRInst = ir_inst_clone(src)
     ins.dst = dst
@@ -159,7 +140,6 @@ def rot_clone_inst(src: IRInst, sub: list[int], dst: int) -> IRInst:
     return ins
 
 
-# 块号整体后移：>= at 的目标 +1。
 def rot_bump_inst(ins: IRInst, at: int) -> None:
     if ins.op == "jump":
         t: int = ins.operands.target
@@ -179,7 +159,6 @@ def rot_bump_inst(ins: IRInst, at: int) -> None:
             ir_set_branch(ins, ins.uses[0], t1, t2)
 
 
-# 找到一个可旋转循环就变换并返回 1（一次只转一个循环）。
 def rot_one_loop(f: IRFunc, relaxed: int) -> bool:
     nb: int = len(f.blocks)
     (one, two, pred) = rot_index(f, nb)
@@ -217,7 +196,7 @@ def rot_one_loop(f: IRFunc, relaxed: int) -> bool:
         if B < 0:
             continue
         if relaxed == 0:
-            # 旧形状：头块两个后继里必须有一个就是回边块 B（单块循环体 while）。
+            # Classic shape: one header successor must be the backedge block B.
             E: int = -1
             if one[ho] == B:
                 E = two[ho]
@@ -228,10 +207,9 @@ def rot_one_loop(f: IRFunc, relaxed: int) -> bool:
             if E == ho or E == B:
                 continue
         else:
-            # 通用形状：后继不能是头块自己；循环体内除唯一回边外不能再有其它边进头块。
+            # Relaxed shape: header must not self-loop.
             if one[ho] == ho or two[ho] == ho:
                 continue
-        # 头块 cmp 之前定义的 vreg 不能在别的块被使用。
         if rot_external_use(f, ho, hi, nb):
             continue
         rot_apply_latch(f, ho, B, hi, nb)
@@ -239,7 +217,6 @@ def rot_one_loop(f: IRFunc, relaxed: int) -> bool:
     return False
 
 
-# 克隆头块成 latch 插到 B+1，并把所有 >= B+1 的块目标 +1（C++ 变换主体）。
 def rot_apply_latch(f: IRFunc, h: int, B: int, hi: list[IRInst], nb: int) -> None:
     base: int = ir_func_vreg_count(f)
     sub: list[int] = ir_minus_list(base)
@@ -255,7 +232,7 @@ def rot_apply_latch(f: IRFunc, h: int, B: int, hi: list[IRInst], nb: int) -> Non
             sub[src.dst] = dst
         latch.append(rot_clone_inst(src, sub, dst))
         k += 1
-    # 插入位置 B+1：所有 >= B+1 的块整体后移一格（先 bump 现有块，再 bump latch 克隆）。
+    # Bump targets >= B+1 before inserting the latch at B+1.
     b: int = 0
     while b < len(f.blocks):
         insts: list[IRInst] = f.blocks[b].insts
@@ -267,10 +244,8 @@ def rot_apply_latch(f: IRFunc, h: int, B: int, hi: list[IRInst], nb: int) -> Non
         if latch[k].op == "jump" or latch[k].op == "branch":
             rot_bump_inst(latch[k], B + 1)
         k += 1
-    # 回边块 B 的 jump 改成跳到 latch（相邻块 → 后端省略无条件跳转）。
     bj: IRInst = f.blocks[B].insts[len(f.blocks[B].insts) - 1]
     ir_set_jump(bj, B + 1)
-    # 插块 + 重编号（pa 的块号 = 列表下标口径；emit 按列表下标发射）。
     nbs: list[IRBlock] = []
     b = 0
     while b < len(f.blocks):
@@ -283,7 +258,6 @@ def rot_apply_latch(f: IRFunc, h: int, B: int, hi: list[IRInst], nb: int) -> Non
     ir_replace_blocks(f, nbs)
 
 
-# C++ rotate_loops_impl：函数级门禁 + 最多 24 轮（每轮转一个循环）。
 def rot_function(f: IRFunc, relaxed: int) -> int:
     if ir_func_has_handlers(f) == 1:
         return 0
@@ -317,17 +291,24 @@ def rot_run(m: IRModule, relaxed: int) -> list[int]:
     return [rotated, 0, 0, changed_funcs]
 
 
-# ── pass 入口（ir_run_pass dispatch）────────────────────────────────
-# #18 旧形状（BCE/ILV 之前）；#26 通用形状（BCE/ILV 之后；C++ 默认开）。
 def opt_pass_rotate_old(m: IRModule) -> list[int]:
+    """Rotate classic-shape loops in ``m`` before BCE/ILV passes.
+
+    Mutates ``m`` in place and updates ``m.stats.rotate``; returns the
+    4-element pass delta list. Does not introduce RC operations.
+    """
     return rot_run(m, 0)
 
 
 def opt_pass_rotate_relaxed(m: IRModule) -> list[int]:
+    """Rotate general-shape loops in ``m`` after BCE/ILV passes.
+
+    Mutates ``m`` in place and updates ``m.stats.rotate``; returns the
+    4-element pass delta list. Does not introduce RC operations.
+    """
     return rot_run(m, 1)
 
 
-# 文本级入口（harness / plain Python 参考实现复用）。
 def opt_rotate_old_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_rotate_old(m)

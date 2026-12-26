@@ -1,19 +1,18 @@
-"""base64 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Base64, base32 and base16 codecs built on binascii.
 
-覆盖 b64encode / b64decode / urlsafe_b64encode / urlsafe_b64decode /
-standard_b64encode / standard_b64decode / b16encode / b16decode /
-b32encode / b32decode / b32hexencode / b32hexdecode / encodebytes /
-decodebytes。
+Covers b64encode / b64decode / urlsafe_b64encode / urlsafe_b64decode /
+standard_b64encode / standard_b64decode / b16encode / b16decode / b32encode /
+b32decode / b32hexencode / b32hexdecode / encodebytes / decodebytes.
 
-与 CPython 3.14 对齐：
-- 输入接受 bytes 或 ASCII str（非 ASCII str 抛 ValueError）；
-- b64encode/b64decode 支持 altchars=；b64decode 支持 validate=，经
-  binascii.a2b_base64(strict_mode=) 实现，错误消息逐字一致；
-- b16encode 输出大写；b16decode 默认只收大写（casefold= 接受小写）；
-- b32decode 支持 casefold= 与 map01=；b32hexencode/b32hexdecode 用
-  RFC 4648 base32hex 字母表。
-仍不建模 a85/b85/z85 与 b16/b32 的 bytes 输入以外类型；解码结果恒为
-bytes。
+Aligned with CPython 3.14:
+- input accepts bytes or an ASCII str (a non-ASCII str raises ValueError);
+- b64encode/b64decode support altchars=, and b64decode supports validate= via
+  binascii.a2b_base64(strict_mode=), with identical error messages;
+- b16encode emits upper case, while b16decode accepts upper case only unless
+  casefold= is given;
+- b32decode supports casefold= and map01=, and b32hexencode/b32hexdecode use
+  the RFC 4648 base32hex alphabet.
+a85/b85/z85 are not modelled, and every decoder returns bytes.
 """
 
 import binascii
@@ -81,8 +80,9 @@ def _altchars(altchars: object) -> bytes:
     return a
 
 
-# b64 编码默认走 C intrinsic（__pa_b64encode），仅 altchars 时做字节替换；
-# 解码统一走 binascii.a2b_base64 以精确复刻 CPython 的填充/strict 语义。
+# b64 encoding goes through the C intrinsic (__pa_b64encode) and only substitutes
+# bytes when altchars is given; decoding always goes through binascii.a2b_base64 so
+# CPython's padding and strict-mode semantics are reproduced exactly.
 
 
 def b64encode(data: unknown, altchars: object = None) -> bytes:
@@ -139,7 +139,7 @@ def standard_b64decode(data: unknown) -> bytes:
 
 def b16encode(data: unknown) -> bytes:
     d: bytes = _bytes_arg(data)
-    # CPython b16encode 输出大写十六进制（binascii.hexlify(s).upper()）。
+    # CPython's b16encode emits upper-case hex (binascii.hexlify(s).upper()).
     out: list[int] = []
     for b in d:
         out.append(ord(_HEX_UP[(b >> 4) & 15]))
@@ -148,9 +148,10 @@ def b16encode(data: unknown) -> bytes:
 
 
 def b16decode(data: unknown, casefold: bool = False) -> bytes:
-    # CPython b16decode 默认只收大写字母表（casefold=True 接受小写），
-    # 先校验字符集再校验长度：非法字符报 Non-base16 digit found，
-    # 奇数长度报 Odd-length string。
+    # CPython's b16decode accepts only the upper-case alphabet by default
+    # (casefold=True admits lower case). The character set is checked before the
+    # length: an illegal character reports Non-base16 digit found, an odd length
+    # reports Odd-length string.
     d: bytes = _to_bytes(data)
     n = len(d)
     i = 0
@@ -224,8 +225,9 @@ def _b32_decode_with(data: bytes, lookup: list[int], casefold: bool,
             else:
                 conv2.append(b)
         d = bytes(conv2)
-    # CPython 口径：长度必须是 8 的倍数；尾部 '=' 个数只能是 0/1/3/4/6；
-    # 默认大写字母表（casefold=True 时接受小写）。
+    # CPython's rules: the length must be a multiple of 8; the number of trailing
+    # '=' may be 0/1/3/4/6; the alphabet is upper case by default (casefold=True
+    # admits lower case).
     n: int = len(d)
     if n % 8 != 0:
         raise binascii.Error("Incorrect padding")

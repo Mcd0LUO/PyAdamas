@@ -1,14 +1,7 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_assert.py —— B02 新增段：assert 语句降级（stage0
-# cpp-final:src/lower/exc.cpp 的 Lowerer::lower_assert 逐指令复刻；测试表达式判真后分
-# assert.ok/assert.fail 两块，fail 块发 AssertionError + msg 的 pa_raise）。
-# 顺序契约：lower_raise.py → lower_assert.py → lower_stmt2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def narrow_optional_cmp(m: IrMod, env: Env, cond: Node) -> list[str]:
-    # B02：`x is None` / `x is not None` 对 Optional[T] 变量的流敏感窄化
-    # （stage0 typecheck 的窄化：then/else 各给一个类型）——只改 expr 静态类型
-    # 判据；IR 槽/全局 vreg 类型仍按声明（stage0 同口径）。
+    # Flow-sensitive is/is not None narrowing changes expr static type only;
+    # IR slot and global vreg types stay as declared.
     if cond.kind != "CMP" or len(cond.labels) != 1 or len(cond.kids) != 2:
         return []
     op: str = cond.labels[0]
@@ -25,8 +18,7 @@ def narrow_optional_cmp(m: IrMod, env: Env, cond: Node) -> list[str]:
         nm = head_args(b.head)
         other = a
     else:
-        # B02：walrus 参与 is/is not None 判断时窄化被赋名的变量
-        # （stage0 narrow_name_of 的 NamedExpr 分支）。
+        # Narrow the assigned variable when a walrus expression is compared to None.
         a2: Node = a
         b2: Node = b
         if (a2.kind == "BIN" and a2.head == "NamedExpr" and len(a2.kids) > 0 and
@@ -64,9 +56,7 @@ def narrow_optional_cmp(m: IrMod, env: Env, cond: Node) -> list[str]:
     return out
 
 def narrow_optional_truth(m: IrMod, env: Env, cond: Node) -> list[str]:
-    # B02：`if x:`（Optional 真值）的 then 侧窄化到内层类型（stage0 的
-    # 真值窄化：then 里 x 一定非 None；else 侧保持 Optional——None 与内层假值
-    # 不可区分）。
+    # Truthiness narrowing on Optional[T] narrows only the then-branch (else may be falsy T or None).
     nm: str = ""
     if is_name_expr(cond):
         nm = head_args(cond.head)
@@ -99,8 +89,7 @@ def narrow_optional_truth(m: IrMod, env: Env, cond: Node) -> list[str]:
     return out
 
 def infer_assert_narrow_glob(m: IrMod, cond: Node, env: Env) -> None:
-    # B02：模块级 `assert x is not None` 把全局 x 的类型窄化成 Optional 内层
-    # （stage0 的全局表类型 = 检查收尾时符号的窄化类型；locals 槽类型不受影响）。
+    # Module-level assert x is not None narrows global declaration type only.
     if cond.kind != "CMP" or len(cond.labels) != 1 or len(cond.kids) != 2:
         return
     op: str = cond.labels[0]
@@ -126,20 +115,15 @@ def infer_assert_narrow_glob(m: IrMod, cond: Node, env: Env) -> None:
     cur: str = m.globals_t[gi]
     if ty_opt_inner(cur) == "":
         return
-    # 注意：只改全局**声明**类型；不改进 gen 的 env（stage0 的表达式静态类型在
-    # assert 处仍是 Optional，`is None` 不折叠；load.global 的 vreg 类型用声明类型）。
+    # Keep gen env type as Optional so is None does not fold; load.global uses narrowed decl type.
     if op == "is not":
         m.globals_t[gi] = ty_opt_strip(cur)
         return
     m.globals_t[gi] = IR_NONE
 
 
-# ── B02：typing 模块成员的合成接口表（stage0 的 typing.py 纯 Python 模块
-# 接口提取口径；只登记 corpus 实际用到的名字，其余仍 fail-closed）──
 def typing_seed(imports_ctx: PyImportContext) -> None:
-    # stage0 对 typing.py 的模块接口：注解别名（`List = _SpecialForm()`）是
-    # 编译期别名（from-import 无初始化 IR；全局槽类型文本 = 别名本身），
-    # cast 是 func(unknown, unknown) -> unknown，TYPE_CHECKING 是 bool 常量。
+    # Synthetic typing stubs: annotation aliases emit no IR; cast is unknown->unknown; TYPE_CHECKING is bool.
     if imports_ctx.typing_seeded:
         return
     imports_ctx.typing_seeded = True
@@ -157,9 +141,7 @@ def typing_seed(imports_ctx: PyImportContext) -> None:
 
 
 def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # stage0 lower_assert：expr(test) → truth_bool → branch(ok, fail)；fail 块
-    # 发 msg（缺省 "assertion failed"）与 "AssertionError" 后 call.rt pa_raise，
-    # Raise 是 noreturn（不发 jump，end_unreachable 造死块），成功路径 switch ok。
+    # Fail block calls pa_raise("AssertionError", msg) (noreturn; unreachable merge block).
     test: Node = n.kids[0]
     c: int = gen_expr(m, f, env, test)
     c = truth_val(m, f, env, c, expr_type(m, env, test))
@@ -173,8 +155,7 @@ def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         mt: str = expr_type(m, env, mg[0])
         mv = gen_expr(m, f, env, mg[0])
         if mt != IR_STR:
-            # stage0 convert_to(..., t_str()) 的通用分支（pa_str_any/__str__），
-            # 未建模：fail-closed 而不是发错指令。
+            # General str() conversion is unmodeled here; fail closed.
             unsup("assert msg type " + mt)
     else:
         mv = e_const_str(m, f, intern_str(m, "assertion failed"))
@@ -184,21 +165,16 @@ def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, ok)
 
 def ann_optional_of(t: str) -> str:
-    # stage0 mk_optional 的文本形态（已是 Optional/None 则保持）。
     if t == IR_NONE or ty_opt_inner(t) != "":
         return t
     return t + " | None"
 
 def ann_union_join(l: str, r: str) -> str:
-    # stage0 parse_annotation 的联合构造口径（cpp-final:src/typecheck/annotation.cpp VBAR +
-    # join.h）：None 侧构 Optional；Optional 剥壳后 join 再包回；数值塔 join
-    # （仅双方都是数值时：int|float→float、int|big→big、整型族→int、复数吸收
-    # 数值）；同文本折叠；合不了的保留联合（去重、声明序、"A | B" 空格口径）。
+    # Union construction: None builds Optional; numeric tower joins only when both sides are numeric;
+    # remaining members deduplicate in declaration order as "A | B".
     if l == r:
         return l
-    # p0-c：`X | None` 是 Optional 构造，不能被数值塔的 big/complex 吸收
-    # （`big | None` 曾被折成 big → 全局声明类型变 big，Optional 打印分支/目标侧
-    # 剥壳全部失效；optional_numeric_convert 的 tgt-complex 同族）。
+    # Handle X | None as Optional before numeric tower so big/complex do not absorb None.
     if l == IR_NONE:
         return ann_optional_of(r)
     if r == IR_NONE:
@@ -209,11 +185,11 @@ def ann_union_join(l: str, r: str) -> str:
         l2: str = lo if lo != "" else l
         r2: str = ro if ro != "" else r
         return ann_optional_of(ann_union_join(l2, r2))
-    # 数值塔 join 只在双方都是数值域时成立（big/complex 不再吸收 str/容器/联合）。
+    # Numeric tower join applies only when both operands are numeric.
     ln: int = is_num_ty(l)
     rn: int = is_num_ty(r)
     if l == "complex" or r == "complex":
-        # complex 吸收所有数值塔成员（含 big；stage0 join.h 的 Complex 分支）。
+        # complex absorbs all numeric tower members, including big.
         if ln == 1 or rn == 1 or l == "big" or r == "big":
             return "complex"
     elif l == "big" or r == "big":
@@ -328,7 +304,6 @@ def ann_text_join(imports_ctx: PyImportContext, txt: str) -> str:
 
 
 def ann_union_list_join(imports_ctx: PyImportContext, outer: list[Node]) -> str:
-    # Union[A, B, ...] 成员表按 stage0 join 口径折叠。
     if not outer:
         return ""
     out: str = ann_ty(imports_ctx, outer[0])
@@ -340,8 +315,7 @@ def ann_union_list_join(imports_ctx: PyImportContext, outer: list[Node]) -> str:
 
 
 def sup_ty_union_ok(imports_ctx: PyImportContext, t: str) -> bool:
-    # 签名面联合类型：成员逐个走 sup_ty 支持面（机器字 = unknown 8 字节值；
-    # 值面分派由 unknown 域路径处理）。"X | None" 是 Optional，不在此列。
+    # Union members share unknown 8-byte word representation; X | None is Optional instead.
     if t.find(" | None") >= 0:
         return False
     us: list[str] = ty_union_split(t)
@@ -356,7 +330,6 @@ def sup_ty_union_ok(imports_ctx: PyImportContext, t: str) -> bool:
 
 
 def cls_sub_of(scope_ctx: PyImportContext, ci: int, want: int) -> bool:
-    # ci 是否 want 的子类（含自身；MRO 由 lower_inherit.cls_mro_build 构建）。
     if ci < 0 or want < 0:
         return False
     m: list[int] = scope_ctx.registry.items[ci].mro
@@ -364,11 +337,8 @@ def cls_sub_of(scope_ctx: PyImportContext, ci: int, want: int) -> bool:
 
 
 def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
-    # B02：isinstance 条件的流敏感窄化（stage0 cpp-final:src/typecheck/narrow.cpp 的
-    # narrow_isinstance 子集）：返回 [name, then_ty, else_ty]；不适用返回空表。
-    # 内置目标按 TyKind 成员匹配（int/bool/定宽→int 等）；类目标真值分支窄化到
-    # 目标类、假值分支剔除「目标类及其子类」成员；unknown 接收者只在真值分支
-    # 窄化到类目标。判不准（无命中/剔空）不做窄化。
+    # isinstance narrowing returns [name, then_ty, else_ty], or [] when inconclusive.
+    # Else-branch removes target and its subclasses; unknown only narrows on then-branch.
     neg: bool = False
     c: Node = cond
     if c.kind == "BIN" and c.head == "UnaryOp(not)" and len(c.kids) == 1:
@@ -419,9 +389,7 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
         return []
     mem: list[str] = ty_union_split(cur)
     if cur == "unknown":
-        # stage0：unknown 接收者在真值分支可安全收窄到类目标；内置目标不动。
-        # slice 目标：真值分支收窄到 slice（可读 .start/.stop/.step），
-        # 假值分支保持 unknown。
+        # unknown narrows on then-branch for class targets and slice, keeping else as unknown.
         if tag == "slice":
             oux: list[str] = []
             oux.append(nm)
@@ -480,7 +448,7 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
             compat = True
             keep.append(mt)
         if want >= 0:
-            # 假值分支保留：非「目标类及其子类」成员（stage0 exactly 判据）。
+            # Keep non-target and non-subclass members on else-branch.
             if not exact:
                 drop.append(mt)
         elif not hit:
@@ -507,7 +475,7 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
         while j < len(keep):
             then_ty = ann_union_join(then_ty, keep[j])
             j += 1
-        # 假值分支：去掉命中成员（stage0：剔除后为空则不动）。
+        # Leave else-branch unchanged if filtering would empty the union.
         else_ty = ""
         j = 0
         while j < len(mem):
@@ -532,9 +500,7 @@ def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
 
 
 def gen_namedexpr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # B02：walrus (name := value)：先求值 value（stage0 语义），再按普通
-    # 赋值目标写名字；未提升的新绑定补局部槽（hoist_collect 只收集语句级目标）。
-    # 返回值 = value 的 vreg（表达式结果）。
+    # Walrus evaluates value first, assigns target (allocating slot if new), and returns value.
     tg: Node = n.kids[0]
     vty: str = expr_type(m, env, n.kids[1])
     v: int = gen_expr(m, f, env, n.kids[1])

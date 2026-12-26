@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# ccache_setup.sh —— 编译器构建缓存（ccache）配置/体检/CI 环境输出
+# ccache_setup.sh - inspect, configure, and emit env settings for ccache.
 #
-# 背景与实测数据见旧构建记录（已移除；同机 -j8 Release -O2 无 -g）：
-#   * 仓库默认 PYADAMAS_USE_CCACHE=ON（自动探测）。warm clean 重建
-#     137.7s → 1.5~1.8s（≈75×，只剩链接）；冷构建无惩罚（同窗口配对 +0.4%，噪声内）。
-#   * 推荐参数：max_size=20G（0.728 实测 5G 已 99.7% 满）、compression=true
-#     （276 个对象只占 ~21MB）、hard_link=true（缓存与构建目录同文件系统时命中
-#     走硬链接，实测 1.49s vs 1.54s；跨文件系统 ccache 自动回退为复制）。
-#   * 不要为 PCH（-DPYADAMAS_PCH=ON）打开 sloppiness：PCH 编译默认 uncacheable，
-#     打开后有陈旧命中的正确性风险，见 docs §22.7/§24.2。
+# Notes:
+#   * Repository default is PYADAMAS_USE_CCACHE=ON (auto-detected).
+#   * Recommended settings: max_size=20G, compression=true, hard_link=true.
+#   * Cross-filesystem hard links fall back to copy automatically.
+#   * Do not enable sloppiness for PCH (-DPYADAMAS_PCH=ON); stale hits risk
+#     incorrect builds.
 #
-# 用法：
-#   bash tools/ccache_setup.sh              # 体检（只读）：配置/命中率/缓存大小 + 建议
-#   bash tools/ccache_setup.sh --apply      # 写入推荐配置（ccache --set-config）
-#   bash tools/ccache_setup.sh --stats      # 只打印 ccache -s
-#   bash tools/ccache_setup.sh --env        # 打印 CI / 多 worktree 用环境变量
-#   bash tools/ccache_setup.sh --env github # 同上，输出 GitHub Actions 片段
-#   bash tools/ccache_setup.sh -h           # 本帮助
+# Usage:
+#   bash tools/ccache_setup.sh              # read-only health check
+#   bash tools/ccache_setup.sh --apply      # write recommended settings
+#   bash tools/ccache_setup.sh --stats      # print ccache -s
+#   bash tools/ccache_setup.sh --env        # print shell env for CI/worktrees
+#   bash tools/ccache_setup.sh --env github # print GitHub Actions env snippet
+#   bash tools/ccache_setup.sh -h           # show this help
 #
-# 退出码：0 正常；1 ccache 未安装；2 参数错误。
+# Exit codes:
+#   0  ok
+#   1  ccache missing / 2 invalid arg
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,7 +58,7 @@ case "$MODE" in
     print_stats
     exit 0 ;;
   apply)
-    # 只改推荐键，不碰 cache_dir（用户可能已指向持久卷/CI 缓存）。
+        # Do not overwrite cache_dir (may point to a persistent volume or CI cache).
     for kv in max_size=20G compression=true hard_link=true inode_cache=true; do
       ccache --set-config="$kv" >/dev/null 2>&1 || { echo "ccache_setup: 设置 $kv 失败" >&2; exit 2; }
     done
@@ -84,20 +84,19 @@ case "$MODE" in
 EOF
     else
       cat <<EOF
-# 多 worktree / CI：让缓存跨 checkout 路径复用（路径哈希归一化）
+# Normalize path hashes so CI and multiple worktrees share cached objects.
 export CCACHE_DIR="$CACHE_DIR"
 export CCACHE_MAXSIZE=20G
 export CCACHE_COMPRESS=true
 export CCACHE_BASEDIR="\$PWD"
 export CCACHE_NOHASHDIR=1
-# 说明：同一仓库的多个 git worktree 各自执行上面这段（CCACHE_BASEDIR 取各自
-#  checkout 根），命中对方留下的对象；跨机器/跨 job 需把 CCACHE_DIR 持久化。
+# Each worktree sets CCACHE_BASEDIR to its own checkout root.
 EOF
     fi
     exit 0 ;;
 esac
 
-# ── 默认：体检 ─────────────────────────────────────────────────────
+# Default: health check.
 CCACHE_VER=$(ccache --version 2>/dev/null | head -1)
 echo "== ${CCACHE_VER:-ccache}"
 echo "   缓存目录: $CACHE_DIR"

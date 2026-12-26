@@ -1,12 +1,7 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_mod.py ——模块模式发射段（多模块编译链：模块 .s 的 init/ready/
-#   符号导出；入口 main 包装器从 asm.py 尾段原样移入）。
-# 顺序契约：asm_func.py → asm.py → asm_mod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def emit_module_head(st: EmitState, m: Module) -> None:
-    # B13：与入口 pa_disable_unknown_index 判据同口径。
+    # Matches entry pa_disable_unknown_index gating.
     if len(m.cls_names) != 0 or module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
         st.unknown_index_on = 1
     if m.plan.link_closure == 1 and (len(m.imports) > 0 or m.plan.identity.entry == 0):
@@ -39,7 +34,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         emit(st, "\t.byte 0")
         i += 1
     if len(m.bigs) > 0:
-        # P3 big 字面量：永生 BigInt 静态对象，RC 头/limb 与 rt_big.c 一致。
+        # Immortal static BigInt literal object (RC header/limbs match rt_big.c).
         abi_section_relro(st)
         i = 0
         while i < len(m.bigs):
@@ -65,7 +60,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
     while i < len(m.strings):
         emit(st, q(".Lstr" + str(i)))
         i += 1
-    # big 字面量与 str 共用登记表（pa_register_literals 按 RC 头登记）。
+    # big literals share the literal registration table with str.
     i = 0
     while i < len(m.bigs):
         emit(st, q(".Lbig" + str(i)))
@@ -76,15 +71,13 @@ def emit_module_head(st: EmitState, m: Module) -> None:
     emit(st, "\t.align 8")
     i = 0
     while i < len(m.globals):
-        # 跨模块 extern 全局（debug 名含点号 / 模块类 ctor 符号）的存储
-        # 属于对方模块，本模块只引用符号（stage0 codegen.cpp 的 external 跳过）。
+        # Storage for cross-module extern globals belongs to the defining module; emit symbol refs only.
         if extern_global_name(m.globals[i]) == 0:
             g: str = global_sym(m, i)
             emit(st, "\t.globl " + g)
             emit(st, g + ":")
             emit(st, "\t.zero 8")
-            # P3：unknown 全局的平行 tag 字（cpp-final:src/backend/codegen.cpp 的
-            # global_tag_eligible 口径）。初值 0 = UNK 探针回退。
+            # Parallel tag word for non-external unknown globals (init 0 = UNK probe fallback).
             if m.tags_on == 1 and global_tag_eligible(m, i):
                 gt: str = global_tag_sym(m, i)
                 emit(st, "\t.globl " + gt)
@@ -96,14 +89,13 @@ def emit_module_head(st: EmitState, m: Module) -> None:
     emit(st, m.plan.prefix + "$roots:")
     i = 0
     while i < len(m.globals):
-        # 外部全局不在本模块的 GC 根表里（存储属于对方模块）。
+        # Extern globals are excluded from this module's GC roots table.
         if extern_global_name(m.globals[i]) == 0:
             emit(st, q(global_sym(m, i)))
         i += 1
-    # 非入口模块的一次性初始化标志（.bss $ready；入口模块不发）。
+    # One-shot init flag (.bss $ready) for non-entry modules.
     asm_emit_module_ready(st, m)
-    # 类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
-    # 闭包池之前（cpp-final:src/backend/codegen.cpp 同一位置）。
+    # Class metadata (vtable/MRO/own_slots/dunder/named tables) after roots, before closure pool.
     if len(m.cls_names) > 0:
         abi_section_relro(st)
         emit_class_meta(m, st)
@@ -119,18 +111,15 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         emit(st, "\t.long 0")
         emit(st, "\t.long 0")
         emit(st, ".Lclos" + str(i) + ":")
-        # T-COV async：resume 函数不是函数值参与者，闭包描述符直接指函数
-        # 本体（stage0 closure_needs_shim 对可挂起函数返回 false）。
+        # Resume functions are not callable values; closure descriptor points directly to entry.
         if m.funcs[i].is_gen == 1:
             emit(st, q(entry_ref(m.plan, i)))
         else:
             emit(st, q(".Lshim" + str(i)))
         emit(st, "\t.quad 0")
         i += 1
-    # P0：程序里有类实现 __del__ → 给运行期一个强符号覆盖 rt_del.c 的弱定义
-    # （stage0 cpp-final:src/backend/codegen.cpp 同一位置：闭包描述符之后、.rodata 之前）。
-    # 多个被导入模块都可能有 __del__ 类；非入口发 weak 定义避免重复符号
-    # 链接失败（强定义仍优先，入口有 __del__ 时语义不变）。Win64 由运行期 init 置位。
+    # Emit pa_has_del_classes strong symbol (weak in imported modules) when any class defines __del__;
+    # Win64 sets this flag during runtime init.
     if m.has_del_class == 1 and st.abi.win64 == 0:
         emit(st, "\t.data")
         emit(st, "\t.align 8")
@@ -148,11 +137,8 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         i += 1
     emit(st, "\t.text")
     emit(st, "\t.file 1 \"" + asm_escape(path) + "\"")
-    # T-COV async：生成器帧释放函数（gcrel）在函数之前发射（stage0
-    # cpp-final:src/backend/codegen.cpp 同一位置；槽种类/顺序来自 lower 的 gen_meta 侧通道）。
-    # opt 管线可能在 resume 里追加临时槽（如 join 物化），而 gen_meta 是
-    # lower 期快照。帧尺寸按 resume 声明的实际槽数取大值，并把晚加的堆槽补登记
-    # 进 gcrel（否则 pa_gen_new 少分配 → resume 越界读写）。
+    # Emit generator frame gcrel before functions. Size the frame to cover any slots
+    # appended after lower-time gen_meta (and register late heap slots in gcrel).
     gi4: int = 0
     while gi4 < len(m.gen_n_slots):
         ridx: int = m.gen_resume[gi4]
@@ -183,10 +169,8 @@ def emit_module_head(st: EmitState, m: Module) -> None:
         if sh3 > 0:
             emit(st, "\tsubq $" + str(sh3) + ", %rsp")
         emit(st, "\tmovq " + a0 + ", %rbx")
-        # stage0 codegen.cpp 两阶段：异常上下文槽（种类 3/4）在 status 检查**之前**
-        # 无条件释放（正常终止时 gen_finish 的 exc_leave 才写回槽，release_slots 已跑
-        # 完）；其余 RC 槽（1 堆 / 2 unknown owned）只在 status != 1（异常逃出/GC）时
-        # 释放，正常终止 status==1 直接跳过。
+        # Two-phase release: exception context slots (kind 3/4) release unconditionally before
+        # status check; other RC slots (1 heap / 2 unknown owned) release only when status != 1.
         kk3: int = 0
         while kk3 + 1 < len(m.gen_kinds[gi3]):
             slot3: int = m.gen_kinds[gi3][kk3]
@@ -260,11 +244,11 @@ def emit_debug_span(st: EmitState, lo: int, hi: int) -> None:
 def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> None:
     i: int = 0
     while i < len(m.funcs):
-        # T-COV async：resume 函数没有闭包 shim（不可作为函数值调用）。
+        # Resume functions have no closure shim.
         if m.funcs[i].is_gen == 0:
             emit_closure_shim(st, m.funcs[i], i)
         i += 1
-    # C 回调跳板（call.extern 的回调实参在 emit_func 期间登记）。
+    # C callback trampolines registered during emit_func.
     emit_callback_trampolines(st)
     abi_section_relro(st)
     emit(st, "\t.align 8")
@@ -278,8 +262,7 @@ def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> N
     else:
         for part in rows:
             emit(st, part)
-    # 入口 main / 被导入模块 init 包装器分派（两者都在 asm_mod.py；
-    # 入口分支的发射文本与逐字节相同）。
+    # Dispatch entry main vs imported module init wrapper.
     if m.plan.identity.entry == 1:
         asm_emit_main(st, m)
     else:
@@ -301,17 +284,11 @@ def emit_module(m: Module) -> list[str]:
     return chunks
 
 
-# T-COV：subprocess 模块 rt 入口。pa_subprocess_run 是混合整型/浮点实参的
-# 手写编组（stage0 cpp-final:src/backend/call_rt.cpp gen_rt_subprocess_run：argv/flags/cwd/modes
-# 走 %rdi/%rsi/%rdx/%rcx，timeout 走 %xmm0）；属性 getter 与 pa_str_wrap_list /
-# pa_file_fileno 是普通 ABI（%rdi.. 实参，返回值 %rax/%xmm0）。
+# pa_subprocess_run takes mixed int/float args (argv/flags/cwd/modes in %rdi/%rsi/%rdx/%rcx, timeout in %xmm0);
+# getters and helpers use ordinary SysV ABI.
 NATIVE_RT_PREFIXES += ["pa_subprocess_", "pa_popen_"]
-# 模块编译链（docs/arch/171-r73-selfhost-modules.md）：canonical 单文件发射的
-# 对偶 —— 被导入模块的 .s 必须定义 pyadamas$<enc(mod)>$v$0$ 前缀的全局符号、
-# ready/init 与 roots，并额外导出类 vtable/own_slots/方法别名（C++ codegen 的
-# export_cls 口径）。入口模块仍走 main（进程级初始化），被导入模块走 init
-# 包装器（只登记本模块字面量/元数据后尾跳 __pa_init；GC 根表在 __pa_init
-# 序言里交给运行时，见 asm_func.emit_func）。
+# Imported modules emit pyadamas$<enc(mod)>$v$0$ globals, ready/init, roots, and class exports;
+# entry uses main (process init), imported modules use init wrapper tail-jumping to __pa_init.
 
 
 def has_dyn_adapter(m: Module) -> bool:
@@ -324,8 +301,7 @@ def has_dyn_adapter(m: Module) -> bool:
 
 
 def emit_dyn_arity(st: EmitState, m: Module) -> None:
-    # 实例字典与钩子可返回普通堆闭包。用闭包自身的 shim 地址查找形参个数；
-    # 不把异步/生成器的 resume 入口当作用户可调用值。
+    # Resolve closure param count from its own shim address (exclude async/gen resume entries).
     if not has_dyn_adapter(m):
         return
     count: int = 0
@@ -352,8 +328,7 @@ def register_dyn_arity(st: EmitState, m: Module) -> None:
 
 
 def asm_emit_main(st: EmitState, m: Module) -> None:
-    # 入口模块 main：进程级初始化 + call __pa_main。原 asm.py emit_module 尾段
-    # 原样移入（canonical 572 逐字节不变；只把 ENTRY_SYM 换成 mod_sym()）。
+    # Entry module main: process init + call __pa_main.
     a0: str = st.abi.arg_int[0]
     a1: str = st.abi.arg_int[1]
     a2: str = st.abi.arg_int[2]
@@ -377,7 +352,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     if m.has_del_class == 1 and st.abi.win64 == 1:
         emit(st, "\tmovq $1, pa_has_del_classes(%rip)")
     emit(st, "\tleaq " + m.plan.prefix + "$roots(%rip), " + a0)
-    # GC 根表只数本模块全局（stage0 local_global_count 跳过 external）。
+    # GC roots table counts only local (non-external) globals.
     local_n: int = 0
     gi2: int = 0
     while gi2 < len(m.globals):
@@ -388,7 +363,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
     emit(st, "\tmovq %rbp, " + a2)
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    # 索引开关是进程级的：外部模块可能用动态值探针，即使入口本身没有 unknown。
+    # Index enablement is process-wide because imported modules may use dynamic probes.
     if st.span_needs_index == 0 and (m.plan.link_closure == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), " + a0)
@@ -419,9 +394,7 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
 
 
 def asm_emit_module_init(st: EmitState, m: Module) -> None:
-    # 被导入模块 init（stage0 codegen.cpp 的非入口分支）：登记本模块字面量/类元
-    # 数据/调试表后尾跳 __pa_init。进程级初始化（gc_init/sys_set_args/...）只在
-    # 入口 main 做；GC 根表在 __pa_init 序言里交给运行时。
+    # Imported module init registers literals, class metadata, and debug tables, then tail-jumps to __pa_init.
     sym: str = m.plan.prefix + "$init"
     a0: str = st.abi.arg_int[0]
     a1: str = st.abi.arg_int[1]
@@ -462,8 +435,7 @@ def asm_emit_module_init(st: EmitState, m: Module) -> None:
 
 
 def asm_emit_module_ready(st: EmitState, m: Module) -> None:
-    # 非入口模块的一次性初始化标志（stage0 codegen.cpp：.bss 里的 $ready）。
-    # 放在 roots 之后、类元数据之前（与 stage0 的段顺序一致，便于对拍）。
+    # One-shot init flag (.bss $ready) placed between roots and class metadata.
     if m.plan.identity.entry == 1:
         return
     sym: str = m.plan.prefix + "$ready"
@@ -475,8 +447,7 @@ def asm_emit_module_ready(st: EmitState, m: Module) -> None:
 
 
 def asm_emit_gc_add_roots(st: EmitState, m: Module) -> None:
-    # 被导入模块的 __pa_init 序言：先把本模块全局根表交给 GC（stage0
-    # cpp-final:src/backend/block.cpp：!is_entry && fi == entry 时发 pa_gc_add_roots）。
+    # Imported module __pa_init prologue registers global roots with GC.
     local_n: int = 0
     gi: int = 0
     while gi < len(m.globals):
@@ -489,7 +460,7 @@ def asm_emit_gc_add_roots(st: EmitState, m: Module) -> None:
 
 
 def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> None:
-    # 导出的表符号必须指向表首；方法符号指向代码而非表中保存的地址。
+    # Exported table symbols point to the table start; method symbols point to code.
     emit(st, ".Lvt" + str(i) + ":")
     cn: str = m.cls_names[i]
     if export:
@@ -526,7 +497,7 @@ def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> Non
             k += 1
 
 def asm_append_ext_mro(m: Module, mro: list[int], i: int) -> None:
-    # 导入基类在运行期 MRO 里用负数编码（-1-j → .Lvtmetaext<i>_j）。
+    # Imported base classes use negative indices in runtime MRO (-1-j -> .Lvtmetaext<i>_j).
     if i >= len(m.layouts):
         return
     j: int = 0
@@ -535,7 +506,7 @@ def asm_append_ext_mro(m: Module, mro: list[int], i: int) -> None:
         j += 1
 
 def emit_class_ext_meta(m: Module, st: EmitState, i: int) -> None:
-    # stage0 IRClassBaseSymbols 的镜像元数据（vtable/own_slots 指向定义模块导出表）。
+    # Mirror metadata pointing to defining module's exported vtable/own_slots.
     if i >= len(m.layouts):
         return
     exts: list[BaseSymbols] = m.layouts[i].ext_bases

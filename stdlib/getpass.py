@@ -1,10 +1,11 @@
-"""getpass —— 用户名探测（纯 pyadamas 源码）。
+"""Username lookup.
 
-getuser() 按 CPython getpass.getuser 的顺序读环境变量
-LOGNAME / USER / LNAME / USERNAME，取到非空值即返回；都拿不到时读取
-/etc/passwd 按当前 uid 查找用户名（对应 CPython 的 pwd.getpwuid 回退）。
-仍找不到抛 OSError("No username set in the environment")（CPython 3.13+
-同口径）。没有实现 getpass() 交互式无回显密码输入（需要 tty/termios）。
+getuser() reads LOGNAME / USER / LNAME / USERNAME in CPython getpass.getuser
+order and returns the first non-empty value; when none is set it scans
+/etc/passwd for the current uid (CPython's pwd.getpwuid fallback). If that also
+fails it raises OSError("No username set in the environment") (CPython 3.13+
+behavior). The interactive no-echo getpass() prompt, which needs tty/termios, is
+not implemented.
 """
 
 
@@ -33,7 +34,7 @@ def _from_passwd() -> str:
 
 
 def getuser() -> str:
-    """返回当前用户名：LOGNAME > USER > LNAME > USERNAME > /etc/passwd。"""
+    """Return the current user name: LOGNAME > USER > LNAME > USERNAME > /etc/passwd."""
     for name in ["LOGNAME", "USER", "LNAME", "USERNAME"]:
         u = os.getenv(name, "")
         if len(u) > 0:

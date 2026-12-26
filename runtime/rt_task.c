@@ -1,12 +1,8 @@
-// rt_task.c —— Task 与 Future
 #include "rt_internal.h"
 
-/* pyadamas 函数值 = 闭包对象：[0] 代码地址，%r10 传闭包指针（环境）。
-   C 没有隐藏寄存器参数，运行时回调用一个跳板。 */
-/* 跳板本身也用 C 调用约定（它由运行时 C 代码 call），只有被跳进去的
-   PyAdamas 函数体用 ABI 的实参寄存器。所以这里的两套寄存器搬运必须按
-   目标区分：SysV 的 fn/arg 在 rdi/rsi，Win64 在 rcx/rdx，而函数体入口
-   一律是 ABI 的第 0 个实参寄存器（SysV rdi / Win64 rcx）。 */
+/* Closure ABI trampoline: passes closure pointer in %r10 with platform-specific arg registers. */
+/* Platform C callers pass (fn, arg) in (rdi, rsi) on SysV and (rcx, rdx) on Win64;
+   generated body expects arg in the first ABI register (SysV rdi, Win64 rcx). */
 #if defined(_WIN32)
 __asm__(
     ".text\n"
@@ -32,13 +28,11 @@ __asm__(
     PA_SIZE_FUNC(pa_call1));
 #endif
 
-/* 完成时同步调用 add_done_callback 注册的函数，参数是 future 本身。
-   CPython 用 call_soon 排队，这里直接调用；回调抛出的异常会向外传播。 */
+/* Invoke done callbacks synchronously with future as argument; exceptions propagate. */
 static void future_run_callbacks(PyAdamasAwait* f) {
     PyAdamasList* cbs = f->callbacks;
     if (!cbs || cbs->len == 0) return;
-    // 注册顺序调用。先把长度清零，回调里再注册的（future 已完成）
-    // 会走立即调用分支，不会追加到本轮。
+    // Clear callback list before invoking so callbacks registered during completion fire immediately.
     int64_t n = cbs->len;
     cbs->len = 0;
     for (int64_t i = 0; i < n; ++i) {
@@ -51,7 +45,7 @@ static void future_run_callbacks(PyAdamasAwait* f) {
 void* pa_asyncio_create_task(void* coro, int64_t result_kind) {
     if (result_kind < 0 || result_kind > 2) result_kind = 2;
     if (!frame_is_coro(coro)) {
-        // 也接受 Future/sleep/fd/gather 等可等待对象：Task 直接等它完成。
+        // Also wrap Future/sleep/fd/gather awaitables directly inside a Task.
         if (!is_await_obj(coro))
             pa_raise_c("TypeError", "asyncio.create_task() expects an awaitable");
         loop_ensure();
@@ -59,11 +53,10 @@ void* pa_asyncio_create_task(void* coro, int64_t result_kind) {
         t->result_kind = result_kind;
         t->driver_gen = (int64_t)coro;
         pa_rc_inc(coro);
-        pa_rc_inc(coro);  // start_awaitable 接管这个引用
-        /* start_awaitable 内部还会分配（waiters / 列表）；t 只在本帧 C
-           局部变量里，先 pin。 */
+        pa_rc_inc(coro);  // start_awaitable takes ownership
+        /* Pin t across start_awaitable allocations. */
         pa_gc_pin(t);
-        // 驱动型 Task 也必须参加 asyncio.run 退出时的取消和清理。
+        // Track driver tasks in loop_pending so asyncio.run cancels/cleans them on exit.
         if (((PyAdamasAwait*)coro)->kind == 4) {
             pa_rc_inc(t);
             pa_list_append(loop_pending, (int64_t)t, 2);
@@ -80,13 +73,13 @@ void* pa_asyncio_create_task(void* coro, int64_t result_kind) {
     t->result_kind = result_kind;
     t->task_coro = (int64_t)coro;
     pa_rc_inc(coro);
-    pa_list_append(loop_pending, (int64_t)t, 2);  // 持有 task 的引用
+    pa_list_append(loop_pending, (int64_t)t, 2);  // retains task ref
     p[7] = (int64_t)t;
     pa_rc_inc(t);
     p[1] = 4;
     pa_rc_inc(coro);
     ready_push(coro);
-    // pending 列表持有一个引用；返回值给调用方另一个引用。
+    // pending owns one ref; caller receives a separate ref.
     pa_rc_inc(t);
     return t;
 }
@@ -101,14 +94,11 @@ int64_t pa_asyncio_task_cancel(void* t) {
     PyAdamasAwait* w = (PyAdamasAwait*)t;
     if (w->done) return 0;
     if (!w->task_coro && w->driver_gen) {
-        // 等待对象型 Task：沿等待链传播取消。
+        // Propagate cancellation down awaited child chain.
         void* sub = (void*)w->driver_gen;
         pa_rc_inc(sub);
         int64_t sub_kind = is_await_obj(sub) ? ((PyAdamasAwait*)sub)->kind : 0;
-        /* 子对象取消后会把结果送回本 Task 的 waiters 时，只请求取消、不立即
-           标完成：子对象是协程型 Task 时，要等它真正跑完 finally 清理。
-           wait_for 超时依赖这一点（超时后等清理结束再抛 TimeoutError）。
-           异步生成器也要等内部 await 和 finally 完成再交付。 */
+        /* Leave task pending when child will deliver completion back (wait_for/agen cleanup ordering). */
         int defer = (sub_kind == 1 || sub_kind == 2 || sub_kind == 3 ||
                      sub_kind == 4 || sub_kind == 5 || sub_kind == 6 || sub_kind == 8);
         if (defer) {
@@ -117,7 +107,7 @@ int64_t pa_asyncio_task_cancel(void* t) {
             pa_rc_dec(sub);
             return 1;
         }
-        // 等待对象型 Task：完成自己并沿等待链传播取消。
+        // Complete driver task and propagate cancellation downstream.
         w->done = 1;
         w->cancelled = 1;
         PyAdamasException* e = exc_new("CancelledError", "");
@@ -138,7 +128,7 @@ int64_t pa_asyncio_task_cancel(void* t) {
     int64_t* p = (int64_t*)c;
     PyAdamasException* e = exc_new("CancelledError", "");
     if (p[1] == 4) {
-        // 已经排好队，等着恢复：把异常塞进去，别重复入队。
+        // Already queued for resume: inject exception without enqueueing twice.
         if (p[8]) exc_free(e);
         else p[8] = (int64_t)e;
         return 1;
@@ -187,7 +177,7 @@ void future_cancel(PyAdamasAwait* f) {
     future_run_callbacks(f);
 }
 
-/* sleep/fd 这类没有内部链的等待对象：摘表、标记完成、通知等待者。 */
+/* Detach/complete leaf awaitables (sleep/fd) with no inner chain. */
 void simple_wait_cancel(PyAdamasAwait* w) {
     if (w->done) return;
     w->done = 1;
@@ -207,7 +197,7 @@ void simple_wait_cancel(PyAdamasAwait* w) {
     if (list_owned) pa_rc_dec((void*)list_owned);
 }
 
-/* 沿 await 链把取消传下去。w 的引用由调用方保证存活。 */
+/* Propagate cancellation down the await chain (caller keeps w alive). */
 void cancel_chain(void* w) {
     if (!w) return;
     if (frame_is_coro(w)) {
@@ -224,7 +214,7 @@ void cancel_chain(void* w) {
         case 4: {
             if (aw->done || !aw->driver_gen) break;
             int64_t* p = (int64_t*)aw->driver_gen;
-            /* 只取消本驱动持有的内部等待。子对象负责恢复驱动，避免重复入队。 */
+            /* Cancel only the internal await owned by this driver; child resumes the driver. */
             if (aw->pending && p[9]) {
                 void* child = (void*)p[9];
                 PA_PIN_SCOPE(child);
@@ -267,7 +257,7 @@ void future_settle(PyAdamasAwait* f, int64_t value, PyAdamasException* exc) {
 void* pa_asyncio_future_new(void) {
     loop_ensure();
     PyAdamasAwait* f = await_new(5);
-    /* 两个列表都是后续分配点；f 只在本帧 C 局部变量里。 */
+    /* Pin f across both waiter list allocations. */
     pa_gc_pin(f);
     f->waiters = pa_list_new(4, 1);
     f->callbacks = pa_list_new(2, 1);
@@ -283,8 +273,7 @@ void pa_future_set_result(void* fp, int64_t value) {
     future_settle(f, value, NULL);
 }
 
-/* pyadamas 的异常不是一等值：set_exception 接收消息字符串，失败类型统一
-   记为 Exception，与 exception() 返回消息的约定一致。 */
+/* set_exception stores a message string under type Exception. */
 void pa_future_set_exception(void* fp, PyAdamasStr* msg) {
     PyAdamasAwait* f = (PyAdamasAwait*)fp;
     if (!is_await_obj(fp) || f->kind != 5)
@@ -307,13 +296,13 @@ void pa_future_add_callback(void* fp, int64_t cb) {
     if (!is_await_obj(fp) || f->kind != 5)
         pa_raise_c("TypeError", "add_done_callback() expects a Future");
     if (f->done) {
-        // 调用方把 cb 的引用交给了这里；同步调用完就还掉。
+        // Caller transferred cb ownership; release after synchronous call.
         pa_call1((void*)(uintptr_t)cb, (int64_t)f);
         pa_rc_dec_unknown(cb);
         return;
     }
     if (!f->callbacks) f->callbacks = pa_list_new(2, 1);
-    pa_list_append(f->callbacks, cb, 2);  // 接管 cb 的引用
+    pa_list_append(f->callbacks, cb, 2);  // takes cb ownership
 }
 
 int64_t pa_future_done(void* fp) {
@@ -389,7 +378,6 @@ int64_t pa_asyncio_task_cancelled(void* tp) {
     return strcmp(((PyAdamasException*)t->exc)->type, "CancelledError") == 0;
 }
 
-/* ── asyncio 同步原语（Event / Lock / Queue） ─────────────────── */
 
 typedef struct {
     int64_t set;
@@ -402,14 +390,14 @@ typedef struct {
 } PyAdamasLock;
 
 typedef struct {
-    PyAdamasList* items;    /* 元素容器：kind 0 裸值 / 2 引用 */
+    PyAdamasList* items;    /* kind 0 raw / kind 2 heap */
     PyAdamasList* getters;  /* Future* */
-    PyAdamasList* putters;  /* 满队列时等待的 put Future* */
-    PyAdamasList* pvalues;  /* 与 putters 一一对应的值（与 items 同类别） */
-    PyAdamasList* joiners;  /* join() 的 Future* */
+    PyAdamasList* putters;  /* blocked put Future* */
+    PyAdamasList* pvalues;  /* values matching putters (same kind as items) */
+    PyAdamasList* joiners;  /* join() Future* */
     int64_t maxsize;
     int64_t unfinished;
-    int64_t kind;           /* 元素类别：0 裸值（float 位模式）/ 1 引用 */
+    int64_t kind;           /* 0 raw (float bits) / 1 heap ref */
 } PyAdamasQueue;
 
 void event_destroy(void* p) {
@@ -433,7 +421,7 @@ void* pa_event_new(void) {
     loop_ensure();
     PyAdamasEvent* e = (PyAdamasEvent*)rc_alloc((int64_t)sizeof(PyAdamasEvent), event_destroy, NULL,
                                         PYADAMAS_RC_OBJ_EVENT);
-    pa_gc_pin(e);  /* waiters 的分配可能触发主收集 */
+    pa_gc_pin(e);  /* waiters alloc may trigger GC */
     e->waiters = pa_list_new(4, 1);
     pa_gc_unpin(e);
     return e;
@@ -471,7 +459,7 @@ void* pa_lock_new(void) {
     loop_ensure();
     PyAdamasLock* l = (PyAdamasLock*)rc_alloc((int64_t)sizeof(PyAdamasLock), lock_destroy, NULL,
                                       PYADAMAS_RC_OBJ_LOCK);
-    pa_gc_pin(l);  /* waiters 的分配可能触发主收集 */
+    pa_gc_pin(l);  /* waiters alloc may trigger GC */
     l->waiters = pa_list_new(4, 1);
     pa_gc_unpin(l);
     return l;
@@ -499,7 +487,7 @@ void pa_lock_release(void* lp) {
         void* f = (void*)(uintptr_t)l->waiters->data[0];
         pa_future_set_result(f, 1);
         pa_list_del_index(l->waiters, 0);
-        return;  /* 所有权直接转给下一个等待者，保持 locked */
+        return;  /* transfer lock ownership directly to next waiter */
     }
     l->locked = 0;
 }
@@ -515,7 +503,7 @@ void* pa_queue_new(int64_t maxsize, int64_t kind) {
                                         PYADAMAS_RC_OBJ_QUEUE);
     q->kind = kind ? 1 : 0;
     int64_t lk = q->kind ? 2 : 0;
-    /* 下面连建 5 个列表，每个都是主收集触发点；q 只在本帧 C 局部变量里。 */
+    /* Pin q across the 5 internal list allocations. */
     pa_gc_pin(q);
     q->items = pa_list_new(4, lk);
     q->getters = pa_list_new(4, 1);
@@ -565,14 +553,14 @@ void* pa_queue_get(void* qp) {
     PyAdamasQueue* q = (PyAdamasQueue*)qp;
     if (q->items->len > 0) {
         int64_t v = list_take_at(q->items, 0);
-        // 摘除时保留引用：值的所有权转交给 Future / 调用方。
+        // Keep ref on pop; transfer ownership to Future/caller.
         if (q->putters->len > 0) {
-            // 队列腾出位置：把一个等待中的 put 值搬进来。
+            // Move one blocked put value into the newly freed slot.
             void* pf = (void*)(uintptr_t)q->putters->data[0];
             int64_t pv = list_take_at(q->pvalues, 0);
             pa_list_del_index(q->putters, 0);
             pa_future_set_result(pf, 0);
-            queue_push_item(q, pv);  // pvalues 的引用直接转交给 items
+            queue_push_item(q, pv);  // transfer ref from pvalues to items
         }
         void* f = pa_asyncio_future_new();
         ((PyAdamasAwait*)f)->result_kind = q->kind;
@@ -655,10 +643,9 @@ int64_t pa_queue_get_nowait(void* qp) {
     return v;
 }
 
-/* ── asyncio.TaskGroup ───────────────────────────────────────── */
 
 typedef struct {
-    PyAdamasList* tasks; /* Task*（owned） */
+    PyAdamasList* tasks; /* Task* (owned) */
 } PyAdamasTaskGroup;
 
 void taskgroup_destroy(void* p) {
@@ -670,7 +657,7 @@ void* pa_taskgroup_new(void) {
     loop_ensure();
     PyAdamasTaskGroup* g = (PyAdamasTaskGroup*)rc_alloc((int64_t)sizeof(PyAdamasTaskGroup),
                                                 taskgroup_destroy, NULL, PYADAMAS_RC_OBJ_TASKGROUP);
-    pa_gc_pin(g);  /* tasks 的分配可能触发主收集 */
+    pa_gc_pin(g);  /* tasks alloc may trigger GC */
     g->tasks = pa_list_new(4, 1);
     pa_gc_unpin(g);
     return g;
@@ -679,13 +666,13 @@ void* pa_taskgroup_new(void) {
 void* pa_taskgroup_add(void* gp, void* coro) {
     if (!gp) pa_raise_c("TypeError", "create_task() expects a TaskGroup");
     PyAdamasTaskGroup* g = (PyAdamasTaskGroup*)gp;
-    void* t = pa_asyncio_create_task(coro, 2);  // TaskGroup 不消费结果，按 unknown 释放
-    pa_rc_inc(t);                       // 调用方返回值持有一份
-    pa_list_append(g->tasks, (int64_t)t, 2);  // 转移 create_task 的那份
+    void* t = pa_asyncio_create_task(coro, 2);  // TaskGroup ignores result; release as unknown
+    pa_rc_inc(t);                       // returned ref to caller
+    pa_list_append(g->tasks, (int64_t)t, 2);  // transfer create_task ref
     return t;
 }
 
-/* 退出：把组内任务交给一个 gather 等待；gather 的异常会原样抛给调用方。 */
+/* Wait on all group tasks via gather, propagating any exception. */
 void* pa_taskgroup_exit(void* gp) {
     if (!gp) pa_raise_c("TypeError", "__aexit__() expects a TaskGroup");
     PyAdamasTaskGroup* g = (PyAdamasTaskGroup*)gp;
@@ -696,9 +683,9 @@ void* pa_taskgroup_exit(void* gp) {
         pa_rc_inc((void*)t);
         pa_list_append(L, t, 2);
     }
-    /* gather 内部还要建 children/results 列表；L 只在本帧 C 局部变量里。 */
+    /* Pin L across gather list allocations. */
     pa_gc_pin(L);
-    void* fut = pa_asyncio_gather(L, 2);  // TaskGroup 结果类型不可见，按 unknown 释放
+    void* fut = pa_asyncio_gather(L, 2);  // unknown result kind
     pa_gc_unpin(L);
     pa_rc_dec(L);
     return fut;
@@ -711,7 +698,6 @@ void pa_taskgroup_cancel(void* gp) {
         pa_asyncio_task_cancel((void*)(uintptr_t)g->tasks->data[i]);
 }
 
-/* ── asyncio.Semaphore ───────────────────────────────────────── */
 
 typedef struct {
     int64_t value;
@@ -727,7 +713,7 @@ void* pa_sem_new(int64_t value) {
     loop_ensure();
     PyAdamasSem* s = (PyAdamasSem*)rc_alloc((int64_t)sizeof(PyAdamasSem), sem_destroy, NULL, PYADAMAS_RC_OBJ_SEM);
     s->value = value > 0 ? value : 0;
-    pa_gc_pin(s);  /* waiters 的分配可能触发主收集 */
+    pa_gc_pin(s);  /* waiters alloc may trigger GC */
     s->waiters = pa_list_new(4, 1);
     pa_gc_unpin(s);
     return s;
@@ -754,7 +740,7 @@ void pa_sem_release(void* sp) {
         void* f = (void*)(uintptr_t)s->waiters->data[0];
         pa_future_set_result(f, 1);
         pa_list_del_index(s->waiters, 0);
-        return; /* 名额直接转给等待者 */
+        return; /* transfer permit directly to waiter */
     }
     ++s->value;
 }

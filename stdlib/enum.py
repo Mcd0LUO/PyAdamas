@@ -1,20 +1,24 @@
-"""enum 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Enum support, split between compile time and runtime.
 
-编译期支持 Enum 子类的真正枚举语义（class 语句被编译器拦截，成员变成成员对象）：
-- `class Color(Enum): RED = 1`：成员对象有 `.name` / `.value`；
-- `Color.RED`、`Color(1)` 按值反查、`for c in Color` / `list(Color)`、
-  `==` / `is`（成员是单例，`Color.RED is Color(1)` 为 True）；
-- `IntEnum` / `IntFlag` / `StrEnum` 仍是 int/str 子类（成员就是 int，与 CPython 一致）；
-- `Flag` 保持旧的类属性常量语义。
+The compiler intercepts Enum subclasses, giving them real enum semantics:
+- `class Color(Enum): RED = 1` yields member objects with .name / .value;
+- `Color.RED`, reverse lookup by value `Color(1)`, `for c in Color` /
+  list(Color), and `==` / `is` (members are singletons, so `Color.RED is
+  Color(1)` is True);
+- IntEnum / IntFlag / StrEnum stay int/str subclasses (a member is that int,
+  matching CPython);
+- Flag keeps the plain class-attribute constant semantics.
 
-运行期补充了 auto（类占位）、member/nonmember（恒等占位）、unique/verify、
-global_enum 等装饰器名字以便 import；其中 auto()/member()/nonmember() 出现在
-枚举类体时仍由编译器在类体展开阶段明确报错（成员值必须是 int 字面量），
-不会静默算错。
+The runtime adds auto (a class placeholder), member/nonmember (identity
+placeholders), unique/verify and the global_enum decorator names so that
+imports resolve. auto()/member()/nonmember() in an enum class body are still
+rejected by the compiler while the body is expanded (member values must be int
+literals), so nothing is silently computed wrong.
 
-限制（CPython 的元类语义里暂不支持的部分）：别名（重复值，编译器拒绝）、
-`auto()`、混合 int/str 成员值、`Color.__members__`、自定义 `__init__`/`__new__`、
-按名字拼接的枚举（functional API）、EnumCheck/verify 的真实校验。
+Not supported (parts of CPython's metaclass semantics): aliases (repeated
+values are rejected by the compiler), auto(), mixed int/str member values,
+Color.__members__, custom __init__/__new__, the functional API, and real
+EnumCheck/verify validation.
 """
 
 
@@ -47,7 +51,7 @@ class EnumType:
 
 
 class auto:
-    """auto() 占位；编译器目前拒绝枚举类体里的 auto()（见模块 docstring）。"""
+    """auto() placeholder; the compiler currently rejects auto() in an enum class body."""
 
     value: int
 
@@ -56,28 +60,29 @@ class auto:
 
 
 def member(obj: Any) -> Any:
-    """member() 占位（恒等）；枚举类体里的非字面量成员由编译器拒绝。"""
+    """member() placeholder (identity); a non-literal member in an enum class body is rejected by the compiler."""
     return obj
 
 
 def nonmember(obj: Any) -> Any:
-    """nonmember() 占位（恒等）；运行期不建模成员排除语义。"""
+    """nonmember() placeholder (identity); member-exclusion semantics are not modelled."""
     return obj
 
 
 def unique(cls: Any) -> Any:
-    """重复值校验占位：类体成员在编译期已校验，直接返回类。"""
+    """Duplicate-value check placeholder: class-body members are validated at compile time, so the class is returned as-is."""
     return cls
 
 
 def verify(cls: Any) -> Any:
-    """构造后校验占位：直接返回类。"""
+    """Post-construction check placeholder: the class is returned as-is."""
     return cls
 
 
-# ---- 0.570：CPython 3.11+ 的 global_* 装饰器（子集） ----
-# 成员提升到模块作用域由**编译器**完成（enum 成员的名称集合是编译期已知的），
-# 这里只需要让装饰器可解析、返回原类。
+# ---- CPython 3.11+ global_* decorators (subset) ----
+# Promotion of members to module scope is done by the compiler (the set of enum
+# member names is known at compile time), so these only need to be resolvable and
+# to return the class unchanged.
 def global_enum(cls: Any) -> Any:
     return cls
 

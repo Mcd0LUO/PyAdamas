@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_stmt_a.py —— selfhost/lower_stmt.py 尾段（行限再切，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_stmt.py → lower_stmt_a.py → lower_stmt_z.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 # A target read and its write-back share evaluated operands. Synthetic nodes
 # are private to this statement; the source AST can be lowered again for
@@ -114,10 +110,10 @@ def rebinds_optional(m: IrMod, env: Env, body: list[Node], nm: str, ty: str) -> 
 def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     end: int = fn_new_block(f, "if.end")
     i: int = 0
-    # 上一分支条件的 else 侧窄化（elif 链/else 落在同一路径上）。
+    # Else-side narrowing carried over from the previous branch condition.
     pend_n: str = ""
     pend_t: str = ""
-    # B02：then 终止且无 else 时，else 侧窄化延续到 if 之后（stage0 流敏感窄化）。
+    # When then terminates without else, else-side narrowing continues past if.
     then_term: bool = False
     last_else: bool = False
     while i < len(n.groups):
@@ -126,14 +122,12 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             then_term = False
             if i + 1 >= len(n.groups):
                 unsup("malformed if")
-            # 分支条件按「分支自身」的行号发射：stage0 对 elif 展开成嵌套 If，
-            # 自举 AST 每个分支的行号记在 branch_lines（第 i//2 个分支）。
+            # Emit elif condition with its own line from branch_lines[i // 2].
             bi_line: int = i // 2
             if bi_line < len(n.branch_lines):
                 m.cur_line = n.branch_lines[bi_line]
-                # gen_expr 入口会用 m.expr_line 覆盖 cur_line（模拟 stage0 表达式
-                # 节点自带行号）；elif 分支必须把它一起改成 elif 行，否则会被
-                # 上一个语句的 expr_line（then 体最后一句）覆盖。
+                # Override m.expr_line to the elif line too, or gen_expr will overwrite
+                # cur_line with the previous branch's trailing expression line.
                 m.expr_line = n.branch_lines[bi_line]
             c: int = gen_expr(m, f, env, g.kids[0])
             cty: str = expr_type(m, env, g.kids[0])
@@ -144,7 +138,7 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if len(nv) != 3:
                 nv = narrow_optional_truth(m, env, g.kids[0])
             if len(nv) != 3:
-                # B02：isinstance(x, T) 的 then/else 成员窄化。
+                # isinstance(x, T) narrowing on then/else branches.
                 nv = narrow_isinstance(m, env, g.kids[0])
             then_n: str = ""
             then_t: str = ""
@@ -215,8 +209,8 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, end)
 
 def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
-    # rc_mark_at：在当前块尾发 `%m = call.rt pa_rc_mark()`，记下 (vreg, block, pos)
-    # 供循环水位「完全无临时堆值时整条删除」用（vreg 编号空洞保留）。
+    # Emit pa_rc_mark() and record location so empty loops can drop the scaffold
+    # (keeping the vreg hole).
     v: int = fn_alloc(f)
     b: int = f.cur
     r: Rec = rec_mark(v, m.cur_line)
@@ -247,12 +241,10 @@ def rc_mark_erase(f: IrFn, info: list[int]) -> None:
         bi += 1
 
 def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # P0：while i < N：xs.append(v); i += 1 的批量填充惯用法（stage0
-    # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
+    # Match while i < N: xs.append(v); i += 1 batch-fill idiom.
     if lower_append_fill_idiom(m, f, env, n):
         return
-    # covmod：while i<N：dst.append(src[i]); i+=1 → pa_list_copy_range
-    # （stage0 lower_copy_range_while_idiom；匹配失败退回通用 while）。
+    # Match while i < N: dst.append(src[i]); i += 1 -> pa_list_copy_range.
     if lower_copy_range_while_idiom(m, f, env, n):
         return
     cond: int = fn_new_block(f, "while.cond")
@@ -262,8 +254,7 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     orelse: int = end
     if og:
         orelse = fn_new_block(f, "while.else")
-    # 循环水位 mark（stage0 lower_while）：body 入口 + orelse/end 各一次 cleanup；
-    # 条件与循环体都不产生临时堆值时整条脚手架删除（只留 vreg 空洞）。
+    # Loop watermark marks/cleanups; dropped when body allocates no temporaries.
     loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
@@ -329,31 +320,28 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if iter_n.kind == "CALL":
         rfk: list[Node] = grp(iter_n, "func:")
         if len(rfk) == 1 and rfk[0].kind == "LEAF" and rfk[0].head == "Name(range)":
-            # 海象或局部赋值可以遮蔽 range；这时迭代实际调用结果。
+            # Walrus or local assignment may shadow range; iterate the call result then.
             if builtin_name_free(m, f, "range"):
                 is_range = True
     if not is_range:
-        # enumerate/zip 快路径（stage0 for 源特例：计数循环不物化）。
+        # enumerate/zip fast path avoids materializing pairs.
         if for_pair_fast(m, f, env, n, tg, iter_n):
             return
         ity: str = expr_type(m, env, iter_n)
-        # T-COV B08：生成器迭代（stage0 lower_for_seq 的 Generator 分支：
-        # 迭代源求值 + 循环期持有一份引用后走 lower_for_gen 的流式取值）。
+        # Generator iteration retains the generator across the loop.
         if generator_elem_ty(ity) != "":
             gen_for_generator(m, f, env, n, tg, iter_n, ity)
             return
         if ty_is_range_ty(ity):
-            # range 对象作迭代源（stage0 lower_for_range_obj，动态步长）。
+            # Range object iteration with dynamic step.
             gen_for_range_obj(m, f, env, n, tg, iter_n)
             return
-        # heapval：序列迭代（list[...] / str）统一走 index 循环
-        # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
-        # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
+        # Sequence iteration lowers to an index loop; retain borrowed heap elements
+        # before overwriting the loop variable.
         if ty_is_list_ty(ity) == 1:
-            # T-COV B05：container_elem_ty2 增补原生类元素（list[pathlib.Path]；
-            # B18 邻段迁移时退回旧 helper，本轨恢复）。
+            # Include native classes (e.g. pathlib.Path) in element type lookup.
             if container_elem_ty2(m.imports, ity) == "":
-                # covunk：list[unknown] 迭代（元素域是洞，stage0 循环变量 unknown）。
+                # list[unknown] iteration yields unknown.
                 if m.semantic.types.list_element(ity) == "unknown":
                     gen_for_seq(m, f, env, n, tg, iter_n, 0)
                     return
@@ -373,21 +361,20 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             gen_for_set(m, f, env, n, tg, iter_n)
             return
         if ity == "bytes":
-            # stage0：bytes 迭代先物化成 list[int]（BytesToList）再走 list 路径。
+            # Materialize bytes as list[int] before iterating.
             gen_for_seq(m, f, env, n, tg, iter_n, 2)
             return
         if ity == "collections.deque":
-            # B04：deque 迭代先 pa_deque_to_list 物化（stage0 lower_for_seq）。
+            # Materialize deque via pa_deque_to_list before iterating.
             gen_for_seq(m, f, env, n, tg, iter_n, 4)
             return
         if ty_is_tuple_ty(ity) == 1:
-            # 同构元组直接读取，异构元组按当前位置装箱。
+            # Homogeneous tuples read directly; heterogeneous tuples box per position.
             gen_for_seq(m, f, env, n, tg, iter_n, 3)
             return
         eci2: int = enum_cls_of_ty(m.imports, ity)
         if eci2 >= 0:
-            # 枚举类对象迭代（stage0 stmt_for.cpp 的 enum 类对象分支）：
-            # 物化成员表后按 list 迭代。
+            # Enum class iteration materializes its member list.
             gen_for_enum(m, f, env, n, tg, m.imports.registry.items[eci2])
             return
         eci2m: int = pymodcls_enum_of_class_ty(m.imports, ity)
@@ -395,22 +382,17 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             pymodcls_gen_for_enum(m, f, env, n, tg, eci2m)
             return
         if ty_is_cls(m.imports, ity) or pymodcls_is_ty(m.imports, ity):
-            # 用户类/模块类的经典迭代器协议（stage0 lower_for_seq 的
-            # TyKind::Class 分支）：先调 __iter__，返回含 __next__ 的类实例时
-            # 每轮在 handler 保护区里调 __next__（老 setjmp 路径）。
+            # Classic iterator protocol: call __iter__, then __next__ inside a handler.
             gen_for_iter_proto(m, f, env, n, tg, iter_n, ity)
             return
         if ity == "unknown":
-            # cover1：unknown 可迭代源 → AnyIterList 物化 + list[unknown]
-            # index 循环（stage0 lower_for_seq 的 Unknown 分支）。
+            # Unknown iterable materializes via AnyIterList as list[unknown].
             gen_for_any_iter(m, f, env, n, tg)
             return
         unsup("for iterable type " + ity)
-    # range 源分派（常量步长/动态步长/range 对象；体见 lower_for_cls）。
     gen_for_range_call(m, f, env, n, tg, iter_n)
-# ──用户类/模块类经典迭代器协议（stage0 gen_for.cpp lower_for_iter_class）──
 def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
-    # -1 = 出现非 self 的 return（不可推断）；0 = 没有任何 return；1 = 全部 return self。
+    # -1 = non-self return, 0 = no returns, 1 = all returns are self.
     res: int = 0
     i: int = 0
     while i < len(stmts):
@@ -479,11 +461,11 @@ def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
     return res
 
 def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
-    # 未注解方法的返回类型推断（stage0 typecheck join(rets) 的最小子集）：
-    # 只认「方法体所有 return 都是 self」→ 类自身；其余 fail-closed（返回 ""）。
+    # Minimal return inference: only infer self class when every return is self;
+    # otherwise return "".
     ret: str = ci.method_rets[mi]
-    # 用户类方法的无注解返回在 ret_ty 里是 None（不是 ""）：先按 None 走推断；
-    # 真返回 None 的方法扫描不到 self return，原样返回 None。
+    # Unannotated user methods store None in ret_ty; preserve None when no
+    # self-return is found.
     if ret != "" and ret != IR_NONE:
         return ret
     self_nm: str = "self"
@@ -494,7 +476,7 @@ def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
     return ret
 
 def iter_m_nparams(imports_ctx: PyImportContext, ity: str, name: str) -> int:
-    # 方法除 self 外的显式形参数（未建模返回 -1）。
+    # Explicit parameter count excluding self (-1 if unmodeled).
     if ty_is_cls(imports_ctx, ity):
         ci: int = cls_find(imports_ctx, ity)
         mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
@@ -510,8 +492,7 @@ def iter_m_nparams(imports_ctx: PyImportContext, ity: str, name: str) -> int:
     return len(imports_ctx.methods[row].signature.params)
 
 def iter_m_total(imports_ctx: PyImportContext, ity: str, name: str, nparams: int) -> bool:
-    # 方法可当迭代器协议用（stage0 dunder_call / lower_for_iter_class 判据）：
-    # 普通方法、槽可用、返回类型已建模、除 self 外无位置形参。
+    # Iterator-protocol check: normal method, valid slot, modeled return, 0 args.
     if ty_is_cls(imports_ctx, ity):
         ci: int = cls_find(imports_ctx, ity)
         if ci < 0:
@@ -543,7 +524,7 @@ def iter_m_ret(imports_ctx: PyImportContext, ity: str, name: str) -> str:
     row: int = pymodcls_method_row(imports_ctx, pci, name)
     return imports_ctx.methods[row].signature.ret
 def iter_ann_ret(imports_ctx: PyImportContext, ity: str, name: str) -> str:
-    # __iter__ 的**原始注解**返回类型（hoist 全局推断口径；不做推断）。
+    # Raw annotated __iter__ return type (no inference).
     if ty_is_cls(imports_ctx, ity):
         ci: int = cls_find(imports_ctx, ity)
         mi: int = cls_method_find(imports_ctx.registry.items[ci], name)
@@ -563,10 +544,7 @@ def iter_m_slot(imports_ctx: PyImportContext, ity: str, name: str) -> int:
     return imports_ctx.methods[row].slot
 
 
-# ──继承展开后的 dunder 分发（lk_* 表口径）─────────────────────────
-# stage0 的「类实例下标 → __getitem__/__setitem__ vcall」按 MRO 解析方法（继承
-# 来的 dunder 同样生效）。iter_m_* 只查自有方法（声明类语义），这里补一组
-# lk_* 查询：仅在自有方法缺失时作为回退，不改变既有自有方法路径。
+# Inherited dunder lookup (lk_* tables), used only when own method is missing.
 def lk_dunder_total(ci: Cls, name: str, nparams: int) -> bool:
     mi: int = cls_lk_find(ci, name)
     if mi < 0:
@@ -581,7 +559,7 @@ def lk_dunder_total(ci: Cls, name: str, nparams: int) -> bool:
 
 
 def lk_param_ty(ci: Cls, name: str, idx: int) -> str:
-    # 第 idx 个显式形参（不含 self）的类型；表外/缺注解返回 ""。
+    # Explicit param type at idx excluding self ("" if missing/out of range).
     mi: int = cls_lk_find(ci, name)
     if mi < 0 or idx + 1 >= len(ci.lk_ptys[mi]):
         return ""

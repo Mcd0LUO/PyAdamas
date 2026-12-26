@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_ir.py —— selfhost/lower_base.py 第 2/3 段（原行 900-1762，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
     return builder_def(m, f, IR_INT, rec_number("const.int", str(v)))
 
@@ -11,7 +7,7 @@ def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     return builder_def(m, f, ty, rec_number("const.int", str(v)))
 
 def parse_u64_text(s: str) -> int:
-    # 无符号字面量文本（可带 0x/0o/0b 与前缀下划线）→ i64 补码位模式。
+    # Parse unsigned literal (with 0x/0o/0b and underscores) into i64 two's complement.
     t: str = ""
     i0: int = 0
     while i0 < len(s):
@@ -48,7 +44,7 @@ def parse_u64_text(s: str) -> int:
 
 
 def dec_mul_add(s: str, mul: int, add: int) -> str:
-    # 非负十进制串 s → s*mul+add（小整数 mul/add；大数只做字符串长乘）。
+    # Multiply non-negative decimal string s by mul and add add.
     digs: list[int] = []
     i: int = len(s) - 1
     carry: int = add
@@ -71,9 +67,8 @@ def dec_mul_add(s: str, mul: int, add: int) -> str:
 
 
 def big_norm_dec(txt: str) -> str:
-    # parser/desugar 产出的 big 字面量文本 → stage0 CK::Big 的十进制串：
-    # 允许前导 '-'、下划线、0x/0o/0b 进制前缀、尾部 'u64' 标记；
-    # 十进制去前导零（保留 "0" 与负号）。
+    # Normalize big literal text (sign, underscores, radix prefix, trailing 'u64')
+    # into canonical decimal without leading zeros.
     t: str = ""
     i: int = 0
     while i < len(txt):
@@ -174,8 +169,7 @@ def e_setjmp_handler(m: IrMod, f: IrFn, slot: int) -> int:
 
 
 def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
-    # stage0 new_temp_slot + store_slot：堆槽按 retain → 读旧 → 写 → dec 旧
-    # （print 的 sep 槽等；非堆槽只写）。
+    # Heap temp slots retain new value, load old, store, and decrement old.
     if is_heap(m.imports, ty):
         retain_elem(m, f, v)
         old: int = e_load_slot(m, f, s, ty)
@@ -186,7 +180,7 @@ def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
 
 
 def e_slot_addr(m: IrMod, f: IrFn, slot: int) -> int:
-    # stage0 slot_addr_of：%d = slot.addr sN（str 迭代游标槽的地址，unknown 类型）。
+    # slot.addr yields the address of a str-iteration cursor slot (typed unknown).
     v: int = fn_alloc(f)
     r: Rec = rec_storage("slot.addr", slot, -1)
     r.dst = v
@@ -298,9 +292,7 @@ def e_mov(m: IrMod, f: IrFn, a: int, ty: str) -> int:
 
 
 def cmp_as_bits(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # stage0 lower_cmp_single 的 as_bits：同一性比较按机器字比。堆类型 / unknown /
-    # float 必须 Mov 成 int（否则后端按 vreg 静态类型走内容比较：str 会 pa_str_eq、
-    # float 会发 ucomisd 立即数）；None/标量直接是机器字。
+    # Identity compares raw bits: mov heap/unknown/float to int to avoid value comparison.
     if (ty != "" and ty != "unknown" and ty != IR_FLOAT and
             ty_opt_inner(ty) != IR_FLOAT and is_heap(m.imports, ty) == False):
         return v
@@ -308,8 +300,7 @@ def cmp_as_bits(m: IrMod, f: IrFn, v: int, ty: str) -> int:
 
 
 def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
-    # stage0 lower_cmp_single 的 `is` / `is not` 分支（P0）：先求两侧（保留
-    # 求值副作用），再按静态类型折叠或机器字比较。
+    # Evaluate both sides of 'is'/'is not' for side effects before folding or bit compare.
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
     a0: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
@@ -328,16 +319,13 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             none = e_bin_ty(m, f, "and", IR_BOOL, none, nonzero)
         return e_cmp(m, f, "eq", none, e_const_bool(m, f, 1 - is_not))
     if m.policy.dynamic_values and ((is_dyn_ty(lt) and rt == IR_BOOL) or (is_dyn_ty(rt) and lt == IR_BOOL)):
-        # 0.953：unknown 域里的 bool 是规范 JSONBOOL 盒；与静态 bool 的
-        # `is` 按值判（JSON 解析与动态路径得到的是同一个语义单例）。
+        # Boxed JSONBOOL in unknown domain matches static bool under 'is'.
         val_b: int = a0 if is_dyn_ty(lt) else b0
         want_b: int = b0 if is_dyn_ty(lt) else a0
         same_b: int = e_call_rt(m, f, "pa_dyn_is_bool", IR_BOOL, [val_b, want_b])
         return e_cmp(m, f, "eq", same_b, e_const_bool(m, f, 1 - is_not))
-    # 静态折叠：另一侧确定是 None 字面量、这侧确定不是 None（数值/布尔域，
-    # None 与 0 同形的冲突只在这些类型上）。判据 = C++ ty_num_none_ambiguous。
-    # Optional[int] 使用 pa_dyn_none() 单例盒表示 None，与整数 0 区分；
-    # 规范序列化保留旧版的 0 空值形状。
+    # Optional[int] uses pa_dyn_none() to distinguish None from integer 0;
+    # canonical serialization retains the zero sentinel representation.
     if rt == IR_NONE and ty_opt_inner(lt) == IR_INT:
         if m.policy.dynamic_values:
             ni: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [a0])
@@ -360,7 +348,7 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     if fold:
         return e_const_bool(m, f, is_not)
     if (lt == IR_BOOL and rt == IR_INT) or (lt == IR_INT and rt == IR_BOOL):
-        # 0.953：bool 与 int 在静态域都占一个机器字，但对象身份不同。
+        # bool and int share a machine word statically but have distinct object identity.
         return e_const_bool(m, f, is_not)
     a: int = cmp_as_bits(m, f, a0, lt)
     b: int = cmp_as_bits(m, f, b0, rt)
@@ -405,7 +393,7 @@ def e_call_rt(m: IrMod, f: IrFn, name: str, ty: str, args: list[int]) -> int:
 
 
 def fn_vty(f: IrFn, v: int) -> str:
-    # vreg 的静态类型（stage0 vreg_ty(v) 口径）：coerce 后可能已换域（unknown→float）。
+    # vreg static type may change domain after coercion (e.g. unknown -> float).
     if v >= 0 and v < len(f.vtypes):
         return f.vtypes[v]
     return ""
@@ -452,7 +440,6 @@ def e_field_set(m: IrMod, f: IrFn, base: int, off: int, v: int) -> None:
 
 
 def retain_elem(m: IrMod, f: IrFn, v: int) -> None:
-    # stage0 retain_elem / move_fresh：fresh 值 take 转移，其余补一份引用。
     if fresh_take(f, v) == 1:
         rc_temp_take(m, f, v)
         f.rc_pushes -= 1
@@ -461,14 +448,10 @@ def retain_elem(m: IrMod, f: IrFn, v: int) -> None:
 
 
 def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int, vty: str) -> None:
-    # stage0 store_field：retain/旧值释放；unknown 域字段按注册表（B01）。
+    # store_field uses move_fresh + retain_for_store (scalars/None do not retain).
     if fty == "unknown":
         return store_field_unknown(m, f, obj, off, v, vty)
     if is_heap(m.imports, fty):
-        # qdebt：stage0 store_field = move_fresh + retain_for_store（堆目
-        # 标：堆源 rc_inc / unknown 源 rc_inc_unknown / 标量与 None 源不 retain），
-        # 不是无条件 retain（del_method 的 Optional[类] 字段写 None 多发了一条
-        # pa_rc_inc）。
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
             f.rc_pushes -= 1
@@ -490,11 +473,9 @@ def rc_dec(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_dec", [v])
 
 
-# 程序退出时的全局根释放口径（stage0 cpp-final:src/lower/impl_slots.cpp
-# release_globals）：默认发 pa_rc_dec_exit —— 实例对象交给紧随其后的
-# pa_gc_shutdown「整堆皆垃圾」清扫，不逐个 RC 级联（有 __del__ 的类由运行期
-# 回退逐对象路径）。PYADAMAS_EXIT_DEC_ELIDE=0 时退回 pa_rc_dec（canonical/
-# 自举对拍脚本统一设 0，保证两边确定性形态一致）。
+# Exit cleanup defaults to pa_rc_dec_exit (pa_gc_shutdown sweeps remaining instances;
+# classes with __del__ fall back). PYADAMAS_EXIT_DEC_ELIDE=0 emits pa_rc_dec for
+# deterministic canonical output.
 def rc_dec_exit(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_dec_exit", [v])
 
@@ -502,8 +483,7 @@ def rc_dec_exit(m: IrMod, f: IrFn, v: int) -> None:
 def store_global(m: IrMod, f: IrFn, gi: int, v: int) -> None:
     ty: str = m.globals_t[gi]
     if ty == "unknown":
-        # stage0 store_global（unknown 槽）：incoming 可能不是堆 → rc_inc_unknown，
-        # 旧值用 dec_unknown（保守判堆，与 RcTempUnknown 同口径）。
+        # Unknown global slots use conservative rc_inc_unknown and dec_unknown.
         rc_inc_unknown(m, f, v)
         oldu: int = e_load_global(m, f, gi, ty)
         e_store_global_raw(m, f, gi, v)
@@ -513,16 +493,14 @@ def store_global(m: IrMod, f: IrFn, gi: int, v: int) -> None:
 
 
 def store_global_src(m: IrMod, f: IrFn, gi: int, v: int, src_ty: str) -> None:
-    # 带源静态类型的 store_global（stage0 store_global 的 move_fresh +
-    # retain_for_store 口径）。只有 unknown 目标槽需要按源类型分流：
-    #   堆源 → rc_inc；unknown 源 → rc_inc_unknown；标量源 → 不 retain。
+    # Unknown target slots dispatch retain by source type: heap rc_inc, unknown rc_inc_unknown, scalar noop.
     ty: str = m.globals_t[gi]
     if ty != "unknown":
         store_global_known(m, f, gi, v)
         return
     moved: bool = False
     if fresh_take(f, v) == 1:
-        # move_fresh：fresh 值（必为堆）把临时栈那份转给全局（take）。
+        # move_fresh transfers temp-stack ownership to the global (take).
         rc_temp_take(m, f, v)
         f.rc_pushes -= 1
         moved = True
@@ -540,7 +518,6 @@ def store_global_known(m: IrMod, f: IrFn, gi: int, v: int) -> None:
     ty: str = m.globals_t[gi]
     if is_heap(m.imports, ty):
         if fresh_take(f, v) == 1:
-            # 刚产生的堆值：把临时栈那份引用转给全局（take，不 inc）。
             rc_temp_take(m, f, v)
             f.rc_pushes -= 1
         else:
@@ -556,14 +533,11 @@ def release_globals(m: IrMod, f: IrFn) -> None:
     gi: int = 0
     while gi < len(m.globals_n):
         ty: str = m.globals_t[gi]
-        # 跨模块 extern 全局（debug 名含点号）的存储属于对方模块，
-        # 出口不释放（stage0 release_globals 的 `if (g.external) continue`）。
-        # 模块类 ctor extern 全局（debug 名 = pyadamas$... 符号）同样跳过。
+        # Skip exit release for cross-module extern globals and ctor extern globals.
         if extern_global_name(m.globals_n[gi]) == 1:
             gi += 1
             continue
-        # stage0：unknown 全局可能装着非堆值，按注册表释放（P0：模块级
-        # except-as 绑定名就是 unknown 全局）。
+        # Unknown globals (including module-level except-as bindings) use registry release.
         if ty == "unknown":
             rc_dec_unknown(m, f, e_load_global(m, f, gi, ty))
             gi += 1
@@ -576,7 +550,6 @@ def release_globals(m: IrMod, f: IrFn) -> None:
         gi += 1
 
 
-# ── 堆值 RC 原语（复刻 stage0 cpp-final:src/lower/impl_rc.h 的临时栈水位模型）──────────
 def fresh_add(f: IrFn, v: int) -> None:
     f.fresh.append(v)
 
@@ -592,16 +565,13 @@ def fresh_take(f: IrFn, v: int) -> int:
 
 
 def rc_temp_push(m: IrMod, f: IrFn, v: int) -> None:
-    # 新堆值产生：交给临时栈（语句边界 cleanup 兜底）。
     f.rc_pushes += 1
     e_call_rt_void(m, f, "pa_rc_temp", [v])
     fresh_add(f, v)
 
 
 def rc_temp_push_borrowed(m: IrMod, f: IrFn, v: int) -> None:
-    # call.rt 返回的新堆值（str 方法/pa_sorted_list/pa_repr_str 等）进临时栈，
-    # 但 stage0 的 move_fresh 不把它们当 fresh —— 写槽时走 retain（rc_inc），
-    # 不是 take（rc_temp_take）。
+    # call.rt heap returns are pushed as borrowed temps (store uses rc_inc, not take).
     f.rc_pushes += 1
     e_call_rt_void(m, f, "pa_rc_temp", [v])
 
@@ -611,8 +581,7 @@ def rc_temp_take(m: IrMod, f: IrFn, v: int) -> None:
 
 
 def rc_temp_push_unknown(m: IrMod, f: IrFn, v: int) -> None:
-    # stage0 push_temp_unknown：unknown 域的用户调用返回可能是 int 也可能是堆盒，
-    # 只能走保守 RcTempUnknown；**不进 fresh**（容器 take 快路径假设堆）。
+    # push_temp_unknown uses conservative RcTempUnknown and is never marked fresh.
     f.rc_pushes += 1
     e_call_rt_void(m, f, "pa_rc_temp_unknown", [v])
 
@@ -636,9 +605,8 @@ def e_bin_ty(m: IrMod, f: IrFn, op: str, ty: str, a: int, b: int) -> int:
 def e_index_get(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
     if fn_vty(f, base) == "bytes" and ty == IR_INT:
         return e_call_rt(m, f, "pa_bytes_at", IR_INT, [base, idx])
-    # list[unknown]（含 list[object]）是动态元素视图：底层可能是
-    # list[float]（elem_kind=4，裸 double）。下标读走 pa_any_index 才会
-    # 按实际容器种类装箱，返回拥有引用并登记 unknown 临时栈。
+    # list[unknown] may back a raw double list[float]; pa_any_index boxes on read
+    # and pushes an owned reference onto the unknown temp stack.
     bt: str = fn_vty(f, base)
     if (m.policy.owned_temporaries and ty == "unknown" and ty_is_list_ty(bt) == 1 and
             m.semantic.types.list_element(bt) == "unknown"):
@@ -674,18 +642,17 @@ def e_store_global_raw(m: IrMod, f: IrFn, gi: int, v: int) -> None:
 
 
 
-# ── 类型环境（函数局部/模块全局名 -> IR 类型字符串）────────────────────
 class Env:
     def __init__(self) -> None:
         self.names: list[str] = []
         self.tys: list[str] = []
         self.idx: dict[str, int] = {}
         self.prefix: dict[str, int] = {}
-        # P0：显式标注名集合（for 目标重绑定下保持声明类型；stage0 口径）。
+        # Explicitly annotated names keep declared types across for-target rebinding.
         self.ann: list[str] = []
-        self.class_receiver: str = ""  # 仅裸 @classmethod 的首个形参
+        self.class_receiver: str = ""  # First parameter of a bare @classmethod only.
         self.receiver_type: str = ""
-        self.declared_globals: list[str] = []  # 匹配成功后判定写回目的地
+        self.declared_globals: list[str] = []  # Destination determined after match succeeds.
 
     def find(self, name: str) -> int:
         # -1 is a removal tombstone; -2 means consult the shared prefix.
@@ -728,7 +695,7 @@ def ty_split_top(inner: str) -> list[str]:
 
 
 def container_shape(t: str, bare: str, prefix: str, allow_empty: bool) -> bool:
-    # list[]、dict[] 不是有效的元素类型；set[] 是已有的空集合占位。
+    # list[] and dict[] are invalid element types; set[] is the empty-set placeholder.
     if t == bare:
         return True
     if not t.startswith(prefix) or not t.endswith("]"):

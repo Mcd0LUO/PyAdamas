@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_syntax.py —— AST 形状与字面量读取接口
-# 顺序契约：由 tools/selfhost_manifest.py 的 lower 组登记。
-# 独立定义，种子编译时与同组声明一起投影。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def unsup(msg: str) -> None:
     raise ValueError("unsupported: " + msg)
 
@@ -49,7 +45,7 @@ def is_float_text(txt: str) -> bool:
 
 
 def const_kind(txt: str) -> str:
-    # dump 里的常量文本（float 字面量已由 align_float_literals 改写成源码原文）
+    # Constant text from dump (float literals preserve original source text).
     if not txt:
         unsup("empty constant")
     c0: str = txt[0]
@@ -71,7 +67,7 @@ def const_kind(txt: str) -> str:
 
 
 def str_const_value(n: Node) -> str:
-    # dump 里 str 常量的文本是 quote_str 的转义形态；解回原始 UTF-8 值。
+    # Unescape quote_str text from dump back to raw UTF-8.
     raw: str = leaf_name(n)
     if len(raw) < 2:
         unsup("bad string constant")

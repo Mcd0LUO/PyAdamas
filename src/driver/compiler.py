@@ -1,12 +1,7 @@
-    # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-    # 本文件：pa_compiler.py —— selfhost/pa_compiler.py 第 3/3 段（原行 1445-2592，按原行序纯文本切片，无逻辑改动）。
-    # 顺序契约：pc_base.py → pc_native.py → pa_compiler.py（编译器拼合层的驱动尾段）（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-    # 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-    # ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def legacy_gen_open(self: Native, ctx: Ctx, args: list[Node], kws: list[str], kwv: list[Node]) -> str:
-    # open(path[, mode][, encoding=...][, newline=...][, errors=...])：
-    # mode 走 pa_file_open 的 str 参数；encoding 只接受 utf-8（runtime 默认）、
-    # newline 映射成 runtime 的 0/1/2/3/4 枚举、errors 只接受 strict。
+    # open(path[, mode][, encoding=...][, newline=...][, errors=...]):
+    # Only utf-8 encoding and strict errors are supported; newline maps to runtime enum 0..4.
     if len(args) < 1 or len(args) > 2:
         unsup("open() takes 1..2 positional arguments")
     pt: str = self.gen_expr(ctx, args[0])
@@ -164,7 +159,7 @@ def legacy_gen_print(self: Native, ctx: Ctx, args: list[Node]) -> None:
         elif t == "float":
             self.emit(ctx, "\tcall pa_print_f64")
         elif t == "bool":
-            # 方法调用返回的 bool（如 s.isdigit()）：按 CPython 打 True/False。
+            # Format bool method results (e.g. s.isdigit()) as True/False.
             lb_f: str = self.new_label()
             lb_d: str = self.new_label()
             self.emit(ctx, "\ttestq %rax, %rax")
@@ -182,7 +177,7 @@ def legacy_gen_print(self: Native, ctx: Ctx, args: list[Node]) -> None:
             self.emit(ctx, lb_d + ":")
         elif t == "str":
             if a.kind == "LEAF" and a.head[0:9] == "Constant(":
-                # 字面量走 printf("%s") 快路径（与变量输出逐字节相同）
+                # Fast path for string literals via printf("%s").
                 txt: str = str_const_value(a)
                 ci: int = self.add_cstr(txt)
                 self.emit(ctx, "\tleaq .LpaC" + str(ci) + "(%rip), %rsi")
@@ -200,7 +195,6 @@ def legacy_gen_print(self: Native, ctx: Ctx, args: list[Node]) -> None:
     self.emit(ctx, "\tmovl $10, %edi")
     self.emit(ctx, "\tcall putchar@PLT")
 
-# ---- 条件跳转：truthy -> tl，falsy -> fl ----
 def legacy_gen_cond(self: Native, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
     if n.kind == "BIN":
         hd: str = n.head
@@ -253,7 +247,6 @@ def legacy_gen_cond(self: Native, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
     else:
         self.emit(ctx, "\tje " + fl)
 
-# ---- 语句 ----
 def legacy_gen_stmts(self: Native, ctx: Ctx, stmts: list[Node]) -> None:
     for st in stmts:
         legacy_gen_stmt(self, ctx, st)
@@ -269,7 +262,7 @@ def legacy_store_target(self: Native, ctx: Ctx, tg: list[Node], node: Node) -> N
     nm: str = name_of(tg[0])
     idx: int = self.local_slot(ctx, nm)
     if nm in ctx.types and (ctx.types[nm] == "list[int]" or ctx.types[nm] == "list[str]") and self.is_empty_list_lit(node):
-        # 已定型列表变量的 xs = [] 按变量元素类型重建（否则空字面量默认 int 表）。
+        # Rebuild `xs = []` with the variable's declared element type instead of defaulting to int.
         self.gen_empty_list_typed(ctx, ctx.types[nm])
         self.emit(ctx, "\tmovq %rax, " + self.slot_off(idx))
         return
@@ -436,7 +429,7 @@ def legacy_gen_aug_subscript(self: Native, ctx: Ctx, aop: str, sub: Node, val: N
     self.temp_close(ctx)
 
 def legacy_gen_list_iadd(self: Native, ctx: Ctx, idx: int, val: Node) -> None:
-    # xs += rhs：若 rhs 是列表字面量逐个 append；否则做 snapshot-len 下标循环
+    # xs += rhs: append literal elements directly; otherwise snapshot length and index-loop.
     if val.kind == "SEQ" and val.head == "List":
         i: int = 0
         while i < len(val.kids):
@@ -546,8 +539,7 @@ def legacy_gen_stmt(self: Native, ctx: Ctx, n: Node) -> None:
         if n.head == "Pass":
             return
         if n.head == "Import sys":
-            # import sys 只是名字声明（sys.argv/sys.exit/sys.stderr 走
-            # runtime 全局），无 import 机制；其它 import 仍 fail-closed。
+            # `import sys` only exposes runtime globals (sys.argv/exit/stderr); other imports fail closed.
             return
         if n.head[0:7] == "Import ":
             unsup("import " + n.head[7:])
@@ -751,8 +743,8 @@ def legacy_gen_for_range(self: Native, ctx: Ctx, call: Node, tname: str, ts: int
         if args[2].kind == "LEAF" and args[2].head[0:9] == "Constant(" and int_const(args[2]) == 0:
             unsup("range step 0")
         self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_step))
-    # 迭代计数放在隐藏槽 t_cnt：CPython 的 range 迭代器与循环变量解耦，
-    # 循环体里改 target 不影响迭代次数；target 槽每轮从计数槽拷贝。
+    # Keep range iteration count in hidden slot t_cnt so mutating the loop variable
+    # does not affect the remaining iterations.
     self.emit(ctx, "\tmovq " + self.slot_off(t_start) + ", %rax")
     self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_cnt))
     self.emit(ctx, "\tmovq %rax, " + self.slot_off(ts))
@@ -950,7 +942,7 @@ def legacy_gen_main(self: Native, stmts: list[Node]) -> None:
     self.text.append("\tpushq %rbp")
     self.text.append("\tmovq %rsp, %rbp")
     self.text.append("\tsubq $" + str(fs) + ", %rsp")
-    # 登记 argc/argv，sys.argv 首次访问时由 runtime 惰性构表。
+    # Register argc/argv so sys.argv can materialize lazily on first access.
     self.text.append("\tmovslq %edi, %rdi")
     self.text.append("\tcall pa_sys_set_args")
     for ln in ctx.body:
@@ -971,7 +963,7 @@ def legacy_build(self: Native, mod: Node) -> None:
             fdefs.append(st)
         else:
             main_stmts.append(st)
-    # 先发 main（含顶层语句），再发用户函数：符号已全部登记，前向调用没问题
+    # Emit main before user functions after all symbols are registered.
     legacy_gen_main(self, main_stmts)
     i: int = 0
     while i < len(fdefs):
@@ -1008,9 +1000,8 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
     sys.stderr.write("stats parse_us=" + str(pu) + " lower_us=" + str(lu) +
                      " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
 
-# canonical 路径：AST -> lower（IR）-> asm（IR -> x86-64）；IR 按需落盘到 <outpath>.ir。
-# 默认使用空 OptOptions（无优化遍、lowering 档位 0、后端 O2 关）；--opt 选项由调用方
-# 解析进 OptOptions 后传入，未选择优化时产物保持逐字节不变。
+# Canonical path: AST -> lower (IR) -> asm (x86-64); optionally dump IR to <outpath>.ir.
+# Defaults to empty OptOptions (no opt passes, lowering level 0, backend O2 off).
 def compile_canonical(srcpath: str, outpath: str, stats: bool,
                       opt: OptOptions) -> int:
     # Preserve the original unoptimized canonical serialization ABI.
@@ -1035,17 +1026,15 @@ def pc_emit_target(ctx: ModuleContext, lowered: IrMod, mod: Node, src: str, srcp
 
 def pc_emit_x86(ctx: ModuleContext, lowered: IrMod, mod: Node, src: str, srcpath: str,
                 irtxt: str, irpath: str) -> str:
-    # T-SPEED：IR 文本快加载/源文本快扫在 pc_irfast.py（PC_IRFAST_ON=0 回退旧路径；.ir 仍照写）
+    # Fast IR/source loader in irfast.py (PC_IRFAST_ON=0 disables it).
     m: Module = ir_handoff_take(ctx, lowered, irtxt, irpath)
     pc_bind_backend(ctx, lowered, m)
     # Use the same normalized snapshot as the parser, even if the file changed.
     s: Src = irf_scan_src(src) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)
-    # 类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
-    # parse_ir_source 的类字段/类型是对源码文本的重扫近似：引入隐式字段
-    # （__init__ 内 `self.x: T = v`）后，它的 external 启发式会把只在类里出现的
-    # 名字误判成不可定型，追加到布局尾部；而 lower（AST 口径）按字典序定型。
-    # 两边顺序漂移会让 asm 的 dtor/gcrel/named-slot 偏移与 IR field 偏移错位
-    # （UMap.before、IrFn.* 等）：stage2 自举进程析构时 dec 到非堆值 -> SIGSEGV。
+    # Class layout must come from lower's CLASSES (same source as IR field offsets).
+    # Text rescanning in parse_ir_source can misclassify implicit fields and append them
+    # to the tail instead of sorting them, desynchronizing dtor/gcrel/named-slot offsets
+    # from IR field offsets and causing destructor crashes.
     # The line scanner cannot distinguish declarations in multiline literals.
     if len(s.cls_names) != len(m.layouts) and (src.find(chr(34) * 3) >= 0 or src.find(chr(39) * 3) >= 0):
         decl_names: list[str] = []
@@ -1062,8 +1051,8 @@ def pc_emit_x86(ctx: ModuleContext, lowered: IrMod, mod: Node, src: str, srcpath
         if m.layouts[ci0].name != s.cls_names[ci0]:
             raise ValueError("canonical: class order mismatch: " +
                              s.cls_names[ci0] + " vs " + m.layouts[ci0].name)
-        # cover2：asm 类元数据的字段名表只列**本类自有**字段（继承前缀的
-        # 名字/偏移由运行期按 MRO 走基类元数据）；布局偏移仍按含前缀的下标算。
+        # Class metadata lists only own fields (inherited prefixes are walked via MRO at runtime);
+        # layout offsets still include the inherited prefix.
         s.cls_fields[ci0] = m.layouts[ci0].own_fields
         s.cls_field_tys[ci0] = m.layouts[ci0].own_field_tys
         s.cls_methods[ci0] = m.layouts[ci0].methods
@@ -1093,9 +1082,9 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     mod: Node = pc_parse_source(src, ctx)
     pc_snapshot_tree(ctx, "parse.ast", mod)
     ctx.diagnostic.enter("desugar", "E1101", "Check the syntax of this expression or declaration.")
-    # 与 stage0 同序做语法层脱糖（AST -> AST：lambda/genexp/推导式/装饰器/
-    # map-filter/slice/big 折叠；desugar 组已并入 manifest 的 compiler 拼接）。
-    desugar_module(mod, 0, srcpath)  # 只做语法级脱糖；dataclass 归 lower 的类语义
+    # Run syntax-level desugaring before lowering (lambda/genexp/comprehensions/decorators/
+    # map-filter/slice/big folding).
+    desugar_module(mod, 0, srcpath)  # Syntax-level only; dataclasses are lowered as class semantics.
     pc_snapshot_tree(ctx, "desugar.ast", mod)
     t1: float = time.perf_counter()
     pc_stage_timing(ctx, "frontend", t0, t1)
@@ -1175,7 +1164,7 @@ def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
         stats_out(pu, lu, eu, tu)
     return 0
 
-# --emit-level 档位契约（M3 前置）：o0 显式恒等；o2 fail-closed rc=3；未知取值 rc=2。
+# --emit-level contract: o0 is identity, o2 fails closed (rc=3), unknown exits 2.
 def emit_level_gate(args: list[str], start: int) -> int:
     i: int = start
     while i < len(args):
@@ -1196,5 +1185,5 @@ def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str,
         try:
             return pc_compile_file(ModuleContext(BuildContext(opt), ""), srcpath, outpath, stats)
         except ValueError:
-            pass  # lower 不支持该结构：回退 native 后端（它可能也拒绝 -> exit 2）
+            pass  # Fall back to native backend when lower rejects a construct.
     return compile_file(srcpath, outpath, stats)

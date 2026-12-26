@@ -1,17 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_promote.py ——新增段（lower 组尾）：容器元素域转换（stage0
-# Lowerer::bad_elem / promote_container 的 list[int]->list[float] 拷贝循环）与
-# 实参绑定统一入口 bind_coerce_ty（bind_args 两遍序：promote 后 coerce）。
-# 顺序契约：lower_modmode.py → lower_promote.py（lower 组尾；各 harness 用显式
-# 文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# ──模块链：容器元素域转换（stage0 Lowerer::bad_elem / promote_container）──
-# 背景：`list[int]` 传给 `list[float]` 形参（statistics.quantiles(list(range(..)))）
-# 时 stage0 在 bind_args 里逐元素重建新列表；直接机器字直通会把 int 位模式当
-# double 读（5e-324 一类的静默错值）。此处按同一判据发射拷贝循环。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Container element-domain promotion (bad_elem / promote_container).
+# Rebuilds containers element-by-element across numeric domains (e.g.
+# list[int] -> list[float]) so int bits are never misread as doubles.
+# Reading int bits as double would silently misread values (e.g. 5e-324); emit a copy loop instead.
 def bad_elem1(from_ty: str, to_ty: str) -> int:
-    # 单元素域比较（stage0 bad_elem 的 diff lambda）：float/big 域不同 = 要转换。
+    # Returns nonzero when element domains differ (float/big).
     if from_ty == "" or to_ty == "" or from_ty == "unknown" or to_ty == "unknown":
         return 0
     if (from_ty == IR_FLOAT) != (to_ty == IR_FLOAT):
@@ -21,7 +14,7 @@ def bad_elem1(from_ty: str, to_ty: str) -> int:
     return 0
 
 def bad_elem_container(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int:
-    # stage0 Lowerer::bad_elem：同 kind 容器且元素域不同 → 1（需 promote）。
+    # Returns 1 when two same-kind containers have differing element domains.
     if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
         fe: str = scope_ctx.semantic.types.list_element(from_ty)
         te: str = scope_ctx.semantic.types.list_element(to_ty)
@@ -53,7 +46,7 @@ def bad_elem_container(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> 
     return 0
 
 def bad_elem_tuple(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int:
-    # 嵌套元组：定长同元数时逐元素检查；变长元组仍交给 coerce 的既有路径。
+    # Fixed-length same-arity tuples compare element-by-element.
     fe: list[str] = scope_ctx.semantic.types.tuple_elements(from_ty)
     te: list[str] = scope_ctx.semantic.types.tuple_elements(to_ty)
     if len(fe) != len(te) or len(fe) == 0:
@@ -78,8 +71,7 @@ def bad_elem_nested(scope_ctx: PyImportContext, from_ty: str, to_ty: str) -> int
     return bad_elem_container(scope_ctx, from_ty, to_ty)
 
 def promote_container(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # 返回 -1 = 该形态未建模（调用方 fail-closed）。子集：list[int|bool] ->
-    # list[float]（隐式数值加宽；stage0 promote_container 的 promote.cond 循环）。
+    # Returns -1 if unmodeled; promotes list[int|bool] -> list[float].
     if ty_is_tuple_ty(from_ty) == 1 and ty_is_tuple_ty(to_ty) == 1:
         return coerce(m, f, v, from_ty, to_ty)
     if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
@@ -114,8 +106,7 @@ def promote_container(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> in
 
 def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                          kt: str, vf: str, vt: str) -> int:
-    # stage0 promote_container 的 Dict 分支：字符串键、int/bool 值 → float 值。
-    # 键不做转换；逐键取旧值 convert 后写进新表。
+    # Promote dict[str, int|bool] -> dict[str, float] without converting keys.
     kk: int = hash_key_kind_of(m, kt)
     out: int = e_call_rt(m, f, "pa_dict_new", to_ty,
                          [e_const_int(m, f, kk), e_const_int(m, f, own_kind_of(m.imports, kt)),
@@ -154,7 +145,7 @@ def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
     oldv: int = e_call_rt(m, f, "pa_dict_get", vf,
                           [e_load_slot(m, f, src_s, from_ty), key])
     newv: int = coerce(m, f, oldv, vf, vt)
-    # out 是新表：入表键需要自己的引用（keys 列表还持有借用来源的那份）。
+    # New dict needs its own reference to each key (keys list still borrows).
     retain_elem_kind(m, f, key, own_kind_of(m.imports, kt), kt)
     e_call_rt_void(m, f, "pa_dict_set",
                    [e_load_slot(m, f, out_s, to_ty), key, newv])
@@ -168,7 +159,7 @@ def promote_dict_str_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
 
 def promote_list_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                         fe: str, te: str) -> int:
-    # 元素本身是容器：逐元素递归 promote 后追加；堆元素保留一份新引用。
+    # Recursively promote nested container elements and retain heap refs.
     lk: int = seq_list_kind(m.imports, to_ty)
     out: int = e_call_rt(m, f, "pa_list_new", to_ty,
                          [e_const_int(m, f, 0), e_const_int(m, f, lk)])
@@ -212,7 +203,7 @@ def promote_list_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
 
 def promote_dict_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                         kt: str, vf: str, vt: str) -> int:
-    # 键域不变且为简单键域：复制外层字典，值逐个递归 promote。
+    # Copy outer dict and recursively promote values when simple key domain matches.
     dargs: list[int] = [e_const_int(m, f, hash_key_kind_of(m, kt)),
                         e_const_int(m, f, own_kind_of(m.imports, kt)),
                         e_const_int(m, f, own_kind_of(m.imports, vt)),
@@ -267,8 +258,7 @@ def promote_dict_nested(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
 
 def promote_set_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                    se: str, de: str) -> int:
-    # stage0 promote_container 的 Set 分支（int/bool → float）：set 复用 dict
-    # 的键集合，值固定 int 0。
+    # Promote set[int|bool] -> set[float] (set uses dict keys with value 0).
     out: int = e_call_rt(m, f, "pa_dict_new", to_ty, set_ctor_args(m, f, de))
     rc_temp_push_borrowed(m, f, out)
     out_s: int = fn_slot_new(f, to_ty)
@@ -311,21 +301,17 @@ def promote_set_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
 
 def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
                      fe: str, te: str) -> int:
-    # 拷贝循环：out = pa_list_new(0, list_kind(list[float])) → for i in 0..len(src):
-    #   append(out, convert(src[i]))。所有权：out 是新堆值进临时栈（stage0
-    # push_temp 同口径），append 的 float 元素非堆（heap_arg(4)）。
+    # Build new list on temp stack; float elements are non-heap (heap_arg 4).
     lk: int = seq_list_kind(m.imports, to_ty)
     z0: int = e_const_int(m, f, 0)
     out: int = e_call_rt(m, f, "pa_list_new", to_ty, [z0, e_const_int(m, f, lk)])
     rc_temp_push(m, f, out)
     out_s: int = fn_slot_new(f, to_ty)
-    # out 槽在函数出口按 owned 堆槽释放（release_heap_slots），槽要自己持有一份
-    # 引用：创建值 +1 归临时栈，这里再 retain 一份给槽。
+    # Retain an extra ref for the owned temp slot (creator ref stays on temp stack).
     rc_inc(m, f, out)
     e_store_slot(m, f, out_s, out)
     src_s: int = fn_slot_new(f, from_ty)
-    # 源列表槽同口径（槽在出口释放）：retain 一份给槽，借用/临时那份照旧由
-    # 表达式侧清理。
+    # Retain an extra ref for the source slot (released at function exit).
     rc_inc(m, f, v)
     e_store_slot(m, f, src_s, v)
     n_s: int = fn_slot_new(f, IR_INT)
@@ -383,7 +369,7 @@ def set_operand(m: IrMod, f: IrFn, env: Env, arg: Node, dst: str) -> int:
     src: str = expr_type(m, env, arg)
     if ty_is_set_ty(src):
         return set_storage_arg(m, f, gen_expr(m, f, env, arg), src, dst)
-    # 方法接受 iterable，但集合运行库只接收真实哈希表。
+    # Methods accept iterable, but set runtime calls require a real hash table.
     et: str = keyed_list_elem_ty(m, env, arg)
     if et == "unknown" and ty_is_tuple_ty(src) == 1 and not src.endswith(", ...]"):
         seq: int = gen_expr(m, f, env, arg)
@@ -408,9 +394,8 @@ def set_pair_type(scope_ctx: PyImportContext, lt: str, rt: str) -> str:
 
 
 def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # stage0 bind_args 的实参转换两步：容器元素域不同先 promote_container，
-    # 再做标量/洞 coerce（coerce 对同 kind 容器是空操作）。
-    # 实参跨域错配拒编；None 实参保留既有默认/清空口径（内部默认占位也用 None）。
+    # Two-step arg conversion: promote differing container domains, then coerce.
+    # Preserve None placeholders used for default/clearing paths.
     if from_ty != IR_NONE:
         decl_cross_guard(from_ty, to_ty, "argument")
     if bad_elem_container(m.imports, from_ty, to_ty) == 1:
@@ -434,7 +419,7 @@ def dict_ctor_keywords(m: IrMod, env: Env, n: Node) -> str:
 
 
 def dict_ctor_merge(m: IrMod, f: IrFn, env: Env, n: Node, dst: str, src: int, ty: str) -> int:
-    # 构造器先求值位置源，再构建关键字表；不会修改原字典。
+    # Evaluate positional source before building kwargs table; never mutate input.
     kw: int = -1
     if call_has_keywords(n) == 1:
         if m.semantic.types.dict_key(dst) not in (IR_STR, "unknown"):
@@ -453,7 +438,7 @@ def dict_ctor_merge(m: IrMod, f: IrFn, env: Env, n: Node, dst: str, src: int, ty
 
 def gen_dict_update_keywords(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node,
                              args: list[Node], dst: str) -> int:
-    # 先求值所有参数并在临时表中检查重复关键字。只有调用成功，才写入接收者。
+    # Evaluate all args and reject duplicate kwargs before mutating receiver.
     if len(args) > 1:
         unsup("dict.update argument count")
     if m.semantic.types.dict_key(dst) not in (IR_STR, "unknown"):
@@ -475,8 +460,8 @@ def gen_dict_update_keywords(m: IrMod, f: IrFn, env: Env, n: Node, fn: Node,
 
 def bind_value_arg(m: IrMod, f: IrFn, env: Env, value: Node, v: int, src: str, dst: str,
                    dynamic_list: bool = True) -> int:
-    # 函数值只保留 ABI 类型，无法证明是裸 list 时按显式动态形参处理。
-    # 间接调用和导入方法同样需要转换容器内容，不能只改指针的静态类型。
+    # Treat function values without a provable bare list as dynamic params.
+    # Indirect calls and imported methods still require container promotion.
     if src != dst and ((ty_is_dict_ty(src) and ty_is_dict_ty(dst)) or (ty_is_set_ty(src) and ty_is_set_ty(dst))):
         if dynamic_list and ty_is_dict_ty(dst):
             check_list_actual(m, f, env, value, src, dst)
@@ -487,7 +472,7 @@ def bind_value_arg(m: IrMod, f: IrFn, env: Env, value: Node, v: int, src: str, d
         return bind_coerce_ty(m, f, v, src, dst)
     return coerce(m, f, v, src, dst)
 
-# 零参 super()：按定义类的 C3 顺序静态绑定签名，按接收对象的 MRO 动态分派。
+# Zero-arg super(): bind signature statically by C3 order, dispatch dynamically.
 def is_super_receiver(n: Node) -> bool:
     if n.kind != "CALL":
         return False
@@ -506,9 +491,8 @@ def is_super_receiver(n: Node) -> bool:
     return True
 
 def super_declaring(scope_ctx: PyImportContext, f: IrFn, attr: str) -> int:
-    # stage0 method_super.cpp：沿 owner 的 MRO 找 owner 之后**自己声明**该方法的
-    # 类（静态签名/槽号来源）。运行期分派仍按对象的动态 MRO（super.vcall +
-    # pa_super_lookup），所以 B.who 在 D 实例上会接着走 C.who 而不是 A.who。
+    # Pick the first class after owner in C3 MRO that declares the method for
+    # static signature/slot; runtime dispatch still follows the object's MRO.
     if len(f.param_ty) == 0:
         return -1
     cur: int = cls_find(scope_ctx, f.param_ty[0])
@@ -544,7 +528,7 @@ def super_method_ret_ty(m: IrMod, f: IrFn, fn0: Node) -> str:
     return m.imports.registry.items[d].method_rets[j]
 
 def super_mod_row(imports_ctx: PyImportContext, f: IrFn, attr: str) -> int:
-    # super() 沿导入基类链找方法（PM 表叶→根）。
+    # Walk imported base chain (leaf -> root) for super().
     if len(f.param_ty) == 0:
         return -1
     cur: int = cls_find(imports_ctx, f.param_ty[0])
@@ -553,7 +537,7 @@ def super_mod_row(imports_ctx: PyImportContext, f: IrFn, attr: str) -> int:
     return pymodcls_method_owner(imports_ctx, imports_ctx.registry.items[cur].modcls_base_ci, attr)
 
 def super_method_ret_ty_cls(m: IrMod, cname: str, attr: str) -> str:
-    # expr_type 专用（没有 f）：按当前方法首参类型名做同样的静态查找。
+    # Variant for expr_type using the current method's first-param type name.
     cur: int = cls_find(m.imports, cname)
     if cur < 0:
         return ""
@@ -579,8 +563,8 @@ def super_method_ret_ty_cls(m: IrMod, cname: str, attr: str) -> str:
     return ""
 
 def gen_super_exc_init_args(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # 富异常类的 super().__init__(...)：stage0 只求值实参（保留副作用），
-    # 不调用基异常（基异常没有真实方法表；字段已由构造路径初始化）。
+    # Rich exception super().__init__ only evaluates args for side effects;
+    # base exceptions have no real method table.
     args: list[Node] = maybe_grp(n, "args:")
     i: int = 0
     while i < len(args):
@@ -654,10 +638,9 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
         argv.append(avs[k])
         k += 1
     rty: str = oci.method_rets[j]
-    # 多继承：declaring 是 MRO 里 owner 之后第一个定义该方法的类，编译期
-    # 就能定；若它是带字段的非布局基类（块偏移 > 0），在调用点把 self 挪到
-    # 该块起点后**直调**真实实现。不能先挪 self 再 SuperVCall：运行期分派
-    # 用 self 指针查对象所属类。
+    # For a non-layout base (field offset > 0), shift self and direct-call its
+    # implementation; never shift self before SuperVCall because runtime lookup
+    # reads the object class from self.
     block: int = mi_block_offset(m.imports, cur, d)
     if block > 0 and d != cur:
         slot0: int = oci.method_slots[j]
@@ -669,8 +652,7 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
                 rc_method_result(m, f, res, rty)
                 release_arguments(m, f, pins)
                 return res
-    # stage0 lower_super_call：super 指令前把 owner 限定名与方法名做成 const.str
-    # （运行期 pa_super_lookup 按限定名定位 after 类）。
+    # Emit owner qualified name and method name constants before super call.
     e_const_str(m, f, intern_str(m, m.imports.registry.items[cur].qual))
     e_const_str(m, f, intern_str(m, attr))
     res: int = e_super_vcall(m, f, cur, oci.method_slots[j], rty, argv)
@@ -680,8 +662,8 @@ def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
 
 
 def tuple_box_targets(m: IrMod, fe: list[str], te: list[str], to_ty: str) -> tuple[list[str], str]:
-    # 固定元组退化到裸 tuple / tuple[unknown, ...] 时，float（及动态域下的
-    # bool/None）不能直接带着裸位模式穿过容器边界。
+    # Fixed tuples widening to bare tuple or tuple[unknown, ...] must box
+    # float/bool/None elements instead of leaking raw bit patterns.
     if len(fe) > 0 and fe[len(fe) - 1] != "..." and (
             len(te) == 0 or (len(te) == 2 and te[0] == "unknown" and te[1] == "...")):
         need_box: bool = False
@@ -718,8 +700,8 @@ def tuple_unknown_box_need(m: IrMod, ty: str) -> bool:
 
 
 def tuple_unknown_box(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
-    # 固定 tuple 进入 unknown 域：float/bool/None（含嵌套 tuple）元素必须装箱重建，
-    # 否则动态下标会把裸位模式当整数读出（混合返回类型损坏）。
+    # Fixed tuples entering unknown domain must box float/bool/None (including
+    # nested tuples) so dynamic indexing reads tagged values.
     if not m.policy.dynamic_values:
         return v
     if not tuple_unknown_box_need(m, from_ty):

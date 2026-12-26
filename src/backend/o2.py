@@ -1,18 +1,9 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：asm_o2.py —— M4 新增段（global_imm / 跨块 vreg 提升 / 块内临时寄存器 /
-# -O2 相邻融合判据）。
-# 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def slots_needing_zero(f: Func) -> list[int]:
-    # stage0 cpp-final:src/backend/impl.cpp slots_needing_zero（opt_level>=2 且非 has_handlers 时
-    # 用来省掉「不可能读到未赋值值」的槽序言清零）。逐位复刻：
-    #   * 块级 must 数据流：in = 前驱 out 之交集，out = in ∪ 块内 StoreSlot；
-    #     入口块 in 固定 = 形参槽 ∪ env 槽，且回边不写入口块；
-    #   * 块内顺序扫描：SlotAddr 取地址 → 保守清零；LoadSlot 遇未赋值 → 清零；
-    #     StoreSlot 标记已赋值；
-    #   * 堆槽一律清零（RC 释放路径要求初值是安全空指针）。
+    # Prologue slot-zeroing filter (-O2, non-handler functions):
+    # must-init dataflow (entry in = param slots + env slot, backedges excluded).
+    # Slots whose address is taken, read before init, or heap-typed must be zeroed.
     need: list[int] = zero_list(f.n_named)
     nb: int = len(f.blocks)
     nsl: int = f.n_named
@@ -107,10 +98,8 @@ def slots_needing_zero(f: Func) -> list[int]:
         s += 1
     return need
 
-# ── M4：-O2 指令选择融合（stage0 cpp-final:src/backend/fuse.cpp + gen_block.cpp 的 opt_>=2 门控）──
-# 这些融合让「单次使用的生产者结果」留在 %rax / %xmm1，消费者直接从那里读，
-# 跳过「结果先落 vreg 栈槽、消费者再读回来」的往返。判据全部只看 IR 结构，
-# 与 canonical -O0 契约开关无关（不受 SIMPLIFY_ENV 影响）。
+# -O2 instruction selection fusion: keep single-use producer results in %rax/%xmm1
+# instead of spilling through a vreg stack slot.
 
 
 
@@ -127,8 +116,7 @@ def m4_ty_of(f: Func, v: int) -> str:
 
 
 def m4_unk_tagged(f: Func, v: int) -> bool:
-    # stage0 的 tag_.tags_enabled && is_unk_ty(ty_of(v))：unknown 值走 tag 搬运，
-    # 跳过 vreg 栈槽写入会漏 tag，保守拒绝。
+    # Do not skip stack-slot writes for unknown values when tags are enabled (would drop tag).
     if f.n_tag_words > 0 and m4_ty_of(f, v) == "unknown":
         return True
     return False
@@ -203,14 +191,14 @@ def fuse_bin_value_use(f: Func, ins: Inst, nx: Inst) -> bool:
             return True
         return False
     if nx.op == "call.direct":
-        # 直调 tag 数组先于寄存器实参写入；动态 tag 的内存复制会借用 %rax。
-        # 若让算术结果只留在 %rax，会把 tag 当实参（pprint 的 level + 1）。
+        # Direct-call tag array fills before register args and may clobber %rax;
+        # do not leave an arithmetic result only in %rax across it.
         for v in nx.uses:
             if vreg_tagged(f, v) == 1:
                 return False
         return ins.dst in nx.uses
     if nx.op == "convert" and len(nx.uses) > 0 and nx.uses[0] == ins.dst:
-        # 整数 Bin 结果只被紧邻的 str(int) 消费（快/慢路径都先搬实参）。
+        # Integer Bin result consumed only by an adjacent str(int).
         return nx.typ == "str"
     return False
 
@@ -348,7 +336,7 @@ def fuse_fp_temp(f: Func, ins: Inst, nx: Inst) -> bool:
 
 
 def o2_analyze(m: Module, f: Func) -> None:
-    # M4：-O2 后端前置分析（-O0 路径零成本：直返，f.gimm_val 保持空）。
+    # -O2 backend pre-analysis (no-op at -O0).
     if m.plan.opt2 == 0:
         return
     gimm: list[int] = []
@@ -368,7 +356,7 @@ def o2_analyze(m: Module, f: Func) -> None:
                     continue
                 if ins.ival < -2147483648 or ins.ival > 2147483647:
                     continue
-                # P3：unknown dst 的常量不折叠（折叠会跳过 tag 字写入）。
+                # Do not fold constants into unknown dst (would skip tag write).
                 if f.n_tag_words > 0 and m4_ty_of(f, ins.dst) == "unknown":
                     continue
                 gimm[ins.dst] = ins.ival
@@ -379,10 +367,8 @@ def o2_analyze(m: Module, f: Func) -> None:
         if f.self_rec == 1 and f.is_gen == 0 and hf == 0 and m.plan.linear_ra == 1:
             compact_self_frame(m, f)
 
-# ── M4：跨块 vreg 提升（stage0 cpp-final:src/backend/regalloc_temp.cpp assign_global_vreg_regs）──
-# 与槽提升（-O0 频次路径）同一套 callee-saved 池：槽先占 kSlotRegs()[0..n_saved)，
-# 跨块 vreg 从 n_saved 起拿剩下的寄存器；无调用函数再从块内临时池借至多 2 个
-# （%r8/%r9）。GC 根由运行期 gc_scan_registers（callee-saved 快照）兜底。
+# Cross-block vreg promotion using remaining callee-saved regs (plus up to 2
+# intra-block temps in leaf functions); GC roots are covered by gc_scan_registers.
 
 
 def m4_block_succ(f: Func) -> list[list[int]]:
@@ -416,7 +402,7 @@ def m4_block_succ(f: Func) -> list[list[int]]:
 
 
 def block_loop_depth(f: Func) -> list[int]:
-    # stage0 cpp-final:src/backend/regalloc_loop_depth.h block_loop_depth 逐位复刻。
+    # Block loop depth analysis.
     nb: int = len(f.blocks)
     depth: list[int] = zero_list(nb)
     if nb == 0:
@@ -522,7 +508,7 @@ def block_loop_depth(f: Func) -> list[int]:
 
 
 def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
-    # stage0 cpp-final:src/backend/regalloc_temp.cpp temp_reg_op_ok（GPR 池安全性白名单）。
+    # GPR intra-block temporary register pool safety allowlist.
     op: str = ins.op
     if op in ("const.int", "const.float", "const.str"):
         return 1
@@ -557,7 +543,7 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
     if op in ("slot.addr", "jump", "branch", "return"):
         return 1
     if op == "index.get":
-        # 带标签的下标装载可能调用 pa_any_load_tag，不能跨越它分配临时寄存器。
+        # Tagged index load may call pa_any_load_tag; do not allocate temps across it.
         return 0 if m4_ty_of(f, ins.uses[0]) == "str" or ty_is_unknown(ins.typ) else 1
     if m4_is_binop(op):
         if ins.typ == "str":
@@ -577,10 +563,8 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
 
 
 def m4_is_float_or_unk(f: Func, v: int) -> bool:
-    # stage0 regalloc_temp.cpp 跨块 vreg 提升/块内临时寄存器候选排除
-    # kind = Float / Unknown / Optional。自举 IR 文本里显式联合/可选类型写成
-    # "A | B" / "T | None"（不是 "optional[...]"），必须按同一 TyKind 口径排除，
-    # 否则这些 vreg 会抢走寄存器（r60_it_zip_longest 的 %96/%189 = "int | None"）。
+    # Exclude Float / Unknown / Optional (including "A | B" and "T | None")
+    # from cross-block and intra-block integer temp register pools.
     t: str = m4_ty_of(f, v)
     if t in ("float", "unknown"):
         return True
@@ -611,7 +595,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
         vreg_reg.append("")
         v += 1
     f.o2_vreg_reg = vreg_reg
-    # RcMark 水位 vreg 必须留在栈槽（跨整个函数存活，寄存器会与槽复用冲突）。
+    # Keep RcMark watermark vregs in stack slots (live across the whole function).
     rc_mark: list[int] = zero_list(nv)
     for bb in f.blocks:
         for ins in bb.insts:
@@ -662,7 +646,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
             cand_v.append(v)
             cand_w.append(weight[v])
         v += 1
-    # 按 (权重降序, vreg 升序) 排序（插入排序；候选数很小）。
+    # Insertion-sort candidates by (weight desc, vreg asc).
     i: int = 1
     while i < len(cand_v):
         j: int = i
@@ -685,8 +669,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 j = 0
         i += 1
     pool: list[str] = []
-    # M4：形参入口寄存器直通的实参寄存器必须从块内临时池摘掉（stage0
-    # regalloc_temp.cpp 的 erase_if）——否则临时值会覆盖形参原值。
+    # Remove pinned entry-arg registers from the intra-block temp pool so temps do not clobber params.
     block_pool: list[str] = ["%r8", "%r9"]
     for rg in block_pool:
         keep: bool = True
@@ -701,7 +684,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
         f.o2_vreg_reg[cand_v[ci]] = SLOT_REGS[nxt]
         nxt += 1
         ci += 1
-    # 无调用函数：块内临时池再给至多 2 个跨块值（stage0 同判据）。
+    # Leaf functions lend up to 2 intra-block temp regs to cross-block values.
     saved_count: int = ci
     call_free: bool = True
     for bb in f.blocks:
@@ -776,7 +759,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                         f.o2_vreg_reg[fv] = "%xmm" + str(3 + f.fp_reserved)
                         f.fp_reserved += 1
                     k9 += 1
-    # caller-saved 变量池（stage0 PYADAMAS_RA_CALLER，默认关；门控在 ra_caller_assign 内）。
+    # Caller-saved variable pool (gated by PYADAMAS_RA_CALLER, default off).
     ra_caller_assign(f, cand_v, ci)
     if f.plan.linear_ra == 1:
         ra_reuse_saved(f, cand_v, f.n_saved, saved_count)
@@ -789,11 +772,11 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
             regs.append(SLOT_REGS[k])
             k += 1
         f.saved_regs = regs
-        # 帧布局随 n_saved 重算（stage0 Frame::layout 同口径）。
+        # Recompute frame layout after n_saved changes.
         layout_stack_frame(f)
 
 def m4_fp_temp_op_ok(f: Func, ins: Inst) -> int:
-    # stage0 cpp-final:src/backend/ops_cmp.cpp fp_temp_op_ok（xmm3-7 池安全性白名单）。
+    # FP intra-block temp register pool safety allowlist (xmm3-7).
     op: str = ins.op
     if m4_is_binop(op):
         if ins.typ == "str":
@@ -933,7 +916,7 @@ def o2_assign_block_temps(m: Module, f: Func) -> None:
 
 
 def o2_need_zero(m: Module, f: Func) -> list[int]:
-    # 序言清零过滤：-O2 且非 has_handlers 时用 stage0 slots_needing_zero。
+    # Skip prologue zeroing for definitely-initialized non-heap slots at -O2.
     if m.plan.opt2 == 0:
         return []
     hf: int = 0
@@ -945,12 +928,11 @@ def o2_need_zero(m: Module, f: Func) -> list[int]:
 
 
 def o2_store_fuse_extra(f: Func, ins: Inst, s: int) -> bool:
-    # can_fuse 的 O2 部分：非提升槽也允许直接写槽内存；GC/异常展开依赖的槽
-    # 与浮点类别不匹配的槽拒绝（cpp-final:src/backend/fuse.cpp can_fuse）。
+    # Allow fusing into non-promoted memory slots at -O2 unless GC/unwind reads them
+    # or float register class mismatches.
     if f.plan.opt2 == 0:
         return False
-    # M4：生成器函数沿用上一个非生成器函数残留的 gc_scan_slot_
-    # （stage0 can_fuse 的 gc_slot_fwd 例外只放行 str IndexLoad，本语料不命中）。
+    # Generators retain gc_scan_slot_ from the preceding non-generator function.
     if f.is_gen == 1:
         k0: int = 0
         while k0 < len(f.gc_scan_slots):
@@ -971,7 +953,7 @@ def o2_store_fuse_extra(f: Func, ins: Inst, s: int) -> bool:
 
 
 def o2_imm_only(f: Func, ins: Inst) -> bool:
-    # 多次使用的 int32 常量是否已进 global_imm（一条指令都不发）。
+    # True if a multi-use int32 constant was promoted to global_imm.
     if f.plan.opt2 == 0:
         return False
     if ins.op != "const.int" or ins.dst < 0:
@@ -983,8 +965,7 @@ def o2_imm_only(f: Func, ins: Inst) -> bool:
 
 def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
                  fused_slot: int) -> int:
-    # 返回：0 无 / 1 结果留 %rax / 2 结果留目标 XMM / 3 结果留 %rax 且融合
-    # store.global（gidx 存 O2_FUSE_GIDX）。判据见 cpp-final:src/backend/fuse.cpp。
+    # Return 0 none / 1 result in %rax / 2 result in dst xmm / 3 result in %rax fused with store.global.
     if m.plan.opt2 == 0 or fused_slot >= 0:
         return 0
     ins: Inst = b.insts[i]
@@ -1018,8 +999,7 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
     if i + 2 < len(b.insts):
         if fuse_fp_temp(f, ins, b.insts[i + 1]):
             if not fuse_fp_temp(f, b.insts[i + 1], b.insts[i + 2]):
-                # stage0 gen_block.cpp 的 dst_coalesced 门禁：目标寄存器已与左操作
-                # 数合并（块内临时池拷贝合并）时就地算，不借 %xmm1 中转。
+                # Operate in place when dst register is already coalesced with lhs.
                 clsd: bool = False
                 if ins.dst >= 0 and ins.dst < len(f.o2_vreg_reg) and len(ins.uses) > 0:
                     a0: int = ins.uses[0]
@@ -1036,8 +1016,7 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
 
 def o2_fuse_after(st: EmitState, m: Module, b: Block, i: int, code: int) -> bool:
     ins: Inst = b.insts[i]
-    # 融合结果落位：设置消费者可见的别名；返回 1 表示紧跟的 store.global
-    # 已被融合发射（调用方需 i += 2）。
+    # Record consumer alias for fused result; return 1 if a following store.global was also emitted.
     if code == 1 or code == 3:
         st.alias[ins.dst] = "%rax"
         st.alias_gen[ins.dst] = st.gen
@@ -1052,12 +1031,9 @@ def o2_fuse_after(st: EmitState, m: Module, b: Block, i: int, code: int) -> bool
     return False
 
 def o2_frame_owned_overrides(f: Func) -> list[int]:
-    # M4 RA：-O2 帧记录 owned 清单按 lower 进程内交出的 slot_owned 静态标记
-    # 重建（stage0 IRFunction::new_slot 默认「堆即 owned」，只读堆形参/借用槽
-    # 置 0；IR dump 不含该 flag）。-O2 优化会把槽的 RC 记账删除，文本启发式
-    # （load.slot + rc_dec 相邻对）无法再分辨 owned 与借用槽，故用精确池。
-    # 返回 [] = 无覆盖（-O0 契约路径），调用方回退原启发式。内联追加的槽超出
-    # 池长时也回退启发式（池只含 lower 期基础槽）。
+    # Rebuild -O2 owned slot flags from lowering's slot_owned pool
+    # (IR optimizations may remove RC sequences, defeating text heuristics).
+    # Falls back to heuristic when empty (-O0) or when slots exceed the pool length.
     out: list[int] = []
     if f.plan.opt2 != 1:
         return out
@@ -1069,9 +1045,7 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
     while i < n:
         out.append(ov[i])
         i += 1
-    # M4：内联追加槽的 owned 清单（opt_inline 交接；C++ inline_at 把
-    # callee.slot_owned 随槽拷进调用方）。池只覆盖 inline 追加段（含
-    # self_unroll 的标量槽），之后的其它 pass 追加槽仍走文本启发式。
+    # Owned flags for slots appended by inlining (including self_unroll scalar slots).
     eo: list[int] = f.inlined.owned
     i = 0
     while i < len(eo):
@@ -1080,10 +1054,7 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
     return out
 
 def o2_int_inplace_div(st: EmitState, f: Func, d: str, sa: str, sb: str, bop: int) -> bool:
-    # M4 RA：目标位置就是左操作数寄存器时，正 2 的幂除数/取模就地算
-    # （stage0 cpp-final:src/backend/ops.cpp gen_bin 的 opt_>=2 && INT_INPLACE_DIV 段）：
-    # `n = n // 2` 从 mov/sar/mov 三条变一条 sarq。只接 >1 的正 2 的幂；
-    # 上限与 DIVPOW2WIDE 同口径（2^31）。返回 1 = 已发射。
+    # In-place positive power-of-two div/mod up to 2^31 when dst reg equals lhs reg.
     if f.plan.opt2 != 1 or len(d) == 0 or d[0] != "%" or sa != d:
         return False
     sv: list[int] = imm_parse(sb)
@@ -1100,9 +1071,7 @@ def o2_int_inplace_div(st: EmitState, f: Func, d: str, sa: str, sb: str, bop: in
 
 def o2_commutative_swap(st: EmitState, f: Func, d: str, sa: str, sb: str, bop: int,
                         mn: str) -> bool:
-    # M4 RA：右操作数已经在 %rax（紧邻 CallDirect 返回值经 alias 传进来）时，
-    # 交换律 Bin 把两个操作数换过来就地算（stage0 cpp-final:src/backend/ops.cpp gen_bin 同段）：
-    # `mov 槽,%rax; imul %rax,%rax`（语义错）→ `imul 槽,%rax`，且省一条 mov。
+    # Swap commutative Bin operands when rhs is already in %rax so we operate in place.
     if f.plan.opt2 != 1 or sb != "%rax" or sa == "%rax":
         return False
     if (bop != BIN_ADD and bop != BIN_MUL and bop != BIN_BITAND and
@@ -1113,10 +1082,7 @@ def o2_commutative_swap(st: EmitState, f: Func, d: str, sa: str, sb: str, bop: i
     return True
 
 def gsl_carry(m: Module, f: Func, owned: list[int], scan: list[int]) -> None:
-    # M4：复刻 stage0 can_fuse 的 gc_scan_slot_ 跨函数残留语义
-    # （cpp-final:src/backend/block.cpp 的生成器分支 assign 空 slot_reg 但**不重置**
-    # gc_scan_slot_；非生成器函数该数组最终 = frame_.owned + frame_.scan，
-    # 即 owned/scan 并集；生成器沿用上一个非生成器函数的值）。
+    # Track gc_scan_slot_ (owned union scan); generators inherit the previous non-generator's set.
     if f.is_gen == 1:
         f.gc_scan_slots = m.gc_scan_slots
         return

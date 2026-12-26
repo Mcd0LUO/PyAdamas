@@ -1,15 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_borrow.py —— selfhost/lower 组新增尾段（M2：borrow.cpp 移植）。
-# 顺序契约：lower_set.py → lower_borrow.py（组尾段；被 lower_mod2 的 -O2 后置精化调用，
-# 运行期解析函数名即可，无模块级依赖）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 只读借用：调用方持有的列表或元组形参在整个调用期间保持存活。
-# 若根槽不被改写、不取址，元素只读且不逃逸，元素槽无需额外持有引用。
-# 删除写槽前后的 retain、旧值读取和释放，以及出口的读取和释放；保留清零写入。
-# 无法证明安全时跳过，包括外部写入、挂起、异常处理和未分类的运行时调用。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Read-only borrow: caller-owned list/tuple params stay alive for the call.
+# When the root slot is unmodified and elements neither mutate nor escape, elide
+# element retains, old-value loads/releases, and exit releases (keep zero stores).
+# Skip when safety cannot be proven (external writes, suspends, eh, unclassified rt).
 
-# 下列运行时调用不使借用引用失效。同步操作仅包括输出锁和刷新。
+# Runtime calls below do not invalidate borrowed refs (sync ops are lock/flush only).
 BORROW_PURE_RT: list[str] = [
     "pa_list_new", "pa_list_get", "pa_list_contains", "pa_list_eq", "pa_list_index", "pa_list_count", "pa_list_sum_i64", "pa_list_sum_f64",
     "pa_list_min_i64", "pa_list_max_i64", "pa_list_slice", "pa_list_copy", "pa_list_reversed", "pa_sorted_list", "pa_list_sorted_by", "pa_list_repeat",
@@ -111,7 +106,7 @@ def borrow_const_int(r: Rec) -> int:
 
 
 def borrow_is_container_ty(t: str) -> bool:
-    # 字典和集合不能作为借用根。
+    # Dicts and sets cannot be borrow roots.
     if t in ("list", "tuple"):
         return True
     if len(t) > 6 and t[len(t) - 1] == "]" and (t.startswith("list[") or t.startswith("tuple[")):
@@ -120,7 +115,7 @@ def borrow_is_container_ty(t: str) -> bool:
 
 
 def borrow_ty_has_token(t: str, name: str) -> bool:
-    # t 里是否出现独立标识符 name（前后非标识符字符）。
+    # True if identifier name appears as a standalone token in t.
     n: int = len(name)
     if n == 0:
         return False
@@ -151,7 +146,7 @@ def borrow_ty_has_token(t: str, name: str) -> bool:
 
 
 def borrow_contains_class(scope_ctx: PyImportContext, t: str) -> bool:
-    # 只要类型中可能出现用户类，就保守处理析构和转换的副作用。
+    # Treat user classes conservatively for destructor and conversion side effects.
     if t == "":
         return False
     if cls_find(scope_ctx, t) >= 0:
@@ -191,9 +186,8 @@ def borrow_bb_targets(r: Rec) -> list[int]:
     return [r.operands.target]
 
 class BorrowPass:
-    # 显式字段声明（类体注解，非 __init__ 内隐式字段）：隐式字段定型器只建模
-    # 常量/字面量/类构造初值，`self.x = <helper call>` 会 fail-closed；本类字段
-    # 在 build() 里由 helper 调用填充，必须走显式字段（与 opt_inline.InlCtx 同口径）。
+    # Explicit class-body field annotations are required because helper-call initializers
+    # are not handled by implicit field inference.
     imports_ctx: PyImportContext
     f: IrFn
     ns: int
@@ -235,7 +229,7 @@ class BorrowPass:
         return self.f.blocks[b].insts[i]
 
     def build_reach(self) -> None:
-        # 从入口和异常处理块出发，沿跳转与分支标记可达块。
+        # Mark blocks reachable from entry and exception handlers.
         nb: int = len(self.f.blocks)
         self.reach = borrow_zero_list(nb)
         if nb == 0:
@@ -318,7 +312,6 @@ class BorrowPass:
                 self.param_slot[s] = 1
             p += 1
         self.addr_taken = borrow_zero_list(ns)
-        # 指令扫描：def/uses/硬拒 gate。
         bi = 0
         while bi < len(f.blocks):
             ins = f.blocks[bi].insts
@@ -345,7 +338,7 @@ class BorrowPass:
                     if s2 >= 0 and s2 < ns:
                         self.addr_taken[s2] = 1
                 elif op == "global.addr":
-                    # 取址后无法证明全局变量不会被修改。
+                    # Address-taken globals may be mutated externally.
                     self.has_hard_bad = 1
                 elif op == "call.direct" or op == "vcall" or op == "call" or op == "import.module":
                     self.has_user_call = 1
@@ -353,7 +346,7 @@ class BorrowPass:
                     if not borrow_rt_ok(borrow_rt_name(r)):
                         self.has_hard_bad = 1
                 elif op == "index.set" or op == "index.set.unchecked" or op == "field.set":
-                    # 未证明接收者与容器根不别名，跳过整个函数。
+                    # Skip function when receiver/container root aliasing is unproven.
                     self.has_hard_bad = 1
                 elif op[0:4] == "gen.":
                     self.has_hard_bad = 1
@@ -362,7 +355,7 @@ class BorrowPass:
                     self.has_hard_bad = 1
                 j += 1
             bi += 1
-        # Class 值（析构/__str__ 时机不可控）检查：槽/形参/返回/vreg 类型。
+        # Check slots, params, returns, and vregs for class values (uncontrolled __del__/__str__).
         self.class_values = 0
         i2: int = 0
         while i2 < ns:
@@ -384,7 +377,7 @@ class BorrowPass:
         return
 
     def trace(self, v0: int) -> list[int]:
-        # 沿 mov 链回溯定义；定义不唯一或链过长则放弃。
+        # Trace single-def mov chain; give up on multiple defs or excessive depth.
         v: int = v0
         depth: int = 0
         while v >= 0 and depth < 32:
@@ -407,7 +400,6 @@ class BorrowPass:
         return [0, -1, -1]
 
     def trace_zero(self, v: int) -> int:
-        # trace(v) 的 def 是 ConstInt imm==0。
         tr: list[int] = self.trace(v)
         if tr[0] == 0:
             return 0
@@ -419,7 +411,7 @@ class BorrowPass:
         return 0
 
     def is_exit_zero_store(self, bi: int, i: int, s: int) -> int:
-        # release_slots 出口形状：[load.slot s; rc_dec(loadres); (const 0)*; store.slot s, 0]。
+        # Exit release pattern: [load.slot s; rc_dec(loadres); (const 0)*; store.slot s, 0].
         ins: list[Rec] = self.f.blocks[bi].insts
         if i < 0 or i >= len(ins):
             return 0
@@ -445,7 +437,6 @@ class BorrowPass:
         return 1
 
     def is_exit_load(self, bi: int, i: int, s: int) -> int:
-        # [load.slot s; rc_dec(loadres); (const 0)*; store.slot s, 0] 的 load 位置。
         ins: list[Rec] = self.f.blocks[bi].insts
         if i < 0 or i + 1 >= len(ins):
             return 0
@@ -471,7 +462,7 @@ class BorrowPass:
         return 1
 
     def param_has_real_store(self, p: int) -> int:
-        # 根槽 p 的「实写」= 非出口清零的 store.slot p（del/覆盖写都算）。
+        # Real write: any store.slot p other than exit zeroing (includes del/overwrite).
         bi: int = 0
         while bi < len(self.f.blocks):
             if self.reachable(bi) == 0:
@@ -489,7 +480,7 @@ class BorrowPass:
         return 0
 
     def validate_param_root(self, p: int, s: int) -> int:
-        # 只接受来自形参的借用根。
+        # Only accept borrow roots originating from parameters.
         if p == s:
             return 0
         if p < 0 or p >= self.ns:
@@ -505,7 +496,7 @@ class BorrowPass:
         return 1
 
     def use_ok(self, r: Rec, x: int, s: int) -> int:
-        # 用户调用和动态分派可能让借用值逃逸。
+        # User calls and dynamic dispatch may let borrowed values escape.
         op: str = r.op
         ops: list[int] = borrow_operands(r)
         if (op == "bin.add" or op == "bin.sub" or op == "bin.mul" or op == "bin.div" or
@@ -556,7 +547,7 @@ class BorrowPass:
         return 0
 
     def walk_uses(self, v0: int, s: int) -> int:
-        # 借用值的全部消费点（Mov 传播）；任一消费不安全 -> 拒。
+        # Follow all uses through mov chains; any unsafe use rejects the candidate.
         work: list[int] = [v0]
         seen: list[int] = borrow_zero_list(self.nv)
         while len(work) > 0:
@@ -590,7 +581,7 @@ class BorrowPass:
         return 0
 
     def analyze(self, s: int) -> int:
-        # 证据齐备后才记录删除点。
+        # Record deletions only after all safety checks pass.
         if s < 0 or s >= self.ns:
             return 0
         ty: str = self.f.slot_ty[s]
@@ -669,12 +660,12 @@ class BorrowPass:
             bi += 1
         if any_store == 0 or root_idx < 0:
             return 0
-        # 容器不可达证明不成立（PARAM 根）：用户调用/类值一律拒。
+        # Reject parameter-rooted candidates when user calls or class values appear.
         if self.has_user_call == 1:
             return 0
         if self.class_values == 1:
             return 0
-        # 装载点分类：store 旧值（豁免）/ 出口释放（删两条）/ 普通读（use 分析）。
+        # Classify loads: store old-value (exempt), exit release (delete pair), normal read.
         bi = 0
         while bi < len(self.f.blocks):
             if self.reachable(bi) == 0:
@@ -687,7 +678,6 @@ class BorrowPass:
                 if r.op != "load.slot" or rec_slot(r) != s or r.dst < 0:
                     i += 1
                     continue
-                # 已验证 borrow store 的旧值装载（i+1 是对应 store）。
                 if self.pos_in(store_pos, (bi << 32) | (i + 1)) == 1:
                     i += 1
                     continue
@@ -702,7 +692,6 @@ class BorrowPass:
                     return 0
                 i += 1
             bi += 1
-        # store 形状的 inc/old-load/dec 删除点。
         q: int = 0
         while q < len(store_pos):
             pos: int = store_pos[q]
@@ -712,7 +701,7 @@ class BorrowPass:
             local.append((b << 32) | (i2 - 1))
             local.append((b << 32) | (i2 + 1))
             q += 1
-        # 只有成功才把局部删除点并入全局（失败候选不产生任何改动）。
+        # Merge candidate deletions only after the candidate succeeds.
         q = 0
         while q < len(local):
             self.edits.append(local[q])
@@ -720,7 +709,7 @@ class BorrowPass:
         return 1
 
     def sort_and_apply(self) -> None:
-        # 按块号和块内位置逆序删除，避免使后续位置失效。
+        # Delete in reverse block/instruction order to preserve earlier indices.
         i: int = 1
         while i < len(self.edits):
             key: int = self.edits[i]
@@ -742,7 +731,7 @@ class BorrowPass:
         return
 
     def run(self) -> None:
-        # 槽候选（全局候选未移植）。
+        # Slot candidates only.
         borrowed: list[int] = []
         s: int = 0
         while s < self.ns:
@@ -751,7 +740,7 @@ class BorrowPass:
             s += 1
         if len(borrowed) == 0:
             return
-        # 帧退出时不再释放借用槽。
+        # Borrowed slots are skipped during frame exit release.
         s = 0
         while s < len(borrowed):
             q: int = borrowed[s]
@@ -762,7 +751,7 @@ class BorrowPass:
 
 
 def borrow_readonly_slots_fn(imports_ctx: PyImportContext, f: IrFn) -> None:
-    # stage0 borrow_readonly_slots：生成器/空块跳过；has_handlers 函数保守跳过（见头注释）。
+    # Skip generators, empty blocks, and functions with handlers.
     if f.is_coro != 0:
         return
     if len(f.blocks) == 0:
@@ -778,8 +767,8 @@ def borrow_readonly_slots_fn(imports_ctx: PyImportContext, f: IrFn) -> None:
     p.run()
     return
 
-# 提前返回时尚不知道后续写入会使哪些槽获得所有权。记录块与当时的快照，
-# 函数体完成后补上缺少的释放。构造包装器的待处理站点由下一函数接管。
+# Record early-return sites for later exit-release fixup; ctor wrappers defer
+# their pending sites to the following function body.
 
 
 def owned_snapshot(f: IrFn) -> str:
@@ -803,7 +792,7 @@ def record_early_site(m: IrMod, f: IrFn) -> None:
 
 
 def leak_early_site(m: IrMod, f: IrFn) -> None:
-    # 合成 ctor 的 emit_return 站点：不就地 fixup，挂起给下一个函数（stage0）。
+    # Defer synthetic ctor return sites to the next compiled function.
     if f.is_coro != 0:
         return
     m.releases.pending_blocks.append(f.cur)
@@ -811,7 +800,7 @@ def leak_early_site(m: IrMod, f: IrFn) -> None:
 
 
 def consume_leaks(m: IrMod, f: IrFn) -> None:
-    # 下一个 compile_function_body 等价物开始：接管挂起的 ctor 泄漏站点。
+    # Adopt pending ctor return sites at the start of the next function body.
     i: int = 0
     while i < len(m.releases.pending_blocks):
         m.releases.blocks.append(m.releases.pending_blocks[i])
@@ -845,7 +834,6 @@ def fixup_early_range(m: IrMod, start: int) -> None:
         s: int = 0
         while s < len(f.slot_ty):
             skip: bool = False
-            # qdebt：unknown 域（含显式联合，stage0 同为 TyKind::Unknown）。
             if ty_union_domain(f.slot_ty[s]) == 0:
                 skip = True
             if s >= len(f.ownership.acquired) or f.ownership.acquired[s] != 1:

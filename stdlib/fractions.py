@@ -1,27 +1,30 @@
-"""fractions 模块的 pyadamas 子集（纯 pyadamas 源码，随编译器分发）。
+"""Rational number arithmetic on arbitrary-precision integers.
 
-Fraction 用两个 **big**（任意精度整数）字段保存规范化后的分子/分母，
-分母恒正、零分子分母为 1。数值语义与 CPython fractions.Fraction 的
-精确有理数一致；规范化由本模块自带的 Euclid 最大公约数完成。
+Fraction stores the canonical numerator/denominator as two `big` (arbitrary
+precision) values, keeps the denominator positive and represents zero as 0/1.
+Value semantics follow CPython's exact rational arithmetic; normalisation uses
+this module's own Euclid greatest common divisor.
 
-覆盖：int/big/float/str/Fraction 构造；与 int/Fraction 的 + - * / ** 及
-比较（float 参与构造/比较也按 CPython 的精确有理数口径）；一元 +/-/abs/
-float/int/bool；is_integer / as_integer_ratio / limit_denominator；
-round()（银行家舍入，ndigits 为正/负）、math.floor/ceil/trunc；str/repr。
+Coverage: construction from int/big/float/str/Fraction; + - * / ** and
+comparisons with int/Fraction (float operands are treated as exact rationals,
+as CPython does); unary +/-/abs/float/int/bool; is_integer /
+as_integer_ratio / limit_denominator; round() (banker's rounding, positive and
+negative ndigits); math.floor/ceil/trunc; str/repr.
 
-语义边界（与 CPython 的差异，均为有意）：
-- 构造接受 int/big/float/str/Fraction；不支持 Decimal 构造。
-- float 构造按 IEEE-754 位精确展开（经 struct.pack 取位），与 CPython 一致；
-  NaN 抛 ValueError、Infinity 抛 OverflowError。
-- 与 float 的 + - * / 返回精确 Fraction（CPython 返回 float）；比较与 ==
-  按精确值比较（与 CPython 一致）。
-- 暂不接受 Fraction 以外的自定义 Rational 类；** 只支持整数指数
-  （非整数指数 CPython 返回 float）。
-- math.floor()/ceil()/trunc() 走 __floor__/__ceil__/__trunc__；
-  哈希值是本模块自己的折叠（cast_i64(n * 31 + d)），与 CPython 的数值
-  不同，但满足「相等对象哈希相等」的契约。
-- 公开字符串形式不变：str 为 `n` 或 `n/d`，repr 为
-  `Fraction(n, d)`，属性名仍为 numerator/denominator。
+Deliberate differences from CPython:
+- Construction accepts int/big/float/str/Fraction only; Decimal is not
+  supported.
+- float construction expands the IEEE-754 bits exactly (via struct.pack), NaN
+  raises ValueError and Infinity raises OverflowError.
+- + - * / with a float returns an exact Fraction (CPython returns a float);
+  comparisons and == compare exact values, like CPython.
+- Custom Rational classes other than Fraction are not accepted, and ** only
+  takes an integer exponent (CPython returns a float otherwise).
+- math.floor()/ceil()/trunc() go through __floor__/__ceil__/__trunc__. The
+  hash is this module's own fold, cast_i64(n * 31 + d), so it differs from
+  CPython's value while still keeping equal objects equally hashed.
+- The public string forms are unchanged: str is `n` or `n/d`, repr is
+  `Fraction(n, d)`, and the attribute names stay numerator/denominator.
 """
 
 import math
@@ -29,7 +32,7 @@ import struct
 
 
 def _gcd_big(a: big, b: big) -> big:
-    """big 上的 Euclid 最大公约数（结果非负；gcd(0,0)=0）。"""
+    """Euclid greatest common divisor on big values (non-negative; gcd(0,0)=0)."""
     x: big = a
     y: big = b
     if x < 0:
@@ -101,7 +104,7 @@ def _parse_int_big(raw: str) -> big:
 
 
 def _parse_decimal_big(raw: str) -> tuple[big, big]:
-    """解析十进制/科学计数法字符串（可有 '.'、e/E、下划线与前导符号）。"""
+    """Parse a decimal or scientific literal (may hold '.', e/E, underscores and a leading sign)."""
     t: str = _clean_underscores(raw.strip())
     n: int = len(t)
     if n == 0:
@@ -172,7 +175,7 @@ def _parse_fraction_str(s: str) -> tuple[big, big]:
 
 
 def _float_ratio(x: float) -> tuple[big, big]:
-    """float 的精确二进制有理数展开（等价于 CPython float.as_integer_ratio）。"""
+    """Exact binary rational expansion of a float (same as CPython float.as_integer_ratio)."""
     if math.isnan(x):
         raise ValueError("cannot convert NaN to integer ratio")
     if math.isinf(x):
@@ -213,9 +216,10 @@ class Fraction:
                  denominator: object = "__fraction_denominator_unset__") -> None:
         n: big = 0
         d: big = 1
-        # 省略用串哨兵（兼容旧调用点的默认参数表示）；0.953 起动态域
-        # None 单例盒与整数 0 已可区分，显式 None 与 0 仍按 CPython 口径分流
-        # （isinstance(None, int) 为 False，0 为 True）。
+        # Omitted via a string sentinel, which keeps the existing default-argument
+        # spelling at call sites. The dynamic-domain None singleton box is now
+        # distinguishable from integer 0, and an explicit None versus 0 still takes
+        # CPython's separate paths (isinstance(None, int) is False, 0 is True).
         single: bool = False
         if denominator == "__fraction_denominator_unset__":
             single = True
@@ -291,18 +295,18 @@ class Fraction:
         raise TypeError("unsupported Fraction operand")
 
     def __neg__(self) -> Fraction:
-        """一元负号：分子取反（分母恒正）。0.952 起可用。"""
+        """Unary minus: negate the numerator (the denominator stays positive)."""
         return Fraction(-self.numerator, self.denominator)
 
     def __pos__(self) -> Fraction:
         return Fraction(self.numerator, self.denominator)
 
     def __abs__(self) -> Fraction:
-        """绝对值：分子取绝对值。"""
+        """Absolute value: take the absolute value of the numerator."""
         return Fraction(abs(self.numerator), self.denominator)
 
     def __float__(self) -> float:
-        """转 float（分子/分母各自转 float 后相除）。"""
+        """Convert to float (numerator and denominator converted separately, then divided)."""
         return float(self.numerator) / float(self.denominator)
 
     def __int__(self) -> int:
@@ -474,7 +478,7 @@ class Fraction:
         return Fraction(q2 * scale2, 1)
 
     def _round_int(self, n: big, d: big) -> big:
-        # 银行家舍入：d > 0；Python 的 // 向下取整，余数 0 <= r < d。
+        # Banker's rounding: d > 0 and // floors, so the remainder satisfies 0 <= r < d.
         q: big = n // d
         r: big = n - q * d
         twice: big = r * 2

@@ -1,19 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_pymod.py ——新增段（纯 Python stdlib 源模块编译管线；无语料基线整文件）。
-# 顺序契约：lower_base.py → lower_ir.py → lower_import.py → lower_native.py → lower_pymod.py
-# （各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
-# 提取模块声明、默认值和类名；模块本体独立编译。
-# 每个模块只发一次 import.module。常量通过外部全局读取，函数通过模块绑定间接调用。
-# 未建模的接口必须明确拒绝，不能按模块名猜测类型。
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
+# Extracts module declarations, defaults, and classes; bodies compile separately.
+# Each module emits one import.module; constants use extern globals, functions use
+# indirect calls. Unmodeled interfaces must fail closed.
 #
-# 口径要点（stage0 -O0 实测）：
-#   * 模块名和源码路径统一登记在 PY_MODULE_PATHS；原生成员优先于扩展接口。
-#   * 类型文本：object/Any/未知名 -> unknown；裸 list -> list[unknown]；
-#     模块内类名原样；函数类型文本带 `=?` 默认值标记、kwonly 前有 `*`；
-#   * import.module 的 m 下标 = 模块名在 imports 表中的首次出现序（去重）；
-#   * 间接调用的堆返回进临时栈（plain pa_rc_temp，与 lower 的 def_heap 同口径）。
+# Native members take precedence over extended interfaces. Function signatures encode
+# defaults with '=?' and mark kwonly with '*'. Indirect call heap returns push to temp stack.
 from os.path import abspath, exists
 
 def pymod_is_module(imports_ctx: PyImportContext, nm: str) -> bool:
@@ -48,7 +39,7 @@ def pymod_package_name(mod: str, srcpath: str) -> str:
 
 
 def pymod_canon_name(imports_ctx: PyImportContext, srcpath: str, nm: str) -> str:
-    # 相对导入（".mod" / "..pkg.mod"）按当前模块包名展开为规范模块名。
+    # Resolve relative imports ('.mod' / '..pkg.mod') against the current package name.
     lv: int = 0
     while lv < len(nm) and nm[lv] == ".":
         lv += 1
@@ -90,7 +81,7 @@ def pymod_canon_name(imports_ctx: PyImportContext, srcpath: str, nm: str) -> str
 
 
 def pymod_local_source(srcpath: str, nm: str) -> str:
-    # 本地模块：从源文件目录起逐级向上找 <root>/a/b.py 或 <root>/a/b/__init__.py。
+    # Search upward from source directory for <root>/a/b.py or <root>/a/b/__init__.py.
     if nm == "" or nm.find(".") == 0:
         return ""
     parts: list[str] = mod_split(nm, ".")
@@ -131,7 +122,7 @@ def pymod_source_rel(nm: str) -> str:
     return PY_MODULE_PATHS.get(nm, "")
 
 
-# 模块别名和 from-import 共享词法命名空间；0 表示局部遮蔽，正数为成员类别。
+# Module aliases and from-imports share lexical scope; 0 = local shadow, >0 = member kind.
 PY_MODULE: int = -1
 
 
@@ -173,7 +164,7 @@ class PyFunctionSignature:
         self.defaults: list[str] = defs
         self.names: list[str] = names
         self.ret: str = ret
-        # ABI 文本不区分裸 list 与 list[object]，按名字保留显式动态形参。
+        # ABI text cannot distinguish bare list from list[object]; track explicit dynamic params by name.
         self.dynamic_lists: list[str] = []
 
     def record_list_params(self, fn: Node) -> None:
@@ -198,7 +189,7 @@ def py_scope_enter(imports_ctx: PyImportContext, params: list[str], body: list[N
     scope: PyImportScope = PyImportScope()
     for name in params:
         scope.symbols[name] = PY_UNBOUND
-    # 按函数整体确定局部遮蔽，不因语句所在分支改变。
+    # Compute local shadowing per function, independent of branch location.
     if imports_ctx.scopes[0].symbols or len(imports_ctx.scopes) > 1:
         locals0: list[str] = []
         hoist_collect(body, locals0)
@@ -208,7 +199,7 @@ def py_scope_enter(imports_ctx: PyImportContext, params: list[str], body: list[N
             if local not in globals0:
                 scope.symbols[local] = PY_UNBOUND
     imports_ctx.scopes.append(scope)
-    # 原生调用在推断期也要能解析；随词法作用域出栈，无需全表快照。
+    # Native calls must resolve during inference; pop with lexical scope.
     mod_scan_imports(imports_ctx, body)
 
 
@@ -301,16 +292,13 @@ def pymod_find_source(imports_ctx: PyImportContext, srcpath: str, nm: str) -> st
 
 
 def pymod_is_file(p: str) -> bool:
-    # from os.path import exists（native 网关）：不抛异常地判存在。
     if exists(p):
         return True
     return False
 
 
-# ── 接口提取（模块源码 AST -> 类型文本表）──────────────────────────
 def pymod_ann_other_cls(imports_ctx: PyImportContext, nm: str) -> str:
-    # cover1：已加载模块类表里按类名（后缀匹配）找跨模块类注解名；
-    # 找不到返回空串（调用方回退 unknown）。
+    # Match cross-module class annotations by suffix against loaded module classes.
     ci: int = imports_ctx.short_names.get(nm, -1)
     if ci >= 0:
         return imports_ctx.layouts[ci].ty
@@ -338,9 +326,7 @@ def pymod_ann_ty(imports_ctx: PyImportContext, n: Node, mod: str) -> str:
             return IR_NONE
         if h.startswith("Name("):
             nm: str = head_args(h)
-            # P0：裸容器注解 → 元素域 unknown（stage0 typecheck 的 fresh_hole
-            # 在模块接口里的打印口径：list[unknown] / dict[unknown, unknown] / ...）。
-            # 此前一律当 unknown 会让 extern 全局类型文本与 stage0 不逐字节。
+            # Bare container annotations map to element holes (list[unknown], etc.).
             if nm == "list":
                 return "list[unknown]"
             if nm == "dict":
@@ -371,8 +357,6 @@ def pymod_ann_ty(imports_ctx: PyImportContext, n: Node, mod: str) -> str:
                 return at
             return "unknown"
         if h.startswith("Constant("):
-            # cover1：前向引用字符串注解（class 名在函数之后定义时 stage0
-            # typecheck 按名字解析）→ 与 Name 注解同口径解析。
             return pymod_ann_const(imports_ctx, h, mod)
         return "unknown"
     if n.kind == "BIN" and n.head == "Subscript":
@@ -380,8 +364,6 @@ def pymod_ann_ty(imports_ctx: PyImportContext, n: Node, mod: str) -> str:
             return "unknown"
         bh: str = n.kids[0].head
         if bh == "Name(Callable)":
-            # typing.Callable[[A, B], R] -> func(A, B) -> R（stage0 typecheck
-            # 的模块接口文本；functools.cmp_to_key 的返回函数值）。
             call_args: Node = n.kids[1]
             if call_args.kind != "SEQ" or call_args.head != "Tuple" or len(call_args.kids) != 2:
                 return "unknown"
@@ -423,7 +405,7 @@ def pymod_ann_ty(imports_ctx: PyImportContext, n: Node, mod: str) -> str:
                 parts = tk2.kids
             else:
                 parts.append(tk2)
-            # tuple[T, ...] 是变长元组，不能退化为固定二元组（单元素 repr 需要尾逗号）。
+            # Preserve tuple[T, ...] variadic form (do not collapse to fixed 2-tuple).
             if len(parts) == 2 and parts[1].kind == "LEAF" and parts[1].head == "Constant(Ellipsis)":
                 return "tuple[" + pymod_ann_ty(imports_ctx, parts[0], mod) + ", ...]"
             txt: str = "tuple["
@@ -456,12 +438,9 @@ def pymod_ann_ty(imports_ctx: PyImportContext, n: Node, mod: str) -> str:
     return "unknown"
 
 
-# 默认值编码：i<十进制> / f<十进制文本> / b0|b1 / s<原始串> / n(None) /
-# x=有默认值但不可字面化（调用点用默认时 fail-closed）。"" = 无默认值。
-# cover1：模块常量名的默认值（tarfile.open(format=PAX_FORMAT)）按模块
-# 常量表里登记的字面量编码还原（stage0 在调用点直接内联 const.int 2）。
+# Default encodings: i<dec>, f<text>, b0|b1, s<raw>, n (None), x (non-literal), '' (none).
 class PyModuleSource:
-    # 递归提取接口时切换整个源上下文，默认值不能借用依赖模块的同名常量。
+    # Switch the full source context during recursive interface extraction so defaults never borrow same-named constants from dependencies.
     def __init__(self, name: str, path: str) -> None:
         self.name: str = name
         self.path: str = path
@@ -477,7 +456,6 @@ def pymod_defval_find(imports_ctx: PyImportContext, mod: str, name: str) -> str:
 
 
 def pymod_scan_defvals(imports_ctx: PyImportContext, mod: str, st: Node) -> None:
-    # 模块级「标注/赋值 + 字面量初值」常量：登记默认值可还原的字面量编码。
     tg: Node = st
     vn: list[Node] = []
     if st.kind == "LABELED" and st.head == "AnnAssign":
@@ -501,12 +479,11 @@ def pymod_scan_defvals(imports_ctx: PyImportContext, mod: str, st: Node) -> None
 
 def pymod_default_enc(imports_ctx: PyImportContext, n: Node) -> str:
     if is_name_expr(n):
-        # cover1：默认值是模块常量名（tarfile.open(format=PAX_FORMAT)）：
-        # 模块常量表里登记过字面量初值时按同值编码（stage0 在调用点内联常量）。
+        # Inline literal values of module-constant defaults when available.
         found: str = pymod_defval_find(imports_ctx, imports_ctx.source.name, head_args(n.head))
         if found != "":
             return found
-        # 非字面量默认值：编码 x = 调用点用默认时 fail-closed（保持「有默认」形状）。
+        # Non-literal defaults encode 'x' and fail closed if omitted at the call site.
         return "x"
     return literal_default_enc(n)
 
@@ -526,8 +503,7 @@ def literal_default_enc(n: Node) -> str:
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return "x"
     if node_has_label(n, "float"):
-        # parser dump 的 float 文本是 .6g（1.0 会退化成 Constant(1)）：默认值按
-        # 源码原文编码，交给 float() 还原（stage0 LiteralValue::Float 同口径）。
+        # Use raw source text for float defaults because parser dump formats floats with .6g.
         return "f" + n.ftext
     inner: str = const_inner(n.head)
     if inner == "None":
@@ -539,7 +515,6 @@ def literal_default_enc(n: Node) -> str:
     if inner.startswith("big "):
         return "B" + inner[4:len(inner)]
     if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
-        # bytes 默认值：stage0 LiteralValue::Kind::Bytes（IR const.bytes）。
         return "y" + decode_bytes_inner(inner[2:len(inner) - 1])
     if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
         if len(inner) < 2:
@@ -584,7 +559,7 @@ def pymod_ftype(params: list[str], defs: list[str], ret: str) -> str:
         if params[i] == "*":
             s += "*"
         elif params[i][0:1] == "*":
-            # B03：*args 形参（接口表项编码 "*<元素类型>"）→ "*<ty>"。
+            # *args entries encode as '*<elem_ty>'.
             s += params[i]
         else:
             s += params[i]
@@ -617,8 +592,7 @@ def pymod_add_cls(imports_ctx: PyImportContext, mod: str, name: str) -> None:
 
 
 def pymod_scan_fn(imports_ctx: PyImportContext, mod: str, n: Node, ret: str) -> None:
-    # 顶层函数接口：posonly/arg + kwonly（kwonly 前插 "*"）；vararg/kwarg/
-    # 无返回注解的形态不建模（成员查询时 fail-closed）。
+    # Unmodeled vararg/kwarg/no-return signatures fail closed at member lookup.
     params: list[str] = []
     defs: list[str] = []
     pnames: list[str] = []
@@ -644,8 +618,7 @@ def pymod_scan_fn(imports_ctx: PyImportContext, mod: str, n: Node, ret: str) -> 
         if a.ann.kind != "":
             pty = pymod_ann_ty(imports_ctx, a.ann, mod)
         if k == "vararg":
-            # B03（heapq.merge）：*args 建模为形参表项 "*<元素类型>"；
-            # 调用点把它打包成 list[<元素类型>]（stage0 bind_args 口径）。
+            # *args is encoded as '*<elem_ty>' and packed into list[<elem_ty>] at call sites.
             params.append("*" + pty)
             defs.append("")
             pnames.append(a.name)
@@ -668,7 +641,7 @@ def pymod_scan_fn(imports_ctx: PyImportContext, mod: str, n: Node, ret: str) -> 
         else:
             params.append(pty)
             pnames.append(a.name)
-            # 尾部默认值按位置对齐：npos 个位置参数的最后 ndef 个有默认。
+            # Trailing defaults align to the last ndef of npos positional parameters.
             denc2: str = ""
             if i >= npos - ndef:
                 di: int = i - (npos - ndef)
@@ -676,21 +649,18 @@ def pymod_scan_fn(imports_ctx: PyImportContext, mod: str, n: Node, ret: str) -> 
                     denc2 = pymod_default_enc(imports_ctx, tail_defaults[di])
             defs.append(denc2)
         i += 1
-    # contextmanager 的包装结果接收 *args，按合成签名登记，避免装饰器重绑定丢失调用约定。
+    # Register @contextmanager wrapper signature as taking *args to preserve calling convention.
     fnm: str = head_args(n.head)
     if ret == "" and mod == "contextlib" and fnm == "contextmanager":
         ret = "func(*unknown) -> _GeneratorContextManager"
     if ret == "":
-        # 未注解返回：导出接口先按 unknown 建模（跨模块调用仍可走统一 ABI），
-        # 具体类型由后续推断收敛；缺失登记会让 from-import 直接拒编。
+        # Export unannotated returns as unknown until inferred so from-imports compile.
         ret = "unknown"
     signature: PyFunctionSignature = pymod_add_fn(imports_ctx, mod, fnm, params, defs, pnames, ret)
     signature.record_list_params(n)
 
 
 def pymod_scan_const(imports_ctx: PyImportContext, mod: str, n: Node, stmts: list[Node]) -> None:
-    # 顶层常量：AnnAssign 形态按注解；Assign 形态按表达式类型（字面量/
-    # 构造调用/模块常量/数值运算；见 pymod_const_ty）。
     if n.kind == "LABELED" and n.head == "AnnAssign":
         tg: Node = grp(n, "target:")[0]
         if not is_name_expr(tg):
@@ -719,14 +689,10 @@ def pymod_const_ty(imports_ctx: PyImportContext, mod: str, n: Node, stmts: list[
     e: str = pymod_default_enc(imports_ctx, n)
     if e not in ("", "x"):
         return pymod_default_ty(e)
-    # dict 字面量常量（errno.errorcode = {...}）：模块级 dict 的键/值域
-    # 由字面量逐项 join 得出（stage0 typecheck 的 dict 字面量定型同口径）。
-    # 只有「键域与值域都确定」的 dict 才登记为模块常量 —— 键域含 unknown
-    # 时 dict 是待填的洞（stage0 refine_empty_globals），不能当常量导出。
+    # Only export dict literal constants when both key and value domains are concrete.
     if n.kind == "LABELED" and n.head == "Dict":
         return pymod_dict_const_ty(imports_ctx, n)
     if n.kind == "SEQ" and n.head == "Tuple":
-        # 元组常量（functools.WRAPPER_ASSIGNMENTS/UPDATES）。
         txt: str = "tuple["
         i: int = 0
         while i < len(n.kids):
@@ -777,8 +743,7 @@ def pymod_const_ty(imports_ctx: PyImportContext, mod: str, n: Node, stmts: list[
 
 
 def pymod_reexport_scan(imports_ctx: PyImportContext, mod: str, stmts: list[Node], srcpath: str) -> None:
-    # 本地模块/包：顶层 from-import 的名字也属于本模块接口（package __init__
-    # 的再导出；导出名为绑定名，源成员名单独解析）。
+    # Package __init__ top-level from-imports are re-exported under their binding name.
     if pymod_source_rel(mod) != "":
         return
     i: int = 0
@@ -1082,8 +1047,7 @@ def pymod_gen_elem_ty(imports_ctx: PyImportContext, st: Node, mod: str) -> str:
 
 
 def pymod_is_cm_decorated(imports_ctx: PyImportContext, stmts: list[Node], fn: Node) -> int:
-    # @contextmanager（来自本模块 from contextlib import contextmanager /
-    # import contextlib）：导出的名字是 (*args: unknown) -> _GeneratorContextManager。
+    # @contextmanager exports (*args: unknown) -> _GeneratorContextManager.
     ds: list[Node] = grp_all(fn, "decorator:")
     if len(ds) != 1:
         return 0

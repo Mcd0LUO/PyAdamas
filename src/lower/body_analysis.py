@@ -1,8 +1,4 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_body_analysis.py —— 函数体语义分析、闭包布局和类型查询
-# 顺序契约：由 tools/selfhost_manifest.py 的 lower 组登记。
-# 独立定义，种子编译时与同组声明一起投影。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 # A plan is semantic data, not an IR function. No register or slot numbers
 # are allocated here. Capture entries acquire physical slots only on emission.
 class BodyPlan:
@@ -166,7 +162,7 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
         return IR_STR
     if op == "+" and ((lt == IR_STR and rt == IR_STR) or (lt == "bytes" and rt == "bytes")):
         return lt
-    # 字符串格式化保持左侧类型，除非右侧值域仍不确定。
+    # String formatting keeps the left type unless the right value domain is still unknown.
     if op == "%" and (lt == IR_STR or lt == "bytes"):
         if rt == "unknown" or rt == IR_NONE or rt == "":
             return "unknown"
@@ -176,13 +172,13 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
     nbp: str = natcls_binop_ret(op, lt, rt)
     if nbp != "":
         return nbp
-    lts: str = ty_opt_strip(lt)  # B02：Optional 按内层类型分派
+    lts: str = ty_opt_strip(lt)  # Optional dispatches by inner type
     rts: str = ty_opt_strip(rt)
     sq: str = binop_seq_ty(imports_ctx, op, lts, rts)
     if sq != "":
         return sq
     if ty_is_set_ty(lts) and ty_is_set_ty(rts):
-        # 二元集合运算涉及浮点时，统一提升后再做哈希运算。
+        # Set binary ops involving floats promote first, then hash.
         if op == "|" or op == "&" or op == "-" or op == "^":
             return set_pair_type(imports_ctx, lts, rts)
     if complex_pair(lts, rts) and (op == "+" or op == "-" or op == "*" or op == "/"):
@@ -195,7 +191,7 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
         return arith_ty(lts, rts, op)
     if is_num_ty(lts) == 0 or is_num_ty(rts) == 0:
         if lts == "unknown" or rts == "unknown":
-            # 数值域不明；大整数位运算的实际可用性由 gen_binop 校验。
+            # Numeric domain unknown; gen_binop validates big-int bitwise availability.
             if (op == "+" or op == "-" or op == "*" or op == "/" or
                     op == "//" or op == "%" or any_big_binary_code(op) >= 0):
                 return "unknown"
@@ -203,7 +199,7 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
         dr: str = dunder_binop_ret(imports_ctx, op, lts, rts)
         if dr != "":
             return dr
-        # datetime/timedelta 算术结果类型。
+        # datetime/timedelta arithmetic result type.
         dar: str = natcls_dt_arith_ret(op, lts, rts)
         if dar != "":
             return dar
@@ -211,8 +207,8 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
     if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
         if is_fp_ty_l(lts) or is_fp_ty_l(rts):
             unsup("bitwise op on float")
-        # 位运算走整数提升：
-        # & | ^ 取提升后的宽度类型；<< >> 结果跟随左操作数类型（C 口径）。
+        # Bitwise ops use integer promotion: & | ^ take the promoted width type;
+        # << >> follow the left operand type (C rule).
         return arith_ty(lt, rt, op)
-    # bool 是 int 的子类型：bin.add 直接吃 bool vreg。
+    # bool is a subtype of int: bin.add accepts bool vregs directly.
     return arith_ty(lts, rts, op)

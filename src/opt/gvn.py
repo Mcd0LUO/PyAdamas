@@ -409,6 +409,11 @@ def gvn_function(m: IRModule, fi: int) -> list[int]:
 
 
 def opt_pass_gvn(m: IRModule) -> list[int]:
+    """Run global value numbering over pure expressions and safe loads in ``m``.
+
+    Uses module call-effect summaries; mutates ``m`` in place and updates
+    ``m.stats.gvn``. Returns ``[reused_exprs, reused_loads, changed_funcs]``.
+    """
     reused_exprs: int = 0
     reused_loads: int = 0
     changed_funcs: int = 0

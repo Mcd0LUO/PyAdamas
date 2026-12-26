@@ -1,5 +1,5 @@
-"""urllib 包（pyadamas 子集，stdlib2）。
+"""urllib package for pyadamas (subset).
 
-子模块：urllib.request（libcurl 原生 HTTP 客户端）、urllib.error、
-urllib.parse（纯 PyAdamas 的 URL 拆分/拼接/百分号编码，stdlib3 交付）。
+Submodules: urllib.request (HTTP client backed by native libcurl), urllib.error
+and urllib.parse (pure pyadamas URL splitting, joining and percent-encoding).
 """

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""用 CPython 3.14 给 tests/run/*_decimal*.py 生成 "# --- expect ---" 块。
+"""Generate "# --- expect ---" blocks for tests/run/*_decimal*.py using CPython 3.14.
 
-pyadamas 的 float 构造口径是「最短 repr 再解析」，所以黄金侧把
-Decimal(float) 换成 _D(repr(float))，其余构造/format 都是真 CPython。
-用法：python3 tools/decexpect.py tests/run/406_decimal_ctor.py [...]
+pyadamas constructs floats as "shortest repr then parse", so the golden side replaces
+Decimal(float) with _D(repr(float)); all other construction/format uses real CPython.
+Usage: python3 tools/decexpect.py tests/run/406_decimal_ctor.py [...]
 """
 import subprocess
 import sys
@@ -28,8 +28,8 @@ def render(path, use_pa=False):
     text = open(path).read()
     body = text.split(MARK)[0].rstrip("\n")
     if use_pa:
-        # 有意拒绝的 delta 用例（'n'、NaN/Infinity）：期望取自本实现，
-        # 逐条在文件头注明哪些与 CPython 不同、为什么。
+        # Intentionally rejected delta cases ('n', NaN/Infinity): expectations come from
+        # this implementation; each file header notes which differ from CPython and why.
         run = subprocess.run(["./build/pyadamas", "run", "--rebuild", "-o",
                               "/tmp/_decexpect", path],
                              capture_output=True, text=True)
@@ -47,7 +47,7 @@ def render(path, use_pa=False):
     if run.stderr:
         print("stderr:", run.stderr[:500])
     out = run.stdout.splitlines()
-    # 每秒都带 "# " 前缀；空行写成 "#"（runner 的 sed -E 's/^# ?//' 还原）
+    # Each line gets a "# " prefix; blank lines become "#" (runner restores via sed -E 's/^# ?//')
     tail = ["# " + l if l else "#" for l in out]
     with open(path, "w") as f:
         f.write(body + "\n\n" + MARK + "\n" + "\n".join(tail) + "\n")

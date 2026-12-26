@@ -1,32 +1,23 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_for_cls.py —— cover1 新增段：for 迭代续接面 + 类下标 + 模块接口前向引用。
-#   * 类 __iter__ 返回 generator（stage0 lower_for_gen）/ list/str/bytes/tuple
-#     （stage0 lower_for_seq 续接）/ unknown（AnyIterList → list[unknown] 循环）；
-#   * unknown 可迭代源（for x in <any>）→ pa_any_iter_list；
-#   * list(<类生成器实例>) 物化（stage0 user_iter_to_list_v / emit_gen_for_each）；
-#   * 类实例下标 → __getitem__ vcall（stage0 dunder_call）；
-#   * 纯 Python 模块接口里前向引用字符串注解（"TarFile"）的名字解析。
-# 顺序契约：lower_stmt.py → lower_raise.py → lower_stmt2.py → lower_for_cls.py → lower_with.py（禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def for_seq_elem_ty(imports_ctx: PyImportContext, ity: str, kind: int) -> str:
-    # lower_for_seq 的元素类型判定（在序列求值之前；失败即 fail-closed，
-    # 不发射 IR）。kind：0 list/AnyIterList，1 str，2 bytes（先物化），3 tuple。
-    # T-COV B05：container_elem_ty2 增补原生类元素（list[pathlib.Path]）。
+    # Element type of lower_for_seq (computed before evaluating the sequence;
+    # failure fails closed with no IR emitted). kind: 0 list/AnyIterList, 1 str,
+    # 2 bytes (materialized first), 3 tuple, 4 deque. container_elem_ty2 also covers
+    # native class elements (list[pathlib.Path]).
     ety: str = container_elem_ty2(imports_ctx, ity)
     if kind == 0 and ety == "":
-        # covunk：list[unknown]（空 list 的洞未细化）可迭代，元素类型 unknown
-        # （lower_for_seq 的 list 分支：index.get ; unknown）。
+        # list[unknown] (empty list hole not refined) is iterable with unknown
+        # element type (lower_for_seq list branch: index.get ; unknown).
         if ty_is_list_ty(ity) == 1 and imports_ctx.semantic.types.list_element(ity) == "unknown":
             return "unknown"
     if kind == 1:
         return IR_STR
     if kind == 4:
-        return IR_INT  # B04：deque 物化成 list[int] 后迭代
+        return IR_INT  # deque materializes to list[int] then iterates
     if kind == 3:
-        # T-COV B05：tuple[T, ...] 变长形态按 T 迭代（helper 见 lower_io.py）。
+        # tuple[T, ...] variadic form iterates T (helper in lower_io.py).
         ety = tuple_iter_elem_ty(imports_ctx, ity)
         if ety == "":
             unsup("for iterable type " + ity)
@@ -34,8 +25,8 @@ def for_seq_elem_ty(imports_ctx: PyImportContext, ity: str, kind: int) -> str:
 
 
 def builtin_list_seq(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
-    # builtin_seq 的 list(range)/list(deque)：先物化成 list；range 再
-    # pa_list_copy 一份（copy 是 fresh，直接返回），deque 的 to_list 已是新 list。
+    # builtin list(range)/list(deque): materialize to a list first; range is copied
+    # via pa_list_copy (fresh, returned directly), deque's to_list is already a new list.
     v: int = gen_expr(m, f, env, an)
     if ty == "collections.deque":
         rv0: int = e_call_rt(m, f, "pa_deque_to_list", "list[int]", [v])
@@ -75,13 +66,13 @@ def gen_sequence_body(m: IrMod, f: IrFn, env: Env, body: list[Node]) -> None:
 
 def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
                      ity: str, kind: int, ety: str) -> None:
-    # lower_for_seq 在序列已求值（且已持有循环期引用）之后的公共后缀。
-    # 直接可迭代源与「类 __iter__ 返回容器/AnyIterList」两条路径共用：后者
-    # 的 __iter__ 返回值由 dunder_call 的 def_heap 进临时栈（fresh），不再补
-    # 所有权。
+    # Common suffix of lower_for_seq after the sequence is evaluated (and holds its
+    # loop-time ref). Shared by directly iterable sources and "class __iter__ returns
+    # container/AnyIterList"; the latter's __iter__ result is pushed to the temp stack
+    # as fresh by dunder_call, no extra ownership needed.
     it_ty: str = ity
     if kind == 2 or kind == 4:
-        # bytes/deque 物化成 list[int] 后按普通 list 迭代（元素类型 int）。
+        # bytes/deque materialize to list[int] and iterate as a normal list (element type int).
         sym_x: str = "pa_bytes_to_list"
         if kind == 4:
             sym_x = "pa_deque_to_list"
@@ -91,12 +82,12 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         ety = IR_INT
         kind = 0
         it_ty = "list[int]"
-    nv: int = e_len(m, f, it)  # 死 vreg（list）；str 的 cond 拿它当上界
+    nv: int = e_len(m, f, it)  # dead vreg (list); the str cond uses it as the bound
     seq_slot: int = -1
     n_slot: int = -1
     if f.is_coro == 1:
-        # 生成器里 vreg 不跨 yield 存活：序列与长度必须落帧槽，每次重新读
-        # （lower_for_seq 的 is_generator 分支）。
+        # In generators vregs do not live across yield: sequence and length must go in
+        # frame slots and be reloaded each time (is_generator branch of lower_for_seq).
         seq_slot = fn_slot_new(f, it_ty)
         store_tmp_slot(m, f, seq_slot, it, it_ty)
         n_slot = fn_slot_new(f, IR_INT)
@@ -105,8 +96,8 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     e_store_slot(m, f, ctr, e_const_int(m, f, 0))
     cp: int = -1
     if kind == 1:
-        # new_str_cursor：两个 int 临时槽（码点游标/字节偏移），先发两条
-        # dead slot.addr 再存 -1/0；取过地址的槽不参与寄存器提升（SlotAddr）。
+        # new_str_cursor: two int temp slots (codepoint cursor / byte offset); emit two
+        # dead slot.addr then store -1/0; address-taken slots skip register promotion (SlotAddr).
         cp = fn_slot_new(f, IR_INT)
         coff: int = fn_slot_new(f, IR_INT)
         e_slot_addr(m, f, cp)
@@ -146,8 +137,8 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     if seq_slot >= 0:
         sv = e_load_slot(m, f, seq_slot, it_ty)
     ev: int = -1
-    # -O2 unchecked 标记点（opt_level>=1），
-    # 先记下待改写的 index.get 位置，循环体降级完再决定（判据见下方）。
+    # -O2 unchecked marker (opt_level>=1): record the index.get position to rewrite
+    # after the loop body is lowered (criterion below).
     load_blk: int = -1
     load_pos: int = 0
     if (kind == 0 or kind == 3) and m.options.level >= 1 and f.is_coro == 0:
@@ -160,11 +151,12 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     else:
         curp: int = e_slot_addr(m, f, cp)
         ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [sv, iv, curp])
-        # str_char_at：def + push_temp（**不进 fresh_vregs**）→ 写槽走 retain。
+        # str_char_at: def + push_temp (not in fresh_vregs) -> slot store retains.
         rc_temp_push_borrowed(m, f, ev)
     gen_assign_to(m, f, env, tg, ev, ety)
-    # 循环体里循环变量的静态类型 = 本轮迭代的元素类型（typecheck 的
-    # 流敏感窄化；同一变量在多个分支迭代不同容器时，属性偏移必须按当前容器）。
+    # Static type of the loop var in the body = current iteration element type
+    # (flow-sensitive narrowing; when the same var iterates different containers in
+    # branches, field offsets must follow the current container).
     for_target_set_env(m, f, env, tg, ety, 0)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
@@ -174,10 +166,11 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     f.loops_cont.pop()
     f.loops_ck.pop()
     if load_blk >= 0 and m.options.level >= 1:
-        # 装载前只有「索引槽读 + 空 rc_cleanup」（i < len 刚
-        # 被条件证明、容器还没机会被改）时把 index.get 改 unchecked。另有
-        # side_effect_seq_ 分支；本子集语料全部命中 body_load_first（42 例实测），
-        # 未移植计数器则保守不标（少标 = 退化为 -O0 形态，不会错值）。
+        # If before the load there is only "index slot read + empty rc_cleanup" (i < len
+        # just proven by the condition, container cannot have changed), rewrite
+        # index.get to unchecked. There is also a side_effect_seq_ branch; this subset
+        # only matches body_load_first, otherwise conservatively unmarked (unmarked
+        # degrades to -O0 shape, never wrong values).
         pre: list[Rec] = f.blocks[load_blk].insts
         body_load_first: bool = True
         kp: int = 0
@@ -196,12 +189,12 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     if not fn_term(f):
         e_jump(m, f, incr)
     if kind == 0:
-        # 循环体可能有副作用（改列表长度）→ 条件里的 len 每轮重读：
-        # patch_cond_reload_len 在 body 之后分配 len_now vreg（行号 0），
-        # 插到 cond 的 cmp 之前并替换 cmp 的右操作数。
+        # Loop body may have side effects (change list length) -> len in the condition
+        # is reloaded each round: patch_cond_reload_len allocates a len_now vreg after
+        # the body (line 0), inserts it before cond's cmp and replaces cmp's right operand.
         sv2: int = -1
         if seq_slot >= 0:
-            # 生成器：seq 从帧槽取回（patch_cond_reload_len 的 seq_slot 分支）。
+            # Generator: reload seq from the frame slot (seq_slot branch of patch_cond_reload_len).
             sv2 = fn_alloc(f)
         ln_now: int = fn_alloc(f)
         if sv2 >= 0:
@@ -216,8 +209,8 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         r_ln.typ = IR_INT
         r_ln.line = 0
         if sv2 >= 0:
-            # patch_cond_reload_len：pre = [load.slot seq, len] 一起插到
-            # cond 的 cmp 之前（顺序固定；vreg 编号已是 seq_cond → len_now）。
+            # patch_cond_reload_len: pre = [load.slot seq, len] inserted together before
+            # cond's cmp (fixed order; vreg numbering is already seq_cond -> len_now).
             pos_ins: int = len(f.blocks[cond].insts) - 2
             f.blocks[cond].insts.insert(pos_ins, r_ln)
             f.blocks[cond].insts.insert(pos_ins, r_ld)
@@ -244,25 +237,25 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
 
 
 def gen_for_any_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node) -> None:
-    # lower_for_seq 的 unknown 分支：运行期按种类物化成 list[unknown]
-    # （pa_any_iter_list）后走普通 index 循环；元素域 unknown。
+    # Unknown branch of lower_for_seq: materialize by runtime kind into list[unknown]
+    # (pa_any_iter_list) then run the normal index loop; element domain unknown.
     m.cur_line = n.line
     seq: int = gen_expr(m, f, env, grp(n, "iter:")[0])
     xs: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [seq])
-    # call_runtime(AnyIterList) 返回新堆 → push_temp（不登记 fresh）。
+    # call_runtime(AnyIterList) returns a new heap object -> push_temp (not fresh).
     rc_temp_push_borrowed(m, f, xs)
     gen_for_seq_iter(m, f, env, n, tg, xs, "list[unknown]", 0, "unknown")
 
 
 def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
                 seq_ty: str) -> None:
-    # Lowerer::lower_for_gen 的逐句复刻（生成器流式迭代，pa_gen_next_opt）。
+    # Per-statement port of lower_for_gen (streaming generator iteration via pa_gen_next_opt).
     et: str = generator_elem_ty(seq_ty)
     if et == "":
         et = "unknown"
     seq_slot: int = -1
     if f.is_coro == 1:
-        # 生成器里 vreg 不跨 yield：序列落帧槽，每次重新读。
+        # In generators vregs do not live across yield: sequence goes in a frame slot and is reloaded each time.
         seq_slot = fn_slot_new(f, seq_ty)
         store_tmp_slot(m, f, seq_slot, seq, seq_ty)
     ok_slot: int = fn_slot_new(f, IR_INT)
@@ -277,19 +270,19 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
     loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
-    # 先清上一轮（本轮的 ev 还没产生，清在这里才不会误释放）。
+    # Clean the previous round first (this round's ev is not produced yet, so cleaning here does not free it wrongly).
     coro_loop_clean(m, f, loop_mark)
     okp: int = e_slot_addr(m, f, ok_slot)
     sq: int = seq
     if seq_slot >= 0:
         sq = e_load_slot(m, f, seq_slot, seq_ty)
     ev: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown", [sq, okp])
-    # lower_for_gen 的 retype：机器字返回补静态类型（mov），后面
-    # store/retain 才能按元素静态类型走堆口径（et=unknown 时不发）。
+    # retype from lower_for_gen: machine-word returns get a static type (mov) so later
+    # store/retain follow the element heap kind (skipped when et=unknown).
     if et != "unknown":
         ev = e_mov(m, f, ev, et)
-    # 生成器 next：机器字返回，静态类型只能 unknown；堆元素 push_temp（不进
-    # fresh），unknown 元素走保守 RcTempUnknown。
+    # Generator next: machine-word return, static type can only be unknown; heap
+    # elements push_temp (not fresh), unknown elements use conservative RcTempUnknown.
     if is_heap(m.imports, et) == 1:
         rc_temp_push_borrowed(m, f, ev)
     elif et == "unknown":
@@ -319,9 +312,10 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
 
 def gen_for_iter_cont(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
                       it_ty: str) -> None:
-    # lower_for_seq 在调用 __iter__ 之后的续接分支：按返回类型继续
-    # （Generator → 生成器循环；Unknown → AnyIterList；内建容器 → 序列循环；
-    # 含 __next__ 的类由 gen_for_iter_class 处理，已在上游分流）。
+    # Continuation branch of lower_for_seq after calling __iter__: dispatch on the
+    # return type (Generator -> generator loop; Unknown -> AnyIterList; builtin
+    # container -> sequence loop; classes with __next__ are handled upstream by
+    # gen_for_iter_class).
     m.cur_line = n.line
     if generator_elem_ty(it_ty) != "":
         gen_for_gen(m, f, env, n, tg, it, it_ty)
@@ -333,7 +327,7 @@ def gen_for_iter_cont(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         return
     if ty_is_list_ty(it_ty) == 1:
         if container_elem_ty(m.imports, it_ty) == "":
-            # covunk：__iter__ 返回 list[unknown] 时循环变量 unknown（同直接源口径）。
+            # __iter__ returning list[unknown]: loop var is unknown (same as direct source).
             if m.semantic.types.list_element(it_ty) != "unknown":
                 unsup("for element type " + it_ty)
         gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 0, for_seq_elem_ty(m.imports, it_ty, 0))
@@ -348,13 +342,13 @@ def gen_for_iter_cont(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 3,
                          for_seq_elem_ty(m.imports, it_ty, 3))
         return
-    # dict/set 等其余返回类型：需要 dict 版本槽/迭代期改大小检查，本段未建模。
+    # dict/set and other return types need dict version slots / iteration size-change checks, not modeled here.
     unsup("cannot iterate over " + it_ty + " (__iter__ result not modeled)")
 
 
 def push_call_ret(m: IrMod, f: IrFn, v: int, ty: str) -> None:
-    # def_heap：用户调用返回的确定堆值进临时栈并登记 fresh；unknown
-    # 走保守 RcTempUnknown（不进 fresh）。
+    # def_heap: definite heap values returned by user calls go to the temp stack and
+    # are marked fresh; unknown uses conservative RcTempUnknown (not fresh).
     if ty == "unknown":
         rc_temp_push_unknown(m, f, v)
         return
@@ -363,7 +357,7 @@ def push_call_ret(m: IrMod, f: IrFn, v: int, ty: str) -> None:
 
 
 def heap_kind_const(imports_ctx: PyImportContext, t: str) -> int:
-    # own_kind / heap_arg：0 非堆 / 1 堆 / 2 unknown / 4 float。
+    # own_kind / heap_arg: 0 non-heap / 1 heap / 2 unknown / 4 float.
     if t in ("unknown", ""):
         return 2
     if t == IR_FLOAT:
@@ -374,8 +368,8 @@ def heap_kind_const(imports_ctx: PyImportContext, t: str) -> int:
 
 
 def store_gen_slot(m: IrMod, f: IrFn, slot: int, v: int, ty: str) -> None:
-    # store_slot（临时槽）：fresh 堆值 take，否则 retain；覆盖前释放
-    # 旧值（堆槽 rc_dec / unknown 槽 rc_dec_unknown）。
+    # store_slot (temp slot): fresh heap value is taken, otherwise retained; release
+    # the old value before overwrite (heap slot rc_dec / unknown slot rc_dec_unknown).
     if is_heap(m.imports, ty) == 1:
         if fresh_take(f, v) == 1:
             rc_temp_take(m, f, v)
@@ -404,8 +398,8 @@ def store_gen_slot(m: IrMod, f: IrFn, slot: int, v: int, ty: str) -> None:
 
 
 def user_iter_list_ty(imports_ctx: PyImportContext, ity: str) -> str:
-    # list(类实例) 的静态结果类型：user_iter_to_list 只对「__iter__ 返回
-    # 生成器」的类物化 → list[Y]。其余返回空串（调用点 fail-closed）。
+    # Static result type of list(class instance): user_iter_to_list only materializes
+    # classes whose __iter__ returns a generator -> list[Y]. Otherwise "" (caller fails closed).
     if ty_is_cls(imports_ctx, ity) or pymodcls_is_ty(imports_ctx, ity):
         if not iter_m_total(imports_ctx, ity, "__iter__", 0):
             return ""
@@ -417,16 +411,16 @@ def user_iter_list_ty(imports_ctx: PyImportContext, ity: str) -> str:
 
 
 def user_iter_to_list(m: IrMod, f: IrFn, env: Env, arg: Node, ct: str) -> int:
-    # user_iter_to_list_v + emit_gen_for_each 的
-    # 逐句复刻：调 __iter__ 拿生成器，逐个 pa_gen_next_opt 收进新列表。
+    # Per-statement port of user_iter_to_list_v + emit_gen_for_each: call __iter__ to
+    # get the generator, collect via pa_gen_next_opt into a new list.
     it_ty: str = iter_m_ret(m.imports, ct, "__iter__")
     obj: int = gen_expr(m, f, env, arg)
     return user_iter_to_list_v(m, f, obj, ct)
 
 
 def user_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str) -> int:
-    # user_iter_to_list_v 的逐句复刻（调用点已持有对象值时用这条；
-    # 避免重复求值实参）。
+    # Per-statement port of user_iter_to_list_v (used when the call site already holds
+    # the object value; avoids re-evaluating the arg).
     it_ty: str = iter_m_ret(m.imports, ct, "__iter__")
     it: int = e_vcall(m, f, iter_m_slot(m.imports, ct, "__iter__"), it_ty, [obj])
     push_call_ret(m, f, it, it_ty)
@@ -452,14 +446,14 @@ def user_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str) -> int:
     ev: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown",
                         [e_load_slot(m, f, g_slot, it_ty), okp])
     if et != "unknown":
-        # retype：机器字返回补静态类型（mov），store_slot 才能按堆 retain。
+        # retype: machine-word return gets a static type (mov) so store_slot retains as heap.
         ev = e_mov(m, f, ev, et)
     okv: int = e_load_slot(m, f, ok_slot, IR_INT)
     e_branch(m, f, okv, body, end)
     fn_switch(f, body)
     ev_slot: int = fn_slot_new(f, et)
     store_gen_slot(m, f, ev_slot, ev, et)
-    # 元素引用转进槽里，下一轮覆盖时自动释放；body 借槽里的值。
+    # Element ref moved into the slot, auto-released when overwritten next round; body borrows the slot value.
     if is_heap(m.imports, et) == 1:
         rc_dec(m, f, ev)
     elif et == "unknown":
@@ -477,9 +471,9 @@ def user_iter_to_list_v(m: IrMod, f: IrFn, obj: int, ct: str) -> int:
 
 
 def gen_class_getitem(m: IrMod, f: IrFn, env: Env, n: Node, bt: str) -> int:
-    # 静态类型是可下标类（用户类/模块类）时按
-    # dunder __getitem__ 分发（vcall，返回 def_heap + 实参 coerce 到形参类型）。
-    # 自有方法优先；继承来的 __getitem__ 走 lk_* 展开表回退。
+    # When the static type is a subscriptable class (user/module class), dispatch via
+    # dunder __getitem__ (vcall, def_heap return + arg coerced to param type).
+    # Own method first; inherited __getitem__ falls back to the lk_* table.
     if not iter_m_total(m.imports, bt, "__getitem__", 1):
         lci: int = cls_find(m.imports, bt)
         if lci >= 0 and lk_dunder_total(m.imports.registry.items[lci], "__getitem__", 1):
@@ -519,8 +513,9 @@ def gen_class_getitem(m: IrMod, f: IrFn, env: Env, n: Node, bt: str) -> int:
 
 
 def pymod_ann_const(imports_ctx: PyImportContext, h: str, mod: str) -> str:
-    # 纯 Python 模块接口里的**前向引用字符串注解**（"TarFile" / "Price"）
-    # 名字解析：typecheck 把字符串注解当名字解析（类/别名/内建名）。
+    # Name resolution for forward-reference string annotations ("TarFile" / "Price")
+    # in pure-Python module interfaces: typecheck resolves string annotations as names
+    # (class/alias/builtin).
     inner: str = const_inner(h)
     if len(inner) < 2:
         return "unknown"
@@ -565,9 +560,9 @@ def pymod_ann_const(imports_ctx: PyImportContext, h: str, mod: str) -> str:
 
 
 def sorted_kind_ty(imports_ctx: PyImportContext, ty: str) -> int:
-    # covunk：backend sorted 调用的元素 kind（pa_sorted_list 第 2 实参）。
-    # 实测：int/bool=0、float=1、str=2、类/unknown/bytes/dict=3、
-    # big/tuple/list=4、u64=5；非 list 类型/未建模元素返回 -1（调用方 fail-closed）。
+    # Element kind of a backend sorted call (2nd arg of pa_sorted_list):
+    # int/bool=0, float=1, str=2, class/unknown/bytes/dict=3, big/tuple/list=4, u64=5;
+    # -1 for non-list / unmodeled elements (caller fails closed).
     if ty_is_list_ty(ty) == 0:
         return -1
     et: str = imports_ctx.semantic.types.list_element(ty)
@@ -599,9 +594,9 @@ def e_call_value(m: IrMod, f: IrFn, callee: int, ty: str, args: list[int]) -> in
 
 
 def sorted_key_text(scope_ctx: PyImportContext, ty: str) -> str:
-    # covunk / B13：pa_sorted_list 第 3 实参 = 元素类型的运行期比较描述串。
-    # sort_desc 口径：只有元素 sort_kind==4（big/tuple/list）才有描述串，
-    # 标量/类/unknown（kind 0/1/2/3/5/6）一律 ""。
+    # 3rd arg of pa_sorted_list = runtime compare descriptor string for the element
+    # type. sort_desc rule: only sort_kind==4 (big/tuple/list) has a descriptor;
+    # scalars/classes/unknown (kind 0/1/2/3/5/6) are "".
     et: str = scope_ctx.semantic.types.list_element(ty)
     if et == "big":
         return "b"
@@ -614,15 +609,15 @@ def sorted_key_text(scope_ctx: PyImportContext, ty: str) -> str:
 
 
 def ty_sort_desc(scope_ctx: PyImportContext, t: str) -> str:
-    # pa_sorted_list 描述串的单类型编码（append_sort_desc
-    # 逐条移植）：i/f/s 标量、u = u64 无符号、b = big、l+子 = list/变长 tuple、
-    # t+arity+逐位置 = 定长 tuple、x = 机器字（unknown/类/其它）。"" = 预算超限。
+    # Single-type encoding of the pa_sorted_list descriptor: i/f/s scalars,
+    # u = unsigned u64, b = big, l+sub = list/variadic tuple, t+arity+per-position =
+    # fixed tuple, x = machine word (unknown/class/other). "" = budget exceeded.
     return ty_sort_desc_d(scope_ctx, t, 0)
 
 
 def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # covunk：内建 pow 的静态结果类型：
-    # 任一实参 big → big；2 参含 float → float；其余 int。
+    # Static result type of builtin pow: any big arg -> big; 2 args with float ->
+    # float; else int.
     pw0: list[Node] = maybe_grp(n, "args:")
     if len(pw0) != 2 and len(pw0) != 3:
         unsup("pow argument count")
@@ -642,10 +637,10 @@ def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
         return IR_FLOAT
     return IR_INT
 
-# ── for 迭代源分派余项（enumerate/zip 快路径、range 对象、元组目标）──
+# Remaining for-iterable source dispatch (enumerate/zip fast paths, range object, tuple targets).
 def is_countable_ty(ty: str) -> int:
-    # is_countable：序列快路径只认 list/tuple/str/dict/set
-    # （bytes/generator/range/file/deque 走物化路径）。
+    # is_countable: the sequence fast path only accepts list/tuple/str/dict/set
+    # (bytes/generator/range/file/deque materialize).
     if ty_is_list_ty(ty) == 1:
         return 1
     if ty_is_tuple_ty(ty) == 1:
@@ -660,8 +655,8 @@ def is_countable_ty(ty: str) -> int:
 
 
 def count_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
-    # lower_for_enumerate/zip 的 ety：str → str；其余容器取 sub[0]
-    # （list 元素 / tuple 同构元素或动态值 / dict 键 / set 元素）。
+    # ety for lower_for_enumerate/zip: str -> str; other containers take sub[0]
+    # (list element / tuple homogeneous or dynamic / dict key / set element).
     if ty == IR_STR:
         return IR_STR
     if ty_is_list_ty(ty) == 1:
@@ -679,8 +674,8 @@ def count_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
 
 
 def pair_target_ok(tg: Node) -> bool:
-    # can_destructure(t, 2) || 目标是单个名字（bind_iter_pair 把两个值
-    # 构成元组再赋值）。
+    # can_destructure(t, 2) || target is a single name (bind_iter_pair builds a tuple
+    # of the two values then assigns).
     if is_name_expr(tg):
         return True
     if tg.kind == "SEQ" and tg.head == "Tuple" and len(tg.kids) == 2:
@@ -695,7 +690,7 @@ def pair_target_ok(tg: Node) -> bool:
 
 
 def call_no_keywords(n: Node) -> bool:
-    # 快路径要求 c.keywords.empty()。
+    # Fast path requires no keyword args.
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -706,7 +701,7 @@ def call_no_keywords(n: Node) -> bool:
 
 
 def countable_call_src(m: IrMod, env: Env, n: Node) -> int:
-    # 快路径源检查：单个实参且静态类型是可数内建容器。
+    # Fast-path source check: single arg whose static type is a countable builtin container.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         return 0
@@ -714,8 +709,8 @@ def countable_call_src(m: IrMod, env: Env, n: Node) -> int:
 
 
 def pair_tuple_kind(imports_ctx: PyImportContext, aty: str, bty: str) -> int:
-    # list_kind(tuple[a, b])：one(x)=unknown→3/heap→1/其余 0；两元素
-    # 同类 → 该类；不同类 → 2。build_seq_vregs 再把 3 归并成 2。
+    # list_kind(tuple[a, b]): one(x)=unknown->3/heap->1/else 0; same kind -> that
+    # kind; different -> 2. build_seq_vregs merges 3 into 2.
     k1: int = 3
     if aty not in ("unknown", ""):
         if is_heap(imports_ctx, aty):
@@ -734,8 +729,8 @@ def pair_tuple_kind(imports_ctx: PyImportContext, aty: str, bty: str) -> int:
 
 
 def retain_pair_elem(m: IrMod, f: IrFn, v: int, ty: str) -> None:
-    # retain_elem(v, kind!=0)：按值自身静态类型 retain（堆 rc_inc、
-    # unknown rc_inc_unknown、标量不插桩）。
+    # retain_elem(v, kind!=0): retain by the value's static type (heap rc_inc,
+    # unknown rc_inc_unknown, scalar no instrumentation).
     if is_heap(m.imports, ty):
         rc_inc(m, f, v)
         return
@@ -745,8 +740,8 @@ def retain_pair_elem(m: IrMod, f: IrFn, v: int, ty: str) -> None:
 
 def bind_iter_pair(m: IrMod, f: IrFn, env: Env, tg: Node, a: int, aty: str,
                    b: int, bty: str) -> None:
-    # bind_iter_pair：单名目标把两个值构成元组再赋值；
-    # 二元名字目标直接逐个赋值（不建元组）。
+    # bind_iter_pair: a single-name target builds a tuple of the two values then
+    # assigns; a two-name target assigns each directly (no tuple).
     if is_name_expr(tg):
         tt: str = "tuple[" + aty + ", " + bty + "]"
         kind: int = pair_tuple_kind(m.imports, aty, bty)
@@ -779,8 +774,8 @@ def bind_iter_pair(m: IrMod, f: IrFn, env: Env, tg: Node, a: int, aty: str,
 
 def gen_for_enumerate(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                       call_n: Node) -> None:
-    # Lowerer::lower_for_enumerate 的逐句复刻：直接计数
-    # 循环，不物化 [下标, 值] 元组表；dict/set 源带长度+版本双守卫。
+    # Per-statement port of lower_for_enumerate: direct counted loop without
+    # materializing [index, value] tuples; dict/set sources get length+version guards.
     if f.is_coro == 1:
         unsup("enumerate loop inside suspendable function")
     args: list[Node] = maybe_grp(call_n, "args:")
@@ -890,8 +885,8 @@ def gen_for_enumerate(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 def zip_guard(m: IrMod, f: IrFn, sty: str, val: int, entry_slot: int,
               ver_slot: int) -> None:
-    # lower_for_zip 的嵌套 guard：先比长度（changed size），dict 再比
-    # 版本（keys changed）；同一 guard 的块名在两个源上会重复出现（同）。
+    # Nested guard of lower_for_zip: compare length first (changed size), then version
+    # for dict (keys changed); block names repeat on both sources.
     changed: int = fn_new_block(f, "for.zip.changed")
     after_size: int = fn_new_block(f, "for.zip.after_size")
     cur: int = e_len(m, f, val)
@@ -918,8 +913,8 @@ def zip_guard(m: IrMod, f: IrFn, sty: str, val: int, entry_slot: int,
 
 def gen_for_zip(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                 call_n: Node) -> None:
-    # Lowerer::lower_for_zip 的逐句复刻：双游标 + min(len) 上界；
-    # dict/set 源带「先 a 后 b」的迭代守卫（a 已耗尽时不碰 b）。
+    # Per-statement port of lower_for_zip: two cursors + min(len) bound; dict/set
+    # sources get "a then b" iteration guards (b untouched when a is exhausted).
     if f.is_coro == 1:
         unsup("zip loop inside suspendable function")
     args: list[Node] = maybe_grp(call_n, "args:")
@@ -1067,8 +1062,9 @@ def gen_for_zip(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 def gen_for_range_dyn(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                       start: int, stop: int, step: int) -> None:
-    # lower_for_range_core(dyn_step=true)：方向在运行期定（循环里多一个
-    # 分支）；步长 0 是 ValueError（range() 求值时抛）。协程帧里上界/步长落槽。
+    # lower_for_range_core(dyn_step=true): direction decided at runtime (one extra
+    # branch in the loop); step 0 raises ValueError at range() evaluation. Upper
+    # bound/step go in slots in coroutine frames.
     ctr: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, ctr, start)
     stop_slot: int = coro_stop_slot(m, f, stop)
@@ -1150,7 +1146,7 @@ def gen_for_range_dyn(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 def gen_for_range_obj(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                       iter_n: Node) -> None:
-    # lower_for_range_obj：边界从 range 对象里读，逐个产出，不物化。
+    # lower_for_range_obj: read bounds from the range object and yield one by one without materializing.
     if not is_name_expr(tg):
         unsup("for-loop variable must be a name for range()")
     m.cur_line = n.line
@@ -1163,8 +1159,8 @@ def gen_for_range_obj(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 
 def for_pair_fast(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                   iter_n: Node) -> bool:
-    # for 源的 enumerate/zip 快路径分派（lower_for_seq 的
-    # 前两条特例）。返回 1 = 已降级。
+    # enumerate/zip fast-path dispatch for a for source (the first two special cases
+    # of lower_for_seq). Returns 1 = lowered.
     if iter_n.kind != "CALL":
         return False
     if not pair_target_ok(tg):

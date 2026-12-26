@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""check_assert.py —— check.sh 的断言集合。
+"""check_assert.py -- assertion set for check.sh.
 
-把 FINDINGS.md 里断言的关键字节/字段硬编码在这里，重新编译解码后逐项比对。
-所有期望值都来自本仓库 gen.sh 的实际输出（g++ 14.2.0 / binutils 2.44）。
-任何一项不符：打印 [FAIL] 并以非零退出。
+Hard-codes the key bytes/fields asserted in FINDINGS.md; after recompiling and
+decoding, compares them item by item. All expected values come from this repo's
+gen.sh output (g++ 14.2.0 / binutils 2.44). Any mismatch: prints [FAIL] and exits
+non-zero.
 """
 
 import json
@@ -28,7 +29,7 @@ def eq(got, want, msg):
 
 
 def dec(name):
-    """解码 out/<name>.o，返回 JSON。"""
+    """Decode out/<name>.o and return JSON."""
     obj = os.path.join(OUT, name + ".o")
     out = subprocess.check_output([PY, "decode_eh_lsda.py", obj, "--json"])
     return json.loads(out)
@@ -66,7 +67,7 @@ def cs_tuple(d):
 
 def main():
     # =====================================================================
-    # 1. gcc 参考用例：.eh_frame 里的三个编码字节
+    # 1. gcc reference cases: three encoding bytes in .eh_frame
     # =====================================================================
     print("## gcc 参考用例 .eh_frame 编码（CIE augmentation data = 9b 00 00 00 00 1b 1b）")
     for name in ("probe_catch_int", "probe_catch_all", "probe_cleanup"):
@@ -103,7 +104,7 @@ def main():
            name + " call-site 表长度字节数")
 
     # =====================================================================
-    # 2. 三个用例的 LSDA 完整字节 + 内部结构（逐项硬编码）
+    # 2. Full LSDA bytes + internal structure of the three cases (hard-coded per item)
     # =====================================================================
     print()
     print("## LSDA 完整字节与内部结构")
@@ -178,7 +179,7 @@ def main():
     ], "cleanup-only call-site 表（action=0 = 只有 cleanup）")
 
     # =====================================================================
-    # 3. 手写 mini 汇编：声明字节真的落盘，且与 gcc 产物逐字节一致
+    # 3. Hand-written mini assembly: declared bytes really land on disk and match gcc output byte-for-byte
     # =====================================================================
     print()
     print("## 手写 mini.S（0x9b 间接 personality）与 gcc 逐字节比较")
@@ -210,7 +211,7 @@ def main():
           "手写 .eh_frame（CIE+personality 编码+FDE+LSDA 指针）与 gcc 逐字节完全一致")
 
     # =====================================================================
-    # 4. 省掉 DW.ref：0x1b 直接 pcrel 指向 personality 的三种落点
+    # 4. Omitting DW.ref: 0x1b direct pcrel to personality in three landing spots
     # =====================================================================
     print()
     print("## 0x1b 直接 personality：本地符号 / 同可执行文件其它 TU / 共享库符号")
@@ -241,7 +242,7 @@ def main():
        "mini_direct_ext 该符号未定义（来自 libstdc++.so）")
 
     # =====================================================================
-    # 5. 链接后的重定位效果：catch-all 的 TType 零项保持 0
+    # 5. Post-link relocation effect: catch-all TType zero entry stays 0
     # =====================================================================
     print()
     print("## 链接后字节（重定位应用）")
@@ -265,7 +266,7 @@ def main():
           "catch(int) 在 .exe 里 TType 项是非零 pcrel 偏移")
 
     # =====================================================================
-    # 6. g++ -S 的汇编文本（文档引用的那几行）确实如此
+    # 6. g++ -S assembly text (the lines quoted in the docs) really looks like this
     # =====================================================================
     print()
     print("## g++ -O1 -S 汇编文本（文档引用的指令行）")

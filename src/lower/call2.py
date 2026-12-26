@@ -1,14 +1,10 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_call2.py —— lower_call.py 尾段按原行序切出（covunk 数值/devirt 面接入后超 1200 行硬限；纯文本切片）。
-# 顺序契约：lower_call.py → lower_call2.py → lower_fill.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
-# ── R43-SPLIT-HEADER 结束 ──
+# Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
 def emit_param_prolog(m: IrMod, f: IrFn) -> None:
-    # inc_params：入口按形参序对每个堆形参发 `load.slot + pa_rc_inc`；
-    # 只读形参这一对随后被 finalize_param_borrows 删除（只剩 load 的 vreg
-    # 空洞），被写过的形参保留。两种形态各消耗一个 vreg，编号必须一致。
+    # inc_params: at entry, for each heap param in order emit `load.slot + pa_rc_inc`;
+    # read-only params later have this pair removed by finalize_param_borrows (leaving a
+    # load-only vreg hole), written params keep it. Both forms consume one vreg; numbering must match.
     f.param_slots = f.params
     i: int = 0
     while i < len(f.param_ty):
@@ -19,13 +15,13 @@ def emit_param_prolog(m: IrMod, f: IrFn) -> None:
             else:
                 fn_alloc(f)
         elif ty_union_domain(f.param_ty[i]) == 1:
-            # covinf：unknown 形参归形参槽所有（inc_params 的
-            # unknown 分支）：入口永远 retain（finalize_param_borrows 只删堆形态），
-            # 出口 release_slots 按 owned 发 dec_unknown + 清零。
-            # qdebt：显式联合类型（TyKind::Unknown + 成员表）同属
-            # unknown 域，走同一分支（narrow_walrus_isinstance 等）。
-            # qdebt：load.slot 的 IR 类型取形参自身文本（联合形参
-            # 发射 "A | B"，普通 unknown 形参仍是 "unknown"）。
+            # Unknown params are owned by the param slot (unknown branch of inc_params):
+            # entry always retains (finalize_param_borrows only removes the heap form),
+            # exit release_slots emits dec_unknown + zero by owned.
+            # Explicit union types (TyKind::Unknown + member table) are also in the unknown
+            # domain and take the same branch (narrow_walrus_isinstance etc.).
+            # load.slot IR type uses the param's own text (union params emit "A | B";
+            # plain unknown params stay "unknown").
             lvu: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
             rc_inc_unknown(m, f, lvu)
             f.ownership.acquire(f.params[i])
@@ -33,8 +29,8 @@ def emit_param_prolog(m: IrMod, f: IrFn) -> None:
 
 
 def collect_global_names(stmts: list[Node], out: list[str]) -> None:
-    # 函数体内的 global 声明：这些名字不得在局部提升（typecheck 的
-    # hoist_globals 同口径）。本子集只用于把 global 名字从局部槽集合里排除。
+    # Global declarations in a function body: these names must not be hoisted as locals
+    # (same as typecheck hoist_globals). Used only to exclude global names from local slots.
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -82,9 +78,9 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
 
 
 def gen_range_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # range() 的 -O0 指令序：
-    #   start=const0 → 求值 arg0 → step=const1 → (2+ 参时 start/stop 轮换) →
-    #   3 参时再求值 step；最后 pa_range_new(start, stop, step)（push_temp）。
+    # -O0 instruction order for range():
+    #   start=const0 -> eval arg0 -> step=const1 -> (2+ args rotate start/stop) ->
+    #   eval step for 3 args; finally pa_range_new(start, stop, step) (push_temp).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 3:
         unsup("range() 参数个数")
@@ -149,9 +145,9 @@ def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
 
 
 def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> int:
-    # recv 先求值，key/default 依次 coerce 到
-    # dict 的键/值类型；单参 → pa_dict_get_opt(recv, key)，两参 →
-    # pa_dict_get_or(recv, key, default)。
+    # Evaluate recv first; key/default coerce to the dict key/value types;
+    # one arg -> pa_dict_get_opt(recv, key), two args ->
+    # pa_dict_get_or(recv, key, default).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1 and len(args) != 2:
         unsup("dict.get 参数个数")
@@ -173,8 +169,8 @@ def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> i
 
 
 def bytes_method_ret_ty(attr: str) -> str:
-    # lower_method_bytes 的
-    # 返回类型（bytes 方法在字节层面复用 str 的 StrOp 操作码，只有结果标 bytes）。
+    # Return type for bytes methods (bytes methods reuse str's StrOp opcodes at
+    # the byte level; only the result is typed bytes).
     if attr in ("hex", "decode"):
         return IR_STR
     if (attr == "upper" or attr == "lower" or attr == "capitalize" or
@@ -219,8 +215,8 @@ def bm_arg_int(m: IrMod, f: IrFn, env: Env, args: list[Node], i: int,
 
 def emit_bytes_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
                       a0: int, a1: int, a2: int) -> int:
-    # lower_method_bytes 的 emit lambda：与 emit_str_method 同形，
-    # 只是符号是 pa_bytes_method（实参里缺省位补 const 0）。
+    # Emit helper for bytes methods: same shape as emit_str_method,
+    # but calls pa_bytes_method (missing args filled with const 0).
     opv: int = e_const_int(m, f, op)
     if a0 < 0:
         a0 = e_const_int(m, f, 0)
@@ -236,8 +232,8 @@ def emit_bytes_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
 
 def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                           attr: str) -> int:
-    # bytes 方法面（lower_method_bytes；op 码与 str 的
-    # StrOp 同值）。decode 由 lower_call.py 的既有分支先处理。
+    # Bytes method surface (op codes share str's StrOp values).
+    # decode is handled earlier by the existing branch in call_a.
     args: list[Node] = maybe_grp(n, "args:")
     ret: str = bytes_method_ret_ty(attr)
     if attr == "hex":
@@ -335,8 +331,8 @@ def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 def pymod_box_unknown_float_args(m: IrMod, f: IrFn, params: list[str],
                                  hasv: list[int], atys: list[str],
                                  argv: list[int]) -> None:
-    # bind_args 的最后一转（默认值补全之后）：unknown 形参的 float 实参
-    # 按 unknown 域装箱（CPYFLOAT 盒 + RcTempUnknown，语句水位负责 cleanup）。
+    # Final bind_args pass (after defaults): float args for unknown params
+    # are boxed in the unknown domain (CPYFLOAT box + RcTempUnknown, statement cleanup frees it).
     i: int = 0
     j: int = 0
     while i < len(params):
@@ -349,13 +345,13 @@ def pymod_box_unknown_float_args(m: IrMod, f: IrFn, params: list[str],
             j += 1
         i += 1
 
-# ── T-COV B17：sorted(key=) / list.sort(key=) 的键表机制 ─────────────
-# build_sort_keys 同口径：先按键
-# 函数逐元素建键表（list[键类型]），再交给 pa_list_sorted_by /
-# pa_list_sort_by_inplace 运行期排序（键表本身按临时栈管理）。
+# Key-table mechanism for sorted(key=) / list.sort(key=).
+# Build a key table (list[key type]) element-wise with the key
+# function, then pass it to pa_list_sorted_by /
+# pa_list_sort_by_inplace for runtime sorting (the key table is temp-stack managed).
 def sk_str_op_of(key_node: Node, et: str) -> int:
-    # key=str.lower 这类「类型名上的绑定方法」：按元素类型生成 StrMethod
-    # 调用（StrOp 编码见；只建模 str 元素，同）。
+    # Bound methods on a type name such as key=str.lower: emit a StrMethod call
+    # (StrOp encoding; str elements only).
     if et != IR_STR:
         return -1
     if not is_attribute_expr(key_node):
@@ -387,7 +383,7 @@ def sk_str_op_of(key_node: Node, et: str) -> int:
 
 
 def sk_builtin_of(m: IrMod, env: Env, key_node: Node) -> int:
-    # key=len / key=abs：内建函数没有闭包对象，按特判路径生成（不走调用）。
+    # key=len / key=abs: builtins have no closure object, so emit a special path (no call).
     if not is_name_expr(key_node):
         return 0
     nm: str = head_args(key_node.head)
@@ -403,7 +399,7 @@ def sk_builtin_of(m: IrMod, env: Env, key_node: Node) -> int:
 
 
 def sk_key_info(m: IrMod, env: Env, key_node: Node, et: str, out: list[str]) -> None:
-    # out = [键类型, 键函数形参类型, str 方法 op（-1 无）, 内建标记 0/1/2]。
+    # out = [key type, key function param type, str method op (-1 none), builtin flag 0/1/2].
     sop: int = sk_str_op_of(key_node, et)
     if sop >= 0:
         out[0] = IR_STR
@@ -430,10 +426,10 @@ def sk_key_info(m: IrMod, env: Env, key_node: Node, et: str, out: list[str]) -> 
         unsup("sorted 'key' must be a function taking one argument")
     out[0] = parts[1]
     out[1] = parts[0]
-    # 恒等 lambda（key=lambda x：x）的键域 = 序列元素域。pa 的 lambda 形参
-    # 没有从调用点反推，expr_type 退化成 unknown（键比较走机器字，u64 会按有符号
-    # 排错）；恒等体的键类型与元素类型**必然同域**，直接用 et 定型（=
-    # bidi 推断在恒等 lambda 上的等价结论）。非恒等/非字面量体一律不猜。
+    # Identity lambda (key=lambda x: x) has key domain = sequence element domain. Lambda
+    # params are not inferred from call sites, so expr_type degrades to unknown (key compare
+    # uses machine words, sorting u64 as signed); the identity body's key type is necessarily
+    # the element domain, so use et directly. Never guess for non-identity bodies.
     if out[0] == "unknown":
         ident: bool = False
         if is_name_expr(key_node):
@@ -457,8 +453,8 @@ def sk_key_info(m: IrMod, env: Env, key_node: Node, et: str, out: list[str]) -> 
 
 
 def sk_seq_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:
-    # sorted 输入的元素类型：list 直接取元素；同质定长 tuple 取首元素域
-    # （seq_as_list 的 elem_out；运行期 tuple 与 list 同表示，排序直收）。
+    # Element type of sorted input: list takes its element; homogeneous fixed tuple takes the first
+    # element domain (seq_as_list elem_out; runtime tuple and list share representation).
     if ty_is_list_ty(ty) == 1:
         return scope_ctx.semantic.types.list_element(ty)
     if ty_is_tuple_ty(ty) == 1:
@@ -484,10 +480,10 @@ def fn_fty(m: IrMod, fi: int) -> str:
 
 
 def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
-    # 函数类型文本（typecheck 的 type_name 口径）：
-    # 位置形参带 =? 默认标记；kwonly 前插 "*,"；*args → "*T"；**kwargs → "**T"。
-    # @contextmanager：被装饰后的名字类型是包装签名（
-    # contextmanager_func_type：*args unknown -> _GeneratorContextManager）。
+    # Function type text (type_name rules):
+    # positional params carry =? default marker; kwonly inserts "*,"; *args -> "*T"; **kwargs -> "**T".
+    # @contextmanager: the decorated name's type is the wrapper signature
+    # (*args unknown -> _GeneratorContextManager).
     if cm_func_has(m, fi) == 1:
         return cm_wrap_ty()
     meta: list[int] = fn_meta(m, fi)
@@ -544,8 +540,8 @@ def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
             s += "unknown"
         first = False
     s += ") -> "
-    # qdebt 262：typecheck 的 FuncInfo.ret 为 null（未注解且无 return）时
-    # 类型文本按 None（ABI 侧 ABI 返回类型 是 unknown）。
+    # When FuncInfo.ret is null (no annotation and no return), the type text
+    # uses None (the ABI return type is unknown).
     if fi - 1 < len(m.fn_info) and m.fn_info[fi - 1].implicit_none:
         s += IR_NONE
     else:
@@ -554,15 +550,15 @@ def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
 
 
 def builtin_name_shadowed(m: IrMod, env: Env, nm: str) -> bool:
-    # 名字被用户函数/局部槽/全局绑定遮蔽；只看 env 与函数表，避免把
-    # 排序/最值路径合成注入的 len/abs 全局（gadd）误判为用户绑定。
+    # Name is shadowed by a user function/local slot/global binding; checks only env and
+    # function table, avoiding misreading synthetic len/abs globals (gadd) as user bindings.
     if fn_find(m, nm) > 0:
         return True
     return env.find(nm) >= 0
 
 
 def user_name_bound(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
-    # 名字调用处的用户绑定判定（同 builtin_name_shadowed，另查局部槽）。
+    # User-binding check at a name call site (same as builtin_name_shadowed, plus local slots).
     if fn_find(m, nm) > 0:
         return True
     if fn_slot_find(f, nm) >= 0:
@@ -571,7 +567,7 @@ def user_name_bound(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
 
 
 def shadowed_call_ret_ty(m: IrMod, env: Env, n: Node, fn0: Node, cnm: str) -> str:
-    # 用户绑定遮蔽内建名后的调用结果类型（分派序与 gen_call_bound_name 一致）。
+    # Call result type after a user binding shadows a builtin name (dispatch order matches gen_call_bound_name).
     fi_g: int = fn_find(m, cnm)
     if (fi_g > 0 and m.fn_gen[fi_g - 1] == 1 and env.find(cnm) < 0 and
             cm_func_has(m, fi_g) == 0):
@@ -601,8 +597,8 @@ def shadowed_call_ret_ty(m: IrMod, env: Env, n: Node, fn0: Node, cnm: str) -> st
 
 def sk_build_keys(m: IrMod, f: IrFn, env: Env, seq: int, et: str, key_node: Node,
                   kret: str, pty: str, sop: int, bkind: int) -> int:
-    # build_sort_keys：键表 list[kret]（填充 kind 按 list_kind_filled）。
-    # 先求值键函数值：内建 len/abs 也发这条死指令（-O0 指令序逐字节要求）。
+    # build_sort_keys: key table list[kret] (fill kind from list_kind_filled).
+    # Evaluate the key function value first: builtin len/abs also emit this dead instruction (-O0 byte-exact order).
     fnv: int = -1
     if sop < 0:
         if bkind == 1:
@@ -650,9 +646,9 @@ def sk_build_keys(m: IrMod, f: IrFn, env: Env, seq: int, et: str, key_node: Node
         else:
             kv = e_call_rt(m, f, "pa_abs_i64", IR_INT, [ev])
     else:
-        # devirt_module 会把「全局唯一函数值 + 实参/返回 ABI 逐项
-        # 相同」的间接调用改写成 call.direct（键函数先求值的 load.global
-        # 指令保留为死指令）。这里按同一判据选直调。
+        # devirt_module rewrites indirect calls with a unique global function value and
+        # matching arg/return ABI to call.direct (the load.global evaluating the key function
+        # stays as a dead instruction). Use the same criterion to pick a direct call.
         kfidx: int = -1
         if is_name_expr(key_node):
             knm: str = head_args(key_node.head)
@@ -682,12 +678,12 @@ def sk_build_keys(m: IrMod, f: IrFn, env: Env, seq: int, et: str, key_node: Node
     return keys
 
 
-# ── T-COV B12/B13：用户函数调用点的完整实参绑定──
-# 位置实参按序求值（多出来的进 *args 打包列表）；关键字实参按形参名绑定
-# （未知名字进 **kwargs 字典）；缺失位置/仅关键字形参按默认值补 const/全局；
-# 最后逐项 coerce 到 ABI 形参类型。顺序。
+# Full argument binding at user function call sites.
+# Positional args evaluate in order (extras pack into *args); keyword args bind by param name
+# (unknown names go to **kwargs); missing positional/kwonly params fill from defaults;
+# finally each arg coerces to the ABI param type.
 def call_default_node(m: IrMod, fi: int, idx: int) -> Node:
-    # idx 是 ABI 形参下标（pos 或 kwonly）；无默认值返回空 Node。
+    # idx is the ABI param index (pos or kwonly); returns an empty Node when there is no default.
     n: Node = m.fn_nodes[fi - 1]
     meta: list[int] = fn_meta(m, fi)
     npos: int = meta[0]
@@ -718,8 +714,8 @@ def call_default_node(m: IrMod, fi: int, idx: int) -> Node:
 
 
 def call_emit_default(m: IrMod, f: IrFn, env: Env, n: Node, pname: str, want: str) -> list[str]:
-    # 发射实参默认值（default_of 的可用子集：字面量常量 / 模块级全局名）。
-    # 返回 [vreg, 静态类型]；不可发射形态 fail-closed。
+    # Emit an argument default (available subset: literal constants / module-level global names).
+    # Returns [vreg, static type]; unemittable forms fail closed.
     out: list[str] = ["", ""]
     if n.kind == "":
         unsup("missing required argument '" + pname + "'")
@@ -732,7 +728,7 @@ def call_emit_default(m: IrMod, f: IrFn, env: Env, n: Node, pname: str, want: st
 
 def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                   cnm: str, spawn: int, force_ind: int = 0) -> int:
-    # bind_args：callee 先求值，再位置实参、关键字实参、默认值、coerce。
+    # bind_args: evaluate callee first, then positional args, keyword args, defaults, coerce.
     meta: list[int] = fn_meta(m, fi)
     want: list[str] = meth_abi_order(m.fn_info[fi - 1].params, meta)
     pn: list[str] = meth_abi_order(fn_pnames_of(m, fi), meta)
@@ -786,8 +782,8 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     while i < len(args):
         a: Node = args[i]
         if a.kind == "BIN" and a.head == "Starred":
-            # bind_args 的 Starred 三路：定长 tuple 静态展开；固定位置
-            # 形参未填满时按列表逐项取；否则 ListExtend 进 *args 打包列表。
+            # Starred args have three paths: statically expand fixed tuples; while fixed positional
+            # params are unfilled take list items; otherwise ListExtend into the *args pack list.
             inner: Node = a.kids[0]
             stt: str = expr_type(m, env, inner)
             if ty_is_tuple_ty(stt) == 1 and stt.find("...") < 0:
@@ -963,7 +959,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         else:
             unsup("unexpected keyword argument '" + knm + "'")
         i += 1
-    # 默认值：先位置形参（升序），再仅关键字形参（升序）。
+    # Defaults: positional params first (ascending), then kwonly params (ascending).
     if packed >= 0:
         bind_keyword_pack(m, f, env, packed, np_sk, pn, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, fi, callee)
     else:
@@ -980,7 +976,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         i += 1
     i = 0
     while i < nb:
-        # 模块链：容器元素域不同的实参先 promote_container。
+        # Args with differing container element domains are promoted via promote_container first.
         bound[i] = bind_coerce_ty(m, f, bound[i], bty[i], want[i])
         i += 1
     argvs: list[int] = []
@@ -1015,7 +1011,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         return vt_spawn(m, f, fi, callee, argvs)
     rtyv: str = m.semantic.call_type(fi - 1)
     res: int = 0
-    # 导入模块的全局函数可从外部改写，不能按首次绑定的地址直调。
+    # Imported-module global functions can be rewritten externally, so do not direct-call the first bound address.
     if force_ind == 0 and m.identity.entry == 1 and abi_same and f.is_coro == 0 and rtyv == m.fn_info[fi - 1].abi_return:
         res = e_call_direct(m, f, m.fn_expected[fi - 1] + m.fn_async[fi - 1],
                             rtyv, argvs)
