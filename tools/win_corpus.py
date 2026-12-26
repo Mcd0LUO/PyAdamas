@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""原生 Windows Win64 全量语料验收器。
+"""Full-corpus acceptance runner for native Windows (Win64).
 
-用本机 pyadamas.exe 以 --target=win64 编译并直接运行 PE，stdout/stderr 合并输出
-（CRLF 归一化为 LF 后）对照 `# --- expect ---` 与内置 nqueens 期望值，与 Linux
-`selfhost_standalone.py` 使用同一 `select_cases` 全集（默认 874 个 tests/run + 10 个 EXTRA）。
-
-与 Linux `--merge` 的口径差异必须显式可见：
-- `posix-only`、`requires-openblas`（未加 --with-openblas）、`requires-curl`
-  （未加 --with-curl）以及探测到当前进程无符号链接权限时的 `requires-symlink`
-  用例记为 `state="skipped"` 并写明 `reason`，不伪装成已测通过。
-- 允许的跳过原因集合由 `ALLOWED_SKIP_REASONS` 固定，`verify_report` 拒绝任何
-  未声明跳过原因、数量不符或编译器/运行库哈希漂移的报告。
-
-本工具只用于原生 Windows 宿主，不替代 Linux `--merge` 闸门。
+Builds with the local pyadamas.exe using --target=win64, runs the PE directly, and
+compares merged stdout/stderr (CRLF normalized to LF) against `# --- expect ---` and
+built-in nqueens expectations, using the same select_cases set as Linux
+tools/selfhost_standalone.py (tests/run plus the 10 fixed EXTRA cases).
+Differences from Linux --merge must stay explicit: posix-only, requires-openblas
+(without --with-openblas), requires-curl (without --with-curl), and requires-symlink
+when the process lacks symlink privilege are recorded as state="skipped" with a reason,
+never as passed. ALLOWED_SKIP_REASONS fixes the allowed reasons; verify_report rejects
+undeclared skip reasons, count mismatches, or compiler/runtime hash drift.
+Native Windows hosts only; does not replace the Linux --merge gate.
 """
 import argparse
 from collections import Counter

@@ -36,8 +36,141 @@ ROUND_COMMENT_PY_RE = re.compile(r"^#\s*(?:──\s*)?R\d+[a-zA-Z]?(?:[\s:：—
 ROUND_COMMENT_C_SH_RE = re.compile(
     r"^\s*(?:#|//|/\*|\*)\s*(?:──\s*)?R\d+[a-zA-Z]?(?:[\s:：—–·（(]|$)"
 )
-LEGACY_CPP_RE = re.compile(r"cpp-final|\bstage0\b|\bC\+\+\s", re.I)
+# `--stage0` is a real CLI flag still accepted by several tools; do not flag it.
+LEGACY_CPP_RE = re.compile(r"cpp-final|(?<!-)\bstage0\b|\bC\+\+\s", re.I)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+PY_LEADING_TOKENS = (
+    tokenize.NEWLINE,
+    tokenize.NL,
+    tokenize.INDENT,
+    tokenize.DEDENT,
+    tokenize.ENCODING,
+)
+
+
+def iter_python_comments_and_docstrings(text: str):
+    """Yield (lineno, text, kind) for COMMENT tokens and docstring literals."""
+    prev = None
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type == tokenize.COMMENT:
+            yield tok.start[0], tok.string, "comment"
+        elif tok.type == tokenize.STRING:
+            if prev is None or prev.type in PY_LEADING_TOKENS:
+                yield tok.start[0], tok.string, "docstring"
+        if tok.type not in (tokenize.NL, tokenize.COMMENT, tokenize.ENCODING):
+            prev = tok
+
+
+def iter_c_comments(text: str):
+    """Yield (lineno, comment_text) for C comments, skipping string literals."""
+    i = 0
+    n = len(text)
+    line = 1
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        if text.startswith("/*", i):
+            start_line = line
+            end = text.find("*/", i + 2)
+            if end < 0:
+                end = n
+            body = text[i:end + 2]
+            yield start_line, body
+            line += body.count("\n")
+            i = end + 2
+            continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            yield line, text[i:end]
+            i = end
+            continue
+        i += 1
+
+
+def iter_shell_comments(text: str):
+    """Yield (lineno, comment_text) for shell comments outside quotes/heredocs."""
+    heredoc_end = None
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if heredoc_end is not None:
+            if raw.strip() == heredoc_end:
+                heredoc_end = None
+            continue
+        stripped = raw.lstrip()
+        if stripped.startswith("#!"):
+            continue
+        if stripped.startswith("#"):
+            yield lineno, stripped
+            continue
+        # trailing comment: `#` at word start outside quotes
+        quote = None
+        i = 0
+        while i < len(raw):
+            c = raw[i]
+            if quote:
+                if c == "\\" and quote == '"':
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = None
+            elif c in "\"'":
+                quote = c
+            elif c == "#" and (i == 0 or raw[i - 1].isspace()):
+                yield lineno, raw[i:]
+                break
+            i += 1
+        m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", raw)
+        if m:
+            heredoc_end = m.group(1)
+
+
+def scan_comments(root_name: str):
+    """Return (legacy_count, cjk_count) over comments/docstrings under a root."""
+    base = REPO_ROOT / root_name
+    if not base.exists():
+        return 0, 0
+    legacy = 0
+    cjk = 0
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        if path.suffix not in (".py", ".c", ".h", ".sh"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if path.suffix == ".py":
+            try:
+                entries = list(iter_python_comments_and_docstrings(text))
+            except tokenize.TokenError:
+                continue
+        elif path.suffix in (".c", ".h"):
+            entries = list(iter_c_comments(text))
+        else:
+            entries = list(iter_shell_comments(text))
+        for entry in entries:
+            content = entry[1]
+            if LEGACY_CPP_RE.search(content):
+                legacy += 1
+            if CJK_RE.search(content):
+                cjk += 1
+    return legacy, cjk
 
 
 def normalize_for_python(text: str) -> str:
@@ -107,37 +240,9 @@ def check_no_round_comments() -> int:
 
 
 def audit_comments_summary() -> None:
-    """Print non-blocking counts of remaining legacy C++/stage0 and non-English comments."""
+    """Print non-blocking counts of remaining legacy compiler references and non-English comments."""
     for root_name in ("src", "runtime", "bootstrap", "tools"):
-        base = REPO_ROOT / root_name
-        if not base.exists():
-            continue
-        legacy = 0
-        cjk = 0
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
-            if path.suffix not in (".py", ".c", ".h", ".sh"):
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if path.suffix == ".py":
-                try:
-                    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-                        if tok.type != tokenize.COMMENT:
-                            continue
-                        if LEGACY_CPP_RE.search(tok.string):
-                            legacy += 1
-                        if CJK_RE.search(tok.string):
-                            cjk += 1
-                except tokenize.TokenError:
-                    continue
-            else:
-                for line in text.splitlines():
-                    if re.search(r"^\s*(?:#|//|/\*|\*)", line):
-                        if LEGACY_CPP_RE.search(line):
-                            legacy += 1
-                        if CJK_RE.search(line):
-                            cjk += 1
+        legacy, cjk = scan_comments(root_name)
         print(f"check_src_lint: audit {root_name}: legacy_cpp_stage0={legacy}, cjk_comments={cjk}")
 
 
@@ -146,7 +251,7 @@ def main() -> int:
     ap.add_argument("--check-emit", action="store_true",
                     help="Only assemble and ast.parse() sources without requiring ruff.")
     ap.add_argument("--audit-comments", action="store_true",
-                    help="Print report-only counts of legacy C++/stage0 and non-English comments.")
+                    help="Print report-only counts of legacy compiler references and non-English comments.")
     ap.add_argument("--complexity", action="store_true",
                     help="Run report-only C901 complexity check (exit 0 unless --strict-complexity).")
     ap.add_argument("--strict-complexity", action="store_true",

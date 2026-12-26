@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""多语言同机基准：经典套件与 realistic 套件。
+"""Cross-language same-machine benchmark: classic and realistic suites.
 
-CPython 只作正确性 oracle（3 次 strip 输出一致），不参与计时、性能表或聚合。
-性能语言：PyAdamas / Go / C++ / C / Rust（C/Rust 仅在 ports/ 有同名文件时加入）。
-计时复用 bench/pinbench.measure_case：固定核、预热 1、交错轮转、墙钟+CPU 时间；
-主要结论用 min，报告 median/p10；median/min > 1.10 标噪声，不进入可信聚合。
-编译并链接耗时单独测量；PyAdamas 用 build -O2 -o（不用 --rebuild），设置
-PYADAMAS_NO_PROGCACHE=1 禁用程序缓存。超时保护、完整明细写 JSON；Markdown 中文摘要。
+CPython is only a correctness oracle (3 stripped outputs must agree); it is not timed
+and not included in performance tables or aggregates. Timed languages:
+PyAdamas/Go/C++/C/Rust (C and Rust only when a same-named port exists under
+bench/compare/ports/). Timing reuses bench/pinbench.measure_case: pinned core, 1 warmup,
+interleaved rounds, wall + CPU time; conclusions use min, reports show median/p10, and
+median/min > 1.10 is marked noisy and excluded from trustworthy aggregates.
+Compile and link time is measured separately; PyAdamas uses `build -O2 -o` (not
+--rebuild) with PYADAMAS_NO_PROGCACHE=1 to disable the program cache. Timeouts are
+guarded, full details go to JSON, and the Markdown summary is in Chinese.
 """
 import argparse
 import datetime

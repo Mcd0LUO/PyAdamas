@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""win_corpus 跳过分类与报告校验的纯逻辑单测（不启动编译器）。"""
+"""Unit tests for win_corpus skip classification and report verification.
+
+Pure logic only; no compiler is launched. Covers skip reasons and opt-ins (openblas,
+curl, symlink privilege), header tag parsing, verify_report accepting valid reports and
+rejecting tampered ones (undeclared skip reason, count mismatch, compiler hash drift),
+and win_fastcc common libs plus fastcc_env mapping.
+"""
 from pathlib import Path
 import sys
 import unittest

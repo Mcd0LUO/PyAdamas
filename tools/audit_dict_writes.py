@@ -1,32 +1,18 @@
 #!/usr/bin/env python3
-"""audit_dict_writes.py -- 解析 PYADAMAS_AUDIT_DICT_WRITES 日志（P2-2 S0）。
+"""Audit PYADAMAS_AUDIT_DICT_WRITES logs for needs_dict write ordering.
 
-编译器侧开关（默认关，见 src/typecheck/dict_audit.h）：
-  PYADAMAS_AUDIT_DICT_WRITES=1        事件写 stderr
-  PYADAMAS_AUDIT_DICT_WRITES=<路径>   追加写文件（套件跨进程累积）
-
-日志每行 13 列（TAB）：
-  DICTAUDIT v1 pid seq phase act val unit origin cls imported ptr site
-  phase=front/lower；act=write/read；write 的 val 是写前旧值。
-
-本脚本回答 S0 的问题「lower 阶段的 needs_dict 写是否都是 front 已置位的重复」：
-  * 严格判据（与 docs/arch/16-parallel-design.md §3 一致）：对每个 lower 写事件，
-    查同一 (pid, ClassInfo*) 上是否有更早的 front 写；没有 -> 违例。
-  * front 读若读到「只由 lower 置位的 true」也单独列出（串行可见性语义的证据）。
-
-用法（--rebuild 必须：否则 modcache/progcache 命中会跳过 front/lower，日志为空）：
-  # 单用例：stderr 直出
-  PYADAMAS_AUDIT_DICT_WRITES=1 build/lead/pyadamas build --rebuild -o /tmp/t \
-      tests/run/257_dynattr_cross.py 2> /tmp/dict.log
-  python3 tools/audit_dict_writes.py /tmp/dict.log
-
-  # 全套件：写文件（多进程 append）
-  rm -f /tmp/dict.log
-  PYADAMAS_AUDIT_DICT_WRITES=/tmp/dict.log bash tests/run_tests.sh build/lead build/lead/pyadamas
-  python3 tools/audit_dict_writes.py /tmp/dict.log
-
-退出码：0=PASS（本语料上 lower 写 ⊆ front 写），1=FAIL（有违例），
-        2=INCONCLUSIVE（日志无事件/只有读）或用法错误。
+Compiler switch (off by default): =1 logs events to stderr; =<path> appends to a file so
+a multi-process suite can accumulate them. Each TAB-separated log line has 13 columns:
+DICTAUDIT v1 pid seq phase act val unit origin cls imported ptr site, with
+phase=front/lower, act=write/read, and write val being the pre-write old value.
+Criterion (matches docs/arch/16-parallel-design.md section 3): every lower write event
+must have an earlier front write for the same (pid, ClassInfo*), else it is a violation;
+front reads that observe a true value set only by lower are listed separately.
+Pass --rebuild, otherwise modcache/progcache hits skip front/lower and the log stays
+empty. Usage: PYADAMAS_AUDIT_DICT_WRITES=1 build/native/pyadamas build --rebuild -o /tmp/t
+tests/run/257_dynattr_cross.py 2> /tmp/dict.log; python3 tools/audit_dict_writes.py /tmp/dict.log.
+Exit: 0=PASS (lower writes are a subset of front writes on this corpus), 1=FAIL
+(violation), 2=INCONCLUSIVE (no events or reads only) or usage error.
 """
 
 from __future__ import annotations

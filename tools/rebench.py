@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""rebench.py —— re 基准的 A/B 驱动（交替 + 奇偶轮交换 + 绑核 + 多轮中位）。
+"""A/B driver for the re benchmark: alternating runs, odd/even swaps, pinning, medians.
 
-bench/re/bench_re.py 一次跑完所有用例并逐行打印 "用例 ms 计数"。本脚本用
-两个编译器各编译一份该基准，交替运行、取每个用例的中位数，给出变化百分比。
-
-  python3 tools/rebench.py --base build/base/pyadamas --cur build/pyadamas
-  python3 tools/rebench.py --base /tmp/wt-re-base/build/pyadamas \
-      --cur /tmp/wt-re/build/pyadamas --reps 9 --case findall_class
-
-注意：
-  - 两侧都必须用各自编译器 --rebuild 生成可执行文件（modcache 的键不含
-    编译器版本，不加 --rebuild 会命中旧产物、量出完全相同的二进制）；
-  - 绑定到 cpuset 里第一个可用核（多租户机器上不绑核方差 ±20%）；
-  - 交替 + 奇偶轮交换顺序，抵消系统漂移；报中位数与 p25。
+bench/re/bench_re.py runs all cases once and prints "<case> <ms> <count>" per line.
+This script builds that benchmark with two compilers, runs the resulting binaries
+alternately, takes per-case medians, and reports the percent change.
+Usage: python3 tools/rebench.py --base BIN --cur BIN [--reps N] [--case NAME].
+Both sides must build with --rebuild (the modcache key omits the compiler version, so
+without it old artifacts are reused and both binaries are identical); runs pin to the
+first available cpuset core (unpinned variance is about 20% on shared machines); order
+alternates and swaps on odd/even rounds to cancel drift; median and p25 are reported.
 """
 import argparse
 import os

@@ -1,25 +1,15 @@
 #!/usr/bin/env python3
-"""tools/selfhost_o2_asm_match.py —— M4 口径：pa -O2 asm 与 stage0 -O2 asm 逐字节匹配率（R62）。
+"""Byte-exact match rate of pa -O2 asm against reference-compiler -O2 asm.
 
-判据（docs/arch/140-r61-m4-ra.md / 145-r62-m4-layout.md 的测量口径）：
-  对 tests/compiler/asm_cases 的每个用例，
-    stage0: <stage0> asm -O2 <abs case>  → 参考 .s
-    pa:     <pa> <abs case> <out.s> --mode=canonical --opt-level=2
-  两侧都在 contract env（canonical -O0 简化开关，见 tools/selfhost_optpipe_check.py
-  的 SIMPLIFY_ENV）+ PYADAMAS_STDLIB 下运行；.s 逐字节相同 = 命中。
-
-  pa = tools/selfhost_manifest.py --emit compiler 拼合源经 stage0 build -O1 构建
-  （--pa 可直接复用已构建二进制）。stage0 参考产物缓存在 --work 下；换 stage0 时
-  用 --refresh 重建缓存。
-
-用法：
-  python3 tools/selfhost_o2_asm_match.py                  # 全量 572 例（默认）
-  python3 tools/selfhost_o2_asm_match.py --list           # 额外的失配用例名
-  python3 tools/selfhost_o2_asm_match.py --diff <case>    # 单例 unified diff（case 名或路径）
-  python3 tools/selfhost_o2_asm_match.py --as             # 逐例 GNU as --64 可汇编校验
-  python3 tools/selfhost_o2_asm_match.py --require 286    # 低于阈值退出码 1（CI/轨验收）
-公共参数：--stage0 PATH --pa PATH --work DIR --jobs N --cases DIR --refresh --json PATH
-退出码：0 = 测量完成；1 = --require 未达标或 --as 有失败；2 = 环境/构建错误。
+For each tests/compiler/asm_cases case, the reference runs `<ref> asm -O2 <abs case>` and
+pa runs `<pa> <abs case> <out.s> --mode=canonical --opt-level=2`; both run under the
+canonical -O0 contract env (SIMPLIFY_ENV in tools/selfhost_optpipe_check.py) plus
+PYADAMAS_STDLIB, and an identical .s is a hit. pa is the concatenated compiler from
+tools/selfhost_manifest.py --emit compiler built by the reference at -O1 (or pass --pa);
+reference outputs are cached under --work (use --refresh when the reference changes).
+Options: --list (mismatched case names), --diff CASE, --as (GNU as --64 per case),
+--require N (exit 1 below threshold), plus --stage0/--pa/--work/--jobs/--cases/--json.
+Exit: 0 = measured, 1 = --require missed or --as failure, 2 = environment/build error.
 """
 
 import argparse

@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""Codon 对比（收编 0.482）：PyAdamas vs Codon 0.20.7，绑核、交替 N 轮取最小、输出对 CPython。
+"""Benchmark PyAdamas against Codon 0.20.7: pinned core, alternating rounds, min.
 
-用法：
-  python3 tools/codon_cmp.py [--rounds 5] [用例 ...]
-
-口径（与 docs/experiment-switches.md §2、bench/compare/RESULTS-0.480.md 一致）：
-  - 同一份 .py；PyAdamas 走 build/lead/pyadamas build -O2 --rebuild；Codon 走
-    .ref_proj/tools/codon-0.20.7/bin/codon build -release；
-  - taskset 绑 cpuset 首核；每轮交换 A/B 先后；取各侧最小值；
-  - 两侧输出都必须与 CPython 逐字节一致，否则标 out=False 并在汇总里暴露；
-  - obj_dispatch 用 .ref_proj/benchmarks/obj_dispatch_codon.py（Codon 需要显式字段标注）。
-
-已知不可比：binary_trees / fannkuch 用 Codon 0.20.7 编不过（本仓源码的泛型标注不兼容）。
+Usage: python3 tools/codon_cmp.py [--rounds 5] [cases ...]
+Both compile the same .py: PyAdamas with `build -O2 --rebuild`, Codon 0.20.7 with
+`build -release` (from the local .ref_proj checkout). taskset pins the first cpuset core,
+A/B order swaps every round, and the minimum per side is taken. Both outputs must match
+CPython byte for byte, otherwise the case is marked out=False in the summary;
+obj_dispatch uses a Codon-specific copy with explicit field annotations.
+Known incomparable: binary_trees and fannkuch do not compile with Codon 0.20.7 because
+this repo's generic annotations are incompatible.
 """
 import argparse, json, math, os, subprocess, time
 

@@ -1,4 +1,12 @@
-"""Replay compiler fixtures without the archived C++ executable."""
+"""Replay compiler fixtures without the archived reference compiler.
+
+Usage: python bootstrap/check_cases.py <build-dir> <jobs>; runs under build.environment
+plus CANON_IR_TEXT=1 and the canonical contract env. e2e_neg/io_neg must be rejected
+cleanly (rc=2, no asm, pa_compiler diagnostic); asm_cases must match the pinned seed's
+.s and .s.ir byte for byte (known pinned-emitter argument omissions are patched on the
+reference, never the candidate); e2e/io must match CPython output and exit code, with
+stable assembly across two builds. Fails when a fixture group is below its minimum.
+"""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess

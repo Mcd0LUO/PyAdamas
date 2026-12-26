@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""tools/selfhost_gap_census.py —— 自举源码 vs pa_compiler native 子集的静态缺口普查。
+"""Static gap census of self-hosted sources vs the pa_compiler native subset.
 
-只做静态计数（CPython ast），不参与任何判定；用于把「编译 lexer.py 还差什么」
-量化成可复现的数字。口径说明：
-  * supported: 本子集已支持的构造（R33 后）；unsupported: 仍需补的。
-  * Subscript/Slice 无法静态区分 str/list（由从哪里来），按全部计数给出上界。
-  * Annotation 按文本分类：int/float/str/bool/None/list[int]/list[float]/list[str]/
-    list[bool]/dict[...] 之外全部记为 unsup（R36：float 与 list[float] 已进 canonical）。
-  * R37：`import sys` / ord / chr / str 下标与切片 / BoolOp 值语义已进 canonical，
-    Import 节点里 `import sys` 单列 import_sys（其余 import 仍记 node:Import）。
-
-用法: python3 tools/selfhost_gap_census.py [selfhost/lexer.py ...]
+Static counting only (CPython ast); makes no pass/fail decision. Reports supported
+constructs against still-missing ones. Subscript/Slice cannot be statically split
+between str and list, so all are counted as an upper bound. Annotations are classified
+by text: int/float/str/bool/None/list[...]/dict[...] are supported (float and
+list[float] are in canonical), everything else is unsup. `import sys`, ord, chr, str
+indexing/slicing and BoolOp value semantics are in canonical; `import sys` is reported
+separately as import_sys while other imports stay node:Import.
+Usage: python3 tools/selfhost_gap_census.py [src/frontend/lexer.py ...]
 """
 import ast
 import sys

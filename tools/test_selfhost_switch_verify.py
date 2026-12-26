@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""tools/test_selfhost_switch_verify.py —— selfhost_switch_verify 的回归测试。
+"""Regression tests for selfhost_switch_verify's tests_run_sample.
 
-覆盖 tests_run_sample 的三类回归：
-  1) 用例头开关（type-tags/lang-gaps/...）必须进入编译与运行 env；
-  2) wrapper/stage0 编译失败、超时必须是失败，不能记 skip/PASS；
-  3) 自举/回退按默认 wrapper 的实际标记计数（回退含失败例并给出原因），
-     不再用「ok 集合内的回退率」掩盖构建失败。
-
-用假 wrapper/stage0（只解析 -o 并写一个 echo 产物）跑 sample_one/part_tests_run，
-不依赖真实自举产物，秒级完成。
+Covers three regressions: (1) per-case header switches (type-tags/lang-gaps/...) must
+reach the compile and run env; (2) wrapper/reference compiler build failures and
+timeouts must count as failures, never skip/PASS; (3) selfhost/fallback counts follow
+the default wrapper's actual markers (fallback includes failed cases with reasons),
+rather than hiding build failures behind an "ok set" fallback rate.
+Fake wrapper/reference compiler scripts (parse -o and emit an echo artifact) drive
+sample_one/part_tests_run without real selfhost artifacts, finishing in seconds.
 """
 
 import os

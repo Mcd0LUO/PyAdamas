@@ -1,26 +1,21 @@
 #!/usr/bin/env python3
-"""tools/selfhost_cli_e2e.py —— R72 自举前端（seed）用户 CLI 端到端验收。
+"""End-to-end user CLI acceptance for the self-hosted frontend (seed compiler).
 
-背景：R72 给自举编译器补了 build/run/asm/check/deps/--help CLI（selfhost/pc_cli.py；
-L5 拼合件的 full driver 前置 cli_main 分派）。本工具是 CLI 面的可复现验收：
-
-  1) accepted 子集（tests/run 中 seed canonical 接受的文件）：
-       seed asm   -O0      ：产出非空 .s；
-       seed build -O0 -> 执行：stdout 逐字节 == C++ stage0 build -O0 产物；返回码相同；
-       seed run   -O0      ：stdout/rc 与 C++ 参考一致。
-     纯 Python 模块按真实依赖闭包构建；仅 rc=3（依赖不支持）记 skipped_module。
-  2) rejected 子集（seed canonical 拒绝）：check/build/run 都必须非零退出且 stderr 有诊断；
-  3) CLI 元检查：--help/--version rc=0；deps --json 可被 json.loads 解析且含 compiler.version/target；
-     未知选项非零；-O2/-O3 构建成功并核对运行结果，-O1/-Os/-Ofast 明确拒绝，不允许默默降档。
-
-判定：accepted_pass >= --min-accepted（默认 20）且无 CLI 过程性失败 -> rc=0；
-      accepted 中 build/run 成功但输出与 C++ 不一致的用例记为 divergences（单独列出，
-      属 canonical 语义面质量债，不计入 CLI 过程失败，但必须在报告里可见）。
-
-用法：python3 tools/selfhost_cli_e2e.py [--seed PATH] [--stage0 PATH] [--cases DIR]
-                                      [--accepted N] [--min-accepted N] [--rejected N]
-                                      [--scan-cap N] [--work DIR] [--json PATH]
-退出码：0 = 达标；1 = 未达标；2 = 环境/参数错误。
+1) Accepted subset (tests/run files the seed canonical mode accepts): `asm -O0` emits a
+   non-empty .s; `build -O0` then execute matches reference `build -O0` stdout byte for
+   byte and exit code; `run -O0` matches reference stdout/rc. Pure Python modules build
+   by real dependency closure; only rc=3 (unsupported dependency) is skipped_module.
+2) Rejected subset (seed canonical rejects): check/build/run must exit non-zero with a
+   diagnostic on stderr.
+3) CLI meta checks: --help/--version rc=0; `deps --json` parses via json.loads and has
+   compiler.version/target; unknown options fail; -O2/-O3 build and run correctly while
+   -O1/-Os/-Ofast are rejected explicitly (no silent downgrade).
+Pass when accepted_pass >= --min-accepted (default 20) and no CLI process failure;
+accepted cases that build/run but diverge from the reference are listed as divergences
+(canonical semantic debt, not CLI process failures, but visible in the report).
+Usage: python3 tools/selfhost_cli_e2e.py [--seed PATH] [--stage0 PATH] [--cases DIR]
+[--accepted N] [--min-accepted N] [--rejected N] [--scan-cap N] [--work DIR] [--json PATH]
+Exit: 0 = pass, 1 = below threshold, 2 = environment/argument error.
 """
 import argparse
 import hashlib

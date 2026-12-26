@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-'''检查 docs/ 下的相对 Markdown 链接是否指向真实文件。
+'''Check that relative Markdown links under docs/ point to existing files.
 
-只查「文件是否存在」，不解析锚点；跳过 http(s)/mailto/纯锚点，
-以及**代码片段**里的括号（`[0](a)`、`list[int](pyobj)` 这类 C++/伪代码会误报）。
-路径按「相对于该 md 文件所在目录」解析，也接受「相对于仓库根」的写法。
+Only file existence is checked, not anchors; http(s)/mailto and pure-anchor links are
+skipped, and brackets inside code fences or inline code are ignored (constructs like
+`[0](a)` or `list[int](pyobj)` in code or pseudocode would otherwise false-positive).
+Paths resolve relative to the md file's directory, and repo-root-relative paths are
+accepted. docs/archive/ is frozen and skipped.
 '''
 import os
 import re

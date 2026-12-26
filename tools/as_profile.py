@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""as_profile.py —— 大文件编译各阶段计时（多次取中位数，口径固定）。
+"""Time each compilation stage on a large source (median of repeated runs).
 
-注意：`asm` 子命令把 3MB+ 汇编写到 stdout，逐行刷写使其耗时远超 codegen
-（第 154 轮实测：asm 1388ms vs build 全流程 240ms）——codegen 时间请用
-「build 总时长 − as 时长 − check 时长」估算，不要用 asm 子命令。
-
-用法：python3 tools/as_profile.py [重复份数，默认 300] [每项重复次数，默认 3]
-输出：check / asm 生成 / as 汇编 / build 全流程 的中位数毫秒数与产物大小。
-口径：源文件 = tests/run/01_basics.py 重复 N 份（默认 300 ≈ 6900 行）。
-汇编调用与 driver 一致：as -o <obj> <asm>（GNU as，ELF）。
+Caveat: the `asm` subcommand streams 3MB+ of assembly to stdout line by line, far slower
+than codegen; estimate codegen as build total - as - check and do not use it for timing.
+Usage: python3 tools/as_profile.py [copies, default 300] [repeats, default 3]
+Output: median milliseconds and artifact sizes for check / asm generation / as / build.
+Input: tests/run/01_basics.py repeated N times (default 300, about 6900 lines);
+assembly runs `as -o <obj> <asm>` (GNU as, ELF), matching the driver.
 """
 import subprocess, sys, time, os, statistics
 

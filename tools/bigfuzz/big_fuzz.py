@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""rt_big 随机化 CPython 对拍（黄金标准）。"""
+"""Randomized differential fuzz of the rt_big big-integer runtime against CPython.
+
+Generates deterministic random operands across many bit widths plus boundary values
+(0, +-1, 2**63, 2**64-1, subnormals, infinities) and exercises arithmetic, bitwise,
+shift, power, conversion, formatting, and parse operations; compares the driver's
+stdout line by line with CPython results (the golden reference).
+Usage: python3 tools/bigfuzz/big_fuzz.py [driver, default build/big_fuzz] [cases, default 4000]
+Exit: 0 = all cases match, 1 = mismatch, driver crash, or line-count mismatch.
+"""
 import random, subprocess, sys
 
 random.seed(20261120)

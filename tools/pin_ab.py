@@ -1,24 +1,18 @@
 #!/usr/bin/env python3
-"""pin_ab.py —— 两个（或多个）已编译二进制的配对墙钟 A/B（pin-min 口径）。
+"""Paired wall-clock A/B of two or more prebuilt binaries (pin-min protocol).
 
-用途：比较「同一程序、不同编译器/不同开关/不同布局」产出的可执行文件，
-或和 Go/C++ 对照二进制比。与 tools/abbench.sh 的区别：abbench 比的是**编译器**
-（两个 worktree 各自编译源码），本脚本比的是**已有的二进制**——适合做代码布局/
-对齐类实验（同一份 asm 手改 padding 后 as+ld 重链），避免每轮重编编译器。
-
-口径（沿用 bench/pinbench.py 的 pin-min 约定）：
-  * 从 cpuset 里按 /proc/stat 忙闲挑一个空闲逻辑核，taskset 绑核；
-  * 每轮每个二进制各跑一次，顺序按轮轮转 + 奇数轮反转（ABBA），
-    系统漂移平均到各候选而不是系统性压在某一个上；
-  * 报 min（干净样本）与 median；另报逐轮配对比值中位（最稳的判据）。
-
-用法：
-  python3 tools/pin_ab.py 31 auto BASE=/tmp/a NEW=/tmp/b GO=/tmp/c
-  python3 tools/pin_ab.py 61 95 BASE=/tmp/a NEW=/tmp/b
-  第一个参数 = 轮数；第二个 = CPU 编号或 auto；其余 = 标签=路径。
-  输出：每个候选的 min/median 毫秒，以及相对第一个候选（BASE）的比值。
-  比值的读法：<1 = 更快；判据优先看 PAIRED（逐轮配对中位），
-  其 p25/p75 覆盖 1.0 时视为噪声。
+Compares executables produced by the same program with different compilers, flags, or
+layouts, or against reference binaries built in Go or Cpp. Unlike tools/abbench.sh,
+which compares compilers that each build sources in their own worktree, this script
+compares existing binaries, so it suits code-layout/alignment experiments (e.g. patch
+padding in one asm and relink with as+ld) without rebuilding the compiler each round.
+Protocol (bench/pinbench.py pin-min convention): pick a free logical CPU from the cpuset
+by /proc/stat load and pin it with taskset; each round runs every binary once in rotating
+order, reversed on odd rounds (ABBA), so drift spreads across candidates. Reports min
+(clean samples) and median, plus the median paired per-round ratio (PAIRED, the primary
+criterion; p25/p75 covering 1.0 means noise; <1 is faster).
+Usage: python3 tools/pin_ab.py ROUNDS CPU|auto LABEL=PATH ...; output lists min/median ms
+per candidate and ratios relative to the first candidate (BASE).
 """
 
 import statistics

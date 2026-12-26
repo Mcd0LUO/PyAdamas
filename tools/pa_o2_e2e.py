@@ -1,31 +1,23 @@
 #!/usr/bin/env python3
-"""tools/pa_o2_e2e.py —— pa --opt-level=2 端到端产物/性能验证（R60 T-PERF-O2）。
+"""End-to-end artifact and performance verification for pa --opt-level=2.
 
-背景：M2 的 85.7% 口径只有 IR 文本逐字节（pa --opt=pipe 的 .ir == stage0 ir -O2），
-不等于「拿得到优化 asm / 优化二进制」。本工具验证端到端：
-
-  corpus  对 canonical 语料（tests/compiler/asm_cases）逐例跑
-          pa <src> <out.s> --mode=canonical [-O0 | --opt-level=2]：
-          * 是否真的产出 asm（fail-closed 归因：IR 模型/asm rt 表/lower 覆盖）；
-          * -O0 与 -O2 的 IR/asm 是否与 stage0 参考逐字节（contract env）；
-          * 可选 --prod-env-ref：-O2 IR 对拍 stage0 生产默认 env（非简化开关）；
-  bench   对 bench/compare 12 基准：
-          * pa canonical 可编译子集（-O0 / -O2）编译+as+cc+rt.o 链接+运行正确性；
-          * stage0 -O0/-O2（build）与 g++ -O2（.cpp）对照；
-          * pin-min 墙钟（复用 bench/pinbench.py）与 callgrind Ir；
-          * pa -O2 的 IR/asm 与 stage0 -O2 逐字节（contract env）；
-          * 可选 --hybrid：stage0 -O2 + pa-class backend env（contract env + VECT=0），
-            用来把「pa 后端-优化档差距」拆成「C++ 后端优化开关」与「pa asm 发射质量」两块。
-
-只读使用 stage0 与仓库源；所有产物写 --work（默认 /tmp/pa-o2-e2e）。不改 C++/runtime/selfhost。
-
-用法：
-  python3 tools/pa_o2_e2e.py corpus [--stage0 PATH] [--work DIR] [--jobs 12] [--prod-env-ref]
-  python3 tools/pa_o2_e2e.py bench  [--rounds 15] [--no-callgrind] [--hybrid] [--pin-cpu auto]
-  python3 tools/pa_o2_e2e.py all    [--corpus/--bench 的全部参数]
-  公共：--stage0 --work --json --md --keep --jobs
-退出码：0 = 测量完成（FAIL 明细在报告/JSON 里）；2 = 环境/构建错误。
-结论与数据见 docs/arch/135-r60-pa-o2-e2e.md。
+corpus: run tests/compiler/asm_cases through `pa <src> <out.s> --mode=canonical` at -O0
+and --opt-level=2; check that asm is really emitted (fail-closed attribution across IR
+model, asm rt tables, and lower coverage), that -O0/-O2 IR and asm match the reference
+compiler byte for byte under the contract env, and with --prod-env-ref compare -O2 IR
+against the reference production default env (not the simplified switches).
+bench: on the bench/compare benchmarks, compile+as+cc+rt.o link and run the pa canonical
+subset at -O0/-O2 for correctness; compare against reference -O0/-O2 (build) and g++ -O2;
+measure pin-min wall time (bench/pinbench.py) and callgrind Ir; check pa -O2 IR/asm byte
+match against reference -O2 under the contract env; --hybrid uses reference -O2 plus the
+pa-class backend env (contract env, VECT=0) to split backend-flag gaps from asm emission
+quality.
+Read-only use of the reference compiler and repo sources; all artifacts go to --work
+(default /tmp/pa-o2-e2e); no compiler, runtime, or selfhost sources are modified.
+Usage: python3 tools/pa_o2_e2e.py {corpus|bench|all} [--stage0 PATH] [--work DIR]
+[--jobs N] [--json PATH] [--md PATH] [--keep] plus mode flags (--rounds 15, --no-callgrind,
+--hybrid, --pin-cpu auto, --prod-env-ref); exit 0 = measurement completed (FAIL details are
+in the report/JSON), 2 = environment/build error. Method and data: docs/arch/135-r60-pa-o2-e2e.md.
 """
 
 import argparse
