@@ -51,7 +51,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 - 合并档 `selfbuild.json` 记录一次新鲜自编的 22 个单元、候选及运行库身份和执行结果，结论是 `selfbuilt`，不是 `verified`。
 - `gate-merge.json` 与 `gate-full.json` 分开保存；判断结果以本次命令退出码和对应档次报告为准，不要把目录里的旧固定点报告当作当前结果。
 - `--win64` 的报告是 `gate-win64.json`，并同时产出 `bootstrap/win64-fixedpoint.json` 与 `win-corpus-0.json`/`win-corpus-2.json`。`gate.py` 会校验：编译器/运行库 sha256 与开跑前一致且编译器与 `bootstrap/build.json` 匹配；两条语料报告的用例名单与 `selfhost_standalone.select_cases(full=True)` 的当前 939 个文件**逐个精确相等**，`ok + skipped == selected` 且无失败状态，跳过原因只能来自固定白名单（`posix-only`、`requires-openblas`、`requires-curl`、`symlink-privilege`）；固定点 lane 不仅要求 `verify_win64.py` 退出 0，还复核 `win64-fixedpoint.json` 的 `passed=true`、`stage1` 等于当前编译器哈希、stage2/stage3 的 `source`/`objects`/`binary` 相等。
-- `--win64` 与 Linux `--merge` 的边界：`--win64` 不含 R89 Linux `.s` 黄金字节对照（`oracle`）、SysV 专属后端/RA 单测、`--mode=native` 链接 `-ldl -lpthread` 路径与 POSIX 专用语料；它用 Win64 原生三代固定点替代单次冷自编。**因此 `--win64` 绿证明的是 Win64 原生语义、自举固定点与跨平台语料行为，不能写成 Linux `--merge` 通过**。跨平台合并仍看 Linux `--merge`（或 GitHub CI `ubuntu-latest` job）。
+- `--win64` 与 Linux `--merge` 的边界：`--win64` 不含 Linux `.s` 黄金字节对照（`oracle`）、SysV 专属后端/RA 单测、`--mode=native` 链接 `-ldl -lpthread` 路径与 POSIX 专用语料；它用 Win64 原生三代固定点替代单次冷自编。**因此 `--win64` 绿证明的是 Win64 原生语义、自举固定点与跨平台语料行为，不能写成 Linux `--merge` 通过**。跨平台合并仍看 Linux `--merge`（或 GitHub CI `ubuntu-latest` job）。
 - `--plan` 不构建、不跑检查；用于确认将要执行的 lane 与是否需要自编。
 - 当前分级实测与口径见 [R98 分级和计时](arch/202-r98-native-gates.md)。
 

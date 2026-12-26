@@ -18,8 +18,7 @@ BOOT = ROOT / "bootstrap"
 
 
 CURRENT = "current"
-SEED_LOCKS = {CURRENT: "seed.lock", "R89": "r89.lock"}
-REFERENCE = "R89"  # Historical canonical and refusal oracle, not the rolling seed.
+SEED_LOCKS = {CURRENT: "seed.lock"}
 
 
 def seed_info(revision=CURRENT):
@@ -120,9 +119,9 @@ def ensure_source_seed(revision, source=None):
     return download_seed(url, expected, file)
 
 
-def unpack_reference(target):
-    pin = seed_info(REFERENCE)
-    unpack(ensure_source_seed(REFERENCE), target, pin["seed_sha256"])
+def unpack_current(target):
+    pin = seed_info(CURRENT)
+    unpack(ensure_source_seed(CURRENT), target, host_seed(pin)[1])
 
 
 def normalize_target(raw):

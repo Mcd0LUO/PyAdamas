@@ -1,4 +1,4 @@
-"""Link the annotated compiler units using the pinned R89 canonical assembly ABI.
+"""Link the annotated compiler units using the pinned canonical assembly ABI.
 
 Unit 0 owns all module initialization, public slots, vtables and constructors.
 Workers retain private literal pools, unwind data, shims and debug locations.

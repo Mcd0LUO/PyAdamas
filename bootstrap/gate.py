@@ -733,7 +733,7 @@ def verify_win64(args, directory, lanes):
         seconds=time.monotonic() - start, lanes=rows, failures=failed,
         fixedpoint_passed=bool(fp_evidence and fp_evidence.get("passed")) and rows.get("fixedpoint", {}).get("rc") == 0,
         not_equivalent_to_linux_merge=[
-            "oracle（Linux R89 SysV .s 黄金对照与 --mode=native）",
+            "oracle（Linux SysV .s 种子对照与 --mode=native）",
             "Linux ELF selfbuild/l5/units 固定点链（本档以 Win64 原生三代固定点替代）",
             "SysV 后端标签/寄存器分配专属单测与 POSIX-only/外部库语料（语料 skipped 项见 win-corpus-*.json）",
         ],

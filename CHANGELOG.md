@@ -11,8 +11,8 @@
 
 ## [0.953.5.20261226] - 2026-12-26
 
-- **引导种子外置**：`bootstrap/seeds/` 三个压缩包（current Linux/Win64 与 R89）移出仓库，改由 GitHub Release `bootstrap-seeds-20261226` 托管；`seed.lock` / `r89.lock` 增加 `seed_url` / `win64_seed_url`，`bootstrap/build.py` 按需下载到用户缓存（`PYADAMAS_SEED_CACHE` 可覆盖），下载与解压均校验锁文件 SHA-256，支持 `PYADAMAS_OFFLINE=1`、`PYADAMAS_SEED_MIRROR` 与既有 `-DPYADAMAS_SEED` 本地覆盖。
-- **R89 处理**：仓库内 R89 种子文件已删除；保留 `r89.lock` 的 URL 与 SHA-256，规范/拒绝 oracle 仅在运行时按需下载 R89 作为历史对照。
+- **引导种子外置**：`bootstrap/seeds/` 压缩包移出仓库，改由 GitHub Release `bootstrap-seeds-20261226` 托管；`seed.lock` 增加 `seed_url` / `win64_seed_url`，`bootstrap/build.py` 按需下载到用户缓存（`PYADAMAS_SEED_CACHE` 可覆盖），下载与解压均校验锁文件 SHA-256，支持 `PYADAMAS_OFFLINE=1`、`PYADAMAS_SEED_MIRROR` 与既有 `-DPYADAMAS_SEED` 本地覆盖。
+- **R89 移除**：删除 `r89.lock`、种子文件与 GitHub Release 中的 R89 资产，移除 `R89` 种子选择；规范/拒绝 oracle 统一使用当前锁定种子对照。
 - **CI/发布**：Linux/Windows/交叉验收与 release 工作流增加种子缓存；`0.953.4.20261226` 发布已同时提供 Linux tar.gz 与 Windows x86_64 zip 资产。
 
 ## [0.953.4.20261226] - 2026-12-26

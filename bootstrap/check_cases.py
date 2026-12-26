@@ -57,7 +57,7 @@ def replay(src, compiler, seed, rt, env):
                 if ext == ".s":
                     expected = expected_assembly(src, expected)
                 if not got or got != expected:
-                    raise RuntimeError(f"{src}: differs from pinned R89 {ext}")
+                    raise RuntimeError(f"{src}: differs from pinned seed {ext}")
             return
         args_path = src.with_suffix(".args")
         args = args_path.read_text().splitlines() if args_path.exists() else []
@@ -87,7 +87,7 @@ def main():
     env = dict(build.environment(directory), CANON_IR_TEXT="1", **CONTRACT)
     with tempfile.TemporaryDirectory() as td, ThreadPoolExecutor(int(sys.argv[2])) as pool:
         seed = Path(td) / "seed"
-        build.unpack_reference(seed)
+        build.unpack_current(seed)
         def check(src):
             replay(src, directory / "pyadamas", seed, directory / "rt.o", env)
         for name, minimum in [("e2e_neg", 26), ("io_neg", 3), ("e2e", 36), ("io", 10), ("asm", 572)]:

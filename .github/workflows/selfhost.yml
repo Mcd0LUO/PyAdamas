@@ -36,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pyadamas/seeds
-          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock') }}
           restore-keys: linux-pyadamas-seeds-
 
       - name: Build, self-compile once, and run merge gate
@@ -125,7 +125,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/AppData/Local/PyAdamas/seeds
-          key: windows-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          key: windows-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock') }}
           restore-keys: windows-pyadamas-seeds-
 
       - name: Run bootstrap unit tests
@@ -184,7 +184,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pyadamas/seeds
-          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock', 'bootstrap/r89.lock') }}
+          key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock') }}
           restore-keys: linux-pyadamas-seeds-
 
       - name: Build native compiler and Win64 runtime

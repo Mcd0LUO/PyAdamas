@@ -65,7 +65,7 @@ bash tools/checkall.sh --win64   # 仅原生 Windows：独立 Win64 验收（默
 | `tools/win_corpus.py` | Win64 全量语料验收（显式记录 skipped 原因） |
 | `tools/check_docs_links.py` | 文档相对链接检查（手动） |
 
-- `src/` 是自举源码分片（≤1200 行），不是独立模块；拼合顺序只来自 `selfhost_manifest.py`。`R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` 与 `bootstrap/build.py` 的 `R89` 是工具契约/种子锁键，不要清理；不新增 `# R<数字>：` 轮次头，注释引用当前文件/设计文档。
+- `src/` 是自举源码分片（≤1200 行），不是独立模块；拼合顺序只来自 `selfhost_manifest.py`。`R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` 与 `bootstrap/build.py` 的 `current` 种子锁键是工具契约，不要清理；不新增 `# R<数字>：` 轮次头，注释引用当前文件/设计文档。
 - 改 `src/` 分片后跑 `bash tests/check_size.sh`（校验分片头/行限/顶层声明；不再登记改动指纹）。
 - `tools/README.md` 顶部是现行入口，后半是历史记录；旧命令里的 `build/lead`、`selfhost/`、`tests/selfhost/` 不代表当前树。
 

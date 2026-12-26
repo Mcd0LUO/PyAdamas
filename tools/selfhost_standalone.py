@@ -290,7 +290,7 @@ def select_cases(full=False, subset=None, names=()):
     if full:
         cases += sorted(f for f in CORPUS.glob("*.py") if f.name not in REQUIRED)
         if len(cases) - len(EXTRA) < 791:
-            raise ValueError("incomplete tests/run corpus (R89 requires at least 791 programs)")
+            raise ValueError("incomplete tests/run corpus (requires at least 791 programs)")
     return cases
 
 

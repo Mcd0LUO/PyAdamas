@@ -1,4 +1,4 @@
-"""Plan parallel, separately compiled R89 bootstrap units from the source tree.
+"""Plan parallel, separately compiled bootstrap units from the source tree.
 
 This is a protocol for the fully annotated compiler, not a Python import
 resolver. Unknown ABI constructs must be rejected, not silently stubbed.
@@ -272,7 +272,7 @@ def sources(workers, cache_dir=None):
 
 
 def freeze_fields(cls):
-    """Implicit fields depend on writes *outside* the class in the R89 ABI.
+    """Implicit fields depend on writes *outside* the class in the canonical ABI.
 
     Turn constructor declarations into explicit slots in every unit. Without
     this, omitting a function can change the offset of an unrelated field.

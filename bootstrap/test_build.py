@@ -29,26 +29,24 @@ class SeedTests(unittest.TestCase):
                 build.unpack(source, target)
             self.assertFalse(target.stat().st_mode & 0o111)
 
-    def test_distinct_seed_roles(self):
+    def test_current_seed_lock_and_digest(self):
         import hashlib
         import lzma
         from unittest.mock import patch
-        current = build.seed_info()
-        historical = build.seed_info(build.REFERENCE)
-        self.assertNotEqual(current["seed_sha256"], historical["seed_sha256"])
         with tempfile.TemporaryDirectory() as tmp, patch.object(build, "BOOT", Path(tmp)):
             root = Path(tmp)
-            for revision, path in build.SEED_LOCKS.items():
-                data = revision.encode()
-                digest = hashlib.sha256(data).hexdigest()
-                (root / path).write_text(f"seed_file={revision}.xz\nseed_sha256={digest}\n")
-                (root / (revision + ".xz")).write_bytes(lzma.compress(data))
-            build.unpack_reference(root / "reference")
-            self.assertEqual((root / "reference").read_bytes(), b"R89")
+            data = build.CURRENT.encode()
+            digest = hashlib.sha256(data).hexdigest()
+            (root / build.SEED_LOCKS[build.CURRENT]).write_text(
+                f"seed_file={build.CURRENT}.xz\nseed_sha256={digest}\n")
+            (root / f"{build.CURRENT}.xz").write_bytes(lzma.compress(data))
+            build.unpack_current(root / "reference")
+            self.assertEqual((root / "reference").read_bytes(), data)
             build.unpack(root / f"{build.CURRENT}.xz", root / "candidate")
-            self.assertEqual((root / "candidate").read_bytes(), build.CURRENT.encode())
+            self.assertEqual((root / "candidate").read_bytes(), data)
+            (root / "bad.xz").write_bytes(lzma.compress(b"bad"))
             with self.assertRaisesRegex(SystemExit, "digest mismatch"):
-                build.unpack(root / "R89.xz", root / "wrong")
+                build.unpack(root / "bad.xz", root / "wrong")
             self.assertFalse((root / "wrong").stat().st_mode & 0o111)
 
     def test_seed_cache_hit_and_tamper_recovery(self):
