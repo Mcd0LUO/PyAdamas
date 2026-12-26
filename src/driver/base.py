@@ -495,6 +495,7 @@ class BuildContext:
         self.strict: bool = opt.strict
         self.level: str = opt.level
         self.opt2: int = opt.opt2
+        self.print_opt_summary: bool = True
         self.link_closure: int = 0
         self.handoff: int = 0 if os.getenv("PYADAMAS_IR_HANDOFF") == "0" else 1
         self.emit_ir: int = 1 if os.getenv("CANON_IR_TEXT") == "1" else 0
@@ -511,6 +512,8 @@ class BuildContext:
         self.verify_ir: bool = cli_env("PYADAMAS_VERIFY_IR") in ("1", "2")
         self.json_errors: bool = False
         self.parallel_lower: bool = cli_env("PYADAMAS_PARALLEL_LOWER") == "1"
+        # P0 包管理：锁文本内容摘要（无清单项目为空，模块缓存键保持不变）。
+        self.pkg_stamp: str = ""
 
     def set_level(self, level: str) -> None:
         self.level = level
@@ -525,9 +528,10 @@ class BuildContext:
 
 
 def cli_request() -> BuildContext:
-    # Modern CLI requests start from explicit defaults; the resolved stdlib
-    # directory belongs to this request's lower options.
+    # Modern CLI defaults to -O2; the legacy compiler entry keeps OptOptions O0.
     build: BuildContext = BuildContext(OptOptions())
+    build.set_level("2")
+    build.print_opt_summary = False
     sd: str = cli_mod_stdlib_dir()
     if sd != "":
         build.lower.stdlib = os.path.realpath(sd)

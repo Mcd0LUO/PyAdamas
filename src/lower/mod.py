@@ -378,6 +378,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     want_lit = ty
                 if want_lit[0:5] == "list[":
                     typed_lit = True
+            strict_lit: int = 1
+            if ann.kind == "LEAF" and ann.head == "Name(list)":
+                strict_lit = 0
             if is_empty_list_lit(vals[0]) and ty[0:5] == "list[":
                 v = gen_empty_list_want(m, f, ty)
                 vty0 = ty
@@ -388,7 +391,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 rc_temp_push(m, f, v)
                 vty0 = ty
             elif typed_lit:
-                v = gen_list_typed_literal(m, f, env, vals[0], want_lit, 1)
+                v = gen_list_typed_literal(m, f, env, vals[0], want_lit, strict_lit)
                 vty0 = want_lit
             elif dynamic_dict_literal(vals[0], ty):
                 if not ty_is_dict_ty(want_lit):
@@ -415,6 +418,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if vty0 == IR_INT and is_fixed_wide_ty(ty) and is_neg_int_const_leaf(vals[0]):
                     vty0 = ty
             m.expect = exp0
+            check_list_actual(m, f, env, vals[0], vty0, ty)
             gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
             if vty0.startswith("func("):
                 pymod_copy_choices(m, f, grp(n, "target:")[0], vals[0])
@@ -556,7 +560,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     ret_ann: list[Node] = maybe_grp(fnn, "returns:")
                     if len(ret_ann) > 0 and fnn.dc_synth == 0:
                         if lh_ann_explicit_unknown(ret_ann[0]) == 1:
-                            check_dynamic_list_alias(rty2, f.ret)
+                            if ty_is_dict_ty(rty2) and ty_is_dict_ty(f.ret):
+                                check_list_actual(m, f, env, n.kids[0], rty2, f.ret)
+                            else:
+                                check_dynamic_list_alias(rty2, f.ret)
                         decl_cross_guard(rty2, f.ret, "return statement")
                     # 返回容器元素域加宽（如 -> list[float] 返回 [1, 2]）：
                     # 必须逐元素重建，不能把 int 位模式当 double 直通。

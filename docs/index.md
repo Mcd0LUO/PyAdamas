@@ -26,6 +26,7 @@
 | [compiler-structure.md](compiler-structure.md) | 自动生成的编译器结构快照（行数/调用边/重复函数体候选）；由 `tools/architecture.py` 生成 | `src/` |
 | [long-term-roadmap.md](long-term-roadmap.md) | 纯 AOT 路线、语义审计与阶段验收 | — |
 | [dynamic-representation.md](dynamic-representation.md) | 动态值表示当前实现：8 字节规范单例盒（0.953.0）、`int \| None` 的 `pa_dyn_none()` 表示（#20），以及未迁移的 16 字节方案/容器槽边界 | `runtime/rt_any.c` `runtime/rt_json.c` `src/lower/` |
+| [container-boundary.md](container-boundary.md) | 容器边界契约：来源 × 目标 × 操作矩阵，静态/动态别名拒绝、运行期检查、共享/复制与失败后状态 | `src/lower/` `runtime/rt_class.c` |
 | [compiler-style-refactor.md](compiler-style-refactor.md) | 编译器写法重构：长函数、编译时间与产物大小的前后对照 | `src/` |
 | [semantics-audit-playbook.md](semantics-audit-playbook.md) | 语义审计怎么做：穷举对拍、先查文档、找全同类点位、标准流程 | `tests/` `docs/compatibility.md` |
 | [zero-cost-exceptions.md](zero-cost-exceptions.md) | 零开销异常怎么做？LSDA / personality 的实测格式与演进 | `runtime/rt_personality.c` `tests/exc/` `tools/lsda_ref/` |

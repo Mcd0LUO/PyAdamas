@@ -761,6 +761,8 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return "type"
     if cnm == "id":
         return IR_INT
+    if cnm == "input":
+        return IR_STR
     if cnm == "tuple":
         return tuple_ctor_ret_ty(m, env, n)
     if cnm == "zip":

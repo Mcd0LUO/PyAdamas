@@ -253,9 +253,7 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
             if uvn.head == "Dict" and not uvn.groups:
                 gi += 1
                 continue
-            update: str = dict_source_op(m, env, ty, uvn, "dict unpack")
-            uv: int = gen_expr(m, f, env, uvn)
-            e_call_rt_void(m, f, update, [d, uv])
+            gen_dict_unpack(m, f, env, d, ty, uvn)
             gi += 1
             continue
         if lab != "key:":
@@ -268,6 +266,8 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         kty: str = expr_type(m, env, kn)
         if want != "":
             decl_cross_guard(kty, kt, "dict literal key")
+            if split_container_args(kty) is not None and split_container_args(kt) is not None:
+                check_list_actual(m, f, env, kn, kty, kt)
         k: int = gen_expr(m, f, env, kn)
         k = coerce_receiver(m, f, k, kty, kt)
         # 字典降级：move_fresh 失败才 retain_elem（unknown 域按注册表
@@ -281,6 +281,8 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
         else:
             if want != "":
                 decl_cross_guard(vty, vt, "dict literal value")
+                if split_container_args(vty) is not None and split_container_args(vt) is not None:
+                    check_list_actual(m, f, env, vn, vty, vt)
             v = gen_expr(m, f, env, vn)
         if bad_elem_ty(m.imports, vty, vt) == 1:
             pv: int = promote_container(m, f, v, vty, vt)
@@ -470,16 +472,6 @@ def exc_isinstance_class_name(m: IrMod, tn: Node) -> str:
         return ""
     return pymodcls_exc_of_node(m, tn)
 
-
-def tt_type_code(nm: str) -> int:
-    # isinstance 目标的运行期类型码（pa_any_type_is 第三实参）。
-    # 下标序 = 类型码值序；未建模名字 -1。
-    codes: list[str] = ["bool", "int", "float", "str", "bytes",
-                        "list", "dict", "tuple", "set"]
-    for i, item in enumerate(codes):
-        if item == nm:
-            return i + 1
-    return -1
 
 def class_bool_value(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     ci: int = cls_find(m.imports, ty)

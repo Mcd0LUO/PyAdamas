@@ -266,6 +266,114 @@ def cli_modcache_dir() -> str:
     return cli_tmp_base() + "/pyadamas-sh-modcache"
 
 
+def cli_mod_deps_path(sp: str) -> str:
+    return os.path.dirname(sp) + "/deps"
+
+
+def cli_mod_deps_valid(sp: str) -> bool:
+    # 缓存产物依赖的所有传递模块源码都要与编译时一致；否则重编该模块。
+    p: str = cli_mod_deps_path(sp)
+    if not os.path.isfile(p):
+        return False
+    f = open(p, "r")
+    txt: str = f.read()
+    f.close()
+    if txt == "":
+        return True
+    lines: list[str] = txt.split(chr(10))
+    i: int = 0
+    while i < len(lines):
+        line: str = lines[i]
+        i += 1
+        if line == "":
+            continue
+        tab: int = line.find(chr(9))
+        if tab <= 0:
+            return False
+        want: str = line[0:tab]
+        src: str = line[tab + 1:len(line)]
+        if not os.path.isfile(src):
+            return False
+        if cli_hex64(cli_fnv_text(read_source(src))) != want:
+            return False
+    return True
+
+
+def cli_mod_deps_write(sp: str, rows: list[str]) -> None:
+    cd: str = os.path.dirname(sp)
+    body: str = ""
+    i: int = 0
+    while i < len(rows):
+        body += rows[i] + chr(10)
+        i += 1
+    p: str = cd + "/deps"
+    if os.path.isfile(p):
+        f0 = open(p, "r")
+        old: str = f0.read()
+        f0.close()
+        if old == body:
+            return
+    tmp: str = cd + "/deps.tmp." + str(os.getpid())
+    try:
+        f = open(tmp, "w")
+        f.write(body)
+        f.close()
+        os.rename(tmp, p)
+    except OSError:
+        cli_rm(tmp)
+
+
+def cli_mod_deps_closure(nm: str, edges: dict[str, list[str]]) -> list[str]:
+    seen: list[str] = []
+    pending: list[str] = []
+    d0: list[str] = edges.get(nm, [])
+    i: int = 0
+    while i < len(d0):
+        pending.append(d0[i])
+        i += 1
+    qi: int = 0
+    while qi < len(pending):
+        d: str = pending[qi]
+        qi += 1
+        if d == nm or d in seen:
+            continue
+        seen.append(d)
+        dd: list[str] = edges.get(d, [])
+        i = 0
+        while i < len(dd):
+            if dd[i] != nm and dd[i] not in seen:
+                pending.append(dd[i])
+            i += 1
+    return seen
+
+
+def cli_mod_deps_publish(names: list[str], edges: dict[str, list[str]],
+                         srcmap: dict[str, str], mod_dir: dict[str, str]) -> None:
+    hashes: dict[str, str] = {}
+    i: int = 0
+    while i < len(names):
+        nm: str = names[i]
+        i += 1
+        cd: str = mod_dir.get(nm, "")
+        if cd == "":
+            continue
+        closure: list[str] = cli_mod_deps_closure(nm, edges)
+        rows: list[str] = []
+        j: int = 0
+        while j < len(closure):
+            dep: str = closure[j]
+            j += 1
+            src: str = srcmap.get(dep, "")
+            if src == "":
+                continue
+            hx: str = hashes.get(src, "")
+            if hx == "":
+                hx = cli_hex64(cli_fnv_text(read_source(src)))
+                hashes[src] = hx
+            rows.append(hx + chr(9) + src)
+        cli_mod_deps_write(cd + "/mod.s", rows)
+
+
 def cli_compile_module(src: str, out_s: str, modname: str, build: BuildContext) -> int:
     rc: int = 0
     ctx: ModuleContext = ModuleContext(build, modname)
@@ -322,6 +430,8 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     settings += chr(31) + build.target
     settings += chr(31) + str(build.lower.exit_elide) + chr(31) + str(build.lower.list_suffix)
     settings += chr(31) + build.lower.stdlib
+    if build.pkg_stamp != "":
+        settings += chr(31) + build.pkg_stamp
     # 线程隔离按环境变量是否存在判定，不能把显式空串与缺省共用缓存。
     settings += chr(31) + str(vt_isolated())
     # linear_ra tests presence, so an explicitly empty value is not unset.
@@ -343,7 +453,7 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     cd: str = cli_modcache_dir() + "/" + mangle_component(name) + "-" + key
     sp: str = cd + "/mod.s"
     op: str = cd + "/mod.o"
-    if os.path.isfile(sp) and os.path.isfile(op):
+    if os.path.isfile(sp) and os.path.isfile(op) and cli_mod_deps_valid(sp):
         return (op, sp, 0)
     try:
         os.makedirs(cd, True)
@@ -366,7 +476,7 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
         fd = pa_jobs.open_directory(cd, 589824)
     if fd >= 0:
         if pa_jobs.lock_directory(fd, 2) == 0:
-            if os.path.isfile(sp) and os.path.isfile(op):
+            if os.path.isfile(sp) and os.path.isfile(op) and cli_mod_deps_valid(sp):
                 pa_jobs.release(fd)
                 return (op, sp, 0)
     result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, sp, op, build)
@@ -454,6 +564,7 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
     objs: list[str] = []
     edges: dict[str, list[str]] = {}
     srcmap: dict[str, str] = {}
+    mod_dir: dict[str, str] = {}
     qi: int = 0
     while qi < len(pend_name):
         name: str = pend_name[qi]
@@ -466,7 +577,12 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
             pc_module_failure(build, idir, "module chain too large (" + str(len(done)) + " modules; limit " +
                     str(CLI_MOD_MAX) + ")")
             return ([], 3)
-        srcpath: str = cli_mod_resolve(idir, name, build.lower.stdlib)
+        srcpath: str = ""
+        mapped: str = build.lower.module_map.get(name, "")
+        if mapped != "":
+            srcpath = os.path.realpath(mapped)
+        if srcpath == "":
+            srcpath = cli_mod_resolve(idir, name, build.lower.stdlib)
         if srcpath == "":
             pc_module_failure(build, idir, "cannot find module source for '" + name + "'" + CLI_NL +
                     "       searched the importer directory, package roots and the stdlib" + CLI_NL +
@@ -493,6 +609,8 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                 return ([], 3)
             return ([], 1)
         objs.append(mo[0])
+        if os.path.basename(mo[1]) == "mod.s":
+            mod_dir[name] = os.path.dirname(mo[1])
         # 模块自己的 import：继续从它的 .s 取模块符号（导入方目录 = 模块所在目录）。
         fs = open(mo[1], "r")
         mtxt: str = fs.read()
@@ -527,4 +645,6 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                 pc_module_failure(build, srcmap.get(cyc[0], ""), msg)
                 return ([], 3)
         qi += 1
+    if lto_build_ok(build) == 0 and len(mod_dir) > 0:
+        cli_mod_deps_publish(done, edges, srcmap, mod_dir)
     return (objs, 0)

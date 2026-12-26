@@ -28,7 +28,6 @@ import sys
 
 CLI_NL: str = chr(10)
 
-
 # ── CLI 基础工具 ────────────────────────────────────────────────────────
 
 def cli_shq(s: str) -> str:
@@ -36,12 +35,10 @@ def cli_shq(s: str) -> str:
         return cli_shq_win(s)
     return "'" + s.replace("'", "'\\''") + "'"
 
-
 def cli_rm(p: str) -> None:
     # 删前判存在：pa_os_remove 失败会抛 OSError（清理路径不该因此挂掉）。
     if os.path.exists(p):
         os.remove(p)
-
 
 def cli_env(name: str) -> str:
     # os.getenv 的静态类型是 str | None；这里收窄成 "" == 未设置（pa 子集的
@@ -52,11 +49,9 @@ def cli_env(name: str) -> str:
         return ""
     return v
 
-
 def cli_rmdir(d: str) -> None:
     if os.path.isdir(d):
         os.rmdir(d)
-
 
 def cli_err(msg: str) -> None:
     sys.stderr.write("pyadamas: error: " + msg + CLI_NL)
@@ -67,7 +62,6 @@ def cli_unknown_opt(a: str) -> int:
     cli_err("unknown option '" + a + "'")
     return 2
 
-
 def cli_need_value(a: str) -> int:
     cli_err("option '" + a + "' requires a value")
     return 2
@@ -77,6 +71,7 @@ def cli_opt_level(build: BuildContext, a: str) -> bool:
     if a not in ("-O0", "-O2", "-O3"):
         return False
     build.set_level(a[2:])
+    build.print_opt_summary = True
     return True
 
 
@@ -97,15 +92,8 @@ def cli_sys_rc(w: int) -> int:
 
 
 def cli_usage() -> int:
-    # 旧 pa_compiler CLI 的 usage（保持原输出/退出码，供 not-a-subcommand 的路径使用）。
-    sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
-                     "[--mode=native|canonical|auto] " +
-                     "[--opt=fold|inline|licm|ifconv|ilv|bce|all|pipe|pipe3|none] " +
-                     "[--opt-level=1|2|3] [--opt-report] [--opt-strict] [--emit-level=o0|o2]" + CLI_NL +
-                     "       pa_compiler batch <src.py> <out.s> [<src.py> <out.s> ...]" + CLI_NL +
-                     "       pa_compiler build [-O0|-O2|-O3] [-o out] [--asan] <src.py>" + CLI_NL +
-                     "       pa_compiler run [-O0|-O2|-O3] <src.py> [args...]" + CLI_NL +
-                     "       pa_compiler asm [-O0|-O2|-O3] [-o out.s] <src.py> | check [-O0|-O2|-O3] <src.py> | deps [--json]" + CLI_NL)
+    # 无参数 / 用法错误：与 go 命令一致，向 stderr 打印帮助并返回 2。
+    sys.stderr.write(CLI_NL.join(cli_help_lines()) + CLI_NL)
     return 2
 
 
@@ -116,44 +104,46 @@ def cli_write_lines(lines: list[str]) -> None:
 
 def cli_help_lines() -> list[str]:
     return [
-        "pyadamas " + cli_compiler_version() + "（selfhost 自举前端）",
+        "pyadamas " + cli_compiler_version() + " — compiler for the PyAdamas language",
         "",
-        "usage: pyadamas <command> [options] <file.py>",
+        "Usage:",
         "",
-        "commands:",
-        "  build [-O0|-O2|-O3] [-o out] [--asan] <src.py>   编译并链接成可执行文件（缺省输出 = src 去 .py）",
-        "  build-batch   常驻批编译：每行 -O0、-O2 或 -O3、源文件、输出路径（Tab 分隔），逐行返回状态码",
-        "  run   [-O0|-O2|-O3] [--asan] <src.py> [args...]  编译、链接并运行（程序参数原样透传；返回码透传）",
-        "  asm   [-O0|-O2|-O3] [-o out.s] <src.py>          输出 canonical 汇编（缺省 stdout）",
-        "  check [-O0|-O2|-O3] <src.py>                     可编译性检查：不支持的结构 -> 非零退出 + 诊断",
-        "  deps  [--json] [-o out] [<src.py>]       输出确定性 JSON（compiler.version/target 等）",
-        "  check/asm --diagnostics=json     以 JSON 行输出源码诊断",
+        "\tpyadamas <command> [arguments]",
         "",
-        "global:",
-        "  --target=<t>      " + target_names_text() + " (arm64: Linux scalar subset)",
-        "  -O0|-O2|-O3       优化档位（默认 -O0；-O3 为 O2 管线 inline 后加 escape）",
-        "  --help, -h        本帮助",
-        "  --version, -V     版本号",
+        "The commands are:",
         "",
-        "legacy（保留给既有 harness/自举链）:",
-        "  <src.py> <out.s> [--stats] [--mode=native|canonical|auto] [--opt=...] ...",
-        "    legacy 选项：--opt-level=1|2|3（O3 完整档）；--opt=pipe3 为 O3 完整别名；--lower-opt=N 仅调降级",
-        "  batch <src.py> <out.s> [<src.py> <out.s> ...]",
+        "\tbuild       compile and link a program",
+        "\trun         compile, link and run a program",
+        "\tasm         emit canonical assembly",
+        "\tcheck       check compilability and diagnostics",
+        "\tdeps        print dependency JSON",
+        "\tresolve     resolve pyadamas.toml and write pyadamas.lock",
+        "\tfetch       fetch locked packages into the source store",
+        "\tgc          garbage-collect unused source store entries",
+        "\tbuild-batch internal batch compiler protocol",
         "",
-        "environment:",
-        "  PYADAMAS_RT_O / PYADAMAS_RT_ASAN_O  运行时对象（rt.o / rt_asan.o）路径；缺省找编译器同目录",
-        "  PYADAMAS_AS / PYADAMAS_CC           汇编器/链接器命令（缺省 as / cc）",
-        "  PYADAMAS_ARM64_CC / PYADAMAS_ARM64_RT  Linux AArch64 工具链及 rt_arm64.o",
-        "  PYADAMAS_CC_FLAGS                   as/cc 共用的额外 flag（与 C++ 驱动同义）",
-        "  PYADAMAS_LINKER=lld                仅最终链接使用 PATH 中的 ld.lld（单线程；默认由 cc 决定）",
-        "  PYADAMAS_CODEGEN_JOBS               Linux 单体 -O0 后端进程数（1–8，默认 1）",
-        "  PYADAMAS_PASS_LIMIT                 只运行入口默认优化管线前 N 遍（-O2/-O3；长度随计划变化）",
-        "  PYADAMAS_PARALLEL_PARSE=1           大文件并行词法和语法分析（共享进程预算）",
-        "  PYADAMAS_PARALLEL_LOWER=1           并行降级大型模块的独立函数和方法（复用进程预算）",
-        "  PYADAMAS_CODEGEN_TRACE=1            记录实际降级与发射进程数、函数数",
-        "  PYADAMAS_VERSION                    deps --json 的版本覆盖（缺省按 CHANGELOG.md 首条版本）",
-        "  PYADAMAS_STDLIB_DIR                 标准库 .py、受支持的 .cpya 声明及配套 C 源文件目录",
-        "  TMPDIR                              run/build 临时目录的父目录（缺省 /tmp）",
+        "Options:",
+        "",
+        "\t-O0, -O2, -O3        optimization level (default -O2)",
+        "\t--target=<target>    x86_64-sysv, x86_64-win64, aarch64-linux",
+        "\t-o <path>            output path",
+        "\t-c, --compile        compile only",
+        "\t--locked             require pyadamas.lock to match",
+        "\t--offline            use local source store only (no git)",
+        "\t--asan               build with AddressSanitizer",
+        "\t--help, -h           show this help",
+        "\t--version, -V        show version",
+        "",
+        "Environment:",
+        "",
+        "\tPYADAMAS_RT_O / PYADAMAS_RT_ASAN_O   runtime object path",
+        "\tPYADAMAS_AS / PYADAMAS_CC            assembler / linker command",
+        "\tPYADAMAS_CC_FLAGS / PYADAMAS_LINKER  extra flags / ld.lld linking",
+        "\tPYADAMAS_CODEGEN_JOBS / PARALLEL_*   parallel codegen/parse/lower",
+        "\tPYADAMAS_STDLIB_DIR                  stdlib source directory",
+        "\tPYADAMAS_STORE / PYADAMAS_HOME       source store location",
+        "\tPYADAMAS_MIRRORS                     ;-separated file:// mirrors",
+        "\tTMPDIR                               temp directory parent",
     ]
 
 
@@ -347,6 +337,7 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
 
 def cli_compile_one(src: str, out_s: str, build: BuildContext) -> int:
     # 1 = 读文件失败（C++ E4005）；2 = 语言子集/语法不支持（legacy pa rc=2）。
+    if pkg_prepare_auto(src, build) != 0: return 1
     ctx: ModuleContext = ModuleContext(build, "")
     if not os.path.isfile(src):
         pc_report_failure(ctx, src, "cannot open file")
@@ -733,6 +724,7 @@ def cli_cmd_deps(args: list[str], start: int) -> int:
     if path != "" and not os.path.exists(path):
         sys.stderr.write(path + ": error: cannot open file" + CLI_NL)
         return 1
+    if pkg_prepare_auto(path, cli_request()) != 0: return 1
     txt: str = cli_deps_json(path)
     if out == "":
         sys.stdout.write(txt)
@@ -806,6 +798,7 @@ def cli_main(args: list[str]) -> int:
     if len(args) < 2:
         return cli_usage()
     cmd: str = args[1]
+    if cmd != "resolve": args = pkg_cli_filter(args)
     match cmd:
         case "build-batch":
             if len(args) != 2:
@@ -827,6 +820,8 @@ def cli_main(args: list[str]) -> int:
             return cli_cmd_check(args, 2)
         case "deps":
             return cli_cmd_deps(args, 2)
+        case "resolve" | "fetch" | "gc":
+            return pkg_cli_dispatch(cmd, args, 2)
         case _:
             # 源路径、batch 和内部探针由旧入口处理，未知选项则必须报错。
             if cmd.startswith("-"):

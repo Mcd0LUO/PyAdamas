@@ -719,6 +719,33 @@ def mod_scan_imports(imports_ctx: PyImportContext, stmts: list[Node]) -> None:
         i += 1
 
 
+def gen_dunder_unary_vreg(m: IrMod, f: IrFn, v: int, oty: str, name: str) -> int:
+    # 已求值操作数的一元 dunder 调用（native 实参 coerce 复用；-1 = 不匹配）。
+    ci: int = cls_find(m.imports, oty)
+    if ci >= 0 and m.imports.registry.items[ci].is_exc == 0:
+        mi: int = cls_lk_find(m.imports.registry.items[ci], name)
+        if mi < 0 or not dunder_lk_sig_ok(m.imports, m.imports.registry.items[ci], mi, 0):
+            return -1
+        ret: str = m.imports.registry.items[ci].lk_rets[mi]
+        if ret == "":
+            ret = "unknown"
+        res: int = e_vcall(m, f, m.imports.registry.items[ci].lk_slots[mi], ret, [v])
+        rc_method_result(m, f, res, ret)
+        return res
+    pci: int = pymodcls_by_ty(m.imports, oty)
+    if pci >= 0:
+        row: int = pymodcls_method_row(m.imports, pci, name)
+        if row < 0 or m.imports.methods[row].kind != 0 or len(m.imports.methods[row].signature.params) != 0:
+            return -1
+        ret2: str = m.imports.methods[row].signature.ret
+        if ret2 == "":
+            return -1
+        res2: int = e_vcall(m, f, m.imports.methods[row].slot, ret2, [v])
+        rc_method_result(m, f, res2, ret2)
+        return res2
+    return -1
+
+
 def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
     # 已求值实参按签名 coerce：bind_args 同口径（int→float 发 convert；
     # bool 是 int 子类型，不发指令；其余类型不匹配 fail-closed）。
@@ -737,6 +764,12 @@ def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
     if want == IR_FLOAT:
         if aty == IR_INT or aty == IR_BOOL:
             return builder_def(m, f, IR_FLOAT, rec_unary("convert", av))
+        if aty == "unknown" or aty == "object" or aty == "Any" or aty == "" or ty_union_domain(aty) == 1:
+            return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [av])
+        if dunder_unary_ret(m.imports, "__float__", aty) == IR_FLOAT:
+            fv: int = gen_dunder_unary_vreg(m, f, av, aty, "__float__")
+            if fv >= 0:
+                return fv
     if want == IR_INT and aty == IR_BOOL:
         return av
     if want == "list[object]" and aty == "list[unknown]":

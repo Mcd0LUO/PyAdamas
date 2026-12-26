@@ -64,12 +64,16 @@ struct PyAdamasFile {
     int64_t streaming;
 };
 
-/* 管道不能让 fread 等到整块填满才返回；逐行读取应在写端仍开启时返回。 */
+/* 管道与控制台不能让 fread 等到整块填满才返回；逐行读取应在写端仍开启
+   或用户按回车后立即返回。Windows 控制台是 FILE_TYPE_CHAR，CRT 的 fread
+   会循环 _read 直到凑满 8192 字节，交互式 input() 因此会一直等下一行。 */
 static int64_t file_fd_streaming(int64_t fd) {
 #if defined(_WIN32)
     if (fd < 0) return 0;
     intptr_t handle = _get_osfhandle((int)fd);
-    return handle != -1 && GetFileType((HANDLE)handle) == FILE_TYPE_PIPE;
+    if (handle == -1) return 0;
+    DWORD type = GetFileType((HANDLE)handle);
+    return type == FILE_TYPE_PIPE || type == FILE_TYPE_CHAR;
 #else
     struct stat st;
     if (fd < 0 || fstat((int)fd, &st) != 0) return 0;

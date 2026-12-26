@@ -30,7 +30,7 @@ GNU as 汇编
 ## 源码组织
 
 - **物理分片不是独立模块。** `src/` 当前 188 个 `.py` 分片，由 [tools/selfhost_manifest.py](../tools/selfhost_manifest.py) 按显式清单拼成一个命名空间后再编译；相邻分片可能跨越函数或类体，不能单独 import。物理名与拼合逻辑 ID 的映射在 [tools/compiler_layout.py](../tools/compiler_layout.py)。
-- **1200 行硬限。** [tests/check_size.sh](../tests/check_size.sh) 校验 `src/**/*.py` 清单覆盖完整、每文件不超过 1200 行，并运行 [tools/selfhost_split_check.py](../tools/selfhost_split_check.py) 校验 R43 拆分契约（段头标记、顺序、剥头逆变换逐字节等价）。`R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` 被工具精确匹配，属于契约而非普通注释。
+- **1200 行硬限。** [tests/check_size.sh](../tests/check_size.sh) 校验 `src/**/*.py` 清单覆盖完整、每文件不超过 1200 行，并运行 [tools/selfhost_split_check.py](../tools/selfhost_split_check.py) 校验 R43 分片契约（段头标记、顺序、行限与顶层声明无重复）。`R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` 被工具精确匹配，属于契约而非普通注释。
 - **分区职责。** `frontend/`（8 文件）、`typecheck/`（5）、`lower/`（80）、`ir/`（14）、`opt/`（28）、`backend/`（37）、`driver/`（10）、`shared/`（6）——截至 2026-12-26 的文件分布；`lower` 占编译器源码四成以上。职责命名与新增分片的写法约定见 [src/README.md](../src/README.md)。
 - **自举兼容。** `src/` 源码必须能被仓库种子和新编译器同时编译；`bootstrap/build.py` 按默认分区自编 22 个单元，串行 L5 路径保留用于固定点和对照，详见 [bootstrap/README.md](../bootstrap/README.md)。
 

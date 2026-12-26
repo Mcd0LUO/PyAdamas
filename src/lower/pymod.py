@@ -17,6 +17,8 @@
 from os.path import abspath, exists
 
 def pymod_is_module(imports_ctx: PyImportContext, nm: str) -> bool:
+    if imports_ctx.options.module_map.get(nm, "") != "":
+        return True
     if nm in PY_MODULE_PATHS:
         return True
     if imports_ctx.source.path != "":
@@ -101,7 +103,9 @@ def pymod_local_source(srcpath: str, nm: str) -> str:
             rel += "/"
         rel += parts[i]
         i += 1
-    d: str = pymod_dirname(srcpath)
+    d: str = ""
+    if srcpath != "":
+        d = pymod_dirname(abspath(srcpath))
     hop: int = 0
     while hop < 10:
         pref: str = ""
@@ -251,7 +255,9 @@ def pymod_root_candidates(imports_ctx: PyImportContext, srcpath: str) -> int:
         imports_ctx.roots.append(imports_ctx.options.stdlib)
         return 1
     imports_ctx.roots.append("stdlib")
-    d: str = pymod_dirname(srcpath)
+    d: str = ""
+    if srcpath != "":
+        d = pymod_dirname(abspath(srcpath))
     i: int = 0
     while i < 8:
         if d == "":
@@ -275,6 +281,9 @@ def pymod_dirname(p: str) -> str:
 
 
 def pymod_find_source(imports_ctx: PyImportContext, srcpath: str, nm: str) -> str:
+    mapped: str = imports_ctx.options.module_map.get(nm, "")
+    if mapped != "":
+        return mapped
     sp0: str = pymod_local_source(srcpath, nm)
     if sp0 != "":
         return sp0

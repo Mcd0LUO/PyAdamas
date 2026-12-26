@@ -478,6 +478,82 @@ def seq_list_kind(imports_ctx: PyImportContext, ty: str) -> int:
     return own_kind_of(imports_ctx, inner)
 
 
+def cls_boundary_hash(m: IrMod, t: str) -> int:
+    # 类边界的稳定 id：本地类用 qual，导入的用户模块类用 layout.key；
+    # 两者与运行期类元数据第 8 个字的 FNV-1a 64 同口径。标准库原生类跳过。
+    if ty_is_cls(m.imports, t):
+        ci: int = cls_find(m.imports, t)
+        if ci >= 0:
+            q: str = m.imports.registry.items[ci].qual
+            if q == "":
+                q = m.identity.runtime_name + "." + t
+            return cls_id_hash(q)
+    pci: int = pymodcls_by_ty(m.imports, t)
+    if pci >= 0:
+        lay: PyClassLayout = m.imports.layouts[pci]
+        if lay.mod not in PY_MODULE_PATHS:
+            return cls_id_hash(lay.key)
+    return 0
+
+def dyn_desc_of(m: IrMod, t: str) -> str:
+    # 目标类型 → 运行期嵌套描述串；空串 = 不支持/跳过（Optional/联合/元组等）。
+    if t == "" or t == "unknown" or t == "object" or t == "Any":
+        return "?"
+    if t == IR_INT:
+        return "i"
+    if t == IR_STR:
+        return "s"
+    if t == "bytes":
+        return "b"
+    if t == IR_FLOAT:
+        return "f"
+    if t == IR_BOOL:
+        return "o"
+    if t == "big":
+        return "g"
+    if ty_opt_inner(t) != "" or t.find(" | ") >= 0:
+        return ""
+    if t in ("list", "dict", "set", "tuple"):
+        return "?"
+    if ty_is_list_ty(t) == 1:
+        d: str = dyn_desc_of(m, t[5:len(t) - 1])
+        if d == "":
+            return ""
+        return "l" + d
+    if ty_is_dict_ty(t):
+        dp: list[str] = ty_split_top(t[5:len(t) - 1])
+        if len(dp) < 2:
+            return ""
+        kd: str = dyn_desc_of(m, dp[0])
+        vd: str = dyn_desc_of(m, dp[1])
+        if kd == "" or vd == "":
+            return ""
+        return "d" + kd + vd
+    ch: int = cls_boundary_hash(m, t)
+    if ch != 0:
+        return "c" + str(ch) + ";"
+    return ""
+
+def dyn_target_needs_desc(m: IrMod, t: str) -> bool:
+    # 嵌套容器元素/键值或类目标：需要描述串递归校验（标量沿用既有守卫）。
+    if t == "" or t == "unknown" or t == "object" or t == "Any":
+        return False
+    if ty_opt_inner(t) != "" or t.find(" | ") >= 0:
+        return False
+    if t in ("list", "dict", "set", "tuple"):
+        return False
+    if ty_is_list_ty(t) == 1 or ty_is_dict_ty(t):
+        return True
+    return cls_boundary_hash(m, t) != 0
+
+def dyn_emit_nested_check(m: IrMod, f: IrFn, v: int, target: str) -> bool:
+    desc: str = dyn_desc_of(m, target)
+    if desc == "" or desc == "?":
+        return False
+    e_call_rt_void(m, f, "pa_dyn_check_nested",
+                   [v, e_const_str(m, f, intern_str(m, desc))])
+    return True
+
 def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, src: str, v: int) -> None:
     # 切片和 extend 只复制外层。动态整数要在写入前验证，嵌套行仍是别名。
     if src == dst or not src.startswith("list[") or not dst.startswith("list["):
@@ -487,9 +563,16 @@ def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, s
     if dst == "list[int]":
         decl_cross_guard(src, dst, "integer list bulk write")
         check_int_list_words(m, f, v, src, dst)
-    elif dst.startswith("list[list["):
+    elif dst == "list[str]" or dst == "list[bytes]":
+        if src == "list[unknown]":
+            code: int = tt_type_code(dst[5:len(dst) - 1])
+            if code > 0:
+                e_call_rt_void(m, f, "pa_dyn_check",
+                               [v, e_const_int(m, f, 6), e_const_int(m, f, code)])
+    elif dst.startswith("list[") and len(dst) > 6 and dyn_target_needs_desc(m, dst[5:len(dst) - 1]):
         check_dynamic_list_alias(src, dst)
         decl_cross_guard(src, dst, "nested list bulk write")
+        check_int_list_words(m, f, v, src, dst)
 
 
 def take_owned_fresh(m: IrMod, f: IrFn, v: int, dst_ty: str, src_ty: str) -> int:

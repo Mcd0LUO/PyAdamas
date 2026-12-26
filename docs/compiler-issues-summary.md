@@ -1,9 +1,9 @@
 # 编译器问题汇总（PyAdamas 0.953.2 + pya numpy dogfood）
 
-- 复现文件目录：`D:/code/py/pya-dogfood/compiler-issues/`（当前无编号阻塞项；`lib*.py`、`repro_pkg/`）；已修复项为 01–10（归档在 `resolved/`）、11–16、18–20、22、23，以及第三节的函数值形参调用、混合返回类型与内建同名遮蔽。
+- 复现文件目录：`D:/code/py/pya-dogfood/compiler-issues/`（当前无编号阻塞项；`lib*.py`、`repro_pkg/`）；已修复项为 01–10（归档在 `resolved/`）、11–16、18–20、22、23，以及第三节的函数值形参调用、混合返回类型、内建同名遮蔽、子目录本地模块导入、模块缓存依赖失效与 `math` 泛型标量实参。
 - 运行环境：`D:/code/py/PyAdamas/build/win/pyadamas.exe`（win64 目标，MinGW-w64）。
 - 变更日志式的逐轮记录在 `D:/code/py/.workbuddy/memory/2026-12-25.md`，对拍脚本 `D:/code/py/pya-dogfood/test_numpy.py`。
-- 注意：改动类布局（如新增 `__matmul__` 等方法/dunder）后，旧 `%TEMP%/pyadamas-sh-modcache` 可能出现 vtable 槽位错位，清掉该缓存目录再跑即可。
+- 模块缓存：改动类布局（如新增 `__matmul__` 等方法/dunder）后无需手工清 `%TEMP%/pyadamas-sh-modcache`；缓存条目会记录传递依赖源码哈希并在依赖变化时自动重编（旧条目缺少依赖记录时会重编一次）。
 
 ## 一、已修复（验证通过）
 
@@ -43,10 +43,10 @@
 - **函数值形参不能调用**（原 `apply_one(func, x)` 报 `call argument count mismatch: func`）：推断每轮刷新模块函数签名并保留未定形参元数，局部槽/形参遮蔽同名模块函数时按局部函数值调用；`tests/run/function_value_param.py`。
 - **混合返回类型损坏**（同一函数返回类实例与 `tuple`/`list`）：返回类型擦成 `unknown` 时，固定 `tuple` 中的 float/bool/None 元素（含嵌套 tuple）按 unknown 域装箱重建；`tests/run/mixed_return_tuple_unknown.py`。
 - **内建同名冲突**：用户函数/全局/局部绑定遮蔽 `abs`/`round`/`len`/`str`/`max`/`sum`/`issubclass` 等内建名时，名字调用优先命中用户绑定；`np.abs` 包属性路径复测已正常；`tests/run/builtin_name_shadowing.py`。
+- **子目录 `import numpy` 失败**（原 `compiler-issues/` 内直接 `import numpy` 报 `unsupported: import numpy`）：`src/lower/pymod.py` 的 `pymod_local_source`/`pymod_root_candidates` 先对源路径取 `abspath`，从脚本所在绝对目录逐级向上找本地模块，不再依赖进程 cwd。
+- **模块缓存过期**（改动类定义后旧 vtable 槽位错位）：`src/driver/mod.py` 为每个模块缓存写入传递依赖源码哈希（`deps` 文件），命中缓存前校验所有传递依赖；依赖类布局/源码变化时自动重编受影响模块。
+- **`math.*` 不认 generic 标量**：`src/lower/native.py` 的 `mod_coerce_raw` 在 `float` 形参上对 `unknown`/`object`/`Any`/联合值走 `pa_any_to_f64`（支持 `__float__`），已知类且声明 `__float__ -> float` 时直接按 vtable 调用。
 
 仍存在：
 - **动态 `**kwargs` 函数不能从包导出**（`sort` 一度用 `*args, **kwargs` 报 `模块成员表未建模`）；普通 `*args` / `*args+仅关键字` 可用（`meshgrid`、`broadcast_arrays`、`gradient` 的旧写法）。
-- **子目录 `import numpy` 失败**：`compiler-issues/` 内直接 `import numpy` 报 `unsupported: import numpy`；测试脚本需放在 `pya-dogfood` 根目录或 `numpy/` 包链中。
-- **模块缓存过期**：改动 `_ndarray` 等类定义后必须清 `%TEMP%/pyadamas-sh-modcache`，否则旧 vtable 导致方法槽位错位（如 `.ravel()` 误调到 `__rmatmul__`）或结果异常。
-- **`math.*` 不认 generic 标量**（`float()` 已由 18 修复）；NumPy 的 `np.float64` 可直接进 `math`，本实现需 `.tolist()`。
 - **`np.gradient` 2D 容器类型差异**：返回 `ndarray`（stack）而非 `list`，`g[0]/g[1]` 语义与 NumPy 对齐，但 `isinstance(g, list)` 为假。

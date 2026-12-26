@@ -2015,6 +2015,8 @@ int64_t pa_isinstance(void* obj, int64_t class_id);
 /* 0.904 B1：Any→有标注类型赋值时的运行期健全性检查（失败抛 TypeError）。
    kind：1=类实例(cid) 2=类实例列表(cid) 3=非堆标量列表 4=堆标量列表 5=任意列表。 */
 void pa_dyn_check(void* v, int64_t kind, int64_t cid);
+void pa_dyn_check_dict(void* v, int64_t kk, int64_t kc, int64_t vk, int64_t vc);
+void pa_dyn_check_nested(void* v, PyAdamasStr* desc);
 void pa_dyn_list_arg_check(PyAdamasList* l, int64_t want);
 int64_t pa_obj_class_id(void* obj);
 int64_t pa_is_named_class(void* obj, PyAdamasStr* qualname);

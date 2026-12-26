@@ -754,6 +754,12 @@ def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
     et: str = want[5:len(want) - 1]
     if not dyn_heap_elem(m.imports, et):
         return
+    if et == IR_STR or et == "bytes":
+        code: int = tt_type_code(et)
+        if code > 0:
+            e_call_rt_void(m, f, "pa_dyn_check",
+                           [v, e_const_int(m, f, 6), e_const_int(m, f, code)])
+            return
     if ty_is_cls(m.imports, et):
         ci: int = cls_find(m.imports, et)
         if ci >= 0:

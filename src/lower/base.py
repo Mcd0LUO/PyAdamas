@@ -1039,3 +1039,138 @@ def intern_big(m: IrMod, dec: str) -> int:
         i += 1
     m.bigs.append(dec)
     return len(m.bigs) - 1
+
+def list_alias_conflict(src: str, dst: str) -> bool:
+    # 静态具体元素类型写入可变动态槽后，静态视图会读错；逐层剥去共同的
+    # list 外壳，不把外层复制当成深拷贝。list[float] 有 elem_kind=4 动态写入守卫。
+    if src == dst or not src.startswith("list[") or not dst.startswith("list["):
+        return False
+    while src.startswith("list[") and dst.startswith("list["):
+        src = src[5:len(src) - 1]
+        dst = dst[5:len(dst) - 1]
+    if dst != "unknown":
+        return False
+    if src == "" or src == "unknown" or src == "object" or src == IR_FLOAT:
+        return False
+    return True
+
+def dict_elem_share_conflict(src: str, dst: str) -> bool:
+    if src == dst:
+        return False
+    if src.startswith("list[") and dst.startswith("list["):
+        return list_alias_conflict(src, dst)
+    if src.startswith("dict[") and dst.startswith("dict["):
+        return dict_alias_conflict(src, dst)
+    if dst != "unknown":
+        return False
+    if src == "" or src == "unknown" or src == "object" or src == IR_FLOAT:
+        return False
+    return True
+
+def dict_alias_conflict(src: str, dst: str) -> bool:
+    if src == dst or not src.startswith("dict[") or not dst.startswith("dict["):
+        return False
+    sp: list[str] = ty_split_top(src[5:len(src) - 1])
+    dp: list[str] = ty_split_top(dst[5:len(dst) - 1])
+    if len(sp) < 2 or len(dp) < 2:
+        return False
+    return dict_elem_share_conflict(sp[0], dp[0]) or dict_elem_share_conflict(sp[1], dp[1])
+
+def list_int_alias_conflict(src: str, dst: str) -> bool:
+    # 旧的逐层 int→unknown 检查：用于没有值节点、无法区分字面量/别名的通用绑定路径。
+    if src == dst or not dst.startswith("list["):
+        return False
+    while src.startswith("list[") and dst.startswith("list["):
+        src = src[5:len(src) - 1]
+        dst = dst[5:len(dst) - 1]
+    return src == IR_INT and dst == "unknown"
+
+def check_dynamic_list_alias(src: str, dst: str) -> None:
+    if list_alias_conflict(src, dst) or dict_alias_conflict(src, dst):
+        unsup("int list cannot share storage with a mutable dynamic list")
+
+def tt_type_code(nm: str) -> int:
+    # isinstance 目标的运行期类型码（pa_any_type_is 第三实参）。
+    # 下标序 = 类型码值序；未建模名字 -1。
+    codes: list[str] = ["bool", "int", "float", "str", "bytes",
+                        "list", "dict", "tuple", "set"]
+    for i, item in enumerate(codes):
+        if item == nm:
+            return i + 1
+    return -1
+
+def gen_dict_unpack(m: IrMod, f: IrFn, env: Env, d: int, ty: str, uvn: Node) -> None:
+    src_ty: str = expr_type(m, env, uvn)
+    sk: str = m.semantic.types.dict_key(src_ty)
+    sv: str = m.semantic.types.dict_value(src_ty)
+    kt: str = m.semantic.types.dict_key(ty)
+    vt: str = m.semantic.types.dict_value(ty)
+    if sv in ("unknown", "object", "") and vt not in ("unknown", "object", "") and \
+            sk in (kt, "unknown", "object", ""):
+        kk: list[int] = dyn_elem_check_code(m, "unknown", kt)
+        vk: list[int] = dyn_elem_check_code(m, "unknown", vt)
+        if kk[0] != 0 or vk[0] != 0:
+            uv: int = gen_expr(m, f, env, uvn)
+            e_call_rt_void(m, f, "pa_dyn_check_dict",
+                           [uv, e_const_int(m, f, kk[0]), e_const_int(m, f, kk[1]),
+                            e_const_int(m, f, vk[0]), e_const_int(m, f, vk[1])])
+            e_call_rt_void(m, f, "pa_dict_update", [d, uv])
+            return
+    update: str = dict_source_op(m, env, ty, uvn, "dict unpack")
+    uv2: int = gen_expr(m, f, env, uvn)
+    e_call_rt_void(m, f, update, [d, uv2])
+
+def dyn_elem_check_code(m: IrMod, src_elem: str, dst_elem: str) -> list[int]:
+    if src_elem != "unknown" and src_elem != "object" and src_elem != "":
+        return [0, 0]
+    if dst_elem == "" or dst_elem == "unknown" or dst_elem == "object":
+        return [0, 0]
+    if ty_opt_inner(dst_elem) != "":
+        return [0, 0]
+    if dst_elem == IR_INT:
+        return [5, tt_type_code(IR_INT)]
+    if dst_elem == IR_STR or dst_elem == "bytes":
+        c: int = tt_type_code(dst_elem)
+        if c > 0:
+            return [6, c]
+        return [0, 0]
+    if dst_elem == IR_FLOAT or dst_elem == IR_BOOL or dst_elem == "big":
+        return [7, 0]
+    if ty_is_cls(m.imports, dst_elem):
+        ci: int = cls_find(m.imports, dst_elem)
+        if ci >= 0:
+            return [2, m.imports.registry.items[ci].cid]
+    return [0, 0]
+
+
+def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
+    # 动态容器绑定到静态元素容器前的运行期守卫：list 用 kind5/6/2/4，
+    # dict 用 pa_dyn_check_dict 逐 key/value 校验；空容器字面量洞填充可通过。
+    if not m.policy.dynamic_values:
+        return
+    if src.startswith("dict[") and dst.startswith("dict["):
+        sp: list[str] = ty_split_top(src[5:len(src) - 1])
+        dp: list[str] = ty_split_top(dst[5:len(dst) - 1])
+        if len(sp) < 2 or len(dp) < 2:
+            return
+        kk: list[int] = dyn_elem_check_code(m, sp[0], dp[0])
+        vk: list[int] = dyn_elem_check_code(m, sp[1], dp[1])
+        if kk[0] != 0 or vk[0] != 0:
+            e_call_rt_void(m, f, "pa_dyn_check_dict",
+                           [v, e_const_int(m, f, kk[0]), e_const_int(m, f, kk[1]),
+                            e_const_int(m, f, vk[0]), e_const_int(m, f, vk[1])])
+        return
+    if src != "list[unknown]":
+        return
+    if not dst.startswith("list[") or len(dst) <= 6:
+        return
+    et: str = dst[5:len(dst) - 1]
+    if et == "" or et == "unknown" or et == "object":
+        return
+    if et == IR_INT:
+        code: int = tt_type_code(IR_INT)
+        e_call_rt_void(m, f, "pa_dyn_check", [v, e_const_int(m, f, 5), e_const_int(m, f, code)])
+        return
+    if et == IR_STR or et == "bytes":
+        return
+    dyn_assign_check(m, f, v, "unknown", dst)

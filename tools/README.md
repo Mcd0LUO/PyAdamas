@@ -848,7 +848,7 @@ R41 起拼接期对 R39 拆分边界的 6 组重复绑定（u_utf8/unsup/head_ar
 EXC_TYPE_NAMES）做确定性去重：只删「后定义覆盖 + 加载期从未读取 + 求值无副作用」的死绑定，
 保留最后一份（原语义），删除后 AST 与期望 AST 自校验；L5 dup_tops 必须为 0。
 
-## selfhost_manifest.py / selfhost_split_check.py —— 拼接顺序单一事实来源 + 拆分等价性校验（R43）
+## selfhost_manifest.py / selfhost_split_check.py —— 拼接顺序单一事实来源 + 分片契约校验（R43）
 
 R43 起 `selfhost/` 全部 .py 按「单文件 <=1200 行」拆段（29 段，纯文本原行序切片 + 段头
 `R43-SPLIT-HEADER` 顺序契约）。**拼接顺序只由 `tools/selfhost_manifest.py` 定义**：
@@ -859,7 +859,7 @@ python3 tools/selfhost_manifest.py --group asm             # 打印组内文件�
 python3 tools/selfhost_manifest.py --emit compiler         # canonical 编译器整源（parser+asm+lower+opt+pc，裁 main）
 python3 tools/selfhost_manifest.py --emit asm_ir           # IR 模式整源（asm 8 段含 main）
 python3 tools/selfhost_manifest.py --emit-modules DIR      # module-build 用的 lexer/parser/desugar/typecheck/frontend
-python3 tools/selfhost_split_check.py                      # 剥头拼回逐字节等价 + 顺序契约 + 行限 + 顶层名
+python3 tools/selfhost_split_check.py                      # 顺序契约 + 行限 + 顶层声明无重复
 ```
 
 所有 harness（asm_diff/e2e/io/l5_accept/bootstrap_fixedpoint*/check_diff/ast_diff/…）都经

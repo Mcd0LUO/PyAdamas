@@ -1134,7 +1134,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     fo.close()
     t3: float = time.perf_counter()
     pc_stage_timing(ctx, "backend", t2, t3)
-    if ctx.build.passes != "" and not ctx.build.json_errors:
+    if ctx.build.passes != "" and ctx.build.print_opt_summary and not ctx.build.json_errors:
         sys.stderr.write(ctx.opt_summary + chr(10))
     if stats:
         pu: int = int((t1 - t0) * 1000000.0 + 0.5)

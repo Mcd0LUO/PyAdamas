@@ -409,13 +409,6 @@ def tuple_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         i += 1
     return tv
 
-def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
-    # 整数列表不能直接接收动态盒；裸 list 的元素可能已经是整数。
-    if m.policy.dynamic_values and src == "list[unknown]" and dst == "list[int]":
-        code: int = tt_type_code(IR_INT)
-        e_call_rt_void(m, f, "pa_dyn_check", [v, e_const_int(m, f, 5), e_const_int(m, f, code)])
-
-
 def coerce_receiver(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
     check_int_list_words(m, f, v, src, dst)
     # Inferred loop slots may carry arbitrary words; decode only at a typed boundary.
@@ -651,21 +644,6 @@ def bad_decl_cross(src: str, dst: str) -> str:
     return ""
 
 
-def list_alias_conflict(src: str, dst: str) -> bool:
-    # 同层容器共享存储；逐层剥去共同的 list 外壳，不把外层复制当成深拷贝。
-    if src == dst or not dst.startswith("list["):
-        return False
-    while src.startswith("list[") and dst.startswith("list["):
-        src = src[5:len(src) - 1]
-        dst = dst[5:len(dst) - 1]
-    return src == IR_INT and dst == "unknown"
-
-
-def check_dynamic_list_alias(src: str, dst: str) -> None:
-    if list_alias_conflict(src, dst):
-        unsup("int list cannot share storage with a mutable dynamic list")
-
-
 def decl_cross_guard(src: str, dst: str, where: str) -> None:
     why: str = bad_decl_cross(src, dst)
     if why != "":
@@ -702,7 +680,14 @@ def fn_ast_node(m: IrMod, f: IrFn) -> Node:
 
 def check_list_actual(m: IrMod, f: IrFn, env: Env, value: Node, src: str, dst: str) -> None:
     if src != dst and ty_is_dict_ty(src) and ty_is_dict_ty(dst):
-        check_dynamic_list_alias(m.semantic.types.dict_value(src), m.semantic.types.dict_value(dst))
+        if not dict_alias_conflict(src, dst):
+            return
+        if value.kind == "LABELED" and value.head == "Dict":
+            return
+        if is_name_expr(value) and (not name_declared_ann(m, f, env, head_args(value.head))
+                                    or name_bare_container_ann(m, f, head_args(value.head))):
+            return
+        unsup("int list cannot share storage with a mutable dynamic list")
         return
     # 只检查已有的受约束别名。字面量无旧别名，开放列表允许写入时拓宽。
     if not list_alias_conflict(src, dst):
@@ -712,7 +697,8 @@ def check_list_actual(m: IrMod, f: IrFn, env: Env, value: Node, src: str, dst: s
             for item in value.kids:
                 check_list_actual(m, f, env, item, expr_type(m, env, item), dst[5:len(dst) - 1])
         return
-    if is_name_expr(value) and not name_declared_ann(m, f, env, head_args(value.head)):
+    if is_name_expr(value) and (not name_declared_ann(m, f, env, head_args(value.head))
+                                or name_bare_container_ann(m, f, head_args(value.head))):
         return
     check_dynamic_list_alias(src, dst)
 
@@ -758,7 +744,8 @@ def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int
     # check 只控制跨域拒编预检（未标注形参的 env.ann 与推断槽仍走原转换路径）。
     if declared == 1:
         if check == 1:
-            check_dynamic_list_alias(src, dst)
+            if list_int_alias_conflict(src, dst):
+                unsup("int list cannot share storage with a mutable dynamic list")
             decl_cross_guard(src, dst, where)
         return coerce_receiver(m, f, v, src, dst)
     return coerce(m, f, v, src, dst)

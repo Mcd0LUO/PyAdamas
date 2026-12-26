@@ -110,6 +110,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_bytes_hex pa_bytes_to_list pa_class_repr pa_complex_conj pa_complex_neg pa_complex_str "
     "pa_datetime_isoformat pa_datetime_str pa_dict_copy pa_dict_items pa_dict_keys pa_dict_popitem "
     "pa_dict_values pa_enumerate_list pa_event_wait pa_exc_class_obj pa_exc_value_args pa_exc_value_cause "
+    "pa_input "
     "pa_exc_value_context pa_exc_value_str pa_exc_value_type_name pa_file_encoding pa_file_errors "
     "pa_file_mode pa_file_name pa_future_exception pa_iter_chain_from_iterable pa_list_copy pa_list_reversed "
     "pa_lock_acquire pa_path_absolute pa_path_iterdir pa_path_name pa_path_new pa_path_parent pa_path_parents pa_path_parts "
@@ -151,9 +152,11 @@ RT_PROTOTYPES: list[str] = [
     "vpii pa_buffer_set_i64 pa_dict_remove pa_dict_set pa_dyn_check pa_strmap_set",
     "vpiii pa_dict_bump pa_list_fill pa_list_insert pa_list_prep pa_list_set pa_list_slice_del "
     "pa_strmap_bump",
+    "vpiiii pa_dyn_check_dict",
     "vpiiip pa_list_slice_assign",
     "vpip pa_list_sort",
     "vpp pa_dict_update pa_dict_update_bool pa_dict_update_f64 pa_dict_update_i2f pa_dict_update_none "
+    "pa_dyn_check_nested "
     "pa_exc_register pa_file_writelines "
     "pa_future_set_exception pa_future_set_exception_value pa_list_extend pa_set_difference_update "
     "pa_set_intersect_update pa_set_symdiff_update pa_str_iadd_slot",

@@ -3,7 +3,7 @@
 
 背景：R39 把 asm.py / lower.py 拆成多段；R43 按「每文件 <=1200 行」硬限把 selfhost/
 全部 .py 机械切片（纯文本按原行序切分，无逻辑改动）。每个拆分段文件头有
-R43-SPLIT-HEADER 顺序契约注释块；拼回原文件逐字节等价由 tools/selfhost_split_check.py 校验。
+R43-SPLIT-HEADER 顺序契约注释块；分片契约由 tools/selfhost_split_check.py 校验。
 
 所有 harness/工具必须经本模块取顺序（禁止 glob 排序）。CLI 供 shell 脚本使用：
   python3 tools/selfhost_manifest.py --group asm          # 打印相对仓库根的显式文件列表
@@ -225,7 +225,7 @@ GROUPS = collections.OrderedDict([
     # Native 类完整定义在 pc_native；后续 helper 显式接收实例。
     # 模块编译链：pc_mod.py = 纯 Python stdlib/用户模块的编译驱动（入口 .s 扫
     # 模块符号 -> 递归模块模式发射/汇编/缓存 -> 链接列表）。
-    ("pc", ["pc_base.py", "pc_diagnostics.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_lto.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+    ("pc", ["pc_base.py", "pc_diagnostics.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_pkg.py", "pc_pkg_io.py", "pc_pkg_store.py", "pc_lto.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ desugar + asm（段尾 main 裁掉）+ lower + ir + opt + pc（含 main）。

@@ -30,7 +30,7 @@
 | P33–P34 | [整数 TEST/LEA、连续浮点更新双通道配对](archive/testing-round-records.md#p33-整数分支融合与仿射-lea-指令选择) 已通过三档验证 | 已接入 x86_64 SysV 与 Win64 的 O2/O3 合格路径；P30 SIMD 与 P32 LTO 仍仅 SysV，不改变浮点结合次序。Mandelbrot 的掩码批处理早已存在 |
 | P35 | [语义与资源安全审计](archive/testing-round-records.md#p35-语义与资源安全)：动态边界 fail-closed 诊断、Optional/容器/模块与异步取消/闭包环/析构三档回归 | `Optional[bool]`/`Optional[float]` 零空值哨兵（`int \| None` 已在 compiler-issues #20 区分 None 与 0）、容器槽/跨模块 ABI 与 GC 环 finalizer 仍是已声明限制；未做 GC/ABI 迁移 |
 
-当前默认仍为 O0。O2 保持 32 遍；`-O3`、`--opt-level=3`、`--opt=pipe3` 进入完整 O3（33 遍）。`--lower-opt=3` 仅影响 lowering；`-O1`、`-Os`、`-Ofast` 仍拒绝。详见[测试与优化开关](testing.md)。
+现代 CLI（`build`/`run`/`asm`/`check`）默认 O2；legacy/内部自举路径默认仍为 O0。O2 保持 32 遍；`-O3`、`--opt-level=3`、`--opt=pipe3` 进入完整 O3（33 遍）。`--lower-opt=3` 仅影响 lowering；`-O1`、`-Os`、`-Ofast` 仍拒绝。详见[测试与优化开关](testing.md)。
 
 ### 为什么换顺序
 

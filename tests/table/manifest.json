@@ -6761,6 +6761,34 @@
    ],
    "bundle": null
   },
+  "run/container_boundary_equiv.py": {
+   "suite": "run",
+   "kind": "run",
+   "source": "tests/run/container_boundary_equiv.py",
+   "topic": "containers",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null
+  },
+  "run/container_boundary_import.py": {
+   "suite": "run",
+   "kind": "run",
+   "topic": "containers",
+   "tags": [],
+   "opts": [
+    "0",
+    "2"
+   ],
+   "bundle": null,
+   "modules": {
+    "helper": "def write_int(xs: list[int]) -> int:\n    xs.append(9)\n    return len(xs)\n\ndef write_str(xs: list[str]) -> int:\n    xs.append(\"z\")\n    return len(xs)\n\ndef write_dict_int(d: dict[str, int]) -> int:\n    d[\"x\"] = 5\n    return len(d)\n"
+   },
+   "source_text": "# 容器边界跨模块等价：导入函数与间接函数值对动态列表/字典写入。\n# ⚠️ 与 CPython 的差异（故意）：按 PyAdamas fail-closed 边界断言 TypeError。\n\nimport helper\n\na: list[object] = [1, 2]\nprint(\"imp-list-ok\", helper.write_int(a), a)\nb: list[object] = [1, 2]\ntry:\n    helper.write_str(b)\n    print(\"imp-list-bad unexpected\")\nexcept TypeError:\n    print(\"imp-list-bad blocked\")\nprint(\"imp-list-state\", b)\nf = helper.write_int\nc: list[object] = [3]\nprint(\"imp-indirect-ok\", f(c), c)\nd: list[object] = [1, \"x\"]\ntry:\n    f(d)\n    print(\"imp-indirect-bad unexpected\")\nexcept TypeError:\n    print(\"imp-indirect-bad blocked\")\nprint(\"imp-indirect-state\", d)\ne: dict[str, object] = {\"k\": 1}\nprint(\"imp-dict-ok\", helper.write_dict_int(e), e)\ng: dict[str, object] = {\"k\": \"s\"}\ntry:\n    helper.write_dict_int(g)\n    print(\"imp-dict-bad unexpected\")\nexcept TypeError:\n    print(\"imp-dict-bad blocked\")\nprint(\"imp-dict-state\", g)\n\n# --- expect ---\n# imp-list-ok 3 [1, 2, 9]\n# imp-list-bad blocked\n# imp-list-state [1, 2]\n# imp-indirect-ok 2 [3, 9]\n# imp-indirect-bad blocked\n# imp-indirect-state [1, 'x']\n# imp-dict-ok 2 {'k': 1, 'x': 5}\n# imp-dict-bad blocked\n# imp-dict-state {'k': 's'}\n",
+   "expect": "imp-list-ok 3 [1, 2, 9]\nimp-list-bad blocked\nimp-list-state [1, 2]\nimp-indirect-ok 2 [3, 9]\nimp-indirect-bad blocked\nimp-indirect-state [1, 'x']\nimp-dict-ok 2 {'k': 1, 'x': 5}\nimp-dict-bad blocked\nimp-dict-state {'k': 's'}\n"
+  },
   "run/container_eq_cycle.py": {
    "suite": "run",
    "kind": "run",

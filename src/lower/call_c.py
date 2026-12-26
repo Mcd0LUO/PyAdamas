@@ -14,6 +14,25 @@ def flat_exception_type(scope_ctx: PyImportContext, name: str) -> bool:
     return False
 
 
+def gen_input_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    if call_has_keywords(n) != 0:
+        unsup("input() keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 1:
+        unsup("input() takes at most one argument")
+    pv: int = 0
+    if len(args) == 0:
+        pv = e_const_str(m, f, intern_str(m, ""))
+    else:
+        at: str = expr_type(m, env, args[0])
+        if at != IR_STR:
+            unsup("input() prompt must be str, got " + at)
+        pv = gen_expr(m, f, env, args[0])
+    rv: int = e_call_rt(m, f, "pa_input", IR_STR, [pv])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
+
+
 def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fk: list[Node] = grp(n, "func:")
     if len(fk) != 1:
@@ -332,6 +351,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return vt_builtin(m, f, env, n, cnm)
     if cnm == "print":
         return gen_print(m, f, env, n)
+    if cnm == "input" and builtin_name_free(m, f, cnm):
+        return gen_input_call(m, f, env, n)
     if cnm == "range" and builtin_name_free(m, f, cnm):
         return gen_range_call(m, f, env, n)
     if cnm == "slice" and builtin_name_free(m, f, cnm):

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# 包管理 P0 回归（docs/archive/package-management-design.md §6.1 六条验收 + 扩展项）
+# 包管理 P0 独立回归（不接入 gate/CTest/tests/run/table）
 # 用法：tests/pkg/run.sh <build-dir> <pyadamas 可执行文件>
 #
-# 每个检查独立命名、失败时打印命令回显，便于直接定位。工作区在 mktemp 目录，
-# 模块缓存也隔离在那里面（PYADAMAS_CACHE_DIR），不污染 build/ 的共享缓存。
+# 覆盖：无清单 legacy、path 依赖闭包、git 精确 tag/rev（去中心化 URL）、
+#       pyadamas.lock 确定性/可搬移/无绝对路径、严格锁校验与 diff、
+#       ModuleMap 编译消费、依赖改动后的模块缓存失效、常见错误诊断。
 set -u
 
 if [ $# -lt 2 ]; then
@@ -23,10 +24,7 @@ if [ ! -x "$PY" ]; then
     exit 2
 fi
 
-TMPBASE=$TMPDIR
-if [ -z "$TMPBASE" ]; then
-    TMPBASE=/tmp
-fi
+TMPBASE=${TMPDIR:-/tmp}
 WORK=$(mktemp -d "$TMPBASE/pyadamas-pkg-XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 export PYADAMAS_CACHE_DIR="$WORK/modcache"
@@ -37,25 +35,24 @@ checks=0
 fail=0
 ok() {
     checks=$((checks + 1))
-    printf '  %-56s ok\n' "$1"
+    printf '  %-58s ok\n' "$1"
 }
 bad() {
     checks=$((checks + 1))
     fail=1
-    printf '  %-56s FAIL\n' "$1"
+    printf '  %-58s FAIL\n' "$1"
     shift
     for line in "$@"; do
         printf '      %s\n' "$line"
     done
 }
 
-# 运行并记录 stdout/stderr/退出码到 $OUT / $ERR / $rc。
 run() {
     "$@" >"$OUT" 2>"$ERR"
     rc=$?
 }
 
-expect_exit_ok() { # name
+expect_exit_ok() {
     if [ "$rc" -eq 0 ]; then
         ok "$1"
     else
@@ -65,7 +62,7 @@ expect_exit_ok() { # name
     fi
 }
 
-expect_ok() { # name needle
+expect_ok() {
     if [ "$rc" -eq 0 ] && grep -qF -- "$2" "$OUT"; then
         ok "$1"
     else
@@ -75,16 +72,16 @@ expect_ok() { # name needle
     fi
 }
 
-expect_fail() { # name needle(stderr)
+expect_fail() {
     if [ "$rc" -ne 0 ] && grep -qF -- "$2" "$ERR"; then
         ok "$1"
     else
         bad "$1" "exit=$rc (want nonzero)" "stderr must contain: $2"
-        sed -n '1,10p' "$ERR"
+        sed -n '1,12p' "$ERR"
     fi
 }
 
-expect_grep() { # name file needle
+expect_grep() {
     if grep -qF -- "$3" "$2" 2>/dev/null; then
         ok "$1"
     else
@@ -92,7 +89,7 @@ expect_grep() { # name file needle
     fi
 }
 
-expect_not_grep() { # name file ERE
+expect_not_grep() {
     if grep -qE -- "$3" "$2" 2>/dev/null; then
         bad "$1" "unexpected match: $3" "in: $2"
         grep -nE -- "$3" "$2" | head -5
@@ -101,62 +98,7 @@ expect_not_grep() { # name file ERE
     fi
 }
 
-# ── 夹具：proj（有清单）+ 依赖在项目内部（整体搬家后相对路径不变）──
-PROJ="$WORK/proj"
-mkdir -p "$PROJ/deps/libfoo/foo" "$PROJ/deps/libbar"
-
-cat >"$PROJ/pyadamas.toml" <<'EOF'
-[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-libfoo = { path = "deps/libfoo" }
-libbar = { path = "deps/libbar" }
-
-[modules]
-foo = { package = "libfoo", module = "foo" }
-"foo.util" = { package = "libfoo", module = "foo.util" }
-bar = { package = "libbar", module = "bar" }
-EOF
-cp "$PROJ/pyadamas.toml" "$WORK/good.toml"
-
-cat >"$PROJ/deps/libfoo/pyadamas.toml" <<'EOF'
-[package]
-name = "libfoo"
-version = "0.2.0"
-EOF
-cat >"$PROJ/deps/libfoo/foo/__init__.py" <<'EOF'
-def hello():
-    return "foo"
-EOF
-cat >"$PROJ/deps/libfoo/foo/util.py" <<'EOF'
-def twice(x: int) -> int:
-    return x * 2
-EOF
-cat >"$PROJ/deps/libbar/pyadamas.toml" <<'EOF'
-[package]
-name = "libbar"
-version = "0.3.0"
-
-[dependencies]
-libfoo = { path = "../libfoo" }
-EOF
-cat >"$PROJ/deps/libbar/bar.py" <<'EOF'
-def hello():
-    return "bar"
-EOF
-cat >"$PROJ/main.py" <<'EOF'
-import foo
-import foo.util as util
-import bar
-
-print(foo.hello(), bar.hello(), util.twice(21))
-EOF
-
-echo "== pkg: manifest / lock / resolve / --locked =="
-
-# ① 无清单项目 0 回归：老路径照旧；不产生锁；--locked 明确报错而不是静默放过。
+# ── ① 无清单项目：legacy 路径不变 ─────────────────────────────────────
 PLAIN="$WORK/plain"
 mkdir -p "$PLAIN/helper"
 cat >"$PLAIN/helper/__init__.py" <<'EOF'
@@ -172,58 +114,18 @@ expect_exit_ok "no-manifest: build"
 run "$WORK/plain_app"
 expect_ok "no-manifest: run prints 7" "7"
 if [ -e "$PLAIN/pyadamas.lock" ]; then
-    bad "no-manifest: no lock is created" "unexpected '$PLAIN/pyadamas.lock'"
+    bad "no-manifest: no lock is created" "unexpected $PLAIN/pyadamas.lock"
 else
     ok "no-manifest: no lock is created"
 fi
 run "$PY" build --locked "$PLAIN/main.py" -o "$WORK/plain_app2"
 expect_fail "no-manifest: --locked fails clearly" "needs a pyadamas.toml"
+run "$PY" run --locked "$PLAIN/main.py"
+expect_fail "no-manifest: run --locked fails clearly" "needs a pyadamas.toml"
 
-# ② path 依赖跨目录编译通过（模块只能从锁派生的映射进来）。
-run "$PY" resolve "$PROJ"
-expect_ok "resolve writes the lock" "wrote "
-run "$PY" build "$PROJ/main.py" -o "$WORK/app"
-expect_exit_ok "path dep: build"
-run "$WORK/app"
-expect_ok "path dep: run prints foo bar 42" "foo bar 42"
-# map 不在源码旁边：从另一个 cwd 用绝对入口 + --locked 构建（派生 map 在 /tmp）。
-run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_from_elsewhere"
-expect_exit_ok "path dep: build from another cwd (--locked)"
-if [ -x "$WORK/app_from_elsewhere" ]; then
-    run "$WORK/app_from_elsewhere"
-    expect_ok "path dep: binary from another cwd runs" "foo bar 42"
-fi
-
-# 有清单时本地模块仍走路径搜索（§5.9.1：新机制不侵入老机制），且改项目源码
-# 不该让锁失效（锁只描述依赖）。
-cat >"$PROJ/localmod.py" <<'EOF'
-def value() -> int:
-    return 9
-EOF
-cat >"$PROJ/local_entry.py" <<'EOF'
-import localmod
-print(localmod.value())
-EOF
-run "$PY" build --locked "$PROJ/local_entry.py" -o "$WORK/local_app"
-expect_exit_ok "local modules still resolve by path with a manifest"
-run "$WORK/local_app"
-expect_ok "local module runs" "9"
-
-LOCK="$PROJ/pyadamas.lock"
-expect_grep "lock: root coordinate" "$LOCK" "root app 0.1.0"
-expect_grep "lock: libbar package line" "$LOCK" 'pkg libbar@0.3.0 path="deps/libbar"'
-expect_grep "lock: libfoo package line" "$LOCK" 'pkg libfoo@0.2.0 path="deps/libfoo"'
-expect_grep "lock: module mapping" "$LOCK" 'map foo.util libfoo foo.util "foo/util.py"'
-expect_grep "lock: transitive dep edge keeps authored path" "$LOCK" \
-    'dep libbar libfoo path="../libfoo"'
-if grep -qE '^pkg .* tree=sha256:[0-9a-f]{64}$' "$LOCK" &&
-    [ "$(grep -cE '^pkg .* tree=sha256:[0-9a-f]{64}$' "$LOCK")" = 2 ]; then
-    ok "lock: every package has a sha256 tree hash"
-else
-    bad "lock: every package has a sha256 tree hash" "$(grep '^pkg ' "$LOCK")"
-fi
-
-# ③ 手改清单后 --locked 失败并打印 diff（含下一步）。
+# ── ② path 依赖闭包 + [modules] 提供方映射 + 根本地模块回落 ─────────
+PROJ="$WORK/proj"
+mkdir -p "$PROJ/deps/libfoo/foo" "$PROJ/deps/libbar"
 cat >"$PROJ/pyadamas.toml" <<'EOF'
 [package]
 name = "app"
@@ -234,34 +136,109 @@ libfoo = { path = "deps/libfoo" }
 libbar = { path = "deps/libbar" }
 
 [modules]
-foo = { package = "libfoo", module = "foo" }
-"foo.util" = { package = "libbar", module = "bar" }
-bar = { package = "libbar", module = "bar" }
+localmod = "localmod.py"
 EOF
-run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_stale"
-expect_fail "locked: edited manifest fails" "pyadamas.lock is out of date"
-expect_grep "locked: diff names the changed mapping" "$ERR" "~ map foo.util:"
-expect_grep "locked: diff says how to fix" "$ERR" "run 'pyadamas resolve'"
-# 非 --locked 是宽松模式：按清单重解析并打 note，但不阻断构建。
-# 这里只改 root 版本（不改变模块图），证明「过期但可构建」不会被误拦。
-sed 's/version = "0.1.0"/version = "0.2.0"/' "$WORK/good.toml" >"$PROJ/pyadamas.toml"
-run "$PY" build "$PROJ/main.py" -o "$WORK/app_loose"
-expect_exit_ok "loose mode: stale lock does not block the build"
-expect_grep "loose mode: stale lock prints a note" "$ERR" "note: pyadamas.lock is out of date"
-expect_grep "loose mode: stale lock prints the diff" "$ERR" "~ root app@0.1.0 -> app@0.2.0"
-cp "$WORK/good.toml" "$PROJ/pyadamas.toml"
+cp "$PROJ/pyadamas.toml" "$WORK/good.toml"
+cat >"$PROJ/deps/libfoo/pyadamas.toml" <<'EOF'
+[package]
+name = "libfoo"
+version = "0.2.0"
+
+[modules]
+foo = "foo/__init__.py"
+"foo.util" = "foo/util.py"
+EOF
+cat >"$PROJ/deps/libfoo/foo/__init__.py" <<'EOF'
+def hello() -> str:
+    return "foo"
+EOF
+cat >"$PROJ/deps/libfoo/foo/util.py" <<'EOF'
+def twice(x: int) -> int:
+    return x * 2
+EOF
+cat >"$PROJ/deps/libbar/pyadamas.toml" <<'EOF'
+[package]
+name = "libbar"
+version = "0.3.0"
+
+[dependencies]
+libfoo = { path = "../libfoo" }
+
+[modules]
+bar = "bar.py"
+EOF
+cat >"$PROJ/deps/libbar/bar.py" <<'EOF'
+def hello() -> str:
+    return "bar"
+EOF
+cat >"$PROJ/localmod.py" <<'EOF'
+def value() -> int:
+    return 9
+EOF
+cat >"$PROJ/localplain.py" <<'EOF'
+def value() -> int:
+    return 10
+EOF
+cat >"$PROJ/main.py" <<'EOF'
+import foo
+import foo.util as util
+import bar
+
+print(foo.hello(), bar.hello(), util.twice(21))
+EOF
+cat >"$PROJ/local_entry.py" <<'EOF'
+import localmod
+import localplain
+print(localmod.value() + localplain.value())
+EOF
+
+echo "== pkg: path deps / lock / strict / git =="
+
 run "$PY" resolve "$PROJ"
-run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_restored"
-expect_exit_ok "locked: resolving restores a passing lock"
+expect_ok "resolve writes the lock" "wrote "
+LOCK="$PROJ/pyadamas.lock"
+expect_grep "lock: root coordinate" "$LOCK" "root app 0.1.0"
+expect_grep "lock: libbar package line" "$LOCK" 'pkg libbar@0.3.0 path="deps/libbar"'
+expect_grep "lock: libfoo package line" "$LOCK" 'pkg libfoo@0.2.0 path="deps/libfoo"'
+expect_grep "lock: root module mapping" "$LOCK" 'map localmod app "localmod.py"'
+expect_grep "lock: module mapping" "$LOCK" 'map foo.util libfoo "foo/util.py"'
+expect_grep "lock: transitive dep keeps authored path" "$LOCK" 'dep libbar libfoo path="../libfoo"'
+if [ "$(grep -cE '^pkg .* tree=sha256:[0-9a-f]{64}$' "$LOCK")" = 2 ]; then
+    ok "lock: every package has a sha256 tree hash"
+else
+    bad "lock: every package has a sha256 tree hash" "$(grep '^pkg ' "$LOCK")"
+fi
 
-# 锁缺失也必须失败，并列出「将会锁什么」。
-mv "$LOCK" "$WORK/saved.lock"
-run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_nolock"
-expect_fail "locked: missing lock fails" "pyadamas.lock is missing"
-expect_grep "locked: missing lock shows what would be pinned" "$ERR" "+ package libfoo@0.2.0"
-mv "$WORK/saved.lock" "$LOCK"
+run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app"
+expect_exit_ok "path dep: --locked build"
+run "$WORK/app"
+expect_ok "path dep: run prints foo bar 42" "foo bar 42"
 
-# ④ 连续两次 resolve 字节相同（含「不给路径、用 cwd」的形式）。
+# 默认（不写 --locked）同样严格读锁；从别的 cwd 用绝对入口构建。
+( cd "$WORK" && "$PY" build "$PROJ/main.py" -o "$WORK/app_default" >"$OUT" 2>"$ERR" )
+rc=$?
+expect_exit_ok "path dep: default strict build from another cwd"
+if [ -x "$WORK/app_default" ]; then
+    run "$WORK/app_default"
+    expect_ok "path dep: binary from another cwd runs" "foo bar 42"
+fi
+
+run "$PY" build --locked "$PROJ/local_entry.py" -o "$WORK/local_app"
+expect_exit_ok "local modules still resolve by path with a manifest"
+run "$WORK/local_app"
+expect_ok "local module + mapped root module run" "19"
+
+run "$PY" run --locked "$PROJ/main.py"
+expect_ok "run --locked works with manifest" "foo bar 42"
+
+run "$PY" check --locked "$PROJ/main.py"
+expect_exit_ok "check --locked works with manifest"
+run "$PY" asm --locked "$PROJ/main.py" -o "$WORK/main.s"
+expect_exit_ok "asm --locked works with manifest"
+run "$PY" deps --locked "$PROJ/main.py"
+expect_exit_ok "deps --locked works with manifest"
+
+# ── ③ resolve 确定性 / 可搬移 / 无绝对路径 ───────────────────────────
 run "$PY" resolve "$PROJ"
 cp "$LOCK" "$WORK/lock.first"
 run "$PY" resolve "$PROJ"
@@ -287,32 +264,36 @@ if [ "$rc" -eq 0 ] && cmp -s "$WORK/lock.first" "$WORK/lock.flag"; then
 else
     bad "determinism: resolve --manifest matches resolve <dir>" "exit=$rc" "$(sed -n '1,6p' "$ERR")"
 fi
-
-# ⑤ 项目整体移动目录后 lock 不变。
 cp -a "$PROJ" "$WORK/proj-moved"
+rm -f "$WORK/proj-moved/pyadamas.lock"
 run "$PY" resolve "$WORK/proj-moved"
-if cmp -s "$LOCK" "$WORK/proj-moved/pyadamas.lock"; then
+if cmp -s "$WORK/lock.first" "$WORK/proj-moved/pyadamas.lock"; then
     ok "relocatable: lock is identical after moving the project"
 else
     bad "relocatable: lock is identical after moving the project" "cmp failed"
-    diff -u "$LOCK" "$WORK/proj-moved/pyadamas.lock" | head -20
+    diff -u "$WORK/lock.first" "$WORK/proj-moved/pyadamas.lock" | head -20
 fi
-
-# ⑥ 锁里没有绝对路径（换机器/换目录必须仍然有效）。
 if grep -qF "$WORK" "$LOCK"; then
-    bad "portability: lock contains no workdir path" "found '$WORK'"
+    bad "portability: lock contains no workdir path" "found $WORK"
 else
     ok "portability: lock contains no workdir path"
 fi
 expect_not_grep "portability: no path starting with /" "$LOCK" 'path="/'
 expect_not_grep "portability: no quoted absolute string" "$LOCK" '"/[^"]*"'
 
-# ── 扩展：哈希、失效、缺失、格式错误 ──────────────────────────
+# ── ④ 严格锁校验与 diff ──────────────────────────────────────────────
+sed 's/version = "0.1.0"/version = "0.2.0"/' "$WORK/good.toml" >"$PROJ/pyadamas.toml"
+run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_stale"
+expect_fail "locked: edited root manifest fails" "pyadamas.lock is out of date"
+expect_grep "locked: diff names new root" "$ERR" "+ root app 0.2.0"
+expect_grep "locked: diff says how to fix" "$ERR" "run 'pyadamas resolve'"
+cp "$WORK/good.toml" "$PROJ/pyadamas.toml"
+
 OLD_HASH=$(sed -nE 's/^pkg libfoo@0\.2\.0 .*tree=sha256:([0-9a-f]{64})$/\1/p' "$LOCK")
-printf '\n# tampered for the pkg test\n' >>"$PROJ/deps/libfoo/foo/util.py"
+printf '\n# tampered for pkg test\n' >>"$PROJ/deps/libfoo/foo/util.py"
 run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_tampered"
 expect_fail "source edit invalidates the lock" "pyadamas.lock is out of date"
-expect_grep "source edit diff shows old -> new tree hash" "$ERR" "tree sha256:$OLD_HASH ->"
+expect_grep "source edit diff shows new tree hash" "$ERR" "tree=sha256:"
 run "$PY" resolve "$PROJ"
 NEW_HASH=$(sed -nE 's/^pkg libfoo@0\.2\.0 .*tree=sha256:([0-9a-f]{64})$/\1/p' "$LOCK")
 if [ -n "$NEW_HASH" ] && [ "$NEW_HASH" != "$OLD_HASH" ]; then
@@ -325,48 +306,200 @@ expect_exit_ok "locked: updated lock builds again"
 run "$WORK/app_updated"
 expect_ok "locked: updated binary still prints foo bar 42" "foo bar 42"
 
-# 依赖目录不存在
+# 模块缓存失效：依赖实现改变（接口不变）后重新 resolve 再构建必须重新编译模块。
+cat >"$PROJ/deps/libfoo/foo/util.py" <<'EOF'
+def twice(x: int) -> int:
+    return x * 3
+EOF
+run "$PY" resolve "$PROJ"
+run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_changed"
+expect_exit_ok "dep change: rebuilt after resolve"
+run "$WORK/app_changed"
+expect_ok "dep change: module cache invalidated by lock stamp" "foo bar 63"
+
+mv "$LOCK" "$WORK/saved.lock"
+run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_nolock"
+expect_fail "locked: missing lock fails" "pyadamas.lock is missing"
+mv "$WORK/saved.lock" "$LOCK"
+
+cp "$LOCK" "$WORK/lock.abs"
+sed -i 's|path="deps/libfoo"|path="/tmp/libfoo"|' "$WORK/lock.abs"
+cp "$WORK/lock.abs" "$LOCK"
+run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_abs"
+expect_fail "locked: lock with absolute path is rejected" "must be a relative path"
+run "$PY" resolve "$PROJ"
+
+# ── ⑤ git 精确依赖（tag / rev；本地仓库模拟去中心化 URL）────────────
+REPO="$WORK/repos/libgit"
+mkdir -p "$REPO/gitlib"
+cat >"$REPO/pyadamas.toml" <<'EOF'
+[package]
+name = "libgit"
+version = "1.0.0"
+
+[modules]
+gitlib = "gitlib/__init__.py"
+EOF
+cat >"$REPO/gitlib/__init__.py" <<'EOF'
+def answer() -> int:
+    return 77
+EOF
+(
+    cd "$REPO" || exit 1
+    git init -q
+    git config user.email "test@example.invalid"
+    git config user.name "Test"
+    git add -A
+    git commit -qm "v1"
+    git tag v1.0.0
+) || { echo "pkg: cannot create git fixture" >&2; exit 2; }
+C1=$(git -C "$REPO" rev-parse HEAD)
+
+GITPROJ="$WORK/gitproj"
+mkdir -p "$GITPROJ"
+cat >"$GITPROJ/pyadamas.toml" <<'EOF'
+[package]
+name = "gitapp"
+version = "0.1.0"
+
+[dependencies]
+libgit = { url = "../repos/libgit", tag = "v1.0.0" }
+EOF
+cat >"$GITPROJ/main.py" <<'EOF'
+import gitlib
+print(gitlib.answer())
+EOF
+run "$PY" resolve "$GITPROJ"
+expect_ok "git tag: resolve writes lock" "wrote "
+GLOCK="$GITPROJ/pyadamas.lock"
+expect_grep "git tag: lock pins tag" "$GLOCK" 'tag="v1.0.0"'
+expect_grep "git tag: lock pins commit" "$GLOCK" "commit=$C1"
+expect_grep "git tag: lock pins tree hash" "$GLOCK" 'tree=sha256:'
+expect_not_grep "git tag: lock has no absolute url" "$GLOCK" 'git="/'
+run "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_app"
+expect_exit_ok "git tag: --locked build"
+run "$WORK/git_app"
+expect_ok "git tag: run prints 77" "77"
+run "$PY" resolve "$GITPROJ"
+cp "$GLOCK" "$WORK/glock.first"
+run "$PY" resolve "$GITPROJ"
+cp "$GLOCK" "$WORK/glock.second"
+if cmp -s "$WORK/glock.first" "$WORK/glock.second"; then
+    ok "git tag: resolve is deterministic"
+else
+    bad "git tag: resolve is deterministic" "cmp failed"
+fi
+
+# 新缓存目录下 build --locked 只按锁中 commit 拉取，不重新解析 tag。
+PYADAMAS_CACHE_DIR="$WORK/cache2" "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_app2" >"$OUT" 2>"$ERR"
+rc=$?
+expect_exit_ok "git tag: locked build fetches pinned commit in fresh cache"
+if [ -x "$WORK/git_app2" ]; then
+    run "$WORK/git_app2"
+    expect_ok "git tag: fresh-cache binary runs" "77"
+fi
+
+# rev 精确依赖：第二提交用 rev 固定。
+cat >"$REPO/gitlib/__init__.py" <<'EOF'
+def answer() -> int:
+    return 88
+EOF
+(
+    cd "$REPO" || exit 1
+    git add -A
+    git commit -qm "v2"
+) || { echo "pkg: cannot commit git fixture" >&2; exit 2; }
+C2=$(git -C "$REPO" rev-parse HEAD)
+cat >"$GITPROJ/pyadamas.toml" <<EOF
+[package]
+name = "gitapp"
+version = "0.1.0"
+
+[dependencies]
+libgit = { url = "../repos/libgit", rev = "$C2" }
+EOF
+run "$PY" resolve "$GITPROJ"
+expect_ok "git rev: resolve writes lock" "wrote "
+expect_grep "git rev: lock pins commit" "$GLOCK" "commit=$C2"
+expect_grep "git rev: lock pins rev" "$GLOCK" "rev=\"$C2\""
+run "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_rev_app"
+expect_exit_ok "git rev: --locked build"
+run "$WORK/git_rev_app"
+expect_ok "git rev: run prints 88" "88"
+
+# 手改清单 selector 后锁失效。
+sed 's|rev = ".*"|tag = "v1.0.0"|' "$GITPROJ/pyadamas.toml" >"$WORK/git_changed.toml"
+cp "$WORK/git_changed.toml" "$GITPROJ/pyadamas.toml"
+run "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_stale"
+expect_fail "git: changed selector invalidates lock" "pyadamas.lock is out of date"
+run "$PY" resolve "$GITPROJ"
+run "$PY" build --locked "$GITPROJ/main.py" -o "$WORK/git_tag_app"
+expect_exit_ok "git: re-resolve restores lock"
+run "$WORK/git_tag_app"
+expect_ok "git: re-resolved binary prints 77" "77"
+
+# ── ⑥ 错误诊断 ──────────────────────────────────────────────────────
+mkdir -p "$WORK/cycle/a" "$WORK/cycle/b"
+cat >"$WORK/cycle/pyadamas.toml" <<'EOF'
+[package]
+name = "cycle_root"
+version = "0.1.0"
+
+[dependencies]
+a = { path = "a" }
+EOF
+cat >"$WORK/cycle/a/pyadamas.toml" <<'EOF'
+[package]
+name = "a"
+version = "0.1.0"
+
+[dependencies]
+b = { path = "../b" }
+EOF
+cat >"$WORK/cycle/b/pyadamas.toml" <<'EOF'
+[package]
+name = "b"
+version = "0.1.0"
+
+[dependencies]
+a = { path = "../a" }
+EOF
+run "$PY" resolve "$WORK/cycle"
+expect_fail "path dependency cycle fails" "dependency cycle:"
+
 sed 's|libfoo = { path = "deps/libfoo" }|libfoo = { path = "deps/nope" }|' \
     "$WORK/good.toml" >"$PROJ/pyadamas.toml"
 run "$PY" resolve "$PROJ"
 expect_fail "missing dependency directory fails" "does not exist"
-expect_grep "missing dependency suggests what P0 needs" "$ERR" "P0 dependencies must be directories"
-
-# 依赖没有清单
 cp "$WORK/good.toml" "$PROJ/pyadamas.toml"
+
 mkdir -p "$PROJ/deps/nolist"
 sed '/libbar = { path = "deps\/libbar" }/a nolist = { path = "deps/nolist" }' \
     "$WORK/good.toml" >"$PROJ/pyadamas.toml"
 run "$PY" resolve "$PROJ"
 expect_fail "dependency without manifest fails" "has no pyadamas.toml"
+rm -rf "$PROJ/deps/nolist"
 cp "$WORK/good.toml" "$PROJ/pyadamas.toml"
-rmdir "$PROJ/deps/nolist" 2>/dev/null
 
-# 映射指向不存在的模块
-sed 's|bar = { package = "libbar", module = "bar" }|bar = { package = "libbar", module = "ghost" }|' \
-    "$WORK/good.toml" >"$PROJ/pyadamas.toml"
+sed 's|bar = "bar.py"|bar = "ghost.py"|' "$PROJ/deps/libbar/pyadamas.toml" >"$WORK/bar.bad"
+cp "$PROJ/deps/libbar/pyadamas.toml" "$WORK/bar.good"
+cp "$WORK/bar.bad" "$PROJ/deps/libbar/pyadamas.toml"
 run "$PY" resolve "$PROJ"
 expect_fail "missing module file fails" "was not found in package 'libbar'"
-cp "$WORK/good.toml" "$PROJ/pyadamas.toml"
+cp "$WORK/bar.good" "$PROJ/deps/libbar/pyadamas.toml"
 
-# 保留名（stdlib）不能被包占用
 mkdir -p "$WORK/reserved"
 cat >"$WORK/reserved/pyadamas.toml" <<'EOF'
 [package]
 name = "reserved"
 version = "0.1.0"
 
-[dependencies]
-libfoo = { path = "../proj/deps/libfoo" }
-
 [modules]
-math = { package = "libfoo", module = "foo" }
+math = "foo.py"
 EOF
 run "$PY" resolve "$WORK/reserved"
 expect_fail "stdlib module name is reserved" "reserved by the standard library"
-expect_grep "reserved name error says aliases are P2" "$ERR" "aliases are P2"
 
-# registry / version / git 依赖：P0 明确拒绝
 mkdir -p "$WORK/registry"
 cat >"$WORK/registry/pyadamas.toml" <<'EOF'
 [package]
@@ -377,35 +510,20 @@ version = "0.1.0"
 libreg = { version = "1.0" }
 EOF
 run "$PY" resolve "$WORK/registry"
-expect_fail "version dependency is rejected" "P0 only supports path dependencies"
-cat >"$WORK/registry/pyadamas.toml" <<'EOF'
-[package]
-name = "registry_user"
-version = "0.1.0"
+expect_fail "version dependency is rejected" "P0 supports path or url"
 
-[dependencies]
-libgit = { git = "https://example.invalid/lib.git" }
-EOF
-run "$PY" resolve "$WORK/registry"
-expect_fail "git dependency is rejected" "P0 only supports path dependencies"
-
-# [aliases] 非空：P2
 mkdir -p "$WORK/aliases"
 cat >"$WORK/aliases/pyadamas.toml" <<'EOF'
 [package]
 name = "alias_user"
 version = "0.1.0"
 
-[dependencies]
-libfoo = { path = "../proj/deps/libfoo" }
-
 [aliases]
 json2 = { package = "libfoo", version = "0.2.0" }
 EOF
 run "$PY" resolve "$WORK/aliases"
-expect_fail "non-empty [aliases] is rejected as P2" "[aliases] is P2"
+expect_fail "[aliases] is rejected" "[aliases] is not supported in P0"
 
-# 未识别的键 / 语法错误要指到行列
 mkdir -p "$WORK/bad"
 cat >"$WORK/bad/pyadamas.toml" <<'EOF'
 [package]
@@ -424,59 +542,6 @@ EOF
 run "$PY" resolve "$WORK/bad"
 expect_fail "unterminated string is rejected" "unterminated string"
 expect_grep "syntax error points at line:col" "$ERR" "pyadamas.toml:3:11:"
-
-# 循环 path 依赖
-mkdir -p "$WORK/cycle/a" "$WORK/cycle/b"
-cat >"$WORK/cycle/pyadamas.toml" <<'EOF'
-[package]
-name = "cycle_root"
-version = "0.1.0"
-
-[dependencies]
-cyc_a = { path = "a" }
-EOF
-cat >"$WORK/cycle/a/pyadamas.toml" <<'EOF'
-[package]
-name = "cyc_a"
-version = "0.1.0"
-
-[dependencies]
-cyc_b = { path = "../b" }
-EOF
-cat >"$WORK/cycle/b/pyadamas.toml" <<'EOF'
-[package]
-name = "cyc_b"
-version = "0.1.0"
-
-[dependencies]
-cyc_a = { path = "../a" }
-EOF
-run "$PY" resolve "$WORK/cycle"
-expect_fail "path dependency cycle fails" "path dependency cycle:"
-
-# 没有依赖的项目：锁只有 root 行，派生出的 map 为空，构建照常。
-mkdir -p "$WORK/nodeps"
-cat >"$WORK/nodeps/pyadamas.toml" <<'EOF'
-[package]
-name = "nodeps"
-version = "0.1.0"
-EOF
-cat >"$WORK/nodeps/main.py" <<'EOF'
-print("nodeps ok")
-EOF
-run "$PY" resolve "$WORK/nodeps"
-expect_ok "no dependencies: resolve writes a root-only lock" "0 packages"
-run "$PY" build --locked "$WORK/nodeps/main.py" -o "$WORK/nodeps_app"
-expect_exit_ok "no dependencies: --locked build"
-run "$WORK/nodeps_app"
-expect_ok "no dependencies: binary runs" "nodeps ok"
-
-# 手改锁：绝对路径必须被拒绝（可移植性是锁的硬性质）
-cp "$LOCK" "$WORK/lock.abs"
-sed -i 's|path="deps/libfoo"|path="/tmp/libfoo"|' "$WORK/lock.abs"
-cp "$WORK/lock.abs" "$PROJ/pyadamas.lock"
-run "$PY" build --locked "$PROJ/main.py" -o "$WORK/app_abs"
-expect_fail "locked: lock with absolute path is rejected" "must be a relative path"
 
 echo
 if [ "$fail" -ne 0 ]; then

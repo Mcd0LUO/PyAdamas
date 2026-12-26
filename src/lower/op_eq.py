@@ -276,14 +276,65 @@ def dyn_list_param_check_kind(m: IrMod, ty: str) -> int:
 def emit_dyn_list_param_guards(m: IrMod, f: IrFn, pt: list[str], defs: list[int]) -> None:
     if not m.policy.dynamic_values or m.policy.canonical_serialization:
         return
+    ast: Node = fn_ast_node(m, f)
     i: int = 0
     while i < len(pt):
         want: int = dyn_list_param_check_kind(m, pt[i])
-        if want >= 0:
-            if i < len(defs) and defs[i] == 1:
-                want += 16
+        inner: str = ""
+        if ty_is_list_ty(pt[i]) == 1:
+            inner = m.semantic.types.list_element(pt[i])
+        ann: Node = Node()
+        has_pn: int = 0
+        if i < len(f.pnames):
+            has_pn = 1
+            j: int = 0
+            while j < len(ast.args_info):
+                if ast.args_info[j].name == f.pnames[i]:
+                    ann = ast.args_info[j].ann
+                    if ann.kind == "" and j < len(ast.pannot):
+                        ann = ast.pannot[j]
+                    break
+                j += 1
+        explicit: int = 0
+        if has_pn == 1 and param_explicit_ann(ast, f.pnames[i]) == 1:
+            explicit = 1
+        bare: int = 0
+        if ann.kind == "LEAF" and ann.head in ("Name(list)", "Name(dict)"):
+            bare = 1
+        code: int = 0
+        check_kind: int = 0
+        if explicit == 1 and bare == 0 and (inner == IR_INT or inner == IR_STR or inner == "bytes"):
+            code = tt_type_code(inner)
+            if inner == IR_INT:
+                check_kind = 5
+            else:
+                check_kind = 6
+        dkk: int = 0
+        dkc: int = 0
+        dvk: int = 0
+        dvc: int = 0
+        if explicit == 1 and bare == 0 and ty_is_dict_ty(pt[i]):
+            dp: list[str] = ty_split_top(pt[i][5:len(pt[i]) - 1])
+            if len(dp) >= 2:
+                kk: list[int] = dyn_elem_check_code(m, "unknown", dp[0])
+                vk: list[int] = dyn_elem_check_code(m, "unknown", dp[1])
+                dkk = kk[0]
+                dkc = kk[1]
+                dvk = vk[0]
+                dvc = vk[1]
+        if want >= 0 or code > 0 or dkk != 0 or dvk != 0:
             pv: int = e_load_slot(m, f, f.params[i], pt[i])
-            e_call_rt_void(m, f, "pa_dyn_list_arg_check", [pv, e_const_int(m, f, want)])
+            if want >= 0:
+                if i < len(defs) and defs[i] == 1:
+                    want += 16
+                e_call_rt_void(m, f, "pa_dyn_list_arg_check", [pv, e_const_int(m, f, want)])
+            if code > 0:
+                e_call_rt_void(m, f, "pa_dyn_check",
+                               [pv, e_const_int(m, f, check_kind), e_const_int(m, f, code)])
+            if dkk != 0 or dvk != 0:
+                e_call_rt_void(m, f, "pa_dyn_check_dict",
+                               [pv, e_const_int(m, f, dkk), e_const_int(m, f, dkc),
+                                e_const_int(m, f, dvk), e_const_int(m, f, dvc)])
         i += 1
 
 

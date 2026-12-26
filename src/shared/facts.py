@@ -134,6 +134,8 @@ class LowerOptions:
         self.stdlib: str = ""
         self.exit_elide: bool = False
         self.list_suffix: bool = True
+        # P0 包管理：逻辑模块名 -> 锁校验后的绝对源文件路径（空 = legacy 路径搜索）。
+        self.module_map: dict[str, str] = {}
 
 
 class ModuleIdentity:

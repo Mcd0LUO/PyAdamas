@@ -178,6 +178,11 @@ def lh_ann_explicit_unknown(n: Node) -> int:
     # P0：显式 list[object]/list[Any]/list[unknown] 的空字面量元素 unknown 是
     # typecheck 的已定型类型（不是待填洞）。只看语法形态，避免候选收集阶段
     # 提前解码注解（dict[...] 的 Tuple 子节点会让 ann_ty fail-closed）。
+    if is_name_expr(n):
+        nm0: str = head_args(n.head)
+        if nm0 in ("object", "Any", "unknown"):
+            return 1
+        return 0
     if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
         a: Node = n.kids[1]
         if n.kids[0].head in ("Name(dict)", "Name(Dict)") and a.head == "Tuple" and len(a.kids) == 2:
@@ -754,3 +759,47 @@ def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
     if t == "":
         t = ast_ty
     return t
+
+def node_has_bare_ann(n: Node, nm: str) -> bool:
+    if n.kind == "LABELED" and n.head == "AnnAssign":
+        tg: list[Node] = maybe_grp(n, "target:")
+        ag: list[Node] = maybe_grp(n, "annotation:")
+        if len(tg) == 1 and is_name_expr(tg[0]) and head_args(tg[0].head) == nm:
+            if len(ag) == 1 and ag[0].kind == "LEAF" and ag[0].head in ("Name(list)", "Name(dict)"):
+                return True
+    i: int = 0
+    while i < len(n.groups):
+        gk: list[Node] = n.groups[i].kids
+        j: int = 0
+        while j < len(gk):
+            if node_has_bare_ann(gk[j], nm):
+                return True
+            j += 1
+        i += 1
+    i = 0
+    while i < len(n.kids):
+        if node_has_bare_ann(n.kids[i], nm):
+            return True
+        i += 1
+    i = 0
+    while i < len(n.elsebody):
+        if node_has_bare_ann(n.elsebody[i], nm):
+            return True
+        i += 1
+    return False
+
+def name_bare_container_ann(m: IrMod, f: IrFn, nm: str) -> bool:
+    ast: Node = fn_ast_node(m, f)
+    if ast.kind == "":
+        return False
+    i: int = 0
+    while i < len(ast.args_info):
+        a: ArgRec = ast.args_info[i]
+        if a.name == nm:
+            if a.ann.kind == "LEAF" and a.ann.head in ("Name(list)", "Name(dict)"):
+                return True
+            if i < len(ast.pannot) and ast.pannot[i].kind == "LEAF" and ast.pannot[i].head in ("Name(list)", "Name(dict)"):
+                return True
+            break
+        i += 1
+    return node_has_bare_ann(ast, nm)
