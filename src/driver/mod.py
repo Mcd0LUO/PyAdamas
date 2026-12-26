@@ -3,7 +3,7 @@
 # 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_native.py → pa_compiler.py → pc_tail.py
 # （与 pc_cli.py 同属 CLI 驱动层；函数体对 compile_canonical/cli_assemble 的调用在运行时解析，
 #  模块加载期无前向依赖；class Native 的类体跨 pc_native→pa_compiler，本段不得插在两者之间）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 #
 # 模块编译链（docs/arch/171-r73-selfhost-modules.md）：CLI 只发单文件 .s，含纯 Python

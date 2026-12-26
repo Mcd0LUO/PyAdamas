@@ -1,4 +1,4 @@
-# R89：原生编译器交接与开发成本
+#旧版：原生编译器交接与开发成本
 
 **结论：C++ 实现已归档。** `src/` 现在是 PyAdamas 自身实现的编译器。日常工作不再要求构建第二套编译器；改动编译器源码后的重建时间没有明显缩短。
 
@@ -7,9 +7,9 @@
 | 本地 Git 引用 | 提交 | 用途 |
 | --- | --- | --- |
 | `archive/cpp-compiler`、`cpp-final` | `99d86d86434a` | 旧 C++ 实现及原构建、测试工具 |
-| `selfhost-r89` | `1b65de5b4b01` | 交接前 [791 项验收](192-r89-full-native.md) 的自举源码 |
-| `bootstrap-r89` | `dd4038a83916` | 上述源码和离线种子、校验锁 |
-| `migration/native-r89` | 本次交接 | 新源码与正常构建入口 |
+| `selfhost-legacy` | `1b65de5b4b01` | 交接前 [791 项验收](192-full-native.md) 的自举源码 |
+| `bootstrap-legacy` | `dd4038a83916` | 上述源码和离线种子、校验锁 |
+| `migration/native-legacy` | 本次交接 | 新源码与正常构建入口 |
 
 要使用旧版本，请在**独立目录**运行 `git worktree add --detach ../pyadamas-cpp cpp-final`。旧版使用 CMake、Ninja 和 C++23 工具链；`cmake -S ../pyadamas-cpp -B ../pyadamas-cpp/build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release` 后用 `cmake --build ../pyadamas-cpp/build/rel -j8`。无需在有暂存改动的工作区切换分支。上述引用均为本地引用，没有自动推送。
 
@@ -26,7 +26,7 @@ CHECKALL_FIXEDPOINT_FRESH=1 bash tools/checkall.sh --merge --jobs 12
 
 - `src/` 按 frontend、typecheck、ir、lower、opt、backend、driver 分区。138 份源码内容与交接前逐字节一致，保持显式拼合顺序。`tests/compiler/` 的 668 个文件与迁移前夹具的 Git 树哈希完全相同；运行时、标准库、791 个运行程序和期望未改。
 - 构建使用 C11 运行时、Python 拼合工具及 [已锁定的原生种子](../../bootstrap/README.md)。主构建只启用 C；不需要 C++ 编译器、C++ 源码或联网获取种子。保留 C 工具链、binutils、glibc 等宿主依赖。
-- `cpp-final` 和 `selfhost-r89` 是历史开发与对拍的恢复点。原驱动的诊断类命令和包管理选项并未全部移植；现支持 `build`、`run`、`check`、`asm`、`deps` 及 `-O0`、`-O2`。不把旧 T0–T5、PCH、Windows、包管理及历史专用脚本视为本轮验证通过。旧环境的 `build/selfhost-switch/env` 不再是主线入口。
+- `cpp-final` 和 `selfhost-legacy` 是历史开发与对拍的恢复点。原驱动的诊断类命令和包管理选项并未全部移植；现支持 `build`、`run`、`check`、`asm`、`deps` 及 `-O0`、`-O2`。不把旧 T0–T5、PCH、Windows、包管理及历史专用脚本视为本轮验证通过。旧环境的 `build/selfhost-switch/env` 不再是主线入口。
 - `tools/checkall.sh` 是原生验收入口。`--merge` 运行全量而非按 C++ 文件类型选择 T0–T5；`--quick` 只测核心子集，`--light` 不跑固定点。`tools/bootstrap_fixedpoint2.sh` 保留 `--stage0` 这一参数名，但这里传入的就是构建出的原生编译器。
 
 ## 验收证据
@@ -41,18 +41,18 @@ CHECKALL_FIXEDPOINT_FRESH=1 bash tools/checkall.sh --merge --jobs 12
 | 无缓存固定点 | P1=P2、stage2=stage3、行为 16/16、独立检查通过 |
 | `--merge` 新目录冷跑 | 578.40 s，退出码 0；包含构建、完整程序验证和冷自举 |
 
-运行语料以用例的原始期望为准，按文件头启用语言开关。规范对拍使用固定的 R89 种子而不是正在构建的编译器自己；本轮没有使用归档 C++ 参考驱动替新编译器处理拒编。100% 只描述 791 项语料。固定点基于相同绝对源路径；不同目录存在路径常量，不承诺跨路径生成相同二进制。
+运行语料以用例的原始期望为准，按文件头启用语言开关。规范对拍使用固定的旧版种子而不是正在构建的编译器自己；本轮没有使用归档 C++ 参考驱动替新编译器处理拒编。100% 只描述 791 项语料。固定点基于相同绝对源路径；不同目录存在路径常量，不承诺跨路径生成相同二进制。
 
-- R89 启动种子 SHA-256：`74dc8fb5b976f0df9d791a9a78f2cf1dfb9c9ed99bbeb2037e8c96d3099c5d04`
+-旧版启动种子 SHA-256：`74dc8fb5b976f0df9d791a9a78f2cf1dfb9c9ed99bbeb2037e8c96d3099c5d04`
 - 迁移前后 L5 SHA-256：`373fb39a174a3958b35abb9cae8e2f9a2b0416850c869f7a6a2a0caf57811653`
 - 本次默认构建 `build/native/pyadamas` SHA-256：`180ee8f063bff22acf25512c879906069bc8b4028c624f13d1e054c0060d7b0c`
 - 工作区证据：`build/native/{coverage-0,coverage-2,fixedpoint}.json`。
 
 ## 开发等待成本
 
-同一台 Linux x86-64 主机，48 逻辑核，Python 3.14.4、CMake 4.2.3、Ninja。使用 `tests/run/122_gen_throw.py`，测量进程启动至退出的墙钟时间，`-O0` 每次写同一个输出路径，包含汇编及链接。每项预热一次后 7 次取中位数。原生前后是同一份 R89 编译器语义；旧 C++ 为原工作区 `build/lead/pyadamas`，可能命中其缓存，不代表纯代码生成速度。
+同一台 Linux x86-64 主机，48 逻辑核，Python 3.14.4、CMake 4.2.3、Ninja。使用 `tests/run/122_gen_throw.py`，测量进程启动至退出的墙钟时间，`-O0` 每次写同一个输出路径，包含汇编及链接。每项预热一次后 7 次取中位数。原生前后是同一份旧版编译器语义；旧 C++ 为原工作区 `build/lead/pyadamas`，可能命中其缓存，不代表纯代码生成速度。
 
-| 工作 | 原 C++ | 搬迁前 R89 | 搬迁后原生 |
+| 工作 | 原 C++ | 搬迁前旧版| 搬迁后原生 |
 | --- | ---: | ---: | ---: |
 | 小程序 `check` | 5.38 ms | 74.30 ms | 72.04 ms |
 | 小程序 `build -O0` | 8.06 ms | 194.83 ms | 192.25 ms |

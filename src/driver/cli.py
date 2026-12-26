@@ -3,7 +3,7 @@
 # 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_native.py → pa_compiler.py → pc_tail.py
 # （注意：class Native 的类体跨 pc_native.py -> pa_compiler.py 两段，本段只能插在 pc_native 之前。
 #  各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 #
 # CLI（docs/arch/166-r72-selfhost-cli.md）：让 seed（stage0 编 L5 得到的自举二进制）

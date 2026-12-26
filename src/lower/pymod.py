@@ -2,7 +2,7 @@
 # 本文件：lower_pymod.py ——新增段（纯 Python stdlib 源模块编译管线；无语料基线整文件）。
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py → lower_native.py → lower_pymod.py
 # （各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 提取模块声明、默认值和类名；模块本体独立编译。
 # 每个模块只发一次 import.module。常量通过外部全局读取，函数通过模块绑定间接调用。

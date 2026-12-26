@@ -2,7 +2,7 @@
 # 本文件：lower_async.py ——新增段：async/await 最小协程子集（lower gen.* 状态机、
 # asyncio run/sleep、gen 元数据侧通道；从 lower_mod2/lower_base 尾部切出保各自 <=1200 行）。
 # 顺序契约：lower_mod2.py → lower_async.py → lower_async2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def lower_file_ir(path: str) -> str:

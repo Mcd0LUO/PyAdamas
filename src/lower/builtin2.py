@@ -2,7 +2,7 @@
 # 本文件：lower_builtin2.py —— T-COV（B13 内建函数面）：isinstance/type/zip/
 # min/max/divmod 与类型名方法（int.from_bytes/float.fromhex/bytes.fromhex）。
 # 顺序契约：lower 组末段（lower_closure.py 之后）；新增纯函数段，无模块级初始化。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 类型名当值（typecheck 的 type 对象子集）：只建模标量/内建容器类型名。
 TYPE_VALUE_NAMES: list[str] = ["int", "bool", "float", "str", "bytes", "object",

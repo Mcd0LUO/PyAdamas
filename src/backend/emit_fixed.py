@@ -2,7 +2,7 @@
 # 本文件：asm_emit_fixed.py —— B02：定宽整数（i8/i16/i32/u8/u16/u32/u64）的
 # asm 发射（cpp-final:src/backend/int_fixed.cpp 的 gen_bin_int_fixed/norm_int_rax 逐位复刻）。
 # 顺序契约：asm_emit_alu.py → asm_emit_fixed.py → asm_emit.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 def is_fixed_ty_a(t: str) -> int:
     # 定宽整数的 IR 类型文本（i64 在 IR 里是 int，故不在表内）。

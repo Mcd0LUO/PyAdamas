@@ -12,7 +12,7 @@
 ## [0.953.5.20261226] - 2026-12-26
 
 - **引导种子外置**：`bootstrap/seeds/` 压缩包移出仓库，改由 GitHub Release `bootstrap-seeds-20261226` 托管；`seed.lock` 增加 `seed_url` / `win64_seed_url`，`bootstrap/build.py` 按需下载到用户缓存（`PYADAMAS_SEED_CACHE` 可覆盖），下载与解压均校验锁文件 SHA-256，支持 `PYADAMAS_OFFLINE=1`、`PYADAMAS_SEED_MIRROR` 与既有 `-DPYADAMAS_SEED` 本地覆盖。
-- **R89 移除**：删除 `r89.lock`、种子文件与 GitHub Release 中的 R89 资产，移除 `R89` 种子选择；规范/拒绝 oracle 统一使用当前锁定种子对照。
+- **旧种子移除**：删除历史种子锁、种子文件与 GitHub Release 中的历史种子资产，移除旧种子选择；规范/拒绝 oracle 统一使用当前锁定种子对照。
 - **CI/发布**：Linux/Windows/交叉验收与 release 工作流增加种子缓存；`0.953.4.20261226` 发布已同时提供 Linux tar.gz 与 Windows x86_64 zip 资产。
 
 ## [0.953.4.20261226] - 2026-12-26
@@ -29,7 +29,7 @@
 
 - **包管理 P0**：新增 `pyadamas.toml` 清单与确定性 `pyadamas.lock` 锁文件，支持 path 依赖、git tag/rev 精确依赖、`resolve` / `fetch` / `gc` 命令、`--locked` 锁校验以及 `ModuleMap` 编译消费；CLI 帮助与 usage 同步改为子命令式。
 - **容器边界检查**：静态具体容器与可变动态容器共享存储改为编译期拒绝；动态 list/dict 进入静态参数、返回值、`extend`、切片赋值和字典解包前增加运行期逐元素/逐键校验，失败在写入前抛 `TypeError` 且原对象不变；新增 `tests/run/container_boundary_equiv.py` 与跨模块回归，说明见 `docs/container-boundary.md`。
-- **编译器问题（pya-dogfood）**：修复 11–16、18–20、22、23（模块成员表与重导出类构造、循环导入构建期拒绝、int/float 多返回分支与声明槽 ABI、ifexp 空洞、`*args` 转发及 slice、`type()`、`@`/`__matmul__` 语法缺口、`slice` 对象字段改用 Optional[int]（省略字段为 `None`）、`int | None` 改用永生 `pa_dyn_none()` 单例盒区分 None 与 0、负 quiet NaN 进 list 与 `struct.pack("<d", nan)` 低字节偏差）；另修复混合返回中固定 `tuple` 标量元素按 unknown 域装箱、用户绑定遮蔽同名内建调用（`abs`/`round`/`len`/`str`/`max`/`sum`/`issubclass` 等）、函数值形参签名刷新与局部函数值优先（新增 `tests/run/mixed_return_tuple_unknown.py`、`builtin_name_shadowing.py`、`function_value_param.py`）；`Optional[bool]`/`Optional[float]` 维持原哨兵边界，lowering 改动按 `EmissionPolicy.dynamic_values` 门控，`--mode=canonical` 保留 R89 旧序列化形状。
+- **编译器问题（pya-dogfood）**：修复 11–16、18–20、22、23（模块成员表与重导出类构造、循环导入构建期拒绝、int/float 多返回分支与声明槽 ABI、ifexp 空洞、`*args` 转发及 slice、`type()`、`@`/`__matmul__` 语法缺口、`slice` 对象字段改用 Optional[int]（省略字段为 `None`）、`int | None` 改用永生 `pa_dyn_none()` 单例盒区分 None 与 0、负 quiet NaN 进 list 与 `struct.pack("<d", nan)` 低字节偏差）；另修复混合返回中固定 `tuple` 标量元素按 unknown 域装箱、用户绑定遮蔽同名内建调用（`abs`/`round`/`len`/`str`/`max`/`sum`/`issubclass` 等）、函数值形参签名刷新与局部函数值优先（新增 `tests/run/mixed_return_tuple_unknown.py`、`builtin_name_shadowing.py`、`function_value_param.py`）；`Optional[bool]`/`Optional[float]` 维持原哨兵边界，lowering 改动按 `EmissionPolicy.dynamic_values` 门控，`--mode=canonical` 保留旧版序列化形状。
 - **文档**：同步 `Optional[int]`/C 指针 FFI 边界/22 单元/939 例等口径与过时注释；归档 `testing.md` 逐轮实测记录到 `docs/archive/testing-round-records.md`、`dynamic-values.md` 到 `docs/archive/dynamic-values-r144.md`，链接检查 686 个 0 失效。
 - **验证**：Win64 `--win64` 与 Linux `--merge` 闸门全绿（Win64 61.37s；Linux WSL ext4 103.03s；Win64 O0/O2 921/921 ok + 18 skipped（939 例），Linux oracle 647 例全过、semantic_diff 24 程序 0 失败、selfbuild 44.49s）。
 

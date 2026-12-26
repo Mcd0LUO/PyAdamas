@@ -13,7 +13,7 @@ R39 目标：按**职责**切段，每段 ≤2.5k 行；**拼接后语义/输出
 
 > 本分支先在 `e1515aef` 上做过一版（291 用例）；master 合入 drain0/drain1 后按 lead 要求
 > rebase 到 `6747e514`，并用**新的** `asm.py`/`lower.py` 重新切片（结构与顺序契约不变）。
-> 旧版 commit 保留为本地 tag `split-old-r39`。
+>旧版commit 保留为本地 tag `split-old-r39`。
 
 ## 2. 拆分结构与顺序契约
 

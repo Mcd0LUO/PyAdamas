@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_ir.py —— selfhost/lower_base.py 第 2/3 段（原行 900-1762，按原行序纯文本切片，无逻辑改动）。
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
     return builder_def(m, f, IR_INT, rec_number("const.int", str(v)))
@@ -337,7 +337,7 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     # 静态折叠：另一侧确定是 None 字面量、这侧确定不是 None（数值/布尔域，
     # None 与 0 同形的冲突只在这些类型上）。判据 = C++ ty_num_none_ambiguous。
     # Optional[int] 使用 pa_dyn_none() 单例盒表示 None，与整数 0 区分；
-    # 规范序列化保留 R89 的 0 空值形状。
+    # 规范序列化保留旧版的 0 空值形状。
     if rt == IR_NONE and ty_opt_inner(lt) == IR_INT:
         if m.policy.dynamic_values:
             ni: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [a0])

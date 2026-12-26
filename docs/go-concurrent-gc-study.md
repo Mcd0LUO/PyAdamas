@@ -640,7 +640,7 @@ CHANGELOG 更新。
 | P3 正确性压在 RC 探针上 | rt_internal.h:674-684；rt_any.c:434/:466；p3-tagged-union-design.md:99-100 |
 | 26 asm 闸门纪律 | p3-1b-landing.md:10-18；CHANGELOG.md:162/:242 |
 | Go 混合屏障/两次 STW/worker/pacer/分配漏斗 | §2-§3 全部行号引用（.ref_proj/go/src/runtime/） |
-| Go 1.26 结构变化 | gcBgMarkWorker 在 mgc.go:1750（非旧版 mgcmark.go）；bulkBarrierPreWrite 在 mbitmap.go:388（非 mbarrier.go）；sizeclass 表在 internal/runtime/gc/sizeclasses.go:90；栈扫描含保守兜底 mgcmark.go:1076-1124 |
+| Go 1.26 结构变化 | gcBgMarkWorker 在 mgc.go:1750（非旧版mgcmark.go）；bulkBarrierPreWrite 在 mbitmap.go:388（非 mbarrier.go）；sizeclass 表在 internal/runtime/gc/sizeclasses.go:90；栈扫描含保守兜底 mgcmark.go:1076-1124 |
 | 验证设施 | docs/development.md:88-129；docs/testing.md；bench/compare/run_compare.py:1-47 |
 
 ## 附录 B：Go 源码落地清单

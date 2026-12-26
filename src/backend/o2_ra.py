@@ -10,7 +10,7 @@
 # 因此默认 -O2 / -O0 产物逐字节不变（-O0 路径零调用：ASM_OPT2 门控内才会走到）。
 # 帧布局/cfi 不受影响：%r11 是 caller-saved，不需要进 saved_regs/序言保存。
 # 顺序契约：asm_o2.py → asm_o2_ra.py（o2_assign_global_vregs 运行时调 ra_caller_assign）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 import os

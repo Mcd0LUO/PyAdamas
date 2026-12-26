@@ -188,7 +188,7 @@ def codec_opt_str_arg(m: IrMod, f: IrFn, v: int, tc: int, which: int, fn_kind: i
 def gen_bytes_decode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     if len(maybe_grp(n, "args:")) == 0 and call_has_keywords(n) == 0:
-        # 无参快路径保持 R89 canonical IR（pa_bytes_decode 内部已改为严格 UTF-8 解码）。
+        # 无参快路径保持旧版canonical IR（pa_bytes_decode 内部已改为严格 UTF-8 解码）。
         rv0: int = e_call_rt(m, f, "pa_bytes_decode", IR_STR, [recv])
         rc_temp_push_borrowed(m, f, rv0)
         return rv0
@@ -219,7 +219,7 @@ def gen_str_encode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
 
 
 def codec_pure_const_seq(n: Node) -> bool:
-    # 纯常量 list/tuple 字面量重复物化无可观察副作用；保留 R89 canonical IR 以通过 asm 契约。
+    # 纯常量 list/tuple 字面量重复物化无可观察副作用；保留旧版canonical IR 以通过 asm 契约。
     if n.kind != "SEQ" or (n.head != "List" and n.head != "Tuple"):
         return False
     i: int = 0

@@ -2,7 +2,7 @@
 # 本文件：asm_o2.py —— M4 新增段（global_imm / 跨块 vreg 提升 / 块内临时寄存器 /
 # -O2 相邻融合判据）。
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def slots_needing_zero(f: Func) -> list[int]:

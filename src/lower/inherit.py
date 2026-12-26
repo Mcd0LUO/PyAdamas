@@ -3,7 +3,7 @@
 # 切出，行限）+ 多继承基类解析/MRO/布局基类/字段前缀/方法查找/vtable 合并（无 super()）。
 # 顺序契约：lower_methodargs.py → lower_inherit.py → lower_expr.py（各 harness 用显式文件列表
 # 按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 在类布局分析前展开数据类，按字段顺序合成初始化、显示和比较方法。
 def dc_dec_head(d: Node) -> str:

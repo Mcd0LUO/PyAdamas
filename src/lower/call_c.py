@@ -2,7 +2,7 @@
 # 本文件：lower_call_c.py ——从 lower_call.py 尾段切出（原行 1191-1227：
 # gen_call 内建/容器调用降级尾段；纯文本切片，<=1200 行硬限）。
 # 顺序契约：lower_call.py → lower_call_c.py → lower_call_a.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def flat_exception_type(scope_ctx: PyImportContext, name: str) -> bool:

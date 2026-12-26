@@ -2,7 +2,7 @@
 # 本文件：lower_expr2.py —— cover2：lower_expr.py 尾段按原行序切出（类继承/异常类接入后
 # lower_expr.py 超 1200 行硬限；纯文本切片，无逻辑改动）。
 # 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
                 rc_temp_push(m, f, eb0)
                 ei0: str = expr_type(m, env, n.kids[1])

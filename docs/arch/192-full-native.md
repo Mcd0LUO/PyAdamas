@@ -1,6 +1,6 @@
-# R89：独立语料 791/791
+#旧版：独立语料 791/791
 
-本轮在 [R89 初次验收](191-r89-native.md) 的 732 项基础上继续开发，不升版本。R88 原生编译器以 `-O0` 自编 R89 种子，开发入口保留 R88，禁用自动回退。C++ 仅作为参考、检查工具和冷自举引导；没有用它代编拒编程序。
+本轮在 [旧版初次验收](191-native-coverage.md) 的 732 项基础上继续开发，不升版本。R88 原生编译器以 `-O0` 自编旧版种子，开发入口保留 R88，禁用自动回退。C++ 仅作为参考、检查工具和冷自举引导；没有用它代编拒编程序。
 
 ## 验收口径与实测
 
@@ -47,7 +47,7 @@ Linux x86-64。使用 `tools/selfhost_standalone.py --all`，分母是 `tests/ru
 set -eu
 source build/selfhost-switch/env
 test "$PYADAMAS_NO_FALLBACK" = 1
-d=build/r89-full-repro
+d=build/legacy-full-repro
 mkdir -p "$d/final/artifacts/bin"
 python3 tools/selfhost_splice.py gen --l5-only --work "$d/final"
 seed="$PWD/$d/final/artifacts/bin/pyadamas-selfhost"
@@ -59,9 +59,9 @@ done
 PYADAMAS_SELFHOST_BIN="$seed" bash tools/bootstrap_fixedpoint2.sh --stage0 build/lead/pyadamas --rt-o build/lead/rt.o --fixedpoint --standalone --no-cache --json "$d/fixedpoint.json"
 ```
 
-本地证据目录 `build/r89-all/final-pass/` 包含 `out0.json`、`out2.json`、`coverage.json` 和 `fixedpoint.json`。原生候选在其 `final/artifacts/bin/` 中。开发入口没有自动更换。
+本地证据目录 `build/legacy-all/final-pass/` 包含 `out0.json`、`out2.json`、`coverage.json` 和 `fixedpoint.json`。原生候选在其 `final/artifacts/bin/` 中。开发入口没有自动更换。
 
-`r89-full.patch` 基于 732 项验收树 `7bd3ab1b521bdd4f3fad5f2bfad03ab68dfcca63`；`r81-r89-full.patch` 基于 `99d86d86434a426bb09e30c7d158077eec506246`。只选对应干净基线的一份，先运行 `git apply --check`，不要叠加应用两个补丁。
+`legacy-full.patch` 基于 732 项验收树 `7bd3ab1b521bdd4f3fad5f2bfad03ab68dfcca63`；`r81-legacy-full.patch` 基于 `99d86d86434a426bb09e30c7d158077eec506246`。只选对应干净基线的一份，先运行 `git apply --check`，不要叠加应用两个补丁。
 
 ## 本次新增程序（59 项）
 

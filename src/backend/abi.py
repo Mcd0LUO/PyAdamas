@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：asm_abi.py —— 目标 ABI 描述、目标描述表与通用常量查询。
 # 顺序契约：asm_abi.py → asm_parse_meta.py（置 asm 组首段，先于 OutputPlan / EmitState）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

@@ -3,7 +3,7 @@
 #   非 ASCII 原始字节 IR 口径、for 文件对象迭代、pathlib 元素迭代/变长 tuple、
 #   f-string 的 Path/容器格式化转换）。
 # 顺序契约：lower_set.py → lower_io.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 字节常量按原始字节入池，公开长度也是字节数。文件迭代通过 readline 区分 EOF。
 # 格式化时 Path、容器和 bytes 选择各自的运行时转换。

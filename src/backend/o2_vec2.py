@@ -7,7 +7,7 @@
 # store.slot j / jump），cond 块 3 条。SSE2 2-lane only（coef==0 访问 → 无 AVX2，
 # 无归约 → 无水平求和，只消耗 tail/vec 两个标签）。
 # 顺序契约：asm_o2_append.py → asm_o2_vec.py → asm_o2_vec2.py → asm_emit_alu.py。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

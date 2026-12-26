@@ -7,7 +7,7 @@
 # 生产默认档；=1 时走旧频次路径，与契约 env / -O0 逐字节不变）。-O0 路径零调用。
 # 顺序契约：asm_o2_ra.py → asm_o2_ra2.py（asm_analysis.analyze_func 槽提升分支与
 # asm_o2_fpslot.o2_fpslot_analyze 运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 # 浮点常驻池（与 asm_o2_fpslot.FP_SLOT_REGS 同值；本段独立声明避免拼接顺序依赖）。

@@ -2,7 +2,7 @@
 # 本文件：lower_expr.py —— selfhost/lower_expr.py 第 1/2 段（按原行序纯文本切片，无逻辑改动）。
 # @dataclass 展开段切到 lower_inherit.py（行限），多继承预扫描逻辑在本段。
 # 顺序契约：lower_methodargs.py → lower_inherit.py → lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def prescan_classes(m: IrMod, body: list[Node]) -> None:
@@ -471,7 +471,7 @@ def type_alias_text(n: Node) -> str:
 def gen_slice_value(m: IrMod, f: IrFn, env: Env, sl: Node) -> int:
     # 切片表达式作为第一类值（类实例 __getitem__ 实参）：打包
     # [start, stop, step]，静态类型 slice。动态构建缺省字段存 None
-    # 单例盒（#16）；canonical 保留 R89 的 INT64_MIN 哨兵形状。
+    # 单例盒（#16）；canonical 保留旧版的 INT64_MIN 哨兵形状。
     start: int = 0
     stop: int = 0
     step: int = 0

@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：pc_pkg_store.py ——新增段：P1 内容寻址源码 store / fetch / offline / gc / file:// 镜像。
 # 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_pkg.py → pc_pkg_io.py → pc_pkg_store.py → pc_lto.py → pc_win.py → pc_native.py → pa_compiler.py → pc_tail.py
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 #
 # P1 源码 store：

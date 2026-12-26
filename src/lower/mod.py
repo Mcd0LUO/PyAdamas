@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_mod.py ——语句降级（try/for/函数/类/全局扫描；从原 lower_mod.py 切出第一段）。
 # 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── B06：类对象值模型（stage0 need_class_obj / ClassObj 值面）──────────
 def cls_val_used_list(ns: list[Node], cname: str) -> int:

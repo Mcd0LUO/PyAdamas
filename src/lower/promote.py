@@ -4,7 +4,7 @@
 # 实参绑定统一入口 bind_coerce_ty（bind_args 两遍序：promote 后 coerce）。
 # 顺序契约：lower_modmode.py → lower_promote.py（lower 组尾；各 harness 用显式
 # 文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ──模块链：容器元素域转换（stage0 Lowerer::bad_elem / promote_container）──
 # 背景：`list[int]` 传给 `list[float]` 形参（statistics.quantiles(list(range(..)))）

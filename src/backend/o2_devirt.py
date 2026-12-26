@@ -9,7 +9,7 @@
 # → 回退原 vcall）。慢路径与 -O0 的 gen_vcall 发射逐字节相同。
 # ASM_OPT2 == 0（-O0/-O1）时本段零调用，产物逐字节不变。
 # 顺序契约：asm_o2.py → asm_o2_devirt.py → asm_emit_alu.py（助手在前，asm_func 调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 # 叶子整数形态码（stage0 vcall_inline.cpp IntLeaf::Kind 同序）。

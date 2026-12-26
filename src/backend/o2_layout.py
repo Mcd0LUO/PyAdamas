@@ -6,7 +6,7 @@
 # （hot_loop_body 16B / backedge_src；64B hot_loop_header 与 tail/guard-chain 对齐
 # 在 canonical 语料 0 例，pa 侧不实现，见报告负结论）。
 # 顺序契约：asm_o2.py → asm_o2_layout.py → asm_emit_alu.py（emit_func 在运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 # stage0 cpp-final:src/backend/layout.cpp kMaxLayoutBlocks：超大函数不跑 O(n^2) 分析，保持 IR 序。

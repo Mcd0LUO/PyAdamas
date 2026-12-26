@@ -2,7 +2,7 @@
 # 本文件：lower_comp.py —— B10：推导式（LC/SetComp/DictComp）表达式级降级段；
 # 追加在 lower 组尾（依赖 lower_expr/lower_expr2/lower_op/lower_set/lower_raise 的助手）。
 # 顺序契约：lower 组尾 → pc 组（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 列表、集合和字典推导式直接降级到嵌套循环，不合成生成器。
 #

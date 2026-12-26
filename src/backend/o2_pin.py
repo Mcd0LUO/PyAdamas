@@ -5,7 +5,7 @@
 # 槽不参与提升、load.slot 别名到实参寄存器；实参寄存器从块内临时池摘掉）。
 # 门控：仅 ASM_OPT2（--opt-level=2）路径调用；-O0 路径零调用（pin_entry 置空）。
 # 顺序契约：asm_o2_layout.py → asm_o2_pin.py → asm_emit_alu.py（analyze_func 运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

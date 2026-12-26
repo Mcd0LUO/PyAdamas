@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_mod_a.py —— selfhost/lower_mod.py 尾段（行限再切，按原行序纯文本切片，无逻辑改动）。
 # 顺序契约：lower_mod.py → lower_mod_a.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 def insert_fn_mark(f: IrFn, line: int) -> None:
     r0: Rec = rec_mark(f.fn_mark, line)

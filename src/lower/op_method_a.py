@@ -2,7 +2,7 @@
 # 本文件：lower_op_method_a.py ——从 lower_op_method.py 尾段切出（原行 1189-1211：
 # 全局空容器洞细化 refine_* 助手；纯文本切片，<=1200 行硬限）。
 # 顺序契约：lower_op_method.py → lower_op_method_a.py → lower_call_b.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

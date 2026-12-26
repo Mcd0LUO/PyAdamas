@@ -1,10 +1,10 @@
-# R89：R88 禁回退自编与独立覆盖
+#旧版：R88 禁回退自编与独立覆盖
 
 基线：[R88 原生开发](190-r88-native.md)。开发入口 `build/selfhost-switch/current` 仍指向已验收的 R88；`PYADAMAS_NO_FALLBACK=1`。用该入口的原生编译器直接 `build -O0` 编译本轮 L5 拼合源码。未用 C++ 代编失败用例，也未替换默认入口。参考编译器仅用于检查、对照和自举闸门。
 
 ## 独立执行实测
 
-| 档位 | R88 | R89 原生 | 无 stage0 包装器 | 新增 / 丢失 | 仍拒编 |
+| 档位 | R88 |旧版原生 | 无 stage0 包装器 | 新增 / 丢失 | 仍拒编 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `-O0` | 693 | 732 | 732 | 39 / 0 | 59 |
 | `-O2` | 693 | 732 | 732 | 39 / 0 | 59 |
@@ -31,7 +31,7 @@
 ## 验收与复现
 
 - R88 开发种子 SHA-256：`7755f2dd8caa5918c415dd0722b072ebcb4eac0bedbce47c6909d76dd7d70c10`。
-- R89 原生候选 SHA-256：`0e77b83ec1ddf6ebb4eb81ad31bbdd3ed9e3ff51933e8ab755aeae4b6fd9810a`。
+-旧版原生候选 SHA-256：`0e77b83ec1ddf6ebb4eb81ad31bbdd3ed9e3ff51933e8ab755aeae4b6fd9810a`。
 - 6 组拆分逆拼与顺序契约通过，分片不超过 1200 行；移动边界前后拼合 AST 一致。
 - 对 39 个新增项逐一以 `-O0`、`-O2` 生成 ASan 程序并执行，78/78 通过，`detect_leaks=0`。日志样本初次只比较 stdout，补齐 stderr 后复验；不是全量 ASan 或泄漏检查。
 - 唯一一次合并闸门执行 `CHECKALL_FIXEDPOINT_FRESH=1 bash tools/checkall.sh --merge --base 99d86d86 --no-build --jobs 14`。套件 251 项、差分 181 项、AST 786/786、类型检查一致 917/924（通过 85% 阈值）、canonical 572/572（运行抽样 115）、e2e、I/O 和 P0 均通过。`perf` 指令计数不可用，AVX-512 指标跳过。
@@ -45,7 +45,7 @@
 ```bash
 source build/selfhost-switch/env
 test "$PYADAMAS_NO_FALLBACK" = 1
-d=build/r89-repro
+d=build/legacy-repro
 mkdir -p "$d/amal"
 PYADAMAS_TRAIN_SPLICE_CACHE="$PWD/$d/cache" python3 tools/selfhost_splice.py gen --l5-only --work "$d"
 pyadamas-selfhost build -O0 -o "$d/seed" "$d/amal/L5_full.py"
@@ -55,6 +55,6 @@ done
 PYADAMAS_SELFHOST_BIN="$PWD/$d/seed" bash tools/bootstrap_fixedpoint2.sh --stage0 build/lead/pyadamas --rt-o build/lead/rt.o --fixedpoint --standalone --no-cache --json "$d/fixedpoint.json"
 ```
 
-本地证据：`build/r89-native/candidate-final/` 中的 `coverage.json`、`out0.json`、`out2.json` 和 `fixedpoint.json`。`build/r89-native/` 中保留 `gate.log`、`recheck-size.log`、`asFinal.log`。
+本地证据：`build/legacy-native/candidate-final/` 中的 `coverage.json`、`out0.json`、`out2.json` 和 `fixedpoint.json`。`build/legacy-native/` 中保留 `gate.log`、`recheck-size.log`、`asFinal.log`。
 
-补丁基线：`r89.patch` 对应 R88 验收树 `2ea6b0bd36f15f5b035ecc23690b30e90c08a436`，`r81-r89.patch` 对应提交 `99d86d86434a426bb09e30c7d158077eec506246`。只在对应干净基线上选择一个补丁，先 `git apply --check` 再 `git apply`；不要将两份依次应用。
+补丁基线：`legacy.patch` 对应 R88 验收树 `2ea6b0bd36f15f5b035ecc23690b30e90c08a436`，`r81-legacy.patch` 对应提交 `99d86d86434a426bb09e30c7d158077eec506246`。只在对应干净基线上选择一个补丁，先 `git apply --check` 再 `git apply`；不要将两份依次应用。

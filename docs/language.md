@@ -78,7 +78,7 @@ PyAdamas 借 Python 的语法外壳，但**不是 CPython 的实现**：语义�
   记录：0.953.0 起动态域 `None` 使用进程唯一不可变 `JSONNULL` 单例盒、`True`/`False`
   使用 `JSONBOOL` 单例盒，整数（含 `0`/`1`）保持裸机器字，静态↔动态边界由 lowering 装箱/解盒；
   `int | None` 自 compiler-issues #20 起也用 `pa_dyn_none()` 单例盒表示 `None`、裸 `i64` 表示整数
-  （正常构建；`--mode=canonical` 保留 R89 旧 `0` 空值形状）；`Optional[bool]`/`Optional[float]` 仍保留
+  （正常构建；`--mode=canonical` 保留旧版`0` 空值形状）；`Optional[bool]`/`Optional[float]` 仍保留
   哨兵边界，16 字节方案与容器槽/跨模块 ABI 未迁移。
 - 局部变量和模块变量**可选标注**。
 - 标注是**约束**：`x: int = "s"` 直接报错；`x: int = 1` 之后再 `x = "s"` 也报错（有标注的变量类型固定，这是后端按槽选 i64/f64 的前提）。

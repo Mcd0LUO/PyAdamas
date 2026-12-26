@@ -2,7 +2,7 @@
 # lower_infer2.py：依据使用点推断容器元素类型，并校验推断结果。
 # 顺序契约：lower_infer.py → lower_infer2.py → lower_for_cls.py（各 harness 用显式
 # 文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

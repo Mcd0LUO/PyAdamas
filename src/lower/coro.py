@@ -3,7 +3,7 @@
 # 与元素类型推断（stage0 compile_suspendable_function frame_kind=2 的 lower 侧入口：
 # 返回 asyncgen[Y]，Y = body 里各 yield 值静态类型的 join；注解已是 asyncgen[T] 时直接用 T）。
 # 顺序契约：lower_for_cls.py → lower_coro.py → lower_with.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

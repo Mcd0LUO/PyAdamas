@@ -2,7 +2,7 @@
 # 本文件：lower_borrow.py —— selfhost/lower 组新增尾段（M2：borrow.cpp 移植）。
 # 顺序契约：lower_set.py → lower_borrow.py（组尾段；被 lower_mod2 的 -O2 后置精化调用，
 # 运行期解析函数名即可，无模块级依赖）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 只读借用：调用方持有的列表或元组形参在整个调用期间保持存活。
 # 若根槽不被改写、不取址，元素只读且不逃逸，元素槽无需额外持有引用。

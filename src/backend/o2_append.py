@@ -4,7 +4,7 @@
 # gen_append_inline 的 ListAppend 部分）。
 # 顺序契约：asm_o2_idx.py → asm_o2_append.py → asm_emit_alu.py（只依赖 asm_sort/asm_analysis
 # 的发射原语与 asm_emit_alu 的 imm_parse；被 asm_func.py 的 gen_inst 在 call.rt 处分派）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 # Publish one proven borrowed formal plus scalar context. A second heap

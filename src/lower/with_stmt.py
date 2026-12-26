@@ -2,7 +2,7 @@
 # 本文件：lower_with.py —— With 语句降级（__enter__/__exit__ 正常路径 + setjmp
 # 异常路径；文件对象走 pa_file_close；早退（return/break/continue）走 handler_discard）。
 # 顺序契约：lower_coro.py → lower_with.py → lower_exc.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,

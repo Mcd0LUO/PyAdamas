@@ -3,7 +3,7 @@
 #   模块顶层函数名/返回类型、__name__ 值、入口/模块 exit 清理分派、模块顶层判定。
 # 顺序契约：lower_mod2.py → lower_async.py → ... → lower_modmode.py（lower 组尾；
 #   各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 模块编译链（docs/arch/171-r73-selfhost-modules.md）：被导入模块用与入口同一套 lower，
 # 入口与导入模块的差异：

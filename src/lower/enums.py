@@ -2,7 +2,7 @@
 # 本文件：lower_enum.py ——新增段：enum/IntEnum 枚举语义（成员对象 + 按值反查 +
 # len/迭代 + str/repr）。
 # 顺序契约：lower_methodargs.py → lower_inherit.py → lower_enum.py → lower_expr.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # （enum）：复刻 stage0 的编译期类语义（cpp-final:src/typecheck/enum.cpp +
 # cpp-final:src/lower/class_lower.cpp 的 enum 分支）：

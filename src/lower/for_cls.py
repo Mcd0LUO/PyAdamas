@@ -7,7 +7,7 @@
 #   * 类实例下标 → __getitem__ vcall（stage0 dunder_call）；
 #   * 纯 Python 模块接口里前向引用字符串注解（"TarFile"）的名字解析。
 # 顺序契约：lower_stmt.py → lower_raise.py → lower_stmt2.py → lower_for_cls.py → lower_with.py（禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

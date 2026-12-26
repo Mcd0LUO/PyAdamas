@@ -3,7 +3,7 @@
 #   operator.index/length_hint 特化降级、os.makedirs 手工实参装配、native 表成员的
 #   统一实参绑定（关键字实参名 + 缺省值 + coerce，复刻 stage0 Lowerer::bind_args 两遍序））。
 # 顺序契约：lower_native.py → lower_native2.py → lower_pymod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── T-COV B04：native 成员表余项（operator/os 专路径 + 通用实参绑定）──────
 # stage0 对照：cpp-final:src/lower/module/import_stdlib.cpp（operator.index/length_hint/setitem/

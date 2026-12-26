@@ -6,7 +6,7 @@
 # 逐指令 live-after 掩码（含「别名 load 的 use 点也算一次读」修正）。
 # 门控：仅 ASM_OPT2（--opt-level=2）路径调用；-O0 路径零调用（fp_slots 恒空）。
 # 顺序契约：asm_o2_pin.py → asm_o2_fpslot.py → asm_emit_alu.py（analyze_func / emit_block 运行时调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

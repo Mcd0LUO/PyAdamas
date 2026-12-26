@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_closure.py ——新增段（T-COV-2：嵌套函数/闭包子集）。
 # 顺序契约：lower_gen2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 声明阶段记录嵌套函数的自由名；待外层局部类型收敛后再分配 cell。
 # 闭包按名字字典序存放 cell 引用，环境槽在函数入口接收，位置与调用方一致。

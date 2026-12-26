@@ -3,7 +3,7 @@
 # 注解解码表/ann_* 助手 + container_elem_ty/sup_ty 类型面；<=1200 行硬限，纯文本切片）。
 # 顺序契约：lower_base.py → lower_ir.py → lower_ir_a.py → lower_import.py（各 harness
 # 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── b02ann：注解解析面扩展（stage0 `ir -O0` 类型文本口径，实测）──────
 # 只做「形状解码 + 名字解析」；类型是否被下游建模仍由 sup_ty/各类白名单决定：

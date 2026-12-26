@@ -72,7 +72,7 @@ python3 tools/compare_compilers.py --cpu 26 --rounds 16 --json build/results.jso
 - 每轮按优化档分别累计编译墙钟时间，取单个编译进程 `wait4` 峰值 RSS 的最大值。输出中位数及逐轮相对基线的变化中位数；JSON 保存编译器哈希、轮号、每个样本的耗时、RSS 与汇编哈希。不要从跨批绝对值直接推断单条规则的效果。
 
 
-**以下为原 C++ 时代的工具记录。** 旧功能选项、性能数值及 T0–T5 分类不是原生入口的承诺；需要复现实验时请在 `cpp-final` 或 `selfhost-r89` 的独立工作树使用对应工具。详见 [正式交接记录](../docs/arch/193-native-handoff.md)。
+**以下为原 C++ 时代的工具记录。** 旧功能选项、性能数值及 T0–T5 分类不是原生入口的承诺；需要复现实验时请在 `cpp-final` 或 `selfhost-legacy` 的独立工作树使用对应工具。详见 [正式交接记录](../docs/arch/193-native-handoff.md)。
 
 ## checkall.sh —— 一键闸门（R39：--merge 分层；--quick / --full 保留）
 
@@ -223,7 +223,7 @@ PYADAMAS_RT_ASAN_O="$PWD/build/lead/rt_asan.o" python3 tools/selfhost_cli_e2e.py
 `--all` 允许非必测例明确拒编（`reject` / `module_reject`）；汇编或链接失败、错值、运行错误、超时、
 参考失败或必测例失败均返回非零。用 `--opt 0` 测另一档，用 `--require-all` 要求每例独立通过。
 默认交付看 `selfhost_pass`、`fallback_reasons`，不要把含回退的 `pass` 当作独立覆盖率。
-详见 [R89 原生全覆盖](../docs/arch/192-r89-full-native.md)、[R89 原生覆盖与固定点](../docs/arch/191-r89-native.md)、[R88 禁回退原生开发](../docs/arch/190-r88-native.md)、[R87 类作用域与原生绑定](../docs/arch/189-r87-refactor.md)、[R86 三组独立覆盖](../docs/arch/188-r86-batch.md)、[R85 自举构建与行为验收](../docs/arch/187-r85-behavior.md)、[R84 完整入口与优化档](../docs/arch/186-r84-closure-entry.md)、[R83 默认多模块链接](../docs/arch/185-r83-checked-modules.md)、[R82 绑定方法与标准库](../docs/arch/184-r82-bound-methods.md)、[R81 自举开发与异步迭代](../docs/arch/183-r81-async-iteration.md)、[R80 异步与动态类型](../docs/arch/182-r80-async.md)、[R79 虚拟线程与模式匹配](../docs/arch/181-r79-threads.md)、[R78 工厂与标准库](../docs/arch/180-r78-factories.md)、[R77 C 绑定](../docs/arch/179-r77-cimport.md)、[R76 模块链](../docs/arch/178-r76-module-link.md) 和 [R75 基线](../docs/arch/177-r75-standalone.md)。
+详见 [旧版原生全覆盖](../docs/arch/192-full-native.md)、[旧版原生覆盖与固定点](../docs/arch/191-native-coverage.md)、[R88 禁回退原生开发](../docs/arch/190-r88-native.md)、[R87 类作用域与原生绑定](../docs/arch/189-r87-refactor.md)、[R86 三组独立覆盖](../docs/arch/188-r86-batch.md)、[R85 自举构建与行为验收](../docs/arch/187-r85-behavior.md)、[R84 完整入口与优化档](../docs/arch/186-r84-closure-entry.md)、[R83 默认多模块链接](../docs/arch/185-r83-checked-modules.md)、[R82 绑定方法与标准库](../docs/arch/184-r82-bound-methods.md)、[R81 自举开发与异步迭代](../docs/arch/183-r81-async-iteration.md)、[R80 异步与动态类型](../docs/arch/182-r80-async.md)、[R79 虚拟线程与模式匹配](../docs/arch/181-r79-threads.md)、[R78 工厂与标准库](../docs/arch/180-r78-factories.md)、[R77 C 绑定](../docs/arch/179-r77-cimport.md)、[R76 模块链](../docs/arch/178-r76-module-link.md) 和 [R75 基线](../docs/arch/177-r75-standalone.md)。
 
 失败诊断：打印「哪一步失败」（[1/8] L5 拼合 / [2/8] stage1 构建 / [4/8] stage1 自编译被拒 /
 [6/8] stage2 自编译 / [7/8] fixed point / [9/9] 行为等价），P1!=P2 时给出 **首差行 + section/函数 +

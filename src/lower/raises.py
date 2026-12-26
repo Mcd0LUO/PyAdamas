@@ -2,7 +2,7 @@
 # 本文件：lower_raise.py —— setjmp1 新增段：lower_stmt.py 尾段按原行序切出（for-dict 降级 +
 # G15 异常处理/raise 降级 → 单文件 <=1200 行硬限）；逻辑不变，纯文本切片。
 # 顺序契约：lower_stmt.py → lower_raise.py → lower_stmt2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def iter_m_param_ty(imports_ctx: PyImportContext, ity: str, name: str, pos: int) -> str:

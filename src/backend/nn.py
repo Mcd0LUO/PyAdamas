@@ -2,7 +2,7 @@
 # 本文件：asm_nn.py —— M4 新增段（-O2 vreg_nonneg 进程内交接：lower 期位 +
 # inline 拷贝 + asm 侧消费；div-const 判据与 stage0 一致）。
 # 顺序契约：asm_o2.py → asm_nn.py → asm_o2_ra.py；基础非负位来自本函数的 FrameFacts。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── M4：vreg_nonneg（非负打标）进程内交接 ───────────────────────────────
 # stage0 的 IRFunction::vreg_nonneg 由 lower 期 nonneg_of 决定（const.int>=0 / len /

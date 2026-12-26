@@ -3,7 +3,7 @@
 # CompletedProcess 属性面）的降级表与手工实参装配（stage0 cpp-final:src/lower/module/import_native.cpp
 #   的 lower_subprocess_run 口径）。
 # 顺序契约：lower_fixed.py → lower_subprocess.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── T-COV：subprocess.run 高频子集 ─────────────────────────────────────
 # lower_subprocess_run（argv 归一化 +

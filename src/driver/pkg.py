@@ -3,7 +3,7 @@
 # 顺序契约：pc_base.py → pc_irfast.py → pc_cli.py → pc_mod.py → pc_pkg.py → pc_pkg_io.py → pc_pkg_store.py → pc_lto.py → pc_win.py → pc_native.py → pa_compiler.py → pc_tail.py
 # （函数体对 cli_* / CLI_MOD_TABLE 的调用在运行时解析；本段不得插在 pc_cli 之前或 pc_mod 之前。
 #  各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 #
 # P0 包管理：

@@ -4,7 +4,7 @@
 # 顺序契约：lower_pymodcls.py → lower_natcls.py → lower_expr.py（各 harness 用显式文件列表按序 cat，
 # 禁止 glob 排序）；本段只用 lower_ir/lower_base/lower_native 的发射原语与 mod_* 表，被
 # lower_expr/lower_expr2/lower_op/lower_call/lower_print/lower_base(调用期)/asm_analysis 调用。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── T-COV：原生模块类（B04 余项：datetime/pathlib/re/collections.deque）──────────
 # 背景：网关（lower_native.py）只建模 native 模块的**标量函数/常量**；模块类机器

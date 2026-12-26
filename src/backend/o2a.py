@@ -2,7 +2,7 @@
 # 本文件：asm_o2a.py —— asm_analysis.py 之后的 M4 新增段（-O2 发射形态基础：
 # 开关/入口别名/落点省跳助手）。
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def is_heap_truth_ty(t: str) -> bool:

@@ -4,7 +4,7 @@
 # gen_index_store 的 opt>=1 分支、cpp-final:src/backend/inline_containers.cpp gen_str_index_inline）。
 # 顺序契约：asm_o2.py → asm_o2_idx.py → asm_emit_alu.py（只依赖 asm_parse_meta /
 # asm_sort / asm_analysis 的发射原语；被 asm_func.py 的 gen_inst 分派调用）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 # A private string vector may lend one descriptor until its next access.

@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_mod2.py ——模块注解/全局推断/IR dump/入口（从原 lower_mod.py 按行序切出第二段）。
 # 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 def find_module_ann(stmts: list[Node], name: str) -> Node:
     i: int = 0
@@ -972,7 +972,7 @@ def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
     gadd(m, "__file__", IR_STR)
     # Entry scripts have __package__ == __spec__ == None.  Imported modules
     # always have a string package coordinate (empty for top-level modules).
-    # canonical 序列化锁定 R89 全局表，不注入这两个元数据全局。
+    # canonical 序列化锁定旧版全局表，不注入这两个元数据全局。
     if policy.module_metadata:
         package_ty: str = "str | None" if identity.entry == 1 else IR_STR
         gadd(m, "__package__", package_ty)

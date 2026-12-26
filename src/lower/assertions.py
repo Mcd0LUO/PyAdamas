@@ -3,7 +3,7 @@
 # cpp-final:src/lower/exc.cpp 的 Lowerer::lower_assert 逐指令复刻；测试表达式判真后分
 # assert.ok/assert.fail 两块，fail 块发 AssertionError + msg 的 pa_raise）。
 # 顺序契约：lower_raise.py → lower_assert.py → lower_stmt2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 def narrow_optional_cmp(m: IrMod, env: Env, cond: Node) -> list[str]:
     # B02：`x is None` / `x is not None` 对 Optional[T] 变量的流敏感窄化

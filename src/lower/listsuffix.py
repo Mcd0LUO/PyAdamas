@@ -4,7 +4,7 @@
 # 顺序契约：lower_borrow.py → lower_listsuffix.py → lower_io.py（被 lower_mod2 的
 # -O2 finalize 段调用，位置 = stage0 finalize_borrow_slots：str_iadd_refine 之后、
 # borrow_readonly_slots 之前；运行期解析函数名即可，无模块级依赖）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # lower_listsuffix.py — M2：stage0 cpp-final:src/lower/list_suffix.cpp 的 -O2 后置精化移植
 #

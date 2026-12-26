@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_set.py —— cov-set：set/frozenset 容器面 + dict 方法余项（新增段）。
 # 顺序契约：lower_builtin2.py → lower_set.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 # 集合元素类型、方法、运算和比较。
 def keyed_elem_ty(scope_ctx: PyImportContext, ty: str) -> str:

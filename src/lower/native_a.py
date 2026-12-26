@@ -2,7 +2,7 @@
 # 本文件：lower_native_a.py ——从 lower_native.py 尾段切出（原行 1191-1204：
 # deque/range 长度与 rng-首参成员余项；纯文本切片，<=1200 行硬限）。
 # 顺序契约：lower_native.py → lower_native_a.py → lower_native2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 def dq_retain(m: IrMod, f: IrFn, v: int) -> None:
     # stage0 retain_elem(v, ko)：静态堆类型 rc_inc；unknown 走 rc_inc_unknown。

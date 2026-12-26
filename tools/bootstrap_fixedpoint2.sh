@@ -427,7 +427,6 @@ fixedpoint_fingerprint() {
       [ ! -f "$f" ] || sha_of "$f"
     done
     sha_of "$ROOT/bootstrap/seed.lock"
-    sha_of "$ROOT/bootstrap/r89.lock"
     sha_of "$ROOT/bootstrap/build.py"
     echo "standalone=$STANDALONE:$STANDALONE_FP"
     echo "stage0_sha=$(sha_of "$STAGE0")"

@@ -2,7 +2,7 @@
 # 本文件：lower_pymodimp.py —— B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽、
 #   *args 变长模块函数支持：接口签名/调用点打包；从 lower_pymod.py 尾段切出保每段 <=1200 行）。
 # 顺序契约：lower_pymod.py → lower_pymodimp.py → lower_pymodcls.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 

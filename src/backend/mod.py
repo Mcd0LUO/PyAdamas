@@ -2,7 +2,7 @@
 # 本文件：asm_mod.py ——模块模式发射段（多模块编译链：模块 .s 的 init/ready/
 #   符号导出；入口 main 包装器从 asm.py 尾段原样移入）。
 # 顺序契约：asm_func.py → asm.py → asm_mod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译（见 git show selfhost-r89:selfhost/README.md §1）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由仓库种子/上一代编译器编译。
 # ── R43-SPLIT-HEADER 结束 ──
 
 def emit_module_head(st: EmitState, m: Module) -> None:
