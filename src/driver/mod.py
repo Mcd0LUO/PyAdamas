@@ -509,6 +509,9 @@ def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: B
         os.rename(to, op)
     except OSError:
         return (to, sp, 0)
+    # 锁内先落空 deps 占位，避免并发构建在 cli_mod_deps_publish 写真实依赖前
+    # 因 deps 缺失把刚发布的同一模块重复编译；后续会覆盖为真实依赖清单。
+    cli_mod_deps_write(sp, [])
     return (op, sp, 0)
 
 
