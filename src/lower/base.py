@@ -1107,7 +1107,7 @@ def gen_dict_unpack(m: IrMod, f: IrFn, env: Env, d: int, ty: str, uvn: Node) -> 
     vt: str = m.semantic.types.dict_value(ty)
     if sv in ("unknown", "object", "") and vt not in ("unknown", "object", "") and \
             sk in (kt, "unknown", "object", ""):
-        if dyn_target_needs_desc(m, kt) or dyn_target_needs_desc(m, vt):
+        if not m.policy.canonical_serialization and (dyn_target_needs_desc(m, kt) or dyn_target_needs_desc(m, vt)):
             nd: str = dyn_desc_of(m, ty)
             if nd != "" and nd != "?":
                 uv0: int = gen_expr(m, f, env, uvn)
@@ -1142,6 +1142,8 @@ def dyn_elem_check_code(m: IrMod, src_elem: str, dst_elem: str) -> list[int]:
         if c > 0:
             return [6, c]
         return [0, 0]
+    if m.policy.canonical_serialization and (dst_elem == IR_FLOAT or dst_elem == IR_BOOL or dst_elem == "big"):
+        return [7, 0]
     if dst_elem == IR_FLOAT:
         return [7, 3]
     if dst_elem == IR_BOOL:
@@ -1162,7 +1164,8 @@ def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
         return
     if dst.startswith("dict[") and len(dst) > 6:
         dp: list[str] = ty_split_top(dst[5:len(dst) - 1])
-        if len(dp) >= 2 and src != dst and (dyn_target_needs_desc(m, dp[0]) or dyn_target_needs_desc(m, dp[1])):
+        if not m.policy.canonical_serialization and len(dp) >= 2 and src != dst and \
+                (dyn_target_needs_desc(m, dp[0]) or dyn_target_needs_desc(m, dp[1])):
             if dyn_emit_nested_check(m, f, v, dst):
                 return
         if not src.startswith("dict["):
@@ -1180,7 +1183,7 @@ def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
     if not dst.startswith("list[") or len(dst) <= 6:
         return
     et: str = dst[5:len(dst) - 1]
-    if src != dst and dyn_target_needs_desc(m, et):
+    if not m.policy.canonical_serialization and src != dst and dyn_target_needs_desc(m, et):
         if dyn_emit_nested_check(m, f, v, dst):
             return
     if src != "list[unknown]":

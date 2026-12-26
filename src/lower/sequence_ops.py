@@ -500,6 +500,8 @@ def dict_mark_bits(m: IrMod, ty: str) -> int:
     return bits
 
 def mark_dict_typed(m: IrMod, f: IrFn, d: int, ty: str) -> None:
+    if m.policy.canonical_serialization:
+        return
     bits: int = dict_mark_bits(m, ty)
     if bits != 0:
         e_call_rt_void(m, f, "pa_dict_mark_flags", [d, e_const_int(m, f, bits)])
