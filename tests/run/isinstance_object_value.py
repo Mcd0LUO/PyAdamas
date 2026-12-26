@@ -1,4 +1,4 @@
-# isinstance 对 object/unknown 值必须查运行期类型标签（P0-4，docs/arch/165 §4.4）。
+# isinstance 对 object/unknown 值必须查运行期类型标签（P0-4，historical design notes §4.4）。
 #
 # 历史形态：`o: object = 1; print(isinstance(o, int))` 在自举前端恒 False
 # （契约口径把类型标签关掉，生产默认按源码出现 isinstance 按需开）。

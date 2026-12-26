@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/bootstrap_fixedpoint.sh - bootstrap fixed-point probe: reference -> stage1 -> stage2
 #
-# Contract (docs/arch/75-r31-fixedpoint.md):
+# Contract (historical design notes):
 #   reference compiler = native binary, the only builder
 #   stage1 = reference builds the compiler source -> stage1 compiler binary produced here
 #   stage2 = stage1 builds the compiler source -> not reachable yet; this script records what is missing
@@ -134,7 +134,7 @@ meta() { echo "$1$TAB$2" >> "$RES/meta.tsv"; }
 STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 meta started_at "$STARTED_AT"
 meta tool "tools/bootstrap_fixedpoint.sh"
-meta docs "docs/arch/75-r31-fixedpoint.md"
+meta docs "docs/design/architecture.md"
 meta stage0_path "$STAGE0"
 meta stage0_sha256 "$(sha_of "$STAGE0")"
 meta stage0_version "$("$STAGE0" --help 2>&1 | head -1)"
@@ -924,7 +924,7 @@ doc = {
     "schema": 1,
     "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "tool": "tools/bootstrap_fixedpoint.sh",
-    "docs": "docs/arch/75-r31-fixedpoint.md",
+    "docs": "docs/design/architecture.md",
     "env": env,
     "stages": {
         "s1_build": dict(build, **num_kv(build, [
@@ -997,7 +997,7 @@ else
 fi
 say "  [4] s2_selfapply : self:native rc=$SELF_NATIVE_RC (asm ${SELF_NATIVE_BYTES}B); modules $mod_rej/$mod_total rejected; stage2_reached=$S2_REACHED"
 say "  json            : $JSON_PATH"
-say "  docs            : docs/arch/75-r31-fixedpoint.md"
+say "  docs            : historical design notes"
 if [ "$FAILS" != "0" ]; then
   say "RESULT: FAIL ($FAILS failure points)"
   exit 1

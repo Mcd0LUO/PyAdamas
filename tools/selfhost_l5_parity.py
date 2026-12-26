@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/selfhost_l5_parity.py -- cross-implementation parity report for the compiler source (L5) + compile-throughput A/B.
 
-Parity (docs/arch/124 campaign plan; discovery in docs/arch/122 section 4 B3):
+Parity (historical design notes campaign plan; discovery in historical design notes section 4 B3):
   ref = reference compiler emitting ir/asm -O0 for L5 (fixed STAGE0_CONTRACT_ENV,
         same -O0 contract behavior as pa canonical, see tools/selfhost_splice.py)
   pa  = pa_bin (self-hosted compiler built by reference -O2) emitting canonical for L5
@@ -687,7 +687,7 @@ def print_report(doc, paths):
         say("  " + k.ljust(28) + ("PASS" if v else "FAIL"))
     say("")
     say("verdict: " + ("PARITY PASS" if all(gates.values()) else "PARITY NOT ESTABLISHED")
-        + "（G8 是 M4 门；M3 主判据见 docs/arch/122 §3.2）")
+        + "（G8 是 M4 门；M3 主判据见 historical design notes §3.2）")
 
 
 def gate_table(doc):

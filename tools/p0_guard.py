@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/p0_guard.py -- regression guard for 17 P0 correctness blind spots
 
-Background: docs/arch/165-r72-fallback-matrix.md section 4 (17 P0 cases: pa accepts and runs, but
+Background: historical design notes section 4 (17 P0 cases: pa accepts and runs, but
 stdout+rc differs from the reference compiler) + section 5 (5 more pa -O2 cases). These 17/20 cases
 fall on the "self-hosted accept and run" path, where **automatic fallback by definition does not
 trigger** -- so a separate behavioral diff is required to pin the "known wrong-value list of direct

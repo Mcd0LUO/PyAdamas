@@ -3,7 +3,7 @@
 #
 # Scope: a thin wrapper for orchestration, evidence retention, and result files. It does not modify
 # tools/checkall.sh and does not install any scheduled task (cron/systemd examples in
-# docs/arch/154-r66-nightly-draft.md; enabling requires human approval).
+# historical design notes; enabling requires human approval).
 #
 # By default it runs the native dual-chain release verification once; logs, result JSON, and failure
 # evidence go under build/nightly/. flock ensures only one run per checkout at a time.
@@ -30,7 +30,7 @@
 #   NIGHTLY_PUSH_CMD       command run by --push (default empty = no push; see docs for examples)
 #   PYADAMAS_BUILD_DIR     shared build dir for compiler and tests (default build/native)
 #
-# Details/criteria/failure handling/scheduler setup: docs/arch/154-r66-nightly-draft.md
+# Details/criteria/failure handling/scheduler setup: historical design notes
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || {
@@ -112,7 +112,7 @@ usage() {
         75=锁被占用（定时任务可当 skip，不算失败）。
 产物:   build/nightly/run-<时间戳>/gate.log、result.json、failure/（失败时）、
         build/nightly/latest -> 最近一次 run。
-文档:   docs/arch/154-r66-nightly-draft.md（判据、失败处理、cron/systemd 示例）
+文档:   historical design notes（判据、失败处理、cron/systemd 示例）
 EOF
 }
 

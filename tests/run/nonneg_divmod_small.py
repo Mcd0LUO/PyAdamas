@@ -1,5 +1,5 @@
 # 非负被除数的常量除法/取模（无符号魔数路径）语义钉子（-O2 档 P0 新增：
-# 190_nonneg_divmod 同族，docs/arch/165 §5 的 "prop 51 → -13"）。
+# 190_nonneg_divmod 同族，historical design notes §5 的 "prop 51 → -13"）。
 #
 # 覆盖：range 计数器（可证非负）的 %3/%7/8、//3/7/8 累加；and/shr/mod
 # 组合传播（prop）；负 start 走有符号路径；负除数；变量除数；INT64_MAX

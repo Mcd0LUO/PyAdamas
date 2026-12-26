@@ -1,5 +1,5 @@
 # float/int 方法语义（-O2 档 P0 新增：float_hex_isinteger_tobytes 同族，
-# docs/arch/165 §5）。
+# historical design notes §5）。
 #
 # 历史形态：pa -O2 档 int.to_bytes 判等折反（True→False）。覆盖
 # float.is_integer（含 int 接收者 / 非整值）、float.hex 的精确格式与 -0.0、

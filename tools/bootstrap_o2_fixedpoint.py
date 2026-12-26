@@ -2,7 +2,7 @@
 """tools/bootstrap_o2_fixedpoint.py -- -O2 fixed-point harness (production entry)
 
 Background: the pa -O2 pipeline vs reference-compiler -O2 reached 85.7% on the canonical
-corpus; this harness was built for the -O2 fixed-point (docs/arch/133-r60-m3-draft.md).
+corpus; this harness was built for the -O2 fixed-point (historical design notes).
 With the production L5 driver's -O2 entry (tools/selfhost_splice.py full driver parsing
 --opt-level=1|2 / --opt-report / --opt-strict), the full -O2 chain emits through the
 production entry directly (no harness text shim needed; the asm pa_dict_try_get issue was
@@ -24,7 +24,7 @@ Naming (P1b/P2b distinguished from bfp2's P1/P2):
   A1_safe / A2_safe / P2b_safe / P3b_safe         -- safe control chain (27 passes) same structure
   R2         reference compiler ir -O2 on the same L5 -- cross-implementation reference
 
-Criteria (G0-G11; method and measurements in docs/arch/137-r61-m3-driver.md):
+Criteria (G0-G11; method and measurements in historical design notes):
   G0  production CLI -O2 entry (P1b --opt-level=2 rc=0 with usable output; unknown
       args / not-ready levels fail closed)
   G1  production driver -O2 capability (L5 / L5_safe small case emits at -O2)
@@ -1070,7 +1070,7 @@ def run_phase(name, wp, st, args, stage0, rt_o):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="M3 -O2 fixed-point harness（R61 生产入口；详见 docs/arch/137-r61-m3-driver.md）")
+        description="M3 -O2 fixed-point harness（R61 生产入口；详见 historical design notes）")
     ap.add_argument("cmd", choices=("all",) + tuple(PHASES))
     ap.add_argument("--work", default=DEFAULT_WORK, help="工作目录（默认 " + DEFAULT_WORK + "）")
     ap.add_argument("--stage0", default="", help="stage0 编译器（默认 build/lead/pyadamas）")

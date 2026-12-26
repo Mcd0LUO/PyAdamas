@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """decode_eh_lsda.py -- decode .eh_frame and LSDA byte-by-byte from an ELF64 relocatable object.
 
-Purpose: reconnaissance for docs/zero-cost-exceptions.md (verify LSDA byte layout).
+Purpose: reconnaissance for docs/design/exceptions.md (verify LSDA byte layout).
 Standard library only: parses section / symtab / rela itself, no pyelftools.
 
 Input must be ET_REL (.o) because:

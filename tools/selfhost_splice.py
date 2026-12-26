@@ -21,7 +21,7 @@ Subcommands:
               diff for that layer's driver mode;
            d) emit JSON + markdown report (includes gap-list handoff).
 
-Design (see docs/arch/87-r37-splice.md):
+Design (see historical design notes):
   * Never modify selfhost/*.py: splice/rename/derived drivers are all generated under the work dir.
   * Deterministic renaming: assign top-level names in reverse splice order (dependents claim names
     first: desugar -> parser -> lexer); conflicting names are renamed via <name>_<tag> /
@@ -528,7 +528,7 @@ DRIVERS = collections.OrderedDict([
             "        if a == " + Q + "--emit-level=o0" + Q + ":",
             "            pass",
             "        elif a == " + Q + "--emit-level=o2" + Q + ":",
-            "            sys.stderr.write(" + Q + "pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + Q + " + chr(10))",
+            "            sys.stderr.write(" + Q + "pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see historical design notes §4 B1)" + Q + " + chr(10))",
             "            return 3",
             "        elif len(a) > 13 and a[0:13] == " + Q + "--emit-level=" + Q + ":",
             "            sys.stderr.write(" + Q + "unknown option: " + Q + " + a + chr(10))",
@@ -665,7 +665,7 @@ DRIVERS = collections.OrderedDict([
             "        elif args[i] == " + Q + "--emit-level=o0" + Q + ":",
             "            pass",
             "        elif args[i] == " + Q + "--emit-level=o2" + Q + ":",
-            "            sys.stderr.write(" + Q + "pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + Q + " + chr(10))",
+            "            sys.stderr.write(" + Q + "pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see historical design notes §4 B1)" + Q + " + chr(10))",
             "            return 3",
             "        else:",
             "            sys.stderr.write(" + Q + "unknown option: " + Q + " + args[i] + chr(10))",

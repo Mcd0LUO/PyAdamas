@@ -1,0 +1,154 @@
+# Development Guide
+
+The compiler source is a set of PyAdamas shards under `src/` built from a fixed
+seed; `CMakeLists.txt` enables only C for building the native compiler and
+runtime. The former C++ compiler and its tooling are no longer applicable to
+the current tree.
+
+## Environment
+
+| Dependency | Version / notes | Purpose |
+|---|---|---|
+| Python | 3.14+ (gate/unit tests rely on PEP 649 deferred annotations; pure build scripts run on 3.10+) | Source concatenation, build scripts, gate, and tools |
+| CMake + Ninja | CMake 3.28+ | Configure and build the native compiler and C runtime |
+| C11 compiler + binutils | gcc / clang / MinGW-w64 | Compile the runtime, assemble, and link generated programs |
+| Linux CI extras | libcurl, libopenblas, zlib and development headers | Runtime and standard-library components |
+
+A C++ compiler is no longer required. Windows dependencies and steps are in
+[bootstrap/README.md](../../bootstrap/README.md).
+
+## Build
+
+First checkout or after a seed change:
+
+```bash
+bash bootstrap/bootstrap.sh
+./build/native/pyadamas --version
+cmake --build build/native
+```
+
+- `bootstrap/bootstrap.sh` unpacks and verifies the seed, configures
+  `build/native`, and builds the native compiler. After changing `src/` or
+  `runtime/`, rebuild incrementally with `cmake --build build/native`. Never
+  concatenate compiler sources by filename; the order comes from
+  [tools/selfhost_manifest.py](../../tools/selfhost_manifest.py).
+- The default build directory is `build/native`; `PYADAMAS_BUILD_DIR` selects an
+  independent directory. `tools/checkall.sh` configures Release in its own
+  build directory; if you also use CMake presets (`dev` -> `build/native`,
+  `release` -> `build/native-release`), do not share a directory with a running
+  gate.
+- Seeds, caching, partitioned self-builds, parallelism, and Windows bootstrap
+  are in [bootstrap/README.md](../../bootstrap/README.md).
+
+## Tests and fast feedback
+
+Current acceptance entry points and tiers are in
+[testing.md](testing.md). The most common commands:
+
+```bash
+bash tools/checkall.sh --dev                 # build only
+bash tools/checkall.sh --micro               # small two-tier set
+bash tools/checkall.sh --case 01_basics.py   # name a tests/run case or one of 10 fixed named cases (by basename)
+bash tools/checkall.sh --merge               # pre-merge: one cold self-build + full two-tier corpus and oracle comparison
+bash tools/checkall.sh --release             # release: two independent three-generation cold fixed points
+ctest --test-dir build/native --no-tests=error --output-on-failure
+bash tests/check_size.sh
+python3 tools/check_docs_links.py            # relative Markdown link check (manual)
+```
+
+- CTest currently has 9 items on Linux and 7 on native Windows (4 runtime tests
+  + compiler smoke + `pyadamas_value_and_handoff` +
+  `pyadamas_register_liveness`).
+- The main behavior corpus is `tests/run/*.py` (929 files) plus 10 fixed named
+  cases, run by the gate at both O0 and O2. `tests/compiler/` fixtures
+  (`asm_cases`, `e2e_cases`, `e2e_neg_cases`, `io_cases`, `io_neg_cases`, etc.)
+  are checked by `bootstrap/check_cases.py` (oracle lane) against the seed and
+  CPython; 9 `standalone_cases` are included in the gate corpus.
+- Legacy scripts `tests/run_tests.sh` and `tools/difftest.sh` remain for manual
+  comparison only and are not part of the current gate/CI chain.
+- **ASan**: the gate does not include ASan. When changing `runtime/` RC/GC,
+  allocators, or memory layout, or investigating UAF/OOB bugs, enable ASan for
+  generated code: `build/native/pyadamas build --asan -O2 -o /tmp/t case.py`
+  (the selfhost frontend supports `-O0`/`-O2`/`-O3`, not `-O1`), then run with
+  `ASAN_OPTIONS=detect_leaks=0`. For the full suite use
+  `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`
+  (builds `rt_asan.o` on demand). Doc/script/type-checker-only changes do not
+  need full ASan.
+
+## Debugging
+
+The compiler CLI (`./build/native/pyadamas --help`):
+
+| Goal | Command |
+|---|---|
+| Compilability / diagnostics | `build/native/pyadamas check x.py` |
+| Compile and run | `build/native/pyadamas run -O0 x.py` (or `-O2`) |
+| Emit assembly | `build/native/pyadamas asm -O0 -o x.s x.py` |
+| Build an executable only | `build/native/pyadamas build -O2 -o x x.py` |
+| Dependency graph | `build/native/pyadamas deps --json x.py` |
+| Debug a generated program | `pyadamas build x.py -o x && gdb ./x` |
+| ASan for generated code | `build/native/pyadamas build --asan -O2 -o /tmp/prog x.py` |
+| Environment variables | environment section of `pyadamas --help` |
+
+Old `tokens` / `ast` / `types` / `ir` diagnostic commands are not part of the
+current CLI; inspect IR comments in `asm` output or use the existing
+tests/harnesses.
+
+Memory debugging switches (canary, guard pages, ASan) are described in
+[debugging.md](debugging.md).
+
+## Code style
+
+Follow the surrounding code; there is no formatter. Detailed conventions are in
+[src/README.md](../../src/README.md). Hard rules:
+
+- **Comments explain why**, not what; prefer referencing the current file or a
+  design document instead of recording commit history.
+- **Do not add `# R<number>:` round headers.** Design records by round number
+  are not kept in the tree; describe behavior directly.
+- **No dead code.** Keep error messages consistent and give a next step when a
+  capability is rejected; new predicates return `bool`, and do not turn indices,
+  tri-states, ownership, or ABI flags into booleans.
+- New `src/` shards must compile with both the repository seed and the current
+  compiler; name shards by responsibility, not meaningless `_a`/`2` suffixes.
+- The automatic rewrite tool
+  [modernize_compiler.py](../../tools/modernize_compiler.py) previews by default;
+  review the diff before writing. Rules and limits are in `src/README.md`.
+
+### Size check
+
+`bash tests/check_size.sh` verifies three things: the manifest covers all
+`src/**/*.py`, every shard is at most 1200 lines, and the split contract holds
+(shard headers, group order, syntax, and unique top-level declarations). Run it
+after changing or adding shards; link checks are separate
+(`python3 tools/check_docs_links.py`).
+
+## Extending the compiler
+
+Whether adding syntax, a type rule, an IR instruction, or a builtin, follow the
+selfhost source flow:
+
+1. **Locate the stage and shard**: `python3 tools/selfhost_manifest.py --list`
+   shows logical groups; `python3 tools/selfhost_manifest.py --group <group>`
+   shows the real files. Responsibilities: `frontend/` lexing/parsing/
+   desugaring, `typecheck/` type checking, `lower/` lowering, `ir/` IR model,
+   `opt/` optimization passes, `backend/` assembly emission, `driver/`
+   CLI/caching/linking; shared rules live in `shared/`.
+2. **Modify or add a shard**: keep the file at or under 1200 lines. Register new
+   shards in [tools/selfhost_manifest.py](../../tools/selfhost_manifest.py);
+   update [tools/compiler_layout.py](../../tools/compiler_layout.py) if a
+   logical-name-to-path mapping is needed. Never infer concatenation order from
+   directory listing or filenames.
+3. **Preserve seed compatibility**: `src/` sources must compile with both the
+   repository seed and the current compiler; use only syntax supported by the
+   current language subset.
+4. **Add tests**: behavior cases go into `tests/run/` (no numeric prefixes,
+   byte-comparable with CPython, included in both gate tiers);
+   `tests/compiler/` fixtures cover seed/oracle contracts; runtime C behavior or
+   rejection coverage goes into existing CTest targets or test scripts. Use
+   `bash tools/checkall.sh --case <filename>` for a single case, then
+   `bash tools/checkall.sh --merge` before merging.
+5. **Sync documentation**: update the matching `docs/` document when semantics,
+   IR, or runtime contracts change, then run `bash tests/check_size.sh` and
+   `python3 tools/check_docs_links.py`. Never write numbers that were not
+   actually measured.

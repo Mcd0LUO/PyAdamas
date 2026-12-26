@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/selfhost_switch_verify.py -- self-host switch artifact acceptance (canonical byte-for-byte + e2e/io + tests/run sample).
 
-Behavior/background: docs/arch/164-r72-selfhost-switch.md. Invoked by tools/selfhost_switch.sh --verify;
+Behavior/background: historical design notes Invoked by tools/selfhost_switch.sh --verify;
 reads only the artifacts dir (bin/pyadamas*, bin/rt.o, manifest.json) and repo corpus; writes result to --json.
 
 Three parts:
@@ -595,7 +595,7 @@ def main():
     report = {
         "schema": "pyadamas-selfhost-switch-verify/1",
         "tool": "tools/selfhost_switch_verify.py",
-        "docs": "docs/arch/164-r72-selfhost-switch.md",
+        "docs": "docs/design/architecture.md",
         "at": iso, "quick": args.quick, "jobs": jobs,
         "artifacts": {
             "dir": art_dir,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/selfhost_o2_contract_check.py -- pa -O2 emit-level CLI contract check.
 
-Background and criteria in docs/arch/126 (contract) and docs/arch/122 sec 4 B1 (blocker):
+Background and criteria in historical design notes (contract) and historical design notes sec 4 B1 (blocker):
   * --emit-level=o0 = explicit current behavior (-O0 emit), must match no-flag output byte-for-byte;
   * --emit-level=o2 = -O2 emit level (not yet reached): must fail closed (rc=3, stderr contains
     not ready, no .s produced), never silently ignored (the old L5 driver silently swallowed

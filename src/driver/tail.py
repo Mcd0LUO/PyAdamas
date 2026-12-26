@@ -50,7 +50,7 @@ def main() -> int:
         elif args[i] == "--emit-level=o0":
             pass
         elif args[i] == "--emit-level=o2":
-            sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + chr(10))
+            sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see historical design notes §4 B1)" + chr(10))
             return 3
         elif opt_cli_parse(args[i], opt):
             # --opt / --opt-level / --opt-report / --opt-strict parsing lives in opt_pipe.py.

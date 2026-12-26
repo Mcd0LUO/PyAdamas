@@ -1,7 +1,7 @@
 # unknown 域排序里的整数 0：宽松 vs 严格两档口径。
 #
 # 背景（旧文档（已移除） §10.8）：unknown 域里整数 0 与 None 是**同一个机器字**
-# （docs/compatibility.md 的「None 与 0 同一个表示」），运行期无法区分。于是排序的族判定
+# （docs/reference/compatibility.md 的「None 与 0 同一个表示」），运行期无法区分。于是排序的族判定
 # 需要一个编译期开关：
 #   - kind 3（宽松）：静态元素类型真推不出（含跨模块签名退化）→ 0 记数值族，
 #     否则 `list[int]` 退化成 `list[unknown]` 后含 0 就永远排不了；

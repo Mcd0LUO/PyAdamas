@@ -17,7 +17,7 @@ Read-only use of the reference compiler and repo sources; all artifacts go to --
 Usage: python3 tools/pa_o2_e2e.py {corpus|bench|all} [--stage0 PATH] [--work DIR]
 [--jobs N] [--json PATH] [--md PATH] [--keep] plus mode flags (--rounds 15, --no-callgrind,
 --hybrid, --pin-cpu auto, --prod-env-ref); exit 0 = measurement completed (FAIL details are
-in the report/JSON), 2 = environment/build error. Method and data: docs/arch/135-r60-pa-o2-e2e.md.
+in the report/JSON), 2 = environment/build error. Method and data: historical design notes
 """
 
 import argparse

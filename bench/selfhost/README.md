@@ -1,36 +1,31 @@
-# bench/selfhost —— 自举构建规模基准语料
+# bench/selfhost - self-host build-scale benchmark corpus
 
-回答「pa 编译器编译大程序要多久、拐点在哪」的语料与测量脚本，产物用于
-[docs/arch/69-selfhost-scale.md](../../docs/arch/69-selfhost-scale.md)。
+Corpus and measurement scripts answering "how long does the pa compiler take to compile large programs, and where is the inflection point"; the artifacts are used for compile-time and cold self-build accounting (P37 in [docs/design/roadmap.md](../../docs/design/roadmap.md)).
 
-## 文件
+## Files
 
-| 路径 | 内容 | 是否入库 |
+| Path | Contents | Checked in |
 |---|---|---|
-| `gen_scale.py` | 语料生成器（可复现；构造与命名规则见文件头注释） | 是 |
-| `run_scale.py` | 测量脚本：冷构建 3 rep 中位 + 峰值 RSS + 产物/输出一致性 | 是 |
-| `core_stdlib.py` | 真实语料基座：43 个 `stdlib/*.py` 模块合并成单模块（7546 行） | 是 |
-| `scale_10k.py` | 单模块 10k 行（1 份 core + filler + driver） | 是 |
-| `scale_{30,60,100}k.py` | 单模块 30/60/100k 行 | 否（生成，~6 MB） |
-| `axis_blocks_k*.py` | 单函数 K 个连续 if 分支（块数轴） | 否（生成，~0.3 MB） |
-| `axis_funcs_m*.py` | 单模块 M 个小函数（函数数轴） | 否（生成，~0.9 MB） |
-| `selfhost_sim/nmod35/` | 35 模块 / 98129 行 + 全 import 的 main（自举构建形状） | 否（生成，~3.4 MB） |
-| `results.json` / `results.md` | 最近一次实测原始数据 + 表格 | 是 |
+| `gen_scale.py` | Corpus generator (reproducible; construction and naming rules in the file header) | yes |
+| `run_scale.py` | Measurement script: median of 3 cold-build reps + peak RSS + artifact/output consistency | yes |
+| `core_stdlib.py` | Real corpus base: 43 `stdlib/*.py` modules merged into one module (7546 lines) | yes |
+| `scale_10k.py` | Single module with 10k lines (1 core + filler + driver) | yes |
+| `scale_{30,60,100}k.py` | Single module with 30/60/100k lines | no (generated, ~6 MB) |
+| `axis_blocks_k*.py` | One function with K sequential if branches (block axis) | no (generated, ~0.3 MB) |
+| `axis_funcs_m*.py` | Single module with M small functions (function axis) | no (generated, ~0.9 MB) |
+| `selfhost_sim/nmod35/` | 35 modules / 98129 lines + main importing all (self-host build shape) | no (generated, ~3.4 MB) |
+| `results.json` / `results.md` | Raw data and table of the latest measurement | yes |
 
-大文件不入库（仓库现有最大文件 <1 MB），一条命令即可重新生成（~20 s）：
+Large files are not checked in (the largest existing repo file is <1 MB); one command regenerates them (~20 s):
 
 ```bash
-python3 bench/selfhost/gen_scale.py all          # 生成全部语料
+python3 bench/selfhost/gen_scale.py all          # generate all corpora
 python3 bench/selfhost/run_scale.py \
-    --pyadamas build/lead/pyadamas --reps 3      # 生成 + 全量测量（~8 min）
+    --pyadamas build/native/pyadamas --reps 3    # generate + full measurement (~8 min)
 ```
 
-## 口径提醒
+## Methodology reminders
 
-- 测量必须绕开缓存：脚本每 rep 用全新 `PYADAMAS_CACHE_DIR` + `PYADAMAS_NO_PROGCACHE=1`
-  + `--rebuild`；直接手跑 `build` 会命中 progcache（~0.04 s，不是编译时间）。
-- 多模块构建默认已并行（`PYADAMAS_JOBS=min(8,核数)`）；串行口径显式
-  `PYADAMAS_JOBS=1`。
-- 真实 stdlib 语料作为「项目模块」不满足导出契约（少数 stdlib 模块本身依赖宽松
-  契约，如 weakref），selfhost_sim 测量时用 `PYADAMAS_STRICT_CONTRACT=0`；契约检查
-  是独立静态扫描，不影响本报告关心的编译吞吐。
+- Measurements must bypass caches: each rep uses a fresh `PYADAMAS_CACHE_DIR` + `PYADAMAS_NO_PROGCACHE=1` + `--rebuild`; running `build` manually hits progcache (~0.04 s, not compile time).
+- Multi-module builds are parallel by default (`PYADAMAS_JOBS=min(8,cores)`); for serial methodology explicitly set `PYADAMAS_JOBS=1`.
+- The real stdlib corpus as "project modules" does not satisfy the export contract (a few stdlib modules themselves rely on lenient contracts, e.g. weakref), so `selfhost_sim` measurements use `PYADAMAS_STRICT_CONTRACT=0`; contract checking is an independent static scan and does not affect the compile throughput this report cares about.

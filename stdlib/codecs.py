@@ -10,7 +10,7 @@ Differences from CPython:
 - No CodecInfo / register / lookup / open / IncrementalEncoder.
 - bytes only covers the representation shared with CPython bytes; non-ASCII code
   points follow the PA str <-> bytes conversion rules (see
-  docs/compatibility.md).
+  docs/reference/compatibility.md).
 - Runtime behavior for the errors values the encoder implements is whatever the
   underlying encode/decode does.
 """

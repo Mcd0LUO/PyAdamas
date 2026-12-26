@@ -1,4 +1,4 @@
-# `list(obj)` 支持用户类可迭代对象（0.952，docs/compatibility.md 0.490 缺口）。
+# `list(obj)` 支持用户类可迭代对象（0.952，docs/reference/compatibility.md 0.490 缺口）。
 #
 # `for x in obj` 早就支持（走 __iter__），但 list()/sorted() 这些构造函数只认内建
 # 容器。这里复用同一条迭代器构造：调 __iter__ 拿到生成器，逐元素收进新列表。

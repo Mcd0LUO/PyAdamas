@@ -19,7 +19,7 @@
 #              byte-identical to pure reference output. Writes fallback.json.
 #   summary  : reprint the summary from matrix.json/fallback.json only.
 #
-# Definitions (see docs/arch/165):
+# Definitions (see historical design notes):
 #  - pa accepts = seed `--mode=canonical` exits 0 and cc link succeeds (= production canonical chain);
 #  - reference accepts = reference `build -O2` exits 0;
 #  - per-case compile switches mirror run_test_extra_env in tests/run_tests.sh (reads first 8 header lines);

@@ -1169,7 +1169,7 @@ def emit_level_gate(args: list[str], start: int) -> int:
     i: int = start
     while i < len(args):
         if args[i] == "--emit-level=o2":
-            sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + chr(10))
+            sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see historical design notes §4 B1)" + chr(10))
             return 3
         elif args[i] != "--emit-level=o0":
             sys.stderr.write("unknown option: " + args[i] + chr(10))

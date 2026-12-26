@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""tools/ir_handoff_probe.py -- read-only feasibility measurement for IR memory handoff (data in docs/arch/156).
+"""tools/ir_handoff_probe.py -- read-only feasibility measurement for IR memory handoff (data in historical design notes).
 
-Method and conclusions: docs/arch/156-r67-ir-handoff.md. This script only measures:
+Method and conclusions: historical design notes This script only measures:
   * Does not modify any behavior code in src/ / runtime/ / selfhost/; instrumentation
     only touches L5 copies generated under --work by tools/selfhost_splice.py (same
     method as tools/pa_speed_profile.py; timing statements write only to stderr, and

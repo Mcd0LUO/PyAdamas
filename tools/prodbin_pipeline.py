@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/prodbin_pipeline.py -- production binary pipeline harness.
 
-Behavior and conclusions: see docs/arch/122-selfhost-o2-bootstrap-draft.md. This script is engineering measurement only:
+Behavior and conclusions: see historical design notes This script is engineering measurement only:
 it does not change the compiler, runtime, or selfhost sources; it only reads the reference compiler,
 and all output lands under --work.
 
@@ -17,7 +17,7 @@ Naming (aligned with tools/bootstrap_fixedpoint2.sh):
 
 Criteria (--selfapply): P1==P2 (asm byte-for-byte) + stage2==stage3 (binaries byte-for-byte) + behavioral equivalence;
 this is the existing fixed-point criterion of tools/bootstrap_fixedpoint2.sh. The -O2 extension only switches the pa
-side from "canonical (-O0 emit)" to pa -O2 emit; the criterion structure is unchanged (see docs/arch/122 section 3).
+side from "canonical (-O0 emit)" to pa -O2 emit; the criterion structure is unchanged (see historical design notes section 3).
 
 Subcommands:
   build      generate L5, build pa_bin / pa_bin_o0, record metadata (JSON)
@@ -306,7 +306,7 @@ def cmd_build(args):
 
 # L5 driver batch main path (<pa> batch <src> <out> ..., single process amortizes process start/runtime init).
 # Per-file still uses the full canonical pipeline; output is byte-identical to per-file calls (measured
-# 455 cases 1.83x / 748 cases 1.42x, see docs/arch/127-r58-tspeed-batch.md section 2.3).
+# 455 cases 1.83x / 748 cases 1.42x, see historical design notes section 2.3).
 def batch_probe(pa, tmpdir, env, src):
     """Probe whether the pa binary supports batch mode. Supported: returns rc 0/1 for 1 (src,out) pair (0=accepted,
     1=includes unsupported cases); old drivers before the batch feature treat "batch" as the src path -> unknown option rc=2."""

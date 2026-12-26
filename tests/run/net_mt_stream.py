@@ -9,7 +9,7 @@
 # 阻塞在 VT_WAIT_JOIN，两边互等 = 用例自身死锁。先 recv 到 EOF 再 join 即可；
 # 的 M>1 发送聚合只是因为单次 send 更大、skb 开销更低而掩盖了它（关掉
 # PYADAMAS_NET_SNDBUF=0 或在运行期上必现）。详见
-# docs/arch/61-r22-mt-hang-rootcause.md。
+# historical design notes。
 import net
 
 # 1) 4KB 交替内容：跨聚合缓冲的边界（256KB 缓冲每 64 条满一次）

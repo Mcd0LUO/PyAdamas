@@ -3,7 +3,7 @@
 每个生成器接收 random.Random 和行数，返回一段 pyadamas 源码。硬约束是：生成的
 程序在 CPython 和 pyadamas 下必须输出一致。所以刻意避开已知的语义分歧（整数
 溢出、列表相等、移位位数、读未初始化的局部变量），那些分歧写在
-docs/compatibility.md 里，不在这里测。
+docs/reference/compatibility.md 里，不在这里测。
 
 本文件是「pyadamas 能跑的子集」：不 import 第三方模块、不用函数值容器，
 random.Random 参数用函数体内的 `random.Random` 标注收窄（pyadamas 的函数签名

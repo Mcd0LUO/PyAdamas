@@ -1,61 +1,155 @@
-# 变更记录
+# Changelog
 
-格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。自 `0.953.0` 起采用 [Semantic Versioning 2.0.0](https://semver.org/zh-CN/)：`MAJOR.MINOR.PATCH`，发布标签为 `vX.Y.Z`。`0.x` 阶段公开接口尚未冻结：新增能力或不兼容调整提升 MINOR，向后兼容的修复提升 PATCH；`1.0.0` 表示首个稳定公开接口。历史 `0.952` 及更早的次版本号保留原样，不重写。
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Since `0.953.0` the project uses [Semantic Versioning 2.0.0](https://semver.org/):
+versions are `MAJOR.MINOR.PATCH` and release tags are `vX.Y.Z`. During `0.x` the
+public interface is not frozen: new capabilities or breaking changes bump MINOR,
+backward-compatible fixes bump PATCH; `1.0.0` marks the first stable public
+interface. Historical `0.952` and earlier version numbers are preserved as-is.
 
-早期阶段没有逐条留痕，按阶段归纳；0.4 之后逐条记录。
+Early stages were not recorded entry by entry; from `0.4` onward entries are
+recorded individually.
 
-> **历史归档**：0.952 及更早的逐版本记录已随归档文档清理移除，本文件只保留 0.953 及以后。
+> **Historical archive**: per-version records for `0.952` and earlier were
+> removed with the archive cleanup; this file keeps `0.953` and later.
 
-<!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见归档历史中的 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。 -->
+<!-- Entries for 0.559-0.632 were lost in a file rollback on 2026-11-26 and were
+not recovered; see `git log --oneline 0.559..0.632`. -->
 
 ## [0.953.5.20261226] - 2026-12-26
 
-- **引导种子外置**：`bootstrap/seeds/` 压缩包移出仓库，改由 GitHub Release `bootstrap-seeds-20261226` 托管；`seed.lock` 增加 `seed_url` / `win64_seed_url`，`bootstrap/build.py` 按需下载到用户缓存（`PYADAMAS_SEED_CACHE` 可覆盖），下载与解压均校验锁文件 SHA-256，支持 `PYADAMAS_OFFLINE=1`、`PYADAMAS_SEED_MIRROR` 与既有 `-DPYADAMAS_SEED` 本地覆盖。
-- **旧种子移除**：删除历史种子锁、种子文件与 GitHub Release 中的历史种子资产，移除旧种子选择；规范/拒绝 oracle 统一使用当前锁定种子对照。
-- **CI/发布**：Linux/Windows/交叉验收与 release 工作流增加种子缓存；`0.953.4.20261226` 发布已同时提供 Linux tar.gz 与 Windows x86_64 zip 资产。
+- **Bootstrap seeds externalized**: `bootstrap/seeds/` archives were removed from
+  the repository and are hosted on GitHub Release `bootstrap-seeds-20261226`;
+  `seed.lock` adds `seed_url` / `win64_seed_url`, and `bootstrap/build.py`
+  downloads into a user cache on demand (`PYADAMAS_SEED_CACHE` overrides). Both
+  download and extraction verify the lock file's SHA-256; `PYADAMAS_OFFLINE=1`,
+  `PYADAMAS_SEED_MIRROR`, and the existing `-DPYADAMAS_SEED` local override are
+  supported.
+- **Old seed removal**: removed historical seed locks, seed files, historical
+  seed assets from GitHub Releases, and the old seed selection; oracle and reject
+  comparisons now use the current locked seed.
+- **CI/release**: Linux/Windows/cross acceptance and release workflows cache
+  seeds; the `0.953.4.20261226` release publishes both Linux tar.gz and Windows
+  x86_64 zip assets.
 
 ## [0.953.4.20261226] - 2026-12-26
 
-> 本版使用带日期后缀的版本号 `0.953.4.20261226`。
+> This release uses the date-suffixed version `0.953.4.20261226`.
 
-- **调用与协程**：模块级协程/异步生成器与同步生成器统一支持 `*args`/`**kwargs`/keyword-only/默认参数；修复带 `*args` 展开调用时前导固定实参类型推断丢失；新增 `tests/run/coroutine_param_forms.py` 覆盖结果、异常类型、执行顺序、后台任务清理与事件循环连续启动。
-- **语义缺口与容器边界**：补齐静态 `dict[str,float]`/`dict[int,float]` 标记与静态 `list[str]` 永生字面量识别；修复 `Optional[float]` 的 `is None`/参数打印在 O2 下的汇编与寄存器搬运问题；新增 `optional_bool_float_counterexample.py`、`dynamic_guard_static_str_literals.py` 与跨模块容器布局回归；裸容器注解初始化、默认哨兵 `None` 与全局赋 `None` 不再误触发容器守卫。
-- **CI 与发布**：同步 CLI 默认 `-O2` 的引导单测；release 工作流新增 Windows x86_64 构建、CTest、smoke 与 `pyadamas-*-windows-x86_64.zip` 发布资产（`tools/make_release_win.py`）。
+- **Calls and coroutines**: module-level coroutines, async generators, and sync
+  generators uniformly support `*args`/`**kwargs`/keyword-only/default
+  parameters; fixed leading arguments no longer lose type inference in `*args`
+  expansion calls; added `tests/run/coroutine_param_forms.py` covering results,
+  exception types, evaluation order, background task cleanup, and repeated event
+  loop starts.
+- **Semantic gaps and container boundary**: added static `dict[str,float]` /
+  `dict[int,float]` tags and static `list[str]` immortal-literal recognition;
+  fixed `Optional[float]` `is None` and argument printing under O2; added
+  `optional_bool_float_counterexample.py`, `dynamic_guard_static_str_literals.py`,
+  and cross-module container layout regressions; bare container annotation
+  initialization, default `None` sentinels, and global `None` assignments no
+  longer trigger container guards.
+- **CI and release**: synced bootstrap unit tests for the CLI default `-O2`;
+  release workflow adds Windows x86_64 build, CTest, smoke, and
+  `pyadamas-*-windows-x86_64.zip` assets (`tools/make_release_win.py`).
 
 ## [0.953.3.20261226] - 2026-12-26
 
-> 本版使用带日期后缀的版本号 `0.953.3.20261226`。
+> This release uses the date-suffixed version `0.953.3.20261226`.
 
-- **包管理 P0**：新增 `pyadamas.toml` 清单与确定性 `pyadamas.lock` 锁文件，支持 path 依赖、git tag/rev 精确依赖、`resolve` / `fetch` / `gc` 命令、`--locked` 锁校验以及 `ModuleMap` 编译消费；CLI 帮助与 usage 同步改为子命令式。
-- **容器边界检查**：静态具体容器与可变动态容器共享存储改为编译期拒绝；动态 list/dict 进入静态参数、返回值、`extend`、切片赋值和字典解包前增加运行期逐元素/逐键校验，失败在写入前抛 `TypeError` 且原对象不变；新增 `tests/run/container_boundary_equiv.py` 与跨模块回归，说明见 `docs/container-boundary.md`。
-- **编译器问题（pya-dogfood）**：修复 11–16、18–20、22、23（模块成员表与重导出类构造、循环导入构建期拒绝、int/float 多返回分支与声明槽 ABI、ifexp 空洞、`*args` 转发及 slice、`type()`、`@`/`__matmul__` 语法缺口、`slice` 对象字段改用 Optional[int]（省略字段为 `None`）、`int | None` 改用永生 `pa_dyn_none()` 单例盒区分 None 与 0、负 quiet NaN 进 list 与 `struct.pack("<d", nan)` 低字节偏差）；另修复混合返回中固定 `tuple` 标量元素按 unknown 域装箱、用户绑定遮蔽同名内建调用（`abs`/`round`/`len`/`str`/`max`/`sum`/`issubclass` 等）、函数值形参签名刷新与局部函数值优先（新增 `tests/run/mixed_return_tuple_unknown.py`、`builtin_name_shadowing.py`、`function_value_param.py`）；`Optional[bool]`/`Optional[float]` 维持原哨兵边界，lowering 改动按 `EmissionPolicy.dynamic_values` 门控，`--mode=canonical` 保留旧版序列化形状。
-- **文档**：同步 `Optional[int]`/C 指针 FFI 边界/22 单元/939 例等口径与过时注释；归档 `testing.md` 逐轮实测记录与 `dynamic-values.md` 历史审计（归档已清理），链接检查 686 个 0 失效。
-- **验证**：Win64 `--win64` 与 Linux `--merge` 闸门全绿（Win64 61.37s；Linux WSL ext4 103.03s；Win64 O0/O2 921/921 ok + 18 skipped（939 例），Linux oracle 647 例全过、semantic_diff 24 程序 0 失败、selfbuild 44.49s）。
+- **Package management P0**: added `pyadamas.toml` manifests and deterministic
+  `pyadamas.lock` lock files; path dependencies, exact git tag/rev dependencies,
+  `resolve` / `fetch` / `gc` commands, `--locked` verification, and `ModuleMap`
+  compilation consumption; CLI help and usage switched to subcommand style.
+- **Container boundary checks**: sharing storage between static concrete
+  containers and mutable dynamic containers is rejected at compile time; dynamic
+  list/dict values entering static parameters, return values, `extend`, slice
+  assignment, and dict unpacking get runtime per-element/per-key checks that
+  raise `TypeError` before mutation and leave the original object unchanged;
+  added `tests/run/container_boundary_equiv.py` and cross-module regressions; see
+  `docs/reference/container-boundary.md`.
+- **Compiler issues (pya-dogfood)**: fixed 11-16, 18-20, 22, 23 (module member
+  tables and re-exported class construction, compile-time rejection of cyclic
+  imports, int/float multi-return branches and declared-slot ABI, ifexp holes,
+  `*args` forwarding and slice, `type()`, `@`/`__matmul__` syntax gaps, `slice`
+  object fields using Optional[int] (`None` for omitted fields), `int | None`
+  using the immortal `pa_dyn_none()` singleton box to distinguish None from 0,
+  negative quiet NaN in lists and `struct.pack("<d", nan)` low-byte bias); also
+  fixed tuple scalar elements boxed into the unknown domain on mixed returns,
+  user bindings shadowing builtins (`abs`/`round`/`len`/`str`/`max`/`sum`/
+  `issubclass`, etc.), function-value parameter signature refresh and local
+  function-value priority (added `tests/run/mixed_return_tuple_unknown.py`,
+  `builtin_name_shadowing.py`, `function_value_param.py`); `Optional[bool]` /
+  `Optional[float]` keep the original sentinel boundary; lowering changes are
+  gated by `EmissionPolicy.dynamic_values` and `--mode=canonical` preserves the
+  legacy serialization shape.
+- **Docs**: synced `Optional[int]`/C pointer FFI boundary/22 units/939 cases and
+  outdated comments; archived `testing.md` per-round records and
+  `dynamic-values.md` historical audit (archive since removed); link check: 686
+  links, 0 broken.
+- **Verification**: Win64 `--win64` and Linux `--merge` gates all green (Win64
+  61.37s; Linux WSL ext4 103.03s; Win64 O0/O2 921/921 ok + 18 skipped (939
+  cases), Linux oracle 647 cases all pass, semantic_diff 24 programs 0 failures,
+  selfbuild 44.49s).
 
 ## [0.953.2.20261225] - 2026-12-25
 
-> 本版按发布指令使用带日期后缀的版本号 `0.953.2.20261225`。
+> This release uses the date-suffixed version `0.953.2.20261225`.
 
-- **动态类型协议**：`object`/`unknown` 接收者支持 property getter/setter 的动态分派，补齐 `getattr`/`setattr`/`hasattr` 与动态方法调用的 bool/float 返回值装箱；动态属性写可在有槽位的类上补写缺失字段，并保持无槽位时的明确 `AttributeError`。
-- **容器语义与提升**：修复局部、全局和实例字段赋值遗漏容器提升导致的静默错值；支持嵌套 list/dict 与元组元素的递归提升、typed list/dict 字面量转换；修复字符串键字典提升中键引用未保留导致的 use-after-free。
-- **迭代器与内建**：支持 `zip(strict=True)`、`zip()`、`zip(x)`，严格长度错误消息及 `strict` 表达式求值顺序对齐 CPython；修复生成器/异步生成器取消、关闭、`yield from` 清理及迭代器 GC 试算阶段丢失元素等问题。
-- **跨模块与异常路径**：修复跨模块函数、继承方法和动态调用的类型传播与字典数值提升；补强异常上下文字符串、异步清理与协程生命周期。
-- **回归与文档**：新增动态属性、容器提升、zip 小参数、异步取消与生成器清理等回归用例；同步更新动态属性支持范围文档。
+- **Dynamic type protocol**: `object`/`unknown` receivers support dynamic
+  dispatch for property getter/setter; `getattr`/`setattr`/`hasattr` and dynamic
+  method calls box bool/float return values; dynamic attribute writes can add
+  missing fields to slotted classes and keep an explicit `AttributeError` when
+  no slot exists.
+- **Container semantics and promotion**: fixed silent wrong values caused by
+  missed container promotion on local, global, and instance field assignments;
+  added recursive promotion for nested list/dict and tuple elements and typed
+  list/dict literal conversion; fixed use-after-free from key references not
+  retained during string-key dict promotion.
+- **Iterators and builtins**: support `zip(strict=True)`, `zip()`, `zip(x)`,
+  strict-length error messages and `strict` evaluation order matching CPython;
+  fixed generator/async generator cancellation, close, `yield from` cleanup, and
+  lost elements during iterator GC trial evaluation.
+- **Cross-module and exception paths**: fixed type propagation and dict numeric
+  promotion for cross-module functions, inherited methods, and dynamic calls;
+  strengthened exception context strings, async cleanup, and coroutine
+  lifecycle.
+- **Regressions and docs**: added dynamic attribute, container promotion, zip
+  small-argument, async cancellation, and generator cleanup regressions; updated
+  dynamic attribute support docs.
 
 ## [0.953.1] - 2026-12-25
 
-- 修复单体自编时对已标注实例字段的重复推断；后续赋值仍按字段声明检查。
-- 为脱糖阶段的两个辅助函数添加独立前缀，避免与降级、驱动阶段的同名函数冲突。
-- 浮点窗口参考测试使用当前构建目录的运行库，不再依赖开发机的历史构建。
+- Fixed repeated inference of annotated instance fields during monolithic
+  self-builds; subsequent assignments still follow field declarations.
+- Added separate prefixes to two desugaring helpers to avoid collisions with
+  same-named functions in lowering and driver stages.
+- Float-window reference tests use the current build directory's runtime instead
+  of historical build artifacts on the development machine.
 
 ## [0.953.0] - 2026-12-19
 
-> **动态 `object`/`unknown` 域根治 `None`/`False`/`0` 混同，并切换为语义化版本号。**
+> **Dynamic `object`/`unknown` domains fully distinguish `None`/`False`/`0`, and
+> the project switches to semantic versioning.**
 
-- **动态值表示**：动态域采用 8 字节规范单例盒：`None` 为进程唯一不可变 `JSONNULL` 盒，`True`/`False` 为唯一不可变 `JSONBOOL` 盒，整数（含 `0`/`1`）保持裸机器字。身份、相等、真值、哈希、容器键与成员、JSON、类型内省与 CPython 对齐；静态类型域（含 `Optional[int]`）保持既有口径，详见 `docs/dynamic-representation.md`。
-- **编译器/运行期配套**：类型化列表字面量与 Optional 目标收窄，生成器/协程隐式返回、`with` 清理、异常 traceback、字符串 `translate`、`dict.get` 默认值、文件配置与 JSON 动态值统一走规范盒；新增 `dynamic_none_bool_identity.py` 等回归。
-- **文档清理**：归档 C++ 时期 Win64 移植上下文与旧 targets 逐版本记录；更新语言、兼容性、类型窄化、运行时与路线图文档（链接检查 584 个、0 失效）。
-- **版本管理**：首次采用 `MAJOR.MINOR.PATCH` 与 `vX.Y.Z` 发布标签；`0.952` 及以前版本号保留历史原样。
+- **Dynamic value representation**: the dynamic domain uses 8-byte canonical
+  singleton boxes: `None` is the process-wide immutable `JSONNULL` box, `True`/
+  `False` are the unique immutable `JSONBOOL` boxes, and integers (including
+  `0`/`1`) remain raw machine words. Identity, equality, truthiness, hashing,
+  container keys and membership, JSON, type introspection, and CPython
+  alignment; static domains (including `Optional[int]`) keep the existing
+  convention. See `docs/reference/dynamic-representation.md`.
+- **Compiler/runtime support**: typed list literals and Optional target
+  narrowing, generator/coroutine implicit returns, `with` cleanup, exception
+  tracebacks, string `translate`, `dict.get` defaults, file config, and JSON
+  dynamic values all use canonical boxes; added `dynamic_none_bool_identity.py`
+  and other regressions.
+- **Documentation cleanup**: archived C++-era Win64 port context and old targets
+  per-version records; updated language, compatibility, type narrowing, runtime,
+  and roadmap docs (584 links checked, 0 broken).
+- **Versioning**: first use of `MAJOR.MINOR.PATCH` and `vX.Y.Z` release tags;
+  `0.952` and earlier keep historical version numbers.
 
-> **CHANGELOG 轮转**：0.800–0.952 共 153 个版本、1922 行已随归档清理移除（2026-12-26）；
-> 根文件只保留 0.953 及以后；版本推导仍取首条 `## [0.953.3.20261226]`。
+> **CHANGELOG rotation**: 0.800-0.952 (153 versions, 1922 lines) were removed
+> with the archive cleanup (2026-12-26); this file keeps 0.953 and later; version
+> derivation still uses the first `## [0.953.5.20261226]` entry.

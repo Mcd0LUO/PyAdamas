@@ -1,7 +1,7 @@
 # deque 的显式 maxlen=0（零容量）与 rotate 最短路径回归。
 #
 # P0：deque(iterable, 0) 必须得到空 deque（CPython 语义），不能再被当成无界；
-# 省略 maxlen 的无界约定见 docs/compatibility.md（.maxlen 返回 -1，CPython 是 None）。
+# 省略 maxlen 的无界约定见 docs/reference/compatibility.md（.maxlen 返回 -1，CPython 是 None）。
 # P2：rotate 不再每次分配并整体搬两遍，按最短方向搬元素；覆盖非满环、满环、
 #     负方向、超过长度、以及堆值（字符串）的引用计数路径。
 from collections import deque

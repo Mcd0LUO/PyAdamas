@@ -52,7 +52,7 @@ def default_build():
             return p
     return os.path.join(ROOT, 'build', 'lead')
 
-# Scenarios: (name, env vars), matching docs/net-lib-design.md.
+# Scenarios: (name, env vars), matching docs/design/net.md.
 SCEN = [
     ('pp-1p-8B',   {'NIO_KIND': 'pp', 'NIO_PAIRS': '1', 'NIO_ROUNDS': '3000', 'NIO_SIZE': '8'}),
     ('pp-8p-8B',   {'NIO_KIND': 'pp', 'NIO_PAIRS': '8', 'NIO_ROUNDS': '1500', 'NIO_SIZE': '8'}),

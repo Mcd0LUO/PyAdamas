@@ -1,49 +1,51 @@
-# 四语言经典基准对比
+# Four-language classic benchmark comparison
 
-生成时间：2026-11-29（本轮实测，`bench/compare/run_compare.py --repeat 3`）
+> Historical snapshot: includes CPython columns; see [bench/README.md](../README.md). New conclusions must not cite the CPython columns.
 
-环境：Linux-7.0.0-38-generic-x86_64-with-glibc2.43；Python 3.14.4；go version go1.26.10 linux/amd64；g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0。
+Generated: 2026-11-29 (measured this round, `bench/compare/run_compare.py --repeat 3`)
 
-每种实现跑 3 次取最小值；PyAdamas 用 `build/lead/pyadamas` 编译（生成码 `-O2`，每例 `--rebuild` 强制真编译），Go 用默认优化，C++ 用 `g++ -O2`。编译时间不计入；多租户机器上单轮绝对值能差 2 倍，所以按轮取最小值再合并。
+Environment: Linux-7.0.0-38-generic-x86_64-with-glibc2.43; Python 3.14.4; go version go1.26.10 linux/amd64; g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0.
 
-**PyAdamas 是默认管线**（0.756 树，HEAD `2af1629`，版本 0.756）：通用自动向量化默认开（AVX2 4-lane / AVX-512 8-lane 按 CPU 运行期派发），无靶向特化。
+Each implementation was run 3 times and the minimum taken; PyAdamas was compiled with a Release build (generated code `-O2`, `--rebuild` forcing a real compile per case; version 0.756), Go used default optimization, C++ used `g++ -O2`. Compile time is excluded; on a multi-tenant machine single-round absolute values can differ by 2x, so the minimum per round was merged.
 
-| 用例 | N | CPython | PyAdamas | Go | C++ | PyAdamas/CPython | PyAdamas/最快编译实现 | 输出一致 |
+**PyAdamas is the default pipeline** (0.756 tree, HEAD `2af1629`, version 0.756): generic auto-vectorization is on by default (AVX2 4-lane / AVX-512 8-lane dispatched at runtime by CPU), with no benchmark-targeted specialization.
+
+| Case | N | CPython | PyAdamas | Go | C++ | PyAdamas/CPython | PyAdamas/fastest compiled implementation | Output match |
 |---|---|---|---|---|---|---|---|---|
-| `binary_trees` | 12 | 32.9 ms | 2.2 ms | 4.8 ms | 3.8 ms | 15.20× | 0.57× | 是 |
-| `collatz` | 50000 | 495.4 ms | 29.3 ms | 16.9 ms | 11.4 ms | 16.92× | 2.56× | 是 |
-| `fannkuch` | 8 | 71.9 ms | 10.1 ms | 7.0 ms | 5.9 ms | 7.08× | 1.71× | 是 |
-| `fasta` | 40000 | 32.4 ms | 2.0 ms | 3.2 ms | 3.0 ms | 16.07× | 0.66× | 是 |
-| `fib` | 32 | 415.1 ms | 26.6 ms | 17.5 ms | 9.4 ms | 15.62× | 2.82× | 是 |
-| `mandelbrot` | 350 | 479.3 ms | 9.8 ms | 19.4 ms | 26.1 ms | 48.70× | 0.51× | 是 |
-| `matmul` | 120 | 219.8 ms | 5.0 ms | 5.6 ms | 5.0 ms | 43.70× | 1.01× | 是 |
-| `nbody` | 50000 | 588.9 ms | 28.2 ms | 10.0 ms | 7.3 ms | 20.87× | 3.89× | 是 |
-| `nqueens` | 12 | 705.6 ms | 85.0 ms | 63.2 ms | 76.5 ms | 8.30× | 1.35× | 是 |
-| `sieve` | 500000 | 302.0 ms | 7.3 ms | 8.4 ms | 5.8 ms | 41.60× | 1.26× | 是 |
-| `spectral_norm` | 600 | 1495.8 ms | 27.1 ms | 15.3 ms | 25.3 ms | 55.11× | 1.77× | 是 |
-| `wordfreq` | 200000 | 190.0 ms | 27.5 ms | 26.1 ms | 30.7 ms | 6.92× | 1.05× | 是 |
+| `binary_trees` | 12 | 32.9 ms | 2.2 ms | 4.8 ms | 3.8 ms | 15.20x | 0.57x | yes |
+| `collatz` | 50000 | 495.4 ms | 29.3 ms | 16.9 ms | 11.4 ms | 16.92x | 2.56x | yes |
+| `fannkuch` | 8 | 71.9 ms | 10.1 ms | 7.0 ms | 5.9 ms | 7.08x | 1.71x | yes |
+| `fasta` | 40000 | 32.4 ms | 2.0 ms | 3.2 ms | 3.0 ms | 16.07x | 0.66x | yes |
+| `fib` | 32 | 415.1 ms | 26.6 ms | 17.5 ms | 9.4 ms | 15.62x | 2.82x | yes |
+| `mandelbrot` | 350 | 479.3 ms | 9.8 ms | 19.4 ms | 26.1 ms | 48.70x | 0.51x | yes |
+| `matmul` | 120 | 219.8 ms | 5.0 ms | 5.6 ms | 5.0 ms | 43.70x | 1.01x | yes |
+| `nbody` | 50000 | 588.9 ms | 28.2 ms | 10.0 ms | 7.3 ms | 20.87x | 3.89x | yes |
+| `nqueens` | 12 | 705.6 ms | 85.0 ms | 63.2 ms | 76.5 ms | 8.30x | 1.35x | yes |
+| `sieve` | 500000 | 302.0 ms | 7.3 ms | 8.4 ms | 5.8 ms | 41.60x | 1.26x | yes |
+| `spectral_norm` | 600 | 1495.8 ms | 27.1 ms | 15.3 ms | 25.3 ms | 55.11x | 1.77x | yes |
+| `wordfreq` | 200000 | 190.0 ms | 27.5 ms | 26.1 ms | 30.7 ms | 6.92x | 1.05x | yes |
 
-共 12 个用例。对比 CPython：全部更快；对比 Go/C++ 中的较快者：3 个更快、8 个更慢、1 个落在 ±5% 噪声内。
+Total 12 cases. Against CPython: all faster; against the faster of Go/C++: 3 faster, 8 slower, 1 within +/-5% noise.
 
-用例：nbody（5 体积分）、spectral_norm（谱范数迭代）、matmul（整数矩阵乘）、nqueens（N 皇后回溯）、mandelbrot（迭代计数）、fib（朴素递归）、fannkuch（全排列翻转）、binary_trees（二叉树分配）、fasta（伪随机序列生成）、collatz（Collatz 步数统计）、sieve（埃氏筛计数）、wordfreq（LCG 造词 + dict 计数）。
+Cases: nbody (5-body integration), spectral_norm (spectral norm iteration), matmul (integer matrix multiplication), nqueens (N-queens backtracking), mandelbrot (iteration counting), fib (naive recursion), fannkuch (permutation flipping), binary_trees (binary tree allocation), fasta (pseudo-random sequence generation), collatz (Collatz step count), sieve (Sieve of Eratosthenes count), wordfreq (LCG word generation + dict counting).
 
-## 校验与附注（0.756 复核）
+## Verification and notes (0.756 recheck)
 
-- 编译器：`build/lead/pyadamas`（0.756，HEAD `2af1629 2026-11-29`）；生成码 `-O2`，每例 `--rebuild`。
-- 12 例输出均与 CPython 逐字节一致（`run_compare.py` 自带比对）。
-- 本轮为三轮取最小（此前存档为五轮）；机器负载与 CPU 频率会带来 ±5% 级别抖动，跨日期比较只看量级。
-- 12 个 `-O2` 产物的用户态指令数基线见 `tools/perf_baseline.txt`（如需刷新可跑 `bash tools/checkall.sh --perf`）。
+- Compiler: Release build at HEAD `2af1629 2026-11-29` (0.756); generated code `-O2`, `--rebuild` per case.
+- All 12 outputs are byte-identical to CPython (`run_compare.py` compares them).
+- This round took the minimum of three runs (previous archives used five); machine load and CPU frequency cause +/-5% jitter, so cross-date comparisons only use magnitude.
+- The user-mode instruction-count baseline for the 12 `-O2` artifacts is in `tools/perf_baseline.txt` (the old `--perf` refresh tier is not part of the current gate).
 
-## 附录：nbody 复查（0.758）
+## Appendix: nbody recheck (0.758)
 
-上面 `nbody` 的 28.2 ms 是机器负载采样偏大（`--repeat 3` 取到的是受干扰轮）。0.758 在安静窗口用 10 次取最小值 + 中位数做了 A/B：
+The `nbody` 28.2 ms above was an inflated sample due to machine load (`--repeat 3` picked a disturbed round). 0.758 did an A/B in a quiet window with 10 runs (min) + median:
 
-| 配置 | min | median |
+| Configuration | min | median |
 |---|---|---|
-| 默认（VECT+AVX2+AVX-512 派发） | **16.57 ms** | 30.29 ms |
+| Default (VECT+AVX2+AVX-512 dispatch) | **16.57 ms** | 30.29 ms |
 | `PYADAMAS_AVX512=0` | 16.57 ms | 30.24 ms |
 | `PYADAMAS_AVX2=0` | 16.67 ms | 30.14 ms |
-| AVX2+AVX-512 都关 | 16.59 ms | 30.20 ms |
+| AVX2+AVX-512 both off | 16.59 ms | 30.20 ms |
 | `PYADAMAS_VECT=0` | 32.76 ms | 46.69 ms |
 
-结论：`nbody` 的 min 在 16.6 ms 左右，与 0.480 存档一致；**AVX2/AVX-512 开关对 nbody 无影响**（它的循环形状没命中 4/8-lane 路径），而通用向量化整体仍有约 2× 收益（16.6 vs 32.8 ms）。中位数受多租户负载影响大，跨日期比较只看 min/指令数。
+Conclusion: `nbody` min is around 16.6 ms, consistent with the 0.480 archive; **AVX2/AVX-512 switches have no effect on nbody** (its loop shape did not hit the 4/8-lane path), while generic vectorization as a whole still gives about 2x benefit (16.6 vs 32.8 ms). Median is heavily affected by multi-tenant load; cross-date comparisons only use min/instruction counts.

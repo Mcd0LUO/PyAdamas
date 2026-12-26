@@ -69,7 +69,7 @@ def two_with() -> int:
 
 def main() -> None:
     # 先取结果再 print：print 的实参求值顺序与 CPython 不同（已知差异，
-    # 见 docs/compatibility.md），不要让 side-effect 藏在实参里。
+    # 见 docs/reference/compatibility.md），不要让 side-effect 藏在实参里。
     r1 = caller()
     print('caller ->', r1)
     r2 = two_with()

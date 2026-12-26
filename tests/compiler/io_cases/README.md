@@ -1,9 +1,24 @@
-# tests/compiler/io_cases —— R33 运行期 I/O 子集 e2e 用例
+# tests/compiler/io_cases - runtime I/O subset e2e cases
 
-每个 `.py` 是一份合法 pa 源码；harness `tools/selfhost_io_e2e.sh` 用自举 pa_compiler 的 native 后端
-编译、cc 链接 stage0 `rt.o` 运行，并与 CPython 3 的 stdout/退出码逐字节比对。
+Each `.py` file is valid PyAdamas source. The harness
+[`tools/selfhost_io_e2e.sh`](../../../tools/selfhost_io_e2e.sh) compiles it with
+the self-hosted `pa_compiler` native backend, links it with `cc` against the
+stage0 `rt.o`, runs it, and compares stdout and exit code byte-for-byte with
+CPython 3.
 
-* 可选同名 `.args`：每行一个实参（用例自己创建输入文件，不依赖仓库内数据）。
-* 每例还会校验：两次发射 `.s` 逐字节相同、`--mode=auto` 产物与 native 逐字节相同、
-  `--mode=canonical` fail-closed（rc=2 零产物）、stage0 `build -O0` 运行等于 CPython。
-* 负例在 `../io_neg_cases/`；语义约定与缺口量化见 `docs/arch/79-r33-ioglue.md`。
+Run:
+
+    bash tools/selfhost_io_e2e.sh <build-dir>/pyadamas
+
+The script also needs `cc`, `python3`, `awk`, and an `rt.o` next to the compiler
+(or `SELFHOST_E2E_RT_O` pointing to it).
+
+* Optional same-name `.args` file: one argument per line (cases create their own
+  input files and do not depend on repository data).
+* Per-case checks: two emissions of `.s` are byte-identical; `--mode=auto`
+  output matches canonical when accepted and native when rejected, and its run
+  matches CPython; `--mode=canonical` accepted cases match stage0 `ir -O0` and
+  `asm -O0` and run equal to CPython, rejected cases fail closed (exit code 2,
+  no output artifacts); stage0 `build -O0` run equals CPython.
+* Negative cases are in `../io_neg_cases/`; semantic conventions and known gaps
+  are in [docs/reference/compatibility.md](../../../docs/reference/compatibility.md).

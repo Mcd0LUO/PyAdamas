@@ -1,4 +1,4 @@
-# 函数内嵌套 list 字面量判等必须按内容递归比较（P0-2，docs/arch/165 §4.2）。
+# 函数内嵌套 list 字面量判等必须按内容递归比较（P0-2，historical design notes §4.2）。
 #
 # 历史形态：函数内 `outer: list = [inner]` 与 `[['a']]` 比较时，自举前端把
 # 元素类型推得过细（list[list[unknown]] vs list[str]），判等退化成浅比较 /

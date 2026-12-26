@@ -413,7 +413,7 @@ fi
 STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 meta started_at "$STARTED_AT"
 meta tool tools/bootstrap_fixedpoint2.sh
-meta docs docs/arch/94-r40-stage2-prep.md
+meta docs docs/design/architecture.md
 meta kind "$([ "$SELFTEST" = "1" ] && echo selftest || echo stage2-fixedpoint)"
 meta stage0_path "$STAGE0"
 meta stage0_sha256 "$(sha_of "$STAGE0")"
@@ -1564,7 +1564,7 @@ else
 fi
 say "  json               : $JSON_PATH"
 if [ -n "$CACHE_DIR" ]; then say "  cache              : $CACHE_DIR"; fi
-say "  docs               : docs/arch/94-r40-stage2-prep.md"
+say "  docs               : historical design notes"
 case "$RESULT" in
   verified) say "RESULT: OK（stage2 fixed-point 已验证：P1==P2、stage2==stage3$( [ "$EQUIV" = "1" ] && echo "、行为等价 $EQ_COMPARED/$EQ_TOTAL" )）" ;;
   not_ready)

@@ -1,4 +1,4 @@
-# 用户类可迭代对象接进各内置构造函数（0.952，docs/compatibility.md 0.490 缺口）。
+# 用户类可迭代对象接进各内置构造函数（0.952，docs/reference/compatibility.md 0.490 缺口）。
 #
 # `for x in obj` 早就支持（走 __iter__），但 list/tuple/set/sorted/sum/min/max 这些
 # 构造函数只认内建容器。现在统一先调 `user_iter_to_list` 物化成 list 再走原路径。

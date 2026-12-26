@@ -88,7 +88,7 @@ def stale_in_range(a: list[int], n: int) -> int:
 
 def run(name: str, fn: object, a: list[int]) -> None:
     # 先求值再 print：PyAdamas 的 print 是降级期展开的，实参边算边写
-    # （docs/compatibility.md 的文档化差异），这里要让两边的输出可比。
+    # （docs/reference/compatibility.md 的文档化差异），这里要让两边的输出可比。
     try:
         r: int = fn(a, 1)
         print(name, r)

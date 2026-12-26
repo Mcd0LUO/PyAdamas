@@ -5,7 +5,7 @@
 # ── 原 438_big_const_expr.py ──
 def _case_1() -> None:
     # 438: `x: big = <全常量整数表达式>` 按精确值求值，不在 int 域里回绕。
-    # 默认 int 是 i64（docs/compatibility.md：溢出回绕），但目标是 big 时把回绕值
+    # 默认 int 是 i64（docs/reference/compatibility.md：溢出回绕），但目标是 big 时把回绕值
     # 塞进去毫无意义 —— `2 ** 70` 曾经静默得 0。
 
 

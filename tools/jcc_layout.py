@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """jcc_layout.py -- two-pass address-feedback padding pipeline for JCC-erratum hot branch 32B boundaries.
 
-Background (docs/arch/89-r38-qsim14-jcc-layout.md): the layout lottery is 97% explained by
+Background (historical design notes): the layout lottery is 97% explained by
 "hot taken conditional branches crossing/landing on a 32B boundary" (Intel JCC erratum); the
 global assembler mitigation as -mbranches-within-32B-boundaries loses on queue_sim (+3.3%,
 blunt tool), while 10 of 18 baseline benchmarks have hot taken crossing branches.

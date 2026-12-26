@@ -1,70 +1,67 @@
-# 内置函数逐个 bench 的结果（PyAdamas）
+# Built-in function benchmark results (PyAdamas)
 
-生成时间：2026-12-11 13:28
+Generated: 2026-12-11 13:28
 
-环境：Linux-7.0.0-44-generic-x86_64-with-glibc2.43，CPU 未识别；pyadamas 0.952。
+Environment: Linux-7.0.0-44-generic-x86_64-with-glibc2.43, CPU not identified; pyadamas 0.952.
 
-R39 起本表不再与 CPython 对比：只跟踪 PyAdamas 自身的绝对耗时。N 是 `N_TABLE` 里的固定值（按 PyAdamas 实测校准到约 0.25 秒），跨版本比较请用 ns/op（`bench/cmp_bench.py` 就是按 ns/op 归一化的）。
-启动开销基线：pyadamas 1.17 ms。表里的「净」耗时与 ns/op 已扣掉这部分；
-每次取 3 轮运行的最小值。
-每个用例绑定到独立 CPU，16 路并行执行（短进程不绑核会被调度迁移放大）。
+This table no longer compares with CPython: it tracks only PyAdamas absolute time. N is the fixed value in `N_TABLE` (calibrated to about 0.25 s on PyAdamas); use ns/op for cross-version comparison (`bench/cmp_bench.py` normalizes by ns/op).
+Startup overhead baseline: pyadamas 1.17 ms. The "net" time and ns/op in the table already subtract it; each value is the minimum of 3 runs.
+Each case is pinned to a dedicated CPU and executed 16-way parallel (short processes migrate without pinning, inflating times).
 
-| 用例 | 内置 | 说明 | N | pyadamas (ms) | 净 ns/op | 线性 |
+| Case | Built-in | Description | N | pyadamas (ms) | net ns/op | linear |
 |---|---|---|---|---|---|---|
-| `01_print_int` | `print` | print 整数的吞吐（写 /dev/null） | 6087188 | 251.519 | 41.13 | 是 |
-| `02_print_str` | `print` | print 字符串的吞吐 | 8569533 | 247.456 | 28.74 | 是 |
-| `03_len` | `len` | len(字符串)，下标取不同元素避开常量折叠 | 99623576 | 244.243 | 2.44 | 是 |
-| `04_int` | `int` | int(字符串) 解析 | 17115942 | 249.675 | 14.52 | 是 |
-| `05_float` | `float` | float(字符串) 解析 | 14689075 | 249.561 | 16.91 | 是 |
-| `06_str` | `str` | str(整数) 转换（用 len 量结果长度） | 7050608 | 238.822 | 33.71 | 是 |
-| `07_bool` | `bool` | bool(整数) | 81160863 | 246.702 | 3.03 | 是 |
-| `08_range` | `range` | range 迭代 | 490642257 | 244.465 | 0.50 | 是 |
-| `09_next` | `next` | next(生成器)：源用列表，避免把 range 实体化的开销算进来 | 5479984 | 243.206 | 44.17 | 是 |
-| `10_abs` | `abs` | abs(整数) | 48909124 | 247.928 | 5.05 | 是 |
-| `11_min` | `min` | min(列表)：每轮先改写元素，防止被 LICM 提出循环 | 8198492 | 246.386 | 29.91 | 是 |
-| `12_max` | `max` | max(列表) | 8168145 | 245.416 | 29.90 | 是 |
-| `13_sum` | `sum` | sum(列表) | 16039572 | 248.319 | 15.41 | 是 |
-| `14_pow` | `pow` | pow(x, 2) | 59600224 | 240.379 | 4.01 | 是 |
-| `15_any` | `any` | any(列表)：全零表，any 要扫完整表 | 2536352 | 249.684 | 97.98 | 是 |
-| `16_all` | `all` | all(列表)：全一表，all 要扫完整表 | 4567443 | 249.235 | 54.31 | 是 |
-| `17_complex` | `complex` | complex(i, 1) + abs() | 2696739 | 243.576 | 89.89 | 是 |
-| `18_ord` | `ord` | ord(单字符) | 38148971 | 248.750 | 6.49 | 是 |
-| `19_chr` | `chr` | chr(码点)（用 ord 取回长度） | 17585016 | 248.346 | 14.06 | 是 |
-| `20_hex` | `hex` | hex(整数) | 7464401 | 267.532 | 35.68 | 是 |
-| `21_bin` | `bin` | bin(整数) | 6339833 | 247.925 | 38.92 | 是 |
-| `22_oct` | `oct` | oct(整数) | 6468809 | 248.248 | 38.20 | 是 |
-| `23_round` | `round` | round(浮点) | 16148466 | 215.999 | 13.30 | 是 |
-| `24_divmod` | `divmod` | divmod(整数, 整数) | 8452054 | 241.229 | 28.40 | 是 |
-| `25_repr` | `repr` | repr(整数) | 7475555 | 251.440 | 33.48 | 是 |
-| `26_format` | `format` | format(整数, "d") | 6354654 | 245.009 | 38.37 | 是 |
-| `27_list` | `list` | list(列表)：浅拷贝 | 3322306 | 236.221 | 70.75 | 是 |
-| `28_tuple` | `tuple` | tuple(列表)：浅拷贝 | 3218815 | 230.391 | 71.21 | 是 |
-| `29_dict` | `dict` | dict(关键字)：pyadamas 只支持关键字形式 | 1112955 | 247.013 | 220.90 | 是 |
-| `30_set` | `set` | set(列表)：去重建表 | 158367 | 249.037 | 1565.17 | 是 |
-| `31_frozenset` | `frozenset` | frozenset(列表)：去重建表 | 159984 | 249.276 | 1550.85 | 是 |
-| `32_sorted` | `sorted` | sorted(列表)：每轮重排一次 | 713997 | 243.604 | 339.55 | 是 |
-| `33_reversed` | `reversed` | reversed(列表)：每轮反转一次（CPython 是迭代器，只能迭代消费） | 568826 | 247.802 | 433.59 | 是 |
-| `34_enumerate` | `enumerate` | enumerate(列表)：产出下标-值对（CPython 是迭代器，只能迭代消费） | 2000000 | 214.563 | 106.70 | 是 |
-| `35_zip` | `zip` | zip(列表, 列表)（CPython 是迭代器，只能迭代消费） | 1626680 | 235.898 | 144.30 | 是 |
-| `36_isinstance` | `isinstance` | isinstance(整数, int)：静态类型已知 → 编译期折叠 | 400000000 | 181.104 | 0.45 | 是 |
-| `37_getattr` | `getattr` | getattr(实例, "字段") | 322987944 | 233.478 | 0.72 | 是 |
-| `38_setattr` | `setattr` | setattr(实例, "字段", 值) | 220697975 | 239.662 | 1.08 | 是 |
-| `39_hasattr` | `hasattr` | hasattr(实例, "字段")：编译期折叠 | 217268660 | 235.419 | 1.08 | 是 |
-| `40_map` | `map` | map(str, 列表)：脱糖成列表推导式 | 100000 | 245.152 | 2439.86 | 是 |
-| `41_filter` | `filter` | filter(lambda, 列表)：脱糖成列表推导式 | 670778 | 244.277 | 362.43 | 是 |
-| `42_callable` | `callable` | callable(函数)：编译期折叠 | 400000000 | 180.789 | 0.45 | 是 |
-| `43_issubclass` | `issubclass` | issubclass(类, 类)：编译期折叠 | 400000000 | 181.012 | 0.45 | 是 |
-| `44_hash` | `hash` | hash(整数)：数值与 CPython 不同，只看速度 | 36311136 | 248.015 | 6.80 | 是 |
-| `45_type` | `type` | type(x) == int：编译期折叠 | 160187421 | 241.885 | 1.50 | 是 |
-| `46_id` | `id` | id(整数)：pyadamas 返回机器字，语义与 CPython 不同 | 141712193 | 244.190 | 1.71 | 是 |
-| `47_open` | `open` | open/write/close + open/read/close | 22580 | 246.875 | 10881.73 | 是 |
-| `48_print_sep` | `print` | print(多个值, sep=...) | 2806919 | 247.765 | 87.85 | 是 |
-| `49_genexp_range` | `（生成器表达式）` | 生成器表达式的源是 range：走边界值 + 计数循环，不再实体化（range 是 N 的 10 倍） | 6000000 | 170.705 | 28.26 | 是 |
-| `50_range_object` | `range_object` | range 对象当迭代源：惰性，逐个产出 | 124588614 | 236.925 | 1.89 | 是 |
-| `51_len_cjk` | `len_cjk` | len() 对非 ASCII 串（码点语义，应仍是 O(1)） | 80000000 | 196.367 | 2.44 | 是 |
-| `52_index_cjk` | `index_cjk` | 非 ASCII 串的顺序下标（有游标时应线性） | 7723161 | 245.444 | 31.63 | 是 |
-| `53_iter_cjk` | `iter_cjk` | for ch in str（游标保证线性） | 22461 | 243.734 | 10799.51 | 是 |
+| `01_print_int` | `print` | throughput of printing integers (writes to /dev/null) | 6087188 | 251.519 | 41.13 | yes |
+| `02_print_str` | `print` | throughput of printing strings | 8569533 | 247.456 | 28.74 | yes |
+| `03_len` | `len` | len(string), indexed to vary the element and avoid constant folding | 99623576 | 244.243 | 2.44 | yes |
+| `04_int` | `int` | int(string) parsing | 17115942 | 249.675 | 14.52 | yes |
+| `05_float` | `float` | float(string) parsing | 14689075 | 249.561 | 16.91 | yes |
+| `06_str` | `str` | str(integer) conversion (uses len to measure result length) | 7050608 | 238.822 | 33.71 | yes |
+| `07_bool` | `bool` | bool(integer) | 81160863 | 246.702 | 3.03 | yes |
+| `08_range` | `range` | range iteration | 490642257 | 244.465 | 0.50 | yes |
+| `09_next` | `next` | next(generator): source is a list, to avoid counting range materialization overhead | 5479984 | 243.206 | 44.17 | yes |
+| `10_abs` | `abs` | abs(integer) | 48909124 | 247.928 | 5.05 | yes |
+| `11_min` | `min` | min(list): modifies elements each iteration so LICM cannot hoist it | 8198492 | 246.386 | 29.91 | yes |
+| `12_max` | `max` | max(list) | 8168145 | 245.416 | 29.90 | yes |
+| `13_sum` | `sum` | sum(list) | 16039572 | 248.319 | 15.41 | yes |
+| `14_pow` | `pow` | pow(x, 2) | 59600224 | 240.379 | 4.01 | yes |
+| `15_any` | `any` | any(list): all-zero table, any scans the whole table | 2536352 | 249.684 | 97.98 | yes |
+| `16_all` | `all` | all(list): all-one table, all scans the whole table | 4567443 | 249.235 | 54.31 | yes |
+| `17_complex` | `complex` | complex(i, 1) + abs() | 2696739 | 243.576 | 89.89 | yes |
+| `18_ord` | `ord` | ord(single character) | 38148971 | 248.750 | 6.49 | yes |
+| `19_chr` | `chr` | chr(code point) (uses ord to retrieve length) | 17585016 | 248.346 | 14.06 | yes |
+| `20_hex` | `hex` | hex(integer) | 7464401 | 267.532 | 35.68 | yes |
+| `21_bin` | `bin` | bin(integer) | 6339833 | 247.925 | 38.92 | yes |
+| `22_oct` | `oct` | oct(integer) | 6468809 | 248.248 | 38.20 | yes |
+| `23_round` | `round` | round(float) | 16148466 | 215.999 | 13.30 | yes |
+| `24_divmod` | `divmod` | divmod(integer, integer) | 8452054 | 241.229 | 28.40 | yes |
+| `25_repr` | `repr` | repr(integer) | 7475555 | 251.440 | 33.48 | yes |
+| `26_format` | `format` | format(integer, "d") | 6354654 | 245.009 | 38.37 | yes |
+| `27_list` | `list` | list(list): shallow copy | 3322306 | 236.221 | 70.75 | yes |
+| `28_tuple` | `tuple` | tuple(list): shallow copy | 3218815 | 230.391 | 71.21 | yes |
+| `29_dict` | `dict` | dict(keywords): pyadamas supports keyword form only | 1112955 | 247.013 | 220.90 | yes |
+| `30_set` | `set` | set(list): deduplicate and build table | 158367 | 249.037 | 1565.17 | yes |
+| `31_frozenset` | `frozenset` | frozenset(list): deduplicate and build table | 159984 | 249.276 | 1550.85 | yes |
+| `32_sorted` | `sorted` | sorted(list): re-sorts once per iteration | 713997 | 243.604 | 339.55 | yes |
+| `33_reversed` | `reversed` | reversed(list): reverses once per iteration (CPython returns an iterator, which can only be consumed) | 568826 | 247.802 | 433.59 | yes |
+| `34_enumerate` | `enumerate` | enumerate(list): produces index-value pairs (CPython returns an iterator, which can only be consumed) | 2000000 | 214.563 | 106.70 | yes |
+| `35_zip` | `zip` | zip(list, list) (CPython returns an iterator, which can only be consumed) | 1626680 | 235.898 | 144.30 | yes |
+| `36_isinstance` | `isinstance` | isinstance(integer, int): static type known -> compile-time folded | 400000000 | 181.104 | 0.45 | yes |
+| `37_getattr` | `getattr` | getattr(instance, "field") | 322987944 | 233.478 | 0.72 | yes |
+| `38_setattr` | `setattr` | setattr(instance, "field", value) | 220697975 | 239.662 | 1.08 | yes |
+| `39_hasattr` | `hasattr` | hasattr(instance, "field"): compile-time folded | 217268660 | 235.419 | 1.08 | yes |
+| `40_map` | `map` | map(str, list): desugars to a list comprehension | 100000 | 245.152 | 2439.86 | yes |
+| `41_filter` | `filter` | filter(lambda, list): desugars to a list comprehension | 670778 | 244.277 | 362.43 | yes |
+| `42_callable` | `callable` | callable(function): compile-time folded | 400000000 | 180.789 | 0.45 | yes |
+| `43_issubclass` | `issubclass` | issubclass(class, class): compile-time folded | 400000000 | 181.012 | 0.45 | yes |
+| `44_hash` | `hash` | hash(integer): value differs from CPython; speed only | 36311136 | 248.015 | 6.80 | yes |
+| `45_type` | `type` | type(x) == int: compile-time folded | 160187421 | 241.885 | 1.50 | yes |
+| `46_id` | `id` | id(integer): pyadamas returns a machine word; semantics differ from CPython | 141712193 | 244.190 | 1.71 | yes |
+| `47_open` | `open` | open/write/close + open/read/close | 22580 | 246.875 | 10881.73 | yes |
+| `48_print_sep` | `print` | print(multiple values, sep=...) | 2806919 | 247.765 | 87.85 | yes |
+| `49_genexp_range` | `(generator expression)` | generator expression over range: bounds + counting loop, no materialization (range is 10x N) | 6000000 | 170.705 | 28.26 | yes |
+| `50_range_object` | `range_object` | range object as iteration source: lazy, yields one by one | 124588614 | 236.925 | 1.89 | yes |
+| `51_len_cjk` | `len_cjk` | len() on non-ASCII strings (code-point semantics, should still be O(1)) | 80000000 | 196.367 | 2.44 | yes |
+| `52_index_cjk` | `index_cjk` | sequential indexing of non-ASCII strings (should be linear with a cursor) | 7723161 | 245.444 | 31.63 | yes |
+| `53_iter_cjk` | `iter_cjk` | for ch in str (cursor guarantees linearity) | 22461 | 243.734 | 10799.51 | yes |
 
-「线性」是用 2N 再跑一次 pyadamas 得到的：耗时没跟着翻倍，说明循环体被
-优化掉了（提到循环外 / 常量折叠 / 死代码删除），这时候数字只能当
-「优化器收益」看，不能当「内置函数成本」看。
+"linear" is obtained by running pyadamas again with 2N: if the time does not roughly double, the loop body was optimized away (hoisted / constant-folded / dead-code eliminated); the number is then an "optimizer gain", not a "built-in cost".

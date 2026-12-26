@@ -12,7 +12,7 @@
 # 后果：`def g(xs)`（不标注）能靠调用点实参推出 `list[int]`，
 #       `def g(xs: list)`（裸 list）反而停在 `list[unknown]` —— 标注比不标注还差。
 # 一旦函数体对元素做「需要元素静态类型」的操作，unknown 元素比较会撞上
-# docs/compatibility.md:75 声明的「None 与 0 同一个表示」，把 0 认成 None，
+# docs/reference/compatibility.md:75 声明的「None 与 0 同一个表示」，把 0 认成 None，
 # 抛 TypeError。最小判据（当前红，修复后应变绿）见 §9「验收判据」。
 #
 # 因此本文件**只断言当前已正确、且第 1 层修完也不会变的语义**：

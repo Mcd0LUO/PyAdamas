@@ -1,86 +1,65 @@
-# R43 C++ 逼近归因：fannkuch / collatz（cpp2 子代理）
+# R43 C++ gap attribution: fannkuch / collatz (cpp2 subagent)
 
-基线 master `72e5bb81`，私有构建 `build/cpp2`（Release，生成码 -O2）；C++ 为 `g++ -O2`。
-计时：bench/pinbench.py pin-min 口径（绑同一空闲核、15 轮、ABBA、warmup=2、min/median）。
-指令/分支/缓存：valgrind cachegrind 3.26（--branch-sim=yes）；调用次数用 callgrind。
+> Historical analysis snapshot. Baseline master `72e5bb81`, private Release build (generated code -O2); C++ with `g++ -O2`.
 
-## 1. 复现基线（pin，15 轮，CPU 95）
+Timing: `bench/pinbench.py` pin-min methodology (pinned to the same idle core, 15 rounds, ABBA, warmup=2, min/median).
+Instruction/branch/cache: valgrind cachegrind 3.26 (`--branch-sim=yes`); call counts via callgrind.
 
-| 用例 | pa min/med (ms) | cpp min/med (ms) | pa/cpp(min) |
+## 1. Reproduce baseline (pin, 15 rounds, CPU 95)
+
+| Case | pa min/med (ms) | cpp min/med (ms) | pa/cpp (min) |
 |---|---|---|---|
 | fannkuch N=8 | 5.617 / 5.975 | 4.219 / 4.534 | **1.331** |
 | collatz N=50000 | 13.715 / 13.812 | 12.969 / 13.044 | **1.058** |
 
-**进程启动固定开销（重要）**：同机 pin 空程序 min：pa 2.519ms、cpp 2.191ms；/bin/true 2.588ms
-（含 python fork+taskset exec）。deduct 各自空程序基线后**算法段**：
+**Fixed process startup overhead (important)**: on the same machine, pinned empty program min: pa 2.519 ms, cpp 2.191 ms; /bin/true 2.588 ms (including python fork+taskset exec). After deducting each empty-program baseline, the **algorithm segment**:
 
-| 用例 | pa 算法段 | cpp 算法段 | 比值 |
+| Case | pa algorithm segment | cpp algorithm segment | Ratio |
 |---|---|---|---|
-| fannkuch | 3.10 ms | 2.03 ms | **1.53×** |
-| collatz | 11.20 ms | 10.78 ms | 1.04× |
+| fannkuch | 3.10 ms | 2.03 ms | **1.53x** |
+| collatz | 11.20 ms | 10.78 ms | 1.04x |
 
-即 fannkuch 的 1.33× 被 ~2.5ms 固定启动开销稀释，真实算法段差距 1.5×；collatz 差距 ~4%。
+That is, fannkuch's 1.33x is diluted by ~2.5 ms fixed startup overhead; the true algorithm segment gap is 1.5x; collatz gap ~4%.
 
-## 2. fannkuch：结构级差距（Python list 语义 vs C++ 定长数组）
+## 2. fannkuch: structural gap (Python list semantics vs C++ fixed-size arrays)
 
-cachegrind 全量计数：
+cachegrind totals:
 
-| 指标 | pa | cpp | 比值 |
+| Metric | pa | cpp | Ratio |
 |---|---|---|---|
-| Ir | 16,550,525 | 7,276,407 | 2.27× |
-| D refs | 8,427,722 | 2,655,631 | 3.17× |
-| 条件分支 | 2,721,994 | 1,021,709 | 2.66× |
-| 条件分支误预测 | 188,660 | 95,130 | 1.98× |
-| D1/LLd misses | 4,488 / 3,853 | 16,112 / 9,437 | pa 更少 |
+| Ir | 16,550,525 | 7,276,407 | 2.27x |
+| D refs | 8,427,722 | 2,655,631 | 3.17x |
+| Conditional branches | 2,721,994 | 1,021,709 | 2.66x |
+| Conditional branch mispredictions | 188,660 | 95,130 | 1.98x |
+| D1/LLd misses | 4,488 / 3,853 | 16,112 / 9,437 | fewer in pa |
 
-- cpp 7.28M Ir = main 4.76M（算法主体）+ memmove 0.56M（也是算法）+ **启动 1.95M**；
-  pa 启动仅 ~0.16M。**算法段 Ir：pa 16.39M vs cpp 5.32M = 3.08×**（cpp 的启动 Ir 更多，
-  所以差距不能用启动解释）。
-- cpp 比 pa 多出的两项**算法级变换**（反汇编证实）：
-  1. `for (j=0;j<i;++j) perm[j]=perm[j+1]`（行 53）被 g++ 变成 **memmove**
-     （40,319 次调用、14 Ir/次、共 0.56M）；pa 逐元素 69,273 次 × 22 Ir = 1.52M。
-  2. `for (i=0;i<n;++i) temp[i]=perm[i]`（n=8 编译期常量）：cpp 是 2×`movdqu`+`movups`
-     （~4 Ir）；pa 走 `pa_list_copy_range`+memcpy（64+12 Ir/次）。
-- 每轮 `temp = []`（20,160 次）生命周期 = **4.14M Ir（25%）**：
-  `pa_list_new` 55/call + `pa_list_inline8_alloc_fast` 21/call、`pa_list_copy_range` 64/call
-  + memcpy 12/call、`pa_rc_dec_slow` 53/call；C++ 同语义 ~4 Ir。
-- 置换更新段（源码行 16/41–56）= 6.09M Ir（47% of 函数体）。`perm[j] = perm[j+1]` 22 Ir/次、
-  `count[i] += 1` 22 Ir/次（C++ 各约 4）：每次读写 = 槽重载 + len 装载 + 无符号界检查
-  + elem_kind 检查（kind==0 才直写）。C++ 侧 `int` 4 字节，pa 元素 8 字节（D refs 3.17×）。
-- 反转循环有 BCE（入口一次性检查 + data 指针外提），内层 swap 14.7 Ir/次 ≈ C++，不是瓶颈。
-- **诊断变体**：`temp` 预分配 + 原地覆写（等价算法，免去每轮分配/拷贝/释放），同轮 pin：
-  pa 5.883 → pa_hoist 5.561（**−5.5% 墙钟 / −10% 算法段**）。把 25% 指令的分配 churn
-  全去掉也只回收 5.5% 墙钟——差距是检查型 list 读写 + RC + 8 字节元素 + 缺少定长数组
-  变换的整体摊薄，不是单一热点。微改无法逼近 0.95。
+- cpp 7.28M Ir = main 4.76M (algorithm body) + memmove 0.56M (also algorithm) + **startup 1.95M**; pa startup only ~0.16M. **Algorithm-segment Ir: pa 16.39M vs cpp 5.32M = 3.08x** (cpp has more startup Ir, so the gap cannot be explained by startup).
+- Two **algorithm-level transformations** in cpp beyond pa (confirmed by disassembly):
+  1. `for (j=0;j<i;++j) perm[j]=perm[j+1]` (line 53) was turned into **memmove** by g++ (40,319 calls, 14 Ir/call, 0.56M total); pa does per-element 69,273 calls x 22 Ir = 1.52M.
+  2. `for (i=0;i<n;++i) temp[i]=perm[i]` (n=8 compile-time constant): cpp uses 2x`movdqu`+`movups` (~4 Ir); pa uses `pa_list_copy_range`+memcpy (64+12 Ir/call).
+- Per-round `temp = []` (20,160 times) lifetime = **4.14M Ir (25%)**: `pa_list_new` 55/call + `pa_list_inline8_alloc_fast` 21/call, `pa_list_copy_range` 64/call + memcpy 12/call, `pa_rc_dec_slow` 53/call; equivalent C++ semantics ~4 Ir.
+- Permutation update segment (source lines 16/41-56) = 6.09M Ir (47% of function body). `perm[j] = perm[j+1]` 22 Ir/call, `count[i] += 1` 22 Ir/call (C++ about 4 each): each read/write = slot reload + len load + unsigned bounds check + elem_kind check (direct write only when kind==0). C++ `int` is 4 bytes; pa element is 8 bytes (D refs 3.17x).
+- The reversal loop has BCE (one-time entry check + data pointer hoisting); inner swap 14.7 Ir/call ~= C++, not the bottleneck.
+- **Diagnostic variant**: preallocate `temp` and overwrite in place (equivalent algorithm, avoiding per-round allocation/copy/free); same-round pin: pa 5.883 -> pa_hoist 5.561 (**-5.5% wall clock / -10% algorithm segment**). Removing all the allocation churn that accounts for 25% of instructions recovered only 5.5% wall clock - the gap is the combined dilution of checked list reads/writes + RC + 8-byte elements + lack of fixed-size array transforms, not a single hot spot. Small tweaks cannot approach 0.95.
 
-## 3. collatz：g++ 算法级融合 + 分支误预测主导
+## 3. collatz: g++ algorithm-level fusion + branch mispredictions dominate
 
-cachegrind（原版 / 融合诊断变体）：
+cachegrind (original / fused diagnostic variant):
 
-| 指标 | pa | C++ | pa_fused | cpp_fused |
+| Metric | pa | C++ | pa_fused | cpp_fused |
 |---|---|---|---|---|
 | Ir | 37,869,529 | 20,711,535 | 29,541,384 | 19,067,887 |
-| 条件分支 | 10,243,578 | 5,124,904 | 6,912,296 | 5,124,908 |
-| 误预测 | 1,704,061 | 1,559,705 | 1,712,606 | 1,445,740 |
+| Conditional branches | 10,243,578 | 5,124,904 | 6,912,296 | 5,124,908 |
+| Mispredictions | 1,704,061 | 1,559,705 | 1,712,606 | 1,445,740 |
 
-- C++ 反汇编证实 g++ 做了**算法级变换**：奇数步与紧随的除 2 合并
-  （`n = (3n+1)>>1; c += 2`，因 3n+1 恒偶），循环 trip 减半；pa 每步 2 条条件分支
-  （奇偶 + 回边），cpp 平均 1.5 条。
-- pin A/B 融合源码变体（15 轮，CPU 94）：pa 13.712 / cpp 12.747 / **pa_fused 13.061** /
-  cpp_fused 11.307 → pa_fused/cpp = **1.025**（同轮 pa/cpp = 1.076）；融合解释约 2/3 差距。
-- 但 pa_fused/cpp_fused = 1.155：pa_fused 多 10.5M Ir 却只慢 15.5%，误预测 1.713M vs
-  1.446M（+267k）——**墙钟差距由分支误预测条数主导**（~15 cycle/次 ≈ 0.7ms），不是 Ir。
-- 把 steps 手动内联进主循环：Ir 37.62M（−0.25M）、误预测 1,704,366（不变）→ 内联不是原因。
-- 取模/除常数降强度不是问题：pa 已发 `testq $1` + `sarq $1`，无 idiv（DIVPOW2WIDE 无关）。
+- C++ disassembly confirms g++ performed an **algorithm-level transformation**: the odd step is merged with the immediately following divide-by-2 (`n = (3n+1)>>1; c += 2`, since 3n+1 is always even), halving loop trips; pa has 2 conditional branches per step (parity + back edge), cpp averages 1.5.
+- pin A/B fused source variant (15 rounds, CPU 94): pa 13.712 / cpp 12.747 / **pa_fused 13.061** / cpp_fused 11.307 -> pa_fused/cpp = **1.025** (same-round pa/cpp = 1.076); fusion explains about 2/3 of the gap.
+- But pa_fused/cpp_fused = 1.155: pa_fused has 10.5M more Ir yet is only 15.5% slower; mispredictions 1.713M vs 1.446M (+267k) - **the wall-clock gap is dominated by the number of branch mispredictions** (~15 cycles each ~= 0.7 ms), not Ir.
+- Manually inlining steps into the main loop: Ir 37.62M (-0.25M), mispredictions 1,704,366 (unchanged) -> inlining is not the cause.
+- Modulo/constant-division strength reduction is not the issue: pa already emits `testq $1` + `sarq $1`, no idiv (DIVPOW2WIDE unrelated).
 
-## 4. 结论（负结论）
+## 4. Conclusion (negative result)
 
-1. **fannkuch 1.33×**（算法段 1.53×）：差距属「Python 动态 list 语义 vs C++ 定长数组」的
-   结构级成本，且 C++ 还额外吃到 g++ 的 memmove 变换 + 定长向量化。通用改进只有静态
-   elem_kind 推断 + 局部 list 逃逸分析/栈化（大特性）才能动；本轮未发现可低风险落地的
-   1–2 个微改（最优单项诊断收益 −5.5% 墙钟）。**建议按算法级/语义级豁免，不追 0.95**。
-2. **collatz 1.06×**（算法段 1.04×）：gap ≈ g++ 的 Collatz 融合变换 + pa 每步多 0.5 条条件
-   分支导致的 +15% 误预测。属算法变换/循环旋转范畴（把出口检查沉入偶分支 + 奇偶臂合并），
-   非通用微优化。维持现状，**不建议为本例引入针对性变换**。
-3. 本轮**无源码改动**（未提交任何编译器/runtime 变更）；所有数字可用 `bench/compare/` 用例
-   复跑。诊断变体脚本未入库；需要时可由本报告重现。
+1. **fannkuch 1.33x** (algorithm segment 1.53x): the gap is structural cost of "Python dynamic list semantics vs C++ fixed-size arrays", and C++ additionally gets g++'s memmove transform + fixed-size vectorization. A general improvement would require static elem_kind inference + local list escape analysis/stack allocation (large feature); this round found no 1-2 low-risk micro-changes (best single diagnostic gain -5.5% wall clock). **Recommend exempting it at algorithm/semantic level; do not chase 0.95.**
+2. **collatz 1.06x** (algorithm segment 1.04x): gap ~= g++'s Collatz fusion transform + pa's extra 0.5 conditional branch per step causing +15% mispredictions. This belongs to algorithm transforms/loop rotation (sinking exit checks into the even branch + merging odd/even arms), not general micro-optimization. Keep as is; **do not introduce a targeted transform for this case.**
+3. This round made **no source changes** (no compiler/runtime changes committed); all numbers can be re-run with the `bench/compare/` cases. Diagnostic variant scripts are not checked in; they can be reproduced from this report if needed.

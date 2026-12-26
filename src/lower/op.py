@@ -652,7 +652,7 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # Production type_tags mode: builtin targets in the unknown domain use the
             # runtime tag test pa_any_type_is(v, 0, code), rather than the probe/const
             # false convention of type_tags off (the latter is silently false for int/bool/
-            # bytes/None/tuple/set, see docs/arch/165 section 4.4).
+            # bytes/None/tuple/set, see historical design notes section 4.4).
             if m.facts.type_tags == 1:
                 code: int = tt_type_code(nm)
                 if code >= 0:

@@ -1,5 +1,5 @@
 # bytes 方法与查找边界（-O2 档 P0 新增：bytes_isascii_rindex 同族，
-# docs/arch/165 §5）。
+# historical design notes §5）。
 #
 # 历史形态：pa -O2 档把 b"\xff".isascii() 折成 True（静默错值）、rindex 边界
 # 参数处理错。覆盖 isascii 的高位字节、rindex 的 start/end 子区间、缺失子串

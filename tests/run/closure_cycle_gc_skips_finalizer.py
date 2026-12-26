@@ -1,5 +1,5 @@
-# P35-B：相互引用的闭包/实例环由分代 GC 回收。当前契约（docs/language.md
-# __del__ 节、docs/compatibility.md 内存回收行）：GC 环回收不调用 __del__，
+# P35-B：相互引用的闭包/实例环由分代 GC 回收。当前契约（docs/reference/language.md
+# __del__ 节、docs/reference/compatibility.md 内存回收行）：GC 环回收不调用 __del__，
 # 但弱引用在对象确认死亡后失效。CPython 3.13 按 PEP 442 会先执行环上对象的
 # __del__（本用例因此与 CPython 输出不同，属已声明差异）。
 # 用足够大的分配压力触发 major GC；被压力对象不含 __del__，只有目标环含。

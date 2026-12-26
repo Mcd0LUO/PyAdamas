@@ -147,7 +147,7 @@ print("mapfilter", list(map(inc, d)), list(filter(odd, d)), list(filter(None, In
 print("iter-tools", list(itertools.chain.from_iterable(RowLists(3))), list(itertools.islice(d, 1, 4)))
 
 # 注意：PyAdamas 的 zip 是立即求值，不完全消费的 zip 对同一趟迭代器的
-# 剩余状态影响与 CPython 惰性 zip 不同（见 docs/compatibility.md）；这里
+# 剩余状态影响与 CPython 惰性 zip 不同（见 docs/reference/compatibility.md）；这里
 # 对共享单趟迭代器只观察完全消费后的状态，zip 截断用临时迭代器观察输出值。
 it = Once(5)
 print("once next", next(it))

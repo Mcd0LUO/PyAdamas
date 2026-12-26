@@ -1,6 +1,6 @@
 """Native socket declarations (C implementation in runtime/rt_net.c).
 
-Design notes in docs/net-lib-design.md: an fd is a plain int and no extra heap
+Design notes in docs/design/net.md: an fd is a plain int and no extra heap
 object is added; every call is a blocking syscall, non-blocking mode is enabled
 by set_nonblocking, and wait_readable/wait_writable (poll) are the yield points
 of the M:N vthread scheduler. IPv4 comes first (IPv6 follows with M:N).

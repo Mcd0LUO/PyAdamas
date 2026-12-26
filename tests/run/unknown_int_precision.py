@@ -3,7 +3,7 @@
 # 背景：pa_any_cmp / pa_any_cmp_t（tagged 与 desc/untagged 两个入口）原来把所有
 # 数值先升成 double 再比，2^53 以上的低位会丢：9007199254740992 与
 # 9007199254740993 被比成相等（`==` 为 True、`<` 为 False）。修复：两侧
-# 都是 int 时按 int64 精确比较；int/float 混比仍按 docs/language.md §比较 的
+# 都是 int 时按 int64 精确比较；int/float 混比仍按 docs/reference/language.md §比较 的
 # 「先提升再比」（转 double），所以 9007199254740993 == 9007199254740992.0 仍为 True。
 #
 # 覆盖：异构 list[unknown] 下标读出、Any 形参（跨函数调用）、算术结果进

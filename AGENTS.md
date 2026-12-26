@@ -1,86 +1,164 @@
-# AGENTS.md —— 给在这个仓库里干活的人和代理
+# AGENTS.md — Notes for contributors and coding agents
 
-> 目标：**用最少的命令拿到可信结论**。构建/测试不便宜（完整 `--merge` 约 2 分钟起，`--release` 更久），「什么时候跑什么」比「跑得多」重要。
-> 现行命令与分级以 [docs/testing.md](docs/testing.md)、[bootstrap/README.md](bootstrap/README.md) 和 `python3 bootstrap/gate.py --help` 为准；历史设计记录见 `docs/arch/`。
-> 宿主 Python 需 **3.14+**（gate/bootstrap 单测依赖 PEP 649；WSL 的 `python3` 可能是 3.13，需显式 `python3.14`）。
+> Goal: **get trustworthy results with the fewest commands**. Builds and tests
+> are not cheap (a full `--merge` takes about 2 minutes, `--release` longer), so
+> knowing *when* to run *what* matters more than running everything.
+> Current commands and tiers are defined by
+> [docs/development/testing.md](docs/development/testing.md),
+> [bootstrap/README.md](bootstrap/README.md), and
+> `python3 bootstrap/gate.py --help`.
+> The host Python must be **3.14+** (gate/bootstrap unit tests rely on PEP 649;
+> WSL's `python3` may be 3.13, so invoke `python3.14` explicitly).
 
-## 0. 优先级
+## 0. Priorities
 
-**包管理（mangling/接口坐标、`check --imports` 包映射、本地名与包名冲突、provider `modules`）与 pya-lsp 一律最后做。**
-在它们之前只做：编译器正确性（静默错值/误报必修）→ 语义缺口 → 性能。理由：这两块接口面最宽、最易随语义返工。
+**Package management (mangling/interface coordinates, `check --imports` package
+mapping, local-name vs package-name conflicts, provider `modules`) and pya-lsp
+always come last.**
+Before them, work only on: compiler correctness (silent wrong values and false
+diagnostics must be fixed) -> semantic gaps -> performance. Those two areas have
+the widest interface surface and are the most likely to be reworked as semantics
+evolve.
 
-## 1. 最易踩的几条
+## 1. Most common pitfalls
 
-1. **非必要不跑全量 ASan**：gate 不含 ASan；只在改 `runtime/` 内存路径或修 UAF/越界时按 §3 跑。
-2. **gate 自带 O0/O2 双档**：`--light`/`--release`/`--win64` 全量，`--merge` 为 `REQUIRED+EXTRA` 核心集（216 例），`--micro`/`--smoke`/`--case` 子集；`tools/difftest.sh` 是旧工具，不要用它替代 `--merge`。
-3. **优先用现有脚本**（§5），不要手搓 `find | xargs` 或按文件名拼合。
-4. **每次合并只跑一次闸门**：合并前 `bash tools/checkall.sh --merge`，发布用 `--release`；不要拼档位或每改一行全跑。
-5. **快速反馈**：`--dev`（只构建）、`--micro`、`--case <文件名>`（点名 `tests/run` 或 10 个固定命名专项）。`--merge` 不能与 `--dev/--micro/--smoke/--quick/--light/--fixedpoint/--case` 组合（会报参数错误）。
+1. **Do not run full ASan unnecessarily**: the gate does not include ASan; run it
+   only when changing `runtime/` memory paths or fixing UAF/out-of-bounds bugs
+   (section 3).
+2. **The gate includes both O0 and O2**: `--light`/`--release`/`--win64` cover the
+   full corpus; `--merge` is the `REQUIRED+EXTRA` core set (216 cases);
+   `--micro`/`--smoke`/`--case` are subsets. `tools/difftest.sh` is an old tool
+   and must not replace `--merge`.
+3. **Prefer existing scripts** (section 5) over hand-rolled `find | xargs` or
+   filename-based concatenation.
+4. **Run the gate once per merge**: `bash tools/checkall.sh --merge` before
+   merging, `--release` for releases; do not mix tiers or run everything after
+   every line changed.
+5. **Fast feedback**: `--dev` (build only), `--micro`, `--case <filename>` (names
+   a `tests/run` case or one of the 10 fixed named cases). `--merge` cannot be
+   combined with `--dev/--micro/--smoke/--quick/--light/--fixedpoint/--case`
+   (argument error).
 
-## 2. 构建与闸门
+## 2. Build and gate
 
-`tools/checkall.sh` 转发到 `bootstrap/gate.py`；默认构建目录 `build/native`（`PYADAMAS_BUILD_DIR` 可切），默认档 `smoke`。
+`tools/checkall.sh` forwards to `bootstrap/gate.py`; the default build directory
+is `build/native` (`PYADAMAS_BUILD_DIR` overrides it) and the default tier is
+`smoke`.
 
 ```bash
-bash bootstrap/bootstrap.sh      # 首次/种子变化：从锁定种子构建 build/native/pyadamas
-cmake --build build/native       # 改编译器/运行期后的增量重建
-bash tools/checkall.sh --dev     # 只构建
-bash tools/checkall.sh --micro   # 双档小集
+bash bootstrap/bootstrap.sh      # first run / seed change: build build/native/pyadamas from the locked seed
+cmake --build build/native       # incremental rebuild after compiler/runtime changes
+bash tools/checkall.sh --dev     # build only
+bash tools/checkall.sh --micro   # small two-tier set
 bash tools/checkall.sh --case 01_basics.py
-bash tools/checkall.sh --plan    # 只看计划
-bash tools/checkall.sh --merge   # 合并前：冷自编 22 单元 + 核心双档语料 + 完整规范对照
-bash tools/checkall.sh --release # 发布：两条独立三代冷固定点
-bash tools/checkall.sh --win64   # 仅原生 Windows：独立 Win64 验收（默认 build/win）
+bash tools/checkall.sh --plan    # show the plan only
+bash tools/checkall.sh --merge   # pre-merge: 22 cold self-build units + core two-tier corpus + full oracle comparison
+bash tools/checkall.sh --release # release: two independent three-generation cold fixed points
+bash tools/checkall.sh --win64   # native Windows only: standalone Win64 acceptance (default build/win)
 ```
 
-- 档位组合、`--base/--no-build/--linker/--resident`、`--win64`（Linux CTest 9 项 / Win64 7 项、`win_smoke` 60 项、936 例全集、三代固定点）与报告语义见 [docs/testing.md](docs/testing.md)；`--win64` 写 `gate-win64.json`，不替代 Linux `--merge`。
-- **不要共用报告目录**：并发验收用不同 `PYADAMAS_BUILD_DIR`（gate 无目录锁）；`--merge` 的 `selfbuild.json` 是单次自编（`selfbuilt`），不是固定点证明。
-- **WSL 跑 `--merge`**：`/mnt/d`（9p）会因 I/O 慢让 `semantic_diff` 120s 预算耗尽；复制到 WSL ext4（如 `/tmp/pa-gate`）构建运行，并核对 `gate-merge.json` 的 `binary_sha256` 与当前二进制一致。
-- gate 不含 ASan/`--perf`/netbench；Windows 其它流程见 `bootstrap/README.md` 与 CI。
+- Tier combinations, `--base/--no-build/--linker/--resident`, `--win64` (Linux
+  CTest 9 items / Win64 7 items, `win_smoke` 60 items, full corpus, three-generation
+  fixed point) and report semantics are described in
+  [docs/development/testing.md](docs/development/testing.md); `--win64` writes
+  `gate-win64.json` and does not replace Linux `--merge`.
+- **Do not share report directories**: concurrent runs need separate
+  `PYADAMAS_BUILD_DIR` values (the gate has no directory lock); `--merge`'s
+  `selfbuild.json` is a single self-build (`selfbuilt`), not a fixed-point proof.
+- **Running `--merge` under WSL**: `/mnt/d` (9p) is slow enough that
+  `semantic_diff` can exhaust its 120s budget; copy to WSL ext4 (e.g.
+  `/tmp/pa-gate`), build and run there, and verify `gate-merge.json`'s
+  `binary_sha256` matches the current binary.
+- The gate does not include ASan/`--perf`/netbench; other Windows flows are in
+  [bootstrap/README.md](bootstrap/README.md) and CI.
 
-## 3. ASan：什么时候必须跑
+## 3. ASan: when it is required
 
-现行 gate 无 ASan；ASan 只给**生成代码**插桩，不插桩编译器本身。selfhost 前端只支持 `-O0`/`-O2`/`-O3`（`-O1` 报错）。
+The current gate has no ASan; ASan instruments only **generated code**, not the
+compiler itself. The selfhost frontend supports only `-O0`/`-O2`/`-O3` (`-O1` is
+an error).
 
-- 改 `runtime/` 内存布局、RC/GC、分配器、索引，新增/删除堆对象种类、改 RC kind/GC 根，或修 UAF/越界：给生成代码开 ASan。单用例 `build/native/pyadamas build --asan -O2 -o /tmp/t 用例.py`，`ASAN_OPTIONS=detect_leaks=0 /tmp/t`；整套用旧 harness `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`（不在 gate/CI，会按需补建 `rt_asan.o`）。
-- 只改类型检查/降级/后端/优化：不跑全量 ASan，最多对目标用例 `--asan` 一次。
-- 只改文档/基准/测试脚本：不跑。
+- When changing `runtime/` memory layout, RC/GC, allocators, indices, adding or
+  removing heap object kinds, changing RC kinds/GC roots, or fixing UAF/OOB bugs,
+  enable ASan for generated code. Single case:
+  `build/native/pyadamas build --asan -O2 -o /tmp/t case.py`, then
+  `ASAN_OPTIONS=detect_leaks=0 /tmp/t`. Full suite via the legacy harness
+  `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/native build/native/pyadamas`
+  (not in gate/CI; builds `rt_asan.o` on demand).
+- When changing only type checking/lowering/backend/optimizer: no full ASan; at
+  most run `--asan` once on the affected case.
+- When changing only docs/benchmarks/test scripts: do not run ASan.
 
-## 4. O0/O2 与差分
+## 4. O0/O2 and diffs
 
-- `--smoke`/`--micro`/`--case` 对子集、`--light`/`--release` 对完整 `tests/run`（另有 `tests/compiler` 规范对照）、`--merge` 对核心集跑 **O0/O2 双档**并比较行为/规范结果，是验证优化遍静默错误的主入口。
-- `tools/difftest.sh`、`tests/run_tests.sh` 仅手动对照/旧套件，不在 gate/CI；不要用其结果替代 gate 报告。
-- **改 `src/` 编译器源码必须跑 `--merge`**；开发中可先用 `--case`/`--micro` 缩小范围，结论以 `--merge` 为准。只改文档/脚本不用跑；只改 `src/`/`runtime/` 注释也会改变行号元数据与 `binary_sha256`，需增量重建并让报告匹配当前二进制。
+- `--smoke`/`--micro`/`--case` cover subsets; `--light`/`--release` cover the full
+  `tests/run` corpus (plus `tests/compiler` oracle fixtures); `--merge` runs both
+  **O0 and O2** on the core set and compares behavior/oracle results, which is the
+  main way to catch silent optimizer bugs.
+- `tools/difftest.sh` and `tests/run_tests.sh` are manual comparison/legacy
+  suites, not part of gate/CI; their results do not replace gate reports.
+- **Changes to `src/` compiler sources require `--merge`**; use `--case`/`--micro`
+  while developing, but `--merge` is authoritative. Doc/script-only changes do
+  not need it. Comment-only changes in `src/`/`runtime/` still change line
+  metadata and `binary_sha256`, so rebuild incrementally and make the report match
+  the current binary.
 
-## 5. 工具与源码纪律
+## 5. Tools and source discipline
 
-| 入口 | 用途 |
+| Entry point | Purpose |
 |---|---|
-| `tools/checkall.sh` / `bootstrap/gate.py` | 原生闸门 |
-| `bootstrap/README.md` | 种子、离线构建、缓存/并行、Windows 流程 |
-| `tools/dev.py` / `tools/impact.py` | 改动面聚焦、调用者与测试建议（用法见 `tools/README.md`） |
-| `tools/selfhost_manifest.py` | 拼合清单与逻辑组（唯一顺序来源） |
-| `tests/check_size.sh` | 分片覆盖、1200 行限与拆分契约 |
-| `tools/table_suite.py` | 统一表驱动 runner（`tests/run` + `tests/fail` + P0） |
-| `tools/win_corpus.py` | Win64 全量语料验收（显式记录 skipped 原因） |
-| `tools/check_docs_links.py` | 文档相对链接检查（手动） |
+| `tools/checkall.sh` / `bootstrap/gate.py` | Native gate |
+| `bootstrap/README.md` | Seeds, offline builds, caching/parallelism, Windows flow |
+| `tools/dev.py` / `tools/impact.py` | Change-surface focus, callers, and test suggestions (see `tools/README.md`) |
+| `tools/selfhost_manifest.py` | Concatenation manifest and logical groups (single source of order) |
+| `tests/check_size.sh` | Shard coverage, 1200-line limit, and split contracts |
+| `tools/table_suite.py` | Unified table-driven runner (`tests/run` + `tests/fail` + P0) |
+| `tools/win_corpus.py` | Win64 full corpus acceptance (records skipped reasons explicitly) |
+| `tools/check_docs_links.py` | Relative Markdown link check (manual) |
+| `tools/check_src_lint.py` | Static lint and comment audit over concatenated sources |
 
-- `src/` 是自举源码分片（≤1200 行），不是独立模块；拼合顺序只来自 `selfhost_manifest.py`。`bootstrap/build.py` 的 `current` 种子锁键是工具契约，不要清理；不再使用 `R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` 或 `# R<数字>：` 轮次头，注释统一用精简英文并引用当前文件/设计文档。
-- 改 `src/` 分片后跑 `bash tests/check_size.sh`（校验分片头/行限/顶层声明；不再登记改动指纹）。
-- `tools/README.md` 顶部是现行入口，后半是历史记录；旧命令里的 `build/lead`、`selfhost/`、`tests/selfhost/` 不代表当前树。
+- `src/` holds selfhost shards (<= 1200 lines), not standalone modules; the
+  concatenation order comes only from `selfhost_manifest.py`. The `current` seed
+  lock key in `bootstrap/build.py` is a tool contract and must not be removed;
+  do not use `R43-SPLIT-HEADER`/`R39-SPLIT-HEADER` or `# R<number>:` round
+  headers; comments are concise English and reference current files or design
+  docs.
+- After editing `src/` shards run `bash tests/check_size.sh` (validates shard
+  headers, line limits, and top-level declarations; change fingerprints are no
+  longer tracked).
+- The top of `tools/README.md` lists current entry points; the rest is historical
+  and old paths such as `build/lead`, `selfhost/`, and `tests/selfhost/` do not
+  represent the current tree.
 
-## 6. 测试用例写法
+## 6. Writing tests
 
-- **新用例不编号**，直接用有意义的文件名；双档行为语料主集在 `tests/run/*.py`（当前 926 个）+ 10 个固定命名专项 = `select_cases(full=True)` 936 例；`tests/compiler/` 的 `asm_cases`/`e2e_cases`/`io_cases` 等由 `bootstrap/check_cases.py`（`oracle` lane）与 CTest 验收。
-- 不要用 `f<数字>` 前缀；不要打印墙钟时间；输出与 CPython 逐字节可比，顺序不确定先排序。
+- **New tests are not numbered**; use meaningful filenames. The two-tier behavior
+  corpus lives in `tests/run/*.py` (currently 929 files) plus 10 fixed named cases
+  = `select_cases(full=True)` 939 cases. `tests/compiler/` fixtures (`asm_cases`,
+  `e2e_cases`, `io_cases`, etc.) are checked by `bootstrap/check_cases.py`
+  (oracle lane) and CTest.
+- Do not use `f<number>` prefixes; do not print wall-clock time; output must be
+  byte-comparable with CPython, and sort when order is nondeterministic.
 
-## 7. 提交与文档纪律
+## 7. Commit and documentation discipline
 
-- **CHANGELOG 只由 lead 写**；代理不写、不改版本号；未发布条目不写成 `## [...]`（版本取首条 `## [`）。
-- **代理不 push**；合并与推送由 lead 做；git add/commit 限定路径，避免扫入他人改动。
-- 不要动 `build/release/`（若存在，0.271 对照）、`pya-lsp/`（若存在，独立仓库）。
-- 文档数字必须实跑并写清口径；完成并被新版本覆盖的逐轮记录直接删除，当前文档只留现行契约与当前实测基线；文档链接用 `tools/check_docs_links.py` 检查。
+- **Only the lead writes CHANGELOG**; agents do not edit it or bump versions.
+  Unreleased entries are not written as `## [...]` (the version comes from the
+  first `## [` entry).
+- **Agents do not push**; the lead handles merges and pushes. Keep `git add`/
+  `commit` scoped to the intended paths to avoid sweeping up unrelated changes.
+- Do not touch `build/release/` (if present, 0.271 comparison) or `pya-lsp/` (if
+  present, separate repository).
+- Documentation numbers must come from actual runs with stated methodology;
+  superseded per-round records are deleted, leaving only current contracts and
+  current measured baselines. Check links with `tools/check_docs_links.py`.
 
-## 8. 目录速查
+## 8. Directory map
 
-`src/{frontend,typecheck,ir,lower,opt,backend,driver,shared}/` 为编译器分片（拼合顺序见 manifest）；`runtime/` 为 C11 运行期；`stdlib/` 为 `.py` 标准库与 `sigs/*.pysig`；`bootstrap/` 为种子引导与闸门；`tests/run/` 为 gate 双档行为语料主集，`tests/compiler/` 为规范/对照语料（oracle lane），`tests/strict`/`fail`/`modules`/`unsupported` 为旧套件；`tools/` 为开发基础设施；`docs/` 索引在 `docs/index.md`（接手先读），按轮次编号的历史设计记录在 `docs/arch/`（不再修改）。
+`src/{frontend,typecheck,ir,lower,opt,backend,driver,shared}/` are compiler
+shards (concatenation order in the manifest); `runtime/` is the C11 runtime;
+`stdlib/` holds `.py` standard library modules and `sigs/*.pysig`;
+`bootstrap/` holds seed bootstrap and gate scripts; `tests/run/` is the main
+two-tier behavior corpus, `tests/compiler/` holds oracle/comparison fixtures,
+and `tests/strict`/`fail`/`modules`/`unsupported` are legacy suites; `tools/`
+holds developer infrastructure; documentation starts at `docs/index.md`.

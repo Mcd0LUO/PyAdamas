@@ -1,6 +1,6 @@
 # P35-B：任务被取消后，在 except CancelledError 里再 await 一个检查点并
 # 正常 return。取消请求只在最近的 await 点投递一次；处理器内的新挂起不应
-# 被再次取消（CPython 3.13 同构；对应 docs/language.md 取消语义、P20-P21）。
+# 被再次取消（CPython 3.13 同构；对应 docs/reference/language.md 取消语义、P20-P21）。
 import asyncio
 
 

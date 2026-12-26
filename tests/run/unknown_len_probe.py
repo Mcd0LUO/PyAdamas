@@ -32,7 +32,7 @@ def main() -> None:
 
     # int 必须抛 TypeError（修复前是段错误）。
     # 单独取返回值再 print：print 的实参求值顺序与 CPython 不同（已判负的
-    # 已知差异，见 docs/compatibility.md），不要在 print 里直接写会抛异常的调用。
+    # 已知差异，见 docs/reference/compatibility.md），不要在 print 里直接写会抛异常的调用。
     try:
         n = sizeof(7)
         print('int', n)

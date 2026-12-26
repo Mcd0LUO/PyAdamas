@@ -5,7 +5,7 @@ Compiler switch (off by default): =1 logs events to stderr; =<path> appends to a
 a multi-process suite can accumulate them. Each TAB-separated log line has 13 columns:
 DICTAUDIT v1 pid seq phase act val unit origin cls imported ptr site, with
 phase=front/lower, act=write/read, and write val being the pre-write old value.
-Criterion (matches docs/arch/16-parallel-design.md section 3): every lower write event
+Criterion (matches historical design notes section 3): every lower write event
 must have an earlier front write for the same (pid, ClassInfo*), else it is a violation;
 front reads that observe a true value set only by lower are listed separately.
 Pass --rebuild, otherwise modcache/progcache hits skip front/lower and the log stays

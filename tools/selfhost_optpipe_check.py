@@ -26,7 +26,7 @@
 #  [8] Parity diff attribution (--m2-attr): group unequal cases from [7] by IR line-diff shape
 #      (F-ir-model/F-asm-rt/L-unchecked/L-builtin-reduce/L-str-iadd-slot/L-rc-elide/
 #      P-inline-envslot/P-renumber/P-structural), print per-group counts and per-case lists;
-#      definitions/root causes in docs/arch/133-r60-m2-attribution.md.
+#      definitions/root causes in historical design notes
 #
 # Usage:
 #   python3 tools/selfhost_optpipe_check.py                  # [1][2][3][5][6][7] (no oracle)
@@ -52,13 +52,13 @@ Q = chr(39)
 # reference inline skips callees with env_slot>=0 (closures pass the environment via %r10), while
 # the pa inline text layer cannot see env_slot (opt_inline.py text-layer rule 3) -> it inlines
 # those closure functions. 5 capture_* cases; fix requires a third in-process lower->IR
-# handoff item (env_slot), see docs/arch/127-r58-optsmall.md risk section.
+# handoff item (env_slot), see historical design notes risk section.
 KNOWN_NS_DIFF = ('capture_float', 'capture_func_value', 'capture_param',
                  'capture_shadow_param', 'capture_str')
 
 # [8]: byte-level parity diff attribution (--m2-attr; reproducible without an oracle).
 # Each case where pa --opt=pipe != reference ir -O2 is assigned to a group by IR line-diff
-# shape; group names/root causes match the attribution matrix in docs/arch/133-r60-m2-attribution.md.
+# shape; group names/root causes match the attribution matrix in historical design notes
 M2_ID_RE = None
 def m2_attr_idscan(line):
     global M2_ID_RE
@@ -828,7 +828,7 @@ def main():
         counts = {}
         for it in attr:
             counts[it['class']] = counts.get(it['class'], 0) + 1
-        say('[8] M2 差归因（%d 例；stage0 ir -O2 vs pa --opt=pipe；口径见 docs/arch/133）'
+        say('[8] M2 差归因（%d 例；stage0 ir -O2 vs pa --opt=pipe；口径见 historical design notes）'
             % len(attr))
         for cls in sorted(counts):
             say('    %-16s %d' % (cls, counts[cls]))

@@ -17,7 +17,7 @@
 # 风险远大于收益。所以这是**有意的能力限制**（不是 bug），文档已写明。
 #
 # 本用例守 M=1 的正常路径。M>1 的拒绝路径由 mn 闸门与定向脚本验证
-# （见 docs/compatibility.md「asyncio 与多线程」）。
+# （见 docs/reference/compatibility.md「asyncio 与多线程」）。
 
 import asyncio
 

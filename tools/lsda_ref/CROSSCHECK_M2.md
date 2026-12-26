@@ -1,69 +1,107 @@
-# 交叉核对：M2 实际发射的 LSDA（只用本目录解码器 + 独立判断）
+# Cross-check: LSDA emitted by the earlier fixtures (independent decoder + independent verdict)
 
-> 对象：tests/exc/z1_rt/ 下 z1_step2.S / z1_step3.S / z1_broken_lsda.S 实际发射的 5 段 LSDA 字节，
-> 以及同目录手写汇编的 .eh_frame augmentation。
-> 方法：只读 tests/exc/ 源码 → 用 gcc 自己重编到 tools/lsda_ref/out/crosscheck_m2/ →
-> 用本目录自写解码器 decode_eh_lsda.py 逐字段解码（不采用 M2 的结论）→
-> 再用 libstdc++ 的 __gxx_personality_v0 做运行时裁决。
-> 复现：`bash tools/lsda_ref/crosscheck_m2.sh`（全部证据落在 out/crosscheck_m2/）。
-> 环境：gcc/g++ 14.2.0-19、binutils 2.44、libstdc++.so.6、libgcc_s.so.1。
+> Subject: the 5 LSDA byte blobs emitted by `z1_step2.S` / `z1_step3.S` /
+> `z1_broken_lsda.S` under `tests/exc/z1_rt/`, plus the `.eh_frame` augmentation
+> from the hand-written assembly in the same directory.
+>
+> Note: this cross-check examined the earlier private LSDA form
+> (`ttype_encoding=0xff`, action index 1, action record `(filter, 0)`). The
+> `z1_rt` fixtures were later upgraded to the GCC-compatible catch-all form
+> (`ff 9b ...`, action `(filter=1, next=0)` + null TType entry); the byte tables
+> in sections 1, 2, and 4 record the historical measurements of the earlier
+> form. The replica fixtures under `crosscheck_m2/` still use the old form for
+> the runtime verdict in section 3.
+>
+> Method: read-only on `tests/exc/` sources -> recompile with gcc into
+> `tools/lsda_ref/out/crosscheck_m2/` -> decode every field with this
+> directory's own `decode_eh_lsda.py` (without taking the emitter's conclusions)
+> -> runtime verdict with libstdc++'s `__gxx_personality_v0`.
+>
+> Reproduce: `bash tools/lsda_ref/crosscheck_m2.sh` (all evidence under
+> `out/crosscheck_m2/`).
+>
+> Environment: gcc/g++ 14.2.0-19, binutils 2.44, libstdc++.so.6, libgcc_s.so.1.
 
-## 0. 结论（先给裁决）
+## 0. Conclusions (verdict first)
 
-1. **字节结构层面：ABI 合法。** 5 段里有 4 段（step2、step3 handler/cleanup/nopad）的表头字段全部符合 Itanium ABI；
-   `ttype_encoding = 0xff` 时「TType 偏移字段整段消失」这一点它们**算对了**（0xff 之后紧跟的就是 call-site 编码字节 0x01）。
-   action 记录 `(filter=0, next=0)` 本身也是合法的 ABI 记录。
-2. **语义层面：这不是 ABI 的 handler，而是它们自定义的解释。** ABI 规定 action 记录的 `filter=0` 是 **cleanup**
-   （phase 1 不会认领 handler）；catch-all 必须是 `filter>0` + TType 表里的 null type_info* 项（ttype_encoding 不能是 0xff）。
-   它们的 personality「只看 call-site 的 action 下标是否 !=0，不读 action 表 filter」——这是私有约定。
-3. **用真正的 __gxx_personality_v0 实测**：M2 的「handler」字节（action=1、记录 filter=0）在 gcc personality 下
-   被当成 **cleanup**：phase 1 不抓，phase 2 只跑 landing pad（实测 landing pad 跑 1 次），异常继续传到外层
-   `catch(int)`（实测 caught=7）。而把 action 记录换成 filter=1（仍在 ttype=0xff 下）时，phase 1 直接
-   **SIGABRT**（backtrace：__gxx_personality_v0 → abort）。
-4. **0xfe 负向用例不是「合法但含义不同」，而是结构非法。** 0xfe != 0xff，会让 TType 偏移字段「重新出现」：
-   紧随其后的 0x01 被吃成 TType offset，于是 call-site 编码被读成 0x04（=DW_EH_PE_udata8），
-   call-site 表随后越界（表长 8 字节，但每项至少要 3×8 字节）。它测的是自家校验器能报 ENCODING 错，
-   不是「ABI 对错误编码的处理」——libstdc++ 在这里会越界读而不是干净报错。
-5. **互通会有障碍。** ttype=0xff 方案要接真实 C++ 异常（cimport），至少缺：类型表/类型匹配、
-   filter 语义、`__cxa_exception`/`_UA_HANDLER_FRAME` 协议。另有独立隐患：cleanup 帧的 landing pad 里
-   `call _Unwind_Resume` 的 PC 没有被 call-site 表覆盖（实测在 gcc personality 下会 found_terminate），
-   GCC 会补一段「lp=0」的保护区——这跟 ttype 编码无关，但同样属于「与 gcc 不同构」的隐患。
+1. **Byte structure: ABI-legal.** 4 of the 5 segments (step2, step3
+   handler/cleanup/nopad) have header fields fully conforming to the Itanium
+   ABI; with `ttype_encoding = 0xff` they got "the TType offset field disappears
+   entirely" **right** (the byte right after 0xff is the call-site encoding byte
+   0x01). The action record `(filter=0, next=0)` is itself a legal ABI record.
+2. **Semantics: not an ABI handler, but their custom interpretation.** The ABI
+   says `filter=0` in an action record is **cleanup** (phase 1 does not claim a
+   handler); catch-all must be `filter>0` + a null `type_info*` entry in the
+   TType table (`ttype_encoding` cannot be 0xff). Their personality "only checks
+   whether the call-site action index != 0 and does not read the action table
+   filter" -- that is a private convention.
+3. **Measured with the real `__gxx_personality_v0`**: the earlier "handler" bytes
+   (action=1, record filter=0) are treated as **cleanup** by the gcc personality:
+   phase 1 does not catch, phase 2 only runs the landing pad (measured landing
+   pad runs once), and the exception continues to the outer `catch(int)`
+   (measured caught=7). Changing the action record to filter=1 (still under
+   ttype=0xff) makes phase 1 directly **SIGABRT** (backtrace:
+   `__gxx_personality_v0 -> abort`).
+4. **The 0xfe negative case is not "legal but different meaning", it is
+   structurally invalid.** Because `0xfe != 0xff`, the TType offset field
+   "reappears": the immediately following `0x01` is consumed as the TType
+   offset, so the call-site encoding is read as `0x04` (=DW_EH_PE_udata8), and
+   the call-site table then goes out of bounds (table length 8 bytes, but each
+   entry needs at least 3x8 bytes). It tests that their own validator reports an
+   ENCODING error, not "how the ABI handles a bad encoding" -- libstdc++ would
+   over-read here rather than report a clean error.
+5. **Interoperability will be an obstacle.** To connect the ttype=0xff scheme to
+   real C++ exceptions (cimport), at least the following are missing: type
+   table/type matching, filter semantics, and the
+   `__cxa_exception`/`_UA_HANDLER_FRAME` protocol. There is another independent
+   hazard: the PC of `call _Unwind_Resume` in the cleanup frame's landing pad is
+   not covered by the call-site table (measured to go `found_terminate` under
+   the gcc personality); GCC emits an extra "lp=0" protected range -- this is
+   independent of the ttype encoding, but is also a "not identical to gcc"
+   hazard.
 
 ---
 
-## 1. 我重编得到的真实字节（与任务消息引用的值有出入）
+## 1. Real bytes from recompilation (different from the bytes quoted earlier)
 
-用 `gcc -c -Wa,-L` 重编 tests/exc/z1_rt/ 的源码（不改动原文件），`readelf -x .gcc_except_table`：
+Recompiling the `tests/exc/z1_rt/` sources with `gcc -c -Wa,-L` (without
+modifying the original files) and running
+`readelf -x .gcc_except_table`:
 
-| 夹具 | 任务消息引用的字节 | 我重编的实际字节 | 说明 |
+| Fixture | Earlier quoted bytes | Recompiled bytes at the time | Note |
 |---|---|---|---|
-| z1_step2 | `ff ff 01 04 08 0e 1d 01 00 00 00 00` | `ff ff 01 04 08 17 26 01 00 00 00 00` | 结构相同；len=0x17、lp=0x26（消息里的 0x0e/0x1d 对不上当前源码，可能引用了旧版本）。结论不受影响。 |
-| z1_step3 handler | `ff ff 01 04 08 09 18 01 00 00 00 00` | 同左 | 12 字节 = LSDA 10 字节 + `.align 4` 的 2 字节 padding。 |
-| z1_step3 cleanup | `ff ff 01 04 08 09 18 00 00 00 00`（11 字节） | `ff ff 01 04 08 09 18 00`（8 字节） | 引用的 11 字节里，后 3 个 0 不属于这段 LSDA（是 padding/后续数据）。 |
-| z1_step3 nopad | `ff ff 01 04 08 09 00 00` | 同左（8 字节） | 一致。 |
-| z1_broken_lsda | `ff fe 01 04 08 09 18 01 00 00 00 00` | 同左（12 字节） | 一致。 |
+| z1_step2 | `ff ff 01 04 08 0e 1d 01 00 00 00 00` | `ff ff 01 04 08 17 26 01 00 00 00 00` | Same structure; len=0x17, lp=0x26 (the quoted 0x0e/0x1d do not match the source at that time and may have come from an older version). The conclusion is unaffected. |
+| z1_step3 handler | `ff ff 01 04 08 09 18 01 00 00 00 00` | same as left | 12 bytes = 10-byte LSDA + 2 bytes of `.align 4` padding. |
+| z1_step3 cleanup | `ff ff 01 04 08 09 18 00 00 00 00` (11 bytes) | `ff ff 01 04 08 09 18 00` (8 bytes) | Of the quoted 11 bytes, the trailing three 0 bytes are not part of this LSDA (padding/following data). |
+| z1_step3 nopad | `ff ff 01 04 08 09 00 00` | same as left (8 bytes) | Agrees. |
+| z1_broken_lsda | `ff fe 01 04 08 09 18 01 00 00 00 00` | same as left (12 bytes) | Agrees. |
+
+These values are the earlier private form; current fixtures emit the
+GCC-compatible `ff 9b ...` form instead.
 
 ---
 
-## 2. 逐字段解码（本目录 decode_eh_lsda.py）
+## 2. Per-field decode (this directory's `decode_eh_lsda.py`)
 
-### 2.1 z1_step2（实际字节）——结构合法，语义是 cleanup
+### 2.1 z1_step2 (actual bytes at the time) -- structurally legal, semantics are cleanup
 
 ```text
-偏移 字节      字段                         解释
-0x00 ff        lpstart_encoding             DW_EH_PE_omit → LPStart = FDE region start
-0x01 ff        ttype_encoding               DW_EH_PE_omit → 没有类型表；TType 偏移字段不存在
+Offset Byte    Field                        Meaning
+0x00 ff        lpstart_encoding             DW_EH_PE_omit -> LPStart = FDE region start
+0x01 ff        ttype_encoding               DW_EH_PE_omit -> no type table; TType offset field absent
 0x02 01        call_site_encoding           DW_EH_PE_uleb128
-0x03 04        call_site_table_length       4 字节（1 条）
+0x03 04        call_site_table_length       4 bytes (1 entry)
 0x04-0x07      08 17 26 01                  start=8, len=0x17, landing_pad=0x26, action=0x1
-0x08-0x09      00 00                        action 记录 (filter=0, next=0)
-0x0a-0x0b      00 00                        .align 4 padding（不属于任何表）
+0x08-0x09      00 00                        action record (filter=0, next=0)
+0x0a-0x0b      00 00                        .align 4 padding (not part of any table)
 ```
 
-- 与源码符号对得上：start=8（.LEHB_step2 相对函数起点）、len=0x17（三条 call 的连续保护区）、
-  landing_pad=0x26（z1_step2_lp）、action=1。
-- ABI 判定：**header 合法；action 记录 (filter=0,next=0) 在 ABI 里是「cleanup」**，不是 catch-all。
-- 逻辑长度 0xa（10 字节），尾部 2 字节是 `.align 4` padding。
+- Matches the source symbols: start=8 (`.LEHB_step2` relative to function start),
+  len=0x17 (continuous protected range of the three calls), landing_pad=0x26
+  (`z1_step2_lp`), action=1.
+- ABI verdict: **header legal; action record `(filter=0,next=0)` is "cleanup" in
+  the ABI**, not catch-all.
+- Logical length 0xa (10 bytes); the trailing 2 bytes are `.align 4` padding.
 
 ### 2.2 z1_step3 handler / cleanup / nopad
 
@@ -72,153 +110,206 @@ handler: ff ff 01 04 | 08 09 18 01 | 00 00 | 00 00
          LPStart omit | TType omit | cs enc=uleb | cs len=4
          start=8 len=9 lp=0x18 action=1 | action(filter=0,next=0) | pad 2B
 cleanup: ff ff 01 04 | 08 09 18 00
-         start=8 len=9 lp=0x18 action=0        （action=0 = 没有 action 记录，纯 cleanup）
+         start=8 len=9 lp=0x18 action=0        (action=0 = no action record, pure cleanup)
 nopad:   ff ff 01 04 | 08 09 00 00
-         start=8 len=9 lp=0     action=0        （lp=0 = 该区间没有 landing pad）
+         start=8 len=9 lp=0     action=0        (lp=0 = this range has no landing pad)
 ```
 
-- 三段都：`ttype_encoding=0xff`，TType 偏移字段确实不存在，紧跟的是 call-site 编码 0x01，**这一点它们做对了**。
-- ABI 判定：handler 那段在 ABI 里也是 **cleanup**（filter=0）；cleanup 那段本来就合法（action=0）；
-  nopad 那段合法（lp=0, action=0 = 无 landing pad，展开器直接穿过）。
-- 「handler」这个称呼只在它们自己的 personality 语义下成立（action 下标 != 0 → HANDLER_FOUND）。
+- All three: `ttype_encoding=0xff`, the TType offset field really is absent, and
+  the next byte is the call-site encoding 0x01 -- **they got this right**.
+- ABI verdict: the handler segment is also **cleanup** in the ABI (filter=0); the
+  cleanup segment is legal as is (action=0); the nopad segment is legal (lp=0,
+  action=0 = no landing pad, unwinder passes through).
+- The name "handler" only holds under their own personality semantics (action
+  index != 0 -> HANDLER_FOUND).
 
-### 2.3 z1_broken_lsda（0xfe）——结构非法
+### 2.3 z1_broken_lsda (0xfe) -- structurally invalid
 
 ```text
-偏移 字节 字段                       我的解码结果
+Offset Byte  Field                       Decoder result
 0x00 ff   lpstart_encoding          omit
-0x01 fe   ttype_encoding            0xfe = indirect + 0x0e（未定义的 format 低 4 位）→ 非法编码
-0x02 01   ttype_table_offset        ← 因为 0xfe != 0xff，这个字段“重新出现”，把原 0x01 吃成偏移=1
-0x03 04   call_site_encoding        被读成 0x04 = DW_EH_PE_udata8（字段宽度 8 字节）
-0x04 08   call_site_table_length    8 字节，但 udata8 下每项至少 3×8 字节 + action → 越界
+0x01 fe   ttype_encoding            0xfe = indirect + 0x0e (undefined format in the low 4 bits) -> invalid encoding
+0x02 01   ttype_table_offset        <- because 0xfe != 0xff, this field "reappears" and consumes the original 0x01 as offset=1
+0x03 04   call_site_encoding        read as 0x04 = DW_EH_PE_udata8 (field width 8 bytes)
+0x04 08   call_site_table_length    8 bytes, but under udata8 each entry needs at least 3x8 bytes + action -> out of bounds
 ```
 
-判定：**结构非法**（不是「合法但含义不同」）。0xff→0xfe 不只是一个编码值变化：它改变了后续字段的**存在性/对齐**，
-把整个 header 解析错位。它们的负向用例断言自家 `PA_LSDA_ERR_ENCODING`，这只证明自家校验器工作；
-libstdc++ 遇到同字节会按 0x04=udata8 解析并越界读，不会给出干净的「非法编码」错误。
+Verdict: **structurally invalid** (not "legal but different meaning"). Changing
+0xff to 0xfe is not just a different encoding value: it changes the
+**existence/alignment** of subsequent fields and misaligns the whole header
+parse. Their negative case asserts their own `PA_LSDA_ERR_ENCODING`, which only
+proves their own validator works; libstdc++ encountering the same bytes parses
+0x04 as udata8 and over-reads, without giving a clean "invalid encoding" error.
 
 ---
 
-## 3. 关键裁决：这个组合在 ABI 上的含义 + libstdc++ 实测
+## 3. Key verdict: the ABI meaning of this combination + libstdc++ measurements
 
-### 3.1 ABI / libsupc++ 源码（gcc master，libstdc++-v3/libsupc++/eh_personality.cc）
+### 3.1 ABI / libsupc++ source (gcc master, libstdc++-v3/libsupc++/eh_personality.cc)
 
-- 表头解析（parse_lsda_header）：
+- Header parsing (`parse_lsda_header`):
   `if (info->ttype_encoding != DW_EH_PE_omit) { ... read_uleb128 ...; info->TType = p + tmp; } else info->TType = 0;`
-  → 0xff 时确实不读 TType 偏移字段（M2 这一点与 ABI 一致）。
-- action 记录解释（personality 扫描 action 表）：
+  -> with 0xff, the TType offset field is indeed not read (the emitter agrees
+  with the ABI on this point).
+- Action record interpretation (personality scanning the action table):
   `if (ar_filter == 0) { /* Zero filter values are cleanups. */ saw_cleanup = true; }`
   `else if (ar_filter > 0) { /* Positive filter values are handlers. */ catch_type = get_ttype_entry(&info, ar_filter); ...}`
   `// Null catch type is a catch-all handler`
-  → **filter=0 是 cleanup，不是 handler**；catch-all 必须是 filter>0 且 TType 项解出 null。
-- call-site 的 action 下标为 0 时：`// If ip is present, has a non-null landing pad, and a null action table offset, then there are only cleanups present. ... found_type = found_cleanup;`
-  即 action 下标 ≠0 只说明「有 action 记录」，记录内容（filter）才决定 handler/cleanup。
+  -> **filter=0 is cleanup, not a handler**; catch-all must have filter>0 and a
+  TType entry that decodes to null.
+- When the call-site action index is 0:
+  `// If ip is present, has a non-null landing pad, and a null action table offset, then there are only cleanups present. ... found_type = found_cleanup;`
+  i.e. action index != 0 only means "there is an action record"; the record's
+  content (filter) decides handler vs cleanup.
 
-### 3.2 ttype_encoding=0xff 时 filter>0 会怎样
+### 3.2 What happens with filter>0 when ttype_encoding=0xff
 
-- get_ttype_entry：`i *= size_of_encoded_value(info->ttype_encoding); ... read_encoded_value_with_base(info->ttype_encoding, info->ttype_base, info->TType - i, &ptr);`
-- libgcc/unwind-pe.h：`if (encoding == DW_EH_PE_omit) return 0;  /* size_of_encoded_value */` →
-  ttype=0xff 时 size=0、i=0；`info->TType` 为 0；
-  随后 read_encoded_value_with_base(0xff, ...) 的 `switch (encoding & 0x0f)` 落到 `default: __gxx_abort();`
-  → **filter≥1 + ttype=0xff = 直接 abort**（不是「找不到类型」，也不是 catch-all）。
+- `get_ttype_entry`:
+  `i *= size_of_encoded_value(info->ttype_encoding); ... read_encoded_value_with_base(info->ttype_encoding, info->ttype_base, info->TType - i, &ptr);`
+- libgcc/unwind-pe.h:
+  `if (encoding == DW_EH_PE_omit) return 0;  /* size_of_encoded_value */`
+  -> with ttype=0xff, size=0, i=0, and `info->TType` is 0; then the
+  `switch (encoding & 0x0f)` in `read_encoded_value_with_base(0xff, ...)` falls
+  to `default: __gxx_abort();`
+  -> **filter>=1 + ttype=0xff = immediate abort** (not "type not found", and not
+  catch-all).
 
-### 3.3 运行时实测（本目录 crosscheck_m2/ 复刻夹具，用 __gxx_personality_v0）
+### 3.3 Runtime measurements (replica fixtures in `crosscheck_m2/`, using `__gxx_personality_v0`)
 
-复刻夹具把 LSDA 做成 M2 的字节形态（ttype=0xff、action=1、action 记录 (filter,0)），
-personality 用 gcc 的 `0x9b + DW.ref.__gxx_personality_v0`，外层是真正的 C++ `catch (int)`：
+The replica fixtures make the LSDA in the earlier byte form (ttype=0xff,
+action=1, action record `(filter,0)`), use gcc's
+`0x9b + DW.ref.__gxx_personality_v0` for the personality, and have a real C++
+`catch (int)` on the outside:
 
-| 变体 | 实测结果 | 含义 |
+| Variant | Measured result | Meaning |
 |---|---|---|
-| action 记录 filter=0（M2 的「handler」字节） | 退出码 0；stderr `[driver] caught=7 m2_lp_runs=1` | gcc personality 把这一帧当 **cleanup**：landing pad 在 phase 2 跑 1 次，异常继续送给外层 catch。**不是 handler**。 |
-| action 记录 filter=1 | 退出码 134（SIGABRT）；gdb backtrace：`__cxa_throw → _Unwind_RaiseException → __gxx_personality_v0 → abort` | phase 1 里 get_ttype_entry 走 __gxx_abort。 |
+| action record filter=0 (the earlier "handler" bytes) | exit code 0; stderr `[driver] caught=7 m2_lp_runs=1` | The gcc personality treats this frame as **cleanup**: the landing pad runs once in phase 2, and the exception continues to the outer catch. **Not a handler.** |
+| action record filter=1 | exit code 134 (SIGABRT); gdb backtrace: `__cxa_throw -> _Unwind_RaiseException -> __gxx_personality_v0 -> abort` | In phase 1, `get_ttype_entry` goes to `__gxx_abort`. |
 
-附带实测到的一个坑（与 ttype 编码无关，但同属「gcc 不会这么发」）：
-cleanup 帧的 landing pad 里 `call _Unwind_Resume` 必须被一条 landing pad=0 的 call-site 记录覆盖，
-否则 `_Unwind_Resume` 阶段 personality 会拿到「表外 PC」→ found_terminate → std::terminate。
-我最初复刻时没有第二段保护区，实测就是 `terminate called after throwing an instance of 'int'`
-（gdb: _Unwind_Resume → __gxx_personality_v0 → __cxa_call_terminate）；补上第二段后行为才符合预期。
-M2 的 z1_step3 cleanup 夹具只有一条 call-site 记录，在它自家 personality 下没问题
-（它把未命中当 CONTINUE），但换成 gcc personality/unwinder 会 terminate。GCC 对这种帧会发第二段保护区。
+One additional pitfall measured along the way (independent of the ttype
+encoding, but also "gcc would not emit this"):
 
-更重要的是：M2 的 handler landing pad（z1_step2_lp / z1_step3_handler_lp）是**正常 ret 返回**，不是 _Unwind_Resume。
-在 gcc personality 下这些帧被当成 cleanup，而「cleanup landing pad 正常返回」是非法路径（展开被中途截断、异常对象泄漏、后续行为未定义）。
-所以「换成 gcc personality 也能跑」不成立——只有 cleanup 形态的帧才勉强能跑通。
+In a cleanup frame's landing pad, `call _Unwind_Resume` must be covered by a
+call-site record with landing pad=0; otherwise, during `_Unwind_Resume`, the
+personality gets an "out-of-table PC" -> `found_terminate` -> `std::terminate`.
+When first replicating without the second protected range, the measured result
+was `terminate called after throwing an instance of 'int'` (gdb:
+`_Unwind_Resume -> __gxx_personality_v0 -> __cxa_call_terminate`); only after
+adding the second range did the behavior match expectations. The earlier
+z1_step3 cleanup fixture has only one call-site record; it works under its own
+personality (which treats a miss as CONTINUE), but with the gcc
+personality/unwinder it terminates. GCC emits a second protected range for such
+frames.
+
+More importantly: the earlier handler landing pads (`z1_step2_lp` /
+`z1_step3_handler_lp`) **return normally via `ret`**, not via `_Unwind_Resume`.
+Under the gcc personality these frames are treated as cleanup, and "a cleanup
+landing pad returning normally" is an illegal path (unwinding is cut short, the
+exception object leaks, subsequent behavior is undefined). So "swapping in the
+gcc personality still works" does not hold -- only cleanup-shaped frames barely
+work.
 
 ---
 
-## 4. .eh_frame FDE augmentation：.cfi_lsda 0x1b + .cfi_personality 0x1b, pa_personality
+## 4. .eh_frame FDE augmentation: `.cfi_lsda 0x1b` + `.cfi_personality 0x1b, pa_personality`
 
-我重编的 .o（readelf -x .eh_frame / readelf -wf）：
+Recompiled `.o` (`readelf -x .eh_frame` / `readelf -wf`):
 
 ```text
 CIE: Augmentation "zPLR"
      augmentation data = 1b 00 00 00 00 1b 1b
-       [0]=1b personality encoding = DW_EH_PE_pcrel|DW_EH_PE_sdata4（直接指针）
-       [1..4] personality 指针字段（.o 里 RELA 占位 0；reloc @0x13 → pa_personality）
-       [5]=1b LSDA 指针 encoding = pcrel|sdata4
-       [6]=1b FDE 初始地址 encoding = pcrel|sdata4
-FDE: augmentation data length=4；LSDA 指针字段 reloc → .gcc_except_table+{0, 0xc, 0x14}
+       [0]=1b personality encoding = DW_EH_PE_pcrel|DW_EH_PE_sdata4 (direct pointer)
+       [1..4] personality pointer field (RELA placeholder 0 in .o; reloc @0x13 -> pa_personality)
+       [5]=1b LSDA pointer encoding = pcrel|sdata4
+       [6]=1b FDE initial address encoding = pcrel|sdata4
+FDE: augmentation data length=4; LSDA pointer field reloc -> .gcc_except_table+{0, 0xc, 0x14}
 ```
 
-与 gcc 的差别只有 personality 编码这一个字段：
+The only difference from gcc is the personality encoding field:
 
 ```text
-gcc   : 9b 00 00 00 00 1b 1b   → 0x9b = indirect|pcrel|sdata4，指向 DW.ref 指针槽，槽里才是函数地址
-M2    : 1b 00 00 00 00 1b 1b   → 0x1b = pcrel|sdata4，直接指向 pa_personality 函数本体
-LSDA 指针编码 / FDE 编码两者都是 0x1b，没有差别。
+gcc    : 9b 00 00 00 00 1b 1b   -> 0x9b = indirect|pcrel|sdata4, points to a DW.ref pointer slot; the slot holds the function address
+earlier: 1b 00 00 00 00 1b 1b   -> 0x1b = pcrel|sdata4, points directly at the pa_personality function body
 ```
 
-原因是 gcc 的 personality 在 libstdc++.so 里（链接期无法用 PC-relative 定址到共享库符号），必须走 DW.ref 间接层；
-M2 的 pa_personality 是 `rt_personality.o` **静态链进同一个可执行文件**的，所以 0x1b 直接引用可以工作。
+The LSDA pointer encoding / FDE encoding are both 0x1b, with no difference.
 
-PIE / 非 PIE 差别（我按它们 run.sh 的方式建了两套，链接后的 CIE augmentation data）：
+The reason: gcc's personality is in libstdc++.so (a shared-library symbol cannot
+be addressed PC-relative at link time), so it must go through the DW.ref
+indirection layer; the earlier `pa_personality` was statically linked into the
+same executable from `rt_personality.o`, so a direct 0x1b reference works.
+
+PIE / non-PIE difference (two builds made the same way as their `run.sh`;
+post-link CIE augmentation data):
 
 ```text
 -no-pie : 1b 3d dd ff ff 1b 1b
 -pie    : 1b ad de ff ff 1b 1b
 ```
 
-**编码字节完全相同**（0x1b, 0x1b, 0x1b），只有中间 4 字节 pcrel 指针值不同——这是预期的。
-限制：一旦把 personality 放进共享库（或任何链接期无法定址的符号），0x1b 直接引用会让
-PIE/-shared 链接被 ld 拒绝（R_X86_64_PC32 against shared symbol；见 FINDINGS.md 第 5.2 节的实测报错）。
-也就是说：M2 这套 0x1b 写法现在能过，前提是 runtime personality 与代码静态链进同一个可执行文件；
-如果将来 runtime 变成 .so，.cfi_personality 必须改回 gcc 的 0x9b + DW.ref。
+**The encoding bytes are completely identical** (`0x1b, 0x1b, 0x1b`); only the
+4-byte pcrel pointer value in the middle differs, which is expected.
+
+Limitation: once the personality is placed in a shared library (or any symbol
+not addressable at link time), a direct 0x1b reference makes ld reject PIE /
+`-shared` linking (`R_X86_64_PC32 against shared symbol`; see the measured error
+in FINDINGS.md section 5.2). That is: this earlier 0x1b spelling works only while
+the runtime personality and code are statically linked into the same executable;
+if the runtime later becomes a .so, `.cfi_personality` must go back to gcc's
+`0x9b` + DW.ref.
+
+Current fixtures use `0x9b` + a runtime slot (`z1_personality_slot`), as
+described in [tests/exc/z1_rt/README.md](../../tests/exc/z1_rt/README.md).
 
 ---
 
-## 5. 总结论（能/不能算 ABI 合法）
+## 5. Overall verdict (is it ABI-legal or not?)
 
-- **表结构：合法**（header、0xff 省略 TType offset、call-site 表、(0,0) action 记录都符合 ABI）。
-- **handler 语义：自定义扩展，不是 ABI 语义。** 「call-site action 下标 != 0 就是 catch-all handler」
-  是 pa_personality 的私有约定；ABI 只认 action 记录里的 filter：filter=0 → cleanup，filter>0 → catch（查 TType），
-  filter<0 → 异常规格。用 gcc personality 解析同一份字节，这些「handler」帧全部退化为 cleanup。
-- 因此不能描述成「ABI 合法、只是和 gcc 不同构」；更准确的说法是：
-  **字节容器是 ABI 合法的，但「handler」这个含义是本项目自定义的扩展；与 gcc/libstdc++ 的异常语义不互通。**
-- **互通风险（cimport 调 C++ 代码）**：
-  1) 我们的帧作为 C++ 异常展开路径时，gcc personality 不会把我们的 catch-all 当 handler（只会当 cleanup），
-     所以「C++ 代码抛异常、被我们 cimport 的边界接住」在没有 ABI 兼容 LSDA 之前不成立；
-  2) 我们处理 C++ 异常时没有类型表/filter，无法做 typed catch 匹配、也无法与 `__cxa_exception` 的
-     handlerCount/rethrow/`_UA_HANDLER_FRAME` 协议对齐；
-  3) 若将来切到 libstdc++ personality（哪怕只是测试对照），现有 5 段夹具里 handler 的语义全部会改变，
-     cleanup 夹具还会因 landing pad 的 resume call 未被 call-site 覆盖而 terminate。
-- 建议：Z4 之前若要保留 cimport 互通可能，把发射格式升级为 GCC 同款
-  `ttype_encoding=0x9b + TType 表（catch-all 用 4 字节 0 项）+ action filter>0`，
-  personality 增加 filter/TType 解析与类型匹配；同时 cleanup 帧补「landing pad 内 call」的 call-site 记录。
-  若短期确定「只做自有异常、不接 C++」，当前方案可以继续用，但应在文档里明确标为**私有 ABI 扩展**，
-  不能说成「Itanium ABI 兼容」。
+- **Table structure: legal** (header, 0xff omitting the TType offset, call-site
+  table, and `(0,0)` action record all conform to the ABI).
+- **Handler semantics: a custom extension, not ABI semantics.** "Call-site action
+  index != 0 means catch-all handler" is a private convention of
+  `pa_personality`; the ABI only recognizes the `filter` in the action record:
+  filter=0 -> cleanup, filter>0 -> catch (look up TType), filter<0 -> exception
+  spec. Parsing the same bytes with the gcc personality degrades all these
+  "handler" frames to cleanup.
+- Therefore it cannot be described as "ABI-legal, just not identical to gcc";
+  more accurately: **the byte container is ABI-legal, but the meaning of
+  "handler" is a project-specific extension; it does not interoperate with
+  gcc/libstdc++ exception semantics.**
+- **Interop risks (cimport calling C++ code)**:
+  1. When our frames are on a C++ exception unwinding path, the gcc personality
+     does not treat our catch-all as a handler (only as cleanup), so "C++ code
+     throws, caught at the cimport boundary" does not hold without an
+     ABI-compatible LSDA;
+  2. When handling C++ exceptions, we have no type table/filter, so we cannot do
+     typed catch matching or align with the `__cxa_exception`
+     handlerCount/rethrow/`_UA_HANDLER_FRAME` protocol;
+  3. If we switch to the libstdc++ personality in the future (even only for test
+     comparison), the handler semantics of all 5 existing fixture segments
+     change, and the cleanup fixture additionally terminates because the resume
+     call in the landing pad is not covered by a call-site record.
+- Recommendation: if cimport interop is to remain possible, upgrade the
+  emitted format to the GCC-compatible
+  `ttype_encoding=0x9b + TType table (catch-all uses a 4-byte 0 entry) + action filter>0`,
+  add filter/TType parsing and type matching to the personality, and add a
+  call-site record for the "call inside the landing pad" on cleanup frames. If
+  it is decided in the short term that "only our own exceptions are supported,
+  no C++", the current scheme can continue to be used, but the docs must clearly
+  mark it as a **private ABI extension** and not claim "Itanium ABI compatible".
 
 ---
 
-## 6. 复现
+## 6. Reproduce
 
 ```bash
-bash tools/lsda_ref/crosscheck_m2.sh     # 重编 + dump + 逐字段解码 + 运行时裁决
+bash tools/lsda_ref/crosscheck_m2.sh     # recompile + dump + per-field decode + runtime verdict
 ```
 
-关键证据文件（都在 out/crosscheck_m2/ 下）：
+Key evidence files (all under `out/crosscheck_m2/`):
 
-- `fixtures/z1_step2|z1_step3|z1_broken_lsda.{readelf_x_except_table,readelf_wf,readelf_r}.txt`：原始字节/重定位
-- `fixtures/z1_step*.decode.txt`：本目录解码器的逐字段解码（含结构非法判定）
-- `build_pie/readelf_wf.txt`、`build_nopie/readelf_wf.txt`：PIE/非 PIE 链接后的 CIE augmentation data
-- `m2_cleanup_semantics.err`、`m2_filter1.err`：libstdc++ personality 下的运行时结果
-- `refs/eh_personality.cc`、`refs/unwind-pe.h`：本报告引用的源码（gcc master）
+- `fixtures/z1_step2|z1_step3|z1_broken_lsda.{readelf_x_except_table,readelf_wf,readelf_r}.txt`: raw bytes/relocations
+- `fixtures/z1_step*.decode.txt`: per-field decode by this directory's decoder (including structural-invalid verdicts)
+- `build_pie/readelf_wf.txt`, `build_nopie/readelf_wf.txt`: CIE augmentation data after PIE/non-PIE linking
+- `m2_cleanup_semantics.err`, `m2_filter1.err`: runtime results under the libstdc++ personality
+- `refs/eh_personality.cc`, `refs/unwind-pe.h`: source referenced by this report (gcc master)

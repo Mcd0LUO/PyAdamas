@@ -1,5 +1,5 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
-# Module compilation chain (docs/arch/171-r73-selfhost-modules.md): imported modules
+# Module compilation chain (historical design notes): imported modules
 # use the same lowering as the entry module; differences:
 #   1) top-level function name is __pa_init (returns None, not __pa_main/int);
 #   2) __name__ global = module runtime name (not "__main__");

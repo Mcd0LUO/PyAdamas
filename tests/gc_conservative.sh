@@ -3,7 +3,7 @@
 # 输出逐字节相同，且不能崩（UAF/碎片化都得是 0）。
 #
 # 为什么单独一条：run_tests.sh 不传这个 env，保守模式曾经静默红（161 段错误，
-# 根因是 float 盒缓存只被静态数组持有、没进 GC 根表，见 docs/memory-debug.md §9）。
+# 根因是 float 盒缓存只被静态数组持有、没进 GC 根表，见 docs/development/debugging.md §9）。
 #
 # 用法: gc_conservative.sh <build_dir> <pyadamas>
 set -u

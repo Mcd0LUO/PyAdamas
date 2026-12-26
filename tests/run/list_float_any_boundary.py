@@ -71,7 +71,7 @@ print(y[0])
 #    现在与**静态路径完全一致**：`xs: list[float] = [1.5,2.5]; xs[0] = 9`
 #    的静态元素类型是 float，9 被 coerce 成 9.0（实测 `[9.0, 2.5]`），
 #    unknown 接收者也走同一口径。所以这里打印 `[1.0, 2.0, 3.0]` 而不是
-# CPython 的 `[1, 2, 3]` —— 与 docs/compatibility.md 的「静态槽类型决定
+# CPython 的 `[1, 2, 3]` —— 与 docs/reference/compatibility.md 的「静态槽类型决定
 #    显示类型」（`x: float = 1; print(x)` → `1.0`）同一条规则。
 
 

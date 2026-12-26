@@ -23,7 +23,7 @@ data: list[int] = [1, 2, 3, 4]
 print(total(data))
 
 
-# 元素含 0 时也要正确：unknown 域里 0 与 None 同表示（docs/compatibility.md:75），
+# 元素含 0 时也要正确：unknown 域里 0 与 None 同表示（docs/reference/compatibility.md:75），
 # 洞没填上时 sorted 会把 0 认成 None 而抛 TypeError。
 def ordered(xs: list) -> list:
     return sorted(xs)

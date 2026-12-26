@@ -1,5 +1,5 @@
 # 回退开关不改变语义：PYADAMAS_GC_CONSERVATIVE=1 必须完全退回整段保守
-# 扫描，这个程序的输出必须逐字节相同。验证方式（详见 docs/runtime.md）：
+# 扫描，这个程序的输出必须逐字节相同。验证方式（详见 docs/design/runtime.md）：
 #   ./build/zgc/pyadamas run --rebuild -o /tmp/161 tests/run/161_gc_conservative_equiv.py
 #   /tmp/161                            与
 #   PYADAMAS_GC_CONSERVATIVE=1 /tmp/161 输出一致

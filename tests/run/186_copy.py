@@ -4,7 +4,7 @@
 # 具体容器类型，所以没法写成「一个函数处理所有容器」；这里提供 copy_list /
 # copy_dict / deepcopy_list / deepcopy_dict 这类显式入口。
 #
-# 注意：嵌套容器的 `==` 在本项目里按元素指针比较（docs/compatibility.md 的已知
+# 注意：嵌套容器的 `==` 在本项目里按元素指针比较（docs/reference/compatibility.md 的已知
 # 差异），所以下面用「内层长度 + is 身份」验证深拷贝，不用 ==。
 import copy
 

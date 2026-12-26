@@ -7,7 +7,7 @@
 #   `deque([1.5, 2.5])` 迭代 → 按堆指针 RC → **SIGSEGV（exit 139）**
 #   `deque([1.5])[0]`      → 静默给 0.0
 #
-# 这还违背 docs/compatibility.md 里 deque 那条「不会崩」的承诺。
+# 这还违背 docs/reference/compatibility.md 里 deque 那条「不会崩」的承诺。
 #
 # 修法（短期，按 heapq 的先例）：类型层明确拒绝，运行期再兜一道
 # （unknown 路径里 `deque(xs)` 的 xs 运行期可能是 list[float]）。

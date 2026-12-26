@@ -1,4 +1,4 @@
-# 显式标注的 for 目标在重绑定时必须保留标注类型（P0-1，docs/arch/165 §4.1）。
+# 显式标注的 for 目标在重绑定时必须保留标注类型（P0-1，historical design notes §4.1）。
 #
 # 历史形态：`x: float = 0.0; for x in [1, 2]: print(x)` 在自举前端里标注被
 # for 目标的 int 绑定覆盖，x 退化成 int，打印 1/2 而非 1.0/2.0（静默错值）。

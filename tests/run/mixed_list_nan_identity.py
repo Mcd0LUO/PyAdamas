@@ -1,5 +1,5 @@
 # 异构 list 字面量的成员/计数/索引判等：NaN 同一性快捷 + 数值比较（P0-3，
-# docs/arch/165 §4.3）。
+# historical design notes §4.3）。
 #
 # 历史形态：`nan = float('nan'); zs = [nan, 'x']` 被自举前端推成 list[float]，
 # 成员/计数/索引走浮点值比较（NaN != NaN）→ False/0/ValueError。C++ 把异构

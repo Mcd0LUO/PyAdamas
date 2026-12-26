@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/pa_speed_profile.py -- self-hosted binary (pa_bin) compile-throughput profiling + batch acceleration.
 
-Measurements and data: see docs/arch/127-r58-tspeed-batch.md. This script only adds measurement/engineering:
+Measurements and data: see historical design notes This script only adds measurement/engineering:
 it does not change the compiler, runtime, or selfhost sources; instrumentation applies only to the generated
 L5 copy under --work (fail-closed anchor checks).
 

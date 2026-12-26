@@ -47,7 +47,7 @@ trap 'rm -rf "$WORK"' EXIT
 #   BUILDFAIL<TAB>name<TAB>detail       at least one side failed to build
 # Build and run exit codes are recorded separately: the old `build && run` chain reported empty output
 # and exit code 1 on both sides when both builds failed, which was misread as a match (false green; see
-# the parallelism section of docs/testing.md; a movzbq register bug once left difftest 193/0 all green
+# the parallelism section of docs/development/testing.md; a movzbq register bug once left difftest 193/0 all green
 # while the suite dropped from 211 to 189).
 run_one() {
     local f=$1 idx=$2

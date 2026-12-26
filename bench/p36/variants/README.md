@@ -1,15 +1,15 @@
-# P36 非同构变体
+# P36 non-isomorphic variants
 
-`variants.json` 是变体的**生成/审计配置**，当前没有为全部变体生成独立五语言源码或执行计时。其原因是多数变体刻意改变数据布局、复制次数或算法选择工作量；即使输出相同，也不能与主规范任务按同一成本模型聚合。
+`variants.json` is the **generation/audit configuration** for the variants; currently no independent five-language sources have been generated or timed for all variants. The reason is that most variants deliberately change data layout, copy counts, or algorithmic workload; even with identical output, they cannot be aggregated with the primary canonical tasks under the same cost model.
 
-| 变体 | 与主任务关系 | 状态 |
+| Variant | Relation to primary task | Status |
 |---|---|---|
-| `obj_dispatch_flat_tagged_union` | 输出可一致；标签联合/switch 改变分派与布局成本 | 配置完成，待独立实现 |
-| `rec_memo_fixed_array` | 输出可一致；固定数组替代动态哈希表 | 配置完成，待独立实现 |
-| `sort_struct_struct_of_arrays` | 输出可一致；SoA 与索引置换改变布局和间接访问 | 配置完成，待独立实现 |
-| `queue_ring_buffer` | 输出可一致；环形缓冲避免尾部复制，工作量不同 | 配置完成，待独立实现 |
-| `dict_wordfreq_linear_topk` | 仅 Top-K 选择一致；去掉全表排序，算法工作量不同 | 不得并入完整词频排名 |
-| `str_build_fixed_byte_buffer` | 输出可一致；预分配字节缓冲改变分配/复制模型 | 配置完成，待独立实现 |
-| `str_build_repeated_concat` | 最终文本可能一致；重复拼接的复制复杂度受运行时优化影响，不可控 | 仅诊断，禁止主聚合 |
+| `obj_dispatch_flat_tagged_union` | Output can match; tagged union/switch changes dispatch and layout cost | Specification ready; independent implementation pending |
+| `rec_memo_fixed_array` | Output can match; fixed array replaces dynamic hash table | Specification ready; independent implementation pending |
+| `sort_struct_struct_of_arrays` | Output can match; SoA and index permutation change layout and indirection | Specification ready; independent implementation pending |
+| `queue_ring_buffer` | Output can match; ring buffer avoids tail copy, different workload | Specification ready; independent implementation pending |
+| `dict_wordfreq_linear_topk` | Only Top-K selection matches; full-table sort removed, different algorithmic workload | Must not be folded into full word-frequency ranking |
+| `str_build_fixed_byte_buffer` | Output can match; preallocated byte buffer changes allocation/copy model | Specification ready; independent implementation pending |
+| `str_build_repeated_concat` | Final text may match; repeated-concatenation copy complexity depends on runtime optimization and is uncontrolled | Diagnostic only; excluded from primary aggregation |
 
-只有在补齐五语言源码、统一输入与输出协议、记录实际操作计数并通过独立校验后，变体才能从 `display_only` 提升为单独报告的可排名实验；主 P36 几何平均仍只包含六个 `primary` 规范任务。
+Only after five-language sources, a unified input/output protocol, recorded actual operation counts, and independent validation are complete can a variant be promoted from `display_only` to a separately reported rankable experiment; the primary P36 geometric mean still includes only the six `primary` canonical tasks.

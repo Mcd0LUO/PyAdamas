@@ -4,7 +4,7 @@
 # dict_off。所以只有定义模块自己的 front 置过 needs_dict（这里是 put() 里的
 # setattr(self, ...)，cpp-final:src/typecheck/builtin.cpp:554），导入方对实例 setattr/动态读
 # 才安全。反过来「定义模块没开槽、只有导入方写」会命中运行期 panic
-# （`setattr() on an object without dynamic attributes`，见 docs/arch/16 §2c）；
+# （`setattr() on an object without dynamic attributes`，见 historical design notes §2c）；
 # 那条路径没法写成期望输出的正例，未在本用例断言。
 class Store:
     def __init__(self, tag: int) -> None:

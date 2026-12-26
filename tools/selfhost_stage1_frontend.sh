@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/selfhost_stage1_frontend.sh -- stage1 frontend layered acceptance (thin wrapper; implementation in selfhost_splice.py)
 #
-# What it does (a-d see docs/arch/87-r37-splice.md; L5 see docs/arch/94-r40-stage1-full-prep.md):
+# What it does (a-d see historical design notes; L5 see historical design notes):
 #   a) reference compiles the L0..L3 splice (lexer/parser/desugar with deterministic renames); tokens/ast parity over all of tests/run;
 # later layers include L4_typecheck and L5_full (the entire self-hosted compiler, 26751 lines);
 #   b) pa_compiler canonical attempts each layer and records accept / first error;

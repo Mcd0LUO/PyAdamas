@@ -8,7 +8,7 @@
 # 判据：不崩 + 返回保守值 False。
 # ⚠️ 与 CPython 的差异（故意）：CPython 对自引用列表相等抛 RecursionError，
 # PyAdamas 没有解释器递归计数，按「宁可保守判不等，不可崩」处理；
-# 这条差异记在 docs/compatibility.md，本用例不做 CPython 逐字节对拍。
+# 这条差异记在 docs/reference/compatibility.md，本用例不做 CPython 逐字节对拍。
 
 
 def cycle_eq() -> None:

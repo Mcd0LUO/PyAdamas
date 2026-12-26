@@ -1,61 +1,86 @@
-# PyAdamas 文档
+# PyAdamas Documentation
 
-这套文档回答四个问题：**这门语言是什么**、**编译器怎么实现的**、**为什么这么做**、**怎么改它**。
+This documentation answers four questions: **what the language is**, **how the
+compiler is implemented**, **why it is designed this way**, and **how to work on
+it**.
 
-如果你是第一次打开这个仓库，先读根目录的 [README](../README.md)；README 只有门面，细节都在这里。
+If you are new to the repository, start with the [README](../README.md); details
+live here.
 
-## 当前主线（先读这三个）
+## Start here
 
-- [bootstrap/README.md](../bootstrap/README.md)：从锁定种子构建本机编译器、缓存/分区自编与 Windows 流程。
-- [testing.md](testing.md)：当前原生验收入口、分级命令、报告与并行限制。
-- [CONTRIBUTING.md](../CONTRIBUTING.md)：底线、提交流程与风格入口。
+- [Getting started](guide/getting-started.md): build or install the compiler and
+  compile your first program.
+- [Language tour](guide/language-tour.md): a hands-on tour of the language.
+- [Testing and gates](development/testing.md): current acceptance commands and
+  tiers.
+- [Development guide](development/development.md): how to build, debug, and
+  extend the compiler.
+- [Contributing](../CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md): ground rules
+  and working agreements.
 
-代理/贡献者的具体操作约定见 [AGENTS.md](../AGENTS.md)；编译器写法与源码组织见 [src/README.md](../src/README.md)；开发流程与调试见 [development.md](development.md)。
+## Guide
 
-## 当前文档
+| Document | What it covers |
+|---|---|
+| [Getting started](guide/getting-started.md) | Building from source, running programs, and the basic workflow |
+| [Language tour](guide/language-tour.md) | Syntax and features with practical examples |
+| [CLI reference](guide/cli.md) | Commands, options, targets, and environment variables |
+| [Packages](guide/packages.md) | `pyadamas.toml`, lock files, fetching, offline builds, and the source store |
+| [Standard library](guide/stdlib.md) | Bundled modules, native signatures, C glue, and limitations |
 
-| 文档 | 回答什么问题 | 主要对应的源码 |
+## Reference
+
+| Document | What it covers | Main sources |
 |---|---|---|
-| [architecture.md](architecture.md) | 当前编译器怎么分区、怎么拼合、怎么构建验收？ | `src/` `bootstrap/` `tools/selfhost_manifest.py` |
-| [language.md](language.md) | 支持哪些语法？类型规则是什么？语义和 Python 哪里不一样？ | `src/frontend/` `src/typecheck/` |
-| [runtime.md](runtime.md) | 编译产物运行时依赖什么？对象在内存里怎么摆？ | `runtime/rt_*.c` |
-| [compatibility.md](compatibility.md) | 和 CPython 的差异清单，以及正确性是怎么验证的 | `tests/` |
-| [compiler-issues-summary.md](compiler-issues-summary.md) | pya-dogfood 编译器问题汇总：01–16、18–20、22、23 及第三节 3 项限制已修复；其余限制与规避见文末 | `src/` `runtime/` |
-| [testing.md](testing.md) | 当前原生验收：分级命令、报告、构建目录与并发限制 | `tools/checkall.sh` `bootstrap/gate.py` `tests/` |
-| [development.md](development.md) | 当前怎么构建、怎么测、怎么调试、加功能要动哪几处 | `CMakeLists.txt` `bootstrap/` `tests/` |
-| [compiler-structure.md](compiler-structure.md) | 自动生成的编译器结构快照（行数/调用边/重复函数体候选）；由 `tools/architecture.py` 生成 | `src/` |
-| [long-term-roadmap.md](long-term-roadmap.md) | 纯 AOT 路线、语义审计与阶段验收 | — |
-| [dynamic-representation.md](dynamic-representation.md) | 动态值表示当前实现：8 字节规范单例盒（0.953.0）、`int \| None` 的 `pa_dyn_none()` 表示（#20），以及未迁移的 16 字节方案/容器槽边界 | `runtime/rt_any.c` `runtime/rt_json.c` `src/lower/` |
-| [container-boundary.md](container-boundary.md) | 容器边界契约：来源 × 目标 × 操作矩阵，静态/动态别名拒绝、运行期检查、共享/复制与失败后状态 | `src/lower/` `runtime/rt_class.c` |
-| [compiler-style-refactor.md](compiler-style-refactor.md) | 编译器写法重构：长函数、编译时间与产物大小的前后对照 | `src/` |
-| [semantics-audit-playbook.md](semantics-audit-playbook.md) | 语义审计怎么做：穷举对拍、先查文档、找全同类点位、标准流程 | `tests/` `docs/compatibility.md` |
-| [zero-cost-exceptions.md](zero-cost-exceptions.md) | 零开销异常怎么做？LSDA / personality 的实测格式与演进 | `runtime/rt_personality.c` `tests/exc/` `tools/lsda_ref/` |
-| [memory-debug.md](memory-debug.md) | 分配器调试开关、canary/guard page 与生成程序 ASan 实战 | `runtime/` `tests/` |
-| [targets.md](targets.md) | 目标平台支持矩阵（x86-64 SysV / Win64）：能力、Windows 构建与验证、已知边界 | `runtime/` `src/backend/` |
-| [type-narrowing.md](type-narrowing.md) | `T \| None` 窄化支持的模式、已知假阳性与边界 | `src/typecheck/` |
-| [static-boundary-contract.md](static-boundary-contract.md) | 静态边界契约、显式 Any 动态车道与 RC/GC 并发总设计（0.868–0.911 记录；动态表示以 [dynamic-representation.md](dynamic-representation.md) 为准） | `src/` `runtime/` |
-| [weakref-design.md](weakref-design.md) | weakref 最小切片设计与实现（0.953.0 已落地，见 `stdlib/weakref.py`） | `runtime/` |
-| [m3-dynamic-call-plan.md](m3-dynamic-call-plan.md) | 动态方法调用的 lowering 设计 | `src/lower/` |
-| [net-lib-design.md](net-lib-design.md) | C 网络库设计与 go 原语兼容 | `runtime/rt_net.c` |
-| [vthread-design.md](vthread-design.md) | 虚拟线程（M=1 协作式有栈线程）设计与原型；M>1 见 [mn-concurrency-design.md](mn-concurrency-design.md) | `runtime/rt_vthread.c` `src/lower/vthread.py` |
-| [mn-concurrency-design.md](mn-concurrency-design.md) | 真 M:N 并发路线与无 GIL 设计 | `runtime/` |
-| [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) | 保留 RC 的并发循环 GC（B 路线）设计 | `runtime/rt_core.c` |
-| [gc-concurrent-mark-design.md](gc-concurrent-mark-design.md) | 并发循环 GC 阶段 1：M=1 增量标记与混合写屏障 | `runtime/` |
-| [go-concurrent-gc-study.md](go-concurrent-gc-study.md) | Go 式并发 GC 研究（pyadamas 运行时设计输入） | `runtime/` |
+| [Language reference](reference/language.md) | Lexical rules, grammar subset, type system, and evaluation semantics | `src/frontend/`, `src/typecheck/` |
+| [CPython compatibility](reference/compatibility.md) | Deliberate semantic differences, unsupported constructs, and verification methods | `tests/` |
+| [Targets](reference/targets.md) | Target platform matrix (`x86_64-sysv`, `x86_64-win64`) and cross-compilation | `runtime/`, `src/backend/` |
+| [Type narrowing](reference/type-narrowing.md) | `T \| None` narrowing patterns, false positives, and boundaries | `src/typecheck/` |
+| [Container boundary](reference/container-boundary.md) | Static/dynamic container boundary matrix, runtime checks, and failure guarantees | `src/lower/`, `runtime/rt_class.c` |
+| [Dynamic representation](reference/dynamic-representation.md) | 8-byte canonical singleton boxes and remaining container/ABI boundaries | `runtime/rt_any.c`, `runtime/rt_json.c`, `src/lower/` |
+| [Known issues](reference/known-issues.md) | Current limitations, semantic gaps, and workarounds | `src/`, `runtime/`, `stdlib/` |
 
-## 历史记录
+## Design
 
-- `docs/arch/`：按轮次编号的设计与验收记录（R90 起为原生自举时期，更早为 C++ 时期）。这些是历史证据，不是当前行为说明；当前行为以本页表格和 [language.md](language.md)、[runtime.md](runtime.md) 为准。
-- 变更记录在根目录 [CHANGELOG.md](../CHANGELOG.md)，参与开发的规矩见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
+| Document | What it covers | Main sources |
+|---|---|---|
+| [Architecture](design/architecture.md) | Compiler pipeline, source layout, stage boundaries, and key trade-offs | `src/`, `bootstrap/`, `tools/selfhost_manifest.py` |
+| [Runtime](design/runtime.md) | Object layout, RC header, ABI conventions, function table, memory model, and containers | `runtime/rt_*.c` |
+| [Zero-cost exceptions](design/exceptions.md) | LSDA/personality design, unwinding contract, and phased implementation | `runtime/rt_personality.c`, `tests/exc/`, `tools/lsda_ref/` |
+| [Garbage collection](design/gc.md) | RC + cycle collector, concurrent cycle GC design, incremental marking, and Go GC study notes | `runtime/rt_core.c`, `runtime/rt_gc.c` |
+| [Virtual threads](design/vthread.md) | M=1 cooperative stackful threads, context switching, and GC across stacks | `runtime/rt_vthread.c`, `src/lower/vthread.py` |
+| [M:N concurrency](design/mn-concurrency.md) | True M:N concurrency without a GIL, per-M heaps, scheduling, and correctness points | `runtime/` |
+| [Network library](design/net.md) | C network library API, `go` primitive compatibility, UDP/DNS, and platform notes | `runtime/rt_net.c`, `stdlib/sigs/net.pysig` |
+| [Weak references](design/weakref.md) | Side-table weakref design, semantics mapping, and constraints | `runtime/`, `stdlib/weakref.py` |
+| [Static boundary](design/static-boundary.md) | Static boundary contract, explicit dynamic lane, and RC/GC concurrency design | `src/`, `runtime/` |
+| [Dynamic call lowering](design/m3-dynamic-call.md) | Dynamic method call lowering and inline caching | `src/lower/` |
+| [LTO](design/lto.md) | Cross-module LTO for closed-world entry-import subsets | `src/driver/lto.py` |
+| [PGO](design/pgo.md) | Offline profile-guided optimization for SysV O2/O3 | `src/`, `tools/` |
+| [Compiler style refactor](design/compiler-style-refactor.md) | Long-function refactoring measurements and compiler size/compile-time data | `src/` |
+| [Compiler structure](design/compiler-structure.md) | Generated snapshot of compiler structure (line counts, call edges, duplicate candidates) | `src/` |
+| [Roadmap](design/roadmap.md) | Long-term priorities, phases, and acceptance rules | - |
 
-> 2026-12-18：只描述旧 C++ 编译器的实现/工具/优化文档已移除。
-> 2026-12-19：移除 C++ 时期的 Win64 移植上下文与 `targets.md` 的 0.738–0.842 逐版本记录，`targets.md` 改写为当前状态。
-> 2026-12-26：清理 `docs/archive/` 历史归档（含旧 CHANGELOG、C++ 时期文档、`testing.md` 逐轮实测记录与 R144 动态值矩阵审计等）；当前文档只保留现行命令、契约与当前实测基线。
+## Development
 
-## 文档的维护规则
+| Document | What it covers |
+|---|---|
+| [Development guide](development/development.md) | Environment, build, tests, debugging, style, and extension checklist |
+| [Testing and gates](development/testing.md) | Command tiers, reports, native Windows `--win64`, semantic diff, and CI |
+| [Debugging](development/debugging.md) | Allocator debugging switches, canaries, guard pages, and ASan |
+| [Semantics audit](development/semantics-audit.md) | Methodology for exhaustive differential testing and semantic fixes |
 
-- 当前文档（`README.md`、`docs/*.md`）只写当前状态、当前契约与下一步；完成并被新版本覆盖的逐轮记录直接删除，历史设计记录保留在 `docs/arch/`。
-- 改动 IR 指令、运行时函数、语义或调用约定时，同步更新上表对应文档，否则视为没做完。
-- 文档里的数字必须实跑并写清口径（文件集、命令、机器）；不要写未经实跑的预估数。
-- 相对链接用 `python3 tools/check_docs_links.py` 检查（手动，尚未接入门禁）。
-- 引用已移除的 C++ 实现时写 `cpp-final:<仓库相对路径>`（用 `git show cpp-final:<路径>` 查看），不要写当前树中不存在的 `.cpp`/`.h` 路径。
+## Documentation rules
+
+- Current documentation (`README.md`, `docs/**/*.md`) describes only the current
+  state, contracts, and next steps. Superseded per-round records are deleted;
+  historical design records are not kept in the tree.
+- When changing IR instructions, runtime functions, semantics, or calling
+  conventions, update the matching document in the same change; otherwise the
+  change is incomplete.
+- Numbers in documentation must come from actual runs with the measurement
+  method stated (file set, command, machine). Do not write estimates.
+- Check relative links with `python3 tools/check_docs_links.py`.
+- When referring to the removed C++ implementation, write
+  `cpp-final:<repo-relative path>` (viewable with `git show cpp-final:<path>`)
+  instead of naming `.cpp`/`.h` paths that do not exist in the current tree.
