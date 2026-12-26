@@ -64,7 +64,7 @@ python3 tools/win64_corpus.py --compiler build/native/pyadamas \
 
 ## 校验与更新
 
-`bash tools/checkall.sh --dev` 只构建候选和本机运行库。裸命令默认冒烟；开发可用 `--micro` 或 `--case 文件名.py`。合并 `--merge` 只做一次无缓存生产自编，另以冻结候选做双档全语料与规范对照，不声称已达到固定点。
+`bash tools/checkall.sh --dev` 只构建候选和本机运行库。裸命令默认冒烟；开发可用 `--micro` 或 `--case 文件名.py`。合并 `--merge` 只做一次无缓存生产自编，另以冻结候选做 REQUIRED+EXTRA 核心集 O0/O2 双档语料与完整规范对照，不声称已达到固定点。
 
 发布 `--release`（等价 `--merge --full --both`）强制两条独立冷链；单链排查用 `--fixedpoint` 或 `--fixedpoint --units`。分片顺序检查需要 Git 历史。详见 [分级和计时](../docs/arch/202-r98-native-gates.md) 和 [原生验收](../docs/testing.md)。
 
@@ -74,7 +74,7 @@ python3 tools/win64_corpus.py --compiler build/native/pyadamas \
 
 `PYADAMAS_LINKER=lld` 仅为用户程序的最终链接选择 PATH 中的 `ld.lld`，默认不启用。双档验证用 `--linker lld`。文件路径用 `python3 tools/selfhost_manifest.py --group opt` 等命令查看；[R101](../docs/arch/205-r101-loop-link-layout.md) 说明了命名映射和异常表兼容约束。
 
-合并档（至少 12 槽）在本机目标构建后并发完成剩余默认目标。可选 `--resident --linker lld --link-plan` 分别复用隔离父进程和通过 ELF 对照的链接参数，不复用程序结果；发布档仍用独立启动。见 [R102](../docs/arch/206-r102-merge-architecture.md)。
+合并档（至少 12 槽）在本机目标构建后并发完成剩余默认目标。O0/O2 默认通过 `--resident` 复用隔离的 build-batch 编译父进程，`--no-resident` 可改为独立启动；可选 `--linker lld --link-plan` 通过 ELF 对照的链接参数提速。二者都不复用程序结果；发布档仍用独立启动。见 [R102](../docs/arch/206-r102-merge-architecture.md)。
 
 要升级种子，先用现有种子构建候选并保留版本和指纹，跑双档独立语料和三代固定点，再单独评审、更新压缩包及锁文件；不得把未验证的输出自动提升成下一轮种子。旧种子和源码分别保存在 `bootstrap-r89` 和 `selfhost-r89` 标签。没有现成 Linux 种子的平台仍需先移植引导程序。
 

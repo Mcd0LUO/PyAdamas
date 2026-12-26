@@ -13,14 +13,15 @@
 | `--micro` / `--case 名称.py` | 0 | 双档小集或点名用例，支持重复 `--case` |
 | `--quick` | 0 | 本机核心回归 |
 | `--light` | 0 | 完整双档语料和规范对照，不跑固定点、不冷自编 |
-| `--merge` | 1 | 从当前源码无缓存冷编 19 单元并验证新编译器，候选另跑完整双档语料和规范对照 |
+| `--merge` | 1 | 从当前源码无缓存冷编 19 单元并验证新编译器，候选另跑 REQUIRED+EXTRA 核心双档语料（当前 216 例）和完整规范对照；全量双档用 `--light`/`--release` |
 | `--release` / `--full` | 3 + 3 | 另需单体及生产分区各自三代、无缓存、逐字节固定点和完整行为等价 |
 | `--win64` | 2 代（Win64 固定点 lane） | 仅原生 Windows 宿主的独立验收档：布局、`win_corpus` 策略单测、原生 CTest（7 项）、`win_smoke`（60 项）、Win64 O0/O2 全量语料和 Win64 原生三代固定点 |
 
 - **`--merge` 不能再和别的档位组合**：`--merge --dev/--micro/--smoke/--quick/--light/--fixedpoint/--case` 会直接报参数错误，不会静默退化成子集。`--merge --full`（以及 `--merge --full --both`）仍等价于发布档。
+- **O0/O2 语料分档**：`--merge` 的弹性 O0/O2 lane 只跑 `REQUIRED+EXTRA` 核心集（当前 216 例），以保证 12-job 下可用于合并前的快速反馈；完整 `tests/run` 双档语料仍在 `--light`、`--release` 和 `--win64` 中执行。报告校验按模式的精确用例名单检查，不会把核心集冒充全量。
 - **`--win64` 是独立的原生 Windows 档，不是 `--merge` 的 Win64 别名**：只能单独使用（可配 `--jobs/--no-build/--plan`），不能与 `--merge/--full/--case` 或链接/固定点开关组合；非 Windows 宿主只允许 `--win64 --plan` 查看计划，实际执行直接报错。`--win64` 默认构建目录是 **`build/win`**（`PYADAMAS_BUILD_DIR` 可覆盖），报告写 **`gate-win64.json`**，绝不写 `gate-merge.json`。
 - `--fixedpoint` 单独排查单体固定点，`--fixedpoint --units` 排查生产分区，`--fixedpoint --both` 同时排查。`--units`、`--both`、`--integrated-as` 是显式固定点选项，不能拿来加速单次合并；不支持单链发布。
-- `--plan` 只列出计划。`--jobs N` 指定并发预算（默认取 `BUILD_JOBS` 或可用 CPU；`--plan` 会打印实际分配，merge/light/full 在大机器上可能按共享预算降槽）。`--base REV` 只校验基线存在，不裁剪语料。`--no-build` 在目标已就绪时跳过构建（`--dev` 除外）。
+- `--plan` 只列出计划。`--jobs N` 指定并发预算（默认取 `BUILD_JOBS` 或可用 CPU；`--plan` 会打印实际分配，merge/light/full 在大机器上可能按共享预算降槽）。`--base REV` 只校验基线存在，不裁剪语料。`--no-build` 在目标已就绪时跳过构建（`--dev` 除外）。`--merge` 默认在 O0/O2 复用隔离的 build-batch 编译父进程以省去每例启动成本，`--no-resident` 可关闭；程序结果/独立包仍逐例验证，总并发仍受 `--jobs` 槽位约束。
 - 默认构建目录为 `build/native`（`--win64` 为 `build/win`），可用 `PYADAMAS_BUILD_DIR` 切换独立构建目录。**不要让并发验收共用同一报告目录**（当前 gate 没有目录锁）。
 
 ```bash
@@ -28,7 +29,7 @@ bash tools/checkall.sh --dev              # 只构建
 bash tools/checkall.sh --micro            # 双档小集
 bash tools/checkall.sh --case 01_basics.py
 bash tools/checkall.sh --plan             # 只看计划/是否自编
-bash tools/checkall.sh --merge            # 合并前验收：一次冷自编 + 完整双档语料与规范对照
+bash tools/checkall.sh --merge            # 合并前验收：一次冷自编 + 核心双档语料与完整规范对照
 bash tools/checkall.sh --release          # 发布：两条独立三代冷固定点
 bash tools/checkall.sh --merge --full --both   # 与 --release 等价
 
@@ -67,7 +68,7 @@ CTest 项数随平台不同：Linux 注册 9 项（4 个运行期测试 + 编译
 - `fixedpoint`：`python bootstrap/verify_win64.py build/win --jobs <fp_jobs>`：以当前 `pyadamas.exe` 为 stage1 生成 stage2，再以 stage2 生成 stage3（共 2 代新鲜生成），19 个单元 `PYADAMAS_NO_CACHE=1` 零缓存命中，stage2/stage3 的 19 个目标文件与 PE 可执行文件逐字节一致，写 `build/win/bootstrap/win64-fixedpoint.json`。`gate.py` 额外复核 `passed=true`、`stage1 == 开跑前编译器 sha256`、stage2/stage3 `source`/`objects`/`binary` 相等。
 - `O0` 与 `O2`：`python tools/win_corpus.py --opt 0|2`，用当前 `pyadamas.exe build --target=win64` 编译并直接运行 PE（检查 `MZ` 头），合并 stderr 对照 `# --- expect ---`（`nqueens` 固定 `"14200\n"`），以 `matrix.case_env` 注入与 Linux `--merge` 相同的逐用例编译/运行环境变量（如 `PYADAMAS_TYPE_TAGS`、`PYADAMAS_LANG_GAPS`、`PYADAMAS_VT_ISOLATE` 等），工作目录提供 `tests/` junction 与 `README.md` 副本；两个固定端口/目录用例在同一进程内用锁串行。编译失败、非零退出、超时、输出超限或 stdout 不一致都会令 lane 失败。
 
-语料全集直接调用 `selfhost_standalone.select_cases(full=True)`（与 Linux `--merge` 相同、随 `tests/run` 动态增减：当前 **894** 个文件 = 884 个 `tests/run/*.py` + `nqueens` 与 9 个 `tests/compiler/standalone_cases` 共 10 个命名专项）。报告严格校验：`selected` 与文件名列表和全集精确一致、`totals` 只含 `ok`/`skipped` 且 `ok + skipped == selected`、跳过原因只能来自固定白名单、编译器与 `rt_win64_full.a` 的 sha256 在开跑前后及报告间一致、`build/win/bootstrap/build.json` 的 `binary_sha256` 与编译器一致。Windows 宿主当前无创建符号链接权限（进程探测失败），故 3 个 `requires-symlink` 用例记为 `symlink-privilege` 跳过；在开启开发者模式/管理员权限的 Windows 机器上这 3 个会自动转为实测，不再跳过。
+语料全集直接调用 `selfhost_standalone.select_cases(full=True)`（与 Linux `--light`/`--release` 相同、随 `tests/run` 动态增减：当前 **894** 个文件 = 884 个 `tests/run/*.py` + `nqueens` 与 9 个 `tests/compiler/standalone_cases` 共 10 个命名专项）。报告严格校验：`selected` 与文件名列表和全集精确一致、`totals` 只含 `ok`/`skipped` 且 `ok + skipped == selected`、跳过原因只能来自固定白名单、编译器与 `rt_win64_full.a` 的 sha256 在开跑前后及报告间一致、`build/win/bootstrap/build.json` 的 `binary_sha256` 与编译器一致。Windows 宿主当前无创建符号链接权限（进程探测失败），故 3 个 `requires-symlink` 用例记为 `symlink-privilege` 跳过；在开启开发者模式/管理员权限的 Windows 机器上这 3 个会自动转为实测，不再跳过。
 
 ### 本机实测记录（Windows 原生，未用 WSL；提交 `ecb7c07f` 当轮 884 例基线）
 

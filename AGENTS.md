@@ -17,7 +17,7 @@
 ## 1. 先看这几条（最容易踩的）
 
 1. **非必要不跑全量 ASan。** 现行 gate 不含 ASan；只在改动 `runtime/` 的内存路径或修 UAF/越界时按 §3 跑。
-2. **现行 gate 已包含 O0/O2 双档语料比较**（`--merge`/`--light` 全量，`--micro`/`--smoke`/`--case` 子集）。`tools/difftest.sh` 是旧工具，不在当前 gate/CI 调用链；不要用它替代 `--merge`。
+2. **现行 gate 已包含 O0/O2 双档语料比较**（`--light`/`--release`/`--win64` 全量，`--merge` 为 `REQUIRED+EXTRA` 核心集，`--micro`/`--smoke`/`--case` 子集）。`tools/difftest.sh` 是旧工具，不在当前 gate/CI 调用链；不要用它替代 `--merge`。
 3. **优先用现有脚本**，不要手搓 `find | xargs` 循环；见 §5 的现行入口。
 4. **每次合并只跑一次闸门**：合并前 `bash tools/checkall.sh --merge`，发布用 `bash tools/checkall.sh --release`；不要手动把多个档位拼起来全跑，也不要每改一行跑一遍。
 5. **快速反馈用单例或小集**：`bash tools/checkall.sh --dev`（只构建）、`--micro`（双档小集）、`--case <文件名>`（点名 `tests/compiler` 用例）。**`--merge` 不能和 `--dev/--micro/--smoke/--quick/--light/--fixedpoint/--case` 组合**（会报参数错误，不再静默降级）。
@@ -35,7 +35,7 @@ bash tools/checkall.sh --micro      # 双档小集
 bash tools/checkall.sh --case 01_basics.py
 bash tools/checkall.sh              # 默认 smoke：CTest、布局、工具和双档冒烟
 bash tools/checkall.sh --plan       # 只看计划，不跑
-bash tools/checkall.sh --merge      # 合并前验收：一次冷自编 + 完整双档语料和规范对照
+bash tools/checkall.sh --merge      # 合并前验收：一次冷自编 + 核心双档语料和完整规范对照
 bash tools/checkall.sh --release    # 发布：两条独立三代冷固定点
 bash tools/checkall.sh --win64      # 仅原生 Windows 宿主：本机 Win64 独立验收（默认 build/win）
 ctest --test-dir build/native --no-tests=error --output-on-failure
@@ -48,7 +48,7 @@ ctest --test-dir build/native --no-tests=error --output-on-failure
 | `--micro` / `--case 名称.py` | 0 | 双档小集或点名用例，`--case` 可重复 |
 | `--quick` | 0 | 本机核心回归 |
 | `--light` | 0 | 完整双档语料和规范对照，不冷自编、不跑固定点 |
-| `--merge` | 1 | 从当前源码冷编 19 单元并验证新编译器，候选另跑完整双档语料和规范对照 |
+| `--merge` | 1 | 从当前源码冷编 19 单元并验证新编译器，候选另跑 `REQUIRED+EXTRA` 核心双档语料和完整规范对照 |
 | `--release` / `--full` | 3 + 3 | 单体及生产分区各自三代、无缓存固定点和完整行为等价 |
 | `--win64` | Win64 三代固定点 lane | 仅原生 Windows 宿主：布局、`test_win_corpus`、CTest 7 项、`win_smoke`、Win64 O0/O2 全量语料与原生三代固定点，默认 `build/win`，报告 `gate-win64.json` |
 
@@ -80,7 +80,7 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/t
 
 ## 4. O0/O2 与差分
 
-- 现行 gate 的 `--smoke`/`--micro`/`--case` 对子集、`--light`/`--merge`/`--release` 对完整 `tests/compiler` 语料跑 **O0 与 O2 双档**并比较行为/规范结果。这是验证优化遍静默错误的主入口。
+- 现行 gate 的 `--smoke`/`--micro`/`--case` 对子集、`--light`/`--release` 对完整 `tests/compiler` 语料、`--merge` 对 `REQUIRED+EXTRA` 核心集跑 **O0 与 O2 双档**并比较行为/规范结果。这是验证优化遍静默错误的主入口。
 - `tools/difftest.sh` 与 `tests/run_tests.sh` 保留作手动对照/旧套件，不在 gate 或 CI 调用链；不要用它们的结果替代对应档次的 gate 报告。
 - **改了 `src/` 下编译器源码（尤其 lower/opt/backend/typecheck）必须跑 `--merge`**；开发中可先用 `--case`/`--micro` 缩小范围，但合并结论以 `--merge` 为准。只改文档/脚本不需要跑编译器语义闸门，可用 `--dev` 或直接不构建。
 

@@ -386,26 +386,50 @@ def first_diff(expected, actual):
 
 
 _EXEC_GUARD_LOCK = threading.Lock()
+_SHARED_RESOURCE_NAMES = None
+
+
+def shared_resource_cases():
+    # Cases that touch fixed /tmp names or loopback test servers must not
+    # overlap the same source in the O0 and O2 lanes. Discover from source so
+    # new cases inherit the guard instead of silently racing.
+    global _SHARED_RESOURCE_NAMES
+    if _SHARED_RESOURCE_NAMES is None:
+        names = {"180_codepoint_perf.py", "276_urllib_basic.py",
+                 "277_urllib_errors.py", "530_os_pysig.py"}
+        for path in list(CORPUS.glob("*.py")) + list(EXTRA):
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            if b"/tmp/" in data or b"127.0.0.1" in data or b"localhost" in data:
+                names.add(path.name)
+        _SHARED_RESOURCE_NAMES = names
+    return _SHARED_RESOURCE_NAMES
 
 
 @contextmanager
 def execution_guard(src, timing_cpu=None):
-    # Independent invocations (including stage guards) must not overlap
-    # uses of port 18326 or the fixed /tmp/sb5_os_pysig_528test directory.
-    # Distinct opens of the same
-    # read-only file also serialize the O0/O2 thread pools in one process.
+    # Corpus programs may use fixed /tmp names or fixed ports; O0 and O2
+    # lanes must never overlap two runs of the same source. Hold a per-source
+    # advisory lock only for cases that actually use shared resources.
     timed = src.name == "180_codepoint_perf.py"
-    if not timed and src.name not in ("276_urllib_basic.py", "530_os_pysig.py"):
-        yield
-        return
     if os.name == "nt":
         # Windows 原生语料并发在同一进程内串行这几个共享端口/目录的用例；
         # timing_cpu 仅服务 Linux 绑核计时，Win64 语料不绑核。
+        if not timed and src.name not in ("276_urllib_basic.py", "530_os_pysig.py"):
+            yield
+            return
         with _EXEC_GUARD_LOCK:
             yield
         return
+    if src.name not in shared_resource_cases():
+        yield
+        return
     with src.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # The lock is held only during program execution; compilation of the
+        # same case in the two lanes may still proceed in parallel.
         if not timed or timing_cpu is None:
             yield
             return

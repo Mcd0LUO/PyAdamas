@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -104,6 +105,10 @@ class GateTests(unittest.TestCase):
         plan = self.plan("--merge", "--resident", "--jobs", "32")
         self.assertEqual(plan["remaining_targets"].jobs, 6)
         self.assertEqual({k for k,t in plan.items() if "--resident" in t.command}, {"O0", "O2"})
+        lazy = self.plan("--merge", "--jobs", "32")
+        self.assertEqual({k for k,t in lazy.items() if "--resident" in t.command}, {"O0", "O2"})
+        fresh = self.plan("--merge", "--no-resident", "--jobs", "32")
+        self.assertEqual({k for k,t in fresh.items() if "--resident" in t.command}, set())
         for flags in (["--no-build"], ["--jobs", "4"], ["--full"]):
             self.assertNotIn("remaining_targets", self.plan("--merge", *flags))
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
@@ -181,7 +186,10 @@ class GateTests(unittest.TestCase):
         for opt in (["--merge"], ["--merge", "--full"], ["--both", "--full"], ["--release"], ["--light"]):
             plan = self.plan(*opt)
             for key in ("O0", "O2"):
-                self.assertIn("--require-all", plan[key].command)
+                if opt == ["--merge"]:
+                    self.assertNotIn("--require-all", plan[key].command)
+                else:
+                    self.assertIn("--require-all", plan[key].command)
             self.assertIn("oracle", plan)
             if "--full" in opt or "--release" in opt:
                 self.assertIn("--standalone", plan["l5"].command)
@@ -218,7 +226,7 @@ class GateTests(unittest.TestCase):
         for task in gate.tasks(args, Path("b")):
             if task.name in ("O0", "O2"):
                 self.assertIn(Path("prior")/f"coverage-{task.name[1]}.json", task.command)
-                self.assertIn("--require-all", task.command)
+                self.assertNotIn("--require-all", task.command)
         self.assertNotIn("--history", self.plan("--micro")["O2"].command)
 
     def test_dual_proof_budget(self):
@@ -257,6 +265,32 @@ class GateTests(unittest.TestCase):
             completed = list(gate.schedule(plan, n, run, slots))
             self.assertEqual(sorted(t.name for t,rc in completed), sorted(t.name for t in plan))
             self.assertEqual([t.name for t,rc in completed if rc], ["l5"])
+
+    def test_fair_slots_round_robin(self):
+        # One shared slot: rotating leadership lets both O lanes advance
+        # instead of one lane immediately reacquiring every released slot.
+        slots = gate.FairSlots(["O2", "O0"])
+        lanes = {name: slots.lane(name) for name in ("O2", "O0")}
+        counts = {"O2": 0, "O0": 0}
+        lock = threading.Lock()
+        barrier = threading.Barrier(3)
+        def work(name):
+            barrier.wait()
+            for _ in range(100):
+                lanes[name].acquire()
+                with lock:
+                    counts[name] += 1
+                time.sleep(0.002)
+                lanes[name].release()
+        threads = [threading.Thread(target=work, args=(name,)) for name in ("O2", "O0")]
+        for thread in threads:
+            thread.start()
+        barrier.wait()
+        slots.release(1)
+        for thread in threads:
+            thread.join(5)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertGreaterEqual(min(counts.values()), 80)
 
     def test_full_stream_comparison(self):
         with tempfile.TemporaryDirectory() as td:

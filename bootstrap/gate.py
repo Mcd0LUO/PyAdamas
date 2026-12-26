@@ -21,7 +21,7 @@ import selfhost_standalone as standalone
 
 
 def reserve_timing_core(masks, mode):
-    # Both merge and release run the complete timing-sensitive corpus.
+    # Merge runs the REQUIRED+EXTRA core; light/release run the complete timing corpus.
     if mode not in ("merge", "full", "light") or "O0" not in masks or "O2" not in masks:
         return None
     siblings = core_groups(masks["O0"])
@@ -69,7 +69,7 @@ class Lane:
 
 def options(argv):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--merge", action="store_true", help="one fresh self-build + full behavior checks; do not combine with another tier")
+    p.add_argument("--merge", action="store_true", help="one fresh self-build + REQUIRED+EXTRA core behavior checks; use --release for the full corpus")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--dev", dest="mode", action="store_const", const="dev", help="build the compiler only")
     for name in ("micro", "smoke", "quick", "fixedpoint"):
@@ -90,7 +90,10 @@ def options(argv):
     p.add_argument("--history-dir", type=Path, help="use prior coverage times for work order (default: build directory)")
     p.add_argument("--linker", choices=["lld"], help="use ld.lld only for the two program-test lanes")
     p.add_argument("--link-plan", action="store_true", help="preflight LLD command reuse in isolated program packages")
-    p.add_argument("--resident", action="store_true", help="reuse compiler supervisors only in program-test lanes")
+    p.add_argument("--resident", dest="resident", action="store_true", default=None,
+                   help="reuse compiler supervisors only in program-test lanes (default: on for --merge)")
+    p.add_argument("--no-resident", dest="resident", action="store_false",
+                   help="use fresh compiler processes in the program-test lanes")
     p.add_argument("--integrated-as", action="store_true", help="use Clang integrated assembler in L5 proof")
     proof = p.add_mutually_exclusive_group()
     proof.add_argument("--units", action="store_true", help="explicit production proof instead of whole-L5 proof")
@@ -107,6 +110,8 @@ def options(argv):
         args.mode = "merge" if args.merge or explicit_proof else "smoke"
     if args.link_plan and (args.linker != "lld" or args.mode == "full"):
         p.error("--link-plan requires --linker lld outside release")
+    if args.resident is None:
+        args.resident = args.mode == "merge"
     if args.resident and args.mode in ("dev", "full", "fixedpoint"):
         p.error("--resident is a development/merge option; release always uses fresh drivers")
     if args.linker and args.mode in ("dev", "fixedpoint"):
@@ -239,7 +244,10 @@ def tasks(args, directory):
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
     census = mode in ("light", "merge", "full")
-    flags = ["--require-all"] if census else []
+    # Merge keeps the full CTest/oracle/layout coverage but trims the two
+    # elastic corpus lanes to the checked-in REQUIRED+EXTRA core.  Light and
+    # release retain the complete timing-sensitive corpus.
+    flags = ["--require-all"] if mode in ("light", "full") else []
     if mode in ("micro", "smoke"):
         flags = ["--subset", mode]
     if args.case:
@@ -330,7 +338,7 @@ def check_report(task, report, candidate, runtime, mode):
         if report["opt"] != int(task.name[1]):
             raise ValueError("wrong optimization level")
         if mode in ("merge", "light", "full"):
-            expected = [p.name for p in standalone.select_cases(True)]
+            expected = [p.name for p in standalone.select_cases(mode != "merge")]
             if [r["file"] for r in report["cases"]] != expected:
                 raise ValueError("incomplete corpus")
             for row in report["cases"]:
@@ -384,6 +392,62 @@ def proof_budget(args):
     return min(args.jobs, cores + (len(allowed) - cores) // 3)
 
 
+class _FairLaneSlots:
+    def __init__(self, pool, lane):
+        self._pool = pool
+        self._lane = lane
+    def acquire(self):
+        self._pool.acquire(self._lane)
+    def release(self):
+        self._pool.release(1)
+
+
+class FairSlots:
+    # A plain Semaphore lets one elastic lane reacquire released slots while the
+    # other lane is still waiting. Rotate admission so O0 and O2 make equal progress.
+    def __init__(self, lanes):
+        self._lanes = list(dict.fromkeys(lanes))
+        self._waiters = {name: 0 for name in self._lanes}
+        self._tokens = 0
+        self._next = 0
+        self._cv = threading.Condition()
+    def lane(self, name):
+        if name not in self._waiters:
+            raise ValueError("unknown slot lane: " + str(name))
+        return _FairLaneSlots(self, name)
+    def release(self, count=1):
+        if count <= 0:
+            return
+        with self._cv:
+            self._tokens += count
+            self._cv.notify_all()
+    def acquire(self, name):
+        with self._cv:
+            self._waiters[name] += 1
+            try:
+                while True:
+                    if self._tokens > 0 and self._owner() == name:
+                        self._tokens -= 1
+                        self._waiters[name] -= 1
+                        self._next = (self._lanes.index(name) + 1) % len(self._lanes)
+                        self._cv.notify_all()
+                        return
+                    self._cv.wait()
+            except BaseException:
+                self._waiters[name] -= 1
+                self._cv.notify_all()
+                raise
+    def _owner(self):
+        n = len(self._lanes)
+        i = 0
+        while i < n:
+            name = self._lanes[(self._next + i) % n]
+            if self._waiters[name] > 0:
+                return name
+            i += 1
+        return ""
+
+
 def verify(args, directory, lanes):
     start = time.monotonic()
     candidate = sha(directory / "pyadamas")
@@ -404,7 +468,8 @@ def verify(args, directory, lanes):
     timing_cpu = reserve_timing_core(masks, args.mode)
     timings["timing_cpu"] = timing_cpu
     timings["l5_cpus"] = sorted(masks.get("l5", ()))
-    slots = threading.Semaphore(0)
+    elastic = [lane.name for lane in lanes if lane.jobs == 0]
+    slots = FairSlots(elastic) if len(elastic) > 1 else threading.Semaphore(0)
     # In large fresh dual proofs the single-process splice otherwise runs
     # against 19 compiler jobs. Only defer the memory-heavy lanes, not the
     # oracle or tool checks. All waits are included in the gate clock.
@@ -444,7 +509,8 @@ def verify(args, directory, lanes):
                 path = Path(tmp) / task.report
                 cmd.extend(["--json", path])
             if not task.jobs:
-                rc = standalone.main(list(map(str, cmd[2:])), slots=slots, timing_cpu=timing_cpu)
+                lane_slots = slots.lane(task.name) if isinstance(slots, FairSlots) else slots
+                rc = standalone.main(list(map(str, cmd[2:])), slots=lane_slots, timing_cpu=timing_cpu)
             else:
                 local = env
                 if task.name == "remaining_targets":
