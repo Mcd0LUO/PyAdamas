@@ -1,4 +1,4 @@
-# queue.Queue 基本 put/get/empty/qsize 对拍。
+# queue.Queue basic put/get/empty/qsize comparison.
 import queue
 q = queue.Queue()
 q.put(1)

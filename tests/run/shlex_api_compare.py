@@ -1,4 +1,4 @@
-# shlex split/quote/join 对拍。
+# shlex split/quote/join comparison.
 import shlex
 print("s1", shlex.split("a b c"))
 print("s2", shlex.split("  a   b"))

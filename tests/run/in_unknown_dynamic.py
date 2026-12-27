@@ -1,7 +1,7 @@
-# in_unknown_dynamic.py —— unknown 值上的 `in`。
-# 容器静态类型推不出来（json.loads 的结果、Any 形参）时，降级层按运行期
-# 实际种类分派（pa_any_contains）：str/dict/set/list/tuple/range 都支持，
-# 非容器按 CPython 抛 TypeError。与 CPython 3.14 逐字节一致。
+# in_unknown_dynamic.py -- `in` on unknown values.
+# When the container's static type cannot be derived (json.loads result, Any parameter), lowering dispatches by actual
+# runtime kind (pa_any_contains): str/dict/set/list/tuple/range all supported,
+# non-containers raise TypeError per CPython. Byte-identical with CPython 3.14.
 import json
 from typing import Any
 

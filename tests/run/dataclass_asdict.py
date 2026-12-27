@@ -1,7 +1,7 @@
-# dataclass_asdict.py —— dataclasses.asdict 编译期字段展开。
-# @dataclass 是编译期展开（字段表在 ClassInfo 里）；asdict 同样在降级期按
-# 实参静态类型生成字段字典（复用 vars() 的路径），与 CPython 3.14 逐字节一致。
-# v1 范围：浅层字段字典（不做 CPython 的深拷贝/嵌套 dataclass 递归）。
+# dataclass_asdict.py -- dataclasses.asdict compile-time field expansion.
+# @dataclass is a compile-time expansion (field table in ClassInfo); asdict likewise generates a field dict at
+# lowering time from the static type of the argument (reusing the vars() path), byte-identical with CPython 3.14.
+# v1 scope: shallow field dict (no CPython deep copy / nested dataclass recursion).
 from dataclasses import dataclass, asdict
 import dataclasses
 import json
@@ -34,7 +34,7 @@ def main() -> int:
     print(len(d))
     print(sorted(d.keys()))
     print(d["name"], d["doc"])
-    # 模块属性形态与 from-import 同一路径
+    # Module attribute form and from-import take the same path
     q = dataclasses.asdict(Pair(3, 4))
     print(q["left"] + q["right"])
     print(sorted(q.keys()))

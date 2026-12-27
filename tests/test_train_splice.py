@@ -62,10 +62,10 @@ class RenameCacheTest(unittest.TestCase):
         got = self.cache.load(text, vis)
         self.assertIsNotNone(got)
         self.assertEqual(got["text2"], text2)
-        # 可见名映射变化 -> miss
+        # Visible-name mapping change -> miss
         vis2 = collections.OrderedDict([("f", "g")])
         self.assertIsNone(self.cache.load(text, vis2))
-        # 输入文本变化 -> miss
+        # Input text change -> miss
         self.assertIsNone(self.cache.load(text + "\n", vis))
 
     def test_rename_bad_json_is_miss(self):
@@ -205,7 +205,7 @@ class RenameCacheTest(unittest.TestCase):
             self.assertIsNotNone(got)
             self.assertEqual(got["text"], text)
             self.assertEqual(got["tops"]["A"]["kind"], "global")
-            # 源文件内容变化 -> key 变化 -> miss（不得复用旧 prep）
+            # Source file content change -> key change -> miss (must not reuse old prep)
             with open(os.path.join(fake, "a.py"), "a") as f:
                 f.write("# changed\n")
             self.assertIsNone(self.cache.load_prep(meta, "drop", layer_files))
@@ -244,7 +244,7 @@ class RenameCacheTest(unittest.TestCase):
             snap = {}
             text, orig_lines, trim = S.module_source(meta, "drop", snap)
             tree = ast.parse(text)
-            os.remove(os.path.join(fake, "a.py"))  # 模拟构建中源文件消失/变更
+            os.remove(os.path.join(fake, "a.py"))  # Simulate source file disappearing/changing during build
             self.cache.store_prep(
                 meta, "drop", layer_files,
                 dict(text=text, orig_lines=orig_lines, trim=trim,
@@ -252,7 +252,7 @@ class RenameCacheTest(unittest.TestCase):
                      tops=S.collect_tops(tree),
                      identifiers=S.collect_identifiers(tree)), snap=snap)
             key = self.cache._key_from_snap(meta, "drop", layer_files, snap)
-            # 落盘 key 来自首次读取的 snap（不重读盘），但此后 load 取不到文件 -> miss
+            # Persisted key comes from the first-read snap (does not re-read disk), but load cannot find the file afterwards -> miss
             self.assertTrue(os.path.exists(os.path.join(self.cache.prep_dir, key + ".py")))
             self.assertIsNone(self.cache.load_prep(meta, "drop", layer_files))
         finally:

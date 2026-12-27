@@ -1,4 +1,4 @@
-# 0.626：序列模式的 *rest 之后元素从尾部倒推，rest 的起点是星号前的元素数
+# 0.626: after *rest in a sequence pattern elements are counted from the tail; rest starts at the element count before the star
 
 def show(v: list) -> None:
     match v:

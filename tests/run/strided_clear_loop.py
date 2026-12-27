@@ -1,5 +1,5 @@
-# 不变量步长跨步写循环（0.449）：while q < n: buf[q] = 0; q = q + p
-# 覆盖 p=1/2/3、残留尾、len < n 的 IndexError 时机、以及清零后计数。
+# Invariant-stride strided write loop (0.449): while q < n: buf[q] = 0; q = q + p
+# Covers p=1/2/3, residual tail, IndexError timing for len < n, and the count after zeroing.
 
 def clear_stride(buf: list, n: int, p: int) -> None:
     q = 0

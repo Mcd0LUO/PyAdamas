@@ -1,4 +1,4 @@
-# with：__enter__/__exit__、as 绑定、return/break/continue 与嵌套
+# with: __enter__/__exit__, as binding, return/break/continue and nesting
 class Ctx:
     def __init__(self, tag: int) -> None:
         self.tag = tag

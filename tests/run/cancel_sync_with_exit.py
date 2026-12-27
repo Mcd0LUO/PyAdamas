@@ -1,8 +1,8 @@
-# P35-B：任务在同步 with 体内被取消时，__exit__ 仍会执行，且收到的是
-# CancelledError（CPython 3.13 同构；O0/O2/O3 一致）。
-# 对照：异步 with 的 __aexit__ 若内部还要 await，当前取消路径不会驱动该
-# 嵌套协程（连入口打印都没有），见 build/p35/b/cases/probe_aexit_cancel.py
-# 与报告“未决缺陷 P35B-1”；那是异步取消调度问题，不在本用例固化。
+# P35-B: when a task is cancelled inside a synchronous with body, __exit__ still runs and receives
+# CancelledError (same as CPython 3.13; consistent across O0/O2/O3).
+# Contrast: if async-with's __aexit__ itself awaits, the current cancellation path will not drive that
+# nested coroutine (not even an entry print); see build/p35/b/cases/probe_aexit_cancel.py
+# and report 'open defect P35B-1'; that is an async cancellation scheduling issue, not pinned here.
 import asyncio
 
 

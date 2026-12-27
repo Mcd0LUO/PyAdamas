@@ -1,8 +1,8 @@
-# stdlib/sigs/math.pysig 迁移回归：全部 57 个函数 + 5 个常量
-# 与 CPython 3.14 同形脚本逐行对拍（浮点格式差异如实记录）。
+# stdlib/sigs/math.pysig migration regression: all 57 functions + 5 constants
+# compared line by line with a same-shape CPython 3.14 script (float format differences recorded as-is).
 import math
 
-# 常量
+# Constants
 print("pi", math.pi)
 print("e", math.e)
 print("tau", math.tau)
@@ -10,7 +10,7 @@ print("inf_pos", math.inf > 0)
 print("inf_neg", -math.inf < 0)
 print("nan", math.isnan(math.nan))
 
-# 单参数 float -> float
+# Single float -> float
 print("sqrt", math.sqrt(9.0))
 print("fabs", math.fabs(-2.5))
 print("sin", round(math.sin(0.0), 6))
@@ -41,17 +41,17 @@ print("gamma", round(math.gamma(5.0), 6))
 print("lgamma", round(math.lgamma(5.0), 6))
 print("ulp", math.ulp(1.0))
 
-# 单参数 float -> int
+# Single float -> int
 print("floor", math.floor(3.7))
 print("ceil", math.ceil(3.2))
 print("trunc", math.trunc(-3.7))
 
-# 单参数 float -> bool
+# Single float -> bool
 print("isnan", math.isnan(float("nan")), math.isnan(1.0))
 print("isinf", math.isinf(float("inf")), math.isinf(1.0))
 print("isfinite", math.isfinite(1.0), math.isfinite(float("inf")))
 
-# 双参数 float -> float
+# Two floats -> float
 print("pow", math.pow(2.0, 10.0))
 print("fmod", math.fmod(7.0, 3.0))
 print("atan2", round(math.atan2(0.0, 1.0), 6))
@@ -60,7 +60,7 @@ print("copysign", math.copysign(1.0, -2.0))
 print("nextafter", math.nextafter(1.0, 2.0))
 print("remainder", math.remainder(7.0, 3.0))
 
-# 整数函数
+# Integer functions
 print("factorial", math.factorial(10))
 print("isqrt", math.isqrt(50))
 print("gcd", math.gcd(12, 18))
@@ -68,7 +68,7 @@ print("lcm", math.lcm(4, 6))
 print("comb", math.comb(10, 3))
 print("perm", math.perm(10, 3))
 
-# 容器 / 混合参数
+# Container / mixed arguments
 print("fsum", math.fsum([1.0, 2.0, 3.0]))
 print("ldexp", math.ldexp(1.0, 10))
 print("fma", math.fma(2.0, 3.0, 4.0))

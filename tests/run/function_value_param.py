@@ -1,5 +1,5 @@
-# 函数值形参调用：未标注形参从调用点证据得到函数类型（含未标注形参/返回的被传函数），
-# 经间接调用返回正确结果；变量持有的函数值同样可用。
+# Function-value parameter calls: unannotated parameters gain a function type from call-site evidence (including unannotated params/returns of passed functions),
+# indirect calls return correct results; function values held in variables work the same way.
 def mysum(a):
     return 1.0
 

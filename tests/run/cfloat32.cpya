@@ -1,4 +1,4 @@
-# C float 编组：float32 参数/返回/全局变量/ptr[float32] 解引用/结构体字段。
+# C float marshaling: float32 arguments/returns/globals/ptr[float32] dereference/struct fields.
 link("tests/run/cfloat32.c")
 
 def f32_mul(a: float32, b: float32) -> float32: pass
@@ -7,7 +7,7 @@ def f32_roundtrip(x: float) -> float: pass
 def f32_arr_ptr() -> ptr[float32]: pass
 f32_global: float32
 
-# C float 字段：布局 4 字节/4 对齐；两个 float 共用一个 8 字节 SSE 块。
+# C float fields: 4 bytes/4-aligned layout; two floats share one 8-byte SSE chunk.
 class fpair:
     x: float32
     y: float32

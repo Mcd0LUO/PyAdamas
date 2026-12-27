@@ -1,8 +1,8 @@
-# P35-B：异步生成器在 yield 挂起、finally 只做同步打印时，引用归零触发的
-# 关闭清理在当前实现中同步完成（先于下一条 print）。
-# CPython 3.13 会把 aclose 调度到事件循环、在当前协程让出/关闭时才执行，
-# 因而 "dropped"/"after-sleep" 可能先于 "ag-fin"；这是已声明的最终化时机
-# 差异（docs/reference/language.md 生成器/异步生成器节），本用例固定 PyAdamas 口径。
+# P35-B: an async generator suspended at yield whose finally only prints synchronously gets its close cleanup
+# synchronously completed when the refcount reaches zero in the current implementation (before the next print).
+# CPython 3.13 schedules aclose onto the event loop and runs it only when the current coroutine yields/closes,
+# so "dropped"/"after-sleep" may precede "ag-fin"; this is a declared finalization timing
+# difference (docs/reference/language.md generators/async generators section) and this case pins the PyAdamas contract.
 import asyncio
 
 

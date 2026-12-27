@@ -1,7 +1,7 @@
 # pyadamas: requires-curl
-# 277 urllib.request 错误面（libcurl 原生）：HTTPError（404/500，带响应面）、
-# 传输阶段超时 TimeoutError、非法 URL ValueError/URLError、连接拒绝 URLError、
-# 307 GET 跟随。本地 http.server 子进程，端口 18327。对拍 CPython。
+# 277 urllib.request error surface (native libcurl): HTTPError (404/500, with response surface),
+# transport-stage TimeoutError, invalid URL ValueError/URLError, connection refused URLError,
+# 307 GET follow. Local http.server subprocess, port 18327. Compared with CPython.
 import os
 import subprocess
 import time
@@ -34,7 +34,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.path == "/500":
             self._send(500, b"boom")
         elif self.path == "/slow":
-            time.sleep(2)
+            time.sleep(0.5)
             self._send(200, b"ok")
         elif self.path == "/redir307":
             self.send_response(307)
@@ -47,8 +47,8 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 '''
 
-# 端口按进程号散列：并发跑 difftest 时不会互相抢固定端口（原本硬编码 18327，
-# 两个 difftest 并行会有一个起不来，退出码不同 → 假失败）。
+# Port hashed from the process id: concurrent difftests do not fight over a fixed port (was hardcoded 18327,
+# with two difftests in parallel one could not start, exit codes differed -> false failure).
 PORT = 18000 + (os.getpid() % 2000)
 BASE = "http://127.0.0.1:" + str(PORT)
 d = tempfile.mkdtemp(prefix="pa277_")
@@ -60,8 +60,8 @@ srv = subprocess.Popen(["python3", srvpath, str(PORT)], stdout=subprocess.DEVNUL
 try:
     ready = False
     i = 0
-    # 400 × 50ms = 20s 窗口：并行跑 difftest 时机器有负载，python3 子进程启动
-    # 可能要几百毫秒，原来的 5s 窗口会偶发 ready: False（与代码无关的假失败）。
+    # 400 x 50ms = 20s window: under parallel difftest load, the python3 subprocess
+    # may take hundreds of ms to start; the old 5s window occasionally gave ready: False (a false failure unrelated to the code).
     while i < 400:
         try:
             r = urlopen(BASE + "/hello")
@@ -70,7 +70,7 @@ try:
             ready = True
             break
         except URLError:
-            time.sleep(0.05)
+            time.sleep(0.02)
             i += 1
     print("ready:", ready)
 

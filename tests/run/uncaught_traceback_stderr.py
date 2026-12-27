@@ -1,5 +1,5 @@
-# 未捕获异常应在 stderr 打印函数级 traceback（含函数名与行号）。
-# 父进程把自己作为子进程重新执行，让子进程在 rec() 里抛出未捕获异常。
+# An uncaught exception should print a function-level traceback on stderr (with function name and line number).
+# The parent re-executes itself as a child so the child raises the uncaught exception inside rec().
 import asyncio
 import subprocess
 import sys

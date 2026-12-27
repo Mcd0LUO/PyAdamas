@@ -1,4 +1,4 @@
-# urllib.parse 百分号编码边界（CPython 实跑取期望）。
+# urllib.parse percent-encoding edges (expectations from a real CPython run).
 from urllib.parse import (quote, quote_plus, unquote, unquote_plus,
                           quote_from_bytes, unquote_to_bytes)
 

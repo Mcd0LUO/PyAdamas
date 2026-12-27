@@ -1,4 +1,4 @@
-# net.setsockopt_int / getsockopt_int 使用目标平台原生数值。
+# net.setsockopt_int / getsockopt_int use the target platform's native values.
 import net
 import sys
 
@@ -12,7 +12,7 @@ net.bind(s, "127.0.0.1", 0)
 print(net.getsockname_port(s) > 0)
 net.close(s)
 
-# 真实用途：SO_REUSEADDR 后立刻重启监听（TIME_WAIT 场景不报错）。
+# Real use: restart listening right after SO_REUSEADDR (no error in the TIME_WAIT case).
 a = net.socket()
 net.setsockopt_int(a, level, reuse, 1)
 net.bind(a, "127.0.0.1", 0)

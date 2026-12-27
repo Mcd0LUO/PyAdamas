@@ -1,5 +1,5 @@
-# 负 quiet NaN（-float("nan") / 0.0 / 0.0 -> 0xFFF8000000000000，与 PA_NANBOX_PTR_TAG 高 16 位重合）
-# 在默认非 nanbox 模式下经 list / unknown 传递不得被误判为堆指针（compiler-issues #23）。
+# Negative quiet NaN (-float("nan") / 0.0 / 0.0 -> 0xFFF8000000000000, overlaps the top 16 bits of PA_NANBOX_PTR_TAG)
+# must not be mistaken for a heap pointer when passed through list / unknown in default non-nanbox mode (compiler-issues #23).
 import math
 import struct
 

@@ -1,5 +1,5 @@
-# 容器参数入口守卫：静态 list[str]/list[list[str]] 里的永生字符串字面量
-# 在关闭存活堆索引时也必须被识别为堆字符串；错配的动态列表仍在入口拒绝。
+# Container parameter entry guard: immortal string literals inside static list[str]/list[list[str]]
+# must be recognized as heap strings even with the liveness heap index disabled; mismatched dynamic lists are still rejected at entry.
 def f(xs: list[str]) -> int:
     return len(xs[0])
 

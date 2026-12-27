@@ -1,7 +1,7 @@
-# 异常语义回归（0.430）：try/except/else/finally 主干、finally 与控制流、
-# 异常对象/自定义异常、内置异常触发点、以及 -O2 DCE 不再吞掉会抛异常的 int(float)。
+# Exception semantics regression (0.430): try/except/else/finally trunk, finally and control flow,
+# exception objects/custom exceptions, builtin raise points, and -O2 DCE no longer dropping throwing int(float).
 
-# 1) 多分支 except / 元组 except / else / finally
+# 1) Multi-branch except / tuple except / else / finally
 def f(n: int) -> int:
     try:
         if n == 1:
@@ -28,7 +28,7 @@ try:
 except ValueError as e:
     print("as_e", str(e))
 
-# 2) finally：正常路径、异常路径、return 穿过 finally
+# 2) finally: normal path, exception path, return through finally
 def g(n: int) -> int:
     try:
         return 1 // n
@@ -54,7 +54,7 @@ try:
 except ValueError:
     print("p_caught")
 
-# 3) 嵌套 try + 内层 finally 后外层捕获
+# 3) Nested try + outer catch after inner finally
 def nested(n: int) -> int:
     try:
         try:
@@ -71,7 +71,7 @@ nr0 = nested(0)
 nr1 = nested(1)
 print("nested", nr0, nr1)
 
-# 4) 自定义异常 + 父类捕获
+# 4) Custom exceptions + base-class catching
 class MyErr(Exception):
     pass
 
@@ -85,7 +85,7 @@ try:
 except MyErr as e:
     print("custom_child", str(e))
 
-# 5) 循环里的 finally（continue 路径也跑）
+# 5) finally inside a loop (the continue path runs too)
 for i in range(3):
     try:
         if i == 1:
@@ -94,7 +94,7 @@ for i in range(3):
     finally:
         print("loop_fin", i)
 
-# 6) 内置异常触发点（只钉类型，不钉文案）
+# 6) Builtin raise points (pin types, not messages)
 def trig(k: int) -> str:
     try:
         if k == 0:
@@ -125,7 +125,7 @@ def trig(k: int) -> str:
 
 print("trig", trig(0), trig(1), trig(2), trig(3), trig(4), trig(5))
 
-# 7) -O2 DCE 回归：语句形态（结果没人用）的 int(float("inf")) 仍必须抛
+# 7) -O2 DCE regression: statement-form (unused result) int(float("inf")) must still throw
 caught = 0
 try:
     int(float("inf"))

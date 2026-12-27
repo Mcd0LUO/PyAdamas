@@ -1,4 +1,4 @@
-# enum_abc_compare.py —— enum 成员对象 + abc 抽象类（与 CPython 对拍）
+# enum_abc_compare.py -- enum member objects + abc abstract classes (compared with CPython)
 from abc import ABC, abstractmethod
 from enum import Enum
 

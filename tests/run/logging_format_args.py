@@ -1,4 +1,4 @@
-# logging 0.952：%-格式化参数 + basicConfig(filename=)（写到文件、append 语义）。
+# logging: %-format arguments + basicConfig(filename=) (writes to file, append semantics).
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -9,7 +9,7 @@ lg = logging.getLogger("m")
 lg.info("v=%s", 3)
 lg.debug("hidden %s", 4)
 
-# 文件输出（append 模式）：两次 basicConfig 指向同一文件，应有两行
+# File output (append mode): two basicConfig calls to the same file should give two lines
 logging.basicConfig(filename="/tmp/pa_logging_test.log", filemode="w", level=logging.INFO)
 logging.info("file %s", 10)
 logging.info("file %s %s", 11, 12)

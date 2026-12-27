@@ -1,6 +1,6 @@
 #!/bin/bash
-# 0.876：GC 策略开关（PYADAMAS_GC_STRATEGY / PYADAMAS_GC_THRESHOLD_MB）可组合且正确。
-# 覆盖 rc / rc+gen / rc+gen+incr / rc+gen+incr+thread / off / 未知值，以及统计头。
+# 0.876: GC strategy switches (PYADAMAS_GC_STRATEGY / PYADAMAS_GC_THRESHOLD_MB) compose correctly.
+# Covers rc / rc+gen / rc+gen+incr / rc+gen+incr+thread / off / unknown values, plus the stats header.
 set -u
 BUILD=$1
 BIN=$2
@@ -38,8 +38,8 @@ else
     fail=1
 fi
 
-# 已晋升的自环持有一个环外对象。major 清掉环后，del b 应还掉最后一份引用。
-# 两次执行分别覆盖小集合和超过 GC_INCR_MIN_SET 的分片清扫。
+# A promoted self-cycle holds an object outside the cycle. After major collects the cycle, del b drops the last reference.
+# The two runs cover a small set and a slice sweep above GC_INCR_MIN_SET.
 cat > "$tmp/edge.py" <<'EOF'
 import sys
 
@@ -86,7 +86,7 @@ for strat in rc+gen rc+gen+incr; do
                 exit 1
             fi
         done
-        # 入口统计与实际完成的回合必须相等；不能把时间数值作为断言。
+        # Entry stats must equal the completed cycles; timing values are not asserted.
         if ! awk '
             $1 == "[rc]" { for (i=1;i<=NF;i++) if ($i ~ /^gc_major=/) { split($i,a,"="); entered=a[2] } }
             $1 == "[gcstats]" && $3 == "major" { done++ }

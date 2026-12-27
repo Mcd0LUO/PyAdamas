@@ -1,23 +1,23 @@
 # pyadamas: posix-only
-# 238_daily_semantics —— 0.316：日常语料的四个静默语义差（N2/N3/N4/N5）+ try 里 return 的 RC
+# 238_daily_semantics -- 0.316: four silent semantic gaps in daily corpus (N2/N3/N4/N5) + RC for return in try
 #
-# 0.315 及以前：
-#   * N2  文本模式写文件忽略 newline=（`newline=""` / "\r\n" / "\r" 全不翻译）；
-#         根因是 pa_file_open 的实参被按 4 个寄存器发射（newline/closefd 没进
-#         XMM/GPR），运行时读到垃圾 → newline 恒 0。csv.writer 默认 CRLF 因此写 LF。
-#   * N3  getrandbits 用 random()*2^k 而不是 CPython 的 32 位字组装；
-#         randrange/sample 用 random()*n 而不是 _randbelow 拒绝采样。
-#   * N4  浮点的 ',' 分组与 '#' 交替形式被静默忽略。
-#   * N5  strftime 没算 tm_wday/tm_yday（%a/%A/%j/%w/%u/%U/%W 全错），
-#         naive datetime 的 %z/%Z 输出本地时区。
-#   * 附带：try 里 return 一个刚拼出来的值，清理先把该值释放，caller 一 dec
-#         就 panic（"refcount decrement on a freed object"）—— 现在先接管
-#         返回值再跑清理。
-# 本用例对拍 CPython，O0/O1/O2 全一致。
+# Up to 0.315:
+#   * N2  text-mode file writes ignored newline= (`newline=""` / "\r\n" / "\r" were not translated);
+#         root cause: pa_file_open's argument was emitted across 4 registers (newline/closefd never reached
+#         XMM/GPR), the runtime read garbage -> newline always 0. csv.writer's default CRLF therefore wrote LF.
+#   * N3  getrandbits used random()*2^k instead of CPython's 32-bit word assembly;
+#         randrange/sample used random()*n instead of _randbelow rejection sampling.
+#   * N4  float ',' grouping and the '#' alternate form were silently ignored.
+#   * N5  strftime did not compute tm_wday/tm_yday (%a/%A/%j/%w/%u/%U/%W all wrong),
+#         and naive datetime %z/%Z printed the local time zone.
+#   * Extra: returning a freshly built value from try had cleanup free it first and the caller's dec
+#         panicked ("refcount decrement on a freed object") -- now the return value is taken over before cleanup runs.
+# Compared with CPython; O0/O1/O2 all agree.
+# Compared with CPython; O0/O1/O2 all agree.
 
 import os
 
-# ── 1) 写侧换行翻译（N2）────────────────────────────────────────
+# -- 1) write-side newline translation (N2) --
 p1: str = "/tmp/pa238_a.txt"
 p2: str = "/tmp/pa238_b.txt"
 p3: str = "/tmp/pa238_c.txt"
@@ -41,13 +41,13 @@ print("nl empty:", repr(raw(p1)))
 print("nl crlf:", repr(raw(p2)))
 print("nl cr:", repr(raw(p3)))
 print("nl none:", repr(raw(p4)))
-# 通用换行读：\r\n / \r 都折成 \n
+# Universal-newline read: \r\n and \r fold to \n
 with open(p1, "r") as f:
     print("read universal:", repr(f.read()))
 with open(p1, "r", newline="\n") as f:
     print("read nl-lf:", repr(f.read()))
 
-# csv.writer 默认 lineterminator="\r\n"
+# csv.writer default lineterminator="\r\n"
 import csv
 p5: str = "/tmp/pa238.csv"
 with open(p5, "w", newline="") as f:
@@ -60,7 +60,7 @@ with open(p5, "w", newline="") as f:
     w2.writerow(["c", "3"])
 print("csv lf:", repr(raw(p5)))
 
-# ── 2) random 序列（N3）─────────────────────────────────────────
+# -- 2) random sequence (N3) --
 import random
 random.seed(7)
 print("bits:", random.getrandbits(8), random.getrandbits(16), random.getrandbits(31),
@@ -83,7 +83,7 @@ print("shuffle:", xs)
 random.seed(7)
 print("choice:", random.choice(xs), random.uniform(1.0, 2.0), random.random())
 
-# ── 3) 格式说明符（N4）─────────────────────────────────────────
+# -- 3) format specifiers (N4) --
 print("fmt comma f:", format(1234.5678, ",.2f"), format(12345678.9, ",.0f"),
       format(-1234.5678, "_.2f"))
 print("fstr comma f:", f"{1234.5678:,.2f}", f"{1e20:,.2f}")
@@ -109,7 +109,7 @@ for d2 in [datetime.datetime(1970, 1, 1), datetime.datetime(2000, 2, 29),
     print("strftime edge:", d2.isoformat(), d2.strftime("%A %j %w %U %W %u"))
 print("strftime date:", datetime.date(2026, 11, 19).strftime("%A %j %w"))
 
-# ── 5) try 里 return（清理顺序）────────────────────────────────
+# -- 5) return in try (cleanup order) --
 def pick(s: str) -> str:
     try:
         return s + "!"

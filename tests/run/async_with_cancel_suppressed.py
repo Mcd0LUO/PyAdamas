@@ -1,6 +1,6 @@
-# Same shape as async_with_cancel_aexit_propagates.py, but __aexit__
-# returns True after its inner await. CancelledError is swallowed by async with, worker
-# continues after the with body and exits normally; main must not catch a cancel.
+# Same as async_with_cancel_propagates.py, but __aexit__ returns True after its inner await:
+# CancelledError is swallowed by async with, worker continues after the with body and exits normally;
+# main must not catch a cancel. Both cancellation windows are covered.
 import asyncio
 
 
@@ -23,17 +23,32 @@ async def worker() -> None:
     print("after-with")
 
 
-async def main() -> None:
+async def run_cancel(wait: float) -> None:
     task = asyncio.create_task(worker())
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(wait)
     task.cancel()
     result = await task
     print("task-result", result)
 
 
+async def main() -> None:
+    print("== immediate window")
+    await run_cancel(0)
+    print("== mid-body window")
+    await run_cancel(0.01)
+
+
 asyncio.run(main())
 
 # --- expect ---
+# == immediate window
+# enter
+# body
+# aexit-enter
+# aexit-done
+# after-with
+# task-result None
+# == mid-body window
 # enter
 # body
 # aexit-enter

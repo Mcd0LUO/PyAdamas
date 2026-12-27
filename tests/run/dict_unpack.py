@@ -1,13 +1,13 @@
-# `{**a, **b}` 字典解包（0.952）。
+# `{**a, **b}` dict unpacking.
 #
-# 原来报 `'**' dict unpacking is not supported by the code generator yet`。
+# It used to report `'**' dict unpacking is not supported by the code generator yet`.
 #
-# 修法三处：
-# 1. 类型检查：解包项取**被解包字典**的 key/value 类型（原来把那个字典类型本身当成
-#    值类型，得到 `dict[unknown, dict[str,int]]`，下游 `.items()` 推成 unknown、
-#    `sorted()` 走动态路径把 list 当 dict 读 → 段错误，ASan 定位在 `pa_dict_keys`）；
-# 2. 降级：空 keys 的项用 `DictUpdate`（`d1 | d2` 同一入口，右侧覆盖左侧）合并；
-# 3. 降级：结果类型也从解包源借用。
+# Three fixes:
+# 1. type checking: an unpack item takes the **unpacked dict's** key/value types (it used to treat the dict type itself
+#    as the value type, yielding dict[unknown, dict[str,int]], so downstream .items() inferred unknown and
+#    sorted() took the dynamic path reading a list as a dict -> segfault; ASan pointed at pa_dict_keys);
+# 2. lowering: items without explicit keys merge with DictUpdate (same entry as `d1 | d2`, right overrides left);
+# 3. lowering: the result type borrows from the unpack sources too.
 a = {'x': 1, 'y': 2}
 b = {'y': 3, 'z': 4}
 
@@ -16,11 +16,11 @@ print(sorted({**b, **a}.items()))
 print(sorted({**a}.items()))
 print({**{}})
 
-# 与显式键混用，顺序按源码
+# Mixed with explicit keys, order follows the source
 c = {'k': 9}
 print(sorted({**a, 'w': 0, **c}.items()))
 
-# 解包不改原字典
+# Unpacking does not modify the original dict
 print(sorted(a.items()), sorted(b.items()))
 
 d = {**a}

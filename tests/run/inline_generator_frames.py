@@ -1,6 +1,6 @@
-# 生成器帧不可内联钉子（PYADAMAS_INLINE_OPT）：生成器 callee 与生成器
-# caller 一律保持独立帧；含 yield 的函数被高频调用、yield 在 try/finally
-# 里、生成器提前关闭（close）语义都必须与 CPython 一致。
+# Generator frames must not be inlined (PYADAMAS_INLINE_OPT): generator callees and generator
+# callers always keep separate frames; functions containing yield called frequently, yield inside try/finally,
+# and early generator close semantics must match CPython.
 def gen(n: int) -> int:
     i: int = 0
     while i < n:

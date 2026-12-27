@@ -1,5 +1,5 @@
-# P1 收尾：cimport 窄/无符号 C 类型 → 定宽 TyKind（char=i8、short=i16、
-# uchar=u8、ushort=u16、uint64/ulong=u64）。边界按宽度符号/零扩展。
+# P1 wrap-up: cimport narrow/unsigned C types -> fixed-width TyKind (char=i8, short=i16,
+# uchar=u8, ushort=u16, uint64/ulong=u64). Boundaries extend by width, signed/unsigned.
 cmodule("cfixedint")
 link("tests/run/cfixedint.c")
 

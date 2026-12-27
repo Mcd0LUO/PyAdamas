@@ -1,8 +1,8 @@
-/* cfloat32.c —— C float（单精度）编组测试辅助符号
+/* cfloat32.c -- C float (single precision) marshaling test helper symbols
  *
- * 0.304 前 cdecl 遇到 C float 参数/返回会整体跳过函数；现在生成
- * float32 种类，调用边界做 double↔float 转换（cvtsd2ss/cvtss2sd）。
- * 结构体里的 C float 字段同样按 float32 处理（4 字节/4 对齐）。
+ * Before 0.304 cdecl skipped functions with C float arguments/returns entirely; now it generates
+ * the float32 kind and the call boundary converts double<->float (cvtsd2ss/cvtss2sd).
+ * C float struct fields are likewise handled as float32 (4 bytes/4-aligned).
  */
 float f32_mul(float a, float b) { return a * b; }
 float f32_of_int(int n) { return (float)n * 0.5f; }
@@ -16,7 +16,7 @@ struct fpair {
     float y;
 };
 
-/* 8 字节、单个 SSE 块：按值返回/传参都走 xmm。 */
+/* 8 bytes, one SSE chunk: by-value return and argument both go through xmm. */
 struct fpair fpair_make(float x, float y) {
     struct fpair p;
     p.x = x;

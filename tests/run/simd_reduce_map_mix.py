@@ -1,13 +1,11 @@
 # pyadamas: simd
-# SIMD reduction/map 综合：reduction 与标量 fallback、int map 与标量 fallback
-# 0.383 合并自 4 个文件：283_simd_reduction.py, 284_simd_reduction_scalar.py, 285_simd_int_map.py, 286_simd_int_map_scalar.py
-# 每段包在独立函数里，避免同名变量跨段冲突。
+# SIMD reduction/map misc: reductions with scalar fallback, int maps with scalar fallback
+# Each segment is wrapped in a separate function to avoid same-name variable conflicts across segments.
 
-# ── 原 283_simd_reduction.py ──
 def _case_1() -> None:
-    # SIMD reduction 向量化回归（0.333，PYADAMAS_SIMD）：spectral_norm 形态 N=5（奇数）
-    # 钉住 eval_A 乘加累加 reduction 输出。保序累加 → 与标量逐位一致，flag-on/off
-    # 输出相同且对拍 CPython。mul_ata(a_is_j=0)+mul_a(a_is_j=1) 两条向量路径 + 奇数尾循环。
+    # SIMD reduction vectorization regression (0.333, PYADAMAS_SIMD): spectral_norm shape N=5 (odd)
+    # pins the eval_A multiply-add accumulation reduction output. Order-preserving accumulation -> bit-identical with scalar, flag-on/off
+    # output same and compared with CPython. mul_ata(a_is_j=0)+mul_a(a_is_j=1) two vector paths + odd tail loop.
     N = 5
     def eval_a(i: int, j: int) -> float:
         return 1.0 / (((i + j) * (i + j + 1) // 2) + i + 1)
@@ -40,16 +38,13 @@ def _case_1() -> None:
         v_vv += tmp[i] * tmp[i]
     print(int((v_bv / v_vv) ** 0.5 * 1000000.0))
 
-# ── 原 284_simd_reduction_scalar.py ──
 def _case_2() -> None:
-    # SIMD reduction 标量正确性回归（0.333）：覆盖向量化守卫的 fallback 路径与
-    # 边界 n。这些形态走标量（内循环常量未外提 / 大范围守卫失败 / len<n），
-    # 输出钉住对拍 CPython，确保 fallback 与异常语义不变。
-
+    # SIMD reduction scalar correctness regression (0.333): covers the vectorization guard fallback paths and
+    # boundary n. These shapes go scalar (inner constant not hoisted / wide range guard fails / len<n);
+    # output pinned against CPython, ensuring fallback and exception semantics are unchanged.
 
     def eval_a(i: int, j: int) -> float:
         return 1.0 / (((i + j) * (i + j + 1) // 2) + i + 1)
-
 
     def spec_scalar(n: int) -> int:
         a = []
@@ -77,36 +72,31 @@ def _case_2() -> None:
             vv += t[i] * t[i]
         return 0 if vv == 0.0 else int((bv / vv) ** 0.5 * 1000000.0)
 
-
-    # n<=1（向量守卫 j+1<n 失败 → 标量）、偶数、奇数。
+    # n<=1 (vector guard j+1<n fails -> scalar), even, odd.
     print("n1", spec_scalar(1))
     print("n2", spec_scalar(2))
     print("n3", spec_scalar(3))
     print("n8", spec_scalar(8))
     print("n17", spec_scalar(17))
 
-
-    # 大范围 fallback：i+n > 46341 时范围守卫失败走标量（结果仍正确）。
+    # Wide range fallback: when i+n > 46341 the range guard fails and goes scalar (result still correct).
     def row_sum(v: list[float], i: int, n: int) -> float:
         total = 0.0
         for j in range(n):
             total += eval_a(i, j) * v[j]
         return total
 
-
     vv = [1.0] * 12
     print("small", format(row_sum(vv, 0, 12), ".12f"))
     print("big", format(row_sum(vv, 50000, 12), ".12f"))
 
-
-    # len < n：IndexError 语义与时机保留。
+    # len < n: IndexError semantics and timing preserved.
     def mul_ata_chk(v: list[float], out: list[float], n: int) -> None:
         for i in range(n):
             total = 0.0
             for j in range(n):
                 total += eval_a(i, j) * v[j]
             out[i] = total
-
 
     short = [1.0, 2.0]
     try:
@@ -115,11 +105,10 @@ def _case_2() -> None:
     except IndexError:
         print("IndexError ok")
 
-# ── 原 285_simd_int_map.py ──
 def _case_3() -> None:
-    # SIMD int map 向量化回归（0.334，PYADAMAS_SIMD）：matmul 形态 c[base+j] += aik*b[base2+j]。
-    # 守卫范围内（aik∈[0,2^31)、b/c 非负小值）走向量路径：N=7 奇数尾 + N=4 偶数吃尽 + N=1。
-    # pmuludq 组合乘 + paddq 与标量 imulq/addq 逐位一致；输出对拍 CPython。
+    # SIMD int map vectorization regression (0.334, PYADAMAS_SIMD): matmul shape c[base+j] += aik*b[base2+j].
+    # Inside the guard range (aik in [0,2^31), b/c small non-negative) takes the vector path: N=7 odd tail + N=4 full + N=1.
+    # pmuludq combined multiply + paddq is bit-identical with scalar imulq/addq; output compared with CPython.
     def mm(a: list[int], b: list[int], c: list[int], n: int) -> None:
         for i in range(n):
             for k in range(n):
@@ -149,11 +138,10 @@ def _case_3() -> None:
         mm(a, b, c, n)
         print(n, total(c))
 
-# ── 原 286_simd_int_map_scalar.py ──
 def _case_4() -> None:
-    # SIMD int map 标量 fallback / 边界回归（0.334）：守卫不满足必须整段走标量，
-    # 语义与时机不变。期望输出是 pyadamas i64 回绕语义（flag-on==off==O0==O1）；
-    # 溢出/大数 case 与 CPython 任意精度不同（设计口径，见 docs §10），其余对拍 CPython。
+    # SIMD int map scalar fallback / boundary regression (0.334): when the guard fails the whole segment must go scalar,
+    # semantics and timing unchanged. Expected output is pyadamas i64 wraparound semantics (flag-on==off==O0==O1);
+    # overflow/large cases differ from CPython arbitrary precision (design contract, see docs section 10), the rest compared with CPython.
     def mm(a: list[int], b: list[int], c: list[int], n: int) -> None:
         for i in range(n):
             for k in range(n):
@@ -172,7 +160,7 @@ def _case_4() -> None:
 
     imax = (1 << 62) * 2 - 1
     imin = (1 << 62) * -2
-    # 1) 负 aik → 守卫 fallback（n=5 奇数）
+    # 1) negative aik -> guard fallback (n=5 odd)
     a = []
     b = []
     c = []
@@ -185,30 +173,30 @@ def _case_4() -> None:
     for v in c:
         t += v
     print('neg', t)
-    # 2) aik >= 2^31 → 守卫 fallback；b 大数
+    # 2) aik >= 2^31 -> guard fallback; b large
     a2 = [2147483648, 0, 0, 5]
     b2 = [3, 0, 0, 4294967299]
     c2 = [0, 0, 0, 0]
     mm(a2, b2, c2, 2)
     print('bigaik', c2[0], c2[3])
-    # 3) b 与 c 同对象 → 别名守卫 fallback（标量顺序语义）
+    # 3) b and c are the same object -> alias guard fallback (scalar order semantics)
     a3 = [1, 1, 1, 1]
     c3 = [1, 2, 3, 4]
     mm(a3, c3, c3, 2)
     print('alias', c3[0], c3[1], c3[2], c3[3])
-    # 4) aik 小正数 + b 超 2^32/负数 → 向量路径 pmuludq 组合精确重构（回绕）
+    # 4) small positive aik + b over 2^32/negative -> vector path pmuludq combined exact reconstruction (wraparound)
     a4 = [1, 2, 0, 3]
     b4 = [4294967296, -4294967297, imax, imin]
     c4 = [0, 0, 0, 0]
     mm(a4, b4, c4, 2)
     print('bigb', c4[0], c4[1], c4[2], c4[3])
-    # 5) 累加越过 2^63 → paddq 回绕 == addq
+    # 5) accumulation past 2^63 -> paddq wraparound == addq
     a5 = [(1 << 62), 0, 0, (1 << 62)]
     b5 = [2, 0, 0, 3]
     c5 = [imax - 7, 0, 0, 0]
     mm(a5, b5, c5, 2)
     print('wrap', c5[0], c5[3])
-    # 6) IndexError 时机：c 短 / b 短，第一个越界 j 处抛
+    # 6) IndexError timing: c short / b short, throws at the first out-of-range j
     a6 = [1, 1, 1, 1]
     b6 = [1, 1, 1, 1]
     c6 = [0, 0, 0]
@@ -222,14 +210,14 @@ def _case_4() -> None:
         mm(a6, b7, c7, 2)
     except IndexError:
         print('idxb', c7[0])
-    # 7) kind 混合（c 含 float）→ kind!=0 守卫 fallback
+    # 7) kind mixed (c contains float) -> kind!=0 guard fallback
     a8 = [1, 1, 1, 1]
     b8 = [1, 1, 1, 1]
     c8 = [0, 0, 0, 0]
     c8[1] = 0.5
     mmu(a8, b8, c8, 2)
     print('kind', c8[0], c8[1], c8[2], c8[3])
-    # 8) n=0 零次循环
+    # 8) n=0 zero iterations
     c9 = [7]
     mm(a6, b6, c9, 0)
     print('zero', c9[0])

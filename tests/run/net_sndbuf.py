@@ -1,10 +1,10 @@
 # pyadamas: posix-only
-# net 发送侧跨调用合并语义（netio7）：PYADAMAS_NET_SNDBUF 默认开时，vthread
-# 里的连续 send_all 会被聚合进 per-fd 私有缓冲；数据必须在 vthread 退出/挂起/
-# close/shutdown/send/recv/wait 前进入内核，且与 =0 旧路径逐字节一致。
+# net send-side cross-call coalescing semantics (netio7): with PYADAMAS_NET_SNDBUF on by default, consecutive send_all calls
+# in a vthread coalesce into a per-fd private buffer; data must reach the kernel before vthread exit/suspend/
+# close/shutdown/send/recv/wait, and behave byte-identically to the =0 old path.
 import net
 
-# 1) vthread 正常退出：聚合未满的小段数据由退出钩子发完（对端 join 后能读全）
+# 1) Normal vthread exit: small coalesced chunks are flushed by the exit hook (the peer reads everything after join)
 def send3(a: int) -> None:
     net.send_all(a, b"abc")
     net.send_all(a, b"def")
@@ -17,7 +17,7 @@ print(net.recv(b, 100))
 net.close(a)
 net.close(b)
 
-# 2) vthread 挂起（sleep）前尽力冲刷：对端 vthread 阻塞等数据时必须能拿到
+# 2) Flush best-effort before vthread suspend (sleep): a peer vthread blocked on data must get it
 def sleeper(a: int) -> None:
     net.send_all(a, b"hello")
     sleep(5)
@@ -34,7 +34,7 @@ h2 = go sleeper(a)
 join(h1)
 join(h2)
 
-# 3) 顺序：send_all 进缓冲后，同 fd 的 send 直接路径必须先把缓冲冲掉
+# 3) Ordering: after send_all enters the buffer, a direct send on the same fd must flush the buffer first
 def order(a: int) -> None:
     net.send_all(a, b"A" * 100)
     print(net.send(a, b"B" * 100))
@@ -53,7 +53,7 @@ while len(got) < 300:
 print(len(got), got == b"A" * 100 + b"B" * 100 + b"C" * 100)
 net.close(b)
 
-# 4) ping-pong：send_all 进缓冲后立刻 recv 同 fd —— recv 入口/挂起钩子必须先冲刷
+# 4) Ping-pong: send_all into the buffer then recv on the same fd -- the recv entry/suspend hook must flush first
 def pong(a: int) -> None:
     for i in range(50):
         net.recv(a, 8)
@@ -75,7 +75,7 @@ h2 = go ping(b)
 join(h1)
 join(h2)
 
-# 5) close 前冲刷：send_all 成功过的数据不能因 close 丢
+# 5) Flush before close: data from successful send_all must not be lost on close
 def send_close(a: int) -> None:
     net.send_all(a, b"z" * 1000)
     net.close(a)
@@ -92,7 +92,7 @@ while True:
 print(n)
 net.close(b)
 
-# 6) shutdown(SHUT_WR) 之前冲刷：FIN 必须在数据之后
+# 6) Flush before shutdown(SHUT_WR): FIN must come after the data
 def shutwr(a: int) -> None:
     net.send_all(a, b"q" * 100)
     net.shutdown(a, 1)
@@ -105,7 +105,7 @@ join(h)
 print(net.recv(b, 200), net.recv(b, 10))
 net.close(b)
 
-# 7) 大块走直接路径（> 缓冲上限），跨多次 send 也能全收
+# 7) Large chunks take the direct path (> buffer limit), fully received across many sends
 def big(a: int) -> None:
     net.send_all(a, b"m" * 100000)
     net.close(a)
@@ -122,7 +122,7 @@ while n < 100000:
 print(n)
 net.close(b)
 
-# 8) 显式非阻塞 fd：send_all 的 BlockingIOError 语义不被缓冲吞掉（缓冲只在阻塞 fd 生效）
+# 8) Explicit non-blocking fd: send_all's BlockingIOError semantics are not swallowed by the buffer (buffering only applies to blocking fds)
 def nb_fill(a: int) -> None:
     net.set_nonblocking(a, True)
     chunk = b"x" * 65536
@@ -142,7 +142,7 @@ join(h)
 print(len(net.recv(b, 65536)))
 net.close(b)
 
-# 9) wait_writable/wait_readable 入口冲刷：缓冲里的数据先推给内核，等待立即就绪
+# 9) wait_writable/wait_readable entry flush: buffered data is pushed to the kernel first, so the wait is immediately ready
 def waitflush(a: int) -> None:
     net.send_all(a, b"w" * 10)
     print(net.wait_writable(a, 0))
@@ -154,10 +154,10 @@ join(h)
 print(net.recv(b, 10))
 net.close(b)
 
-# 10) 跨 fd 请求/应答：send_all 后立即 recv 另一个 fd —— 入口冲刷必须解锁对端
+# 10) Cross-fd request/reply: send_all then immediately recv on another fd -- the entry flush must unblock the peer
 def req(ab_c: int, cd_c: int) -> None:
-    net.send_all(ab_c, b"RE")          # 突发里的第一条：直发
-    net.send_all(ab_c, b"Q")           # 第二条：进发送缓冲（recv 入口冲刷解锁对端）
+    net.send_all(ab_c, b"RE")          # First item of the burst: direct send
+    net.send_all(ab_c, b"Q")           # Second item: enters the send buffer (recv entry flush unblocks the peer)
     print(net.recv(cd_c, 3))
     net.close(ab_c)
     net.close(cd_c)

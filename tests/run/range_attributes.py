@@ -1,4 +1,4 @@
-# range.start/stop/step 属性（0.952）：此前 typecheck 报 has no attribute。
+# range.start/stop/step attributes : typecheck previously reported has no attribute.
 r = range(1, 10, 2)
 print(r.start, r.stop, r.step)
 print(list(r))

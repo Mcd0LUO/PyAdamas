@@ -1,4 +1,4 @@
-# itertools.product(..., repeat=N)（0.952）：此前关键字一律被拒。
+# itertools.product(..., repeat=N) : keyword argument was previously always rejected.
 import itertools
 
 print(list(itertools.product([1, 2], repeat=2)))

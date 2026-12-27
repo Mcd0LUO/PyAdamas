@@ -1,4 +1,4 @@
-# urllib.parse 子集：拆分/拼接/相对合并/百分号编码/表单编码
+# urllib.parse subset: split/join/relative merging/percent encoding/form encoding
 from urllib.parse import (
     urlparse, urlsplit, urlunparse, urlunsplit, urljoin, urldefrag,
     quote, quote_plus, unquote, unquote_plus, quote_from_bytes,

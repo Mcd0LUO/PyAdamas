@@ -1,8 +1,8 @@
-# P5（dynattr 收尾）：方法调用点派发（CPython 语义）。
+# P5 (dynattr wrap-up): method call site dispatch (CPython semantics).
 #
-# obj.m(...) 静态方法表里没有 m 时，CPython 是「取属性 → 调用取到的值」：
-# 实例 dict 优先，未命中走 __getattr__/__getattribute__。P3 的缺口是直接报
-# 「object has no method」，__getattr__ 在调用点完全没参与。
+# When obj.m(...) does not find m in the static method table, CPython does 'get attribute -> call the value':
+# instance dict first, then __getattr__/__getattribute__ on a miss. P3's gap was reporting
+# 'object has no method' directly; __getattr__ did not participate at call sites at all.
 from typing import Any
 
 
@@ -17,7 +17,7 @@ class Proxy:
     def _impl(self, n: int) -> int:
         return self.base + n
 
-    # 返回可调用对象：注解给出被调值的签名，调用点按它绑定实参/取返回类型
+    # Returns a callable object: the annotation gives the callee's signature; the call site binds arguments / takes the return type from it
     def __getattr__(self, name: str) -> Callable[[int], int]:
         return self._impl
 
@@ -35,7 +35,7 @@ class Calc:
 
 
 c = Calc()
-# Any 返回：实参按机器字转发（静态类型无从得知形参）
+# Any return: arguments forward as machine words (static type unknown, parameter types unavailable)
 print(c.total(20, 22))
 
 
@@ -54,7 +54,7 @@ class Dyn:
 
 
 d = Dyn()
-# 实例 dict 里挂了可调用对象：方法调用点同样 dict 优先
+# Callable object in the instance dict: method call sites take the dict first too
 setattr(d, "run", answer)
 print(d.run())
 
@@ -67,7 +67,7 @@ class Hooked:
 
 
 hh = Hooked()
-# __getattribute__ 覆盖所有读：调用点取到的也是它返回的值
+# __getattribute__ overrides every read: the call site gets the value it returns too
 print(hh.size())
 # --- expect ---
 # 42

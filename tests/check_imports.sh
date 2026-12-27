@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# check --imports 的口径回归（0.486）：模块属性检查是 opt-in，且必须三件事同时成立——
-#   1) 默认 check 不加载 import 图：json.nonexistent_attr 通过（不误杀真实代码，
-#      我们的 stdlib 签名表不全，默认打开会让 subprocess.check_output /
-#      sys.version_info 这类未建模成员一律判错，实测通过率 5/20 → 12/20）；
-#   2) check --imports 对同一文件失败，消息是 module 'json' has no attribute ...；
-#   3) check --imports 下子模块属性链 os.path.join 仍能解析（0.484 的能力不回退）。
+# check --imports contract regression (0.486): module attribute checks are opt-in and require all three:
+#   1) default check does not load the import graph: json.nonexistent_attr passes (no false errors on real code;
+#      our stdlib signature table is incomplete, enabling it by default would reject unmodelled members like
+#      subprocess.check_output / sys.version_info -- measured pass rate 5/20 -> 12/20);
+#   2) check --imports fails on the same file with module 'json' has no attribute ...;
+#   3) under check --imports the submodule attribute chain os.path.join still resolves (0.484 capability kept).
 #
-# 用法: check_imports.sh <build_dir> <pyadamas>
+# Usage: check_imports.sh <build_dir> <pyadamas>
 set -u
 BUILD_DIR=${1:?usage: check_imports.sh <build_dir> <pyadamas>}
 PA=${2:?usage: check_imports.sh <build_dir> <pyadamas>}
@@ -35,7 +35,7 @@ PYEOF
 
 fail=0
 
-# 1) 默认：必须通过（模块属性不校验）
+# 1) default: must pass (module attributes not checked)
 if "$PA" check "$work/modattr.py" >"$work/def.log" 2>&1; then
     echo "  default check modattr: passed (ok, no import graph)"
 else
@@ -44,7 +44,7 @@ else
     fail=1
 fi
 
-# 2) --imports：必须失败，且是模块属性消息
+# 2) --imports: must fail with the module attribute message
 if "$PA" check --imports "$work/modattr.py" >"$work/imp.log" 2>&1; then
     echo "  check --imports modattr: PASSED (should fail)"
     fail=1
@@ -56,7 +56,7 @@ else
     fail=1
 fi
 
-# 3) --imports 下子模块属性链仍然解析
+# 3) submodule attribute chains still resolve under --imports
 if "$PA" check --imports "$work/ospath.py" >"$work/ospath.log" 2>&1; then
     echo "  check --imports os.path chain: passed"
 else
@@ -65,8 +65,8 @@ else
     fail=1
 fi
 
-# 4) 循环 import 必须能终止（3.13：接口编码 UAF / 无限递归会段错误 rc=139）。
-#    循环依赖本身合法：要么通过，要么报类型错，绝不能崩。
+# 4) circular imports must terminate (3.13: interface encoding UAF / infinite recursion segfaulted, rc=139).
+#    A cycle is legal: either pass or report a type error, never crash.
 cat > "$work/cyc_a.py" <<'PYEOF'
 import cyc_b
 

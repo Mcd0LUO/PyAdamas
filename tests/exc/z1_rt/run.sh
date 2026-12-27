@@ -1,26 +1,26 @@
 #!/bin/bash
-# tests/exc/z1_rt/run.sh —— 一条命令验证「手写汇编 + personality + LSDA」端到端管线（Z1.5）
+# tests/exc/z1_rt/run.sh -- one command to verify the 'hand-written asm + personality + LSDA' end-to-end pipeline (Z1.5)
 #
-#   用法：bash tests/exc/z1_rt/run.sh
-#   退出码：0 = 全部通过；1 = 有失败
+#   Usage: bash tests/exc/z1_rt/run.sh
+#   Exit code: 0 = all pass; 1 = failures
 #
-# 验证内容（全部用 gcc/g++ 直接编译，不碰仓库的 CMake 构建）：
-#   1. runtime/rt_personality.c 能通过 -O2 -Wall -Wextra -Werror -I runtime 严格编译；
-#   2. 6 份手写汇编夹具 + driver 编译链接成测试程序；
-#   3. -no-pie 和 PIE 两种链接方式下 driver 断言全部通过：
-#      第一步（无 LSDA 的 plumbing + 0x1b 直连 personality）、
-#      第二步（GCC 同款 20 字节 LSDA：ttype=0x9b + null 项 + filter=1 catch-all）、
-#      负向 A（TType 编码非法）、负向 B（call-site 表越界）、
-#      filter<0（exception spec）的 CONTINUE 选择、
-#      FORCE_UNWIND 下不调用 _Unwind_SetIP、
-#      第三步（两阶段展开顺序、无 landing pad 帧被穿过、_Unwind_Resume）；
-#   4. 交叉验证：同一份 z1_step2.S 用 -Wa,--defsym,Z1_CROSSCHECK=1 编出
-#      「保护区只有一条 C++ throw」的变体，personality 槽换成真的
-#      __gxx_personality_v0，由 C++ 外层 try/catch(int) 观察 —— 夹具帧必须被
-#      当作 catch-all（LP 跑 1 次、异常被吃掉、caught=0），两套链接都跑。
+# Verified content (all compiled directly with gcc/g++, without the repository CMake build):
+#   1. runtime/rt_personality.c compiles strictly with -O2 -Wall -Wextra -Werror -I runtime;
+#   2. 6 hand-written assembly fixtures + driver compile and link into test programs;
+#   3. all driver assertions pass under both -no-pie and PIE linking:
+#      step 1 (plumbing without LSDA + 0x1b personality direct call),
+#      step 2 (GCC-style 20-byte LSDA: ttype=0x9b + null entry + filter=1 catch-all),
+#      negative A (illegal TType encoding), negative B (call-site table out of range),
+#      CONTINUE selection for filter<0 (exception spec),
+#      FORCE_UNWIND does not call _Unwind_SetIP,
+#      step 3 (two-phase unwind order, landing-pad-less frames skipped, _Unwind_Resume);
+#   4. cross-check: the same z1_step2.S assembled with -Wa,--defsym,Z1_CROSSCHECK=1 makes a
+#      'region has only a C++ throw' variant, with the personality slot replaced by the real
+#      __gxx_personality_v0, observed by a C++ outer try/catch(int) -- the fixture frame must be
+#      treated as catch-all (LP runs once, exception swallowed, caught=0), for both link modes.
 #
-# 依赖：Linux x86-64、gcc/g++、binutils（readelf）、libstdc++/libgcc_s。
-# 构建产物放临时目录，退出时删除。
+# Requires: Linux x86-64, gcc/g++, binutils (readelf), libstdc++/libgcc_s.
+# Build artifacts go to a temp dir and are removed on exit.
 
 set -u
 
@@ -43,7 +43,7 @@ echo "仓库根：$ROOT"
 echo "构建目录：$BUILD"
 echo
 
-# ── 1) 验收条件：rt_personality.c 严格编译（将来直接进 rt.o） ─────────
+# -- 1) acceptance condition: rt_personality.c compiles strictly (will enter rt.o directly later) --
 if "$CC" -O2 -Wall -Wextra -Werror -I "$ROOT/runtime" \
         -c "$ROOT/runtime/rt_personality.c" -o "$BUILD/rt_personality_strict.o"; then
     ok "rt_personality.c 严格编译（-O2 -Wall -Wextra -Werror -I runtime）"
@@ -51,7 +51,7 @@ else
     bad "rt_personality.c 严格编译失败"
 fi
 
-# ── 2) 测试程序：build_suite <目录> <CFLAGS 后缀> <链接参数> ─────────
+# -- 2) test programs: build_suite <dir> <CFLAGS suffix> <link args> --
 build_suite() {
     local dir=$1 cflags=$2 lflags=$3
     mkdir -p "$dir" || return 1
@@ -68,7 +68,7 @@ build_suite() {
         "$dir/rt_personality.o" $objlist || return 1
 }
 
-# run_suite <目录> <标签>：跑 driver，断言全通过，打印 driver 的 PASS/SUMMARY
+# run_suite <dir> <label>: run the driver, assert all pass, print driver PASS/SUMMARY
 run_suite() {
     local dir=$1 label=$2
     if ! timeout -s KILL 30 "$dir/z1_rt" > "$dir/out.txt" 2> "$dir/err.txt"; then
@@ -90,7 +90,7 @@ run_suite() {
     fi
 }
 
-# check_lsda_shape <对象文件> <标签>：确认 GCC 同款 LSDA 形态
+# check_lsda_shape <object file> <label>: confirm the GCC-style LSDA shape
 check_lsda_shape() {
     local obj=$1 label=$2
     if readelf -x .gcc_except_table "$obj" | grep -q 'ff9b'; then
@@ -105,7 +105,7 @@ check_lsda_shape() {
     fi
 }
 
-# ── 3) -no-pie 一套 ─────────────────────────────────────────────────
+# -- 3) -no-pie set --
 CFLAGS_BASE="-O2 -g -Wall -Wextra -Werror -funwind-tables"
 if build_suite "$BUILD/nopie" "$CFLAGS_BASE -fno-pie" "-no-pie"; then
     ok "夹具编译 + 链接（-no-pie）"
@@ -127,7 +127,7 @@ else
 fi
 echo
 
-# ── 4) PIE 一套（同断言，验证 pcrel/0x9b 槽在 PIE 下也成立） ────────
+# -- 4) PIE set (same assertions; verifies pcrel/0x9b slots also work under PIE) --
 if build_suite "$BUILD/pie" "$CFLAGS_BASE -fPIE" "-pie"; then
     ok "夹具编译 + 链接（PIE）"
     run_suite "$BUILD/pie" "PIE"
@@ -136,8 +136,8 @@ else
 fi
 echo
 
-# ── 5) 真 __gxx_personality_v0 交叉验证 ─────────────────────────────
-# run_crosscheck <目录> <CFLAGS 后缀> <链接参数> <标签>
+# -- 5) real __gxx_personality_v0 cross-check --
+# run_crosscheck <dir> <CFLAGS suffix> <link args> <label>
 run_crosscheck() {
     local dir=$1 cflags=$2 lflags=$3 label=$4
     mkdir -p "$dir" || return 1
@@ -167,7 +167,7 @@ else
 fi
 echo
 
-# ── 6) 汇总 ─────────────────────────────────────────────────────────
+# -- 6) summary --
 if [ "$FAILS" -eq 0 ]; then
     echo "==== 结果：全部 PASS（两套链接共 $CHECKS 项断言）===="
     exit 0

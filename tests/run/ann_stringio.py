@@ -1,4 +1,4 @@
-# 0.550：io.StringIO / io.BytesIO 的 dotted 注解（内置模块里用 pya 源码实现的类）。
+# 0.550: dotted annotations for io.StringIO / io.BytesIO (classes implemented in pya source in the builtin module).
 import io
 
 s: io.StringIO = io.StringIO()

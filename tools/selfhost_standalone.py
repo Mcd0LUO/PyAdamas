@@ -55,9 +55,7 @@ REQUIRED = (
     "loop_jump_threading.py",
     "type_tags_rc_containers.py",
     "mro_super_calls.py",
-    "bytes_isascii_rindex.py",
     "bytes_methods_edge.py",
-    "float_hex_isinteger_tobytes.py",
     "float_methods_hex_isinteger.py",
     "inline_dict_smoke.py",
     # all of these must compile and link their modules with no seed compiler.

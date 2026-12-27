@@ -1,17 +1,17 @@
-# 循环变量取模的语义回归（非负提示 / 作废 / 嵌套阴影）。
+# Loop variable modulo semantics regression (non-negative hint / invalidation / nested shadowing).
 #
-# 0.278 曾尝试「i % 常量 → 旋转余数槽」强度削减，实测负收益已撤
-# （见 CHANGELOG 0.278：旋转是循环携带依赖，魔数链各轮独立可流水；
-# 余数槽加剧寄存器池竞争）。本用例保留为取模语义回归：
-#   1. 负 start / 变量 start（无符号魔数路径不得误用于负值）；
-#   2. 多常量、c=1、2 的幂、大常量；
-#   3. 体内重赋值作废非负提示（含赋非负值 i=7）；
+# 0.278 tried strength-reducing 'i % constant -> rotating remainder slot' and reverted it for negative gain
+# (see CHANGELOG 0.278: rotation is a loop-carried dependency while the magic-number chain is independent per round and pipelines;
+# the remainder slot also worsened register-pool pressure). This case stays as a modulo semantics regression:
+#   1. negative start / variable start (the unsigned magic path must not be misused on negatives);
+#   2. multiple constants, c=1, powers of two, large constants;
+#   3. reassignment in the body invalidates the non-negative hint (including assigning a non-negative value i=7);
 #   4. break/continue；
-#   5. 嵌套同名（内层负 range 阴影外层 —— 0.277 提示恢复洞的回归）、
-#      嵌套异名、循环外使用；
-#   6. 调用实参/下标/条件里的 mod、mod 的 mod、负除数/变量除数；
-#   7. 生成器跨 yield、while/step2/try 内；
-#   8. INT64_MAX 边界、10 万轮压力。
+#   5. nested same-name (inner negative range shadows outer -- 0.277 hint-restore hole regression),
+#      nested different names, use outside the loop;
+#   6. mod in call arguments/subscripts/conditions, mod of mod, negative/variable divisors;
+#   7. generators across yield, while/step2/try bodies;
+#   8. INT64_MAX boundary, 100k-round stress.
 
 IMAX = 9223372036854775807
 

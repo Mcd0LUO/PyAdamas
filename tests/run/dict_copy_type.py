@@ -1,5 +1,5 @@
-# dict(other_dict) 拷贝（0.952 修 P0）：元素类型必须沿用实参。
-# 原来类型推断退成 dict[unknown, unknown]，print 把值当机器字打印。
+# dict(other_dict) copy (P0 fix): element types must come from the argument.
+# Inference used to degrade to dict[unknown, unknown] and print values as machine words.
 d1 = {1: "a"}
 x1 = dict(d1)
 print(x1)
@@ -11,7 +11,7 @@ print(x2)
 print(x2["a"])
 print(len(x2))
 
-# 拷贝独立：改副本不影响原字典
+# The copy is independent: changing the copy does not affect the original
 x2["b"] = 2
 print(d2)
 print(x2)

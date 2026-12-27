@@ -1,6 +1,6 @@
 # pyadamas: vect
-# 通用向量化边界（PYADAMAS_VECT）：n=0/1/2、len<n 的 IndexError 时机、
-# kind 升级（混入非浮点）fallback。守卫不满足整段标量，异常语义不变。
+# General vectorization boundaries (PYADAMAS_VECT): n=0/1/2, IndexError timing for len<n,
+# kind upgrade (non-float mixed in) fallback. Unfulfilled guards take the whole scalar path; exception semantics unchanged.
 def scale(a: list[float], out: list[float], n: int) -> None:
     for i in range(n):
         out[i] = a[i] * 2.0
@@ -16,7 +16,7 @@ for n in (0, 1, 2, 3):
     out = mk(n)
     scale(a, out, n)
     print("n", n, out)
-# len < n：第一个越界 j 抛 IndexError（时机不变）
+# len < n: the first out-of-range j raises IndexError (timing unchanged)
 a = mk(3)
 out = mk(3)
 try:
@@ -24,7 +24,7 @@ try:
     print("no error")
 except IndexError:
     print("IndexError", out)
-# kind 升级：out 混入字符串 → kind!=0 → 标量 fallback（仍正确）
+# kind upgrade: a string mixed into out -> kind!=0 -> scalar fallback (still correct)
 a2 = mk(4)
 o2: list[float] = [0.0, 0.0, 0.0, 0.0]
 scale(a2, o2, 4)

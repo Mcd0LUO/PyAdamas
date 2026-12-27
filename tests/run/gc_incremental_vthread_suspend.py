@@ -1,5 +1,5 @@
-# 增量标记正确性：10k 挂起 vthread 的栈扫描压力（每个 VT 持自环+payload，
-# 挂起间大 churn 逼出 major，根扫描须覆盖全部挂起帧链）。
+# Incremental marking correctness: stack-scan pressure from 10k suspended vthreads (each VT holds a self-cycle + payload;
+# big churn between suspensions forces major; root scanning must cover all suspended frame chains).
 def holder(ch, ready, idx: int):
     cycle = []
     cycle.append(cycle)

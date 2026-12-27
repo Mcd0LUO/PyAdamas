@@ -1,4 +1,4 @@
-# configparser 修改面 + 映射协议 + SectionProxy + write 往返/键校验。
+# configparser mutation surface + mapping protocol + SectionProxy + write round-trip / key validation.
 import configparser
 from configparser import SectionProxy
 

@@ -1,4 +1,4 @@
-# pathlib.Path.joinpath(*parts)（0.952）：变长参数，链式拼接。
+# pathlib.Path.joinpath(*parts) : variadic, chainable joining.
 from pathlib import Path
 print(Path("/a").joinpath("b"))
 print(Path("/a").joinpath("b", "c"))

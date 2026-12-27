@@ -1,6 +1,6 @@
-# Path.read_text 的非 ASCII 文本语义：len()/下标/切片/比较按码点（修复）。
-# 基线 bug：read_text 把 UTF-8 字节数写进 str 的码点字段，len() 得 17 而非 11，
-# s[i] 落在多字节序列中间。read_bytes 仍是字节语义（pub == len）。
+# Path.read_text non-ASCII text semantics: len()/index/slice/compare work on codepoints (fixed).
+# Baseline bug: read_text wrote the UTF-8 byte count into str's codepoint field, so len() gave 17 instead of 11 and
+# s[i] landed mid-multibyte sequence. read_bytes is still byte semantics (pub == len).
 import os
 import tempfile
 from pathlib import Path
@@ -25,22 +25,22 @@ print(s.find("second"), s.count("\n"))
 print(s.splitlines())
 print(repr("|".join(s.split("\n"))))
 
-# read_bytes 不受文本修复影响：字节数（pub == len == 17）。
+# read_bytes is unaffected by the text fix: byte count (pub == len == 17).
 rb = p.read_bytes()
 print(len(rb), rb[0], rb[1], rb[2])
 
-# 与 file 文本模式读同一文件对齐（file 的文本读走 iconv 解码路径）。
+# Aligned with file text-mode reading of the same file (file text reading goes through the iconv decode path).
 f = open(p, "r")
 t = f.read()
 f.close()
 print(len(t), t == s)
 
-# 短串（SSO，<=7 字节）里的非 ASCII 同样按码点。
+# Non-ASCII in short strings (SSO, <=7 bytes) also counts codepoints.
 p.write_text("é", encoding="utf-8")
 s2 = p.read_text()
 print(len(s2), repr(s2), repr(s2[0]))
 
-# 纯 ASCII 回归锚点（修复前后都必须是 11）。
+# Pure ASCII regression anchor (must be 11 before and after the fix).
 p.write_text("alpha\nbeta\n", encoding="utf-8")
 print(len(p.read_text()))
 

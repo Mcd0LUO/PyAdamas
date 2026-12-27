@@ -1,4 +1,4 @@
-# 只写流的 tell/seek 不能依赖回读。大偏移只定位，不创建大文件。
+# tell/seek on a write-only stream cannot rely on reading back. Large offsets only seek, without creating huge files.
 import os
 
 path = "pa-春天-" + str(os.getpid()) + ".tmp"

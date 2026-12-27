@@ -1,10 +1,10 @@
-# float 值 dict 的 get/下标存储/累加/覆盖/推导/拷贝（0.313 修复回归）
-# 根因：dict 取值运行时统一返回 int64 机器字（float 按位模式）于 %rax，
-# codegen 却按 float 静态类型读 %xmm0 —— get 对存在键返默认值、下标读回
-# xmm0 残留（非字面量 float「存储后读回损坏」实为读路径坏，存储逐位正确）。
-# 本用例钉住 DictGet/DictGetOr/DictPop/DictPopLast 全取值族的读回，O0/O1/O2 对拍。
+# float-valued dict get/subscript store/accumulate/overwrite/comprehension/copy (0.313 fix regression)
+# Root cause: dict lookup returned an int64 machine word (the float bit pattern) in %rax,
+# while codegen read %xmm0 per the float static type -- get returned the default for existing keys and subscript reads got
+# xmm0 residue (the 'non-literal float read-back corruption' was a read-path bug; storage was bit-correct).
+# This case pins read-back across the DictGet/DictGetOr/DictPop/DictPopLast family, compared O0/O1/O2.
 
-# ── get：存在键 / 缺失键 / 默认值 ──
+# -- get: existing key / missing key / default value --
 d: dict[str, float] = {}
 d["x"] = 1.5
 print(d["x"])
@@ -14,17 +14,17 @@ print(d.get("x"))
 print(d.get("nope"))
 print(d.get("nope") is None)
 
-# 非字面量默认值
+# Non-literal default value
 fallback = -2.5
 print(d.get("x", fallback))
 print(d.get("nope", fallback))
 print(d.get("nope2", 3.0))
 
-# ── 非字面量 float 下标存储后读回 ──
+# -- Non-literal float stored by subscript then read back --
 def store_read(x: float) -> float:
     t: dict[str, float] = {}
     t["k"] = x
-    y = x * 2.0  # 改变浮点寄存器残留：读回必须不受后续算术影响
+    y = x * 2.0  # Change the float register residue: read-back must not be affected by later arithmetic
     return t["k"] + y
 
 print(store_read(1.5))
@@ -41,7 +41,7 @@ def store_read_var(k: str, x: float) -> float:
 print(store_read_var("q", 9.5))
 print(store_read_var("r", 0.125))
 
-# ── 累加循环（contains+get 与 get 默认值两种写法）──
+# -- Accumulation loops (contains+get and get-with-default forms) --
 def accumulate(lat: float, paths: list[str]) -> dict[str, float]:
     lat_sum: dict[str, float] = {}
     for path in paths:
@@ -64,7 +64,7 @@ def accumulate_get(lat: float, paths: list[str]) -> dict[str, float]:
 g = accumulate_get(0.5, ["p", "q", "p", "p", "q", "r"])
 print(g["p"], g["q"], g["r"])
 
-# ── float 值覆盖 ──
+# -- float value overwrite --
 ow: dict[str, float] = {"a": 1.0}
 ow["a"] = 2.5
 print(ow["a"], ow.get("a", 0.0))
@@ -73,7 +73,7 @@ print(ow["a"])
 ow["a"] = -0.5
 print(ow["a"], len(ow))
 
-# ── 推导 / 拷贝 ──
+# -- Comprehension / copy --
 comp: dict[str, float] = {k: len(k) * 0.5 for k in ["a", "bb", "ccc"]}
 print(comp["a"], comp["bb"], comp["ccc"])
 cp = comp.copy()
@@ -95,7 +95,7 @@ print(sd)
 sd2 = pd.setdefault("d", 3.5)
 print(sd2, pd["d"], len(pd))
 
-# ── values / items 迭代 ──
+# -- values / items iteration --
 it: dict[str, float] = {"a": 0.5, "b": 1.5, "c": 2.5}
 total = 0.0
 for v in it.values():
@@ -104,7 +104,7 @@ print(total)
 for k, v in it.items():
     print(k, v)
 
-# ── 跨函数借用读 ──
+# -- Cross-function borrowed read --
 def read_key(dd: dict[str, float], k: str) -> float:
     return dd.get(k, -9.5)
 
@@ -117,7 +117,7 @@ ddf["v"] += 1.5
 ddf["v"] += 0.25
 print(ddf["v"], ddf.get("v", -1.0), ddf.get("w", -1.0), len(ddf))
 
-# ── float 键 ──
+# -- float keys --
 fk: dict[float, str] = {1.5: "a", 2.5: "b"}
 print(fk[1.5], fk.get(2.5, "?"), fk.get(9.5, "?"))
 fk[3.5] = "c"
@@ -126,19 +126,19 @@ fk2: dict[float, float] = {}
 fk2[0.5] = 1.25
 print(fk2[0.5], fk2.get(0.5, 0.0), fk2.get(0.25, -1.0))
 
-# ── set[float].pop（无序：只钉成员资格与长度）──
+# -- set[float].pop (unordered: only pins membership and length) --
 sf: set[float] = {1.5, 2.5, 3.5}
 x = sf.pop()
 print(x == 1.5 or x == 2.5 or x == 3.5, len(sf))
 
-# ── int 值 dict 对照（必须不受影响）──
+# -- int-valued dict control (must be unaffected) --
 di: dict[str, int] = {}
 di["x"] = 3
 print(di["x"], di.get("x", 0), di.get("nope", 7))
 di["x"] = di["x"] + 4
 print(di["x"])
 
-# ── 大表触发 reindex 后读回 ──
+# -- Read-back after a large table triggers reindex --
 big: dict[str, float] = {}
 i = 0
 while i < 40:
@@ -151,7 +151,7 @@ while j < 40:
     j = j + 1
 print(s, big.get("k39", -1.0), big.get("absent", -1.0))
 
-# ── f-string 格式化读回 ──
+# -- f-string formatting read-back --
 print(f"{ow['a']:.2f} {d.get('x', 0.0):.1f}")
 # --- expect ---
 # 1.5

@@ -1,4 +1,4 @@
-# object 接收者的动态属性协议：property 读写、getattr/setattr/hasattr 与绑定方法。
+# Dynamic attribute protocol on object receivers: property read/write, getattr/setattr/hasattr and bound methods.
 class Box:
     def __init__(self, v: int) -> None:
         self.v = v

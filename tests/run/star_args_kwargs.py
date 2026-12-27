@@ -1,4 +1,4 @@
-# *args / **kwargs：定义、调用打包、展开、方法、闭包与转发
+# *args / **kwargs: definitions, call packing, unpacking, methods, closures and forwarding
 def f0(*args: int) -> int:
     total: int = 0
     for x in args:

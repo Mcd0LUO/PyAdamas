@@ -1,4 +1,4 @@
-# 显式标注容器的合法字面量、append、下标写入、Optional 元素与 None 清空。
+# Explicitly annotated containers: legal literals, append, subscript writes, Optional elements and None clearing.
 
 def total(xs: list[int]) -> int:
     s: int = 0

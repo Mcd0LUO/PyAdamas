@@ -1,8 +1,8 @@
 # pyadamas: vect
-# 通用向量化回归（PYADAMAS_VECT）：多 reduction 并行累加器（0.351 块3）。
-# 双 float / 双 int / 混合 / 共享 expr（CSE）/ mul+add / 三累加器 / 前值非0 /
-# map+reduction；跨累加器依赖（s2+=s1）负例必须保守跳过且输出正确。
-# 期望值由 CPython 参考生成（float 保序逐位一致，int mod 2^64）。
+# General vectorization regression (PYADAMAS_VECT): multiple reduction accumulators in parallel (0.351 block 3).
+# Dual float / dual int / mixed / shared expr (CSE) / mul+add / three accumulators / non-zero initial value /
+# map+reduction; cross-accumulator dependencies (s2+=s1) are negative cases that must conservatively fall back with correct output.
+# Expected values generated from a CPython reference (float order-preserving bit-identical, int mod 2^64).
 def two_f(a: list[float], b: list[float], out: list[float], n: int) -> None:
     s1 = 0.0
     s2 = 0.0

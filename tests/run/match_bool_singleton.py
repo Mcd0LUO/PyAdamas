@@ -1,5 +1,5 @@
-# True/False 是单例模式：CPython 用 is 比较，只有主体静态类型本身是 bool
-# 时才可能命中。原来 Bool 被并进数值比较，match 1: case True 会命中。
+# True/False are singleton patterns: CPython compares with is, and only matches when the subject's static type is bool
+# itself. Previously Bool was merged into numeric comparison and 'match 1: case True' matched.
 
 def on_bool(b: bool) -> str:
     match b:

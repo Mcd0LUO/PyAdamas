@@ -1,14 +1,14 @@
-# 跨步（stride）向量化的 4-lane 散射写 + Eq 谓词归约融合回归。
+# Strided vectorization: 4-lane scatter writes + Eq predicate reduction fusion regression.
 #
-# 覆盖：
-#   * 不变量步长写 `while q < n: xs[q] = v; q += p` 的 4-lane 散射（写值是
-#     imm32 常量 0/正/负/INT32 边界；非 imm 写值回退 2-lane 散射）；
-#   * n % 4 = 0..3 的尾部边界、n = 0..17 的小 n、多种步长 p（含 p > n）；
-#   * 经典埃氏筛形状（q = p*p 起、p 变化）；
-#   * `if xs[k] == 1: count += 1` 的 4-lane Eq 谓词归约（vpcmpeqq+vpsubq 融合）
-#     n % 4 边界；
-#   * 相邻但不可融合的归约（比较结果被两个累加器使用）仍逐字节正确。
-# 输出与 CPython 逐字节可比（只打印结果，不打印墙钟）。
+# Covers:
+#   * 4-lane scatter for invariant-stride writes `while q < n: xs[q] = v; q += p` (written values are
+#     imm32 constants 0/positive/negative/INT32 boundary; non-imm values fall back to 2-lane scatter);
+#   * tail boundaries for n % 4 = 0..3, small n = 0..17, several strides p (including p > n);
+#   * the classic sieve-of-Eratosthenes shape (q = p*p start, p varies);
+#   * 4-lane Eq predicate reduction for `if xs[k] == 1: count += 1` (vpcmpeqq+vpsubq fusion)
+#     at n % 4 boundaries;
+#   * adjacent but non-fusable reductions (comparison result used by two accumulators) still byte-exact.
+# Output is byte-comparable with CPython (only results printed, no wall-clock).
 
 
 def stride_const(n: int, p: int, v: int) -> list:
@@ -59,7 +59,7 @@ def count_eq(xs: list[int], n: int) -> int:
 
 
 def count_two_acc(xs: list[int], n: int) -> int:
-    # 同一个比较结果被两个累加器使用 → 不满足「使用点 == 1」的融合判据。
+    # The same comparison result used by two accumulators -> fails the 'one use point' fusion predicate.
     a = 0
     b = 0
     i = 0
@@ -85,8 +85,8 @@ def build(n: int) -> list:
 
 
 def count_eq_acc0(xs: list[int], n: int, base: int) -> int:
-    # 非零初始累加器（4-lane 归约多累加器展开的入口值边界）：槽前值只能
-    # 加一次，展开组累加器必须从 0 起算，出口并回后再走原折回序列。
+    # Non-zero initial accumulator (entry value boundary of 4-lane multi-accumulator reduction expansion): the pre-slot value must be
+    # added only once; the unrolled group accumulators start at 0 and merge back at the exit before the original fold.
     count = base
     i = 0
     while i < n:
@@ -97,8 +97,8 @@ def count_eq_acc0(xs: list[int], n: int, base: int) -> int:
 
 
 def reduce_two(xs: list[int], n: int) -> int:
-    # 两个不同的 int 归约：展开要给每个归约各 (U-1) 个额外累加器（寄存器不够
-    # 时自动降到 U=2 / 不展开），两路都必须逐位正确。
+    # Two different int reductions: expansion needs (U-1) extra accumulators for each (falls back to U=2 / no expansion
+    # when registers run short); both paths must be bit-exact.
     ones = 0
     total = 0
     i = 0
@@ -111,13 +111,13 @@ def reduce_two(xs: list[int], n: int) -> int:
 
 
 def stride_big(n: int, p: int, v: int) -> list:
-    # 跨步散射展开（每轮 16 元素）的大 n / n%16 边界：返回列表，由 main
-    # 打印长度/和/两端元素（避免超长输出）。
+    # Strided scatter expansion (16 elements per round) for large n / n%16 boundaries: returns a list, main
+    # prints length/sum/both end elements (avoiding very long output).
     return stride_const(n, p, v)
 
 
 def stride_nonimm(n: int, p: int, v: int) -> list:
-    # 写值是运行期参数（不是 imm32）→ 回退 2-lane 散射写路径。
+    # Written value is a runtime parameter (not imm32) -> falls back to the 2-lane scatter path.
     xs: list[int] = []
     i = 0
     while i < n:

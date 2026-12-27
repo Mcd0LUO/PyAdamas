@@ -132,9 +132,9 @@ else:
     except MyErr:
         show()
 
-    # ── sys.exc_info 字段面 ──────────────────────────────────────
-    # args 用 except as e 绑定的静态 Exception 值读（pa 的 unknown 域
-    # 没有属性面）；exc_info 的 v 过 unknown 走 str/isinstance 探针。
+    # -- sys.exc_info field surface --
+    # args is read from the except-as-e static Exception value (pa's unknown domain has no attribute surface);
+    # exc_info's v goes through unknown and uses str/isinstance probes.
     try:
         f()
     except ValueError as e:
@@ -157,14 +157,14 @@ else:
     print(traceback.format_exc().replace(__file__, "traceback_exc_info.py"), end="")
     print(len(traceback.extract_tb(tb)))
 
-    # ── with 块穿过的异常（with 帧不进 tb，CPython 口径）─────────
+    # -- exceptions crossing a with block (with frames do not enter tb, CPython contract) --
     try:
         with Ctx():
             f()
     except ValueError:
         show()
 
-    # ── tb 跨 GC：持有 tb 期间大量分配（含环）触发主收集，帧链仍可读 ──
+    # -- tb across GC: heavy allocation while holding tb (including cycles) triggers major collection; the frame chain stays readable --
     try:
         f()
     except ValueError:
@@ -178,9 +178,9 @@ else:
         print(len(frames))
         print(frames[-1][2])
 
-    # ── print_exc（子进程 stderr，153 同款自执行口径）────────────
-    # CPython 下 argv[0] 是 .py（不可执行），经 sys.executable 重入；
-    # pa 下 argv[0] 就是编译产物，直接重入。
+    # -- print_exc (child-process stderr, same self-exec pattern as 153) --
+    # Under CPython argv[0] is the .py (not executable), re-entered through sys.executable;
+    # under pa argv[0] is the compiled artifact, re-entered directly.
     if sys.argv[0].endswith(".py"):
         cmd = [sys.executable, sys.argv[0], "--print-exc-child"]
     else:

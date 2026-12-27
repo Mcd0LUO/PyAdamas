@@ -1,4 +1,4 @@
-# 0.567：PEP 750 t-string —— 结构化模板（Template / Interpolation）。
+# 0.567: PEP 750 t-string -- structured templates (Template / Interpolation).
 name = "world"
 t = t"Hello {name}!"
 
@@ -11,11 +11,11 @@ print(i.value, i.expression)
 print(i.conversion, i.format_spec)
 print(t.values)
 
-# 空模板
+# Empty template
 e = t""
 print(e.strings, len(e.interpolations))
 
-# 格式说明与转换标志会被保留
+# Format spec and conversion flags are preserved
 x = 42
 f = t"{x!r:>6}"
 fi = f.interpolations[0]

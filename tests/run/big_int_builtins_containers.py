@@ -1,13 +1,10 @@
-# big 与内置/容器交互：sum、min/max、容器元素、% 格式化
-# 0.382 合并自 4 个文件：439_sum_big.py, 440_minmax_big.py, 441_big_containers.py, 446_percent_big.py
-# 每段包在独立函数里，避免同名变量/类跨段冲突。
+# big with builtins/containers: sum, min/max, container elements, % formatting
+# Each segment is wrapped in a separate function to avoid same-name variable/class conflicts across segments.
 
-# ── 原 439_sum_big.py ──
 def _case_1() -> None:
-    # 439: sum() 支持 big 元素与 big 起始值（精确累加，不回绕）。
-    # 降级侧原来在累加循环里发裸 Bin Add，而 big 加法是运行时函数 —— 于是
-    # 即使放开类型检查也会把 big 指针当整数相加（实测段错误）。
-
+    # 439: sum() supports big elements and big starting values (exact accumulation, no wrap).
+    # Lowering used to emit a bare Bin Add in the accumulation loop while big addition is a runtime function -- so
+    # even with type checking relaxed it added big pointers as integers (measured segfault).
 
     xs: list[big] = [1180591620717411303424, 1, 2]
     print(sum(xs))
@@ -19,18 +16,16 @@ def _case_1() -> None:
     big_start: big = 2361183241434822606848
     print(sum(xs, big_start))
 
-    # 普通整数与浮点路径不受影响
+    # Ordinary int and float paths are unaffected
     ints: list[int] = [1, 2, 3]
     print(sum(ints))
     floats: list[float] = [1.5, 2.5]
     print(sum(floats))
 
-# ── 原 440_minmax_big.py ──
 def _case_2() -> None:
-    # 440: min()/max() 支持 big（比较走运行时 pa_big_cmp）。
-    # 裸 Cmp 的 codegen 没有 big 路径，会把 big 指针当整数比 —— 所以聚合里
-    # 的比较统一收口到 take_new()：big 先 BigCmp 再与 0 比较。
-
+    # 440: min()/max() support big (comparison through runtime pa_big_cmp).
+    # Bare Cmp codegen has no big path and compares big pointers as integers -- so aggregation comparisons
+    # go through take_new(): big uses BigCmp first, then compares with 0.
 
     xs: list[big] = [1180591620717411303424, 5, 1180591620717411303425]
     print(max(xs))
@@ -45,7 +40,7 @@ def _case_2() -> None:
     print(max(neg))
     print(min(neg))
 
-    # 普通路径不受影响
+    # Ordinary paths unaffected
     ints: list[int] = [3, 1, 2]
     print(max(ints), min(ints))
     floats: list[float] = [1.5, 2.5]
@@ -53,15 +48,13 @@ def _case_2() -> None:
     strs: list[str] = ["b", "a"]
     print(max(strs), min(strs))
 
-# ── 原 441_big_containers.py ──
 def _case_3() -> None:
-    # 441: big 容器全链路 —— in / index / count / remove / sort / sorted / 相等比较
-    # 以及 dict/set 的 big 键。
+    # 441: full big container chain -- in / index / count / remove / sort / sorted / equality
+    # plus big keys in dict/set.
     #
-    # 关键点：这些比较都发生在**运行时容器代码**里，编译器只传一个「怎么比」
-    # 的种类：查找用 key_kind（4 = big，按值比较），排序用描述符字符 'b'，
-    # dict/set 键用哈希种类 9（raw-or-big，按值哈希 + pa_big_eq）。
-
+    # Key point: these comparisons happen in **runtime container code**; the compiler only passes a 'how to compare'
+    # kind: lookup uses key_kind (4 = big, by value), sorting uses descriptor char 'b',
+    # dict/set keys use hash kind 9 (raw-or-big, value hash + pa_big_eq).
 
     xs: list[big] = [1180591620717411303425, 5, 1180591620717411303424]
     print(1180591620717411303424 in xs)
@@ -98,13 +91,11 @@ def _case_3() -> None:
     print(1180591620717411303424 in s)
     print(6 in s)
 
-# ── 原 446_percent_big.py ──
 def _case_4() -> None:
-    # 446: `%` 格式化支持 big（d/i/u/x/X/o 与 s/r）。
-    # 描述符里之前没有 big 档，落 `x` → "unsupported format argument type"。
-    # 现在用 B 档：整数转换交给 pa_big_fmt（与 format() 共用），
-    # s/r 用十进制串。
-
+    # 446: `%` formatting supports big (d/i/u/x/X/o and s/r).
+    # The descriptor had no big slot and fell to `x` -> "unsupported format argument type".
+    # Now uses the B slot: integer conversion goes through pa_big_fmt (shared with format()),
+    # s/r use decimal strings.
 
     b: big = 1180591620717411303424
     n: big = -1180591620717411303424

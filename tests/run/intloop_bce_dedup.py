@@ -1,11 +1,8 @@
-# 整数循环优化综合：边界消除、边界推导、去重
-# 0.381 合并自 3 个文件：293_intloop_bce.py, 294_intloop_bce_bounds.py, 296_intloop_dedup.py
+# Integer loop optimization misc: bounds elimination, bounds derivation, deduplication
 
-# ── 原 293_intloop_bce.py ──────────────────────────────────────
-
-# 整数循环 BCE 回归（0.335，PYADAMAS_LOOP_OPT）：仿射 IV 下标克隆循环。
-# matmul 形态（idx = 不变偏移 + IV）+ 纯 IV 下标 + 副本槽链；多种 N（含奇数、1、0）。
-# 守卫通过走 unchecked 克隆；输出对拍 CPython。
+# Integer loop BCE regression (0.335, PYADAMAS_LOOP_OPT): affine IV subscript cloned loop.
+# matmul shape (idx = invariant offset + IV) + pure IV subscript + copy-slot chains; many N values (odd, 1, 0).
+# Guard passes -> unchecked clone; output compared with CPython.
 def mm(a: list[int], b: list[int], c: list[int], n: int) -> None:
     for i in range(n):
         for k in range(n):
@@ -35,7 +32,7 @@ for n in (7, 4, 1, 0, 3):
     mm(a, b, c, n)
     print(n, total(c))
 
-# 纯 IV 下标 + 副本槽：s[i] = s[i] * 2 + i（存储与读取同址）
+# Pure IV subscript + copy slot: s[i] = s[i] * 2 + i (store and read at the same address)
 def dbl(s: list[int], n: int) -> None:
     for i in range(n):
         s[i] = s[i] * 2 + i
@@ -46,7 +43,7 @@ for i in range(9):
 dbl(s, 9)
 print(s)
 
-# 偏移是运行时不变量（非常量）：base = off + j
+# Offset is a runtime invariant (not a constant): base = off + j
 def shift(a: list[int], off: int, n: int) -> int:
     t = 0
     for j in range(n):
@@ -59,11 +56,9 @@ for i in range(20):
 print(shift(a, 5, 10))
 print(shift(a, 0, 20))
 
-# ── 原 294_intloop_bce_bounds.py ──────────────────────────────────────
-
-# BCE 正确性命门（0.335）：守卫失败必须回退检查循环，IndexError 语义/时机不变。
-# 覆盖：len 不足（中途越界，副作用已发生）、负偏移（Python 回绕）、零次循环、
-# 首轮即越界、偏移溢出（max 回绕检测）、bound 为运行时变量。
+# BCE correctness gate (0.335): guard failure must fall back to the checked loop; IndexError semantics/timing unchanged.
+# Covers: short len (out of range mid-way, side effects already happened), negative offset (Python wraparound), zero iterations,
+# out of range on the first round, offset overflow (max wraparound detection), bound as a runtime variable.
 def try_idx(a: list[int], n: int) -> str:
     seen = []
     try:
@@ -73,15 +68,15 @@ def try_idx(a: list[int], n: int) -> str:
         return "IE after " + str(len(seen))
     return "ok " + str(len(seen))
 
-# len=3，bound=5：第 4 轮越界，前 3 个副作用已发生
+# len=3, bound=5: the 4th round is out of range; the first 3 side effects already happened
 print(try_idx([10, 20, 30], 5))
-# 首轮即越界（空表）
+# Out of range on the first round (empty table)
 print(try_idx([], 3))
-# 零次循环：不抛
+# Zero iterations: no throw
 print(try_idx([], 0))
 print(try_idx([1], 0))
 
-# 负偏移：idx = i - 2，Python 负下标回绕（守卫 off>=0 失败 → 原循环）
+# Negative offset: idx = i - 2, Python negative index wraparound (guard off>=0 fails -> original loop)
 def neg_off(a: list[int], n: int) -> int:
     t = 0
     for i in range(n):
@@ -89,7 +84,7 @@ def neg_off(a: list[int], n: int) -> int:
     return t
 print(neg_off([1, 2, 3, 4, 5], 4))
 
-# 负常量下标直接量（affine off 为负常量）
+# Negative constant subscript immediately (affine off is a negative constant)
 def neg_const(a: list[int], n: int) -> int:
     t = 0
     for i in range(n):
@@ -97,7 +92,7 @@ def neg_const(a: list[int], n: int) -> int:
     return t
 print(neg_const([7, 8, 9], 3))
 
-# 偏移接近 INT64_MAX：max = (bound-1)+off 回绕 → 守卫必须失败
+# Offset near INT64_MAX: max = (bound-1)+off wraps -> guard must fail
 def huge_off(a: list[int], off: int, n: int) -> str:
     try:
         t = 0
@@ -109,7 +104,7 @@ def huge_off(a: list[int], off: int, n: int) -> str:
 print(huge_off([1, 2, 3], 9223372036854775806, 2))
 print(huge_off([1, 2, 3], 9223372036854775807, 1))
 
-# bound 是运行时变量且大于 len：中途越界
+# bound is a runtime variable larger than len: out of range mid-way
 def var_bound(a: list[int], b: int) -> str:
     cnt = 0
     try:
@@ -122,7 +117,7 @@ print(var_bound([5, 5, 5], 6))
 print(var_bound([5, 5, 5], 3))
 print(var_bound([5, 5, 5], 0))
 
-# 存储越界时机：写坏之前先抛，表内容不变（str(list) 不在子集内，逐元素拼）
+# Store out-of-range timing: throws before overwriting, table content unchanged (str(list) is outside the subset, build per element)
 def show(a: list[int]) -> str:
     s = "["
     i = 0
@@ -142,7 +137,7 @@ def store_ie(a: list[int], n: int) -> str:
     return "ok " + show(a)
 print(store_ie([0, 0, 0], 5))
 
-# 三候选循环（过摊销门槛）：守卫失败回退，IndexError 时机不变
+# Three-candidate loop (above the amortization threshold): guard failure falls back, IndexError timing unchanged
 def three(a: list[int], b: list[int], n: int) -> str:
     t = 0
     try:
@@ -156,7 +151,7 @@ print(three([1, 2, 3], [10, 20, 30], 3))
 print(three([1, 2, 3], [10, 20, 30], 0))
 print(three([], [], 2))
 
-# 常量 bound >= 8（过门槛）与 < 8（跳过）：越界时机都必须不变
+# Constant bound >= 8 (above threshold) and < 8 (skipped): out-of-range timing must both stay unchanged
 def const_bound(a: list[int]) -> str:
     t = 0
     try:
@@ -168,10 +163,8 @@ def const_bound(a: list[int]) -> str:
 print(const_bound([1, 2, 3, 4, 5]))
 print(const_bound([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))
 
-# ── 原 296_intloop_dedup.py ──────────────────────────────────────
-
-# 同块 load 去重回归（0.335，PYADAMAS_LOOP_OPT bit2）：LICM 提升出的重复
-# load.slot / load.global 合并后语义不变（nqueens row 形态 + 全局读）。
+# Same-block load dedup regression (0.335, PYADAMAS_LOOP_OPT bit2): duplicate load.slot / load.global hoisted by LICM
+# keep semantics after merging (nqueens row shape + global reads).
 G = 7
 
 def f(row: int, n: int) -> int:
@@ -186,7 +179,7 @@ print(f(5, 4))
 print(f(0, 0))
 print(f(-3, 6))
 
-# 全局在循环里多次读（无调用循环 → LICM 提升 + 去重）
+# Global read several times in the loop (call-free loop -> LICM hoist + dedup)
 def h(n: int) -> int:
     t = 0
     for i in range(n):
@@ -195,7 +188,7 @@ def h(n: int) -> int:
     return t
 print(h(5))
 
-# 槽在循环里被写：去重不得跨写合并
+# Slot written in the loop: dedup must not merge across a write
 def w(n: int) -> int:
     x = 1
     t = 0

@@ -1,13 +1,13 @@
-# 枚举成员的 str / print（0.952）：CPython 口径是 `ClassName.member`。
+# str/print of enum members: CPython uses `ClassName.member`.
 #
-# 原来一律走默认的 `<ClassName object>` —— 实测 `print(Color.RED)` 打印
-# `<Color object>`，`str(Color.RED)` 也一样，属于**静默错值**。
+# It used to always take the default `<ClassName object>` -- measured `print(Color.RED)` printed
+# `<Color object>`, and `str(Color.RED)` likewise: a **silent wrong value**.
 #
-# 修法：枚举成员对象是编译器生成的实例，带 `name` / `value` 字段
-# （lower/class.cpp 的 EnumMember 构造）。`class_default_str` 对 `is_enum` 的类
-# 运行期读 `name` 字段，与类名 `StrConcat` 拼接（StrConcat 是纯函数，不接管
-# 实参所有权，所以借用引用可以直接用）。print 的两条默认路径（stdout / file）
-# 也改走 `class_default_str`。
+# Fix: enum member objects are compiler-generated instances with `name` / `value` fields
+# (EnumMember construction in lower/class.cpp). `class_default_str` for an `is_enum` class
+# reads the `name` field at runtime and concatenates it with the class name via StrConcat (StrConcat is a pure function and does
+# not take ownership of arguments, so borrowed references work directly). print's two default paths (stdout / file)
+# also go through `class_default_str`.
 from enum import Enum
 
 
@@ -26,12 +26,12 @@ class Plain:
     pass
 
 
-# 非枚举类仍走默认描述（两边都非空即可，具体格式两边不同：CPython 是
-# `<__main__.Plain object>`，PyAdamas 是 `<Plain object>`）
+# Non-enum classes keep the default description (both sides non-empty is enough; the exact formats differ: CPython is
+# `<__main__.Plain object>`, PyAdamas is `<Plain object>`)
 print(len(str(Plain())) > 0)
 
-# repr（0.952 后半）：CPython 是 `<ClassName.member: value>`。
-# value 只处理 int / float（枚举值绝大多数是这两种）；其它类型退回默认描述。
+# repr: CPython is `<ClassName.member: value>`.
+# value only handles int / float (almost all enum values are these); other types fall back to the default description.
 print(repr(Color.RED))
 print('{!r}'.format(Color.GREEN))
 print('{!r:>18}'.format(Color.RED))

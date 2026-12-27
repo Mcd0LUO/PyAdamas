@@ -1,9 +1,9 @@
-# 多继承的字段前缀（0.504）：layout base = MRO 顺序里第一个**有字段**的基类。
-# 它的字段在子类里保持原偏移，所以「mixin 在前、状态基类在后」不用改写法。
-# 六种形态，输出必须与 CPython 逐字节一致。
+# Multiple-inheritance field prefix (0.504): layout base = the first base class with fields in MRO order.
+# Its fields keep their original offsets in the subclass, so 'mixin first, stateful base second' works unchanged.
+# Six shapes, output must match CPython byte-for-byte.
 
 
-# 1) 单继承
+# 1) Single inheritance
 class Solo:
     x: int
 
@@ -17,7 +17,7 @@ class Solo:
 print(Solo(7).get())
 
 
-# 2) C(A, B)：主基类带字段（老行为）
+# 2) C(A, B): primary base has fields (old behavior)
 class Base:
     name: str
 
@@ -42,7 +42,7 @@ d: Derived = Derived("d1")
 print(d.label(), d.tag(), d.name)
 
 
-# 3) C(B, A) 且 B **无字段**：layout base 是 A，A 的方法按自己布局读字段是对的
+# 3) C(B, A) where B has **no fields**: layout base is A, A's methods read fields with their own layout correctly
 class Mixin:
     def log(self) -> str:
         return "mixin"
@@ -67,7 +67,7 @@ c: Combo = Combo()
 print(c.sock, c.bind(), c.log())
 
 
-# 4) 纯 mixin（无字段）在第二位
+# 4) Pure mixin (no fields) in second place
 class Logger:
     def twice(self) -> str:
         return "l" + "l"
@@ -82,7 +82,7 @@ sv: Service = Service("s")
 print(sv.describe(), sv.twice(), sv.label())
 
 
-# 5) 菱形：共享祖先偏移不变
+# 5) Diamond: shared ancestor offsets unchanged
 class Root:
     value: int
 
@@ -111,7 +111,7 @@ dia: Diamond = Diamond(10)
 print(dia.read(), dia.left(), dia.right(), dia.value)
 
 
-# 6) super() 链
+# 6) super() chain
 class Sub(Base, Mixin):
     def __init__(self, name: str) -> None:
         super().__init__(name.upper())

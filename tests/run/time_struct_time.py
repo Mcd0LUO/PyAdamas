@@ -1,5 +1,5 @@
-# time.struct_time（0.518 C 部分）：localtime/gmtime/strptime 返回带 tm_* 属性的对象，
-# 同时保留旧的 tuple 语义（len / 下标 / 切片 / strftime 入参）。与 CPython 3.14.4 逐字节一致。
+# time.struct_time (0.518 C part): localtime/gmtime/strptime return objects with tm_* attributes,
+# while keeping the old tuple semantics (len / index / slice / strftime argument). Byte-identical with CPython 3.14.4.
 import time
 
 t = time.localtime(0)

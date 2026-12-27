@@ -1,5 +1,5 @@
-# 不变量步长归纳变量回归（0.448）：while 循环 q += p（p 为循环不变量/模块全局）。
-# 覆盖 p=1/2/3、负步长、p=0 保护、边界、列表跨步写、嵌套外层 p 变化。
+# Invariant-stride induction variable regression (0.448): while loop q += p (p is a loop invariant/module global).
+# Covers p=1/2/3, negative stride, p=0 protection, boundaries, strided list writes, and outer p changes in nested loops.
 
 def sum_stride(n: int, p: int) -> int:
     total = 0

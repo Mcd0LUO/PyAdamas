@@ -1,5 +1,5 @@
-# 模块级 `s = s + t`：-O2 走 pa_str_iadd_slot（唯一持有者原地追加）。
-# 输出必须与 CPython 逐字节一致；别名场景走慢路径（rc>1 时重新分配）。
+# Module-level `s = s + t`: -O2 takes pa_str_iadd_slot (in-place append when sole owner).
+# Output must be byte-identical with CPython; aliasing takes the slow path (reallocates when rc>1).
 
 s = ""
 for i in range(2000):
@@ -12,14 +12,14 @@ for i in range(3):
     t = t + u
 print(t)
 
-# 别名：x 与 y 指向同一个串，x 再拼接时 y 不能变。
+# Aliasing: x and y point to the same string, so concatenating into x must not change y.
 x = "hi"
 y = x
 x = x + "!"
 print(x)
 print(y)
 
-# 与 int 交替，确认没被误改。
+# Interleaved with int to confirm no accidental change.
 n = 0
 acc = ""
 for i in range(5):

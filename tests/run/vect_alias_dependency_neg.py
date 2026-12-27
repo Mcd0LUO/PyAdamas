@@ -1,25 +1,25 @@
 # pyadamas: vect
-# 通用向量化别名/依赖负例（PYADAMAS_VECT）：证不出安全 → 保守标量 fallback，
-# 输出仍须正确（==CPython）。覆盖：同对象别名、跨迭代依赖、写后读、循环变量外读。
+# General vectorization alias/dependence negative cases (PYADAMAS_VECT): cannot prove safe -> conservative scalar fallback,
+# output must still be correct (== CPython). Covers: same-object aliasing, cross-iteration dependence, write-then-read, loop variable read outside.
 def alias(a: list[float], out: list[float], n: int) -> None:
     for i in range(n):
         out[i] = a[i] * 2.0
 
 def dep_shift(a: list[float], n: int) -> None:
     for i in range(n):
-        a[i] = a[i + 1] + 1.0   # 写 off0 读 off1 同数组 → 跨迭代依赖 → 跳过
+        a[i] = a[i + 1] + 1.0   # write off0 read off1 on the same array -> cross-iteration dependence -> skip
 
 def wr_then_rd(a: list[float], out: list[float], n: int) -> float:
     s = 0.0
     for i in range(n):
         out[i] = a[i] * 3.0
-        s += out[i]             # out 写后读 → 跳过
+        s += out[i]             # out write-then-read -> skip
     return s
 
 def liveout(a: list[float], n: int) -> None:
     for i in range(n):
         a[i] = a[i] + 1.0
-    print("last", i)            # 循环变量副本槽外部有读 → 跳过
+    print("last", i)            # loop variable copy slot read outside -> skip
 
 def mk(n: int) -> list[float]:
     a = []
@@ -27,19 +27,19 @@ def mk(n: int) -> list[float]:
         a.append(float(i))
     return a
 
-# 别名：out 与 a 同一对象（守卫判等失败 → 标量）
+# Alias: out and a are the same object (guard comparison fails -> scalar)
 a = mk(6)
 alias(a, a, 6)
 print("alias", a)
-# 依赖：左移
+# Dependence: shift left
 b = mk(6)
 dep_shift(b, 5)
 print("dep", b)
-# 写后读
+# Write then read
 c = mk(6)
 o = mk(6)
 print("wr", wr_then_rd(c, o, 6), o)
-# 循环变量外读
+# Loop variable read outside
 d = mk(4)
 liveout(d, 4)
 print("liveout", d)

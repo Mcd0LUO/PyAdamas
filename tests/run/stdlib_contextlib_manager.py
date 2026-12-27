@@ -1,4 +1,4 @@
-# contextlib 子集：nullcontext / @contextmanager（异常注回不做）
+# contextlib subset: nullcontext / @contextmanager (exception injection not implemented)
 from contextlib import contextmanager, nullcontext
 
 with nullcontext(5) as v:

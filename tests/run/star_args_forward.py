@@ -1,12 +1,12 @@
-# `f(*args)` 展开：把 `*args` 列表逐项填进被调方的固定位置参数（0.952）。
+# `f(*args)` unpacking: fills the `*args` list item by item into the callee's fixed positional parameters .
 #
-# 原来报 `'*' cannot be expanded before the fixed positional parameters are filled;
-# pass the iterable after them or make the parameter count static` —— 于是
-# 「转发实参」这个最常见的泛型包装写法完全不可用。
+# It used to report `'*' cannot be expanded before the fixed positional parameters are filled;
+# pass the iterable after them or make the parameter count static` -- making the most common generic-wrapper
+# 'forward arguments' idiom completely unusable.
 #
-# 实现照 `aggregate.cpp` 的 `elem_at`：**先用列表的元素域读出来、再 coerce 到
-# 形参域**。直接按形参域 `def` 是错的 —— `*args` 的元素域是 unknown，按标量处理后
-# 堆指针会被当整数（第一版就是这么段错误的，ASan 定位在 wrap 的第一条语句）。
+# Implementation follows `elem_at` in aggregate.cpp: **read using the list's element domain first, then coerce to
+# the parameter domain**. Reading directly in the parameter domain is wrong -- `*args`'s element domain is unknown, and
+# treating heap pointers as scalars read them as integers (the first version segfaulted there; ASan pointed at the wrap's first statement).
 def add(a: int, b: int) -> int:
     return a + b
 
@@ -29,7 +29,7 @@ def call3(f, *args):
 
 print(call3(triple, 1, 2, 3))
 
-# 显式实参 + *args 混用（剩余参数由列表补齐）
+# Explicit arguments mixed with *args (remaining parameters filled from the list)
 
 
 def call_mixed(f, x: int, *rest):

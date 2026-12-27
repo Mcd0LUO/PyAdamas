@@ -1,4 +1,4 @@
-# deque pop/popleft 的转移引用（0.952 修泄漏）：未标注 deque 也必须正确释放。
+# Transferred references for deque pop/popleft (transfer semantics): unannotated deques must also release correctly.
 from collections import deque
 
 q = deque()

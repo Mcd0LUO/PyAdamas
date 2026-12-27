@@ -1,5 +1,5 @@
-# net 原生 socket 模块（0.735）：socketpair / TCP loopback / 非阻塞 / shutdown
-# 只打印确定性的布尔/整数，不打印端口号（每次随机）。
+# net native socket module (0.735): socketpair / TCP loopback / non-blocking / shutdown
+# Prints only deterministic booleans/integers, never port numbers (random each run).
 import net
 from net import socketpair, recv
 
@@ -10,13 +10,13 @@ print(recv(b, 5) == b"hello")
 print(net.send_all(a, b"abc"))
 print(recv(b, 3) == b"abc")
 
-# shutdown(SHUT_WR) 后对端读到 EOF
+# After shutdown(SHUT_WR) the peer reads EOF
 net.shutdown(a, 1)
 print(recv(b, 3) == b"")
 net.close(a)
 net.close(b)
 
-# TCP loopback：bind 端口 0 让内核选端口
+# TCP loopback: bind to port 0 lets the kernel pick the port
 srv = net.socket()
 net.bind(srv, "127.0.0.1", 0)
 port = net.getsockname_port(srv)
@@ -35,7 +35,7 @@ net.close(conn)
 net.close(cli)
 net.close(srv)
 
-# 非阻塞：没有数据时 recv 抛 BlockingIOError
+# Non-blocking: recv raises BlockingIOError when there is no data
 x, y = socketpair()
 net.set_nonblocking(y, True)
 print(net.wait_readable(y, 0))
@@ -48,7 +48,7 @@ net.set_nonblocking(y, False)
 print(net.send(x, b"z"))
 print(net.recv(y, 1) == b"z")
 
-# shutdown 参数错误 → ValueError
+# Bad shutdown argument -> ValueError
 try:
     net.shutdown(x, 9)
     print("no-error")

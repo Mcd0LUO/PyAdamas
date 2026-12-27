@@ -1,10 +1,10 @@
-# `T | None` 窄化的**静态**用例（0.498，只过 check，不运行）：
-# 多层联合 int | str | None 只去掉 None，剩下 int | str；isinstance 分支
-# 之后按窄化后的联合检查。
+# **Static** cases for `T | None` narrowing (0.498, check-only, not run):
+# multi-member union int | str | None removes only None, leaving int | str; after an isinstance branch
+# check against the narrowed union.
 #
-# 注意：这里刻意不跑运行时 —— 联合 + 运行期 isinstance 判定在 master 上有
-# 既有 bug（`isinstance(unknown_int, int)` 为 False，会落到错分支），不在本次
-# 范围，已单独记录。
+# Note: deliberately not run at runtime -- union + runtime isinstance has an existing bug on master
+# (`isinstance(unknown_int, int)` is False and takes the wrong branch), out of scope and recorded separately.
+# scope, recorded separately.
 
 def multi(x: int | str | None) -> int:
     if x is None:
@@ -19,9 +19,9 @@ def guard(b: bytes | None) -> int:
     return len(b)
 
 
-# （PYADAMAS_NARROW_FALSY）：假值守卫（`if not v:` / `if v:` 的 else）里
-# 赋值即定型。分支内类型保守地保持 T|None（空容器用法不受影响），赋值后
-# 槽换成赋值类型，出口 merge 得到确定类型。
+# (PYADAMAS_NARROW_FALSY): in a falsy guard (`if not v:` / the else of `if v:`) assignment fixes the type.
+# Inside the branch the type conservatively stays T|None (empty container uses unaffected); after assignment
+# the slot switches to the assigned type and the exit merge yields a concrete type.
 def falsy_assign(xs: list[int] | None) -> int:
     if not xs:
         xs = []

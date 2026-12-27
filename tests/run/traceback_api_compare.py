@@ -1,4 +1,4 @@
-# traceback.format_exc 对拍。
+# traceback.format_exc comparison.
 import traceback
 try:
     raise ValueError("x")

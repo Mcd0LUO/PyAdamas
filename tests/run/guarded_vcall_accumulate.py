@@ -1,5 +1,5 @@
-# 守卫内联结果直接加到调用前的全局快照；失配时方法可读写全局或抛出。
-# 抛异常后不能提交本轮的外层加法。
+# Guarded inline result is added directly to the pre-call global snapshot; on mismatch the method may read/write globals or throw.
+# After an exception the outer addition of this round must not be committed.
 class Meter:
     def __init__(self, n: int, g: Generator[int, None, None]) -> None:
         self.n = n

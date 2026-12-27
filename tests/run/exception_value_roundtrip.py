@@ -1,4 +1,4 @@
-# 原值与显式原因都按身份传播；省略 from、替换、清空是三种不同操作。
+# Original value and explicit cause both propagate by identity; omitting from, replacing, and clearing are three distinct operations.
 def propagate() -> None:
     original = ValueError("left", "right")
     root = TypeError("root")

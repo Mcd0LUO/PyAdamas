@@ -1,5 +1,5 @@
-# argparse 负浮点参数识别、FileType 与可调用类实例 type 转换、
-# type 注册期可调用性校验。与 CPython 3.11 输出逐字节对拍。
+# argparse negative-float recognition, FileType and callable-class-instance type conversion,
+# type callability validation at registration. Byte-for-byte with CPython 3.11 output.
 import argparse
 import os
 import subprocess
@@ -8,8 +8,8 @@ from pathlib import Path
 
 
 def read_all(obj) -> str:
-    # 局部变量注解在 CPython 运行期不求值（兼容无 file 内建名的 3.11），
-    # 同时让 PyAdamas 静态按 file 方法调用 read/close。
+    # Local variable annotations are not evaluated at CPython runtime (compatible with 3.11 without the file builtin),
+    # while letting PyAdamas statically call read/close on file methods.
     f: file = obj
     s = f.read()
     f.close()
@@ -87,7 +87,7 @@ def run_child(kind: str, argv: list[str]) -> None:
 if len(sys.argv) > 1 and sys.argv[1] == "--child":
     child(sys.argv[2], sys.argv[3:])
 
-# 1. 负整数与负浮点（含 -.5 形式）按值解析
+# 1. Negative integers and negative floats (including -.5 form) parse by value
 p = argparse.ArgumentParser(prog="neg")
 p.add_argument("--flt", type=float)
 p.add_argument("--num", type=int)
@@ -102,14 +102,14 @@ print(n1.flt, n1.pos)
 n2 = p.parse_args(["--num", "-3"])
 print(n2.num)
 
-# nargs 下负浮点收集
+# Collect negative floats under nargs
 p2 = argparse.ArgumentParser(prog="neg2")
 p2.add_argument("--vals", type=float, nargs=2)
 p2.add_argument("--many", type=float, nargs="*")
 print(p2.parse_args(["--vals", "-1.5", "-.25"]).vals)
 print(p2.parse_args(["--many", "-0.5", "-2.5"]).many)
 
-# 注册 -1 这类负数样式选项后，负数样式 token 恢复按选项处理
+# After registering a negative-number-style option like -1, negative-number tokens are options again
 p3 = argparse.ArgumentParser(prog="negopt")
 p3.add_argument("-1", action="store_true")
 p3.add_argument("--flt", type=float)
@@ -118,7 +118,7 @@ print(getattr(ns3, "1") == True)
 run_child("negopt-val", ["--flt", "-1"])
 run_child("neg-trail-dot", ["--flt", "-5."])
 
-# 2. FileType 打开文件成功读取 + 失败转 ArgumentTypeError 文案
+# 2. FileType opens and reads a file, failures become ArgumentTypeError messages
 fname = "argparse_ft_case_input.txt"
 w = open(fname, "w")
 w.write("file-content-line\n")
@@ -132,7 +132,7 @@ print(read_all(nf.file2).strip())
 os.remove(fname)
 run_child("ft-open", ["-f", "no_such_argparse_ft_98765.txt"])
 
-# 3. 可调用类实例、自定义函数、Path 类型
+# 3. Callable class instances, custom functions, Path types
 pc = argparse.ArgumentParser(prog="c")
 pc.add_argument("--pre", type=Prefixer("tag:"))
 pc.add_argument("--also", type=Prefixer("alt:"))
@@ -143,7 +143,7 @@ nc = pc.parse_args(["--pre", "abc", "--also", "xyz", "--dbl", "21",
                     "--up", "hi", "--p", "dir/sub/leaf.txt"])
 print(nc.pre, nc.also, nc.dbl, nc.up, nc.p.name)
 
-# ArgumentTypeError 在 exit_on_error=False 下转为 ArgumentError，默认模式走 error(2)
+# ArgumentTypeError under exit_on_error=False converts to ArgumentError; default mode goes error(2)
 pe = argparse.ArgumentParser(prog="t", exit_on_error=False)
 pe.add_argument("--code", type=CheckedCode())
 try:
@@ -154,7 +154,7 @@ except argparse.ArgumentError as e:
 print(pe.parse_args(["--code", "good"]).code)
 run_child("atype-child", ["--code", "bad"])
 
-# 4. type 非可调用值在注册期抛 ValueError
+# 4. Non-callable type values raise ValueError at registration
 try:
     argparse.ArgumentParser(prog="r").add_argument("--x", type="xyz")
     print("type-str no error")

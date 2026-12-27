@@ -1,4 +1,4 @@
-# 类名当值：运行期类对象、构造、isinstance、__name__ 与打印。
+# Class name as a value: runtime class object, construction, isinstance, __name__ and printing.
 
 class Point:
     x: int

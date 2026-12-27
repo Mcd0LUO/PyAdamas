@@ -1,4 +1,4 @@
-# heapq 核心操作语义钉桩：单元素、重复值、空堆 pushpop、nlarge/nsmall、merge。
+# heapq core operation pinning: single element, duplicate values, empty-heap pushpop, nlargest/nsmallest, merge.
 import heapq
 
 h: list[int] = []

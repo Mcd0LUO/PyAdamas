@@ -1,4 +1,4 @@
-# 反例用的最小声明（check 模式不需要 link）。
+# Minimal declaration for the negative case (check mode needs no link).
 cmodule("cfixrange")
 @extern("fi_char_id")
 def char_id(x: char) -> char: pass

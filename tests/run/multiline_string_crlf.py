@@ -10,3 +10,7 @@ def f(a: int) -> int:
     return a + 1
 
 print(f(x), z)
+
+# --- expect ---
+# 2 multi
+# line

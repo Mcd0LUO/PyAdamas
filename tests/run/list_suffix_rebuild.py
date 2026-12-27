@@ -1,7 +1,7 @@
 # pyadamas: list-suffix
 # B2：`rest = []; for k in range(head, n): rest.append(pending[k]); pending = rest`
-# 的唯一持有者 list 后缀原地收缩（此后 -O2 默认开；PYADAMAS_LIST_SUFFIX=0 关）。
-# 覆盖：部分出队、全部出队、空区间、后续继续 append、嵌套/重复重建。
+# of the sole owner list shrinks in place (on by default at -O2 since; PYADAMAS_LIST_SUFFIX=0 disables).
+# Covers: partial dequeue, full dequeue, empty range, continued appends after, nested/repeated rebuilds.
 
 def drain(n: int) -> int:
     pending = []
@@ -42,7 +42,7 @@ print(drain(0), drain(1), drain(6))
 print(rebuild(9))
 print(rebuild(0), rebuild(3))
 
-# 重建后继续 append，确认容量/长度状态正确。
+# Continue appending after rebuild; confirm capacity/length state is correct.
 def reuse_after(n: int) -> list[int]:
     xs = []
     for r in range(n):

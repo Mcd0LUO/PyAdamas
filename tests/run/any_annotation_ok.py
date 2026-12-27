@@ -1,6 +1,6 @@
 # pyadamas: strict-contract
-# 0.870（M2）：显式 Any 在契约模式下的合法用法——参数、返回、类字段。
-# 故意不 import typing：注解解析按名字 `Any`/`object` 识别。
+# 0.870 (M2): legal uses of explicit Any in contract mode -- parameters, returns, class fields.
+# Deliberately no typing import: annotation parsing recognizes the names `Any`/`object`.
 class Holder:
     v: Any
 

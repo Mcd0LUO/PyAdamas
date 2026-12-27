@@ -1,6 +1,6 @@
 #include <stdint.h>
-/* cfixedint.c —— P1 收尾：char/short/uchar/ushort/uint64 编组测试符号。
- * 参数/返回/全局变量/ptr 解引用/结构体字段/回调跳板的宽度与符号扩展。 */
+/* cfixedint.c -- P1 wrap-up: char/short/uchar/ushort/uint64 marshaling test symbols.
+ * Width and sign extension for arguments/returns/globals/ptr dereference/struct fields/callback trampolines. */
 char fi_char_id(char x) { return x; }
 char fi_char_neg(void) { return -1; }
 short fi_short_id(short x) { return x; }
@@ -30,7 +30,7 @@ struct FiMixed fi_struct_make(char c, short s, unsigned char uc, unsigned short 
     return m;
 }
 
-/* 回调：C 侧按 char/short/uchar/ushort/uint64 传参，跳板要按宽度提升。 */
+/* Callback: C passes char/short/uchar/ushort/uint64; the trampoline extends by width. */
 uint64_t fi_cb_call(uint64_t (*cb)(char, short, unsigned char,
                                              unsigned short, uint64_t)) {
     return cb(-1, -2, 255, 65535, UINT64_C(18446744073709551615));

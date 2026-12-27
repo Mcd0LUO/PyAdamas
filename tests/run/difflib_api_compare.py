@@ -1,4 +1,4 @@
-# difflib 常用 API 对拍；PA unified_diff 返回 list，CPython 返回生成器，用 list() 对齐。
+# Common difflib API comparison; PA unified_diff returns a list while CPython returns a generator, aligned with list().
 import difflib
 print("ratio", difflib.SequenceMatcher(None, "abc", "abd").ratio())
 print("ratio2", difflib.SequenceMatcher(None, "hello", "hello").ratio())

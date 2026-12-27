@@ -1,6 +1,6 @@
-# 经典 __iter__/__next__ 协议的 list()/tuple() 物化。
-# __iter__ 既可以返回 self，也可以返回独立迭代器；空迭代器与耗尽后的
-# 重复构造都应得到空序列，非 StopIteration 异常必须继续传播。
+# list()/tuple() materialization through the classic __iter__/__next__ protocol.
+# __iter__ may return self or a separate iterator; an empty iterator and repeated construction after exhaustion
+# must both give empty sequences; non-StopIteration exceptions must propagate.
 
 class Count:
     def __init__(self, n: int) -> None:
@@ -77,13 +77,13 @@ independent = Iterable(3)
 print(list(independent))
 print(tuple(independent))
 
-# 同一个 self 迭代器耗尽后，后续 list/tuple 都应正常得到空序列。
+# After the same self iterator is exhausted, subsequent list/tuple calls should return empty sequences normally.
 exhausted = Count(4)
 print(list(exhausted))
 print(tuple(exhausted))
 print(list(exhausted))
 
-# 堆元素（字符串）的槽位、append 引用计数和重复物化压力。
+# Heap elements (strings): slots, append refcounting and repeated materialization stress.
 print(list(StringIter(2)))
 print(tuple(StringIter(2)))
 for _ in range(200):

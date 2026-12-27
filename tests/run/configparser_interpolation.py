@@ -1,4 +1,4 @@
-# configparser BasicInterpolation：%% 转义 / DEFAULT 参与 / 链式递归 / RawConfigParser / write 往返。
+# configparser BasicInterpolation: %% escaping / DEFAULT participation / chained recursion / RawConfigParser / write round-trip.
 import configparser
 
 c = configparser.ConfigParser()

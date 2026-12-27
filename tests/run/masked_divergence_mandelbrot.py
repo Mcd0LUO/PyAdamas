@@ -1,6 +1,6 @@
-# masked divergence 向量化（0.450）：外层独立迭代 + 内层数据依赖早退。
-# 覆盖：普通 mandelbrot 小图 / 全部立即收敛 / 全部跑满 maxit / maxit=1 /
-# maxit 大（200）/ odd width（尾迭代）/ negative cr 区域。
+# Masked-divergence vectorization (0.450): independent outer iteration + data-dependent inner early exit.
+# Covers: small ordinary mandelbrot / everything converges immediately / everything runs full maxit / maxit=1 /
+# large maxit (200) / odd width (tail iteration) / negative cr region.
 
 def run(size: int, maxiter: int) -> int:
     total = 0
@@ -28,7 +28,7 @@ print("odd", run(21, 30))
 print("even", run(22, 30))
 print("tiny", run(2, 5))
 print("one", run(1, 5))
-# 负 cr 区域（x 很大比例位置）
+# Negative cr region (x mostly large)
 def neg_region(size: int, maxiter: int) -> int:
     total = 0
     for y in range(size):

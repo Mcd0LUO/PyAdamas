@@ -1,6 +1,6 @@
-# 419: 块内标注声明与函数级名字同类型时照旧（0.361 收紧的边界）。
-# 收紧的是「同一函数作用域内一个名字一种标注类型」，块内声明也算；
-# 但同名同类型、嵌套函数、类体、模块级、for 变量这些形态不受影响。
+# 419: block-level annotation declarations of the same type as a function-scope name still work (boundary tightened in 0.361).
+# The tightening was 'one annotation type per name in a function scope', including block declarations;
+# same name same type, nested functions, class bodies, module level and for variables are unaffected.
 def same_type(flag: bool) -> int:
     c: int = 1
     if flag:

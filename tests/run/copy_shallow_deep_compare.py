@@ -1,4 +1,4 @@
-# copy 浅/深拷贝对拍；copy()/deepcopy() 本轮修了分派 bug。
+# copy shallow/deep comparison; copy()/deepcopy() had a dispatch bug fixed this round.
 import copy
 a = [1, [2, 3]]
 b = copy.copy(a)

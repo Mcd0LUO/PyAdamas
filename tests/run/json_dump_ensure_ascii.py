@@ -1,6 +1,6 @@
-# json_dump_ensure_ascii.py —— json.dump / json.dumps 的 ensure_ascii。
-# 异构值（动态路径）此前没有 ensure_ascii 语义：现在与同构（静态描述符）
-# 路径一致地按 CPython 规则转义；json.dump 对动态值也真正可用。
+# json_dump_ensure_ascii.py -- ensure_ascii for json.dump / json.dumps.
+# Heterogeneous values (dynamic path) had no ensure_ascii semantics: now they escape by CPython rules consistently with the
+# homogeneous (static descriptor) path; json.dump also really works on dynamic values.
 import json
 
 

@@ -1,20 +1,20 @@
-# GC「构造期对象不在根上」压力用例（针对 runtime/rt_*.c 的 pa_gc_pin 修复）。
+# GC 'constructing object not on a root' stress case (for the pa_gc_pin fix in runtime/rt_*.c).
 #
-# 背景：循环收集器的主收集只用「全局根表 / 临时值栈 / 帧记录 / 寄存器」四处
-# 做根。C 运行时函数里刚分配、还没交回调用方的对象只存在于 C 局部变量里，
-# 若两次分配之间恰好触发主收集，它会被当垃圾清扫，函数拿到的就是悬空指针。
-# 这类窗口平时跑不出来：要累计分配跨过 major 阈值（约 8MB 起）且正好落在
-# 窗口内的那几次分配上。所以本用例用「大输入 + 构造期循环」把分配量堆到
-# 几十 MB，让每个被修过的构造路径都撞上主收集：
+# Background: the cycle collector's major collection only uses four root sources: global root table / temp value stack / frame records / registers.
+# An object just allocated inside a C runtime function and not yet returned to the caller exists only in C locals;
+# if a major collection triggers between two allocations it is swept as garbage and the function gets a dangling pointer.
+# Such windows do not show up normally: cumulative allocation must cross the major threshold (about 8MB and up) and land
+# exactly on those few allocations in the window. So this case uses large inputs + construction loops to push allocation to
+# tens of MB so every fixed construction path meets a major collection:
 #   str.split / split(sep) / splitlines、enumerate、zip、dict.items、
 #   pathlib.Path.parts、re.findall、itertools.permutations、file.readlines、
-#   % 格式化、Match.groups。
-# 这些路径若在构造期少了根，后面会读到已被复用的堆内存：轻则长度/内容错，
-# 重则 SIGSEGV（修复前这些段落各自都能复现 139）。
+#   % formatting, Match.groups.
+# If these paths miss a root during construction they later read reused heap memory: mild gives wrong length/content,
+# severe gives SIGSEGV (before the fix each of these sections reproduced 139).
 #
-# 注意 unknown 索引：整程序没有 unknown 值时，字符串是 untracked 叶子，
-# rc_alloc 不计入收集阈值，构造期压力就落不到点上。模块里有生成器 ⇒
-# 编译期打开存活索引 ⇒ 字符串进 GC 堆。函数本身不调用，只用来逼出索引。
+# Note the unknown index: when the whole program has no unknown values, strings are untracked leaves and
+# rc_alloc does not count toward the collection threshold, so the construction stress does not land. A generator in the module =>
+# the compile-time liveness index turns on => strings enter the GC heap. The function itself is never called; it only forces the index.
 
 
 def _force_unknown_index() -> int:
@@ -22,15 +22,15 @@ def _force_unknown_index() -> int:
 
 
 def stress_split() -> int:
-    # split() 按空白：循环里逐个子串 str_new，结果列表只在 C 局部变量里。
+    # split() on whitespace: each substring str_new in the loop, the result list lives only in C locals.
     ws: str = "ab " * 120000
     parts: list = ws.split()
     a: int = len(parts) + len(parts[0]) + len(parts[119999])
-    # split(sep)：同样的构造期循环，额外覆盖 maxsplit=0 的分支。
+    # split(sep): the same construction loop, additionally covering the maxsplit=0 branch.
     comma: str = "ab," * 120000
     cp: list = comma.split(",")
     b: int = len(cp) + len(cp[120000])
-    # splitlines：每个换行点一次分配。
+    # splitlines: one allocation per newline.
     lines: str = "ab\n" * 120000
     ln: list = lines.splitlines()
     c: int = len(ln)
@@ -38,7 +38,7 @@ def stress_split() -> int:
 
 
 def stress_pairs() -> int:
-    # enumerate / zip：外层列表 + 循环里逐个 pair 列表。
+    # enumerate / zip: outer list + one pair list per loop iteration.
     xs: list[int] = list(range(120000))
     en: list = list(enumerate(xs))
     a: int = len(en) + en[119999][0] + en[119999][1]
@@ -48,7 +48,7 @@ def stress_pairs() -> int:
 
 
 def stress_dict_items() -> int:
-    # dict.items()：循环里每个 (key,value) 元组一次分配。
+    # dict.items(): one (key,value) tuple allocated per loop iteration.
     d: dict[str, int] = {}
     i: int = 0
     while i < 90000:
@@ -59,21 +59,21 @@ def stress_dict_items() -> int:
 
 
 def stress_path_parts() -> int:
-    # Path.parts：每个路径段一个字符串。
+    # Path.parts: one string per path segment.
     from pathlib import Path
     p = Path("/" + "a/" * 100000)
     return len(p.parts)
 
 
 def stress_refindall() -> int:
-    # re.findall：每个匹配一个字符串，追加进 C 局部列表。
+    # re.findall: one string per match, appended to a C local list.
     import re
     found: list = re.findall(r"ab", "ab " * 150000)
     return len(found)
 
 
 def stress_permutations() -> int:
-    # itertools.permutations：递归里每个排列一个元组（约 35MB 分配）。
+    # itertools.permutations: one tuple per permutation in recursion (about 35MB of allocations).
     from itertools import permutations
     xs: list[int] = list(range(9))
     perm: list = list(permutations(xs))
@@ -81,7 +81,7 @@ def stress_permutations() -> int:
 
 
 def stress_readlines() -> int:
-    # file.readlines：每行一次 str_new。
+    # file.readlines: one str_new per line.
     path: str = "/tmp/pyadamas_174_lines.txt"
     f = open(path, "w")
     i: int = 0
@@ -97,7 +97,7 @@ def stress_readlines() -> int:
 
 
 def stress_percent() -> int:
-    # % 格式化：每次迭代若干临时串（pa_str_from_i64 -> fmt_pad）。
+    # % formatting: several temporary strings per iteration (pa_str_from_i64 -> fmt_pad).
     total: int = 0
     i: int = 0
     while i < 150000:
@@ -108,7 +108,7 @@ def stress_percent() -> int:
 
 
 def stress_groups() -> int:
-    # Match.groups()：每个捕获组一个字符串，追加进列表。
+    # Match.groups(): one string per capture group, appended to a list.
     import re
     rx = re.compile(r"(a)(b)(c)(d)(e)")
     total: int = 0

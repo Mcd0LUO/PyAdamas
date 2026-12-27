@@ -1,9 +1,9 @@
-# P35-B：异常展开期间，被调用函数的实参在进入调用方 except 之前随被调帧
-# 释放（del 先于 caught）。CPython 3.13 因异常对象的 traceback 仍持有被调
-# 帧（进而持有实参），实参析构被推迟到 except 结束、异常/traceback 清除后，
-# 故 caught 先于 del。PyAdamas 当前不保留异常 traceback 帧
-# （docs/reference/compatibility.md 异常/ traceback 限制），因此是确定性的提前释放；
-# 普通用户代码无法经 traceback 访问该实参，不产生可观察的取值差异。
+# P35-B: during exception unwinding, a callee's arguments are freed with the callee frame before entering the caller's
+# except (del precedes caught). In CPython 3.13 the exception's traceback still holds the callee frame (and thus its
+# arguments), so argument destruction is postponed until after except ends and the exception/traceback is cleared,
+# so caught precedes del. PyAdamas currently keeps no exception traceback frames
+# (docs/reference/compatibility.md exceptions/traceback limits), hence the deterministic early release;
+# ordinary user code cannot reach the argument via the traceback, so no observable value difference is produced.
 class D:
     def __init__(self, tag: str) -> None:
         self.tag = tag

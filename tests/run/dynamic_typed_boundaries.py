@@ -1,4 +1,4 @@
-# 动态值写入 typed 槽、typed 容器成员查询与 dict 方法时按目标类型解盒。
+# Dynamic values written into typed slots, typed container membership queries and dict methods unbox according to the target type.
 def zero() -> object:
     return next(iter([0]), None)
 def no() -> object:

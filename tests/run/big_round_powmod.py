@@ -1,4 +1,4 @@
-# round(big, ndigits) 与三参 pow(big, e, m)（0.495）。expect 来自 CPython 3.14.4。
+# round(big, ndigits) and three-argument pow(big, e, m) (0.495). Expect block from CPython 3.14.4.
 b: big = 123456789012345678901234567890
 print(round(b, -3))
 print(round(b, -5))

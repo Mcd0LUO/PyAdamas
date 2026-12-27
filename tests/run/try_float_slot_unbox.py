@@ -1,13 +1,13 @@
-# try 体内 float 变量：赋值后在同一 try 体内使用（阶段 B5 修的既有 bug）。
+# Float variable in a try body: assigned then used within the same try body (pre-existing bug fixed in phase B5).
 #
-# 根因：TypeChecker::stmt_try 会把「try 体内首次赋值」的变量的静态类型与
-# try 入口（此时是 hoisted unknown）并成 unknown，于是槽按 unknown 存、float
-# 要装箱成 CPYFLOAT；但 try 体内使用点仍按具体类型（float）降级 —— 读的时候
-# 必须按存储类型解盒（AnyToF64），否则装箱字被当 double 用（打印 5e-310 垃圾）。
+# Root cause: TypeChecker::stmt_try merges the static type of a variable first assigned in the try body with the try
+# entry type (then a hoisted unknown) into unknown, so the slot stores unknown and floats are boxed as CPYFLOAT;
+# but the use site in the try body still lowers with the concrete type (float) -- reading must unbox per the storage type
+# (AnyToF64), otherwise boxed words are used as doubles (printing garbage like 5e-310).
 #
-# 覆盖：最小形状、同一体内多次赋值、算术/比较/f-string 中使用、try/except/
-# finally 与嵌套 try、int/str/list 对照、异常真的抛出后 handler 读值、
-# try 内 return、闭包（cell）读取、模块级 global、以及「try 体后使用」。
+# Covers: minimal shape, multiple assignments in one body, use in arithmetic/comparison/f-strings, try/except/
+# finally and nested try, int/str/list controls, handler reads after an exception is really raised,
+# return inside try, closure (cell) reads, module-level global, and 'use after the try body'.
 
 def minimal() -> None:
     try:

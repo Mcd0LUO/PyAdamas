@@ -1,4 +1,4 @@
-# 数字格式化/解析/转换回归（0.440）：进制、int/float 解析、f-string/format、round、% 格式化。
+# Numeric format/parse/convert regression (0.440): radix, int/float parse, f-string/format, round, % formatting.
 print("radix", hex(0), hex(255), hex(-255), oct(8), oct(-9), bin(5), bin(-5))
 print("radix_big", hex(2**62), oct(2**62), bin(2**62))
 print("int_parse", int("42"), int("-17"), int(" 42 "), int("+42"))

@@ -1,16 +1,16 @@
-# deque 的显式 maxlen=0（零容量）与 rotate 最短路径回归。
+# Explicit maxlen=0 (zero capacity) on deque and the rotate shortest-path regression.
 #
-# P0：deque(iterable, 0) 必须得到空 deque（CPython 语义），不能再被当成无界；
-# 省略 maxlen 的无界约定见 docs/reference/compatibility.md（.maxlen 返回 -1，CPython 是 None）。
-# P2：rotate 不再每次分配并整体搬两遍，按最短方向搬元素；覆盖非满环、满环、
-#     负方向、超过长度、以及堆值（字符串）的引用计数路径。
+# P0: deque(iterable, 0) must yield an empty deque (CPython semantics) and no longer be treated as unbounded;
+# the unbounded convention for omitted maxlen is in docs/reference/compatibility.md (.maxlen returns -1, CPython uses None).
+# P2: rotate no longer allocates and copies everything twice; it moves elements in the shorter direction; covers non-full ring, full ring,
+#     negative direction, more than the length, and the refcount path for heap values (strings).
 from collections import deque
 
-# ── 省略 maxlen：沿用 -1 表示无界 ──
+# -- omitted maxlen: still -1 for unbounded --
 d = deque([1, 2, 3])
 print("default", list(d), d.maxlen is None or d.maxlen == -1)
 
-# ── 显式 maxlen=0：恒空，两端/批量写入全部丢弃，插入报 IndexError ──
+# -- explicit maxlen=0: always empty, both-end/batch writes all dropped, insert raises IndexError --
 z = deque([1, 2, 3], 0)
 print("zero-init", len(z), z.maxlen, list(z))
 z.append(4)
@@ -24,19 +24,19 @@ except IndexError:
     print("zero-insert IndexError")
 print("zero-final", len(z), list(z))
 
-# 运行时变量取 0 也必须是零容量，而不是缺省。
+# A runtime variable holding 0 must also mean zero capacity, not the default.
 k = 0
 zk = deque([1, 2, 3], maxlen=k)
 zk.append(4)
 print("zero-kw", len(zk), zk.maxlen, list(zk))
 
-# 显式负数仍按 CPython 抛 ValueError（与省略 maxlen 的内部哨兵区分）。
+# Explicit negative values still raise ValueError per CPython (distinguished from the omitted-maxlen sentinel).
 try:
     deque([], -1)
 except ValueError:
     print("neg ValueError")
 
-# ── 非零 maxlen：满后从对端丢最旧 ──
+# -- non-zero maxlen: once full, drop the oldest from the other end --
 m = deque([1, 2, 3], maxlen=3)
 m.append(4)
 print("cap-append", list(m), m.maxlen)
@@ -47,7 +47,7 @@ print("cap-extend", list(m))
 m.extendleft([10, 11, 12, 13])
 print("cap-extendleft", list(m))
 
-# ── rotate：满环（8 项正好等于内部容量）、非满环、负方向、超长 n ──
+# -- rotate: full ring (8 items exactly the internal capacity), non-full ring, negative direction, over-long n --
 for n in (1, 2, 3, 7, 8, 9, 17, -1, -2, -7, -9, -17):
     full = deque([0, 1, 2, 3, 4, 5, 6, 7])
     full.rotate(n)
@@ -56,14 +56,14 @@ for n in (1, 2, 3, 7, 8, 9, 17, -1, -2, -7, -9, -17):
     part.rotate(n)
     print("rot-part", n, list(part))
 
-# 连续旋转：满环在 head 非零时继续走 O(1) 快路。
+# Repeated rotation: full ring with non-zero head keeps taking the O(1) fast path.
 f = deque([0, 1, 2, 3, 4, 5, 6, 7])
 f.rotate(3)
 print("rot-full-twice", list(f))
 f.rotate(-2)
 print("rot-full-twice", list(f))
 
-# 非满环 + 已回绕（popleft 后 head 非零），正负方向都走搬元素路径。
+# Non-full ring + already wrapped (non-zero head after popleft): both directions move elements.
 w = deque([1, 2, 3, 4, 5, 6])
 w.popleft()
 w.popleft()
@@ -74,21 +74,21 @@ w.append(7)
 w.rotate(-3)
 print("rot-wrapped-neg", list(w))
 
-# 有界 deque 的 rotate 不改变 maxlen / 长度。
+# Rotating a bounded deque does not change maxlen / length.
 r = deque([1, 2, 3, 4, 5], maxlen=5)
 r.rotate(2)
 print("rot-cap", list(r), len(r), r.maxlen)
 r.rotate(-4)
 print("rot-cap-neg", list(r), len(r), r.maxlen)
 
-# 空 / 单元素。
+# Empty / single element.
 e = deque()
 e.rotate(3)
 s = deque([9])
 s.rotate(-2)
 print("rot-edge", len(e), list(e), list(s))
 
-# ── 堆值：字符串元素旋转后顺序、copy 独立性 ──
+# -- Heap values: order of rotated string elements, copy independence --
 h = deque([str(i) + "x" for i in range(10)])
 h.rotate(3)
 print("rot-heap", list(h))

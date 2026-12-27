@@ -17,7 +17,7 @@ static void check(int cond, const char* what) {
 }
 
 int main(void) {
-    pa_rc_mark();  /* 运行时初始化（临时栈等） */
+    pa_rc_mark();  /* runtime init (temp stack etc.) */
 
     PaDynamic zero = pa_dyn_borrow(0, PA_TAG_INT);
     PaDynamic no = pa_dyn_borrow(0, PA_TAG_BOOL);
@@ -54,7 +54,7 @@ int main(void) {
     /* 3) Tagged heap pointer: is_heap matches by tag, decode returns the real object. */
     void* p = pa_list_new(0, 0);
     /* int-tag mode: encode_heap produces tagged pointers;
-       legacy 模式（上面第 1 段）仍是裸指针。 */
+       legacy mode (section 1 above) still uses bare pointers. */
     check(pa_nanbox_is_ptr(pa_any_encode_heap(p)), "heap encode is tagged under int-tag");
     check(pa_nanbox_untag_ptr(pa_any_encode_heap(p)) == (int64_t)(uintptr_t)p,
           "untagged heap encode round-trips");

@@ -1,16 +1,16 @@
-# 非负被除数的常数除数除法/取模（无符号魔数路径）回归。
+# Constant-divisor division/modulo for non-negative dividends (unsigned magic path) regression.
 #
-# 降级期给可证非负的 vreg 打标（非负常量 / len / 非负槽 load /
-# and/shr/mod 传播）；start 可证非负且 step 1 的 range 循环标记计数器
-# 与循环变量。被除数非负、除数为正的常数除法/取模走无符号魔数路径
-# （省 |x| 与符号还原，2 的幂 mod 退化成一条 AND）。钉住等价性：
-#   1. 正常循环 i%3 / i%7 / i//3 / i//7 / i%8 / i//8；
-#   2. 负 start 仍走有符号路径；体内写负值作废提示；
-#   3. step 2 / while / 循环外使用不标记；
-#   4. INT64_MAX 边界（无符号魔数不得溢出）；
-#   5. 负除数 / 变量除数走原路径；
-#   6. 嵌套同名变量、组合提示（内层 start 来自外层循环变量）；
-#   7. and/shr/mod 传播；生成器里可用。
+# Lowering tags vregs provably non-negative (non-negative constants / len / non-negative slot loads /
+# and/shr/mod propagation); a range loop with provably non-negative start and step 1 tags the counter
+# and loop variable. With a non-negative dividend and a positive constant divisor, division/modulo take the unsigned magic path
+# (saving |x| and sign restoration; power-of-two mod degrades to one AND). Pins equivalence:
+#   1. normal loop i%3 / i%7 / i//3 / i//7 / i%8 / i//8;
+#   2. negative start still takes the signed path; writing a negative value in the body invalidates the hint;
+#   3. step 2 / while / use outside the loop are not tagged;
+#   4. INT64_MAX boundary (unsigned magic must not overflow);
+#   5. negative/variable divisors take the original path;
+#   6. nested same-name variables, combined hints (inner start comes from an outer loop variable);
+#   7. and/shr/mod propagation; works in generators.
 
 IMAX = 9223372036854775807
 
@@ -46,8 +46,8 @@ for i in range(5):
     pass
 print("after", i % 3, i // 3)
 
-# 逐项打印：累加和会超 int64（pyadamas 加法回绕是既有语义，
-# 不是本用例要钉的东西），边界值本身每项都在 int64 内。
+# Print item by item: the running sum would overflow int64 (pyadamas addition wraparound is existing semantics,
+# not what this case pins); each boundary value itself fits in int64.
 out = []
 for i in range(IMAX - 4, IMAX):
     out.append((i % 3, i % 7, i // 3, i % 8, i // 8))

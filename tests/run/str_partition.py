@@ -1,10 +1,10 @@
-# `str.partition()` / `str.rpartition()`（0.952）。
+# `str.partition()` / `str.rpartition()` semantics.
 #
-# 与 swapcase 同类：类型检查早就放行（`call_method_table` 里有），降级一直报
+# Same family as swapcase: type checking passed long ago (it is in `call_method_table`), lowering kept reporting
 # `str method 'partition' is not supported by the code generator yet`。
 #
-# 返回 3 元组；找不到分隔符时 partition 给 `(s, '', '')`、rpartition 给
-# `('', '', s)`（CPython 口径）。
+# Returns a 3-tuple; when the separator is missing partition gives `(s, '', '')`, rpartition gives
+# `('', '', s)` (CPython contract).
 print('a,b'.partition(','))
 print('a,b'.rpartition(','))
 print('a-b-c'.partition('-'))
@@ -12,11 +12,11 @@ print('a-b-c'.rpartition('-'))
 print('abc'.partition(','))
 print('abc'.rpartition(','))
 
-# 解包使用
+# Unpacking use
 before, sep, after = 'key=value'.partition('=')
 print(before, sep, after)
 
-# 空分隔符是 ValueError
+# Empty separator is a ValueError
 try:
     print('abc'.partition(''))
 except ValueError as e:

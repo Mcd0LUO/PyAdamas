@@ -32,22 +32,6 @@ print(random.randbytes(12))
 print(sys.intern("interned") == "interned")
 print(re.purge())
 
-# --- expect ---# --- expect ---
-# linux little 1114111
-# 51250416 1013 False
-# 3 14 final
-# True
-# posix . .. None : . /dev/null
-# 256 256 32 32 0
-# 1 9999
-# 16 bytes
-# No such file or directory
-# True True
-# True True True
-# True
-# b'8\xb4\xe6R\xe4M\xa7\xf27\r\x9e&'
-# True
-
 # --- expect ---
 # linux little 1114111
 # 51250416 1013 False

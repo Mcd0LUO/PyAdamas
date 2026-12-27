@@ -1,16 +1,16 @@
-# 类体里的「方法别名」（CPython 合法，stdlib 里非常常见）：
-#   _weakrefset.py 的 __sub__ = difference、doctest.py 的 __str__ = shortDescription、
-#   multiprocessing/process.py 的 pid = ident（property 别名）。
-# CPython 的类体是顺序求值，def 当场绑定名字；pyadamas 的方法不是一等值，
-# 别名在编译期建成「共享实现的两个方法槽」，dunder 分派与普通调用都走同一份。
+# Method aliases in class bodies (legal in CPython, very common in the stdlib):
+#   _weakrefset.py's __sub__ = difference, doctest.py's __str__ = shortDescription,
+#   multiprocessing/process.py's pid = ident (property alias).
+# CPython class bodies evaluate in order and def binds the name on the spot; pyadamas methods are not first-class values,
+# so aliases become 'two method slots sharing an implementation' at compile time; dunder dispatch and normal calls use the same copy.
 
 
 class A:
     def short(self) -> str:
         return "x"
 
-    __str__ = short          # dunder 别名：str(a) / print(a) / a.__str__()
-    alias = short            # 普通方法别名
+    __str__ = short          # dunder alias: str(a) / print(a) / a.__str__()
+    alias = short            # Normal method alias
 
 
 class S:
@@ -23,7 +23,7 @@ class S:
     def _len(self) -> int:
         return self.n
 
-    __sub__ = difference     # 运算符 dunder 别名
+    __sub__ = difference     # Operator dunder aliases
     __len__ = _len
 
 
@@ -35,7 +35,7 @@ class P:
     def ident(self) -> int:
         return self._pid
 
-    pid = ident              # property 别名：读 p.pid 走同一个 getter
+    pid = ident              # Property alias: reading p.pid goes through the same getter
 
 
 class C:
@@ -50,8 +50,8 @@ class C:
     def helper(a: int) -> int:
         return a + 1
 
-    create = make            # classmethod 别名
-    util = helper            # staticmethod 别名
+    create = make            # classmethod alias
+    util = helper            # staticmethod alias
 
 
 a: A = A()

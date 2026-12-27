@@ -1,12 +1,12 @@
 # pyadamas: vect
-# math.sqrt 的通用 2-lane 向量化回归（阶段 B2）：
-#   * out[j]=sqrt(a[j]) / sqrt(a[j]^2+b[j]^2) / s+=sqrt(...) 走 2-lane sqrtsd
-#     （低/高 lane 分别 sqrtsd + movlhps 拼回）；
-#   * 负数 lane → 守卫跳标量尾：ValueError 的抛出时机与标量路径一致，
-#     绝不能静默返回 NaN；
-#   * sqrt 之前有 map 写或 reduction 写 → 整段保守标量（守卫退出到标量尾时，
-#     相邻 lane 的写/累加不能提前泄漏）；这两段只钉正确性。
-# 每段独立函数，避免同名变量/参数跨段冲突；输出对拍 CPython。
+# General 2-lane vectorization regression for math.sqrt (phase B2):
+#   * out[j]=sqrt(a[j]) / sqrt(a[j]^2+b[j]^2) / s+=sqrt(...) use 2-lane sqrtsd
+#     (low/high lanes use sqrtsd each and movlhps to merge);
+#   * a negative lane -> the guard jumps to the scalar tail: ValueError timing matches the scalar path,
+#     never silently returning NaN;
+#   * a map write or reduction write before sqrt -> the whole segment stays scalar (so adjacent lanes' writes/accumulations
+#     do not leak when the guard exits to the scalar tail); those two segments pin correctness only.
+# Each segment is a separate function to avoid same-name variable/parameter conflicts across segments; output compared with CPython.
 import math
 
 
@@ -56,7 +56,7 @@ def _case_negative() -> None:
 
 
 def _case_store_before_sqrt() -> None:
-    # sqrt 之前有 map 写：必须保守标量（否则守卫退出时相邻 lane 的 out[3] 会泄漏）。
+    # map write before sqrt: must stay scalar (otherwise out[3] of the adjacent lane leaks when the guard exits).
     a = [1.0, 4.0, -1.0, 9.0]
     out = [0.0] * 4
     out2 = [0.0] * 4
@@ -70,7 +70,7 @@ def _case_store_before_sqrt() -> None:
 
 
 def _case_reduce_then_sqrt() -> None:
-    # reduction 写之后再有 sqrt：必须保守标量（守卫退出会重复累加）。
+    # sqrt after a reduction write: must stay scalar (guard exit would accumulate twice).
     a = [0.25, 1.0, 2.25, 4.0]
     out = [0.0] * 4
     s = 0.0

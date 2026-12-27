@@ -1,8 +1,8 @@
 # pyadamas: requires-symlink
-# 273 shutil 树操作：copytree（嵌套/ignore_patterns/自定义 ignore/
-# dirs_exist_ok/symlinks）、rmtree（嵌套/符号链接安全/ignore_errors）、
-# move（文件/入目录/目录/覆盖/自移 Error）。符号链接用 ln -s 子进程建
-# （os.symlink 不在原生面）。对拍 CPython 3.14。
+# 273 shutil tree operations: copytree (nested/ignore_patterns/custom ignore/
+# dirs_exist_ok/symlinks), rmtree (nested/symlink safety/ignore_errors),
+# move (file/into dir/dir/overwrite/self move Error). Symlinks are created with an ln -s subprocess
+# (os.symlink is not in the native surface). Compared with CPython 3.14.
 import shutil
 import os
 import os.path as osp
@@ -20,7 +20,7 @@ try:
         f.close()
 
     def rf(path: str) -> str:
-        # 文本口径，同 272（基线 leaf×unknown 泄漏绕行）。
+        # Text form, same as 272 (baseline leaf x unknown leak workaround).
         f = open(path, "r")
         s: str = f.read()
         f.close()

@@ -1,9 +1,9 @@
-# M>1 并行网络 IO 回归（netio2）：8 对 socketpair、每对两个 vthread ping-pong。
+# M>1 parallel network IO regression (netio2): 8 socketpairs, two vthreads per pair ping-ponging.
 #
-# 背景：0.952 的 fd 等待集是全局单例，却由各 worker M 的 vthread 并发读写
-# （vt_poll_n++ 丢更新、poll 期间数组被改写）。M=8 下 pp 8 对几乎必挂死/踩栈，
-# 取决于调度顺序时好时坏。等待集改按 M 私有后本用例在 M=1/3/8 输出一致且稳定。
-# 输出与 M 数、调度顺序无关（只打印确定性的计数）。
+# Background: the fd wait set was a global singleton, concurrently read/written by vthreads of each worker M
+# (vt_poll_n++ lost updates; the array was rewritten during poll). With M=8, 8 pairs of ping-pong nearly always hung or smashed the stack,
+# depending on scheduling order. Now that the wait set is private per M, this case produces identical stable output for M=1/3/8.
+# Output is independent of M and scheduling order (only deterministic counts are printed).
 import net
 
 PAIRS = 8

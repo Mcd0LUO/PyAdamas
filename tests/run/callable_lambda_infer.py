@@ -1,4 +1,4 @@
-# M4：Callable[[P...], R] 标注 + lambda 按期望类型推断形参。
+# M4: Callable[[P...], R] annotation + lambdas infer parameters from the expected type.
 def apply_f(f: Callable[[float], float], xs: list[float]) -> None:
     for i in range(len(xs)):
         xs[i] = f(xs[i])

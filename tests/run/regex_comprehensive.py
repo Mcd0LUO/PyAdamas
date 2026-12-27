@@ -63,8 +63,6 @@ print(re.sub(r"a", "X", "aaaa", count=2))
 for x in re.split(r",", "a,b,c", maxsplit=1):
     print("K", x)
 
-# -- from 57_re2.py --
-
 import re
 
 # --- Backreferences ---
@@ -124,8 +122,6 @@ for x in re.findall(r"(\d)\d", "12 34"):
 for x in re.split(r"(,)", "a,b"):
     print(x)
 
-# -- from 59_re_api.py --
-
 import re
 
 p = re.compile(r"(?P<a>\d+)-(\d+)")
@@ -155,8 +151,6 @@ for mm in re.finditer(r"\d+", "a1 b22 c333"):
     n = n + 1
 print(n)
 print(re.sub(r"(?P<w>\w+)@(?P<h>\w+)", r"\g<h>:\g<w>", "user@host"))
-
-# -- from 61_re_dict.py --
 
 import re
 

@@ -1,4 +1,4 @@
-# pathlib：/ 运算符、str(Path)、iterdir/glob/mkdir
+# pathlib: / operator, str(Path), iterdir/glob/mkdir
 import os
 import pathlib
 
@@ -12,7 +12,7 @@ print(q.parent)
 
 root = pathlib.Path("/tmp/py23_pathlib_ops")
 root.mkdir(parents=True, exist_ok=True)
-# 清掉上次运行残留，保证 iterdir/glob 的期望稳定
+# Clean leftovers from the last run so iterdir/glob expectations stay stable
 for e in root.iterdir():
     if e.is_dir():
         for f in e.iterdir():

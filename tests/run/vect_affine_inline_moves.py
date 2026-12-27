@@ -1,8 +1,8 @@
 # pyadamas: vect
-# 通用循环向量化回归（PYADAMAS_VECT）：仿射下标 + 内联后的跨块 mov 链。
-# 这段形状会触发「数组基址经跨块 mov 解析到源 vreg 的 home」—— 源的活跃区间
-# 已在循环外结束（内联 RC move-from 清槽后栈槽被复用），取源槽会在向量前奏
-# 里读到别的值（实测段错误）。基址必须取 mov 自己的 home。
+# General loop vectorization regression (PYADAMAS_VECT): affine indices + cross-block mov chains after inlining.
+# This shape triggers 'array base resolved through cross-block mov to the source vreg's home' -- the source's live range
+# ended outside the loop (stack slot reused after the inlined RC move-from cleared it), so reading the source slot sees another value
+# in the vector prologue (observed segfault). The base must use the mov's own home.
 def fmix(a: list[float], out: list[float], n: int) -> None:
     for j in range(n):
         out[j] = a[2 * j] + 0.5

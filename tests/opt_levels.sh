@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 优化等级回归：同一批用例分别用 -O0 / -O1 / -O2 / -O3 编译运行并比对输出。
-# 用法：opt_levels.sh <build-dir> <pyadamas>
+# Optimization level regression: the same cases are compiled and run at -O0 / -O1 / -O2 / -O3 and compared.
+# Usage: opt_levels.sh <build-dir> <pyadamas>
 set -u
 
 BUILD=${1:?build dir}
@@ -20,13 +20,13 @@ FILES=(
     tests/run/licm_invariant_loops.py
     tests/run/bounds_versioning_row.py
     tests/run/range_len_bounds.py
-    # 3.12：空容器真值判断（data 指针 NULL 也不能被当数组解引用）
+    # 3.12: empty-container truthiness (a NULL data pointer must not be dereferenced as an array)
     tests/run/empty_container_truth.py
-    # 窄化三类假阳性（walrus / isinstance）：-O0 下也要成立
+    # Narrowing false-positive classes (walrus / isinstance): must hold at -O0 too
     tests/run/narrow_walrus_isinstance.py
-    # R12：赋值感知 None 窄化（is None 分支赋值 / or 去 None），-O0..-O3 输出一致
+    # R12: assignment-aware None narrowing (is None branch assignment / or-None stripping), same output across -O0..-O3
     tests/run/narrow_none_reassign.py
-    # 0.846/0.847：-O3 默认打开 borrow_opt / str_iadd，语义必须与低档一致
+    # 0.846/0.847: -O3 enables borrow_opt / str_iadd by default; must match the lower tiers
     tests/run/str_iadd_accum.py
 )
 
@@ -55,7 +55,7 @@ for lvl in 0 1 2 3; do
     done
 done
 
-# SIMD 浮点归约是显式 --fast-math；用精确可表示的数据验证结果一致。
+# SIMD float reduction is explicit --fast-math; verify consistency on exactly representable data.
 f=tests/run/simd_reduce_builtins.py
 name=$(basename "$f" .py)
 printf '  O2 --fast-math %-26s ' "$name"

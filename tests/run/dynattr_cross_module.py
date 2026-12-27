@@ -1,6 +1,6 @@
-# 跨模块动态属性（0.326 F1/F2）：导入类的实例直读/直写/getattr/setattr/
-# hasattr/vars；float 经非字面量 setattr 装箱；unknown 列表迭代/list()。
-# 同模块动态属性 + 多实例隔离 + 覆盖写。
+# Cross-module dynamic attributes (0.326 F1/F2): imported-class instances direct read/write/getattr/setattr/
+# hasattr/vars; floats boxed through non-literal setattr; unknown list iteration/list().
+# Same-module dynamic attributes + multi-instance isolation + overwrite.
 import argparse
 
 
@@ -40,7 +40,7 @@ print(hasattr(b2, "i"))
 b2.put("i", 100)
 print(b2.i, b.i)
 
-# 跨模块：argparse.Namespace（定义在 stdlib/argparse.py）
+# Cross-module: argparse.Namespace (defined in stdlib/argparse.py)
 ns = argparse.Namespace()
 setattr(ns, "x", 5)
 setattr(ns, "fl", 1.5)
@@ -60,7 +60,7 @@ print(len(ns.mix))
 copied = list(ns.mix)
 print(copied[0], copied[1], copied[2])
 
-# parse_args 结果上的动态属性（type=float 默认值装箱）
+# Dynamic attributes on parse_args results (type=float defaults boxed)
 p = argparse.ArgumentParser(prog="t")
 p.add_argument("--rate", type=float, default=0.5)
 p.add_argument("--name", default="n")

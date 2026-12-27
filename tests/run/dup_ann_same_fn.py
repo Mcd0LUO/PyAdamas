@@ -1,4 +1,4 @@
-# B2 回归：同一函数内重复声明同名变量（同类型）后，方法调用仍走静态车道。
+# B2 regression: after declaring a same-name variable twice in one function (same type), method calls still use the static lane.
 class N:
     v: int
     def __init__(self, v: int) -> None:

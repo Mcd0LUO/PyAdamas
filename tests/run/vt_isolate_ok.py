@@ -1,5 +1,5 @@
 # pyadamas: vt-isolate
-# P2 隔离模式正例（0.860）：go 只传标量、channel 只传标量 → 编译通过且输出确定。
+# P2 isolation mode positive case (0.860): go passes only scalars and channels pass only scalars -> compiles and output is deterministic.
 def spin(a: int, b: int) -> None:
     print(a + b)
 

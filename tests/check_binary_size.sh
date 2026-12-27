@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# check_binary_size.sh —— 产物体积回归（0.951 新增）
+# check_binary_size.sh -- artifact size regression (added 0.951)
 #
-# 为什么需要这道闸：2026-11-30 起，hello 产物从 88 KB 涨到 1.51 MB
-# （runtime/rt_core.c 的 g_heaps 因数组首元素带非零初值而落进 .data，
-#  每个可执行文件背 1.34 MB 静态零），**10 天内没有任何门禁发现**。
-# 体积是可执行文件最基本的可用性指标，必须有硬断言。
+# Why this gate: since 2026-11-30, hello artifacts grew from 88 KB to 1.51 MB
+# (g_heaps in runtime/rt_core.c fell into .data because its first element had a non-zero
+#  initializer, so every executable carried 1.34 MB of static zeros), with no gate noticing for 10 days.
+# Size is the most basic usability property of an executable and needs a hard assertion.
 #
-# 判据用「.data 段大小」而不是总文件大小：
-#   - 总大小受运行时实现、调试信息、编译选项影响，噪声大；
-#   - .data 是「已初始化数据」—— 它大通常意味着某个大数组被误放进了
-#     .data 而不是 .bss（零初始化数据不占文件字节）。这正是那次回归的形态。
+# The check is on the .data section size, not the total file size:
+#   - total size is noisy (runtime implementation, debug info, compile options);
+#   - .data is initialized data -- large .data usually means a big array was misplaced into
+#     .data instead of .bss (zero-initialized data takes no file bytes). That was the regression shape.
 #
-# 用法：bash tests/check_binary_size.sh [pyadamas二进制路径]
-# 退出码：0 通过；1 超限。
+# Usage: bash tests/check_binary_size.sh [pyadamas binary path]
+# Exit code: 0 pass; 1 over the limit.
 set -u
 
 cd "$(dirname "$0")/.." || exit 2
@@ -23,8 +23,8 @@ if [ ! -x "$PA" ]; then
     exit 2
 fi
 
-# 阈值：留 2 倍余量。当前实测 hello 产物 ~205 KB、.data ~56 B。
-# 一旦 .data 超过 256 KB 就说明又有大数组被塞进了已初始化段。
+# Threshold: 2x headroom. Currently hello artifact is ~205 KB with .data ~56 B.
+# Once .data exceeds 256 KB, some big array was stuffed into the initialized segment again.
 DATA_LIMIT=$((256 * 1024))
 TOTAL_LIMIT=$((1024 * 1024))
 

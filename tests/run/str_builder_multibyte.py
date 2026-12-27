@@ -8,7 +8,7 @@ def build_mixed(n: int) -> str:
     for i in range(n):
         m = i % 4
         if m == 0:
-            parts.append("漢")      # 3 字节 / 1 码点
+            parts.append("漢")      # 3 bytes / 1 codepoint
         elif m == 1:
             parts.append("é")      # 2 bytes / 1 code point
         elif m == 2:

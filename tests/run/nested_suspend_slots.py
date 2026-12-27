@@ -1,6 +1,6 @@
-# 跨多个挂起点仍活跃的值必须落槽：await 链与生成器都要求「挂起前存、
-# 续跑后取」。0.163 之前活跃性把挂起块的续跑块当成了没有后继，第二个
-# 挂起点之后读到的就是上一轮留下的垃圾（表现为 use-after-free 或段错误）。
+# Values alive across multiple suspension points must live in slots: both await chains and generators require store before
+# suspension and load after resuming. Before 0.163 liveness treated the resume block of a suspension as having no successor,
+# so reads after the second suspension point saw garbage from the previous round (use-after-free or segfault).
 import asyncio
 
 

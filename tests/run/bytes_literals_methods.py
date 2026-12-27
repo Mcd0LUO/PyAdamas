@@ -17,8 +17,6 @@ print(b"q'uote")
 print(b"\x00\xff")
 print(b"a\nb")
 
-# -- from 67_bytes_concat.py --
-
 # Implicit concatenation of adjacent bytes literals (CPython semantics)
 x = b"ab" b"cd"
 print(x)
@@ -31,8 +29,6 @@ print(b"x" b"y".decode())
 print([b"a" b"b", b"c"])
 print(b"" b"x")
 print(b"a\n" b"b")
-
-# -- from 68_bytes_methods.py --
 
 # bytes methods: the opcode must be selected by method name (previously all became upper)
 print(b"  x  ".strip())
@@ -47,8 +43,6 @@ print(b"abc".replace(b"b", b""))
 print(b"a".decode())
 print("a".encode())
 
-# -- from 71_bytes_methods.py --
-
 b = b"hello world"
 print(b.split())
 print(b.split(b"o"))
@@ -60,8 +54,6 @@ print(b.endswith(b"ld"))
 print(b",".join([b"a", b"b"]))
 print(b.find(b"zz"))
 print(b"".join([]))
-
-# -- from 89_bytes_final.py --
 
 # bytes wrap-up: iteration yields int, printf-style %, and str % formatting
 b = b"ABC"

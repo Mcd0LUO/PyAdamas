@@ -1,6 +1,6 @@
-# BUG-1：多继承下显式调两个基类的 __init__，字段块偏移必须平移。
-# 修复前：C 的布局是 [A 的前缀][B 的块][C 自己的字段]，但 B.__init__(self)
-# 按 B 自己的布局写 self.b（偏移 0），覆盖了 A 的 a —— 输出 2 0 3。
+# BUG-1: explicit calls to two base __init__ under multiple inheritance must shift field block offsets.
+# Before the fix: C's layout was [A prefix][B block][C's own fields], but B.__init__(self)
+# wrote self.b using B's own layout (offset 0), overwriting A's a -- output was 2 0 3.
 class A:
     a: int
     def __init__(self) -> None:
@@ -26,7 +26,7 @@ x = C()
 print(x.a, x.b, x.c)
 print(x.ga(), x.gb())
 
-# 子类的布局前缀不变，同一套偏移继续成立
+# The subclass layout prefix is unchanged; the same offsets keep holding
 class D(C):
     d: int
     def __init__(self) -> None:
@@ -37,7 +37,7 @@ y = D()
 print(y.a, y.b, y.c, y.d)
 print(y.ga(), y.gb())
 
-# 显式调用写在自由函数里同样要平移
+# Explicit calls inside a free function must shift the same way
 def rebuild(o: C) -> None:
     A.__init__(o)
     B.__init__(o)
@@ -46,7 +46,7 @@ z = C()
 rebuild(z)
 print(z.a, z.b, z.c)
 
-# 单继承不受影响
+# Single inheritance is unaffected
 class S(B):
     s: int
     def __init__(self) -> None:

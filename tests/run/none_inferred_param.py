@@ -1,12 +1,12 @@
-# P0：未标注形参先收 None、随后又被单态回填成具体类型时，`p is None`
-# 不能被降级成常量 false（None 与 0 同形；数值槽收不下 None）。
-# 覆盖：显式 None / 关键字 None / 方法形参 / None 默认值 / Optional 标注 /
-# 容器元素 / 递归自调用 / 函数值别名间接调用，以及「先 int 后 None」的
-# 反向顺序（既有退化路径不能回退）。
-# 输出与 CPython 3.14 逐字节一致；-O0..-O3 同结果。
-# 注：动态通道里 None 与 0 同形是既有表示限制（见 cpp-final:src/lower/compare_ops.cpp 0.952
-# 注释与 nanbox 分期），本用例是「is None 常量折叠」回归，特意不把 int 0 送进
-# 动态形参（否则会被判成 None，与本缺陷无关）。
+# P0: when an unannotated parameter first receives None and is later monomorphically back-filled with a concrete type, `p is None`
+# must not lower to constant false (None and 0 share a shape; numeric slots cannot hold None).
+# Covers: explicit None / keyword None / method parameters / None defaults / Optional annotations /
+# container elements / recursive self-calls / indirect calls through function-value aliases, and the reverse
+# order 'int then None' (existing degradation paths must not regress).
+# Output byte-identical with CPython 3.14; same result -O0..-O3.
+# Note: None and 0 sharing a shape in the dynamic channel is a pre-existing representation limit (see the
+# comment in src/lower/compare_ops.cpp and the nanbox staging plan); this case is the 'is None constant folding' regression and deliberately does not
+# pass int 0 into dynamic parameters (it would be judged None, unrelated to this defect).
 
 
 def three_way(p):
@@ -118,11 +118,11 @@ def h2(p):
     return p + 2
 
 
-# None 先、int 后（selfhost12 的触发形态）
+# None first, int after (the selfhost12 trigger shape)
 print(three_way(None))
 print(three_way(7))
 print(three_way(-3))
-# 反向顺序：int 先、None 后（既有 p.inferred 退化路径，不能回退）
+# Reverse order: int first, None after (existing p.inferred degradation path, must not regress)
 print(three_way(5))
 print(three_way(None))
 print(is_not_none(None))
@@ -133,7 +133,7 @@ print(with_default())
 print(with_default(9))
 print(keyword_call(p=None))
 print(keyword_call(6))
-# 只有 None 在前、后续全是 int 的最短触发形态（没有后面的 None 把它救回动态）
+# Shortest trigger: only None first and all subsequent calls int (no later None to rescue it to dynamic)
 print(none_then_int(None))
 print(none_then_int(7))
 print(annotated(None))
@@ -141,24 +141,24 @@ print(annotated(11))
 print(",".join(container([None, 1, 2])))
 print(",".join(inferred_container([None, 3])))
 print(",".join(inferred_container([4, 5])))
-# 容器元素：先由 [1,2] 单态成 list[int]，再传元素类型未知的 [None]
-# （list[unknown]）——元素上的 `is None` 不能被折成常量 false。
+# Container elements: first monomorphized into list[int] by [1,2], then passed [None] of unknown element type
+# (list[unknown]) -- `is None` on the element must not fold to constant false.
 print(first_is_none([1, 2]))
 print(first_is_none([None]))
 print(count_none([1, 2]))
 print(count_none([None]))
-# 反向顺序：未知元素容器先到，函数体保持动态元素类型
+# Reverse order: container of unknown elements arrives first; the function body keeps dynamic element type
 print(first_is_none([None]))
 print(first_is_none([3, 4]))
-# selfhost12 原形：三路 if/elif/else，None 先到、后续只有 int——
-# 基线把 `p is None` 折成常量 false，None 恒走 else。
+# selfhost12 original: three-way if/elif/else, None arrives first and only int afterwards --
+# the baseline folded `p is None` to constant false, so None always took the else.
 print(classify(None))
 print(classify(7))
 print(classify(-3))
-# 递归自调用：先 None 后 int 把形参单态成 int 时同样会把 is None 折成 false
+# Recursive self-call: when a None-then-int call monomorphizes the parameter to int, is None folds to false the same way
 print(rec(None))
 print(rec(5))
-# 函数值合流（sig_aliases）：间接调用实参里的 None 也要镜像到候选签名
+# Function-value merge (sig_aliases): None in indirect-call arguments must also mirror into candidate signatures
 fs = [h1, h2]
 print(fs[0](None))
 print(fs[0](3))

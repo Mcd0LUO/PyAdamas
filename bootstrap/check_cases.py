@@ -93,17 +93,26 @@ def replay(src, compiler, seed, rt, env):
 def main():
     directory = Path(sys.argv[1]).resolve()
     env = dict(build.environment(directory), CANON_IR_TEXT="1", **CONTRACT)
+    plan = []
+    for name, minimum in [("e2e_neg", 26), ("io_neg", 3), ("e2e", 36), ("io", 10), ("asm", 572)]:
+        files = sorted((CASES / (name + "_cases")).glob("*.py"))
+        if len(files) < minimum:
+            raise SystemExit(f"missing {name} fixtures, expected at least {minimum}")
+        plan.append((name, files))
     with tempfile.TemporaryDirectory() as td, ThreadPoolExecutor(int(sys.argv[2])) as pool:
         seed = Path(td) / "seed"
         build.unpack_current(seed)
-        def check(src):
+        def check(item):
+            name, src = item
             replay(src, directory / "pyadamas", seed, directory / "rt.o", env)
-        for name, minimum in [("e2e_neg", 26), ("io_neg", 3), ("e2e", 36), ("io", 10), ("asm", 572)]:
-            files = sorted((CASES / (name + "_cases")).glob("*.py"))
-            if len(files) < minimum:
-                raise SystemExit(f"missing {name} fixtures, expected at least {minimum}")
-            list(pool.map(check, files))
-            print(f"{name}: {len(files)} verified", flush=True)
+            return name
+        # One queue for every group. Per-group pool.map barriers drained the
+        # workers between groups while the remaining fixtures still waited.
+        counts = {}
+        for name in pool.map(check, [(name, src) for name, files in plan for src in files]):
+            counts[name] = counts.get(name, 0) + 1
+        for name, files in plan:
+            print(f"{name}: {counts.get(name, 0)} verified", flush=True)
 
 
 if __name__ == "__main__":

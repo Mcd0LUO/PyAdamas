@@ -1,5 +1,5 @@
-# 旧全局生成器归零会重入 finally，覆写刚发布的新值。
-# 同块下一次读取必须重新装载全局，不能把被替换且已释放的值转发给 next。
+# Zeroing an old global generator re-enters finally and overwrites the newly published value.
+# The next read in the same block must reload the global, never forward the replaced and freed value to next.
 def stream(n: int):
     try:
         yield n

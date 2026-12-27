@@ -1,6 +1,6 @@
-# 空容器字面量类型洞填充（0.326）：字段初始化/重赋值、dict 下标存空容器、
-# append({})、return {}、f({}) 都按目标类型建表——动态 str 键内容哈希，
-# 成员查询/下标读回正确（修复前 unknown 种类建表，指针哈希查不回）。
+# Empty container literal type-hole filling (0.326): field init/reassignment, dict subscript storing an empty container,
+# append({}), return {}, f({}) all build the table by the target type -- dynamic str keys hash by content,
+# membership and subscript read back correctly (before the fix, unknown-kind tables hashed pointers and could not find them).
 class Store:
     sections: dict[str, dict[str, str]]
     counts: dict[str, int]
@@ -65,7 +65,7 @@ ml = makelist()
 ml[0]["z"] = "q"
 print(ml[0]["z"])
 
-# 局部重赋值与嵌套
+# Local reassignment and nesting
 loc: dict[str, list[str]] = {}
 kk = "a" + "b"
 loc[kk] = ["v"]
@@ -73,19 +73,19 @@ loc = {}
 loc[kk] = ["w"]
 print(kk in loc, loc[kk][0])
 
-# int 键
+# int keys
 di: dict[int, str] = {}
 base = 10
 di[base + 1] = "eleven"
 print(11 in di, di[11])
 
-# set 空字面量按标注
+# set empty literal per annotation
 st: set[str] = set()
 st.add("d" + "yn")
 st.add("dyn")
 print(len(st))
 
-# 异构列表不得被单态化：[1, "x"] 传给未标注形参后仍按混合种类建表
+# Heterogeneous lists must not be monomorphized: [1, "x"] passed to an unannotated parameter still builds as mixed kind
 def seth(l, i, v: str):
     l[i] = v
 

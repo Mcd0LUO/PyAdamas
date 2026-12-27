@@ -1,27 +1,27 @@
-# 跨帧 EH 路径：被调方走 setjmp 的 try/with 必须由它自己接住，
-# 不能被调用方的零开销 try「抢」走。
+# Cross-frame EH paths: a callee's setjmp try/with must be caught by the callee itself and not
+# stolen by the caller's zero-cost try.
 #
-# 缺陷（0.951 修）：`exc_longjmp` 原判据是进程级 `pa_eh_depth > 0`，
-# 而 pa_eh_depth 会**跨函数动态继承**（只有 rt_gen/rt_async/rt_agen/
-# rt_vthread 四处 C 帧显式存-清-恢复，生成代码的被调函数从不屏蔽）。
-# 于是：
+# Defect: `exc_longjmp` used the process-level predicate `pa_eh_depth > 0`,
+# and pa_eh_depth is **dynamically inherited across functions** (only rt_gen/rt_async/rt_agen/
+# rt_vthread explicitly save-clear-restore C frames; generated callees never mask it). So:
+# So:
 #
 #     def callee():
 #         try:
-#             with g: raise ValueError('boom')   # 本帧 try 含 with -> setjmp
-#         except ValueError: return 11           # ← 被跳过
+#             with g: raise ValueError('boom')   # this frame's try contains a with -> setjmp
+#         except ValueError: return 11           # <- skipped
 #     def caller():
-#         try: return callee()                   # 零开销 -> pa_eh_depth > 0
-#         except ValueError: return 99           # ← 错误地接住了
+#         try: return callee()                   # zero-cost -> pa_eh_depth > 0
+#         except ValueError: return 99           # <- caught wrongly
 #
-# 后果：`return 99` 而不是 11、with 的 __exit__ 不执行（静默资源泄漏）、
-# handler 记录留在链上（后续 longjmp 进已返回的帧 → panic）。
+# Effect: `return 99` instead of 11, the with's __exit__ does not run (silent resource leak),
+# and the handler record stays on the chain (a later longjmp jumps into a returned frame -> panic).
 #
-# 修法（纯运行时，不改 codegen）：handler 记录压入时的 pa_eh_depth，
-# 抛出时比较「最深 handler 的压入深度」与「当前深度」——相等说明是本层
-# 自己贡献的（该 longjmp），不等说明是外层继承的（该 _Unwind）。
+# Fix (runtime only, no codegen change): record pa_eh_depth when a handler is pushed and compare
+# 'the deepest handler's push depth' with 'the current depth' on throw -- equal means this frame
+# contributed it (use longjmp), unequal means it was inherited from an outer frame (use _Unwind).
 #
-# 对拍：python3 tests/run/eh_cross_frame_paths.py 逐字节一致。
+# Comparison: python3 tests/run/eh_cross_frame_paths.py matches byte-for-byte.
 
 
 class Probe:
@@ -57,7 +57,7 @@ def caller() -> int:
 
 
 def two_with() -> int:
-    # 两层嵌套 with：两个 __exit__ 都必须跑。
+    # Two nested with blocks: both __exit__ must run.
     try:
         with probe:
             with probe:
@@ -68,14 +68,14 @@ def two_with() -> int:
 
 
 def main() -> None:
-    # 先取结果再 print：print 的实参求值顺序与 CPython 不同（已知差异，
-    # 见 docs/reference/compatibility.md），不要让 side-effect 藏在实参里。
+    # Take the result then print: print's argument evaluation order differs from CPython (known difference,
+    # see docs/reference/compatibility.md); do not hide side effects in arguments.
     r1 = caller()
     print('caller ->', r1)
     r2 = two_with()
     print('two_with ->', r2)
 
-    # 纯零开销路径不受影响：没有 with 的 try 仍然正常。
+    # Pure zero-cost paths are unaffected: a try without with still works normally.
     def plain() -> int:
         try:
             raise ValueError('x')

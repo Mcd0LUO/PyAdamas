@@ -1,5 +1,5 @@
-# C 可变参数：printf(fmt, ...) 的整数/浮点/字符串实参分别走整数寄存器、
-# xmm 与 data 指针，调用前 %al 记录使用的向量寄存器数。
+# C varargs: printf(fmt, ...) integer/float/string arguments use integer registers,
+# xmm and the data pointer respectively; %al records the number of vector registers used before the call.
 cimport clib as c
 
 n = c.printf("x=%d y=%.2f s=%s\n", 3, 1.5, "ok")

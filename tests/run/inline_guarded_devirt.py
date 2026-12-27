@@ -1,6 +1,6 @@
-# 守卫式 devirt 语义钉子（PYADAMAS_INLINE_OPT）：单态/双态调用点、继承共享
-# 方法、带实参的非叶子小方法（守卫直调）、异常穿过 devirt 调用点（EH 快路径
-# 覆盖）、后定义子类流入基类静态类型调用点（守卫必须回退原 vcall）。
+# Guarded devirtualization semantics pinning (PYADAMAS_INLINE_OPT): monomorphic/bimorphic call sites, inherited shared
+# methods, non-leaf small methods with arguments (guarded direct call), exceptions crossing devirt call sites (EH fast path
+# coverage), subclasses defined later flowing into base-statically-typed call sites (guards must fall back to the original vcall).
 class Base:
     def __init__(self, x: int) -> None:
         self.x = x

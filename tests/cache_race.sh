@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 并发模块缓存回归：两个进程同时 --rebuild 编译 hashlib/hmac，
-# 缓存写入必须是原子的，不能读到截断的 mod.s/mod.o/manifest。
+# Concurrent module-cache regression: two processes --rebuild compile hashlib/hmac at once;
+# cache writes must be atomic, never reading a truncated mod.s/mod.o/manifest.
 set -u
 BUILD=${1:?build dir}
 PY=${2:?pyadamas binary}

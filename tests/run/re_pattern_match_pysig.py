@@ -1,6 +1,6 @@
 # pyadamas: lang-gaps
-# re.Pattern / re.Match 声明式方法表对拍（CPython 3.14 同形脚本）
-# 已知差异：Match.groups() PA 返回 list、CPython 返回 tuple（本轮未改），用 list() 对齐。
+# re.Pattern / re.Match declarative method table comparison (same-shape CPython 3.14 script)
+# Known difference: Match.groups() returns a list in PA and a tuple in CPython (unchanged this round), aligned with list().
 import re
 
 p = re.compile(r"a(b+)")

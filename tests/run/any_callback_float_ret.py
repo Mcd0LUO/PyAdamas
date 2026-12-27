@@ -1,5 +1,5 @@
-# C1 回归：unknown 被调者返回 float / int 时，赋给 float 目标（列表元素 / 名字槽）
-# 走「直接 double 位模式返回」快路径，int 返回值要按 coerce 语义转成 float。
+# C1 regression: unknown callee returning float / int assigned to a float target (list element / name slot)
+# takes the 'direct double bit-pattern return' fast path; int results must coerce to float.
 def apply_list(f: Any, xs: list[float]) -> None:
     for i in range(len(xs)):
         xs[i] = f(i)

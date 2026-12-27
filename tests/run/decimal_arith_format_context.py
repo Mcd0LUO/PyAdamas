@@ -2,7 +2,6 @@
 # Consolidated from 9 files: 403_decimal_arithmetic.py, 404_decimal_rounding.py, 405_decimal_errors.py, 412_decimal_ctor.py, 413_decimal_format_basic.py, 414_decimal_format_group.py, 415_decimal_errors.py, 416_decimal_fstring.py, 417_decimal_context.py
 # Each section is wrapped in its own function to avoid name clashes across sections.
 
-# -- from 403_decimal_arithmetic.py --
 def _case_1() -> None:
     """stdlib/decimal.py: fixed-point triple representation, exact integer core arithmetic, string forms."""
     from decimal import Decimal, getcontext
@@ -54,7 +53,6 @@ def _case_1() -> None:
     print(bool(Decimal("0.00")), bool(Decimal("-0.1")))
     print(Decimal("0E+3"), Decimal("-0.00"), Decimal("1.5E+2"), Decimal("1.20E+2"))
 
-# -- from 404_decimal_rounding.py --
 def _case_2() -> None:
     """stdlib/decimal.py: default prec=28, ROUND_HALF_EVEN/ROUND_HALF_UP rounding boundaries."""
     from decimal import Decimal, getcontext, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_DOWN, ROUND_UP
@@ -105,7 +103,6 @@ def _case_2() -> None:
     ctx.rounding = ROUND_HALF_EVEN
     print(Decimal("1") / Decimal("3"))
 
-# -- from 405_decimal_errors.py --
 def _case_3() -> None:
     """stdlib/decimal.py + fractions.py: division by zero, invalid input, quantize overflow."""
     from decimal import Decimal, getcontext
@@ -153,7 +150,6 @@ def _case_3() -> None:
         print("fraction zero big")
     print(Fraction(12193263113702179522496570642237463801111263526900, 4))
 
-# -- from 412_decimal_ctor.py --
 def _case_4() -> None:
     """stdlib/decimal.py: five constructor sources (str/int/big/float/Decimal) + two-argument form.
 
@@ -211,7 +207,6 @@ def _case_4() -> None:
     f2: float = 0.1 + 0.2
     print(Decimal(f2) == Decimal(str(f2)), str(Decimal(f2)))
 
-# -- from 413_decimal_format_basic.py --
 def _case_5() -> None:
     """stdlib/decimal.py: basic __format__ spectrum (empty spec/e/E/f/F/g/G/%/precision/sign/width/align/zero-pad).
 
@@ -291,7 +286,6 @@ def _case_5() -> None:
     print(format(Decimal("123456789012345678901234567890.5"), ".2f"))
     print(format(Decimal("1E+40"), ".2e"), format(Decimal("1E-40"), ".2e"))
 
-# -- from 414_decimal_format_group.py --
 def _case_6() -> None:
     """stdlib/decimal.py: __format__ grouping separators, fill/align matrix, fractional separators.
 
@@ -335,7 +329,6 @@ def _case_6() -> None:
     print(repr(format(Decimal("-1234.5"), ",.1f")), repr(format(Decimal("-1234.5"), "+,.1f")),
           repr(format(Decimal("-1234.5"), ",.1%")))
 
-# -- from 415_decimal_errors.py --
 def _case_7() -> None:
     """stdlib/decimal.py: invalid constructor input, invalid format specifiers, explicit rejection of NaN/Infinity.
 
@@ -409,7 +402,6 @@ def _case_7() -> None:
     except ValueError:
         print("unknown nan VE")
 
-# -- from 416_decimal_fstring.py --
 def _case_8() -> None:
     """stdlib/decimal.py: Decimal in f-strings (empty spec + pure width/align/fill).
 
@@ -442,7 +434,6 @@ def _case_8() -> None:
     print(repr(format(d, ".0f")), repr(format(d, ",.2f")), repr(format(d, "+.2f")),
           repr(format(d, "020,.2f")))
 
-# -- from 417_decimal_context.py --
 def _case_9() -> None:
     # Decimal context (localcontext / setcontext / getcontext / Context.copy /
     # create_decimal). CPython 3.14 rule: the context argument to construction does not round by prec,

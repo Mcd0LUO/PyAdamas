@@ -1,17 +1,17 @@
 # pyadamas: loop-opt
-# 整数循环仿射 BCE（PYADAMAS_LOOP_OPT）的 IV 副本槽判据回归。
+# Integer loop affine BCE (PYADAMAS_LOOP_OPT) IV copy-slot predicate regression.
 #
-# 旧判据只要求「副本槽的写块支配候选块」，不看同块内的指令位置：
+# The old predicate only required 'the copy slot's write block dominates the candidate block' and ignored instruction order within the block:
 #   for i in range(10):
-#       a[j] = i     # 这里的 j 还是循环外的旧值
+#       a[j] = i     # here j is still the old value from outside the loop
 #       j = i
-# store(j) 与 load(j) 同块但写在后，块级支配恒真 —— 守卫按本轮 IV 证明
-# 在界内，克隆循环却按旧 j 做 unchecked 写（越界写 / SIGSEGV / 负下标写
-# 到堆前面）。现在要求副本槽的写必须支配读到它的那条 load：跨块比支配，
-# 同块必须写在前。
+# store(j) and load(j) are in the same block but the write is later, so block-level dominance is always true -- the guard proves
+# in-bounds per this round's IV, but the cloned loop does an unchecked write with the old j (out-of-bounds write / SIGSEGV / negative index writing
+# before the heap). Now the copy slot's write must dominate the load that reads it: across blocks compare dominance,
+# within a block the write must come first.
 #
-# 每个函数都留一条自递归边：被内联后主函数里的那份不会被版本化，
-# 门控一旦真的出错就抓不到。
+# Every function keeps a self-recursive edge: the copy in the main function is not versioned after inlining,
+# so a real gating bug would not be caught.
 def stale_index(a: list[int], n: int) -> int:
     if n < 0:
         return stale_index(a, n + 1)
@@ -87,8 +87,8 @@ def stale_in_range(a: list[int], n: int) -> int:
 
 
 def run(name: str, fn: object, a: list[int]) -> None:
-    # 先求值再 print：PyAdamas 的 print 是降级期展开的，实参边算边写
-    # （docs/reference/compatibility.md 的文档化差异），这里要让两边的输出可比。
+    # Evaluate first then print: PyAdamas' print expands at lowering time and arguments are computed while printing
+    # (a documented difference in docs/reference/compatibility.md); keep both sides comparable.
     try:
         r: int = fn(a, 1)
         print(name, r)

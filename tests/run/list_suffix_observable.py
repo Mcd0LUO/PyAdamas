@@ -1,5 +1,5 @@
 # pyadamas: list-suffix
-# 原地收缩不能改变其他持有者、循环变量，或把逐项索引当作切片。
+# In-place shrinking must not change other holders, loop variables, or treat item indexing as slicing.
 def boxed(lo: int) -> int:
     src = [10, 20, 30]
     keep: list[list[int]] = []
@@ -44,7 +44,7 @@ def copy(lo: int, hi: int) -> int:
         src = rest
     return len(src) * 100 + sum(src)
 
-# 上次收缩前取的长度不能证明下一轮不越界。
+# The length taken before the last shrink cannot prove the next round is in bounds.
 def stale() -> int:
     src = [10, 20, 30]
     n = len(src)

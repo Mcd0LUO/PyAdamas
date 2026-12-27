@@ -1,10 +1,10 @@
-# alloc_churn_objects.py —— 分配/释放路径 churn（分配器调试开关的常规回归）
+# alloc_churn_objects.py -- allocation/free path churn (regular regression for allocator debug switches)
 #
-# 覆盖 runtime 分配器的各类对象与释放路径：短/长 str（SSO 与堆串）、
-# list（内联/增长）、dict、tuple、类实例、闭包、异常、生成器、big 字面量
-# 与 JSON 盒。默认运行时是普通 malloc/free；PYADAMAS_CANARY=1 /
-# PYADAMAS_GUARD=1 时走同一份源码的调试版运行时（尾部 canary / guard
-# page），本用例用来确认那条路径没有误报、且对象内容都正确。
+# Covers all runtime allocator object kinds and free paths: short/long str (SSO and heap strings),
+# list (inline/growing), dict, tuple, class instances, closures, exceptions, generators, big literals
+# and JSON boxes. The default runtime uses plain malloc/free; PYADAMAS_CANARY=1 /
+# PYADAMAS_GUARD=1 runs the debug runtime from the same sources (tail canary / guard
+# page); this case confirms that path has no false reports and object contents are correct.
 import json
 
 
@@ -29,10 +29,10 @@ def gen_sums(n: int):
 
 total = 0
 for i in range(120):
-    short = "s" * (i % 7)          # SSO 短串
-    long_s = "L" * (i % 40 + 8)    # 堆串（>7 字节）
+    short = "s" * (i % 7)          # SSO short string
+    long_s = "L" * (i % 40 + 8)    # Heap string (>7 bytes)
     xs = [i, i + 1, short]
-    xs.append(long_s)              # 触发容量增长
+    xs.append(long_s)              # Trigger capacity growth
     d = {"n": i, "xs": xs, "s": long_s}
     t = (i, short, long_s)
     p = Point(i, i * 2)

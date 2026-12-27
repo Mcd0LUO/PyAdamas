@@ -1,4 +1,4 @@
-# statistics._rank O(n log n) 优化回归：并列秩的 Spearman 相关逐位对拍 CPython。
+# statistics._rank O(n log n) optimization regression: tied ranks' Spearman correlation compared bit-for-bit with CPython.
 import statistics
 xs: list[float] = [1.0, 2.0, 2.0, 3.0, 5.0, 8.0, 8.0, 9.0, 4.0, 7.0]
 ys: list[float] = [2.0, 1.0, 4.0, 3.0, 9.0, 7.0, 7.0, 1.0, 5.0, 6.0]

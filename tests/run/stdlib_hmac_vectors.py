@@ -1,4 +1,4 @@
-# hmac 子集：HMAC-MD5 / SHA-1 / SHA-256，与 CPython 结果一致。
+# hmac subset: HMAC-MD5 / SHA-1 / SHA-256, matching CPython results.
 import hmac
 
 m = hmac.new(b"key", b"The quick brown fox jumps over the lazy dog", "sha256")
@@ -7,7 +7,7 @@ print(m.hexdigest())
 print(hmac.new(b"key", digestmod="sha1").hexdigest())
 print(hmac.new(b"key", b"", "md5").hexdigest())
 
-# 超过 64 字节的 key 先做一次 hash
+# Keys longer than 64 bytes are hashed once first
 ks: list[int] = []
 i = 0
 while i < 100:
@@ -15,7 +15,7 @@ while i < 100:
     i += 1
 print(hmac.new(bytes(ks), b"msg", "sha256").hexdigest())
 
-# 增量 update
+# Incremental updates
 h = hmac.new(b"key", digestmod="sha256")
 h.update(b"The quick brown fox ")
 h.update(b"jumps over the lazy dog")

@@ -1,4 +1,4 @@
-# 0.537：`del` 的保守版语义回归。
+# 0.537: conservative `del` semantics regression.
 xs: list[int] = [1, 2, 3]
 del xs[1]
 print(xs)
@@ -11,13 +11,13 @@ y: int = 5
 del y
 print('after del ok')
 
-# 重新赋值即复活
+# Reassignment revives the name
 z: int = 7
 del z
 z = 9
 print(z)
 
-# 分支里的 del：不报错（保守版不跟踪）
+# del inside a branch: no error (the conservative version does not track it)
 w: int = 1
 if w > 0:
     del w

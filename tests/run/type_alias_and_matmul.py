@@ -1,4 +1,4 @@
-# 值位置泛型别名文本化 + 用户类 @（__matmul__）分发。
+# Value-position generic alias textification + user-class @ (__matmul__) dispatch.
 class A:
     def __matmul__(self, other) -> int:
         return 7

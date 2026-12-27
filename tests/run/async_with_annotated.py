@@ -1,5 +1,5 @@
-# B3b（0.533）：标注成 asyncio 原语时 async with / acquire / release 也要能用。
-# 过去标注会把类型退化成 unknown，async with 在降级阶段被拒（不标注反而能过）。
+# B3b (0.533): when annotated as an asyncio primitive, async with / acquire / release must also work.
+# Previously the annotation degraded the type to unknown and async with was rejected at lowering (unannotated worked).
 import asyncio
 
 

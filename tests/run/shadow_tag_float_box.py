@@ -1,21 +1,21 @@
-# 248_p3_shadow_tag —— 0.327 P3 第一阶段：shadow tag 跟值走 + float 盒原位复用
+# 248_p3_shadow_tag -- 0.327 P3 first stage: shadow tags follow values + float box in-place reuse
 #
-# 门控模块（含 unknown 动态算术）里，unknown 标量槽/全局/vreg 带平行 tag：
-# RC 免探针、动态算子按 tag 分派、累加器 float 盒原位复用（rc==1 校验）。
-# tag 丢失（容器无位图/字段/形参/生成器）一律回退探针，正确性不依赖 tag。
-# 覆盖：
-#   1) 累加器复用命中：acc = acc + x 循环（int/float 混合），值正确；
-#   2) 复用安全边界：旧值别名（y = acc; acc = acc+1; print(y) 必须是旧值）、
-#      共享盒（列表元素 rc>=2 不复用，元素不被改写）、acc = acc + acc；
-#   3) 常量缓存盒（rc>=2）不被复用改写；
-#   4) 异构 list 遍历 + isinstance + 累加（u1 形态，位图保活）；
-#   5) tag 回退：dict 值（val_own=2 探针）、object 形参/返回、类字段、
-#      生成器 yield unknown（resume 无 tag）；
-#   6) 一元负复用、// % / 混合算术、比较、str 拼接；
-#   7) 下标写入 unknown 值（kind2 位图精确维护）+ 负索引/越界冷路径。
-# 全部先对拍 CPython 再钉 expect；O0/O1/O2 输出一致。
+# In gated modules (with unknown dynamic arithmetic), unknown scalar slots/globals/vregs carry parallel tags:
+# probe-free RC, dynamic operators dispatch by tag, accumulator float boxes reuse in place (rc==1 check).
+# Once the tag is lost (containers without bitmaps / fields / parameters / generators) it always falls back to probes; correctness does not depend on tags.
+# Covers:
+#   1) Accumulator reuse hit: acc = acc + x loops (int/float mixed), values correct;
+#   2) Reuse safety boundaries: aliasing an old value (y = acc; acc = acc+1; print(y) must be the old value),
+#      shared boxes (list elements with rc>=2 are not reused, elements not rewritten), acc = acc + acc;
+#   3) Constant cached boxes (rc>=2) are not rewritten by reuse;
+#   4) Heterogeneous list traversal + isinstance + accumulation (u1 shape, bitmap kept alive);
+#   5) Tag fallback: dict values (val_own=2 probe), object parameters/returns, class fields,
+#      generator yield unknown (resume has no tag);
+#   6) Unary negation reuse, // % / mixed arithmetic, comparison, str concatenation;
+#   7) Subscript writes of unknown values (kind2 bitmap maintained precisely) + negative-index/out-of-range cold paths.
+# All compared with CPython first then expect pinned; O0/O1/O2 output identical.
 
-# ── 1) 累加器复用命中 ─────────────────────────────────────────────
+# -- 1) Accumulator reuse hit --
 xs: list[object] = [1, 2.5, 3, 4.5, 7]
 acc: object = 0
 i: int = 0
@@ -26,33 +26,33 @@ while i < 20:
     i = i + 1
 print(acc)
 
-# ── 2) 复用安全边界 ───────────────────────────────────────────────
-# 旧值别名：y 与 acc 共享同一盒（rc>=2）→ 不复用，y 保持旧值。
+# -- 2) Reuse safety boundaries --
+# Old-value alias: y and acc share one box (rc>=2) -> not reused, y keeps the old value.
 y: object = acc
 acc = acc + 1
 print(y)
 print(acc)
-# 列表元素盒 rc>=2：a 借用自列表，a+1 不得改写列表元素。
+# List element box rc>=2: a is borrowed from the list and a+1 must not rewrite the list element.
 a: object = xs[1]
 b: object = a + 10
 print(a)
 print(xs[1])
 print(b)
-# acc = acc + acc：同一 vreg 双使用 → 不复用，值正确。
+# acc = acc + acc: same vreg used twice -> not reused, value correct.
 acc2: object = 1.5
 acc2 = acc2 + acc2
 print(acc2)
 acc2 = acc2 + acc2
 print(acc2)
 
-# ── 3) 常量缓存盒不被改写 ─────────────────────────────────────────
+# -- 3) Constant cached boxes not rewritten --
 c1: object = 1.25
 c2: object = 1.25
 c1 = c1 + 1
 print(c1)
 print(c2)
 
-# ── 4) 异构 list 遍历 + isinstance + 累加（u1 形态）────────────────
+# -- 4) Heterogeneous list traversal + isinstance + accumulation (u1 shape) --
 ys: list[object] = []
 k: int = 0
 while k < 30:
@@ -69,8 +69,8 @@ print(total)
 print(nf)
 print(len(ys))
 
-# ── 5) tag 回退路径 ───────────────────────────────────────────────
-# dict 值：val_own=2，取出无 tag → 探针回退。
+# -- 5) Tag fallback paths --
+# dict values: val_own=2, no tag on read -> probe fallback.
 d: dict[str, object] = {"f": 2.5, "i": 4, "s": "x"}
 t: object = 0
 for key in d:
@@ -80,10 +80,10 @@ print(d["f"] * 2)
 print(d["i"] // 3)
 print(d["i"] % 3)
 
-# object 形参/返回：调用边界 tag 不过（第一阶段），探针回退。
-# 结果先落 object 槽再打印（247 同款）：直接 print(call) 形态命中
-# 0.325 基线已存在的 unknown 调用结果所有权洞（基线/本分支均泄漏
-# 144B/2obj，IR 逐字相同），不在本阶段范围。
+# object parameters/returns: tags do not cross the call boundary (first stage), probe fallback.
+# Store the result in an object slot then print (same as 247): the direct print(call) shape hits
+# the pre-existing 0.325 baseline unknown call-result ownership hole (leaks 144B/2obj in both baseline and this branch,
+# IR identical); out of scope for this stage.
 def bump(x: object, n: int) -> object:
     r: object = x
     j: int = 0
@@ -96,7 +96,7 @@ print(v1)
 v2: object = bump(1.5, 4)
 print(v2)
 
-# 类字段：unknown 字段装载无 tag → 探针回退。
+# Class fields: unknown field load has no tag -> probe fallback.
 class Box:
     v: object
     def __init__(self, v: object):
@@ -106,10 +106,10 @@ print(bx.v + 1)
 bx.v = bx.v + 0.5
 print(bx.v)
 
-# 生成器 yield unknown：resume 无 tag，探针回退。
-# 注意：多态 yield（float+int+str 混合）是 0.325 基线已存在的边界
-# （yield 类型统一后异类值不 coerce，基线/本分支输出逐字相同），
-# 不在本测试范围；这里用同构 float yield 覆盖回退路径。
+# Generator yield unknown: resume has no tag, probe fallback.
+# Note: polymorphic yield (float+int+str mixed) is a pre-existing 0.325 baseline boundary
+# (after yield type unification, heterogeneous values are not coerced; baseline and this branch output is identical),
+# out of this test's scope; a homogeneous float yield covers the fallback path here.
 def gen():
     yield 1.5
     yield 2.5
@@ -117,7 +117,7 @@ g = gen()
 print(next(g))
 print(next(g))
 
-# ── 6) 一元负 / 混合算术 / 比较 / str 拼接 ─────────────────────────
+# -- 6) Unary negation / mixed arithmetic / comparison / str concatenation --
 neg: object = 2.5
 neg = -neg
 print(neg)
@@ -136,7 +136,7 @@ print(s1 + s2)
 print(int(xs[1]))
 print(float(xs[0]))
 
-# ── 7) 下标写入 unknown + 冷路径 ──────────────────────────────────
+# -- 7) Subscript write unknown + cold paths --
 zs: list[object] = [1, 2, 3]
 w: object = 9.5
 zs[1] = w

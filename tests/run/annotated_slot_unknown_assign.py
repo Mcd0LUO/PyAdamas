@@ -1,4 +1,4 @@
-# 显式标注槽接收 unknown 并 coerce 后仍按声明类型传参，不降级成 unknown 槽。
+# An explicitly annotated slot receiving unknown and coercing still passes arguments as the declared type, no unknown downgrade.
 def f(v: float) -> float:
     return v + 1.0
 

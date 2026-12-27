@@ -1,6 +1,6 @@
-# 418: f-string 对类实例只格式化一次（0.360）。
-# 之前走完 __format__ 后又把结果当字符串套一遍 FmtStr：带精度/分组/符号的
-# 说明符会直接报错，纯宽度的说明符会重复补白。
+# 418: f-strings format a class instance only once (0.360).
+# Previously after __format__ the result went through FmtStr again: specifiers with precision/grouping/sign
+# errored, and width-only specifiers padded twice.
 from decimal import Decimal
 
 

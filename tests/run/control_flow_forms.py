@@ -1,4 +1,4 @@
-# 控制流
+# Control flow
 total = 0
 for i in range(10):
     if i % 2 == 0:
@@ -30,6 +30,15 @@ for i, ch in enumerate("abc"):
 for k, v in {"a": 1, "b": 2}.items():
     print(k, v)
 
-# 单行 suite
+# Single-line suite
 if total: print(total)
 while i > 0: i -= 1
+
+# --- expect ---
+# loop finished
+# 0 a
+# 1 b
+# 2 c
+# a 1
+# b 2
+# 25

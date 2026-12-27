@@ -1,5 +1,5 @@
-# 0.878（M3）：动态方法调用支持 float 形参/返回（动态入口包装器）。
-# 包装器按真实 ABI 解盒/装箱：boxed float、int→float 自动转换、float 返回装箱。
+# 0.878 (M3): dynamic method calls support float parameters/returns (dynamic entry wrapper).
+# The wrapper unboxes/boxes by real ABI: boxed float, automatic int->float conversion, boxed float return.
 class F:
     def scale(self, a: float) -> float:
         return a * 2.0
@@ -28,11 +28,11 @@ def call_mix(x: Any, a: float, b: float) -> float:
 
 
 print(call_scale(F(), 2.5))
-print(call_scale_int(F(), 2))      # int → float 自动转换
+print(call_scale_int(F(), 2))      # Automatic int -> float conversion
 print(call_add(F(), 1, 2.5))
 print(call_mix(F(), 1.25, 2.75))
 
-# 参数过多（统一约定只有 6 个整型寄存器）→ 运行期 TypeError。
+# Too many arguments (unified contract has only 6 integer registers) -> runtime TypeError.
 class Big:
     def f(self, a: int, b: int, c: int, d: int, e: int, g: int) -> int:
         return a

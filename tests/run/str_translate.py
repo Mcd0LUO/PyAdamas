@@ -1,4 +1,4 @@
-# str.translate(table)（0.952）：按码点查表替换/删除；table 值可为 str/None/int。
+# str.translate(table) : replace/delete by codepoint table lookup; table values may be str/None/int.
 print("abc".translate({97: "x", 98: None}))
 print("abc".translate({}))
 print("abc".translate({97: 122}))

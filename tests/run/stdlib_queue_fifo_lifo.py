@@ -1,4 +1,4 @@
-# queue 子集：FIFO/LIFO/优先级/SimpleQueue 与 Empty/Full
+# queue subset: FIFO/LIFO/priority/SimpleQueue and Empty/Full
 import queue
 
 q = queue.Queue()

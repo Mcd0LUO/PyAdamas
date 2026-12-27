@@ -1,4 +1,4 @@
-# 循环收集器：对象环、闭包垃圾、unknown 容器，以及跨 GC 的存活图
+# Cycle collector: object cycles, closure garbage, unknown containers, and live graphs across GC
 shared: str = "same"
 
 class Node:
@@ -37,7 +37,7 @@ for s in l:
     total = total + len(s)
 print(total)
 
-# 字典自环：值类型是 unknown，正常 RC 不解引用，靠 GC 清扫
+# Self-referential dict: value type is unknown, normal RC cannot dereference it, GC sweeps it
 j: int = 0
 while j < 20000:
     dd = {}

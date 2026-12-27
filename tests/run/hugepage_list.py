@@ -1,13 +1,13 @@
-# 大块列表 data 缓冲的透明大页提示（PYADAMAS_HUGEPAGE，runtime/rt_list.c）回归。
+# Transparent huge page hint for large list data buffers (PYADAMAS_HUGEPAGE, runtime/rt_list.c) regression.
 #
-# 覆盖：
-#   * ≥2 MiB（262144 元素 × 8 B）列表的 append 填充：走 list_buf_grow 的大块
-#     malloc 路径，madvise(MADV_HUGEPAGE) 在首次触碰前提示内核；跨步写 + 顺序
-#     扫与埃氏筛同形；
-#   * 2 MiB 边界两侧（2 MiB−1 元素 vs 2 MiB+ 元素）语义一致；
-#   * 大列表的 realloc 增长路径（填充后再追加）与索引读/切片读；
-#   * madvise 只是提示：任何内核/平台/开关（PYADAMAS_HUGEPAGE=0）都静默跳过，
-#     输出必须逐字节一致。
+# Covers:
+#   * append filling of a >=2 MiB list (262144 elements x 8 B): takes the list_buf_grow large malloc path,
+#     madvise(MADV_HUGEPAGE) hints the kernel before the first touch; strided writes + sequential
+#     sweep with the same shape as the sieve of Eratosthenes;
+#   * both sides of the 2 MiB boundary (2 MiB-1 elements vs 2 MiB+ elements) have the same semantics;
+#   * large-list realloc growth (append after filling) and indexed/sliced reads;
+#   * madvise is only a hint: any kernel/platform/switch (PYADAMAS_HUGEPAGE=0) silently skips it,
+#     output must be byte-identical.
 
 
 def fill(n: int, v: int) -> list:

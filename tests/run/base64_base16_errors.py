@@ -1,5 +1,5 @@
-# base64 子集语义钉桩：b16 错误口径（CPython 实跑取期望）。
-# base64 子集语义钉桩：b16/b32 错误路径（CPython 实跑取期望）。
+# base64 subset semantics pinning: b16 error contract (expectations from a real CPython run).
+# base64 subset semantics pinning: b16/b32 error paths (expectations from a real CPython run).
 import base64
 import binascii
 

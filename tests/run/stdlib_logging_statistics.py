@@ -1,4 +1,4 @@
-# 标准库 logging / statistics 子集
+# stdlib logging / statistics subset
 import logging
 import statistics
 

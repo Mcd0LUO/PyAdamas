@@ -1,7 +1,7 @@
-# 449: dict 迭代「改键不改大小」（del + add）也要报错。
-# CPython 3.14 对这种情况抛 RuntimeError("dictionary keys changed during iteration")，
-# 而只比 len 的守卫视而不见。字典加了一个 version 字段：插入新键、删除键、
-# clear 都 +1；守卫先比大小（变了报 size），大小不变再比版本（变了报 keys）。
+# 449: dict iteration with key changes but unchanged size (del + add) must also error.
+# CPython 3.14 raises RuntimeError("dictionary keys changed during iteration") for this,
+# while a guard comparing only len missed it. The dict gained a version field: inserting a new key, deleting a key, and
+# clear all +1; the guard first compares size (size error), then version when size is unchanged (keys error).
 
 
 d: dict[str, int] = {"a": 1, "b": 2}

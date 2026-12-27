@@ -1,4 +1,4 @@
-# functools 收尾：partial 的合成转发闭包与 lru_cache 的缓存包装
+# functools wrap-up: partial's composed forwarding closure and lru_cache's caching wrapper
 import functools
 from functools import partial, lru_cache
 

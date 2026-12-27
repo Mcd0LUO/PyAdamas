@@ -1,6 +1,6 @@
-# 434: complex 作返回/参数/变量标注不能被静默降级成 unknown。
-# 之前 parse_annotation 没有 complex 分支，-> complex 退化成 unknown，
-# 调用方按整数打印指针（94718388971600 这种）。
+# 434: complex used as return/parameter/variable annotation must not silently degrade to unknown.
+# parse_annotation had no complex branch, so `-> complex` degraded to unknown and
+# callers printed the pointer as an integer (like 94718388971600).
 
 
 def pick(flag: bool) -> complex:

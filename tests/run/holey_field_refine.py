@@ -1,7 +1,7 @@
-# 带洞字段（裸 list 注解）在同类「先定义的方法」里迭代、由「后定义的方法」细化
-# 元素类型：count 里的 f() 必须收到 add 里 append(_Fn(...)) 的细化，否则 f 停在
-# unknown，f() 退化成泛化间接调用（call *(%r11)）→ 运行期跳非可执行地址。
-# 回归锚点（EXPORT_INFER 字段读隔离粒度：定义类检查期内保持共享别名）。
+# A holey field (bare list annotation) iterated in an earlier method of the same class and refined
+# in a later method: f() inside count must receive the add() append(_Fn(...)) refinement, otherwise f stays
+# unknown and f() degrades to a generic indirect call (call *(%r11)) -> jumps to a non-executable address.
+# Regression anchor (EXPORT_INFER field-read isolation granularity: shared aliases persist during the class check).
 
 
 class _Fn:

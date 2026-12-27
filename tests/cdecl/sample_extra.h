@@ -1,6 +1,6 @@
 /* Sample "real header shape" for the cdecl end-to-end test:
    #include another header, export macros, object-like macros as modifiers, __attribute__,
-   同名 tag/alias 的不透明句柄、指针 typedef、函数指针 typedef。 */
+   an opaque handle with a same-named tag/alias, pointer typedefs, function pointer typedefs. */
 #ifndef SAMPLE_EXTRA_H
 #define SAMPLE_EXTRA_H
 

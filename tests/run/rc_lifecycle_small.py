@@ -1,4 +1,4 @@
-# 对象生命周期小规模回归（0.442）：容器/环/元素替换/临时对象/实例/闭包/生成器丢弃。
+# Small object lifetime regression (0.442): containers, cycles, element replacement, temporaries, instances, closures, dropped generators.
 a: list = []
 for i in range(500):
     inner: list = []

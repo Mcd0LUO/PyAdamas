@@ -1,5 +1,5 @@
-# 窄化的三类假阳性（0.499 的 T | None 窄化）：walrus 目标、isinstance 分支、
-# 模块级「先定义后初始化」。628 文件语料里 graphlib.py / pyclbr.py 因此被误拒。
+# Three narrowing false-positive classes (0.499's T | None narrowing): walrus targets, isinstance branches,
+# module-level 'define then initialize'. graphlib.py / pyclbr.py in the 628-file corpus were rejected because of these.
 
 
 class Base:
@@ -13,21 +13,21 @@ class Sub(Base):
 
 
 def walrus(d: dict[str, int]) -> int:
-    # walrus 参与 is not None：被赋名的 n 也要窄化。
+    # walrus participates in is not None: the assigned name n must narrow too.
     if (n := d.get("k")) is not None:
         return n + 1
     return 0
 
 
 def early(d: dict[str, int]) -> int:
-    # walrus + 提前返回：if 之后的 m 不是 None。
+    # walrus + early return: m after the if is not None.
     if (m := d.get("k")) is None:
         return -1
     return m + 2
 
 
 def isinst(x: Base | Sub) -> str:
-    # isinstance 真值分支窄化成 Sub，else 分支保留 Base。
+    # isinstance true branch narrows to Sub, else branch keeps Base.
     if isinstance(x, Sub):
         return x.name() + str(x.extra())
     return x.name()

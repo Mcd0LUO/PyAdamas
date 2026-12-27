@@ -1,5 +1,5 @@
-# 协程/异步生成器语义回归（0.437）：async def/await、gather/create_task、异常、
-# async for / __anext__ / aclose、取消与超时的 finally。
+# Coroutine/async generator semantic regression (0.437): async def/await, gather/create_task, exceptions,
+# async for / __anext__ / aclose, cancellation and timeout finally.
 import asyncio
 
 

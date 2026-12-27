@@ -1,12 +1,12 @@
-# （PYADAMAS_UNKNOWN_DIV）：`/` 的一侧是 unknown 时不能一律伪造 float。
+# (PYADAMAS_UNKNOWN_DIV): when one side of `/` is unknown it must not always be typed float.
 #
-# 单文件 `check` 不解析 import：下面前两行里 pathlib.Path 是 unknown，
-# `ROOT / "x"` 旧规则判成 float，下游 `.read_text()` / `.parent` 全部报
-# "'float' object has no method ..."（仓库 tools/*.py 的最大单点误报簇）。
-# 另一侧非数值（str/bytes/容器/Path/类实例）时 `/` 要么是运行期 TypeError、
-# 要么是自定义 __truediv__（Path / str → Path），静态上保持 unknown 交给
-# 动态车道；另一侧是数值时仍是 float（Python int/int 也是 float）。
-# 本用例只做静态检查（check），不参与运行。
+# Single-file `check` does not resolve imports: in the first two lines below pathlib.Path is unknown,
+# `ROOT / "x"` was typed float by the old rule, and downstream `.read_text()` / `.parent` all reported
+# "'float' object has no method ..." (the largest single false-positive cluster across tools/*.py).
+# When the other side is non-numeric (str/bytes/container/Path/class instance) `/` is either a runtime TypeError
+# or a custom __truediv__ (Path / str -> Path), so statically it stays unknown for the dynamic lane;
+# when the other side is numeric it is still float (Python int/int is float too).
+# This case is static check only, not run.
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent

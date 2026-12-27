@@ -1,7 +1,7 @@
-# 近期三可执行反例：Optional[bool] / Optional[float] 的静态空值表示。
-# 当前 ABI 仍以 False(0) / 0.0 作为 None 哨兵（未迁移 16 字节或盒表示），
-# 因此 None 与 False/0.0 在静态域不可区分；动态 unknown 边界仍按既有诊断拒绝。
-# 同时固定 O2 下 Optional[float] 的 `is None` 与 print 不再触发汇编/机器类型错误。
+# Three executable counterexamples from recent work: static None representation for Optional[bool] / Optional[float].
+# The current ABI still uses False(0) / 0.0 as the None sentinel (no 16-byte or boxed representation yet),
+# so None and False/0.0 are indistinguishable in the static domain; the dynamic unknown boundary still rejects with existing diagnostics.
+# Also pins that under O2 Optional[float] `is None` and print no longer trigger asm/machine-type errors.
 from typing import Optional
 
 

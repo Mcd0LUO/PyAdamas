@@ -1,14 +1,14 @@
-# *args 位置裸容器标注的类型洞：调用点实参应当把它填成具体元素类型。
+# Type hole in *args bare container annotation: call-site arguments should fill it with a concrete element type.
 #
-# 背景（旧文档（已移除） §10.6）：`def f(*xs：list)` 的 vararg_ty 是
-# `list[fresh_hole]`，但 call.cpp 的 vararg 分支原来只做 assignable、从不填洞，
-# 于是 *args 形态永远停在 `func(*list[unknown])`。stdlib/heapq.py 的
-# `def merge(*iterables: list)` 正是这个形状。
+# Background (old docs, removed, section 10.6): `def f(*xs: list)` has vararg_ty `list[fresh_hole]`,
+# but the call.cpp vararg branch only did assignable and never filled the hole,
+# so the *args form always stayed `func(*list[unknown])`. stdlib/heapq.py's
+# `def merge(*iterables: list)` has exactly this shape.
 #
-# 修法与普通形参同口径：填洞后若遇到异构实参，按 same_degradable_shell
-# 保结构（list[int] + list[str] -> list[unknown]），外壳不一致才退裸 unknown。
+# Fix follows ordinary parameters: after filling, heterogeneous arguments keep the structure per same_degradable_shell
+# (list[int] + list[str] -> list[unknown]); inconsistent shells fall back to bare unknown.
 #
-# 对拍：python3 tests/run/vararg_hole_filled.py 逐字节一致。
+# Comparison: python3 tests/run/vararg_hole_filled.py matches byte-for-byte.
 
 
 def sum_all(*xs: list) -> int:
@@ -24,7 +24,7 @@ b: list[int] = [4, 5]
 print(sum_all(a, b))
 
 
-# 多类型实参：填洞后退化必须保住容器外壳（list[unknown]），不能报错也不能退成裸 unknown。
+# Multiple types: after filling, degradation must keep the container shell (list[unknown]), neither erroring nor dropping to bare unknown.
 def count_all(*xs: list) -> int:
     return len(xs)
 
@@ -34,7 +34,7 @@ words: list[str] = ['x']
 print(count_all(nums, words))
 
 
-# 标量实参：unknown 是能同时容纳容器与标量的表示。
+# Scalar arguments: unknown can hold both containers and scalars.
 def count_any(*xs) -> int:
     return len(xs)
 

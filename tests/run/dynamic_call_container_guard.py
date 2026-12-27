@@ -46,20 +46,20 @@ class Defaulted:
 def insert_seven(xs: list[int]) -> None:
     xs.insert(0, 7)
 
-# 静态直调与 Callable 路径仍会做 list[int] -> list[float] 转换。
+# Static direct calls and Callable paths still convert list[int] -> list[float].
 print(take_float([1]))
 print(typed(take_float))
-# 同表示 list 经 unknown 函数值/动态方法继续共享。
+# Same-representation lists keep sharing through unknown function values / dynamic methods.
 print(via_list(take_int))
 print(via_str(take_str))
 print(via_method_same(Box()))
 print(Defaulted().count())
-# 未定型空表及其后的混合种类仍可与 list[int] 参数共享。
+# Untyped empty lists and later mixed kinds still share with list[int] parameters.
 empty = []
 insert_seven(empty)
 insert_seven(empty)
 print(empty)
-# 无签名调用不做转换：目标函数入口按静态参数校验运行期表示。
+# Calls without a signature do not convert: the callee's entry checks the runtime representation against static parameters.
 try:
     print(via_list(take_float))
     print("unexpected-fn-float")

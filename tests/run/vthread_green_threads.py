@@ -1,5 +1,4 @@
 # vthread (green thread) suite: go/join, channel send/recv, pingpong, sleep order, join exceptions, GC suspend, churn, many blocked coroutines
-# Merged from 9 files: 220_vthread_go_join.py, 221_vthread_chan_unbuffered.py, 222_vthread_chan_pingpong.py, 223_vthread_sleep_order.py, 224_vthread_join_exc.py, 225_vthread_gc_suspend.py, 226_vthread_churn.py, 227_vthread_chan_types.py, 229_vthread_many_blocked.py
 # Each section is in its own function to avoid same-name variable/class conflicts across sections.
 
 # -- 220_vthread_go_join.py --

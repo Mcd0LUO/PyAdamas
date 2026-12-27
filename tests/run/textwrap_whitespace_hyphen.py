@@ -1,4 +1,4 @@
-# textwrap 优化回归：制表展开 / 空白替换 / 连字符切块的边界对拍（CPython 实跑取期望）。
+# textwrap optimization regression: tab expansion / whitespace replacement / hyphen chunking boundaries compared (expectations from a real CPython run).
 import textwrap
 
 cases: list[str] = ["", "a", "a b", "hello\tworld", "col\tval\tend", "x\ny", "  lead  trail  ", "a\v\f\r b"]
@@ -9,13 +9,13 @@ for s in cases:
     d = textwrap.dedent(s)
     e = textwrap.indent(s, "> ")
     print(len(a), len(b), len(c), len(d), len(e))
-    # 控制字符的 repr 在 pa/CPython 有文档化的码点差异，统一改写后比对内容。
+    # Control-character reprs have a documented codepoint difference between pa/CPython; compare after rewriting.
     print(a.replace("\v", "V").replace("\f", "F").replace("\r", "R"))
     print(b.replace("\v", "V").replace("\f", "F").replace("\r", "R"))
     print(c.replace("\v", "V").replace("\f", "F").replace("\r", "R"))
 for t in [4, 8, 0, -1]:
     print(repr(textwrap.fill("a\tb", 20, tabsize=t)))
-# 连字符切块：goof-ball 与 em-dash 的切分点
+# Hyphen chunking: split points for goof-ball and em-dash
 print(textwrap.wrap("Look, goof-ball -- use the -b option!", 12))
 print(textwrap.wrap("alpha-beta-gamma delta", 8))
 # --- expect ---

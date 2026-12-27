@@ -1,5 +1,5 @@
 # pyadamas: posix-only
-# extern 变量：读取 C 全局 int 与 FILE*，并直接交给 C 函数使用。
+# extern variables: read C global int and FILE*, passing them straight to C functions.
 cimport clib as c
 cimport cstdio as s
 
@@ -11,7 +11,7 @@ if f is None:
 else:
     s.fputs("hello from C stdout\n", f)
 
-# 写入 C 全局变量：写回后立即读到新值。
+# Writing a C global: reading back immediately sees the new value.
 c.optind = 7
 print(c.optind)
 

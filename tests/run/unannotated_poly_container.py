@@ -1,16 +1,16 @@
-# 未标注形参在多态容器调用下的退化：必须保留容器外壳（list[unknown]），
-# 不能退化成裸 unknown —— 否则降级层认不出它是容器，sorted()/for 都编译不过。
+# Degradation of unannotated parameters under polymorphic container calls: must keep the container shell (list[unknown]),
+# never degrade to bare unknown -- otherwise lowering cannot see it is a container and sorted()/for fail to compile.
 #
-# 背景（旧文档（已移除） §9.12）：call.cpp 的多态退化分支原来直接写
-# p.ty = t_unknown()，把一个被 list[int] 和 list[str] 两个调用点推断出来的形参
-# 退成裸 unknown。降级层于是报 "sorted() cannot iterate over 'unknown'"，
-# 本来能编译的程序反而编译不过。修复保留容器外壳、只把元素退成 unknown。
+# Background (old docs, removed, section 9.12): the polymorphic degradation branch in call.cpp used to write
+# p.ty = t_unknown(), turning a parameter inferred from both list[int] and list[str] call sites into bare
+# unknown. Lowering then reported "sorted() cannot iterate over 'unknown'" and a program that compiled before failed.
+# The fix keeps the container shell and degrades only the element to unknown.
 #
-# 但**外壳不一致时必须退回裸 unknown**：unknown 是动态通道，list[unknown] 是
-# 容器 ABI，两者不能互换（tests/run/vt_isolate_runtime_guard.py 的
-# spawn_it(values) + spawn_it(7) 在没有这条判据时直接段错误）。
+# But **inconsistent shells must fall back to bare unknown**: unknown is the dynamic channel and list[unknown] is a
+# container ABI; the two are not interchangeable (tests/run/vt_isolate_runtime_guard.py's spawn_it(values) + spawn_it(7)
+# segfaults without this predicate).
 #
-# 对拍：python3 tests/run/unannotated_poly_container.py 逐字节一致。
+# Comparison: python3 tests/run/unannotated_poly_container.py matches byte-for-byte.
 
 
 def sort_any(items) -> list:
@@ -36,7 +36,7 @@ print(total_of(a))
 print(total_of(b))
 
 
-# 外壳不一致（list 后接标量）必须仍然可编译、可运行 —— 退回裸 unknown。
+# Inconsistent shells (list then scalar) must still compile and run -- fall back to bare unknown.
 def describe(v) -> str:
     if isinstance(v, list):
         return "list"

@@ -1,12 +1,12 @@
-# RC 临时栈根：构造中的对象必须在 __init__ 期间由临时栈保活（确定性版）。
+# RC temporary stack roots: an object under construction must stay alive on the temp stack during __init__ (deterministic version).
 #
-# 0.726 回归：cpp-final:src/opt/rc.cpp 的「形态 1b」曾把 `temp(obj)` 与 `temp_take(obj)` 之间只要
-# 「不碰临时栈」的指令都当成可删除，于是
+# 0.726 regression: 'form 1b' in src/opt/rc.cpp once treated any instruction between `temp(obj)` and `temp_take(obj)`
+# that did not touch the temp stack as deletable, so
 #   %obj = obj.new; temp(%obj); call.direct __init__(%obj); take(%obj)
-# 的 temp 被删掉。下面让 __init__ 里制造 60000 个小 list（约 10MB tracked 分配），
-# 保证 major GC 一定在 __init__ 内部触发：修复前构造期对象不在任何根上，会被回收，
-# 返回后 dec 就是 UAF（rc=139）；修复后 temp 保留，GC 看到根，输出稳定。
-# 不依赖网络/GC 阈值抖动（旧版靠 2.4–3.2 万次请求凑出 major GC）。
+# the temp was deleted. Below, __init__ creates 60000 small lists (~10MB tracked allocations)
+# so a major GC is guaranteed inside __init__: before the fix, the constructing object was not on any root and got collected,
+# dec after return was a UAF (rc=139); after the fix temp is kept, GC sees the root, and output is stable.
+# Not dependent on network/GC threshold jitter (the old version needed 24k-32k requests to trigger major GC).
 
 CRLF: str = chr(13) + chr(10)
 

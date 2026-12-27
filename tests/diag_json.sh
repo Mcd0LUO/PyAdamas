@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# P1-3：诊断 JSON（--json-diagnostics）自检。
+# P1-3: diagnostic JSON (--json-diagnostics) self-test.
 #
-# 断言：
-#   1) 默认模式 check 的 stderr 与基线 golden 逐字节相同（默认格式不能变）；
-#   2) --json-diagnostics 下 stderr 每一行都可 json.loads，字段顺序固定为
+# Assertions:
+#   1) default-mode check stderr is byte-identical to the golden baseline (default format must not change);
+#   2) under --json-diagnostics every stderr line parses with json.loads and has fixed field order;
 #      file,line,col,severity,code,message；
-#   3) 两种模式报告的是同一批诊断（file/line/col/message 一致），默认模式
-#      额外多出的只有源码片段行与计数摘要（JSON 模式不输出）；
-#   4) 词法/语法异常路径的 code 已填（E1001/E1002）；
-#   5) 主要错误族的 code 已填（P1-C3）：未定义名字 E2001、类型不匹配 E2002、
-#      降级不支持 E3001；默认模式输出不带 code（逐字节不变）。
-#   6) P2-5：无源位置诊断（CLI/参数 E4003、清单 E4004、IO E4005）在 JSON 模式
-#      带 code 且 file=""/line=col=0；默认模式文本逐字节不变、不带 code。
-# 用法：bash tests/diag_json.sh [pyadamas 路径]
+#   3) both modes report the same diagnostics (file/line/col/message agree); default mode only adds
+#      source snippet lines and the count summary (not emitted in JSON mode);
+#   4) lexical/syntax error paths carry codes (E1001/E1002);
+#   5) major error families carry codes (P1-C3): undefined name E2001, type mismatch E2002,
+#      lowering unsupported E3001; default mode output has no code (byte-for-byte unchanged).
+#   6) P2-5: diagnostics without a source location (CLI/arg E4003, manifest E4004, IO E4005) carry
+#      a code and file=""/line=col=0 in JSON mode; default-mode text is byte-identical and has no code.
+# Usage: bash tests/diag_json.sh [pyadamas path]
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PA=${1:-}
@@ -26,7 +26,7 @@ if [ -z "$PA" ] || [ ! -x "$PA" ]; then
     exit 2
 fi
 
-# 允许传相对路径：后面会 cd 进临时目录，先把 PA 归一成绝对路径。
+# Relative paths are allowed: we cd into a temp dir later, so normalize PA to an absolute path first.
 case "$PA" in
     /*) ;;
     *) PA=$(cd "$(dirname "$PA")" && pwd)/$(basename "$PA") ;;
@@ -36,7 +36,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK" || exit 2
 
-# 三个错误载体：LexError / ParseError / typecheck Diag
+# Three error carriers: LexError / ParseError / typecheck Diag
 printf 'x = 1 $\n' > lex.py
 printf 'x = (1\n' > syn.py
 printf 'x: int = "a"\n' > typ.py
@@ -49,8 +49,8 @@ fail=0
 ok()  { printf '  ok   %s\n' "$1"; }
 bad() { printf '  FAIL %s\n' "$1"; fail=1; }
 
-# 默认模式 golden：P1 基线 8344415b 的逐字节输出。默认格式若有意改变，
-# 必须同步改这里（这就是「默认输出不能悄悄变」的锚点）。
+# Default-mode golden: byte-for-byte output of P1 baseline 8344415b. If the default format changes on purpose,
+# update this too (this is the anchor that keeps default output from silently changing).
 cat > expected_lex.txt <<'GOLDEN'
 lex.py:1:7: error: invalid character '$'
       1 | x = 1 $
@@ -78,13 +78,13 @@ for f in lex syn typ; do
     fi
 done
 
-# 成功路径：两种模式都不往 stderr 写诊断
+# Success path: neither mode writes diagnostics to stderr
 "$PA" check ok.py >/dev/null 2>ok.err && [ ! -s ok.err ] \
     && ok "default ok.py 无 stderr" || bad "default ok.py stderr 非空"
 "$PA" check --json-diagnostics ok.py >/dev/null 2>okj.err && [ ! -s okj.err ] \
     && ok "json ok.py 无 stderr" || bad "json ok.py stderr 非空"
 
-# JSON 模式：逐行可解析 + 字段顺序 + 与默认模式同一批诊断
+# JSON mode: line-parsable + field order + same diagnostics as default mode
 for f in lex syn typ; do
     "$PA" check --json-diagnostics "$f.py" >/dev/null 2>"$f.json"
     rc=$?
@@ -129,7 +129,7 @@ PYCHECK
     fi
 done
 
-# 词法/语法异常路径的 code（Diag 未要求全量填，这里只锁已填的两类）
+# Codes on lexical/syntax error paths (Diag does not require all of them; only the two filled ones are locked)
 python3 - <<'PYCODE' && ok "异常路径 code 已填（E1001/E1002）" || bad "异常路径 code 缺失"
 import json
 for name, want in (("lex.json", "E1001"), ("syn.json", "E1002")):
@@ -137,8 +137,8 @@ for name, want in (("lex.json", "E1001"), ("syn.json", "E1002")):
     assert obj["code"] == want, (name, obj["code"], want)
 PYCODE
 
-# ── P1-C3：主要错误族的 code ─────────────────────────────────────────
-# 默认模式仍然逐字节不变：code 只出现在 JSON 模式的 code 字段里。
+# -- P1-C3: codes for the major error families
+# Default mode stays byte-identical: codes appear only in JSON mode's code field.
 cat > expected_undef.txt <<'GOLDEN'
 undef.py:1:7: error: undefined name 'undefined_xyz'
       1 | print(undefined_xyz)
@@ -162,8 +162,8 @@ for name, want in (("undef.json", "E2001"), ("typ.json", "E2002")):
     assert obj["code"] == want, (name, obj["code"], want)
 PYCODE
 
-# 降级路径（code generator 暂不支持）只走 build：默认输出文本不变、不带 code，
-# JSON 模式给出 E3001。
+# Lowering path (code generator currently unsupported) only goes through build: default text unchanged, no code,
+# JSON mode gives E3001.
 PYADAMAS_CACHE_DIR="$WORK/cache" "$PA" build -o "$WORK/ell.bin" "$WORK/ell.py" \
     >/dev/null 2>ell.err
 rc=$?
@@ -185,7 +185,7 @@ assert obj["code"] == "E3001", (obj["code"], "E3001")
 PYCODE
 if [ "$rc" -eq 1 ]; then ok "json build ell rc=1"; else bad "json build ell rc=$rc (want 1)"; fi
 
-# 操作数类型错（二元运算判据）也是类型族：E2002，且默认输出不带 code。
+# Operand type error (binary op predicate) is also a type family: E2002, and default output has no code.
 "$PA" check op.py >/dev/null 2>op.err
 rc=$?
 if [ "$rc" -eq 1 ] &&
@@ -203,7 +203,7 @@ obj = json.loads(open("op.json", encoding="utf-8").read().splitlines()[0])
 assert obj["code"] == "E2002", (obj["code"], "E2002")
 PYCODE
 
-# build 路径也走统一 report()：stderr 只有诊断 JSON 行
+# The build path also goes through the unified report(): stderr only has diagnostic JSON lines
 export PYADAMAS_CACHE_DIR="$WORK/cache"
 "$PA" build --json-diagnostics -o "$WORK/typ.bin" "$WORK/typ.py" >/dev/null 2>build.json
 rc=$?
@@ -219,10 +219,10 @@ for n, line in enumerate(lines, 1):
     assert obj["file"].endswith("typ.py"), (n, obj["file"])
 PYBUILD
 
-# ── P2-5：无源位置诊断（CLI/参数、清单、IO）的 code ───────────────────
-# 约定：无源位置的诊断 file 为空串、line/col 为 0；默认模式输出逐字节不变。
-# CLI 参数错（E4003）。--json-diagnostics 故意放在出错选项**之后**：main 在
-# parse_options 之前预扫描该 flag，所以解析阶段的错误同样是 JSON。
+# -- P2-5: codes for source-less diagnostics (CLI/args, manifest, IO)
+# Convention: source-less diagnostics have file="" and line/col 0; default mode is byte-identical.
+# CLI argument error (E4003). --json-diagnostics is intentionally placed after the bad option: main
+# pre-scans the flag before parse_options, so parse-stage errors are JSON too.
 cat > expected_cli.txt <<'GOLDEN'
 error: invalid optimization level '9' (expected 0,1,2)
 GOLDEN
@@ -248,7 +248,7 @@ assert obj["message"] == "invalid optimization level '9' (expected 0,1,2)", obj[
 PYCODE
 if [ "$rc" -eq 2 ]; then ok "json CLI 参数错 rc=2"; else bad "json CLI 参数错 rc=$rc (want 2)"; fi
 
-# IO 错（E4005）：连输入文件都打不开，没有源位置。
+# IO error (E4005): even the input file cannot be opened, no source location.
 "$PA" check --json-diagnostics no_such_file_xyz.py >/dev/null 2>io.json
 python3 - <<'PYCODE' && ok "IO 错带 code E4005" || bad "IO 错 code 不对"
 import json
@@ -257,7 +257,7 @@ assert obj["code"] == "E4005", (obj["code"], "E4005")
 assert obj["file"] == "" and obj["line"] == 0, obj
 PYCODE
 
-# 清单解析错（E4004）：有真实源位置；默认输出不带 code，JSON 带 code。
+# Manifest parse error (E4004): has a real source location; default output has no code, JSON carries code.
 mkdir -p proj
 printf '[package\n' > proj/pyadamas.toml
 printf 'x = 1\n' > proj/m.py

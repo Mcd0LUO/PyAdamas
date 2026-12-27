@@ -1,6 +1,6 @@
-# fractions 常用 API 对拍（CPython 3.14 同形脚本，逐字节 0 diff）
-# 不支持的 from str / from float / limit_denominator 见历史 stdlib 缺口记录。
-# fractions 常用 API 对拍（CPython 3.14 同形脚本）
+# fractions common API comparison (same-shape CPython 3.14 script, byte-for-byte 0 diff)
+# Unsupported from str / from float / limit_denominator are in the historical stdlib gap record.
+# fractions common API comparison (same-shape CPython 3.14 script)
 from fractions import Fraction
 
 print("init", Fraction(1, 3), Fraction(2, 4), Fraction(-3, 6), Fraction(5, 1))

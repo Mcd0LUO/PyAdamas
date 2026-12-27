@@ -1,4 +1,4 @@
-# 容器、切片、推导式、f-string
+# Containers, slicing, comprehensions, f-strings
 xs = [1, 2, 3, 4, 5]
 ys = xs[1:3]
 zs = xs[::-1]
@@ -38,3 +38,7 @@ total = sum(v for v in xs if v > 2)
 
 print(f"mean={total / len(xs):.2f}")
 print(f"{'|'.join(str(v) for v in xs)}")
+
+# --- expect ---
+# mean=2.40
+# 1|2|3|4|5

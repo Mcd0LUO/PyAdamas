@@ -1,11 +1,11 @@
-# 331_type_tags_rc —— P2：unknown 槽/容器在类型标签下的 RC 正确性
+# 331_type_tags_rc -- P2: RC correctness of unknown slots/containers under type tags
 # pyadamas: type-tags
 #
-# 覆盖：堆元素容器（tuple/set/bytes）、标量元素容器（bool/None/float/int）
-# 各自定型（避免 0.339 就存在的「kind1→kind2 中途转混合不建位图 → 未跟踪
-# 元组漏 dec」旧缺口，另见报告边界）、unknown 槽反复改写不同类型（每轮
-# inc 新值 / dec 旧值）、同模块直调带 tag 的参数与返回值（tuple/set/bytes
-# 过 unknown 不再退化成指针/0）。ASan detect_leaks=1 钉子：无泄漏、无 UAF。
+# Covers: heap-element containers (tuple/set/bytes), scalar-element containers (bool/None/float/int)
+# each getting a fixed kind (avoiding the old 0.339 gap 'kind1->kind2 mid-way to mixed without building the bitmap -> untracked
+# tuple misses dec', see also the report boundary), unknown slots repeatedly rewritten with different types (each round
+# inc new value / dec old value), same-module direct calls with tagged parameters and returns (tuple/set/bytes
+# through unknown no longer degrade to pointers/0). ASan detect_leaks=1 pin: no leaks, no UAF.
 def take(x: object) -> object:
     return x
 

@@ -1,10 +1,10 @@
-# `len()` 收到标量时的 unknown 路径（0.952 P0 崩溃修复）。
+# The unknown path of `len()` on a scalar (P0 crash fix).
 #
-# 原来是**进程段错误**：未标注形参的静态类型是 unknown，`len` 降级直接发 `IrOp::Len`，
-# 那个指令把操作数当堆对象解引用 —— `h(7)` 读地址 0x7，rc=139（不可捕获）。
+# It used to be a **process segfault**: an unannotated parameter has static type unknown and `len` lowering emitted `IrOp::Len` directly,
+# which dereferenced the operand as a heap object -- `h(7)` read address 0x7, rc=139 (uncatchable).
 #
-# 修法：接收者类型未知时走运行期 `pa_any_len`（先探堆标记，非堆/无 `__len__` 抛
-# TypeError）。热路径的已知容器类型不受影响（仍用 `IrOp::Len`）。
+# Fix: with an unknown receiver type, use runtime `pa_any_len` (probe the heap tag first, raise TypeError for non-heap or no `__len__`).
+# Hot paths with known container types are unaffected (still `IrOp::Len`).
 
 
 def h(x):

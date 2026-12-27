@@ -1,27 +1,21 @@
 # functools and iterator helpers: enumerate/zip/functools
-# Merged from 2 files: 77_functools.py, 78_enumerate_zip.py
 
 # -- 77_functools.py --
 
 # functools: reduce folding, wraps decorator (no runtime semantics, skipped in decorator chain)
 import functools
 
-
 def add(a, b):
     return a + b
-
 
 def mul(a, b):
     return a * b
 
-
 def fadd(a: float, b: float) -> float:
     return a + b
 
-
 def sadd(a: str, b: str) -> str:
     return a + b
-
 
 print(functools.reduce(add, [1, 2, 3, 4]))
 print(functools.reduce(add, [1, 2, 3], 10))
@@ -41,7 +35,6 @@ from functools import reduce, wraps
 
 print(reduce(add, [1, 2]))
 
-
 def traced(fn):
     @wraps(fn)
     def wrapper(a, b):
@@ -49,19 +42,15 @@ def traced(fn):
 
     return wrapper
 
-
 @traced
 def sub(a, b):
     return a - b
 
-
 print(sub(10, 3))
-
 
 @functools.wraps(add)
 def plain(a, b):
     return a + b
-
 
 print(plain(1, 2))
 

@@ -1,6 +1,6 @@
 # pyadamas: lang-gaps
-# contextlib 常用 API 对拍（CPython 3.14 同形脚本，逐字节 0 diff）
-# suppress 需要 PYADAMAS_LANG_GAPS=1（异常类当值），由文件头指令开启。
+# contextlib common API comparison (same-shape CPython 3.14 script, byte-for-byte 0 diff)
+# suppress needs PYADAMAS_LANG_GAPS=1 (exception classes as values), enabled by the file-header directive.
 import contextlib
 
 # suppress

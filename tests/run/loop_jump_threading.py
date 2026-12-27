@@ -1,5 +1,5 @@
-# 跳转线程化回归（0.335，PYADAMAS_LOOP_OPT bit0）：短路 and/or 链 + continue/break
-# 在循环里的中转块被线程化后语义不变。nqueens 形态（早退路径占多数）。
+# Jump threading regression (0.335, PYADAMAS_LOOP_OPT bit0): short-circuit and/or chains + continue/break
+# relay blocks inside loops keep the same semantics after threading. nqueens shape (early-exit paths dominate).
 def place(row: int, n: int, cols: list, d1: list, d2: list) -> int:
     if row == n:
         return 1
@@ -28,7 +28,7 @@ def count(n: int) -> int:
 
 print(count(8))
 
-# continue/break + or 链
+# continue/break + or chain
 def f(n: int) -> int:
     t = 0
     for i in range(n):
@@ -41,7 +41,7 @@ def f(n: int) -> int:
 print(f(30))
 print(f(0))
 
-# while + 嵌套 if 的中转块
+# while + nested if relay blocks
 def g(n: int) -> int:
     i = 0
     t = 0

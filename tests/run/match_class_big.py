@@ -1,4 +1,4 @@
-# 0.627：限定类模式的静态守卫 + Big 字面量模式的数值比较
+# 0.627: static guard for qualified class patterns + numeric comparison for Big literal patterns
 
 class Local:
     def __init__(self, v: int) -> None:

@@ -1,4 +1,4 @@
-# 分代 GC：新生代环、晋升后的老生代环、生成器帧与 unknown 局部槽里的环。
+# Generational GC: young-generation cycles, promoted old-generation cycles, cycles in generator frames and unknown local slots.
 
 def make_cycle(n: int) -> list:
     a = []
@@ -6,13 +6,13 @@ def make_cycle(n: int) -> list:
     a.append(b)
     return a
 
-# 新生代环：外部引用消失后由 minor 回收。
+# Young cycle: collected by minor after external references disappear.
 i = 0
 while i < 4000:
     make_cycle(i)
     i += 1
 
-# 保持引用跨过一轮 minor（晋升为老生代），再丢弃，由 major 回收。
+# Keep the reference across one minor (promotes to old generation), then drop it; collected by major.
 keep = []
 i = 0
 while i < 1000:
@@ -24,7 +24,7 @@ while i < 20000:
     i += 1
 keep = []
 
-# 制造足够分配量触发 major。
+# Create enough allocations to trigger major.
 i = 0
 total = 0
 while i < 60000:
@@ -33,7 +33,7 @@ while i < 60000:
     i += 1
 print(total)
 
-# 生成器帧持有环：帧被回收时槽里的引用要正确释放（清扫阶段才清零）。
+# Generator frame holds a cycle: references in slots must be released correctly when the frame is collected (cleared in the sweep phase).
 def gen_cycle() -> int:
     a = []
     b = [a]
@@ -45,7 +45,7 @@ g = gen_cycle()
 print(next(g))
 print(next(g))
 
-# unknown 局部槽里的环：保守根只影响回收时机，不影响值。
+# Cycle in an unknown local slot: conservative roots only affect collection timing, not values.
 def unknown_local() -> int:
     x: list = []
     y = [x, 1]

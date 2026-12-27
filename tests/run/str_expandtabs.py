@@ -1,4 +1,4 @@
-# str.expandtabs（0.952）：列号按码点推进；tabsize<=0 时删除制表符。
+# str.expandtabs : column counter advances per codepoint; tabsize<=0 deletes tabs.
 print(repr("a\tb".expandtabs()))
 print(repr("a\tb".expandtabs(4)))
 print(repr("ab\tc".expandtabs(4)))

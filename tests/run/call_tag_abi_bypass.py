@@ -1,17 +1,17 @@
-# 263_p3_call_tag —— 0.328 P3-1b：tag 过直调形参/返回（双字 ABI 旁路）
+# 263_p3_call_tag -- 0.328 P3-1b: tags across direct-call parameters/returns (two-word ABI bypass)
 #
-# 门控模块内直调本地函数：unknown 形参的 tag 经平行 tag 数组 + %r11 指针
-# 通道传入（payload 落位逐字不变），被调 $pt 入口序言装载形参 tag；旧入口
-# （间接/闭包/函数值调用）清零 %r11 → 形参 tag 全 UNK 探针回退。unknown
-# 返回经 %rdx 带 tag（旧约定调用方忽略 rdx）。覆盖：
-#   1) 形参 tag → 被调内算术/RC 免探针（int/float/str 混合）；
-#   2) 返回 tag → 调用方 RC/算术免探针（含 return 借用值 pick(xs,i)）；
-#   3) 8 个 object 形参（栈实参 + tag 数组在出参区共存）；
-#   4) 混合类型形参（str/object/int 交错，tag 数组只数 unknown）；
-#   5) 递归 object 形参/返回；循环累加器过调用边界；
-#   6) 嵌套直调（outer→ident）tag 链；
-#   7) 函数值间接调用（fcl = cl）→ 旧入口 UNK 回退，正确性不依赖传播。
-# 全部先对拍 CPython 再钉 expect；O0/O1/O2 输出一致。
+# Gated module-local direct calls to local functions: the tag of an unknown parameter travels through a parallel tag array + %r11 pointer
+# channel (payload placement unchanged byte for byte); the callee's $pt entry prologue loads parameter tags; the old entry
+# (indirect/closure/function-value calls) clears %r11 -> parameter tags all UNK and probes fall back. An unknown
+# return carries its tag via %rdx (old convention: callers ignored rdx). Covers:
+#   1) parameter tag -> arithmetic/RC in the callee skip probes (int/float/str mixed);
+#   2) return tag -> caller RC/arithmetic skip probes (including return of borrowed value pick(xs,i));
+#   3) 8 object parameters (stack arguments + tag array coexist in the outgoing argument area);
+#   4) mixed-type parameters (str/object/int interleaved; the tag array counts only unknown);
+#   5) recursive object parameters/returns; loop accumulators across call boundaries;
+#   6) nested direct calls (outer->ident) tag chain;
+#   7) indirect function-value calls (fcl = cl) -> old entry UNK fallback, correctness does not depend on propagation.
+# All compared with CPython first then expect pinned; output identical across O0/O1/O2.
 def addu(a: object, b: object) -> object:
     return a + b
 def ident(x: object) -> object:

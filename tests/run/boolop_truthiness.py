@@ -1,6 +1,6 @@
-# and/or 的真值必须按操作数自己的类型判断。原来从结果槽按 join 类型
-# （常常是 unknown）重新装载再判真，gen_branch 对 unknown 只做 cmpq $0：
-# 空字符串/空列表/空字典是**非零**的堆指针，被当成真，"" or 5 返回 ""。
+# and/or truthiness must be judged by each operand's own type. It used to reload from the result slot by its joined type
+# (often unknown) before testing truth, and gen_branch for unknown only did cmpq $0:
+# empty str/list/dict are **non-zero** heap pointers and were treated as true, so "" or 5 returned "".
 
 def str_or(s: str) -> None:
     print(s or 5)

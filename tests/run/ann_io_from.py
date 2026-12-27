@@ -1,4 +1,4 @@
-# 0.551：项目代码里 `from io import StringIO` 的类型解析（check 侧也要认）。
+# 0.551: type resolution for `from io import StringIO` in project code (check side must recognize it too).
 from io import StringIO
 
 s: StringIO = StringIO()

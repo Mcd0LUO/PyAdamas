@@ -1,4 +1,4 @@
-# configparser 核心面：解析 / 查询 / DEFAULT 继承 / fallback / vars / read 多文件。
+# configparser core surface: parse / query / DEFAULT inheritance / fallback / vars / read multiple files.
 import configparser
 
 TEXT = (

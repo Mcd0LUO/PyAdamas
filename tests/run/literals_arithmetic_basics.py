@@ -1,4 +1,4 @@
-# 基础：字面量、算术、赋值、字符串
+# Basics: literals, arithmetic, assignment, strings
 x = 1
 y = 2.5
 name = "py23"
@@ -21,7 +21,7 @@ a, b = b, a
 n: int = 42
 ratio: float = 1.0
 
-# 位运算与比较
+# Bitwise operations and comparisons
 m = (1 << 4) | (3 & 2) ^ (~0)
 c = 1 < 2 <= 3 != 4
 d = x is not None
@@ -29,3 +29,6 @@ e = "a" in "abc"
 f = 3 not in [1, 2]
 
 print(x, y, name, flag, nothing, sep=", ", end="\n")
+
+# --- expect ---
+# 1, 2.5, py23, True, None

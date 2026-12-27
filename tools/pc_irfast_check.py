@@ -5,6 +5,8 @@
 from compiler_layout import source_path
 import argparse
 import glob
+import hashlib
+import marshal
 import os
 import struct
 import sys
@@ -14,6 +16,73 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
 NL = chr(10)
+
+_CODE_CACHE = {}
+
+
+def _splice_code(src):
+    """Compile the spliced compiler once per source/version; cache the code object.
+
+    Every load_ns() call still execs into a fresh namespace, so test isolation is
+    unchanged. The disk cache only avoids the ~2s CPython compile of the 4.6MB
+    source in each short-lived test process.
+    """
+    key = hashlib.sha256(
+        (sys.implementation.cache_tag + "\0" + src).encode("utf-8", "surrogateescape")
+    ).hexdigest()
+    cached = _CODE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    cache_dir = os.environ.get("PYADAMAS_LOAD_NS_CACHE") or os.path.join(
+        ROOT, "build", "load-ns-cache")
+    path = os.path.join(cache_dir, key + ".marshal")
+    cached = None
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+    except OSError:
+        cache_dir = None
+    lock = None
+    try:
+        if cache_dir is not None:
+            try:
+                with open(path, "rb") as stream:
+                    cached = marshal.loads(stream.read())
+                if not hasattr(cached, "co_code"):
+                    cached = None
+            except (OSError, EOFError, ValueError, TypeError):
+                cached = None
+            if cached is None:
+                try:
+                    import fcntl
+                    lock = open(os.path.join(cache_dir, key + ".lock"), "a+")
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                    try:
+                        with open(path, "rb") as stream:
+                            cached = marshal.loads(stream.read())
+                        if not hasattr(cached, "co_code"):
+                            cached = None
+                    except (OSError, EOFError, ValueError, TypeError):
+                        cached = None
+                except (ImportError, OSError):
+                    lock = None
+        if cached is None:
+            cached = compile(src, "L5_splice.py", "exec")
+            if cache_dir is not None:
+                tmp = os.path.join(cache_dir, f"{key}.{os.getpid()}.tmp")
+                try:
+                    with open(tmp, "wb") as stream:
+                        stream.write(marshal.dumps(cached))
+                    os.replace(tmp, path)
+                except OSError:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+    finally:
+        if lock is not None:
+            lock.close()
+    _CODE_CACHE[key] = cached
+    return cached
 
 
 def load_ns():
@@ -39,7 +108,7 @@ def load_ns():
         src = src[:it]
     ns = {"__name__": "pc_irfast_check",
           "__file__": source_path("pa_compiler.py")}
-    exec(compile(src, "L5_splice.py", "exec"), ns)
+    exec(_splice_code(src), ns)
 
     def len_bytes_cpython(s):
         return len(s.encode("utf-8", "surrogateescape"))

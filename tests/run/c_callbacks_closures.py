@@ -1,4 +1,4 @@
-# C 回调：PyAdamas 函数/闭包作为 C 函数指针，跳板保持闭包环境。
+# C callbacks: PyAdamas functions/closures as C function pointers; the trampoline keeps the closure environment.
 cimport cstructabi as c
 
 
@@ -21,7 +21,7 @@ print(c.cb_fold(5, add, 0))
 print(c.cb_apply_b(False, negate))
 
 
-# 捕获环境的闭包：C 只拿到跳板地址，闭包本身由槽传递。
+# Closure capturing an environment: C only gets the trampoline address; the closure itself is passed in a slot.
 def make(k: int):
     def bump(a: int, b: int) -> int:
         return a + b + k

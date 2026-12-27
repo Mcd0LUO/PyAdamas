@@ -1,14 +1,14 @@
-# `@decorator` + 变参包装（0.952）。
+# `@decorator` + variadic wrapper.
 #
-# 原来是**段错误**：脱糖把「未知简单名字装饰器」搬到 `__pyadamas$dec_N = deco`
-# 临时变量 + `add = __pyadamas$dec_N(add)`，而经临时变量调用会丢掉 Func 类型，
-# 于是 `add` 保留原签名 —— 调用点按 2 个定参装配实参，包装器的 `*args` 把第一个
-# 实参当列表指针解引用，`len(args)` 读 0x1 崩。
+# It used to be a **segfault**: desugaring moved an 'unknown simple-name decorator' into a temporary
+# `__pyadamas$dec_N = deco` and `add = __pyadamas$dec_N(add)`, and calling through a temporary loses the Func type,
+# so `add` kept its original signature -- the call site assembled 2 fixed arguments, the wrapper's `*args` dereferenced
+# the first argument as a list pointer, and `len(args)` read 0x1 and crashed.
 #
-# 修法两处：
-# 1. desugar 里简单名字装饰器**直接用名字调用**（`add = deco(add)`），不经临时变量；
-# 2. `TypeChecker::assign` 里函数名重绑定到另一个函数时换签名（Python 允许，
-#    两个 Func 类型默认不互相 assignable）。
+# Two fixes:
+# 1. desugar calls simple-name decorators **directly by name** (`add = deco(add)`), no temporary;
+# 2. TypeChecker::assign swaps signatures when a function name rebinds to another function (Python allows it;
+#    two Func types are not assignable to each other by default).
 from functools import wraps
 
 
@@ -43,7 +43,7 @@ def triple(a: int, b: int, c: int) -> int:
 
 print(triple(1, 2, 3))
 
-# 多层装饰器
+# Multiple decorators
 
 
 def plus1(f):

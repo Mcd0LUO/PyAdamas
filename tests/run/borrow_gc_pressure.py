@@ -1,5 +1,5 @@
-# 只读借用槽细化（0.338）GC 压力：借用元素经容器根可达，分配churn/
-# 环垃圾触发 GC 后借用值仍存活；形参根由调用方帧持有。
+# Read-only borrow slot refinement (0.338) under GC pressure: borrowed elements stay reachable through container roots; after
+# allocation churn/cycle garbage triggers GC the borrowed value is still alive; parameter roots are held by the caller frame.
 
 def churn_borrow(xs: list[str], n: int) -> int:
     total = 0

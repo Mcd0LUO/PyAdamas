@@ -1,13 +1,13 @@
-# 通用向量化 int64 索引算术的 32 位守卫快路径（0.418）。
+# 32-bit guard fast path for general vectorized int64 index arithmetic (0.418).
 #
-# 向量体里 `(i+j)*(i+j+1)//2 + i + 1` 这类 i64 索引算术，在入口守卫
-# （n <= K 且每个不变量 0 <= inv < K，K 由上界分析二分得出）证明所有值都
-# 落在 [0, 2^31) 后，乘 → 单条 pmuludq、//2^m → 单条 psrlq、i64→f64 →
-# pshufd+cvtdq2pd；守卫失败则跳标量尾（语义与标量逐位一致）。
+# Vector body int64 index arithmetic like `(i+j)*(i+j+1)//2 + i + 1`, after the entry guard
+# (n <= K and every invariant 0 <= inv < K, K found by binary search on the upper bound) proves all values
+# lie in [0, 2^31), uses single pmuludq for multiply, single psrlq for //2^m, and pshufd+cvtdq2pd for i64->f64;
+# if the guard fails it jumps to the scalar tail (semantics bit-identical with scalar).
 #
-# 覆盖：守卫通过的小 n、K 边界附近的极值（i+j 接近 65534 / 2^31 边界）、
-# 守卫失败（大不变量 / 负数 / n > K）、与 reduction 混用、// 2 与 % 2
-# 混用、无乘法的 int→float（走原路径）、Sub（可能为负，走原路径）。
+# Covers: small n passing the guard, extreme values near the K boundary (i+j near 65534 / 2^31 boundary),
+# guard failure (large invariants / negatives / n > K), mixed with reduction, mixed // 2 and % 2,
+# int->float without multiply (takes the original path), Sub (may be negative, takes the original path).
 
 
 def fast_small(n: int) -> int:
@@ -19,8 +19,8 @@ def fast_small(n: int) -> int:
 
 
 def fast_boundary(i0: int, n: int) -> int:
-    # 守卫通过（i0 < K、n <= K）时刻意把 (i+j) 顶到 65534 附近：
-    # 值 = 65534*65535//2 + 32767 + 1 = 2147418113 < 2^31-1，仍在快路径范围。
+    # When the guard passes (i0 < K, n <= K), deliberately push (i+j) to about 65534:
+    # value = 65534*65535//2 + 32767 + 1 = 2147418113 < 2^31-1, still inside the fast path.
     total = 0
     for j in range(n):
         total += ((i0 + j) * (i0 + j + 1) // 2) + i0 + 1
@@ -28,7 +28,7 @@ def fast_boundary(i0: int, n: int) -> int:
 
 
 def fast_neg(i0: int, n: int) -> int:
-    # 不变量为负 → 守卫失败 → 标量路径；值本身仍可用 i64 精确表示。
+    # Negative invariant -> guard fails -> scalar path; the value itself is still exactly representable in i64.
     total = 0
     for j in range(n):
         total += ((i0 + j) * (i0 + j + 1) // 2) + i0 + 1
@@ -36,7 +36,7 @@ def fast_neg(i0: int, n: int) -> int:
 
 
 def guard_fail_big(i0: int, n: int) -> int:
-    # 不变量 >= K → 守卫失败 → 标量（i64 精确）。
+    # Invariant >= K -> guard fails -> scalar (exact in i64).
     total = 0
     for j in range(n):
         total += ((i0 + j) * (i0 + j + 1) // 2) + i0 + 1
@@ -44,7 +44,7 @@ def guard_fail_big(i0: int, n: int) -> int:
 
 
 def guard_fail_n(n: int) -> int:
-    # n > K → 守卫失败 → 标量；值本身 < 2^31（否则标量也会溢出 i64 语义）。
+    # n > K -> guard fails -> scalar; the value itself is < 2^31 (otherwise scalar would also overflow i64 semantics).
     total = 0
     for i in range(n):
         total += (i * (i + 1) // 2) + i + 1
@@ -72,7 +72,7 @@ def reduction_mix(n: int) -> int:
 
 
 def no_mul(n: int) -> int:
-    # int→float 但没有乘法：不付守卫成本，走原折算路径。
+    # int->float without multiply: no guard cost, original conversion path.
     total = 0.0
     for i in range(n):
         total += float(i)
@@ -80,7 +80,7 @@ def no_mul(n: int) -> int:
 
 
 def sub_expr(n: int) -> int:
-    # Sub 可能为负 → 非负性不成立，不走快路径。
+    # Sub may be negative -> non-negativity does not hold -> no fast path.
     total = 0
     for i in range(n):
         total += i - 3

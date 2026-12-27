@@ -1,9 +1,9 @@
 # pyadamas: exc-direct
-# 方案 A 第二步（raise 直接跳 land_direct）的语义对拍：门控 PYADAMAS_EXC_DIRECT
-# 开关下输出必须一致，且与 CPython 一致。覆盖：裸 except / except Exception /
-# except 具体类（匹配与不匹配重抛）/ finally / 嵌套 try / handler 里再 raise /
-# raise ... from / 直接跳捕获后再抛（pa_eh_depth 回归）/ 递归。
-# 门控默认关；CI 里本用例同时覆盖「门控关」的语义，门控开在专项验证里跑。
+# Plan A step 2 (raise jumps directly to land_direct) semantic comparison: under the PYADAMAS_EXC_DIRECT
+# switch output must be identical and also match CPython. Covers: bare except / except Exception /
+# except a concrete class (match and re-raise on mismatch) / finally / nested try / re-raise inside a handler /
+# raise ... from / re-raise after a direct-jump catch (pa_eh_depth regression) / recursion.
+# The switch is off by default; in CI this case covers the 'switch off' semantics and switch-on runs in dedicated verification.
 class MyError(Exception):
     pass
 
@@ -20,7 +20,7 @@ def thrower_key(x: int) -> int:
         raise KeyError("odd")
     return x
 
-# 1) 裸 except + 同函数 raise
+# 1) bare except + raise in the same function
 def p1(n: int) -> int:
     c = 0
     i = 0
@@ -34,7 +34,7 @@ def p1(n: int) -> int:
     return c
 print("p1", p1(10))
 
-# 2) 裸 except + 跨函数 raise（内联后直接跳）
+# 2) bare except + cross-function raise (direct jump after inlining)
 def p2(n: int) -> int:
     c = 0
     i = 0
@@ -47,7 +47,7 @@ def p2(n: int) -> int:
     return c
 print("p2", p2(10))
 
-# 3) except Exception + 匹配
+# 3) except Exception + match
 def p3(n: int) -> int:
     c = 0
     i = 0
@@ -60,7 +60,7 @@ def p3(n: int) -> int:
     return c
 print("p3", p3(10))
 
-# 4) except 具体类 + 匹配（运行期匹配仍在分发链里）
+# 4) except a concrete class + match (runtime matching still in the dispatch chain)
 def p4(n: int) -> int:
     c = 0
     i = 0
@@ -73,7 +73,7 @@ def p4(n: int) -> int:
     return c
 print("p4", p4(10))
 
-# 5) except 具体类 + 不匹配 → 重抛到外层裸 except
+# 5) except a concrete class, no match -> re-raise to an outer bare except
 def p5(n: int) -> int:
     c = 0
     i = 0
@@ -89,7 +89,7 @@ def p5(n: int) -> int:
     return c
 print("p5", p5(10))
 
-# 6) finally（老路）：finally 必须执行
+# 6) finally (old path): finally must run
 def p6(n: int) -> int:
     c = 0
     i = 0
@@ -105,7 +105,7 @@ def p6(n: int) -> int:
     return c
 print("p6", p6(10))
 
-# 7) 嵌套 try：内层 typed 匹配、外层裸
+# 7) nested try: inner typed match, outer bare
 def p7(n: int) -> int:
     c = 0
     i = 0
@@ -121,7 +121,7 @@ def p7(n: int) -> int:
     return c
 print("p7", p7(10))
 
-# 8) handler 里再 raise（老路）
+# 8) re-raise inside a handler (old path)
 def p8(n: int) -> int:
     c = 0
     i = 0
@@ -137,7 +137,7 @@ def p8(n: int) -> int:
     return c
 print("p8", p8(10))
 
-# 9) raise ... from（老路）
+# 9) raise ... from (old path)
 def p9(n: int) -> int:
     c = 0
     i = 0
@@ -153,7 +153,7 @@ def p9(n: int) -> int:
     return c
 print("p9", p9(6))
 
-# 10) pa_eh_depth 回归：直接跳捕获后，后续 C 运行时异常/正常 try 必须仍被捕获
+# 10) pa_eh_depth regression: after a direct-jump catch, later C runtime exceptions / normal try must still be caught
 def p10() -> int:
     c = 0
     try:
@@ -172,7 +172,7 @@ def p10() -> int:
     return c
 print("p10", p10())
 
-# 11) 递归：每层自己的保护区
+# 11) recursion: each level has its own protected region
 def p11(n: int) -> int:
     c = 0
     try:
@@ -185,7 +185,7 @@ def p11(n: int) -> int:
     return c
 print("p11", p11(5))
 
-# 12) 生成器里的 try（可挂起函数无零开销保护区，永久老路）
+# 12) try inside a generator (suspendable functions have no zero-cost region, always the old path)
 def gen_worker(n: int) -> int:
     c = 0
     i = 0
@@ -206,7 +206,7 @@ def p12(n: int) -> int:
     return total
 print("p12", p12(5))
 
-# 13) 子类匹配：except MyError 必须接住 raise Sub(...)
+# 13) subclass matching: except MyError must catch raise Sub(...)
 class Sub(MyError):
     pass
 
@@ -227,7 +227,7 @@ def p13(n: int) -> int:
     return c
 print("p13", p13(6))
 
-# 14) except Exception 不接 BaseException 子类（KeyboardInterrupt）：外层裸 except 接
+# 14) except Exception does not catch BaseException subclasses (KeyboardInterrupt): an outer bare except does
 def p14(n: int) -> int:
     c = 0
     i = 0
@@ -243,7 +243,7 @@ def p14(n: int) -> int:
     return c
 print("p14", p14(3))
 
-# 15) typed 不匹配 → 重抛到**调用方**的 try
+# 15) typed mismatch -> re-raise to the **caller's** try
 def inner_nomatch(x: int) -> int:
     try:
         raise MyError("m")
@@ -263,7 +263,7 @@ def p15(n: int) -> int:
     return c
 print("p15", p15(4))
 
-# 16) 元组 handler（单 handler 多类型）：匹配
+# 16) tuple handler (one handler, multiple types): match
 class TupA(Exception):
     pass
 
@@ -289,7 +289,7 @@ def p16(n: int) -> int:
     return c
 print("p16", p16(6))
 
-# 17) 元组 handler：不匹配 → 重抛到外层
+# 17) tuple handler: no match -> re-raise to the outer level
 def throw_other(x: int) -> int:
     if x % 2 == 0:
         raise OtherError("o")
@@ -310,7 +310,7 @@ def p17(n: int) -> int:
     return c
 print("p17", p17(6))
 
-# 18) 值 raise（内置异常）：e.args / str(e) / type(e).__name__ 与老路逐字节一致
+# 18) value raise (builtin exception): e.args / str(e) / type(e).__name__ byte-identical with the old path
 def p18(n: int) -> int:
     c = 0
     i = 0
@@ -327,7 +327,7 @@ def p18(n: int) -> int:
     return c
 print("p18", p18(3))
 
-# 19) 跨函数值 raise（内联后直接跳 prep_value）
+# 19) cross-function value raise (direct jump to prep_value after inlining)
 def value_throw(x: int) -> int:
     if x % 2 == 0:
         raise ValueError("vx")
@@ -346,7 +346,7 @@ def p19(n: int) -> int:
     return c
 print("p19", p19(6))
 
-# 20) 富异常实例跨函数 raise（内联后直接跳 prep_instance）
+# 20) rich exception instance cross-function raise (direct jump to prep_instance after inlining)
 class Rich(Exception):
     def __init__(self, m: str) -> None:
         self.m = m
@@ -371,7 +371,7 @@ def p20(n: int) -> int:
     return c
 print("p20", p20(6))
 
-# 21) raise ... from None（无 cause 链：走 prep_value，语义与老路一致）
+# 21) raise ... from None (no cause chain: goes through prep_value, same semantics as the old path)
 def p21(n: int) -> int:
     c = 0
     i = 0
@@ -389,7 +389,7 @@ def p21(n: int) -> int:
     return c
 print("p21", p21(3))
 
-# 22) raise ... from e（真实 cause 链：必须走老路，__cause__ 保留）
+# 22) raise ... from e (real cause chain: must take the old path, __cause__ preserved)
 def p22(n: int) -> int:
     c = 0
     i = 0

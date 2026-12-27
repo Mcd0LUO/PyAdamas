@@ -1,4 +1,4 @@
-# 0.565：类名下标是泛型参数，擦除后仍可构造（不做真泛型）。
+# 0.565: subscripting a class name is generic parameters; still constructible after erasure (no real generics).
 
 
 class Box:

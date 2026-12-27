@@ -1,5 +1,5 @@
-# 0.613：go 的实参绑定与普通调用一致（默认参数 / 关键字 / *args）
-# 逐个 join 保证输出顺序确定（并发下顺序不定，测试要可比）。
+# 0.613: go argument binding matches ordinary calls (defaults / keywords / *args)
+# join each result so output order is deterministic (concurrent order varies; tests must compare).
 
 def worker(x: int, retry: int = 3) -> None:
     print("worker", x, retry)

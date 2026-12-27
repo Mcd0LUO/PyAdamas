@@ -1,4 +1,4 @@
-# .cpya 里的 C 结构体：ptr[Struct] 按编译期偏移读写字段。
+# C structs in .cpya: ptr[Struct] reads and writes fields at compile-time offsets.
 import sys
 cimport clib as c
 
@@ -11,15 +11,15 @@ print(tm.tm_mon)
 print(tm.tm_mday)
 print(tm.tm_sec)
 
-# 4 字节有符号字段写回
+# 4-byte signed field write-back
 tm.tm_year = -5
 print(tm.tm_year)
 tm.tm_year = 70
 print(tm.tm_year)
 
-# 嵌套指针字段（tm_zone: char*）是 Optional[int]，可判空。
-# Windows UCRT/MSVCRT 的 struct tm 无 tm_zone 字段（36 字节），直接读取会越界；
-# Win32 下改用独立 64 字节块验证空指针与非空指针判空，Linux 路径保持原样。
+# Nested pointer field (tm_zone: char*) is Optional[int], nullable.
+# Windows UCRT/MSVCRT struct tm has no tm_zone field (36 bytes), reading it directly overflows;
+# Win32 uses a separate 64-byte block to verify null/non-null checks; the Linux path stays as-is.
 if sys.platform == "win32":
     ztm = c.malloc_tm(64)
     c.memset(ztm, 0, 64)

@@ -1,7 +1,7 @@
 # pyadamas: simd
-# SIMD nbody 向量化回归（0.334，PYADAMAS_SIMD）：pairwise 力循环（分量轴 [x,y]+z，
-# 保序 d2 水平求和 + sqrtsd/divsd）+ 位置更新 stride-7 map。5 体 25 步钉住输出，
-# 3 体/2 体小 trip-count 变体；逐位一致 → 对拍 CPython。
+# SIMD nbody vectorization regression (0.334, PYADAMAS_SIMD): pairwise force loop (component axis [x,y]+z,
+# order-preserving d2 horizontal sum + sqrtsd/divsd) + position update stride-7 map. 5 bodies 25 steps pin the output,
+# 3-body/2-body small trip-count variants; bit-identical -> compared with CPython.
 import math
 
 def advance(b: list[float], dt: float, steps: int, nb: int) -> None:
@@ -76,7 +76,7 @@ s = 0.0
 for k in range(35):
     s += b[k] * (k + 1)
 print(int(s * 1000000.0))
-# 3 体（j 循环 trip 2/1）与 2 体（trip 1）：小 trip-count 向量路径
+# 3 bodies (j loop trips 2/1) and 2 bodies (trip 1): small trip-count vector path
 c = []
 for _ in range(21):
     c.append(0.0)
@@ -97,7 +97,7 @@ d[13] = 8.34336671824458
 d[8] = 4.124798564124305
 advance(d, 0.01, 10, 2)
 print(int(energy(d, 2) * 1000000.0))
-# 1 体：j 循环零次，位置更新仍走
+# 1 body: j loop zero trips, position update still runs
 e = []
 for _ in range(7):
     e.append(0.0)

@@ -1,4 +1,4 @@
-# threading.Lock 最小切片（0.953）：纯 Python 实现，非竞争语义与 CPython 一致。
+# threading.Lock minimal slice : pure Python implementation, uncontended semantics match CPython.
 import threading
 
 l = threading.Lock()

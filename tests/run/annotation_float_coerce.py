@@ -1,5 +1,5 @@
-# 标注决定存储类型：int 值出现在 float 位置时必须转成 double。
-# 这条链路以前是漏的——`x: float = 1` 会把整数位模式当 double 读出来（5e-324）。
+# The annotation decides storage type: an int value in a float location must convert to double.
+# This path used to be missing -- `x: float = 1` read the integer bit pattern as a double (5e-324).
 
 def scale(x: float, k: float) -> float:
     return x * k

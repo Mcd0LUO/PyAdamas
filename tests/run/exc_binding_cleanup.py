@@ -1,4 +1,4 @@
-# except as 的临时绑定退出后及时释放，不影响用户显式保存的引用。
+# The temporary except-as binding is released promptly after exit, without affecting references the user saved explicitly.
 class E(Exception):
     def __init__(self, n: int):
         self.n = n
@@ -45,7 +45,7 @@ def binding() -> None:
 
 binding()
 
-# except 的绑定会在 return 清理时释放，完成槽必须先接管。
+# The except binding is released during return cleanup; a done slot must take over first.
 def sub():
     yield 1
     try:

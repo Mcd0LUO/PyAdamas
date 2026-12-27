@@ -1,5 +1,5 @@
-# stdlib/sigs/os.pysig 迁移回归：模块级函数 + 标量常量
-# 与 CPython 3.14 同形脚本对拍；PA 专有语义（getenv 默认值）如实记录。
+# stdlib/sigs/os.pysig migration regression: module-level functions + scalar constants
+# compared with a same-shape CPython 3.14 script; PA-specific semantics (getenv default) recorded as-is.
 import os
 import os.path as osp
 import shutil
@@ -16,7 +16,7 @@ print("getenv", os.getenv("PATH") != "")
 print("getenv_missing_is_none", os.getenv("__SB5_NO_SUCH_VAR__") is None)
 print("getenv_default_empty", os.getenv("__SB5_NO_SUCH_VAR__", "") == "")
 
-# 文件系统操作（用临时目录，对拍文件存在性而非路径字符串）
+# Filesystem operations (temp dir; compare existence rather than path strings)
 d = osp.join(tempfile.gettempdir(), "sb5_os_pysig_528test")
 shutil.rmtree(d, ignore_errors=True)
 os.mkdir(d)

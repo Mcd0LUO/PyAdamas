@@ -1,4 +1,4 @@
-# 类实例切片经 __getitem__ 接收 slice 对象（isinstance 与 .start/.stop/.step）。
+# Class instance slicing goes through __getitem__ with a slice object (isinstance and .start/.stop/.step).
 class Arr:
     data: list[float]
 

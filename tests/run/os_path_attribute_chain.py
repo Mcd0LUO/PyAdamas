@@ -1,7 +1,7 @@
-# os.path 属性链（0.484，pya-lsp 缺口 2 的配套）：子模块属性链端到端可用。
-# 之前 `os.path.join(...)` 在 check/build 都报 "module 'os' has no attribute 'path'"，
-# 只能写 `from os.path import join`。现在按完整模块名（os.path）解析成员，
-# 与 from-import 同口径降级。同时钉住子模块缺成员仍要报错。
+# os.path attribute chain (0.484, companion to pya-lsp gap 2): submodule attribute chains work end to end.
+# Previously `os.path.join(...)` reported "module 'os' has no attribute 'path'" in both check and build,
+# forcing `from os.path import join`. Members now resolve by the full module name (os.path),
+# lowered the same way as from-import. Also pins that a missing member on a submodule still errors.
 import os
 
 print(os.path.join("a", "b"))

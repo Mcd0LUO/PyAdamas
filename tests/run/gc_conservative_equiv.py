@@ -1,9 +1,9 @@
-# 回退开关不改变语义：PYADAMAS_GC_CONSERVATIVE=1 必须完全退回整段保守
-# 扫描，这个程序的输出必须逐字节相同。验证方式（详见 docs/design/runtime.md）：
+# Fallback switch does not change semantics: PYADAMAS_GC_CONSERVATIVE=1 must fall back fully to whole-segment conservative
+# scanning, and this program's output must be byte-identical. How to verify (see docs/design/runtime.md):
 #   ./build/zgc/pyadamas run --rebuild -o /tmp/161 tests/run/gc_conservative_equiv.py
-#   /tmp/161                            与
-#   PYADAMAS_GC_CONSERVATIVE=1 /tmp/161 输出一致
-# 覆盖：unknown 借用引用跨 GC、环垃圾清扫、容器 churn、多轮 minor / major。
+#   /tmp/161                            and
+#   PYADAMAS_GC_CONSERVATIVE=1 /tmp/161 matches
+# Covers: unknown borrowed refs across GC, cycle garbage sweep, container churn, multiple minor/major rounds.
 
 class Node:
     name: str
@@ -21,7 +21,7 @@ def make_ring(n: int) -> int:
         cur.next = nxt
         cur = nxt
         i = i + 1
-    cur.next = first     # 环：RC 收不了，只能靠收集器清扫
+    cur.next = first     # Cycle: RC cannot free it, only the collector sweeps it
     return len(first.name)
 
 
@@ -31,7 +31,7 @@ def churn(flag: int, n: int) -> int:
         d["k"] = list(range(16))
     else:
         d["k"] = "payload"
-    v = d["k"]           # 借来的 unknown 引用，跨 GC 存活
+    v = d["k"]           # Borrowed unknown reference surviving across GC
     total: int = 0
     i: int = 0
     while i < n:

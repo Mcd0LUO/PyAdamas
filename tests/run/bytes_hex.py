@@ -1,13 +1,13 @@
-# `bytes.hex()`（0.952）。
+# `bytes.hex()`: two lowercase hex digits per byte.
 #
-# 与 swapcase / partition 同类：类型检查早就放行，降级一直漏了。
-# 实现：新增 `RtFn::BytesHex` + 运行期 `pa_bytes_hex`（每字节两位小写十六进制）。
+# Same family as swapcase / partition: type checking passed all along, lowering kept missing it.
+# Implementation: added `RtFn::BytesHex` + runtime `pa_bytes_hex` (two lowercase hex digits per byte).
 print(b'abc'.hex())
 print(b''.hex())
 print(bytes([0, 1, 255]).hex())
 print(b'Hello, World!'.hex())
 
-# 与 decode 往返
+# Round-trip with decode
 print(bytes([104, 105]).hex(), bytes([104, 105]).decode())
 
 # --- expect ---

@@ -1,10 +1,10 @@
-# 容器相等：一边元素类型未知时，定长元组的长度仍然必须参与判等。
+# Container equality: when one side's element type is unknown, fixed-length tuple length still takes part in the comparison.
 #
-# 回归点：lower_container_eq 在一边元素链全 'x' 时把两边都降级成 'x' 链，
-# 这条降级只能影响「元素怎么比」，不能丢掉长度比较 —— chain_list_eq 的
-# `a->len != b->len` 是链无关的第一道判据。
+# Regression point: lower_container_eq degraded both sides to 'x' chains when one side's element chain was all 'x';
+# that degradation may only affect how elements compare, never drop the length comparison -- chain_list_eq's
+# `a->len != b->len` is the first chain-independent predicate.
 #
-# 对拍：python3 tests/run/container_eq_tuple_arity.py 逐字节一致。
+# Comparison: python3 tests/run/container_eq_tuple_arity.py matches byte-for-byte.
 
 
 def arity() -> None:
@@ -21,7 +21,7 @@ def nested_tuple() -> None:
 
 
 def hetero_tuple() -> None:
-    # 定长异构元组本来就退 'x'；与同类比较按内容判等。
+    # Fixed-length heterogeneous tuples already degrade to 'x'; comparing with the same kind compares by content.
     h = (1, 'a')
     print('hetero-eq', h == (1, 'a'))
     print('hetero-ne', h == (1, 'b'))

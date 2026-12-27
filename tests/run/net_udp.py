@@ -1,4 +1,4 @@
-# net UDP（0.747）：数据报 socket 与 sendto/recvfrom（C 网络库，go 原语兼容）。
+# net UDP (0.747): datagram socket and sendto/recvfrom (C network library, go primitive compatible).
 import net
 
 srv = net.socket_dgram()

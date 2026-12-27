@@ -1,6 +1,5 @@
-# Multiple-inheritance field layout: non-primary base methods touching fields are rejected; below are all **allowed** shapes,
-# output must match CPython byte-for-byte. The rejected case is in
-# tests/strict/mi_non_primary_base_fields.py.
+# Multiple-inheritance field layout: below are all **allowed** shapes and
+# output must match CPython byte-for-byte.
 
 
 # 1) Single inheritance: unaffected

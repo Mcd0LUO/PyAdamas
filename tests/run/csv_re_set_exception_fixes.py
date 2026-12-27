@@ -1,26 +1,26 @@
-# 245_regressions —— 0.322 第二批正确性修复（P0/P1）
+# 245_regressions -- 0.322 second batch of correctness fixes (P0/P1)
 #
-# 覆盖：
-#   * csv.writer 收 [str, int] 混合行（原来 list[str] 形参按 str 指针读 int，
-#     SIGSEGV；现在 writerow 收 list[object] 并逐字段 str()）。
-#   * re 零宽量化：`\b+` 按 CPython 报 nothing to repeat（原来无限递归
-#     SIGSEGV）；`(\b)+` / `(?:\b)+` / `(a*)+` / `(?=a)+` 等合法形态匹配
-#     CPython（循环体匹配空串时停止重复）。
-#   * re 多捕获 findall：>= 2 组时每个元素是 tuple（原来推整段匹配）。
-#   * type(e).__name__：except Exception 捕获后返回真实异常类名。
-#   * 异构 dict repr：{str: int|str} 打印 `{'a': 1, 'b': 'x'}`（原来
+# Covers:
+#   * csv.writer accepting mixed [str, int] rows (list[str] parameters read ints as str pointers,
+#     SIGSEGV; now writerow accepts list[object] and str()s each field).
+#   * re zero-width repetition: `\b+` reports nothing to repeat per CPython (was infinite recursion
+#     SIGSEGV); legal forms `(\b)+` / `(?:\b)+` / `(a*)+` / `(?=a)+` match
+#     CPython (stop repeating when the loop body matches an empty string).
+#   * re multi-capture findall: with >= 2 groups each element is a tuple (it used to infer the whole match).
+#   * type(e).__name__: returns the real exception class name after except Exception.
+#   * heterogeneous dict repr: {str: int|str} prints `{'a': 1, 'b': 'x'}` (it used to
 #     `<dict object>`）。
-#   * 非原地集合运算 s | t / s & t / s - t / s ^ t（原来「后端不支持」）。
-#   * 生成器表达式元素类型：for v in (x for x in list[float]) 保留 float。
-#   * N19b：被内联的浮点返回调用 + 循环读副本槽（O2 下 pay 读 0）。
+#   * non-in-place set operations s | t / s & t / s - t / s ^ t (were 'not supported by the backend').
+#   * generator expression element type: for v in (x for x in list[float]) keeps float.
+#   * N19b: inlined float-return call + loop read of a copy slot (O2 read 0).
 #
-# 全部先对拍 CPython 3.14 再钉 expect；O0/O1/O2 输出一致。
+# All compared with CPython 3.14 first then expect pinned; O0/O1/O2 output identical.
 
 import csv
 import math
 import re
 
-# ── 1) csv.writer 混合行（[str, int]）────────────────────────────
+# -- 1) csv.writer mixed rows ([str, int]) --
 p: str = "/tmp/pa245_csv.csv"
 f = open(p, "w", newline="")
 w = csv.writer(f)
@@ -32,7 +32,7 @@ body: str = g.read()
 g.close()
 print(body.replace("\r", "<CR>").replace("\n", "<LF>"))
 
-# 行由 list[object] 变量给出（不是字面量）
+# Row given by a list[object] variable (not a literal)
 row: list[object] = ["a", 7]
 q: str = "/tmp/pa245_csv2.csv"
 f2 = open(q, "w", newline="")
@@ -44,7 +44,7 @@ g2 = open(q)
 print(g2.read().replace("\n", "|"))
 g2.close()
 
-# ── 2) re 零宽量化 ──────────────────────────────────────────────
+# -- 2) re zero-width repetition --
 try:
     re.findall(r"\b+", "ab")
     print("no error")
@@ -74,7 +74,7 @@ print(re.findall(r"(?:a|)*?b", "aab"))
 print(re.findall(r"(a*)*?b", "aab"))
 print(re.findall(r"(\b|b)", "ab"))
 
-# ── 3) re 多捕获 findall（>= 2 组 → tuple）──────────────────────
+# -- 3) re multi-capture findall (>= 2 groups -> tuple) --
 print(re.findall(r"(a)(b)", "ab ab"))
 print(re.findall(r"(a)?(b)", "b"))
 print(re.findall(r"(a)|(b)", "ab"))
@@ -115,7 +115,7 @@ except Exception as e:
     print("wrap", type(e).__name__, str(e))
 print(type(1).__name__, type("s").__name__, type(2.5).__name__)
 
-# ── 5) 异构 dict repr ───────────────────────────────────────────
+# -- 5) heterogeneous dict repr --
 d = {"a": 1, "b": "x"}
 print(d)
 e2 = {"k": [1, 2], "m": {"n": 2}, "s": "t"}
@@ -130,7 +130,7 @@ hr = open(fp)
 print(hr.read().replace("\n", "|"))
 hr.close()
 
-# ── 6) 非原地集合运算 ───────────────────────────────────────────
+# -- 6) non-in-place set operations --
 s: set[int] = {1, 2, 3}
 t: set[int] = {3, 4}
 print(sorted(s | t), sorted(s & t), sorted(s - t), sorted(s ^ t))
@@ -139,14 +139,14 @@ u: set[str] = {"a", "b"}
 print(sorted(u | {"c"}), sorted(u & {"b"}), sorted(u - {"a"}), sorted(u ^ {"b", "c"}))
 print(len(s), len(t), s)
 
-# ── 7) 生成器表达式元素类型（float）────────────────────────────
+# -- 7) generator expression element type (float) --
 xs: list[float] = [1.5, 2.5]
 for fv in (x for x in xs):
     print(fv)
 print(sum(gx for gx in xs))
 print([z for z in (x for x in xs)])
 
-# ── 8) N19b：内联浮点返回调用 + 循环读副本槽 ────────────────────
+# -- 8) N19b: inlined float-return call + loop read of a copy slot --
 def monthly_payment(principal: float, annual_rate: float, months: int) -> float:
     r: float = annual_rate / 12.0
     if r == 0.0:

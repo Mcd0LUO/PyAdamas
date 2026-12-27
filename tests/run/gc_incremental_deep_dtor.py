@@ -1,4 +1,4 @@
-# 增量标记正确性：深析构级联（30000 深链一次性 drop）+ churn 逼出 major。
+# Incremental marking correctness: deep destructor cascade (30000-deep chain dropped at once) + churn forcing major.
 class Link:
     def __init__(self, v: int) -> None:
         self.v = v

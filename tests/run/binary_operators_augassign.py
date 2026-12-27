@@ -1,4 +1,4 @@
-# 全部二元运算符与复合赋值，结果必须和 CPython 一致
+# All binary operators and augmented assignment, results must match CPython
 
 def main() -> None:
     a = 10

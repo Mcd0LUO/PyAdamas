@@ -1,5 +1,4 @@
 # Non-ASCII code point suite: len, indexing, interning, methods
-# Merged from 4 files: 176_codepoint_len.py, 177_codepoint_index.py, 178_codepoint_intern.py, 179_codepoint_methods.py
 # Each section is in its own function to avoid same-name variable/class conflicts across sections.
 
 # -- 176_codepoint_len.py --
@@ -210,7 +209,7 @@ def _case_4() -> None:
 
     # capitalize / title do not break multibyte sequences
     print("中a文".capitalize())
-    print("中a文 b".title())  # 非 ASCII 按非字母：已知差异
+    print("中a文 b".title())  # Non-ASCII treated as non-letter: known difference
 
     # width methods count code points
     print("中".ljust(3, "-"))

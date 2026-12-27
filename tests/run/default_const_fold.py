@@ -1,4 +1,4 @@
-# 0.580：模块级字面量常量当默认值（def f(a=_ONE)）编译期折叠
+# 0.580: module-level literal constants as defaults (def f(a=_ONE)) folded at compile time
 _ONE = 1
 LIMIT = 10
 NAME = "x"

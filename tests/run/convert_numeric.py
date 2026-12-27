@@ -1,4 +1,4 @@
-# 数值转换的正例（P0-C）：float/int 在数值域内、str 解析、容器元素提升都不受影响。
+# Numeric conversion positive cases (P0-C): float/int within the numeric domain, str parsing, container element promotion unaffected.
 print(float(1), float(True), float('1.5'))
 print(int(3.9), int('42'), int(True))
 xs: list[float] = [1.5, 2.5]

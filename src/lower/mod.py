@@ -555,10 +555,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     ret_ann: list[Node] = maybe_grp(fnn, "returns:")
                     if len(ret_ann) > 0 and fnn.dc_synth == 0:
                         if lh_ann_explicit_unknown(ret_ann[0]) == 1:
-                            if ty_is_dict_ty(rty2) and ty_is_dict_ty(f.ret):
-                                check_list_actual(m, f, env, n.kids[0], rty2, f.ret)
-                            else:
-                                check_dynamic_list_alias(rty2, f.ret)
+                            # Same literal/bare-hole exemptions as assignments; explicit
+                            # dynamic containers reject only static concrete aliases.
+                            check_list_actual(m, f, env, n.kids[0], rty2, f.ret)
                         decl_cross_guard(rty2, f.ret, "return statement")
                     # Widen container element domain on return (e.g. -> list[float] returning [1, 2]):
                     # rebuild element by element; never pass an int bit pattern through as a double.

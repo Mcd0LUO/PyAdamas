@@ -1,7 +1,7 @@
-# 未知元素种类排序（kind=3）按 CPython 口径：族混杂抛 TypeError（0.425）
-# 附带回归：已知类型排序/min-max、deque.index/count、类实例 __eq__（静态类型域）。
+# Sorting unknown element kinds (kind=3) follows CPython: a mixed family raises TypeError (0.425)
+# Additional regression: known-type sorting/min-max, deque.index/count, class instance __eq__ (static type domain).
 
-# 1) 混合容器 list[unknown]：不可比较的元素必须抛 TypeError，不能静默按机器字排
+# 1) Mixed container list[unknown]: incomparable elements must raise TypeError, never silently sort by machine word
 xs = ["a" + str(0), 1]
 try:
     sorted(xs)
@@ -14,7 +14,7 @@ try:
 except TypeError:
     print("mixed_sort_inplace_typeerror")
 
-# 2) 已知类型：内容排序/min/max 回归
+# 2) Known types: content sorting/min/max regression
 ys = [3, 1, 2]
 print("int_sorted", sorted(ys))
 print("int_inplace", sorted(ys))
@@ -26,14 +26,14 @@ print("num_sorted", sorted(zs))
 bs = [True, False, True]
 print("bool_sorted", sorted(bs))
 
-# 3) deque：index/count 走内容比较（elem kind 已知）
+# 3) deque: index/count use content comparison (elem kind known)
 from collections import deque
 dq = deque(["q" + str(2), "q" + str(0), "q" + str(1)])
 p = "q" + str(1)
 print("deque_index", dq.index(p))
 print("deque_count", dq.count(p))
 
-# 4) 类实例 __eq__（静态类型域，typed 路径本来支持）
+# 4) Class instance __eq__ (static type domain, typed path already supported)
 class P:
     def __init__(self, v: int):
         self.v = v

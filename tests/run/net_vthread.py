@@ -1,6 +1,6 @@
-# net × vthread（0.735）：go 出来的 vthread 在阻塞 socket 上收发时协作让出
-# 单个 socketpair 两端分别由两个 vthread 持有：server 先 recv（无数据→让出），
-# client 后 send → server 醒来；再反向回 pong。若 net 不让出，这里会死锁。
+# net x vthread (0.735): a vthread spawned by go yields cooperatively while blocked on socket send/recv
+# A socketpair has its two ends held by two vthreads: server recvs first (no data -> yields),
+# client sends later -> server wakes; then a pong goes back. If net did not yield, this deadlocks.
 import net
 
 def server(a: int) -> None:
@@ -21,7 +21,7 @@ h2 = go client(b)
 join(h1)
 join(h2)
 
-# 第二个回合：TCP loopback + accept 在 vthread 里等待
+# Second round: TCP loopback + accept waiting inside a vthread
 def accept_one(srv: int) -> None:
     c = net.accept(srv)
     msg = net.recv(c, 2)

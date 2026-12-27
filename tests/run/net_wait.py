@@ -1,4 +1,4 @@
-# net.wait_readable/wait_writable（0.824）：poll 等待的可判定行为。
+# net.wait_readable/wait_writable (0.824): decidable poll-wait behavior.
 import net
 
 srv = net.socket()

@@ -1,5 +1,5 @@
-# A1 静默错值回归：类实例下标返回 float，直接用（print/str/unknown 参数/容器）
-# 过去 print(b[1]) 会打出 double 的整数位模式。
+# A1 silent-wrong-value regression: class instance subscript returns float, used directly (print/str/unknown arg/container)
+# previously print(b[1]) printed the double's integer bit pattern.
 class Box:
     data: list[float]
     def __init__(self, d: list[float]) -> None:

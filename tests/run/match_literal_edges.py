@@ -1,4 +1,4 @@
-# 0.641：match 字面量模式的边界（裸星号 / bytes / 负 Big / 复数）
+# 0.641: boundaries of match literal patterns (bare star / bytes / negative Big / complex)
 match b"ab":
     case b"ab":
         print("bytes ok")

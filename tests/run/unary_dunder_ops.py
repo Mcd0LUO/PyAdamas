@@ -1,11 +1,11 @@
-# 用户类的一元 dunder：__neg__ / __pos__ / __invert__ / __abs__ / __bool__ / __len__。
-# 这些以前在降级层没有分派，直接把对象指针当机器整数取负，再按结果的静态
-# 类型（用户类 = 堆类型）做引用计数——野指针，运行期 SIGSEGV。
+# Unary dunders on user classes: __neg__ / __pos__ / __invert__ / __abs__ / __bool__ / __len__.
+# These had no dispatch in lowering and took the object pointer as a machine integer to negate, then refcounted by the
+# result's static type (user class = heap type) -- wild pointer, runtime SIGSEGV.
 import operator
 
 
-# 字段标注写在 __init__ 里（self.x: int = x）：AnnAssign 的接收者
-# 类型没登记时，降级层会把它当成「不支持的赋值目标」直接报错。
+# Field annotations written in __init__ (self.x: int = x): when the AnnAssign receiver
+# type is not registered, lowering treated it as an unsupported assignment target and errored.
 class Ann:
     def __init__(self, x: int) -> None:
         self.x: int = x
@@ -33,7 +33,7 @@ class Vec:
         return abs(self.x)
 
 
-# 返回类型是用户类本身：结果必须是一个正常的堆对象，能被赋值、打印。
+# The return type is the user class itself: the result must be a normal heap object, assignable and printable.
 class Frac:
     n: int
     d: int
@@ -75,7 +75,7 @@ class Sized:
         return self.n
 
 
-# 任务书里的字面复现形态：标注写在 __init__ 里
+# The literal reproduction shape from the task: the annotation is written in __init__
 a: Ann = Ann(3)
 print(-a)
 
@@ -88,15 +88,15 @@ print(-f, +f, abs(f))
 g: Frac = -f
 print(g, g.n, g.d)
 
-# 结果是 int 时可以直接参与后续整数运算和类型标注。
+# When the result is int it can take part in later integer arithmetic and annotations.
 n: int = -v
 print(n, n * 2, n + 1)
 
-# operator 模块的四个包装函数走同一条 dunder 分派。
+# The operator module's four wrapper functions take the same dunder dispatch.
 print(operator.neg(v), operator.pos(v), operator.invert(v), operator.abs(v))
 print(operator.neg(f), operator.pos(f), operator.abs(f))
 
-# 真值：__bool__ 优先，其次 __len__ 非零，都没有才按指针判空。
+# Truthiness: __bool__ first, then __len__ non-zero, and only then the pointer null check.
 print(bool(Truthy(1)), bool(Truthy(0)), not Truthy(1), not Truthy(0))
 print(bool(Sized(2)), bool(Sized(0)), not Sized(2), not Sized(0))
 if Truthy(5):
@@ -105,7 +105,7 @@ if not Truthy(-5):
     print("falsy")
 print(len(Sized(7)))
 
-# 同名 dunder 在不同类上互不影响。
+# Same-named dunders on different classes do not affect each other.
 print(-Vec(10) + -Vec(20), -Frac(1, 2))
 
 # --- expect ---

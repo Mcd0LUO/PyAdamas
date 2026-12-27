@@ -1,17 +1,17 @@
-# while 形态切片拷贝惯用法（while i < N：dst.append(src[i]); i += 1
-# → pa_list_copy_range）的语义钉子。
+# while-form slice-copy idiom (while i < N: dst.append(src[i]); i += 1
+# -> pa_list_copy_range) semantics pinning.
 #
-# 与 for k in range(lo,hi): dst.append(src[k]) 形态共用同一运行时入口，
-# 这里只钉 while 形态特有的部分：
-#   1. 正常拷贝 int/str/float/tuple，跨内联容量（8/9/20）与 float kind4；
-#   2. 循环变量终值：正常结束 i == N；i0 >= N 零迭代保持 i0；i0 < 0 时负索引
-#      逐元素归一化（批量版慢路径与逐元素循环同口径）；
-#   3. 越界 hi > len(src)：慢路径在同一个下标处抛 IndexError（类型/消息与 CPython
-#      一致）；源与目标别名（dst is src）时边追加边读，迭代次数按 i<N 而非 len；
-#   4. 非空 dst 追加、str 元素引用计数（批量 retain）、增量语句两种写法；
-#   5. 先自增后 append 的形态**不能**被识别（值引用 i 时顺序有语义）：逐元素
-#      fallback 必须与 CPython 一致；
-#   6. try 内的循环不识别（异常时 i 的中间进度可观测，fail-closed）。
+# Shares the same runtime entry as the for k in range(lo,hi): dst.append(src[k]) form;
+# here only the while-form specifics are pinned:
+#   1. Normal copies of int/str/float/tuple across the inline capacity (8/9/20) and float kind4;
+#   2. Final loop variable: normal end i == N; i0 >= N zero iterations keeps i0; i0 < 0 normalizes negative
+#      indices per element (the batch slow path and per-element loop follow the same contract);
+#   3. Out of range hi > len(src): the slow path raises IndexError at the same index (type/message
+#      matching CPython); when source and target alias (dst is src), append-then-read iterates by i<N not len;
+#   4. Appending into a non-empty dst, str element refcounting (batch retain), both increment statement forms;
+#   5. The increment-then-append form **must not** be recognized (the order matters when the value references i): the per-element
+#      fallback must match CPython;
+#   6. Loops inside try are not recognized (intermediate i progress is observable on exception, fail closed).
 
 DATA = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 
@@ -35,7 +35,7 @@ print("basic0", len(r))
 r = copy_basic(-3)
 print("basicneg", len(r))
 
-# 起点非 0 / 负起点：循环变量初值不是 0 时批量版的 lo 就是它
+# Non-zero / negative start: when the loop variable's initial value is not 0 the batch lo is that value
 def copy_from(start: int, stop: int) -> list[int]:
     out: list[int] = []
     i = start
@@ -53,7 +53,7 @@ print("fromneg", len(r), r[0], r[3])
 r = copy_from(8, 8)
 print("fromempty", len(r))
 
-# 非空 dst 追加
+# Append into a non-empty dst
 def append_to(dst: list[int], n: int) -> list[int]:
     i = 0
     while i < n:
@@ -67,7 +67,7 @@ pre: list[int] = [1, 2, 3]
 r = append_to(pre, 4)
 print("nonempty", r)
 
-# 元素类型：str（heap kind1，批量 retain）/ float（kind4）/ tuple
+# Element types: str (heap kind1, batch retain) / float (kind4) / tuple
 STRS = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
 
 
@@ -110,7 +110,7 @@ def copy_tup(n: int) -> list[tuple[int, int]]:
 t = copy_tup(3)
 print("tuple", len(t), t[0], t[2])
 
-# 越界：批量慢路径与逐元素在同一位置抛 IndexError
+# Out of range: the batch slow path and per-element loop raise IndexError at the same position
 def copy_oob(src: list[int], hi: int) -> list[int]:
     out: list[int] = []
     i = 0
@@ -125,7 +125,7 @@ try:
 except IndexError:
     print("oob IndexError")
 
-# 源与目标别名：迭代次数按 i < N（不是 len(src)），边追加边读
+# Source/target alias: iterate by i < N (not len(src)), append-then-read
 def copy_alias(n: int) -> list[int]:
     xs: list[int] = [1, 2, 3]
     i = 0
@@ -139,7 +139,7 @@ def copy_alias(n: int) -> list[int]:
 xs2 = copy_alias(5)
 print("alias", xs2)
 
-# 自增写法：i = i + 1 / i = 1 + i / i += 1 都识别
+# Increment forms: i = i + 1 / i = 1 + i / i += 1 are all recognized
 def copy_inc_forms(n: int) -> list[int]:
     a: list[int] = []
     i = 0
@@ -161,7 +161,7 @@ def copy_inc_forms(n: int) -> list[int]:
 
 print("incforms", len(copy_inc_forms(4)))
 
-# 先自增后 append：值引用 i，顺序决定语义，不能被惯用法吞掉
+# Increment before append: the value references i and order decides semantics; must not be swallowed by the idiom
 def incr_first(src: list[int], hi: int) -> list[int]:
     out: list[int] = []
     i = 0
@@ -173,7 +173,7 @@ def incr_first(src: list[int], hi: int) -> list[int]:
 
 print("incrfirst", incr_first([10, 11, 12, 13, 14], 3))
 
-# try 内的循环 fail-closed（批量版异常时 i 的中间进度与原循环不同）
+# Loops in try fail closed (the batch version's intermediate i progress differs on exception)
 def in_try(src: list[int], hi: int) -> list[int]:
     out: list[int] = []
     i = 0

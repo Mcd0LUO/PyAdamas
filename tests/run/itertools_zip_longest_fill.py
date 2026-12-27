@@ -1,4 +1,4 @@
-# itertools.zip_longest(fillvalue=N)（0.955）：短序列补自定义整数（默认 None）。
+# itertools.zip_longest(fillvalue=N) : pad shorter sequences with a custom integer (default None).
 import itertools
 
 print(list(itertools.zip_longest([1, 2], [3], fillvalue=-1)))

@@ -1,7 +1,7 @@
-# 经典 __iter__/__next__ 协议迭代器在推导式中的消费。
-# 覆盖列表/集合/字典推导式、if 过滤、元组目标解包、嵌套与多层 for、
-# 无注解 __next__ 的动态元素、非 StopIteration 异常透传及循环内重复物化的资源安全。
-# 期望输出与 CPython 3.14 逐字节可比。
+# Consumption of classic __iter__/__next__ protocol iterators in comprehensions.
+# Covers list/set/dict comprehensions, if filters, tuple target unpacking, nesting and multi-level for,
+# dynamically typed elements from unannotated __next__, non-StopIteration exception propagation, and resource safety for repeated materialization in loops.
+# Expected output is byte-comparable with CPython 3.14.
 
 class Nat:
     def __init__(self, n: int) -> None:
@@ -119,7 +119,7 @@ for consumer in ["listcomp", "setcomp", "dictcomp", "sum", "sorted"]:
     except ValueError as e:
         print("caught", consumer, str(e), b.i)
 
-# 空迭代器与 min/max 空序列 ValueError
+# Empty iterators and min/max on empty sequences raise ValueError
 print("empty", [x for x in Nat(0)], sorted({x for x in Nat(0)}), sum(Nat(0)))
 for fn in ["min", "max"]:
     try:
@@ -131,7 +131,7 @@ for fn in ["min", "max"]:
     except ValueError as e:
         print("empty raises", fn, str(e))
 
-# 循环内重复创建临时迭代器物化：临时栈与元素引用计数不得跨轮累积或提前释放。
+# Repeated temporary iterator materialization in a loop: the temp stack and element refcounts must not accumulate across rounds or free early.
 acc = 0
 for k in range(200):
     acc = acc + sum([x * k + len(w) for x in Nat(3) for w in Words() if len(w) == 4])

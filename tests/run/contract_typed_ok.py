@@ -1,5 +1,5 @@
 # pyadamas: strict-contract
-# 0.868：全部标注齐全的导出面在契约模式下也能通过。
+# 0.868: a fully annotated export surface also passes in contract mode.
 def add(a: int, b: int) -> int:
     return a + b
 

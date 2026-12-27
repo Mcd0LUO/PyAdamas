@@ -1,11 +1,11 @@
 # pyadamas: vect
-# float 减号归约（s = s - expr）的 2-lane 向量化回归（阶段 B3）：
-#   * 归约识别原来只认 BinKind::Add；本轮放行 float 的 Sub（累加器在左），
-#     发射期按 lane 顺序发 subsd（先 lane0 再 lane1）→ 与标量逐位一致；
-#   * int 的 Sub 归约仍保守走标量（paddq 那条线只覆盖加，neg 要额外 scratch）；
-#   * sqrt + 减号归约组合（nbody energy 内层的形状）现在也能向量化；
-#   * 覆盖 n=0/1/2/3/5/7（含奇数尾）、负数、共享表达式（FSCR 副本提取）、
-#     混合量级（舍入顺序必须与标量一致）。
+# 2-lane vectorization regression for float subtraction reduction (s = s - expr) (phase B3):
+#   * reduction recognition used to accept only BinKind::Add; this round allows float Sub (accumulator on the left),
+#     emitting subsd in lane order (lane0 then lane1) -> bit-identical with scalar;
+#   * int Sub reduction still conservatively goes scalar (the paddq path only covers addition; negation needs extra scratch);
+#   * sqrt + subtraction reduction combination (the nbody energy inner shape) now vectorizes too;
+#   * covers n=0/1/2/3/5/7 (including odd tails), negatives, shared expressions (FSCR copy extraction),
+#     mixed magnitudes (rounding order must match scalar).
 import math
 
 
@@ -53,7 +53,7 @@ def _case_sub_mixmag() -> None:
 
 
 def _case_int_sub() -> None:
-    # int 减号归约：本轮仍走标量（判据只放行 float），只钉正确性。
+    # int subtraction reduction: still scalar this round (the predicate only allows float); correctness only.
     a = [3, -1, 5, 2, 8, -4]
     t = 7
     for j in range(6):

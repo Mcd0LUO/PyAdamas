@@ -1,4 +1,4 @@
-# 普通虚调用：同一组调用点接收基类、继承实现和不同的同槽覆盖。
+# Ordinary virtual calls: one set of call sites receives the base, an inherited implementation and different same-slot overrides.
 from typing import Any
 
 
@@ -52,7 +52,7 @@ class BrokenReading(Reading):
 
 
 class UnrelatedReading:
-    # 和 Reading 的方法同槽，但不是其子类，且字段布局不同。
+    # Same slot as Reading's method, but not a subclass of it, and with a different field layout.
     def __init__(self, x: int, y: int) -> None:
         self.y = y
         self.x = x
@@ -69,13 +69,13 @@ class UnrelatedReading:
 
 def probe(reading: Reading) -> None:
     tag = reading.tag()
-    # value 的回退必须执行恰好一次，且随后的 product 要读到新值。
+    # value's fallback must run exactly once, and the following product must see the new value.
     value = reading.value()
     product = reading.product()
     print(tag, value, product)
 
 
-# Any 允许同槽的非子类通过静态类型为 Reading 的调用点。
+# Any lets non-subclasses sharing the slot pass a call site statically typed as Reading.
 unrelated: Any = UnrelatedReading(8, 9)
 counting = CountingReading(10, 7)
 readings: list[Reading] = [
@@ -92,7 +92,7 @@ for reading in readings:
     try:
         probe(reading)
     except ValueError as err:
-        # 抛错前的写入必须保留；probe 中的 print 则不能执行。
+        # Writes before the throw must be preserved; a print in probe must not execute.
         print("caught", err, reading.x)
 
 # --- expect ---

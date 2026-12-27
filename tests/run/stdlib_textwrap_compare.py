@@ -1,11 +1,11 @@
-# 370_textwrap —— stdlib/textwrap.py 与 CPython 对拍（折行/缩进/截断）
+# 370_textwrap -- stdlib/textwrap.py compared with CPython (folding/indent/truncate)
 #
-# 覆盖面：wrap/fill/shorten/dedent/indent、TextWrapper 类（属性 + 私有钩子
-# _munge_whitespace/_split/_wrap_chunks/_handle_long_word、子类覆写 wrap），
-# 参数面 width/initial_indent/subsequent_indent/expand_tabs/tabsize/
+# Coverage: wrap/fill/shorten/dedent/indent, the TextWrapper class (attributes + private hooks
+# _munge_whitespace/_split/_wrap_chunks/_handle_long_word, subclass override of wrap),
+# parameter surface width/initial_indent/subsequent_indent/expand_tabs/tabsize/
 # replace_whitespace/fix_sentence_endings/break_long_words/drop_whitespace/
-# break_on_hyphens/max_lines/placeholder，以及 ValueError 口径。
-# 期望输出由 CPython 3.14.4 textwrap 逐行生成（见文件尾）。
+# break_on_hyphens/max_lines/placeholder, and ValueError contracts.
+# Expected output generated line by line from CPython 3.14.4 textwrap (see end of file).
 import textwrap
 
 TEXT = "the quick brown fox jumps over the lazy dog"
@@ -15,20 +15,20 @@ print(textwrap.fill(TEXT, 15))
 print(repr(textwrap.fill(TEXT, 12, initial_indent="> ",
                         subsequent_indent=".. ")))
 
-# 连字符 / em-dash 断点
+# Hyphen / em-dash break points
 print(textwrap.wrap("one-two-three-four-five", 8))
 print(textwrap.wrap("one-two-three-four-five", 8, break_on_hyphens=False))
 print(textwrap.wrap("Hello there -- you goof-ball, use the -b option!", 20))
 print(textwrap.wrap("a-bc ab-c a-b-c x-y-z", 10))
 print(textwrap.wrap("foo---bar one--two", 12))
 
-# 超长词与 break_long_words
+# Very long words and break_long_words
 print(textwrap.wrap("averyveryverylongword", 5))
 print(textwrap.wrap("averyveryverylongword", 5, break_long_words=False))
 print(textwrap.wrap("supercalifragilistic-expialidocious", 10, max_lines=1,
                     placeholder="..."))
 
-# 空白：tab 展开 / 空白替换 / 丢弃
+# Whitespace: tab expansion / replacement / dropping
 print(repr(textwrap.fill("a\tb\n\nc", 5)))
 print(textwrap.wrap("a\tb", 3, expand_tabs=False))
 print(textwrap.wrap("a\tb", 3, expand_tabs=False, replace_whitespace=False))
@@ -56,7 +56,7 @@ print(repr(textwrap.shorten("Hello  world!", 11, placeholder="...")))
 print(repr(textwrap.shorten("   ", 5)))
 print(repr(textwrap.shorten("a b c d e f", 9)))
 
-# 空文本
+# Empty text
 print(textwrap.wrap("", 10), repr(textwrap.fill("", 10)))
 print(textwrap.wrap("   ", 10))
 
@@ -75,7 +75,7 @@ print(repr(textwrap.indent("a\r\n b\rc\nd", "> ")))
 print(repr(textwrap.indent("a\nb", "")))
 print(repr(textwrap.indent("a\n\nb", "  ", lambda line: len(line) > 2)))
 
-# TextWrapper 属性与私有钩子
+# TextWrapper attributes and private hooks
 w = textwrap.TextWrapper(width=20)
 print(w.width, repr(w.initial_indent), repr(w.subsequent_indent))
 print(w.expand_tabs, w.replace_whitespace, w.fix_sentence_endings)
@@ -105,7 +105,7 @@ print(repr(b.fill("one two three four")))
 
 print(textwrap.wrap("foo bar baz qux", 10, max_lines=0))
 print(textwrap.wrap("foo bar baz qux", 10, max_lines=0, placeholder="..."))
-# ValueError 口径
+# ValueError contracts
 try:
     textwrap.wrap("x", 0)
 except ValueError as e:

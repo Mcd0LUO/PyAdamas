@@ -1,4 +1,4 @@
-# Callable[[T], R] 注解：函数值跨模块/跨变量传递后按静态签名间接调用（M4 基础）。
+# Callable[[T], R] annotation: function values passed across modules/variables call through the static signature (M4 basic).
 def apply(f: Callable[[int], int], n: int) -> int:
     acc = 0
     for i in range(n):

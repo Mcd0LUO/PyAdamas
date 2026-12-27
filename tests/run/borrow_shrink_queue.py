@@ -5,7 +5,6 @@
 # is rewritten by B2 into pa_list_self_suffix (in-place shrink, releasing prefix elements). Each round
 # reads item from pending only for read-only tuple[i] access -> borrow slot avoids per-round inc/dec. Safety relies on
 # shrink liveness: after shrinking and before reassignment, item must not be read again.
-#
 # pyadamas: borrow
 N = 3000
 

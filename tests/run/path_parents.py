@@ -1,4 +1,4 @@
-# pathlib.Path.parents：父目录序列（list[pathlib.Path]）与 CPython 语义对齐。
+# pathlib.Path.parents: parent sequence (list[pathlib.Path]) aligned with CPython semantics.
 import sys
 from pathlib import Path
 

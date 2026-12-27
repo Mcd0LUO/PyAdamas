@@ -1,4 +1,4 @@
-# subprocess 异常 from-import / 限定名 except 与 from subprocess import run, Popen 回归。
+# Regression for subprocess exception from-import / qualified-name except and from subprocess import run, Popen.
 import os
 import sys
 import time
@@ -30,7 +30,7 @@ def func_local_imports(cmd_ok: list[str], cmd_sleep: list[str]) -> int:
     p = Popen(cmd_ok, stdout=PIPE, stderr=PIPE, text=True)
     o, _ = p.communicate()
     try:
-        run(cmd_sleep, timeout=0.15, capture_output=True)
+        run(cmd_sleep, timeout=0.1, capture_output=True)
     except TimeoutExpired:
         print("func_local_te_caught")
     return r.returncode + p.returncode + (1 if o == r.stdout else 0)
@@ -47,18 +47,18 @@ def from_local_named(cmd_ok: list[str]) -> str:
 
 
 def main():
-    # from subprocess import 异常：裸名 except / raise / 实例化。
+    # from subprocess import exceptions: bare-name except / raise / instantiation.
     try:
-        subprocess.run(self_cmd(["--child-sleep", "2.0"]), timeout=0.2, capture_output=True)
+        subprocess.run(self_cmd(["--child-sleep", "0.5"]), timeout=0.1, capture_output=True)
     except TimeoutExpired:
         print("bare_te_caught")
     try:
         subprocess.run(self_cmd(["--child-fail"]), check=True, capture_output=True)
     except CalledProcessError:
         print("bare_cpe_caught")
-    # SubprocessError 是 TimeoutExpired 与 CalledProcessError 的基类。
+    # SubprocessError is the base class of TimeoutExpired and CalledProcessError.
     try:
-        subprocess.run(self_cmd(["--child-sleep", "2.0"]), timeout=0.2, capture_output=True)
+        subprocess.run(self_cmd(["--child-sleep", "0.5"]), timeout=0.1, capture_output=True)
     except SubprocessError:
         print("base_catches_timeout")
     try:
@@ -78,9 +78,9 @@ def main():
     e2 = CalledProcessError(1, "cmd")
     print("exc_instances_ok:", e1 is not None, e2 is not None)
 
-    # except subprocess.* / except sp.* 限定名捕获 run 抛出的异常。
+    # except subprocess.* / except sp.* qualified names catch exceptions raised by run.
     try:
-        subprocess.run(self_cmd(["--child-sleep", "2.0"]), timeout=0.2, capture_output=True)
+        subprocess.run(self_cmd(["--child-sleep", "0.5"]), timeout=0.1, capture_output=True)
     except sp.TimeoutExpired:
         print("sp_te_from_run_caught")
     try:
@@ -88,14 +88,14 @@ def main():
     except sp.CalledProcessError:
         print("sp_cpe_from_run_caught")
     try:
-        subprocess.run(self_cmd(["--child-sleep", "2.0"]), timeout=0.2, capture_output=True)
+        subprocess.run(self_cmd(["--child-sleep", "0.5"]), timeout=0.1, capture_output=True)
     except subprocess.SubprocessError:
         print("subprocess_base_from_run_caught")
 
-    # 非异常限定属性不进入异常匹配：PIPE/DEVNULL/STDOUT 常量值仍正常。
+    # Non-exception qualified attributes do not enter exception matching: PIPE/DEVNULL/STDOUT constant values still work.
     print("pipe_consts_usable:", PIPE == -1 and DEVNULL == -3 and STDOUT == -2)
 
-    # from subprocess import run, Popen 直接调用（模块级裸名与别名）。
+    # Direct calls through from subprocess import run, Popen (module-level bare name and alias).
     r = run(self_cmd(["--child-out"]), capture_output=True, text=True)
     print("from_run:", r.returncode, repr(r.stdout), repr(r.stderr))
     p = Popen(self_cmd(["--child-in"]), stdin=PIPE, stdout=PIPE, stderr=PIPE, text=True)
@@ -113,7 +113,7 @@ def main():
     except CalledProcessError:
         print("from_run_check_cpe")
 
-    print("func_local_ret:", func_local_imports(self_cmd(["--child-out"]), self_cmd(["--child-sleep", "2.0"])))
+    print("func_local_ret:", func_local_imports(self_cmd(["--child-out"]), self_cmd(["--child-sleep", "0.5"])))
     print("from_local_named:", repr(from_local_named(self_cmd(["--child-out"]))))
 
 

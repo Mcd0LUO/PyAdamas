@@ -1,4 +1,4 @@
-# weakref.WeakValueDictionary 最小切片（0.953）：值释放后条目自动消失。
+# weakref.WeakValueDictionary minimal slice : entries disappear automatically when values are released.
 import weakref
 
 

@@ -1,4 +1,4 @@
-# 容器内的可调用实例必须走 __call__，不能当构造器（0.953 前是静默错值）。
+# Callable instances stored in containers must dispatch through __call__, not act as constructors (previously a silent wrong value).
 
 
 class C:

@@ -1,4 +1,4 @@
-# 类的类型检查正例：布局、继承、字段、方法签名
+# Class type-checking positive cases: layout, inheritance, fields, method signatures
 
 class Shape:
     name: str
@@ -29,7 +29,7 @@ class Square(Shape):
 
 class Cube(Square):
     def area(self) -> float:
-        # 调父类实现要走 self，而不是 super()：super 还没做
+        # Calling the parent implementation goes through self, not super(): super is not implemented yet
         return self.side * self.side * 6.0
 
 
@@ -42,7 +42,7 @@ for one in shapes:
     total = total + one.area()
 print(total)
 
-# 可选字段
+# Optional field
 class Maybe:
     tag: str
     inner: "Maybe | None"
@@ -55,7 +55,7 @@ m: Maybe = Maybe("a")
 if m.inner is not None:
     print(m.inner.tag)
 
-# 字段是容器
+# Field is a container
 class Bag:
     items: list[int] = []
 
@@ -67,7 +67,7 @@ b.add(1)
 b.add(2)
 print(len(b.items))
 
-# 方法返回自身的类型
+# Method returns its own type
 class Chain:
     n: int = 0
 
@@ -78,3 +78,9 @@ class Chain:
 c: Chain = Chain()
 c.inc().inc().inc()
 print(c.n)
+
+# --- expect ---
+# square 4 4.0
+# 15.0
+# 2
+# 3

@@ -1,11 +1,11 @@
-# P5 收尾（dynattr）：unknown 接收者的 obj.m(...) 在静态方法表失配后的
-# 「取属性 → 调用可调用值」派发（实例 dict / __getattr__ / __getattribute__）。
+# P5 wrap-up (dynattr): unknown receiver obj.m(...) after a static method-table miss dispatches
+# 'get attribute -> call the callable value' (instance dict / __getattr__ / __getattribute__).
 #
-# 旧实现：pa_dyn_resolve_site 在名字表失配后直接抛 AttributeError —— 即使
-# 实例 dict 里挂着一个绑定方法、或 __getattr__ 会返回可调用值。
-# 现在：取到「堆闭包」形态的可调用值就用站点 argc 生成的适配器调用（站点
-# 统一约定传 self，适配器丢掉它再转给绑定好的闭包）；取到非可调用值报
-# 清晰 TypeError（CPython 也是 TypeError）。
+# Old implementation: pa_dyn_resolve_site raised AttributeError right after the name-table miss -- even if the
+# instance dict held a bound method or __getattr__ would return a callable value.
+# Now: a callable value in heap-closure form is called with an adapter generated for the site's argc (sites
+# uniformly pass self; the adapter drops it then forwards to the bound closure); a non-callable value reports a
+# clear TypeError (CPython also raises TypeError).
 from typing import Any, Callable
 
 
@@ -18,7 +18,7 @@ class DictCaller:
 
 
 d = DictCaller(3)
-# 实例 dict 里挂绑定方法（跨模块一样的堆闭包形态）
+# Bound method in the instance dict (same heap-closure form across modules)
 setattr(d, "mul", d._mul)
 x: Any = d
 print(x.mul(14))
@@ -95,7 +95,7 @@ except TypeError:
     print("not-callable")
 
 
-# 实例 dict 里的非可调用值：同样清晰 TypeError，不把整数当代码指针调。
+# Non-callable value in the instance dict: likewise a clear TypeError, never calls the int as a code pointer.
 setattr(d, "num", 5)
 m: Any = d
 try:
@@ -113,7 +113,7 @@ class Mixed:
 
 
 mx: Any = Mixed()
-# int 实参传给 float 形参：被调侧做 int→float（与静态派发口径一致）
+# int argument passed to a float parameter: the callee converts int->float (same contract as static dispatch)
 print(mx.blend(2))
 print(mx.blend(2.25))
 # --- expect ---

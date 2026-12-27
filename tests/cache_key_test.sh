@@ -1,38 +1,38 @@
 #!/usr/bin/env bash
-# tests/cache_key_test.sh —— P1-2b：缓存键行为回归（把「静态对账」升级成「翻转开关必 miss」）
+# tests/cache_key_test.sh -- P1-2b: cache-key behavior regression (upgrades static reconciliation to 'flipping a switch must miss')
 #
-# 背景：
-#   tools/config_registry.def 用「affects_codegen=1 + cache=key」声明 PYADAMAS_* 开关
-#   必须进模块缓存身份（src/driver/build_cache.cpp 的 toolchain_id()）。
-#   tools/check_config_registry.py 只做**静态文本对账**（名字出现在缓存键代码里即通过）；
-#   本脚本做**行为验证**：用隔离的 PYADAMAS_CACHE_DIR 观察真实 hit/miss，漏键必报红。
+# Background:
+#   tools/config_registry.def declares PYADAMAS_* switches with affects_codegen=1 + cache=key
+#   that must enter module cache identity (toolchain_id() in src/driver/build_cache.cpp).
+#   tools/check_config_registry.py only does **static text reconciliation** (name appears in cache key code => pass);
+#   this script does **behavior verification**: uses an isolated PYADAMAS_CACHE_DIR to observe real hit/miss; a missing key must go red.
 #
-# 每个开关的验证序列（`build -v` 的 stderr：`note: building module` / `note: cached module`；
-# 全程 PYADAMAS_NO_PROGCACHE=1，排除整程序产物缓存对判定的干扰）：
-#   ① 空缓存首编       → 必须 miss（building）      ；否则缓存隔离/探测失效
-#   ② 同输入再编       → 必须 hit （cached）        ；否则基线缓存不稳定，无法判定
-#   ③ 翻转开关再编     → **必须 miss**              ；核心断言：缓存键覆盖该开关
-#   ④ 去掉开关再编     → 成功且产物与基线**逐字节相同**；行为回到基线
-#   ⑤ 去掉开关再编一遍 → 必须 hit                   ；缓存重新对齐基线
+# Verification sequence per switch (`build -v` stderr: `note: building module` / `note: cached module`;
+# PYADAMAS_NO_PROGCACHE=1 throughout so whole-program artifact cache does not interfere):
+#   (1) first build on empty cache -> must miss (building)     ; otherwise cache isolation/probe is broken
+#   (2) rebuild with same input     -> must hit  (cached)      ; otherwise baseline cache is unstable and cannot judge
+#   (3) rebuild with flipped switch -> **must miss**           ; core assertion: cache key covers that switch
+#   (4) rebuild with switch removed-> succeeds and artifact is **byte-identical** to baseline; behavior back to baseline
+#   (5) rebuild with switch removed again -> must hit         ; cache realigns with baseline
 #
-# 用法：
-#   bash tests/cache_key_test.sh              # 默认：代表性子集（约 3s，硬性目标 <60s）
-#   bash tests/cache_key_test.sh --full       # 全部 affects_codegen=1 的 env 条目（约 10s）
-#   bash tests/cache_key_test.sh --selftest   # 注入式自检：模拟漏键必须报红（不动 C++）
-#   bash tests/cache_key_test.sh --list       # 列出全部条目、将用的翻转值、跳过原因
+# Usage:
+#   bash tests/cache_key_test.sh              # default: representative subset (~3s, hard budget <60s)
+#   bash tests/cache_key_test.sh --full       # all affects_codegen=1 env entries (~10s)
+#   bash tests/cache_key_test.sh --selftest   # injected self-check: simulated missing key must go red (no C++ changes)
+#   bash tests/cache_key_test.sh --list       # list all entries, the flip value used, and skip reasons
 #   bash tests/cache_key_test.sh --only NAME[,NAME=VALUE...]
-#   bash tests/cache_key_test.sh --def FILE   # 替代注册表（自测/实验用）
-#   bash tests/cache_key_test.sh --bin PATH   # 编译器路径（等价 PYADAMAS_BIN）
+#   bash tests/cache_key_test.sh --def FILE   # alternate registry (self-test/experiment)
+#   bash tests/cache_key_test.sh --bin PATH   # compiler path (same as PYADAMAS_BIN)
 #
-# 环境变量：
-#   PYADAMAS_BIN   编译器路径；默认 $ROOT/build/lead/pyadamas，回退 build/dev/pyadamas
-#   KEEP_TMP=1     保留临时目录（失败时也会自动保留并打印路径）
+# Environment:
+#   PYADAMAS_BIN   compiler path; defaults to $ROOT/build/lead/pyadamas, falls back to build/dev/pyadamas
+#   KEEP_TMP=1     keep the temp dir (failures keep it automatically and print the path)
 #
-# 定位：**刻意不进 --quick 闸门**（要真实编译+链接）。建议挂 tools/checkall.sh --full，
-# 或在改动 src/driver/build_cache.cpp / tools/config_registry.def 后独立跑：
+# Position: **intentionally not in the --quick gate** (needs real compile+link). Suggest hooking tools/checkall.sh --full,
+# or run standalone after changing src/driver/build_cache.cpp / tools/config_registry.def:
 #   bash tests/cache_key_test.sh --full
 #
-# 退出码：0 全过 / 1 有失败 / 2 用法或环境错误
+# Exit code: 0 all pass / 1 any failure / 2 usage or environment error
 set -u
 
 SELF="${BASH_SOURCE[0]}"
@@ -48,7 +48,7 @@ die() {
     exit 2
 }
 
-# ── 参数解析 ────────────────────────────────────────────────────
+# -- argument parsing --
 MODE=default
 DO_SELFTEST=0
 DO_LIST=0
@@ -75,13 +75,13 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# ── 环境消毒：清掉外部注入的 PYADAMAS_*，保证基线可复现 ──────────
+# -- env sanitization: clear externally injected PYADAMAS_*, keep the baseline reproducible --
 ENV_BIN=${PYADAMAS_BIN:-}
 sanitize_pyadamas_env() {
     local k
     while IFS= read -r k; do
         case "$k" in
-            PYADAMAS_BIN) : ;;    # 已提前保存到 ENV_BIN
+            PYADAMAS_BIN) : ;;    # saved earlier into ENV_BIN
             *) unset "$k" 2>/dev/null || true ;;
         esac
     done < <(env | awk -F= '/^PYADAMAS_[A-Za-z0-9_]+=/ {print $1}')
@@ -91,8 +91,8 @@ sanitize_pyadamas_env
 DEF=${DEF:-$ROOT/tools/config_registry.def}
 [ -f "$DEF" ] || die "注册表不存在：$DEF"
 
-# ── 解析 .def：取 affects_codegen=1（第 5 列）的条目 ─────────────
-# 输出 5 列（TAB 分隔）：name kind cache default category
+# -- parse .def: take entries with affects_codegen=1 (5th column) --
+# Outputs 5 TAB-separated columns: name kind cache default category
 parse_def_entries() {
     awk -F'|' '
         function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
@@ -134,8 +134,8 @@ has_entry() {
     return 1
 }
 
-# 可翻转性判定：env 才能运行时翻转；cache=gap 是已登记缺口，跳过（静态闸门另判）。
-testable_reason() { # 打印 'testable' 或跳过原因
+# Flipability: only env can be flipped at runtime; cache=gap is a registered gap and is skipped (static gate judges separately).
+testable_reason() { # Prints 'testable' or the skip reason
     local n=$1
     case "${KIND[$n]}" in
         env) ;;
@@ -148,42 +148,42 @@ testable_reason() { # 打印 'testable' 或跳过原因
     esac
 }
 
-# ── 每个开关的翻转值 ────────────────────────────────────────────
-# 原则：切到与 -O2 下的**有效默认**相反的一侧；值模式给数值/路径，存在性模式给 1。
-# 新增 codegen 开关时在这里补一行（漏补会走下面的启发式并打 NOTE）。
+# -- flip value per switch --
+# Rule: flip to the side opposite to the **effective default** under -O2; value mode gets a number/path, presence mode gets 1.
+# Add a line here for each new codegen switch (missing ones fall through to the heuristic below with a NOTE).
 flip_value() {
     local n=$1
     case "$n" in
-        PYADAMAS_ALIGN_CHECK)        echo 1 ;;   # 默认 off，存在性
-        PYADAMAS_APPEND_FILL_HEAP)   echo 0 ;;   # 默认 on → =0 回退（R12）
-        PYADAMAS_AVX2)               echo 0 ;;   # 默认 on
-        PYADAMAS_AVX512)             echo 0 ;;   # 默认 on
-        PYADAMAS_BCE)                echo 1 ;;   # R2b 边界消除扩展，默认 off，存在性
-        PYADAMAS_BORROW_OPT)         echo 1 ;;   # -O3 才默认开，-O2 下 off
-        PYADAMAS_CDECL_CPP)          echo cc ;;  # 显式设为默认值：unset→set 必须改变缓存身份
-        PYADAMAS_CC_FLAGS)           echo -g ;;  # 值是一串合法 cc flags；"1" 不是 cc 参数会编译失败
-        PYADAMAS_DEVIRT_VCALL)       echo 1 ;;   # 默认 off，存在性开关（改 asm）
+        PYADAMAS_ALIGN_CHECK)        echo 1 ;;   # default off, presence
+        PYADAMAS_APPEND_FILL_HEAP)   echo 0 ;;   # default on -> =0 falls back (R12)
+        PYADAMAS_AVX2)               echo 0 ;;   # default on
+        PYADAMAS_AVX512)             echo 0 ;;   # default on
+        PYADAMAS_BCE)                echo 1 ;;   # R2b bounds-elimination extension, default off, presence
+        PYADAMAS_BORROW_OPT)         echo 1 ;;   # only on by default at -O3, off at -O2
+        PYADAMAS_CDECL_CPP)          echo cc ;;  # explicitly set to default value: unset->set must change cache identity
+        PYADAMAS_CC_FLAGS)           echo -g ;;  # value is a valid cc flags string; "1" is not a cc arg and would fail to compile
+        PYADAMAS_DEVIRT_VCALL)       echo 1 ;;   # default off, presence switch (changes asm)
         PYADAMAS_EXC_DIRECT)         echo 1 ;;
         PYADAMAS_FORCE_UNKNOWN_INDEX) echo 1 ;;
         PYADAMAS_GC_BARRIER)         echo 1 ;;
-        PYADAMAS_INLINE_OPT)         echo 1 ;;   # 同上（-O3 开）
-        PYADAMAS_INLINE_STRDICT)     echo 0 ;;   # 默认 on（R4b 起），=0 回退 → 存在性开关（改 asm）
-        PYADAMAS_JOBS_EMIT)          echo 3 ;;   # 0→3：模式位进 toolchain_id（P2-S2）
+        PYADAMAS_INLINE_OPT)         echo 1 ;;   # same as above (on at -O3)
+        PYADAMAS_INLINE_STRDICT)     echo 0 ;;   # default on (since R4b), =0 falls back -> presence switch (changes asm)
+        PYADAMAS_JOBS_EMIT)          echo 3 ;;   # 0->3: mode bits enter toolchain_id (P2-S2)
         PYADAMAS_LANG_GAPS)          echo 1 ;;
-        PYADAMAS_LIST_SUFFIX)        echo 1 ;;   # 同上（-O3 开）
-        PYADAMAS_LOOP_OPT)           echo 0 ;;   # 数值掩码，默认 3
+        PYADAMAS_LIST_SUFFIX)        echo 1 ;;   # same as above (on at -O3)
+        PYADAMAS_LOOP_OPT)           echo 0 ;;   # numeric mask, default 3
         PYADAMAS_NANBOX)             echo 1 ;;
         PYADAMAS_NANBOX_IMM)         echo 1 ;;
         PYADAMAS_NANBOX_INT_TAG)     echo 1 ;;
         PYADAMAS_NANBOX_TAGS)        echo 1 ;;
-        PYADAMAS_NO_BOUNDS)          echo 1 ;;   # 历史静默错值的开关：必须 miss
+        PYADAMAS_NO_BOUNDS)          echo 1 ;;   # historical silent-wrong-value switch: must miss
         PYADAMAS_NO_FPLIVE)          echo 1 ;;
         PYADAMAS_NO_RA)              echo 1 ;;
         PYADAMAS_RA_OPT)             echo 1 ;;
-        PYADAMAS_RA_POOLCAP)         echo 2 ;;   # 数值
-        PYADAMAS_STR_IADD)           echo 0 ;;   # -O2 起默认开
-        PYADAMAS_TYPE_TAGS)          echo 0 ;;   # 默认 auto（本机 -O2 下有效为开）
-        PYADAMAS_VECT)               echo 0 ;;   # 默认 on（任务给的示例）
+        PYADAMAS_RA_POOLCAP)         echo 2 ;;   # numeric
+        PYADAMAS_STR_IADD)           echo 0 ;;   # on by default since -O2
+        PYADAMAS_TYPE_TAGS)          echo 0 ;;   # default auto (effectively on under local -O2)
+        PYADAMAS_VECT)               echo 0 ;;   # default on (task example)
         PYADAMAS_VECT_FASTFLOAT)     echo 1 ;;
         *)
             local v
@@ -194,7 +194,7 @@ flip_value() {
     esac
 }
 
-# 未登记开关的启发式：off/未设/auto/空 → 1（打开）；on → 0（关闭）；含数字 → 0。
+# Heuristic for unregistered switches: off/unset/auto/empty -> 1 (enabled); on -> 0 (disabled); contains digits -> 0.
 default_flip_value() {
     local d=$1
     case "$d" in
@@ -205,14 +205,14 @@ default_flip_value() {
     esac
 }
 
-# 默认（快速）子集：覆盖「值模式 / 存在性模式 / 默认开→关 / 数值 / diagnostics-但改 asm」各形态。
+# Default (fast) subset: covers value mode / presence mode / default on->off / numeric / diagnostics-but-changes-asm shapes.
 DEFAULT_CASES=(
-    'PYADAMAS_VECT=0'        # 值模式，默认开（任务示例）
-    'PYADAMAS_NO_BOUNDS=1'   # 存在性模式；历史上静默错值的那次
-    'PYADAMAS_AVX2=0'        # 默认开 → 关
-    'PYADAMAS_LOOP_OPT=0'    # 数值掩码
-    'PYADAMAS_ALIGN_CHECK=1' # diagnostic 但改 asm（P1 刚补进缓存键）
-    'PYADAMAS_EXC_DIRECT=1'  # experimental 存在性开关
+    'PYADAMAS_VECT=0'        # value mode, default on (task example)
+    'PYADAMAS_NO_BOUNDS=1'   # presence mode; the one that silently had wrong values
+    'PYADAMAS_AVX2=0'        # default on -> off
+    'PYADAMAS_LOOP_OPT=0'    # numeric mask
+    'PYADAMAS_ALIGN_CHECK=1' # diagnostic but changes asm (just added to cache key in P1)
+    'PYADAMAS_EXC_DIRECT=1'  # experimental presence switch
 )
 
 is_default_entry() {
@@ -249,7 +249,7 @@ if [ "$DO_LIST" = 1 ]; then
     exit 0
 fi
 
-# ── 解析编译器路径 ──────────────────────────────────────────────
+# -- resolve compiler path --
 BIN=${BIN_ARG:-$ENV_BIN}
 if [ -z "$BIN" ]; then
     for cand in "$ROOT/build/lead/pyadamas" "$ROOT/build/dev/pyadamas"; do
@@ -259,11 +259,11 @@ fi
 [ -n "$BIN" ] || die "找不到 pyadamas；用 --bin PATH 或 PYADAMAS_BIN 指定"
 [ -x "$BIN" ] || die "编译器不存在或不可执行：$BIN"
 
-# ── 自测：验证「缓存键漏项」一定会被本脚本判红 ──────────────────
+# -- self-test: verify a 'missing cache key' always goes red here --
 run_selftest() {
     local st rc fail_n=0 pass_n=0
     st=$(mktemp -d "${TMPDIR:-/tmp}/pyadamas-cachekey-selftest.XXXXXX") || die "mktemp 失败"
-    # 子脚本的 TMPDIR 指到 st 下：反例子跑会因失败保留临时目录，随 st 一起清掉，不污染 /tmp。
+    # Child script TMPDIR points under st: failed counterexamples keep their temp dirs, cleaned with st, never polluting /tmp.
     mkdir -p "$st/tmp"
     echo "── selftest：验证「缓存键漏项必须报红」 ──"
 
@@ -281,9 +281,9 @@ run_selftest() {
         fail_n=$((fail_n + 1))
     fi
 
-    # 反例：向 .def 副本追加一个「声明 cache=key、但编译器并不读」的开关。
-    # 翻转它不会改变缓存身份（整程序缓存已关、模块清单也没它）→ 构建必然命中缓存，
-    # 脚本必须判红并打印开关名 + 证据。这与「把某个开关从 toolchain_id() 里删掉」等价。
+    # Counterexample: append a switch to a .def copy that declares cache=key but the compiler never reads.
+    # Flipping it does not change cache identity (whole-program cache is off and it is not in module manifest) -> build hits cache,
+    # so the script must go red and print the switch name + evidence. Equivalent to dropping a switch from toolchain_id().
     echo "  [2/2] 反例：注入 PYADAMAS_CACHEKEY_SELFTEST（模拟缓存键漏项）必须红"
     local fake_def="$st/def_missing_key.def"
     cp "$DEF" "$fake_def"
@@ -316,7 +316,7 @@ if [ "$DO_SELFTEST" = 1 ]; then
     exit $?
 fi
 
-# ── 临时工作区与测试源 ──────────────────────────────────────────
+# -- temp workspace and test sources --
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pyadamas-cachekey.XXXXXX") || die "mktemp 失败"
 PASS_N=0
 FAIL_N=0
@@ -345,8 +345,8 @@ xs = [1, 2, 3]
 print(add(xs[0], xs[2]))
 PYEOF
 
-# ── 单次构建 ────────────────────────────────────────────────────
-# run_build <cache_dir> <输出> <日志> [VAR=VAL...]
+# -- single build --
+# run_build <cache_dir> <output> <log> [VAR=VAL...]
 run_build() {
     local cache=$1 out=$2 log=$3
     shift 3
@@ -366,8 +366,8 @@ run_build() {
 saw_building() { grep -q 'note: building module' "$1"; }
 saw_cached()   { grep -q 'note: cached module' "$1"; }
 
-# ── 失败取证 ────────────────────────────────────────────────────
-case_fail() { # case_fail <标题> <日志> [说明]
+# -- failure evidence --
+case_fail() { # case_fail <title> <log> [note]
     local title=$1 log=$2 note=${3:-}
     FAIL_N=$((FAIL_N + 1))
     FAIL_LIST+=("${CUR_NAME}=${CUR_VALUE}：$title")
@@ -384,7 +384,7 @@ case_fail() { # case_fail <标题> <日志> [说明]
     echo "       复现：env PYADAMAS_CACHE_DIR='$CUR_CACHE' PYADAMAS_NO_PROGCACHE=1 '${CUR_NAME}=${CUR_VALUE}' '$BIN' build -v -O2 -o /tmp/pyadamas-flip '$SRC'"
 }
 
-# ── 单个开关的完整验证序列 ──────────────────────────────────────
+# -- complete verification sequence for one switch --
 run_case() {
     CUR_NAME=$1
     CUR_VALUE=$2
@@ -395,7 +395,7 @@ run_case() {
     local log rc
     mkdir -p "$CUR_CACHE" "$outdir"
 
-    # ① 空缓存首编：必须重编
+    # (1) first build on empty cache: must rebuild
     log="$TMP/cases/$tag/01-baseline.log"
     run_build "$CUR_CACHE" "$base_bin" "$log"
     rc=$?
@@ -404,7 +404,7 @@ run_case() {
         case_fail "基线构建没有触发重编（缓存探测机制失效：缓存目录未隔离？）" "$log"; return
     fi
 
-    # ② 同输入再编：必须命中
+    # (2) rebuild with same input: must hit
     log="$TMP/cases/$tag/02-warm.log"
     run_build "$CUR_CACHE" "$base_bin" "$log"
     rc=$?
@@ -413,7 +413,7 @@ run_case() {
         case_fail "基线第二次构建未命中缓存（缓存不稳定，本开关无法判定）" "$log"; return
     fi
 
-    # ③ 翻转开关再编：核心断言 —— 必须 miss
+    # (3) rebuild with flipped switch: core assertion -- must miss
     log="$TMP/cases/$tag/03-flip.log"
     run_build "$CUR_CACHE" "$flip_bin" "$log" "$CUR_NAME=$CUR_VALUE"
     rc=$?
@@ -431,7 +431,7 @@ run_case() {
         return
     fi
 
-    # ④ 去掉开关再编：必须成功，且产物与基线逐字节一致（行为回到基线）
+    # (4) rebuild with switch removed: must succeed and artifact is byte-identical to baseline (behavior returns to baseline)
     log="$TMP/cases/$tag/04-revert.log"
     run_build "$CUR_CACHE" "$revert_bin" "$log"
     rc=$?
@@ -442,7 +442,7 @@ run_case() {
         return
     fi
 
-    # ⑤ 再编一遍：缓存必须重新对齐基线
+    # (5) build again: cache must realign with baseline
     log="$TMP/cases/$tag/05-rebase.log"
     run_build "$CUR_CACHE" "$rebase_bin" "$log"
     rc=$?
@@ -455,7 +455,7 @@ run_case() {
     echo "  ok   [${CUR_NAME}=${CUR_VALUE}] 基线→hit / 翻转→miss / 回退→字节一致 / 再编→hit"
 }
 
-# ── 用例选择 ────────────────────────────────────────────────────
+# -- case selection --
 CASE_SPECS=()
 if [ -n "$ONLY_RAW" ]; then
     MODE=only

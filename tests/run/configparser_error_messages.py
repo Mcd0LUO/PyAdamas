@@ -1,4 +1,4 @@
-# configparser 错误路径：异常类型与消息逐字对拍 CPython。
+# configparser error paths: exception types and messages compared word-for-word with CPython.
 import configparser
 
 c = configparser.ConfigParser()
@@ -69,7 +69,7 @@ try:
 except configparser.NoSectionError as e:
     print("E16", str(e))
 
-# 插值错误
+# Interpolation error
 try:
     c3 = configparser.ConfigParser()
     c3.read_string("[s]\na = %(zz)s\n")
@@ -107,7 +107,7 @@ try:
 except configparser.InterpolationSyntaxError as e:
     print("E22", str(e))
 
-# 异常层级（用 except 匹配验证）
+# Exception hierarchy (verified with except matching)
 try:
     raise configparser.NoSectionError("x")
 except configparser.Error:

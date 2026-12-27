@@ -214,16 +214,26 @@ def tasks(args, directory):
                    *(["--full"] if full else [])), "fixedpoint-units.json")
     if mode == "fixedpoint":
         return
+    census = mode in ("light", "merge", "full")
     if mode not in ("micro", "case"):
         yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
-        yield Lane("ctest", 1, ("ctest", "--test-dir", directory, "--no-tests=error", "--output-on-failure"))
+        if census:
+            # The oracle's 568 fixtures are a long, IO-heavy fixed lane. Queue it
+            # before the short unit tests so it starts with the self-build and
+            # never becomes the tail that decides the run length.
+            oracle = max(1, min(5, n - workers - 1))
+            yield Lane("oracle", oracle, (py, "bootstrap/check_cases.py", directory, str(oracle)))
+        ctest_slots = 2 if n >= 8 else 1
+        yield Lane("ctest", ctest_slots, ("ctest", "--test-dir", directory,
+                   "--no-tests=error", "--output-on-failure", "-j", str(ctest_slots)))
         suite_jobs = min(8, max(1, n // 2))
         suite_opts = ("--opt", "2") if mode in ("smoke", "quick") else ("--opt", "0", "--opt", "2")
         yield Lane("compile_suite", suite_jobs, (py, "tools/compile_suite.py",
                    "--compiler", str(compiler), "--runtime", str(rt),
                    "--jobs", str(suite_jobs), *suite_opts))
         if mode in ("merge", "full") and n >= 4:
-            yield Lane("test_codegen", 4, (py, "bootstrap/test_codegen.py", compiler))
+            # Serial unit tests: a 4-slot claim bought no wall time.
+            yield Lane("test_codegen", 1, (py, "bootstrap/test_codegen.py", compiler))
         if mode in ("merge", "full"):
             yield Lane("test_profile_short", 1, (py, "bootstrap/test_profile_short.py"))
             yield Lane("test_memoryssa", 1, (py, "bootstrap/test_memoryssa.py"))
@@ -261,7 +271,6 @@ def tasks(args, directory):
                      "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
-    census = mode in ("light", "merge", "full")
     # Merge keeps the full CTest/oracle/layout coverage but trims the two
     # elastic corpus lanes to the checked-in REQUIRED+EXTRA core.  Light and
     # release retain the complete timing-sensitive corpus.
@@ -276,9 +285,6 @@ def tasks(args, directory):
         flags.append("--resident")
     if args.linker:
         flags.extend(["--linker", args.linker])
-    if census:
-        oracle = min(n, max(1, min(8, remaining//4)))
-        yield Lane("oracle", oracle, (py, "bootstrap/check_cases.py", directory, str(oracle)))
     # Elastic lanes consume the free slots, including slots released by other lanes.
     for opt in (2, 0):
         prefix = "coverage" if census else mode
@@ -578,6 +584,8 @@ def verify(args, directory, lanes):
                 local = env
                 if task.name == "remaining_targets":
                     local = dict(env, JOBS=str(task.jobs - 1))
+                if task.name == "ctest":
+                    local = dict(env, PYADAMAS_TEST_JOBS=str(6 if task.jobs > 1 else 1))
                 if task.name == "l5":
                     workers = max(1, task.jobs - 2)
                     local = dict(env, CHECKALL_GUARD_JOBS=str(max(1,task.jobs-workers)),

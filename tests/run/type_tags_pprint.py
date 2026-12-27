@@ -1,12 +1,12 @@
 # 330_type_tags_pprint —— P2：stdlib/pprint.py（pformat/pprint/PrettyPrinter）
 # pyadamas: type-tags
 #
-# pprint 是独立模块：tag 必须跨模块调用边界（P2 的 pa_ptag_in/len 侧信道）。
-# 单行放得下时按 repr 口径（与 CPython 逐字节一致），放不下按 CPython 的
-# 断行缩进/键值对齐口径。
-# 文档化边界：dict 键按 sort_dicts=True（CPython 默认）排序，本用例的字面量
-# 键序恰好与排序结果一致；容器元素无逐元素 tag，嵌套 bool/None/tuple/set/
-# bytes 不在本用例范围（sort_dicts/indent/compact 见 stdlib_pprint_sortdicts.py）。
+# pprint is a separate module: tags must cross module call boundaries (P2's pa_ptag_in/len side channel).
+# When it fits on one line, use the repr form (byte-identical with CPython); otherwise CPython's
+# line-break indentation/key-value alignment contract.
+# Documented boundary: dict keys are sorted with sort_dicts=True (CPython default), and this case's literal
+# key order happens to equal the sorted result; container elements have no per-element tag, so nested bool/None/tuple/set/
+# bytes are out of scope (sort_dicts/indent/compact in stdlib_pprint_sortdicts.py).
 import pprint
 
 pprint.pprint({"a": [1, 2, 3], "b": {"c": 4}})

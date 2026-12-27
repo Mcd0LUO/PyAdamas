@@ -1,4 +1,4 @@
-# shlex 引号/切分往返口径（CPython 实跑取期望）。
+# shlex quote/split round-trip contract (expectations from a real CPython run).
 import shlex
 
 words = ["", "plain", "a b", "it's", "a'b'c", "~$#", "a\nb", "\t",

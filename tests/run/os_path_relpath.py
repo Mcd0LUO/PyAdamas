@@ -1,5 +1,5 @@
-# os.path.relpath：CPython posixpath 语义（abspath 归一化 + 组件公共前缀）。
-# 覆盖绝对/相对、公共前缀、上溯、根、"."、空 start。
+# os.path.relpath: CPython posixpath semantics (abspath normalization + common component prefix).
+# Covers absolute/relative, common prefix, going up, root, ".", empty start.
 import os
 
 print(os.path.relpath("/a/b/c", "/a/b"))

@@ -1,6 +1,6 @@
-# 三参 pow 的结果类型（0.495）：任一参数为 big 时结果是 big。
-# 曾经只看前两参，pow(2, 3, m_big) 被标成 int，降级返回的 big 指针被当成机器整数。
-# expect 来自 CPython 3.14.4。
+# Result type of three-argument pow (0.495): if any argument is big, the result is big.
+# It once looked only at the first two arguments and typed pow(2, 3, m_big) as int, reading the big pointer returned by lowering as a machine integer.
+# Expect block from CPython 3.14.4.
 m: big = 7
 print(pow(2, 3, m))
 print(pow(2, 3, m) == 1)

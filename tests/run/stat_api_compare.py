@@ -1,4 +1,4 @@
-# stat 位常量与判定函数对拍。
+# stat bit constants and predicate functions compared with CPython.
 import stat
 print("bits", stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)
 print("isreg", stat.S_ISREG(stat.S_IFREG), stat.S_ISREG(stat.S_IFDIR))

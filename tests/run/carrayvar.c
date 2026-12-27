@@ -1,4 +1,4 @@
-/* 0.564：数组类型的 extern 变量 —— 用 C/Python 同形的 T[N] 声明。 */
+/* 0.564: array-typed extern variables -- declared with the C/Python-identical T[N] form. */
 #include <stdint.h>
 int vals3[3] = {10, 20, 30};
 int64_t vals64[3] = {100, 200, 300};

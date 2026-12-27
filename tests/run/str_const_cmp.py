@@ -1,14 +1,14 @@
-# str_const_cmp ——字符串与字面量比较 / str(int) 内联快路径的语义钉子
+# str_const_cmp -- string-vs-literal comparison / str(int) inline fast path semantics pinning
 #
-# 覆盖三处默认开启的代码生成改动（通用路径，非基准特判）：
-#   1) PYADAMAS_CMP_STRCONST：`x ==/!= "字面量"`（<=8 字节）展开成「长度 +
-#      逐字节立即数」比较，顺序比较（< <= > >=）不得走相等特化；
-#   2) PYADAMAS_STR_INT_INLINE：str(int) 的 0..9 直接取 pa_char_tab 驻留串，
-#      与运行时 pa_str_from_i64 返回同一对象（含负数/多位数回退）；
-#   3) PYADAMAS_IDX_STR_MIN / PYADAMAS_INLINE_NONNEG：str 下标守卫与内联非负
-#      标记只改指令选择，不改结果。
-# 字符串都经参数/拼接/切片走运行期路径，避免常量折叠把比较整体吃掉。
-# 输出与 CPython 3.14 逐字节一致。
+# Covers three default-on code generation changes (general paths, no benchmark special-casing):
+#   1) PYADAMAS_CMP_STRCONST: `x ==/!= "literal"` (<=8 bytes) expands to 'length +
+#      per-byte immediate' comparison; ordering comparisons (< <= > >=) must not use the equality specialization;
+#   2) PYADAMAS_STR_INT_INLINE: str(int) for 0..9 takes the interned pa_char_tab string directly,
+#      the same object as runtime pa_str_from_i64 returns (negatives/multi-digit fall back);
+#   3) PYADAMAS_IDX_STR_MIN / PYADAMAS_INLINE_NONNEG: the str subscript guard and inline non-negative
+#      marker only change instruction selection, not results.
+# Strings go through parameters/concatenation/slicing at runtime so constant folding does not eat the comparison.
+# Output matches CPython 3.14 byte-for-byte.
 
 
 def keep(s: str) -> str:
@@ -35,7 +35,7 @@ def eq_mix(x: str) -> int:
 
 
 def ord_mix(x: str) -> int:
-    # 顺序比较：内容序不是指针序，必须走 pa_str_cmp 语义。
+    # Ordering comparison: content order is not pointer order; must use pa_str_cmp semantics.
     n = 0
     if x < "b":
         n = n + 1
@@ -75,7 +75,7 @@ while k < 12:
     v = k * 3 - 4
     print(v, str(v), str(v)[0])
     k = k + 1
-# 动态拼接/切片结果与字面量比较（非驻留对象）
+# Dynamically concatenated/sliced results compared with literals (non-interned objects)
 parts = []
 parts.append("a")
 parts.append("b")

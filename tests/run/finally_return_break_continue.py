@@ -1,4 +1,4 @@
-# finally 体内的 return / break / continue。
+# return / break / continue inside a finally body.
 
 import asyncio
 

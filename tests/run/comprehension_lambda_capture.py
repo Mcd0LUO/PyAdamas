@@ -1,6 +1,6 @@
-# 推导式里的 lambda：含 lambda 的 list/set/dict 推导式脱糖成
-#「生成器表达式 + 构造器」，循环变量成为合成函数的局部变量，闭包捕获
-# 与 CPython 一致（所有 lambda 共享循环结束时的值）。
+# Lambdas in comprehensions: list/set/dict comprehensions containing lambdas desugar to
+# 'generator expression + constructor'; loop variables become locals of the synthetic function, and closure capture
+# matches CPython (all lambdas share the value at loop end).
 def main() -> None:
     fs = [lambda: i * 10 for i in range(3)]
     for f in fs:

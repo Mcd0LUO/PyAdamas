@@ -1,4 +1,4 @@
-# pathlib.Path 声明式签名迁移：构造器/方法/属性与 / 运算符对拍 CPython。
+# pathlib.Path declarative signature migration: constructor/methods/attributes and / operator compared with CPython.
 import os
 import tempfile
 from pathlib import Path

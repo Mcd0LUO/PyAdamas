@@ -1,36 +1,36 @@
 # pyadamas: posix-only
-# net 读缓冲语义（netio4）：stream recv 的短读/EOF/wait_readable/SHUT_RD/
-# 非阻塞 EAGAIN 行为必须在「有/无运行期读缓冲」（PYADAMAS_NET_RECVBUF=1/0）下逐字节一致。
+# net read-buffer semantics (netio4): stream recv short read/EOF/wait_readable/SHUT_RD/
+# non-blocking EAGAIN behavior must be byte-identical with and without the runtime read buffer (PYADAMAS_NET_RECVBUF=1/0).
 import net
 
-# 1) 短读：一次 send 100B，recv(10) 只给 10B，剩余数据仍可读
+# 1) Short read: send 100B at once, recv(10) returns only 10B, the rest stays readable
 a, b = net.socketpair()
 net.send_all(a, b"x" * 100)
 print(net.recv(b, 10) == b"x" * 10)
-print(net.wait_readable(b, 0))          # 还有 90B 可读（内核队列或运行期缓冲）
-print(len(net.recv(b, 1000)))           # 一次拿光剩余 90B
-print(net.wait_readable(b, 0))          # 读空后不可读
+print(net.wait_readable(b, 0))          # 90B left readable (kernel queue or runtime buffer)
+print(len(net.recv(b, 1000)))           # Drain the remaining 90B in one call
+print(net.wait_readable(b, 0))          # Not readable after draining
 
-# 2) EOF：对端 SHUT_WR 后 recv 返回空 bytes，重复 recv 仍为空
+# 2) EOF: after the peer SHUT_WR, recv returns empty bytes; repeated recv stays empty
 net.shutdown(a, 1)
 print(net.recv(b, 10))
 print(net.recv(b, 10))
-print(net.wait_readable(b, 0))          # EOF 可读（read 立即返回 0）
+print(net.wait_readable(b, 0))          # EOF readable (read returns 0 immediately)
 net.close(a)
 net.close(b)
 
-# 3) SHUT_RD：Linux 只禁止后续接收、不丢弃已排队数据 —— 缓冲里的同批字节
-#    必须仍可读（读完后才返回空），与无缓冲路径逐字节一致
+# 3) SHUT_RD: on Linux it only forbids further receives and does not discard already queued data -- the same batch in the buffer
+#    must stay readable (only empty after drained), identical with the unbuffered path
 a2, b2 = net.socketpair()
 net.send_all(a2, b"y" * 100)
-print(len(net.recv(b2, 10)))            # 消费 10B（其余进运行期缓冲/内核队列）
+print(len(net.recv(b2, 10)))            # Consume 10B (the rest goes into the runtime buffer / kernel queue)
 net.shutdown(b2, 0)
-print(net.recv(b2, 100))                # 排队数据仍返回
-print(net.recv(b2, 10))                 # 排空后读到空
+print(net.recv(b2, 100))                # Queued data still returned
+print(net.recv(b2, 10))                 # Read empty after draining
 net.close(a2)
 net.close(b2)
 
-# 4) 显式非阻塞 fd 无数据：仍抛 BlockingIOError（不被运行期缓冲吞掉）
+# 4) Explicit non-blocking fd with no data: still raises BlockingIOError (not swallowed by the runtime buffer)
 a3, b3 = net.socketpair()
 net.set_nonblocking(b3, True)
 try:

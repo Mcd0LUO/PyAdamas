@@ -1,4 +1,4 @@
-# itertools.islice 接受任意可迭代（0.952）：range/str/tuple/list 都先物化。
+# itertools.islice accepts arbitrary iterables : range/str/tuple/list are all materialized first.
 import itertools
 print(list(itertools.islice(range(10), 3)))
 print(list(itertools.islice(range(10), 2, 5)))

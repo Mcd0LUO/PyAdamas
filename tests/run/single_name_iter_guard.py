@@ -1,7 +1,7 @@
-# 448: enumerate / zip 用**单个名字**作目标时也要有迭代守卫。
-# 快速路径原先要求目标可解构（`for i, v in ...`），单名目标落到物化路径，
-# 看不到源容器的长度变化 —— 迭代中改 dict 静默跑完。
-# 现在单名目标也走快速路径：两个值由 bind_iter_pair 构成元组再赋值。
+# 448: enumerate / zip with a **single name** as target also need an iteration guard.
+# The fast path required a destructurable target (`for i, v in ...`); single-name targets fell to the materialized path
+# and never saw length changes of the source container -- mutating a dict during iteration silently finished.
+# Single-name targets now take the fast path: bind_iter_pair builds the pair tuple and assigns it.
 
 
 d: dict[str, int] = {"a": 1, "b": 2}

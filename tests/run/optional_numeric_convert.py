@@ -1,14 +1,14 @@
-# Optional 类型的隐式转换：源侧与**目标侧**都必须剥壳后做数值/堆转换。
+# Implicit conversion for Optional types: both the source side and the **target side** must unwrap before numeric/heap conversion.
 #
-# 缺陷（0.951 修）：`assignable` 有一条「反向放宽」（Optional[T] 当 T 用不报错），
-# 但降级层 `coerce()` 拿到的静态类型仍是 Optional，不命中任何具体分支 →
-# 直通、零转换。两个方向都漏：
-#   源侧：`o: int|None = 3; x: float = o` → int 位模式落进 float 槽（1.5e-323）
-#   目标侧：`x: float|None = 1` → 同样是 5e-324
-# 更严重的堆类型：`x: big|None = 3` / `x: complex|None = 2` 会把裸整数当对象
-# 指针存进堆类型槽，print 时解引用 → SIGSEGV（三档全崩）。
+# Defect: `assignable` had a 'reverse relaxation' (using Optional[T] as T does not error),
+# but lowering's `coerce()` still received the Optional static type and hit no concrete branch ->
+# passthrough, zero conversion. Both directions were missing:
+#   source side: `o: int|None = 3; x: float = o` -> int bit pattern lands in a float slot (1.5e-323)
+#   target side: `x: float|None = 1` -> likewise 5e-324
+# More severe for heap types: `x: big|None = 3` / `x: complex|None = 2` store a bare integer as an object
+# pointer in a heap-type slot and print dereferences it -> SIGSEGV (crashed in all three tiers).
 #
-# 对拍：python3 tests/run/optional_numeric_convert.py 逐字节一致。
+# Comparison: python3 tests/run/optional_numeric_convert.py matches byte-for-byte.
 
 
 def take_float(x: float) -> float:
@@ -20,28 +20,28 @@ def take_big(x: big) -> str:
 
 
 def main() -> None:
-    # 源侧 Optional[int] → float 形参
+    # Source side Optional[int] -> float parameter
     o: int | None = 3
     print('src->arg', take_float(o))
 
-    # 源侧 Optional[int] → float 变量
+    # Source side Optional[int] -> float variable
     x: float = o
     print('src->var', x)
 
-    # 目标侧 Optional[float] ← int
+    # Target side Optional[float] <- int
     y: float | None = 1
     print('tgt-opt', y)
 
-    # 目标侧 Optional[big] ← int（修复前段错误）
+    # Target side Optional[big] <- int (segfaulted before the fix)
     z: big | None = 3
     print('tgt-big', z)
     print('tgt-big-arg', take_big(z))
 
-    # 目标侧 Optional[complex] ← int（修复前段错误）
+    # Target side Optional[complex] <- int (segfaulted before the fix)
     c: complex | None = 2
     print('tgt-complex', c)
 
-    # None 赋值仍然合法（不能被剥壳逻辑误伤）
+    # Assigning None stays legal (must not be caught by the unwrap logic)
     n: float | None = None
     print('none-ok', n is None)
 

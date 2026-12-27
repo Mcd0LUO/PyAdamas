@@ -1,10 +1,10 @@
-# P0 异常上下文（pending/current）恢复：except 体内抛出的新异常被就地接住后，
-# 正在处理的原异常不能丢；随后的裸 raise 必须重抛它，而不是丢失成 RuntimeError。
-# 修复前：首例静默走 except RuntimeError（打印 nested lost），带局部捕获的裸
-# 重抛直接 "No active exception to reraise" 退出 1。
-# 期望输出由 CPython 3.14.4 验证。
+# P0 exception context (pending/current) restore: after a new exception thrown inside an except body is caught in place,
+# the original exception being handled must not be lost; a following bare raise must re-raise it, not turn into RuntimeError.
+# Before the fix: the first case silently entered except RuntimeError (printed nested lost), and a bare
+# re-raise with a local catch exited 1 with "No active exception to reraise".
+# Expected output verified with CPython 3.14.4.
 
-# 1) 首轮审计 nested：外层 except 里抛出并接住 TypeError，随后裸 raise。
+# 1) First audit nested: throw and catch TypeError inside the outer except, then bare raise.
 try:
     try:
         raise ValueError("outer")
@@ -20,7 +20,7 @@ except RuntimeError:
     print("nested lost")
 
 
-# 2) 两层 try 嵌套：每层 except 都先抛出/接住本地异常，再裸 raise 原异常。
+# 2) Two nested try levels: each except throws/catches its local exception first, then bare-raises the original.
 try:
     try:
         try:
@@ -43,7 +43,7 @@ except ValueError as e:
     print("outer", e)
 
 
-# 3) 普通 except 的裸重抛：局部捕获不改变要重抛的对象。
+# 3) Bare re-raise in an ordinary except: a local catch does not change the object being re-raised.
 try:
     try:
         raise ValueError("orig")
@@ -57,7 +57,7 @@ except ValueError as e:
     print("reraised", e)
 
 
-# 4) 抑制：except 接住后不重抛，异常不得在收尾时复活。
+# 4) Suppression: no re-raise after catching, the exception must not resurrect at cleanup.
 try:
     try:
         raise ValueError("inner")
@@ -67,7 +67,7 @@ except ValueError:
     print("leaked")
 
 
-# 5) 正常出口：try/except/else/finally 都不抛。
+# 5) Normal exit: try/except/else/finally all without throwing.
 try:
     print("body")
 except ValueError:

@@ -1,6 +1,6 @@
-# P3 纯标量自递归单层展开钉子（PYADAMAS_INLINE_OPT）：fib/fact/双参尾递归
-# 形态展开后值必须逐位一致；负例（heap 实参递归、含 handler 递归、自调用
-# 点 >2 的 ackermann）不得展开且语义不变；深递归仍正确。
+# P3 pure-scalar self-recursion single-level unroll pinning (PYADAMAS_INLINE_OPT): fib/fact/two-parameter tail recursion
+# must agree bit-for-bit after unrolling; negative cases (heap-argument recursion, recursion with a handler, ackermann with >2
+# self-call sites) must not unroll and semantics stay unchanged; deep recursion still works.
 def fib(n: int) -> int:
     if n < 2:
         return n

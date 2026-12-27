@@ -2,7 +2,7 @@
 # Native tree: the historical C++ translation-unit and include checks live at cpp-final.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Windows 的 WindowsApps/python3 可能是返回 49 的商店占位 stub，需实际试跑验证。
+# Windows' WindowsApps/python3 may be a store placeholder stub returning 49, so probe by running it.
 PY_BIN=""
 for cand in python3 python; do
   if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then

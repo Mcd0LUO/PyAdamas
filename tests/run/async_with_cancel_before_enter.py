@@ -1,5 +1,5 @@
-# 取消发生在 __aenter__ 尚未完成时（其内部 await 点），__aexit__ 不得
-# 被调用：只有成功进入 with 体后才需要清理。
+# Cancellation while __aenter__ has not completed (its inner await point): __aexit__ must not
+# be called -- cleanup is only needed after entering the with body successfully.
 import asyncio
 
 

@@ -77,7 +77,7 @@ def main():
     print("wait_pos_default:", pw.wait(5.0))
     print("wait_repeat:", pw.wait())
 
-    pt = subprocess.Popen(self_cmd(["--child-exit-after", "0", "3.0"]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pt = subprocess.Popen(self_cmd(["--child-exit-after", "0", "0.6"]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         pt.wait(0.2)
         print("wait_pos_timeout_missed")

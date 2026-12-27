@@ -1,4 +1,4 @@
-# C 互操作 v1：cimport + .cpya 声明文件
+# C interop v1: cimport + .cpya declaration file
 cmodule("clib")
 link("m")
 link("m")
@@ -20,7 +20,7 @@ def abs32(x: int32) -> int32: pass
 @extern("isalpha")
 def is_alpha(c: int32) -> bool: pass
 def malloc(n: int) -> ptr: pass
-# 带元素类型的指针返回值：支持 p[i] 解引用。
+# Pointer return with element type: supports p[i] dereference.
 @extern("malloc")
 def malloc_i(n: int) -> ptr[int]: pass
 @extern("malloc")
@@ -30,19 +30,19 @@ def free(p: ptr) -> None: pass
 def free_opt(p: Optional[str]) -> None: pass
 def memset(p: ptr[int], v: int32, n: int) -> ptr[int]: pass
 def getenv(name: str) -> Optional[str]: pass
-# 可变参数：参数表末尾的 ... 允许任意多个额外实参。
+# Varargs: a trailing ... in the parameter list allows any number of extra arguments.
 def printf(fmt: str, *args: unknown) -> int32: pass
-# C 回调：比较函数收到元素指针，PyAdamas 侧用 ptr[int] 标注后解引用。
+# C callback: the comparison function receives element pointers; the PyAdamas side annotates ptr[int] and dereferences.
 def qsort(base: ptr, n: int, size: int, cmp: Callable[[ptr[int], ptr[int]], int]) -> None: pass
-# 8 个 int 参数：验证超过 6 个时走栈。
+# 8 int arguments: verifies that arguments beyond 6 go on the stack.
 def syscall(n: int, a1: int, a2: int, a3: int, a4: int, a5: int, a6: int, a7: int) -> int: pass
-# 缓冲区传参：list[float] / list[int] / bytes 的 data 指针。
+# Buffer arguments: the data pointer of list[float] / list[int] / bytes.
 def modf(x: float, iptr: ptr[float]) -> float: pass
 @extern("time")
 def time_at(t: ptr[int]) -> int: pass
 def memcmp(a: ptr, b: ptr, n: int) -> int32: pass
 
-# 带字段的 C 结构体：布局按 C 规则计算，ptr[tm] 可直接读写字段。
+# C struct with fields: layout per C rules; ptr[tm] reads/writes fields directly.
 class tm:
     tm_sec: int32
     tm_min: int32
@@ -60,8 +60,8 @@ def gmtime(t: ptr[int]) -> ptr[tm]: pass
 @extern("malloc")
 def malloc_tm(n: int) -> ptr[tm]: pass
 
-# 按值结构体：8 字节 INTEGER 返回（rax）、16 字节返回（rax/rdx）、
-# 4 字节按值传参（整数寄存器）。
+# By-value structs: 8-byte INTEGER return (rax), 16-byte return (rax/rdx),
+# 4-byte by-value argument (integer register).
 class div_t:
     quot: int32
     rem: int32
@@ -76,5 +76,5 @@ def ldiv(n: long, d: long) -> ldiv_t: pass
 def htonl(x: uint32) -> uint32: pass
 def inet_ntoa(a: in_addr) -> str: pass
 
-# C 全局变量：optind 是 int（getopt 的全局游标），初始值为 1。
+# C global: optind is an int (getopt's global cursor), initialized to 1.
 optind: int32

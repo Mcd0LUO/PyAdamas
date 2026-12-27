@@ -17,9 +17,8 @@
 # ## What this case guards
 #
 # Normal destruction (no exception) works as usual -- this is the main use of __del__ and must not be restricted
-# by adding abort. The raising abort path is verified by a targeted script outside tests/timeout:
-#
-#     pyadamas run del_raises_aborts.py ; echo $?   # expect 134
+# by adding abort. The raising abort path is verified by a targeted script: a __del__ that raises
+# aborts the process (exit code 134).
 
 
 class Fine:

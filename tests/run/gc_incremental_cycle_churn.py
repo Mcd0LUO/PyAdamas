@@ -1,4 +1,4 @@
-# 增量标记正确性：标记期 cycle churn（Node 环 + dict 自环），大分配量逼出 major。
+# Incremental marking correctness: cycle churn during marking (Node cycles + self-referential dicts), large allocation forces major.
 class Node:
     def __init__(self, v: int) -> None:
         self.v = v

@@ -1,12 +1,12 @@
-# 异构 list 字面量的成员/计数/索引判等：NaN 同一性快捷 + 数值比较（P0-3，
+# Membership/count/index equality for heterogeneous list literals: NaN identity shortcut + numeric comparison (P0-3,
 # historical design notes §4.3）。
 #
-# 历史形态：`nan = float('nan'); zs = [nan, 'x']` 被自举前端推成 list[float]，
-# 成员/计数/索引走浮点值比较（NaN != NaN）→ False/0/ValueError。C++ 把异构
-# 字面量推成 list[unknown]，同一 float 盒走对象同一性快捷，其余按数值比。
+# History: `nan = float('nan'); zs = [nan, 'x']` was inferred as list[float] by the selfhost frontend,
+# so membership/count/index used float value comparison (NaN != NaN) -> False/0/ValueError. C++ inferred heterogeneous
+# literals as list[unknown]; the same float box takes the object-identity shortcut and the rest compare numerically.
 #
-# 覆盖：NaN 同一性命中（in/count/index）、混合数值容器、int/float 跨类型比、
-# NaN 自身 == 为 False、缺失元素仍抛 ValueError。输出与 CPython 3.14 逐字节一致。
+# Covers: NaN identity hit (in/count/index), mixed numeric containers, int/float cross-type comparison,
+# NaN == itself is False, missing elements still raise ValueError. Output matches CPython 3.14 byte-for-byte.
 
 nan = float('nan')
 zs = [nan, 'x']

@@ -1,7 +1,7 @@
-# argparse 基本解析面：位置/可选、actions、nargs、type、choices、缩写、
-# bundling、-- 分隔、dest 推断、parse_known_args、Namespace 动态属性。
-# 对拍 CPython：0.953 起动态域 bool/None 为规范单例盒，可正确显示/比较；
-# 本用例仍以比较与条件取值为主，覆盖 Namespace 动态属性。
+# argparse basic parsing surface: positional/optional, actions, nargs, type, choices, abbreviation,
+# bundling, -- separator, dest inference, parse_known_args, Namespace dynamic attributes.
+# Compared with CPython: the dynamic domain has canonical singleton boxes for bool/None that display/compare correctly;
+# this case still focuses on comparisons and conditional values, covering Namespace dynamic attributes.
 import argparse
 
 p = argparse.ArgumentParser(prog="tool")
@@ -17,7 +17,7 @@ print(ns.verbose == True, ns.o is None)
 ns2 = p.parse_args(["x"])
 print(ns2.num, ns2.mode, ns2.rest, ns2.verbose == False)
 
-# dest 推断与显式 dest
+# dest inference and explicit dest
 p2 = argparse.ArgumentParser(prog="t")
 a1 = p2.add_argument("-f", "--foo-bar")
 a2 = p2.add_argument("--baz", "-b")
@@ -26,7 +26,7 @@ a4 = p2.add_argument("-s", "--long-name", dest="custom")
 print(a1.dest, a2.dest, a3.dest, a4.dest)
 print(p2.parse_args(["-s", "v"]).custom)
 
-# bundling / 附着值 / = 形式
+# bundling / attached values / = form
 p3 = argparse.ArgumentParser(prog="t")
 p3.add_argument("-a", action="store_true")
 p3.add_argument("-b", action="store_true")
@@ -38,7 +38,7 @@ print(n.a == True, n.b == False, n.f)
 n = p3.parse_args(["-f=-x"])
 print(n.f)
 
-# -- 分隔与交错
+# -- separator and interleaving
 p4 = argparse.ArgumentParser(prog="t")
 p4.add_argument("x")
 p4.add_argument("--opt")
@@ -49,7 +49,7 @@ print(n.x, n.opt)
 n = p4.parse_args(["--", "--opt"])
 print(n.x, n.opt is None)
 
-# 缩写
+# Abbreviation
 p5 = argparse.ArgumentParser(prog="t")
 p5.add_argument("--foo-bar")
 print(p5.parse_args(["--foo", "v"]).foo_bar)
@@ -59,7 +59,7 @@ p5b.add_argument("--foo-bar")
 ns5, ex5 = p5b.parse_known_args(["--foo", "v"])
 print(ex5)
 
-# nargs 各形态
+# nargs forms
 p6 = argparse.ArgumentParser(prog="t")
 p6.add_argument("--n", type=int, nargs=2)
 p6.add_argument("--one", nargs=1)
@@ -100,24 +100,24 @@ p15 = argparse.ArgumentParser(prog="t")
 p15.add_argument("--no-arg", action="store_false")
 print(p15.parse_args([]).no_arg == True, p15.parse_args(["--no-arg"]).no_arg == False)
 
-# type=float 与运算
+# type=float and arithmetic
 p16 = argparse.ArgumentParser(prog="t")
 p16.add_argument("--x", type=float)
 n = p16.parse_args(["--x", "2.5"])
 print(n.x * 2)
 
-# 负数当值
+# Negative numbers as values
 p17 = argparse.ArgumentParser(prog="t")
 p17.add_argument("--n", type=int)
 print(p17.parse_args(["--n", "-5"]).n)
 
-# parse_known_args 剩余
+# parse_known_args leftovers
 p18 = argparse.ArgumentParser(prog="t")
 p18.add_argument("--known")
 ns18, ex18 = p18.parse_known_args(["--known", "k", "--unknown", "u", "extra"])
 print(ns18.known, ex18)
 
-# Namespace 动态属性操作
+# Namespace dynamic attribute operations
 p19 = argparse.ArgumentParser(prog="t")
 p19.add_argument("--val", type=int, default=1)
 ns19 = p19.parse_args([])

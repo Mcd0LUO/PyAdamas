@@ -1,9 +1,9 @@
-# json_edge_semantics.py —— json 健壮化回归（0.314）：对拍 CPython json 语义。
-# 键强制转换 / ensure_ascii / separators / allow_nan / indent=0 /
-# loads 严格数字文法与 CPython 风格错误消息。expect 段钉自 CPython 3.14。
+# json_edge_semantics.py -- json robustness regression (0.314): compared with CPython json semantics.
+# Key coercion / ensure_ascii / separators / allow_nan / indent=0 /
+# loads strict number grammar and CPython-style error messages. Expect block pinned from CPython 3.14.
 import json
 
-# ── dict 键强制转换（CPython：int→str、float→floatstr、bool→true/false、None→null）──
+# -- dict key coercion (CPython: int->str, float->floatstr, bool->true/false, None->null) --
 print(json.dumps({1: "a", 2: "b"}))
 print(json.dumps({10: 1, 2: 2}, sort_keys=True))
 print(json.dumps({-5: 1, 3: 2, 0: 0}, sort_keys=True))
@@ -32,7 +32,7 @@ print(json.dumps({"键": "值"}, ensure_ascii=False))
 ea = False
 print(json.dumps("变量开关", ensure_ascii=ea))
 
-# ── indent：None=紧凑，0/负数=换行不缩进 ──
+# -- indent: None=compact, 0/negative=newline without indentation --
 print(json.dumps({"a": 1}, indent=0))
 print(json.dumps({"a": 1}, indent=-1))
 print(json.dumps([1, 2], indent=0))
@@ -68,7 +68,7 @@ try:
 except ValueError as e:
     print("ValueError:", str(e))
 
-# ── loads：重复键 last-wins / 严格数字文法 / 错误消息与位置 ──
+# -- loads: duplicate keys last-wins / strict number grammar / error messages and positions --
 dd = json.loads('{"a": 1, "b": 9, "a": 3}', {"": 0})
 print(dd["a"], dd["b"])
 print(json.loads("0e0", 0.0))
@@ -150,7 +150,7 @@ bads('"\\x41"')
 bads('"\\u00"')
 bads('"\\uZZZZ"')
 
-# ── 往返 ──
+# -- round-trip --
 s = json.dumps({"x": [1, 2], "y": [3]}, sort_keys=True)
 r = json.loads(s, {"": [0]})
 print(r["x"], r["y"])
@@ -158,8 +158,8 @@ s2 = json.dumps({"中文": "值"}, ensure_ascii=False)
 r2 = json.loads(s2, {"": ""})
 print(r2["中文"])
 
-# ── 政策差异（CPython 不报错，pyadamas 按 int64/UTF-8 口径拒绝；钉住口径）──
-# CPython 大整数无限精度；pyadamas int64 溢出报 ValueError 而非回绕。
+# -- policy differences (CPython does not error; pyadamas rejects per int64/UTF-8 contract; pin the contract) --
+# CPython big integers are arbitrary precision; pyadamas int64 overflow raises ValueError instead of wrapping.
 try:
     json.loads("9223372036854775808", 0)
 except ValueError as e:
@@ -168,7 +168,7 @@ try:
     json.loads("-9223372036854775809", 0)
 except ValueError as e:
     print("ValueError:", str(e))
-# CPython 接受孤立代理码点；pyadamas str 是 UTF-8，无法表示，拒绝。
+# CPython accepts lone surrogate codepoints; pyadamas str is UTF-8 and cannot represent them, so it rejects.
 try:
     json.loads('"\\ud800"', "")
 except ValueError as e:

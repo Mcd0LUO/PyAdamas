@@ -1,6 +1,6 @@
-# fnmatch 匹配口径（CPython 实跑取期望）。
-# 注意：translate() 的正则文本不逐字对齐 CPython 3.14（CPython 用 \z 与原子组
-# (?>.*?b)，pa 的 re 用 \Z 且无原子组），这里只钉**匹配结果**这一可观测语义。
+# fnmatch matching contract (expectations from a real CPython run).
+# Note: translate()'s regex text does not match CPython 3.14 literally (CPython uses \z and atomic groups
+# (?>.*?b), pa's re uses \Z and no atomic groups); only the **matching result** observable semantics are pinned here.
 import fnmatch
 
 names = ["a.txt", "abc", "ax", "bx", "cx", "a[", "x\\y", "", ".hidden"]

@@ -1,24 +1,24 @@
 # pyadamas: devirt-guard
-# 多实现 VCall 的 2 路守卫直调（PYADAMAS_DEVIRT_GUARD，默认关）的语义钉子。
+# Two-way guarded direct call for multi-implementation VCall (PYADAMAS_DEVIRT_GUARD, off by default) semantics pinning.
 #
-# 形状取自 obj_dispatch：基类引用在热循环里调用同一槽，闭包内恰好两种实现
-# （基类实现 + 一个子类实现，另一个子类继承它）→ opt 遍把两个实现下标标到
-# VCall 上，后端发射「比较 vtable 槽里的实现指针 → 命中直调 / 未命中回退原
-# vcall」。本用例钉住：
-#   1) 两实现槽（weight：带实参，不会走 INLINE_OPT 的整数叶子内联）：两种
-#      接收者都命中守卫，直调入口必须与被覆盖的慢路径一致；
-#   2) 零参整数叶子槽（area）：叶子内联仍然优先（与 INLINE_OPT 路径的
-#      overlap），输出必须与 CPython 一致；
-#   3) 单实现槽（rank）：开门控时 A/B 规则一并执行 → 仍然是直调；
-#   4) 闭包内三种实现（score）：热多态点不生成守卫，必须逐次虚分派；
-#   5) 同槽的非布局基类实现 + 继承遮蔽（val）：B 规则直调一个调用点，2 路
-#      守卫覆盖另一个调用点（两个候选都是合法实现入口）。
+# Shape taken from obj_dispatch: a base reference calls the same slot in a hot loop, and the closure has exactly two implementations
+# (the base implementation + one subclass implementation, another subclass inherits it) -> the opt pass tags two implementation indices on the
+# VCall and the backend emits 'compare the implementation pointer in the vtable slot -> direct call on hit / fall back to
+# the original vcall on miss'. This case pins:
+#   1) Two-implementation slot (weight: takes arguments, does not go through INLINE_OPT's integer leaf inlining): both
+#      receivers hit the guard; the direct-call entry must match the overridden slow path;
+#   2) Zero-argument integer leaf slot (area): leaf inlining still wins (overlaps with the INLINE_OPT
+#      path), output must match CPython;
+#   3) Single-implementation slot (rank): enabling the switch runs the A/B rules too -> still a direct call;
+#   4) Three implementations in the closure (score): hot polymorphic sites get no guard and must dispatch virtually each time;
+#   5) Same-slot non-layout base implementation + inheritance shadowing (val): the B rule direct-calls one call site, the 2-way
+#      guard covers the other (both candidates are legal implementation entries).
 #
-# 注意：本用例**不能** import（含 from typing import Any）—— 2 路守卫与 A/B
-# 规则共用「入口模块 + 无 import ⇒ 类集合与 vtable 封闭」前提。闭包外的接收
-# 者（Any 注入的非子类实例）在单模块内不可构造，回退路径由 4) 的「不生成
-# 守卫」与守卫链的线性结构保证；因此这里不钉 Any 注入形态。
-# 输出与 CPython 逐字节一致。
+# Note: this case **must not** import (including from typing import Any) -- the 2-way guard and A/B rules
+# share the premise 'entry module + no imports => class set and vtable are closed'. Receivers outside the closure
+# (non-subclass instances injected via Any) cannot be constructed in a single module; the fallback path is guaranteed by
+# 4)'s 'no guard generated' and the linear guard chain; so the Any-injected shape is not pinned here.
+# Output matches CPython byte-for-byte.
 
 
 class Shape:
@@ -66,7 +66,7 @@ for r in range(3):
 print("dispatch", total)
 
 
-# 单实现槽：rank 全局唯一（子类不覆盖）→ A/B 规则直调。
+# Single-implementation slot: rank is globally unique (subclasses do not override) -> A/B rule direct call.
 class Ledger:
     def __init__(self, n: int) -> None:
         self.n = n
@@ -89,7 +89,7 @@ for i in range(4):
 print("single", r_total)
 
 
-# 三种实现：闭包内 score 有 3 个不同入口 → 不生成守卫，保持虚分派。
+# Three implementations: score in the closure has 3 distinct entries -> no guard, stays virtual.
 class Base3:
     def __init__(self, n: int) -> None:
         self.n = n
@@ -119,9 +119,9 @@ for o in objs3:
 print("poly", s_total)
 
 
-# 同槽 + 继承遮蔽：MA 是 Multi 的布局基类 → val_of_a 闭包内实现唯一（B 规则
-# 直调）；MB 不是布局基类、Multi 的槽是 MA 的实现 → val_of_b 闭包内两种实现
-# （2 路守卫：MB 的实现 / Multi 上的 MA 实现），两种接收者都必须正确分派。
+# Same slot + inheritance shadowing: MA is Multi's layout base -> val_of_a has a unique implementation in the closure (B rule
+# direct call); MB is not a layout base and Multi's slot holds MA's implementation -> val_of_b has two implementations in the closure
+# (2-way guard: MB's implementation / MA's implementation on Multi); both receivers must dispatch correctly.
 class MB:
     def val(self) -> int:
         return 4

@@ -1,5 +1,5 @@
-# bytes 构造负长度、count/index 的可选区间参数与边界语义。
-# 输出与 CPython 3.13 逐字节可比；异常只打印类型和消息。
+# bytes constructor negative length, optional range arguments for count/index and boundary semantics.
+# Output is byte-comparable with CPython 3.13; exceptions only print type and message.
 
 print(bytes(0))
 print(bytes(3))

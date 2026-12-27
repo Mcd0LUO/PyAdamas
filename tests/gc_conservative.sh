@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 保守 GC 模式等价性回归（3.10）：PYADAMAS_GC_CONSERVATIVE=1 必须与默认模式
-# 输出逐字节相同，且不能崩（UAF/碎片化都得是 0）。
+# Conservative GC mode equivalence regression (3.10): PYADAMAS_GC_CONSERVATIVE=1 must match the default mode
+# byte for byte, and must not crash (UAF/fragmentation must both be 0).
 #
-# 为什么单独一条：run_tests.sh 不传这个 env，保守模式曾经静默红（161 段错误，
-# 根因是 float 盒缓存只被静态数组持有、没进 GC 根表，见 docs/development/debugging.md §9）。
+# Why a separate script: run_tests.sh does not pass this env, and conservative mode was silently red before (161 segfaults;
+# root cause: the float box cache was held only by a static array and missing from the GC root table, see docs/development/debugging.md section 9).
 #
-# 用法: gc_conservative.sh <build_dir> <pyadamas>
+# Usage: gc_conservative.sh <build_dir> <pyadamas>
 set -u
 BUILD_DIR=${1:?usage: gc_conservative.sh <build_dir> <pyadamas>}
 PA=${2:?usage: gc_conservative.sh <build_dir> <pyadamas>}

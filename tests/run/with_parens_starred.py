@@ -1,4 +1,4 @@
-# 0.642：with 的括号形式（多上下文管理器）
+# 0.642: parenthesized with form (multiple context managers)
 class C:
     def __enter__(self):
         print("enter")

@@ -1,7 +1,4 @@
-# itertools 综合：组合生成器与扩展
-# 0.381 合并自 2 个文件：142_itertools_combos.py, 183_itertools_ext.py
-
-# ── 原 142_itertools_combos.py ──────────────────────────────────────
+# itertools misc: combinations generators and extensions
 
 import itertools
 from itertools import combinations
@@ -22,14 +19,12 @@ print(list(itertools.product([], [1])))
 print(list(itertools.combinations([1, 2], 3)))
 print(list(itertools.product()))
 
-# ── 原 183_itertools_ext.py ──────────────────────────────────────
-
-# itertools 的 stdlib 扩展层（stdlib/itertools.py）：
+# itertools stdlib extension layer (stdlib/itertools.py):
 # takewhile / dropwhile / filterfalse / compress / pairwise / groupby。
 #
-# 语义边界：本项目的 itertools 扩展统一接收 list、返回 list（不是惰性迭代器），
-# 因为 PyAdamas 没有通用迭代协议 —— 形参不能标注成「任意可迭代」。
-# 结果集合与 CPython 一致，只是求值时机不同。
+# Semantic boundary: this project's itertools extensions accept list and return list (not lazy iterators),
+# because PyAdamas has no general iteration protocol -- parameters cannot be annotated as 'any iterable'.
+# Result sets match CPython; only evaluation timing differs.
 import itertools
 
 print(itertools.takewhile(lambda x: x < 3, [1, 2, 3, 4]))
@@ -37,7 +32,7 @@ print(itertools.dropwhile(lambda x: x < 3, [1, 2, 3, 4]))
 print(itertools.filterfalse(lambda x: x % 2 == 0, [1, 2, 3, 4]))
 print(itertools.compress([1, 2, 3, 4], [1, 0, 1, 0]))
 
-# pairwise / groupby 返回 tuple 的列表：用下标取，避免依赖 tuple 的 print 表示。
+# pairwise / groupby return lists of tuples: indexed access avoids depending on tuple print representation.
 pw = itertools.pairwise([1, 2, 3])
 i: int = 0
 while i < len(pw):

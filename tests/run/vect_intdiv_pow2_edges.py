@@ -1,15 +1,15 @@
 # pyadamas: vect
-# 471: P5 整数 // 与 % 的 2 的幂除数 —— 边界与守卫回归。
-# 覆盖：
-#   * 恰好长度（4-lane 循环吃满到数组末尾）与 n = 0..9 的入口守卫/标量尾；
-#   * 原地 map（同对象同偏移）、带初值的 reduction、while 形状；
-#   * 被除数不是裸装载而是算式（a[j]*3+7、a[j]*a[j]、a[j]+b[j]）—— 判据是
-#     「除数是 2 的幂常量」，与被除数形状无关；
-#   * // 1（m == 0 的恒等）与 % 1（恒 0）；
-#   * 除数不是 2 的幂 / 除数是运行期值 → 分类器维持 Fail（标量），结果仍正确；
-#   * int // 2^k 的结果送进 float（Convert）—— 2-lane 浮点路径照旧。
-# INT64_MIN 的 reduction 用**不向量化**的反向循环做参考对拍（避免两边同一个
-# bug），其余参考值由 CPython 逐字节给出。
+# 471: P5 integer // and % with power-of-two divisors -- edges and guards regression.
+# Covers:
+#   * exact length (4-lane loop runs to the end of the array) and entry guards/scalar tails for n = 0..9;
+#   * in-place map (same object, same offset), reduction with an initial value, while shapes;
+#   * dividend is an expression rather than a bare load (a[j]*3+7, a[j]*a[j], a[j]+b[j]) -- the predicate is
+#     'divisor is a power-of-two constant', independent of the dividend shape;
+#   * // 1 (m == 0 identity) and % 1 (always 0);
+#   * divisor not a power of two / runtime divisor -> classifier stays Fail (scalar), results still correct;
+#   * int // 2^k result into float (Convert) -- the 2-lane float path as before.
+# The INT64_MIN reduction uses a **non-vectorized** reverse loop as its reference comparison (avoiding the same
+# bug on both sides); other reference values come byte-for-byte from CPython.
 
 MINV = -9223372036854775807 - 1
 
@@ -28,7 +28,7 @@ def zeros(n: int) -> list[int]:
     return out
 
 
-# ── 恰好长度 / 原地 / 算式被除数 ──
+# -- exact length / in-place / expression dividends --
 def exact_div4(a: list[int], out: list[int], n: int) -> None:
     for j in range(n):
         out[j] = a[j] // 4
@@ -59,7 +59,7 @@ def expr_mod8(a: list[int], out: list[int], n: int) -> None:
         out[j] = (a[j] * 5 - 3) % 8
 
 
-# ── 带初值的 reduction / while 形状 ──
+# -- reduction with an initial value / while shapes --
 def red_init(a: list[int], n: int, t: int) -> int:
     s = t
     for j in range(n):
@@ -83,7 +83,7 @@ def while_red(a: list[int], n: int) -> int:
     return s
 
 
-# ── // 1 与 % 1 ──
+# -- // 1 and % 1 --
 def div1(a: list[int], out: list[int], n: int) -> None:
     for j in range(n):
         out[j] = a[j] // 1
@@ -94,8 +94,8 @@ def mod1(a: list[int], out: list[int], n: int) -> None:
         out[j] = a[j] % 1
 
 
-# ── 负的 2 的幂除数：标量那边是另一套式子（trunc + 符号还原），分类器必须
-#    维持 Fail（不走移位合成），结果照样与 CPython 一致 ──
+# -- negative power-of-two divisors: the scalar side uses a different formula (trunc + sign restore), the classifier must
+#    stay Fail (no shift synthesis), results still match CPython --
 def divneg2(a: list[int], out: list[int], n: int) -> None:
     for j in range(n):
         out[j] = a[j] // -2
@@ -106,7 +106,7 @@ def modneg4(a: list[int], out: list[int], n: int) -> None:
         out[j] = a[j] % -4
 
 
-# ── 除数不是 2 的幂 / 运行期除数：必须走标量（结果仍要对）──
+# -- divisor not a power of two / runtime divisor: must go scalar (results still correct) --
 def div3(a: list[int], out: list[int], n: int) -> None:
     for j in range(n):
         out[j] = a[j] // 3
@@ -122,7 +122,7 @@ def modvar(a: list[int], out: list[int], n: int, k: int) -> None:
         out[j] = a[j] % k
 
 
-# ── int // 2^k 送进 float（2-lane 浮点路径）──
+# -- int // 2^k into float (2-lane float path) --
 def float_chain(a: list[int], n: int) -> float:
     t = 0.0
     for j in range(n):
@@ -130,7 +130,7 @@ def float_chain(a: list[int], n: int) -> float:
     return t
 
 
-# ── 参考：反向循环（向量化器不认，作为 INT64_MIN reduction 的独立参照）──
+# -- reference: reverse loop (unrecognized by the vectorizer, an independent reference for the INT64_MIN reduction) --
 def ref_rev_div2(a: list[int], n: int) -> int:
     s = 0
     j = n - 1
@@ -196,20 +196,20 @@ for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
     print("pv", n, ob)
     print("fc", n, format(float_chain(a, n), ".6f"))
 
-# INT64_MIN 的 // 2 逐位对拍（向量循环 vs 反向标量参考）
+# Bit-exact comparison of INT64_MIN // 2 (vector loop vs reverse scalar reference)
 edge: list[int] = [MINV, MINV + 1, MINV + 2, -3, -2, -1, 0, 1, 2, 3, 5, 6, 7,
                    9223372036854775806, 9223372036854775807]
 for n in (0, 1, 2, 3, 4, 5, 8, 15):
     print("min", n, fwd_div2(edge, n) == ref_rev_div2(edge, n))
 
-# 恰好长度：4-lane 循环跑到数组末尾（数组长度 == n）
+# Exact length: the 4-lane loop runs to the end of the array (array length == n)
 for n in (4, 5, 6, 7, 8, 9, 12):
     a = mk(n)
     out = zeros(n)
     exact_div4(a, out, n)
     print("ex", n, out)
 
-# 越界：数组比 n 少一个 → 守卫失败走标量，IndexError 时机不变
+# Out of range: array one shorter than n -> guard fails, goes scalar, IndexError timing unchanged
 for n in (4, 5, 8):
     a = mk(n - 1)
     out = zeros(n)

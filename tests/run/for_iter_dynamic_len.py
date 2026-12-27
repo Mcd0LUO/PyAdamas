@@ -1,10 +1,10 @@
-# for 迭代语义：迭代器绑在入口对象上、每轮查当前长度（CPython 口径）
-# 锁住 95ad9f5（循环体可能改长度 → 每轮重读 len）：
-#   * 快照迭代（xs[:]）看不到 append 的新元素；
-#   * 直接迭代会看到 append 的新元素（有界写法避免无限增长）；
-#   * 循环体里重绑迭代名只改局部名，不影响正在迭代的列表。
+# for iteration semantics: the iterator binds to the entry object and checks the current length each round (CPython contract)
+# Pins 95ad9f5 (loop body may change length -> re-read len each round):
+#   * snapshot iteration (xs[:]) does not see appended elements;
+#   * direct iteration sees appended elements (bounded form to avoid endless growth);
+#   * rebinding the iteration name in the loop body changes only the local name, not the list being iterated.
 
-# 1) 快照语义：append 不会进入本轮迭代
+# 1) Snapshot semantics: append does not enter this round's iteration
 xs = [1, 2, 3]
 seen: list[int] = []
 for x in xs[:]:
@@ -12,7 +12,7 @@ for x in xs[:]:
     xs.append(x * 10)
 print(seen, xs)
 
-# 2) 直接迭代：append 的新元素会被继续迭代（只追加 2 次，保证有界）
+# 2) Direct iteration: appended elements are iterated too (append only twice to stay bounded)
 b = [1, 2, 3]
 n = 0
 total = 0
@@ -23,7 +23,7 @@ for x in b:
     total += x
 print(total, b)
 
-# 3) 重绑迭代名：迭代器仍绑在入口对象上
+# 3) Rebind the iteration name: the iterator still binds to the entry object
 def rebind(xs: list[int]) -> int:
     s = 0
     for x in xs:
@@ -32,7 +32,7 @@ def rebind(xs: list[int]) -> int:
     return s
 print(rebind([1, 2, 3]))
 
-# 4) 重绑成切片
+# 4) Rebind to a slice
 def rebind_slice(xs: list[int]) -> int:
     s = 0
     for x in xs:
@@ -41,7 +41,7 @@ def rebind_slice(xs: list[int]) -> int:
     return s
 print(rebind_slice([1, 2, 3]))
 
-# 5) 重绑成空列表
+# 5) Rebind to an empty list
 def rebind_empty(xs: list[int]) -> int:
     s = 0
     for x in xs:
@@ -50,7 +50,7 @@ def rebind_empty(xs: list[int]) -> int:
     return s
 print(rebind_empty([4, 5]))
 
-# 6) 体内调函数追加（追加发生在被迭代的列表上），有界
+# 6) A function call in the body appends (to the list being iterated), bounded
 def add(x: int, ys: list[int]) -> int:
     if len(ys) < 6:
         ys.append(x * 2)
@@ -63,7 +63,7 @@ def call_mutate(zs: list[int]) -> int:
     return t
 print(call_mutate([1, 2, 3]))
 
-# 7) 体内 pop：迭代器提前结束，不越界
+# 7) pop in the body: the iterator ends early without going out of bounds
 p = [1, 2, 3, 4]
 cnt = 0
 for x in p:
@@ -71,7 +71,7 @@ for x in p:
     cnt += 1
 print(cnt, p)
 
-# 8) 空列表上迭代：体内 append 的新元素不会被看到（迭代器一开始就结束）
+# 8) Iterating an empty list: elements appended in the body are not seen (the iterator ends immediately)
 def grow_from_empty(es: list[int]) -> int:
     k = 0
     for x in es:

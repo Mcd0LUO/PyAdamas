@@ -1,4 +1,4 @@
-# subprocess env= 整体替换/Unicode/值含等号 与 Popen 析构不杀子进程回归。
+# subprocess env= full replacement/Unicode/values containing '=' and Popen destructor not killing the child regression.
 import os
 import sys
 import time
@@ -21,7 +21,7 @@ def self_cmd(extra: list[str]) -> list[str]:
 
 
 def launch_detached(marker: str):
-    # 不 wait、不 communicate，函数返回后 Popen 句柄离开作用域析构。
+    # Not waited, not communicated: the Popen handle is destroyed when the function returns.
     p = subprocess.Popen(
         self_cmd(["--child-write-marker", marker]),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -33,7 +33,7 @@ def main():
     parent_key: str = "PYA_SUBPROC_PARENT_SENTINEL"
     os.environ[parent_key] = "present"
 
-    # env 是整体替换（不是与父环境合并）：自定义键/中文值/含 = 值生效，父环境专属键不可见。
+    # env is a full replacement (not merged with the parent environment): custom keys/Chinese values/values with = take effect, parent-only keys are invisible.
     r1 = subprocess.run(
         self_cmd(["--child-env"]),
         env={"PYA_K1": "v1", "PYA_K2": "中文值", "PYA_EQ": "a=b=c"},
@@ -41,21 +41,21 @@ def main():
     )
     print("run_env_replace:", r1.returncode, repr(r1.stdout))
 
-    # 不传 env：继承父进程环境。
+    # No env passed: inherit the parent environment.
     r2 = subprocess.run(self_cmd(["--child-env"]), capture_output=True, text=True)
     print("run_env_inherit:", r2.returncode, repr(r2.stdout))
 
-    # 显式 env=None 与未给一致：继承父环境。
+    # Explicit env=None is the same as omitted: inherit the parent environment.
     r3 = subprocess.run(self_cmd(["--child-env"]), env=None, capture_output=True, text=True)
     print("run_env_none:", r3.returncode, repr(r3.stdout))
 
-    # 传 dict[str, str] 变量（父环境副本再加一个键）：既保留副本里的父键又有新增键。
+    # Pass a dict[str, str] variable (a parent-env copy plus one key): keeps parent keys in the copy and has the new key.
     snap: dict[str, str] = dict(os.environ)
     snap["PYA_K1"] = "v1"
     r4 = subprocess.run(self_cmd(["--child-env"]), env=snap, capture_output=True, text=True)
     print("run_env_var_dict:", r4.returncode, repr(r4.stdout))
 
-    # Popen(env=...) 同样生效。
+    # Popen(env=...) works the same.
     pe = subprocess.Popen(
         self_cmd(["--child-env"]),
         env={"PYA_K1": "v1", "PYA_K2": "中文值", "PYA_EQ": "a=b=c"},
@@ -64,7 +64,7 @@ def main():
     pout, perr = pe.communicate()
     print("popen_env:", pe.returncode, repr(pout), repr(perr))
 
-    # 非法键（含 '=' 或空键）抛 ValueError，run 与 Popen 一致。
+    # Invalid keys (containing '=' or empty) raise ValueError, consistent between run and Popen.
     try:
         subprocess.run(self_cmd(["--child-env"]), env={"BAD=K": "v"}, capture_output=True)
         print("run_env_eq_key_missed")
@@ -77,7 +77,7 @@ def main():
     except ValueError:
         print("popen_env_empty_key_value_error")
 
-    # 析构不杀仍存活子进程：子进程延时写标记文件，句柄离开作用域后仍能完成写入。
+    # Destructor does not kill a still-live child: the child writes a marker file after a delay and completes even after the handle leaves scope.
     tmpdir: str = tempfile.mkdtemp(prefix="pya_sp_ff_")
     try:
         marker: str = os.path.join(tmpdir, "done.marker")

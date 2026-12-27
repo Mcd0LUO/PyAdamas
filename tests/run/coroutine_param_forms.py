@@ -1,5 +1,5 @@
-# 协程/异步生成器形参形态与调用展开规则：默认值、仅关键字、*args、**kwargs、
-# 星号/关键字展开、异常退出、后台任务遗留与事件循环重复启动。
+# Coroutine/async generator parameter forms and call unpacking rules: defaults, keyword-only, *args, **kwargs,
+# star/keyword unpacking, exception exit, leftover background tasks and repeated event-loop starts.
 import asyncio
 
 

@@ -1,12 +1,12 @@
-# 对象模型：类、字段、方法、继承、多态
+# Object model: classes, fields, methods, inheritance, polymorphism
 #
-# 这一组钉住的是对象层最容易出错的地方：
-#   1. 字段偏移（含继承时的前缀布局）
-#   2. vtable 槽位（覆盖沿用父类槽，新增追加到末尾）
-#   3. 用父类类型持有子类实例时的虚调用
-#   4. 8 个参数：超出寄存器的部分走栈，self 仍占第一个
-#   5. Optional 字段的 None 检查
-#   6. 字段初值在构造时求值，_子类覆盖 __init__ 也要初始化到
+# This group pins the places where the object layer most often fails:
+#   1. field offsets (including the prefix layout under inheritance)
+#   2. vtable slots (overrides reuse the parent slot, new methods append at the end)
+#   3. virtual calls when a subclass instance is held by a parent-typed variable
+#   4. 8 parameters: those beyond registers go on the stack, self still takes the first
+#   5. None checks on Optional fields
+#   6. field initializers evaluate at construction; a subclass overriding __init__ still initializes them
 
 
 class Point:
@@ -37,7 +37,7 @@ q: Point = p.plus(Point(10, 20))
 print("plus", q.x, q.y)
 
 
-# ── 继承与方法覆盖 ────────────────────────────────────────────────
+# -- Inheritance and method overrides --
 
 class Animal:
     legs: int = 4
@@ -70,13 +70,13 @@ d: Animal = Dog()
 y: Animal = Puppy()
 print("poly", a.describe(), d.describe(), y.describe(), d.leg_count())
 
-# 覆盖不改变槽位：父类里写好的名字，子类实例上一样能调
+# Overriding does not change the slot: names bound in the parent are callable on subclass instances
 ps: list[Animal] = [Animal(), Dog(), Puppy()]
 for one in ps:
     print("iter", one.speak(), one.leg_count())
 
 
-# ── 字段初值 ──────────────────────────────────────────────────────
+# -- Field initializers --
 
 class Defaults:
     a: int = 7
@@ -97,7 +97,7 @@ n: NoInit = NoInit(42)
 print("defaults", n.a, n.b, n.c, n.text())
 
 
-# ── 8 个参数：self 占 rdi，后 5 个走栈 ────────────────────────────
+# -- 8 parameters: self takes rdi, the next 5 go on the stack --
 
 class Big:
     a: int
@@ -130,7 +130,7 @@ bg: Big = Big(1, 2, 3, 4, 5, 6, 7, 8)
 print("big", bg.total(), bg.mix(Point(1, 1)))
 
 
-# ── 对象字段：链表 ────────────────────────────────────────────────
+# -- Object fields: linked list --
 
 class Node:
     val: int
@@ -155,7 +155,7 @@ n1.next.next = Node(3)
 print("list", n1.total())
 
 
-# ── 默认参数与关键字参数 ──────────────────────────────────────────
+# -- Default and keyword arguments --
 
 class Vec:
     x: float
@@ -174,13 +174,13 @@ v2: Vec = Vec(y=4.0)
 print("vec", v1.x, v1.y, v2.x, v2.y, v1.dot(v2))
 
 
-# ── 打印对象本身 ──────────────────────────────────────────────────
+# -- Printing the object itself --
 
 print(Point(0, 0))
 print(Animal())
 
-# ── 不写标注的字段：self.x = ... 就地长出来 ────────────────────────
-# 标准库里绝大多数类都不写字段标注，这里钉住「先赋值后使用」也能跑。
+# -- Unannotated fields: self.x = ... grows in place --
+# Most stdlib classes write no field annotations; this pins that 'assign then use' also works.
 
 class Lazy:
     def __init__(self, n: int) -> None:

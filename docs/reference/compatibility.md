@@ -498,9 +498,9 @@ pyadamas: uncaught ValueError: boom
 Current acceptance is the native gate `bash tools/checkall.sh` (implemented in
 `bootstrap/gate.py`); tiers, combination rules, and report semantics are in
 [testing.md](../development/testing.md). The gate's `O0`/`O2` behavior corpus is
-`tests/run/*.py` (933 files) plus 10 fixed-name special cases
+`tests/run/*.py` (934 files) plus 10 fixed-name special cases
 (`bench/compare/nqueens.py` and 9 under `tests/compiler/standalone_cases/`), i.e.
-`select_cases(full=True)` = **943** cases, compared against each file's
+`select_cases(full=True)` = **944** cases, compared against each file's
 `# --- expect ---`. The `asm_cases`, `e2e_cases`, `io_cases` etc. under
 `tests/compiler/` are accepted by `bootstrap/check_cases.py` (the `oracle` lane)
 and CTest against assembly and behavior contracts. The `compile_suite` lane runs
@@ -510,7 +510,7 @@ not in the gate/CI chain.
 
 | Layer | Entry point | Scale / criteria | What it guards against |
 |---|---|---|---|
-| Dual-tier corpus (gate) | `bash tools/checkall.sh` (default smoke) / `--light` (full dual-tier) / `--merge` (pre-merge cold self-build + `REQUIRED+EXTRA` core 216 cases) / `--win64` (Win64 full dual-tier corpus) | `tests/run/*.py` 933 + 10 fixed-name special cases = `select_cases(full=True)` **943** cases; `--light` / `--merge` / `--full` also run the `oracle` lane (`bootstrap/check_cases.py` over `tests/compiler/` asm/e2e/io comparison groups) | O0 vs O2 behavior comparison: silent wrong values, optimizer regressions, consistency with `# --- expect ---` |
+| Dual-tier corpus (gate) | `bash tools/checkall.sh` (default smoke) / `--light` (full dual-tier) / `--merge` (pre-merge cold self-build + `REQUIRED+EXTRA` core 214 cases) / `--win64` (Win64 full dual-tier corpus) | `tests/run/*.py` 934 + 10 fixed-name special cases = `select_cases(full=True)` **944** cases; `--light` / `--merge` / `--full` also run the `oracle` lane (`bootstrap/check_cases.py` over `tests/compiler/` asm/e2e/io comparison groups) | O0 vs O2 behavior comparison: silent wrong values, optimizer regressions, consistency with `# --- expect ---` |
 | Compile-time and module suites (gate) | `python tools/compile_suite.py` (`compile_suite` lane) | `tests/fail`, `tests/strict`, `tests/unsupported` (rejection diagnostics) and `tests/modules` (multi-module output and module cache at O0/O2) | compile-time diagnostics, unsupported constructs, cross-module behavior and caching |
 | Unwind / CFI | `tests/cfi/`, `tests/exc/z1_rt/`, `tests/exc/z2_codegen/`, `tools/lsda_ref/` | scripts in those directories | LSDA byte layout, personality criteria, stack unwinding of generated code |
 | Memory | `--asan` generated programs + restricted address space stress programs; allocator debug switches in [debugging.md](../development/debugging.md) | see "Memory acceptance" below | missing RC/GC instrumentation, double free, out-of-bounds |

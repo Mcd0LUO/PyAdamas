@@ -1,7 +1,7 @@
-# 向量化 predicate 归约：count += (v[i] == c) / (v[i] != c)
-# 覆盖 R9 的 4-lane 整数 Eq/Ne 比较序列（SSE2 2-lane 与 AVX2 4-lane 两条路径
-# 的语义必须与标量逐字节一致：bool 参与整数加法，0/1 与 C 语义同）。
-# 数据含负数/大数/边界值，步长与长度混合（非 4 倍数 + 4 倍数 + 1）。
+# Vectorized predicate reduction: count += (v[i] == c) / (v[i] != c)
+# Covers the 4-lane integer Eq/Ne comparison sequence (SSE2 2-lane and AVX2 4-lane paths
+# must match scalar semantics byte-for-byte: bool participates in integer addition, 0/1 as in C).
+# Data includes negatives/large values/boundaries, mixed strides and lengths (not multiple of 4 + multiple of 4 + 1).
 
 v: list[int] = []
 n = 5003
@@ -26,7 +26,7 @@ while t < len(targets):
     print(c, eq, ne)
     t = t + 1
 
-# 长度恰为 4 的倍数（无标量余数）
+# Length exactly a multiple of 4 (no scalar remainder)
 m = 4000
 eq4 = 0
 i = 0
@@ -35,7 +35,7 @@ while i < m:
     i = i + 1
 print('m', eq4)
 
-# 长度 1（向量段不进入，全走标量）
+# Length 1 (vector section not entered, all scalar)
 z = 0
 i = 0
 while i < 1:

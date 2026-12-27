@@ -17,7 +17,7 @@
 #include "rt_internal.h"
 
 /* Normal Release builds pass -DNDEBUG to test TUs (assert is compiled out), so use a
-   始终生效的 CHECK：断言失败必须让 ctest 真的红。 */
+   CHECK that always applies: a failed assertion must turn ctest red. */
 #define CHECK(cond)                                                       \
     do {                                                                  \
         if (!(cond)) {                                                    \

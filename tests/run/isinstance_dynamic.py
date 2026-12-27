@@ -1,7 +1,7 @@
-# isinstance 对动态值的判定（0.528）：静态类型是 unknown/联合时必须查运行期类型标签。
-# 修前（类型标签默认关）isinstance(x, int) 对动态值恒为 False —— 静默错值：
-#   h(1) -> 0（应为 1）、g([1, "a", 2.0, 3]) -> 0（应为 2）。
-# 现在按需开启标签（源码出现 isinstance 时），12 基准不含 isinstance、不受影响。
+# isinstance on dynamic values (0.528): when the static type is unknown/union it must check runtime type tags.
+# Before the fix (type tags off by default) isinstance(x, int) was always False for dynamic values -- silent wrong value:
+#   h(1) -> 0 (should be 1), g([1, "a", 2.0, 3]) -> 0 (should be 2).
+# Tags are now enabled on demand (when isinstance appears in the source); the 12 benchmarks contain no isinstance and are unaffected.
 
 
 def h(o: object) -> int:

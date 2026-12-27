@@ -1,7 +1,7 @@
-# 切片/下标语义回归（0.427）：负区间切片赋值的插入点、del 扩展切片、
-# 扩展切片长度不匹配文案、基本切片 clamp/步长/负索引、slice() 内联对象。
+# Slice/subscript semantics regression (0.427): insertion point of negative-range slice assignment, del extended slices,
+# extended-slice length mismatch message, basic slice clamp/step/negative index, slice() inline object.
 
-# 1) 负区间（start > stop）切片赋值：空切片，插入点是 start（曾经静默错值）
+# 1) Negative range (start > stop) slice assignment: an empty slice, insertion point is start (was a silent wrong value)
 a = [0, 1, 2, 3, 4, 5, 6]
 a[-3:-8] = [90]
 print("neg_range_ins", a)
@@ -21,7 +21,7 @@ f = [0, 1, 2, 3, 4, 5, 6]
 f[6:-100] = [7]
 print("mixed_ins", f)
 
-# 2) 等长/不等长/插入/反转赋值（回归）
+# 2) Equal/unequal-length/insert/reverse assignment (regression)
 g = [0, 1, 2, 3, 4]
 g[1:3] = [9, 8]
 print("eq_len", g)
@@ -38,7 +38,7 @@ k = [0, 1, 2, 3, 4]
 k[::-1] = [9, 8, 7, 6, 5]
 print("rev_assign", k)
 
-# 3) 扩展切片长度不匹配：ValueError 文案与 CPython 一致（带尺寸）
+# 3) Extended slice length mismatch: ValueError message matches CPython (includes size)
 m = [0, 1, 2, 3, 4, 5, 6]
 try:
     m[::2] = [1, 2]
@@ -50,7 +50,7 @@ try:
 except ValueError as err:
     print("ext_revshorterr", str(err))
 
-# 4) del 切片（含扩展步长；以前 del a[::2] 直接抛 ValueError）
+# 4) del slice (including extended step; del a[::2] used to raise ValueError)
 o = [0, 1, 2, 3, 4, 5, 6]
 del o[1:3]
 print("del_basic", o)
@@ -67,7 +67,7 @@ s = [0, 1, 2]
 del s[:]
 print("del_all", s)
 
-# 5) 切片读：clamp/负索引/步长/空容器/slice() 内联对象
+# 5) Slice read: clamp/negative index/step/empty container/slice() inline object
 xs = [0, 1, 2, 3, 4, 5, 6]
 print("read", xs[1:3], xs[:2], xs[2:], xs[:], xs[5:2], xs[0:100])
 print("read_neg", xs[-2:], xs[:-2], xs[-100:100], xs[100:200])

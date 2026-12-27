@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# traceback 行号（0.494）：未捕获异常的回溯必须给出**真实行号**（以前是 line 0）。
+# traceback line numbers (0.494): an uncaught exception's backtrace must show the **real line number** (was line 0).
 #
-# 为什么不是 tests/run 用例：回溯打在 stderr 上，而 tests/run 的 expect 只比 stdout。
-# 这里单独跑一个固定行号的小程序，断言 stderr 里出现 line 8 / line 17 与函数名。
+# Why not a tests/run case: the traceback goes to stderr and tests/run expect only compares stdout.
+# This script runs a small fixed-line program and asserts line 8 / line 17 plus function names on stderr.
 #
-# 已知边界（不在此断言）：-O2 会把小函数内联，物理栈只剩一帧；帧数对 -O0 成立。
+# Known boundary (not asserted here): -O2 inlines small functions, leaving one physical frame; frame counts hold at -O0.
 set -u
 BUILD_DIR=${1:?usage: traceback_lines.sh <build_dir> <pyadamas>}
 PA=${2:?usage: traceback_lines.sh <build_dir> <pyadamas>}
@@ -47,7 +47,7 @@ fail=0
 if ! printf '%s' "$err" | grep -q 'Traceback (most recent call last):'; then
     echo "  MISSING traceback header"; fail=1
 fi
-# raise 在 inner 的第 8 行（1-based），内联后函数名可能是 __pa_main，但行号必须是 8。
+# raise is on line 8 (1-based) of inner; after inlining the function name may be __pa_main, but the line must be 8.
 if ! printf '%s' "$err" | grep -q 'line 8,'; then
     echo "  MISSING 'line 8'（抛出点真实行号）"; fail=1
 fi

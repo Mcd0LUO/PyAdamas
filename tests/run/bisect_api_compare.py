@@ -1,4 +1,4 @@
-# bisect 常用 API 对拍（仅 int 列表）。
+# Common bisect API comparison (int lists only).
 import bisect
 a = [1, 3, 5]
 print("bl", bisect.bisect_left(a, 3))

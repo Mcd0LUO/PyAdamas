@@ -1,7 +1,7 @@
-# 用户类可迭代对象接进各内置构造函数（0.952，docs/reference/compatibility.md 0.490 缺口）。
+# User-class iterables passed into builtin constructors (docs/reference/compatibility.md gap).
 #
-# `for x in obj` 早就支持（走 __iter__），但 list/tuple/set/sorted/sum/min/max 这些
-# 构造函数只认内建容器。现在统一先调 `user_iter_to_list` 物化成 list 再走原路径。
+# `for x in obj` was supported long ago (via __iter__), but list/tuple/set/sorted/sum/min/max
+# constructors only accepted builtin containers. Now they all materialize via `user_iter_to_list` first, then take the original path.
 class Box:
     def __init__(self, n: int) -> None:
         self.n = n
@@ -20,11 +20,11 @@ print(sum(b))
 print(min(b), max(b))
 print(set(b) == {0, 1, 4, 9})
 
-# 空迭代器
+# Empty iterator
 e = Box(0)
 print(list(e), tuple(e), sorted(e), sum(e))
 
-# 字符串元素 + key
+# String elements + key
 class Words:
     def __iter__(self):
         yield 'bb'

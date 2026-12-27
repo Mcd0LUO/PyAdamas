@@ -1,11 +1,11 @@
-# dict 计数惯用法融合：`if k in d：d[k] = d[k] + delta else：d[k] = def`
-# 在 IR 上等价于一次 pa_dict_bump（一次哈希 + 一次探测），基线是
-# contains+getitem+setitem 的两次探测。本用例覆盖：
-#   * 模块级 / 函数局部 / 传入参数的 dict，模块级与局部循环；
-#   * str / int / bool 键，delta 任意常量，def 非零；
-#   * 未命中插入与命中累加对插入顺序的影响；
-#   * 形状不匹配必须落回原路径（then 不是加法、无 else、两臂不同 dict/key、
-#     值类型不是 int 等）。
+# dict counting idiom fusion: `if k in d: d[k] = d[k] + delta else: d[k] = def`
+# is equivalent in IR to one pa_dict_bump (one hash + one probe); the baseline is
+# contains+getitem+setitem with two probes. This case covers:
+#   * module-level / function-local / parameter dicts, module-level and local loops;
+#   * str / int / bool keys, arbitrary constant delta, non-zero def;
+#   * the effect of insert-on-miss and accumulate-on-hit on insertion order;
+#   * shape mismatches must fall back to the original path (then is not an addition, no else, different dict/key in the two arms,
+#     value type not int, etc.).
 
 
 def count_words(words: list[str]) -> dict[str, int]:
@@ -32,7 +32,7 @@ def count_step(words: list[str], delta: int, base: int) -> dict[str, int]:
 
 
 def count_mixed(n: int) -> None:
-    # int 键 + 局部变量循环
+    # int keys + local variable loop
     d: dict[int, int] = {}
     i = 0
     while i < n:
@@ -68,19 +68,19 @@ def count_nested(rows: list[list[str]]) -> None:
 
 
 def count_negative_shapes(words: list[str]) -> None:
-    # 1) then 不是加法 -> 不融合
+    # 1) then is not an addition -> no fusion
     a: dict[str, int] = {}
     for w in words:
         if w in a:
             a[w] = a[w] * 2
         else:
             a[w] = 1
-    # 2) 无 else -> 不融合（未命中不插入）
+    # 2) no else -> no fusion (no insert on miss)
     b: dict[str, int] = {}
     for w in words:
         if w in b:
             b[w] = b[w] + 1
-    # 3) 两臂不同 dict -> 不融合
+    # 3) different dicts in the two arms -> no fusion
     c: dict[str, int] = {"a": 1, "b": 2}
     e: dict[str, int] = {}
     for w in words:
@@ -88,7 +88,7 @@ def count_negative_shapes(words: list[str]) -> None:
             e[w] = c[w] + 1
         else:
             e[w] = 1
-    # 4) 值类型不是 int（float）-> 不融合
+    # 4) value type is not int (float) -> no fusion
     f: dict[str, float] = {}
     for w in words:
         if w in f:
@@ -99,7 +99,7 @@ def count_negative_shapes(words: list[str]) -> None:
 
 
 def count_big(n: int) -> None:
-    # 命中/未命中混合，插入顺序
+    # Mixed hit/miss, insertion order
     d: dict[int, int] = {}
     i = 0
     while i < n:
@@ -125,7 +125,7 @@ def count_defaultdict(words: list[str]) -> None:
 
 
 def count_fresh(n: int) -> None:
-    # 每轮新建键对象：命中走内容比较、未命中插入（引用计数按 bump 的借键口径）
+    # A fresh key object each round: hits compare by content, misses insert (refcount per bump's borrowed-key contract)
     d: dict[str, int] = {}
     i = 0
     while i < n:

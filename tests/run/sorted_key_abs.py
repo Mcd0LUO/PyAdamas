@@ -1,8 +1,8 @@
-# `sorted(key=abs)`（0.952）。
+# `sorted(key=abs)` dispatch.
 #
-# 内建函数没有闭包对象，不能按用户函数那样调用；`len` 早就特判成取长度，
-# `abs` 之前直接报 `sorted() 'key' does not support the builtin 'abs'`。
-# 现在按同一模式特判：整数走 `AbsI64`、浮点走 `MathFabs`，键类型跟随元素类型。
+# Builtin functions have no closure object and cannot be called like user functions; `len` was special-cased long ago,
+# `abs` previously reported `sorted() 'key' does not support the builtin 'abs'`.
+# Now special-cased the same way: integers use `AbsI64`, floats use `MathFabs`, key type follows element type.
 print(sorted([-3, 1, -2]))
 print(sorted([-3, 1, -2], key=abs))
 print(sorted([-1.5, 0.5, -2.5], key=abs))

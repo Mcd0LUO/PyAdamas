@@ -1,4 +1,4 @@
-# calendar 子集：闰年/星期/月历/时间戳换算
+# calendar subset: leap years, weekdays, month calendars, timestamp conversion
 import calendar
 
 print(calendar.isleap(2000), calendar.isleap(1900), calendar.isleap(2024))

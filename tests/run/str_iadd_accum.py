@@ -1,5 +1,5 @@
-# str 累加（B1，PYADAMAS_STR_IADD=1 时走原地追加）：语义必须与普通拼接逐字节一致。
-# 覆盖：ASCII/非 ASCII、跨 SSO 边界（>7 字节）、空串、多槽、拼接结果再消费（len/索引/比较/字典键）。
+# String accumulation (B1, in-place append with PYADAMAS_STR_IADD=1): semantics must be byte-identical to concatenation.
+# Covers ASCII/non-ASCII, crossing the SSO boundary (>7 bytes), empty strings, multiple slots, and reusing the concatenated result (len/index/compare/dict key).
 
 def ascii_acc(n: int) -> str:
     s = "x"

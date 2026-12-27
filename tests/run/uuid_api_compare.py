@@ -1,4 +1,4 @@
-# uuid.uuid4/NAMESPACE_DNS 对拍；.version 属性缺失（见 docs）。
+# uuid.uuid4/NAMESPACE_DNS comparison; .version attribute missing (see docs).
 import uuid
 u = uuid.uuid4()
 print("len", len(str(u)))

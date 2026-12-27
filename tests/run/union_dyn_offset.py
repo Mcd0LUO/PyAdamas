@@ -1,5 +1,5 @@
-# 0.875（M3）：两个成员都有 m、字段布局不同——动态分派按实际类型选实现，
-# 不能按第一个成员的布局静态读（旧实现直接拒绝；现在运行期正确分派）。
+# 0.875 (M3): two members both have m with different field layouts -- dynamic dispatch picks the implementation by actual type,
+# never reads statically using the first member's layout (old code rejected both; now it dispatches correctly at runtime).
 class C:
     def __init__(self) -> None:
         self.v = 5

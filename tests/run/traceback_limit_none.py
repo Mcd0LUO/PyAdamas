@@ -1,6 +1,6 @@
-# traceback limit=None 与整数截断语义。
-# 输出只包含稳定的布尔/计数结果，不打印路径、行号或源码文本；
-# 递归深度足够，避免 O2/O3 内联改变帧数。
+# traceback limit=None and integer truncation semantics.
+# Output only contains stable bool/count results, no paths, line numbers or source text;
+# recursion is deep enough that O2/O3 inlining does not change frame counts.
 import sys
 import traceback
 

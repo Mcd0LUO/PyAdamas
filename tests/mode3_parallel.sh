@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# tests/mode3_parallel.sh —— PYADAMAS_JOBS_EMIT=3（两轮 front 合并 + lower/codegen/as 并行）
+# tests/mode3_parallel.sh -- PYADAMAS_JOBS_EMIT=3 (two front rounds merged + lower/codegen/as in parallel)
 #
-# 覆盖：
-#   1) xmod_getattr / xmod_getattribute / xmod_setattr：默认 vs mode3 行为一致；
-#      mode3 JOBS=1 与 JOBS=8 的模块汇编逐字节一致，两次独立运行也一致；
-#      mode3 审计不再出现 lower-only needs_dict 写（novel_lower_events==0）。
-#   2) 跨模块 setattr（定义模块自己没开 dict）：串行运行期 panic 的路径，mode3
-#      合并后收敛到正确输出（P3 §2c 的已知允许差异，此处只断言 mode3 正确）。
-#   3) lower-only 写（open 导入类的缺失属性读回退）：mode3 第一轮探测把需求并
-#      进合并集；第二轮 lower 的写点旧值已是 1（定义模块布局含 dict 槽），输出
-#      与默认一致，且不触发「回退串行」。
-#   4) tests/modules 全量行为扫（--quick 跳过）：默认 vs mode3 输出/退出码一致。
+# Coverage:
+#   1) xmod_getattr / xmod_getattribute / xmod_setattr: default vs mode3 behavior matches;
+#      mode3 JOBS=1 and JOBS=8 emit byte-identical module assembly, and two independent runs agree;
+#      the mode3 audit no longer reports lower-only needs_dict writes (novel_lower_events==0).
+#   2) cross-module setattr (defining module did not enable dict): the path that panics at runtime under serial,
+#      mode3 merges and converges to correct output (P3 section 2c documented allowed difference; only mode3 correctness asserted here).
+#   3) lower-only writes (fallback for missing attribute reads of open imported classes): mode3's first probe merges the need
+#      into the merge set; the second-round lower write point already sees 1 (the defining module layout has a dict slot), output
+#      matches default, and no fallback to serial is triggered.
+#   4) full tests/modules behavior sweep (skipped by --quick): default vs mode3 output/exit code match.
 #
-# 用法：
-#   bash tests/mode3_parallel.sh [编译器路径] [--quick|--bench]
-#   编译器默认 build/lead/pyadamas；--quick 只跑 1+2+3；
-#   --bench 额外跑 heavy 语料的 mode3 JOBS=1 vs JOBS=8 墙钟对比（min-of-5）。
+# Usage:
+#   bash tests/mode3_parallel.sh [compiler path] [--quick|--bench]
+#   compiler defaults to build/lead/pyadamas; --quick runs only 1+2+3;
+#   --bench also runs a mode3 JOBS=1 vs JOBS=8 wall-clock comparison on heavy corpus (min-of-5).
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BIN=$ROOT/build/lead/pyadamas
@@ -38,7 +38,7 @@ bad()  { printf '  FAIL  %s\n' "$*"; FAIL=1; }
 note() { printf '  ..    %s\n' "$*"; }
 
 # do_build <tag> <main.py> <cache> [jobs] [emit] [extra env...]
-#   产物 $TMP/bin-<tag>；编译 stdout/stderr 落 $TMP/{out,err}-<tag>。
+#   output $TMP/bin-<tag>; compile stdout/stderr go to $TMP/{out,err}-<tag>.
 do_build() {
     local tag=$1 main=$2 cache=$3 jobs=${4:-} emit=${5:-}
     shift 5 2>/dev/null || true
@@ -49,7 +49,7 @@ do_build() {
         >"$TMP/out-$tag" 2>"$TMP/err-$tag"
 }
 
-# do_run <tag>：运行编译产物，stdout 落 $TMP/run-<tag>.txt，返回程序退出码。
+# do_run <tag>: run the compiled artifact, stdout to $TMP/run-<tag>.txt, return the program exit code.
 do_run() {
     local tag=$1
     : >"$TMP/run-$tag.txt"
@@ -57,24 +57,24 @@ do_run() {
     "$TMP/bin-$tag" >"$TMP/run-$tag.txt" 2>"$TMP/run-$tag.err"
 }
 
-asm_hash() { # <cache> <tag>：模块汇编内容哈希清单
+asm_hash() { # <cache> <tag>: manifest of module assembly content hashes
     ( cd "$1" && find . -name mod.s -print0 2>/dev/null | sort -z |
       xargs -0 -r sha256sum ) >"$TMP/asm-$2.txt" 2>/dev/null
 }
 
-asm_eq() { # <tagA> <tagB> <说明>
+asm_eq() { # <tagA> <tagB> <description>
     if cmp -s "$TMP/asm-$1.txt" "$TMP/asm-$2.txt"; then pass "$3"; else
         bad "$3"; diff "$TMP/asm-$1.txt" "$TMP/asm-$2.txt" | head -8 >&2; fi
 }
 
-out_eq() { # <tagA> <tagB> <说明>
+out_eq() { # <tagA> <tagB> <description>
     if cmp -s "$TMP/run-$1.txt" "$TMP/run-$2.txt"; then pass "$3"; else
         bad "$3"; diff "$TMP/run-$1.txt" "$TMP/run-$2.txt" | head -8 >&2; fi
 }
 
-audit_ok() { # <log> <说明>：novel_lower_events==0（mode3 两轮合并后无 lower-only 漏写）
-    # 说明：判定只要求 novel_lower_events==0；verdict 允许 INCONCLUSIVE（语料
-    # 本来就不触发 needs_dict 写点时，审计给不出 PASS，这也是「无违例」）。
+audit_ok() { # <log> <description>: novel_lower_events==0 (no lower-only missed writes after mode3 two-round merge)
+    # Note: the decision only requires novel_lower_events==0; verdict may be INCONCLUSIVE (when the corpus
+    # does not trigger needs_dict writes at all, the audit cannot say PASS, which is also 'no violation').
     local json
     json=$(python3 "$ROOT/tools/audit_dict_writes.py" --json "$1" 2>/dev/null) || true
     if [ -n "$json" ] && printf '%s' "$json" |
@@ -190,7 +190,7 @@ log=$TMP/audit-loweronly.log
 rm -f "$log"
 do_build loweronly-m3 "$LD/main.py" "$TMP/cache-loweronly-m3" 8 3 PYADAMAS_AUDIT_DICT_WRITES="$log" || bad "lower-only 场景：mode3 编译失败"
 do_run loweronly-m3; lo_m3_rc=$?
-# CPython 语义：Proxy 的基类未知 -> 实例动态属性可用；缺失读给 0、写后读回 7。
+# CPython semantics: unknown base on Proxy -> dynamic instance attributes available; missing read gives 0, write-then-read gives 7.
 printf "3\n0\n7\n1\n" >"$TMP/run-loweronly-expect.txt"
 if [ "$lo_m3_rc" = 0 ] && cmp -s "$TMP/run-loweronly-m3.txt" "$TMP/run-loweronly-expect.txt"; then
     pass "lower-only 场景：mode3 输出 3/0/7/7/1（两轮合并后动态属性可用）"
@@ -310,7 +310,7 @@ _b = base.Base(1)
 setattr(_b, "zz", 2)
 print(getattr(_b, "zz", -1))
 PY
-    bench_run() { # <jobs> <tag>：一次冷缓存 build 的墙钟毫秒
+    bench_run() { # <jobs> <tag>: wall-clock milliseconds of one cold-cache build
         local jobs=$1 tag=$2
         local cache=$TMP/cache-bench-$tag
         rm -rf "$cache"

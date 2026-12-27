@@ -1,6 +1,6 @@
-# argparse BooleanOptionalAction、注册期参数校验、元组 metavar、
-# RawTextHelpFormatter/RawDescriptionHelpFormatter 排版。
-# 与 CPython 3.11 输出逐字节对拍。
+# argparse BooleanOptionalAction, registration-time argument validation, tuple metavar,
+# RawTextHelpFormatter/RawDescriptionHelpFormatter layout.
+# Byte-for-byte with CPython 3.11 output.
 import argparse
 import subprocess
 import sys
@@ -35,7 +35,7 @@ def run_child(kind: str, argv: list[str]) -> None:
 if len(sys.argv) > 1 and sys.argv[1] == "--child":
     child(sys.argv[2], sys.argv[3:])
 
-# 1. BooleanOptionalAction：常规 --xxx、--no-xxx 命名、短选项混合、默认值、前缀缩写
+# 1. BooleanOptionalAction: regular --xxx, --no-xxx naming, short-option mixing, defaults, prefix abbreviation
 b1 = argparse.ArgumentParser(prog="b")
 a1 = b1.add_argument("--cache", action=argparse.BooleanOptionalAction)
 print(a1.option_strings, a1.dest, a1.default, a1.nargs)
@@ -63,14 +63,14 @@ print(b4.parse_args([]).cache, b4.parse_args(["--no-cache"]).cache)
 
 run_child("boa-explicit", ["--cache=1"])
 
-# 字符串 action="BooleanOptionalAction" 按 CPython 抛 ValueError
+# The string action="BooleanOptionalAction" raises ValueError per CPython
 try:
     argparse.ArgumentParser(prog="x").add_argument("--x", action="BooleanOptionalAction")
     print("str-boa no error")
 except ValueError as e:
     print("str-boa VE", str(e))
 
-# 2. 注册期校验
+# 2. Registration-time validation
 try:
     argparse.ArgumentParser(prog="x").add_argument("--x", action=argparse.BooleanOptionalAction, nargs=2)
     print("boa-nargs no error")
@@ -105,7 +105,7 @@ po = argparse.ArgumentParser(prog="x")
 ao = po.add_argument("--opt-x", dest=None)
 print("opt-dest-none", ao.dest)
 
-# 3. 元组 metavar（选择与 CPython 3.11 一致的组合）
+# 3. Tuple metavar (combinations matching CPython 3.11)
 m1 = argparse.ArgumentParser(prog="m")
 m1.add_argument("--pair", nargs=2, metavar=("X", "Y"), help="two values")
 print(m1.format_usage(), end="")
@@ -113,7 +113,7 @@ print(m1.format_help(), end="")
 nm = m1.parse_args(["--pair", "1", "2"])
 print(nm.pair)
 
-# 位置参数元组 metavar：CPython 3.11 的 format_help 对之自身抛 unpack 错，故对拍 usage 与解析
+# Positional tuple metavar: CPython 3.11's format_help itself fails to unpack, so compare usage and parsing
 mp1 = argparse.ArgumentParser(prog="m")
 mp1.add_argument("coord", nargs=2, metavar=("L", "R"))
 print(mp1.format_usage(), end="")
@@ -159,7 +159,7 @@ try:
 except ValueError as e:
     print("mv-pos-2-3 VE", str(e))
 
-# 元组 metavar 的 nargs 错误名仍用选项名/位置参数显示名
+# Tuple metavar nargs error names still use the option/positional display name
 mt = argparse.ArgumentParser(prog="m", exit_on_error=False)
 mt.add_argument("--pair", nargs=2, metavar=("X", "Y"))
 try:
@@ -167,8 +167,8 @@ try:
 except argparse.ArgumentError as e:
     print("mv-err", str(e))
 
-# 4. RawTextHelpFormatter 保留 description/epilog/help 换行与缩进；
-# RawDescriptionHelpFormatter 只保留 description 换行，help 仍折行
+# 4. RawTextHelpFormatter keeps description/epilog/help newlines and indentation;
+# RawDescriptionHelpFormatter keeps only description newlines, help still wraps
 rt = argparse.ArgumentParser(prog="r", formatter_class=argparse.RawTextHelpFormatter,
                              description="desc line1\n  desc line2\n\ndesc line4",
                              epilog="epi1\n  epi2")

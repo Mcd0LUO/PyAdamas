@@ -1,5 +1,4 @@
 # Fixed-width integers: basic operations, wrapping, control flow
-# Merged from 3 files: 332_fixed_int_basic.py, 333_fixed_int_wrap.py, 335_fixed_int_control.py
 # Each section is in its own function to avoid same-name variable/class conflicts across sections.
 
 # -- 332_fixed_int_basic.py --
@@ -44,14 +43,11 @@ def _case_1() -> None:
     print(cast_i32(a) == a, cast_i16(a) == a, cast_u8(a) == a)
     print(cast_i64(a) == a, cast_u64(a) == a)
 
-
     def scaled(x: i8, k: i16 = 2) -> i32:
         return cast_i32(x * k)
 
-
     def widen(x: u8) -> int:
         return x + 0
-
 
     print(scaled(5))
     print(scaled(5, -3))
@@ -67,7 +63,6 @@ def _case_1() -> None:
     print(keys[cast_u8(1)])
     print("one" in keys.values())
 
-
     class Counter:
         def __init__(self):
             self.n: i8 = 0
@@ -77,7 +72,6 @@ def _case_1() -> None:
             self.n += 1
             self.total += 3
             return self.n
-
 
     ctr: Counter = Counter()
     print(ctr.bump(), ctr.bump(), ctr.total)

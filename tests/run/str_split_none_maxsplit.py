@@ -1,4 +1,4 @@
-# split(None, maxsplit)（0.953）：None 表示按空白分割，此前报 expects a string argument。
+# split(None, maxsplit) : None means split on whitespace; previously reported expects a string argument.
 print("one two three".split(None, 1))
 print("  a  b  ".split(None, 0))
 print("  a  b  ".split(None, 1))

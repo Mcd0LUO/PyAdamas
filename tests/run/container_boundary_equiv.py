@@ -1,8 +1,8 @@
-# 容器边界等价矩阵：同一列表/字典经直接传参、方法、回调和批量写入。
-# 合法动态值按目标类型逐元素/逐键值校验后共享；错配值在写入前抛 TypeError，
-# 失败后原对象保持不变。
-# ⚠️ 与 CPython 的差异（故意）：CPython 不检查容器元素注解，本用例按
-# PyAdamas 的 fail-closed 边界口径断言 TypeError，不做 CPython 逐字节对拍。
+# Container boundary equivalence matrix: the same list/dict through direct parameters, methods, callbacks and bulk writes.
+# Legal dynamic values are validated element/key-value by key against the target type before sharing; mismatches raise TypeError
+# before writing and the original object stays unchanged.
+# WARNING: deliberate difference from CPython: CPython does not check container element annotations and this case asserts
+# PyAdamas' fail-closed boundary contract (TypeError), with no byte-for-byte CPython comparison.
 
 def list_int_write(xs: list[int]) -> int:
     xs.append(9)
@@ -48,7 +48,7 @@ class Box:
 def via(f, x):
     return f(x)
 
-# 合法：list[int] / list[str] 直接、方法、回调
+# Legal: list[int] / list[str] directly, via method, via callback
 a: list[object] = [1, 2]
 print("li-direct", list_int_write(a), a)
 b: list[object] = [1, 2]
@@ -62,7 +62,7 @@ print("ls-method", Box().list_str(e), e)
 f: list[object] = ["a"]
 print("ls-cb", via(list_str_write, f), f)
 
-# 错配：list 元素类型不符，失败后原列表不变
+# Mismatch: wrong list element type; the original list is unchanged after failure
 g: list[object] = [1, 2]
 try:
     list_str_write(g)
@@ -92,7 +92,7 @@ except TypeError:
     print("li-cb-bad blocked")
 print("li-cb-state", j)
 
-# 合法：dict[str, int] / dict[str, str] 直接、方法、回调
+# Legal: dict[str, int] / dict[str, str] directly, via method, via callback
 k: dict[str, object] = {"k": 1}
 print("di-direct", dict_int_write(k), k)
 l: dict[str, object] = {"k": 1}
@@ -106,7 +106,7 @@ print("ds-method", Box().dict_str(o), o)
 p: dict[str, object] = {"k": "s"}
 print("ds-cb", via(dict_str_write, p), p)
 
-# 错配：dict 值类型不符或浮点目标不能直接共享动态值，失败后原字典不变
+# Mismatch: wrong dict value type or float target cannot share a dynamic value directly; original dict unchanged
 q: dict[str, object] = {"k": "s"}
 try:
     dict_int_write(q)
@@ -129,7 +129,7 @@ except TypeError:
     print("df-cb-bad blocked")
 print("df-cb-state", s)
 
-# 批量写入：extend / 切片 / 字典解包错配也在写入前拒绝
+# Bulk writes: extend / slice / dict unpack mismatches are rejected before writing too
 t: list[int] = [1]
 u: list[object] = [2, "x"]
 try:
@@ -170,7 +170,7 @@ except TypeError:
     print("unpack-bad blocked")
 print("unpack-state", x)
 
-# --- 嵌套容器深层校验：list[list[...]] / dict[..., list[...]] / 类元素 ---
+# --- nested container deep validation: list[list[...]] / dict[..., list[...]] / class elements ---
 def nested_li_write(xs: list[list[int]]) -> int:
     xs[0].append(9)
     return len(xs)
@@ -328,7 +328,7 @@ e3: list[object] = [[2], [3]]
 e1.extend(e3)
 print("nested-extend-ok", e1)
 
-# 静态 float/bool/big 表经参数入口守卫（编译器键值域标记区分动态表）
+# Static float/bool/big tables guarded at parameter entry (compiler key-domain markers distinguish dynamic tables)
 def static_float_dict(d: dict[str, float]) -> float:
     return d["x"]
 

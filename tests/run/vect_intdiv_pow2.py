@@ -1,14 +1,14 @@
 # pyadamas: vect
-# 470: P5 整数 // 与 % 的 2 的幂除数 —— 向量化回归（map + reduction）。
-# 判据只有「除数是编译期正的 2 的幂常量」：这是通用操作支持（标量那边早就是
-# 一条 sarq / andq，LLVM InstCombine / GCC tree-vect 对 sdiv 2^k 同样处理），
-# 不含任何基准名或形状特判。
+# 470: P5 integer // and % with power-of-two divisors -- vectorization regression (map + reduction).
+# The predicate is only 'divisor is a compile-time positive power-of-two constant': general operation support (the scalar side already
+# used a single sarq / andq, and LLVM InstCombine / GCC tree-vect treat sdiv 2^k the same way),
+# with no benchmark name or shape special-casing.
 #
-# 语义参照：x // 2^m == 算术右移（floor，含 INT64_MIN）；x % 2^m == 低 m 位
-# （Python 的 % 与除数同号，正除数下负数也成立：-7 % 4 == 1）。
-# 覆盖：// 2 / 4 / 8 / 1024 与 % 2 / 4 / 1024 的 int map 与 int reduction；
-# 含负数、含 INT64_MIN / INT64_MIN+1 / INT64_MAX；n = 0/1/2/3/5 覆盖向量循环
-# 的入口守卫与标量尾。参考值一律由 CPython 逐字节给出（--- expect ---）。
+# Semantics reference: x // 2^m == arithmetic right shift (floor, including INT64_MIN); x % 2^m == low m bits
+# (Python % has the divisor's sign, so it holds for negatives with a positive divisor: -7 % 4 == 1).
+# Covers: // 2 / 4 / 8 / 1024 and % 2 / 4 / 1024 int map and int reduction;
+# including negatives, INT64_MIN / INT64_MIN+1 / INT64_MAX; n = 0/1/2/3/5 covers the vector loop's
+# entry guard and scalar tail. Reference values always come byte-for-byte from CPython (--- expect ---).
 
 MINV = -9223372036854775807 - 1
 MAXV = 9223372036854775807
@@ -95,7 +95,7 @@ def redmod1024(a: list[int], n: int) -> int:
     return s
 
 
-# ── 非 2 的幂除数：分类器必须维持 Fail（标量），结果同样要与 CPython 一致 ──
+# -- non-power-of-two divisors: the classifier must stay Fail (scalar), results still must match CPython --
 def map3(a: list[int], out: list[int], n: int) -> None:
     for j in range(n):
         out[j] = a[j] // 3
@@ -113,7 +113,7 @@ def zeros(n: int) -> list[int]:
     return out
 
 
-# 边界值数组：两侧符号、2 的幂边界、INT64_MIN/MAX（// 与 % 都逐位对拍）
+# Boundary value array: both signs, power-of-two boundaries, INT64_MIN/MAX (compared bit by bit for // and %)
 edge: list[int] = [MINV, MINV + 1, MINV + 2, -1025, -1024, -1023, -512, -8, -5,
                    -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 7, 8, 511, 512, 1023, 1024,
                    1025, MAXV - 1, MAXV]
@@ -141,7 +141,7 @@ for n in (0, 1, 2, 3, 5):
     mod1024(edge, o, n)
     print("p1024", n, o)
 
-# 全部边界值都过一遍（n == len(edge)：向量循环吃满 + 标量尾）
+# Pass through all boundary values (n == len(edge): vector loop fully used + scalar tail)
 o = zeros(len(edge))
 map2(edge, o, len(edge))
 print("M2", o)
@@ -164,7 +164,7 @@ o = zeros(len(edge))
 mod1024(edge, o, len(edge))
 print("P1024", o)
 
-# ── reduction：小值域（不溢出 int64，可与 CPython 逐字节比较）──
+# -- reduction: small value range (no int64 overflow, byte-comparable with CPython) --
 small: list[int] = []
 for i in range(37):
     small.append((i * 13 + 5) % 29 - 14)
@@ -173,7 +173,7 @@ for n in (0, 1, 2, 3, 5, 16, 37):
     print("r2", n, red2(small, n), red4(small, n), red8(small, n),
           red1024(small, n), redmod2(small, n), redmod1024(small, n))
 
-# ── 非 2 的幂除数：整段标量 fallback，结果与 CPython 一致 ──
+# -- non-power-of-two divisors: whole segment scalar fallback, results match CPython --
 for n in (0, 1, 2, 3, 5, len(edge)):
     o = zeros(n)
     map3(edge, o, n)

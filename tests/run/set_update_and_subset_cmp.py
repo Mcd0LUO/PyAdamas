@@ -1,4 +1,4 @@
-# set 更新方法与子集比较（0.952）：此前分别是「not supported」与 ordering 报错。
+# set update methods and subset comparison : previously 'not supported' and an ordering error.
 s = {1, 2, 3}
 s.difference_update({2})
 print(sorted(s))

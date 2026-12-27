@@ -1,13 +1,13 @@
-# 用户类的经典迭代器协议（0.952）：`__iter__` 返回 self + `__next__`。
+# Classic user-class iterator protocol: `__iter__` returns self + `__next__`.
 #
-# 原来降级层只支持「`__iter__` 返回内建容器/生成器」，返回自身时被
-# `cannot iterate over ... in the code generator` 拒绝 —— `io.StringIO` 这类
-# CPython 标准形状完全用不了。
+# Lowering used to support only '__iter__ returns a builtin container/generator'; returning self was rejected with
+# `cannot iterate over ... in the code generator` -- a standard CPython shape like `io.StringIO` was unusable.
+# CPython standard shape completely unusable.
 #
-# 实现照 `gen_async.cpp` 的 `async for` 改同步版：每轮在 handler 保护区里调
-# `__next__`，StopIteration 视为正常结束（跳 orelse/end），其它异常原样重抛。
-# RC 陷阱同 async 版：handler 区内产生的堆值不能先 push_temp（`pa_handler_leave`
-# 会按 h->mark 清临时栈），必须等 HandlerLeave 之后再登记所有权。
+# Implemented like `async for` in gen_async.cpp but synchronous: each round calls `__next__` inside a handler-protected region;
+# StopIteration is normal termination (jumping to orelse/end); other exceptions re-raise as-is.
+# Same RC trap as the async version: heap values created in the handler region must not be push_temp'd first (`pa_handler_leave`
+# clears the temp stack by h->mark), so ownership must be registered after HandlerLeave.
 import io
 
 
@@ -27,8 +27,8 @@ class Counter:
         return v
 
 
-# 注意：`list(x)` / 推导式走的是**另一套**降级入口（见 docs §2.7 的方案 B），
-# 本轮的协议只覆盖 `for` 与 `next()`。
+# Note: `list(x)` / comprehensions take a **different** lowering entry (plan B in docs section 2.7);
+# this round's protocol covers only `for` and `next()`.
 
 # break / continue / else
 for x in Counter(10):
@@ -45,7 +45,7 @@ for x in Counter(5):
 else:
     print('else-ran')
 
-# __next__ 抛非 StopIteration 时原样传播
+# __next__ raising a non-StopIteration propagates as-is
 
 class Bad:
     def __init__(self) -> None:
@@ -67,13 +67,13 @@ try:
 except ValueError as e:
     print('caught:', e)
 
-# io.StringIO 现在是 CPython 的正统形状（__iter__ 返回 self）
+# io.StringIO is now the canonical CPython shape (__iter__ returns self)
 s = io.StringIO('a\nb\n')
 print(iter(s) is s)
 for line in s:
     print(line, end='')
 
-# next() 直接作用于类迭代器
+# next() directly on a class iterator
 c = Counter(2)
 print(next(c), next(c))
 

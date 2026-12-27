@@ -1,15 +1,12 @@
-# 容器表示与 unknown 宽化：异构元组、list kind、str unknown、isinstance bytes
-# 0.382 合并自 4 个文件：135_hetero_tuple_repr.py, 150_list_kind.py, 152_str_unknown.py, 158_isinstance_bytes.py
-# 每段包在独立函数里，避免同名变量/类跨段冲突。
+# Container representation and unknown widening: heterogeneous tuples, list kind, str unknown, isinstance bytes
+# Each segment is wrapped in a separate function to avoid same-name variable/class conflicts across segments.
 
-# ── 原 135_hetero_tuple_repr.py ──
 def _case_1() -> None:
-    # 异构元组的 repr/str：元素按各自静态类型渲染，嵌套元组递归处理。
+    # repr/str of heterogeneous tuples: elements render by their static type; nested tuples recurse.
 
     class P:
         def __repr__(self) -> str:
             return "P()"
-
 
     t = (1, "a", 2.5, True, None)
     print(t)
@@ -21,9 +18,8 @@ def _case_1() -> None:
     print(repr(("x", (1, 2.5))))
     print(repr((P(), 1)))
 
-# ── 原 150_list_kind.py ──
 def _case_2() -> None:
-    # 裸 list / 空字面量的元素种类：第一次写入时定型，冲突时降级为混合。
+    # Element kind of bare list / empty literals: fixed on first write, degrades to mixed on conflict.
     def push_ints(n: int) -> list:
         out = []
         i = 0
@@ -118,9 +114,8 @@ def _case_2() -> None:
 
     counter()
 
-# ── 原 152_str_unknown.py ──
 def _case_3() -> None:
-    # str() 对 unknown 值的运行期分派：堆字符串原样返回，其它按整数格式化。
+    # str() runtime dispatch on unknown values: heap strings returned as-is, others formatted as integers.
     def show(a: list) -> None:
         x = a[0]
         print(str(x), len(str(x)))
@@ -143,9 +138,8 @@ def _case_3() -> None:
     blank.append("")
     print(empty_len(blank))
 
-# ── 原 158_isinstance_bytes.py ──
 def _case_4() -> None:
-    # isinstance/bytes 前端与运行期：元组第二参数、bytes/type/frozenset、bytes() 构造。
+    # isinstance/bytes frontend and runtime: tuple second argument, bytes/type/frozenset, bytes() construction.
     b = b'hi'
     s = 'hi'
     l = [1, 2, 3]

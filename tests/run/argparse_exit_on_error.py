@@ -1,5 +1,5 @@
-# argparse exit_on_error=False 的 ArgumentError 抛出边界、多选项 / 连接显示、
-# --long=1 歧义报错。与 CPython 3.11 输出逐字节对拍（3.14 改了 exit_on_error=False 缺必填的退出码）。
+# argparse exit_on_error=False ArgumentError boundary, multi-option / joined display,
+# and --long=1 ambiguity errors. Byte-for-byte with CPython 3.11 output (3.14 changed the missing-required exit code for exit_on_error=False).
 import argparse
 import subprocess
 import sys
@@ -63,7 +63,7 @@ def run_child(kind: str, argv: list[str]) -> None:
 if len(sys.argv) > 1 and sys.argv[1] == "--child":
     child(sys.argv[2], sys.argv[3:])
 
-# 1. exit_on_error=False：参数级错误抛 ArgumentError，进程内捕获且 str(e) 对齐 CPython
+# 1. exit_on_error=False: argument-level errors raise ArgumentError, caught in-process, and str(e) matches CPython
 p1 = argparse.ArgumentParser(prog="e", exit_on_error=False)
 p1.add_argument("-n", "--num", type=int)
 p1.add_argument("--only", type=int)
@@ -140,7 +140,7 @@ try:
 except argparse.ArgumentError as e:
     print("AE", str(e))
 
-# BOA 在 exit_on_error=False 下的显式多余参数错误
+# BOA explicit extra-argument error under exit_on_error=False
 pb = argparse.ArgumentParser(prog="b", exit_on_error=False)
 pb.add_argument("--cache", action=argparse.BooleanOptionalAction)
 try:
@@ -148,7 +148,7 @@ try:
 except argparse.ArgumentError as e:
     print("AE-boa", str(e))
 
-# parse_known_args 在 exit_on_error=False 下同样抛 ArgumentError，未知参数仍作为 extras 返回
+# parse_known_args under exit_on_error=False also raises ArgumentError; unknown arguments still return as extras
 pk = argparse.ArgumentParser(prog="e", exit_on_error=False)
 pk.add_argument("--n", type=int)
 try:
@@ -158,8 +158,8 @@ except argparse.ArgumentError as e:
 ns_k, ex_k = pk.parse_known_args(["--zzz"])
 print("pk-extras", ex_k)
 
-# 2. exit_on_error=False 仍走 self.error（退出码 2）的情况：required、必填互斥组、
-# unrecognized arguments、ambiguous option（与 CPython 一致）
+# 2. Cases where exit_on_error=False still goes through self.error (exit code 2): required, required mutually exclusive groups,
+# unrecognized arguments, ambiguous options (same as CPython)
 run_child("req", [])
 run_child("reqmutex", [])
 run_child("unknown", ["--zzz"])

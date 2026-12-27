@@ -1,8 +1,8 @@
 #include <stdint.h>
-/* structabi.c —— 按值结构体 ABI 的测试辅助符号
+/* structabi.c -- by-value struct ABI test helper symbols
  *
- * pair   16 字节：两个 SSE chunk（xmm 传参/返回）
- * triple 24 字节：MEMORY 类，参数走栈、返回用隐藏指针（rdi）
+ * pair   16 bytes: two SSE chunks (xmm arguments/returns)
+ * triple 24 bytes: MEMORY class, arguments on the stack, return via a hidden pointer (rdi)
  */
 struct pair {
     double a;
@@ -30,18 +30,18 @@ struct triple triple_sum(struct triple p) {
     return r;
 }
 
-/* 标量 + MEMORY 结构体 + 标量：验证隐藏指针与寄存器移位。 */
+/* Scalar + MEMORY struct + scalar: verifies the hidden pointer and register shift. */
 int64_t triple_mix(int64_t x, struct triple p, int64_t y) {
     return x + p.a + p.b + p.c + y;
 }
 
-/* extern 变量宽度测试。 */
+/* extern variable width test. */
 int64_t cvar_i = INT64_C(1234567890123);
 unsigned cvar_u = 4294967295u;
 double cvar_f = 2.5;
 _Bool cvar_b = 1;
 
-/* 4 字节指针解引用：符号/零扩展。 */
+/* 4-byte pointer dereference: sign/zero extension. */
 
 int32_t *ptr_i32(void) {
     static int32_t v[2] = {-5, 7};
@@ -53,7 +53,7 @@ uint32_t *ptr_u32(void) {
     return v;
 }
 
-/* 回调：C 只传函数地址，由生成的跳板转交给 PyAdamas 闭包。 */
+/* Callback: C only receives a function address, which the generated trampoline forwards to the PyAdamas closure. */
 int64_t cb_apply(int64_t a, int64_t b, int64_t (*fn)(int64_t, int64_t)) {
     return fn(a, b);
 }

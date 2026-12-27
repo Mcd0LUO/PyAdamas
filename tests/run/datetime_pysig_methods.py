@@ -1,5 +1,5 @@
-# datetime 原生类方法表对拍（CPython 3.14 同形脚本）
-# date.toordinal() PA 不支持（预存缺口，见历史 stdlib 缺口记录），不在本用例范围。
+# datetime native class method table comparison (same-shape CPython 3.14 script)
+# date.toordinal() is unsupported in PA (pre-existing gap, see historical stdlib gap record), out of scope here.
 from datetime import date, datetime, timedelta
 
 d = date(2024, 2, 29)

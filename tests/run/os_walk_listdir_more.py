@@ -1,4 +1,4 @@
-# os.walk 兄弟顺序与集合（返回 list 形态）、os.listdir() 默认 "."、常用 os/os.path 关键字参数。
+# os.walk sibling order and set (list form returned), os.listdir() default ".", common os/os.path keyword arguments.
 import os
 import shutil
 import tempfile
@@ -26,7 +26,7 @@ try:
 
     entries = list(os.walk(base))
     print("walk_list", isinstance(entries, list), len(entries))
-    # 每个目录的直接子目录出现顺序必须与该层 dirs 列表一致（不依赖文件系统枚举顺序）。
+    # Each directory's direct subdirectories must appear in the same order as that level's dirs list (independent of filesystem enumeration order).
     order_ok = True
     for r0, d0, f0 in entries:
         childs = []
@@ -37,7 +37,7 @@ try:
             order_ok = False
     print("walk_sibling_order", order_ok)
 
-    # 按相对路径归一排序后输出 (相对根, 排序目录名, 排序文件名)，跨平台确定。
+    # Sorted by relative path, print (relative root, sorted dir names, sorted file names) for cross-platform determinism.
     rows = []
     for r0, d0, f0 in entries:
         rel = os.path.relpath(r0, base).replace("\\", "/")

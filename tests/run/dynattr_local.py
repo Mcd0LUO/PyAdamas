@@ -1,6 +1,6 @@
-# P4（dynattr）：同模块（非跨模块）的 __getattr__ / __getattribute__ 派发。
-# 跨模块一致性由 tests/modules/xmod_getattr、xmod_getattribute 覆盖；
-# 本用例覆盖 classdef 里对本地类计算解析槽的那条路径。
+# P4 (dynattr): same-module (not cross-module) __getattr__ / __getattribute__ dispatch.
+# Cross-module consistency is covered by tests/modules/xmod_getattr, xmod_getattribute;
+# this case covers the classdef path that computes resolution slots for local classes.
 class Proxy:
     def __init__(self, base: int) -> None:
         self.base: int = base
@@ -10,9 +10,9 @@ class Proxy:
 
 
 p = Proxy(7)
-# 静态字段命中：__getattr__ 不参与
+# Static field hit: __getattr__ does not participate
 print(p.base)
-# 缺失属性：运行期调用 __getattr__ -> 42（不再是动态 dict 缺省 0）
+# Missing attribute: runtime __getattr__ returns 42 (no longer the dynamic dict default 0)
 print(p.nope)
 print(p.nope + 5)
 
@@ -26,11 +26,11 @@ class All:
 
 
 a = All()
-# __getattribute__ 覆盖所有读：已有字段 x 也被拦截
+# __getattribute__ overrides every read: the existing field x is intercepted too
 print(a.x)
 print(a.zzz)
 print(a.zzz * 2)
-# CPython: All 的 __getattribute__ 返回 9，所以 a.x 不是 1
+# CPython: All's __getattribute__ returns 9, so a.x is not 1
 # --- expect ---
 # 7
 # 42

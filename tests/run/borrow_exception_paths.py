@@ -1,5 +1,5 @@
-# 只读借用槽细化（0.338）异常路径：借用槽不进帧释放清单，展开由容器
-# owner 负责；try/except/finally/早退/嵌套/抛出点夹心均须与 flag-off 一致。
+# Read-only borrow slot refinement (0.338) exception paths: borrowed slots are not in the frame release list; unwinding is the container
+# owner's job; try/except/finally/early exit/nesting/throw-site sandwich must match flag-off.
 
 def exc_index(xs: list[str], n: int) -> int:
     total = 0
@@ -86,8 +86,8 @@ print(exc_after_loop(xs, 20))
 print(exc_two_loops(xs, 12))
 
 
-# setjmp 路径（多参 raise 降级 setjmp）+ 显式标注避免 unknown 升级：
-# longjmp 展开按帧记录释放 owned 槽，借用槽不在清单（容器才是 owner）。
+# setjmp path (multi-arg raise lowers to setjmp) + explicit annotations avoid unknown promotion:
+# longjmp unwinds per-frame owned slots; borrowed slots are not in the list (the container is the owner).
 def setjmp_borrow(xs: list[str], n: int) -> int:
     total = 0
     try:

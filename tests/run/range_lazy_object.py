@@ -1,4 +1,4 @@
-# range 现在是惰性对象：只存边界，元素按需算。
+# range is now a lazy object: stores only bounds and computes elements on demand.
 r = range(10)
 print(len(r))
 print(r[0], r[5], r[-1])
@@ -31,7 +31,7 @@ def total(xs: list[int]) -> int:
 
 print(total(list(range(4))))
 
-# 惰性：大 range 不物化
+# Lazy: large ranges are not materialized
 big = range(1000000000)
 print(len(big), big[999999999], sum(range(1000)))
 
@@ -40,7 +40,7 @@ try:
 except IndexError:
     print("IndexError")
 
-# 异常消息的措辞和 CPython 不同（PyAdamas 的列表路径也是这个措辞），只断言类型
+# Exception message wording differs from CPython (PyAdamas' list path uses the same wording); assert type only
 try:
     print(min(range(0)))
 except ValueError:

@@ -1,5 +1,5 @@
-# 整数宽度与位运算（0.536）：int 是 i64（算术右移、回绕），定宽无符号类型给逻辑语义。
-# 文档：docs/reference/language.md「整数宽度、溢出与位运算」。
+# Integer width and bit operations (0.536): int is i64 (arithmetic right shift, wraparound); fixed-width unsigned types use logical semantics.
+# Docs: docs/reference/language.md "integer width, overflow and bit operations".
 
 b: u32 = 4294967295
 b = cast_u32(b + 1)

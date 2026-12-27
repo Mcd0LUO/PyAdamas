@@ -73,8 +73,8 @@ def compile_one(task):
                 adapted_sha256=hashlib.sha256(adapted).hexdigest(), seconds=time.monotonic()-start)
 
 
-def plan(work, jobs):
-    tasks, digest, seconds = parallel.plan(parallel.units.DEFAULT_SHARDS, jobs)
+def plan(work, jobs, cache_dir=None):
+    tasks, digest, seconds = parallel.plan(parallel.units.DEFAULT_SHARDS, jobs, cache_dir=cache_dir)
     inputs = work / "inputs"
     inputs.mkdir()
     (inputs / "_pa_jobs.cpya").write_bytes(parallel.units.JOBS_ABI.read_bytes())
@@ -179,7 +179,9 @@ def verify(directory, work, jobs, guards, full, output, *, single=False):
         raise ValueError("candidate does not match build manifest")
     env = dict(build.environment(directory), LC_ALL="C", TZ="UTC",
                CANON_IR_TEXT="0", PYADAMAS_IR_HANDOFF="1")
-    tasks, digest, plan_sec = plan(work, jobs)
+    # Partition planning is a pure function of the source tree; reuse the
+    # build directory's cache. Objects and cold compilation stay uncached.
+    tasks, digest, plan_sec = plan(work, jobs, directory / "bootstrap/plan-cache")
     if digest != meta["source_sha256"]:
         raise ValueError("candidate is stale: rebuild the compiler first")
     result = dict(kind="partitioned-fixedpoint", stage0_sha256=meta["binary_sha256"],

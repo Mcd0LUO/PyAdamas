@@ -1,5 +1,5 @@
-# re 锚点矩阵（0.493）：Pattern.match 必须从 0 起（隐式 \A），search 保持扫描；
-# \A / \Z / \z 是锚点，^ / $ 保持原有语义。expect 段来自 CPython 3.14.4 实跑。
+# re anchor matrix (0.493): Pattern.match must start at 0 (implicit \A), search keeps scanning;
+# \A / \Z / \z are anchors; ^ / $ keep their original meaning. Expect block from a real CPython 3.14.4 run.
 import re
 
 PATS: list[str] = [

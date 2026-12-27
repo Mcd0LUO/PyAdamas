@@ -4,8 +4,8 @@
 # std::terminate). The old "print one line and swallow" approach had a UAF: destruction could trigger during
 # exception unwinding, and the C setjmp fallback touched the exception object being _Unwind.
 #
-# This case covers only **normal destruction** (no exception). For raising cases see
-# tests/fail/del_raises_aborts.py (asserts exit code 134 and no silent wrong values).
+# This case covers only **normal destruction** (no exception). Raising in __del__
+# aborts the process (exit code 134); see tests/run/del_raise_paths.py.
 
 
 class Plain:

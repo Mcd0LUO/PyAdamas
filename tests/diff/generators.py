@@ -165,9 +165,10 @@ _REPR_LITERALS = [
 
 
 def repr_doubles(rng, n: int) -> str:
-    """Print finite doubles line by line, targeting float-to-string conversion."""
+    """Print finite doubles line by line, targeting float-to-string conversion.
 
-    pyadamas 没有 struct/bit 重解释，用固定边角值 + 十进制定标随机值代替。
+    pyadamas has no struct/bit reinterpretation; use fixed edge values plus
+    decimal calibrated random values instead.
     """
     r: random.Random = rng
     out: list[str] = []

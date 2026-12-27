@@ -1,4 +1,4 @@
-# 0.536：buffer ↔ C 连续内存互操作
+# 0.536: buffer <-> C contiguous memory interop
 cmodule("cbuflib")
 link("c")
 
