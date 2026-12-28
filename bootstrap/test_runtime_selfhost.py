@@ -32,6 +32,32 @@ class RuntimePilot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pilot.check_dependencies({dep})
 
+    def test_buffer_is_borrowed_and_byte_wide(self):
+        source = pilot.HASH_SOURCE.read_text()
+        rows = {"pa_hash_value": ("i", "ii")}
+        pilot.check_source(source, rows, pilot.HASH_KERNELS)
+        for bad in ("data[i] = 0", "data[i] += 1", "alias = data", "return data"):
+            with self.assertRaisesRegex(ValueError, "borrowed"):
+                pilot.check_source(source.replace("i += 1", bad), rows, pilot.HASH_KERNELS)
+        with self.assertRaisesRegex(ValueError, "unexpected scalar arguments"):
+            pilot.check_source(source.replace("ptr[u8]", "ptr[int]"), rows, pilot.HASH_KERNELS)
+
+    def test_pointer_guard_dependencies_are_scoped(self):
+        pilot.check_dependencies({"pa_raise", "pa_frame_top"}, "rt_fnv")
+        with self.assertRaises(ValueError):
+            pilot.check_dependencies({"pa_frame_top"}, "rt_gcd")
+        with self.assertRaises(ValueError):
+            pilot.check_dependencies({"pa_hash_value"}, "rt_fnv")
+
+    def test_pointer_scan_mask_is_required_and_unique(self):
+        section = '\t.section .data.rel.ro,"aw",@progbits\n'
+        mask = ".Lscanmask8:\n\t.quad 0x02\n\t.popsection\n"
+        body = "leaq .Lscanmask8(%rip), %rax"
+        self.assertIn(".Lscanmask8:", pilot.pointer_metadata(section * 2 + mask, body))
+        for invalid in ("", mask * 2, mask.replace("mask8", "mask9")):
+            with self.assertRaisesRegex(ValueError, "scan mask"):
+                pilot.pointer_metadata(section * 2 + invalid, body)
+
     def test_reject_wrong_binding(self):
         rows = [["entry", "T", "20"], ["pilot", "t", "30"]]
         with patch.object(pilot, "symbols", return_value=rows):

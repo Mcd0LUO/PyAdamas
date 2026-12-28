@@ -43,11 +43,15 @@ MATH_KERNELS = {
     "rt_factorial": "pa_math_factorial",
     "rt_isqrt": "pa_math_isqrt",
 }
-SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS}
-CHECKED = {"rt_factorial", "rt_isqrt"}
+HASH_SOURCE = SOURCE.with_name("byte_hash.py")
+HASH_BRIDGE = ROOT / "bootstrap/runtime_selfhost_hash.c"
+HASH_KERNELS = {"rt_fnv": "pa_hash_value"}
+SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS, HASH_SOURCE: HASH_KERNELS}
+WRAPPED = {"rt_factorial": "pa_math_factorial", "rt_isqrt": "pa_math_isqrt", **HASH_KERNELS}
 GUARD = {"pa_stack_floor", "pa_recursion_guard"}
-DIV_GUARDS = {"rt_gcd": {"pa_panic_div0"},
-              "rt_lcm": {"pa_panic_div0", "pa_panic_overflow"}}
+CALL_GUARDS = {"rt_gcd": {"pa_panic_div0"},
+               "rt_lcm": {"pa_panic_div0", "pa_panic_overflow"},
+               "rt_fnv": {"pa_raise"}}
 
 
 def run(*args, data=None, runtime=REFERENCE):
@@ -90,13 +94,29 @@ def check_contract():
         check_source(source.read_text(), rows, kernels)
 
 
+def check_borrowed_bytes(f):
+    # Only allow the borrowed pointer as the base of a direct byte read.
+    data = f.args.args[0].arg
+    for parent in ast.walk(f):
+        if isinstance(parent, ast.Subscript) and not isinstance(parent.ctx, ast.Load):
+            raise ValueError("borrowed bytes are read-only")
+        for child in ast.iter_child_nodes(parent):
+            if isinstance(child, ast.Name) and child.id == data:
+                if not isinstance(parent, ast.Subscript) or parent.value is not child:
+                    raise ValueError("borrowed pointer escaped")
+
+
 def check_source(source, rows, kernels=KERNELS):
     functions = ast.parse(source).body
     if [getattr(f, "name", None) for f in functions] != list(kernels):
         raise ValueError("unexpected module definition or initialization")
-    types = {"i": "int", "f": "float"}
+    types = {"i": "int", "f": "float", "p": "ptr[u8]"}
     for f in functions:
         result, params = rows[kernels[f.name]]
+        if f.name == "rt_fnv":
+            if (result, params) != ("i", "ii"):
+                raise ValueError("invalid hash dispatch ABI")
+            params = "pi"  # The C adapter converts kind/value to borrowed data/size.
         if (not isinstance(f, ast.FunctionDef) or f.decorator_list or not f.returns
                 or ast.unparse(f.returns) != types[result] or any(isinstance(n, ast.Call) for n in ast.walk(f))):
             raise ValueError(f"not a scalar leaf: {f.name}")
@@ -106,6 +126,8 @@ def check_source(source, rows, kernels=KERNELS):
                 or any(not a.annotation or ast.unparse(a.annotation) != types[t]
                        for a, t in zip(args.args, params))):
             raise ValueError(f"unexpected scalar arguments: {f.name}")
+        if params == "pi":
+            check_borrowed_bytes(f)
 
 
 def symbols(path, *flags):
@@ -127,6 +149,27 @@ def select_function(rows, name):
     return matches[0]
 
 
+def pointer_metadata(text, body):
+    # ptr.load emits a null guard backed by immortal strings plus a GC scan mask.
+    # Retain only the local literal pool and the referenced read-only mask.
+    section = '\t.section .data.rel.ro,"aw",@progbits\n'
+    if not text.startswith(section) or section not in text[len(section):]:
+        raise ValueError("missing pointer guard literals")
+    literals = section + text[len(section):].partition(section)[0]
+    if any(not re.fullmatch(r"(?:[.]Lstr[0-9]+(?:_c)?:|\t[.](?:align|quad|long|ascii|byte) .+)", line)
+           for line in literals[len(section):].splitlines() if line):
+        raise ValueError("unexpected pointer literal data")
+    masks = re.findall(r"([.]Lscanmask[0-9]+)\(%rip\)", body)
+    if len(masks) != 1:
+        raise ValueError("expected one pointer scan mask")
+    label = masks[0]
+    blocks = re.findall(rf"^{re.escape(label)}:\n((?:\t[.]quad 0x[0-9a-fA-F]+\n)+)\t[.]popsection$",
+                        text, re.MULTILINE)
+    if len(blocks) != 1:
+        raise ValueError("invalid pointer scan mask")
+    return literals + f".section .rodata\n.align 8\n{label}:\n{blocks[0]}"
+
+
 def leaf_assembly(text, symbol, name=None):
     # Use the ELF type and size pair, not function numbering or debug comments.
     begin = f"\t.type {symbol}, @function\n"
@@ -137,15 +180,18 @@ def leaf_assembly(text, symbol, name=None):
     if not separator or not body.startswith(symbol + ":\n") or "\t.type " in body:
         raise ValueError(f"invalid ELF body: {symbol}")
     for call in re.findall(r"^\s*callq?\s+([^\s]+)", body, re.MULTILINE):
-        if call not in ({"pa_recursion_guard"} | DIV_GUARDS.get(name, set())):
+        if call not in ({"pa_recursion_guard"} | CALL_GUARDS.get(name, set())):
             raise ValueError(f"not a leaf: {symbol} calls {call}")
     files = [line for line in text.splitlines() if line.startswith("\t.file ")]
-    return "\n".join([*files, ".text", ".p2align 5", begin + body + end,
+    data = pointer_metadata(text, body) if name == "rt_fnv" else ""
+    return "\n".join([*files, data, ".text", ".p2align 5", begin + body + end,
                        '.section .note.GNU-stack,"",@progbits', ""])
 
 
 def check_dependencies(undefined, name=None):
-    allowed = GUARD | DIV_GUARDS.get(name, set())
+    allowed = GUARD | CALL_GUARDS.get(name, set())
+    if name == "rt_fnv":
+        allowed |= {"pa_frame_top", "_GLOBAL_OFFSET_TABLE_"}
     if undefined - allowed:
         raise ValueError(f"unexpected leaf dependencies: {sorted(undefined - allowed)}")
 
@@ -163,7 +209,7 @@ def compile_leaves(work, source, kernels, exports):
         run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(text, symbol, name))
         check_dependencies({row[0] for row in symbols(leaf, "-u")}, name)
         target = public
-        if name in CHECKED:
+        if name in WRAPPED:
             target = "kernel_" + name
         else:
             offset = one_symbol(symbols(leaf), symbol, ("t",))
@@ -180,10 +226,15 @@ def build(work):
         leaves.extend(compile_leaves(work, source, kernels, exports))
         aliases.update({public: "pilot_" + name for name, public in kernels.items()})
     bridge = work / "bridge.o"
-    run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
-        "-c", BRIDGE, "-o", bridge)
+    adapters = []
+    for source in (BRIDGE, HASH_BRIDGE):
+        obj = work / (source.stem + ".o")
+        run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
+            "-c", source, "-o", obj)
+        adapters.append(obj)
+    run("ld", "-r", "-o", bridge, *adapters)
     imports = {row[0] for row in symbols(bridge, "-u")}
-    if imports != {"pa_raise_c"} | {"kernel_" + name for name in CHECKED}:
+    if imports != {"pa_raise_c", "dict_hash_value"} | {"kernel_" + name for name in WRAPPED}:
         raise ValueError(f"unexpected bridge dependencies: {imports}")
     # Renaming would redirect internal C references (e.g. dynamic power) back
     # to C. Weak definitions in this copy let ld bind those to the strong kernels.
@@ -191,7 +242,7 @@ def build(work):
     run("objcopy", *(f"--weaken-symbol={p}" for p in aliases), REFERENCE, base)
     candidate = work / "rt.o"
     run("ld", "-r", "-o", candidate, base, bridge, *leaves)
-    private = [prefix + name for name in sorted(CHECKED) for prefix in ("kernel_", "pilot_")]
+    private = [prefix + name for name in sorted(WRAPPED) for prefix in ("kernel_", "pilot_")]
     run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
     if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
         raise ValueError("public runtime exports changed")
@@ -277,7 +328,7 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     # Only count the direct consumer, never an unrelated call inside rt.o.
     code = run("objdump", "-d", exe)
     callers = {name: set() for name in aliases}
-    kernels = {"kernel_" + name: MATH_KERNELS[name] for name in CHECKED} if candidate else {}
+    kernels = {"kernel_" + name: public for name, public in WRAPPED.items()} if candidate else {}
     origin = ""
     for line in code.splitlines():
         if line.endswith(">:"):
@@ -297,9 +348,34 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     return {n for n in callers["pa_pow_i64"] if n != "main"}
 
 
+def string_hash(data):
+    # Independent unsigned oracle for the runtime dictionary hash, not Python hash().
+    mask = (1 << 64) - 1
+    h = 1469598103934665603
+    for byte in data:
+        h = ((h ^ byte) * 1099511628211) & mask
+    h = ((h ^ (h >> 30)) * 0xbf58476d1ce4e5b9) & mask
+    h = ((h ^ (h >> 27)) * 0x94d049bb133111eb) & mask
+    return signed(h ^ (h >> 31)) or 1
+
+
+def hash_vectors():
+    page = os.sysconf("SC_PAGE_SIZE")
+    source = bytes((i * 197 + 13) & 255 for i in range(page))
+    lengths = [*range(258), 511, 512, 513, page - 1, page]
+    inputs, outputs = [], []
+    for size in lengths:
+        for edge in (0, 1):
+            start = page - size if edge else 0
+            inputs.append(f"{size} {edge}\n")
+            outputs.append(f"{string_hash(source[start:start + size])}\n")
+    return "".join(inputs), "".join(outputs)
+
+
 def verify(work, candidate, aliases):
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
+    hash_input, hash_oracle = hash_vectors()
     examples = [(0, 0), (-1, 63), (255, 8), (-65536, 3), (-(1 << 63), 2),
                 ((1 << 63) - 1, 7), (12, -3), (-(1 << 63), -1), (36, 48)]
     caller = work / "caller.py"
@@ -309,7 +385,7 @@ def verify(work, candidate, aliases):
              "math.gcd(value, other), math.lcm(value, other))", "", ""]
     for a, b in examples:
         lines.append(f"show({literal(a)}, {literal(b)})")
-    lines.append("check_math()")
+    lines.extend(["check_hash()", "check_math()"])
     caller.write_text("\n".join(lines) + "\n")
     reference_power_calls = set()
     native_outputs = {}
@@ -322,6 +398,8 @@ def verify(work, candidate, aliases):
             reference_power_calls = internal
         elif internal != reference_power_calls:
             raise ValueError("internal C calls to pa_pow_i64 changed target")
+        if run(exe, "--hash", data=hash_input) != hash_oracle:
+            raise ValueError(f"{label}: guarded byte hash mismatch")
         actual = run(exe, data=stdin)
         if actual != oracle:
             for i, (got, want) in enumerate(zip(actual.splitlines(), oracle.splitlines(), strict=True)):
@@ -340,7 +418,8 @@ def verify(work, candidate, aliases):
                     or output.count("isqrt() argument must be nonnegative\n") != 2
                     or not output.endswith("362880 3\n")):
                 raise ValueError(f"{label} {opt}: native differential failed")
-    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 6,
+    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 12,
+            "guarded_hash_cases_per_runtime": hash_input.count("\n"),
             "native_integer_pairs_per_build": len(examples),
             "native_math_inputs_per_build": 6, "caught_value_errors_per_build": 4,
             "internal_power_callers": sorted(reference_power_calls),
@@ -354,7 +433,8 @@ def main():
     report = OUT / "verified.json"
     report.unlink(missing_ok=True)
     inputs = {"compiler": COMPILER, "reference": REFERENCE, "source": SOURCE,
-              "math_source": MATH_SOURCE, "exception_bridge": BRIDGE}
+              "math_source": MATH_SOURCE, "exception_bridge": BRIDGE,
+              "byte_source": HASH_SOURCE, "hash_bridge": HASH_BRIDGE}
     hashes = {name: sha(path) for name, path in inputs.items()}
     check_contract()
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:

@@ -28,3 +28,15 @@ def check_math() -> None:
     errors(-1)
     errors(-9223372036854775807 - 1)
     show_math(1.0, 9)
+
+
+def show_hash(text: str) -> None:
+    print(hash(text), hash(text))
+
+
+def check_hash() -> None:
+    show_hash("")
+    show_hash("abc")
+    show_hash("a\x00b")
+    show_hash("中文🙂")
+    print(hash(42), hash(-17))

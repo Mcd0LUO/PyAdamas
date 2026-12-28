@@ -33,15 +33,24 @@ into the two private kernels. The pilot checks that these calls survive linking
 and that callers resume after catching the exceptions. No ownership transfers
 or module initialization are needed.
 
+The [byte hash kernel](../runtime/selfhost/byte_hash.py) accepts a borrowed
+`ptr[u8]` and byte count. The [hash adapter](runtime_selfhost_hash.c) calls
+it only for string cache misses at `pa_hash_value`. Other key kinds still
+use `dict_hash_value`; inlined dictionary lookups are unchanged. The adapter
+honors cached values and never writes to immortal strings. The compiler-generated
+null guard, its literal pool and the GC scan mask are retained. The ABI probe
+places read-only binary data against both guard pages, checks empty inputs,
+verifies stack restoration and tests cache hits with inaccessible payloads.
+
 The ABI checks cover the logical call catalog, native math import table, and
 typed C declarations and definitions. Power is a backend call, not a logical
 catalog entry. R1 compiles the kernels at `-O2` and isolates the named ELF
-functions. Only stack protection and the compiler-generated division guards
-for GCD/LCM are permitted inside the kernels. Other runtime services and object
+functions. Stack protection, GCD/LCM division guards and the byte kernel’s
+pointer guard are scoped to the kernels that need them. Other services and object
 layouts remain C. This is not a standalone runtime or a fixed-point proof.
 
 The [pilot](runtime_selfhost.py) weakens only the selected C definitions in a copy.
-Strong definitions from the kernels and two wrappers win at link time, including
+Strong definitions from the kernels and wrappers win at link time, including
 symbolic calls from C. This does not rewrite already inlined C code. It checks
 public exports and unresolved imports, then compares both runtimes with CPython
 on deterministic inputs, including raw binary64 bit patterns, signed zeros,
