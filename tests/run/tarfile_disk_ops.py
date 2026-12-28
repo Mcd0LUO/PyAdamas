@@ -14,7 +14,8 @@ from tarfile import TarInfo
 
 d = tempfile.mkdtemp()
 os.makedirs(d + "/src/sub")
-f = open(d + "/src/a.txt", "w")
+# A six-byte payload is part of the archive assertion, even on CRLF hosts.
+f = open(d + "/src/a.txt", "w", newline="\n")
 f.write("alpha\n")
 f.close()
 os.chmod(d + "/src/a.txt", 0o640)
